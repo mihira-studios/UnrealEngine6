@@ -5,7 +5,7 @@
 #include "CoreMinimal.h"
 #include "Widgets/SCompoundWidget.h"
 
-class STheatreSelect;
+class STheatreDropDown;
 class SWindow;
 
 /**
@@ -45,5 +45,5 @@ private:
 	FString         SelectedEnvironment;
 	TArray<FString> SelectedCharacters;
 
-	TSharedPtr<STheatreSelect> CharacterDropDown;
+	TSharedPtr<STheatreDropDown> CharacterDropDown;
 };
