@@ -364,7 +364,7 @@ void STheatreTimeline::BuildWidget()
 						.AutoWidth()
 						[
 							SNew(SSimpleButton)				//Rewind button
-							.Icon(FAppStyle::GetBrush("Sequencer.Rewind"))
+							.Icon(FTheatreAppStyle::Get().GetBrush("Theatre.Icons.Rewind"))
 							.OnClicked(this, &STheatreTimeline::OnRewindButtonClicked)
 						]
 						+SHorizontalBox::Slot()

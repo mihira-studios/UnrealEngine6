@@ -846,7 +846,7 @@ TSharedPtr<SWidget> FTheatreEditorModule::BuildTheatreToolbar(const TSharedPtr<I
 				SNew(STheatreIconButton)
 				.bFlat(true)
 				.CornerRadius(5.f)
-				.Icon(FAppStyle::GetBrush("Icons.FolderOpen"))
+				.Icon(FTheatreAppStyle::Get().GetBrush("Theatre.Icons.FolderOpen"))
 				.Height(30.f)
 				.Width(120.f)
 				.Label(FText::FromString("Open Scene"))
@@ -935,7 +935,7 @@ TSharedPtr<SWidget> FTheatreEditorModule::BuildTheatreToolbar(const TSharedPtr<I
 				SNew(STheatreIconButton)
 				.bFlat(true)
 				.CornerRadius(5.f)
-				.Icon(FAppStyle::GetBrush("Sequencer.CreateCamera"))
+				.Icon(FTheatreAppStyle::Get().GetBrush("Theatre.Icons.Camera"))
 				.Height(30.f)
 				.Width(125.f)
 				.Label(FText::FromString("Create Camera"))
@@ -981,10 +981,10 @@ TSharedPtr<SWidget> FTheatreEditorModule::BuildTheatreToolbar(const TSharedPtr<I
 						struct FLightOption {FString Type; FText Label; const FSlateBrush* Icon; };
 						const TArray<FLightOption> Options =
 						{
-							{"Sphere", FText::FromString("Sphere Light"), FAppStyle::GetBrush("ClassIcon.PointLightComponent")},	
+							{"Sphere", FText::FromString("Sphere Light"), FTheatreAppStyle::Get().GetBrush("Theatre.Icons.PointLight")},	
 							{"Rect", FText::FromString("Rect Light"), FAppStyle::GetBrush("ClassIcon.SpotLightComponent")},	
 							{"Disk", FText::FromString("Disk Light"), FAppStyle::GetBrush("ClassIcon.Light")},	
-							{"Dome", FText::FromString("Dome Light"), FAppStyle::GetBrush("ClassIcon.PointLightComponent")},	
+							{"Dome", FText::FromString("Dome Light"), FTheatreAppStyle::Get().GetBrush("Theatre.Icons.PointLight")},	
 							{"Distance", FText::FromString("Distance Light"), FAppStyle::GetBrush("ClassIcon.DirectionalLightComponent")},	
 						};
 						
@@ -1022,7 +1022,7 @@ TSharedPtr<SWidget> FTheatreEditorModule::BuildTheatreToolbar(const TSharedPtr<I
 						SNew(STheatreIconButton)
 						.bFlat(true)
 		                .CornerRadius(5.f)
-						.Icon(FAppStyle::GetBrush("ClassIcon.PointLightComponent"))
+						.Icon(FTheatreAppStyle::Get().GetBrush("Theatre.Icons.PointLight"))
 						.Height(30.f)
 						.Width(120.f)
 						.Label(FText::FromString("Create Lights"))
@@ -1117,7 +1117,7 @@ TSharedPtr<SWidget> FTheatreEditorModule::BuildTheatreStatusbar(const TSharedRef
 				AgentChatConfig->OnDrawerDismissedDelegate.BindLambda([this](const TSharedPtr<SWidget>&) {});
 				AgentChatConfig->ButtonText  = NSLOCTEXT("Theatre", "TheatreAgentChatDrawerButton", "Agent Chat");
 				AgentChatConfig->ToolTipText = NSLOCTEXT("Theatre", "TheatreAgentChatDrawerToolTip", "Talk to the Theatre agents");
-				AgentChatConfig->Icon        = FAppStyle::GetBrush("Icons.Help");
+				AgentChatConfig->Icon        = FTheatreAppStyle::Get().GetBrush("Theatre.Icons.HelpCircle");
 			}
 
 			// Cancel any in-flight registration timer; we re-schedule a single

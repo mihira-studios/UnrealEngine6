@@ -10,6 +10,12 @@
 #include "Styling/CoreStyle.h"
 #include "Styling/StyleColors.h"
 
+namespace
+{
+	const FVector2D Icon16x16(16.f, 16.f);
+	const FVector2D Icon20x20(20.f, 20.f);
+}
+
 TSharedPtr<FSlateStyleSet> FTheatreAppStyle::StyleSet;
 
 namespace
@@ -103,6 +109,7 @@ void FTheatreAppStyle::Initialize()
 
 	FString PluginBaseDir = IPluginManager::Get().FindPlugin("Theatre")->GetBaseDir();
 	FString ResourcesDir = FPaths::Combine(PluginBaseDir, TEXT("Resources"));
+	StyleSet->SetContentRoot(ResourcesDir);
 
 	StyleSet->Set(
 		"Theatre.Panels.Background",
@@ -156,12 +163,32 @@ void FTheatreAppStyle::Initialize()
 
 	StyleSet->Set(
 		"Theatre.Icons.Visible",
-		new FSlateImageBrush(ResourcesDir / "VisibleIcon.png", FVector2D(17.0f, 10.0f) )
+		new FSlateVectorImageBrush(StyleSet->RootToContentDir(TEXT("icons/eye"), TEXT(".svg")), Icon16x16)
 	);
 
 	StyleSet->Set(
 		"Theatre.Icons.Invisible",
-		new FSlateImageBrush(ResourcesDir / "InvisibleIcon.png", FVector2D(19.0f, 14.0f) )
+		new FSlateVectorImageBrush(StyleSet->RootToContentDir(TEXT("icons/eye-off"), TEXT(".svg")), Icon16x16)
+	);
+
+	StyleSet->Set(
+		"Theatre.Icons.FolderOpen",
+		new FSlateVectorImageBrush(StyleSet->RootToContentDir(TEXT("icons/folder-open"), TEXT(".svg")), Icon20x20)
+	);
+
+	StyleSet->Set(
+		"Theatre.Icons.PointLight",
+		new FSlateVectorImageBrush(StyleSet->RootToContentDir(TEXT("icons/point-light"), TEXT(".svg")), Icon20x20)
+	);
+
+	StyleSet->Set(
+		"Theatre.Icons.HelpCircle",
+		new FSlateVectorImageBrush(StyleSet->RootToContentDir(TEXT("icons/help-circle"), TEXT(".svg")), Icon20x20)
+	);
+
+	StyleSet->Set(
+		"Theatre.Icons.Plus",
+		new FSlateVectorImageBrush(StyleSet->RootToContentDir(TEXT("icons/plus"), TEXT(".svg")), Icon20x20)
 	);
 
 	StyleSet->Set(
@@ -191,12 +218,12 @@ void FTheatreAppStyle::Initialize()
 
 	StyleSet->Set(
 		"Theatre.Icons.Camera",
-		new FSlateImageBrush(ResourcesDir / "cameras.png", FVector2D(48.f, 48.f))
+		new FSlateVectorImageBrush(StyleSet->RootToContentDir(TEXT("icons/camera"), TEXT(".svg")), FVector2D(48.f, 48.f))
 	);
 
 	StyleSet->Set(
 		"Theatre.Icons.Actors",
-		new FSlateImageBrush(ResourcesDir / "actors.png", FVector2D(48.f, 48.f))
+		new FSlateVectorImageBrush(StyleSet->RootToContentDir(TEXT("icons/people"), TEXT(".svg")), FVector2D(48.f, 48.f))
 	);
 
 	StyleSet->Set(

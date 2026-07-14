@@ -174,7 +174,7 @@ void SOutlinerTakeRow::Construct(FArguments Args, UTheatreTakeBase* Take, TShare
 			[
 				SNew(SSimpleButton) // Add Section button
 				.OnClicked(this, &SOutlinerTakeRow::AddSection)
-				.Icon(FAppStyle::GetBrush("WorldBrowser.AddLayer"))
+				.Icon(FTheatreAppStyle::Get().GetBrush("Theatre.Icons.Plus"))
 			]
 			+SHorizontalBox::Slot()
 			.AutoWidth()
@@ -304,7 +304,7 @@ void SOutlinerShotsRow::Construct(FArguments Args, TSharedPtr<STimelineTrackArea
 			[
 				SNew(SSimpleButton) // Add Shots Button
 				.OnClicked(this, &SOutlinerShotsRow::AddShot)
-				.Icon(FAppStyle::GetBrush("WorldBrowser.AddLayer"))
+				.Icon(FTheatreAppStyle::Get().GetBrush("Theatre.Icons.Plus"))
 			]
 		]
 	];
