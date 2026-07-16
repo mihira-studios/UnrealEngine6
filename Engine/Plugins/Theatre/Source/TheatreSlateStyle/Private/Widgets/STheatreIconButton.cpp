@@ -1,0 +1,73 @@
+// Fill out your copyright notice in the Description page of Project Settings.
+
+
+#include "Widgets/STheatreIconButton.h"
+
+#include "Styling/CoreStyle.h"
+#include "Widgets/Layout/SBox.h"
+#include "Widgets/Images/SImage.h"
+#include "Widgets/Text/STextBlock.h"
+
+#include "SlateOptMacros.h"
+
+BEGIN_SLATE_FUNCTION_BUILD_OPTIMIZATION
+
+void STheatreIconButton::Construct(const FArguments& InArgs)
+{
+	const bool isFlat = InArgs._bFlat;
+	const FLinearColor defColor = InArgs._DefaultBtnColor;
+	const float cornerRadius = InArgs._CornerRadius;
+
+	ComputedButtonStyle = isFlat
+		? FTheatreAppStyle::MakeFlatButtonStyle(defColor, cornerRadius)
+		: FTheatreAppStyle::MakeRoundedButtonStyle(defColor, cornerRadius);
+
+	const FButtonStyle* Style = InArgs._ButtonStyle ? InArgs._ButtonStyle : &ComputedButtonStyle;
+
+	TSharedRef<SHorizontalBox> Content = SNew(SHorizontalBox);
+
+	if (InArgs._Icon)
+	{
+		const float IconSize = InArgs._Height * 0.75f;
+		Content->AddSlot()
+			.AutoWidth()
+			.VAlign(VAlign_Center)
+			.Padding(InArgs._Label.IsEmpty() ? FMargin(0.f) : FMargin(0.f, 0.f, 6.f, 0.f))
+			[
+				SNew(SImage)
+				.Image(InArgs._Icon)
+				.DesiredSizeOverride(FVector2D(IconSize, IconSize))
+			];
+	}
+
+	if (!InArgs._Label.IsEmpty())
+	{
+		Content->AddSlot()
+		.AutoWidth()
+		.VAlign(VAlign_Center)
+		[
+			SNew(STextBlock)
+			.Text(InArgs._Label)
+			.Font(FTheatreAppStyle::Get().GetFontStyle("Theatre.Font.Label"))
+			.ColorAndOpacity(FSlateColor(FTheatreAppStyle::Get().GetColor("Theatre.Colours.TextPrimary")))
+		];
+	}
+
+	ChildSlot
+	[
+		SNew(SBox)
+		.WidthOverride(InArgs._Width)
+		.HeightOverride(InArgs._Height)
+		[
+			SNew(SButton)
+			.ButtonStyle(Style)
+			.HAlign(HAlign_Center)
+			.VAlign(VAlign_Center)
+			.IsFocusable(InArgs._IsFocusable)
+			.OnClicked(InArgs._OnClicked)
+			[ Content ]
+		]
+	];
+}
+
+END_SLATE_FUNCTION_BUILD_OPTIMIZATION

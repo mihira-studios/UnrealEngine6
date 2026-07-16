@@ -1,0 +1,176 @@
+﻿// Fill out your copyright notice in the Description page of Project Settings.
+
+#pragma once
+
+#include "CoreMinimal.h"
+
+#include "USDIncludesStart.h"
+#include <pxr/usd/usd/prim.h>
+#include "USDIncludesEnd.h"
+
+#include "StructUtils/StructView.h"
+#include "UObject/Object.h"
+#include "TimelineObjects/TheatreSection.h"
+#include "Styling/SlateBrush.h"
+#include "TheatreTakeBase.generated.h"
+
+
+UENUM()
+enum class ETheatreTakeType : uint8
+{
+	WaypointTake,
+	AnimationTake,
+	CameraControllerTake,
+	CameraVCamTake
+};
+
+
+/**
+ * Base class for Theatre's Takes 
+ */
+UCLASS(Abstract, BlueprintType, EditInlineNew, DefaultToInstanced)
+class THEATRE_API UTheatreTakeBase : public UObject
+{
+	GENERATED_BODY()
+	
+protected:
+	/** 
+	 * Defines the type of Take this is (Waypoint/Animation) 
+	 * If this is a waypoint take, this will contain information like what waypoint actors
+	 * are associated with this take, and what their properties are, while if this is an animation
+	 * take, this will contain the path of the baked animation usd file we want to play in the scene.
+	 */
+	UPROPERTY(EditAnywhere, Category="Takes")
+	ETheatreTakeType TakeType = ETheatreTakeType::AnimationTake;
+	
+	UPROPERTY(EditAnywhere, Category="Takes")
+	FName Name;
+
+	/**
+	 * Bind the take to the PrimPath, instead of the Actor (as the actor is transient)
+	 */
+	UPROPERTY(EditAnywhere, Category="Takes")
+	FString ParentPrimPath = "";
+	
+	/* Has this take been baked? */
+	UPROPERTY(EditAnywhere, Category="Takes")
+	bool bIsBaked = false;
+	
+	/* Is this a take for a camera? */
+	UPROPERTY(EditAnywhere, Category="Takes")
+	bool bIsCamera = false;
+	
+	/* The parent shot object of this take */
+	UPROPERTY(EditAnywhere, Category="Takes")
+	TObjectPtr<class UTheatreShots> ParentShot;
+	
+	/* The current section */
+	UPROPERTY(Transient)
+	int32 CurrentSectionId = INDEX_NONE;
+	
+	/* Is the current take active */
+	UPROPERTY(EditAnywhere, Category="Takes")
+	bool bIsTakeActive = false;
+	
+public:
+	// PURE VIRTUAL FUNCTIONS TO BE DEFINED IN THE CHILD CLASSES
+	
+	/* Is this take empty? */
+	virtual bool IsTakeEmpty() PURE_VIRTUAL(UTheatreTakeBase::IsTakeEmpty, return true;);
+	
+	/* Get the length of the current take. Return is in frames, can convert this to time as well? */
+	virtual int32 GetTakeLength() PURE_VIRTUAL(UTheatreTakeBase::GetTakeLength, return INDEX_NONE;);
+	
+	/* Add a section to this take */
+	virtual int32 AddSection() PURE_VIRTUAL(UTheatreTakeBase::AddSection, return INDEX_NONE;);
+	
+	/* Remove a section from this take */
+	virtual void RemoveSection(int Index) PURE_VIRTUAL(UTheatreTakeBase::RemoveSection, ;);
+	
+	/* Get the number of sections in this take */
+	virtual int32 GetNumSections() PURE_VIRTUAL(UTheatreTakeBase::GetNumSections, return INDEX_NONE;);
+	
+	/* Set the current section to the section indicated by the given index */
+	virtual void SetCurrentSectionId(int32 NewSectionId) PURE_VIRTUAL(UTheatreTakeBase::SetCurrentSectionId, ;);
+	
+	/* Get the section at this particular index in the take */
+	virtual FConstStructView GetSection(int32 Index) const PURE_VIRTUAL(UTheatreTakeBase::GetSection, checkNoEntry(); return nullptr;);
+	
+	/* Get the section as a mutable object */
+	virtual FStructView GetSectionMutable(int32 Index) PURE_VIRTUAL(UTheatreTakeBase::GetSectionMutable, checkNoEntry(); return nullptr;);
+	
+	/* Bake the information in this particular take */
+	virtual void BakeTake() PURE_VIRTUAL(UTheatreTakeBase::BakeTake, );
+	
+	/* Evaluate this take during playback*/
+	virtual void Evaluate(FFrameNumber CurrentFrame) const PURE_VIRTUAL(UTheatreTakeBase::Evaluate, );
+	
+	/* Cycle through the sections of this take */
+	virtual void ForEachSection(TFunctionRef<void(const FTheatreSectionBase&)> Fn) const PURE_VIRTUAL(UTheatreTakeBase::ForEachSection, ;);
+	
+	/* What to do when we receive a Frame Updated event from the timeline subsystem */
+	virtual void OnTakeFrameUpdated(FFrameNumber OldFrame, FFrameNumber NewFrame) PURE_VIRTUAL(UTheatreTakeBase::OnTakeFrameUpdate, ;);
+	
+	/* Remove the animation payload from the current ParentPrimPath */
+	virtual void RemoveAnimationPayload() PURE_VIRTUAL(UTheatreTakeBase::RemoveAnimationPayload, ;);
+	
+private:
+	UPROPERTY(VisibleAnywhere, Category="Takes")
+	FString TakeUsdPath;
+
+	/** Absolute path to this take's .usda file on disk (in takes/{prim}/ directory). */
+	UPROPERTY(EditAnywhere, Category="Takes")
+	FString TakeFilePath;
+
+public:
+	/* Does this take have baked data */
+	virtual bool HasBakedData() const { return bIsBaked; }
+	
+	/* Set the Has Baked Data */
+	virtual void SetBaked(bool bNewBakedState) { bIsBaked = bNewBakedState; }
+	
+	/* Get the current section's id */
+	virtual int32 GetCurrentSectionId() { return CurrentSectionId; }
+	
+	/* Is this a take for a camera? */
+	bool GetIsCamera() const { return bIsCamera; }
+	
+	/* Set the camera take state */
+	void SetIsCamera(bool bNewCamera) { bIsCamera = bNewCamera; }
+	
+	/* Get the parent prim for the take, which corresponds to the USD Prim we seek to override here */
+	FString GetParentPrimPath() const { return ParentPrimPath; }
+	
+	ETheatreTakeType GetTakeType() const { return TakeType; }
+	
+	void SetParentPrimPath(FString NewParentPrimPath) { ParentPrimPath = NewParentPrimPath; }
+	
+	void SetTakeType(ETheatreTakeType NewTakeType) { TakeType = NewTakeType; }
+	
+	void SetParentShot(UTheatreShots* NewParentShot) { ParentShot = NewParentShot; }
+	
+	TObjectPtr<UTheatreShots> GetParentShot() const { return ParentShot; }
+	
+	virtual void SetTakeActiveState(bool bNewActive) { bIsTakeActive = bNewActive; }
+	
+	bool IsTakeActive() const { return bIsTakeActive; }
+  
+    virtual const FSlateBrush* GetIcon() const PURE_VIRTUAL(UTheatreTakeBase::GetIcon, return nullptr;);
+
+
+
+	void SetTakeName(const FName& NewTakeName) { Name = NewTakeName; }
+	
+	FName GetTakeName() const { return Name; }
+	
+	virtual void WriteToUsd(pxr::UsdPrim& Prim) const {}
+	
+	virtual void SetTakeUsdPath(const FString& NewUsdPath) { TakeUsdPath = NewUsdPath; }
+
+	FString GetTakeUsdPath() const { return TakeUsdPath; }
+
+	/** Path to the take's own .usda wrapper file (in takes/{prim}/ alongside the layout layer). */
+	FString GetTakeFilePath() const { return TakeFilePath; }
+	void SetTakeFilePath(const FString& NewTakeFilePath) { TakeFilePath = NewTakeFilePath; }
+	
+};

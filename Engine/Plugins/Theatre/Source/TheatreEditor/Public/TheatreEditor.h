@@ -1,0 +1,217 @@
+// Copyright Epic Games, Inc. All Rights Reserved.
+
+#pragma once
+
+#include "CoreMinimal.h"
+#include "Framework/Docking/TabManager.h"
+#include "Modules/ModuleManager.h"
+#include "TimerManager.h"
+
+#include "Widgets/Layout/SSeparator.h"
+
+class ILevelEditor;
+class ITheatreChipFactory;
+class STableViewBase;
+class STheatreUsdStageTreeView;
+class STheatreOutliner;
+class STheatreDetailsPanel;
+class STheatreViewportAgentChat;
+class SWidgetSwitcher;
+class SMenuAnchor;
+
+class FTabManager;
+class FStack;
+class SDockTab;
+
+struct FTheatrePanelState : public TSharedFromThis<FTheatrePanelState>
+{
+	TWeakObjectPtr<AActor> SelectedActor;
+};
+
+class FTheatreEditorModule : public IModuleInterface
+{
+public:
+
+	/** IModuleInterface implementation */
+	virtual void StartupModule() override;
+	virtual void ShutdownModule() override;
+
+private:
+	void HandleModuleChanged(FName ModuleName, EModuleChangeReason Reason);
+	void TryRegisterTheatreHooks();
+
+	/** Fired once the main editor frame is fully created; auto-opens the scene stage. */
+	void OnMainFrameLoaded(TSharedPtr<SWindow> InRootWindow, bool bIsRunningStartupDialog);
+
+	/**
+	 * Ticker callback (standalone shell): waits until the shell's root window exists, then
+	 * runs OpenFile() once. Returns true to keep polling, false when done. Replaces the
+	 * OnMainFrameCreationFinished hook, which never fires without a MainFrame.
+	 */
+	bool TryAutoOpenScene(float DeltaTime);
+
+	/**
+	 * Ticker callback (standalone shell): waits until the launcher's viewport-handle bus
+	 * (ITheatreViewportService) is available, then registers the Outliner (left column) and Asset
+	 * Library (bottom strip) as chip-dock panels through the bus - each gets a toggle chip on the
+	 * bottom bar. Returns true to keep polling, false once registered or when there is no bus (e.g.
+	 * loaded outside Theatre.exe) so we stop trying.
+	 */
+	bool TryMountOutlinerOverlay(float DeltaTime);
+
+	/** Build the Outliner + Details rounded card hosted by the chip dock's left panel. */
+	TSharedRef<SWidget> BuildOutlinerOverlay();
+
+	/**
+	 * Build the standalone "Set Design | Shot Design" mode switch (STheatreToggleSwitch + its
+	 * OnSwitched mode-transition logic: EnterShotDesign/ExitShotDesign, the TheatreTimeline tab, and
+	 * SetAssetLibraryChipVisible). Single definition, used BOTH by BuildTheatreToolbar (the tab path)
+	 * and by the standalone shell, which mounts it as a top-right viewport overlay (see
+	 * TryMountOutlinerOverlay). Each call returns a NEW widget instance (Slate widgets have one parent).
+	 */
+	TSharedRef<SWidget> BuildModeSwitch();
+
+	/**
+	 * Show/hide the Asset Library "Assets" toggle chip in the standalone shell's chip dock, driven by
+	 * the Set/Shot design mode (shown in Set Design, hidden in Shot Design).
+	 *
+	 * The chip is OWNED BY THE LAUNCHER's chip dock (STheatreChipDock), not this plugin, so it cannot
+	 * be collapsed with EVisibility from here. The only in-scope lever is the ITheatreViewportService
+	 * bus: hide == UnregisterDockPanel, show == RegisterDockPanel (with the retained panel widget and
+	 * the shared MakeAssetLibraryDockDesc()). No-op when no chip dock is present (e.g. loaded outside
+	 * Theatre.exe).
+	 */
+	void SetAssetLibraryChipVisible(bool bVisible);
+
+	/**
+	 * Dock/undock the Timeline as the full-width bottom strip in the standalone shell, driven by the
+	 * Set/Shot design mode (docked in Shot Design, removed in Set Design). Mirrors
+	 * SetAssetLibraryChipVisible via the ITheatreViewportService bus (Register/UnregisterDockPanel with
+	 * the retained TimelinePanelWidget and the shared MakeTimelineDockDesc()). Replaces the old floating
+	 * nomad-tab path. No-op when no chip dock is present (e.g. loaded outside Theatre.exe).
+	 */
+	void SetTimelinePanelVisible(bool bVisible);
+
+	/**
+	 * Toggle a standalone FLOATING top-level window hosting the engine output-log widget (a
+	 * programmer/debug tool that captures all GLog output live). Opens the window if closed, destroys
+	 * it if open. Driven by the "Log" button in the top-right overlay, so it is available in both modes.
+	 */
+	void ToggleLogWindow();
+
+	/**
+	 * Toggle a standalone FLOATING top-level window hosting the USD layer-stack viewer
+	 * (STheatreUsdLayerStackView) - a programmer/debug tool that visualizes the current UsdStage's
+	 * root layer and everything sublayered into it, live. Opens the window if closed, destroys it if
+	 * open. Driven by the "Layers" button in the top-right overlay, so it is available in both modes.
+	 */
+	void ToggleLayerStackWindow();
+
+	/**
+	 * Plugin-side chip factory (builds chip buttons from the studio STheatreIconButton), registered
+	 * as an IModularFeature so the launcher's chip dock can build chips without static-linking this
+	 * plugin. Lives for the whole session.
+	 */
+	TSharedPtr<ITheatreChipFactory> ChipFactory;
+
+	/** Panel content widgets kept so we can unregister them from the chip dock on shutdown. */
+	TSharedPtr<SWidget> OutlinerOverlayWidget;
+	TSharedPtr<SWidget> AssetLibraryPanelWidget;
+	/** Timeline strip, built once at mount and registered/unregistered on Shot/Set mode switch. */
+	TSharedPtr<SWidget> TimelinePanelWidget;
+	/** Standalone floating debug-log window (engine output log); toggled by the Log button, both modes. */
+	TSharedPtr<class SWindow> LogWindow;
+	/** Standalone floating USD layer-stack viewer window; toggled by the Layers button, both modes. */
+	TSharedPtr<class SWindow> LayerStackWindow;
+	/** Mode-switch overlay widget added via AddViewportOverlay; removed on teardown (shell only). */
+	TSharedPtr<SWidget> ModeSwitchOverlayWidget;
+	bool bOutlinerOverlayMounted = false;
+	int32 OutlinerOverlayPollFrames = 0;
+
+	/** Track the delegate registration so we can clean up on shutdown */
+	FDelegateHandle ModulesChangedHandle;
+	FDelegateHandle PanelDrawerSummonHandle;
+	FDelegateHandle MainFrameCreationFinishedHandle;
+	bool bTheatreAssetLibraryDelegateBound = false;
+	bool bTheatreTimelineDelegateBound = false;
+	bool bTheatreToolbarDelegateBound = false;
+	bool bTheatreOutlinerDelegateBound = false;
+	bool bTheatreStatusbarDelegateBound = false;
+	bool bTheatreDetailsDelegateBound = false;
+	bool bTimelineTabSpawnerRegistered = false;
+	bool bViewportModified = false;
+	TSharedPtr<STheatreOutliner> Outliner;
+	TSharedPtr<class STheatreTimeline> Timeline;
+	TSharedPtr<FTheatrePanelState> PanelState;
+	TSharedRef<SDockTab> SpawnTheatreTimelineTab(const FSpawnTabArgs& Args);
+
+	// Standalone-shell tab spawner: builds one Theatre panel (toolbar/outliner/details/
+	// asset-library/agent-chat) by id, wrapped in an SDockTab. Registered on the GLOBAL
+	// tab manager in StartupModule so the Theatre.exe shell layout can dock the panels
+	// directly, with no Level Editor / MainFrame seam.
+	TSharedRef<SDockTab> SpawnPanelTab(const FSpawnTabArgs& Args, FName PanelId);
+	
+	// ------------------------------------------------------------------
+	// Details Panel state
+	//
+	// SelectedActor  – the single actor currently shown in the panel.
+	//                  Weak so we never keep a dead actor alive.
+	//                  Updated by OnTheatreSelectionChanged.
+	//
+	// DetailsPanel   – weak pointer so the tab system owns the lifetime;
+	//                  we just need to be able to call into it if needed.
+	//                  TAttribute lambdas capture SelectedActor by pointer
+	//                  to this member — safe because both live on the module.
+	// ------------------------------------------------------------------
+	TWeakObjectPtr<AActor>          SelectedActor;
+	TWeakPtr<STheatreDetailsPanel>  DetailsPanel;
+
+	// Handle for the outliner's selection delegate so we can remove it on shutdown
+	FDelegateHandle OnTheatreSelectionChangedHandle;
+
+	// Called when the Theatre outliner selection changes
+	void OnTheatreSelectionChanged(const TSet<AActor*>& NewSelection);
+
+public:
+	/** Build the main Theatre Panel */
+	TSharedRef<SWidget> BuildTheatreAssetLibrary(const TSharedPtr<ILevelEditor>& LevelEditor);
+	TSharedRef<SWidget> BuildTheatreAgentChat(const TSharedPtr<ILevelEditor>& LevelEditor);
+	TSharedRef<SWidget> BuildTheatreTimeline(const TSharedPtr<ILevelEditor>& LevelEditor);
+	TSharedPtr<SWidget> BuildTheatreToolbar(const TSharedPtr<ILevelEditor>& LevelEditor);
+	TSharedPtr<SWidget> BuildTheatreOutliner(const TSharedPtr<ILevelEditor>& LevelEditor);
+	TSharedPtr<SWidget> BuildTheatreStatusbar(const TSharedRef<ILevelEditor>& LevelEditor);
+	TSharedPtr<SWidget> BuildTheatreDetailsPanel(const TSharedPtr<ILevelEditor>& LevelEditor);
+	void BuildTheatreViewport(const TSharedRef<ILevelEditor>& LevelEditor);
+	
+	TSharedPtr<STheatreOutliner> GetOutliner() const { return Outliner; }
+	
+private:
+	// Overrides for the In-Editor commands
+	void OnDuplicate();
+	bool CanDuplicate() const;
+
+	void OnDelete();
+	bool CanDelete() const;
+	
+	bool bTheatreDrawerRegistered = false;
+	bool bTheatreAgentChatDrawerRegistered = false;
+
+	TSharedPtr<SWidget> CachedTheatrePanelContent;
+
+	FReply AddLight(FString LightType) const;
+
+	// One spawner to spawn them all
+	static const FName MVLAnyTabId;
+	static const FName TabId_HelloWorld;
+	
+	static const FName TheatreAssetLibraryDrawerId;
+	static const FName TheatreAgentChatDrawerId;
+
+	FTimerHandle TheatreDrawerTimerHandle;
+	FTimerHandle TheatreAgentChatDrawerTimerHandle;
+
+	FString OpenFile() const;
+	TSharedPtr<SWidgetSwitcher> ViewportMenuSwitcher;
+	TSharedPtr<STheatreViewportAgentChat> ViewportAgentChat;
+	TSharedPtr<SMenuAnchor> LightMenuAnchor;
+};

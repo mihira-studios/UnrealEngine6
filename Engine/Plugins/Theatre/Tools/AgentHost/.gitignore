@@ -1,0 +1,8 @@
+.env
+.theatre_api_key
+_capability_requests/
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+*.egg-info/

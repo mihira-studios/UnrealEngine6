@@ -1,0 +1,13 @@
+{
+  "name": "mr_data",
+  "llm": {
+    "provider": "anthropic",
+    "model": "claude-sonnet-4-6",
+    "api_key_source": "file:.theatre_api_key",
+    "temperature": 0.0,
+    "max_tokens": 4096
+  },
+  "allow": [],
+  "can_ask_user": false,
+  "confidence_threshold": 0.5
+}

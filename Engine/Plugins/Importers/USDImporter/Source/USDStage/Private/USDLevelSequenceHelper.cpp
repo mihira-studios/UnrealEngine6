@@ -2614,6 +2614,12 @@ namespace UE::USDLevelSequenceHelper::Private
 
 void FUsdLevelSequenceHelperImpl::AddCameraTracks(const UUsdPrimTwin& PrimTwin, const UE::FUsdPrim& Prim)
 {
+	USceneComponent* SceneComp = PrimTwin.GetSceneComponent();
+	if (!SceneComp)
+	{
+		return;
+	}
+
 	// For ACineCameraActor the camera component is not the actual root component, so we need to fetch it manually here
 	ACineCameraActor* CameraActor = Cast<ACineCameraActor>(PrimTwin.GetSceneComponent()->GetOwner());
 	if (!CameraActor)

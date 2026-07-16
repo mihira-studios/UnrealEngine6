@@ -1,0 +1,336 @@
+// Fill out your copyright notice in the Description page of Project Settings.
+
+#pragma once
+
+#include "CoreMinimal.h"
+#include "Dom/JsonValue.h"
+#include "Dom/JsonObject.h"
+#include "USDStageActor.h"
+#include "Kismet/BlueprintFunctionLibrary.h"
+#include "TheatreStatics.generated.h"
+
+
+class AUsdStageActor;
+struct FTheatreAssetDefinition;
+
+
+namespace UE
+{
+	class FUsdPrim;
+}
+
+namespace TheatreJson
+{
+	inline TSharedPtr<FJsonValue> Val(const FString& V)
+	{
+		return MakeShared<FJsonValueString>(V);
+	}
+	
+	inline TSharedPtr<FJsonValue> Val(const TCHAR* V)
+	{
+		return MakeShared<FJsonValueString>(FString(V));
+	}
+
+	inline TSharedPtr<FJsonValue> Val(bool V)
+	{
+		return MakeShared<FJsonValueBoolean>(V);
+	}
+
+	inline TSharedPtr<FJsonValue> Val(float V)
+	{
+		return MakeShared<FJsonValueNumber>(static_cast<double>(V));
+	}
+
+	inline TSharedPtr<FJsonValue> Val(double V)
+	{
+		return MakeShared<FJsonValueNumber>(V);
+	}
+
+	inline TSharedPtr<FJsonValue> Val(int32 V)
+	{
+		return MakeShared<FJsonValueNumber>(static_cast<double>(V));
+	}
+
+	inline TSharedPtr<FJsonValue> Val(int64 V)
+	{
+		return MakeShared<FJsonValueNumber>(static_cast<double>(V));
+	}
+	
+	inline TSharedPtr<FJsonValue> Val(const FFrameNumber& V)
+	{
+		return MakeShared<FJsonValueNumber>(static_cast<double>(V.Value));
+	}
+
+	inline TSharedPtr<FJsonValue> Val(const FVector& V)
+	{
+		TSharedRef<FJsonObject> Obj = MakeShared<FJsonObject>();
+		Obj->SetStringField(TEXT("__type__"), TEXT("vec3"));
+		Obj->SetNumberField(TEXT("x"), V.X);
+		Obj->SetNumberField(TEXT("y"), V.Y);
+		Obj->SetNumberField(TEXT("z"), V.Z);
+		return MakeShared<FJsonValueObject>(Obj);
+	}
+	
+	inline TSharedPtr<FJsonValue> Val(const FQuat& Q)
+	{
+		// UE FQuat stores X, Y, Z, W
+		// USD Gf.Quatf wants (real=W, imag=Vec3f(X,Y,Z))
+		// The dispatcher applies the same convention that was previously handled
+		// by the Expr(FQuat) overload: store components and let python decide.
+		TSharedRef<FJsonObject> Obj = MakeShared<FJsonObject>();
+		Obj->SetStringField(TEXT("__type__"), TEXT("quatf"));
+		Obj->SetNumberField(TEXT("w"), Q.W);
+		Obj->SetNumberField(TEXT("x"), Q.X);
+		Obj->SetNumberField(TEXT("y"), Q.Y);
+		Obj->SetNumberField(TEXT("z"), Q.Z);
+		return MakeShared<FJsonValueObject>(Obj);
+	}
+
+	inline TSharedPtr<FJsonValue> Val(const FRotator& R)
+	{
+		// Take in the rotator and for USD compatibility, write out a quaternion
+		FQuat CQ = R.Quaternion();
+		// CQ.X = -CQ.X;
+		// CQ.Z = -CQ.Z;
+		return Val(CQ);
+	}
+
+	inline TSharedPtr<FJsonValue> Val(const FTransform& T)
+	{
+		TSharedPtr<FJsonObject> Obj = MakeShared<FJsonObject>();
+		Obj->SetStringField(TEXT("__type__"), TEXT("transform"));
+		Obj->SetField(TEXT("location"), Val(T.GetLocation()));
+		Obj->SetField(TEXT("rotation"), Val(T.GetRotation()));
+		Obj->SetField(TEXT("scale"), Val(T.GetScale3D()));
+		return MakeShared<FJsonValueObject>(Obj);
+	}
+	
+	// Array -> Python List
+	template<typename T>
+	inline TSharedPtr<FJsonValue> Val(const TArray<T>& Array)
+	{
+		TArray<TSharedPtr<FJsonValue>> Items;
+		Items.Reserve(Array.Num());
+		for (const auto& Item : Array)
+		{
+			Items.Add(Val(Item));
+		}
+		return MakeShared<FJsonValueArray>(Items);
+	}
+	
+	// TimeSampled Map -> TMap<int32, T> is serialized as a JSON Object
+	// with string keys so that the integer time codes survive the round trip
+	// without loss of precision
+	template<typename T>
+	inline TSharedPtr<FJsonValue> Val(const TMap<int32, T>& TimeSamples)
+	{
+		TSharedPtr<FJsonObject> Obj = MakeShared<FJsonObject>();
+		TArray<int32> Keys;
+		TimeSamples.GetKeys(Keys);
+		Keys.Sort();
+		
+		for (int32 Key : Keys)
+		{
+			Obj->SetField(LexToString(Key), Val(TimeSamples[Key]));
+		}
+		return MakeShared<FJsonValueObject>(Obj);
+	}
+	
+	// FFrameNumber Variant for the above
+	template<typename T>
+	inline TSharedPtr<FJsonValue> Val(const TMap<FFrameNumber, T>& TimeSamples)
+	{
+		TSharedPtr<FJsonObject> Obj = MakeShared<FJsonObject>();
+		TArray<FFrameNumber> Keys;
+		TimeSamples.GetKeys(Keys);
+		Keys.Sort([](const FFrameNumber& A, const FFrameNumber& B){ return A.Value < B.Value; });
+		
+		for (FFrameNumber& Key : Keys)
+		{
+			Obj->SetField(LexToString(Key.Value), Val(TimeSamples[Key]));
+		}
+		return MakeShared<FJsonValueObject>(Obj);
+	}
+}
+
+// A thin wrapper around a JSON value
+struct FPythonArg
+{
+	TSharedPtr<FJsonValue> JsonValue;
+	FPythonArg() = default;
+
+	template <typename T>
+	static FPythonArg From(const T& Value)
+	{
+		FPythonArg A;
+		A.JsonValue = TheatreJson::Val(Value);
+		return A;
+	}
+	
+	// Direct wrapper for a pre-built JSON value
+	// Used when building complex types like arrays of JSON objects that don't map
+	// to a single C++ type
+	static FPythonArg FromJson(TSharedPtr<FJsonValue> JsonValue)
+	{
+		FPythonArg A;
+		A.JsonValue = JsonValue;
+		return A;
+	}
+};
+
+
+// Builder for time sampled data
+template <typename T>
+struct FTimeSampled
+{
+	TMap<FFrameNumber, T> TimeSamples;
+	
+	FTimeSampled& Add(FFrameNumber TimeCode, const T& Value)
+	{
+		TimeSamples.Add(TimeCode, Value);
+		return *this;
+	}
+	
+	FPythonArg ToArg() const
+	{
+		FPythonArg A;
+		A.JsonValue = TheatreJson::Val(TimeSamples);
+		return A;
+	}
+};
+
+class UTheatreScene;
+
+/**
+ * 
+ */
+UCLASS()
+class THEATRE_API UTheatreStatics : public UBlueprintFunctionLibrary
+{
+	GENERATED_BODY()
+public:
+	/** Generic function to call a python command with the given positional and keyword arguments */
+	static FString TheatreExecutePythonCmd(const FString& PythonCmd, const TArray<FPythonArg>& Args, const TMap<FString, FPythonArg>& KeyArgs);
+
+	/** Function to add a given asset to a stage */
+	static void AddAssetToStage(const AUsdStageActor* Stage, const FString& AssetType, const FString& AssetCategory, const FString& AssetName, FVector Location);
+
+	/** Function to add a camera to a stage */
+	static void AddCameraToStage(const AUsdStageActor* Stage, FVector Location, FRotator Rotation);
+
+	/** Function to add a light to a stage */
+	static void AddLightToStage(const AUsdStageActor* Stage, const FString& Type, FVector Location);
+
+	/** Function to duplicate selected assets on the stage */
+	static void DuplicateSelected(const AUsdStageActor* Stage, TArray<UE::FUsdPrim> SelectedPrims);
+
+	/** Function to delete selected assets on the stage */
+	static void DeleteSelected(const AUsdStageActor* Stage, TArray<UE::FUsdPrim> SelectedPrims);
+
+	/** Function to save the current stage */
+	static void SaveStage(const AUsdStageActor* Stage);
+
+	/** Function to create a new stage at the given path */
+	static void CreateSceneStage(const FString& StagePath, const FString& EnvironmentName = "", const TArray<FString>& Characters = TArray<FString>());
+
+	/** Function to open an existing USD stage */
+	static void OpenStage(const FString& StagePath);
+	
+	/* Function to add an animation as a payload into the active layer */
+	static void AddAnimationToLayer(const FString& LayerPath, const FString& PrimPath, const FString& SkelAnimPath);
+
+	/* Remove the skel-anim payload from the slot's derived leaf prim. Mirrors
+	   AddAnimationToLayer's leaf derivation — pass the slot PrimPath, not the leaf. */
+	static void UnloadAnimationFromLayer(const FString& LayerPath, const FString& PrimPath);
+
+	/* Function to remove a payload from the active layer on the given prim */
+	static void RemovePayloadFromLayer(const FString& LayerPath, const FString& PrimPath);
+	
+	/* Function to remove the specific payload from the active layer on the given prim */
+	static void RemovePayloadFromLayer(const FString& LayerPath, const FString& PrimPath, const FString& AnimPath);
+	
+	/* Save out a VCam animation for a particular prim. Returns the path to the created take .usda. */
+	static FString SaveAnimationForPrim(const FString& StagePath, const FString& LayerPath, const FString& PrimPath, const TMap<int32, FVector> LocKeys, const TMap<int32, FQuat> OrientKeys, const TMap<int32, float> FocusKeys, const FString TakeType=FString("anim"));
+
+	/* Remove a sublayer associated with a prim from the parent layer */
+	static void RemovePrimLayerFromParentLayer(const FString& ParentLayerPath, const FString& PrimPath);
+
+	/* Create a take .usda file wrapping a payload ref to an animation file. Returns the take file path. */
+	static FString CreateAnimTake(const FString& LayoutLayerPath, const FString& PrimPath, const FString& AnimFilePath);
+
+	/* Activate a take by inserting its .usda into the layout layer's sublayer list. */
+	static void ActivateTake(const FString& LayoutLayerPath, const FString& TakeFilePath);
+
+	/* Deactivate a take by removing its .usda from the layout layer's sublayer list. */
+	static void DeactivateTake(const FString& LayoutLayerPath, const FString& TakeFilePath);
+	
+	static FString GetTypeForAsset(const FString& AssetType);
+
+	static FString GetAssetPath(const FString& Category, const FString& Type, const FString& AssetName);
+
+	static FString GetAssetDetails();
+
+	/** Return sorted category names for a given asset type name (e.g. "environments", "characters") */
+	static TArray<FString> GetCategoriesForType(const FString& AssetType);
+	
+	/** Return sorted category names for a given asset type name (e.g. "environments", "characters") */
+	static TArray<FString> GetAssetsForType(const FString& AssetType);
+	
+	/* Function to spawn a given actor blueprint with a specific transform in the editor */
+	static AActor* SpawnActorFromBlueprint(const AUsdStageActor* Stage, const FString& PrimPath, const FString& BlueprintPath);
+	
+	/* Convert a UE Vector to a USD basis vector */
+	static FVector GetUSDVector(const FVector& InVector);
+	
+	/* Functions derives a USD compatible Quaternion given the up vector and right vector of an actor */
+	static FQuat GetUSDOrientation(const FQuat& InQuat, bool bIsCamera=false);
+	
+	/* Returns true if prim is a camera prim. If USD StageActor is not passed, uses currently open stage*/
+	static bool IsCameraPrim(const FString& PrimPath, const AUsdStageActor* StageActor = nullptr);
+
+	/* Cycle editor selection through all USD camera actors in the scene. bForward=true selects next, false selects previous. */
+	static void CycleCamera(bool bForward);
+
+	/* Cycle the piloted camera to the next or previous USD camera without leaving pilot mode. */
+	static void CyclePilotCamera(bool bForward);
+
+	/* Pilot the selected camera actor, or the first USD camera in the scene if nothing is selected. */
+	static void EnterCameraPilot();
+
+	/* Exit pilot mode and restore selection to the camera that was being piloted. */
+	static void ExitCameraPilot();
+
+	/* Function to refresh a given USD Stage Actor */
+	static void RefreshStage(AUsdStageActor* Stage);
+	
+	/* Sublayer {seq}_scene_clips.usda above master in the scene root. */
+	static void EnterShotDesign(const FString& StagePath);
+	
+	/* Remove the {seq}_scene_clips.usda from the scene root. */
+	static void ExitShotDesign(const FString& StagePath);
+	
+	/* Flatten a shot's latest layout and upsert its entry in the scene clips file. */
+	static void AddShotClip(const FString& SceneRootPath, const FString& ShotName, float MasterStart, float ShotStart, float ShotEnd);
+
+	/** Walk the stage under PathPrefix and return matching prim paths. Pass a non-empty TypeName to restrict to a specific USD type (e.g. "Camera"). */
+	static TArray<FString> ListPrimsOnStage(const FString& StagePath, const FString& PathPrefix = TEXT(""), const FString& TypeName = TEXT(""));
+
+	/* Enter Shot mode: drop scene_clips, sublayer the shot's lay layer, set edits as edit target. */
+	static void EnterShot(const FString& StagePath, const FString& ShotName);
+
+	/* Exit Shot mode: save edits, refresh clip, drop lay, restore scene_clips, edit target = master. */
+	static void ExitShot(const FString& StagePath, const FString& ShotName, float MasterStart, float ShotStart, float ShotEnd);
+	
+	/**
+	 * Recompute master frame offsets from each shot's ShotDuration
+	 * serialize the full shot list as JSON, and call the python
+	 * update_master_clips handler to create/update 
+	 *		{seq}_scene.usda
+	 *		{seq}_scene_clips.usda
+	 * at the sequence root on disk.
+	 */
+	static FString UpdateMasterClips(const UTheatreScene* Scene);
+
+protected:
+	static FString TheatreExecutePythonCmd_Internal(const FString& PythonCmd, const TArray<TSharedPtr<FJsonValue>>& Args, const TMap<FString, TSharedPtr<FJsonValue>>& KeyArgs);
+};

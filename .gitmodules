@@ -1,0 +1,3 @@
+[submodule "External/TheatreBranding"]
+	path = External/TheatreBranding
+	url = https://github.com/mihira-studios/TheatreBranding.git

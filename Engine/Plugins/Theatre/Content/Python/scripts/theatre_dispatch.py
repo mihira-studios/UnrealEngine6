@@ -1,0 +1,234 @@
+"""
+theatre_dispatch.py
+=======================
+Auto discovery command dispatcher.
+
+C++ calls theatre_dispatch with a b64 string, where the b64 string is a
+base 64 encoded JSON payload in the format of:
+    {
+        "cmd": "theatre_command_name",
+        "args": [...],
+        "kwargs": {...}
+    }
+
+Using base64 means C++ never has to worry about escaping special characters in the JSON, and we can
+easily decode the payload in Python.
+
+Typed values
+------------
+Python primitives (str, int, float, bool, list, dict) are passed through
+as-is.  Values that map to USD Gf types carry a "__type__" discriminator:
+ 
+    vec3    → Gf.Vec3f / Gf.Vec3d
+    quatf   → Gf.Quatf
+    transform → (location, rotation-as-quatf, scale) tuple, passed to
+                the handler as separate keyword arguments
+
+Time-sample dicts arrive as {str frame: typed-value}; orchestrators that
+need int-keyed time samples coerce keys themselves (see save_animation).
+Adding a new type is a one-liner in _DECODERS.
+ 
+Return values
+-------------
+Handlers return a Python value (or None).  The dispatcher JSON-serialises
+the result, which the C++ side receives as CmdEx.CommandResult — no quote
+stripping required.
+"""
+
+from __future__ import annotations
+
+import base64
+import importlib
+import json
+import pkgutil
+from typing import Any, Callable
+import os, sys
+
+# pxr is lazily imported in _decode so that this module can be
+# imported where pxr is not currently on sys.path without throwing an ImportError.
+_pxr_imported = False
+
+
+def _import_pxr():
+    global _pxr_imported
+    if not _pxr_imported:
+        global Gf, Usd, Sdf, Vt
+        from pxr import Gf, Usd, Sdf, Vt
+        _pxr_imported = True
+
+
+def _decode_vec3(value: dict[str, Any]) -> Any:
+    _import_pxr()
+    return Gf.Vec3f(value["x"], value["y"], value["z"])
+
+
+def _decode_quatf(value: dict[str, Any]) -> Any:
+    _import_pxr()
+    return Gf.Quatf(value["w"], Gf.Vec3f(value["x"], value["y"], value["z"]))
+
+
+def _decode_transform(value: dict[str, Any]) -> dict:
+    _import_pxr()
+    return {
+        "location": _decode(value["location"]),
+        "rotation": _decode(value["rotation"]),
+        "scale": _decode(value["scale"]),
+    }
+
+# Maps the __type__ tag to a decoder function
+_DECODERS: dict[str, Callable[[dict], Any]] = {
+    "vec3": _decode_vec3,
+    "quatf": _decode_quatf,
+    "transform": _decode_transform,
+}
+
+
+def _decode(value: Any) -> Any:
+    """
+    Recursively decode a JSON value into its python/USD equivalent.
+    Plain JSON types (str, int, float, bool) are returned as-is.
+    Lists are decoded element-wise.
+    Dicts with a "__type__" key are dispatched to the appropriate decoder.
+    """
+    if isinstance(value, list):
+        return [_decode(v) for v in value]
+    
+    if isinstance(value, dict):
+        type_tag = value.get("__type__")
+        if type_tag is not None:
+            decoder = _DECODERS.get(type_tag)
+            if decoder is None:
+                raise ValueError(f"Unknown type tag: {type_tag}")
+            return decoder(value)
+        
+        # Plain dict -> (timesamples, string keys)
+        return {k: _decode(v) for k, v in value.items()}
+    
+    return value  # str, int, float, bool are returned as-is
+
+
+# Auto-Discovery
+_LIBS = ("primlib", "animlib", "assetlib", "stagelib", "querylib")
+_COLLISION_SENTINEL = object()                  # used to detect if a command is already registered by a previous import
+
+_CMD_TO_DOTTED: dict[str, Any] = {}             # "add_camera" -> "theatre_py.python.primlib.add_camera" | _COLLISION_SENTINEL
+_NAMESPACED:    dict[str, str] = {}             # "primlib.add_camera" -> "theatre_py.python.primlib.add_camera"
+_LOADED:        dict[str, Callable] = {}        # cmd -> resolved <callable> (lazy)
+_COLLISIONS:    dict[str, list[str]] = {}       
+
+
+def _build_index() -> None:
+    """
+    Scan each lib subpackage for dipatchable modules.
+    Does NOT execute module bodies; pkgutil.iter_modules is filesystem-only.
+    """
+    _CMD_TO_DOTTED.clear()
+    _NAMESPACED.clear()
+    _LOADED.clear()
+    _COLLISIONS.clear()
+    
+    # Adding in the external location for the theatre python api.
+    ttr_py_api_loc = os.environ.get("THEATRE_PY_API")#, "C:/theatre/theatre_py")
+    print(f"theatre_dispatch: adding theatre python api location to sys.path: {ttr_py_api_loc}")
+    if not ttr_py_api_loc:
+        raise ValueError("theatre_dispatch: THEATRE_PY_API environment variable is not set")
+
+    if ttr_py_api_loc not in sys.path:
+        sys.path.append(ttr_py_api_loc)
+
+    for lib in _LIBS:
+        try:
+            pkg = importlib.import_module(f"theatre_py.python.{lib}")
+        except ModuleNotFoundError:
+            print(f"theatre_dispatch: warning: could not import library 'theatre_py.python.{lib}'; skipping")
+            continue
+        for modinfo in pkgutil.iter_modules(pkg.__path__):
+            name = modinfo.name
+            if name.startswith("_"):
+                continue
+            dotted = f"theatre_py.python.{lib}.{name}"
+            _NAMESPACED[f"{lib}.{name}"] = dotted
+
+            current = _CMD_TO_DOTTED.get(name)
+            if current is None:
+                _CMD_TO_DOTTED[name] = dotted
+            elif current is _COLLISION_SENTINEL:
+                _COLLISIONS[name].append(dotted)
+            else:
+                _COLLISIONS[name] = [current, dotted]
+                _CMD_TO_DOTTED[name] = _COLLISION_SENTINEL
+
+
+def _resolve(cmd: str) -> Callable:
+    fn = _LOADED.get(cmd)
+    if fn is not None:
+        return fn
+    
+    dotted: Any = _NAMESPACED.get(cmd)
+    if dotted is None:
+        bare = _CMD_TO_DOTTED.get(cmd)
+        if bare is _COLLISION_SENTINEL:
+            candidates = _COLLISIONS.get(cmd, [])
+            raise ValueError(
+                f"theatre_dispatch: ambiguous command '{cmd}'; use 'lib.cmd' form. Candidates: {candidates}"
+            )
+        if bare is None:
+            raise ValueError(f"theatre_dispatch: unknown command '{cmd}'")
+        dotted = bare
+
+    module = importlib.import_module(dotted)
+    fn_name = cmd.split(".")[-1]
+    fn = getattr(module, fn_name, None)
+    if not callable(fn):
+        raise ValueError(f"theatre_dispatch: '{dotted}' does not resolve to a callable '{fn_name}'")
+    _LOADED[cmd] = fn
+    return fn
+
+
+_build_index() 
+
+
+# Auto-generate theatre_api.pyi when any lib modules is newer than the stub.
+# The stub is committed to git; devs see diffs when the surface changes.
+try:
+    from scripts.tools.gen_theatre_api import is_stale, generate as _gen_api
+    if is_stale():
+        _gen_api()
+except Exception as _e:
+    print(f"theatre_dispatch: stub generation skipped: {_e}")
+
+
+def theatre_dispatch(b64_payload: str) -> str:
+    """
+    Decode the base64-encoded JSON payload, dispatch to the appropriate handler, 
+    and return the result as a JSON string.
+    """
+    json_str = base64.b64decode(b64_payload).decode("utf-8")
+    payload = json.loads(json_str)
+
+    cmd = payload["cmd"]
+    args = payload.get("args", [])
+    kwargs = payload.get("kwargs", {})
+
+    # Diagnostic: every call (agent, smoke test, console) shows up in the UE
+    # Python log. Helpful for debugging "what did the agent actually pass?".
+    print(f"[theatre_dispatch] {cmd}  args={args}  kwargs={kwargs}")
+
+    handler = _resolve(cmd)
+
+    decoded_args = [_decode(a) for a in args]
+    decoded_kwargs: dict[str, Any] = {}
+    for k, v in kwargs.items():
+        decoded = _decode(v)
+        if isinstance(v, dict) and v.get("__type__") == "transform":
+            # Transform values expand into loc/rot/scale kwargs
+            decoded_kwargs.update(decoded)
+        else:
+            decoded_kwargs[k] = decoded
+
+    result = handler(*decoded_args, **decoded_kwargs)
+    if result is None:
+        return ""
+    if isinstance(result, str):
+        return result
+    return json.dumps(result)

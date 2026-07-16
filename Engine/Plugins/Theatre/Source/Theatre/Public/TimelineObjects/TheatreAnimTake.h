@@ -1,0 +1,91 @@
+﻿// Fill out your copyright notice in the Description page of Project Settings.
+
+#pragma once
+
+#include "CoreMinimal.h"
+#include "TheatreTakeBase.h"
+#include "StructUtils/InstancedStruct.h"
+#include "UsdWrappers/SdfLayer.h"
+#include "USDIncludesStart.h"
+#include "pxr/usd/sdf/primSpec.h"
+#include "USDIncludesEnd.h"
+#include "TheatreAnimTake.generated.h"
+
+USTRUCT()
+struct FUsdSkelAnimDefinition
+{
+	GENERATED_BODY()
+	
+	pxr::SdfPath AnimPath;
+	
+	pxr::SdfPath AnimParentPath;
+	
+	pxr::SdfPath SkeletonPath;
+};
+
+
+/**
+ * Take to handle animation data from external DCC applications like Maya.
+ * This will also handle mocapped animations. We need the animation to be exported 
+ * in the usd format, but not as a vertex cache; rather, we need the USDSkel/object
+ * animation. As of the MVP, any animation take can only contain one section.
+ */
+UCLASS()
+class THEATRE_API UTheatreAnimTake : public UTheatreTakeBase
+{
+	GENERATED_BODY()
+	
+protected:
+	/* Array of sections in this take */
+	UPROPERTY(EditAnywhere, Category="Takes|Animation")
+	TArray<TInstancedStruct<FTheatreAnimationSection>> Sections;
+		
+	/* Store for the Loaded Animation Layer */
+	UE::FSdfLayer AnimationLayer;
+	
+public:
+	// ~UTheatreTakeBase 
+	virtual int32 GetNumSections() override;
+	virtual int32 AddSection() override;
+	virtual int32 GetTakeLength() override;
+	
+	virtual bool IsTakeEmpty() override;
+	
+	virtual void RemoveSection(int Index) override;
+	virtual void BakeTake() override;
+	virtual void SetCurrentSectionId(int32 NewSectionId) override;
+	virtual void ForEachSection(TFunctionRef<void(const FTheatreSectionBase&)> Fn) const override;
+	
+	virtual FConstStructView GetSection(int32 Index) const override;
+	virtual FStructView GetSectionMutable(int32 Index) override;
+	
+	virtual void Evaluate(FFrameNumber CurrentFrame) const override;
+	
+	virtual void OnTakeFrameUpdated(FFrameNumber OldFrame, FFrameNumber NewFrame) override;
+	
+	virtual void RemoveAnimationPayload() override;
+	
+	virtual const FSlateBrush* GetIcon() const override;
+	
+	virtual void SetTakeActiveState(bool bNewActive) override;
+	
+	virtual void SetTakeUsdPath(const FString& NewUsdPath) override;
+	// ~End UTheatreTakeBase
+	
+public:
+	/* Change the section name */
+	void ModifyName(FName NewName);
+	
+	/* Modify Start Frame */
+	void ModifyStartFrame(FFrameNumber NewStartFrame);
+	
+	/* Activate the current take's animation layer for this particular prim */
+	void ActivateAnimationLayer();
+	
+	/* Deactivate the current take's animation layer for this particular prim */
+	void DeactivateAnimationLayer();
+	
+protected:
+	/* Load the animation layer for stuff like start frame, duration, etc. */
+	bool LoadAnimationLayer();
+};

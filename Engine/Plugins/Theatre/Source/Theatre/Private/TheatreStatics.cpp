@@ -1,0 +1,1001 @@
+// Fill out your copyright notice in the Description page of Project Settings.
+
+
+#include "TheatreStatics.h"
+
+#include "IPythonScriptPlugin.h"
+#include "PythonScriptTypes.h"
+#include "USDStageActor.h"
+#include "Containers/StringConv.h"
+#include "Misc/Base64.h"
+#include "Misc/Paths.h"
+#include "Policies/CondensedJsonPrintPolicy.h"
+#include "Serialization/JsonSerializer.h"
+#include "Serialization/JsonWriter.h"
+
+#include "UnrealUSDWrapper.h"
+#include "USDClassesModule.h"
+#include "USDConversionUtils.h"
+#include "USDErrorUtils.h"
+#include "USDStageActor.h"
+#include "USDStageModule.h"
+#include "USDTypesConversion.h"
+#include "UsdWrappers/SdfLayer.h"
+#include "UsdWrappers/UsdPrim.h"
+#include "UsdWrappers/UsdStage.h"
+#include "Actions/TheatreOpenUsdStage.h"
+#include "Engine/Blueprint.h"
+#include "Editor.h"
+#include "Engine/World.h"
+#include "CineCameraActor.h"
+#include "Selection.h"
+#include "LevelEditorViewport.h"
+#include "ITheatreViewportService.h"
+#include "TheatreStageSettings.h"
+#include "TimelineObjects/TheatreScene.h"
+#include "TimelineObjects/TheatreShots.h"
+
+
+FString UTheatreStatics::TheatreExecutePythonCmd(const FString& PythonCmd, const TArray<FPythonArg>& Args, const TMap<FString, FPythonArg>& KeyArgs)
+{
+	TArray<TSharedPtr<FJsonValue>> JsonArgs;
+	JsonArgs.Reserve(Args.Num());
+	for (const FPythonArg& A : Args)
+	{
+		JsonArgs.Add(A.JsonValue);
+	}
+	
+	TMap<FString, TSharedPtr<FJsonValue>> JsonKeyArgs;
+	for (const auto& Pair : KeyArgs)
+	{
+		JsonKeyArgs.Add(Pair.Key, Pair.Value.JsonValue);
+	}
+	
+	return TheatreExecutePythonCmd_Internal(PythonCmd, JsonArgs, JsonKeyArgs);
+}
+
+
+void UTheatreStatics::AddAssetToStage(const AUsdStageActor* Stage, const FString& AssetType, const FString& AssetCategory, const FString& AssetName,
+	FVector Location)
+{
+	// Return if the stage isn't valid
+	if (!Stage)
+	{
+		UE_LOG(LogTemp, Warning, TEXT("No stage actor found."));
+		return;	
+	}
+
+	// Get the path to the stage
+	const FString StagePath = Stage->GetUsdStage().GetRootLayer().GetRealPath();
+	if (StagePath.IsEmpty())
+	{
+		UE_LOG(LogTemp, Warning, TEXT("No stage provided."));
+		return;
+	}
+
+	// Convert the given arguments to arguments
+	TArray<FPythonArg> Args;
+	Args.Add(FPythonArg::From(StagePath));
+	Args.Add(FPythonArg::From(AssetType));
+	Args.Add(FPythonArg::From(AssetCategory));
+	Args.Add(FPythonArg::From(AssetName));
+	Args.Add(FPythonArg::From(Location));
+
+	// Execute the python command
+	TheatreExecutePythonCmd(TEXT("add_asset"), Args, TMap<FString, FPythonArg>());
+}
+
+void UTheatreStatics::AddCameraToStage(const AUsdStageActor* Stage, FVector Location, FRotator Rotation)
+{
+	// Return if the stage isn't valid
+	if (!Stage)
+	{
+		UE_LOG(LogTemp, Warning, TEXT("No stage actor found."));
+		return;
+	}
+
+	// Get the path to the stage
+	const FString StagePath = Stage->GetUsdStage().GetRootLayer().GetRealPath();
+	if (StagePath.IsEmpty())
+	{
+		UE_LOG(LogTemp, Warning, TEXT("No stage provided."));
+		return;
+	}
+	
+	const FQuat CamQuat = Rotation.Quaternion();
+	//CamQuat = GetUSDOrientation(CamQuat, true);
+
+	// Convert the given arguments to arguments
+	TArray<FPythonArg> Args;
+	Args.Add(FPythonArg::From(StagePath));
+	Args.Add(FPythonArg::From(Location));
+	Args.Add(FPythonArg::From(CamQuat));
+	
+	// Initially, we need to import pxr libraries as we need these to safely call the Gf.Quat
+	FString Cmd = FString::Printf(TEXT("from pxr import Usd, Sdf, UsdGeom, Gf, Vt"));
+	
+	FPythonCommandEx CmdEx;
+	CmdEx.Command = Cmd;
+	CmdEx.ExecutionMode = EPythonCommandExecutionMode::ExecuteStatement;
+
+	const bool bSuccess = IPythonScriptPlugin::Get()->ExecPythonCommandEx(CmdEx);
+	if (!bSuccess)
+	{
+		UE_LOG(LogTemp, Error, TEXT("Failed to execute Python command: from pxr import Usd, Sdf, UsdGeom, Gf, Vt"));
+		return;
+	}
+
+	// Execute the python command
+	TheatreExecutePythonCmd(TEXT("add_camera"), Args, TMap<FString, FPythonArg>());
+}
+
+void UTheatreStatics::AddLightToStage(const AUsdStageActor* Stage, const FString& Type, FVector Location)
+{
+	// Return if the stage isn't valid
+	if (!Stage)
+	{
+		UE_LOG(LogTemp, Warning, TEXT("No stage actor found."));
+		return;
+	}
+
+	// Get the path to the stage
+	const FString StagePath = Stage->GetUsdStage().GetRootLayer().GetRealPath();
+	if (StagePath.IsEmpty())
+	{
+		UE_LOG(LogTemp, Warning, TEXT("No stage provided."));
+		return;
+	}
+
+	// Convert the given arguments to arguments
+	TArray<FPythonArg> Args;
+	Args.Add(FPythonArg::From(StagePath));
+	Args.Add(FPythonArg::From(Type));
+	Args.Add(FPythonArg::From(Location));
+
+	// Execute the python command
+	TheatreExecutePythonCmd(TEXT("add_light"), Args, TMap<FString, FPythonArg>());
+}
+
+void UTheatreStatics::DuplicateSelected(const AUsdStageActor* Stage, TArray<UE::FUsdPrim> SelectedPrims)
+{
+	// Return if the stage isn't valid
+	if (!Stage)
+	{
+		UE_LOG(LogTemp, Warning, TEXT("No stage actor found."));
+		return;	
+	}
+
+	// Get the path to the stage
+	const FString StagePath = Stage->GetUsdStage().GetRootLayer().GetRealPath();
+	if (StagePath.IsEmpty())
+	{
+		UE_LOG(LogTemp, Warning, TEXT("No stage provided."));
+		return;
+	}
+
+	for (UE::FUsdPrim Prim : SelectedPrims)
+	{
+		const FString PrimPath = Prim.GetPrimPath().GetString();
+		
+		TArray<FPythonArg> DupPosArgs;
+		DupPosArgs.Add(FPythonArg::From(StagePath));
+		DupPosArgs.Add(FPythonArg::From(PrimPath));
+		
+		TheatreExecutePythonCmd(TEXT("duplicate_asset"), DupPosArgs, TMap<FString, FPythonArg>());
+	}
+}
+
+
+void UTheatreStatics::DeleteSelected(const AUsdStageActor* Stage, TArray<UE::FUsdPrim> SelectedPrims)
+{
+	// Return if the stage isn't valid
+	if (!Stage)
+	{
+		UE_LOG(LogTemp, Warning, TEXT("No stage actor found."));
+		return;	
+	}
+
+	// Get the path to the stage
+	const FString StagePath = Stage->GetUsdStage().GetRootLayer().GetRealPath();
+	if (StagePath.IsEmpty())
+	{
+		UE_LOG(LogTemp, Warning, TEXT("No stage provided."));
+		return;
+	}
+
+	for (UE::FUsdPrim Prim : SelectedPrims)
+	{
+		const FString PrimPath = Prim.GetPrimPath().GetString();
+		
+		TArray<FPythonArg> DupPosArgs;
+		DupPosArgs.Add(FPythonArg::From(StagePath));
+		DupPosArgs.Add(FPythonArg::From(PrimPath));
+
+		TheatreExecutePythonCmd(TEXT("delete_asset"), DupPosArgs, TMap<FString, FPythonArg>());
+	}
+}
+
+void UTheatreStatics::SaveStage(const AUsdStageActor* Stage)
+{
+	// Return if the stage isn't valid
+	if (!Stage)
+	{
+		UE_LOG(LogTemp, Warning, TEXT("No stage actor found."));
+		return;	
+	}
+
+	// Get the path to the stage
+	const FString StagePath = Stage->GetUsdStage().GetRootLayer().GetRealPath();
+	if (StagePath.IsEmpty())
+	{
+		UE_LOG(LogTemp, Warning, TEXT("No stage provided."));
+		return;
+	}
+
+	TArray<FPythonArg> DupPosArgs;
+	DupPosArgs.Add(FPythonArg::From(StagePath));
+	TheatreExecutePythonCmd(TEXT("save_root_layer"), DupPosArgs, TMap<FString, FPythonArg>());
+}
+
+
+void UTheatreStatics::CreateSceneStage(const FString& StagePath, const FString& EnvironmentName/* = ""*/, const TArray<FString>& Characters/* = TArray<FString>()*/)
+{
+	TArray<FPythonArg> DupPosArgs;
+	DupPosArgs.Add(FPythonArg::From(StagePath));
+	
+	if (!EnvironmentName.IsEmpty())
+		DupPosArgs.Add(FPythonArg::From(EnvironmentName));
+	
+	if (!Characters.IsEmpty())
+		DupPosArgs.Add(FPythonArg::From(Characters));
+	
+	TheatreExecutePythonCmd(TEXT("create_scene_stage"), DupPosArgs, TMap<FString, FPythonArg>());
+
+	OpenStage(StagePath);
+}
+
+
+void UTheatreStatics::OpenStage(const FString& StagePath)
+{
+	FTheatreOpenUsdStage OpenStageAction = FTheatreOpenUsdStage(StagePath);
+	OpenStageAction.Execute();
+}
+
+void UTheatreStatics::AddAnimationToLayer(const FString& LayerPath, const FString& PrimPath, const FString& SkelAnimPath)
+{
+	TArray<FPythonArg> Args;
+	Args.Add(FPythonArg::From(LayerPath));
+	Args.Add(FPythonArg::From(PrimPath));
+	Args.Add(FPythonArg::From(SkelAnimPath));
+	
+	FString RetVal = TheatreExecutePythonCmd(TEXT("load_skel_anim_to_layer"), Args, TMap<FString, FPythonArg>()).Replace(TEXT("'"), TEXT(""));
+}
+
+void UTheatreStatics::UnloadAnimationFromLayer(const FString& LayerPath, const FString& PrimPath)
+{
+	TArray<FPythonArg> Args;
+	Args.Add(FPythonArg::From(LayerPath));
+	Args.Add(FPythonArg::From(PrimPath));
+
+	FString RetVal = TheatreExecutePythonCmd(TEXT("unload_skel_anim_from_layer"), Args, TMap<FString, FPythonArg>()).Replace(TEXT("'"), TEXT(""));
+}
+
+void UTheatreStatics::RemovePayloadFromLayer(const FString& LayerPath, const FString& PrimPath)
+{
+	TArray<FPythonArg> Args;
+	Args.Add(FPythonArg::From(LayerPath));
+	Args.Add(FPythonArg::From(PrimPath));
+	
+	FString RetVal = TheatreExecutePythonCmd(TEXT("remove_payload"), Args, TMap<FString, FPythonArg>()).Replace(TEXT("'"), TEXT(""));
+}
+
+void UTheatreStatics::RemovePayloadFromLayer(const FString& LayerPath, const FString& PrimPath, const FString& AnimPath)
+{
+	TArray<FPythonArg> Args;
+	Args.Add(FPythonArg::From(LayerPath));
+	Args.Add(FPythonArg::From(PrimPath));
+	Args.Add(FPythonArg::From(AnimPath));
+	
+	FString RetVal = TheatreExecutePythonCmd(TEXT("swap_payload"), Args, TMap<FString, FPythonArg>()).Replace(TEXT("'"), TEXT(""));
+}
+
+FString UTheatreStatics::SaveAnimationForPrim(const FString& StagePath, const FString& LayerPath, const FString& PrimPath,
+	const TMap<int32, FVector> LocKeys, const TMap<int32, FQuat> OrientKeys, const TMap<int32, float> FocusKeys, const FString TakeType /* = FString("anim")*/)
+{
+	// Convert the given arguments to python arguments. Order must match
+	// save_animation(stage_path, layout_layer_path, prim_path, t_anim_data,
+	// r_anim_data, f_anim_data, prefix).
+	TArray<FPythonArg> Args;
+	Args.Add(FPythonArg::From(StagePath));
+	Args.Add(FPythonArg::From(LayerPath));
+	Args.Add(FPythonArg::From(PrimPath));
+	Args.Add(FPythonArg::From(LocKeys));
+	Args.Add(FPythonArg::From(OrientKeys));
+	Args.Add(FPythonArg::From(FocusKeys));
+	Args.Add(FPythonArg::From(TakeType));
+
+	// Initially, we need to import pxr libraries as we need these to safely call the Gf.Quat
+	FString Cmd = FString::Printf(TEXT("from pxr import Usd, Sdf, UsdGeom, Gf, Vt"));
+
+	FPythonCommandEx CmdEx;
+	CmdEx.Command = Cmd;
+	CmdEx.ExecutionMode = EPythonCommandExecutionMode::ExecuteStatement;
+
+	const bool bSuccess = IPythonScriptPlugin::Get()->ExecPythonCommandEx(CmdEx);
+	if (!bSuccess)
+	{
+		UE_LOG(LogTemp, Error, TEXT("Failed to execute Python command: from pxr import Usd, Sdf, UsdGeom, Gf, Vt"));
+		return FString();
+	}
+
+	// Execute the python command — returns the absolute path to the created take file.
+	// EvaluateStatement hands back the Python repr of the path, e.g. 'C:\\foo\\bar.usda'
+	// — single-quote-wrapped with backslashes escaped. Strip the wrapping quote (single
+	// OR double) and normalize separators, otherwise the spurious quotes + doubled '\\'
+	// get stored in TakeFilePath and later break the sublayer relpath match in
+	// deactivate_take (the take never gets removed from the layout).
+	FString TakePath = TheatreExecutePythonCmd(TEXT("save_animation"), Args, TMap<FString, FPythonArg>());
+	TakePath.TrimStartAndEndInline();
+	if ((TakePath.StartsWith(TEXT("'")) && TakePath.EndsWith(TEXT("'"))) ||
+		(TakePath.StartsWith(TEXT("\"")) && TakePath.EndsWith(TEXT("\""))))
+	{
+		TakePath = TakePath.Mid(1, TakePath.Len() - 2);
+	}
+	FPaths::NormalizeFilename(TakePath);       // '\' -> '/', collapsing the escaped '\\' to '//'
+	FPaths::RemoveDuplicateSlashes(TakePath);  // '//' -> '/'
+	return TakePath;
+}
+
+
+FString UTheatreStatics::CreateAnimTake(const FString& LayoutLayerPath, const FString& PrimPath, const FString& AnimFilePath)
+{
+	TArray<FPythonArg> Args;
+	Args.Add(FPythonArg::From(LayoutLayerPath));
+	Args.Add(FPythonArg::From(PrimPath));
+	Args.Add(FPythonArg::From(AnimFilePath));
+
+	FString TakePath = TheatreExecutePythonCmd(TEXT("create_anim_take"), Args, TMap<FString, FPythonArg>());
+	if (TakePath.StartsWith(TEXT("\"")) && TakePath.EndsWith(TEXT("\"")))
+		TakePath = TakePath.Mid(1, TakePath.Len() - 2);
+	return TakePath;
+}
+
+
+void UTheatreStatics::ActivateTake(const FString& LayoutLayerPath, const FString& TakeFilePath)
+{
+	TArray<FPythonArg> Args;
+	Args.Add(FPythonArg::From(LayoutLayerPath));
+	Args.Add(FPythonArg::From(TakeFilePath));
+	TheatreExecutePythonCmd(TEXT("activate_take"), Args, TMap<FString, FPythonArg>());
+}
+
+
+void UTheatreStatics::DeactivateTake(const FString& LayoutLayerPath, const FString& TakeFilePath)
+{
+	TArray<FPythonArg> Args;
+	Args.Add(FPythonArg::From(LayoutLayerPath));
+	Args.Add(FPythonArg::From(TakeFilePath));
+	TheatreExecutePythonCmd(TEXT("deactivate_take"), Args, TMap<FString, FPythonArg>());
+}
+
+void UTheatreStatics::RemovePrimLayerFromParentLayer(const FString& ParentLayerPath, const FString& PrimPath)
+{
+	// Convert the given args to PythonArgs
+	TArray<FPythonArg> Args;
+	Args.Add(FPythonArg::From(ParentLayerPath));
+	Args.Add(FPythonArg::From(PrimPath));
+	
+	FString RetVal = TheatreExecutePythonCmd(TEXT("remove_sublayer"), Args, TMap<FString, FPythonArg>());
+}
+
+FString UTheatreStatics::GetTypeForAsset(const FString& AssetType)
+{
+	// Convert the given arguments to arguments
+	TArray<FPythonArg> Args;
+	Args.Add(FPythonArg::From(AssetType));
+
+	// Execute the python command
+	return TheatreExecutePythonCmd(TEXT("get_type_for_asset"), Args, TMap<FString, FPythonArg>()).Replace(TEXT("'"), TEXT(""));
+}
+
+FString UTheatreStatics::GetAssetPath(const FString& Category, const FString& Type, const FString& AssetName)
+{
+	// Convert the given arguments to arguments
+	TArray<FPythonArg> Args;
+	Args.Add(FPythonArg::From(FPlatformMisc::GetEnvironmentVariable(TEXT("MVL_PROJECT"))));
+	Args.Add(FPythonArg::From(Category));
+	Args.Add(FPythonArg::From(Type));
+	Args.Add(FPythonArg::From(AssetName));
+
+	// Execute the python command
+	return TheatreExecutePythonCmd(TEXT("get_asset_path"), Args, TMap<FString, FPythonArg>()).Replace(TEXT("'"), TEXT("")).Replace(TEXT("\""), TEXT(""));
+}
+
+FString UTheatreStatics::GetAssetDetails()
+{
+	// Run the fetch assets script to get a string representation of the assets on the db
+	return TheatreExecutePythonCmd(TEXT("fetch_assets"), TArray<FPythonArg>(), TMap<FString, FPythonArg>());
+}
+
+TArray<FString> UTheatreStatics::ListPrimsOnStage(const FString& StagePath, const FString& PathPrefix, const FString& TypeName)
+{
+	TArray<FPythonArg> Args;
+	Args.Add(FPythonArg::From(StagePath));
+
+	TMap<FString, FPythonArg> KwArgs;
+	KwArgs.Add(TEXT("path_prefix"), FPythonArg::From(PathPrefix));
+	if (!TypeName.IsEmpty())
+		KwArgs.Add(TEXT("type_name"), FPythonArg::From(TypeName));
+
+	FString ResultJson = TheatreExecutePythonCmd(TEXT("list_prims"), Args, KwArgs);
+
+	// EvaluateStatement wraps string return values in single quotes — strip them.
+	if (ResultJson.StartsWith(TEXT("'")) && ResultJson.EndsWith(TEXT("'")))
+		ResultJson = ResultJson.Mid(1, ResultJson.Len() - 2);
+
+	TArray<FString> Prims;
+	TArray<TSharedPtr<FJsonValue>> JsonArray;
+	TSharedRef<TJsonReader<>> Reader = TJsonReaderFactory<>::Create(ResultJson);
+	if (FJsonSerializer::Deserialize(Reader, JsonArray))
+	{
+		for (const TSharedPtr<FJsonValue>& Val : JsonArray)
+		{
+			FString Path;
+			if (Val->TryGetString(Path) && !Path.IsEmpty())
+				Prims.Add(Path);
+		}
+	}
+	return Prims;
+}
+
+
+TArray<FString> UTheatreStatics::GetCategoriesForType(const FString& AssetType)
+{
+	TArray<FPythonArg> Args;
+	Args.Add(FPythonArg::From(AssetType));
+
+	FString ResultJson = TheatreExecutePythonCmd(TEXT("fetch_categories_for_type"), Args, TMap<FString, FPythonArg>());
+	
+	if (ResultJson.StartsWith(TEXT("'")) && ResultJson.EndsWith(TEXT("'")))
+		ResultJson = ResultJson.Mid(1, ResultJson.Len() - 2);
+
+	TArray<FString> Categories;
+	TArray<TSharedPtr<FJsonValue>> JsonArray;
+	TSharedRef<TJsonReader<>> Reader = TJsonReaderFactory<>::Create(ResultJson);
+	if (FJsonSerializer::Deserialize(Reader, JsonArray))
+	{
+		for (const TSharedPtr<FJsonValue>& Val : JsonArray)
+		{
+			FString Cat;
+			if (Val->TryGetString(Cat))
+				Categories.Add(Cat);
+		}
+	}
+	return Categories;
+}
+
+TArray<FString> UTheatreStatics::GetAssetsForType(const FString& AssetType)
+{
+	TArray<FPythonArg> Args;
+	Args.Add(FPythonArg::From(AssetType));
+
+	FString ResultJson = TheatreExecutePythonCmd(TEXT("fetch_assets_for_type"), Args, TMap<FString, FPythonArg>());
+	
+	if (ResultJson.StartsWith(TEXT("'")) && ResultJson.EndsWith(TEXT("'")))
+		ResultJson = ResultJson.Mid(1, ResultJson.Len() - 2);
+
+	TArray<FString> Assets;
+	TArray<TSharedPtr<FJsonValue>> JsonArray;
+	TSharedRef<TJsonReader<>> Reader = TJsonReaderFactory<>::Create(ResultJson);
+	if (FJsonSerializer::Deserialize(Reader, JsonArray))
+	{
+		for (const TSharedPtr<FJsonValue>& Val : JsonArray)
+		{
+			FString Cat;
+			if (Val->TryGetString(Cat))
+				Assets.Add(Cat);
+		}
+	}
+	return Assets;
+}
+
+AActor* UTheatreStatics::SpawnActorFromBlueprint(const AUsdStageActor* Stage, const FString& PrimPath, const FString& BlueprintPath)
+{
+	if (PrimPath.IsEmpty())
+		return nullptr;
+	
+	if (BlueprintPath.IsEmpty())
+		return nullptr;
+	
+	if (!Stage)
+		return nullptr;
+	
+	if (!GEditor)
+		return nullptr;
+	
+	UWorld* EditorWorld = GEditor->GetEditorWorldContext().World();
+	if (!EditorWorld)
+	{
+		UE_LOG(LogTemp, Error, TEXT("EditorWorld is NULL"));
+		return nullptr;
+	}
+	
+	TSet<USceneComponent*> SelectedComponents;
+	if (USceneComponent* GenComp = Stage->GetGeneratedComponent(PrimPath))
+	{
+		SelectedComponents.Add(GenComp);
+	}
+	
+	TSet<AActor*> SelectedActors;
+	for (TSet<USceneComponent*>::TIterator It(SelectedComponents); It; ++It)
+	{
+		if (AActor* Owner = (*It)->GetOwner())
+		{
+			// We always need the parent actor of the component to be selected
+			SelectedActors.Add(Owner);
+
+			// If we're going to select a root component, select the actor instead. This is useful
+			// because if we later press "F" to focus on the prim, having the actor selected will use the entire
+			// actor's bounding box and focus on something. If all we have selected is an empty scene component
+			// however, the camera won't focus on anything
+			if (*It == Owner->GetRootComponent())
+			{
+				It.RemoveCurrent();
+			}
+		}
+	}
+	if (SelectedActors.IsEmpty())
+		return nullptr;
+	
+	// Get the USD Generated Actor	
+	TArray<AActor*> ProxyActors = SelectedActors.Array();
+	AActor* ProxyActor = ProxyActors[0];
+	if (!ProxyActor)
+		return nullptr;
+	
+	// Load the blueprint asset
+	UBlueprint* Blueprint = LoadObject<UBlueprint>(nullptr, *BlueprintPath);
+	if (!Blueprint)
+	{
+		UE_LOG(LogTemp, Error, TEXT("Failed to load Blueprint %s."), *BlueprintPath);
+		return nullptr;
+	}
+	
+	if (!Blueprint->GeneratedClass)
+	{
+		UE_LOG(LogTemp, Error, TEXT("Blueprint has no generated class %s"), *BlueprintPath);
+		return nullptr;
+	}
+	
+	// Spawn Parameters
+	FActorSpawnParameters SpawnParams;
+	SpawnParams.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+	SpawnParams.bNoFail = true;
+	
+	// Spawn the actor
+	AActor* SpawnedActor = EditorWorld->SpawnActor<AActor>(
+		Blueprint->GeneratedClass,
+		ProxyActor->GetActorLocation(),
+		ProxyActor->GetActorRotation(),
+		SpawnParams
+	);
+	if (!SpawnedActor)
+	{
+		UE_LOG(LogTemp, Error, TEXT("Failed to SpawnActor %s."), *BlueprintPath);
+		return nullptr;
+	}
+	
+	// For now, we will be trying to sett a property called "LinkedPrim" on the spawned actor.
+	// This is an FString Property; but we could always set others this way too. 
+	// Need to generalize this
+	FProperty* LinkedPrimProp = SpawnedActor->GetClass()->FindPropertyByName(TEXT("LinkedPrim"));
+	if (LinkedPrimProp)
+	{
+		if (FStrProperty* StrProp = CastField<FStrProperty>(LinkedPrimProp))
+		{
+			StrProp->SetPropertyValue_InContainer(SpawnedActor, PrimPath);
+		}
+	}
+	
+	// Hide the ProxyActor
+	ProxyActor->SetHidden(true);
+	return SpawnedActor;
+}
+
+FVector UTheatreStatics::GetUSDVector(const FVector& InVector)
+{
+	return FVector(InVector.X, -InVector.Y, InVector.Z);
+}
+
+
+FQuat UTheatreStatics::GetUSDOrientation(const FQuat& InQuat, bool bIsCamera/*=false*/)
+{
+	// UE Camera basis in world:
+	const FVector UEFwd = InQuat.GetForwardVector();
+	const FVector UEUp = InQuat.GetUpVector();
+			
+	// Convert into USD Scene basis
+	const FVector Fwd = FVector(UEFwd.X, -UEFwd.Y, UEFwd.Z).GetSafeNormal();
+	const FVector Up = FVector(UEUp.X, -UEUp.Y, UEUp.Z).GetSafeNormal();
+	
+	FMatrix M = FMatrix::Identity;
+	
+	if (bIsCamera)
+	{
+		// USD Camera Convention
+		// local -Z = forward
+		// local +Y = up
+		// local +X = right
+		const FVector ZAxis = (-Fwd).GetSafeNormal();
+		const FVector XAxis = FVector::CrossProduct(Fwd, Up).GetSafeNormal(); // right
+		const FVector YAxis = FVector::CrossProduct(ZAxis, XAxis).GetSafeNormal();
+			
+		// Build UE matrix from basis vectors
+		M.SetAxis(0, XAxis);
+		M.SetAxis(1, YAxis);
+		M.SetAxis(2, ZAxis);
+	}
+	else
+	{
+		// Get the UE Basis Vectors
+		const FVector XAxis = GetUSDVector(InQuat.GetAxisX()).GetSafeNormal();
+		const FVector YAxis = GetUSDVector(InQuat.GetAxisY()).GetSafeNormal();
+		const FVector ZAxis = GetUSDVector(InQuat.GetAxisZ()).GetSafeNormal();
+		
+		// Build the UE matrix from basis vectors
+		M.SetAxis(0, XAxis);
+		M.SetAxis(1, YAxis);
+		M.SetAxis(2, ZAxis);
+	}
+	
+	return FQuat(M);
+}
+
+bool UTheatreStatics::IsCameraPrim(const FString& PrimPath, const AUsdStageActor* StageActor)
+{
+	if (!StageActor)
+	{
+		IUsdStageModule& UsdStageModule = FModuleManager::GetModuleChecked<IUsdStageModule>(TEXT("USDStage"));
+		StageActor = &UsdStageModule.GetUsdStageActor(IUsdClassesModule::GetCurrentWorld());
+	}
+	const UE::FUsdPrim UsdPrim = StageActor ? StageActor->GetUsdStage().GetPrimAtPath(UE::FSdfPath(*PrimPath)) : UE::FUsdPrim();
+	
+	return UsdPrim.IsValid() ? UsdPrim.IsA(TEXT("Camera")) : false;
+}
+
+void UTheatreStatics::CycleCamera(bool bForward)
+{
+	IUsdStageModule& UsdStageModule = FModuleManager::GetModuleChecked<IUsdStageModule>(TEXT("USDStage"));
+	AUsdStageActor* StageActor = &UsdStageModule.GetUsdStageActor(IUsdClassesModule::GetCurrentWorld());
+	if (!IsValid(StageActor)) return;
+
+	const FString StagePath = StageActor->RootLayer.FilePath;
+	TArray<FString> AllPrims = ListPrimsOnStage(StagePath);
+
+	TArray<FString> CameraPrims;
+	for (const FString& PrimPath : AllPrims)
+	{
+		if (IsCameraPrim(PrimPath, StageActor))
+			CameraPrims.Add(PrimPath);
+	}
+
+	if (CameraPrims.IsEmpty()) return;
+
+	CameraPrims.Sort();
+
+	TArray<ACineCameraActor*> CameraActors;
+	for (const FString& PrimPath : CameraPrims)
+	{
+		if (USceneComponent* Comp = StageActor->GetGeneratedComponent(PrimPath))
+		{
+			if (ACineCameraActor* Cam = Cast<ACineCameraActor>(Comp->GetOwner()))
+				CameraActors.Add(Cam);
+		}
+	}
+
+	if (CameraActors.IsEmpty()) return;
+
+	int32 CurrentIndex = INDEX_NONE;
+	for (int32 i = 0; i < CameraActors.Num(); ++i)
+	{
+		if (GEditor->GetSelectedActors()->IsSelected(CameraActors[i]))
+		{
+			CurrentIndex = i;
+			break;
+		}
+	}
+
+	const int32 N = CameraActors.Num();
+	const int32 NextIndex = (CurrentIndex == INDEX_NONE) ? 0 : (CurrentIndex + (bForward ? 1 : -1) + N) % N;
+
+	GEditor->SelectNone(false, true);
+	GEditor->SelectActor(CameraActors[NextIndex], true, true);
+}
+
+void UTheatreStatics::CyclePilotCamera(bool bForward)
+{
+	// Camera pilot runs through the launcher's viewport-handle bus (PATH B), not the Level
+	// Editor's global viewport client (null in the Theatre.exe shell).
+	ITheatreViewportService* ViewportService = GetTheatreViewportService();
+	if (!ViewportService) return;
+
+	ACineCameraActor* CurrentCamera = Cast<ACineCameraActor>(ViewportService->GetPilotActor());
+	if (!CurrentCamera) return;
+
+	IUsdStageModule& UsdStageModule = FModuleManager::GetModuleChecked<IUsdStageModule>(TEXT("USDStage"));
+	AUsdStageActor* StageActor = &UsdStageModule.GetUsdStageActor(IUsdClassesModule::GetCurrentWorld());
+	if (!IsValid(StageActor)) return;
+
+	const FString CurrentPrim = StageActor->GetSourcePrimPath(CurrentCamera);
+
+	TArray<FString> AllPrims = ListPrimsOnStage(StageActor->RootLayer.FilePath);
+	TArray<FString> CameraPrims;
+	for (const FString& PrimPath : AllPrims)
+	{
+		if (IsCameraPrim(PrimPath, StageActor))
+			CameraPrims.Add(PrimPath);
+	}
+
+	if (CameraPrims.IsEmpty()) return;
+	CameraPrims.Sort();
+
+	const int32 CurrentIndex = CameraPrims.IndexOfByKey(CurrentPrim);
+	if (CurrentIndex == INDEX_NONE) return;
+
+	const int32 N = CameraPrims.Num();
+	const int32 NextIndex = (CurrentIndex + (bForward ? 1 : -1) + N) % N;
+
+	if (USceneComponent* Comp = StageActor->GetGeneratedComponent(CameraPrims[NextIndex]))
+	{
+		if (ACineCameraActor* NextCamera = Cast<ACineCameraActor>(Comp->GetOwner()))
+		{
+			// Keep editor selection in sync with the piloted camera, so the camera being piloted is
+			// also the selected one (the controller input handler is registered on selection).
+			if (GEditor)
+			{
+				GEditor->SelectNone(false, true);
+				GEditor->SelectActor(NextCamera, true, true);
+			}
+
+			// PATH B: pilot the next camera through the bus (drives the shell viewport's view
+			// transform to follow the CineCamera each tick).
+			ViewportService->SetPilotActor(NextCamera);
+		}
+	}
+}
+
+void UTheatreStatics::EnterCameraPilot()
+{
+	ACineCameraActor* TargetCamera = nullptr;
+	
+	for (FSelectionIterator It(*GEditor->GetSelectedActors()); It; ++It)
+	{
+		if (ACineCameraActor* Cam = Cast<ACineCameraActor>(*It))
+		{
+			TargetCamera = Cam;
+			break;
+		}
+	}
+
+	if (!TargetCamera)
+	{
+		IUsdStageModule& UsdStageModule = FModuleManager::GetModuleChecked<IUsdStageModule>(TEXT("USDStage"));
+		AUsdStageActor* StageActor = &UsdStageModule.GetUsdStageActor(IUsdClassesModule::GetCurrentWorld());
+		if (!IsValid(StageActor)) return;
+
+		TArray<FString> AllPrims = ListPrimsOnStage(StageActor->RootLayer.FilePath);
+
+		TArray<FString> CameraPrims;
+		for (const FString& PrimPath : AllPrims)
+		{
+			if (IsCameraPrim(PrimPath, StageActor))
+				CameraPrims.Add(PrimPath);
+		}
+
+		if (CameraPrims.IsEmpty()) return;
+		CameraPrims.Sort();
+
+		if (USceneComponent* Comp = StageActor->GetGeneratedComponent(CameraPrims[0]))
+			TargetCamera = Cast<ACineCameraActor>(Comp->GetOwner());
+	}
+
+	ITheatreViewportService* ViewportService = GetTheatreViewportService();
+	if (!TargetCamera || !ViewportService) return;
+
+	// Ensure the piloted camera is also the selected actor: the controller input handler is
+	// registered on camera selection, so without this the user couldn't drive a camera they
+	// entered pilot on while nothing was selected. Harmless if it's already the selection.
+	if (GEditor && !GEditor->GetSelectedActors()->IsSelected(TargetCamera))
+	{
+		GEditor->SelectNone(false, true);
+		GEditor->SelectActor(TargetCamera, true, true);
+	}
+
+	// PATH B: lock the shell viewport to the camera through the bus.
+	ViewportService->SetPilotActor(TargetCamera);
+}
+
+void UTheatreStatics::ExitCameraPilot()
+{
+	ITheatreViewportService* ViewportService = GetTheatreViewportService();
+	if (!ViewportService) return;
+
+	ACineCameraActor* PilotedCamera = Cast<ACineCameraActor>(ViewportService->GetPilotActor());
+
+	ViewportService->ClearPilotActor();
+
+	if (PilotedCamera && GEditor)
+	{
+		GEditor->SelectNone(false, true);
+		GEditor->SelectActor(PilotedCamera, true, true);
+	}
+}
+
+void UTheatreStatics::RefreshStage(AUsdStageActor* Stage)
+{
+	if (!Stage)
+		return;
+	
+	const FString RootLayerPath = Stage->GetUsdStage().GetRootLayer().GetRealPath();
+	if (RootLayerPath.IsEmpty())
+		return;
+	
+	Stage->SetRootLayer(RootLayerPath);
+}
+
+void UTheatreStatics::EnterShotDesign(const FString& StagePath)
+{
+	TArray<FPythonArg> Args;
+	Args.Add(FPythonArg::From(StagePath));
+	TheatreExecutePythonCmd(TEXT("enter_shot_design"), Args, TMap<FString, FPythonArg>());
+}
+
+void UTheatreStatics::ExitShotDesign(const FString& StagePath)
+{
+	TArray<FPythonArg> Args;
+	Args.Add(FPythonArg::From(StagePath));
+	TheatreExecutePythonCmd(TEXT("exit_shot_design"), Args, TMap<FString, FPythonArg>());
+}
+
+void UTheatreStatics::AddShotClip(const FString& SceneRootPath, const FString& ShotName, float MasterStart, float ShotStart, float ShotEnd)
+{
+	TArray<FPythonArg> Args;
+	Args.Add(FPythonArg::From(SceneRootPath));
+	Args.Add(FPythonArg::From(ShotName));
+	Args.Add(FPythonArg::From(MasterStart));
+	Args.Add(FPythonArg::From(ShotStart));
+	Args.Add(FPythonArg::From(ShotEnd));
+	TheatreExecutePythonCmd(TEXT("add_shot_clip"), Args, TMap<FString, FPythonArg>());
+}
+
+void UTheatreStatics::EnterShot(const FString& StagePath, const FString& ShotName)
+{
+	TArray<FPythonArg> Args;
+	Args.Add(FPythonArg::From(StagePath));
+	Args.Add(FPythonArg::From(ShotName));
+	TheatreExecutePythonCmd(TEXT("enter_shot"), Args, TMap<FString, FPythonArg>());
+}
+
+void UTheatreStatics::ExitShot(const FString& StagePath, const FString& ShotName, float MasterStart, float ShotStart, float ShotEnd)
+{
+	TArray<FPythonArg> Args;
+	Args.Add(FPythonArg::From(StagePath));
+	Args.Add(FPythonArg::From(ShotName));
+	Args.Add(FPythonArg::From(MasterStart));
+	Args.Add(FPythonArg::From(ShotStart));
+	Args.Add(FPythonArg::From(ShotEnd));
+	TheatreExecutePythonCmd(TEXT("exit_shot"), Args, TMap<FString, FPythonArg>());
+}
+
+FString UTheatreStatics::UpdateMasterClips(const UTheatreScene* Scene)
+{
+	if (!Scene)
+		return FString();
+	
+	const UTheatreStageSettings* StageSettings = GetDefault<UTheatreStageSettings>();
+	const FString ProjRoot = StageSettings->RootPath.Path;
+	const FString Proj = FPlatformMisc::GetEnvironmentVariable(TEXT("MVL_PROJECT"));
+	const FString SeqName = FPlatformMisc::GetEnvironmentVariable(TEXT("MVL_SCOPE"));
+	
+	if (ProjRoot.IsEmpty() || Proj.IsEmpty() || SeqName.IsEmpty())
+	{
+		UE_LOG(LogTemp, Error, TEXT("UpdateMasterClips: missing env vars: MVL_PROJ_ROOT / MVL_PROJECT / MVL_SCOPE"))
+		return FString();
+	}
+	
+	// Build the shots JSON array
+	// Recompute master frame offsets from ShotDuration - do NOT use Shot->StartFrame
+	TArray<TSharedPtr<FJsonValue>> ShotArray;
+	int32 MasterOffset = 0;
+	const float FrameRate = 24.0f;
+	
+	for (const UTheatreShots* Shot : Scene->GetShots())
+	{
+		if (!Shot)
+			continue;
+		
+		const int32 DurationFrames = (int32)(Shot->ShotDuration * FrameRate);
+
+		// UsdStagePath may have been stored with surrounding double-quote chars if it came
+		// from a Python EvaluateStatement return without quote-stripping. Remove them.
+		FString ShotPath = Shot->UsdStagePath;
+		if (ShotPath.StartsWith(TEXT("\"")) && ShotPath.EndsWith(TEXT("\"")))
+			ShotPath = ShotPath.Mid(1, ShotPath.Len() - 2);
+		FPaths::NormalizeFilename(ShotPath);
+
+		TSharedPtr<FJsonObject> ShotObj = MakeShared<FJsonObject>();
+		ShotObj->SetStringField(TEXT("path"), ShotPath);
+		ShotObj->SetNumberField(TEXT("master_start"), static_cast<double>(MasterOffset));
+		ShotObj->SetNumberField(TEXT("shot_start"), static_cast<double>(Shot->ShotStartFrame.Value));
+		ShotObj->SetNumberField(TEXT("shot_end"), static_cast<double>(Shot->GetEndFrame().Value));
+		
+		ShotArray.Add(MakeShared<FJsonValueObject>(ShotObj));
+		MasterOffset += DurationFrames;
+	}
+	
+	TArray<FPythonArg> Args;
+	Args.Add(FPythonArg::From(ProjRoot));
+	Args.Add(FPythonArg::From(Proj));
+	Args.Add(FPythonArg::From(SeqName));
+	Args.Add(FPythonArg::FromJson(MakeShared<FJsonValueArray>(ShotArray)));
+	
+	FString Result = TheatreExecutePythonCmd(TEXT("update_master_clips"), Args, {});
+	if (Result.StartsWith(TEXT("\"")) && Result.EndsWith(TEXT("\"")))
+		Result = Result.Mid(1, Result.Len() - 2);
+
+	return Result; 
+}
+
+FString UTheatreStatics::TheatreExecutePythonCmd_Internal(const FString& PythonCmd, const TArray<TSharedPtr<FJsonValue>>& Args, const TMap<FString, TSharedPtr<FJsonValue>>& KeyArgs)
+{
+	if (!IPythonScriptPlugin::Get())
+	{
+		UE_LOG(LogTemp, Error, TEXT("PythonScriptPlugin not loaded."));
+		return FString::Printf(TEXT(""));
+	}
+	
+	// Build the JSON payload
+	TSharedRef<FJsonObject> Payload = MakeShared<FJsonObject>();
+	Payload->SetStringField(TEXT("cmd"), *PythonCmd);
+	Payload->SetArrayField(TEXT("args"), Args);
+	
+	TSharedRef<FJsonObject> KwargsObject = MakeShared<FJsonObject>();
+	for (const auto& Pair : KeyArgs)
+	{
+		KwargsObject->SetField(Pair.Key, Pair.Value);
+	}
+	
+	FString JsonStr;
+	{
+		TSharedRef<TJsonWriter<TCHAR, TCondensedJsonPrintPolicy<TCHAR>>> Writer = 
+			TJsonWriterFactory<TCHAR, TCondensedJsonPrintPolicy<TCHAR>>::Create(&JsonStr);
+		FJsonSerializer::Serialize(Payload, Writer);
+	}
+	
+	// Base64Encode the JSON payload - makes it safe to embed in any python string literal
+	FTCHARToUTF8 Utf8Converter(*JsonStr);
+	const TArray<uint8> Utf8Bytes(
+		reinterpret_cast<const uint8*>(Utf8Converter.Get()),
+		Utf8Converter.Length()
+	);
+	
+	const FString B64Payload = FBase64::Encode(Utf8Bytes);
+	
+	// Call the single python dispatcher entry point
+	const FString Cmd = FString::Printf(TEXT("theatre_dispatch('%s')"), *B64Payload);
+	
+	FPythonCommandEx CmdEx;
+	CmdEx.Command = Cmd;
+	CmdEx.ExecutionMode = EPythonCommandExecutionMode::EvaluateStatement;
+	
+	const bool bSuccess = IPythonScriptPlugin::Get()->ExecPythonCommandEx(CmdEx);
+	if (!bSuccess)
+	{
+		UE_LOG(LogTemp, Error, TEXT("TheatreDispatch Failed - cmd: %s payload %s"), *PythonCmd, *JsonStr);
+		return FString::Printf(TEXT(""));
+	}
+	
+	// Command Result is a plain string from python's str() / json.dumps().
+	// No need to strip surrounding quotes
+	return CmdEx.CommandResult;
+}

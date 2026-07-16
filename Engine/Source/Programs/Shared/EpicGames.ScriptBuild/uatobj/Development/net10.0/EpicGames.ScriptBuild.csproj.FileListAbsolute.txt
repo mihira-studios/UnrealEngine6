@@ -1,0 +1,14 @@
+C:\dev\UnrealEngine\Engine\Source\Programs\Shared\EpicGames.ScriptBuild\uatbin\Development\net10.0\selenium-manager\linux\selenium-manager
+C:\dev\UnrealEngine\Engine\Source\Programs\Shared\EpicGames.ScriptBuild\uatbin\Development\net10.0\selenium-manager\macos\selenium-manager
+C:\dev\UnrealEngine\Engine\Source\Programs\Shared\EpicGames.ScriptBuild\uatbin\Development\net10.0\selenium-manager\windows\selenium-manager.exe
+C:\dev\UnrealEngine\Engine\Source\Programs\Shared\EpicGames.ScriptBuild\uatbin\Development\net10.0\EpicGames.ScriptBuild.deps.json
+C:\dev\UnrealEngine\Engine\Source\Programs\Shared\EpicGames.ScriptBuild\uatbin\Development\net10.0\EpicGames.ScriptBuild.dll
+C:\dev\UnrealEngine\Engine\Source\Programs\Shared\EpicGames.ScriptBuild\uatbin\Development\net10.0\EpicGames.ScriptBuild.pdb
+C:\dev\UnrealEngine\Engine\Source\Programs\Shared\EpicGames.ScriptBuild\uatobj\Development\net10.0\EpicGames.ScriptBuild.csproj.AssemblyReference.cache
+C:\dev\UnrealEngine\Engine\Source\Programs\Shared\EpicGames.ScriptBuild\uatobj\Development\net10.0\EpicGames.ScriptBuild.GeneratedMSBuildEditorConfig.editorconfig
+C:\dev\UnrealEngine\Engine\Source\Programs\Shared\EpicGames.ScriptBuild\uatobj\Development\net10.0\EpicGames.ScriptBuild.csproj.CoreCompileInputs.cache
+C:\dev\UnrealEngine\Engine\Source\Programs\Shared\EpicGames.ScriptBuild\uatobj\Development\net10.0\EpicGames.ScriptBuild.sourcelink.json
+C:\dev\UnrealEngine\Engine\Source\Programs\Shared\EpicGames.ScriptBuild\uatobj\Development\net10.0\EpicGames.ScriptBuild.dll
+C:\dev\UnrealEngine\Engine\Source\Programs\Shared\EpicGames.ScriptBuild\uatobj\Development\net10.0\refint\EpicGames.ScriptBuild.dll
+C:\dev\UnrealEngine\Engine\Source\Programs\Shared\EpicGames.ScriptBuild\uatobj\Development\net10.0\EpicGames.ScriptBuild.pdb
+C:\dev\UnrealEngine\Engine\Source\Programs\Shared\EpicGames.ScriptBuild\uatobj\Development\net10.0\ref\EpicGames.ScriptBuild.dll

@@ -1,0 +1,29 @@
+{
+  "name": "ollie",
+  "llm": {
+    "provider": "anthropic",
+    "model": "claude-sonnet-4-6",
+    "api_key_source": "file:.theatre_api_key",
+    "temperature": 0.0,
+    "max_tokens": 4096
+  },
+  "allow": [
+    "primlib.set_time_sampled_attr",
+    "primlib.set_xform_op_order",
+    "primlib.build_prim_hierarchy_over",
+    "primlib.animate_prim_lookat",
+    "animlib.save_animation",
+    "animlib.create_anim_take",
+    "animlib.next_take_version",
+    "animlib.activate_take",
+    "animlib.deactivate_take",
+    "animlib.list_takes_for_prim",
+    "animlib.get_active_take",
+    "stagelib.set_edit_target",
+    "stagelib.save_root_layer",
+    "querylib.get_scene_snapshot",
+    "querylib.refresh_scene_snapshot"
+  ],
+  "can_ask_user": false,
+  "confidence_threshold": 0.5
+}

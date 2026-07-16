@@ -1,0 +1,266 @@
+﻿// Fill out your copyright notice in the Description page of Project Settings.
+
+
+#include "TimelineObjects/TheatreAnimTake.h"
+
+#include "USDStageActor.h"
+#include "UsdWrappers/UsdStage.h"
+#include "UsdWrappers/SdfPath.h"
+#include "UsdWrappers/UsdPrim.h"
+#include "Misc/Paths.h"
+#include "TimelineObjects/TheatreShots.h"
+#include "FTheatreAppStyle.h"
+#include "TheatreStatics.h"
+#include "Systems/TheatreUsdHelperFunctions.h"
+
+#include "DesktopPlatformModule.h"
+#include "IDesktopPlatform.h"
+#include "Framework/Application/SlateApplication.h"
+#include "Widgets/SWindow.h"
+
+
+int32 UTheatreAnimTake::GetNumSections()
+{
+	return Sections.Num();
+}
+
+int32 UTheatreAnimTake::AddSection()
+{
+	if (!GetParentShot())
+		return -1;
+	
+	if (Sections.Num() > 0)
+	{
+		UE_LOG(LogTemp, Warning, TEXT("UTheatreAnimTake::AddSection: Unable to get the DesktopPlatformModule"));
+		return INDEX_NONE;
+	}
+	
+	IDesktopPlatform* DeskPlat = FDesktopPlatformModule::Get();
+	if (!DeskPlat)
+	{
+		UE_LOG(LogTemp, Warning, TEXT("STakeRow::AddSection: Unable to get the DesktopPlatformModule"));
+		return -1;
+	}
+	const FString ProjName = FPlatformMisc::GetEnvironmentVariable(TEXT("MVL_PROJECT"));
+	if (ProjName.IsEmpty())
+	{
+		UE_LOG(LogTemp, Warning, TEXT("STakeTow::AddSection : Unable to identify the project."));
+		return -1;
+	}
+	
+	void* ParentWindowHandle = nullptr;
+	if (TSharedPtr<SWindow> ParentWindow = FSlateApplication::Get().GetActiveTopLevelWindow())
+	{
+		ParentWindowHandle = ParentWindow->GetNativeWindow()->GetOSWindowHandle();
+	}
+	
+	const FString DialogTitle = TEXT("Choose an animation to load");
+	const FString DefaultPath = FPaths::Combine("C:/projects", ProjName);
+	const FString DefaultFile = TEXT("");
+	const FString FileTypes = TEXT("USD files (*.usd, *.usda, *.usdc)|*.usd;*.usda;*.usdc");
+	
+	TArray<FString> OutFileNames;
+	const bool bOpened = DeskPlat->OpenFileDialog(
+		ParentWindowHandle,
+		DialogTitle,
+		DefaultPath,
+		DefaultFile,
+		FileTypes,
+		EFileDialogFlags::Multiple,
+		OutFileNames);
+	
+	if (!(bOpened && OutFileNames.Num() > 0))
+	{
+		//Did not open a file so don't create a section
+		return -1;
+	}
+	
+	FString OutFile = OutFileNames[0];
+	OutFile = FPaths::ConvertRelativePathToFull(OutFile);
+	FPaths::NormalizeFilename(OutFile);
+	FPaths::CollapseRelativeDirectories(OutFile);
+		
+	SetTakeUsdPath(OutFile);
+	
+	const FString UsdFilePath = GetTakeUsdPath();
+	
+	if (Sections.Num() == 0)
+	{
+		GetParentShot()->Modify();
+		// Let's set the UsdAnimPath here
+		FTheatreAnimationSection Section = FTheatreAnimationSection();
+		Section.StartFrame = ParentShot->ShotStartFrame;
+		Section.SectionLength = ParentShot->ShotDuration;
+		Section.EndFrame = ParentShot->GetEndFrame();
+		Section.AnimationFilePath = UsdFilePath;
+		Section.Name = FName(FPaths::GetCleanFilename(UsdFilePath)); //TEXT("Animation");
+		Sections.Add(TInstancedStruct<FTheatreAnimationSection>::Make(Section));
+		SetCurrentSectionId(0);
+		GetParentShot()->SaveShot();
+	}
+	
+	LoadAnimationLayer();
+	return  0;
+}
+
+int32 UTheatreAnimTake::GetTakeLength()
+{
+	if (Sections.Num() == 1)
+		return (int32)Sections[0].GetPtr()->AnimationDuration;
+	
+	return 0;
+}
+
+bool UTheatreAnimTake::IsTakeEmpty()
+{
+	return Sections.Num() == 0;
+}
+
+void UTheatreAnimTake::RemoveSection(int Index)
+{
+	// Remove all sections. We will first clear the animation layer
+	// if it has been loaded and applied in.
+
+	Sections.Reset();
+	CurrentSectionId = INDEX_NONE;
+}
+
+void UTheatreAnimTake::BakeTake()
+{
+	// Do nothing: NOT RELEVANT TO ANIMATION SECTIONS
+}
+
+void UTheatreAnimTake::SetCurrentSectionId(int32 NewSectionId)
+{
+	CurrentSectionId = NewSectionId;
+}
+
+void UTheatreAnimTake::ForEachSection(TFunctionRef<void(const FTheatreSectionBase&)> Fn) const
+{
+	for (const TInstancedStruct<FTheatreAnimationSection>& S : Sections)
+	{
+		Fn(S.Get());
+	}
+}
+
+FConstStructView UTheatreAnimTake::GetSection(int32 Index) const
+{
+	if (Sections.IsValidIndex(Index))
+	{
+		return FConstStructView(Sections[Index].GetScriptStruct(), Sections[Index].GetMemory());
+	}
+	
+	UE_LOG(LogTemp, Warning, TEXT("Invalid Index provided; returning the default section."));
+	return nullptr;
+}
+
+FStructView UTheatreAnimTake::GetSectionMutable(int32 Index)
+{
+	if (Sections.IsValidIndex(Index))
+	{
+		return FStructView(Sections[Index].GetScriptStruct(), Sections[Index].GetMutableMemory());;
+	}
+	
+	UE_LOG(LogTemp, Warning, TEXT("Invalid Index provided; returning the default section."));
+	return nullptr;
+}
+
+void UTheatreAnimTake::Evaluate(FFrameNumber CurrentFrame) const
+{
+
+}
+
+void UTheatreAnimTake::OnTakeFrameUpdated(FFrameNumber OldFrame, FFrameNumber NewFrame)
+{
+	GetParentShot()->GetUsdStageActor()->SetTime(NewFrame.Value);
+}
+
+void UTheatreAnimTake::RemoveAnimationPayload()
+{
+	const FString LayoutLayerPath = GetParentShot()->GetShotLayoutLayerPath();
+	// Pass the slot ParentPrimPath — UnloadAnimationFromLayer derives the
+	// .../root/Animation leaf the same way LoadAnimationLayer does. The
+	// generic RemovePayloadFromLayer would poke the slot directly and miss it.
+	UTheatreStatics::UnloadAnimationFromLayer(LayoutLayerPath, ParentPrimPath);
+}
+
+const FSlateBrush* UTheatreAnimTake::GetIcon() const
+{
+	return FTheatreAppStyle::Get().GetBrush("Theatre.Icons.AnimationTake");
+}
+
+void UTheatreAnimTake::SetTakeActiveState(bool bNewActive)
+{
+	Super::SetTakeActiveState(bNewActive);
+	const FString LayoutLayerPath = GetParentShot()->GetShotLayoutLayerPath();
+	if (bNewActive)
+	{
+		// Load = swap-in: load_skel_anim_to_layer clears any prior payload on
+		// the leaf and adds this one (target_prim_path=/Animation).
+		const FString AnimPath = FPaths::ConvertRelativePathToFull(GetTakeUsdPath());
+		UTheatreStatics::AddAnimationToLayer(LayoutLayerPath, ParentPrimPath, AnimPath);
+	}
+	else
+	{
+		UTheatreStatics::UnloadAnimationFromLayer(LayoutLayerPath, ParentPrimPath);
+	}
+}
+
+void UTheatreAnimTake::SetTakeUsdPath(const FString& NewUsdPath)
+{
+	FString InPath = NewUsdPath;
+	FPaths::NormalizeFilename(InPath);
+	
+	Super::SetTakeUsdPath(InPath);
+}
+
+void UTheatreAnimTake::ModifyName(FName NewName)
+{
+	Sections[CurrentSectionId].GetMutablePtr()->Name = NewName;
+}
+
+void UTheatreAnimTake::ModifyStartFrame(FFrameNumber NewStartFrame)
+{
+	Sections[CurrentSectionId].GetMutablePtr()->StartFrame = NewStartFrame;
+}
+
+void UTheatreAnimTake::ActivateAnimationLayer()
+{
+
+}
+
+void UTheatreAnimTake::DeactivateAnimationLayer()
+{
+
+}
+
+bool UTheatreAnimTake::LoadAnimationLayer()
+{
+	if (GetTakeUsdPath().IsEmpty())
+	{
+		UE_LOG(LogTemp, Warning, TEXT("UTheatreAnimTake::LoadAnimationLayer: Invalid TakeUSD found"));
+		return false;
+	}
+
+	FString AnimPath = FPaths::ConvertRelativePathToFull(GetTakeUsdPath());
+	FPaths::NormalizeFilename(AnimPath);
+
+	const FString LayoutLayerPath = GetParentShot()->GetShotLayoutLayerPath();
+
+	// Create the take .usda wrapper (payload ref → animation file) and store its path
+	UTheatreStatics::AddAnimationToLayer(LayoutLayerPath, ParentPrimPath, AnimPath);
+	/*const FString TakePath = UTheatreStatics::CreateAnimTake(LayoutLayerPath, ParentPrimPath, AnimPath);
+	if (TakePath.IsEmpty())
+	{
+		UE_LOG(LogTemp, Warning, TEXT("UTheatreAnimTake::LoadAnimationLayer: create_anim_take returned empty path"));
+		return false;
+	}
+
+	SetTakeFilePath(TakePath);
+
+	// Activate the take by inserting it into the layout sublayer list
+	UTheatreStatics::ActivateTake(LayoutLayerPath, TakePath);
+
+	UE_LOG(LogTemp, Log, TEXT("UTheatreAnimTake::LoadAnimationLayer: take created and activated at '%s'"), *TakePath);*/
+	return true;
+}

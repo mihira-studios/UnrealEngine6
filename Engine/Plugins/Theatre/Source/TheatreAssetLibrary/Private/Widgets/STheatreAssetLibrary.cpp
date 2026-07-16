@@ -1,0 +1,387 @@
+// Copyright Mihira Visual Labs Pvt Ltd.
+// Created by: Srinath Sourirajan
+// Created on: 28/10/2025
+
+
+#include "Widgets/STheatreAssetLibrary.h"
+#include "CoreMinimal.h"
+#include "Editor.h"
+#include "Widgets/STheatreAssetItem.h"
+#include "Filters/SFilterSearchBox.h"
+#include <TheatreAssetLibrarySubsystem.h>
+#include <Widgets/Views/STileView.h>
+#include "AssetLibraryDragDropHelpers.h"
+#include <ImageUtils.h>
+#include <TheatreAssetLibrarySettings.h>
+#include "Widgets/Layout/SSpacer.h"
+#include "Widgets/Input/SButton.h"
+#include "Widgets/Input/SCheckBox.h"
+#include "Widgets/Text/STextBlock.h"
+#include "ToolMenus.h"
+#include "Engine/Texture2D.h"
+#include "TheatreStatics.h"
+
+#define LOCTEXT_NAMESPACE "TheatreAssetLibrary"
+
+
+/*
+ *Tile view class for the asset library
+ */
+class SAssetTileView : public STileView<TSharedPtr<FTheatreAsset>>
+{
+public:
+	virtual bool SupportsKeyboardFocus() const override { return true; }
+};
+
+STheatreAssetLibrary::~STheatreAssetLibrary()
+{
+	//texture resources are added to root. Clear that when closing asset library so they don't persist in memory
+	ClearTextureResources();
+	
+	CurrentAssetViewSource.Empty();
+	CurrentAssets.Empty();
+}
+
+void STheatreAssetLibrary::Construct(const FArguments& Args)
+{
+	UTheatreAssetLibrarySubsystem* SS = GEditor->GetEditorSubsystem<UTheatreAssetLibrarySubsystem>();
+
+	if (SS)
+	{
+		SS->GetOnAssetsListUpdated().BindRaw(this, &STheatreAssetLibrary::OnAssetListUpdated);
+	}
+	
+	AssetTileView = CreateAssetTileView();
+	ChildSlot
+		[
+			SNew(SVerticalBox)
+				+SVerticalBox::Slot()			// Asset Library Title Bar
+				.AutoHeight()
+				.Padding(3.f)
+				[
+					SNew(STextBlock)
+						.Text(LOCTEXT("AssetLibraryTitle", "Asset Library"))
+				]
+				+SVerticalBox::Slot()			//Asset Source switch and search bar
+				.AutoHeight()
+				.Padding(3.f)
+				[
+					SNew(SHorizontalBox)
+						+SHorizontalBox::Slot()
+						.FillWidth(1.f)
+						[
+							SNew(SHorizontalBox)
+								+ SHorizontalBox::Slot()
+								.AutoWidth()
+								[
+									SNew(SButton)
+										.ContentPadding(0.f)
+										.OnClicked(this, &STheatreAssetLibrary::OnClickedAssetScopeButton, true)
+										.VAlign(EVerticalAlignment::VAlign_Center)
+										.Text(LOCTEXT("ProjectAssetsSectionTitle", "Project Assets"))
+								]
+								+ SHorizontalBox::Slot()
+								.AutoWidth()
+								[
+									SNew(SSpacer)
+										.Size(10.f)
+								]
+								+ SHorizontalBox::Slot()
+								.AutoWidth()
+								[
+									SNew(SButton)
+										.ContentPadding(0.f)
+										.OnClicked(this, &STheatreAssetLibrary::OnClickedAssetScopeButton, false)
+										.Text(LOCTEXT("GlobalAssetsSectionTitle", "Theatre Global Assets"))
+								]
+						]
+						+SHorizontalBox::Slot()
+						.FillWidth(1.f)
+						[
+							SNew(SHorizontalBox)
+								+ SHorizontalBox::Slot()
+								.FillWidth(1.f)
+								[
+									SAssignNew(SearchBox, SFilterSearchBox)
+										.HintText(LOCTEXT("SearchBarHintText", "Search"))
+										.OnTextCommitted(this, &STheatreAssetLibrary::OnSearchKeywordCommitted)
+								]								
+								+ SHorizontalBox::Slot()
+								.AutoWidth()
+								[
+									SNew(SSpacer)
+										.Size(10.f)
+								]
+								+ SHorizontalBox::Slot()
+								.AutoWidth()
+								[
+									SNew(SButton)								//Refresh button
+										.ContentPadding(0.f)
+										.OnClicked(this, &STheatreAssetLibrary::RefreshAssetList)
+										[
+											SNew(SBox)
+												.MaxAspectRatio(1.f)
+												.MinAspectRatio(1.f)
+												[
+													SNew(SImage)
+														.Image(FAppStyle::Get().GetBrush("Icons.Refresh"))
+														.DesiredSizeOverride(FVector2D(10.f))
+												]
+										]
+								]
+						]
+				]
+				+SVerticalBox::Slot()			//Categories panel
+					.AutoHeight()
+					.Padding(3.f)
+				[
+					SAssignNew(CategoriesPanel, SHorizontalBox)
+				]
+				+SVerticalBox::Slot()
+					.VAlign(EVerticalAlignment::VAlign_Fill)
+					.HAlign(EHorizontalAlignment::HAlign_Fill)
+				[
+					AssetTileView.ToSharedRef()
+				]
+		];
+
+	//Build the category menu using the assets list
+	BuildCategoryMenu();
+
+	//Open the first category for viewing
+	SetViewCategory(Categories.IsEmpty() ? FText::GetEmpty() : Categories[0], true);
+}
+
+TSharedRef<SAssetTileView> STheatreAssetLibrary::CreateAssetTileView()
+{
+	return SNew(SAssetTileView)
+		.SelectionMode(ESelectionMode::Multi)
+		.ListItemsSource(&CurrentAssets)
+		.ItemAlignment(EListItemAlignment::LeftAligned)
+		.OnGenerateTile(this, &STheatreAssetLibrary::MakeTileViewWidget)
+		.OnContextMenuOpening(this, &STheatreAssetLibrary::CreateContextMenuWidget)
+		.OnSelectionChanged(this, &STheatreAssetLibrary::AssetSelectionChanged)
+		.ItemHeight(110.f)
+		.ItemWidth(100.f)
+		.ScrollbarVisibility(EVisibility::Visible);
+}
+
+void STheatreAssetLibrary::BuildCategoryMenu()
+{
+	Categories.Empty();
+	if (CategoriesPanel)
+	{
+		CategoriesPanel->ClearChildren();
+	}
+
+	UTheatreAssetLibrarySubsystem* SS = GEditor->GetEditorSubsystem<UTheatreAssetLibrarySubsystem>();
+
+	//Get categories from the Subsystem
+	TArray<FString> Cats;
+	SS->GetAssetCategories().GetKeys(Cats);
+
+	//Build the Categories list
+	for (const FString Cat : Cats)
+	{
+		Categories.Add(FText::FromString(Cat));
+		if (CategoriesPanel)
+		{
+			CategoriesPanel
+			->AddSlot()
+			.AutoWidth()
+			[
+				SNew(SCheckBox)
+				.Style(FAppStyle::Get(), "ToggleButtonCheckbox")
+				.IsChecked_Lambda([this, Cat]()
+				{
+					return CurrentCategory.ToString() == Cat ? ECheckBoxState::Checked : ECheckBoxState::Unchecked;
+				})
+				.OnCheckStateChanged_Lambda([this, Cat](ECheckBoxState)
+				{
+					SetViewCategory(FText::FromString(Cat), bIsViewingProjectLibrary);
+				})
+				[
+					SNew(STextBlock)
+					.Text(FText::FromString(Cat))
+					.Margin(FMargin(4.f, 2.f))
+				]
+			];
+		}
+	}
+}
+
+void STheatreAssetLibrary::SetViewCategory(const FText& Category, bool bIsProjectLibrary)
+{
+	CurrentCategory = Category;
+	bIsViewingProjectLibrary = bIsProjectLibrary;
+
+	ClearTextureResources();
+	CurrentAssetViewSource.Empty();
+	CurrentAssets.Empty();
+
+	UTheatreAssetLibrarySettings* Settings = UTheatreAssetLibrarySettings::StaticClass()->GetDefaultObject<UTheatreAssetLibrarySettings>();
+
+	UTheatreAssetLibrarySubsystem* SS = GEditor->GetEditorSubsystem<UTheatreAssetLibrarySubsystem>();
+	if (SS)
+	{
+		FString SearchText = SearchBox->GetText().ToString();
+		TArray<FTheatreAsset> CatAssets = SS->GetAssetsForCategory(CurrentCategory.ToString());
+		//Show assets in category
+		for (FTheatreAsset Asset : CatAssets)
+		{
+			//If search text exists, enforce keyword filter
+			if (SearchText.IsEmpty() || Asset.DisplayName.Contains(SearchText) || Asset.Tags.ContainsByPredicate([SearchText](const FString& InTag)
+					{
+						return InTag.Compare(SearchText, ESearchCase::IgnoreCase) == 0;
+					}))
+			{
+				TSharedPtr<FTheatreAsset> Ast = MakeShared<FTheatreAsset>();
+				Ast->Category = Asset.Category;
+				Ast->Name = Asset.Name;
+				Ast->DisplayName = Asset.DisplayName;
+				Ast->Tags = Asset.Tags;
+				Ast->Type = Asset.Type;
+				
+				FString USDAssetPath = UTheatreStatics::GetAssetPath(CurrentCategory.ToString(), Asset.Type, Asset.DisplayName);
+				FString DirectoryPath, Temp;
+				USDAssetPath.Split("/", &DirectoryPath, &Temp, ESearchCase::IgnoreCase, ESearchDir::FromEnd);
+				UTexture2D* Texture = FImageUtils::ImportFileAsTexture2D(DirectoryPath / Asset.DisplayName + ".png");
+				if (Texture)
+				{
+					//Adding texture to root so it doesn't get garbage collected
+					Texture->AddToRoot();
+				}
+				else
+				{
+					Texture = SS->GetFallbackThumbnailTexture();
+				}
+				Ast->AssetPreview = Texture;
+
+				CurrentAssets.Add(Ast);
+			}
+		}
+	}
+
+	if (AssetTileView)
+	{
+		//Build items list
+		AssetTileView->SetItemsSource(&CurrentAssets);
+		AssetTileView->RebuildList();
+	}
+}
+
+FReply STheatreAssetLibrary::OnCategorySelected(FText Category)
+{
+	SetViewCategory(Category, bIsViewingProjectLibrary);
+
+	return FReply::Handled();
+}
+
+FReply STheatreAssetLibrary::OnClickedAssetScopeButton(bool bIsProjectScope)
+{
+	//If we are already looking at the requested scope, don't do anything
+	if (bIsViewingProjectLibrary == bIsProjectScope) return FReply::Handled();
+	
+	bIsViewingProjectLibrary = bIsProjectScope;
+
+	//Build current scope assets category list
+	BuildCategoryMenu();
+	
+	//If we were currently looking at a category available in the new list, set that category as the viewing category. Else open first category
+	SetViewCategory(Categories.IsEmpty() ? FText::GetEmpty() : Categories.ContainsByPredicate([this](const FText& ThisCat)
+		{
+			return ThisCat.EqualTo(CurrentCategory);
+		}
+	) ? CurrentCategory : Categories[0], bIsViewingProjectLibrary);
+
+	return FReply::Handled();
+}
+
+FReply STheatreAssetLibrary::RefreshAssetList()
+{
+	UTheatreAssetLibrarySubsystem* SS = GEditor->GetEditorSubsystem<UTheatreAssetLibrarySubsystem>();
+	if (SS)
+	{
+		SS->RebuildAssetLibrary();
+	}
+
+	return FReply::Handled();
+}
+
+void STheatreAssetLibrary::OnAssetListUpdated()
+{
+	//We have received an updated library from the server. Rebuild the library widgets
+	UTheatreAssetLibrarySubsystem* SS = GEditor->GetEditorSubsystem<UTheatreAssetLibrarySubsystem>();
+
+	BuildCategoryMenu();
+
+	//Set view to current category if possible. If not, set to first category
+	SetViewCategory(Categories.IsEmpty() ? FText::GetEmpty() : Categories.ContainsByPredicate([this](const FText& ThisCat)
+			{
+				return ThisCat.EqualTo(CurrentCategory);
+			}
+			)? CurrentCategory : Categories[0], bIsViewingProjectLibrary);
+}
+
+void STheatreAssetLibrary::AssetSelectionChanged(TSharedPtr<FTheatreAsset> Asset, ESelectInfo::Type SelectionType)
+{
+}
+
+TSharedRef<class ITableRow> STheatreAssetLibrary::MakeTileViewWidget(TSharedPtr<FTheatreAsset> Asset, const TSharedRef<class STableViewBase>& Table)
+{
+	if (!FText::FromString(Asset->Category).EqualTo(CurrentCategory)) return SNew(STableRow<TSharedPtr<FTheatreAssetDefinition>>, Table);
+
+	TSharedPtr<STableRow<TSharedPtr<FTheatreAsset>>> TableRowWidget =	SNew(STableRow<TSharedPtr<FTheatreAsset>>, Table)
+		.OnDragDetected(this, &STheatreAssetLibrary::OnDraggingAssetItem)
+		.Padding(5.f);
+
+	TSharedRef<STheatreAssetItem> Item =
+		SNew(STheatreAssetItem)
+		.AssetInfo(Asset);
+
+	TableRowWidget->SetContent(Item);
+
+	return TableRowWidget.ToSharedRef();
+}
+
+TSharedPtr<SWidget> STheatreAssetLibrary::CreateContextMenuWidget()
+{
+	//TODO:: Create a context menu
+	return SNullWidget::NullWidget;
+}
+
+FReply STheatreAssetLibrary::OnDraggingAssetItem(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent)
+{
+	//Create drag operation
+	if (MouseEvent.IsMouseButtonDown(EKeys::LeftMouseButton))
+	{
+		TArray<TSharedPtr<FTheatreAsset>> SelectedItems = AssetTileView->GetSelectedItems();
+
+		if (TSharedPtr<FDragDropOperation> DragDropOp = AssetLibraryDragDropHelpers::CreateDragOperation(SelectedItems))
+		{
+			return FReply::Handled().BeginDragDrop(DragDropOp.ToSharedRef());
+		}
+	}
+
+	return FReply::Unhandled();
+}
+
+void STheatreAssetLibrary::ClearTextureResources()
+{
+	//Remove textures from root so it can be garbage collected
+	for (TSharedPtr<FTheatreAsset>& Asset : CurrentAssets)
+	{
+		if (Asset && Asset->AssetPreview && Asset->AssetPreview->GetResource())
+		{
+			Asset->AssetPreview->RemoveFromRoot();
+		}
+	}
+}
+
+void STheatreAssetLibrary::OnSearchKeywordCommitted(const FText&, ETextCommit::Type)
+{
+	//Just rebuild the asset view. Search keyword is accounted for there
+	OnCategorySelected(CurrentCategory);
+}
+
+#undef LOCTEXT_NAMESPACE

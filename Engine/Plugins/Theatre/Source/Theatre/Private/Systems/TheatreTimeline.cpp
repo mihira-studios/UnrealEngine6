@@ -1,0 +1,1047 @@
+﻿// Fill out your copyright notice in the Description page of Project Settings.
+
+
+#include "Systems/TheatreTimeline.h"
+
+#include "FileHelpers.h"
+#include "Actors/TheatreActor.h"
+#include "TimelineObjects/TheatreScene.h"
+#include "TimelineObjects/TheatreShots.h"
+#include "Subsystems/EditorActorSubsystem.h"
+
+#include "AssetRegistry/AssetRegistryModule.h"
+#include "Misc/PackageName.h"
+#include "UObject/Package.h"
+#include "UObject/SavePackage.h"
+#include "HAL/FileManager.h"
+#include "EngineUtils.h"
+#include "USDStageActor.h"
+#include "TimelineObjects/TheatreTakeBase.h"
+#include "Framework/Application/SlateApplication.h"
+#include "TimelineObjects/TimelineUSDHelpers.h"
+#include "USDStageActor.h"
+#include "Editor.h"
+#include "LevelEditorViewport.h"
+#include "ITheatreViewportService.h"
+#include "TheatreStatics.h"
+
+#include "CineCameraActor.h"
+#include "CineCameraComponent.h"
+//#include "LevelEditorViewportClient.h"
+//#include "LevelEditorViewport.h"
+#include "UsdWrappers/UsdStage.h"
+#include "UsdWrappers/SdfPath.h"
+#include "UsdWrappers/UsdPrim.h"
+
+
+void UTheatreTimeline::Initialize(FSubsystemCollectionBase& Collection)
+{
+	Super::Initialize(Collection);
+	TimeSliderRange.SetLowerBound(StartFrame);
+	TimeSliderRange.SetUpperBound(EndFrame);
+}
+
+void UTheatreTimeline::Deinitialize()
+{
+	InvalidateEvaluations();
+
+	if (AUsdStageActor* Stage = ObservedStageActor.Get())
+	{
+		Stage->OnPrimChanged.Remove(PrimChangedHandle);
+	}
+	PrimChangedHandle.Reset();
+	ObservedStageActor = nullptr;
+
+	Super::Deinitialize();
+}
+
+void UTheatreTimeline::Tick(float DeltaTime)
+{
+	// Drain results to avoid queue growth
+	ProcessEvaluationResults();
+	
+	if (CurrentPlaybackState == ETheatrePlaybackState::Stopped)
+		return;
+	
+	if (TargetFrameRate <= 0.f)
+		return;
+	
+	const float FixedStep = (1.f / TargetFrameRate) / FMath::Max(PlayRate, KINDA_SMALL_NUMBER);
+	TrackedDeltaTime += DeltaTime;
+	
+	// Fixed step advancement
+	while (TrackedDeltaTime >= FixedStep)
+	{
+		TrackedDeltaTime -= FixedStep;
+		FFrameNumber PreviousFrame = CurrentFrame;
+		++CurrentFrame;
+		OnTheatreTimeChanged.Broadcast(PreviousFrame, CurrentFrame);
+		if (CurrentFrame >= EndFrame)
+		{
+			Pause();
+			break;
+		}
+		
+		if (CurrentUsdStage)
+		{
+			CurrentUsdStage->SetTime(CurrentFrame.Value);
+		}
+		
+		// Dispatch playback evaluations for baked actors
+		DispatchEvaluations(CurrentFrame);
+	}
+}
+
+void UTheatreTimeline::Play()
+{
+	if (CurrentPlaybackState == ETheatrePlaybackState::Playing)
+		return;
+	
+	InvalidateEvaluations();
+	
+	if (CurrentFrame >= EndFrame)
+	{
+		SetCurrentTime(StartFrame);
+	}
+	
+	CurrentPlaybackState = ETheatrePlaybackState::Playing;
+	OnTheatrePlaybackStateChanged.Broadcast(ETheatrePlaybackState::Stopped, CurrentPlaybackState);
+}
+
+void UTheatreTimeline::Pause()
+{
+	if (CurrentPlaybackState == ETheatrePlaybackState::Stopped)
+		return;
+	
+	InvalidateEvaluations();
+	CurrentPlaybackState = ETheatrePlaybackState::Stopped;
+	OnTheatrePlaybackStateChanged.Broadcast(ETheatrePlaybackState::Playing, CurrentPlaybackState);
+}
+
+void UTheatreTimeline::Rewind()
+{
+	Pause();
+	SetCurrentTime(StartFrame);
+}
+
+void UTheatreTimeline::Stop()
+{
+	Rewind();
+}
+
+void UTheatreTimeline::SetCurrentTime(FFrameNumber InFrame)
+{
+	if (InFrame == CurrentFrame || CurrentPlaybackState == ETheatrePlaybackState::Playing)
+		return;
+	
+	InvalidateEvaluations();
+	FFrameNumber PreviousFrame = CurrentFrame;
+	CurrentFrame = InFrame;
+	OnTheatreTimeChanged.Broadcast(PreviousFrame, CurrentFrame);
+	DispatchEvaluations(CurrentFrame);
+	if (CurrentUsdStage)
+		CurrentUsdStage->SetTime(CurrentFrame.Value);
+}
+
+void UTheatreTimeline::SetStartFrame(FFrameNumber NewStartFrame)
+{
+	StartFrame = NewStartFrame;
+	if (CurrentShot)
+	{
+		CurrentShot->StartFrame = NewStartFrame;
+	}
+	else if (CurrentScene)
+	{
+		CurrentScene->Modify();
+		CurrentScene->SetStartFrame(NewStartFrame);
+		SaveScene();
+	}
+}
+
+void UTheatreTimeline::SetEndFrame(FFrameNumber NewEndFrame)
+{
+	EndFrame = NewEndFrame;
+	if (CurrentShot)
+	{
+		CurrentShot->ShotDuration = (NewEndFrame - CurrentShot->StartFrame).Value / TargetFrameRate;
+		CurrentShot->SetEndFrame();
+	}
+	else if (CurrentScene)
+	{
+		CurrentScene->Modify();
+		CurrentScene->SetEndFrame(NewEndFrame);
+		SaveScene();
+	}
+}
+
+void UTheatreTimeline::SetViewRange(FFrameNumberRange NewRange)
+{
+	ViewRange = NewRange;
+}
+
+void UTheatreTimeline::DispatchEvaluations(FFrameNumber InFrame)
+{
+	const int64 Epoch = EvaluationEpoch.GetValue();
+	TWeakObjectPtr<UTheatreTimeline> WeakThis(this);
+	
+	if (CurrentScene)
+	{
+		if (CurrentShot)
+		{
+			for (const FString& Prim : CurrentShot->ShotPrims)
+			{
+				if (UTheatreTakeBase* Take = CurrentShot->GetActiveTakeForPrim(Prim))
+				{
+					Take->Evaluate(CurrentFrame);
+				}
+			}
+		}
+		else
+		{
+			for (UTheatreShots* Shot : CurrentScene->GetShots())
+			{
+				if (Shot)
+				{
+					for (const FString& Prim : Shot->ShotPrims)
+					{
+						if (UTheatreTakeBase* Take = Shot->GetActiveTakeForPrim(Prim))
+						{
+							Take->Evaluate(CurrentFrame + Shot->ShotStartFrame - Shot->StartFrame);
+						}
+					}
+				}
+			}
+		}
+	}
+	// Copy to avoid issues if actors are added/deleted while we dispatch
+	// Currently the actor <-> take map is going to be stored on the UShotAsset, so we need to fetch that info
+	// from there 
+	/*const TArray<TWeakObjectPtr<ATheatreReplayActorBase>> ActorsCopy = ReplayActors;
+	for (const TWeakObjectPtr<ATheatreReplayActorBase> WeakActor : ActorsCopy)
+	{
+		if (!WeakActor.IsValid())
+			continue;
+		
+		ATheatreReplayActorBase* Actor = WeakActor.Get();
+		if (!Actor || !Actor->GetIsPlaying() || !Actor->HasBakedPlaybackData())
+			continue;
+		
+		FTheatreActorEvaluationSnapshot Snap;
+		Snap.Actor = WeakActor;
+		Snap.Frame = InFrame;
+		Snap.Epoch = Epoch;
+		
+		Async(EAsyncExecution::ThreadPool, [WeakThis, Snap]()
+		{
+			if (!WeakThis.IsValid())
+				return;
+			
+			WeakThis->EvaluateSnapshot(Snap);
+		});
+	}*/
+}
+
+void UTheatreTimeline::EvaluateSnapshot(FTheatreActorEvaluationSnapshot Snapshot)
+{
+	if (!Snapshot.Actor.IsValid())
+		return;
+	
+	ATheatreActor* Actor = Snapshot.Actor.Get();
+	if (!Actor)
+		return;
+	
+	FVector OutLoc = FVector::ZeroVector;
+	/*if (!Actor->EvaluatePlaybackAtFrame(Snapshot.Frame, OutLoc))
+		return;*/
+	
+	FTheatreEvaluationResult Result;
+	Result.Actor = Snapshot.Actor;
+	Result.NewLocation = OutLoc;
+	Result.Epoch = Snapshot.Epoch;
+	Result.bHasLocation = true;
+	EvaluationResults.Enqueue(Result);
+	
+}
+
+void UTheatreTimeline::ProcessEvaluationResults()
+{
+	FTheatreEvaluationResult Result;
+	const int64 CurrentEpoch = EvaluationEpoch.GetValue();
+	
+	while (EvaluationResults.Dequeue(Result))
+	{
+		if (!Result.bHasLocation || Result.Epoch != CurrentEpoch)
+			continue;
+		
+		if (!Result.Actor.IsValid())
+			continue;
+		
+		/*ATheatreActor* Actor = Result.Actor.Get();
+		if (!Actor || !Actor->GetIsPlaying())
+			continue;
+		
+		Actor->ApplyPlaybackEvaluation(Result.NewLocation);*/
+	}
+}
+
+void UTheatreTimeline::InvalidateEvaluations()
+{
+	EvaluationEpoch.Increment();
+	FTheatreEvaluationResult Result;
+	while (EvaluationResults.Dequeue(Result))
+	{
+		// Drain
+	}
+}
+
+void UTheatreTimeline::AddPrimToCurrentShot(const FString& PrimPath)
+{
+	if (!GetCurrentShot())
+		return;
+	
+	if (PrimPath.IsEmpty())
+		return;
+	
+	if (GetCurrentShot()->ShotPrims.Contains(PrimPath))
+	{
+		return;
+	}
+	
+	// Start modifying the shot asset
+	GetCurrentShot()->Modify();
+	FVector PrimLoc = FVector::ZeroVector;
+	FRotator PrimRot = FRotator::ZeroRotator;
+	CurrentShot->GetPrimTransforms(PrimPath, PrimLoc, PrimRot);
+	UE_LOG(LogTemp, Warning, TEXT("%f %f %f"), PrimLoc.X, PrimLoc.Y, PrimLoc.Z);
+	//ATheatreActor* Actor = AddActor(PrimPath, PrimLoc, PrimRot);
+	CurrentShot->AddPrimToShot(PrimPath);
+	//GetCurrentShot()->AddTheatreActor(Actor);
+	
+	// Mark the package as dirty and save it.
+	CurrentShot->MarkPackageDirty();	
+	TArray<UPackage*> PaksToSave;
+	PaksToSave.Add(CurrentShot->GetPackage());
+	UEditorLoadingAndSavingUtils::SavePackages(PaksToSave, false);
+}
+
+void UTheatreTimeline::OnSectionSelected(const FStructView& Section)
+{
+	if (!FSlateApplication::Get().GetModifierKeys().IsShiftDown())
+	{
+		ClearSectionSelection();
+	}
+	
+	if (SelectedSections.Contains(Section))
+	{
+		SelectedSections.Remove(Section);
+	}
+	else
+	{
+		SelectedSections.Add(Section);
+	}
+}
+
+const TArray<FStructView>& UTheatreTimeline::GetSelectedSections() const
+{
+	return SelectedSections;
+}
+
+void UTheatreTimeline::ClearSectionSelection()
+{
+	SelectedSections.Empty();
+}
+
+ATheatreActor* UTheatreTimeline::AddActor(const FString& PrimPath, const FVector& Location, const FRotator& Rotation, bool bIsCamera/* = false*/)
+{
+	// Check if we already have a current shot set
+	if (!GetCurrentShot())
+		return nullptr;
+	
+	ATheatreActor* Actor = GetActorForPrim(PrimPath);
+	if (Actor)
+	{
+		Actor->SetActorLocation(Location);
+		Actor->SetActorRotation(Rotation);
+		Actor->SetIsCamera(bIsCamera);
+		
+		return Actor;
+	}
+	
+	if (UEditorActorSubsystem* EAS = GEditor->GetEditorSubsystem<UEditorActorSubsystem>())
+	{
+		AActor* NewActor = EAS->SpawnActorFromClass(ATheatreActor::StaticClass(), Location, Rotation);
+		if (NewActor)
+		{
+			Actor = Cast<ATheatreActor>(NewActor);
+			if (Actor)
+			{
+				Actor->SetLinkedPrim(PrimPath);
+				Actor->SetIsCamera(bIsCamera);
+				
+				return Actor;
+			}
+		}
+	}
+	
+	return nullptr;
+}
+
+ATheatreActor* UTheatreTimeline::GetActorForPrim(const FString& PrimPath)
+{
+	for (TActorIterator<ATheatreActor> It(GEditor->GetEditorWorldContext().World()); It; ++It)
+	{
+		ATheatreActor* Actor = *It;
+		if (!Actor)
+			continue;
+		
+		if (Actor->GetLinkedPrim() == PrimPath)
+			return Actor;
+	}
+	return nullptr;
+}
+
+void UTheatreTimeline::UpdateShotActors()
+{
+	// CurrentShot = GetCurrentShot();
+	if (!CurrentShot)
+		return;
+	
+	for (const FString& PrimPath : CurrentShot->ShotPrims)
+	{
+		ATheatreActor* Actor = GetActorForPrim(PrimPath);
+		if (!Actor)
+		{
+			FVector PrimLoc = FVector::ZeroVector;
+			FRotator PrimRot = FRotator::ZeroRotator;
+			CurrentShot->GetPrimTransforms(PrimPath, PrimLoc, PrimRot);
+			
+			// Let's solve for normal actors first, cameras can come later.
+			AddActor(PrimPath, PrimLoc, PrimRot);
+		}
+		else
+		{
+			CurrentShot->AddTheatreActor(Actor);
+		}
+	}
+}
+
+bool UTheatreTimeline::LoadScene()
+{
+	const FString SeqName = FPlatformMisc::GetEnvironmentVariable(TEXT("MVL_SCOPE"));
+	
+	if (SeqName.IsEmpty())
+	{
+		UE_LOG(LogTemp, Error, TEXT("Context hasn't been set properly. Please launch via mvlShell."));
+		return false;
+	}
+	
+	// Load by path (e.g., /Game/Data/MyAsset)
+	FStringFormatNamedArguments Args;
+	Args.Add("SeqName", SeqName);
+	
+	FString AssetPath = FString::Format(TEXT("/Game/sequences/{SeqName}/{SeqName}_master.{SeqName}_master"), Args);
+	FString AssetLongPath = FString::Format(TEXT("/Game/sequences/{SeqName}/{SeqName}_master"), Args);
+	UE_LOG(LogTemp, Log, TEXT("AssetPath = %s"), *AssetPath);
+	
+	CurrentScene = Cast<UTheatreScene>(StaticLoadObject(UTheatreScene::StaticClass(), nullptr, *AssetPath));
+
+	if (!CurrentScene)
+	{
+		// This indicates that we don't have a Current Scene asset defined.
+		// So, let's create one and save it to disk.
+		return CreateScene(AssetLongPath);
+	}
+	
+	// Set the CurrentUsdStage
+	for (TActorIterator<AUsdStageActor> It(GEditor->GetEditorWorldContext().World()); It; ++It)
+	{
+		CurrentUsdStage = *It;
+		break;
+	}
+
+	if (!CurrentUsdStage)
+	{
+		UE_LOG(LogTemp, Error, TEXT("No USD Stage Actor found in scene"));
+	}
+	
+	Shots = CurrentScene->GetShots();
+	StartFrame = CurrentScene->GetStartFrame();
+	EndFrame = CurrentScene->GetEndFrame();
+	
+	SetViewRange(FFrameNumberRange(StartFrame - 50, EndFrame + 50));
+	
+	return true;
+}
+
+bool UTheatreTimeline::CreateScene(const FString& SceneAssetPath)
+{
+	const FString SeqName = FPlatformMisc::GetEnvironmentVariable(TEXT("MVL_SCOPE"));
+	if (SeqName.IsEmpty())
+	{
+		UE_LOG(LogTemp, Error, TEXT("Context hasn't been set properly. Please launch via mvlShell."));
+		return false;
+	}
+	
+	if (!FPackageName::IsValidLongPackageName(SceneAssetPath))
+	{
+		UE_LOG(LogTemp, Error, TEXT("Package name is not valid: %s"), *SceneAssetPath);
+		return false;
+	}
+	
+	UPackage* SceneAsset = CreatePackage(*SceneAssetPath);
+	if (!SceneAsset)
+	{
+		UE_LOG(LogTemp, Error, TEXT("Failed to create package: %s"), *SceneAssetPath);
+		return false;
+	}
+	
+	SceneAsset->FullyLoad();
+	
+	const EObjectFlags Flags = RF_Public | RF_Standalone | RF_Transactional;
+	CurrentScene = NewObject<UTheatreScene>(
+		SceneAsset,
+		UTheatreScene::StaticClass(),
+		*(SeqName+"_master"),
+		Flags
+	);
+	
+	if (!CurrentScene)
+	{
+		UE_LOG(LogTemp, Error, TEXT("Failed to create TheatreSceneAsset: %s"), *SceneAssetPath);
+		return false;
+	}
+	CurrentScene->SetSceneName(*(SeqName+"_master"));
+	
+	SceneAsset->MarkPackageDirty();
+	FAssetRegistryModule::AssetCreated(CurrentScene);
+	
+	FString PackageFilePath = FPackageName::LongPackageNameToFilename(SceneAssetPath, FPackageName::GetAssetPackageExtension());
+	
+	IFileManager::Get().MakeDirectory(*FPaths::GetPath(PackageFilePath), true);
+	
+	// Set the CurrentUsdStage
+	for (TActorIterator<AUsdStageActor> It(GEditor->GetEditorWorldContext().World()); It; ++It)
+	{
+		CurrentUsdStage = *It;
+		break;
+	}
+
+	if (!CurrentUsdStage)
+	{
+		UE_LOG(LogTemp, Error, TEXT("No USD Stage Actor found in scene"));
+	}
+	
+	// Save the package
+	FSavePackageArgs SaveArgs;
+	SaveArgs.TopLevelFlags = Flags;
+	SaveArgs.Error = GError;
+	SaveArgs.SaveFlags = SAVE_None;
+	
+	const bool bSaved = UPackage::SavePackage(
+		SceneAsset,
+		CurrentScene,
+		*PackageFilePath,
+		SaveArgs
+	);
+	
+	if (!bSaved)
+	{
+		UE_LOG(LogTemp, Error, TEXT("Failed to save package: %s"), *PackageFilePath);
+	}
+	
+	return bSaved;
+}
+
+void UTheatreTimeline::SaveScene()
+{
+	CurrentScene->MarkPackageDirty();
+	
+	TArray<UPackage*> PaksToSave;
+	PaksToSave.Add(CurrentScene->GetPackage());
+	UEditorLoadingAndSavingUtils::SavePackages(PaksToSave, false);
+	
+	if (CurrentShot && CurrentUsdStage)
+	{
+		// CurrentUsdStage->GetUsdStage().GetEditTarget().Save();
+		TArray<UE::FSdfLayer> Layers = CurrentUsdStage->GetUsdStage().GetLayerStack();
+		
+		for (const UE::FSdfLayer& Layer : Layers)
+		{
+			if (Layer.IsDirty() && !Layer.IsAnonymous())
+			{
+				bool bSaved = Layer.Save();
+				UE_LOG(LogTemp, Log, TEXT("Saved Layer: %s | Success: %d"), *Layer.GetIdentifier(), bSaved);
+			}
+		}
+	}
+}
+
+
+TObjectPtr<UTheatreShots> UTheatreTimeline::CreateShot(const FName& ShotName, float ShotDuration)
+{
+	//If current scene has a shot of the given name, do nothing
+	for (UTheatreShots* Shot : CurrentScene->GetShots())
+	{
+		if (Shot->ShotName == ShotName)
+		{
+			return nullptr;
+		}
+	}
+	
+	const FString SeqName = FPlatformMisc::GetEnvironmentVariable(TEXT("MVL_SCOPE"));
+	if (SeqName.IsEmpty())
+	{
+		UE_LOG(LogTemp, Error, TEXT("Context hasn't been set properly. Please launch via mvlShell."));
+		return nullptr;
+	}
+	
+	// Load by path (e.g., /Game/sequences/{SequenceName}/{ShotName})
+	FStringFormatNamedArguments Args;
+	Args.Add("SeqName", SeqName);
+	Args.Add("ShotName", ShotName.ToString());
+	
+	FString ShotAssetPath = FString::Format(TEXT("/Game/sequences/{SeqName}/{SeqName}_{ShotName}"), Args);	
+	if (!FPackageName::IsValidLongPackageName(ShotAssetPath))
+	{
+		UE_LOG(LogTemp, Error, TEXT("Package name is not valid: %s"), *ShotAssetPath);
+		return nullptr;
+	}
+	
+	UPackage* ShotAsset = CreatePackage(*ShotAssetPath);
+	if (!ShotAsset)
+	{
+		UE_LOG(LogTemp, Error, TEXT("Failed to create package: %s"), *ShotAssetPath);
+		return nullptr;
+	}
+	
+	ShotAsset->FullyLoad();
+	
+	const EObjectFlags Flags = RF_Public | RF_Standalone | RF_Transactional;
+	UTheatreShots* NewShot = NewObject<UTheatreShots>(
+		ShotAsset,
+		UTheatreShots::StaticClass(),
+		*(SeqName+"_"+ShotName.ToString()),
+		Flags
+	);
+	
+	if (!NewShot)
+	{
+		UE_LOG(LogTemp, Error, TEXT("Failed to create Shot: %s"), *ShotAssetPath);
+		return nullptr;
+	}
+	NewShot->ShotDuration = ShotDuration;
+	NewShot->ShotName = ShotName;
+
+	// OnShotLoad → LoadOrCreateShotLayer will switch CurrentUsdStage to the new shot's
+	// root layer so it can create the shot's USD file structure. If we're currently in
+	// scene mode (no shot loaded), that would evict the scene stage. Save the scene root
+	// path now and restore it after OnShotLoad completes.
+	const FString SceneRootLayerPath = (CurrentShot == nullptr && CurrentUsdStage)
+		? CurrentUsdStage->RootLayer.FilePath : FString();
+
+	// NewShot->OnShotLoad();
+
+	// Restore the scene stage if we were in scene mode before shot creation.
+	/*if (!SceneRootLayerPath.IsEmpty() && CurrentUsdStage)
+	{
+		CurrentUsdStage->SetRootLayer(SceneRootLayerPath);
+		CurrentUsdStage->SetStageState(EUsdStageState::OpenedAndLoaded);
+	}*/
+	
+	ShotAsset->MarkPackageDirty();
+	FAssetRegistryModule::AssetCreated(NewShot);	
+	FString PackageFilePath = FPackageName::LongPackageNameToFilename(ShotAssetPath, FPackageName::GetAssetPackageExtension());
+	
+	IFileManager::Get().MakeDirectory(*FPaths::GetPath(PackageFilePath), true);
+	
+	// Save the package
+	FSavePackageArgs SaveArgs;
+	SaveArgs.TopLevelFlags = Flags;
+	SaveArgs.Error = GError;
+	SaveArgs.SaveFlags = SAVE_None;
+	
+	const bool bSaved = UPackage::SavePackage(
+		ShotAsset,
+		NewShot,
+		*PackageFilePath,
+		SaveArgs
+	);
+	
+	if (!bSaved)
+	{
+		UE_LOG(LogTemp, Error, TEXT("Failed to save package: %s"), *PackageFilePath);
+	}
+	
+	CurrentScene->Modify();
+	CurrentScene->AddShot(NewShot);
+	
+	// Extend timeline + scene EndFrame to cover the new shot.
+	// Recompute from ShotDuration directly to avoid state StartFrame values
+	FFrameNumber NewTotal = 0;
+	for (UTheatreShots* Shot : CurrentScene->GetShots())
+	{
+		NewTotal.Value += FMath::CeilToInt(Shot->ShotDuration * TargetFrameRate);
+	}
+	EndFrame = NewTotal;
+	CurrentScene->SetEndFrame(NewTotal);
+	SaveScene();
+
+	// Keep the scene clips file in sync whenever a new shot is added.
+	const FString SceneRootPath = CurrentUsdStage->RootLayer.FilePath;
+	const float NewShotFrames = (float)FMath::CeilToInt(ShotDuration * TargetFrameRate);
+	const float MasterStart   = (float)EndFrame.Value - NewShotFrames;
+	const float ShotStartFrame = 1001.f;
+	const float ShotEndFrame   = ShotStartFrame + NewShotFrames;
+	
+	UTheatreStatics::AddShotClip(SceneRootPath, ShotName.ToString(), MasterStart, ShotStartFrame, ShotEndFrame);
+
+	return NewShot;
+}
+
+
+UTheatreShots* UTheatreTimeline::LoadShot(const FName& ShotName)
+{
+	if (!CurrentScene && !LoadScene())
+	{
+		UE_LOG(LogTemp, Error, TEXT("The current scene hasn't been set."));
+		return nullptr;
+	}
+	
+	for (UTheatreShots* Shot : CurrentScene->GetShots())
+	{
+		if (Shot->ShotName == ShotName)
+		{
+			CurrentShot = Shot;
+
+			// Resolve the loaded stage actor first — we need its root path
+			// for the EnterShot dispatch below.
+			for (TActorIterator<AUsdStageActor> It(GEditor->GetEditorWorldContext().World()); It; ++It)
+			{
+				CurrentUsdStage = *It;
+				break;
+			}
+
+			if (CurrentUsdStage)
+			{
+				const FString StagePath = CurrentUsdStage->RootLayer.FilePath;
+				if (!StagePath.IsEmpty())
+				{
+					UTheatreStatics::EnterShot(StagePath, ShotName.ToString());
+				}
+			}
+			else
+			{
+				UE_LOG(LogTemp, Error, TEXT("LoadShot: no UsdStageActor in level"));
+			}
+
+			// OnShotLoad runs the shot's per-load setup (UsdStageActor wiring,
+			// EndFrame computation, takes map). Its legacy load-the-USD path
+			// has been removed; composition is handled by EnterShot above.
+			CurrentShot->OnShotLoad();
+
+			// Auto-populate any chr/camera prims that exist on stage but aren't
+			// in this shot yet. Safe to run on every load — new prims added since
+			// the shot was created get picked up, existing ones are left untouched.
+			SyncMissingPrimsToShot();
+
+			// Keep listening for resyncs on this stage so newly created cameras/
+			// characters get synced into the shot live, not just on next shot-open.
+			EnsureBoundToStage(CurrentUsdStage);
+
+			OnShotLoaded.Broadcast(Shot);
+			if (CurrentUsdStage)
+			{
+				UpdateShotActors();
+			}
+			CurrentFrame = Shot->ShotStartFrame;
+			StartFrame   = Shot->ShotStartFrame;
+			EndFrame     = Shot->GetEndFrame();
+
+			SetViewRange(FFrameNumberRange(StartFrame - 50, EndFrame + 50));
+			return Shot;
+		}
+	}
+
+	UE_LOG(LogTemp, Error, TEXT("Failed to load Shot: %s"), *ShotName.ToString());
+	return nullptr;
+}
+
+void UTheatreTimeline::SyncMissingPrimsToShot()
+{
+	if (!CurrentShot || !CurrentUsdStage)
+	{
+		return;
+	}
+
+	const FString SeqName = FPlatformMisc::GetEnvironmentVariable(TEXT("MVL_SCOPE"));
+	if (SeqName.IsEmpty())
+	{
+		return;
+	}
+
+	const FString StagePath = CurrentUsdStage->RootLayer.FilePath;
+	const FString ChrPrefix = TEXT("/world/") + SeqName + TEXT("/chr/");
+	const FString CamPrefix = TEXT("/world/") + SeqName + TEXT("/cameras/");
+
+	TArray<FString> AllPrims = UTheatreStatics::ListPrimsOnStage(StagePath);
+	TArray<FString> MissingPrims;
+	for (const FString& PrimPath : AllPrims)
+	{
+		const bool bIsChrSlot = PrimPath.StartsWith(ChrPrefix)
+			&& !PrimPath.Mid(ChrPrefix.Len()).Contains(TEXT("/"));
+		const bool bIsCamSlot = PrimPath.StartsWith(CamPrefix)
+			&& !PrimPath.Mid(CamPrefix.Len()).Contains(TEXT("/"));
+		if (bIsChrSlot || bIsCamSlot)
+			MissingPrims.Add(PrimPath);
+	}
+
+	if (MissingPrims.Num() > 0)
+	{
+		CurrentShot->PopulateInitialPrims(MissingPrims);
+		CurrentShot->MarkPackageDirty();
+		TArray<UPackage*> PkgsToSave = { CurrentShot->GetPackage() };
+		UEditorLoadingAndSavingUtils::SavePackages(PkgsToSave, false);
+	}
+}
+
+void UTheatreTimeline::EnsureBoundToStage(AUsdStageActor* StageActor)
+{
+	if (!StageActor || ObservedStageActor.Get() == StageActor)
+	{
+		return; // already bound to this stage (or nothing to bind)
+	}
+
+	if (AUsdStageActor* Previous = ObservedStageActor.Get())
+	{
+		Previous->OnPrimChanged.Remove(PrimChangedHandle);
+	}
+
+	PrimChangedHandle = StageActor->OnPrimChanged.AddUObject(this, &UTheatreTimeline::OnUsdPrimChanged);
+	ObservedStageActor = StageActor;
+}
+
+void UTheatreTimeline::OnUsdPrimChanged(const FString& PrimPath, bool bResync)
+{
+	// Only resyncs can mean a new prim appeared; info-only changes can't add prims.
+	if (!bResync || !CurrentShot)
+	{
+		return;
+	}
+
+	const FString SeqName = FPlatformMisc::GetEnvironmentVariable(TEXT("MVL_SCOPE"));
+	if (SeqName.IsEmpty())
+	{
+		return;
+	}
+
+	const FString ChrPrefix = TEXT("/world/") + SeqName + TEXT("/chr/");
+	const FString CamPrefix = TEXT("/world/") + SeqName + TEXT("/cameras/");
+
+	FString MatchedPrefix, Rest;
+	if (PrimPath.StartsWith(ChrPrefix))
+	{
+		MatchedPrefix = ChrPrefix;
+		Rest = PrimPath.Mid(ChrPrefix.Len());
+	}
+	else if (PrimPath.StartsWith(CamPrefix))
+	{
+		MatchedPrefix = CamPrefix;
+		Rest = PrimPath.Mid(CamPrefix.Len());
+	}
+	else
+	{
+		// Resync is unrelated to chr/cameras (e.g. a prop, or an env prim) - cheap
+		// bail, no stage query. This is the common case for most resyncs.
+		return;
+	}
+
+	// Reduce to the top-level slot name, e.g. "char1" out of "char1/root/Animation".
+	// Recording/activating a take resyncs deep under a slot that's already in the
+	// shot, so this is what makes that the overwhelmingly common case here.
+	FString SlotName = Rest;
+	int32 SlashIndex;
+	if (Rest.FindChar(TEXT('/'), SlashIndex))
+	{
+		SlotName = Rest.Left(SlashIndex);
+	}
+
+	if (!SlotName.IsEmpty() && CurrentShot->ShotPrims.Contains(MatchedPrefix + SlotName))
+	{
+		// Already tracked - this resync is almost certainly a take recording/activation
+		// on a prim already in the shot, not a new camera/character. Skip the stage query.
+		return;
+	}
+
+	// Either a genuinely new slot, or the resync collapsed all the way up to the bare
+	// chr/cameras scope itself (SlotName empty) - either way, fall through to the same
+	// scan-and-diff shot-open already relies on.
+	SyncMissingPrimsToShot();
+}
+
+bool UTheatreTimeline::BufferShot()
+{
+	return true;
+}
+
+bool UTheatreTimeline::UnloadShot()
+{
+	CurrentShot = nullptr;
+	return true;
+}
+
+void UTheatreTimeline::RecomputeShotStartFrame()
+{
+	if (!CurrentScene)
+		return;
+	
+	int32 Accumulated = 0;
+	for (UTheatreShots* Shot : CurrentScene->GetShots())
+	{
+		if (!Shot)
+			continue;
+		
+		Shot->StartFrame = FFrameNumber(Accumulated);
+		Accumulated += FMath::CeilToInt(Shot->ShotDuration * TargetFrameRate);
+	}
+}
+
+UTheatreShots* UTheatreTimeline::GetShotForMasterFrame(FFrameNumber Frame) const
+{
+	if (!CurrentScene)
+		return nullptr;
+	
+	for (UTheatreShots* Shot : CurrentScene->GetShots())
+	{
+		if (!Shot)
+			continue;
+		
+		const FFrameNumber ShotEnd = Shot->StartFrame + FFrameNumber(FMath::CeilToInt(Shot->ShotDuration * TargetFrameRate));
+		if (Frame >= Shot->ShotStartFrame && Frame < ShotEnd)
+			return Shot;
+	}
+	
+	return nullptr;
+}
+
+void UTheatreTimeline::EnterSceneMode(const FString& SceneStagePath)
+{
+	if (!CurrentScene)
+		return;
+	
+	// Recompute in-memory shot start offsets
+	RecomputeShotStartFrame();
+	
+	// Find the cache / USDStageActor
+	SceneStageActor = nullptr;
+	for (TActorIterator<AUsdStageActor> It(GEditor->GetEditorWorldContext().World()); It; ++It)
+	{
+		SceneStageActor = *It;
+		CurrentUsdStage = *It;
+		break;
+	}
+	
+	if (!SceneStageActor)
+	{
+		UE_LOG(LogTemp, Error, TEXT("EnterSceneMode: no UsdStageActor found"));
+		return;
+	}
+	
+	// Point the stage actor at the scene .usda only if it's not already
+	// pointing there. The persistent-stage flow (post-OpenStage) leaves
+	// RootLayer.FilePath == SceneStagePath, so the property-changed reload
+	// path is unnecessary — and triggering it would defeat the surgical
+	// sublayer mutations done by ExitShot on the way back to scene mode.
+	if (SceneStageActor->RootLayer.FilePath != SceneStagePath)
+	{
+		SceneStageActor->Modify();
+		SceneStageActor->RootLayer.FilePath = SceneStagePath;
+		FProperty* Prop = FindFieldChecked<FProperty>(
+			AUsdStageActor::StaticClass(),
+			GET_MEMBER_NAME_CHECKED(AUsdStageActor, RootLayer));
+		FPropertyChangedEvent PropEvent(Prop);
+		SceneStageActor->PostEditChangeProperty(PropEvent);
+	}
+	
+	StartFrame = FFrameNumber(0);
+	FFrameNumber NewTotal = 0;
+	for (UTheatreShots* Shot : CurrentScene->GetShots())
+	{
+		if (Shot)
+			NewTotal.Value += FMath::CeilToInt(Shot->ShotDuration * TargetFrameRate);
+	}
+	EndFrame = NewTotal;
+	SetViewRange(FFrameNumberRange(FFrameNumber(-50), NewTotal+FFrameNumber(50)));
+	SetCurrentTime(StartFrame);
+	
+	// Spawn proxy camera if it doesn't exist
+	UWorld* World = GEditor->GetEditorWorldContext().World();
+	if (!IsValid(SceneProxyCameraActor))
+	{
+		FActorSpawnParameters SpawnParams;
+		SpawnParams.Name = TEXT("Theatre_SceneProxyCamera");
+		SpawnParams.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+		SceneProxyCameraActor = World->SpawnActor<ACineCameraActor>(ACineCameraActor::StaticClass(), SpawnParams);
+	}
+	
+	SwitchViewportToActor(SceneProxyCameraActor);
+	if (SceneModeTimeHandle.IsValid())
+		OnTheatreTimeChanged.Remove(SceneModeTimeHandle);
+	
+	SceneModeTimeHandle = OnTheatreTimeChanged.AddUObject(this, &UTheatreTimeline::OnSceneModeFrameChanged);
+}
+
+void UTheatreTimeline::ExitSceneMode()
+{
+	if (SceneModeTimeHandle.IsValid())
+	{
+		OnTheatreTimeChanged.Remove(SceneModeTimeHandle);
+		SceneModeTimeHandle.Reset();
+	}
+	
+	SwitchViewportToActor(nullptr);
+	SceneStageActor = nullptr;
+}
+
+void UTheatreTimeline::OnSceneModeFrameChanged(FFrameNumber OldFrame, FFrameNumber NewFrame)
+{
+	if (!IsValid(SceneProxyCameraActor) || !IsValid(SceneStageActor))
+		return;
+	
+	UTheatreShots* Shot = GetShotForMasterFrame(NewFrame);
+	if (!Shot || Shot->GetActiveCamera().IsEmpty())
+		return;
+	
+	// The scene USD stage actor generates UE Actors for each prim in the active clip
+	// Look up the camera prim's generated UObject list and copy it's transform
+	UE::FUsdStage Stage = SceneStageActor->GetUsdStage();
+	if (!Stage)
+		return;
+	
+	const UE::FSdfPath CamPrimPath(*Shot->GetActiveCamera());
+	UE::FUsdPrim CamPrim = Stage.GetPrimAtPath(CamPrimPath);
+	if (!CamPrim)
+		return;
+		
+	TArray<UObject*> Generated = SceneStageActor->GetGeneratedAssets(CamPrim.GetPrimPath().GetString());
+	for (UObject* Obj : Generated)
+	{
+		if (UCineCameraComponent* CamComp = Cast<UCineCameraComponent>(Obj))
+		{
+			if (AActor* CamActor = CamComp->GetOwner())
+			{
+				SceneProxyCameraActor->SetActorTransform(CamActor->GetActorTransform());
+				break;
+			}
+		}
+	}
+}
+
+void UTheatreTimeline::SwitchViewportToActor(AActor* Actor)
+{
+	// PATH B: drive the shell viewport to follow the actor through the viewport-handle bus,
+	// instead of the Level Editor's perspective viewport client (absent in Theatre.exe).
+	if (ITheatreViewportService* ViewportService = GetTheatreViewportService())
+	{
+		ViewportService->SetPilotActor(Actor);
+	}
+}

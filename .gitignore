@@ -250,6 +250,13 @@ Saved/
 
 # Ignore Rider directories
 /Engine/Plugins/Developer/RiderLink
+/Engine/Plugins/Marketplace/Developer/RiderLink
+
+# Extras
+/Engine/Extras/Flutter
+/Engine/Platforms/VisionOS
+/Engine/Plugins/Media/PixelStreaming/Resources
+/Engine/Plugins/Performance/AutomatedPerfTesting/Build
 
 # Annoying windows files
 [Dd]esktop.ini

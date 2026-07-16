@@ -1,0 +1,2257 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "version": "1",
+  "x-generator": "scripts/tools/gen_theatre_api.py",
+  "$defs": {
+    "Vec3f": {
+      "type": "object",
+      "description": "3D float vector. Agent emits {x, y, z}; the FastAPI bridge stamps __type__:'vec3' before forwarding to theatre_dispatch.",
+      "properties": {
+        "x": {
+          "type": "number"
+        },
+        "y": {
+          "type": "number"
+        },
+        "z": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "x",
+        "y",
+        "z"
+      ],
+      "additionalProperties": false,
+      "x-pxr-type": "vec3"
+    },
+    "Vec3d": {
+      "type": "object",
+      "description": "3D double-precision vector. Same shape as Vec3f; the bridge stamps __type__:'vec3' (the dispatcher's decoder always returns Gf.Vec3f \u2014 lossless from the agent's number values).",
+      "properties": {
+        "x": {
+          "type": "number"
+        },
+        "y": {
+          "type": "number"
+        },
+        "z": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "x",
+        "y",
+        "z"
+      ],
+      "additionalProperties": false,
+      "x-pxr-type": "vec3"
+    },
+    "Quatf": {
+      "type": "object",
+      "description": "Float quaternion in (w, x, y, z) field order \u2014 w is the real part, (x, y, z) the imaginary. FastAPI bridge stamps __type__:'quatf' before forwarding.",
+      "properties": {
+        "w": {
+          "type": "number"
+        },
+        "x": {
+          "type": "number"
+        },
+        "y": {
+          "type": "number"
+        },
+        "z": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "w",
+        "x",
+        "y",
+        "z"
+      ],
+      "additionalProperties": false,
+      "x-pxr-type": "quatf"
+    },
+    "Quatd": {
+      "type": "object",
+      "description": "Double-precision quaternion. Same shape as Quatf; bridge stamps __type__:'quatf'.",
+      "properties": {
+        "w": {
+          "type": "number"
+        },
+        "x": {
+          "type": "number"
+        },
+        "y": {
+          "type": "number"
+        },
+        "z": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "w",
+        "x",
+        "y",
+        "z"
+      ],
+      "additionalProperties": false,
+      "x-pxr-type": "quatf"
+    }
+  },
+  "tools": [
+    {
+      "name": "activate_take",
+      "description": "",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "layout_layer_path": {
+            "type": "string"
+          },
+          "take_file_path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "layout_layer_path",
+          "take_file_path"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "animlib"
+    },
+    {
+      "name": "create_anim_take",
+      "description": "Returns absolute path to the created take .usda.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "layout_layer_path": {
+            "type": "string"
+          },
+          "prim_path": {
+            "type": "string"
+          },
+          "anim_file_path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "layout_layer_path",
+          "prim_path",
+          "anim_file_path"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "animlib"
+    },
+    {
+      "name": "deactivate_take",
+      "description": "",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "layout_layer_path": {
+            "type": "string"
+          },
+          "take_file_path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "layout_layer_path",
+          "take_file_path"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "animlib"
+    },
+    {
+      "name": "get_active_take",
+      "description": "A take is \"active\" if its relative path sits in layout_layer's subLayerPaths\nAND lives in the takes/{prim_name}/ directory.\n\nReturns the absolute take path or None.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "layout_layer_path": {
+            "type": "string"
+          },
+          "prim_path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "layout_layer_path",
+          "prim_path"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "animlib"
+    },
+    {
+      "name": "list_takes_for_prim",
+      "description": "Return absolute paths to every .usda file under {layout_dir}/takes/{prim_name}/.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "layout_layer_path": {
+            "type": "string"
+          },
+          "prim_path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "layout_layer_path",
+          "prim_path"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "animlib"
+    },
+    {
+      "name": "load_skel_anim_to_layer",
+      "description": "Author `over \"Animation\" (prepend payload = @cache@</Animation>)` at the\nskel root resolved for the asset slot. Repeated calls swap the payload\nrather than accumulate it \u2014 so this doubles as the \"activate take\" path.\n\nThe static SkelAnimation binding (def SkelAnimation, joints, scales,\nrel skel:animationSource) lives in the sequence master layer and is\nauthored separately by `stagelib.bind_skel_topology_to_master`. This\nhandler only contributes the per-shot payload arc.\n\nArgs:\n    layer_path:      Absolute path to the .usda layer to edit (the shot's lay layer).\n    prim_path:       Asset slot prim path (e.g. '/world/sq01/chr/baahu1').\n    skel_anim_path:  Absolute path to the .usda layer containing the skel anim cache.\n    master_path:     Optional explicit master layer path to read the cached\n                     suffix from. If omitted, derived from layer_path.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "layer_path": {
+            "type": "string"
+          },
+          "prim_path": {
+            "type": "string"
+          },
+          "skel_anim_path": {
+            "type": "string"
+          },
+          "master_path": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "layer_path",
+          "prim_path",
+          "skel_anim_path"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "animlib"
+    },
+    {
+      "name": "next_take_version",
+      "description": "Scan takes_dir for files named \"{prefix}_vNNN.usda\" and return the\nnext version string, e.g. \"take_v004\".\n\nArgs:\n    takes_dir: Directory to scan. Does not need to exist.\n    prefix:    Filename prefix before _vNNN. Use \"vcam\" for camera takes,\n               \"take\" for general animation takes.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "takes_dir": {
+            "type": "string"
+          },
+          "prefix": {
+            "type": "string",
+            "default": "take"
+          }
+        },
+        "required": [
+          "takes_dir"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "animlib"
+    },
+    {
+      "name": "save_animation",
+      "description": "Write VCam time-sampled xform overrides to a new take file, activate it,\nthen re-flatten the layout for value-clip playback.\n\nArgs:\n    stage_path:        Stage root .usda (needed for axis-aware conversion).\n    layout_layer_path: Layout layer .usda (take dir lives alongside).\n    prim_path:         Prim being animated, e.g. \"/world/sq01/cameras/camera1\".\n    t_anim_data:       {int frame: Gf.Vec3f} translation samples (UE world-space).\n    r_anim_data:       {int frame: Gf.Quatf} orient samples (UE camera space).\n\nReturns:\n    Absolute path to the created take .usda.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "layout_layer_path": {
+            "type": "string"
+          },
+          "prim_path": {
+            "type": "string"
+          },
+          "t_anim_data": {
+            "type": "object"
+          },
+          "r_anim_data": {
+            "type": "object"
+          }
+        },
+        "required": [
+          "stage_path",
+          "layout_layer_path",
+          "prim_path",
+          "t_anim_data",
+          "r_anim_data"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "animlib"
+    },
+    {
+      "name": "unload_skel_anim_from_layer",
+      "description": "Inverse of `load_skel_anim_to_layer`: clear the payload arc on the\nSkelAnimation leaf resolved for the asset slot. Used to deactivate /\nremove an anim take.\n\nLeaf resolution goes through the same `_resolve_skel_anim_leaf` helper as\nthe load path, so removal can never target a different prim than the one\nthe load authored. Do NOT route this through the generic\nprimlib.remove_payload with the raw slot path \u2014 that operates on the\nliteral prim_path and would miss the derived `.../root/Animation` leaf.\n\nArgs:\n    layer_path:  Absolute path to the .usda layer to edit (the shot's lay layer).\n    prim_path:   Asset slot prim path (e.g. '/world/sq01/chr/baahu1').\n    master_path: Optional explicit master layer path to read the cached\n                 suffix from. If omitted, derived from layer_path.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "layer_path": {
+            "type": "string"
+          },
+          "prim_path": {
+            "type": "string"
+          },
+          "master_path": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "layer_path",
+          "prim_path"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "animlib"
+    },
+    {
+      "name": "fetch_asset_categories",
+      "description": "Docstring for fetch_types\n\n:return: The project data as a dictionary.\n:rtype: dict",
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "x-lib": "assetlib"
+    },
+    {
+      "name": "fetch_assets",
+      "description": "Fetch assets for a given project code.\n\nArgs:\n    proj_code: The project code to fetch assets for. Hardcoded to \"bb3\" by default.\n\nReturns:\n    Parsed JSON response containing asset data.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "proj_code": {
+            "type": "string",
+            "default": "bb3"
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "x-lib": "assetlib"
+    },
+    {
+      "name": "fetch_assets_for_type",
+      "description": "Return sorted asset codes for the given asset type that exist on disk.\n\nArgs:\n    asset_type: Asset type name as it appears in the API (e.g. 'environments', 'characters').\n\nReturns:\n    Sorted list of asset code strings.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "asset_type": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "asset_type"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "assetlib"
+    },
+    {
+      "name": "fetch_categories_for_type",
+      "description": "Return sorted category names for the given asset type (e.g. 'environments', 'characters').",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "asset_type": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "asset_type"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "assetlib"
+    },
+    {
+      "name": "fetch_from_api",
+      "description": "Fetch data from an API endpoint.\n\nArgs:\n    endpoint_url: The full URL of the API endpoint\n    headers: Optional HTTP headers (e.g., authorization)\n    params: Optional query parameters\n    method: HTTP method (GET, POST, etc.)\n    data: Optional request body data for POST/PUT requests\n\nReturns:\n    Parsed JSON response from the API\n\nRaises:\n    requests.exceptions.RequestException: If the API request fails\n    json.JSONDecodeError: If the response is not valid JSON",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "endpoint_url": {
+            "type": "string",
+            "default": "http://10.100.0.85:4007/api/v1"
+          },
+          "target": {
+            "type": "string",
+            "default": "project"
+          },
+          "headers": {
+            "nullable": true,
+            "default": null
+          },
+          "params": {
+            "nullable": true,
+            "default": null
+          },
+          "method": {
+            "type": "string",
+            "default": "GET"
+          },
+          "data": {
+            "nullable": true,
+            "default": null
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "x-lib": "assetlib"
+    },
+    {
+      "name": "fetch_project",
+      "description": "Docstring for fetch_project\n\n:param proj_code: The project code who's data you want to fetch. Usually got through MVL_PROJECT env var.\n:type proj_code: str\n:return: The project data as a dictionary.\n:rtype: dict",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "proj_code": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "proj_code"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "assetlib"
+    },
+    {
+      "name": "fetch_types",
+      "description": "Docstring for fetch_types\n\n:return: The project data as a dictionary.\n:rtype: dict",
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "x-lib": "assetlib"
+    },
+    {
+      "name": "get_asset_path",
+      "description": "Construct the asset path based on category, type, and name",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "proj_name": {
+            "type": "string"
+          },
+          "asset_category": {
+            "type": "string"
+          },
+          "asset_type": {
+            "type": "string"
+          },
+          "asset_name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "proj_name",
+          "asset_category",
+          "asset_type",
+          "asset_name"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "assetlib"
+    },
+    {
+      "name": "get_type_for_asset",
+      "description": "",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "asset_type": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "asset_type"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "assetlib"
+    },
+    {
+      "name": "add_asset",
+      "description": "Orchestrator: resolve type/path, generate unique prim name, define prim,\nadd payload, set translate. Does NOT save \u2014 the save prompt persists the\ntarget layer later.\n\nargs:\n    stage_path (str): On-disk path to the Sequence/Shot USD file\n    asset_type (str): Type of the asset (e.g., 'props', 'environments', 'characters')\n    asset_category (str): Category of the asset (e.g., 'furniture', 'nature', 'humans')\n    asset_name (str): Name of the asset (e.g., 'chair_01')\n    location (list): [x, y, z] location to place the asset at",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "asset_type": {
+            "type": "string"
+          },
+          "asset_category": {
+            "type": "string"
+          },
+          "asset_name": {
+            "type": "string"
+          },
+          "location": {
+            "type": "array"
+          }
+        },
+        "required": [
+          "stage_path",
+          "asset_type",
+          "asset_category",
+          "asset_name",
+          "location"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "primlib"
+    },
+    {
+      "name": "add_camera",
+      "description": "Create a camera prim on the stage and author intrinsics + transform to\nthe stage's current edit target (master in non-shot, the shot's edits layer in the shot context).\n\nArgs:\n    stage_path:               Stage root .usda.\n    location:                 [x,y,z] UE world-space cm.\n    rotation:                 Gf.Quatf \u2014 UE camera orientation.\n    focal_mm:                 Focal length in mm (default 35).\n    horizontal_aperture_mm:   Sensor width in mm (default 36).\n    vertical_aperture_mm:     Sensor height in mm (default 24).\n    f_stop:                   Aperture f-number; skipped when None.\n    focus_distance_cm:        Focus plane distance in UE cm; skipped when None.\n    clipping_near_cm:         Near clipping plane in UE cm; skipped when None.\n    clipping_far_cm:          Far clipping plane in UE cm; skipped when None.\n    projection:               \"perspective\" or \"orthographic\" (default perspective).",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "location": {
+            "type": "array"
+          },
+          "rotation": {
+            "$ref": "#/$defs/Quatf"
+          },
+          "focal_mm": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "default": null
+          },
+          "horizontal_aperture_mm": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "default": null
+          },
+          "vertical_aperture_mm": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "default": null
+          },
+          "f_stop": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "default": null
+          },
+          "focus_distance_cm": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "default": null
+          },
+          "clipping_near_cm": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "default": null
+          },
+          "clipping_far_cm": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "default": null
+          },
+          "projection": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "stage_path",
+          "location",
+          "rotation"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "primlib"
+    },
+    {
+      "name": "add_light",
+      "description": "Define UsdLux light prim in master; author intensity + xform to the\nstage's current edit target. Does NOT save.\n\nArgs:\n    stage_path: On-disk path to the Sequence/Shot USD file\n    light_type: Type of light to add (e.g., \"Disk\", \"Rect\", \"Distant\", \"Dome\", \"Sphere\")\n    location:   [x, y, z] location to place the light at",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "light_type": {
+            "type": "string"
+          },
+          "location": {
+            "type": "array"
+          }
+        },
+        "required": [
+          "stage_path",
+          "light_type",
+          "location"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "primlib"
+    },
+    {
+      "name": "add_payload",
+      "description": "Append a payload to prim_path's prependedItems on layer_path.\n\nArgs:\n    layer_path:       Absolute path to the .usda layer that owns the prim spec.\n    prim_path:        USD prim path receiving the payload.\n    asset_path:       Path to the payload asset .usda.\n    target_prim_path: Prim inside the payloaded asset to reference. Default \"/\"\n                      uses the payload asset's defaultPrim.\n    make_relative:    Rewrite absolute asset_path to a layer-relative asset ref.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "layer_path": {
+            "type": "string"
+          },
+          "prim_path": {
+            "type": "string"
+          },
+          "asset_path": {
+            "type": "string"
+          },
+          "target_prim_path": {
+            "type": "string",
+            "default": "/"
+          },
+          "make_relative": {
+            "type": "boolean",
+            "default": true
+          }
+        },
+        "required": [
+          "layer_path",
+          "prim_path",
+          "asset_path"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "primlib"
+    },
+    {
+      "name": "animate_prim_lookat",
+      "description": "Bake per-frame lookat orient time samples onto source_prim in a single atomic write.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "source_prim": {
+            "type": "string"
+          },
+          "target_prim": {
+            "type": "string"
+          },
+          "start_frame": {
+            "type": "integer"
+          },
+          "end_frame": {
+            "type": "integer"
+          },
+          "preserve_up": {
+            "type": "boolean",
+            "default": true
+          },
+          "interpolation": {
+            "type": "string",
+            "default": "linear"
+          }
+        },
+        "required": [
+          "stage_path",
+          "source_prim",
+          "target_prim",
+          "start_frame",
+          "end_frame"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "primlib"
+    },
+    {
+      "name": "build_prim_hierarchy_over",
+      "description": "Ensure PrimSpecs exist at every level of prim_path, created as SpecifierOver.\nExisting specs (def or over) are left alone.\n\nUsed by take / override layers that only strengthen opinions on prims\ndefined elsewhere.\n\nReturns the leaf prim_path.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "layer_path": {
+            "type": "string"
+          },
+          "prim_path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "layer_path",
+          "prim_path"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "primlib"
+    },
+    {
+      "name": "define_prim",
+      "description": "Ensure a prim exists at prim_path inside the given layer with the given\nUSD type. Walks the parent path automatically:\n  - Missing intermediate prims are authored as Over specs (they're\n    expected to be defined elsewhere in the layer stack).\n  - The leaf is authored as a Def spec carrying prim_type.\n  - If the leaf already exists, its specifier is upgraded to Def and\n    its typeName is (re)set to prim_type.\n\nDoes NOT save the layer.\n\nArgs:\n    layer_path: Path to the USD layer to author into.\n    prim_path:  Full prim path, e.g. \"/world/sq01/prp/table_1\".\n    prim_type:  USD type name applied to the leaf prim.\n\nReturns:\n    The leaf prim path.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "layer_path": {
+            "type": "string"
+          },
+          "prim_path": {
+            "type": "string"
+          },
+          "prim_type": {
+            "type": "string",
+            "default": "Xform"
+          }
+        },
+        "required": [
+          "layer_path",
+          "prim_path"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "primlib"
+    },
+    {
+      "name": "delete_prim",
+      "description": "Delete a usd prim from a usd stage\n\nargs:\n    src_stage (str): On-disk path to the Sequence/Shot USD file\n    asset_prim_path (str): Prim path of the asset to delete",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "src_stage": {},
+          "asset_prim_path": {}
+        },
+        "required": [
+          "src_stage",
+          "asset_prim_path"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "primlib"
+    },
+    {
+      "name": "duplicate_prim",
+      "description": "Duplicate a usd prim from a usd stage\n\nargs:\n    src_stage (str): On-disk path to the Sequence/Shot USD file\n    asset_prim_path (str): Prim path of the asset to delete\n    new_asset_name (str): Name of the new duplicated asset",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "src_stage": {
+            "type": "string"
+          },
+          "asset_prim_path": {}
+        },
+        "required": [
+          "src_stage",
+          "asset_prim_path"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "primlib"
+    },
+    {
+      "name": "get_prim_bounds",
+      "description": "Returns world-space AABB for the prim in UE conventions (cm, Z-up).\n\nReturns:\n    {\"min\": [x,y,z], \"max\": [x,y,z]} or None if the bbox is empty/invalid.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "prim_path": {
+            "type": "string"
+          },
+          "time_code": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "default": null
+          },
+          "purpose_tokens": {
+            "type": "array",
+            "default": [
+              "default",
+              "proxy"
+            ]
+          }
+        },
+        "required": [
+          "stage_path",
+          "prim_path"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "primlib"
+    },
+    {
+      "name": "get_prim_transform",
+      "description": "Read local-space xform ops from a prim and return them in UE coords.\nDoes not compose parents.\n\nHandles both decomposed ops (xformOp:translate / xformOp:orient /\nxformOp:scale) and a single xformOp:transform matrix4d, which is\nfactored into T/R/S via Gf.Transform. If both forms are present,\ndecomposed ops win per-field; the matrix only fills slots the TRS\nops did not provide.\n\nReturns:\n    {\"translate\": [x,y,z] UE cm | None,\n     \"rotate\":    {\"w\",\"x\",\"y\",\"z\"} UE quaternion | None,\n     \"scale\":     [x,y,z] | None}\n\nCamera rotations use the UE camera convention (+X fwd, +Z up).\nNon-camera rotations use UE world convention.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "prim_path": {
+            "type": "string"
+          },
+          "time_code": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "stage_path",
+          "prim_path"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "primlib"
+    },
+    {
+      "name": "remove_payload",
+      "description": "Remove all payloads from the specified prim on the specified layer.\n\nArgs:\n    layer_path: Path to the layer containing the prim.\n    prim_path:  Path to the prim whose payloads should be removed.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "layer_path": {
+            "type": "string"
+          },
+          "prim_path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "layer_path",
+          "prim_path"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "primlib"
+    },
+    {
+      "name": "set_camera_intrinsics",
+      "description": "Author camera intrinsics on a UsdGeomCamera prim using UE-native units.\n\nLens dimensions are mm (CineCamera convention). Focus and clipping\ndistances are UE cm (converted to USD scene units internally). f-stop is\ndimensionless. Any parameter left None is not authored.\n\nArgs:\n    focal_mm:               Focal length in millimeters.\n    horizontal_aperture_mm: Sensor width in mm (full-frame default is 36).\n    vertical_aperture_mm:   Sensor height in mm (full-frame default is 24).\n    f_stop:                 Aperture f-number (e.g. 2.8). Dimensionless.\n                            Drives DOF in renderers that consume it.\n    focus_distance_cm:      Focus plane distance in UE cm.\n    clipping_near_cm:       Near clipping plane in UE cm.\n    clipping_far_cm:        Far clipping plane in UE cm.\n    projection:             \"perspective\" or \"orthographic\".\n\nClipping near/far author USD's `clippingRange` Vec2f attribute as a pair.\nPassing only one of them preserves the other from the existing authored\nrange (or USD's default of (1, 1_000_000) scene units when unauthored).\n\nRaises if clipping_near_cm and clipping_far_cm are both provided and\nnear >= far \u2014 that's a degenerate range and silently authoring it would\nonly show up later as an empty viewport.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "prim_path": {
+            "type": "string"
+          },
+          "focal_mm": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "default": null
+          },
+          "horizontal_aperture_mm": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "default": null
+          },
+          "vertical_aperture_mm": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "default": null
+          },
+          "f_stop": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "default": null
+          },
+          "focus_distance_cm": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "default": null
+          },
+          "clipping_near_cm": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "default": null
+          },
+          "clipping_far_cm": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "default": null
+          },
+          "projection": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "stage_path",
+          "prim_path"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "primlib"
+    },
+    {
+      "name": "set_custom_string_attr",
+      "description": "Create (if missing) and set a `custom string` attribute on the prim\nspec at prim_path in layer_path. Layer-direct (Sdf) \u2014 does not open a\nstage and does not save.\n\nArgs:\n    layer_path: Absolute path to the .usda layer owning the prim spec.\n    prim_path:  Prim path to author the attribute on. The prim spec\n                must already exist in this layer.\n    attr_name:  Attribute name, e.g. 'theatre:skelRootSuffix'.\n    value:      String value.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "layer_path": {
+            "type": "string"
+          },
+          "prim_path": {
+            "type": "string"
+          },
+          "attr_name": {
+            "type": "string"
+          },
+          "value": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "layer_path",
+          "prim_path",
+          "attr_name",
+          "value"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "primlib"
+    },
+    {
+      "name": "set_prim_attrs",
+      "description": "Set multiple attributes on a prim in one batch. Infers USD type from the\nPython value. Unknown types raise.\n\nArgs:\n    attrs: {\"attr_name\": value, ...}. Values must be one of\n           bool/int/float/str/Gf.Vec3f/Gf.Vec3d/Gf.Quatf.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "prim_path": {
+            "type": "string"
+          },
+          "attrs": {
+            "type": "object"
+          }
+        },
+        "required": [
+          "stage_path",
+          "prim_path",
+          "attrs"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "primlib"
+    },
+    {
+      "name": "set_prim_lookat",
+      "description": "Orient source_prim to face target_prim. Writes only the rotate op;\ntranslation and scale are untouched.\n\nForward convention:\n    UsdGeomCamera  \u2014 +X forward (UE camera convention).\n    All other prims \u2014 +Y forward (Maya-rig convention).\n\nArgs:\n    preserve_up: When True (default), bias up toward world +Z.\n                 When False, use the prim's current up vector as the up\n                 hint so that roll is minimised when pivoting to a new target.\n\nRaises:\n    RuntimeError: if either prim is missing, or source and target coincide.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "source_prim": {
+            "type": "string"
+          },
+          "target_prim": {
+            "type": "string"
+          },
+          "preserve_up": {
+            "type": "boolean",
+            "default": true
+          },
+          "time_code": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "stage_path",
+          "source_prim",
+          "target_prim"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "primlib"
+    },
+    {
+      "name": "set_prim_transform",
+      "description": "Set TRS on prim_path in UE coordinates. Any None arg is skipped.\nExisting ops of the same type are updated; missing ops are added and\nxformOpOrder is re-set to standard TRS so partial-op prims compose\ncorrectly.\n\nArgs:\n    translate: [x, y, z] UE world cm.\n    rotate:    Gf.Quatf in UE conventions. If the prim is a\n               UsdGeomCamera, the +X-fwd / +Z-up camera axes are\n               remapped to USD's -Z-fwd / +Y-up. Otherwise only the\n               world-space handedness flip is applied.\n    scale:     [sx, sy, sz]. Scale is dimensionless \u2014 passed through.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "prim_path": {
+            "type": "string"
+          },
+          "translate": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "default": null
+          },
+          "rotate": {
+            "oneOf": [
+              {
+                "$ref": "#/$defs/Quatf"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "scale": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "stage_path",
+          "prim_path"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "primlib"
+    },
+    {
+      "name": "set_time_sampled_attr",
+      "description": "Create (if missing) and populate a time-sampled attribute.\n\nArgs:\n    layer_path:      Layer to author into.\n    prim_path:       Prim path receiving the attribute.\n    attr_name:       Attribute name, e.g. \"xformOp:translate\" or \"xformOp:orient\".\n    value_type_name: One of Sdf.ValueTypeNames.* as a string \u2014 resolved via\n                     getattr(Sdf.ValueTypeNames, value_type_name).\n                     Common: \"Double3\", \"Float3\", \"Quatf\", \"Float\".\n    samples:         {int frame: value}. Values must match value_type_name.\n    interpolation:   \"linear\" (default) or \"held\".",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "layer_path": {
+            "type": "string"
+          },
+          "prim_path": {
+            "type": "string"
+          },
+          "attr_name": {
+            "type": "string"
+          },
+          "value_type_name": {
+            "type": "string"
+          },
+          "samples": {
+            "type": "object"
+          },
+          "interpolation": {
+            "type": "string",
+            "default": "linear"
+          }
+        },
+        "required": [
+          "layer_path",
+          "prim_path",
+          "attr_name",
+          "value_type_name",
+          "samples"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "primlib"
+    },
+    {
+      "name": "set_xform_op_order",
+      "description": "Author uniform token[] xformOpOrder on the prim spec at prim_path.\n\nArgs:\n    layer_path: Layer containing the prim spec.\n    prim_path:  Prim path to author the attribute on.\n    op_order:   Ordered list of xform-op names, e.g.\n                [\"xformOp:translate\", \"xformOp:orient\"].",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "layer_path": {
+            "type": "string"
+          },
+          "prim_path": {
+            "type": "string"
+          },
+          "op_order": {
+            "type": "array"
+          }
+        },
+        "required": [
+          "layer_path",
+          "prim_path",
+          "op_order"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "primlib"
+    },
+    {
+      "name": "swap_payload",
+      "description": "Clear existing payloads on prim_path, then prepend skel_anim_path.\nDoes NOT save the layer.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "layer_path": {
+            "type": "string"
+          },
+          "prim_path": {
+            "type": "string"
+          },
+          "skel_anim_path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "layer_path",
+          "prim_path",
+          "skel_anim_path"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "primlib"
+    },
+    {
+      "name": "check_camera_los",
+      "description": "Cast a ray from camera_point toward focus_point and report whether the\nview is blocked by anything between the camera and the subjects.\n\nWhen subject_aabb is provided ({\"min\":[x,y,z], \"max\":[x,y,z]} UE cm \u2014 the\naggregate AABB returned by get_bounds_centroid), the trace is capped at\nthe AABB ingress distance so the subjects' own bounds can never register\nas a blocker. Any hit registered under that cap is therefore real.\n\nWhen subject_aabb is None, the trace is capped just short of the focus\npoint \u2014 the agent is responsible for understanding that hits very close\nto the focus may include the focus itself.\n\nIf the camera sits *inside* subject_aabb, the candidate is reported as\nblocked (a camera embedded in the subject group is not a feasible view).\n\nInputs in UE cm. Returns:\n    {\n        \"blocked\":           bool,\n        \"hit_distance_cm\":   float | None,    # diagnostic, distance to the\n                                              # blocker if any\n        \"focus_distance_cm\": float,\n    }",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "camera_point": {
+            "type": "array"
+          },
+          "focus_point": {
+            "type": "array"
+          },
+          "subject_aabb": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "default": null
+          },
+          "time_code": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "stage_path",
+          "camera_point",
+          "focus_point"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "querylib"
+    },
+    {
+      "name": "do_raycast",
+      "description": "Coarse raycast against world-space prim AABBs. Inputs and outputs are in\nUE conventions (cm, Z-up, left-handed).\n\nAABB-level, not mesh-level \u2014 intended for agent spatial reasoning\n(\"what asset is generally in front of the camera?\"), not sub-mesh queries.\n\nArgs:\n    origin:    [x, y, z] UE world cm.\n    direction: [x, y, z] UE basis (need not be normalized).\n    max_dist:  cap in UE cm.\n\nReturns:\n    {\"prim\": str, \"distance\": float (UE cm), \"position\": [x,y,z] UE cm} | None",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "origin": {
+            "type": "array"
+          },
+          "direction": {
+            "type": "array"
+          },
+          "max_dist": {
+            "type": "number",
+            "default": 1000000.0
+          },
+          "time_code": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "stage_path",
+          "origin",
+          "direction"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "querylib"
+    },
+    {
+      "name": "enforce_ground_clearance",
+      "description": "Conditional ground clearance \u2014 camera_point.z is lifted to\nmean(reference_z_values) + min_clearance_cm only if it sits at or below\nmean(reference_z_values).\n\nTrigger:    camera_point.z <= mean_z       -> lift\nLift to:    mean_z + min_clearance_cm\nOtherwise:  return point unchanged\n\nThis deliberately leaves candidates between mean_z and mean_z + clearance\nuntouched \u2014 they're already above floor, and lifting them would distort\ndistance and look-at angle. Only \"on or under floor\" candidates get fixed.\n\nInputs and outputs in UE cm.\n\nReturns:\n    {\"point\": [x,y,z], \"raised\": bool, \"floor_z\": float}\n    floor_z echoes the trigger threshold (= mean_z).\n    If reference_z_values is empty, the point is returned unchanged\n    and floor_z is NaN.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "camera_point": {
+            "type": "array"
+          },
+          "reference_z_values": {
+            "type": "array"
+          },
+          "min_clearance_cm": {
+            "type": "number",
+            "default": 50.0
+          }
+        },
+        "required": [
+          "camera_point",
+          "reference_z_values"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "querylib"
+    },
+    {
+      "name": "find_camera_placements",
+      "description": "Search for good camera placements around a group of subjects without\nmutating the stage. UE coords on the agent surface.\n\nCandidate generation: candidates lie on a great-circle arc centered on\n`camera_offset_direction` at radius `distance_cm` around the subjects' centroid.\nThe arc spreads `arc_deg` total in the lateral plane perpendicular to\ncamera_offset_direction (horizontal when camera_offset_direction has any horizontal\ncomponent, otherwise an X-Z arc when filming straight up/down). Each\ncandidate's lookat is back to the centroid.\n\nArgs:\n    subject_prims:   USD prim paths to film.\n    camera_offset_direction: Unit vector pointing from the centroid TO\n        where the camera should sit. NOT the direction the camera looks\n        (the lookat is computed automatically from centroid - candidate\n        and shipped as `lookat_quat`).\n\n        For a frontal shot (\"film their faces\"), pass None \u2014 the\n        orchestrator derives the offset from the subjects' world face\n        directions, so the camera lands on the side they face. Do NOT\n        negate the average forward and pass it; that's the camera's\n        *view* direction, not its position offset, and would put the\n        camera behind the subjects.\n\n        Pass an explicit value only for non-frontal angles:\n            behind:           [-fx, -fy, -fz]  where f = mean(forward)\n            side, cam-left:   mean(subject.right) (world)\n            side, cam-right:  -mean(subject.right)\n            from above:       [0, 0, 1]\n            from below:       [0, 0, -1]\n\n        Falls back to world +Y when subjects' forwards cancel (e.g.\n        facing each other) or none resolve.\n    distance_cm:     camera radius from centroid. When None, defaults to\n        max(2.0 * max(AABB diagonal in X-Y, AABB height), 200 cm).\n    num_candidates:  number of points sampled along the arc.\n    arc_deg:         total angular spread of candidate samples around\n        camera_offset_direction (centered).\n    min_ground_clearance_cm: how far the camera is lifted *to* (above the\n        mean subject Z) when a candidate sits at or below mean subject Z.\n        Candidates between mean Z and mean Z + clearance are left alone.\n    exclude_rest_pose: when True (default), skinned subjects with no\n        per-shot animation (composed from master in bind pose at the\n        origin) are dropped from the focus group and reported under\n        `excluded_rest_pose`, rather than dragging the framing to empty\n        space. Set False to force-include them.\n\nReturns:\n    {\n        \"centroid\":          [x,y,z] UE cm,\n        \"aggregate_aabb\":    {\"min\":[...],\"max\":[...]} UE cm,\n        \"camera_offset_direction\": [x,y,z] UE basis (unit, after defaults),\n        \"distance_cm\":       float,           # echo, after defaults\n        \"candidates\": [\n            {\n                \"point\":              [x,y,z] UE cm,\n                \"score\":              float in [-1, 1],\n                \"raised\":             bool,         # ground-clearance lifted?\n                \"blocked\":            bool,         # something between camera\n                                                    # and the subjects' AABB?\n                \"lookat_quat\":        {\"w\",\"x\",\"y\",\"z\"},  # UE camera convention\n                \"focal_distance_cm\":  float,        # candidate -> centroid,\n                                                    # ready for set_camera_intrinsics\n            },\n            ...                                     # sorted by score desc\n        ],\n        \"missing\": list[str],   # subject paths whose bounds were empty\n        \"excluded_rest_pose\": list[str],  # skinned subjects dropped because\n                                          # they are unanimated (rest pose at\n                                          # the origin \u2014 not staged this shot)\n    }",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "subject_prims": {
+            "type": "array"
+          },
+          "camera_offset_direction": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "default": null
+          },
+          "distance_cm": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "default": null
+          },
+          "num_candidates": {
+            "type": "integer",
+            "default": 12
+          },
+          "arc_deg": {
+            "type": "number",
+            "default": 90.0
+          },
+          "min_ground_clearance_cm": {
+            "type": "number",
+            "default": 50.0
+          },
+          "time_code": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "default": null
+          },
+          "exclude_rest_pose": {
+            "type": "boolean",
+            "default": true
+          }
+        },
+        "required": [
+          "stage_path",
+          "subject_prims"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "querylib"
+    },
+    {
+      "name": "find_prims_by_name",
+      "description": "",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "name_glob": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "stage_path",
+          "name_glob"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "querylib"
+    },
+    {
+      "name": "find_skel_root_in_asset",
+      "description": "Open asset_usda_path and walk the subtree rooted at target_prim_path\n(the asset's payload target, usually its defaultPrim). Return the\nSkelRoot's path expressed as the suffix the caller appends to a\ncomposed slot prim path. None if the asset has no skeleton \u2014 caller\nshould skip the skel-binding flow entirely.\n\nExample:\n    asset:  .../characters/heroes/baahu/baahu.usda\n            (contains /baahu/baahu/root typed as SkelRoot)\n    target: /baahu\n    returns: /baahu/root\n    caller composes: /world/sq01/chr/baahu1 + /baahu/root\n                   \u2192 /world/sq01/chr/baahu1/baahu/root\n\n# FALLBACK (not implemented): if rigs exported from a different DCC\n# ship SkelRoots as plain Xforms, IsA(UsdSkel.Root) misses them. Then\n# also accept prims that either\n#   (a) have UsdSkel.BindingAPI applied, or\n#   (b) have a child Skeleton-typed prim.\n# Add a `permissive=True` kwarg if/when those rigs show up.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "asset_usda_path": {
+            "type": "string"
+          },
+          "target_prim_path": {
+            "type": "string",
+            "default": "/"
+          }
+        },
+        "required": [
+          "asset_usda_path"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "querylib"
+    },
+    {
+      "name": "get_bounds_centroid",
+      "description": "Aggregate spatial summary for a group of prims in UE coords (cm).\n\nReturns:\n    {\n        \"centroid\":       [x,y,z]  UE cm    # mean of per-prim AABB centers\n        \"aggregate_aabb\": {\"min\":[x,y,z], \"max\":[x,y,z]} UE cm\n        \"missing\":        list[str]         # paths with empty/invalid bounds\n        \"sources\":        {path: \"skel\"|\"bbox\"}  # how each bound resolved\n    }\n\nA single-prim list reduces to that prim's AABB centroid. If every prim\nis missing/empty, centroid and aggregate_aabb are None.\n\nSkinned characters: `UsdGeom.BBoxCache` ignores `UsdSkel` deformation, so a\nposed character collapses to a degenerate box at the world origin. For any\nprim containing a `UsdSkelRoot` we bound the actual skinned geometry at\n`time_code` (see `utils.skel_bounds`) and fall back to `BBoxCache` only for\nnon-skinned prims (props, environment) or if skinning fails.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "prim_paths": {
+            "type": "array"
+          },
+          "time_code": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "stage_path",
+          "prim_paths"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "querylib"
+    },
+    {
+      "name": "get_current_usd_stage",
+      "description": "Used to get the path of the current USD stage loaded in the Scene.\nAlways use this to query the path of the currently loaded stage.\n\nReturns:\n    Path of the stage if it finds something loaded.\n\nRaises:\n    ValueError if no stage found in the session. ",
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "x-lib": "querylib"
+    },
+    {
+      "name": "get_distance_between",
+      "description": "",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "prim_a": {
+            "type": "string"
+          },
+          "prim_b": {
+            "type": "string"
+          },
+          "time_code": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "stage_path",
+          "prim_a",
+          "prim_b"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "querylib"
+    },
+    {
+      "name": "get_look_at_angle",
+      "description": "Returns a UE-camera-convention quaternion {w, x, y, z} orienting from_prim\nto look at to_prim. Feed straight into `add_camera`'s rotation argument\nor `set_prim_transform`'s rotate.\n\nThe quat aligns local +X (UE camera forward) with the lookat direction\nand biases up toward world +Z. This is the convention `add_camera` and\n`set_prim_transform` consume for cameras.\n\nFor non-camera prims with different forward conventions (Maya rigs whose\nface is local +Y), this quat will point their local +X \u2014 not their\nface \u2014 at to_prim. Use it only for cameras or for prims you actually\nwant oriented in UE-camera convention.\n\nRaises if from_prim and to_prim coincide (the lookat direction would\nbe undefined).",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "from_prim": {
+            "type": "string"
+          },
+          "to_prim": {
+            "type": "string"
+          },
+          "time_code": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "stage_path",
+          "from_prim",
+          "to_prim"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "querylib"
+    },
+    {
+      "name": "get_lookat_quat_sequence",
+      "description": "Return per-frame UE lookat quaternions as JSON-serializable dict.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "source_prim": {
+            "type": "string"
+          },
+          "target_prim": {
+            "type": "string"
+          },
+          "start_frame": {
+            "type": "integer"
+          },
+          "end_frame": {
+            "type": "integer"
+          },
+          "preserve_up": {
+            "type": "boolean",
+            "default": true
+          }
+        },
+        "required": [
+          "stage_path",
+          "source_prim",
+          "target_prim",
+          "start_frame",
+          "end_frame"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "querylib"
+    },
+    {
+      "name": "get_prim_basis_vectors",
+      "description": "World-space basis vectors for the prim, returned in UE coords.\n\nReturns:\n    {\"forward\": [x,y,z], \"right\": [x,y,z], \"up\": [x,y,z]} (unit vectors)\n\nConvention on the agent surface \u2014 split between two domains so each\nmatches the convention actually used by its source:\n\n    - UsdGeomCamera:    forward=+X, right=+Y, up=+Z (UE camera local\n                        frame). Engineering convention; matches the quat\n                        that add_camera / set_prim_transform consume.\n\n    - All other prims:  forward=+Y, right=-X, up=+Z (Maya rig convention).\n                        Theatre content originates from Maya, where rigs\n                        are authored facing local +Y. With Z up and head\n                        up +Z, the rig's right hand falls along local -X,\n                        preserving the cross-product invariant\n                        forward x right = up.\n\nThe basis reflects the prim's *world-composed* authored rotation. If a\nMaya-rigged asset arrives with a non-Maya local convention (e.g. baked\n180\u00b0 offset at the asset root) this tool reports faithfully; in that\ncase the asset itself needs a fix, not the tool.\n\nBoth branches preserve forward x right = up under standard\n(positive-scale, no shear) world transforms. See\n`project_get_prim_basis_vectors_known_issue.md` for the non-uniform-scale\ncaveat that was deliberately left unfixed.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "prim_path": {
+            "type": "string"
+          },
+          "time_code": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "stage_path",
+          "prim_path"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "querylib"
+    },
+    {
+      "name": "get_scene_snapshot",
+      "description": "Return the scene-snapshot dict for the stage at stage_path.\n\nThe snapshot includes stage metadata, the full prim tree (with parent\nand children paths), scope-bucket attribution, local-space TRS in UE\ncm/quat form, plus camera intrinsics and light parameters. It is\ncached in-memory and on disk; pass force_refresh=True to skip both\ncaches.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "force_refresh": {
+            "type": "boolean",
+            "default": false
+          }
+        },
+        "required": [
+          "stage_path"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "querylib"
+    },
+    {
+      "name": "get_stage_bounds",
+      "description": "",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "time_code": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "stage_path"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "querylib"
+    },
+    {
+      "name": "is_facing",
+      "description": "",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "from_prim": {
+            "type": "string"
+          },
+          "to_prim": {
+            "type": "string"
+          },
+          "tolerance_deg": {
+            "type": "number",
+            "default": 30.0
+          },
+          "time_code": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "stage_path",
+          "from_prim",
+          "to_prim"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "querylib"
+    },
+    {
+      "name": "list_prims",
+      "description": "Walk the stage under path_prefix and return prim paths.\n\nArgs:\n    type_name: If given, only prims whose GetTypeName() matches (e.g. \"Camera\", \"Mesh\").",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "type_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "path_prefix": {
+            "type": "string",
+            "default": "/"
+          }
+        },
+        "required": [
+          "stage_path"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "querylib"
+    },
+    {
+      "name": "refresh_scene_snapshot",
+      "description": "Rebuild and re-persist the scene snapshot for stage_path, bypassing\nboth the in-memory and on-disk caches. Use after stage mutations the\ncache hasn't yet picked up, or when you want to force a fresh read.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "stage_path"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "querylib"
+    },
+    {
+      "name": "score_camera_candidates",
+      "description": "For each candidate, score = dot(unit(candidate - target), unit(camera_offset_direction)).\nScore is in [-1, 1]; +1 = perfectly aligned with desired direction.\n\nInputs are UE-cm points / UE-basis directions; output preserves the same.\nReturns a list sorted descending by score:\n    [{\"point\": [x,y,z], \"score\": float}, ...]",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "target_point": {
+            "type": "array"
+          },
+          "camera_offset_direction": {
+            "type": "array"
+          },
+          "candidate_points": {
+            "type": "array"
+          }
+        },
+        "required": [
+          "target_point",
+          "camera_offset_direction",
+          "candidate_points"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "querylib"
+    },
+    {
+      "name": "add_shot_clip",
+      "description": "This only runs when we need to add a shot clip, which will *only* happen if we invoke\nthis via the AddShot routine.\n\nWe first create the shot lay/layout layers, along with the shot.usda file in their requisite\nspaces. We then do a cursory flatten of the layout layer (which will be generated empty atp)\nand then add this flattened clip to the scene_clips.usda. This will be updated when we edit\nthe shot in the shot context, and save the shot/exit out of the shot and back into the scene mode.\n\nArgs:\n    scene_root_path:    Absolute path to the {seq}_scene.usda\n    shot_name:          Name of the shot\n    master_start:       The start frame of the master clips (usually 0.0)\n    shot_start:         The start frame of the shot (usually 1001)\n    shot_end:           The end frame of the shot (1001 + n, where n is the duration)\n\nReturns:\n    Absolute path to the scene clips file.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "scene_root_path": {
+            "type": "string"
+          },
+          "shot_name": {
+            "type": "string"
+          },
+          "master_start": {
+            "type": "number"
+          },
+          "shot_start": {
+            "type": "number"
+          },
+          "shot_end": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "scene_root_path",
+          "shot_name",
+          "master_start",
+          "shot_start",
+          "shot_end"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "stagelib"
+    },
+    {
+      "name": "add_sublayer",
+      "description": "Insert sublayer_path into parent_layer_path's subLayerPaths at index.\nindex=-1 appends to the end.\nNo-ops (and returns False) if the entry is already present.\nDoes NOT save the layer.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "parent_layer_path": {
+            "type": "string"
+          },
+          "sublayer_path": {
+            "type": "string"
+          },
+          "index": {
+            "type": "integer",
+            "default": 0
+          },
+          "make_relative": {
+            "type": "boolean",
+            "default": true
+          }
+        },
+        "required": [
+          "parent_layer_path",
+          "sublayer_path"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "stagelib"
+    },
+    {
+      "name": "bind_skel_topology_to_master",
+      "description": "On master_path, author the static UsdSkel binding for the rig at\nskel_root_path:\n\n    <skel_root>           rel skel:animationSource = </\u2026/Animation>\n    <skel_root>/Animation def SkelAnimation \"Animation\" { joints, [scales] }\n\n`joints` is sourced from the asset's Skeleton prim (canonical joint\ntopology). `scales` is sourced from a SkelAnimation prim's rest opinion\nif one is present in the asset (some rigs ship one for bind-pose).\nPer-frame rotations/translations are NOT authored here \u2014 those flow via\nthe per-shot lay payload + value-clip resolution.\n\nIdempotent: re-running overwrites joints/scales with the asset's\ncurrent values and re-asserts the rel target.\n\nArgs:\n    master_path:          Absolute path to <seq>_master.usda.\n    skel_root_path:       Composed SkelRoot prim path on the master\n                          stage, e.g. '/world/sq01/chr/baahu1/baahu/root'.\n    asset_usda_path:      The asset's rig USDA. Joint topology is\n                          copied from its Skeleton prim.\n    asset_payload_target: The payload target prim inside the asset\n                          (usually the asset's defaultPrim, e.g.\n                          '/baahu'). Scopes the joint lookup.\n\n# FALLBACK (not implemented): if a rig has no Skeleton-typed prim\n# (e.g. a DCC export only ships a SkelAnimation), this raises. As a\n# safety net we already check SkelAnimation as a secondary joints\n# source; if even that's missing we surface the error so the offending\n# asset is obvious rather than silently authoring an empty binding.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "master_path": {
+            "type": "string"
+          },
+          "skel_root_path": {
+            "type": "string"
+          },
+          "asset_usda_path": {
+            "type": "string"
+          },
+          "asset_payload_target": {
+            "type": "string",
+            "default": "/"
+          }
+        },
+        "required": [
+          "master_path",
+          "skel_root_path",
+          "asset_usda_path"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "stagelib"
+    },
+    {
+      "name": "create_clip_layer",
+      "description": "Create the empty clip layer and manifest files if none exists for the given stage and \nadd it as a sublayer to the stage. If the clip layer already exists, return the path to it.\n\nLayout per scene:\n    .../sequences/{seq}/{seq}_scene.usda\n    .../sequences/{seq}/{seq}_scene_clips.usda\n    .../sequences/{seq}/{seq}_scene_manifest.usda\n\nArgs:\n    stage_path: Path to the stage for which to create the clip layer.\n\nReturns:\n    The path to the clip layer.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "stage_path"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "stagelib"
+    },
+    {
+      "name": "create_or_open_layer",
+      "description": "Idempotent layer creation. Returns the absolute layer_path.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "layer_path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "layer_path"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "stagelib"
+    },
+    {
+      "name": "create_scene_stage",
+      "description": "Create a stage, set metadata, author /world/{scope}/... and optionally\nseed environment/characters as payloads.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "environment": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "characters": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "default": null
+          }
+        },
+        "required": [
+          "stage_path"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "stagelib"
+    },
+    {
+      "name": "create_scope_hierarchy",
+      "description": "Define /world and /world/{scope}/{child} Scope prims.\nDoes NOT save the stage.\nReturns the /world prim path.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "scope": {
+            "type": "string"
+          },
+          "children": {
+            "type": "array",
+            "default": [
+              "chr",
+              "prp",
+              "fol",
+              "env",
+              "cameras",
+              "lightrig"
+            ]
+          }
+        },
+        "required": [
+          "stage_path",
+          "scope"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "stagelib"
+    },
+    {
+      "name": "create_shot",
+      "description": "Build the shot-root / layout / edits layer stack for a shot and return\nthe shot root .usda path.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "proj_root": {
+            "type": "string"
+          },
+          "shot_name": {
+            "type": "string"
+          },
+          "start_frame": {
+            "type": "integer",
+            "default": 1001
+          },
+          "end_frame": {
+            "type": "integer",
+            "default": 1120
+          },
+          "fps": {
+            "type": "number",
+            "default": 24.0
+          }
+        },
+        "required": [
+          "proj_root",
+          "shot_name"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "stagelib"
+    },
+    {
+      "name": "create_stage_file",
+      "description": "Wrap Usd.Stage.CreateNew with an overwrite guard.\nReturns the stage_path on success.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "overwrite": {
+            "type": "boolean",
+            "default": false
+          }
+        },
+        "required": [
+          "stage_path"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "stagelib"
+    },
+    {
+      "name": "ensure_env_assembly",
+      "description": "Ensure a published environment assembly USD exists at:\n    T:/{proj}/publish/environments/{category}/{category}/{category}.usda\n\nThe assembly aggregates all section sub-assets found in the category folder.\nEach section is a sub-directory whose name matches a {name}.usda file inside it.\n\nIf the assembly already exists it is returned immediately (no writes).\nIf it does not exist, it is created by payloading all discovered sections,\nthen saved to disk.\n\nargs:\n    asset_category (str): The environment category name, e.g. \"cave\"\n\nreturns:\n    str: Absolute path to the assembly USDA file.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "asset_category": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "asset_category"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "stagelib"
+    },
+    {
+      "name": "enter_shot",
+      "description": "Transition from Shot Design (or Master Edit) into Shot mode for shot_name:\n\n  1. Drop any scene_clips sublayer from the scene root.\n  2. Sublayer the shot's lay layer above master in the scene root.\n  3. Set the shot's edits layer (already a sublayer of lay, authored by\n     create_shot) as the stage's edit target.\n\nResult: subsequent authoring lands in the shot's edits layer; the lay\nlayer pulls the shot's layout content into the composed stage; master\nremains as the weakest base.\n\nLayer paths are derived from the scene root and shot name:\n  scene root:  .../sequences/{seq}/{seq}_scene.usda\n  shot dir:    .../sequences/{seq}/{shot}/\n  lay layer:   .../{shot}/lay/layout/{ver}/{seq}_{shot}_lay_{ver}.usda\n  edits layer: .../{shot}/lay/layout/{ver}/{seq}_{shot}_lay_{ver}_edits.usda\n\nArgs:\n    stage_path: Absolute path to {seq}_scene.usda.\n    shot_name:  Shot identifier (e.g. 'sh001').\n\nReturns:\n    Absolute path of the shot's edits layer (now the stage edit target).",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "shot_name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "stage_path",
+          "shot_name"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "stagelib"
+    },
+    {
+      "name": "enter_shot_design",
+      "description": "Sublayer {seq}_scene_clips.usda above the master in the scene root, creating\na minimal but valid clips file (via create_clip_layer) if it doesn't yet exist.\n\nEdit target is NOT touched.\n\nArgs:\n    stage_path: Path to the stage for which to enter shot design.\n\nReturns:\n    The path to the clip layer.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "stage_path"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "stagelib"
+    },
+    {
+      "name": "exit_shot",
+      "description": "Exit Shot mode for shot_name. Default behavior is \"save and exit\":\n\n  1. Save the shot's edits layer to disk.\n  2. Re-flatten the shot's lay layer (which now composes the saved edits)\n     and upsert its entry in {seq}_scene_clips.usda \u2014 delegated to\n     add_shot_clip.\n  3. Drop the lay sublayer from the scene root and re-add scene_clips\n     above master.\n  4. Set master as the stage's edit target.\n\nThe clip-update step ensures the shot's edits flow into scene-level\nplayback the moment the user leaves Shot mode. master_start /\nshot_start / shot_end echo the values originally passed to AddShotClip\nwhen the shot was created \u2014 pass them through unchanged unless shot\nduration changed during the edit.\n\nArgs:\n    stage_path:    Absolute path to {seq}_scene.usda.\n    shot_name:     Shot identifier (e.g. 'sh001').\n    master_start:  Master-timeline start of this shot.\n    shot_start:    Shot-local start frame.\n    shot_end:      Shot-local end frame.\n\nReturns:\n    Absolute path to the master layer (now the stage edit target).",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "shot_name": {
+            "type": "string"
+          },
+          "master_start": {
+            "type": "number"
+          },
+          "shot_start": {
+            "type": "number"
+          },
+          "shot_end": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "stage_path",
+          "shot_name",
+          "master_start",
+          "shot_start",
+          "shot_end"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "stagelib"
+    },
+    {
+      "name": "exit_shot_design",
+      "description": "Remove {seq}_scene_clips.usda from the scene root's subLayerPaths.\n\nThe clips file itself is left on disk; only the composition wiring is\nchanged. Edit target is NOT touched. \n\nNo-Op returns False; successful removal returns True.\n\nArgs:\n    stage_path: Path to the stage for which to exit shot design.\n\nReturns:\n    True if the clip layer was found and removed; False if it was not found.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "stage_path"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "stagelib"
+    },
+    {
+      "name": "flatten_stage_for_clip",
+      "description": "Flatten the given USD Stage and save the flattened layer to disk.\nAssumes that the stage points to {shot_dir}/lay/layout/vXXX/{layout_file}.usda",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "stage_path"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "stagelib"
+    },
+    {
+      "name": "gen_unique_asset_name",
+      "description": "Given an asset name and a USD Stage, generate a unique asset name to be used as a prim\nin the stage.\n\nargs:\n    stage (Usd.Stage): The USD stage to check for existing asset names\n    parent_prim_path (str): The parent prim path under which the asset will be created\n    asset_name (str): The base name of the asset",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage": {},
+          "parent_prim_path": {
+            "type": "string"
+          },
+          "asset_name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "stage",
+          "parent_prim_path",
+          "asset_name"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "stagelib"
+    },
+    {
+      "name": "remove_sublayer",
+      "description": "Removes a sublayer from the given parent layer.\n\nFind the sublayer which corresponds to the prim and remove it\nfrom the parent layer's sublayer list.\n\nArgs:\n    parent_layer_path: Absolute path to the layer that owns the sublayer\n                       (e.g. /project/shots/layout.usda).\n    prim_path: Prim path whose layer we want to remove.\n                         (e.g. /world/sq01/cameras/camera4).\n\nReturns:\n    True if the sublayer was found and removed, False if it was not present.\n\nRaises:\n    RuntimeError: If either layer cannot be opened.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "parent_layer_path": {
+            "type": "string"
+          },
+          "prim_path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "parent_layer_path",
+          "prim_path"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "stagelib"
+    },
+    {
+      "name": "save_root_layer",
+      "description": "Persist the appropriate layer of a stage to disk.\n\nBehaviour:\n    - Stage HAS sublayers, layer_path given:\n        Save the layer in stage's layer stack whole realPath matches layer_path. Errors if no match.\n    - Stage HAS sublayers, layer_path is None:\n        Save whichever layer is currently the stage's edit target.\n    - Stage has NO sublayers:\n        Save the root layer. If layer_path was supplied in this case,\n        emit a warning.\n\nThe function keeps its old name to avoid touching every caller, but its semantics\nhave widened from \"save the root layer\" to \"save the right layer for the current context\".\n\nArgs:\n    stage_path (str): The on-disk path to the USD stage whose root layer is to be saved\n    layer_path (str | None): The path to the layer to save. If None, the edit target is saved.\n\nReturns:\n    bool: True if the layer was successfully saved, False otherwise.\n\nRaises:\n    RuntimeError: If the stage cannot be opened, if the specified layer cannot be found in the stage's layer stack, or if saving fails.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "layer_path": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "stage_path"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "stagelib"
+    },
+    {
+      "name": "set_default_prim",
+      "description": "Set defaultPrim on the stage's root layer. Does NOT save.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "prim_path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "stage_path",
+          "prim_path"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "stagelib"
+    },
+    {
+      "name": "set_edit_target",
+      "description": "Redirect subsequent authoring edits on the given stage to land in the given layer.\n\nThe target layer must already be present in the stage's composed layer stack. This \natomic does not introduce new layers; it only chooses which existing layer receives the edits.\nSetting an edit target doest not dirty the layer or the stage, so there is nothing to save.\n\nMatching is by normalized realPath, which makes the call robust to forward/backslash\ndifferences and Windows case-sensitivity.\n\nArgs:\n    stage_path: Path to the stage whose edit target we want to set.\n    layer_path: Path to the layer we want to set as the edit target. Must already be in the stage's layer stack.\n\nReturns:\n    True if the edit target was successfully set, False otherwise (e.g. if the stage or layer could not be found).\n\nRaises:\n    RuntimeError: If the stage cannot be opened or if the layer is not found in the stage's layer stack.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "layer_path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "stage_path",
+          "layer_path"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "stagelib"
+    },
+    {
+      "name": "set_stage_metadata",
+      "description": "Author up-axis, meters-per-unit, and fps metadata on the stage's edit\ntarget. Does NOT save.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "up_axis": {
+            "type": "string",
+            "default": "Y"
+          },
+          "meters_per_unit": {
+            "type": "number",
+            "default": 1.0
+          },
+          "fps": {
+            "type": "number",
+            "default": 24.0
+          }
+        },
+        "required": [
+          "stage_path"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "stagelib"
+    },
+    {
+      "name": "set_stage_timecodes",
+      "description": "Set start/end timecodes on the stage's edit target. Does NOT save.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "start": {
+            "type": "number"
+          },
+          "end": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "stage_path",
+          "start",
+          "end"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "stagelib"
+    },
+    {
+      "name": "update_master_clips",
+      "description": "Create or regenerate scen value-clip files for the given sequence.\nReturns abs path to the {seq_name}_scene.usda",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "proj_root": {
+            "type": "string"
+          },
+          "proj": {
+            "type": "string"
+          },
+          "seq_name": {
+            "type": "string"
+          },
+          "shots": {
+            "type": "array"
+          }
+        },
+        "required": [
+          "proj_root",
+          "proj",
+          "seq_name",
+          "shots"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "stagelib"
+    }
+  ]
+}

@@ -1,0 +1,119 @@
+// Copyright Epic Games, Inc. All Rights Reserved.
+
+#nullable enable
+
+using UnrealBuildTool;
+
+
+// The launch module for the Theatre program. Named ...Launcher (not just "Theatre")
+// so it never collides with any engine/plugin module named "Theatre".
+//
+// The dependency set below is deliberately the same shape as
+// LiveLinkHubLauncher.Build.cs: it is the module list required to drive
+// FEngineLoop (PreInit/Init/Tick) plus the editor + Slate + viewport modules
+// this program uses to build its own window and editor-world viewport.
+public class TheatreEditorLauncher : ModuleRules
+{
+	public TheatreEditorLauncher(ReadOnlyTargetRules Target) : base(Target)
+	{
+		// LaunchEngineLoop dependencies (mirrors the stock Launch module needs).
+		PrivateDependencyModuleNames.AddRange(
+			new string[] {
+				"ApplicationCore",
+				"AssetRegistry",
+				"Core",
+				"CoreUObject",
+				"DesktopPlatform",
+				"Engine",
+				"InputCore",
+				"InstallBundleManager",
+				"MediaUtils",
+				"Messaging",
+				"MoviePlayer",
+				"MoviePlayerProxy",
+				"ProfileVisualizer",
+				"Projects",
+				"PreLoadScreen",
+				"PIEPreviewDeviceProfileSelector",
+				"RenderCore",
+				"RHI",
+				"Slate",
+				"SlateCore",
+				"StandaloneRenderer",
+				"TraceLog",
+			}
+		);
+
+		// LaunchEngineLoop IncludePath dependencies.
+		PrivateIncludePathModuleNames.AddRange(
+			new string[] {
+				"Launch",
+				"AutomationWorker",
+				"AutomationController",
+				"AutomationTest",
+				"DerivedDataCache",
+				"HeadMountedDisplay",
+				"MRMesh",
+				"SlateRHIRenderer",
+				"SlateNullRenderer",
+			}
+		);
+
+		// Editor dependencies. UnrealEd provides the editor engine as well as
+		// SEditorViewport / FEditorViewportClient / FAssetEditorModeManager, which
+		// are what let us render the editor world (EWorldType::Editor) directly.
+		PrivateDependencyModuleNames.AddRange(
+			new string[] {
+				"PropertyEditor",
+				"DerivedDataCache",
+				"ToolWidgets",
+				"TypedElementRuntime",
+				"UnrealEd",
+			}
+		);
+
+		// Viewport-handle bus: the launcher IMPLEMENTS ITheatreViewportService (declared in the
+		// Theatre plugin's Theatre module) and registers it via IModularFeatures (Core) so the
+		// dynamically loaded plugin can call the launcher's viewport ops. This is an INCLUDE-PATH
+		// ONLY dependency: it gives the launcher the header, NOT a link against the plugin DLL, so
+		// no plugin import is added to Theatre.exe (which would fail the OS loader). The interface
+		// is pure-abstract, so there is no plugin symbol to link against in the first place.
+		PrivateIncludePathModuleNames.Add("Theatre");
+
+		// NOTE: we deliberately do NOT statically depend on the USD plugin modules
+		// (USDStage etc.). Those DLLs live in the plugin's Binaries dir, not next to
+		// Theatre.exe, so a link-time import makes the OS loader fail before our code
+		// runs ("cannot open UnrealEditor-USDStage.dll"). Instead we load the USD plugin
+		// module dynamically at runtime and drive AUsdStageActor purely via reflection
+		// (its SetRootLayer / GetGeneratedComponent are BlueprintCallable UFUNCTIONs).
+		// This keeps the launcher's static link surface engine-only and upgrade-safe.
+
+		if (Target.Configuration != UnrealTargetConfiguration.Shipping)
+		{
+			PrivateDependencyModuleNames.AddRange(
+				new string[] {
+					"AutomationController",
+					"AutomationTest",
+					"AutomationWorker",
+				});
+		}
+
+		if (Target.IsInPlatformGroup(UnrealPlatformGroup.Linux))
+		{
+			PrivateDependencyModuleNames.Add("UnixCommonStartup");
+		}
+
+		if (Target.Platform.IsInGroup(UnrealPlatformGroup.Windows))
+		{
+			// Provides the Agility SDK link symbols referenced by the Windows
+			// entry point (guarded by D3D12_CORE_ENABLED).
+			PrivateDependencyModuleNames.Add("AgilitySDK");
+		}
+
+		// ShortName shortens the intermediate obj path (Windows MAX_PATH mitigation).
+		// It must be UNIQUE across the build: the Theatre plugin (now compiled in via the
+		// EnablePlugins allowlist) already owns a module whose short name is "Theatre", so
+		// this launcher uses a distinct short name to avoid the UBT short-name collision.
+		ShortName = "TheatreApp";
+	}
+}

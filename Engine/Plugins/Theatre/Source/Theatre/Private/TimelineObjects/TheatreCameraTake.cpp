@@ -1,0 +1,439 @@
+// Copyright Mihira Visual Labs Pvt Ltd
+// Created by: Srinath Sourirajan
+// Created on: 02/02/2026
+
+
+#include "TimelineObjects/TheatreCameraTake.h"
+
+#include "Containers/Ticker.h"
+#include "Widgets/STheatreToast.h"
+#include "FTheatreAppStyle.h"
+#include "CineCameraComponent.h"
+#include "SLevelViewport.h"
+#include "USDClassesModule.h"
+#include "USDStageActor.h"
+#include "USDStageModule.h"
+#include "Systems/TheatreTimeline.h"
+#include "TimelineObjects/TheatreShots.h"
+#include "Widgets/SViewportStatusMessage.h"
+#include "Modules/ModuleManager.h"
+#include "TheatreStatics.h"
+#include "UsdWrappers/UsdStage.h"
+#include "UsdWrappers/SdfLayer.h"
+
+class FCameraCaptureWorker
+{
+public:
+
+	FCameraCaptureWorker(UTheatreCameraTake* InTake, const FGuid& InSectionId);
+	virtual ~FCameraCaptureWorker();
+	void TimelineTick(FFrameNumber PreviousFrame, FFrameNumber CurrentFrame);
+
+	bool IsForSection(const TInstancedStruct<FTheatreCameraSection>& InSection) const;
+
+	/** True once the worker found its camera and started capturing; checked by AddSection. */
+	bool IsValid() const { return bValid; }
+
+	void FinishWorking(bool bWasAccepted);
+
+protected:
+
+	TMap<FFrameNumber, FTransformInfo> RecordedData;
+	float CaptureStartTime = 0;
+
+	// WARNING: CameraActor and Take are raw pointers to UObjects held by this non-UObject
+	// worker, so the garbage collector does not see them. If the take or camera is destroyed
+	// mid-recording (delete / undo / stage reload) these dangle and the next tick or the
+	// destructor will use freed memory. Accepted as an extreme outlier for now; the fix is to
+	// hold them via TStrongObjectPtr. See project memory: theatre-camera-take-gc-pointer.
+	AActor* CameraActor = nullptr;
+	UTheatreCameraTake* Take = nullptr;
+
+	/** Stable id of the section being recorded; re-resolved on demand (no cached FStructView). */
+	FGuid SectionId;
+	bool bValid = false;
+	bool WorkCompleted = false;
+};
+
+bool FCameraCaptureWorker::IsForSection(const TInstancedStruct<FTheatreCameraSection>& InSection) const
+{
+	return SectionId.IsValid() && InSection.Get().SectionId == SectionId;
+}
+
+TSharedPtr<FCameraCaptureWorker> CameraCaptureWorker;
+
+namespace CamTakeCountdown
+{
+	FTSTicker::FDelegateHandle CountdownHandle;
+	float CountdownRemaining = -1.f;
+	int32 CountdownLastInt   = -1;
+}
+
+FCameraCaptureWorker::FCameraCaptureWorker(UTheatreCameraTake* InTake, const FGuid& InSectionId)
+{
+	Take = InTake;
+	SectionId = InSectionId;
+
+	// Resolve the camera for this prim up front. If there's no camera, leave bValid false
+	// and bail. AddSection checks IsValid() and rolls the section back, so a camera-less
+	// worker never goes live. (The old in-ctor CameraCaptureWorker.Reset() was a no-op here:
+	// the global isn't assigned this instance until MakeShared returns, so it couldn't cancel
+	// the worker being constructed.)
+	IUsdStageModule& UsdStageModule = FModuleManager::GetModuleChecked<IUsdStageModule>(TEXT("USDStage"));
+	AUsdStageActor& UsdStageActor = UsdStageModule.GetUsdStageActor(IUsdClassesModule::GetCurrentWorld());
+	USceneComponent* CameraSceneComp = UsdStageActor.GetGeneratedComponent(Take->GetParentPrimPath());
+	if (!CameraSceneComp)
+	{
+		return;
+	}
+	CameraActor = CameraSceneComp->GetOwner();
+
+	const int32 SectionIdx = Take->GetSectionIndexById(SectionId);
+	if (SectionIdx != INDEX_NONE && Take->GetParentShot())
+	{
+		Take->GetSectionMutable(SectionIdx).Get<FTheatreCameraSection>().StartFrame = Take->GetParentShot()->ShotStartFrame;
+	}
+
+	SViewportStatusMessage::CreateStatusMessageWidget(this, FText::FromString("Recording"));
+
+	CaptureStartTime = CameraSceneComp->GetWorld()->GetTimeSeconds();
+
+	UTheatreTimeline* TSS = GEditor->GetEditorSubsystem<UTheatreTimeline>();
+	TSS->OnTheatreTimeChanged.AddRaw(this, &FCameraCaptureWorker::TimelineTick);
+
+	TSS->SetCurrentTime(TSS->GetStartFrame());
+	TSS->Play();
+
+	bValid = true;
+}
+
+FCameraCaptureWorker::~FCameraCaptureWorker()
+{
+	SViewportStatusMessage::RemoveStatusMessageWidget(this);
+
+	UTheatreTimeline* TSS = GEditor ? GEditor->GetEditorSubsystem<UTheatreTimeline>() : nullptr;
+	if (TSS)
+		TSS->OnTheatreTimeChanged.RemoveAll(this);
+
+	// A worker that never became valid (no camera) didn't play, subscribe, or record;
+	// AddSection already rolled its section back, so there's nothing to stop or finalize.
+	if (!bValid)
+		return;
+
+	if (TSS)
+		TSS->Stop();
+
+	if (!TSS || !Take || !Take->GetParentShot())
+		return;
+
+	// Re-resolve the section by its stable id every time — never cache a raw FStructView,
+	// since Add/RemoveSection can reallocate the Sections array and invalidate it.
+	const int32 SectionIdx = Take->GetSectionIndexById(SectionId);
+	if (SectionIdx == INDEX_NONE)
+		return; // section was removed out from under us
+
+	//Translate tick records to frame number and store in section
+	TArray<FFrameNumber> Keys;
+	RecordedData.GetKeys(Keys);
+	Keys.Sort();
+
+	// Nothing recorded (immediate cancel / zero ticks) or interrupted:
+	// drop the half-created section rather than persisting an empty/partial take.
+	if (Keys.Num() == 0 || !WorkCompleted)
+	{
+		Take->RemoveSection(SectionIdx);
+		Take->GetParentShot()->SaveShot();
+		return;
+	}
+
+	FTheatreCameraSection& CameraSection = Take->GetSectionMutable(SectionIdx).Get<FTheatreCameraSection>();
+	CameraSection.Transforms = RecordedData;
+	CameraSection.StartFrame = Keys[0];
+	CameraSection.SectionLength = (Keys.Last() - Keys[0]).Value / TSS->GetTargetFrameRate();
+	CameraSection.EndFrame = Keys.Last();
+
+	Take->GetParentShot()->SaveShot();
+
+	// Persist the recorded motion to USD as an activatable take (parity with UTheatreVCamTake).
+	// Build location/rotation key maps; the Python/USD side handles coordinate correction.
+	TMap<int32, FVector> LocationKeys;
+	TMap<int32, FQuat> RotationKeys;
+	TMap<int32, float> FocusKeys;
+	for (const FFrameNumber& Key : Keys)
+	{
+		LocationKeys.Add(Key.Value, RecordedData[Key].Location);
+		RotationKeys.Add(Key.Value, RecordedData[Key].Rotation.Quaternion());
+		FocusKeys.Add(Key.Value, RecordedData[Key].FocusDistance);
+	}
+
+	if (AUsdStageActor* StageActor = Take->GetParentShot()->GetUsdStageActor())
+	{
+		UE::FUsdStage Stage = StageActor->GetUsdStage();
+		if (Stage)
+		{
+			const FString LayoutLayerPath = Take->GetParentShot()->GetShotLayoutLayerPath();
+			const FString TakePath = UTheatreStatics::SaveAnimationForPrim(
+				Stage.GetRootLayer().GetRealPath(), LayoutLayerPath, Take->GetParentPrimPath(),
+				LocationKeys, RotationKeys, FocusKeys, FString("controller"));
+
+			if (!TakePath.IsEmpty())
+			{
+				Take->SetTakeFilePath(TakePath);
+				Take->GetParentShot()->SaveShot();
+			}
+		}
+	}
+
+	Take->GetParentShot()->OnTakesMapUpdated.Broadcast();
+}
+
+void FCameraCaptureWorker::FinishWorking(bool bWasAccepted)
+{
+	WorkCompleted = bWasAccepted;
+	CameraCaptureWorker.Reset();
+}
+
+void FCameraCaptureWorker::TimelineTick(FFrameNumber PreviousFrame, FFrameNumber CurrentFrame)
+{
+	if (CameraActor)
+	{
+		//Record
+		FTransformInfo Info;
+		Info.Location = CameraActor->GetActorLocation();
+		Info.Rotation = CameraActor->GetActorRotation();
+		if (const UCineCameraComponent* Cine = CameraActor->FindComponentByClass<UCineCameraComponent>())
+			Info.FocusDistance = Cine->CurrentFocusDistance;
+		RecordedData.Add(CurrentFrame, Info);
+	}
+}
+
+UTheatreCameraTake::UTheatreCameraTake()
+{
+	TakeType = ETheatreTakeType::CameraControllerTake;
+}
+
+int32 UTheatreCameraTake::GetNumSections()
+{
+	return Sections.Num();
+}
+
+int32 UTheatreCameraTake::AddSection()
+{
+	if (!GetParentShot() || CamTakeCountdown::CountdownHandle.IsValid())
+		return -1;
+
+	CamTakeCountdown::CountdownRemaining = 5.f;
+	CamTakeCountdown::CountdownLastInt   = 5;
+	STheatreToast::Show(FText::FromString(TEXT("Recording in 5")), 6.5f, 16);
+
+	TWeakObjectPtr<UTheatreCameraTake> WeakThis(this);
+	CamTakeCountdown::CountdownHandle = FTSTicker::GetCoreTicker().AddTicker(
+		FTickerDelegate::CreateLambda([WeakThis](float DeltaTime) -> bool
+		{
+			CamTakeCountdown::CountdownRemaining -= DeltaTime;
+			const int32 CountInt = FMath::Max(0, FMath::CeilToInt(CamTakeCountdown::CountdownRemaining));
+			if (CountInt != CamTakeCountdown::CountdownLastInt)
+			{
+				CamTakeCountdown::CountdownLastInt = CountInt;
+				STheatreToast::UpdateMessage(CountInt > 0
+					? FText::FromString(FString::Printf(TEXT("Recording in %d"), CountInt))
+					: FText::FromString(TEXT("● REC")));
+			}
+			if (CamTakeCountdown::CountdownRemaining <= 0.f)
+			{
+				CamTakeCountdown::CountdownHandle.Reset();
+				if (WeakThis.IsValid())
+					WeakThis->StartRecording();
+				return false;
+			}
+			return true;
+		})
+	);
+	return -1;
+}
+
+int32 UTheatreCameraTake::StartRecording()
+{
+	if (!GetParentShot())
+		return -1;
+
+	GetParentShot()->Modify();
+	int Index = Sections.Add(TInstancedStruct<FTheatreCameraSection>::Make());
+	TInstancedStruct<FTheatreCameraSection>& Section = Sections[Index];
+	Section.GetMutablePtr()->SectionId = FGuid::NewGuid();
+	Section.GetMutablePtr()->StartFrame = GetParentShot()->StartFrame;
+	Section.GetMutablePtr()->SectionLength = GetParentShot()->ShotDuration;
+	Section.GetMutablePtr()->Name = TEXT("Camera");
+	const FGuid SectionId = Section.GetMutablePtr()->SectionId;
+
+	SetCurrentSectionId(Index);
+	GetParentShot()->SaveShot();
+
+	// Start the capture worker. If it can't find a camera for the prim it stays invalid;
+	// roll the section back so a dead worker never goes live.
+	TSharedRef<FCameraCaptureWorker> Worker = MakeShared<FCameraCaptureWorker>(this, SectionId);
+	if (!Worker->IsValid())
+	{
+		RemoveSection(Index);
+		SetCurrentSectionId(INDEX_NONE);
+		GetParentShot()->SaveShot();
+		return -1;
+	}
+
+	CameraCaptureWorker = Worker;
+	return Index;
+}
+
+int32 UTheatreCameraTake::GetTakeLength()
+{
+	return Super::GetTakeLength();
+}
+
+bool UTheatreCameraTake::IsTakeEmpty()
+{
+	return Sections.Num() == 0;
+}
+
+void UTheatreCameraTake::RemoveSection(int Index)
+{
+	Sections.RemoveAt(Index);
+}
+
+void UTheatreCameraTake::BakeTake()
+{
+	
+}
+
+void UTheatreCameraTake::SetCurrentSectionId(int32 NewSectionId)
+{
+	CurrentSectionId = NewSectionId;
+}
+
+void UTheatreCameraTake::ForEachSection(TFunctionRef<void(const FTheatreSectionBase&)> Fn) const
+{
+	for (const TInstancedStruct<FTheatreCameraSection>& S : Sections)
+	{
+		Fn(S.Get());
+	}
+}
+
+int UTheatreCameraTake::GetSectionIndex(FStructView Section) const
+{
+	for (int i=0; i < Sections.Num(); i++)
+	{
+		if (Sections[i].GetMemory() == Section.GetMemory())
+		{
+			return i;
+		}
+	}
+
+	return INDEX_NONE;
+}
+
+int32 UTheatreCameraTake::GetSectionIndexById(const FGuid& Id) const
+{
+	if (!Id.IsValid())
+		return INDEX_NONE;
+
+	for (int32 i = 0; i < Sections.Num(); i++)
+	{
+		if (Sections[i].Get().SectionId == Id)
+		{
+			return i;
+		}
+	}
+
+	return INDEX_NONE;
+}
+
+FConstStructView UTheatreCameraTake::GetSection(int32 Index) const
+{
+	if (Sections.IsValidIndex(Index))
+	{
+		return FConstStructView(Sections[Index].GetScriptStruct(), Sections[Index].GetMemory());
+	}
+	
+	UE_LOG(LogTemp, Warning, TEXT("Invalid Index provided; returning null."));
+	return nullptr;
+}
+
+FStructView UTheatreCameraTake::GetSectionMutable(int32 Index)
+{
+	if (Sections.IsValidIndex(Index))
+	{
+		return FStructView(Sections[Index].GetScriptStruct(), Sections[Index].GetMutableMemory());
+	}
+	
+	UE_LOG(LogTemp, Warning, TEXT("Invalid Index provided; returning null."));
+	return nullptr;
+}
+
+void UTheatreCameraTake::Evaluate(FFrameNumber CurrentFrame) const
+{
+	// Playback is driven by the persisted USD take (value clips), matching UTheatreVCamTake.
+	// The recorded motion is written to USD in ~FCameraCaptureWorker; no manual interpolation here.
+}
+
+const FSlateBrush* UTheatreCameraTake::GetIcon() const
+{
+	return FTheatreAppStyle::Get().GetBrush("Theatre.Icons.WaypointTake");
+}
+
+void UTheatreCameraTake::RemoveAnimationPayload()
+{
+	if (GetTakeFilePath().IsEmpty())
+		return;
+
+	// Reset to the start frame before removing so UE doesn't get confused
+	UTheatreTimeline* Timeline = GEditor ? GEditor->GetEditorSubsystem<UTheatreTimeline>() : nullptr;
+	if (Timeline)
+		Timeline->SetCurrentTime(Timeline->GetStartFrame());
+
+	if (UTheatreShots* Shot = GetParentShot())
+		UTheatreStatics::DeactivateTake(Shot->GetShotLayoutLayerPath(), GetTakeFilePath());
+}
+
+void UTheatreCameraTake::SetTakeActiveState(bool bNewActive)
+{
+	Super::SetTakeActiveState(bNewActive);
+
+	if (GetTakeFilePath().IsEmpty())
+		return;
+
+	if (UTheatreShots* Shot = GetParentShot())
+	{
+		const FString LayoutLayerPath = Shot->GetShotLayoutLayerPath();
+		if (bNewActive)
+			UTheatreStatics::ActivateTake(LayoutLayerPath, GetTakeFilePath());
+		else
+			UTheatreStatics::DeactivateTake(LayoutLayerPath, GetTakeFilePath());
+	}
+}
+
+bool UTheatreCameraTake::bIsRecording()
+{
+	return CameraCaptureWorker.IsValid();
+}
+
+void UTheatreCameraTake::StopRecording(bool bWasAccepted)
+{
+	if (CameraCaptureWorker.IsValid())
+	{
+		CameraCaptureWorker->FinishWorking(bWasAccepted);
+	}
+}
+
+bool UTheatreCameraTake::bIsCountingDown()
+{
+	return CamTakeCountdown::CountdownHandle.IsValid();
+}
+
+void UTheatreCameraTake::CancelCountdown()
+{
+	if (!CamTakeCountdown::CountdownHandle.IsValid())
+		return;
+
+	FTSTicker::GetCoreTicker().RemoveTicker(CamTakeCountdown::CountdownHandle);
+	CamTakeCountdown::CountdownHandle.Reset();
+	STheatreToast::UpdateMessage(FText::FromString(TEXT("Recording cancelled.")));
+}

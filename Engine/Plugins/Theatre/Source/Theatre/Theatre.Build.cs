@@ -1,0 +1,80 @@
+// Copyright Epic Games, Inc. All Rights Reserved.
+
+using UnrealBuildTool;
+
+public class Theatre : ModuleRules
+{
+	public Theatre(ReadOnlyTargetRules Target) : base(Target)
+	{
+		PCHUsage = ModuleRules.PCHUsageMode.UseExplicitOrSharedPCHs;
+		
+		PublicIncludePaths.AddRange(
+			new string[] {
+				// ... add public include paths required here ...
+			}
+			);
+				
+		
+		PrivateIncludePaths.AddRange(
+			new string[] {
+				// ... add other private include paths required here ...
+			}
+			);
+			
+		
+		PublicDependencyModuleNames.AddRange(
+			new string[]
+			{
+				"Core", "UnrealUSDWrapper", "Mover", "AIModule",
+				// ... add other public dependencies that you statically link with here ...
+			}
+			);
+			
+		
+		PrivateDependencyModuleNames.AddRange(
+			new string[]
+			{
+				"CoreUObject",
+				"Json",
+				"JsonUtilities",
+				"Engine",
+				"Slate",
+				"SlateCore",
+				"PythonScriptPlugin",
+				"Projects",
+				"DeveloperSettings",
+				"USDUtilities",
+				"USDClasses",
+				"USDStage",
+				"USDSchemas",
+				"UnrealUSDWrapper",
+				"TheatreUsdOutliner",
+				"EditorSubsystem",
+				"UnrealEd", 
+				"TheatreSlateStyle",
+				"AIModule",
+				"Mover",
+				"AssetTools",
+				"InputCore",
+				"LevelEditor",
+				"NavigationSystem", 
+				"USDExporter",
+				"TakeRecorder",
+				"CinematicCamera",
+				"GameplayTags",
+				"MotionWarping",
+				"VCamCore",
+				"UnrealEd"
+				// ... add private dependencies that you statically link with here ...	
+			}
+			);
+		
+		
+		DynamicallyLoadedModuleNames.AddRange(
+			new string[]
+			{
+				// ... add any modules that your module loads dynamically here ...
+			}
+			);
+	}
+}

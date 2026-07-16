@@ -1,0 +1,21 @@
+{
+  "name": "marco",
+  "llm": {
+    "provider": "anthropic",
+    "model": "claude-sonnet-4-6",
+    "api_key_source": "file:.theatre_api_key",
+    "temperature": 0.0,
+    "max_tokens": 4096
+  },
+  "allow": [
+    "querylib.get_scene_snapshot",
+    "querylib.refresh_scene_snapshot",
+    "querylib.list_prims",
+    "querylib.find_prims_by_name",
+    "querylib.get_bounds_centroid",
+    "querylib.get_prim_basis_vectors",
+    "querylib.get_distance_between"
+  ],
+  "can_ask_user": false,
+  "confidence_threshold": 0.5
+}

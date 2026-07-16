@@ -1,0 +1,17 @@
+C:\dev\UnrealEngine\Engine\Source\Programs\Shared\EpicGames.Perforce\uatbin\Development\net10.0\EpicGames.Perforce.Native.dll
+C:\dev\UnrealEngine\Engine\Source\Programs\Shared\EpicGames.Perforce\uatbin\Development\net10.0\EpicGames.Perforce.Native.so
+C:\dev\UnrealEngine\Engine\Source\Programs\Shared\EpicGames.Perforce\uatbin\Development\net10.0\EpicGames.Perforce.Native.dylib
+C:\dev\UnrealEngine\Engine\Source\Programs\Shared\EpicGames.Perforce\uatbin\Development\net10.0\EpicGames.Perforce.deps.json
+C:\dev\UnrealEngine\Engine\Source\Programs\Shared\EpicGames.Perforce\uatbin\Development\net10.0\EpicGames.Perforce.dll
+C:\dev\UnrealEngine\Engine\Source\Programs\Shared\EpicGames.Perforce\uatbin\Development\net10.0\EpicGames.Perforce.pdb
+C:\dev\UnrealEngine\Engine\Source\Programs\Shared\EpicGames.Perforce\uatbin\Development\net10.0\EpicGames.Core.dll
+C:\dev\UnrealEngine\Engine\Source\Programs\Shared\EpicGames.Perforce\uatbin\Development\net10.0\EpicGames.Core.pdb
+C:\dev\UnrealEngine\Engine\Source\Programs\Shared\EpicGames.Perforce\uatobj\Development\net10.0\EpicGames.Perforce.csproj.AssemblyReference.cache
+C:\dev\UnrealEngine\Engine\Source\Programs\Shared\EpicGames.Perforce\uatobj\Development\net10.0\EpicGames.Perforce.GeneratedMSBuildEditorConfig.editorconfig
+C:\dev\UnrealEngine\Engine\Source\Programs\Shared\EpicGames.Perforce\uatobj\Development\net10.0\EpicGames.Perforce.csproj.CoreCompileInputs.cache
+C:\dev\UnrealEngine\Engine\Source\Programs\Shared\EpicGames.Perforce\uatobj\Development\net10.0\EpicGames.Perforce.sourcelink.json
+C:\dev\UnrealEngine\Engine\Source\Programs\Shared\EpicGames.Perforce\uatobj\Development\net10.0\EpicGame.4CAE03E3.Up2Date
+C:\dev\UnrealEngine\Engine\Source\Programs\Shared\EpicGames.Perforce\uatobj\Development\net10.0\EpicGames.Perforce.dll
+C:\dev\UnrealEngine\Engine\Source\Programs\Shared\EpicGames.Perforce\uatobj\Development\net10.0\refint\EpicGames.Perforce.dll
+C:\dev\UnrealEngine\Engine\Source\Programs\Shared\EpicGames.Perforce\uatobj\Development\net10.0\EpicGames.Perforce.pdb
+C:\dev\UnrealEngine\Engine\Source\Programs\Shared\EpicGames.Perforce\uatobj\Development\net10.0\ref\EpicGames.Perforce.dll

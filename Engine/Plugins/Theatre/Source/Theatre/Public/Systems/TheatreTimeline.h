@@ -1,0 +1,346 @@
+﻿// Fill out your copyright notice in the Description page of Project Settings.
+
+#pragma once
+
+#include "CoreMinimal.h"
+#include "EditorSubsystem.h"
+#include "TickableEditorObject.h"
+#include "Containers/Map.h"
+#include "Containers/Queue.h"
+#include "Templates/Atomic.h"
+#include "StructUtils/StructView.h"
+#include "Engine/Scene.h"
+
+#include "TheatreTimeline.generated.h"
+
+class ATheatreActor;
+class UTheatreScene;
+class UTheatreShots;
+class ACineCameraActor;
+class AUsdStageActor;
+
+/**
+ * Playback state of the Timeline
+ */
+UENUM()
+enum class ETheatrePlaybackState : uint8
+{
+	Stopped,
+	Playing
+};
+
+
+DECLARE_MULTICAST_DELEGATE_TwoParams(FOnTheatreTimeChanged, FFrameNumber/*, NewFrame*/, FFrameNumber/*, PreviousFrame*/);
+DECLARE_MULTICAST_DELEGATE_TwoParams(FOnTheatrePlaybackStateChanged, ETheatrePlaybackState, /*OldPlaybackState, */ ETheatrePlaybackState/*, NewPlaybackState*/);
+DECLARE_MULTICAST_DELEGATE_OneParam(FShotPayloadDelegate, UTheatreShots* /*Shot*/);
+DECLARE_MULTICAST_DELEGATE_OneParam(FOnOutlinerPrimSelectionChanged, const FString&/*, NewPrimPath*/);
+
+
+/**
+ * Theatre's Timeline Subsystem to control the playback
+ */
+UCLASS()
+class THEATRE_API UTheatreTimeline : public UEditorSubsystem, public FTickableEditorObject
+{
+	GENERATED_BODY()
+	
+public:
+	// UEditorSubsystem
+	virtual void Initialize(FSubsystemCollectionBase& Collection) override;
+	virtual void Deinitialize() override;
+	
+	// FTickableEditorObject
+	virtual void Tick(float DeltaTime) override;
+	virtual bool IsTickable() const override { return true; }
+	virtual TStatId GetStatId() const override
+	{
+		RETURN_QUICK_DECLARE_CYCLE_STAT(UTheatreTimeline, STATGROUP_Tickables);
+	}
+	
+	/* Get current shot */
+	UFUNCTION(BlueprintCallable, BlueprintPure, Category="TheatreTimeline|Data")
+	UTheatreShots* GetCurrentShot() const { return CurrentShot; }
+	
+	/** Play the active takes */
+	UFUNCTION(BlueprintCallable, CallInEditor, Category = "TheatreTimeline|Control")
+	void Play();
+	
+	/** Pause the active takes */
+	UFUNCTION(BlueprintCallable, CallInEditor, Category = "TheatreTimeline|Control")
+	void Pause();
+	
+	/** Rewind the active takes */
+	UFUNCTION(BlueprintCallable, CallInEditor, Category = "TheatreTimeline|Control")
+	void Rewind();
+	
+	/** Stop playing the active takes and rewind them */
+	UFUNCTION(BlueprintCallable, CallInEditor, Category = "TheatreTimeline|Control")
+	void Stop();
+	
+	/** Set the current time to the given time */
+	UFUNCTION(BlueprintCallable, CallInEditor, Category = "TheatreTimeline|Control")
+	void SetCurrentTime(FFrameNumber InFrame);
+	
+	/** Get the current frame */
+	UFUNCTION(BlueprintCallable, CallInEditor, Category = "TheatreTimeline|Control")
+	FFrameNumber GetCurrentFrame() const { return CurrentFrame; }
+	
+	/** Get the current time */
+	UFUNCTION(BlueprintCallable, CallInEditor, Category = "TheatreTimeline|Control")
+	float GetPlayRate() const { return PlayRate; }
+	
+	/** Get the current time */
+	UFUNCTION(BlueprintCallable, CallInEditor, Category = "TheatreTimeline|Control")
+	float GetTargetFrameRate() const { return TargetFrameRate; }
+	
+	/** Get the frame range */
+	UFUNCTION(BlueprintCallable, CallInEditor, Category = "TheatreTimeline|Control")
+	FFrameNumber GetTimelineFrameRange() const { return EndFrame - StartFrame; }
+	
+	/** Get the start frame */
+	UFUNCTION(BlueprintCallable, CallInEditor, Category = "TheatreTimeline|Control")
+	FFrameNumber GetStartFrame() const { return StartFrame; }
+	
+	/** Get the end frame */
+	UFUNCTION(BlueprintCallable, CallInEditor, Category = "TheatreTimeline|Control")
+	FFrameNumber GetEndFrame() const { return EndFrame; }
+	
+	/** Set the start frame */
+	UFUNCTION(BlueprintCallable, CallInEditor, Category = "TheatreTimeline|Control")
+	void SetStartFrame(FFrameNumber NewStartFrame);
+	
+	/** Get the end frame */
+	UFUNCTION(BlueprintCallable, CallInEditor, Category = "TheatreTimeline|Control")
+	void SetEndFrame(FFrameNumber NewEndFrame);
+	
+	void SetViewRange(FFrameNumberRange NewRange);
+	FFrameNumberRange GetViewRange() const { return ViewRange; }
+		
+	/** Get the start frame */
+	UFUNCTION(BlueprintCallable, CallInEditor, Category = "TheatreTimeline|Control")
+	ETheatrePlaybackState GetCurrentPlaybackState() const { return CurrentPlaybackState; }
+	
+	FOnOutlinerPrimSelectionChanged PrimSelectionChanged;
+	
+protected:
+	/* The Start Frame */
+	FFrameNumber StartFrame = 0;
+	
+	/* The End Frame */
+	FFrameNumber EndFrame = 120;
+	
+	/* The Current Frame */
+	FFrameNumber CurrentFrame = 0;
+	
+	/* The Time Slider Range */
+	FFrameNumberRange TimeSliderRange;
+	
+	/* Timeline range currently being viewed in the timeline widget */
+	FFrameNumberRange ViewRange= FFrameNumberRange(-50, 200);
+	
+	/* The Target Frame Rate*/
+	float TargetFrameRate = 24.0f;
+	
+	/* The Tracked Delta Time*/
+	float TrackedDeltaTime = 0.f;
+	
+	/* The Play Rate of the current thing */
+	float PlayRate = 1.0f;
+	
+	/* Are we currently playing? */
+	bool bIsPlaying = false;
+	
+	/* Are we currently evaluating a scene or a shot? */
+	bool bEvaluatingScene = false;
+	
+	/* The Current Playback State */
+	ETheatrePlaybackState CurrentPlaybackState = ETheatrePlaybackState::Stopped;
+	
+	/* The current scene asset */
+	UPROPERTY(VisibleAnywhere, Category="TheatreTimeline|Data")
+	UTheatreScene* CurrentScene;
+	
+	/* The current shot asset */
+	UPROPERTY(VisibleAnywhere, Category="TheatreTimeline|Data")
+	UTheatreShots* CurrentShot;
+	
+	/* The current selected shot asset */
+	UPROPERTY(Transient, VisibleAnywhere, Category="TheatreTimeline|Data")
+	UTheatreShots* SelectedShot;
+	
+	/* Selection set for sections */
+	TArray<FStructView> SelectedSections;
+	
+private:
+	struct FTheatreActorEvaluationSnapshot
+	{
+		TWeakObjectPtr<ATheatreActor> Actor;
+		FFrameNumber Frame = 0;
+		int64 Epoch = 0;
+	};
+	
+	struct FTheatreEvaluationResult
+	{
+		TWeakObjectPtr<ATheatreActor> Actor;
+		FVector NewLocation = FVector::ZeroVector;
+		int64 Epoch = 0;
+		bool bHasLocation = false;
+	};
+	
+	// Async Playback Evaluation
+	void DispatchEvaluations(FFrameNumber InFrame);
+	void EvaluateSnapshot(FTheatreActorEvaluationSnapshot Snapshot);
+	void ProcessEvaluationResults();
+	void InvalidateEvaluations();
+	
+protected:
+	/* Async evaluation results (MPSC: workers enqueue, game thread dequeues) */
+	TQueue<FTheatreEvaluationResult, EQueueMode::Mpsc> EvaluationResults;
+	
+	/* Increment to invalidate in-flight async evaluation jobs when time/state changes */
+	FThreadSafeCounter64 EvaluationEpoch;
+	
+	/* Is this in Scene Mode or Shot Mode */
+	bool bIsInSceneMode = true;
+	
+public:
+	/* Fires when the current time on the Timeline changes */
+	FOnTheatreTimeChanged OnTheatreTimeChanged;
+	
+	/* Fires when the current playing state changes */
+	FOnTheatrePlaybackStateChanged OnTheatrePlaybackStateChanged;
+	
+	/* Fires when a shot is loaded */
+	FShotPayloadDelegate OnShotLoaded;
+	
+	/* Flag indicating if a section is currently recording */
+	bool bIsRecording = false;
+	
+private:
+	/* Store for all the shots this scene contains */
+	TArray<TObjectPtr<UTheatreShots>> Shots;
+	
+	class AUsdStageActor* CurrentUsdStage = nullptr;
+	
+public:	
+	/* Get current scene */
+	UTheatreScene* GetScene() const { return CurrentScene; }
+	
+	/* Set the current scene */
+	void SetCurrentScene(UTheatreScene* NewScene) { CurrentScene = NewScene; }
+	
+	/* Set the current shot */
+	void SetCurrentShot(UTheatreShots* NewShot) { CurrentShot = NewShot; }
+	
+	/* Add a prim to the shot's timeline */
+	void AddPrimToCurrentShot(const FString& PrimPath);
+	
+	/* Get current shot */
+	UTheatreShots* GetSelectedShot() const { return SelectedShot; }
+	
+	/* Set the current shot */
+	void SetSelectedShot(UTheatreShots* NewShot) { SelectedShot = NewShot; }
+	
+	/*Updates section selection list */
+	void OnSectionSelected(const FStructView& Section);
+	const TArray<FStructView>& GetSelectedSections() const;
+	void ClearSectionSelection();
+	
+	/* Add an actor to the current shot's timeline */
+	ATheatreActor* AddActor(const FString& PrimPath, const FVector& Location, const FRotator& Rotation, bool bIsCamera = false);
+	
+	/* Get the TheatreActor linked to the given prim */
+	ATheatreActor* GetActorForPrim(const FString& PrimPath);
+	
+	/* Update the TheatreActors linked to the Prims in the current shot */
+	void UpdateShotActors();
+
+	/**
+	 * Scan the current USD stage for chr/camera slot prims not yet present in the
+	 * current shot's ShotPrims, and add whichever are missing. Safe to call repeatedly -
+	 * prims already in the shot are left untouched. Called on shot load, and again any
+	 * time a resync suggests a new camera/character may have appeared (see OnUsdPrimChanged).
+	 */
+	void SyncMissingPrimsToShot();
+	
+	bool LoadScene();
+	bool CreateScene(const FString& SceneAssetPath);
+	
+	void SaveScene();
+	
+	TObjectPtr<UTheatreShots> CreateShot(const FName& ShotName, float ShotDuration);
+	UTheatreShots* LoadShot(const FName& ShotName);
+	bool BufferShot();
+	bool UnloadShot();
+	
+	/** 
+	 * Recompute in-memory Shot->StartFrame for every shot in CurrentScene 
+	 * by accumulating ShotDuration * TargetFrameRate.
+	 * Must NOT trust persisted StartFrame values - call before any frame-offset math.
+	 */
+	void RecomputeShotStartFrame();
+	
+	/**
+	 * Returns the shot whose [StartFrame, StartFrame+duration] covers Frame,
+	 * or nullptr if none matches (eg, frame is beyond the last shot)
+	 */
+	UTheatreShots* GetShotForMasterFrame(FFrameNumber Frame) const;
+	
+	/**
+	 * Switch the USD stage actor to SceneStagePath, spawn/find the proxy camera,
+	 * lock the viewport to it and register the per-frame camera update delegate/
+	 * Call from STheatreTimeline after UpdateMasterClips succeeds.
+	 */
+	void EnterSceneMode(const FString& SceneStagePath);
+	
+	/**
+	 * Undo everything EnterSceneMode did; remove delegate, release viewport locks.
+	 * Call when user opens a shot from scene mode.
+	 */
+	void ExitSceneMode();
+	
+private:
+	/**
+	 * Per-Frame handler: drive the SceneProxyCameraActor's transform from the 
+	 * active camera of whichever shot is currently playing.
+	 */
+	void OnSceneModeFrameChanged(FFrameNumber OldFrame, FFrameNumber NewFrame);
+	
+	/**
+	 * Lock / unlock the perspective viewport to the given actor.
+	 * Pass nullptr to release the lock.
+	 */
+	void SwitchViewportToActor(AActor* Actor);
+
+	/**
+	 * A USD stage resync (recording a take, adding a camera/character, etc.) can mean a
+	 * new chr/camera slot prim just appeared on stage. On any resync under the current
+	 * scope's chr/ or cameras/ scope, re-run SyncMissingPrimsToShot so newly created
+	 * prims show up in the current shot immediately instead of only at next shot-open.
+	 */
+	void OnUsdPrimChanged(const FString& PrimPath, bool bResync);
+
+	/** Bind OnUsdPrimChanged to the given stage actor, rebinding if it changed since last time. */
+	void EnsureBoundToStage(AUsdStageActor* StageActor);
+
+	/* Stage actor whose OnPrimChanged we're currently bound to, and the binding handle. */
+	TWeakObjectPtr<AUsdStageActor> ObservedStageActor;
+	FDelegateHandle PrimChangedHandle;
+	
+	/**
+	 * Single proxy camera actor kept alive for the duration of scene mode.
+	 * Its transform is updated every frame; the viewport is locked to it.
+	 */
+	UPROPERTY(Transient)
+	TObjectPtr<ACineCameraActor> SceneProxyCameraActor;
+	
+	/**
+	 * Handle returned by OnTheatreTimeChanged.AddUObject() in EnterSceneMode,
+	 * stored so ExitSceneMode can remove the exact binding.
+	 */
+	FDelegateHandle SceneModeTimeHandle;
+	
+	/* Cached Usd Stage Actor set in EnterSceneMode for use in OnSceneModeFrameChanged */
+	UPROPERTY(Transient)
+	TObjectPtr<AUsdStageActor> SceneStageActor;
+};

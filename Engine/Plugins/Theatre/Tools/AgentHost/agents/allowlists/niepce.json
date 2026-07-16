@@ -1,0 +1,32 @@
+{
+  "name": "niepce",
+  "llm": {
+    "provider": "anthropic",
+    "model": "claude-sonnet-4-6",
+    "api_key_source": "file:.theatre_api_key",
+    "temperature": 0.0,
+    "max_tokens": 4096
+  },
+  "allow": [
+    "primlib.add_camera",
+    "primlib.set_camera_intrinsics",
+    "primlib.set_prim_transform",
+    "primlib.get_prim_transform",
+    "primlib.get_prim_bounds",
+    "primlib.delete_prim",
+    "querylib.get_scene_snapshot",
+    "querylib.refresh_scene_snapshot",
+    "querylib.get_distance_between",
+    "querylib.get_look_at_angle",
+    "querylib.list_prims",
+    "querylib.find_prims_by_name",
+    "querylib.get_prim_basis_vectors",
+    "querylib.get_bounds_centroid",
+    "querylib.score_camera_candidates",
+    "querylib.check_camera_los",
+    "querylib.enforce_ground_clearance",
+    "querylib.find_camera_placements"
+  ],
+  "can_ask_user": false,
+  "confidence_threshold": 0.5
+}

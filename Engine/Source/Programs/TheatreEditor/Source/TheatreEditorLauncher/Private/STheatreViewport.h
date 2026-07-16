@@ -1,0 +1,68 @@
+// Copyright Epic Games, Inc. All Rights Reserved.
+
+#pragma once
+
+#include "CoreMinimal.h"
+#include "SEditorViewport.h"
+
+class FEditorViewportClient;
+class FTheatreViewportClient;
+
+/**
+ * Slate viewport widget for Theatre. Subclasses SEditorViewport and provides an
+ * FTheatreViewportClient bound to the editor world.
+ */
+class STheatreViewport : public SEditorViewport
+{
+public:
+	SLATE_BEGIN_ARGS(STheatreViewport) {}
+	SLATE_END_ARGS()
+
+	void Construct(const FArguments& InArgs);
+
+	/** The typed Theatre viewport client (valid after Construct). */
+	TSharedPtr<FTheatreViewportClient> GetTheatreViewportClient() const { return ViewportClient; }
+
+	/**
+	 * Mount a Slate widget in the viewport's overlay, on top of the 3D view. SEditorViewport
+	 * builds an SOverlay (ViewportOverlay) during Construct; unlike SLevelViewport it exposes
+	 * no public overlay API, so we add/remove slots on that protected member directly. Used by
+	 * the viewport-handle bus so the plugin can float panels (e.g. the outliner) over the view.
+	 */
+	void AddOverlayWidget(const TSharedRef<SWidget>& InWidget, int32 ZOrder = INDEX_NONE);
+	void RemoveOverlayWidget(const TSharedRef<SWidget>& InWidget);
+
+protected:
+	//~ Begin SEditorViewport interface
+	virtual TSharedRef<FEditorViewportClient> MakeEditorViewportClient() override;
+	/**
+	 * Handler for the "Frame Selected" command (default chord: F). SEditorViewport binds the
+	 * command in BindCommands() but its base handler is a no-op; SLevelViewport/SAssetEditorViewport
+	 * each provide their own. We provide ours here: union the world bounds of GEditor's selected
+	 * actors and FocusViewportOnBox onto them. This is what makes F reframe the selection.
+	 */
+	virtual void OnFocusViewportToSelection() override;
+	//~ End SEditorViewport interface
+
+	//~ Begin SWidget interface
+	/** Diagnostic: logs whether command-bound keys (e.g. F) reach the viewport command list,
+	 *  then defers to the base command routing. */
+	virtual FReply OnKeyDown(const FGeometry& MyGeometry, const FKeyEvent& InKeyEvent) override;
+	/**
+	 * Re-arm viewport keyboard shortcuts on hover. F / gizmo W-E-R (SEditorViewport command list)
+	 * and P (our OnKeyDown) only route when this widget holds Slate keyboard focus, which today is
+	 * only acquired on a left-click inside the viewport (FTheatreViewportClient::ProcessClick).
+	 * Every UI interaction that lives OUTSIDE this widget - the bottom Timeline/Asset Library
+	 * panels, the left Outliner card, the O/W/E/R and Assets/Timeline chips, the modal shot dialog -
+	 * steals focus and never returns it, leaving the keys dead until the viewport is clicked again.
+	 * Focusing on mouse-enter restores it as soon as the cursor crosses back into the viewport.
+	 * (Controls that are CHILDREN of this widget - the top-right mode switch + Log/Layers overlay -
+	 * are handled separately by making their buttons non-focusable, because moving between a child
+	 * and the 3D area never leaves/re-enters this widget so OnMouseEnter would not re-fire for them.)
+	 */
+	virtual void OnMouseEnter(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent) override;
+	//~ End SWidget interface
+
+private:
+	TSharedPtr<FTheatreViewportClient> ViewportClient;
+};

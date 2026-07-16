@@ -1,0 +1,14 @@
+C:\dev\UnrealEngine\Engine\Source\Programs\Shared\EpicGames.OIDC\uatbin\Development\net10.0\EpicGames.OIDC.deps.json
+C:\dev\UnrealEngine\Engine\Source\Programs\Shared\EpicGames.OIDC\uatbin\Development\net10.0\EpicGames.OIDC.dll
+C:\dev\UnrealEngine\Engine\Source\Programs\Shared\EpicGames.OIDC\uatbin\Development\net10.0\EpicGames.OIDC.pdb
+C:\dev\UnrealEngine\Engine\Source\Programs\Shared\EpicGames.OIDC\uatbin\Development\net10.0\EpicGames.Core.dll
+C:\dev\UnrealEngine\Engine\Source\Programs\Shared\EpicGames.OIDC\uatbin\Development\net10.0\EpicGames.Core.pdb
+C:\dev\UnrealEngine\Engine\Source\Programs\Shared\EpicGames.OIDC\uatobj\Development\net10.0\EpicGames.OIDC.csproj.AssemblyReference.cache
+C:\dev\UnrealEngine\Engine\Source\Programs\Shared\EpicGames.OIDC\uatobj\Development\net10.0\EpicGames.OIDC.GeneratedMSBuildEditorConfig.editorconfig
+C:\dev\UnrealEngine\Engine\Source\Programs\Shared\EpicGames.OIDC\uatobj\Development\net10.0\EpicGames.OIDC.csproj.CoreCompileInputs.cache
+C:\dev\UnrealEngine\Engine\Source\Programs\Shared\EpicGames.OIDC\uatobj\Development\net10.0\EpicGames.OIDC.sourcelink.json
+C:\dev\UnrealEngine\Engine\Source\Programs\Shared\EpicGames.OIDC\uatobj\Development\net10.0\EpicGame.0FD10BF7.Up2Date
+C:\dev\UnrealEngine\Engine\Source\Programs\Shared\EpicGames.OIDC\uatobj\Development\net10.0\EpicGames.OIDC.dll
+C:\dev\UnrealEngine\Engine\Source\Programs\Shared\EpicGames.OIDC\uatobj\Development\net10.0\refint\EpicGames.OIDC.dll
+C:\dev\UnrealEngine\Engine\Source\Programs\Shared\EpicGames.OIDC\uatobj\Development\net10.0\EpicGames.OIDC.pdb
+C:\dev\UnrealEngine\Engine\Source\Programs\Shared\EpicGames.OIDC\uatobj\Development\net10.0\ref\EpicGames.OIDC.dll
