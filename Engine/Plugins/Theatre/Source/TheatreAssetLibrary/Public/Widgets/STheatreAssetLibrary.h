@@ -46,6 +46,13 @@ protected:
 	void ClearTextureResources();
 	void OnSearchKeywordCommitted(const FText&, ETextCommit::Type);
 
+	// Dismisses the Asset Library status-bar drawer this widget lives in. The drawer ID
+	// ("MvlTheatrePanel") is hardcoded rather than referencing
+	// FTheatreEditorModule::TheatreAssetLibraryDrawerId to avoid a TheatreAssetLibrary ->
+	// TheatreEditor module dependency (TheatreEditor already depends on TheatreAssetLibrary,
+	// so the reverse would be circular). See Docs/UI_System_Decisions.md § In Progress.
+	FReply OnHideClicked();
+
 protected:
 
 	TSharedPtr<SHorizontalBox> CategoriesPanel = nullptr;

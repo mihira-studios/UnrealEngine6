@@ -61,6 +61,8 @@ public class TheatreAssetLibrary : ModuleRules
 				"JsonUtilities",
 				"Theatre",
 				"HTTP",
+				"TheatreSlateStyle",
+				"StatusBar",
 			}
 			);
 		

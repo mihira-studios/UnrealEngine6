@@ -271,6 +271,31 @@ void FTheatreAppStyle::Initialize()
 		new FSlateImageBrush(ResourcesDir / "genanimation.png", FVector2D(48.f, 48.f))
 	);
 
+	StyleSet->Set(
+		"Theatre.Icons.Close",
+		new FSlateVectorImageBrush(StyleSet->RootToContentDir(TEXT("icons/close"), TEXT(".svg")), Icon16x16)
+	);
+
+	StyleSet->Set(
+		"Theatre.Icons.Scene",
+		new FSlateVectorImageBrush(StyleSet->RootToContentDir(TEXT("icons/layers"), TEXT(".svg")), Icon16x16)
+	);
+
+	StyleSet->Set(
+		"Theatre.Icons.Timeline",
+		new FSlateVectorImageBrush(StyleSet->RootToContentDir(TEXT("icons/filmstrip"), TEXT(".svg")), Icon16x16)
+	);
+
+	StyleSet->Set(
+		"Theatre.Icons.AssetLibrary",
+		new FSlateVectorImageBrush(StyleSet->RootToContentDir(TEXT("icons/books"), TEXT(".svg")), Icon16x16)
+	);
+
+	StyleSet->Set(
+		"Theatre.Icons.Back",
+		new FSlateVectorImageBrush(StyleSet->RootToContentDir(TEXT("icons/chevrons-left"), TEXT(".svg")), Icon16x16)
+	);
+
 	constexpr int OpacityBlend = 255;
 
 	StyleSet->Set(

@@ -16,6 +16,7 @@ class STheatreUsdStageTreeView;
 class STheatreOutliner;
 class STheatreDetailsPanel;
 class STheatreViewportAgentChat;
+class STheatreMediaPanel;
 class SWidgetSwitcher;
 class SMenuAnchor;
 
@@ -213,5 +214,6 @@ private:
 	FString OpenFile() const;
 	TSharedPtr<SWidgetSwitcher> ViewportMenuSwitcher;
 	TSharedPtr<STheatreViewportAgentChat> ViewportAgentChat;
+	TSharedPtr<STheatreMediaPanel> MediaPanel;
 	TSharedPtr<SMenuAnchor> LightMenuAnchor;
 };

@@ -9,6 +9,9 @@
 #include "Systems/TheatreTimeline.h"
 #include "TimelineObjects/TheatreScene.h"
 #include "TimelineObjects/TheatreShots.h"
+#include "Widgets/STheatreHeader.h"
+#include "Widgets/STheatreBreadcrumb.h"
+#include "Widgets/STheatreIconButton.h"
 #include "Widgets/STimeSlider.h"
 #include "Widgets/STimelineOutliner.h"
 #include "Widgets/STimelineSceneOutliner.h"
@@ -161,7 +164,7 @@ FReply STheatreTimeline::OnRefreshButtonClicked()
 {
 	if (UTheatreTimeline* TSS = GEditor->GetEditorSubsystem<UTheatreTimeline>())
 	{
-		
+
 	}
 	return FReply::Handled();
 }
@@ -242,6 +245,7 @@ void STheatreTimeline::BuildWidget()
 	TSharedRef<STimelineTrackArea> TrackArea = SNew(STimelineTrackArea);
 	UTheatreTimeline* TSS = GEditor->GetEditorSubsystem<UTheatreTimeline>();
 	TSS->LoadScene();
+
 	if (bIsInShotMode)
 	{
 		ChildSlot
@@ -254,182 +258,133 @@ void STheatreTimeline::BuildWidget()
 				+SVerticalBox::Slot()
 				.AutoHeight()
 				[
-					SNew(SHorizontalBox)
-					+SHorizontalBox::Slot()
-					.AutoWidth()
+					SNew(STheatreHeader)
+					.Icon(FTheatreAppStyle::Get().GetBrush("Theatre.Icons.Timeline"))
+					.Title(FText::FromString(TEXT("Timeline")))
+					.LeftExtra()
 					[
-						SNew(SSimpleButton)
-						.Icon(FAppStyle::GetBrush("Launcher.Back.Small"))
-						.OnClicked(this, &STheatreTimeline::OnSceneButtonClicked)
+						SNew(SHorizontalBox)
+						+ SHorizontalBox::Slot()
+						.AutoWidth()
+						.VAlign(VAlign_Center)
+						[
+							SNew(STheatreBreadcrumb)
+							.CurrentLabel_Lambda([]() -> FText
+							{
+								UTheatreTimeline* TSSLambda = GEditor->GetEditorSubsystem<UTheatreTimeline>();
+								return FText::FromString(TSSLambda && TSSLambda->GetCurrentShot() ? TSSLambda->GetCurrentShot()->ShotName.ToString() : TEXT("Unknown Shot"));
+							})
+							.OnBackClicked(this, &STheatreTimeline::OnSceneButtonClicked)
+						]
+						+ SHorizontalBox::Slot()
+						.AutoWidth()
+						.Padding(16.f, 0.f, 0.f, 0.f)
+						[
+							SNew(SBorder)
+							.BorderBackgroundColor(this, &STheatreTimeline::GetActorFilterBackgroundColour)
+							[
+								SNew(SSimpleButton)
+								.Text(FText::FromString("Actors"))
+								.OnClicked(this, &STheatreTimeline::FilterActors)
+							]
+						]
+						+ SHorizontalBox::Slot()
+						.AutoWidth()
+						.Padding(5,0)
+						.VAlign(VAlign_Center)
+						[
+							SNew(STextBlock)
+							.Text(FText::FromString("|"))
+						]
+						+ SHorizontalBox::Slot()
+						.AutoWidth()
+						[
+							SNew(SBorder)
+							.BorderBackgroundColor(this, &STheatreTimeline::GetCameraFilterBackgroundColour)
+							[
+								SNew(SSimpleButton)
+								.Text(FText::FromString("Camera"))
+								.OnClicked(this, &STheatreTimeline::FilterCameras)
+							]
+						]
 					]
-					+SHorizontalBox::Slot()
-					.AutoWidth()
-					.Padding(5,0)
-					.VAlign(VAlign_Center)
+					.CenterContent()
 					[
-						SNew(STextBlock)
-						.Text(FText::FromString("|"))
+						MakePlaybackControlsWidget()
 					]
-					+SHorizontalBox::Slot()
-					.AutoWidth()
-					.VAlign(VAlign_Center)
+					.RightContent()
 					[
-						SNew(STextBlock)
-						.Text(FText::FromString(TSS && TSS->GetCurrentShot() ? TSS->GetCurrentShot()->ShotName.ToString() : "Unknown Shot"))
+						SNew(STheatreIconButton)
+						.Width(32.f)
+						.Height(32.f)
+						.bFlat(true)
+						.Icon(FAppStyle::GetBrush("Icons.Save"))
+						.OnClicked(this, &STheatreTimeline::OnSaveButtonClicked)
 					]
 				]
 				+SVerticalBox::Slot()
 				.AutoHeight()
 				[
-					SNew(SHorizontalBox)
-					+SHorizontalBox::Slot()
-					.AutoWidth()
+					// Add Selected Prim / Save / Refresh / Speed still have no destination
+					// in the new header (tracked in Docs/UI_System_Decisions.md
+					// § In Progress) — collapsed for now rather than left visible below
+					// the new header; content kept as-is underneath for whenever a
+					// destination is decided.
+					SNew(SBox)
+					.Visibility(EVisibility::Collapsed)
 					[
-						SNew(SBorder)
-						.BorderBackgroundColor(this, &STheatreTimeline::GetActorFilterBackgroundColour)
+						SNew(SHorizontalBox)
+						+SHorizontalBox::Slot()
+						.AutoWidth()
 						[
-							SNew(SSimpleButton)
-							.Text(FText::FromString("Actors"))
-							.OnClicked(this, &STheatreTimeline::FilterActors)
-						]
-					]
-					+SHorizontalBox::Slot()
-					.AutoWidth()
-					.Padding(5,0)
-					.VAlign(VAlign_Center)
-					[
-						SNew(STextBlock)
-						.Text(FText::FromString("|"))
-					]
-					+SHorizontalBox::Slot()
-					.AutoWidth()
-					[
-						SNew(SBorder)
-						.BorderBackgroundColor(this, &STheatreTimeline::GetCameraFilterBackgroundColour)
-						[
-							SNew(SSimpleButton)
-							.Text(FText::FromString("Camera"))
-							.OnClicked(this, &STheatreTimeline::FilterCameras)
-						]
-					]
-					+SHorizontalBox::Slot()
-					.AutoWidth()
-					[
-						SNew(SButton)
-						.Text(FText::FromString("Add Selected Prim"))
-						.OnClicked_Lambda([this]()
-						{
-							UTheatreTimeline* TL = GEditor->GetEditorSubsystem<UTheatreTimeline>();
-							if (TL && !CurrentPrim.IsEmpty())
+							SNew(SButton)
+							.Text(FText::FromString("Add Selected Prim"))
+							.OnClicked_Lambda([this]()
 							{
-								TL->AddPrimToCurrentShot(CurrentPrim);
-							}
-							return FReply::Handled();
-						})
-					]
-					+SHorizontalBox::Slot()
-					.AutoWidth()
-					[
-						SNew(SSpacer)
-						.Size(FVector2D(20,0))
-					]
-					+SHorizontalBox::Slot()
-					.AutoWidth()
-					[
-						SNew(SHorizontalBox)
-						+SHorizontalBox::Slot()
-						[
-							SNew(SSimpleButton)				//Save button
-							.Icon(FAppStyle::GetBrush("Icons.Save"))
-							.OnClicked(this, &STheatreTimeline::OnSaveButtonClicked)
-						]
-						+SHorizontalBox::Slot()
-						[
-							SNew(SSimpleButton)				//Refresh button
-							.Icon(FAppStyle::GetBrush("Icons.Refresh"))
-							.OnClicked(this, &STheatreTimeline::OnRefreshButtonClicked)
-						]
-					]
-					+SHorizontalBox::Slot()
-					.AutoWidth()
-					[
-						SNew(SSpacer)
-						.Size(FVector2D(20,0))
-					]
-					+SHorizontalBox::Slot()
-					.AutoWidth()
-					[
-						SNew(SHorizontalBox)
-						+SHorizontalBox::Slot()
-						.AutoWidth()
-						[
-							SNew(SSimpleButton)				//Rewind button
-							.Icon(FTheatreAppStyle::Get().GetBrush("Theatre.Icons.Rewind"))
-							.OnClicked(this, &STheatreTimeline::OnRewindButtonClicked)
+								UTheatreTimeline* TL = GEditor->GetEditorSubsystem<UTheatreTimeline>();
+								if (TL && !CurrentPrim.IsEmpty())
+								{
+									TL->AddPrimToCurrentShot(CurrentPrim);
+								}
+								return FReply::Handled();
+							})
 						]
 						+SHorizontalBox::Slot()
 						.AutoWidth()
 						[
-							SNew(SSimpleButton)				//Stop button
-							.Icon(FAppStyle::GetBrush("Sequencer.Stop"))
-							.OnClicked(this, &STheatreTimeline::OnStopButtonClicked)
+							SNew(SSpacer)
+							.Size(FVector2D(20,0))
 						]
 						+SHorizontalBox::Slot()
 						.AutoWidth()
 						[
-							SNew(SSimpleButton)				//Play button
-							.Icon(FTheatreAppStyle::Get().GetBrush("Theatre.Icons.Play"))
-							.OnClicked(this, &STheatreTimeline::OnPlayButtonClicked)
+							SNew(SHorizontalBox)
+							+SHorizontalBox::Slot()
+							[
+								SNew(SSimpleButton)				//Save button
+								.Icon(FAppStyle::GetBrush("Icons.Save"))
+								.OnClicked(this, &STheatreTimeline::OnSaveButtonClicked)
+							]
+							+SHorizontalBox::Slot()
+							[
+								SNew(SSimpleButton)				//Refresh button
+								.Icon(FAppStyle::GetBrush("Icons.Refresh"))
+								.OnClicked(this, &STheatreTimeline::OnRefreshButtonClicked)
+							]
+						]
+						+SHorizontalBox::Slot()
+						.AutoWidth()
+						[
+							SNew(SSpacer)
+							.Size(FVector2D(20,0))
 						]
 						+SHorizontalBox::Slot()
 						.AutoWidth()
 						.VAlign(VAlign_Center)
 						[
 							SNew(STextBlock)
-							.Text(this, &STheatreTimeline::GetTimeText)
-						]
-					]
-					+SHorizontalBox::Slot()
-					.AutoWidth()
-					[
-						SNew(SSpacer)
-						.Size(FVector2D(20,0))
-					]
-					+SHorizontalBox::Slot()
-					.AutoWidth()
-					.VAlign(VAlign_Center)
-					[
-						SNew(SHorizontalBox)
-						+SHorizontalBox::Slot()
-						.AutoWidth()
-						[
-							SNew(STextBlock)
-							.Text(FText::FromString("FPS : 24"))
-						]
-						+SHorizontalBox::Slot()
-						.AutoWidth()
-						[
-							SNew(SSpacer)
-							.Size(FVector2D(10,0))
-						]
-						+SHorizontalBox::Slot()
-						.AutoWidth()
-						[
-							SNew(STextBlock)
 							.Text(FText::FromString("Speed : 1.00"))
 						]
-					]
-					+SHorizontalBox::Slot()
-					.AutoWidth()
-					[
-						SNew(SSpacer)
-						.Size(FVector2D(20,0))
-					]
-					+SHorizontalBox::Slot()
-					.AutoWidth()
-					.VAlign(VAlign_Center)
-					[
-						MakePlaybackControlsWidget()
 					]
 				]
 				+SVerticalBox::Slot()
@@ -485,93 +440,45 @@ void STheatreTimeline::BuildWidget()
 				+SVerticalBox::Slot()
 				.AutoHeight()
 				[
-					SNew(SHorizontalBox)
-					+SHorizontalBox::Slot()
-					.AutoWidth()
-					.Padding(5,0)
+					SNew(STheatreHeader)
+					.Icon(FTheatreAppStyle::Get().GetBrush("Theatre.Icons.Timeline"))
+					.Title(FText::FromString(TEXT("Timeline")))
+					.Subtitle_Lambda([]() -> FText
+					{
+						UTheatreTimeline* TSSLambda = GEditor->GetEditorSubsystem<UTheatreTimeline>();
+						return FText::FromString(TSSLambda && TSSLambda->GetScene() ? TSSLambda->GetScene()->GetSceneName().ToString() : TEXT("Unknown Scene"));
+					})
+					.CenterContent()
 					[
-						SNew(STextBlock)
-						.Text(FText::FromString(TSS && TSS->GetScene() ? TSS->GetScene()->GetSceneName().ToString() : "Unknown Scene"))
+						MakePlaybackControlsWidget()
+					]
+					.RightContent()
+					[
+						SNew(STheatreIconButton)
+						.Width(32.f)
+						.Height(32.f)
+						.bFlat(true)
+						.Icon(FAppStyle::GetBrush("Icons.Save"))
+						.OnClicked(this, &STheatreTimeline::OnSaveButtonClicked)
 					]
 				]
 				+SVerticalBox::Slot()
 				.AutoHeight()
 				[
-					SNew(SHorizontalBox)
-					+SHorizontalBox::Slot()
-					.AutoWidth()
+					// Speed still has no destination in the new header (tracked in
+					// Docs/UI_System_Decisions.md § In Progress) — collapsed for now
+					// rather than left visible below the new header.
+					SNew(SBox)
+					.Visibility(EVisibility::Collapsed)
 					[
 						SNew(SHorizontalBox)
-						+SHorizontalBox::Slot()
-						.AutoWidth()
-						[
-							SNew(SSimpleButton)				//Rewind button
-							.Icon(FTheatreAppStyle::Get().GetBrush("Theatre.Icons.Rewind"))
-							.OnClicked(this, &STheatreTimeline::OnRewindButtonClicked)
-						]
-						+SHorizontalBox::Slot()
-						.AutoWidth()
-						[
-							SNew(SSimpleButton)				//Stop button
-							.Icon(FAppStyle::GetBrush("Sequencer.Stop"))
-							.OnClicked(this, &STheatreTimeline::OnStopButtonClicked)
-						]
-						+SHorizontalBox::Slot()
-						.AutoWidth()
-						[
-							SNew(SSimpleButton)				//Play button
-							.Icon(FTheatreAppStyle::Get().GetBrush("Theatre.Icons.Play"))
-							.OnClicked(this, &STheatreTimeline::OnPlayButtonClicked)
-						]
 						+SHorizontalBox::Slot()
 						.AutoWidth()
 						.VAlign(VAlign_Center)
 						[
 							SNew(STextBlock)
-							.Text(this, &STheatreTimeline::GetTimeText)
-						]
-					]
-					+SHorizontalBox::Slot()
-					.AutoWidth()
-					[
-						SNew(SSpacer)
-						.Size(FVector2D(20,0))
-					]
-					+SHorizontalBox::Slot()
-					.AutoWidth()
-					.VAlign(VAlign_Center)
-					[
-						SNew(SHorizontalBox)
-						+SHorizontalBox::Slot()
-						.AutoWidth()
-						[
-							SNew(STextBlock)
-							.Text(FText::FromString("FPS : 24"))
-						]
-						+SHorizontalBox::Slot()
-						.AutoWidth()
-						[
-							SNew(SSpacer)
-							.Size(FVector2D(10,0))
-						]
-						+SHorizontalBox::Slot()
-						.AutoWidth()
-						[
-							SNew(STextBlock)
 							.Text(FText::FromString("Speed : 1.00"))
 						]
-					]
-					+SHorizontalBox::Slot()
-					.AutoWidth()
-					[
-						SNew(SSpacer)
-						.Size(FVector2D(20,0))
-					]
-					+SHorizontalBox::Slot()
-					.AutoWidth()
-					.VAlign(VAlign_Center)
-					[
-						MakePlaybackControlsWidget()
 					]
 				]
 				+SVerticalBox::Slot()

@@ -75,6 +75,7 @@
 #include "Widgets/STheatreIconToggleButton.h"
 #include "Widgets/STheatreToggleSwitch.h"
 #include "Widgets/STheatreViewportAgentChat.h"
+#include "Widgets/STheatreMediaPanel.h"
 #include "Widgets/Input/SMenuAnchor.h"
 #include "Widgets/STheatreNewStageDialog.h"
 #include "Widgets/STheatreUsdLayerStackView.h"
@@ -1713,6 +1714,13 @@ void FTheatreEditorModule::BuildTheatreViewport(const TSharedRef<ILevelEditor>& 
 				.Padding(0.f, 0.f, 0.f, 8.f)
 				[
 					SAssignNew(ViewportAgentChat, STheatreViewportAgentChat)
+				]
+				+SOverlay::Slot()
+				.HAlign(HAlign_Left)
+				.VAlign(VAlign_Bottom)
+				.Padding(8.f)
+				[
+					SAssignNew(MediaPanel, STheatreMediaPanel)
 				]
 		);
 	}

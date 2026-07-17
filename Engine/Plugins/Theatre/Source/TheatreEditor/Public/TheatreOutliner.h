@@ -46,8 +46,13 @@ public:
 
 	TArray<UE::FUsdPrim> GetSelectedPrims() const;
 	void SetSelectedPrims(const TArray<UE::FUsdPrim>& NewSelection) const;
-	
+
 	FString GetSelectedPrimPath() const { return SelectedPrimPath; }
+
+	// Count of prims with a transform (Xformable schema — the UE-actor equivalent), not a
+	// flat count of every prim. Cached; recomputed only on a full tree refresh (see
+	// OnSlateTick), not every Slate tick. Backs the Outliner header's object-count subtitle.
+	int32 GetPrimCount() const { return CachedPrimCount; }
 	
 	TSet<AActor*> GetCurrentlySelectedActors() const { return CurrentlySelectedActors; }
 	
@@ -66,7 +71,11 @@ protected:
 
 	void OnViewportSelectionChanged(UObject* NewSelection);
 	void OnPrimSelectionChanged(const TArray<FString>& PrimPath);
-	
+
+	// Recurses the live USD stage from the pseudo-root, counting prims with a transform.
+	// USD-native (not the lazily-built Slate tree) so collapsed rows don't undercount it.
+	int32 ComputePrimCount() const;
+
 	UE::FUsdStageWeak GetCurrentStage() const;
 
 	AUsdStageActor* GetStageActorOrCDO() const;
@@ -85,8 +94,10 @@ protected:
 	FDelegateHandle OnViewportSelectionChangedHandle;
 
 	FString SelectedPrimPath;
-	
+
 	TSet<AActor*> CurrentlySelectedActors;
+
+	int32 CachedPrimCount = 0;
 
 	// True while we're in the middle of setting the viewport selection from prim selection
 	bool bUpdatingViewportSelection = false;

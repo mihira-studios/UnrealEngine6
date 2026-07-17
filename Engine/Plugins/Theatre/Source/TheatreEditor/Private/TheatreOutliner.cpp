@@ -12,6 +12,7 @@
 #include "USDStageModule.h"
 #include "USDTypesConversion.h"
 #include "UsdWrappers/SdfLayer.h"
+#include "UsdWrappers/UsdPrim.h"
 #include "UsdWrappers/UsdStage.h"
 
 #include "ActorTreeItem.h"
@@ -30,6 +31,7 @@
 #include "ScopedTransaction.h"
 #include "Selection.h"
 #include "FTheatreAppStyle.h"
+#include "Widgets/STheatreHeader.h"
 #include "Styling/AppStyle.h"
 #include "Subsystems/AssetEditorSubsystem.h"
 #include "Widgets/Input/SButton.h"
@@ -167,10 +169,10 @@ void STheatreOutliner::Construct(const FArguments& InArgs)
 			.AutoHeight()
 			.Padding(0.f)
 			[
-				SNew(STextBlock)
-				.Text(FText::FromString(TEXT("Outliner")))
-				.Font(FTheatreAppStyle::Get().GetFontStyle("Theatre.Font.Heading"))
-				.ColorAndOpacity(FSlateColor(FTheatreAppStyle::Get().GetColor("Theatre.Colours.TextPrimary")))
+				SNew(STheatreHeader)
+				.Icon(FTheatreAppStyle::Get().GetBrush("Theatre.Icons.Scene"))
+				.Title(FText::FromString(TEXT("Scene")))
+				.Subtitle_Lambda([this]() { return FText::FromString(FString::Printf(TEXT("%d objects"), GetPrimCount())); })
 			]
 			+SVerticalBox::Slot()
 			.FillHeight(1.0f)
@@ -379,6 +381,7 @@ void STheatreOutliner::OnSlateTick(float Time)
 		if (bStageTreeNeedsFullUpdate)
 		{
 			UsdStageTreeView->Refresh(GetCurrentStage());
+			CachedPrimCount = ComputePrimCount();
 		}
 
 		if (bStageTreeNeedsFullUpdate || !PrimPathToSelect.IsEmpty())
@@ -553,6 +556,53 @@ void STheatreOutliner::OnPrimSelectionChanged(const TArray<FString>& PrimPath)
 	//            actor selection has changed.  CurrentlySelectedActors is
 	//            fully populated at this point.
 	OnTheatreSelectionChanged.Broadcast(CurrentlySelectedActors);
+}
+
+int32 STheatreOutliner::ComputePrimCount() const
+{
+	UE::FUsdStageWeak Stage = GetCurrentStage();
+	if (!Stage)
+	{
+		return 0;
+	}
+
+	// Standard Theatre stage hierarchy (see plugin CLAUDE.md): /world/{scope}/{category}/...
+	// Only count immediate children of these 6 category folders — one per placed asset —
+	// not every Xformable prim nested inside a payload (a character rig alone can have
+	// dozens of joint transforms, which is why an unscoped recursive count read ~128).
+	static const TArray<FString> CategoryFolderNames = {
+		TEXT("chr"), TEXT("prp"), TEXT("fol"), TEXT("env"), TEXT("cameras"), TEXT("lightrig")
+	};
+
+	int32 Count = 0;
+	for (const UE::FUsdPrim& WorldCandidate : Stage.GetPseudoRoot().GetChildren())
+	{
+		if (WorldCandidate.GetName().ToString() != TEXT("world"))
+		{
+			continue;
+		}
+
+		for (const UE::FUsdPrim& ScopePrim : WorldCandidate.GetChildren())
+		{
+			for (const UE::FUsdPrim& CategoryPrim : ScopePrim.GetChildren())
+			{
+				if (!CategoryFolderNames.Contains(CategoryPrim.GetName().ToString()))
+				{
+					continue;
+				}
+
+				for (const UE::FUsdPrim& Child : CategoryPrim.GetChildren())
+				{
+					if (Child.IsA(TEXT("Xformable")))
+					{
+						++Count;
+					}
+				}
+			}
+		}
+	}
+
+	return Count;
 }
 
 UE::FUsdStageWeak STheatreOutliner::GetCurrentStage() const

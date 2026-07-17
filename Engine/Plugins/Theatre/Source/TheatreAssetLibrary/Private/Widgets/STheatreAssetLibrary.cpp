@@ -7,6 +7,9 @@
 #include "CoreMinimal.h"
 #include "Editor.h"
 #include "Widgets/STheatreAssetItem.h"
+#include "Widgets/STheatreHeader.h"
+#include "FTheatreAppStyle.h"
+#include "StatusBarSubsystem.h"
 #include "Filters/SFilterSearchBox.h"
 #include <TheatreAssetLibrarySubsystem.h>
 #include <Widgets/Views/STileView.h>
@@ -52,90 +55,92 @@ void STheatreAssetLibrary::Construct(const FArguments& Args)
 	}
 	
 	AssetTileView = CreateAssetTileView();
+
 	ChildSlot
 		[
 			SNew(SVerticalBox)
-				+SVerticalBox::Slot()			// Asset Library Title Bar
+				+SVerticalBox::Slot()
 				.AutoHeight()
-				.Padding(3.f)
+				.Padding(0.f)
 				[
-					SNew(STextBlock)
-						.Text(LOCTEXT("AssetLibraryTitle", "Asset Library"))
-				]
-				+SVerticalBox::Slot()			//Asset Source switch and search bar
-				.AutoHeight()
-				.Padding(3.f)
-				[
-					SNew(SHorizontalBox)
-						+SHorizontalBox::Slot()
-						.FillWidth(1.f)
+					SNew(STheatreHeader)
+					.Icon(FTheatreAppStyle::Get().GetBrush("Theatre.Icons.AssetLibrary"))
+					.Title(LOCTEXT("AssetLibraryTitle", "Asset Library"))
+					.Subtitle_Lambda([this]() { return FText::FromString(FString::Printf(TEXT("%d assets"), CurrentAssets.Num())); })
+					.LeftExtra()
+					[
+						SNew(SHorizontalBox)
+						+ SHorizontalBox::Slot()
+						.AutoWidth()
+						.Padding(10.f, 0.f, 0.f, 0.f)
 						[
-							SNew(SHorizontalBox)
-								+ SHorizontalBox::Slot()
-								.AutoWidth()
-								[
-									SNew(SButton)
-										.ContentPadding(0.f)
-										.OnClicked(this, &STheatreAssetLibrary::OnClickedAssetScopeButton, true)
-										.VAlign(EVerticalAlignment::VAlign_Center)
-										.Text(LOCTEXT("ProjectAssetsSectionTitle", "Project Assets"))
-								]
-								+ SHorizontalBox::Slot()
-								.AutoWidth()
-								[
-									SNew(SSpacer)
-										.Size(10.f)
-								]
-								+ SHorizontalBox::Slot()
-								.AutoWidth()
-								[
-									SNew(SButton)
-										.ContentPadding(0.f)
-										.OnClicked(this, &STheatreAssetLibrary::OnClickedAssetScopeButton, false)
-										.Text(LOCTEXT("GlobalAssetsSectionTitle", "Theatre Global Assets"))
-								]
+							SNew(SButton)
+							.ContentPadding(0.f)
+							.OnClicked(this, &STheatreAssetLibrary::OnClickedAssetScopeButton, true)
+							.VAlign(EVerticalAlignment::VAlign_Center)
+							.Text(LOCTEXT("ProjectAssetsSectionTitle", "Project Assets"))
 						]
-						+SHorizontalBox::Slot()
-						.FillWidth(1.f)
+						+ SHorizontalBox::Slot()
+						.AutoWidth()
 						[
-							SNew(SHorizontalBox)
-								+ SHorizontalBox::Slot()
-								.FillWidth(1.f)
-								[
-									SAssignNew(SearchBox, SFilterSearchBox)
-										.HintText(LOCTEXT("SearchBarHintText", "Search"))
-										.OnTextCommitted(this, &STheatreAssetLibrary::OnSearchKeywordCommitted)
-								]								
-								+ SHorizontalBox::Slot()
-								.AutoWidth()
-								[
-									SNew(SSpacer)
-										.Size(10.f)
-								]
-								+ SHorizontalBox::Slot()
-								.AutoWidth()
-								[
-									SNew(SButton)								//Refresh button
-										.ContentPadding(0.f)
-										.OnClicked(this, &STheatreAssetLibrary::RefreshAssetList)
-										[
-											SNew(SBox)
-												.MaxAspectRatio(1.f)
-												.MinAspectRatio(1.f)
-												[
-													SNew(SImage)
-														.Image(FAppStyle::Get().GetBrush("Icons.Refresh"))
-														.DesiredSizeOverride(FVector2D(10.f))
-												]
-										]
-								]
+							SNew(SSpacer)
+							.Size(10.f)
 						]
-				]
-				+SVerticalBox::Slot()			//Categories panel
-					.AutoHeight()
-					.Padding(3.f)
-				[
-					SAssignNew(CategoriesPanel, SHorizontalBox)
+						+ SHorizontalBox::Slot()
+						.AutoWidth()
+						[
+							SNew(SButton)
+							.ContentPadding(0.f)
+							.OnClicked(this, &STheatreAssetLibrary::OnClickedAssetScopeButton, false)
+							.Text(LOCTEXT("GlobalAssetsSectionTitle", "Theatre Global Assets"))
+						]
+					]
+					.CenterContent()
+					[
+						SAssignNew(CategoriesPanel, SHorizontalBox)
+					]
+					.RightContent()
+					[
+						SNew(SHorizontalBox)
+						+ SHorizontalBox::Slot()
+						.AutoWidth()
+						[
+							SNew(SBox)
+							.WidthOverride_Lambda([this]() -> FOptionalSize
+							{
+								return GetTickSpaceGeometry().GetLocalSize().X * 0.3f;
+							})
+							[
+								SAssignNew(SearchBox, SFilterSearchBox)
+								.HintText(LOCTEXT("SearchBarHintText", "Search"))
+								.OnTextCommitted(this, &STheatreAssetLibrary::OnSearchKeywordCommitted)
+							]
+						]
+						+ SHorizontalBox::Slot()
+						.AutoWidth()
+						[
+							SNew(SSpacer)
+							.Size(10.f)
+						]
+						+ SHorizontalBox::Slot()
+						.AutoWidth()
+						[
+							SNew(SButton)								//Refresh button
+							.ContentPadding(0.f)
+							.OnClicked(this, &STheatreAssetLibrary::RefreshAssetList)
+							[
+								SNew(SBox)
+								.MaxAspectRatio(1.f)
+								.MinAspectRatio(1.f)
+								[
+									SNew(SImage)
+									.Image(FAppStyle::Get().GetBrush("Icons.Refresh"))
+									.DesiredSizeOverride(FVector2D(10.f))
+								]
+							]
+						]
+					]
+					.OnHideClicked(this, &STheatreAssetLibrary::OnHideClicked)
 				]
 				+SVerticalBox::Slot()
 					.VAlign(EVerticalAlignment::VAlign_Fill)
@@ -150,6 +155,16 @@ void STheatreAssetLibrary::Construct(const FArguments& Args)
 
 	//Open the first category for viewing
 	SetViewCategory(Categories.IsEmpty() ? FText::GetEmpty() : Categories[0], true);
+}
+
+FReply STheatreAssetLibrary::OnHideClicked()
+{
+	if (UStatusBarSubsystem* StatusBarSubsystem = GEditor->GetEditorSubsystem<UStatusBarSubsystem>())
+	{
+		StatusBarSubsystem->TryToggleDrawer(FName(TEXT("MvlTheatrePanel")));
+	}
+
+	return FReply::Handled();
 }
 
 TSharedRef<SAssetTileView> STheatreAssetLibrary::CreateAssetTileView()
