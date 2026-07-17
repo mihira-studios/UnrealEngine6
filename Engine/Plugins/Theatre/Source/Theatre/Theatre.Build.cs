@@ -1,6 +1,7 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 using UnrealBuildTool;
+using UnrealBuildTool.Rules;
 
 public class Theatre : ModuleRules
 {
@@ -69,7 +70,7 @@ public class Theatre : ModuleRules
 			}
 			);
 		
-		
+		UnrealUSDWrapper.CheckAndSetupUsdSdk(Target, this);
 		DynamicallyLoadedModuleNames.AddRange(
 			new string[]
 			{

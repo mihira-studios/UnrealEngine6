@@ -1,4 +1,5 @@
 ﻿using UnrealBuildTool;
+using UnrealBuildTool.Rules;
 
 public class TheatreUsdOutliner : ModuleRules
 {
@@ -30,6 +31,7 @@ public class TheatreUsdOutliner : ModuleRules
             }
         );
         
-        PrivateDefinitions.Add("SUPPRESS_PER_MODULE_INLINE_FILE"); // This module does not use core's standard operator new/delete overloads
+        //PrivateDefinitions.Add("SUPPRESS_PER_MODULE_INLINE_FILE"); // This module does not use core's standard operator new/delete overloads
+        UnrealUSDWrapper.CheckAndSetupUsdSdk(Target, this);
     }
 }

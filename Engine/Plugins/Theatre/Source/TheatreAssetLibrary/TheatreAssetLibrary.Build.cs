@@ -1,6 +1,7 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 using UnrealBuildTool;
+using UnrealBuildTool.Rules;
 
 public class TheatreAssetLibrary : ModuleRules
 {
@@ -70,5 +71,7 @@ public class TheatreAssetLibrary : ModuleRules
 				// ... add any modules that your module loads dynamically here ...
 			}
 			);
+
+		UnrealUSDWrapper.CheckAndSetupUsdSdk(Target, this);
 	}
 }

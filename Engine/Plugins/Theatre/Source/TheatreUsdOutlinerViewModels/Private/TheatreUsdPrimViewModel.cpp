@@ -143,6 +143,19 @@ bool FTheatreUsdPrimViewModel::ShouldGenerateChildren() const
 
 void FTheatreUsdPrimViewModel::FillChildren()
 {
+/*#if USE_USD_SDK
+	if (!UsdPrim) { return; }
+
+	FScopedUsdAllocs UsdAllocs;
+	pxr::UsdPrimSiblingRange PrimChildren = pxr::UsdPrim(UsdPrim).GetFilteredChildren(
+		pxr::UsdTraverseInstanceProxies(pxr::UsdPrimAllPrimsPredicate));
+
+	FScopedUnrealAllocs UnrealAllocs;
+	for (pxr::UsdPrim Child : PrimChildren)
+	{
+		Children.Add(MakeShared<FTheatreUsdPrimViewModel>(this, UsdStage, UE::FUsdPrim(Child)));
+	}
+#endif*/
 #if USE_USD_SDK
 	if (!UsdPrim)
 	{
@@ -151,17 +164,17 @@ void FTheatreUsdPrimViewModel::FillChildren()
 
 	FScopedUsdAllocs UsdAllocs;
 	pxr::UsdPrimSiblingRange PrimChildren = pxr::UsdPrim(UsdPrim).GetFilteredChildren(pxr::UsdTraverseInstanceProxies(pxr::UsdPrimAllPrimsPredicate));
-
-	FScopedUnrealAllocs UnrealAllocs;
 	
 	pxr::UsdPrimCompositionQuery::Filter PayloadFilter;
 	PayloadFilter.arcTypeFilter = pxr::UsdPrimCompositionQuery::ArcTypeFilter::Payload;
 	PayloadFilter.dependencyTypeFilter = pxr::UsdPrimCompositionQuery::DependencyTypeFilter::Ancestral;
 	
+	FScopedUnrealAllocs UnrealAllocs;
 	for (pxr::UsdPrim Child : PrimChildren)
 	{
 		pxr::UsdPrimCompositionQuery PayloadQuery(Child, PayloadFilter);
-		if (PayloadQuery.GetCompositionArcs().empty())
+		const bool bAncestralPayloadOnly = !PayloadQuery.GetCompositionArcs().empty();
+		if (!bAncestralPayloadOnly)
 		{
 			Children.Add(MakeShared<FTheatreUsdPrimViewModel>(this, UsdStage, UE::FUsdPrim(Child)));
 		}
