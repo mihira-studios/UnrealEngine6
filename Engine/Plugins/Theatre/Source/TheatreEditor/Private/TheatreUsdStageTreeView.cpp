@@ -424,13 +424,13 @@ void STheatreUsdStageTreeView::RefreshPrim(const FString& PrimPath, bool bResync
 	// Can't find the target prim, so do a full refresh
 	else
 	{
-		FWriteScopeLock StageTreeViewLock{RefreshStateLock};
+		FScopeLock StageTreeViewLock{&RefreshStateLock};
 		bNeedsFullUpdate = true;
 	}
 
 	if (bResync)
 	{
-		FWriteScopeLock StageTreeViewLock{RefreshStateLock};
+		FScopeLock StageTreeViewLock{&RefreshStateLock};
 		bNeedsFullUpdate = true;
 	}
 }

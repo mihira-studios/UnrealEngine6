@@ -16,7 +16,14 @@ Configurable via env vars:
     THEATRE_TOOLS_JSON           path to theatre_tools.json (auto-detected if unset)
     THEATRE_BRIDGE_URL           http://localhost:7878 (default)
     THEATRE_BRIDGE_TIMEOUT_S     per-call bridge timeout in seconds (default 120)
+    THEATRE_BRIDGE_TOKEN_FILE    path to the bridge shared-secret file (default
+                                 Tools/AgentHost/.theatre_bridge_token)
     THEATRE_LOG_LEVEL            debug|info|warning|error (default info)
+
+The bridge /exec endpoint requires a shared-secret header
+(X-Theatre-Bridge-Token); the token is read from the same single-line file
+the C++ bridge reads. Missing/empty token file is a hard error — no request
+is sent without the header.
 """
 
 from __future__ import annotations
@@ -41,11 +48,59 @@ LOGGER = logging.getLogger("theatre_mcp")
 
 DEFAULT_BRIDGE_URL = "http://localhost:7878"
 
+# Shared-secret header the C++ TheatreAgentBridge requires on POST /exec.
+BRIDGE_TOKEN_HEADER = "X-Theatre-Bridge-Token"
+
 # Per-call bridge timeout in seconds. USD writes (set_prim_lookat,
 # add_camera, save_animation, etc.) can take a long time on heavy stages,
 # especially the first time geometry has to be touched. Override via
 # THEATRE_BRIDGE_TIMEOUT_S.
 EXEC_TIMEOUT_SECONDS = float(os.environ.get("THEATRE_BRIDGE_TIMEOUT_S", "120"))
+
+
+class TheatreBridgeTokenError(RuntimeError):
+    """Raised when the bridge shared-secret token cannot be loaded."""
+
+
+def _default_token_path() -> Path:
+    # This file lives under <plugin>/Tools/AgentHost/theatre_mcp/server.py
+    # parents: [0]=theatre_mcp [1]=AgentHost [2]=Tools [3]=Theatre (plugin root)
+    here = Path(__file__).resolve()
+    plugin_root = here.parents[3]
+    return plugin_root / "Tools" / "AgentHost" / ".theatre_bridge_token"
+
+
+def resolve_bridge_token_path() -> Path:
+    env = os.environ.get("THEATRE_BRIDGE_TOKEN_FILE")
+    if env:
+        return Path(env).expanduser().resolve()
+    return _default_token_path()
+
+
+def load_bridge_token() -> str:
+    """Return the shared-secret token the bridge /exec endpoint requires.
+
+    Read per call (no caching) so a rotated token is picked up without a
+    restart — the C++ bridge reads the same file. Fail-closed: a missing or
+    empty file raises rather than sending an unauthenticated request.
+    """
+    path = resolve_bridge_token_path()
+    if not path.is_file():
+        raise TheatreBridgeTokenError(
+            f"Theatre bridge token file not found at {path}. "
+            "Create the single-line token file (shared with the C++ bridge), "
+            "or set THEATRE_BRIDGE_TOKEN_FILE."
+        )
+    try:
+        contents = path.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise TheatreBridgeTokenError(
+            f"Could not read Theatre bridge token file at {path}: {exc}"
+        ) from exc
+    token = contents.strip()
+    if not token:
+        raise TheatreBridgeTokenError(f"Theatre bridge token file at {path} is empty.")
+    return token
 
 
 @dataclass
@@ -121,8 +176,11 @@ async def _forward_to_bridge(
     """
     payload = {"cmd": cmd, "args": [], "kwargs": arguments}
     url = f"{bridge_url.rstrip('/')}/exec"
+    # Raises TheatreBridgeTokenError before anything is sent if the token
+    # file is missing/empty — never POST without the auth header.
+    headers = {BRIDGE_TOKEN_HEADER: load_bridge_token()}
     try:
-        resp = await client.post(url, json=payload, timeout=EXEC_TIMEOUT_SECONDS)
+        resp = await client.post(url, json=payload, headers=headers, timeout=EXEC_TIMEOUT_SECONDS)
     except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
         # Bridge was not reachable at all — UE process down, wrong port, firewall, etc.
         raise RuntimeError(f"bridge unreachable at {url} (connect failed): {exc}") from exc
@@ -136,6 +194,11 @@ async def _forward_to_bridge(
     except httpx.RequestError as exc:
         raise RuntimeError(f"bridge request error at {url}: {exc}") from exc
 
+    if resp.status_code in (401, 403):
+        raise RuntimeError(
+            f"bridge rejected auth (HTTP {resp.status_code}) at {url}. "
+            f"Token from {resolve_bridge_token_path()} does not match the bridge's token."
+        )
     if resp.status_code != 200:
         raise RuntimeError(f"bridge returned HTTP {resp.status_code}: {resp.text}")
 

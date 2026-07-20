@@ -1,5 +1,6 @@
 .env
 .theatre_api_key
+.theatre_bridge_token
 _capability_requests/
 __pycache__/
 *.pyc

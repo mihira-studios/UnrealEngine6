@@ -8,7 +8,7 @@ import math
 import pytest
 
 from agents.memory import SceneMemory, _get_mask_bit, _set_mask_bit
-from agents.schemas.memory import EncodedScene, EntityTensorLayout, QueryRequest, QueryType
+from agents.schemas.memory import QueryRequest, QueryType
 from theatre_core.schemas.scene import (
     AssetNode,
     BasisVectors,
@@ -25,7 +25,6 @@ from theatre_core.schemas.scene import (
     UnknownNode,
     Vec3f,
 )
-from datetime import datetime
 
 
 def _default_transform(tx: float = 0.0, ty: float = 100.0, tz: float = 160.0) -> Transform:

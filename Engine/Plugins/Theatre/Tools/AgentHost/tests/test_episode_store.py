@@ -1,21 +1,15 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from pathlib import Path
 
-import pytest
 
 from agents.episode_store import LocalEpisodeStore
 from theatre_core.paths import slug_stage as _slug
 from agents.schemas.episode_memory import (
     EncodedEpisode,
-    EpisodeFeedback,
     EpisodeIntent,
-    EpisodeRetrievalText,
     EpisodeStatus,
     EpisodeTaskType,
-    FeedbackLabel,
-    FeedbackSource,
 )
 
 
@@ -237,8 +231,8 @@ def test_journal_contains_created_event(tmp_path):
     store.append(ep)
 
     journal = tmp_path / "root_stage.ndjson"
-    lines = [json.loads(l) for l in journal.read_text().splitlines() if l.strip()]
-    created = [l for l in lines if l["_event"] == "created"]
+    lines = [json.loads(line) for line in journal.read_text().splitlines() if line.strip()]
+    created = [entry for entry in lines if entry["_event"] == "created"]
     assert len(created) == 1
     assert created[0]["episode_id"] == ep.episode_id
 
@@ -252,5 +246,5 @@ def test_journal_contains_updated_event(tmp_path):
     store.update(ep.model_copy(update={"status": EpisodeStatus.RECORDED}))
 
     journal = tmp_path / "root_stage.ndjson"
-    lines = [json.loads(l) for l in journal.read_text().splitlines() if l.strip()]
-    assert any(l["_event"] == "updated" for l in lines)
+    lines = [json.loads(line) for line in journal.read_text().splitlines() if line.strip()]
+    assert any(entry["_event"] == "updated" for entry in lines)

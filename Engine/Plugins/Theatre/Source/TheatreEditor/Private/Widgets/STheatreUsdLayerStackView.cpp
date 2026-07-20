@@ -154,22 +154,39 @@ void STheatreUsdLayerStackView::BindToStageActor(AUsdStageActor* InActor)
 
 	if (InActor)
 	{
+		// These delegates (OnPrimChanged in particular) can fire from TBB worker threads while the
+		// game thread rebinds or destroys this widget, and multicast Remove() (ClearStageActorDelegates)
+		// is not synchronized against an in-flight Broadcast(). Capture a weak pointer instead of raw
+		// 'this' and pin it in the callback: a racing/late fire then no-ops on Pin() failure instead of
+		// writing through a dangling pointer, and a successful pin keeps the widget alive for the write.
+		// bNeedsRebuild itself is an FThreadSafeBool, so the pinned write is safe from any thread.
+		TWeakPtr<STheatreUsdLayerStackView> WeakThis = SharedThis(this);
+
 		// Full stage swap (Open Scene / Refresh Stage / SetRootLayer). Marks dirty; the poll rebuilds.
-		OnStageChangedHandle = InActor->OnStageChanged.AddLambda([this]()
+		OnStageChangedHandle = InActor->OnStageChanged.AddLambda([WeakThis]()
 		{
-			bNeedsRebuild = true;
+			if (TSharedPtr<STheatreUsdLayerStackView> PinnedThis = WeakThis.Pin())
+			{
+				PinnedThis->bNeedsRebuild = true;
+			}
 		});
 
 		// Per-prim resync. A sublayer insertion authored on the in-memory stack resyncs the pseudo-root,
 		// so this is the delegate most likely to fire on Shot Design entry IF the edit is seen in-process.
-		OnPrimChangedHandle = InActor->OnPrimChanged.AddLambda([this](const FString&, bool)
+		OnPrimChangedHandle = InActor->OnPrimChanged.AddLambda([WeakThis](const FString&, bool)
 		{
-			bNeedsRebuild = true;
+			if (TSharedPtr<STheatreUsdLayerStackView> PinnedThis = WeakThis.Pin())
+			{
+				PinnedThis->bNeedsRebuild = true;
+			}
 		});
 
-		OnActorDestroyedHandle = InActor->OnActorDestroyed.AddLambda([this]()
+		OnActorDestroyedHandle = InActor->OnActorDestroyed.AddLambda([WeakThis]()
 		{
-			bNeedsRebuild = true;
+			if (TSharedPtr<STheatreUsdLayerStackView> PinnedThis = WeakThis.Pin())
+			{
+				PinnedThis->bNeedsRebuild = true;
+			}
 		});
 	}
 

@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from pathlib import Path
 
-import pytest
 
 from agents.episode_embedder import HashEmbedder
 from agents.episode_vector_index import EpisodeVectorIndex, NumpyVectorIndex

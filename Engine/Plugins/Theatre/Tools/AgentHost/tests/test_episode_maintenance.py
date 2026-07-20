@@ -2,14 +2,11 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
 
-import pytest
 
 from agents.episode_memory import EpisodeMaintenanceTask
 from agents.episode_store import LocalEpisodeStore
 from agents.schemas.episode_memory import (
-    EpisodeFeedback,
     EpisodeIntent,
     EpisodeStatus,
     EpisodeTaskType,
@@ -24,7 +21,6 @@ from agents.schemas.episode_memory import EncodedEpisode
 # ---------------------------------------------------------------------------
 
 def _open_episode(ep_id: str, stage: str, updated_at: datetime) -> EncodedEpisode:
-    now = datetime.now(timezone.utc)
     return EncodedEpisode(
         episode_id=ep_id,
         stage_path=stage,

@@ -1,13 +1,10 @@
 """Tests: SceneGraph discriminated union, canonical digest, SchemaMismatchError."""
 
-import hashlib
-import json
 from datetime import datetime
 
 import pytest
 
 from theatre_core.schemas.scene import (
-    AssetNode,
     BasisVectors,
     CameraNode,
     LightNode,

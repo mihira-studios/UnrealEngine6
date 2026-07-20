@@ -5,7 +5,6 @@ from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import MagicMock
 
-import pytest
 
 from agents.observer import StageObserver
 from agents.schemas.observer import ChangeSource, ChangeType, SceneChangeEvent
@@ -65,7 +64,7 @@ def test_ingest_writes_journal(tmp_path: Path):
 
     journal = tmp_path / f"{_slug('/Root/Stage')}.ndjson"
     assert journal.exists()
-    lines = [l for l in journal.read_text().splitlines() if l.strip()]
+    lines = [line for line in journal.read_text().splitlines() if line.strip()]
     assert len(lines) == 1
     data = json.loads(lines[0])
     assert data["event_id"] == "ev_001"
@@ -77,7 +76,7 @@ def test_ingest_appends_across_calls(tmp_path: Path):
     obs.ingest([_event("ev_002")])
 
     journal = tmp_path / f"{_slug('/Root/Stage')}.ndjson"
-    lines = [l for l in journal.read_text().splitlines() if l.strip()]
+    lines = [line for line in journal.read_text().splitlines() if line.strip()]
     assert len(lines) == 2
 
 
@@ -131,8 +130,6 @@ def test_dedup_no_action_id_never_deduped(tmp_path: Path):
 
 def test_dedup_window_expired_allows_reingest(tmp_path: Path):
     """After the dedup window expires, the same key can be ingested again."""
-    from agents.observer import _DEDUP_WINDOW_SECONDS
-    import time
 
     obs = StageObserver(root=tmp_path)
     ev = _event("ev_001", action_id="action_X", after_digest="d1")

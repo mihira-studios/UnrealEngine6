@@ -435,7 +435,6 @@ class DeterministicExecutor:
             intrinsics_args["focal_mm"] = payload["focal_mm"]
         if "f_stop" in payload:
             intrinsics_args["f_stop"] = payload["f_stop"]
-        focus_prim = payload.get("focus_target_prim_id")
         focal_dist = chosen.get("focal_distance_cm")
         if focal_dist is not None:
             intrinsics_args["focus_distance_cm"] = focal_dist

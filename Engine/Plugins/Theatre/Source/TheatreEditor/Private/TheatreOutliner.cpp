@@ -120,6 +120,12 @@ namespace STheatreUsdStageImpl
 
 STheatreOutliner::~STheatreOutliner()
 {
+	// Actually unbind from GEditor: Reset() alone only clears our local copy of the handle and
+	// leaves the lambda registered, so it would fire against freed memory on editor close.
+	if (GEditor && OnEditorCloseHandle.IsValid())
+	{
+		GEditor->OnEditorClose().Remove(OnEditorCloseHandle);
+	}
 	OnEditorCloseHandle.Reset();
 
 	AUsdStageActor::OnActorLoaded.Remove(OnActorLoadedHandle);
@@ -143,11 +149,19 @@ void STheatreOutliner::Construct(const FArguments& InArgs)
 
 	UE::FUsdStage UsdStage;
 
+	// Weak capture (belt-and-braces on top of the destructor's Remove()): if this broadcast ever
+	// races or outlives our teardown, Pin() fails and we no-op instead of touching freed memory.
 	OnEditorCloseHandle = GEditor->OnEditorClose().AddLambda(
-		[this]()
+		[WeakThis = TWeakPtr<STheatreOutliner>(SharedThis(this))]()
 		{
-			bEditorisShuttingDown = true;
-			UsdStageTreeView.Reset();
+			if (TSharedPtr<STheatreOutliner> PinnedThis = WeakThis.Pin())
+			{
+				PinnedThis->bEditorisShuttingDown = true;
+				// Game-thread-only write: the stage-actor delegates no longer read this member
+				// (they capture their own weak pointer to the tree view, see SetupStageActorDelegates),
+				// so resetting it here cannot race a TBB-thread reader.
+				PinnedThis->UsdStageTreeView.Reset();
+			}
 		}
 	);
 
@@ -242,39 +256,55 @@ void STheatreOutliner::SetupStageActorDelegates()
 	ClearStageActorDelegates();
 	if (UsdStageActor)
 	{
+		// These delegates can fire from TBB worker threads while the game thread rebinds or tears
+		// this widget down (see RefreshStateLock in TheatreUsdStageTreeView.h), and multicast
+		// Remove() is not synchronized against an in-flight Broadcast(). So: never capture raw
+		// 'this', and never read the UsdStageTreeView member (a non-atomic TSharedPtr the game
+		// thread writes) from these callbacks. Capture a weak pointer taken now, on the game
+		// thread, and pin it inside the callback — a racing/late fire then no-ops on Pin() failure
+		// instead of dereferencing freed memory, and a successful pin keeps the tree view (and its
+		// RefreshStateLock) alive for the duration of the write.
+		TWeakPtr<STheatreUsdStageTreeView> TreeViewWeak = UsdStageTreeView;
+
 		OnPrimChangedHandle = UsdStageActor->OnPrimChanged.AddLambda(
-			[this](const FString& PrimPath, bool bReSync)
+			[TreeViewWeak](const FString& PrimPath, bool bReSync)
 			{
-				if (UsdStageTreeView)
+				if (TSharedPtr<STheatreUsdStageTreeView> PinnedTreeView = TreeViewWeak.Pin())
 				{
-					FWriteScopeLock StageTreeViewLock{UsdStageTreeView->RefreshStateLock};
-					UsdStageTreeView->PrimsToRefresh.Emplace(PrimPath, bReSync);
+					FScopeLock StageTreeViewLock{&PinnedTreeView->RefreshStateLock};
+					PinnedTreeView->PrimsToRefresh.Emplace(PrimPath, bReSync);
 				}
 			}
 		);
 
 		// Fired on switching the currently opened stage
 		OnStageChangedHandle = UsdStageActor->OnStageChanged.AddLambda(
-			[this]()
+			[TreeViewWeak]()
 			{
-				if (UsdStageTreeView)
+				if (TSharedPtr<STheatreUsdStageTreeView> PinnedTreeView = TreeViewWeak.Pin())
 				{
-					{
-						FWriteScopeLock StageTreeViewLock{UsdStageTreeView->RefreshStateLock};
-						UsdStageTreeView->PrimsToRefresh.Reset();
-					}
-
-					RequestFullRefresh();
+					FScopeLock StageTreeViewLock{&PinnedTreeView->RefreshStateLock};
+					PinnedTreeView->PrimsToRefresh.Reset();
+					// Request the full refresh inline rather than via RequestFullRefresh() so this
+					// possibly-off-game-thread callback never touches outliner members
+					// (UsdStageTreeView, SelectedPrimPath). Skipping the PrimPathToSelect seeding is
+					// safe: OnSlateTick already falls back to SelectedPrimPath when it is empty.
+					PinnedTreeView->bNeedsFullUpdate = true;
 				}
 			}
 		);
 
 		OnActorDestroyedHandle = UsdStageActor->OnActorDestroyed.AddLambda(
-			[this]()
+			[WeakThis = TWeakPtr<STheatreOutliner>(SharedThis(this))]()
 			{
-				ClearStageActorDelegates();
-				UsdStageActor = nullptr;
-				RequestFullRefresh();
+				// Actor destruction broadcasts on the game thread, but capture weakly anyway so a
+				// broadcast pending during our own teardown cannot run against a destroyed widget.
+				if (TSharedPtr<STheatreOutliner> PinnedThis = WeakThis.Pin())
+				{
+					PinnedThis->ClearStageActorDelegates();
+					PinnedThis->UsdStageActor = nullptr;
+					PinnedThis->RequestFullRefresh();
+				}
 			}
 		);
 	}
@@ -292,9 +322,12 @@ void STheatreOutliner::ClearStageActorDelegates()
 
 void STheatreOutliner::RequestFullRefresh()
 {
+	// Game-thread only: the off-thread stage-change callback inlines its own refresh request
+	// (see SetupStageActorDelegates) precisely so that UsdStageTreeView and SelectedPrimPath
+	// are never read from a worker thread here.
 	if (UsdStageTreeView)
 	{
-		FWriteScopeLock StageTreeViewLock{UsdStageTreeView->RefreshStateLock};
+		FScopeLock StageTreeViewLock{&UsdStageTreeView->RefreshStateLock};
 		UsdStageTreeView->bNeedsFullUpdate = true;
 		if (UsdStageTreeView->PrimPathToSelect.IsEmpty())
 		{
@@ -316,7 +349,7 @@ void STheatreOutliner::OnSlateTick(float Time)
 
 	if (UsdStageTreeView)
 	{
-		FWriteScopeLock StageTreeViewLock{UsdStageTreeView->RefreshStateLock};
+		FScopeLock StageTreeViewLock{&UsdStageTreeView->RefreshStateLock};
 		Swap(bStageTreeNeedsFullUpdate, UsdStageTreeView->bNeedsFullUpdate);
 		Swap(PrimPathToSelect, UsdStageTreeView->PrimPathToSelect);
 		Swap(PrimsToRefresh, UsdStageTreeView->PrimsToRefresh);
@@ -358,7 +391,7 @@ void STheatreOutliner::OnSlateTick(float Time)
 				UsdStageTreeView->RefreshPrim(PrimPath, bResync);
 				{
 					// RefreshPrim may internally set UsdStageTreeView->bNeedsFullUpdate to true
-					FWriteScopeLock StageTreeViewLock{UsdStageTreeView->RefreshStateLock};
+					FScopeLock StageTreeViewLock{&UsdStageTreeView->RefreshStateLock};
 					bStageTreeNeedsFullUpdate |= UsdStageTreeView->bNeedsFullUpdate;
 					UsdStageTreeView->bNeedsFullUpdate = false;
 				}

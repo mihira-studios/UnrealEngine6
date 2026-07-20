@@ -6,9 +6,8 @@ from __future__ import annotations
 
 import hashlib
 
-import pytest
 
-from agents.schemas.skill_memory import EncodedSkill, SkillSectionType
+from agents.schemas.skill_memory import SkillSectionType
 from agents.skill_memory import SkillMemory, _parse_skill_md
 
 _FULL_SKILL = """\

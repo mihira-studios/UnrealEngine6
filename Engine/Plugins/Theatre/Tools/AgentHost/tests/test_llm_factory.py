@@ -73,7 +73,6 @@ def _mock_provider(module_name: str, class_name: str):
     This works even when the provider package is not installed, because
     build_chat_model uses lazy imports inside the match branches.
     """
-    import sys
     mock_module = MagicMock()
     mock_cls = MagicMock()
     setattr(mock_module, class_name, mock_cls)

@@ -25,6 +25,7 @@ public class TheatreAgentBridge : ModuleRules
 				"Projects",
 				"DeveloperSettings",
 				"HTTPServer",
+				"Sockets",
 				"Theatre",
 				"PythonScriptPlugin"
 			}

@@ -17,7 +17,13 @@ class IHttpRouter;
  * The module hosts:
  *   POST /exec    -> {"cmd":"...", "args":[...], "kwargs":{...}}
  *                    forwards to theatre_dispatch and returns its JSON result.
+ *                    Requires the X-Theatre-Bridge-Token header to match the
+ *                    single-line token file Tools/AgentHost/.theatre_bridge_token
+ *                    (401 otherwise; all calls rejected if the file is absent).
  *   GET  /healthz -> liveness probe ({"ok": true}).
+ *
+ * Both routes reject any request whose peer address is not loopback (403);
+ * the bridge is strictly on-box regardless of the engine's listener config.
  */
 class FTheatreAgentBridgeModule : public IModuleInterface
 {

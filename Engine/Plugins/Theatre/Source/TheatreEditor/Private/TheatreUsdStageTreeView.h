@@ -116,8 +116,10 @@ public:
 	// Elements map from prim path to whether the update needs to be a resync or not.
 	TArray<TPair<FString, bool>> PrimsToRefresh;
 
-	// Use a lock because some of the notices that will update these refresh vars can be sent from TBB threads
-	mutable FRWLock RefreshStateLock;
+	// Use a lock because some of the notices that will update these refresh vars can be sent from TBB threads.
+	// FCriticalSection (not FRWLock): every critical section on this state mutates it (Emplace/Reset/Swap/
+	// flag writes) — there are no read-only accesses, so a read-write lock misstated the access pattern.
+	mutable FCriticalSection RefreshStateLock;
 
 private:
 	// should always be valid, we keep the one we're given on Refresh()

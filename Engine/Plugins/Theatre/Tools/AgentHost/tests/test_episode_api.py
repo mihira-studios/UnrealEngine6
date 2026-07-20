@@ -6,23 +6,17 @@ Jeeves / Dunia are not invoked — we pre-populate episodes directly.
 """
 from __future__ import annotations
 
-import asyncio
 from datetime import datetime, timezone
-from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 
 from agents.episode_memory import EpisodeMaintenanceTask, EpisodeMemory
-from agents.episode_store import LocalEpisodeStore
 from agents.schemas.episode_memory import (
     EncodedEpisode,
-    EpisodeFeedback,
     EpisodeIntent,
     EpisodeStatus,
     EpisodeTaskType,
-    FeedbackLabel,
-    FeedbackSource,
 )
 
 
@@ -47,7 +41,7 @@ def _episode(ep_id: str, stage: str = "/Root/Stage", status: EpisodeStatus = Epi
 
 @pytest.fixture
 def client(tmp_path, monkeypatch):
-    from service.api import app, lifespan
+    from service.api import app
 
     monkeypatch.setenv("THEATRE_MEMORY_ROOT", str(tmp_path / "memory"))
 

@@ -26,7 +26,6 @@ from typing import Any, Awaitable, Callable
 import msgpack
 import torch
 
-from agents.schemas.execution import ErrorKind
 from agents.schemas.memory import (
     EncodedEntityBlock,
     EncodedScene,

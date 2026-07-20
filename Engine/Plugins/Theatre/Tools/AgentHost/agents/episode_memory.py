@@ -5,7 +5,7 @@ import base64
 import logging
 import secrets
 from datetime import datetime, timezone
-from typing import Any, Iterable, Literal
+from typing import Any, Literal
 
 import msgpack
 

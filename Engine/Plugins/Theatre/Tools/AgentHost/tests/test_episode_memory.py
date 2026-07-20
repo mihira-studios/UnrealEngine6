@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
@@ -9,9 +8,7 @@ import pytest
 from agents.episode_memory import EpisodeMemory, _extract_intent, _new_episode_id
 from agents.episode_store import LocalEpisodeStore
 from agents.schemas.episode_memory import (
-    EncodedEpisode,
     EpisodeFeedback,
-    EpisodeIntent,
     EpisodeQuery,
     EpisodeStatus,
     EpisodeTaskType,

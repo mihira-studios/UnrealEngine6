@@ -8,12 +8,17 @@ Agents never call the bridge directly; all access goes through this facade.
 
 from __future__ import annotations
 
+import json
 import logging
-from typing import Any, Awaitable, Callable
+from typing import TYPE_CHECKING, Any, Awaitable, Callable
 
 from pydantic import BaseModel
 
+from agents.schemas.memory import QueryRequest, QueryType
 from theatre_core.schemas.scene import BasisVectors, Vec3f
+
+if TYPE_CHECKING:
+    from agents.memory import SceneMemory
 
 LOGGER = logging.getLogger("theatre.agents.scene_context")
 
@@ -48,15 +53,6 @@ class AnimationContext(BaseModel):
     end_frame: int
     current_frame: int | None = None
     default_duration_frames: int
-
-
-import json
-from typing import TYPE_CHECKING
-
-from agents.schemas.memory import QueryRequest, QueryType
-
-if TYPE_CHECKING:
-    from agents.memory import SceneMemory
 
 
 def _parse_json(raw: str | Any) -> Any:
