@@ -32,7 +32,6 @@
 #include "TheatreStageSettings.h"
 
 #include "Actions/TheatreOpenUsdStage.h"
-#include "Actions/TheatreTraverseStage.h"
 #include "TheatreUsdStageTreeView.h"
 #include "TheatreOutliner.h"
 #include "TheatreStatics.h"

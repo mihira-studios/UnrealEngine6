@@ -10,7 +10,8 @@ public class TheatreUsdOutliner : ModuleRules
         PublicDependencyModuleNames.AddRange(
             new string[]
             {
-                "Core"
+                "Core",
+                "TheatreUsdOutlinerViewModels"
             }
         );
 

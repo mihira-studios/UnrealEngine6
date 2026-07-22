@@ -513,18 +513,6 @@ TSharedRef<SWidget> STheatreChipDock::WrapPanelForDisplay(const FPanelRecord& Pa
 		return Content;
 	}
 
-	// Opaque rounded strip card + a small maximize/restore chip (top-right) so the panel can be
-	// expanded to prove the chip strip is never covered (collision-proof verification).
-	const FName Id = Panel.Desc.Id;
-	const bool bExpanded = Panel.bExpanded;
-
-	FChipRecord MaxChip;
-	MaxChip.Id = FName(*(Id.ToString() + TEXT("_max")));
-	MaxChip.Label = bExpanded ? LOCTEXT("Restore", "Restore") : LOCTEXT("Expand", "Expand");
-	MaxChip.Width = 90.f;
-	MaxChip.IsActive = TAttribute<bool>::CreateLambda([this, Id]() { return IsPanelExpanded(Id); });
-	MaxChip.OnClicked = FSimpleDelegate::CreateLambda([this, Id]() { SetPanelExpanded(Id, !IsPanelExpanded(Id)); });
-
 	return SNew(SOverlay)
 		+ SOverlay::Slot()
 		[
@@ -534,13 +522,6 @@ TSharedRef<SWidget> STheatreChipDock::WrapPanelForDisplay(const FPanelRecord& Pa
 			[
 				Content
 			]
-		]
-		+ SOverlay::Slot()
-		.HAlign(HAlign_Right)
-		.VAlign(VAlign_Top)
-		.Padding(FMargin(0.f, 10.f, 14.f, 0.f))
-		[
-			BuildChipWidget(MaxChip)
 		];
 }
 

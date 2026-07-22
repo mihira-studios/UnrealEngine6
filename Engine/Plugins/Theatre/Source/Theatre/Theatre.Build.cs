@@ -49,7 +49,6 @@ public class Theatre : ModuleRules
 				"USDStage",
 				"USDSchemas",
 				"UnrealUSDWrapper",
-				"TheatreUsdOutliner",
 				"EditorSubsystem",
 				"UnrealEd", 
 				"TheatreSlateStyle",
@@ -64,9 +63,8 @@ public class Theatre : ModuleRules
 				"CinematicCamera",
 				"GameplayTags",
 				"MotionWarping",
-				"VCamCore",
-				"UnrealEd"
-				// ... add private dependencies that you statically link with here ...	
+				"VCamCore"
+				// ... add private dependencies that you statically link with here ...
 			}
 			);
 		

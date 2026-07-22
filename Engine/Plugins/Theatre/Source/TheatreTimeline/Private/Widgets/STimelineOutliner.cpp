@@ -6,16 +6,15 @@
 
 #include "FTheatreAppStyle.h"
 #include "SSimpleButton.h"
-#include "USDClassesModule.h"
-#include "USDStageModule.h"
-#include "USDStageActor.h"
 #include "Systems/TheatreTimeline.h"
 #include "TimelineObjects/TheatreAnimTake.h"
 #include "TimelineObjects/TheatreCameraTake.h"
 #include "TimelineObjects/TheatreVCamTake.h"
 #include "TimelineObjects/TheatreShots.h"
 #include "TimelineObjects/TheatreWaypointTake.h"
-#include "UsdWrappers/UsdPrim.h"
+#include "TheatreUsdOutlinerViewModels.h"
+#include "TheatreUsdStageVm.h"
+#include "TheatreVmBinding.h"
 #include "Widgets/STakeRow.h"
 #include "Widgets/Layout/SExpandableArea.h"
 #include "Widgets/Layout/SScrollBox.h"
@@ -25,7 +24,6 @@
 #include "Framework/Commands/UIAction.h"
 #include "Textures/SlateIcon.h"
 #include "Editor.h"
-#include "TheatreStatics.h"
 #include "Modules/ModuleManager.h"
 #include "Widgets/STimelineTrackArea.h"
 
@@ -34,7 +32,12 @@
 void STimelineOutliner::Construct(FArguments Args, const TSharedPtr<STimelineTrackArea>& InTrackArea)
 {
 	TrackArea = InTrackArea;
-	
+
+	// Flat-list VM consumer (ADR-06 §C): bind directly to the shared store, no tree binder.
+	Store = FTheatreUsdOutlinerViewModelsModule::Get().GetStageVm();
+	Binding = Store->CreateBinding(TEXT("TimelineOutliner"));
+	StoreBatchHandle = Binding->OnBatch().AddSP(SharedThis(this), &STimelineOutliner::HandleStoreBatch);
+
 	UTheatreTimeline* TSS = GEditor->GetEditorSubsystem<UTheatreTimeline>();
 	Shot = TSS ? TSS->GetCurrentShot() : nullptr;
 	
@@ -75,6 +78,11 @@ STimelineOutliner::~STimelineOutliner()
 		Shot->OnPrimAdded.RemoveAll(this);
 		Shot->OnPrimRemoved.RemoveAll(this);
 		Shot->OnTakesMapUpdated.RemoveAll(this);
+	}
+
+	if (Binding.IsValid())
+	{
+		Binding->OnBatch().Remove(StoreBatchHandle);
 	}
 }
 
@@ -132,15 +140,17 @@ FReply STimelineOutliner::OnAddTake(FString Prim)
 
 	MenuBuilder.BeginSection("Takes", LOCTEXT("NewTake", "New Take:"));
 
-	IUsdStageModule& UsdStageModule = FModuleManager::GetModuleChecked<IUsdStageModule>(TEXT("USDStage"));
-	AUsdStageActor& UsdStageActor = UsdStageModule.GetUsdStageActor(IUsdClassesModule::GetCurrentWorld());
-	const UE::FUsdPrim UsdPrim = UsdStageActor.GetUsdStage().GetPrimAtPath(UE::FSdfPath(*Prim));
-	
-	if (!UsdPrim || !UsdPrim.IsActive() || !UsdPrim.IsDefined())
+	// Prim liveness + camera classification both come from the VM store now (ADR-06 §C): a held
+	// FNodeId that still resolves via FindNode is "valid + defined"; bIsCamera replaces the
+	// per-row UTheatreStatics::IsCameraPrim stage read.
+	const TheatreVm::FNodeId* Id = Store.IsValid() ? ResolvedPrimIds.Find(FName(Prim)) : nullptr;
+	const TheatreVm::FNodeSnapshot* Snapshot = Id ? Store->FindNode(*Id) : nullptr;
+
+	if (!Snapshot)
 	{
 		MenuBuilder.AddWidget(SNew(STextBlock).Text(FText::FromString("Invalid")), FText::FromString("Invalid"));
 	}
-	else if (UTheatreStatics::IsCameraPrim(Prim))
+	else if (Snapshot->bIsCamera)
 	{
 		// Add an absolutely normal Camera Take where we can control the 
 		// Camera via a game controller like a Xbox or PS controller
@@ -259,25 +269,28 @@ const FSlateBrush* STimelineOutliner::GetActiveIcon(FString Prim) const
 
 TSharedRef<SWidget> STimelineOutliner::CreatePrimRowWidget(const FString& Prim)
 {
+	// Liveness + display name + camera classification are all store reads now (ADR-06 §C).
+	// Snapshot->Name (leaf name) replaces the raw path string as the row label - it tracks live
+	// through a rename because we re-read FindNode(Id) here on every regeneration, and rows are
+	// regenerated whenever HandleStoreBatch calls RequestListRefresh() off a relevant batch.
+	const TheatreVm::FNodeId* Id = Store.IsValid() ? ResolvedPrimIds.Find(FName(Prim)) : nullptr;
+	const TheatreVm::FNodeSnapshot* Snapshot = Id ? Store->FindNode(*Id) : nullptr;
+
+	if (!Snapshot)
+	{
+		return SNullWidget::NullWidget;
+	}
+
 	TSharedRef<SHorizontalBox> RetVal = SNew(SHorizontalBox)
 		+SHorizontalBox::Slot()	//Prim name
 		.FillWidth(1.f)
 		.Padding(0,2)
 		[
 			SNew(STextBlock)
-			.Text(FText::FromString(Prim))
+			.Text(FText::FromString(Snapshot->Name.ToString()))
 		];
-	
-	IUsdStageModule& UsdStageModule = FModuleManager::GetModuleChecked<IUsdStageModule>(TEXT("USDStage"));
-	AUsdStageActor& UsdStageActor = UsdStageModule.GetUsdStageActor(IUsdClassesModule::GetCurrentWorld());
-	const UE::FUsdPrim UsdPrim = UsdStageActor.GetUsdStage().GetPrimAtPath(UE::FSdfPath(*Prim));
-	
-	if (!UsdPrim.IsValid())
-	{
-		return SNullWidget::NullWidget;
-	}
-	
-	if (UsdPrim.IsA(TEXT("Camera")))
+
+	if (Snapshot->bIsCamera)
 	{
 		RetVal->AddSlot()
 		.AutoWidth()
@@ -323,39 +336,125 @@ TSharedRef<SWidget> STimelineOutliner::CreateTakeRowWidgets(const FString& Prim)
 void STimelineOutliner::BuildPrimList()
 {
 	Prims.Empty();
-	
-	if (!Shot.IsValid())
+
+	if (!Shot.IsValid() || !Store.IsValid())
 	{
 		return;
 	}
-	
-	IUsdStageModule& UsdStageModule = FModuleManager::GetModuleChecked<IUsdStageModule>(TEXT("UsdStage"));
-	AUsdStageActor& UsdStageActor = UsdStageModule.GetUsdStageActor(IUsdClassesModule::GetCurrentWorld());
-	const UE::FUsdStage Stage = UsdStageActor.GetUsdStage();
-	
-	// only prune when we have a stage to trust. if no stage is loaded, keep the paths as-is.
-	const bool bCanValidate = static_cast<bool>(Stage);
-	TArray<FString> InvalidPrims;
-	
-	for (const FString& Prim : Shot->ShotPrims)
+
+	// The row set's source of truth is Shot->ShotPrims (external to the tree - ADR-06 §C), but
+	// liveness/camera classification/display name are store reads. Resolve each path to a
+	// TheatreVm::FNodeId exactly ONCE, the first time we see it, and hold the ID from then on:
+	// IDs survive renames/moves where paths don't (ADR-03), so re-resolving by a since-renamed
+	// path would silently orphan the row instead of following it.
+	TSet<FName> CurrentPaths;
+	CurrentPaths.Reserve(Shot->ShotPrims.Num());
+	for (const FString& PrimPath : Shot->ShotPrims)
 	{
-		if (bCanValidate && !Stage.GetPrimAtPath(UE::FSdfPath(*Prim)).IsValid())
+		const FName PathName(PrimPath);
+		CurrentPaths.Add(PathName);
+		if (!ResolvedPrimIds.Contains(PathName))
 		{
-			// in case the prim is invalid, remove it
+			const TheatreVm::FNodeId NewId = Store->ResolveByPath(PrimPath);
+			if (NewId != TheatreVm::InvalidNodeId)
+			{
+				ResolvedPrimIds.Add(PathName, NewId);
+			}
+			// else: not resolvable yet (stage not attached / prim not yet materialized) - retried
+			// on the next BuildPrimList() call since it's still absent from ResolvedPrimIds.
+		}
+	}
+
+	// Drop cached IDs for prims the shot no longer tracks (Shot's own OnPrimRemoved already
+	// cleans up Take_Lists; this keeps ResolvedPrimIds from growing unboundedly stale).
+	for (auto It = ResolvedPrimIds.CreateIterator(); It; ++It)
+	{
+		if (!CurrentPaths.Contains(It.Key()))
+		{
+			It.RemoveCurrent();
+		}
+	}
+
+	for (const FString& PrimPath : Shot->ShotPrims)
+	{
+		const FName PathName(PrimPath);
+		const TheatreVm::FNodeId* Id = ResolvedPrimIds.Find(PathName);
+		if (!Id)
+		{
 			continue;
 		}
-		
-		if (PrimFilter == EPrimFiltersType::Camera && !UTheatreStatics::IsCameraPrim(Prim))
+
+		const TheatreVm::FNodeSnapshot* Snapshot = Store->FindNode(*Id);
+		if (!Snapshot)
+		{
+			// Dead: the prim (or an ancestor subtree containing it) was removed from the stage
+			// since we last resolved it - drop the row, mirroring the old GetPrimAtPath miss.
+			continue;
+		}
+
+		if (PrimFilter == EPrimFiltersType::Camera && !Snapshot->bIsCamera)
 		{
 			continue;
 		}
-		
-		if (PrimFilter == EPrimFiltersType::Actor && UTheatreStatics::IsCameraPrim(Prim))
+
+		if (PrimFilter == EPrimFiltersType::Actor && Snapshot->bIsCamera)
 		{
 			continue;
 		}
-		
-		Prims.Add(FName(Prim));
+
+		Prims.Add(PathName);
+	}
+}
+
+void STimelineOutliner::HandleStoreBatch(const TheatreVm::FBatch& Batch)
+{
+	bool bRelevant = false;
+	bool bStoreReset = false;
+	for (const TheatreVm::FChange& Change : Batch.Changes)
+	{
+		// NodeAdded is relevant too (step-7 review F4): structural ops are notice-confirmed,
+		// so a freshly defined prim can already sit in Shot->ShotPrims (OnPrimAdded fired,
+		// ResolveByPath missed pre-drain) when its confirming NodeAdded batch lands — ignoring
+		// it would starve the resolve-retry until some unrelated event.
+		if (Change.Type == TheatreVm::EChangeType::NodeAdded
+			|| Change.Type == TheatreVm::EChangeType::NodeRenamed
+			|| Change.Type == TheatreVm::EChangeType::NodeMoved
+			|| Change.Type == TheatreVm::EChangeType::NodeRemoved
+			|| Change.Type == TheatreVm::EChangeType::StoreReset)
+		{
+			bRelevant = true;
+			bStoreReset |= (Change.Type == TheatreVm::EChangeType::StoreReset);
+		}
+	}
+
+	if (!bRelevant)
+	{
+		return;
+	}
+
+	// On StoreReset, VALIDATE the cache instead of clearing it (step-7 review F3, which
+	// overturned the earlier Empty() here): a StoreReset is either a same-stage reconcile
+	// (ADR-04/R8: matched IDs — including renamed prims' — survive) or a stage swap (all old
+	// IDs dead). Dropping only entries whose ID no longer resolves handles both: swap ⇒ all
+	// dropped ⇒ full re-resolve (identical to Empty()); same-stage ⇒ surviving IDs are KEPT,
+	// which is what preserves a renamed ShotPrim's row — its ShotPrims path string is the OLD
+	// path forever, so a forced re-resolve by that path would miss and the row would silently
+	// vanish permanently. Empty() is strictly dominated by this.
+	if (bStoreReset)
+	{
+		for (auto It = ResolvedPrimIds.CreateIterator(); It; ++It)
+		{
+			if (Store.IsValid() && !Store->FindNode(It.Value()))
+			{
+				It.RemoveCurrent();
+			}
+		}
+	}
+
+	BuildPrimList();
+	if (Prim_List.IsValid())
+	{
+		Prim_List->RequestListRefresh();
 	}
 }
 

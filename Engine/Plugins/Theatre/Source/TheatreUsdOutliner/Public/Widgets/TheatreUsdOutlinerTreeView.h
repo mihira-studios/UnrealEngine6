@@ -95,89 +95,12 @@ inline void STheatreUsdOutlinerTreeView<ItemType>::Construct(const FArguments& I
 										.HeaderRow(HeaderRowWidget));
 }
 
-template<typename ItemType>
-class STheatreUsdTreeRow : public SMultiColumnTableRow<ItemType>
-{
-public:
-	typedef typename STableRow<ItemType>::FOnCanAcceptDrop FTheatreUsdOnCanAcceptDrop;
-	typedef typename STableRow<ItemType>::FOnAcceptDrop FTheatreUsdOnAcceptDrop;
-
-	SLATE_BEGIN_ARGS(STheatreUsdTreeRow)
-	{}
-		SLATE_EVENT(FTheatreUsdOnCanAcceptDrop, OnCanAcceptDrop)
-		SLATE_EVENT(FTheatreUsdOnAcceptDrop, OnAcceptDrop)
-		SLATE_EVENT(FOnDragDetected, OnDragDetected)
-		SLATE_EVENT(FOnTableRowDragEnter, OnDragEnter)
-		SLATE_EVENT(FOnTableRowDragLeave, OnDragLeave)
-		SLATE_EVENT(FOnTableRowDrop, OnDrop)
-	SLATE_END_ARGS()
-
-	void Construct(
-		const FArguments& InArgs,
-		ItemType InTreeItem,
-		const TSharedRef<STableViewBase>& OwnerTable,
-		TSharedPtr<FTheatreSharedUsdTreeData> InSharedData
-	)
-	{
-		TreeItem = InTreeItem;
-		SharedData = InSharedData;
-
-		SMultiColumnTableRow<ItemType>::Construct(
-			typename SMultiColumnTableRow<ItemType>::FArguments()
-			.OnCanAcceptDrop(InArgs._OnCanAcceptDrop)
-			.OnAcceptDrop(InArgs._OnAcceptDrop)
-			.OnDragDetected(InArgs._OnDragDetected)
-			.OnDragEnter(InArgs._OnDragEnter)
-			.OnDragLeave(InArgs._OnDragLeave)
-			.OnDrop(InArgs._OnDrop),
-			OwnerTable
-		);
-	}
-
-	virtual TSharedRef<SWidget> GenerateWidgetForColumn(const FName& ColumnName) override;
-
-private:
-	TSharedPtr<FTheatreSharedUsdTreeData> SharedData;
-	TSharedPtr<typename ItemType::ElementType> TreeItem;
-};
-
-
-template <typename ItemType>
-TSharedRef<SWidget> STheatreUsdTreeRow<ItemType>::GenerateWidgetForColumn(const FName& ColumnName)
-{
-	TSharedRef<SWidget> ColumnWidget = SNullWidget::NullWidget;
-
-	if (SharedData && SharedData->Columns.Contains(ColumnName))
-	{
-		ColumnWidget = SharedData->Columns[ColumnName]->GenerateWidget(
-			StaticCastSharedPtr<ITheatreUsdTreeViewItem>(TSharedPtr<typename ItemType::ElementType>(TreeItem)),
-			this->SharedThis(this)
-		);
-	}
-
-	if (SharedData->Columns[ColumnName]->bIsMainColumn)
-	{
-		return SNew(SHorizontalBox)
-			+SHorizontalBox::Slot()
-			.AutoWidth()
-			.Padding(6, 0, 0, 0)
-			[
-				SNew(SExpanderArrow, this->SharedThis(this))
-				.IndentAmount(12)
-			]
-			+SHorizontalBox::Slot()
-			.FillWidth(1.0f)
-			[
-				ColumnWidget
-			];
-	}
-	else
-	{
-		return SNew(SHorizontalBox)
-			+SHorizontalBox::Slot()
-			.AutoWidth()
-			[
-				ColumnWidget
-			];
-	}
-}
+// STheatreUsdTreeRow<ItemType> (the cast-dispatch row that resolved ColumnName via
+// SharedData->Columns and cast the tree item to ITheatreUsdTreeViewItem) was deleted at
+// migration step 8: zero instantiations remained anywhere in the plugin — the live consumer
+// (STheatreUsdStageTreeView, TheatreEditor) uses its own bespoke FTheatreVmStageTreeRow instead
+// (see TheatreUsdStageTreeView.cpp/.h). FTheatreUsdTreeViewColumn and FTheatreSharedUsdTreeData
+// above are kept regardless: STheatreUsdOutlinerTreeView<ItemType>::AddColumn still declares a
+// TSharedRef<FTheatreUsdTreeViewColumn> parameter, and ::Construct still allocates a
+// FTheatreSharedUsdTreeData into the (still-used) SharedData member — see .crew/MIGRATION-STATE.md
+// step 8 for the full record.
