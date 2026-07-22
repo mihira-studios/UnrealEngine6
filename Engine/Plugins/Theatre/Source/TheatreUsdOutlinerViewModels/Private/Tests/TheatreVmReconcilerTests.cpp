@@ -85,6 +85,7 @@ struct FTheatreVmTestAccess
 namespace TheatreVmTest
 {
 	using namespace TheatreVm;
+	using TheatreVm::FChange;	 // unity-build ambiguity guard vs the engine's global ::FChange (see TheatreVmReconciler.cpp)
 	using FPrimRead = ITheatreVmPrimSource::FPrimRead;
 
 	/**

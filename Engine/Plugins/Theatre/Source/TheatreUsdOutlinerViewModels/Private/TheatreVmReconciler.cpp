@@ -43,6 +43,11 @@ void FPendingChanges::AddRenameHintUnique(TArray<TPair<FString, FString>>& Hints
 namespace TheatreVmReconcilerImpl
 {
 	using namespace TheatreVm;
+	// Using-DECLARATION on top of the directive: unity builds can pull the engine's global
+	// ::FChange (transaction system, Misc/Change.h) into this TU via a neighboring cpp's
+	// includes, and a directive alone then makes unqualified FChange ambiguous. The
+	// declaration plants the name in THIS scope, which wins lookup unconditionally.
+	using TheatreVm::FChange;
 
 	/**
 	 * Working state for one reconcile pass. Records accumulate into per-type buckets and

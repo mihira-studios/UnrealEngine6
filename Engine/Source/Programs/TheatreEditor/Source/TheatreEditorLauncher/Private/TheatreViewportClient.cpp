@@ -418,6 +418,114 @@ void FTheatreViewportClient::Tick(float DeltaSeconds)
 		TArray<USceneComponent*> Targets;
 		GatherTransformTargets(Targets);
 		ShowWidget(Targets.Num() > 0);
+
+		// Mirror the editor selection into the mode manager's own selection sets, and keep a
+		// widget mode asserted. Two facts make both mandatory (correcting the earlier comment
+		// that EM_AssetDefault "reports ShouldDrawWidget() unconditionally" — it does not):
+		//  1. EM_AssetDefault's FLegacyEdModeWidgetHelper::ShouldDrawWidget reads the MODE
+		//     MANAGER's GetSelectedActors()/GetSelectedComponents() (LegacyEdModeWidgetHelpers
+		//     .cpp:410-446). Our FAssetEditorModeManager owns private standalone USelections
+		//     (AssetEditorModeManager.cpp:16-21) that nothing else populates — real asset
+		//     editors feed them; this shell must do the same or GetShowWidget() stays false.
+		//  2. The ctor's SetWidgetMode(WM_Translate) is reset to WM_None when the default
+		//     mode (re)activates after construction; re-assert whenever there is something
+		//     to manipulate but no mode. The W/E/R chips still override freely.
+		if (FEditorModeTools* MirrorMT = GetModeTools())
+		{
+			USelection* MirrorActors = MirrorMT->GetSelectedActors();
+			USelection* MirrorComps = MirrorMT->GetSelectedComponents();
+			USelection* EdActors = GEditor ? GEditor->GetSelectedActors() : nullptr;
+			USelection* EdComps = GEditor ? GEditor->GetSelectedComponents() : nullptr;
+			if (MirrorActors && MirrorComps && EdActors && EdComps && MirrorActors != EdActors)
+			{
+				auto SelectionSig = [](USelection* Sel) -> uint64
+				{
+					uint64 Sig = static_cast<uint64>(Sel->Num()) << 32;
+					for (int32 Index = 0; Index < Sel->Num(); ++Index)
+					{
+						Sig += GetTypeHash(Sel->GetSelectedObject(Index));
+					}
+					return Sig;
+				};
+				if (SelectionSig(EdActors) != SelectionSig(MirrorActors)
+					|| SelectionSig(EdComps) != SelectionSig(MirrorComps))
+				{
+					// Batched + bNotify=false: the mirror must not rebroadcast selection
+					// events (the plugin's outliner listens to the static USelection events
+					// and would see a phantom change).
+					MirrorActors->BeginBatchSelectOperation();
+					MirrorComps->BeginBatchSelectOperation();
+					MirrorActors->DeselectAll();
+					MirrorComps->DeselectAll();
+					for (int32 Index = 0; Index < EdActors->Num(); ++Index)
+					{
+						if (UObject* Obj = EdActors->GetSelectedObject(Index))
+						{
+							MirrorActors->Select(Obj);
+						}
+					}
+					for (int32 Index = 0; Index < EdComps->Num(); ++Index)
+					{
+						if (UObject* Obj = EdComps->GetSelectedObject(Index))
+						{
+							MirrorComps->Select(Obj);
+						}
+					}
+					MirrorComps->EndBatchSelectOperation(/*bNotify*/ false);
+					MirrorActors->EndBatchSelectOperation(/*bNotify*/ false);
+				}
+
+				// The widget helper's actor-only branch reads a CACHED flag
+				// (FEditorModeTools::SelectionHasSceneComponent, LegacyEdModeWidgetHelpers
+				// .cpp:436) that is normally refreshed by selection EVENTS — which the batch
+				// above deliberately suppresses. Set the cache directly from the authoritative
+				// editor selection instead: without this, native actors (sky, fog, plain
+				// StaticMeshActors — anything selected as an actor with no component
+				// selection) never draw a gizmo.
+				bool bHasSceneComponent = false;
+				for (int32 Index = 0; Index < EdComps->Num() && !bHasSceneComponent; ++Index)
+				{
+					bHasSceneComponent = Cast<USceneComponent>(EdComps->GetSelectedObject(Index)) != nullptr;
+				}
+				for (int32 Index = 0; Index < EdActors->Num() && !bHasSceneComponent; ++Index)
+				{
+					const AActor* Actor = Cast<AActor>(EdActors->GetSelectedObject(Index));
+					bHasSceneComponent = Actor && Actor->GetRootComponent();
+				}
+				MirrorMT->SetSelectionHasSceneComponent(bHasSceneComponent);
+			}
+
+			if (Targets.Num() > 0 && MirrorMT->GetWidgetMode() == UE::Widget::WM_None)
+			{
+				MirrorMT->SetWidgetMode(UE::Widget::WM_Translate);
+			}
+		}
+
+		// TEMP [gizmo-diag] — REMOVE after the missing-gizmo hunt. Logs the full widget
+		// draw-gate state whenever any component of it changes, so the log pinpoints which
+		// condition is false at selection time.
+		{
+			FEditorModeTools* MT = GetModeTools();
+			const bool bModeToolsShow = MT ? MT->GetShowWidget() : false;
+			const bool bAssetDefaultActive = MT && MT->IsModeActive(FAssetEdModes::EM_AssetDefault);
+			const int32 SelActors = GEditor ? GEditor->GetSelectedActorCount() : -1;
+			const int32 SelComps = GEditor ? GEditor->GetSelectedComponentCount() : -1;
+			static FString LastGizmoDiag;
+			const FString Diag = FString::Printf(
+				TEXT("targets=%d clientShowWidget=%d modeToolsShowWidget=%d assetDefaultActive=%d clientWidgetMode=%d modeToolsWidgetMode=%d selActors=%d selComps=%d"),
+				Targets.Num(),
+				bShowWidget ? 1 : 0,
+				bModeToolsShow ? 1 : 0,
+				bAssetDefaultActive ? 1 : 0,
+				static_cast<int32>(GetWidgetMode()),
+				MT ? static_cast<int32>(MT->GetWidgetMode()) : -1,
+				SelActors, SelComps);
+			if (!Diag.Equals(LastGizmoDiag))
+			{
+				LastGizmoDiag = Diag;
+				UE_LOG(LogTheatreViewport, Display, TEXT("[gizmo-diag] %s"), *Diag);
+			}
+		}
 	}
 
 	// Pilot follow: keep the view glued to the piloted camera. If the camera died, run the full pilot

@@ -19,6 +19,7 @@
 namespace TheatreVmTreeBinderTest
 {
 	using namespace TheatreVm;
+	using TheatreVm::FChange;	 // unity-build ambiguity guard vs the engine's global ::FChange (see TheatreVmReconciler.cpp)
 
 	/** In-test data source: a plain adjacency table the test mutates directly. */
 	struct FFakeTreeData
