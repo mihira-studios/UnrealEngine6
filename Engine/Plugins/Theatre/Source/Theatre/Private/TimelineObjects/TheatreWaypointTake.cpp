@@ -450,6 +450,11 @@ const FSlateBrush* UTheatreWaypointTake::GetIcon() const
 	return FTheatreAppStyle::Get().GetBrush("Theatre.Icons.WaypointTake");
 }
 
+FSlateColor UTheatreWaypointTake::GetIconColor() const
+{
+	return FSlateColor(FTheatreAppStyle::Get().GetColor("Theatre.Colours.Warning"));
+}
+
 void UTheatreWaypointTake::WriteToUsd(pxr::UsdPrim& Prim) const
 {
 	//We only handle xform prims so try casting to a xform prim

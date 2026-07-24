@@ -31,7 +31,10 @@
 #include "Widgets/Input/SCheckBox.h"
 #include "Widgets/Input/SComboBox.h"
 #include "Widgets/Input/SEditableTextBox.h"
+#include "Widgets/Layout/SScrollBar.h"
+#include "Widgets/STheatreOutlineRow.h"
 #include "Widgets/SToolTip.h"
+#include "Widgets/Text/STextBlock.h"
 
 #define LOCTEXT_NAMESPACE "TheatreUsdStageTreeView"
 
@@ -49,6 +52,89 @@ namespace UE::TheatreUsdStageTreeView::Private
 		"NoLocalSpecToolTip",
 		"This prim needs at least one spec on the stage's local layer stack for this option to be usable."
 	);
+
+	// Standard Theatre stage hierarchy (see plugin CLAUDE.md): /world/{scope}/{category}/...
+	static const TArray<FString> CategoryFolderNames = {
+		TEXT("chr"), TEXT("prp"), TEXT("fol"), TEXT("env"), TEXT("cameras"), TEXT("lightrig")
+	};
+
+	static bool IsCategoryFolder(const FTheatreUsdPrimViewModelRef& TreeItem)
+	{
+		return CategoryFolderNames.Contains(TreeItem->UsdPrim.GetName().ToString());
+	}
+
+	// Same rule as STheatreOutliner::ComputePrimCount() (one per placed asset, not every
+	// Xformable prim nested inside a payload).
+	static int32 GetCategoryFolderChildCount(const FTheatreUsdPrimViewModelRef& TreeItem)
+	{
+		int32 Count = 0;
+		for (const UE::FUsdPrim& Child : TreeItem->UsdPrim.GetChildren())
+		{
+			if (Child.IsA(TEXT("Xformable")))
+			{
+				++Count;
+			}
+		}
+		return Count;
+	}
+
+	// Classifies category folders (chr/env/prp — own name match) and individual assets one
+	// level under a category folder (chr/cameras/lightrig — parent name match). Category
+	// folders with no group icon yet (cameras/lightrig/fol), individual assets under
+	// categories with no specific icon yet (prp/fol/env), the stage/world/scope rows, and
+	// anything nested deeper than one level under a category folder fall through to the
+	// placeholder.
+	static const FSlateBrush* GetIconForTreeItem(const FTheatreUsdPrimViewModelRef& TreeItem)
+	{
+		const FString OwnName = TreeItem->UsdPrim.GetName().ToString();
+
+		if (OwnName == TEXT("chr"))
+		{
+			return FTheatreAppStyle::Get().GetBrush("Theatre.Icons.Actors");
+		}
+		if (OwnName == TEXT("env"))
+		{
+			return FTheatreAppStyle::Get().GetBrush("Theatre.Icons.Environment");
+		}
+		if (OwnName == TEXT("prp"))
+		{
+			return FTheatreAppStyle::Get().GetBrush("Theatre.Icons.Props");
+		}
+
+		if (TreeItem->ParentItem)
+		{
+			const FString ParentName = TreeItem->ParentItem->UsdPrim.GetName().ToString();
+
+			if (ParentName == TEXT("chr"))
+			{
+				return FTheatreAppStyle::Get().GetBrush("Theatre.Icons.Character");
+			}
+			if (ParentName == TEXT("cameras"))
+			{
+				return FTheatreAppStyle::Get().GetBrush("Theatre.Icons.Camera");
+			}
+			if (ParentName == TEXT("lightrig"))
+			{
+				return TreeItem->UsdPrim.IsA(TEXT("DistantLight"))
+					? FTheatreAppStyle::Get().GetBrush("Theatre.Icons.DirectionalLight")
+					: FTheatreAppStyle::Get().GetBrush("Theatre.Icons.PointLight");
+			}
+		}
+
+		return FTheatreAppStyle::Get().GetBrush("Theatre.Icons.FolderOpen");
+	}
+
+	// Icons are muted grey by default; the sun (directional light) is the one warm accent.
+	static FSlateColor GetIconColorForTreeItem(const FTheatreUsdPrimViewModelRef& TreeItem)
+	{
+		if (TreeItem->ParentItem && TreeItem->ParentItem->UsdPrim.GetName().ToString() == TEXT("lightrig")
+			&& TreeItem->UsdPrim.IsA(TEXT("DistantLight")))
+		{
+			return FSlateColor(FTheatreAppStyle::Get().GetColor("Theatre.Colours.Warning"));
+		}
+
+		return FSlateColor(FTheatreAppStyle::Get().GetColor("Theatre.Colours.TextSecondary"));
+	}
 }
 
 enum class EPayloadsTrigger
@@ -57,203 +143,6 @@ enum class EPayloadsTrigger
 	Unload,
 	Toggle
 };
-
-
-class FTheatreUsdStageNameColumn : public FTheatreUsdTreeViewColumn, public TSharedFromThis<FTheatreUsdStageNameColumn>
-{
-public:
-	DECLARE_DELEGATE_TwoParams(FOnPrimNameComitted, const FTheatreUsdPrimViewModelRef&, const FText&);
-	FOnPrimNameComitted OnPrimNameComitted;
-
-	DECLARE_DELEGATE_ThreeParams(FOnPrimNameUpdated, const FTheatreUsdPrimViewModelRef&, const FText&, FText& );
-	FOnPrimNameUpdated OnPrimNameUpdated;
-
-	TWeakPtr<STheatreUsdStageTreeView> OwnerTree;
-
-	virtual TSharedRef<SWidget> GenerateWidget(const TSharedPtr<ITheatreUsdTreeViewItem> InTreeItem, const TSharedPtr<ITableRow> TableRow) override
-	{
-		if (!InTreeItem)
-		{
-			return SNullWidget::NullWidget;
-		}
-
-		TSharedPtr<FTheatreUsdPrimViewModel> TreeItem = StaticCastSharedPtr<FTheatreUsdPrimViewModel>(InTreeItem);
-
-		// In the original plugin, this is an editable text block, but
-		// we're not allowing editing for now.
-		return SNew(SBox)
-			.VAlign(VAlign_Center)
-			[
-				SNew(STextBlock)
-				.Text(TreeItem->RowData, &FTheatreUsdPrimModel::GetName)
-				.ColorAndOpacity(this, &FTheatreUsdStageNameColumn::GetTextColor, TreeItem)
-			];
-	}
-
-protected:
-	FSlateColor GetTextColor(TSharedPtr<FTheatreUsdPrimViewModel> TreeItem) const
-	{
-		FSlateColor TextColor = FSlateColor::UseForeground();
-		if (!TreeItem)
-			return TextColor;
-
-		//if (TreeItem->RowData->HasCompositionArcs())
-		//{
-			// Area for when we intend to add composition arc specific styling
-		//}
-		return TextColor;
-	}
-};
-
-
-class FTheatreUsdStagePayloadColumn : public FTheatreUsdTreeViewColumn, public TSharedFromThis<FTheatreUsdStagePayloadColumn>
-{
-public:
-	ECheckBoxState IsChecked(const FTheatreUsdPrimViewModelPtr InTreeItem) const
-	{
-		ECheckBoxState CheckedState = ECheckBoxState::Unchecked;
-
-		if (InTreeItem && InTreeItem->RowData->HasPayload())
-		{
-			CheckedState = InTreeItem->RowData->IsLoaded() ? ECheckBoxState::Checked : ECheckBoxState::Unchecked;
-		}
-
-		return CheckedState;
-	}
-
-	void OnCheckedPayload(ECheckBoxState NewCheckedState, const FTheatreUsdPrimViewModelPtr TreeItem)
-	{
-		if (!TreeItem)
-			return;
-
-		switch (NewCheckedState)
-		{
-			case ECheckBoxState::Checked:
-				TreeItem->UsdPrim.Load();
-				break;
-			case ECheckBoxState::Unchecked:
-				TreeItem->UsdPrim.Unload();
-				break;
-			default:
-				break;
-		}
-	}
-
-	virtual TSharedRef<SWidget> GenerateWidget(const TSharedPtr<ITheatreUsdTreeViewItem> InTreeItem, const TSharedPtr<ITableRow> TableRow) override
-	{
-		const TWeakPtr<FTheatreUsdPrimViewModel> TreeItem = StaticCastSharedPtr<FTheatreUsdPrimViewModel>(InTreeItem);
-
-		TSharedRef<SWidget> Item = SNew(SCheckBox)
-			.Visibility_Lambda([TreeItem]() -> EVisibility
-			{
-				if (const TSharedPtr<FTheatreUsdPrimViewModel> PinnedItem = TreeItem.Pin())
-				{
-					return PinnedItem->RowData->HasPayload() ? EVisibility::Visible : EVisibility::Collapsed;
-				}
-
-				return EVisibility::Collapsed;
-			})
-			.ToolTipText(LOCTEXT("TogglePayloadToolTip", "Toggle Payload"))
-			.IsChecked(this, &FTheatreUsdStagePayloadColumn::IsChecked, StaticCastSharedPtr<FTheatreUsdPrimViewModel>(InTreeItem))
-			.OnCheckStateChanged(this, &FTheatreUsdStagePayloadColumn::OnCheckedPayload, StaticCastSharedPtr<FTheatreUsdPrimViewModel>(InTreeItem));
-
-		return Item;
-	}
-};
-
-
-class FTheatreUsdStageVisibilityColumn : public FTheatreUsdTreeViewColumn, public TSharedFromThis<FTheatreUsdStageVisibilityColumn>
-{
-public:
-	FReply OnToggleVisibility(const FTheatreUsdPrimViewModelPtr TreeItem)
-	{
-		FScopedTransaction Transaction(
-			FText::Format(LOCTEXT("VisibilityTransaction", "Toggle Visibility of prim '{0}'"), FText::FromName(TreeItem->UsdPrim.GetName()))
-		);
-
-		TreeItem->ToggleVisibility();
-		return FReply::Handled();
-	}
-
-	const FSlateBrush* GetBrush(const FTheatreUsdPrimViewModelPtr TreeItem, const TSharedPtr<SButton> Button) const
-	{
-		const bool bIsButtonHovered = Button.IsValid() && Button->IsHovered();
-
-		if (TreeItem->RowData->IsVisible())
-		{
-			return bIsButtonHovered ? FAppStyle::GetBrush("Level.VisibleHighlightIcon16x") : FAppStyle::GetBrush("Level.VisibleIcon16x");
-		}
-		else
-		{
-			return bIsButtonHovered ? FAppStyle::GetBrush("Level.NotVisibleHighlightIcon16x") : FAppStyle::GetBrush("Level.NotVisibleIcon16x");
-		}
-	}
-
-	FSlateColor GetForegroundColor(const FTheatreUsdPrimViewModelPtr Treeitem, const TSharedPtr<ITableRow> TableRow, const TSharedPtr<SButton> Button) const
-	{
-		if (!Treeitem.IsValid() || !TableRow.IsValid() || !Button.IsValid())
-		{
-			return FSlateColor::UseForeground();
-		}
-
-		const bool bIsRowHovered = TableRow->AsWidget()->IsHovered();
-		const bool bIsButtonHovered = Button->IsHovered();
-		const bool bIsRowSelected = TableRow->IsItemSelected();
-		const bool bIsPrimVisible = Treeitem->RowData->IsVisible();
-
-		if (bIsPrimVisible && !bIsRowHovered && !bIsRowSelected)
-		{
-			return FLinearColor::Transparent;
-		}
-		else if (bIsButtonHovered && !bIsRowSelected)
-		{
-			return FAppStyle::GetSlateColor(TEXT("Colors.ForegroundHover"));
-		}
-
-		return FSlateColor::UseForeground();
-	}
-
-	virtual TSharedRef<SWidget> GenerateWidget(const TSharedPtr<ITheatreUsdTreeViewItem> InTreeItem, const TSharedPtr<ITableRow> TableTow) override
-	{
-		if (!InTreeItem)
-			return SNullWidget::NullWidget;
-
-		const TSharedPtr<FTheatreUsdPrimViewModel> TreeItem = StaticCastSharedPtr<FTheatreUsdPrimViewModel>(InTreeItem);
-		const float ItemSize = FTheatreAppStyle::Get().GetFloat("Theatre.Outliner.ListItemHeight");
-
-		if (!TreeItem->HasVisibilityAttribute())
-		{
-			return SNew(SBox)
-				.HeightOverride(ItemSize)
-				.WidthOverride(ItemSize)
-				.Visibility(EVisibility::Visible)
-				.ToolTip(SNew(SToolTip).Text(LOCTEXT("NoGeomImageable", "Only prims with GeomImageable (or derived schema) have the visibility attribute.")));
-		}
-
-		TSharedPtr<SButton> Button = SNew(SButton)
-			.ContentPadding(0)
-			.ButtonStyle(&FTheatreAppStyle::Get(), "Theatre.Button.NoBorder")
-			.OnClicked(this, &FTheatreUsdStageVisibilityColumn::OnToggleVisibility, TreeItem)
-			.ToolTip(SNew(SToolTip).Text(LOCTEXT("GeomImageable", "Toggle the visibility of this prim")))
-			.HAlign(HAlign_Center)
-			.VAlign(VAlign_Center);
-
-		TSharedPtr<SImage> Image = SNew(SImage)
-			.Image(this, &FTheatreUsdStageVisibilityColumn::GetBrush, TreeItem, Button)
-			.ColorAndOpacity(this, &FTheatreUsdStageVisibilityColumn::GetForegroundColor, TreeItem, TableTow, Button);
-
-		Button->SetContent(Image.ToSharedRef());
-
-		return SNew(SBox)
-			.HeightOverride(ItemSize)
-			.WidthOverride(ItemSize)
-			.Visibility(EVisibility::Visible)
-			[
-				Button.ToSharedRef()
-			];
-	}
-};
-
 
 class FTheatreUsdStagePrimTypeColumn : public FTheatreUsdTreeViewColumn
 {
@@ -272,9 +161,220 @@ public:
 };
 
 
+class STheatreUsdOutlineTreeRow : public STableRow<FTheatreUsdPrimViewModelRef>
+{
+public:
+	SLATE_BEGIN_ARGS(STheatreUsdOutlineTreeRow)
+	{
+	}
+	SLATE_END_ARGS()
+
+	void Construct(const FArguments& InArgs, const FTheatreUsdPrimViewModelRef& InTreeItem, const TSharedRef<STableViewBase>& OwnerTable)
+	{
+		using namespace UE::TheatreUsdStageTreeView::Private;
+
+		TreeItem = InTreeItem;
+
+		TSharedRef<SHorizontalBox> Trailing = SNew(SHorizontalBox);
+
+		// Trailing controls sit in fixed-width columns matching the sub-header's "V"/"P" labels
+		// (UE::TheatreOutlinerColumns, TheatreUsdStageTreeView.h) so they line up vertically down
+		// every row: the eye under "V" and, under "P", either the payload checkbox (prim rows) or
+		// the child count (category folders) - the two are mutually exclusive. The middle column
+		// is an empty spacer matching the sub-header's gap between the "V" and "P" labels.
+		Trailing->AddSlot()
+		.AutoWidth()
+		[
+			SNew(SBox)
+			.WidthOverride(UE::TheatreOutlinerColumns::EyeColumnWidth)
+			.HAlign(HAlign_Center)
+			[
+				MakeVisibilityWidget()
+			]
+		];
+		Trailing->AddSlot()
+		.AutoWidth()
+		[
+			SNew(SBox)
+			.WidthOverride(UE::TheatreOutlinerColumns::CountColumnWidth)
+		];
+		Trailing->AddSlot()
+		.AutoWidth()
+		[
+			SNew(SBox)
+			.WidthOverride(UE::TheatreOutlinerColumns::PayloadColumnWidth)
+			.HAlign(HAlign_Center)
+			.VAlign(VAlign_Center)
+			[
+				IsCategoryFolder(InTreeItem)
+					? StaticCastSharedRef<SWidget>(SNew(STextBlock)
+						.Text(FText::AsNumber(GetCategoryFolderChildCount(InTreeItem)))
+						.Font(FTheatreAppStyle::Get().GetFontStyle("Theatre.Font.Body"))
+						.ColorAndOpacity(FSlateColor(FTheatreAppStyle::Get().GetColor("Theatre.Colours.TextSecondary"))))
+					: MakePayloadWidget()
+			]
+		];
+
+		// STableRow::ConstructChildren already adds its own SExpanderArrow + indentation
+		// for TreeView-mode rows (see STableRow.h), so Content() here must be just the
+		// row's own widgets — adding another SExpanderArrow on top produces two arrows.
+		STableRow<FTheatreUsdPrimViewModelRef>::Construct(
+			STableRow<FTheatreUsdPrimViewModelRef>::FArguments()
+			.Style(&FTheatreAppStyle::Get().GetWidgetStyle<FTableRowStyle>("Theatre.TableRow"))
+			.Content()
+			[
+				SNew(STheatreOutlineRow)
+				.Icon(GetIconForTreeItem(InTreeItem))
+				.IconColor(GetIconColorForTreeItem(InTreeItem))
+				.Label_Lambda([this]() -> FText { return TreeItem->RowData->GetName(); })
+				.Trailing()
+				[
+					Trailing
+				]
+			],
+			OwnerTable
+		);
+	}
+
+private:
+	FReply OnToggleVisibility()
+	{
+		FScopedTransaction Transaction(
+			FText::Format(LOCTEXT("VisibilityTransaction", "Toggle Visibility of prim '{0}'"), FText::FromName(TreeItem->UsdPrim.GetName()))
+		);
+		TreeItem->ToggleVisibility();
+		return FReply::Handled();
+	}
+
+	const FSlateBrush* GetVisibilityBrush(const TSharedPtr<SButton> Button) const
+	{
+		const bool bIsButtonHovered = Button.IsValid() && Button->IsHovered();
+
+		if (TreeItem->RowData->IsVisible())
+		{
+			return bIsButtonHovered ? FAppStyle::GetBrush("Level.VisibleHighlightIcon16x") : FAppStyle::GetBrush("Level.VisibleIcon16x");
+		}
+		else
+		{
+			return bIsButtonHovered ? FAppStyle::GetBrush("Level.NotVisibleHighlightIcon16x") : FAppStyle::GetBrush("Level.NotVisibleIcon16x");
+		}
+	}
+
+	FSlateColor GetVisibilityForegroundColor(const TSharedPtr<SButton> Button) const
+	{
+		if (!Button.IsValid())
+		{
+			return FSlateColor::UseForeground();
+		}
+
+		const bool bIsRowHovered = IsHovered();
+		const bool bIsButtonHovered = Button->IsHovered();
+		const bool bIsRowSelected = IsItemSelected();
+		const bool bIsPrimVisible = TreeItem->RowData->IsVisible();
+
+		if (bIsPrimVisible && !bIsRowHovered && !bIsRowSelected)
+		{
+			return FLinearColor::Transparent;
+		}
+		else if (bIsButtonHovered && !bIsRowSelected)
+		{
+			return FAppStyle::GetSlateColor(TEXT("Colors.ForegroundHover"));
+		}
+
+		return FSlateColor::UseForeground();
+	}
+
+	TSharedRef<SWidget> MakeVisibilityWidget()
+	{
+		const float ItemSize = FTheatreAppStyle::Get().GetFloat("Theatre.Outliner.ListItemHeight");
+
+		if (!TreeItem->HasVisibilityAttribute())
+		{
+			return SNew(SBox)
+				.HeightOverride(ItemSize)
+				.WidthOverride(ItemSize)
+				.Visibility(EVisibility::Visible)
+				.ToolTip(SNew(SToolTip).Text(LOCTEXT("NoGeomImageable", "Only prims with GeomImageable (or derived schema) have the visibility attribute.")));
+		}
+
+		TSharedPtr<SButton> Button = SNew(SButton)
+			.ContentPadding(0)
+			.ButtonStyle(&FTheatreAppStyle::Get(), "Theatre.Button.NoBorder")
+			.OnClicked(this, &STheatreUsdOutlineTreeRow::OnToggleVisibility)
+			.ToolTip(SNew(SToolTip).Text(LOCTEXT("GeomImageable", "Toggle the visibility of this prim")))
+			.HAlign(HAlign_Center)
+			.VAlign(VAlign_Center);
+
+		TSharedPtr<SImage> Image = SNew(SImage)
+			.Image(this, &STheatreUsdOutlineTreeRow::GetVisibilityBrush, Button)
+			.ColorAndOpacity(this, &STheatreUsdOutlineTreeRow::GetVisibilityForegroundColor, Button);
+
+		Button->SetContent(Image.ToSharedRef());
+
+		return SNew(SBox)
+			.HeightOverride(ItemSize)
+			.WidthOverride(ItemSize)
+			.Visibility(EVisibility::Visible)
+			[
+				Button.ToSharedRef()
+			];
+	}
+
+	ECheckBoxState GetPayloadCheckState() const
+	{
+		if (TreeItem->RowData->HasPayload())
+		{
+			return TreeItem->RowData->IsLoaded() ? ECheckBoxState::Checked : ECheckBoxState::Unchecked;
+		}
+
+		return ECheckBoxState::Unchecked;
+	}
+
+	void OnPayloadCheckStateChanged(ECheckBoxState NewCheckedState)
+	{
+		switch (NewCheckedState)
+		{
+			case ECheckBoxState::Checked:
+				TreeItem->UsdPrim.Load();
+				break;
+			case ECheckBoxState::Unchecked:
+				TreeItem->UsdPrim.Unload();
+				break;
+			default:
+				break;
+		}
+	}
+
+	// Engine SCheckBox, not a themed icon toggle — there's no Theatre icon pair for
+	// payload loaded/unloaded state yet, so this keeps the exact control the old
+	// Payload column used rather than approximating one.
+	TSharedRef<SWidget> MakePayloadWidget()
+	{
+		return SNew(SCheckBox)
+			// Hidden, not Collapsed: a Collapsed child zeroes the wrapping SBox width.
+			.Visibility_Lambda([this]() -> EVisibility
+			{
+				return TreeItem->RowData->HasPayload() ? EVisibility::Visible : EVisibility::Hidden;
+			})
+			.ToolTipText(LOCTEXT("TogglePayloadToolTip", "Toggle Payload"))
+			.IsChecked(this, &STheatreUsdOutlineTreeRow::GetPayloadCheckState)
+			.OnCheckStateChanged(this, &STheatreUsdOutlineTreeRow::OnPayloadCheckStateChanged);
+	}
+
+	FTheatreUsdPrimViewModelPtr TreeItem;
+};
+
 void STheatreUsdStageTreeView::Construct(const FArguments& InArgs)
 {
 	STheatreUsdOutlinerTreeView::Construct(STheatreUsdOutlinerTreeView::FArguments());
+
+	// Hidden, not Collapsed, when the scrollbar isn't needed: reserves its fixed-width
+	// gutter so rows stay aligned with the sub-header's V/P column labels regardless of
+	// whether the list is currently scrollable.
+	if (ScrollBar.IsValid())
+	{
+		ScrollBar->SetScrollbarDisabledVisibility(EVisibility::Hidden);
+	}
 
 	// Construct the context menu
 	//OnContextMenuOpening = FOnContextMenuOpening::CreateSP(this, &STheatreUsdStageTreeView::ConstructPrimContextMenu);
@@ -359,7 +459,7 @@ STheatreUsdStageTreeView::~STheatreUsdStageTreeView()
 
 TSharedRef<ITableRow> STheatreUsdStageTreeView::OnGenerateRow(FTheatreUsdPrimViewModelRef InDisplayNode, const TSharedRef<STableViewBase>& OwnerTable)
 {
-	return SNew(STheatreUsdTreeRow<FTheatreUsdPrimViewModelRef>, InDisplayNode, OwnerTable, SharedData);
+	return SNew(STheatreUsdOutlineTreeRow, InDisplayNode, OwnerTable);
 }
 
 void STheatreUsdStageTreeView::OnGetChildren(FTheatreUsdPrimViewModelRef InParent, TArray<FTheatreUsdPrimViewModelRef>& OutChildren) const
@@ -611,24 +711,7 @@ void STheatreUsdStageTreeView::SetupColumns()
 {
 	HeaderRowWidget->ClearColumns();
 
-	SHeaderRow::FColumn::FArguments VisibilityColumnArguments;
-	VisibilityColumnArguments.FixedWidth(24.f);
-	AddColumn(TEXT("Visibility"), FText(), MakeShared<FTheatreUsdStageVisibilityColumn>(), VisibilityColumnArguments);
-	
-	{
-		TSharedRef<FTheatreUsdStageNameColumn> PrimNameColumn = MakeShared<FTheatreUsdStageNameColumn>();
-		PrimNameColumn->OwnerTree = SharedThis(this);
-		PrimNameColumn->bIsMainColumn = true;
-
-		SHeaderRow::FColumn::FArguments PrimNameColumnArguments;
-		PrimNameColumnArguments.FillWidth(70.f);
-
-		AddColumn(TEXT("Prim"), LOCTEXT("SceneObjects", "Scene Objects"), PrimNameColumn, PrimNameColumnArguments);
-	}
-
-	SHeaderRow::FColumn::FArguments PayloadColumnArguments;
-	PayloadColumnArguments.FixedWidth(24.f).HAlignHeader(HAlign_Center).HAlignCell(HAlign_Center);
-	AddColumn(TEXT("Payload"), LOCTEXT("Payload", "P"), MakeShared<FTheatreUsdStagePayloadColumn>(), PayloadColumnArguments);
+	HeaderRowWidget->SetVisibility(EVisibility::Collapsed);
 }
 
 void STheatreUsdStageTreeView::OnAddChildPrim()

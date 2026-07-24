@@ -1,9 +1,11 @@
 #include "TheatreTabFactory.h"
 #include "SlateWidgetRegistry.h"
+#include "TheatreEditor.h"
 #include "TheatreEditor/Public/SHelloWorldTab.h"
 #include "Widgets/STheatreTimeline.h"
 #include "Widgets/STheatreAssetLibrary.h"
 #include "Widgets/STheatreAgentChat.h"
+#include "Widgets/STheatreMediaPanel.h"
 
 const FName FTheatreTabFactory::TabId_AssetLibrary = FName(TEXT("AssetLibrary"));
 const FName FTheatreTabFactory::TabId_Timeline = FName(TEXT("Timeline"));
@@ -21,7 +23,13 @@ void FTheatreTabFactory::RegisterAll()
 
 	FSlateWidgetRegistry::Get().Register(TabId_Timeline, []()
 		{
-			return SNew(STheatreTimeline);
+			return SNew(STheatreTimeline)
+				.MediaControls()
+				[
+					// Match the Outliner overlay card width so the two left-edge panels align.
+					SNew(STheatreMediaPanel)
+					.Width(FTheatreEditorModule::TheatreOutlinerOverlayWidth)
+				];
 		});
 
 	FSlateWidgetRegistry::Get().Register(TabId_HelloWorld, []()

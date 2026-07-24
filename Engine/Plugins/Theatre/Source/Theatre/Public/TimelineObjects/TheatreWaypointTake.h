@@ -41,6 +41,7 @@ public:
 	virtual void Evaluate(FFrameNumber CurrentFrame) const override;
 	
 	virtual const FSlateBrush* GetIcon() const override;
+	virtual FSlateColor GetIconColor() const override;
 
 	virtual void WriteToUsd(pxr::UsdPrim& Prim) const override;
 

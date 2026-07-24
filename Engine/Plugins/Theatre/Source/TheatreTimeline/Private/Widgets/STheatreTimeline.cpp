@@ -10,6 +10,7 @@
 #include "TimelineObjects/TheatreScene.h"
 #include "TimelineObjects/TheatreShots.h"
 #include "Widgets/STheatreHeader.h"
+#include "Widgets/STheatreSubHeaderStrip.h"
 #include "Widgets/STheatreBreadcrumb.h"
 #include "Widgets/STheatreIconButton.h"
 #include "Widgets/STimeSlider.h"
@@ -18,20 +19,24 @@
 #include "Widgets/STimelineTrackArea.h"
 #include "Widgets/Input/SNumericEntryBox.h"
 #include "Widgets/Layout/SSpacer.h"
+#include "Widgets/SOverlay.h"
 #include "Editor.h"
 #include "EngineUtils.h"
 #include "TheatreStatics.h"
 #include "USDStageActor.h"
-
+#include "Widgets/Input/SButton.h"
+#include "Widgets/Text/STextBlock.h"
 
 void STheatreTimeline::Construct(const FArguments& InArgs)
 {
+	MediaControls = InArgs._MediaControls.Widget;
+
 	if (UTheatreTimeline* TSS = GEditor->GetEditorSubsystem<UTheatreTimeline>())
 	{
 		TSS->OnShotLoaded.AddSP(this, &STheatreTimeline::OpenShot);
 		TSS->PrimSelectionChanged.AddSP(this, &STheatreTimeline::PrimSelectionChanged);
 	}
-	
+
 	BuildWidget();
 }
 
@@ -180,6 +185,8 @@ TSharedRef<SWidget> STheatreTimeline::MakePlaybackControlsWidget()
 		[
 			SNew(STextBlock)
 			.Text(FText::FromString("Playback Range: "))
+			.Font(FTheatreAppStyle::Get().GetFontStyle("Theatre.Font.Body"))
+			.ColorAndOpacity(FSlateColor(FTheatreAppStyle::Get().GetColor("Theatre.Colours.TextSecondary")))
 		]
 		+SHorizontalBox::Slot()
 		.AutoWidth()
@@ -206,6 +213,8 @@ TSharedRef<SWidget> STheatreTimeline::MakePlaybackControlsWidget()
 		[
 			SNew(STextBlock)
 			.Text(FText::FromString(" : "))
+			.Font(FTheatreAppStyle::Get().GetFontStyle("Theatre.Font.Body"))
+			.ColorAndOpacity(FSlateColor(FTheatreAppStyle::Get().GetColor("Theatre.Colours.TextSecondary")))
 		]
 		+SHorizontalBox::Slot()
 		.AutoWidth()
@@ -250,16 +259,20 @@ void STheatreTimeline::BuildWidget()
 	{
 		ChildSlot
 		[
-			SNew(SBorder)
-			.Padding(0)
-			.BorderImage(FTheatreAppStyle::Get().GetBrush("Theatre.Panels.Background"))
+			SNew(SOverlay)
+			+ SOverlay::Slot()
 			[
-				SNew(SVerticalBox)
+				SNew(SBorder)
+				.Padding(0)
+				.BorderImage(FTheatreAppStyle::Get().GetBrush("Theatre.Panels.Background"))
+				[
+					SNew(SVerticalBox)
 				+SVerticalBox::Slot()
 				.AutoHeight()
 				[
 					SNew(STheatreHeader)
 					.Icon(FTheatreAppStyle::Get().GetBrush("Theatre.Icons.Timeline"))
+					.IconColor(FSlateColor(FTheatreAppStyle::Get().GetColor("Theatre.Colours.Accent")))
 					.Title(FText::FromString(TEXT("Timeline")))
 					.LeftExtra()
 					[
@@ -269,6 +282,8 @@ void STheatreTimeline::BuildWidget()
 						.VAlign(VAlign_Center)
 						[
 							SNew(STheatreBreadcrumb)
+							.CurrentIcon(FTheatreAppStyle::Get().GetBrush("Theatre.Icons.Filmstrip"))
+							.BackLabel(FText::FromString(TEXT("Shots")))
 							.CurrentLabel_Lambda([]() -> FText
 							{
 								UTheatreTimeline* TSSLambda = GEditor->GetEditorSubsystem<UTheatreTimeline>();
@@ -283,8 +298,12 @@ void STheatreTimeline::BuildWidget()
 							SNew(SBorder)
 							.BorderBackgroundColor(this, &STheatreTimeline::GetActorFilterBackgroundColour)
 							[
-								SNew(SSimpleButton)
-								.Text(FText::FromString("Actors"))
+								SNew(STheatreIconButton)
+								.bFlat(true)
+								.CornerRadius(6.f)
+								.Width(70.f)
+								.Height(26.f)
+								.Label(FText::FromString("Actors"))
 								.OnClicked(this, &STheatreTimeline::FilterActors)
 							]
 						]
@@ -295,6 +314,8 @@ void STheatreTimeline::BuildWidget()
 						[
 							SNew(STextBlock)
 							.Text(FText::FromString("|"))
+							.Font(FTheatreAppStyle::Get().GetFontStyle("Theatre.Font.Label"))
+							.ColorAndOpacity(FSlateColor(FTheatreAppStyle::Get().GetColor("Theatre.Colours.TextMuted")))
 						]
 						+ SHorizontalBox::Slot()
 						.AutoWidth()
@@ -302,10 +323,36 @@ void STheatreTimeline::BuildWidget()
 							SNew(SBorder)
 							.BorderBackgroundColor(this, &STheatreTimeline::GetCameraFilterBackgroundColour)
 							[
-								SNew(SSimpleButton)
-								.Text(FText::FromString("Camera"))
+								SNew(STheatreIconButton)
+								.bFlat(true)
+								.CornerRadius(6.f)
+								.Width(70.f)
+								.Height(26.f)
+								.Label(FText::FromString("Camera"))
 								.OnClicked(this, &STheatreTimeline::FilterCameras)
 							]
+						]
+						// Temporary button, for testing take rendering; remove once no longer needed.
+						+ SHorizontalBox::Slot()
+						.AutoWidth()
+						.Padding(16.f, 0.f, 0.f, 0.f)
+						.VAlign(VAlign_Center)
+						[
+							SNew(STheatreIconButton)
+							.bFlat(true)
+							.CornerRadius(6.f)
+							.Width(170.f)
+							.Height(30.f)
+							.Label(FText::FromString("Add Selected Prim"))
+							.OnClicked_Lambda([this]()
+							{
+								UTheatreTimeline* TL = GEditor->GetEditorSubsystem<UTheatreTimeline>();
+								if (TL && !CurrentPrim.IsEmpty())
+								{
+									TL->AddPrimToCurrentShot(CurrentPrim);
+								}
+								return FReply::Handled();
+							})
 						]
 					]
 					.CenterContent()
@@ -398,10 +445,12 @@ void STheatreTimeline::BuildWidget()
 						+SHorizontalBox::Slot()
 						.FillWidth(OutlinerWidthCoef)
 						[
-							SNullWidget::NullWidget
+							SNew(STheatreSubHeaderStrip)
+							.Title(FText::FromString(TEXT("TAKES")))
 						]
 						+SHorizontalBox::Slot()
 						.FillWidth(TrackAreaWidthCoef)
+						.VAlign(VAlign_Bottom)
 						[
 							SNew(STimeSlider)
 							.DesiredSize(FVector2f(100,15))
@@ -426,23 +475,35 @@ void STheatreTimeline::BuildWidget()
 					]
 				]
 			]
+			]
+			+ SOverlay::Slot()
+			.HAlign(HAlign_Left)
+			.VAlign(VAlign_Top)
+				.Padding(FMargin(STheatreTimeline::MediaControlsLeftInsetOffset, -STheatreTimeline::MediaControlsTopOverflow, 0.f, 0.f))
+			[
+				MediaControls.IsValid() ? MediaControls.ToSharedRef() : SNullWidget::NullWidget
+			]
 		];
 	}
 	else
 	{
 		ChildSlot
 		[
-			SNew(SBorder)
-			.Padding(0)
-			.BorderImage(FTheatreAppStyle::Get().GetBrush("Theatre.Panels.Background"))
+			SNew(SOverlay)
+			+ SOverlay::Slot()
 			[
-				SNew(SVerticalBox)
-				+SVerticalBox::Slot()
-				.AutoHeight()
+				SNew(SBorder)
+				.Padding(0)
+				.BorderImage(FTheatreAppStyle::Get().GetBrush("Theatre.Panels.Background"))
 				[
-					SNew(STheatreHeader)
-					.Icon(FTheatreAppStyle::Get().GetBrush("Theatre.Icons.Timeline"))
-					.Title(FText::FromString(TEXT("Timeline")))
+					SNew(SVerticalBox)
+					+SVerticalBox::Slot()
+					.AutoHeight()
+					[
+						SNew(STheatreHeader)
+						.Icon(FTheatreAppStyle::Get().GetBrush("Theatre.Icons.Timeline"))
+						.IconColor(FSlateColor(FTheatreAppStyle::Get().GetColor("Theatre.Colours.Accent")))
+						.Title(FText::FromString(TEXT("Timeline")))
 					.Subtitle_Lambda([]() -> FText
 					{
 						UTheatreTimeline* TSSLambda = GEditor->GetEditorSubsystem<UTheatreTimeline>();
@@ -492,10 +553,12 @@ void STheatreTimeline::BuildWidget()
 						+SHorizontalBox::Slot()
 						.FillWidth(OutlinerWidthCoef)
 						[
-							SNullWidget::NullWidget
+							SNew(STheatreSubHeaderStrip)
+							.Title(FText::FromString(TEXT("TIMECODE")))
 						]
 						+SHorizontalBox::Slot()
 						.FillWidth(TrackAreaWidthCoef)
+						.VAlign(VAlign_Bottom)
 						[
 							SNew(STimeSlider)
 							.DesiredSize(FVector2f(100,15))
@@ -519,6 +582,14 @@ void STheatreTimeline::BuildWidget()
 						]
 					]
 				]
+			]
+			]
+			+ SOverlay::Slot()
+			.HAlign(HAlign_Left)
+			.VAlign(VAlign_Top)
+			.Padding(FMargin(STheatreTimeline::MediaControlsLeftInsetOffset, -STheatreTimeline::MediaControlsTopOverflow, 0.f, 0.f))
+			[
+				MediaControls.IsValid() ? MediaControls.ToSharedRef() : SNullWidget::NullWidget
 			]
 		];
 	}

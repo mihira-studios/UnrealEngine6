@@ -26,6 +26,7 @@ void STheatreHeaderTitle::Construct(const FArguments& InArgs)
 		[
 			SNew(SImage)
 			.Image(InArgs._Icon)
+			.ColorAndOpacity(InArgs._IconColor)
 			.DesiredSizeOverride(FVector2D(16.f, 16.f))
 		];
 	}
