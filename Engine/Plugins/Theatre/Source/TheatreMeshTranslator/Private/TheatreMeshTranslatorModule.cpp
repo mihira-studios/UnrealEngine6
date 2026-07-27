@@ -5,6 +5,7 @@
 #if USE_USD_SDK
 
 #include "TheatreGeomMeshTranslator.h"
+#include "TheatreGeomSourceEpochTracker.h"
 
 #include "Objects/USDSchemaTranslator.h"
 
@@ -25,6 +26,11 @@ public:
         // registration takes precedence.
         FModuleManager::Get().LoadModule(TEXT("USDSchemas"));
 
+        // Register the per-source-layer change-epoch listener BEFORE the translator is selectable, so
+        // no drop is ever served a hit while the invalidation signal is unregistered (fail-safe: the
+        // tracker must observe every layer change from the very first drop onward).
+        FTheatreGeomSourceEpochTracker::Get().Startup();
+
         MeshTranslatorHandle = FUsdSchemaTranslatorRegistry::Get().Register<FTheatreGeomMeshTranslator>(TEXT("Mesh"));
     }
 
@@ -33,6 +39,8 @@ public:
         // The registry is a global singleton in USDUtilities; it may outlive us, so we must
         // explicitly unregister to avoid dangling factory closures pointing at unloaded code.
         FUsdSchemaTranslatorRegistry::Get().Unregister(MeshTranslatorHandle);
+
+        FTheatreGeomSourceEpochTracker::Get().Shutdown();
     }
 
 private:

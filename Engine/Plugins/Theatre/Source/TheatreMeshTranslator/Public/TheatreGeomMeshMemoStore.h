@@ -10,150 +10,128 @@
 /**
  * pxr-free inputs to the mesh-translator memo key.
  *
- * BATCH-SCOPED PIVOT: the memo no longer keys on any content-derived stamp. Within one synchronous
- * drop (add / duplicate / delete dispatched through a single Theatre command) the source geometry of
- * a given mesh prim is INVARIANT — the ~5 payload-fan-out notices re-parse the identical mesh. So the
- * key is simply "which prim, on which stage, in which batch": (PrimPath, StageRootLayerIdentifier,
- * BatchId). This is correct BY CONSTRUCTION — there is no content-invalidation surface because a memo
- * entry never outlives the batch that produced it (see FTheatreMeshDispatchBatchScope + PurgeBatch).
+ * B-EPOCH PIVOT: the key is SOURCE-geometry-identity, NOT prim-path. It is invariant under which prim
+ * references a given piece of unchanged source geometry, so a FRESH prim (bantrc14) that references the
+ * same source as an earlier prim (bantrc12) computes the SAME key and HITS the earlier prim's entry —
+ * a cross-drop instant repeat. The key stays session-stable and only shifts when the source geometry
+ * (or a conversion input) actually changes; a per-source-layer change epoch supplies that shift.
  *
- * A change to the source geometry lands in a DIFFERENT batch (a new dispatch => a new monotonic
- * BatchId) => a different key => a real re-parse. There is no path by which a stale entry from a prior
- * batch is served, because prior-batch entries are purged when their batch scope tears down.
+ * Two components, both assembled by the Private/ translator (pxr lives there; this header is Core-only
+ * so the pure key derivation stays unit-testable):
  *
- * The struct is retained (over a bare 3-arg ComputeMemoKey) so the pure key derivation stays
- * unit-testable and so a future off-notice pre-warm path (design 08 §8) can build the same key
- * without constructing a translator.
+ *   1. SourceGeomIdentity — one string per contributing baked-geometry SOURCE (the mesh's geo layer
+ *      plus aux: UsdGeomSubset children, sibling collision, interpreted-LOD child meshes). Each entry
+ *      encodes { resolved SOURCE layer identifier, the inner ASSET-LOCAL geo prim/spec path, and that
+ *      layer's current change-epoch }. The array is order-independent (aux prims arrive unordered), so
+ *      ComputeMemoKey sorts it before hashing. NO composed prim path appears here — that is the crux.
+ *
+ *   2. NonGeoDigest — the entire non-geometry surface that affects the produced mesh: the full
+ *      FUsdMeshConversionOptions block, the cheap Nanite inputs, USD.MeshNormalRepairThreshold,
+ *      USD.SkipMeshTangentComputation, the collision settings, AND UsdUtils::GetAssetHashPrefix (which
+ *      encodes bShareAssetsForIdenticalPrims — and, when sharing is OFF, the prim path + stage, so the
+ *      key correctly stops colliding cross-prim exactly when the engine would not share the asset).
+ *      Omitting any input here risks a wrong-mesh-VARIANT silent hit; omitting an aux source above
+ *      risks a stale hit after a subset/collision/LOD edit.
  */
 struct FTheatreGeomMeshMemoKeyInputs
 {
-    /** Composed prim path (identity of the mesh prim on this stage). */
-    FString PrimPath;
+	/** One entry per contributing source: "<layerId>\x1f<assetLocalPath>\x1f<epoch>". Order-independent. */
+	TArray<FString> SourceGeomIdentity;
 
-    /** Stage root layer identifier — disambiguates identical prim paths across different stages. */
-    FString StageRootLayerIdentifier;
-
-    /**
-     * The active dispatch batch id (see FTheatreMeshDispatchBatchScope). Monotonic, never 0 for an
-     * engaged memo, never reused within a session. This is what confines a memo entry to the single
-     * synchronous drop over which the geometry is invariant.
-     */
-    uint64 BatchId = 0;
+	/** The full non-geometry digest (options + nanite inputs + cvars + collision + asset-hash prefix). */
+	FString NonGeoDigest;
 };
 
 /**
- * One memoized entry: the verbatim engine PrefixedAssetHash plus the identity of the exact object
- * that was recorded under it. The recorded-object id is the BLOCKER-2 defensive belt: on a HIT the
- * translator re-resolves GetCachedAsset(hash) and confirms it is still the SAME object (a re-entrant
- * GC/eviction mid-batch could otherwise swap or drop it). Kept as a plain uint32 so the Public header
- * stays Core-only (no CoreUObject/Engine leakage — see the module Build.cs note).
+ * One memoized entry: the verbatim engine PrefixedAssetHash, the identity of the exact object recorded
+ * under it, and the cached data needed to replay the PER-PRIM side effects on a CROSS-PRIM hit.
+ *
+ * Because the key is source-based (not prim-based), a hit can occur for a DIFFERENT prim path than the
+ * one that recorded the entry. The shared UStaticMesh's UUsdMeshAssetUserData must then be updated for
+ * the NEW prim exactly as the engine's bIsNew==false branch would (LinkAssetToPrim, PrimPaths,
+ * PrimvarToUVIndex, and the material-slot-source recording) — otherwise material-override resolution
+ * for the new prim silently reads a slot map that is missing it. RecordSourcePrimsForMaterialSlots is
+ * engine-private and its input is a parse product, so we cache the derived slot->source-prim mapping
+ * here (read back at record time from the freshly built mesh's public UserData) and REBASE it onto the
+ * new prim's subtree on a hit — reproducing the recording WITHOUT re-parsing.
+ *
+ * Kept Core-only (plain strings / uint32 / TMap) so the Public header carries no CoreUObject/Engine/pxr
+ * leakage — see the module Build.cs note.
  */
 struct FTheatreGeomMeshMemoEntry
 {
-    FString PrefixedAssetHash;
+	FString PrefixedAssetHash;
 
-    /** UObject::GetUniqueID() of the UStaticMesh recorded under this key (0 = unset). */
-    uint32 RecordedObjectId = 0;
+	/** UObject::GetUniqueID() of the UStaticMesh recorded under this key (0 = unset). */
+	uint32 RecordedObjectId = 0;
+
+	/**
+	 * The composed prim path that recorded this entry. Every cached slot source path below is this
+	 * path or a descendant of it; the hit path rebases them from this prefix onto the hitting prim.
+	 */
+	FString RecordedPrimPath;
+
+	/** Prim-independent primvar->UV-index map (identical for every prim sharing the mesh); replay verbatim. */
+	TMap<FString, int32> PrimvarToUVIndex;
+
+	/**
+	 * Per material-slot-index, the recording prim's source geometry prim paths (subsets / the mesh
+	 * itself). Mirrors UUsdMeshAssetUserData::MaterialSlotToPrimPaths but holds ONLY the recording
+	 * prim's contribution, so the hit path can rebase it onto a different prim.
+	 */
+	TMap<int32, TArray<FString>> SlotToSourcePrimPaths;
 };
 
 /**
- * Session-scoped, in-memory, per-mesh-prim memo mapping a cheap pre-parse identity
- * (see FTheatreGeomMeshMemoKeyInputs) to the verbatim PrefixedAssetHash the engine already computed
- * for that mesh, together with the batch bookkeeping that bounds the memo's lifetime.
+ * Session-scoped, in-memory memo mapping a source-geometry identity (see FTheatreGeomMeshMemoKeyInputs)
+ * to the verbatim PrefixedAssetHash the engine already computed for that geometry, plus the per-prim
+ * replay data.
  *
  * Lifetime: a process-wide singleton, NOT the per-notice FUsdSchemaTranslationContext (which is
- * recreated on every drain). That is the whole point — it collapses the ~5 fan-out notices within a
- * single drop. Under the batch pivot the ONLY hits that ever occur are same-batch, so a completed
- * batch's entries are dead weight and are PURGED at batch-scope teardown (PurgeBatch) — the store
- * does NOT grow unbounded across a session. It is never persisted across editor sessions.
+ * recreated on every drain). That is the whole point — it survives the deferred notice drains that a
+ * single drop spreads its ~5 re-parses across (the stack-scoped batch attempt could not), and it
+ * persists across drops so a later same-source prim hits instantly. Growth is bounded in practice by
+ * the number of distinct (source-geometry x conversion-options) combinations dropped in a session
+ * (one small entry each); it is never persisted across editor sessions and is cleared on Reset().
  *
  * Thread-safety: translator tasks can run on the async thread pool, so all map access is guarded by a
- * critical section. The current-batch id is thread-local (each thread has its own active batch);
- * translation reads it on the game thread where CreateAssets runs.
+ * critical section.
  */
 class FTheatreGeomMeshMemoStore
 {
 public:
-    UE_API static FTheatreGeomMeshMemoStore& Get();
+	UE_API static FTheatreGeomMeshMemoStore& Get();
 
-    /** Returns true and fills the entry (hash + recorded-object id) if MemoKey has a recorded value. */
-    UE_API bool TryGet(uint64 MemoKey, FTheatreGeomMeshMemoEntry& OutEntry) const;
+	/** Returns true and fills the entry if MemoKey has a recorded value. */
+	UE_API bool TryGet(uint64 MemoKey, FTheatreGeomMeshMemoEntry& OutEntry) const;
 
-    /**
-     * Records (or overwrites) MemoKey -> {hash, recorded-object id}, tagging the entry with BatchId so
-     * PurgeBatch can reclaim it when the batch ends. An empty hash is never recorded.
-     */
-    UE_API void Record(uint64 MemoKey, const FString& PrefixedAssetHash, uint32 RecordedObjectId, uint64 BatchId);
+	/** Records (or overwrites) MemoKey -> Entry. An entry with an empty hash is never recorded. */
+	UE_API void Record(uint64 MemoKey, const FTheatreGeomMeshMemoEntry& Entry);
 
-    /** Removes every entry recorded under BatchId. Called at batch-scope teardown (the outermost, and
-     *  only, scope of a given id — ids are never reused). Bounds the store's lifetime. */
-    UE_API void PurgeBatch(uint64 BatchId);
+	/** Clears the whole memo. Used by tests and, in principle, on stage teardown. */
+	UE_API void Reset();
 
-    /** Clears the whole memo. Used by tests and, in principle, on stage teardown. */
-    UE_API void Reset();
+	UE_API int32 Num() const;
 
-    UE_API int32 Num() const;
+	/**
+	 * Pure function: hashes the pxr-free inputs into a stable 64-bit memo key.
+	 *
+	 * Deterministic and side-effect-free. SourceGeomIdentity is sorted first so aux-prim ordering does
+	 * not affect the key. Any change to a source identity string (layer, asset-local path, or epoch) or
+	 * to NonGeoDigest yields a different key.
+	 */
+	UE_API static uint64 ComputeMemoKey(const FTheatreGeomMeshMemoKeyInputs& Inputs);
 
-    /**
-     * Pure function: hashes the pxr-free inputs into a stable 64-bit memo key.
-     *
-     * Deterministic and side-effect-free. Any change to PrimPath, StageRootLayerIdentifier or BatchId
-     * yields a different key.
-     */
-    UE_API static uint64 ComputeMemoKey(const FTheatreGeomMeshMemoKeyInputs& Inputs);
-
-    // --- Batch-scope machinery (session/thread state; mirrors the parse-counter statics) ----
-    // A "batch" is one synchronous Theatre dispatch (add/duplicate/delete via ExecPythonCommandEx, or
-    // an agent-bridge /exec). AllocateBatchId hands out a fresh monotonic id; the current thread's
-    // active batch is set/read via the thread-local accessors below. FTheatreMeshDispatchBatchScope is
-    // the RAII wrapper the two dispatch sites use.
-
-    /** Monotonic across the whole session. Never returns 0. Never reused. */
-    UE_API static uint64 AllocateBatchId();
-
-    /** This thread's active batch id (0 = no active batch => memo disengages). */
-    UE_API static uint64 GetCurrentBatchId();
-    UE_API static void SetCurrentBatchId(uint64 BatchId);
-
-    // --- Test / diagnostics instrumentation -------------------------------------------------
-    // Incremented every time the translator falls through to a real parse (Super::CreateAssets on a
-    // mesh prim). Lets the automation tests assert "5 fan-out notices -> 1 parse" deterministically.
-    UE_API static void IncrementParseCounter();
-    UE_API static int32 GetParseCounter();
-    UE_API static void ResetParseCounter();
+	// --- Test / diagnostics instrumentation -------------------------------------------------
+	// Incremented every time the translator falls through to a real parse (Super::CreateAssets enqueues
+	// a build chain). Lets the automation tests assert "5 fan-out notices -> 1 parse" deterministically.
+	UE_API static void IncrementParseCounter();
+	UE_API static int32 GetParseCounter();
+	UE_API static void ResetParseCounter();
 
 private:
-    mutable FCriticalSection CriticalSection;
-    TMap<uint64, FTheatreGeomMeshMemoEntry> KeyToEntry;
-
-    // BatchId -> the memo keys recorded under it, so PurgeBatch is O(entries-in-batch), not O(store).
-    TMap<uint64, TArray<uint64>> BatchToKeys;
-};
-
-/**
- * RAII scope that marks a synchronous Theatre dispatch as one memo batch. Constructed around the
- * single dispatch funnel (UTheatreStatics::ExecPythonCommandEx) and the agent-bridge /exec dispatch;
- * both sites share this one helper.
- *
- * SAVE/RESTORE, not clear-to-zero: a SlowTask-pumped Slate tick can re-enter mid-load with a nested
- * dispatch, so on teardown we restore the PREVIOUS thread-local batch id rather than zeroing it. Each
- * scope owns a fresh, never-reused monotonic id and purges exactly that id on teardown, so nested
- * scopes are correct: the inner scope reclaims only its own entries and hands the outer batch back.
- */
-class FTheatreMeshDispatchBatchScope
-{
-public:
-    UE_API FTheatreMeshDispatchBatchScope();
-    UE_API ~FTheatreMeshDispatchBatchScope();
-
-    FTheatreMeshDispatchBatchScope(const FTheatreMeshDispatchBatchScope&) = delete;
-    FTheatreMeshDispatchBatchScope& operator=(const FTheatreMeshDispatchBatchScope&) = delete;
-
-    uint64 GetBatchId() const { return BatchId; }
-
-private:
-    uint64 BatchId = 0;
-    uint64 PreviousBatchId = 0;
+	mutable FCriticalSection CriticalSection;
+	TMap<uint64, FTheatreGeomMeshMemoEntry> KeyToEntry;
 };
 
 #undef UE_API
