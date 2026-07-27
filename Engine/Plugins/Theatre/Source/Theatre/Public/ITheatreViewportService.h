@@ -73,6 +73,15 @@ struct FTheatreDockPanelDesc
 	/** Slice thickness (width for Left/Right, height for Top/Bottom). 0 => content self-sizes. */
 	float PanelSize = 0.f;
 
+	/**
+	 * Extra space this panel's content occupies beyond PanelSize on the perpendicular-facing
+	 * side (e.g. a child that floats above a bottom panel's own top edge). Added to this panel's
+	 * contribution in the chip dock's cross-panel reserve/occupancy math (EdgeReserve/
+	 * EdgeOccupancy) so a perpendicular float (e.g. the left Outliner column) clears it too,
+	 * without changing this panel's own rendered PanelSize.
+	 */
+	float ExtraOverflow = 0.f;
+
 	/** Open on registration (matches the target chrome, which shows both panels open). */
 	bool bInitiallyOpen = false;
 };

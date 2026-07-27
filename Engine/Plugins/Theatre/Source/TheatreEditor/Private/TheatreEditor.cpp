@@ -75,7 +75,7 @@
 #include "Widgets/STheatreIconToggleButton.h"
 #include "Widgets/STheatreToggleSwitch.h"
 #include "Widgets/STheatreViewportAgentChat.h"
-#include "Widgets/STheatreMediaPanel.h"
+#include "Widgets/STheatreTimeline.h"
 #include "Widgets/Input/SMenuAnchor.h"
 #include "Widgets/STheatreNewStageDialog.h"
 #include "Widgets/STheatreUsdLayerStackView.h"
@@ -85,16 +85,6 @@
 namespace
 {
 	static const FName LevelEditorModuleName("LevelEditor");
-
-	// Max width of the left Outliner+Details overlay card (TheatreEditor.cpp BuildOutlinerOverlay).
-	//
-	// NOTE ON THE "asset-library-expanded width": in the standalone shell the Asset Library is a
-	// FULL-WIDTH bottom strip (FTheatreDockPanelDesc::PanelEdge=Bottom, PanelSize is a HEIGHT), so
-	// there is no horizontal asset-library width to cap the outliner against. The only established
-	// width is this card's own (formerly a hard WidthOverride(340)). It is promoted here to a shared
-	// constant and applied as a MAX (MaxDesiredWidth) so the card can shrink but never grow past it.
-	// If a real shared asset-library width is ever introduced, point this constant at it.
-	constexpr float TheatreOutlinerOverlayMaxWidth = 340.f;
 
 	// On-screen HEIGHT of the Asset Library bottom strip (the chip-dock slice thickness / PanelSize).
 	// The Outliner's height pin against this lane is now enforced launcher-side (STheatreChipDock
@@ -145,6 +135,7 @@ namespace
 		Desc.bFullSpan = true;
 		Desc.bWrapInStrip = true;
 		Desc.PanelSize = TheatreTimelineStripHeight;  // bar HEIGHT (taller than the Asset Library)
+		Desc.ExtraOverflow = STheatreTimeline::MediaControlsTopOverflow;  // Media Panel floats above this
 		Desc.bInitiallyOpen = true;
 		return Desc;
 	}
@@ -396,31 +387,18 @@ TSharedRef<SWidget> FTheatreEditorModule::BuildOutlinerOverlay()
 	TSharedPtr<SWidget> OutlinerPanel = BuildTheatreOutliner(nullptr);
 	TSharedPtr<SWidget> DetailsPanelWidget = BuildTheatreDetailsPanel(nullptr);
 
-	// The Outliner + Details rounded card, matching the target chrome's left panel: Outliner on
-	// top, Details/Inspector below, in a fixed-width column. The chip dock hosts this as a floating
-	// left panel (it applies edge alignment + padding, and VAlign_Fill gives the tree real vertical
-	// room - and, because the Asset Library strip displaces the interior from the bottom, the card
-	// is automatically SHORTENED to sit above that strip). Split ~60/40; the user can drag the
-	// divider.
+	// The Outliner + Details rounded card: Outliner on top, Details/Inspector below, in a
+	// fixed-width column. The chip dock hosts this as a floating left panel (VAlign_Fill gives
+	// the tree real vertical room; the card is shortened automatically when the Asset Library
+	// or Timeline strip displaces the interior from the bottom). Split ~60/40; draggable divider.
 	//
-	// Rounded floating card: a single SBorder with a FSlateRoundedBoxBrush wraps the whole column so
-	// it reads as one curved panel (see new_theatre_chrome.png). The corners stay clean via inner
-	// Padding >= the brush corner radius (12px): the sub-panels paint OPAQUE SQUARE backgrounds and
-	// Slate clipping is rectangular only (FSlateClippingZone is a 4-corner quad - no rounded
-	// scissor), so padding, not clipping, keeps the square child corners out of the rounded notches.
-	// Width is CAPPED (not fixed): MaxDesiredWidth reports the cap only when it is smaller than the
-	// content's desired width, so the card can shrink below TheatreOutlinerOverlayMaxWidth but never
-	// grow past it. (Was a hard WidthOverride(340).) See the constant's note re: the asset-library width.
-	//
-	// HEIGHT: pinning the card above the bottom lane is done LAUNCHER-side, not here. The chip dock
-	// mounts this panel VAlign_Fill (STheatreChipDock FloatVAlign(Left)), so a desired-size cap is
-	// ignored; and any plugin-side reserve keyed on our mode state can't see the Asset Library being
-	// collapsed via its OWN chip (or the Timeline). The dock now reserves the bottom lane from the
-	// REGISTERED bottom panel regardless of its open state (STheatreChipDock EdgeReserve), which keeps
-	// this card pinned across every Asset Library show/hide path. See report for the Shot Design /
-	// Timeline case (bounded by the shell tab layout).
+	// WidthOverride is a hard clamp, not a cap: without it, a long detail value (e.g. an
+	// unformatted transform component) can force the column wider than intended, since SBox's
+	// MaxDesiredWidth only bounds what the box reports upward, not what its content can force it
+	// to render at. Clipping(ClipToBoundsAlways) on the SBorder truncates any content that still
+	// doesn't fit rather than letting it expand the card.
 	return SNew(SBox)
-		.MaxDesiredWidth(TheatreOutlinerOverlayMaxWidth)
+		.WidthOverride(TheatreOutlinerOverlayWidth)
 		[
 			SNew(SBorder)
 			.BorderImage(FTheatreAppStyle::Get().GetBrush("Theatre.Overlay.Panel.Background"))
@@ -1714,13 +1692,6 @@ void FTheatreEditorModule::BuildTheatreViewport(const TSharedRef<ILevelEditor>& 
 				.Padding(0.f, 0.f, 0.f, 8.f)
 				[
 					SAssignNew(ViewportAgentChat, STheatreViewportAgentChat)
-				]
-				+SOverlay::Slot()
-				.HAlign(HAlign_Left)
-				.VAlign(VAlign_Bottom)
-				.Padding(8.f)
-				[
-					SAssignNew(MediaPanel, STheatreMediaPanel)
 				]
 		);
 	}

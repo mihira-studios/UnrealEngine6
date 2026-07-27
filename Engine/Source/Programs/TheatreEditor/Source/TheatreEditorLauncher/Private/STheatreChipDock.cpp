@@ -21,6 +21,11 @@ namespace
 	constexpr float FloatPadding  = 16.f;
 	constexpr float ExpandedFloor = 480.f; // maximized displace-slice floor (proves collision-proofing)
 
+	// Left strip (Outliner toggle + Save + W/E/R gizmo-mode chips) is not built; set to true to
+	// restore it. Read by both EdgeHasChips lambdas below so panel layout stops reserving a gutter
+	// for a strip that no longer renders.
+	constexpr bool bShowLeftChipStrip = false;
+
 	FSlateBrush MakeFlatBrush(const FLinearColor& Fill)
 	{
 		FSlateBrush Brush;
@@ -211,6 +216,10 @@ void STheatreChipDock::RebuildLayout()
 
 	auto EdgeHasChips = [this](ETheatreDockEdge Edge)
 	{
+		if (Edge == ETheatreDockEdge::Left && !bShowLeftChipStrip)
+		{
+			return false;
+		}
 		return Chips.ContainsByPredicate([Edge](const FChipRecord& R) { return R.ChipEdge == Edge; });
 	};
 
@@ -294,9 +303,14 @@ TSharedRef<SWidget> STheatreChipDock::BuildStrip(ETheatreDockEdge Edge)
 	}
 
 	// Chips pack from the left (bottom/top strip) / top (left/right strip). The strip itself is a
-	// thin TRANSPARENT region so the chips read as floating on the viewport at the edge.
+	// thin TRANSPARENT region so the chips read as floating on the viewport at the edge. This
+	// SBorder spans the full edge (VAlign_Fill/HAlign_Fill from AddEdgeStrip) so it must be
+	// SelfHitTestInvisible — otherwise its empty transparent area still intercepts clicks meant
+	// for whatever is underneath it (e.g. a docked panel that extends under this edge). The chips
+	// inside (Line) keep their own default hit-test visibility, so they still receive clicks.
 	return SNew(SBorder)
 		.BorderImage(&TransparentStripBrush)
+		.Visibility(EVisibility::SelfHitTestInvisible)
 		.HAlign(bVertical ? HAlign_Center : HAlign_Left)
 		.VAlign(bVertical ? VAlign_Top : VAlign_Center)
 		.Padding(FMargin(StripPadding))
@@ -315,6 +329,10 @@ TSharedRef<SWidget> STheatreChipDock::BuildInterior()
 	}
 	auto EdgeHasChips = [this](ETheatreDockEdge Edge)
 	{
+		if (Edge == ETheatreDockEdge::Left && !bShowLeftChipStrip)
+		{
+			return false;
+		}
 		return Chips.ContainsByPredicate([Edge](const FChipRecord& R) { return R.ChipEdge == Edge; });
 	};
 
@@ -342,7 +360,10 @@ TSharedRef<SWidget> STheatreChipDock::BuildInterior()
 
 	// Screen occupancy (from its edge inward) of an open float panel on a given edge = its own size
 	// plus the chip gutter that lifts it off that edge. Used so a perpendicular panel (e.g. the left
-	// Outliner) ends above a bottom panel (the Asset Library bar) instead of running behind it.
+	// Outliner) ends above a bottom panel (the Asset Library bar) instead of running behind it. A
+	// panel reporting ExtraOverflow (e.g. Timeline's Media Panel floating above its own top edge)
+	// gets a HALVED gap above the overflow region instead of the normal ChipGutterV+FloatPadding -
+	// that normal gap is for clearing the base PanelSize, not repeated on top of the overflow too.
 	auto EdgeOccupancy = [this, &EdgeHasChips, ChipGutterV](ETheatreDockEdge Edge) -> float
 	{
 		for (const FPanelRecord& P : Panels)
@@ -350,7 +371,9 @@ TSharedRef<SWidget> STheatreChipDock::BuildInterior()
 			if (P.bOpen && !P.Desc.bDisplaceViewport && P.Desc.PanelEdge == Edge && P.Content.IsValid() && P.Desc.PanelSize > 0.f)
 			{
 				const float Size = P.bExpanded ? FMath::Max(P.Desc.PanelSize * 2.f, ExpandedFloor) : P.Desc.PanelSize;
-				return Size + (EdgeHasChips(Edge) ? ChipGutterV : 0.f) + FloatPadding;
+				const float NormalGap = (EdgeHasChips(Edge) ? ChipGutterV : 0.f) + FloatPadding;
+				const float Gap = P.Desc.ExtraOverflow > 0.f ? NormalGap * 0.5f : NormalGap;
+				return Size + P.Desc.ExtraOverflow + Gap;
 			}
 		}
 		return 0.f;
@@ -370,7 +393,9 @@ TSharedRef<SWidget> STheatreChipDock::BuildInterior()
 			if (!P.Desc.bDisplaceViewport && P.Desc.PanelEdge == Edge && P.Content.IsValid() && P.Desc.PanelSize > 0.f)
 			{
 				const float Size = (P.bOpen && P.bExpanded) ? FMath::Max(P.Desc.PanelSize * 2.f, ExpandedFloor) : P.Desc.PanelSize;
-				return Size + (EdgeHasChips(Edge) ? ChipGutterV : 0.f) + FloatPadding;
+				const float NormalGap = (EdgeHasChips(Edge) ? ChipGutterV : 0.f) + FloatPadding;
+				const float Gap = P.Desc.ExtraOverflow > 0.f ? NormalGap * 0.5f : NormalGap;
+				return Size + P.Desc.ExtraOverflow + Gap;
 			}
 		}
 		return 0.f;

@@ -32,12 +32,15 @@
 #include "Selection.h"
 #include "FTheatreAppStyle.h"
 #include "Widgets/STheatreHeader.h"
+#include "Widgets/STheatreSubHeaderStrip.h"
 #include "Styling/AppStyle.h"
 #include "Subsystems/AssetEditorSubsystem.h"
+#include "Widgets/Images/SImage.h"
 #include "Widgets/Input/SButton.h"
 #include "Widgets/Input/SComboBox.h"
 #include "Widgets/Input/SComboButton.h"
 #include "Widgets/Input/SEditableTextBox.h"
+#include "Widgets/Layout/SSeparator.h"
 #include "Widgets/Input/SSpinBox.h"
 #include "Widgets/Layout/SSplitter.h"
 #include "SlateOptMacros.h"
@@ -189,15 +192,86 @@ void STheatreOutliner::Construct(const FArguments& InArgs)
 				.Subtitle_Lambda([this]() { return FText::FromString(FString::Printf(TEXT("%d objects"), GetPrimCount())); })
 			]
 			+SVerticalBox::Slot()
+			.AutoHeight()
+			.Padding(FMargin(12.f, 0.f, 16.f, 0.f))
+			[
+				SNew(STheatreSubHeaderStrip)
+				.Title(FText::FromString(TEXT("OUTLINER")))
+				.Trailing()
+				[
+					SNew(SHorizontalBox)
+					+ SHorizontalBox::Slot()
+					.AutoWidth()
+					.VAlign(VAlign_Center)
+					.Padding(0.f, 0.f, 10.f, 0.f)
+					[
+						SNew(SImage)
+						.Image(FTheatreAppStyle::Get().GetBrush("Theatre.Icons.HelpCircle"))
+						.ColorAndOpacity(FSlateColor(FTheatreAppStyle::Get().GetColor("Theatre.Colours.TextSecondary")))
+						.DesiredSizeOverride(FVector2D(16.f, 16.f))
+					]
+					// Column headers for the rows' trailing controls - purely labels, not
+					// interactive. Same fixed widths and order as the row controls themselves
+					// (UE::TheatreOutlinerColumns, TheatreUsdStageTreeView.h): V (visibility),
+					// an unlabeled spacer matching the count column, then P (payload).
+					+ SHorizontalBox::Slot()
+					.AutoWidth()
+					.VAlign(VAlign_Center)
+					[
+						SNew(SBox)
+						.WidthOverride(UE::TheatreOutlinerColumns::EyeColumnWidth)
+						.HAlign(HAlign_Center)
+						[
+							SNew(STextBlock)
+							.Text(FText::FromString(TEXT("V")))
+							.Font(FTheatreAppStyle::Get().GetFontStyle("Theatre.Font.Label"))
+							.ColorAndOpacity(FSlateColor(FTheatreAppStyle::Get().GetColor("Theatre.Colours.TextSecondary")))
+						]
+					]
+					+ SHorizontalBox::Slot()
+					.AutoWidth()
+					[
+						SNew(SBox)
+						.WidthOverride(UE::TheatreOutlinerColumns::CountColumnWidth)
+					]
+					+ SHorizontalBox::Slot()
+					.AutoWidth()
+					.VAlign(VAlign_Center)
+					[
+						SNew(SBox)
+						.WidthOverride(UE::TheatreOutlinerColumns::PayloadColumnWidth)
+						.HAlign(HAlign_Center)
+						[
+							SNew(STextBlock)
+							.Text(FText::FromString(TEXT("P")))
+							.Font(FTheatreAppStyle::Get().GetFontStyle("Theatre.Font.Label"))
+							.ColorAndOpacity(FSlateColor(FTheatreAppStyle::Get().GetColor("Theatre.Colours.TextSecondary")))
+						]
+					]
+				]
+			]
+			+SVerticalBox::Slot()
+			.AutoHeight()
+			[
+				SNew(SSeparator)
+				.Orientation(Orient_Horizontal)
+				.Thickness(1.f)
+				.ColorAndOpacity(FSlateColor(FTheatreAppStyle::Get().GetColor("Theatre.Colours.TextMuted")))
+			]
+			+SVerticalBox::Slot()
 			.FillHeight(1.0f)
 			.Padding(0.f)
 			[
-				SNew(SBorder)
-				.BorderImage(FTheatreAppStyle::Get().GetBrush("Theatre.TakeOutliner.Background"))
-				[
-					SAssignNew(UsdStageTreeView, STheatreUsdStageTreeView)
-					.OnPrimSelectionChanged(this, &STheatreOutliner::OnPrimSelectionChanged)
-				]
+				SAssignNew(UsdStageTreeView, STheatreUsdStageTreeView)
+				.OnPrimSelectionChanged(this, &STheatreOutliner::OnPrimSelectionChanged)
+			]
+			+SVerticalBox::Slot()
+			.AutoHeight()
+			[
+				SNew(SSeparator)
+				.Orientation(Orient_Horizontal)
+				.Thickness(1.f)
+				.ColorAndOpacity(FSlateColor(FTheatreAppStyle::Get().GetColor("Theatre.Colours.TextMuted")))
 			]
 		]
 	];

@@ -17,8 +17,11 @@ class STheatreMediaPanel : public SCompoundWidget
 {
 public:
 	SLATE_BEGIN_ARGS(STheatreMediaPanel)
-	{
-	}
+		: _Width(0.f)
+		{
+		}
+		/** Fixed panel width in Slate units; 0 = size to content. */
+		SLATE_ARGUMENT(float, Width)
 	SLATE_END_ARGS()
 
 	void Construct(const FArguments& InArgs);
