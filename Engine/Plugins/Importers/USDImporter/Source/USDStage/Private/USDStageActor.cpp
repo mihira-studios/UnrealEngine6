@@ -1371,14 +1371,6 @@ void AUsdStageActor::OnUsdObjectsChanged(const UsdUtils::FObjectChangesByPath& I
 	// If we don't have a transaction currently, then HandleTransactionStateChanged will never be called in order to eventually
 	// call HandleAccumulatedNotices, so we have no choice but to do it now. If we didn't do this, users would always need to put
 	// their Python USD changes within a UE scoped transaction to get the stage actor to actually respond
-	// [THEATRE-DIAG] THROWAWAY — transaction/drain fork probe (additive; separate from [THEATRE-SPIKE]).
-	// Proves diagnostic #3: is the live drop inside an FScopedTransaction? If GUndo is SET here, notices
-	// DEFER to transaction end (HandleTransactionStateChanged), i.e. AFTER the stack-local dispatch scope
-	// in TheatreStatics.cpp:998 destructs -> parses run at BatchId==0. If GUndo is null, they drain now.
-	UE_LOG(LogTemp, Warning, TEXT("[THEATRE-DIAG] OnUsdObjectsChanged: GUndo=%s HandleImmediately=%d -> %s"),   // [THEATRE-DIAG]
-		GUndo ? TEXT("SET(in-transaction)") : TEXT("null"), (int)GHandleNoticesImmediately,   // [THEATRE-DIAG]
-		(GHandleNoticesImmediately || !GUndo) ? TEXT("IMMEDIATE-DRAIN-now") : TEXT("DEFER-to-transaction-end"));   // [THEATRE-DIAG]
-
 	if (GHandleNoticesImmediately || !GUndo)
 	{
 		HandleAccumulatedNotices();
@@ -1396,18 +1388,6 @@ void AUsdStageActor::HandleAccumulatedNotices()
 	{
 		return;
 	}
-
-	// [THEATRE-DIAG] THROWAWAY — monotonic drain counter (additive; separate from [THEATRE-SPIKE]).
-	// THE fork discriminator: count DISTINCT HandleAccumulatedNotices calls per one bantrc drop. A drain
-	// dedups a prim to ONE parse (SortedPrimsChangedList + PrimsToUpdate are maps keyed by prim path), so
-	// the ~5 same-prim re-parses CANNOT come from one drain. If the 5 engine [THEATRE-SPIKE] mesh= logs
-	// span 5 DIFFERENT drain#, the parses are across MANY independent drains -> no single scope spans
-	// them -> batch-scope DEAD, content-stamp is the survivor. If all 5 share ONE drain# (they cannot,
-	// by the map dedup) -> a relocated scope could span them.
-	static int32 TheatreDiag_DrainCounter = 0;   // [THEATRE-DIAG]
-	const int32 TheatreDiag_ThisDrain = ++TheatreDiag_DrainCounter;   // [THEATRE-DIAG]
-	UE_LOG(LogTemp, Warning, TEXT("[THEATRE-DIAG] >>> HandleAccumulatedNotices DRAIN #%d GUndo=%s infoChanges=%d resyncChanges=%d"),   // [THEATRE-DIAG]
-		TheatreDiag_ThisDrain, GUndo ? TEXT("SET") : TEXT("null"), AccumulatedInfoChanges.Num(), AccumulatedResyncChanges.Num());   // [THEATRE-DIAG]
 
 	const UE::FUsdStage& Stage = GetOrOpenUsdStage();
 	if (!Stage)
@@ -1709,8 +1689,6 @@ void AUsdStageActor::HandleAccumulatedNotices()
 			// we'd only get that prim itself, and assume we need to spawn assets/components for it (which we
 			// really don't if it's collapsed)
 			UE::FSdfPath UnwoundPath = UsdInfoCache->GetInner().UnwindToNonCollapsedPath(PrimPath, ECollapsingType::Assets);
-			// [THEATRE-SPIKE] THROWAWAY — revert before any real commit. Drag-drop branch-D discriminator.
-			UE_LOG(LogTemp, Warning, TEXT("[THEATRE-SPIKE] resync=%s unwound=%s"), *PrimPath.GetString(), *UnwoundPath.GetString());	// [THEATRE-SPIKE]
 			EPrimUpdateType& UnwoundUpdateType = OutPrimsToUpdate.FindOrAdd(UnwoundPath);
 			UnwoundUpdateType = (EPrimUpdateType)FMath::Max((uint8)UnwoundUpdateType, (uint8)UpdateType);
 		}
@@ -1831,19 +1809,6 @@ void AUsdStageActor::HandleAccumulatedNotices()
 
 	bool bHasLoadedOrAbandonedAssets = false;
 
-	// [THEATRE-SPIKE] THROWAWAY — revert before any real commit. DENSITY LEVER: how many prims this one notice re-translates.
-	// This is the count that grows with scene density N if the drop's resync scope is broad. Pair it with the (assets) and
-	// (components) loop timers below: if that time grows in lockstep with this count across drops, the cost is C1 (render-state /
-	// re-translation scope), NOT C2 (per-asset DDC re-cook).
-	{	// [THEATRE-SPIKE]
-		int32 TheatreSpike_ResyncCount = 0;	// [THEATRE-SPIKE]
-		for (const TPair<UE::FSdfPath, EPrimUpdateType>& P : PrimsToUpdate)	// [THEATRE-SPIKE]
-		{	// [THEATRE-SPIKE]
-			if (P.Value == EPrimUpdateType::Resync) { ++TheatreSpike_ResyncCount; }	// [THEATRE-SPIKE]
-		}	// [THEATRE-SPIKE]
-		UE_LOG(LogTemp, Warning, TEXT("[THEATRE-SPIKE] primsToUpdate=%d (ofWhichResync=%d) <-- grows with scene density if broad"), PrimsToUpdate.Num(), TheatreSpike_ResyncCount);	// [THEATRE-SPIKE]
-	}	// [THEATRE-SPIKE]
-
 	RefreshStageTask.EnterProgressFrame();
 	FScopedSlowTask CleanUpAssetsTask(PrimsToUpdate.Num(), LOCTEXT("CleaningUpAssets", "Cleaning up old assets"));
 	{
@@ -1902,10 +1867,6 @@ void AUsdStageActor::HandleAccumulatedNotices()
 
 	RefreshStageTask.EnterProgressFrame();
 	FScopedSlowTask RegenerateAssetsTask(PrimsToUpdate.Num(), LOCTEXT("RegeneratingAssets", "Regenerating assets"));
-	const double TheatreSpike_RegenAssetsStart = FPlatformTime::Seconds();	// [THEATRE-SPIKE] throwaway — drop-level C2 detector
-	// [THEATRE-DIAG] THROWAWAY — how many DISTINCT prims this ONE drain regenerates (map-deduped). For the
-	// same-prim fan-out this is expected to be 1 (this drain touches the bantrc mesh prim exactly once).
-	UE_LOG(LogTemp, Warning, TEXT("[THEATRE-DIAG] DRAIN #%d RegenerateAssets over %d distinct prim(s)"), TheatreDiag_ThisDrain, PrimsToUpdate.Num());   // [THEATRE-DIAG]
 	{
 		TRACE_CPUPROFILER_EVENT_SCOPE(RegeneratingAssets);
 
@@ -1944,13 +1905,9 @@ void AUsdStageActor::HandleAccumulatedNotices()
 			bHasLoadedOrAbandonedAssets |= bThisPrimLoadedAssets;
 		}
 	}
-	// [THEATRE-SPIKE] THROWAWAY — revert before any real commit. (assets) = per-notice asset regen (LoadAssets -> cache-gated mesh
-	// build). If this dominates AND grows across drops, the derived data is re-cooking => C2. Expected on a cache HIT: small/flat.
-	UE_LOG(LogTemp, Warning, TEXT("[THEATRE-SPIKE] (assets) RegenerateAssets loop elapsedMs=%.1f"), (FPlatformTime::Seconds() - TheatreSpike_RegenAssetsStart) * 1000.0);	// [THEATRE-SPIKE]
 
 	RefreshStageTask.EnterProgressFrame();
 	FScopedSlowTask RegenerateComponentsTask(PrimsToUpdate.Num(), LOCTEXT("RegeneratingComponents", "Regenerating components"));
-	const double TheatreSpike_RegenComponentsStart = FPlatformTime::Seconds();	// [THEATRE-SPIKE] throwaway — drop-level C1 detector
 	{
 		TRACE_CPUPROFILER_EVENT_SCOPE(RegeneratingComponents);
 
@@ -1975,11 +1932,6 @@ void AUsdStageActor::HandleAccumulatedNotices()
 			TranslationContext->CompleteTasks();
 		}
 	}
-	// [THEATRE-SPIKE] THROWAWAY — revert before any real commit. (components) = per-notice component regen (UpdatePrim ->
-	// CreateComponents/UpdateComponents, ISM/HISM rebuild + RegisterComponent + render-state recreate). If this DOMINATES the drop
-	// and grows with primsToUpdate/scene density N, the cost is C1 (narrow render-state-recreation / re-translation scope is the fix;
-	// a DDC/pre-warm pivot is a RED HERRING). This runs regardless of the asset-cache hit.
-	UE_LOG(LogTemp, Warning, TEXT("[THEATRE-SPIKE] (components) RegenerateComponents loop elapsedMs=%.1f"), (FPlatformTime::Seconds() - TheatreSpike_RegenComponentsStart) * 1000.0);	// [THEATRE-SPIKE]
 
 	// Separate pass because we need to update the stage editor even if we don't have info about this prim
 	// anymore, as that's how it refreshes whenever we delete a prim
@@ -3837,10 +3789,6 @@ void AUsdStageActor::HandleTransactionStateChanged(
 	{
 		if (InTransactionState == ETransactionStateEventType::PreTransactionFinalized)
 		{
-			// [THEATRE-DIAG] THROWAWAY — marks a transaction-boundary drain (additive; not [THEATRE-SPIKE]).
-			// If the per-drop drains all appear under this branch, each drain is its own transaction end
-			// (many transactions) -> nothing but content-stamp spans them.
-			UE_LOG(LogTemp, Warning, TEXT("[THEATRE-DIAG] PreTransactionFinalized -> draining accumulated notices (transaction boundary)"));   // [THEATRE-DIAG]
 			HandleAccumulatedNotices();
 		}
 		else if (InTransactionState == ETransactionStateEventType::TransactionFinalized)

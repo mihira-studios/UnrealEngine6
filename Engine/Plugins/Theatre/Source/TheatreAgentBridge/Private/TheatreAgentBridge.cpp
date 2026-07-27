@@ -3,7 +3,6 @@
 #include "TheatreAgentBridge.h"
 #include "TheatreAgentSettings.h"
 
-
 #include "HttpServerModule.h"
 #include "IHttpRouter.h"
 #include "HttpServerRequest.h"
@@ -258,7 +257,7 @@ void FTheatreAgentBridgeModule::StartHttpServer()
 				UE_LOG(LogTheatreAgentBridge, Log, TEXT("[Theatre] dispatch %s\n%s"),
 					*Cmd, KwargsPretty.IsEmpty() ? *Body : *KwargsPretty);
 
-				FString Result = RunDispatch(Body);
+				const FString Result = RunDispatch(Body);
 
 				UE_LOG(LogTheatreAgentBridge, Log, TEXT("[Theatre] %s -> %s"),
 					*Cmd, Result.IsEmpty() ? TEXT("<empty>") : *Result);

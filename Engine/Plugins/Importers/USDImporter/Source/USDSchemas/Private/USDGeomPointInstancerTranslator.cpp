@@ -572,18 +572,11 @@ void FUsdGeomPointInstancerTranslator::UpdateComponents(USceneComponent* PointIn
 		}
 
 		// Wait on and assign results of the point instancer.
-		// [THEATRE-SPIKE] THROWAWAY — revert before any real commit. Point-instancer analogue of item (c)/(d): ISM/HISM instance-buffer
-		// rebuild (ClearInstances + AddInstances) + total instance count. Runs on the COMPONENT step regardless of the asset-cache hit.
-		// If a heavy foliage tree is a UsdGeomPointInstancer, THIS is where the density-per-instancer cost lives (grows with instances).
-		const double TheatreSpike_ApplyStart = FPlatformTime::Seconds();	// [THEATRE-SPIKE]
-		int32 TheatreSpike_TotalInstances = 0;	// [THEATRE-SPIKE]
 		for (auto& Future : Tasks)
 		{
 			TTuple<UInstancedStaticMeshComponent*, TArray<FTransform>> Result{Future.Get()};
-			TheatreSpike_TotalInstances += Result.Value.Num();	// [THEATRE-SPIKE]
 			UsdGeomPointInstancerTranslatorImpl::ApplyPointInstanceTransforms(Result.Key, Result.Value);
 		}
-		UE_LOG(LogTemp, Warning, TEXT("[THEATRE-SPIKE] (PI) PointInstancer=%s ISM instance-buffer rebuild elapsedMs=%.1f totalInstances=%d"), *PrimPath.GetString(), (FPlatformTime::Seconds() - TheatreSpike_ApplyStart) * 1000.0, TheatreSpike_TotalInstances);	// [THEATRE-SPIKE]
 	}
 }
 

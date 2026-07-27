@@ -35,6 +35,7 @@
 #include "TheatreStageSettings.h"
 #include "TimelineObjects/TheatreScene.h"
 #include "TimelineObjects/TheatreShots.h"
+#include "EngineUtils.h"
 
 
 FString UTheatreStatics::TheatreExecutePythonCmd(const FString& PythonCmd, const TArray<FPythonArg>& Args, const TMap<FString, FPythonArg>& KeyArgs)
@@ -889,6 +890,24 @@ void UTheatreStatics::EnterShotDesign(const FString& StagePath)
 {
 	TArray<FPythonArg> Args;
 	Args.Add(FPythonArg::From(StagePath));
+	
+	// Trying something similar to the add asset; assumption here is that the same multi-line compostions are
+	// happening here, similar to the add asset.
+	AUsdStageActor* Stage = nullptr;
+	for (TActorIterator<AUsdStageActor> It(GEditor->GetEditorWorldContext().World()); It; ++It)
+	{
+		Stage = *It;
+		break;
+	}
+	
+	if (!Stage) return;
+	
+	FScopedTransaction Transaction(NSLOCTEXT("Theatre", "TheatreEnterShotDesign", "Enter Shot Design"));
+	if (AUsdStageActor* MutableStage = const_cast<AUsdStageActor*>(Stage))
+	{
+		MutableStage->Modify();
+	}
+	
 	TheatreExecutePythonCmd(TEXT("enter_shot_design"), Args, TMap<FString, FPythonArg>());
 }
 
@@ -896,6 +915,24 @@ void UTheatreStatics::ExitShotDesign(const FString& StagePath)
 {
 	TArray<FPythonArg> Args;
 	Args.Add(FPythonArg::From(StagePath));
+	
+	// Trying something similar to the add asset; assumption here is that the same multi-line compostions are
+	// happening here, similar to the add asset.
+	AUsdStageActor* Stage = nullptr;
+	for (TActorIterator<AUsdStageActor> It(GEditor->GetEditorWorldContext().World()); It; ++It)
+	{
+		Stage = *It;
+		break;
+	}
+	
+	if (!Stage) return;
+	
+	FScopedTransaction Transaction(NSLOCTEXT("Theatre", "TheatreExitShotDesign", "Exit Shot Design"));
+	if (AUsdStageActor* MutableStage = const_cast<AUsdStageActor*>(Stage))
+	{
+		MutableStage->Modify();
+	}
+	
 	TheatreExecutePythonCmd(TEXT("exit_shot_design"), Args, TMap<FString, FPythonArg>());
 }
 
@@ -915,6 +952,24 @@ void UTheatreStatics::EnterShot(const FString& StagePath, const FString& ShotNam
 	TArray<FPythonArg> Args;
 	Args.Add(FPythonArg::From(StagePath));
 	Args.Add(FPythonArg::From(ShotName));
+	
+	// Trying something similar to the add asset; assumption here is that the same multi-line compostions are
+	// happening here, similar to the add asset.
+	AUsdStageActor* Stage = nullptr;
+	for (TActorIterator<AUsdStageActor> It(GEditor->GetEditorWorldContext().World()); It; ++It)
+	{
+		Stage = *It;
+		break;
+	}
+	
+	if (!Stage) return;
+	
+	FScopedTransaction Transaction(NSLOCTEXT("Theatre", "TheatreEnterShot", "Enter Shot"));
+	if (AUsdStageActor* MutableStage = const_cast<AUsdStageActor*>(Stage))
+	{
+		MutableStage->Modify();
+	}
+	
 	TheatreExecutePythonCmd(TEXT("enter_shot"), Args, TMap<FString, FPythonArg>());
 }
 
@@ -926,6 +981,24 @@ void UTheatreStatics::ExitShot(const FString& StagePath, const FString& ShotName
 	Args.Add(FPythonArg::From(MasterStart));
 	Args.Add(FPythonArg::From(ShotStart));
 	Args.Add(FPythonArg::From(ShotEnd));
+	
+	// Trying something similar to the add asset; assumption here is that the same multi-line compostions are
+	// happening here, similar to the add asset.
+	AUsdStageActor* Stage = nullptr;
+	for (TActorIterator<AUsdStageActor> It(GEditor->GetEditorWorldContext().World()); It; ++It)
+	{
+		Stage = *It;
+		break;
+	}
+	
+	if (!Stage) return;
+	
+	FScopedTransaction Transaction(NSLOCTEXT("Theatre", "TheatreExitShot", "Exit Shot"));
+	if (AUsdStageActor* MutableStage = const_cast<AUsdStageActor*>(Stage))
+	{
+		MutableStage->Modify();
+	}
+	
 	TheatreExecutePythonCmd(TEXT("exit_shot"), Args, TMap<FString, FPythonArg>());
 }
 
