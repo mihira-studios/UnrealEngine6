@@ -27,7 +27,8 @@ public class TheatreAgentBridge : ModuleRules
 				"HTTPServer",
 				"Sockets",
 				"Theatre",
-				"PythonScriptPlugin"
+				"PythonScriptPlugin",
+				"TheatreMeshTranslator"   // FTheatreMeshDispatchBatchScope around the /exec dispatch
 			}
 		);
 	}

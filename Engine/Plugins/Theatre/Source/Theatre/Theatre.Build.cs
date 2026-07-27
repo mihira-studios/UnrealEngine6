@@ -63,7 +63,8 @@ public class Theatre : ModuleRules
 				"CinematicCamera",
 				"GameplayTags",
 				"MotionWarping",
-				"VCamCore"
+				"VCamCore",
+				"TheatreMeshTranslator"   // FTheatreMeshDispatchBatchScope around the Python dispatch funnel
 				// ... add private dependencies that you statically link with here ...
 			}
 			);

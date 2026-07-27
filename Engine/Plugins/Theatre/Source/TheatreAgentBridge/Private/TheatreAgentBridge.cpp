@@ -3,6 +3,8 @@
 #include "TheatreAgentBridge.h"
 #include "TheatreAgentSettings.h"
 
+#include "TheatreGeomMeshMemoStore.h"
+
 #include "HttpServerModule.h"
 #include "IHttpRouter.h"
 #include "HttpServerRequest.h"
@@ -257,7 +259,15 @@ void FTheatreAgentBridgeModule::StartHttpServer()
 				UE_LOG(LogTheatreAgentBridge, Log, TEXT("[Theatre] dispatch %s\n%s"),
 					*Cmd, KwargsPretty.IsEmpty() ? *Body : *KwargsPretty);
 
-				const FString Result = RunDispatch(Body);
+				// Mesh-translator batch scope around the synchronous dispatch, exactly as
+				// UTheatreStatics::ExecPythonCommandEx does: the agent's add/duplicate/delete drives the
+				// same ~5 payload-fan-out re-parses, which this scope collapses to one and then purges.
+				// Constructed on the game thread (here, inside the AsyncTask) where the notices resolve.
+				FString Result;
+				{
+					FTheatreMeshDispatchBatchScope MeshBatchScope;
+					Result = RunDispatch(Body);
+				}
 
 				UE_LOG(LogTheatreAgentBridge, Log, TEXT("[Theatre] %s -> %s"),
 					*Cmd, Result.IsEmpty() ? TEXT("<empty>") : *Result);

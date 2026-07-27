@@ -3,6 +3,8 @@
 
 #include "TheatreStatics.h"
 
+#include "TheatreGeomMeshMemoStore.h"
+
 #include "IPythonScriptPlugin.h"
 #include "PythonScriptTypes.h"
 #include "USDStageActor.h"
@@ -987,7 +989,14 @@ FString UTheatreStatics::TheatreExecutePythonCmd_Internal(const FString& PythonC
 	FPythonCommandEx CmdEx;
 	CmdEx.Command = Cmd;
 	CmdEx.ExecutionMode = EPythonCommandExecutionMode::EvaluateStatement;
-	
+
+	// Mesh-translator batch scope. This synchronous dispatch (add / duplicate / delete) mutates the
+	// USD stage, which drives the AUsdStageActor's ~5 payload-fan-out re-parses of the same mesh. Under
+	// this scope those re-parses share one BatchId, so the mesh-translator memo collapses them to a
+	// single parse and purges its entries when the scope tears down. Save/restore handles a re-entrant
+	// SlowTask-pumped dispatch. Inert outside a Theatre mesh drop.
+	FTheatreMeshDispatchBatchScope MeshBatchScope;
+
 	const bool bSuccess = IPythonScriptPlugin::Get()->ExecPythonCommandEx(CmdEx);
 	if (!bSuccess)
 	{

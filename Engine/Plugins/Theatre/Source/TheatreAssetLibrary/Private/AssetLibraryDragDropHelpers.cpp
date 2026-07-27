@@ -51,8 +51,6 @@ void FAssetLibraryDataDragDropOp::Init(TArrayView<TSharedPtr<FTheatreAsset>> InD
 	TArray<FAssetData> DraggedAssets;
 	TArray<FString> DraggedPackagePaths;
 
-	Stage = UnrealUSDWrapper::OpenStage(*DraggedItems[0]->SourceFile.FilePath, EUsdInitialLoadSet::LoadAll, false, false);
-
 	FAssetDragDropOp::Init(MoveTemp(DraggedAssets), MoveTemp(DraggedPackagePaths), nullptr);
 }
 

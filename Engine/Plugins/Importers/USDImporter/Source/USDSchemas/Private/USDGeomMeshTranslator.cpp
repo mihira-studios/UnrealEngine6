@@ -30,6 +30,8 @@
 #include "Engine/Level.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/World.h"
+#include "Components/StaticMeshComponent.h"	// [THEATRE-SPIKE] throwaway — for (d) component ref-count; revert with the spike
+#include "UObject/UObjectIterator.h"	// [THEATRE-SPIKE] throwaway — for (d) component ref-count; revert with the spike
 #include "HAL/IConsoleManager.h"
 #include "Interfaces/ITargetPlatform.h"
 #include "Interfaces/ITargetPlatformManagerModule.h"
@@ -660,6 +662,8 @@ namespace UsdGeomMeshTranslatorImpl
 		if (Context.UsdAssetCache)
 		{
 			StaticMesh = Context.UsdAssetCache->GetOrCreateCachedAsset<UStaticMesh>(PrefixedAssetHash, DesiredName, Context.ObjectFlags, &bOutIsNew);
+			// [THEATRE-SPIKE] THROWAWAY — revert before any real commit. Drag-drop branch-D discriminator.
+			UE_LOG(LogTemp, Warning, TEXT("[THEATRE-SPIKE] mesh=%s share=%d newBuild=%d hash=%s"), *DesiredName, (int)Context.bShareAssetsForIdenticalPrims, (int)bOutIsNew, *PrefixedAssetHash);	// [THEATRE-SPIKE]
 		}
 
 		if (StaticMesh && bHasValidMeshDescription && bOutIsNew)
@@ -730,7 +734,13 @@ namespace UsdGeomMeshTranslatorImpl
 		check(RunningPlatform);
 
 		const FStaticMeshLODSettings& LODSettings = RunningPlatform->GetStaticMeshLODSettings();
+		// [THEATRE-SPIKE] THROWAWAY — revert before any real commit. Item (b): RenderData/Nanite derived-data build (DDC).
+		// Only executes when the build task chain runs (bIsNew==true, i.e. a cache MISS). If this logs on a re-drop of an
+		// already-cached mesh, the derived data is being re-cooked despite the shared object => C2. If it is ABSENT on
+		// re-drops (expected), C2 is ruled out for that mesh.
+		const double TheatreSpike_CacheStart = FPlatformTime::Seconds();	// [THEATRE-SPIKE]
 		StaticMesh.GetRenderData()->Cache(RunningPlatform, &StaticMesh, LODSettings);
+		UE_LOG(LogTemp, Warning, TEXT("[THEATRE-SPIKE] (b) RenderData->Cache mesh=%s elapsedMs=%.1f"), *StaticMesh.GetName(), (FPlatformTime::Seconds() - TheatreSpike_CacheStart) * 1000.0);	// [THEATRE-SPIKE]
 #else
 		if (LODIndexToMeshDescription.Num() == 0)
 		{
@@ -1559,9 +1569,27 @@ void FBaseBuildStaticMeshTaskChain::SetupTasks()
 		ESchemaTranslationLaunchPolicy::Sync,
 		[this]()
 		{
+			// [THEATRE-SPIKE] THROWAWAY — revert before any real commit. Items (c)+(d): render-state recreation cost.
+			// NOTE (proven by static analysis of FBuildStaticMeshTaskChain::SetupTasks + FUsdSchemaTranslatorTaskChain::Execute):
+			// this whole task only runs when the first chain task returned bIsNew==true (a cache MISS). On a cache-HIT re-drop the
+			// chain halts before this, so NONE of this fires. If these lines DO appear on drops 2-3, the hit path is re-running the
+			// per-asset render-state recreate => brief's C1 as located is real. Expected: they only appear on the first (miss) drop.
+			int32 TheatreSpike_RefCount = 0;	// [THEATRE-SPIKE]
+			for (TObjectIterator<UStaticMeshComponent> It; It; ++It)	// [THEATRE-SPIKE]
+			{	// [THEATRE-SPIKE]
+				if (It->GetStaticMesh() == StaticMesh)	// [THEATRE-SPIKE] (d) components already referencing this shared mesh
+				{	// [THEATRE-SPIKE]
+					++TheatreSpike_RefCount;	// [THEATRE-SPIKE]
+				}	// [THEATRE-SPIKE]
+			}	// [THEATRE-SPIKE]
+			const double TheatreSpike_PreBuildStart = FPlatformTime::Seconds();	// [THEATRE-SPIKE]
+
 			RecreateRenderStateContextPtr = MakeShared<FStaticMeshComponentRecreateRenderStateContext>(StaticMesh, true, true);
 
 			UsdGeomMeshTranslatorImpl::PreBuildStaticMesh(*StaticMesh);
+
+			// (c) = RecreateRenderStateContext ctor + PreBuildStaticMesh (ReleaseResources + ReleaseResourcesFence.Wait).
+			UE_LOG(LogTemp, Warning, TEXT("[THEATRE-SPIKE] (c) PreBuild+RecreateRenderState mesh=%s elapsedMs=%.1f (d) refComponents=%d"), *StaticMesh->GetName(), (FPlatformTime::Seconds() - TheatreSpike_PreBuildStart) * 1000.0, TheatreSpike_RefCount);	// [THEATRE-SPIKE]
 
 			return true;
 		}
