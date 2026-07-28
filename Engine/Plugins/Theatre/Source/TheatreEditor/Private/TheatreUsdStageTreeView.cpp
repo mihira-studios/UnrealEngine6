@@ -13,7 +13,9 @@
 #include "Widgets/Images/SImage.h"
 #include "Widgets/Input/SButton.h"
 #include "Widgets/Input/SCheckBox.h"
+#include "Widgets/Layout/SBox.h"
 #include "Widgets/Layout/SScrollBar.h"
+#include "Widgets/SBoxPanel.h"
 #include "Widgets/STheatreOutlineRow.h"
 #include "Widgets/SToolTip.h"
 #include "Widgets/Text/STextBlock.h"
@@ -192,15 +194,50 @@ namespace TheatreUsdStageTreeViewPrivate
 // construction time is therefore stale forever. FTheatreVmTreeItem itself deliberately holds
 // nothing but structural identity (see TheatreVmTreeBinder.h).
 //
-// Two eagerly-read exceptions remain, both matching upstream (9089689) and both recorded here
-// rather than silently accepted:
+// Two eagerly-read exceptions remain, both matching upstream (9089689). They are a KNOWN
+// BEHAVIOUR GAP, not a safe optimisation. An earlier revision of this comment justified them
+// with "own name, parent name and TypeName are effectively immutable per node ID" — that
+// rationale is FALSE for the two names:
+//   - Name is an explicitly signalled, mutable field (TheatreVm::ENodeField::Name,
+//     TheatreVmTypes.h), and EChangeType::NodeRenamed is emitted straight from the notice path
+//     (TheatreVmReconciler.cpp — both the same-parent rename arm and the pass-2 ordinal-matched
+//     arm). That is independent of this module's RequestRename, which ships DISABLED (no
+//     rename_prim atomic, RISK-4), so a rename driven from OUTSIDE the editor UI — a Python
+//     atomic, the agent, another DCC writing the layer — arrives here with nothing in-editor
+//     having initiated it.
+//   - TypeName, by contrast, genuinely IS immutable per node ID: identity never survives a type
+//     change, which the reconciler turns into an honest remove+add under a FRESH id (the
+//     (parent, name, type) invariant, ADR-04; see DeltaCompareFields' own note on why TypeName
+//     is excluded from the field diff). The row is therefore regenerated, so the eager reads
+//     below are correct for the TypeName-keyed arms — and only for those.
+//
+// The two exceptions:
 //   1. Icon/IconColor. STheatreOutlineRow's Icon is a SLATE_ARGUMENT(const FSlateBrush*), not a
-//      SLATE_ATTRIBUTE, so the icon is necessarily fixed at row construction. Its inputs (own
-//      name, parent name, TypeName) are effectively immutable per node ID, so this matches
-//      upstream behaviour. Widening STheatreOutlineRow's argument macros is out of scope — it is
-//      a shared widget also consumed by the timeline and take rows — so this is a FOLLOW-UP.
+//      SLATE_ATTRIBUTE, and its IconColor SLATE_ATTRIBUTE is .Get()-flattened inside the widget
+//      at construction — so both are pinned when the row is built.
 //   2. The payload-checkbox-vs-count-badge choice below (IsCategoryFolder), likewise keyed on
 //      the node's own name and likewise decided once at construction.
+// NET REAL BEHAVIOUR on a rename: the Label_Lambda re-resolves per paint, so THE LABEL DOES
+// UPDATE — but the icon, the icon colour and the trailing-widget choice DO NOT. Renaming
+// chr -> characters leaves the row showing the people icon and a child-count badge where a
+// payload checkbox belongs; renaming foo -> chr never gains either. Descendants fare worse: each
+// child's icon is keyed on its PARENT's name, and a rename records one change for the renamed
+// node alone (descendants get path remaps, no per-node record) — and the binder no-ops the
+// record either way.
+//
+// NOT FIXED HERE. The fix requires STheatreOutlineRow's Icon widened from SLATE_ARGUMENT to
+// SLATE_ATTRIBUTE and its IconColor attribute actually forwarded instead of flattened. That
+// widget lives in TheatreSlateStyle and is shared with the deliberately scope-frozen timeline
+// and take rows, so widening it is out of scope for this change and stays a FOLLOW-UP — the same
+// follow-up BuildVisibilityWidget's eager has-visibility-attr read defers to below.
+// Direction for whoever picks it up: alongside the widening, drive the badge-vs-checkbox mutual
+// exclusion from a Visibility_Lambda over a freshly re-resolved IsCategoryFolder(FindNode(Id)) on
+// both widgets rather than choosing one at construction, using EVisibility::Hidden and NOT
+// Collapsed so the "P" column keeps its width — the identical trick BuildPayloadWidget already
+// documents below. Two wrinkles that direction glosses over: the "P" SBox takes a single child,
+// so the two widgets need an SOverlay (or equivalent) to coexist; and the widening alone is
+// insufficient, because STheatreOutlineRow only builds its icon slot AT ALL when the Icon
+// argument is non-null at construction time.
 //
 // This row also replaces the pre-migration FTheatreUsdTreeViewColumn subclasses
 // (FTheatreUsdStageNameColumn/PayloadColumn/VisibilityColumn): those cast their tree item to
