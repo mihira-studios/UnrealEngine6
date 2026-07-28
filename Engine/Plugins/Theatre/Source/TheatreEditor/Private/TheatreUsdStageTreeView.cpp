@@ -8,6 +8,7 @@
 #include "TheatreUsdStageVm.h"
 
 #include "Framework/Commands/UICommandList.h"
+#include "ScopedTransaction.h"
 #include "Styling/AppStyle.h"
 #include "Widgets/Images/SImage.h"
 #include "Widgets/Input/SButton.h"
@@ -313,7 +314,11 @@ private:
 	{
 		TWeakPtr<FTheatreUsdStageVm> WeakStore = StoreWeak;
 		TSharedPtr<FTheatreVmTreeItem> RowItem = Item;
-		const ISlateStyle& Style = FTheatreAppStyle::Get();
+		// NOT named "Style": this method lives on the STableRow subclass, whose base declares a
+		// member `const FTableRowStyle* Style`. A local named Style shadows it, and C4458 is an
+		// ERROR here — it only surfaces when adaptive-unity pulls this file out of the unity blob
+		// (i.e. on any edit to it), so the shadow sat latent until then.
+		const ISlateStyle& AppStyle = FTheatreAppStyle::Get();
 
 		return SNew(STextBlock)
 			// Live, unlike 9089689's eagerly-computed FText::AsNumber: under MVVM neither FieldsChanged
@@ -333,8 +338,8 @@ private:
 					}
 					return FText::GetEmpty();
 				})
-			.Font(Style.GetFontStyle("Theatre.Font.Body"))
-			.ColorAndOpacity(FSlateColor(Style.GetColor("Theatre.Colours.TextSecondary")));
+			.Font(AppStyle.GetFontStyle("Theatre.Font.Body"))
+			.ColorAndOpacity(FSlateColor(AppStyle.GetColor("Theatre.Colours.TextSecondary")));
 	}
 
 	// Deliberately the engine SCheckBox, not a themed icon toggle — there's no Theatre icon pair
@@ -444,7 +449,35 @@ private:
 						{
 							if (const TheatreVm::FNodeSnapshot* Snapshot = Store->FindNode(RowItem->Id))
 							{
-								Store->SetVisibility(RowItem->Id, !Snapshot->bComputedVisible);
+								// Read out BEFORE the transaction opens: SetVisibility rewrites snapshots
+								// and broadcasts synchronously, so Snapshot must not be read across it.
+								const FName PrimName = Snapshot->Name;
+								const bool bNewVisible = !Snapshot->bComputedVisible;
+
+								// UNDO RESTORED (parity with 9089689, which wrapped the equivalent
+								// FTheatreUsdPrimViewModel::ToggleVisibility in this same transaction; the
+								// wrapper was lost when this row was re-authored against the VM snapshot).
+								// This works even though the panel never touches USD: SetVisibility authors
+								// via MakeVisible/MakeInvisible in the sync layer, and the USD stage actor's
+								// UUsdTransactor records edits from ANY writer to the stage's layers — it is
+								// driven by a TfNotice registration on UsdNotice::ObjectsChanged
+								// (FUsdListenerImpl::Register), not by stage-actor entry points.
+								// UUsdTransactor::Update early-returns on !GUndo, so with no transaction
+								// open here the edit is silently dropped from the undo buffer. Two
+								// preconditions, both currently held: SetVisibility authors synchronously
+								// (direct C++, no Python hop — notices land before it returns), and nothing
+								// on that path calls FScopedBlockNotices (ADR-07 forbids it).
+								FScopedTransaction Transaction(FText::Format(
+									LOCTEXT("VisibilityTransaction", "Toggle Visibility of prim '{0}'"),
+									FText::FromName(PrimName)));
+
+								if (!Store->SetVisibility(RowItem->Id, bNewVisible))
+								{
+									// Refused/no-op (store not Live, node gone, no attached stage): nothing
+									// was authored, so no notice fired and the transactor recorded nothing.
+									// Cancel instead of leaving an empty entry on the undo stack.
+									Transaction.Cancel();
+								}
 							}
 						}
 					}
