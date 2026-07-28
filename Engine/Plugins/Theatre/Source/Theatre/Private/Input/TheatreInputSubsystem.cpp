@@ -21,7 +21,12 @@
 #include "Modules/ModuleManager.h"
 #include "Editor.h"
 #include "LevelEditorViewport.h"
+#include "Selection.h"
 #include "Containers/Ticker.h"
+
+// Diagnostics for the gamepad->selection->camera-handler chain. This path is silent when it
+// fails (a bind can succeed against a bus that never broadcasts), so each link logs once.
+DEFINE_LOG_CATEGORY_STATIC(LogTheatreInput, Display, All);
 
 // Deselect and reselect the camera after changing this value.
 static TAutoConsoleVariable<int32> CVarCameraLayout(
@@ -87,6 +92,22 @@ FCameraInputHandlerBase::~FCameraInputHandlerBase()
 
 void FCameraInputHandlerBase::Tick(const float DeltaTime, FSlateApplication& SlateApp, TSharedRef<ICursor> Cursor)
 {
+	// Is the handler being ticked, is its actor still alive, and did any analog value land in the
+	// accumulators? Throttled to 1/sec.
+	{
+		static double LastTickLogTime = 0.0;
+		const double Now = FPlatformTime::Seconds();
+		if (Now - LastTickLogTime > 1.0)
+		{
+			LastTickLogTime = Now;
+			UE_LOG(LogTheatreInput, Display,
+				TEXT("[tick] actorValid=%d dt=%.4f move=(%.3f,%.3f,%.3f) cam=(%.3f,%.3f,%.3f)"),
+				Actor.IsValid() ? 1 : 0, DeltaTime,
+				MovementInput.X, MovementInput.Y, MovementInput.Z,
+				CameraInput.X, CameraInput.Y, CameraInput.Z);
+		}
+	}
+
 	if (Actor.IsValid())
 	{
 		// Let subclass accumulate held-key inputs before we apply everything
@@ -532,19 +553,29 @@ void UTheatreInputSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 
 	FSlateApplication::Get().RegisterInputPreProcessor(InputListener);
 
-	//Register with level editor to listen to selection events
-	if (FLevelEditorModule* LevelEditor = FModuleManager::GetModulePtr<FLevelEditorModule>("LevelEditor"))
-	{
-		LevelEditor->OnActorSelectionChanged().AddUObject(this, &UTheatreInputSubsystem::OnActorSelectionChanged);
-	}
+	// Listen on the engine-level selection set, NOT the Level Editor's bus. FLevelEditorModule is
+	// a dependency of this module, so GetModulePtr("LevelEditor") is non-null and the old bind
+	// below succeeded silently — but the standalone Theatre shell never boots the Level Editor UI,
+	// so OnActorSelectionChanged() never broadcast there. The per-camera input handler was
+	// therefore never spawned, analog events fanned into an empty processor array, and the gamepad
+	// looked dead. USelection::SelectionChangedEvent fires in both hosts: FTheatreSelectionBridge
+	// binds the shell's UTypedElementSelectionSet onto GEditor->GetSelectedActors(), which is what
+	// makes SelectActor register there at all.
+	SelectionChangedHandle = USelection::SelectionChangedEvent.AddUObject(
+		this, &UTheatreInputSubsystem::OnEditorSelectionChanged);
+
+	const TSharedPtr<GenericApplication> PlatformApp = FSlateApplication::Get().GetPlatformApplication();
+	UE_LOG(LogTheatreInput, Display,
+		TEXT("[init] pre-processor registered, bound to USelection::SelectionChangedEvent (handle valid=%d), gamepadAttached=%d"),
+		SelectionChangedHandle.IsValid() ? 1 : 0,
+		(PlatformApp.IsValid() && PlatformApp->IsGamepadAttached()) ? 1 : 0);
 }
 
 void UTheatreInputSubsystem::Deinitialize()
 {
-	if (FLevelEditorModule* LevelEditor = FModuleManager::GetModulePtr<FLevelEditorModule>("LevelEditor"))
-	{
-		LevelEditor->OnActorSelectionChanged().RemoveAll(this);
-	}
+	// Static event — it outlives this subsystem, so an unbind here is mandatory, not hygiene.
+	USelection::SelectionChangedEvent.Remove(SelectionChangedHandle);
+	SelectionChangedHandle.Reset();
 
 	if (AUsdStageActor* Stage = ObservedStageActor.Get())
 	{
@@ -558,6 +589,48 @@ void UTheatreInputSubsystem::Deinitialize()
 	Super::Deinitialize();
 }
 
+void UTheatreInputSubsystem::OnEditorSelectionChanged(UObject* SelectionObject)
+{
+	if (!GEditor)
+	{
+		return;
+	}
+
+	USelection* SelectedActors = GEditor->GetSelectedActors();
+	if (!SelectedActors)
+	{
+		return;
+	}
+
+	// Accept EITHER the actor or the component selection set. UUnrealEdEngine::NoteSelectionChange()
+	// broadcasts on GetSelectedComponents() whenever any component is selected and only falls back
+	// to GetSelectedActors() when none is (EditorSelectUtils.cpp) — and Theatre's shell viewport
+	// always selects the hit component alongside the actor, because the outliner maps viewport
+	// selection back to USD prims via the SELECTED COMPONENTS. Filtering to the actor set alone
+	// therefore drops every viewport click. Anything else (e.g. content-browser object selection)
+	// is ignored: we only ever read the actor set below.
+	const bool bIsActorSet = (SelectionObject == SelectedActors);
+	const bool bIsComponentSet = (SelectionObject == GEditor->GetSelectedComponents());
+
+	if (!bIsActorSet && !bIsComponentSet)
+	{
+		UE_LOG(LogTheatreInput, Verbose, TEXT("[selection] ignored broadcast from '%s' (neither actor nor component set)"),
+			SelectionObject ? *SelectionObject->GetName() : TEXT("<null>"));
+		return;
+	}
+
+	TArray<UObject*> SelectedObjects;
+	SelectedActors->GetSelectedObjects(AActor::StaticClass(), SelectedObjects);
+
+	UE_LOG(LogTheatreInput, Display, TEXT("[selection] via %s set -> %d actor(s), first='%s' class='%s'"),
+		bIsActorSet ? TEXT("actor") : TEXT("component"),
+		SelectedObjects.Num(),
+		SelectedObjects.Num() > 0 ? *SelectedObjects[0]->GetName() : TEXT("<none>"),
+		SelectedObjects.Num() > 0 ? *SelectedObjects[0]->GetClass()->GetName() : TEXT("<none>"));
+
+	OnActorSelectionChanged(SelectedObjects, /*bForceRefresh*/ false);
+}
+
 void UTheatreInputSubsystem::OnActorSelectionChanged(const TArray<UObject*>& Selection, bool)
 {
 	UnregisterInputProcessor(SelectionInputProcessor);
@@ -565,7 +638,14 @@ void UTheatreInputSubsystem::OnActorSelectionChanged(const TArray<UObject*>& Sel
 
 	if (Selection.Num() != 1)
 	{
+		UE_LOG(LogTheatreInput, Display, TEXT("[handler] no handler: expected exactly 1 selected actor, got %d"), Selection.Num());
 		return;
+	}
+
+	if (!Selection[0]->IsA<ACineCameraActor>())
+	{
+		UE_LOG(LogTheatreInput, Display, TEXT("[handler] no handler: '%s' is a '%s', not an ACineCameraActor"),
+			*Selection[0]->GetName(), *Selection[0]->GetClass()->GetName());
 	}
 
 	if (Selection[0]->IsA<ACineCameraActor>())
@@ -581,6 +661,9 @@ void UTheatreInputSubsystem::OnActorSelectionChanged(const TArray<UObject*>& Sel
 			SelectionInputProcessor = MakeShared<FCameraInputHandler_LayoutB>(SelectedCameraActor.Get());
 		}
 		RegisterInputProcessor(SelectionInputProcessor);
+
+		UE_LOG(LogTheatreInput, Display, TEXT("[handler] camera input handler spawned for '%s' (layout %d)"),
+			*Selection[0]->GetName(), Layout);
 
 		// Remember the camera by prim path (this survives the resync that destroys the actor
 		// pointer above) and make sure we're listening for resyncs on the current stage so we can
@@ -733,6 +816,23 @@ void FTheatreInputListener::Tick(const float DeltaTime, FSlateApplication& Slate
 
 bool FTheatreInputListener::HandleKeyDownEvent(FSlateApplication& SlateApp, const FKeyEvent& InKeyEvent)
 {
+	// Partitions "no gamepad reaches Slate at all" from "analog specifically is being dropped":
+	// gamepad BUTTONS arrive through this path, analog sticks through HandleAnalogInputEvent.
+	// Throttled to 1/sec. Keyboard keys log here too — that only confirms the probe is live.
+	{
+		static double LastKeyLogTime = 0.0;
+		const double Now = FPlatformTime::Seconds();
+		if (Now - LastKeyLogTime > 1.0)
+		{
+			LastKeyLogTime = Now;
+			UE_LOG(LogTheatreInput, Display, TEXT("[key] key='%s' isGamepad=%d userIndex=%d deviceId=%d"),
+				*InKeyEvent.GetKey().ToString(),
+				InKeyEvent.GetKey().IsGamepadKey() ? 1 : 0,
+				static_cast<int32>(InKeyEvent.GetUserIndex()),
+				InKeyEvent.GetInputDeviceId().GetId());
+		}
+	}
+
 	for (auto InputProcessor : InputProcessors)
 	{
 		if (InputProcessor->HandleKeyDownEvent(SlateApp, InKeyEvent))
@@ -789,6 +889,22 @@ bool FTheatreInputListener::HandleKeyUpEvent(FSlateApplication& SlateApp, const 
 
 bool FTheatreInputListener::HandleAnalogInputEvent(FSlateApplication& SlateApp, const FAnalogInputEvent& InAnalogInputEvent)
 {
+	// Does Slate deliver gamepad analog to pre-processors in this host at all? Throttled to 1/sec
+	// and gated on a real stick deflection so a resting controller doesn't flood the log.
+	if (FMath::Abs(InAnalogInputEvent.GetAnalogValue()) > 0.1f)
+	{
+		static double LastAnalogLogTime = 0.0;
+		const double Now = FPlatformTime::Seconds();
+		if (Now - LastAnalogLogTime > 1.0)
+		{
+			LastAnalogLogTime = Now;
+			UE_LOG(LogTheatreInput, Display, TEXT("[analog] key='%s' value=%.3f -> %d registered processor(s)"),
+				*InAnalogInputEvent.GetKey().ToString(),
+				InAnalogInputEvent.GetAnalogValue(),
+				InputProcessors.Num());
+		}
+	}
+
 	for (auto InputProcessor : InputProcessors)
 	{
 		if (InputProcessor->HandleAnalogInputEvent(SlateApp, InAnalogInputEvent))

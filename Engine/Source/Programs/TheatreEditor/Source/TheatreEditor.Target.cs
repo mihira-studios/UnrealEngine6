@@ -121,6 +121,32 @@ public class TheatreEditorTarget : TargetRules
 			"ChaosMover",
 			"VirtualCamera",
 			"VirtualCameraCore",
+
+			// Companion-app VCam prerequisites (iPad/phone driving a cine camera):
+			//   RemoteSession = the device connection + touch/transport; LiveLink = the
+			//   ARKit tracking-data stream. Both are EnabledByDefault=false engine plugins,
+			//   so this explicit program allowlist MUST list them or they never compile into
+			//   Theatre.exe (descriptor-only enable fails to load at PreInit). Mirrored as
+			//   hard requirements in Theatre.uplugin's Plugins[].
+			//   NOTE: enabling != functional. VCam's device workflow still needs a live test
+			//   in this editor-world shell (no PlayerController, EWorldType::Editor).
+			//   RemoteSession is an Experimental plugin.
+			"RemoteSession",
+			"LiveLink",
+
+			// Windows gamepad support. XInput is NOT built into FWindowsApplication any more -
+			// FWindowsApplication::IsGamepadAttached() only iterates ExternalInputDevices, which
+			// are created from IInputDeviceModule modular features on the first
+			// PollGameDeviceState. The sole provider on Win64 is this plugin, and although it is
+			// EnabledByDefault=true, its descriptor gates Programs via SupportedPrograms /
+			// Modules[].ProgramAllowList - which listed ONLY LiveLinkHub. TheatreEditor is a
+			// Program target, so the module was never built or registered here: zero external
+			// input devices, gamepadAttached=0, and not one gamepad key or analog event ever
+			// reached Slate (keyboard still worked - that is Win32 messages, not a plugin).
+			// Requires the matching TheatreEditor entries added to
+			// Engine/Plugins/Runtime/Windows/XInputDevice/XInputDevice.uplugin - an ENGINE file,
+			// so re-apply both halves after any engine upgrade.
+			"XInputDevice",
 		});
 
 		// Lumen / RTGI and the rest of the deferred renderer are part of the core
