@@ -133,6 +133,15 @@ namespace TheatreVmReconcilerImpl
 			Snapshot.bIsCamera = Read.bIsCamera;
 			Delta |= ENodeField::IsCamera;
 		}
+		if (Snapshot.bIsXformable != Read.bIsXformable)
+		{
+			// Defensive only, same reasoning as bIsCamera: identity requires type equality
+			// (pass-1/pass-2 both match on (parent, name, type) — ADR-04), so a matched node's
+			// Xformable-ness cannot change. Emitted rather than silently refreshed so the field
+			// does not become another bHasVisibilityAttr (snapshot-refreshed, never signalled).
+			Snapshot.bIsXformable = Read.bIsXformable;
+			Delta |= ENodeField::IsXformable;
+		}
 		if (Snapshot.bHasVisibilityAttr != Read.bHasVisibilityAttr)
 		{
 			// Snapshot-only refresh — no ENodeField maps to imageable-ness.
@@ -219,6 +228,7 @@ namespace TheatreVmReconcilerImpl
 		Snapshot.bComputedVisible = Read.bComputedVisible;
 		Snapshot.bHasVisibilityAttr = Read.bHasVisibilityAttr;
 		Snapshot.bIsCamera = Read.bIsCamera;
+		Snapshot.bIsXformable = Read.bIsXformable;
 		Snapshot.bIsPseudoRoot = Read.Path == TEXT("/");
 
 		Ctx.Tree.PathToId.Add(Read.Path, Id);

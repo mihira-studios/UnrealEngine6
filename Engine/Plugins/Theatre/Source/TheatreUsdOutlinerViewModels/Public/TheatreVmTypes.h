@@ -23,6 +23,8 @@ namespace TheatreVm
 		PayloadLoaded   = 1 << 3,
 		ComputedVisible = 1 << 4,   // resolved (inherited) visibility — what the eye icon shows
 		IsCamera        = 1 << 5,
+		IsXformable     = 1 << 6,   // prim.IsA("Xformable") — abstract base schema, so TypeName
+		                            // cannot answer it; drives the category-folder count badge
 		All             = 0xFFFF
 	};
 	ENUM_CLASS_FLAGS(ENodeField)
@@ -40,6 +42,7 @@ namespace TheatreVm
 		bool     bComputedVisible = true;
 		bool     bHasVisibilityAttr = false;  // UsdGeomImageable-derived
 		bool     bIsCamera = false;           // prim.IsA("Camera") — timeline consumer need
+		bool     bIsXformable = false;        // prim.IsA("Xformable") — outliner count-badge need
 		bool     bIsPseudoRoot = false;
 	};
 

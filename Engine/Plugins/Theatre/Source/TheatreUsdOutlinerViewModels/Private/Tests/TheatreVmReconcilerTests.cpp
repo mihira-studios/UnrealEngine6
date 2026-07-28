@@ -88,6 +88,27 @@ namespace TheatreVmTest
 	using TheatreVm::FChange;	 // unity-build ambiguity guard vs the engine's global ::FChange (see TheatreVmReconciler.cpp)
 	using FPrimRead = ITheatreVmPrimSource::FPrimRead;
 
+	// Mirrors real UsdGeomXformable inheritance for the type tokens these tests use.
+	// Xform/Mesh/Sphere/Camera/SkelRoot/DistantLight/SphereLight/RectLight all derive from
+	// UsdGeomXformable; Scope derives from UsdGeomImageable directly and is NOT Xformable;
+	// a typeless prim is not Xformable. This distinction is the entire reason the field
+	// exists — the category folders themselves are Scopes, their placed-asset children
+	// are Xformables, and only the latter are counted.
+	//
+	// Chains verified against the engine's own bundled USD headers
+	// (Engine/Plugins/Runtime/USDCore/.../include/pxr/usd/): Sphere→Gprim→Boundable→Xformable,
+	// Mesh→PointBased→Gprim→Boundable→Xformable, Camera→Xformable, SkelRoot→Boundable→Xformable,
+	// DistantLight→NonboundableLightBase→Xformable, Sphere/RectLight→BoundableLightBase→
+	// Boundable→Xformable, Scope→Imageable (stops there).
+	static bool IsXformableTestType(const FString& Type)
+	{
+		static const TSet<FString> XformableTypes = {
+			TEXT("Xform"), TEXT("Mesh"), TEXT("Sphere"), TEXT("Camera"), TEXT("SkelRoot"),
+			TEXT("DistantLight"), TEXT("SphereLight"), TEXT("RectLight")
+		};
+		return XformableTypes.Contains(Type);
+	}
+
 	/**
 	 * Synthetic prim source. Insertion order == stage order (tests add parents before
 	 * children). All path handling is case-sensitive, matching the production index.
@@ -109,6 +130,7 @@ namespace TheatreVmTest
 			Read.bComputedVisible = bVisible;
 			Read.bHasVisibilityAttr = !Type.IsEmpty();
 			Read.bIsCamera = Type == TEXT("Camera");
+			Read.bIsXformable = IsXformableTestType(Type);
 			Order.Add(Path);
 			Prims.Add(Path, MoveTemp(Read));
 			return *this;
@@ -159,6 +181,7 @@ namespace TheatreVmTest
 			FPrimRead& Read = Prims.FindChecked(Path);
 			Read.TypeName = FName(*Type);
 			Read.bIsCamera = Type == TEXT("Camera");
+			Read.bIsXformable = IsXformableTestType(Type);
 			return *this;
 		}
 
@@ -167,6 +190,19 @@ namespace TheatreVmTest
 			FPrimRead& Read = Prims.FindChecked(Path);
 			Read.bHasAuthoredPayloads = bHasPayload;
 			Read.bPayloadLoaded = bLoaded;
+			return *this;
+		}
+
+		/**
+		 * DELIBERATE invariant violation, for the defensive bIsXformable compare only: diverges
+		 * bIsXformable from TypeName WITHOUT changing TypeName, so a node that still matches on
+		 * (parent, name, type) — ADR-04 — can be made to disagree with its snapshot. Real USD
+		 * cannot produce this; the compare in DeltaCompareFields exists so that if the matching
+		 * rule is ever relaxed the field is signalled rather than going silently stale.
+		 */
+		FTestPrimSource& ForceXformableForTest(const FString& Path, bool bXformable)
+		{
+			Prims.FindChecked(Path).bIsXformable = bXformable;
 			return *this;
 		}
 
@@ -1580,6 +1616,305 @@ bool FTheatreVmReconcilerAllChangeTypesOneBatchTest::RunTest(const FString& Para
 	TestEqual(TEXT("del's path dead"), Fx.IdOf(TEXT("/world/del")), InvalidNodeId);
 	TestEqual(TEXT("Only del's snapshot in RemovedNodes"), Outcome.RemovedNodes.Num(), 1);
 	TestNotNull(TEXT("del snapshot retained for the broadcast"), Outcome.RemovedNodes.Find(DelId));
+	return true;
+}
+
+// =====================================================================================
+// Reconciler — bIsXformable (ADR-03 amendment, 2026-07-28)
+//
+// The outliner category-folder count badge's data dependency. IsA("Xformable") is an
+// ABSTRACT base schema, so the concrete FNodeSnapshot::TypeName token cannot answer it:
+// Xform/Mesh/Camera/SkelRoot/DistantLight are all Xformable, Scope is not. The field is
+// immutable for the lifetime of a node ID under ADR-04's matching rule (a type change
+// fails identity matching → NodeRemoved + NodeAdded with a fresh ID), so ENodeField::
+// IsXformable is defensive — see the last test for the only way to make it fire.
+// =====================================================================================
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FTheatreVmReconcilerIsXformableMaterializationTest,
+	"Theatre.Vm.Reconciler.IsXformablePopulatedOnMaterialization", THEATRE_VM_TEST_FLAGS)
+bool FTheatreVmReconcilerIsXformableMaterializationTest::RunTest(const FString& Parameters)
+{
+	using namespace TheatreVmTest;
+
+	// Site A (AddSubtree): the field lands on every freshly materialized snapshot, and it is
+	// provably NOT derivable from TypeName equality — Xform and Scope are both concrete types
+	// under UsdGeomImageable; only the former derives from UsdGeomXformable.
+	FReconcilerFixture Fx(*this);
+	Fx.Source.AddPrim(TEXT("/world"), TEXT("Xform"));
+	Fx.Source.AddPrim(TEXT("/world/xf"), TEXT("Xform"));
+	Fx.Source.AddPrim(TEXT("/world/scope"), TEXT("Scope"));
+	Fx.Source.AddPrim(TEXT("/world/typeless"), TEXT(""));
+	Fx.Source.AddPrim(TEXT("/world/mesh"), TEXT("Mesh"));
+	Fx.Source.AddPrim(TEXT("/world/cam"), TEXT("Camera"));
+	Fx.BuildInitial();
+
+	TestTrue(TEXT("Xform child IS Xformable"),
+		Fx.Tree.Nodes.FindChecked(Fx.IdOf(TEXT("/world/xf"))).bIsXformable);
+	TestFalse(TEXT("Scope child is NOT Xformable (derives from Imageable directly)"),
+		Fx.Tree.Nodes.FindChecked(Fx.IdOf(TEXT("/world/scope"))).bIsXformable);
+	TestFalse(TEXT("Typeless child is NOT Xformable"),
+		Fx.Tree.Nodes.FindChecked(Fx.IdOf(TEXT("/world/typeless"))).bIsXformable);
+	TestTrue(TEXT("Mesh child IS Xformable"),
+		Fx.Tree.Nodes.FindChecked(Fx.IdOf(TEXT("/world/mesh"))).bIsXformable);
+	TestTrue(TEXT("Camera child IS Xformable"),
+		Fx.Tree.Nodes.FindChecked(Fx.IdOf(TEXT("/world/cam"))).bIsXformable);
+	TestFalse(TEXT("Typeless pseudo-root is NOT Xformable"),
+		Fx.Tree.Nodes.FindChecked(Fx.Tree.RootId).bIsXformable);
+
+	// Orthogonal to bIsCamera: a Camera is both, a Mesh is Xformable only. (If the two bits
+	// were ever wired to the same read this pair goes red.)
+	TestTrue(TEXT("Camera child is also flagged bIsCamera"),
+		Fx.Tree.Nodes.FindChecked(Fx.IdOf(TEXT("/world/cam"))).bIsCamera);
+	TestFalse(TEXT("Mesh child is Xformable but not a camera"),
+		Fx.Tree.Nodes.FindChecked(Fx.IdOf(TEXT("/world/mesh"))).bIsCamera);
+
+	// A node added AFTER the initial build takes the same AddSubtree path.
+	Fx.Source.AddPrim(TEXT("/world/late"), TEXT("SkelRoot"));
+	FPendingChanges Pending;
+	Pending.ResyncRoots.Add(TEXT("/world/late"));
+	Fx.Reconcile(*this, MoveTemp(Pending));
+	TestTrue(TEXT("Late-added SkelRoot IS Xformable"),
+		Fx.Tree.Nodes.FindChecked(Fx.IdOf(TEXT("/world/late"))).bIsXformable);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FTheatreVmReconcilerIsXformableCategoryFolderShapeTest,
+	"Theatre.Vm.Reconciler.IsXformableCategoryFolderCountShape", THEATRE_VM_TEST_FLAGS)
+bool FTheatreVmReconcilerIsXformableCategoryFolderShapeTest::RunTest(const FString& Parameters)
+{
+	using namespace TheatreVmTest;
+
+	// The badge's actual data dependency (STheatreOutliner::ComputePrimCount) over the standard
+	// Theatre hierarchy /world/{scope}/{category}/: the category folders are Scopes, their
+	// immediate placed-asset children are Xformables, and ONLY the latter are counted. The
+	// 'notes' Scope below is exactly the overcount the unfiltered immediate-child count produced.
+	FReconcilerFixture Fx(*this);
+	Fx.Source.AddPrim(TEXT("/world"), TEXT("Xform"));
+	Fx.Source.AddPrim(TEXT("/world/shot01"), TEXT("Scope"));
+	Fx.Source.AddPrim(TEXT("/world/shot01/chr"), TEXT("Scope"));
+	Fx.Source.AddPrim(TEXT("/world/shot01/chr/hero"), TEXT("Xform"));
+	Fx.Source.AddPrim(TEXT("/world/shot01/chr/hero/root"), TEXT("SkelRoot"));	// nested: NOT counted
+	Fx.Source.AddPrim(TEXT("/world/shot01/chr/sidekick"), TEXT("Xform"));
+	Fx.Source.AddPrim(TEXT("/world/shot01/chr/notes"), TEXT("Scope"));			// non-transform interloper
+	Fx.Source.AddPrim(TEXT("/world/shot01/cameras"), TEXT("Scope"));
+	Fx.Source.AddPrim(TEXT("/world/shot01/cameras/camA"), TEXT("Camera"));
+	Fx.Source.AddPrim(TEXT("/world/shot01/cameras/camB"), TEXT("Camera"));
+	Fx.BuildInitial();
+
+	const FNodeId ShotId = Fx.IdOf(TEXT("/world/shot01"));
+	const FNodeId ChrId = Fx.IdOf(TEXT("/world/shot01/chr"));
+	const FNodeId CamerasId = Fx.IdOf(TEXT("/world/shot01/cameras"));
+
+	TestFalse(TEXT("Scope ancestor 'shot01' is NOT Xformable"), Fx.Tree.Nodes.FindChecked(ShotId).bIsXformable);
+	TestFalse(TEXT("Category folder 'chr' is a Scope — NOT Xformable"), Fx.Tree.Nodes.FindChecked(ChrId).bIsXformable);
+	TestFalse(TEXT("Category folder 'cameras' is a Scope — NOT Xformable"),
+		Fx.Tree.Nodes.FindChecked(CamerasId).bIsXformable);
+
+	// Count exactly as the badge does: immediate children carrying bIsXformable.
+	auto CountXformableChildren = [&Fx](FNodeId ParentId)
+	{
+		int32 Count = 0;
+		for (const FNodeId ChildId : Fx.Tree.ChildrenById.FindChecked(ParentId))
+		{
+			if (Fx.Tree.Nodes.FindChecked(ChildId).bIsXformable)
+			{
+				++Count;
+			}
+		}
+		return Count;
+	};
+
+	TestEqual(TEXT("chr has 3 immediate children..."), Fx.Tree.ChildrenById.FindChecked(ChrId).Num(), 3);
+	TestEqual(TEXT("...but the badge counts 2 — the Scope interloper is excluded"), CountXformableChildren(ChrId), 2);
+	TestEqual(TEXT("cameras badge count is 2"), CountXformableChildren(CamerasId), 2);
+	TestEqual(TEXT("Whole-shot badge total across both category folders"),
+		CountXformableChildren(ChrId) + CountXformableChildren(CamerasId), 4);
+
+	// Every counted camera child is individually Xformable (the loop the badge would run).
+	for (const FNodeId ChildId : Fx.Tree.ChildrenById.FindChecked(CamerasId))
+	{
+		const FNodeSnapshot& Child = Fx.Tree.Nodes.FindChecked(ChildId);
+		TestTrue(FString::Printf(TEXT("Placed camera '%s' is Xformable"), *Child.Name.ToString()), Child.bIsXformable);
+	}
+
+	// The count is DERIVED state (which is why the snapshot stores the bool, not the count):
+	// it must track adds and removes with no extra bookkeeping.
+	Fx.Source.AddPrim(TEXT("/world/shot01/chr/extra"), TEXT("Xform"));
+	FPendingChanges AddPending;
+	AddPending.ResyncRoots.Add(TEXT("/world/shot01/chr/extra"));
+	Fx.Reconcile(*this, MoveTemp(AddPending));
+	TestEqual(TEXT("chr badge count after an add"), CountXformableChildren(ChrId), 3);
+
+	Fx.Source.RemovePrim(TEXT("/world/shot01/chr/hero"));
+	FPendingChanges RemovePending;
+	RemovePending.ResyncRoots.Add(TEXT("/world/shot01/chr/hero"));
+	Fx.Reconcile(*this, MoveTemp(RemovePending));
+	TestEqual(TEXT("chr badge count after a remove"), CountXformableChildren(ChrId), 2);
+
+	// A non-transform prim dropped straight into a category folder never inflates the badge.
+	Fx.Source.AddPrim(TEXT("/world/shot01/chr/moreNotes"), TEXT("Scope"));
+	FPendingChanges ScopePending;
+	ScopePending.ResyncRoots.Add(TEXT("/world/shot01/chr/moreNotes"));
+	Fx.Reconcile(*this, MoveTemp(ScopePending));
+	TestEqual(TEXT("chr has 4 immediate children after the Scope add"), Fx.Tree.ChildrenById.FindChecked(ChrId).Num(), 4);
+	TestEqual(TEXT("...and the badge count is unchanged at 2"), CountXformableChildren(ChrId), 2);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FTheatreVmReconcilerIsXformableSurvivesRenameTest,
+	"Theatre.Vm.Reconciler.IsXformableSurvivesRename", THEATRE_VM_TEST_FLAGS)
+bool FTheatreVmReconcilerIsXformableSurvivesRenameTest::RunTest(const FString& Parameters)
+{
+	using namespace TheatreVmTest;
+
+	// Renaming a placed asset must not disturb the badge. The hint path is a pure index remap
+	// (ADR-04 phase A) that never re-reads the source, so the field rides along on the
+	// surviving snapshot — and no FieldsChanged is emitted at all.
+	FReconcilerFixture Fx(*this);
+	Fx.Source.AddPrim(TEXT("/world"), TEXT("Xform"));
+	Fx.Source.AddPrim(TEXT("/world/chr"), TEXT("Scope"));
+	Fx.Source.AddPrim(TEXT("/world/chr/hero"), TEXT("Xform"));
+	Fx.Source.AddPrim(TEXT("/world/chr/hero/root"), TEXT("SkelRoot"));
+	Fx.Source.AddPrim(TEXT("/world/chr/notes"), TEXT("Scope"));
+	Fx.BuildInitial();
+
+	const FNodeId ChrId = Fx.IdOf(TEXT("/world/chr"));
+	const FNodeId HeroId = Fx.IdOf(TEXT("/world/chr/hero"));
+	const FNodeId RootId = Fx.IdOf(TEXT("/world/chr/hero/root"));
+	const FNodeId NotesId = Fx.IdOf(TEXT("/world/chr/notes"));
+
+	Fx.Source.RenamePrim(TEXT("/world/chr/hero"), TEXT("/world/chr/hero_v2"));
+
+	FPendingChanges Pending;
+	Pending.RenameHints.Emplace(TEXT("/world/chr/hero"), TEXT("/world/chr/hero_v2"));
+	Pending.ResyncRoots.Add(TEXT("/world/chr/hero"));
+	Pending.ResyncRoots.Add(TEXT("/world/chr/hero_v2"));
+	const FTheatreVmReconcileOutcome Outcome = Fx.Reconcile(*this, MoveTemp(Pending));
+
+	TestEqual(TEXT("Rename emits exactly one record"), Outcome.Changes.Num(), 1);
+	TestEqual(TEXT("...a NodeRenamed"), CountType(Outcome.Changes, EChangeType::NodeRenamed), 1);
+	TestEqual(TEXT("No FieldsChanged — the rename touched no field"),
+		CountType(Outcome.Changes, EChangeType::FieldsChanged), 0);
+	TestEqual(TEXT("Renamed asset keeps its ID"), Fx.IdOf(TEXT("/world/chr/hero_v2")), HeroId);
+	TestTrue(TEXT("Renamed asset is STILL Xformable"), Fx.Tree.Nodes.FindChecked(HeroId).bIsXformable);
+	TestTrue(TEXT("Its remapped descendant is still Xformable too"), Fx.Tree.Nodes.FindChecked(RootId).bIsXformable);
+
+	// The same for the negative case: renaming the Scope category folder keeps it non-Xformable
+	// (and its Xformable descendants unchanged), so the badge's parent test survives too.
+	Fx.Source.RenamePrim(TEXT("/world/chr"), TEXT("/world/characters"));
+
+	FPendingChanges FolderPending;
+	FolderPending.RenameHints.Emplace(TEXT("/world/chr"), TEXT("/world/characters"));
+	FolderPending.ResyncRoots.Add(TEXT("/world/chr"));
+	FolderPending.ResyncRoots.Add(TEXT("/world/characters"));
+	const FTheatreVmReconcileOutcome FolderOutcome = Fx.Reconcile(*this, MoveTemp(FolderPending));
+
+	TestEqual(TEXT("Folder rename emits exactly one record"), FolderOutcome.Changes.Num(), 1);
+	TestEqual(TEXT("Folder keeps its ID"), Fx.IdOf(TEXT("/world/characters")), ChrId);
+	TestFalse(TEXT("Renamed Scope folder is STILL not Xformable"), Fx.Tree.Nodes.FindChecked(ChrId).bIsXformable);
+	TestTrue(TEXT("Asset under the renamed folder is still Xformable"), Fx.Tree.Nodes.FindChecked(HeroId).bIsXformable);
+	TestFalse(TEXT("Scope sibling is still not Xformable"), Fx.Tree.Nodes.FindChecked(NotesId).bIsXformable);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FTheatreVmReconcilerIsXformableNotClobberedByFieldsChangeTest,
+	"Theatre.Vm.Reconciler.IsXformableSurvivesUnrelatedFieldsChange", THEATRE_VM_TEST_FLAGS)
+bool FTheatreVmReconcilerIsXformableNotClobberedByFieldsChangeTest::RunTest(const FString& Parameters)
+{
+	using namespace TheatreVmTest;
+
+	// An unrelated field delta on a MATCHED node must leave bIsXformable alone and must NOT
+	// co-fire ENodeField::IsXformable. The Fields assertions below are deliberately EXACT
+	// equality, matching the five pre-existing exact-equality assertions in this suite: a
+	// spurious IsXformable bit would take all of them red.
+	FReconcilerFixture Fx(*this);
+	Fx.Source.AddPrim(TEXT("/world"), TEXT("Xform"));
+	Fx.Source.AddPrim(TEXT("/world/chr"), TEXT("Scope"));
+	Fx.Source.AddPrim(TEXT("/world/chr/hero"), TEXT("Xform"));
+	Fx.Source.SetPayload(TEXT("/world/chr/hero"), /*bHasPayload*/ true, /*bLoaded*/ true);
+	Fx.BuildInitial();
+
+	const FNodeId ChrId = Fx.IdOf(TEXT("/world/chr"));
+	const FNodeId HeroId = Fx.IdOf(TEXT("/world/chr/hero"));
+	TestTrue(TEXT("Precondition: hero is Xformable"), Fx.Tree.Nodes.FindChecked(HeroId).bIsXformable);
+
+	// (a) Payload flip — one FieldsChanged, PayloadLoaded ONLY.
+	Fx.Source.SetPayload(TEXT("/world/chr/hero"), /*bHasPayload*/ true, /*bLoaded*/ false);
+	FPendingChanges PayloadPending;
+	PayloadPending.ResyncRoots.Add(TEXT("/world/chr/hero"));
+	const FTheatreVmReconcileOutcome PayloadOutcome = Fx.Reconcile(*this, MoveTemp(PayloadPending));
+
+	TestEqual(TEXT("Payload flip: exactly one record"), PayloadOutcome.Changes.Num(), 1);
+	const FChange* PayloadFields = FindByType(PayloadOutcome.Changes, EChangeType::FieldsChanged);
+	if (TestNotNull(TEXT("Payload flip: FieldsChanged emitted"), PayloadFields))
+	{
+		TestEqual(TEXT("Payload flip: on hero"), PayloadFields->Node, HeroId);
+		TestEqual(TEXT("PayloadLoaded only — IsXformable did NOT co-fire"),
+			PayloadFields->Fields, ENodeField::PayloadLoaded);
+	}
+	TestTrue(TEXT("Payload flip: bIsXformable NOT clobbered"), Fx.Tree.Nodes.FindChecked(HeroId).bIsXformable);
+	TestEqual(TEXT("Payload flip: TypeName untouched"), Fx.Tree.Nodes.FindChecked(HeroId).TypeName, FName(TEXT("Xform")));
+
+	// (b) Visibility flip via the info-change cascade — ComputedVisible ONLY.
+	Fx.Source.SetVisible(TEXT("/world/chr/hero"), false);
+	FPendingChanges VisPending;
+	VisPending.InfoChanges.Add(TEXT("/world/chr/hero"), ENodeField::ComputedVisible);
+	const FTheatreVmReconcileOutcome VisOutcome = Fx.Reconcile(*this, MoveTemp(VisPending));
+
+	TestEqual(TEXT("Visibility flip: exactly one record"), VisOutcome.Changes.Num(), 1);
+	const FChange* VisFields = FindByType(VisOutcome.Changes, EChangeType::FieldsChanged);
+	if (TestNotNull(TEXT("Visibility flip: FieldsChanged emitted"), VisFields))
+	{
+		TestEqual(TEXT("ComputedVisible only — IsXformable did NOT co-fire"),
+			VisFields->Fields, ENodeField::ComputedVisible);
+	}
+	TestTrue(TEXT("Visibility flip: bIsXformable NOT clobbered"), Fx.Tree.Nodes.FindChecked(HeroId).bIsXformable);
+	TestFalse(TEXT("The Scope parent is still not Xformable"), Fx.Tree.Nodes.FindChecked(ChrId).bIsXformable);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FTheatreVmReconcilerIsXformableDefensiveDeltaTest,
+	"Theatre.Vm.Reconciler.IsXformableDefensiveDeltaIsSignalled", THEATRE_VM_TEST_FLAGS)
+bool FTheatreVmReconcilerIsXformableDefensiveDeltaTest::RunTest(const FString& Parameters)
+{
+	using namespace TheatreVmTest;
+
+	// Site B (DeltaCompareFields), with teeth. Under ADR-04 a matched node's Xformable-ness
+	// CANNOT change — identity requires type equality — so the only way to reach the defensive
+	// compare is to violate that invariant in the fake: diverge the source's bIsXformable while
+	// leaving TypeName alone. Drop the site-B copy and the snapshot goes silently stale here.
+	// That staleness is precisely what makes a bit-less field (see bHasVisibilityAttr:
+	// snapshot-refreshed, never signalled) the wrong pattern to copy.
+	FReconcilerFixture Fx(*this);
+	Fx.Source.AddPrim(TEXT("/world"), TEXT("Xform"));
+	Fx.Source.AddPrim(TEXT("/world/chr"), TEXT("Scope"));
+	Fx.Source.AddPrim(TEXT("/world/chr/hero"), TEXT("Xform"));
+	Fx.BuildInitial();
+
+	const FNodeId HeroId = Fx.IdOf(TEXT("/world/chr/hero"));
+	TestTrue(TEXT("Precondition: hero is Xformable"), Fx.Tree.Nodes.FindChecked(HeroId).bIsXformable);
+
+	Fx.Source.ForceXformableForTest(TEXT("/world/chr/hero"), false);
+
+	FPendingChanges Pending;
+	Pending.ResyncRoots.Add(TEXT("/world/chr/hero"));
+	const FTheatreVmReconcileOutcome Outcome = Fx.Reconcile(*this, MoveTemp(Pending));
+
+	TestEqual(TEXT("Exactly one record"), Outcome.Changes.Num(), 1);
+	const FChange* Fields = FindByType(Outcome.Changes, EChangeType::FieldsChanged);
+	if (TestNotNull(TEXT("FieldsChanged emitted (not silently refreshed)"), Fields))
+	{
+		TestEqual(TEXT("On hero"), Fields->Node, HeroId);
+		TestEqual(TEXT("IsXformable only"), Fields->Fields, ENodeField::IsXformable);
+	}
+	TestFalse(TEXT("Snapshot refreshed to the new value"), Fx.Tree.Nodes.FindChecked(HeroId).bIsXformable);
+	TestEqual(TEXT("Identity survived (matched on unchanged type)"), Fx.IdOf(TEXT("/world/chr/hero")), HeroId);
+
+	// Converged: a second identical reconcile emits nothing (no phantom repeat).
+	FPendingChanges Again;
+	Again.ResyncRoots.Add(TEXT("/world/chr/hero"));
+	const FTheatreVmReconcileOutcome AgainOutcome = Fx.Reconcile(*this, MoveTemp(Again));
+	TestEqual(TEXT("Converged: zero records on a repeat reconcile"), AgainOutcome.Changes.Num(), 0);
 	return true;
 }
 

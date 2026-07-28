@@ -31,6 +31,7 @@
 #include "pxr/usd/usdGeom/camera.h"
 #include "pxr/usd/usdGeom/imageable.h"
 #include "pxr/usd/usdGeom/tokens.h"
+#include "pxr/usd/usdGeom/xformable.h"
 #include "USDIncludesEnd.h"
 
 namespace
@@ -115,6 +116,10 @@ namespace
 		void FillRead(const pxr::UsdPrim& Prim, FPrimRead& Out) const
 		{
 			Out.bIsCamera = Prim.IsA<pxr::UsdGeomCamera>();
+			// UsdGeomXformable is an ABSTRACT base schema, so the concrete TypeName token can
+			// never answer it (Mesh/Xform/SkelRoot/DistantLight all derive from it; Scope does
+			// not). IsA<> walks the schema ancestry — the whole reason this bool exists.
+			Out.bIsXformable = Prim.IsA<pxr::UsdGeomXformable>();
 			Out.bHasAuthoredPayloads = Prim.HasAuthoredPayloads();
 			Out.bPayloadLoaded = Prim.IsLoaded();
 			Out.bHasVisibilityAttr = static_cast<bool>(pxr::UsdGeomImageable(Prim));

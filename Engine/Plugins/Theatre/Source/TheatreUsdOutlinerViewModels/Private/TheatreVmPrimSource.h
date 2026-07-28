@@ -30,6 +30,7 @@ public:
 		bool bComputedVisible = true;
 		bool bHasVisibilityAttr = false;
 		bool bIsCamera = false;
+		bool bIsXformable = false;
 	};
 
 	virtual ~ITheatreVmPrimSource() = default;
