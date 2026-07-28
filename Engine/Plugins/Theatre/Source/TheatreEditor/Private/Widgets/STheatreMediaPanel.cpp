@@ -26,7 +26,12 @@ void STheatreMediaPanel::Construct(const FArguments& InArgs)
 
 	ChildSlot
 	[
-		SNew(SBorder)
+		// Optional fixed width (0 = hug content); the host sets this to the Outliner card
+		// width so the two left-edge panels line up.
+		SNew(SBox)
+		.WidthOverride(InArgs._Width > 0.f ? FOptionalSize(InArgs._Width) : FOptionalSize())
+		[
+			SNew(SBorder)
 		// Same brush as the toast notification background (same dark tone was already
 		// being hand-duplicated here) — single-sourced, and its 12.f corner radius also
 		// matches the reference's rounded-rectangle shape better than a full pill.
@@ -42,6 +47,7 @@ void STheatreMediaPanel::Construct(const FArguments& InArgs)
 				.Width(32.f)
 				.Height(32.f)
 				.bFlat(true)
+				.IsFocusable(false)
 				.Icon(FTheatreAppStyle::Get().GetBrush("Theatre.Icons.Rewind"))
 				.OnClicked(this, &STheatreMediaPanel::OnRewindClicked)
 			]
@@ -52,6 +58,7 @@ void STheatreMediaPanel::Construct(const FArguments& InArgs)
 				SNew(SButton)
 				.ButtonStyle(&PlayPauseButtonStyle)
 				.ContentPadding(0.f)
+				.IsFocusable(false)
 				.OnClicked(this, &STheatreMediaPanel::OnPlayPauseClicked)
 				[
 					SNew(SBox)
@@ -75,7 +82,8 @@ void STheatreMediaPanel::Construct(const FArguments& InArgs)
 				.Width(32.f)
 				.Height(32.f)
 				.bFlat(true)
-				.Icon(FAppStyle::Get().GetBrush("Sequencer.Stop"))
+				.IsFocusable(false)
+				.Icon(FTheatreAppStyle::Get().GetBrush("Theatre.Icons.Stop"))
 				.OnClicked(this, &STheatreMediaPanel::OnStopClicked)
 			]
 			+ SHorizontalBox::Slot()
@@ -106,6 +114,7 @@ void STheatreMediaPanel::Construct(const FArguments& InArgs)
 				.Font(FTheatreAppStyle::Get().GetFontStyle("Theatre.Font.Body"))
 				.ColorAndOpacity(FSlateColor(FTheatreAppStyle::Get().GetColor("Theatre.Colours.Accent")))
 			]
+		]
 		]
 	];
 }
@@ -153,7 +162,7 @@ const FSlateBrush* STheatreMediaPanel::GetPlayPauseIcon() const
 	{
 		if (TSS->GetCurrentPlaybackState() == ETheatrePlaybackState::Playing)
 		{
-			return FAppStyle::Get().GetBrush("Animation.Pause");
+			return FTheatreAppStyle::Get().GetBrush("Theatre.Icons.Pause");
 		}
 	}
 

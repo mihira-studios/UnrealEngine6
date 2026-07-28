@@ -5,7 +5,6 @@
 #include "Widgets/STimelineOutliner.h"
 
 #include "FTheatreAppStyle.h"
-#include "SSimpleButton.h"
 #include "Systems/TheatreTimeline.h"
 #include "TimelineObjects/TheatreAnimTake.h"
 #include "TimelineObjects/TheatreCameraTake.h"
@@ -16,6 +15,8 @@
 #include "TheatreUsdStageVm.h"
 #include "TheatreVmBinding.h"
 #include "Widgets/STakeRow.h"
+#include "Widgets/STheatreIconButton.h"
+#include "Widgets/STheatreOutlineRow.h"
 #include "Widgets/Layout/SExpandableArea.h"
 #include "Widgets/Layout/SScrollBox.h"
 #include "Framework/Application/SlateApplication.h"
@@ -91,6 +92,7 @@ TSharedRef<ITableRow> STimelineOutliner::OnGenerateRow(FName Prim, const TShared
 	//Generate Row for Prim. Each prim has a header row and nested take rows
 	TSharedRef<STableRow<FName>> Row =
 		SNew(STableRow<FName>, OwnerTable)
+		.Style(&FTheatreAppStyle::Get().GetWidgetStyle<FTableRowStyle>("Theatre.TableRow"))
 		[
 			SNew(SExpandableArea)
 			.HeaderContent()
@@ -113,6 +115,7 @@ TSharedRef<ITableRow> STimelineOutliner::OnGenerateTakeRow(TObjectPtr<UTheatreTa
 	
 	TSharedRef<STableRow<TObjectPtr<UTheatreTakeBase>>> Row =
 		SNew(STableRow<TObjectPtr<UTheatreTakeBase>>, OwnerTable)
+		.Style(&FTheatreAppStyle::Get().GetWidgetStyle<FTableRowStyle>("Theatre.TableRow"))
 		[
 			SNew(SOutlinerTakeRow, Take, TrackArea)
 			.OnTakeDeleted(FSimpleDelegate::CreateLambda([Prim, this]()
@@ -281,38 +284,50 @@ TSharedRef<SWidget> STimelineOutliner::CreatePrimRowWidget(const FString& Prim)
 		return SNullWidget::NullWidget;
 	}
 
-	TSharedRef<SHorizontalBox> RetVal = SNew(SHorizontalBox)
-		+SHorizontalBox::Slot()	//Prim name
-		.FillWidth(1.f)
-		.Padding(0,2)
-		[
-			SNew(STextBlock)
-			.Text(FText::FromString(Snapshot->Name.ToString()))
-		];
+	TSharedRef<SHorizontalBox> Trailing = SNew(SHorizontalBox);
 
 	if (Snapshot->bIsCamera)
 	{
-		RetVal->AddSlot()
+		Trailing->AddSlot()
 		.AutoWidth()
+		.VAlign(VAlign_Center)
 		[
-			SNew(SSimpleButton)
-			.OnClicked(this, &STimelineOutliner::MakeCameraActive, Prim)
+			SNew(STheatreIconButton)
+			.bFlat(true)
+			.Width(24.f)
+			.Height(24.f)
+			.IconSize(16.f)
+			.CornerRadius(6.f)
+			.IconColor(FSlateColor(FTheatreAppStyle::Get().GetColor("Theatre.Colours.TextSecondary")))
 			.Icon(this, &STimelineOutliner::GetActiveIcon, Prim)
+			.OnClicked(this, &STimelineOutliner::MakeCameraActive, Prim)
 		]
 		;
 	}
-	
+
 	//Add take button
-	RetVal->AddSlot()
+	Trailing->AddSlot()
 	.AutoWidth()
+	.VAlign(VAlign_Center)
 		[
-			SNew(SSimpleButton)
-			.OnClicked(this, &STimelineOutliner::OnAddTake, Prim)
+			SNew(STheatreIconButton)
+			.bFlat(true)
+			.Width(24.f)
+			.Height(24.f)
+			.IconSize(16.f)
+			.CornerRadius(6.f)
+			.IconColor(FSlateColor(FTheatreAppStyle::Get().GetColor("Theatre.Colours.TextSecondary")))
 			.Icon(FTheatreAppStyle::Get().GetBrush("Theatre.Icons.Take"))
+			.OnClicked(this, &STimelineOutliner::OnAddTake, Prim)
 		]
 		;
-	
-	return RetVal;
+
+	return SNew(STheatreOutlineRow)
+		.Label(FText::FromString(Snapshot->Name.ToString()))
+		.Trailing()
+		[
+			Trailing
+		];
 }
 
 TSharedRef<SWidget> STimelineOutliner::CreateTakeRowWidgets(const FString& Prim)

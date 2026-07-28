@@ -5,6 +5,7 @@
 #include "CoreMinimal.h"
 #include "Widgets/SCompoundWidget.h"
 #include "Widgets/Input/SButton.h"
+#include "Styling/SlateColor.h"
 #include "Styling/SlateTypes.h"
 #include "FTheatreAppStyle.h"
 
@@ -18,22 +19,28 @@ public:
 		: _Width(80.f)
 		, _Height(40.f)
 		, _Label(FText::GetEmpty())
-		, _Icon(nullptr)
 		, _ButtonStyle(nullptr)
 		, _bFlat(false)
 		, _CornerRadius(20.f)
 		, _DefaultBtnColor(FTheatreAppStyle::Get().GetColor("Theatre.Colours.ButtonDefault"))
+		, _IconColor(FSlateColor(FLinearColor::White))
+		, _IconSize(0.f)
 		, _IsFocusable(true)
 		{
 		}
 		SLATE_ARGUMENT(float, Width)
 		SLATE_ARGUMENT(float, Height)
 		SLATE_ARGUMENT(FText, Label)
-		SLATE_ARGUMENT(const FSlateBrush*, Icon)
+		/** Icon brush - attribute so callers can drive a state-dependent icon (e.g. visibility toggle). */
+		SLATE_ATTRIBUTE(const FSlateBrush*, Icon)
 		SLATE_ARGUMENT(const FButtonStyle*, ButtonStyle)
 		SLATE_ARGUMENT(bool, bFlat)
 		SLATE_ARGUMENT(float, CornerRadius)
 		SLATE_ARGUMENT(FLinearColor, DefaultBtnColor)
+		/** Tint applied to the icon. Defaults to white (icon's native monochrome fill). */
+		SLATE_ARGUMENT(FSlateColor, IconColor)
+		/** Explicit icon square size; 0 = derive from Height (Height * 0.75). */
+		SLATE_ARGUMENT(float, IconSize)
 		/**
 		 * Passthrough to the inner SButton's IsFocusable. Defaults to true (SButton's own default),
 		 * so every existing caller is unchanged. Set false for buttons that must NOT grab Slate

@@ -16,7 +16,6 @@ class STheatreUsdStageTreeView;
 class STheatreOutliner;
 class STheatreDetailsPanel;
 class STheatreViewportAgentChat;
-class STheatreMediaPanel;
 class SWidgetSwitcher;
 class SMenuAnchor;
 
@@ -185,7 +184,11 @@ public:
 	void BuildTheatreViewport(const TSharedRef<ILevelEditor>& LevelEditor);
 	
 	TSharedPtr<STheatreOutliner> GetOutliner() const { return Outliner; }
-	
+
+	// Fixed width of the left Outliner overlay card (BuildOutlinerOverlay); the Timeline's
+	// media panel matches it so the two left-edge panels align.
+	static constexpr float TheatreOutlinerOverlayWidth = 378.f;
+
 private:
 	// Overrides for the In-Editor commands
 	void OnDuplicate();
@@ -214,6 +217,5 @@ private:
 	FString OpenFile() const;
 	TSharedPtr<SWidgetSwitcher> ViewportMenuSwitcher;
 	TSharedPtr<STheatreViewportAgentChat> ViewportAgentChat;
-	TSharedPtr<STheatreMediaPanel> MediaPanel;
 	TSharedPtr<SMenuAnchor> LightMenuAnchor;
 };

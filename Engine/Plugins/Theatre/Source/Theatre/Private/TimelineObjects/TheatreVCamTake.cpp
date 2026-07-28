@@ -334,7 +334,12 @@ void UTheatreVCamTake::Evaluate(FFrameNumber CurrentFrame) const
 
 const FSlateBrush* UTheatreVCamTake::GetIcon() const
 {
-	return FTheatreAppStyle::Get().GetBrush("Theatre.Icons.WaypointTake");
+	return FTheatreAppStyle::Get().GetBrush("Theatre.Icons.VCamTake");
+}
+
+FSlateColor UTheatreVCamTake::GetIconColor() const
+{
+	return FSlateColor(FTheatreAppStyle::Get().GetColor("Theatre.Colours.TakeVCam"));
 }
 
 void UTheatreVCamTake::RemoveAnimationPayload()

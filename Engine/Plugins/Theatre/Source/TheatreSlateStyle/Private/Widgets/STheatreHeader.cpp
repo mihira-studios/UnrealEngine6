@@ -45,6 +45,7 @@ void STheatreHeader::Construct(const FArguments& InArgs)
 				.Icon(InArgs._Icon)
 				.Title(InArgs._Title)
 				.Subtitle(InArgs._Subtitle)
+				.IconColor(InArgs._IconColor)
 			]
 			+ SHorizontalBox::Slot()
 			.AutoWidth()

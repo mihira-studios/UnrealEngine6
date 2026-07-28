@@ -42,6 +42,21 @@ FLinearColor FTheatreAppStyle::Disabled(const FLinearColor& Base)
 	return FLinearColor(Base.R * DisabledMultiplier, Base.G * DisabledMultiplier, Base.B * DisabledMultiplier, DisabledAlpha);
 }
 
+FLinearColor FTheatreAppStyle::Blend(const FLinearColor& A, const FLinearColor& B, float Alpha)
+{
+	// Blended in sRGB space, not linear: interpolating the already-gamma-decoded linear values
+	// directly looks visibly lighter/washed out for saturated colors than blending their sRGB
+	// bytes and decoding the result once, which is what a color picker / design reference blend
+	// assumes.
+	const FColor GammaA = A.ToFColorSRGB();
+	const FColor GammaB = B.ToFColorSRGB();
+	const FColor GammaBlend(
+		(uint8)FMath::RoundToInt(FMath::Lerp((float)GammaA.R, (float)GammaB.R, Alpha)),
+		(uint8)FMath::RoundToInt(FMath::Lerp((float)GammaA.G, (float)GammaB.G, Alpha)),
+		(uint8)FMath::RoundToInt(FMath::Lerp((float)GammaA.B, (float)GammaB.B, Alpha)));
+	return FLinearColor(GammaBlend);
+}
+
 FSlateBrush FTheatreAppStyle::MakeRoundedBrush(const FLinearColor& Color, float CornerRadius)
 {
 	FSlateBrush Brush;
@@ -113,7 +128,7 @@ void FTheatreAppStyle::Initialize()
 
 	StyleSet->Set(
 		"Theatre.Panels.Background",
-		new FSlateColorBrush(FLinearColor(FColor::FromHex("#181614")))	// Baahubali_Previz_v07 Asset Library bar, user-supplied exact value
+		new FSlateColorBrush(FLinearColor(FColor::FromHex("#101119")))	// cool near-black panel fill, shared across all panels
 	);
 
 	StyleSet->Set(
@@ -153,12 +168,22 @@ void FTheatreAppStyle::Initialize()
 
 	StyleSet->Set(
 		"Theatre.Icons.AnimationTake",
-		new FSlateImageBrush(ResourcesDir / "AnimationTakeIcon.png", FVector2D(16.0f, 16.0f) )
+		new FSlateVectorImageBrush(StyleSet->RootToContentDir(TEXT("icons/motion-file"), TEXT(".svg")), Icon16x16)
 	);
 
 	StyleSet->Set(
 		"Theatre.Icons.WaypointTake",
-		new FSlateImageBrush(ResourcesDir / "WaypointTakeIcon.png", FVector2D(16.0f, 16.0f) )
+		new FSlateVectorImageBrush(StyleSet->RootToContentDir(TEXT("icons/waypoint-spline"), TEXT(".svg")), Icon16x16)
+	);
+
+	StyleSet->Set(
+		"Theatre.Icons.CameraTake",
+		new FSlateVectorImageBrush(StyleSet->RootToContentDir(TEXT("icons/camera"), TEXT(".svg")), Icon16x16)
+	);
+
+	StyleSet->Set(
+		"Theatre.Icons.VCamTake",
+		new FSlateVectorImageBrush(StyleSet->RootToContentDir(TEXT("icons/photo-camera"), TEXT(".svg")), Icon16x16)
 	);
 
 	StyleSet->Set(
@@ -187,19 +212,39 @@ void FTheatreAppStyle::Initialize()
 	);
 
 	StyleSet->Set(
+		"Theatre.Icons.Shot",
+		new FSlateVectorImageBrush(StyleSet->RootToContentDir(TEXT("icons/clapperboard"), TEXT(".svg")), Icon20x20)
+	);
+
+	StyleSet->Set(
+		"Theatre.Icons.Filmstrip",
+		new FSlateVectorImageBrush(StyleSet->RootToContentDir(TEXT("icons/filmstrip"), TEXT(".svg")), Icon20x20)
+	);
+
+	StyleSet->Set(
 		"Theatre.Icons.Plus",
 		new FSlateVectorImageBrush(StyleSet->RootToContentDir(TEXT("icons/plus"), TEXT(".svg")), Icon20x20)
 	);
 
 	StyleSet->Set(
 		"Theatre.Icons.Play",
-		new FSlateImageBrush(ResourcesDir / "play.png", FVector2D(24.0f, 24.0f) )
+		new FSlateVectorImageBrush(StyleSet->RootToContentDir(TEXT("icons/play"), TEXT(".svg")), Icon20x20)
+	);
+
+	StyleSet->Set(
+		"Theatre.Icons.Pause",
+		new FSlateVectorImageBrush(StyleSet->RootToContentDir(TEXT("icons/pause"), TEXT(".svg")), Icon20x20)
+	);
+
+	StyleSet->Set(
+		"Theatre.Icons.Stop",
+		new FSlateVectorImageBrush(StyleSet->RootToContentDir(TEXT("icons/stop"), TEXT(".svg")), Icon20x20)
 	);
 
 	StyleSet->Set(
 		"Theatre.Icons.Rewind",
-		new FSlateImageBrush(ResourcesDir / "rewind.png", FVector2D(24.0f, 24.0f) )
-		);
+		new FSlateVectorImageBrush(StyleSet->RootToContentDir(TEXT("icons/chevrons-left"), TEXT(".svg")), Icon20x20)
+	);
 
 	StyleSet->Set(
 		"Theatre.Icons.Forward",
@@ -208,12 +253,12 @@ void FTheatreAppStyle::Initialize()
 
 	StyleSet->Set(
 		"Theatre.Icons.Record",
-		new FSlateImageBrush(ResourcesDir / "record.png", FVector2D(24.0f, 24.0f) )
+		new FSlateVectorImageBrush(StyleSet->RootToContentDir(TEXT("icons/record"), TEXT(".svg")), Icon20x20)
 	);
 
 	StyleSet->Set(
 		"Theatre.Icons.Delete",
-		new FSlateImageBrush(ResourcesDir / "DeleteIcon.png", FVector2D(12.0f, 12.0f) )
+		new FSlateVectorImageBrush(StyleSet->RootToContentDir(TEXT("icons/trash"), TEXT(".svg")), Icon20x20)
 	);
 
 	StyleSet->Set(
@@ -224,6 +269,26 @@ void FTheatreAppStyle::Initialize()
 	StyleSet->Set(
 		"Theatre.Icons.Actors",
 		new FSlateVectorImageBrush(StyleSet->RootToContentDir(TEXT("icons/people"), TEXT(".svg")), FVector2D(48.f, 48.f))
+	);
+
+	StyleSet->Set(
+		"Theatre.Icons.Character",
+		new FSlateVectorImageBrush(StyleSet->RootToContentDir(TEXT("icons/person"), TEXT(".svg")), Icon20x20)
+	);
+
+	StyleSet->Set(
+		"Theatre.Icons.Environment",
+		new FSlateVectorImageBrush(StyleSet->RootToContentDir(TEXT("icons/mountain"), TEXT(".svg")), Icon20x20)
+	);
+
+	StyleSet->Set(
+		"Theatre.Icons.Props",
+		new FSlateVectorImageBrush(StyleSet->RootToContentDir(TEXT("icons/cube"), TEXT(".svg")), Icon20x20)
+	);
+
+	StyleSet->Set(
+		"Theatre.Icons.DirectionalLight",
+		new FSlateVectorImageBrush(StyleSet->RootToContentDir(TEXT("icons/sun"), TEXT(".svg")), Icon20x20)
 	);
 
 	StyleSet->Set(
@@ -283,7 +348,7 @@ void FTheatreAppStyle::Initialize()
 
 	StyleSet->Set(
 		"Theatre.Icons.Timeline",
-		new FSlateVectorImageBrush(StyleSet->RootToContentDir(TEXT("icons/filmstrip"), TEXT(".svg")), Icon16x16)
+		new FSlateVectorImageBrush(StyleSet->RootToContentDir(TEXT("icons/panel"), TEXT(".svg")), Icon16x16)
 	);
 
 	StyleSet->Set(
@@ -294,6 +359,11 @@ void FTheatreAppStyle::Initialize()
 	StyleSet->Set(
 		"Theatre.Icons.Back",
 		new FSlateVectorImageBrush(StyleSet->RootToContentDir(TEXT("icons/chevrons-left"), TEXT(".svg")), Icon16x16)
+	);
+
+	StyleSet->Set(
+		"Theatre.Icons.ChevronLeft",
+		new FSlateVectorImageBrush(StyleSet->RootToContentDir(TEXT("icons/chevron-left"), TEXT(".svg")), Icon16x16)
 	);
 
 	constexpr int OpacityBlend = 255;
@@ -318,11 +388,25 @@ void FTheatreAppStyle::Initialize()
 	// Previous values are preserved in FTheatreAppStyle.cpp.backup_2026-07-08_pre-baahubali-palette.bak — restore from there to revert.
 
 	StyleSet->Set("Theatre.Colours.Accent", FLinearColor(FColor::FromHex(TEXT("#8B5CF6"))));
+	StyleSet->Set("Theatre.Colours.PanelBackground", FLinearColor(FColor::FromHex(TEXT("#101119"))));
 	StyleSet->Set("Theatre.Colours.ButtonDefault", FLinearColor(FColor::FromHex(TEXT("#242736"))).CopyWithNewOpacity(0.9f));
 	StyleSet->Set("Theatre.Colours.InputDefault", FLinearColor(FColor::FromHex(TEXT("#1B1D27"))).CopyWithNewOpacity(0.9f));
 	StyleSet->Set("Theatre.Colours.TextPrimary", FLinearColor(FColor::FromHex(TEXT("#F2F3F7"))).CopyWithNewOpacity(0.95f));
 	StyleSet->Set("Theatre.Colours.TextSecondary", FLinearColor(FColor::FromHex(TEXT("#9AA1B0"))).CopyWithNewOpacity(0.9f));
 	StyleSet->Set("Theatre.Colours.TextMuted", FLinearColor(FColor::FromHex(TEXT("#6B7280"))).CopyWithNewOpacity(0.7f));
+	StyleSet->Set("Theatre.Colours.Warning", FLinearColor(FColor::FromHex(TEXT("#F2B84B"))));
+
+	// Take-type accent colours (STakeRow icon tint) - one hue per UTheatreTakeBase subclass.
+	StyleSet->Set("Theatre.Colours.TakeAnim", FLinearColor(FColor::FromHex(TEXT("#4A9EFF"))));
+	StyleSet->Set("Theatre.Colours.TakeCamera", FLinearColor(FColor::FromHex(TEXT("#EC4899"))));
+	StyleSet->Set("Theatre.Colours.TakeVCam", FLinearColor(FColor::FromHex(TEXT("#22D3EE"))));
+
+	StyleSet->Set(
+		"Theatre.Breadcrumb.CurrentPill",
+		// Muted accent (accent blended down toward the panel) - the reference's current-segment
+		// pill reads darker/less saturated than the full accent used for primary action pills.
+		new FSlateRoundedBoxBrush(Blend(Get().GetColor("Theatre.Colours.PanelBackground"), Get().GetColor("Theatre.Colours.Accent"), 0.45f), 6.f)
+	);
 
 	// ── Font tokens ──────────────────────────────────────────────────
 
@@ -350,6 +434,41 @@ void FTheatreAppStyle::Initialize()
 			.SetNormalPadding(FMargin(2, 2, 2, 2))
 			.SetPressedPadding(FMargin(2, 2, 2, 2))
 	);
+
+	// Row style for STableRow-based list/tree rows (Outliner, Timeline); replaces the engine
+	// default's blue selection/hover brushes. Solid tones blended from the Accent/PanelBackground
+	// tokens rather than a translucent tint drawn over the row at runtime - a partial-alpha wash
+	// renders far lighter on screen than the blend math predicts (washed-out lavender instead of
+	// a muted violet), so the blend is computed here and baked into an opaque brush instead. Drop
+	// indicators and parent-row brush are inherited from the engine default so drag-drop feedback
+	// still works.
+	{
+		FTableRowStyle RowStyle = FTableRowStyle::GetDefault();
+		const FLinearColor RowHoverTint(1.f, 1.f, 1.f, 0.05f);
+		const FLinearColor Accent = Get().GetColor("Theatre.Colours.Accent");
+		const FLinearColor PanelBackground = Get().GetColor("Theatre.Colours.PanelBackground");
+		const FLinearColor SelectedActive = Blend(PanelBackground, Accent, 0.35f);
+		const FLinearColor SelectedActiveHovered = Blend(PanelBackground, Accent, 0.45f);
+		const FLinearColor SelectedInactive = Blend(PanelBackground, Accent, 0.2f);
+		const FLinearColor SelectedInactiveHovered = Blend(PanelBackground, Accent, 0.28f);
+
+		RowStyle
+			.SetEvenRowBackgroundBrush(FSlateNoResource())
+			.SetEvenRowBackgroundHoveredBrush(MakeRoundedBrush(RowHoverTint, 0.f))
+			.SetOddRowBackgroundBrush(FSlateNoResource())
+			.SetOddRowBackgroundHoveredBrush(MakeRoundedBrush(RowHoverTint, 0.f))
+			.SetActiveBrush(MakeRoundedBrush(SelectedActive, 0.f))
+			.SetActiveHoveredBrush(MakeRoundedBrush(SelectedActiveHovered, 0.f))
+			.SetInactiveBrush(MakeRoundedBrush(SelectedInactive, 0.f))
+			.SetInactiveHoveredBrush(MakeRoundedBrush(SelectedInactiveHovered, 0.f))
+			.SetActiveHighlightedBrush(MakeRoundedBrush(SelectedActive, 0.f))
+			.SetInactiveHighlightedBrush(MakeRoundedBrush(SelectedInactive, 0.f))
+			.SetSelectorFocusedBrush(FSlateNoResource())
+			.SetTextColor(FSlateColor(Get().GetColor("Theatre.Colours.TextPrimary")))
+			.SetSelectedTextColor(FSlateColor(Get().GetColor("Theatre.Colours.TextPrimary")));
+
+		StyleSet->Set("Theatre.TableRow", RowStyle);
+	}
 
 	FSlateStyleRegistry::RegisterSlateStyle(*StyleSet);
 }

@@ -11,19 +11,21 @@
  * Timeline Shot View (scene -> shot navigation). Built as its own atom because the
  * shot->take breadcrumb is expected to grow to more segments later.
  *
- * Deliberately non-inverted affordance (fixes the open item flagged in
- * Docs/UI_System_Decisions.md §2): the back button uses the standard interactive
- * STheatreIconButton styling (clearly clickable), while CurrentLabel is de-emphasized
- * plain text (Body font / TextSecondary) rather than looking like a selected button.
+ * CurrentLabel renders as a filled accent pill with an optional leading icon.
  */
 class THEATRESLATESTYLE_API STheatreBreadcrumb : public SCompoundWidget
 {
 public:
 	SLATE_BEGIN_ARGS(STheatreBreadcrumb)
 		: _CurrentLabel(FText::GetEmpty())
+		, _CurrentIcon(nullptr)
+		, _BackLabel(FText::GetEmpty())
 		{
 		}
 		SLATE_ATTRIBUTE(FText, CurrentLabel)
+		SLATE_ARGUMENT(const FSlateBrush*, CurrentIcon)
+		/** Text shown beside the back chevron (e.g. the parent view's name). Empty -> chevron only. */
+		SLATE_ARGUMENT(FText, BackLabel)
 		SLATE_EVENT(FOnClicked, OnBackClicked)
 	SLATE_END_ARGS()
 

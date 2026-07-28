@@ -12,6 +12,7 @@
 #include "UObject/Object.h"
 #include "TimelineObjects/TheatreSection.h"
 #include "Styling/SlateBrush.h"
+#include "Styling/SlateColor.h"
 #include "TheatreTakeBase.generated.h"
 
 
@@ -156,6 +157,7 @@ public:
 	bool IsTakeActive() const { return bIsTakeActive; }
   
     virtual const FSlateBrush* GetIcon() const PURE_VIRTUAL(UTheatreTakeBase::GetIcon, return nullptr;);
+    virtual FSlateColor GetIconColor() const PURE_VIRTUAL(UTheatreTakeBase::GetIconColor, return FSlateColor(););
 
 
 

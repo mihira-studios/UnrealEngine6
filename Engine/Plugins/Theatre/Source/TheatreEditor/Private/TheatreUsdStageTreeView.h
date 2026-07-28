@@ -12,6 +12,21 @@
 
 class FUICommandList;
 
+namespace UE::TheatreOutlinerColumns
+{
+	// Fixed widths for the trailing per-row columns, shared with the Outliner sub-header's
+	// "V"/"P" column-header labels (TheatreOutliner.cpp) so they all line up vertically
+	// regardless of a given row's content. Layout per row is [Eye][Count spacer][Payload]:
+	// the eye sits under "V"; under "P" is either the payload checkbox (prim rows) or the
+	// child count (category folders), which are mutually exclusive. The Count column is an
+	// empty spacer reproducing the gap between the "V" and "P" labels. Eye/Payload match
+	// Theatre.Outliner.ListItemHeight (the fixed-size box MakeVisibilityWidget wraps its
+	// icon/button in); the spacer is narrower.
+	constexpr float CountColumnWidth = 14.f;
+	constexpr float EyeColumnWidth = 20.f;
+	constexpr float PayloadColumnWidth = 20.f;
+}
+
 #if USE_USD_SDK
 
 /**

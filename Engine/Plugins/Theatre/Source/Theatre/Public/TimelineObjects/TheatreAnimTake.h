@@ -66,9 +66,10 @@ public:
 	virtual void RemoveAnimationPayload() override;
 	
 	virtual const FSlateBrush* GetIcon() const override;
-	
+	virtual FSlateColor GetIconColor() const override;
+
 	virtual void SetTakeActiveState(bool bNewActive) override;
-	
+
 	virtual void SetTakeUsdPath(const FString& NewUsdPath) override;
 	// ~End UTheatreTakeBase
 	

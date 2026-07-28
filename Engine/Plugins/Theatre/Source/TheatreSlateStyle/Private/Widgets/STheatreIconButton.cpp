@@ -16,7 +16,9 @@ void STheatreIconButton::Construct(const FArguments& InArgs)
 {
 	const bool isFlat = InArgs._bFlat;
 	const FLinearColor defColor = InArgs._DefaultBtnColor;
-	const float cornerRadius = InArgs._CornerRadius;
+	// Clamp to half the smaller side: a radius larger than that renders as a malformed
+	// (pentagon-like) rounded box in Slate, so cap it to a clean pill/circle instead.
+	const float cornerRadius = FMath::Min(InArgs._CornerRadius, FMath::Min(InArgs._Width, InArgs._Height) * 0.5f);
 
 	ComputedButtonStyle = isFlat
 		? FTheatreAppStyle::MakeFlatButtonStyle(defColor, cornerRadius)
@@ -26,9 +28,9 @@ void STheatreIconButton::Construct(const FArguments& InArgs)
 
 	TSharedRef<SHorizontalBox> Content = SNew(SHorizontalBox);
 
-	if (InArgs._Icon)
+	if (InArgs._Icon.IsSet())
 	{
-		const float IconSize = InArgs._Height * 0.75f;
+		const float IconSize = InArgs._IconSize > 0.f ? InArgs._IconSize : InArgs._Height * 0.75f;
 		Content->AddSlot()
 			.AutoWidth()
 			.VAlign(VAlign_Center)
@@ -36,6 +38,7 @@ void STheatreIconButton::Construct(const FArguments& InArgs)
 			[
 				SNew(SImage)
 				.Image(InArgs._Icon)
+				.ColorAndOpacity(InArgs._IconColor)
 				.DesiredSizeOverride(FVector2D(IconSize, IconSize))
 			];
 	}

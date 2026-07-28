@@ -42,7 +42,8 @@ public:
 	virtual void Evaluate(FFrameNumber CurrentFrame) const override;
 	
 	virtual const FSlateBrush* GetIcon() const override;
-	
+	virtual FSlateColor GetIconColor() const override;
+
 	void RemoveAnimationPayload() override;
 	virtual void SetTakeActiveState(bool bNewActive) override;
 	// ~End UTheatreTakeBase

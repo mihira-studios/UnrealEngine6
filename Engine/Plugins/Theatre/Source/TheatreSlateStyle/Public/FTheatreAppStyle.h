@@ -35,6 +35,10 @@ public:
 	static FLinearColor Pressed(const FLinearColor& Base);
 	static FLinearColor Disabled(const FLinearColor& Base);
 
+	/** Opaque lerp from A to B (Alpha=0 -> A, Alpha=1 -> B). Used to derive a solid tone from two
+	 *  style tokens instead of relying on the widget's own runtime alpha compositing. */
+	static FLinearColor Blend(const FLinearColor& A, const FLinearColor& B, float Alpha);
+
 	/** The one rounded-box brush helper; replaces the per-widget MakeRounded copies. */
 	static FSlateBrush MakeRoundedBrush(const FLinearColor& Color, float CornerRadius);
 

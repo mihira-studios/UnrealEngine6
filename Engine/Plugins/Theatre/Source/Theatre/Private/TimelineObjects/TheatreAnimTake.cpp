@@ -189,6 +189,11 @@ const FSlateBrush* UTheatreAnimTake::GetIcon() const
 	return FTheatreAppStyle::Get().GetBrush("Theatre.Icons.AnimationTake");
 }
 
+FSlateColor UTheatreAnimTake::GetIconColor() const
+{
+	return FSlateColor(FTheatreAppStyle::Get().GetColor("Theatre.Colours.TakeAnim"));
+}
+
 void UTheatreAnimTake::SetTakeActiveState(bool bNewActive)
 {
 	Super::SetTakeActiveState(bNewActive);

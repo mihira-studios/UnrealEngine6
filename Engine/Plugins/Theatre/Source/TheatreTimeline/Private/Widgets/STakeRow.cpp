@@ -5,9 +5,11 @@
 #include "Widgets/STakeRow.h"
 
 #include "FTheatreAppStyle.h"
-#include "SSimpleButton.h"
 #include "Systems/TheatreTimeline.h"
 #include "TimelineObjects/TheatreShots.h"
+#include "Widgets/Layout/SBox.h"
+#include "Widgets/STheatreIconButton.h"
+#include "Widgets/STheatreOutlineRow.h"
 #include "Widgets/STimelineSection.h"
 #include "Widgets/STimelineTrackArea.h"
 #include "Widgets/STimeSlider.h"
@@ -18,7 +20,6 @@
 #include "Editor.h"
 
 #include "Framework/Application/SlateApplication.h"
-
 
 STakeRow::STakeRow()
 	:Children(this)
@@ -53,7 +54,7 @@ void STakeRow::OnArrangeChildren(const FGeometry& AllottedGeometry, FArrangedChi
 		{
 			float StartPixel = RangeToScreen.InputToLocalX(Widget->GetStartFrame());
 			float EndPixel = RangeToScreen.InputToLocalX(Widget->GetEndFrame());
-			FArrangedWidget ArrangedWidget(Widget, AllottedGeometry.MakeChild(FVector2D(EndPixel - StartPixel, Size.Y), FSlateLayoutTransform(1, FVector2D(StartPixel, AllottedGeometry.GetLocalSize().Y/2))));
+			FArrangedWidget ArrangedWidget(Widget, AllottedGeometry.MakeChild(FVector2D(EndPixel - StartPixel, Size.Y), FSlateLayoutTransform(1, FVector2D(StartPixel, (AllottedGeometry.GetLocalSize().Y - Size.Y) / 2.f))));
 			ArrangedChildren.AddWidget(WidgetVisibility, ArrangedWidget);
 		}
 	}
@@ -81,7 +82,7 @@ int32 STakeRow::OnPaint(const FPaintArgs& Args, const FGeometry& AllottedGeometr
 	FSlateDrawElement::MakeBox(
 		OutDrawElements,
 		LayerId,
-		AllottedGeometry.ToPaintGeometry(AllottedGeometry.Size, FSlateLayoutTransform(FVector2f(0, AllottedGeometry.Size.Y/2))),
+		AllottedGeometry.ToPaintGeometry(AllottedGeometry.Size, FSlateLayoutTransform(FVector2f(0.f, 0.f))),
 		FTheatreAppStyle::Get().GetBrush("Theatre.Section.Background"),
 		ESlateDrawEffect::None,
 		FTheatreAppStyle::Get().GetColor("Theatre.Colours.TrackLane")
@@ -132,57 +133,58 @@ void SOutlinerTakeRow::Construct(FArguments Args, UTheatreTakeBase* Take, TShare
 	
 	ChildSlot
 	[
-		SNew(SBorder)
-		.BorderImage(FTheatreAppStyle::Get().GetBrush("Theatre.TakeOutliner.Background"))
+		SNew(SBox)
+		.Padding(FMargin(20.f, 0.f, 0.f, 0.f))
 		[
-			SNew(SHorizontalBox)
-			+SHorizontalBox::Slot()
-			.Padding(20,0)
-			.FillWidth(1.f)
-			.VAlign(EVerticalAlignment::VAlign_Center)
+			SNew(STheatreOutlineRow)
+			.Icon(Take ? Take->GetIcon() : nullptr)
+			.IconColor(Take ? Take->GetIconColor() : FSlateColor())
+			.Label(FText::FromString("Take"))
+			.Trailing()
 			[
 				SNew(SHorizontalBox)
 				+SHorizontalBox::Slot()
-				.Padding(2, 0)
 				.AutoWidth()
 				.VAlign(EVerticalAlignment::VAlign_Center)
 				[
-					SNew(SImage)
-					.Image(Take ? Take->GetIcon() : nullptr)
-				]
-				+SHorizontalBox::Slot()
-				.Padding(2, 0)
-				.AutoWidth()
-				.VAlign(EVerticalAlignment::VAlign_Center)
-				[
-					SNew(STextBlock)
-					.Text(FText::FromString("Take"))
-				]
-				+SHorizontalBox::Slot()
-				.Padding(2, 0)
-				.AutoWidth()
-				.VAlign(EVerticalAlignment::VAlign_Center)
-				[
-					SNew(SSimpleButton) // Delete button
-					.OnClicked(this, &SOutlinerTakeRow::DeleteTake)
+					SNew(STheatreIconButton) // Delete button
+					.bFlat(true)
+					.Width(24.f)
+					.Height(24.f)
+					.IconSize(16.f)
+					.CornerRadius(6.f)
+					.IconColor(FSlateColor(FTheatreAppStyle::Get().GetColor("Theatre.Colours.TextSecondary")))
 					.Icon(FTheatreAppStyle::Get().GetBrush("Theatre.Icons.Delete"))
+					.OnClicked(this, &SOutlinerTakeRow::DeleteTake)
 				]
-			]
-			+SHorizontalBox::Slot()
-			.AutoWidth()
-			.VAlign(EVerticalAlignment::VAlign_Center)
-			[
-				SNew(SSimpleButton) // Add Section button
-				.OnClicked(this, &SOutlinerTakeRow::AddSection)
-				.Icon(FTheatreAppStyle::Get().GetBrush("Theatre.Icons.Plus"))
-			]
-			+SHorizontalBox::Slot()
-			.AutoWidth()
-			.VAlign(EVerticalAlignment::VAlign_Center)
-			[
-				SNew(SSimpleButton) // Active take button
-				.OnClicked(this, &SOutlinerTakeRow::ActivateTake)
-				.Icon(this, &SOutlinerTakeRow::GetActiveIcon)
+				+SHorizontalBox::Slot()
+				.AutoWidth()
+				.VAlign(EVerticalAlignment::VAlign_Center)
+				[
+					SNew(STheatreIconButton) // Add Section button
+					.bFlat(true)
+					.Width(24.f)
+					.Height(24.f)
+					.IconSize(16.f)
+					.CornerRadius(6.f)
+					.IconColor(FSlateColor(FTheatreAppStyle::Get().GetColor("Theatre.Colours.TextSecondary")))
+					.Icon(FTheatreAppStyle::Get().GetBrush("Theatre.Icons.Plus"))
+					.OnClicked(this, &SOutlinerTakeRow::AddSection)
+				]
+				+SHorizontalBox::Slot()
+				.AutoWidth()
+				.VAlign(EVerticalAlignment::VAlign_Center)
+				[
+					SNew(STheatreIconButton) // Active take button (icon is state-driven)
+					.bFlat(true)
+					.Width(24.f)
+					.Height(24.f)
+					.IconSize(16.f)
+					.CornerRadius(6.f)
+					.IconColor(FSlateColor(FTheatreAppStyle::Get().GetColor("Theatre.Colours.TextSecondary")))
+					.Icon(this, &SOutlinerTakeRow::GetActiveIcon)
+					.OnClicked(this, &SOutlinerTakeRow::ActivateTake)
+				]
 			]
 		]
 	];
@@ -279,32 +281,22 @@ void SOutlinerShotsRow::Construct(FArguments Args, TSharedPtr<STimelineTrackArea
 	
 	ChildSlot
 	[
-		SNew(SBorder)
-		.BorderImage(FTheatreAppStyle::Get().GetBrush("Theatre.TakeOutliner.Background"))
+		SNew(SBox)
+		.Padding(FMargin(20.f, 0.f, 0.f, 0.f))
 		[
-			SNew(SHorizontalBox)
-			+SHorizontalBox::Slot()
-			.Padding(20,0)
-			.FillWidth(1.f)
-			.VAlign(EVerticalAlignment::VAlign_Center)
+			SNew(STheatreOutlineRow)
+			.Label(FText::FromString(WeakScene->GetSceneName().ToString()))
+			.Trailing()
 			[
-				SNew(SHorizontalBox)
-				+SHorizontalBox::Slot()
-				.Padding(2, 0)
-				.AutoWidth()
-				.VAlign(EVerticalAlignment::VAlign_Center)
-				[
-					SNew(STextBlock)
-					.Text(FText::FromString(WeakScene->GetSceneName().ToString()))
-				]
-			]
-			+SHorizontalBox::Slot()
-			.AutoWidth()
-			.VAlign(EVerticalAlignment::VAlign_Center)
-			[
-				SNew(SSimpleButton) // Add Shots Button
-				.OnClicked(this, &SOutlinerShotsRow::AddShot)
+				SNew(STheatreIconButton) // Add Shots Button
+				.bFlat(true)
+				.Width(24.f)
+				.Height(24.f)
+				.IconSize(16.f)
+				.CornerRadius(6.f)
+				.IconColor(FSlateColor(FTheatreAppStyle::Get().GetColor("Theatre.Colours.TextSecondary")))
 				.Icon(FTheatreAppStyle::Get().GetBrush("Theatre.Icons.Plus"))
+				.OnClicked(this, &SOutlinerShotsRow::AddShot)
 			]
 		]
 	];
