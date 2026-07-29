@@ -366,21 +366,25 @@ void FTheatreAppStyle::Initialize()
 		new FSlateVectorImageBrush(StyleSet->RootToContentDir(TEXT("icons/chevron-left"), TEXT(".svg")), Icon16x16)
 	);
 
-	constexpr int OpacityBlend = 255;
+	// Playback range guides. Translucent rather than the saturated primaries they used to be:
+	// they mark a range the user set, so they should sit behind the content instead of reading
+	// like error lines running the height of the track area.
+	constexpr uint8 PlaybackGuideAlpha = 110;
 
 	StyleSet->Set(
 		"Theatre.Colours.PlaybackStart",
-		FColor(32, 128, 32, OpacityBlend)	// 120, 75, 50 (HSV)
+		FColor(94, 214, 143, PlaybackGuideAlpha)
 	);
 
 	StyleSet->Set(
 		"Theatre.Colours.PlaybackEnd",
-		FColor(128, 32, 32, OpacityBlend)	// 75, 120, 50 (HSV)
+		FColor(232, 108, 108, PlaybackGuideAlpha)
 	);
 
 	StyleSet->Set(
 		"Theatre.Colours.TrackLane",
-		FColor(199, 207, 214, 20)
+		// Faint enough to read as a lane the bars sit in, not as a band competing with them
+		FColor(199, 207, 214, 10)
 	);
 
 	// ── Colour tokens ────────────────────────────────────────────────
@@ -407,6 +411,65 @@ void FTheatreAppStyle::Initialize()
 		// pill reads darker/less saturated than the full accent used for primary action pills.
 		new FSlateRoundedBoxBrush(Blend(Get().GetColor("Theatre.Colours.PanelBackground"), Get().GetColor("Theatre.Colours.Accent"), 0.45f), 6.f)
 	);
+
+	// ── Timeline track-area tokens ───────────────────────────────────
+
+	// Neutral surface every section bar is filled with; take type is carried by the bar's icon
+	// tint, not by the fill. Pitched well above the lane wash it sits on - at the card-surface
+	// tone (#232B3D) the bar and the lane were within a few values of each other and the bar's
+	// rounding and rim both disappeared, leaving a smear instead of a pill.
+	StyleSet->Set("Theatre.Colours.SectionFill", FLinearColor(FColor::FromHex(TEXT("#333C52"))));
+
+	// Playhead's current-time readout. The brush carries only the corner radius and rim; its fill
+	// is left transparent because FSlateDrawElement::MakeBox REPLACES a rounded box's fill with the
+	// tint passed at the draw site (Element.SetTint(InTint)) rather than multiplying by the brush's
+	// own, while the rim always comes from OutlineSettings. So the fill colour is the tint below.
+	StyleSet->Set("Theatre.Colours.PlayheadChip", FLinearColor(FColor::FromHex(TEXT("#1B1D27"))));
+
+	StyleSet->Set(
+		"Theatre.Timeline.PlayheadChip",
+		new FSlateRoundedBoxBrush(FLinearColor::Transparent, 5.f, FLinearColor(1.f, 1.f, 1.f, 0.30f), 1.f)
+	);
+
+	// Band shared by the sub-header label and the time ruler, lifting that row off the track area.
+	StyleSet->Set(
+		"Theatre.Timeline.RulerBand",
+		new FSlateColorBrush(FLinearColor(FColor::FromHex(TEXT("#16171F"))))
+	);
+
+	// Ruler tick hairlines. Major marks run the band's full height, so they stay very faint - at
+	// label weight a full-height mark per label turns the band into a grid. Minor marks are only a
+	// few pixels tall at the band's edge, so they can carry more contrast and read as ruler detail.
+	StyleSet->Set("Theatre.Colours.RulerTick", FLinearColor(1.f, 1.f, 1.f, 0.14f));
+	StyleSet->Set("Theatre.Colours.RulerTickMinor", FLinearColor(1.f, 1.f, 1.f, 0.28f));
+
+	// Section bars are a tinted fill (Theatre.Section.Background) with one of these rims drawn
+	// over it, giving the bar a defined edge against the lane. For a RoundedBox brush the outline
+	// colour comes from the brush's own OutlineSettings and is not multiplied by the element tint,
+	// so these are fixed white-on-fill rather than per-section hues.
+	StyleSet->Set(
+		"Theatre.Timeline.Section.Rim",
+		new FSlateRoundedBoxBrush(FLinearColor::Transparent, 5.f, FLinearColor(1.f, 1.f, 1.f, 0.18f), 1.f)
+	);
+
+	StyleSet->Set(
+		"Theatre.Timeline.Section.RimSelected",
+		new FSlateRoundedBoxBrush(FLinearColor::Transparent, 5.f, FLinearColor(1.f, 1.f, 1.f, 0.55f), 1.5f)
+	);
+
+	StyleSet->Set("Theatre.Colours.Playhead", FLinearColor(FColor::FromHex(TEXT("#F2F3F7"))));
+
+	// Halo stacked under the playhead's core line. Cool white so the bloom reads as light coming
+	// off the line rather than as a coloured outline; per-pass opacity lives in STimeSlider.
+	StyleSet->Set("Theatre.Colours.PlayheadGlow", FLinearColor(0.85f, 0.90f, 1.f, 1.f));
+
+	// Gap left above and below a section bar inside its lane, so consecutive bars read as separate
+	// pills. Deliberately small: take lanes are only as tall as an outliner row, so the bar needs
+	// nearly all of that height to hold a 16px icon and its label without looking like a hairline.
+	StyleSet->Set("Theatre.Timeline.SectionVerticalInset", 2.f);
+
+	// Horizontal padding inside a section bar, before its icon and after its label.
+	StyleSet->Set("Theatre.Timeline.SectionHorizontalPadding", 8.f);
 
 	// ── Font tokens ──────────────────────────────────────────────────
 

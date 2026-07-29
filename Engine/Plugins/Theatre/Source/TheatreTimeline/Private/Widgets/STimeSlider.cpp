@@ -1,4 +1,4 @@
-﻿// Copyright Mihira Visual Labs Pvt Ltd
+// Copyright Mihira Visual Labs Pvt Ltd
 // Created by: Srinath Sourirajan
 // Created on: 14/01/2026
 
@@ -34,9 +34,8 @@ void STimeSlider::Construct( const FArguments& InArgs )
 	// set clipping on by default, since the OnPaint function is drawing outside the bounds
 	Clipping = EWidgetClipping::ClipToBounds;
 
-	ScrubHandleUp = FAppStyle::Get().GetBrush( TEXT( "Sequencer.Timeline.VanillaScrubHandleUp" ) ); 
-	ScrubHandleDown = FAppStyle::Get().GetBrush( TEXT( "Sequencer.Timeline.VanillaScrubHandleDown" ) );
-	CursorBackground = FAppStyle::Get().GetBrush("Sequencer.SectionArea.Background");
+	PlayheadChip = FTheatreAppStyle::Get().GetBrush("Theatre.Timeline.PlayheadChip");
+	CursorBackground = FTheatreAppStyle::Get().GetBrush("Theatre.Section.Background");
 }
 
 int32 STimeSlider::OnPaint( const FPaintArgs& Args, const FGeometry& AllottedGeometry, const FSlateRect& MyCullingRect, FSlateWindowElementList& OutDrawElements, int32 LayerId, const FWidgetStyle& InWidgetStyle, bool bParentEnabled ) const
@@ -58,6 +57,75 @@ namespace ScrubConstants
 
 	/**The smallest number of units between between major tick marks */
 	const float MinDisplayTickSpacing = 0.0008;
+}
+
+namespace
+{
+	/** Inset between the playhead readout's text and the edge of its chip. */
+	const FVector2f PlayheadChipPadding(10.f, 3.f);
+
+	/** One widening, fading stroke of the playhead's halo. Slate has no blur for arbitrary draws,
+	 *  and its antialiased thick lines are solid inside a ~1px feathered edge rather than gradients,
+	 *  so the falloff is built entirely by stacking these bands under the core line: each band
+	 *  blends over the wider ones beneath it, so the accumulated opacity ramps up toward the centre.
+	 *  Widen the set or raise the opacities to intensify the glow; the outermost band is the one
+	 *  read as the halo, so it is the one to raise first. */
+	struct FPlayheadGlowPass
+	{
+		float Thickness;
+		float Opacity;
+	};
+
+	const FPlayheadGlowPass PlayheadGlowPasses[] = {
+		{ 13.0f, 0.08f },
+		{ 10.0f, 0.12f },
+		{  7.0f, 0.18f },
+		{  4.5f, 0.26f },
+		{  2.5f, 0.38f },
+	};
+}
+
+void STimeSlider::DrawPlayhead(
+	FSlateWindowElementList& OutDrawElements,
+	int32 LayerId,
+	const FGeometry& AllottedGeometry,
+	float LocalX,
+	float TopY,
+	float BottomY,
+	ESlateDrawEffect DrawEffects)
+{
+	TArray<FVector2f> Points;
+	Points.Add(FVector2f(0.f, TopY));
+	Points.Add(FVector2f(0.f, BottomY));
+
+	const FPaintGeometry LineGeometry = AllottedGeometry.ToPaintGeometry(FVector2f(1.f, 1.f), FSlateLayoutTransform(FVector2f(LocalX, 0.f)));
+	const FLinearColor GlowColour = FTheatreAppStyle::Get().GetColor("Theatre.Colours.PlayheadGlow");
+
+	for (const FPlayheadGlowPass& Pass : PlayheadGlowPasses)
+	{
+		FSlateDrawElement::MakeLines(
+			OutDrawElements,
+			LayerId,
+			LineGeometry,
+			Points,
+			DrawEffects,
+			GlowColour.CopyWithNewOpacity(Pass.Opacity),
+			true,
+			Pass.Thickness
+			);
+	}
+
+	//Core line last so it stays crisp on top of its own halo
+	FSlateDrawElement::MakeLines(
+		OutDrawElements,
+		LayerId,
+		LineGeometry,
+		Points,
+		DrawEffects,
+		FTheatreAppStyle::Get().GetColor("Theatre.Colours.Playhead"),
+		false,
+		1.f
+		);
 }
 
 /**
@@ -120,7 +188,9 @@ void STimeSlider::DrawTicks( FSlateWindowElementList& OutDrawElements, const str
 	// Find out where to start from
 	int32 OffsetNum = FMath::FloorToInt32(RangeToScreen.ViewInput.GetLowerBoundValue().Value / Spacing);
 	
-	FSlateFontInfo SmallLayoutFont = FCoreStyle::GetDefaultFontStyle("Regular", FMath::FloorToInt(InArgs.AllottedGeometry.Size.Y/2));
+	// Fixed token size, not a fraction of the row height: the ruler shares its row with the
+	// sub-header strip, so a height-derived size made the labels grow with unrelated layout changes.
+	FSlateFontInfo SmallLayoutFont = FTheatreAppStyle::Get().GetFontStyle("Theatre.Font.Small");
 
 	TArray<FVector2f> LinePoints;
 	LinePoints.AddUninitialized(2);
@@ -164,10 +234,10 @@ void STimeSlider::DrawTicks( FSlateWindowElementList& OutDrawElements, const str
 				OutDrawElements,
 				InArgs.StartLayer+1, 
 				InArgs.AllottedGeometry.ToPaintGeometry(/*TextSize*/ InArgs.AllottedGeometry.Size, FSlateLayoutTransform(TextOffset) ), 
-				FrameString, 
-				SmallLayoutFont, 
+				FrameString,
+				SmallLayoutFont,
 				InArgs.DrawEffects,
-				InArgs.TickColor 
+				InArgs.LabelColor
 			);
 		}
 		else if( !InArgs.bOnlyDrawMajorTicks )
@@ -189,7 +259,7 @@ void STimeSlider::DrawTicks( FSlateWindowElementList& OutDrawElements, const str
 				InArgs.AllottedGeometry.ToPaintGeometry( TickSize, FSlateLayoutTransform(Offset) ),
 				LinePoints,
 				InArgs.DrawEffects,
-				InArgs.TickColor,
+				InArgs.MinorTickColor,
 				bAntiAlias
 			);
 		}
@@ -249,7 +319,9 @@ int32 STimeSlider::OnPaintTimeSlider( bool bMirrorLabels, const FGeometry& Allot
 		Args.AllottedGeometry = AllottedGeometry;
 		Args.bMirrorLabels = bMirrorLabels;
 		Args.bOnlyDrawMajorTicks = false;
-		Args.TickColor = FLinearColor::White;
+		Args.TickColor = FTheatreAppStyle::Get().GetColor("Theatre.Colours.RulerTick");
+		Args.MinorTickColor = FTheatreAppStyle::Get().GetColor("Theatre.Colours.RulerTickMinor");
+		Args.LabelColor = FTheatreAppStyle::Get().GetColor("Theatre.Colours.TextSecondary");
 		Args.ClippingRect = MyCullingRect;
 		Args.DrawEffects = DrawEffects;
 		Args.StartLayer = LayerId;
@@ -258,10 +330,6 @@ int32 STimeSlider::OnPaintTimeSlider( bool bMirrorLabels, const FGeometry& Allot
 
 		DrawTicks( OutDrawElements, RangeToScreen, Args );
 
-		const float HandleSize = 13.0f;
-		float HalfSize = FMath::TruncToFloat(HandleSize/2.0f);
-
-		// Draw the scrub handle
 		const float XPos = RangeToScreen.InputToLocalX( TSS->GetCurrentFrame() );
 
 		// Draw cursor
@@ -270,10 +338,8 @@ int32 STimeSlider::OnPaintTimeSlider( bool bMirrorLabels, const FGeometry& Allot
 		const float CursorHalfLength = AllottedGeometry.GetLocalSize().X * CursorHalfSize;
 		FPaintGeometry CursorGeometry = AllottedGeometry.ToPaintGeometry(FVector2f(2 * CursorHalfLength, AllottedGeometry.GetLocalSize().Y), FSlateLayoutTransform(FVector2f(XPos - CursorHalfLength, 0)));
 
-		FLinearColor CursorColor = InWidgetStyle.GetColorAndOpacityTint();
-		CursorColor.A = CursorColor.A*0.08f;
-		CursorColor.B *= 0.1f;
-		CursorColor.G *= 0.2f;
+		FLinearColor CursorColor = FTheatreAppStyle::Get().GetColor("Theatre.Colours.Accent");
+		CursorColor.A = InWidgetStyle.GetColorAndOpacityTint().A * 0.15f;
 		FSlateDrawElement::MakeBox(
 			OutDrawElements,
 			CursorLayer,
@@ -282,26 +348,57 @@ int32 STimeSlider::OnPaintTimeSlider( bool bMirrorLabels, const FGeometry& Allot
 			DrawEffects,
 			CursorColor
 			);
-		
-		// Should draw above the text
-		const int32 ArrowLayer = LayerId + 3;
-		FPaintGeometry MyGeometry =	AllottedGeometry.ToPaintGeometry( FVector2f( HandleSize, AllottedGeometry.GetLocalSize().Y ), FSlateLayoutTransform(FVector2f( XPos-HalfSize, 0 )) );
-		FLinearColor ScrubColor = InWidgetStyle.GetColorAndOpacityTint();
 
-		// @todo Sequencer this color should be specified in the style
-		ScrubColor.A = ScrubColor.A*0.8f;
-		ScrubColor.B *= 0.1f;
-		ScrubColor.G *= 0.2f;
-		FSlateDrawElement::MakeBox( 
+		// Playhead: a readout pill sitting at the top of the band with a hairline dropping out of
+		// its underside, the way the reference reads. Drawn above the ticks and their text.
+		const int32 PlayheadLayer = LayerId + 3;
+		const FLinearColor PlayheadColor = FTheatreAppStyle::Get().GetColor("Theatre.Colours.Playhead");
+		const float RowHeight = AllottedGeometry.GetLocalSize().Y;
+
+		// Chip label reuses the ruler's own frame formatting rather than introducing a second
+		// notion of time on the same row.
+		const FString PlayheadString = FString::Printf(TEXT("%04d"), TSS->GetCurrentFrame().Value);
+		const FSlateFontInfo ChipFont = FTheatreAppStyle::Get().GetFontStyle("Theatre.Font.Label");
+		const TSharedRef<FSlateFontMeasure> FontMeasureService = FSlateApplication::Get().GetRenderer()->GetFontMeasureService();
+		const FVector2f ChipTextSize = UE::Slate::CastToVector2f(FontMeasureService->Measure(PlayheadString, ChipFont));
+
+		const FVector2f ChipSize(
+			ChipTextSize.X + 2.f * PlayheadChipPadding.X,
+			FMath::Min(RowHeight, ChipTextSize.Y + 2.f * PlayheadChipPadding.Y));
+		// Kept inside the widget so the readout stays legible when the playhead sits at either edge.
+		const float ChipX = FMath::Clamp(XPos - ChipSize.X * 0.5f, 0.f, FMath::Max(0.f, AllottedGeometry.GetLocalSize().X - ChipSize.X));
+		const float ChipY = bMirrorLabels ? FMath::Max(0.f, RowHeight - ChipSize.Y) : 0.f;
+
+		// Runs the band's full height and is then covered by the opaque chip drawn below, so the
+		// line still emerges from the chip's underside with no stub above it. Drawn full height
+		// rather than starting under the chip so the halo has room to fall off - over the ~10px
+		// left beside the chip it would render as a blob instead of a glow.
+		DrawPlayhead(OutDrawElements, PlayheadLayer, AllottedGeometry, XPos, 0.f, RowHeight, DrawEffects);
+
+		// A layer above the line, not merely submitted after it: within one layer Slate batches
+		// lines and boxes separately, so relative order there isn't guaranteed and the line could
+		// surface over the chip.
+		// Single draw: the tint is the pill's fill, its rim comes from the brush's outline settings.
+		FSlateDrawElement::MakeBox(
 			OutDrawElements,
-			ArrowLayer, 
-			MyGeometry,
-			bMirrorLabels ? ScrubHandleUp : ScrubHandleDown,
-			DrawEffects, 
-			ScrubColor
+			PlayheadLayer + 1,
+			AllottedGeometry.ToPaintGeometry(ChipSize, FSlateLayoutTransform(FVector2f(ChipX, ChipY))),
+			PlayheadChip,
+			DrawEffects,
+			FTheatreAppStyle::Get().GetColor("Theatre.Colours.PlayheadChip")
 			);
-		
-		return ArrowLayer;
+
+		FSlateDrawElement::MakeText(
+			OutDrawElements,
+			PlayheadLayer + 2,
+			AllottedGeometry.ToPaintGeometry(ChipTextSize, FSlateLayoutTransform(FVector2f(ChipX + PlayheadChipPadding.X, ChipY + (ChipSize.Y - ChipTextSize.Y) * 0.5f))),
+			PlayheadString,
+			ChipFont,
+			DrawEffects,
+			PlayheadColor
+			);
+
+		return PlayheadLayer + 2;
 	}
 
 	return LayerId;
