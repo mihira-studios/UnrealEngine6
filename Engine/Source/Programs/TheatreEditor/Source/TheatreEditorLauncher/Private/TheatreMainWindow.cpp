@@ -53,6 +53,11 @@ void FTheatreMainWindow::Initialize()
 	ChipDock = ChipDockRef;
 	RootWindow->SetContent(ChipDockRef);
 
+	// Let the viewport defer panel-shortcut keys (3, O, ...) up to the dock instead of letting
+	// SEditorViewport's command list claim them first. Set here rather than passed to SNew above
+	// because the dock WRAPS the viewport, so it does not exist at the viewport's construction.
+	ViewportRef->SetKeyClaimSource(ChipDockRef);
+
 	// Launcher-owned chips: the W/E/R gizmo-mode radio group, wired to the viewport client.
 	RegisterBuiltInChips();
 

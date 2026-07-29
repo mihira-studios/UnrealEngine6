@@ -7,6 +7,7 @@
 
 class FEditorViewportClient;
 class FTheatreViewportClient;
+class STheatreChipDock;
 
 /**
  * Slate viewport widget for Theatre. Subclasses SEditorViewport and provides an
@@ -31,6 +32,17 @@ public:
 	 */
 	void AddOverlayWidget(const TSharedRef<SWidget>& InWidget, int32 ZOrder = INDEX_NONE);
 	void RemoveOverlayWidget(const TSharedRef<SWidget>& InWidget);
+
+	/**
+	 * Supply the chip dock as the authority on which bare keys are PANEL SHORTCUTS (its panels declare
+	 * them via FTheatreDockPanelDesc::ToggleKey). OnKeyDown declines those keys so bubble routing
+	 * carries them up to the dock, instead of SEditorViewport's command list getting first refusal and
+	 * potentially swallowing a shortcut the UI advertises ("press 3", "Outliner (O)").
+	 *
+	 * Called by FTheatreMainWindow after the dock exists - the dock WRAPS this widget, so it cannot be
+	 * a construction argument. Held weakly; with no source set, no keys are deferred.
+	 */
+	void SetKeyClaimSource(const TSharedPtr<STheatreChipDock>& InChipDock);
 
 protected:
 	//~ Begin SEditorViewport interface
@@ -65,4 +77,7 @@ protected:
 
 private:
 	TSharedPtr<FTheatreViewportClient> ViewportClient;
+
+	/** Consulted per key press to decide whether to defer to the dock. Never owned. */
+	TWeakPtr<STheatreChipDock> KeyClaimSource;
 };

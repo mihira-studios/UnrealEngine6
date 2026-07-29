@@ -68,7 +68,7 @@ void STheatreDetailsPanel::Construct(const FArguments& InArgs)
     	.OnBeginSliderMovement(InArgs._OnTransformBeginChange)
 		.OnEndSliderMovement(InArgs._OnTransformEndChange);
     
-    TSharedRef<SWidget> BrightnessWidget =
+    /*TSharedRef<SWidget> BrightnessWidget =
         SNew(SNumericEntryBox<float>)
         .Value(Brightness)
         .AllowSpin(true)
@@ -77,7 +77,7 @@ void STheatreDetailsPanel::Construct(const FArguments& InArgs)
         .MinSliderValue(0.f).MaxSliderValue(100000.f)
         .Delta(0.1f)
         .MinDesiredValueWidth(60.f)
-        .EditableTextBoxStyle(FAppStyle::Get(), "NoBorder");
+        .EditableTextBoxStyle(FAppStyle::Get(), "NoBorder");*/
     
     ChildSlot
     [
@@ -86,7 +86,6 @@ void STheatreDetailsPanel::Construct(const FArguments& InArgs)
         .Padding(0.f)
         [
             SNew(SVerticalBox)
-
             // ==============================================================	
             // HEADER (Pinned at top)
             // ==============================================================
@@ -98,12 +97,11 @@ void STheatreDetailsPanel::Construct(const FArguments& InArgs)
                 .Padding(FMargin(10.f, 5.f))
                 [
                     SNew(STextBlock)
-                    .Text(FText::FromString("Theatre Details"))
+                    .Text(FText::FromString("Details"))
                     .Font(FAppStyle::GetFontStyle("PropertyWindow.BoldFont"))
                     .ColorAndOpacity(FLinearColor::White)
                 ]
             ]
-
             // ==============================================================	
             // CONTENT (Scrollable)
             // ==============================================================
@@ -139,47 +137,8 @@ void STheatreDetailsPanel::Construct(const FArguments& InArgs)
                                 .ColorAndOpacity(FSlateColor::UseForeground())
                             ]
                         ]
-
-                        +SHorizontalBox::Slot()
-                        .AutoWidth()
-                        .VAlign(VAlign_Top)
-                        .HAlign(HAlign_Right)
-                        [
-                            SNew(SVerticalBox)
-
-                            +SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Right)
-                            [
-                                SNew(STextBlock)
-                                .Text(FText::FromString("CATEGORY"))
-                                .Font(FAppStyle::GetFontStyle("SmallText"))
-                                .ColorAndOpacity(FSlateColor::UseSubduedForeground())
-                            ]
-
-                            +SVerticalBox::Slot().AutoHeight().Padding(0.f, 2.f, 0.f, 0.f).HAlign(HAlign_Right)
-                            [
-                                SNew(STextBlock)
-                                .Font(FTheatreAppStyle::Get().GetFontStyle("Theatre.Font.Heading"))
-                                .ColorAndOpacity(FSlateColor::UseForeground())
-                            ]
-                        ]
                     ]
-                    +SVerticalBox::Slot().AutoHeight().Padding(FMargin(8.f, 0.f, 8.f, 8.f))
-                    [
-                        SNew(SBox)
-                        .MinDesiredHeight(80.f)
-                        [
-                            SNew(SBorder)
-                            .BorderImage(FAppStyle::GetBrush("DetailsView.CategoryTop"))
-                            .Padding(FMargin(10.f, 8.f))
-                            [
-                                SNew(STextBlock)
-                                .Text(HierarchyPath)
-                                .Font(FAppStyle::GetFontStyle("PropertyWindow.NormalFont"))
-                                .ColorAndOpacity(FSlateColor::UseSubduedForeground())
-                                .AutoWrapText(true)
-                            ]
-                        ]
-                    ]
+                    
                     // Thin separator between actor info and the first section header
                     + SVerticalBox::Slot().AutoHeight()
                     [
@@ -203,52 +162,6 @@ void STheatreDetailsPanel::Construct(const FArguments& InArgs)
 
                     + SVerticalBox::Slot().AutoHeight()
                     [ MakePropertyRow(FText::FromString("Scale"), ScaleWidget) ]
-
-                    // ==============================================================
-                    // ACTIONS
-                    // ==============================================================
-                    + SVerticalBox::Slot().AutoHeight()
-                    [ MakeCategoryHeader("Actions") ]
-
-                    + SVerticalBox::Slot().AutoHeight()
-                    [
-                        SNew(SVerticalBox)
-                        + SVerticalBox::Slot().AutoHeight()
-                        [
-                            // Thin top separator to visually open the section
-                            SNew(SSeparator)
-                            .Orientation(Orient_Horizontal)
-                            .Thickness(1.f)
-                            .SeparatorImage(FAppStyle::GetBrush("Separator"))
-                        ]
-                        + SVerticalBox::Slot().AutoHeight()
-                        [
-                            SNew(SHorizontalBox)
-                            // Indent matches the label column
-                            + SHorizontalBox::Slot().AutoWidth().Padding(FMargin(8.f, 4.f, 4.f, 4.f))
-                            [ MakeDetailButton(FText::FromString("Control"), InArgs._OnControlClicked) ]
-                            + SHorizontalBox::Slot().AutoWidth().Padding(FMargin(0.f, 4.f, 4.f, 4.f))
-                            [ MakeDetailButton(FText::FromString("Track"),   InArgs._OnTrackClicked)   ]
-                            + SHorizontalBox::Slot().AutoWidth().Padding(FMargin(0.f, 4.f, 0.f, 4.f))
-                            [ MakeDetailButton(FText::FromString("Refresh"), InArgs._OnRefreshClicked) ]
-                        ]
-                        + SVerticalBox::Slot().AutoHeight()
-                        [
-                            SNew(SSeparator)
-                            .Orientation(Orient_Horizontal)
-                            .Thickness(1.f)
-                            .SeparatorImage(FAppStyle::GetBrush("Separator"))
-                        ]
-                    ]
-
-                    // ==============================================================
-                    // PROPERTIES
-                    // ==============================================================
-                    + SVerticalBox::Slot().AutoHeight()
-                    [ MakeCategoryHeader("Properties") ]
-
-                    + SVerticalBox::Slot().AutoHeight()
-                    [ MakePropertyRow(FText::FromString("Brightness"), BrightnessWidget) ]
                 ]
             ]
         ]

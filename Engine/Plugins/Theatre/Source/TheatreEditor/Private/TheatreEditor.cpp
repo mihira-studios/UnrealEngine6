@@ -146,6 +146,7 @@ namespace
 		Desc.bWrapInStrip = true;
 		Desc.PanelSize = TheatreAssetLibraryStripHeight;  // bar HEIGHT (shared constant)
 		Desc.bInitiallyOpen = bInitiallyOpen;
+		Desc.ToggleKey = FName("Three");                  // the "press 3" the drawer tab advertises
 		return Desc;
 	}
 
@@ -185,6 +186,7 @@ namespace
 		// the Media Panel declares its own height and the dock declares its own gap.
 		Desc.ExtraOverflow = GetChromeGap() + STheatreMediaPanel::PanelHeight;
 		Desc.bInitiallyOpen = bInitiallyOpen;
+		Desc.ToggleKey = FName("Three");                   // same key as the Asset Library; never co-registered
 		return Desc;
 	}
 
@@ -305,6 +307,7 @@ bool FTheatreEditorModule::TryMountOutlinerOverlay(float /*DeltaTime*/)
 		Desc.bWrapInStrip = false;                   // the card already paints its own rounded chrome
 		Desc.PanelSize = 0.f;                         // content self-sizes (fixed-width card)
 		Desc.bInitiallyOpen = true;                   // shown by default (matches the target chrome)
+		Desc.ToggleKey = FName("O");                  // the "(O)" the restore button advertises
 		ViewportService->RegisterDockPanel(Desc, OutlinerOverlayWidget.ToSharedRef());
 	}
 
@@ -445,52 +448,121 @@ void FTheatreEditorModule::MountMediaPanelOverlay()
 
 	MediaPanelOverlayWidget = SNew(SBox)
 		// SelfHitTestInvisible: this box FILLS the viewport, so without it the empty area around the
-		// controls would swallow clicks meant for viewport navigation. The child keeps normal
+		// controls would swallow clicks meant for viewport navigation. The children keep normal
 		// hit-testing, so the controls themselves still receive input.
 		.Visibility(EVisibility::SelfHitTestInvisible)
 		.HAlign(HAlign_Left)
 		.VAlign(VAlign_Bottom)
 		.Padding_Lambda([]() -> FMargin
 		{
-			// Anchored ONE CHROME GAP above whatever currently occupies the bottom edge: the Timeline
-			// drawer while it is open, the collapsed drawer tab when it is not. Because the chip dock
-			// pins the Outliner column one gap above this panel in turn (via the Timeline descriptor's
-			// ExtraOverflow), all three - Timeline, Media Panel, Outliner - end up equidistant.
+			// Anchored ONE CHROME GAP above whatever currently occupies the bottom edge - the open
+			// Asset Library or Timeline drawer, or the collapsed drawer tab. Deliberately EDGE-based
+			// rather than keyed on the Timeline's Id: this row is present in BOTH modes now that it
+			// carries the Outliner restore button, so it must clear whichever drawer is registered.
 			//
-			// Re-queried every layout pass and never cached, so the panel tracks the drawer toggling
-			// with no explicit invalidation; the bus is re-fetched here too rather than captured,
-			// since it can go away during teardown.
+			// Because the chip dock in turn pins the Outliner column one gap above this row (via the
+			// Timeline descriptor's ExtraOverflow), Timeline -> row -> Outliner come out equidistant.
+			//
+			// Re-queried every layout pass and never cached, so the row tracks the drawer toggling with
+			// no explicit invalidation; the bus is re-fetched here rather than captured, since it can go
+			// away during teardown.
 			const float Gap = GetChromeGap();
 			float BottomOffset = TheatreDrawerTabHeight;
 			if (ITheatreViewportService* VS = GetTheatreViewportService())
 			{
-				const float TimelineExtent = VS->GetDockPanelEdgeExtent(FName("TheatreTimeline"));
-				if (TimelineExtent > 0.f)
+				const float Occupied = VS->GetDockEdgeChromeExtent(ETheatreDockEdge::Bottom);
+				if (Occupied > 0.f)
 				{
-					BottomOffset = TimelineExtent;
+					BottomOffset = Occupied;
 				}
 			}
-			// Left inset matches the gap the dock keeps its own floats off the window edge by, so the
-			// Media Panel's left edge lines up with the Outliner card above it.
+			// Left inset matches the gap the dock keeps its own floats off the window edge by, so this
+			// row's left edge lines up with the Outliner card above it.
 			return FMargin(Gap, 0.f, 0.f, BottomOffset + Gap);
 		})
 		[
-			SNew(SBox)
-			// Only in Shot Design, matching where the Timeline itself is registered. Collapsed (not
-			// Hidden) so it reserves no space in Set Design.
-			.Visibility_Lambda([this]()
-			{
-				return bTimelinePanelRegistered ? EVisibility::Visible : EVisibility::Collapsed;
-			})
+			// Bottom-left chrome ROW: [Outliner restore] [gap] [Media Panel]. Siblings in one
+			// SHorizontalBox rather than two independently-positioned overlays, which is what makes the
+			// "shift the Media Panel out when the restore button appears" behaviour fall out of layout
+			// instead of needing computed offsets. A Collapsed child is skipped entirely by SBoxPanel -
+			// INCLUDING its slot padding - so when either element is hidden the other closes up exactly.
+			SNew(SHorizontalBox)
+
+			// Restore button - shown ONLY while the Outliner is collapsed, and the only pointer-driven
+			// way back (the Outliner's own chip lives on the left strip, which is not built).
+			+ SHorizontalBox::Slot()
+			.AutoWidth()
+			.VAlign(VAlign_Bottom)
 			[
-				// Match the Outliner overlay card width so the two left-edge panels align.
-				SNew(STheatreMediaPanel)
-				.Width(TheatreOutlinerOverlayWidth)
+				SNew(SBox)
+				// Gap to the Media Panel lives HERE, on the wrapper's own padding, not on the slot:
+				// SHorizontalBox::FSlot::Padding is a plain argument, not an attribute, so it cannot be
+				// bound. On the wrapper it is bindable AND it disappears with the wrapper when Collapsed,
+				// which is exactly the behaviour needed.
+				.Padding_Lambda([]() { return FMargin(0.f, 0.f, GetChromeGap(), 0.f); })
+				.Visibility_Lambda([]()
+				{
+					// Visible only when the Outliner panel is closed. Re-read per layout pass so the
+					// button appears/disappears with the Hide button and the O key alike.
+					if (ITheatreViewportService* VS = GetTheatreViewportService())
+					{
+						return VS->IsDockPanelOpen(FName("TheatreOutliner")) ? EVisibility::Collapsed : EVisibility::Visible;
+					}
+					return EVisibility::Collapsed;
+				})
+				[
+					SNew(STheatreIconButton)
+					// NOT bFlat: MakeFlatButtonStyle leaves the resting state TRANSPARENT and only fills
+					// on hover, so a flat button cannot match a solid card. MakeRoundedButtonStyle paints
+					// DefaultBtnColor at rest (and derives its own hover/pressed tones from it), which is
+					// what makes this read as the same surface as the Media Panel beside it.
+					.bFlat(false)
+					.CornerRadius(FTheatreAppStyle::ToastBackgroundRadius)
+					.Width(0.f)                                  // auto-size to the label + icon
+					// Matches the Media Panel's height so the two sit on one baseline whenever both show.
+					.Height(STheatreMediaPanel::PanelHeight)
+					.Label(NSLOCTEXT("Theatre", "OutlinerRestore", "Outliner (O)"))
+					.Icon(FTheatreAppStyle::Get().GetBrush("Theatre.Icons.Scene"))  // same icon as the Outliner header
+					.IconSize(16.f)
+					// Same fill as the Media Panel's card (Theatre.Toast.Background is built from this
+					// exact colour token), so the two sit side by side as one continuous surface.
+					.DefaultBtnColor(FTheatreAppStyle::Get().GetColor("Theatre.Colours.ToastBackground"))
+					// Non-focusable, like every other control mounted over the viewport: a focus grab here
+					// would steal Slate keyboard focus and kill the viewport's F / P / gizmo shortcuts as
+					// well as the 3 and O panel shortcuts.
+					.IsFocusable(false)
+					.OnClicked_Lambda([]()
+					{
+						if (ITheatreViewportService* VS = GetTheatreViewportService())
+						{
+							VS->SetDockPanelOpen(FName("TheatreOutliner"), true);
+						}
+						return FReply::Handled();
+					})
+				]
+			]
+
+			+ SHorizontalBox::Slot()
+			.AutoWidth()
+			.VAlign(VAlign_Bottom)
+			[
+				SNew(SBox)
+				// Only in Shot Design, matching where the Timeline itself is registered. Collapsed (not
+				// Hidden) so it reserves no space in Set Design.
+				.Visibility_Lambda([this]()
+				{
+					return bTimelinePanelRegistered ? EVisibility::Visible : EVisibility::Collapsed;
+				})
+				[
+					// Match the Outliner overlay card width so the two left-edge panels align.
+					SNew(STheatreMediaPanel)
+					.Width(TheatreOutlinerOverlayWidth)
+				]
 			]
 		];
 
 	ViewportService->AddViewportOverlay(MediaPanelOverlayWidget.ToSharedRef());
-	UE_LOG(LogTemp, Display, TEXT("[media] mounted Media Panel overlay (bottom-left, drawer-anchored)"));
+	UE_LOG(LogTemp, Display, TEXT("[media] mounted bottom-left chrome row (Outliner restore + Media Panel), drawer-anchored"));
 }
 
 TSharedRef<SWidget> FTheatreEditorModule::BuildOutlinerOverlay()

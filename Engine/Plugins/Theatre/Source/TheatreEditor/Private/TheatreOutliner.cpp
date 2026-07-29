@@ -19,6 +19,7 @@
 #include "Modules/ModuleManager.h"
 #include "Selection.h"
 #include "FTheatreAppStyle.h"
+#include "ITheatreViewportService.h"
 #include "Widgets/STheatreHeader.h"
 #include "Widgets/STheatreSubHeaderStrip.h"
 #include "Widgets/Images/SImage.h"
@@ -171,6 +172,10 @@ void STheatreOutliner::Construct(const FArguments& InArgs)
 				.Icon(FTheatreAppStyle::Get().GetBrush("Theatre.Icons.Scene"))
 				.Title(FText::FromString(TEXT("Scene")))
 				.Subtitle_Lambda([this]() { return FText::FromString(FString::Printf(TEXT("%d objects"), GetPrimCount())); })
+				// Collapses the whole Outliner dock panel (this card AND the Details panel below it,
+				// which share one chip-dock panel). The header renders the Hide button only because
+				// this delegate is bound - see STheatreHeader.
+				.OnHideClicked(this, &STheatreOutliner::OnHideClicked)
 			]
 			+SVerticalBox::Slot()
 			.AutoHeight()
@@ -321,6 +326,19 @@ void STheatreOutliner::SetSelectedPrims(const TArray<UE::FUsdPrim>& NewSelection
 		Paths.Add(Prim.GetPrimPath().GetString());
 	}
 	UsdStageTreeView->SetSelectedPrimPaths(Paths);
+}
+
+FReply STheatreOutliner::OnHideClicked()
+{
+	// Re-query the bus every call and never cache it (see ITheatreViewportService): outside Theatre.exe
+	// there is no chip dock and this degrades to a no-op. Id must stay in sync with the Outliner
+	// descriptor in FTheatreEditorModule::TryMountOutlinerOverlay.
+	if (ITheatreViewportService* ViewportService = GetTheatreViewportService())
+	{
+		ViewportService->SetDockPanelOpen(FName(TEXT("TheatreOutliner")), false);
+	}
+
+	return FReply::Handled();
 }
 
 void STheatreOutliner::SetupStageActorDelegates()

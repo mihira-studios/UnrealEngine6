@@ -98,12 +98,11 @@ public:
 		TAttribute<bool> IsActive, FSimpleDelegate OnActivated, float Width = 44.f, float Height = 34.f);
 
 	/**
-	 * Toggle the drawer panel registered on InEdge, if any. Returns true if one was toggled.
-	 * Backs the "3" shortcut (see OnKeyDown) so the key follows whichever bottom panel the current
-	 * mode registered (Asset Library in Set Design, Timeline in Shot Design) with neither side
-	 * hard-coding an Id.
+	 * Whether any registered panel declares Key as its FTheatreDockPanelDesc::ToggleKey. Lets the
+	 * viewport DEFER those keys instead of letting SEditorViewport's command list swallow them, without
+	 * either side hard-coding which keys or which panels are involved.
 	 */
-	bool ToggleDrawerPanelOnEdge(ETheatreDockEdge InEdge);
+	bool ClaimsKey(const FKey& Key) const;
 
 	//~ Begin SWidget interface
 	virtual FReply OnKeyDown(const FGeometry& MyGeometry, const FKeyEvent& InKeyEvent) override;

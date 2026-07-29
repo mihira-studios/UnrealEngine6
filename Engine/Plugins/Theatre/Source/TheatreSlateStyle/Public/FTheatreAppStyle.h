@@ -28,6 +28,14 @@ public:
 	static FName GetStyleSetName();
 
 	/**
+	 * Corner radius of the floating-overlay card tone ("Theatre.Toast.Background" / the
+	 * "Theatre.Colours.ToastBackground" colour token). Exposed so a widget that must MATCH that card
+	 * but builds its own rounded style - e.g. an STheatreIconButton, which takes a colour + radius
+	 * rather than a brush - gets the same silhouette without restating the number.
+	 */
+	static constexpr float ToastBackgroundRadius = 12.f;
+
+	/**
 	 * Interactive-state derivation — the one rule for the whole plugin.
 	 * Widgets must not invent their own multipliers.
 	 */

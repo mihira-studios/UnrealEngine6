@@ -19,7 +19,7 @@ namespace
 	constexpr float StripPadding  = 8.f;
 	constexpr float ChipGap       = 6.f;
 	constexpr float PanelRadius   = 12.f;
-	constexpr float FloatPadding  = 16.f;
+	constexpr float FloatPadding  = 4.f;
 	constexpr float ExpandedFloor = 480.f; // maximized displace-slice floor (proves collision-proofing)
 
 	// Left strip (Outliner toggle + Save + W/E/R gizmo-mode chips) is not built; set to true to
@@ -211,34 +211,44 @@ bool STheatreChipDock::EdgeHasVisibleChips(ETheatreDockEdge Edge) const
 	});
 }
 
-bool STheatreChipDock::ToggleDrawerPanelOnEdge(ETheatreDockEdge InEdge)
+bool STheatreChipDock::ClaimsKey(const FKey& Key) const
 {
-	// First drawer panel registered on this edge wins. The Asset Library and Timeline are mutually
-	// exclusive by mode (only ever one bottom drawer registered at a time), so there is nothing to
-	// disambiguate in practice; if that ever changes, the lowest ChipOrder should win instead.
-	for (const FPanelRecord& Panel : Panels)
+	// Bare key only - a modified chord belongs to whatever command system owns it, not to a panel
+	// shortcut. Mirrors the guard in OnKeyDown so the viewport's deferral and our handling agree.
+	if (!Key.IsValid())
 	{
-		if (Panel.Desc.PanelEdge == InEdge && Panel.Desc.bDrawerChip && Panel.Content.IsValid())
-		{
-			const FName Id = Panel.Desc.Id;
-			SetPanelOpen(Id, !IsPanelOpen(Id));
-			return true;
-		}
+		return false;
 	}
-	return false;
+	return Panels.ContainsByPredicate([&Key](const FPanelRecord& R)
+	{
+		return !R.Desc.ToggleKey.IsNone() && FKey(R.Desc.ToggleKey) == Key;
+	});
 }
 
 FReply STheatreChipDock::OnKeyDown(const FGeometry& MyGeometry, const FKeyEvent& InKeyEvent)
 {
-	// "3" toggles the bottom drawer, matching the hint printed on the collapsed tab. This is reached
-	// by BUBBLE routing, so it deliberately fires only if no focused descendant claimed the key
-	// first - typing "3" into the Asset Library's search box still types a 3. The viewport itself
-	// explicitly declines this key (STheatreViewport::OnKeyDown) so it reaches us from there.
-	if (InKeyEvent.GetKey() == EKeys::Three && !InKeyEvent.IsControlDown() && !InKeyEvent.IsAltDown() && !InKeyEvent.IsCommandDown())
+	// Panel shortcuts, declared per panel as FTheatreDockPanelDesc::ToggleKey ("3" for the bottom
+	// drawer, "O" for the Outliner) so the launcher never hard-codes a plugin's panel Id or key.
+	//
+	// Reached by BUBBLE routing, so it deliberately fires only if no focused descendant claimed the key
+	// first - typing "3" into the Asset Library's search box still types a 3. The viewport explicitly
+	// defers keys we claim (STheatreViewport::SetKeyClaimSource) so they reach us from there too.
+	const FKey PressedKey = InKeyEvent.GetKey();
+	const bool bBareKey = !InKeyEvent.IsControlDown() && !InKeyEvent.IsAltDown() && !InKeyEvent.IsCommandDown();
+	if (bBareKey)
 	{
-		if (ToggleDrawerPanelOnEdge(ETheatreDockEdge::Bottom))
+		for (const FPanelRecord& Panel : Panels)
 		{
-			return FReply::Handled();
+			if (Panel.Desc.ToggleKey.IsNone() || !Panel.Content.IsValid())
+			{
+				continue;
+			}
+			if (FKey(Panel.Desc.ToggleKey) == PressedKey)
+			{
+				const FName Id = Panel.Desc.Id;
+				SetPanelOpen(Id, !IsPanelOpen(Id));
+				return FReply::Handled();
+			}
 		}
 	}
 

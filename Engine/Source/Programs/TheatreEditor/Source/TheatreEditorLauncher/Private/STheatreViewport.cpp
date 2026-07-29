@@ -2,6 +2,7 @@
 
 #include "STheatreViewport.h"
 
+#include "STheatreChipDock.h"
 #include "TheatreViewportClient.h"
 
 #include "TheatreCameraUtils.h"
@@ -127,17 +128,28 @@ FReply STheatreViewport::OnKeyDown(const FGeometry& MyGeometry, const FKeyEvent&
 		return FReply::Handled();
 	}
 
-	// "3" toggles the bottom drawer panel (Asset Library / Timeline). It is handled by the ancestor
-	// STheatreChipDock, which owns the panels, so decline it HERE and let bubble routing carry it up.
-	// Without this early-out SEditorViewport's command list gets first refusal on the key, and any
-	// binding it grows (bookmarks, view modes) would silently swallow the shortcut - which the
-	// collapsed drawer tab is busy advertising to the user.
-	if (InKeyEvent.GetKey() == EKeys::Three)
+	// Panel shortcuts (the bottom drawer's "3", the Outliner's "O", ...) are handled by the ancestor
+	// STheatreChipDock, which owns the panels. Decline them HERE so bubble routing carries them up:
+	// without this early-out SEditorViewport's command list gets first refusal, and any binding it
+	// grows (bookmarks, view modes) would silently swallow a shortcut the UI is busy advertising.
+	//
+	// The dock is asked which keys those are rather than listing them here, so adding a panel shortcut
+	// never requires a matching edit in this file.
+	if (TSharedPtr<STheatreChipDock> Dock = KeyClaimSource.Pin())
 	{
-		return FReply::Unhandled();
+		const bool bBareKey = !InKeyEvent.IsControlDown() && !InKeyEvent.IsAltDown() && !InKeyEvent.IsCommandDown();
+		if (bBareKey && Dock->ClaimsKey(InKeyEvent.GetKey()))
+		{
+			return FReply::Unhandled();
+		}
 	}
 
 	return SEditorViewport::OnKeyDown(MyGeometry, InKeyEvent);
+}
+
+void STheatreViewport::SetKeyClaimSource(const TSharedPtr<STheatreChipDock>& InChipDock)
+{
+	KeyClaimSource = InChipDock;
 }
 
 void STheatreViewport::OnMouseEnter(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent)

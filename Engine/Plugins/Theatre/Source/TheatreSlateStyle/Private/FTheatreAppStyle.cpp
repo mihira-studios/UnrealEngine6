@@ -141,9 +141,16 @@ void FTheatreAppStyle::Initialize()
 		new FSlateRoundedBoxBrush(FLinearColor(FColor::FromHex("#232B3D")), 5.f)	// Baahubali_Previz_v07 Asset Library card tone (nested surface on the void)
 	);
 
+	// Floating-overlay card tone, shared by the toast and the Media Panel. Exported as a COLOUR token
+	// as well as a brush so chrome that needs the same fill but cannot use a brush - e.g. an
+	// STheatreIconButton, which takes an FLinearColor and builds its own rounded style - matches it
+	// exactly instead of restating the hex. Radius is ToastBackgroundRadius, likewise shared.
+	const FLinearColor ToastBackground = FLinearColor(FColor::FromHex("#101119")).CopyWithNewOpacity(0.93f);
+	StyleSet->Set("Theatre.Colours.ToastBackground", ToastBackground);
+
 	StyleSet->Set(
 		"Theatre.Toast.Background",
-		new FSlateRoundedBoxBrush(FLinearColor(FColor::FromHex("#101119")).CopyWithNewOpacity(0.93f), 12.f)
+		new FSlateRoundedBoxBrush(ToastBackground, FTheatreAppStyle::ToastBackgroundRadius)
 	);
 
 	// Rounded background for the whole floating left overlay (Outliner + Details column),
