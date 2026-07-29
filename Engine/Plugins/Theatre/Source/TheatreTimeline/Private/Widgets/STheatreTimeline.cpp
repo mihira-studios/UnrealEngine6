@@ -1,4 +1,4 @@
-﻿// Copyright Mihira Visual Labs Pvt Ltd
+// Copyright Mihira Visual Labs Pvt Ltd
 // Created by: Srinath Sourirajan
 // Created on: 14/01/2026
 
@@ -301,8 +301,8 @@ void STheatreTimeline::BuildWidget()
 								SNew(STheatreIconButton)
 								.bFlat(true)
 								.CornerRadius(6.f)
-								.Width(70.f)
-								.Height(26.f)
+								.Width(0.f)
+								.Height(0.f)
 								.Label(FText::FromString("Actors"))
 								.OnClicked(this, &STheatreTimeline::FilterActors)
 							]
@@ -326,8 +326,8 @@ void STheatreTimeline::BuildWidget()
 								SNew(STheatreIconButton)
 								.bFlat(true)
 								.CornerRadius(6.f)
-								.Width(70.f)
-								.Height(26.f)
+								.Width(0.f)
+								.Height(0.f)
 								.Label(FText::FromString("Camera"))
 								.OnClicked(this, &STheatreTimeline::FilterCameras)
 							]
@@ -341,8 +341,8 @@ void STheatreTimeline::BuildWidget()
 							SNew(STheatreIconButton)
 							.bFlat(true)
 							.CornerRadius(6.f)
-							.Width(170.f)
-							.Height(30.f)
+							.Width(0.f)
+							.Height(0.f)
 							.Label(FText::FromString("Add Selected Prim"))
 							.OnClicked_Lambda([this]()
 							{
@@ -441,19 +441,28 @@ void STheatreTimeline::BuildWidget()
 					+SVerticalBox::Slot()
 					.AutoHeight()
 					[
-						SNew(SHorizontalBox)
-						+SHorizontalBox::Slot()
-						.FillWidth(OutlinerWidthCoef)
+						// Label and ruler share one band, as in the reference, rather than each
+						// floating on the track-area background.
+						SNew(SBorder)
+						.Padding(0)
+						.BorderImage(FTheatreAppStyle::Get().GetBrush("Theatre.Timeline.RulerBand"))
 						[
-							SNew(STheatreSubHeaderStrip)
-							.Title(FText::FromString(TEXT("TAKES")))
-						]
-						+SHorizontalBox::Slot()
-						.FillWidth(TrackAreaWidthCoef)
-						.VAlign(VAlign_Bottom)
-						[
-							SNew(STimeSlider)
-							.DesiredSize(FVector2f(100,15))
+							SNew(SHorizontalBox)
+							+SHorizontalBox::Slot()
+							.FillWidth(OutlinerWidthCoef)
+							[
+								SNew(STheatreSubHeaderStrip)
+								.Title(FText::FromString(TEXT("TAKES")))
+							]
+							+SHorizontalBox::Slot()
+							.FillWidth(TrackAreaWidthCoef)
+							// Fills the strip's row so the ruler reads as one band with the TAKES
+							// label beside it, and so the playhead chip has the row's full height.
+							.VAlign(VAlign_Fill)
+							[
+								SNew(STimeSlider)
+								.DesiredSize(FVector2f(100,15))
+							]
 						]
 					]
 					+SVerticalBox::Slot()
@@ -549,19 +558,28 @@ void STheatreTimeline::BuildWidget()
 					+SVerticalBox::Slot()
 					.AutoHeight()
 					[
-						SNew(SHorizontalBox)
-						+SHorizontalBox::Slot()
-						.FillWidth(OutlinerWidthCoef)
+						// Label and ruler share one band, as in the reference, rather than each
+						// floating on the track-area background.
+						SNew(SBorder)
+						.Padding(0)
+						.BorderImage(FTheatreAppStyle::Get().GetBrush("Theatre.Timeline.RulerBand"))
 						[
-							SNew(STheatreSubHeaderStrip)
-							.Title(FText::FromString(TEXT("TIMECODE")))
-						]
-						+SHorizontalBox::Slot()
-						.FillWidth(TrackAreaWidthCoef)
-						.VAlign(VAlign_Bottom)
-						[
-							SNew(STimeSlider)
-							.DesiredSize(FVector2f(100,15))
+							SNew(SHorizontalBox)
+							+SHorizontalBox::Slot()
+							.FillWidth(OutlinerWidthCoef)
+							[
+								SNew(STheatreSubHeaderStrip)
+								.Title(FText::FromString(TEXT("TIMECODE")))
+							]
+							+SHorizontalBox::Slot()
+							.FillWidth(TrackAreaWidthCoef)
+							// Fills the strip's row so the ruler reads as one band with the
+							// TIMECODE label beside it, and gives the playhead chip full height.
+							.VAlign(VAlign_Fill)
+							[
+								SNew(STimeSlider)
+								.DesiredSize(FVector2f(100,15))
+							]
 						]
 					]
 					+SVerticalBox::Slot()

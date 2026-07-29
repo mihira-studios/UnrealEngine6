@@ -1,4 +1,4 @@
-﻿// Copyright Mihira Visual Labs Pvt Ltd
+// Copyright Mihira Visual Labs Pvt Ltd
 // Created by: Srinath Sourirajan
 // Created on: 21/01/2026
 
@@ -42,6 +42,11 @@ void STakeRow::OnArrangeChildren(const FGeometry& AllottedGeometry, FArrangedChi
 	UTheatreTimeline* TSS = GEditor->GetEditorSubsystem<UTheatreTimeline>();
 	if (!TSS) return;
 
+	//Bars sit inset from the lane's top and bottom so consecutive rows read as separate pills.
+	//Floored at half the row so a short lane keeps a usable bar instead of collapsing.
+	const float VerticalInset = FTheatreAppStyle::Get().GetFloat("Theatre.Timeline.SectionVerticalInset");
+	const float SectionHeight = FMath::Max(Size.Y * 0.5f, Size.Y - 2.f * VerticalInset);
+
 	//Arrange all sections horizontally. The sections are arranged according to their start and end frames
 	STimeSlider::FScrubRangeToScreen RangeToScreen(TSS->GetViewRange(), AllottedGeometry.GetLocalSize());
 	for (int32 WidgetIndex = 0; WidgetIndex < Children.Num(); ++WidgetIndex)
@@ -54,7 +59,7 @@ void STakeRow::OnArrangeChildren(const FGeometry& AllottedGeometry, FArrangedChi
 		{
 			float StartPixel = RangeToScreen.InputToLocalX(Widget->GetStartFrame());
 			float EndPixel = RangeToScreen.InputToLocalX(Widget->GetEndFrame());
-			FArrangedWidget ArrangedWidget(Widget, AllottedGeometry.MakeChild(FVector2D(EndPixel - StartPixel, Size.Y), FSlateLayoutTransform(1, FVector2D(StartPixel, (AllottedGeometry.GetLocalSize().Y - Size.Y) / 2.f))));
+			FArrangedWidget ArrangedWidget(Widget, AllottedGeometry.MakeChild(FVector2D(EndPixel - StartPixel, SectionHeight), FSlateLayoutTransform(1, FVector2D(StartPixel, (AllottedGeometry.GetLocalSize().Y - SectionHeight) / 2.f))));
 			ArrangedChildren.AddWidget(WidgetVisibility, ArrangedWidget);
 		}
 	}
@@ -199,9 +204,11 @@ void SOutlinerTakeRow::Construct(FArguments Args, UTheatreTakeBase* Take, TShare
 	
 	// Add sections if they already exist
 	Take->ForEachSection(
-		[this](const FTheatreSectionBase& Section)
+		[this, Take](const FTheatreSectionBase& Section)
 		{
-			TakeRow->AddSection(SNew(STimelineSection, FStructView(Section.StaticStruct(), (uint8*)&Section)));
+			TakeRow->AddSection(SNew(STimelineSection, FStructView(Section.StaticStruct(), (uint8*)&Section))
+				.Icon(Take->GetIcon())
+				.IconColor(Take->GetIconColor()));
 		});
 }
 
@@ -254,7 +261,9 @@ FReply SOutlinerTakeRow::AddSection() const
 {
 	if (WeakTake.IsValid())
 	{
-		TakeRow->AddSection(SNew(STimelineSection, WeakTake->GetSectionMutable(WeakTake->AddSection())));
+		TakeRow->AddSection(SNew(STimelineSection, WeakTake->GetSectionMutable(WeakTake->AddSection()))
+			.Icon(WeakTake->GetIcon())
+			.IconColor(WeakTake->GetIconColor()));
 	}
 	
 	return FReply::Handled();

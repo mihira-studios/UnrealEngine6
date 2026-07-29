@@ -20,8 +20,7 @@ public:
 		}
 		SLATE_ATTRIBUTE(FText, Title)
 		/** Defaults to a comfortable stand-alone strip. Callers sharing this row's height with
-		 *  another widget (e.g. Timeline's time-scale ruler, which sizes its own font off the
-		 *  row's allotted height) should pass 0 so this strip doesn't inflate that row. */
+		 *  another widget should pass 0 if they don't want this strip setting the row height. */
 		SLATE_ARGUMENT(float, VerticalPadding)
 		SLATE_NAMED_SLOT(FArguments, Trailing)
 	SLATE_END_ARGS()

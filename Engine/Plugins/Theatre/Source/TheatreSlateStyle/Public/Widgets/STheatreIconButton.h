@@ -26,9 +26,12 @@ public:
 		, _IconColor(FSlateColor(FLinearColor::White))
 		, _IconSize(0.f)
 		, _IsFocusable(true)
+		, _ContentPadding(FMargin(12.f, 4.f))
 		{
 		}
+		/** Fixed width in Slate units; <= 0 auto-sizes to content (icon/label) plus ContentPadding. */
 		SLATE_ARGUMENT(float, Width)
+		/** Fixed height in Slate units; <= 0 auto-sizes to content (icon/label) plus ContentPadding. */
 		SLATE_ARGUMENT(float, Height)
 		SLATE_ARGUMENT(FText, Label)
 		/** Icon brush - attribute so callers can drive a state-dependent icon (e.g. visibility toggle). */
@@ -48,6 +51,8 @@ public:
 		 * focus from the viewport and kill its F / P / gizmo shortcuts.
 		 */
 		SLATE_ARGUMENT(bool, IsFocusable)
+		/** Space around the content on whichever axis is auto-sizing (Width and/or Height <= 0). Has no effect on a fixed axis. */
+		SLATE_ARGUMENT(FMargin, ContentPadding)
 		SLATE_EVENT(FOnClicked, OnClicked)
 	SLATE_END_ARGS()
 
