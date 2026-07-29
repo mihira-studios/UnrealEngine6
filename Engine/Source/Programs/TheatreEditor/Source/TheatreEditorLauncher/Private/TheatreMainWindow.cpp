@@ -5,6 +5,7 @@
 #include "STheatreChipDock.h"
 #include "STheatreViewport.h"
 #include "TheatrePipController.h"
+#include "TheatreVCamViewportSystem.h"
 #include "TheatreViewportClient.h"
 #include "TheatreViewportService.h"
 
@@ -60,6 +61,14 @@ void FTheatreMainWindow::Initialize()
 	// Asset Library dock panels + wire pilot/drag-drop against the launcher's viewport immediately.
 	ViewportService = MakeShared<FTheatreViewportService>(ViewportRef, ChipDockRef);
 	ViewportService->Register();
+
+	// Give VCam a viewport it can actually target. Without this, VCam's built-in editor system looks for
+	// a Level Editor SLevelViewport keyed "Viewport 1", finds none in this shell, and every output
+	// provider fails with "Missing target viewport" - so the companion-app stream has nowhere to render.
+	// Registered before the plugin loads, for the same reason as the service above: a VCam may be enabled
+	// as soon as a stage opens.
+	VCamViewportSystem = MakeShared<FTheatreVCamViewportSystem>(ViewportRef);
+	VCamViewportSystem->Register();
 
 	// Load the Theatre plugin's editor module so it mounts its panels + hooks. Loaded
 	// dynamically by name - the launcher never statically links plugin modules (their DLLs
@@ -139,6 +148,13 @@ void FTheatreMainWindow::Shutdown()
 	{
 		PipController->Shutdown();
 		PipController.Reset();
+	}
+
+	// Unhook VCam before the viewport goes away, so nothing queries a dead widget.
+	if (VCamViewportSystem.IsValid())
+	{
+		VCamViewportSystem->Unregister();
+		VCamViewportSystem.Reset();
 	}
 
 	if (ViewportService.IsValid())

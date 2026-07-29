@@ -99,7 +99,7 @@ namespace UE::VCamCore
 		return Viewport ? FSlateApplication::Get().FindWidgetWindow(Viewport.ToSharedRef()) : nullptr;
 	}
 
-	FLevelEditorViewportClient* FEditorViewportSystem::GetEditorViewportClient(EVCamTargetViewportID ViewportID) const
+	FEditorViewportClient* FEditorViewportSystem::GetEditorViewportClient(EVCamTargetViewportID ViewportID) const
 	{
 		const TSharedPtr<SLevelViewport> Viewport = GetLevelViewport(ViewportID);
 		return Viewport ? &Viewport->GetLevelViewportClient() : nullptr;

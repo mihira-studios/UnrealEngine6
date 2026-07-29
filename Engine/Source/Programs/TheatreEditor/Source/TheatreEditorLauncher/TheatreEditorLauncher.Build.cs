@@ -72,6 +72,22 @@ public class TheatreEditorLauncher : ModuleRules
 			}
 		);
 
+		// VCam viewport seam: the launcher IMPLEMENTS UE::VCamCore::IVCamViewportSystem (declared in the
+		// VirtualCameraCore plugin) and registers it via IModularFeatures (Core) so VCam can target THIS
+		// shell's STheatreViewport. VCam's built-in editor system resolves viewports through
+		// GEditor->GetLevelViewportClients() + a Level Editor config key and hard-casts to SLevelViewport,
+		// none of which exist here - see FTheatreVCamViewportSystem.
+		//
+		// INCLUDE-PATH ONLY, exactly like the ITheatreViewportService bus below: it gives the launcher the
+		// header, NOT a link against VCamCore's DLL (which lives in the plugin's own Binaries dir and would
+		// add a plugin import to Theatre.exe that fails the OS loader at start). The interface is
+		// pure-abstract and the registry accessor is inline, so there is no VCamCore symbol to link.
+		PrivateIncludePathModuleNames.AddRange(
+			new string[] {
+				"VCamCore",
+			}
+		);
+
 		// Viewport-handle bus: the launcher IMPLEMENTS ITheatreViewportService (declared in the
 		// Theatre plugin's Theatre module) and registers it via IModularFeatures (Core) so the
 		// dynamically loaded plugin can call the launcher's viewport ops. This is an INCLUDE-PATH

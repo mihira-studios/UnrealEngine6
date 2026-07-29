@@ -3,7 +3,7 @@
 #include "ViewportLockManager.h"
 
 #include "VCamComponent.h"
-#include "Interfaces/IViewportLocker.h"
+#include "Util/Viewport/Interfaces/IViewportLocker.h"
 
 #include "Output/VCamOutputProviderBase.h"
 

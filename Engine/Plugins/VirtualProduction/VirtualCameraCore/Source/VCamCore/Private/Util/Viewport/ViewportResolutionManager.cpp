@@ -4,7 +4,7 @@
 
 #include "EVCamTargetViewportID.h"
 #include "VCamComponent.h"
-#include "Interfaces/IViewportResolutionChanger.h"
+#include "Util/Viewport/Interfaces/IViewportResolutionChanger.h"
 #include "Output/VCamOutputProviderBase.h"
 
 namespace UE::VCamCore

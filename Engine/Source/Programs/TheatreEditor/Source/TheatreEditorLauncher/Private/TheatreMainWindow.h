@@ -10,6 +10,7 @@ class SWindow;
 class FTheatreViewportClient;
 class FTheatreViewportService;
 class STheatreViewport;
+class FTheatreVCamViewportSystem;
 class STheatreChipDock;
 class FTheatrePipController;
 
@@ -73,4 +74,11 @@ private:
 	 * loads so its outliner reconciliation works from the first pick.
 	 */
 	FTheatreSelectionBridge SelectionBridge;
+
+	/**
+	 * Supplies VCam with this shell's viewport, in place of VCam's Level-Editor-only implementation.
+	 * Registered after the viewport exists and unregistered first on Shutdown - see
+	 * FTheatreVCamViewportSystem.
+	 */
+	TSharedPtr<FTheatreVCamViewportSystem> VCamViewportSystem;
 };

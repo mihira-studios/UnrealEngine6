@@ -150,7 +150,7 @@ void UVCamOutputRemoteSession::DestroyRemoteSession()
 		{
 			if (Context.WorldType == EWorldType::Editor)
 			{
-				if (FLevelEditorViewportClient* LevelViewportClient = GetTargetLevelViewportClient())
+				if (FEditorViewportClient* LevelViewportClient = GetTargetLevelViewportClient())
 				{
 					LevelViewportClient->ViewFOV = LevelViewportClient->FOVAngle;
 					GEditor->RemovePerspectiveViewRotation(true, true, false);
@@ -262,7 +262,7 @@ void UVCamOutputRemoteSession::OnTouchEventOutsideUMG(const FVector2D& InViewpor
 				// @todo: This doesn't seem like the most efficient way to pass click events to the editor viewport...
 				if (Context.WorldType == EWorldType::Editor)
 				{
-					if (FLevelEditorViewportClient* LevelViewportClient = GetTargetLevelViewportClient())
+					if (FEditorViewportClient* LevelViewportClient = GetTargetLevelViewportClient())
 					{
 						if (FViewport* ActiveViewport = LevelViewportClient->Viewport)
 						{
@@ -308,7 +308,7 @@ bool UVCamOutputRemoteSession::DeprojectScreenToWorld(const FVector2D& InScreenP
 #if WITH_EDITOR
 		else if (Context.WorldType == EWorldType::Editor)
 		{
-			if (FLevelEditorViewportClient* LevelViewportClient = GetTargetLevelViewportClient())
+			if (FEditorViewportClient* LevelViewportClient = GetTargetLevelViewportClient())
 			{
 				if (FViewport* ActiveViewport = LevelViewportClient->Viewport)
 				{

@@ -146,7 +146,7 @@ namespace UE::VCamCore
 		
 #if WITH_EDITOR
 		/**
-		 * Gets the FLevelEditorViewportClient that is managing the ViewportID.
+		 * Gets the FEditorViewportClient that is managing the ViewportID.
 		 * This will only return valid in the editor environment (thus not work in PIE or games).
 		 * 
 		 * If the UVCamOutputProviderBase::DisplayType is EVPWidgetDisplayType::PostProcessWithBlendMaterial, the FEditorViewportClient::ViewModifiers
@@ -154,7 +154,7 @@ namespace UE::VCamCore
 		 * the post process material in the target camera because there is only one viewport.
 		 * Hence, there is no implementation for games.
 		 */
-		FLevelEditorViewportClient* GetEditorViewportClient(EVCamTargetViewportID ViewportID) const { return ViewportSystemSwitcher.GetEditorViewportClient(ViewportID); }
+		FEditorViewportClient* GetEditorViewportClient(EVCamTargetViewportID ViewportID) const { return ViewportSystemSwitcher.GetEditorViewportClient(ViewportID); }
 #endif
 		
 	private:
