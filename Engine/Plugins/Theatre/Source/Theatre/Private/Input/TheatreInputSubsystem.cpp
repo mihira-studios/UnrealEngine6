@@ -24,9 +24,25 @@
 #include "Selection.h"
 #include "Containers/Ticker.h"
 
-// Diagnostics for the gamepad->selection->camera-handler chain. This path is silent when it
-// fails (a bind can succeed against a bus that never broadcasts), so each link logs once.
+// Diagnostics for the gamepad->selection->camera-handler chain. This path fails SILENTLY - a bind
+// can succeed against a bus that never broadcasts, and a registered pre-processor that is never fed
+// looks identical to one that is - so each link can report itself on demand. Off by default; the
+// tick/analog/key probes fire per input event.
 DEFINE_LOG_CATEGORY_STATIC(LogTheatreInput, Display, All);
+
+static TAutoConsoleVariable<int32> CVarLogInputDiagnostics(
+	TEXT("Theatre.Input.LogDiagnostics"),
+	0,
+	TEXT("Log the gamepad->selection->camera-handler chain: 0=off (default), 1=on.\n")
+	TEXT("Reports subsystem init, selection arriving from USelection, camera-handler spawn/reject\n")
+	TEXT("(with the real class name), and throttled per-frame tick/analog/key probes.")
+);
+
+/** Read on the game thread and from Slate input callbacks, hence AnyThread. */
+static bool ShouldLogInputDiagnostics()
+{
+	return CVarLogInputDiagnostics.GetValueOnAnyThread() != 0;
+}
 
 // Deselect and reselect the camera after changing this value.
 static TAutoConsoleVariable<int32> CVarCameraLayout(
@@ -94,6 +110,7 @@ void FCameraInputHandlerBase::Tick(const float DeltaTime, FSlateApplication& Sla
 {
 	// Is the handler being ticked, is its actor still alive, and did any analog value land in the
 	// accumulators? Throttled to 1/sec.
+	if (ShouldLogInputDiagnostics())
 	{
 		static double LastTickLogTime = 0.0;
 		const double Now = FPlatformTime::Seconds();
@@ -565,10 +582,23 @@ void UTheatreInputSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 		this, &UTheatreInputSubsystem::OnEditorSelectionChanged);
 
 	const TSharedPtr<GenericApplication> PlatformApp = FSlateApplication::Get().GetPlatformApplication();
-	UE_LOG(LogTheatreInput, Display,
-		TEXT("[init] pre-processor registered, bound to USelection::SelectionChangedEvent (handle valid=%d), gamepadAttached=%d"),
-		SelectionChangedHandle.IsValid() ? 1 : 0,
-		(PlatformApp.IsValid() && PlatformApp->IsGamepadAttached()) ? 1 : 0);
+	const bool bGamepadAttached = PlatformApp.IsValid() && PlatformApp->IsGamepadAttached();
+
+	if (ShouldLogInputDiagnostics())
+	{
+		UE_LOG(LogTheatreInput, Display,
+			TEXT("[init] pre-processor registered, bound to USelection::SelectionChangedEvent (handle valid=%d), gamepadAttached=%d"),
+			SelectionChangedHandle.IsValid() ? 1 : 0, bGamepadAttached ? 1 : 0);
+	}
+
+	// NOT gated: this is a misconfiguration signal, not diagnostics. Gamepad support on Win64 comes
+	// solely from the XInputDevice plugin's IInputDeviceModule; a Program target that is missing from
+	// that plugin's SupportedPrograms/ProgramAllowList gets ZERO external input devices and every
+	// controller feature dies silently with no other symptom. Cost is one line at startup.
+	UE_CLOG(!bGamepadAttached, LogTheatreInput, Warning,
+		TEXT("No gamepad detected at startup. If a controller IS connected, check that this target is listed in "
+			 "XInputDevice.uplugin (SupportedPrograms + Modules[].ProgramAllowList) and in the target's EnablePlugins - "
+			 "an engine upgrade can revert both. Run 'Theatre.Input.LogDiagnostics 1' for the full input chain."));
 }
 
 void UTheatreInputSubsystem::Deinitialize()
@@ -614,7 +644,8 @@ void UTheatreInputSubsystem::OnEditorSelectionChanged(UObject* SelectionObject)
 
 	if (!bIsActorSet && !bIsComponentSet)
 	{
-		UE_LOG(LogTheatreInput, Verbose, TEXT("[selection] ignored broadcast from '%s' (neither actor nor component set)"),
+		UE_CLOG(ShouldLogInputDiagnostics(), LogTheatreInput, Verbose,
+			TEXT("[selection] ignored broadcast from '%s' (neither actor nor component set)"),
 			SelectionObject ? *SelectionObject->GetName() : TEXT("<null>"));
 		return;
 	}
@@ -622,11 +653,14 @@ void UTheatreInputSubsystem::OnEditorSelectionChanged(UObject* SelectionObject)
 	TArray<UObject*> SelectedObjects;
 	SelectedActors->GetSelectedObjects(AActor::StaticClass(), SelectedObjects);
 
-	UE_LOG(LogTheatreInput, Display, TEXT("[selection] via %s set -> %d actor(s), first='%s' class='%s'"),
-		bIsActorSet ? TEXT("actor") : TEXT("component"),
-		SelectedObjects.Num(),
-		SelectedObjects.Num() > 0 ? *SelectedObjects[0]->GetName() : TEXT("<none>"),
-		SelectedObjects.Num() > 0 ? *SelectedObjects[0]->GetClass()->GetName() : TEXT("<none>"));
+	if (ShouldLogInputDiagnostics())
+	{
+		UE_LOG(LogTheatreInput, Display, TEXT("[selection] via %s set -> %d actor(s), first='%s' class='%s'"),
+			bIsActorSet ? TEXT("actor") : TEXT("component"),
+			SelectedObjects.Num(),
+			SelectedObjects.Num() > 0 ? *SelectedObjects[0]->GetName() : TEXT("<none>"),
+			SelectedObjects.Num() > 0 ? *SelectedObjects[0]->GetClass()->GetName() : TEXT("<none>"));
+	}
 
 	OnActorSelectionChanged(SelectedObjects, /*bForceRefresh*/ false);
 }
@@ -638,13 +672,15 @@ void UTheatreInputSubsystem::OnActorSelectionChanged(const TArray<UObject*>& Sel
 
 	if (Selection.Num() != 1)
 	{
-		UE_LOG(LogTheatreInput, Display, TEXT("[handler] no handler: expected exactly 1 selected actor, got %d"), Selection.Num());
+		UE_CLOG(ShouldLogInputDiagnostics(), LogTheatreInput, Display,
+			TEXT("[handler] no handler: expected exactly 1 selected actor, got %d"), Selection.Num());
 		return;
 	}
 
 	if (!Selection[0]->IsA<ACineCameraActor>())
 	{
-		UE_LOG(LogTheatreInput, Display, TEXT("[handler] no handler: '%s' is a '%s', not an ACineCameraActor"),
+		UE_CLOG(ShouldLogInputDiagnostics(), LogTheatreInput, Display,
+			TEXT("[handler] no handler: '%s' is a '%s', not an ACineCameraActor"),
 			*Selection[0]->GetName(), *Selection[0]->GetClass()->GetName());
 	}
 
@@ -662,7 +698,8 @@ void UTheatreInputSubsystem::OnActorSelectionChanged(const TArray<UObject*>& Sel
 		}
 		RegisterInputProcessor(SelectionInputProcessor);
 
-		UE_LOG(LogTheatreInput, Display, TEXT("[handler] camera input handler spawned for '%s' (layout %d)"),
+		UE_CLOG(ShouldLogInputDiagnostics(), LogTheatreInput, Display,
+			TEXT("[handler] camera input handler spawned for '%s' (layout %d)"),
 			*Selection[0]->GetName(), Layout);
 
 		// Remember the camera by prim path (this survives the resync that destroys the actor
@@ -819,6 +856,7 @@ bool FTheatreInputListener::HandleKeyDownEvent(FSlateApplication& SlateApp, cons
 	// Partitions "no gamepad reaches Slate at all" from "analog specifically is being dropped":
 	// gamepad BUTTONS arrive through this path, analog sticks through HandleAnalogInputEvent.
 	// Throttled to 1/sec. Keyboard keys log here too — that only confirms the probe is live.
+	if (ShouldLogInputDiagnostics())
 	{
 		static double LastKeyLogTime = 0.0;
 		const double Now = FPlatformTime::Seconds();
@@ -891,7 +929,7 @@ bool FTheatreInputListener::HandleAnalogInputEvent(FSlateApplication& SlateApp, 
 {
 	// Does Slate deliver gamepad analog to pre-processors in this host at all? Throttled to 1/sec
 	// and gated on a real stick deflection so a resting controller doesn't flood the log.
-	if (FMath::Abs(InAnalogInputEvent.GetAnalogValue()) > 0.1f)
+	if (ShouldLogInputDiagnostics() && FMath::Abs(InAnalogInputEvent.GetAnalogValue()) > 0.1f)
 	{
 		static double LastAnalogLogTime = 0.0;
 		const double Now = FPlatformTime::Seconds();
