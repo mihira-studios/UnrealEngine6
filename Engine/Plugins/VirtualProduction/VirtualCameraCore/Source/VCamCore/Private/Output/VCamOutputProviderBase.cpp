@@ -327,7 +327,7 @@ void UVCamOutputProviderBase::DisplayUMG()
 			// because other output providers with post process output would interfer with each other...
 			UMGWidget->SetCustomPostProcessSettingsSource(this);
 
-			FLevelEditorViewportClient* Client = GetTargetLevelViewportClient();
+			FEditorViewportClient* Client = GetTargetLevelViewportClient();
 			UE_CLOGF(DisplayType == EViewportWidgetOverlay_DisplayType::PostProcessWithBlendMaterial && !Client, LogVCamOutputProvider, Error, "Failed to find viewport client. The widget will not be rendered.");
 			if (DisplayType == EViewportWidgetOverlay_DisplayType::PostProcessWithBlendMaterial && Client)
 			{
@@ -382,7 +382,7 @@ void UVCamOutputProviderBase::DestroyUMG()
 				WidgetSnapshot = UE::VCamCore::WidgetSnapshotUtils::TakeTreeHierarchySnapshot(*Subwidget);
 			}
 
-			FLevelEditorViewportClient* Client = GetTargetLevelViewportClient();
+			FEditorViewportClient* Client = GetTargetLevelViewportClient();
 			if (DisplayType == EViewportWidgetOverlay_DisplayType::PostProcessWithBlendMaterial && Client && ModifyViewportPostProcessSettingsDelegateHandle.IsValid())
 			{
 				Client->ViewModifiers.Remove(ModifyViewportPostProcessSettingsDelegateHandle);
@@ -642,7 +642,7 @@ bool UVCamOutputProviderBase::IsActivationChangeAllowedWithReason(bool bRequestA
 
 #if WITH_EDITOR
 
-FLevelEditorViewportClient* UVCamOutputProviderBase::GetTargetLevelViewportClient() const
+FEditorViewportClient* UVCamOutputProviderBase::GetTargetLevelViewportClient() const
 {
 	return UE::VCamCore::FVCamCoreModule::Get()
 		.GetViewportManager()

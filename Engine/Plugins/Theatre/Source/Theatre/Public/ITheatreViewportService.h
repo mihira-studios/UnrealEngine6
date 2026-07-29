@@ -52,6 +52,33 @@ struct FTheatreDockPanelDesc
 	float ChipWidth = 120.f;
 	float ChipHeight = 34.f;
 
+	/**
+	 * DRAWER-TAB chip presentation. false -> a normal pill chip, packed from the start of its edge
+	 * strip. true -> the chip renders as a drawer tab: CENTERED on its strip, flush against the
+	 * window edge (so its far side reads as cut off by the window), with the corner radius applied
+	 * only on the two corners facing INTO the interior. Purely presentation - the toggle wiring is
+	 * identical either way.
+	 */
+	bool bDrawerChip = false;
+
+	/**
+	 * Text shown on a drawer tab in place of Label (e.g. "Click here or press 3 to expand the asset
+	 * library"). Label is still the panel's short name and is used everywhere else. Ignored when
+	 * bDrawerChip is false, and falls back to Label if left empty.
+	 */
+	FText CollapsedHint;
+
+	/**
+	 * true -> the chip is REMOVED from its strip while the panel is open, so the only affordances
+	 * for closing are inside the panel itself (its "Hide" button) plus any keyboard shortcut. The
+	 * chip returns the moment the panel closes. The panel stays REGISTERED throughout, so the
+	 * cross-panel reserve math is unaffected by this purely visual gating.
+	 *
+	 * Set this only for a panel that actually ships an in-panel close affordance - otherwise the
+	 * panel becomes impossible to collapse by mouse.
+	 */
+	bool bHideChipWhenOpen = false;
+
 	/** Which interior edge the panel expands from. */
 	ETheatreDockEdge PanelEdge = ETheatreDockEdge::Left;
 
@@ -160,6 +187,43 @@ public:
 
 	/** Remove a previously registered dock panel + its chip. */
 	virtual void UnregisterDockPanel(FName Id) = 0;
+
+	/**
+	 * Open/close a registered dock panel without going through its chip. This is how a panel
+	 * collapses ITSELF from a control inside its own content (e.g. the Asset Library / Timeline
+	 * header "Hide" button), which is mandatory for any panel using
+	 * FTheatreDockPanelDesc::bHideChipWhenOpen - its chip is gone while it is open, so the chip
+	 * cannot be the way back. No-op for an unknown Id, or if no chip-dock is present.
+	 */
+	virtual void SetDockPanelOpen(FName Id, bool bOpen) = 0;
+
+	/** Whether a registered dock panel is currently open. false for an unknown Id / no chip-dock. */
+	virtual bool IsDockPanelOpen(FName Id) const = 0;
+
+	/**
+	 * How far an OPEN dock panel currently extends inward from its docking edge, in Slate units -
+	 * i.e. the offset of its inner edge from that window edge, including any inset the launcher adds
+	 * and any extra size a flush drawer gains. 0 if the panel is closed, unknown, self-sizing
+	 * (PanelSize 0), or if no chip-dock is present.
+	 *
+	 * Exists so plugin-side chrome that must sit just beyond a panel (e.g. the Timeline's Media
+	 * Panel, which floats above the Timeline drawer and has to stay put when that drawer collapses)
+	 * can position itself WITHOUT mirroring the launcher's private layout constants. Query it per
+	 * layout pass from a bound attribute rather than caching it - it changes as panels open/close.
+	 */
+	virtual float GetDockPanelEdgeExtent(FName Id) const = 0;
+
+	/**
+	 * The chip dock's STANDARD CHROME GAP in Slate units - the single spacing unit it separates
+	 * floating panels from each other and from the window edges by.
+	 *
+	 * Exposed so plugin-side chrome can space itself IDENTICALLY to the dock instead of mirroring the
+	 * launcher's private constant. Anything stacked between two dock panels (the Media Panel, which
+	 * sits between the Timeline drawer and the Outliner column) must use this to stay equidistant:
+	 * hard-coding 16 here would silently desynchronise the moment the dock is retuned. Returns 0 if
+	 * no chip-dock is present.
+	 */
+	virtual float GetDockChromeGap() const = 0;
 
 	/**
 	 * Register a momentary ACTION chip on an edge strip that fires OnClicked when pressed (no

@@ -4,34 +4,18 @@
 #include "TheatreUsdStageTreeView.h"
 
 #include "FTheatreAppStyle.h"
-#include "UnrealUSDWrapper.h"
-#include "USDAttributeUtils.h"
-#include "USDConversionUtils.h"
-#include "USDDuplicateType.h"
-#include "USDLayerUtils.h"
-#include "USDMemory.h"
-#include "TheatreUsdPrimViewModel.h"
-#include "USDProjectSettings.h"
-#include "USDReferenceOptions.h"
-#include "USDTypesConversion.h"
-#include "UsdWrappers/SdfChangeBlock.h"
-#include "UsdWrappers/SdfPath.h"
-#include "UsdWrappers/UsdPrim.h"
-#include "UsdWrappers/UsdStage.h"
+#include "TheatreUsdOutlinerViewModels.h"
+#include "TheatreUsdStageVm.h"
 
-#include "Editor.h"
-#include "Framework/Commands/GenericCommands.h"
-#include "Framework/MultiBox/MultiBoxBuilder.h"
+#include "Framework/Commands/UICommandList.h"
 #include "ScopedTransaction.h"
 #include "Styling/AppStyle.h"
-#include "Templates/Function.h"
-#include "UObject/StrongObjectPtr.h"
 #include "Widgets/Images/SImage.h"
-#include "Widgets/Input//SButton.h"
+#include "Widgets/Input/SButton.h"
 #include "Widgets/Input/SCheckBox.h"
-#include "Widgets/Input/SComboBox.h"
-#include "Widgets/Input/SEditableTextBox.h"
+#include "Widgets/Layout/SBox.h"
 #include "Widgets/Layout/SScrollBar.h"
+#include "Widgets/SBoxPanel.h"
 #include "Widgets/STheatreOutlineRow.h"
 #include "Widgets/SToolTip.h"
 #include "Widgets/Text/STextBlock.h"
@@ -40,37 +24,73 @@
 
 #if USE_USD_SDK
 
-#include "USDIncludesStart.h"
-#include "pxr/usd/usdPhysics/tokens.h"
-#include "pxr/usd/usdSkel/tokens.h"
-#include "USDIncludesEnd.h"
-#include "Elements/Common/TypedElementCommonTypes.h"
-
-namespace UE::TheatreUsdStageTreeView::Private
+// Row-presentation helpers, re-applied from the discarded styling commit (9089689) against the
+// VM store's FNodeSnapshot instead of its original UE::FUsdPrim reads. Every one of these takes
+// the store + a snapshot and derives everything it needs from those two — no USD, no pxr, no
+// stage actor (see the class comment on STheatreUsdStageTreeView in the header).
+namespace TheatreUsdStageTreeViewPrivate
 {
-	static const FText NoSpecOnLocalLayerStack = LOCTEXT(
-		"NoLocalSpecToolTip",
-		"This prim needs at least one spec on the stage's local layer stack for this option to be usable."
-	);
+	using TheatreVm::FNodeId;
+	using TheatreVm::FNodeSnapshot;
 
 	// Standard Theatre stage hierarchy (see plugin CLAUDE.md): /world/{scope}/{category}/...
 	static const TArray<FString> CategoryFolderNames = {
 		TEXT("chr"), TEXT("prp"), TEXT("fol"), TEXT("env"), TEXT("cameras"), TEXT("lightrig")
 	};
 
-	static bool IsCategoryFolder(const FTheatreUsdPrimViewModelRef& TreeItem)
+	/**
+	 * Category-folder test, ported as-is from 9089689: it matches on the node's OWN NAME ONLY —
+	 * no depth check, no parent check, no path check.
+	 *
+	 * KNOWN LOOSENESS (faithful to upstream; recorded here so it is a known behaviour rather
+	 * than a surprise): any prim anywhere on the stage that happens to be named e.g. "chr"
+	 * qualifies, including one buried deep inside a payload. Such a row shows the child-count
+	 * badge instead of the payload checkbox. Tightening this to "immediate child of a scope
+	 * under /world" would diverge from the merged commit, so it is deliberately left loose.
+	 */
+	static bool IsCategoryFolder(const FNodeSnapshot* Snapshot)
 	{
-		return CategoryFolderNames.Contains(TreeItem->UsdPrim.GetName().ToString());
+		return Snapshot != nullptr && CategoryFolderNames.Contains(Snapshot->Name.ToString());
 	}
 
-	// Same rule as STheatreOutliner::ComputePrimCount() (one per placed asset, not every
-	// Xformable prim nested inside a payload).
-	static int32 GetCategoryFolderChildCount(const FTheatreUsdPrimViewModelRef& TreeItem)
+	/**
+	 * Count of IMMEDIATE children that are transformable — one entry per placed asset. Stops at
+	 * the category folder's direct children rather than descending: the same rule as
+	 * STheatreOutliner::ComputePrimCount() (one per placed asset, not every Xformable prim
+	 * nested inside a payload — a single character rig contributes dozens of joint transforms).
+	 *
+	 * DIVERGENCE FROM ComputePrimCount(): that walk is UNFILTERED (see its own comment — the
+	 * legacy Child.IsA("Xformable") filter was dropped at migration step 6 as inexpressible on
+	 * FNodeSnapshot), whereas this badge filters on the bIsXformable snapshot bit and so
+	 * restores the legacy behaviour. The two therefore disagree by any non-transform prim placed
+	 * directly in a category folder: the Outliner header's total subtitle can exceed the sum of
+	 * the per-folder badges until ComputePrimCount() is switched onto the same bit.
+	 *
+	 * LAZY-MATERIALIZATION DEPENDENCY: this reads the store's MATERIALIZED children. Correct
+	 * today only because the reconciler materializes every subtree eagerly and unconditionally
+	 * (TheatreVmReconciler.cpp AddSubtree recurses into ReadChildren for every node; the binding
+	 * materialization holds are refcount bookkeeping with no consumer yet — see
+	 * FTheatreUsdStageSync::AddMaterializationHoldInternal). When AddSubtree starts gating on
+	 * the hold union, a COLLAPSED folder's badge silently reads 0 — the identical prerequisite
+	 * already recorded for ComputePrimCount() at TheatreOutliner.h. It must NOT be "fixed" by
+	 * forcing materialization from here: this runs inside a paint-time TAttribute, and a store
+	 * mutation driven by rendering violates ADR-03's reentrancy contract.
+	 */
+	static int32 GetCategoryFolderChildCount(const TSharedPtr<FTheatreUsdStageVm>& Store, FNodeId Id)
 	{
-		int32 Count = 0;
-		for (const UE::FUsdPrim& Child : TreeItem->UsdPrim.GetChildren())
+		if (!Store.IsValid())
 		{
-			if (Child.IsA(TEXT("Xformable")))
+			return 0;
+		}
+
+		TArray<FNodeId> ChildIds;
+		Store->GetChildren(Id, ChildIds);
+
+		int32 Count = 0;
+		for (const FNodeId ChildId : ChildIds)
+		{
+			const FNodeSnapshot* ChildSnapshot = Store->FindNode(ChildId);
+			if (ChildSnapshot != nullptr && ChildSnapshot->bIsXformable)
 			{
 				++Count;
 			}
@@ -78,110 +98,184 @@ namespace UE::TheatreUsdStageTreeView::Private
 		return Count;
 	}
 
-	// Classifies category folders (chr/env/prp — own name match) and individual assets one
-	// level under a category folder (chr/cameras/lightrig — parent name match). Category
-	// folders with no group icon yet (cameras/lightrig/fol), individual assets under
-	// categories with no specific icon yet (prp/fol/env), the stage/world/scope rows, and
-	// anything nested deeper than one level under a category folder fall through to the
-	// placeholder.
-	static const FSlateBrush* GetIconForTreeItem(const FTheatreUsdPrimViewModelRef& TreeItem)
+	/**
+	 * Row icon. Classifies category folders (chr/env/prp — matched on the node's OWN name) and
+	 * individual assets one level under a category folder (chr/cameras/lightrig — matched on the
+	 * PARENT's name). Category folders that have no group icon yet (cameras/lightrig/fol),
+	 * individual assets under categories with no specific icon yet (prp/fol/env), the
+	 * stage/world/scope rows, and anything nested deeper than one level under a category folder
+	 * all fall through to the placeholder.
+	 */
+	static const FSlateBrush* GetIconForNode(const TSharedPtr<FTheatreUsdStageVm>& Store, const FNodeSnapshot* Snapshot)
 	{
-		const FString OwnName = TreeItem->UsdPrim.GetName().ToString();
+		const ISlateStyle& Style = FTheatreAppStyle::Get();
+		if (!Store.IsValid() || Snapshot == nullptr)
+		{
+			return Style.GetBrush("Theatre.Icons.FolderOpen");
+		}
 
+		const FString OwnName = Snapshot->Name.ToString();
 		if (OwnName == TEXT("chr"))
 		{
-			return FTheatreAppStyle::Get().GetBrush("Theatre.Icons.Actors");
+			return Style.GetBrush("Theatre.Icons.Actors");
 		}
 		if (OwnName == TEXT("env"))
 		{
-			return FTheatreAppStyle::Get().GetBrush("Theatre.Icons.Environment");
+			return Style.GetBrush("Theatre.Icons.Environment");
 		}
 		if (OwnName == TEXT("prp"))
 		{
-			return FTheatreAppStyle::Get().GetBrush("Theatre.Icons.Props");
+			return Style.GetBrush("Theatre.Icons.Props");
 		}
 
-		if (TreeItem->ParentItem)
+		if (const FNodeSnapshot* ParentSnapshot = Store->FindNode(Snapshot->Parent))
 		{
-			const FString ParentName = TreeItem->ParentItem->UsdPrim.GetName().ToString();
-
+			const FString ParentName = ParentSnapshot->Name.ToString();
 			if (ParentName == TEXT("chr"))
 			{
-				return FTheatreAppStyle::Get().GetBrush("Theatre.Icons.Character");
+				return Style.GetBrush("Theatre.Icons.Character");
 			}
 			if (ParentName == TEXT("cameras"))
 			{
-				return FTheatreAppStyle::Get().GetBrush("Theatre.Icons.Camera");
+				return Style.GetBrush("Theatre.Icons.Camera");
 			}
 			if (ParentName == TEXT("lightrig"))
 			{
-				return TreeItem->UsdPrim.IsA(TEXT("DistantLight"))
-					? FTheatreAppStyle::Get().GetBrush("Theatre.Icons.DirectionalLight")
-					: FTheatreAppStyle::Get().GetBrush("Theatre.Icons.PointLight");
+				// Exact-TypeName match, narrowed from 9089689's polymorphic
+				// UsdPrim.IsA(TEXT("DistantLight")) — a change ratified in the merge brief.
+				// FNodeSnapshot carries the prim's own exact type only (ADR-03, frozen), so this
+				// would NOT catch a schema DERIVED from DistantLight; such a prim falls through
+				// to the point-light icon.
+				return Snapshot->TypeName == TEXT("DistantLight")
+					? Style.GetBrush("Theatre.Icons.DirectionalLight")
+					: Style.GetBrush("Theatre.Icons.PointLight");
 			}
 		}
 
-		return FTheatreAppStyle::Get().GetBrush("Theatre.Icons.FolderOpen");
+		return Style.GetBrush("Theatre.Icons.FolderOpen");
 	}
 
-	// Icons are muted grey by default; the sun (directional light) is the one warm accent.
-	static FSlateColor GetIconColorForTreeItem(const FTheatreUsdPrimViewModelRef& TreeItem)
+	/**
+	 * Icons are muted grey by default; the sun (directional light) is the one warm accent, and
+	 * the only non-grey icon in the outliner. Two outcomes only.
+	 */
+	static FSlateColor GetIconColorForNode(const TSharedPtr<FTheatreUsdStageVm>& Store, const FNodeSnapshot* Snapshot)
 	{
-		if (TreeItem->ParentItem && TreeItem->ParentItem->UsdPrim.GetName().ToString() == TEXT("lightrig")
-			&& TreeItem->UsdPrim.IsA(TEXT("DistantLight")))
+		const ISlateStyle& Style = FTheatreAppStyle::Get();
+		if (Store.IsValid() && Snapshot != nullptr && Snapshot->TypeName == TEXT("DistantLight"))
 		{
-			return FSlateColor(FTheatreAppStyle::Get().GetColor("Theatre.Colours.Warning"));
+			// Same exact-vs-polymorphic narrowing as GetIconForNode's lightrig arm.
+			if (const FNodeSnapshot* ParentSnapshot = Store->FindNode(Snapshot->Parent))
+			{
+				if (ParentSnapshot->Name.ToString() == TEXT("lightrig"))
+				{
+					return FSlateColor(Style.GetColor("Theatre.Colours.Warning"));
+				}
+			}
 		}
-
-		return FSlateColor(FTheatreAppStyle::Get().GetColor("Theatre.Colours.TextSecondary"));
+		return FSlateColor(Style.GetColor("Theatre.Colours.TextSecondary"));
 	}
 }
 
-enum class EPayloadsTrigger
-{
-	Load,
-	Unload,
-	Toggle
-};
-
-class FTheatreUsdStagePrimTypeColumn : public FTheatreUsdTreeViewColumn
+// Row widget for the VM-backed tree. A SINGLE-column STableRow whose content is the shared
+// STheatreOutlineRow (icon + label + trailing slot, TheatreSlateStyle). The pre-styling
+// three-column SMultiColumnTableRow layout (Visibility/Prim/Payload registered on
+// HeaderRowWidget) is gone: the "V"/"P" labels now live in the Outliner panel's sub-header strip
+// (TheatreOutliner.cpp) and the eye/payload controls are re-homed into the outline row's Trailing
+// slot as fixed-width columns (UE::TheatreOutlinerColumns).
+//
+// Everything snapshot-derived is a TAttribute lambda that pins the weak store and re-reads
+// Store->FindNode(Item->Id) on each evaluation — nothing here caches presentation data across
+// batches. That is mandatory rather than stylistic: FTheatreVmTreeBinder::ApplyBatch treats
+// FieldsChanged and NodeRenamed as no-ops (it requests no refresh at all for a purely
+// presentational batch), and on structural batches STreeView recycles row widgets whose item
+// TSharedRef is unchanged — the binder deliberately keeps stable item pointers per FNodeId — so
+// Construct does NOT re-fire for an already-materialized row. Any value read eagerly at
+// construction time is therefore stale forever. FTheatreVmTreeItem itself deliberately holds
+// nothing but structural identity (see TheatreVmTreeBinder.h).
+//
+// Two eagerly-read exceptions remain, both matching upstream (9089689). They are a KNOWN
+// BEHAVIOUR GAP, not a safe optimisation. An earlier revision of this comment justified them
+// with "own name, parent name and TypeName are effectively immutable per node ID" — that
+// rationale is FALSE for the two names:
+//   - Name is an explicitly signalled, mutable field (TheatreVm::ENodeField::Name,
+//     TheatreVmTypes.h), and EChangeType::NodeRenamed is emitted straight from the notice path
+//     (TheatreVmReconciler.cpp — both the same-parent rename arm and the pass-2 ordinal-matched
+//     arm). That is independent of this module's RequestRename, which ships DISABLED (no
+//     rename_prim atomic, RISK-4), so a rename driven from OUTSIDE the editor UI — a Python
+//     atomic, the agent, another DCC writing the layer — arrives here with nothing in-editor
+//     having initiated it.
+//   - TypeName, by contrast, genuinely IS immutable per node ID: identity never survives a type
+//     change, which the reconciler turns into an honest remove+add under a FRESH id (the
+//     (parent, name, type) invariant, ADR-04; see DeltaCompareFields' own note on why TypeName
+//     is excluded from the field diff). The row is therefore regenerated, so the eager reads
+//     below are correct for the TypeName-keyed arms — and only for those.
+//
+// The two exceptions:
+//   1. Icon/IconColor. STheatreOutlineRow's Icon is a SLATE_ARGUMENT(const FSlateBrush*), not a
+//      SLATE_ATTRIBUTE, and its IconColor SLATE_ATTRIBUTE is .Get()-flattened inside the widget
+//      at construction — so both are pinned when the row is built.
+//   2. The payload-checkbox-vs-count-badge choice below (IsCategoryFolder), likewise keyed on
+//      the node's own name and likewise decided once at construction.
+// NET REAL BEHAVIOUR on a rename: the Label_Lambda re-resolves per paint, so THE LABEL DOES
+// UPDATE — but the icon, the icon colour and the trailing-widget choice DO NOT. Renaming
+// chr -> characters leaves the row showing the people icon and a child-count badge where a
+// payload checkbox belongs; renaming foo -> chr never gains either. Descendants fare worse: each
+// child's icon is keyed on its PARENT's name, and a rename records one change for the renamed
+// node alone (descendants get path remaps, no per-node record) — and the binder no-ops the
+// record either way.
+//
+// NOT FIXED HERE. The fix requires STheatreOutlineRow's Icon widened from SLATE_ARGUMENT to
+// SLATE_ATTRIBUTE and its IconColor attribute actually forwarded instead of flattened. That
+// widget lives in TheatreSlateStyle and is shared with the deliberately scope-frozen timeline
+// and take rows, so widening it is out of scope for this change and stays a FOLLOW-UP — the same
+// follow-up BuildVisibilityWidget's eager has-visibility-attr read defers to below.
+// Direction for whoever picks it up: alongside the widening, drive the badge-vs-checkbox mutual
+// exclusion from a Visibility_Lambda over a freshly re-resolved IsCategoryFolder(FindNode(Id)) on
+// both widgets rather than choosing one at construction, using EVisibility::Hidden and NOT
+// Collapsed so the "P" column keeps its width — the identical trick BuildPayloadWidget already
+// documents below. Two wrinkles that direction glosses over: the "P" SBox takes a single child,
+// so the two widgets need an SOverlay (or equivalent) to coexist; and the widening alone is
+// insufficient, because STheatreOutlineRow only builds its icon slot AT ALL when the Icon
+// argument is non-null at construction time.
+//
+// This row also replaces the pre-migration FTheatreUsdTreeViewColumn subclasses
+// (FTheatreUsdStageNameColumn/PayloadColumn/VisibilityColumn): those cast their tree item to
+// ITheatreUsdTreeViewItem (STheatreUsdTreeRow<ItemType>::GenerateWidgetForColumn, in
+// TheatreUsdOutliner's — off-limits for this module to touch — TheatreUsdOutlinerTreeView.h),
+// and FTheatreVmTreeItem does not derive from that interface. Rather than add an inheritance
+// dependency to an off-limits header, this row bypasses that indirection entirely and builds
+// its widgets directly; SetupColumns() below talks to HeaderRowWidget directly for the
+// same reason (see the migration step 6 report for the full write-up of this choice).
+class STheatreVmStageTreeRow : public STableRow<TSharedPtr<FTheatreVmTreeItem>>
 {
 public:
-	virtual TSharedRef<SWidget> GenerateWidget(const TSharedPtr<ITheatreUsdTreeViewItem> InTreeItem, const TSharedPtr<ITableRow> TableRow) override
-	{
-		TSharedPtr<FTheatreUsdPrimViewModel> TreeItem = StaticCastSharedPtr<FTheatreUsdPrimViewModel>(InTreeItem);
-
-		return SNew(SBox)
-			.VAlign(VAlign_Center)
-			[
-				SNew(STextBlock)
-				.Text(TreeItem->RowData, &FTheatreUsdPrimModel::GetType)
-			];
-	}
-};
-
-
-class STheatreUsdOutlineTreeRow : public STableRow<FTheatreUsdPrimViewModelRef>
-{
-public:
-	SLATE_BEGIN_ARGS(STheatreUsdOutlineTreeRow)
+	SLATE_BEGIN_ARGS(STheatreVmStageTreeRow)
 	{
 	}
 	SLATE_END_ARGS()
 
-	void Construct(const FArguments& InArgs, const FTheatreUsdPrimViewModelRef& InTreeItem, const TSharedRef<STableViewBase>& OwnerTable)
+	void Construct(
+		const FArguments& InArgs,
+		const TSharedRef<STableViewBase>& OwnerTable,
+		TSharedPtr<FTheatreVmTreeItem> InItem,
+		TWeakPtr<FTheatreUsdStageVm> InStoreWeak)
 	{
-		using namespace UE::TheatreUsdStageTreeView::Private;
+		using namespace TheatreUsdStageTreeViewPrivate;
 
-		TreeItem = InTreeItem;
+		Item = InItem;
+		StoreWeak = InStoreWeak;
 
-		TSharedRef<SHorizontalBox> Trailing = SNew(SHorizontalBox);
+		const TSharedPtr<FTheatreUsdStageVm> Store = StoreWeak.Pin();
+		const FNodeSnapshot* Snapshot = (Store.IsValid() && Item.IsValid()) ? Store->FindNode(Item->Id) : nullptr;
 
 		// Trailing controls sit in fixed-width columns matching the sub-header's "V"/"P" labels
 		// (UE::TheatreOutlinerColumns, TheatreUsdStageTreeView.h) so they line up vertically down
 		// every row: the eye under "V" and, under "P", either the payload checkbox (prim rows) or
-		// the child count (category folders) - the two are mutually exclusive. The middle column
-		// is an empty spacer matching the sub-header's gap between the "V" and "P" labels.
+		// the child count (category folders) - the two are mutually exclusive. The middle column is
+		// an empty spacer matching the sub-header's gap between the "V" and "P" labels.
+		TSharedRef<SHorizontalBox> Trailing = SNew(SHorizontalBox);
+
 		Trailing->AddSlot()
 		.AutoWidth()
 		[
@@ -189,15 +283,17 @@ public:
 			.WidthOverride(UE::TheatreOutlinerColumns::EyeColumnWidth)
 			.HAlign(HAlign_Center)
 			[
-				MakeVisibilityWidget()
+				BuildVisibilityWidget()
 			]
 		];
+
 		Trailing->AddSlot()
 		.AutoWidth()
 		[
 			SNew(SBox)
 			.WidthOverride(UE::TheatreOutlinerColumns::CountColumnWidth)
 		];
+
 		Trailing->AddSlot()
 		.AutoWidth()
 		[
@@ -206,89 +302,170 @@ public:
 			.HAlign(HAlign_Center)
 			.VAlign(VAlign_Center)
 			[
-				IsCategoryFolder(InTreeItem)
-					? StaticCastSharedRef<SWidget>(SNew(STextBlock)
-						.Text(FText::AsNumber(GetCategoryFolderChildCount(InTreeItem)))
-						.Font(FTheatreAppStyle::Get().GetFontStyle("Theatre.Font.Body"))
-						.ColorAndOpacity(FSlateColor(FTheatreAppStyle::Get().GetColor("Theatre.Colours.TextSecondary"))))
-					: MakePayloadWidget()
+				IsCategoryFolder(Snapshot)
+					? StaticCastSharedRef<SWidget>(BuildCountBadgeWidget())
+					: BuildPayloadWidget()
 			]
 		];
 
-		// STableRow::ConstructChildren already adds its own SExpanderArrow + indentation
-		// for TreeView-mode rows (see STableRow.h), so Content() here must be just the
-		// row's own widgets — adding another SExpanderArrow on top produces two arrows.
-		STableRow<FTheatreUsdPrimViewModelRef>::Construct(
-			STableRow<FTheatreUsdPrimViewModelRef>::FArguments()
+		TWeakPtr<FTheatreUsdStageVm> WeakStore = StoreWeak;
+		TSharedPtr<FTheatreVmTreeItem> RowItem = Item;
+
+		STableRow<TSharedPtr<FTheatreVmTreeItem>>::Construct(
+			STableRow<TSharedPtr<FTheatreVmTreeItem>>::FArguments()
 			.Style(&FTheatreAppStyle::Get().GetWidgetStyle<FTableRowStyle>("Theatre.TableRow"))
+			// STableRow::ConstructChildren already adds its own SExpanderArrow + indentation for
+			// TreeView-mode rows (see STableRow.h), so Content() here must be just the row's own
+			// widgets - adding another SExpanderArrow on top produces two arrows.
 			.Content()
 			[
 				SNew(STheatreOutlineRow)
-				.Icon(GetIconForTreeItem(InTreeItem))
-				.IconColor(GetIconColorForTreeItem(InTreeItem))
-				.Label_Lambda([this]() -> FText { return TreeItem->RowData->GetName(); })
+				.Icon(GetIconForNode(Store, Snapshot))
+				.IconColor(GetIconColorForNode(Store, Snapshot))
+				.Label_Lambda(
+					[WeakStore, RowItem]() -> FText
+					{
+						if (const TSharedPtr<FTheatreUsdStageVm> PinnedStore = WeakStore.Pin())
+						{
+							if (RowItem.IsValid())
+							{
+								if (const FNodeSnapshot* RowSnapshot = PinnedStore->FindNode(RowItem->Id))
+								{
+									return FText::FromName(RowSnapshot->Name);
+								}
+							}
+						}
+						return FText::GetEmpty();
+					})
 				.Trailing()
 				[
 					Trailing
 				]
 			],
-			OwnerTable
-		);
+			OwnerTable);
 	}
 
 private:
-	FReply OnToggleVisibility()
+	/** Child-count badge shown under "P" for category-folder rows, in place of the payload box. */
+	TSharedRef<STextBlock> BuildCountBadgeWidget() const
 	{
-		FScopedTransaction Transaction(
-			FText::Format(LOCTEXT("VisibilityTransaction", "Toggle Visibility of prim '{0}'"), FText::FromName(TreeItem->UsdPrim.GetName()))
-		);
-		TreeItem->ToggleVisibility();
-		return FReply::Handled();
+		TWeakPtr<FTheatreUsdStageVm> WeakStore = StoreWeak;
+		TSharedPtr<FTheatreVmTreeItem> RowItem = Item;
+		// NOT named "Style": this method lives on the STableRow subclass, whose base declares a
+		// member `const FTableRowStyle* Style`. A local named Style shadows it, and C4458 is an
+		// ERROR here — it only surfaces when adaptive-unity pulls this file out of the unity blob
+		// (i.e. on any edit to it), so the shadow sat latent until then.
+		const ISlateStyle& AppStyle = FTheatreAppStyle::Get();
+
+		return SNew(STextBlock)
+			// Live, unlike 9089689's eagerly-computed FText::AsNumber: under MVVM neither FieldsChanged
+			// nor a child add/remove regenerates an already-materialized parent row widget (the tree
+			// binder no-ops FieldsChanged and STreeView recycles rows with stable item pointers), so an
+			// eager count would never update. Bound so the badge tracks the store.
+			.Text_Lambda(
+				[WeakStore, RowItem]() -> FText
+				{
+					if (const TSharedPtr<FTheatreUsdStageVm> Store = WeakStore.Pin())
+					{
+						if (RowItem.IsValid())
+						{
+							return FText::AsNumber(
+								TheatreUsdStageTreeViewPrivate::GetCategoryFolderChildCount(Store, RowItem->Id));
+						}
+					}
+					return FText::GetEmpty();
+				})
+			.Font(AppStyle.GetFontStyle("Theatre.Font.Body"))
+			.ColorAndOpacity(FSlateColor(AppStyle.GetColor("Theatre.Colours.TextSecondary")));
 	}
 
-	const FSlateBrush* GetVisibilityBrush(const TSharedPtr<SButton> Button) const
+	// Deliberately the engine SCheckBox, not a themed icon toggle — there's no Theatre icon pair
+	// for payload loaded/unloaded state yet, so this keeps the exact control the old Payload
+	// column used rather than approximating one.
+	TSharedRef<SWidget> BuildPayloadWidget() const
 	{
-		const bool bIsButtonHovered = Button.IsValid() && Button->IsHovered();
-
-		if (TreeItem->RowData->IsVisible())
-		{
-			return bIsButtonHovered ? FAppStyle::GetBrush("Level.VisibleHighlightIcon16x") : FAppStyle::GetBrush("Level.VisibleIcon16x");
-		}
-		else
-		{
-			return bIsButtonHovered ? FAppStyle::GetBrush("Level.NotVisibleHighlightIcon16x") : FAppStyle::GetBrush("Level.NotVisibleIcon16x");
-		}
+		TWeakPtr<FTheatreUsdStageVm> WeakStore = StoreWeak;
+		TSharedPtr<FTheatreVmTreeItem> RowItem = Item;
+		return SNew(SCheckBox)
+			// Hidden, not Collapsed: a Collapsed child zeroes the wrapping SBox width
+			// (SBox::ComputeDesiredSize returns ZeroVector and ignores WidthOverride entirely when
+			// its child is Collapsed — engine-verified, SBox.cpp). Collapsing here would give every
+			// payload-less prim row a 0-width "P" column and shift its eye out of alignment with
+			// the category-folder rows and the sub-header's "V" label.
+			.Visibility_Lambda(
+				[WeakStore, RowItem]() -> EVisibility
+				{
+					if (const TSharedPtr<FTheatreUsdStageVm> Store = WeakStore.Pin())
+					{
+						if (RowItem.IsValid())
+						{
+							if (const TheatreVm::FNodeSnapshot* Snapshot = Store->FindNode(RowItem->Id))
+							{
+								return Snapshot->bHasAuthoredPayloads ? EVisibility::Visible : EVisibility::Hidden;
+							}
+						}
+					}
+					return EVisibility::Hidden;
+				})
+			.ToolTipText(LOCTEXT("TogglePayloadToolTip", "Toggle Payload"))
+			.IsChecked_Lambda(
+				[WeakStore, RowItem]() -> ECheckBoxState
+				{
+					if (const TSharedPtr<FTheatreUsdStageVm> Store = WeakStore.Pin())
+					{
+						if (RowItem.IsValid())
+						{
+							if (const TheatreVm::FNodeSnapshot* Snapshot = Store->FindNode(RowItem->Id))
+							{
+								return Snapshot->bPayloadLoaded ? ECheckBoxState::Checked : ECheckBoxState::Unchecked;
+							}
+						}
+					}
+					return ECheckBoxState::Unchecked;
+				})
+			.OnCheckStateChanged_Lambda(
+				[WeakStore, RowItem](ECheckBoxState NewState)
+				{
+					if (NewState == ECheckBoxState::Undetermined)
+					{
+						return;
+					}
+					if (const TSharedPtr<FTheatreUsdStageVm> Store = WeakStore.Pin())
+					{
+						if (RowItem.IsValid())
+						{
+							// Session-state op: routes through the store, never direct pxr from
+							// the panel (CLAUDE.md "Agent Surface" / ADR-07 split-by-weight).
+							Store->SetPayloadLoaded(RowItem->Id, NewState == ECheckBoxState::Checked);
+						}
+					}
+				});
 	}
 
-	FSlateColor GetVisibilityForegroundColor(const TSharedPtr<SButton> Button) const
+	TSharedRef<SWidget> BuildVisibilityWidget()
 	{
-		if (!Button.IsValid())
-		{
-			return FSlateColor::UseForeground();
-		}
-
-		const bool bIsRowHovered = IsHovered();
-		const bool bIsButtonHovered = Button->IsHovered();
-		const bool bIsRowSelected = IsItemSelected();
-		const bool bIsPrimVisible = TreeItem->RowData->IsVisible();
-
-		if (bIsPrimVisible && !bIsRowHovered && !bIsRowSelected)
-		{
-			return FLinearColor::Transparent;
-		}
-		else if (bIsButtonHovered && !bIsRowSelected)
-		{
-			return FAppStyle::GetSlateColor(TEXT("Colors.ForegroundHover"));
-		}
-
-		return FSlateColor::UseForeground();
-	}
-
-	TSharedRef<SWidget> MakeVisibilityWidget()
-	{
+		TWeakPtr<FTheatreUsdStageVm> WeakStore = StoreWeak;
+		TSharedPtr<FTheatreVmTreeItem> RowItem = Item;
 		const float ItemSize = FTheatreAppStyle::Get().GetFloat("Theatre.Outliner.ListItemHeight");
 
-		if (!TreeItem->HasVisibilityAttribute())
+		// PRE-EXISTING eager read, kept for parity: unlike everything else in this row, the
+		// has-visibility-attr early-out below is evaluated once at construction rather than bound,
+		// so a prim that gains or loses UsdGeomImageable after its row materialized keeps whichever
+		// branch it was built with. 9089689 does exactly the same, so this is deliberate parity and
+		// NOT fixed here; noted as a follow-up alongside the Icon attribute widening.
+		bool bHasVisibilityAttr = false;
+		if (const TSharedPtr<FTheatreUsdStageVm> Store = WeakStore.Pin())
+		{
+			if (RowItem.IsValid())
+			{
+				if (const TheatreVm::FNodeSnapshot* Snapshot = Store->FindNode(RowItem->Id))
+				{
+					bHasVisibilityAttr = Snapshot->bHasVisibilityAttr;
+				}
+			}
+		}
+
+		if (!bHasVisibilityAttr)
 		{
 			return SNew(SBox)
 				.HeightOverride(ItemSize)
@@ -297,387 +474,369 @@ private:
 				.ToolTip(SNew(SToolTip).Text(LOCTEXT("NoGeomImageable", "Only prims with GeomImageable (or derived schema) have the visibility attribute.")));
 		}
 
-		TSharedPtr<SButton> Button = SNew(SButton)
+		TSharedRef<SButton> Button = SNew(SButton)
 			.ContentPadding(0)
 			.ButtonStyle(&FTheatreAppStyle::Get(), "Theatre.Button.NoBorder")
-			.OnClicked(this, &STheatreUsdOutlineTreeRow::OnToggleVisibility)
+			.OnClicked_Lambda(
+				[WeakStore, RowItem]() -> FReply
+				{
+					if (const TSharedPtr<FTheatreUsdStageVm> Store = WeakStore.Pin())
+					{
+						if (RowItem.IsValid())
+						{
+							if (const TheatreVm::FNodeSnapshot* Snapshot = Store->FindNode(RowItem->Id))
+							{
+								// Read out BEFORE the transaction opens: SetVisibility rewrites snapshots
+								// and broadcasts synchronously, so Snapshot must not be read across it.
+								const FName PrimName = Snapshot->Name;
+								const bool bNewVisible = !Snapshot->bComputedVisible;
+
+								// UNDO RESTORED (parity with 9089689, which wrapped the equivalent
+								// FTheatreUsdPrimViewModel::ToggleVisibility in this same transaction; the
+								// wrapper was lost when this row was re-authored against the VM snapshot).
+								// This works even though the panel never touches USD: SetVisibility authors
+								// via MakeVisible/MakeInvisible in the sync layer, and the USD stage actor's
+								// UUsdTransactor records edits from ANY writer to the stage's layers — it is
+								// driven by a TfNotice registration on UsdNotice::ObjectsChanged
+								// (FUsdListenerImpl::Register), not by stage-actor entry points.
+								// UUsdTransactor::Update early-returns on !GUndo, so with no transaction
+								// open here the edit is silently dropped from the undo buffer. Two
+								// preconditions, both currently held: SetVisibility authors synchronously
+								// (direct C++, no Python hop — notices land before it returns), and nothing
+								// on that path calls FScopedBlockNotices (ADR-07 forbids it).
+								FScopedTransaction Transaction(FText::Format(
+									LOCTEXT("VisibilityTransaction", "Toggle Visibility of prim '{0}'"),
+									FText::FromName(PrimName)));
+
+								if (!Store->SetVisibility(RowItem->Id, bNewVisible))
+								{
+									// Refused/no-op (store not Live, node gone, no attached stage): nothing
+									// was authored, so no notice fired and the transactor recorded nothing.
+									// Cancel instead of leaving an empty entry on the undo stack.
+									Transaction.Cancel();
+								}
+							}
+						}
+					}
+					return FReply::Handled();
+				})
 			.ToolTip(SNew(SToolTip).Text(LOCTEXT("GeomImageable", "Toggle the visibility of this prim")))
 			.HAlign(HAlign_Center)
 			.VAlign(VAlign_Center);
 
-		TSharedPtr<SImage> Image = SNew(SImage)
-			.Image(this, &STheatreUsdOutlineTreeRow::GetVisibilityBrush, Button)
-			.ColorAndOpacity(this, &STheatreUsdOutlineTreeRow::GetVisibilityForegroundColor, Button);
+		TWeakPtr<SButton> WeakButton = Button;
+		TSharedRef<SImage> Image = SNew(SImage)
+			.Image_Lambda(
+				[WeakStore, RowItem, WeakButton]() -> const FSlateBrush*
+				{
+					const TSharedPtr<SButton> PinnedButton = WeakButton.Pin();
+					const bool bIsButtonHovered = PinnedButton.IsValid() && PinnedButton->IsHovered();
+					bool bIsVisible = true;
+					if (const TSharedPtr<FTheatreUsdStageVm> Store = WeakStore.Pin())
+					{
+						if (RowItem.IsValid())
+						{
+							if (const TheatreVm::FNodeSnapshot* Snapshot = Store->FindNode(RowItem->Id))
+							{
+								bIsVisible = Snapshot->bComputedVisible;
+							}
+						}
+					}
+					if (bIsVisible)
+					{
+						return bIsButtonHovered ? FAppStyle::GetBrush("Level.VisibleHighlightIcon16x") : FAppStyle::GetBrush("Level.VisibleIcon16x");
+					}
+					return bIsButtonHovered ? FAppStyle::GetBrush("Level.NotVisibleHighlightIcon16x") : FAppStyle::GetBrush("Level.NotVisibleIcon16x");
+				})
+			.ColorAndOpacity_Lambda(
+				[this, WeakStore, RowItem, WeakButton]() -> FSlateColor
+				{
+					const TSharedPtr<SButton> PinnedButton = WeakButton.Pin();
+					if (!PinnedButton.IsValid())
+					{
+						return FSlateColor::UseForeground();
+					}
+					const bool bIsRowHovered = AsWidget()->IsHovered();
+					const bool bIsButtonHovered = PinnedButton->IsHovered();
+					const bool bIsRowSelected = IsItemSelected();
+					bool bIsVisible = true;
+					if (const TSharedPtr<FTheatreUsdStageVm> Store = WeakStore.Pin())
+					{
+						if (RowItem.IsValid())
+						{
+							if (const TheatreVm::FNodeSnapshot* Snapshot = Store->FindNode(RowItem->Id))
+							{
+								bIsVisible = Snapshot->bComputedVisible;
+							}
+						}
+					}
+					if (bIsVisible && !bIsRowHovered && !bIsRowSelected)
+					{
+						return FLinearColor::Transparent;
+					}
+					if (bIsButtonHovered && !bIsRowSelected)
+					{
+						return FAppStyle::GetSlateColor(TEXT("Colors.ForegroundHover"));
+					}
+					return FSlateColor::UseForeground();
+				});
 
-		Button->SetContent(Image.ToSharedRef());
+		Button->SetContent(Image);
 
 		return SNew(SBox)
 			.HeightOverride(ItemSize)
 			.WidthOverride(ItemSize)
 			.Visibility(EVisibility::Visible)
 			[
-				Button.ToSharedRef()
+				Button
 			];
 	}
 
-	ECheckBoxState GetPayloadCheckState() const
-	{
-		if (TreeItem->RowData->HasPayload())
-		{
-			return TreeItem->RowData->IsLoaded() ? ECheckBoxState::Checked : ECheckBoxState::Unchecked;
-		}
-
-		return ECheckBoxState::Unchecked;
-	}
-
-	void OnPayloadCheckStateChanged(ECheckBoxState NewCheckedState)
-	{
-		switch (NewCheckedState)
-		{
-			case ECheckBoxState::Checked:
-				TreeItem->UsdPrim.Load();
-				break;
-			case ECheckBoxState::Unchecked:
-				TreeItem->UsdPrim.Unload();
-				break;
-			default:
-				break;
-		}
-	}
-
-	// Engine SCheckBox, not a themed icon toggle — there's no Theatre icon pair for
-	// payload loaded/unloaded state yet, so this keeps the exact control the old
-	// Payload column used rather than approximating one.
-	TSharedRef<SWidget> MakePayloadWidget()
-	{
-		return SNew(SCheckBox)
-			// Hidden, not Collapsed: a Collapsed child zeroes the wrapping SBox width.
-			.Visibility_Lambda([this]() -> EVisibility
-			{
-				return TreeItem->RowData->HasPayload() ? EVisibility::Visible : EVisibility::Hidden;
-			})
-			.ToolTipText(LOCTEXT("TogglePayloadToolTip", "Toggle Payload"))
-			.IsChecked(this, &STheatreUsdOutlineTreeRow::GetPayloadCheckState)
-			.OnCheckStateChanged(this, &STheatreUsdOutlineTreeRow::OnPayloadCheckStateChanged);
-	}
-
-	FTheatreUsdPrimViewModelPtr TreeItem;
+	TSharedPtr<FTheatreVmTreeItem> Item;
+	TWeakPtr<FTheatreUsdStageVm> StoreWeak;
 };
+
 
 void STheatreUsdStageTreeView::Construct(const FArguments& InArgs)
 {
 	STheatreUsdOutlinerTreeView::Construct(STheatreUsdOutlinerTreeView::FArguments());
 
-	// Hidden, not Collapsed, when the scrollbar isn't needed: reserves its fixed-width
-	// gutter so rows stay aligned with the sub-header's V/P column labels regardless of
-	// whether the list is currently scrollable.
+	// Hidden, not Collapsed, when the scrollbar isn't needed: reserves its fixed-width gutter
+	// so rows stay aligned with the sub-header's V/P column labels regardless of whether the
+	// list is currently scrollable.
 	if (ScrollBar.IsValid())
 	{
 		ScrollBar->SetScrollbarDisabledVisibility(EVisibility::Hidden);
 	}
 
-	// Construct the context menu
-	//OnContextMenuOpening = FOnContextMenuOpening::CreateSP(this, &STheatreUsdStageTreeView::ConstructPrimContextMenu);
+	OnSelectionChanged = FOnSelectionChanged::CreateSP(this, &STheatreUsdStageTreeView::HandleSelectionChanged);
+	OnExpansionChanged = FOnExpansionChanged::CreateSP(this, &STheatreUsdStageTreeView::HandleExpansionChanged);
 
-	OnSelectionChanged = FOnSelectionChanged::CreateLambda(
-		[this](FTheatreUsdPrimViewModelPtr UsdStageTreeItem, ESelectInfo::Type SelectionType)
-		{
-			FString SelectedPrimPath;
+	const TSharedRef<FTheatreUsdStageVm> LocalStore = FTheatreUsdOutlinerViewModelsModule::Get().GetStageVm();
+	Binding = LocalStore->CreateBinding(TEXT("StageOutliner"));
 
-			if (UsdStageTreeItem)
-			{
-				SelectedPrimPath = UsdToUnreal::ConvertPath(UsdStageTreeItem->UsdPrim.GetPrimPath());
-			}
-
-			TArray<FString> SelectedPrimPaths = GetSelectedPrimPaths();
-			this->OnPrimSelectionChanged.ExecuteIfBound(SelectedPrimPaths);
-		}
-	);
-
-	OnExpansionChanged = FOnExpansionChanged::CreateLambda(
-	[this](const FTheatreUsdPrimViewModelPtr& UsdPrimViewModel, bool bIsExpanded)
-		{
-			if (!UsdPrimViewModel)
-				return;
-
-			const UE::FUsdPrim& Prim = UsdPrimViewModel->UsdPrim;
-			if (!Prim)
-				return;
-
-			UsdPrimViewModel->SetIsExpanded(bIsExpanded);
-
-			// For the root, we'll want to manually expand it, but then, we would also *like* to
-			// remember if the user closed it or not. Everything else, we leave the node on collapsed,
-			// unless we record it has been expanded
-			if (Prim.IsPseudoRoot())
-			{
-				RootWasExpanded = bIsExpanded;
-			}
-			else
-			{
-				const FString& PrimPath = Prim.GetPrimPath().GetString();
-				if (bIsExpanded)
-				{
-					ExpandedPrimPaths.Add(PrimPath);
-				}
-				else
-				{
-					ExpandedPrimPaths.Remove(PrimPath);
-				}
-			}
-		}
-	);
-
-	OnPrimSelectionChanged = InArgs._OnPrimSelectionChanged;
-
-	PostUndoRedoHandle = FEditorDelegates::PostUndoRedo.AddLambda(
+	TreeBinder = MakeUnique<FTheatreVmTreeBinder>(
+		Binding.ToSharedRef(),
 		[this]()
 		{
-			RequestExpansionStateRestore();
-		}
-	);
+			// The base template's own TreeItemsSource is bound to &this->RootItems at
+			// Construct time (STheatreUsdOutlinerTreeView<ItemType>::Construct, off-limits to
+			// touch — TheatreUsdOutliner module) — sync it from the binder's own tracked array
+			// before asking Slate to repaint (ADR-06 §B).
+			RootItems = TreeBinder->GetRootItems();
+			RequestTreeRefresh();
+		},
+		[this](const TSharedRef<FTheatreVmTreeItem>& Item, bool bExpandedFromBinding)
+		{
+			bool bShouldExpand = bExpandedFromBinding;
+			if (!bShouldExpand)
+			{
+				if (const TSharedPtr<FTheatreUsdStageVm> LocalStorePin = GetStore())
+				{
+					if (const TheatreVm::FNodeSnapshot* Snapshot = LocalStorePin->FindNode(Item->Id))
+					{
+						// Default-expand-once for top-level items (immediate children of the
+						// pseudo-root) — mirrors the legacy root row's default-expanded behavior
+						// (the old RootWasExpanded, defaulting true).
+						bShouldExpand = (Snapshot->Parent == LocalStorePin->GetRoot());
+					}
+				}
+			}
+			// bApplyingVmBatch makes this genuinely presentation-only (step-7 review F1):
+			// SetItemExpansion fires OnExpansionChanged synchronously whenever the state
+			// actually changes (STreeView::Private_SetItemExpansion), and this callback can
+			// run nested inside the store's own OnBatch broadcast (live StoreReset/NodeAdded)
+			// — the echo into Binding->SetExpanded would hit the VM's mid-broadcast mutation
+			// trap (ADR-03 M1) on every ordinary stage attach. HandleExpansionChanged checks
+			// the guard, so only explicit user toggles write into the binding.
+			TGuardValue<bool> BatchGuard(bApplyingVmBatch, true);
+			SetItemExpansion(Item, bShouldExpand);
+		});
 
-	// Add UI Commands like Cut, Copy, Paste here
+	// CreateBinding()'s OnBatch subscription only reports FUTURE batches (by design — a fresh
+	// binding never replays store history, see TheatreVmBinding.h). Seed once from whatever the
+	// store already holds right now (empty if no stage is attached yet) with a synthetic
+	// StoreReset batch: the binder's own ApplyBatch(StoreReset) rebuilds unconditionally from
+	// GetChildren/GetRootId, so this is exactly the bootstrap TheatreVmTreeBinder.h assumes a
+	// real panel performs, and it runs OUTSIDE any store broadcast (bBroadcasting == false), so
+	// it is safe to call from here even though the equivalent call from inside a live batch
+	// would not be (see the SetItemExpansionFn comment above).
+	TheatreVm::FBatch InitialBatch;
+	InitialBatch.StageEpoch = LocalStore->GetStageEpoch();
+	InitialBatch.Changes.AddDefaulted();	 // FChange defaults to EChangeType::StoreReset
+	TreeBinder->ApplyBatch(InitialBatch);
+	RootItems = TreeBinder->GetRootItems();
+
+	StoreSelectionHandle = LocalStore->OnSelectionChanged().AddSP(SharedThis(this), &STheatreUsdStageTreeView::HandleStoreSelectionChanged);
+
+	// Add UI Commands like Cut, Copy, Paste here. None are mapped yet: Duplicate/Delete still
+	// route through the legacy FTheatreEditorModule::OnDuplicate/OnDelete path (TheatreEditor.cpp),
+	// not through this list.
 	UICommandList = MakeShared<FUICommandList>();
-	/*UICommandList->MapAction(
-		FGenericCommands::Get().Duplicate,
-		FExecuteAction::CreateSP(this, &STheatreUsdStageTreeView::OnDuplicatePrim),
-		FCanExecuteAction::CreateSP(this, &STheatreUsdStageTreeView::DoesPrimHaveSpecOnLocalLayerStack)
-	);*/
-	/*UICommandList->MapAction(
-		FGenericCommands::Get().Delete,
-		FExecuteAction::CreateSP(this, &STheatreUsdStageTreeView::OnDeletePrim),
-		FCanExecuteAction::CreateSP(this, &STheatreUsdStageTreeView::DoesPrimHaveSpecOnLocalLayerStack)
-	);*/
 }
 
 STheatreUsdStageTreeView::~STheatreUsdStageTreeView()
 {
-	FEditorDelegates::PostUndoRedo.Remove(PostUndoRedoHandle);
+	if (const TSharedPtr<FTheatreUsdStageVm> LocalStore = GetStore())
+	{
+		LocalStore->OnSelectionChanged().Remove(StoreSelectionHandle);
+	}
 	HeaderRowWidget->ClearColumns();
 }
 
-TSharedRef<ITableRow> STheatreUsdStageTreeView::OnGenerateRow(FTheatreUsdPrimViewModelRef InDisplayNode, const TSharedRef<STableViewBase>& OwnerTable)
+TSharedPtr<FTheatreUsdStageVm> STheatreUsdStageTreeView::GetStore() const
 {
-	return SNew(STheatreUsdOutlineTreeRow, InDisplayNode, OwnerTable);
+	return Binding.IsValid() ? Binding->GetStore() : nullptr;
 }
 
-void STheatreUsdStageTreeView::OnGetChildren(FTheatreUsdPrimViewModelRef InParent, TArray<FTheatreUsdPrimViewModelRef>& OutChildren) const
+TSharedRef<ITableRow> STheatreUsdStageTreeView::OnGenerateRow(TSharedPtr<FTheatreVmTreeItem> InDisplayNode, const TSharedRef<STableViewBase>& OwnerTable)
 {
-	for (const FTheatreUsdPrimViewModelRef& ChildViewModel : InParent->UpdateChildren())
-	{
-		OutChildren.Add(ChildViewModel);
-	}
+	return SNew(STheatreVmStageTreeRow, OwnerTable, InDisplayNode, TWeakPtr<FTheatreUsdStageVm>(GetStore()));
 }
 
-void STheatreUsdStageTreeView::Refresh(const UE::FUsdStageWeak& NewStage)
+void STheatreUsdStageTreeView::OnGetChildren(TSharedPtr<FTheatreVmTreeItem> InParent, TArray<TSharedPtr<FTheatreVmTreeItem>>& OutChildren) const
 {
-	TRACE_CPUPROFILER_EVENT_SCOPE(STheatreUsdStageTreeView::Refresh);
-
-	UE::FUsdStageWeak OldStage = RootItems.Num() > 0 ? RootItems[0]->UsdStage : UE::FUsdStageWeak();
-
-	RootItems.Empty();
-
-	UsdStage = NewStage;
-
-	if (OldStage != NewStage)
+	if (TreeBinder.IsValid())
 	{
-		RootWasExpanded.Reset();
-		ExpandedPrimPaths.Reset();
-	}
-
-	if (NewStage)
-	{
-		if (UE::FUsdPrim RootPrim = NewStage.GetPseudoRoot())
-		{
-			RootItems.Add(MakeShared<FTheatreUsdPrimViewModel>(nullptr, UsdStage, RootPrim));
-		}
-
-		RequestExpansionStateRestore();
+		TreeBinder->GetChildrenOf(InParent, OutChildren);
 	}
 }
 
-void STheatreUsdStageTreeView::RefreshPrim(const FString& PrimPath, bool bResync)
+void STheatreUsdStageTreeView::HandleSelectionChanged(TSharedPtr<FTheatreVmTreeItem> /*Item*/, ESelectInfo::Type /*SelectionType*/)
 {
-	TRACE_CPUPROFILER_EVENT_SCOPE(STheatreUsdStageTreeView::RefreshPrim);
-
-	FScopedUnrealAllocs UnrealAllocs; //RefreshPrim can be called by a delegate for which we don't know the active allocator
-
-	FTheatreUsdPrimViewModelPtr FoundItem = GetItemFromPrimPath(PrimPath);
-	if (FoundItem.IsValid())
+	// Our own application of a store-driven selection (HandleStoreSelectionChanged) sets this
+	// guard around SetItemSelection — Slate's synchronous self-notify would otherwise mislabel
+	// that echo as a fresh user click (engine-verified: SListView::SetItemSelection always calls
+	// Private_SignalSelectionChanged, regardless of ESelectInfo::Type).
+	if (bApplyingStoreSelection)
 	{
-		FoundItem->RefreshData(true);
+		return;
+	}
 
-		// Item doesn't match any prim, needs to be removed
-		if (!FoundItem->UsdPrim)
+	const TSharedPtr<FTheatreUsdStageVm> LocalStore = GetStore();
+	if (!LocalStore.IsValid())
+	{
+		return;
+	}
+
+	TArray<TheatreVm::FNodeId> Ids;
+	for (const TSharedPtr<FTheatreVmTreeItem>& SelectedItem : GetSelectedItems())
+	{
+		if (SelectedItem.IsValid())
 		{
-			if (FoundItem->ParentItem)
-			{
-				FoundItem->ParentItem->RefreshData(true);
-			}
-			else
-			{
-				RootItems.Remove(FoundItem.ToSharedRef());
-			}
+			Ids.Add(SelectedItem->Id);
 		}
 	}
-	// Can't find the target prim, so do a full refresh
-	else
-	{
-		FScopeLock StageTreeViewLock{&RefreshStateLock};
-		bNeedsFullUpdate = true;
-	}
 
-	if (bResync)
+	LocalStore->SetSelection(Ids, ESelectionSource::User);
+}
+
+void STheatreUsdStageTreeView::HandleExpansionChanged(TSharedPtr<FTheatreVmTreeItem> Item, bool bExpanded)
+{
+	// Binder-driven SetItemExpansion echoes (default-expand, binding restore) must not write
+	// back into the binding — see bApplyingVmBatch in the header (step-7 review F1). Only
+	// genuine user toggles and the deferred reveal reach this write.
+	if (bApplyingVmBatch)
 	{
-		FScopeLock StageTreeViewLock{&RefreshStateLock};
-		bNeedsFullUpdate = true;
+		return;
+	}
+	if (Binding.IsValid() && Item.IsValid())
+	{
+		Binding->SetExpanded(Item->Id, bExpanded);
 	}
 }
 
-FTheatreUsdPrimViewModelPtr STheatreUsdStageTreeView::GetItemFromPrimPath(const FString& PrimPath)
+void STheatreUsdStageTreeView::HandleStoreSelectionChanged(const TArray<TheatreVm::FNodeId>& Ids, ESelectionSource Source)
 {
-	FScopedUnrealAllocs UnrealAllocs;
-
-	UE::FSdfPath UsdPrimPath(*PrimPath);
-	if (!UsdStage.GetPrimAtPath(UsdPrimPath))
-		return nullptr;
-
-	TFunction<FTheatreUsdPrimViewModelPtr(const UE::FSdfPath&, const FTheatreUsdPrimViewModelRef&)> FindTreeItemFromPrimPath;
-	FindTreeItemFromPrimPath = [&FindTreeItemFromPrimPath,
-								this](const UE::FSdfPath& UsdPrimPath, const FTheatreUsdPrimViewModelRef& ItemRef) -> FTheatreUsdPrimViewModelPtr
+	// ADR-06 §D: User is THIS widget's own outbound tag (HandleSelectionChanged, above) — a
+	// notification carrying it is our own echo, already reflected natively by the click that
+	// produced it. Every other source (ViewportSync, Programmatic, StorePrune) updates the
+	// Slate selection to match.
+	if (Source == ESelectionSource::User)
 	{
-		UE::FSdfPath ItemPath = ItemRef->UsdPrim.GetPrimPath();
-		if (ItemPath == UsdPrimPath)
-		{
-			return ItemRef;
-		}
-		else if (UsdPrimPath.HasPrefix(ItemPath))
-		{
-			// If we're past the check at the top of this function we know we have a prim for this path.
-			// If we do, then we *must* be able to generate a FTheatreUsdPrimViewModelPtr for it (if we dig deep enough),
-			// so let's expand ItemRef's parent on-demand, so that we generate our children that we can step into
-			if (!ItemRef->ShouldGenerateChildren() && ItemRef->ParentItem)
-			{
-				SetItemExpansion(StaticCastSharedRef<FTheatreUsdPrimViewModel>(ItemRef->ParentItem->AsShared()), true);
-			}
+		return;
+	}
 
-			for (FTheatreUsdPrimViewModelRef ChildItem : ItemRef->Children)
-			{
-				if (FTheatreUsdPrimViewModelPtr ChildValue = FindTreeItemFromPrimPath(UsdPrimPath, ChildItem))
-				{
-					return ChildValue;
-				}
-			}
-		}
-		return {};
-	};
-
-	FTheatreUsdPrimViewModelPtr FoundItem = nullptr;
-	for (FTheatreUsdPrimViewModelRef RootItem : this->RootItems)
+	TArray<TSharedPtr<FTheatreVmTreeItem>> ItemsToSelect;
+	ItemsToSelect.Reserve(Ids.Num());
+	if (TreeBinder.IsValid())
 	{
-		UE::FSdfPath PrimPathToSearch = UsdPrimPath;
-
-		FoundItem = FindTreeItemFromPrimPath(PrimPathToSearch, RootItem);
-
-		// if we haven't found an item, try finding an item for an ancestor
-		while (!FoundItem.IsValid())
+		for (const TheatreVm::FNodeId Id : Ids)
 		{
-			UE::FSdfPath ParentPrimPath = PrimPathToSearch.GetParentPath();
-			if (ParentPrimPath == PrimPathToSearch)
+			if (const TSharedPtr<FTheatreVmTreeItem> Item = TreeBinder->FindItem(Id))
 			{
-				break;
+				ItemsToSelect.Add(Item);
 			}
-			PrimPathToSearch = MoveTemp(ParentPrimPath);
-			FoundItem = FindTreeItemFromPrimPath(PrimPathToSearch, RootItem);
-		}
-
-		if (FoundItem.IsValid())
-		{
-			break;
 		}
 	}
 
-	return FoundItem;
-}
-
-void STheatreUsdStageTreeView::SelectItemsInternal(const TArray<FTheatreUsdPrimViewModelRef>& ItemsToSelect)
-{
+	TGuardValue<bool> ApplyGuard(bApplyingStoreSelection, true);
+	// Silent clear (no broadcast needed — nothing outside this widget listens to its own
+	// OnSelectionChanged; the store already broadcast the authoritative selection to everyone).
+	Private_ClearSelection();
 	if (ItemsToSelect.Num() > 0)
 	{
-		// Clear selection without emitting events; we'll emit new events with item selection
-		// This prevents a UI blink as OnPrimSelectionChanged would otherwise fire for
-		// ClearSelection()
-		Private_ClearSelection();
-
-		const bool bSelected = true;
-		SetItemSelection(ItemsToSelect, bSelected);
-		ScrollItemIntoView(ItemsToSelect.Last());
+		SetItemSelection(ItemsToSelect, true);
+		// Reveal deferred one tick (step-7 review F2): this handler runs inside the store's
+		// selection broadcast, and revealing expands collapsed ancestors — a GENUINE per-view
+		// expansion (it must persist in the binding, unlike the F1 echoes), so suppressing the
+		// write is wrong and doing it here trips the mid-broadcast trap. Outside the broadcast
+		// both the expansion write and RequestScrollIntoView are legal.
+		RegisterActiveTimer(0.f,
+			FWidgetActiveTimerDelegate::CreateSP(this, &STheatreUsdStageTreeView::RevealDeferred, ItemsToSelect.Last()->Id));
 	}
-	else
+}
+
+EActiveTimerReturnType STheatreUsdStageTreeView::RevealDeferred(double /*InCurrentTime*/, float /*InDeltaTime*/, TheatreVm::FNodeId RevealId)
+{
+	if (TreeBinder.IsValid())
 	{
-		ClearSelection();
-
-		// ClearSelection() will not fire the OnSelectionChanged event in case we have nothing selected,
-		// but we need to do that to refresh prim properties panel to display the stage properties instead
-		OnPrimSelectionChanged.ExecuteIfBound({});
+		if (const TSharedPtr<FTheatreVmTreeItem> Item = TreeBinder->FindItem(RevealId))
+		{
+			ScrollItemIntoView(Item);
+		}
 	}
+	return EActiveTimerReturnType::Stop;
 }
 
 void STheatreUsdStageTreeView::SetSelectedPrimPaths(const TArray<FString>& PrimPaths)
 {
-	TRACE_CPUPROFILER_EVENT_SCOPE(SetSelectedPrims);
+	const TSharedPtr<FTheatreUsdStageVm> LocalStore = GetStore();
+	if (!LocalStore.IsValid())
+	{
+		return;
+	}
 
-	TArray<FTheatreUsdPrimViewModelRef> ItemsToSelect;
-	ItemsToSelect.Reserve(PrimPaths.Num());
-
+	TArray<TheatreVm::FNodeId> Ids;
+	Ids.Reserve(PrimPaths.Num());
 	for (const FString& PrimPath : PrimPaths)
 	{
-		if (FTheatreUsdPrimViewModelPtr FoundItem = GetItemFromPrimPath(PrimPath))
+		const TheatreVm::FNodeId Id = LocalStore->ResolveByPath(PrimPath);
+		if (Id != TheatreVm::InvalidNodeId)
 		{
-			ItemsToSelect.Add(FoundItem.ToSharedRef());
+			Ids.Add(Id);
 		}
 	}
 
-	SelectItemsInternal(ItemsToSelect);
+	LocalStore->SetSelection(Ids, ESelectionSource::Programmatic);
 }
 
-void STheatreUsdStageTreeView::SetSelectedPrims(const TArray<UE::FUsdPrim>& Prims)
+TArray<FString> STheatreUsdStageTreeView::GetSelectedPrimPaths() const
 {
-	TArray<FString> PrimPaths;
-	PrimPaths.Reserve(Prims.Num());
-	for (const UE::FUsdPrim& Prim : Prims)
+	TArray<FString> Paths;
+	if (const TSharedPtr<FTheatreUsdStageVm> LocalStore = GetStore())
 	{
-		PrimPaths.Add(Prim.GetPrimPath().GetString());
+		const TArray<TheatreVm::FNodeId>& Selection = LocalStore->GetSelection();
+		Paths.Reserve(Selection.Num());
+		for (const TheatreVm::FNodeId Id : Selection)
+		{
+			if (const TheatreVm::FNodeSnapshot* Snapshot = LocalStore->FindNode(Id))
+			{
+				Paths.Add(Snapshot->Path);
+			}
+		}
 	}
-
-	SetSelectedPrimPaths(PrimPaths);
-}
-
-TArray<FString> STheatreUsdStageTreeView::GetSelectedPrimPaths()
-{
-	TArray<FString> SelectedPrimPaths;
-	SelectedPrimPaths.Reserve(GetNumItemsSelected());
-
-	for (FTheatreUsdPrimViewModelRef SelectedItem : GetSelectedItems())
-	{
-		SelectedPrimPaths.Add(SelectedItem->UsdPrim.GetPrimPath().GetString());
-	}
-
-	return SelectedPrimPaths;
-}
-
-TArray<UE::FUsdPrim> STheatreUsdStageTreeView::GetSelectedPrims()
-{
-	TArray<UE::FUsdPrim> SelectedPrims;
-	SelectedPrims.Reserve(GetNumItemsSelected());
-
-	for (FTheatreUsdPrimViewModelRef SelectedItem : GetSelectedItems())
-	{
-		SelectedPrims.Add(SelectedItem->UsdPrim);
-	}
-
-	return SelectedPrims;
+	return Paths;
 }
 
 FReply STheatreUsdStageTreeView::OnKeyDown(const FGeometry& MyGeometry, const FKeyEvent& InKeyEvent)
@@ -690,251 +849,80 @@ FReply STheatreUsdStageTreeView::OnKeyDown(const FGeometry& MyGeometry, const FK
 	return STheatreUsdOutlinerTreeView::OnKeyDown(MyGeometry, InKeyEvent);
 }
 
-void STheatreUsdStageTreeView::ScrollItemIntoView(FTheatreUsdPrimViewModelRef TreeItem)
+void STheatreUsdStageTreeView::ScrollItemIntoView(const TSharedPtr<FTheatreVmTreeItem>& TreeItem)
 {
-	FTheatreUsdPrimViewModel* Parent = TreeItem->ParentItem;
-	while (Parent)
+	if (!TreeItem.IsValid())
 	{
-		SetItemExpansion(StaticCastSharedRef<FTheatreUsdPrimViewModel>(Parent->AsShared()), true);
-		Parent = Parent->ParentItem;
+		return;
+	}
+
+	const TSharedPtr<FTheatreUsdStageVm> LocalStore = GetStore();
+	if (LocalStore.IsValid() && TreeBinder.IsValid())
+	{
+		TheatreVm::FNodeId ParentId = TheatreVm::InvalidNodeId;
+		if (const TheatreVm::FNodeSnapshot* Snapshot = LocalStore->FindNode(TreeItem->Id))
+		{
+			ParentId = Snapshot->Parent;
+		}
+		while (ParentId != TheatreVm::InvalidNodeId && ParentId != LocalStore->GetRoot())
+		{
+			if (const TSharedPtr<FTheatreVmTreeItem> AncestorItem = TreeBinder->FindItem(ParentId))
+			{
+				SetItemExpansion(AncestorItem, true);
+			}
+			const TheatreVm::FNodeSnapshot* AncestorSnapshot = LocalStore->FindNode(ParentId);
+			ParentId = AncestorSnapshot ? AncestorSnapshot->Parent : TheatreVm::InvalidNodeId;
+		}
 	}
 
 	RequestScrollIntoView(TreeItem);
 }
 
-void STheatreUsdStageTreeView::OnTreeItemScrolledIntoView(FTheatreUsdPrimViewModelRef TreeItem, const TSharedPtr<ITableRow>& Widget)
+void STheatreUsdStageTreeView::OnTreeItemScrolledIntoView(TSharedPtr<FTheatreVmTreeItem> TreeItem, const TSharedPtr<ITableRow>& Widget)
 {
 	// Implemented mainly for rename in the main plugin (?)
 }
 
 void STheatreUsdStageTreeView::SetupColumns()
 {
+	// No columns at all: STheatreVmStageTreeRow is a single-column STableRow now, and the "V"/"P"
+	// labels the old Visibility/Payload header columns carried live in the Outliner panel's
+	// sub-header strip instead (TheatreOutliner.cpp, UE::TheatreOutlinerColumns). The base
+	// template unconditionally builds HeaderRowWidget and hands it to STreeView, so it is
+	// collapsed rather than left unbuilt.
 	HeaderRowWidget->ClearColumns();
-
 	HeaderRowWidget->SetVisibility(EVisibility::Collapsed);
 }
 
 void STheatreUsdStageTreeView::OnAddChildPrim()
 {
-	TArray<FTheatreUsdPrimViewModelRef> MySelectedItems = GetSelectedItems();
-
-	if (MySelectedItems.Num() > 0)
+	const TSharedPtr<FTheatreUsdStageVm> LocalStore = GetStore();
+	if (!LocalStore.IsValid())
 	{
-		for (FTheatreUsdPrimViewModelRef SelectedItem : MySelectedItems)
-		{
-			FTheatreUsdPrimViewModelRef TreeItem = MakeShared<FTheatreUsdPrimViewModel>(&SelectedItem.Get(), SelectedItem->UsdStage);
-			SelectedItem->Children.Add(TreeItem);
+		return;
+	}
 
-			ScrollItemIntoView(TreeItem);
+	const TArray<TheatreVm::FNodeId>& Selected = LocalStore->GetSelection();
+	if (Selected.Num() > 0)
+	{
+		for (const TheatreVm::FNodeId ParentId : Selected)
+		{
+			// Notice-confirmed (R5), not optimistic: the pre-VM stub created an in-memory-only
+			// row with no backing prim at all (never called DefinePrim) — this now dispatches
+			// for real and the row appears once the define lands via the notice path (ADR-07).
+			LocalStore->RequestDefinePrim(ParentId, TEXT("NewPrim"), FString(), {});
 		}
 	}
-	// Add a new top-level prim
 	else
 	{
-		FTheatreUsdPrimViewModelRef TreeItem = MakeShared<FTheatreUsdPrimViewModel>(nullptr, UsdStage);
-		RootItems.Add(TreeItem);
-
-		ScrollItemIntoView(TreeItem);
-	}
-
-	RequestTreeRefresh();
-}
-
-void STheatreUsdStageTreeView::OnSetCollapsingPreference(UsdUtils::ECollapsingPreference Preference)
-{
-	if (!UsdStage)
-		return;
-
-	TArray<FTheatreUsdPrimViewModelRef> MySelectedItems = GetSelectedItems();
-	for (FTheatreUsdPrimViewModelRef SelectedItem : MySelectedItems)
-	{
-		if (UsdUtils::NotifyIfInstanceProxy(SelectedItem->UsdPrim))
-		{
-			return;
-		}
-	}
-
-	FScopedTransaction Transaction(LOCTEXT("SetCollapsingPreferenceTransaction", "Set Collapsing Preference"));
-	for (FTheatreUsdPrimViewModelRef SelectedItem : MySelectedItems)
-	{
-		UsdUtils::SetCollapsingPreference(SelectedItem->UsdPrim, Preference);
+		LocalStore->RequestDefinePrim(LocalStore->GetRoot(), TEXT("NewPrim"), FString(), {});
 	}
 }
 
 bool STheatreUsdStageTreeView::CanAddChildPrim() const
 {
-	if (!UsdStage)
-		return false;
-
-	TArray<FTheatreUsdPrimViewModelRef> MySelectedItems = GetSelectedItems();
-
-	// Allow adding for new top level prims
-	if (MySelectedItems.IsEmpty())
-	{
-		return true;
-	}
-	else
-	{
-		if (MySelectedItems.Num() > 1)
-		{
-			return false;
-		}
-
-		if (!MySelectedItems[0]->UsdPrim.IsValid())
-		{
-			return false;
-		}
-	}
-
-	return true;
-}
-
-bool STheatreUsdStageTreeView::DoesPrimExistOnStage() const
-{
-	if (!UsdStage || !UsdStage.IsEditTargetValid())
-		return false;
-
-	TArray<FTheatreUsdPrimViewModelRef> MySelectedItems = GetSelectedItems();
-
-	for (FTheatreUsdPrimViewModelRef SelectedItem : MySelectedItems)
-	{
-		if (!SelectedItem->UsdPrim.IsPseudoRoot() && SelectedItem->UsdPrim.IsValid())
-		{
-			return true;
-		}
-	}
-
-	return false;
-}
-
-bool STheatreUsdStageTreeView::DoesPrimExistOnTarget() const
-{
-	if (!UsdStage || !UsdStage.IsEditTargetValid())
-		return false;
-
-	TArray<FTheatreUsdPrimViewModelRef> MySelectedItems = GetSelectedItems();
-
-	for (FTheatreUsdPrimViewModelRef SelectedItem : MySelectedItems)
-	{
-		UE::FSdfPath SpecPath = UsdUtils::GetPrimSpecPathForLayer(SelectedItem->UsdPrim, UsdStage.GetEditTarget());
-		if (!SpecPath.IsAbsoluteRootPath() && !SpecPath.IsEmpty())
-		{
-			return true;
-		}
-	}
-
-	return false;
-}
-
-bool STheatreUsdStageTreeView::DoesPrimHaveSpecOnLocalLayerStack() const
-{
-	for (FTheatreUsdPrimViewModelRef SelectedItem : GetSelectedItems())
-	{
-		if (SelectedItem->HasSpecOnLocalLayer())
-		{
-			return true;
-		}
-	}
-
-	return false;
-}
-
-bool STheatreUsdStageTreeView::DoesPrimHavePayloadOnLocalLayerStack() const
-{
-	for (FTheatreUsdPrimViewModelRef SelectedItem : GetSelectedItems())
-	{
-		if (SelectedItem->HasPayloadsOnLocalLayer())
-		{
-			return true;
-		}
-	}
-
-	return false;
-}
-
-bool STheatreUsdStageTreeView::DoSelectedPrimsHaveCollapsingPreference(UsdUtils::ECollapsingPreference Preference) const
-{
-	TArray<FTheatreUsdPrimViewModelRef> MySelectedItems = GetSelectedItems();
-
-	if (MySelectedItems.Num() == 0)
-	{
-		return false;
-	}
-
-	for (FTheatreUsdPrimViewModelRef SelectedItem : MySelectedItems)
-	{
-		UsdUtils::ECollapsingPreference PrimPreference = UsdUtils::GetCollapsingPreference(SelectedItem->UsdPrim);
-		if (PrimPreference != Preference)
-		{
-			return false;
-		}
-	}
-
-	return true;
-}
-
-void STheatreUsdStageTreeView::RequestExpansionStateRestore()
-{
-	bNeedExpansionStateRefresh = true;
-}
-
-void STheatreUsdStageTreeView::Tick(const FGeometry& AllottedGeometry, const double InCurrentTime, const float InDeltaTime)
-{
-	// Restore expansion states.
-	//
-	// We do this on tick so that we only do at most one of these per frame, and also so that we do it as delayed
-	// as possible, as during some busy transitions like undo/redo we may end up creating new FUsdPrimViewModels,
-	// and we only want to try restoring these expansion states after all FUsdPrimViewModels have been created
-	if (bNeedExpansionStateRefresh)
-	{
-		TRACE_CPUPROFILER_EVENT_SCOPE(STheatreUsdOutlinerTreeView::RestoreExpansionStates);
-
-		// We should have only one root item, and it should be the expanded by default unless it was manually collapsed
-		if (RootItems.Num() > 0)
-		{
-			const UE::FUsdPrim& RootPrim = RootItems[0]->UsdPrim;
-			if (RootPrim.IsPseudoRoot())
-			{
-				const bool bShouldExpand = true;
-
-				const bool bDefaultValue = true;
-				if (RootWasExpanded.Get(bDefaultValue))
-				{
-					SetItemExpansion(RootItems[0], bShouldExpand);
-				}
-				else
-				{
-					SetItemExpansion(RootItems[0], !bShouldExpand);
-				}
-			}
-		}
-
-		TFunction<void(const FTheatreUsdPrimViewModelRef&)> SetExpansionRecursive = [&](const FTheatreUsdPrimViewModelRef& Item)
-		{
-			if (const UE::FUsdPrim& Prim = Item->UsdPrim)
-			{
-				if (ExpandedPrimPaths.Contains(Prim.GetPrimPath().GetString()))
-				{
-					const bool bShouldExpand = true;
-					SetItemExpansion(Item, bShouldExpand);
-				}
-			}
-
-			for (const FTheatreUsdPrimViewModelRef& Child : Item->Children)
-			{
-				SetExpansionRecursive(Child);
-			}
-		};
-
-		for (const FTheatreUsdPrimViewModelRef& RootItem : RootItems)
-		{
-			SetExpansionRecursive(RootItem);
-		}
-
-		bNeedExpansionStateRefresh = false;
-	}
-
-	STheatreUsdOutlinerTreeView<FTheatreUsdPrimViewModelRef>::Tick(AllottedGeometry, InCurrentTime, InDeltaTime);
+	const TSharedPtr<FTheatreUsdStageVm> LocalStore = GetStore();
+	return LocalStore.IsValid() && LocalStore->GetSelection().Num() <= 1;
 }
 
 #endif

@@ -4,56 +4,34 @@
 #include "TheatreOutliner.h"
 
 #include "TheatreUsdStageTreeView.h"
+#include "TheatreUsdOutlinerViewModels.h"
+#include "TheatreUsdStageVm.h"
 #include "UnrealUSDWrapper.h"
 #include "USDClassesModule.h"
-#include "USDConversionUtils.h"
-#include "USDErrorUtils.h"
 #include "USDStageActor.h"
 #include "USDStageModule.h"
-#include "USDTypesConversion.h"
-#include "UsdWrappers/SdfLayer.h"
+#include "UsdWrappers/SdfPath.h"
 #include "UsdWrappers/UsdPrim.h"
 #include "UsdWrappers/UsdStage.h"
 
-#include "ActorTreeItem.h"
-#include "DesktopPlatformModule.h"
 #include "Editor.h"
-#include "Editor/Transactor.h"
 #include "Engine/World.h"
-#include "EngineAnalytics.h"
-#include "Framework/MultiBox/MultiBoxBuilder.h"
-#include "ISceneOutliner.h"
-#include "ISceneOutlinerColumn.h"
-#include "LevelSequence.h"
 #include "Modules/ModuleManager.h"
-#include "PropertyEditorModule.h"
-#include "SceneOutlinerModule.h"
-#include "ScopedTransaction.h"
 #include "Selection.h"
 #include "FTheatreAppStyle.h"
 #include "Widgets/STheatreHeader.h"
 #include "Widgets/STheatreSubHeaderStrip.h"
-#include "Styling/AppStyle.h"
-#include "Subsystems/AssetEditorSubsystem.h"
 #include "Widgets/Images/SImage.h"
-#include "Widgets/Input/SButton.h"
-#include "Widgets/Input/SComboBox.h"
-#include "Widgets/Input/SComboButton.h"
-#include "Widgets/Input/SEditableTextBox.h"
+#include "Widgets/Layout/SBox.h"
 #include "Widgets/Layout/SSeparator.h"
-#include "Widgets/Input/SSpinBox.h"
 #include "Widgets/Layout/SSplitter.h"
+#include "Widgets/Text/STextBlock.h"
 #include "SlateOptMacros.h"
 #include "Systems/TheatreTimeline.h"
 
 #define LOCTEXT_NAMESPACE "TheatreOutliner"
 
 #if USE_USD_SDK
-
-namespace STheatreUsdStageConstants
-{
-	static const FMargin SectionPadding(1.f, 1.f, 1.f, 1.f);
-}
 
 namespace STheatreUsdStageImpl
 {
@@ -116,7 +94,7 @@ namespace STheatreUsdStageImpl
 		{
 			GEditor->SelectComponent(Component, bSelected, bNotifySelectionChanged);
 		}
-		
+
 		return ActorsToSelect;
 	}
 }
@@ -134,43 +112,46 @@ STheatreOutliner::~STheatreOutliner()
 	AUsdStageActor::OnActorLoaded.Remove(OnActorLoadedHandle);
 	USelection::SelectionChangedEvent.Remove(OnViewportSelectionChangedHandle);
 
+	if (Store.IsValid())
+	{
+		Store->OnBatch().Remove(StoreBatchHandle);
+		Store->OnSelectionChanged().Remove(StoreSelectionHandle);
+	}
+
 	ClearStageActorDelegates();
 }
 
 void STheatreOutliner::Construct(const FArguments& InArgs)
 {
+	Store = FTheatreUsdOutlinerViewModelsModule::Get().GetStageVm();
+
 	OnActorLoadedHandle = AUsdStageActor::OnActorLoaded.AddSP(SharedThis(this), &STheatreOutliner::AttachToStageActor);
 	OnViewportSelectionChangedHandle = USelection::SelectionChangedEvent.AddSP(SharedThis(this), &STheatreOutliner::OnViewportSelectionChanged);
+	StoreBatchHandle = Store->OnBatch().AddSP(SharedThis(this), &STheatreOutliner::HandleStoreBatch);
+	StoreSelectionHandle = Store->OnSelectionChanged().AddSP(SharedThis(this), &STheatreOutliner::HandleStoreSelectionChanged);
 
 	IUsdStageModule& UsdStageModule = FModuleManager::Get().LoadModuleChecked<IUsdStageModule>("UsdStage");
 	// In the main USD plugin, the stage actor is stored on the UsdStageViewModel object.
 	// However, we don't need to identically replicate the main plugin here, just what we need from it.
 	UsdStageActor = UsdStageModule.FindUsdStageActor(IUsdClassesModule::GetCurrentWorld());
 
-	bUpdatingViewportSelection = false;
-	bUpdatingPrimSelection = false;
-
-	UE::FUsdStage UsdStage;
-
 	// Weak capture (belt-and-braces on top of the destructor's Remove()): if this broadcast ever
 	// races or outlives our teardown, Pin() fails and we no-op instead of touching freed memory.
-	OnEditorCloseHandle = GEditor->OnEditorClose().AddLambda(
-		[WeakThis = TWeakPtr<STheatreOutliner>(SharedThis(this))]()
-		{
-			if (TSharedPtr<STheatreOutliner> PinnedThis = WeakThis.Pin())
-			{
-				PinnedThis->bEditorisShuttingDown = true;
-				// Game-thread-only write: the stage-actor delegates no longer read this member
-				// (they capture their own weak pointer to the tree view, see SetupStageActorDelegates),
-				// so resetting it here cannot race a TBB-thread reader.
-				PinnedThis->UsdStageTreeView.Reset();
-			}
-		}
-	);
-
-	if (UsdStageActor)
+	// Null-check GEditor before registering (symmetric with a normal shutdown): this widget can
+	// be constructed while GEditor is not available, and dereferencing it here crashed.
+	if (GEditor)
 	{
-		UsdStage = UsdStageActor->GetUsdStage();
+		OnEditorCloseHandle = GEditor->OnEditorClose().AddLambda(
+			[WeakThis = TWeakPtr<STheatreOutliner>(SharedThis(this))]()
+			{
+				if (TSharedPtr<STheatreOutliner> PinnedThis = WeakThis.Pin())
+				{
+					// Drop the tree view (and its FTheatreVmBinding) NOW, on the game thread,
+					// ahead of general widget-destruction ordering during editor shutdown.
+					PinnedThis->UsdStageTreeView.Reset();
+				}
+			}
+		);
 	}
 
 	TSharedPtr<SSplitter> VerticalSplitter;
@@ -263,7 +244,6 @@ void STheatreOutliner::Construct(const FArguments& InArgs)
 			.Padding(0.f)
 			[
 				SAssignNew(UsdStageTreeView, STheatreUsdStageTreeView)
-				.OnPrimSelectionChanged(this, &STheatreOutliner::OnPrimSelectionChanged)
 			]
 			+SVerticalBox::Slot()
 			.AutoHeight()
@@ -279,12 +259,7 @@ void STheatreOutliner::Construct(const FArguments& InArgs)
 
 	SetupStageActorDelegates();
 
-	// Pre-tick so that we setup/refresh our widgets before the slate renders on this frame
-	FSlateApplication::Get().OnPreTick().AddSP(this, &STheatreOutliner::OnSlateTick);
-
-	// We're opening the USD Stage for the first time and we already have a stage: Display it immediately
-	if (UsdStage)
-		RequestFullRefresh();
+	CachedPrimCount = ComputePrimCount();
 }
 
 void STheatreOutliner::AttachToStageActor(AUsdStageActor* InUsdStageActor)
@@ -296,12 +271,11 @@ void STheatreOutliner::AttachToStageActor(AUsdStageActor* InUsdStageActor)
 	UsdStageActor = InUsdStageActor;
 	SetupStageActorDelegates();
 
-	if (InUsdStageActor)
-	{
-		UE::FUsdStage UsdStage = InUsdStageActor->GetUsdStage();
-	}
-
-	RequestFullRefresh();
+	// The VM module's own OnActorLoaded subscription (TheatreUsdOutlinerViewModels,
+	// FTheatreUsdStageSync::Install, registered at module StartupModule — well before this
+	// widget exists) runs first and has already resynced the store's tree for the new stage by
+	// the time we get here, so a fresh read is safe (ADR-06 §A).
+	CachedPrimCount = ComputePrimCount();
 }
 
 AUsdStageActor* STheatreOutliner::GetStageActor() const
@@ -311,18 +285,42 @@ AUsdStageActor* STheatreOutliner::GetStageActor() const
 
 TArray<UE::FUsdPrim> STheatreOutliner::GetSelectedPrims() const
 {
-	if (UsdStageTreeView)
+	TArray<UE::FUsdPrim> Prims;
+	if (!UsdStageTreeView || !UsdStageActor)
 	{
-		return UsdStageTreeView->GetSelectedPrims();
+		return Prims;
 	}
 
-	return {};
+	UE::FUsdStage Stage = UsdStageActor->GetUsdStage();
+	if (!Stage)
+	{
+		return Prims;
+	}
+
+	for (const FString& PrimPath : UsdStageTreeView->GetSelectedPrimPaths())
+	{
+		if (UE::FUsdPrim Prim = Stage.GetPrimAtPath(UE::FSdfPath(*PrimPath)))
+		{
+			Prims.Add(Prim);
+		}
+	}
+	return Prims;
 }
 
 void STheatreOutliner::SetSelectedPrims(const TArray<UE::FUsdPrim>& NewSelection) const
 {
-	if (UsdStageTreeView)
-		UsdStageTreeView->SetSelectedPrims(NewSelection);
+	if (!UsdStageTreeView)
+	{
+		return;
+	}
+
+	TArray<FString> Paths;
+	Paths.Reserve(NewSelection.Num());
+	for (const UE::FUsdPrim& Prim : NewSelection)
+	{
+		Paths.Add(Prim.GetPrimPath().GetString());
+	}
+	UsdStageTreeView->SetSelectedPrimPaths(Paths);
 }
 
 void STheatreOutliner::SetupStageActorDelegates()
@@ -330,44 +328,6 @@ void STheatreOutliner::SetupStageActorDelegates()
 	ClearStageActorDelegates();
 	if (UsdStageActor)
 	{
-		// These delegates can fire from TBB worker threads while the game thread rebinds or tears
-		// this widget down (see RefreshStateLock in TheatreUsdStageTreeView.h), and multicast
-		// Remove() is not synchronized against an in-flight Broadcast(). So: never capture raw
-		// 'this', and never read the UsdStageTreeView member (a non-atomic TSharedPtr the game
-		// thread writes) from these callbacks. Capture a weak pointer taken now, on the game
-		// thread, and pin it inside the callback — a racing/late fire then no-ops on Pin() failure
-		// instead of dereferencing freed memory, and a successful pin keeps the tree view (and its
-		// RefreshStateLock) alive for the duration of the write.
-		TWeakPtr<STheatreUsdStageTreeView> TreeViewWeak = UsdStageTreeView;
-
-		OnPrimChangedHandle = UsdStageActor->OnPrimChanged.AddLambda(
-			[TreeViewWeak](const FString& PrimPath, bool bReSync)
-			{
-				if (TSharedPtr<STheatreUsdStageTreeView> PinnedTreeView = TreeViewWeak.Pin())
-				{
-					FScopeLock StageTreeViewLock{&PinnedTreeView->RefreshStateLock};
-					PinnedTreeView->PrimsToRefresh.Emplace(PrimPath, bReSync);
-				}
-			}
-		);
-
-		// Fired on switching the currently opened stage
-		OnStageChangedHandle = UsdStageActor->OnStageChanged.AddLambda(
-			[TreeViewWeak]()
-			{
-				if (TSharedPtr<STheatreUsdStageTreeView> PinnedTreeView = TreeViewWeak.Pin())
-				{
-					FScopeLock StageTreeViewLock{&PinnedTreeView->RefreshStateLock};
-					PinnedTreeView->PrimsToRefresh.Reset();
-					// Request the full refresh inline rather than via RequestFullRefresh() so this
-					// possibly-off-game-thread callback never touches outliner members
-					// (UsdStageTreeView, SelectedPrimPath). Skipping the PrimPathToSelect seeding is
-					// safe: OnSlateTick already falls back to SelectedPrimPath when it is empty.
-					PinnedTreeView->bNeedsFullUpdate = true;
-				}
-			}
-		);
-
 		OnActorDestroyedHandle = UsdStageActor->OnActorDestroyed.AddLambda(
 			[WeakThis = TWeakPtr<STheatreOutliner>(SharedThis(this))]()
 			{
@@ -377,7 +337,7 @@ void STheatreOutliner::SetupStageActorDelegates()
 				{
 					PinnedThis->ClearStageActorDelegates();
 					PinnedThis->UsdStageActor = nullptr;
-					PinnedThis->RequestFullRefresh();
+					PinnedThis->CachedPrimCount = PinnedThis->ComputePrimCount();
 				}
 			}
 		);
@@ -388,188 +348,67 @@ void STheatreOutliner::ClearStageActorDelegates()
 {
 	if (UsdStageActor)
 	{
-		UsdStageActor->OnStageChanged.Remove(OnStageChangedHandle);
-		UsdStageActor->OnPrimChanged.Remove(OnPrimChangedHandle);
 		UsdStageActor->OnActorDestroyed.Remove(OnActorDestroyedHandle);
 	}
 }
 
-void STheatreOutliner::RequestFullRefresh()
+void STheatreOutliner::HandleStoreBatch(const TheatreVm::FBatch& Batch)
 {
-	// Game-thread only: the off-thread stage-change callback inlines its own refresh request
-	// (see SetupStageActorDelegates) precisely so that UsdStageTreeView and SelectedPrimPath
-	// are never read from a worker thread here.
-	if (UsdStageTreeView)
+	bool bCountRelevant = false;
+	for (const TheatreVm::FChange& Change : Batch.Changes)
 	{
-		FScopeLock StageTreeViewLock{&UsdStageTreeView->RefreshStateLock};
-		UsdStageTreeView->bNeedsFullUpdate = true;
-		if (UsdStageTreeView->PrimPathToSelect.IsEmpty())
+		if (Change.Type == TheatreVm::EChangeType::NodeAdded
+			|| Change.Type == TheatreVm::EChangeType::NodeRemoved
+			|| Change.Type == TheatreVm::EChangeType::NodeMoved
+			|| Change.Type == TheatreVm::EChangeType::StoreReset)
 		{
-			UsdStageTreeView->PrimPathToSelect = SelectedPrimPath;
-		}
-	}
-}
-
-void STheatreOutliner::OnSlateTick(float Time)
-{
-	TRACE_CPUPROFILER_EVENT_SCOPE(STheatreOutliner::OnSlateTick);
-
-	if (bEditorisShuttingDown)
-		return;
-
-	bool bStageTreeNeedsFullUpdate = false;
-	FString PrimPathToSelect;
-	TArray<TPair<FString, bool>> PrimsToRefresh;
-
-	if (UsdStageTreeView)
-	{
-		FScopeLock StageTreeViewLock{&UsdStageTreeView->RefreshStateLock};
-		Swap(bStageTreeNeedsFullUpdate, UsdStageTreeView->bNeedsFullUpdate);
-		Swap(PrimPathToSelect, UsdStageTreeView->PrimPathToSelect);
-		Swap(PrimsToRefresh, UsdStageTreeView->PrimsToRefresh);
-	}
-
-	if (bStageTreeNeedsFullUpdate || !PrimPathToSelect.IsEmpty() || PrimsToRefresh.Num() > 0)
-	{
-		// Don't bother refreshing individual prims if we'll do a full refresh anyway
-		if (!bStageTreeNeedsFullUpdate)
-		{
-			TSet<FString> RefreshedPrims;
-			TSet<FString> ResyncedPrims;
-
-			// Note how we go from oldest to newest update here. so after the loop we'll end up with
-			// LastResyncPrim pointing at what is should, and PrimPathToSelect pointing at the last updated prim path to select
-			for (const TPair<FString, bool>& PrimAndResync : PrimsToRefresh)
-			{
-				const FString& PrimPath = PrimAndResync.Key;
-				const bool bResync = PrimAndResync.Value;
-
-				// Prevent from refreshing the same prim too many times on a single tick
-				if (ResyncedPrims.Contains(PrimPath))
-				{
-					continue;
-				}
-				if (!bResync && RefreshedPrims.Contains(PrimPath))
-				{
-					continue;
-				}
-				if (bResync)
-				{
-					ResyncedPrims.Add(PrimPath);
-				}
-				else
-				{
-					RefreshedPrims.Add(PrimPath);
-				}
-
-				UsdStageTreeView->RefreshPrim(PrimPath, bResync);
-				{
-					// RefreshPrim may internally set UsdStageTreeView->bNeedsFullUpdate to true
-					FScopeLock StageTreeViewLock{&UsdStageTreeView->RefreshStateLock};
-					bStageTreeNeedsFullUpdate |= UsdStageTreeView->bNeedsFullUpdate;
-					UsdStageTreeView->bNeedsFullUpdate = false;
-				}
-				
-				// If we already have a PrimPathToSelect, we're going to already refresh the info panel already or end up
-				// looking at another prim anyway, so don't bother refreshing the info widget due to a prim update
-				if (PrimPathToSelect.IsEmpty())
-				{
-					const bool bViewingTheUpdatedPrim = SelectedPrimPath.Equals(PrimPath, ESearchCase::IgnoreCase);
-					const bool bStageUpdated = PrimPath == TEXT("/");
-
-					if (UsdStageActor && (bViewingTheUpdatedPrim || bStageUpdated))
-					{
-						PrimPathToSelect = PrimPath;
-					}
-				}
-			}
-		}
-
-		if (bStageTreeNeedsFullUpdate)
-		{
-			UsdStageTreeView->Refresh(GetCurrentStage());
-			CachedPrimCount = ComputePrimCount();
-		}
-
-		if (bStageTreeNeedsFullUpdate || !PrimPathToSelect.IsEmpty())
-		{
-			UsdStageTreeView->SetSelectedPrimPaths({PrimPathToSelect.IsEmpty() ? SelectedPrimPath : PrimPathToSelect});
-
-			PrimPathToSelect = SelectedPrimPath;
-		}
-
-		// Refresh the actual slate widget if we changed any underlying data
-		if (bStageTreeNeedsFullUpdate || PrimsToRefresh.Num() > 0)
-		{
-			UsdStageTreeView->RequestTreeRefresh();
+			bCountRelevant = true;
+			break;
 		}
 	}
 
-	if (bStageTreeNeedsFullUpdate || !PrimPathToSelect.IsEmpty())
+	if (bCountRelevant)
 	{
-		PrimPathToSelect.Empty();
+		CachedPrimCount = ComputePrimCount();
 	}
 }
 
 void STheatreOutliner::OnViewportSelectionChanged(UObject* NewSelection)
 {
-	// In case we are in the middle of updating the viewport selection from the outliner,
-	// don't react to the state change again.
-	if (bUpdatingViewportSelection)
+	if (bIsPushingSelectionToViewport)
+	{
 		return;
+	}
 
-	if (!UsdStageTreeView)
+	if (!Store.IsValid() || !UsdStageActor)
+	{
 		return;
+	}
 
 	USelection* Selection = Cast<USelection>(NewSelection);
-	if (!Selection || !UsdStageActor)
+	if (!Selection)
+	{
 		return;
-
-	TGuardValue<bool> SelectionLoopGuard(bUpdatingPrimSelection, true);
+	}
 
 	TArray<USceneComponent*> AllSelectedComponents;
 	{
-		TArray<AActor*> SelectedActors;
-		Selection->GetSelectedObjects<AActor>(SelectedActors);
-
-		/*for (AActor* SelectedActor : SelectedActors)
-		{
-			if (SelectedActor && SelectedActor->GetRootComponent())
-			{
-				UE_LOG(LogTemp, Warning, TEXT("%s"), *SelectedActor->GetAttachParentActor()->GetName());
-				// In case we have another actor as our parent, which is not the USD stage actor,
-				// use that as our basis for selection
-				/*if (SelectedActor->GetAttachParentActor())
-				{
-					if (!Cast<AUsdStageActor>(SelectedActor->GetAttachParentActor()))
-					{
-						AActor* SelAct = SelectedActor->GetAttachParentActor();
-						SelectedActor = SelAct;
-					}
-				}#1#
-				AllSelectedComponents.Add(SelectedActor->GetRootComponent());
-			}
-		}*/
-
 		// Push the components last as we'll show info for the last selected component,
 		// and we must first select the actor before we can select its individual components
 		TArray<USceneComponent*> SelectedComponents;
 		Selection->GetSelectedObjects<USceneComponent>(SelectedComponents);
-
 		AllSelectedComponents.Append(SelectedComponents);
 	}
 
 	if (AllSelectedComponents.Num() == 0)
 	{
 		// Nothing selected in the level -> clear selection in the outliner
-		UsdStageTreeView->SetSelectedPrimPaths({});
-		SelectedPrimPath.Reset();
+		Store->SetSelection({}, ESelectionSource::ViewportSync);
 		return;
 	}
 
 	// Find the exact stage actor that owns these components, if any
 	AUsdStageActor* OwnerActor = nullptr;
-	if (AllSelectedComponents.Num() > 0)
 	{
 		USceneComponent* AttachParent = AllSelectedComponents[AllSelectedComponents.Num() - 1]->GetAttachParent();
 		while (AttachParent)
@@ -590,136 +429,144 @@ void STheatreOutliner::OnViewportSelectionChanged(UObject* NewSelection)
 	if (!OwnerActor)
 	{
 		// In case no USD prim is selected, clear outliner selection
-		UsdStageTreeView->SetSelectedPrimPaths({});
-		SelectedPrimPath.Reset();
+		Store->SetSelection({}, ESelectionSource::ViewportSync);
 		return;
 	}
 
-	TArray<FString> PrimPaths;
-	for (USceneComponent* Component : AllSelectedComponents)
-	{
-		FString FoundPrimpath = OwnerActor->GetSourcePrimPath(Component);
-		if (!FoundPrimpath.IsEmpty())
-		{
-			PrimPaths.Add(FoundPrimpath);
-		}
-	}
-
-	if (OwnerActor && OwnerActor != UsdStageActor)
+	if (OwnerActor != UsdStageActor)
 	{
 		AttachToStageActor(OwnerActor);
 	}
 
-	if (PrimPaths.Num() > 0)
+	TArray<TheatreVm::FNodeId> Ids;
+	for (USceneComponent* Component : AllSelectedComponents)
 	{
-		UsdStageTreeView->SetSelectedPrimPaths(PrimPaths);
+		const FString FoundPrimPath = OwnerActor->GetSourcePrimPath(Component);
+		if (!FoundPrimPath.IsEmpty())
+		{
+			const TheatreVm::FNodeId Id = Store->ResolveByPath(FoundPrimPath);
+			if (Id != TheatreVm::InvalidNodeId)
+			{
+				Ids.Add(Id);
+			}
+		}
 	}
-	else
-	{
-		UsdStageTreeView->SetSelectedPrimPaths({});
-		SelectedPrimPath.Reset();
-	}
+
+	Store->SetSelection(Ids, ESelectionSource::ViewportSync);
 }
 
-void STheatreOutliner::OnPrimSelectionChanged(const TArray<FString>& PrimPath)
+void STheatreOutliner::HandleStoreSelectionChanged(const TArray<TheatreVm::FNodeId>& Ids, ESelectionSource Source)
 {
-	if (bUpdatingPrimSelection)
-		return;
-
-	if (!UsdStageActor)
-		return;
-
-	UE::FUsdStage UsdStage = static_cast<const AUsdStageActor*>(UsdStageActor)->GetUsdStage();
-	SelectedPrimPath = PrimPath.Num() == 1 ? PrimPath[0] : TEXT("");
-
-	// We don't need to check for actors and components in case we're just selecting the stage root
-	// Note: This is also a temp fix that prevents an ensure: When we're switching to a new stage,
-	// AUsdStageActor::LoadUsdStage calls AUsdStageActor::OpenUsdStage, which triggers OnStageChanged
-	// and gets us here. Ideally this wouldn't happen at the same time as AUsdStageActor::LoadUsdStage
-	// because we need the InfoCache to be complete at this point. Strangely though, the SlowTask.EnterProgressFrame
-	// within AUsdStageActor::LoadUsdStage triggers a full slate tick right there, that calls us before
-	// LoadUsdStage is complete... in the future I think we can fix this by changing our delegates from
-	// AsyncTask(ENamedThreads::GameThread) to finishing up on the next tick instead, but for now
-	// this will do
-	const bool bIsRootSelection = PrimPath.Num() == 1 && PrimPath[0] == TEXT("/");
-
-	// Original code goes into UUsdStageEditorSettings; as we haven't implemented it (yet!)
-	// we don't really need to touch this code.
-	// For reference, check the SUSDStage.cpp
-	//const UUsdStageEditorSettings* Settings = GetDefault<UUsdStageEditorSettings>();
-	if (/*Settings && Settings->bSelectionSynced &&*/ GEditor && !bIsRootSelection)
+	if (!Store.IsValid())
 	{
-		CurrentlySelectedActors.Reset();
-		TGuardValue<bool> SelectionLoopGuard(bUpdatingViewportSelection, true);
-		CurrentlySelectedActors = STheatreUsdStageImpl::SelectGeneratedComponentsAndActors(UsdStageActor, PrimPath);
+		return;
 	}
-	
-	if (UTheatreTimeline* TL = GEditor->GetEditorSubsystem<UTheatreTimeline>())
+
+	TArray<FString> Paths;
+	Paths.Reserve(Ids.Num());
+	for (const TheatreVm::FNodeId Id : Ids)
 	{
-		TL->PrimSelectionChanged.Broadcast(SelectedPrimPath);
+		if (const TheatreVm::FNodeSnapshot* Snapshot = Store->FindNode(Id))
+		{
+			Paths.Add(Snapshot->Path);
+		}
 	}
-	
-	// --- ADDED: notify any listeners (e.g. the Details Panel) that the
-	//            actor selection has changed.  CurrentlySelectedActors is
-	//            fully populated at this point.
+
+	SelectedPrimPath = Paths.Num() == 1 ? Paths[0] : FString();
+
+	// ADR-06 §D: ViewportSync is THIS panel's own outbound tag (OnViewportSelectionChanged,
+	// above) — a notification carrying it is our own echo, so it is not pushed back into the
+	// viewport. Every other source (User from the tree, Programmatic, StorePrune) is.
+	if (Source != ESelectionSource::ViewportSync && UsdStageActor)
+	{
+		const bool bIsRootSelection = Paths.Num() == 1 && Paths[0] == TEXT("/");
+
+		// Original code goes into UUsdStageEditorSettings; as we haven't implemented it (yet!)
+		// we don't really need to touch this code.
+		// For reference, check the SUSDStage.cpp
+		//const UUsdStageEditorSettings* Settings = GetDefault<UUsdStageEditorSettings>();
+		if (/*Settings && Settings->bSelectionSynced &&*/ GEditor && !bIsRootSelection)
+		{
+			// GEditor->SelectActor/SelectComponent synchronously re-fires
+			// USelection::SelectionChangedEvent, reentering OnViewportSelectionChanged on the
+			// SAME call stack — see bIsPushingSelectionToViewport's declaration for why this
+			// guard (not VM provenance) is the correct fix for that hazard.
+			TGuardValue<bool> SelectionLoopGuard(bIsPushingSelectionToViewport, true);
+			CurrentlySelectedActors.Reset();
+			CurrentlySelectedActors = STheatreUsdStageImpl::SelectGeneratedComponentsAndActors(UsdStageActor, Paths);
+		}
+	}
+
+	if (GEditor)
+	{
+		if (UTheatreTimeline* TL = GEditor->GetEditorSubsystem<UTheatreTimeline>())
+		{
+			TL->PrimSelectionChanged.Broadcast(SelectedPrimPath);
+		}
+	}
+
+	// --- notify any listeners (e.g. the Details Panel) that the actor selection has changed.
+	//     CurrentlySelectedActors is fully populated at this point.
 	OnTheatreSelectionChanged.Broadcast(CurrentlySelectedActors);
 }
 
 int32 STheatreOutliner::ComputePrimCount() const
 {
-	UE::FUsdStageWeak Stage = GetCurrentStage();
-	if (!Stage)
+	if (!Store.IsValid())
 	{
 		return 0;
 	}
 
 	// Standard Theatre stage hierarchy (see plugin CLAUDE.md): /world/{scope}/{category}/...
-	// Only count immediate children of these 6 category folders — one per placed asset —
-	// not every Xformable prim nested inside a payload (a character rig alone can have
-	// dozens of joint transforms, which is why an unscoped recursive count read ~128).
-	static const TArray<FString> CategoryFolderNames = {
+	// Only count immediate children of these 6 category folders — one per placed asset — not
+	// every prim nested inside a payload (a character rig alone can have dozens of joint
+	// transforms).
+	//
+	// KNOWN BEHAVIOR GAP (flagged in the migration step 6 report): the legacy pxr-native walk
+	// additionally filtered to Child.IsA(TEXT("Xformable")) (UE::FUsdPrim's schema-inheritance
+	// IsA). TheatreVm::FNodeSnapshot cannot express that — it stores the prim's own exact
+	// TypeName only (ADR-03, frozen; no schema-ancestry bit). Rather than guess a hand-maintained
+	// allow-list of Xformable-derived type names (silently wrong the day a new schema is added),
+	// this count is the unfiltered immediate-child count of the six category folders instead — it
+	// can overcount by any non-transform prim placed directly in one of them (expected to be
+	// rare). Exact parity needs a new FNodeSnapshot bit; out of scope for this migration step.
+	static const TArray<FName> CategoryFolderNames = {
 		TEXT("chr"), TEXT("prp"), TEXT("fol"), TEXT("env"), TEXT("cameras"), TEXT("lightrig")
 	};
 
 	int32 Count = 0;
-	for (const UE::FUsdPrim& WorldCandidate : Stage.GetPseudoRoot().GetChildren())
+	TArray<TheatreVm::FNodeId> WorldCandidates;
+	Store->GetChildren(Store->GetRoot(), WorldCandidates);
+	for (const TheatreVm::FNodeId WorldId : WorldCandidates)
 	{
-		if (WorldCandidate.GetName().ToString() != TEXT("world"))
+		const TheatreVm::FNodeSnapshot* WorldSnapshot = Store->FindNode(WorldId);
+		if (!WorldSnapshot || WorldSnapshot->Name != FName(TEXT("world")))
 		{
 			continue;
 		}
 
-		for (const UE::FUsdPrim& ScopePrim : WorldCandidate.GetChildren())
+		TArray<TheatreVm::FNodeId> ScopeIds;
+		Store->GetChildren(WorldId, ScopeIds);
+		for (const TheatreVm::FNodeId ScopeId : ScopeIds)
 		{
-			for (const UE::FUsdPrim& CategoryPrim : ScopePrim.GetChildren())
+			TArray<TheatreVm::FNodeId> CategoryIds;
+			Store->GetChildren(ScopeId, CategoryIds);
+			for (const TheatreVm::FNodeId CategoryId : CategoryIds)
 			{
-				if (!CategoryFolderNames.Contains(CategoryPrim.GetName().ToString()))
+				const TheatreVm::FNodeSnapshot* CategorySnapshot = Store->FindNode(CategoryId);
+				if (!CategorySnapshot || !CategoryFolderNames.Contains(CategorySnapshot->Name))
 				{
 					continue;
 				}
 
-				for (const UE::FUsdPrim& Child : CategoryPrim.GetChildren())
-				{
-					if (Child.IsA(TEXT("Xformable")))
-					{
-						++Count;
-					}
-				}
+				TArray<TheatreVm::FNodeId> AssetIds;
+				Store->GetChildren(CategoryId, AssetIds);
+				Count += AssetIds.Num();
 			}
 		}
 	}
 
 	return Count;
-}
-
-UE::FUsdStageWeak STheatreOutliner::GetCurrentStage() const
-{
-	if (UsdStageActor)
-	{
-		return UsdStageActor->GetUsdStage();
-	}
-
-	return UE::FUsdStageWeak{};
 }
 
 AUsdStageActor* STheatreOutliner::GetStageActorOrCDO() const

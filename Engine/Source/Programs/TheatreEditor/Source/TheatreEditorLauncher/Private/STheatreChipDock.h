@@ -59,6 +59,17 @@ public:
 	/** Whether a panel is currently open. */
 	bool IsPanelOpen(FName Id) const;
 
+	/**
+	 * How far an OPEN panel extends inward from its docking edge (its inset off that edge plus its
+	 * rendered thickness). 0 when closed, unknown, or self-sizing (PanelSize 0). This is the single
+	 * launcher-side answer to "where does this panel's inner edge sit", so plugin chrome that must
+	 * clear a panel does not have to mirror ChipGutter/FloatPadding/DrawerFlushGain.
+	 */
+	float GetPanelEdgeExtent(FName Id) const;
+
+	/** The dock's standard chrome gap (FloatPadding) - the spacing unit it separates floats by. */
+	float GetChromeGap() const;
+
 	/** "Maximize"/restore a displacing panel (a larger slice) - used to prove collision-proofing. */
 	void SetPanelExpanded(FName Id, bool bExpanded);
 	bool IsPanelExpanded(FName Id) const;
@@ -73,6 +84,18 @@ public:
 	 */
 	void AddModeChip(FName Id, ETheatreDockEdge ChipEdge, int32 ChipOrder, const FText& Label, const FSlateBrush* Icon,
 		TAttribute<bool> IsActive, FSimpleDelegate OnActivated, float Width = 44.f, float Height = 34.f);
+
+	/**
+	 * Toggle the drawer panel registered on InEdge, if any. Returns true if one was toggled.
+	 * Backs the "3" shortcut (see OnKeyDown) so the key follows whichever bottom panel the current
+	 * mode registered (Asset Library in Set Design, Timeline in Shot Design) with neither side
+	 * hard-coding an Id.
+	 */
+	bool ToggleDrawerPanelOnEdge(ETheatreDockEdge InEdge);
+
+	//~ Begin SWidget interface
+	virtual FReply OnKeyDown(const FGeometry& MyGeometry, const FKeyEvent& InKeyEvent) override;
+	//~ End SWidget interface
 
 private:
 	enum class EChipKind : uint8 { Toggle, Action, Mode };
@@ -92,6 +115,11 @@ private:
 		FSimpleDelegate OnClicked;
 		float Width = 120.f;
 		float Height = 34.f;
+
+		// --- Drawer presentation (mirrors FTheatreDockPanelDesc; see that struct for semantics) ---
+		bool bDrawer = false;        // render as an edge-flush drawer tab, centered on its strip
+		FText CollapsedHint;         // tab text when bDrawer (falls back to Label if empty)
+		bool bHideWhenOpen = false;  // drop the chip from its strip while the panel is open
 	};
 
 	struct FPanelRecord
@@ -111,6 +139,20 @@ private:
 	TSharedRef<SWidget> BuildInterior();
 	TSharedRef<SWidget> WrapPanelForDisplay(const FPanelRecord& Panel);
 
+	/** Whether this chip renders right now. False for a bHideWhenOpen toggle whose panel is open. */
+	bool IsChipVisible(const FChipRecord& Chip) const;
+
+	/**
+	 * Whether Edge has any chip REGISTERED. Deliberately ignores IsChipVisible, so the cross-panel
+	 * reserve/occupancy math (EdgeReserve / EdgeOccupancy, and the ChipGutter insets in
+	 * BuildInterior) stays CONSTANT while a bHideWhenOpen chip is transiently hidden. Without this
+	 * split, opening a drawer would silently re-flow the perpendicular Outliner column.
+	 */
+	bool EdgeHasChips(ETheatreDockEdge Edge) const;
+
+	/** Whether Edge has any chip that actually renders. Gates whether the strip is built at all. */
+	bool EdgeHasVisibleChips(ETheatreDockEdge Edge) const;
+
 	static bool IsVerticalStrip(ETheatreDockEdge Edge) { return Edge == ETheatreDockEdge::Left || Edge == ETheatreDockEdge::Right; }
 
 	TArray<FChipRecord> Chips;
@@ -121,4 +163,10 @@ private:
 
 	FSlateBrush TransparentStripBrush; // fully transparent edge strip (chips float on the viewport)
 	FSlateBrush PanelStripBrush;       // opaque rounded strip card for wrapped displacing panels
+
+	// Per-edge strip cards for an open DRAWER panel: rounded only on the two corners facing into the
+	// interior, so the panel's far side reads as cut off by the window edge it is flush against.
+	// Indexed by ETheatreDockEdge (Top, Bottom, Left, Right). Members, not locals: SBorder holds the
+	// brush by pointer, so these must outlive the widgets that reference them.
+	FSlateBrush DrawerPanelBrushes[4];
 };

@@ -127,6 +127,16 @@ FReply STheatreViewport::OnKeyDown(const FGeometry& MyGeometry, const FKeyEvent&
 		return FReply::Handled();
 	}
 
+	// "3" toggles the bottom drawer panel (Asset Library / Timeline). It is handled by the ancestor
+	// STheatreChipDock, which owns the panels, so decline it HERE and let bubble routing carry it up.
+	// Without this early-out SEditorViewport's command list gets first refusal on the key, and any
+	// binding it grows (bookmarks, view modes) would silently swallow the shortcut - which the
+	// collapsed drawer tab is busy advertising to the user.
+	if (InKeyEvent.GetKey() == EKeys::Three)
+	{
+		return FReply::Unhandled();
+	}
+
 	return SEditorViewport::OnKeyDown(MyGeometry, InKeyEvent);
 }
 

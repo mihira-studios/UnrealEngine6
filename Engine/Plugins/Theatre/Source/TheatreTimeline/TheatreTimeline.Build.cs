@@ -27,8 +27,9 @@ public class TheatreTimeline : ModuleRules
 				"DesktopPlatform",
 				"ApplicationCore",
 				"TheatreSlateStyle",
-				"TheatreUsdOutliner", 
-				"USDStage", 
+				"TheatreUsdOutliner",
+				"TheatreUsdOutlinerViewModels",
+				"USDStage",
 				"USDClasses", 
 				"UnrealUSDWrapper", 
             }

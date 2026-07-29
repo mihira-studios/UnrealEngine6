@@ -63,6 +63,23 @@ private:
 	TSharedRef<SWidget> BuildOutlinerOverlay();
 
 	/**
+	 * Mount the Timeline's Media Panel (playback controls) as a STANDALONE viewport overlay pinned to
+	 * the bottom-left, rather than as a child of STheatreTimeline.
+	 *
+	 * It used to be STheatreTimeline's MediaControls named slot, which meant collapsing the Timeline
+	 * drawer unmounted the playback controls along with it. As a sibling overlay it stays on screen
+	 * and simply re-anchors: its bottom offset is a BOUND attribute reading
+	 * ITheatreViewportService::GetDockPanelEdgeExtent("TheatreTimeline") each layout pass, so it rides
+	 * directly above the Timeline when the drawer is open and drops to sit above the collapsed drawer
+	 * tab when it is not - shifting down by exactly the drawer's rendered height, with no hard-coded
+	 * launcher layout constants on this side.
+	 *
+	 * Visibility follows bTimelinePanelRegistered, so the controls appear only in Shot Design (the
+	 * same modes the Timeline itself is registered for) - matching the previous behaviour.
+	 */
+	void MountMediaPanelOverlay();
+
+	/**
 	 * Build the standalone "Set Design | Shot Design" mode switch (STheatreToggleSwitch + its
 	 * OnSwitched mode-transition logic: EnterShotDesign/ExitShotDesign, the TheatreTimeline tab, and
 	 * SetAssetLibraryChipVisible). Single definition, used BOTH by BuildTheatreToolbar (the tab path)
@@ -80,6 +97,10 @@ private:
 	 * bus: hide == UnregisterDockPanel, show == RegisterDockPanel (with the retained panel widget and
 	 * the shared MakeAssetLibraryDockDesc()). No-op when no chip dock is present (e.g. loaded outside
 	 * Theatre.exe).
+	 *
+	 * Because unregistering discards the launcher-side open flag, the hide path SNAPSHOTS the drawer's
+	 * open/collapsed state into bAssetLibraryPanelOpen first and the show path feeds it back in - so a
+	 * drawer the user collapsed does not silently re-open on the next mode switch.
 	 */
 	void SetAssetLibraryChipVisible(bool bVisible);
 
@@ -89,6 +110,9 @@ private:
 	 * SetAssetLibraryChipVisible via the ITheatreViewportService bus (Register/UnregisterDockPanel with
 	 * the retained TimelinePanelWidget and the shared MakeTimelineDockDesc()). Replaces the old floating
 	 * nomad-tab path. No-op when no chip dock is present (e.g. loaded outside Theatre.exe).
+	 *
+	 * Preserves the drawer's open/collapsed state across mode switches via bTimelinePanelOpen, exactly
+	 * as SetAssetLibraryChipVisible does.
 	 */
 	void SetTimelinePanelVisible(bool bVisible);
 
@@ -125,8 +149,31 @@ private:
 	TSharedPtr<class SWindow> LayerStackWindow;
 	/** Mode-switch overlay widget added via AddViewportOverlay; removed on teardown (shell only). */
 	TSharedPtr<SWidget> ModeSwitchOverlayWidget;
+	/** Media Panel (playback controls) overlay; see MountMediaPanelOverlay. Lives for the session. */
+	TSharedPtr<SWidget> MediaPanelOverlayWidget;
+	/**
+	 * Whether the Timeline dock panel is currently REGISTERED (i.e. we are in Shot Design). Distinct
+	 * from bTimelinePanelOpen, which is whether that registered drawer is expanded. Drives the Media
+	 * Panel overlay's visibility, since that overlay outlives the panel it sits above.
+	 */
+	bool bTimelinePanelRegistered = false;
 	bool bOutlinerOverlayMounted = false;
 	int32 OutlinerOverlayPollFrames = 0;
+
+	/**
+	 * Remembered open/collapsed state of each bottom drawer ACROSS mode switches.
+	 *
+	 * The Set/Shot switch collapses a drawer by UNREGISTERING its dock panel, which discards the
+	 * launcher-side open flag entirely; re-registering would otherwise restore the descriptor's
+	 * hard-coded bInitiallyOpen and silently re-open a panel the user had deliberately hidden.
+	 * Set*Visible(false) snapshots the live state here before unregistering, and Set*Visible(true)
+	 * feeds it back in as bInitiallyOpen.
+	 *
+	 * Both default to true so a FIRST entry into either mode matches the target chrome (panel open),
+	 * exactly as the hard-coded descriptors used to.
+	 */
+	bool bAssetLibraryPanelOpen = true;
+	bool bTimelinePanelOpen = true;
 
 	/** Track the delegate registration so we can clean up on shutdown */
 	FDelegateHandle ModulesChangedHandle;

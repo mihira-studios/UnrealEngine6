@@ -10,7 +10,7 @@ class SWindow;
 enum class EVCamTargetViewportID : uint8;
 
 #if WITH_EDITOR
-class FLevelEditorViewportClient;
+class FEditorViewportClient;
 #endif
 
 namespace UE::VCamCore
@@ -36,15 +36,20 @@ namespace UE::VCamCore
 
 #if WITH_EDITOR
 		/**
-		 * Gets the FLevelEditorViewportClient that is managing the ViewportID.
+		 * Gets the FEditorViewportClient that is managing the ViewportID.
 		 * This will only return valid in the editor environment (thus not work in PIE or games).
-		 * 
+		 *
 		 * If the UVCamOutputProviderBase::DisplayType is EVPWidgetDisplayType::PostProcessWithBlendMaterial, the FEditorViewportClient::ViewModifiers
 		 * are used to overlay the widget into the viewport because it plays nicely with other viewports. In games, the output provider simply places
 		 * the post process material in the target camera because there is only one viewport.
 		 * Hence, there is no implementation for games.
+		 *
+		 * NOTE: this is deliberately the BASE FEditorViewportClient, not FLevelEditorViewportClient. Every consumer only
+		 * uses FEditorViewportClient::ViewModifiers / bShouldApplyViewModifiers plus pointer identity, all of which live on
+		 * the base. Keeping it general lets hosts that are not the Level Editor (standalone editor-shell programs with their
+		 * own FEditorViewportClient subclass) supply a viewport system via the IVCamViewportSystem modular feature.
 		 */
-		virtual FLevelEditorViewportClient* GetEditorViewportClient(EVCamTargetViewportID ViewportID) const { return nullptr; }
+		virtual FEditorViewportClient* GetEditorViewportClient(EVCamTargetViewportID ViewportID) const { return nullptr; }
 #endif
 
 		virtual ~IViewportGetter() = default;

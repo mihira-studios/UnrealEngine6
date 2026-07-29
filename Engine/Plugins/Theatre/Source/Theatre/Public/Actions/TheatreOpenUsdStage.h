@@ -1,4 +1,4 @@
-﻿// Fill out your copyright notice in the Description page of Project Settings.
+// Fill out your copyright notice in the Description page of Project Settings.
 
 #pragma once
 
@@ -7,9 +7,9 @@
 
 class AUsdStageActor;
 /**
- * 
+ *
  */
-class THEATREUSDOUTLINER_API FTheatreOpenUsdStage : public FTheatreUsdAction
+class THEATRE_API FTheatreOpenUsdStage : public FTheatreUsdAction
 {
 public:
 	FTheatreOpenUsdStage(const FString& InUsdStagePath)

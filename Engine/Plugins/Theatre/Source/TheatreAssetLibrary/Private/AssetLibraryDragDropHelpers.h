@@ -38,7 +38,6 @@ private:
 	FName FolderShadowBrushName;
 	FLinearColor FolderColorOverride = FLinearColor::Gray;
 	TArray<TSharedPtr<FTheatreAsset>> DraggedItems;
-	UE::FUsdStage Stage;
 };
 
 namespace AssetLibraryDragDropHelpers

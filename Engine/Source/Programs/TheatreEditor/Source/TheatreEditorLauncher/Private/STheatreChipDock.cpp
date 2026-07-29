@@ -5,6 +5,7 @@
 #include "ITheatreChipFactory.h"
 #include "STheatreChip.h"
 
+#include "InputCoreTypes.h"
 #include "Widgets/Layout/SBorder.h"
 #include "Widgets/Layout/SBox.h"
 #include "Widgets/SBoxPanel.h"
@@ -42,6 +43,61 @@ namespace
 		return Brush;
 	}
 
+	/** Rounded brush with per-corner radii. FVector4 order is X=TopLeft, Y=TopRight, Z=BottomRight, W=BottomLeft. */
+	FSlateBrush MakeRoundedCornersBrush(const FLinearColor& Fill, const FVector4& Radii)
+	{
+		FSlateBrush Brush;
+		Brush.DrawAs = ESlateBrushDrawType::RoundedBox;
+		Brush.OutlineSettings = FSlateBrushOutlineSettings(Radii);
+		Brush.TintColor = FSlateColor(Fill);
+		return Brush;
+	}
+
+	/**
+	 * Corner radii for content sitting FLUSH against Edge: round only the two corners facing into
+	 * the interior, leaving the pair touching the window edge square so that side reads as cut off
+	 * by the window rather than as a floating card.
+	 */
+	FVector4 FlushCornerRadii(ETheatreDockEdge Edge, float Radius)
+	{
+		switch (Edge)
+		{
+		case ETheatreDockEdge::Top:   return FVector4(0.f, 0.f, Radius, Radius); // round the bottom pair
+		case ETheatreDockEdge::Left:  return FVector4(0.f, Radius, Radius, 0.f); // round the right pair
+		case ETheatreDockEdge::Right: return FVector4(Radius, 0.f, 0.f, Radius); // round the left pair
+		case ETheatreDockEdge::Bottom:
+		default:                      return FVector4(Radius, Radius, 0.f, 0.f); // round the top pair
+		}
+	}
+
+	/** Index a per-edge array by ETheatreDockEdge without relying on its underlying values elsewhere. */
+	int32 EdgeIndex(ETheatreDockEdge Edge)
+	{
+		switch (Edge)
+		{
+		case ETheatreDockEdge::Top:    return 0;
+		case ETheatreDockEdge::Bottom: return 1;
+		case ETheatreDockEdge::Left:   return 2;
+		case ETheatreDockEdge::Right:  return 3;
+		default:                       return 1;
+		}
+	}
+
+	// Inset a panel keeps off its OWN docking edge to clear that edge's chips, and off the
+	// perpendicular edges to clear other open panels. Hoisted out of BuildInterior so the
+	// drawer-flush math below can reuse the exact same numbers instead of restating them.
+	constexpr float ChipGutterH = 46.f; // left column clears the ~52px chip column + ~8px gap
+	constexpr float ChipGutterV = 30.f; // bottom bar sits ~10px above the ~36px-tall chip row
+
+	/**
+	 * Extra size an OPEN DRAWER panel gains on its docking axis by going flush to the window edge.
+	 * Exactly the inset that is dropped (the chip gutter it no longer has to clear, plus the float
+	 * padding), so the panel's INNER edge stays put and it grows outward into the window edge rather
+	 * than sliding down. Keeping the inner edge fixed is what lets EdgeReserve/EdgeOccupancy - and
+	 * therefore the Outliner column's bottom pin - remain correct with no changes.
+	 */
+	constexpr float DrawerFlushGain = ChipGutterV + FloatPadding;
+
 	EHorizontalAlignment FloatHAlign(ETheatreDockEdge Edge)
 	{
 		switch (Edge)
@@ -69,6 +125,13 @@ void STheatreChipDock::Construct(const FArguments& InArgs)
 	// Refinement: edge strips are fully transparent so the chips read as floating on the viewport.
 	TransparentStripBrush = MakeFlatBrush(FLinearColor(0.f, 0.f, 0.f, 0.f));
 	PanelStripBrush = MakeRoundedBrush(PanelFill, PanelRadius);
+
+	// Same fill as PanelStripBrush, but rounded only on the corners facing into the interior - used
+	// for an open drawer panel, which is flush against its window edge.
+	for (const ETheatreDockEdge Edge : { ETheatreDockEdge::Top, ETheatreDockEdge::Bottom, ETheatreDockEdge::Left, ETheatreDockEdge::Right })
+	{
+		DrawerPanelBrushes[EdgeIndex(Edge)] = MakeRoundedCornersBrush(PanelFill, FlushCornerRadii(Edge, PanelRadius));
+	}
 
 	ChildSlot
 	[
@@ -111,11 +174,75 @@ void STheatreChipDock::AddPanel(const FTheatreDockPanelDesc& Desc, const TShared
 	Chip.Icon = Desc.Icon;
 	Chip.Width = Desc.ChipWidth;
 	Chip.Height = Desc.ChipHeight;
+	Chip.bDrawer = Desc.bDrawerChip;
+	Chip.CollapsedHint = Desc.CollapsedHint;
+	Chip.bHideWhenOpen = Desc.bHideChipWhenOpen;
 	Chip.IsActive = TAttribute<bool>::CreateLambda([this, Id]() { return IsPanelOpen(Id); });
 	Chip.OnClicked = FSimpleDelegate::CreateLambda([this, Id]() { SetPanelOpen(Id, !IsPanelOpen(Id)); });
 	Chips.Add(Chip);
 
 	RebuildLayout();
+}
+
+bool STheatreChipDock::IsChipVisible(const FChipRecord& Chip) const
+{
+	// Only a toggle chip has a panel to be open, so bHideWhenOpen is meaningless on action/mode chips.
+	return !(Chip.bHideWhenOpen && Chip.Kind == EChipKind::Toggle && IsPanelOpen(Chip.Id));
+}
+
+bool STheatreChipDock::EdgeHasChips(ETheatreDockEdge Edge) const
+{
+	if (Edge == ETheatreDockEdge::Left && !bShowLeftChipStrip)
+	{
+		return false;
+	}
+	return Chips.ContainsByPredicate([Edge](const FChipRecord& R) { return R.ChipEdge == Edge; });
+}
+
+bool STheatreChipDock::EdgeHasVisibleChips(ETheatreDockEdge Edge) const
+{
+	if (Edge == ETheatreDockEdge::Left && !bShowLeftChipStrip)
+	{
+		return false;
+	}
+	return Chips.ContainsByPredicate([this, Edge](const FChipRecord& R)
+	{
+		return R.ChipEdge == Edge && IsChipVisible(R);
+	});
+}
+
+bool STheatreChipDock::ToggleDrawerPanelOnEdge(ETheatreDockEdge InEdge)
+{
+	// First drawer panel registered on this edge wins. The Asset Library and Timeline are mutually
+	// exclusive by mode (only ever one bottom drawer registered at a time), so there is nothing to
+	// disambiguate in practice; if that ever changes, the lowest ChipOrder should win instead.
+	for (const FPanelRecord& Panel : Panels)
+	{
+		if (Panel.Desc.PanelEdge == InEdge && Panel.Desc.bDrawerChip && Panel.Content.IsValid())
+		{
+			const FName Id = Panel.Desc.Id;
+			SetPanelOpen(Id, !IsPanelOpen(Id));
+			return true;
+		}
+	}
+	return false;
+}
+
+FReply STheatreChipDock::OnKeyDown(const FGeometry& MyGeometry, const FKeyEvent& InKeyEvent)
+{
+	// "3" toggles the bottom drawer, matching the hint printed on the collapsed tab. This is reached
+	// by BUBBLE routing, so it deliberately fires only if no focused descendant claimed the key
+	// first - typing "3" into the Asset Library's search box still types a 3. The viewport itself
+	// explicitly declines this key (STheatreViewport::OnKeyDown) so it reaches us from there.
+	if (InKeyEvent.GetKey() == EKeys::Three && !InKeyEvent.IsControlDown() && !InKeyEvent.IsAltDown() && !InKeyEvent.IsCommandDown())
+	{
+		if (ToggleDrawerPanelOnEdge(ETheatreDockEdge::Bottom))
+		{
+			return FReply::Handled();
+		}
+	}
+
+	return SCompoundWidget::OnKeyDown(MyGeometry, InKeyEvent);
 }
 
 void STheatreChipDock::RemovePanel(FName Id)
@@ -144,6 +271,34 @@ bool STheatreChipDock::IsPanelOpen(FName Id) const
 {
 	const FPanelRecord* Panel = Panels.FindByPredicate([Id](const FPanelRecord& R) { return R.Desc.Id == Id; });
 	return Panel && Panel->bOpen;
+}
+
+float STheatreChipDock::GetPanelEdgeExtent(FName Id) const
+{
+	const FPanelRecord* Panel = Panels.FindByPredicate([Id](const FPanelRecord& R) { return R.Desc.Id == Id; });
+	if (!Panel || !Panel->bOpen || !Panel->Content.IsValid() || Panel->Desc.PanelSize <= 0.f)
+	{
+		return 0.f;
+	}
+
+	// Must stay in lockstep with the sizing/padding BuildInterior applies to this same panel: the
+	// rendered thickness, plus the inset it keeps off its docking edge (zero for a flush drawer,
+	// which instead grows by DrawerFlushGain).
+	const ETheatreDockEdge Edge = Panel->Desc.PanelEdge;
+	float Size = Panel->bExpanded ? FMath::Max(Panel->Desc.PanelSize * 2.f, ExpandedFloor) : Panel->Desc.PanelSize;
+
+	if (Panel->Desc.bDrawerChip)
+	{
+		return Size + DrawerFlushGain; // flush against the edge: no inset, grown by the dropped inset
+	}
+
+	const float Gutter = EdgeHasChips(Edge) ? (IsVerticalStrip(Edge) ? ChipGutterH : ChipGutterV) : 0.f;
+	return Size + Gutter + FloatPadding;
+}
+
+float STheatreChipDock::GetChromeGap() const
+{
+	return FloatPadding;
 }
 
 void STheatreChipDock::SetPanelExpanded(FName Id, bool bExpanded)
@@ -214,15 +369,6 @@ void STheatreChipDock::RebuildLayout()
 		return;
 	}
 
-	auto EdgeHasChips = [this](ETheatreDockEdge Edge)
-	{
-		if (Edge == ETheatreDockEdge::Left && !bShowLeftChipStrip)
-		{
-			return false;
-		}
-		return Chips.ContainsByPredicate([Edge](const FChipRecord& R) { return R.ChipEdge == Edge; });
-	};
-
 	// The interior (full-bleed viewport + panels) fills the whole window; the chip strips are
 	// TRANSPARENT overlays anchored to each used edge, ON TOP of the interior. The viewport renders
 	// behind them, so the chips read as floating directly on the 3D view - and because the strip
@@ -233,7 +379,9 @@ void STheatreChipDock::RebuildLayout()
 
 	auto AddEdgeStrip = [&](ETheatreDockEdge Edge, EHorizontalAlignment H, EVerticalAlignment V)
 	{
-		if (EdgeHasChips(Edge))
+		// VISIBLE chips, not merely registered ones: a strip whose only chip is a drawer tab hidden
+		// behind its own open panel must not render an empty (but still laid-out) strip.
+		if (EdgeHasVisibleChips(Edge))
 		{
 			Root->AddSlot().HAlign(H).VAlign(V)[ BuildStrip(Edge) ];
 		}
@@ -250,14 +398,25 @@ TSharedRef<SWidget> STheatreChipDock::BuildChipWidget(const FChipRecord& Chip)
 {
 	// Prefer the studio button via the plugin chip factory; fall back to the built-in chip if the
 	// factory is not yet available (before the plugin loads, or outside Theatre.exe).
+	const bool bHasHint = !Chip.CollapsedHint.IsEmpty();
+	const FText DrawerText = bHasHint ? Chip.CollapsedHint : Chip.Label;
+
 	if (ITheatreChipFactory* Factory = GetTheatreChipFactory())
 	{
+		if (Chip.bDrawer)
+		{
+			return Factory->MakeDrawerTab(DrawerText, Chip.Icon, Chip.OnClicked, Chip.Width, Chip.Height,
+				static_cast<uint8>(EdgeIndex(Chip.ChipEdge)));
+		}
 		return Factory->MakeChip(Chip.Label, Chip.Icon, Chip.IsActive, Chip.OnClicked, Chip.Width, Chip.Height);
 	}
 
+	// Fallback (factory absent: before the plugin loads, or running outside Theatre.exe). A drawer
+	// chip degrades to a plain chip carrying the hint text - the affordance still works, it just
+	// loses the edge-flush chrome. Not worth a second bespoke fallback widget for that window.
 	FSimpleDelegate Click = Chip.OnClicked;
 	return SNew(STheatreChip)
-		.Label(Chip.Label)
+		.Label(Chip.bDrawer ? DrawerText : Chip.Label)
 		.Icon(Chip.Icon)
 		.IsActive(Chip.IsActive)
 		.MinWidth(Chip.Width)
@@ -272,14 +431,18 @@ TSharedRef<SWidget> STheatreChipDock::BuildStrip(ETheatreDockEdge Edge)
 		? StaticCastSharedRef<SBoxPanel>(SNew(SVerticalBox))
 		: StaticCastSharedRef<SBoxPanel>(SNew(SHorizontalBox));
 
-	// Gather this edge's chips in registration order, then stable-sort by explicit Order so the
-	// strip reads in the intended order regardless of async registration timing.
+	// Gather this edge's VISIBLE chips in registration order, then stable-sort by explicit Order so
+	// the strip reads in the intended order regardless of async registration timing. A chip hidden
+	// because its own panel is open (bHideWhenOpen) is skipped entirely rather than collapsed, so it
+	// contributes no slot and no inter-chip gap.
 	TArray<const FChipRecord*> EdgeChips;
+	bool bEdgeHasDrawer = false;
 	for (const FChipRecord& Chip : Chips)
 	{
-		if (Chip.ChipEdge == Edge)
+		if (Chip.ChipEdge == Edge && IsChipVisible(Chip))
 		{
 			EdgeChips.Add(&Chip);
+			bEdgeHasDrawer |= Chip.bDrawer;
 		}
 	}
 	EdgeChips.StableSort([](const FChipRecord& A, const FChipRecord& B) { return A.Order < B.Order; });
@@ -302,18 +465,41 @@ TSharedRef<SWidget> STheatreChipDock::BuildStrip(ETheatreDockEdge Edge)
 		bFirst = false;
 	}
 
-	// Chips pack from the left (bottom/top strip) / top (left/right strip). The strip itself is a
-	// thin TRANSPARENT region so the chips read as floating on the viewport at the edge. This
-	// SBorder spans the full edge (VAlign_Fill/HAlign_Fill from AddEdgeStrip) so it must be
-	// SelfHitTestInvisible — otherwise its empty transparent area still intercepts clicks meant
-	// for whatever is underneath it (e.g. a docked panel that extends under this edge). The chips
-	// inside (Line) keep their own default hit-test visibility, so they still receive clicks.
+	// The strip itself is a thin TRANSPARENT region so its chips read as floating on the viewport at
+	// the edge. This SBorder spans the full edge (VAlign_Fill/HAlign_Fill from AddEdgeStrip) so it
+	// must be SelfHitTestInvisible — otherwise its empty transparent area still intercepts clicks
+	// meant for whatever is underneath it (e.g. a docked panel that extends under this edge). The
+	// chips inside (Line) keep their own default hit-test visibility, so they still receive clicks.
+	//
+	// Layout differs by chip kind: ordinary chips PACK from the start of the strip (left on a
+	// bottom/top strip, top on a left/right one) with uniform padding all round — the original
+	// behaviour. A drawer tab is instead CENTERED along its strip and sits FLUSH against the window
+	// edge (zero padding on the docking side), so its outer corners read as cut off by the window.
+	const EHorizontalAlignment InnerHAlign = bVertical
+		? HAlign_Center
+		: (bEdgeHasDrawer ? HAlign_Center : HAlign_Left);
+	const EVerticalAlignment InnerVAlign = bVertical
+		? (bEdgeHasDrawer ? VAlign_Center : VAlign_Top)
+		: VAlign_Center;
+
+	FMargin StripMargin(StripPadding);
+	if (bEdgeHasDrawer)
+	{
+		switch (Edge)
+		{
+		case ETheatreDockEdge::Top:    StripMargin.Top = 0.f; break;
+		case ETheatreDockEdge::Bottom: StripMargin.Bottom = 0.f; break;
+		case ETheatreDockEdge::Left:   StripMargin.Left = 0.f; break;
+		case ETheatreDockEdge::Right:  StripMargin.Right = 0.f; break;
+		}
+	}
+
 	return SNew(SBorder)
 		.BorderImage(&TransparentStripBrush)
 		.Visibility(EVisibility::SelfHitTestInvisible)
-		.HAlign(bVertical ? HAlign_Center : HAlign_Left)
-		.VAlign(bVertical ? VAlign_Top : VAlign_Center)
-		.Padding(FMargin(StripPadding))
+		.HAlign(InnerHAlign)
+		.VAlign(InnerVAlign)
+		.Padding(StripMargin)
 		[
 			Line
 		];
@@ -327,20 +513,10 @@ TSharedRef<SWidget> STheatreChipDock::BuildInterior()
 	{
 		Center->AddSlot()[ Viewport.ToSharedRef() ];
 	}
-	auto EdgeHasChips = [this](ETheatreDockEdge Edge)
-	{
-		if (Edge == ETheatreDockEdge::Left && !bShowLeftChipStrip)
-		{
-			return false;
-		}
-		return Chips.ContainsByPredicate([Edge](const FChipRecord& R) { return R.ChipEdge == Edge; });
-	};
-
-	// Sized so an expanded panel HUGS its toggle chip with a small, tasteful gap (reads as spawned
-	// from the chip): a left/right column starts just past the chip's edge, a top/bottom bar sits
-	// just off the chip - close, but never overlapping it.
-	constexpr float ChipGutterH = 46.f; // left column clears the ~52px chip column + ~8px gap
-	constexpr float ChipGutterV = 30.f; // bottom bar sits ~10px above the ~36px-tall chip row
+	// ChipGutterH / ChipGutterV now live in this file's anonymous namespace (shared with
+	// DrawerFlushGain). Note that every use below goes through the member EdgeHasChips(), which
+	// counts REGISTERED chips and deliberately ignores whether a drawer chip is transiently hidden
+	// behind its own open panel - so opening a drawer does not re-flow the Outliner column.
 
 	// Constant bottom lane a vertical (left/right) float ALWAYS reserves, even with NO bottom panel
 	// registered/open, so the left Outliner column's bottom edge is PERMANENTLY pinned and never grows
@@ -360,17 +536,26 @@ TSharedRef<SWidget> STheatreChipDock::BuildInterior()
 
 	// Screen occupancy (from its edge inward) of an open float panel on a given edge = its own size
 	// plus the chip gutter that lifts it off that edge. Used so a perpendicular panel (e.g. the left
-	// Outliner) ends above a bottom panel (the Asset Library bar) instead of running behind it. A
-	// panel reporting ExtraOverflow (e.g. Timeline's Media Panel floating above its own top edge)
-	// gets a HALVED gap above the overflow region instead of the normal ChipGutterV+FloatPadding -
-	// that normal gap is for clearing the base PanelSize, not repeated on top of the overflow too.
-	auto EdgeOccupancy = [this, &EdgeHasChips, ChipGutterV](ETheatreDockEdge Edge) -> float
+	// Outliner) ends above a bottom panel instead of running behind it.
+	//
+	// A DRAWER panel takes the exact path instead: it is flush to its edge (no inset) and grown by
+	// DrawerFlushGain, plus its ExtraOverflow verbatim. ExtraOverflow is defined as the whole band the
+	// panel's associated chrome occupies above its top edge INCLUDING the gap separating them (for the
+	// Timeline: one chrome gap + the Media Panel's height), so the caller's own +FloatPadding then
+	// supplies the matching gap above that chrome - which is what makes the
+	// Timeline -> Media Panel -> Outliner spacing equidistant. Non-drawer panels keep the older
+	// HALVED-gap approximation, which no registered panel relies on today.
+	auto EdgeOccupancy = [this](ETheatreDockEdge Edge) -> float
 	{
 		for (const FPanelRecord& P : Panels)
 		{
 			if (P.bOpen && !P.Desc.bDisplaceViewport && P.Desc.PanelEdge == Edge && P.Content.IsValid() && P.Desc.PanelSize > 0.f)
 			{
 				const float Size = P.bExpanded ? FMath::Max(P.Desc.PanelSize * 2.f, ExpandedFloor) : P.Desc.PanelSize;
+				if (P.Desc.bDrawerChip)
+				{
+					return Size + DrawerFlushGain + P.Desc.ExtraOverflow;
+				}
 				const float NormalGap = (EdgeHasChips(Edge) ? ChipGutterV : 0.f) + FloatPadding;
 				const float Gap = P.Desc.ExtraOverflow > 0.f ? NormalGap * 0.5f : NormalGap;
 				return Size + P.Desc.ExtraOverflow + Gap;
@@ -386,13 +571,17 @@ TSharedRef<SWidget> STheatreChipDock::BuildInterior()
 	// closed panel reserves its NORMAL PanelSize; only a panel that is open AND expanded reserves the
 	// larger expanded slice (the column shrinks further then, which is fine - it must never GROW past
 	// the normal-lane pin, only shrink). An unregistered panel reserves nothing.
-	auto EdgeReserve = [this, &EdgeHasChips, ChipGutterV](ETheatreDockEdge Edge) -> float
+	auto EdgeReserve = [this](ETheatreDockEdge Edge) -> float
 	{
 		for (const FPanelRecord& P : Panels)
 		{
 			if (!P.Desc.bDisplaceViewport && P.Desc.PanelEdge == Edge && P.Content.IsValid() && P.Desc.PanelSize > 0.f)
 			{
 				const float Size = (P.bOpen && P.bExpanded) ? FMath::Max(P.Desc.PanelSize * 2.f, ExpandedFloor) : P.Desc.PanelSize;
+				if (P.Desc.bDrawerChip)
+				{
+					return Size + DrawerFlushGain + P.Desc.ExtraOverflow;
+				}
 				const float NormalGap = (EdgeHasChips(Edge) ? ChipGutterV : 0.f) + FloatPadding;
 				const float Gap = P.Desc.ExtraOverflow > 0.f ? NormalGap * 0.5f : NormalGap;
 				return Size + P.Desc.ExtraOverflow + Gap;
@@ -410,10 +599,26 @@ TSharedRef<SWidget> STheatreChipDock::BuildInterior()
 		const ETheatreDockEdge Edge = Panel.Desc.PanelEdge;
 		const bool bVerticalEdge = IsVerticalStrip(Edge);
 
+		// A DRAWER panel is flush against its own docking edge: it slides out of that edge, so there
+		// is nothing on that side to clear (its chip is hidden while it is open) and no float padding
+		// there either. It keeps the perpendicular insets, so it still reads as a card whose far side
+		// is cut off by the window.
+		const bool bDrawerFlush = Panel.Desc.bDrawerChip;
+
 		// Inset off the docking edge to clear that edge's chips, and off the perpendicular edges to
 		// clear any other open panel there (so, e.g., the left Outliner sits above the bottom bar).
 		FMargin Pad(FloatPadding);
-		if (EdgeHasChips(Edge))
+		if (bDrawerFlush)
+		{
+			switch (Edge)
+			{
+			case ETheatreDockEdge::Left:   Pad.Left   = 0.f; break;
+			case ETheatreDockEdge::Right:  Pad.Right  = 0.f; break;
+			case ETheatreDockEdge::Top:    Pad.Top    = 0.f; break;
+			case ETheatreDockEdge::Bottom: Pad.Bottom = 0.f; break;
+			}
+		}
+		else if (EdgeHasChips(Edge))
 		{
 			switch (Edge)
 			{
@@ -448,7 +653,18 @@ TSharedRef<SWidget> STheatreChipDock::BuildInterior()
 		TSharedRef<SWidget> PanelWidget = WrapPanelForDisplay(Panel);
 		if (Panel.Desc.PanelSize > 0.f)
 		{
-			const float Size = Panel.bExpanded ? FMath::Max(Panel.Desc.PanelSize * 2.f, ExpandedFloor) : Panel.Desc.PanelSize;
+			float Size = Panel.bExpanded ? FMath::Max(Panel.Desc.PanelSize * 2.f, ExpandedFloor) : Panel.Desc.PanelSize;
+
+			// A flush drawer GROWS by exactly the inset it dropped, so it stretches into the window
+			// edge while its INNER edge stays exactly where PanelSize alone would have put it. That
+			// invariant is what keeps EdgeReserve/EdgeOccupancy - and so the Outliner column's bottom
+			// pin - correct without touching that math: the lane those functions reserve is still the
+			// lane the panel visually occupies.
+			if (bDrawerFlush)
+			{
+				Size += DrawerFlushGain;
+			}
+
 			PanelWidget = SNew(SBox)
 				.WidthOverride(bVerticalEdge ? FOptionalSize(Size) : FOptionalSize())
 				.HeightOverride(bVerticalEdge ? FOptionalSize() : FOptionalSize(Size))
@@ -538,12 +754,33 @@ TSharedRef<SWidget> STheatreChipDock::WrapPanelForDisplay(const FPanelRecord& Pa
 		return Content;
 	}
 
+	// A drawer panel is flush against its docking edge, so it must be rounded ONLY on the two
+	// corners facing into the interior - a fully-rounded card would show two floating corners
+	// against the window edge it is supposed to be cut off by.
+	const FSlateBrush* CardBrush = Panel.Desc.bDrawerChip
+		? &DrawerPanelBrushes[EdgeIndex(Panel.Desc.PanelEdge)]
+		: &PanelStripBrush;
+
+	// Drop the inset on the flush side too: an 8px pad there would leave a visible gap of card fill
+	// between the content and the window edge, re-introducing the floating look.
+	FMargin CardPadding(8.f);
+	if (Panel.Desc.bDrawerChip)
+	{
+		switch (Panel.Desc.PanelEdge)
+		{
+		case ETheatreDockEdge::Top:    CardPadding.Top    = 0.f; break;
+		case ETheatreDockEdge::Bottom: CardPadding.Bottom = 0.f; break;
+		case ETheatreDockEdge::Left:   CardPadding.Left   = 0.f; break;
+		case ETheatreDockEdge::Right:  CardPadding.Right  = 0.f; break;
+		}
+	}
+
 	return SNew(SOverlay)
 		+ SOverlay::Slot()
 		[
 			SNew(SBorder)
-			.BorderImage(&PanelStripBrush)
-			.Padding(FMargin(8.f))
+			.BorderImage(CardBrush)
+			.Padding(CardPadding)
 			[
 				Content
 			]

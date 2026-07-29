@@ -32,7 +32,6 @@
 #include "TheatreStageSettings.h"
 
 #include "Actions/TheatreOpenUsdStage.h"
-#include "Actions/TheatreTraverseStage.h"
 #include "TheatreUsdStageTreeView.h"
 #include "TheatreOutliner.h"
 #include "TheatreStatics.h"
@@ -75,6 +74,7 @@
 #include "Widgets/STheatreIconToggleButton.h"
 #include "Widgets/STheatreToggleSwitch.h"
 #include "Widgets/STheatreViewportAgentChat.h"
+#include "Widgets/STheatreMediaPanel.h"
 #include "Widgets/STheatreTimeline.h"
 #include "Widgets/Input/SMenuAnchor.h"
 #include "Widgets/STheatreNewStageDialog.h"
@@ -91,24 +91,61 @@ namespace
 	// EdgeReserve), not from a plugin-side reserve - see BuildOutlinerOverlay.
 	constexpr float TheatreAssetLibraryStripHeight = 260.f;
 
+	// Shared drawer-tab metrics. Width 0 auto-sizes the tab to its hint text (the two hints differ in
+	// length, and a fixed width would either clip the longer one or pad the shorter). The height is
+	// deliberately shallow: the tab is flush against the window bottom, so only its top half reads as
+	// a rounded lip - a taller tab starts looking like a docked bar instead of a drawer edge.
+	constexpr float TheatreDrawerTabWidth = 0.f;
+	constexpr float TheatreDrawerTabHeight = 30.f;
+
+	/**
+	 * The chip dock's standard chrome gap, read from the launcher so plugin chrome spaces itself
+	 * IDENTICALLY to the dock's own floats. Never hard-code this: the whole point is that the
+	 * Timeline -> Media Panel -> Outliner gaps stay equal to the dock's if it is ever retuned.
+	 *
+	 * The fallback only applies when there is no chip dock at all (loaded outside Theatre.exe), in
+	 * which case nothing is laid out and the value is unused - so it is a placeholder, not a mirror.
+	 */
+	static float GetChromeGap()
+	{
+		if (ITheatreViewportService* VS = GetTheatreViewportService())
+		{
+			const float Gap = VS->GetDockChromeGap();
+			if (Gap > 0.f)
+			{
+				return Gap;
+			}
+		}
+		return 16.f;
+	}
+
 	// Single source of truth for the Asset Library chip-dock panel descriptor. Shared by the initial
 	// mount (TryMountOutlinerOverlay) and the mode-driven show/hide (SetAssetLibraryChipVisible) so the
 	// chip re-appears identically after being hidden. Keep in sync with nothing else - this IS the def.
-	static FTheatreDockPanelDesc MakeAssetLibraryDockDesc()
+	//
+	// bInitiallyOpen is a PARAMETER rather than a hard-coded true because unregistering the panel
+	// destroys the launcher-side open flag: the caller passes the state it snapshotted before hiding,
+	// so a drawer the user deliberately collapsed stays collapsed across a mode switch. See
+	// FTheatreEditorModule::bAssetLibraryPanelOpen.
+	static FTheatreDockPanelDesc MakeAssetLibraryDockDesc(bool bInitiallyOpen)
 	{
 		FTheatreDockPanelDesc Desc;
 		Desc.Id = FName("TheatreAssetLibrary");
 		Desc.Label = NSLOCTEXT("Theatre", "AssetLibraryChip", "Assets");
-		Desc.ChipEdge = ETheatreDockEdge::Bottom;    // chip sits on the BOTTOM edge strip, left-aligned
+		Desc.ChipEdge = ETheatreDockEdge::Bottom;    // drawer tab sits BOTTOM-CENTER, flush to the window
 		Desc.ChipOrder = 10;
-		Desc.ChipWidth = 90.f;
-		Desc.ChipHeight = 28.f;
+		Desc.ChipWidth = TheatreDrawerTabWidth;
+		Desc.ChipHeight = TheatreDrawerTabHeight;
+		Desc.bDrawerChip = true;
+		Desc.CollapsedHint = NSLOCTEXT("Theatre", "AssetLibraryDrawerHint", "Click here or press 3 to expand the asset library");
+		Desc.bHideChipWhenOpen = true;               // collapse is the panel header's "Hide" button, or 3
+		Desc.Icon = FTheatreAppStyle::Get().GetBrush("Theatre.Icons.AssetLibrary");
 		Desc.PanelEdge = ETheatreDockEdge::Bottom;   // full-width bottom bar
 		Desc.bDisplaceViewport = false;
 		Desc.bFullSpan = true;
 		Desc.bWrapInStrip = true;
 		Desc.PanelSize = TheatreAssetLibraryStripHeight;  // bar HEIGHT (shared constant)
-		Desc.bInitiallyOpen = true;
+		Desc.bInitiallyOpen = bInitiallyOpen;
 		return Desc;
 	}
 
@@ -121,22 +158,33 @@ namespace
 	// Single source of truth for the Timeline chip-dock panel descriptor. Mirrors the Asset Library
 	// bottom strip - the two are mutually exclusive (opposite modes), so both being full-span bottom
 	// panels is fine. Shared by SetTimelinePanelVisible so re-registration is identical each time.
-	static FTheatreDockPanelDesc MakeTimelineDockDesc()
+	// bInitiallyOpen is a parameter for the same reason as MakeAssetLibraryDockDesc above; see
+	// FTheatreEditorModule::bTimelinePanelOpen.
+	static FTheatreDockPanelDesc MakeTimelineDockDesc(bool bInitiallyOpen)
 	{
 		FTheatreDockPanelDesc Desc;
 		Desc.Id = FName("TheatreTimeline");
 		Desc.Label = NSLOCTEXT("Theatre", "TimelineChip", "Timeline");
-		Desc.ChipEdge = ETheatreDockEdge::Bottom;    // chip sits on the BOTTOM edge strip
+		Desc.ChipEdge = ETheatreDockEdge::Bottom;    // drawer tab sits BOTTOM-CENTER, flush to the window
 		Desc.ChipOrder = 20;                          // after the Asset Library chip (they never co-exist)
-		Desc.ChipWidth = 90.f;
-		Desc.ChipHeight = 28.f;
+		Desc.ChipWidth = TheatreDrawerTabWidth;
+		Desc.ChipHeight = TheatreDrawerTabHeight;
+		Desc.bDrawerChip = true;
+		Desc.CollapsedHint = NSLOCTEXT("Theatre", "TimelineDrawerHint", "Click here or press 3 to expand the timeline");
+		Desc.bHideChipWhenOpen = true;               // collapse is the panel header's "Hide" button, or 3
+		Desc.Icon = FTheatreAppStyle::Get().GetBrush("Theatre.Icons.Timeline");
 		Desc.PanelEdge = ETheatreDockEdge::Bottom;   // full-width bottom bar
 		Desc.bDisplaceViewport = false;
 		Desc.bFullSpan = true;
 		Desc.bWrapInStrip = true;
 		Desc.PanelSize = TheatreTimelineStripHeight;  // bar HEIGHT (taller than the Asset Library)
-		Desc.ExtraOverflow = STheatreTimeline::MediaControlsTopOverflow;  // Media Panel floats above this
-		Desc.bInitiallyOpen = true;
+		// The band the Media Panel occupies above the Timeline's top edge: one chrome gap separating
+		// the two, plus the panel's own height. The chip dock adds a further chrome gap above this when
+		// pinning perpendicular floats, so the Outliner column ends exactly one gap above the Media
+		// Panel - making Timeline -> Media Panel -> Outliner equidistant. Derived, never hard-coded:
+		// the Media Panel declares its own height and the dock declares its own gap.
+		Desc.ExtraOverflow = GetChromeGap() + STheatreMediaPanel::PanelHeight;
+		Desc.bInitiallyOpen = bInitiallyOpen;
 		return Desc;
 	}
 
@@ -300,7 +348,8 @@ bool FTheatreEditorModule::TryMountOutlinerOverlay(float /*DeltaTime*/)
 	{
 		// Descriptor is built by the shared MakeAssetLibraryDockDesc() (see the anonymous namespace at
 		// the top of this file) so the mode-driven show/hide path re-registers an IDENTICAL chip.
-		ViewportService->RegisterDockPanel(MakeAssetLibraryDockDesc(), AssetLibraryPanelWidget.ToSharedRef());
+		// bAssetLibraryPanelOpen is still its initial true here - this is the first mount.
+		ViewportService->RegisterDockPanel(MakeAssetLibraryDockDesc(bAssetLibraryPanelOpen), AssetLibraryPanelWidget.ToSharedRef());
 	}
 
 	// --- Timeline: built ONCE and retained, registered on demand -------------------------------------
@@ -310,6 +359,13 @@ bool FTheatreEditorModule::TryMountOutlinerOverlay(float /*DeltaTime*/)
 	// Design (SetTimelinePanelVisible). STheatreTimeline subscribes to the UTheatreTimeline subsystem in
 	// its Construct and refreshes reactively, so the retained instance stays current across enter/exit.
 	TimelinePanelWidget = BuildTheatreTimeline(nullptr);
+
+	// --- Media Panel: standalone bottom-left overlay, NOT a child of the Timeline ------------------
+	// Mounted once here and kept for the whole session, so collapsing the Timeline drawer cannot
+	// unmount the playback controls with it; the overlay re-anchors above whatever the bottom edge is
+	// currently showing. It starts Collapsed (Set Design is the default mode) and reveals itself when
+	// SetTimelinePanelVisible flips bTimelinePanelRegistered.
+	MountMediaPanelOverlay();
 
 	// --- Set/Shot mode switch + Log button: always-on top-RIGHT viewport overlay --------------------
 	// The toolbar is NOT mounted in the standalone shell, so the switch AND the debug Log toggle are
@@ -379,6 +435,64 @@ bool FTheatreEditorModule::TryMountOutlinerOverlay(float /*DeltaTime*/)
 	return false; // done - unregister ticker
 }
 
+void FTheatreEditorModule::MountMediaPanelOverlay()
+{
+	ITheatreViewportService* ViewportService = GetTheatreViewportService();
+	if (!ViewportService)
+	{
+		return; // no shell (e.g. loaded outside Theatre.exe) - nothing to mount onto
+	}
+
+	MediaPanelOverlayWidget = SNew(SBox)
+		// SelfHitTestInvisible: this box FILLS the viewport, so without it the empty area around the
+		// controls would swallow clicks meant for viewport navigation. The child keeps normal
+		// hit-testing, so the controls themselves still receive input.
+		.Visibility(EVisibility::SelfHitTestInvisible)
+		.HAlign(HAlign_Left)
+		.VAlign(VAlign_Bottom)
+		.Padding_Lambda([]() -> FMargin
+		{
+			// Anchored ONE CHROME GAP above whatever currently occupies the bottom edge: the Timeline
+			// drawer while it is open, the collapsed drawer tab when it is not. Because the chip dock
+			// pins the Outliner column one gap above this panel in turn (via the Timeline descriptor's
+			// ExtraOverflow), all three - Timeline, Media Panel, Outliner - end up equidistant.
+			//
+			// Re-queried every layout pass and never cached, so the panel tracks the drawer toggling
+			// with no explicit invalidation; the bus is re-fetched here too rather than captured,
+			// since it can go away during teardown.
+			const float Gap = GetChromeGap();
+			float BottomOffset = TheatreDrawerTabHeight;
+			if (ITheatreViewportService* VS = GetTheatreViewportService())
+			{
+				const float TimelineExtent = VS->GetDockPanelEdgeExtent(FName("TheatreTimeline"));
+				if (TimelineExtent > 0.f)
+				{
+					BottomOffset = TimelineExtent;
+				}
+			}
+			// Left inset matches the gap the dock keeps its own floats off the window edge by, so the
+			// Media Panel's left edge lines up with the Outliner card above it.
+			return FMargin(Gap, 0.f, 0.f, BottomOffset + Gap);
+		})
+		[
+			SNew(SBox)
+			// Only in Shot Design, matching where the Timeline itself is registered. Collapsed (not
+			// Hidden) so it reserves no space in Set Design.
+			.Visibility_Lambda([this]()
+			{
+				return bTimelinePanelRegistered ? EVisibility::Visible : EVisibility::Collapsed;
+			})
+			[
+				// Match the Outliner overlay card width so the two left-edge panels align.
+				SNew(STheatreMediaPanel)
+				.Width(TheatreOutlinerOverlayWidth)
+			]
+		];
+
+	ViewportService->AddViewportOverlay(MediaPanelOverlayWidget.ToSharedRef());
+	UE_LOG(LogTemp, Display, TEXT("[media] mounted Media Panel overlay (bottom-left, drawer-anchored)"));
+}
+
 TSharedRef<SWidget> FTheatreEditorModule::BuildOutlinerOverlay()
 {
 	// Build the outliner FIRST (this creates the STheatreOutliner that the details panel binds
@@ -432,17 +546,21 @@ void FTheatreEditorModule::SetAssetLibraryChipVisible(bool bVisible)
 
 	if (bVisible)
 	{
-		// Re-add the "Assets" toggle chip + its panel. AddPanel is idempotent per Id, so this is a
-		// no-op if it is already registered. Reuses the panel widget built once at mount; the chip's
-		// open state resets to Desc.bInitiallyOpen (true) on re-registration - see fragility notes.
+		// Re-add the Asset Library drawer + its tab. AddPanel is idempotent per Id, so this is a no-op
+		// if it is already registered. Reuses the panel widget built once at mount, and restores the
+		// open/collapsed state snapshotted on the way out rather than forcing it back open.
 		if (AssetLibraryPanelWidget.IsValid())
 		{
-			ViewportService->RegisterDockPanel(MakeAssetLibraryDockDesc(), AssetLibraryPanelWidget.ToSharedRef());
+			ViewportService->RegisterDockPanel(MakeAssetLibraryDockDesc(bAssetLibraryPanelOpen), AssetLibraryPanelWidget.ToSharedRef());
 		}
 	}
 	else
 	{
-		// Remove the "Assets" chip (and its panel if open). The panel WIDGET is retained in
+		// Snapshot BEFORE unregistering - unregistering discards the launcher's open flag, so this is
+		// the last moment the user's choice is still readable.
+		bAssetLibraryPanelOpen = ViewportService->IsDockPanelOpen(FName("TheatreAssetLibrary"));
+
+		// Remove the drawer (and its panel if open). The panel WIDGET is retained in
 		// AssetLibraryPanelWidget, so re-showing rebinds the same instance.
 		ViewportService->UnregisterDockPanel(FName("TheatreAssetLibrary"));
 	}
@@ -461,18 +579,28 @@ void FTheatreEditorModule::SetTimelinePanelVisible(bool bVisible)
 
 	if (bVisible)
 	{
-		// Register the retained Timeline instance as the bottom strip. AddPanel is idempotent per Id.
+		// Register the retained Timeline instance as the bottom drawer. AddPanel is idempotent per Id.
+		// Restores the open/collapsed state snapshotted on the way out (see bTimelinePanelOpen).
 		if (TimelinePanelWidget.IsValid())
 		{
-			ViewportService->RegisterDockPanel(MakeTimelineDockDesc(), TimelinePanelWidget.ToSharedRef());
-			UE_LOG(LogTemp, Display, TEXT("[timeline] docked bottom strip via bus (Shot Design)"));
+			ViewportService->RegisterDockPanel(MakeTimelineDockDesc(bTimelinePanelOpen), TimelinePanelWidget.ToSharedRef());
+			// Reveals the Media Panel overlay, which is mounted for the session and gated on this flag.
+			bTimelinePanelRegistered = true;
+			UE_LOG(LogTemp, Display, TEXT("[timeline] docked bottom drawer via bus (Shot Design, open=%d)"), bTimelinePanelOpen ? 1 : 0);
 		}
 	}
 	else
 	{
-		// Remove the Timeline strip. The WIDGET is retained in TimelinePanelWidget, so re-showing
+		// Snapshot BEFORE unregistering - unregistering discards the launcher's open flag, so this is
+		// the last moment the user's choice is still readable.
+		bTimelinePanelOpen = ViewportService->IsDockPanelOpen(FName("TheatreTimeline"));
+
+		// Remove the Timeline drawer. The WIDGET is retained in TimelinePanelWidget, so re-showing
 		// rebinds the same (reactively-refreshing) instance.
 		ViewportService->UnregisterDockPanel(FName("TheatreTimeline"));
+		// Hide the Media Panel overlay too: the playback controls belong to Shot Design, and with no
+		// Timeline registered GetDockPanelEdgeExtent would anchor them above a tab that is not there.
+		bTimelinePanelRegistered = false;
 	}
 }
 
@@ -616,11 +744,19 @@ void FTheatreEditorModule::ShutdownModule()
 			{
 				ViewportService->RemoveViewportOverlay(ModeSwitchOverlayWidget.ToSharedRef());
 			}
+			// Same for the Media Panel overlay. It is mounted for the session (not per mode), so unlike
+			// the Timeline drawer it is never pulled off during normal operation and MUST come off here.
+			if (MediaPanelOverlayWidget.IsValid())
+			{
+				ViewportService->RemoveViewportOverlay(MediaPanelOverlayWidget.ToSharedRef());
+			}
 		}
 		OutlinerOverlayWidget.Reset();
 		AssetLibraryPanelWidget.Reset();
 		TimelinePanelWidget.Reset();
 		ModeSwitchOverlayWidget.Reset();
+		MediaPanelOverlayWidget.Reset();
+		bTimelinePanelRegistered = false;
 		bOutlinerOverlayMounted = false;
 	}
 

@@ -1,4 +1,4 @@
-﻿// Fill out your copyright notice in the Description page of Project Settings.
+// Fill out your copyright notice in the Description page of Project Settings.
 
 
 #include "Actions/TheatreOpenUsdStage.h"
@@ -47,6 +47,9 @@ bool FTheatreOpenUsdStage::Execute()
 		{
 			return false;
 		}
+		UsdStageActor->SetRenderContext("mtlx");
+		UsdStageActor->SetMaterialPurpose("full");
+		UsdStageActor->SetPurposesToLoad(1);
 	}
 
 	UsdStageActor->Modify();

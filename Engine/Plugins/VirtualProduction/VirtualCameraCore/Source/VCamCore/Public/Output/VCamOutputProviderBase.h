@@ -25,7 +25,7 @@ class UViewportWidgetOverlay;
 #if WITH_EDITOR
 struct FEditorViewportViewModifierParams;
 struct FSceneViewExtensionContext;
-class FLevelEditorViewportClient;
+class FEditorViewportClient;
 class ISceneViewExtension;
 #endif
 
@@ -238,7 +238,7 @@ protected:
 	void OnSetTargetCamera(const UCineCameraComponent* InTargetCamera);
 
 #if WITH_EDITOR
-	FLevelEditorViewportClient* GetTargetLevelViewportClient() const;
+	FEditorViewportClient* GetTargetLevelViewportClient() const;
 #endif
 
 	/**

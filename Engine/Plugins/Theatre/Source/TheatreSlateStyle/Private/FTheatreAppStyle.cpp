@@ -366,6 +366,13 @@ void FTheatreAppStyle::Initialize()
 		new FSlateVectorImageBrush(StyleSet->RootToContentDir(TEXT("icons/chevron-left"), TEXT(".svg")), Icon16x16)
 	);
 
+	// Used by the panel "Hide" buttons (Asset Library / Timeline headers) and the collapsed
+	// drawer tab, so the collapse direction reads the same in both states.
+	StyleSet->Set(
+		"Theatre.Icons.ChevronDown",
+		new FSlateVectorImageBrush(StyleSet->RootToContentDir(TEXT("icons/chevron-down"), TEXT(".svg")), Icon16x16)
+	);
+
 	// Playback range guides. Translucent rather than the saturated primaries they used to be:
 	// they mark a range the user set, so they should sit behind the content instead of reading
 	// like error lines running the height of the track area.

@@ -32,7 +32,7 @@ namespace UE::VCamCore
 		//~ Begin IViewportGetter Interface
 		virtual TSharedPtr<FSceneViewport> GetSceneViewport(EVCamTargetViewportID ViewportID) const override;
 		virtual TWeakPtr<SWindow> GetInputWindow(EVCamTargetViewportID ViewportID) const override;
-		virtual FLevelEditorViewportClient* GetEditorViewportClient(EVCamTargetViewportID ViewportID) const override;
+		virtual FEditorViewportClient* GetEditorViewportClient(EVCamTargetViewportID ViewportID) const override;
 		//~ Begin IViewportGetter Interface
 
 	private:

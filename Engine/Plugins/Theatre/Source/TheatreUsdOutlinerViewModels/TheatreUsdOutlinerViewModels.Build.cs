@@ -18,22 +18,20 @@ public class TheatreUsdOutlinerViewModels : ModuleRules
         PrivateDependencyModuleNames.AddRange(
             new string[]
             {
+                // Step-8 prune: DesktopPlatform, EditorFramework, InputCore, LevelEditor,
+                // USDStageImporter, WorkspaceMenuStructure removed — zero source references;
+                // fossils of the SUSDStage-fork Build.cs this module replaced.
                 "CoreUObject",
                 "Engine",
-                "Slate",
+                "Slate",     // FSlateApplication pre-tick drain (TheatreUsdStageSync.cpp)
                 "SlateCore",
-                "DesktopPlatform",
-                "EditorFramework",
-                "InputCore",
-                "LevelEditor",
+                "Json",   // FPythonArg/TheatreJson (TheatreStatics.h) instantiate FJsonValue in this module (step-4 structural ops)
                 "UnrealEd",
                 "UnrealUSDWrapper",
                 "USDClasses",
                 "USDStage",
-                "USDStageImporter",
                 "USDUtilities",
-                "WorkspaceMenuStructure",
-                "TheatreUsdOutliner"
+                "Theatre"
             }
         );
         

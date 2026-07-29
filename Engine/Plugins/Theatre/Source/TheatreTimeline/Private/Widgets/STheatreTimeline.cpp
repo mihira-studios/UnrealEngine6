@@ -5,6 +5,7 @@
 #include "Widgets/STheatreTimeline.h"
 
 #include "FTheatreAppStyle.h"
+#include "ITheatreViewportService.h"
 #include "SSimpleButton.h"
 #include "Systems/TheatreTimeline.h"
 #include "TimelineObjects/TheatreScene.h"
@@ -29,8 +30,6 @@
 
 void STheatreTimeline::Construct(const FArguments& InArgs)
 {
-	MediaControls = InArgs._MediaControls.Widget;
-
 	if (UTheatreTimeline* TSS = GEditor->GetEditorSubsystem<UTheatreTimeline>())
 	{
 		TSS->OnShotLoaded.AddSP(this, &STheatreTimeline::OpenShot);
@@ -171,6 +170,19 @@ FReply STheatreTimeline::OnRefreshButtonClicked()
 	{
 
 	}
+	return FReply::Handled();
+}
+
+FReply STheatreTimeline::OnHideClicked()
+{
+	// Re-query the bus every call and never cache it (see ITheatreViewportService): outside
+	// Theatre.exe there is no chip dock and this degrades to a no-op. Id must stay in sync with
+	// MakeTimelineDockDesc in TheatreEditor.cpp.
+	if (ITheatreViewportService* ViewportService = GetTheatreViewportService())
+	{
+		ViewportService->SetDockPanelOpen(FName(TEXT("TheatreTimeline")), false);
+	}
+
 	return FReply::Handled();
 }
 
@@ -368,6 +380,9 @@ void STheatreTimeline::BuildWidget()
 						.Icon(FAppStyle::GetBrush("Icons.Save"))
 						.OnClicked(this, &STheatreTimeline::OnSaveButtonClicked)
 					]
+					// Collapses the Timeline drawer. The header renders this only because the delegate
+					// is bound; see STheatreHeader.
+					.OnHideClicked(this, &STheatreTimeline::OnHideClicked)
 				]
 				+SVerticalBox::Slot()
 				.AutoHeight()
@@ -485,13 +500,10 @@ void STheatreTimeline::BuildWidget()
 				]
 			]
 			]
-			+ SOverlay::Slot()
-			.HAlign(HAlign_Left)
-			.VAlign(VAlign_Top)
-				.Padding(FMargin(STheatreTimeline::MediaControlsLeftInsetOffset, -STheatreTimeline::MediaControlsTopOverflow, 0.f, 0.f))
-			[
-				MediaControls.IsValid() ? MediaControls.ToSharedRef() : SNullWidget::NullWidget
-			]
+			// NOTE: the Media Panel used to be an SOverlay slot here, floating above this widget's top
+			// edge. It now lives outside this widget entirely (a viewport overlay owned by
+			// FTheatreEditorModule) so that collapsing the Timeline drawer leaves the playback controls
+			// on screen instead of unmounting them with the panel. See STheatreTimeline.h.
 		];
 	}
 	else
@@ -531,6 +543,9 @@ void STheatreTimeline::BuildWidget()
 						.Icon(FAppStyle::GetBrush("Icons.Save"))
 						.OnClicked(this, &STheatreTimeline::OnSaveButtonClicked)
 					]
+					// Collapses the Timeline drawer. The header renders this only because the delegate
+					// is bound; see STheatreHeader.
+					.OnHideClicked(this, &STheatreTimeline::OnHideClicked)
 				]
 				+SVerticalBox::Slot()
 				.AutoHeight()
@@ -602,13 +617,7 @@ void STheatreTimeline::BuildWidget()
 				]
 			]
 			]
-			+ SOverlay::Slot()
-			.HAlign(HAlign_Left)
-			.VAlign(VAlign_Top)
-			.Padding(FMargin(STheatreTimeline::MediaControlsLeftInsetOffset, -STheatreTimeline::MediaControlsTopOverflow, 0.f, 0.f))
-			[
-				MediaControls.IsValid() ? MediaControls.ToSharedRef() : SNullWidget::NullWidget
-			]
+			// See the note in the shot-mode branch above: the Media Panel is no longer parented here.
 		];
 	}
 }

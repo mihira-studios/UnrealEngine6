@@ -1,28 +1,16 @@
-﻿// Fill out your copyright notice in the Description page of Project Settings.
+// Fill out your copyright notice in the Description page of Project Settings.
 
 #pragma once
 
 #include "CoreMinimal.h"
-#include "TheatreUsdPrimViewModel.h"
-#include "UsdWrappers/UsdStage.h"
+#include "TheatreUsdStageVm.h"
+#include "TheatreVmBinding.h"
+#include "TheatreVmTypes.h"
+#include "UsdWrappers/UsdPrim.h"
 #include "Widgets/TheatreUsdOutlinerTreeView.h"
+#include "Widgets/TheatreVmTreeBinder.h"
 
-
-class AUsdStageActor;
 class FUICommandList;
-enum class EPayloadsTrigger;
-// For Later
-//enum class EUsdDuplicateType : uint8;
-
-namespace UE
-{
-	class FUsdPrim;
-}
-
-namespace UsdUtils
-{
-	enum class ECollapsingPreference : uint8;
-}
 
 namespace UE::TheatreOutlinerColumns
 {
@@ -41,37 +29,35 @@ namespace UE::TheatreOutlinerColumns
 
 #if USE_USD_SDK
 
-DECLARE_DELEGATE_OneParam(FOnPrimSelectionChanged, const TArray<FString>& /* NewSelection */)
-DECLARE_DELEGATE_OneParam(FOnAddPrim, FString)
-
 /**
- * 
+ * VM-backed stage outliner tree (migration step 6, ADR-06 §B/§D). This widget is Slate
+ * composition and column widgets ONLY: structure comes from FTheatreUsdStageVm via a
+ * FTheatreVmBinding + FTheatreVmTreeBinder, and selection comes from the store's shared
+ * selection channel (FTheatreUsdStageVm::OnSelectionChanged/SetSelection). It owns no USD
+ * state, no locks, no stage-actor delegates, and no pxr includes — the VM store's sync
+ * engine (TheatreUsdOutlinerViewModels, Private/) is the sole listener translating USD
+ * notices into batches; this widget only ever reads FNodeSnapshot by FNodeId.
  */
-class STheatreUsdStageTreeView : public STheatreUsdOutlinerTreeView<FTheatreUsdPrimViewModelRef>
+class STheatreUsdStageTreeView : public STheatreUsdOutlinerTreeView<TSharedPtr<FTheatreVmTreeItem>>
 {
 public:
 	SLATE_BEGIN_ARGS(STheatreUsdStageTreeView)
-	{		
+	{
 	}
-	SLATE_EVENT(FOnPrimSelectionChanged, OnPrimSelectionChanged)
 	SLATE_END_ARGS()
 
 	void Construct(const FArguments& InArgs);
 	virtual ~STheatreUsdStageTreeView() override;
 
-	void Refresh(const UE::FUsdStageWeak& NewStage);
-	void RefreshPrim(const FString& PrimPath, bool bResync);
-
-	FTheatreUsdPrimViewModelPtr GetItemFromPrimPath(const FString& PrimPath);
-
+	// FString-based: prim<->UE::FUsdPrim conversion (needed only for the public
+	// STheatreOutliner::GetSelectedPrims/SetSelectedPrims surface) lives in TheatreOutliner.cpp,
+	// which already owns the AUsdStageActor/UsdWrappers dependency for viewport-selection sync.
 	void SetSelectedPrimPaths(const TArray<FString>& PrimPaths);
-	void SetSelectedPrims(const TArray<UE::FUsdPrim>& Prims);
-	TArray<FString> GetSelectedPrimPaths();
-	TArray<UE::FUsdPrim> GetSelectedPrims();
+	TArray<FString> GetSelectedPrimPaths() const;
 
 private:
-	virtual TSharedRef<ITableRow> OnGenerateRow(FTheatreUsdPrimViewModelRef InDisplayNode, const TSharedRef<STableViewBase>& OwnerTable) override;
-	virtual void OnGetChildren(FTheatreUsdPrimViewModelRef InParent, TArray<FTheatreUsdPrimViewModelRef>& OutChildren) const override;
+	virtual TSharedRef<ITableRow> OnGenerateRow(TSharedPtr<FTheatreVmTreeItem> InDisplayNode, const TSharedRef<STableViewBase>& OwnerTable) override;
+	virtual void OnGetChildren(TSharedPtr<FTheatreVmTreeItem> InParent, TArray<TSharedPtr<FTheatreVmTreeItem>>& OutChildren) const override;
 
 	virtual bool SupportsKeyboardFocus() const override
 	{
@@ -79,77 +65,55 @@ private:
 	}
 	virtual FReply OnKeyDown(const FGeometry& MyGeometry, const FKeyEvent& InKeyEvent) override;
 
-	void ScrollItemIntoView(FTheatreUsdPrimViewModelRef TreeItem);
-	virtual void OnTreeItemScrolledIntoView(FTheatreUsdPrimViewModelRef TreeItem, const TSharedPtr<ITableRow>& Widget) override;
+	void ScrollItemIntoView(const TSharedPtr<FTheatreVmTreeItem>& TreeItem);
+	virtual void OnTreeItemScrolledIntoView(TSharedPtr<FTheatreVmTreeItem> TreeItem, const TSharedPtr<ITableRow>& Widget) override;
 
-	// For later
-	//void OnPrimNameCommitted(const FTheatreUsdPrimViewModelRef& TreeItem, const FText& InPrimName);
-	//void OnPrimNameUpdated(const FTheatreUsdPrimViewModelRef& TreeItem, const FText& InPrimName, FText& ErrorMessage);
+	/**
+	 * One-shot active-timer body for the deferred reveal (step-7 review F2): store selection
+	 * notifications broadcast under bBroadcasting, and revealing a prim expands its collapsed
+	 * ancestors — a binding write that must not happen mid-broadcast. Resolves by ID at fire
+	 * time (the item may have been replaced/removed by an intervening batch).
+	 */
+	EActiveTimerReturnType RevealDeferred(double InCurrentTime, float InDeltaTime, TheatreVm::FNodeId RevealId);
 
 	virtual void SetupColumns() override;
 
-	// For later
-	//TSharedPtr<SWidget> ConstructPrimContextMenu();
-	//
-	//void OnToggleAllPayloads(EPayloadsTrigger PayloadsTrigger);
-	//
-	//void FillDuplicateSubmenu(FMenuBuilder& MenuBuilder);
-	//void FillCollapsingSubmenu(FMenuBuilder& MenuBuilder);
-	//void FillAddSchemaSubmenu(FMenuBuilder& MenuBuilder);
-	//void FillRemoveSchemaSubmenu(FMenuBuilder& MenuBuilder);
-
 	void OnAddChildPrim();
-	// For later
-	//void OnDuplicatePrim(EUsdDuplicateType DuplicateType);
-	//void OnDeletePrim();
-	void OnSetCollapsingPreference(UsdUtils::ECollapsingPreference Preference);
-
-	// For later
-	//void OnAddPayload();
-	//void OnClearPayloads();
-
 	bool CanAddChildPrim() const;
-	bool DoesPrimExistOnStage() const;
-	bool DoesPrimExistOnTarget() const;
-	bool DoesPrimHaveSpecOnLocalLayerStack() const;
-	bool DoesPrimHavePayloadOnLocalLayerStack() const;
-	bool DoSelectedPrimsHaveCollapsingPreference(UsdUtils::ECollapsingPreference Preference) const;
 
-	void RequestExpansionStateRestore();
-	virtual void Tick(const FGeometry& AllottedGeometry, const double InCurrentTime, const float InDeltaTime) override;
+	// Native Slate callbacks (STreeView<ItemType>::OnSelectionChanged/OnExpansionChanged).
+	void HandleSelectionChanged(TSharedPtr<FTheatreVmTreeItem> Item, ESelectInfo::Type SelectionType);
+	void HandleExpansionChanged(TSharedPtr<FTheatreVmTreeItem> Item, bool bExpanded);
 
-	void SelectItemsInternal(const TArray<FTheatreUsdPrimViewModelRef>& ItemsToSelect);
+	// Store-level selection channel (ADR-06 §D): fires for every FTheatreUsdStageVm::SetSelection
+	// call, from any consumer. User is THIS widget's own outbound tag (see HandleSelectionChanged)
+	// — a notification carrying it is our own echo, so it's ignored here; every other source
+	// (ViewportSync, Programmatic, StorePrune) updates the Slate selection to match.
+	void HandleStoreSelectionChanged(const TArray<TheatreVm::FNodeId>& Ids, ESelectionSource Source);
 
-public:
-	// Update only on Slate tick, but can receive a USD notice at any point, from any thread.
-	// These vars are used to control what gets updated on the next tick
-	FString PrimPathToSelect;
-	bool bNeedsFullUpdate = false;
+	TSharedPtr<FTheatreUsdStageVm> GetStore() const;
 
-	// Append requests to refresh prims on the stage tree view to the end of this array as they arrive
-	// and then perform them all at once on SlateTick.
-	// Elements map from prim path to whether the update needs to be a resync or not.
-	TArray<TPair<FString, bool>> PrimsToRefresh;
-
-	// Use a lock because some of the notices that will update these refresh vars can be sent from TBB threads.
-	// FCriticalSection (not FRWLock): every critical section on this state mutates it (Emplace/Reset/Swap/
-	// flag writes) — there are no read-only accesses, so a read-write lock misstated the access pattern.
-	mutable FCriticalSection RefreshStateLock;
-
-private:
-	// should always be valid, we keep the one we're given on Refresh()
-	UE::FUsdStageWeak UsdStage;
-
-	// store across refreshes
-	TSet<FString> ExpandedPrimPaths;
-	TOptional<bool> RootWasExpanded;
-	bool bNeedExpansionStateRefresh = false;
-
-	FOnPrimSelectionChanged OnPrimSelectionChanged;
-
-	FDelegateHandle PostUndoRedoHandle;
+	TSharedPtr<FTheatreVmBinding> Binding;
+	TUniquePtr<FTheatreVmTreeBinder> TreeBinder;
+	FDelegateHandle StoreSelectionHandle;
 
 	TSharedPtr<FUICommandList> UICommandList;
+
+	// Re-entrancy guard against Slate's OWN synchronous self-notify: STreeView::SetItemSelection
+	// calls OnSelectionChanged synchronously (Private_SignalSelectionChanged, engine-verified —
+	// see the migration step 6 report), so applying a store-driven selection via SetItemSelection
+	// would otherwise immediately re-enter HandleSelectionChanged and mislabel the echo as a
+	// fresh user click. Scoped to exactly that call; NOT one of the VM-selection-channel guards
+	// (those are replaced by ESelectionSource provenance, see HandleStoreSelectionChanged).
+	bool bApplyingStoreSelection = false;
+
+	// True while the binder is applying a VM batch to this widget (step-7 review F1). STreeView's
+	// Private_SetItemExpansion fires OnExpansionChanged synchronously whenever expansion state
+	// actually changes, so the binder's own SetItemExpansion calls (default-expand, restore)
+	// would otherwise echo into Binding->SetExpanded — a store mutation from inside the OnBatch
+	// broadcast (ensureAlways trap, ADR-03 M1). With this guard, only genuine user toggles and
+	// the deferred reveal (RevealDeferred, outside any broadcast) reach the binding.
+	bool bApplyingVmBatch = false;
 };
 
 #endif

@@ -112,6 +112,13 @@ protected:
 	//Called when actor is selected or unselected in the viewport so we can spawn input handlers to control selected objects
 	void OnActorSelectionChanged(const TArray<UObject*>&, bool);
 
+	// Adapter for USelection::SelectionChangedEvent, the host-agnostic selection bus. It fires in
+	// both the full Level Editor and the standalone Theatre shell, whereas
+	// FLevelEditorModule::OnActorSelectionChanged only broadcasts when the Level Editor UI is up.
+	// The event is shared by the actor/component/object selection sets and carries the USelection
+	// that changed, so we filter to the actor set before forwarding to OnActorSelectionChanged.
+	void OnEditorSelectionChanged(UObject* SelectionObject);
+
 	// A USD stage resync (e.g. activating/recording a take) destroys and recreates the camera's
 	// generated actor, which drops editor selection and the viewport pilot lock. We listen to the
 	// stage actor's OnPrimChanged and, when the camera we're tracking (or an ancestor) is resynced,
@@ -132,4 +139,8 @@ protected:
 	// Stage actor whose OnPrimChanged we're currently bound to, and the binding handle.
 	TWeakObjectPtr<AUsdStageActor> ObservedStageActor;
 	FDelegateHandle PrimChangedHandle;
+
+	// USelection::SelectionChangedEvent is static and outlives this subsystem, so Deinitialize
+	// must remove the subscription explicitly.
+	FDelegateHandle SelectionChangedHandle;
 };

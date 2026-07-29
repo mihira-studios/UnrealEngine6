@@ -52,6 +52,33 @@ public:
 		const FSimpleDelegate& OnClicked,
 		float Width,
 		float Height) const = 0;
+
+	/**
+	 * Build a DRAWER TAB - the collapsed-state affordance for a panel that slides in from a window
+	 * edge. Same bus rationale as MakeChip (studio styling lives in the plugin), but different
+	 * chrome: the tab is flush against its window edge, so it is rounded ONLY on the two corners
+	 * facing into the interior and reads as cut off by the edge itself.
+	 *
+	 * There is no IsActive attribute: a drawer tab only ever renders in the CLOSED state (the chip
+	 * dock removes it while the panel is open), so it has no active look to poll for.
+	 *
+	 * @param Hint       full tab text, e.g. "Click here or press 3 to expand the asset library".
+	 * @param Icon       optional leading icon brush (owned by the caller/style; must outlive the widget).
+	 * @param OnClicked  fired on click (opens the panel).
+	 * @param Width      tab width; <= 0 auto-sizes to the hint text.
+	 * @param Height     tab height.
+	 * @param Edge       which window edge the tab is flush against, as a uint8 cast of
+	 *                   ETheatreDockEdge. Passed as uint8 so this header stays independent of
+	 *                   ITheatreViewportService.h (the two buses are deliberately uncoupled);
+	 *                   the implementer maps it back to decide which corner pair to round.
+	 */
+	virtual TSharedRef<SWidget> MakeDrawerTab(
+		const FText& Hint,
+		const FSlateBrush* Icon,
+		const FSimpleDelegate& OnClicked,
+		float Width,
+		float Height,
+		uint8 Edge) const = 0;
 };
 
 /** Fetch the plugin-provided chip factory, or nullptr if none is registered. Inline + stateless. */

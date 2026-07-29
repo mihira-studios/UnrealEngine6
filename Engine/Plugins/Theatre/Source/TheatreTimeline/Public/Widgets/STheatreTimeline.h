@@ -17,24 +17,15 @@ class THEATRETIMELINE_API STheatreTimeline : public SCompoundWidget
 {
 public:
 
-	/** How far the MediaControls slot floats above Timeline's own top edge (Slate units).
-	 *  Shared with TheatreEditor.cpp's MakeTimelineDockDesc, which reports it as extra
-	 *  overflow so the chip dock reserves space for it above the bottom lane too. */
-	static constexpr float MediaControlsTopOverflow = 64.f;
-
-	/** Negative left offset applied to the MediaControls slot to cancel out the 8px inset
-	 *  STheatreChipDock::WrapPanelForDisplay adds around Timeline's content when bWrapInStrip
-	 *  is set, so MediaControls lines up with the outer card edge (matching Outliner) instead
-	 *  of Timeline's own inset content origin. */
-	static constexpr float MediaControlsLeftInsetOffset = -8.f;
+	// NOTE: the Media Panel (playback controls) is NOT part of this widget. It used to be passed in as
+	// a MediaControls named slot and drawn as an overlay above this widget's top edge, which meant
+	// collapsing the Timeline drawer unmounted the controls along with it. It is now a sibling viewport
+	// overlay owned by FTheatreEditorModule (see MountMediaPanelOverlay), anchored one chrome gap above
+	// whichever bottom-edge occupant is showing. The band it needs above this panel is derived from
+	// STheatreMediaPanel::PanelHeight, so there is no size contract to keep in sync here.
 
 	SLATE_BEGIN_ARGS(STheatreTimeline)
 	{}
-		// Floats above the Shot View header's top-left corner, pinned to Timeline's own bounds
-		// (so it tracks Timeline's collapsed/expanded height) instead of the window's. Content
-		// is supplied by the caller so this module has no dependency on whatever it is
-		// (currently STheatreMediaPanel, owned by the TheatreEditor module).
-		SLATE_NAMED_SLOT(FArguments, MediaControls)
 	SLATE_END_ARGS()
 	
 	void Construct(const FArguments& InArgs);
@@ -54,6 +45,17 @@ protected:
 	FReply OnPlayButtonClicked();
 	FReply OnSaveButtonClicked();
 	FReply OnRefreshButtonClicked();
+
+	/**
+	 * Collapses the chip-dock drawer panel this widget is registered as, via the
+	 * ITheatreViewportService bus. Bound to the header's "Hide" button in BOTH the scene-view and
+	 * shot-view layouts, and it is the only pointer-driven way back to the collapsed state while the
+	 * panel is open (its drawer tab is hidden then - see FTheatreDockPanelDesc::bHideChipWhenOpen).
+	 * The panel Id is hardcoded rather than referencing FTheatreEditorModule's descriptor to avoid a
+	 * TheatreTimeline -> TheatreEditor module dependency (TheatreEditor already depends on
+	 * TheatreTimeline, so the reverse would be circular).
+	 */
+	FReply OnHideClicked();
 	
 	TSharedRef<SWidget> MakePlaybackControlsWidget();
 
@@ -71,6 +73,5 @@ protected:
 	bool bIsInShotMode = false;
 	TSharedPtr<STimelineOutliner> Outliner;
 	FString CurrentPrim;
-	TSharedPtr<SWidget> MediaControls;
-	
+
 };

@@ -1,9 +1,11 @@
-﻿// Fill out your copyright notice in the Description page of Project Settings.
+// Fill out your copyright notice in the Description page of Project Settings.
 
 #pragma once
 
 #include "CoreMinimal.h"
-#include "UsdWrappers/ForwardDeclarations.h"
+#include "TheatreUsdStageVm.h"
+#include "TheatreVmTypes.h"
+#include "GameFramework/Actor.h"
 #include "Widgets/SCompoundWidget.h"
 
 class AUsdStageActor;
@@ -20,7 +22,7 @@ DECLARE_MULTICAST_DELEGATE_OneParam(FOnTheatreSelectionChanged, const TSet<AActo
 
 #if USE_USD_SDK
 /**
- * 
+ *
  */
 class THEATREEDITOR_API STheatreOutliner : public SCompoundWidget
 {
@@ -40,22 +42,21 @@ public:
 	void AttachToStageActor(AUsdStageActor* InUsdStageActor);
 	AUsdStageActor* GetStageActor() const;
 
-	// Layer Selection. Handle it separately.
-	//TArray<UE::FSdfLayer> GetSelectedLayers() const;
-	//void SetSelectedLayers(const TArray<UE::FSdfLayer>& NewSelection) const;
-
 	TArray<UE::FUsdPrim> GetSelectedPrims() const;
 	void SetSelectedPrims(const TArray<UE::FUsdPrim>& NewSelection) const;
 
 	FString GetSelectedPrimPath() const { return SelectedPrimPath; }
 
-	// Count of prims with a transform (Xformable schema — the UE-actor equivalent), not a
-	// flat count of every prim. Cached; recomputed only on a full tree refresh (see
-	// OnSlateTick), not every Slate tick. Backs the Outliner header's object-count subtitle.
+	// Count of immediate children of the six category folders — UNFILTERED (step-6 recorded
+	// deviation: the legacy Xformable schema-inheritance filter is inexpressible on
+	// FNodeSnapshot's exact TypeName; ticketed as a possible bIsXformable snapshot bit). Can
+	// overcount by non-transform prims placed directly in a category folder. Cached; recomputed
+	// on structural VM batches (HandleStoreBatch), not every Slate tick. Backs the Outliner
+	// header's object-count subtitle.
 	int32 GetPrimCount() const { return CachedPrimCount; }
-	
+
 	TSet<AActor*> GetCurrentlySelectedActors() const { return CurrentlySelectedActors; }
-	
+
 	// ------------------------------------------------------------------
 	// Broadcast whenever CurrentlySelectedActors changes.
 	// Bind to this from TheatreEditor to drive the Details Panel.
@@ -65,32 +66,38 @@ public:
 protected:
 	void SetupStageActorDelegates();
 	void ClearStageActorDelegates();
-	
-	void RequestFullRefresh();
-	void OnSlateTick(float Time);
 
 	void OnViewportSelectionChanged(UObject* NewSelection);
-	void OnPrimSelectionChanged(const TArray<FString>& PrimPath);
 
-	// Recurses the live USD stage from the pseudo-root, counting prims with a transform.
-	// USD-native (not the lazily-built Slate tree) so collapsed rows don't undercount it.
+	// Store-level selection channel (ADR-06 §D): fires for every FTheatreUsdStageVm::SetSelection
+	// call, from any consumer. ViewportSync is THIS panel's own outbound tag (see
+	// OnViewportSelectionChanged) — a notification carrying it is our own echo, so it is not
+	// pushed back into the viewport; every other source (User from the tree, Programmatic,
+	// StorePrune) is.
+	void HandleStoreSelectionChanged(const TArray<TheatreVm::FNodeId>& Ids, ESelectionSource Source);
+
+	// Recomputed whenever a structural VM batch (add/remove/move/reset) arrives.
+	void HandleStoreBatch(const TheatreVm::FBatch& Batch);
+
+	// Walks the store's tree from its root via GetChildren, four levels deep, with NO
+	// materialization holds. Correct today ONLY because the store materializes eagerly
+	// (step-5 recorded deviation). LAZINESS-PHASE PREREQUISITE (step-7 review F5): when
+	// AddSubtree starts gating on the hold union, this walk silently undercounts collapsed
+	// categories toward zero — it must switch to a store-side count API or acquire holds on
+	// the category folders first.
 	int32 ComputePrimCount() const;
-
-	UE::FUsdStageWeak GetCurrentStage() const;
 
 	AUsdStageActor* GetStageActorOrCDO() const;
 
 protected:
 	TSharedPtr<class STheatreUsdStageTreeView> UsdStageTreeView;
 
+	TSharedPtr<FTheatreUsdStageVm> Store;
+	FDelegateHandle StoreBatchHandle;
+	FDelegateHandle StoreSelectionHandle;
+
 	FDelegateHandle OnActorLoadedHandle;
 	FDelegateHandle OnActorDestroyedHandle;
-	FDelegateHandle OnStageActorPropertyChangedHandle;
-	FDelegateHandle OnStageChangedHandle;
-	//FDelegateHandle OnStageEditTargetChangedHandle;
-	FDelegateHandle OnPrimChangedHandle;
-	//FDelegateHandle OnSdfLayersChangedHandle;
-	//FDelegateHandle OnSdfLayerDirtinessChangedHandle;
 	FDelegateHandle OnViewportSelectionChangedHandle;
 
 	FString SelectedPrimPath;
@@ -99,21 +106,18 @@ protected:
 
 	int32 CachedPrimCount = 0;
 
-	// True while we're in the middle of setting the viewport selection from prim selection
-	bool bUpdatingViewportSelection = false;
+	// Re-entrancy guard against GEditor's OWN synchronous self-notify: GEditor->SelectActor/
+	// SelectComponent (inside HandleStoreSelectionChanged) fires USelection::SelectionChangedEvent
+	// synchronously, re-entering OnViewportSelectionChanged on the same call stack. That hazard
+	// is orthogonal to the VM's selection channel (USelection carries no provenance at all, and
+	// letting the reentrant call reach Store->SetSelection here would trip the VM's own
+	// "mutation from inside a broadcast" reentrancy trap, ADR-03 M1, on an ordinary tree click —
+	// engine/VM-source-verified, see the migration step 6 report). This one bool is scoped to
+	// exactly that call; it is NOT a VM-selection-channel guard (that role is fully replaced by
+	// ESelectionSource provenance — see HandleStoreSelectionChanged) and it is not the old
+	// bUpdatingPrimSelection (superseded by provenance too).
+	bool bIsPushingSelectionToViewport = false;
 
-	// True while we're in the middle of setting the prim selection from viewport selection
-	bool bUpdatingPrimSelection = false
-	;
-
-	// We use our own bool to track engine exit because we use some tickers to delay work onto the next frame,
-	// and during engine shutdown its possible for this delayed work to run *before* IsEngineExitRequested() actually
-	// turns true, so we can't check it.
-	// If that work continues (and triggers its slate updates and so on), we can run into crashes as we're
-	// trying to render slate as the engine shuts down.
-	// This bool is set on GEditor->OnEditorClose(), which happens earlier in the shutdown process, and can be used
-	// to let our ticker lambdas gracefully early out during those shutdown scenarios.
-	bool bEditorisShuttingDown = false;
 	FDelegateHandle OnEditorCloseHandle;
 
 private:

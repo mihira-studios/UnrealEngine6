@@ -5,7 +5,6 @@
 #include "Widgets/STheatreTimeline.h"
 #include "Widgets/STheatreAssetLibrary.h"
 #include "Widgets/STheatreAgentChat.h"
-#include "Widgets/STheatreMediaPanel.h"
 
 const FName FTheatreTabFactory::TabId_AssetLibrary = FName(TEXT("AssetLibrary"));
 const FName FTheatreTabFactory::TabId_Timeline = FName(TEXT("Timeline"));
@@ -21,15 +20,14 @@ void FTheatreTabFactory::RegisterAll()
 			return SNew(STheatreAssetLibrary);
 		});
 
+	// The Media Panel is deliberately NOT a child of STheatreTimeline any more. It used to be passed
+	// in as the MediaControls named slot, which meant collapsing the Timeline drawer took the
+	// playback controls out of the layout with it. It is now mounted as its own viewport overlay by
+	// FTheatreEditorModule (see MountMediaPanelOverlay), so it survives the drawer collapsing and
+	// simply re-anchors above whatever the bottom edge is currently showing.
 	FSlateWidgetRegistry::Get().Register(TabId_Timeline, []()
 		{
-			return SNew(STheatreTimeline)
-				.MediaControls()
-				[
-					// Match the Outliner overlay card width so the two left-edge panels align.
-					SNew(STheatreMediaPanel)
-					.Width(FTheatreEditorModule::TheatreOutlinerOverlayWidth)
-				];
+			return SNew(STheatreTimeline);
 		});
 
 	FSlateWidgetRegistry::Get().Register(TabId_HelloWorld, []()

@@ -1,0 +1,3 @@
+# Shared secret for the TheatreAgentBridge <-> AgentHost HTTP contract.
+# Lives at Tools/AgentHost/.theatre_bridge_token; must never be committed.
+.theatre_bridge_token

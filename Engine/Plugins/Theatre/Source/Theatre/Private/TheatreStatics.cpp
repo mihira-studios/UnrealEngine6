@@ -26,6 +26,7 @@
 #include "Actions/TheatreOpenUsdStage.h"
 #include "Engine/Blueprint.h"
 #include "Editor.h"
+#include "ScopedTransaction.h"
 #include "Engine/World.h"
 #include "CineCameraActor.h"
 #include "Selection.h"
@@ -34,6 +35,7 @@
 #include "TheatreStageSettings.h"
 #include "TimelineObjects/TheatreScene.h"
 #include "TimelineObjects/TheatreShots.h"
+#include "EngineUtils.h"
 
 
 FString UTheatreStatics::TheatreExecutePythonCmd(const FString& PythonCmd, const TArray<FPythonArg>& Args, const TMap<FString, FPythonArg>& KeyArgs)
@@ -80,6 +82,29 @@ void UTheatreStatics::AddAssetToStage(const AUsdStageActor* Stage, const FString
 	Args.Add(FPythonArg::From(AssetCategory));
 	Args.Add(FPythonArg::From(AssetName));
 	Args.Add(FPythonArg::From(Location));
+
+	// BUILD-COALESCE: the Python add_asset handler authors the asset across several independent,
+	// un-transacted USD ops. With no active UE transaction GUndo is null, so AUsdStageActor's notice
+	// listener takes the immediate-drain branch (USDStageActor.cpp: `if (GHandleNoticesImmediately ||
+	// !GUndo)`) once PER op — each a full RegenerateAssets re-parse of the same tree. Wrapping the
+	// dispatch in an FScopedTransaction sets GUndo!=null for the whole authoring window, so the notices
+	// ACCUMULATE (AccumulatedInfo/ResyncChanges) instead of draining, and are flushed exactly ONCE at
+	// PreTransactionFinalized (UTransBuffer::End -> AUsdStageActor::HandleTransactionStateChanged),
+	// where the path-deduped PrimsToUpdate collapses the repeated same-prim parses into a single pass.
+	// This is the engine's own intended pattern (see USD.HandleNoticesImmediately cvar doc + the
+	// "put their Python USD changes within a UE scoped transaction" comment in USDStageActor.cpp).
+	//
+	// Verified against engine source (UE5.8): UTransBuffer::End() broadcasts PreTransactionFinalized
+	// unconditionally on the ActiveCount==1/GUndo!=null state, independent of whether any UObject was
+	// recorded — so the accumulated notices drain at close even for an otherwise-empty transaction.
+	// The Stage->Modify() below is belt-and-suspenders: it records the actor into the transaction so the
+	// entry is non-empty and the drop is a single, clean undo step (HandleAccumulatedNotices itself also
+	// calls Modify() during the drain, so this is consistent with the engine's own flow).
+	FScopedTransaction Transaction(NSLOCTEXT("Theatre", "TheatreAddAssetToStage", "Add Asset to Stage"));
+	if (AUsdStageActor* MutableStage = const_cast<AUsdStageActor*>(Stage))
+	{
+		MutableStage->Modify();
+	}
 
 	// Execute the python command
 	TheatreExecutePythonCmd(TEXT("add_asset"), Args, TMap<FString, FPythonArg>());
@@ -173,14 +198,23 @@ void UTheatreStatics::DuplicateSelected(const AUsdStageActor* Stage, TArray<UE::
 		return;
 	}
 
+	// BUILD-COALESCE (see AddAssetToStage): one transaction across all per-prim duplicate_asset ops so
+	// their USD notices accumulate and drain once at PreTransactionFinalized rather than immediately
+	// per op. Non-empty via Modify() -> single undoable step.
+	FScopedTransaction Transaction(NSLOCTEXT("Theatre", "TheatreDuplicateSelected", "Duplicate Selected Prims"));
+	if (AUsdStageActor* MutableStage = const_cast<AUsdStageActor*>(Stage))
+	{
+		MutableStage->Modify();
+	}
+
 	for (UE::FUsdPrim Prim : SelectedPrims)
 	{
 		const FString PrimPath = Prim.GetPrimPath().GetString();
-		
+
 		TArray<FPythonArg> DupPosArgs;
 		DupPosArgs.Add(FPythonArg::From(StagePath));
 		DupPosArgs.Add(FPythonArg::From(PrimPath));
-		
+
 		TheatreExecutePythonCmd(TEXT("duplicate_asset"), DupPosArgs, TMap<FString, FPythonArg>());
 	}
 }
@@ -203,10 +237,19 @@ void UTheatreStatics::DeleteSelected(const AUsdStageActor* Stage, TArray<UE::FUs
 		return;
 	}
 
+	// BUILD-COALESCE (see AddAssetToStage): one transaction across all per-prim delete_asset ops so
+	// their USD notices accumulate and drain once at PreTransactionFinalized rather than immediately
+	// per op. Non-empty via Modify() -> single undoable step.
+	FScopedTransaction Transaction(NSLOCTEXT("Theatre", "TheatreDeleteSelected", "Delete Selected Prims"));
+	if (AUsdStageActor* MutableStage = const_cast<AUsdStageActor*>(Stage))
+	{
+		MutableStage->Modify();
+	}
+
 	for (UE::FUsdPrim Prim : SelectedPrims)
 	{
 		const FString PrimPath = Prim.GetPrimPath().GetString();
-		
+
 		TArray<FPythonArg> DupPosArgs;
 		DupPosArgs.Add(FPythonArg::From(StagePath));
 		DupPosArgs.Add(FPythonArg::From(PrimPath));
@@ -847,6 +890,24 @@ void UTheatreStatics::EnterShotDesign(const FString& StagePath)
 {
 	TArray<FPythonArg> Args;
 	Args.Add(FPythonArg::From(StagePath));
+	
+	// Trying something similar to the add asset; assumption here is that the same multi-line compostions are
+	// happening here, similar to the add asset.
+	AUsdStageActor* Stage = nullptr;
+	for (TActorIterator<AUsdStageActor> It(GEditor->GetEditorWorldContext().World()); It; ++It)
+	{
+		Stage = *It;
+		break;
+	}
+	
+	if (!Stage) return;
+	
+	FScopedTransaction Transaction(NSLOCTEXT("Theatre", "TheatreEnterShotDesign", "Enter Shot Design"));
+	if (AUsdStageActor* MutableStage = const_cast<AUsdStageActor*>(Stage))
+	{
+		MutableStage->Modify();
+	}
+	
 	TheatreExecutePythonCmd(TEXT("enter_shot_design"), Args, TMap<FString, FPythonArg>());
 }
 
@@ -854,6 +915,24 @@ void UTheatreStatics::ExitShotDesign(const FString& StagePath)
 {
 	TArray<FPythonArg> Args;
 	Args.Add(FPythonArg::From(StagePath));
+	
+	// Trying something similar to the add asset; assumption here is that the same multi-line compostions are
+	// happening here, similar to the add asset.
+	AUsdStageActor* Stage = nullptr;
+	for (TActorIterator<AUsdStageActor> It(GEditor->GetEditorWorldContext().World()); It; ++It)
+	{
+		Stage = *It;
+		break;
+	}
+	
+	if (!Stage) return;
+	
+	FScopedTransaction Transaction(NSLOCTEXT("Theatre", "TheatreExitShotDesign", "Exit Shot Design"));
+	if (AUsdStageActor* MutableStage = const_cast<AUsdStageActor*>(Stage))
+	{
+		MutableStage->Modify();
+	}
+	
 	TheatreExecutePythonCmd(TEXT("exit_shot_design"), Args, TMap<FString, FPythonArg>());
 }
 
@@ -873,6 +952,24 @@ void UTheatreStatics::EnterShot(const FString& StagePath, const FString& ShotNam
 	TArray<FPythonArg> Args;
 	Args.Add(FPythonArg::From(StagePath));
 	Args.Add(FPythonArg::From(ShotName));
+	
+	// Trying something similar to the add asset; assumption here is that the same multi-line compostions are
+	// happening here, similar to the add asset.
+	AUsdStageActor* Stage = nullptr;
+	for (TActorIterator<AUsdStageActor> It(GEditor->GetEditorWorldContext().World()); It; ++It)
+	{
+		Stage = *It;
+		break;
+	}
+	
+	if (!Stage) return;
+	
+	FScopedTransaction Transaction(NSLOCTEXT("Theatre", "TheatreEnterShot", "Enter Shot"));
+	if (AUsdStageActor* MutableStage = const_cast<AUsdStageActor*>(Stage))
+	{
+		MutableStage->Modify();
+	}
+	
 	TheatreExecutePythonCmd(TEXT("enter_shot"), Args, TMap<FString, FPythonArg>());
 }
 
@@ -884,6 +981,24 @@ void UTheatreStatics::ExitShot(const FString& StagePath, const FString& ShotName
 	Args.Add(FPythonArg::From(MasterStart));
 	Args.Add(FPythonArg::From(ShotStart));
 	Args.Add(FPythonArg::From(ShotEnd));
+	
+	// Trying something similar to the add asset; assumption here is that the same multi-line compostions are
+	// happening here, similar to the add asset.
+	AUsdStageActor* Stage = nullptr;
+	for (TActorIterator<AUsdStageActor> It(GEditor->GetEditorWorldContext().World()); It; ++It)
+	{
+		Stage = *It;
+		break;
+	}
+	
+	if (!Stage) return;
+	
+	FScopedTransaction Transaction(NSLOCTEXT("Theatre", "TheatreExitShot", "Exit Shot"));
+	if (AUsdStageActor* MutableStage = const_cast<AUsdStageActor*>(Stage))
+	{
+		MutableStage->Modify();
+	}
+	
 	TheatreExecutePythonCmd(TEXT("exit_shot"), Args, TMap<FString, FPythonArg>());
 }
 
@@ -987,7 +1102,7 @@ FString UTheatreStatics::TheatreExecutePythonCmd_Internal(const FString& PythonC
 	FPythonCommandEx CmdEx;
 	CmdEx.Command = Cmd;
 	CmdEx.ExecutionMode = EPythonCommandExecutionMode::EvaluateStatement;
-	
+
 	const bool bSuccess = IPythonScriptPlugin::Get()->ExecPythonCommandEx(CmdEx);
 	if (!bSuccess)
 	{

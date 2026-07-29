@@ -26,7 +26,23 @@ public:
 		float Width,
 		float Height) const override;
 
+	virtual TSharedRef<SWidget> MakeDrawerTab(
+		const FText& Hint,
+		const FSlateBrush* Icon,
+		const FSimpleDelegate& OnClicked,
+		float Width,
+		float Height,
+		uint8 Edge) const override;
+
 private:
 	FSlateBrush ActiveBrush;   // accent rounded backing shown when the chip is active
 	FSlateBrush InactiveBrush; // transparent rounded backing otherwise
+
+	// Drawer-tab button styles, one per window edge. Every state brush (normal/hovered/pressed) is
+	// rounded only on the two corners facing INTO the interior, so the tab reads as cut off by that
+	// edge in ALL states - the reason this cannot reuse STheatreIconButton's uniform CornerRadius,
+	// whose hover fill would round the flush corners back on. Built once in the ctor and indexed by
+	// ETheatreDockEdge (Top, Bottom, Left, Right); SButton holds the style by POINTER, so these must
+	// outlive every tab widget and therefore cannot be locals.
+	FButtonStyle DrawerStyles[4];
 };
