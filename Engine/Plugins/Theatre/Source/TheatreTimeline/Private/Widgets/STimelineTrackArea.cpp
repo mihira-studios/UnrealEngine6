@@ -1,4 +1,4 @@
-﻿// Copyright Mihira Visual Labs Pvt Ltd
+// Copyright Mihira Visual Labs Pvt Ltd
 // Created by: Srinath Sourirajan
 // Created on: 21/01/2026
 
@@ -96,8 +96,21 @@ int32 STimelineTrackArea::OnPaint(const FPaintArgs& Args, const FGeometry& Allot
 		FTheatreAppStyle::Get().GetColor("Theatre.Colours.PlaybackEnd"),
 		false
 	);
-	
-	return SPanel::OnPaint(Args, AllottedGeometry, MyCullingRect, OutDrawElements, LayerId, InWidgetStyle, bParentEnabled);
+
+	const int32 LaneLayer = SPanel::OnPaint(Args, AllottedGeometry, MyCullingRect, OutDrawElements, LayerId, InWidgetStyle, bParentEnabled);
+
+	//Continue the time slider's playhead down through the lanes, glow and all. Painted after the
+	//lanes so it reads on top of the section bars rather than behind them.
+	STimeSlider::DrawPlayhead(
+		OutDrawElements,
+		LaneLayer + 1,
+		AllottedGeometry,
+		RangeToScreen.InputToLocalX(TSS->GetCurrentFrame()),
+		0.0f,
+		AllottedGeometry.GetLocalSize().Y,
+		ESlateDrawEffect::None);
+
+	return LaneLayer + 1;
 }
 
 FReply STimelineTrackArea::OnMouseButtonDown(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent)

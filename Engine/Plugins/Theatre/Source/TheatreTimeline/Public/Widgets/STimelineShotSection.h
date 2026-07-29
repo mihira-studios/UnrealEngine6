@@ -1,4 +1,4 @@
-﻿// Copyright Mihira Visual Labs Pvt Ltd
+// Copyright Mihira Visual Labs Pvt Ltd
 // Created by: Srinath Sourirajan
 // Created on: 28/01/2026
 
@@ -25,18 +25,23 @@ public:
 	virtual FFrameNumber GetStartFrame() const override { return StartFrame; }
 	virtual FFrameNumber GetEndFrame() const override { return EndFrame; }
 	virtual void SetStartFrame(FFrameNumber InFrame) const override {}
-	
+
 	virtual FReply OnMouseButtonDoubleClick(const FGeometry& InMyGeometry, const FPointerEvent& InMouseEvent) override;
 	virtual FReply OnPreviewMouseButtonDown(const FGeometry& InMyGeometry, const FPointerEvent& InMouseEvent) override;
-	
+
 protected:
-	
+
 	FSlateColor GetBackgroundColour() const;
-	
+
+	/** True while this shot is the timeline's selected shot. */
+	bool IsSelected() const;
+
+	const FSlateBrush* GetRimBrush() const;
+
 private:
 	FFrameNumber StartFrame = 1;
 	FFrameNumber EndFrame = 100;
-	
+
 	TWeakObjectPtr<UTheatreShots> WeakShot;
-	
+
 };

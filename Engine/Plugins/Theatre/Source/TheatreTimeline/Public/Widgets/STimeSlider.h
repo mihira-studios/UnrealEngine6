@@ -1,4 +1,4 @@
-﻿// Copyright Mihira Visual Labs Pvt Ltd
+// Copyright Mihira Visual Labs Pvt Ltd
 // Created by: Srinath Sourirajan
 // Created on: 14/01/2026
 
@@ -113,6 +113,20 @@ public:
 		}
 	};
 
+	/**
+	 * Paints the playhead - a soft halo behind a crisp core line - between TopY and BottomY in the
+	 * given geometry's local space. Static because the ruler draws its own segment and the track
+	 * area continues the same line below; both must glow identically.
+	 */
+	static void DrawPlayhead(
+		FSlateWindowElementList& OutDrawElements,
+		int32 LayerId,
+		const FGeometry& AllottedGeometry,
+		float LocalX,
+		float TopY,
+		float BottomY,
+		ESlateDrawEffect DrawEffects);
+
 protected:
 	
 	struct FDrawTickArgs
@@ -121,8 +135,12 @@ protected:
     	FGeometry AllottedGeometry;
     	/** Clipping rect of the area */
     	FSlateRect ClippingRect;
-    	/** Color of each tick */
+    	/** Color of each major tick */
     	FLinearColor TickColor;
+    	/** Color of the short sub-division marks between major ticks */
+    	FLinearColor MinorTickColor;
+    	/** Color of the time label drawn beside a major tick */
+    	FLinearColor LabelColor;
     	/** Offset in Y where to start the tick */
     	float TickOffset;
     	/** Height in of major ticks */
@@ -194,10 +212,8 @@ protected:
 	FOnRangeChanged OnViewRangeChanged;
 	FOnRangeChanged OnPlaybackRangeChanged;
 
-	/** Brush for drawing an upwards facing scrub handle */
-	const FSlateBrush* ScrubHandleUp;
-	/** Brush for drawing a downwards facing scrub handle */
-	const FSlateBrush* ScrubHandleDown;
+	/** Rounded pill behind the current-time readout that rides the playhead */
+	const FSlateBrush* PlayheadChip;
 	/** Brush for drawing cursor background to visualize cursor size */
 	const FSlateBrush* CursorBackground;
 

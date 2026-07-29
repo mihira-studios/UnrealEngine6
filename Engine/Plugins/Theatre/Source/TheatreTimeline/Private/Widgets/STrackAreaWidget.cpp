@@ -1,9 +1,10 @@
-﻿// Copyright Mihira Visual Labs Pvt Ltd
+// Copyright Mihira Visual Labs Pvt Ltd
 // Created by: Srinath Sourirajan
 // Created on: 28/01/2026
 
 #include "Widgets/STrackAreaWidget.h"
 
+#include "FTheatreAppStyle.h"
 #include "Systems/TheatreTimeline.h"
 #include "Widgets/STimeSlider.h"
 #include "Editor.h"
@@ -12,6 +13,21 @@
 FFrameNumber STrackAreaWidget::GetSectionLength() const
 {
 	return GetEndFrame() - GetStartFrame();
+}
+
+FSlateColor STrackAreaWidget::GetSectionFillColour(bool bSelected)
+{
+	const FLinearColor Fill = FTheatreAppStyle::Get().GetColor("Theatre.Colours.SectionFill");
+
+	//Same selection language as Theatre.TableRow: the surface shifts toward the accent
+	return bSelected
+		? FTheatreAppStyle::Blend(Fill, FTheatreAppStyle::Get().GetColor("Theatre.Colours.Accent"), 0.35f)
+		: Fill;
+}
+
+const FSlateBrush* STrackAreaWidget::GetSectionRimBrush(bool bSelected)
+{
+	return FTheatreAppStyle::Get().GetBrush(bSelected ? "Theatre.Timeline.Section.RimSelected" : "Theatre.Timeline.Section.Rim");
 }
 
 FReply STrackAreaWidget::OnPreviewMouseButtonDown(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent)
