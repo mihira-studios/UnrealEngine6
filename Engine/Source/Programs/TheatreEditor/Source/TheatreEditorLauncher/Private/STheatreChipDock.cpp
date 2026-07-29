@@ -273,6 +273,23 @@ bool STheatreChipDock::IsPanelOpen(FName Id) const
 	return Panel && Panel->bOpen;
 }
 
+float STheatreChipDock::PanelExtent(const FPanelRecord& Panel) const
+{
+	// Must stay in lockstep with the sizing/padding BuildInterior applies to this same panel: the
+	// rendered thickness, plus the inset it keeps off its docking edge (zero for a flush drawer,
+	// which instead grows by DrawerFlushGain). Callers gate on open/valid/PanelSize before calling.
+	const ETheatreDockEdge Edge = Panel.Desc.PanelEdge;
+	const float Size = Panel.bExpanded ? FMath::Max(Panel.Desc.PanelSize * 2.f, ExpandedFloor) : Panel.Desc.PanelSize;
+
+	if (Panel.Desc.bDrawerChip)
+	{
+		return Size + DrawerFlushGain; // flush against the edge: no inset, grown by the dropped inset
+	}
+
+	const float Gutter = EdgeHasChips(Edge) ? (IsVerticalStrip(Edge) ? ChipGutterH : ChipGutterV) : 0.f;
+	return Size + Gutter + FloatPadding;
+}
+
 float STheatreChipDock::GetPanelEdgeExtent(FName Id) const
 {
 	const FPanelRecord* Panel = Panels.FindByPredicate([Id](const FPanelRecord& R) { return R.Desc.Id == Id; });
@@ -280,20 +297,41 @@ float STheatreChipDock::GetPanelEdgeExtent(FName Id) const
 	{
 		return 0.f;
 	}
+	return PanelExtent(*Panel);
+}
 
-	// Must stay in lockstep with the sizing/padding BuildInterior applies to this same panel: the
-	// rendered thickness, plus the inset it keeps off its docking edge (zero for a flush drawer,
-	// which instead grows by DrawerFlushGain).
-	const ETheatreDockEdge Edge = Panel->Desc.PanelEdge;
-	float Size = Panel->bExpanded ? FMath::Max(Panel->Desc.PanelSize * 2.f, ExpandedFloor) : Panel->Desc.PanelSize;
-
-	if (Panel->Desc.bDrawerChip)
+float STheatreChipDock::GetEdgeChromeExtent(ETheatreDockEdge Edge) const
+{
+	// Whichever panel is OPEN on this edge wins - the caller does not need to know which one that is,
+	// which is the point: bottom-anchored chrome should clear the Asset Library in Set Design and the
+	// Timeline in Shot Design without naming either.
+	for (const FPanelRecord& P : Panels)
 	{
-		return Size + DrawerFlushGain; // flush against the edge: no inset, grown by the dropped inset
+		if (P.bOpen && P.Content.IsValid() && P.Desc.PanelEdge == Edge && P.Desc.PanelSize > 0.f)
+		{
+			return PanelExtent(P);
+		}
 	}
 
-	const float Gutter = EdgeHasChips(Edge) ? (IsVerticalStrip(Edge) ? ChipGutterH : ChipGutterV) : 0.f;
-	return Size + Gutter + FloatPadding;
+	// Nothing open: the edge is occupied by its visible chip strip instead (e.g. a collapsed drawer
+	// tab). Report the deepest visible chip, since chips sit flush to the edge - so callers clear a
+	// collapsed tab rather than clipping its top edge. A drawer tab that auto-sizes on the measured
+	// axis (size 0) contributes nothing here; today only the perpendicular axis auto-sizes.
+	if (!EdgeHasVisibleChips(Edge))
+	{
+		return 0.f;
+	}
+
+	const bool bVertical = IsVerticalStrip(Edge);
+	float Deepest = 0.f;
+	for (const FChipRecord& C : Chips)
+	{
+		if (C.ChipEdge == Edge && IsChipVisible(C))
+		{
+			Deepest = FMath::Max(Deepest, bVertical ? C.Width : C.Height);
+		}
+	}
+	return Deepest;
 }
 
 float STheatreChipDock::GetChromeGap() const

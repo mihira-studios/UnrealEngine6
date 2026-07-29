@@ -2,6 +2,7 @@
 
 #include "TheatrePipController.h"
 
+#include "STheatreChipDock.h"
 #include "STheatreViewport.h"
 #include "TheatreCameraUtils.h"
 #include "TheatreViewportClient.h"
@@ -25,7 +26,8 @@ namespace
 }
 
 void FTheatrePipController::Initialize(const TSharedRef<STheatreViewport>& InMainViewport,
-	const TSharedRef<FTheatreViewportClient>& InMainClient)
+	const TSharedRef<FTheatreViewportClient>& InMainClient,
+	const TSharedPtr<STheatreChipDock>& InChipDock)
 {
 	if (bInitialized)
 	{
@@ -34,6 +36,7 @@ void FTheatrePipController::Initialize(const TSharedRef<STheatreViewport>& InMai
 
 	MainViewport = InMainViewport;
 	MainClient = InMainClient;
+	ChipDock = InChipDock;
 
 	// Same selection event FTheatreSelectionBridge listens on - we only READ the selection here.
 	SelectionChangedHandle = USelection::SelectionChangedEvent.AddRaw(this, &FTheatrePipController::OnSelectionChanged);
@@ -144,11 +147,30 @@ void FTheatrePipController::MountPip(AActor* CameraActor)
 
 	// Fixed-size inset docked bottom-right. HIT-TEST INVISIBLE so it is a display-only monitor: it never
 	// steals viewport navigation or the P hotkey - all input stays with the main viewport.
+	//
+	// The bottom inset RIDES the dock's bottom edge rather than being a fixed corner margin: the inset
+	// must sit above whatever is docked there - the Asset Library in Set Design, the Timeline in Shot
+	// Design - and drop back down when that drawer is collapsed. GetEdgeChromeExtent answers that
+	// without this controller knowing either panel's Id, and also reports a collapsed drawer TAB, so on
+	// a narrow window the inset clears the centred tab instead of clipping its top edge. Bound as an
+	// attribute and re-read every layout pass, so it tracks the drawer with no invalidation plumbing.
+	TWeakPtr<STheatreChipDock> WeakDock = ChipDock;
 	TSharedRef<SBox> Overlay =
 		SNew(SBox)
 		.HAlign(HAlign_Right)
 		.VAlign(VAlign_Bottom)
-		.Padding(FMargin(GPipMargin))
+		.Padding_Lambda([WeakDock]() -> FMargin
+		{
+			float BottomInset = GPipMargin;
+			if (TSharedPtr<STheatreChipDock> Dock = WeakDock.Pin())
+			{
+				const float Occupied = Dock->GetEdgeChromeExtent(ETheatreDockEdge::Bottom);
+				// Never tighter than the inset's own corner margin, so an empty bottom edge looks exactly
+				// as it did before this became dynamic.
+				BottomInset = FMath::Max(GPipMargin, Occupied + Dock->GetChromeGap());
+			}
+			return FMargin(GPipMargin, GPipMargin, GPipMargin, BottomInset);
+		})
 		[
 			SNew(SBox)
 			.WidthOverride(GPipWidth)

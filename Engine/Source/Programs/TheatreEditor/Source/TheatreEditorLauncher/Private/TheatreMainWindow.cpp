@@ -85,7 +85,7 @@ void FTheatreMainWindow::Initialize()
 	if (TSharedPtr<FTheatreViewportClient> MainClient = ViewportRef->GetTheatreViewportClient())
 	{
 		PipController = MakeUnique<FTheatrePipController>();
-		PipController->Initialize(ViewportRef, MainClient.ToSharedRef());
+		PipController->Initialize(ViewportRef, MainClient.ToSharedRef(), ChipDockRef);
 	}
 
 	RootWindow->ShowWindow();

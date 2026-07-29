@@ -67,6 +67,18 @@ public:
 	 */
 	float GetPanelEdgeExtent(FName Id) const;
 
+	/**
+	 * How deeply dock chrome currently occupies Edge, whatever that chrome happens to be: the open
+	 * panel docked there if any, otherwise the visible chip strip (e.g. a collapsed drawer tab). 0 if
+	 * the edge is empty.
+	 *
+	 * This is the query for anything that must sit ABOVE the bottom edge without caring which panel is
+	 * registered - the camera PIP has to clear the Asset Library in Set Design and the Timeline in Shot
+	 * Design, and neither it nor the dock should hard-code that mapping. Prefer this over
+	 * GetPanelEdgeExtent unless you specifically need one named panel.
+	 */
+	float GetEdgeChromeExtent(ETheatreDockEdge Edge) const;
+
 	/** The dock's standard chrome gap (FloatPadding) - the spacing unit it separates floats by. */
 	float GetChromeGap() const;
 
@@ -141,6 +153,14 @@ private:
 
 	/** Whether this chip renders right now. False for a bHideWhenOpen toggle whose panel is open. */
 	bool IsChipVisible(const FChipRecord& Chip) const;
+
+	/**
+	 * Rendered extent of a panel measured inward from its docking edge (inset + thickness). The single
+	 * definition shared by GetPanelEdgeExtent, GetEdgeChromeExtent and the reserve math, so those can
+	 * never disagree about where a panel's inner edge is. Caller must have verified the panel is open,
+	 * has content, and has a non-zero PanelSize.
+	 */
+	float PanelExtent(const FPanelRecord& Panel) const;
 
 	/**
 	 * Whether Edge has any chip REGISTERED. Deliberately ignores IsChipVisible, so the cross-panel
