@@ -5,6 +5,7 @@
 #include "CoreMinimal.h"
 #include "TheatreUsdStageVm.h"
 #include "TheatreVmTypes.h"
+#include "GameFramework/Actor.h"
 #include "Widgets/SCompoundWidget.h"
 
 class AUsdStageActor;
