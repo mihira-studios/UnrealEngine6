@@ -46,11 +46,13 @@ protected:
 	void ClearTextureResources();
 	void OnSearchKeywordCommitted(const FText&, ETextCommit::Type);
 
-	// Dismisses the Asset Library status-bar drawer this widget lives in. The drawer ID
-	// ("MvlTheatrePanel") is hardcoded rather than referencing
-	// FTheatreEditorModule::TheatreAssetLibraryDrawerId to avoid a TheatreAssetLibrary ->
-	// TheatreEditor module dependency (TheatreEditor already depends on TheatreAssetLibrary,
-	// so the reverse would be circular). See Docs/UI_System_Decisions.md § In Progress.
+	// Collapses the chip-dock drawer panel this widget is registered as, via the
+	// ITheatreViewportService bus. Bound to the header's "Hide" button, which is the only
+	// pointer-driven way back to the collapsed state while the panel is open (its drawer tab is
+	// hidden then - see FTheatreDockPanelDesc::bHideChipWhenOpen). The panel Id is hardcoded rather
+	// than referencing FTheatreEditorModule's descriptor to avoid a TheatreAssetLibrary ->
+	// TheatreEditor module dependency (TheatreEditor already depends on TheatreAssetLibrary, so the
+	// reverse would be circular).
 	FReply OnHideClicked();
 
 protected:

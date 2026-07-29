@@ -28,9 +28,11 @@ void STheatreMediaPanel::Construct(const FArguments& InArgs)
 	ChildSlot
 	[
 		// Optional fixed width (0 = hug content); the host sets this to the Outliner card
-		// width so the two left-edge panels line up.
+		// width so the two left-edge panels line up. Height is PINNED to the declared PanelHeight so
+		// the chrome positioning this panel can do exact arithmetic against it (see PanelHeight).
 		SNew(SBox)
 		.WidthOverride(InArgs._Width > 0.f ? FOptionalSize(InArgs._Width) : FOptionalSize())
+		.HeightOverride(PanelHeight)
 		[
 			SNew(SBorder)
 		// Same brush as the toast notification background (same dark tone was already

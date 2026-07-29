@@ -95,6 +95,39 @@ public class TheatreEditorTarget : TargetRules
 			// it). Also pulled transitively by Theatre; listed explicitly per request.
 			"PythonScriptPlugin",
 
+			// --- Gamepad / controller input ------------------------------------------
+			// XInputDevice supplies the IInputDeviceModule modular feature that
+			// FWindowsApplication::PollGameDeviceState() polls to produce
+			// EKeys::Gamepad_* key/analog events. Without it Slate never sees a
+			// controller, so UTheatreInputSubsystem's FTheatreInputListener input
+			// pre-processor (registered via FSlateApplication::RegisterInputPreProcessor)
+			// is alive but starved and ALL gamepad input is silently dead.
+			//
+			// It MUST be listed here even though XInputDevice.uplugin is
+			// EnabledByDefault=true. Reason (verified against
+			// Runtime/Projects/Private/PluginManager.cpp):
+			//   TheatreEditor.uproject sets "DisableEnginePluginsByDefault": true, so at
+			//   runtime FPluginManager::FindTargetPlugins() computes
+			//   bAllowEnginePluginsEnabledByDefault = false (PluginManager.cpp ~1728) and
+			//   FPlugin::IsEnabledByDefault() (~421) then returns false for EVERY engine
+			//   plugin. Only plugins named in the target receipt (i.e. this EnablePlugins
+			//   list), named in the .uproject, or pulled in as a dependency of those, are
+			//   enabled. bAllowEnginePluginsEnabledByDefault=true above affects the BUILD
+			//   only (XInputDevice does get COMPILED - it is in the receipt's BuildPlugins
+			//   and its DLL is a build product) - compiled-in does NOT mean enabled.
+			//   Nothing else depends on XInputDevice, so absent this line it is never
+			//   mounted. LiveLinkHub has the identical .uproject flag and lists
+			//   XInputDevice in its own EnablePlugins for exactly this reason.
+			//
+			// NOTE: XInputDevice.uplugin's "SupportedPrograms" / Modules[].ProgramAllowList
+			// are NOT the lever here and must not be edited to "fix" this. Those gates are
+			// guarded by `TargetType == Program` (ModuleDescriptor.cs ~743,
+			// ModuleDescriptor.cpp ~649, PluginManager.cpp ~2508) and this target is
+			// Type = TargetType.Editor (so UE_EDITOR, not IS_PROGRAM) - they never fire.
+			// Keeping the fix here also keeps it out of engine files, so an engine
+			// resync cannot silently revert it.
+			"XInputDevice",
+
 			// --- Superset of bb3.uproject's Enabled=true plugins ----------------------
 			// A show project (bb3.uproject) enables these; because this is a program
 			// target with an explicit allowlist, every plugin the show needs at runtime

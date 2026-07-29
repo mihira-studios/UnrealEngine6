@@ -68,6 +68,41 @@ void FTheatreViewportService::UnregisterDockPanel(FName Id)
 	}
 }
 
+void FTheatreViewportService::SetDockPanelOpen(FName Id, bool bOpen)
+{
+	if (TSharedPtr<STheatreChipDock> Pinned = ChipDock.Pin())
+	{
+		Pinned->SetPanelOpen(Id, bOpen);
+	}
+}
+
+bool FTheatreViewportService::IsDockPanelOpen(FName Id) const
+{
+	if (TSharedPtr<STheatreChipDock> Pinned = ChipDock.Pin())
+	{
+		return Pinned->IsPanelOpen(Id);
+	}
+	return false;
+}
+
+float FTheatreViewportService::GetDockPanelEdgeExtent(FName Id) const
+{
+	if (TSharedPtr<STheatreChipDock> Pinned = ChipDock.Pin())
+	{
+		return Pinned->GetPanelEdgeExtent(Id);
+	}
+	return 0.f;
+}
+
+float FTheatreViewportService::GetDockChromeGap() const
+{
+	if (TSharedPtr<STheatreChipDock> Pinned = ChipDock.Pin())
+	{
+		return Pinned->GetChromeGap();
+	}
+	return 0.f;
+}
+
 void FTheatreViewportService::RegisterActionChip(FName Id, const FText& Label, const FSlateBrush* Icon, ETheatreDockEdge ChipEdge,
 	int32 ChipOrder, float ChipWidth, float ChipHeight, FSimpleDelegate OnClicked)
 {

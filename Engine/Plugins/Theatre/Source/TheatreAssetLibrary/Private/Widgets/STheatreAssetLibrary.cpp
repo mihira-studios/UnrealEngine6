@@ -9,7 +9,7 @@
 #include "Widgets/STheatreAssetItem.h"
 #include "Widgets/STheatreHeader.h"
 #include "FTheatreAppStyle.h"
-#include "StatusBarSubsystem.h"
+#include "ITheatreViewportService.h"
 #include "Filters/SFilterSearchBox.h"
 #include <TheatreAssetLibrarySubsystem.h>
 #include <Widgets/Views/STileView.h>
@@ -159,9 +159,17 @@ void STheatreAssetLibrary::Construct(const FArguments& Args)
 
 FReply STheatreAssetLibrary::OnHideClicked()
 {
-	if (UStatusBarSubsystem* StatusBarSubsystem = GEditor->GetEditorSubsystem<UStatusBarSubsystem>())
+	// Collapse the chip-dock drawer this panel is registered as. Re-query the bus every call and
+	// never cache it (see ITheatreViewportService): outside Theatre.exe there is no chip dock and
+	// this degrades to a no-op.
+	//
+	// The Id is hardcoded rather than referencing FTheatreEditorModule's descriptor to avoid a
+	// TheatreAssetLibrary -> TheatreEditor module dependency (TheatreEditor already depends on
+	// TheatreAssetLibrary, so the reverse would be circular). It must stay in sync with
+	// MakeAssetLibraryDockDesc in TheatreEditor.cpp.
+	if (ITheatreViewportService* ViewportService = GetTheatreViewportService())
 	{
-		StatusBarSubsystem->TryToggleDrawer(FName(TEXT("MvlTheatrePanel")));
+		ViewportService->SetDockPanelOpen(FName(TEXT("TheatreAssetLibrary")), false);
 	}
 
 	return FReply::Handled();

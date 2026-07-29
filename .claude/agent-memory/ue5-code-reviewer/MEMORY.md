@@ -1,0 +1,1 @@
+- [Theatre Plugin Overview](project_theatre_overview.md) -- 7-module USD pipeline plugin by Mihira Visual Labs for virtual production

@@ -16,6 +16,16 @@
 class STheatreMediaPanel : public SCompoundWidget
 {
 public:
+	/**
+	 * Rendered height of this panel, in Slate units - 40px play button + the 6px vertical border
+	 * padding either side. DECLARED and self-enforced (Construct applies it as a HeightOverride) so
+	 * the chrome that positions this panel can do exact arithmetic against it instead of guessing:
+	 * FTheatreEditorModule uses it both to offset the Media Panel overlay off the Timeline drawer and
+	 * to compute the Timeline descriptor's ExtraOverflow, which is what keeps the Outliner column
+	 * clear of this band. If the panel's contents grow taller than this, raise it here - one place.
+	 */
+	static constexpr float PanelHeight = 52.f;
+
 	SLATE_BEGIN_ARGS(STheatreMediaPanel)
 		: _Width(0.f)
 		{

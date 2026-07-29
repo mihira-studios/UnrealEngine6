@@ -30,6 +30,10 @@ public:
 	virtual void RemoveViewportOverlay(const TSharedRef<SWidget>& InWidget) override;
 	virtual void RegisterDockPanel(const FTheatreDockPanelDesc& Desc, const TSharedRef<SWidget>& PanelContent) override;
 	virtual void UnregisterDockPanel(FName Id) override;
+	virtual void SetDockPanelOpen(FName Id, bool bOpen) override;
+	virtual bool IsDockPanelOpen(FName Id) const override;
+	virtual float GetDockPanelEdgeExtent(FName Id) const override;
+	virtual float GetDockChromeGap() const override;
 	virtual void RegisterActionChip(FName Id, const FText& Label, const FSlateBrush* Icon, ETheatreDockEdge ChipEdge,
 		int32 ChipOrder, float ChipWidth, float ChipHeight, FSimpleDelegate OnClicked) override;
 	virtual void SetPilotActor(AActor* InActor) override;
