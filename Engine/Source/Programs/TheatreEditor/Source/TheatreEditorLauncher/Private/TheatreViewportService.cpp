@@ -112,6 +112,14 @@ float FTheatreViewportService::GetDockEdgeChromeExtent(ETheatreDockEdge Edge) co
 	return 0.f;
 }
 
+void FTheatreViewportService::SetDockBlockingOverlay(const TSharedPtr<SWidget>& InWidget)
+{
+	if (TSharedPtr<STheatreChipDock> Pinned = ChipDock.Pin())
+	{
+		Pinned->SetBlockingOverlay(InWidget);
+	}
+}
+
 void FTheatreViewportService::RegisterActionChip(FName Id, const FText& Label, const FSlateBrush* Icon, ETheatreDockEdge ChipEdge,
 	int32 ChipOrder, float ChipWidth, float ChipHeight, FSimpleDelegate OnClicked)
 {

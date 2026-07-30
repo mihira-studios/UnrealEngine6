@@ -254,6 +254,18 @@ public:
 	virtual float GetDockEdgeChromeExtent(ETheatreDockEdge Edge) const = 0;
 
 	/**
+	 * Mount a widget above EVERYTHING the chip dock hosts - viewport, panels and edge strips - or pass
+	 * a null widget to clear it. Being topmost and hit-test visible, it also swallows mouse input to the
+	 * whole UI.
+	 *
+	 * This is how a blocking in-window dialog is shown without a modal window: it is what the Theatre
+	 * slow-task progress card uses. The input blocking matters as much as the z-order - while the game
+	 * thread is blocked mid-load, a click reaching a chip or the mode switch could re-enter work that is
+	 * already running. No-op if no chip-dock is present.
+	 */
+	virtual void SetDockBlockingOverlay(const TSharedPtr<SWidget>& InWidget) = 0;
+
+	/**
 	 * Register a momentary ACTION chip on an edge strip that fires OnClicked when pressed (no
 	 * open/active state, unlike a toggle-panel chip or a mode chip). Used for one-shot commands
 	 * the plugin surfaces on the chip dock (e.g. Save USD). No-op if no chip-dock is present.

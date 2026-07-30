@@ -492,6 +492,21 @@ void FTheatreAppStyle::Initialize()
 	StyleSet->Set("Theatre.Font.Body", FCoreStyle::GetDefaultFontStyle("Regular", 9));
 	StyleSet->Set("Theatre.Font.Small", FCoreStyle::GetDefaultFontStyle("Regular", 8));
 
+	// Dimming scrim behind a blocking in-window dialog (the slow-task progress card). Translucent
+	// rather than opaque so the viewport stays readable underneath - it signals "busy", it is not a
+	// curtain. Flat, not rounded: it covers the whole window.
+	StyleSet->Set(
+		"Theatre.Progress.Scrim",
+		new FSlateColorBrush(FLinearColor(0.f, 0.f, 0.f, 0.55f))
+	);
+
+	// NOTE: a "Theatre.Window.Borderless" FWindowStyle was tried here so the progress dialog could be a
+	// rounded top-level window. It was removed as unreachable: nulling the window's own brushes is not
+	// enough, because the window SURFACE stays rectangular unless the window is per-pixel transparent -
+	// and that path is compiled out of this engine build (SlateRHIRenderer.cpp guards it with
+	// `#if ALPHA_BLENDED_WINDOWS`, which is referenced but never defined). Rounded floating chrome has
+	// to be an in-window overlay; see FTheatreFeedbackContext.
+
 	// ── Merged from the retired FTheatreUsdEditorStyle ───────────────
 
 	// Height of items in the stage/layer tree views

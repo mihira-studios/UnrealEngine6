@@ -439,7 +439,25 @@ void STheatreChipDock::RebuildLayout()
 	AddEdgeStrip(ETheatreDockEdge::Top,    HAlign_Fill,  VAlign_Top);
 	AddEdgeStrip(ETheatreDockEdge::Bottom, HAlign_Fill,  VAlign_Bottom);
 
+	// LAST slot, so it covers the strips too - a blocking dialog that a chip could be clicked through
+	// would not be blocking. Re-added on every rebuild because this function rebuilds the root overlay
+	// from scratch; a slot added once would silently vanish the next time a panel toggled.
+	if (BlockingOverlay.IsValid())
+	{
+		Root->AddSlot()[ BlockingOverlay.ToSharedRef() ];
+	}
+
 	RootHost->SetContent(Root);
+}
+
+void STheatreChipDock::SetBlockingOverlay(const TSharedPtr<SWidget>& InWidget)
+{
+	if (BlockingOverlay == InWidget)
+	{
+		return;
+	}
+	BlockingOverlay = InWidget;
+	RebuildLayout();
 }
 
 TSharedRef<SWidget> STheatreChipDock::BuildChipWidget(const FChipRecord& Chip)

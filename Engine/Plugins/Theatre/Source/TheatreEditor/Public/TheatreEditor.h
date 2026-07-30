@@ -80,6 +80,17 @@ private:
 	void MountMediaPanelOverlay();
 
 	/**
+	 * Swap the global GWarn for FTheatreFeedbackContext, so slow-task progress uses Theatre chrome.
+	 * Idempotent.
+	 *
+	 * Called from TryMountOutlinerOverlay rather than StartupModule: this module loads at
+	 * PostEngineInit, i.e. inside GEngineLoop.Init(), whereas the launcher registers the
+	 * viewport-service bus later in FTheatreMainWindow::Initialize(). Gating on that bus in
+	 * StartupModule is therefore always false, and the swap silently never happens.
+	 */
+	void InstallTheatreFeedbackContext();
+
+	/**
 	 * Build the standalone "Set Design | Shot Design" mode switch (STheatreToggleSwitch + its
 	 * OnSwitched mode-transition logic: EnterShotDesign/ExitShotDesign, the TheatreTimeline tab, and
 	 * SetAssetLibraryChipVisible). Single definition, used BOTH by BuildTheatreToolbar (the tab path)
@@ -138,6 +149,14 @@ private:
 	 */
 	TSharedPtr<ITheatreChipFactory> ChipFactory;
 
+	/**
+	 * Theatre-styled slow-task progress dialog, installed by swapping the global GWarn in StartupModule
+	 * and restored in ShutdownModule. Only created inside the Theatre shell. PreviousFeedbackContext is
+	 * whatever GWarn pointed at before us (normally UnrealEd's FFeedbackContextEditor); it is NOT owned.
+	 */
+	TUniquePtr<class FTheatreFeedbackContext> TheatreFeedbackContext;
+	FFeedbackContext* PreviousFeedbackContext = nullptr;
+
 	/** Panel content widgets kept so we can unregister them from the chip dock on shutdown. */
 	TSharedPtr<SWidget> OutlinerOverlayWidget;
 	TSharedPtr<SWidget> AssetLibraryPanelWidget;
@@ -159,6 +178,12 @@ private:
 	bool bTimelinePanelRegistered = false;
 	bool bOutlinerOverlayMounted = false;
 	int32 OutlinerOverlayPollFrames = 0;
+	/**
+	 * Frames TryAutoOpenScene has spent waiting for the viewport-service bus before giving up and
+	 * loading the stage anyway. Exists so the first (heaviest) stage load waits for the Theatre
+	 * progress dialog to be installed, without hanging forever outside the Theatre shell.
+	 */
+	int32 AutoOpenBusPollFrames = 0;
 
 	/**
 	 * Remembered open/collapsed state of each bottom drawer ACROSS mode switches.

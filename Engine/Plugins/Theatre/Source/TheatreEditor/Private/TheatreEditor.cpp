@@ -74,6 +74,7 @@
 #include "Widgets/STheatreIconToggleButton.h"
 #include "Widgets/STheatreToggleSwitch.h"
 #include "Widgets/STheatreViewportAgentChat.h"
+#include "TheatreFeedbackContext.h"
 #include "Widgets/STheatreMediaPanel.h"
 #include "Widgets/STheatreTimeline.h"
 #include "Widgets/Input/SMenuAnchor.h"
@@ -212,6 +213,10 @@ void FTheatreEditorModule::StartupModule()
 	// Registered before the panels so the very first chip-dock rebuild already finds it.
 	ChipFactory = MakeShared<FTheatreChipFactory>();
 	IModularFeatures::Get().RegisterModularFeature(ITheatreChipFactory::GetFeatureName(), ChipFactory.Get());
+
+	// NOTE: the Theatre-styled slow-task dialog is NOT installed here. It is installed from
+	// TryMountOutlinerOverlay, because the shell test it needs (the viewport-service bus) is not
+	// satisfiable this early - see InstallTheatreFeedbackContext.
 
 	// Register the Slate widget factories (asset library / timeline / agent chat / ...).
 	// Register() + Create() both happen inside this module, so they share the single
@@ -372,6 +377,10 @@ bool FTheatreEditorModule::TryMountOutlinerOverlay(float /*DeltaTime*/)
 	// SetTimelinePanelVisible flips bTimelinePanelRegistered.
 	MountMediaPanelOverlay();
 
+	// The bus is confirmed present by this point, which is the shell test the feedback-context swap
+	// needs and could not get in StartupModule.
+	InstallTheatreFeedbackContext();
+
 	// --- Set/Shot mode switch + Log button: always-on top-RIGHT viewport overlay --------------------
 	// The toolbar is NOT mounted in the standalone shell, so the switch AND the debug Log toggle are
 	// surfaced here as a viewport overlay so they are ALWAYS visible in BOTH modes. The wrapper FILLS
@@ -438,6 +447,31 @@ bool FTheatreEditorModule::TryMountOutlinerOverlay(float /*DeltaTime*/)
 	bOutlinerOverlayMounted = true;
 	UE_LOG(LogTemp, Log, TEXT("Theatre: registered Outliner + Asset Library chip-dock panels via bus."));
 	return false; // done - unregister ticker
+}
+
+void FTheatreEditorModule::InstallTheatreFeedbackContext()
+{
+	if (TheatreFeedbackContext.IsValid())
+	{
+		return; // idempotent - the mount path can be reached more than once
+	}
+
+	// Swap the global GWarn so slow tasks (USD stage loads, imports) show Theatre chrome instead of the
+	// stock grey editor popup. See FTheatreFeedbackContext for why GWarn is the only viable lever.
+	//
+	// WHY HERE AND NOT StartupModule: this module is LoadingPhase PostEngineInit, so StartupModule runs
+	// inside GEngineLoop.Init() - while the launcher only creates the chip dock and registers the
+	// viewport-service bus later, in FTheatreMainWindow::Initialize(). Gating on the bus at
+	// StartupModule therefore always failed and the swap silently never happened. This function is
+	// called from TryMountOutlinerOverlay, which polls until the bus genuinely exists.
+	//
+	// Consequence worth knowing: a slow task raised BEFORE the shell window exists still uses the stock
+	// dialog. That is the correct trade - there is no Theatre window to look like yet.
+	TheatreFeedbackContext = MakeUnique<FTheatreFeedbackContext>();
+	PreviousFeedbackContext = GWarn;
+	GWarn = TheatreFeedbackContext.Get();
+	UE_LOG(LogTemp, Display, TEXT("[progress] installed Theatre slow-task feedback context (replacing %s)"),
+		PreviousFeedbackContext ? TEXT("the editor default") : TEXT("nothing"));
 }
 
 void FTheatreEditorModule::MountMediaPanelOverlay()
@@ -762,6 +796,26 @@ bool FTheatreEditorModule::TryAutoOpenScene(float /*DeltaTime*/)
 		return true; // keep polling
 	}
 
+	// Hold the FIRST stage load until the Theatre progress dialog is installed. This load is the
+	// heaviest of the session (cold USD read + Nanite + DDC build), so it is precisely the one that
+	// must not run behind the stock grey dialog - and it used to, because this ticker only ever waited
+	// on the root window while the swap needs the viewport-service bus, which comes up separately.
+	if (!TheatreFeedbackContext.IsValid())
+	{
+		if (GetTheatreViewportService())
+		{
+			InstallTheatreFeedbackContext();
+		}
+		else if (++AutoOpenBusPollFrames <= 300)
+		{
+			// Bus not up yet. Keep waiting rather than loading behind the stock dialog - a few frames of
+			// delay is invisible next to the load itself.
+			return true;
+		}
+		// Budget exhausted: no chip-dock bus, so this is not the Theatre shell (the plugin is loaded in
+		// the stock editor). Fall through and open - the editor's own dialog is the correct one there.
+	}
+
 	const FString FileName = OpenFile();
 	UE_LOG(LogTemp, Log, TEXT("Theatre: auto-open scene attempt on shell ready: %s"), *FileName);
 	return false; // done - unregister ticker
@@ -786,6 +840,20 @@ void FTheatreEditorModule::OnMainFrameLoaded(TSharedPtr<SWindow> InRootWindow, b
 
 void FTheatreEditorModule::ShutdownModule()
 {
+	// Put GWarn back BEFORE destroying our context - the order matters. Destroying first would leave
+	// the global pointing at freed memory for the rest of teardown, and anything that logs a warning in
+	// that window would crash. Only restore if GWarn is still OURS: if something else swapped it after
+	// us, clobbering that would be worse than leaking the override.
+	if (TheatreFeedbackContext.IsValid())
+	{
+		if (GWarn == TheatreFeedbackContext.Get())
+		{
+			GWarn = PreviousFeedbackContext;
+		}
+		PreviousFeedbackContext = nullptr;
+		TheatreFeedbackContext.Reset();
+	}
+
 	// Unregister the panel tab spawners from the global tab manager (mirrors the
 	// nomad spawners registered in StartupModule).
 	if (FSlateApplication::IsInitialized())

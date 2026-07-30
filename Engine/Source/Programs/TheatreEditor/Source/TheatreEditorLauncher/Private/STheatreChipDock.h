@@ -82,6 +82,18 @@ public:
 	/** The dock's standard chrome gap (FloatPadding) - the spacing unit it separates floats by. */
 	float GetChromeGap() const;
 
+	/**
+	 * Mount a widget ABOVE everything the dock hosts - the viewport, every panel, and the edge strips.
+	 * Pass a null widget to clear it.
+	 *
+	 * Intended for a blocking dialog (the slow-task progress card). It is added as the LAST root-overlay
+	 * slot, so it is both drawn on top and - being hit-test visible - swallows mouse input to the whole
+	 * UI. That input blocking is the point: it replaces the modal window a dialog would otherwise need,
+	 * and without it the user could click a chip or the mode switch while the game thread is blocked
+	 * mid-load and re-enter work that is already running.
+	 */
+	void SetBlockingOverlay(const TSharedPtr<SWidget>& InWidget);
+
 	/** "Maximize"/restore a displacing panel (a larger slice) - used to prove collision-proofing. */
 	void SetPanelExpanded(FName Id, bool bExpanded);
 	bool IsPanelExpanded(FName Id) const;
@@ -179,6 +191,8 @@ private:
 
 	TSharedPtr<SWidget> Viewport;
 	TSharedPtr<SBox> RootHost; // holds the (re)built layout so we can swap it in place
+	/** Topmost blocking overlay, if any. Held so RebuildLayout can re-add it - see SetBlockingOverlay. */
+	TSharedPtr<SWidget> BlockingOverlay;
 
 	FSlateBrush TransparentStripBrush; // fully transparent edge strip (chips float on the viewport)
 	FSlateBrush PanelStripBrush;       // opaque rounded strip card for wrapped displacing panels

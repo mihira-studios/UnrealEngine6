@@ -35,6 +35,7 @@ public:
 	virtual float GetDockPanelEdgeExtent(FName Id) const override;
 	virtual float GetDockChromeGap() const override;
 	virtual float GetDockEdgeChromeExtent(ETheatreDockEdge Edge) const override;
+	virtual void SetDockBlockingOverlay(const TSharedPtr<SWidget>& InWidget) override;
 	virtual void RegisterActionChip(FName Id, const FText& Label, const FSlateBrush* Icon, ETheatreDockEdge ChipEdge,
 		int32 ChipOrder, float ChipWidth, float ChipHeight, FSimpleDelegate OnClicked) override;
 	virtual void SetPilotActor(AActor* InActor) override;
