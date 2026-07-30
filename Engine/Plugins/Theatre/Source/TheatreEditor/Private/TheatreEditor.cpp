@@ -306,7 +306,9 @@ bool FTheatreEditorModule::TryMountOutlinerOverlay(float /*DeltaTime*/)
 		Desc.bDisplaceViewport = false;
 		Desc.bWrapInStrip = false;                   // the card already paints its own rounded chrome
 		Desc.PanelSize = 0.f;                         // content self-sizes (fixed-width card)
-		Desc.bInitiallyOpen = true;                   // shown by default (matches the target chrome)
+		// Starts COLLAPSED so the shell opens on an unobstructed viewport; the bottom-left
+		// "Outliner (O)" restore button is the way back in (see MountMediaPanelOverlay).
+		Desc.bInitiallyOpen = false;
 		Desc.ToggleKey = FName("O");                  // the "(O)" the restore button advertises
 		ViewportService->RegisterDockPanel(Desc, OutlinerOverlayWidget.ToSharedRef());
 	}

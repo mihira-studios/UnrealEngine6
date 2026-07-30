@@ -180,7 +180,14 @@ TSharedRef<SAssetTileView> STheatreAssetLibrary::CreateAssetTileView()
 	return SNew(SAssetTileView)
 		.SelectionMode(ESelectionMode::Multi)
 		.ListItemsSource(&CurrentAssets)
-		.ItemAlignment(EListItemAlignment::LeftAligned)
+		// EvenlyDistributed, NOT LeftAligned. LeftAligned dumps the entire per-row remainder against the
+		// right edge as one dead block - and that remainder is whatever the panel width happens to leave
+		// after packing fixed 100-unit tiles, so it varies wildly with the display's logical width
+		// (3840 @ 200% = 1920 logical -> ~80 units wasted; 3840 @ 150% = 2560 logical -> ~20). Spreading
+		// it between the tiles instead keeps the grid reading as intentional at any width. Tile SIZE is
+		// untouched here, so the number of columns still tracks logical width - see the note in
+		// CreateAssetTileView's caller if that needs standardising too.
+		.ItemAlignment(EListItemAlignment::EvenlyDistributed)
 		.OnGenerateTile(this, &STheatreAssetLibrary::MakeTileViewWidget)
 		.OnContextMenuOpening(this, &STheatreAssetLibrary::CreateContextMenuWidget)
 		.OnSelectionChanged(this, &STheatreAssetLibrary::AssetSelectionChanged)

@@ -169,10 +169,11 @@ private:
 	 * Set*Visible(false) snapshots the live state here before unregistering, and Set*Visible(true)
 	 * feeds it back in as bInitiallyOpen.
 	 *
-	 * Both default to true so a FIRST entry into either mode matches the target chrome (panel open),
-	 * exactly as the hard-coded descriptors used to.
+	 * The Asset Library starts COLLAPSED (its drawer tab showing) so the shell opens on an unobstructed
+	 * viewport; the Timeline still starts open on first entry into Shot Design, where the tracks are the
+	 * point of the mode.
 	 */
-	bool bAssetLibraryPanelOpen = true;
+	bool bAssetLibraryPanelOpen = false;
 	bool bTimelinePanelOpen = true;
 
 	/** Track the delegate registration so we can clean up on shutdown */
