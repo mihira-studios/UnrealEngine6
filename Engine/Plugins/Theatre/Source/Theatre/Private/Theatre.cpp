@@ -2,6 +2,7 @@
 
 #include "Theatre.h"
 #include "HAL/IConsoleManager.h"
+#include "TheatreRecomposeHarness.h"	// measurement-only console commands
 #include "TheatreStatics.h"
 #include "IPythonScriptPlugin.h"
 #include "Interfaces/IPluginManager.h"
@@ -44,12 +45,52 @@ void FTheatreModule::StartupModule()
 		)
 	);
 
+	// --- MEASUREMENT ONLY: stage re-composition cost harness -----------------------------
+	// Same registration pattern as above. These only sequence existing UTheatreStatics calls
+	// and mark the log; the timings themselves are gated behind Theatre.Recompose.LogTimings.
+	MeasureRecomposeConsoleCmd = MakeShareable(
+		new FAutoConsoleCommand(
+			TEXT("Theatre.MeasureRecompose"),
+			TEXT("Measurement only. Enter/Exit Shot Design N times, one op per tick, for a repeatable capture. "
+				"Usage: Theatre.MeasureRecompose [StagePath] [Iterations] [SettleSeconds]. "
+				"StagePath defaults to the loaded USD stage actor's root layer. "
+				"Requires Theatre.Recompose.LogTimings 1 to emit numbers."),
+			FConsoleCommandWithArgsDelegate::CreateStatic(&TheatreRecomposeHarness::RunMeasureRecompose)
+		)
+	);
+
+	MeasureRecomposeDispatchConsoleCmd = MakeShareable(
+		new FAutoConsoleCommand(
+			TEXT("Theatre.MeasureRecompose.Dispatch"),
+			TEXT("Measurement only. One theatre_dispatch call on the same timer+transaction scaffold as "
+				"Enter/ExitShotDesign, for a controlled fast-vs-slow comparison. "
+				"Usage: Theatre.MeasureRecompose.Dispatch [-notransaction] <cmd> <arg|key=value>... "
+				"All args are sent as strings."),
+			FConsoleCommandWithArgsDelegate::CreateStatic(&TheatreRecomposeHarness::RunInstrumentedDispatch)
+		)
+	);
+
+	MeasureRecomposeSetTransformConsoleCmd = MakeShareable(
+		new FAutoConsoleCommand(
+			TEXT("Theatre.MeasureRecompose.SetTransform"),
+			TEXT("Measurement only. The known-FAST case (set_prim_transform, typed translate list) on the "
+				"same instrument as Enter/ExitShotDesign. "
+				"Usage: Theatre.MeasureRecompose.SetTransform [-notransaction] <PrimPath> <X> <Y> <Z> [StagePath]"),
+			FConsoleCommandWithArgsDelegate::CreateStatic(&TheatreRecomposeHarness::RunSetTransform)
+		)
+	);
+
 	ImportTheatrePythonModules();
 }
 
 void FTheatreModule::ShutdownModule()
 {
+	TheatreRecomposeHarness::CancelActiveRun();
+
 	TheatreExecutePythonConsoleCmd.Reset();
+	MeasureRecomposeConsoleCmd.Reset();
+	MeasureRecomposeDispatchConsoleCmd.Reset();
+	MeasureRecomposeSetTransformConsoleCmd.Reset();
 }
 
 void FTheatreModule::HandleTheatreExecutePythonCmd(const TArray<FString>& Args)

@@ -58,7 +58,9 @@
 #include "StatusBarSubsystem.h"
 #include "WidgetDrawerConfig.h"
 
+#include "HAL/IConsoleManager.h"
 #include "OutputLogModule.h"
+#include "Toolkits/FConsoleCommandExecutor.h"
 #include "OutputLogCreationParams.h"
 #include "Widgets/SWindow.h"
 
@@ -213,6 +215,42 @@ void FTheatreEditorModule::StartupModule()
 	// Registered before the panels so the very first chip-dock rebuild already finds it.
 	ChipFactory = MakeShared<FTheatreChipFactory>();
 	IModularFeatures::Get().RegisterModularFeature(ITheatreChipFactory::GetFeatureName(), ChipFactory.Get());
+
+	// --- Engine console command executor ("Cmd") --------------------------------------------------
+	// Without this, the Log window's console offers ONLY Python and Python (REPL), so every engine
+	// console command (Trace.Start, stat *, Theatre.MeasureRecompose, Theatre.TheatreExecutePythonCmd)
+	// is fed to the Python interpreter and comes back as a SyntaxError - which reads like the command
+	// not existing rather than like it went to the wrong executor.
+	//
+	// The reason is structural, not a missing config: UnrealEd registers the "Cmd" executor in
+	// FUnrealEdMisc::OnInit (UnrealEdMisc.cpp:305), which runs from EditorInit() - and the Theatre
+	// launcher deliberately never calls EditorInit(), so nothing ever registers it. PythonScriptPlugin
+	// registers its own executors from its module startup, which is why only those appear.
+	//
+	// Guarded by an actual capability check rather than a "are we in the shell" test: inside the stock
+	// editor UnrealEd has already registered one, and adding a second would put a duplicate "Cmd" in the
+	// dropdown. We only own (and therefore only unregister) the one we created.
+	{
+		bool bCmdExecutorPresent = false;
+		for (IConsoleCommandExecutor* Executor :
+			 IModularFeatures::Get().GetModularFeatureImplementations<IConsoleCommandExecutor>(
+				 IConsoleCommandExecutor::ModularFeatureName()))
+		{
+			if (Executor && Executor->GetName() == FConsoleCommandExecutor::StaticName())
+			{
+				bCmdExecutorPresent = true;
+				break;
+			}
+		}
+
+		if (!bCmdExecutorPresent)
+		{
+			ConsoleCmdExecutor = MakeUnique<FConsoleCommandExecutor>();
+			IModularFeatures::Get().RegisterModularFeature(
+				IConsoleCommandExecutor::ModularFeatureName(), ConsoleCmdExecutor.Get());
+			UE_LOG(LogTemp, Display, TEXT("[console] registered the engine 'Cmd' console executor (EditorInit is skipped in this shell)"));
+		}
+	}
 
 	// NOTE: the Theatre-styled slow-task dialog is NOT installed here. It is installed from
 	// TryMountOutlinerOverlay, because the shell test it needs (the viewport-service bus) is not
@@ -739,6 +777,14 @@ void FTheatreEditorModule::ToggleLogWindow()
 		.SupportsMaximize(true)
 		.SupportsMinimize(true);
 
+	// MakeOutputLogWidget ALREADY includes a console input box at the bottom - do NOT add another via
+	// MakeConsoleInputBox, which yields two identical inputs (tried and reverted).
+	//
+	// The console's executor (Cmd / Python / Python REPL) is picked from
+	// [OutputLog] PreferredCommandExecutor in GEditorPerProjectIni (SOutputLog.cpp:199, written back on
+	// change at :734). With PythonScriptPlugin loaded, Python wins by default, which silently feeds
+	// engine console commands to the Python interpreter as a SyntaxError. Theatre pins it to "Cmd" in
+	// Config/DefaultEditorPerProjectUserSettings.ini; the dropdown still switches it per-session.
 	Window->SetContent(OutputLogModule->MakeOutputLogWidget(FOutputLogCreationParams()));
 
 	// If the user closes the window via its own chrome, clear our handle so the next toggle recreates it.
@@ -840,6 +886,15 @@ void FTheatreEditorModule::OnMainFrameLoaded(TSharedPtr<SWindow> InRootWindow, b
 
 void FTheatreEditorModule::ShutdownModule()
 {
+	// Drop the "Cmd" console executor if WE registered it (see StartupModule). Unregister before the
+	// TUniquePtr releases it, or the modular-feature registry keeps a dangling pointer.
+	if (ConsoleCmdExecutor.IsValid())
+	{
+		IModularFeatures::Get().UnregisterModularFeature(
+			IConsoleCommandExecutor::ModularFeatureName(), ConsoleCmdExecutor.Get());
+		ConsoleCmdExecutor.Reset();
+	}
+
 	// Put GWarn back BEFORE destroying our context - the order matters. Destroying first would leave
 	// the global pointing at freed memory for the rest of teardown, and anything that logs a warning in
 	// that window would crash. Only restore if GWarn is still OURS: if something else swapped it after

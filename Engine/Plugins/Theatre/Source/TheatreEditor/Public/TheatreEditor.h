@@ -150,6 +150,14 @@ private:
 	TSharedPtr<ITheatreChipFactory> ChipFactory;
 
 	/**
+	 * The engine "Cmd" console executor, which this shell has to register itself: UnrealEd registers it
+	 * from FUnrealEdMisc::OnInit via EditorInit(), and the Theatre launcher deliberately skips
+	 * EditorInit. Null when something else already provided one (i.e. inside the stock editor), and we
+	 * only unregister what we created.
+	 */
+	TUniquePtr<class FConsoleCommandExecutor> ConsoleCmdExecutor;
+
+	/**
 	 * Theatre-styled slow-task progress dialog, installed by swapping the global GWarn in StartupModule
 	 * and restored in ShutdownModule. Only created inside the Theatre shell. PreviousFeedbackContext is
 	 * whatever GWarn pointed at before us (normally UnrealEd's FFeedbackContextEditor); it is NOT owned.
