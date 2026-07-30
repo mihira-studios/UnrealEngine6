@@ -14,6 +14,28 @@
 
 DEFINE_LOG_CATEGORY_STATIC(LogTheatreProgress, Log, All);
 
+/**
+ * Log a PHASE TIMELINE of every slow task: one line per phase transition, carrying how long the
+ * previous phase took.
+ *
+ * This exists because the expensive part of a USD re-compose is almost entirely silent. In a measured
+ * Enter Shot Design (~49s), the log accounted for only ~15s (asset-hash discards, AnimSequence
+ * compression, a failed ensure) and left a ~33s hole with no output at all. Unreal Insights would size
+ * that hole, but the headless TimingInsights.Export* commands are not reachable under -NoUI.
+ *
+ * The engine's own FScopedSlowTask scopes inside AUsdStageActor::HandleAccumulatedNotices ARE the
+ * phases we need to attribute ("Cleaning up old assets", "Cleaning up actors and components",
+ * "Regenerating ...") - and they all arrive here, because this context replaced GWarn. So the
+ * attribution falls out of instrumenting the dialog we already own: no Insights, no engine edits.
+ */
+static bool GTheatreLogProgressPhases = false;
+static FAutoConsoleVariableRef CVarTheatreLogProgressPhases(
+	TEXT("Theatre.Recompose.LogPhases"),
+	GTheatreLogProgressPhases,
+	TEXT("Log a timeline of slow-task phase transitions, with the duration of each phase. Use to attribute ")
+	TEXT("where a USD re-compose actually spends its time when the rebuild is otherwise silent."),
+	ECVF_Default);
+
 namespace
 {
 	/**
