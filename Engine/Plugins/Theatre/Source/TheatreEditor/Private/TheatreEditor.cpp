@@ -58,7 +58,9 @@
 #include "StatusBarSubsystem.h"
 #include "WidgetDrawerConfig.h"
 
+#include "HAL/IConsoleManager.h"
 #include "OutputLogModule.h"
+#include "Toolkits/FConsoleCommandExecutor.h"
 #include "OutputLogCreationParams.h"
 #include "Widgets/SWindow.h"
 
@@ -74,6 +76,7 @@
 #include "Widgets/STheatreIconToggleButton.h"
 #include "Widgets/STheatreToggleSwitch.h"
 #include "Widgets/STheatreViewportAgentChat.h"
+#include "TheatreFeedbackContext.h"
 #include "Widgets/STheatreMediaPanel.h"
 #include "Widgets/STheatreTimeline.h"
 #include "Widgets/Input/SMenuAnchor.h"
@@ -146,6 +149,7 @@ namespace
 		Desc.bWrapInStrip = true;
 		Desc.PanelSize = TheatreAssetLibraryStripHeight;  // bar HEIGHT (shared constant)
 		Desc.bInitiallyOpen = bInitiallyOpen;
+		Desc.ToggleKey = FName("Three");                  // the "press 3" the drawer tab advertises
 		return Desc;
 	}
 
@@ -185,6 +189,7 @@ namespace
 		// the Media Panel declares its own height and the dock declares its own gap.
 		Desc.ExtraOverflow = GetChromeGap() + STheatreMediaPanel::PanelHeight;
 		Desc.bInitiallyOpen = bInitiallyOpen;
+		Desc.ToggleKey = FName("Three");                   // same key as the Asset Library; never co-registered
 		return Desc;
 	}
 
@@ -210,6 +215,46 @@ void FTheatreEditorModule::StartupModule()
 	// Registered before the panels so the very first chip-dock rebuild already finds it.
 	ChipFactory = MakeShared<FTheatreChipFactory>();
 	IModularFeatures::Get().RegisterModularFeature(ITheatreChipFactory::GetFeatureName(), ChipFactory.Get());
+
+	// --- Engine console command executor ("Cmd") --------------------------------------------------
+	// Without this, the Log window's console offers ONLY Python and Python (REPL), so every engine
+	// console command (Trace.Start, stat *, Theatre.MeasureRecompose, Theatre.TheatreExecutePythonCmd)
+	// is fed to the Python interpreter and comes back as a SyntaxError - which reads like the command
+	// not existing rather than like it went to the wrong executor.
+	//
+	// The reason is structural, not a missing config: UnrealEd registers the "Cmd" executor in
+	// FUnrealEdMisc::OnInit (UnrealEdMisc.cpp:305), which runs from EditorInit() - and the Theatre
+	// launcher deliberately never calls EditorInit(), so nothing ever registers it. PythonScriptPlugin
+	// registers its own executors from its module startup, which is why only those appear.
+	//
+	// Guarded by an actual capability check rather than a "are we in the shell" test: inside the stock
+	// editor UnrealEd has already registered one, and adding a second would put a duplicate "Cmd" in the
+	// dropdown. We only own (and therefore only unregister) the one we created.
+	{
+		bool bCmdExecutorPresent = false;
+		for (IConsoleCommandExecutor* Executor :
+			 IModularFeatures::Get().GetModularFeatureImplementations<IConsoleCommandExecutor>(
+				 IConsoleCommandExecutor::ModularFeatureName()))
+		{
+			if (Executor && Executor->GetName() == FConsoleCommandExecutor::StaticName())
+			{
+				bCmdExecutorPresent = true;
+				break;
+			}
+		}
+
+		if (!bCmdExecutorPresent)
+		{
+			ConsoleCmdExecutor = MakeUnique<FConsoleCommandExecutor>();
+			IModularFeatures::Get().RegisterModularFeature(
+				IConsoleCommandExecutor::ModularFeatureName(), ConsoleCmdExecutor.Get());
+			UE_LOG(LogTemp, Display, TEXT("[console] registered the engine 'Cmd' console executor (EditorInit is skipped in this shell)"));
+		}
+	}
+
+	// NOTE: the Theatre-styled slow-task dialog is NOT installed here. It is installed from
+	// TryMountOutlinerOverlay, because the shell test it needs (the viewport-service bus) is not
+	// satisfiable this early - see InstallTheatreFeedbackContext.
 
 	// Register the Slate widget factories (asset library / timeline / agent chat / ...).
 	// Register() + Create() both happen inside this module, so they share the single
@@ -304,7 +349,10 @@ bool FTheatreEditorModule::TryMountOutlinerOverlay(float /*DeltaTime*/)
 		Desc.bDisplaceViewport = false;
 		Desc.bWrapInStrip = false;                   // the card already paints its own rounded chrome
 		Desc.PanelSize = 0.f;                         // content self-sizes (fixed-width card)
-		Desc.bInitiallyOpen = true;                   // shown by default (matches the target chrome)
+		// Starts COLLAPSED so the shell opens on an unobstructed viewport; the bottom-left
+		// "Outliner (O)" restore button is the way back in (see MountMediaPanelOverlay).
+		Desc.bInitiallyOpen = false;
+		Desc.ToggleKey = FName("O");                  // the "(O)" the restore button advertises
 		ViewportService->RegisterDockPanel(Desc, OutlinerOverlayWidget.ToSharedRef());
 	}
 
@@ -366,6 +414,10 @@ bool FTheatreEditorModule::TryMountOutlinerOverlay(float /*DeltaTime*/)
 	// currently showing. It starts Collapsed (Set Design is the default mode) and reveals itself when
 	// SetTimelinePanelVisible flips bTimelinePanelRegistered.
 	MountMediaPanelOverlay();
+
+	// The bus is confirmed present by this point, which is the shell test the feedback-context swap
+	// needs and could not get in StartupModule.
+	InstallTheatreFeedbackContext();
 
 	// --- Set/Shot mode switch + Log button: always-on top-RIGHT viewport overlay --------------------
 	// The toolbar is NOT mounted in the standalone shell, so the switch AND the debug Log toggle are
@@ -435,6 +487,31 @@ bool FTheatreEditorModule::TryMountOutlinerOverlay(float /*DeltaTime*/)
 	return false; // done - unregister ticker
 }
 
+void FTheatreEditorModule::InstallTheatreFeedbackContext()
+{
+	if (TheatreFeedbackContext.IsValid())
+	{
+		return; // idempotent - the mount path can be reached more than once
+	}
+
+	// Swap the global GWarn so slow tasks (USD stage loads, imports) show Theatre chrome instead of the
+	// stock grey editor popup. See FTheatreFeedbackContext for why GWarn is the only viable lever.
+	//
+	// WHY HERE AND NOT StartupModule: this module is LoadingPhase PostEngineInit, so StartupModule runs
+	// inside GEngineLoop.Init() - while the launcher only creates the chip dock and registers the
+	// viewport-service bus later, in FTheatreMainWindow::Initialize(). Gating on the bus at
+	// StartupModule therefore always failed and the swap silently never happened. This function is
+	// called from TryMountOutlinerOverlay, which polls until the bus genuinely exists.
+	//
+	// Consequence worth knowing: a slow task raised BEFORE the shell window exists still uses the stock
+	// dialog. That is the correct trade - there is no Theatre window to look like yet.
+	TheatreFeedbackContext = MakeUnique<FTheatreFeedbackContext>();
+	PreviousFeedbackContext = GWarn;
+	GWarn = TheatreFeedbackContext.Get();
+	UE_LOG(LogTemp, Display, TEXT("[progress] installed Theatre slow-task feedback context (replacing %s)"),
+		PreviousFeedbackContext ? TEXT("the editor default") : TEXT("nothing"));
+}
+
 void FTheatreEditorModule::MountMediaPanelOverlay()
 {
 	ITheatreViewportService* ViewportService = GetTheatreViewportService();
@@ -445,52 +522,121 @@ void FTheatreEditorModule::MountMediaPanelOverlay()
 
 	MediaPanelOverlayWidget = SNew(SBox)
 		// SelfHitTestInvisible: this box FILLS the viewport, so without it the empty area around the
-		// controls would swallow clicks meant for viewport navigation. The child keeps normal
+		// controls would swallow clicks meant for viewport navigation. The children keep normal
 		// hit-testing, so the controls themselves still receive input.
 		.Visibility(EVisibility::SelfHitTestInvisible)
 		.HAlign(HAlign_Left)
 		.VAlign(VAlign_Bottom)
 		.Padding_Lambda([]() -> FMargin
 		{
-			// Anchored ONE CHROME GAP above whatever currently occupies the bottom edge: the Timeline
-			// drawer while it is open, the collapsed drawer tab when it is not. Because the chip dock
-			// pins the Outliner column one gap above this panel in turn (via the Timeline descriptor's
-			// ExtraOverflow), all three - Timeline, Media Panel, Outliner - end up equidistant.
+			// Anchored ONE CHROME GAP above whatever currently occupies the bottom edge - the open
+			// Asset Library or Timeline drawer, or the collapsed drawer tab. Deliberately EDGE-based
+			// rather than keyed on the Timeline's Id: this row is present in BOTH modes now that it
+			// carries the Outliner restore button, so it must clear whichever drawer is registered.
 			//
-			// Re-queried every layout pass and never cached, so the panel tracks the drawer toggling
-			// with no explicit invalidation; the bus is re-fetched here too rather than captured,
-			// since it can go away during teardown.
+			// Because the chip dock in turn pins the Outliner column one gap above this row (via the
+			// Timeline descriptor's ExtraOverflow), Timeline -> row -> Outliner come out equidistant.
+			//
+			// Re-queried every layout pass and never cached, so the row tracks the drawer toggling with
+			// no explicit invalidation; the bus is re-fetched here rather than captured, since it can go
+			// away during teardown.
 			const float Gap = GetChromeGap();
 			float BottomOffset = TheatreDrawerTabHeight;
 			if (ITheatreViewportService* VS = GetTheatreViewportService())
 			{
-				const float TimelineExtent = VS->GetDockPanelEdgeExtent(FName("TheatreTimeline"));
-				if (TimelineExtent > 0.f)
+				const float Occupied = VS->GetDockEdgeChromeExtent(ETheatreDockEdge::Bottom);
+				if (Occupied > 0.f)
 				{
-					BottomOffset = TimelineExtent;
+					BottomOffset = Occupied;
 				}
 			}
-			// Left inset matches the gap the dock keeps its own floats off the window edge by, so the
-			// Media Panel's left edge lines up with the Outliner card above it.
+			// Left inset matches the gap the dock keeps its own floats off the window edge by, so this
+			// row's left edge lines up with the Outliner card above it.
 			return FMargin(Gap, 0.f, 0.f, BottomOffset + Gap);
 		})
 		[
-			SNew(SBox)
-			// Only in Shot Design, matching where the Timeline itself is registered. Collapsed (not
-			// Hidden) so it reserves no space in Set Design.
-			.Visibility_Lambda([this]()
-			{
-				return bTimelinePanelRegistered ? EVisibility::Visible : EVisibility::Collapsed;
-			})
+			// Bottom-left chrome ROW: [Outliner restore] [gap] [Media Panel]. Siblings in one
+			// SHorizontalBox rather than two independently-positioned overlays, which is what makes the
+			// "shift the Media Panel out when the restore button appears" behaviour fall out of layout
+			// instead of needing computed offsets. A Collapsed child is skipped entirely by SBoxPanel -
+			// INCLUDING its slot padding - so when either element is hidden the other closes up exactly.
+			SNew(SHorizontalBox)
+
+			// Restore button - shown ONLY while the Outliner is collapsed, and the only pointer-driven
+			// way back (the Outliner's own chip lives on the left strip, which is not built).
+			+ SHorizontalBox::Slot()
+			.AutoWidth()
+			.VAlign(VAlign_Bottom)
 			[
-				// Match the Outliner overlay card width so the two left-edge panels align.
-				SNew(STheatreMediaPanel)
-				.Width(TheatreOutlinerOverlayWidth)
+				SNew(SBox)
+				// Gap to the Media Panel lives HERE, on the wrapper's own padding, not on the slot:
+				// SHorizontalBox::FSlot::Padding is a plain argument, not an attribute, so it cannot be
+				// bound. On the wrapper it is bindable AND it disappears with the wrapper when Collapsed,
+				// which is exactly the behaviour needed.
+				.Padding_Lambda([]() { return FMargin(0.f, 0.f, GetChromeGap(), 0.f); })
+				.Visibility_Lambda([]()
+				{
+					// Visible only when the Outliner panel is closed. Re-read per layout pass so the
+					// button appears/disappears with the Hide button and the O key alike.
+					if (ITheatreViewportService* VS = GetTheatreViewportService())
+					{
+						return VS->IsDockPanelOpen(FName("TheatreOutliner")) ? EVisibility::Collapsed : EVisibility::Visible;
+					}
+					return EVisibility::Collapsed;
+				})
+				[
+					SNew(STheatreIconButton)
+					// NOT bFlat: MakeFlatButtonStyle leaves the resting state TRANSPARENT and only fills
+					// on hover, so a flat button cannot match a solid card. MakeRoundedButtonStyle paints
+					// DefaultBtnColor at rest (and derives its own hover/pressed tones from it), which is
+					// what makes this read as the same surface as the Media Panel beside it.
+					.bFlat(false)
+					.CornerRadius(FTheatreAppStyle::ToastBackgroundRadius)
+					.Width(0.f)                                  // auto-size to the label + icon
+					// Matches the Media Panel's height so the two sit on one baseline whenever both show.
+					.Height(STheatreMediaPanel::PanelHeight)
+					.Label(NSLOCTEXT("Theatre", "OutlinerRestore", "Outliner (O)"))
+					.Icon(FTheatreAppStyle::Get().GetBrush("Theatre.Icons.Scene"))  // same icon as the Outliner header
+					.IconSize(16.f)
+					// Same fill as the Media Panel's card (Theatre.Toast.Background is built from this
+					// exact colour token), so the two sit side by side as one continuous surface.
+					.DefaultBtnColor(FTheatreAppStyle::Get().GetColor("Theatre.Colours.ToastBackground"))
+					// Non-focusable, like every other control mounted over the viewport: a focus grab here
+					// would steal Slate keyboard focus and kill the viewport's F / P / gizmo shortcuts as
+					// well as the 3 and O panel shortcuts.
+					.IsFocusable(false)
+					.OnClicked_Lambda([]()
+					{
+						if (ITheatreViewportService* VS = GetTheatreViewportService())
+						{
+							VS->SetDockPanelOpen(FName("TheatreOutliner"), true);
+						}
+						return FReply::Handled();
+					})
+				]
+			]
+
+			+ SHorizontalBox::Slot()
+			.AutoWidth()
+			.VAlign(VAlign_Bottom)
+			[
+				SNew(SBox)
+				// Only in Shot Design, matching where the Timeline itself is registered. Collapsed (not
+				// Hidden) so it reserves no space in Set Design.
+				.Visibility_Lambda([this]()
+				{
+					return bTimelinePanelRegistered ? EVisibility::Visible : EVisibility::Collapsed;
+				})
+				[
+					// Match the Outliner overlay card width so the two left-edge panels align.
+					SNew(STheatreMediaPanel)
+					.Width(TheatreOutlinerOverlayWidth)
+				]
 			]
 		];
 
 	ViewportService->AddViewportOverlay(MediaPanelOverlayWidget.ToSharedRef());
-	UE_LOG(LogTemp, Display, TEXT("[media] mounted Media Panel overlay (bottom-left, drawer-anchored)"));
+	UE_LOG(LogTemp, Display, TEXT("[media] mounted bottom-left chrome row (Outliner restore + Media Panel), drawer-anchored"));
 }
 
 TSharedRef<SWidget> FTheatreEditorModule::BuildOutlinerOverlay()
@@ -631,6 +777,14 @@ void FTheatreEditorModule::ToggleLogWindow()
 		.SupportsMaximize(true)
 		.SupportsMinimize(true);
 
+	// MakeOutputLogWidget ALREADY includes a console input box at the bottom - do NOT add another via
+	// MakeConsoleInputBox, which yields two identical inputs (tried and reverted).
+	//
+	// The console's executor (Cmd / Python / Python REPL) is picked from
+	// [OutputLog] PreferredCommandExecutor in GEditorPerProjectIni (SOutputLog.cpp:199, written back on
+	// change at :734). With PythonScriptPlugin loaded, Python wins by default, which silently feeds
+	// engine console commands to the Python interpreter as a SyntaxError. Theatre pins it to "Cmd" in
+	// Config/DefaultEditorPerProjectUserSettings.ini; the dropdown still switches it per-session.
 	Window->SetContent(OutputLogModule->MakeOutputLogWidget(FOutputLogCreationParams()));
 
 	// If the user closes the window via its own chrome, clear our handle so the next toggle recreates it.
@@ -688,6 +842,26 @@ bool FTheatreEditorModule::TryAutoOpenScene(float /*DeltaTime*/)
 		return true; // keep polling
 	}
 
+	// Hold the FIRST stage load until the Theatre progress dialog is installed. This load is the
+	// heaviest of the session (cold USD read + Nanite + DDC build), so it is precisely the one that
+	// must not run behind the stock grey dialog - and it used to, because this ticker only ever waited
+	// on the root window while the swap needs the viewport-service bus, which comes up separately.
+	if (!TheatreFeedbackContext.IsValid())
+	{
+		if (GetTheatreViewportService())
+		{
+			InstallTheatreFeedbackContext();
+		}
+		else if (++AutoOpenBusPollFrames <= 300)
+		{
+			// Bus not up yet. Keep waiting rather than loading behind the stock dialog - a few frames of
+			// delay is invisible next to the load itself.
+			return true;
+		}
+		// Budget exhausted: no chip-dock bus, so this is not the Theatre shell (the plugin is loaded in
+		// the stock editor). Fall through and open - the editor's own dialog is the correct one there.
+	}
+
 	const FString FileName = OpenFile();
 	UE_LOG(LogTemp, Log, TEXT("Theatre: auto-open scene attempt on shell ready: %s"), *FileName);
 	return false; // done - unregister ticker
@@ -712,6 +886,29 @@ void FTheatreEditorModule::OnMainFrameLoaded(TSharedPtr<SWindow> InRootWindow, b
 
 void FTheatreEditorModule::ShutdownModule()
 {
+	// Drop the "Cmd" console executor if WE registered it (see StartupModule). Unregister before the
+	// TUniquePtr releases it, or the modular-feature registry keeps a dangling pointer.
+	if (ConsoleCmdExecutor.IsValid())
+	{
+		IModularFeatures::Get().UnregisterModularFeature(
+			IConsoleCommandExecutor::ModularFeatureName(), ConsoleCmdExecutor.Get());
+		ConsoleCmdExecutor.Reset();
+	}
+
+	// Put GWarn back BEFORE destroying our context - the order matters. Destroying first would leave
+	// the global pointing at freed memory for the rest of teardown, and anything that logs a warning in
+	// that window would crash. Only restore if GWarn is still OURS: if something else swapped it after
+	// us, clobbering that would be worse than leaking the override.
+	if (TheatreFeedbackContext.IsValid())
+	{
+		if (GWarn == TheatreFeedbackContext.Get())
+		{
+			GWarn = PreviousFeedbackContext;
+		}
+		PreviousFeedbackContext = nullptr;
+		TheatreFeedbackContext.Reset();
+	}
+
 	// Unregister the panel tab spawners from the global tab manager (mirrors the
 	// nomad spawners registered in StartupModule).
 	if (FSlateApplication::IsInitialized())

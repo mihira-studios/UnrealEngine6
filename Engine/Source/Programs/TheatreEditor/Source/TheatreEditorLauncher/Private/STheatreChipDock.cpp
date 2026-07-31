@@ -19,7 +19,7 @@ namespace
 	constexpr float StripPadding  = 8.f;
 	constexpr float ChipGap       = 6.f;
 	constexpr float PanelRadius   = 12.f;
-	constexpr float FloatPadding  = 16.f;
+	constexpr float FloatPadding  = 4.f;
 	constexpr float ExpandedFloor = 480.f; // maximized displace-slice floor (proves collision-proofing)
 
 	// Left strip (Outliner toggle + Save + W/E/R gizmo-mode chips) is not built; set to true to
@@ -211,34 +211,44 @@ bool STheatreChipDock::EdgeHasVisibleChips(ETheatreDockEdge Edge) const
 	});
 }
 
-bool STheatreChipDock::ToggleDrawerPanelOnEdge(ETheatreDockEdge InEdge)
+bool STheatreChipDock::ClaimsKey(const FKey& Key) const
 {
-	// First drawer panel registered on this edge wins. The Asset Library and Timeline are mutually
-	// exclusive by mode (only ever one bottom drawer registered at a time), so there is nothing to
-	// disambiguate in practice; if that ever changes, the lowest ChipOrder should win instead.
-	for (const FPanelRecord& Panel : Panels)
+	// Bare key only - a modified chord belongs to whatever command system owns it, not to a panel
+	// shortcut. Mirrors the guard in OnKeyDown so the viewport's deferral and our handling agree.
+	if (!Key.IsValid())
 	{
-		if (Panel.Desc.PanelEdge == InEdge && Panel.Desc.bDrawerChip && Panel.Content.IsValid())
-		{
-			const FName Id = Panel.Desc.Id;
-			SetPanelOpen(Id, !IsPanelOpen(Id));
-			return true;
-		}
+		return false;
 	}
-	return false;
+	return Panels.ContainsByPredicate([&Key](const FPanelRecord& R)
+	{
+		return !R.Desc.ToggleKey.IsNone() && FKey(R.Desc.ToggleKey) == Key;
+	});
 }
 
 FReply STheatreChipDock::OnKeyDown(const FGeometry& MyGeometry, const FKeyEvent& InKeyEvent)
 {
-	// "3" toggles the bottom drawer, matching the hint printed on the collapsed tab. This is reached
-	// by BUBBLE routing, so it deliberately fires only if no focused descendant claimed the key
-	// first - typing "3" into the Asset Library's search box still types a 3. The viewport itself
-	// explicitly declines this key (STheatreViewport::OnKeyDown) so it reaches us from there.
-	if (InKeyEvent.GetKey() == EKeys::Three && !InKeyEvent.IsControlDown() && !InKeyEvent.IsAltDown() && !InKeyEvent.IsCommandDown())
+	// Panel shortcuts, declared per panel as FTheatreDockPanelDesc::ToggleKey ("3" for the bottom
+	// drawer, "O" for the Outliner) so the launcher never hard-codes a plugin's panel Id or key.
+	//
+	// Reached by BUBBLE routing, so it deliberately fires only if no focused descendant claimed the key
+	// first - typing "3" into the Asset Library's search box still types a 3. The viewport explicitly
+	// defers keys we claim (STheatreViewport::SetKeyClaimSource) so they reach us from there too.
+	const FKey PressedKey = InKeyEvent.GetKey();
+	const bool bBareKey = !InKeyEvent.IsControlDown() && !InKeyEvent.IsAltDown() && !InKeyEvent.IsCommandDown();
+	if (bBareKey)
 	{
-		if (ToggleDrawerPanelOnEdge(ETheatreDockEdge::Bottom))
+		for (const FPanelRecord& Panel : Panels)
 		{
-			return FReply::Handled();
+			if (Panel.Desc.ToggleKey.IsNone() || !Panel.Content.IsValid())
+			{
+				continue;
+			}
+			if (FKey(Panel.Desc.ToggleKey) == PressedKey)
+			{
+				const FName Id = Panel.Desc.Id;
+				SetPanelOpen(Id, !IsPanelOpen(Id));
+				return FReply::Handled();
+			}
 		}
 	}
 
@@ -273,6 +283,23 @@ bool STheatreChipDock::IsPanelOpen(FName Id) const
 	return Panel && Panel->bOpen;
 }
 
+float STheatreChipDock::PanelExtent(const FPanelRecord& Panel) const
+{
+	// Must stay in lockstep with the sizing/padding BuildInterior applies to this same panel: the
+	// rendered thickness, plus the inset it keeps off its docking edge (zero for a flush drawer,
+	// which instead grows by DrawerFlushGain). Callers gate on open/valid/PanelSize before calling.
+	const ETheatreDockEdge Edge = Panel.Desc.PanelEdge;
+	const float Size = Panel.bExpanded ? FMath::Max(Panel.Desc.PanelSize * 2.f, ExpandedFloor) : Panel.Desc.PanelSize;
+
+	if (Panel.Desc.bDrawerChip)
+	{
+		return Size + DrawerFlushGain; // flush against the edge: no inset, grown by the dropped inset
+	}
+
+	const float Gutter = EdgeHasChips(Edge) ? (IsVerticalStrip(Edge) ? ChipGutterH : ChipGutterV) : 0.f;
+	return Size + Gutter + FloatPadding;
+}
+
 float STheatreChipDock::GetPanelEdgeExtent(FName Id) const
 {
 	const FPanelRecord* Panel = Panels.FindByPredicate([Id](const FPanelRecord& R) { return R.Desc.Id == Id; });
@@ -280,20 +307,41 @@ float STheatreChipDock::GetPanelEdgeExtent(FName Id) const
 	{
 		return 0.f;
 	}
+	return PanelExtent(*Panel);
+}
 
-	// Must stay in lockstep with the sizing/padding BuildInterior applies to this same panel: the
-	// rendered thickness, plus the inset it keeps off its docking edge (zero for a flush drawer,
-	// which instead grows by DrawerFlushGain).
-	const ETheatreDockEdge Edge = Panel->Desc.PanelEdge;
-	float Size = Panel->bExpanded ? FMath::Max(Panel->Desc.PanelSize * 2.f, ExpandedFloor) : Panel->Desc.PanelSize;
-
-	if (Panel->Desc.bDrawerChip)
+float STheatreChipDock::GetEdgeChromeExtent(ETheatreDockEdge Edge) const
+{
+	// Whichever panel is OPEN on this edge wins - the caller does not need to know which one that is,
+	// which is the point: bottom-anchored chrome should clear the Asset Library in Set Design and the
+	// Timeline in Shot Design without naming either.
+	for (const FPanelRecord& P : Panels)
 	{
-		return Size + DrawerFlushGain; // flush against the edge: no inset, grown by the dropped inset
+		if (P.bOpen && P.Content.IsValid() && P.Desc.PanelEdge == Edge && P.Desc.PanelSize > 0.f)
+		{
+			return PanelExtent(P);
+		}
 	}
 
-	const float Gutter = EdgeHasChips(Edge) ? (IsVerticalStrip(Edge) ? ChipGutterH : ChipGutterV) : 0.f;
-	return Size + Gutter + FloatPadding;
+	// Nothing open: the edge is occupied by its visible chip strip instead (e.g. a collapsed drawer
+	// tab). Report the deepest visible chip, since chips sit flush to the edge - so callers clear a
+	// collapsed tab rather than clipping its top edge. A drawer tab that auto-sizes on the measured
+	// axis (size 0) contributes nothing here; today only the perpendicular axis auto-sizes.
+	if (!EdgeHasVisibleChips(Edge))
+	{
+		return 0.f;
+	}
+
+	const bool bVertical = IsVerticalStrip(Edge);
+	float Deepest = 0.f;
+	for (const FChipRecord& C : Chips)
+	{
+		if (C.ChipEdge == Edge && IsChipVisible(C))
+		{
+			Deepest = FMath::Max(Deepest, bVertical ? C.Width : C.Height);
+		}
+	}
+	return Deepest;
 }
 
 float STheatreChipDock::GetChromeGap() const
@@ -391,7 +439,25 @@ void STheatreChipDock::RebuildLayout()
 	AddEdgeStrip(ETheatreDockEdge::Top,    HAlign_Fill,  VAlign_Top);
 	AddEdgeStrip(ETheatreDockEdge::Bottom, HAlign_Fill,  VAlign_Bottom);
 
+	// LAST slot, so it covers the strips too - a blocking dialog that a chip could be clicked through
+	// would not be blocking. Re-added on every rebuild because this function rebuilds the root overlay
+	// from scratch; a slot added once would silently vanish the next time a panel toggled.
+	if (BlockingOverlay.IsValid())
+	{
+		Root->AddSlot()[ BlockingOverlay.ToSharedRef() ];
+	}
+
 	RootHost->SetContent(Root);
+}
+
+void STheatreChipDock::SetBlockingOverlay(const TSharedPtr<SWidget>& InWidget)
+{
+	if (BlockingOverlay == InWidget)
+	{
+		return;
+	}
+	BlockingOverlay = InWidget;
+	RebuildLayout();
 }
 
 TSharedRef<SWidget> STheatreChipDock::BuildChipWidget(const FChipRecord& Chip)

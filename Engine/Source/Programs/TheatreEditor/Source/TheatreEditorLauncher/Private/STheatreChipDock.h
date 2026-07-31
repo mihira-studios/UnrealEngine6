@@ -67,8 +67,32 @@ public:
 	 */
 	float GetPanelEdgeExtent(FName Id) const;
 
+	/**
+	 * How deeply dock chrome currently occupies Edge, whatever that chrome happens to be: the open
+	 * panel docked there if any, otherwise the visible chip strip (e.g. a collapsed drawer tab). 0 if
+	 * the edge is empty.
+	 *
+	 * This is the query for anything that must sit ABOVE the bottom edge without caring which panel is
+	 * registered - the camera PIP has to clear the Asset Library in Set Design and the Timeline in Shot
+	 * Design, and neither it nor the dock should hard-code that mapping. Prefer this over
+	 * GetPanelEdgeExtent unless you specifically need one named panel.
+	 */
+	float GetEdgeChromeExtent(ETheatreDockEdge Edge) const;
+
 	/** The dock's standard chrome gap (FloatPadding) - the spacing unit it separates floats by. */
 	float GetChromeGap() const;
+
+	/**
+	 * Mount a widget ABOVE everything the dock hosts - the viewport, every panel, and the edge strips.
+	 * Pass a null widget to clear it.
+	 *
+	 * Intended for a blocking dialog (the slow-task progress card). It is added as the LAST root-overlay
+	 * slot, so it is both drawn on top and - being hit-test visible - swallows mouse input to the whole
+	 * UI. That input blocking is the point: it replaces the modal window a dialog would otherwise need,
+	 * and without it the user could click a chip or the mode switch while the game thread is blocked
+	 * mid-load and re-enter work that is already running.
+	 */
+	void SetBlockingOverlay(const TSharedPtr<SWidget>& InWidget);
 
 	/** "Maximize"/restore a displacing panel (a larger slice) - used to prove collision-proofing. */
 	void SetPanelExpanded(FName Id, bool bExpanded);
@@ -86,12 +110,11 @@ public:
 		TAttribute<bool> IsActive, FSimpleDelegate OnActivated, float Width = 44.f, float Height = 34.f);
 
 	/**
-	 * Toggle the drawer panel registered on InEdge, if any. Returns true if one was toggled.
-	 * Backs the "3" shortcut (see OnKeyDown) so the key follows whichever bottom panel the current
-	 * mode registered (Asset Library in Set Design, Timeline in Shot Design) with neither side
-	 * hard-coding an Id.
+	 * Whether any registered panel declares Key as its FTheatreDockPanelDesc::ToggleKey. Lets the
+	 * viewport DEFER those keys instead of letting SEditorViewport's command list swallow them, without
+	 * either side hard-coding which keys or which panels are involved.
 	 */
-	bool ToggleDrawerPanelOnEdge(ETheatreDockEdge InEdge);
+	bool ClaimsKey(const FKey& Key) const;
 
 	//~ Begin SWidget interface
 	virtual FReply OnKeyDown(const FGeometry& MyGeometry, const FKeyEvent& InKeyEvent) override;
@@ -143,6 +166,14 @@ private:
 	bool IsChipVisible(const FChipRecord& Chip) const;
 
 	/**
+	 * Rendered extent of a panel measured inward from its docking edge (inset + thickness). The single
+	 * definition shared by GetPanelEdgeExtent, GetEdgeChromeExtent and the reserve math, so those can
+	 * never disagree about where a panel's inner edge is. Caller must have verified the panel is open,
+	 * has content, and has a non-zero PanelSize.
+	 */
+	float PanelExtent(const FPanelRecord& Panel) const;
+
+	/**
 	 * Whether Edge has any chip REGISTERED. Deliberately ignores IsChipVisible, so the cross-panel
 	 * reserve/occupancy math (EdgeReserve / EdgeOccupancy, and the ChipGutter insets in
 	 * BuildInterior) stays CONSTANT while a bHideWhenOpen chip is transiently hidden. Without this
@@ -160,6 +191,8 @@ private:
 
 	TSharedPtr<SWidget> Viewport;
 	TSharedPtr<SBox> RootHost; // holds the (re)built layout so we can swap it in place
+	/** Topmost blocking overlay, if any. Held so RebuildLayout can re-add it - see SetBlockingOverlay. */
+	TSharedPtr<SWidget> BlockingOverlay;
 
 	FSlateBrush TransparentStripBrush; // fully transparent edge strip (chips float on the viewport)
 	FSlateBrush PanelStripBrush;       // opaque rounded strip card for wrapped displacing panels

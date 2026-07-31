@@ -66,7 +66,13 @@ public class TheatreEditor : ModuleRules
 				"StatusBar",
 				"MainFrame",
 				"HTTP",
-				"OutputLog"   // engine output-log widget (captures GLog) for the persistent Log chip
+				"OutputLog",  // engine output-log widget (captures GLog) for the persistent Log chip
+				// Needed by FTheatreFeedbackContext's Slate pump: it enqueues an EndFrame render command
+				// so the frame fence advances between ticks while the game thread is blocked in a slow
+				// task. Without that, the following renderer Sync() has nothing to wait on and the
+				// progress dialog can stop repainting mid-load.
+				"RHI",
+				"RenderCore"
 			}
 			);
 		

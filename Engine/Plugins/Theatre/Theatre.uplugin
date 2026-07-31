@@ -55,6 +55,11 @@
 			"Name": "TheatreAgentBridge",
 			"Type": "Editor",
 			"LoadingPhase": "PostEngineInit"
+		},
+		{
+			"Name": "TheatreMeshTranslator",
+			"Type": "Editor",
+			"LoadingPhase": "PostEngineInit"
 		}
 	],
 	"Plugins": [

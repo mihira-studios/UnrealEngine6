@@ -14,11 +14,55 @@
 #include "UsdWrappers/UsdStage.h"
 
 #include "Framework/Application/SlateApplication.h"
+#include "HAL/IConsoleManager.h"
+#include "HAL/PlatformTime.h"
 #include "Misc/ScopeLock.h"
 #include "Modules/ModuleManager.h"
 #include "ProfilingDebugging/CpuProfilerTrace.h"
 
+#include <atomic>
+
 DEFINE_LOG_CATEGORY(LogTheatreVm);
+
+// =====================================================================================
+// MEASUREMENT ONLY — notice-shape probe (off by default, no behavioural change).
+//
+// Answers "is the resync really at / , and how much does each notice batch carry?" for the
+// stage-recompose cost investigation. This module already owns the plugin's sole FUsdListener
+// (BindListener below), so the probe is free and plugin-local — no engine edit.
+//
+// Deliberate limits, per this module's ADR-05 (CollectObjectsChanged runs on ANY thread —
+// a TBB notice worker):
+//   * NO USD reads and NO store access from the collector. Only the notice's own plain data
+//     is touched: path strings, the FPrimChangeFlags bitfield and FSdfChangeListEntry::
+//     SubLayerChanges (USDListener.h:79-86 — all FString/bool, no pxr objects).
+//   * FFieldChange::OldValue/NewValue (UE::FVtValue) are NOT touched — stringifying a
+//     VtValue is a pxr call and has no business on a notice worker.
+//   * NO locks are added. UE_LOG is thread-safe; the sequence counter is a relaxed atomic.
+//   * NO prim counts here. A real per-resync-path prim count is a stage traversal, i.e.
+//     exactly the USD read ADR-05 forbids off the game thread. The game-thread drain
+//     (ApplyPending) logs the reconciler's own materialised node counts instead — see the
+//     probe there.
+// =====================================================================================
+static TAutoConsoleVariable<int32> CVarTheatreRecomposeLogNotices(
+	TEXT("Theatre.Recompose.LogNotices"),
+	0,
+	TEXT("Measurement only — off by default.\n")
+	TEXT("1 = log every USD notice batch seen by Theatre's listener (resync/info entry counts,\n")
+	TEXT("    an explicit root-resync boolean, sublayer add/remove identifiers) plus a\n")
+	TEXT("    game-thread drain summary, under LogTheatreVm at Log verbosity.\n")
+	TEXT("2 = additionally log the per-path change flags for the first paths of each batch."),
+	ECVF_Default);
+
+/** Max paths printed per list before truncating. The root-resync boolean is printed separately. */
+static constexpr int32 GTheatreRecomposeMaxLoggedPaths = 16;
+
+/** Monotonic batch id shared by the collector and drain probes so log lines can be ordered. */
+static uint64 TheatreRecomposeNextNoticeSeq()
+{
+	static std::atomic<uint64> Counter{0};
+	return Counter.fetch_add(1, std::memory_order_relaxed) + 1;
+}
 
 namespace TheatreVmSyncImpl
 {
@@ -94,6 +138,165 @@ namespace TheatreVmSyncImpl
 				FPendingChanges::AddRenameHintUnique(Delta.RenameHints, MoveTemp(OldPath), FString(NewPath));
 			}
 		}
+	}
+
+	// --- MEASUREMENT ONLY (Theatre.Recompose.LogNotices) -----------------------------------
+
+	/** Compact "A|B|C" of the set FPrimChangeFlags bits. Plain bitfield reads — no pxr, no locks. */
+	static FString PrimChangeFlagsToString(const UsdUtils::FPrimChangeFlags& F)
+	{
+		TArray<const TCHAR*, TInlineAllocator<8>> Set;
+		auto Add = [&Set](bool bBit, const TCHAR* Name)
+		{
+			if (bBit)
+			{
+				Set.Add(Name);
+			}
+		};
+
+		Add(F.bDidChangeIdentifier, TEXT("ChangeIdentifier"));
+		Add(F.bDidChangeResolvedPath, TEXT("ChangeResolvedPath"));
+		Add(F.bDidReplaceContent, TEXT("ReplaceContent"));
+		Add(F.bDidReloadContent, TEXT("ReloadContent"));
+		Add(F.bDidReorderChildren, TEXT("ReorderChildren"));
+		Add(F.bDidReorderProperties, TEXT("ReorderProperties"));
+		Add(F.bDidRename, TEXT("Rename"));
+		Add(F.bDidChangePrimVariantSets, TEXT("ChangeVariantSets"));
+		Add(F.bDidChangePrimInheritPaths, TEXT("ChangeInherits"));
+		Add(F.bDidChangePrimSpecializes, TEXT("ChangeSpecializes"));
+		Add(F.bDidChangePrimReferences, TEXT("ChangeReferences"));
+		Add(F.bDidChangeAttributeTimeSamples, TEXT("ChangeTimeSamples"));
+		Add(F.bDidChangeAttributeConnection, TEXT("ChangeConnection"));
+		Add(F.bDidChangeRelationshipTargets, TEXT("ChangeRelTargets"));
+		Add(F.bDidAddTarget, TEXT("AddTarget"));
+		Add(F.bDidRemoveTarget, TEXT("RemoveTarget"));
+		Add(F.bDidAddInertPrim, TEXT("AddInertPrim"));
+		Add(F.bDidAddNonInertPrim, TEXT("AddNonInertPrim"));
+		Add(F.bDidRemoveInertPrim, TEXT("RemoveInertPrim"));
+		Add(F.bDidRemoveNonInertPrim, TEXT("RemoveNonInertPrim"));
+		Add(F.bDidAddPropertyWithOnlyRequiredFields, TEXT("AddPropertyRequiredFields"));
+		Add(F.bDidAddProperty, TEXT("AddProperty"));
+		Add(F.bDidRemovePropertyWithOnlyRequiredFields, TEXT("RemovePropertyRequiredFields"));
+		Add(F.bDidRemoveProperty, TEXT("RemoveProperty"));
+
+		return Set.IsEmpty() ? FString(TEXT("<none>")) : FString::Join(Set, TEXT("|"));
+	}
+
+	static const TCHAR* SubLayerChangeTypeToString(UsdUtils::ESubLayerChangeType Type)
+	{
+		switch (Type)
+		{
+			case UsdUtils::SubLayerAdded: return TEXT("ADDED");
+			case UsdUtils::SubLayerRemoved: return TEXT("REMOVED");
+			case UsdUtils::SubLayerOffset: return TEXT("OFFSET");
+			default: return TEXT("<unknown>");
+		}
+	}
+
+	/**
+	 * Log the shape of one notice batch. ANY THREAD — reads only the notice's plain data
+	 * (path strings, flag bits, sublayer identifiers). No USD reads, no store access, no
+	 * locks; see the header comment on CVarTheatreRecomposeLogNotices.
+	 *
+	 * The root-resync boolean and all totals are computed over the FULL maps BEFORE the
+	 * path list is truncated, so the kill-shot answer ("is the resync at /?") can never be
+	 * lost to truncation.
+	 */
+	static void LogNoticeBatchShape(
+		int32 Verbosity,
+		uint64 Seq,
+		const UsdUtils::FObjectChangesByPath& InInfoChanges,
+		const UsdUtils::FObjectChangesByPath& InResyncChanges)
+	{
+		const double Timestamp = FPlatformTime::Seconds();
+
+		bool bRootResync = false;
+		int32 ResyncEntryCount = 0;
+		int32 SubLayerChangeCount = 0;
+		for (const TPair<FString, TArray<UsdUtils::FSdfChangeListEntry>>& Pair : InResyncChanges)
+		{
+			// Compare against the RAW key as well as the variant-stripped form the collector
+			// uses, and treat the empty key as pseudo-root: USDListener.cpp uses an empty path
+			// as the "layer added/removed" convention, which the collector already folds into
+			// bStageLevelReset.
+			const FString Stripped = StripVariantSelections(Pair.Key);
+			if (Pair.Key.IsEmpty() || Pair.Key == TEXT("/") || Stripped.IsEmpty() || Stripped == TEXT("/"))
+			{
+				bRootResync = true;
+			}
+			ResyncEntryCount += Pair.Value.Num();
+			for (const UsdUtils::FSdfChangeListEntry& Entry : Pair.Value)
+			{
+				SubLayerChangeCount += Entry.SubLayerChanges.Num();
+			}
+		}
+
+		int32 InfoEntryCount = 0;
+		for (const TPair<FString, TArray<UsdUtils::FSdfChangeListEntry>>& Pair : InInfoChanges)
+		{
+			InfoEntryCount += Pair.Value.Num();
+		}
+
+		UE_LOG(LogTheatreVm, Log,
+			TEXT("[notice seq=%llu t=%.6f thread=%s] resyncPaths=%d (entries=%d) infoPaths=%d (entries=%d) ")
+			TEXT("ROOT_RESYNC=%s subLayerChanges=%d"),
+			Seq, Timestamp, IsInGameThread() ? TEXT("game") : TEXT("worker"),
+			InResyncChanges.Num(), ResyncEntryCount, InInfoChanges.Num(), InfoEntryCount,
+			bRootResync ? TEXT("YES") : TEXT("no"), SubLayerChangeCount);
+
+		// Sublayer add/remove is the direct evidence for "root-layer-stack mutation": log every
+		// one of these unconditionally, they are few and they are the point.
+		for (const TPair<FString, TArray<UsdUtils::FSdfChangeListEntry>>& Pair : InResyncChanges)
+		{
+			for (const UsdUtils::FSdfChangeListEntry& Entry : Pair.Value)
+			{
+				for (const TPair<FString, UsdUtils::ESubLayerChangeType>& SubLayerChange : Entry.SubLayerChanges)
+				{
+					UE_LOG(LogTheatreVm, Log, TEXT("[notice seq=%llu]   sublayer %s on \"%s\": \"%s\""),
+						Seq, SubLayerChangeTypeToString(SubLayerChange.Value), *Pair.Key, *SubLayerChange.Key);
+				}
+			}
+		}
+
+		auto LogPathList = [Verbosity, Seq](
+			const TCHAR* Kind, const UsdUtils::FObjectChangesByPath& Changes)
+		{
+			int32 Logged = 0;
+			for (const TPair<FString, TArray<UsdUtils::FSdfChangeListEntry>>& Pair : Changes)
+			{
+				if (Logged >= GTheatreRecomposeMaxLoggedPaths)
+				{
+					UE_LOG(LogTheatreVm, Log, TEXT("[notice seq=%llu]   %s ... %d more path(s) not shown"),
+						Seq, Kind, Changes.Num() - Logged);
+					break;
+				}
+
+				if (Verbosity >= 2)
+				{
+					FString Flags;
+					for (const UsdUtils::FSdfChangeListEntry& Entry : Pair.Value)
+					{
+						if (!Flags.IsEmpty())
+						{
+							Flags += TEXT(" , ");
+						}
+						Flags += PrimChangeFlagsToString(Entry.Flags);
+					}
+					UE_LOG(LogTheatreVm, Log, TEXT("[notice seq=%llu]   %s[%d]=\"%s\" entries=%d flags=%s"),
+						Seq, Kind, Logged, *Pair.Key, Pair.Value.Num(), *Flags);
+				}
+				else
+				{
+					UE_LOG(LogTheatreVm, Log, TEXT("[notice seq=%llu]   %s[%d]=\"%s\" entries=%d"),
+						Seq, Kind, Logged, *Pair.Key, Pair.Value.Num());
+				}
+
+				++Logged;
+			}
+		};
+
+		LogPathList(TEXT("resync"), InResyncChanges);
+		LogPathList(TEXT("info"), InInfoChanges);
 	}
 
 	static const TCHAR* AttachStateToString(ETheatreVmAttachState State)
@@ -382,6 +585,14 @@ void FTheatreUsdStageSync::CollectObjectsChanged(
 {
 	using namespace TheatreVmSyncImpl;
 
+	// MEASUREMENT ONLY, off by default. Runs before collection so the log reflects the notice
+	// as it arrived, not the collector's already-normalised view. Any thread — plain-data reads
+	// only (ADR-05: no USD reads, no store access, no locks).
+	if (const int32 NoticeLogVerbosity = CVarTheatreRecomposeLogNotices.GetValueOnAnyThread())
+	{
+		LogNoticeBatchShape(NoticeLogVerbosity, TheatreRecomposeNextNoticeSeq(), InInfoChanges, InResyncChanges);
+	}
+
 	FPendingChanges Delta;
 
 	for (const TPair<FString, TArray<UsdUtils::FSdfChangeListEntry>>& Pair : InResyncChanges)
@@ -555,6 +766,38 @@ void FTheatreUsdStageSync::ApplyPending(FPendingChanges&& InPending, bool bInSta
 		TEXT("Drain: %d resync root(s), %d info change(s), %d rename hint(s), stageLevelReset=%d, stageDirty=%d"),
 		InPending.ResyncRoots.Num(), InPending.InfoChanges.Num(), InPending.RenameHints.Num(),
 		InPending.bStageLevelReset ? 1 : 0, bInStageDirty ? 1 : 0);
+
+	// MEASUREMENT ONLY (Theatre.Recompose.LogNotices), off by default. GAME THREAD — this is the
+	// only place a count is safe to report. Note precisely what is being counted: `vmNodes` is
+	// the number of nodes materialised in this store's FILTERED VM tree, NOT a raw USD prim
+	// count and NOT the engine's PrimsToUpdate set (which lives in AUsdStageActor and cannot be
+	// read from here without an engine edit). It is a stable, cheap proxy for "how much of the
+	// stage this drain is reconciling"; for the authoritative per-phase prim counts read
+	// AUsdStageActor's own slow-task frame counts / the Insights scopes instead.
+	if (CVarTheatreRecomposeLogNotices.GetValueOnGameThread())
+	{
+		const int32 ResyncRootCount = InPending.ResyncRoots.Num();
+		int32 Shown = 0;
+		FString Roots;
+		for (const FString& Root : InPending.ResyncRoots)
+		{
+			if (Shown >= GTheatreRecomposeMaxLoggedPaths)
+			{
+				Roots += FString::Printf(TEXT(" ...+%d"), ResyncRootCount - Shown);
+				break;
+			}
+			Roots += FString::Printf(TEXT(" \"%s\""), *Root);
+			++Shown;
+		}
+
+		UE_LOG(LogTheatreVm, Log,
+			TEXT("[drain seq=%llu t=%.6f] resyncRoots=%d infoChanges=%d renameHints=%d ")
+			TEXT("STAGE_LEVEL_RESET=%s stageDirty=%d vmNodes=%d roots:%s"),
+			TheatreRecomposeNextNoticeSeq(), FPlatformTime::Seconds(),
+			ResyncRootCount, InPending.InfoChanges.Num(), InPending.RenameHints.Num(),
+			InPending.bStageLevelReset ? TEXT("YES") : TEXT("no"), bInStageDirty ? 1 : 0,
+			Tree.Nodes.Num(), Roots.IsEmpty() ? TEXT(" <none>") : *Roots);
+	}
 
 	// Re-resolve the stage from the actor (ADR-05 drain step 3).
 	AUsdStageActor* Actor = StageActorPtr.Get();

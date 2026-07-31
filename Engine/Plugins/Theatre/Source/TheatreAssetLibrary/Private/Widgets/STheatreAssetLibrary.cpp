@@ -27,6 +27,19 @@
 #define LOCTEXT_NAMESPACE "TheatreAssetLibrary"
 
 
+namespace
+{
+	/**
+	 * Target tile width in Slate units - the ONE knob for the whole grid. Tiles render within a few
+	 * percent of this; the exact width is derived per layout pass so a row always divides the panel
+	 * evenly (see SAssetTileView::GetResponsiveTileWidth).
+	 */
+	constexpr float AssetTileIdealWidth = 100.f;
+
+	/** Tile aspect (height/width), preserved as the derived width flexes so tiles never distort. */
+	constexpr float AssetTileAspect = 1.1f;   // the original fixed 110 x 100
+}
+
 /*
  *Tile view class for the asset library
  */
@@ -34,6 +47,43 @@ class SAssetTileView : public STileView<TSharedPtr<FTheatreAsset>>
 {
 public:
 	virtual bool SupportsKeyboardFocus() const override { return true; }
+
+	/**
+	 * RESPONSIVE tile width: choose the column count closest to AssetTileIdealWidth, then divide the
+	 * panel exactly by it, so every row fills the full width instead of leaving a remainder. Tile size
+	 * varies by a few percent between displays; the column count still follows available width.
+	 *
+	 * Reads PanelGeometryLastTick (the ITEM PANEL, protected on STableViewBase - which is why this has
+	 * to live on a subclass) rather than this widget's own geometry: that is the exact rectangle
+	 * GetNumItemsPerLine divides, so it already excludes the scrollbar and there is no allowance to
+	 * guess at. Guessing was the alternative, and it would silently drop a column whenever the guess
+	 * was low.
+	 */
+	float GetResponsiveTileWidth() const
+	{
+		const float Available = PanelGeometryLastTick.GetLocalSize().X;
+
+		// Before the first tick, or too narrow to fit even one ideal tile: fall back to the ideal so the
+		// grid is never built against a zero width.
+		if (Available < AssetTileIdealWidth)
+		{
+			return AssetTileIdealWidth;
+		}
+
+		const int32 Columns = FMath::Max(1, FMath::RoundToInt(Available / AssetTileIdealWidth));
+
+		// FLOOR, not the raw quotient: GetNumItemsPerLine does FloorToInt(Available / ItemWidth), so a
+		// width even a hair above Available/Columns fits one FEWER column and reintroduces exactly the
+		// dead margin this is meant to remove. Flooring leaves at most (Columns - 1) sub-unit slack,
+		// which ItemAlignment spreads invisibly between tiles.
+		return FMath::FloorToFloat(Available / Columns);
+	}
+
+	/** Height derived from the responsive width so the tile keeps its authored proportions. */
+	float GetResponsiveTileHeight() const
+	{
+		return FMath::FloorToFloat(GetResponsiveTileWidth() * AssetTileAspect);
+	}
 };
 
 STheatreAssetLibrary::~STheatreAssetLibrary()
@@ -180,12 +230,30 @@ TSharedRef<SAssetTileView> STheatreAssetLibrary::CreateAssetTileView()
 	return SNew(SAssetTileView)
 		.SelectionMode(ESelectionMode::Multi)
 		.ListItemsSource(&CurrentAssets)
-		.ItemAlignment(EListItemAlignment::LeftAligned)
+		// EvenlyDistributed, NOT LeftAligned. LeftAligned dumps the whole per-row remainder against the
+		// right edge as one dead block. With the responsive width below the remainder is now sub-unit
+		// rather than ~80 units, but spreading even that is still the right default - and it keeps the
+		// grid correct if the width ever falls back to the fixed ideal.
+		.ItemAlignment(EListItemAlignment::EvenlyDistributed)
 		.OnGenerateTile(this, &STheatreAssetLibrary::MakeTileViewWidget)
 		.OnContextMenuOpening(this, &STheatreAssetLibrary::CreateContextMenuWidget)
 		.OnSelectionChanged(this, &STheatreAssetLibrary::AssetSelectionChanged)
-		.ItemHeight(110.f)
-		.ItemWidth(100.f)
+		// Tile size is DERIVED per layout pass from the panel width (see
+		// SAssetTileView::GetResponsiveTileWidth) so a row always divides the panel exactly - no dead
+		// margin at any display scale. AssetTileIdealWidth is the only number to tune.
+		//
+		// Both lambdas look the view up through AssetTileView rather than capturing it: the attributes
+		// are declared here, DURING the view's own construction, so there is nothing to capture yet.
+		// Deferring the lookup to layout time - by which point Construct has assigned AssetTileView -
+		// is what breaks that cycle. The IsValid guard covers the window before that assignment.
+		.ItemWidth_Lambda([this]()
+		{
+			return AssetTileView.IsValid() ? AssetTileView->GetResponsiveTileWidth() : AssetTileIdealWidth;
+		})
+		.ItemHeight_Lambda([this]()
+		{
+			return AssetTileView.IsValid() ? AssetTileView->GetResponsiveTileHeight() : AssetTileIdealWidth * AssetTileAspect;
+		})
 		.ScrollbarVisibility(EVisibility::Visible);
 }
 

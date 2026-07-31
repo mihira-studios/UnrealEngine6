@@ -111,6 +111,22 @@ struct FTheatreDockPanelDesc
 
 	/** Open on registration (matches the target chrome, which shows both panels open). */
 	bool bInitiallyOpen = false;
+
+	/**
+	 * Keyboard key that toggles this panel open/closed, as an FKey NAME (e.g. "Three", "O").
+	 * NAME_None for no shortcut.
+	 *
+	 * Passed as an FName rather than an FKey so this cross-boundary header stays free of an InputCore
+	 * dependency; the launcher reconstructs FKey(ToggleKey) to compare. The chip dock handles it during
+	 * BUBBLE key routing, so a focused text field (e.g. the Asset Library search box) still consumes
+	 * the key first and typing is never hijacked.
+	 *
+	 * Two panels may share a key when they are mutually exclusive by mode (the Asset Library and the
+	 * Timeline both use "Three"); only one is registered at a time, so there is nothing to disambiguate.
+	 * If any panel's shortcut is advertised in its UI ("press 3", "Outliner (O)"), it must be set here
+	 * or the label is a lie.
+	 */
+	FName ToggleKey;
 };
 
 /**
@@ -224,6 +240,30 @@ public:
 	 * no chip-dock is present.
 	 */
 	virtual float GetDockChromeGap() const = 0;
+
+	/**
+	 * How deeply dock chrome currently occupies Edge, whatever that chrome happens to be: the open
+	 * panel docked there if any, otherwise the visible chip strip (e.g. a collapsed drawer tab). 0 if
+	 * the edge is empty or no chip-dock is present.
+	 *
+	 * Prefer this over GetDockPanelEdgeExtent for chrome that must clear the edge WITHOUT caring which
+	 * panel is registered - the bottom-left control row has to sit above the Asset Library in Set
+	 * Design and the Timeline in Shot Design, and should not encode that mapping. Also reports a
+	 * COLLAPSED drawer tab, so callers clear the tab instead of clipping its top edge.
+	 */
+	virtual float GetDockEdgeChromeExtent(ETheatreDockEdge Edge) const = 0;
+
+	/**
+	 * Mount a widget above EVERYTHING the chip dock hosts - viewport, panels and edge strips - or pass
+	 * a null widget to clear it. Being topmost and hit-test visible, it also swallows mouse input to the
+	 * whole UI.
+	 *
+	 * This is how a blocking in-window dialog is shown without a modal window: it is what the Theatre
+	 * slow-task progress card uses. The input blocking matters as much as the z-order - while the game
+	 * thread is blocked mid-load, a click reaching a chip or the mode switch could re-enter work that is
+	 * already running. No-op if no chip-dock is present.
+	 */
+	virtual void SetDockBlockingOverlay(const TSharedPtr<SWidget>& InWidget) = 0;
 
 	/**
 	 * Register a momentary ACTION chip on an edge strip that fires OnClicked when pressed (no

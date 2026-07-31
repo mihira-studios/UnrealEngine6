@@ -141,9 +141,16 @@ void FTheatreAppStyle::Initialize()
 		new FSlateRoundedBoxBrush(FLinearColor(FColor::FromHex("#232B3D")), 5.f)	// Baahubali_Previz_v07 Asset Library card tone (nested surface on the void)
 	);
 
+	// Floating-overlay card tone, shared by the toast and the Media Panel. Exported as a COLOUR token
+	// as well as a brush so chrome that needs the same fill but cannot use a brush - e.g. an
+	// STheatreIconButton, which takes an FLinearColor and builds its own rounded style - matches it
+	// exactly instead of restating the hex. Radius is ToastBackgroundRadius, likewise shared.
+	const FLinearColor ToastBackground = FLinearColor(FColor::FromHex("#101119")).CopyWithNewOpacity(0.93f);
+	StyleSet->Set("Theatre.Colours.ToastBackground", ToastBackground);
+
 	StyleSet->Set(
 		"Theatre.Toast.Background",
-		new FSlateRoundedBoxBrush(FLinearColor(FColor::FromHex("#101119")).CopyWithNewOpacity(0.93f), 12.f)
+		new FSlateRoundedBoxBrush(ToastBackground, FTheatreAppStyle::ToastBackgroundRadius)
 	);
 
 	// Rounded background for the whole floating left overlay (Outliner + Details column),
@@ -484,6 +491,21 @@ void FTheatreAppStyle::Initialize()
 	StyleSet->Set("Theatre.Font.Label", FCoreStyle::GetDefaultFontStyle("Bold", 10));
 	StyleSet->Set("Theatre.Font.Body", FCoreStyle::GetDefaultFontStyle("Regular", 9));
 	StyleSet->Set("Theatre.Font.Small", FCoreStyle::GetDefaultFontStyle("Regular", 8));
+
+	// Dimming scrim behind a blocking in-window dialog (the slow-task progress card). Translucent
+	// rather than opaque so the viewport stays readable underneath - it signals "busy", it is not a
+	// curtain. Flat, not rounded: it covers the whole window.
+	StyleSet->Set(
+		"Theatre.Progress.Scrim",
+		new FSlateColorBrush(FLinearColor(0.f, 0.f, 0.f, 0.55f))
+	);
+
+	// NOTE: a "Theatre.Window.Borderless" FWindowStyle was tried here so the progress dialog could be a
+	// rounded top-level window. It was removed as unreachable: nulling the window's own brushes is not
+	// enough, because the window SURFACE stays rectangular unless the window is per-pixel transparent -
+	// and that path is compiled out of this engine build (SlateRHIRenderer.cpp guards it with
+	// `#if ALPHA_BLENDED_WINDOWS`, which is referenced but never defined). Rounded floating chrome has
+	// to be an in-window overlay; see FTheatreFeedbackContext.
 
 	// ── Merged from the retired FTheatreUsdEditorStyle ───────────────
 

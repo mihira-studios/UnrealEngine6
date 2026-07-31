@@ -8,6 +8,7 @@
 class AActor;
 class SWidget;
 class STheatreViewport;
+class STheatreChipDock;
 class FTheatreViewportClient;
 class UObject;
 
@@ -30,9 +31,14 @@ class UObject;
 class FTheatrePipController
 {
 public:
-	/** Subscribe to selection + pilot-change and reconcile once. InMainClient is the primary view. */
+	/**
+	 * Subscribe to selection + pilot-change and reconcile once. InMainClient is the primary view.
+	 * InChipDock is used only to keep the inset clear of whatever the bottom edge is showing (see
+	 * MountPip); held weakly, and the inset falls back to a plain corner margin without it.
+	 */
 	void Initialize(const TSharedRef<STheatreViewport>& InMainViewport,
-		const TSharedRef<FTheatreViewportClient>& InMainClient);
+		const TSharedRef<FTheatreViewportClient>& InMainClient,
+		const TSharedPtr<STheatreChipDock>& InChipDock);
 
 	/** Unsubscribe and tear down any mounted inset. Safe to call more than once. */
 	void Shutdown();
@@ -52,6 +58,8 @@ private:
 
 	TWeakPtr<STheatreViewport> MainViewport;
 	TWeakPtr<FTheatreViewportClient> MainClient;
+	/** Read each layout pass to keep the inset above the bottom drawer; never owned. */
+	TWeakPtr<STheatreChipDock> ChipDock;
 
 	FDelegateHandle SelectionChangedHandle;
 	FDelegateHandle PilotChangedHandle;

@@ -64,6 +64,16 @@ public:
 	FOnTheatreSelectionChanged OnTheatreSelectionChanged;
 
 protected:
+	/**
+	 * Collapses the Outliner chip-dock panel (this card plus the Details panel it shares that panel
+	 * with) via the ITheatreViewportService bus. Bound to the header's "Hide" button.
+	 *
+	 * While collapsed the only way back is the bottom-left "Outliner (O)" restore button mounted by
+	 * FTheatreEditorModule, or the O key - this panel's own chip lives on the left strip, which is not
+	 * built. The panel Id is hardcoded to match MakeOutliner's descriptor in TheatreEditor.cpp.
+	 */
+	FReply OnHideClicked();
+
 	void SetupStageActorDelegates();
 	void ClearStageActorDelegates();
 

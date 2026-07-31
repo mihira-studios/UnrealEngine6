@@ -20,4 +20,11 @@ private:
 	void ImportTheatrePythonModules();
 	
 	TSharedPtr<class FAutoConsoleCommand> TheatreExecutePythonConsoleCmd;
+
+	// MEASUREMENT ONLY (stage re-composition cost spike). Handlers live in
+	// Private/TheatreRecomposeHarness.cpp; all logging is gated behind
+	// Theatre.Recompose.LogTimings / Theatre.Recompose.LogNotices, both default 0.
+	TSharedPtr<class FAutoConsoleCommand> MeasureRecomposeConsoleCmd;
+	TSharedPtr<class FAutoConsoleCommand> MeasureRecomposeDispatchConsoleCmd;
+	TSharedPtr<class FAutoConsoleCommand> MeasureRecomposeSetTransformConsoleCmd;
 };

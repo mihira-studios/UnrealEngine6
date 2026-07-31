@@ -36,6 +36,7 @@
 #include "TimelineObjects/TheatreScene.h"
 #include "TimelineObjects/TheatreShots.h"
 #include "EngineUtils.h"
+#include "TheatreRecomposeMetrics.h"	// measurement only — gated by Theatre.Recompose.LogTimings
 
 
 FString UTheatreStatics::TheatreExecutePythonCmd(const FString& PythonCmd, const TArray<FPythonArg>& Args, const TMap<FString, FPythonArg>& KeyArgs)
@@ -100,14 +101,23 @@ void UTheatreStatics::AddAssetToStage(const AUsdStageActor* Stage, const FString
 	// The Stage->Modify() below is belt-and-suspenders: it records the actor into the transaction so the
 	// entry is non-empty and the drop is a single, clean undo step (HandleAccumulatedNotices itself also
 	// calls Modify() during the drain, so this is consistent with the engine's own flow).
-	FScopedTransaction Transaction(NSLOCTEXT("Theatre", "TheatreAddAssetToStage", "Add Asset to Stage"));
-	if (AUsdStageActor* MutableStage = const_cast<AUsdStageActor*>(Stage))
+	//
+	// MEASUREMENT (Theatre.Recompose.LogTimings): the timer is declared OUTSIDE the block that
+	// owns the transaction so its destructor runs strictly after the transaction's — the notice
+	// drain (HandleAccumulatedNotices) happens in the transaction dtor, so a timer that closed
+	// any earlier would report only the Python authoring time. See TheatreRecomposeMetrics.h.
+	FTheatreScopedRecomposeTimer RecomposeTimer(TEXT("AddAssetToStage"), AssetName);
 	{
-		MutableStage->Modify();
-	}
+		FScopedTransaction Transaction(NSLOCTEXT("Theatre", "TheatreAddAssetToStage", "Add Asset to Stage"));
+		if (AUsdStageActor* MutableStage = const_cast<AUsdStageActor*>(Stage))
+		{
+			MutableStage->Modify();
+		}
 
-	// Execute the python command
-	TheatreExecutePythonCmd(TEXT("add_asset"), Args, TMap<FString, FPythonArg>());
+		// Execute the python command
+		TheatreExecutePythonCmd(TEXT("add_asset"), Args, TMap<FString, FPythonArg>());
+		RecomposeTimer.MarkAuthoringDone();
+	}	// transaction destructs here -> PreTransactionFinalized -> HandleAccumulatedNotices
 }
 
 void UTheatreStatics::AddCameraToStage(const AUsdStageActor* Stage, FVector Location, FRotator Rotation)
@@ -902,13 +912,19 @@ void UTheatreStatics::EnterShotDesign(const FString& StagePath)
 	
 	if (!Stage) return;
 	
-	FScopedTransaction Transaction(NSLOCTEXT("Theatre", "TheatreEnterShotDesign", "Enter Shot Design"));
-	if (AUsdStageActor* MutableStage = const_cast<AUsdStageActor*>(Stage))
+	// MEASUREMENT (Theatre.Recompose.LogTimings) — timer outlives the transaction on purpose;
+	// the asset rebuild runs in the transaction's destructor. See TheatreRecomposeMetrics.h.
+	FTheatreScopedRecomposeTimer RecomposeTimer(TEXT("EnterShotDesign"), StagePath);
 	{
-		MutableStage->Modify();
-	}
-	
-	TheatreExecutePythonCmd(TEXT("enter_shot_design"), Args, TMap<FString, FPythonArg>());
+		FScopedTransaction Transaction(NSLOCTEXT("Theatre", "TheatreEnterShotDesign", "Enter Shot Design"));
+		if (AUsdStageActor* MutableStage = const_cast<AUsdStageActor*>(Stage))
+		{
+			MutableStage->Modify();
+		}
+
+		TheatreExecutePythonCmd(TEXT("enter_shot_design"), Args, TMap<FString, FPythonArg>());
+		RecomposeTimer.MarkAuthoringDone();
+	}	// transaction destructs here -> PreTransactionFinalized -> HandleAccumulatedNotices
 }
 
 void UTheatreStatics::ExitShotDesign(const FString& StagePath)
@@ -927,13 +943,18 @@ void UTheatreStatics::ExitShotDesign(const FString& StagePath)
 	
 	if (!Stage) return;
 	
-	FScopedTransaction Transaction(NSLOCTEXT("Theatre", "TheatreExitShotDesign", "Exit Shot Design"));
-	if (AUsdStageActor* MutableStage = const_cast<AUsdStageActor*>(Stage))
+	// MEASUREMENT (Theatre.Recompose.LogTimings) — see EnterShotDesign / TheatreRecomposeMetrics.h.
+	FTheatreScopedRecomposeTimer RecomposeTimer(TEXT("ExitShotDesign"), StagePath);
 	{
-		MutableStage->Modify();
-	}
-	
-	TheatreExecutePythonCmd(TEXT("exit_shot_design"), Args, TMap<FString, FPythonArg>());
+		FScopedTransaction Transaction(NSLOCTEXT("Theatre", "TheatreExitShotDesign", "Exit Shot Design"));
+		if (AUsdStageActor* MutableStage = const_cast<AUsdStageActor*>(Stage))
+		{
+			MutableStage->Modify();
+		}
+
+		TheatreExecutePythonCmd(TEXT("exit_shot_design"), Args, TMap<FString, FPythonArg>());
+		RecomposeTimer.MarkAuthoringDone();
+	}	// transaction destructs here -> PreTransactionFinalized -> HandleAccumulatedNotices
 }
 
 void UTheatreStatics::AddShotClip(const FString& SceneRootPath, const FString& ShotName, float MasterStart, float ShotStart, float ShotEnd)
@@ -964,13 +985,19 @@ void UTheatreStatics::EnterShot(const FString& StagePath, const FString& ShotNam
 	
 	if (!Stage) return;
 	
-	FScopedTransaction Transaction(NSLOCTEXT("Theatre", "TheatreEnterShot", "Enter Shot"));
-	if (AUsdStageActor* MutableStage = const_cast<AUsdStageActor*>(Stage))
+	// MEASUREMENT (Theatre.Recompose.LogTimings) — same layer-stack-insert shape as
+	// EnterShotDesign, so it belongs on the same instrument. See TheatreRecomposeMetrics.h.
+	FTheatreScopedRecomposeTimer RecomposeTimer(TEXT("EnterShot"), ShotName);
 	{
-		MutableStage->Modify();
-	}
-	
-	TheatreExecutePythonCmd(TEXT("enter_shot"), Args, TMap<FString, FPythonArg>());
+		FScopedTransaction Transaction(NSLOCTEXT("Theatre", "TheatreEnterShot", "Enter Shot"));
+		if (AUsdStageActor* MutableStage = const_cast<AUsdStageActor*>(Stage))
+		{
+			MutableStage->Modify();
+		}
+
+		TheatreExecutePythonCmd(TEXT("enter_shot"), Args, TMap<FString, FPythonArg>());
+		RecomposeTimer.MarkAuthoringDone();
+	}	// transaction destructs here -> PreTransactionFinalized -> HandleAccumulatedNotices
 }
 
 void UTheatreStatics::ExitShot(const FString& StagePath, const FString& ShotName, float MasterStart, float ShotStart, float ShotEnd)
@@ -993,13 +1020,18 @@ void UTheatreStatics::ExitShot(const FString& StagePath, const FString& ShotName
 	
 	if (!Stage) return;
 	
-	FScopedTransaction Transaction(NSLOCTEXT("Theatre", "TheatreExitShot", "Exit Shot"));
-	if (AUsdStageActor* MutableStage = const_cast<AUsdStageActor*>(Stage))
+	// MEASUREMENT (Theatre.Recompose.LogTimings) — see EnterShot / TheatreRecomposeMetrics.h.
+	FTheatreScopedRecomposeTimer RecomposeTimer(TEXT("ExitShot"), ShotName);
 	{
-		MutableStage->Modify();
-	}
-	
-	TheatreExecutePythonCmd(TEXT("exit_shot"), Args, TMap<FString, FPythonArg>());
+		FScopedTransaction Transaction(NSLOCTEXT("Theatre", "TheatreExitShot", "Exit Shot"));
+		if (AUsdStageActor* MutableStage = const_cast<AUsdStageActor*>(Stage))
+		{
+			MutableStage->Modify();
+		}
+
+		TheatreExecutePythonCmd(TEXT("exit_shot"), Args, TMap<FString, FPythonArg>());
+		RecomposeTimer.MarkAuthoringDone();
+	}	// transaction destructs here -> PreTransactionFinalized -> HandleAccumulatedNotices
 }
 
 FString UTheatreStatics::UpdateMasterClips(const UTheatreScene* Scene)
