@@ -14,6 +14,7 @@
 #include "UsdWrappers/UsdPrim.h"
 #include "UsdWrappers/UsdStage.h"
 
+#include "Components/SkeletalMeshComponent.h"
 #include "Editor.h"
 #include "Engine/World.h"
 #include "Modules/ModuleManager.h"
@@ -391,9 +392,109 @@ void STheatreOutliner::HandleStoreBatch(const TheatreVm::FBatch& Batch)
 	}
 }
 
+bool STheatreOutliner::RedirectSkeletalMeshActorSelection()
+{
+	// A viewport click on a character selects the WRONG ACTOR, and this redirects it to the right one.
+	//
+	// How AUsdStageActor builds a skinned asset: it creates the main generated actor for the asset prim
+	// and then SPAWNS A SEPARATE SKELETAL-MESH ACTOR parented under it. Two actors, so the mesh can be
+	// driven either by its own transform or by the parent prim's. Only the PARENT is bound to the USD
+	// prim path; the child skeletal-mesh actor is not. So clicking the character selects the child, and
+	// dragging the gizmo moves that child freely while the USD-bound parent stays where it was - the edit
+	// never reaches USD, and the two drift apart.
+	//
+	// Fix: when the selection is a skeletal-mesh actor whose IMMEDIATE PARENT actor was generated from a
+	// USD prim, select the parent and drop the child. Gated on the parent actually being USD-generated
+	// (GetSourcePrimPath returns non-empty - it decays an actor to its root component, and the stage
+	// actor binds actor and root component to the same prim), so a skeletal-mesh actor that is NOT part
+	// of a USD asset is left completely alone.
+	//
+	// Returns true if it changed the editor selection. The SelectActor calls below re-fire
+	// USelection::SelectionChangedEvent synchronously, re-entering this handler; that second pass finds
+	// nothing left to redirect and proceeds normally with the corrected selection. bRedirectingSkeletalSelection
+	// stops that from recursing further.
+	if (bRedirectingSkeletalSelection || !GEditor || !UsdStageActor)
+	{
+		return false;
+	}
+
+	USelection* SelectedActors = GEditor->GetSelectedActors();
+	if (!SelectedActors)
+	{
+		return false;
+	}
+
+	TArray<AActor*> Actors;
+	SelectedActors->GetSelectedObjects<AActor>(Actors);
+
+	TArray<AActor*> ToDeselect;
+	TArray<AActor*> ToSelect;
+	for (AActor* Actor : Actors)
+	{
+		if (!Actor)
+		{
+			continue;
+		}
+
+		// Detect a skeletal-mesh actor by whether it CARRIES one, NOT by its root component's type. The
+		// spawned actor's root is a plain USceneComponent ('bhalla_0') with the skeletal component nested
+		// beneath it, so a Cast<USkeletalMeshComponent>(GetRootComponent()) test never matches - verified
+		// against a live click.
+		TArray<USkeletalMeshComponent*> SkelComps;
+		Actor->GetComponents<USkeletalMeshComponent>(SkelComps);
+		if (SkelComps.Num() == 0)
+		{
+			continue;
+		}
+
+		AActor* ParentActor = Actor->GetAttachParentActor();
+		if (!ParentActor)
+		{
+			continue;
+		}
+
+		// ONLY redirect onto a USD-generated parent.
+		if (UsdStageActor->GetSourcePrimPath(ParentActor).IsEmpty())
+		{
+			continue;
+		}
+
+		ToDeselect.Add(Actor);
+		ToSelect.AddUnique(ParentActor);
+	}
+
+	if (ToDeselect.Num() == 0)
+	{
+		return false;
+	}
+
+	TGuardValue<bool> RecursionGuard(bRedirectingSkeletalSelection, true);
+
+	const bool bNotify = true;
+	for (AActor* Actor : ToDeselect)
+	{
+		GEditor->SelectActor(Actor, /*bSelected*/ false, bNotify);
+	}
+	for (AActor* Actor : ToSelect)
+	{
+		GEditor->SelectActor(Actor, /*bSelected*/ true, bNotify);
+		UE_LOG(LogTemp, Display, TEXT("[selection] skeletal-mesh actor redirected to USD-generated parent '%s' (prim '%s')"),
+			*Actor->GetName(), *UsdStageActor->GetSourcePrimPath(Actor));
+	}
+
+	return true;
+}
+
 void STheatreOutliner::OnViewportSelectionChanged(UObject* NewSelection)
 {
 	if (bIsPushingSelectionToViewport)
+	{
+		return;
+	}
+
+	// Correct a skinned-asset click BEFORE reading the selection: it rewrites the editor selection, which
+	// both re-fires this handler with the corrected actors and moves the gizmo onto the USD-bound parent.
+	if (RedirectSkeletalMeshActorSelection())
 	{
 		return;
 	}
@@ -465,7 +566,7 @@ void STheatreOutliner::OnViewportSelectionChanged(UObject* NewSelection)
 			const TheatreVm::FNodeId Id = Store->ResolveByPath(FoundPrimPath);
 			if (Id != TheatreVm::InvalidNodeId)
 			{
-				Ids.Add(Id);
+				Ids.AddUnique(Id);
 			}
 		}
 	}

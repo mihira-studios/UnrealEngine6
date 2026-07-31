@@ -116,6 +116,13 @@ public:
 	 */
 	bool ClaimsKey(const FKey& Key) const;
 
+	/**
+	 * Register a global shortcut handled by this dock's OnKeyDown. Idempotent per Id (re-registering
+	 * replaces). See ITheatreViewportService::RegisterGlobalShortcut for why plugin shortcuts live here
+	 * rather than on an individual panel's command list.
+	 */
+	void RegisterGlobalShortcut(FName Id, const FKey& Key, bool bCtrl, bool bShift, bool bAlt, FSimpleDelegate OnPressed);
+
 	//~ Begin SWidget interface
 	virtual FReply OnKeyDown(const FGeometry& MyGeometry, const FKeyEvent& InKeyEvent) override;
 	//~ End SWidget interface
@@ -185,6 +192,18 @@ private:
 	bool EdgeHasVisibleChips(ETheatreDockEdge Edge) const;
 
 	static bool IsVerticalStrip(ETheatreDockEdge Edge) { return Edge == ETheatreDockEdge::Left || Edge == ETheatreDockEdge::Right; }
+
+	/** A plugin-registered global shortcut; matched in OnKeyDown during bubble routing. */
+	struct FGlobalShortcut
+	{
+		FName Id;
+		FKey Key;
+		bool bCtrl = false;
+		bool bShift = false;
+		bool bAlt = false;
+		FSimpleDelegate OnPressed;
+	};
+	TArray<FGlobalShortcut> GlobalShortcuts;
 
 	TArray<FChipRecord> Chips;
 	TArray<FPanelRecord> Panels;

@@ -221,6 +221,23 @@ void FTheatreViewportService::FrameActor(AActor* InActor)
 	}
 }
 
+void FTheatreViewportService::FocusViewportOnSelection()
+{
+	if (TSharedPtr<STheatreViewport> Pinned = Viewport.Pin())
+	{
+		Pinned->FocusOnCurrentSelection();
+	}
+}
+
+void FTheatreViewportService::RegisterGlobalShortcut(FName Id, FName KeyName, bool bCtrl, bool bShift, bool bAlt,
+	FSimpleDelegate OnPressed)
+{
+	if (TSharedPtr<STheatreChipDock> Pinned = ChipDock.Pin())
+	{
+		Pinned->RegisterGlobalShortcut(Id, FKey(KeyName), bCtrl, bShift, bAlt, MoveTemp(OnPressed));
+	}
+}
+
 bool FTheatreViewportService::GetDropWorldLocation(const FVector2D& ScreenSpacePosition, FVector& OutWorldLocation) const
 {
 	TSharedPtr<STheatreViewport> Pinned = Viewport.Pin();

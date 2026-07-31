@@ -394,6 +394,8 @@ void FTheatreAppStyle::Initialize()
 			{TEXT("Theatre.Icons.Move"), TEXT("icons/move")},
 			{TEXT("Theatre.Icons.Rotate"), TEXT("icons/rotate")},
 			{TEXT("Theatre.Icons.Scale"), TEXT("icons/scale")},
+			// Duplicate. Reuses the pre-existing copy.svg (it was on disk but never registered).
+			{TEXT("Theatre.Icons.Copy"), TEXT("icons/copy")},
 		};
 		for (const TCHAR* const (&Entry)[2] : ToolbarIcons)
 		{

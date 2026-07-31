@@ -65,6 +65,16 @@ private:
 	}
 	virtual FReply OnKeyDown(const FGeometry& MyGeometry, const FKeyEvent& InKeyEvent) override;
 
+	// --- UICommandList actions (Ctrl+D, F) -------------------------------------------------------
+	// Bound in Construct. See the MapAction block there for why F must be bound on THIS widget rather
+	// than relying on SEditorViewport's own binding.
+
+	/** F: frame the store's current selection in the viewport, through the viewport-service bus. */
+	void OnFocusSelectionInViewport();
+
+	/** Gate for both of the above: something is actually selected. */
+	bool HasSelection() const;
+
 	void ScrollItemIntoView(const TSharedPtr<FTheatreVmTreeItem>& TreeItem);
 	virtual void OnTreeItemScrolledIntoView(TSharedPtr<FTheatreVmTreeItem> TreeItem, const TSharedPtr<ITableRow>& Widget) override;
 

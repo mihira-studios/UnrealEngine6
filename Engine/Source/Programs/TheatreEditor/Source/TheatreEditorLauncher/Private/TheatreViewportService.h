@@ -45,6 +45,9 @@ public:
 	virtual void ClearPilotActor() override;
 	virtual AActor* GetPilotActor() const override;
 	virtual void FrameActor(AActor* InActor) override;
+	virtual void FocusViewportOnSelection() override;
+	virtual void RegisterGlobalShortcut(FName Id, FName KeyName, bool bCtrl, bool bShift, bool bAlt,
+		FSimpleDelegate OnPressed) override;
 	virtual bool GetDropWorldLocation(const FVector2D& ScreenSpacePosition, FVector& OutWorldLocation) const override;
 	//~ End ITheatreViewportService interface
 

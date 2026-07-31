@@ -5,6 +5,8 @@
 #include "FTheatreAppStyle.h"
 #include "ITheatreViewportService.h"
 #include "TheatreStatics.h"
+#include "TheatreUsdOutlinerViewModels.h"
+#include "TheatreUsdStageVm.h"
 #include "Widgets/STheatreIconButton.h"
 #include "Widgets/Layout/SBorder.h"
 #include "Widgets/Layout/SBox.h"
@@ -21,7 +23,7 @@
 
 BEGIN_SLATE_FUNCTION_BUILD_OPTIMIZATION
 
-namespace
+namespace ViewportToolbarStyles
 {
 	constexpr float ToolbarButtonSize = 30.f;
 	constexpr float ToolbarIconSize = 17.f;
@@ -70,7 +72,7 @@ void STheatreViewportToolbar::Construct(const FArguments& InArgs)
 			LOCTEXT("SaveTooltip", "Save the USD stage"),
 			FSimpleDelegate::CreateLambda([]()
 			{
-				if (AUsdStageActor* StageActor = FindStageActor())
+				if (AUsdStageActor* StageActor = ViewportToolbarStyles::FindStageActor())
 				{
 					UTheatreStatics::SaveStage(StageActor);
 				}
@@ -88,9 +90,9 @@ void STheatreViewportToolbar::Construct(const FArguments& InArgs)
 			// the settings surface it should open is still undecided. Bound to an empty delegate rather
 			// than left unbound so the button still renders and hit-tests like its neighbours.
 			FSimpleDelegate()),
-		ToolbarButtonGap);
+		ViewportToolbarStyles::ToolbarButtonGap);
 
-	Add(MakeSeparator(), ToolbarSeparatorGap);
+	Add(MakeSeparator(), ViewportToolbarStyles::ToolbarSeparatorGap);
 
 	// --- History ----------------------------------------------------------------------------
 	// GEditor's transaction stack, which is the same one the USD stage actor participates in - Theatre's
@@ -105,7 +107,7 @@ void STheatreViewportToolbar::Construct(const FArguments& InArgs)
 					GEditor->UndoTransaction();
 				}
 			})),
-		ToolbarSeparatorGap);
+		ViewportToolbarStyles::ToolbarSeparatorGap);
 
 	Add(MakeButton(
 			TEXT("Theatre.Icons.Redo"),
@@ -117,18 +119,52 @@ void STheatreViewportToolbar::Construct(const FArguments& InArgs)
 					GEditor->RedoTransaction();
 				}
 			})),
-		ToolbarButtonGap);
+		ViewportToolbarStyles::ToolbarButtonGap);
 
-	Add(MakeSeparator(), ToolbarSeparatorGap);
+	// --- Duplicate ---------------------------------------------------------------------------
+	// A BUTTON rather than only Ctrl+D: a command-list binding fires only while its own widget has
+	// focus, and a chip-dock global shortcut is still being swallowed somewhere before the dock sees it
+	// (unresolved). A toolbar button has no key-routing dependency at all, so it works regardless of
+	// which panel was last clicked.
+	Add(MakeButton(
+			TEXT("Theatre.Icons.Copy"),
+			LOCTEXT("DuplicateTooltip", "Duplicate the selected prims"),
+			FSimpleDelegate::CreateLambda([]()
+			{
+				// Read the ONE store directly (ADR-06 §A: one VM store for the one stage actor, never
+				// null after module load) rather than reaching through the Outliner widget - fewer
+				// dependencies, and it works even if the Outliner panel is collapsed.
+				//
+				// The store's selection is fed by BOTH the tree and the viewport, so this duplicates
+				// whatever the user last picked in either. RequestDuplicate is the MVVM structural-edit
+				// path: it dispatches the Python atomic and is notice-confirmed, never optimistic.
+				const TSharedRef<FTheatreUsdStageVm> Store =
+					FTheatreUsdOutlinerViewModelsModule::Get().GetStageVm();
+
+				// Copy: RequestDuplicate mutates the stage, and the resulting notices can reassign the
+				// store's live selection array while we are still iterating it.
+				const TArray<TheatreVm::FNodeId> Selection = Store->GetSelection();
+				if (Selection.Num() == 0)
+				{
+					UE_LOG(LogTemp, Display, TEXT("[toolbar] Duplicate: nothing selected."));
+					return;
+				}
+
+				Store->RequestDuplicate(Selection);
+				UE_LOG(LogTemp, Display, TEXT("[toolbar] Duplicate -> RequestDuplicate on %d prim(s)."), Selection.Num());
+			})),
+		ViewportToolbarStyles::ToolbarButtonGap);
+
+	Add(MakeSeparator(), ViewportToolbarStyles::ToolbarSeparatorGap);
 
 	// --- Gizmo mode (mutually exclusive; polled, not latched) --------------------------------
 	// "Select" is WM_None: no transform gizmo, click-to-select only.
-	Add(MakeGizmoButton(TEXT("Theatre.Icons.Cursor"), LOCTEXT("SelectTooltip", "Select"), (int32)ETheatreGizmoMode::None), ToolbarSeparatorGap);
-	Add(MakeGizmoButton(TEXT("Theatre.Icons.Move"), LOCTEXT("MoveTooltip", "Move (W)"), (int32)ETheatreGizmoMode::Translate), ToolbarButtonGap);
-	Add(MakeGizmoButton(TEXT("Theatre.Icons.Rotate"), LOCTEXT("RotateTooltip", "Rotate (E)"), (int32)ETheatreGizmoMode::Rotate), ToolbarButtonGap);
-	Add(MakeGizmoButton(TEXT("Theatre.Icons.Scale"), LOCTEXT("ScaleTooltip", "Scale (R)"), (int32)ETheatreGizmoMode::Scale), ToolbarButtonGap);
+	Add(MakeGizmoButton(TEXT("Theatre.Icons.Cursor"), LOCTEXT("SelectTooltip", "Select"), (int32)ETheatreGizmoMode::None), ViewportToolbarStyles::ToolbarSeparatorGap);
+	Add(MakeGizmoButton(TEXT("Theatre.Icons.Move"), LOCTEXT("MoveTooltip", "Move (W)"), (int32)ETheatreGizmoMode::Translate), ViewportToolbarStyles::ToolbarButtonGap);
+	Add(MakeGizmoButton(TEXT("Theatre.Icons.Rotate"), LOCTEXT("RotateTooltip", "Rotate (E)"), (int32)ETheatreGizmoMode::Rotate), ViewportToolbarStyles::ToolbarButtonGap);
+	Add(MakeGizmoButton(TEXT("Theatre.Icons.Scale"), LOCTEXT("ScaleTooltip", "Scale (R)"), (int32)ETheatreGizmoMode::Scale), ViewportToolbarStyles::ToolbarButtonGap);
 
-	Add(MakeSeparator(), ToolbarSeparatorGap);
+	Add(MakeSeparator(), ViewportToolbarStyles::ToolbarSeparatorGap);
 
 	// --- Camera -----------------------------------------------------------------------------
 	Add(MakeButton(
@@ -136,7 +172,7 @@ void STheatreViewportToolbar::Construct(const FArguments& InArgs)
 			LOCTEXT("CameraTooltip", "Add a camera at the current view"),
 			FSimpleDelegate::CreateLambda([]()
 			{
-				AUsdStageActor* StageActor = FindStageActor();
+				AUsdStageActor* StageActor = ViewportToolbarStyles::FindStageActor();
 				if (!StageActor)
 				{
 					UE_LOG(LogTemp, Warning, TEXT("[toolbar] Add camera: no USD stage actor in the editor world."));
@@ -156,7 +192,7 @@ void STheatreViewportToolbar::Construct(const FArguments& InArgs)
 
 				UTheatreStatics::AddCameraToStage(StageActor, Location, Rotation);
 			})),
-		ToolbarSeparatorGap);
+		ViewportToolbarStyles::ToolbarSeparatorGap);
 
 	ChildSlot
 	[
@@ -164,7 +200,16 @@ void STheatreViewportToolbar::Construct(const FArguments& InArgs)
 		// Same floating-card tone as the Media Panel and the progress dialog, so all the viewport
 		// chrome reads as one system.
 		.BorderImage(FTheatreAppStyle::Get().GetBrush("Theatre.Toast.Background"))
-		.Padding(FMargin(ToolbarPadding))
+		.Padding(FMargin(ViewportToolbarStyles::ToolbarPadding))
+		// Force the ORDINARY arrow cursor over the toolbar.
+		//
+		// Without this the viewport's cursor leaks through, so hovering a button shows the gizmo's
+		// move/plus cursor. Slate resolves the cursor by walking the hovered widget path LEAF-FIRST and
+		// taking the first HANDLED reply (SlateUser.cpp:860), and SWidget::OnCursorQuery only answers when
+		// a Cursor is set - which buttons do not set. So the walk continued outward past this toolbar to
+		// SEditorViewport, which answers with the viewport client's cursor. Setting it here makes this card
+		// answer first; the buttons inherit it simply by not competing.
+		.Cursor(EMouseCursor::Default)
 		[
 			Row
 		]
@@ -180,11 +225,11 @@ TSharedRef<SWidget> STheatreViewportToolbar::MakeButton(
 
 	TSharedRef<SWidget> Button = SNew(STheatreIconButton)
 		.bFlat(true)
-		.CornerRadius(ToolbarButtonRadius)
-		.Width(ToolbarButtonSize)
-		.Height(ToolbarButtonSize)
+		.CornerRadius(ViewportToolbarStyles::ToolbarButtonRadius)
+		.Width(ViewportToolbarStyles::ToolbarButtonSize)
+		.Height(ViewportToolbarStyles::ToolbarButtonSize)
 		.Icon(FTheatreAppStyle::Get().GetBrush(IconName))
-		.IconSize(ToolbarIconSize)
+		.IconSize(ViewportToolbarStyles::ToolbarIconSize)
 		.IconColor(FSlateColor(FTheatreAppStyle::Get().GetColor("Theatre.Colours.TextPrimary")))
 		// Non-focusable: this toolbar is a CHILD of the viewport widget, so taking Slate keyboard focus
 		// here would kill the viewport's F / P / gizmo shortcuts and the 3 / O panel keys - and
@@ -236,11 +281,11 @@ TSharedRef<SWidget> STheatreViewportToolbar::MakeGizmoButton(const FName& IconNa
 	// layers over anything, so there is no compositing path left in which the icon can disappear.
 	TSharedRef<SWidget> ActiveVariant = SNew(STheatreIconButton)
 		.bFlat(false)
-		.CornerRadius(ToolbarButtonRadius)
-		.Width(ToolbarButtonSize)
-		.Height(ToolbarButtonSize)
+		.CornerRadius(ViewportToolbarStyles::ToolbarButtonRadius)
+		.Width(ViewportToolbarStyles::ToolbarButtonSize)
+		.Height(ViewportToolbarStyles::ToolbarButtonSize)
 		.Icon(FTheatreAppStyle::Get().GetBrush(IconName))
-		.IconSize(ToolbarIconSize)
+		.IconSize(ViewportToolbarStyles::ToolbarIconSize)
 		.IconColor(FSlateColor(FLinearColor::White))
 		.DefaultBtnColor(FTheatreAppStyle::Get().GetColor("Theatre.Colours.Accent"))
 		.IsFocusable(false)
@@ -276,7 +321,7 @@ TSharedRef<SWidget> STheatreViewportToolbar::MakeGizmoButton(const FName& IconNa
 TSharedRef<SWidget> STheatreViewportToolbar::MakeSeparator() const
 {
 	return SNew(SBox)
-		.HeightOverride(ToolbarButtonSize * 0.6f)
+		.HeightOverride(ViewportToolbarStyles::ToolbarButtonSize * 0.6f)
 		.WidthOverride(1.f)
 		[
 			SNew(SSeparator)

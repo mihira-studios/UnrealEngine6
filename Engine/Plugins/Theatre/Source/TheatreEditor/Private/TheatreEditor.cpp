@@ -77,6 +77,7 @@
 #include "Widgets/STheatreToggleSwitch.h"
 #include "Widgets/STheatreViewportAgentChat.h"
 #include "TheatreFeedbackContext.h"
+#include "TheatreUsdOutlinerViewModels.h"
 #include "Widgets/STheatreMediaPanel.h"
 #include "Widgets/STheatreViewportToolbar.h"
 #include "Widgets/STheatreTimeline.h"
@@ -420,6 +421,66 @@ bool FTheatreEditorModule::TryMountOutlinerOverlay(float /*DeltaTime*/)
 	// needs and could not get in StartupModule.
 	InstallTheatreFeedbackContext();
 
+	// Ctrl+D on the chip dock, so it fires whether the last click was in the Outliner or the viewport.
+	// Routed through the store's RequestDuplicate (the MVVM structural-edit path), reading the store's
+	// selection - which BOTH panels feed, so one registration covers both.
+	// Delete -> remove the selected prims, SET DESIGN ONLY.
+	//
+	// Shot Design is per-shot layout/animation: its edits belong in the shot's lay layer as overrides on
+	// assets the master owns. Deleting there would either fail (no spec in the shot layer to remove) or
+	// author a deactivation that silently diverges the shot from master. Placing and removing assets is
+	// a Set Design operation, so the gate is on the OPERATION, not on the key: the shortcut stays
+	// registered and reports why it declined, rather than appearing broken.
+	ViewportService->RegisterGlobalShortcut(
+		FName("TheatreDelete"), FName("Delete"), /*bCtrl*/ false, /*bShift*/ false, /*bAlt*/ false,
+		FSimpleDelegate::CreateLambda([this]()
+		{
+			if (bIsShotDesignMode)
+			{
+				UE_LOG(LogTemp, Display, TEXT("[delete] ignored: deleting prims is a Set Design operation."));
+				return;
+			}
+
+			const TSharedRef<FTheatreUsdStageVm> Store = FTheatreUsdOutlinerViewModelsModule::Get().GetStageVm();
+
+			// Copy: RequestDelete mutates the stage and the resulting notices can reassign the store's
+			// live selection array while we are still iterating it.
+			const TArray<TheatreVm::FNodeId> Selection = Store->GetSelection();
+			if (Selection.Num() == 0)
+			{
+				UE_LOG(LogTemp, Display, TEXT("[delete] ignored: nothing selected."));
+				return;
+			}
+
+			Store->RequestDelete(Selection);
+			UE_LOG(LogTemp, Display, TEXT("[delete] Delete -> RequestDelete on %d prim(s)."), Selection.Num());
+		}));
+
+	ViewportService->RegisterGlobalShortcut(
+		FName("TheatreDuplicate"), FName("D"), /*bCtrl*/ true, /*bShift*/ false, /*bAlt*/ false,
+		FSimpleDelegate::CreateLambda([this]()
+		{
+			if (!Outliner.IsValid())
+			{
+				return;
+			}
+			if (const TSharedPtr<FTheatreUsdStageVm> Store = Outliner->GetStore())
+			{
+				// Copy: RequestDuplicate dispatches Python that mutates the stage, and the resulting
+				// notices can reassign the store's live selection array mid-call.
+				const TArray<TheatreVm::FNodeId> Selection = Store->GetSelection();
+				if (Selection.Num() > 0)
+				{
+					Store->RequestDuplicate(Selection);
+					UE_LOG(LogTemp, Display, TEXT("[duplicate] Ctrl+D -> RequestDuplicate on %d prim(s)"), Selection.Num());
+				}
+				else
+				{
+					UE_LOG(LogTemp, Display, TEXT("[duplicate] Ctrl+D ignored: nothing selected."));
+				}
+			}
+		}));
+
 	// --- Set/Shot mode switch + Log button: always-on top-RIGHT viewport overlay --------------------
 	// The toolbar is NOT mounted in the standalone shell, so the switch AND the debug Log toggle are
 	// surfaced here as a viewport overlay so they are ALWAYS visible in BOTH modes. The wrapper FILLS
@@ -433,6 +494,10 @@ bool FTheatreEditorModule::TryMountOutlinerOverlay(float /*DeltaTime*/)
 			.Visibility(EVisibility::SelfHitTestInvisible)
 			.HAlign(HAlign_Right)
 			.VAlign(VAlign_Top)
+			// Ordinary arrow cursor: this is a CHILD of the viewport widget, so without an explicit
+			// cursor Slate's leaf-first walk (SlateUser.cpp:860) falls through to SEditorViewport and
+			// shows the gizmo move/plus cursor over these controls. See STheatreViewportToolbar.
+			.Cursor(EMouseCursor::Default)
 			.Padding(FMargin(0.f, 12.f, 12.f, 0.f))
 			[
 				SNew(SHorizontalBox)
@@ -494,6 +559,10 @@ bool FTheatreEditorModule::TryMountOutlinerOverlay(float /*DeltaTime*/)
 			.Visibility(EVisibility::SelfHitTestInvisible)
 			.HAlign(HAlign_Center)
 			.VAlign(VAlign_Top)
+			// Ordinary arrow cursor: this is a CHILD of the viewport widget, so without an explicit
+			// cursor Slate's leaf-first walk (SlateUser.cpp:860) falls through to SEditorViewport and
+			// shows the gizmo move/plus cursor over these controls. See STheatreViewportToolbar.
+			.Cursor(EMouseCursor::Default)
 			.Padding(FMargin(0.f, 12.f, 0.f, 0.f))
 			[
 				SNew(STheatreViewportToolbar)
@@ -545,6 +614,9 @@ void FTheatreEditorModule::MountMediaPanelOverlay()
 		// controls would swallow clicks meant for viewport navigation. The children keep normal
 		// hit-testing, so the controls themselves still receive input.
 		.Visibility(EVisibility::SelfHitTestInvisible)
+		// Ordinary arrow cursor - see STheatreViewportToolbar for why overlay chrome must answer the
+		// cursor query itself rather than letting the viewport's gizmo cursor leak through.
+		.Cursor(EMouseCursor::Default)
 		.HAlign(HAlign_Left)
 		.VAlign(VAlign_Bottom)
 		.Padding_Lambda([]() -> FMargin
@@ -1132,6 +1204,7 @@ TSharedRef<SWidget> FTheatreEditorModule::BuildModeSwitch()
 			// place. Order matters - unregister the Asset Library BEFORE registering the Timeline so
 			// two full-span bottom panels are never registered at once. (Was: TryInvokeTab, which
 			// floated off as a separate window because the shell has no tab-dock area.)
+			bIsShotDesignMode = true;
 			SetAssetLibraryChipVisible(false);
 			SetTimelinePanelVisible(true);
 		}
@@ -1162,6 +1235,7 @@ TSharedRef<SWidget> FTheatreEditorModule::BuildModeSwitch()
 			}
 			// Set Design surface: remove the Timeline bottom strip, then restore the Asset Library in
 			// its place (same ordering rule - never two full-span bottom panels at once).
+			bIsShotDesignMode = false;
 			SetTimelinePanelVisible(false);
 			SetAssetLibraryChipVisible(true);
 		}
@@ -2146,67 +2220,6 @@ FString FTheatreEditorModule::OpenFile() const
 	UTheatreStatics::TheatreExecutePythonCmd(TEXT("set_edit_target"), DupPosArgs, TMap<FString, FPythonArg>());
 	
 	return TEXT("");
-}
-
-void FTheatreEditorModule::OnDuplicate()
-{
-	UE_LOG(LogTemp, Warning, TEXT("ATTEMPTING A THEATRE DUPLICATE!"));
-	bool bNativeDuplicate = false;
-	TArray<UE::FUsdPrim> SelPrims;
-	
-	if (!Outliner.IsValid())
-	{
-		// In case we have no outliner, just duplicate whatever is selected
-		bNativeDuplicate = true;
-	}
-	else
-	{
-		SelPrims = Outliner->GetSelectedPrims();
-		if (SelPrims.Num() == 0)
-		{
-			// In case we have no USD prims selected, just duplicate whatever is selected
-			bNativeDuplicate = true;
-		}
-	}
-
-	if (!bNativeDuplicate)
-	{
-		const FString StagePath = Outliner->GetStageActor()->GetUsdStage().GetRootLayer().GetRealPath();
-		for (UE::FUsdPrim Prim : SelPrims)
-		{
-			const FString PrimPath = Prim.GetPrimPath().GetString();
-			TArray<FPythonArg> DupPosArgs;
-			DupPosArgs.Add(FPythonArg::From(StagePath));
-			DupPosArgs.Add(FPythonArg::From(PrimPath));
-
-			UTheatreStatics::TheatreExecutePythonCmd(TEXT("duplicate_asset"), DupPosArgs, TMap<FString, FPythonArg>());
-		}
-	}
-	else
-	{
-		if (!GEditor)
-		{
-			return;
-		}
-
-		UWorld* EditorWorld = GEditor->GetEditorWorldContext().World();
-		if (!EditorWorld)
-		{
-			UE_LOG(LogTemp, Warning, TEXT("No editor world � can't duplicate selection"));
-			return;
-		}
-
-		if (UUnrealEdEngine* UnrealEd = Cast<UUnrealEdEngine>(GEditor))
-		{
-			FScopedTransaction Transaction(NSLOCTEXT("Theatre", "DuplicateActors", "Duplicate Actors"));
-			UnrealEd->DuplicateSelectedActors(EditorWorld);
-		}
-	}
-}
-
-bool FTheatreEditorModule::CanDuplicate() const
-{
-	return true;
 }
 
 void FTheatreEditorModule::OnDelete()

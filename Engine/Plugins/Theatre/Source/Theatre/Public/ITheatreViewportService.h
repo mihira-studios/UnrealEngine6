@@ -337,6 +337,34 @@ public:
 	/** Frame the viewport on InActor's world bounds (does not enter pilot). */
 	virtual void FrameActor(AActor* InActor) = 0;
 
+	/**
+	 * Frame the viewport on the CURRENT EDITOR SELECTION - the same behaviour the F key gives, reusing
+	 * the viewport's own focus implementation (which unions each selected actor's whole attachment
+	 * subtree, because USD prims carry geometry on descendant components).
+	 *
+	 * Exists because the Outliner card is a chip-dock panel, i.e. a SIBLING of the viewport rather than
+	 * a child of it, so a key pressed there never reaches the viewport's command list and F is dead.
+	 * The Outliner binds F on its own command list and calls this. No-op if no viewport is present.
+	 */
+	virtual void FocusViewportOnSelection() = 0;
+
+	/**
+	 * Register a GLOBAL keyboard shortcut, handled by the chip dock (the root window content) so it
+	 * fires regardless of which panel currently holds Slate focus. Idempotent per Id; re-registering an
+	 * Id replaces it.
+	 *
+	 * WHY THIS EXISTS: binding a command on one panel's FUICommandList only works while THAT panel has
+	 * focus. Ctrl+D bound on the Outliner tree fired for an Outliner selection and did nothing after a
+	 * viewport click, because the key never reached the tree. The chip dock wraps the viewport AND hosts
+	 * every panel, so an unhandled key from either bubbles up to it - one registration covers both.
+	 *
+	 * KeyName is an FKey name (e.g. "D"), so this header needs no InputCore dependency - the same
+	 * approach FTheatreDockPanelDesc::ToggleKey uses. Handled during BUBBLE routing, so a focused text
+	 * field consumes the key first and typing is never hijacked. No-op if no chip-dock is present.
+	 */
+	virtual void RegisterGlobalShortcut(FName Id, FName KeyName, bool bCtrl, bool bShift, bool bAlt,
+		FSimpleDelegate OnPressed) = 0;
+
 	// --- Drag-and-drop placement -------------------------------------------------
 
 	/** Deproject a screen-space (absolute) cursor position into a world location on

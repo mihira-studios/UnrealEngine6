@@ -191,45 +191,6 @@ void UTheatreStatics::AddLightToStage(const AUsdStageActor* Stage, const FString
 	TheatreExecutePythonCmd(TEXT("add_light"), Args, TMap<FString, FPythonArg>());
 }
 
-void UTheatreStatics::DuplicateSelected(const AUsdStageActor* Stage, TArray<UE::FUsdPrim> SelectedPrims)
-{
-	// Return if the stage isn't valid
-	if (!Stage)
-	{
-		UE_LOG(LogTemp, Warning, TEXT("No stage actor found."));
-		return;	
-	}
-
-	// Get the path to the stage
-	const FString StagePath = Stage->GetUsdStage().GetRootLayer().GetRealPath();
-	if (StagePath.IsEmpty())
-	{
-		UE_LOG(LogTemp, Warning, TEXT("No stage provided."));
-		return;
-	}
-
-	// BUILD-COALESCE (see AddAssetToStage): one transaction across all per-prim duplicate_asset ops so
-	// their USD notices accumulate and drain once at PreTransactionFinalized rather than immediately
-	// per op. Non-empty via Modify() -> single undoable step.
-	FScopedTransaction Transaction(NSLOCTEXT("Theatre", "TheatreDuplicateSelected", "Duplicate Selected Prims"));
-	if (AUsdStageActor* MutableStage = const_cast<AUsdStageActor*>(Stage))
-	{
-		MutableStage->Modify();
-	}
-
-	for (UE::FUsdPrim Prim : SelectedPrims)
-	{
-		const FString PrimPath = Prim.GetPrimPath().GetString();
-
-		TArray<FPythonArg> DupPosArgs;
-		DupPosArgs.Add(FPythonArg::From(StagePath));
-		DupPosArgs.Add(FPythonArg::From(PrimPath));
-
-		TheatreExecutePythonCmd(TEXT("duplicate_asset"), DupPosArgs, TMap<FString, FPythonArg>());
-	}
-}
-
-
 void UTheatreStatics::DeleteSelected(const AUsdStageActor* Stage, TArray<UE::FUsdPrim> SelectedPrims)
 {
 	// Return if the stage isn't valid
