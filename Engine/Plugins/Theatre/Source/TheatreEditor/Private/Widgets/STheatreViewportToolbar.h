@@ -1,0 +1,46 @@
+// Copyright Mihira Visual Labs Pvt Ltd.
+
+#pragma once
+
+#include "CoreMinimal.h"
+#include "Widgets/SCompoundWidget.h"
+
+/**
+ * Floating top-centre viewport toolbar: save / settings / undo / redo / select / move / rotate / scale
+ * / camera, as a single rounded pill (mockup: toolbar.png).
+ *
+ * ICON-ONLY BY DESIGN - no labels. Each button therefore carries its meaning entirely in its glyph, so
+ * every icon must stay distinguishable at ToolbarIconSize; and because there is no text, every button
+ * gets a TOOLTIP instead (an icon-only control with neither label nor tooltip is undiscoverable).
+ *
+ * The four gizmo buttons (select/move/rotate/scale) are a MUTUALLY-EXCLUSIVE group whose active state
+ * is POLLED from the launcher's viewport client via ITheatreViewportService::GetGizmoMode rather than
+ * tracked locally. That is what keeps the highlight correct when the mode is changed by another route -
+ * the W/E/R keys, or the launcher's own W/E/R chips - exactly as the chip dock's mode chips do.
+ */
+class STheatreViewportToolbar : public SCompoundWidget
+{
+public:
+	SLATE_BEGIN_ARGS(STheatreViewportToolbar)
+		{
+		}
+	SLATE_END_ARGS()
+
+	void Construct(const FArguments& InArgs);
+
+private:
+	/** One icon-only button in its INACTIVE look. Tooltip is mandatory (see the class comment). */
+	TSharedRef<SWidget> MakeButton(const FName& IconName, const FText& Tooltip, FSimpleDelegate OnClicked);
+
+	/**
+	 * A gizmo-group button. Builds BOTH looks up front and visibility-swaps them, because the accent
+	 * must be painted by the button's OWN style: bFlat / DefaultBtnColor are construction-time
+	 * arguments, so they cannot be driven from the polled state. Layering an accent SBorder behind a
+	 * single shared button left the active icon invisible.
+	 */
+	TSharedRef<SWidget> MakeGizmoButton(const FName& IconName, const FText& Tooltip, int32 GizmoMode);
+
+	/** Thin separator between logical groups (file | history | gizmos | camera). */
+	TSharedRef<SWidget> MakeSeparator() const;
+
+};

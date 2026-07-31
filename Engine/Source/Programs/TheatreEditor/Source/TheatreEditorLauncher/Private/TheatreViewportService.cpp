@@ -129,6 +129,53 @@ void FTheatreViewportService::RegisterActionChip(FName Id, const FText& Label, c
 	}
 }
 
+// Compile-time proof that ETheatreGizmoMode (declared in the pxr-free, editor-module-free bus header)
+// still matches UE::Widget::EWidgetMode. If Epic reorders that enum this fails to build, instead of
+// silently mapping the toolbar's Rotate button onto the wrong gizmo.
+static_assert((int32)ETheatreGizmoMode::None == (int32)UE::Widget::WM_None, "ETheatreGizmoMode::None drifted from UE::Widget::WM_None");
+static_assert((int32)ETheatreGizmoMode::Translate == (int32)UE::Widget::WM_Translate, "ETheatreGizmoMode::Translate drifted");
+static_assert((int32)ETheatreGizmoMode::TranslateRotateZ == (int32)UE::Widget::WM_TranslateRotateZ, "ETheatreGizmoMode::TranslateRotateZ drifted");
+static_assert((int32)ETheatreGizmoMode::Mode2D == (int32)UE::Widget::WM_2D, "ETheatreGizmoMode::Mode2D drifted");
+static_assert((int32)ETheatreGizmoMode::Rotate == (int32)UE::Widget::WM_Rotate, "ETheatreGizmoMode::Rotate drifted");
+static_assert((int32)ETheatreGizmoMode::Scale == (int32)UE::Widget::WM_Scale, "ETheatreGizmoMode::Scale drifted");
+
+int32 FTheatreViewportService::GetGizmoMode() const
+{
+	if (TSharedPtr<STheatreViewport> Pinned = Viewport.Pin())
+	{
+		if (TSharedPtr<FTheatreViewportClient> Client = Pinned->GetTheatreViewportClient())
+		{
+			return (int32)Client->GetWidgetMode();
+		}
+	}
+	return (int32)ETheatreGizmoMode::Translate;
+}
+
+void FTheatreViewportService::SetGizmoMode(int32 InMode)
+{
+	if (TSharedPtr<STheatreViewport> Pinned = Viewport.Pin())
+	{
+		if (TSharedPtr<FTheatreViewportClient> Client = Pinned->GetTheatreViewportClient())
+		{
+			Client->SetWidgetMode((UE::Widget::EWidgetMode)InMode);
+		}
+	}
+}
+
+bool FTheatreViewportService::GetViewTransform(FVector& OutLocation, FRotator& OutRotation) const
+{
+	if (TSharedPtr<STheatreViewport> Pinned = Viewport.Pin())
+	{
+		if (TSharedPtr<FTheatreViewportClient> Client = Pinned->GetTheatreViewportClient())
+		{
+			OutLocation = Client->GetViewLocation();
+			OutRotation = Client->GetViewRotation();
+			return true;
+		}
+	}
+	return false;
+}
+
 void FTheatreViewportService::SetPilotActor(AActor* InActor)
 {
 	if (TSharedPtr<STheatreViewport> Pinned = Viewport.Pin())

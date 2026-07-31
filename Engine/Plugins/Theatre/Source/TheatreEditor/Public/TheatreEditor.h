@@ -178,6 +178,8 @@ private:
 	TSharedPtr<SWidget> ModeSwitchOverlayWidget;
 	/** Media Panel (playback controls) overlay; see MountMediaPanelOverlay. Lives for the session. */
 	TSharedPtr<SWidget> MediaPanelOverlayWidget;
+	/** Top-centre viewport toolbar overlay (STheatreViewportToolbar). Lives for the session. */
+	TSharedPtr<SWidget> ViewportToolbarOverlayWidget;
 	/**
 	 * Whether the Timeline dock panel is currently REGISTERED (i.e. we are in Shot Design). Distinct
 	 * from bTimelinePanelOpen, which is whether that registered drawer is expanded. Drives the Media

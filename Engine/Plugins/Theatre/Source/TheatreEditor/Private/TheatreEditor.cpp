@@ -78,6 +78,7 @@
 #include "Widgets/STheatreViewportAgentChat.h"
 #include "TheatreFeedbackContext.h"
 #include "Widgets/STheatreMediaPanel.h"
+#include "Widgets/STheatreViewportToolbar.h"
 #include "Widgets/STheatreTimeline.h"
 #include "Widgets/Input/SMenuAnchor.h"
 #include "Widgets/STheatreNewStageDialog.h"
@@ -480,6 +481,25 @@ bool FTheatreEditorModule::TryMountOutlinerOverlay(float /*DeltaTime*/)
 			];
 		ViewportService->AddViewportOverlay(ModeSwitchOverlayWidget.ToSharedRef());
 		UE_LOG(LogTemp, Display, TEXT("[switch] mounted mode switch + Log button overlay (top-right) into shell"));
+	}
+
+	// --- Viewport toolbar: top-CENTRE overlay ------------------------------------------------------
+	// Deliberately centre-aligned rather than sharing the top-right cluster with the mode switch and the
+	// Log/Layers buttons: at a narrow window width those would collide, and the toolbar is the primary
+	// control surface so it should not be the thing that gets pushed off. The wrapper FILLS the viewport
+	// and is SelfHitTestInvisible so only the buttons themselves are interactive - the empty area either
+	// side still passes the mouse through to viewport navigation.
+	{
+		ViewportToolbarOverlayWidget = SNew(SBox)
+			.Visibility(EVisibility::SelfHitTestInvisible)
+			.HAlign(HAlign_Center)
+			.VAlign(VAlign_Top)
+			.Padding(FMargin(0.f, 12.f, 0.f, 0.f))
+			[
+				SNew(STheatreViewportToolbar)
+			];
+		ViewportService->AddViewportOverlay(ViewportToolbarOverlayWidget.ToSharedRef());
+		UE_LOG(LogTemp, Display, TEXT("[toolbar] mounted viewport toolbar overlay (top-centre) into shell"));
 	}
 
 	bOutlinerOverlayMounted = true;
@@ -947,12 +967,17 @@ void FTheatreEditorModule::ShutdownModule()
 			{
 				ViewportService->RemoveViewportOverlay(MediaPanelOverlayWidget.ToSharedRef());
 			}
+			if (ViewportToolbarOverlayWidget.IsValid())
+			{
+				ViewportService->RemoveViewportOverlay(ViewportToolbarOverlayWidget.ToSharedRef());
+			}
 		}
 		OutlinerOverlayWidget.Reset();
 		AssetLibraryPanelWidget.Reset();
 		TimelinePanelWidget.Reset();
 		ModeSwitchOverlayWidget.Reset();
 		MediaPanelOverlayWidget.Reset();
+		ViewportToolbarOverlayWidget.Reset();
 		bTimelinePanelRegistered = false;
 		bOutlinerOverlayMounted = false;
 	}

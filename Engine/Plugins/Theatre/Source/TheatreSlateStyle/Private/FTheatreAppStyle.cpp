@@ -380,6 +380,27 @@ void FTheatreAppStyle::Initialize()
 		new FSlateVectorImageBrush(StyleSet->RootToContentDir(TEXT("icons/chevron-down"), TEXT(".svg")), Icon16x16)
 	);
 
+	// ── Viewport toolbar ─────────────────────────────────────────────
+	// The top-centre viewport toolbar (STheatreViewportToolbar). Icon-only buttons, so these glyphs
+	// carry the entire meaning - keep them distinct from each other at 18px. "Camera" deliberately
+	// reuses the existing Theatre.Icons.Camera rather than adding a near-duplicate.
+	{
+		const TCHAR* ToolbarIcons[][2] = {
+			{TEXT("Theatre.Icons.Save"), TEXT("icons/save")},
+			{TEXT("Theatre.Icons.Settings"), TEXT("icons/settings")},
+			{TEXT("Theatre.Icons.Undo"), TEXT("icons/undo")},
+			{TEXT("Theatre.Icons.Redo"), TEXT("icons/redo")},
+			{TEXT("Theatre.Icons.Cursor"), TEXT("icons/cursor")},
+			{TEXT("Theatre.Icons.Move"), TEXT("icons/move")},
+			{TEXT("Theatre.Icons.Rotate"), TEXT("icons/rotate")},
+			{TEXT("Theatre.Icons.Scale"), TEXT("icons/scale")},
+		};
+		for (const TCHAR* const (&Entry)[2] : ToolbarIcons)
+		{
+			StyleSet->Set(Entry[0], new FSlateVectorImageBrush(StyleSet->RootToContentDir(Entry[1], TEXT(".svg")), Icon16x16));
+		}
+	}
+
 	// Playback range guides. Translucent rather than the saturated primaries they used to be:
 	// they mark a range the user set, so they should sit behind the content instead of reading
 	// like error lines running the height of the track area.
