@@ -5,6 +5,7 @@
 #include "CoreMinimal.h"
 #include "Widgets/SCompoundWidget.h"
 #include "Input/Reply.h"
+#include "Framework/SlateDelegates.h"
 
 /**
  * Back button + current-segment label, used in STheatreHeader's LeftExtra slot for
