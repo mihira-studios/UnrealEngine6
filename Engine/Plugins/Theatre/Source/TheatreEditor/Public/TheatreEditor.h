@@ -178,12 +178,24 @@ private:
 	TSharedPtr<SWidget> ModeSwitchOverlayWidget;
 	/** Media Panel (playback controls) overlay; see MountMediaPanelOverlay. Lives for the session. */
 	TSharedPtr<SWidget> MediaPanelOverlayWidget;
+	/** Top-centre viewport toolbar overlay (STheatreViewportToolbar). Lives for the session. */
+	TSharedPtr<SWidget> ViewportToolbarOverlayWidget;
 	/**
 	 * Whether the Timeline dock panel is currently REGISTERED (i.e. we are in Shot Design). Distinct
 	 * from bTimelinePanelOpen, which is whether that registered drawer is expanded. Drives the Media
 	 * Panel overlay's visibility, since that overlay outlives the panel it sits above.
 	 */
 	bool bTimelinePanelRegistered = false;
+
+	/**
+	 * True while the Set/Shot switch is on SHOT DESIGN. Set by BuildModeSwitch's OnSwitched, which is the
+	 * single place the mode changes.
+	 *
+	 * Distinct from bTimelinePanelRegistered (which is about panel registration and merely correlates):
+	 * this is the authority for MODE-GATED OPERATIONS - currently Delete, which is Set Design only
+	 * because removing an asset is a master-layer edit, not a per-shot override.
+	 */
+	bool bIsShotDesignMode = false;
 	bool bOutlinerOverlayMounted = false;
 	int32 OutlinerOverlayPollFrames = 0;
 	/**
@@ -272,8 +284,6 @@ public:
 
 private:
 	// Overrides for the In-Editor commands
-	void OnDuplicate();
-	bool CanDuplicate() const;
 
 	void OnDelete();
 	bool CanDelete() const;

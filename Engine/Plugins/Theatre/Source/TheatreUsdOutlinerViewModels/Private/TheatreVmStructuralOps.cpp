@@ -34,6 +34,8 @@
 
 #include "USDStageActor.h"
 #include "UsdWrappers/SdfLayer.h"
+#include "UsdWrappers/SdfPrimSpec.h"
+#include "UsdWrappers/UsdPrim.h"
 #include "UsdWrappers/UsdStage.h"
 
 namespace TheatreVmStructuralOpsImpl
@@ -358,8 +360,11 @@ void FTheatreUsdStageSync::RequestDuplicateInternal(const TArray<TheatreVm::FNod
 	Aggregate.bOk = true;
 	for (const FString& Path : Paths)
 	{
-		// duplicate_prim(src_stage, asset_prim_path) — the atomic generates the unique
-		// duplicate name itself (gen_unique_asset_name).
+		// duplicate_prim(stage_path, asset_prim_path) — the atomic generates the unique duplicate name
+		// itself (gen_unique_asset_name) and resolves the target LAYER itself via find_master_layer,
+		// so this passes the STAGE path like every other dispatch here. (It briefly passed a per-prim
+		// resolved layer from C++ instead; that duplicated a rule the Python already owns, so the fix
+		// moved into the atomic.)
 		const FString Raw = RunStructuralDispatch(TEXT("duplicate_prim"), {StagePath, Path});
 		const FVmOpResult Single = InterpretDispatchResult(TEXT("RequestDuplicate"), Raw);
 		if (!Single.bOk)

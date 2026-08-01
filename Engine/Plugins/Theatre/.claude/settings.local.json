@@ -107,7 +107,12 @@
       "Bash(awk *)",
       "Bash(./Engine/Build/BatchFiles/Build.bat TheatreEditor Win64 Development -Project=\"C:\\\\dev\\\\UnrealEngine\\\\Engine\\\\Source\\\\Programs\\\\TheatreEditor\\\\TheatreEditor.uproject\" -WaitMutex)",
       "Bash(grep -o \"[0-9]*$\")",
-      "Bash(bc)"
+      "Bash(bc)",
+      "Bash(grep -vi \"// \")",
+      "Bash(grep -E \"FString|bool|int32|FName|//\")",
+      "Read(//c/dev/python/theatre_py/python/**)",
+      "Bash(find C:/dev/python/theatre_py/python -name delete_asset*)",
+      "Bash(find C:/dev/python/theatre_py/python -name delete_prim*)"
     ]
   }
 }

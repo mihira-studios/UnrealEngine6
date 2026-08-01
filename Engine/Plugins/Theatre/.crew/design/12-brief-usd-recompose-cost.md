@@ -1,5 +1,22 @@
 # Brief: USD re-composition cost — stage rebuild on layer-stack mutation
 
+> ## RESOLVED 2026-07-31 — see `project_theatre_usd_recompose_collapse_memo` in the session memory
+> ## dir for the durable record.
+>
+> **Root cause:** 26 asset-COLLAPSE ROOTS re-converting 190 static child Gprims. UE collapses static
+> subtrees into one asset at the Xform above them, so no per-Mesh translator is created for the
+> children — which is why the recovered `TheatreMeshTranslator` (registered for the `Mesh` schema) saw
+> only 59 skinned prims and appeared to fail. Confirmed by two independent instruments agreeing on 26
+> (plugin log + Insights `ConvertGeomMeshSubtree` count).
+>
+> **Fix:** `FTheatreGeomXformableTranslator` memoizes at the collapse root, keyed on subtree source
+> identity. **Enter 47,742ms -> 12,557ms. Exit 44,614ms -> 949ms.** 26 roots collapse to 13 unique
+> keys (11 `bantrc` trees share one). Visually verified clean.
+>
+> **Every direction in the body below was wrong**, including both of the author's. Directions 1 and 2
+> are refuted with evidence in the memory note; do not retry them. Left intact as a record of the
+> reasoning.
+
 Status: **ideation complete, awaiting measurement spike**. Produced 2026-07-30 via a deliberately
 fresh investigation (prior notes/docs on this topic were intentionally not consulted, at the user's
 request, to avoid anchoring).

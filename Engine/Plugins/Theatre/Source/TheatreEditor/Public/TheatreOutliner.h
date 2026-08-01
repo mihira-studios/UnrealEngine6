@@ -42,6 +42,13 @@ public:
 	void AttachToStageActor(AUsdStageActor* InUsdStageActor);
 	AUsdStageActor* GetStageActor() const;
 
+	/**
+	 * The VM store backing this outliner, or null before it is attached. Exposed so module-level
+	 * shortcuts (Ctrl+D duplicate) can drive Store->Request* ops - the MVVM structural-edit path - and
+	 * read the store's selection, which BOTH the tree and the viewport feed.
+	 */
+	TSharedPtr<FTheatreUsdStageVm> GetStore() const { return Store; }
+
 	TArray<UE::FUsdPrim> GetSelectedPrims() const;
 	void SetSelectedPrims(const TArray<UE::FUsdPrim>& NewSelection) const;
 
@@ -78,6 +85,16 @@ protected:
 	void ClearStageActorDelegates();
 
 	void OnViewportSelectionChanged(UObject* NewSelection);
+
+	/**
+	 * Redirect a viewport selection of a skeletal-mesh ACTOR onto its immediate parent actor, when that
+	 * parent was generated from a USD prim. Returns true if it changed the editor selection.
+	 *
+	 * AUsdStageActor spawns a separate skeletal-mesh actor parented under the asset's generated actor;
+	 * only the parent is bound to the USD prim path, so a raw click selects a child whose gizmo moves
+	 * nothing in USD. See the implementation comment.
+	 */
+	bool RedirectSkeletalMeshActorSelection();
 
 	// Store-level selection channel (ADR-06 §D): fires for every FTheatreUsdStageVm::SetSelection
 	// call, from any consumer. ViewportSync is THIS panel's own outbound tag (see
@@ -127,6 +144,14 @@ protected:
 	// ESelectionSource provenance — see HandleStoreSelectionChanged) and it is not the old
 	// bUpdatingPrimSelection (superseded by provenance too).
 	bool bIsPushingSelectionToViewport = false;
+
+	/**
+	 * Recursion guard for RedirectSkeletalMeshActorSelection: its SelectActor calls re-fire
+	 * USelection::SelectionChangedEvent synchronously, re-entering OnViewportSelectionChanged on the same
+	 * stack. The second pass has nothing left to redirect, but this makes termination explicit rather
+	 * than relying on that.
+	 */
+	bool bRedirectingSkeletalSelection = false;
 
 	FDelegateHandle OnEditorCloseHandle;
 

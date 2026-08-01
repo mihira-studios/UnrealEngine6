@@ -40,8 +40,15 @@ public:
 		SLATE_ARGUMENT(bool, bFlat)
 		SLATE_ARGUMENT(float, CornerRadius)
 		SLATE_ARGUMENT(FLinearColor, DefaultBtnColor)
-		/** Tint applied to the icon. Defaults to white (icon's native monochrome fill). */
-		SLATE_ARGUMENT(FSlateColor, IconColor)
+		/**
+		 * Tint applied to the icon. Defaults to white (icon's native monochrome fill).
+		 *
+		 * An ATTRIBUTE, not an argument, so a caller can bind it to state - e.g. the viewport toolbar
+		 * drives it to white while a button is active, because the default TextPrimary tint has too
+		 * little contrast against the accent pill shown behind a selected button. Plain values still
+		 * bind, so existing callers are unaffected.
+		 */
+		SLATE_ATTRIBUTE(FSlateColor, IconColor)
 		/** Explicit icon square size; 0 = derive from Height (Height * 0.75). */
 		SLATE_ARGUMENT(float, IconSize)
 		/**

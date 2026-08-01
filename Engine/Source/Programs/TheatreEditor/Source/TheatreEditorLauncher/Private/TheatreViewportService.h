@@ -38,10 +38,16 @@ public:
 	virtual void SetDockBlockingOverlay(const TSharedPtr<SWidget>& InWidget) override;
 	virtual void RegisterActionChip(FName Id, const FText& Label, const FSlateBrush* Icon, ETheatreDockEdge ChipEdge,
 		int32 ChipOrder, float ChipWidth, float ChipHeight, FSimpleDelegate OnClicked) override;
+	virtual int32 GetGizmoMode() const override;
+	virtual void SetGizmoMode(int32 InMode) override;
+	virtual bool GetViewTransform(FVector& OutLocation, FRotator& OutRotation) const override;
 	virtual void SetPilotActor(AActor* InActor) override;
 	virtual void ClearPilotActor() override;
 	virtual AActor* GetPilotActor() const override;
 	virtual void FrameActor(AActor* InActor) override;
+	virtual void FocusViewportOnSelection() override;
+	virtual void RegisterGlobalShortcut(FName Id, FName KeyName, bool bCtrl, bool bShift, bool bAlt,
+		FSimpleDelegate OnPressed) override;
 	virtual bool GetDropWorldLocation(const FVector2D& ScreenSpacePosition, FVector& OutWorldLocation) const override;
 	//~ End ITheatreViewportService interface
 

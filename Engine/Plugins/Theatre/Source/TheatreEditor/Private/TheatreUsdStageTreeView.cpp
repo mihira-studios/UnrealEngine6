@@ -8,6 +8,9 @@
 #include "TheatreUsdStageVm.h"
 
 #include "Framework/Commands/UICommandList.h"
+#include "Framework/Commands/GenericCommands.h"
+#include "EditorViewportCommands.h"
+#include "ITheatreViewportService.h"
 #include "ScopedTransaction.h"
 #include "Styling/AppStyle.h"
 #include "Widgets/Images/SImage.h"
@@ -669,10 +672,28 @@ void STheatreUsdStageTreeView::Construct(const FArguments& InArgs)
 
 	StoreSelectionHandle = LocalStore->OnSelectionChanged().AddSP(SharedThis(this), &STheatreUsdStageTreeView::HandleStoreSelectionChanged);
 
-	// Add UI Commands like Cut, Copy, Paste here. None are mapped yet: Duplicate/Delete still
-	// route through the legacy FTheatreEditorModule::OnDuplicate/OnDelete path (TheatreEditor.cpp),
-	// not through this list.
 	UICommandList = MakeShared<FUICommandList>();
+
+	// F -> frame the selected prims in the viewport.
+	//
+	// Ctrl+D (duplicate) is deliberately NOT bound here. A command list only fires while ITS widget has
+	// focus, so an Outliner binding did nothing after a viewport click - the key never reached the tree.
+	// Duplicate is registered as a GLOBAL shortcut on the chip dock instead (see
+	// FTheatreEditorModule::RegisterGlobalShortcuts), which sees keys bubbling from either.
+	//
+	// Goes through the viewport-service bus rather than any local bounds math, so the Outliner and the
+	// viewport share one focus implementation.
+	//
+	// F needs binding HERE because the Outliner card is a chip-dock panel - a SIBLING of the viewport in
+	// the dock's overlay, not a child of it (unlike the toolbar / mode switch, which use
+	// AddViewportOverlay). SEditorViewport binds F on its OWN command list, which only sees keys that
+	// reach the viewport widget, so an F pressed with Outliner focus bubbles past the viewport entirely
+	// and does nothing. Binding the same command here gives the Outliner its own route to the same
+	// behaviour, rather than trying to forward keys across the widget tree.
+	UICommandList->MapAction(
+		FEditorViewportCommands::Get().FocusViewportToSelection,
+		FExecuteAction::CreateSP(this, &STheatreUsdStageTreeView::OnFocusSelectionInViewport),
+		FCanExecuteAction::CreateSP(this, &STheatreUsdStageTreeView::HasSelection));
 }
 
 STheatreUsdStageTreeView::~STheatreUsdStageTreeView()
@@ -837,6 +858,28 @@ TArray<FString> STheatreUsdStageTreeView::GetSelectedPrimPaths() const
 		}
 	}
 	return Paths;
+}
+
+bool STheatreUsdStageTreeView::HasSelection() const
+{
+	const TSharedPtr<FTheatreUsdStageVm> LocalStore = GetStore();
+	return LocalStore.IsValid() && LocalStore->GetSelection().Num() > 0;
+}
+
+void STheatreUsdStageTreeView::OnFocusSelectionInViewport()
+{
+	// Delegates to the viewport's OWN focus logic through the bus rather than computing a box here:
+	// STheatreViewport::OnFocusViewportToSelection already unions the whole attachment subtree of the
+	// selection (USD prims carry their geometry on descendant components, so a shallow bounds query
+	// returns an empty box), and duplicating that here would be a second implementation to keep correct.
+	//
+	// It reads GEditor's actor/component selection, which the Outliner has already pushed to by this
+	// point - HandleStoreSelectionChanged calls SelectGeneratedComponentsAndActors on any non-ViewportSync
+	// selection change. So by the time F fires, the editor selection matches the tree selection.
+	if (ITheatreViewportService* ViewportService = GetTheatreViewportService())
+	{
+		ViewportService->FocusViewportOnSelection();
+	}
 }
 
 FReply STheatreUsdStageTreeView::OnKeyDown(const FGeometry& MyGeometry, const FKeyEvent& InKeyEvent)

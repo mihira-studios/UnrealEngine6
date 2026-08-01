@@ -221,8 +221,6 @@ public:
 	/** Function to add a light to a stage */
 	static void AddLightToStage(const AUsdStageActor* Stage, const FString& Type, FVector Location);
 
-	/** Function to duplicate selected assets on the stage */
-	static void DuplicateSelected(const AUsdStageActor* Stage, TArray<UE::FUsdPrim> SelectedPrims);
 
 	/** Function to delete selected assets on the stage */
 	static void DeleteSelected(const AUsdStageActor* Stage, TArray<UE::FUsdPrim> SelectedPrims);

@@ -225,8 +225,37 @@ bool STheatreChipDock::ClaimsKey(const FKey& Key) const
 	});
 }
 
+void STheatreChipDock::RegisterGlobalShortcut(FName Id, const FKey& Key, bool bCtrl, bool bShift, bool bAlt, FSimpleDelegate OnPressed)
+{
+	GlobalShortcuts.RemoveAll([Id](const FGlobalShortcut& S) { return S.Id == Id; });
+
+	FGlobalShortcut Shortcut;
+	Shortcut.Id = Id;
+	Shortcut.Key = Key;
+	Shortcut.bCtrl = bCtrl;
+	Shortcut.bShift = bShift;
+	Shortcut.bAlt = bAlt;
+	Shortcut.OnPressed = MoveTemp(OnPressed);
+	GlobalShortcuts.Add(MoveTemp(Shortcut));
+}
+
 FReply STheatreChipDock::OnKeyDown(const FGeometry& MyGeometry, const FKeyEvent& InKeyEvent)
 {
+	// Plugin-registered global shortcuts (e.g. Ctrl+D duplicate). Checked BEFORE the panel toggle keys
+	// because those are deliberately bare-key only, so the two sets cannot collide. Reached by bubble
+	// routing, so a focused text field has already had its chance at the key.
+	for (const FGlobalShortcut& Shortcut : GlobalShortcuts)
+	{
+		if (InKeyEvent.GetKey() == Shortcut.Key
+			&& InKeyEvent.IsControlDown() == Shortcut.bCtrl
+			&& InKeyEvent.IsShiftDown() == Shortcut.bShift
+			&& InKeyEvent.IsAltDown() == Shortcut.bAlt)
+		{
+			Shortcut.OnPressed.ExecuteIfBound();
+			return FReply::Handled();
+		}
+	}
+
 	// Panel shortcuts, declared per panel as FTheatreDockPanelDesc::ToggleKey ("3" for the bottom
 	// drawer, "O" for the Outliner) so the launcher never hard-codes a plugin's panel Id or key.
 	//

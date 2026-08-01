@@ -158,6 +158,7 @@ private:
 	void RequestRenameInternal(TheatreVm::FNodeId Id, const FString& NewName, FOnVmOpCompleted OnCompleted);
 	/** Root layer real path of the attached stage — the src_stage/layer_path arg the primlib atomics take. */
 	FString ResolveStageRootLayerPath(FString& OutError) const;
+
 	/** One dispatch through UTheatreStatics::TheatreExecutePythonCmd (or the test override). */
 	FString RunStructuralDispatch(const FString& Cmd, const TArray<FString>& StringArgs);
 

@@ -26,6 +26,25 @@ enum class ETheatreDockEdge : uint8
 };
 
 /**
+ * Transform gizmo modes, mirroring UE::Widget::EWidgetMode by VALUE.
+ *
+ * Mirrored rather than included because that enum lives in EditorFramework, and this header is shared
+ * with the launcher via include-path-only (no link dependency) - pulling an editor module in here would
+ * break that. The launcher static_asserts each value against the real enum
+ * (FTheatreViewportService::GetGizmoMode), so a drift in engine ordering is a COMPILE error rather than
+ * a silently-wrong gizmo.
+ */
+enum class ETheatreGizmoMode : int32
+{
+	None = -1,
+	Translate = 0,
+	TranslateRotateZ = 1,
+	Mode2D = 2,
+	Rotate = 3,
+	Scale = 4,
+};
+
+/**
  * Describes a dockable panel the plugin wants the launcher's chip-dock to host, plus the toggle
  * chip that opens/closes it. The panel CONTENT (a Slate widget) is passed separately because it
  * must be built inside the plugin DLL (e.g. the asset library is created through the plugin's
@@ -275,6 +294,34 @@ public:
 	virtual void RegisterActionChip(FName Id, const FText& Label, const FSlateBrush* Icon, ETheatreDockEdge ChipEdge,
 		int32 ChipOrder, float ChipWidth, float ChipHeight, FSimpleDelegate OnClicked) = 0;
 
+	// --- Gizmo (widget) mode -----------------------------------------------------
+	//
+	// The transform gizmo lives on the launcher's FEditorViewportClient (Get/SetWidgetMode), so plugin
+	// UI cannot reach it directly. Exposed as a plain int32 matching UE::Widget::EWidgetMode so this
+	// cross-boundary header stays free of an UnrealEd dependency - see ETheatreGizmoMode below for the
+	// values the plugin should use.
+	//
+	// Setting a mode here is EXACTLY equivalent to pressing W/E/R: the launcher already registers those
+	// keys and its own W/E/R chips against the same client calls, so a toolbar built on this stays in
+	// sync with the keyboard automatically. Reading it back is how an icon-only toolbar shows which mode
+	// is active.
+
+	/** Current gizmo mode as an ETheatreGizmoMode value. Returns Translate if no viewport is present. */
+	virtual int32 GetGizmoMode() const = 0;
+
+	/** Set the gizmo mode. No-op if no viewport is present. */
+	virtual void SetGizmoMode(int32 InMode) = 0;
+
+	/**
+	 * The viewport camera's current location + rotation (UE world space). False if no viewport is
+	 * present, in which case the outputs are left untouched.
+	 *
+	 * Exists so plugin UI can create something AT THE CURRENT VIEW - the viewport toolbar's "add camera"
+	 * spawns a USD camera matching what the user is looking at. The view transform lives on the
+	 * launcher's FEditorViewportClient, so there is no other route to it from the plugin.
+	 */
+	virtual bool GetViewTransform(FVector& OutLocation, FRotator& OutRotation) const = 0;
+
 	// --- Camera pilot (PATH B: reimplemented on FTheatreViewportClient) ----------
 
 	/** Lock the viewport view to follow InActor's camera each tick (drives view
@@ -289,6 +336,34 @@ public:
 
 	/** Frame the viewport on InActor's world bounds (does not enter pilot). */
 	virtual void FrameActor(AActor* InActor) = 0;
+
+	/**
+	 * Frame the viewport on the CURRENT EDITOR SELECTION - the same behaviour the F key gives, reusing
+	 * the viewport's own focus implementation (which unions each selected actor's whole attachment
+	 * subtree, because USD prims carry geometry on descendant components).
+	 *
+	 * Exists because the Outliner card is a chip-dock panel, i.e. a SIBLING of the viewport rather than
+	 * a child of it, so a key pressed there never reaches the viewport's command list and F is dead.
+	 * The Outliner binds F on its own command list and calls this. No-op if no viewport is present.
+	 */
+	virtual void FocusViewportOnSelection() = 0;
+
+	/**
+	 * Register a GLOBAL keyboard shortcut, handled by the chip dock (the root window content) so it
+	 * fires regardless of which panel currently holds Slate focus. Idempotent per Id; re-registering an
+	 * Id replaces it.
+	 *
+	 * WHY THIS EXISTS: binding a command on one panel's FUICommandList only works while THAT panel has
+	 * focus. Ctrl+D bound on the Outliner tree fired for an Outliner selection and did nothing after a
+	 * viewport click, because the key never reached the tree. The chip dock wraps the viewport AND hosts
+	 * every panel, so an unhandled key from either bubbles up to it - one registration covers both.
+	 *
+	 * KeyName is an FKey name (e.g. "D"), so this header needs no InputCore dependency - the same
+	 * approach FTheatreDockPanelDesc::ToggleKey uses. Handled during BUBBLE routing, so a focused text
+	 * field consumes the key first and typing is never hijacked. No-op if no chip-dock is present.
+	 */
+	virtual void RegisterGlobalShortcut(FName Id, FName KeyName, bool bCtrl, bool bShift, bool bAlt,
+		FSimpleDelegate OnPressed) = 0;
 
 	// --- Drag-and-drop placement -------------------------------------------------
 

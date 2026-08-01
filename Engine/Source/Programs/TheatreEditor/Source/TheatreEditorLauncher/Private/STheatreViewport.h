@@ -44,6 +44,16 @@ public:
 	 */
 	void SetKeyClaimSource(const TSharedPtr<STheatreChipDock>& InChipDock);
 
+	/**
+	 * Public entry point for "frame the current editor selection", i.e. exactly what F does.
+	 *
+	 * OnFocusViewportToSelection is a protected SEditorViewport override, so plugin code cannot call it.
+	 * This thin wrapper exposes it for the viewport-service bus, which the Outliner uses to bind its own
+	 * F - the Outliner is a chip-dock panel, a sibling of this widget, so its key events never reach this
+	 * widget's command list. Sharing this one implementation keeps the two F routes identical.
+	 */
+	void FocusOnCurrentSelection() { OnFocusViewportToSelection(); }
+
 protected:
 	//~ Begin SEditorViewport interface
 	virtual TSharedRef<FEditorViewportClient> MakeEditorViewportClient() override;
