@@ -4336,6 +4336,12 @@ void AUsdStageActor::OnObjectPropertyChanged(UObject* ObjectBeingModified, FProp
 	// transform property events, and component property changes don't trigger actor property change events
 	bool bIsActorEvent = false;
 	UActorComponent* ComponentBeingModified = Cast<UActorComponent>(ObjectBeingModified);
+	// TEMP [theatre-diag] (see .crew/MIGRATION-STATE.md convention) - remove after confirming/denying
+	// the ObjectsToWatch-miss theory for the Set Design "placements don't save" bug.
+	UE_LOG(LogTemp, Warning, TEXT("[theatre-diag] OnObjectPropertyChanged: ObjectBeingModified=%s ComponentBeingModified=%s InObjectsToWatch=%d Prop=%s"),
+		*GetNameSafe(ObjectBeingModified), *GetNameSafe(ComponentBeingModified),
+		ComponentBeingModified ? (ObjectsToWatch.Contains(ComponentBeingModified) ? 1 : 0) : -1,
+		*PropertyChangedEvent.GetPropertyName().ToString());
 	if (!ComponentBeingModified || !ObjectsToWatch.Contains(ComponentBeingModified))
 	{
 		if (AActor* ActorBeingModified = Cast<AActor>(ObjectBeingModified))
@@ -4344,6 +4350,7 @@ void AUsdStageActor::OnObjectPropertyChanged(UObject* ObjectBeingModified, FProp
 
 			if (!ObjectsToWatch.Contains(ActorBeingModified->GetRootComponent()))
 			{
+				UE_LOG(LogTemp, Warning, TEXT("[theatre-diag] OnObjectPropertyChanged: early-return, actor's root component not in ObjectsToWatch (actor=%s)"), *GetNameSafe(ActorBeingModified));
 				return;
 			}
 			else
@@ -4353,8 +4360,13 @@ void AUsdStageActor::OnObjectPropertyChanged(UObject* ObjectBeingModified, FProp
 		}
 		else
 		{
+			UE_LOG(LogTemp, Warning, TEXT("[theatre-diag] OnObjectPropertyChanged: early-return, ObjectBeingModified is neither a watched component nor an actor"));
 			return;
 		}
+	}
+	else
+	{
+		UE_LOG(LogTemp, Warning, TEXT("[theatre-diag] OnObjectPropertyChanged: component WAS in ObjectsToWatch, proceeding to author the prim"));
 	}
 
 	// So that we can detect when the user enables/disables live link properties on a ULiveLinkComponentController that may

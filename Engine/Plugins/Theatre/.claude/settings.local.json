@@ -112,7 +112,16 @@
       "Bash(grep -E \"FString|bool|int32|FName|//\")",
       "Read(//c/dev/python/theatre_py/python/**)",
       "Bash(find C:/dev/python/theatre_py/python -name delete_asset*)",
-      "Bash(find C:/dev/python/theatre_py/python -name delete_prim*)"
+      "Bash(find C:/dev/python/theatre_py/python -name delete_prim*)",
+      "Read(//c/Theatre/engine/2.0.0/Engine/Source/Programs//**)",
+      "Read(//c/Theatre/engine/2.0.0/Engine/Source/Programs/TheatreEditor//**)",
+      "Read(//c/Theatre/engine/2.0.0/Engine/Source/Programs/TheatreEditor/Intermediate/**)",
+      "Read(//c/Theatre/engine/2.0.0/Engine/Source/Programs/TheatreEditor/Binaries/Win64//**)",
+      "Read(//c/Theatre/engine/2.0.0/Engine/Binaries/Win64//**)",
+      "Bash(mkdir -p \"/c/Theatre/engine/2.0.0/Engine/Source/Programs/TheatreEditor/Intermediate\")",
+      "Bash(cp \"/c/dev/UnrealEngine/Engine/Source/Programs/TheatreEditor/Intermediate/TargetInfo.json\" \"/c/Theatre/engine/2.0.0/Engine/Source/Programs/TheatreEditor/Intermediate/TargetInfo.json\")",
+      "Read(//c/projects/gen63/publish/sequences/sc050/**)",
+      "Read(//c/projects/gen63/publish/sequences/sc050/master/**)"
     ]
   }
 }
