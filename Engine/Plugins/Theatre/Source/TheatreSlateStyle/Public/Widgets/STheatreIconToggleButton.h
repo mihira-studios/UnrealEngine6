@@ -26,9 +26,12 @@ public:
 		, _DefaultBtnColor(FTheatreAppStyle::Get().GetColor("Theatre.Colours.ButtonDefault"))
 		, _ToggledColor(FTheatreAppStyle::Get().GetColor("Theatre.Colours.Accent"))
 		, _bIsToggled(false)
+		, _ContentPadding(FMargin(12.f, 4.f))
 		{
 		}
+		/** Fixed width in Slate units; <= 0 auto-sizes to content (icon/label) plus ContentPadding. */
 		SLATE_ARGUMENT(float, Width)
+		/** Fixed height in Slate units; <= 0 auto-sizes to content (icon/label) plus ContentPadding. */
 		SLATE_ARGUMENT(float, Height)
 		SLATE_ARGUMENT(FText, Label)
 		SLATE_ARGUMENT(const FSlateBrush*, Icon)
@@ -37,6 +40,8 @@ public:
 		SLATE_ARGUMENT(FLinearColor, DefaultBtnColor)
 		SLATE_ARGUMENT(FLinearColor, ToggledColor)
 		SLATE_ARGUMENT(bool, bIsToggled)
+		/** Space around the content on whichever axis is auto-sizing (Width and/or Height <= 0). Has no effect on a fixed axis. */
+		SLATE_ARGUMENT(FMargin, ContentPadding)
 		SLATE_EVENT(FOnTheatreToggled, OnToggled)
 
 	SLATE_END_ARGS()
@@ -45,6 +50,14 @@ public:
 	void Construct(const FArguments& InArgs);
 
 	bool IsToggled() const { return bToggled; }
+
+	/**
+	 * Sets the toggle from outside, without a click. Needed wherever a set of these buttons is
+	 * mutually exclusive: each one only knows its own state, so the owner has to clear the others.
+	 * Broadcasts OnToggled only when asked, so a caller already acting on the change does not
+	 * re-enter itself.
+	 */
+	void SetToggled(bool bInToggled, bool bBroadcast = false);
 
 private:
 	FReply HandleClicked();

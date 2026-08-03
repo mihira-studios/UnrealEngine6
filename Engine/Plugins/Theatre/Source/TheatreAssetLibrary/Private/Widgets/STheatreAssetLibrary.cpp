@@ -8,14 +8,18 @@
 #include "Editor.h"
 #include "Widgets/STheatreAssetItem.h"
 #include "Widgets/STheatreHeader.h"
+#include "Widgets/STheatreToggleSwitch.h"
+#include "Widgets/STheatreIconToggleButton.h"
+#include "Widgets/STheatreIconButton.h"
 #include "FTheatreAppStyle.h"
 #include "ITheatreViewportService.h"
-#include "Filters/SFilterSearchBox.h"
+#include "Widgets/Input/SSearchBox.h"
 #include <TheatreAssetLibrarySubsystem.h>
 #include <Widgets/Views/STileView.h>
 #include "AssetLibraryDragDropHelpers.h"
 #include <ImageUtils.h>
 #include <TheatreAssetLibrarySettings.h>
+#include "Widgets/Layout/SBorder.h"
 #include "Widgets/Layout/SSpacer.h"
 #include "Widgets/Input/SButton.h"
 #include "Widgets/Input/SCheckBox.h"
@@ -34,10 +38,24 @@ namespace
 	 * percent of this; the exact width is derived per layout pass so a row always divides the panel
 	 * evenly (see SAssetTileView::GetResponsiveTileWidth).
 	 */
-	constexpr float AssetTileIdealWidth = 100.f;
+	constexpr float AssetTileIdealWidth = 120.f;
 
-	/** Tile aspect (height/width), preserved as the derived width flexes so tiles never distort. */
-	constexpr float AssetTileAspect = 1.1f;   // the original fixed 110 x 100
+	/**
+	 * Tile aspect (height/width), preserved as the derived width flexes so tiles never distort.
+	 * Tall enough that the thumbnail plate stays roughly square once the tile's two-line label block
+	 * has taken its height.
+	 */
+	constexpr float AssetTileAspect = 1.35f;
+
+	/** Category chip chrome. Squarer than the default pill so the chips read as tabs. */
+	constexpr float ChipCornerRadius = 8.f;
+	const FMargin ChipContentPadding(14.f, 4.f);
+
+	// Header right-hand controls. Mirrors the Hide button STheatreHeader builds beside them, so the
+	// cluster is uniform; kept here because STheatreHeader owns Hide's copy of these numbers.
+	constexpr float RightControlCornerRadius = 6.f;
+	constexpr float RightControlIconSize = 14.f;
+	const FMargin RightControlPadding(10.f, 4.f);
 }
 
 /*
@@ -119,30 +137,19 @@ void STheatreAssetLibrary::Construct(const FArguments& Args)
 					.Subtitle_Lambda([this]() { return FText::FromString(FString::Printf(TEXT("%d assets"), CurrentAssets.Num())); })
 					.LeftExtra()
 					[
-						SNew(SHorizontalBox)
-						+ SHorizontalBox::Slot()
-						.AutoWidth()
+						SNew(SBox)
 						.Padding(10.f, 0.f, 0.f, 0.f)
 						[
-							SNew(SButton)
-							.ContentPadding(0.f)
-							.OnClicked(this, &STheatreAssetLibrary::OnClickedAssetScopeButton, true)
-							.VAlign(EVerticalAlignment::VAlign_Center)
-							.Text(LOCTEXT("ProjectAssetsSectionTitle", "Project Assets"))
-						]
-						+ SHorizontalBox::Slot()
-						.AutoWidth()
-						[
-							SNew(SSpacer)
-							.Size(10.f)
-						]
-						+ SHorizontalBox::Slot()
-						.AutoWidth()
-						[
-							SNew(SButton)
-							.ContentPadding(0.f)
-							.OnClicked(this, &STheatreAssetLibrary::OnClickedAssetScopeButton, false)
-							.Text(LOCTEXT("GlobalAssetsSectionTitle", "Theatre Global Assets"))
+							SNew(STheatreToggleSwitch)
+							.SegmentWidth(140.f)
+							.Height(32.f)
+							.LeftLabel(LOCTEXT("ProjectAssetsSectionTitle", "Project Assets"))
+							.RightLabel(LOCTEXT("GlobalAssetsSectionTitle", "Theatre Global Assets"))
+							.bRightActive(false)
+							.OnSwitched_Lambda([this](bool bRightActive)
+							{
+								OnClickedAssetScopeButton(!bRightActive);
+							})
 						]
 					]
 					.CenterContent()
@@ -152,8 +159,13 @@ void STheatreAssetLibrary::Construct(const FArguments& Args)
 					.RightContent()
 					[
 						SNew(SHorizontalBox)
+						// Both controls are centred rather than filling: they size to their content now,
+						// and a fill slot would stretch them to the header's full height - the search
+						// field as a tall box, the flat refresh button as an oversized hover pill around
+						// a 14px icon.
 						+ SHorizontalBox::Slot()
 						.AutoWidth()
+						.VAlign(VAlign_Center)
 						[
 							SNew(SBox)
 							.WidthOverride_Lambda([this]() -> FOptionalSize
@@ -161,7 +173,8 @@ void STheatreAssetLibrary::Construct(const FArguments& Args)
 								return GetTickSpaceGeometry().GetLocalSize().X * 0.3f;
 							})
 							[
-								SAssignNew(SearchBox, SFilterSearchBox)
+								SAssignNew(SearchBox, SSearchBox)
+								.Style(&FTheatreAppStyle::Get().GetWidgetStyle<FSearchBoxStyle>("Theatre.SearchBox"))
 								.HintText(LOCTEXT("SearchBarHintText", "Search"))
 								.OnTextCommitted(this, &STheatreAssetLibrary::OnSearchKeywordCommitted)
 							]
@@ -174,20 +187,21 @@ void STheatreAssetLibrary::Construct(const FArguments& Args)
 						]
 						+ SHorizontalBox::Slot()
 						.AutoWidth()
+						.VAlign(VAlign_Center)
 						[
-							SNew(SButton)								//Refresh button
-							.ContentPadding(0.f)
+							SNew(STheatreIconButton)								//Refresh button
+							.bFlat(true)
+							// Auto-sized around a text-height icon, with the same corner radius, padding
+							// and tint as the header's Hide button - the two sit side by side and were
+							// reading as different classes of control at a fixed 32 square.
+							.Width(0.f)
+							.Height(0.f)
+							.CornerRadius(RightControlCornerRadius)
+							.ContentPadding(RightControlPadding)
+							.Icon(FAppStyle::Get().GetBrush("Icons.Refresh"))
+							.IconSize(RightControlIconSize)
+							.IconColor(FSlateColor(FTheatreAppStyle::Get().GetColor("Theatre.Colours.TextSecondary")))
 							.OnClicked(this, &STheatreAssetLibrary::RefreshAssetList)
-							[
-								SNew(SBox)
-								.MaxAspectRatio(1.f)
-								.MinAspectRatio(1.f)
-								[
-									SNew(SImage)
-									.Image(FAppStyle::Get().GetBrush("Icons.Refresh"))
-									.DesiredSizeOverride(FVector2D(10.f))
-								]
-							]
 						]
 					]
 					.OnHideClicked(this, &STheatreAssetLibrary::OnHideClicked)
@@ -196,7 +210,16 @@ void STheatreAssetLibrary::Construct(const FArguments& Args)
 					.VAlign(EVerticalAlignment::VAlign_Fill)
 					.HAlign(EHorizontalAlignment::HAlign_Fill)
 				[
-					AssetTileView.ToSharedRef()
+					// The grid needs its own opaque fill: tile rows no longer paint one (they are
+					// transparent so each card's ring is the only selection visual), and this panel is
+					// hosted as an overlay/drawer over the viewport, so an unpainted region would show
+					// the 3D scene between the cards. Same brush as the header above it.
+					SNew(SBorder)
+					.BorderImage(FTheatreAppStyle::Get().GetBrush("Theatre.Panels.Background"))
+					.Padding(0.f)
+					[
+						AssetTileView.ToSharedRef()
+					]
 				]
 		];
 
@@ -260,6 +283,7 @@ TSharedRef<SAssetTileView> STheatreAssetLibrary::CreateAssetTileView()
 void STheatreAssetLibrary::BuildCategoryMenu()
 {
 	Categories.Empty();
+	CategoryChips.Empty();
 	if (CategoriesPanel)
 	{
 		CategoriesPanel->ClearChildren();
@@ -275,29 +299,38 @@ void STheatreAssetLibrary::BuildCategoryMenu()
 	for (const FString Cat : Cats)
 	{
 		Categories.Add(FText::FromString(Cat));
+
+		// Appended even when there is no panel to host it, so CategoryChips stays index-aligned with
+		// Categories - SetViewCategory pairs them off by index.
+		TSharedPtr<STheatreIconToggleButton> Chip = nullptr;
+
 		if (CategoriesPanel)
 		{
 			CategoriesPanel
 			->AddSlot()
 			.AutoWidth()
+			.Padding(0.f, 0.f, 6.f, 0.f)
 			[
-				SNew(SCheckBox)
-				.Style(FAppStyle::Get(), "ToggleButtonCheckbox")
-				.IsChecked_Lambda([this, Cat]()
-				{
-					return CurrentCategory.ToString() == Cat ? ECheckBoxState::Checked : ECheckBoxState::Unchecked;
-				})
-				.OnCheckStateChanged_Lambda([this, Cat](ECheckBoxState)
+				SAssignNew(Chip, STheatreIconToggleButton)
+				// Auto-width: a fixed 110 padded every chip out to the width of the longest possible
+				// label, which reads as a row of equal slabs rather than as tabs sized to their text.
+				.Width(0.f)
+				.Height(32.f)
+				.ContentPadding(ChipContentPadding)
+				.CornerRadius(ChipCornerRadius)
+				// Flat when untoggled: only the ACTIVE category carries a fill, so the row reads as
+				// one selected tab among plain labels instead of a row of competing buttons.
+				.bFlat(true)
+				.Label(FText::FromString(Cat))
+				.bIsToggled(CurrentCategory.ToString() == Cat)
+				.OnToggled_Lambda([this, Cat](bool)
 				{
 					SetViewCategory(FText::FromString(Cat), bIsViewingProjectLibrary);
 				})
-				[
-					SNew(STextBlock)
-					.Text(FText::FromString(Cat))
-					.Margin(FMargin(4.f, 2.f))
-				]
 			];
 		}
+
+		CategoryChips.Add(Chip);
 	}
 }
 
@@ -305,6 +338,18 @@ void STheatreAssetLibrary::SetViewCategory(const FText& Category, bool bIsProjec
 {
 	CurrentCategory = Category;
 	bIsViewingProjectLibrary = bIsProjectLibrary;
+
+	// Each chip only tracks its own toggle, so the one just clicked turning ON would leave the
+	// previous one ON too. Drive the whole row from CurrentCategory instead. Rebuilding the row here
+	// is not an option - this runs inside a chip's own click handler, and clearing the panel would
+	// destroy that button while its HandleClicked is still on the stack.
+	for (int32 Index = 0; Index < CategoryChips.Num() && Index < Categories.Num(); ++Index)
+	{
+		if (CategoryChips[Index].IsValid())
+		{
+			CategoryChips[Index]->SetToggled(Categories[Index].EqualTo(CurrentCategory));
+		}
+	}
 
 	ClearTextureResources();
 	CurrentAssetViewSource.Empty();
@@ -422,13 +467,23 @@ TSharedRef<class ITableRow> STheatreAssetLibrary::MakeTileViewWidget(TSharedPtr<
 {
 	if (!FText::FromString(Asset->Category).EqualTo(CurrentCategory)) return SNew(STableRow<TSharedPtr<FTheatreAssetDefinition>>, Table);
 
+	// STheatreAssetItem renders its own selection ring, so the row must contribute no fill of its own -
+	// see the Theatre.AssetTile.Row token, which also fixes the white framing the engine's default
+	// row style painted behind every tile.
 	TSharedPtr<STableRow<TSharedPtr<FTheatreAsset>>> TableRowWidget =	SNew(STableRow<TSharedPtr<FTheatreAsset>>, Table)
+		.Style(&FTheatreAppStyle::Get().GetWidgetStyle<FTableRowStyle>("Theatre.AssetTile.Row"))
 		.OnDragDetected(this, &STheatreAssetLibrary::OnDraggingAssetItem)
 		.Padding(5.f);
 
 	TSharedRef<STheatreAssetItem> Item =
 		SNew(STheatreAssetItem)
-		.AssetInfo(Asset);
+		.IconTexture(Asset->AssetPreview)
+		.Label(FText::FromString(Asset->DisplayName))
+		.Subline(FText::FromString(Asset->Type))
+		.IsSelected_Lambda([this, Asset]()
+		{
+			return AssetTileView.IsValid() && AssetTileView->IsItemSelected(Asset);
+		});
 
 	TableRowWidget->SetContent(Item);
 

@@ -9,8 +9,9 @@
 #include "Widgets/SBoxPanel.h"
 
 
-class SFilterSearchBox;
+class SSearchBox;
 class SAssetTileView;
+class STheatreIconToggleButton;
 
 
 /*
@@ -58,7 +59,11 @@ protected:
 protected:
 
 	TSharedPtr<SHorizontalBox> CategoriesPanel = nullptr;
-	TSharedPtr<SFilterSearchBox> SearchBox = nullptr;
+	TSharedPtr<SSearchBox> SearchBox = nullptr;
+
+	// Index-aligned with Categories. Held so the category chips can be driven as one mutually
+	// exclusive set - each chip only tracks its own toggle, so selecting one has to clear the rest.
+	TArray<TSharedPtr<STheatreIconToggleButton>> CategoryChips;
 
 	TSharedPtr<SAssetTileView> AssetTileView = nullptr;
 
