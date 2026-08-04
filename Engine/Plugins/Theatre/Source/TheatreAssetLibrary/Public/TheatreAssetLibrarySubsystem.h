@@ -6,13 +6,8 @@
 
 #include "CoreMinimal.h"
 #include "EditorSubsystem.h"
+#include "TheatreAssetDefinition.h"
 #include "TheatreAssetLibrarySubsystem.generated.h"
-
-
-struct FTheatreAssetDefinitionHolder;
-struct FTheatreAssetCategory;
-struct FTheatreAssetType;
-struct FTheatreAsset;
 
 DECLARE_MULTICAST_DELEGATE_OneParam(FAssetSelectionListChangedDelegate, TArray<TSharedPtr<struct FTheatreAssetDefinition>> /*Asset*/);
 
