@@ -742,6 +742,19 @@ bool FTheatreViewportClient::InputWidgetDelta(FViewport* InViewport, EAxisList::
 		return true;
 	}
 
+	// Lazily open the transaction / reset per-drag state here rather than relying solely on
+	// TrackingStarted's bIsDraggingWidget flag: that flag has proven unreliable (confirmed false
+	// across repeated real widget-axis drags via [theatre-diag] logging), so BeginGizmoManipulation
+	// was frequently never called and the drag-end USD write-back never armed. Reaching this point -
+	// CurrentAxis != None, a valid target, and a non-zero delta - is itself a reliable signal that
+	// this IS a real widget-axis drag (ordinary camera drags never get this far), so it is safe to
+	// begin manipulation here. BeginGizmoManipulation() is idempotent (guarded on !bIsManipulating),
+	// so this is harmless if TrackingStarted's gate also happened to fire correctly.
+	if (!bIsManipulating)
+	{
+		BeginGizmoManipulation();
+	}
+
 	// Rotate/scale happen about the gizmo pivot (the selection centroid) in world space.
 	const FVector Pivot = GetWidgetLocation();
 	const FQuat DeltaRotation = Rot.Quaternion();
