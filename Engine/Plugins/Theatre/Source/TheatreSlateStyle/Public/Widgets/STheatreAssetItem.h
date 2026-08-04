@@ -12,6 +12,16 @@
 class UTexture2D;
 
 /**
+ * One label/value line in a card's hover tooltip. Text only - callers format their own domain data
+ * before handing it over, so the style module never learns a consumer's data model.
+ */
+struct FTheatreAssetItemDetail
+{
+	FText Label;
+	FText Value;
+};
+
+/**
  * Grid tile template: a rounded card holding a thumbnail plate above a two-line label block
  * (name + muted subline), growing an accent ring when IsSelected is true.
  *
@@ -35,6 +45,11 @@ public:
 		SLATE_ARGUMENT(FText, Label)
 		/** Second, muted line under the name. Empty renders nothing and reclaims the space. */
 		SLATE_ARGUMENT(FText, Subline)
+		/**
+		 * Rows for the hover tooltip. The tooltip's heading is Label, shown in full - which is also
+		 * how a name too long for the card gets read. Leave this empty and no tooltip is built at all.
+		 */
+		SLATE_ARGUMENT(TArray<FTheatreAssetItemDetail>, DetailRows)
 		SLATE_ARGUMENT(float, IconSize)
 		SLATE_ARGUMENT(float, CornerRadius)
 		/** Attribute so callers can bind this to live tile-view selection state. */
@@ -44,6 +59,9 @@ public:
 	void Construct(const FArguments& Args);
 
 private:
+	/** Builds the hover tooltip: Heading in full, then Rows as an aligned label/value grid. */
+	TSharedRef<class SToolTip> BuildDetailTooltip(const FText& Heading, const TArray<FTheatreAssetItemDetail>& Rows) const;
+
 	TAttribute<bool> IsSelectedAttr;
 
 	/**

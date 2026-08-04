@@ -366,7 +366,10 @@ void STheatreAssetLibrary::SetViewCategory(const FText& Category, bool bIsProjec
 		for (FTheatreAsset Asset : CatAssets)
 		{
 			//If search text exists, enforce keyword filter
-			if (SearchText.IsEmpty() || Asset.DisplayName.Contains(SearchText) || Asset.Tags.ContainsByPredicate([SearchText](const FString& InTag)
+			// Name is matched as well as DisplayName: the cards show Name, and a search that cannot
+			// find what is written on them would read as broken. DisplayName (the asset code) stays
+			// matchable so searching by code still works as it did.
+			if (SearchText.IsEmpty() || Asset.Name.Contains(SearchText) || Asset.DisplayName.Contains(SearchText) || Asset.Tags.ContainsByPredicate([SearchText](const FString& InTag)
 					{
 						return InTag.Compare(SearchText, ESearchCase::IgnoreCase) == 0;
 					}))
@@ -475,10 +478,32 @@ TSharedRef<class ITableRow> STheatreAssetLibrary::MakeTileViewWidget(TSharedPtr<
 		.OnDragDetected(this, &STheatreAssetLibrary::OnDraggingAssetItem)
 		.Padding(5.f);
 
+	// Only fields the catalog actually fills. Bounds and Tags are hardcoded constants in
+	// assetlib/fetch_assets.py ({25,25,25} and []), and SourceFile/Asset have no UPROPERTY so
+	// FJsonObjectConverter never touches them - listing any of them would be inventing detail.
+	// Empty values are skipped rather than shown as a blank row.
+	TArray<FTheatreAssetItemDetail> DetailRows;
+	auto AddDetailRow = [&DetailRows](const FText& Label, const FString& Value)
+	{
+		if (!Value.IsEmpty())
+		{
+			DetailRows.Add({ Label, FText::FromString(Value) });
+		}
+	};
+	AddDetailRow(LOCTEXT("AssetDetailCode", "Code"), Asset->DisplayName);
+	AddDetailRow(LOCTEXT("AssetDetailType", "Type"), Asset->Type);
+	AddDetailRow(LOCTEXT("AssetDetailCategory", "Category"), Asset->Category);
+
 	TSharedRef<STheatreAssetItem> Item =
 		SNew(STheatreAssetItem)
 		.IconTexture(Asset->AssetPreview)
-		.Label(FText::FromString(Asset->DisplayName))
+		.DetailRows(DetailRows)
+		// Name, NOT DisplayName - the two are inverted relative to what they read like. The catalog
+		// (assetlib/fetch_assets.py) fills DisplayName with the raw asset code and Name with
+		// meta["mvl_client_name"], the human-readable one, so Name is what belongs on a card.
+		// DisplayName stays the code everywhere it is load-bearing: the thumbnail path below,
+		// GetAssetPath(), and the prim name in AddAssetToStage().
+		.Label(FText::FromString(Asset->Name))
 		.Subline(FText::FromString(Asset->Type))
 		.IsSelected_Lambda([this, Asset]()
 		{
