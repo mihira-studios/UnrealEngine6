@@ -409,6 +409,21 @@ void FTheatreViewportClient::Tick(float DeltaSeconds)
 {
 	FEditorViewportClient::Tick(DeltaSeconds);
 
+	// Self-healing safeguard for an intermittent mouse-up loss: dragging a gizmo, releasing the
+	// mouse, and the write-back not firing until some unrelated window interaction (e.g. moving
+	// the window) forces it through. Confirmed via diagnostics that this is NOT a game-thread
+	// stall - the tracking-stop event itself is what goes missing, somewhere between the OS and
+	// Slate's mouse-capture handling. Rather than chase that race further, detect the resulting
+	// state mismatch directly every tick: if we still think a drag is in progress but the left
+	// mouse button is not actually held anymore, the stop event was lost - finalize immediately
+	// instead of waiting for an event that may never arrive.
+	if (bIsManipulating && Viewport && !Viewport->KeyState(EKeys::LeftMouseButton))
+	{
+		UE_LOG(LogTheatreViewport, Warning,
+			TEXT("[gizmo] mouse-up appears to have been missed (button no longer held while still marked as manipulating) - force-finalizing drag"));
+		EndGizmoManipulationAndWriteBack();
+	}
+
 	// Gate the transform gizmo on the selection. EM_AssetDefault's widget helper reports
 	// ShouldDrawWidget() unconditionally (it is meant for single-asset editors), so without
 	// this the gizmo would hover at the origin with nothing selected. ShowWidget() drives the
