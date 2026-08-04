@@ -115,12 +115,12 @@ unverified behavior instead of resting on it.
 
 ```python
 # New: module-level constant, exported for callers that need to stamp it.
-MANIFEST_OVERRIDE_MARKER = "theatre:manifestOverride"
+MANIFEST_OVERRIDE_MARKER = "theatre_manifestOverride"
 
 
 def mark_manifest_override(layer_path: str, attr_path) -> None:
     """
-    Stamp `theatre:manifestOverride = True` as customData on the attribute
+    Stamp `theatre_manifestOverride = True` as customData on the attribute
     spec at attr_path (Sdf.Path or path string, e.g.
     "/world/sq01/cameras/cam_sq01.focalLength") in layer_path.
 
@@ -191,6 +191,13 @@ def filter_manifest_to_animated(manifest, clip_layers) -> None:
 changes** — both already call `filter_manifest_to_animated(manifest, clip_layers)` with the same
 arguments; the new OR-branch is internal to the function.
 
+**Name correction (Phase 1 implementation):** the marker constant above was originally specified
+as `"theatre:manifestOverride"` (colon form). That was found to be invalid during implementation —
+`Sdf` customData dict keys are run through `TfIsValidIdentifier`, which rejects `:`, unlike
+namespaced property names — reproduced as `attr.customData = {...}` raising
+`Tf.ErrorException: "theatre:manifestOverride" is not a valid identifier"`. Corrected to
+`theatre_manifestOverride` (underscore) throughout this design and the implementation.
+
 ### 3.3 `stagelib/flatten_stage_for_clip.py` — exact diff
 
 ```python
@@ -214,7 +221,7 @@ def flatten_stage_for_clip(stage_path: str) -> str:
 
 def _propagate_manifest_override_markers(source_stage, flat_layer) -> None:
     """
-    Re-stamp theatre:manifestOverride onto the flattened output, derived
+    Re-stamp theatre_manifestOverride onto the flattened output, derived
     directly from the composed SOURCE stage rather than relying on
     Stage.Flatten() to carry attribute customData through (unverified either
     way — see 13-camera-promotion-and-import.md §3.1). No-op for any stage
@@ -402,10 +409,57 @@ PROMOTED_TAKE_KEY = "theatre:promotedTake"
   `takes/{prim_name}/{prefix}/{prefix}_vNNN/` segment. Unambiguous, matches the on-disk directory
   structure, and distinguishes take *families* (a camera could have vcam and controller takes).
 
-Not marked with `mark_manifest_override` — these are provenance for humans/tools inspecting the
-take file or flattened clip directly (discoverable via `list_takes_for_prim` / opening the shot's
-own clip), not part of the playing camera's runtime attribute contract. Two-way door: trivial to
-add if a consumer later needs provenance at composed-scene resolution.
+**Correction (post-ratification review, caught against `set_custom_string_attr`'s own docstring,
+not checked when this section was first written): these ARE marked with `mark_manifest_override`.**
+The original reasoning here — "provenance for humans/tools inspecting the take file ... not part of
+the playing camera's runtime attribute contract" — is wrong on this codebase's own terms.
+`set_custom_string_attr.py`'s docstring is explicit that it authors a real attribute specifically
+*because* "this value WILL ride into flatten_stage_for_clip output," not customData. Given §1's
+ratified per-shot-clip-resident design, that flattened output is the shot's clip file, which is
+exactly what `GenerateClipManifestFromLayers` scans. A static, unmarked attribute is precisely what
+`filter_manifest_to_animated` (§3.2) strips. Net effect if left unmarked: the provenance attrs exist
+in the take file and the flattened clip file, but never in the manifest, so composed-scene
+resolution (usdview/UE/farm scrubbing the shot) never sees them — the one consumption path the
+brief's acceptance criterion ("provenance attrs ... present and correct" as part of the *bake onto
+cam_scene* bullet) actually cares about. Deferring this was wrong: it's a one-line fix now
+(`mark_manifest_override`, the exact function built for this in §3.2) versus a QA bounce discovering
+"provenance missing" against a stated acceptance criterion later.
+
+Fix — two additional calls right after the `set_custom_string_attr` calls, same function §5's
+primitives already use:
+
+```python
+set_custom_string_attr(take_path, cam_prim_path, PROMOTED_FROM_KEY, source_prim_path)
+mark_manifest_override(take_path, f"{cam_prim_path}.{PROMOTED_FROM_KEY}")
+set_custom_string_attr(take_path, cam_prim_path, PROMOTED_TAKE_KEY, f"{prefix}/{take_name}")
+mark_manifest_override(take_path, f"{cam_prim_path}.{PROMOTED_TAKE_KEY}")
+```
+
+Attribute-path format matches §3.2's own docstring example (`"prim_path.attr_name"` string, not an
+`Sdf.Path` object) — consistent with every other `mark_manifest_override` call site in this design.
+
+**Scope note: do not change `set_custom_string_attr` itself.** It is shared with the unrelated
+`theatre:skelRootSuffix` use case on asset slot prims (`animlib/load_skel_anim_to_layer.py`), which
+has no manifest-survival concern (asset slot prims are never clip-registered). Marking every caller
+unconditionally inside `set_custom_string_attr` would be scope creep onto that call site. The two
+calls above are made explicitly from `promote_camera_to_scene`, not folded into the shared atomic.
+
+**`_survives()` is attribute-type-agnostic — confirmed, no change needed.** §3.2's `_survives`
+checks `GetNumTimeSamplesForPath` and `customData.get(MANIFEST_OVERRIDE_MARKER)` only — both are
+generic `Sdf` operations with no type dispatch. A `String`-typed attribute (these two) marks and
+survives identically to `Float`/`Double3`/`Quatf`. Stated here explicitly so a future reader doesn't
+have to re-derive it.
+
+**Ordering — this is now load-bearing, not just tidy: provenance stamping (`set_custom_string_attr`
++ its two `mark_manifest_override` calls) MUST run before the trailing `flatten_stage_for_clip`
+call §4.9 requires, never after.** `_propagate_manifest_override_markers` fires once per flatten
+call and reads whatever customData is on the composed source stage *at that moment*. §4.9's own
+text justifies the trailing flatten by referencing only the static-attribute writes — if an
+implementer places that flatten immediately after the static writes and stamps provenance
+afterward (a natural misreading of §4.8's listed step order, "static subset → stamp provenance →
+done," against §4.9's phrasing), the provenance markers would never reach the clip file and this
+same bug resurfaces despite the marker calls existing in code. See the corrected §4.8/§4.9 text
+below — the trailing flatten is now stated as strictly the last step, after provenance.
 
 ### 4.6 Exact attribute set — confirmed complete
 
@@ -542,7 +596,9 @@ f_anim_data, prefix=prefix)` for the animated subset (this single call already h
 `set_xform_op_order`, and — critically — **also already calls `activate_take`-equivalent logic
 itself** via its own `add_sublayer`+flatten tail; see the important wrinkle in §4.9) → author the
 static subset onto the *same* take path via `set_camera_intrinsics_on_layer` /
-`set_static_xform_on_layer` → stamp provenance → done.
+`set_static_xform_on_layer` → stamp provenance (`set_custom_string_attr` ×2 + `mark_manifest_override`
+×2, §4.5) → **trailing `flatten_stage_for_clip` call (§4.9) — strictly last, after provenance, not
+before.**
 
 ### 4.9 Wrinkle: `save_animation` activates itself; the eviction step must run *before* it
 
@@ -557,11 +613,21 @@ Correct ordering: **evict the old promoted-family entries first** (before callin
 with no stale sibling present, and its own flatten is the only flatten needed for the animated
 path. The static-attribute authoring step (§4.7's static path) runs *after* `save_animation`
 returns, writing into the *same* take file — this does **not** need another `activate_take` call
-(the take is already sublayered), but **does** need one more `flatten_stage_for_clip
-(layout_layer_path)` call at the very end, since the static writes happen after `save_animation`'s
-internal flatten already ran. Net: one eviction pass, one `save_animation` call, one trailing
-re-flatten. This ordering must be implemented exactly as stated — reversing eviction and
-save_animation reopens the residue bug §4.2 exists to close.
+(the take is already sublayered).
+
+**The trailing `flatten_stage_for_clip(layout_layer_path)` call is needed at the very end — and
+"very end" is strict, not approximate.** It must run *after both* the static-attribute writes
+*and* the provenance stamp (§4.5's `set_custom_string_attr` + `mark_manifest_override` calls), not
+immediately after the static writes alone. Reason: `_propagate_manifest_override_markers` (§3.3)
+fires once, at flatten time, and only propagates markers present on the composed source stage at
+that instant. Provenance attrs are marked exactly the same way static intrinsics/xform are
+(`mark_manifest_override`) — if the flatten runs before provenance is stamped, provenance's markers
+never reach the clip file and §4.5's fix is defeated even though the marking code executed.
+Net: one eviction pass, one `save_animation` call, one static-attribute write, one provenance
+stamp, ONE trailing re-flatten — in that exact order. This ordering must be implemented exactly as
+stated — reversing eviction and `save_animation` reopens the residue bug §4.2 exists to close;
+reordering the trailing flatten ahead of provenance reopens the manifest-visibility gap §4.5
+exists to close.
 
 ---
 

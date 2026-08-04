@@ -123,7 +123,23 @@
       "Read(//c/projects/gen63/publish/sequences/sc050/**)",
       "Read(//c/projects/gen63/publish/sequences/sc050/master/**)",
       "Bash(python3 -c \"from pxr import Usd, Gf, UsdGeom; print\\('ok'\\)\")",
-      "Read(//c/dev/python/theatre_py/**)"
+      "Read(//c/dev/python/theatre_py/**)",
+      "Bash(where python *)",
+      "Bash(pip install *)",
+      "Bash(where hython *)",
+      "Bash(\"\\\\\\\\nas01\\\\devs\\\\suites\\\\20260729\\\\bin\\\\python.cmd\" -c \"import pxr; print\\(pxr.__file__\\)\")",
+      "Bash(dir \"C:\\\\Program Files\\\\Side Effects Software\")",
+      "Bash(dir \"C:\\\\Program Files\\\\Side Effects Software\\\\Houdini 21.0.440\\\\bin\")",
+      "Bash(findstr /i \"hython python\")",
+      "Bash(C:\\\\Program Files\\\\Side Effects Software\\\\Houdini 21.0.440\\\\bin\\\\hython3.11.exe *)",
+      "Bash(python3 -)",
+      "Bash(ruff --version)",
+      "Bash(ruff check *)",
+      "Bash(mypy --version)",
+      "Bash(semgrep --version)",
+      "Bash(THEATRE_PY_API=/c/dev/python python tests/test_promote_camera_to_scene.py)",
+      "Bash(THEATRE_PY_API=/c/dev/python python tests/test_import_camera_animation.py)",
+      "Bash(THEATRE_PY_API=/c/dev/python python -c ' *)"
     ]
   }
 }

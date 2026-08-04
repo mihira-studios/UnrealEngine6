@@ -144,7 +144,7 @@ void STheatreAssetLibrary::Construct(const FArguments& Args)
 							.SegmentWidth(140.f)
 							.Height(32.f)
 							.LeftLabel(LOCTEXT("ProjectAssetsSectionTitle", "Project Assets"))
-							.RightLabel(LOCTEXT("GlobalAssetsSectionTitle", "Theatre Global Assets"))
+							.RightLabel(LOCTEXT("GlobalAssetsSectionTitle", "Global Assets"))
 							.bRightActive(false)
 							.OnSwitched_Lambda([this](bool bRightActive)
 							{
