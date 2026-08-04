@@ -122,7 +122,8 @@
       "Bash(cp \"/c/dev/UnrealEngine/Engine/Source/Programs/TheatreEditor/Intermediate/TargetInfo.json\" \"/c/Theatre/engine/2.0.0/Engine/Source/Programs/TheatreEditor/Intermediate/TargetInfo.json\")",
       "Read(//c/projects/gen63/publish/sequences/sc050/**)",
       "Read(//c/projects/gen63/publish/sequences/sc050/master/**)",
-      "Bash(python3 -c \"from pxr import Usd, Gf, UsdGeom; print\\('ok'\\)\")"
+      "Bash(python3 -c \"from pxr import Usd, Gf, UsdGeom; print\\('ok'\\)\")",
+      "Read(//c/dev/python/theatre_py/**)"
     ]
   }
 }
