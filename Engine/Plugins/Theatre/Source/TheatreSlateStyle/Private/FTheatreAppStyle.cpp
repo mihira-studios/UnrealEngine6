@@ -136,9 +136,15 @@ void FTheatreAppStyle::Initialize()
 		new FSlateRoundedBoxBrush(FLinearColor::White, 5.f)
 	);
 
+	// Nested-surface tone - a panel sitting on the void, one step lighter than the panel fill.
+	// Exported as a colour as well as a brush so chrome that needs the same surface but builds its
+	// own rounded brush (the Asset Library tile's thumbnail plate) matches without restating the hex.
+	const FLinearColor CardSurface = FLinearColor(FColor::FromHex("#232B3D"));
+	StyleSet->Set("Theatre.Colours.CardSurface", CardSurface);
+
 	StyleSet->Set(
 		"Theatre.TakeOutliner.Background",
-		new FSlateRoundedBoxBrush(FLinearColor(FColor::FromHex("#232B3D")), 5.f)	// Baahubali_Previz_v07 Asset Library card tone (nested surface on the void)
+		new FSlateRoundedBoxBrush(CardSurface, 5.f)
 	);
 
 	// Floating-overlay card tone, shared by the toast and the Media Panel. Exported as a COLOUR token
@@ -583,6 +589,46 @@ void FTheatreAppStyle::Initialize()
 			.SetSelectedTextColor(FSlateColor(Get().GetColor("Theatre.Colours.TextPrimary")));
 
 		StyleSet->Set("Theatre.TableRow", RowStyle);
+	}
+
+	// Search field for panel headers. Derived from the engine's SearchBox so the clear button and
+	// result-navigation arrows keep their engine brushes, with only the text-box chrome swapped for
+	// the Theatre rounded input. Glass is left-aligned to put the magnifier ahead of the text.
+	{
+		FSearchBoxStyle SearchBoxStyle = FAppStyle::Get().GetWidgetStyle<FSearchBoxStyle>("SearchBox");
+		SearchBoxStyle
+			.SetTextBoxStyle(MakeRoundedInputStyle(
+				Get().GetColor("Theatre.Colours.InputDefault"),
+				8.f,
+				FMargin(8.f, 4.f)))
+			.SetLeftAlignGlassImageAndClearButton(true);
+
+		StyleSet->Set("Theatre.SearchBox", SearchBoxStyle);
+	}
+
+	// Row style for tile-view rows whose CONTENT draws its own selection state (STheatreAssetItem
+	// paints an accent ring). Every state brush is transparent so the row contributes no fill at all -
+	// otherwise the row's own highlight would sit behind the card as a second, mismatched selection.
+	//
+	// Derived from Theatre.TableRow rather than FTableRowStyle::GetDefault(): that default leaves every
+	// brush default-constructed, and a default FSlateBrush is DrawAs=Image with no resource, which Slate
+	// paints as solid WHITE. Even/Odd background are exactly the brushes STableRow::GetBorder() returns
+	// for an unselected row, so the default frames every tile in white.
+	{
+		// Even/Odd (and their hovered variants) are inherited from Theatre.TableRow, which already
+		// sets them to FSlateNoResource - a genuine no-draw, cheaper than a zero-alpha brush.
+		FTableRowStyle TileRowStyle = Get().GetWidgetStyle<FTableRowStyle>("Theatre.TableRow");
+		const FSlateBrush Transparent = MakeTransparentBrush(0.f);
+
+		TileRowStyle
+			.SetActiveBrush(Transparent)
+			.SetActiveHoveredBrush(Transparent)
+			.SetInactiveBrush(Transparent)
+			.SetInactiveHoveredBrush(Transparent)
+			.SetActiveHighlightedBrush(Transparent)
+			.SetInactiveHighlightedBrush(Transparent);
+
+		StyleSet->Set("Theatre.AssetTile.Row", TileRowStyle);
 	}
 
 	FSlateStyleRegistry::RegisterSlateStyle(*StyleSet);
