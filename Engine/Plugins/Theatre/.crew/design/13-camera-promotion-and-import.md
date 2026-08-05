@@ -954,8 +954,12 @@ modal (tens of lines) — not a reuse of the VM-tree machinery.
 
 Unchanged: `create_camera_anim_take.py`, `_validate_camera_anim_source.py` (retirement blocked,
 §7), `save_animation.py`, `activate_take.py`, `add_sublayer.py`, `bind_skel_topology_to_master.py`,
-`load_skel_anim_to_layer.py`, `add_shot_clip.py`, `update_master_clips.py` (call sites into
-`_manifest_utils` are unchanged — the fix is internal to the function they already call).
+`load_skel_anim_to_layer.py`, `update_master_clips.py` (call sites into `_manifest_utils` are
+unchanged — the fix is internal to the function they already call).
+
+**§12 amends this table** (found post-Phase-5, cross-shot manifest-fallthrough flaw): `add_shot_clip.py`
+gains one call, `promote_camera_to_scene.py` gains one optional parameter, and three new atomics ship.
+See §12.9 for the full amended command surface.
 
 ---
 
@@ -979,6 +983,16 @@ practice.
 
 **ADR-4: `create_camera_anim_take` retirement is blocked on a production-data check this design
 cannot perform.** Explicit, not implicit. See §7.
+
+**ADR-5 (§12): default-camera-promotion runs once, at shot-clip creation, via the identical
+`promote_camera_to_scene` atomic — never a recurring backfill, never a change to clip/manifest
+resolution itself.** Two-way door (a later change can add a recurring reconciler without touching
+this hook), but the *absence* of one is deliberate: see §12.6.
+
+**ADR-6 (§12): `stagelib` now imports from `animlib` for the first time** (`add_shot_clip.py` →
+`animlib._default_camera_promotion`). Checked both directions for a cycle — none exists (`animlib`
+already imports `stagelib`; nothing in `stagelib` is imported by the new `animlib` helper). Two-way
+door, flagged because it is a new architectural edge, not because it is unsafe.
 
 ---
 
@@ -1006,3 +1020,515 @@ cannot perform.** Explicit, not implicit. See §7.
 7. **Phase 7 — docs-writer**: update `CLAUDE.md`'s "Adding a new command" surface table if it lists
    examples by name; document the new atomics' UE-coords-boundary conversion responsibilities per
    the existing "Agent Surface — UE Coords Contract" table shape.
+
+---
+
+## 12. Cross-shot default-camera-promotion at shot-clip creation (post-Phase-5 fix)
+
+Phase 5 (QA) found and confirmed, against the REAL production call path (not a synthetic fixture):
+once any shot promotes a camera onto `cam_<scope>`, `Usd.ClipsAPI`'s union-of-all-clip-layers
+manifest generation declares that attribute for the WHOLE sequence, and any sibling shot whose own
+clip has no `cam_<scope>` opinion resolves it to `None` — not master's baseline, not a fallback.
+This section is the fix. Nothing here reopens §1's ratified per-shot-clip-resident design or moves
+`cam_<scope>` out of clip/manifest resolution — both explicitly out of scope, per the brief that
+commissioned this pass.
+
+**The fix, in one sentence:** at the moment `add_shot_clip` registers a shot's clip, if that shot's
+`cam_<scope>` has no opinion yet, default-promote the first non-`cam_<scope>` camera on that shot's
+composed stage as `cam_<scope>`'s initial take, via `promote_camera_to_scene` itself, so every
+registered clip always carries some `cam_<scope>` opinion by construction.
+
+### 12.1 Gap A — excluding `cam_<scope>` from "first camera found"
+
+`cam_<scope>`'s prim path is fully deterministic —
+`f"/world/{ctx.scope}/cameras/cam_{ctx.scope}"` (§2 of this doc; `ctx = get_context()`,
+`get_context()` is a real, already-used call in this exact file family, see
+`promote_camera_to_scene.py` line 117). Exclusion is **plain string equality** against that
+freshly-computed path, not a type check or a customData marker: since the candidate path is known
+exactly ahead of time (unlike "all real cameras," which genuinely needs `IsA(UsdGeom.Camera)`),
+string equality is exact and cannot false-negative/false-positive. No `Sdf.Path` normalization is
+needed — USD prim paths are canonical forward-slash strings with no OS-path ambiguity, and
+`list_cameras_on_stage` (§12.2) returns `str(prim.GetPath())`, which for the `cam_<scope>` prim
+itself is byte-identical to the string `cam_prim_path` computes.
+
+### 12.2 Refinement 1 — `querylib/list_cameras_on_stage.py` (new)
+
+`list_cameras_in_file.py` (§6.1) is the wrong shape for this caller: it does a fresh
+`Usd.Stage.Open(file_path)` on every call, which would make `add_shot_clip` open the same shot root
+layer a second, independent time from whatever the rest of the pipeline already has cached via
+`get_stage`'s `UsdUtils.StageCache`. New sibling atomic:
+
+```python
+# querylib/list_cameras_on_stage.py
+def list_cameras_on_stage(stage_path: str) -> list[str]:
+    """
+    Return the absolute prim paths of every UsdGeom.Camera-typed prim on the
+    ALREADY-COMPOSED stage at stage_path, sorted by path string.
+
+    Sibling of list_cameras_in_file, shaped for a stage this pipeline already
+    manages via get_stage's caching (UsdUtils.StageCache) rather than an
+    arbitrary external file: uses get_stage(stage_path) instead of a fresh
+    Usd.Stage.Open, so a caller that already has this root layer open
+    elsewhere in the same dispatch call (e.g. add_shot_clip's own
+    just-created shot stage) doesn't pay for, or risk drifting from, a
+    second independent stage load of the same root layer.
+
+    Deliberately does NOT exclude any particular camera (e.g. cam_<scope>) —
+    that is caller-specific (see maybe_default_promote_camera, which is the
+    ONLY current caller and does its own exclusion by exact path-string
+    match). Baking a promotion-specific exclusion into a generic enumerator
+    would make this atomic lie about what it actually lists.
+
+    Read-only. Makes no attempt to cache or save.
+
+    Args:
+        stage_path: Absolute path to an already-materialized stage root
+                    layer (e.g. a shot's root .usda, i.e. what create_shot
+                    returns).
+
+    Returns:
+        Sorted list of absolute prim path strings. Empty list if the stage
+        has no cameras.
+
+    Raises:
+        RuntimeError: get_stage(stage_path) cannot open the root layer —
+                     propagated, not swallowed. Unlike list_cameras_in_file
+                     (which treats "won't open" as routine, since it takes
+                     an arbitrary external file), a shot's OWN root stage
+                     failing to open here is a real pipeline bug (create_shot
+                     just built it), and this codebase's own convention
+                     (get_stage never returns falsy, always raises) makes
+                     "propagate loudly" the natural, zero-extra-code outcome.
+    """
+    from pxr import Usd, UsdGeom              # lazy — matches list_cameras_in_file's
+    from ..utils.usd_utils import get_stage   # explicit precedent in this same package.
+    # NOTE: get_stage's own module (utils/usd_utils.py) imports pxr eagerly at
+    # ITS top. Importing get_stage at OUR module top would transitively
+    # reintroduce an eager pxr import despite the `from pxr import ...` above
+    # being lazy — so the get_stage import is ALSO deferred into the function
+    # body, not just the pxr one. Easy trap; calling it out explicitly.
+
+    stage = get_stage(stage_path)
+    return sorted(
+        str(prim.GetPath())
+        for prim in Usd.PrimRange(stage.GetPseudoRoot())
+        if prim.IsA(UsdGeom.Camera)
+    )
+```
+
+**Determinism:** sorted-by-path-string (matching `list_cameras_in_file`'s own existing sibling) is
+sufficient. **Confirmed: candidate selection is `filtered_list[0]`** where `filtered_list` is
+`list_cameras_on_stage(stage_path)` with `cam_prim_path` removed by a single list-comprehension pass
+— no second `sorted()` call needed, since filtering a sorted list preserves order.
+
+**Residual limitation, recorded not re-litigated:** because cameras live only in master (§4.3 of
+this doc — sequence-wide, not per-shot), "first camera on this shot's stage" really means "first
+camera ever created anywhere in the sequence." A shot's default-promoted camera can therefore be one
+that has nothing to do with that shot's own content. This is inherent to the brief's ratified fix
+(reusing `promote_camera_to_scene` with automatic source selection, no new selection heuristic asked
+for) — flagged as an accepted, known-shallow default, not silently smoothed over. A director
+overriding it later with a real promotion is the expected remedy, and refinement 2's gate correctly
+lets that override through cleanly (§12.3).
+
+### 12.3 Refinement 2 — the gate check
+
+`get_active_take(layout_layer_path, cam_prim_path) is not None` is sufficient exactly as proposed —
+**confirmed, no further distinction needed.** The brief asked whether "a take exists" needs to be
+distinguished from "a take exists AND was successfully flattened into this shot's clip." It does
+not, because those two states are inseparable in this call path by construction:
+`promote_camera_to_scene`'s own step 9 (§4.9) is a **synchronous, unconditional trailing flatten**
+that always runs before the function returns — and every code path that can make
+`get_active_take` return non-`None` for `cam_<scope>` (a director's real promotion, or this
+section's default promotion) goes through `promote_camera_to_scene`, which never returns without
+having already flattened. The only way to reach "active in subLayerPaths but not yet flattened"
+is a crash mid-call — an existing, pre-existing risk class shared by every Sdf-direct
+save-then-flatten step in this pipeline, not something new introduced here, and not in scope to
+solve in this pass.
+
+### 12.4 Refinement 3 — provenance flag: `theatre:promotedIsDefault`
+
+**Naming:** `theatre:promotedIsDefault`, not the brief's suggested `promotionIsDefault`. Reason:
+`promote_camera_to_scene.py` already establishes `theatre:promotedFrom` / `theatre:promotedTake` —
+grouping a third key under the same `promoted*` prefix keeps all three adjacent under
+`grep "theatre:promoted"` and in a sorted attribute listing; a sibling `promotion*` prefix would sit
+oddly next to them for no benefit.
+
+**Mechanism:** reuse `set_custom_string_attr` with `"true"`, exactly as the brief suggests — no
+boolean-attribute equivalent exists that fits this call shape. `primlib/set_prim_attrs.py` supports
+`bool` values, but it is stage-level (`get_stage(stage_path).GetPrimAtPath(...).CreateAttribute`,
+authoring onto the stage's current edit target), not layer-direct — and a take file authored via
+`build_prim_hierarchy_over` is `over`-only in its own layer stack, so `Usd.Stage.Open` on it alone
+never resolves a `def` (the exact reason `set_camera_intrinsics_on_layer`'s own docstring gives for
+why it can't reuse `set_camera_intrinsics` either — see §5). `set_custom_string_attr` is Sdf-direct
+and already the established pattern for exactly this shape of bookkeeping.
+
+**Authored ONLY when `is_default=True` — reversed from an initial "always stamp true/false" instinct
+after checking house style.** `promote_camera_to_scene.py`'s own `_classify` closure comments "never
+manufacture — skip entirely," and `add_camera.py`'s optional intrinsics are all "skipped when None."
+This codebase's convention is: author the interesting case, don't manufacture the negative. Always
+stamping `"false"` on every real promotion would also touch the observable output of all 12+14
+already-shipped, already-reviewed Phase 3/4 tests for zero functional benefit — pure blast radius
+for a cosmetic completeness preference. **Final: `theatre:promotedIsDefault` exists on a take iff
+that take was default-promoted; its absence means real/director-driven — including every promotion
+made before this fix ships**, which is the correct reading since no promotion before this fix could
+have been anything else.
+
+**Marked via `mark_manifest_override` — yes, same treatment as `promotedFrom`/`promotedTake`.**
+Same reasoning as those two (§4.5): it lands in the take file, which is exactly what
+`flatten_stage_for_clip` copies into the shot's clip file, which is exactly what
+`GenerateClipManifestFromLayers` scans — an unmarked static string attribute is precisely what
+`filter_manifest_to_animated` strips, making the flag invisible at composed-scene resolution, which
+is the one consumption path a "distinguish default from real" provenance flag exists to serve
+(a director/tool inspecting the composed scene to see "has this shot's camera actually been
+approved" needs it resolvable there, not just readable off the take file directly).
+
+**Exact, minimal change to `promote_camera_to_scene.py` (the only touch to that file this pass
+makes — its internal algorithm, ordering, and eviction logic are untouched):**
+
+```python
+# Signature — new trailing keyword-only-by-convention param, default False,
+# fully backward compatible (every existing call site and all 12+14
+# existing tests pass is_default=<unset> and see zero behavior change):
+def promote_camera_to_scene(stage_path: str, layout_layer_path: str,
+                            source_prim_path: str,
+                            shot_start: float, shot_end: float,
+                            master_path: str | None = None,
+                            prefix: str = "promoted",
+                            is_default: bool = False) -> str:
+    ...
+
+# New module-level constant, alongside the existing two:
+PROMOTED_IS_DEFAULT_KEY = "theatre:promotedIsDefault"
+
+# In step 8 (provenance), immediately after the existing
+# theatre:promotedTake stamp+mark and BEFORE take_layer.Save() —
+# same take_path, same ordering guarantee (§4.9: must precede the step-9
+# trailing flatten, never follow it):
+if is_default:
+    set_custom_string_attr(take_path, cam_prim_path, PROMOTED_IS_DEFAULT_KEY, "true")
+    mark_manifest_override(take_path, f"{cam_prim_path}.{PROMOTED_IS_DEFAULT_KEY}")
+```
+
+Docstring `Args:` gains one line: `is_default: True when this take was authored by automatic
+default-camera-promotion (add_shot_clip / backfill_default_camera_promotions) rather than a
+director's explicit pick. Default False — every existing caller is unaffected.`
+
+**Regression note for qa-engineer/code-reviewer, stated plainly:** this is an additive,
+default-False, backward-compatible signature change to an already-shipped, already-tested atomic.
+Re-run the full existing `test_promote_camera_to_scene.py` (14 tests) and
+`test_scene_composition_fallthrough.py` suites unmodified to confirm zero regression, then add new
+tests for `is_default=True` (attribute present + marked + survives a real
+`filter_manifest_to_animated` pass) and `is_default=False`/omitted (attribute absent, matching every
+existing test's current expectation exactly).
+
+### 12.5 Gap B — the zero-camera bootstrap case
+
+Because cameras live only in master, "zero candidates after Gap A's exclusion" can only happen when
+**no camera has ever been created anywhere in this sequence** — the very first shot created before
+anyone has called `add_camera`. **Resolution: (b), a loud explicit warning naming the shot and the
+sequence — not a silent no-op, and not a hard raise** (a shot with no cameras yet in a brand-new
+sequence is not `add_shot_clip`'s fault, and shot-clip creation must still succeed). No on-disk
+marker is stamped for this case: refinement 4's migration pass (§12.6) uses the **identical** gate
+check (`get_active_take(...) is not None`), so it will pick this exact shot back up automatically
+the first time it runs after any camera exists anywhere in the sequence — the trace lives in the
+gate check's own semantics, not in a separate bookkeeping attribute that could itself drift out of
+sync.
+
+```python
+print(
+    f"WARNING: maybe_default_promote_camera: sequence {ctx.scope!r} has NO camera "
+    f"anywhere yet -- shot {shot_name!r} created with NO cam_{ctx.scope} opinion. Run "
+    f"stagelib.backfill_default_camera_promotions once at least one camera exists "
+    f"in this sequence."
+)
+```
+
+This matches this codebase's own existing warning idiom (`print(...)`, not `logging`) — see
+`update_master_clips.py`'s "Warning: no layout versions found..." and
+`promote_camera_to_scene.py`'s own out-of-range sanity warning.
+
+### 12.6 The new shared helper — `animlib/_default_camera_promotion.py`
+
+Underscore-prefixed, non-dispatchable — same convention as `_take_family_utils.py`,
+`_manifest_utils.py`, `_camera_xform_classify.py`. Both `add_shot_clip` (per-shot, at creation time)
+and `backfill_default_camera_promotions` (sequence-wide, one-time migration, §12.8) call this
+**exact same function**, so the two entry points can never drift into different gate/selection
+logic.
+
+```python
+# animlib/_default_camera_promotion.py
+def maybe_default_promote_camera(stage_path: str, layout_layer_path: str,
+                                 shot_name: str,
+                                 shot_start: float, shot_end: float) -> str | None:
+    """
+    If this shot's cam_<scope> has NO active take yet (default or real),
+    default-promote the first camera found on this shot's composed stage
+    (excluding cam_<scope> itself) as cam_<scope>'s initial take, via the
+    exact same promote_camera_to_scene atomic a director's explicit
+    promotion uses, with is_default=True.
+
+    No-op (returns None), gate-checked via get_active_take, if cam_<scope>
+    already has ANY active take (default or director-approved) -- refinement
+    2. Logs a loud warning and returns None (no raise) if this shot's
+    composed stage has no camera other than cam_<scope> itself -- Gap B,
+    the sequence's-first-shot-ever bootstrap case.
+
+    Args:
+        stage_path:        Shot's root (composed) stage .usda -- create_shot's
+                           own return value; sublayers lay + master, so
+                           EVERY camera ever created in the sequence is
+                           visible here (cameras always live in master).
+        layout_layer_path: Shot's layout (`lay`) layer .usda.
+        shot_name:         Used only for the Gap-B warning message.
+        shot_start, shot_end: Passed straight through to
+                           promote_camera_to_scene (shot's LOCAL frame range).
+
+    Returns:
+        The created take's absolute path if a default promotion ran, else
+        None (gated no-op or Gap-B bootstrap case).
+    """
+    from ..config import get_context
+    from ..querylib.list_cameras_on_stage import list_cameras_on_stage
+    from .get_active_take import get_active_take
+    from .promote_camera_to_scene import promote_camera_to_scene
+
+    ctx = get_context()
+    cam_prim_path = f"/world/{ctx.scope}/cameras/cam_{ctx.scope}"
+
+    if get_active_take(layout_layer_path, cam_prim_path) is not None:
+        return None  # refinement 2: some take (default or real) already active.
+
+    candidates = [p for p in list_cameras_on_stage(stage_path) if p != cam_prim_path]
+    if not candidates:
+        print(
+            f"WARNING: maybe_default_promote_camera: sequence {ctx.scope!r} has NO "
+            f"camera anywhere yet -- shot {shot_name!r} created with NO cam_{ctx.scope} "
+            f"opinion. Run stagelib.backfill_default_camera_promotions once at least "
+            f"one camera exists in this sequence."
+        )
+        return None
+
+    source_prim_path = candidates[0]  # refinement 1: deterministic, path-string order.
+
+    return promote_camera_to_scene(
+        stage_path, layout_layer_path, source_prim_path,
+        shot_start, shot_end, prefix="promoted", is_default=True,
+    )
+```
+
+**No fallback-to-next-candidate loop if `promote_camera_to_scene` raises "nothing promotable" on
+`candidates[0]`.** Checked `add_camera.py` (the ONLY way a normal Theatre camera is ever created):
+every camera it defines always authors `focalLength`/`horizontalAperture`/`verticalAperture`/
+`projection` intrinsics AND a `translate`+`orient` xform pair at creation time — `promote_camera_to_
+scene`'s "nothing promotable" raise is realistically unreachable for any camera created through this
+pipeline's own path. If it is ever hit (a hand-crafted or corrupted prim), letting the `RuntimeError`
+propagate out of `add_shot_clip` — blocking that shot's clip registration outright — is the correct
+behavior: a malformed camera in master is a real data problem that should block loudly, not be
+silently routed around by trying an arbitrary different camera.
+
+**Cross-package edge (ADR-6):** `add_shot_clip.py` (`stagelib`) importing this helper (`animlib`) is
+a new dependency direction for this codebase. Checked: `animlib` already imports `stagelib`
+extensively (`promote_camera_to_scene.py` imports `stagelib._manifest_utils`,
+`stagelib.create_or_open_layer`, `stagelib.flatten_stage_for_clip`); nothing in `stagelib` is
+imported back by this new helper or by `promote_camera_to_scene.py` — no cycle. `add_shot_clip.py`
+already imports `pxr` eagerly at its own module top today (pre-existing, unrelated to this change),
+so transitively pulling in `promote_camera_to_scene.py`'s own eager `pxr` import via this new helper
+introduces no new violation of CLAUDE.md's lazy-import rule beyond what already ships.
+
+### 12.7 Gap C — exact modified `add_shot_clip.py` call sequence
+
+**Resolution: the gate-check-and-attempt runs once, right after `layout_path` is validated to
+exist, strictly BEFORE `add_shot_clip`'s own existing `flatten_stage_for_clip(str(layout_path))`
+call.** `add_shot_clip`'s own flatten is left in place, unmoved, immediately after the new call —
+**not removed, not conditionalized.**
+
+**On the "redundant flatten" question — accepted, deliberately, not routed around.** When default-
+promotion actually fires, `promote_camera_to_scene`'s own step-9 trailing flatten (§4.9) already
+flattens `layout_layer_path` (== `str(layout_path)`) before returning; `add_shot_clip`'s subsequent
+flatten of the same file is then a second, redundant-but-idempotent flatten in that one branch only.
+Two alternatives were considered and rejected:
+
+- Return `flat_path` from `promote_camera_to_scene` instead of `take_path` so `add_shot_clip` could
+  skip its own flatten — rejected: changes an already-shipped, already-tested return contract for a
+  caller-side convenience, and existing callers/tests depend on `take_path`.
+- Have `add_shot_clip` independently compute the flat path via `flatten_stage_for_clip`'s own
+  internal naming formula (`shot_dir/clip/{seq}_{shot}_clip.usda`) instead of calling it — rejected:
+  duplicates path-construction logic across two files with no enforced sync; if
+  `flatten_stage_for_clip`'s naming scheme ever changes, `add_shot_clip`'s copy silently goes stale.
+  Exactly the kind of duplicated-assumption drift `_camera_xform_classify.py`'s own docstring
+  already names as a real, previously-materialized risk in this codebase (§ "Post-implementation
+  fixes" in the ledger).
+
+A cheap, idempotent, extra flatten call in the one branch where default-promotion fires is strictly
+safer than either alternative, and matches this codebase's own explicit stance
+(`update_master_clips.py`: `# Flatten (always - cheap, guarantees freshness)`).
+
+**Exact diff:**
+
+```python
+# stagelib/add_shot_clip.py — new import, alongside the existing ones:
+from ..animlib._default_camera_promotion import maybe_default_promote_camera
+```
+
+```python
+    layout_path = lay_file_pth / version / f"{seq_name}_{shot_name}_lay_{version}.usda"
+    if not layout_path.exists():
+        raise RuntimeError(f"add_shot_clip: layout missing: {layout_path}")
+
+    # Cross-shot camera-promotion bootstrap (design doc §12): guarantee this
+    # shot's clip carries SOME cam_<scope> opinion before it is ever
+    # registered into the union-of-all-clips manifest, so a sibling shot
+    # that later promotes a real camera can never leave THIS shot's
+    # cam_<scope> unresolved (None) on the composed scene stage. No-op if
+    # this shot already has an active cam_<scope> take (default or
+    # director-approved) -- see maybe_default_promote_camera's own
+    # docstring for the exact gate. Must run BEFORE the flatten immediately
+    # below: default-promotion authors new content into layout_path that
+    # this flatten needs to pick up.
+    maybe_default_promote_camera(sht_file, str(layout_path), shot_name,
+                                 shot_start, shot_end)
+
+    flat_path = Path(flatten_stage_for_clip(str(layout_path)))
+```
+
+Everything after this (the `rel_flat`/`new_asset_path` computation, the clips-metadata upsert, the
+manifest regen, `tmp_stage.GetRootLayer().Save()`) is **completely unchanged** — `flat_path` already
+reflects whatever `layout_path` now contains (default-promoted camera or not) because the new call
+sits before the flatten that produces it.
+
+`sht_file` is confirmed (read `stagelib/create_shot.py` in full) to be exactly the right
+`stage_path` argument: `create_shot` sublayers `lay_path` at index 0 (strongest) and `master_path`
+at index -1 (weakest) under `sht_path`, so `sht_file` is the shot's own composed root stage —
+identical in shape to what `promote_camera_to_scene`'s own `stage_path` contract already expects,
+and it is exactly the stage on which every camera ever created in the sequence (master-resident) is
+visible for `list_cameras_on_stage` to enumerate.
+
+**Re-registration safety, checked, not assumed:** `add_shot_clip` is re-runnable for an existing
+shot (its own asset-path upsert logic — "Same flat path -> replace, else append" — proves this).
+`create_shot` is idempotent (`create_or_open_layer` + `add_sublayer`'s own "exact entry already
+present" check never clears `lay_path`'s other sublayers), so re-running `add_shot_clip` for a shot
+that already has a real or default promotion does not wipe it — and the gate check
+(`get_active_take`) correctly no-ops in that case regardless. This is exactly the scenario
+refinement 2 exists to protect, not a hypothetical.
+
+### 12.8 Refinement 4 — one-time migration: `stagelib/backfill_default_camera_promotions.py`
+
+Dispatchable, new. Parameterized identically to `update_master_clips` (`proj_root, proj, seq_name,
+shots`) — the same `shots` list shape the C++ caller already assembles for that function (dicts with
+at least `"path"`, `"name"`, `"master_start"`, `"shot_start"`, `"shot_end"`), so no new
+shot-enumeration convention is invented.
+
+```python
+# stagelib/backfill_default_camera_promotions.py
+def backfill_default_camera_promotions(proj_root: str, proj: str, seq_name: str,
+                                       shots: list) -> list[str]:
+    """
+    One-time, manually-invoked migration: for every shot in `shots` whose own
+    clip/layout lacks ANY cam_<scope> opinion (same gate
+    maybe_default_promote_camera uses), run the identical default-promotion
+    logic clip-creation now runs automatically for NEW shots. Existing shots
+    created before this fix landed never got that automatic call; this is
+    the backfill for them.
+
+    NOT wired into any recurring/automatic trigger -- a manually-invoked,
+    one-time operational tool, per the brief's explicit scoping. Safe to
+    re-run: shots that already have an opinion (default or real) are skipped
+    via the same gate, so a second run touches nothing and is a no-op.
+
+    Regenerates the scene-wide manifest/clips metadata via
+    stagelib.update_master_clips afterward, ONLY if at least one shot was
+    actually backfilled -- a no-op run leaves the scene files untouched.
+
+    Args:
+        proj_root, proj, seq_name, shots: identical shape/contract to
+            update_master_clips.
+
+    Returns:
+        List of shot names that were actually backfilled (empty if none
+        needed it).
+    """
+    from pathlib import Path
+    from ..animlib._default_camera_promotion import maybe_default_promote_camera
+    from ..utils.version_utils import get_latest_version
+    from .update_master_clips import update_master_clips
+
+    backfilled: list[str] = []
+
+    for shot in shots:
+        raw_path = shot["path"].strip('"')
+        shot_root = Path(raw_path)
+        shot_dir = shot_root.parent
+        lay_base = shot_dir / "lay" / "layout"
+        version = get_latest_version(lay_base)
+        if not version:
+            print(f"backfill_default_camera_promotions: no layout versions found in "
+                  f"{lay_base} for shot {shot['name']}, skipping")
+            continue
+        layout_path = lay_base / version / f"{seq_name}_{shot['name']}_lay_{version}.usda"
+        if not layout_path.exists():
+            print(f"backfill_default_camera_promotions: layout missing: {layout_path}, "
+                  f"skipping shot {shot['name']}")
+            continue
+
+        result = maybe_default_promote_camera(
+            str(shot_root), str(layout_path), shot["name"],
+            float(shot["shot_start"]), float(shot["shot_end"]),
+        )
+        if result is not None:
+            backfilled.append(shot["name"])
+
+    if backfilled:
+        update_master_clips(proj_root, proj, seq_name, shots)
+
+    return backfilled
+```
+
+**Manifest regen: yes, via `update_master_clips`, conditionally.** New take content (a newly-authored
+promotion + a re-flattened clip) needs the scene-wide manifest/clips metadata to pick it up — the
+same function `add_shot_clip` itself defers to for full-sequence regen. Gated on `backfilled` being
+non-empty purely to avoid an unnecessary full-sequence rewrite on a no-op run; `update_master_clips`
+would be harmless to call unconditionally too (it is itself idempotent/always-safe per its own
+"cheap, guarantees freshness" convention), so this gate is an optimization, not a correctness
+requirement.
+
+**Out of scope, explicitly, per the brief:** no recurring trigger, no cron, no hook into any other
+command. This is invoked by an operator, once, after this fix lands, against sequences that already
+have shots.
+
+### 12.9 Amended command surface (supersedes §9 for these three items)
+
+| Command | Module | Dispatchable | Signature (abridged) |
+|---|---|---|---|
+| `promote_camera_to_scene` (amended) | `animlib/promote_camera_to_scene.py` | Yes | `(stage_path, layout_layer_path, source_prim_path, shot_start, shot_end, master_path=None, prefix="promoted", is_default: bool = False) -> str` |
+| `list_cameras_on_stage` (new) | `querylib/list_cameras_on_stage.py` | Yes | `(stage_path: str) -> list[str]` |
+| `backfill_default_camera_promotions` (new) | `stagelib/backfill_default_camera_promotions.py` | Yes | `(proj_root: str, proj: str, seq_name: str, shots: list) -> list[str]` |
+| `maybe_default_promote_camera` (new, private) | `animlib/_default_camera_promotion.py` | No (`_`-prefixed) | `(stage_path, layout_layer_path, shot_name, shot_start, shot_end) -> str \| None` |
+| `add_shot_clip` (amended — one new call, no signature change) | `stagelib/add_shot_clip.py` | Yes | unchanged: `(scene_root_path, shot_name, master_start, shot_start, shot_end) -> str` |
+
+### 12.10 Build plan addendum (for the orchestrator — appends to §11, does not replace it)
+
+1. **Phase 9 — `promote_camera_to_scene` amendment + `list_cameras_on_stage` +
+   `_default_camera_promotion` + `add_shot_clip` hook** (`python-engineer`): §12.1–§12.7. One PR,
+   these four are load-bearing on each other. Depends on nothing new (all Phase-1/3 machinery this
+   reuses already ships).
+2. **Phase 10 — `backfill_default_camera_promotions`** (`python-engineer`): §12.8. Depends on
+   Phase 9 (reuses `maybe_default_promote_camera` verbatim).
+3. **Phase 11 — qa-engineer**: (a) regression on `test_promote_camera_to_scene.py` (14) and
+   `test_scene_composition_fallthrough.py` (5) unmodified; (b) new tests for
+   `is_default=True`/absent on the take's manifest-survival; (c) `add_shot_clip` integration test:
+   create shot A with one pre-existing camera in master → assert A's clip carries a default
+   `cam_<scope>` opinion, `theatre:promotedIsDefault=="true"`; then create shot B in the same
+   sequence with NO camera created yet (Gap B) → assert the warning fires, B's clip has no
+   `cam_<scope>` opinion, and does NOT crash; (d) re-run the §4.3-style composed-scene
+   fallthrough test with this fix applied end-to-end (both shots via `add_shot_clip`, then
+   `update_master_clips`) — **this is the actual close of the Phase-5 finding, gates sign-off**;
+   (e) `backfill_default_camera_promotions` against a fixture sequence with pre-existing,
+   never-promoted shots — assert idempotent on a second run.
+4. **Phase 12 — code-reviewer checkpoint**: confirm the `promote_camera_to_scene` signature change
+   is genuinely additive (grep every existing call site); confirm the new `stagelib` → `animlib`
+   edge (ADR-6) introduces no cycle; confirm `add_shot_clip`'s accepted redundant-flatten tradeoff
+   (§12.7) is implemented as specified, not "optimized" into one of the two rejected alternatives.
+5. **Phase 13 — docs-writer**: note in `CLAUDE.md`'s Sequence Layer Layout section (or a new short
+   subsection) that `cam_<scope>` is guaranteed to carry SOME opinion in every registered shot clip
+   from shot-clip-creation time onward, and that `theatre:promotedIsDefault` distinguishes an
+   auto-default from a director's approved pick.

@@ -139,7 +139,14 @@
       "Bash(semgrep --version)",
       "Bash(THEATRE_PY_API=/c/dev/python python tests/test_promote_camera_to_scene.py)",
       "Bash(THEATRE_PY_API=/c/dev/python python tests/test_import_camera_animation.py)",
-      "Bash(THEATRE_PY_API=/c/dev/python python -c ' *)"
+      "Bash(THEATRE_PY_API=/c/dev/python python -c ' *)",
+      "Bash(THEATRE_PY_API=\"C:/dev/python\" python -m pytest tests/test_promote_camera_to_scene.py::test_idempotent_repromotion_three_plus_cycles_no_residue_at_any_step -q)",
+      "Bash(THEATRE_PY_API=\"C:/dev/python\" python \"C:\\\\Users\\\\MUKUND~1.MVL\\\\AppData\\\\Local\\\\Temp\\\\claude\\\\C--dev-UnrealEngine-Engine-Plugins-Theatre\\\\f9dfe0e4-589d-4645-ac22-5d5ae983d7cc\\\\scratchpad\\\\repro_inprocess.py\")",
+      "Bash(THEATRE_PY_API=\"C:/dev/python\" python \"C:\\\\Users\\\\MUKUND~1.MVL\\\\AppData\\\\Local\\\\Temp\\\\claude\\\\C--dev-UnrealEngine-Engine-Plugins-Theatre\\\\f9dfe0e4-589d-4645-ac22-5d5ae983d7cc\\\\scratchpad\\\\repro_prefix_check.py\")",
+      "Bash(THEATRE_PY_API=\"C:/dev/python\" python -m pytest tests/test_promote_camera_to_scene.py -q)",
+      "Bash(THEATRE_PY_API=\"C:/dev/python\" python tests/test_default_camera_promotion.py)",
+      "Bash(THEATRE_PY_API=\"C:/dev/python\" python tests/test_scene_composition_fallthrough.py)",
+      "Bash(THEATRE_PY_API=\"C:/dev/python\" python -m pytest tests/ -q)"
     ]
   }
 }
