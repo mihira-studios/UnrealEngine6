@@ -631,6 +631,21 @@ TObjectPtr<UTheatreShots> UTheatreTimeline::CreateShot(const FName& ShotName, fl
 	}
 	NewShot->ShotDuration = ShotDuration;
 	NewShot->ShotName = ShotName;
+	
+	// Find the first camera in the prim list not named cam_<SeqName>
+	// and mark that as the Active Camera
+	const FString StagePath = CurrentUsdStage->RootLayer.FilePath;
+	TArray<FString> AllPrims = UTheatreStatics::ListPrimsOnStage(StagePath);
+	const FString CamPrefix = TEXT("/world/") + SeqName + TEXT("/cameras/");
+	const FString ScnCamName = "cam_" + SeqName;
+	for (FString Prim : AllPrims)
+	{
+		if (Prim.StartsWith(CamPrefix) && !Prim.EndsWith(ScnCamName))
+		{
+			NewShot->ActiveCamera = Prim;
+			break;
+		}
+	}
 
 	// OnShotLoad → LoadOrCreateShotLayer will switch CurrentUsdStage to the new shot's
 	// root layer so it can create the shot's USD file structure. If we're currently in
@@ -693,7 +708,7 @@ TObjectPtr<UTheatreShots> UTheatreTimeline::CreateShot(const FName& ShotName, fl
 	const float ShotStartFrame = 1001.f;
 	const float ShotEndFrame   = ShotStartFrame + NewShotFrames;
 	
-	UTheatreStatics::AddShotClip(SceneRootPath, ShotName.ToString(), MasterStart, ShotStartFrame, ShotEndFrame);
+	UTheatreStatics::AddShotClip(SceneRootPath, ShotName.ToString(), MasterStart, ShotStartFrame, ShotEndFrame, NewShot->ActiveCamera);
 
 	return NewShot;
 }
@@ -782,6 +797,7 @@ void UTheatreTimeline::SyncMissingPrimsToShot()
 	const FString StagePath = CurrentUsdStage->RootLayer.FilePath;
 	const FString ChrPrefix = TEXT("/world/") + SeqName + TEXT("/chr/");
 	const FString CamPrefix = TEXT("/world/") + SeqName + TEXT("/cameras/");
+	const FString ScnCamName = "cam_" + SeqName;
 
 	TArray<FString> AllPrims = UTheatreStatics::ListPrimsOnStage(StagePath);
 	TArray<FString> MissingPrims;
@@ -790,7 +806,8 @@ void UTheatreTimeline::SyncMissingPrimsToShot()
 		const bool bIsChrSlot = PrimPath.StartsWith(ChrPrefix)
 			&& !PrimPath.Mid(ChrPrefix.Len()).Contains(TEXT("/"));
 		const bool bIsCamSlot = PrimPath.StartsWith(CamPrefix)
-			&& !PrimPath.Mid(CamPrefix.Len()).Contains(TEXT("/"));
+			&& !PrimPath.Mid(CamPrefix.Len()).Contains(TEXT("/")) && !PrimPath.EndsWith(ScnCamName);
+
 		if (bIsChrSlot || bIsCamSlot)
 			MissingPrims.Add(PrimPath);
 	}

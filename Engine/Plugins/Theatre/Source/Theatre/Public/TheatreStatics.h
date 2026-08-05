@@ -308,7 +308,7 @@ public:
 	static void ExitShotDesign(const FString& StagePath);
 	
 	/* Flatten a shot's latest layout and upsert its entry in the scene clips file. */
-	static void AddShotClip(const FString& SceneRootPath, const FString& ShotName, float MasterStart, float ShotStart, float ShotEnd);
+	static void AddShotClip(const FString& SceneRootPath, const FString& ShotName, float MasterStart, float ShotStart, float ShotEnd, const FString& ShotCam);
 
 	/** Walk the stage under PathPrefix and return matching prim paths. Pass a non-empty TypeName to restrict to a specific USD type (e.g. "Camera"). */
 	static TArray<FString> ListPrimsOnStage(const FString& StagePath, const FString& PathPrefix = TEXT(""), const FString& TypeName = TEXT(""));
@@ -317,7 +317,7 @@ public:
 	static void EnterShot(const FString& StagePath, const FString& ShotName);
 
 	/* Exit Shot mode: save edits, refresh clip, drop lay, restore scene_clips, edit target = master. */
-	static void ExitShot(const FString& StagePath, const FString& ShotName, float MasterStart, float ShotStart, float ShotEnd);
+	static void ExitShot(const FString& StagePath, const FString& ShotName, float MasterStart, float ShotStart, float ShotEnd, const FString& ShotCam);
 	
 	/**
 	 * Recompute master frame offsets from each shot's ShotDuration

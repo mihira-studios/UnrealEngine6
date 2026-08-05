@@ -918,7 +918,7 @@ void UTheatreStatics::ExitShotDesign(const FString& StagePath)
 	}	// transaction destructs here -> PreTransactionFinalized -> HandleAccumulatedNotices
 }
 
-void UTheatreStatics::AddShotClip(const FString& SceneRootPath, const FString& ShotName, float MasterStart, float ShotStart, float ShotEnd)
+void UTheatreStatics::AddShotClip(const FString& SceneRootPath, const FString& ShotName, float MasterStart, float ShotStart, float ShotEnd, const FString& ShotCam)
 {
 	TArray<FPythonArg> Args;
 	Args.Add(FPythonArg::From(SceneRootPath));
@@ -926,6 +926,7 @@ void UTheatreStatics::AddShotClip(const FString& SceneRootPath, const FString& S
 	Args.Add(FPythonArg::From(MasterStart));
 	Args.Add(FPythonArg::From(ShotStart));
 	Args.Add(FPythonArg::From(ShotEnd));
+	Args.Add(FPythonArg::From(ShotCam));
 	TheatreExecutePythonCmd(TEXT("add_shot_clip"), Args, TMap<FString, FPythonArg>());
 }
 
@@ -961,7 +962,7 @@ void UTheatreStatics::EnterShot(const FString& StagePath, const FString& ShotNam
 	}	// transaction destructs here -> PreTransactionFinalized -> HandleAccumulatedNotices
 }
 
-void UTheatreStatics::ExitShot(const FString& StagePath, const FString& ShotName, float MasterStart, float ShotStart, float ShotEnd)
+void UTheatreStatics::ExitShot(const FString& StagePath, const FString& ShotName, float MasterStart, float ShotStart, float ShotEnd, const FString& ShotCam)
 {
 	TArray<FPythonArg> Args;
 	Args.Add(FPythonArg::From(StagePath));
@@ -969,6 +970,7 @@ void UTheatreStatics::ExitShot(const FString& StagePath, const FString& ShotName
 	Args.Add(FPythonArg::From(MasterStart));
 	Args.Add(FPythonArg::From(ShotStart));
 	Args.Add(FPythonArg::From(ShotEnd));
+	Args.Add(FPythonArg::From(ShotCam));
 	
 	// Trying something similar to the add asset; assumption here is that the same multi-line compostions are
 	// happening here, similar to the add asset.

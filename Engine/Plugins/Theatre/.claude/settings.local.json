@@ -146,7 +146,11 @@
       "Bash(THEATRE_PY_API=\"C:/dev/python\" python -m pytest tests/test_promote_camera_to_scene.py -q)",
       "Bash(THEATRE_PY_API=\"C:/dev/python\" python tests/test_default_camera_promotion.py)",
       "Bash(THEATRE_PY_API=\"C:/dev/python\" python tests/test_scene_composition_fallthrough.py)",
-      "Bash(THEATRE_PY_API=\"C:/dev/python\" python -m pytest tests/ -q)"
+      "Bash(THEATRE_PY_API=\"C:/dev/python\" python -m pytest tests/ -q)",
+      "Bash(pip show *)",
+      "Bash(dir)",
+      "Bash(dir tests *)",
+      "Bash(echo \"EXIT $?\")"
     ]
   }
 }

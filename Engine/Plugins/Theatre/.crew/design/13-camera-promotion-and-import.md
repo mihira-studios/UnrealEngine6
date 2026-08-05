@@ -264,6 +264,14 @@ defaults as the idiomatic representation for non-promoted cameras — matching t
 ones keeps the USD authoring style uniform. Static data is authored as genuine defaults; Part B is
 implemented as designed.
 
+> **REVERSED — see §13 (ADR-2-REVERSED).** Every reason given above is about authoring-style
+> consistency and the letter of the Part B ask. None of them checked USD's actual value-clip
+> *resolution* behavior for a plain `.default` on a clip-templated attribute. QA proved (two
+> independent ways, including a from-scratch minimal `pxr` repro with zero `theatre_py` code) that
+> a clip-templated attribute's plain `.default` **never resolves, at any timecode** — only genuine
+> time samples do. The "disguised single time sample" this section rejected is the one that
+> actually works. §13 formally reverses this decision with the exact fix.
+
 ---
 
 ## 4. Part A — `promote_camera_to_scene`
@@ -938,6 +946,607 @@ modal (tens of lines) — not a reuse of the VM-tree machinery.
 
 ---
 
+## 13. FINDING #4 fix — clip-resident static overrides must be a forced single time sample
+
+Confirmed by QA two independent ways (through the real production call path on a composed
+SEQUENCE stage, and via a from-scratch minimal `pxr` repro with zero `theatre_py` code, both
+against this environment's live pxr `(0, 26, 8)` build): **`Usd.ClipsAPI` value-clip resolution
+never consults a manifest-declared attribute's plain, non-time-sampled `.default` opinion, at ANY
+timecode — only genuine time samples resolve.** `set_static_xform_on_layer` and
+`set_camera_intrinsics_on_layer`'s fully-static authoring path both author exactly this failure
+shape whenever a camera's xform/intrinsics are locked — the ordinary shape of every
+default-promoted camera and every locked-off real promotion. This section is the fix.
+
+**Scope boundary (unchanged from the brief, restated): this only affects attributes that are
+clip-templated** (manifest-declared, sourced from a shot's own clip-resident layer — per §1's
+ratified per-shot-clip-resident design). **Master's own baseline defaults, authored through
+ordinary sublayering outside the clip set, are unaffected and must stay genuine plain `.default`s.**
+§13.4 gives master its own authoring path specifically so this boundary cannot be crossed by
+accident.
+
+### 13.1 ADR-2-REVERSED — formal text
+
+**Original ADR-2 (§10, §3.4): static overrides are genuine USD defaults + a `customData` marker,
+never disguised single-sample "animation."** §3.4 gave three reasons: (a) authoring a fake single
+sample routes around the brief's explicit Part-B ask; (b) it produces an inconsistent authoring
+style next to genuine defaults; (c) it breaks uniformity with `add_camera`/`set_camera_intrinsics`'s
+plain-default convention for non-promoted cameras.
+
+**All three reasons are about authoring *style* and the letter of the Part-B ask. None of them
+asked, or answered, the actual runtime-resolution question: does USD's value-clip machinery ever
+resolve a plain `.default` for a clip-templated attribute?** It does not, at any timecode, full
+stop — confirmed empirically, not assumed. §3.4's own rejected option ("disguised single-sample
+animation") is exactly the mechanism that works. The root cause of the miss: an authoring-style
+question was answered in isolation, on the implicit and never-checked assumption that it had no
+bearing on the runtime-resolution question — it did, decisively, and the two were never
+cross-checked against each other before this design shipped.
+
+**ADR-2 is REVERSED as of 2026-08-05.** Static overrides on **clip-resident** layers (per-shot
+takes/overrides registered as clip assets) are authored as a **forced single time sample**, not a
+plain default. This is exactly the technique this codebase's own `promote_camera_to_scene.py`
+already uses and ships for the *mixed* animated/static xform-pair case (step 6's own comment:
+"Forced through as a single sample: survives the manifest filter via the pre-existing '>=1 time
+sample' test, no marker needed") — this section generalizes that same, already-proven mechanism to
+the fully-static case, which previously had no such path. **Master's own baseline defaults are
+explicitly carved out and unaffected** (§13.4) — ADR-2's original reasoning remains fully correct
+for that content, which is never clip-registered and never subject to value-clip resolution at all.
+
+### 13.2 The shared-atomic gap — resolved: **(b)**, without renaming
+
+Two call-site shapes exist for `set_static_xform_on_layer`/`set_camera_intrinsics_on_layer`:
+
+1. **Master bootstrap** (`promote_camera_to_scene.py` step 3) — never clip-registered, must keep
+   authoring plain `.default`s.
+2. **Per-shot clip-resident static path** (`promote_camera_to_scene.py` step 7,
+   `import_camera_animation.py`'s static path) — clip-registered, needs the forced-single-sample
+   fix.
+
+**Chosen: direction (b) — the master-bootstrap call site stops using these two atomics; they
+become exclusively the clip-resident, forced-single-sample atomics — WITHOUT renaming them.**
+
+Rejected direction (a) (`as_time_sample: bool` parameter, each call site passes it explicitly).
+Steelmanned first: it is the smaller line-level diff, and it keeps one implementation instead of
+splitting authoring paths. **Rejected because it reintroduces exactly the class of defect this
+whole fix exists to close: a silent, plausible-looking wrong choice with no error at the call
+site.** A future caller (the brief's own named "static prop placement delta" case, or any other
+clip-resident use) must remember, unaided, to pass the boolean correctly — get it backwards and the
+attribute authors fine, saves fine, shows up in the manifest fine, and simply never resolves on the
+composed sequence stage. That is the *exact* failure shape of the bug being fixed, just relocated
+into a caller's judgment call instead of removed. A boolean flag is not narrower than the bug it
+patches.
+
+**(b) removes the choice instead of flagging it.** After this fix, `set_static_xform_on_layer` /
+`set_camera_intrinsics_on_layer` have exactly one behavior — forced single time sample — and are
+documented as **exclusively for clip-resident layers**. Master's bootstrap gets its own small,
+private, obviously-different function (§13.4) that a reviewer can see at a glance authors genuine
+defaults. There is no flag to get backwards, because there is no longer a choice to make at either
+call site.
+
+**Not renaming, despite the brief's "rename if that clarifies" latitude:** both atomics are
+already-shipped **dispatchable** commands (`primlib.set_static_xform_on_layer`,
+`primlib.set_camera_intrinsics_on_layer` — module stem = function name = dispatch command name per
+CLAUDE.md's discovery rule) with committed, generated artifacts (`theatre_api.pyi`,
+`theatre_tools.json`) and exactly two production call sites, both already being edited by this same
+fix. Renaming would force a `gen_theatre_api` regen, a diff across two generated files, and a
+theoretical break for anything external already bound to the old command name (the agent's
+`bind_tools()` surface) — real cost for zero functional benefit, since the docstring-level "this is
+now clip-resident-only" contract is exactly as enforceable as a new name would be. "Static" in the
+name describes the *semantic* value (it does not change across the shot), not the storage mechanism
+— already true and already relied on for the mixed-pair case, which forces a static op through as a
+single sample under the same function family without ever renaming anything.
+
+### 13.3 Exact new signatures
+
+**`primlib/set_time_sampled_attr.py` — one new, additive, backward-compatible parameter:**
+
+```python
+def set_time_sampled_attr(layer_path: str, prim_path: str,
+                          attr_name: str, value_type_name: str,
+                          samples: dict, interpolation: str = "linear",
+                          custom: bool = False) -> bool:
+    ...
+    with Sdf.ChangeBlock():
+        attr = prim_spec.attributes.get(attr_name)
+        if attr is None:
+            attr = Sdf.AttributeSpec(prim_spec, attr_name, type_name)
+        if custom:
+            attr.custom = True     # property assignment, NOT the constructor
+                                    # kwarg (that one is named declaresCustom —
+                                    # see _manifest_utils.py's already-verified
+                                    # note on this exact pxr quirk).
+        attr.interpolation = interpolation
+        for tc, v in samples.items():
+            layer.SetTimeSample(attr.path, float(tc), v)
+        layer.Save()
+    return True
+```
+
+`custom` defaults to `False` — every existing caller (`save_animation.py` ×3,
+`promote_camera_to_scene.py`, `import_camera_animation.py`'s "other intrinsics" paths) is
+unaffected. Needed because §13.7 moves the string provenance attrs onto this same atomic, and
+`set_custom_string_attr`'s established contract (`attr.custom = True`) must be preserved through
+that move — a provenance attribute must stay a `custom` USD attribute, not silently become a
+schema-shaped one.
+
+**`primlib/set_static_xform_on_layer.py` — `frame: float` inserted before `is_camera` (required,
+no default):**
+
+```python
+def set_static_xform_on_layer(layer_path: str, prim_path: str, stage_for_units,
+                              translate_ue: list, rotation_ue, frame: float,
+                              is_camera: bool = True) -> bool:
+```
+
+Body: `xformOp:translate`/`xformOp:orient` are now authored via
+`set_time_sampled_attr(layer_path, prim_path, "xformOp:translate", "Double3", {frame: translate_usd},
+interpolation="held")` (and the `Quatf`/orient equivalent) instead of building an
+`Sdf.AttributeSpec` and setting `.default`. `interpolation="held"` — not `"linear"` — chosen purely
+for authored-intent honesty: with exactly one sample the two are numerically identical (nothing to
+interpolate against), but "held" correctly signals "this is a locked-off, non-animating value" to
+anyone who later adds a second sample by mistake. The two `mark_manifest_override` calls for
+`xformOp:translate`/`xformOp:orient` are **removed** — both attributes now carry a real time sample
+and pass the ORIGINAL, unmodified `GetNumTimeSamplesForPath > 0` test on their own.
+`xformOpOrder`'s authoring via `set_xform_op_order` and its `mark_manifest_override` call are
+**unchanged** — see §13.8 for why.
+
+**`primlib/set_camera_intrinsics_on_layer.py` — `frame: float` inserted before the first
+defaulted kwarg (required, no default):**
+
+```python
+def set_camera_intrinsics_on_layer(layer_path: str, prim_path: str, stage_for_units,
+                                   frame: float,
+                                   focal_mm: float | None = None,
+                                   horizontal_aperture_mm: float | None = None,
+                                   vertical_aperture_mm: float | None = None,
+                                   f_stop: float | None = None,
+                                   focus_distance_cm: float | None = None,
+                                   clipping_near_cm: float | None = None,
+                                   clipping_far_cm: float | None = None,
+                                   projection: str | None = None) -> bool:
+```
+
+The internal `_author` closure changes from building an `Sdf.AttributeSpec` + `.default = value` to:
+
+```python
+def _author(attr_name: str, type_name: str, value) -> None:
+    # type_name is now a STRING ("Token"/"Float"/"Float2"), matching
+    # set_time_sampled_attr's contract — NOT an Sdf.ValueTypeNames.* object,
+    # which is what every _author(...) call site passed before this fix.
+    # Every call site below is updated accordingly.
+    set_time_sampled_attr(layer_path, prim_path, attr_name, type_name,
+                          {frame: value}, interpolation="held")
+```
+
+Every `_author(...)` call site's second argument changes from an `Sdf.ValueTypeNames.X` object to
+the equivalent string: `_author("projection", "Token", projection)`, `_author("focalLength",
+"Float", ...)`, `_author("clippingRange", "Float2", ...)`, etc. — mechanical, one-for-one. The
+`mark_manifest_override` import and every `_author`-internal call to it are **removed** — nothing
+this function authors needs it anymore (every intrinsic now carries a real time sample).
+
+**Required, non-obvious accompanying fix inside the `clippingRange` pair-preservation block** —
+flagging this explicitly because it is exactly the kind of silent regression a "just add a frame
+param" description would miss: the existing "preserve the other side" logic reads
+`existing_attr.default` to recover a previously-authored near/far value when the caller supplies
+only one side. Once this attribute is authored via time samples instead of `.default`, `.default`
+is permanently `None`/unset — reading it would **silently discard every previously-authored value**
+on every partial call, always falling back to USD's schema default `(1, 1_000_000)`, with no error
+anywhere. Corrected read:
+
+```python
+if clipping_near_cm is not None or clipping_far_cm is not None:
+    existing_attr = prim_spec.attributes.get("clippingRange")
+    existing = None
+    if existing_attr is not None:
+        existing_times = layer.ListTimeSamplesForPath(existing_attr.path)
+        if existing_times:
+            existing = layer.QueryTimeSample(existing_attr.path, existing_times[0])
+    if existing is None:
+        existing = Gf.Vec2f(1.0, 1000000.0)
+    near_usd = (ue_cm_to_usd_length(clipping_near_cm, stage_for_units)
+                if clipping_near_cm is not None else float(existing[0]))
+    far_usd = (ue_cm_to_usd_length(clipping_far_cm, stage_for_units)
+               if clipping_far_cm is not None else float(existing[1]))
+    _author("clippingRange", "Float2", Gf.Vec2f(float(near_usd), float(far_usd)))
+```
+
+**Both atomics' docstrings gain an explicit CALLER CONTRACT paragraph:** "This function now
+unconditionally authors a forced single time sample — exclusively for clip-resident (per-shot
+take/override) layers whose declared attributes must survive USD value-clip resolution (design doc
+§13). Do NOT use this for master-only/non-clip content — use
+`animlib.promote_camera_to_scene._bootstrap_master_camera_defaults` (or an equivalent plain-Sdf
+`.default` author) instead."
+
+### 13.4 New private helper — `_bootstrap_master_camera_defaults` (master bootstrap only)
+
+Colocated in `animlib/promote_camera_to_scene.py`, underscore-prefixed, non-dispatchable — same
+convention as the file's own existing `_new_take_path`. This is the **only** change needed to keep
+master's bootstrap authoring genuine plain `.default`s once the two shared atomics stop supporting
+that mode:
+
+```python
+def _bootstrap_master_camera_defaults(master_path: str, cam_prim_path: str,
+                                      stage_for_units) -> None:
+    """
+    Author cam_<scope>'s baseline intrinsics + identity xform directly onto
+    MASTER as genuine plain `.default` opinions -- NOT via
+    set_camera_intrinsics_on_layer / set_static_xform_on_layer, which (as of
+    design doc SS13) unconditionally author a forced single time sample and
+    are reserved exclusively for clip-resident (per-shot take) layers.
+    Master is never registered as a clip layer -- ordinary sublayer
+    composition, never Usd.ClipsAPI, resolves its content -- so a plain
+    default is correct AND idiomatic here, matching add_camera/
+    set_camera_intrinsics's own convention for every other real camera.
+
+    No mark_manifest_override call: this content is never clip-registered,
+    so the marker would be inert. (Previously accepted as "harmless but
+    meaningless" when this bootstrap routed through the two shared atomics
+    -- now moot, since this function never calls them.)
+
+    Private to this module; the ONLY call site is promote_camera_to_scene's
+    own step-3 bootstrap. Mirrors the two shared atomics' PRE-SS13 authoring
+    logic exactly (same Sdf-direct pattern, same unit-conversion calls),
+    minus the frame parameter / mark_manifest_override calls neither of
+    which apply to master content.
+    """
+    layer = Sdf.Layer.FindOrOpen(master_path)
+    if not layer:
+        raise RuntimeError(f"_bootstrap_master_camera_defaults: cannot open {master_path}")
+    prim_spec = layer.GetPrimAtPath(cam_prim_path)
+    if prim_spec is None:
+        raise RuntimeError(f"_bootstrap_master_camera_defaults: no prim at {cam_prim_path}")
+
+    translate_usd = ue_loc_to_usd([0.0, 0.0, 0.0], stage_for_units)
+    orient_usd = ue_rot_to_usd_cam(Gf.Quatf(1.0, 0.0, 0.0, 0.0), stage_for_units)
+
+    with Sdf.ChangeBlock():
+        def _default(attr_name, type_name, value):
+            attr = prim_spec.attributes.get(attr_name)
+            if attr is None:
+                attr = Sdf.AttributeSpec(prim_spec, attr_name, type_name)
+            attr.default = value
+
+        _default("xformOp:translate", Sdf.ValueTypeNames.Double3, translate_usd)
+        _default("xformOp:orient", Sdf.ValueTypeNames.Quatf, orient_usd)
+        _default("projection", Sdf.ValueTypeNames.Token, UsdGeom.Tokens.perspective)
+        _default("focalLength", Sdf.ValueTypeNames.Float,
+                 ue_mm_to_usd_length(_DEFAULT_FOCAL_MM, stage_for_units))
+        _default("horizontalAperture", Sdf.ValueTypeNames.Float,
+                 ue_mm_to_usd_length(_DEFAULT_H_APERTURE_MM, stage_for_units))
+        _default("verticalAperture", Sdf.ValueTypeNames.Float,
+                 ue_mm_to_usd_length(_DEFAULT_V_APERTURE_MM, stage_for_units))
+
+    set_xform_op_order(master_path, cam_prim_path, ["xformOp:translate", "xformOp:orient"])
+    layer.Save()
+```
+
+`promote_camera_to_scene.py`'s step 3 becomes:
+
+```python
+    define_prim(resolved_master_path, cam_prim_path, "Camera")
+    if not already_defined_camera:
+        _bootstrap_master_camera_defaults(resolved_master_path, cam_prim_path, shot_stage)
+```
+
+(replacing the old two-call block and its "Choice (a) ... harmless-but-meaningless marker" comment,
+which is now moot — this path no longer touches the marker-authoring atomics at all).
+
+**New imports required in `promote_camera_to_scene.py`:** `ue_loc_to_usd`, `ue_rot_to_usd_cam`,
+`ue_mm_to_usd_length` added to the existing `from ..utils.usd_conversion_utils import (...)` line
+(previously only the reverse-direction `usd_*_to_ue` helpers were imported, because the old
+bootstrap delegated unit conversion to the two shared atomics); `from
+..primlib.set_xform_op_order import set_xform_op_order` added (previously only reached
+transitively through the shared atomics). The `from ..stagelib._manifest_utils import
+mark_manifest_override` import is **removed** — see §13.7, no call site in this file needs it
+after this fix.
+
+### 13.5 `promote_camera_to_scene.py` step 7 — the per-shot static path (the one that needed fixing)
+
+```python
+        if xform_pair_present and not xform_is_animated:
+            set_static_xform_on_layer(
+                take_path, cam_prim_path, shot_stage,
+                translate_ue=usd_loc_to_ue(translate_c[1], shot_stage),
+                rotation_ue=usd_cam_rot_to_ue(orient_c[1], shot_stage),
+                frame=shot_start,
+                is_camera=True,
+            )
+
+        if static_kwargs:
+            set_camera_intrinsics_on_layer(take_path, cam_prim_path, shot_stage,
+                                          frame=shot_start, **static_kwargs)
+```
+
+One new keyword argument at each call (`frame=shot_start`); nothing else in step 7 changes.
+
+### 13.6 `import_camera_animation.py` — its one static-path call site
+
+No signature change to `import_camera_animation` itself — `shot_start` is already a required
+top-level parameter, already in scope at this exact call site:
+
+```python
+        if xform_present and not xform_is_animated:
+            set_static_xform_on_layer(
+                take_path, prim_path, target_stage,
+                translate_ue=usd_loc_to_ue(translate_c[1], source_stage),
+                rotation_ue=usd_cam_rot_to_ue(orient_c[1], source_stage),
+                frame=shot_start,
+                is_camera=True,
+            )
+
+        if static_kwargs:
+            set_camera_intrinsics_on_layer(take_path, prim_path, target_stage,
+                                          frame=shot_start, **static_kwargs)
+```
+
+This is unconditional for this file — the brief's framing is confirmed correct: unlike
+`promote_camera_to_scene`, which has a master-bootstrap call site that must NOT get this fix,
+`import_camera_animation` targets an existing, real per-shot camera every single time, so both its
+`set_static_xform_on_layer`/`set_camera_intrinsics_on_layer` calls always need `frame=shot_start`.
+
+### 13.7 Marker mechanism — narrowed scope, determined precisely (not assumed)
+
+**Does `mark_manifest_override`/`MANIFEST_OVERRIDE_MARKER` have any remaining necessary caller
+after §13.3–13.6? Two, not zero — and one of them is a new finding this pass surfaced, fixed in the
+same pass, not left for later:**
+
+**1. `xformOpOrder` (`set_static_xform_on_layer.py`) — still necessary, unchanged. See §13.8.**
+Structural, not stylistic: `xformOpOrder` is authored with `Sdf.VariabilityUniform`
+(`set_xform_op_order.py`), and USD does not permit time samples on a Uniform-variability attribute
+at all. It cannot receive the §13.3 fix under any circumstance, so it must keep relying on the
+marker for **manifest-declaration survival** (the FINDING #2 axis — already fixed, and orthogonal
+to the FINDING #4 value-resolution axis this section fixes).
+
+**2. A new finding, fixed in this same pass: the three string provenance attributes
+(`theatre:promotedFrom`, `theatre:promotedTake`, `theatre:promotedIsDefault`,
+`promote_camera_to_scene.py` step 8) were ALSO exposed to FINDING #4 and needed the identical fix.**
+
+The brief's own framing describes these as "string-valued and inherently not sensibly
+time-sampleable" — checked against actual USD capability, not accepted at face value: **USD fully
+supports time-sampled `String`-typed attributes.** There is no structural obstacle here, unlike
+`xformOpOrder`'s Uniform-variability case. These attrs are authored via `set_custom_string_attr` as
+plain `.default`s, `Varying` variability (the same variability xform/intrinsics had before this
+fix) — i.e. they are in the **exact same failure shape** FINDING #4 describes generally: a
+manifest-declared, clip-resident, Varying attribute with a plain default. Leaving them as-is after
+fixing xform/intrinsics would leave a **known, now-understood instance of the same bug
+unaddressed** in the same function, on data the acceptance criteria explicitly care about
+("provenance attrs ... present and correct," per §4.5's own citation) — provenance would still
+resolve to `None` on the composed sequence stage even after this fix ships. This is squarely inside
+the stated scope boundary ("any attribute that is clip-templated"), not outside it — the brief did
+not exclude provenance, it simply didn't trace far enough to notice the same defect shape recurring
+there.
+
+**Fix: `promote_camera_to_scene.py` step 8 switches provenance authoring from
+`set_custom_string_attr` + `mark_manifest_override` to `set_time_sampled_attr` directly, `frame=shot_start`,
+`custom=True`** (the new §13.3 parameter, preserving `set_custom_string_attr`'s established "real
+`custom` attribute, not customData" contract through the switch — see that function's own docstring
+for why this distinction matters):
+
+```python
+    set_time_sampled_attr(take_path, cam_prim_path, PROMOTED_FROM_KEY, "String",
+                          {shot_start: source_prim_path}, interpolation="held", custom=True)
+
+    if is_default:
+        set_time_sampled_attr(take_path, cam_prim_path, PROMOTED_IS_DEFAULT_KEY, "String",
+                              {shot_start: "true"}, interpolation="held", custom=True)
+
+    source_take = get_active_take(layout_layer_path, source_prim_path)
+    if source_take:
+        st_path = Path(source_take)
+        promoted_take_value = f"{st_path.parent.parent.name}/{st_path.parent.name}"
+        set_time_sampled_attr(take_path, cam_prim_path, PROMOTED_TAKE_KEY, "String",
+                              {shot_start: promoted_take_value}, interpolation="held", custom=True)
+```
+
+`set_custom_string_attr` itself is **not touched** — same reasoning as §4.5's original scope note
+(shared with the unrelated `theatre:skelRootSuffix` use case on asset slot prims, which has no
+manifest-survival concern at all). Only this file's own call sites change. New import needed in
+`promote_camera_to_scene.py`: `from ..primlib.set_time_sampled_attr import set_time_sampled_attr`
+(not previously imported there). The `set_custom_string_attr` import is removed if nothing else in
+the file uses it (confirmed: nothing else does).
+
+**Net effect: after this fix, `promote_camera_to_scene.py` never calls `mark_manifest_override`
+anywhere, and neither does `set_camera_intrinsics_on_layer.py`.** The marker mechanism's only
+remaining live, necessary caller in the entire codebase is `set_static_xform_on_layer.py`'s single
+`xformOpOrder` call.
+
+**Should the marker mechanism be kept as general infrastructure? Yes — concretely, not
+speculatively.** Considered and rejected the tempting alternative of making `filter_manifest_to_
+animated` auto-survive any Uniform-variability attribute (removing the need for explicit marking of
+`xformOpOrder`-shaped attributes entirely): **rejected because skel's `joints`/`scales` (`UsdSkel
+Animation`) are ALSO Uniform-variability**, and the entire point of `filter_manifest_to_animated`
+is to strip exactly those so they fall through to master's static `SkelAnimation` binding
+(function's own docstring). A blanket "Uniform survives" rule would silently break the skel path —
+this is not a hypothetical, it is the one thing this function was originally built to do. The
+explicit, opt-in marker is therefore the *correct* general mechanism, not a historical artifact:
+any future clip-resident static override that needs to touch a Uniform-variability attribute (the
+brief's own named "static prop placement delta" case would hit exactly this if a prop's own
+`xformOpOrder` were ever authored per-shot) will need this exact mechanism, for the exact same
+structural reason `xformOpOrder` does today. **Recommendation: keep `_manifest_utils.py` and the
+marker mechanism unmodified in logic; update only its docstrings/comments** (module-level
+`MANIFEST_OVERRIDE_MARKER` comment block and `mark_manifest_override`'s own docstring) to drop the
+now-stale "e.g. a locked-off promoted camera's static intrinsics" motivating example and replace it
+with the accurate, narrower one: *"for Uniform-variability attributes specifically, which cannot
+carry time samples at all (e.g. `xformOpOrder`). A Varying attribute should be authored as a forced
+single time sample instead (see `set_static_xform_on_layer`/`set_camera_intrinsics_on_layer`,
+design doc §13) — marking alone does not make a Varying attribute's plain default resolve through
+value-clip templating (§13, FINDING #4)."* This is a doc-only change to `_manifest_utils.py`; no
+logic in that file changes.
+
+### 13.8 `xformOpOrder` — flagged, not fixed, added to the mandatory test plan
+
+**Determination, not left silently assumed:** FINDING #4 was empirically confirmed for
+**Varying**-variability attributes with a plain default (translate/orient/intrinsics — none of the
+`Sdf.AttributeSpec(...)` constructions in either shared atomic ever pass a `variability=` kwarg, so
+all of them default to `Sdf.VariabilityVarying`, matching idiomatic UsdGeomXformable/UsdGeomCamera
+schema expectations for these specific attributes). `xformOpOrder` is **not** in that category — it
+is authored `Sdf.VariabilityUniform` by explicit construction in `set_xform_op_order.py`, and this
+was true **before** camera promotion existed at all (`save_animation`'s animated-camera path has
+called `set_xform_op_order` this way, unmarked, for as long as vcam/controller recording has
+existed in this codebase).
+
+This raises a real question this design does **not** resolve by assumption: does USD's value-clip
+resolution even apply the same "plain-default-never-resolves" defect to a *Uniform*-variability
+attribute, or does clip templating only intercept time-varying (Varying) data, leaving Uniform
+attributes to resolve via ordinary strength-based composition (which would fall through past the
+clip layer to master's own bootstrap-authored `xformOpOrder` default, harmlessly, regardless of
+what any shot's clip says)? The strongest evidence available favors the latter: animated
+vcam/controller cameras are the oldest, most heavily used feature in this pipeline, predate camera
+promotion entirely, and are relied on in real production today with `xformOpOrder` authored exactly
+this way, unmarked — if Uniform attributes were subject to the same clip-resolution defect as
+Varying ones, ordinary animated cameras would already be silently non-functional (no ops in
+`GetOrderedXformOps()`) on every composed sequence stage, which is not consistent with this
+pipeline's known-working history. This is a **plausibility argument, not a verified fact** — per
+this codebase's own hard-won discipline ("verified against a real pxr install, not assumed" is the
+recurring phrase throughout this ledger), it must not be silently accepted as closed.
+
+**Not fixed in this pass — out of the assigned scope, and there is no viable fix available anyway**
+(making `xformOpOrder` Varying would be a materially larger, riskier, schema-idiom-breaking change
+with its own separate blast radius, not a narrow extension of this fix). **Instead: added as an
+explicit, mandatory addition to the §13.10 test plan** — the composed-stage verification must
+assert `UsdGeom.Xformable(cam_prim).GetOrderedXformOps()` actually returns the expected two ops (not
+an empty list) at a real numbered timecode, for both a statically-promoted and an
+animated-promoted camera, on the fully composed SEQUENCE stage — closing the open question with
+evidence instead of leaving it as an assumption baked silently into a "done" fix.
+
+### 13.9 `stagelib/_manifest_utils.py` — diff (documentation only, no logic change)
+
+- `MANIFEST_OVERRIDE_MARKER`'s module-level comment block (lines ~10–17): replace the stale "e.g. a
+  locked-off promoted camera's static intrinsics, or a static prop placement delta" example with
+  the narrowed, accurate one from §13.7 (Uniform-variability attributes specifically).
+- `mark_manifest_override`'s docstring: append the same narrowing note — a Varying attribute must
+  use the forced-single-time-sample technique instead; marking alone is insufficient for it to
+  resolve.
+- `normalize_manifest`, `_ensure_manifest_prim_spec`, `_restore_marked_overrides`,
+  `filter_manifest_to_animated`: **no changes.** The "Uniform blanket-survive" alternative was
+  considered and rejected (§13.7) — the existing explicit, opt-in, type-agnostic marker check is
+  correct and stays exactly as implemented and already tested.
+
+### 13.10 Test plan — standing verification bar (restated, made explicit for this fix)
+
+**Nothing about this fix counts as verified unless confirmed via an actual `Usd.Stage.Open` query
+on the FULLY COMPOSED SEQUENCE stage (`{seq}_scene.usda`, real multi-shot assembly via
+`stagelib.update_master_clips`), at a real numbered timecode, reading the actual resolved value.**
+Not manifest presence (that is FINDING #2's axis, already fixed and already proven separately).
+Not file contents on the take or flattened clip layer (proves authoring, not resolution — this
+exact gap is what let FINDING #4 itself go undiscovered through two prior review/QA passes, per
+QA's own Phase 11 finding that `test_add_shot_clip_happy_path_default_promotion` only ever proved
+file-level content, never composed resolution). Not the shot's own local (non-sequence-composed)
+stage — value-clip templating never engages there, so it cannot exercise this bug at all.
+
+Required assertions, all against the composed SEQUENCE stage at a real numbered timecode inside the
+relevant shot's own active window:
+
+1. A **fully-static** promoted camera's `xformOp:translate`/`xformOp:orient`/every static intrinsic
+   resolves to the promoted value (not `None`), re-running the exact fixture/method that originally
+   proved FINDING #4 (`test_default_camera_promotion.py`'s
+   `test_add_shot_clip_default_promotion_resolves_on_composed_sequence_stage`, and
+   `test_scene_composition_fallthrough.py`'s
+   `test_manifest_declared_attr_falls_through_to_master_defaults_in_non_promoting_shot` and
+   `test_backfill_default_camera_promotions_remedies_the_legacy_shot_gap`) — these three tests were
+   written asserting the CORRECT/intended behavior on purpose and currently FAIL; **this fix must
+   flip all three to PASS**, not have them softened or re-labeled as characterizations.
+2. **§13.8's `xformOpOrder` check** — `UsdGeom.Xformable(cam_prim).GetOrderedXformOps()` returns the
+   expected two ops (not empty) at a real numbered timecode, for both a static and an animated
+   promoted camera, on the composed sequence stage.
+3. Provenance (`theatre:promotedFrom`/`theatre:promotedTake`/`theatre:promotedIsDefault`) resolves
+   correctly (not `None`) on the composed sequence stage at a real numbered timecode — this is a
+   NEW assertion this fix's §13.7 extension requires; no prior test exercised provenance through
+   value-clip resolution at all (the existing `test_provenance_present_and_manifest_surviving`
+   reads `attr.default` directly off the take/clip layer via raw `Sdf`, which will need updating to
+   read the time sample instead — see §13.11 — but that update alone is still a file-level check,
+   not a composed-stage one; a genuinely new assertion is required to close this gap).
+4. Regression: `test_promote_camera_to_scene.py` (14), `test_import_camera_animation.py` (14),
+   `test_camera_anim_take.py` (17), `test_manifest_override.py` (7), `test_list_cameras_in_file.py`
+   (4), `test_content_revision.py` (8), `test_default_camera_promotion.py`, and
+   `test_scene_composition_fallthrough.py` all pass, including every mixed-pair
+   forced-single-sample assertion (unaffected by this fix — it already worked).
+
+### 13.11 Test-file impact — precise, not left for the implementer to discover
+
+Grep-confirmed (whole `theatre_py` repo): the only production callers of
+`set_static_xform_on_layer`/`set_camera_intrinsics_on_layer` are `promote_camera_to_scene.py` and
+`import_camera_animation.py` (both amended above). No test file calls either atomic directly —
+every test file builds its own source-camera/master fixtures via raw `Sdf`, independent of these
+two atomics' signatures — so the required test-file changes are all about **reading** the new
+authoring shape, not about updating call sites:
+
+- **`tests/test_promote_camera_to_scene.py`**: `test_provenance_present_and_manifest_surviving`
+  reads `from_attr.default`/`take_attr.default` directly (raw `Sdf.AttributeSpec.default`) — this
+  is now permanently `None`/unset once provenance is time-sampled (§13.7) and **must** change to
+  read the time sample (e.g. `take_lyr.QueryTimeSample(attr.path, shot_start)`, or reopen via
+  `Usd.Stage` and call `.Get(shot_start)`/`.Get()` — the latter is expected to still resolve per
+  this codebase's own already-established §4.7 claim that `Get()` at Default resolves correctly for
+  a single-sample-only attribute, but this specific case should be spot-checked, not assumed, since
+  it is a `Usd.Attribute.Get()` call, not the raw `Sdf` field read the current test uses). Every
+  other assertion in this file that reads a promoted static value via a **composed** `Usd.Prim`
+  (e.g. `prim2.GetAttribute("xformOp:translate").Get()`, the idempotent-re-promotion test) is
+  expected to keep passing unchanged, per the same §4.7 claim — flagged for regression
+  confirmation, not a required edit.
+- **`tests/test_import_camera_animation.py`**: same category of check — confirm no direct
+  `.default` reads of the static-path attributes; none were found in the grep pass, but qa-engineer
+  should re-scan directly rather than trust this negative result blindly.
+- **`tests/test_default_camera_promotion.py`**, **`tests/test_scene_composition_fallthrough.py`**:
+  do not call either atomic directly (grep-confirmed) — no signature-driven edits needed. These are
+  exactly the files whose FINDING #3/#4 characterization tests must flip from FAIL to PASS per
+  §13.10 item 1.
+- **`tests/test_manifest_override.py`**: does not call either atomic (grep-confirmed) — tests
+  `_manifest_utils.py` directly via hand-built fixtures. Unaffected; still valid as-is.
+
+### 13.12 Amended command surface (supersedes §9/§12.9 for these two rows)
+
+| Command | Module | Dispatchable | Signature (abridged) |
+|---|---|---|---|
+| `set_camera_intrinsics_on_layer` (amended) | `primlib/set_camera_intrinsics_on_layer.py` | Yes | `(layer_path, prim_path, stage_for_units, frame: float, focal_mm=None, horizontal_aperture_mm=None, vertical_aperture_mm=None, f_stop=None, focus_distance_cm=None, clipping_near_cm=None, clipping_far_cm=None, projection=None) -> bool` |
+| `set_static_xform_on_layer` (amended) | `primlib/set_static_xform_on_layer.py` | Yes | `(layer_path, prim_path, stage_for_units, translate_ue, rotation_ue, frame: float, is_camera=True) -> bool` |
+| `set_time_sampled_attr` (amended) | `primlib/set_time_sampled_attr.py` | Yes | `(layer_path, prim_path, attr_name, value_type_name, samples: dict, interpolation="linear", custom: bool = False) -> bool` |
+| `_bootstrap_master_camera_defaults` (new, private) | `animlib/promote_camera_to_scene.py` | No (colocated helper) | `(master_path: str, cam_prim_path: str, stage_for_units) -> None` |
+| `promote_camera_to_scene` | `animlib/promote_camera_to_scene.py` | Yes | unchanged signature — internal step 3/7/8 bodies amended, see §13.4/§13.5/§13.7 |
+| `import_camera_animation` | `animlib/import_camera_animation.py` | Yes | unchanged signature — internal static-path body amended, see §13.6 |
+
+**Breaking change, called out plainly:** `set_static_xform_on_layer` and
+`set_camera_intrinsics_on_layer` both gain a new **required** parameter (`frame`, no default) —
+this is an intentional, non-additive signature change to an already-shipped, dispatchable command.
+Justified in §13.3: a default value cannot safely distinguish "caller needs `shot_start`-anchored,
+clip-safe authoring" from "caller doesn't care" without risking exactly the silent-wrong-output
+failure mode this whole fix exists to close, so no default is offered — every call site must decide
+explicitly. Both production call sites are fully specified above (§13.4 replaces master's call
+sites entirely; §13.5/§13.6 add `frame=shot_start` to the two remaining ones).
+
+### 13.13 Build plan addendum (appends to §11/§12.10 — new phase numbers)
+
+1. **Phase 14 — python-engineer**: implement §13.3 (both shared atomics + `set_time_sampled_attr`'s
+   new `custom` param), §13.4 (`_bootstrap_master_camera_defaults` + step-3 call-site swap),
+   §13.5/§13.6 (the two remaining call sites' `frame=shot_start`), §13.7 (provenance switched to
+   `set_time_sampled_attr`), §13.9 (doc-only `_manifest_utils.py` comment updates). One PR — all of
+   this is one coherent fix across a small, fully-enumerated file set:
+   `primlib/set_static_xform_on_layer.py`, `primlib/set_camera_intrinsics_on_layer.py`,
+   `primlib/set_time_sampled_attr.py`, `animlib/promote_camera_to_scene.py`,
+   `animlib/import_camera_animation.py`, `stagelib/_manifest_utils.py` (comments only).
+2. **Phase 15 — python-engineer/qa-engineer**: update the test files named in §13.11
+   (`test_promote_camera_to_scene.py`'s provenance-read test at minimum); do **not** touch
+   `test_manifest_override.py` (unaffected) or `stagelib/add_shot_clip.py` (explicitly out of scope
+   for this pass — separate, concurrent fix in flight).
+3. **Phase 16 — qa-engineer**: run the full §13.10 test plan against the REAL composed sequence
+   stage. This phase is the actual close of FINDING #4 (and, transitively, the final close of
+   Blocker 2 / FINDING #3, which has been blocked on this exact defect since Phase 11). Do not mark
+   Phase 5/Phase 11 DONE, or this design's own Finding #4 closed, until all items in §13.10 pass —
+   including the new `xformOpOrder` and provenance-resolution assertions, which are net-new
+   coverage, not just re-runs of existing tests.
+4. **Phase 17 — code-reviewer checkpoint**: confirm (a) master's bootstrap path
+   (`_bootstrap_master_camera_defaults`) never calls either shared atomic and never authors a time
+   sample; (b) neither shared atomic nor `promote_camera_to_scene.py` calls
+   `mark_manifest_override` anywhere except the single `xformOpOrder` call in
+   `set_static_xform_on_layer.py`; (c) the `clippingRange` existing-value read (§13.3) was changed
+   from `.default` to a time-sample query, not left reading a field that can no longer be
+   authored; (d) `ruff`/existing test suite all still pass with zero regressions outside the
+   flagged findings.
+5. **Phase 18 — docs-writer**: no CLAUDE.md changes required by this fix specifically (the
+   dispatch surface's public contract — command names, module locations — is unchanged; only two
+   already-documented-as-internal parameters were added). Optional: a short note in this design
+   doc's own change log that ADR-2 was reversed, for anyone who only skims §10.
+
+---
+
 ## 9. Command surface summary
 
 | Command | Module | Dispatchable | Signature (abridged) |
@@ -975,6 +1584,15 @@ requiring re-escalation.
 single-sample animation.** Two-way door in principle, but see §3.4 — deliberately not routed
 around. Consequence: `flatten_stage_for_clip` (shared, all clip flows) gains an additive
 marker-propagation step (§3.3) — reviewed for zero behavior change on skel content specifically.
+
+**ADR-2 — REVERSED, 2026-08-05 (see §13 for full text and evidence).** For any *Varying*-variability
+clip-templated attribute (xform ops, camera intrinsics, and — as of §13's own extension — the
+string provenance attrs), a plain `.default` never resolves through value-clip templating at any
+timecode; only a genuine time sample does. Static overrides on clip-resident layers are now
+authored as a **forced single time sample**, exactly the mechanism this section originally rejected.
+The marker mechanism (`mark_manifest_override`) is **not** removed — it remains the only fix for
+*Uniform*-variability attributes (`xformOpOrder`), which USD does not permit to carry time samples
+at all. See §13.2/§13.7 for the precise, narrowed scope.
 
 **ADR-3: `cam_<scope>` is a promotion-owned prim.** Convention only this pass (not enforced in
 code). One-way-ish if violated silently (a stray vcam take on `cam_<scope>` would defeat §4.2's
