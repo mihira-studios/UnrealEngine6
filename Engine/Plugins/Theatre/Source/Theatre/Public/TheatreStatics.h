@@ -300,6 +300,26 @@ public:
 	/* Returns true if prim is a camera prim. If USD StageActor is not passed, uses currently open stage*/
 	static bool IsCameraPrim(const FString& PrimPath, const AUsdStageActor* StageActor = nullptr);
 
+	/**
+	 * Force every USD-generated camera actor's stock editor frustum gizmo back in sync with
+	 * its own Filmback settings.
+	 *
+	 * Root cause: Epic's own USD->UE camera translator (UsdToUnreal::ConvertGeomCamera, in
+	 * Engine/Plugins/Runtime/USDCore/Source/USDUtilities/Private/USDPrimConversion.cpp) writes
+	 * horizontalAperture/verticalAperture straight into CameraComponent.Filmback.SensorWidth/
+	 * SensorHeight (raw struct fields) and never calls UCineCameraComponent::RecalcDerivedData().
+	 * The base UCameraComponent::AspectRatio - the value UCameraComponent::UpdateDrawFrustum()
+	 * actually feeds to the UDrawFrustumComponent that draws the selected-camera wireframe -
+	 * is only ever refreshed inside RecalcDerivedData(), which is protected, so Filmback can be
+	 * correct on inspection while the gizmo still renders the stale (often 1:1) ratio it was
+	 * constructed with. Re-driving each camera's Filmback through the public SetFilmback()
+	 * setter (a value no-op) forces that recalc.
+	 *
+	 * Bound to AUsdStageActor::OnActorLoaded / OnPrimChanged by FTheatreModule so it self-heals
+	 * on stage load and on every resync (e.g. importing a DCC camera take/animation).
+	 */
+	static void RefreshCameraGizmos(AUsdStageActor* StageActor);
+
 	/* Cycle editor selection through all USD camera actors in the scene. bForward=true selects next, false selects previous. */
 	static void CycleCamera(bool bForward);
 

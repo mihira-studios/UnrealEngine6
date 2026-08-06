@@ -184,7 +184,26 @@
       "Bash(Engine/Build/BatchFiles/Build.bat UnrealEditor Win64 Development -Project=\"C:/dev/_theatre_vm_testhost/TheatreVmTests.uproject\" -Plugin=\"C:/dev/UnrealEngine/Engine/Plugins/Theatre/Theatre.uplugin\")",
       "Bash(powershell -Command \"Get-Item theatre_tools.json, theatre_api.pyi | Select-Object Name, LastWriteTime\")",
       "Bash(powershell -Command \"Get-Item 'C:\\\\dev\\\\python\\\\theatre_py\\\\python\\\\animlib\\\\import_camera_take.py', 'C:\\\\dev\\\\python\\\\theatre_py\\\\python\\\\animlib\\\\remove_camera_take_sublayer.py' | Select-Object Name, LastWriteTime\")",
-      "Bash(THEATRE_PY_API=C:/dev/python python -c ' *)"
+      "Bash(THEATRE_PY_API=C:/dev/python python -c ' *)",
+      "Bash(powershell -Command \"\\(Get-Item 'Content/Python/scripts/theatre_tools.json'\\).LastWriteTime\")",
+      "Bash(grep -rn \"C:\\\\\\\\\\\\\\\\projects\\\\\\\\\\\\\\\\bb3\\\\|C:/projects/bb3\" tests/)",
+      "Bash(powershell -Command \"\\(Get-Item 'C:\\\\dev\\\\UnrealEngine\\\\Engine\\\\Plugins\\\\Theatre\\\\Source\\\\Theatre\\\\Private\\\\Theatre.cpp'\\).LastWriteTime = Get-Date; \\(Get-Item 'C:\\\\dev\\\\UnrealEngine\\\\Engine\\\\Plugins\\\\Theatre\\\\Source\\\\Theatre\\\\Private\\\\TheatreStatics.cpp'\\).LastWriteTime = Get-Date\")",
+      "Bash(cmd /c '\"Engine\\\\Build\\\\BatchFiles\\\\Build.bat\" UnrealEditor Win64 Development -Project=\"C:/dev/_theatre_vm_testhost/TheatreVmTests.uproject\" -Plugin=\"C:/dev/UnrealEngine/Engine/Plugins/Theatre/Theatre.uplugin\"')",
+      "Bash(powershell -NoProfile -Command \"& 'Engine\\\\Build\\\\BatchFiles\\\\Build.bat' UnrealEditor Win64 Development -Project='C:/dev/_theatre_vm_testhost/TheatreVmTests.uproject' -Plugin='C:/dev/UnrealEngine/Engine/Plugins/Theatre/Theatre.uplugin' 2>&1 | Out-File -Encoding utf8 C:\\\\Users\\\\MUKUND~1.MVL\\\\AppData\\\\Local\\\\Temp\\\\claude\\\\C--dev-UnrealEngine-Engine-Plugins-Theatre\\\\f9dfe0e4-589d-4645-ac22-5d5ae983d7cc\\\\scratchpad\\\\build_log.txt\")",
+      "Bash(timeout 1 cmd /c \"echo waiting\")",
+      "Bash(exit 0)",
+      "Bash(powershell -Command \"\\(Get-Item 'C:\\\\dev\\\\UnrealEngine\\\\Engine\\\\Plugins\\\\Theatre\\\\Source\\\\Theatre\\\\Private\\\\Theatre.cpp'\\).LastWriteTime = Get-Date; \\(Get-Item 'C:\\\\dev\\\\UnrealEngine\\\\Engine\\\\Plugins\\\\Theatre\\\\Source\\\\Theatre\\\\Private\\\\TheatreStatics.cpp'\\).LastWriteTime = Get-Date; \\(Get-Item 'C:\\\\dev\\\\UnrealEngine\\\\Engine\\\\Plugins\\\\Theatre\\\\Source\\\\Theatre\\\\Public\\\\TheatreStatics.h'\\).LastWriteTime = Get-Date; \\(Get-Item 'C:\\\\dev\\\\UnrealEngine\\\\Engine\\\\Plugins\\\\Theatre\\\\Source\\\\Theatre\\\\Public\\\\Theatre.h'\\).LastWriteTime = Get-Date\")",
+      "Bash(tasklist //FI \"IMAGENAME eq UnrealBuildTool.exe\")",
+      "Bash(powershell -NoProfile -Command \"Get-Item 'C:\\\\Users\\\\MUKUND~1.MVL\\\\AppData\\\\Local\\\\Temp\\\\claude\\\\C--dev-UnrealEngine-Engine-Plugins-Theatre\\\\f9dfe0e4-589d-4645-ac22-5d5ae983d7cc\\\\scratchpad\\\\build_log.txt' | Select-Object Length, LastWriteTime\")",
+      "Bash(tasklist //FI \"IMAGENAME eq dotnet.exe\")",
+      "Bash(tasklist //FI \"IMAGENAME eq cl.exe\")",
+      "Bash(powershell -Command \"Get-Content 'C:\\\\Users\\\\MUKUND~1.MVL\\\\AppData\\\\Local\\\\Temp\\\\claude\\\\C--dev-UnrealEngine-Engine-Plugins-Theatre\\\\f9dfe0e4-589d-4645-ac22-5d5ae983d7cc\\\\scratchpad\\\\build_log.txt' -Encoding Unicode | Select-Object -Last 60\")",
+      "Bash(cmd.exe *)",
+      "Bash(powershell -Command \"Get-Content 'C:\\\\Users\\\\MUKUND~1.MVL\\\\AppData\\\\Local\\\\Temp\\\\claude\\\\C--dev-UnrealEngine-Engine-Plugins-Theatre\\\\f9dfe0e4-589d-4645-ac22-5d5ae983d7cc\\\\scratchpad\\\\build_log2.txt' | Select-Object -Last 100\")",
+      "Bash(\"C:/dev/UnrealEngine/Engine/Build/BatchFiles/Build.bat\")",
+      "Bash(echo \"BUILD_EXIT_CODE=$?\")",
+      "Bash(powershell -Command \"\nGet-Item 'C:\\\\dev\\\\UnrealEngine\\\\Engine\\\\Plugins\\\\Theatre\\\\Source\\\\Theatre\\\\Private\\\\Theatre.cpp' | Select Name,LastWriteTime\nGet-Item 'C:\\\\dev\\\\UnrealEngine\\\\Engine\\\\Plugins\\\\Theatre\\\\Source\\\\Theatre\\\\Private\\\\TheatreStatics.cpp' | Select Name,LastWriteTime\nGet-Item 'C:\\\\dev\\\\UnrealEngine\\\\Engine\\\\Binaries\\\\Win64\\\\UnrealEditor.exe' | Select Name,LastWriteTime\nGet-ChildItem 'C:\\\\dev\\\\UnrealEngine\\\\Engine\\\\Intermediate\\\\Build\\\\Win64\\\\x64\\\\UnrealEditor\\\\Development\\\\Theatre' -Filter 'Theatre.cpp.obj' -Recurse -ErrorAction SilentlyContinue | Select FullName,LastWriteTime\n\")",
+      "Bash(tee \"C:/Users/MUKUND~1.MVL/AppData/Local/Temp/claude/C--dev-UnrealEngine-Engine-Plugins-Theatre/f9dfe0e4-589d-4645-ac22-5d5ae983d7cc/scratchpad/build1.log\")"
     ]
   }
 }

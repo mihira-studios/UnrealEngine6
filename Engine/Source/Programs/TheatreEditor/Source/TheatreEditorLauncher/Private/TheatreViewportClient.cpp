@@ -391,9 +391,13 @@ void FTheatreViewportClient::DriveViewFromPilotedActor(float DeltaSeconds)
 		// degenerate camera FOV would still drive a singular projection.
 		ControllingActorViewInfo.FOV = ClampedFOV;
 
-		// v1 defers filmback letterboxing: a CineCamera carries bConstrainAspectRatio=true, which
-		// CalcSceneView (:1158) turns into black bars. Clear it so the piloted view fills the viewport.
-		ControllingActorViewInfo.bConstrainAspectRatio = false;
+		// bConstrainAspectRatio is left exactly as GetCameraView() set it above (carried through by
+		// the ControllingActorViewInfo = DesiredView copy on line 387) - CalcSceneView (:1158) turns a
+		// true value into safe-frame letterboxing. v1 used to force this to false here so every piloted
+		// camera filled the viewport regardless of its own constraint flag; that blanket override is
+		// gone, so a CineCamera's own bConstrainAspectRatio (true by default - see
+		// UCineCameraComponent's constructor) now actually letterboxes the piloted view/PIP inset, same
+		// as stock Editor camera-pilot behaviour.
 	}
 	else
 	{

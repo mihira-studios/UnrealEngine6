@@ -99,7 +99,20 @@ int32 UTheatreAnimTake::AddSection()
 		GetParentShot()->SaveShot();
 	}
 	
-	LoadAnimationLayer();
+	// Route through the same single entry point the eye-icon (ActivateTake)
+	// uses, instead of calling AddAnimationToLayer directly. AddTakeForPrim's
+	// earlier ActivateTakeForPrim call at creation time bailed out (no file
+	// yet -> bIsTakeActive stayed false), so this is the first activation:
+	// ActivateTakeForPrim's `!Take->IsTakeActive()` guard passes, deactivates
+	// any previously-active sibling take for this prim, then calls
+	// SetTakeActiveState(true) -- which now has a non-empty TakeUsdPath, runs
+	// Super:: to flip bIsTakeActive to true, and imports exactly once. Once
+	// bIsTakeActive is true here, a later eye-icon click's guard correctly
+	// no-ops instead of re-importing (was the double-import bug).
+	if (UTheatreShots* Shot = GetParentShot())
+	{
+		Shot->ActivateTakeForPrim(this, ParentPrimPath);
+	}
 	return  0;
 }
 
@@ -255,39 +268,4 @@ void UTheatreAnimTake::ActivateAnimationLayer()
 void UTheatreAnimTake::DeactivateAnimationLayer()
 {
 
-}
-
-bool UTheatreAnimTake::LoadAnimationLayer()
-{
-	if (GetTakeUsdPath().IsEmpty())
-	{
-		UE_LOG(LogTemp, Warning, TEXT("UTheatreAnimTake::LoadAnimationLayer: Invalid TakeUSD found"));
-		return false;
-	}
-
-	FString AnimPath = FPaths::ConvertRelativePathToFull(GetTakeUsdPath());
-	FPaths::NormalizeFilename(AnimPath);
-
-	const FString LayoutLayerPath = GetParentShot()->GetShotLayoutLayerPath();
-	const float ShotStartFrame = static_cast<float>(GetParentShot()->ShotStartFrame.Value);
-
-	// Create the take .usda wrapper (payload ref → animation file) and cache the
-	// returned path (meaningful for the camera branch only -- see
-	// LastImportedTakeFilePath) so a later deactivate/remove can evict exactly
-	// this file.
-	LastImportedTakeFilePath = UTheatreStatics::AddAnimationToLayer(LayoutLayerPath, ParentPrimPath, AnimPath, ShotStartFrame);
-	/*const FString TakePath = UTheatreStatics::CreateAnimTake(LayoutLayerPath, ParentPrimPath, AnimPath);
-	if (TakePath.IsEmpty())
-	{
-		UE_LOG(LogTemp, Warning, TEXT("UTheatreAnimTake::LoadAnimationLayer: create_anim_take returned empty path"));
-		return false;
-	}
-
-	SetTakeFilePath(TakePath);
-
-	// Activate the take by inserting it into the layout sublayer list
-	UTheatreStatics::ActivateTake(LayoutLayerPath, TakePath);
-
-	UE_LOG(LogTemp, Log, TEXT("UTheatreAnimTake::LoadAnimationLayer: take created and activated at '%s'"), *TakePath);*/
-	return true;
 }

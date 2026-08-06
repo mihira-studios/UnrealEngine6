@@ -29,6 +29,7 @@
 #include "ScopedTransaction.h"
 #include "Engine/World.h"
 #include "CineCameraActor.h"
+#include "CineCameraComponent.h"
 #include "Selection.h"
 #include "LevelEditorViewport.h"
 #include "ITheatreViewportService.h"
@@ -723,6 +724,35 @@ bool UTheatreStatics::IsCameraPrim(const FString& PrimPath, const AUsdStageActor
 	const UE::FUsdPrim UsdPrim = StageActor ? StageActor->GetUsdStage().GetPrimAtPath(UE::FSdfPath(*PrimPath)) : UE::FUsdPrim();
 	
 	return UsdPrim.IsValid() ? UsdPrim.IsA(TEXT("Camera")) : false;
+}
+
+void UTheatreStatics::RefreshCameraGizmos(AUsdStageActor* StageActor)
+{
+	if (!IsValid(StageActor))
+		return;
+
+	UWorld* World = StageActor->GetWorld();
+	if (!World)
+		return;
+
+	for (TActorIterator<ACineCameraActor> It(World); It; ++It)
+	{
+		ACineCameraActor* CamActor = *It;
+
+		// Only touch actors this stage actor actually generated from a USD camera prim -
+		// leaves user-placed cameras and take-recording VCam actors (TheatreVCamTake) alone.
+		if (StageActor->GetSourcePrimPath(CamActor).IsEmpty())
+			continue;
+
+		if (UCineCameraComponent* CineComp = CamActor->GetCineCameraComponent())
+		{
+			// Re-set the same Filmback we already have: SetFilmback() is the public entry
+			// point that calls the protected RecalcDerivedData(), which is what actually
+			// refreshes AspectRatio/Filmback.SensorAspectRatio (see header comment on the
+			// declaration for the full story). This is a value no-op, purely a recalc kick.
+			CineComp->SetFilmback(CineComp->Filmback);
+		}
+	}
 }
 
 void UTheatreStatics::CycleCamera(bool bForward)
