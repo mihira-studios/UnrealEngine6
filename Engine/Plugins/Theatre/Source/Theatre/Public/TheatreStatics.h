@@ -234,12 +234,26 @@ public:
 	/** Function to open an existing USD stage */
 	static void OpenStage(const FString& StagePath);
 	
-	/* Function to add an animation as a payload into the active layer */
-	static void AddAnimationToLayer(const FString& LayerPath, const FString& PrimPath, const FString& SkelAnimPath);
+	/* Function to add an animation as a payload into the active layer. Dispatches to
+	   load_skel_anim_to_layer for non-camera prims, or import_camera_take for camera
+	   prims (which additionally needs ShotStartFrame to place the imported take).
+	   Returns the dispatched Python call's (normalized) result. For the camera
+	   branch this is the newly-created take file's absolute path -- import_camera_take
+	   never evicts a prior camera take, so callers must cache this path (see
+	   UTheatreAnimTake::LastImportedTakeFilePath) and hand it to
+	   UnloadAnimationFromLayer to evict it later. For the non-camera branch the
+	   result is load_skel_anim_to_layer's stringified bool, which no caller reads. */
+	static FString AddAnimationToLayer(const FString& LayerPath, const FString& PrimPath, const FString& SourceFilePath, float ShotStartFrame);
 
 	/* Remove the skel-anim payload from the slot's derived leaf prim. Mirrors
-	   AddAnimationToLayer's leaf derivation — pass the slot PrimPath, not the leaf. */
-	static void UnloadAnimationFromLayer(const FString& LayerPath, const FString& PrimPath);
+	   AddAnimationToLayer's leaf derivation — pass the slot PrimPath, not the leaf.
+	   TakeFilePathToRemove is the exact take file path previously returned by
+	   AddAnimationToLayer; when the target is a camera prim AND a path is given,
+	   dispatches to remove_camera_take_sublayer to evict exactly that sublayer
+	   instead of the (camera-prim no-op) unload_skel_anim_from_layer path.
+	   Default-empty preserves old behavior for any caller that doesn't have a
+	   take file path in hand. */
+	static void UnloadAnimationFromLayer(const FString& LayerPath, const FString& PrimPath, const FString& TakeFilePathToRemove = TEXT(""));
 
 	/* Function to remove a payload from the active layer on the given prim */
 	static void RemovePayloadFromLayer(const FString& LayerPath, const FString& PrimPath);

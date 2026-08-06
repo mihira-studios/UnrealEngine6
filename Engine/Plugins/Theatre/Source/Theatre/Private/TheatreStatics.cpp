@@ -275,23 +275,71 @@ void UTheatreStatics::OpenStage(const FString& StagePath)
 	OpenStageAction.Execute();
 }
 
-void UTheatreStatics::AddAnimationToLayer(const FString& LayerPath, const FString& PrimPath, const FString& SkelAnimPath)
+FString UTheatreStatics::AddAnimationToLayer(const FString& LayerPath, const FString& PrimPath, const FString& SourceFilePath, float ShotStartFrame)
 {
 	TArray<FPythonArg> Args;
 	Args.Add(FPythonArg::From(LayerPath));
 	Args.Add(FPythonArg::From(PrimPath));
-	Args.Add(FPythonArg::From(SkelAnimPath));
-	
-	FString RetVal = TheatreExecutePythonCmd(TEXT("load_skel_anim_to_layer"), Args, TMap<FString, FPythonArg>()).Replace(TEXT("'"), TEXT(""));
+	Args.Add(FPythonArg::From(SourceFilePath));
+
+	FString Cmd;
+	if (IsCameraPrim(PrimPath))
+	{
+		Args.Add(FPythonArg::From(ShotStartFrame));
+		Cmd = TEXT("import_camera_take");
+	}
+	else
+	{
+		Cmd = TEXT("load_skel_anim_to_layer");
+	}
+
+	// EvaluateStatement hands back Python's repr() of the handler's result (see
+	// PythonScriptPlugin.cpp: PyObjectToUEStringRepr / PyObject_Repr) -- for
+	// import_camera_take's string return this arrives single-quote-wrapped with
+	// backslashes escaped, e.g. 'C:\\foo\\bar.usda' (same contract documented in
+	// SaveAnimationForPrim/CreateAnimTake above). Only the camera branch's result
+	// is ever consumed downstream -- callers cache it as
+	// UTheatreAnimTake::LastImportedTakeFilePath and pass it back into
+	// UnloadAnimationFromLayer for an exact-path sublayer eviction -- so it must
+	// be unwrapped the same way, otherwise the eviction call silently no-ops
+	// against a mangled path and reproduces the exact bug this plumbing exists to
+	// fix. For the non-camera branch this normalizes load_skel_anim_to_layer's
+	// stringified bool ("True"/"False"), which no caller reads; the normalization
+	// is a no-op on that string.
+	FString RetVal = TheatreExecutePythonCmd(Cmd, Args, TMap<FString, FPythonArg>());
+	RetVal.TrimStartAndEndInline();
+	if ((RetVal.StartsWith(TEXT("'")) && RetVal.EndsWith(TEXT("'"))) ||
+		(RetVal.StartsWith(TEXT("\"")) && RetVal.EndsWith(TEXT("\""))))
+	{
+		RetVal = RetVal.Mid(1, RetVal.Len() - 2);
+	}
+	FPaths::NormalizeFilename(RetVal);      // '\' -> '/', collapsing the escaped '\\' to '//'
+	FPaths::RemoveDuplicateSlashes(RetVal); // '//' -> '/'
+	return RetVal;
 }
 
-void UTheatreStatics::UnloadAnimationFromLayer(const FString& LayerPath, const FString& PrimPath)
+void UTheatreStatics::UnloadAnimationFromLayer(const FString& LayerPath, const FString& PrimPath, const FString& TakeFilePathToRemove)
 {
 	TArray<FPythonArg> Args;
-	Args.Add(FPythonArg::From(LayerPath));
-	Args.Add(FPythonArg::From(PrimPath));
+	FString Cmd;
+	if (IsCameraPrim(PrimPath) && !TakeFilePathToRemove.IsEmpty())
+	{
+		// Camera takes accumulate as sublayers (import_camera_take never evicts
+		// a prior one) -- unload_skel_anim_from_layer is a no-op against a
+		// camera prim path (no theatre:skelRootSuffix attr), so evict by the
+		// exact take file path instead.
+		Args.Add(FPythonArg::From(LayerPath));
+		Args.Add(FPythonArg::From(TakeFilePathToRemove));
+		Cmd = TEXT("remove_camera_take_sublayer");
+	}
+	else
+	{
+		Args.Add(FPythonArg::From(LayerPath));
+		Args.Add(FPythonArg::From(PrimPath));
+		Cmd = TEXT("unload_skel_anim_from_layer");
+	}
 
-	FString RetVal = TheatreExecutePythonCmd(TEXT("unload_skel_anim_from_layer"), Args, TMap<FString, FPythonArg>()).Replace(TEXT("'"), TEXT(""));
+	TheatreExecutePythonCmd(Cmd, Args, TMap<FString, FPythonArg>());
 }
 
 void UTheatreStatics::RemovePayloadFromLayer(const FString& LayerPath, const FString& PrimPath)

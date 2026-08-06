@@ -81,6 +81,7 @@
 #include "Widgets/STheatreMediaPanel.h"
 #include "Widgets/STheatreViewportToolbar.h"
 #include "Widgets/STheatreTimeline.h"
+#include "Systems/TheatreTimeline.h"
 #include "Widgets/Input/SMenuAnchor.h"
 #include "Widgets/STheatreNewStageDialog.h"
 #include "Widgets/STheatreUsdLayerStackView.h"
@@ -1184,9 +1185,10 @@ TSharedRef<SWidget> FTheatreEditorModule::BuildModeSwitch()
 				StageActor = *It;
 				break;
 			}
+			FString StagePath;
 			if (StageActor)
 			{
-				const FString StagePath = StageActor->RootLayer.FilePath;
+				StagePath = StageActor->RootLayer.FilePath;
 				if (!StagePath.IsEmpty())
 				{
 					UTheatreStatics::EnterShotDesign(StagePath);
@@ -1207,6 +1209,19 @@ TSharedRef<SWidget> FTheatreEditorModule::BuildModeSwitch()
 			bIsShotDesignMode = true;
 			SetAssetLibraryChipVisible(false);
 			SetTimelinePanelVisible(true);
+
+			// Possess cam_<scope> the moment Shot Design is entered, not only after
+			// the user later opens and exits a shot via the Timeline's own Scene
+			// button. MUST run after SetTimelinePanelVisible above: STheatreTimeline's
+			// construction calls LoadScene(), and EnterSceneMode silently no-ops
+			// without a CurrentScene loaded yet.
+			if (!StagePath.IsEmpty())
+			{
+				if (UTheatreTimeline* TSS = GEditor->GetEditorSubsystem<UTheatreTimeline>())
+				{
+					TSS->EnterSceneMode(StagePath);
+				}
+			}
 		}
 		else
 		{
@@ -1233,6 +1248,15 @@ TSharedRef<SWidget> FTheatreEditorModule::BuildModeSwitch()
 			{
 				UE_LOG(LogTemp, Warning, TEXT("Shot Design: no stage actor found."));
 			}
+
+			// Mirror EnterSceneMode above: release the viewport lock and unregister
+			// the per-frame delegate now that Shot Design (and scene_clips
+			// composition) is going away entirely, not just leaving it dangling.
+			if (UTheatreTimeline* TSS = GEditor->GetEditorSubsystem<UTheatreTimeline>())
+			{
+				TSS->ExitSceneMode();
+			}
+
 			// Set Design surface: remove the Timeline bottom strip, then restore the Asset Library in
 			// its place (same ordering rule - never two full-span bottom panels at once).
 			bIsShotDesignMode = false;
