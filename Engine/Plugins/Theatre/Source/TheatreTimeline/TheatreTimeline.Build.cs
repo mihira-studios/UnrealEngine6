@@ -30,8 +30,9 @@ public class TheatreTimeline : ModuleRules
 				"TheatreUsdOutliner",
 				"TheatreUsdOutlinerViewModels",
 				"USDStage",
-				"USDClasses", 
-				"UnrealUSDWrapper", 
+				"USDClasses",
+				"UnrealUSDWrapper",
+				"TheatreCameraConsole",
             }
         );
     }

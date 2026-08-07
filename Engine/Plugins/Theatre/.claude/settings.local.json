@@ -203,7 +203,11 @@
       "Bash(\"C:/dev/UnrealEngine/Engine/Build/BatchFiles/Build.bat\")",
       "Bash(echo \"BUILD_EXIT_CODE=$?\")",
       "Bash(powershell -Command \"\nGet-Item 'C:\\\\dev\\\\UnrealEngine\\\\Engine\\\\Plugins\\\\Theatre\\\\Source\\\\Theatre\\\\Private\\\\Theatre.cpp' | Select Name,LastWriteTime\nGet-Item 'C:\\\\dev\\\\UnrealEngine\\\\Engine\\\\Plugins\\\\Theatre\\\\Source\\\\Theatre\\\\Private\\\\TheatreStatics.cpp' | Select Name,LastWriteTime\nGet-Item 'C:\\\\dev\\\\UnrealEngine\\\\Engine\\\\Binaries\\\\Win64\\\\UnrealEditor.exe' | Select Name,LastWriteTime\nGet-ChildItem 'C:\\\\dev\\\\UnrealEngine\\\\Engine\\\\Intermediate\\\\Build\\\\Win64\\\\x64\\\\UnrealEditor\\\\Development\\\\Theatre' -Filter 'Theatre.cpp.obj' -Recurse -ErrorAction SilentlyContinue | Select FullName,LastWriteTime\n\")",
-      "Bash(tee \"C:/Users/MUKUND~1.MVL/AppData/Local/Temp/claude/C--dev-UnrealEngine-Engine-Plugins-Theatre/f9dfe0e4-589d-4645-ac22-5d5ae983d7cc/scratchpad/build1.log\")"
+      "Bash(tee \"C:/Users/MUKUND~1.MVL/AppData/Local/Temp/claude/C--dev-UnrealEngine-Engine-Plugins-Theatre/f9dfe0e4-589d-4645-ac22-5d5ae983d7cc/scratchpad/build1.log\")",
+      "Bash(xargs -n1 basename)",
+      "Bash(xargs -I{} basename {})",
+      "Bash(dotnet --list-sdks)",
+      "Bash(dotnet --list-runtimes)"
     ]
   }
 }

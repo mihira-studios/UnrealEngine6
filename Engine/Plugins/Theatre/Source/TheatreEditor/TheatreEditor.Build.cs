@@ -54,6 +54,7 @@ public class TheatreEditor : ModuleRules
 				"TheatreUsdOutlinerViewModels",
 				"TheatreAssetLibrary",
 				"TheatreTimeline",
+				"TheatreCameraConsole",
 				"Projects", 
 				"SceneOutliner",
 				"DeveloperSettings",

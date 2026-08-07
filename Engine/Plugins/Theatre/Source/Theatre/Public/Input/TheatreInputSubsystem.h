@@ -91,9 +91,6 @@ public:
 	virtual void Initialize(FSubsystemCollectionBase& Collection) override;
 	virtual void Deinitialize() override;
 
-	/** Toggles between Layout B and C for the currently selected camera. Safe to call mid-frame. */
-	void SwitchLayout();
-
 	/** Cycles editor selection to the next (bForward=true) or previous (false) USD camera in the scene. */
 	void CycleCamera(bool bForward);
 
@@ -128,7 +125,11 @@ protected:
 	// Bind OnUsdPrimChanged to the given stage actor, rebinding if it changed since last time.
 	void EnsureBoundToStage(AUsdStageActor* StageActor);
 
-	TSharedPtr<ITheatreSelectedActorInputHandler> SelectionInputProcessor = nullptr;
+	// Root camera input handler for the current selection, constructed via
+	// ITheatreCameraHandlerFactory (TheatreCameraConsole module). Declared as the base IInputProcessor
+	// type because nothing in this file calls actor-handler-specific methods (e.g. SetActor) on it -
+	// only Register/UnregisterInputProcessor, which take IInputProcessor.
+	TSharedPtr<IInputProcessor> SelectionInputProcessor = nullptr;
 	TWeakObjectPtr<AActor> SelectedCameraActor;
 
 	// Durable identity of the selected camera: a prim path survives the resync that destroys the

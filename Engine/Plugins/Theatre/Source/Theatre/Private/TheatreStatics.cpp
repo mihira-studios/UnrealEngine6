@@ -996,6 +996,24 @@ void UTheatreStatics::ExitShotDesign(const FString& StagePath)
 	}	// transaction destructs here -> PreTransactionFinalized -> HandleAccumulatedNotices
 }
 
+namespace
+{
+	// Backing storage for the cross-module mode mirror (see TheatreStatics.h). Plain module-level
+	// static, matching bIsShotDesignMode's own character on the TheatreEditor side: queryable state,
+	// no change notification.
+	bool bTheatreIsShotDesignModeMirror = false;
+}
+
+bool UTheatreStatics::IsShotDesignMode()
+{
+	return bTheatreIsShotDesignModeMirror;
+}
+
+void UTheatreStatics::SetShotDesignModeFlag(bool bInShotDesignMode)
+{
+	bTheatreIsShotDesignModeMirror = bInShotDesignMode;
+}
+
 void UTheatreStatics::AddShotClip(const FString& SceneRootPath, const FString& ShotName, float MasterStart, float ShotStart, float ShotEnd, const FString& ShotCam)
 {
 	TArray<FPythonArg> Args;

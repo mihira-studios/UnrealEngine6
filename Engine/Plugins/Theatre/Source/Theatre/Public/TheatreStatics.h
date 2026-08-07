@@ -337,9 +337,28 @@ public:
 	
 	/* Sublayer {seq}_scene_clips.usda above master in the scene root. */
 	static void EnterShotDesign(const FString& StagePath);
-	
+
 	/* Remove the {seq}_scene_clips.usda from the scene root. */
 	static void ExitShotDesign(const FString& StagePath);
+
+	/**
+	 * Plain queryable mirror of FTheatreEditorModule::bIsShotDesignMode (TheatreEditor module,
+	 * private -- set only by BuildModeSwitch's OnSwitched, the single place the mode changes).
+	 * Exists so modules that cannot link TheatreEditor (e.g. TheatreCameraConsole, which
+	 * TheatreEditor itself depends on -- linking the other way would be circular) can still gate
+	 * behaviour on Set/Shot Design without a new delegate/broadcast mechanism. No change
+	 * notification: callers that need to react immediately should query it from a live-bound
+	 * TAttribute (re-evaluated every layout pass), the same idiom this header's other
+	 * per-layout-pass queries already use -- not cache the result.
+	 */
+	static bool IsShotDesignMode();
+
+	/**
+	 * Setter for the mirror above. Called ONLY from FTheatreEditorModule::BuildModeSwitch's
+	 * OnSwitched -- calling it from anywhere else would desynchronise the mirror from the real
+	 * mode owner.
+	 */
+	static void SetShotDesignModeFlag(bool bInShotDesignMode);
 	
 	/* Flatten a shot's latest layout and upsert its entry in the scene clips file. */
 	static void AddShotClip(const FString& SceneRootPath, const FString& ShotName, float MasterStart, float ShotStart, float ShotEnd, const FString& ShotCam);

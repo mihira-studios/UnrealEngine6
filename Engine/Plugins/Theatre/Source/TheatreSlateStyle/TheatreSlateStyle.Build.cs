@@ -20,7 +20,9 @@ public class TheatreSlateStyle : ModuleRules
             {
                 "CoreUObject",
                 "Engine",
-                "Projects"
+                "Projects",
+                "InputCore",  // SNumericEntryBox<float>::OnKeyDown (EKeys::Escape) instantiated
+                              // inside STheatreSlider.cpp's own compilation unit
             }
         );
     }

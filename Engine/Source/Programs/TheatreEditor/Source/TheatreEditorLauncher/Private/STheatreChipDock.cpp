@@ -3,6 +3,10 @@
 #include "STheatreChipDock.h"
 
 #include "ITheatreChipFactory.h"
+// Include-path-only, no link dependency -- same reach ITheatreViewportService.h documents, walked in
+// the opposite direction (the launcher queries a plugin-implemented feature). See BuildInterior's
+// viewport-padding attribute below (Item 3, camera-mode-gated dynamic viewport sizing).
+#include "Input/ITheatreCameraHandlerFactory.h"
 #include "STheatreChip.h"
 
 #include "InputCoreTypes.h"
@@ -606,7 +610,49 @@ TSharedRef<SWidget> STheatreChipDock::BuildInterior()
 	TSharedRef<SOverlay> Center = SNew(SOverlay);
 	if (Viewport.IsValid())
 	{
-		Center->AddSlot()[ Viewport.ToSharedRef() ];
+		// Item 3 (additive, camera-mode-gated AND Timeline-gated): reserve bottom space for the
+		// Timeline drawer specifically while the camera console holds the pilot lock
+		// (ITheatreCameraHandlerFactory::IsCameraModeActive, mirroring
+		// FTheatreCameraConsoleModule::bConsoleDrivingPilot -- reused rather than inventing a second
+		// "is camera mode on" flag, per .crew/RUN-STATE-taskK.md).
+		//
+		// NARROWED per .crew/RUN-STATE-taskK.md's own disclosed fork: GetEdgeChromeExtent(Bottom) is
+		// edge-agnostic, so on its own it also reserves viewport space for the Asset Library whenever
+		// camera mode happens to be active in Set Design -- untested, unrequested scope (the original
+		// complaint named the Timeline only). IsPanelOpen(FName("TheatreTimeline")) is this class's own
+		// backing call for ITheatreViewportService::IsDockPanelOpen (see
+		// FTheatreViewportService::IsDockPanelOpen, which does exactly Pinned->IsPanelOpen(Id) --
+		// STheatreChipDock IS that Pinned target, so calling IsPanelOpen directly here is the same
+		// check TheatreEditor.cpp's MountMediaPanelOverlay makes via VS->IsDockPanelOpen(...), just
+		// in-class instead of through the interface indirection). Both IsCameraModeActive() AND
+		// IsPanelOpen(Timeline) must be true for the non-zero padding to apply; Asset-Library-only
+		// (Timeline closed/unregistered) now yields FMargin(0.f) regardless of camera-mode state.
+		//
+		// Deliberately does NOT touch bDisplaceViewport, EdgeReserve, EdgeOccupancy or WrapDisplace --
+		// every panel's own region computation is untouched; this only pads the viewport's OWN slot.
+		// Outside camera mode, or with the Timeline closed, this returns FMargin::Zero() unconditionally,
+		// so every other mode's/panel-state's viewport sizing is byte-for-byte what it was before this
+		// change. Bound as a TAttribute (not snapshotted at BuildInterior time) so collapsing/expanding
+		// the Timeline drawer -- which does NOT itself call RebuildLayout on the viewport slot -- still
+		// re-sizes the viewport live, each layout pass, matching the GetEdgeChromeExtent doc's own
+		// "query live, don't cache" guidance.
+		Center->AddSlot()
+		.Padding(TAttribute<FMargin>::CreateLambda([this]() -> FMargin
+		{
+			const ITheatreCameraHandlerFactory* CameraFactory = GetTheatreCameraHandlerFactory();
+			if (!CameraFactory || !CameraFactory->IsCameraModeActive())
+			{
+				return FMargin(0.f);
+			}
+			if (!IsPanelOpen(FName("TheatreTimeline")))
+			{
+				return FMargin(0.f);
+			}
+			return FMargin(0.f, 0.f, 0.f, GetEdgeChromeExtent(ETheatreDockEdge::Bottom));
+		}))
+		[
+			Viewport.ToSharedRef()
+		];
 	}
 	// ChipGutterH / ChipGutterV now live in this file's anonymous namespace (shared with
 	// DrawerFlushGain). Note that every use below goes through the member EdgeHasChips(), which
