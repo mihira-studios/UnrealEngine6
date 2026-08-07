@@ -98,6 +98,16 @@ struct FTheatreDockPanelDesc
 	 */
 	bool bHideChipWhenOpen = false;
 
+	/**
+	 * false -> no chip is ever created for this panel, on any edge, in any open/closed state -- the
+	 * panel is still registered and toggleable via SetDockPanelOpen/RegisterDockPanel's Id, just with
+	 * no on-screen button of its own. Label/Icon/ChipEdge/ChipOrder/ChipWidth/ChipHeight/bDrawerChip/
+	 * CollapsedHint/bHideChipWhenOpen are all ignored when this is false. Use when a panel is opened
+	 * exclusively by some other affordance (e.g. an outliner row button) and a persistent toggle chip
+	 * would be redundant chrome rather than a useful entry point.
+	 */
+	bool bRegisterChip = true;
+
 	/** Which interior edge the panel expands from. */
 	ETheatreDockEdge PanelEdge = ETheatreDockEdge::Left;
 

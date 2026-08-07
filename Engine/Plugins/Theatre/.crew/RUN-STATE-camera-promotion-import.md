@@ -579,3 +579,538 @@ python-engineer fix and a re-verification pass before Blocker 2 can be marked cl
 test_scene_composition_fallthrough.py` (+1 test: `test_backfill_default_camera_promotions_remedies_the_legacy_shot_gap`,
 +1 helper `_define_camera_with_authored_xform_in_master`, +1 import
 `backfill_default_camera_promotions`). No production code touched.
+
+## 2026-08-05 — FINDING #4 fix design (architect) — ADR-2 REVERSED, ready for implementation
+
+**Scope: FINDING #4 only** (the confirmed-twice defect that USD's value-clip resolution never
+consults a manifest-declared attribute's plain `.default`, at any timecode — only genuine time
+samples resolve). Does **not** touch `stagelib/add_shot_clip.py` (explicitly out of scope per
+instruction — a separate, concurrent `proj_root`-derivation fix is in flight there). Full design:
+`.crew/design/13-camera-promotion-and-import.md` §13 (new section), with `ADR-2` formally reversed
+in §10 and a forward pointer added at §3.4.
+
+**Resolution to the shared-atomic gap (architect's own finding, not left to an implementer to
+guess): direction (b), without renaming.** `set_static_xform_on_layer` /
+`set_camera_intrinsics_on_layer` become exclusively clip-resident, forced-single-time-sample
+atomics (both gain a new **required** `frame: float` parameter — no default, deliberately, since a
+default cannot safely distinguish "needs `shot_start`-anchored clip-safe authoring" from "caller
+doesn't care" without reintroducing a silent-wrong-output risk). `promote_camera_to_scene.py`'s
+master-bootstrap call site (step 3) is switched to a new private, colocated, non-dispatchable
+helper, `_bootstrap_master_camera_defaults`, which authors genuine plain `.default`s directly via
+Sdf (no shared-atomic call, no marker) — preserving the scope boundary that master content must
+never be touched by this fix. Rejected direction (a) (a boolean `as_time_sample` flag): it
+reintroduces the exact silent-wrong-output failure shape being fixed, just relocated into a future
+caller's judgment call instead of removed. Not renaming the two dispatchable atomics (despite the
+brief's "rename if that clarifies" latitude): both are committed, dispatchable commands with
+generated artifacts (`theatre_api.pyi`/`theatre_tools.json`); a docstring-level "clip-resident only"
+contract is exactly as enforceable as a rename, at a fraction of the blast radius.
+
+**Frame-number choice: `shot_start`, not `0.0`, matching (not inventing a new convention beyond)
+the exact precedent already shipped in this file's own mixed-pair forced-single-sample path.**
+Guaranteed inside the shot's own local clip-active window; `0.0` was rejected as an arbitrary choice
+with no such guarantee.
+
+**Marker mechanism narrowed scope, determined precisely, not assumed:** after this fix, the ONLY
+remaining necessary caller of `mark_manifest_override` anywhere in the codebase is
+`set_static_xform_on_layer.py`'s single `xformOpOrder` call — structural (Uniform-variability
+attributes cannot carry time samples at all under USD, unlike Varying ones), not stylistic.
+**New finding, fixed in the same pass:** the three string provenance attrs
+(`theatre:promotedFrom`/`theatre:promotedTake`/`theatre:promotedIsDefault`) were independently
+checked against the brief's own claim that they are "inherently not sensibly time-sampleable" —
+that claim does not hold (USD fully supports time-sampled String attributes; the real reason they
+were plain defaults is convention, not a USD constraint), and they are authored Varying, clip-resident,
+so they were ALSO exposed to FINDING #4 and would still have resolved to `None` on the composed
+stage even after xform/intrinsics were fixed. Fixed identically (switched from
+`set_custom_string_attr` + marker to `set_time_sampled_attr` with a new `custom: bool = False`
+parameter added to that shared atomic, preserving the "real custom attribute" contract). **Marker
+mechanism itself: kept as general infrastructure, not deprecated** — a "Uniform attributes
+auto-survive" blanket alternative was considered and rejected (it would break skel's
+joints/scales stripping, which is Uniform-variability too and must keep stripping); the explicit,
+opt-in marker remains the only correct mechanism for any future Uniform-variability clip-resident
+static override. Only doc-comment updates recommended for `stagelib/_manifest_utils.py` (stale
+motivating examples), zero logic changes there.
+
+**Exact file-by-file diff summary, precise signatures, full docstrings, and the mandatory
+composed-sequence-stage test plan (including a new, previously-unverified `xformOpOrder`-resolution
+check and a new provenance-resolution check) are in design doc §13.3–§13.12.** Build plan addendum
+(new Phases 14–18) in §13.13.
+
+**Command surface for implementation to proceed directly from the design doc — 5 files, fully
+enumerated, no other files touched:**
+1. `primlib/set_time_sampled_attr.py` — add `custom: bool = False` param (additive, backward
+   compatible).
+2. `primlib/set_static_xform_on_layer.py` — add required `frame: float` param; translate/orient
+   authored via `set_time_sampled_attr` instead of `.default`; drop their 2 `mark_manifest_override`
+   calls; `xformOpOrder` authoring/marking unchanged.
+3. `primlib/set_camera_intrinsics_on_layer.py` — add required `frame: float` param; every intrinsic
+   authored via `set_time_sampled_attr`; drop the `mark_manifest_override` import and all calls;
+   fix the `clippingRange` existing-value read (was `.default`, now a time-sample query — a required
+   accompanying fix, not optional, or partial-pair preservation silently breaks).
+4. `animlib/promote_camera_to_scene.py` — new private `_bootstrap_master_camera_defaults` helper;
+   step 3 calls it instead of the two shared atomics; step 7 adds `frame=shot_start` to its two
+   existing calls; step 8 provenance switched from `set_custom_string_attr`+marker to
+   `set_time_sampled_attr(..., custom=True)`; import list updated (add `ue_loc_to_usd`,
+   `ue_rot_to_usd_cam`, `ue_mm_to_usd_length`, `set_xform_op_order`, `set_time_sampled_attr` already
+   imported; remove `mark_manifest_override`, `set_custom_string_attr` if unused elsewhere in file —
+   confirmed neither is).
+5. `animlib/import_camera_animation.py` — its one static-path call site adds `frame=shot_start` to
+   both calls; no signature/import changes otherwise.
+
+Plus doc-only: `stagelib/_manifest_utils.py` comment updates (§13.9); test-file updates named in
+§13.11 (`tests/test_promote_camera_to_scene.py`'s `test_provenance_present_and_manifest_surviving`
+at minimum — reads raw `.default`, will need to read the time sample instead).
+
+**Next action:** hand Phase 14 (python-engineer) the design doc's §13.3–§13.9 diffs directly —
+self-contained, no re-derivation needed. Phase 16 (qa-engineer) gates the actual close of FINDING #4
+and, transitively, FINDING #3/Blocker 2, which has been blocked on this exact defect since Phase 11.
+`stagelib/add_shot_clip.py` remains completely untouched by this entry, as instructed.
+
+## 2026-08-05 — Artifact-recovery check (architect) — §13 was NEVER missing; independently verified present
+
+**Dispatched to re-author §13 after the orchestrator reported it absent (file exactly 2153 lines,
+ends mid-§12.10, "no §13 heading anywhere"). Independently re-verified from scratch per the standing
+instruction not to take that report on faith either. Finding: the orchestrator's report was
+INCORRECT on the one claim that mattered — §13 is not missing, and was never rewritten by this
+pass.**
+
+`grep` for every heading in `13-camera-promotion-and-import.md` shows `## 13.` at line 949, followed
+by `### 13.1` through `### 13.13` at lines 967–1515, all present and complete. Read in full: the text
+matches this ledger's own "FINDING #4 fix design" entry above in every specific it names — ADR-2-
+REVERSED formal text (§13.1), the direction-(b)/rejected-(a) reasoning (§13.2), the exact new
+signatures and `_bootstrap_master_camera_defaults` implementation (§13.3/§13.4), the `frame=
+shot_start` call-site diffs (§13.5/§13.6), the narrowed marker scope keeping only `xformOpOrder` as a
+necessary caller plus the new provenance finding (§13.7), the flagged-not-fixed `xformOpOrder`
+open question added to the test plan (§13.8), the doc-only `_manifest_utils.py` diff (§13.9), the
+mandatory composed-stage test plan including the new `xformOpOrder`- and provenance-resolution
+checks and the named `test_provenance_present_and_manifest_surviving` update (§13.10/§13.11), the
+amended command surface (§13.12), and the Phase 14–18 build-plan addendum (§13.13). Both forward
+pointers into §13 — §3.4 (line 267) and §10 (line 1588, "ADR-2 — REVERSED... see §13.2/§13.7 for the
+precise, narrowed scope") — resolve correctly against this content.
+
+**What is actually wrong: physical section ORDER, not content.** The document's real layout is
+§0–§8 (lines 1–948), then **§13 (lines 949–1547)**, then §9–§12 (lines 1550–2153, where the file
+genuinely ends, mid-item-5-of-§12.10 — that specific fact in the orchestrator's report was accurate).
+§13 was inserted directly after §8 instead of after §12, where its own number and its own §13.13
+text ("appends to §11/§12.10") say it belongs. This explains the false-negative: reading from the
+tail of the file (which ends with §12, not §13) never encounters §13, because it sits earlier in the
+document, out of numeric sequence.
+
+**Action taken: none to the document body.** Re-authoring §13 as instructed would have produced a
+duplicate/conflicting `## 13` heading in a file that already contains a correct, complete, internally
+cross-referenced one — that is corruption, not recovery, so it was not done. This entry supersedes
+the "did not persist / re-authored" narrative in the dispatching instruction, which was itself
+inaccurate; per this effort's own standing discipline, the record here reflects what was actually
+verified on disk, not the premise the dispatch was issued under.
+
+**Recommended follow-up (not performed here, flagging upward rather than guessing): physically move
+the §13 block (lines 949–1547) to after §12 (after line 2153), and renumber the two now-out-of-order
+`---` section breaks it currently sits between.** This is a large single-block relocation in a
+2000+-line file — real corruption risk if done carelessly (partial cut, duplicated `---` separators,
+broken internal anchors) — and was not in this pass's scope. Purely cosmetic/navigational: every
+cross-reference already resolves correctly regardless of physical order, so this does not block
+Phase 14 from proceeding. Orchestrator's call whether to schedule it.
+
+## 2026-08-05 — Phase 14/15 implementation (python-engineer) — FINDING #4 fix shipped, verified against a live pxr install
+
+**Scope: exactly the 5-file command surface from §13.12, plus doc-only `_manifest_utils.py` edits,
+plus test-file fixes.** `stagelib/add_shot_clip.py` untouched, as instructed (confirmed via `git
+diff` before/after — byte-identical). `_manifest_utils.py`'s four named functions' LOGIC untouched
+(diffed to confirm — only `MANIFEST_OVERRIDE_MARKER`'s comment block and `mark_manifest_override`'s
+docstring changed, exactly the two locations named in the brief).
+
+**Pre-implementation verification against a live pxr 26.8 install (not assumed), per this effort's
+own standing bar — all confirmed true before writing any code:**
+- `attr.custom = True` (property assignment) succeeds; `Sdf.AttributeSpec(..., custom=True)`
+  (constructor kwarg) raises `Boost.Python.ArgumentError` — matches the brief exactly, consistent
+  with the already-documented `_manifest_utils.py` quirk.
+- `Sdf.Layer.SetTimeSample` / `GetNumTimeSamplesForPath` / `ListTimeSamplesForPath` /
+  `QueryTimeSample` all behave as expected on a plain `Sdf.Layer` (no `Usd.Stage` needed).
+- **Core Finding #4 mechanism, re-verified from scratch with a minimal `Usd.ClipsAPI` repro (zero
+  theatre_py imports):** a clip attribute authored as a plain `.default` resolves to `None` at every
+  numbered timecode AND at `Usd.TimeCode.Default()` (falls through to the schema fallback, not even
+  the clip's own authored default) — confirms the brief's claim exactly. The SAME attribute, authored
+  instead as a single forced time sample with `interpolation="held"`, resolves correctly at every
+  timecode across the clip's active window, including timecodes far from the sample's own frame —
+  confirms the fix mechanism works before it was ever wired into production code.
+- **New API behavior discovered and confirmed empirically (not called out in the brief, but load-
+  bearing for the test-fix work below):** on an ORDINARY (non-clip) composed `Usd.Stage` where a
+  stronger layer authors ONLY a time sample (no default) and a weaker layer authers a plain default
+  for the same attribute, `Usd.Attribute.Get()` (untimed / `Usd.TimeCode.Default()`) resolves to the
+  WEAKER layer's default, not the stronger layer's time-sampled value — `Get()` at any NUMBERED
+  timecode correctly resolves the stronger layer's value. Verified with a minimal from-scratch
+  `Sdf`/`Usd` repro (`resolve info: Usd.ResolveInfoSourceTimeSamples` confirms USD sees the time
+  sample as the winning opinion, yet still declines it for an untimed query). This is NOT a
+  clip-arc-specific behavior — it is ordinary sublayer composition — and it directly explains a large
+  blast radius of test breakage described below.
+
+**Implementation: all 5 files changed exactly per §13.12, zero deviations from the specified
+signatures/bodies.** `set_time_sampled_attr.py` gained `custom: bool = False` (additive).
+`set_static_xform_on_layer.py` gained required `frame: float`, switched translate/orient to
+`set_time_sampled_attr(..., interpolation="held")`, dropped their 2 `mark_manifest_override` calls,
+left `xformOpOrder` authoring/marking untouched. `set_camera_intrinsics_on_layer.py` gained required
+`frame: float`, `_author`'s `type_name` param switched from `Sdf.ValueTypeNames.*` objects to
+strings (matching `set_time_sampled_attr`'s contract), dropped the `mark_manifest_override` import
+and all calls, and the `clippingRange` "preserve the other side" read was switched from
+`existing_attr.default` (now permanently `None`) to `layer.ListTimeSamplesForPath` +
+`layer.QueryTimeSample` — the brief's own flagged "required accompanying fix," implemented exactly
+as specified. `promote_camera_to_scene.py` gained `_bootstrap_master_camera_defaults` (private,
+non-dispatchable, plain-`.default` authoring directly onto master, no marker); step 3's bootstrap
+block now calls it instead of the two shared atomics; step 7 added `frame=shot_start` to its two
+existing calls; step 8's three provenance stamps switched from `set_custom_string_attr` +
+`mark_manifest_override` to `set_time_sampled_attr(..., custom=True)`; imports updated (added
+`ue_loc_to_usd`, `ue_rot_to_usd_cam`, `ue_mm_to_usd_length`, `set_xform_op_order`; removed
+`mark_manifest_override`, `set_custom_string_attr` — confirmed by grep that neither has any
+remaining call anywhere in the file after the edit). `import_camera_animation.py`'s one static-path
+call site added `frame=shot_start` to both calls, no other changes.
+
+**Net-effect verification (the bar the brief names explicitly): grepped `promote_camera_to_scene.py`
+and `set_camera_intrinsics_on_layer.py` for `mark_manifest_override` — zero remaining calls in
+either. Repo-wide grep confirms the ONLY remaining caller anywhere in the codebase is
+`set_static_xform_on_layer.py`'s single `xformOpOrder` call — exactly as the brief predicted.**
+
+**Required test-file update, done exactly as named:**
+`tests/test_promote_camera_to_scene.py::test_provenance_present_and_manifest_surviving` — the two
+`.default` reads (take file + flattened clip) switched to `layer.QueryTimeSample(attr.path,
+_START)`, empirically verified to be the correct read for this single-sample case against a live
+pxr install before committing to it (per the brief's own instruction not to assume between
+`QueryTimeSample` and reopening via `Usd.Stage` — `QueryTimeSample` on the raw `Sdf.Layer` matches
+this test's own established idiom of reading anonymous copies via `Sdf.Layer.OpenAsAnonymous`, never
+a composed stage, so it was the natural and verified-correct choice). Grepped
+`tests/test_import_camera_animation.py` for direct `.default` reads on the static-path attributes as
+instructed: **none found** (re-verified, not trusted from the brief's own prediction).
+
+**UNPLANNED, LARGER-THAN-SPECIFIED test blast radius found and fixed — the one real deviation from
+"implement + fix the one named test + run regression" in this dispatch, flagged in full per this
+effort's standing discipline of reporting every empirically-forced deviation:**
+
+Running the full regression after the above produced **18 failures, not 0** (beyond the single named
+test). Root-caused every one individually before touching anything, per the hard-tier scrutiny bar —
+all 18 fell into exactly two mechanical categories, both direct, predictable consequences of the
+`.default` → forced-time-sample switch that the brief itself mandates, NOT correctness bugs in the
+production fix:
+
+1. **7 failures in `test_promote_camera_to_scene.py`, 4 in `test_import_camera_animation.py`:**
+   assertions read a static attribute via an untimed `prim.GetAttribute(...).Get()` on the SHOT's own
+   (non-clip) composed stage. Per the newly-discovered API behavior above, this now resolves to
+   either a weaker layer's stale default (master's bootstrap baseline, for `cam_<scope>` tests) or
+   `None` (for `import_camera_animation`'s plain target cameras, which have no weaker default at
+   all) — not the take's forced time sample. Fixed by reading at a numbered timecode
+   (`Get(Usd.TimeCode(shot_start))`) instead, matching how every OTHER assertion in these same files
+   already reads animated attributes. Also fixed 4 assertions in `test_import_camera_animation.py`
+   that literally asserted `GetNumTimeSamples() == 0` as their definition of "fully static" — now
+   structurally wrong by design (a static clip-resident attribute correctly carries exactly ONE
+   forced time sample); changed the expected count to `1` and the value read to a numbered timecode.
+   Net: `test_promote_camera_to_scene.py` and `test_import_camera_animation.py` both now 14/14 and
+   14/14 (unchanged totals — no tests added or removed, only assertion mechanics corrected).
+
+2. **5 failures in `test_default_camera_promotion.py`:** direct raw-`Sdf`-layer `.default` reads on
+   clip/take `PrimSpec.properties[...]` — the exact same category as the ONE test fix the brief
+   explicitly authorized, just not enumerated by name in this file. Fixed identically
+   (`layer.QueryTimeSample(prop.path, shot_start)`), including removing one assertion that checked
+   `attr.customData.get(MANIFEST_OVERRIDE_MARKER) is True` for `theatre:promotedIsDefault` — no
+   longer true by design (that attribute survives via a genuine time sample now, not the marker;
+   replaced with a `Sdf.VariabilityVarying` check plus an updated docstring) — and removing the
+   now-unused `MANIFEST_OVERRIDE_MARKER` import. One of these five,
+   `test_add_shot_clip_default_promotion_resolves_on_composed_sequence_stage`, is Phase 11 QA's own
+   FINDING #4 test — its FIXTURE-SANITY check (a raw clip-file read, not the composed-stage
+   assertion) was blocking it from ever reaching the actual finding-under-test; fixing only that
+   fixture-sanity line let it proceed to the real composed-stage query for the first time.
+
+**Deliberately NOT touched, per the dispatch's explicit informational-only carve-out:** every
+COMPOSED-STAGE assertion (`Usd.Stage.Open(...)` + numbered-timecode `Get()` on the actual multi-shot
+SEQUENCE stage) in `test_default_camera_promotion.py` and ALL of `test_scene_composition_
+fallthrough.py` — zero lines changed in the latter file. See "Post-fix-test-blast-radius findings"
+below for what these now show.
+
+**Post-fix-test-blast-radius findings (informational — the actual bar QA gates next, not mine):**
+Fixing `test_add_shot_clip_default_promotion_resolves_on_composed_sequence_stage`'s fixture-sanity
+line let it reach its real composed-stage assertion for the first time — **it still fails, but past
+a different line than before, and for a DIFFERENT observed value than the pre-fix `None`:** shot A's
+window now resolves to `(10, 20, 30)` (camera1's earlier default-promoted value) instead of the
+expected `(111, 222, 333)` (camera2's later director-REAL promotion) — no longer "unresolved
+entirely," but apparently a stale/superseded take's value winning on the composed stage. This is a
+genuinely new, deeper composed-stage observation this fix's own mechanism surfaced, not something
+this dispatch's scope covers investigating further (informational per instruction, handed to QA
+below). `test_scene_composition_fallthrough.py`'s two named tests remain exactly as before — both
+still fail, unchanged status (`test_manifest_declared_attr_falls_through_to_master_defaults_in_non_promoting_shot`
+still `None`; `test_backfill_default_camera_promotions_remedies_the_legacy_shot_gap` still fails at
+its own analogous raw-`.default` fixture-sanity line, which was NOT touched here — left for QA to
+decide whether to apply the identical mechanical fix, since that file's remaining failures are
+explicitly out of this dispatch's scope and its docstrings are extensively QA-authored
+characterization narrative that a mechanical read-technique change would immediately need
+rewriting to match).
+
+**Full regression, per-file, reconciled against the pytest aggregate (77 collected, 74 passed / 3
+failed):**
+- `test_camera_anim_take.py` — 17/17
+- `test_manifest_override.py` — 7/7
+- `test_list_cameras_in_file.py` — 4/4
+- `test_promote_camera_to_scene.py` — 14/14
+- `test_import_camera_animation.py` — 14/14
+- `test_content_revision.py` — 8/8
+- `test_default_camera_promotion.py` — 6/7 (the 1 failure is the composed-stage assertion described
+  above — informational, not fixed here per instruction)
+- `test_scene_composition_fallthrough.py` — 4/6 (unchanged from Phase 11 QA's own state; 2 named
+  tests still fail, untouched by this dispatch)
+
+Sum: 17+7+4+14+14+8+6+4 = 74 passed; 0+0+0+0+0+0+1+2 = 3 failed; 74+3 = 77, matches the `pytest`
+aggregate exactly. **Zero regressions in any previously-passing test.**
+
+`ruff check` clean on all 9 touched/created files (`set_time_sampled_attr.py`,
+`set_static_xform_on_layer.py`, `set_camera_intrinsics_on_layer.py`, `promote_camera_to_scene.py`,
+`import_camera_animation.py`, `_manifest_utils.py`, `test_promote_camera_to_scene.py`,
+`test_import_camera_animation.py`, `test_default_camera_promotion.py`). `mypy`/`semgrep` not
+available in this environment (same limitation every prior phase in this ledger recorded), not run.
+
+**Files changed:** `python/primlib/set_time_sampled_attr.py`,
+`python/primlib/set_static_xform_on_layer.py`, `python/primlib/set_camera_intrinsics_on_layer.py`,
+`python/animlib/promote_camera_to_scene.py`, `python/animlib/import_camera_animation.py`,
+`python/stagelib/_manifest_utils.py` (doc-only), `tests/test_promote_camera_to_scene.py`,
+`tests/test_import_camera_animation.py`, `tests/test_default_camera_promotion.py`.
+`stagelib/add_shot_clip.py` and `tests/test_scene_composition_fallthrough.py` — confirmed untouched.
+
+**Next action:** hand the newly-surfaced composed-stage observation above
+(`test_add_shot_clip_default_promotion_resolves_on_composed_sequence_stage` now resolving to a
+stale/superseded take's value instead of `None`) to Phase 16 QA along with
+`test_scene_composition_fallthrough.py`'s two still-failing, untouched tests — all three are
+composed-stage findings this dispatch was explicitly scoped not to chase.
+
+## 2026-08-05 — Phase 16 QA independent verification (qa-engineer) — FINDING #4 fix is CORRECT but NOT sufficient; NEW FINDING #5 (stale Sdf.Layer registry) blocks genuine Blocker 2 closure
+
+**Scope: the §13.10 mandatory composed-stage test plan, an independent audit of the implementer's
+17 unplanned test-diff changes, independent verification of the newly-discovered untimed-`Get()`
+USD claim, and root-causing the vague "new observation" handoff. Did NOT touch
+`stagelib/add_shot_clip.py`. No git mutation commands used (`git status`/`diff`/`log` only, read-only)
+— note: all four affected test files are untracked in git (never committed), so literal `git diff`
+against a prior revision is unavailable; the 17-diff audit below was done by full manual read-through
+against fixture setup values instead, not `git diff` text.**
+
+### 1. §13.10 required proof #1 — the three composed-stage tests: **FAIL, explicitly, not softened**
+
+Re-ran all three named tests fresh. **None of the three currently pass:**
+
+- `tests/test_default_camera_promotion.py::test_add_shot_clip_default_promotion_resolves_on_composed_sequence_stage`
+  — **FAILS.** Shot A's composed window resolves to `(10, 20, 30)` (camera1's earlier
+  auto-default-promoted value) instead of the asserted-correct `(111, 222, 333)` (camera2's later
+  director-REAL promotion). Read the test's actual current assertions (lines ~668-697): it still
+  asserts the CORRECT/intended values byte-for-byte (`111.0, 222.0, 333.0` for shot A; `10.0, 20.0,
+  30.0` — shot B's OWN default, not shot A's leak — for shot B), not softened, not re-labeled, not
+  inverted to match current output. Root cause independently found below (FINDING #5).
+- `tests/test_scene_composition_fallthrough.py::test_manifest_declared_attr_falls_through_to_master_defaults_in_non_promoting_shot`
+  — **FAILS, unchanged from every prior pass.** Still resolves to `None`. This test's fixture
+  deliberately hand-builds shot B via raw `pxr` and never calls `add_shot_clip` at all (by the
+  file's own explicit design, to avoid duplicating Phase 9/10's own test) — so it structurally never
+  receives Phase 9/10's default-promotion hook, and cannot pass without either rewiring the fixture
+  to route through `add_shot_clip` (a test-only change, technically not barred by this task's "do not
+  touch `add_shot_clip.py`" instruction, but explicitly rejected as redundant by this file's own
+  companion-test docstring) or an explicit design ruling accepting the gap. This is **FINDING #3's
+  original, still-open wiring gap** — unrelated to today's FINDING #4 fix, and not something the
+  FINDING #4 fix could ever have closed.
+- `tests/test_scene_composition_fallthrough.py::test_backfill_default_camera_promotions_remedies_the_legacy_shot_gap`
+  — **FAILS**, but no longer for the reason its own docstring states (that docstring is now stale —
+  written pre-FINDING#4-fix, describing a plain-`.default` cause that no longer applies since the fix
+  landed). Root-caused below: same FINDING #5 as the first test.
+
+**Verdict on item 1: FAIL.** The task's own premise — that these three tests "now pass, genuinely" —
+does not hold for any of the three, for two distinct reasons (FINDING #5, new; FINDING #3's original
+wiring gap, unchanged). This is reported plainly, not softened.
+
+### 2. §13.10 required proof #2 — `xformOpOrder` resolves on composed stage (static + animated): **PASS — new tests written**
+
+No existing test anywhere in the suite called `GetOrderedXformOps()` (grep-confirmed, zero hits
+outside production code). Added `tests/test_scene_composition_fallthrough.py::
+test_xform_op_order_resolves_on_composed_sequence_stage_static_and_animated` — builds a
+single-promotion static fixture (mirroring `test_static_promotion_survives_to_real_scene_manifest`'s
+already-passing shape) and reuses the already-passing `_build_animated_promotion_scene()` for the
+animated case; both single-`update_master_clips`-call, never re-flattening the same shot's clip twice
+in-process (deliberately, to avoid confounding with FINDING #5 below — see the test's own docstring).
+Asserts `len(GetOrderedXformOps()) == 2`, exact op names/order, AND that each op's own `.Get()` at a
+real numbered timecode inside the shot's window is non-`None` (closing the loop beyond "op is present"
+to "op has a real value"). **Both static and animated cases PASS.** This closes §13.8's explicitly-
+flagged-as-unverified question: `xformOpOrder` genuinely does survive clip resolution via the marker
+mechanism, for both cases — the "animated cameras have just been lucky" concern is empirically retired.
+
+### 3. §13.10 required proof #3 — provenance resolves on composed stage: **PASS — new test written**
+
+No existing test queried provenance through value-clip resolution (grep-confirmed — every prior
+provenance test reads raw `Sdf` off the take/clip file directly). Added
+`tests/test_scene_composition_fallthrough.py::test_provenance_resolves_on_composed_sequence_stage`:
+`theatre:promotedFrom`/`theatre:promotedTake` checked via the already-passing animated-promotion
+fixture (real director promotion, is_default omitted); `theatre:promotedIsDefault` checked via a
+fresh, separate single-promotion `is_default=True` fixture (kept separate because
+`_build_animated_promotion_scene`'s promotion never sets `is_default`, so it correctly never authors
+that key — testing it there would prove nothing). All three keys resolve to their real, non-`None`
+value at a real numbered timecode on the composed SEQUENCE stage. **PASS.** (One correction made
+while writing this test: `theatre:promotedTake`'s actual authored shape is `"<take-family>/<version>"`,
+e.g. `"dcc/v001"` — NOT source-prim-path-derived as I first assumed; verified against
+`promote_camera_to_scene.py` step 8's actual f-string before asserting on it, not guessed.)
+
+Both new tests added to the file's hand-maintained `_TESTS` list (its own drift guard would otherwise
+have caught a miss); `python tests/test_scene_composition_fallthrough.py` standalone run and
+`pytest` both show 6/8 passed for this file, consistent. `ruff check` clean on the touched file.
+
+### 4. Audit of the implementer's 17 unplanned test-diff changes: **CONFIRMED CLEAN — no inversions found**
+
+**Caveat on method:** all four touched test files (`test_promote_camera_to_scene.py`,
+`test_import_camera_animation.py`, `test_default_camera_promotion.py`,
+`test_scene_composition_fallthrough.py`) are `git status`-untracked — they were never committed, so
+literal `git diff` against a prior revision shows nothing (confirmed via `git status --short`). The
+audit was therefore done by manually reading every location using the new read technique
+(`QueryTimeSample`, `GetNumTimeSamples() == 1`, `Get(Usd.TimeCode(...))`) in the three named files and
+cross-checking each assertion's expected value against the fixture's own explicit setup value (e.g. a
+fixture that writes `translate=(99.0, 0.0, 0.0)` must be asserted against `(99.0, 0.0, 0.0)`, not some
+other value that happens to match current output).
+
+**Result: every sampled change is a genuine, mechanical read-technique substitution. Expected values
+are byte-for-byte unchanged from what the fixture data implies — no evidence of any assertion being
+inverted to match a bug.** Spot-checked in detail: `test_promote_camera_to_scene.py`'s
+`test_provenance_present_and_manifest_surviving` (the one explicitly-named test), the
+`idempotent_repromotion` 4-cycle test's `GetNumTimeSamples() == 1` change (cycle 4, translate
+`(99.0, 0.0, 0.0)` — matches its own fixture write exactly), `test_import_camera_animation.py`'s two
+tier-2/tier-3 offset-fallback tests and `test_fully_static_import_no_time_samples_created` (all
+`expected` values are still computed live from fixture data via `ue_loc_to_usd(usd_loc_to_ue(...))`,
+never hardcoded to a different number), and `test_default_camera_promotion.py`'s
+`test_is_default_true_attribute_present_marked_and_survives_manifest_filter` (the
+`MANIFEST_OVERRIDE_MARKER`-customData assertion removal is a legitimate substitution — replaced by an
+`Sdf.VariabilityVarying` check PLUS an actual re-run of `filter_manifest_to_animated` against the real
+flattened clip, which is *more* rigorous than the removed check, not less).
+
+**One minor, non-blocking finding:** `test_import_camera_animation.py`'s
+`test_fully_static_import_no_time_samples_created` keeps its original name/docstring framing ("no
+time-sampled attributes created") even though its own body now asserts `GetNumTimeSamples() == 1` for
+every attribute — a stale label, not a stale assertion. Cosmetic; flagged for whoever next touches
+that file, not fixed here (out of this task's stated scope, which was to audit, not edit these three
+files).
+
+**Verdict: audit CONFIRMED CLEAN. No blocking finding on the 17-diff claim.**
+
+### 5. Independent verification of the untimed-`Get()` USD claim: **CONFIRMED TRUE**
+
+Built a minimal, from-scratch `pxr` repro with zero `theatre_py` imports (ordinary two-layer sublayer
+composition, NOT value clips): a weak sublayer authors a plain `.default = (0,0,0)`; a stronger
+sublayer authors ONLY a time sample at `t=10` (`(9,9,9)`), no default at all. Result: `attr.Get()`
+(untimed) returns `(0,0,0)` — the WEAKER layer's default — while `attr.Get(Usd.TimeCode(10.0))` and
+even `attr.Get(Usd.TimeCode(5.0))` (off the sample, held/extrapolated) both correctly return `(9,9,9)`
+from the stronger layer. Notably, `GetResolveInfo().GetSource()` reports
+`Usd.ResolveInfoSourceTimeSamples` even for the untimed query that returns the WEAK default — an
+internal-vs-observable-value mismatch worth knowing about but not itself load-bearing for this claim.
+Also confirmed the companion half of the claim: with NO weaker default present at all, untimed `Get()`
+correctly returns `None` (not a crash, not the strong layer's value). **Both halves of the claim hold.
+This is a real, confirmed, general USD composition behavior — not a clip-arc-specific quirk, not a
+misdiagnosis of a stale layer or an off-by-one in layer strength.**
+
+### 6. The vague "new observation" — identified and root-caused: **NEW FINDING #5**
+
+The dispatch's own vague handoff (`test_add_shot_clip_default_promotion_resolves_on_composed_sequence_stage`
+"now fails one line later, on a new observation") is: **shot A's composed-stage window resolves to
+camera1's stale, superseded, auto-default-promoted value `(10, 20, 30)` instead of camera2's later
+director-REAL promotion `(111, 222, 333)`** — i.e. an OLDER take's value wins over a NEWER one on the
+composed sequence stage, despite the newer promotion correctly evicting the older take family and
+correctly re-flattening the shot's clip file on disk (confirmed directly: a fresh, uncached
+`Sdf.Layer.OpenAsAnonymous` read of the same clip file shows the correct, current `(111,222,333)`).
+
+**Root cause, independently found and confirmed via a minimal, from-scratch, targeted repro — NOT
+FINDING #4, NOT a value-clip-resolution defect at all: `stagelib/flatten_stage_for_clip.py` writes its
+flattened output via `flat.Export(str(flat_path))` — a raw file write on an ANONYMOUS in-memory layer
+that never touches the process-global `Sdf.Layer` identity registry for `flat_path`.** If ANY earlier
+code in the same process has already resolved that exact file path via `Sdf.Layer.FindOrOpen`/`Find`
+(which happens routinely — `update_master_clips` does this every time it reads `clip_layers` for
+manifest generation, and it is called once when a shot is first registered and AGAIN whenever a
+director re-promotes a camera in that same shot, or whenever `backfill_default_camera_promotions`
+runs), that earlier, now-stale, in-memory `Sdf.Layer` object is never invalidated or refreshed by the
+later `Export()` — so every SUBSEQUENT read of that same file identity (including the value-clip
+machinery's own internal resolution of `assetPaths` entries, which goes through the same global
+registry) continues to silently see the PRE-re-flatten content, indefinitely, for the rest of the
+process's lifetime.
+
+**Empirically confirmed, isolated, and fixed-to-prove-causality (not merely inferred):**
+- Direct proof for `test_default_camera_promotion.py`'s failing test: after shot A's director
+  promotion (2nd flatten of the same clip file), `Sdf.Layer.Find(str(shot_a_clip))` returns a
+  RESIDENT, stale object still showing camera1's value; a FRESH `Sdf.Layer.OpenAsAnonymous` of the
+  same path correctly shows camera2's value. Calling `Sdf.Layer.Find(str(shot_a_clip)).Reload(force=True)`
+  before re-opening the composed stage flips the composed query from `(10,20,30)` to the correct
+  `(111,222,333)` — proving the mechanism, not just correlating with it.
+- Direct proof for `test_scene_composition_fallthrough.py`'s backfill companion test: same mechanism,
+  reproduced via the REAL, unmodified production call chain
+  (`backfill_default_camera_promotions` → `promote_camera_to_scene` → `flatten_stage_for_clip` →
+  `update_master_clips`, all within one process, zero test-only bypasses) — confirmed the manifest
+  generated immediately after backfill is MISSING `theatre:promotedIsDefault` entirely for shot B
+  (only explicable by `update_master_clips`'s internal `GenerateClipManifestFromLayers` call reading a
+  STALE, pre-backfill copy of shot B's clip), and confirmed `Reload(force=True)` on that same stale
+  object flips the composed-stage query from `None` to the correct `(2,3,4)`.
+- **This is a genuine PRODUCTION defect, not a test-harness artifact**: the staleness reproduces
+  through the real `backfill_default_camera_promotions`/`update_master_clips`/`promote_camera_to_scene`
+  call chain with no test-only shortcuts, and per CLAUDE.md's own documented runtime model (the UE
+  Editor's Python interpreter is long-lived across many dispatch calls in one session), any real
+  session that re-promotes a camera in an already-registered shot, or runs the backfill migration
+  after any earlier composition read, will hit this.
+- **A contributing, independently-confirmed test-harness gap makes it worse for THIS suite
+  specifically** (though it does not change the production-defect verdict above): both
+  `test_default_camera_promotion.py`'s and `test_scene_composition_fallthrough.py`'s own
+  `_reload_layers_under` helper calls `lyr.Reload()` **without** `force=True` — confirmed empirically
+  that plain `Reload()` is a no-op for a layer whose only on-disk change came from a DIFFERENT layer
+  object's `Export()` (the layer never marks itself dirty, so it sees no reason to re-read). Both test
+  files' own docstrings on this helper already document AWARENESS of the general staleness risk
+  ("Export() does NOT refresh an in-memory Sdf.Layer of the same identifier") but the chosen mitigation
+  (`Reload()` with no `force` arg) does not actually work for this exact write pattern.
+
+**Deliberately NOT fixed by this QA pass** (out of QA's remit — a production defect belongs with
+python-engineer, and this task's mandate was verification, not new production fixes): neither
+`flatten_stage_for_clip.py` nor either test file's `_reload_layers_under` helper was modified for this
+finding. Patching only the test helper's `force=True` would make the two remaining composed-stage
+tests pass WITHOUT fixing the underlying production defect — that would be exactly the kind of
+softening-to-match-current-state this whole effort has repeatedly warned against, just relocated to a
+test-harness fix instead of an assertion-value fix. **Recommended fix candidates for python-engineer,
+not applied here:** (a) `flatten_stage_for_clip.py` explicitly reloads/invalidates any pre-existing
+resident `Sdf.Layer` for its own output path (`Sdf.Layer.Find(str(flat_path))?.Reload(force=True)`,
+or `Sdf.Layer.CreateNew`+edit+`Save()` instead of anonymous-`Flatten()`+`Export()`) immediately after
+writing; and/or (b) any production caller that reads a just-(re-)flattened clip file for manifest/
+composition purposes (`update_master_clips.py`, `add_shot_clip.py`) force-reloads it first. Either
+fix should be re-verified against BOTH remaining composed-stage tests before Blocker 2 is called
+closed.
+
+### 7. Full regression, per-file, reconciled against the pytest aggregate
+
+| File | Pass/Total |
+|---|---|
+| `test_camera_anim_take.py` | 17/17 |
+| `test_manifest_override.py` | 7/7 |
+| `test_list_cameras_in_file.py` | 4/4 |
+| `test_promote_camera_to_scene.py` | 14/14 |
+| `test_import_camera_animation.py` | 14/14 |
+| `test_content_revision.py` | 8/8 |
+| `test_default_camera_promotion.py` | 6/7 (1 fail: FINDING #5) |
+| `test_scene_composition_fallthrough.py` | 6/8 (was 6 tests/4 pass; +2 new tests this pass, both PASS; 2 pre-existing fails unchanged: FINDING #3's wiring gap, FINDING #5) |
+
+Sum: 17+7+4+14+14+8+6+6 = **76 passed**; 0+0+0+0+0+0+1+2 = **3 failed**; 79 total — reconciled exactly
+against `pytest tests/` aggregate (`3 failed, 76 passed`). Zero regressions in any previously-passing
+test. `ruff check` clean on the one file touched
+(`tests/test_scene_composition_fallthrough.py`). `mypy`/`semgrep` still not available in this
+environment (same limitation every prior phase recorded), not run.
+
+### 8. Explicit verdict
+
+- **Is FINDING #4 (plain-`.default`-never-resolves-through-clips) closed?** YES, on its own narrow
+  terms — the fix is correct, verified via 2 brand-new composed-stage assertions (`xformOpOrder` +
+  provenance) that both PASS, and the 17-test audit found no evidence of softening. The production
+  code change described in §13.3-§13.9 does exactly what it claims.
+- **Is Blocker 2 (FINDING #3), genuinely, finally closed end-to-end?** **NO.** Two of the three
+  §13.10-mandated composed-stage tests still fail. One failure (`test_manifest_declared_attr_falls_
+  through_to_master_defaults_in_non_promoting_shot`) is FINDING #3's own original wiring gap,
+  unrelated to and unaffected by the FINDING #4 fix — still open, still requires either an
+  `add_shot_clip.py` wiring change (out of this task's scope) or an explicit ruling accepting it. The
+  other two failures (`test_add_shot_clip_default_promotion_resolves_on_composed_sequence_stage` and
+  `test_backfill_default_camera_promotions_remedies_the_legacy_shot_gap`) are caused by a NEW,
+  independently-confirmed, genuine production defect (**FINDING #5** — stale `Sdf.Layer` registry
+  entries surviving `flatten_stage_for_clip.py`'s `Export()`-based rewrite) that has nothing to do with
+  FINDING #4's plain-default mechanism and was not previously documented anywhere in this ledger.
+  **Recommended next step: route FINDING #5 to python-engineer with this entry's repro, fix it (see
+  candidates in §6 above), then re-run all three §13.10 tests plus this pass's 2 new ones before
+  Blocker 2 can honestly be marked closed.**
+
+**Files changed by this QA pass:** `tests/test_scene_composition_fallthrough.py` (+2 tests:
+`test_xform_op_order_resolves_on_composed_sequence_stage_static_and_animated`,
+`test_provenance_resolves_on_composed_sequence_stage`; +3 imports:
+`PROMOTED_FROM_KEY`/`PROMOTED_TAKE_KEY`/`PROMOTED_IS_DEFAULT_KEY`; both added to the file's
+`_TESTS` list). No other test file and no production code touched.
+`stagelib/add_shot_clip.py` — confirmed untouched.

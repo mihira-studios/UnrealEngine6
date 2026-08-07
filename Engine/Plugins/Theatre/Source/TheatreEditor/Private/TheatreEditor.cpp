@@ -81,6 +81,7 @@
 #include "Widgets/STheatreMediaPanel.h"
 #include "Widgets/STheatreViewportToolbar.h"
 #include "Widgets/STheatreTimeline.h"
+#include "Systems/TheatreTimeline.h"
 #include "Widgets/Input/SMenuAnchor.h"
 #include "Widgets/STheatreNewStageDialog.h"
 #include "Widgets/STheatreUsdLayerStackView.h"
@@ -621,19 +622,30 @@ void FTheatreEditorModule::MountMediaPanelOverlay()
 		.VAlign(VAlign_Bottom)
 		.Padding_Lambda([]() -> FMargin
 		{
-			// Anchored ONE CHROME GAP above whatever currently occupies the bottom edge - the open
-			// Asset Library or Timeline drawer, or the collapsed drawer tab. Deliberately EDGE-based
-			// rather than keyed on the Timeline's Id: this row is present in BOTH modes now that it
-			// carries the Outliner restore button, so it must clear whichever drawer is registered.
+			// Anchored above whatever currently occupies the bottom edge - the open Asset Library or
+			// Timeline drawer, or the collapsed drawer tab. Deliberately EDGE-based rather than keyed on
+			// the Timeline's Id: this row is present in BOTH modes now that it carries the Outliner
+			// restore button, so it must clear whichever drawer is registered.
 			//
-			// Because the chip dock in turn pins the Outliner column one gap above this row (via the
-			// Timeline descriptor's ExtraOverflow), Timeline -> row -> Outliner come out equidistant.
+			// Task J fix: an OPEN drawer gets one extra chrome-gap of breathing room above it (unchanged
+			// from before - and what keeps Timeline -> row -> Outliner equidistant via the Timeline
+			// descriptor's ExtraOverflow), but a COLLAPSED drawer tab does NOT - GetDockEdgeChromeExtent's
+			// own doc comment says it reports the tab's height so callers "clear the tab instead of
+			// clipping its top edge," i.e. its return value alone IS the flush offset; the previous code
+			// added the chrome gap unconditionally on top of that, which is what left both this row's
+			// children (the Outliner restore chip and the Media Panel) visibly floating above the
+			// collapsed strip instead of sitting flush on it. Checking both known bottom-edge ids rather
+			// than caching which one is registered keeps this edge-based like BottomOffset above:
+			// IsDockPanelOpen is false for an unregistered/unknown id, so whichever of the two mutually
+			// exclusive bottom panels (Asset Library / Timeline) is actually mounted answers correctly and
+			// the other call is a harmless no-op.
 			//
 			// Re-queried every layout pass and never cached, so the row tracks the drawer toggling with
 			// no explicit invalidation; the bus is re-fetched here rather than captured, since it can go
 			// away during teardown.
 			const float Gap = GetChromeGap();
 			float BottomOffset = TheatreDrawerTabHeight;
+			bool bBottomPanelOpen = false;
 			if (ITheatreViewportService* VS = GetTheatreViewportService())
 			{
 				const float Occupied = VS->GetDockEdgeChromeExtent(ETheatreDockEdge::Bottom);
@@ -641,10 +653,13 @@ void FTheatreEditorModule::MountMediaPanelOverlay()
 				{
 					BottomOffset = Occupied;
 				}
+				bBottomPanelOpen = VS->IsDockPanelOpen(FName("TheatreAssetLibrary"))
+					|| VS->IsDockPanelOpen(FName("TheatreTimeline"));
 			}
+			const float ChromeGapAboveDrawer = bBottomPanelOpen ? Gap : 0.f;
 			// Left inset matches the gap the dock keeps its own floats off the window edge by, so this
 			// row's left edge lines up with the Outliner card above it.
-			return FMargin(Gap, 0.f, 0.f, BottomOffset + Gap);
+			return FMargin(Gap, 0.f, 0.f, BottomOffset + ChromeGapAboveDrawer);
 		})
 		[
 			// Bottom-left chrome ROW: [Outliner restore] [gap] [Media Panel]. Siblings in one
@@ -1184,9 +1199,10 @@ TSharedRef<SWidget> FTheatreEditorModule::BuildModeSwitch()
 				StageActor = *It;
 				break;
 			}
+			FString StagePath;
 			if (StageActor)
 			{
-				const FString StagePath = StageActor->RootLayer.FilePath;
+				StagePath = StageActor->RootLayer.FilePath;
 				if (!StagePath.IsEmpty())
 				{
 					UTheatreStatics::EnterShotDesign(StagePath);
@@ -1205,8 +1221,25 @@ TSharedRef<SWidget> FTheatreEditorModule::BuildModeSwitch()
 			// two full-span bottom panels are never registered at once. (Was: TryInvokeTab, which
 			// floated off as a separate window because the shell has no tab-dock area.)
 			bIsShotDesignMode = true;
+			// Mirror into Theatre module's plain queryable (TheatreStatics.h) -- the only cross-module
+			// reach for this flag; TheatreCameraConsole depends on Theatre but not on TheatreEditor
+			// (this module depends on TheatreCameraConsole, so the reverse link would be circular).
+			UTheatreStatics::SetShotDesignModeFlag(true);
 			SetAssetLibraryChipVisible(false);
 			SetTimelinePanelVisible(true);
+
+			// Possess cam_<scope> the moment Shot Design is entered, not only after
+			// the user later opens and exits a shot via the Timeline's own Scene
+			// button. MUST run after SetTimelinePanelVisible above: STheatreTimeline's
+			// construction calls LoadScene(), and EnterSceneMode silently no-ops
+			// without a CurrentScene loaded yet.
+			if (!StagePath.IsEmpty())
+			{
+				if (UTheatreTimeline* TSS = GEditor->GetEditorSubsystem<UTheatreTimeline>())
+				{
+					TSS->EnterSceneMode(StagePath);
+				}
+			}
 		}
 		else
 		{
@@ -1233,9 +1266,19 @@ TSharedRef<SWidget> FTheatreEditorModule::BuildModeSwitch()
 			{
 				UE_LOG(LogTemp, Warning, TEXT("Shot Design: no stage actor found."));
 			}
+
+			// Mirror EnterSceneMode above: release the viewport lock and unregister
+			// the per-frame delegate now that Shot Design (and scene_clips
+			// composition) is going away entirely, not just leaving it dangling.
+			if (UTheatreTimeline* TSS = GEditor->GetEditorSubsystem<UTheatreTimeline>())
+			{
+				TSS->ExitSceneMode();
+			}
+
 			// Set Design surface: remove the Timeline bottom strip, then restore the Asset Library in
 			// its place (same ordering rule - never two full-span bottom panels at once).
 			bIsShotDesignMode = false;
+			UTheatreStatics::SetShotDesignModeFlag(false);
 			SetTimelinePanelVisible(false);
 			SetAssetLibraryChipVisible(true);
 		}

@@ -631,6 +631,21 @@ TObjectPtr<UTheatreShots> UTheatreTimeline::CreateShot(const FName& ShotName, fl
 	}
 	NewShot->ShotDuration = ShotDuration;
 	NewShot->ShotName = ShotName;
+	
+	// Find the first camera in the prim list not named cam_<SeqName>
+	// and mark that as the Active Camera
+	const FString StagePath = CurrentUsdStage->RootLayer.FilePath;
+	TArray<FString> AllPrims = UTheatreStatics::ListPrimsOnStage(StagePath);
+	const FString CamPrefix = TEXT("/world/") + SeqName + TEXT("/cameras/");
+	const FString ScnCamPath = GetSceneCameraPrimPath(SeqName);
+	for (FString Prim : AllPrims)
+	{
+		if (Prim.StartsWith(CamPrefix) && !Prim.EndsWith(ScnCamPath))
+		{
+			NewShot->ActiveCamera = Prim;
+			break;
+		}
+	}
 
 	// OnShotLoad → LoadOrCreateShotLayer will switch CurrentUsdStage to the new shot's
 	// root layer so it can create the shot's USD file structure. If we're currently in
@@ -693,7 +708,7 @@ TObjectPtr<UTheatreShots> UTheatreTimeline::CreateShot(const FName& ShotName, fl
 	const float ShotStartFrame = 1001.f;
 	const float ShotEndFrame   = ShotStartFrame + NewShotFrames;
 	
-	UTheatreStatics::AddShotClip(SceneRootPath, ShotName.ToString(), MasterStart, ShotStartFrame, ShotEndFrame);
+	UTheatreStatics::AddShotClip(SceneRootPath, ShotName.ToString(), MasterStart, ShotStartFrame, ShotEndFrame, NewShot->ActiveCamera);
 
 	return NewShot;
 }
@@ -782,6 +797,7 @@ void UTheatreTimeline::SyncMissingPrimsToShot()
 	const FString StagePath = CurrentUsdStage->RootLayer.FilePath;
 	const FString ChrPrefix = TEXT("/world/") + SeqName + TEXT("/chr/");
 	const FString CamPrefix = TEXT("/world/") + SeqName + TEXT("/cameras/");
+	const FString ScnCamPath = GetSceneCameraPrimPath(SeqName);
 
 	TArray<FString> AllPrims = UTheatreStatics::ListPrimsOnStage(StagePath);
 	TArray<FString> MissingPrims;
@@ -790,7 +806,8 @@ void UTheatreTimeline::SyncMissingPrimsToShot()
 		const bool bIsChrSlot = PrimPath.StartsWith(ChrPrefix)
 			&& !PrimPath.Mid(ChrPrefix.Len()).Contains(TEXT("/"));
 		const bool bIsCamSlot = PrimPath.StartsWith(CamPrefix)
-			&& !PrimPath.Mid(CamPrefix.Len()).Contains(TEXT("/"));
+			&& !PrimPath.Mid(CamPrefix.Len()).Contains(TEXT("/")) && !PrimPath.EndsWith(ScnCamPath);
+
 		if (bIsChrSlot || bIsCamSlot)
 			MissingPrims.Add(PrimPath);
 	}
@@ -973,20 +990,22 @@ void UTheatreTimeline::EnterSceneMode(const FString& SceneStagePath)
 	SetViewRange(FFrameNumberRange(FFrameNumber(-50), NewTotal+FFrameNumber(50)));
 	SetCurrentTime(StartFrame);
 	
-	// Spawn proxy camera if it doesn't exist
-	UWorld* World = GEditor->GetEditorWorldContext().World();
-	if (!IsValid(SceneProxyCameraActor))
+	// Possess cam_<scope>'s OWN generated actor directly -- it already carries
+	// whichever shot's ActiveCamera was baked into the composed clip (see
+	// animlib._bake_active_camera_to_clip), transform AND intrinsics both, so
+	// there is nothing left for this function to copy manually.
+	AActor* SceneCamActor = FindSceneCameraActor();
+	if (!SceneCamActor)
 	{
-		FActorSpawnParameters SpawnParams;
-		SpawnParams.Name = TEXT("Theatre_SceneProxyCamera");
-		SpawnParams.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
-		SceneProxyCameraActor = World->SpawnActor<ACineCameraActor>(ACineCameraActor::StaticClass(), SpawnParams);
+		UE_LOG(LogTemp, Warning, TEXT("EnterSceneMode: cam_<scope> has no generated "
+			"camera actor yet on %s -- viewport left unpossessed."), *SceneStagePath);
 	}
-	
-	SwitchViewportToActor(SceneProxyCameraActor);
+	PossessedSceneCameraActor = SceneCamActor;
+	SwitchViewportToActor(SceneCamActor);
+
 	if (SceneModeTimeHandle.IsValid())
 		OnTheatreTimeChanged.Remove(SceneModeTimeHandle);
-	
+
 	SceneModeTimeHandle = OnTheatreTimeChanged.AddUObject(this, &UTheatreTimeline::OnSceneModeFrameChanged);
 }
 
@@ -997,43 +1016,60 @@ void UTheatreTimeline::ExitSceneMode()
 		OnTheatreTimeChanged.Remove(SceneModeTimeHandle);
 		SceneModeTimeHandle.Reset();
 	}
-	
+
 	SwitchViewportToActor(nullptr);
+	PossessedSceneCameraActor = nullptr;
 	SceneStageActor = nullptr;
 }
 
 void UTheatreTimeline::OnSceneModeFrameChanged(FFrameNumber OldFrame, FFrameNumber NewFrame)
 {
-	if (!IsValid(SceneProxyCameraActor) || !IsValid(SceneStageActor))
+	if (!IsValid(SceneStageActor))
 		return;
-	
-	UTheatreShots* Shot = GetShotForMasterFrame(NewFrame);
-	if (!Shot || Shot->GetActiveCamera().IsEmpty())
+
+	// cam_<scope>'s transform/intrinsics update themselves as CurrentUsdStage->
+	// SetTime() re-evaluates the composed stage right after this broadcast
+	// returns -- nothing to copy here. This only guards against a value-clip
+	// active-switch destroying/regenerating cam_<scope>'s actor out from under
+	// an already-possessed pointer; unverified whether that actually happens
+	// in practice (flag for manual QA across a shot boundary in scene mode),
+	// but the check is one IsValid() in the common case, so it costs nothing
+	// to keep either way.
+	if (PossessedSceneCameraActor.IsValid())
 		return;
-	
-	// The scene USD stage actor generates UE Actors for each prim in the active clip
-	// Look up the camera prim's generated UObject list and copy it's transform
-	UE::FUsdStage Stage = SceneStageActor->GetUsdStage();
-	if (!Stage)
-		return;
-	
-	const UE::FSdfPath CamPrimPath(*Shot->GetActiveCamera());
-	UE::FUsdPrim CamPrim = Stage.GetPrimAtPath(CamPrimPath);
-	if (!CamPrim)
-		return;
-		
-	TArray<UObject*> Generated = SceneStageActor->GetGeneratedAssets(CamPrim.GetPrimPath().GetString());
-	for (UObject* Obj : Generated)
+
+	AActor* SceneCamActor = FindSceneCameraActor();
+	PossessedSceneCameraActor = SceneCamActor;
+	SwitchViewportToActor(SceneCamActor);
+}
+
+AActor* UTheatreTimeline::FindSceneCameraActor() const
+{
+	if (!IsValid(SceneStageActor))
+		return nullptr;
+
+	const FString SeqName = FPlatformMisc::GetEnvironmentVariable(TEXT("MVL_SCOPE"));
+	if (SeqName.IsEmpty())
+		return nullptr;
+
+	const FString CamScopePath = GetSceneCameraPrimPath(SeqName);
+	// GetGeneratedComponent, NOT GetGeneratedAssets -- the latter is for shared
+	// content assets (UStaticMesh, USkeletalMesh, ...), not per-instance spawned
+	// scene actors. GetGeneratedComponent is the API UTheatreShots::GetActiveCameraActor
+	// already uses successfully for the identical prim-path-to-live-camera lookup.
+	if (USceneComponent* Comp = SceneStageActor->GetGeneratedComponent(CamScopePath))
 	{
-		if (UCineCameraComponent* CamComp = Cast<UCineCameraComponent>(Obj))
-		{
-			if (AActor* CamActor = CamComp->GetOwner())
-			{
-				SceneProxyCameraActor->SetActorTransform(CamActor->GetActorTransform());
-				break;
-			}
-		}
+		// Cast, not a blind GetOwner(): GetGeneratedComponent's own doc notes it
+		// "may correspond to a parent prim, if the prim at PrimPath was collapsed"
+		// -- the cast fails closed if collapse ever hands back a non-camera owner.
+		return Cast<ACameraActor>(Comp->GetOwner());
 	}
+	return nullptr;
+}
+
+FString UTheatreTimeline::GetSceneCameraPrimPath(const FString& SeqName)
+{
+	return FString::Printf(TEXT("/world/%s/cameras/cam_%s"), *SeqName, *SeqName);
 }
 
 void UTheatreTimeline::SwitchViewportToActor(AActor* Actor)

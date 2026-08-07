@@ -4,6 +4,7 @@
 #include "TheatreUsdStageTreeView.h"
 
 #include "FTheatreAppStyle.h"
+#include "TheatreCameraConsoleModule.h"
 #include "TheatreUsdOutlinerViewModels.h"
 #include "TheatreUsdStageVm.h"
 
@@ -19,6 +20,7 @@
 #include "Widgets/Layout/SBox.h"
 #include "Widgets/Layout/SScrollBar.h"
 #include "Widgets/SBoxPanel.h"
+#include "Widgets/STheatreIconButton.h"
 #include "Widgets/STheatreOutlineRow.h"
 #include "Widgets/SToolTip.h"
 #include "Widgets/Text/STextBlock.h"
@@ -311,6 +313,34 @@ public:
 			]
 		];
 
+		// Camera-console launcher, gated on bIsCamera - eagerly read at construction like the
+		// icon/IsCategoryFolder branch above, which is safe for the same reason documented on
+		// those (TypeName, and by extension bIsCamera, is immutable per node ID under ADR-04: a
+		// prim gaining/losing the Camera schema is an honest remove+add under a fresh ID, so this
+		// row is regenerated rather than mutated in place). Snapshot->Path is likewise captured
+		// BY VALUE into the OnClicked binding below (matching the OnClicked(this, &Method, Args...)
+		// pattern neighbouring rows use, e.g. STimelineOutliner::MakeCameraActive/Prim) rather than
+		// re-read live - a rename between construction and click is stale here, same caveat as
+		// every other captured-by-value path/prim string bound at construction in this class.
+		if (Snapshot != nullptr && Snapshot->bIsCamera)
+		{
+			Trailing->AddSlot()
+			.AutoWidth()
+			.VAlign(VAlign_Center)
+			[
+				SNew(STheatreIconButton)
+				.bFlat(true)
+				.Width(24.f)
+				.Height(24.f)
+				.IconSize(16.f)
+				.CornerRadius(6.f)
+				.IconColor(FSlateColor(FTheatreAppStyle::Get().GetColor("Theatre.Colours.TextSecondary")))
+				.Icon(FTheatreAppStyle::Get().GetBrush("Theatre.Icons.Camera"))
+				.ToolTipText(LOCTEXT("OpenCameraConsole", "Open Camera Console"))
+				.OnClicked(this, &STheatreVmStageTreeRow::OnOpenCameraConsole, Snapshot->Path)
+			];
+		}
+
 		TWeakPtr<FTheatreUsdStageVm> WeakStore = StoreWeak;
 		TSharedPtr<FTheatreVmTreeItem> RowItem = Item;
 
@@ -593,6 +623,17 @@ private:
 			[
 				Button
 			];
+	}
+
+	// Opens the external camera-console panel for this row's prim. The ONLY thing this row knows
+	// about the camera console is this single public entry point + a path string - no USD, no
+	// pxr, no reach into TheatreCameraConsole internals, matching every other cross-module call
+	// this row already makes (Store->Set*, ITheatreViewportService) per CLAUDE.md's "outliner
+	// panels never touch USD directly" rule.
+	FReply OnOpenCameraConsole(FString PrimPath) const
+	{
+		FTheatreCameraConsoleModule::Get().OpenConsoleForCamera(PrimPath);
+		return FReply::Handled();
 	}
 
 	TSharedPtr<FTheatreVmTreeItem> Item;

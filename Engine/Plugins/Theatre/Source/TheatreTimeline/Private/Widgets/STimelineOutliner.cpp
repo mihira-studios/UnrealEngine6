@@ -5,6 +5,7 @@
 #include "Widgets/STimelineOutliner.h"
 
 #include "FTheatreAppStyle.h"
+#include "TheatreCameraConsoleModule.h"
 #include "Systems/TheatreTimeline.h"
 #include "TimelineObjects/TheatreAnimTake.h"
 #include "TimelineObjects/TheatreCameraTake.h"
@@ -257,6 +258,14 @@ FReply STimelineOutliner::MakeCameraActive(FString Prim) const
 	return FReply::Handled();
 }
 
+FReply STimelineOutliner::OnOpenCameraConsole(FString Prim) const
+{
+	// Path string only, straight through to the one public entry point - this row never reaches
+	// into camera-console internals or touches USD directly (CLAUDE.md's outliner rule).
+	FTheatreCameraConsoleModule::Get().OpenConsoleForCamera(Prim);
+	return FReply::Handled();
+}
+
 const FSlateBrush* STimelineOutliner::GetActiveIcon(FString Prim) const
 {
 	if (Shot.Get())
@@ -301,6 +310,23 @@ TSharedRef<SWidget> STimelineOutliner::CreatePrimRowWidget(const FString& Prim)
 			.IconColor(FSlateColor(FTheatreAppStyle::Get().GetColor("Theatre.Colours.TextSecondary")))
 			.Icon(this, &STimelineOutliner::GetActiveIcon, Prim)
 			.OnClicked(this, &STimelineOutliner::MakeCameraActive, Prim)
+		]
+		;
+
+		Trailing->AddSlot()
+		.AutoWidth()
+		.VAlign(VAlign_Center)
+		[
+			SNew(STheatreIconButton)
+			.bFlat(true)
+			.Width(24.f)
+			.Height(24.f)
+			.IconSize(16.f)
+			.CornerRadius(6.f)
+			.IconColor(FSlateColor(FTheatreAppStyle::Get().GetColor("Theatre.Colours.TextSecondary")))
+			.Icon(FTheatreAppStyle::Get().GetBrush("Theatre.Icons.Camera"))
+			.ToolTipText(LOCTEXT("OpenCameraConsole", "Open Camera Console"))
+			.OnClicked(this, &STimelineOutliner::OnOpenCameraConsole, Prim)
 		]
 		;
 	}

@@ -3,6 +3,10 @@
 #include "STheatreChipDock.h"
 
 #include "ITheatreChipFactory.h"
+// Include-path-only, no link dependency -- same reach ITheatreViewportService.h documents, walked in
+// the opposite direction (the launcher queries a plugin-implemented feature). See BuildInterior's
+// viewport-padding attribute below (Item 3, camera-mode-gated dynamic viewport sizing).
+#include "Input/ITheatreCameraHandlerFactory.h"
 #include "STheatreChip.h"
 
 #include "InputCoreTypes.h"
@@ -164,22 +168,29 @@ void STheatreChipDock::AddPanel(const FTheatreDockPanelDesc& Desc, const TShared
 	Panel.bOpen = Desc.bInitiallyOpen;
 	Panels.Add(Panel);
 
-	const FName Id = Desc.Id;
-	FChipRecord Chip;
-	Chip.Id = Id;
-	Chip.Kind = EChipKind::Toggle;
-	Chip.ChipEdge = Desc.ChipEdge;
-	Chip.Order = Desc.ChipOrder;
-	Chip.Label = Desc.Label;
-	Chip.Icon = Desc.Icon;
-	Chip.Width = Desc.ChipWidth;
-	Chip.Height = Desc.ChipHeight;
-	Chip.bDrawer = Desc.bDrawerChip;
-	Chip.CollapsedHint = Desc.CollapsedHint;
-	Chip.bHideWhenOpen = Desc.bHideChipWhenOpen;
-	Chip.IsActive = TAttribute<bool>::CreateLambda([this, Id]() { return IsPanelOpen(Id); });
-	Chip.OnClicked = FSimpleDelegate::CreateLambda([this, Id]() { SetPanelOpen(Id, !IsPanelOpen(Id)); });
-	Chips.Add(Chip);
+	// bRegisterChip=false: this panel is opened by some other affordance (e.g. an outliner row
+	// button) and never gets a chip at all -- not one that's hidden while open, none, ever. The panel
+	// above is still registered and toggleable via Id (SetPanelOpen/SetDockPanelOpen), so callers
+	// outside this dock are unaffected; only the chip strip's own contents change.
+	if (Desc.bRegisterChip)
+	{
+		const FName Id = Desc.Id;
+		FChipRecord Chip;
+		Chip.Id = Id;
+		Chip.Kind = EChipKind::Toggle;
+		Chip.ChipEdge = Desc.ChipEdge;
+		Chip.Order = Desc.ChipOrder;
+		Chip.Label = Desc.Label;
+		Chip.Icon = Desc.Icon;
+		Chip.Width = Desc.ChipWidth;
+		Chip.Height = Desc.ChipHeight;
+		Chip.bDrawer = Desc.bDrawerChip;
+		Chip.CollapsedHint = Desc.CollapsedHint;
+		Chip.bHideWhenOpen = Desc.bHideChipWhenOpen;
+		Chip.IsActive = TAttribute<bool>::CreateLambda([this, Id]() { return IsPanelOpen(Id); });
+		Chip.OnClicked = FSimpleDelegate::CreateLambda([this, Id]() { SetPanelOpen(Id, !IsPanelOpen(Id)); });
+		Chips.Add(Chip);
+	}
 
 	RebuildLayout();
 }
@@ -606,7 +617,25 @@ TSharedRef<SWidget> STheatreChipDock::BuildInterior()
 	TSharedRef<SOverlay> Center = SNew(SOverlay);
 	if (Viewport.IsValid())
 	{
-		Center->AddSlot()[ Viewport.ToSharedRef() ];
+		// REVERTED (was: camera-mode+Timeline-gated bottom padding on this slot, "Item 3" from
+		// .crew/RUN-STATE-taskK.md). `Viewport.ToSharedRef()` is the whole STheatreViewport
+		// (an SEditorViewport), and every AddViewportOverlay child -- including MediaPanelOverlayWidget
+		// and the Outliner restore chip in TheatreEditor.cpp, which have nothing to do with cameras --
+		// mounts INSIDE that same widget's own ViewportOverlay. Padding this outer slot shrinks the
+		// widget's allotted geometry as a whole, so every bottom-anchored AddViewportOverlay child
+		// (camera-related or not) inherited the shrink and anchored "bottom" against the smaller box,
+		// not the true window edge -- which is what made the media panel and restore chip visibly
+		// jump to a wrong position the instant camera mode + Timeline were both active. There is no
+        // lever from OUTSIDE STheatreViewport to shrink only its 3D render while leaving its overlay
+		// layer's reference frame at the full, unshrunk size -- that would need to happen INSIDE
+		// STheatreViewport/SEditorViewport's own internal composition, not here. Reverting to
+		// unconditional zero padding restores the media panel/outliner-chip's pre-regression behavior;
+		// the "shrink the rendered camera view away from the Timeline" feature needs a properly-scoped
+		// follow-up that touches STheatreViewport's own internals instead of this outer slot.
+		Center->AddSlot()
+		[
+			Viewport.ToSharedRef()
+		];
 	}
 	// ChipGutterH / ChipGutterV now live in this file's anonymous namespace (shared with
 	// DrawerFlushGain). Note that every use below goes through the member EdgeHasChips(), which

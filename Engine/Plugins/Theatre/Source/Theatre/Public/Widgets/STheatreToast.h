@@ -10,7 +10,7 @@
  * Floating toast notification that fades in, holds, then fades out over a viewport overlay.
  * Call STheatreToast::Show() to display. The widget manages its own lifetime.
  */
-class STheatreToast : public SCompoundWidget
+class THEATRE_API STheatreToast : public SCompoundWidget
 {
 public:
 	SLATE_BEGIN_ARGS(STheatreToast) {}

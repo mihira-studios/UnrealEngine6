@@ -3,6 +3,10 @@
 #pragma once
 
 #include "Modules/ModuleManager.h"
+#include "Delegates/IDelegateInstance.h"
+#include "UObject/WeakObjectPtrTemplates.h"
+
+class AUsdStageActor;
 
 class FTheatreModule : public IModuleInterface
 {
@@ -18,8 +22,27 @@ private:
 
 	/** Import all python modules found at Theatre/Content/Python into the unreal python environment */
 	void ImportTheatrePythonModules();
-	
+
+	/**
+	 * Fires once per AUsdStageActor when it (re)generates its full actor set (e.g. initial
+	 * stage load). Binds this actor's own OnPrimChanged so incremental resyncs (sublayer
+	 * inserts, DCC camera-take/animation imports, etc.) are covered too, and does an initial
+	 * gizmo refresh for the actors it just generated. See UTheatreStatics::RefreshCameraGizmos.
+	 */
+	void HandleUsdStageActorLoaded(AUsdStageActor* StageActor);
+
+	/** Bound per-stage-actor from HandleUsdStageActorLoaded; keeps camera gizmos in sync with
+	 *  every incremental resync, not just the initial load. StageActor is a payload arg bound
+	 *  by AddRaw, appended after the delegate's own (PrimPath, bResync) parameters. */
+	void HandleUsdPrimChanged(const FString& PrimPath, bool bResync, AUsdStageActor* StageActor);
+
 	TSharedPtr<class FAutoConsoleCommand> TheatreExecutePythonConsoleCmd;
+
+	FDelegateHandle OnUsdStageActorLoadedHandle;
+
+	/** One OnPrimChanged binding per live stage actor we've seen via OnActorLoaded, keyed so we
+	 *  can unbind cleanly on ShutdownModule without needing the actor to still be valid. */
+	TMap<TWeakObjectPtr<AUsdStageActor>, FDelegateHandle> UsdPrimChangedHandles;
 
 	// MEASUREMENT ONLY (stage re-composition cost spike). Handlers live in
 	// Private/TheatreRecomposeHarness.cpp; all logging is gated behind
