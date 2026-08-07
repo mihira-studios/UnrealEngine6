@@ -7,6 +7,8 @@
 #include "Styling/SlateTypes.h"
 #include "FTheatreAppStyle.h"
 
+class SSlider;
+
 /**
  * Labelled drag slider with a live, independently-editable numeric readout: a top row of
  * [Label ... value box], and a track/fill/thumb control below it -- the shape the reference
@@ -51,10 +53,13 @@ public:
 		}
 		SLATE_ARGUMENT(FText, Label)
 		SLATE_ATTRIBUTE(float, Value)
-		/** Lower bound of the drag range (inclusive). */
-		SLATE_ARGUMENT(float, MinValue)
-		/** Upper bound of the drag range (inclusive). */
-		SLATE_ARGUMENT(float, MaxValue)
+		/** Lower bound of the drag range (inclusive). Attribute, not a one-shot argument: a caller
+		 *  whose value can be re-centered live (e.g. a position slider tracking a moving actor) needs
+		 *  this re-evaluated every layout pass, the same live-query idiom used everywhere else in this
+		 *  codebase, not snapshotted once at construction. */
+		SLATE_ATTRIBUTE(float, MinValue)
+		/** Upper bound of the drag range (inclusive). See MinValue. */
+		SLATE_ATTRIBUTE(float, MaxValue)
 		/** Keyboard/controller nav increment. Has NO effect on mouse-drag precision -- dragging is
 		 *  continuous, matching STheatreNumericBox's own unrestricted typed entry. */
 		SLATE_ARGUMENT(float, StepSize)
@@ -72,8 +77,16 @@ private:
 	 *  rather than dividing by zero. */
 	TOptional<float> GetFillFraction() const;
 
+	// SSlider's own MinValue/MaxValue are plain SLATE_ARGUMENT floats (Slate/Public/Widgets/Input/
+	// SSlider.h), not attributes -- there is no way to bind them live through its FArguments. Its
+	// public SetMinAndMaxValues(float, float) is the only live-update path, so this widget ticks and
+	// pushes the (possibly re-centering) attribute values onto the inner SSlider every frame instead.
+	virtual void Tick(const FGeometry& AllottedGeometry, const double InCurrentTime, const float InDeltaTime) override;
+
+	TSharedPtr<SSlider> InnerSlider;
+
 	TAttribute<float> Value;
 	FOnValueChanged OnValueChanged;
-	float MinValue = 0.f;
-	float MaxValue = 1.f;
+	TAttribute<float> MinValue;
+	TAttribute<float> MaxValue;
 };

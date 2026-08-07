@@ -158,10 +158,9 @@ void FTheatreCameraConsoleModule::OpenConsoleForCamera(const FString& PrimPath)
 		{
 			FTheatreDockPanelDesc Desc;
 			Desc.Id = ConsoleDockPanelId;
-			Desc.Label = LOCTEXT("CameraConsoleChip", "Camera");
-			Desc.Icon = FTheatreAppStyle::Get().GetBrush("Theatre.Icons.Camera");
-			Desc.ChipEdge = ETheatreDockEdge::Right;
-			Desc.ChipOrder = 10;
+			Desc.bRegisterChip = false; // opened exclusively by the outliner row buttons (Task C) --
+			                            // no chip, in any state; a persistent toggle button is
+			                            // redundant chrome for a panel with only one real entry point.
 			Desc.PanelEdge = ETheatreDockEdge::Right;
 			Desc.bDisplaceViewport = false;
 			Desc.bWrapInStrip = false; // the panel already paints its own Theatre.Panels.Background chrome

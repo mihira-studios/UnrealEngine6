@@ -56,7 +56,18 @@ void SCameraHudOverlay::Construct(const FArguments& InArgs)
 		.GridMode_Lambda([this]() { return GuideGridMode; })
 		.bSafeAreas_Lambda([this]() { return bGuideSafeAreas; })
 		.bAspectMattes_Lambda([this]() { return bGuideAspectMattes; })
-		.AspectMatteRatio_Lambda([this]() { return GuideAspectRatio; });
+		.AspectMatteRatio_Lambda([this]() { return GuideAspectRatio; })
+		// Same live query the readout's own BottomClearance Padding below uses, minus that Padding's
+		// +24.f UI-chrome margin (irrelevant to the letterbox fit) -- reused, not reimplemented, so
+		// this can't drift out of sync with what SCameraHudOverlay itself already clears.
+		.BottomReserve_Lambda([]() -> float
+		{
+			if (ITheatreViewportService* ViewportService = GetTheatreViewportService())
+			{
+				return ViewportService->GetDockEdgeChromeExtent(ETheatreDockEdge::Bottom);
+			}
+			return 0.f;
+		});
 
 	TSharedRef<SVerticalBox> Readout = SNew(SVerticalBox);
 

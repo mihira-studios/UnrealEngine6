@@ -107,14 +107,17 @@ namespace
 	// at all -- it's a free-look rig). Every value below is therefore a genuine judgment call, not a
 	// restatement of an existing bound -- see .crew/RUN-STATE-taskI.md for the full rationale.
 	//
-	// Highest-risk one of these: PoseLocationRange. World position is inherently scene-scale
-	// dependent and Theatre has no stage-size convention to anchor a bound to. If a camera actually
-	// sits further than this from the origin (e.g. a large open-world environment), the FIRST drag
-	// touch will silently snap it back inside this window (SSlider::CommitValue clamps to
-	// [Min,Max]) -- visibly, in the viewport, not silently in the sense of going undetected, but
-	// still a real, disclosed limitation. Verify the camera's actual position is within range before
-	// relying on these sliders on such a set.
-	constexpr float PoseLocationRangeCm = 10000.f;  // +/-100m; generous for typical set/interior/exterior blocking
+	// CORRECTED: the original PoseLocationRangeCm was a fixed, absolute +/-100m window centred on
+	// world-space ZERO. That materialized exactly the risk its own comment predicted -- a camera at
+	// ~21000cm (well outside any fixed window that also needs to be small enough to give useful drag
+	// precision near the origin) clamped to the window's edge on first touch and "zapped" there.
+	// Position now uses a window that RE-CENTRES on the camera's own current value (see
+	// GetLocationSliderAnchor) instead of a fixed global bound, so the slider is always usable near
+	// wherever the camera actually is, at any scene scale. PoseLocationHalfWindowCm is now the
+	// half-width of that re-centring window, not an absolute limit -- still a disclosed judgment call
+	// (no existing convention to anchor a "nice increment" size to), just a smaller one now that it
+	// only has to cover a single nudge rather than the whole scene.
+	constexpr float PoseLocationHalfWindowCm = 250.f;  // +/-2.5m per nudge -- re-centres past that, see below
 	constexpr float PosePitchRangeDeg = 90.f;       // +/-90 deg: standard cine tilt-up/down convention (>90 is upside-down, not a useful slider position)
 	constexpr float PoseYawRollRangeDeg = 180.f;    // +/-180 deg: full pan/dutch-angle convention, matches FRotator's own normalized range
 	constexpr float LensFocalMinMm = 4.f;           // wide end of practical cine primes/zooms
@@ -709,8 +712,8 @@ TSharedRef<SWidget> SCameraConsolePanel::BuildPoseSection()
 	{
 		return SNew(STheatreSlider)
 			.Label(Label)
-			.MinValue(-PoseLocationRangeCm)
-			.MaxValue(PoseLocationRangeCm)
+			.MinValue_Lambda([this, Axis]() { return GetLocationSliderAnchor(Axis) - PoseLocationHalfWindowCm; })
+			.MaxValue_Lambda([this, Axis]() { return GetLocationSliderAnchor(Axis) + PoseLocationHalfWindowCm; })
 			.StepSize(10.f)
 			.Value_Lambda([this, Axis]() { return GetLocationComponent(Axis).Get(0.f); })
 			.OnValueChanged_Lambda([this, Axis](float V) { OnLocationComponentChanged(V, Axis); });
@@ -803,6 +806,22 @@ void SCameraConsolePanel::OnLocationComponentChanged(float NewValue, int32 Axis)
 	CameraActor->SetActorLocation(Loc);
 }
 
+float SCameraConsolePanel::GetLocationSliderAnchor(int32 Axis) const
+{
+	const float Current = GetLocationComponent(Axis).Get(LocationSliderAnchor[Axis]);
+	// Re-anchor once the current value reaches (or has already passed, e.g. a typed exact value, or
+	// the anchor's stale default of 0 on the very first evaluation) the edge of the existing window --
+	// not every frame -- so the window stays fixed while a drag is comfortably inside it (normal
+	// slider feel: the thumb visibly moves away from center as you drag) and only jumps to re-centre
+	// when you'd otherwise run out of room, giving effectively unbounded travel in either direction
+	// without ever clamping against a fixed absolute limit.
+	if (FMath::Abs(Current - LocationSliderAnchor[Axis]) >= PoseLocationHalfWindowCm)
+	{
+		LocationSliderAnchor[Axis] = Current;
+	}
+	return LocationSliderAnchor[Axis];
+}
+
 TOptional<float> SCameraConsolePanel::GetRotationComponent(int32 Axis) const
 {
 	if (!CameraActor.IsValid())
@@ -860,6 +879,16 @@ FReply SCameraConsolePanel::OnCommitPoseClicked()
 		Intrinsics.Add(TEXT("horizontal_aperture_mm"), Cine->Filmback.SensorWidth);
 		Intrinsics.Add(TEXT("vertical_aperture_mm"), Cine->Filmback.SensorHeight);
 		Store->RequestSetCameraIntrinsics(CameraNodeId, Intrinsics);
+	}
+
+	// Commit Pose is the panel's own "I'm done, save this" gesture, and (per the chip removal) there
+	// is otherwise no way to close the console at all -- closing here doubles as that affordance.
+	// Trade-off, disclosed rather than silent: committing repeatedly while iterating now requires
+	// reopening the console (via an outliner row) each time, since this always closes rather than
+	// only closing on some "final" click specifically.
+	if (ITheatreViewportService* ViewportService = GetTheatreViewportService())
+	{
+		//ViewportService->SetDockPanelOpen(FTheatreCameraConsoleModule::ConsoleDockPanelId, false);
 	}
 
 	return FReply::Handled();

@@ -18,6 +18,9 @@ void STheatreSlider::Construct(const FArguments& InArgs)
 	MinValue = InArgs._MinValue;
 	MaxValue = InArgs._MaxValue;
 
+	// Required for Tick() (the live MinValue/MaxValue push onto InnerSlider, see Tick() below) to run.
+	SetCanTick(true);
+
 	ChildSlot
 	[
 		SNew(SBox)
@@ -48,8 +51,8 @@ void STheatreSlider::Construct(const FArguments& InArgs)
 					.Width(InArgs._ValueBoxWidth)
 					.Height(24.f)
 					.Value_Lambda([this]() { return TOptional<float>(Value.Get()); })
-					.MinValue(TOptional<float>(MinValue))
-					.MaxValue(TOptional<float>(MaxValue))
+					.MinValue_Lambda([this]() { return TOptional<float>(MinValue.Get(0.f)); })
+					.MaxValue_Lambda([this]() { return TOptional<float>(MaxValue.Get(1.f)); })
 					.OnValueChanged_Lambda([this](float NewValue) { OnValueChanged.ExecuteIfBound(NewValue); })
 				]
 			]
@@ -78,7 +81,7 @@ void STheatreSlider::Construct(const FArguments& InArgs)
 					]
 					+ SOverlay::Slot()
 					[
-						SNew(SSlider)
+						SAssignNew(InnerSlider, SSlider)
 						.Style(&FTheatreAppStyle::Get().GetWidgetStyle<FSliderStyle>("Theatre.Slider"))
 						// No indent: keeps the thumb's travel flush with the SProgressBar's fill edge
 						// above (SSlider indents the track by one thumb-width on each side by
@@ -89,8 +92,12 @@ void STheatreSlider::Construct(const FArguments& InArgs)
 						// Fully transparent: SSlider's own bar would otherwise double-draw a second,
 						// flat-coloured track on top of the SProgressBar fill below.
 						.SliderBarColor(FLinearColor(0.f, 0.f, 0.f, 0.f))
-						.MinValue(MinValue)
-						.MaxValue(MaxValue)
+						// Construction-time snapshot only -- SSlider's MinValue/MaxValue are plain
+						// SLATE_ARGUMENT floats with no live-attribute binding. Tick() below is what
+						// actually keeps these current every frame via SetMinAndMaxValues(); these two
+						// values are just the widget's initial state before the first Tick runs.
+						.MinValue(MinValue.Get(0.f))
+						.MaxValue(MaxValue.Get(1.f))
 						.StepSize(InArgs._StepSize)
 						.Value_Lambda([this]() { return Value.Get(); })
 						.OnValueChanged_Lambda([this](float NewValue) { OnValueChanged.ExecuteIfBound(NewValue); })
@@ -103,9 +110,25 @@ void STheatreSlider::Construct(const FArguments& InArgs)
 
 TOptional<float> STheatreSlider::GetFillFraction() const
 {
-	if (MaxValue <= MinValue)
+	const float Min = MinValue.Get(0.f);
+	const float Max = MaxValue.Get(1.f);
+	if (Max <= Min)
 	{
 		return TOptional<float>(0.f);
 	}
-	return TOptional<float>(FMath::Clamp((Value.Get() - MinValue) / (MaxValue - MinValue), 0.f, 1.f));
+	return TOptional<float>(FMath::Clamp((Value.Get() - Min) / (Max - Min), 0.f, 1.f));
+}
+
+void STheatreSlider::Tick(const FGeometry& AllottedGeometry, const double InCurrentTime, const float InDeltaTime)
+{
+	if (InnerSlider.IsValid())
+	{
+		const float Min = MinValue.Get(0.f);
+		const float Max = MaxValue.Get(1.f);
+		// Cheap: SetMinAndMaxValues is two float writes plus a Min<=Max clamp, not a rebuild -- calling
+		// it unconditionally every frame (rather than diffing against the slider's own GetMinValue/
+		// GetMaxValue first) keeps this simple and costs nothing measurable for a handful of visible
+		// console sliders.
+		InnerSlider->SetMinAndMaxValues(Min, Max);
+	}
 }

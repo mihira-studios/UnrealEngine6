@@ -88,6 +88,14 @@ private:
 	void OnLocationComponentChanged(float NewValue, int32 Axis);
 	TOptional<float> GetRotationComponent(int32 Axis) const; // 0=Pitch,1=Yaw,2=Roll
 	void OnRotationComponentChanged(float NewValue, int32 Axis);
+
+	// Re-centring window anchor for the position sliders (X/Y/Z), one per axis. Re-anchors to the
+	// camera's current value whenever that value reaches the edge of the current window, so the
+	// slider always has room to keep nudging in the same direction rather than clamping at a fixed
+	// absolute bound. Mutable: read from a const Min/Max getter bound to the slider, same shape as
+	// every other Get* in this section.
+	mutable float LocationSliderAnchor[3] = { 0.f, 0.f, 0.f };
+	float GetLocationSliderAnchor(int32 Axis) const;
 	FReply OnCommitPoseClicked();
 	bool IsRecording() const;
 	FText GetAimReadoutText() const;

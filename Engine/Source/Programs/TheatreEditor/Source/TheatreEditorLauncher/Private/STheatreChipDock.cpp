@@ -168,22 +168,29 @@ void STheatreChipDock::AddPanel(const FTheatreDockPanelDesc& Desc, const TShared
 	Panel.bOpen = Desc.bInitiallyOpen;
 	Panels.Add(Panel);
 
-	const FName Id = Desc.Id;
-	FChipRecord Chip;
-	Chip.Id = Id;
-	Chip.Kind = EChipKind::Toggle;
-	Chip.ChipEdge = Desc.ChipEdge;
-	Chip.Order = Desc.ChipOrder;
-	Chip.Label = Desc.Label;
-	Chip.Icon = Desc.Icon;
-	Chip.Width = Desc.ChipWidth;
-	Chip.Height = Desc.ChipHeight;
-	Chip.bDrawer = Desc.bDrawerChip;
-	Chip.CollapsedHint = Desc.CollapsedHint;
-	Chip.bHideWhenOpen = Desc.bHideChipWhenOpen;
-	Chip.IsActive = TAttribute<bool>::CreateLambda([this, Id]() { return IsPanelOpen(Id); });
-	Chip.OnClicked = FSimpleDelegate::CreateLambda([this, Id]() { SetPanelOpen(Id, !IsPanelOpen(Id)); });
-	Chips.Add(Chip);
+	// bRegisterChip=false: this panel is opened by some other affordance (e.g. an outliner row
+	// button) and never gets a chip at all -- not one that's hidden while open, none, ever. The panel
+	// above is still registered and toggleable via Id (SetPanelOpen/SetDockPanelOpen), so callers
+	// outside this dock are unaffected; only the chip strip's own contents change.
+	if (Desc.bRegisterChip)
+	{
+		const FName Id = Desc.Id;
+		FChipRecord Chip;
+		Chip.Id = Id;
+		Chip.Kind = EChipKind::Toggle;
+		Chip.ChipEdge = Desc.ChipEdge;
+		Chip.Order = Desc.ChipOrder;
+		Chip.Label = Desc.Label;
+		Chip.Icon = Desc.Icon;
+		Chip.Width = Desc.ChipWidth;
+		Chip.Height = Desc.ChipHeight;
+		Chip.bDrawer = Desc.bDrawerChip;
+		Chip.CollapsedHint = Desc.CollapsedHint;
+		Chip.bHideWhenOpen = Desc.bHideChipWhenOpen;
+		Chip.IsActive = TAttribute<bool>::CreateLambda([this, Id]() { return IsPanelOpen(Id); });
+		Chip.OnClicked = FSimpleDelegate::CreateLambda([this, Id]() { SetPanelOpen(Id, !IsPanelOpen(Id)); });
+		Chips.Add(Chip);
+	}
 
 	RebuildLayout();
 }
@@ -610,46 +617,22 @@ TSharedRef<SWidget> STheatreChipDock::BuildInterior()
 	TSharedRef<SOverlay> Center = SNew(SOverlay);
 	if (Viewport.IsValid())
 	{
-		// Item 3 (additive, camera-mode-gated AND Timeline-gated): reserve bottom space for the
-		// Timeline drawer specifically while the camera console holds the pilot lock
-		// (ITheatreCameraHandlerFactory::IsCameraModeActive, mirroring
-		// FTheatreCameraConsoleModule::bConsoleDrivingPilot -- reused rather than inventing a second
-		// "is camera mode on" flag, per .crew/RUN-STATE-taskK.md).
-		//
-		// NARROWED per .crew/RUN-STATE-taskK.md's own disclosed fork: GetEdgeChromeExtent(Bottom) is
-		// edge-agnostic, so on its own it also reserves viewport space for the Asset Library whenever
-		// camera mode happens to be active in Set Design -- untested, unrequested scope (the original
-		// complaint named the Timeline only). IsPanelOpen(FName("TheatreTimeline")) is this class's own
-		// backing call for ITheatreViewportService::IsDockPanelOpen (see
-		// FTheatreViewportService::IsDockPanelOpen, which does exactly Pinned->IsPanelOpen(Id) --
-		// STheatreChipDock IS that Pinned target, so calling IsPanelOpen directly here is the same
-		// check TheatreEditor.cpp's MountMediaPanelOverlay makes via VS->IsDockPanelOpen(...), just
-		// in-class instead of through the interface indirection). Both IsCameraModeActive() AND
-		// IsPanelOpen(Timeline) must be true for the non-zero padding to apply; Asset-Library-only
-		// (Timeline closed/unregistered) now yields FMargin(0.f) regardless of camera-mode state.
-		//
-		// Deliberately does NOT touch bDisplaceViewport, EdgeReserve, EdgeOccupancy or WrapDisplace --
-		// every panel's own region computation is untouched; this only pads the viewport's OWN slot.
-		// Outside camera mode, or with the Timeline closed, this returns FMargin::Zero() unconditionally,
-		// so every other mode's/panel-state's viewport sizing is byte-for-byte what it was before this
-		// change. Bound as a TAttribute (not snapshotted at BuildInterior time) so collapsing/expanding
-		// the Timeline drawer -- which does NOT itself call RebuildLayout on the viewport slot -- still
-		// re-sizes the viewport live, each layout pass, matching the GetEdgeChromeExtent doc's own
-		// "query live, don't cache" guidance.
+		// REVERTED (was: camera-mode+Timeline-gated bottom padding on this slot, "Item 3" from
+		// .crew/RUN-STATE-taskK.md). `Viewport.ToSharedRef()` is the whole STheatreViewport
+		// (an SEditorViewport), and every AddViewportOverlay child -- including MediaPanelOverlayWidget
+		// and the Outliner restore chip in TheatreEditor.cpp, which have nothing to do with cameras --
+		// mounts INSIDE that same widget's own ViewportOverlay. Padding this outer slot shrinks the
+		// widget's allotted geometry as a whole, so every bottom-anchored AddViewportOverlay child
+		// (camera-related or not) inherited the shrink and anchored "bottom" against the smaller box,
+		// not the true window edge -- which is what made the media panel and restore chip visibly
+		// jump to a wrong position the instant camera mode + Timeline were both active. There is no
+        // lever from OUTSIDE STheatreViewport to shrink only its 3D render while leaving its overlay
+		// layer's reference frame at the full, unshrunk size -- that would need to happen INSIDE
+		// STheatreViewport/SEditorViewport's own internal composition, not here. Reverting to
+		// unconditional zero padding restores the media panel/outliner-chip's pre-regression behavior;
+		// the "shrink the rendered camera view away from the Timeline" feature needs a properly-scoped
+		// follow-up that touches STheatreViewport's own internals instead of this outer slot.
 		Center->AddSlot()
-		.Padding(TAttribute<FMargin>::CreateLambda([this]() -> FMargin
-		{
-			const ITheatreCameraHandlerFactory* CameraFactory = GetTheatreCameraHandlerFactory();
-			if (!CameraFactory || !CameraFactory->IsCameraModeActive())
-			{
-				return FMargin(0.f);
-			}
-			if (!IsPanelOpen(FName("TheatreTimeline")))
-			{
-				return FMargin(0.f);
-			}
-			return FMargin(0.f, 0.f, 0.f, GetEdgeChromeExtent(ETheatreDockEdge::Bottom));
-		}))
 		[
 			Viewport.ToSharedRef()
 		];

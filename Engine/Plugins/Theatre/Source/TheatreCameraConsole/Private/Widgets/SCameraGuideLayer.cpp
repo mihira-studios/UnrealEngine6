@@ -45,6 +45,7 @@ void SCameraGuideLayer::Construct(const FArguments& InArgs)
 	bSafeAreas = InArgs._bSafeAreas;
 	bAspectMattes = InArgs._bAspectMattes;
 	AspectMatteRatio = InArgs._AspectMatteRatio;
+	BottomReserve = InArgs._BottomReserve;
 
 	SetCanTick(false);
 }
@@ -83,36 +84,68 @@ int32 SCameraGuideLayer::OnPaint(const FPaintArgs& Args, const FGeometry& Allott
 	{
 		const float TargetRatio = FMath::Max(AspectMatteRatio.Get(1.78f), KINDA_SMALL_NUMBER);
 		const FVector2D Size = AllottedGeometry.GetLocalSize();
-		const float ViewportRatio = Size.Y > 0.f ? Size.X / Size.Y : TargetRatio;
+
+		// Reserve is 0 outside camera-mode-with-Timeline-open (SCameraHudOverlay only binds a nonzero
+		// value in that case), which makes UsableHeight == Size.Y and the whole block below reduce
+		// byte-for-byte to the old symmetric-letterbox math -- this is a generalization, not a
+		// camera-mode special case bolted on top.
+		const float Reserve = FMath::Clamp(BottomReserve.Get(0.f), 0.f, Size.Y);
+		const float UsableHeight = Size.Y - Reserve;
+		const float UsableRatio = UsableHeight > 0.f ? Size.X / UsableHeight : TargetRatio;
+
+		float ImageWidth, ImageHeight, ImageY;
+		if (UsableRatio > TargetRatio)
+		{
+			// Usable area is WIDER than the target -- fits by height, fills it exactly (no letterbox
+			// within the usable zone itself; any bar below is pure Reserve).
+			ImageHeight = UsableHeight;
+			ImageWidth = UsableHeight * TargetRatio;
+			ImageY = 0.f;
+		}
+		else
+		{
+			// Usable area is TALLER/narrower than the target -- fits by width, centered WITHIN the
+			// usable zone (not the full Size.Y), so any letterbox space this branch itself needs is
+			// still shared top/bottom like before, and only the Reserve band is bottom-only.
+			ImageWidth = Size.X;
+			ImageHeight = Size.X / TargetRatio;
+			ImageY = FMath::Max(0.f, (UsableHeight - ImageHeight) * 0.5f);
+		}
+		const float ImageX = FMath::Max(0.f, (Size.X - ImageWidth) * 0.5f);
+		const float TopBarHeight = ImageY;
+		const float BottomBarHeight = FMath::Max(0.f, Size.Y - (ImageY + ImageHeight));
+		const float LeftBarWidth = ImageX;
+		const float RightBarWidth = FMath::Max(0.f, Size.X - (ImageX + ImageWidth));
 
 		// Deliberately NOT a Theatre.Colours.* token (Doc 17 §4.3) -- the native
 		// bConstrainAspectRatio letterbox mechanism this guide previews carries no Theatre styling
 		// (pure engine chrome, opaque black), so matching it means not branding the guide.
 		const FLinearColor MatteColor = FLinearColor::Black.CopyWithNewOpacity(0.85f);
+		const FSlateBrush* MatteBrush = FTheatreAppStyle::Get().GetBrush("Theatre.Panels.Background");
 
-		if (ViewportRatio > TargetRatio)
+		if (TopBarHeight > 0.f)
 		{
-			// Viewport is WIDER than the target -- vertical (left/right) mattes.
-			const float TargetWidth = Size.Y * TargetRatio;
-			const float BarWidth = FMath::Max(0.f, (Size.X - TargetWidth) * 0.5f);
 			FSlateDrawElement::MakeBox(OutDrawElements, LayerId,
-				AllottedGeometry.ToPaintGeometry(FVector2D(BarWidth, Size.Y), FSlateLayoutTransform(FVector2D(0.f, 0.f))),
-				FTheatreAppStyle::Get().GetBrush("Theatre.Panels.Background"), ESlateDrawEffect::None, MatteColor);
-			FSlateDrawElement::MakeBox(OutDrawElements, LayerId,
-				AllottedGeometry.ToPaintGeometry(FVector2D(BarWidth, Size.Y), FSlateLayoutTransform(FVector2D(Size.X - BarWidth, 0.f))),
-				FTheatreAppStyle::Get().GetBrush("Theatre.Panels.Background"), ESlateDrawEffect::None, MatteColor);
+				AllottedGeometry.ToPaintGeometry(FVector2D(Size.X, TopBarHeight), FSlateLayoutTransform(FVector2D(0.f, 0.f))),
+				MatteBrush, ESlateDrawEffect::None, MatteColor);
 		}
-		else if (ViewportRatio < TargetRatio)
+		if (BottomBarHeight > 0.f)
 		{
-			// Viewport is TALLER than the target -- horizontal (top/bottom) mattes.
-			const float TargetHeight = Size.X / TargetRatio;
-			const float BarHeight = FMath::Max(0.f, (Size.Y - TargetHeight) * 0.5f);
 			FSlateDrawElement::MakeBox(OutDrawElements, LayerId,
-				AllottedGeometry.ToPaintGeometry(FVector2D(Size.X, BarHeight), FSlateLayoutTransform(FVector2D(0.f, 0.f))),
-				FTheatreAppStyle::Get().GetBrush("Theatre.Panels.Background"), ESlateDrawEffect::None, MatteColor);
+				AllottedGeometry.ToPaintGeometry(FVector2D(Size.X, BottomBarHeight), FSlateLayoutTransform(FVector2D(0.f, Size.Y - BottomBarHeight))),
+				MatteBrush, ESlateDrawEffect::None, MatteColor);
+		}
+		if (LeftBarWidth > 0.f)
+		{
 			FSlateDrawElement::MakeBox(OutDrawElements, LayerId,
-				AllottedGeometry.ToPaintGeometry(FVector2D(Size.X, BarHeight), FSlateLayoutTransform(FVector2D(0.f, Size.Y - BarHeight))),
-				FTheatreAppStyle::Get().GetBrush("Theatre.Panels.Background"), ESlateDrawEffect::None, MatteColor);
+				AllottedGeometry.ToPaintGeometry(FVector2D(LeftBarWidth, Size.Y), FSlateLayoutTransform(FVector2D(0.f, 0.f))),
+				MatteBrush, ESlateDrawEffect::None, MatteColor);
+		}
+		if (RightBarWidth > 0.f)
+		{
+			FSlateDrawElement::MakeBox(OutDrawElements, LayerId,
+				AllottedGeometry.ToPaintGeometry(FVector2D(RightBarWidth, Size.Y), FSlateLayoutTransform(FVector2D(Size.X - RightBarWidth, 0.f))),
+				MatteBrush, ESlateDrawEffect::None, MatteColor);
 		}
 	}
 

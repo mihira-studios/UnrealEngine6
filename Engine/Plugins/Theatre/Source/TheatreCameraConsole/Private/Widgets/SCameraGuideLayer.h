@@ -34,6 +34,13 @@ public:
 		 *  when bAspectMattes is false or the previewed mode's aspectRatio is null (Doc 18 §1.3 --
 		 *  the console greys out the toggle in that case, per Doc 16 §3's disclosed gap-handling). */
 		SLATE_ATTRIBUTE(float, AspectMatteRatio)
+		/** Extra space to keep clear at the bottom of the paint area -- e.g. the Timeline drawer's
+		 *  current footprint -- biasing the letterbox fit so the framed image sits entirely above it
+		 *  instead of running underneath. 0 (the default) reproduces the old symmetric-letterbox
+		 *  behaviour exactly; this widget stays a pure painter (see class comment) and does not query
+		 *  ITheatreViewportService itself -- the caller (SCameraHudOverlay, which already computes an
+		 *  equivalent value for its own positioning) supplies this live. */
+		SLATE_ATTRIBUTE(float, BottomReserve)
 	SLATE_END_ARGS()
 
 	void Construct(const FArguments& InArgs);
@@ -47,4 +54,5 @@ private:
 	TAttribute<bool> bSafeAreas;
 	TAttribute<bool> bAspectMattes;
 	TAttribute<float> AspectMatteRatio;
+	TAttribute<float> BottomReserve;
 };
