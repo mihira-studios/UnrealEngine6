@@ -119,6 +119,8 @@ struct FTheatreDockPanelDesc
 	 * Either way the panel is confined to the interior and can never cover a chip strip.
 	 */
 	bool bDisplaceViewport = false;
+	
+	int VerticalDisplacement = 0;
 
 	/** Stretch across the perpendicular axis (e.g. a full-width bottom strip). */
 	bool bFullSpan = false;

@@ -15,6 +15,7 @@
 #include "Input/ITheatreCameraHandlerFactory.h"
 #include "CameraConsoleState.h"
 #include "CameraSensorDB.h"
+#include "Widgets/SWidget.h"
 #include "UObject/WeakObjectPtr.h"
 
 class AActor;
@@ -40,12 +41,23 @@ public:
 
 	// --- Contract 2: the one entry point either outliner module calls. ---
 	void OpenConsoleForCamera(const FString& PrimPath);
+	TSharedRef<SWidget> BuildCameraConsolePanel();
 
 	// --- Internal wiring used by the console panel and by the overlay contexts themselves to
 	// push/pop FCameraMenuNavContext / FCameraTargetPickContext onto a camera's root context stack.
 	// Not part of either external contract; safe to call with a stale/unknown actor (no-op). ---
 	void PushOverlayContext(AActor* CameraActor, TSharedRef<ITheatreCameraInputContext> Ctx);
 	void PopOverlayContext(AActor* CameraActor);
+
+	/** True if CameraActor has a resident root context AND that root's ContextStack.Top() is
+	 *  non-null -- i.e. some overlay (FCameraMenuNavContext / FCameraTargetPickContext /
+	 *  FCameraTakeRecordingContext) is already active for it. Doc 20 §6: called from the panel to
+	 *  gate Arm-Take/Pick-Target/D-Pad-Browse-toggle buttons so a second overlay can never be pushed
+	 *  while a first is still active -- stacking a second overlay would silently strand the first one,
+	 *  unreachable, since only ContextStack.Top() gets first refusal. Safe to call with a stale/unknown
+	 *  actor (returns false, matching PushOverlayContext/PopOverlayContext's own no-op-on-unknown-actor
+	 *  contract). */
+	bool IsOverlayActiveForCamera(AActor* CameraActor) const;
 
 	/** Looks up or creates the FCameraConsoleState for CameraActor. Shared by the selection path
 	 *  (CreateRootCameraContext) and the panel-open path (OpenConsoleForCamera) so either one can

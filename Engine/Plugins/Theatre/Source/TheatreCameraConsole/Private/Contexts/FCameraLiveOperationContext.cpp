@@ -449,6 +449,21 @@ void FCameraLiveOperationContext::StepGear(int32 Delta)
 
 bool FCameraLiveOperationContext::HandleKeyDownEvent(FSlateApplication& SlateApp, const FKeyEvent& InKeyEvent)
 {
+	// Doc 20 §0.3/§3: give the top-of-stack overlay (FCameraMenuNavContext, FCameraTargetPickContext,
+	// FCameraTakeRecordingContext) first refusal before this root's own body runs. Previously this
+	// root was unconditionally InputProcessors[0] and claimed every one of these keys itself,
+	// regardless of any overlay pushed on top of ContextStack -- see Doc 20 §0.1/§0.2 for the
+	// (pre-existing, shipped) dead-gamepad-code consequence this also repairs. When ContextStack.Top()
+	// is null (no overlay -- the common case) this is a no-op and the body below is byte-for-byte
+	// unchanged from before.
+	if (TSharedPtr<ITheatreCameraInputContext> Overlay = ContextStack.Top())
+	{
+		if (Overlay->HandleKeyDownEvent(SlateApp, InKeyEvent))
+		{
+			return true;
+		}
+	}
+
 	const FKey Key = InKeyEvent.GetKey();
 
 	// Focus near/far (X/Y) -- unchanged, verbatim.
@@ -534,41 +549,52 @@ bool FCameraLiveOperationContext::HandleKeyDownEvent(FSlateApplication& SlateApp
 		return true;
 	}
 
-	// Record start / cancel-or-stop (A/B) -- unchanged, verbatim.
+	// Record start / cancel-or-stop (A/B) -- guarded (Doc 20 §2.1): stale Actor and a failed
+	// GetSourcePrimPath resolution now surface a toast instead of dereferencing a possibly-invalid
+	// actor / feeding an empty prim path into Shot->AddPrimToShot. Every branch still returns true --
+	// this key is always consumed, matching the pre-fix behavior exactly.
 	if (Key == EKeys::Gamepad_FaceButton_Bottom)
 	{
-		UTheatreTimeline* TSS = GEditor->GetEditorSubsystem<UTheatreTimeline>();
 		if (UTheatreCameraTake::bIsRecording())
 		{
 			UTheatreCameraTake::StopRecording(true);
 		}
-		else
+		else if (!Actor.IsValid())
 		{
-			if (TSS && TSS->GetCurrentShot())
+			STheatreToast::Show(FText::FromString(TEXT("No camera actor selected -- cannot start recording.")));
+		}
+		else if (UTheatreTimeline* TSS = GEditor->GetEditorSubsystem<UTheatreTimeline>())
+		{
+			if (UTheatreShots* Shot = TSS->GetCurrentShot())
 			{
-				UTheatreShots* Shot = TSS->GetCurrentShot();
 				IUsdStageModule& UsdStageModule = FModuleManager::GetModuleChecked<IUsdStageModule>(TEXT("USDStage"));
 				AUsdStageActor& UsdStageActor = UsdStageModule.GetUsdStageActor(IUsdClassesModule::GetCurrentWorld());
-				FString CameraPrim = UsdStageActor.GetSourcePrimPath(Actor.Get());
-
-				Shot->AddPrimToShot(CameraPrim);
-
-				UTheatreCameraTake* CamTake = Cast<UTheatreCameraTake>(Shot->GetActiveTakeForPrim(CameraPrim));
-				if (CamTake && !CamTake->IsTakeEmpty())
+				const FString CameraPrim = UsdStageActor.GetSourcePrimPath(Actor.Get());
+				if (CameraPrim.IsEmpty())
 				{
-					// A take with recorded sections already exists -- do not overwrite it.
-					STheatreToast::Show(FText::FromString("A recorded take already exists for this camera."));
+					STheatreToast::Show(FText::FromString(TEXT("Could not resolve this camera to a USD prim -- cannot start recording.")));
 				}
 				else
 				{
-					if (!CamTake)
+					Shot->AddPrimToShot(CameraPrim);
+
+					UTheatreCameraTake* CamTake = Cast<UTheatreCameraTake>(Shot->GetActiveTakeForPrim(CameraPrim));
+					if (CamTake && !CamTake->IsTakeEmpty())
 					{
-						Shot->AddTakeForPrim(CameraPrim, UTheatreCameraTake::StaticClass(), true);
-						CamTake = Cast<UTheatreCameraTake>(Shot->GetActiveTakeForPrim(CameraPrim));
+						// A take with recorded sections already exists -- do not overwrite it.
+						STheatreToast::Show(FText::FromString("A recorded take already exists for this camera."));
 					}
-					if (CamTake)
+					else
 					{
-						CamTake->AddSection();
+						if (!CamTake)
+						{
+							Shot->AddTakeForPrim(CameraPrim, UTheatreCameraTake::StaticClass(), true);
+							CamTake = Cast<UTheatreCameraTake>(Shot->GetActiveTakeForPrim(CameraPrim));
+						}
+						if (CamTake)
+						{
+							CamTake->AddSection();
+						}
 					}
 				}
 			}
@@ -593,6 +619,15 @@ bool FCameraLiveOperationContext::HandleKeyDownEvent(FSlateApplication& SlateApp
 
 bool FCameraLiveOperationContext::HandleKeyUpEvent(FSlateApplication& SlateApp, const FKeyEvent& InKeyEvent)
 {
+	// Doc 20 §0.3/§3: same overlay-first-refusal delegation as HandleKeyDownEvent above.
+	if (TSharedPtr<ITheatreCameraInputContext> Overlay = ContextStack.Top())
+	{
+		if (Overlay->HandleKeyUpEvent(SlateApp, InKeyEvent))
+		{
+			return true;
+		}
+	}
+
 	const FKey Key = InKeyEvent.GetKey();
 
 	if (Key == EKeys::Gamepad_FaceButton_Left) { bFocusNear = false; return true; }
@@ -604,6 +639,15 @@ bool FCameraLiveOperationContext::HandleKeyUpEvent(FSlateApplication& SlateApp, 
 
 bool FCameraLiveOperationContext::HandleAnalogInputEvent(FSlateApplication& SlateApp, const FAnalogInputEvent& InAnalogInputEvent)
 {
+	// Doc 20 §0.3/§3: same overlay-first-refusal delegation as HandleKeyDownEvent above.
+	if (TSharedPtr<ITheatreCameraInputContext> Overlay = ContextStack.Top())
+	{
+		if (Overlay->HandleAnalogInputEvent(SlateApp, InAnalogInputEvent))
+		{
+			return true;
+		}
+	}
+
 	if (EPhysicalChannel* Channel = ChannelForAnalogKey(InAnalogInputEvent.GetKey()))
 	{
 		ChannelAccum[static_cast<uint8>(*Channel)] += InAnalogInputEvent.GetAnalogValue();

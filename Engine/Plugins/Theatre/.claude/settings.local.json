@@ -207,7 +207,11 @@
       "Bash(xargs -n1 basename)",
       "Bash(xargs -I{} basename {})",
       "Bash(dotnet --list-sdks)",
-      "Bash(dotnet --list-runtimes)"
+      "Bash(dotnet --list-runtimes)",
+      "Bash(powershell -Command \"Test-Path 'C:\\\\dev\\\\UnrealEngine\\\\Engine\\\\Plugins\\\\Theatre\\\\Source\\\\TheatreCameraConsole\\\\Private\\\\TakeMode'\")",
+      "Bash(powershell -Command \"Test-Path 'C:\\\\dev\\\\UnrealEngine\\\\Engine\\\\Plugins\\\\Theatre\\\\.crew'; Test-Path 'C:\\\\dev\\\\UnrealEngine\\\\Engine\\\\Plugins\\\\Theatre\\\\.crew\\\\RUN-STATE-camera-console-take-mode.md'\")",
+      "Bash(powershell -Command \"Get-ChildItem -Path 'C:\\\\dev\\\\UnrealEngine\\\\Engine\\\\Plugins\\\\Theatre\\\\Source\\\\TheatreCameraConsole\\\\Private\\\\TakeMode' -Recurse\")",
+      "Bash(grep -nP '^\\\\t* {2,}' \"Source/TheatreCameraConsole/Private/Widgets/SCameraConsolePanel.cpp\")"
     ]
   }
 }

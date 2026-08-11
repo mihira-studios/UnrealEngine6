@@ -2,9 +2,11 @@
 
 #pragma once
 
-// Per-camera console Slate panel (Doc 16). Five collapsible sections: Body, Sensor/Mode, Lens,
-// Pose (+ Aim/Commit), Guides. Registers itself via ITheatreViewportService::RegisterDockPanel on
-// first open (FTheatreCameraConsoleModule::OpenConsoleForCamera), matching the Outliner/Asset
+// Per-camera console Slate panel (Doc 16). Six collapsible sections -- Body, Sensor/Mode, Lens,
+// Pose (+ Aim/Commit), Add Take, Guides -- grouped into 3 tabs (Body & Sensor / Lens & Pose /
+// Guides) behind a top-level SWidgetSwitcher (task-prompt tab restructure). Registers itself via
+// ITheatreViewportService::RegisterDockPanel on first open
+// (FTheatreCameraConsoleModule::OpenConsoleForCamera), matching the Outliner/Asset
 // Library/Timeline registration pattern.
 //
 // Read path (Doc 16 §3.1): resolves the passed prim path to a TheatreVm::FNodeId via the shared
@@ -19,6 +21,9 @@
 #include "CameraConsoleState.h"
 #include "SCameraGuideLayer.h"
 #include "TheatreVmTypes.h"
+// FOnClicked lives here (Slate module), NOT in SlateCore's SWidget.h/SCompoundWidget.h chain above --
+// needed explicitly now that MakeSegmentedButton's own declaration below names the type directly.
+#include "Framework/SlateDelegates.h"
 
 class AActor;
 class ACineCameraActor;
@@ -31,6 +36,15 @@ class SSearchBox;
 template <typename T> class SListView;
 class ITableRow;
 class STableViewBase;
+
+// NOTE: ETakeRotationAxis (owned by the parallel task's TakeMode/FTakeControlArbitration.h, which
+// does not exist at the time this file was written -- see BuildAddTakeSection's header comment) is
+// deliberately NOT forward-declared here. Forward-declaring an enum class requires committing to
+// its underlying type, which this file has no way to verify against a header that doesn't exist
+// yet. Instead, ReclaimedRotationAxisSelection below is a plain int32 -- this header carries NO
+// dependency on that file's existence or declaration at all; only the .cpp's Arm-take call site,
+// which already depends on that header for FTakeControlLockState/FCameraTakeRecordingContext, pays
+// that cost via a static_cast at the point of use.
 
 class SCameraConsolePanel : public SCompoundWidget
 {
@@ -56,6 +70,47 @@ private:
 	TSharedRef<SWidget> BuildLensSection();
 	TSharedRef<SWidget> BuildPoseSection();
 	TSharedRef<SWidget> BuildGuidesSection();
+	TSharedRef<SWidget> BuildAddTakeSection();
+
+	// --- Tab restructure (task-prompt) helpers ---
+	/**
+	 * One segmented-choice button: builds BOTH an active-look and inactive-look STheatreIconButton
+	 * up front and visibility-swaps them, because STheatreIconButton's bFlat/DefaultBtnColor are
+	 * construction-time SLATE_ARGUMENTs (not attributes) and cannot be re-colored live once built --
+	 * same documented limitation and same fix STheatreViewportToolbar::MakeGizmoButton already uses
+	 * for its gizmo-mode group (see that file's comment). Used for the 3 tab headers, the
+	 * VCam/Controller choice, and the Pitch/Yaw/Roll axis picker -- one shared implementation
+	 * instead of three copies of the same swap.
+	 */
+	TSharedRef<SWidget> MakeSegmentedButton(const FText& Label, TAttribute<bool> IsActiveAttr, FOnClicked OnClickedDelegate);
+
+	/**
+	 * One lock-toggle row (Focus Distance / Focal Length): same visibility-swap idiom as
+	 * MakeSegmentedButton, but over STheatreIconToggleButton, because the glyph the task asks for
+	 * (bullet-prefixed Label) is ALSO a construction-time SLATE_ARGUMENT on that widget -- its own
+	 * internal bToggled flip (HandleClicked) reactively re-colors the button but never re-derives
+	 * Label text, so a plain single instance cannot show a live-updating glyph. *bUnlockedFlag is
+	 * flipped directly by whichever variant is currently visible/clickable.
+	 */
+	TSharedRef<SWidget> MakeLockToggleRow(const FText& BaseLabel, bool* bUnlockedFlag);
+
+	FReply OnTabHeaderClicked(int32 TabIndex);
+	FReply OnVCamTakeClicked();
+	FReply OnControllerTakeClicked();
+	void OnAutoOrientTakeToggled(bool bNewValue);
+	FReply OnReclaimedAxisSelected(int32 AxisOrdinal); // 0=Pitch,1=Yaw,2=Roll -- see ReclaimedRotationAxisSelection
+	FReply OnArmTakeClicked();
+
+	/** Exactly one of the two focus-lock toggles held AND Auto-Orient off (task-prompt's enable
+	 *  rule for the reclaimed-axis picker). Shared by the picker's IsEnabled_Lambda and by
+	 *  OnArmTakeClicked so both agree on when a selected axis is actually meaningful. */
+	bool CanEditReclaimedAxis() const;
+
+	/** CameraActor valid AND FTheatreCameraConsoleModule::IsOverlayActiveForCamera says no overlay
+	 *  is currently stacked for it. Shared by Arm Take and Pick Target's gates; the D-Pad-Browse
+	 *  toggle needs one extra self-exception on top of this (see ToggleControllerBrowse's own
+	 *  IsEnabled_Lambda in BuildBodySection) so it can still pop ITSELF back off. */
+	bool CanPushNewOverlay() const;
 
 	// --- Body / Sensor-Mode pickers ---
 	TSharedRef<ITableRow> OnGenerateBodyRow(TSharedPtr<FCameraBodyEntry> Item, const TSharedRef<STableViewBase>& OwnerTable);
@@ -127,4 +182,32 @@ private:
 	TSharedPtr<FCameraModeEntry> SelectedMode;
 
 	TSharedPtr<FCameraMenuNavContext> ActiveMenuNavContext; // non-null only while controller-browsing
+
+	// --- Tab restructure (task-prompt) ---
+	/** 0=Body & Sensor (default), 1=Lens & Pose, 2=Guides. Drives the top-level SWidgetSwitcher
+	 *  built in Construct(). */
+	int32 ActiveTabIndex = 0;
+
+	// --- Add-Take section (task-prompt) ---
+	/** Reveals the lock-configuration block when the "Controller" choice is picked; "VCam" clears
+	 *  it back to false (see OnVCamTakeClicked/OnControllerTakeClicked). */
+	bool bShowControllerTakeConfig = false;
+
+	/** Lock state for the two Take-mode focus toggles. Matches FTakeControlLockState's own field
+	 *  names 1:1 (bFocusDistanceUnlocked/bFocalLengthUnlocked) so OnArmTakeClicked can assign them
+	 *  straight across with no remapping. Default true (live/unlocked) -- a fresh console session
+	 *  starts with neither control held; this is a judgment call (task-prompt disclosed no
+	 *  default), recorded here rather than escalated since it's a two-way door local to this file. */
+	bool bFocusDistanceUnlocked = true;
+	bool bFocalLengthUnlocked = true;
+
+	/** Auto-Orient toggle's own checked state; feeds FTakeControlLockState::bAimLockEnabled. */
+	bool bAutoOrientToggled = false;
+
+	/** 0=Pitch,1=Yaw,2=Roll. Plain int, not ETakeRotationAxis -- see the forward-declare comment
+	 *  above; only OnArmTakeClicked's TakeMode/FTakeControlArbitration.h-including .cpp body
+	 *  static_casts this into the real enum, so this header never needs that not-yet-existing
+	 *  header at all. Assumes the parallel task declares Pitch/Yaw/Roll in that ordinal order --
+	 *  flagged as a compile-risk item in the task report, cheap to fix (3 int literals) if wrong. */
+	int32 ReclaimedRotationAxisSelection = 0;
 };

@@ -104,6 +104,14 @@ namespace
 	constexpr float TheatreDrawerTabWidth = 0.f;
 	constexpr float TheatreDrawerTabHeight = 30.f;
 
+	// How much closer to the window's bottom edge the WHOLE bottom-left chrome row (Outliner restore
+	// button + Media Panel, MountMediaPanelOverlay) sits while the Asset Library/Timeline drawer is
+	// MINIMIZED, pulling it down toward a near-flush read against the collapsed tab. This is only a
+	// magnitude - whether it applies at all depends on drawer state (bBottomPanelOpen), computed
+	// fresh in the row's own Padding_Lambda every layout pass, so it drops to 0 the instant the
+	// drawer opens rather than being subtracted unconditionally. Eyeball-tune against the mockup.
+	constexpr float OutlinerRestoreFlushOffset = 30.f;
+
 	/**
 	 * The chip dock's standard chrome gap, read from the launcher so plugin chrome spaces itself
 	 * IDENTICALLY to the dock's own floats. Never hard-code this: the whole point is that the
@@ -338,16 +346,16 @@ bool FTheatreEditorModule::TryMountOutlinerOverlay(float /*DeltaTime*/)
 		return true;
 	}
 
-	// --- Outliner: floating left column (toggle chip on the bottom bar, order 10) --------------
+	// --- Outliner: floating left column ----------------------------------------------------------
 	OutlinerOverlayWidget = BuildOutlinerOverlay();
 	{
 		FTheatreDockPanelDesc Desc;
 		Desc.Id = FName("TheatreOutliner");
-		Desc.Label = NSLOCTEXT("Theatre", "OutlinerChip", "O");
-		Desc.ChipEdge = ETheatreDockEdge::Left;     // chip sits on the LEFT edge strip (above W/E/R)
-		Desc.ChipOrder = 10;
-		Desc.ChipWidth = 44.f;                       // compact, matching the W/E/R chips
-		Desc.ChipHeight = 34.f;
+		// The Left chip strip is unused (STheatreChipDock no longer registers any Left-edge chips) -
+		// the "Outliner (O)" restore button (MountMediaPanelOverlay) and the "O" key are the only
+		// ways back in while the panel is collapsed. Label/ChipEdge/ChipOrder/ChipWidth/ChipHeight
+		// below are ignored once bRegisterChip is false; left unset rather than dead-authored.
+		Desc.bRegisterChip = false;
 		Desc.PanelEdge = ETheatreDockEdge::Left;    // left column, floating over the 3D view
 		Desc.bDisplaceViewport = false;
 		Desc.bWrapInStrip = false;                   // the card already paints its own rounded chrome
@@ -357,38 +365,6 @@ bool FTheatreEditorModule::TryMountOutlinerOverlay(float /*DeltaTime*/)
 		Desc.bInitiallyOpen = false;
 		Desc.ToggleKey = FName("O");                  // the "(O)" the restore button advertises
 		ViewportService->RegisterDockPanel(Desc, OutlinerOverlayWidget.ToSharedRef());
-	}
-
-	// --- Save USD: momentary action chip on the LEFT strip, directly under the Outliner "O" chip -
-	// ALWAYS visible in both Set and Shot design (like "O"); NOT gated on the mode switch. Same
-	// compact 44x34 footprint as "O"/W/E/R, order 15 so it sits between "O" (10) and W (20). The
-	// save is pure plugin code (this DLL links UTheatreStatics) - no reflection needed, unlike the
-	// launcher side - and is lifted verbatim from the erstwhile toolbar's "Save Changes" button.
-	{
-		ViewportService->RegisterActionChip(
-			FName("TheatreSaveStage"),
-			NSLOCTEXT("Theatre", "SaveStageChip", "S"),
-			nullptr,
-			ETheatreDockEdge::Left,
-			/*ChipOrder*/ 15,
-			/*ChipWidth*/ 44.f,
-			/*ChipHeight*/ 34.f,
-			FSimpleDelegate::CreateLambda([]()
-			{
-				AUsdStageActor* UsdStage = nullptr;
-				for (TActorIterator<AUsdStageActor> It(GEditor->GetEditorWorldContext().World()); It; ++It)
-				{
-					UsdStage = *It;
-					break;
-				}
-
-				if (!UsdStage)
-				{
-					UE_LOG(LogTemp, Warning, TEXT("No USD Stage Actor found in scene"));
-					return;
-				}
-				UTheatreStatics::SaveStage(UsdStage);
-			}));
 	}
 
 	// --- Asset Library: full-width bottom strip (toggle chip on the bottom bar, order 30) ------
@@ -657,9 +633,12 @@ void FTheatreEditorModule::MountMediaPanelOverlay()
 					|| VS->IsDockPanelOpen(FName("TheatreTimeline"));
 			}
 			const float ChromeGapAboveDrawer = bBottomPanelOpen ? Gap : 0.f;
+			// Pull the row down toward the collapsed tab when minimized; 0 the instant the drawer is
+			// open, so an open Asset Library/Timeline keeps the exact clearance it always had.
+			const float FlushOffset = bBottomPanelOpen ? 0.f : OutlinerRestoreFlushOffset;
 			// Left inset matches the gap the dock keeps its own floats off the window edge by, so this
 			// row's left edge lines up with the Outliner card above it.
-			return FMargin(Gap, 0.f, 0.f, BottomOffset + ChromeGapAboveDrawer);
+			return FMargin(Gap, 0.f, 0.f, FMath::Max(0.f, BottomOffset + ChromeGapAboveDrawer - FlushOffset));
 		})
 		[
 			// Bottom-left chrome ROW: [Outliner restore] [gap] [Media Panel]. Siblings in one
@@ -670,7 +649,8 @@ void FTheatreEditorModule::MountMediaPanelOverlay()
 			SNew(SHorizontalBox)
 
 			// Restore button - shown ONLY while the Outliner is collapsed, and the only pointer-driven
-			// way back (the Outliner's own chip lives on the left strip, which is not built).
+			// way back (no dock chip is registered for the Outliner at all; see the "O" restore
+			// comment in TryMountOutlinerOverlay).
 			+ SHorizontalBox::Slot()
 			.AutoWidth()
 			.VAlign(VAlign_Bottom)

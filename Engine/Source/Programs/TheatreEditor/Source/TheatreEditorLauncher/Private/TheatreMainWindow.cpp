@@ -14,7 +14,6 @@
 #include "HAL/PlatformApplicationMisc.h"
 #include "Misc/CoreMiscDefines.h"
 #include "Modules/ModuleManager.h"
-#include "UnrealWidgetFwd.h"
 #include "Widgets/SWindow.h"
 
 #define LOCTEXT_NAMESPACE "TheatreMainWindow"
@@ -58,9 +57,6 @@ void FTheatreMainWindow::Initialize()
 	// because the dock WRAPS the viewport, so it does not exist at the viewport's construction.
 	ViewportRef->SetKeyClaimSource(ChipDockRef);
 
-	// Launcher-owned chips: the W/E/R gizmo-mode radio group, wired to the viewport client.
-	RegisterBuiltInChips();
-
 	// Stand up the viewport-handle bus and register it BEFORE loading the plugin, so the
 	// plugin's StartupModule finds the service already available and can register its Outliner /
 	// Asset Library dock panels + wire pilot/drag-drop against the launcher's viewport immediately.
@@ -96,54 +92,6 @@ void FTheatreMainWindow::Initialize()
 	RootWindow->ShowWindow();
 	constexpr bool bForceWindowToFront = true;
 	RootWindow->BringToFront(bForceWindowToFront);
-}
-
-void FTheatreMainWindow::RegisterBuiltInChips()
-{
-	if (!ChipDock.IsValid() || !Viewport.IsValid())
-	{
-		return;
-	}
-
-	// Weak ref to the viewport client so the chip lambdas never keep it alive. The gizmo mode
-	// lives on FEditorViewportClient (GetWidgetMode/SetWidgetMode) - clicking a chip sets the mode
-	// exactly as the W/E/R keys do (SEditorViewport binds those keys to the same SetWidgetMode),
-	// and each chip's active state is POLLED from GetWidgetMode(), so the group stays highlighted
-	// in sync when the mode is changed by a keypress rather than a click.
-	TWeakPtr<FTheatreViewportClient> WeakClient = Viewport->GetTheatreViewportClient();
-
-	auto MakeModeActive = [WeakClient](UE::Widget::EWidgetMode Mode)
-	{
-		return TAttribute<bool>::CreateLambda([WeakClient, Mode]()
-		{
-			TSharedPtr<FTheatreViewportClient> Client = WeakClient.Pin();
-			return Client.IsValid() && Client->GetWidgetMode() == Mode;
-		});
-	};
-	auto MakeSetMode = [WeakClient](UE::Widget::EWidgetMode Mode)
-	{
-		return FSimpleDelegate::CreateLambda([WeakClient, Mode]()
-		{
-			if (TSharedPtr<FTheatreViewportClient> Client = WeakClient.Pin())
-			{
-				Client->SetWidgetMode(Mode);
-			}
-		});
-	};
-
-	// W/E/R on the LEFT edge (vertical strip), below the Outliner chip (which the plugin registers
-	// on the left edge at order 10). Compact equal-width chips form the mutually-exclusive group.
-	constexpr float ModeW = 44.f;
-	constexpr float ModeH = 34.f;
-	ChipDock->AddModeChip(FName("GizmoTranslate"), ETheatreDockEdge::Left, /*Order*/ 20,
-		NSLOCTEXT("Theatre", "GizmoW", "W"), nullptr,
-		MakeModeActive(UE::Widget::WM_Translate), MakeSetMode(UE::Widget::WM_Translate), ModeW, ModeH);
-	ChipDock->AddModeChip(FName("GizmoRotate"), ETheatreDockEdge::Left, /*Order*/ 21,
-		NSLOCTEXT("Theatre", "GizmoE", "E"), nullptr,
-		MakeModeActive(UE::Widget::WM_Rotate), MakeSetMode(UE::Widget::WM_Rotate), ModeW, ModeH);
-	ChipDock->AddModeChip(FName("GizmoScale"), ETheatreDockEdge::Left, /*Order*/ 22,
-		NSLOCTEXT("Theatre", "GizmoR", "R"), nullptr,
-		MakeModeActive(UE::Widget::WM_Scale), MakeSetMode(UE::Widget::WM_Scale), ModeW, ModeH);
 }
 
 void FTheatreMainWindow::Shutdown()

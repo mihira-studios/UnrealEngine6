@@ -71,6 +71,16 @@ void FCameraMenuNavContext::Confirm()
 	// same shape as the mouse path (SCameraConsolePanel::CommitSensorMode), so the D-pad and mouse
 	// pickers stay consistent. Committing to USD (horizontal_aperture_mm/vertical_aperture_mm) happens
 	// later via Commit Pose's read-back of these same actor fields, not here.
+	//
+	// Doc 20 §0.5/§2.2: a body with zero compatible sensor modes leaves ModeIndex at its default 0,
+	// and Modes[0] on an empty TArray is an out-of-bounds access -- MoveCursor() already guards
+	// NumModes==0 but Confirm() didn't. Empty-state: no-op, stay at the (empty) leaf level. The panel
+	// is responsible for rendering "No compatible sensor modes" in place of the list; this context
+	// only needs to not crash when A is pressed here.
+	if (!(*Catalog)[BodyIndex].Modes.IsValidIndex(ModeIndex))
+	{
+		return;
+	}
 	const FCameraModeEntry& Mode = (*Catalog)[BodyIndex].Modes[ModeIndex];
 	if (ACineCameraActor* CineActor = Cast<ACineCameraActor>(Actor.Get()))
 	{
