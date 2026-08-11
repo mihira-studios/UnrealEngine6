@@ -76,8 +76,8 @@ static constexpr float BubbleMaxTextWidth = 420.f;
 static const FMargin   BubblePadding(10.f, 8.f);
 
 /** The peek line and Show-chat bar: stadium strips centred above the pill. */
-static constexpr float BarHeight        = 32.f;
-static constexpr float BarRadius        = BarHeight * 0.5f;
+static constexpr float ChatBarHeight    = 32.f;
+static constexpr float ChatBarRadius    = ChatBarHeight * 0.5f;
 static constexpr float BarIconGlyph     = 12.f;
 static constexpr float CountBadgeRadius = 9.f;
 static const FMargin   BarPadding(12.f, 0.f);
@@ -550,9 +550,9 @@ void STheatreViewportAgentChat::Construct(const FArguments& InArgs)
 
 	// Peek line and Show-chat bar — stadium strips, so they read as siblings of the pill below them
 	// rather than as part of the transcript card above.
-	BarBrush = FTheatreAppStyle::MakeRoundedBrush(AgentChatStyle::Col("Theatre.Colours.ButtonDefault"), BarRadius);
+	BarBrush = FTheatreAppStyle::MakeRoundedBrush(AgentChatStyle::Col("Theatre.Colours.ButtonDefault"), ChatBarRadius);
 	BarButtonStyle = FTheatreAppStyle::MakeRoundedButtonStyle(
-		AgentChatStyle::Col("Theatre.Colours.ButtonDefault"), BarRadius);
+		AgentChatStyle::Col("Theatre.Colours.ButtonDefault"), ChatBarRadius);
 	BarButtonStyle.SetNormalPadding(BarPadding).SetPressedPadding(BarPadding);
 
 	// Message count — solid accent, the one saturated element in the collapsed chrome.
@@ -627,7 +627,7 @@ void STheatreViewportAgentChat::Construct(const FArguments& InArgs)
 	// own dark plate, and a bare line of text was left contending with whatever the viewport was showing
 	// behind it. Quiet has to come from SIZE here, not from dropping the surface.
 	AgentChoiceButtonStyle = FTheatreAppStyle::MakeRoundedButtonStyle(
-		AgentChatStyle::Col("Theatre.Colours.ButtonDefault"), BarRadius);
+		AgentChatStyle::Col("Theatre.Colours.ButtonDefault"), ChatBarRadius);
 	// The Show-chat bar's own padding: the two sit shoulder to shoulder, and any difference reads as one
 	// of them being slightly wrong rather than as a deliberate hierarchy.
 	AgentChoiceButtonStyle.SetNormalPadding(BarPadding).SetPressedPadding(BarPadding);
@@ -828,7 +828,7 @@ void STheatreViewportAgentChat::Construct(const FArguments& InArgs)
 		.Padding(FMargin(0.f, 6.f, 0.f, 0.f))
 		[
 			SNew(SBox)
-			.HeightOverride(BarHeight)
+			.HeightOverride(ChatBarHeight)
 			.Visibility(this, &STheatreViewportAgentChat::GetPeekVisibility)
 			[
 				SNew(SBorder)
@@ -886,7 +886,7 @@ void STheatreViewportAgentChat::Construct(const FArguments& InArgs)
 			.VAlign(VAlign_Center)
 			[
 				SNew(SBox)
-				.HeightOverride(BarHeight)
+				.HeightOverride(ChatBarHeight)
 				.Visibility(this, &STheatreViewportAgentChat::GetShowChatVisibility)
 				[
 					SNew(SButton)
@@ -948,7 +948,7 @@ void STheatreViewportAgentChat::Construct(const FArguments& InArgs)
 			.VAlign(VAlign_Center)
 			[
 				SNew(SBox)
-				.HeightOverride(BarHeight)
+				.HeightOverride(ChatBarHeight)
 				.Visibility(this, &STheatreViewportAgentChat::GetAgentChoiceVisibility)
 				[
 					SNew(SButton)
