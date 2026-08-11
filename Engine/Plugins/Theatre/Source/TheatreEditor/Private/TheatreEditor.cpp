@@ -103,6 +103,12 @@ namespace
 	constexpr float TheatreDrawerTabWidth = 0.f;
 	constexpr float TheatreDrawerTabHeight = 30.f;
 
+	// On-screen WIDTH of the agent chat pill (MountAgentChatOverlay). A number rather than a fraction of
+	// the viewport because the pill shares the bottom-left media row's baseline: what it has to stay clear
+	// of is that row, whose width is absolute. Clamped down at layout time on windows too narrow for a
+	// centred pill of this width to clear the row.
+	constexpr float TheatreAgentChatPillWidth = 720.f;
+
 	/**
 	 * The chip dock's standard chrome gap, read from the launcher so plugin chrome spaces itself
 	 * IDENTICALLY to the dock's own floats. Never hard-code this: the whole point is that the
@@ -416,6 +422,11 @@ bool FTheatreEditorModule::TryMountOutlinerOverlay(float /*DeltaTime*/)
 	// currently showing. It starts Collapsed (Set Design is the default mode) and reveals itself when
 	// SetTimelinePanelVisible flips bTimelinePanelRegistered.
 	MountMediaPanelOverlay();
+
+	// --- Agent chat pill: bottom-centre overlay, session-lived, BOTH modes -------------------------
+	// Mounted after the Media Panel row because its width clamp measures that row's desired size to
+	// stay clear of it.
+	MountAgentChatOverlay();
 
 	// The bus is confirmed present by this point, which is the shell test the feedback-context swap
 	// needs and could not get in StartupModule.
@@ -731,6 +742,74 @@ void FTheatreEditorModule::MountMediaPanelOverlay()
 	UE_LOG(LogTemp, Display, TEXT("[media] mounted bottom-left chrome row (Outliner restore + Media Panel), drawer-anchored"));
 }
 
+void FTheatreEditorModule::MountAgentChatOverlay()
+{
+	ITheatreViewportService* ViewportService = GetTheatreViewportService();
+	if (!ViewportService)
+	{
+		return; // no shell (e.g. loaded outside Theatre.exe) - nothing to mount onto
+	}
+
+	AgentChatOverlayWidget = SNew(SBox)
+		// SelfHitTestInvisible: this box FILLS the viewport, so without it the empty area around the pill
+		// would swallow clicks meant for viewport navigation. The pill keeps normal hit-testing.
+		.Visibility(EVisibility::SelfHitTestInvisible)
+		// Ordinary arrow cursor - see STheatreViewportToolbar for why overlay chrome must answer the
+		// cursor query itself rather than letting the viewport's gizmo cursor leak through.
+		.Cursor(EMouseCursor::Default)
+		.HAlign(HAlign_Center)
+		.VAlign(VAlign_Bottom)
+		.Padding_Lambda([]() -> FMargin
+		{
+			// Identical anchor to the Media Panel row, so the pill lands on that row's baseline: one
+			// chrome gap above whatever occupies the bottom edge, edge-based rather than keyed on a
+			// drawer Id so it clears whichever of the Asset Library / Timeline is registered. Re-queried
+			// every layout pass, so the pill tracks the drawer toggling with no explicit invalidation.
+			const float Gap = GetChromeGap();
+			float BottomOffset = TheatreDrawerTabHeight;
+			if (ITheatreViewportService* VS = GetTheatreViewportService())
+			{
+				const float Occupied = VS->GetDockEdgeChromeExtent(ETheatreDockEdge::Bottom);
+				if (Occupied > 0.f)
+				{
+					BottomOffset = Occupied;
+				}
+			}
+			return FMargin(0.f, 0.f, 0.f, BottomOffset + Gap);
+		})
+		[
+			SNew(SBox)
+			// The pill's own width. STheatreViewportAgentChat sizes itself to 64% of
+			// GEditor->GetActiveViewport(), which is null in this shell (that path resolves through the
+			// SLevelEditor singleton the standalone launcher never creates), so it would otherwise fall
+			// back to its near-full-width default. Overriding here leaves the widget untouched.
+			.WidthOverride_Lambda([this]() -> FOptionalSize
+			{
+				// Centred, so the pill only clears the bottom-left media row while the window is wide
+				// enough for it; below that, shrink rather than overlap. Measured off the row's own
+				// desired width - its contents auto-size and collapse per mode (the restore button only
+				// while the Outliner is closed, the Media Panel only in Shot Design), so there is no
+				// second copy of those metrics here.
+				const float ViewportWidth = AgentChatOverlayWidget.IsValid()
+					? AgentChatOverlayWidget->GetTickSpaceGeometry().GetLocalSize().X : 0.f;
+				const float RowRight = MediaPanelOverlayWidget.IsValid()
+					? MediaPanelOverlayWidget->GetDesiredSize().X : 0.f;
+				if (ViewportWidth <= 0.f || RowRight <= 0.f)
+				{
+					return TheatreAgentChatPillWidth; // first layout pass - nothing measured yet
+				}
+				const float Available = ViewportWidth - 2.f * (RowRight + GetChromeGap());
+				return FMath::Min(TheatreAgentChatPillWidth, FMath::Max(0.f, Available));
+			})
+			[
+				SAssignNew(ViewportAgentChat, STheatreViewportAgentChat)
+			]
+		];
+
+	ViewportService->AddViewportOverlay(AgentChatOverlayWidget.ToSharedRef());
+	UE_LOG(LogTemp, Display, TEXT("[agent] mounted bottom-centre agent chat pill, drawer-anchored"));
+}
+
 TSharedRef<SWidget> FTheatreEditorModule::BuildOutlinerOverlay()
 {
 	// Build the outliner FIRST (this creates the STheatreOutliner that the details panel binds
@@ -1043,6 +1122,11 @@ void FTheatreEditorModule::ShutdownModule()
 			{
 				ViewportService->RemoveViewportOverlay(ViewportToolbarOverlayWidget.ToSharedRef());
 			}
+			// Same for the agent chat pill: session-lived in both modes, so nothing else ever pulls it.
+			if (AgentChatOverlayWidget.IsValid())
+			{
+				ViewportService->RemoveViewportOverlay(AgentChatOverlayWidget.ToSharedRef());
+			}
 		}
 		OutlinerOverlayWidget.Reset();
 		AssetLibraryPanelWidget.Reset();
@@ -1050,6 +1134,8 @@ void FTheatreEditorModule::ShutdownModule()
 		ModeSwitchOverlayWidget.Reset();
 		MediaPanelOverlayWidget.Reset();
 		ViewportToolbarOverlayWidget.Reset();
+		AgentChatOverlayWidget.Reset();
+		ViewportAgentChat.Reset();
 		bTimelinePanelRegistered = false;
 		bOutlinerOverlayMounted = false;
 	}

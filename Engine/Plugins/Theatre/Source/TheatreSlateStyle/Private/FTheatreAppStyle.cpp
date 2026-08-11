@@ -225,6 +225,60 @@ void FTheatreAppStyle::Initialize()
 	);
 
 	StyleSet->Set(
+		"Theatre.Icons.Chat",
+		new FSlateVectorImageBrush(StyleSet->RootToContentDir(TEXT("icons/chat"), TEXT(".svg")), Icon20x20)
+	);
+
+	// Generic "an agent said this" mark, used on chat bubbles until the stream carries which agent
+	// spoke. Also the Director Agent's mark in the reference chrome.
+	StyleSet->Set(
+		"Theatre.Icons.Sparkles",
+		new FSlateVectorImageBrush(StyleSet->RootToContentDir(TEXT("icons/sparkles"), TEXT(".svg")), Icon20x20)
+	);
+
+	StyleSet->Set(
+		"Theatre.Icons.Person",
+		new FSlateVectorImageBrush(StyleSet->RootToContentDir(TEXT("icons/person"), TEXT(".svg")), Icon20x20)
+	);
+
+	StyleSet->Set(
+		"Theatre.Icons.Check",
+		new FSlateVectorImageBrush(StyleSet->RootToContentDir(TEXT("icons/check"), TEXT(".svg")), Icon16x16)
+	);
+
+	// Agent chat: the destructive approval's mark, the conclusion's like/dislike, and the feedback
+	// form's project-rule box.
+	StyleSet->Set(
+		"Theatre.Icons.AlertTriangle",
+		new FSlateVectorImageBrush(StyleSet->RootToContentDir(TEXT("icons/alert-triangle"), TEXT(".svg")), Icon20x20)
+	);
+
+	StyleSet->Set(
+		"Theatre.Icons.ThumbsUp",
+		new FSlateVectorImageBrush(StyleSet->RootToContentDir(TEXT("icons/thumbs-up"), TEXT(".svg")), Icon16x16)
+	);
+
+	StyleSet->Set(
+		"Theatre.Icons.ThumbsDown",
+		new FSlateVectorImageBrush(StyleSet->RootToContentDir(TEXT("icons/thumbs-down"), TEXT(".svg")), Icon16x16)
+	);
+
+	StyleSet->Set(
+		"Theatre.Icons.Checkbox",
+		new FSlateVectorImageBrush(StyleSet->RootToContentDir(TEXT("icons/checkbox"), TEXT(".svg")), Icon16x16)
+	);
+
+	StyleSet->Set(
+		"Theatre.Icons.CheckboxChecked",
+		new FSlateVectorImageBrush(StyleSet->RootToContentDir(TEXT("icons/checkbox-checked"), TEXT(".svg")), Icon16x16)
+	);
+
+	StyleSet->Set(
+		"Theatre.Icons.Edit",
+		new FSlateVectorImageBrush(StyleSet->RootToContentDir(TEXT("icons/pen-tool"), TEXT(".svg")), Icon16x16)
+	);
+
+	StyleSet->Set(
 		"Theatre.Icons.Shot",
 		new FSlateVectorImageBrush(StyleSet->RootToContentDir(TEXT("icons/clapperboard"), TEXT(".svg")), Icon20x20)
 	);
@@ -386,6 +440,11 @@ void FTheatreAppStyle::Initialize()
 		new FSlateVectorImageBrush(StyleSet->RootToContentDir(TEXT("icons/chevron-down"), TEXT(".svg")), Icon16x16)
 	);
 
+	StyleSet->Set(
+		"Theatre.Icons.ChevronUp",
+		new FSlateVectorImageBrush(StyleSet->RootToContentDir(TEXT("icons/chevron-up"), TEXT(".svg")), Icon16x16)
+	);
+
 	// ── Viewport toolbar ─────────────────────────────────────────────
 	// The top-centre viewport toolbar (STheatreViewportToolbar). Icon-only buttons, so these glyphs
 	// carry the entire meaning - keep them distinct from each other at 18px. "Camera" deliberately
@@ -442,6 +501,9 @@ void FTheatreAppStyle::Initialize()
 	StyleSet->Set("Theatre.Colours.TextSecondary", FLinearColor(FColor::FromHex(TEXT("#9AA1B0"))).CopyWithNewOpacity(0.9f));
 	StyleSet->Set("Theatre.Colours.TextMuted", FLinearColor(FColor::FromHex(TEXT("#6B7280"))).CopyWithNewOpacity(0.7f));
 	StyleSet->Set("Theatre.Colours.Warning", FLinearColor(FColor::FromHex(TEXT("#F2B84B"))));
+	// Irreversible actions - the agent chat's destructive approval bubble. Distinct from Warning, which
+	// says "look at this"; this one says "this cannot be undone".
+	StyleSet->Set("Theatre.Colours.Destructive", FLinearColor(FColor::FromHex(TEXT("#EF4444"))));
 
 	// Take-type accent colours (STakeRow icon tint) - one hue per UTheatreTakeBase subclass.
 	StyleSet->Set("Theatre.Colours.TakeAnim", FLinearColor(FColor::FromHex(TEXT("#4A9EFF"))));
@@ -520,6 +582,25 @@ void FTheatreAppStyle::Initialize()
 	StyleSet->Set("Theatre.Font.Label", FCoreStyle::GetDefaultFontStyle("Bold", 10));
 	StyleSet->Set("Theatre.Font.Body", FCoreStyle::GetDefaultFontStyle("Regular", 9));
 	StyleSet->Set("Theatre.Font.Small", FCoreStyle::GetDefaultFontStyle("Regular", 8));
+	// Body weight in italic, for transient status text ("Thinking...", "waiting for the agent") where
+	// the slant is what separates a machine status line from the conversation around it.
+	StyleSet->Set("Theatre.Font.BodyItalic", FCoreStyle::GetDefaultFontStyle("Italic", 9));
+
+	// ── Text-block styles ────────────────────────────────────────────
+	//
+	// For the widgets that take a whole FTextBlockStyle rather than a font and a colour - the editable
+	// text family in particular. SMultiLineEditableText has NO ColorAndOpacity: its colour, highlight
+	// and shadow all come from its TextStyle, which defaults to FCoreStyle's NormalText. Setting only
+	// the font there leaves engine colour behind, which is the same leak the engine ButtonStyle causes.
+	{
+		FTextBlockStyle Body = FTextBlockStyle()
+			.SetFont(StyleSet->GetFontStyle("Theatre.Font.Body"))
+			.SetColorAndOpacity(FSlateColor(StyleSet->GetColor("Theatre.Colours.TextPrimary")))
+			.SetHighlightColor(StyleSet->GetColor("Theatre.Colours.Accent"))
+			.SetShadowOffset(FVector2D::ZeroVector)
+			.SetShadowColorAndOpacity(FLinearColor::Transparent);
+		StyleSet->Set("Theatre.Text.Body", Body);
+	}
 
 	// Dimming scrim behind a blocking in-window dialog (the slow-task progress card). Translucent
 	// rather than opaque so the viewport stays readable underneath - it signals "busy", it is not a
