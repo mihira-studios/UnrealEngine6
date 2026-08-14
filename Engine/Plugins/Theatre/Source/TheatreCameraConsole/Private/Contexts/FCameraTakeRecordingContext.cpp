@@ -10,7 +10,7 @@
 #include "InputCoreTypes.h"
 #include "TimelineObjects/TheatreCameraTake.h"
 
-namespace
+namespace CameraTakeRecordingContext
 {
 	// Mirrors FCameraLiveOperationContext's own private GearSpeeds table (Doc 14 §4.3) -- duplicated
 	// here (not shared) since that table is a private static constexpr member of a different class.
@@ -83,7 +83,7 @@ void FCameraTakeRecordingContext::ApplyMotion(const FTakeControlMapping& Mapping
 	const float YawValue = GetActionValue(Mapping, ETakeChannelAction::Yaw);
 	const float RollValue = GetActionValue(Mapping, ETakeChannelAction::Roll);
 
-	const float Speed = GearSpeeds[FMath::Clamp(State->GearIndex, 0, NumGears - 1)] * 100.f;
+	const float Speed = CameraTakeRecordingContext::GearSpeeds[FMath::Clamp(State->GearIndex, 0, CameraTakeRecordingContext::NumGears - 1)] * 100.f;
 	Actor->AddActorLocalOffset(FVector(DollyValue, TruckValue, 0.f) * DeltaTime * Speed);
 
 	// Pitch/Yaw: raw per-frame analog value added directly, no DeltaTime scaling -- deliberately
@@ -96,7 +96,7 @@ void FCameraTakeRecordingContext::ApplyMotion(const FTakeControlMapping& Mapping
 	FRotator Rot = Actor->GetActorRotation();
 	Rot.Pitch += PitchValue;
 	Rot.Yaw += YawValue;
-	Rot.Roll += RollValue * RollRateDegPerSec * DeltaTime;
+	Rot.Roll += RollValue * CameraTakeRecordingContext::RollRateDegPerSec * DeltaTime;
 	Actor->SetActorRotation(Rot);
 }
 
@@ -138,7 +138,7 @@ void FCameraTakeRecordingContext::ApplyOptics(const FTakeControlMapping& Mapping
 	{
 		const float FocusDistanceValue = GetActionValue(Mapping, ETakeChannelAction::FocusDistance);
 		CineCamera->FocusSettings.ManualFocusDistance = FMath::Max(0.f,
-			CineCamera->FocusSettings.ManualFocusDistance + FocusDistanceValue * FocusDistanceRateCmPerSec * DeltaTime);
+			CineCamera->FocusSettings.ManualFocusDistance + FocusDistanceValue * CameraTakeRecordingContext::FocusDistanceRateCmPerSec * DeltaTime);
 	}
 
 	if (bFocalLengthMapped)
@@ -146,7 +146,7 @@ void FCameraTakeRecordingContext::ApplyOptics(const FTakeControlMapping& Mapping
 		const float FocalLengthValue = GetActionValue(Mapping, ETakeChannelAction::FocalLength);
 		const float MinFocal = CineCamera->LensSettings.MinFocalLength > 0.f ? CineCamera->LensSettings.MinFocalLength : 4.f;
 		const float MaxFocal = CineCamera->LensSettings.MaxFocalLength > 0.f ? CineCamera->LensSettings.MaxFocalLength : 1000.f;
-		const float NewFocal = FMath::Clamp(CineCamera->CurrentFocalLength + FocalLengthValue * FocalRateMmPerSec * DeltaTime, MinFocal, MaxFocal);
+		const float NewFocal = FMath::Clamp(CineCamera->CurrentFocalLength + FocalLengthValue * CameraTakeRecordingContext::FocalRateMmPerSec * DeltaTime, MinFocal, MaxFocal);
 		CineCamera->SetCurrentFocalLength(NewFocal);
 	}
 }
@@ -169,7 +169,7 @@ void FCameraTakeRecordingContext::ApplyPedestalDrive(float DeltaTime)
 
 	// Same Speed resolution as ApplyMotion() -- reuses GearSpeeds/State->GearIndex, no separate rate
 	// constant.
-	const float Speed = GearSpeeds[FMath::Clamp(State->GearIndex, 0, NumGears - 1)] * 100.f;
+	const float Speed = CameraTakeRecordingContext::GearSpeeds[FMath::Clamp(State->GearIndex, 0, CameraTakeRecordingContext::NumGears - 1)] * 100.f;
 	Actor->AddActorWorldOffset(FVector(0.f, 0.f, PedestalDrive) * DeltaTime * Speed);
 }
 
@@ -248,7 +248,7 @@ bool FCameraTakeRecordingContext::HandleKeyUpEvent(FSlateApplication& SlateApp, 
 
 bool FCameraTakeRecordingContext::HandleAnalogInputEvent(FSlateApplication& SlateApp, const FAnalogInputEvent& InAnalogInputEvent)
 {
-	if (EPhysicalChannel* Channel = AnalogChannelForKey(InAnalogInputEvent.GetKey()))
+	if (EPhysicalChannel* Channel = CameraTakeRecordingContext::AnalogChannelForKey(InAnalogInputEvent.GetKey()))
 	{
 		ChannelAccum[static_cast<uint8>(*Channel)] += InAnalogInputEvent.GetAnalogValue();
 		return true;

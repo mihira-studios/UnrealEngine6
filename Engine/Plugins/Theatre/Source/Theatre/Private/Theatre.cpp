@@ -85,6 +85,24 @@ void FTheatreModule::StartupModule()
 	// (Epic's own USD camera translator never calls UCineCameraComponent::RecalcDerivedData()).
 	OnUsdStageActorLoadedHandle = AUsdStageActor::OnActorLoaded.AddRaw(this, &FTheatreModule::HandleUsdStageActorLoaded);
 
+	// Theatre does no physics simulation, so the auto-generated per-bone PhysicsAsset that
+	// FUsdSkelSkeletonTranslator builds for every skinned mesh (FPhysicsAssetUtils::CreateFromSkeletalMesh,
+	// USDSkelSkeletonTranslator.cpp) is pure overhead here - it can dominate stage-load time for any
+	// character with more than a handful of bones (confirmed live: tens of seconds for one skeleton) and
+	// buys nothing since nothing in Theatre ever queries the result. Scoped to skeletal meshes only -
+	// this CVar is specific to FUsdSkelSkeletonTranslator's PhysicsAsset step and has no effect on static
+	// mesh collision. Set here (not project config) so the behaviour travels with the plugin.
+	if (IConsoleVariable* GeneratePhysicsAssetsCVar = IConsoleManager::Get().FindConsoleVariable(TEXT("USD.GeneratePhysicsAssets")))
+	{
+		GeneratePhysicsAssetsCVar->Set(false, ECVF_SetByCode);
+	}
+	else
+	{
+		UE_LOG(LogTemp, Warning, TEXT("USD.GeneratePhysicsAssets CVar not found - USDImporter's skeleton "
+			"translator may not be loaded, or the CVar was renamed. Skeletal mesh stage loads will pay "
+			"the PhysicsAsset generation cost."));
+	}
+
 	ImportTheatrePythonModules();
 }
 

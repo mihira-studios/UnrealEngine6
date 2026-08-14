@@ -121,12 +121,16 @@ namespace
 	// world-space ZERO. That materialized exactly the risk its own comment predicted -- a camera at
 	// ~21000cm (well outside any fixed window that also needs to be small enough to give useful drag
 	// precision near the origin) clamped to the window's edge on first touch and "zapped" there.
-	// Position now uses a window that RE-CENTRES on the camera's own current value (see
-	// GetLocationSliderAnchor) instead of a fixed global bound, so the slider is always usable near
-	// wherever the camera actually is, at any scene scale. PoseLocationHalfWindowCm is now the
-	// half-width of that re-centring window, not an absolute limit -- still a disclosed judgment call
-	// (no existing convention to anchor a "nice increment" size to), just a smaller one now that it
-	// only has to cover a single nudge rather than the whole scene.
+	// Position now uses a window that RE-CENTRES on the axis's own current value (see
+	// GetLocationSliderAnchor) instead of a fixed global bound, so the slider is always usable at any
+	// scene scale. PoseLocationHalfWindowCm is now the half-width of that re-centring window, not an
+	// absolute limit -- still a disclosed judgment call (no existing convention to anchor a "nice
+	// increment" size to), just a smaller one now that it only has to cover a single nudge rather than
+	// the whole scene.
+	//
+	// UPDATED: Dolly/Truck/Pedestal (formerly raw X/Y/Z) are logical offsets along camera-relative
+	// directions, not world coordinates -- see PoseAxisValue's declaration in the header for why
+	// GetLocationComponent can no longer just read back CameraActor->GetActorLocation().
 	constexpr float PoseLocationHalfWindowCm = 250.f;  // +/-2.5m per nudge -- re-centres past that, see below
 	constexpr float PosePitchRangeDeg = 90.f;       // +/-90 deg: standard cine tilt-up/down convention (>90 is upside-down, not a useful slider position)
 	constexpr float PoseYawRollRangeDeg = 180.f;    // +/-180 deg: full pan/dutch-angle convention, matches FRotator's own normalized range
@@ -256,6 +260,11 @@ void SCameraConsolePanel::SetCamera(AActor* InCameraActor, const FString& InPrim
 	CameraActor = InCameraActor;
 	CameraPrimPath = InPrimPath;
 	State = InState;
+
+	// Fresh camera, fresh dolly/truck/pedestal track -- these are logical offsets, not world
+	// coordinates, so they don't carry over from whatever camera this panel was previously bound to.
+	PoseAxisValue[0] = PoseAxisValue[1] = PoseAxisValue[2] = 0.f;
+	LocationSliderAnchor[0] = LocationSliderAnchor[1] = LocationSliderAnchor[2] = 0.f;
 
 	TSharedRef<FTheatreUsdStageVm> Store = FTheatreUsdOutlinerViewModelsModule::Get().GetStageVm();
 	CameraNodeId = Store->ResolveByPath(InPrimPath);
@@ -803,9 +812,9 @@ TSharedRef<SWidget> SCameraConsolePanel::BuildPoseSection()
 		.AutoHeight()
 		[
 			SNew(SVerticalBox)
-			+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 2.f)[MakeLocRow(0, LOCTEXT("LocX", "X"))]
-			+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 2.f)[MakeLocRow(1, LOCTEXT("LocY", "Y"))]
-			+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 2.f)[MakeLocRow(2, LOCTEXT("LocZ", "Z"))]
+			+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 2.f)[MakeLocRow(0, LOCTEXT("LocDolly", "Dolly"))]
+			+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 2.f)[MakeLocRow(1, LOCTEXT("LocTruck", "Truck"))]
+			+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 2.f)[MakeLocRow(2, LOCTEXT("LocPedestal", "Pedestal"))]
 			+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 2.f)[MakeRotRow(0, LOCTEXT("RotPitch", "Pitch"))]
 			+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 2.f)[MakeRotRow(1, LOCTEXT("RotYaw", "Yaw"))]
 			+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 2.f)[MakeRotRow(2, LOCTEXT("RotRoll", "Roll"))]
@@ -847,8 +856,7 @@ TOptional<float> SCameraConsolePanel::GetLocationComponent(int32 Axis) const
 	{
 		return TOptional<float>();
 	}
-	const FVector Loc = CameraActor->GetActorLocation();
-	return Axis == 0 ? Loc.X : (Axis == 1 ? Loc.Y : Loc.Z);
+	return PoseAxisValue[Axis];
 }
 
 void SCameraConsolePanel::OnLocationComponentChanged(float NewValue, int32 Axis)
@@ -857,11 +865,23 @@ void SCameraConsolePanel::OnLocationComponentChanged(float NewValue, int32 Axis)
 	{
 		return;
 	}
-	FVector Loc = CameraActor->GetActorLocation();
-	if (Axis == 0) Loc.X = NewValue;
-	else if (Axis == 1) Loc.Y = NewValue;
-	else Loc.Z = NewValue;
-	CameraActor->SetActorLocation(Loc);
+	const float Delta = NewValue - PoseAxisValue[Axis];
+	PoseAxisValue[Axis] = NewValue;
+
+	// Yaw-only basis: Pitch and Roll are deliberately dropped so Dolly/Truck stay on the horizontal
+	// plane no matter how the camera is tilted or dutched. Pedestal (world +Z) doesn't need it at all
+	// -- a yaw-only rotation's up axis is always world up.
+	FVector Direction;
+	if (Axis == 2)
+	{
+		Direction = FVector::UpVector;
+	}
+	else
+	{
+		const FQuat YawOnly = FRotator(0.f, CameraActor->GetActorRotation().Yaw, 0.f).Quaternion();
+		Direction = (Axis == 0) ? YawOnly.GetForwardVector() : YawOnly.GetRightVector();
+	}
+	CameraActor->SetActorLocation(CameraActor->GetActorLocation() + Direction * Delta);
 }
 
 float SCameraConsolePanel::GetLocationSliderAnchor(int32 Axis) const

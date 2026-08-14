@@ -139,13 +139,25 @@ private:
 	bool IsParamHeld(ELogicalParam Param) const;
 
 	// --- Pose section ---
+	// Axis: 0=Dolly (forward), 1=Truck (right/lateral), 2=Pedestal (up). Directions are derived from
+	// the camera's current Yaw only -- Pitch and Roll are neutralized -- so nudging Dolly/Truck always
+	// moves along the camera's horizontal facing/lateral axes rather than mixing in whatever tilt or
+	// dutch angle happens to be dialed in. Pedestal reduces to world +Z regardless of Yaw.
 	TOptional<float> GetLocationComponent(int32 Axis) const;
 	void OnLocationComponentChanged(float NewValue, int32 Axis);
 	TOptional<float> GetRotationComponent(int32 Axis) const; // 0=Pitch,1=Yaw,2=Roll
 	void OnRotationComponentChanged(float NewValue, int32 Axis);
 
-	// Re-centring window anchor for the position sliders (X/Y/Z), one per axis. Re-anchors to the
-	// camera's current value whenever that value reaches the edge of the current window, so the
+	// GetLocationComponent no longer reads the actor's world X/Y/Z directly (those axes rotate with
+	// the camera's Yaw for Dolly/Truck, so there's no fixed "absolute value" to read back). Instead
+	// each axis tracks its own running logical coordinate here -- the distance nudged along that
+	// axis's direction since the camera was assigned to this panel -- and OnLocationComponentChanged
+	// applies the delta between old and new slider value along the axis's current direction vector.
+	// Reset to zero in SetCamera so a newly-assigned camera starts each axis at "no offset yet".
+	mutable float PoseAxisValue[3] = { 0.f, 0.f, 0.f };
+
+	// Re-centring window anchor for the position sliders (Dolly/Truck/Pedestal), one per axis.
+	// Re-anchors to PoseAxisValue whenever that value reaches the edge of the current window, so the
 	// slider always has room to keep nudging in the same direction rather than clamping at a fixed
 	// absolute bound. Mutable: read from a const Min/Max getter bound to the slider, same shape as
 	// every other Get* in this section.

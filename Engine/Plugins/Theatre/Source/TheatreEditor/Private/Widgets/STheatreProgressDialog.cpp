@@ -25,6 +25,13 @@ namespace
 	constexpr float BarHeight = 6.f;
 	constexpr float BarRadius = 3.f;
 	constexpr float RowSpacing = 14.f;
+
+	// DisplayFraction's chase rate: proportional (eases out as it nears the target) plus a floor so a
+	// long run of tiny real increments - or a target that stops moving for a beat - still creeps rather
+	// than sitting dead still. Tuned to feel brisk, not sluggish: a full 0->1 jump with no floor would
+	// take ~1.5s to visually settle from the proportional term alone.
+	constexpr float ApproachRatePerSecond = 3.f;
+	constexpr float MinCreepPerSecond = 0.05f;
 }
 
 void STheatreProgressDialog::Construct(const FArguments& InArgs)
@@ -137,6 +144,7 @@ void STheatreProgressDialog::Construct(const FArguments& InArgs)
 
 void STheatreProgressDialog::SetProgress(float InFraction, const FText& InMessage, const FText& InSubMessage)
 {
+	// Only the TARGET moves here. DisplayFraction (what's actually drawn) chases it in Tick().
 	Fraction = FMath::Clamp(InFraction, 0.f, 1.f);
 
 	// Ignore empty updates - see the header. Keeps the line stable between real status changes.
@@ -147,6 +155,24 @@ void STheatreProgressDialog::SetProgress(float InFraction, const FText& InMessag
 
 	// Assigned unconditionally: an empty sub-message means "no sub-task running", which is real state.
 	SubMessage = InSubMessage;
+}
+
+void STheatreProgressDialog::Tick(const FGeometry& AllottedGeometry, const double InCurrentTime, const float InDeltaTime)
+{
+	SCompoundWidget::Tick(AllottedGeometry, InCurrentTime, InDeltaTime);
+
+	if (DisplayFraction < Fraction)
+	{
+		const float Gap = Fraction - DisplayFraction;
+		const float Speed = FMath::Max(Gap * ApproachRatePerSecond, MinCreepPerSecond);
+		DisplayFraction = FMath::Min(Fraction, DisplayFraction + Speed * InDeltaTime);
+	}
+	else
+	{
+		// Real fraction never decreases within a slow task, but stay exact rather than stuck mid-ease
+		// if it ever does (e.g. a fresh SetProgress races the tail of a previous ease).
+		DisplayFraction = Fraction;
+	}
 }
 
 FText STheatreProgressDialog::GetMessageText() const
@@ -166,12 +192,12 @@ EVisibility STheatreProgressDialog::GetSubMessageVisibility() const
 
 FText STheatreProgressDialog::GetPercentText() const
 {
-	return FText::AsPercent(Fraction);
+	return FText::AsPercent(DisplayFraction);
 }
 
 TOptional<float> STheatreProgressDialog::GetProgressFraction() const
 {
-	return Fraction;
+	return DisplayFraction;
 }
 
 END_SLATE_FUNCTION_BUILD_OPTIMIZATION
