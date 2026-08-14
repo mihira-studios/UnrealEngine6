@@ -248,6 +248,15 @@ void FTheatreCameraConsoleModule::BeginConsolePilot(AActor* CameraActor)
 		SavedPilotActorBeforeConsole = ViewportService->GetPilotActor();
 		bConsoleDrivingPilot = true;
 
+		// Same snapshot-then-force idiom, for Game View: hides camera frustums/volume wireframes/other
+		// editor gizmos so composing a shot isn't fighting visual clutter the audience would never see
+		// (mirrors the stock editor's "G" key). Gated on the SAME first-engagement transition as the
+		// pilot snapshot above -- a same-panel retarget to a different camera while already open must
+		// NOT re-snapshot (Game View is already true from our own doing by then, which would corrupt
+		// the restore-to-previous-state on eventual close).
+		bSavedGameViewBeforeConsole = ViewportService->IsInGameView();
+		ViewportService->SetGameView(true);
+
 		ConsoleCloseWatchHandle = FTSTicker::GetCoreTicker().AddTicker(
 			FTickerDelegate::CreateRaw(this, &FTheatreCameraConsoleModule::WatchForConsoleClose));
 	}
@@ -298,9 +307,14 @@ void FTheatreCameraConsoleModule::RestoreConsolePilot()
 		{
 			ViewportService->ClearPilotActor();
 		}
+
+		// Restore whatever Game View state actually preceded the console's own forced-on -- not
+		// unconditionally off, in case the user had already turned it on themselves before opening it.
+		ViewportService->SetGameView(bSavedGameViewBeforeConsole);
 	}
 
 	SavedPilotActorBeforeConsole.Reset();
+	bSavedGameViewBeforeConsole = false;
 	bConsoleDrivingPilot = false;
 }
 

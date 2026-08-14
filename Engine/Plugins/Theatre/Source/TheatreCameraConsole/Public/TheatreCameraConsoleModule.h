@@ -133,6 +133,13 @@ private:
 	 *  SetPilotActor(nullptr)). */
 	TWeakObjectPtr<AActor> SavedPilotActorBeforeConsole;
 
+	/** Snapshot of ITheatreViewportService::IsInGameView(), taken/restored on the same
+	 *  bConsoleDrivingPilot false->true/true->false transition as SavedPilotActorBeforeConsole (see
+	 *  BeginConsolePilot/RestoreConsolePilot) -- the console forces Game View on while it's open, the
+	 *  same way it forces the pilot lock, so a viewer composing a shot isn't fighting camera
+	 *  frustums/volume wireframes/other editor gizmos cluttering the view. */
+	bool bSavedGameViewBeforeConsole = false;
+
 	/** Owned by BeginConsolePilot (Add) / removed explicitly in ShutdownModule -- CreateRaw binds a
 	 *  raw `this`, so a ticker outliving module teardown would dangle. WatchForConsoleClose itself
 	 *  also self-unregisters (returns false) once it restores, but that leaves this handle stale

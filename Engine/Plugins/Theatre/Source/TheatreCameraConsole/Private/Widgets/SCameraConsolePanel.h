@@ -64,6 +64,13 @@ private:
 	void RefreshFromStore();
 	ACineCameraActor* GetCineCameraActor() const;
 
+	/** STheatreHeader's "Hide" button. CLOSES the console outright (there is no minimized/restore
+	 *  state for it -- see FTheatreDockPanelDesc::bRegisterChip=false in BuildCameraConsolePanel), it
+	 *  does not merely collapse it. Just flips the dock panel closed; FTheatreCameraConsoleModule's
+	 *  own WatchForConsoleClose ticker (already running since the console opened) detects that and
+	 *  un-pilots the camera + restores Game View on its own -- no duplicate cleanup needed here. */
+	FReply OnHideClicked();
+
 	// --- Section builders ---
 	TSharedRef<SWidget> BuildBodySection();
 	TSharedRef<SWidget> BuildSensorModeSection();

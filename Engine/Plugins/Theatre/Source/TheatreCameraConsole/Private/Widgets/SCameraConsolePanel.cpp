@@ -181,7 +181,22 @@ void SCameraConsolePanel::Construct(const FArguments& InArgs)
 				SNew(STheatreHeader)
 				.Icon(FTheatreAppStyle::Get().GetBrush("Theatre.Icons.Camera"))
 				.Title(LOCTEXT("PanelTitle", "Camera Console"))
-				.Subtitle_Lambda([this]() { return FText::FromString(CameraPrimPath); })
+				.OnHideClicked(this, &SCameraConsolePanel::OnHideClicked)
+				// "Close" + X, not the default "Hide" + chevron: this button closes the console
+				// outright rather than collapsing it into a drawer tab (see OnHideClicked).
+				.HideLabel(LOCTEXT("ClosePanel", "Close"))
+				.HideIcon(FTheatreAppStyle::Get().GetBrush("Theatre.Icons.Close"))
+			]
+			// Camera prim path moved OUT of the header's own Subtitle and into its own strip below:
+			// the path can run long, and as the header's LEFT (title) region it was AutoWidth --
+			// pushing wide enough to shove the RIGHT region's Close button past the panel's fixed
+			// 378px width, off-screen. This strip is FillWidth on its own row, so a long path just
+			// clips/ellipses in place instead of fighting the header's other regions for space.
+			+ SVerticalBox::Slot()
+			.AutoHeight()
+			[
+				SNew(STheatreSubHeaderStrip)
+				.Title_Lambda([this]() { return FText::FromString(CameraPrimPath); })
 			]
 			// Tab restructure (task-prompt section 1): 3 tab-header buttons drive a 3-way
 			// SWidgetSwitcher, replacing the old single SScrollBox-of-five. Each header is
@@ -959,16 +974,9 @@ FReply SCameraConsolePanel::OnCommitPoseClicked()
 		Store->RequestSetCameraIntrinsics(CameraNodeId, Intrinsics);
 	}
 
-	// Commit Pose is the panel's own "I'm done, save this" gesture, and (per the chip removal) there
-	// is otherwise no way to close the console at all -- closing here doubles as that affordance.
-	// Trade-off, disclosed rather than silent: committing repeatedly while iterating now requires
-	// reopening the console (via an outliner row) each time, since this always closes rather than
-	// only closing on some "final" click specifically.
-	if (ITheatreViewportService* ViewportService = GetTheatreViewportService())
-	{
-		//ViewportService->SetDockPanelOpen(FTheatreCameraConsoleModule::ConsoleDockPanelId, false);
-	}
-
+	// Commit Pose is purely the panel's "I'm done, save this" gesture -- it does NOT close the
+	// console (the header's own Hide button is the close affordance; see OnHideClicked), so
+	// iterating on a pose is repeated Commit-Pose clicks with the console staying open throughout.
 	return FReply::Handled();
 }
 
@@ -985,6 +993,28 @@ FSlateColor SCameraConsolePanel::GetAimReadoutColor() const
 {
 	const bool bTracking = State.IsValid() && State->bEnableLookAtTracking;
 	return FSlateColor(FTheatreAppStyle::Get().GetColor(bTracking ? "Theatre.Colours.Accent" : "Theatre.Colours.TextSecondary"));
+}
+
+FReply SCameraConsolePanel::OnHideClicked()
+{
+	// CLOSES the console -- unlike the Outliner/Timeline/Asset Library's Hide button, there is no
+	// minimized/restore chip to fall back into (BuildCameraConsolePanel registers this panel with
+	// bRegisterChip=false; it is opened exclusively from an outliner row). Reopening means picking
+	// the camera again.
+	//
+	// Just flips the dock panel closed; FTheatreCameraConsoleModule's WatchForConsoleClose ticker
+	// (already running since the console opened -- see BeginConsolePilot) detects the close on its
+	// next tick and un-pilots the camera + restores whatever Game View state preceded the console
+	// (see RestoreConsolePilot), so hitting this also exits Game Mode with no extra call needed here.
+	//
+	// The Id is hardcoded rather than referencing FTheatreCameraConsoleModule::ConsoleDockPanelId
+	// (which is private to that module) -- mirrors STheatreAssetLibrary::OnHideClicked's identical
+	// choice. Must stay in sync with ConsoleDockPanelId's value in TheatreCameraConsoleModule.cpp.
+	if (ITheatreViewportService* ViewportService = GetTheatreViewportService())
+	{
+		ViewportService->SetDockPanelOpen(FName(TEXT("TheatreCameraConsole")), false);
+	}
+	return FReply::Handled();
 }
 
 FReply SCameraConsolePanel::OnPickTargetClicked()
