@@ -43,17 +43,16 @@ private:
 	TSharedRef<SWindow> CreateRootWindow();
 	void OnWindowClosed(const TSharedRef<SWindow>& Window);
 
-	/** Register the built-in launcher chips (the W/E/R gizmo-mode radio group) on the chip dock. */
-	void RegisterBuiltInChips();
-
 	TSharedPtr<SWindow> RootWindow;
 	TSharedPtr<STheatreViewport> Viewport;
 
 	/**
 	 * The reusable edge-docked chip framework. It becomes the window content, wraps the viewport,
 	 * reserves a thin strip on each used edge for chips, and hosts panels that expand only into the
-	 * interior (so a panel can never cover a chip strip). The launcher registers the W/E/R mode
-	 * chips on it directly; the plugin registers the Outliner/Asset Library panels through the bus.
+	 * interior (so a panel can never cover a chip strip). The plugin registers the Outliner/Asset
+	 * Library/Timeline panels on it through the bus; the launcher no longer registers any chips of
+	 * its own (the former W/E/R gizmo-mode chips lived on the now-unused Left strip - gizmo mode is
+	 * still switchable via the W/E/R keys, which SEditorViewport binds independently of any chip).
 	 */
 	TSharedPtr<STheatreChipDock> ChipDock;
 

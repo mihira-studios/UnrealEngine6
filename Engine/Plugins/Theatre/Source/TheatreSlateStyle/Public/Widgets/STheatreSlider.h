@@ -49,6 +49,7 @@ public:
 		, _StepSize(1.f)
 		, _Width(220.f)
 		, _ValueBoxWidth(64.f)
+		, _InSliderColor(FTheatreAppStyle::Get().GetColor("Theatre.Colours.Accent"))
 		{
 		}
 		SLATE_ARGUMENT(FText, Label)
@@ -67,6 +68,8 @@ public:
 		SLATE_ARGUMENT(float, Width)
 		/** Width of the inline editable-value box next to the label. */
 		SLATE_ARGUMENT(float, ValueBoxWidth)
+		/** The Slider Color */
+		SLATE_ARGUMENT(FLinearColor, InSliderColor)
 		SLATE_EVENT(FOnValueChanged, OnValueChanged)
 	SLATE_END_ARGS()
 
@@ -89,4 +92,5 @@ private:
 	FOnValueChanged OnValueChanged;
 	TAttribute<float> MinValue;
 	TAttribute<float> MaxValue;
+	FLinearColor SliderColor;
 };

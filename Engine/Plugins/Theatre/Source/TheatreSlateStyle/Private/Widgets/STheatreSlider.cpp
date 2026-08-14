@@ -17,6 +17,7 @@ void STheatreSlider::Construct(const FArguments& InArgs)
 	OnValueChanged = InArgs._OnValueChanged;
 	MinValue = InArgs._MinValue;
 	MaxValue = InArgs._MaxValue;
+	SliderColor = InArgs._InSliderColor;
 
 	// Required for Tick() (the live MinValue/MaxValue push onto InnerSlider, see Tick() below) to run.
 	SetCanTick(true);
@@ -77,12 +78,14 @@ void STheatreSlider::Construct(const FArguments& InArgs)
 							SNew(SProgressBar)
 							.Style(&FTheatreAppStyle::Get().GetWidgetStyle<FProgressBarStyle>("Theatre.Slider.Track"))
 							.Percent_Lambda([this]() { return GetFillFraction(); })
+							.FillColorAndOpacity(SliderColor)
 						]
 					]
 					+ SOverlay::Slot()
 					[
 						SAssignNew(InnerSlider, SSlider)
 						.Style(&FTheatreAppStyle::Get().GetWidgetStyle<FSliderStyle>("Theatre.Slider"))
+						.SliderHandleColor(SliderColor)
 						// No indent: keeps the thumb's travel flush with the SProgressBar's fill edge
 						// above (SSlider indents the track by one thumb-width on each side by
 						// default, which would make the two disagree about where "100%" is). Known

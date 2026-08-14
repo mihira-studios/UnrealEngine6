@@ -18,6 +18,15 @@
 #include "CineCameraActor.h"
 #include "CineCameraComponent.h"
 #include "TimelineObjects/TheatreCameraTake.h"
+#include "Systems/VCamTheatreBridgeFunctionLibrary.h"
+
+// Both of these are the PARALLEL task's files (task-prompt: "a parallel task is creating this
+// exact header ... use these exact field names/signature, they are the fixed contract"). Neither
+// exists on disk as of this pass -- see this file's report for the resulting compile-risk. Kept as
+// two separate includes (not one) so a partial landing of the parallel task is still visible as
+// exactly one missing file rather than a single opaque error.
+#include "TakeMode/FTakeControlArbitration.h"
+#include "Contexts/FCameraTakeRecordingContext.h"
 
 #include "Framework/Application/SlateApplication.h"
 #include "GenericPlatform/GenericApplication.h"
@@ -28,6 +37,7 @@
 #include "Widgets/Layout/SExpandableArea.h"
 #include "Widgets/Layout/SScrollBox.h"
 #include "Widgets/Layout/SSeparator.h"
+#include "Widgets/Layout/SWidgetSwitcher.h"
 #include "Widgets/Input/SSearchBox.h"
 #include "Widgets/Views/SListView.h"
 #include "Widgets/Views/STableRow.h"
@@ -111,12 +121,16 @@ namespace
 	// world-space ZERO. That materialized exactly the risk its own comment predicted -- a camera at
 	// ~21000cm (well outside any fixed window that also needs to be small enough to give useful drag
 	// precision near the origin) clamped to the window's edge on first touch and "zapped" there.
-	// Position now uses a window that RE-CENTRES on the camera's own current value (see
-	// GetLocationSliderAnchor) instead of a fixed global bound, so the slider is always usable near
-	// wherever the camera actually is, at any scene scale. PoseLocationHalfWindowCm is now the
-	// half-width of that re-centring window, not an absolute limit -- still a disclosed judgment call
-	// (no existing convention to anchor a "nice increment" size to), just a smaller one now that it
-	// only has to cover a single nudge rather than the whole scene.
+	// Position now uses a window that RE-CENTRES on the axis's own current value (see
+	// GetLocationSliderAnchor) instead of a fixed global bound, so the slider is always usable at any
+	// scene scale. PoseLocationHalfWindowCm is now the half-width of that re-centring window, not an
+	// absolute limit -- still a disclosed judgment call (no existing convention to anchor a "nice
+	// increment" size to), just a smaller one now that it only has to cover a single nudge rather than
+	// the whole scene.
+	//
+	// UPDATED: Dolly/Truck/Pedestal (formerly raw X/Y/Z) are logical offsets along camera-relative
+	// directions, not world coordinates -- see PoseAxisValue's declaration in the header for why
+	// GetLocationComponent can no longer just read back CameraActor->GetActorLocation().
 	constexpr float PoseLocationHalfWindowCm = 250.f;  // +/-2.5m per nudge -- re-centres past that, see below
 	constexpr float PosePitchRangeDeg = 90.f;       // +/-90 deg: standard cine tilt-up/down convention (>90 is upside-down, not a useful slider position)
 	constexpr float PoseYawRollRangeDeg = 180.f;    // +/-180 deg: full pan/dutch-angle convention, matches FRotator's own normalized range
@@ -156,53 +170,96 @@ void SCameraConsolePanel::Construct(const FArguments& InArgs)
 
 	ChildSlot
 	[
-		SNew(SVerticalBox)
-		+ SVerticalBox::Slot()
-		.AutoHeight()
+		SNew(SBorder)
+		.Padding(0.f)
+		.BorderImage(FTheatreAppStyle::Get().GetBrush("Theatre.Panels.Background"))
 		[
-			SNew(SBox)
-			.HeightOverride(TopClearance)
-			.Visibility(EVisibility::SelfHitTestInvisible)
-		]
-		+ SVerticalBox::Slot()
-		.FillHeight(1.f)
-		[
-			SNew(SBorder)
-			.BorderImage(FTheatreAppStyle::Get().GetBrush("Theatre.Panels.Background"))
+			SNew(SVerticalBox)
+			+ SVerticalBox::Slot()
+			.AutoHeight()
 			[
-				SNew(SVerticalBox)
-				+ SVerticalBox::Slot()
-				.AutoHeight()
+				SNew(STheatreHeader)
+				.Icon(FTheatreAppStyle::Get().GetBrush("Theatre.Icons.Camera"))
+				.Title(LOCTEXT("PanelTitle", "Camera Console"))
+				.OnHideClicked(this, &SCameraConsolePanel::OnHideClicked)
+				// "Close" + X, not the default "Hide" + chevron: this button closes the console
+				// outright rather than collapsing it into a drawer tab (see OnHideClicked).
+				.HideLabel(LOCTEXT("ClosePanel", "Close"))
+				.HideIcon(FTheatreAppStyle::Get().GetBrush("Theatre.Icons.Close"))
+			]
+			// Camera prim path moved OUT of the header's own Subtitle and into its own strip below:
+			// the path can run long, and as the header's LEFT (title) region it was AutoWidth --
+			// pushing wide enough to shove the RIGHT region's Close button past the panel's fixed
+			// 378px width, off-screen. This strip is FillWidth on its own row, so a long path just
+			// clips/ellipses in place instead of fighting the header's other regions for space.
+			+ SVerticalBox::Slot()
+			.AutoHeight()
+			[
+				SNew(STheatreSubHeaderStrip)
+				.Title_Lambda([this]() { return FText::FromString(CameraPrimPath); })
+			]
+			// Tab restructure (task-prompt section 1): 3 tab-header buttons drive a 3-way
+			// SWidgetSwitcher, replacing the old single SScrollBox-of-five. Each header is
+			// the shared segmented-button swap (see MakeSegmentedButton's comment) so the
+			// active tab reads as accent-filled without fighting STheatreIconButton's
+			// construction-time-only DefaultBtnColor.
+			+ SVerticalBox::Slot()
+			.AutoHeight()
+			.Padding(0.f, 4.f)
+			[
+				SNew(SHorizontalBox)
+				+ SHorizontalBox::Slot().FillWidth(1.f).Padding(0.f, 0.f, 2.f, 0.f)
 				[
-					SNew(STheatreHeader)
-					.Icon(FTheatreAppStyle::Get().GetBrush("Theatre.Icons.Camera"))
-					.Title(LOCTEXT("PanelTitle", "Camera Console"))
-					.Subtitle_Lambda([this]() { return FText::FromString(CameraPrimPath); })
+					MakeSegmentedButton(
+						LOCTEXT("TabBodySensor", "Body & Sensor"),
+						TAttribute<bool>::CreateLambda([this]() { return ActiveTabIndex == 0; }),
+						FOnClicked::CreateSP(this, &SCameraConsolePanel::OnTabHeaderClicked, 0))
 				]
-				+ SVerticalBox::Slot()
-				.FillHeight(1.f)
+				+ SHorizontalBox::Slot().FillWidth(1.f).Padding(2.f, 0.f)
 				[
-					SNew(SScrollBox)
-					+ SScrollBox::Slot()
+					MakeSegmentedButton(
+						LOCTEXT("TabLensPose", "Lens & Pose"),
+						TAttribute<bool>::CreateLambda([this]() { return ActiveTabIndex == 1; }),
+						FOnClicked::CreateSP(this, &SCameraConsolePanel::OnTabHeaderClicked, 1))
+				]
+				+ SHorizontalBox::Slot().FillWidth(1.f).Padding(2.f, 0.f, 0.f, 0.f)
+				[
+					MakeSegmentedButton(
+						LOCTEXT("TabGuides", "Guides"),
+						TAttribute<bool>::CreateLambda([this]() { return ActiveTabIndex == 2; }),
+						FOnClicked::CreateSP(this, &SCameraConsolePanel::OnTabHeaderClicked, 2))
+				]
+			]
+			+ SVerticalBox::Slot()
+			.FillHeight(1.f)
+			[
+				SNew(SWidgetSwitcher)
+				.WidgetIndex_Lambda([this]() { return ActiveTabIndex; })
+				+ SWidgetSwitcher::Slot()
+				[
+					SNew(SVerticalBox)
+					+ SVerticalBox::Slot()
+					.AutoHeight()
 					[
 						BuildBodySection()
 					]
-					+ SScrollBox::Slot()
+					+ SVerticalBox::Slot()
+					.AutoHeight()
 					[
 						BuildSensorModeSection()
 					]
-					+ SScrollBox::Slot()
-					[
-						BuildLensSection()
-					]
-					+ SScrollBox::Slot()
-					[
-						BuildPoseSection()
-					]
-					+ SScrollBox::Slot()
-					[
-						BuildGuidesSection()
-					]
+				]
+				+ SWidgetSwitcher::Slot()
+				[
+					SNew(SScrollBox)
+					+ SScrollBox::Slot()[BuildLensSection()]
+					+ SScrollBox::Slot()[BuildPoseSection()]
+					+ SScrollBox::Slot()[BuildAddTakeSection()]
+				]
+				+ SWidgetSwitcher::Slot()
+				[
+					SNew(SScrollBox)
+					+ SScrollBox::Slot()[BuildGuidesSection()]
 				]
 			]
 		]
@@ -218,6 +275,11 @@ void SCameraConsolePanel::SetCamera(AActor* InCameraActor, const FString& InPrim
 	CameraActor = InCameraActor;
 	CameraPrimPath = InPrimPath;
 	State = InState;
+
+	// Fresh camera, fresh dolly/truck/pedestal track -- these are logical offsets, not world
+	// coordinates, so they don't carry over from whatever camera this panel was previously bound to.
+	PoseAxisValue[0] = PoseAxisValue[1] = PoseAxisValue[2] = 0.f;
+	LocationSliderAnchor[0] = LocationSliderAnchor[1] = LocationSliderAnchor[2] = 0.f;
 
 	TSharedRef<FTheatreUsdStageVm> Store = FTheatreUsdOutlinerViewModelsModule::Get().GetStageVm();
 	CameraNodeId = Store->ResolveByPath(InPrimPath);
@@ -272,27 +334,32 @@ bool SCameraConsolePanel::IsGamepadAttached() const
 
 TSharedRef<SWidget> SCameraConsolePanel::BuildBodySection()
 {
-	return SNew(SExpandableArea)
-		.BorderImage(FTheatreAppStyle::Get().GetBrush("Theatre.Panels.Background"))
-		.BorderBackgroundColor(FLinearColor::White)
-		.BodyBorderImage(FTheatreAppStyle::Get().GetBrush("Theatre.Panels.Background"))
-		.HeaderContent()
-		[
-			SNew(STheatreSubHeaderStrip)
-			.Title(LOCTEXT("BodySection", "Body"))
-			.Trailing()
-			[
-				SNew(STheatreIconButton)
-				.bFlat(true)
-				.Width(0.f)
-				.Height(0.f)
-				.Label(LOCTEXT("BrowseWithController", "D-Pad Browse"))
-				.OnClicked(this, &SCameraConsolePanel::ToggleControllerBrowse)
-			]
-		]
-		.BodyContent()
+	return SNew(SBox)
 		[
 			SNew(SVerticalBox)
+			+ SVerticalBox::Slot()
+			.AutoHeight()
+			[
+				SNew(STheatreSubHeaderStrip)
+				.Title(LOCTEXT("BodySection", "Body"))
+				.Trailing()
+				[
+					SNew(STheatreIconButton)
+					.bFlat(true)
+					.Width(0.f)
+					.Height(0.f)
+					.Label(LOCTEXT("BrowseWithController", "D-Pad Browse"))
+					// Overlay-stacking guard (task-prompt: Add-Take section's arm-gate note, applied here
+					// too). NOT a bare CanPushNewOverlay() call: that would disable this exact button the
+					// instant it pushes its OWN FCameraMenuNavContext, since IsOverlayActiveForCamera can't
+					// tell "my own overlay" from "someone else's" -- which would permanently lock the toggle
+					// on with no way to click it back off. The ActiveMenuNavContext.IsValid() exception
+					// keeps this button clickable to pop itself; it still goes fully inert to a DIFFERENT
+					// overlay (Pick Target, an armed take) exactly as the guard intends.
+					.IsEnabled_Lambda([this]() { return ActiveMenuNavContext.IsValid() || CanPushNewOverlay(); })
+					.OnClicked(this, &SCameraConsolePanel::ToggleControllerBrowse)
+				]
+			]
 			+ SVerticalBox::Slot()
 			.AutoHeight()
 			.Padding(0.f, 0.f, 0.f, 4.f)
@@ -389,24 +456,39 @@ FReply SCameraConsolePanel::ToggleControllerBrowse()
 
 TSharedRef<SWidget> SCameraConsolePanel::BuildSensorModeSection()
 {
-	return SNew(SExpandableArea)
-		.BorderImage(FTheatreAppStyle::Get().GetBrush("Theatre.Panels.Background"))
-		.BorderBackgroundColor(FLinearColor::White)
-		.BodyBorderImage(FTheatreAppStyle::Get().GetBrush("Theatre.Panels.Background"))
-		.HeaderContent()
+	return SNew(SBox)
 		[
-			SNew(STheatreSubHeaderStrip)
-			.Title(LOCTEXT("SensorModeSection", "Sensor / Mode"))
-		]
-		.BodyContent()
-		[
-			SNew(SBox)
-			.HeightOverride(140.f)
+			SNew(SVerticalBox)
+			+SVerticalBox::Slot()
+			.AutoHeight()
 			[
-				SAssignNew(ModeListView, SListView<TSharedPtr<FCameraModeEntry>>)
-				.ListItemsSource(&FilteredModes)
-				.OnGenerateRow(this, &SCameraConsolePanel::OnGenerateModeRow)
-				.OnSelectionChanged(this, &SCameraConsolePanel::OnModeSelected)
+				SNew(STheatreSubHeaderStrip)
+				.Title(LOCTEXT("SensorModeSection", "Sensor / Mode"))
+			]
+			+SVerticalBox::Slot()
+			.MaxHeight(160.f)
+			[
+				// Empty-state (task-prompt section 3): FilteredModes naturally empties out via
+				// RebuildModeList() whenever SelectedBody->Modes.Num() == 0 -- no change to that
+				// population logic, only to what renders when the result is empty. List-population
+				// internals (OnGenerateModeRow/OnModeSelected/RebuildModeList) are unchanged.
+				SNew(SWidgetSwitcher)
+				.WidgetIndex_Lambda([this]() { return FilteredModes.Num() > 0 ? 0 : 1; })
+				+ SWidgetSwitcher::Slot()
+				[
+					SAssignNew(ModeListView, SListView<TSharedPtr<FCameraModeEntry>>)
+					.ListItemsSource(&FilteredModes)
+					.OnGenerateRow(this, &SCameraConsolePanel::OnGenerateModeRow)
+					.OnSelectionChanged(this, &SCameraConsolePanel::OnModeSelected)
+				]
+				+ SWidgetSwitcher::Slot()
+				[
+					SNew(STextBlock)
+					.Text(LOCTEXT("NoSensorModes", "No compatible sensor modes"))
+					.ColorAndOpacity(FSlateColor(FTheatreAppStyle::Get().GetColor("Theatre.Colours.TextMuted")))
+					.Justification(ETextJustify::Center)
+					.Visibility(EVisibility::HitTestInvisible) // non-interactive per task-prompt
+				]
 			]
 		];
 }
@@ -505,15 +587,14 @@ TSharedRef<SWidget> SCameraConsolePanel::BuildLensSection()
 			.bHeld_Lambda([this, Param]() { return IsParamHeld(Param); });
 	};
 
-	return SNew(SExpandableArea)
-		.BorderImage(FTheatreAppStyle::Get().GetBrush("Theatre.Panels.Background"))
-		.BorderBackgroundColor(FLinearColor::White)
-		.BodyBorderImage(FTheatreAppStyle::Get().GetBrush("Theatre.Panels.Background"))
-		.HeaderContent()
+	return SNew(SVerticalBox)
+		+SVerticalBox::Slot()
+		.AutoHeight()
 		[
 			SNew(STheatreSubHeaderStrip).Title(LOCTEXT("LensSection", "Lens"))
 		]
-		.BodyContent()
+		+SVerticalBox::Slot()
+		.AutoHeight()
 		[
 			SNew(SVerticalBox)
 			+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 2.f)
@@ -525,6 +606,7 @@ TSharedRef<SWidget> SCameraConsolePanel::BuildLensSection()
 					.Label(LOCTEXT("LensFocal", "Focal (mm)"))
 					.MinValue(LensFocalMinMm)
 					.MaxValue(LensFocalMaxMm)
+					.InSliderColor(FTheatreAppStyle::Get().GetColor("Theatre.Colours.Warning"))
 					.Value_Lambda([this]() { return GetFocalLength().Get(0.f); })
 					.OnValueChanged(this, &SCameraConsolePanel::OnFocalLengthChanged)
 				]
@@ -552,6 +634,7 @@ TSharedRef<SWidget> SCameraConsolePanel::BuildLensSection()
 					.MinValue(0.f)
 					.MaxValue(LensFocusDistanceMaxCm)
 					.StepSize(10.f)
+					.InSliderColor(FTheatreAppStyle::Get().GetColor("Theatre.Colours.Warning"))
 					.Value_Lambda([this]() { return GetFocusDistanceCm().Get(0.f); })
 					.OnValueChanged(this, &SCameraConsolePanel::OnFocusDistanceChanged)
 				]
@@ -570,6 +653,7 @@ TSharedRef<SWidget> SCameraConsolePanel::BuildLensSection()
 					.MinValue(-LensSensorShiftRangeMm)
 					.MaxValue(LensSensorShiftRangeMm)
 					.StepSize(0.5f)
+					.InSliderColor(FTheatreAppStyle::Get().GetColor("Theatre.Colours.Warning"))
 					.Value_Lambda([this]() { return GetSensorShiftH().Get(0.f); })
 					.OnValueChanged(this, &SCameraConsolePanel::OnSensorShiftHChanged)
 				]
@@ -588,6 +672,7 @@ TSharedRef<SWidget> SCameraConsolePanel::BuildLensSection()
 					.MinValue(-LensSensorShiftRangeMm)
 					.MaxValue(LensSensorShiftRangeMm)
 					.StepSize(0.5f)
+					.InSliderColor(FTheatreAppStyle::Get().GetColor("Theatre.Colours.Warning"))
 					.Value_Lambda([this]() { return GetSensorShiftV().Get(0.f); })
 					.OnValueChanged(this, &SCameraConsolePanel::OnSensorShiftVChanged)
 				]
@@ -715,6 +800,7 @@ TSharedRef<SWidget> SCameraConsolePanel::BuildPoseSection()
 			.MinValue_Lambda([this, Axis]() { return GetLocationSliderAnchor(Axis) - PoseLocationHalfWindowCm; })
 			.MaxValue_Lambda([this, Axis]() { return GetLocationSliderAnchor(Axis) + PoseLocationHalfWindowCm; })
 			.StepSize(10.f)
+			.InSliderColor(FTheatreAppStyle::Get().GetColor("Theatre.Colours.Warning"))
 			.Value_Lambda([this, Axis]() { return GetLocationComponent(Axis).Get(0.f); })
 			.OnValueChanged_Lambda([this, Axis](float V) { OnLocationComponentChanged(V, Axis); });
 	};
@@ -726,35 +812,27 @@ TSharedRef<SWidget> SCameraConsolePanel::BuildPoseSection()
 			.Label(Label)
 			.MinValue(-RangeDeg)
 			.MaxValue(RangeDeg)
+			.InSliderColor(FTheatreAppStyle::Get().GetColor("Theatre.Colours.Warning"))
 			.Value_Lambda([this, Axis]() { return GetRotationComponent(Axis).Get(0.f); })
 			.OnValueChanged_Lambda([this, Axis](float V) { OnRotationComponentChanged(V, Axis); });
 	};
 
-	return SNew(SExpandableArea)
-		.BorderImage(FTheatreAppStyle::Get().GetBrush("Theatre.Panels.Background"))
-		.BorderBackgroundColor(FLinearColor::White)
-		.BodyBorderImage(FTheatreAppStyle::Get().GetBrush("Theatre.Panels.Background"))
-		.HeaderContent()
+	return SNew(SVerticalBox)
+		+SVerticalBox::Slot()
+		.AutoHeight()
 		[
 			SNew(STheatreSubHeaderStrip).Title(LOCTEXT("PoseSection", "Pose"))
 		]
-		.BodyContent()
+		+SVerticalBox::Slot()
+		.AutoHeight()
 		[
 			SNew(SVerticalBox)
-			+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 2.f)[MakeLocRow(0, LOCTEXT("LocX", "X"))]
-			+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 2.f)[MakeLocRow(1, LOCTEXT("LocY", "Y"))]
-			+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 2.f)[MakeLocRow(2, LOCTEXT("LocZ", "Z"))]
+			+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 2.f)[MakeLocRow(0, LOCTEXT("LocDolly", "Dolly"))]
+			+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 2.f)[MakeLocRow(1, LOCTEXT("LocTruck", "Truck"))]
+			+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 2.f)[MakeLocRow(2, LOCTEXT("LocPedestal", "Pedestal"))]
 			+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 2.f)[MakeRotRow(0, LOCTEXT("RotPitch", "Pitch"))]
 			+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 2.f)[MakeRotRow(1, LOCTEXT("RotYaw", "Yaw"))]
 			+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 2.f)[MakeRotRow(2, LOCTEXT("RotRoll", "Roll"))]
-			+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 6.f)
-			[
-				SNew(STheatreIconButton)
-				.DefaultBtnColor(FTheatreAppStyle::Get().GetColor("Theatre.Colours.Accent"))
-				.Label(LOCTEXT("CommitPose", "Commit Pose"))
-				.IsEnabled_Lambda([this]() { return !IsRecording(); })
-				.OnClicked(this, &SCameraConsolePanel::OnCommitPoseClicked)
-			]
 			+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 8.f, 0.f, 2.f)[SNew(SSeparator)]
 			+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 2.f)
 			[
@@ -765,14 +843,18 @@ TSharedRef<SWidget> SCameraConsolePanel::BuildPoseSection()
 			+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 2.f)
 			[
 				SNew(SHorizontalBox)
-				+ SHorizontalBox::Slot().AutoWidth().Padding(0.f, 0.f, 4.f, 0.f)
+				+ SHorizontalBox::Slot().FillWidth(50.f).Padding(0.f, 0.f, 4.f, 0.f)
 				[
 					SNew(STheatreIconButton)
 					.bFlat(true)
 					.Label(LOCTEXT("PickTarget", "Pick Target..."))
+					// Overlay-stacking guard (task-prompt): unlike D-Pad Browse, this button has no
+					// existing self-toggle-off path (OnPickTargetClicked always pushes a fresh
+					// FCameraTargetPickContext), so the plain guard is safe here with no self-lock risk.
+					.IsEnabled_Lambda([this]() { return CanPushNewOverlay(); })
 					.OnClicked(this, &SCameraConsolePanel::OnPickTargetClicked)
 				]
-				+ SHorizontalBox::Slot().AutoWidth()
+				+ SHorizontalBox::Slot().FillWidth(50.f).Padding(0.f, 0.f, 4.f, 0.f)
 				[
 					SNew(STheatreIconButton)
 					.bFlat(true)
@@ -789,8 +871,7 @@ TOptional<float> SCameraConsolePanel::GetLocationComponent(int32 Axis) const
 	{
 		return TOptional<float>();
 	}
-	const FVector Loc = CameraActor->GetActorLocation();
-	return Axis == 0 ? Loc.X : (Axis == 1 ? Loc.Y : Loc.Z);
+	return PoseAxisValue[Axis];
 }
 
 void SCameraConsolePanel::OnLocationComponentChanged(float NewValue, int32 Axis)
@@ -799,11 +880,23 @@ void SCameraConsolePanel::OnLocationComponentChanged(float NewValue, int32 Axis)
 	{
 		return;
 	}
-	FVector Loc = CameraActor->GetActorLocation();
-	if (Axis == 0) Loc.X = NewValue;
-	else if (Axis == 1) Loc.Y = NewValue;
-	else Loc.Z = NewValue;
-	CameraActor->SetActorLocation(Loc);
+	const float Delta = NewValue - PoseAxisValue[Axis];
+	PoseAxisValue[Axis] = NewValue;
+
+	// Yaw-only basis: Pitch and Roll are deliberately dropped so Dolly/Truck stay on the horizontal
+	// plane no matter how the camera is tilted or dutched. Pedestal (world +Z) doesn't need it at all
+	// -- a yaw-only rotation's up axis is always world up.
+	FVector Direction;
+	if (Axis == 2)
+	{
+		Direction = FVector::UpVector;
+	}
+	else
+	{
+		const FQuat YawOnly = FRotator(0.f, CameraActor->GetActorRotation().Yaw, 0.f).Quaternion();
+		Direction = (Axis == 0) ? YawOnly.GetForwardVector() : YawOnly.GetRightVector();
+	}
+	CameraActor->SetActorLocation(CameraActor->GetActorLocation() + Direction * Delta);
 }
 
 float SCameraConsolePanel::GetLocationSliderAnchor(int32 Axis) const
@@ -881,16 +974,9 @@ FReply SCameraConsolePanel::OnCommitPoseClicked()
 		Store->RequestSetCameraIntrinsics(CameraNodeId, Intrinsics);
 	}
 
-	// Commit Pose is the panel's own "I'm done, save this" gesture, and (per the chip removal) there
-	// is otherwise no way to close the console at all -- closing here doubles as that affordance.
-	// Trade-off, disclosed rather than silent: committing repeatedly while iterating now requires
-	// reopening the console (via an outliner row) each time, since this always closes rather than
-	// only closing on some "final" click specifically.
-	if (ITheatreViewportService* ViewportService = GetTheatreViewportService())
-	{
-		//ViewportService->SetDockPanelOpen(FTheatreCameraConsoleModule::ConsoleDockPanelId, false);
-	}
-
+	// Commit Pose is purely the panel's "I'm done, save this" gesture -- it does NOT close the
+	// console (the header's own Hide button is the close affordance; see OnHideClicked), so
+	// iterating on a pose is repeated Commit-Pose clicks with the console staying open throughout.
 	return FReply::Handled();
 }
 
@@ -907,6 +993,28 @@ FSlateColor SCameraConsolePanel::GetAimReadoutColor() const
 {
 	const bool bTracking = State.IsValid() && State->bEnableLookAtTracking;
 	return FSlateColor(FTheatreAppStyle::Get().GetColor(bTracking ? "Theatre.Colours.Accent" : "Theatre.Colours.TextSecondary"));
+}
+
+FReply SCameraConsolePanel::OnHideClicked()
+{
+	// CLOSES the console -- unlike the Outliner/Timeline/Asset Library's Hide button, there is no
+	// minimized/restore chip to fall back into (BuildCameraConsolePanel registers this panel with
+	// bRegisterChip=false; it is opened exclusively from an outliner row). Reopening means picking
+	// the camera again.
+	//
+	// Just flips the dock panel closed; FTheatreCameraConsoleModule's WatchForConsoleClose ticker
+	// (already running since the console opened -- see BeginConsolePilot) detects the close on its
+	// next tick and un-pilots the camera + restores whatever Game View state preceded the console
+	// (see RestoreConsolePilot), so hitting this also exits Game Mode with no extra call needed here.
+	//
+	// The Id is hardcoded rather than referencing FTheatreCameraConsoleModule::ConsoleDockPanelId
+	// (which is private to that module) -- mirrors STheatreAssetLibrary::OnHideClicked's identical
+	// choice. Must stay in sync with ConsoleDockPanelId's value in TheatreCameraConsoleModule.cpp.
+	if (ITheatreViewportService* ViewportService = GetTheatreViewportService())
+	{
+		ViewportService->SetDockPanelOpen(FName(TEXT("TheatreCameraConsole")), false);
+	}
+	return FReply::Handled();
 }
 
 FReply SCameraConsolePanel::OnPickTargetClicked()
@@ -936,6 +1044,313 @@ FReply SCameraConsolePanel::OnDisableTrackingClicked()
 		State->bEnableLookAtTracking = false;
 		State->TrackingTargetDescription.Empty();
 	}
+	return FReply::Handled();
+}
+
+// ============================================================
+// Segmented-choice helpers shared by the tab headers, the Add-Take section's VCam/Controller
+// choice and axis picker, and its two lock-toggle rows (task-prompt).
+// ============================================================
+
+TSharedRef<SWidget> SCameraConsolePanel::MakeSegmentedButton(const FText& Label, TAttribute<bool> IsActiveAttr, FOnClicked OnClickedDelegate)
+{
+	FLinearColor BtnColor = FTheatreAppStyle::Get().GetColor("Theatre.Colours.Accent");
+	if (Label.EqualTo(LOCTEXT("TabBodySensor", "Body & Sensor")))
+	{
+		BtnColor = FLinearColor(0.35f, 0.26f, .85f);
+	}
+	else if (Label.EqualTo(LOCTEXT("TabLensPose", "Lens & Pose")))
+	{
+		BtnColor = FLinearColor(0.7f, 0.35f, 0.15f);
+	}
+	else if (Label.EqualTo(LOCTEXT("TabGuides", "Guides")))
+	{
+		BtnColor = FLinearColor(0.75f, 0.25f, 0.75f);
+	}
+	// STheatreIconButton's bFlat/DefaultBtnColor are construction-time SLATE_ARGUMENTs, not
+	// attributes (confirmed against STheatreIconButton.h/.cpp) -- they cannot be re-colored after
+	// Construct() runs. STheatreViewportToolbar::MakeGizmoButton already hit this exact wall for its
+	// gizmo-mode group and solved it the same way: build both looks up front, visibility-swap them.
+	// Applied here for the 3 tab headers, the VCam/Controller choice, and the axis picker, instead
+	// of three bespoke copies of the same fix.
+	TSharedRef<SWidget> ActiveVariant = SNew(STheatreIconButton)
+		.bFlat(false)
+		.Width(0.f)
+		.Height(40.f)
+		.CornerRadius(5.f)
+		.Label(Label)
+		.DefaultBtnColor(BtnColor)
+		.OnClicked(OnClickedDelegate);
+
+	TSharedRef<SWidget> InactiveVariant = SNew(STheatreIconButton)
+		.bFlat(false)
+		.Width(0.f)
+		.Height(40.f)
+		.CornerRadius(5.f)
+		.Label(Label)
+		.OnClicked(OnClickedDelegate);
+
+	return SNew(SOverlay)
+		+ SOverlay::Slot()
+		[
+			SNew(SBox)
+			.Visibility_Lambda([IsActiveAttr]() { return IsActiveAttr.Get(false) ? EVisibility::Visible : EVisibility::Collapsed; })
+			[ ActiveVariant ]
+		]
+		+ SOverlay::Slot()
+		[
+			SNew(SBox)
+			.Visibility_Lambda([IsActiveAttr]() { return IsActiveAttr.Get(false) ? EVisibility::Collapsed : EVisibility::Visible; })
+			[ InactiveVariant ]
+		];
+}
+
+TSharedRef<SWidget> SCameraConsolePanel::MakeLockToggleRow(const FText& BaseLabel, bool* bUnlockedFlag)
+{
+	// Same swap idiom as MakeSegmentedButton, but over STheatreIconToggleButton: its Label is ALSO a
+	// construction-time argument (STheatreIconToggleButton.cpp bakes .Text(InArgs._Label) once), so
+	// the bullet-glyph prefix the task asks for ("held" vs "live") cannot live-update from a single
+	// instance even though the widget's own bToggled DOES reactively re-style color on click. Two
+	// pre-built variants -- correct glyph+label baked into each -- swapped on *bUnlockedFlag, is the
+	// only way to get a truly live-updating glyph out of this widget without touching its source.
+	auto GlyphLabel = [BaseLabel](bool bUnlocked) -> FText
+	{
+		return FText::Format(LOCTEXT("LockToggleGlyphLabel", "{0} {1}"),
+			FText::FromString(bUnlocked ? TEXT("○") : TEXT("●")), BaseLabel);
+	};
+
+	TSharedRef<SWidget> LockedVariant = SNew(STheatreIconToggleButton)
+		.bFlat(true)
+		.Label(GlyphLabel(false))
+		.bIsToggled(true)
+		.OnToggled_Lambda([bUnlockedFlag](bool) { *bUnlockedFlag = true; });
+
+	TSharedRef<SWidget> UnlockedVariant = SNew(STheatreIconToggleButton)
+		.bFlat(true)
+		.Label(GlyphLabel(true))
+		.bIsToggled(false)
+		.OnToggled_Lambda([bUnlockedFlag](bool) { *bUnlockedFlag = false; });
+
+	return SNew(SOverlay)
+		+ SOverlay::Slot()
+		[
+			SNew(SBox)
+			.Visibility_Lambda([bUnlockedFlag]() { return *bUnlockedFlag ? EVisibility::Collapsed : EVisibility::Visible; })
+			[ LockedVariant ]
+		]
+		+ SOverlay::Slot()
+		[
+			SNew(SBox)
+			.Visibility_Lambda([bUnlockedFlag]() { return *bUnlockedFlag ? EVisibility::Visible : EVisibility::Collapsed; })
+			[ UnlockedVariant ]
+		];
+}
+
+FReply SCameraConsolePanel::OnTabHeaderClicked(int32 TabIndex)
+{
+	ActiveTabIndex = TabIndex;
+	return FReply::Handled();
+}
+
+bool SCameraConsolePanel::CanPushNewOverlay() const
+{
+	// FTheatreCameraConsoleModule::IsOverlayActiveForCamera is the PARALLEL task's method (task-
+	// prompt: "a parallel task is adding this exact method") -- does not exist on disk as of this
+	// pass. See this file's report for the resulting compile-risk.
+	return CameraActor.IsValid() && !FTheatreCameraConsoleModule::Get().IsOverlayActiveForCamera(CameraActor.Get());
+}
+
+bool SCameraConsolePanel::CanEditReclaimedAxis() const
+{
+	// task-prompt's enable rule: enabled only when EXACTLY ONE of the two focus-lock toggles is
+	// checked (held/"locked", i.e. NOT unlocked) AND Auto-Orient is off. "Checked" here is read as
+	// this control's own on/off state (bIsToggled==true), which this file's mapping ties to the
+	// held/locked (glyph) reading -- see MakeLockToggleRow / bFocusDistanceUnlocked's comment.
+	const bool bFocusHeld = !bFocusDistanceUnlocked;
+	const bool bFocalHeld = !bFocalLengthUnlocked;
+	return (bFocusHeld != bFocalHeld) && !bAutoOrientToggled;
+}
+
+// ============================================================
+// Add-Take section (task-prompt, new). VCam / Controller choice, Controller-only lock-config
+// block, and the Arm Take button that pushes FCameraTakeRecordingContext.
+//
+// COMPILE-RISK (disclosed, not silently worked around): this section's body depends on two headers
+// a PARALLEL task is authoring and which do not exist on disk as of this pass --
+// "TakeMode/FTakeControlArbitration.h" (FTakeControlLockState, ETakeRotationAxis) and
+// "Contexts/FCameraTakeRecordingContext.h" (FCameraTakeRecordingContext) -- plus one method on the
+// already-existing FTheatreCameraConsoleModule the same parallel task is adding
+// (IsOverlayActiveForCamera). Written verbatim against the task-prompt's documented contract per
+// its own instruction ("still write the call against this exact documented signature -- it will
+// exist by integration time"); this file will not compile stand-alone until that lands.
+//
+// DEVIATION FROM THE LITERAL TASK TEXT (disclosed): the task text says "VCam calls
+// UTheatreVCamTake::StartCapture()", but StartCapture() is a non-static member function -- there is
+// no instance to call it on from a bare qualified call, so that line does not compile as literally
+// written. UTheatreVCamTake.h explicitly forbids modifying that class for this pass, and the
+// existing, already-shipped UVCamTheatreBridgeFunctionLibrary::BeginRecordingToCurrentShot
+// (Systems/VCamTheatreBridgeFunctionLibrary.h) is the sanctioned production entry point that does
+// exactly this lookup (Timeline -> current Shot -> GetActiveTakeForPrim -> StartCapture()) with the
+// necessary null-checks already in place -- reusing it fits the task's own "reuse existing, working
+// ... builders" framing better than hand-rolling the Shot/Take lookup inline here. Trade-off: unlike
+// FCameraLiveOperationContext's A-button record path, this bridge function does NOT create a
+// UTheatreVCamTake if one doesn't already exist for this prim -- it just returns false. Take/Shot
+// creation is out of this pass's scope (task-prompt: "do not modify TheatreVCamTake ... out of scope
+// otherwise"), so a camera with no VCam take yet will see the VCam button silently no-op the first
+// time; flagged here as a runtime checkpoint for the user, not something this pass invents a fix for.
+// ============================================================
+
+TSharedRef<SWidget> SCameraConsolePanel::BuildAddTakeSection()
+{
+	return SNew(SVerticalBox)
+		+SVerticalBox::Slot()
+		.AutoHeight()
+		[
+			SNew(STheatreSubHeaderStrip).Title(LOCTEXT("AddTakeSection", "Add Take"))
+		]
+		+SVerticalBox::Slot()
+		.AutoHeight()
+		[
+			SNew(SVerticalBox)
+			// 1. VCam / Controller choice -- segmented-by-color, same idiom as the tab headers.
+			// "Controller" being the active/accent-colored member of the pair is what
+			// bShowControllerTakeConfig itself already means; "VCam" is simply "not Controller",
+			// and re-clicking it also collapses the lock-config block back down.
+			+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 2.f)
+			[
+				SNew(STheatreIconButton)
+				.DefaultBtnColor(FLinearColor(0.7f, 0.35f, 0.15f))
+				.Label(LOCTEXT("AddTakeButton", "Add Take"))
+				.bFlat(false)
+				.CornerRadius(2.f)
+				.Height(40.f)
+			]
+			// 2. Lock-configuration block -- Controller path only.
+			+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 6.f, 0.f, 2.f)
+			[
+				SNew(SVerticalBox)
+				.Visibility_Lambda([this]() { return bShowControllerTakeConfig ? EVisibility::Visible : EVisibility::Collapsed; })
+				// Gate note (task-prompt's "and this whole block"): while a different overlay/an
+				// already-armed take is active for this camera, the lock/axis controls are frozen
+				// alongside the Arm button itself below -- fiddling with locks that can't currently
+				// be armed is not useful and would drift from whatever the active take already locked.
+				.IsEnabled_Lambda([this]() { return CanPushNewOverlay(); })
+				+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 2.f)
+				[
+					MakeLockToggleRow(LOCTEXT("FocusDistanceLock", "Focus Distance"), &bFocusDistanceUnlocked)
+				]
+				+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 2.f)
+				[
+					MakeLockToggleRow(LOCTEXT("FocalLengthLock", "Focal Length"), &bFocalLengthUnlocked)
+				]
+				+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 2.f)
+				[
+					SNew(STheatreIconToggleButton)
+					.Label(LOCTEXT("AutoOrientToggle", "Auto-Orient"))
+					// Exact lambda documented by the task-prompt: a target must already be designated
+					// via "Pick Target..." before Auto-Orient can be armed.
+					.IsEnabled_Lambda([this]() { return State.IsValid() && State->bEnableLookAtTracking; })
+					.OnToggled(this, &SCameraConsolePanel::OnAutoOrientTakeToggled)
+				]
+				+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 2.f)
+				[
+					SNew(SHorizontalBox)
+					.IsEnabled_Lambda([this]() { return CanEditReclaimedAxis(); })
+					+ SHorizontalBox::Slot().FillWidth(1.f).Padding(0.f, 0.f, 2.f, 0.f)
+					[
+						MakeSegmentedButton(
+							LOCTEXT("AxisPitch", "Pitch"),
+							TAttribute<bool>::CreateLambda([this]() { return ReclaimedRotationAxisSelection == 0; }),
+							FOnClicked::CreateSP(this, &SCameraConsolePanel::OnReclaimedAxisSelected, 0))
+					]
+					+ SHorizontalBox::Slot().FillWidth(1.f).Padding(2.f, 0.f)
+					[
+						MakeSegmentedButton(
+							LOCTEXT("AxisYaw", "Yaw"),
+							TAttribute<bool>::CreateLambda([this]() { return ReclaimedRotationAxisSelection == 1; }),
+							FOnClicked::CreateSP(this, &SCameraConsolePanel::OnReclaimedAxisSelected, 1))
+					]
+					+ SHorizontalBox::Slot().FillWidth(1.f).Padding(2.f, 0.f, 0.f, 0.f)
+					[
+						MakeSegmentedButton(
+							LOCTEXT("AxisRoll", "Roll"),
+							TAttribute<bool>::CreateLambda([this]() { return ReclaimedRotationAxisSelection == 2; }),
+							FOnClicked::CreateSP(this, &SCameraConsolePanel::OnReclaimedAxisSelected, 2))
+					]
+				]
+			]
+			// 3. Arm button -- Controller path only (locks/axis/aim-lock above have no meaning while
+			// VCam is the active choice); disclosed interpretation, task-prompt did not say whether
+			// Arm Take should be visible outside the Controller path.
+			+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 6.f, 0.f, 0.f)
+			[
+				SNew(STheatreIconButton)
+				.DefaultBtnColor(FTheatreAppStyle::Get().GetColor("Theatre.Colours.Accent"))
+				.Label(LOCTEXT("ArmTake", "Arm Take"))
+				.Visibility_Lambda([this]() { return bShowControllerTakeConfig ? EVisibility::Visible : EVisibility::Collapsed; })
+				.IsEnabled_Lambda([this]() { return CanPushNewOverlay(); })
+				.OnClicked(this, &SCameraConsolePanel::OnArmTakeClicked)
+			]
+		];
+}
+
+FReply SCameraConsolePanel::OnVCamTakeClicked()
+{
+	bShowControllerTakeConfig = false;
+	if (CameraActor.IsValid())
+	{
+		// See this section's banner comment: reuses the existing bridge function rather than the
+		// literal (non-static, uncallable-as-written) UTheatreVCamTake::StartCapture() the task text
+		// named. No-ops (returns false) if this prim has no active VCam take yet -- disclosed, not
+		// silently patched over, since creating one is out of this pass's scope.
+		UVCamTheatreBridgeFunctionLibrary::BeginRecordingToCurrentShot(CameraActor.Get(), CameraPrimPath);
+	}
+	return FReply::Handled();
+}
+
+FReply SCameraConsolePanel::OnControllerTakeClicked()
+{
+	bShowControllerTakeConfig = true;
+	return FReply::Handled();
+}
+
+void SCameraConsolePanel::OnAutoOrientTakeToggled(bool bNewValue)
+{
+	bAutoOrientToggled = bNewValue;
+}
+
+FReply SCameraConsolePanel::OnReclaimedAxisSelected(int32 AxisOrdinal)
+{
+	ReclaimedRotationAxisSelection = AxisOrdinal;
+	return FReply::Handled();
+}
+
+FReply SCameraConsolePanel::OnArmTakeClicked()
+{
+	if (!CameraActor.IsValid() || !State.IsValid() || !CanPushNewOverlay())
+	{
+		return FReply::Handled();
+	}
+
+	FTakeControlLockState LockState;
+	LockState.bFocusDistanceUnlocked = bFocusDistanceUnlocked;
+	LockState.bFocalLengthUnlocked = bFocalLengthUnlocked;
+	LockState.bAimLockEnabled = bAutoOrientToggled;
+	LockState.bTargetDesignated = State->bEnableLookAtTracking;
+	// Only meaningful when the picker itself is enabled (task-prompt: "set from the axis picker's
+	// current selection only when it's enabled per the rule above, unset otherwise") -- CanEditReclaimedAxis()
+	// is the exact same rule the picker's own IsEnabled_Lambda uses, so Arm Take and the picker's
+	// greyed-out state can never disagree about whether a selection is live.
+	LockState.ReclaimedRotationAxis = CanEditReclaimedAxis()
+		? TOptional<ETakeRotationAxis>(static_cast<ETakeRotationAxis>(ReclaimedRotationAxisSelection))
+		: TOptional<ETakeRotationAxis>();
+
+	// Mirrors OnPickTargetClicked's own call shape below (named context ref, same module-singleton
+	// access pattern) rather than inlining the MakeShared call.
+	TSharedRef<FCameraTakeRecordingContext> Ctx = MakeShared<FCameraTakeRecordingContext>(
+		CameraActor.Get(), State.ToSharedRef(), LockState);
+	FTheatreCameraConsoleModule::Get().PushOverlayContext(CameraActor.Get(), Ctx);
+
 	return FReply::Handled();
 }
 

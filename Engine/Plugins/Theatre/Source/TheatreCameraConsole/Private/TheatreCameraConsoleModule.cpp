@@ -16,6 +16,8 @@
 #include "USDStageModule.h"
 #include "Containers/Ticker.h"
 #include "Modules/ModuleManager.h"
+#include "Widgets/Layout/SBox.h"
+#include "Widgets/Layout/SBorder.h"
 
 #define LOCTEXT_NAMESPACE "TheatreCameraConsole"
 
@@ -111,6 +113,18 @@ void FTheatreCameraConsoleModule::PopOverlayContext(AActor* CameraActor)
 	}
 }
 
+bool FTheatreCameraConsoleModule::IsOverlayActiveForCamera(AActor* CameraActor) const
+{
+	if (const TWeakPtr<FCameraLiveOperationContext>* Found = RootContextByActor.Find(TWeakObjectPtr<AActor>(CameraActor)))
+	{
+		if (TSharedPtr<FCameraLiveOperationContext> Root = Found->Pin())
+		{
+			return Root->GetContextStack().Top().IsValid();
+		}
+	}
+	return false;
+}
+
 TSharedRef<SCameraHudOverlay> FTheatreCameraConsoleModule::GetOrCreateHudOverlay()
 {
 	if (!HudOverlay.IsValid())
@@ -149,25 +163,11 @@ void FTheatreCameraConsoleModule::OpenConsoleForCamera(const FString& PrimPath)
 	}
 
 	TSharedRef<FCameraConsoleState> State = GetOrCreateState(CameraActor);
-
+	
+	TSharedRef<SWidget> CamConsolePanel = BuildCameraConsolePanel();
 	if (!ConsolePanel.IsValid())
 	{
-		ConsolePanel = SNew(SCameraConsolePanel);
-
-		if (ITheatreViewportService* ViewportService = GetTheatreViewportService())
-		{
-			FTheatreDockPanelDesc Desc;
-			Desc.Id = ConsoleDockPanelId;
-			Desc.bRegisterChip = false; // opened exclusively by the outliner row buttons (Task C) --
-			                            // no chip, in any state; a persistent toggle button is
-			                            // redundant chrome for a panel with only one real entry point.
-			Desc.PanelEdge = ETheatreDockEdge::Right;
-			Desc.bDisplaceViewport = false;
-			Desc.bWrapInStrip = false; // the panel already paints its own Theatre.Panels.Background chrome
-			Desc.PanelSize = 0.f;      // content self-sizes
-			Desc.bInitiallyOpen = false;
-			ViewportService->RegisterDockPanel(Desc, ConsolePanel.ToSharedRef());
-		}
+		return;
 	}
 
 	ConsolePanel->SetCamera(CameraActor, PrimPath, State);
@@ -182,6 +182,44 @@ void FTheatreCameraConsoleModule::OpenConsoleForCamera(const FString& PrimPath)
 	// FCameraLiveOperationContext (constructed on every selection, console open or not) -- see this
 	// module's header comment on BeginConsolePilot and .crew/RUN-STATE-taskF.md.
 	BeginConsolePilot(CameraActor);
+}
+
+TSharedRef<SWidget> FTheatreCameraConsoleModule::BuildCameraConsolePanel()
+{
+	if (!ConsolePanel.IsValid())
+	{
+		ConsolePanel = SNew(SCameraConsolePanel);
+	}
+	
+	TSharedRef<SWidget> CamPanel = SNew(SBox)
+		.WidthOverride(378.f)
+		[
+			SNew(SBorder)
+			.BorderImage(FTheatreAppStyle::Get().GetBrush("Theatre.Overlay.Panel.Background"))
+			.Padding(FMargin(12.f))
+			.Clipping(EWidgetClipping::ClipToBoundsAlways)
+			[
+				ConsolePanel.IsValid() ? ConsolePanel.ToSharedRef() : StaticCastSharedRef<SWidget>(SNew(SBorder))
+			]
+		];
+	
+	if (ITheatreViewportService* ViewportService = GetTheatreViewportService())
+	{
+		FTheatreDockPanelDesc Desc;
+		Desc.Id = ConsoleDockPanelId;
+		Desc.bRegisterChip = false; // opened exclusively by the outliner row buttons (Task C) --
+		// no chip, in any state; a persistent toggle button is
+		// redundant chrome for a panel with only one real entry point.
+		Desc.PanelEdge = ETheatreDockEdge::Right;
+		Desc.bDisplaceViewport = false;
+		Desc.bWrapInStrip = false; // the panel already paints its own Theatre.Panels.Background chrome
+		Desc.PanelSize = 0.f;      // content self-sizes
+		Desc.bInitiallyOpen = false;
+		Desc.VerticalDisplacement = 65;
+		ViewportService->RegisterDockPanel(Desc, CamPanel);
+	}
+	
+	return CamPanel;
 }
 
 void FTheatreCameraConsoleModule::BeginConsolePilot(AActor* CameraActor)
@@ -209,6 +247,15 @@ void FTheatreCameraConsoleModule::BeginConsolePilot(AActor* CameraActor)
 		// the prior state once, restore that exact state later, regardless of what happens in between).
 		SavedPilotActorBeforeConsole = ViewportService->GetPilotActor();
 		bConsoleDrivingPilot = true;
+
+		// Same snapshot-then-force idiom, for Game View: hides camera frustums/volume wireframes/other
+		// editor gizmos so composing a shot isn't fighting visual clutter the audience would never see
+		// (mirrors the stock editor's "G" key). Gated on the SAME first-engagement transition as the
+		// pilot snapshot above -- a same-panel retarget to a different camera while already open must
+		// NOT re-snapshot (Game View is already true from our own doing by then, which would corrupt
+		// the restore-to-previous-state on eventual close).
+		bSavedGameViewBeforeConsole = ViewportService->IsInGameView();
+		ViewportService->SetGameView(true);
 
 		ConsoleCloseWatchHandle = FTSTicker::GetCoreTicker().AddTicker(
 			FTickerDelegate::CreateRaw(this, &FTheatreCameraConsoleModule::WatchForConsoleClose));
@@ -260,9 +307,14 @@ void FTheatreCameraConsoleModule::RestoreConsolePilot()
 		{
 			ViewportService->ClearPilotActor();
 		}
+
+		// Restore whatever Game View state actually preceded the console's own forced-on -- not
+		// unconditionally off, in case the user had already turned it on themselves before opening it.
+		ViewportService->SetGameView(bSavedGameViewBeforeConsole);
 	}
 
 	SavedPilotActorBeforeConsole.Reset();
+	bSavedGameViewBeforeConsole = false;
 	bConsoleDrivingPilot = false;
 }
 

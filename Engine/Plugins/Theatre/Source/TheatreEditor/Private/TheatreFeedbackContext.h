@@ -74,4 +74,9 @@ private:
 	TSharedPtr<STheatreProgressDialog> ProgressDialog;
 
 	bool bCancelled = false;
+
+	// [THEATRE-LOAD-TIMING] temporary: measuring the USD.GeneratePhysicsAssets=false win. Revert once
+	// confirmed (or keep as a standing perf signal - user's call).
+	double SlowTaskStartTime = 0.0;
+	FText SlowTaskTitle;
 };

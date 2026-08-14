@@ -26,11 +26,6 @@ namespace
 	constexpr float FloatPadding  = 4.f;
 	constexpr float ExpandedFloor = 480.f; // maximized displace-slice floor (proves collision-proofing)
 
-	// Left strip (Outliner toggle + Save + W/E/R gizmo-mode chips) is not built; set to true to
-	// restore it. Read by both EdgeHasChips lambdas below so panel layout stops reserving a gutter
-	// for a strip that no longer renders.
-	constexpr bool bShowLeftChipStrip = false;
-
 	FSlateBrush MakeFlatBrush(const FLinearColor& Fill)
 	{
 		FSlateBrush Brush;
@@ -203,19 +198,11 @@ bool STheatreChipDock::IsChipVisible(const FChipRecord& Chip) const
 
 bool STheatreChipDock::EdgeHasChips(ETheatreDockEdge Edge) const
 {
-	if (Edge == ETheatreDockEdge::Left && !bShowLeftChipStrip)
-	{
-		return false;
-	}
 	return Chips.ContainsByPredicate([Edge](const FChipRecord& R) { return R.ChipEdge == Edge; });
 }
 
 bool STheatreChipDock::EdgeHasVisibleChips(ETheatreDockEdge Edge) const
 {
-	if (Edge == ETheatreDockEdge::Left && !bShowLeftChipStrip)
-	{
-		return false;
-	}
 	return Chips.ContainsByPredicate([this, Edge](const FChipRecord& R)
 	{
 		return R.ChipEdge == Edge && IsChipVisible(R);
@@ -682,7 +669,7 @@ TSharedRef<SWidget> STheatreChipDock::BuildInterior()
 				}
 				const float NormalGap = (EdgeHasChips(Edge) ? ChipGutterV : 0.f) + FloatPadding;
 				const float Gap = P.Desc.ExtraOverflow > 0.f ? NormalGap * 0.5f : NormalGap;
-				return Size + P.Desc.ExtraOverflow + Gap;
+				return Size + P.Desc.ExtraOverflow + Gap; 
 			}
 		}
 		return 0.f;
@@ -770,6 +757,14 @@ TSharedRef<SWidget> STheatreChipDock::BuildInterior()
 			// top). If a top lane is ever added, mirror the bottom treatment here.
 			Pad.Top    = FMath::Max(Pad.Top,    EdgeReserve(ETheatreDockEdge::Top) + FloatPadding);
 		}
+
+		// On-demand vertical nudge, added AFTER the chip-gutter/EdgeReserve insets above so it moves
+		// the panel independent of that layout math (PanelExtent/EdgeReserve/EdgeOccupancy, which model
+		// the docking-axis extent, are untouched). Only moves a panel anchored by FloatVAlign to Fill or
+		// Top (i.e. registered on Left/Right/Top) - a Bottom-edge panel is VAlign_Bottom, so extra top
+		// padding shrinks empty space above it rather than shifting it. Today's only caller (the camera
+		// console, Right edge) is the intended case; a Bottom-edge use would need Pad.Bottom instead.
+		Pad.Top += Panel.Desc.VerticalDisplacement;
 
 		// Size a full-span bar to its PanelSize on the docking axis (height for top/bottom, width for
 		// left/right); the other axis fills. Panels that self-size (e.g. the fixed-width Outliner
