@@ -2525,13 +2525,13 @@ void STheatreViewportAgentChat::SyncDisplay()
 	const bool bHasContent = RebuildTranscript();
 
 	// A clarification collapses the transcript: the question and its cards are the only thing being
-	// asked for, and the reference shows them over a clear viewport. A transcript the user PINNED open
-	// still wins - an auto-collapse must never overrule an explicit request.
+	// asked for, and the reference shows them over a clear viewport. It collapses a PINNED transcript
+	// too - the pin survives the clarification and brings the transcript back once it is answered.
 	//
 	// An unanswered APPROVAL does the opposite and forces the transcript OPEN. Its buttons live in the
 	// transcript, and the input is locked until they are pressed - collapsing it would leave the user
 	// with no way to answer and no way to type, which is a deadlock rather than a tidy panel.
-	const bool bYieldToClarification = !PendingClarification.IsEmpty() && !bTranscriptPinned;
+	const bool bYieldToClarification = !PendingClarification.IsEmpty();
 
 	ChatBox->SetVisibility((bHasContent && (HasPendingApproval() || !bYieldToClarification))
 		? EVisibility::Visible

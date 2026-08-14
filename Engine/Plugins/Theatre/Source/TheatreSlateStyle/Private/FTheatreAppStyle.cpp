@@ -350,7 +350,27 @@ void FTheatreAppStyle::Initialize()
 
 	StyleSet->Set(
 		"Theatre.Icons.Props",
+		new FSlateVectorImageBrush(StyleSet->RootToContentDir(TEXT("icons/cubes"), TEXT(".svg")), Icon20x20)
+	);
+
+	StyleSet->Set(
+		"Theatre.Icons.Lights",
+		new FSlateVectorImageBrush(StyleSet->RootToContentDir(TEXT("icons/lights"), TEXT(".svg")), Icon20x20)
+	);
+
+	StyleSet->Set(
+		"Theatre.Icons.Cube",
 		new FSlateVectorImageBrush(StyleSet->RootToContentDir(TEXT("icons/cube"), TEXT(".svg")), Icon20x20)
+	);
+
+	StyleSet->Set(
+		"Theatre.Icons.Foliage",
+		new FSlateVectorImageBrush(StyleSet->RootToContentDir(TEXT("icons/foliage"), TEXT(".svg")), Icon20x20)
+	);
+
+	StyleSet->Set(
+		"Theatre.Icons.FoliageLeaf",
+		new FSlateVectorImageBrush(StyleSet->RootToContentDir(TEXT("icons/foliage-leaf"), TEXT(".svg")), Icon20x20)
 	);
 
 	StyleSet->Set(

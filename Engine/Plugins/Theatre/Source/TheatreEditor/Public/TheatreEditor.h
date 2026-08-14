@@ -270,7 +270,7 @@ private:
 	//
 	// SelectedActor  – the single actor currently shown in the panel.
 	//                  Weak so we never keep a dead actor alive.
-	//                  Updated by OnTheatreSelectionChanged.
+	//                  Updated by OnEditorSelectionChanged.
 	//
 	// DetailsPanel   – weak pointer so the tab system owns the lifetime;
 	//                  we just need to be able to call into it if needed.
@@ -280,10 +280,14 @@ private:
 	TWeakObjectPtr<AActor>          SelectedActor;
 	TWeakPtr<STheatreDetailsPanel>  DetailsPanel;
 
-	// Handle for the outliner's selection delegate so we can remove it on shutdown
-	FDelegateHandle OnTheatreSelectionChangedHandle;
+	// Handle for USelection::SelectionChangedEvent so we can remove it on shutdown
+	FDelegateHandle OnEditorSelectionChangedHandle;
 
-	// Called when the Theatre outliner selection changes
+	// Called whenever the editor's selection changes, from any source (viewport click,
+	// Theatre outliner, level outliner). Reads GEditor's actor selection and applies it.
+	void OnEditorSelectionChanged(UObject* NewSelection);
+
+	// Points the panel at a new selection. NewSelection empty clears the panel.
 	void OnTheatreSelectionChanged(const TSet<AActor*>& NewSelection);
 
 public:

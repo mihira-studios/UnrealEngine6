@@ -39,7 +39,9 @@ void STheatreDetailsPanel::Construct(const FArguments& InArgs)
 		.OnYChanged(InArgs._OnLocationYChanged)
 		.OnZChanged(InArgs._OnLocationZChanged)
     	.OnBeginSliderMovement(InArgs._OnTransformBeginChange)
-		.OnEndSliderMovement(InArgs._OnTransformEndChange);
+		.OnEndSliderMovement(InArgs._OnTransformEndChange)
+    	// Keeps the viewport redrawing while the spinner is dragged.
+		.PreventThrottling(true);
     
     TSharedRef<SWidget> RotationWidget = 
         SNew(SRotatorInputBox)
@@ -52,7 +54,8 @@ void STheatreDetailsPanel::Construct(const FArguments& InArgs)
 		.OnPitchChanged(InArgs._OnRotationPitchChanged)
 		.OnYawChanged(InArgs._OnRotationYawChanged)
     	.OnBeginSliderMovement(InArgs._OnTransformBeginChange)
-		.OnEndSliderMovement(InArgs._OnTransformEndChange);
+		.OnEndSliderMovement(InArgs._OnTransformEndChange)
+		.PreventThrottling(true);
     
     TSharedRef<SWidget> ScaleWidget =
         SNew(SVectorInputBox)
@@ -66,7 +69,8 @@ void STheatreDetailsPanel::Construct(const FArguments& InArgs)
 		.OnYChanged(InArgs._OnScaleYChanged)
 		.OnZChanged(InArgs._OnScaleZChanged)
     	.OnBeginSliderMovement(InArgs._OnTransformBeginChange)
-		.OnEndSliderMovement(InArgs._OnTransformEndChange);
+		.OnEndSliderMovement(InArgs._OnTransformEndChange)
+		.PreventThrottling(true);
     
     /*TSharedRef<SWidget> BrightnessWidget =
         SNew(SNumericEntryBox<float>)
