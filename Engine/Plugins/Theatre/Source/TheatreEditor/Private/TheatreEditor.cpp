@@ -8,6 +8,10 @@
 #include "Editor/UnrealEdEngine.h"
 #include "UnrealEdGlobals.h"
 #include "Subsystems/EditorActorSubsystem.h"
+#include "Selection.h"
+#include "Components/SceneComponent.h"
+#include "UObject/UnrealType.h"
+#include "UObject/UObjectGlobals.h"
 #include "Styling/AppStyle.h"
 #include "Styling/SlateBrush.h"
 
@@ -96,6 +100,19 @@ namespace
 	// The Outliner's height pin against this lane is now enforced launcher-side (STheatreChipDock
 	// EdgeReserve), not from a plugin-side reserve - see BuildOutlinerOverlay.
 	constexpr float TheatreAssetLibraryStripHeight = 260.f;
+
+	// Shared drawer-tab metrics. Width 0 auto-sizes the tab to its hint text (the two hints differ in
+	// length, and a fixed width would either clip the longer one or pad the shorter). The height is
+	// deliberately shallow: the tab is flush against the window bottom, so only its top half reads as
+	// a rounded lip - a taller tab starts looking like a docked bar instead of a drawer edge.
+	constexpr float TheatreDrawerTabWidth = 0.f;
+	constexpr float TheatreDrawerTabHeight = 30.f;
+
+	// On-screen WIDTH of the agent chat pill (MountAgentChatOverlay). A number rather than a fraction of
+	// the viewport because the pill shares the bottom-left media row's baseline: what it has to stay clear
+	// of is that row, whose width is absolute. Clamped down at layout time on windows too narrow for a
+	// centred pill of this width to clear the row.
+	constexpr float TheatreAgentChatPillWidth = 720.f;
 
 	/**
 	 * The chip dock's standard chrome gap, read from the launcher so plugin chrome spaces itself
@@ -370,6 +387,11 @@ bool FTheatreEditorModule::TryMountOutlinerOverlay(float /*DeltaTime*/)
 	// currently showing. It starts Collapsed (Set Design is the default mode) and reveals itself when
 	// SetTimelinePanelVisible flips bTimelinePanelRegistered.
 	MountMediaPanelOverlay();
+
+	// --- Agent chat pill: bottom-centre overlay, session-lived, BOTH modes -------------------------
+	// Mounted after the Media Panel row because its width clamp measures that row's desired size to
+	// stay clear of it.
+	MountAgentChatOverlay();
 
 	// The bus is confirmed present by this point, which is the shell test the feedback-context swap
 	// needs and could not get in StartupModule.
@@ -769,6 +791,74 @@ void FTheatreEditorModule::MountMediaPanelOverlay()
 	UE_LOG(LogTemp, Display, TEXT("[media] mounted bottom-left minimized stack (Outliner/Asset Library/Timeline restore + Media Panel)"));
 }
 
+void FTheatreEditorModule::MountAgentChatOverlay()
+{
+	ITheatreViewportService* ViewportService = GetTheatreViewportService();
+	if (!ViewportService)
+	{
+		return; // no shell (e.g. loaded outside Theatre.exe) - nothing to mount onto
+	}
+
+	AgentChatOverlayWidget = SNew(SBox)
+		// SelfHitTestInvisible: this box FILLS the viewport, so without it the empty area around the pill
+		// would swallow clicks meant for viewport navigation. The pill keeps normal hit-testing.
+		.Visibility(EVisibility::SelfHitTestInvisible)
+		// Ordinary arrow cursor - see STheatreViewportToolbar for why overlay chrome must answer the
+		// cursor query itself rather than letting the viewport's gizmo cursor leak through.
+		.Cursor(EMouseCursor::Default)
+		.HAlign(HAlign_Center)
+		.VAlign(VAlign_Bottom)
+		.Padding_Lambda([]() -> FMargin
+		{
+			// Identical anchor to the Media Panel row, so the pill lands on that row's baseline: one
+			// chrome gap above whatever occupies the bottom edge, edge-based rather than keyed on a
+			// drawer Id so it clears whichever of the Asset Library / Timeline is registered. Re-queried
+			// every layout pass, so the pill tracks the drawer toggling with no explicit invalidation.
+			const float Gap = GetChromeGap();
+			float BottomOffset = TheatreDrawerTabHeight;
+			if (ITheatreViewportService* VS = GetTheatreViewportService())
+			{
+				const float Occupied = VS->GetDockEdgeChromeExtent(ETheatreDockEdge::Bottom);
+				if (Occupied > 0.f)
+				{
+					BottomOffset = Occupied;
+				}
+			}
+			return FMargin(0.f, 0.f, 0.f, BottomOffset + Gap);
+		})
+		[
+			SNew(SBox)
+			// The pill's own width. STheatreViewportAgentChat sizes itself to 64% of
+			// GEditor->GetActiveViewport(), which is null in this shell (that path resolves through the
+			// SLevelEditor singleton the standalone launcher never creates), so it would otherwise fall
+			// back to its near-full-width default. Overriding here leaves the widget untouched.
+			.WidthOverride_Lambda([this]() -> FOptionalSize
+			{
+				// Centred, so the pill only clears the bottom-left media row while the window is wide
+				// enough for it; below that, shrink rather than overlap. Measured off the row's own
+				// desired width - its contents auto-size and collapse per mode (the restore button only
+				// while the Outliner is closed, the Media Panel only in Shot Design), so there is no
+				// second copy of those metrics here.
+				const float ViewportWidth = AgentChatOverlayWidget.IsValid()
+					? AgentChatOverlayWidget->GetTickSpaceGeometry().GetLocalSize().X : 0.f;
+				const float RowRight = MediaPanelOverlayWidget.IsValid()
+					? MediaPanelOverlayWidget->GetDesiredSize().X : 0.f;
+				if (ViewportWidth <= 0.f || RowRight <= 0.f)
+				{
+					return TheatreAgentChatPillWidth; // first layout pass - nothing measured yet
+				}
+				const float Available = ViewportWidth - 2.f * (RowRight + GetChromeGap());
+				return FMath::Min(TheatreAgentChatPillWidth, FMath::Max(0.f, Available));
+			})
+			[
+				SAssignNew(ViewportAgentChat, STheatreViewportAgentChat)
+			]
+		];
+
+	ViewportService->AddViewportOverlay(AgentChatOverlayWidget.ToSharedRef());
+	UE_LOG(LogTemp, Display, TEXT("[agent] mounted bottom-centre agent chat pill, drawer-anchored"));
+}
+
 TSharedRef<SWidget> FTheatreEditorModule::BuildOutlinerOverlay()
 {
 	// Build the outliner FIRST (this creates the STheatreOutliner that the details panel binds
@@ -1081,6 +1171,11 @@ void FTheatreEditorModule::ShutdownModule()
 			{
 				ViewportService->RemoveViewportOverlay(ViewportToolbarOverlayWidget.ToSharedRef());
 			}
+			// Same for the agent chat pill: session-lived in both modes, so nothing else ever pulls it.
+			if (AgentChatOverlayWidget.IsValid())
+			{
+				ViewportService->RemoveViewportOverlay(AgentChatOverlayWidget.ToSharedRef());
+			}
 		}
 		OutlinerOverlayWidget.Reset();
 		AssetLibraryPanelWidget.Reset();
@@ -1088,6 +1183,8 @@ void FTheatreEditorModule::ShutdownModule()
 		ModeSwitchOverlayWidget.Reset();
 		MediaPanelOverlayWidget.Reset();
 		ViewportToolbarOverlayWidget.Reset();
+		AgentChatOverlayWidget.Reset();
+		ViewportAgentChat.Reset();
 		bTimelinePanelRegistered = false;
 		bOutlinerOverlayMounted = false;
 	}
@@ -1106,10 +1203,10 @@ void FTheatreEditorModule::ShutdownModule()
 		LayerStackWindow.Reset();
 	}
 
-	if (Outliner.IsValid() && OnTheatreSelectionChangedHandle.IsValid())
+	if (OnEditorSelectionChangedHandle.IsValid())
 	{
-		Outliner->OnTheatreSelectionChanged.Remove(OnTheatreSelectionChangedHandle);
-		OnTheatreSelectionChangedHandle.Reset();
+		USelection::SelectionChangedEvent.Remove(OnEditorSelectionChangedHandle);
+		OnEditorSelectionChangedHandle.Reset();
 	}
 	SelectedActor = nullptr;
 	PanelState.Reset();
@@ -1651,9 +1748,57 @@ TSharedPtr<SWidget> FTheatreEditorModule::BuildTheatreStatusbar(const TSharedRef
 }
 
 
+namespace TheatreDetailsTransform
+{
+	enum class EChannel : uint8
+	{
+		Location,
+		Rotation,
+		Scale
+	};
+
+	/**
+	 * Publishes a transform edit the same way the gizmo does when a manipulation stops.
+	 *
+	 * SetActorLocation and friends only touch the UE component. AUsdStageActor writes a prim back out
+	 * from FCoreUObjectDelegates::OnObjectPropertyChanged, so without this broadcast the edit never
+	 * reaches USD and is lost on the next stage load. The write is whole-transform, so one broadcast
+	 * carries location, rotation and scale regardless of which channel is named.
+	 */
+	void NotifyChanged(AActor* Actor, EChannel Channel)
+	{
+		if (!Actor)
+		{
+			return;
+		}
+
+		FName PropertyName;
+		switch (Channel)
+		{
+			case EChannel::Rotation:
+				PropertyName = USceneComponent::GetRelativeRotationPropertyName();
+				break;
+			case EChannel::Scale:
+				PropertyName = USceneComponent::GetRelativeScale3DPropertyName();
+				break;
+			default:
+				PropertyName = USceneComponent::GetRelativeLocationPropertyName();
+				break;
+		}
+
+		if (FProperty* TransformProperty = USceneComponent::StaticClass()->FindPropertyByName(PropertyName))
+		{
+			FPropertyChangedEvent PropertyChangedEvent(TransformProperty, EPropertyChangeType::ValueSet);
+			FCoreUObjectDelegates::OnObjectPropertyChanged.Broadcast(Actor, PropertyChangedEvent);
+		}
+
+		Actor->PostEditMove(true);
+	}
+}
+
 TSharedPtr<SWidget> FTheatreEditorModule::BuildTheatreDetailsPanel(const TSharedPtr<ILevelEditor>& LevelEditor)
 {
-	
+
 	// --- HELPER LAMBDA: Transaction Management ---
 	// We need a flag to know if we are currently inside a drag operation
 	TSharedPtr<bool> bIsDragging = MakeShareable(new bool(false));
@@ -1728,13 +1873,14 @@ TSharedPtr<SWidget> FTheatreEditorModule::BuildTheatreDetailsPanel(const TShared
         .OnLocationXChanged_Lambda([State](float NewValue) {
             if (AActor* Actor = State->SelectedActor.Get()) {
                 FVector Loc = Actor->GetActorLocation(); Loc.X = NewValue; Actor->SetActorLocation(Loc);
-            	GEditor->RedrawLevelEditingViewports(false);
+            	GEditor->RedrawAllViewports(false);
             }
         })
         .OnLocationXCommitted_Lambda([State](float NewValue, ETextCommit::Type) {
             if (AActor* Actor = State->SelectedActor.Get()) {
                 FScopedTransaction Transaction(FText::FromString("Set Location X"));
                 Actor->Modify(); FVector Loc = Actor->GetActorLocation(); Loc.X = NewValue; Actor->SetActorLocation(Loc);
+                TheatreDetailsTransform::NotifyChanged(Actor, TheatreDetailsTransform::EChannel::Location);
             }
         })
 
@@ -1744,13 +1890,14 @@ TSharedPtr<SWidget> FTheatreEditorModule::BuildTheatreDetailsPanel(const TShared
         .OnLocationYChanged_Lambda([State](float NewValue) {
             if (AActor* Actor = State->SelectedActor.Get()) {
                 FVector Loc = Actor->GetActorLocation(); Loc.Y = NewValue; Actor->SetActorLocation(Loc);
-            	GEditor->RedrawLevelEditingViewports(false);
+            	GEditor->RedrawAllViewports(false);
             }
         })
         .OnLocationYCommitted_Lambda([State](float NewValue, ETextCommit::Type) {
             if (AActor* Actor = State->SelectedActor.Get()) {
                 FScopedTransaction Transaction(FText::FromString("Set Location Y"));
                 Actor->Modify(); FVector Loc = Actor->GetActorLocation(); Loc.Y = NewValue; Actor->SetActorLocation(Loc);
+                TheatreDetailsTransform::NotifyChanged(Actor, TheatreDetailsTransform::EChannel::Location);
             }
         })
 
@@ -1760,13 +1907,14 @@ TSharedPtr<SWidget> FTheatreEditorModule::BuildTheatreDetailsPanel(const TShared
         .OnLocationZChanged_Lambda([State](float NewValue) {
             if (AActor* Actor = State->SelectedActor.Get()) {
                 FVector Loc = Actor->GetActorLocation(); Loc.Z = NewValue; Actor->SetActorLocation(Loc);
-            	GEditor->RedrawLevelEditingViewports(false);
+            	GEditor->RedrawAllViewports(false);
             }
         })
         .OnLocationZCommitted_Lambda([State](float NewValue, ETextCommit::Type) {
             if (AActor* Actor = State->SelectedActor.Get()) {
                 FScopedTransaction Transaction(FText::FromString("Set Location Z"));
                 Actor->Modify(); FVector Loc = Actor->GetActorLocation(); Loc.Z = NewValue; Actor->SetActorLocation(Loc);
+                TheatreDetailsTransform::NotifyChanged(Actor, TheatreDetailsTransform::EChannel::Location);
             }
         })
 
@@ -1777,13 +1925,14 @@ TSharedPtr<SWidget> FTheatreEditorModule::BuildTheatreDetailsPanel(const TShared
         .OnRotationRollChanged_Lambda([State](float NewValue) {
             if (AActor* Actor = State->SelectedActor.Get()) {
                 FRotator Rot = Actor->GetActorRotation(); Rot.Roll = NewValue; Actor->SetActorRotation(Rot);
-            	GEditor->RedrawLevelEditingViewports(false);
+            	GEditor->RedrawAllViewports(false);
             }
         })
         .OnRotationRollCommitted_Lambda([State](float NewValue, ETextCommit::Type) {
             if (AActor* Actor = State->SelectedActor.Get()) {
                 FScopedTransaction Transaction(FText::FromString("Set Roll"));
                 Actor->Modify(); FRotator Rot = Actor->GetActorRotation(); Rot.Roll = NewValue; Actor->SetActorRotation(Rot);
+                TheatreDetailsTransform::NotifyChanged(Actor, TheatreDetailsTransform::EChannel::Rotation);
             }
         })
 
@@ -1793,13 +1942,14 @@ TSharedPtr<SWidget> FTheatreEditorModule::BuildTheatreDetailsPanel(const TShared
         .OnRotationPitchChanged_Lambda([State](float NewValue) {
             if (AActor* Actor = State->SelectedActor.Get()) {
                 FRotator Rot = Actor->GetActorRotation(); Rot.Pitch = NewValue; Actor->SetActorRotation(Rot);
-            	GEditor->RedrawLevelEditingViewports(false);
+            	GEditor->RedrawAllViewports(false);
             }
         })
         .OnRotationPitchCommitted_Lambda([State](float NewValue, ETextCommit::Type) {
             if (AActor* Actor = State->SelectedActor.Get()) {
                 FScopedTransaction Transaction(FText::FromString("Set Pitch"));
                 Actor->Modify(); FRotator Rot = Actor->GetActorRotation(); Rot.Pitch = NewValue; Actor->SetActorRotation(Rot);
+                TheatreDetailsTransform::NotifyChanged(Actor, TheatreDetailsTransform::EChannel::Rotation);
             }
         })
 
@@ -1809,13 +1959,14 @@ TSharedPtr<SWidget> FTheatreEditorModule::BuildTheatreDetailsPanel(const TShared
         .OnRotationYawChanged_Lambda([State](float NewValue) {
             if (AActor* Actor = State->SelectedActor.Get()) {
                 FRotator Rot = Actor->GetActorRotation(); Rot.Yaw = NewValue; Actor->SetActorRotation(Rot);
-            	GEditor->RedrawLevelEditingViewports(false);
+            	GEditor->RedrawAllViewports(false);
             }
         })
         .OnRotationYawCommitted_Lambda([State](float NewValue, ETextCommit::Type) {
             if (AActor* Actor = State->SelectedActor.Get()) {
                 FScopedTransaction Transaction(FText::FromString("Set Yaw"));
                 Actor->Modify(); FRotator Rot = Actor->GetActorRotation(); Rot.Yaw = NewValue; Actor->SetActorRotation(Rot);
+                TheatreDetailsTransform::NotifyChanged(Actor, TheatreDetailsTransform::EChannel::Rotation);
             }
         })
 
@@ -1826,13 +1977,14 @@ TSharedPtr<SWidget> FTheatreEditorModule::BuildTheatreDetailsPanel(const TShared
         .OnScaleXChanged_Lambda([State](float NewValue) {
             if (AActor* Actor = State->SelectedActor.Get()) {
                 FVector Scale = Actor->GetActorScale3D(); Scale.X = NewValue; Actor->SetActorScale3D(Scale);
-            	GEditor->RedrawLevelEditingViewports(false);
+            	GEditor->RedrawAllViewports(false);
             }
         })
         .OnScaleXCommitted_Lambda([State](float NewValue, ETextCommit::Type) {
             if (AActor* Actor = State->SelectedActor.Get()) {
                 FScopedTransaction Transaction(FText::FromString("Set Scale X"));
                 Actor->Modify(); FVector Scale = Actor->GetActorScale3D(); Scale.X = NewValue; Actor->SetActorScale3D(Scale);
+                TheatreDetailsTransform::NotifyChanged(Actor, TheatreDetailsTransform::EChannel::Scale);
             }
         })
 
@@ -1842,13 +1994,14 @@ TSharedPtr<SWidget> FTheatreEditorModule::BuildTheatreDetailsPanel(const TShared
         .OnScaleYChanged_Lambda([State](float NewValue) {
             if (AActor* Actor = State->SelectedActor.Get()) {
                 FVector Scale = Actor->GetActorScale3D(); Scale.Y = NewValue; Actor->SetActorScale3D(Scale);
-            	GEditor->RedrawLevelEditingViewports(false);
+            	GEditor->RedrawAllViewports(false);
             }
         })
         .OnScaleYCommitted_Lambda([State](float NewValue, ETextCommit::Type) {
             if (AActor* Actor = State->SelectedActor.Get()) {
                 FScopedTransaction Transaction(FText::FromString("Set Scale Y"));
                 Actor->Modify(); FVector Scale = Actor->GetActorScale3D(); Scale.Y = NewValue; Actor->SetActorScale3D(Scale);
+                TheatreDetailsTransform::NotifyChanged(Actor, TheatreDetailsTransform::EChannel::Scale);
             }
         })
 
@@ -1858,13 +2011,14 @@ TSharedPtr<SWidget> FTheatreEditorModule::BuildTheatreDetailsPanel(const TShared
         .OnScaleZChanged_Lambda([State](float NewValue) {
             if (AActor* Actor = State->SelectedActor.Get()) {
                 FVector Scale = Actor->GetActorScale3D(); Scale.Z = NewValue; Actor->SetActorScale3D(Scale);
-            	GEditor->RedrawLevelEditingViewports(false);
+            	GEditor->RedrawAllViewports(false);
             }
         })
         .OnScaleZCommitted_Lambda([State](float NewValue, ETextCommit::Type) {
             if (AActor* Actor = State->SelectedActor.Get()) {
                 FScopedTransaction Transaction(FText::FromString("Set Scale Z"));
                 Actor->Modify(); FVector Scale = Actor->GetActorScale3D(); Scale.Z = NewValue; Actor->SetActorScale3D(Scale);
+                TheatreDetailsTransform::NotifyChanged(Actor, TheatreDetailsTransform::EChannel::Scale);
             }
         })
 
@@ -1896,10 +2050,13 @@ TSharedPtr<SWidget> FTheatreEditorModule::BuildTheatreDetailsPanel(const TShared
 
     DetailsPanel = NewDetailsPanel;
 
-    if (Outliner.IsValid() && !OnTheatreSelectionChangedHandle.IsValid())
+    // The editor's own selection is the single source of truth for the panel: every path that
+    // changes what is selected - a viewport click, the Theatre outliner (which selects through
+    // GEditor->SelectActor), the level outliner - lands here.
+    if (!OnEditorSelectionChangedHandle.IsValid())
     {
-        OnTheatreSelectionChangedHandle = Outliner->OnTheatreSelectionChanged.AddRaw(
-            this, &FTheatreEditorModule::OnTheatreSelectionChanged);
+        OnEditorSelectionChangedHandle = USelection::SelectionChangedEvent.AddRaw(
+            this, &FTheatreEditorModule::OnEditorSelectionChanged);
     }
 
     return SNew(SBorder)
@@ -2437,6 +2594,34 @@ TSharedRef<SDockTab> FTheatreEditorModule::SpawnPanelTab(const FSpawnTabArgs& Ar
 		];
 }
 
+void FTheatreEditorModule::OnEditorSelectionChanged(UObject* NewSelection)
+{
+	if (!GEditor || !PanelState.IsValid())
+	{
+		return;
+	}
+
+	// Component and asset selections broadcast on this same event, so read the actor selection
+	// rather than the USelection we were handed - it is the one the panel is driven by.
+	USelection* ActorSelection = GEditor->GetSelectedActors();
+	if (!ActorSelection)
+	{
+		return;
+	}
+
+	TSet<AActor*> Actors;
+	Actors.Reserve(ActorSelection->Num());
+	for (FSelectionIterator It(*ActorSelection); It; ++It)
+	{
+		if (AActor* Actor = Cast<AActor>(*It))
+		{
+			Actors.Add(Actor);
+		}
+	}
+
+	OnTheatreSelectionChanged(Actors);
+}
+
 void FTheatreEditorModule::OnTheatreSelectionChanged(const TSet<AActor*>& NewSelection)
 {
 	// Safety check
@@ -2445,6 +2630,7 @@ void FTheatreEditorModule::OnTheatreSelectionChanged(const TSet<AActor*>& NewSel
 	if (NewSelection.Num() == 0)
 	{
 		PanelState->SelectedActor = nullptr;
+		SelectedActor = nullptr;
 		return;
 	}
 

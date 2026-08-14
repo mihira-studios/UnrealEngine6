@@ -7,9 +7,9 @@
 #include "Systems/TheatreTimeline.h"
 #include "Styling/AppStyle.h"
 #include "Widgets/STheatreIconButton.h"
+#include "Widgets/STheatreOverlayCard.h"
 #include "Widgets/Images/SImage.h"
 #include "Widgets/Input/SButton.h"
-#include "Widgets/Layout/SBorder.h"
 #include "Widgets/Layout/SSeparator.h"
 #include "Widgets/SBoxPanel.h"
 #include "Widgets/Text/STextBlock.h"
@@ -30,15 +30,13 @@ void STheatreMediaPanel::Construct(const FArguments& InArgs)
 		// Optional fixed width (0 = hug content); the host sets this to the Outliner card
 		// width so the two left-edge panels line up. Height is PINNED to the declared PanelHeight so
 		// the chrome positioning this panel can do exact arithmetic against it (see PanelHeight).
-		SNew(SBox)
-		.WidthOverride(InArgs._Width > 0.f ? FOptionalSize(InArgs._Width) : FOptionalSize())
-		.HeightOverride(PanelHeight)
-		[
-			SNew(SBorder)
-		// Same brush as the toast notification background (same dark tone was already
-		// being hand-duplicated here) — single-sourced, and its 12.f corner radius also
-		// matches the reference's rounded-rectangle shape better than a full pill.
-		.BorderImage(FTheatreAppStyle::Get().GetBrush("Theatre.Toast.Background"))
+		//
+		// The card's default corner radius is the shared floating-card 12.f, which matches the
+		// reference's rounded rectangle better than a full pill - this panel deliberately is not a
+		// stadium, unlike the agent chat pill.
+		SNew(STheatreOverlayCard)
+		.Width(InArgs._Width)
+		.Height(PanelHeight)
 		.Padding(FMargin(10.f, 6.f))
 		[
 			SNew(SHorizontalBox)
@@ -117,7 +115,6 @@ void STheatreMediaPanel::Construct(const FArguments& InArgs)
 				.Font(FTheatreAppStyle::Get().GetFontStyle("Theatre.Font.Body"))
 				.ColorAndOpacity(FSlateColor(FTheatreAppStyle::Get().GetColor("Theatre.Colours.Accent")))
 			]
-		]
 		]
 	];
 }

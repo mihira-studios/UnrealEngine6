@@ -80,6 +80,25 @@ private:
 	void MountMediaPanelOverlay();
 
 	/**
+	 * Mount the agent chat pill (STheatreViewportAgentChat) as a bottom-CENTRE viewport overlay.
+	 *
+	 * Shares the Media Panel's baseline: the bottom offset is a bound attribute reading
+	 * ITheatreViewportService::GetDockEdgeChromeExtent(Bottom) each layout pass, so the pill rides one
+	 * chrome gap above whichever drawer is registered (Asset Library / Timeline) and drops onto the
+	 * collapsed drawer tab when neither is open - i.e. it sits BESIDE the bottom-left media row rather
+	 * than above it.
+	 *
+	 * Mounted for the session in BOTH modes, so the agent is reachable from set dressing and shot work
+	 * alike. The pill itself is always visible; its transcript panel expands upward only when there is
+	 * something to show (STheatreViewportAgentChat starts with ChatBox collapsed).
+	 *
+	 * The wrapper owns the pill's WIDTH because the widget's own sizing is a no-op in this shell: it
+	 * derives its 64%-of-viewport margins from GEditor->GetActiveViewport(), which resolves through the
+	 * SLevelEditor singleton the standalone shell never creates, so it always reads null there.
+	 */
+	void MountAgentChatOverlay();
+
+	/**
 	 * Swap the global GWarn for FTheatreFeedbackContext, so slow-task progress uses Theatre chrome.
 	 * Idempotent.
 	 *
@@ -180,6 +199,8 @@ private:
 	TSharedPtr<SWidget> MediaPanelOverlayWidget;
 	/** Top-centre viewport toolbar overlay (STheatreViewportToolbar). Lives for the session. */
 	TSharedPtr<SWidget> ViewportToolbarOverlayWidget;
+	/** Agent chat pill overlay; see MountAgentChatOverlay. Lives for the session, both modes. */
+	TSharedPtr<SWidget> AgentChatOverlayWidget;
 	/**
 	 * Whether the Timeline dock panel is currently REGISTERED (i.e. we are in Shot Design). Distinct
 	 * from bTimelinePanelOpen, which is whether that registered drawer is expanded. Drives the Media
@@ -249,7 +270,7 @@ private:
 	//
 	// SelectedActor  – the single actor currently shown in the panel.
 	//                  Weak so we never keep a dead actor alive.
-	//                  Updated by OnTheatreSelectionChanged.
+	//                  Updated by OnEditorSelectionChanged.
 	//
 	// DetailsPanel   – weak pointer so the tab system owns the lifetime;
 	//                  we just need to be able to call into it if needed.
@@ -259,10 +280,14 @@ private:
 	TWeakObjectPtr<AActor>          SelectedActor;
 	TWeakPtr<STheatreDetailsPanel>  DetailsPanel;
 
-	// Handle for the outliner's selection delegate so we can remove it on shutdown
-	FDelegateHandle OnTheatreSelectionChangedHandle;
+	// Handle for USelection::SelectionChangedEvent so we can remove it on shutdown
+	FDelegateHandle OnEditorSelectionChangedHandle;
 
-	// Called when the Theatre outliner selection changes
+	// Called whenever the editor's selection changes, from any source (viewport click,
+	// Theatre outliner, level outliner). Reads GEditor's actor selection and applies it.
+	void OnEditorSelectionChanged(UObject* NewSelection);
+
+	// Points the panel at a new selection. NewSelection empty clears the panel.
 	void OnTheatreSelectionChanged(const TSet<AActor*>& NewSelection);
 
 public:

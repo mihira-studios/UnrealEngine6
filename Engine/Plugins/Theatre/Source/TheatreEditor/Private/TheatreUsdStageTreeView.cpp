@@ -20,6 +20,7 @@
 #include "Widgets/Layout/SBox.h"
 #include "Widgets/Layout/SScrollBar.h"
 #include "Widgets/SBoxPanel.h"
+#include "Widgets/SNullWidget.h"
 #include "Widgets/STheatreIconButton.h"
 #include "Widgets/STheatreOutlineRow.h"
 #include "Widgets/SToolTip.h"
@@ -104,12 +105,12 @@ namespace TheatreUsdStageTreeViewPrivate
 	}
 
 	/**
-	 * Row icon. Classifies category folders (chr/env/prp — matched on the node's OWN name) and
-	 * individual assets one level under a category folder (chr/cameras/lightrig — matched on the
-	 * PARENT's name). Category folders that have no group icon yet (cameras/lightrig/fol),
-	 * individual assets under categories with no specific icon yet (prp/fol/env), the
-	 * stage/world/scope rows, and anything nested deeper than one level under a category folder
-	 * all fall through to the placeholder.
+	 * Row icon. Classifies category folders (chr/env/prp/fol/lightrig — matched on the node's OWN
+	 * name) and individual assets one level under a category folder (chr/fol/cameras/lightrig —
+	 * matched on the PARENT's name). The cameras category folder has no group icon yet, individual
+	 * assets under categories with no specific icon yet (prp/env), the stage/world/scope rows, and
+	 * anything nested deeper than one level under a category folder fall through to the default
+	 * pair: folder for a node with children, cube for a childless leaf.
 	 */
 	static const FSlateBrush* GetIconForNode(const TSharedPtr<FTheatreUsdStageVm>& Store, const FNodeSnapshot* Snapshot)
 	{
@@ -132,6 +133,14 @@ namespace TheatreUsdStageTreeViewPrivate
 		{
 			return Style.GetBrush("Theatre.Icons.Props");
 		}
+		if (OwnName == TEXT("fol"))
+		{
+			return Style.GetBrush("Theatre.Icons.Foliage");
+		}
+		if (OwnName == TEXT("lightrig"))
+		{
+			return Style.GetBrush("Theatre.Icons.Lights");
+		}
 
 		if (const FNodeSnapshot* ParentSnapshot = Store->FindNode(Snapshot->Parent))
 		{
@@ -139,6 +148,10 @@ namespace TheatreUsdStageTreeViewPrivate
 			if (ParentName == TEXT("chr"))
 			{
 				return Style.GetBrush("Theatre.Icons.Character");
+			}
+			if (ParentName == TEXT("fol"))
+			{
+				return Style.GetBrush("Theatre.Icons.FoliageLeaf");
 			}
 			if (ParentName == TEXT("cameras"))
 			{
@@ -157,7 +170,13 @@ namespace TheatreUsdStageTreeViewPrivate
 			}
 		}
 
-		return Style.GetBrush("Theatre.Icons.FolderOpen");
+		// Unclassified rows split on whether the prim can hold anything: a node with children reads
+		// as a group and keeps the folder, a childless one is a leaf and gets the cube.
+		TArray<FNodeId> ChildIds;
+		Store->GetChildren(Snapshot->Id, ChildIds);
+		return ChildIds.Num() > 0
+			? Style.GetBrush("Theatre.Icons.FolderOpen")
+			: Style.GetBrush("Theatre.Icons.Cube");
 	}
 
 	/**
@@ -276,9 +295,10 @@ public:
 
 		// Trailing controls sit in fixed-width columns matching the sub-header's "V"/"P" labels
 		// (UE::TheatreOutlinerColumns, TheatreUsdStageTreeView.h) so they line up vertically down
-		// every row: the eye under "V" and, under "P", either the payload checkbox (prim rows) or
-		// the child count (category folders) - the two are mutually exclusive. The middle column is
-		// an empty spacer matching the sub-header's gap between the "V" and "P" labels.
+		// every row: the eye under "V" and the payload checkbox under "P". Category folders have no
+		// payload, so their "P" cell is empty - reserved, not removed, so the eye above and below it
+		// stays in line. The middle column is an empty spacer matching the sub-header's gap between
+		// the "V" and "P" labels.
 		TSharedRef<SHorizontalBox> Trailing = SNew(SHorizontalBox);
 
 		Trailing->AddSlot()
@@ -308,7 +328,7 @@ public:
 			.VAlign(VAlign_Center)
 			[
 				IsCategoryFolder(Snapshot)
-					? StaticCastSharedRef<SWidget>(BuildCountBadgeWidget())
+					? SNullWidget::NullWidget
 					: BuildPayloadWidget()
 			]
 		];
@@ -364,7 +384,18 @@ public:
 							{
 								if (const FNodeSnapshot* RowSnapshot = PinnedStore->FindNode(RowItem->Id))
 								{
-									return FText::FromName(RowSnapshot->Name);
+									const FText Name = FText::FromName(RowSnapshot->Name);
+									if (!IsCategoryFolder(RowSnapshot))
+									{
+										return Name;
+									}
+
+									// One text block carries both, so the count cannot take a colour
+									// of its own - the parentheses are what separate it from the name.
+									return FText::Format(
+										NSLOCTEXT("TheatreOutliner", "CategoryFolderLabelWithCount", "{0} ({1})"),
+										Name,
+										FText::AsNumber(GetCategoryFolderChildCount(PinnedStore, RowItem->Id)));
 								}
 							}
 						}
@@ -379,7 +410,7 @@ public:
 	}
 
 private:
-	/** Child-count badge shown under "P" for category-folder rows, in place of the payload box. */
+	/** Standalone child-count text for category-folder rows, styled as its own muted column cell. */
 	TSharedRef<STextBlock> BuildCountBadgeWidget() const
 	{
 		TWeakPtr<FTheatreUsdStageVm> WeakStore = StoreWeak;
