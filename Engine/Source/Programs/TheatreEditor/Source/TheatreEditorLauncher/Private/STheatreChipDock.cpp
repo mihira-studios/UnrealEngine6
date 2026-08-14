@@ -3,6 +3,10 @@
 #include "STheatreChipDock.h"
 
 #include "ITheatreChipFactory.h"
+// Include-path-only, no link dependency -- same reach ITheatreViewportService.h documents, walked in
+// the opposite direction (the launcher queries a plugin-implemented feature). See BuildInterior's
+// viewport-padding attribute below (Item 3, camera-mode-gated dynamic viewport sizing).
+#include "Input/ITheatreCameraHandlerFactory.h"
 #include "STheatreChip.h"
 
 #include "InputCoreTypes.h"
@@ -21,11 +25,6 @@ namespace
 	constexpr float PanelRadius   = 12.f;
 	constexpr float FloatPadding  = 4.f;
 	constexpr float ExpandedFloor = 480.f; // maximized displace-slice floor (proves collision-proofing)
-
-	// Left strip (Outliner toggle + Save + W/E/R gizmo-mode chips) is not built; set to true to
-	// restore it. Read by both EdgeHasChips lambdas below so panel layout stops reserving a gutter
-	// for a strip that no longer renders.
-	constexpr bool bShowLeftChipStrip = false;
 
 	FSlateBrush MakeFlatBrush(const FLinearColor& Fill)
 	{
@@ -164,22 +163,29 @@ void STheatreChipDock::AddPanel(const FTheatreDockPanelDesc& Desc, const TShared
 	Panel.bOpen = Desc.bInitiallyOpen;
 	Panels.Add(Panel);
 
-	const FName Id = Desc.Id;
-	FChipRecord Chip;
-	Chip.Id = Id;
-	Chip.Kind = EChipKind::Toggle;
-	Chip.ChipEdge = Desc.ChipEdge;
-	Chip.Order = Desc.ChipOrder;
-	Chip.Label = Desc.Label;
-	Chip.Icon = Desc.Icon;
-	Chip.Width = Desc.ChipWidth;
-	Chip.Height = Desc.ChipHeight;
-	Chip.bDrawer = Desc.bDrawerChip;
-	Chip.CollapsedHint = Desc.CollapsedHint;
-	Chip.bHideWhenOpen = Desc.bHideChipWhenOpen;
-	Chip.IsActive = TAttribute<bool>::CreateLambda([this, Id]() { return IsPanelOpen(Id); });
-	Chip.OnClicked = FSimpleDelegate::CreateLambda([this, Id]() { SetPanelOpen(Id, !IsPanelOpen(Id)); });
-	Chips.Add(Chip);
+	// bRegisterChip=false: this panel is opened by some other affordance (e.g. an outliner row
+	// button) and never gets a chip at all -- not one that's hidden while open, none, ever. The panel
+	// above is still registered and toggleable via Id (SetPanelOpen/SetDockPanelOpen), so callers
+	// outside this dock are unaffected; only the chip strip's own contents change.
+	if (Desc.bRegisterChip)
+	{
+		const FName Id = Desc.Id;
+		FChipRecord Chip;
+		Chip.Id = Id;
+		Chip.Kind = EChipKind::Toggle;
+		Chip.ChipEdge = Desc.ChipEdge;
+		Chip.Order = Desc.ChipOrder;
+		Chip.Label = Desc.Label;
+		Chip.Icon = Desc.Icon;
+		Chip.Width = Desc.ChipWidth;
+		Chip.Height = Desc.ChipHeight;
+		Chip.bDrawer = Desc.bDrawerChip;
+		Chip.CollapsedHint = Desc.CollapsedHint;
+		Chip.bHideWhenOpen = Desc.bHideChipWhenOpen;
+		Chip.IsActive = TAttribute<bool>::CreateLambda([this, Id]() { return IsPanelOpen(Id); });
+		Chip.OnClicked = FSimpleDelegate::CreateLambda([this, Id]() { SetPanelOpen(Id, !IsPanelOpen(Id)); });
+		Chips.Add(Chip);
+	}
 
 	RebuildLayout();
 }
@@ -192,19 +198,11 @@ bool STheatreChipDock::IsChipVisible(const FChipRecord& Chip) const
 
 bool STheatreChipDock::EdgeHasChips(ETheatreDockEdge Edge) const
 {
-	if (Edge == ETheatreDockEdge::Left && !bShowLeftChipStrip)
-	{
-		return false;
-	}
 	return Chips.ContainsByPredicate([Edge](const FChipRecord& R) { return R.ChipEdge == Edge; });
 }
 
 bool STheatreChipDock::EdgeHasVisibleChips(ETheatreDockEdge Edge) const
 {
-	if (Edge == ETheatreDockEdge::Left && !bShowLeftChipStrip)
-	{
-		return false;
-	}
 	return Chips.ContainsByPredicate([this, Edge](const FChipRecord& R)
 	{
 		return R.ChipEdge == Edge && IsChipVisible(R);
@@ -606,7 +604,25 @@ TSharedRef<SWidget> STheatreChipDock::BuildInterior()
 	TSharedRef<SOverlay> Center = SNew(SOverlay);
 	if (Viewport.IsValid())
 	{
-		Center->AddSlot()[ Viewport.ToSharedRef() ];
+		// REVERTED (was: camera-mode+Timeline-gated bottom padding on this slot, "Item 3" from
+		// .crew/RUN-STATE-taskK.md). `Viewport.ToSharedRef()` is the whole STheatreViewport
+		// (an SEditorViewport), and every AddViewportOverlay child -- including MediaPanelOverlayWidget
+		// and the Outliner restore chip in TheatreEditor.cpp, which have nothing to do with cameras --
+		// mounts INSIDE that same widget's own ViewportOverlay. Padding this outer slot shrinks the
+		// widget's allotted geometry as a whole, so every bottom-anchored AddViewportOverlay child
+		// (camera-related or not) inherited the shrink and anchored "bottom" against the smaller box,
+		// not the true window edge -- which is what made the media panel and restore chip visibly
+		// jump to a wrong position the instant camera mode + Timeline were both active. There is no
+        // lever from OUTSIDE STheatreViewport to shrink only its 3D render while leaving its overlay
+		// layer's reference frame at the full, unshrunk size -- that would need to happen INSIDE
+		// STheatreViewport/SEditorViewport's own internal composition, not here. Reverting to
+		// unconditional zero padding restores the media panel/outliner-chip's pre-regression behavior;
+		// the "shrink the rendered camera view away from the Timeline" feature needs a properly-scoped
+		// follow-up that touches STheatreViewport's own internals instead of this outer slot.
+		Center->AddSlot()
+		[
+			Viewport.ToSharedRef()
+		];
 	}
 	// ChipGutterH / ChipGutterV now live in this file's anonymous namespace (shared with
 	// DrawerFlushGain). Note that every use below goes through the member EdgeHasChips(), which
@@ -653,7 +669,7 @@ TSharedRef<SWidget> STheatreChipDock::BuildInterior()
 				}
 				const float NormalGap = (EdgeHasChips(Edge) ? ChipGutterV : 0.f) + FloatPadding;
 				const float Gap = P.Desc.ExtraOverflow > 0.f ? NormalGap * 0.5f : NormalGap;
-				return Size + P.Desc.ExtraOverflow + Gap;
+				return Size + P.Desc.ExtraOverflow + Gap; 
 			}
 		}
 		return 0.f;
@@ -741,6 +757,14 @@ TSharedRef<SWidget> STheatreChipDock::BuildInterior()
 			// top). If a top lane is ever added, mirror the bottom treatment here.
 			Pad.Top    = FMath::Max(Pad.Top,    EdgeReserve(ETheatreDockEdge::Top) + FloatPadding);
 		}
+
+		// On-demand vertical nudge, added AFTER the chip-gutter/EdgeReserve insets above so it moves
+		// the panel independent of that layout math (PanelExtent/EdgeReserve/EdgeOccupancy, which model
+		// the docking-axis extent, are untouched). Only moves a panel anchored by FloatVAlign to Fill or
+		// Top (i.e. registered on Left/Right/Top) - a Bottom-edge panel is VAlign_Bottom, so extra top
+		// padding shrinks empty space above it rather than shifting it. Today's only caller (the camera
+		// console, Right edge) is the intended case; a Bottom-edge use would need Pad.Bottom instead.
+		Pad.Top += Panel.Desc.VerticalDisplacement;
 
 		// Size a full-span bar to its PanelSize on the docking axis (height for top/bottom, width for
 		// left/right); the other axis fills. Panels that self-size (e.g. the fixed-width Outliner

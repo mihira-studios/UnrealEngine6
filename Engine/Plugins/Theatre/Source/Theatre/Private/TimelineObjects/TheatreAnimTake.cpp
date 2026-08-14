@@ -99,7 +99,20 @@ int32 UTheatreAnimTake::AddSection()
 		GetParentShot()->SaveShot();
 	}
 	
-	LoadAnimationLayer();
+	// Route through the same single entry point the eye-icon (ActivateTake)
+	// uses, instead of calling AddAnimationToLayer directly. AddTakeForPrim's
+	// earlier ActivateTakeForPrim call at creation time bailed out (no file
+	// yet -> bIsTakeActive stayed false), so this is the first activation:
+	// ActivateTakeForPrim's `!Take->IsTakeActive()` guard passes, deactivates
+	// any previously-active sibling take for this prim, then calls
+	// SetTakeActiveState(true) -- which now has a non-empty TakeUsdPath, runs
+	// Super:: to flip bIsTakeActive to true, and imports exactly once. Once
+	// bIsTakeActive is true here, a later eye-icon click's guard correctly
+	// no-ops instead of re-importing (was the double-import bug).
+	if (UTheatreShots* Shot = GetParentShot())
+	{
+		Shot->ActivateTakeForPrim(this, ParentPrimPath);
+	}
 	return  0;
 }
 
@@ -181,7 +194,10 @@ void UTheatreAnimTake::RemoveAnimationPayload()
 	// Pass the slot ParentPrimPath — UnloadAnimationFromLayer derives the
 	// .../root/Animation leaf the same way LoadAnimationLayer does. The
 	// generic RemovePayloadFromLayer would poke the slot directly and miss it.
-	UTheatreStatics::UnloadAnimationFromLayer(LayoutLayerPath, ParentPrimPath);
+	// LastImportedTakeFilePath is forwarded so a camera-typed take can be
+	// evicted from the layout's accumulated sublayer stack by exact file path;
+	// it's ignored for non-camera targets (see UnloadAnimationFromLayer).
+	UTheatreStatics::UnloadAnimationFromLayer(LayoutLayerPath, ParentPrimPath, LastImportedTakeFilePath);
 }
 
 const FSlateBrush* UTheatreAnimTake::GetIcon() const
@@ -196,18 +212,33 @@ FSlateColor UTheatreAnimTake::GetIconColor() const
 
 void UTheatreAnimTake::SetTakeActiveState(bool bNewActive)
 {
-	Super::SetTakeActiveState(bNewActive);
 	const FString LayoutLayerPath = GetParentShot()->GetShotLayoutLayerPath();
 	if (bNewActive)
 	{
+		// Guard BEFORE Super::SetTakeActiveState -- a take with no file yet must
+		// never be flagged active with nothing actually loaded.
+		if (GetTakeUsdPath().IsEmpty())
+		{
+			UE_LOG(LogTemp, Warning, TEXT("UTheatreAnimTake::SetTakeActiveState: Invalid TakeUSD found, skipping AddAnimationToLayer"));
+			return;
+		}
+
+		Super::SetTakeActiveState(bNewActive);
+
 		// Load = swap-in: load_skel_anim_to_layer clears any prior payload on
-		// the leaf and adds this one (target_prim_path=/Animation).
+		// the leaf and adds this one (target_prim_path=/Animation). For camera
+		// prims this instead imports a NEW take file sublayered at index 0
+		// (import_camera_take never evicts a prior camera take) -- cache the
+		// returned path so a later deactivate/remove can evict exactly this file.
 		const FString AnimPath = FPaths::ConvertRelativePathToFull(GetTakeUsdPath());
-		UTheatreStatics::AddAnimationToLayer(LayoutLayerPath, ParentPrimPath, AnimPath);
+		const float ShotStartFrame = static_cast<float>(GetParentShot()->ShotStartFrame.Value);
+		LastImportedTakeFilePath = UTheatreStatics::AddAnimationToLayer(LayoutLayerPath, ParentPrimPath, AnimPath, ShotStartFrame);
 	}
 	else
 	{
-		UTheatreStatics::UnloadAnimationFromLayer(LayoutLayerPath, ParentPrimPath);
+		// Deactivation always calls Super regardless of guard state.
+		Super::SetTakeActiveState(bNewActive);
+		UTheatreStatics::UnloadAnimationFromLayer(LayoutLayerPath, ParentPrimPath, LastImportedTakeFilePath);
 	}
 }
 
@@ -237,35 +268,4 @@ void UTheatreAnimTake::ActivateAnimationLayer()
 void UTheatreAnimTake::DeactivateAnimationLayer()
 {
 
-}
-
-bool UTheatreAnimTake::LoadAnimationLayer()
-{
-	if (GetTakeUsdPath().IsEmpty())
-	{
-		UE_LOG(LogTemp, Warning, TEXT("UTheatreAnimTake::LoadAnimationLayer: Invalid TakeUSD found"));
-		return false;
-	}
-
-	FString AnimPath = FPaths::ConvertRelativePathToFull(GetTakeUsdPath());
-	FPaths::NormalizeFilename(AnimPath);
-
-	const FString LayoutLayerPath = GetParentShot()->GetShotLayoutLayerPath();
-
-	// Create the take .usda wrapper (payload ref → animation file) and store its path
-	UTheatreStatics::AddAnimationToLayer(LayoutLayerPath, ParentPrimPath, AnimPath);
-	/*const FString TakePath = UTheatreStatics::CreateAnimTake(LayoutLayerPath, ParentPrimPath, AnimPath);
-	if (TakePath.IsEmpty())
-	{
-		UE_LOG(LogTemp, Warning, TEXT("UTheatreAnimTake::LoadAnimationLayer: create_anim_take returned empty path"));
-		return false;
-	}
-
-	SetTakeFilePath(TakePath);
-
-	// Activate the take by inserting it into the layout sublayer list
-	UTheatreStatics::ActivateTake(LayoutLayerPath, TakePath);
-
-	UE_LOG(LogTemp, Log, TEXT("UTheatreAnimTake::LoadAnimationLayer: take created and activated at '%s'"), *TakePath);*/
-	return true;
 }

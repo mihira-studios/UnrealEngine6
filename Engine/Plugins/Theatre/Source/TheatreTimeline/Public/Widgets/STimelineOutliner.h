@@ -43,6 +43,7 @@ public:
 	void CreateTakeOfType(FString Prim, TSubclassOf<UTheatreTakeBase> TakeType, bool bIsCamera = false);
 
 	FReply MakeCameraActive(FString Prim) const;
+	FReply OnOpenCameraConsole(FString Prim) const;
 	const FSlateBrush* GetActiveIcon(FString Prim) const;
 	TSharedRef<SWidget> CreatePrimRowWidget(const FString& Prim);
 	TSharedRef<SWidget> CreateTakeRowWidgets(const FString& Prim);

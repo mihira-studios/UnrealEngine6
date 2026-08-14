@@ -4,6 +4,14 @@
 // RequestDefinePrim / RequestDelete / RequestDuplicate / RequestRename and their
 // sync-engine internals.
 //
+// Also: RequestSetTransform / RequestSetCameraIntrinsics — property-value pass-throughs
+// added for the camera console (reviewed override of that feature's own proposal to call
+// UTheatreStatics::TheatreExecutePythonCmd directly from UI-adjacent code; CLAUDE.md flags
+// that shape as the legacy toolbar bridge, technical debt being converged AWAY from, not a
+// template to extend). Same notice-confirmed-not-optimistic shape as the four structural
+// ops; carry no new tracked VM state (no snapshot diffing/reconciliation — a transform/lens
+// value is not tree-shape or session state, so there is nothing to track).
+//
 // Contract (ADR-07, normative):
 //   - Route through UTheatreStatics::TheatreExecutePythonCmd (TheatreStatics.h:213) to
 //     the EXISTING theatre_py primlib atomics. The VM module adds no new Python and never
@@ -24,6 +32,23 @@
 //   rename_prim                                     — MISSING (no such module in any lib)
 // RequestRename therefore ships DISABLED (fail-fast bOk=false; bind-time warning in
 // FTheatreUsdStageSync::Initialize). Filling the gap is a scoped python-engineer ticket.
+//
+// Atomic inventory, property-value pass-throughs (verified against
+// C:\dev\python\theatre_py 2026-08-07):
+//   set_prim_transform(stage_path, prim_path, translate, rotate, scale) — PRESENT
+//     (primlib/set_prim_transform.py). translate/rotate/scale are each optional (None =
+//     leave authored). This op always passes translate+rotate, never scale.
+//   set_camera_intrinsics(stage_path, prim_path, focal_mm, horizontal_aperture_mm,
+//     vertical_aperture_mm, f_stop, focus_distance_cm, clipping_near_cm, clipping_far_cm,
+//     projection) — PRESENT (primlib/set_camera_intrinsics.py). All kwargs optional (None =
+//     not authored). NOTE a second, deliberately NOT used, sibling atomic exists:
+//     set_camera_intrinsics_on_layer (primlib/set_camera_intrinsics_on_layer.py) — an
+//     Sdf-layer-direct variant for clip-resident take/override layers that forces a real
+//     time sample at a given frame and takes a different calling convention (layer_path +
+//     an already-open stage-for-units object + frame, not stage_path alone). This VM op is
+//     a one-shot edit-target commit analogous to RequestRename, not a clip-layer authoring
+//     op, so it uses set_camera_intrinsics (the plain, current-edit-target atomic) — the
+//     same calling shape (stage_path, prim_path, **kwargs) as every other op in this file.
 
 #include "TheatreUsdStageSync.h"
 
@@ -209,6 +234,17 @@ FString FTheatreUsdStageSync::RunStructuralDispatch(const FString& Cmd, const TA
 		Args.Add(FPythonArg::From(Arg));
 	}
 	return UTheatreStatics::TheatreExecutePythonCmd(Cmd, Args, TMap<FString, FPythonArg>());
+}
+
+FString FTheatreUsdStageSync::RunStructuralDispatchKw(
+	const FString& Cmd, const TArray<FPythonArg>& PosArgs, const TMap<FString, FPythonArg>& KeyArgs)
+{
+	check(IsInGameThread());
+
+	// No WITH_DEV_AUTOMATION_TESTS override here (see the header doc-comment): the property-
+	// value pass-throughs are not exercised by TheatreVmReconcilerTests.cpp's string-args-only
+	// TestDispatchOverride seam. Direct call to the same entry point RunStructuralDispatch uses.
+	return UTheatreStatics::TheatreExecutePythonCmd(Cmd, PosArgs, KeyArgs);
 }
 
 void FTheatreUsdStageSync::RequestDefinePrimInternal(
@@ -403,6 +439,140 @@ void FTheatreUsdStageSync::RequestRenameInternal(
 	OnCompleted.ExecuteIfBound(Result);
 }
 
+void FTheatreUsdStageSync::RequestSetTransformInternal(
+	TheatreVm::FNodeId Id, const FVector& Location, const FQuat& Rotation, FOnVmOpCompleted OnCompleted)
+{
+	using namespace TheatreVmStructuralOpsImpl;
+	check(IsInGameThread());
+
+	if (bTornDown.load(std::memory_order_relaxed) || AttachState.load() != ETheatreVmAttachState::Live)
+	{
+		CompleteWithError(OnCompleted, TEXT("RequestSetTransform: store is not Live (stage transition in flight or torn down)"));
+		return;
+	}
+
+	const TheatreVm::FNodeSnapshot* Node = Tree.Nodes.Find(Id);
+	if (!Node || Node->bIsPseudoRoot)
+	{
+		CompleteWithError(OnCompleted, FString::Printf(TEXT("RequestSetTransform: node %llu no longer resolves (or is the pseudo-root)"), Id));
+		return;
+	}
+	FString StageError;
+	const FString StagePath = ResolveStageRootLayerPath(StageError);
+	if (StagePath.IsEmpty())
+	{
+		CompleteWithError(OnCompleted, FString::Printf(TEXT("RequestSetTransform: %s"), *StageError));
+		return;
+	}
+
+	// set_prim_transform(stage_path, prim_path, translate=[x,y,z], rotate=Gf.Quatf). translate
+	// is sent as a plain JSON list of 3 doubles, matching the existing precedent in
+	// TheatreRecomposeHarness.cpp::RunSetTransform: set_prim_transform.py declares
+	// `translate: list | None` and only ever indexes it (ue_loc_to_usd(translate, stage) does
+	// location[0]/[1]/[2]), so a plain list is the documented-deliberate encoding there.
+	// rotate MUST use the quatf __type__ form (-> Gf.Quatf) — unlike translate, the rotation
+	// path (ue_rot_to_usd_cam / ue_rot_to_usd_world) does real quaternion math (the sandwich
+	// product, GetInverse()) that only a genuine Gf.Quatf supports; a plain list would fail
+	// there. Camera-vs-world conversion is picked by set_prim_transform itself
+	// (prim.IsA(UsdGeom.Camera)) — this call forwards Rotation verbatim, no branching here.
+	const TArray<double> Translate{Location.X, Location.Y, Location.Z};
+
+	TArray<FPythonArg> PosArgs;
+	PosArgs.Add(FPythonArg::From(StagePath));
+	PosArgs.Add(FPythonArg::From(Node->Path));
+
+	TMap<FString, FPythonArg> KeyArgs;
+	KeyArgs.Add(TEXT("translate"), FPythonArg::From(Translate));
+	KeyArgs.Add(TEXT("rotate"), FPythonArg::From(Rotation));
+
+	const FString Raw = RunStructuralDispatchKw(TEXT("set_prim_transform"), PosArgs, KeyArgs);
+	const FVmOpResult Result = InterpretDispatchResult(TEXT("RequestSetTransform"), Raw);
+	if (!Result.bOk)
+	{
+		UE_LOG(LogTheatreVm, Warning, TEXT("%s"), *Result.Error);
+	}
+	OnCompleted.ExecuteIfBound(Result);
+}
+
+void FTheatreUsdStageSync::RequestSetCameraIntrinsicsInternal(
+	TheatreVm::FNodeId Id, const TMap<FString, float>& Intrinsics, FOnVmOpCompleted OnCompleted)
+{
+	using namespace TheatreVmStructuralOpsImpl;
+	check(IsInGameThread());
+
+	if (bTornDown.load(std::memory_order_relaxed) || AttachState.load() != ETheatreVmAttachState::Live)
+	{
+		CompleteWithError(OnCompleted, TEXT("RequestSetCameraIntrinsics: store is not Live (stage transition in flight or torn down)"));
+		return;
+	}
+
+	const TheatreVm::FNodeSnapshot* Node = Tree.Nodes.Find(Id);
+	if (!Node || Node->bIsPseudoRoot)
+	{
+		CompleteWithError(OnCompleted, FString::Printf(TEXT("RequestSetCameraIntrinsics: node %llu no longer resolves (or is the pseudo-root)"), Id));
+		return;
+	}
+	if (Intrinsics.IsEmpty())
+	{
+		CompleteWithError(OnCompleted, TEXT("RequestSetCameraIntrinsics: no intrinsics given"));
+		return;
+	}
+
+	// Whitelist against primlib.set_camera_intrinsics's actual float kwargs (verified against
+	// theatre_py/python/primlib/set_camera_intrinsics.py 2026-08-07) so an unknown/mistyped
+	// key fails fast here, before any dispatch, with a clear message — the same fail-fast-
+	// before-dispatch intent as IsValidPrimName above, just for kwarg names instead of a prim
+	// name. "projection" is deliberately excluded: it is a string kwarg on the Python side and
+	// this method's contract (TMap<FString, float>) is float-only by design (see the header).
+	static const TSet<FString> KnownIntrinsicKeys = {
+		TEXT("focal_mm"), TEXT("horizontal_aperture_mm"), TEXT("vertical_aperture_mm"),
+		TEXT("f_stop"), TEXT("focus_distance_cm"), TEXT("clipping_near_cm"), TEXT("clipping_far_cm"),
+	};
+	for (const auto& Pair : Intrinsics)
+	{
+		if (!KnownIntrinsicKeys.Contains(Pair.Key))
+		{
+			CompleteWithError(OnCompleted, FString::Printf(
+				TEXT("RequestSetCameraIntrinsics: unknown intrinsic key '%s' (expected one of focal_mm, "
+					 "horizontal_aperture_mm, vertical_aperture_mm, f_stop, focus_distance_cm, "
+					 "clipping_near_cm, clipping_far_cm)"),
+				*Pair.Key));
+			return;
+		}
+	}
+
+	FString StageError;
+	const FString StagePath = ResolveStageRootLayerPath(StageError);
+	if (StagePath.IsEmpty())
+	{
+		CompleteWithError(OnCompleted, FString::Printf(TEXT("RequestSetCameraIntrinsics: %s"), *StageError));
+		return;
+	}
+
+	// set_camera_intrinsics(stage_path, prim_path, **kwargs) — every kwarg forwarded verbatim
+	// by name; the atomic itself raises (RuntimeError -> dispatch "" -> failure, per
+	// InterpretDispatchResult) if Node->Path isn't a UsdGeom.Camera, or if both clipping
+	// bounds are given with near >= far. Neither check is duplicated here — the atomic is the
+	// single source of truth for its own validation, per ADR-07 (no new C++ USD authoring).
+	TArray<FPythonArg> PosArgs;
+	PosArgs.Add(FPythonArg::From(StagePath));
+	PosArgs.Add(FPythonArg::From(Node->Path));
+
+	TMap<FString, FPythonArg> KeyArgs;
+	for (const auto& Pair : Intrinsics)
+	{
+		KeyArgs.Add(Pair.Key, FPythonArg::From(Pair.Value));
+	}
+
+	const FString Raw = RunStructuralDispatchKw(TEXT("set_camera_intrinsics"), PosArgs, KeyArgs);
+	const FVmOpResult Result = InterpretDispatchResult(TEXT("RequestSetCameraIntrinsics"), Raw);
+	if (!Result.bOk)
+	{
+		UE_LOG(LogTheatreVm, Warning, TEXT("%s"), *Result.Error);
+	}
+	OnCompleted.ExecuteIfBound(Result);
+}
+
 // =====================================================================================
 // FTheatreUsdStageVm — public structural-op surface (game-thread-only)
 // =====================================================================================
@@ -472,4 +642,42 @@ void FTheatreUsdStageVm::RequestRename(TheatreVm::FNodeId Id, const FString& New
 	// Disabled op (RISK-4): fail fast even during a broadcast — the result callback is not
 	// a store mutation, and deferring a guaranteed failure would only delay the news.
 	SyncRef.RequestRenameInternal(Id, NewName, OnCompleted);
+}
+
+void FTheatreUsdStageVm::RequestSetTransform(
+	TheatreVm::FNodeId Node, const FVector& Location, const FQuat& Rotation, FOnVmOpCompleted Callback)
+{
+	FTheatreUsdStageSync& SyncRef = GetSyncChecked();
+
+	if (SyncRef.bBroadcasting)
+	{
+		ensureAlwaysMsgf(false, TEXT("RequestSetTransform called from inside a VM broadcast — deferring dispatch (ADR-03 reentrancy rule)"));
+		SyncRef.DeferredMutations.Add(
+			[this, Node, Location, Rotation, Callback]()
+			{
+				Sync->RequestSetTransformInternal(Node, Location, Rotation, Callback);
+			});
+		return;
+	}
+
+	SyncRef.RequestSetTransformInternal(Node, Location, Rotation, Callback);
+}
+
+void FTheatreUsdStageVm::RequestSetCameraIntrinsics(
+	TheatreVm::FNodeId Node, const TMap<FString, float>& Intrinsics, FOnVmOpCompleted Callback)
+{
+	FTheatreUsdStageSync& SyncRef = GetSyncChecked();
+
+	if (SyncRef.bBroadcasting)
+	{
+		ensureAlwaysMsgf(false, TEXT("RequestSetCameraIntrinsics called from inside a VM broadcast — deferring dispatch (ADR-03 reentrancy rule)"));
+		SyncRef.DeferredMutations.Add(
+			[this, Node, Intrinsics, Callback]()
+			{
+				Sync->RequestSetCameraIntrinsicsInternal(Node, Intrinsics, Callback);
+			});
+		return;
+	}
+
+	SyncRef.RequestSetCameraIntrinsicsInternal(Node, Intrinsics, Callback);
 }

@@ -101,7 +101,7 @@ FReply STheatreTimeline::OnSceneButtonClicked()
 
 			UTheatreStatics::ExitShot(SceneStagePath,
 									  CurrentShot->ShotName.ToString(),
-									  MasterStart, ShotStart, ShotEnd);
+									  MasterStart, ShotStart, ShotEnd, CurrentShot->ActiveCamera);
 		}
 		else
 		{

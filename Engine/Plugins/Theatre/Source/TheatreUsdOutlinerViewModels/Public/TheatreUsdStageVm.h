@@ -67,6 +67,26 @@ public:
 	void RequestDuplicate(TConstArrayView<TheatreVm::FNodeId>, FOnVmOpCompleted = {});
 	void RequestRename(TheatreVm::FNodeId, const FString& NewName, FOnVmOpCompleted = {});
 
+	// --- property-value pass-throughs (dispatch-routed, notice-confirmed; NOT tracked by
+	// the structural-diff/snapshot machinery above -- there is no snapshot field for a
+	// transform or lens value and these do not add one) ---
+
+	/** One-shot commit of a camera (or any xformable prim)'s current world transform to USD.
+	 *  Location/Rotation in UE convention (cm, UE camera or world rotation per the caller's context —
+	 *  camera callers must pass the value already in UE camera-rotation-quat convention; this method
+	 *  does no conversion itself, it forwards to primlib.set_prim_transform which is the boundary that
+	 *  does UE<->USD conversion). Pass-through, not tracked by the VM's structural-diff machinery —
+	 *  there is no snapshot field for a transform value and this does not add one. */
+	void RequestSetTransform(TheatreVm::FNodeId Node, const FVector& Location, const FQuat& Rotation, FOnVmOpCompleted Callback = {});
+
+	/** One-shot commit of camera lens/sensor intrinsics to USD. Keys must match
+	 *  primlib.set_camera_intrinsics's float kwargs exactly: "focal_mm", "horizontal_aperture_mm",
+	 *  "vertical_aperture_mm", "f_stop", "focus_distance_cm", "clipping_near_cm", "clipping_far_cm"
+	 *  (all UE units — mm for lens/sensor, cm for focus/clipping distances). "projection" (a string,
+	 *  not a float) is deliberately out of scope for this TMap<FString, float> surface. An unknown
+	 *  key fails fast before any dispatch. Same pass-through shape as RequestSetTransform. */
+	void RequestSetCameraIntrinsics(TheatreVm::FNodeId Node, const TMap<FString, float>& Intrinsics, FOnVmOpCompleted Callback = {});
+
 private:
 	// Private sync engine (pimpl; listener/collector/drain/tree — pxr stays in Private/).
 	// Installed by FTheatreUsdStageSync::Install() immediately after construction.

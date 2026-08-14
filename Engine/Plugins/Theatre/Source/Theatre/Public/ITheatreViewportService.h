@@ -98,6 +98,16 @@ struct FTheatreDockPanelDesc
 	 */
 	bool bHideChipWhenOpen = false;
 
+	/**
+	 * false -> no chip is ever created for this panel, on any edge, in any open/closed state -- the
+	 * panel is still registered and toggleable via SetDockPanelOpen/RegisterDockPanel's Id, just with
+	 * no on-screen button of its own. Label/Icon/ChipEdge/ChipOrder/ChipWidth/ChipHeight/bDrawerChip/
+	 * CollapsedHint/bHideChipWhenOpen are all ignored when this is false. Use when a panel is opened
+	 * exclusively by some other affordance (e.g. an outliner row button) and a persistent toggle chip
+	 * would be redundant chrome rather than a useful entry point.
+	 */
+	bool bRegisterChip = true;
+
 	/** Which interior edge the panel expands from. */
 	ETheatreDockEdge PanelEdge = ETheatreDockEdge::Left;
 
@@ -109,6 +119,8 @@ struct FTheatreDockPanelDesc
 	 * Either way the panel is confined to the interior and can never cover a chip strip.
 	 */
 	bool bDisplaceViewport = false;
+	
+	int VerticalDisplacement = 0;
 
 	/** Stretch across the perpendicular axis (e.g. a full-width bottom strip). */
 	bool bFullSpan = false;
@@ -336,6 +348,16 @@ public:
 
 	/** Frame the viewport on InActor's world bounds (does not enter pilot). */
 	virtual void FrameActor(AActor* InActor) = 0;
+
+	// --- Game View (PATH B: forwards to FEditorViewportClient::SetGameView/IsInGameView) ---
+
+	/** Same toggle as the stock editor's "G" key: true hides editor-only visualization (camera
+	 *  frustums/icons, volume wireframes, other gizmos) so the viewport reads as what the game
+	 *  camera would actually see. false restores normal editor visualization. */
+	virtual void SetGameView(bool bEnable) = 0;
+
+	/** Whether the viewport is currently in Game View. */
+	virtual bool IsInGameView() const = 0;
 
 	/**
 	 * Frame the viewport on the CURRENT EDITOR SELECTION - the same behaviour the F key gives, reusing

@@ -44,8 +44,15 @@ public:
 	 *
 	 * SubMessage is the deepest active sub-task's text and IS allowed to clear: it legitimately goes
 	 * away when a sub-task ends, and holding a stale one would misreport what is happening.
+	 *
+	 * This sets the TARGET fraction only. The displayed value eases toward it in Tick() rather than
+	 * snapping - see DisplayFraction below for why.
 	 */
 	void SetProgress(float InFraction, const FText& InMessage, const FText& InSubMessage);
+
+	//~ SWidget interface
+	virtual void Tick(const FGeometry& AllottedGeometry, const double InCurrentTime, const float InDeltaTime) override;
+	//~ End of SWidget interface
 
 private:
 	FText GetMessageText() const;
@@ -60,5 +67,32 @@ private:
 	FText Title;
 	FText Message;
 	FText SubMessage;
+
+	/**
+	 * Last real value handed in via SetProgress. Weighted slow-task scopes routinely sit still for a
+	 * while (one dominant chunk with no sub-reporting) and then jump - this is what the bar is chasing,
+	 * never what it shows directly.
+	 */
 	float Fraction = 0.f;
+
+	/**
+	 * What the bar actually renders. Eases toward Fraction in Tick() instead of snapping to it, so a
+	 * big jump reads as brisk motion rather than a teleport, and a long run of near-zero real increments
+	 * (many small weighted sub-steps) still reads as continuous progress instead of looking stalled.
+	 * Never exceeds Fraction - it can only approach the truth, never invent progress ahead of it.
+	 */
+	float DisplayFraction = 0.f;
+
+	/**
+	 * DELIBERATELY NOT ANIMATED WHILE STALLED. Some slow tasks (confirmed: AUsdStageActor's
+	 * schema-translation phase - see FUsdSchemaTranslationContext::CompleteTasks in
+	 * USDSchemaTranslator.cpp) only advance their progress once an entire unit of work finishes, which
+	 * can be tens of seconds for one heavy prim, and this widget only ever gets a chance to repaint when
+	 * the engine calls back into FTheatreFeedbackContext (see TickSlateForProgress there) - there is no
+	 * independent clock driving Slate here. A "liven it up" animation (tried: SProgressBar's
+	 * indeterminate marquee, then a sine-wave fill-alpha pulse) can only advance on those same sparse,
+	 * irregular callbacks, so it looks smooth during a burst of frequent callbacks and either jumps in
+	 * visible steps or freezes outright across a multi-second gap - i.e. it looks broken exactly when it
+	 * matters most. A static bar at the last known percentage has no motion to break, so it can't.
+	 */
 };

@@ -21,6 +21,8 @@ public:
 		, _Title(FText::GetEmpty())
 		, _Subtitle(FText::GetEmpty())
 		, _IconColor(FSlateColor(FLinearColor::White))
+		, _HideLabel(FText::GetEmpty())
+		, _HideIcon(nullptr)
 		{
 		}
 		SLATE_ARGUMENT(const FSlateBrush*, Icon)
@@ -31,6 +33,12 @@ public:
 		SLATE_NAMED_SLOT(FArguments, CenterContent)
 		SLATE_NAMED_SLOT(FArguments, RightContent)
 		SLATE_EVENT(FOnClicked, OnHideClicked)
+		/** Override the Hide button's label. Empty (default) -> "Hide", the collapse-to-drawer
+		 *  wording every consumer but the Camera Console uses. */
+		SLATE_ARGUMENT(FText, HideLabel)
+		/** Override the Hide button's icon. nullptr (default) -> the down-chevron every consumer but
+		 *  the Camera Console uses (it CLOSES rather than collapses, so it gets an X instead). */
+		SLATE_ARGUMENT(const FSlateBrush*, HideIcon)
 	SLATE_END_ARGS()
 
 	void Construct(const FArguments& InArgs);

@@ -525,6 +525,57 @@ void FTheatreAppStyle::Initialize()
 	// says "look at this"; this one says "this cannot be undone".
 	StyleSet->Set("Theatre.Colours.Destructive", FLinearColor(FColor::FromHex(TEXT("#EF4444"))));
 
+	// ── Slider (STheatreSlider) ──────────────────────────────────────
+	// Nothing slider-shaped existed in this style set before this pass (grepped for "Slider" /
+	// FSliderStyle / FProgressBarStyle across TheatreSlateStyle and found none) - registering
+	// minimal styles from the already-existing Accent/TextMuted tokens rather than inventing new
+	// colours, per house convention.
+	{
+		// Reference artifact's Sld thumb/track (ImaginariumCamera-ViewRig.jsx's .slider CSS) is a
+		// 4px bar with a 14px circular thumb; matched here rather than picking arbitrary numbers.
+		constexpr float SliderThumbDiameter = 14.f;
+		constexpr float SliderBarThickness = 4.f;
+
+		const FLinearColor Accent = Get().GetColor("Theatre.Colours.Accent");
+		const FLinearColor MutedTrack = Get().GetColor("Theatre.Colours.TextMuted");
+
+		FSlateBrush ThumbNormal = MakeRoundedBrush(Accent, SliderThumbDiameter * 0.5f);
+		ThumbNormal.ImageSize = FVector2D(SliderThumbDiameter, SliderThumbDiameter);
+		FSlateBrush ThumbHovered = MakeRoundedBrush(Hovered(Accent), SliderThumbDiameter * 0.5f);
+		ThumbHovered.ImageSize = FVector2D(SliderThumbDiameter, SliderThumbDiameter);
+		FSlateBrush ThumbDisabled = MakeRoundedBrush(Disabled(Accent), SliderThumbDiameter * 0.5f);
+		ThumbDisabled.ImageSize = FVector2D(SliderThumbDiameter, SliderThumbDiameter);
+
+		// SSlider draws this "bar" the FULL track width in one colour - it has no separate fill
+		// segment (see SSlider::OnPaint). STheatreSlider hides this entirely (SliderBarColor set
+		// transparent at the call site) and uses Theatre.Slider.Track's SProgressBar for the fill
+		// look instead, but this style is still registered as a real, usable slider style in its
+		// own right for any future direct SSlider caller.
+		FSlateBrush BarNormal = MakeRoundedBrush(MutedTrack, SliderBarThickness * 0.5f);
+		FSlateBrush BarDisabled = MakeRoundedBrush(Disabled(MutedTrack), SliderBarThickness * 0.5f);
+
+		FSliderStyle SliderStyle;
+		SliderStyle
+			.SetNormalBarImage(BarNormal)
+			.SetHoveredBarImage(BarNormal)
+			.SetDisabledBarImage(BarDisabled)
+			.SetNormalThumbImage(ThumbNormal)
+			.SetHoveredThumbImage(ThumbHovered)
+			.SetDisabledThumbImage(ThumbDisabled)
+			.SetBarThickness(SliderBarThickness);
+		StyleSet->Set("Theatre.Slider", SliderStyle);
+
+		// The actual "fill" half of STheatreSlider's track+fill+thumb: background = muted track
+		// tone, fill = Accent, sized to the caller's normalized value. Animation disabled - a
+		// shimmering fill reads as "loading", not as a value readout.
+		FProgressBarStyle ProgressBarStyle;
+		ProgressBarStyle
+			.SetBackgroundImage(MakeRoundedBrush(MutedTrack, SliderBarThickness * 0.5f))
+			.SetFillImage(MakeRoundedBrush(Accent, SliderBarThickness * 0.5f))
+			.SetEnableFillAnimation(false);
+		StyleSet->Set("Theatre.Slider.Track", ProgressBarStyle);
+	}
+
 	// Take-type accent colours (STakeRow icon tint) - one hue per UTheatreTakeBase subclass.
 	StyleSet->Set("Theatre.Colours.TakeAnim", FLinearColor(FColor::FromHex(TEXT("#4A9EFF"))));
 	StyleSet->Set("Theatre.Colours.TakeCamera", FLinearColor(FColor::FromHex(TEXT("#EC4899"))));
