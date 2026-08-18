@@ -1731,7 +1731,6 @@ TSharedPtr<SWidget> FTheatreEditorModule::BuildTheatreDetailsPanel(const TShared
 	TSharedPtr<bool> bIsDragging = MakeShareable(new bool(false));
 	
 	TSharedPtr<FTheatrePanelState> State = this->PanelState;
-	TSharedPtr<STheatreOutliner> OutlinerPtr = this->Outliner;
 
 	auto HandleBeginSlider = [this, bIsDragging]()
 	{
@@ -1763,35 +1762,6 @@ TSharedPtr<SWidget> FTheatreEditorModule::BuildTheatreDetailsPanel(const TShared
                 return FText::FromString(State->SelectedActor->GetActorLabel());
             return FText::FromString("None");
         }))
-        .Category(TAttribute<FText>::CreateLambda([State]() -> FText
-        {
-            if (State->SelectedActor.IsValid())
-                return FText::FromString(State->SelectedActor->GetClass()->GetName());
-            return FText::FromString("None");
-        }))
-        .HierarchyPath(TAttribute<FText>::CreateLambda([OutlinerPtr]() -> FText
-        {
-            if (OutlinerPtr.IsValid())
-            {
-                FString PrimPath = OutlinerPtr->GetSelectedPrimPath();
-                if (!PrimPath.IsEmpty())
-                {
-                    TArray<FString> PathParts;
-                    PrimPath.ParseIntoArray(PathParts, TEXT("/"), true);
-                    
-                    FString DisplayPath;
-                    for (int32 i = 0; i < PathParts.Num(); ++i)
-                    {
-                        if (i > 0) DisplayPath += TEXT("\n");
-                        for (int32 d = 0; d < i; ++d) DisplayPath += TEXT("  ");
-                        DisplayPath += TEXT("> ") + PathParts[i];
-                    }
-                    return FText::FromString(DisplayPath);
-                }
-            }
-            return FText::GetEmpty();
-        }))
-
 
         // ── Location (Display + Change + Commit) ─────────────────────────────
         .LocationX(TAttribute<TOptional<float>>::CreateLambda([State]() -> TOptional<float> {
@@ -1951,29 +1921,7 @@ TSharedPtr<SWidget> FTheatreEditorModule::BuildTheatreDetailsPanel(const TShared
 
         // ── Transaction Events ─────────────────────────────────────────────
         .OnTransformBeginChange_Lambda(HandleBeginSlider)
-        .OnTransformEndChange_Lambda(HandleEndSlider)
-    	
-
-        // ── Brightness (Placeholder) ───────────────────────────────────────
-        .Brightness(TAttribute<TOptional<float>>::CreateLambda([this]() -> TOptional<float>
-        {
-            return TOptional<float>();
-        }))
-
-        // ── Action Buttons ─────────────────────────────────────────────────
-        .OnControlClicked_Lambda([this]()
-        {
-            UE_LOG(LogTemp, Log, TEXT("Theatre Details: CONTROL clicked for %s"),
-                SelectedActor.IsValid() ? *SelectedActor->GetActorLabel() : TEXT("None"));
-        })
-        .OnTrackClicked_Lambda([this]()
-        {
-            UE_LOG(LogTemp, Log, TEXT("Theatre Details: TRACK clicked"));
-        })
-        .OnRefreshClicked_Lambda([this]()
-        {
-            UE_LOG(LogTemp, Log, TEXT("Theatre Details: REFRESH clicked"));
-        });
+        .OnTransformEndChange_Lambda(HandleEndSlider);
 
     DetailsPanel = NewDetailsPanel;
 
@@ -1988,7 +1936,7 @@ TSharedPtr<SWidget> FTheatreEditorModule::BuildTheatreDetailsPanel(const TShared
 
     return SNew(SBorder)
         .Padding(2.f)
-        .BorderImage(FAppStyle::GetBrush("ToolPanel.GroupBorder"))
+        .BorderImage(FTheatreAppStyle::Get().GetBrush("Theatre.Panels.Background"))
         [
             NewDetailsPanel
         ];
