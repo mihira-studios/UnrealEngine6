@@ -287,24 +287,48 @@ public:
 	UTheatreShots* GetShotForMasterFrame(FFrameNumber Frame) const;
 	
 	/**
-	 * Switch the USD stage actor to SceneStagePath, spawn/find the proxy camera,
-	 * lock the viewport to it and register the per-frame camera update delegate/
-	 * Call from STheatreTimeline after UpdateMasterClips succeeds.
+	 * Switch the USD stage actor to SceneStagePath, find and possess cam_<scope>'s
+	 * OWN generated CineCamera actor (it always resolves to whichever shot's
+	 * ActiveCamera was baked into the composed clip -- see
+	 * animlib._bake_active_camera_to_clip), lock the viewport to it, and register
+	 * the per-frame re-possession-validity check. Call from STheatreTimeline
+	 * after UpdateMasterClips succeeds.
 	 */
 	void EnterSceneMode(const FString& SceneStagePath);
-	
+
 	/**
 	 * Undo everything EnterSceneMode did; remove delegate, release viewport locks.
 	 * Call when user opens a shot from scene mode.
 	 */
 	void ExitSceneMode();
-	
+
 private:
 	/**
-	 * Per-Frame handler: drive the SceneProxyCameraActor's transform from the 
-	 * active camera of whichever shot is currently playing.
+	 * Per-Frame handler: cam_<scope>'s transform/intrinsics update themselves
+	 * automatically as CurrentUsdStage->SetTime() re-evaluates the composed
+	 * stage (same mechanism as any other time-sampled prim) -- no manual copy
+	 * needed. This only re-validates that PossessedSceneCameraActor is still
+	 * the correct, live actor, re-resolving and re-possessing if a value-clip
+	 * active-switch caused the USD stage to destroy/regenerate it. Cheap
+	 * (IsValid check) in the common case where nothing changed.
 	 */
 	void OnSceneModeFrameChanged(FFrameNumber OldFrame, FFrameNumber NewFrame);
+
+	/**
+	 * Resolve cam_<scope>'s generated actor on SceneStageActor's composed
+	 * stage (the fixed-path scene camera every shot's clip bakes its
+	 * approved camera's values onto -- see
+	 * animlib._bake_active_camera_to_clip). Returns nullptr if the stage
+	 * isn't loaded, cam_<scope> has no generated UCineCameraComponent yet, or
+	 * MVL_SCOPE is unset.
+	 */
+	AActor* FindSceneCameraActor() const;
+
+	/** Shared cam_<scope> prim-path construction -- CreateShot, SyncMissingPrimsToShot,
+	 * and FindSceneCameraActor all need the exact same string; this was previously
+	 * reconstructed independently at each call site (and broke at two of them --
+	 * see git history around 2026-08-06). One canonical implementation now. */
+	static FString GetSceneCameraPrimPath(const FString& SeqName);
 	
 	/**
 	 * Lock / unlock the perspective viewport to the given actor.
@@ -328,12 +352,13 @@ private:
 	FDelegateHandle PrimChangedHandle;
 	
 	/**
-	 * Single proxy camera actor kept alive for the duration of scene mode.
-	 * Its transform is updated every frame; the viewport is locked to it.
+	 * cam_<scope>'s own generated actor, possessed directly -- NOT a separate
+	 * proxy actor. Weak: we don't own its lifetime, the USD stage actor does,
+	 * and a value-clip active-switch can legitimately destroy/regenerate it
+	 * out from under us (OnSceneModeFrameChanged re-validates this).
 	 */
-	UPROPERTY(Transient)
-	TObjectPtr<ACineCameraActor> SceneProxyCameraActor;
-	
+	TWeakObjectPtr<AActor> PossessedSceneCameraActor;
+
 	/**
 	 * Handle returned by OnTheatreTimeChanged.AddUObject() in EnterSceneMode,
 	 * stored so ExitSceneMode can remove the exact binding.

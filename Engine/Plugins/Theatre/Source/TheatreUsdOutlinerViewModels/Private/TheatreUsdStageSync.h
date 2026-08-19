@@ -25,10 +25,17 @@
 // UTheatreStatics::TheatreExecutePythonCmd to the theatre_py primlib atomics and are
 // notice-confirmed: the reconciled batch is the confirmation, a failed dispatch mutates
 // nothing. RequestRename ships disabled — no rename_prim atomic exists (RISK-4).
+//
+// RequestSetTransform/RequestSetCameraIntrinsics (also TheatreVmStructuralOps.cpp) are
+// property-value pass-throughs added alongside the structural four: same notice-confirmed
+// routing through UTheatreStatics::TheatreExecutePythonCmd (primlib.set_prim_transform /
+// primlib.set_camera_intrinsics), but their args aren't plain strings (vec3/quatf/float), so
+// they go through RunStructuralDispatchKw instead of the string-only RunStructuralDispatch.
 
 #include "CoreMinimal.h"
 #include "UObject/WeakObjectPtr.h"
 
+#include "TheatreStatics.h"			// FPythonArg (RunStructuralDispatchKw's arg types)
 #include "TheatreUsdStageVm.h"
 #include "TheatreVmPrimSource.h"
 #include "TheatreVmReconciler.h"	// FPendingChanges (the collector→drain contract), FTheatreVmTree, LogTheatreVm
@@ -156,11 +163,22 @@ private:
 	void RequestDeleteInternal(const TArray<TheatreVm::FNodeId>& Ids, FOnVmOpCompleted OnCompleted);
 	void RequestDuplicateInternal(const TArray<TheatreVm::FNodeId>& Ids, FOnVmOpCompleted OnCompleted);
 	void RequestRenameInternal(TheatreVm::FNodeId Id, const FString& NewName, FOnVmOpCompleted OnCompleted);
+	/** Property-value pass-throughs (ADR-07 override for the camera console; see TheatreUsdStageVm.h). */
+	void RequestSetTransformInternal(TheatreVm::FNodeId Id, const FVector& Location, const FQuat& Rotation, FOnVmOpCompleted OnCompleted);
+	void RequestSetCameraIntrinsicsInternal(TheatreVm::FNodeId Id, const TMap<FString, float>& Intrinsics, FOnVmOpCompleted OnCompleted);
 	/** Root layer real path of the attached stage — the src_stage/layer_path arg the primlib atomics take. */
 	FString ResolveStageRootLayerPath(FString& OutError) const;
 
 	/** One dispatch through UTheatreStatics::TheatreExecutePythonCmd (or the test override). */
 	FString RunStructuralDispatch(const FString& Cmd, const TArray<FString>& StringArgs);
+	/**
+	 * Typed-kwargs sibling of RunStructuralDispatch, for ops whose args aren't plain strings
+	 * (vec3/quatf/float) — RequestSetTransform/RequestSetCameraIntrinsics. Calls
+	 * UTheatreStatics::TheatreExecutePythonCmd directly; unlike RunStructuralDispatch there is
+	 * NO WITH_DEV_AUTOMATION_TESTS override yet (TheatreVmReconcilerTests.cpp's
+	 * TestDispatchOverride seam is string-args-only) — a known test-coverage gap, not fixed here.
+	 */
+	FString RunStructuralDispatchKw(const FString& Cmd, const TArray<FPythonArg>& PosArgs, const TMap<FString, FPythonArg>& KeyArgs);
 
 	/** Drops selection entries whose node no longer resolves (M4: during batch application, before delegates). */
 	bool PruneSelectionToLiveNodes();

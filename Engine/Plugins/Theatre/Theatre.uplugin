@@ -47,6 +47,11 @@
 			"LoadingPhase": "PostEngineInit"
 		},
 		{
+			"Name": "TheatreCameraConsole",
+			"Type": "Editor",
+			"LoadingPhase": "PostEngineInit"
+		},
+		{
 			"Name": "TheatreSlateStyle",
 			"Type": "Editor",
 			"LoadingPhase": "Default"

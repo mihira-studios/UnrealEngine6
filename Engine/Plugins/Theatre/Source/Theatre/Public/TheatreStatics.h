@@ -234,12 +234,26 @@ public:
 	/** Function to open an existing USD stage */
 	static void OpenStage(const FString& StagePath);
 	
-	/* Function to add an animation as a payload into the active layer */
-	static void AddAnimationToLayer(const FString& LayerPath, const FString& PrimPath, const FString& SkelAnimPath);
+	/* Function to add an animation as a payload into the active layer. Dispatches to
+	   load_skel_anim_to_layer for non-camera prims, or import_camera_take for camera
+	   prims (which additionally needs ShotStartFrame to place the imported take).
+	   Returns the dispatched Python call's (normalized) result. For the camera
+	   branch this is the newly-created take file's absolute path -- import_camera_take
+	   never evicts a prior camera take, so callers must cache this path (see
+	   UTheatreAnimTake::LastImportedTakeFilePath) and hand it to
+	   UnloadAnimationFromLayer to evict it later. For the non-camera branch the
+	   result is load_skel_anim_to_layer's stringified bool, which no caller reads. */
+	static FString AddAnimationToLayer(const FString& LayerPath, const FString& PrimPath, const FString& SourceFilePath, float ShotStartFrame);
 
 	/* Remove the skel-anim payload from the slot's derived leaf prim. Mirrors
-	   AddAnimationToLayer's leaf derivation — pass the slot PrimPath, not the leaf. */
-	static void UnloadAnimationFromLayer(const FString& LayerPath, const FString& PrimPath);
+	   AddAnimationToLayer's leaf derivation — pass the slot PrimPath, not the leaf.
+	   TakeFilePathToRemove is the exact take file path previously returned by
+	   AddAnimationToLayer; when the target is a camera prim AND a path is given,
+	   dispatches to remove_camera_take_sublayer to evict exactly that sublayer
+	   instead of the (camera-prim no-op) unload_skel_anim_from_layer path.
+	   Default-empty preserves old behavior for any caller that doesn't have a
+	   take file path in hand. */
+	static void UnloadAnimationFromLayer(const FString& LayerPath, const FString& PrimPath, const FString& TakeFilePathToRemove = TEXT(""));
 
 	/* Function to remove a payload from the active layer on the given prim */
 	static void RemovePayloadFromLayer(const FString& LayerPath, const FString& PrimPath);
@@ -286,6 +300,26 @@ public:
 	/* Returns true if prim is a camera prim. If USD StageActor is not passed, uses currently open stage*/
 	static bool IsCameraPrim(const FString& PrimPath, const AUsdStageActor* StageActor = nullptr);
 
+	/**
+	 * Force every USD-generated camera actor's stock editor frustum gizmo back in sync with
+	 * its own Filmback settings.
+	 *
+	 * Root cause: Epic's own USD->UE camera translator (UsdToUnreal::ConvertGeomCamera, in
+	 * Engine/Plugins/Runtime/USDCore/Source/USDUtilities/Private/USDPrimConversion.cpp) writes
+	 * horizontalAperture/verticalAperture straight into CameraComponent.Filmback.SensorWidth/
+	 * SensorHeight (raw struct fields) and never calls UCineCameraComponent::RecalcDerivedData().
+	 * The base UCameraComponent::AspectRatio - the value UCameraComponent::UpdateDrawFrustum()
+	 * actually feeds to the UDrawFrustumComponent that draws the selected-camera wireframe -
+	 * is only ever refreshed inside RecalcDerivedData(), which is protected, so Filmback can be
+	 * correct on inspection while the gizmo still renders the stale (often 1:1) ratio it was
+	 * constructed with. Re-driving each camera's Filmback through the public SetFilmback()
+	 * setter (a value no-op) forces that recalc.
+	 *
+	 * Bound to AUsdStageActor::OnActorLoaded / OnPrimChanged by FTheatreModule so it self-heals
+	 * on stage load and on every resync (e.g. importing a DCC camera take/animation).
+	 */
+	static void RefreshCameraGizmos(AUsdStageActor* StageActor);
+
 	/* Cycle editor selection through all USD camera actors in the scene. bForward=true selects next, false selects previous. */
 	static void CycleCamera(bool bForward);
 
@@ -303,12 +337,31 @@ public:
 	
 	/* Sublayer {seq}_scene_clips.usda above master in the scene root. */
 	static void EnterShotDesign(const FString& StagePath);
-	
+
 	/* Remove the {seq}_scene_clips.usda from the scene root. */
 	static void ExitShotDesign(const FString& StagePath);
+
+	/**
+	 * Plain queryable mirror of FTheatreEditorModule::bIsShotDesignMode (TheatreEditor module,
+	 * private -- set only by BuildModeSwitch's OnSwitched, the single place the mode changes).
+	 * Exists so modules that cannot link TheatreEditor (e.g. TheatreCameraConsole, which
+	 * TheatreEditor itself depends on -- linking the other way would be circular) can still gate
+	 * behaviour on Set/Shot Design without a new delegate/broadcast mechanism. No change
+	 * notification: callers that need to react immediately should query it from a live-bound
+	 * TAttribute (re-evaluated every layout pass), the same idiom this header's other
+	 * per-layout-pass queries already use -- not cache the result.
+	 */
+	static bool IsShotDesignMode();
+
+	/**
+	 * Setter for the mirror above. Called ONLY from FTheatreEditorModule::BuildModeSwitch's
+	 * OnSwitched -- calling it from anywhere else would desynchronise the mirror from the real
+	 * mode owner.
+	 */
+	static void SetShotDesignModeFlag(bool bInShotDesignMode);
 	
 	/* Flatten a shot's latest layout and upsert its entry in the scene clips file. */
-	static void AddShotClip(const FString& SceneRootPath, const FString& ShotName, float MasterStart, float ShotStart, float ShotEnd);
+	static void AddShotClip(const FString& SceneRootPath, const FString& ShotName, float MasterStart, float ShotStart, float ShotEnd, const FString& ShotCam);
 
 	/** Walk the stage under PathPrefix and return matching prim paths. Pass a non-empty TypeName to restrict to a specific USD type (e.g. "Camera"). */
 	static TArray<FString> ListPrimsOnStage(const FString& StagePath, const FString& PathPrefix = TEXT(""), const FString& TypeName = TEXT(""));
@@ -317,7 +370,7 @@ public:
 	static void EnterShot(const FString& StagePath, const FString& ShotName);
 
 	/* Exit Shot mode: save edits, refresh clip, drop lay, restore scene_clips, edit target = master. */
-	static void ExitShot(const FString& StagePath, const FString& ShotName, float MasterStart, float ShotStart, float ShotEnd);
+	static void ExitShot(const FString& StagePath, const FString& ShotName, float MasterStart, float ShotStart, float ShotEnd, const FString& ShotCam);
 	
 	/**
 	 * Recompute master frame offsets from each shot's ShotDuration

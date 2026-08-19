@@ -29,6 +29,7 @@
 #include "ScopedTransaction.h"
 #include "Engine/World.h"
 #include "CineCameraActor.h"
+#include "CineCameraComponent.h"
 #include "Selection.h"
 #include "LevelEditorViewport.h"
 #include "ITheatreViewportService.h"
@@ -275,23 +276,71 @@ void UTheatreStatics::OpenStage(const FString& StagePath)
 	OpenStageAction.Execute();
 }
 
-void UTheatreStatics::AddAnimationToLayer(const FString& LayerPath, const FString& PrimPath, const FString& SkelAnimPath)
+FString UTheatreStatics::AddAnimationToLayer(const FString& LayerPath, const FString& PrimPath, const FString& SourceFilePath, float ShotStartFrame)
 {
 	TArray<FPythonArg> Args;
 	Args.Add(FPythonArg::From(LayerPath));
 	Args.Add(FPythonArg::From(PrimPath));
-	Args.Add(FPythonArg::From(SkelAnimPath));
-	
-	FString RetVal = TheatreExecutePythonCmd(TEXT("load_skel_anim_to_layer"), Args, TMap<FString, FPythonArg>()).Replace(TEXT("'"), TEXT(""));
+	Args.Add(FPythonArg::From(SourceFilePath));
+
+	FString Cmd;
+	if (IsCameraPrim(PrimPath))
+	{
+		Args.Add(FPythonArg::From(ShotStartFrame));
+		Cmd = TEXT("import_camera_take");
+	}
+	else
+	{
+		Cmd = TEXT("load_skel_anim_to_layer");
+	}
+
+	// EvaluateStatement hands back Python's repr() of the handler's result (see
+	// PythonScriptPlugin.cpp: PyObjectToUEStringRepr / PyObject_Repr) -- for
+	// import_camera_take's string return this arrives single-quote-wrapped with
+	// backslashes escaped, e.g. 'C:\\foo\\bar.usda' (same contract documented in
+	// SaveAnimationForPrim/CreateAnimTake above). Only the camera branch's result
+	// is ever consumed downstream -- callers cache it as
+	// UTheatreAnimTake::LastImportedTakeFilePath and pass it back into
+	// UnloadAnimationFromLayer for an exact-path sublayer eviction -- so it must
+	// be unwrapped the same way, otherwise the eviction call silently no-ops
+	// against a mangled path and reproduces the exact bug this plumbing exists to
+	// fix. For the non-camera branch this normalizes load_skel_anim_to_layer's
+	// stringified bool ("True"/"False"), which no caller reads; the normalization
+	// is a no-op on that string.
+	FString RetVal = TheatreExecutePythonCmd(Cmd, Args, TMap<FString, FPythonArg>());
+	RetVal.TrimStartAndEndInline();
+	if ((RetVal.StartsWith(TEXT("'")) && RetVal.EndsWith(TEXT("'"))) ||
+		(RetVal.StartsWith(TEXT("\"")) && RetVal.EndsWith(TEXT("\""))))
+	{
+		RetVal = RetVal.Mid(1, RetVal.Len() - 2);
+	}
+	FPaths::NormalizeFilename(RetVal);      // '\' -> '/', collapsing the escaped '\\' to '//'
+	FPaths::RemoveDuplicateSlashes(RetVal); // '//' -> '/'
+	return RetVal;
 }
 
-void UTheatreStatics::UnloadAnimationFromLayer(const FString& LayerPath, const FString& PrimPath)
+void UTheatreStatics::UnloadAnimationFromLayer(const FString& LayerPath, const FString& PrimPath, const FString& TakeFilePathToRemove)
 {
 	TArray<FPythonArg> Args;
-	Args.Add(FPythonArg::From(LayerPath));
-	Args.Add(FPythonArg::From(PrimPath));
+	FString Cmd;
+	if (IsCameraPrim(PrimPath) && !TakeFilePathToRemove.IsEmpty())
+	{
+		// Camera takes accumulate as sublayers (import_camera_take never evicts
+		// a prior one) -- unload_skel_anim_from_layer is a no-op against a
+		// camera prim path (no theatre:skelRootSuffix attr), so evict by the
+		// exact take file path instead.
+		Args.Add(FPythonArg::From(LayerPath));
+		Args.Add(FPythonArg::From(TakeFilePathToRemove));
+		Cmd = TEXT("remove_camera_take_sublayer");
+	}
+	else
+	{
+		Args.Add(FPythonArg::From(LayerPath));
+		Args.Add(FPythonArg::From(PrimPath));
+		Cmd = TEXT("unload_skel_anim_from_layer");
+	}
 
-	FString RetVal = TheatreExecutePythonCmd(TEXT("unload_skel_anim_from_layer"), Args, TMap<FString, FPythonArg>()).Replace(TEXT("'"), TEXT(""));
+	TheatreExecutePythonCmd(Cmd, Args, TMap<FString, FPythonArg>());
 }
 
 void UTheatreStatics::RemovePayloadFromLayer(const FString& LayerPath, const FString& PrimPath)
@@ -677,6 +726,35 @@ bool UTheatreStatics::IsCameraPrim(const FString& PrimPath, const AUsdStageActor
 	return UsdPrim.IsValid() ? UsdPrim.IsA(TEXT("Camera")) : false;
 }
 
+void UTheatreStatics::RefreshCameraGizmos(AUsdStageActor* StageActor)
+{
+	if (!IsValid(StageActor))
+		return;
+
+	UWorld* World = StageActor->GetWorld();
+	if (!World)
+		return;
+
+	for (TActorIterator<ACineCameraActor> It(World); It; ++It)
+	{
+		ACineCameraActor* CamActor = *It;
+
+		// Only touch actors this stage actor actually generated from a USD camera prim -
+		// leaves user-placed cameras and take-recording VCam actors (TheatreVCamTake) alone.
+		if (StageActor->GetSourcePrimPath(CamActor).IsEmpty())
+			continue;
+
+		if (UCineCameraComponent* CineComp = CamActor->GetCineCameraComponent())
+		{
+			// Re-set the same Filmback we already have: SetFilmback() is the public entry
+			// point that calls the protected RecalcDerivedData(), which is what actually
+			// refreshes AspectRatio/Filmback.SensorAspectRatio (see header comment on the
+			// declaration for the full story). This is a value no-op, purely a recalc kick.
+			CineComp->SetFilmback(CineComp->Filmback);
+		}
+	}
+}
+
 void UTheatreStatics::CycleCamera(bool bForward)
 {
 	IUsdStageModule& UsdStageModule = FModuleManager::GetModuleChecked<IUsdStageModule>(TEXT("USDStage"));
@@ -918,7 +996,25 @@ void UTheatreStatics::ExitShotDesign(const FString& StagePath)
 	}	// transaction destructs here -> PreTransactionFinalized -> HandleAccumulatedNotices
 }
 
-void UTheatreStatics::AddShotClip(const FString& SceneRootPath, const FString& ShotName, float MasterStart, float ShotStart, float ShotEnd)
+namespace
+{
+	// Backing storage for the cross-module mode mirror (see TheatreStatics.h). Plain module-level
+	// static, matching bIsShotDesignMode's own character on the TheatreEditor side: queryable state,
+	// no change notification.
+	bool bTheatreIsShotDesignModeMirror = false;
+}
+
+bool UTheatreStatics::IsShotDesignMode()
+{
+	return bTheatreIsShotDesignModeMirror;
+}
+
+void UTheatreStatics::SetShotDesignModeFlag(bool bInShotDesignMode)
+{
+	bTheatreIsShotDesignModeMirror = bInShotDesignMode;
+}
+
+void UTheatreStatics::AddShotClip(const FString& SceneRootPath, const FString& ShotName, float MasterStart, float ShotStart, float ShotEnd, const FString& ShotCam)
 {
 	TArray<FPythonArg> Args;
 	Args.Add(FPythonArg::From(SceneRootPath));
@@ -926,6 +1022,7 @@ void UTheatreStatics::AddShotClip(const FString& SceneRootPath, const FString& S
 	Args.Add(FPythonArg::From(MasterStart));
 	Args.Add(FPythonArg::From(ShotStart));
 	Args.Add(FPythonArg::From(ShotEnd));
+	Args.Add(FPythonArg::From(ShotCam));
 	TheatreExecutePythonCmd(TEXT("add_shot_clip"), Args, TMap<FString, FPythonArg>());
 }
 
@@ -961,7 +1058,7 @@ void UTheatreStatics::EnterShot(const FString& StagePath, const FString& ShotNam
 	}	// transaction destructs here -> PreTransactionFinalized -> HandleAccumulatedNotices
 }
 
-void UTheatreStatics::ExitShot(const FString& StagePath, const FString& ShotName, float MasterStart, float ShotStart, float ShotEnd)
+void UTheatreStatics::ExitShot(const FString& StagePath, const FString& ShotName, float MasterStart, float ShotStart, float ShotEnd, const FString& ShotCam)
 {
 	TArray<FPythonArg> Args;
 	Args.Add(FPythonArg::From(StagePath));
@@ -969,6 +1066,7 @@ void UTheatreStatics::ExitShot(const FString& StagePath, const FString& ShotName
 	Args.Add(FPythonArg::From(MasterStart));
 	Args.Add(FPythonArg::From(ShotStart));
 	Args.Add(FPythonArg::From(ShotEnd));
+	Args.Add(FPythonArg::From(ShotCam));
 	
 	// Trying something similar to the add asset; assumption here is that the same multi-line compostions are
 	// happening here, similar to the add asset.

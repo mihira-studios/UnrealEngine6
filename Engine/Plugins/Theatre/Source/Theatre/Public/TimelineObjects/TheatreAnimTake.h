@@ -42,7 +42,22 @@ protected:
 		
 	/* Store for the Loaded Animation Layer */
 	UE::FSdfLayer AnimationLayer;
-	
+
+private:
+	/** Absolute path to the take .usda file that AddAnimationToLayer most recently
+	 *  created/imported for this take (set from its return value in
+	 *  SetTakeActiveState(true), the sole caller of AddAnimationToLayer -- both
+	 *  the "pick a file" (AddSection -> ActivateTakeForPrim) and "eye icon"
+	 *  (ActivateTake -> ActivateTakeForPrim) paths funnel through it, so
+	 *  AddAnimationToLayer fires exactly once per activation). Only meaningful when
+	 *  ParentPrimPath is a camera: import_camera_take never evicts a prior camera
+	 *  take when re-imported, so this is the path UnloadAnimationFromLayer needs
+	 *  to evict the exact sublayer on deactivate/remove. For non-camera (skel)
+	 *  targets this holds load_skel_anim_to_layer's stringified bool return,
+	 *  which nothing reads. */
+	UPROPERTY(VisibleAnywhere, Category="Takes")
+	FString LastImportedTakeFilePath;
+
 public:
 	// ~UTheatreTakeBase 
 	virtual int32 GetNumSections() override;
@@ -85,8 +100,4 @@ public:
 	
 	/* Deactivate the current take's animation layer for this particular prim */
 	void DeactivateAnimationLayer();
-	
-protected:
-	/* Load the animation layer for stuff like start frame, duration, etc. */
-	bool LoadAnimationLayer();
 };

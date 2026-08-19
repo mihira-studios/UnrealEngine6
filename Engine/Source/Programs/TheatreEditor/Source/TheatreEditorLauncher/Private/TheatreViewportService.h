@@ -45,6 +45,8 @@ public:
 	virtual void ClearPilotActor() override;
 	virtual AActor* GetPilotActor() const override;
 	virtual void FrameActor(AActor* InActor) override;
+	virtual void SetGameView(bool bEnable) override;
+	virtual bool IsInGameView() const override;
 	virtual void FocusViewportOnSelection() override;
 	virtual void RegisterGlobalShortcut(FName Id, FName KeyName, bool bCtrl, bool bShift, bool bAlt,
 		FSimpleDelegate OnPressed) override;

@@ -74,11 +74,13 @@ void STheatreHeader::Construct(const FArguments& InArgs)
 		// RIGHT — variable buttons + Hide (rendered only if a consumer actually binds
 		// OnHideClicked — e.g. Outliner has no working Hide behavior and omits it).
 		//
-		// Hide is a LABELLED button ("Hide" + down chevron), not a bare X: for a panel registered
-		// with FTheatreDockPanelDesc::bHideChipWhenOpen its drawer tab is gone while the panel is
-		// open, so this is the only pointer-driven way back to the collapsed state and has to be
-		// unmistakable. The chevron points the way the panel travels when collapsing, and matches
-		// the icon on the drawer tab it collapses into.
+		// Hide is a LABELLED button ("Hide" + down chevron by default), not a bare X: for a panel
+		// registered with FTheatreDockPanelDesc::bHideChipWhenOpen its drawer tab is gone while the
+		// panel is open, so this is the only pointer-driven way back to the collapsed state and has
+		// to be unmistakable. The chevron points the way the panel travels when collapsing, and
+		// matches the icon on the drawer tab it collapses into. HideLabel/HideIcon let a consumer
+		// override both -- the Camera Console has no collapsed state at all (bRegisterChip=false,
+		// no drawer tab to travel into), so its Hide button reads "Close" with an X instead.
 		+ SHorizontalBox::Slot()
 		.AutoWidth()
 		.VAlign(VAlign_Center)
@@ -97,13 +99,13 @@ void STheatreHeader::Construct(const FArguments& InArgs)
 			[
 				InArgs._OnHideClicked.IsBound()
 					? StaticCastSharedRef<SWidget>(SNew(STheatreIconButton)
-						.Width(0.f)   // auto-size to the label + chevron
+						.Width(0.f)   // auto-size to the label + icon
 						.Height(0.f)
 						.bFlat(true)
 						.CornerRadius(HideButtonCornerRadius)
 						.ContentPadding(HideButtonPadding)
-						.Label(NSLOCTEXT("TheatreHeader", "HidePanel", "Hide"))
-						.Icon(FTheatreAppStyle::Get().GetBrush("Theatre.Icons.ChevronDown"))
+						.Label(InArgs._HideLabel.IsEmpty() ? NSLOCTEXT("TheatreHeader", "HidePanel", "Hide") : InArgs._HideLabel)
+						.Icon(InArgs._HideIcon ? InArgs._HideIcon : FTheatreAppStyle::Get().GetBrush("Theatre.Icons.ChevronDown"))
 						.IconColor(FSlateColor(FTheatreAppStyle::Get().GetColor("Theatre.Colours.TextSecondary")))
 						.IconSize(14.f)
 						// Non-focusable: these panels are children of the viewport overlay, and a focus

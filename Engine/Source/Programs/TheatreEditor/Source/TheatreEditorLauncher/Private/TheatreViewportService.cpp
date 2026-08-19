@@ -210,6 +210,31 @@ AActor* FTheatreViewportService::GetPilotActor() const
 	return nullptr;
 }
 
+void FTheatreViewportService::SetGameView(bool bEnable)
+{
+	// FEditorViewportClient::SetGameView is the same call the stock editor's "G" key drives -- no
+	// FTheatreViewportClient override needed, it inherits this directly.
+	if (TSharedPtr<STheatreViewport> Pinned = Viewport.Pin())
+	{
+		if (TSharedPtr<FTheatreViewportClient> Client = Pinned->GetTheatreViewportClient())
+		{
+			Client->SetGameView(bEnable);
+		}
+	}
+}
+
+bool FTheatreViewportService::IsInGameView() const
+{
+	if (TSharedPtr<STheatreViewport> Pinned = Viewport.Pin())
+	{
+		if (TSharedPtr<FTheatreViewportClient> Client = Pinned->GetTheatreViewportClient())
+		{
+			return Client->IsInGameView();
+		}
+	}
+	return false;
+}
+
 void FTheatreViewportService::FrameActor(AActor* InActor)
 {
 	if (TSharedPtr<STheatreViewport> Pinned = Viewport.Pin())

@@ -447,7 +447,7 @@ bool FTheatreVmReconcilerAddSingleChildTest::RunTest(const FString& Parameters)
 	const FTheatreVmReconcileOutcome Outcome = Fx.Reconcile(*this, MoveTemp(Pending));
 
 	TestEqual(TEXT("Exactly one record"), Outcome.Changes.Num(), 1);
-	const FChange* Added = FindByType(Outcome.Changes, EChangeType::NodeAdded);
+	const TheatreVm::FChange* Added = FindByType(Outcome.Changes, EChangeType::NodeAdded);
 	if (TestNotNull(TEXT("NodeAdded emitted"), Added))
 	{
 		TestEqual(TEXT("Added under /world"), Added->NewParent, WorldId);
@@ -484,7 +484,7 @@ bool FTheatreVmReconcilerRemoveSingleChildTest::RunTest(const FString& Parameter
 	const FTheatreVmReconcileOutcome Outcome = Fx.Reconcile(*this, MoveTemp(Pending));
 
 	TestEqual(TEXT("Exactly one record (rule 4: descendants implied)"), Outcome.Changes.Num(), 1);
-	const FChange* Removed = FindByType(Outcome.Changes, EChangeType::NodeRemoved);
+	const TheatreVm::FChange* Removed = FindByType(Outcome.Changes, EChangeType::NodeRemoved);
 	if (TestNotNull(TEXT("NodeRemoved emitted"), Removed))
 	{
 		TestEqual(TEXT("Removed record targets the subtree root"), Removed->Node, AId);
@@ -521,7 +521,7 @@ bool FTheatreVmReconcilerRenameSingleChildHintTest::RunTest(const FString& Param
 	const FTheatreVmReconcileOutcome Outcome = Fx.Reconcile(*this, MoveTemp(Pending));
 
 	TestEqual(TEXT("Exactly one record"), Outcome.Changes.Num(), 1);
-	const FChange* Renamed = FindByType(Outcome.Changes, EChangeType::NodeRenamed);
+	const TheatreVm::FChange* Renamed = FindByType(Outcome.Changes, EChangeType::NodeRenamed);
 	if (TestNotNull(TEXT("NodeRenamed emitted"), Renamed))
 	{
 		TestEqual(TEXT("Renamed node keeps its ID"), Renamed->Node, AId);
@@ -598,7 +598,7 @@ bool FTheatreVmReconcilerSameParentRenameOrdinalTest::RunTest(const FString& Par
 	const FTheatreVmReconcileOutcome Outcome = Fx.Reconcile(*this, MoveTemp(Pending));
 
 	TestEqual(TEXT("Exactly one record"), Outcome.Changes.Num(), 1);
-	const FChange* Renamed = FindByType(Outcome.Changes, EChangeType::NodeRenamed);
+	const TheatreVm::FChange* Renamed = FindByType(Outcome.Changes, EChangeType::NodeRenamed);
 	if (TestNotNull(TEXT("Ordinal matching emitted NodeRenamed"), Renamed))
 	{
 		TestEqual(TEXT("ID preserved via (TypeName, ordinal)"), Renamed->Node, AId);
@@ -646,7 +646,7 @@ bool FTheatreVmReconcilerDuplicateTypeSiblingsOrdinalTest::RunTest(const FString
 
 	TestEqual(TEXT("Two NodeRenamed records"), CountType(Outcome.Changes, EChangeType::NodeRenamed), 2);
 	TestEqual(TEXT("No structural fallout"), Outcome.Changes.Num(), 2);
-	for (const FChange& Change : Outcome.Changes)
+	for (const TheatreVm::FChange& Change : Outcome.Changes)
 	{
 		TestFalse(TEXT("Ordinal-matched identity is NOT certain"), Change.bIdentityCertain);
 	}
@@ -697,7 +697,7 @@ bool FTheatreVmReconcilerCrossParentHintMoveTest::RunTest(const FString& Paramet
 	// destination is empty here, so the append position is already stage order) must not
 	// pass silently.
 	TestEqual(TEXT("Exactly one record in the batch"), Outcome.Changes.Num(), 1);
-	const FChange* Moved = FindByType(Outcome.Changes, EChangeType::NodeMoved);
+	const TheatreVm::FChange* Moved = FindByType(Outcome.Changes, EChangeType::NodeMoved);
 	if (TestNotNull(TEXT("NodeMoved emitted"), Moved))
 	{
 		TestEqual(TEXT("ID preserved"), Moved->Node, XId);
@@ -750,8 +750,8 @@ bool FTheatreVmReconcilerCrossParentHintMoveTest::RunTest(const FString& Paramet
 			CountType(Outcome2.Changes, EChangeType::ChildrenReordered), 1);
 		TestEqual(TEXT("No other records (injected parent resync causes zero identity churn)"), Outcome2.Changes.Num(), 2);
 
-		const FChange* Moved2 = FindByType(Outcome2.Changes, EChangeType::NodeMoved);
-		const FChange* Reordered2 = FindByType(Outcome2.Changes, EChangeType::ChildrenReordered);
+		const TheatreVm::FChange* Moved2 = FindByType(Outcome2.Changes, EChangeType::NodeMoved);
+		const TheatreVm::FChange* Reordered2 = FindByType(Outcome2.Changes, EChangeType::ChildrenReordered);
 		if (TestNotNull(TEXT("Moved emitted"), Moved2) && TestNotNull(TEXT("Reordered emitted"), Reordered2))
 		{
 			TestEqual(TEXT("Moved node"), Moved2->Node, X2Id);
@@ -820,7 +820,7 @@ bool FTheatreVmReconcilerCrossParentHintIntoUnmaterializedParentTest::RunTest(co
 	TestEqual(TEXT("Exactly one NodeRemoved"), CountType(Outcome.Changes, EChangeType::NodeRemoved), 1);
 	TestEqual(TEXT("Exactly one record in the batch"), Outcome.Changes.Num(), 1);
 
-	const FChange* Removed = FindByType(Outcome.Changes, EChangeType::NodeRemoved);
+	const TheatreVm::FChange* Removed = FindByType(Outcome.Changes, EChangeType::NodeRemoved);
 	if (TestNotNull(TEXT("NodeRemoved emitted"), Removed))
 	{
 		TestEqual(TEXT("Removed node is X"), Removed->Node, XId);
@@ -891,7 +891,7 @@ bool FTheatreVmReconcilerAncestorDescendantRenameTest::RunTest(const FString& Pa
 		Mirror.Add(TEXT("/A"));
 		Mirror.Add(TEXT("/A/c"));
 		Mirror.Add(TEXT("/A/c/leaf"));
-		for (const FChange& Change : Outcome.Changes)
+		for (const TheatreVm::FChange& Change : Outcome.Changes)
 		{
 			if (Change.Type != EChangeType::NodeRenamed)
 			{
@@ -961,8 +961,8 @@ bool FTheatreVmReconcilerMixedSubtreeResyncTest::RunTest(const FString& Paramete
 	TestEqual(TEXT("No reorder (relative order of survivors unchanged)"),
 		CountType(Outcome.Changes, EChangeType::ChildrenReordered), 0);
 
-	const FChange* Removed = FindByType(Outcome.Changes, EChangeType::NodeRemoved);
-	const FChange* Added = FindByType(Outcome.Changes, EChangeType::NodeAdded);
+	const TheatreVm::FChange* Removed = FindByType(Outcome.Changes, EChangeType::NodeRemoved);
+	const TheatreVm::FChange* Added = FindByType(Outcome.Changes, EChangeType::NodeAdded);
 	if (TestNotNull(TEXT("Removed"), Removed) && TestNotNull(TEXT("Added"), Added))
 	{
 		TestEqual(TEXT("B removed"), Removed->Node, BId);
@@ -1007,7 +1007,7 @@ bool FTheatreVmReconcilerCopyDeleteReparentTest::RunTest(const FString& Paramete
 	TestEqual(TEXT("One NodeRemoved"), CountType(Outcome.Changes, EChangeType::NodeRemoved), 1);
 	TestTrue(TEXT("Adds present (subtree re-added)"), CountType(Outcome.Changes, EChangeType::NodeAdded) >= 1);
 
-	const FChange* Removed = FindByType(Outcome.Changes, EChangeType::NodeRemoved);
+	const TheatreVm::FChange* Removed = FindByType(Outcome.Changes, EChangeType::NodeRemoved);
 	if (TestNotNull(TEXT("Removed"), Removed))
 	{
 		TestEqual(TEXT("Old node removed"), Removed->Node, OldXId);
@@ -1047,7 +1047,7 @@ bool FTheatreVmReconcilerResyncFieldDeltasOnlyTest::RunTest(const FString& Param
 
 	TestEqual(TEXT("Only FieldsChanged records"), CountType(Outcome.Changes, EChangeType::FieldsChanged), Outcome.Changes.Num());
 	TestEqual(TEXT("Two field records"), Outcome.Changes.Num(), 2);
-	for (const FChange& Change : Outcome.Changes)
+	for (const TheatreVm::FChange& Change : Outcome.Changes)
 	{
 		TestTrue(TEXT("ComputedVisible flagged"), EnumHasAnyFlags(Change.Fields, ENodeField::ComputedVisible));
 	}
@@ -1092,7 +1092,7 @@ bool FTheatreVmReconcilerVisibilityCascadeTest::RunTest(const FString& Parameter
 	TestEqual(TEXT("Exactly the flipped nodes"), Outcome.Changes.Num(), 3);
 
 	TSet<FNodeId> Flipped;
-	for (const FChange& Change : Outcome.Changes)
+	for (const TheatreVm::FChange& Change : Outcome.Changes)
 	{
 		TestEqual(TEXT("ComputedVisible only"), Change.Fields, ENodeField::ComputedVisible);
 		Flipped.Add(Change.Node);
@@ -1165,7 +1165,7 @@ bool FTheatreVmReconcilerNestedRootsNormalizedTest::RunTest(const FString& Param
 		const FTheatreVmReconcileOutcome Outcome = Fx.Reconcile(*this, MoveTemp(Pending));
 
 		TestEqual(TEXT("Exactly one record"), Outcome.Changes.Num(), 1);
-		const FChange* Removed = FindByType(Outcome.Changes, EChangeType::NodeRemoved);
+		const TheatreVm::FChange* Removed = FindByType(Outcome.Changes, EChangeType::NodeRemoved);
 		if (TestNotNull(TEXT("Single NodeRemoved"), Removed))
 		{
 			TestEqual(TEXT("geo removed once"), Removed->Node, GeoId);
@@ -1254,7 +1254,7 @@ bool FTheatreVmReconcilerRootOnlyStageTest::RunTest(const FString& Parameters)
 	const FTheatreVmReconcileOutcome AddOutcome = Fx.Reconcile(*this, MoveTemp(AddPending));
 
 	TestEqual(TEXT("One record for the first child"), AddOutcome.Changes.Num(), 1);
-	const FChange* Added = FindByType(AddOutcome.Changes, EChangeType::NodeAdded);
+	const TheatreVm::FChange* Added = FindByType(AddOutcome.Changes, EChangeType::NodeAdded);
 	if (TestNotNull(TEXT("NodeAdded emitted"), Added))
 	{
 		TestEqual(TEXT("Under the pseudo-root"), Added->NewParent, RootId);
@@ -1270,7 +1270,7 @@ bool FTheatreVmReconcilerRootOnlyStageTest::RunTest(const FString& Parameters)
 	const FTheatreVmReconcileOutcome RemoveOutcome = Fx.Reconcile(*this, MoveTemp(RemovePending));
 
 	TestEqual(TEXT("One record for the last child"), RemoveOutcome.Changes.Num(), 1);
-	const FChange* Removed = FindByType(RemoveOutcome.Changes, EChangeType::NodeRemoved);
+	const TheatreVm::FChange* Removed = FindByType(RemoveOutcome.Changes, EChangeType::NodeRemoved);
 	if (TestNotNull(TEXT("NodeRemoved emitted"), Removed))
 	{
 		TestEqual(TEXT("The first child removed"), Removed->Node, FirstId);
@@ -1311,7 +1311,7 @@ bool FTheatreVmReconcilerChildrenReorderedTest::RunTest(const FString& Parameter
 	const FTheatreVmReconcileOutcome Outcome = Fx.Reconcile(*this, MoveTemp(Pending));
 
 	TestEqual(TEXT("Exactly one record"), Outcome.Changes.Num(), 1);
-	const FChange* Reordered = FindByType(Outcome.Changes, EChangeType::ChildrenReordered);
+	const TheatreVm::FChange* Reordered = FindByType(Outcome.Changes, EChangeType::ChildrenReordered);
 	if (TestNotNull(TEXT("ChildrenReordered emitted"), Reordered))
 	{
 		TestEqual(TEXT("On the parent whose child order changed"), Reordered->Node, WorldId);
@@ -1359,8 +1359,8 @@ bool FTheatreVmReconcilerRenameChainFixpointTest::RunTest(const FString& Paramet
 
 	TestEqual(TEXT("Exactly two records"), Outcome.Changes.Num(), 2);
 	TestEqual(TEXT("Both are renames"), CountType(Outcome.Changes, EChangeType::NodeRenamed), 2);
-	const FChange* First = FindByType(Outcome.Changes, EChangeType::NodeRenamed, 0);
-	const FChange* Second = FindByType(Outcome.Changes, EChangeType::NodeRenamed, 1);
+	const TheatreVm::FChange* First = FindByType(Outcome.Changes, EChangeType::NodeRenamed, 0);
+	const TheatreVm::FChange* Second = FindByType(Outcome.Changes, EChangeType::NodeRenamed, 1);
 	if (TestNotNull(TEXT("First record"), First) && TestNotNull(TEXT("Second record"), Second))
 	{
 		// Positional order = actual application order (ADR-03): the vacating rename must
@@ -1485,8 +1485,8 @@ bool FTheatreVmReconcilerDifferentTypeNameSwapTest::RunTest(const FString& Param
 	// two DIFFERENT nodes holds only at batch boundaries; that residual ambiguity for pure
 	// path-prefix mirrors is exactly what bIdentityCertain=false licenses them to treat as
 	// remove+add.
-	const FChange* First = FindByType(Outcome.Changes, EChangeType::NodeRenamed, 0);
-	const FChange* Second = FindByType(Outcome.Changes, EChangeType::NodeRenamed, 1);
+	const TheatreVm::FChange* First = FindByType(Outcome.Changes, EChangeType::NodeRenamed, 0);
+	const TheatreVm::FChange* Second = FindByType(Outcome.Changes, EChangeType::NodeRenamed, 1);
 	if (TestNotNull(TEXT("First record"), First) && TestNotNull(TEXT("Second record"), Second))
 	{
 		// Records are in new-read order: /w/bar (ex-foo) precedes /w/foo (ex-bar) on stage.
@@ -1570,25 +1570,25 @@ bool FTheatreVmReconcilerAllChangeTypesOneBatchTest::RunTest(const FString& Para
 	TestEqual(TEXT("One ChildrenReordered"), CountType(Outcome.Changes, EChangeType::ChildrenReordered), 1);
 	TestEqual(TEXT("One FieldsChanged"), CountType(Outcome.Changes, EChangeType::FieldsChanged), 1);
 
-	const FChange* Moved = FindByType(Outcome.Changes, EChangeType::NodeMoved);
+	const TheatreVm::FChange* Moved = FindByType(Outcome.Changes, EChangeType::NodeMoved);
 	if (TestNotNull(TEXT("Moved"), Moved))
 	{
 		TestEqual(TEXT("m kept its ID across the move"), Moved->Node, MId);
 		TestEqual(TEXT("OldParent"), Moved->OldParent, MoveSrcId);
 		TestEqual(TEXT("NewParent"), Moved->NewParent, DstId);
 	}
-	const FChange* Renamed = FindByType(Outcome.Changes, EChangeType::NodeRenamed);
+	const TheatreVm::FChange* Renamed = FindByType(Outcome.Changes, EChangeType::NodeRenamed);
 	if (TestNotNull(TEXT("Renamed"), Renamed))
 	{
 		TestEqual(TEXT("ren kept its ID"), Renamed->Node, RenId);
 		TestTrue(TEXT("Hint-driven rename is certain"), Renamed->bIdentityCertain);
 	}
-	const FChange* Removed = FindByType(Outcome.Changes, EChangeType::NodeRemoved);
+	const TheatreVm::FChange* Removed = FindByType(Outcome.Changes, EChangeType::NodeRemoved);
 	if (TestNotNull(TEXT("Removed"), Removed))
 	{
 		TestEqual(TEXT("del removed"), Removed->Node, DelId);
 	}
-	const FChange* Added = FindByType(Outcome.Changes, EChangeType::NodeAdded);
+	const TheatreVm::FChange* Added = FindByType(Outcome.Changes, EChangeType::NodeAdded);
 	if (TestNotNull(TEXT("Added"), Added))
 	{
 		TestEqual(TEXT("new under /world"), Added->NewParent, WorldId);
@@ -1596,12 +1596,12 @@ bool FTheatreVmReconcilerAllChangeTypesOneBatchTest::RunTest(const FString& Para
 		TestEqual(TEXT("new resolves to the added node"), Fx.IdOf(TEXT("/world/new")), Added->Node);
 		TestFalse(TEXT("new got a genuinely fresh ID"), PreExistingIds.Contains(Added->Node));
 	}
-	const FChange* Reordered = FindByType(Outcome.Changes, EChangeType::ChildrenReordered);
+	const TheatreVm::FChange* Reordered = FindByType(Outcome.Changes, EChangeType::ChildrenReordered);
 	if (TestNotNull(TEXT("Reordered"), Reordered))
 	{
 		TestEqual(TEXT("Reorder on /world"), Reordered->Node, WorldId);
 	}
-	const FChange* Fields = FindByType(Outcome.Changes, EChangeType::FieldsChanged);
+	const TheatreVm::FChange* Fields = FindByType(Outcome.Changes, EChangeType::FieldsChanged);
 	if (TestNotNull(TEXT("Fields"), Fields))
 	{
 		TestEqual(TEXT("Field delta on stay"), Fields->Node, StayId);
@@ -1845,7 +1845,7 @@ bool FTheatreVmReconcilerIsXformableNotClobberedByFieldsChangeTest::RunTest(cons
 	const FTheatreVmReconcileOutcome PayloadOutcome = Fx.Reconcile(*this, MoveTemp(PayloadPending));
 
 	TestEqual(TEXT("Payload flip: exactly one record"), PayloadOutcome.Changes.Num(), 1);
-	const FChange* PayloadFields = FindByType(PayloadOutcome.Changes, EChangeType::FieldsChanged);
+	const TheatreVm::FChange* PayloadFields = FindByType(PayloadOutcome.Changes, EChangeType::FieldsChanged);
 	if (TestNotNull(TEXT("Payload flip: FieldsChanged emitted"), PayloadFields))
 	{
 		TestEqual(TEXT("Payload flip: on hero"), PayloadFields->Node, HeroId);
@@ -1862,7 +1862,7 @@ bool FTheatreVmReconcilerIsXformableNotClobberedByFieldsChangeTest::RunTest(cons
 	const FTheatreVmReconcileOutcome VisOutcome = Fx.Reconcile(*this, MoveTemp(VisPending));
 
 	TestEqual(TEXT("Visibility flip: exactly one record"), VisOutcome.Changes.Num(), 1);
-	const FChange* VisFields = FindByType(VisOutcome.Changes, EChangeType::FieldsChanged);
+	const TheatreVm::FChange* VisFields = FindByType(VisOutcome.Changes, EChangeType::FieldsChanged);
 	if (TestNotNull(TEXT("Visibility flip: FieldsChanged emitted"), VisFields))
 	{
 		TestEqual(TEXT("ComputedVisible only — IsXformable did NOT co-fire"),
@@ -1901,7 +1901,7 @@ bool FTheatreVmReconcilerIsXformableDefensiveDeltaTest::RunTest(const FString& P
 	const FTheatreVmReconcileOutcome Outcome = Fx.Reconcile(*this, MoveTemp(Pending));
 
 	TestEqual(TEXT("Exactly one record"), Outcome.Changes.Num(), 1);
-	const FChange* Fields = FindByType(Outcome.Changes, EChangeType::FieldsChanged);
+	const TheatreVm::FChange* Fields = FindByType(Outcome.Changes, EChangeType::FieldsChanged);
 	if (TestNotNull(TEXT("FieldsChanged emitted (not silently refreshed)"), Fields))
 	{
 		TestEqual(TEXT("On hero"), Fields->Node, HeroId);
@@ -2214,7 +2214,7 @@ bool FTheatreVmStoreGranularRemovePruneTest::RunTest(const FString& Parameters)
 		{
 			EventSequence.Add(TEXT("batch"));
 			bBatchWasGranular = !Batch.Changes.ContainsByPredicate(
-				[](const FChange& Change) { return Change.Type == EChangeType::StoreReset; });
+				[](const TheatreVm::FChange& Change) { return Change.Type == EChangeType::StoreReset; });
 			ValidateOrderingRules(*this, Batch.Changes);
 			// ADR-03 teardown exception: removed nodes queryable DURING the broadcast...
 			RemovedRootDuring = Fx.Store->FindRemovedNode(AId);
@@ -2553,7 +2553,7 @@ bool FTheatreVmSessionVisibilityEchoSuppressionTest::RunTest(const FString& Para
 	TestEqual(TEXT("Exactly the flipped nodes (own-invisible child pinned)"), LastBatch.Changes.Num(), 2);
 	{
 		TSet<FNodeId> Flipped;
-		for (const FChange& Change : LastBatch.Changes)
+		for (const TheatreVm::FChange& Change : LastBatch.Changes)
 		{
 			TestEqual(TEXT("ComputedVisible only"), Change.Fields, ENodeField::ComputedVisible);
 			Flipped.Add(Change.Node);

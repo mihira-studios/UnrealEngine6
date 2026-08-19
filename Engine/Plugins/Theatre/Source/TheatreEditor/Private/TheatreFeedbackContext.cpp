@@ -64,6 +64,11 @@ void FTheatreFeedbackContext::StartSlowTask(const FText& Task, bool bShowCancelB
 
 	bCancelled = false;
 
+	// [THEATRE-LOAD-TIMING] temporary: measuring the USD.GeneratePhysicsAssets=false win. Recorded before
+	// the display-suppression guards below so it times the real task even if no dialog ever shows.
+	SlowTaskStartTime = FPlatformTime::Seconds();
+	SlowTaskTitle = Task;
+
 	ITheatreViewportService* ViewportService = GetTheatreViewportService();
 	if (!ViewportService || !GEditor || !FSlateApplication::IsInitialized())
 	{
@@ -119,6 +124,10 @@ void FTheatreFeedbackContext::StartSlowTask(const FText& Task, bool bShowCancelB
 
 void FTheatreFeedbackContext::FinalizeSlowTask()
 {
+	// [THEATRE-LOAD-TIMING] temporary: measuring the USD.GeneratePhysicsAssets=false win.
+	UE_LOG(LogTheatreProgress, Log, TEXT("[THEATRE-LOAD-TIMING] \"%s\" took %.2fs"),
+		*SlowTaskTitle.ToString(), FPlatformTime::Seconds() - SlowTaskStartTime);
+
 	// Clear via the bus, re-queried rather than cached (see ITheatreViewportService): during teardown
 	// the launcher may already be gone, in which case the dock owns nothing to clear.
 	if (ProgressOverlay.IsValid())
