@@ -791,6 +791,53 @@ void FTheatreEditorModule::MountMediaPanelOverlay()
 	UE_LOG(LogTemp, Display, TEXT("[media] mounted bottom-left minimized stack (Outliner/Asset Library/Timeline restore + Media Panel)"));
 }
 
+float FTheatreEditorModule::GetAgentChatPillOpenWidth() const
+{
+	// As wide as clears the bottom-left media row - below that, shrink rather than overlap. Measured
+	// off the row's own desired width, since its contents auto-size and collapse per mode (the restore
+	// button only while the Outliner is closed, the Media Panel only in Shot Design), so there is no
+	// second copy of those metrics here.
+	const float ViewportWidth = AgentChatOverlayWidget.IsValid()
+		? AgentChatOverlayWidget->GetTickSpaceGeometry().GetLocalSize().X : 0.f;
+	const float RowRight = MediaPanelOverlayWidget.IsValid()
+		? MediaPanelOverlayWidget->GetDesiredSize().X : 0.f;
+	if (ViewportWidth <= 0.f || RowRight <= 0.f)
+	{
+		return TheatreAgentChatPillWidth; // first layout pass - nothing measured yet
+	}
+
+	const float Available = ViewportWidth - 2.f * (RowRight + GetChromeGap());
+	return FMath::Min(TheatreAgentChatPillWidth, FMath::Max(0.f, Available));
+}
+
+float FTheatreEditorModule::GetAgentChatPillWidth() const
+{
+	const float ClosedWidth = STheatreViewportAgentChat::GetCollapsedSize();
+	if (!ViewportAgentChat.IsValid())
+	{
+		return ClosedWidth;
+	}
+
+	// The first stage is the one that moves the width; the second only settles the contents inside it.
+	return FMath::Lerp(ClosedWidth, GetAgentChatPillOpenWidth(), ViewportAgentChat->GetPillGrowAlpha());
+}
+
+float FTheatreEditorModule::GetAgentChatPillLeftOffset() const
+{
+	const float ViewportWidth = AgentChatOverlayWidget.IsValid()
+		? AgentChatOverlayWidget->GetTickSpaceGeometry().GetLocalSize().X : 0.f;
+	if (ViewportWidth <= 0.f)
+	{
+		return 0.f;
+	}
+
+	// Centred on whatever width it currently has, so it stays centred through the whole animation and
+	// therefore opens outward in BOTH directions from where the circle sat. Expressed as an offset
+	// rather than HAlign_Center because the number is what a later change would animate to park it in a
+	// corner instead.
+	return FMath::Max(0.f, (ViewportWidth - GetAgentChatPillWidth()) * 0.5f);
+}
+
 void FTheatreEditorModule::MountAgentChatOverlay()
 {
 	ITheatreViewportService* ViewportService = GetTheatreViewportService();
@@ -800,31 +847,43 @@ void FTheatreEditorModule::MountAgentChatOverlay()
 	}
 
 	AgentChatOverlayWidget = SNew(SBox)
-		// SelfHitTestInvisible: this box FILLS the viewport, so without it the empty area around the pill
-		// would swallow clicks meant for viewport navigation. The pill keeps normal hit-testing.
-		.Visibility(EVisibility::SelfHitTestInvisible)
+		// Set Design only: the agent dresses the set, so it has nothing to offer once the work is
+		// per-shot. Collapsed rather than unmounted because the overlay is mounted once for the
+		// session and the mode can flip repeatedly.
+		//
+		// SelfHitTestInvisible while shown: this box FILLS the viewport, so without it the empty area
+		// around the pill would swallow clicks meant for viewport navigation. The pill keeps normal
+		// hit-testing.
+		.Visibility_Lambda([this]()
+		{
+			return bIsShotDesignMode ? EVisibility::Collapsed : EVisibility::SelfHitTestInvisible;
+		})
 		// Ordinary arrow cursor - see STheatreViewportToolbar for why overlay chrome must answer the
 		// cursor query itself rather than letting the viewport's gizmo cursor leak through.
 		.Cursor(EMouseCursor::Default)
-		.HAlign(HAlign_Center)
+		// Left-aligned with an explicit left offset rather than HAlign_Center. Centring is still what
+		// it LOOKS like - the offset is computed to centre it - but expressing the position as a number
+		// is what will let the collapsed circle slide sideways before the pill opens out of it, without
+		// having to take the layout apart at that point.
+		.HAlign(HAlign_Left)
 		.VAlign(VAlign_Bottom)
-		.Padding_Lambda([]() -> FMargin
+		.Padding_Lambda([this]() -> FMargin
 		{
-			// Identical anchor to the Media Panel row, so the pill lands on that row's baseline: one
-			// chrome gap above whatever occupies the bottom edge, edge-based rather than keyed on a
-			// drawer Id so it clears whichever of the Asset Library / Timeline is registered. Re-queried
-			// every layout pass, so the pill tracks the drawer toggling with no explicit invalidation.
+			// One chrome gap above whatever occupies the bottom edge - edge-based rather than keyed on
+			// a drawer Id, so it clears whichever panel is registered there. Re-queried every layout
+			// pass, so the pill tracks panel toggling with no explicit invalidation.
+			//
+			// Nothing is reserved when the edge is empty. The Asset Library moved to the left edge, so
+			// in Set Design - the only mode this pill is shown in - the bottom edge is now bare, and a
+			// drawer-tab-sized allowance would just float the pill above nothing.
 			const float Gap = GetChromeGap();
-			float BottomOffset = TheatreDrawerTabHeight;
+			float BottomOffset = 0.f;
 			if (ITheatreViewportService* VS = GetTheatreViewportService())
 			{
-				const float Occupied = VS->GetDockEdgeChromeExtent(ETheatreDockEdge::Bottom);
-				if (Occupied > 0.f)
-				{
-					BottomOffset = Occupied;
-				}
+				BottomOffset = VS->GetDockEdgeChromeExtent(ETheatreDockEdge::Bottom);
 			}
-			return FMargin(0.f, 0.f, 0.f, BottomOffset + Gap);
+
+			return FMargin(GetAgentChatPillLeftOffset(), 0.f, 0.f, BottomOffset + Gap);
 		})
 		[
 			SNew(SBox)
@@ -834,21 +893,7 @@ void FTheatreEditorModule::MountAgentChatOverlay()
 			// back to its near-full-width default. Overriding here leaves the widget untouched.
 			.WidthOverride_Lambda([this]() -> FOptionalSize
 			{
-				// Centred, so the pill only clears the bottom-left media row while the window is wide
-				// enough for it; below that, shrink rather than overlap. Measured off the row's own
-				// desired width - its contents auto-size and collapse per mode (the restore button only
-				// while the Outliner is closed, the Media Panel only in Shot Design), so there is no
-				// second copy of those metrics here.
-				const float ViewportWidth = AgentChatOverlayWidget.IsValid()
-					? AgentChatOverlayWidget->GetTickSpaceGeometry().GetLocalSize().X : 0.f;
-				const float RowRight = MediaPanelOverlayWidget.IsValid()
-					? MediaPanelOverlayWidget->GetDesiredSize().X : 0.f;
-				if (ViewportWidth <= 0.f || RowRight <= 0.f)
-				{
-					return TheatreAgentChatPillWidth; // first layout pass - nothing measured yet
-				}
-				const float Available = ViewportWidth - 2.f * (RowRight + GetChromeGap());
-				return FMath::Min(TheatreAgentChatPillWidth, FMath::Max(0.f, Available));
+				return GetAgentChatPillWidth();
 			})
 			[
 				SAssignNew(ViewportAgentChat, STheatreViewportAgentChat)

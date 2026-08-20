@@ -230,6 +230,21 @@ void FTheatreAppStyle::Initialize()
 	);
 
 	StyleSet->Set(
+		"Theatre.Icons.RectLight",
+		new FSlateVectorImageBrush(StyleSet->RootToContentDir(TEXT("icons/light-rect"), TEXT(".svg")), Icon20x20)
+	);
+
+	StyleSet->Set(
+		"Theatre.Icons.DomeLight",
+		new FSlateVectorImageBrush(StyleSet->RootToContentDir(TEXT("icons/light-dome"), TEXT(".svg")), Icon20x20)
+	);
+
+	StyleSet->Set(
+		"Theatre.Icons.DiskLight",
+		new FSlateVectorImageBrush(StyleSet->RootToContentDir(TEXT("icons/light-disk"), TEXT(".svg")), Icon20x20)
+	);
+
+	StyleSet->Set(
 		"Theatre.Icons.HelpCircle",
 		new FSlateVectorImageBrush(StyleSet->RootToContentDir(TEXT("icons/help-circle"), TEXT(".svg")), Icon20x20)
 	);

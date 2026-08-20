@@ -3,7 +3,10 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Styling/SlateTypes.h"
 #include "Widgets/SCompoundWidget.h"
+
+class SMenuAnchor;
 
 /**
  * Floating top-centre viewport toolbar: save / settings / undo / redo / select / move / rotate / scale
@@ -40,7 +43,28 @@ private:
 	 */
 	TSharedRef<SWidget> MakeGizmoButton(const FName& IconName, const FText& Tooltip, int32 GizmoMode);
 
+	/**
+	 * The light-creation button: an icon-only trigger that drops a labelled list of the light types.
+	 *
+	 * A dropdown rather than five toolbar buttons because the toolbar is icon-only, and Theatre has
+	 * distinct icons for only two of the five types - four unlabelled near-identical glyphs would be
+	 * unreadable. Inside the list the labels carry the meaning, so one shared icon is fine.
+	 */
+	TSharedRef<SWidget> MakeLightMenuButton();
+
 	/** Thin separator between logical groups (file | history | gizmos | camera). */
 	TSharedRef<SWidget> MakeSeparator() const;
 
+	/** Held so a pick can close the list behind it. */
+	TSharedPtr<SMenuAnchor> LightMenuAnchor;
+
+	/**
+	 * Row look for the light list: transparent at rest, rounded highlight on hover.
+	 *
+	 * A member because SButton takes its style as a raw pointer, so it has to outlive the rows. The
+	 * rows are built here rather than from STheatreIconButton because that atom centres its
+	 * icon+label pair, which in a list leaves every row's icon at a different x depending on how long
+	 * its label is.
+	 */
+	FButtonStyle LightMenuRowStyle;
 };

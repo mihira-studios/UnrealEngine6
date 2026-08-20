@@ -8,7 +8,11 @@
 #include "TheatreUsdOutlinerViewModels.h"
 #include "TheatreUsdStageVm.h"
 #include "Widgets/STheatreIconButton.h"
+#include "Widgets/Images/SImage.h"
+#include "Widgets/Input/SButton.h"
+#include "Widgets/Input/SMenuAnchor.h"
 #include "Widgets/Layout/SBorder.h"
+#include "Widgets/Text/STextBlock.h"
 #include "Widgets/Layout/SBox.h"
 #include "Widgets/Layout/SSeparator.h"
 #include "Widgets/SBoxPanel.h"
@@ -32,6 +36,27 @@ namespace ViewportToolbarStyles
 	constexpr float ToolbarButtonGap = 1.f;
 	constexpr float ToolbarSeparatorGap = 5.f;
 	constexpr float ToolbarCornerRadius = 12.f;
+
+	/** Wide enough for the longest light label ("Distance Light") beside its icon. */
+	constexpr float LightMenuWidth = 150.f;
+
+	/** Gutter between a row's icon and its label. */
+	constexpr float LightMenuIconGap = 10.f;
+
+	constexpr float LightMenuRowPaddingX = 10.f;
+	constexpr float LightMenuRowPaddingY = 6.f;
+
+	/** Inset around the rows, so a hovered row's highlight floats clear of the card edge. */
+	constexpr float LightMenuCardPadding = 8.f;
+
+	/** Clearance between the toolbar and the card below it. */
+	constexpr float LightMenuTopGap = 8.f;
+
+	/** Breathing room between rows, so each hover highlight reads as its own pill. */
+	constexpr float LightMenuRowGap = 1.5f;
+
+	/** How far in front of the view a new light lands, in cm. */
+	constexpr double LightSpawnDistanceAhead = 500.0;
 
 	FSlateBrush MakeRounded(const FLinearColor& Fill, float Radius)
 	{
@@ -194,6 +219,10 @@ void STheatreViewportToolbar::Construct(const FArguments& InArgs)
 			})),
 		ViewportToolbarStyles::ToolbarSeparatorGap);
 
+	// --- Lights -----------------------------------------------------------------------------
+	// Grouped tight against the camera: both create something on the stage at the current view.
+	Add(MakeLightMenuButton(), ViewportToolbarStyles::ToolbarButtonGap);
+
 	ChildSlot
 	[
 		SNew(SBorder)
@@ -315,6 +344,148 @@ TSharedRef<SWidget> STheatreViewportToolbar::MakeGizmoButton(const FName& IconNa
 			[
 				InactiveVariant
 			]
+		];
+}
+
+TSharedRef<SWidget> STheatreViewportToolbar::MakeLightMenuButton()
+{
+	struct FLightOption
+	{
+		const TCHAR* Type;
+		FText Label;
+		FName Icon;
+	};
+
+	const TArray<FLightOption> Options = {
+		{TEXT("Sphere"),   LOCTEXT("SphereLight", "Sphere Light"),      TEXT("Theatre.Icons.PointLight")},
+		{TEXT("Rect"),     LOCTEXT("RectLight", "Rect Light"),          TEXT("Theatre.Icons.RectLight")},
+		{TEXT("Disk"),     LOCTEXT("DiskLight", "Disk Light"),          TEXT("Theatre.Icons.DiskLight")},
+		{TEXT("Dome"),     LOCTEXT("DomeLight", "Dome Light"),          TEXT("Theatre.Icons.DomeLight")},
+		{TEXT("Distance"), LOCTEXT("DistanceLight", "Distance Light"),  TEXT("Theatre.Icons.DirectionalLight")},
+	};
+
+	LightMenuRowStyle = FTheatreAppStyle::MakeFlatButtonStyle(
+		FTheatreAppStyle::Get().GetColor("Theatre.Colours.ButtonDefault"),
+		ViewportToolbarStyles::ToolbarButtonRadius);
+
+	return SAssignNew(LightMenuAnchor, SMenuAnchor)
+		.Placement(MenuPlacement_BelowAnchor)
+		// Without this the menu stack wraps the content in its own opaque SQUARE panel
+		// (MenuStack.cpp: WrapContent), which paints behind the rounded card and squares off its
+		// corners. SComboBox turns it off for the same reason.
+		.ShowMenuBackground(false)
+		// Draw inside the existing window rather than spawning an OS popup window. A popup window
+		// paints its own opaque background, which shows through anywhere the card is transparent -
+		// its rounded corners and the clearance above it - as a grey rectangle around the card.
+		.Method(EPopupMethod::UseCurrentWindow)
+		.OnGetMenuContent_Lambda([this, Options]() -> TSharedRef<SWidget>
+		{
+			TSharedRef<SVerticalBox> List = SNew(SVerticalBox);
+
+			for (const FLightOption& Option : Options)
+			{
+				const FString LightType = Option.Type;
+
+				List->AddSlot()
+					.AutoHeight()
+					.Padding(FMargin(0.f, ViewportToolbarStyles::LightMenuRowGap))
+					[
+						SNew(SButton)
+						.ButtonStyle(&LightMenuRowStyle)
+						.ContentPadding(FMargin(ViewportToolbarStyles::LightMenuRowPaddingX,
+						                        ViewportToolbarStyles::LightMenuRowPaddingY))
+						.IsFocusable(false)
+						.Content()
+						[
+							SNew(SHorizontalBox)
+
+							// Fixed-width gutter, so every label starts at the same x whatever the
+							// icon is - the thing that makes a list read as a list.
+							+ SHorizontalBox::Slot()
+							.AutoWidth()
+							.VAlign(VAlign_Center)
+							.Padding(FMargin(0.f, 0.f, ViewportToolbarStyles::LightMenuIconGap, 0.f))
+							[
+								SNew(SBox)
+								.WidthOverride(ViewportToolbarStyles::ToolbarIconSize)
+								.HeightOverride(ViewportToolbarStyles::ToolbarIconSize)
+								[
+									SNew(SImage)
+									.Image(FTheatreAppStyle::Get().GetBrush(Option.Icon))
+									.ColorAndOpacity(FSlateColor(FTheatreAppStyle::Get().GetColor("Theatre.Colours.TextPrimary")))
+								]
+							]
+
+							+ SHorizontalBox::Slot()
+							.FillWidth(1.f)
+							.VAlign(VAlign_Center)
+							[
+								SNew(STextBlock)
+								.Text(Option.Label)
+								.Font(FTheatreAppStyle::Get().GetFontStyle("Theatre.Font.Body"))
+								.ColorAndOpacity(FSlateColor(FTheatreAppStyle::Get().GetColor("Theatre.Colours.TextPrimary")))
+							]
+						]
+						.OnClicked_Lambda([this, LightType]()
+						{
+							AUsdStageActor* StageActor = ViewportToolbarStyles::FindStageActor();
+							if (!StageActor)
+							{
+								UE_LOG(LogTemp, Warning, TEXT("[toolbar] Add light: no USD stage actor in the editor world."));
+								return FReply::Handled();
+							}
+
+							// Ahead of the view rather than at it, unlike the camera: a light sitting on
+							// the camera lights nothing the user can see. Falls back to the stage origin
+							// when there is no viewport bus (i.e. outside Theatre.exe).
+							FVector Location = FVector::ZeroVector;
+							FRotator Rotation = FRotator::ZeroRotator;
+							if (ITheatreViewportService* VS = GetTheatreViewportService())
+							{
+								VS->GetViewTransform(Location, Rotation);
+								Location += Rotation.Vector() * ViewportToolbarStyles::LightSpawnDistanceAhead;
+							}
+
+							UTheatreStatics::AddLightToStage(StageActor, LightType, Location);
+
+							if (LightMenuAnchor.IsValid())
+							{
+								LightMenuAnchor->SetIsOpen(false);
+							}
+							return FReply::Handled();
+						})
+					];
+			}
+
+			// The gap sits OUTSIDE the card so the card floats clear of the toolbar rather than
+			// reading as attached to it.
+			return SNew(SBox)
+				.Padding(FMargin(0.f, ViewportToolbarStyles::LightMenuTopGap, 0.f, 0.f))
+				[
+					SNew(SBorder)
+					// Same card tone as the toolbar itself, so the list reads as part of it.
+					.BorderImage(FTheatreAppStyle::Get().GetBrush("Theatre.Toast.Background"))
+					.Padding(FMargin(ViewportToolbarStyles::LightMenuCardPadding))
+					[
+						SNew(SBox)
+						.WidthOverride(ViewportToolbarStyles::LightMenuWidth)
+						[
+							List
+						]
+					]
+				];
+		})
+		[
+			MakeButton(
+				TEXT("Theatre.Icons.Lights"),
+				LOCTEXT("LightsTooltip", "Add a light at the current view"),
+				FSimpleDelegate::CreateLambda([this]()
+				{
+					if (LightMenuAnchor.IsValid())
+					{
+						LightMenuAnchor->SetIsOpen(!LightMenuAnchor->IsOpen());
+					}
+				}))
 		];
 }
 

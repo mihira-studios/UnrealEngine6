@@ -88,15 +88,28 @@ private:
 	 * collapsed drawer tab when neither is open - i.e. it sits BESIDE the bottom-left media row rather
 	 * than above it.
 	 *
-	 * Mounted for the session in BOTH modes, so the agent is reachable from set dressing and shot work
-	 * alike. The pill itself is always visible; its transcript panel expands upward only when there is
-	 * something to show (STheatreViewportAgentChat starts with ChatBox collapsed).
+	 * Mounted once for the session, but visible in SET DESIGN only - the mode can flip repeatedly, so
+	 * the overlay stays mounted and its visibility is bound to bIsShotDesignMode rather than being
+	 * mounted and unmounted. The pill's transcript panel expands upward only when there is something
+	 * to show (STheatreViewportAgentChat starts with ChatBox collapsed).
 	 *
 	 * The wrapper owns the pill's WIDTH because the widget's own sizing is a no-op in this shell: it
 	 * derives its 64%-of-viewport margins from GEditor->GetActiveViewport(), which resolves through the
 	 * SLevelEditor singleton the standalone shell never creates, so it always reads null there.
 	 */
 	void MountAgentChatOverlay();
+
+	/**
+	 * The agent pill's geometry, as one place so its width and its position can never disagree about
+	 * where its edges are.
+	 *
+	 * OpenWidth is the target when fully open; the other two apply the open/close animation's progress
+	 * to it. The pill is centred at both ends, so travelling between those two centred positions is
+	 * what walks the circle over to the open pill's left edge before it grows.
+	 */
+	float GetAgentChatPillOpenWidth() const;
+	float GetAgentChatPillWidth() const;
+	float GetAgentChatPillLeftOffset() const;
 
 	/**
 	 * Swap the global GWarn for FTheatreFeedbackContext, so slow-task progress uses Theatre chrome.
