@@ -676,6 +676,12 @@ void STheatreUsdStageTreeView::Construct(const FArguments& InArgs)
 {
 	STheatreUsdOutlinerTreeView::Construct(STheatreUsdOutlinerTreeView::FArguments());
 
+	// Set here rather than passed through the base template's FArguments: TheatreUsdOutliner does not
+	// depend on TheatreSlateStyle, and that Construct is off-limits to touch. Without this the tree
+	// keeps the editor's default "TreeView" background (FStyleColors::Recessed, a neutral #1A1A1A) as
+	// the Outliner's body fill.
+	SetStyle(&FTheatreAppStyle::Get().GetWidgetStyle<FTableViewStyle>("Theatre.TreeView"));
+
 	// Hidden, not Collapsed, when the scrollbar isn't needed: reserves its fixed-width gutter
 	// so rows stay aligned with the sub-header's V/P column labels regardless of whether the
 	// list is currently scrollable.

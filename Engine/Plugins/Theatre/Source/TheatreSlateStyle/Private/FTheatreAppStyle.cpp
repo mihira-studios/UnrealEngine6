@@ -131,6 +131,16 @@ void FTheatreAppStyle::Initialize()
 		new FSlateColorBrush(FLinearColor(FColor::FromHex("#101119")))	// cool near-black panel fill, shared across all panels
 	);
 
+	// Recessed content surface, one step lighter than the panel fill: a panel's chrome (header,
+	// sub-header strip) stays on Panels.Background and its BODY sits on this, so the two read as
+	// separate panels without either needing a border. Cool-toned to stay in the palette - it
+	// replaces the engine's FStyleColors::Recessed (#1A1A1A, a neutral grey), which the Outliner
+	// tree was inheriting through the editor's default "TreeView" style.
+	StyleSet->Set(
+		"Theatre.Panels.BodyBackground",
+		new FSlateColorBrush(FLinearColor(FColor::FromHex("#1B1D27")))
+	);
+
 	StyleSet->Set(
 		"Theatre.Section.Background",
 		new FSlateRoundedBoxBrush(FLinearColor::White, 5.f)
@@ -525,6 +535,15 @@ void FTheatreAppStyle::Initialize()
 	// says "look at this"; this one says "this cannot be undone".
 	StyleSet->Set("Theatre.Colours.Destructive", FLinearColor(FColor::FromHex(TEXT("#EF4444"))));
 
+	// Axis identity colours for the transform fields' narrow label bars (Details panel). Red/green/blue
+	// per axis is a universal DCC convention - the hues are pulled into the palette's saturation band
+	// rather than remapped, because changing which hue means which axis costs recognition for nothing.
+	// Deliberately their own tokens and not aliases of Destructive/TakeAnim, which happen to sit at
+	// similar hues but mean something else; retoning those must not silently retone the axes.
+	StyleSet->Set("Theatre.Colours.AxisX", FLinearColor(FColor::FromHex(TEXT("#EF4444"))));
+	StyleSet->Set("Theatre.Colours.AxisY", FLinearColor(FColor::FromHex(TEXT("#4ADE80"))));
+	StyleSet->Set("Theatre.Colours.AxisZ", FLinearColor(FColor::FromHex(TEXT("#4A9EFF"))));
+  
 	// ── Slider (STheatreSlider) ──────────────────────────────────────
 	// Nothing slider-shaped existed in this style set before this pass (grepped for "Slider" /
 	// FSliderStyle / FProgressBarStyle across TheatreSlateStyle and found none) - registering
@@ -741,6 +760,44 @@ void FTheatreAppStyle::Initialize()
 			.SetSelectedTextColor(FSlateColor(Get().GetColor("Theatre.Colours.TextPrimary")));
 
 		StyleSet->Set("Theatre.TableRow", RowStyle);
+	}
+
+	// Tree/list background. The engine's editor style sets "TreeView" to FStyleColors::Recessed, so any
+	// STreeView left on the default paints a neutral #1A1A1A body inside an otherwise cool-toned panel.
+	// Same recessed role, Theatre tone.
+	StyleSet->Set(
+		"Theatre.TreeView",
+		FTableViewStyle().SetBackgroundBrush(*Get().GetBrush("Theatre.Panels.BodyBackground"))
+	);
+
+	// Spin box for SNumericEntryBox-based fields (the Details panel's transform rows). NOT derived from
+	// the engine's "NumericEntrySpinBox": that style paints its ActiveFill and its focused outline with
+	// FStyleColors::Primary - Unreal's stock blue - so a dragged transform field flashes engine blue
+	// inside an otherwise Theatre-toned panel. Every brush is restated here from Theatre tokens.
+	//
+	// The fill brushes are the bar that tracks the value as the field is dragged; Accent is the tracking
+	// state, InputDefault the resting one. Radius is InputCornerRadius, shared with the editable text box
+	// this control swaps to on click (see MakeRoundedInputStyle) so the silhouette does not change.
+	{
+		const FLinearColor InputDefault = Get().GetColor("Theatre.Colours.InputDefault");
+		const FLinearColor Accent       = Get().GetColor("Theatre.Colours.Accent");
+
+		StyleSet->Set(
+			"Theatre.SpinBox",
+			FSpinBoxStyle()
+				.SetBackgroundBrush(MakeRoundedBrush(InputDefault, InputCornerRadius))
+				.SetHoveredBackgroundBrush(MakeRoundedBrush(Hovered(InputDefault), InputCornerRadius))
+				.SetActiveBackgroundBrush(MakeRoundedBrush(Hovered(InputDefault), InputCornerRadius))
+				.SetActiveFillBrush(MakeRoundedBrush(Accent, InputCornerRadius))
+				.SetHoveredFillBrush(MakeRoundedBrush(Hovered(InputDefault), InputCornerRadius))
+				.SetInactiveFillBrush(MakeRoundedBrush(InputDefault, InputCornerRadius))
+				.SetArrowsImage(FSlateNoResource())
+				.SetForegroundColor(FSlateColor(Get().GetColor("Theatre.Colours.TextPrimary")))
+				// Engine's own text padding and inset - geometry, not colour, and the numeric entry box
+				// relies on them to line the text up with the label bar.
+				.SetTextPadding(FMargin(7.f, 2.5f, 7.f, 2.5f))
+				.SetInsetPadding(FMargin(1.f))
+		);
 	}
 
 	// Search field for panel headers. Derived from the engine's SearchBox so the clear button and

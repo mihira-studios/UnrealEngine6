@@ -36,6 +36,14 @@ public:
 	static constexpr float ToastBackgroundRadius = 12.f;
 
 	/**
+	 * Corner radius shared by the numeric-input family - the "Theatre.SpinBox" style and the
+	 * MakeRoundedInputStyle text box drawn behind it. A spin box and its editable text box are the
+	 * SAME control in two states (SNumericEntryBox swaps between them), so a mismatch here shows up
+	 * as the field changing silhouette the moment it is clicked into.
+	 */
+	static constexpr float InputCornerRadius = 6.f;
+
+	/**
 	 * Interactive-state derivation — the one rule for the whole plugin.
 	 * Widgets must not invent their own multipliers.
 	 */
