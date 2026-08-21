@@ -70,6 +70,23 @@ namespace TheatreSplashInternal
 	static constexpr float BackgroundDesignScale = 1.0f;
 
 	/**
+	 * *** THE KNOB FOR OVERALL SPLASH SIZE. *** Multiplier on the whole presentation, art and text together.
+	 *
+	 * 1.0 renders the DIP layout at its authored size (1440x640 on a 100% display, which is 75% of the width
+	 * of a 1920 screen - large). 0.75 gives 1080x480, 0.6 gives 864x384.
+	 *
+	 * It works by scaling the DIP->pixel mapping rather than the layout itself, which is what makes it the
+	 * right lever: every text size and rect is expressed in DIPs, so they scale with the art and the
+	 * composition is preserved exactly. Text stays crisp at any value because DirectWrite renders vectors at
+	 * the final size, and the background gets *sharper* below 1.0 because a downscale of the 1440-wide asset
+	 * is filtered rather than interpolated up.
+	 *
+	 * Prefer changing this over re-exporting the art smaller: keeping the large asset is what lets a 150%
+	 * display consume the extra detail instead of upscaling a small one.
+	 */
+	static constexpr float SplashScale = 0.75f;
+
+	/**
 	 * Shown as the version line. Three candidate sources disagree - Theatre.uplugin's VersionName is "1.0",
 	 * the branch is Theatre-3.2.0, and the reverted engine-hook commit displayed "2.3.0" - so this is a
 	 * deliberate single point of truth rather than a guess spread across the codebase. Update on release.
@@ -123,6 +140,14 @@ namespace TheatreSplashInternal
 	static FIntPoint BackgroundPixelSize = FIntPoint::ZeroValue;
 	static FVector2f LayoutSizeDips = FVector2f::ZeroVector;
 	static uint32 WindowDpi = 96;
+
+	/**
+	 * The DIP->pixel mapping actually used, i.e. monitor DPI folded together with SplashScale, and the window
+	 * size it produces. Both are computed ONCE before the window is created and then reused, so the window
+	 * and the render target cannot disagree by a rounding step.
+	 */
+	static float RenderDpi = 96.0f;
+	static FIntPoint WindowPixelSize = FIntPoint::ZeroValue;
 
 	/** Device-independent resources. Created once on the splash thread. */
 	static TComPtr<ID2D1Factory> D2DFactory;
@@ -627,19 +652,17 @@ namespace TheatreSplashInternal
 			return false;
 		}
 
-		// The render target's DPI is the monitor's, NOT 96: that makes one DIP a logical unit, so the whole
-		// layout (art rect and every text size below) scales with the display and the splash keeps the same
-		// relative footprint on any monitor. The window's pixel size is the DIP layout multiplied by that
-		// same scale, so the two agree exactly. See ADR 31 D4b (b).
-		const float DpiScale = static_cast<float>(WindowDpi) / 96.0f;
+		// RenderDpi, not 96 and not the raw monitor DPI: it is the monitor DPI times SplashScale. Because it
+		// defines the DIP->pixel mapping, the art rect and every text size - all authored in DIPs - scale
+		// together, so the splash keeps the same relative footprint on any monitor (ADR 31 D4b) and SplashScale
+		// resizes the whole composition without touching a single coordinate.
 		const D2D1_SIZE_U PixelSize = D2D1::SizeU(
-			static_cast<UINT32>(FMath::RoundToInt(LayoutSizeDips.X * DpiScale)),
-			static_cast<UINT32>(FMath::RoundToInt(LayoutSizeDips.Y * DpiScale)));
+			static_cast<UINT32>(WindowPixelSize.X), static_cast<UINT32>(WindowPixelSize.Y));
 
 		const D2D1_RENDER_TARGET_PROPERTIES RtProperties = D2D1::RenderTargetProperties(
 			D2D1_RENDER_TARGET_TYPE_DEFAULT,
 			D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE),
-			static_cast<FLOAT>(WindowDpi), static_cast<FLOAT>(WindowDpi));
+			static_cast<FLOAT>(RenderDpi), static_cast<FLOAT>(RenderDpi));
 
 		if (FAILED(D2DFactory->CreateHwndRenderTarget(RtProperties,
 			D2D1::HwndRenderTargetProperties(Wnd, PixelSize), &RenderTarget)))
@@ -897,9 +920,20 @@ namespace TheatreSplashInternal
 			CreateTextFormats();
 
 			WindowDpi = GetPrimaryMonitorDpi();
-			const float DpiScale = static_cast<float>(WindowDpi) / 96.0f;
-			const int32 WindowWidth = FMath::RoundToInt(LayoutSizeDips.X * DpiScale);
-			const int32 WindowHeight = FMath::RoundToInt(LayoutSizeDips.Y * DpiScale);
+			RenderDpi = static_cast<float>(WindowDpi) * SplashScale;
+
+			const float DpiScale = RenderDpi / 96.0f;
+			WindowPixelSize = FIntPoint(
+				FMath::RoundToInt(LayoutSizeDips.X * DpiScale),
+				FMath::RoundToInt(LayoutSizeDips.Y * DpiScale));
+
+			const int32 WindowWidth = WindowPixelSize.X;
+			const int32 WindowHeight = WindowPixelSize.Y;
+
+			UE_LOG(LogTheatreSplash, Log,
+				TEXT("Splash: art %dx%d px, layout %.0fx%.0f DIP, monitor %u DPI, scale %.2f -> window %dx%d px."),
+				BackgroundPixelSize.X, BackgroundPixelSize.Y, LayoutSizeDips.X, LayoutSizeDips.Y,
+				WindowDpi, SplashScale, WindowWidth, WindowHeight);
 
 			const HINSTANCE Instance = static_cast<HINSTANCE>(GetModuleHandle(nullptr));
 
