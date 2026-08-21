@@ -508,10 +508,42 @@ int32 RunTheatreEditor(const TCHAR* CommandLine)
 
 	// Start up the main loop. We pass the project path first so it is treated as the
 	// project token (same as LiveLinkHub).
-	// Splash status. Every SetStatus MUST precede the long call it describes: the status is pushed from this
-	// (game) thread while the splash repaints on its own, so a status set after the fact never renders - the
+	// Splash stages. Every SetStage MUST precede the long call it describes: it is pushed from this (game)
+	// thread while the splash repaints on its own, so a stage announced after the fact never renders - the
 	// game thread is already inside the blocking call by then. See FTheatreSplash's class comment.
-	FTheatreSplash::Get().SetStatus(NSLOCTEXT("Theatre", "SplashLoadingEngine", "Loading engine modules..."));
+	//
+	// The floats are progress-bar floors: coarse "at least this far" guarantees at each fixed point. They are
+	// ESTIMATES of relative cost, not measurements - PreInit and Init dominate a cold boot while the mount and
+	// UI steps are near-instant, which is why they are not evenly spaced.
+	FTheatreSplash::Get().SetStage(NSLOCTEXT("Theatre", "SplashLoadingEngine", "Loading engine modules..."), 0.05f);
+
+	// Continuous progress through PreInit and Init, which together are the long pole and used to leave the bar
+	// stalled at one value for tens of seconds. OnModulesChanged fires once per module load and is the only
+	// fine-grained signal that already exists this early, before the engine is up - several hundred modules
+	// load across the two phases, so counting them turns that stall into real movement.
+	//
+	// ExpectedModuleLoads is a calibration constant, NOT a measurement. The true count is logged once Init
+	// returns so it can be corrected. Both errors are safe: undershooting parks the bar at the ceiling until
+	// the next stage lands, overshooting just makes it move slower than it could.
+	//
+	// The counter is a function-local static on purpose - the delegate must not capture a stack variable by
+	// reference, because an early return below would leave the registration live with a dangling reference.
+	static constexpr int32 ExpectedModuleLoads = 900;
+	static constexpr float ModuleProgressFloor = 0.05f;
+	static constexpr float ModuleProgressCeiling = 0.68f;
+	static int32 ModulesLoaded = 0;
+
+	const FDelegateHandle ModuleProgressHandle = FModuleManager::Get().OnModulesChanged().AddLambda(
+		[](FName /*ModuleName*/, EModuleChangeReason Reason)
+		{
+			if (Reason == EModuleChangeReason::ModuleLoaded)
+			{
+				++ModulesLoaded;
+				const float Alpha = FMath::Min(1.0f, static_cast<float>(ModulesLoaded) / static_cast<float>(ExpectedModuleLoads));
+				FTheatreSplash::Get().SetProgress(
+					ModuleProgressFloor + (ModuleProgressCeiling - ModuleProgressFloor) * Alpha);
+			}
+		});
 
 	// -NOSPLASH suppresses the engine's native splash; FTheatreSplash::Show() above replaces it.
 	//
@@ -548,9 +580,18 @@ int32 RunTheatreEditor(const TCHAR* CommandLine)
 	// registered separately inside SEditorViewport::Construct.)
 	FViewportNavigationCommands::Register();
 
-	FTheatreSplash::Get().SetStatus(NSLOCTEXT("Theatre", "SplashInitEditor", "Initializing editor..."));
+	FTheatreSplash::Get().SetStage(NSLOCTEXT("Theatre", "SplashInitEditor", "Initializing editor..."), 0.40f);
 
 	Result = GEngineLoop.Init();
+
+	// Marks the EXIT of the longest phase, not the entry to the next one - without a floor here the bar sat at
+	// whatever the module counter reached and never acknowledged that Init had finished.
+	FModuleManager::Get().OnModulesChanged().Remove(ModuleProgressHandle);
+	UE_LOG(LogTheatre, Display,
+		TEXT("Splash progress calibration: %d modules loaded during boot (ExpectedModuleLoads = %d)."),
+		ModulesLoaded, ExpectedModuleLoads);
+
+	FTheatreSplash::Get().SetStage(NSLOCTEXT("Theatre", "SplashPreparingLevel", "Preparing level..."), 0.72f);
 
 	// At this point GEditor (UUnrealEdEngine) exists and the editor world is live.
 	// Avoid CPU throttling so the realtime viewport keeps rendering while unfocused.
@@ -601,7 +642,7 @@ int32 RunTheatreEditor(const TCHAR* CommandLine)
 	// Blank-shell only: see RepointGameMountToShowProject().
 	if (!bHasExternalProject)
 	{
-		FTheatreSplash::Get().SetStatus(NSLOCTEXT("Theatre", "SplashMountContent", "Mounting project content..."));
+		FTheatreSplash::Get().SetStage(NSLOCTEXT("Theatre", "SplashMountContent", "Mounting project content..."), 0.88f);
 		RepointGameMountToShowProject();
 	}
 
@@ -609,7 +650,7 @@ int32 RunTheatreEditor(const TCHAR* CommandLine)
 	// USD. A cold USD load (mesh + Nanite + DDC build of a full film shot) blocks the
 	// game thread for a long time; doing it after the window exists means the user sees
 	// the Theatre window populate rather than staring at the splash screen.
-	FTheatreSplash::Get().SetStatus(NSLOCTEXT("Theatre", "SplashBuildingInterface", "Building interface..."));
+	FTheatreSplash::Get().SetStage(NSLOCTEXT("Theatre", "SplashBuildingInterface", "Building interface..."), 0.93f);
 
 	FTheatreMainWindow::Get().Initialize();
 	FTheatreSplash::Get().Hide();

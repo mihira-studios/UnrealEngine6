@@ -2,6 +2,8 @@
 
 #include "TheatreSplash.h"
 
+#include "HAL/PlatformProcess.h"
+#include "HAL/PlatformTime.h"
 #include "Internationalization/Text.h"
 #include "Misc/Paths.h"
 #include "Misc/ScopeExit.h"
@@ -82,9 +84,40 @@ namespace TheatreSplashInternal
 	/** Written by the splash thread, read by the game thread only to decide whether to post messages. */
 	static HWND Wnd = nullptr;
 
-	/** Status line, shared: game thread writes, splash thread reads while painting. */
+	/** Status line and progress floor, shared: game thread writes, splash thread reads while painting. */
 	static FCriticalSection StatusLock;
 	static FText Status;
+	static float ProgressFloor = 0.0f;
+
+	/** Animation state. Splash thread only - never touched by the game thread. */
+	static float DisplayedProgress = 0.0f;
+	static double LastAnimateTime = 0.0;
+
+	/**
+	 * How far past the announced floor the bar is allowed to creep, and how fast it approaches that limit
+	 * (as an exponential time constant in seconds).
+	 *
+	 * The bound is the honesty mechanism: the bar can never imply more than one stage of progress beyond
+	 * what actually happened, so an unexpectedly long phase makes it visibly ease to a stop rather than
+	 * sail on to 99%. Raising CreepSpan buys smoother motion at the cost of that guarantee.
+	 */
+	static constexpr float ProgressCreepSpan = 0.20f;
+	static constexpr float ProgressCreepTimeConstant = 6.0f;
+
+	/** Smallest floor movement worth a repaint. Keeps the high-frequency module-load signal cheap. */
+	static constexpr float ProgressEpsilon = 0.002f;
+
+	/**
+	 * Bar colours. Fill is the brand purple #5B4593; the track is the same colour at low alpha so it reads as
+	 * one component rather than two. If the track needs more definition against dark art, white at ~0.15 is
+	 * the other sensible choice - change TrackOpacity/TrackColor here, nowhere else.
+	 */
+	static constexpr uint32 ProgressFillRgb = 0x5B4593;
+	static constexpr float ProgressTrackOpacity = 0.22f;
+
+	/** Repaint cadence for the bar animation. ~20fps is ample for a slow bar and costs a full-surface blit. */
+	static constexpr uint32 AnimationTimerId = 1;
+	static constexpr uint32 AnimationTimerMs = 50;
 
 	/** Geometry, resolved once on the splash thread before the window is created. */
 	static FIntPoint BackgroundPixelSize = FIntPoint::ZeroValue;
@@ -105,6 +138,7 @@ namespace TheatreSplashInternal
 	static TComPtr<ID2D1HwndRenderTarget> RenderTarget;
 	static TComPtr<ID2D1Bitmap> BackgroundBitmap;
 	static TComPtr<ID2D1SolidColorBrush> TextBrush;
+	static TComPtr<ID2D1SolidColorBrush> ProgressBrush;
 
 	/** One text style. Sizes and tracking are in DIPs, so they equal the designer's px values. */
 	struct FSplashTextStyle
@@ -124,9 +158,20 @@ namespace TheatreSplashInternal
 		/** Static text. Empty means "draw the live status line instead". */
 		FText Text;
 		TComPtr<IDWriteTextFormat> Format;
+
+		/**
+		 * Cached layout, rebuilt only when the string changes. Now that the window repaints continuously to
+		 * animate the bar, building four layouts per frame would be pure waste on a machine that is already
+		 * busy compiling shaders.
+		 */
+		TComPtr<IDWriteTextLayout> CachedLayout;
+		FString CachedText;
 	};
 
 	static TArray<FSplashTextLine> TextLines;
+
+	/** Progress bar geometry, in DIPs, in the same layout space as the text. */
+	static D2D1_RECT_F ProgressBarRect = D2D1::RectF();
 
 	/**
 	 * The whole layout, in DIPs. Two knobs to tune against the comp: the rects here, and Alignment in each
@@ -160,6 +205,9 @@ namespace TheatreSplashInternal
 		// Live status line - empty Text marks it. Kept last so it reads as the active row.
 		TextLines.Add({ D2D1::RectF(MarginX, Height - 44.0f, Right, Height - 22.0f), BodyStyle,
 			FText::GetEmpty(), nullptr });
+
+		// Progress bar: a thin rule under the status line, spanning the same gutters.
+		ProgressBarRect = D2D1::RectF(MarginX, Height - 16.0f, Right, Height - 13.0f);
 	}
 
 	/**
@@ -560,6 +608,7 @@ namespace TheatreSplashInternal
 
 	static void DiscardDeviceResources()
 	{
+		ProgressBrush = nullptr;
 		TextBrush = nullptr;
 		BackgroundBitmap = nullptr;
 		RenderTarget = nullptr;
@@ -599,7 +648,8 @@ namespace TheatreSplashInternal
 		}
 
 		if (FAILED(RenderTarget->CreateBitmapFromWicBitmap(BackgroundSource, nullptr, &BackgroundBitmap))
-			|| FAILED(RenderTarget->CreateSolidColorBrush(D2D1::ColorF(D2D1::ColorF::White), &TextBrush)))
+			|| FAILED(RenderTarget->CreateSolidColorBrush(D2D1::ColorF(D2D1::ColorF::White), &TextBrush))
+			|| FAILED(RenderTarget->CreateSolidColorBrush(D2D1::ColorF(ProgressFillRgb), &ProgressBrush)))
 		{
 			DiscardDeviceResources();
 			return false;
@@ -610,38 +660,100 @@ namespace TheatreSplashInternal
 		return true;
 	}
 
-	static void DrawLine(const FSplashTextLine& Line, const FString& InText)
+	static void DrawLine(FSplashTextLine& Line, const FString& InText)
 	{
 		if (!Line.Format.IsValid() || InText.IsEmpty())
 		{
 			return;
 		}
 
-		const float BoxWidth = Line.Rect.right - Line.Rect.left;
-		const float BoxHeight = Line.Rect.bottom - Line.Rect.top;
+		if (!Line.CachedLayout.IsValid() || Line.CachedText != InText)
+		{
+			Line.CachedLayout = nullptr;
 
-		TComPtr<IDWriteTextLayout> Layout;
-		if (FAILED(DWriteFactory->CreateTextLayout(*InText, static_cast<UINT32>(InText.Len()),
-			Line.Format, BoxWidth, BoxHeight, &Layout)))
+			const float BoxWidth = Line.Rect.right - Line.Rect.left;
+			const float BoxHeight = Line.Rect.bottom - Line.Rect.top;
+
+			TComPtr<IDWriteTextLayout> Layout;
+			if (FAILED(DWriteFactory->CreateTextLayout(*InText, static_cast<UINT32>(InText.Len()),
+				Line.Format, BoxWidth, BoxHeight, &Layout)))
+			{
+				return;
+			}
+
+			// Letter spacing needs IDWriteTextLayout1. This is the piece GDI could not express at all - its
+			// tracking (SetTextCharacterExtra) is integer pixels, so the designer's 0.2px rounded to zero.
+			if (!FMath::IsNearlyZero(Line.Style.TrackingDips))
+			{
+				TComPtr<IDWriteTextLayout1> Layout1;
+				if (SUCCEEDED(Layout->QueryInterface(IID_PPV_ARGS(&Layout1))))
+				{
+					const DWRITE_TEXT_RANGE Range{ 0, static_cast<UINT32>(InText.Len()) };
+					Layout1->SetCharacterSpacing(0.0f, Line.Style.TrackingDips, 0.0f, Range);
+				}
+			}
+
+			Line.CachedLayout = Layout;
+			Line.CachedText = InText;
+		}
+
+		TextBrush->SetOpacity(Line.Style.Opacity);
+		RenderTarget->DrawTextLayout(D2D1::Point2F(Line.Rect.left, Line.Rect.top), Line.CachedLayout, TextBrush,
+			D2D1_DRAW_TEXT_OPTIONS_NONE);
+	}
+
+	/**
+	 * Advances the bar toward - but never past - a bounded distance beyond the announced floor.
+	 *
+	 * Exponential approach rather than linear: motion is obvious when a stage has just landed and tapers off
+	 * the longer a stage runs, which is the honest shape. It cannot reach the next floor on its own, so the
+	 * bar is never ahead of reality, and it never moves backwards even if a caller passes a lower floor.
+	 */
+	static void AnimateProgress(float InFloor)
+	{
+		const double Now = FPlatformTime::Seconds();
+		const float DeltaTime = (LastAnimateTime > 0.0)
+			? static_cast<float>(FMath::Min(Now - LastAnimateTime, 1.0))
+			: 0.0f;
+		LastAnimateTime = Now;
+
+		DisplayedProgress = FMath::Max(DisplayedProgress, InFloor);
+
+		const float Ceiling = FMath::Min(1.0f, InFloor + ProgressCreepSpan);
+		if (DeltaTime > 0.0f && DisplayedProgress < Ceiling)
+		{
+			const float Alpha = 1.0f - FMath::Exp(-DeltaTime / ProgressCreepTimeConstant);
+			DisplayedProgress += (Ceiling - DisplayedProgress) * Alpha;
+		}
+
+		DisplayedProgress = FMath::Clamp(DisplayedProgress, 0.0f, 1.0f);
+	}
+
+	static void DrawProgressBar()
+	{
+		const float TrackWidth = ProgressBarRect.right - ProgressBarRect.left;
+		const float Radius = (ProgressBarRect.bottom - ProgressBarRect.top) * 0.5f;
+		if (TrackWidth <= 0.0f || Radius <= 0.0f)
 		{
 			return;
 		}
 
-		// Letter spacing needs IDWriteTextLayout1. This is the piece GDI could not express at all - its
-		// tracking (SetTextCharacterExtra) is integer pixels, so the designer's 0.2px rounded to zero.
-		if (!FMath::IsNearlyZero(Line.Style.TrackingDips))
+		// Track, then fill, from one brush at two opacities.
+		ProgressBrush->SetOpacity(ProgressTrackOpacity);
+		RenderTarget->FillRoundedRectangle(D2D1::RoundedRect(ProgressBarRect, Radius, Radius), ProgressBrush);
+
+		if (DisplayedProgress <= 0.0f)
 		{
-			TComPtr<IDWriteTextLayout1> Layout1;
-			if (SUCCEEDED(Layout->QueryInterface(IID_PPV_ARGS(&Layout1))))
-			{
-				const DWRITE_TEXT_RANGE Range{ 0, static_cast<UINT32>(InText.Len()) };
-				Layout1->SetCharacterSpacing(0.0f, Line.Style.TrackingDips, 0.0f, Range);
-			}
+			return;
 		}
 
-		TextBrush->SetOpacity(Line.Style.Opacity);
-		RenderTarget->DrawTextLayout(D2D1::Point2F(Line.Rect.left, Line.Rect.top), Layout, TextBrush,
-			D2D1_DRAW_TEXT_OPTIONS_NONE);
+		// Never let the fill get narrower than its own corner rounding, or it renders as a lopsided blob.
+		const float FillWidth = FMath::Max(TrackWidth * DisplayedProgress, Radius * 2.0f);
+		const D2D1_RECT_F FillRect = D2D1::RectF(ProgressBarRect.left, ProgressBarRect.top,
+			ProgressBarRect.left + FillWidth, ProgressBarRect.bottom);
+
+		ProgressBrush->SetOpacity(1.0f);
+		RenderTarget->FillRoundedRectangle(D2D1::RoundedRect(FillRect, Radius, Radius), ProgressBrush);
 	}
 
 	static void Paint(HWND InWnd)
@@ -655,12 +767,16 @@ namespace TheatreSplashInternal
 			return;
 		}
 
-		// Snapshot the status under the lock; never hold it across drawing.
+		// Snapshot the shared state under the lock; never hold it across drawing.
 		FString StatusText;
+		float Floor = 0.0f;
 		{
 			FScopeLock Lock(&StatusLock);
 			StatusText = Status.ToString();
+			Floor = ProgressFloor;
 		}
+
+		AnimateProgress(Floor);
 
 		RenderTarget->BeginDraw();
 		RenderTarget->Clear(D2D1::ColorF(D2D1::ColorF::Black));
@@ -671,11 +787,13 @@ namespace TheatreSplashInternal
 				D2D1::RectF(0.0f, 0.0f, LayoutSizeDips.X, LayoutSizeDips.Y));
 		}
 
-		for (const FSplashTextLine& Line : TextLines)
+		for (FSplashTextLine& Line : TextLines)
 		{
 			// An empty authored Text marks the live status row.
 			DrawLine(Line, Line.Text.IsEmpty() ? StatusText : Line.Text.ToString());
 		}
+
+		DrawProgressBar();
 
 		if (RenderTarget->EndDraw() == D2DERR_RECREATE_TARGET)
 		{
@@ -692,11 +810,22 @@ namespace TheatreSplashInternal
 			Paint(InWnd);
 			return 0;
 
+		case WM_TIMER:
+			// Drives the progress-bar animation. Fires on the splash thread, so it keeps running while the
+			// game thread is blocked - which is the entire reason the bar can animate at all here.
+			if (WParam == AnimationTimerId)
+			{
+				InvalidateRect(InWnd, nullptr, /*bErase=*/FALSE);
+				return 0;
+			}
+			break;
+
 		case WM_ERASEBKGND:
 			// D2D covers every pixel; letting GDI erase first only causes flicker.
 			return 1;
 
 		case WM_DESTROY:
+			KillTimer(InWnd, AnimationTimerId);
 			PostQuitMessage(0);
 			return 0;
 
@@ -813,6 +942,9 @@ namespace TheatreSplashInternal
 
 			ShowWindow(Wnd, SW_SHOW);
 			UpdateWindow(Wnd);
+
+			// Repaint clock for the progress animation. Owned by this thread's message loop.
+			SetTimer(Wnd, AnimationTimerId, AnimationTimerMs, nullptr);
 		}
 
 		MSG Message;
@@ -880,6 +1012,17 @@ void FTheatreSplash::Hide()
 
 		if (Wnd != nullptr)
 		{
+			// Drive the bar to 100% and give the splash thread a couple of frames to show it. Without this
+			// the window is destroyed at whatever fraction the last stage reached, so the bar is never seen
+			// completing - it just vanishes mid-way, which reads as "it gave up" rather than "it finished".
+			// The floor snaps forward (no easing) so this is a fixed, tiny cost on the boot path.
+			{
+				FScopeLock Lock(&StatusLock);
+				ProgressFloor = 1.0f;
+			}
+			InvalidateRect(Wnd, nullptr, /*bErase=*/FALSE);
+			FPlatformProcess::Sleep(0.12f);
+
 			PostMessageW(Wnd, WM_CLOSE, 0, 0);
 		}
 
@@ -920,6 +1063,46 @@ void FTheatreSplash::SetStatus(const FText& InStatus)
 	}
 }
 
+void FTheatreSplash::SetProgress(float InProgressFloor)
+{
+	using namespace TheatreSplashInternal;
+
+	{
+		FScopeLock Lock(&StatusLock);
+		const float NewFloor = FMath::Clamp(InProgressFloor, 0.0f, 1.0f);
+		if (NewFloor <= ProgressFloor + ProgressEpsilon)
+		{
+			// Monotonic, and not worth a repaint for a sub-pixel move. This path is hot: it runs once per
+			// engine module load, hundreds of times during PreInit.
+			return;
+		}
+		ProgressFloor = NewFloor;
+	}
+
+	if (Wnd != nullptr)
+	{
+		InvalidateRect(Wnd, nullptr, /*bErase=*/FALSE);
+	}
+}
+
+void FTheatreSplash::SetStage(const FText& InStatus, float InProgressFloor)
+{
+	using namespace TheatreSplashInternal;
+
+	{
+		FScopeLock Lock(&StatusLock);
+		Status = InStatus;
+		// Monotonic by construction: a caller passing a lower floor than one already reached cannot rewind
+		// the bar. Guarding here rather than in the animation keeps the shared state itself well-formed.
+		ProgressFloor = FMath::Clamp(FMath::Max(ProgressFloor, InProgressFloor), 0.0f, 1.0f);
+	}
+
+	if (Wnd != nullptr)
+	{
+		InvalidateRect(Wnd, nullptr, /*bErase=*/FALSE);
+	}
+}
+
 bool FTheatreSplash::IsShown() const
 {
 	return TheatreSplashInternal::Wnd != nullptr;
@@ -934,6 +1117,8 @@ bool FTheatreSplash::IsShown() const
 void FTheatreSplash::Show() {}
 void FTheatreSplash::Hide() {}
 void FTheatreSplash::SetStatus(const FText&) {}
+void FTheatreSplash::SetStage(const FText&, float) {}
+void FTheatreSplash::SetProgress(float) {}
 bool FTheatreSplash::IsShown() const { return false; }
 
 #endif // PLATFORM_WINDOWS

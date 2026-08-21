@@ -39,6 +39,25 @@ public:
 	/** Replaces the status line. Safe to call before Show() (the value is retained) or when not shown (no-op). */
 	void SetStatus(const FText& InStatus);
 
+	/**
+	 * Announces a boot stage: sets the status line AND raises the progress bar's floor.
+	 *
+	 * InProgressFloor is a 0..1 fraction and only ever moves forward - the bar never goes backwards. Between
+	 * stages the bar eases toward a bounded distance past the current floor and then stops, so it always
+	 * shows liveness without claiming progress nobody has measured. Prefer this over SetStatus for the fixed
+	 * points in the boot sequence; the same "call it BEFORE the long operation" rule applies.
+	 */
+	void SetStage(const FText& InStatus, float InProgressFloor);
+
+	/**
+	 * Raises the progress floor without touching the status line.
+	 *
+	 * For continuous signals inside a stage - the module-load counter during PreInit/Init - where the text
+	 * should stay put but the bar has real work to report. Monotonic like SetStage. Safe to call at high
+	 * frequency; sub-threshold moves are dropped.
+	 */
+	void SetProgress(float InProgressFloor);
+
 	/** True between a successful Show() and a Hide(). */
 	bool IsShown() const;
 

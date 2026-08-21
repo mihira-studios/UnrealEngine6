@@ -201,6 +201,58 @@ one home for all chrome and requires no `.gitignore` change of any kind.
 read "Theatre" during boot. The `SetSplashText(GameName, ...)` pair at `TheatreEditorRun.cpp:427-428` is
 deleted as dead code.
 
+**D8 — The progress bar is milestone-anchored with bounded creep, never a step counter.** Added at the
+lead's request, 2026-08-21.
+
+The naive implementation — one quarter of the bar per boot milestone — would be actively worse than no bar:
+the four stages differ by more than an order of magnitude in duration (`PreInit` and `Init` dominate a cold
+boot; the content mount and window build are near-instant), so the bar would freeze at 25% for tens of
+seconds and read as a hang. That is the same failure the status line exists to prevent.
+
+Mechanism instead: each stage declares a **progress floor** via `SetStage(Text, Floor)`; between floors the
+displayed value eases exponentially toward `Floor + 0.15` and **stops there**. Properties this buys:
+  - Always visibly moving, so the window never looks frozen.
+  - Structurally incapable of claiming more than one stage of progress beyond observed reality — no invented
+    ETA, no calibration data, nothing to go stale.
+  - An overrunning stage shows as the bar easing to a halt. That is *information* about the boot, not a lie
+    about it.
+  - Monotonic: the floor is clamped forward on write, so no caller can rewind the bar.
+
+The floors are **estimates of relative cost, not measurements**, and are labelled as such at the call sites.
+A persisted last-boot duration driving smoother pacing was considered and deferred — it needs file I/O
+before `PreInit` (where engine subsystem readiness is not a safe assumption) and buys polish, not honesty.
+
+**D8a — Floors alone were insufficient; the long phases needed a real signal.** *(Revised after QA
+2026-08-21: the bar stalled at 0.60 for the whole of `GEngineLoop.Init()`, then snapped to done as the
+window closed.)* Three defects, all mine:
+  - **Only stage *entries* were marked.** Nothing announced that `PreInit` or `Init` had *finished*, so the
+    bar sat at one stage's ceiling through the longest work in the boot. Phase exits are now marked too.
+  - **`FEditorFileUtils::LoadMap` (`TheatreEditorRun.cpp:585`) was an unmarked long operation** — a full
+    template-level load with no stage at all.
+  - **The bar was never seen completing.** The window was destroyed at whatever fraction the last stage
+    reached. `Hide()` now snaps the floor to 1.0, invalidates, and holds ~120ms so completion is visible;
+    without it the bar reads as having given up rather than finished.
+
+The structural fix is a continuous signal inside the dominant phases: `FModuleManager::OnModulesChanged`
+fires once per module load, several hundred times across `PreInit` + `Init`, and is the only fine-grained
+signal that exists that early. It drives `SetProgress` (floor-raising, no text change) across the 0.05→0.68
+span, turning the stall into real movement — and it is *actual work counted*, not interpolation.
+`ExpectedModuleLoads` is an explicit calibration constant with the true count logged once `Init` returns;
+both error directions are safe (undershoot parks at the ceiling, overshoot moves slower than it could).
+The counter is a function-local **static** specifically so the delegate does not capture a stack variable
+that an early return would leave dangling.
+
+**D8b — Bar colour is the brand purple `#5B4593`,** track same hue at 0.22 alpha so it reads as one
+component. The render target is `DXGI_FORMAT_B8G8R8A8_UNORM` (not `_SRGB`), so `D2D1::ColorF` values are
+written through unconverted and the on-screen result is exactly the authored hex — no gamma surprise.
+Both values are named constants in one place.
+
+Animation requires continuous repaint, which arrives as a `WM_TIMER` on the splash thread — the same
+property that makes the whole design work, since it keeps ticking while the game thread is blocked. Two
+consequences handled: text layouts are now **cached** and rebuilt only when their string changes (four
+`CreateTextLayout` calls per frame would be waste on a machine already compiling shaders), and the timer is
+killed on `WM_DESTROY`.
+
 ## Consequences
 
 - **Zero files under `Engine/Source/Runtime/**` are touched, now or on any future change to splash
