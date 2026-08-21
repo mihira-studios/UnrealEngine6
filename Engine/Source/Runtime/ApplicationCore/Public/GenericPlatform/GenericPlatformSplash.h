@@ -144,6 +144,16 @@ struct FGenericPlatformSplash
 
 	/** Registers a new licensee image. Only User types are allowed, and only before the splash screen is initialized! */
 	inline static void RegisterUserSplashImage(const SplashImageType::Type InType, const FIntPoint& InPos, const TCHAR* InFilename) { }
+	
+	/**
+     * Overrides the font used for one splash text size class. Only before the splash screen is initialized!
+     *
+     * @param InSize     Which size class to override.
+     * @param InFaceName GDI face name, or nullptr/empty to keep the platform default.
+     * @param InHeight   LOGFONT lfHeight. NEGATIVE = em height (matches design-tool px). 0 = keep default.
+     * @param InWeight   LOGFONT lfWeight (FW_*). 0 = keep default.
+     */
+	inline static void RegisterUserSplashFont(const ESplashTextSizeType InSize, const TCHAR* InFaceName, const int32 InHeight = 0, const int32 InWeight = 0) { }
 
 	/**
 	 * Return whether the splash screen is being shown or not

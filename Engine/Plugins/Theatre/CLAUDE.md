@@ -21,7 +21,7 @@ This lets you call into the dispatch path directly from the UE console without r
 
 ## Module Overview
 
-Eight C++ modules in `Source/`:
+Ten C++ modules in `Source/`:
 
 | Module | Purpose |
 |---|---|
@@ -33,6 +33,8 @@ Eight C++ modules in `Source/`:
 | `TheatreAssetLibrary` | Asset browser UI, HTTP-based asset catalog |
 | `TheatreTimeline` | Timeline/sequence editor UI |
 | `TheatreSlateStyle` | Shared Slate styling/theming |
+| `TheatreMeshTranslator` | USD mesh translator: eligibility gates (draw-mode, collision-mesh detection) via raw `pxr::` C++ API; pxr confined to `Private/`, RTTI-enabled like `TheatreUsdOutlinerViewModels` |
+| `TheatreCameraConsole` | Live camera-operation console UI: Slate widgets, HUD overlay, prim-path camera resolution, `CameraSensorDB.json`-driven sensor data |
 
 Dependency direction: `TheatreEditor` → `Theatre` → Unreal USD/Mover/VCam plugins. `TheatreAgentBridge` → `Theatre` + `PythonScriptPlugin` + `HTTPServer`.
 
