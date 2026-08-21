@@ -24,8 +24,6 @@
 #include "Windows/WindowsApplication.h"
 #include "Windows/AllowWindowsPlatformTypes.h"
 #include "Misc/EngineBuildSettings.h"
-#include "CoreGlobals.h"
-#include "Logging/LogMacros.h"
 
 THIRD_PARTY_INCLUDES_START
 #pragma warning(push)
@@ -68,13 +66,6 @@ static RECT GSplashScreenTextRects[ SplashTextType::NumTextTypes ];
 static ESplashTextSizeType GSplashScreenTextSizes[ SplashTextType::NumTextTypes ];
 static ESplashTextBrightnessType GSplashScreenTextBrightness[ SplashTextType::NumTextTypes ];
 static ESplashTextFlags GSplashScreenTextFlags[ SplashTextType::NumTextTypes ];
-
-// Licensee Font overrides, indexed by ESplashTextSizeType. Empty Face / height 0 / weight 0 = engine default
-static constexpr int32 GSplashScreenNumFontSizes = static_cast<int32>(ESplashTextSizeType::Title) + 1;
-static FString GSplashScreenFontFaces[GSplashScreenNumFontSizes];
-static int32 GSplashScreenFontHeights[GSplashScreenNumFontSizes] = {};
-static int32 GSplashScreenFontWeights[GSplashScreenNumFontSizes] = {};
-
 static HFONT GSplashScreenSmallTextFontHandle = NULL;
 static HFONT GSplashScreenNormalTextFontHandle = NULL;
 static HFONT GSplashScreenTitleTextFontHandle = NULL;
@@ -536,7 +527,7 @@ uint32 WINAPI StartSplashScreenThread( LPVOID unused )
 		}
 
 		// Setup font
-		/*{
+		{
 			HFONT SystemFontHandle = ( HFONT )GetStockObject( DEFAULT_GUI_FONT );
 
 			// Create small font
@@ -587,67 +578,6 @@ uint32 WINAPI StartSplashScreenThread( LPVOID unused )
 					GSplashScreenTitleTextFontHandle = SystemFontHandle;
 				}
 			}
-		}*/
-		// Setup fonts. RegisterUserSplashFont overrides win over these defaults.
-		{
-				HFONT SystemFontHandle = ( HFONT )GetStockObject( DEFAULT_GUI_FONT );
-	            auto CreateSplashFont = [ SystemFontHandle ]( const ESplashTextSizeType InSize, const int32 InDefaultHeight, const int32 InDefaultWeight ) -> HFONT
-	            {
-		            const int32 Index = static_cast< int32 >( InSize );
-
-	                LOGFONT MyFont;
-	                FMemory::Memzero( &MyFont, sizeof( MyFont ) );
-	                GetObjectW( SystemFontHandle, sizeof( MyFont ), &MyFont );
-
-	                MyFont.lfHeight  = GSplashScreenFontHeights[ Index ] != 0 ? GSplashScreenFontHeights[ Index ] : InDefaultHeight;
-	                MyFont.lfQuality = CLEARTYPE_QUALITY;
-
-            		// 0 means "inherit the stock GUI font's weight", which is what the old
-					// Small/Normal blocks did by simply never touching lfWeight.
-					const int32 Weight = GSplashScreenFontWeights[ Index ] != 0 ? GSplashScreenFontWeights[ Index ] : InDefaultWeight;
-					if( Weight != 0 )
-					{
-						MyFont.lfWeight = Weight;
-					}
-		
-		            const bool bHasFaceOverride = !GSplashScreenFontFaces[ Index ].IsEmpty();
-		            if( bHasFaceOverride )
-		            {
-		                    StringCchCopy( MyFont.lfFaceName, LF_FACESIZE, *GSplashScreenFontFaces[ Index ] );
-		            }
-
-	                HFONT FontHandle = CreateFontIndirect( &MyFont );
-	                if( FontHandle == NULL )
-	                {
-	                        // Couldn't create font, so just use a system font
-	                        return SystemFontHandle;
-	                }
-
-	                // CreateFontIndirect NEVER fails on an unknown face - GDI silently substitutes a
-	                // fallback. Ask the DC what we actually got so a missing font is loud, not cosmetic.
-	                if( bHasFaceOverride )
-	                {
-	                    if( HDC MeasureDC = CreateCompatibleDC( NULL ) )
-	                    {
-	                        HGDIOBJ PrevFont = SelectObject( MeasureDC, FontHandle );
-	                        TCHAR ActualFace[ LF_FACESIZE ] = {};
-	                        GetTextFaceW( MeasureDC, LF_FACESIZE, ActualFace );
-	                        SelectObject( MeasureDC, PrevFont );
-	                        DeleteDC( MeasureDC );
-	                        if( FCString::Stricmp( ActualFace, MyFont.lfFaceName ) != 0 )
-	                        {
-	                            UE_LOG( LogInit, Warning, TEXT( "Splash font '%s' is not available; GDI substituted '%s'." ),
-	                                    MyFont.lfFaceName, ActualFace );
-	                        }
-	                    }
-	                }
-
-	                return FontHandle;
-				};
-
-	        GSplashScreenSmallTextFontHandle  = CreateSplashFont( ESplashTextSizeType::Small,  11, 0 );
-	        GSplashScreenNormalTextFontHandle = CreateSplashFont( ESplashTextSizeType::Normal, 12, 0 );
-	        GSplashScreenTitleTextFontHandle  = CreateSplashFont( ESplashTextSizeType::Title,  GIsEditor ? 18 : 28, FW_BOLD );
 		}
 
 		// Setup bounds for game name
@@ -857,16 +787,6 @@ void FWindowsPlatformSplash::Show()
 #endif // STATS
 		}
 	}
-}
-
-void FWindowsPlatformSplash::RegisterUserSplashFont(const ESplashTextSizeType InSize, const TCHAR* InFaceName, const int32 InHeight, const int32 InWeight)
-{
-	check(!GSplashScreenThread);
-	
-	const int32 Index = static_cast<int32>(InSize);
-	GSplashScreenFontFaces[Index]   = InFaceName != nullptr ? InFaceName : TEXT("");
-	GSplashScreenFontHeights[Index] = InHeight;
-	GSplashScreenFontWeights[Index] = InWeight;
 }
 
 void FWindowsPlatformSplash::Hide()

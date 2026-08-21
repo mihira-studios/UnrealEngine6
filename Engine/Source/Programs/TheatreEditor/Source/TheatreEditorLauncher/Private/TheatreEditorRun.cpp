@@ -17,7 +17,7 @@
 #include "FileHelpers.h"
 #include "GameFramework/Actor.h"
 #include "Selection.h"
-#include "HAL/PlatformSplash.h"
+#include "TheatreSplash.h"
 #include "LaunchEngineLoop.h"
 #include "Misc/App.h"
 #include "Misc/CommandLine.h"
@@ -41,12 +41,6 @@
 #include "UObject/Class.h"
 #include "HAL/PlatformMisc.h"
 #include "HAL/PlatformProcess.h"
-
-#if PLATFORM_WINDOWS
-#include "Windows/AllowWindowsPlatformTypes.h"
-#include <wingdi.h>
-#include "Windows/HideWindowsPlatformTypes.h"
-#endif
 
 DEFINE_LOG_CATEGORY_STATIC(LogTheatre, Log, All);
 
@@ -430,86 +424,11 @@ int32 RunTheatreEditor(const TCHAR* CommandLine)
 	// Needs to be initialized early for splash / mount points / plugin search paths.
 	FCommandLine::Set(CommandLine);
 
-	const FText AppName = NSLOCTEXT("Theatre", "SplashTextName", "Theatre");
-	// Splash text layout. Rects are ABSOLUTE pixels in the splash bitmap's own space - the
-	// splash window is created at the raw bitmap size (WindowsPlatformSplash.cpp:495), so
-	// there is no DPI scaling to compensate for. RegisterUserSplashText runs BEFORE the
-	// bitmap is loaded, so these cannot be expressed relative to the image at runtime:
-	// keep SplashW/H in sync with Content/Splash/EdSplash.png by hand.
-	constexpr int32 SplashW = 1440;
-	constexpr int32 SplashH = 640;
-
-	constexpr int32 MarginX = 10;              // left gutter, shared by every line
-	constexpr int32 FirstLineY = SplashH - 75; // top of the first line
-	constexpr int32 LineGap = 32;              // <-- "spacing between them" lives here
-
-	struct FSplashLine
-	{
-	      SplashTextType::Type      Slot;
-	      ESplashTextSizeType       Size;
-	      ESplashTextBrightnessType Brightness;
-	      FText                     Text;
-	};
-
-	const FSplashLine Lines[] =
-	{
-	      { SplashTextType::User1, ESplashTextSizeType::Title,  ESplashTextBrightnessType::High, NSLOCTEXT("Theatre", "SplashName",    "Theatre")            },
-	      { SplashTextType::User2, ESplashTextSizeType::Normal, ESplashTextBrightnessType::Low,  NSLOCTEXT("Theatre", "SplashVersion", "2.3.0")              },
-	};
-
-	int32 CursorY = FirstLineY;
-	for (const FSplashLine& Line : Lines)
-	{
-	      FPlatformRect Rect;
-	      Rect.Left   = MarginX;
-	      Rect.Top    = CursorY;
-	      Rect.Right  = SplashW - MarginX;
-	      Rect.Bottom = CursorY + LineGap;
-
-	      FPlatformSplash::RegisterUserSplashText(Line.Slot, Rect, Line.Size, Line.Brightness);
-	      FPlatformSplash::SetSplashText(Line.Slot, Line.Text);
-
-	      CursorY += LineGap;   // per-line offsets: give each entry its own gap if you want
-	}
-
-	// Suppress the stock bottom-left cluster - its rects are hardcoded (lines 657-693) and
-	// cannot move without another engine edit. The paint loop skips empty text (line 116).
-	const FText Blank = FText::FromString(TEXT(" "));
-	FPlatformSplash::SetSplashText(SplashTextType::GameName,	  Blank);
-	FPlatformSplash::SetSplashText(SplashTextType::VersionInfo1,  Blank);
-	FPlatformSplash::SetSplashText(SplashTextType::CopyrightInfo, NSLOCTEXT("Theatre", "SplashCopyright", "\u00A9 Mihira Visual Labs"));
-#if PLATFORM_WINDOWS
-     // --- Splash typography ---------------------------------------------------------------
-     // MUST run before GEngineLoop.PreInit: PreInit calls FPlatformSplash::Show(), which spawns
-     // the splash thread and creates the GDI fonts. RegisterUserSplashFont check()s that the
-     // thread does not exist yet.
-     //
-     // Requires the RegisterUserSplashFont hook in ApplicationCore's WindowsPlatformSplash
-     // (see Tools/engine-patches/splash-font-hook.patch). If that patch is missing after an
-     // engine resync this block will not compile - that is the intended failure mode.
-     {
-             // Inter is NOT a Windows system font. Load it privately into this process so we do not
-             // depend on a per-machine install: FR_PRIVATE fonts are visible to this process only,
-             // on every thread, so the splash thread's CreateFontIndirect can resolve it.
-             const FString FontPath = FPaths::ConvertRelativePathToFull(FPaths::EnginePluginsDir() / TEXT("Theatre/Content/Slate/Fonts/Inter-Medium.ttf"));
-
-             if (AddFontResourceExW(*FontPath, FR_PRIVATE, nullptr) == 0)
-             {
-                     UE_LOG(LogTheatre, Warning, TEXT("Splash font not loaded: '%s'. Splash text falls back to the system font."), *FontPath);
-             }
-
-             // NOTE lfHeight sign: NEGATIVE = em height, which is what design tools mean by "10px".
-             // The engine's own defaults (11/12/18) are POSITIVE cell heights (glyphs ~25% smaller),
-             // so do not copy those numbers across.
-             //
-             // NOTE face name: GDI's family model holds 4 styles max, so Inter's non-RIBBI weights
-             // install as their own families. Verify the real name before trusting "Inter Medium".
-             const TCHAR* SplashFace = TEXT("Inter 18pt 18pt Medium");
-             FPlatformSplash::RegisterUserSplashFont(ESplashTextSizeType::Small,  SplashFace, -12, FW_MEDIUM);
-             FPlatformSplash::RegisterUserSplashFont(ESplashTextSizeType::Normal, SplashFace, -14, FW_MEDIUM);
-             FPlatformSplash::RegisterUserSplashFont(ESplashTextSizeType::Title,  SplashFace, -20, FW_MEDIUM);
-     }
-#endif // PLATFORM_WINDOWS
+	// Our own branded splash, instead of the engine's native GDI one (suppressed with -NOSPLASH where
+	// PreInit is called below). Raised here, at the very top, so it is on screen EARLIER than the engine
+	// splash used to be - that one only appears partway through PreInit.
+	// Design: Engine/Plugins/Theatre/.crew/design/31-ADR-launcher-owned-splash.md
+	FTheatreSplash::Get().Show();
 
 #if !UE_BUILD_SHIPPING
 	if (FParse::Param(CommandLine, TEXT("WaitForDebugger")))
@@ -589,7 +508,19 @@ int32 RunTheatreEditor(const TCHAR* CommandLine)
 
 	// Start up the main loop. We pass the project path first so it is treated as the
 	// project token (same as LiveLinkHub).
-	int32 Result = GEngineLoop.PreInit(*FString::Printf(TEXT("%s %s"),
+	// Splash status. Every SetStatus MUST precede the long call it describes: the status is pushed from this
+	// (game) thread while the splash repaints on its own, so a status set after the fact never renders - the
+	// game thread is already inside the blocking call by then. See FTheatreSplash's class comment.
+	FTheatreSplash::Get().SetStatus(NSLOCTEXT("Theatre", "SplashLoadingEngine", "Loading engine modules..."));
+
+	// -NOSPLASH suppresses the engine's native splash; FTheatreSplash::Show() above replaces it.
+	//
+	// It MUST be on THIS string, not the FCommandLine::Set at the top of this function: PreInit re-Sets
+	// FCommandLine internally, and FWindowsPlatformSplash::Show() reads FCommandLine::Get(). The flag is
+	// re-parsed on every Show() call, so this also suppresses the mid-session re-show that
+	// FeedbackContextEditor.cpp:557 triggers on slow tasks. Failure mode if this ever regresses is two
+	// splashes on screen - loud, not subtle.
+	int32 Result = GEngineLoop.PreInit(*FString::Printf(TEXT("%s %s -NOSPLASH"),
 		*FPaths::GetProjectFilePath(), CommandLine));
 
 	// Ensure FEngineLoop::Exit is called on every return path.
@@ -616,6 +547,8 @@ int32 RunTheatreEditor(const TCHAR* CommandLine)
 	// this one command set between PreInit and Init. (FEditorViewportCommands is
 	// registered separately inside SEditorViewport::Construct.)
 	FViewportNavigationCommands::Register();
+
+	FTheatreSplash::Get().SetStatus(NSLOCTEXT("Theatre", "SplashInitEditor", "Initializing editor..."));
 
 	Result = GEngineLoop.Init();
 
@@ -668,6 +601,7 @@ int32 RunTheatreEditor(const TCHAR* CommandLine)
 	// Blank-shell only: see RepointGameMountToShowProject().
 	if (!bHasExternalProject)
 	{
+		FTheatreSplash::Get().SetStatus(NSLOCTEXT("Theatre", "SplashMountContent", "Mounting project content..."));
 		RepointGameMountToShowProject();
 	}
 
@@ -675,8 +609,10 @@ int32 RunTheatreEditor(const TCHAR* CommandLine)
 	// USD. A cold USD load (mesh + Nanite + DDC build of a full film shot) blocks the
 	// game thread for a long time; doing it after the window exists means the user sees
 	// the Theatre window populate rather than staring at the splash screen.
+	FTheatreSplash::Get().SetStatus(NSLOCTEXT("Theatre", "SplashBuildingInterface", "Building interface..."));
+
 	FTheatreMainWindow::Get().Initialize();
-	FPlatformSplash::Hide();
+	FTheatreSplash::Get().Hide();
 
 	// USD AnimSequence compression fix-up, run as a lightweight periodic poll for the WHOLE
 	// session. The USD SkelRoot translator creates UAnimSequences (USDSkelRootTranslator.cpp)

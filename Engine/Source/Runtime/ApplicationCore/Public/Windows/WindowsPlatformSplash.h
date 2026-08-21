@@ -41,9 +41,6 @@ struct FWindowsPlatformSplash
 
 	/** Registers a new licensee image. Only User types are allowed, and only before the splash screen is initialized! */
 	static APPLICATIONCORE_API void RegisterUserSplashImage(const SplashImageType::Type InType, const FIntPoint& InPos, const TCHAR* InFilename);
-	
-	/** Overrides the font for one splash text size class. Only before the splash screen is initialized! */
-	static APPLICATIONCORE_API void RegisterUserSplashFont(const ESplashTextSizeType InSize, const TCHAR* InFaceName, const int32 InHeight = 0, const int32  InWeight = 0);
 
 	/**
 	 * Return whether the splash screen is being shown or not
