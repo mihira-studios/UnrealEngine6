@@ -458,14 +458,11 @@ bool FTheatreEditorModule::TryMountOutlinerOverlay(float /*DeltaTime*/)
 			}
 		}));
 
-	// --- Set/Shot mode switch + Log button: always-on top-RIGHT viewport overlay --------------------
-	// The toolbar is NOT mounted in the standalone shell, so the switch AND the debug Log toggle are
-	// surfaced here as a viewport overlay so they are ALWAYS visible in BOTH modes. The wrapper FILLS
-	// the viewport (AddOverlayWidget slots with no alignment) and is SelfHitTestInvisible so only the
-	// controls themselves are interactive - empty regions pass the mouse through to viewport nav.
-	// The Log button toggles a standalone FLOATING top-level window (ToggleLogWindow): it is a
-	// programmer/debug tool (the engine output log), so it lives in its own SWindow rather than docked
-	// app chrome - which also sidesteps a docked right-panel overlapping this switch.
+	// --- Set/Shot mode switch: always-on top-RIGHT viewport overlay ---------------------------------
+	// The toolbar is NOT mounted in the standalone shell, so the switch is surfaced here as a viewport
+	// overlay so it is ALWAYS visible in BOTH modes. The wrapper FILLS the viewport (AddOverlayWidget
+	// slots with no alignment) and is SelfHitTestInvisible so only the controls themselves are
+	// interactive - empty regions pass the mouse through to viewport nav.
 	{
 		ModeSwitchOverlayWidget = SNew(SBox)
 			.Visibility(EVisibility::SelfHitTestInvisible)
@@ -481,54 +478,18 @@ bool FTheatreEditorModule::TryMountOutlinerOverlay(float /*DeltaTime*/)
 				+ SHorizontalBox::Slot()
 				.AutoWidth()
 				.VAlign(VAlign_Center)
-				.Padding(FMargin(0.f, 0.f, 8.f, 0.f))   // gap before the next control
-				[
-					SNew(STheatreIconButton)
-					.bFlat(true)
-					.CornerRadius(15.f)
-					.Height(30.f)
-					.Width(80.f)
-					.Label(FText::FromString("Layers"))
-					// Non-focusable: this overlay button is a CHILD of the viewport widget, so clicking it
-					// would steal Slate keyboard focus from the viewport and kill its F / P / gizmo shortcuts
-					// (OnMouseEnter cannot re-arm them here - moving from a child to the 3D area never leaves
-					// and re-enters the viewport widget). Keeping focus where it was preserves the shortcuts.
-					.IsFocusable(false)
-					.DefaultBtnColor(FTheatreAppStyle::Get().GetColor("Theatre.Colours.ButtonDefault"))
-					.OnClicked_Lambda([this]() { ToggleLayerStackWindow(); return FReply::Handled(); })
-				]
-				+ SHorizontalBox::Slot()
-				.AutoWidth()
-				.VAlign(VAlign_Center)
-				.Padding(FMargin(0.f, 0.f, 8.f, 0.f))   // gap before the switch; keeps the switch rightmost
-				[
-					SNew(STheatreIconButton)
-					.bFlat(true)
-					.CornerRadius(15.f)
-					.Height(30.f)
-					.Width(70.f)
-					.Label(FText::FromString("Log"))
-					// Non-focusable for the same reason as the "Layers" button above: it is a child of the
-					// viewport widget, so a focus grab here would kill the viewport's keyboard shortcuts.
-					.IsFocusable(false)
-					.DefaultBtnColor(FTheatreAppStyle::Get().GetColor("Theatre.Colours.ButtonDefault"))
-					.OnClicked_Lambda([this]() { ToggleLogWindow(); return FReply::Handled(); })
-				]
-				+ SHorizontalBox::Slot()
-				.AutoWidth()
-				.VAlign(VAlign_Center)
 				[
 					BuildModeSwitch()
 				]
 			];
 		ViewportService->AddViewportOverlay(ModeSwitchOverlayWidget.ToSharedRef());
-		UE_LOG(LogTemp, Display, TEXT("[switch] mounted mode switch + Log button overlay (top-right) into shell"));
+		UE_LOG(LogTemp, Display, TEXT("[switch] mounted mode switch overlay (top-right) into shell"));
 	}
 
 	// --- Viewport toolbar: top-CENTRE overlay ------------------------------------------------------
-	// Deliberately centre-aligned rather than sharing the top-right cluster with the mode switch and the
-	// Log/Layers buttons: at a narrow window width those would collide, and the toolbar is the primary
-	// control surface so it should not be the thing that gets pushed off. The wrapper FILLS the viewport
+	// Deliberately centre-aligned rather than sharing the top-right cluster with the mode switch: at a
+	// narrow window width the two would collide, and the toolbar is the primary control surface so it
+	// should not be the thing that gets pushed off. The wrapper FILLS the viewport
 	// and is SelfHitTestInvisible so only the buttons themselves are interactive - the empty area either
 	// side still passes the mouse through to viewport navigation.
 	{
@@ -542,7 +503,12 @@ bool FTheatreEditorModule::TryMountOutlinerOverlay(float /*DeltaTime*/)
 			.Cursor(EMouseCursor::Default)
 			.Padding(FMargin(0.f, 12.f, 0.f, 0.f))
 			[
+				// Layers and Log live in the toolbar's Settings dropdown. Both open a standalone
+				// FLOATING top-level window rather than docked app chrome: they are programmer/debug
+				// tools, and a docked right-hand panel would overlap the mode switch.
 				SNew(STheatreViewportToolbar)
+				.OnToggleLayers(FSimpleDelegate::CreateLambda([this]() { ToggleLayerStackWindow(); }))
+				.OnToggleLog(FSimpleDelegate::CreateLambda([this]() { ToggleLogWindow(); }))
 			];
 		ViewportService->AddViewportOverlay(ViewportToolbarOverlayWidget.ToSharedRef());
 		UE_LOG(LogTemp, Display, TEXT("[toolbar] mounted viewport toolbar overlay (top-centre) into shell"));

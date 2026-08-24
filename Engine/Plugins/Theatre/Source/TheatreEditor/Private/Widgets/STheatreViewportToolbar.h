@@ -27,6 +27,10 @@ public:
 	SLATE_BEGIN_ARGS(STheatreViewportToolbar)
 		{
 		}
+		/** Settings dropdown -> "Layers": toggles the floating USD layer-stack window. */
+		SLATE_EVENT(FSimpleDelegate, OnToggleLayers)
+		/** Settings dropdown -> "Log": toggles the floating output-log window. */
+		SLATE_EVENT(FSimpleDelegate, OnToggleLog)
 	SLATE_END_ARGS()
 
 	void Construct(const FArguments& InArgs);
@@ -52,19 +56,42 @@ private:
 	 */
 	TSharedRef<SWidget> MakeLightMenuButton();
 
+	/**
+	 * The settings button: an icon-only trigger that drops the toolbar's settings list (Layers, Log).
+	 *
+	 * These two are debug/inspection surfaces that each open a floating window, so they belong behind
+	 * one entry point rather than as their own always-visible controls.
+	 */
+	TSharedRef<SWidget> MakeSettingsMenuButton();
+
+	/**
+	 * One labelled row of a dropdown list: fixed-width icon gutter, then the label. Shared by the
+	 * light and settings menus so every list in the toolbar reads the same.
+	 *
+	 * Built from SButton rather than STheatreIconButton because that atom centres its icon+label
+	 * pair, which in a list leaves every row's icon at a different x depending on how long its label
+	 * is.
+	 */
+	TSharedRef<SWidget> MakeMenuRow(const FName& IconName, const FText& Label, FSimpleDelegate OnClicked);
+
+	/** The card a dropdown's rows sit in, including the clearance that floats it clear of the toolbar. */
+	TSharedRef<SWidget> MakeMenuCard(const TSharedRef<SWidget>& Content, float Width) const;
+
 	/** Thin separator between logical groups (file | history | gizmos | camera). */
 	TSharedRef<SWidget> MakeSeparator() const;
 
 	/** Held so a pick can close the list behind it. */
 	TSharedPtr<SMenuAnchor> LightMenuAnchor;
+	TSharedPtr<SMenuAnchor> SettingsMenuAnchor;
 
 	/**
-	 * Row look for the light list: transparent at rest, rounded highlight on hover.
+	 * Row look for the dropdown lists: transparent at rest, rounded highlight on hover.
 	 *
-	 * A member because SButton takes its style as a raw pointer, so it has to outlive the rows. The
-	 * rows are built here rather than from STheatreIconButton because that atom centres its
-	 * icon+label pair, which in a list leaves every row's icon at a different x depending on how long
-	 * its label is.
+	 * A member because SButton takes its style as a raw pointer, so it has to outlive the rows.
 	 */
-	FButtonStyle LightMenuRowStyle;
+	FButtonStyle MenuRowStyle;
+
+	/** Window toggles for the settings rows, supplied by whoever mounts the toolbar. */
+	FSimpleDelegate OnToggleLayers;
+	FSimpleDelegate OnToggleLog;
 };

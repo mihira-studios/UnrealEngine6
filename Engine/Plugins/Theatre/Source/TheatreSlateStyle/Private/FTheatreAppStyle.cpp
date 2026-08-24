@@ -506,6 +506,10 @@ void FTheatreAppStyle::Initialize()
 			{TEXT("Theatre.Icons.Scale"), TEXT("icons/scale")},
 			// Duplicate. Reuses the pre-existing copy.svg (it was on disk but never registered).
 			{TEXT("Theatre.Icons.Copy"), TEXT("icons/copy")},
+			// Rows in the toolbar's Settings dropdown. There is no log glyph on disk, so the terminal
+			// icon stands in for the output log.
+			{TEXT("Theatre.Icons.Layers"), TEXT("icons/layers")},
+			{TEXT("Theatre.Icons.Log"), TEXT("icons/command")},
 		};
 		for (const TCHAR* const (&Entry)[2] : ToolbarIcons)
 		{

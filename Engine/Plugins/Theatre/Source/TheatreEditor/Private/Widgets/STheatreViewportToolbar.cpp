@@ -40,20 +40,23 @@ namespace ViewportToolbarStyles
 	/** Wide enough for the longest light label ("Distance Light") beside its icon. */
 	constexpr float LightMenuWidth = 150.f;
 
-	/** Gutter between a row's icon and its label. */
-	constexpr float LightMenuIconGap = 10.f;
+	/** Wide enough for the settings labels beside their icons. */
+	constexpr float SettingsMenuWidth = 130.f;
 
-	constexpr float LightMenuRowPaddingX = 10.f;
-	constexpr float LightMenuRowPaddingY = 6.f;
+	/** Gutter between a row's icon and its label. */
+	constexpr float MenuIconGap = 10.f;
+
+	constexpr float MenuRowPaddingX = 10.f;
+	constexpr float MenuRowPaddingY = 6.f;
 
 	/** Inset around the rows, so a hovered row's highlight floats clear of the card edge. */
-	constexpr float LightMenuCardPadding = 8.f;
+	constexpr float MenuCardPadding = 8.f;
 
 	/** Clearance between the toolbar and the card below it. */
-	constexpr float LightMenuTopGap = 8.f;
+	constexpr float MenuTopGap = 8.f;
 
 	/** Breathing room between rows, so each hover highlight reads as its own pill. */
-	constexpr float LightMenuRowGap = 1.5f;
+	constexpr float MenuRowGap = 1.5f;
 
 	/** How far in front of the view a new light lands, in cm. */
 	constexpr double LightSpawnDistanceAhead = 500.0;
@@ -84,6 +87,15 @@ namespace ViewportToolbarStyles
 
 void STheatreViewportToolbar::Construct(const FArguments& InArgs)
 {
+	OnToggleLayers = InArgs._OnToggleLayers;
+	OnToggleLog = InArgs._OnToggleLog;
+
+	// Once, before any dropdown is built: SButton holds its style by raw pointer, so every row in
+	// both menus points at this one member.
+	MenuRowStyle = FTheatreAppStyle::MakeFlatButtonStyle(
+		FTheatreAppStyle::Get().GetColor("Theatre.Colours.ButtonDefault"),
+		ViewportToolbarStyles::ToolbarButtonRadius);
+
 	TSharedRef<SHorizontalBox> Row = SNew(SHorizontalBox);
 
 	auto Add = [&Row](const TSharedRef<SWidget>& Widget, float LeftGap)
@@ -108,14 +120,7 @@ void STheatreViewportToolbar::Construct(const FArguments& InArgs)
 			})),
 		0.f);
 
-	Add(MakeButton(
-			TEXT("Theatre.Icons.Settings"),
-			LOCTEXT("SettingsTooltip", "Theatre settings"),
-			// Intentionally blank for now (user's call): the button holds its place in the layout while
-			// the settings surface it should open is still undecided. Bound to an empty delegate rather
-			// than left unbound so the button still renders and hit-tests like its neighbours.
-			FSimpleDelegate()),
-		ViewportToolbarStyles::ToolbarButtonGap);
+	Add(MakeSettingsMenuButton(), ViewportToolbarStyles::ToolbarButtonGap);
 
 	Add(MakeSeparator(), ViewportToolbarStyles::ToolbarSeparatorGap);
 
@@ -364,10 +369,6 @@ TSharedRef<SWidget> STheatreViewportToolbar::MakeLightMenuButton()
 		{TEXT("Distance"), LOCTEXT("DistanceLight", "Distance Light"),  TEXT("Theatre.Icons.DirectionalLight")},
 	};
 
-	LightMenuRowStyle = FTheatreAppStyle::MakeFlatButtonStyle(
-		FTheatreAppStyle::Get().GetColor("Theatre.Colours.ButtonDefault"),
-		ViewportToolbarStyles::ToolbarButtonRadius);
-
 	return SAssignNew(LightMenuAnchor, SMenuAnchor)
 		.Placement(MenuPlacement_BelowAnchor)
 		// Without this the menu stack wraps the content in its own opaque SQUARE panel
@@ -388,51 +389,15 @@ TSharedRef<SWidget> STheatreViewportToolbar::MakeLightMenuButton()
 
 				List->AddSlot()
 					.AutoHeight()
-					.Padding(FMargin(0.f, ViewportToolbarStyles::LightMenuRowGap))
+					.Padding(FMargin(0.f, ViewportToolbarStyles::MenuRowGap))
 					[
-						SNew(SButton)
-						.ButtonStyle(&LightMenuRowStyle)
-						.ContentPadding(FMargin(ViewportToolbarStyles::LightMenuRowPaddingX,
-						                        ViewportToolbarStyles::LightMenuRowPaddingY))
-						.IsFocusable(false)
-						.Content()
-						[
-							SNew(SHorizontalBox)
-
-							// Fixed-width gutter, so every label starts at the same x whatever the
-							// icon is - the thing that makes a list read as a list.
-							+ SHorizontalBox::Slot()
-							.AutoWidth()
-							.VAlign(VAlign_Center)
-							.Padding(FMargin(0.f, 0.f, ViewportToolbarStyles::LightMenuIconGap, 0.f))
-							[
-								SNew(SBox)
-								.WidthOverride(ViewportToolbarStyles::ToolbarIconSize)
-								.HeightOverride(ViewportToolbarStyles::ToolbarIconSize)
-								[
-									SNew(SImage)
-									.Image(FTheatreAppStyle::Get().GetBrush(Option.Icon))
-									.ColorAndOpacity(FSlateColor(FTheatreAppStyle::Get().GetColor("Theatre.Colours.TextPrimary")))
-								]
-							]
-
-							+ SHorizontalBox::Slot()
-							.FillWidth(1.f)
-							.VAlign(VAlign_Center)
-							[
-								SNew(STextBlock)
-								.Text(Option.Label)
-								.Font(FTheatreAppStyle::Get().GetFontStyle("Theatre.Font.Body"))
-								.ColorAndOpacity(FSlateColor(FTheatreAppStyle::Get().GetColor("Theatre.Colours.TextPrimary")))
-							]
-						]
-						.OnClicked_Lambda([this, LightType]()
+						MakeMenuRow(Option.Icon, Option.Label, FSimpleDelegate::CreateLambda([this, LightType]()
 						{
 							AUsdStageActor* StageActor = ViewportToolbarStyles::FindStageActor();
 							if (!StageActor)
 							{
 								UE_LOG(LogTemp, Warning, TEXT("[toolbar] Add light: no USD stage actor in the editor world."));
-								return FReply::Handled();
+								return;
 							}
 
 							// Ahead of the view rather than at it, unlike the camera: a light sitting on
@@ -452,28 +417,11 @@ TSharedRef<SWidget> STheatreViewportToolbar::MakeLightMenuButton()
 							{
 								LightMenuAnchor->SetIsOpen(false);
 							}
-							return FReply::Handled();
-						})
+						}))
 					];
 			}
 
-			// The gap sits OUTSIDE the card so the card floats clear of the toolbar rather than
-			// reading as attached to it.
-			return SNew(SBox)
-				.Padding(FMargin(0.f, ViewportToolbarStyles::LightMenuTopGap, 0.f, 0.f))
-				[
-					SNew(SBorder)
-					// Same card tone as the toolbar itself, so the list reads as part of it.
-					.BorderImage(FTheatreAppStyle::Get().GetBrush("Theatre.Toast.Background"))
-					.Padding(FMargin(ViewportToolbarStyles::LightMenuCardPadding))
-					[
-						SNew(SBox)
-						.WidthOverride(ViewportToolbarStyles::LightMenuWidth)
-						[
-							List
-						]
-					]
-				];
+			return MakeMenuCard(List, ViewportToolbarStyles::LightMenuWidth);
 		})
 		[
 			MakeButton(
@@ -486,6 +434,132 @@ TSharedRef<SWidget> STheatreViewportToolbar::MakeLightMenuButton()
 						LightMenuAnchor->SetIsOpen(!LightMenuAnchor->IsOpen());
 					}
 				}))
+		];
+}
+
+TSharedRef<SWidget> STheatreViewportToolbar::MakeSettingsMenuButton()
+{
+	return SAssignNew(SettingsMenuAnchor, SMenuAnchor)
+		.Placement(MenuPlacement_BelowAnchor)
+		// Same two flags as the light menu, for the same reasons: no square menu-stack panel behind
+		// the rounded card, and no OS popup window painting grey around it.
+		.ShowMenuBackground(false)
+		.Method(EPopupMethod::UseCurrentWindow)
+		.OnGetMenuContent_Lambda([this]() -> TSharedRef<SWidget>
+		{
+			struct FSettingsOption
+			{
+				FName Icon;
+				FText Label;
+				FSimpleDelegate Action;
+			};
+
+			const FSettingsOption Options[] = {
+				{TEXT("Theatre.Icons.Layers"), LOCTEXT("LayersRow", "Layers"), OnToggleLayers},
+				{TEXT("Theatre.Icons.Log"),    LOCTEXT("LogRow", "Log"),       OnToggleLog},
+			};
+
+			TSharedRef<SVerticalBox> List = SNew(SVerticalBox);
+
+			for (const FSettingsOption& Option : Options)
+			{
+				const FSimpleDelegate Action = Option.Action;
+
+				List->AddSlot()
+					.AutoHeight()
+					.Padding(FMargin(0.f, ViewportToolbarStyles::MenuRowGap))
+					[
+						MakeMenuRow(Option.Icon, Option.Label, FSimpleDelegate::CreateLambda([this, Action]()
+						{
+							Action.ExecuteIfBound();
+
+							if (SettingsMenuAnchor.IsValid())
+							{
+								SettingsMenuAnchor->SetIsOpen(false);
+							}
+						}))
+					];
+			}
+
+			return MakeMenuCard(List, ViewportToolbarStyles::SettingsMenuWidth);
+		})
+		[
+			MakeButton(
+				TEXT("Theatre.Icons.Settings"),
+				LOCTEXT("SettingsTooltip", "Theatre settings"),
+				FSimpleDelegate::CreateLambda([this]()
+				{
+					if (SettingsMenuAnchor.IsValid())
+					{
+						SettingsMenuAnchor->SetIsOpen(!SettingsMenuAnchor->IsOpen());
+					}
+				}))
+		];
+}
+
+TSharedRef<SWidget> STheatreViewportToolbar::MakeMenuRow(const FName& IconName, const FText& Label, FSimpleDelegate OnClicked)
+{
+	return SNew(SButton)
+		.ButtonStyle(&MenuRowStyle)
+		.ContentPadding(FMargin(ViewportToolbarStyles::MenuRowPaddingX,
+		                        ViewportToolbarStyles::MenuRowPaddingY))
+		.IsFocusable(false)
+		.OnClicked_Lambda([OnClicked]()
+		{
+			OnClicked.ExecuteIfBound();
+			return FReply::Handled();
+		})
+		.Content()
+		[
+			SNew(SHorizontalBox)
+
+			// Fixed-width gutter, so every label starts at the same x whatever the icon is - the
+			// thing that makes a list read as a list.
+			+ SHorizontalBox::Slot()
+			.AutoWidth()
+			.VAlign(VAlign_Center)
+			.Padding(FMargin(0.f, 0.f, ViewportToolbarStyles::MenuIconGap, 0.f))
+			[
+				SNew(SBox)
+				.WidthOverride(ViewportToolbarStyles::ToolbarIconSize)
+				.HeightOverride(ViewportToolbarStyles::ToolbarIconSize)
+				[
+					SNew(SImage)
+					.Image(FTheatreAppStyle::Get().GetBrush(IconName))
+					.ColorAndOpacity(FSlateColor(FTheatreAppStyle::Get().GetColor("Theatre.Colours.TextPrimary")))
+				]
+			]
+
+			+ SHorizontalBox::Slot()
+			.FillWidth(1.f)
+			.VAlign(VAlign_Center)
+			[
+				SNew(STextBlock)
+				.Text(Label)
+				.Font(FTheatreAppStyle::Get().GetFontStyle("Theatre.Font.Body"))
+				.ColorAndOpacity(FSlateColor(FTheatreAppStyle::Get().GetColor("Theatre.Colours.TextPrimary")))
+			]
+		];
+}
+
+TSharedRef<SWidget> STheatreViewportToolbar::MakeMenuCard(const TSharedRef<SWidget>& Content, float Width) const
+{
+	// The gap sits OUTSIDE the card so the card floats clear of the toolbar rather than reading as
+	// attached to it.
+	return SNew(SBox)
+		.Padding(FMargin(0.f, ViewportToolbarStyles::MenuTopGap, 0.f, 0.f))
+		[
+			SNew(SBorder)
+			// Same card tone as the toolbar itself, so the list reads as part of it.
+			.BorderImage(FTheatreAppStyle::Get().GetBrush("Theatre.Toast.Background"))
+			.Padding(FMargin(ViewportToolbarStyles::MenuCardPadding))
+			[
+				SNew(SBox)
+				.WidthOverride(Width)
+				[
+					Content
+				]
+			]
 		];
 }
 

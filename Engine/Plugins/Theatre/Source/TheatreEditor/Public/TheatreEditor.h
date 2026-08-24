@@ -1,4 +1,4 @@
-// Copyright Epic Games, Inc. All Rights Reserved.
+﻿// Copyright Epic Games, Inc. All Rights Reserved.
 
 #pragma once
 
@@ -163,7 +163,7 @@ private:
 	/**
 	 * Toggle a standalone FLOATING top-level window hosting the engine output-log widget (a
 	 * programmer/debug tool that captures all GLog output live). Opens the window if closed, destroys
-	 * it if open. Driven by the "Log" button in the top-right overlay, so it is available in both modes.
+	 * it if open. Driven by the toolbar Settings dropdown, so it is available in both modes.
 	 */
 	void ToggleLogWindow();
 
@@ -171,7 +171,7 @@ private:
 	 * Toggle a standalone FLOATING top-level window hosting the USD layer-stack viewer
 	 * (STheatreUsdLayerStackView) - a programmer/debug tool that visualizes the current UsdStage's
 	 * root layer and everything sublayered into it, live. Opens the window if closed, destroys it if
-	 * open. Driven by the "Layers" button in the top-right overlay, so it is available in both modes.
+	 * open. Driven by the toolbar Settings dropdown, so it is available in both modes.
 	 */
 	void ToggleLayerStackWindow();
 
