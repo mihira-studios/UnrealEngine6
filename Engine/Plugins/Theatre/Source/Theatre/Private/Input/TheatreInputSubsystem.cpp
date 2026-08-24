@@ -38,6 +38,22 @@ static bool ShouldLogInputDiagnostics()
 	return CVarLogInputDiagnostics.GetValueOnAnyThread() != 0;
 }
 
+/**
+ * True while keyboard focus sits in a text-entry widget, i.e. the user is typing.
+ *
+ * Slate offers no RTTI-free "is this an editable text widget" query, so this matches on the widget
+ * TYPE NAME - the same approach the engine itself takes in FPendingWidgetFocus::MakeNoTextEdit
+ * (Editor/SequencerWidgets/Private/WidgetFocusUtils.cpp). Testing the FOCUSED LEAF is enough:
+ * SSearchBox, SEditableTextBox, SMultiLineEditableTextBox and SSpinBox all forward keyboard focus to
+ * an inner SEditableText / SMultiLineEditableText, so every one of them lands on a type name
+ * containing "EditableText".
+ */
+static bool IsTypingInTextField(const FSlateApplication& SlateApp)
+{
+	const TSharedPtr<SWidget> FocusedWidget = SlateApp.GetKeyboardFocusedWidget();
+	return FocusedWidget.IsValid() && FocusedWidget->GetType().ToString().Contains(TEXT("EditableText"));
+}
+
 // ============================================================
 // UTheatreInputSubsystem
 // ============================================================
@@ -352,6 +368,23 @@ bool FTheatreInputListener::HandleKeyDownEvent(FSlateApplication& SlateApp, cons
 		{
 			return true;
 		}
+	}
+
+	// --- Theatre's own bare-key shortcuts (C, [, ]) ------------------------------------------------
+	// TWO GUARDS, both mandatory before any of them may fire:
+	//
+	// 1. NOT WHILE TYPING. This class is a Slate input PRE-processor (RegisterInputPreProcessor), so
+	//    it sees every key BEFORE focus routing - a "c" typed into the Asset Library search box or the
+	//    agent chat pill reached the pilot toggle as well as the text field. Widget-level shortcuts do
+	//    not have this problem: bubble routing gives the focused field the key first, which is why the
+	//    chip dock's panel keys ("3", "O") are safe by construction. A pre-processor sits above that
+	//    routing, so it has to test focus itself.
+	// 2. BARE KEY ONLY. Ctrl / Alt / Cmd chords belong to whatever command system owns them - without
+	//    this, Ctrl+C toggled pilot mode along with the copy. Shift is deliberately still allowed.
+	const bool bBareKey = !InKeyEvent.IsControlDown() && !InKeyEvent.IsAltDown() && !InKeyEvent.IsCommandDown();
+	if (!bBareKey || IsTypingInTextField(SlateApp))
+	{
+		return false; // not ours - let it route normally
 	}
 
 	// C = toggle pilot mode on/off
