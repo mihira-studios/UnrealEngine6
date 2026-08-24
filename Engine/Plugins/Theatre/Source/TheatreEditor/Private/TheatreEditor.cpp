@@ -76,6 +76,7 @@
 #include "Widgets/SBoxPanel.h"
 
 #include "STheatreDetailsPanel.h"
+#include "Details/TheatreDetailsContext.h"
 #include "Widgets/STheatreIconButton.h"
 #include "Widgets/STheatreIconToggleButton.h"
 #include "Widgets/STheatreToggleSwitch.h"
@@ -906,9 +907,8 @@ void FTheatreEditorModule::MountAgentChatOverlay()
 
 TSharedRef<SWidget> FTheatreEditorModule::BuildOutlinerOverlay()
 {
-	// Build the outliner FIRST (this creates the STheatreOutliner that the details panel binds
-	// its selection-changed handler to), then the details panel, which reflects the selected
-	// prim via PanelState->SelectedActor.
+	// Build the outliner FIRST: it attaches the VM store to the stage actor, and the details
+	// panel follows that store's selection channel.
 	TSharedPtr<SWidget> OutlinerPanel = BuildTheatreOutliner(nullptr);
 	TSharedPtr<SWidget> DetailsPanelWidget = BuildTheatreDetailsPanel(nullptr);
 
@@ -1255,6 +1255,12 @@ void FTheatreEditorModule::ShutdownModule()
 	}
 	SelectedActor = nullptr;
 	PanelState.Reset();
+
+	if (DetailsContext.IsValid())
+	{
+		DetailsContext->Stop();
+		DetailsContext.Reset();
+	}
 
 	if (ChipFactory.IsValid())
 	{
@@ -1793,271 +1799,45 @@ TSharedPtr<SWidget> FTheatreEditorModule::BuildTheatreStatusbar(const TSharedRef
 }
 
 
-namespace TheatreDetailsTransform
-{
-	enum class EChannel : uint8
-	{
-		Location,
-		Rotation,
-		Scale
-	};
-
-	/**
-	 * Publishes a transform edit the same way the gizmo does when a manipulation stops.
-	 *
-	 * SetActorLocation and friends only touch the UE component. AUsdStageActor writes a prim back out
-	 * from FCoreUObjectDelegates::OnObjectPropertyChanged, so without this broadcast the edit never
-	 * reaches USD and is lost on the next stage load. The write is whole-transform, so one broadcast
-	 * carries location, rotation and scale regardless of which channel is named.
-	 */
-	void NotifyChanged(AActor* Actor, EChannel Channel)
-	{
-		if (!Actor)
-		{
-			return;
-		}
-
-		FName PropertyName;
-		switch (Channel)
-		{
-			case EChannel::Rotation:
-				PropertyName = USceneComponent::GetRelativeRotationPropertyName();
-				break;
-			case EChannel::Scale:
-				PropertyName = USceneComponent::GetRelativeScale3DPropertyName();
-				break;
-			default:
-				PropertyName = USceneComponent::GetRelativeLocationPropertyName();
-				break;
-		}
-
-		if (FProperty* TransformProperty = USceneComponent::StaticClass()->FindPropertyByName(PropertyName))
-		{
-			FPropertyChangedEvent PropertyChangedEvent(TransformProperty, EPropertyChangeType::ValueSet);
-			FCoreUObjectDelegates::OnObjectPropertyChanged.Broadcast(Actor, PropertyChangedEvent);
-		}
-
-		Actor->PostEditMove(true);
-	}
-}
-
 TSharedPtr<SWidget> FTheatreEditorModule::BuildTheatreDetailsPanel(const TSharedPtr<ILevelEditor>& LevelEditor)
 {
-
-	// --- HELPER LAMBDA: Transaction Management ---
-	// We need a flag to know if we are currently inside a drag operation
-	TSharedPtr<bool> bIsDragging = MakeShareable(new bool(false));
-	
-	TSharedPtr<FTheatrePanelState> State = this->PanelState;
-
-	auto HandleBeginSlider = [this, bIsDragging]()
+	// The outliner's prim selection is the panel's input. Started here rather than at module
+	// startup so the VM store is only created once a panel wants it.
+	if (!DetailsContext.IsValid())
 	{
-		if (AActor* Actor = SelectedActor.Get())
+		DetailsContext = MakeShared<FTheatreDetailsContext>();
+		DetailsContext->Start();
+	}
+
+	TSharedPtr<FTheatreDetailsContext> Context = DetailsContext;
+
+	TSharedRef<STheatreDetailsPanel> NewDetailsPanel =
+		SNew(STheatreDetailsPanel)
+		.Context(Context)
+		.ActorName(TAttribute<FText>::CreateLambda([Context]() -> FText
 		{
-			*bIsDragging = true;
-			GEditor->BeginTransaction(FText::FromString("Transform Actor"));
-			Actor->Modify();
-		}
-	};
+			const TArray<FResolvedSubject>& Subjects = Context->GetSubjects();
+			if (Subjects.Num() == 1)
+			{
+				return FText::FromString(Subjects[0].DisplayName);
+			}
+			if (Subjects.Num() > 1)
+			{
+				return FText::Format(
+					NSLOCTEXT("Theatre", "TheatreDetailsMultiSelected", "{0} selected"),
+					FText::AsNumber(Subjects.Num()));
+			}
+			return FText::FromString("None");
+		}));
 
-	auto HandleEndSlider = [bIsDragging](float)
-	{
-		if (*bIsDragging)
-		{
-			GEditor->EndTransaction();
-			*bIsDragging = false;
-		}
-	};
-	// ---------------------------------------------
-	
-    TSharedRef<STheatreDetailsPanel> NewDetailsPanel =
-        SNew(STheatreDetailsPanel)
+	DetailsPanel = NewDetailsPanel;
 
-        // ── Actor info ────────────────────────────────────────────────────
-        .ActorName(TAttribute<FText>::CreateLambda([State]() -> FText
-        {
-            if (State->SelectedActor.IsValid())
-                return FText::FromString(State->SelectedActor->GetActorLabel());
-            return FText::FromString("None");
-        }))
-
-        // ── Location (Display + Change + Commit) ─────────────────────────────
-        .LocationX(TAttribute<TOptional<float>>::CreateLambda([State]() -> TOptional<float> {
-            return State->SelectedActor.IsValid() ? TOptional<float>(State->SelectedActor->GetActorLocation().X) : TOptional<float>();
-        }))
-        .OnLocationXChanged_Lambda([State](float NewValue) {
-            if (AActor* Actor = State->SelectedActor.Get()) {
-                FVector Loc = Actor->GetActorLocation(); Loc.X = NewValue; Actor->SetActorLocation(Loc);
-            	GEditor->RedrawAllViewports(false);
-            }
-        })
-        .OnLocationXCommitted_Lambda([State](float NewValue, ETextCommit::Type) {
-            if (AActor* Actor = State->SelectedActor.Get()) {
-                FScopedTransaction Transaction(FText::FromString("Set Location X"));
-                Actor->Modify(); FVector Loc = Actor->GetActorLocation(); Loc.X = NewValue; Actor->SetActorLocation(Loc);
-                TheatreDetailsTransform::NotifyChanged(Actor, TheatreDetailsTransform::EChannel::Location);
-            }
-        })
-
-        .LocationY(TAttribute<TOptional<float>>::CreateLambda([State]() -> TOptional<float> {
-            return State->SelectedActor.IsValid() ? TOptional<float>(State->SelectedActor->GetActorLocation().Y) : TOptional<float>();
-        }))
-        .OnLocationYChanged_Lambda([State](float NewValue) {
-            if (AActor* Actor = State->SelectedActor.Get()) {
-                FVector Loc = Actor->GetActorLocation(); Loc.Y = NewValue; Actor->SetActorLocation(Loc);
-            	GEditor->RedrawAllViewports(false);
-            }
-        })
-        .OnLocationYCommitted_Lambda([State](float NewValue, ETextCommit::Type) {
-            if (AActor* Actor = State->SelectedActor.Get()) {
-                FScopedTransaction Transaction(FText::FromString("Set Location Y"));
-                Actor->Modify(); FVector Loc = Actor->GetActorLocation(); Loc.Y = NewValue; Actor->SetActorLocation(Loc);
-                TheatreDetailsTransform::NotifyChanged(Actor, TheatreDetailsTransform::EChannel::Location);
-            }
-        })
-
-        .LocationZ(TAttribute<TOptional<float>>::CreateLambda([State]() -> TOptional<float> {
-            return State->SelectedActor.IsValid() ? TOptional<float>(State->SelectedActor->GetActorLocation().Z) : TOptional<float>();
-        }))
-        .OnLocationZChanged_Lambda([State](float NewValue) {
-            if (AActor* Actor = State->SelectedActor.Get()) {
-                FVector Loc = Actor->GetActorLocation(); Loc.Z = NewValue; Actor->SetActorLocation(Loc);
-            	GEditor->RedrawAllViewports(false);
-            }
-        })
-        .OnLocationZCommitted_Lambda([State](float NewValue, ETextCommit::Type) {
-            if (AActor* Actor = State->SelectedActor.Get()) {
-                FScopedTransaction Transaction(FText::FromString("Set Location Z"));
-                Actor->Modify(); FVector Loc = Actor->GetActorLocation(); Loc.Z = NewValue; Actor->SetActorLocation(Loc);
-                TheatreDetailsTransform::NotifyChanged(Actor, TheatreDetailsTransform::EChannel::Location);
-            }
-        })
-
-        // ── Rotation (Display + Change + Commit) ─────────────────────────────
-        .RotationRoll(TAttribute<TOptional<float>>::CreateLambda([State]() -> TOptional<float> {
-            return State->SelectedActor.IsValid() ? TOptional<float>(State->SelectedActor->GetActorRotation().Roll) : TOptional<float>();
-        }))
-        .OnRotationRollChanged_Lambda([State](float NewValue) {
-            if (AActor* Actor = State->SelectedActor.Get()) {
-                FRotator Rot = Actor->GetActorRotation(); Rot.Roll = NewValue; Actor->SetActorRotation(Rot);
-            	GEditor->RedrawAllViewports(false);
-            }
-        })
-        .OnRotationRollCommitted_Lambda([State](float NewValue, ETextCommit::Type) {
-            if (AActor* Actor = State->SelectedActor.Get()) {
-                FScopedTransaction Transaction(FText::FromString("Set Roll"));
-                Actor->Modify(); FRotator Rot = Actor->GetActorRotation(); Rot.Roll = NewValue; Actor->SetActorRotation(Rot);
-                TheatreDetailsTransform::NotifyChanged(Actor, TheatreDetailsTransform::EChannel::Rotation);
-            }
-        })
-
-        .RotationPitch(TAttribute<TOptional<float>>::CreateLambda([State]() -> TOptional<float> {
-            return State->SelectedActor.IsValid() ? TOptional<float>(State->SelectedActor->GetActorRotation().Pitch) : TOptional<float>();
-        }))
-        .OnRotationPitchChanged_Lambda([State](float NewValue) {
-            if (AActor* Actor = State->SelectedActor.Get()) {
-                FRotator Rot = Actor->GetActorRotation(); Rot.Pitch = NewValue; Actor->SetActorRotation(Rot);
-            	GEditor->RedrawAllViewports(false);
-            }
-        })
-        .OnRotationPitchCommitted_Lambda([State](float NewValue, ETextCommit::Type) {
-            if (AActor* Actor = State->SelectedActor.Get()) {
-                FScopedTransaction Transaction(FText::FromString("Set Pitch"));
-                Actor->Modify(); FRotator Rot = Actor->GetActorRotation(); Rot.Pitch = NewValue; Actor->SetActorRotation(Rot);
-                TheatreDetailsTransform::NotifyChanged(Actor, TheatreDetailsTransform::EChannel::Rotation);
-            }
-        })
-
-        .RotationYaw(TAttribute<TOptional<float>>::CreateLambda([State]() -> TOptional<float> {
-            return State->SelectedActor.IsValid() ? TOptional<float>(State->SelectedActor->GetActorRotation().Yaw) : TOptional<float>();
-        }))
-        .OnRotationYawChanged_Lambda([State](float NewValue) {
-            if (AActor* Actor = State->SelectedActor.Get()) {
-                FRotator Rot = Actor->GetActorRotation(); Rot.Yaw = NewValue; Actor->SetActorRotation(Rot);
-            	GEditor->RedrawAllViewports(false);
-            }
-        })
-        .OnRotationYawCommitted_Lambda([State](float NewValue, ETextCommit::Type) {
-            if (AActor* Actor = State->SelectedActor.Get()) {
-                FScopedTransaction Transaction(FText::FromString("Set Yaw"));
-                Actor->Modify(); FRotator Rot = Actor->GetActorRotation(); Rot.Yaw = NewValue; Actor->SetActorRotation(Rot);
-                TheatreDetailsTransform::NotifyChanged(Actor, TheatreDetailsTransform::EChannel::Rotation);
-            }
-        })
-
-        // ── Scale (Display + Change + Commit) ─────────────────────────────
-        .ScaleX(TAttribute<TOptional<float>>::CreateLambda([State]() -> TOptional<float> {
-            return State->SelectedActor.IsValid() ? TOptional<float>(State->SelectedActor->GetActorScale3D().X) : TOptional<float>();
-        }))
-        .OnScaleXChanged_Lambda([State](float NewValue) {
-            if (AActor* Actor = State->SelectedActor.Get()) {
-                FVector Scale = Actor->GetActorScale3D(); Scale.X = NewValue; Actor->SetActorScale3D(Scale);
-            	GEditor->RedrawAllViewports(false);
-            }
-        })
-        .OnScaleXCommitted_Lambda([State](float NewValue, ETextCommit::Type) {
-            if (AActor* Actor = State->SelectedActor.Get()) {
-                FScopedTransaction Transaction(FText::FromString("Set Scale X"));
-                Actor->Modify(); FVector Scale = Actor->GetActorScale3D(); Scale.X = NewValue; Actor->SetActorScale3D(Scale);
-                TheatreDetailsTransform::NotifyChanged(Actor, TheatreDetailsTransform::EChannel::Scale);
-            }
-        })
-
-        .ScaleY(TAttribute<TOptional<float>>::CreateLambda([State]() -> TOptional<float> {
-            return State->SelectedActor.IsValid() ? TOptional<float>(State->SelectedActor->GetActorScale3D().Y) : TOptional<float>();
-        }))
-        .OnScaleYChanged_Lambda([State](float NewValue) {
-            if (AActor* Actor = State->SelectedActor.Get()) {
-                FVector Scale = Actor->GetActorScale3D(); Scale.Y = NewValue; Actor->SetActorScale3D(Scale);
-            	GEditor->RedrawAllViewports(false);
-            }
-        })
-        .OnScaleYCommitted_Lambda([State](float NewValue, ETextCommit::Type) {
-            if (AActor* Actor = State->SelectedActor.Get()) {
-                FScopedTransaction Transaction(FText::FromString("Set Scale Y"));
-                Actor->Modify(); FVector Scale = Actor->GetActorScale3D(); Scale.Y = NewValue; Actor->SetActorScale3D(Scale);
-                TheatreDetailsTransform::NotifyChanged(Actor, TheatreDetailsTransform::EChannel::Scale);
-            }
-        })
-
-        .ScaleZ(TAttribute<TOptional<float>>::CreateLambda([State]() -> TOptional<float> {
-            return State->SelectedActor.IsValid() ? TOptional<float>(State->SelectedActor->GetActorScale3D().Z) : TOptional<float>();
-        }))
-        .OnScaleZChanged_Lambda([State](float NewValue) {
-            if (AActor* Actor = State->SelectedActor.Get()) {
-                FVector Scale = Actor->GetActorScale3D(); Scale.Z = NewValue; Actor->SetActorScale3D(Scale);
-            	GEditor->RedrawAllViewports(false);
-            }
-        })
-        .OnScaleZCommitted_Lambda([State](float NewValue, ETextCommit::Type) {
-            if (AActor* Actor = State->SelectedActor.Get()) {
-                FScopedTransaction Transaction(FText::FromString("Set Scale Z"));
-                Actor->Modify(); FVector Scale = Actor->GetActorScale3D(); Scale.Z = NewValue; Actor->SetActorScale3D(Scale);
-                TheatreDetailsTransform::NotifyChanged(Actor, TheatreDetailsTransform::EChannel::Scale);
-            }
-        })
-
-        // ── Transaction Events ─────────────────────────────────────────────
-        .OnTransformBeginChange_Lambda(HandleBeginSlider)
-        .OnTransformEndChange_Lambda(HandleEndSlider);
-
-    DetailsPanel = NewDetailsPanel;
-
-    // The editor's own selection is the single source of truth for the panel: every path that
-    // changes what is selected - a viewport click, the Theatre outliner (which selects through
-    // GEditor->SelectActor), the level outliner - lands here.
-    if (!OnEditorSelectionChangedHandle.IsValid())
-    {
-        OnEditorSelectionChangedHandle = USelection::SelectionChangedEvent.AddRaw(
-            this, &FTheatreEditorModule::OnEditorSelectionChanged);
-    }
-
-    return SNew(SBorder)
-        .Padding(2.f)
-        .BorderImage(FTheatreAppStyle::Get().GetBrush("Theatre.Panels.Background"))
-        [
-            NewDetailsPanel
-        ];
+	return SNew(SBorder)
+		.Padding(2.f)
+		.BorderImage(FAppStyle::GetBrush("ToolPanel.GroupBorder"))
+		[
+			NewDetailsPanel
+		];
 }
 
 void FTheatreEditorModule::BuildTheatreViewport(const TSharedRef<ILevelEditor>& LevelEditor)

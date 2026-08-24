@@ -22,6 +22,7 @@ class SMenuAnchor;
 class FTabManager;
 class FStack;
 class SDockTab;
+class FTheatreDetailsContext;
 
 struct FTheatrePanelState : public TSharedFromThis<FTheatrePanelState>
 {
@@ -292,6 +293,10 @@ private:
 	// ------------------------------------------------------------------
 	TWeakObjectPtr<AActor>          SelectedActor;
 	TWeakPtr<STheatreDetailsPanel>  DetailsPanel;
+
+	// Follows the USD outliner's prim selection and resolves it into something the details panel
+	// can read. Created on first panel build.
+	TSharedPtr<FTheatreDetailsContext> DetailsContext;
 
 	// Handle for USelection::SelectionChangedEvent so we can remove it on shutdown
 	FDelegateHandle OnEditorSelectionChangedHandle;
