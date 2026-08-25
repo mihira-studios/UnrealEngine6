@@ -1,6 +1,20 @@
 # ADR — NavMesh Bake Strategy: Shot-Scoped, Cached, Not Whole-Stage
 
-**Status:** Proposed — awaiting lead ratification. **One-way-ish door** (see "Why one-way" below —
+> ## ⚠ SUPERSEDED — HISTORICAL RECORD ONLY. DO NOT BUILD AGAINST THIS DOCUMENT.
+>
+> **Superseded by** `30-ADR-direct-recast-corridor-bake.md` (mechanism, in full) and then by
+> `33-ADR-bounded-aabb-nav-solve.md` (scoping unit). **D1 is the only decision that survives**, and it
+> survives in both successors: *never bake the whole stage.*
+>
+> **Retained deliberately, not out of inertia.** This document holds the empirical spike numbers and
+> the source-grounded account of why Epic's `UNavigationSystemV1` / `ANavigationData` /
+> `ANavMeshBoundsVolume` wrapper cannot be used in a Theatre scene. That evidence is the *reason* the
+> "no nav mesh volumes, ever" constraint is treated as settled fact. Deleting it would leave the
+> project's most load-bearing premise with no record of how it was established.
+>
+> Read it for the evidence. Take no decision from it except D1.
+
+**Status:** SUPERSEDED (was: Proposed — awaiting lead ratification). **One-way-ish door** (see "Why one-way" below —
 technically reversible, but every downstream component of this feature is sized against it).
 **Companion doc:** `.crew/design/22-architecture-agent-driven-procedural-animation.md` §1 (the
 empirical evidence and full spike report summary). This ADR is the ratifiable decision; the design

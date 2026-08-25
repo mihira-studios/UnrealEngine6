@@ -10,14 +10,14 @@
         "projectUniqueName": "C:\\dev\\UnrealEngine\\Engine\\Source\\Programs\\Shared\\EpicGames.Build\\EpicGames.Build.csproj",
         "projectName": "EpicGames.Build",
         "projectPath": "C:\\dev\\UnrealEngine\\Engine\\Source\\Programs\\Shared\\EpicGames.Build\\EpicGames.Build.csproj",
-        "packagesPath": "C:\\Users\\mukundd.MVLLPT04\\.nuget\\packages\\",
+        "packagesPath": "C:\\Users\\mukundd.MVLHQ\\.nuget\\packages\\",
         "outputPath": "C:\\dev\\UnrealEngine\\Engine\\Source\\Programs\\Shared\\EpicGames.Build\\uatobj\\",
         "projectStyle": "PackageReference",
         "fallbackFolders": [
           "C:\\Program Files (x86)\\Microsoft Visual Studio\\Shared\\NuGetPackages"
         ],
         "configFilePaths": [
-          "C:\\Users\\mukundd.MVLLPT04\\AppData\\Roaming\\NuGet\\NuGet.Config",
+          "C:\\Users\\mukundd.MVLHQ\\AppData\\Roaming\\NuGet\\NuGet.Config",
           "C:\\Program Files (x86)\\NuGet\\Config\\Microsoft.VisualStudio.FallbackLocation.config",
           "C:\\Program Files (x86)\\NuGet\\Config\\Microsoft.VisualStudio.Offline.config"
         ],
@@ -365,14 +365,14 @@
         "projectUniqueName": "C:\\dev\\UnrealEngine\\Engine\\Source\\Programs\\Shared\\EpicGames.Core\\EpicGames.Core.csproj",
         "projectName": "EpicGames.Core",
         "projectPath": "C:\\dev\\UnrealEngine\\Engine\\Source\\Programs\\Shared\\EpicGames.Core\\EpicGames.Core.csproj",
-        "packagesPath": "C:\\Users\\mukundd.MVLLPT04\\.nuget\\packages\\",
+        "packagesPath": "C:\\Users\\mukundd.MVLHQ\\.nuget\\packages\\",
         "outputPath": "C:\\dev\\UnrealEngine\\Engine\\Source\\Programs\\Shared\\EpicGames.Core\\uatobj\\",
         "projectStyle": "PackageReference",
         "fallbackFolders": [
           "C:\\Program Files (x86)\\Microsoft Visual Studio\\Shared\\NuGetPackages"
         ],
         "configFilePaths": [
-          "C:\\Users\\mukundd.MVLLPT04\\AppData\\Roaming\\NuGet\\NuGet.Config",
+          "C:\\Users\\mukundd.MVLHQ\\AppData\\Roaming\\NuGet\\NuGet.Config",
           "C:\\Program Files (x86)\\NuGet\\Config\\Microsoft.VisualStudio.FallbackLocation.config",
           "C:\\Program Files (x86)\\NuGet\\Config\\Microsoft.VisualStudio.Offline.config"
         ],
@@ -730,14 +730,14 @@
         "projectUniqueName": "C:\\dev\\UnrealEngine\\Engine\\Source\\Programs\\Shared\\EpicGames.IoHash\\EpicGames.IoHash.csproj",
         "projectName": "EpicGames.IoHash",
         "projectPath": "C:\\dev\\UnrealEngine\\Engine\\Source\\Programs\\Shared\\EpicGames.IoHash\\EpicGames.IoHash.csproj",
-        "packagesPath": "C:\\Users\\mukundd.MVLLPT04\\.nuget\\packages\\",
+        "packagesPath": "C:\\Users\\mukundd.MVLHQ\\.nuget\\packages\\",
         "outputPath": "C:\\dev\\UnrealEngine\\Engine\\Source\\Programs\\Shared\\EpicGames.IoHash\\uatobj\\",
         "projectStyle": "PackageReference",
         "fallbackFolders": [
           "C:\\Program Files (x86)\\Microsoft Visual Studio\\Shared\\NuGetPackages"
         ],
         "configFilePaths": [
-          "C:\\Users\\mukundd.MVLLPT04\\AppData\\Roaming\\NuGet\\NuGet.Config",
+          "C:\\Users\\mukundd.MVLHQ\\AppData\\Roaming\\NuGet\\NuGet.Config",
           "C:\\Program Files (x86)\\NuGet\\Config\\Microsoft.VisualStudio.FallbackLocation.config",
           "C:\\Program Files (x86)\\NuGet\\Config\\Microsoft.VisualStudio.Offline.config"
         ],
@@ -1079,14 +1079,14 @@
         "projectUniqueName": "C:\\dev\\UnrealEngine\\Engine\\Source\\Programs\\Shared\\EpicGames.MsBuild\\EpicGames.MsBuild.csproj",
         "projectName": "EpicGames.MsBuild",
         "projectPath": "C:\\dev\\UnrealEngine\\Engine\\Source\\Programs\\Shared\\EpicGames.MsBuild\\EpicGames.MsBuild.csproj",
-        "packagesPath": "C:\\Users\\mukundd.MVLLPT04\\.nuget\\packages\\",
+        "packagesPath": "C:\\Users\\mukundd.MVLHQ\\.nuget\\packages\\",
         "outputPath": "C:\\dev\\UnrealEngine\\Engine\\Source\\Programs\\Shared\\EpicGames.MsBuild\\uatobj\\",
         "projectStyle": "PackageReference",
         "fallbackFolders": [
           "C:\\Program Files (x86)\\Microsoft Visual Studio\\Shared\\NuGetPackages"
         ],
         "configFilePaths": [
-          "C:\\Users\\mukundd.MVLLPT04\\AppData\\Roaming\\NuGet\\NuGet.Config",
+          "C:\\Users\\mukundd.MVLHQ\\AppData\\Roaming\\NuGet\\NuGet.Config",
           "C:\\Program Files (x86)\\NuGet\\Config\\Microsoft.VisualStudio.FallbackLocation.config",
           "C:\\Program Files (x86)\\NuGet\\Config\\Microsoft.VisualStudio.Offline.config"
         ],

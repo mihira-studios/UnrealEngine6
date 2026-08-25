@@ -1,6 +1,25 @@
 # ADR — Skeleton Retarget Mechanism & Layer Placement of Retargeted Takes
 
-**Status:** Proposed — awaiting lead ratification. **One-way-ish door** on the layer-placement half
+> ## ⚠ SUPERSEDED — HISTORICAL RECORD ONLY. DO NOT BUILD AGAINST THIS DOCUMENT.
+>
+> **Superseded in full by** `28-ADR-skeleton-retarget-and-layer-placement-rev2-bone-map-fk-transfer.md`,
+> whose D3 was in turn superseded by `29-ADR-two-bone-ik-end-effector-correction.md`.
+>
+> **D2 (layer placement) is the one decision that survives** — retargeted output lands in `lay` as a
+> payload-only `over "Animation"`, master keeps the static binding, `scene_clips` never carries skel
+> content. ADR 28 inherits D2 verbatim rather than restating it, so **D2 is still live and still
+> authoritative through that inheritance.** Do not read "superseded" as "D2 is open."
+>
+> **Retained deliberately.** This document holds the verification that Theatre characters have no
+> stable `.uasset` attachment point — skeletal meshes arrive via `GetGeneratedComponent` and are
+> reallocated on every stage recomposition. That is the *reason* UE's IK Rig / IK Retargeter is
+> unusable here, and the reason the bone-map JSON approach exists at all. Deleting it would strip the
+> justification from a decision the whole retarget pipeline is built on.
+>
+> Its two open items (IKRig plugin allowlist membership; `FIKRetargetProcessor` execution-path
+> reachability) are **moot**, closed by ADR 28's Verification section.
+
+**Status:** SUPERSEDED (was: Proposed — awaiting lead ratification). **One-way-ish door** on the layer-placement half
 (D2 — touches Theatre's hard skel-binding split, "do not remix" per CLAUDE.md); the execution-path
 half (D3) is explicitly named as unresolved and gated on a build spike, not ratified as fact here.
 **Companion doc:** `.crew/design/22-architecture-agent-driven-procedural-animation.md` §5.

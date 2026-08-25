@@ -32,3 +32,4 @@ C:\dev\UnrealEngine\Engine\Source\Programs\AutomationTool\SmartlingLocalization\
 C:\dev\UnrealEngine\Engine\Source\Programs\AutomationTool\SmartlingLocalization\uatobj\Development\net10.0\refint\SmartlingLocalization.Automation.dll
 C:\dev\UnrealEngine\Engine\Source\Programs\AutomationTool\SmartlingLocalization\uatobj\Development\net10.0\SmartlingLocalization.Automation.pdb
 C:\dev\UnrealEngine\Engine\Source\Programs\AutomationTool\SmartlingLocalization\uatobj\Development\net10.0\ref\SmartlingLocalization.Automation.dll
+C:\dev\UnrealEngine\Engine\Binaries\DotNET\AutomationTool\AutomationScripts\SmartlingLocalization\net10.0\runtimes\linux-x64\native\UbaStaticStub.bin

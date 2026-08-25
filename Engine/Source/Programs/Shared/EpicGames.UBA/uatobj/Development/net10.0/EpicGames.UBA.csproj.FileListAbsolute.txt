@@ -25,3 +25,4 @@ C:\dev\UnrealEngine\Engine\Source\Programs\Shared\EpicGames.UBA\uatobj\Developme
 C:\dev\UnrealEngine\Engine\Source\Programs\Shared\EpicGames.UBA\uatobj\Development\net10.0\EpicGames.UBA.xml
 C:\dev\UnrealEngine\Engine\Source\Programs\Shared\EpicGames.UBA\uatobj\Development\net10.0\EpicGames.UBA.pdb
 C:\dev\UnrealEngine\Engine\Source\Programs\Shared\EpicGames.UBA\uatobj\Development\net10.0\ref\EpicGames.UBA.dll
+C:\dev\UnrealEngine\Engine\Source\Programs\Shared\EpicGames.UBA\uatbin\Development\net10.0\runtimes\linux-x64\native\UbaStaticStub.bin

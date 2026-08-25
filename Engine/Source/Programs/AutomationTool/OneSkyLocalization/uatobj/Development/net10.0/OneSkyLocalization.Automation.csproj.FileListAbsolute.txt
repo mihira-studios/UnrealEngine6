@@ -32,3 +32,4 @@ C:\dev\UnrealEngine\Engine\Source\Programs\AutomationTool\OneSkyLocalization\uat
 C:\dev\UnrealEngine\Engine\Source\Programs\AutomationTool\OneSkyLocalization\uatobj\Development\net10.0\refint\OneSkyLocalization.Automation.dll
 C:\dev\UnrealEngine\Engine\Source\Programs\AutomationTool\OneSkyLocalization\uatobj\Development\net10.0\OneSkyLocalization.Automation.pdb
 C:\dev\UnrealEngine\Engine\Source\Programs\AutomationTool\OneSkyLocalization\uatobj\Development\net10.0\ref\OneSkyLocalization.Automation.dll
+C:\dev\UnrealEngine\Engine\Binaries\DotNET\AutomationTool\AutomationScripts\OneSkyLocalization\net10.0\runtimes\linux-x64\native\UbaStaticStub.bin

@@ -35,3 +35,4 @@ C:\dev\UnrealEngine\Engine\Source\Programs\AutomationTool\LiveLinkHub\uatobj\Dev
 C:\dev\UnrealEngine\Engine\Source\Programs\AutomationTool\LiveLinkHub\uatobj\Development\net10.0\refint\LiveLinkHub.Automation.dll
 C:\dev\UnrealEngine\Engine\Source\Programs\AutomationTool\LiveLinkHub\uatobj\Development\net10.0\LiveLinkHub.Automation.pdb
 C:\dev\UnrealEngine\Engine\Source\Programs\AutomationTool\LiveLinkHub\uatobj\Development\net10.0\ref\LiveLinkHub.Automation.dll
+C:\dev\UnrealEngine\Engine\Binaries\DotNET\AutomationTool\AutomationScripts\LiveLinkHub\net10.0\runtimes\linux-x64\native\UbaStaticStub.bin

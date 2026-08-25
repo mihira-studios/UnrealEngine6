@@ -32,3 +32,4 @@ C:\dev\UnrealEngine\Engine\Source\Programs\AutomationTool\CrowdinLocalization\ua
 C:\dev\UnrealEngine\Engine\Source\Programs\AutomationTool\CrowdinLocalization\uatobj\Development\net10.0\refint\CrowdinLocalization.Automation.dll
 C:\dev\UnrealEngine\Engine\Source\Programs\AutomationTool\CrowdinLocalization\uatobj\Development\net10.0\CrowdinLocalization.Automation.pdb
 C:\dev\UnrealEngine\Engine\Source\Programs\AutomationTool\CrowdinLocalization\uatobj\Development\net10.0\ref\CrowdinLocalization.Automation.dll
+C:\dev\UnrealEngine\Engine\Binaries\DotNET\AutomationTool\AutomationScripts\CrowdinLocalization\net10.0\runtimes\linux-x64\native\UbaStaticStub.bin

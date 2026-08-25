@@ -32,3 +32,4 @@ C:\dev\UnrealEngine\Engine\Source\Programs\AutomationTool\Win\uatobj\Development
 C:\dev\UnrealEngine\Engine\Source\Programs\AutomationTool\Win\uatobj\Development\net10.0\refint\Win.Automation.dll
 C:\dev\UnrealEngine\Engine\Source\Programs\AutomationTool\Win\uatobj\Development\net10.0\Win.Automation.pdb
 C:\dev\UnrealEngine\Engine\Source\Programs\AutomationTool\Win\uatobj\Development\net10.0\ref\Win.Automation.dll
+C:\dev\UnrealEngine\Engine\Binaries\DotNET\AutomationTool\AutomationScripts\Platforms\Windows\net10.0\runtimes\linux-x64\native\UbaStaticStub.bin

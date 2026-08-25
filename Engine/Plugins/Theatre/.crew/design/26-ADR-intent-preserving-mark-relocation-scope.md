@@ -1,6 +1,26 @@
 # ADR — Intent-Preserving Mark Relocation: v1 Scope
 
-**Status:** Proposed — awaiting lead ratification. **Two-way door** (a scoring function's weights and
+> ## ⚠ SUPERSEDED — DEAD FOR v1. DO NOT BUILD ANY OF THIS.
+>
+> **Lead ruling, 2026-08-25:** agent-proposed mark relocation is out of v1 entirely. On an infeasible
+> mark the system **reports the failure and stops**; the human extends the mark's time, moves the
+> mark, or changes the set. Recorded as amendment **A6** in
+> `21-brief-agent-driven-procedural-animation.md`, which also lists the two places in the brief body
+> this overturns. Consequences for the C++/Python surface are in
+> `33-ADR-bounded-aabb-nav-solve.md` (open item 3, now resolved).
+>
+> **Nothing in this document survives as a v1 decision.** D1's candidate generation was already
+> amended by ADR 30; D2's three-term scoring function is withdrawn; D3 was a statement of scope gaps
+> that are now simply wider.
+>
+> **What this means concretely — do not build:** `UTheatreStatics::GetReachableCandidatesNear`,
+> `blocklib/score_mark_candidates.py`, or `FTheatreMarkSection::bUsedAlternative`.
+>
+> **Retained** as the record of what intent-preserving relocation would have required, for whenever
+> it is reconsidered. It is a genuinely two-way door — the reason it died is scope, not a defect in
+> the approach.
+
+**Status:** SUPERSEDED — dead for v1 (was: Proposed — awaiting lead ratification). **Two-way door** (a scoring function's weights and
 term set are cheap to retune or extend later — this ADR ratifies the v1/stretch *boundary*, not a
 fixed algorithm).
 **Companion doc:** `.crew/design/22-architecture-agent-driven-procedural-animation.md` §3.2, §4.

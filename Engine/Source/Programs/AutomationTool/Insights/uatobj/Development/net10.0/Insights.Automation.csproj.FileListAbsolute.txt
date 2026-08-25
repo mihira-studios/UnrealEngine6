@@ -35,3 +35,4 @@ C:\dev\UnrealEngine\Engine\Source\Programs\AutomationTool\Insights\uatobj\Develo
 C:\dev\UnrealEngine\Engine\Source\Programs\AutomationTool\Insights\uatobj\Development\net10.0\refint\Insights.Automation.dll
 C:\dev\UnrealEngine\Engine\Source\Programs\AutomationTool\Insights\uatobj\Development\net10.0\Insights.Automation.pdb
 C:\dev\UnrealEngine\Engine\Source\Programs\AutomationTool\Insights\uatobj\Development\net10.0\ref\Insights.Automation.dll
+C:\dev\UnrealEngine\Engine\Binaries\DotNET\AutomationTool\AutomationScripts\Insights\net10.0\runtimes\linux-x64\native\UbaStaticStub.bin

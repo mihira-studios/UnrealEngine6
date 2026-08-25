@@ -1,0 +1,266 @@
+﻿// Fill out your copyright notice in the Description page of Project Settings.
+
+#pragma once
+
+#include "CoreMinimal.h"
+
+/**
+ *  POD types crossing the gather -> build -> query boundary.
+ *
+ *  Zero Recast/Detour includes, zero UObject types, zero UWorld/AActor. That is what lets the Recast
+ *  stage be unit-tested with no editor world and moved off the game thread later without touching this contract.
+ *
+ *  Global scope, not namespaced, and using ADR 33's names verbatim — see the note at the bottom.  
+ */
+
+/** Terminal state of a solve. */
+enum class ETheatreNavSolveStatus : uint8
+{
+	NotRun,
+	Solved,
+	// A route was found, but the box contained geo that couldn't be gathered.
+	// Never report as a clean success.
+	SolvedWithGaps,
+	Failed
+};
+
+/** Why a solve failed. Populated iff Status == Failed. */
+enum class ETheatreNavFailureReason : uint8
+{
+	None,
+	/** Endpoints further apart than v_max * duration allows. fail fast, never grow the
+	 *  box. This is the feasibility gate, not an error. */
+	OverMaxDistance,
+	/** agent params absent or non-positive. Never substitute literals. */
+	InvalidAgentParams,
+	/** XY_MARGIN <= agentRadius + 2*cs, so the box would erode to nothing and report a false "unreachable". */
+	BoxMarginTooSmall,
+	/** rcCalcGridSize returned an extent inconsistent with the derived box. This
+	 *  means the box derivation is wrong, not that the scene is large. */
+	GridSizeUnexpected,
+	/** A Recast stage returned false or produced a zero count. Stage named in Message. */
+	RecastStageFailed,
+	/** dtCreateNavMeshData returned false. Hard error, never a warning. */
+	DetourCreateFailed,
+	StartOffNavMesh,
+	GoalOffNavMesh,
+	NoRouteFound
+};
+
+/** Why one component contributed no geometry. Every value here is REPORTED, never silent (ADR 30 D4). */
+enum class ETheatreNavGatherSkipReason : uint8
+{
+	None,
+	/** No tri mesh and no AggGeom primitives. Small ones get boxed; large ones are skipped and
+	 *  reported so the asset gets fixed. ADR 30 D4. */
+	NoCollisionData,
+	/** Uncollided but within OBB_FALLBACK_MAX_EXTENT, so its oriented bounds were rasterised as 12
+	 *  triangles. Contributed geometry, but conservative — still a reported gap. */
+	BoxedAsConservativeObstacle,
+	/** Uncollided and too large to box. Boxing a cliff would cover the walkable valley floor and make
+	 *  everything unreachable; over-blocking at that scale is worse than under-blocking. ADR 30 D4. */
+	TooLargeToBox,
+	/** GetGeneratedComponent returned nothing for the prim path. */
+	ComponentUnresolved,
+	/** Tri mesh data claimed to exist but came back empty or malformed. */
+	CollisionDataUnreadable
+};
+
+const TCHAR* LexToString(ETheatreNavSolveStatus InStatus);
+const TCHAR* LexToString(ETheatreNavFailureReason InReason);
+const TCHAR* LexToString(ETheatreNavGatherSkipReason InReason);
+
+/**
+ * Agent dimensions driving the Recast build.
+ */
+struct FTheatreNavAgentParams
+{
+	// deleting the default constructor; makes "FORGOT TO SET THIS" a compile error.
+	FTheatreNavAgentParams() = delete;
+	
+	FTheatreNavAgentParams(
+		double InRadiusCm,
+		double InHeightCm,
+		double InMaxClimbCm,
+		double InMaxSlopeDegrees,
+		bool bInMeasured)
+			: RadiusCm(InRadiusCm),
+			  HeightCm(InHeightCm),
+			  MaxClimbCm(InMaxClimbCm),
+			  MaxSlopeDegrees(InMaxSlopeDegrees),
+			  bMeasured(bInMeasured)
+	{}
+	
+	/** World Unit Cm, not voxels. */
+	double RadiusCm;
+	double HeightCm;
+	double MaxClimbCm;
+	
+	/** Degrees. Feeds rcConfig::walkableSlopeAngle */
+	double MaxSlopeDegrees;
+	
+	/** False means these came from a configured fallback, rather than the measurement of an actual proxy */
+	bool bMeasured;
+	
+	/** True iff every dimension is finite and usable. */
+	bool IsValid() const
+	{
+		return FMath::IsFinite(RadiusCm) && RadiusCm > 0.0f
+			&& FMath::IsFinite(HeightCm) && HeightCm > 0.0f
+			&& FMath::IsFinite(MaxClimbCm) && MaxClimbCm >= 0.0f
+			&& FMath::IsFinite(MaxSlopeDegrees) && MaxSlopeDegrees >= 0.0f && MaxSlopeDegrees < 90.f;
+	}
+	
+	/** Human-readable reason IsValid() failed, for FTheatreBakeReport::Message. Empty when valid. */
+	FString DescribeInvalid() const;
+};
+
+/** Which component contributed which slice of a tri soup. Provenance for the bake report and for
+ *  attributing a bad triangle back to a prim in the OBJ dump. */
+struct FTheatreNavSourceSpan
+{
+	/** USD prim path the component was resolved from. The identity a human can act on. */
+	FString PrimPath;
+
+	FName ComponentName;
+
+	/** Index into FTheatreNavTriSoup::Indices, and a count — both in indices, not triangles. */
+	int32 FirstIndex = 0;
+	int32 IndexCount = 0;
+
+	/** True if this component needed the gather-time winding flip (mirrored transform XOR
+	 *  bFlipNormals). Recorded because a scene where this is unexpectedly true for everything, or
+	 *  nothing, is the signature of T3 having been got wrong. */
+	bool bGatherTimeWindingFlipped = false;
+
+	/** Set when geometry was approximated rather than read exactly. */
+	ETheatreNavGatherSkipReason Approximation = ETheatreNavGatherSkipReason::None;
+};
+
+/** A component inside the box that contributed nothing. Always reported, never silent. */
+struct FTheatreNavGatherGap
+{
+	FString PrimPath;
+	FName ComponentName;
+	ETheatreNavGatherSkipReason Reason = ETheatreNavGatherSkipReason::None;
+
+	/** World-space extent, so a human can tell a missing doorknob from a missing cliff. */
+	FVector WorldBoundsExtentCm = FVector::ZeroVector;
+};
+
+/**
+ *  Gathered collision geometry: UE WORLD SPACE, UE WINDING.
+ *
+ *  The space and winding are a hard part of the contract, not an implementation detail. The gather stage 
+ *  resolves flip sources 2 and 3 — mirrored component transforms and per-mesh bFlipNormals — so
+ *  this struct is a valid UE-space mesh that can be dumped to OBJ and
+ *  opened in Maya beside the exported scene. The Unreal->Recast basis flip (source 1) is applied
+ *  once, uniformly, inside the build TU. Do not pre-apply it here.
+ *
+ *  Verts is TArray<FVector> (double under LWC) rather than a flat double array. Converting to the
+ *  flat rcReal buffer allocates anyway because the swizzle changes every value, so there is no copy
+ *  to save — only readability to lose.
+ */
+struct FTheatreNavTriSoup
+{
+	/** UE world space, cm. Transform local -> world in double and widen; never narrow a world
+	 *  position to float. FTriMeshCollisionData::Vertices is FVector3f mesh-local, and bb3 sets are
+	 *  4km x 6km — exactly where float32 world coordinates start losing centimetres. ADR 33 T6. */
+	TArray<FVector> Verts;
+
+	/** 3 per triangle, UE winding. */
+	TArray<int32> Indices;
+
+	TArray<FTheatreNavSourceSpan> Sources;
+
+	/** Accumulated during gather. Asserted against the requested box: triangles landing outside it
+	 *  mean a component transform was misapplied, which is otherwise invisible. */
+	FBox WorldBounds = FBox(ForceInit);
+
+	int32 NumTriangles() const { return Indices.Num() / 3; }
+	bool IsEmpty() const { return Indices.Num() < 3 || Verts.Num() < 3; }
+
+	void Reset()
+	{
+		Verts.Reset();
+		Indices.Reset();
+		Sources.Reset();
+		WorldBounds = FBox(ForceInit);
+	}
+};
+
+/**
+ *  Per-stage diagnostics for one solve.
+ *  
+ *  A zero at any stage is a hard error naming the stage, never a warning.
+ */
+struct FTheatreBakeReport
+{
+      ETheatreNavSolveStatus Status = ETheatreNavSolveStatus::NotRun;
+      ETheatreNavFailureReason FailureReason = ETheatreNavFailureReason::None;
+
+      /** Names the failing stage or the offending value. Must be non-empty when Status == Failed —
+       *  the no-silent-failure invariant from brief 21's acceptance criteria (as amended by A6). */
+      FString Message;
+
+      // --- Agent parameters actually used. Denormalised rather than holding an FTheatreNavAgentParams
+      //     because that type has no default constructor by design (ADR 33 D3).
+      double AgentRadiusCm = 0.0;
+      double AgentHeightCm = 0.0;
+      double AgentMaxClimbCm = 0.0;
+      double AgentMaxSlopeDegrees = 0.0;
+      bool bParamsMeasured = false;
+
+      // --- Box derivation
+      FBox RequestedBoxUE = FBox(ForceInit);
+      double CellSizeCm = 0.0;
+      double CellHeightCm = 0.0;
+      int32 GridWidth = 0;
+      int32 GridHeight = 0;
+
+      // --- Gather
+      int32 ComponentsConsidered = 0;
+      int32 ComponentsGathered = 0;
+      int32 ComponentsWindingFlipped = 0;
+      int32 TrianglesGathered = 0;
+      int32 VerticesGathered = 0;
+
+      /** Non-empty => Status must be SolvedWithGaps, never Solved. Surfaces to the human
+       *  through the same clarification_needed channel as a feasibility failure. */
+      TArray<FTheatreNavGatherGap> Gaps;
+
+      // --- Recast stages, in call order. Each is a stage that can silently produce nothing.
+      int32 WalkableTrianglesMarked = 0;   // after rcMarkWalkableTriangles      (Recast.h:980)
+      int32 HeightfieldSpanCount = 0;      // rcGetHeightFieldSpanCount          (Recast.h:1170)
+      int32 CompactSpanCount = 0;          // after rcBuildCompactHeightfield    (Recast.h:1187)
+      int32 RegionCount = 0;               // after rcBuildRegions               (Recast.h:1327)
+      int32 ContourCount = 0;              // after rcBuildContours              (Recast.h:1466)
+      int32 PolyMeshPolyCount = 0;         // after rcBuildPolyMesh              (Recast.h:1489)
+      int32 PolyMeshVertCount = 0;
+      int32 DetailMeshTriCount = 0;        // after rcBuildPolyMeshDetail        (Recast.h:1510)
+
+      /** Raw dtStatus from dtCreateNavMeshData. uint32 rather than dtStatus so this header needs no
+       *  Detour include — dtStatus is an unsigned int typedef in Detour/DetourStatus.h. */
+      uint32 DetourStatus = 0;
+      int32 NavMeshDataBytes = 0;
+
+      // --- Timings, seconds. Which stage dominates decides whether deferred triangle-soup
+      //     cache or async split ever gets built. Guessing that is how the old design got here.
+      double GatherSeconds = 0.0;
+      double RasterizeSeconds = 0.0;
+      double RegionSeconds = 0.0;
+      double PolyMeshSeconds = 0.0;
+      double DetourSeconds = 0.0;
+      double QuerySeconds = 0.0;
+
+      double TotalSeconds() const
+      {
+              return GatherSeconds + RasterizeSeconds + RegionSeconds
+                      + PolyMeshSeconds + DetourSeconds + QuerySeconds;
+      }
+
+      bool HasGaps() const { return Gaps.Num() > 0; }
+
+      /** Multi-line, human-readable. Goes to UE_LOG on every solve and into the clarification text. */
+      FString ToDetailedString() const;
+};

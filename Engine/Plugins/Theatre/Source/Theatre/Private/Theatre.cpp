@@ -3,6 +3,7 @@
 #include "Theatre.h"
 #include "HAL/IConsoleManager.h"
 #include "TheatreRecomposeHarness.h"	// measurement-only console commands
+#include "Blocking/TheatreNavHarness.h"	// spike: procedural blocking nav solve
 #include "TheatreStatics.h"
 #include "IPythonScriptPlugin.h"
 #include "Interfaces/IPluginManager.h"
@@ -77,6 +78,22 @@ void FTheatreModule::StartupModule()
 				"same instrument as Enter/ExitShotDesign. "
 				"Usage: Theatre.MeasureRecompose.SetTransform [-notransaction] <PrimPath> <X> <Y> <Z> [StagePath]"),
 			FConsoleCommandWithArgsDelegate::CreateStatic(&TheatreRecomposeHarness::RunSetTransform)
+		)
+	);
+
+	// --- SPIKE: procedural blocking nav solve ---------------------------------------------
+	// Same registration pattern again. Console-driven rather than Python- or automation-driven
+	// because it must fire AFTER the USD stage has finished spawning actors — ADR 22 §1.1's earlier
+	// spike found that continuation outlives a single synchronous script call.
+	NavProbeConsoleCmd = MakeShareable(
+		new FAutoConsoleCommand(
+			TEXT("Theatre.NavProbe"),
+			TEXT("Spike. Gather collision geometry in a box spanning two world-space points, log the "
+				"bake report, and dump the triangle soup to OBJ. "
+				"Usage: Theatre.NavProbe <X0> <Y0> <Z0> <X1> <Y1> <Z1> [ObjPath]. "
+				"Requires the Theatre.Nav.Agent* CVars to be set first - they have no usable defaults "
+				"by design."),
+			FConsoleCommandWithArgsDelegate::CreateStatic(&TheatreNavHarness::RunNavProbe)
 		)
 	);
 

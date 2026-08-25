@@ -37,3 +37,4 @@ C:\dev\UnrealEngine\Engine\Source\Programs\AutomationTool\Gauntlet\uatobj\Develo
 C:\dev\UnrealEngine\Engine\Source\Programs\AutomationTool\Gauntlet\uatobj\Development\net10.0\refint\Gauntlet.Automation.dll
 C:\dev\UnrealEngine\Engine\Source\Programs\AutomationTool\Gauntlet\uatobj\Development\net10.0\Gauntlet.Automation.pdb
 C:\dev\UnrealEngine\Engine\Source\Programs\AutomationTool\Gauntlet\uatobj\Development\net10.0\ref\Gauntlet.Automation.dll
+C:\dev\UnrealEngine\Engine\Binaries\DotNET\AutomationTool\AutomationScripts\Gauntlet\net10.0\runtimes\linux-x64\native\UbaStaticStub.bin

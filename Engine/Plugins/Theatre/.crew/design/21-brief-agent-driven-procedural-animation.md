@@ -82,3 +82,40 @@ brief's "Silent exclusion of geometry without collision proxies" decision.
 
 **A4 — New acceptance criterion implied by A1/A3, for consideration:** a solve that ran over a
 corridor containing geometry it could not gather is reported as such, never as a clean success.
+
+---
+
+## Amendment — 2026-08-25 (lead rulings, ratified on the spot)
+
+Appended, not edited into the body above. Sourced from
+`.crew/design/33-ADR-bounded-aabb-nav-solve.md` forcing rulings FR1–FR3.
+
+**A5 — Marks are bounded in separation by the shot. RATIFIED 2026-08-25.** Film shots run 3–5
+seconds and characters begin within reasonable range of their marks; kilometre-scale hops are not a
+v1 case. This retires the driving scenario ADR 30's corridor machinery was built for (ADR 30
+D5–D9 deleted; see ADR 33) and supplies a hard geometric bound on nav-volume size: the volume can
+never exceed `v_max × shot_duration` plus margin.
+
+**A6 — Agent-proposed mark relocation is OUT of v1. RATIFIED 2026-08-25. This overturns two places
+in the body above.** On an infeasible mark the system **reports the failure and stops** — it does not
+propose a relocated point. The human resolves it by extending the mark's time, moving the mark, or
+changing the set.
+
+Specifically overturned:
+
+- **§Non-goals, bullet 3** currently reads that v1 "on failure, has the agent propose the closest
+  reachable point that best preserves the mark's original intent (falling back to raw distance when
+  intent can't be preserved) with an explained rationale." The relocation half is withdrawn; the
+  *rationale* half survives and is strengthened — the report must say why the mark is unreachable and
+  which of the three human remedies apply.
+- **§Acceptance criteria, bullet 2** currently reads "always either solved, or reported with an
+  agent-proposed alternative and rationale." It now reads: **always either solved, or reported with a
+  rationale naming the specific failure.** The no-silent-drop / no-silent-success invariant is
+  unchanged and remains the load-bearing half of that criterion.
+- **§Risks, final bullet** ("'closest reachable mark preserving intent' is a nontrivial reasoning
+  problem... scoping its actual solve complexity is architect/engineer work") is **closed as moot**,
+  not resolved. The problem is out of scope rather than solved.
+
+`26-ADR-intent-preserving-mark-relocation-scope.md` is superseded in full by this ruling and carries
+a banner to that effect. Its D3 ("full functional-purpose reasoning is out of v1") was already an
+honest statement of a gap; that gap is now simply wider, and named.

@@ -32,3 +32,4 @@ C:\dev\UnrealEngine\Engine\Source\Programs\AutomationTool\Android\uatobj\Develop
 C:\dev\UnrealEngine\Engine\Source\Programs\AutomationTool\Android\uatobj\Development\net10.0\refint\Android.Automation.dll
 C:\dev\UnrealEngine\Engine\Source\Programs\AutomationTool\Android\uatobj\Development\net10.0\Android.Automation.pdb
 C:\dev\UnrealEngine\Engine\Source\Programs\AutomationTool\Android\uatobj\Development\net10.0\ref\Android.Automation.dll
+C:\dev\UnrealEngine\Engine\Binaries\DotNET\AutomationTool\AutomationScripts\Platforms\Android\net10.0\runtimes\linux-x64\native\UbaStaticStub.bin

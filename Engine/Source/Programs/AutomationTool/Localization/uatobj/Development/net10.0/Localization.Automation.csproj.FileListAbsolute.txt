@@ -32,3 +32,4 @@ C:\dev\UnrealEngine\Engine\Source\Programs\AutomationTool\Localization\uatobj\De
 C:\dev\UnrealEngine\Engine\Source\Programs\AutomationTool\Localization\uatobj\Development\net10.0\refint\Localization.Automation.dll
 C:\dev\UnrealEngine\Engine\Source\Programs\AutomationTool\Localization\uatobj\Development\net10.0\Localization.Automation.pdb
 C:\dev\UnrealEngine\Engine\Source\Programs\AutomationTool\Localization\uatobj\Development\net10.0\ref\Localization.Automation.dll
+C:\dev\UnrealEngine\Engine\Binaries\DotNET\AutomationTool\AutomationScripts\Localization\net10.0\runtimes\linux-x64\native\UbaStaticStub.bin

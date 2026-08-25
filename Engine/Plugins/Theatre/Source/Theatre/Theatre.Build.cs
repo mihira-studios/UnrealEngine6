@@ -63,6 +63,8 @@ public class Theatre : ModuleRules
 				"CinematicCamera",
 				"GameplayTags",
 				"MotionWarping",
+				"Navmesh",
+				"PhysicsCore",
 				"VCamCore"
 				// ... add private dependencies that you statically link with here ...
 			}

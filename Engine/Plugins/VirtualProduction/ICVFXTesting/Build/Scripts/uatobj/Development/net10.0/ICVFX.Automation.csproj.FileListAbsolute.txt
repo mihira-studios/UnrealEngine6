@@ -38,3 +38,4 @@ C:\dev\UnrealEngine\Engine\Plugins\VirtualProduction\ICVFXTesting\Build\Scripts\
 C:\dev\UnrealEngine\Engine\Plugins\VirtualProduction\ICVFXTesting\Build\Scripts\uatobj\Development\net10.0\refint\ICVFX.Automation.dll
 C:\dev\UnrealEngine\Engine\Plugins\VirtualProduction\ICVFXTesting\Build\Scripts\uatobj\Development\net10.0\ICVFX.Automation.pdb
 C:\dev\UnrealEngine\Engine\Plugins\VirtualProduction\ICVFXTesting\Build\Scripts\uatobj\Development\net10.0\ref\ICVFX.Automation.dll
+C:\dev\UnrealEngine\Engine\Binaries\DotNET\AutomationTool\AutomationScripts\ICVFX\net10.0\runtimes\linux-x64\native\UbaStaticStub.bin

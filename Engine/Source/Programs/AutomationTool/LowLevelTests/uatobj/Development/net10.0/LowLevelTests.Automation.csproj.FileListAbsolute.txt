@@ -35,3 +35,4 @@ C:\dev\UnrealEngine\Engine\Source\Programs\AutomationTool\LowLevelTests\uatobj\D
 C:\dev\UnrealEngine\Engine\Source\Programs\AutomationTool\LowLevelTests\uatobj\Development\net10.0\refint\LowLevelTests.Automation.dll
 C:\dev\UnrealEngine\Engine\Source\Programs\AutomationTool\LowLevelTests\uatobj\Development\net10.0\LowLevelTests.Automation.pdb
 C:\dev\UnrealEngine\Engine\Source\Programs\AutomationTool\LowLevelTests\uatobj\Development\net10.0\ref\LowLevelTests.Automation.dll
+C:\dev\UnrealEngine\Engine\Binaries\DotNET\AutomationTool\AutomationScripts\LowLevelTests\net10.0\runtimes\linux-x64\native\UbaStaticStub.bin

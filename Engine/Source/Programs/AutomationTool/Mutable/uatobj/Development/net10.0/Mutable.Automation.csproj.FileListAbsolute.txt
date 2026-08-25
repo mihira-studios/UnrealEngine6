@@ -35,3 +35,4 @@ C:\dev\UnrealEngine\Engine\Source\Programs\AutomationTool\Mutable\uatobj\Develop
 C:\dev\UnrealEngine\Engine\Source\Programs\AutomationTool\Mutable\uatobj\Development\net10.0\refint\Mutable.Automation.dll
 C:\dev\UnrealEngine\Engine\Source\Programs\AutomationTool\Mutable\uatobj\Development\net10.0\Mutable.Automation.pdb
 C:\dev\UnrealEngine\Engine\Source\Programs\AutomationTool\Mutable\uatobj\Development\net10.0\ref\Mutable.Automation.dll
+C:\dev\UnrealEngine\Engine\Binaries\DotNET\AutomationTool\AutomationScripts\Mutable\net10.0\runtimes\linux-x64\native\UbaStaticStub.bin

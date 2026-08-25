@@ -32,3 +32,4 @@ C:\dev\UnrealEngine\Engine\Source\Programs\AutomationTool\Linux\uatobj\Developme
 C:\dev\UnrealEngine\Engine\Source\Programs\AutomationTool\Linux\uatobj\Development\net10.0\refint\Linux.Automation.dll
 C:\dev\UnrealEngine\Engine\Source\Programs\AutomationTool\Linux\uatobj\Development\net10.0\Linux.Automation.pdb
 C:\dev\UnrealEngine\Engine\Source\Programs\AutomationTool\Linux\uatobj\Development\net10.0\ref\Linux.Automation.dll
+C:\dev\UnrealEngine\Engine\Binaries\DotNET\AutomationTool\AutomationScripts\Platforms\Linux\net10.0\runtimes\linux-x64\native\UbaStaticStub.bin

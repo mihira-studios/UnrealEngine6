@@ -50,4 +50,8 @@ private:
 	TSharedPtr<class FAutoConsoleCommand> MeasureRecomposeConsoleCmd;
 	TSharedPtr<class FAutoConsoleCommand> MeasureRecomposeDispatchConsoleCmd;
 	TSharedPtr<class FAutoConsoleCommand> MeasureRecomposeSetTransformConsoleCmd;
+
+	// Spike driver for the procedural-blocking nav solve; implemented in
+	// Private/Blocking/TheatreNavHarness.cpp. Gather-and-dump only at this stage.
+	TSharedPtr<class FAutoConsoleCommand> NavProbeConsoleCmd;
 };
