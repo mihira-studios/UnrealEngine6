@@ -960,8 +960,7 @@ void FCustomizableObjectCompiler::CompileInternal(bool bAsync)
 
 		// The first part of model resources has to be filled from the GenerationContext.
 		// The second part will be filled when the core compilation finishes so that the CompilationContext is complete.
-		const FString ModelResourcesName = GetModelResourcesNameForPlatform(*CurrentObject, *CurrentOptions.TargetPlatform);
-		TObjectPtr<UModelResources> ModelResources = NewObject<UModelResources>(GetTransientPackage(), FName(*ModelResourcesName), RF_Public);
+		TObjectPtr<UModelResources> ModelResources = NewObject<UModelResources>(GetTransientPackage(), NAME_None, RF_Public);
 		PlatformData->ModelResources = TStrongObjectPtr<UModelResources>(ModelResources);
 		
 		PlatformData->ModelStreamableBulkData = MakeShared<FModelStreamableBulkData>();

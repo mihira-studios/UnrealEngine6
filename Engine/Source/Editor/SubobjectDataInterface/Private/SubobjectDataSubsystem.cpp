@@ -1001,7 +1001,15 @@ FSubobjectDataHandle USubobjectDataSubsystem::AddNewSubobject(const FAddNewSubob
 	
 	if(Blueprint)
 	{
-		check(Blueprint->SimpleConstructionScript != nullptr);
+		if (Blueprint->SimpleConstructionScript == nullptr)
+		{
+			FFormatNamedArguments Arguments;
+			Arguments.Add(TEXT("BlueprintName"), FText::FromString(Blueprint->GetName()));
+			FailReason = FText::Format(LOCTEXT("AddComponentFailed_NoSCS",
+				"Cannot add a component to Blueprint '{BlueprintName}' because it has no construction script "
+				"(it may be a const, level-script, interface, macro, or function-library Blueprint)."), Arguments);
+			return NewDataHandle;
+		}
 		Blueprint->Modify();
 		SaveSCSCurrentState(Blueprint->SimpleConstructionScript);
 		UActorComponent* NewComponent = nullptr;

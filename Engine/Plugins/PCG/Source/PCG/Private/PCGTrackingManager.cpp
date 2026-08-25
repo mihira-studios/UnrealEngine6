@@ -143,9 +143,14 @@ void FPCGTrackingManager::Tick()
 		}
 	});
 	
+	// Implementation note: When a PCG Component is in delayed, it means it is part of a BP actor that was created through a construction script.
+	// If it gets reconstructed, it will be picked up by `RemapPCGComponent` and removed from delayed.
+	// If it is still in delayed on the next tick, it means it is ready to be unregister.
+	// If the actor gets destroyed, the component is now unreachable and will be unregister at the next GC (when we run BeginDestroy)
+	// To force the unregistration, we allow to resolve the component even if pending kill.
 	Algo::ForEach(ComponentsToUnregister, [this](TWeakObjectPtr<UPCGComponent> WeakComponent)
 	{ 
-		if(UPCGComponent* Component = WeakComponent.Get())
+		if (UPCGComponent* Component = WeakComponent.GetEvenIfUnreachable(); WeakComponent.IsValid(/*bEvenIfPendingKill=*/true) && Component)
 		{
 			UnregisterExecutionSource(Component, /*bForce=*/true); 
 		}
@@ -275,7 +280,7 @@ bool FPCGTrackingManager::RegisterOrUpdateExecutionSource(IPCGGraphExecutionSour
 
 		// When we are running Construction Script there are 2 possibilities
 		// 1. This component is replacing an existing PCG Component and we don't want to register, we want to replace in the RemapPCGComponent call (remap will remove this component from the Delayed list)
-		// 2. This comopnent is new and so it will be registered after the potential replacement call on the next frame in FPCGTrackingManager::Tick
+		// 2. This component is new and so it will be registered after the potential replacement call on the next frame in FPCGTrackingManager::Tick
 		if (!bForce && GetWorld()->bIsRunningConstructionScript && PCGComponent->IsCreatedByConstructionScript())
 		{
 			DelayedComponentsToRegister.Add(PCGComponent);

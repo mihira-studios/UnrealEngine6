@@ -631,7 +631,7 @@ static void AddDrawDebugCardsGuidesPass(
 	ShaderPrint::RequestSpaceForLines(MaxCount);
 
 	TShaderMapRef<FDrawDebugCardGuidesCS> ComputeShader(ShaderMap);
-	const bool bGuideValid			= Instance->Guides.RestResource != nullptr;
+	const bool bGuideValid			= Instance->Guides.RestResource != nullptr && Instance->Guides.NeedsGuides();
 	const bool bGuideDeformValid	= Instance->Guides.DeformedResource != nullptr;
 	const bool bRenderValid			= LOD.Guides.RestResource != nullptr;
 	const bool bRenderDeformValid	= LOD.Guides.DeformedResource != nullptr;

@@ -108,7 +108,8 @@ bool FLayeredMove_AnimRootMotion::GenerateMove(const FMoverTickStartData& SimSta
 	if (DeltaSeconds > UE_KINDA_SMALL_NUMBER)
 	{
 		OutProposedMove.LinearVelocity    = WorldSpaceRootMotion.GetTranslation() / DeltaSeconds;
-		OutProposedMove.AngularVelocityDegrees   = FMath::RadiansToDegrees(WorldSpaceRootMotion.GetRotation().ToRotationVector() / DeltaSeconds);
+		const FQuat ShortestArcRootRotation = WorldSpaceRootMotion.GetRotation().GetShortestArcWith(FQuat::Identity);
+		OutProposedMove.AngularVelocityDegrees   = FMath::RadiansToDegrees(ShortestArcRootRotation.ToRotationVector() / DeltaSeconds);
 	}
 
 	MontageState.CurrentPosition = ExtractionEndPosition;
@@ -327,7 +328,8 @@ bool FLayeredMove_AnimRootMotion_SimDriven::GenerateMove_Async(const FMoverTickS
 	if (DeltaSeconds > UE_KINDA_SMALL_NUMBER)
 	{
 		OutProposedMove.LinearVelocity = WorldSpaceRootMotion.GetTranslation() / DeltaSeconds;
-		OutProposedMove.AngularVelocityDegrees = FMath::RadiansToDegrees(WorldSpaceRootMotion.GetRotation().ToRotationVector() / DeltaSeconds);
+		const FQuat ShortestArcRootRotation = WorldSpaceRootMotion.GetRotation().GetShortestArcWith(FQuat::Identity);
+		OutProposedMove.AngularVelocityDegrees = FMath::RadiansToDegrees(ShortestArcRootRotation.ToRotationVector() / DeltaSeconds);
 	}
 
 	// Clamp the end position to the valid montage range so that on the final substep we do not

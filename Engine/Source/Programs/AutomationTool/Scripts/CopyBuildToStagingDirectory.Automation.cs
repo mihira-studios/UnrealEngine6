@@ -956,6 +956,70 @@ namespace AutomationScripts
 				out SocketHostNameAndPort, out HttpHostNameAndPort);
 		}
 
+		/// <summary>
+		/// Polls ZenServer's readiness (via ZenUtils.IsZenServerRunning -> /health/ready) until it reports running or
+		/// the timeout elapses. Used instead of a single-shot check because under LimitProcessLifetime a ZenServer
+		/// instance can be transiently unavailable while a previous instance tears down and a new one starts up.
+		/// </summary>
+		private static bool WaitForZenServerRunning(string SocketHostNameAndPort, TimeSpan Timeout, TimeSpan PollInterval)
+		{
+			Stopwatch Timer = Stopwatch.StartNew();
+			for (;;)
+			{
+				if (ZenUtils.IsZenServerRunning(SocketHostNameAndPort))
+				{
+					return true;
+				}
+				if (Timer.Elapsed >= Timeout)
+				{
+					return false;
+				}
+				Logger.LogDebug("ZenServer at {Host} not ready yet ({Elapsed:0.0}s/{Timeout:0.0}s); waiting.",
+					SocketHostNameAndPort, Timer.Elapsed.TotalSeconds, Timeout.TotalSeconds);
+				Thread.Sleep(PollInterval);
+			}
+		}
+
+		/// <summary>
+		/// Launches/attaches ZenServer for staging via UnrealPak -StartZenServerForStage and waits for it to become
+		/// ready, retrying a bounded number of times. Tolerates the LimitProcessLifetime launch/teardown race where a
+		/// launch can collide with a still-shutting-down instance. Returns true once ZenServer is ready, false if it
+		/// could not be made ready within MaxAttempts.
+		/// </summary>
+		private static bool EnsureZenServerForStage(ProjectParams Params, string SocketHostNameAndPort,
+			string PackageStoreFileArgName, string PackageStoreFileArgValue, int MaxAttempts, TimeSpan ReadyTimeout, TimeSpan ReadyPollInterval)
+		{
+			for (int Attempt = 1; Attempt <= MaxAttempts; Attempt++)
+			{
+				string Arguments = String.Format("IoStore -StartZenServerForStage -SponsorProcessID={0} -{1}={2}",
+					Environment.ProcessId, PackageStoreFileArgName, MakePathSafeToUseWithCommandLine(PackageStoreFileArgValue));
+				if (Params.Unattended)
+				{
+					Arguments += " -unattended";
+				}
+
+				try
+				{
+					RunUnrealPak(Params.RawProjectPath, Arguments, "ZenAutoLaunch");
+				}
+				catch (Exception Ex)
+				{
+					// A nonzero UnrealPak exit surfaces as an AutomationException; treat it as a transient launch
+					// failure for this attempt rather than aborting the bounded retry.
+					Logger.LogWarning("StartZenServerForStage UnrealPak failed on attempt {Attempt}/{Max}: {Message}", Attempt, MaxAttempts, Ex.Message);
+				}
+
+				if (WaitForZenServerRunning(SocketHostNameAndPort, ReadyTimeout, ReadyPollInterval))
+				{
+					return true;
+				}
+
+				Logger.LogWarning("ZenServer at {Host} not ready after StartZenServerForStage attempt {Attempt}/{Max}; retrying.",
+					SocketHostNameAndPort, Attempt, MaxAttempts);
+			}
+			return false;
+		}
+
 		private static List<ZenCookedFile> ReadZenCookedFilesFromZenServer(ProjectParams Params, DeploymentContext SC,
 			bool bAutoLaunch, string PackageStoreFileArgName, string PackageStoreFileArgValue)
 		{
@@ -965,7 +1029,17 @@ namespace AutomationScripts
 			string ProjectId = SC.PackageStoreData.ZenServerStore.ProjectId;
 			string OplogId = SC.PackageStoreData.ZenServerStore.OplogId;
 
-			if (!ZenUtils.IsZenServerRunning(SocketHostNameAndPort))
+			// ZenServer runs under LimitProcessLifetime in some configurations, which means a previously-launched
+			// instance can be tearing down (its owner/sponsor processes have exited) exactly as staging tries to use
+			// it. The readiness probe and the StartZenServerForStage launch are therefore polled/retried with a bounded
+			// wait rather than checked a single time, so a transiently-not-ready or relaunching ZenServer does not
+			// cause an intermittent stage failure. See WaitForZenServerRunning / EnsureZenServerForStage below.
+			const int LaunchMaxAttempts = 3;
+			const int ReadMaxAttempts = 3;
+			TimeSpan ReadyTimeout = TimeSpan.FromSeconds(25);
+			TimeSpan ReadyPollInterval = TimeSpan.FromSeconds(1);
+
+			if (!WaitForZenServerRunning(SocketHostNameAndPort, ReadyTimeout, ReadyPollInterval))
 			{
 				if (!bAutoLaunch)
 				{
@@ -975,18 +1049,11 @@ namespace AutomationScripts
 					throw new AutomationException(ExceptionMessage);
 				}
 
-				string Arguments = String.Format("IoStore -StartZenServerForStage -SponsorProcessID={0} -{1}={2}",
-					Environment.ProcessId, PackageStoreFileArgName, MakePathSafeToUseWithCommandLine(PackageStoreFileArgValue));
-				if (Params.Unattended)
-				{
-					Arguments += " -unattended";
-				}
-				RunUnrealPak(Params.RawProjectPath, Arguments, "ZenAutoLaunch");
-				if (!ZenUtils.IsZenServerRunning(SocketHostNameAndPort))
+				if (!EnsureZenServerForStage(Params, SocketHostNameAndPort, PackageStoreFileArgName, PackageStoreFileArgValue, LaunchMaxAttempts, ReadyTimeout, ReadyPollInterval))
 				{
 					string ExceptionMessage = string.Format(
-						"Failed sending oplog request to Zen at {0}: ZenServer is not running (or is not responding), even after attempting to AutoLaunch.",
-						SocketHostNameAndPort);
+						"Failed sending oplog request to Zen at {0}: ZenServer is not running (or is not responding), even after attempting to AutoLaunch ({1} attempts).",
+						SocketHostNameAndPort, LaunchMaxAttempts);
 					throw new AutomationException(ExceptionMessage);
 				}
 			}
@@ -995,16 +1062,33 @@ namespace AutomationScripts
 				ConfigHierarchyType.Game,
 				DirectoryReference.FromFile(SC.RawProjectPath),
 				SC.StageTargetPlatform.IniPlatformType);
-			IReadOnlyList<OplogEntry> entries;
-			try
+			IReadOnlyList<OplogEntry> entries = null;
+			for (int ReadAttempt = 1; ; ReadAttempt++)
 			{
-				var reader = new OplogReader(SocketHostNameAndPort, HttpHostNameAndPort, ProjectId, OplogId, gameIni);
-				entries = reader.ReadEntries();
-			}
-			catch (Exception Ex)
-			{
-				throw new AutomationException(String.Format("Failed reading oplog from Zen at {0} for oplog {1}.{2}: {3}.",
-					SocketHostNameAndPort, ProjectId, OplogId, Ex.Message));
+				try
+				{
+					// Construct a fresh reader each attempt: OplogReader owns its HttpClient and we must not reuse one
+					// whose connection already failed against a tearing-down ZenServer.
+					var reader = new OplogReader(SocketHostNameAndPort, HttpHostNameAndPort, ProjectId, OplogId, gameIni);
+					entries = reader.ReadEntries();
+					break;
+				}
+				catch (Exception Ex)
+				{
+					if (ReadAttempt >= ReadMaxAttempts)
+					{
+						throw new AutomationException(String.Format("Failed reading oplog from Zen at {0} for oplog {1}.{2} after {3} attempts: {4}.",
+							SocketHostNameAndPort, ProjectId, OplogId, ReadMaxAttempts, Ex.Message));
+					}
+					Logger.LogWarning("Failed reading oplog from Zen at {Host} (attempt {Attempt}/{Max}): {Message}. Re-checking ZenServer readiness and retrying.",
+						SocketHostNameAndPort, ReadAttempt, ReadMaxAttempts, Ex.Message);
+
+					// ZenServer may have torn down mid-read; ensure a healthy instance is back before the next attempt.
+					if (!WaitForZenServerRunning(SocketHostNameAndPort, ReadyTimeout, ReadyPollInterval) && bAutoLaunch)
+					{
+						EnsureZenServerForStage(Params, SocketHostNameAndPort, PackageStoreFileArgName, PackageStoreFileArgValue, LaunchMaxAttempts, ReadyTimeout, ReadyPollInterval);
+					}
+				}
 			}
 
 			// Attempt to read chunk assignment from oplog.

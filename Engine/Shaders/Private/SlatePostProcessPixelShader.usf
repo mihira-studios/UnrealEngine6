@@ -33,7 +33,7 @@ float4 GetSample(float Weight, float Offset, float2 UV)
 		+ Texture2DSample(ElementTexture, ElementTextureSampler, clamp(UV - UVOffset, MinUV, MaxUV)) * Weight;
 }
 
-float4 GaussianBlurMain(in noperspective float4 InUVAndScreenPos : TEXCOORD0) : SV_Target0
+float4 GaussianBlurMain(in noperspective float4 InUVAndScreenPos : TEXCOORD0, in FStereoPSInput StereoInput) : SV_Target0
 {
 	float4 OutColor = Texture2DSample(ElementTexture, ElementTextureSampler, clamp(InUVAndScreenPos.xy, UVBounds.xy, UVBounds.zw)) * WeightAndOffsets[0].x;
 	// First offset is in zw
@@ -66,7 +66,7 @@ float4 GaussianBlurMain(in noperspective float4 InUVAndScreenPos : TEXCOORD0) : 
 	return float4(OutColor.rgb, 1);
 }
 
-float4 OptimizedKawaseUpsampleMain(in noperspective float4 InUVAndScreenPos : TEXCOORD0, FStereoVSOutput StereoOutput, in float4 SvPosition : SV_POSITION) : SV_Target0
+float4 OptimizedKawaseUpsampleMain(in noperspective float4 InUVAndScreenPos : TEXCOORD0, in FStereoPSInput StereoInput, in float4 SvPosition : SV_POSITION) : SV_Target0
 {
 	float2 OffsetScale = 4.0 * (0.5 - frac(0.5 * SvPosition.xy)) * ShaderParams.xy;
 	return (
@@ -79,13 +79,13 @@ float4 OptimizedKawaseUpsampleMain(in noperspective float4 InUVAndScreenPos : TE
 	);
 }
 
-float4 Resample1Main(in noperspective float4 InUVAndScreenPos : TEXCOORD0) : SV_Target0
+float4 Resample1Main(in noperspective float4 InUVAndScreenPos : TEXCOORD0, in FStereoPSInput StereoInput) : SV_Target0
 {
 	return Texture2DSample(ElementTexture, ElementTextureSampler, clamp(InUVAndScreenPos.xy, UVBounds.xy, UVBounds.zw));
 }
 
 // Used both for downscaling and for symmetrical Kawase passes
-float4 Resample2x2Main(in noperspective float4 InUVAndScreenPos : TEXCOORD0) : SV_Target0
+float4 Resample2x2Main(in noperspective float4 InUVAndScreenPos : TEXCOORD0, in FStereoPSInput StereoInput) : SV_Target0
 {
 	float2 UV[4];
 
@@ -118,6 +118,7 @@ float2 Map(float2 value, float2 min1, float2 max1, float2 min2, float2 max2)
 #define UPSAMPLE_OUTPUT_FORMAT_HDR_PQ10 2
 
 void UpsampleMain(in noperspective float4 InUVAndScreenPos : TEXCOORD0
+	, in FStereoPSInput StereoInput
 	, out float4 Color0 : SV_Target0
 #if UPSAMPLE_OUTPUT_FORMAT != UPSAMPLE_OUTPUT_FORMAT_SDR
 	, out float4 Color1 : SV_Target1

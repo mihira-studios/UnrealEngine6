@@ -176,7 +176,7 @@ static void GenerateConvenientWindowedResolutions(int32 WorkAreaWidth, int32 Wor
 		else
 		{
 			//Force a resolution even if its smaller then the minimum height and width to avoid a bigger window then the desktop
-			// LWC_TODO: revisit. Seems like the round should be done after the multiply, otherwise the int was going to float and no rounding at all occured here.
+			// LWC_TODO: revisit. Seems like the round should be done after the multiply, otherwise the int was going to float and no rounding at all occurred here.
 			float TargetWidth = FMath::RoundToFloat((float)WorkAreaWidth) * Scales[NumScales - 1];
 			float TargetHeight = FMath::RoundToFloat((float)WorkAreaHeight) * Scales[NumScales - 1];
 			OutResolutions.Add(FIntPoint(TargetWidth, TargetHeight));
@@ -750,6 +750,9 @@ void UGameEngine::SwitchGameWindowToUseGameViewport()
 			// If Scene Viewport is not valid, the window was closed.
 			if (SceneViewport.IsValid() && FSlateApplication::IsInitialized())
 			{
+				SceneViewport->SetMonitorIndexForResize(GSystemResolution.MonitorIndex);
+				SceneViewport->ResizeFrame((uint32)GSystemResolution.ResX, (uint32)GSystemResolution.ResY, GSystemResolution.WindowMode);
+
 				// Registration of the game viewport to that messages are correctly received.
 				// Could be a re-register, however it's necessary after the window is set.
 				if (GameViewportWidget.IsValid())

@@ -1287,10 +1287,11 @@ void FMetalRHICommandContext::RHIBeginBreadcrumbGPU(FRHIBreadcrumbNode* Breadcru
 		// Can't process breadcrumbs if we are within a render pass
 		if (Device.SupportsFeature(EMetalFeaturesStageCounterSampling))
 		{
-			FMetalBreadcrumbEvent& Event = FMetalBreadcrumbProfiler::GetInstance()->GetBreadcrumbEvent(Breadcrumb, bWithinRenderPass);
-			Event.TimestampTOP = &CmdBuffer->EmplaceProfilerEvent<UE::RHI::GPUProfiler::FEvent::FBeginBreadcrumb>(Breadcrumb).GPUTimestampTOP;
-			*Event.TimestampTOP = 0;
-			CmdBuffer->BeginBreadcrumb(Breadcrumb);
+			TRefCountPtr<FMetalBreadcrumbInstance> Instance = FMetalBreadcrumbProfiler::GetInstance()->GetBreadcrumbEvent(Breadcrumb, bWithinRenderPass);
+			Instance->TimestampTOP = &CmdBuffer->EmplaceProfilerEvent<UE::RHI::GPUProfiler::FEvent::FBeginBreadcrumb>(Breadcrumb).GPUTimestampTOP;
+			*Instance->TimestampTOP = 0;
+			Instance->BeginCmdBuffer = CmdBuffer;
+			CmdBuffer->BeginBreadcrumb(Instance);
 		}
 	}
 #endif
@@ -1310,11 +1311,10 @@ void FMetalRHICommandContext::RHIEndBreadcrumbGPU(FRHIBreadcrumbNode* Breadcrumb
 		
 		if (Device.SupportsFeature(EMetalFeaturesStageCounterSampling))
 		{
-			FMetalBreadcrumbEvent& Event = FMetalBreadcrumbProfiler::GetInstance()->GetBreadcrumbEvent(Breadcrumb, bWithinRenderPass);
-			Event.TimestampBOP = &CmdBuffer->EmplaceProfilerEvent<UE::RHI::GPUProfiler::FEvent::FEndBreadcrumb>(Breadcrumb).GPUTimestampBOP;
-			*Event.TimestampBOP = 0;
-			
-			CmdBuffer->EndBreadcrumb(Breadcrumb);
+			TRefCountPtr<FMetalBreadcrumbInstance> Instance = FMetalBreadcrumbProfiler::GetInstance()->GetBreadcrumbEvent(Breadcrumb, bWithinRenderPass);
+			Instance->TimestampBOP = &CmdBuffer->EmplaceProfilerEvent<UE::RHI::GPUProfiler::FEvent::FEndBreadcrumb>(Breadcrumb).GPUTimestampBOP;
+			*Instance->TimestampBOP = 0;
+			CmdBuffer->EndBreadcrumb(Instance);
 		}
 	}
 #endif

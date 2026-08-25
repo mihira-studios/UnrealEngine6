@@ -180,6 +180,7 @@ UE::Mutable::Private::Ptr<UE::Mutable::Private::NodeSurface> GenerateMutableSour
 				GenerationContext.LayoutGenerationFlags.Push(LayoutGenerationFlags);
 
 				FMutableSourceMeshData MeshData;
+				MeshData.LODOffset = GenerationContext.CurrentLOD - GenerationContext.FromLOD;
 				MeshNode = GenerateMutableSourceMesh(ConnectedPin, GenerationContext, MeshData, false, false);
 
 				GenerationContext.LayoutGenerationFlags.Pop();

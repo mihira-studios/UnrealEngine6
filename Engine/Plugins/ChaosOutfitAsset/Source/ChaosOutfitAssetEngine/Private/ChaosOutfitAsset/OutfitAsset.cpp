@@ -398,6 +398,7 @@ void UChaosOutfitAsset::BeginPostLoadAssetImpl(FSkinnedAssetPostLoadContext& Con
 			// Try DDC for running platform render data before the expensive Build/merge.
 			// Assembly data (Pieces, Materials, OutfitCollection, etc.) is already deserialized from the package.
 			CacheDerivedData(&Context);
+			Context.bHasCachedDerivedData = true;
 
 			if (!IsInitialBuildDone())
 			{
@@ -434,6 +435,7 @@ void UChaosOutfitAsset::BeginPostLoadAssetImpl(FSkinnedAssetPostLoadContext& Con
 		if (!IsInitialBuildDone() && !GetOutermost()->bIsCookedForEditor)
 		{
 			CacheDerivedData(&Context);
+			Context.bHasCachedDerivedData = true;
 			if (!IsInitialBuildDone())
 			{
 				UE_LOGF(LogChaosOutfitAsset, Error,

@@ -48,6 +48,11 @@ public:
 	UE_API void InitBaseMesh(IDNAReader* InSourceDNAReader, USkeletalMesh* InTargetSkeletalMesh);
 	/** Creates map for updating joints; needs to be called before playing animation on the rig **/
 	UE_API void MapJoints(IDNAReader* InDNAReader);
+	/** Number of DNA joints currently mapped to UE bone indices. **/
+	int32 GetMappedJointCount() const
+	{
+		return RLJointToUEBoneIndices.Num();
+	}
 	/** Creates map for updating morph targets; needs to be called before playing animation on the rig **/
 	UE_API void MapMorphTargets(IDNAReader* InDNAReader);
 #endif //WITH_EDITORONLY_DATA

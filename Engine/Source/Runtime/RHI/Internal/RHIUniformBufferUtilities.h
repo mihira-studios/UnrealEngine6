@@ -8,6 +8,7 @@
 #include "RHIDefinitions.h"
 #include "RHIResources.h"
 #include "RHIResourceCollection.h"
+#include "RHITextureReference.h"
 
 namespace UE::RHI::Private
 {
@@ -69,6 +70,10 @@ void SetAllUniformBufferResourcesForBindless(TBinder&& Binder, const FRHIUniform
 			case RRT_Texture:
 				static_cast<FRHITexture*>(Resource.GetReference())->SetLastRenderTime(CurrentTimeForTextureTimes);
 				Binder.SetTexture(static_cast<FRHITexture*>(Resource.GetReference()), 0);
+				break;
+			case RRT_TextureReference:
+				static_cast<FRHITextureReference*>(Resource.GetReference())->SetLastRenderTime(CurrentTimeForTextureTimes);
+				Binder.SetTexture(static_cast<FRHITextureReference*>(Resource.GetReference()), 0);
 				break;
 			case RRT_ShaderResourceView:
 				Binder.SetSRV(static_cast<FRHIShaderResourceView*>(Resource.GetReference()), 0);

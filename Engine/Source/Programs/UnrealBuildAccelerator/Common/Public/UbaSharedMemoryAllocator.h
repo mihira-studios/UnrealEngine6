@@ -25,6 +25,7 @@ namespace uba
 	public:
 		bool Init(u64 capacity, u64 commitStepSize = 16ull*1024*1024, const tchar* tempFile = TC(""), bool tempFileSparse = true);
 		void Deinit(bool keepFileMapping); // keepFileMapping can be used to just leak handle for shutdown
+		void Reserve(u64 size);
 
 		operator SharedMemoryAllocatorHandle() const;
 		u64 GetCapacity();

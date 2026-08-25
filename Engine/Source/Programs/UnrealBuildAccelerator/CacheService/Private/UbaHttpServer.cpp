@@ -51,8 +51,12 @@ namespace uba
 		if (!commandEnd)
 			return sendFail("Command not found (must end with '?')");
 
+		u32 commandLen = u32(commandEnd - request);
+		if (commandLen >= 128)
+			return sendFail("Command not found (must end with '?')");
+
 		StringBuffer<128> command;
-		command.Append(request, u32(commandEnd - request));
+		command.Append(request, commandLen);
 
 		request = commandEnd + 1;
 
@@ -75,6 +79,7 @@ namespace uba
 
 	bool HttpServer::StartListen(u16 port)
 	{
+		bool linger = true;
 		m_backend.StartListen(m_logger, port, nullptr, [this](void* connection, const sockaddr& remoteSocketAddr)
 		{
 			m_backend.SetAllowLessThanBodySize(connection, true);
@@ -82,7 +87,7 @@ namespace uba
 			m_backend.SetDisconnectCallback(connection, c, [](void* context, const Guid& connectionUid, void* connection) { delete (Connection*)context; });
 			m_backend.SetRecvCallbacks(connection, c, 0, ReceiveHeader, ReceiveBody, TC("Receive"));
 			return true;
-		});
+		}, linger);
 		return true;
 	}
 

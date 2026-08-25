@@ -242,15 +242,22 @@ bool UPCGSkinnedMeshSelector::SelectInstances(
 				Partition.SetNum(WriteIndex);
 			}
 
-			auto AddPointsToInstanceList = [&OutMeshInstances, &CurrentPartitionDescriptor, &Context, &MaterialOverrideHelper, &Points, PartitionIndex, InPointData](const TArray<int32>& PointIndices, bool bReverseTransform)
+			bool bHasInvalidRotations = false;
+
+			auto AddPointsToInstanceList = [&OutMeshInstances, &CurrentPartitionDescriptor, &Context, &MaterialOverrideHelper, &Points, &bHasInvalidRotations, PartitionIndex, InPointData](const TArray<int32>& PointIndices, bool bReverseTransform)
 			{
 				if (MaterialOverrideHelper.OverridesMaterials())
 				{
-					for (int32 PointIndex = 0; PointIndex < PointIndices.Num(); ++PointIndex)
+					for (int32 PointIndex : PointIndices)
 					{
-						const int32 InstanceToPoint = PointIndices[PointIndex];
+						const FPCGPoint& Point = Points[PointIndex];
 
-						const FPCGPoint& Point = Points[InstanceToPoint];
+						if (!Point.Transform.IsRotationNormalized())
+						{
+							bHasInvalidRotations = true;
+							continue;
+						}
+
 						FPCGSkinnedMeshInstanceList& InstanceList = PCGSkinnedMeshSelector::GetInstanceList(
 							OutMeshInstances,
 							CurrentPartitionDescriptor,
@@ -264,8 +271,8 @@ bool UPCGSkinnedMeshSelector::SelectInstances(
 						// GW-TODO: 
 						//FSoftAnimBankItem BankItem;
 						//{
-						//	BankItem.BankAsset = Context.PointBankValues[InstanceToPoint];
-						//	BankItem.SequenceIndex = Context.PointSequenceIndexValues[InstanceToPoint];
+						//	BankItem.BankAsset = Context.PointBankValues[PointIndex];
+						//	BankItem.SequenceIndex = Context.PointSequenceIndexValues[PointIndex];
 						//}
 
 						FPCGSkinnedMeshInstance Instance;
@@ -291,24 +298,32 @@ bool UPCGSkinnedMeshSelector::SelectInstances(
 
 					check(InstanceList.Instances.Num() == InstanceList.InstancePointIndices.Num());
 					const int32 InstanceOffset = InstanceList.Instances.Num();
-					InstanceList.Instances.SetNum(InstanceOffset + PointIndices.Num());
-					InstanceList.InstancePointIndices.Append(PointIndices);
+					InstanceList.Instances.Reserve(InstanceOffset + PointIndices.Num());
+					InstanceList.InstancePointIndices.Reserve(InstanceOffset + PointIndices.Num());
 
-					for (int32 PointIndex = 0; PointIndex < PointIndices.Num(); ++PointIndex)
+					for (int32 PointIndex : PointIndices)
 					{
-						FPCGSkinnedMeshInstance& Instance = InstanceList.Instances[InstanceOffset + PointIndex];
+						const FPCGPoint& Point = Points[PointIndex];
 
-						const int32 InstanceToPoint = PointIndices[PointIndex];
-
-						FSoftAnimBankItem BankItem;
+						if (!Point.Transform.IsRotationNormalized())
 						{
-							//BankItem.BankAsset = Context.PointProviderValues[InstanceToPoint];
-							//BankItem.SequenceIndex = Context.PointAnimationValues[InstanceToPoint];
+							bHasInvalidRotations = true;
+							continue;
 						}
 
+						FSoftAnimBankItem BankItem;
 						// GW-TODO: 
+						//{
+							//BankItem.BankAsset = Context.PointProviderValues[PointIndex];
+							//BankItem.SequenceIndex = Context.PointAnimationValues[PointIndex];
+						//}
+						
+						FPCGSkinnedMeshInstance Instance;
 						Instance.AnimationIndex = InstanceList.Descriptor.GetOrAddAnimationIndex(BankItem);
-						Instance.Transform = Points[InstanceToPoint].Transform;
+						Instance.Transform = Point.Transform;
+
+						InstanceList.Instances.Emplace(Instance);
+						InstanceList.InstancePointIndices.Emplace(PointIndex);
 					}
 				}
 			};
@@ -317,6 +332,12 @@ bool UPCGSkinnedMeshSelector::SelectInstances(
 				TRACE_CPUPROFILER_EVENT_SCOPE(UPCGSkinnedMeshSelector::SelectEntries::AddPointsToInstanceList);
 				AddPointsToInstanceList(Partition, false);
 				AddPointsToInstanceList(ReverseInstances, true);
+
+				// @todo_pcg: we should log this only once, not once-per-call, but this requires a change in the context.
+				if (bHasInvalidRotations)
+				{
+					PCGLog::Validation::LogInvalidRotationsSkipped();
+				}
 			}
 
 			if (Context.ShouldStop())

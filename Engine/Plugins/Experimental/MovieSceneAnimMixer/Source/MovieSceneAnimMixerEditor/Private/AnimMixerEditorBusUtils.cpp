@@ -3,7 +3,9 @@
 #include "AnimMixerEditorBusUtils.h"
 
 #include "ISequencer.h"
+#include "MovieSceneAnimBusSection.h"
 #include "MovieSceneAnimationMixerTrack.h"
+#include "Systems/MovieSceneAnimMixerSystem.h"
 #include "Compilation/MovieSceneCompiledDataManager.h"
 #include "Evaluation/MovieSceneEvaluationTemplateInstance.h"
 #include "Evaluation/MovieSceneSequenceHierarchy.h"
@@ -185,6 +187,42 @@ TArray<UMovieSceneAnimationMixerTrack*> GatherMixerTracksForSameObject(
 		}
 	}
 
+	return Result;
+}
+
+TArray<FName> GatherBusNamesFromTracks(TArrayView<UMovieSceneAnimationMixerTrack* const> MixerTracks)
+{
+	TSet<FName> BusNames;
+
+	for (UMovieSceneAnimationMixerTrack* Track : MixerTracks)
+	{
+		if (!Track)
+		{
+			continue;
+		}
+
+		if (const FMovieSceneAnimBusTarget* BusTarget = Track->MixedAnimationTarget.GetPtr<FMovieSceneAnimBusTarget>())
+		{
+			if (!BusTarget->BusName.IsNone())
+			{
+				BusNames.Add(BusTarget->BusName);
+			}
+		}
+
+		for (UMovieSceneSection* Section : Track->GetAllSections())
+		{
+			if (UMovieSceneAnimBusSection* BusSection = Cast<UMovieSceneAnimBusSection>(Section))
+			{
+				if (!BusSection->BusName.IsNone())
+				{
+					BusNames.Add(BusSection->BusName);
+				}
+			}
+		}
+	}
+
+	TArray<FName> Result = BusNames.Array();
+	Result.Sort(FNameLexicalLess());
 	return Result;
 }
 

@@ -215,8 +215,10 @@ void FSequencerEdMode::Enter()
 	{
 		Context->OnBuildViewportInteractions().AddSPLambda(this, [this](UViewportInteractionsBehaviorSource* Source)
 		{
-			UMoveSequencerTimeSliderViewportInteraction* MoveInteraction = Source->AddInteraction<UMoveSequencerTimeSliderViewportInteraction>(true);
-			MoveInteraction->EdMode = this;
+			if (UMoveSequencerTimeSliderViewportInteraction* MoveInteraction = Source->AddInteraction<UMoveSequencerTimeSliderViewportInteraction>(true))
+			{
+				MoveInteraction->EdMode = this;
+			}
 		});
 	}
 	

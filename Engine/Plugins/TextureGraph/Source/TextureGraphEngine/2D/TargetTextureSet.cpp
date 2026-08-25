@@ -8,6 +8,13 @@
 #include "Data/Blobber.h"
 #include "2D/Tex.h"
 #include "Model/Mix/MixSettings.h"
+#include "Misc/ScopeLock.h"
+
+/// Defined in TextureSet.cpp: the shared lock that serializes all texture-map access across the
+/// render and game threads (see the note there). Declared here so this translation unit locks the
+/// same instance. The maps are protected; callbacks are always fired outside the lock because they
+/// self-defer to the game thread and touch material/RHI state.
+extern FCriticalSection& GetTextureSetMapCS();
 
 TargetTextureSet::TargetTextureSet(int32 InId, const FString& InName, RenderMeshPtr InMesh, int32 InWidth, int32 InHeight)
 	: TextureSet(InWidth, InHeight)
@@ -20,6 +27,7 @@ TargetTextureSet::TargetTextureSet(int32 InId, const FString& InName, RenderMesh
 
 TargetTextureSet::~TargetTextureSet()
 {
+	FScopeLock Lock(&GetTextureSetMapCS());
 	Callbacks.Empty();
 }
 
@@ -36,14 +44,19 @@ AsyncBufferResultPtr TargetTextureSet::BindTo(RenderMaterial_BPPtr Material, TAr
 {
 	RenderCount++;
 
-	// clear previous callbacks
-	Callbacks.Empty();
-	
+	{
+		// clear previous callbacks
+		FScopeLock Lock(&GetTextureSetMapCS());
+		Callbacks.Empty();
+	}
+
+	/// RegisterCallback (reached via BindOnTextureUpdate) takes the lock itself and fires its
+	/// immediate notification outside it, so we must not hold the lock across this loop.
 	for(const FMaterialMappingInfo MappingInfo : MaterialMappingInfo)
 	{
 		BindOnTextureUpdate(Material, MappingInfo);
 	}
-			
+
 	return cti::make_ready_continuable(std::make_shared<BufferResult>());
 }
 
@@ -61,11 +74,13 @@ AsyncBufferResultPtr TargetTextureSet::UnbindFrom(RenderMaterial_BPPtr Material)
 	ResourceBindInfo BindInfo;
 	BindInfo.Dev = Device_FX::Get();
 
+	FScopeLock Lock(&GetTextureSetMapCS());
+
 	for(auto TextureEntry : TexturesMap)
-	{	
+	{
 		if (TexturesMap.Contains(TextureEntry.Key) && !TexturesMap[TextureEntry.Key].expired())
 		{
-			
+
 			BindInfo.Target = TextureEntry.Key.ToString();
 			TexturesMap[TextureEntry.Key].lock()->Unbind(Material.get(), BindInfo);
 		}
@@ -81,48 +96,66 @@ void TargetTextureSet::SetMesh(RenderMeshPtr InMesh)
 
 void TargetTextureSet::SetTexture(FName TextureName, TiledBlobRef InTexture)
 {
-	TextureSet::SetTexture(TextureName, InTexture);
+	/// This runs on the render thread (from T_UpdateTargets) while the game thread may be in
+	/// BindTo/FreeAt. The lock serializes the map mutations; the callbacks are snapshotted here and
+	/// fired below, after releasing the lock (UE-376270).
+	TArray<TextureReadyCallback> CallbacksToFire;
 
-	if(BoundTexturesMap.Contains(TextureName))
 	{
-		BoundTexturesMap[TextureName] = InTexture;
-	}
-	else
-	{
-		BoundTexturesMap.Add(TextureName, InTexture);
-	}
+		FScopeLock Lock(&GetTextureSetMapCS());
 
-	//if there exists a callback, now is the time to update it 
-	if (Callbacks.Contains(TextureName) && Callbacks[TextureName].Num())
-	{
-		for(int i = 0; i < Callbacks[TextureName].Num(); i++)
+		TextureSet::SetTexture(TextureName, InTexture);
+
+		if(BoundTexturesMap.Contains(TextureName))
 		{
-			Callbacks[TextureName][i](InTexture);
+			BoundTexturesMap[TextureName] = InTexture;
 		}
+		else
+		{
+			BoundTexturesMap.Add(TextureName, InTexture);
+		}
+
+		if (Callbacks.Contains(TextureName))
+		{
+			CallbacksToFire = Callbacks[TextureName];
+		}
+	}
+
+	/// Fire outside the lock: each callback self-defers to the game thread and touches material/RHI
+	/// state, which must not run while the texture-map lock is held.
+	for (TextureReadyCallback& Callback : CallbacksToFire)
+	{
+		Callback(InTexture);
 	}
 }
 
 void TargetTextureSet::FreeAt(FName TextureName)
 {
+	/// Recursive lock held across UnRegisterCallback and base FreeAt (both re-lock) so the removal
+	/// is atomic vs. a concurrent render-thread SetTexture.
+	FScopeLock Lock(&GetTextureSetMapCS());
+
 	UnRegisterCallback(TextureName);
-	
+
 	if(BoundTexturesMap.Contains(TextureName))
 	{
 		BoundTexturesMap.Remove(TextureName);
 	}
-	
+
 	TextureSet::FreeAt(TextureName);
 }
 
 void TargetTextureSet::Free()
 {
+	FScopeLock Lock(&GetTextureSetMapCS());
+
 	for(auto TextureEntry : BoundTexturesMap)
 	{
 		BoundTexturesMap[TextureEntry.Key] = TiledBlobRef();
 	}
 
 	BoundTexturesMap.Empty();
-	
+
 	TextureSet::Free();
 }
 
@@ -162,26 +195,41 @@ void TargetTextureSet::BindOnTextureUpdate(RenderMaterial_BPPtr InMaterial, FMat
 
 void TargetTextureSet::RegisterCallback(TextureReadyCallback Callback, FMaterialMappingInfo MaterialMappingInfo) const
 {
-	//If we have something in bound, let the callback know now
-	if (BoundTexturesMap.Contains(MaterialMappingInfo.Target))
+	TiledBlobRef ExistingTexture;
+	bool bHasExisting = false;
+
 	{
-		Callback(BoundTexturesMap[MaterialMappingInfo.Target]);
+		FScopeLock Lock(&GetTextureSetMapCS());
+
+		//If we have something in bound, snapshot it so the callback can be told below
+		if (BoundTexturesMap.Contains(MaterialMappingInfo.Target))
+		{
+			ExistingTexture = BoundTexturesMap[MaterialMappingInfo.Target];
+			bHasExisting = true;
+		}
+
+		/// And also put it in an array incase it gets updated
+		if(Callbacks.Contains(MaterialMappingInfo.Target))
+		{
+			Callbacks[MaterialMappingInfo.Target].Add(Callback);
+		}
+		else
+		{
+			Callbacks.Add(MaterialMappingInfo.Target, TArray<TextureReadyCallback>{Callback});
+		}
 	}
 
-	/// And also put it in an array incase it gets updated
-
-	if(Callbacks.Contains(MaterialMappingInfo.Target))
+	/// Fire outside the lock (the callback self-defers to the game thread and touches material/RHI)
+	if (bHasExisting)
 	{
-		Callbacks[MaterialMappingInfo.Target].Add(Callback);
-	}
-	else
-	{
-		Callbacks.Add(MaterialMappingInfo.Target, TArray<TextureReadyCallback>{Callback});
+		Callback(ExistingTexture);
 	}
 }
 
 void TargetTextureSet::UnRegisterCallback(FName TextureName) const
 {
+	FScopeLock Lock(&GetTextureSetMapCS());
+
 	if(Callbacks.Contains(TextureName))
 	{
 		Callbacks.Remove(TextureName);

@@ -126,22 +126,22 @@ public:
 		TLumenCardOBB<TT> WorldOBB;
 		WorldOBB.Origin = LocalToWorld.TransformPosition(UE::Math::TVector<TT>(Origin));
 
-		const UE::Math::TVector<float> ScaledXAxis(UE::Math::TVector<TT>(LocalToWorld.TransformVector(UE::Math::TVector<TT>(AxisX))));
-		const UE::Math::TVector<float> ScaledYAxis(UE::Math::TVector<TT>(LocalToWorld.TransformVector(UE::Math::TVector<TT>(AxisY))));
-		const UE::Math::TVector<float> ScaledZAxis(UE::Math::TVector<TT>(LocalToWorld.TransformVector(UE::Math::TVector<TT>(AxisZ))));
-		const float XAxisLength = ScaledXAxis.Size();
-		const float YAxisLength = ScaledYAxis.Size();
-		const float ZAxisLength = ScaledZAxis.Size();
+		const UE::Math::TVector<TT> ScaledXAxis(LocalToWorld.TransformVector(UE::Math::TVector<TT>(AxisX)));
+		const UE::Math::TVector<TT> ScaledYAxis(LocalToWorld.TransformVector(UE::Math::TVector<TT>(AxisY)));
+		const UE::Math::TVector<TT> ScaledZAxis(LocalToWorld.TransformVector(UE::Math::TVector<TT>(AxisZ)));
+		const TT XAxisLength = ScaledXAxis.Size();
+		const TT YAxisLength = ScaledYAxis.Size();
+		const TT ZAxisLength = ScaledZAxis.Size();
 
 		// #lumen_todo: fix axisX flip cascading into entire card code
-		WorldOBB.AxisY = ScaledYAxis / FMath::Max(YAxisLength, UE_DELTA);
-		WorldOBB.AxisZ = ScaledZAxis / FMath::Max(ZAxisLength, UE_DELTA);
-		WorldOBB.AxisX = UE::Math::TVector<float>::CrossProduct(WorldOBB.AxisZ, WorldOBB.AxisY);
-		UE::Math::TVector<float>::CreateOrthonormalBasis(WorldOBB.AxisX, WorldOBB.AxisY, WorldOBB.AxisZ);
+		WorldOBB.AxisY = FVector3f(ScaledYAxis / FMath::Max(YAxisLength, TT(UE_DELTA)));
+		WorldOBB.AxisZ = FVector3f(ScaledZAxis / FMath::Max(ZAxisLength, TT(UE_DELTA)));
+		WorldOBB.AxisX = FVector3f::CrossProduct(WorldOBB.AxisZ, WorldOBB.AxisY);
+		FVector3f::CreateOrthonormalBasis(WorldOBB.AxisX, WorldOBB.AxisY, WorldOBB.AxisZ);
 
 		if (bAxisXFlippedPtr)
 		{
-			*bAxisXFlippedPtr = UE::Math::TVector<float>::DotProduct(ScaledXAxis, WorldOBB.AxisX) < 0.0f;
+			*bAxisXFlippedPtr = FVector3f::DotProduct(FVector3f(ScaledXAxis), WorldOBB.AxisX) < 0.0f;
 		}
 
 		WorldOBB.Extent = Extent * UE::Math::TVector<float>(XAxisLength, YAxisLength, ZAxisLength);

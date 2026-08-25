@@ -567,7 +567,9 @@ namespace uba
 				delete ptr;
 		}
 
-		bool WriteFile(Logger& logger, const Vector<ObjectFile*>& objFiles, const char* libName, const tchar* libFile)
+		// Strip the extension off libName, seed the three predefined symbols, and record the
+		// full module name (base + ext) for later. Shared by both WriteFile overloads.
+		void Begin(const char* libName, std::string& outModuleName)
 		{
 			char temp[256];
 			const char* libExt = strrchr(libName, '.');
@@ -582,6 +584,13 @@ namespace uba
 				libExt = ".dll";
 
 			InitSymbolList(libName);
+			outModuleName = std::string(libName) + libExt;
+		}
+
+		bool WriteFile(Logger& logger, const Vector<ObjectFile*>& objFiles, const char* libName, const tchar* libFile)
+		{
+			std::string moduleName;
+			Begin(libName, moduleName);
 
 			UnorderedSet<StringKey> handled;
 			for (auto objFile : objFiles)
@@ -597,7 +606,26 @@ namespace uba
 					AddSymbol(outerKv.second->second.symbol.c_str(), outerKv.second->second.isData, 0);
 			}
 
-			m_moduleName = std::string(libName) + libExt;
+			return Finalize(logger, moduleName, libFile);
+		}
+
+		bool WriteFile(Logger& logger, const UnorderedExports& exports, const char* libName, const tchar* libFile)
+		{
+			std::string moduleName;
+			Begin(libName, moduleName);
+
+			Map<u32, const UnorderedExports::value_type*> sortedSymbols;
+			for (auto& kv : exports)
+				sortedSymbols.try_emplace(kv.second.index, &kv);
+			for (auto& outerKv : sortedSymbols)
+				AddSymbol(outerKv.second->second.symbol.c_str(), outerKv.second->second.isData, 0);
+
+			return Finalize(logger, moduleName, libFile);
+		}
+
+		bool Finalize(Logger& logger, const std::string& moduleName, const tchar* libFile)
+		{
+			m_moduleName = moduleName;
 
 			if ((m_moduleName.size() + 1) > 0x10)
 			{
@@ -649,6 +677,16 @@ namespace uba
 #if PLATFORM_WINDOWS
 		ImportLib lib;
 		return lib.WriteFile(logger, objFiles, libName, libFile);
+#else
+		return false;
+#endif
+	}
+
+	bool ImportLibWriter::Write(Logger& logger, const UnorderedExports& exports, const char* libName, const tchar* libFile)
+	{
+#if PLATFORM_WINDOWS
+		ImportLib lib;
+		return lib.WriteFile(logger, exports, libName, libFile);
 #else
 		return false;
 #endif

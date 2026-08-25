@@ -3,13 +3,17 @@
 #include "ToolableTimeline.h"
 #include "Algo/Unique.h"
 #include "CurveEditor.h"
+#include "Components/SceneComponent.h"
 #include "CurveEditorCommands.h"
 #include "Filters/SequencerFilterBar.h"
 #include "Framework/Commands/GenericCommands.h"
 #include "Framework/Docking/TabManager.h"
 #include "IKeyArea.h"
+#include "GameFramework/Actor.h"
 #include "Misc/KeyHelperUtils.h"
 #include "MovieSceneToolHelpers.h"
+#include "MVVM/Extensions/IPinnableExtension.h"
+#include "MVVM/Extensions/ITopLevelChannelHolderExtension.h"
 #include "MVVM/Selection/Selection.h"
 #include "MVVM/ViewModels/ChannelModel.h"
 #include "MVVM/ViewModels/SequencerEditorViewModel.h"
@@ -32,10 +36,31 @@
 namespace UE::Sequencer::ToolableTimeline
 {
 
-const TSet<TWeakViewModelPtr<FChannelModel>>& GetEmptyChannelModelSet()
+static const TSet<TWeakViewModelPtr<FChannelModel>>& GetEmptyChannelModelSet()
 {
 	static const TSet<TWeakViewModelPtr<FChannelModel>> EmptyChannelModels;
 	return EmptyChannelModels;
+}
+
+static void AddChannelModelToKeyIfKeyable(const FToolableTimeline& InTimeline
+	, const TViewModelPtr<FChannelModel>& InChannelModel
+	, TSet<TViewModelPtr<FChannelModel>>& InOutVisitedChannelModels
+	, TSet<TWeakViewModelPtr<FChannelModel>>& OutChannelModels)
+{
+	if (InChannelModel.IsValid()
+		&& InChannelModel->GetKeyArea().IsValid()
+		&& InTimeline.PassesChannelFilters(*InChannelModel)
+		&& !InOutVisitedChannelModels.Contains(InChannelModel))
+	{
+		InOutVisitedChannelModels.Add(InChannelModel);
+		OutChannelModels.Add(InChannelModel);
+	}
+}
+
+static TMap<const FToolableTimeline*, FDelegateHandle>& GetChannelChangedDelegateHandles()
+{
+	static TMap<const FToolableTimeline*, FDelegateHandle> DelegateHandles;
+	return DelegateHandles;
 }
 
 TSet<TWeakViewModelPtr<FChannelModel>> GetChannelModelsToKey(const FToolableTimeline& InTimeline)
@@ -97,10 +122,276 @@ TSet<TWeakViewModelPtr<FChannelModel>> GetChannelModelsToKey(const FToolableTime
 	return OutChannelModels;
 }
 
+void GatherChannelModelsToKeyFromViewModel(const FToolableTimeline& InTimeline
+	, const TViewModelPtr<FViewModel>& InViewModel
+	, TSet<TViewModelPtr<FChannelModel>>& InOutVisitedChannelModels
+	, TSet<TWeakViewModelPtr<FChannelModel>>& OutChannelModels)
+{
+	if (!InViewModel.IsValid())
+	{
+		return;
+	}
+
+	if (const FChannelModel* const ChannelModel = InViewModel->CastThis<FChannelModel>())
+	{
+		AddChannelModelToKeyIfKeyable(InTimeline, InViewModel->CastThisShared<FChannelModel>(), InOutVisitedChannelModels, OutChannelModels);
+	}
+
+	if (const FChannelGroupModel* const ChannelGroup = InViewModel->CastThis<FChannelGroupModel>())
+	{
+		for (const TWeakViewModelPtr<FChannelModel>& WeakChannel : ChannelGroup->GetChannels())
+		{
+			AddChannelModelToKeyIfKeyable(InTimeline, WeakChannel.Pin(), InOutVisitedChannelModels, OutChannelModels);
+		}
+	}
+
+	// Some rows expose their keyable channels through top-level channel holders instead of
+	// regular outliner children, such as component property channels.
+	if (ITopLevelChannelHolderExtension* const TopLevelChannelHolder = InViewModel->CastThis<ITopLevelChannelHolderExtension>())
+	{
+		for (const TViewModelPtr<FChannelGroupModel>& TopLevelChannel : TopLevelChannelHolder->GetTopLevelChannels().IterateSubList<FChannelGroupModel>())
+		{
+			for (const TWeakViewModelPtr<FChannelModel>& WeakChannel : TopLevelChannel->GetChannels())
+			{
+				AddChannelModelToKeyIfKeyable(InTimeline, WeakChannel.Pin(), InOutVisitedChannelModels, OutChannelModels);
+			}
+		}
+	}
+
+	for (FViewModelListIterator ChildIt = InViewModel->GetChildren(EViewModelListType::Outliner); ChildIt; ++ChildIt)
+	{
+		if (const TViewModelPtr<IOutlinerExtension> ChildOutlinerItem = ChildIt->CastThisShared<IOutlinerExtension>())
+		{
+			GatherChannelModelsToKeyFromViewModel(InTimeline, ChildOutlinerItem, InOutVisitedChannelModels, OutChannelModels);
+		}
+	}
+}
+
+TSet<TWeakViewModelPtr<FChannelModel>> GetSelectedChannelModelsToKey(const FToolableTimeline& InTimeline)
+{
+	TSet<TWeakViewModelPtr<FChannelModel>> OutChannelModels;
+	TSet<TViewModelPtr<FChannelModel>> VisitedChannelModels;
+
+	const TSharedPtr<FSequencer> Sequencer = InTimeline.GetSequencer();
+	const TSharedPtr<FSequencerEditorViewModel> ViewModel = Sequencer.IsValid() ? Sequencer->GetViewModel() : nullptr;
+	const TSharedPtr<FSequencerSelection> Selection = ViewModel.IsValid() ? ViewModel->GetSelection() : nullptr;
+	if (!Selection.IsValid())
+	{
+		return OutChannelModels;
+	}
+
+	for (const TViewModelPtr<IOutlinerExtension>& SelectedOutlinerItem : Selection->Outliner)
+	{
+		GatherChannelModelsToKeyFromViewModel(InTimeline, SelectedOutlinerItem, VisitedChannelModels, OutChannelModels);
+	}
+
+	return OutChannelModels;
+}
+
+void GatherPinnedChannelModelsToKey(const FToolableTimeline& InTimeline
+	, const TViewModelPtr<FViewModel>& InViewModel
+	, TSet<TViewModelPtr<FChannelModel>>& InOutVisitedChannelModels
+	, TSet<TWeakViewModelPtr<FChannelModel>>& OutChannelModels)
+{
+	if (!InViewModel.IsValid())
+	{
+		return;
+	}
+
+	if (const IPinnableExtension* const PinnableExtension = InViewModel->CastThis<IPinnableExtension>())
+	{
+		if (PinnableExtension->IsPinned())
+		{
+			GatherChannelModelsToKeyFromViewModel(InTimeline, InViewModel, InOutVisitedChannelModels, OutChannelModels);
+			return;
+		}
+	}
+
+	for (FViewModelListIterator ChildIt = InViewModel->GetChildren(EViewModelListType::Outliner); ChildIt; ++ChildIt)
+	{
+		GatherPinnedChannelModelsToKey(InTimeline, *ChildIt, InOutVisitedChannelModels, OutChannelModels);
+	}
+}
+
+TSet<TWeakViewModelPtr<FChannelModel>> GetDisplayModeChannelModelsToKey(const FToolableTimeline& InTimeline
+	, const bool bInIncludeSelectedChannels)
+{
+	if (InTimeline.GetKeySelection().HasAnySelectedKeys())
+	{
+		return GetChannelModelsToKey(InTimeline);
+	}
+
+	switch (InTimeline.GetKeyDisplay())
+	{
+	case ETimelineKeyDisplay::All:
+		return InTimeline.GetChannelModels();
+
+	case ETimelineKeyDisplay::Selected:
+		return bInIncludeSelectedChannels
+			? GetSelectedChannelModelsToKey(InTimeline) : TSet<TWeakViewModelPtr<FChannelModel>>();
+
+	case ETimelineKeyDisplay::SelectedAndPinned:
+	{
+		TSet<TWeakViewModelPtr<FChannelModel>> OutChannelModels = bInIncludeSelectedChannels
+			? GetSelectedChannelModelsToKey(InTimeline) : TSet<TWeakViewModelPtr<FChannelModel>>();
+		// Selected and pinned sources can reach the same channel through different view-model paths.
+		// Seed the visited set with selected channels before gathering pinned channels to avoid duplicates.
+		TSet<TViewModelPtr<FChannelModel>> VisitedChannelModels;
+		for (const TWeakViewModelPtr<FChannelModel>& WeakChannelModel : OutChannelModels)
+		{
+			const TViewModelPtr<FChannelModel> ChannelModel = WeakChannelModel.Pin();
+			if (ChannelModel.IsValid())
+			{
+				VisitedChannelModels.Add(ChannelModel);
+			}
+		}
+
+		const TSharedPtr<FSequencer> Sequencer = InTimeline.GetSequencer();
+		const TSharedPtr<FSequencerEditorViewModel> RootViewModel = Sequencer.IsValid() ? Sequencer->GetViewModel() : nullptr;
+		if (RootViewModel.IsValid())
+		{
+			GatherPinnedChannelModelsToKey(InTimeline, RootViewModel->GetRootSequenceModel(), VisitedChannelModels, OutChannelModels);
+		}
+
+		return OutChannelModels;
+	}
+
+	default:
+		return TSet<TWeakViewModelPtr<FChannelModel>>();
+	}
+}
+
 bool HasSelectedActorsForAddKey()
 {
-	USelection* const ActorSelection = GEditor ? GEditor->GetSelectedActors() : nullptr;
-	return ActorSelection && ActorSelection->Num() > 0;
+	if (!GEditor)
+	{
+		return false;
+	}
+
+	USelection* const ActorSelection = GEditor->GetSelectedActors();
+	if (ActorSelection && ActorSelection->Num() > 0)
+	{
+		return true;
+	}
+
+	for (FSelectedEditableComponentIterator It(GEditor->GetSelectedEditableComponentIterator()); It; ++It)
+	{
+		if (Cast<USceneComponent>(*It))
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
+bool IsBoundObjectMatchForAddKey(UObject& SelectedObject, UObject& BoundObject)
+{
+	if (&SelectedObject == &BoundObject)
+	{
+		return true;
+	}
+
+	if (AActor* const SelectedActor = Cast<AActor>(&SelectedObject))
+	{
+		if (USceneComponent* const BoundSceneComponent = Cast<USceneComponent>(&BoundObject))
+		{
+			return BoundSceneComponent->GetOwner() == SelectedActor;
+		}
+	}
+
+	if (USceneComponent* const SelectedSceneComponent = Cast<USceneComponent>(&SelectedObject))
+	{
+		if (AActor* const BoundActor = Cast<AActor>(&BoundObject))
+		{
+			return SelectedSceneComponent->GetOwner() == BoundActor;
+		}
+	}
+
+	return false;
+}
+
+bool IsSelectedObjectUnboundForAddKey(const FToolableTimeline& InTimeline, UObject& InObject, const TArray<FGuid>& InSelectedSequencerObjectGuids)
+{
+	const TSharedPtr<FSequencer> Sequencer = InTimeline.GetSequencer();
+	if (!Sequencer.IsValid())
+	{
+		return false;
+	}
+
+	// Fast path: if Sequencer has no selected bound object guids, treat this as unbound.
+	// This avoids the expensive global FindCachedObjectId scan across all bindings.
+	if (InSelectedSequencerObjectGuids.IsEmpty())
+	{
+		return true;
+	}
+
+	for (const FGuid& SelectedSequencerObjectGuid : InSelectedSequencerObjectGuids)
+	{
+		for (const TWeakObjectPtr<>& WeakBoundObject : Sequencer->FindObjectsInCurrentSequence(SelectedSequencerObjectGuid))
+		{
+			if (UObject* const BoundObject = WeakBoundObject.Get())
+			{
+				if (IsBoundObjectMatchForAddKey(InObject, *BoundObject))
+				{
+					return false;
+				}
+			}
+		}
+	}
+
+	return true;
+}
+
+bool HasSelectedUnboundObjectsForAddKey(const FToolableTimeline& InTimeline)
+{
+	if (!GEditor)
+	{
+		return false;
+	}
+
+	TArray<FGuid> SelectedSequencerObjectGuids;
+	if (const TSharedPtr<FSequencer> Sequencer = InTimeline.GetSequencer())
+	{
+		Sequencer->GetSelectedObjects(SelectedSequencerObjectGuids);
+	}
+
+	// Determine whether the editor-selected object is already represented by the current
+	// sequencer selection without doing a broad object-id lookup across every binding.
+	USelection* const ActorSelection = GEditor->GetSelectedActors();
+	if (ActorSelection && ActorSelection->Num() > 0)
+	{
+		for (FSelectionIterator It(*ActorSelection); It; ++It)
+		{
+			if (AActor* const Actor = Cast<AActor>(*It))
+			{
+				if (IsSelectedObjectUnboundForAddKey(InTimeline, *Actor, SelectedSequencerObjectGuids))
+				{
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+
+	for (FSelectedEditableComponentIterator It(GEditor->GetSelectedEditableComponentIterator()); It; ++It)
+	{
+		if (USceneComponent* const SceneComponent = Cast<USceneComponent>(*It))
+		{
+			if (IsSelectedObjectUnboundForAddKey(InTimeline, *SceneComponent, SelectedSequencerObjectGuids))
+			{
+				return true;
+			}
+		}
+	}
+
+	return false;
+}
+
+bool ShouldKeySelectedActorsForDisplayMode(const FToolableTimeline& InTimeline)
+{
+	return !InTimeline.GetKeySelection().HasAnySelectedKeys()
+		&& InTimeline.GetKeyDisplay() != ETimelineKeyDisplay::All
+		&& HasSelectedActorsForAddKey();
 }
 
 bool IsValidFilteredInNode(const TViewModelPtr<IOutlinerExtension>& InNode)
@@ -135,6 +426,15 @@ void FToolableTimeline::Initialize()
 	if (const TSharedPtr<FSequencer> Sequencer = GetSequencer())
 	{
 		MovieSceneDataChangedDelegateHandle = Sequencer->OnMovieSceneDataChanged().AddSP(this, &FToolableTimeline::HandleMovieSceneDataChanged);
+
+		// Curve-editor key edits (e.g. middle-mouse insert) only broadcast OnChannelChangedWithTime,
+		// not OnMovieSceneDataChanged, so the Simple View renderer cache must also invalidate from here.
+		const FDelegateHandle ChannelChangedHandle = Sequencer->OnChannelChangedWithTime().AddLambda(
+			[this](const TArray<FFrameNumber>&, const FMovieSceneChannelMetaData*, UMovieSceneSection*)
+			{
+				TimeSliderController->InvalidateKeyRendererCache();
+			});
+		GetChannelChangedDelegateHandles().Add(this, ChannelChangedHandle);
 
 		FilterBarChangedDelegateHandle = Sequencer->GetFilterBar()->OnFiltersChanged().AddLambda([this]
 			(const ESequencerFilterChange InChangeType, const TSharedRef<FSequencerTrackFilter>& InFilter)
@@ -182,12 +482,24 @@ void FToolableTimeline::Shutdown()
 		PinStateChangedDelegateHandle.Reset();
 	}
 
+	TOptional<FDelegateHandle> ChannelChangedHandle;
+	if (FDelegateHandle* const StoredChannelChangedHandle = GetChannelChangedDelegateHandles().Find(this))
+	{
+		ChannelChangedHandle = *StoredChannelChangedHandle;
+		GetChannelChangedDelegateHandles().Remove(this);
+	}
+
 	if (const TSharedPtr<FSequencer> Sequencer = GetSequencer())
 	{
 		if (MovieSceneDataChangedDelegateHandle.IsValid())
 		{
 			Sequencer->OnMovieSceneDataChanged().Remove(MovieSceneDataChangedDelegateHandle);
 			MovieSceneDataChangedDelegateHandle.Reset();
+		}
+
+		if (ChannelChangedHandle.IsSet())
+		{
+			Sequencer->OnChannelChangedWithTime().Remove(ChannelChangedHandle.GetValue());
 		}
 
 		if (FilterBarChangedDelegateHandle.IsValid())
@@ -998,41 +1310,32 @@ bool FToolableTimeline::HasToolRangeKeys() const
 
 void FToolableTimeline::SetKey()
 {
-	static const FText TransactionText = LOCTEXT("SetKey_Transaction", "Set Key");
-
 	const TSharedPtr<FSequencer> Sequencer = GetSequencer();
 	if (!Sequencer.IsValid() || Sequencer->IsReadOnly())
 	{
 		return;
 	}
 
-	const TSharedPtr<FSequencerEditorViewModel> ViewModel = Sequencer->GetViewModel();
-	const TSharedPtr<FSequencerSelection> Selection = ViewModel ? ViewModel->GetSelection() : nullptr;
-	if (Selection.IsValid() && Selection->Outliner.Num() > 0)
+	// S/Enter should key the channels currently exposed by Simple View first. This lets
+	// selected camera component properties key directly instead of being preempted by the
+	// selected-actor transform fallback.
+	const TSet<TWeakViewModelPtr<FChannelModel>> ChannelModels = GetDisplayModeChannelModelsToKey(*this, true);
+	if (KeyHelperUtils::HasKeyableChannelModels(ChannelModels))
 	{
-		const FScopedTransaction Transaction(TransactionText);
+		const FScopedTransaction Transaction(LOCTEXT("SetKey_Transaction", "Set Key"));
 
 		const FFrameNumber KeyTime = Sequencer->GetLocalTime().Time.FrameNumber;
-		FAddKeyOperation::FromNodes(Selection->Outliner.GetSelected()).Commit(KeyTime, *Sequencer);
-
+		FAddKeyOperation::FromChannelModels(ChannelModels).Commit(KeyTime, *Sequencer);
 		return;
 	}
 
-	if (HasSelectedActorsForAddKey())
+	// If Simple View has no keyable channels yet, fall back to the legacy selected-object
+	// transform keying path so unbound editor selections can still be auto-added and keyed.
+	const bool bCanKeySelectedActors = ShouldKeySelectedActorsForDisplayMode(*this);
+	if (bCanKeySelectedActors)
 	{
-		return;
+		Sequencer->AddTransformKeysForSelectedObjectsInternal(EMovieSceneTransformChannel::All);
 	}
-
-	const TSet<TWeakViewModelPtr<FChannelModel>> ChannelModels = GetChannelModelsToKey(*this);
-	if (ChannelModels.IsEmpty())
-	{
-		return;
-	}
-
-	const FScopedTransaction Transaction(TransactionText);
-
-	const FFrameNumber KeyTime = Sequencer->GetLocalTime().Time.FrameNumber;
-	FAddKeyOperation::FromChannelModels(ChannelModels).Commit(KeyTime, *Sequencer);
 }
 
 bool FToolableTimeline::CanSetKey() const
@@ -1043,19 +1346,13 @@ bool FToolableTimeline::CanSetKey() const
 		return false;
 	}
 
-	const TSharedPtr<FSequencerEditorViewModel> ViewModel = Sequencer->GetViewModel();
-	const TSharedPtr<FSequencerSelection> Selection = ViewModel ? ViewModel->GetSelection() : nullptr;
-	if (Selection.IsValid() && Selection->Outliner.Num() > 0)
+	if (KeyHelperUtils::HasKeyableChannelModels(GetDisplayModeChannelModelsToKey(*this, true)))
 	{
 		return true;
 	}
 
-	if (HasSelectedActorsForAddKey())
-	{
-		return false;
-	}
-
-	return KeyHelperUtils::HasKeyableChannelModels(GetChannelModelsToKey(*this));
+	return ShouldKeySelectedActorsForDisplayMode(*this)
+		&& Sequencer->CanAddTransformKeysForSelectedObjectsInternal(EMovieSceneTransformChannel::All);
 }
 
 void FToolableTimeline::SetTransformKey(const EMovieSceneTransformChannel InChannel)
@@ -1066,44 +1363,53 @@ void FToolableTimeline::SetTransformKey(const EMovieSceneTransformChannel InChan
 		return;
 	}
 
-	if (HasSelectedActorsForAddKey())
+	const bool bCanKeySelectedActors = ShouldKeySelectedActorsForDisplayMode(*this);
+	const bool bUseSelectedActorKeyingPath = bCanKeySelectedActors
+		&& (GetKeyDisplay() == ETimelineKeyDisplay::Selected || HasSelectedUnboundObjectsForAddKey(*this));
+
+	if (bUseSelectedActorKeyingPath)
 	{
 		Sequencer->AddTransformKeysForSelectedObjectsInternal(InChannel);
 		return;
 	}
 
-	const TSet<TWeakViewModelPtr<FChannelModel>> KeyableChannelModels = GetChannelModelsToKey(*this);
-	if (KeyableChannelModels.IsEmpty())
+	const TSet<TWeakViewModelPtr<FChannelModel>> ChannelModels = GetDisplayModeChannelModelsToKey(*this, !bUseSelectedActorKeyingPath);
+	if (!ChannelModels.IsEmpty())
 	{
-		return;
-	}
+		const TSet<TWeakViewModelPtr<FChannelModel>> TransformChannelModels = KeyHelperUtils::GetTransformChannelModels(ChannelModels, InChannel);
+		const TSet<FGuid> TargetObjectBindingGuids = TransformChannelModels.IsEmpty()
+			? ToolableTimelineClipboard::GetObjectBindingGuidsFromChannelModels(ChannelModels) : TSet<FGuid>();
 
-	const TSet<TWeakViewModelPtr<FChannelModel>> TransformChannelModels = KeyHelperUtils::GetTransformChannelModels(KeyableChannelModels, InChannel);
-
-	const FScopedTransaction Transaction(LOCTEXT("SetTransformKey_Transaction", "Set Transform Key"));
-
-	if (!TransformChannelModels.IsEmpty())
-	{
-		const FFrameNumber KeyTime = Sequencer->GetLocalTime().Time.FrameNumber;
-		FAddKeyOperation::FromChannelModels(TransformChannelModels).Commit(KeyTime, *Sequencer);
-		return;
-	}
-
-	const TSet<FGuid> TargetObjectBindingGuids = ToolableTimelineClipboard::GetObjectBindingGuidsFromChannelModels(KeyableChannelModels);
-	if (TargetObjectBindingGuids.IsEmpty())
-	{
-		return;
-	}
-
-	for (const FGuid& ObjectBindingGuid : TargetObjectBindingGuids)
-	{
-		for (const TWeakObjectPtr<> WeakObject : Sequencer->FindObjectsInCurrentSequence(ObjectBindingGuid))
+		if (!TransformChannelModels.IsEmpty() || !TargetObjectBindingGuids.IsEmpty())
 		{
-			if (UObject* const Object = WeakObject.Get())
+			const FScopedTransaction Transaction(LOCTEXT("SetTransformKey_Transaction", "Set Transform Key"));
+
+			if (!TransformChannelModels.IsEmpty())
 			{
-				MovieSceneToolHelpers::AddTransformKeysForObject(Object, InChannel);
+				const FFrameNumber KeyTime = Sequencer->GetLocalTime().Time.FrameNumber;
+				FAddKeyOperation::FromChannelModels(TransformChannelModels).Commit(KeyTime, *Sequencer);
+			}
+			else
+			{
+				for (const FGuid& ObjectBindingGuid : TargetObjectBindingGuids)
+				{
+					for (const TWeakObjectPtr<>& WeakObject : Sequencer->FindObjectsInCurrentSequence(ObjectBindingGuid))
+					{
+						if (UObject* const Object = WeakObject.Get())
+						{
+							MovieSceneToolHelpers::AddTransformKeysForObject(Object, InChannel);
+						}
+					}
+				}
 			}
 		}
+
+		return;
+	}
+
+	if (bCanKeySelectedActors)
+	{
+		Sequencer->AddTransformKeysForSelectedObjectsInternal(InChannel);
 	}
 }
 
@@ -1115,19 +1421,26 @@ bool FToolableTimeline::CanSetTransformKey(const EMovieSceneTransformChannel InC
 		return false;
 	}
 
-	if (HasSelectedActorsForAddKey())
+	const bool bCanKeySelectedActors = ShouldKeySelectedActorsForDisplayMode(*this);
+	const bool bUseSelectedActorKeyingPath = bCanKeySelectedActors
+		&& (GetKeyDisplay() == ETimelineKeyDisplay::Selected || HasSelectedUnboundObjectsForAddKey(*this));
+	const bool bCanAddSelectedActorTransformKey = bCanKeySelectedActors
+		&& Sequencer->CanAddTransformKeysForSelectedObjectsInternal(InChannel);
+
+	if (bUseSelectedActorKeyingPath && bCanAddSelectedActorTransformKey)
 	{
-		return Sequencer->CanAddTransformKeysForSelectedObjectsInternal(InChannel);
+		return true;
 	}
 
-	const TSet<TWeakViewModelPtr<FChannelModel>> KeyableChannelModels = GetChannelModelsToKey(*this);
+	const TSet<TWeakViewModelPtr<FChannelModel>> KeyableChannelModels = GetDisplayModeChannelModelsToKey(*this, !bUseSelectedActorKeyingPath);
 	const TSet<TWeakViewModelPtr<FChannelModel>> TransformChannelModels = KeyHelperUtils::GetTransformChannelModels(KeyableChannelModels, InChannel);
 	if (KeyHelperUtils::HasKeyableChannelModels(TransformChannelModels))
 	{
 		return true;
 	}
 
-	return !ToolableTimelineClipboard::GetObjectBindingGuidsFromChannelModels(KeyableChannelModels).IsEmpty();
+	const TSet<FGuid> ObjectBindingGuids = ToolableTimelineClipboard::GetObjectBindingGuidsFromChannelModels(KeyableChannelModels);
+	return !ObjectBindingGuids.IsEmpty() || bCanAddSelectedActorTransformKey;
 }
 
 void FToolableTimeline::DeleteTransformKey(const EMovieSceneTransformChannel InChannel)

@@ -329,6 +329,13 @@ UFractureToolVoronoiCutterBase::UFractureToolVoronoiCutterBase(const FObjectInit
 		FColor DesatRandomColor = FLinearColor::MakeFromHSV8(Hue, 190, 255).ToFColor(true);
 		Colors.Add(DesatRandomColor);
 	}
+
+	// Hotfix: make sure to cancel background task if the tool is still open when closing the editor
+	FCoreDelegates::OnEnginePreExit.AddWeakLambda(this, [this]()
+		{
+			UE::Fracture::CancelBackgroundTask<FVoronoiCellsOp>(ComputeCells);
+			UE::Fracture::CancelBackgroundTask<FCellNoisePreviewOp>(ComputeNoisePreview);
+		});
 }
 
 void UFractureToolVoronoiCutterBase::OnTick(float DeltaTime)

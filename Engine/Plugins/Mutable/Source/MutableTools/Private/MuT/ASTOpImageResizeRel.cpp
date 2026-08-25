@@ -11,6 +11,7 @@
 #include "MuT/ASTOpSwitch.h"
 #include "MuT/ASTOpImagePatch.h"
 #include "MuT/ASTOpImagePixelFormat.h"
+#include "MuT/ASTOpImageConform.h"
 #include "MuT/ASTOpImageLayer.h"
 #include "MuT/ASTOpImageLayerColor.h"
 #include "MuT/ASTOpImageRasterMesh.h"
@@ -193,7 +194,7 @@ namespace UE::Mutable::Private
 				if (SourceDesc.m_size[0] > 0 && SourceDesc.m_size[1] > 0)
 				{
 					*OutBlockX = int32(*OutBlockX * Factor[0]);
-					*OutBlockY = int32(*OutBlockX * Factor[1]);
+					*OutBlockY = int32(*OutBlockY * Factor[1]);
 				}
 				else
 				{
@@ -249,6 +250,22 @@ namespace UE::Mutable::Private
 			Result = NewOp;
 			break;
 		}
+		case EOpType::IM_CONFORM:
+		{
+			// The optimization can only be placed if we know the size.
+			// TODO: implement the sinker visitor optimization.
+			Ptr<ASTOpImageConform> NewOp = UE::Mutable::Private::Clone<ASTOpImageConform>(SourceAt.get());
+
+			if (NewOp->ConformDescriptor.m_size != FImageSize(0,0))
+			{
+				FImageSize ConformSize = NewOp->ConformDescriptor.m_size;
+				NewOp->ConformDescriptor.m_size = FImageSize(int16(ConformSize.X * Factor[0]), int16(ConformSize.Y * Factor[1]));
+
+				Result = NewOp;
+			}
+			break;
+		}
+
 
 		default:
 			break;

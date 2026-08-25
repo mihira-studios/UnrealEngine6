@@ -3445,7 +3445,7 @@ void FMutableCodeTreeElement::GenerateLabelText()
 	case UE::Mutable::Private::EOpType::ME_SKELETALMESH_BREAK:
 	{
 		UE::Mutable::Private::FOperation::MeshSkeletalMeshBreakArgs Args = Program.GetOpArgs<UE::Mutable::Private::FOperation::MeshSkeletalMeshBreakArgs>(MutableOperation);
-		OpName += FString::Printf( TEXT(" LOD %d Section %d Flags %d"), Args.LOD, Args.Section, Args.Flags );
+		OpName += FString::Printf( TEXT("BaseLOD %d BaseSection %d LODBias %d Flags %d"), Args.BaseLOD, Args.BaseSection, Args.LODBias, Args.Flags );
 		break;
 	}
 
@@ -3464,6 +3464,17 @@ void FMutableCodeTreeElement::GenerateLabelText()
 		OpName += StringCast<TCHAR>(UE::Mutable::Private::TypeInfo::s_imageFormatName[int32(Args.format)]).Get();
 		OpName += TEXT(" or ");
 		OpName += StringCast<TCHAR>(UE::Mutable::Private::TypeInfo::s_imageFormatName[int32(Args.formatIfAlpha)]).Get();
+		break;
+	}
+
+	case UE::Mutable::Private::EOpType::IM_CONFORM:
+	{
+		UE::Mutable::Private::FOperation::ImageConformArgs Args = Program.GetOpArgs<UE::Mutable::Private::FOperation::ImageConformArgs>(MutableOperation);
+		OpName += FString::Printf(TEXT(" format: %s or %s - size: %dx%d - lods: %d"), 
+				StringCast<TCHAR>(UE::Mutable::Private::TypeInfo::s_imageFormatName[int32(Args.ConformDescriptor.m_format)]).Get(),
+				StringCast<TCHAR>(UE::Mutable::Private::TypeInfo::s_imageFormatName[int32(Args.ConformDescriptor.FormatIfAlpha)]).Get(),
+				(int32)Args.ConformDescriptor.m_size.X, (int32)Args.ConformDescriptor.m_size.Y,
+				(int32)Args.ConformDescriptor.m_lods); 
 		break;
 	}
 

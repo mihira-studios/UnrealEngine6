@@ -9,10 +9,13 @@
 #include "DetailCategoryBuilder.h"
 #include "DetailLayoutBuilder.h"
 #include "DetailWidgetRow.h"
+#include "IDetailsView.h"
 #include "PropertyHandle.h"
 #include "Algo/AnyOf.h"
 
 #define LOCTEXT_NAMESPACE "PCGGraphDetails"
+
+const FName FPCGGraphDetails::DiffViewIdentifier(TEXT("PCGGraphDiffView"));
 
 TSharedRef<IDetailCustomization> FPCGGraphDetails::MakeInstance()
 {
@@ -52,7 +55,13 @@ void FPCGGraphDetails::CustomizeDetails(IDetailLayoutBuilder& DetailBuilder)
 		PCGEditorWeakPtr = PCGEditorGraph ? PCGEditorGraph->GetEditor() : nullptr;
 	}
 
-	if (PCGEditorWeakPtr.IsValid())
+	// In a diff context the host details view sets this identifier — the editor-action buttons below
+	// (Open Graph Parameters, Run Determinism Test) target the live editor session and are meaningless
+	// while inspecting a saved revision, so suppress them.
+	const TSharedPtr<IDetailsView> HostView = DetailBuilder.GetDetailsViewSharedPtr();
+	const bool bSuppressEditorActions = HostView.IsValid() && HostView->GetIdentifier() == FPCGGraphDetails::DiffViewIdentifier;
+
+	if (PCGEditorWeakPtr.IsValid() && !bSuppressEditorActions)
 	{
 		// UE_DEPRECATED(5.6, "Added for familiarity and convenience to the Graph Parameters panel moving.")
 		// Add an "Open Graph Parameters" button if the source editor tab is not already visible.

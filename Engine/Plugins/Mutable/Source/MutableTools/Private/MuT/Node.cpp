@@ -22,6 +22,7 @@
 #include "MuT/NodeImageTable.h"
 #include "MuT/NodeImageObjectParameter.h"
 #include "MuT/NodeImageFormat.h"
+#include "MuT/NodeImageConform.h"
 #include "MuT/NodeImageBinarise.h"
 #include "MuT/NodeImageConditional.h"
 #include "MuT/NodeImageFromMaterialParameter.h"
@@ -205,6 +206,7 @@ namespace UE::Mutable::Private
 	FNodeType NodeImageConstant::StaticType = FNodeType(Node::EType::ImageConstant, NodeImage::GetStaticType());
 	FNodeType NodeImageTable::StaticType = FNodeType(Node::EType::ImageTable, NodeImage::GetStaticType());
 	FNodeType NodeImageFormat::StaticType = FNodeType(Node::EType::ImageFormat, NodeImage::GetStaticType());
+	FNodeType NodeImageConform::StaticType = FNodeType(Node::EType::ImageConform, NodeImage::GetStaticType());
 	FNodeType NodeImageBinarise::StaticType = FNodeType(Node::EType::ImageBinarise, NodeImage::GetStaticType());
 	FNodeType NodeImageConditional::StaticType = FNodeType(Node::EType::ImageConditional, NodeImage::GetStaticType());
 	FNodeType NodeImageInterpolate::StaticType = FNodeType(Node::EType::ImageInterpolate, NodeImage::GetStaticType());

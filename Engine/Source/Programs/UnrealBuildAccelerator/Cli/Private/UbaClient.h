@@ -74,21 +74,23 @@ namespace uba
 				return false;
 
 			m_loopDone.Create(EventResetType_Manual);
-			m_loop.Start([this]()
-				{
-					u32 timeoutMs = 0;
-					while (!m_loopDone.IsSet(timeoutMs))
+			if (sessionClient)
+			{
+				m_loop.Start([this]()
 					{
-						timeoutMs = 1000;
-						u32 desiredConnections = sessionClient->GetDesiredConnectionCount();
-						if (desiredConnections <= networkClient->GetConnectionCount())
-							continue;
-						networkClient->Connect(*networkBackend, m_host.c_str(), m_port);
-						timeoutMs = 0;
-					}
-					return 0;
-				}, TC("UbaClLoop"));
-
+						u32 timeoutMs = 0;
+						while (!m_loopDone.IsSet(timeoutMs))
+						{
+							timeoutMs = 1000;
+							u32 desiredConnections = sessionClient->GetDesiredConnectionCount();
+							if (desiredConnections <= networkClient->GetConnectionCount())
+								continue;
+							networkClient->Connect(*networkBackend, m_host.c_str(), m_port);
+							timeoutMs = 0;
+						}
+						return 0;
+					}, TC("UbaClLoop"));
+			}
 			return true;
 		}
 

@@ -1353,6 +1353,10 @@ public:
 	bool IsUpdatingSequencerSelection() const { return bUpdatingSequencerSelection; }
 
 private:
+	/** Unbind from the delegates of the given settings object. */
+	void UnbindFromSequencerSettingsDelegates(USequencerSettings* InSettings);
+	/** Setup delegate bindings to the given settings object. */
+	void BindToSequencerSettingsDelegates(USequencerSettings* InSettings);
 
 	/** Update the time bases for the current movie scene */
 	void UpdateTimeBases();

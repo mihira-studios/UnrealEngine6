@@ -729,6 +729,7 @@ namespace uba
 			{
 				bool* values = &m_config.showProgress;
 				values[m_buttonSelected] = !values[m_buttonSelected];
+				SaveSettings();
 
 				PaintContext* context = m_backend.CreateContext(m_clientWidth, m_clientHeight);
 				HitTestResult res;
@@ -820,10 +821,17 @@ namespace uba
 			return true;
 		}
 
+		void SaveSettings()
+		{
+			m_config.Save(m_logger);
+			m_settingsDirty = false;
+		}
+
 		VisualizerCanvasView* m_view;
 		Event m_listenTimeout;
 		Atomic<bool> m_listenDone;
 		Thread m_listenThread;
+		bool m_settingsDirty = false;
 	};
 }
 
@@ -943,12 +951,16 @@ uba::VisualizerMac* g_visualizerMac = nullptr;
 	{
 		float newValue = _visualizer->m_config.horizontalScaleValue + float(event.scrollingDeltaX*0.001);
 		_visualizer->m_config.horizontalScaleValue = Max(newValue, 0.001f);
+		_visualizer->m_settingsDirty = true;
 		//_visualizer->m_zoomValue += float(event.scrollingDeltaX*0.001);
 	}
 	else
 	{
 		_visualizer->Scroll(float(event.scrollingDeltaX), float(event.scrollingDeltaY));
 	}
+
+	if (event.phase == NSEventPhaseEnded && _visualizer->m_settingsDirty)
+		_visualizer->SaveSettings();
 
 	[self setNeedsDisplay:YES];
 }
@@ -982,6 +994,7 @@ uba::VisualizerMac* g_visualizerMac = nullptr;
 
 	if (changed)
 	{
+		_visualizer->m_settingsDirty = true;
 		_visualizer->UpdateProcessFont();
 		_visualizer->DirtyBitmaps(true);
 		_visualizer->UpdateSelection();
@@ -989,7 +1002,11 @@ uba::VisualizerMac* g_visualizerMac = nullptr;
 	}
 
 	if (event.phase == NSEventPhaseEnded || event.phase == NSEventPhaseCancelled)
+	{
 		_magnifyAccum = 0.0;
+		if (_visualizer->m_settingsDirty)
+			_visualizer->SaveSettings();
+	}
 }
 
 - (NSMenu *)menuForEvent:(NSEvent *)event
@@ -1009,6 +1026,7 @@ uba::VisualizerMac* g_visualizerMac = nullptr;
 
 - (void)onMenuItem:(NSMenuItem*)sender {
 	_visualizer->MenuClicked(sender.tag);
+	_visualizer->SaveSettings();
 }
 
 - (void)onAction2:(id)sender {

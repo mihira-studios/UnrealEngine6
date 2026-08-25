@@ -421,6 +421,8 @@ void UMovieSceneAnimationSectionDecoration::ExtendEntityImpl(UMovieSceneEntitySy
 	OutImportedEntity->AddBuilder(
 		FEntityBuilder()
 		.AddTag(FMovieSceneTracksComponentTypes::Get()->Tags.AnimMixerPoseProducer)
+		// Mixer pose producers are routed/blended by the mixer (by target), not by hierarchical bias.
+		.AddTag(FBuiltInComponentTypes::Get()->Tags.IgnoreHierarchicalBias)
 		.Add(AnimMixerComponents->Target, Target)
 		.Add(AnimMixerComponents->Priority, MixerLayer ? MixerLayer->GetLayerIndex() : 0)
 		.Add(AnimMixerComponents->MixerLayer, MixerLayer)

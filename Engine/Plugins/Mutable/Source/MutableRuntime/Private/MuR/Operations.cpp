@@ -364,6 +364,13 @@ namespace UE::Mutable::Private
             break;
         }
 
+        case EOpType::IM_CONFORM:
+        {
+			FOperation::ImageConformArgs Args = program.GetOpArgs<FOperation::ImageConformArgs>(at);
+            f(Args.Source);
+            break;
+        }
+
         case EOpType::IM_MIPMAP:
         {
 			FOperation::ImageMipmapArgs args = program.GetOpArgs<FOperation::ImageMipmapArgs>(at);

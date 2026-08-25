@@ -1,66 +1,29 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 //
-// UbaStaticStubCore.cpp — freestanding C++ core for the static-detour
-// stub. Called from uba_detour_init (asm) after caller register state
-// is saved.
-//
-// PHASE 2b scope: walk envp for UBA_COMID, parse as "<uid>+<offset>"
-// (decimal uid, decimal offset), build /dev/shm/uba_<hex> path, open +
-// mmap the UBA session's shared memory. Store fd / pointer in stub
-// globals. Emit marker lines describing what happened.
-//
-// Later phases: SharedEvent futex protocol + Go syscall.Syscall6 hook.
-//
-// Constraints:
-//   - Freestanding. No libc. Raw SYSCALL only.
-//   - String literals forced into .text via STUB_STR so a single
-//     `objcopy -O binary --only-section=.text` captures everything.
-//   - Hex formatting exactly matches uba::ValueToString (byte-swapped,
-//     two chars per non-zero byte). The shm name UBA generates via
-//     GetMappingHandleName depends on that format — deviating breaks
-//     the attach.
+// Freestanding C++ core for the static-detour stub. Called from DetourInit (asm).
+// Constraints: no libc, raw SYSCALL only. String literals via STUB_STR so `objcopy -O binary --only-section=.text` captures them.
 
 #include <stddef.h>
 
-// First attempt at reusing UBA code in the stub. UbaBase.h is the smallest
-// shared header — primitive typedefs, platform macros, Guid. No TLS, no
-// allocations. If this compiles in freestanding context, we can layer in
-// heavier headers (UbaBinaryReaderWriter.h etc.) behind UBA_STUB_BUILD guards.
 #include "UbaBase.h"
 #include "UbaBinaryReaderWriter.h"
 #include "UbaDirectoryTable.h"
 #include "UbaEvent.h"
+#include "UbaFileMapping.h"
+#include "UbaLinuxRawSyscall.h"
 #include "UbaMemory.h"
 #include "UbaProcessStats.h"
 #include "UbaProtocol.h"
-// UbaDetoursFileMappingTable.h declares MappedFileTable + Rpc_CreateFileW and
-// friends. We compile its impl .cpp into the stub and call Rpc_CreateFileW
-// from the openat hook — the LD_PRELOAD and stub paths run the same code.
 #include "UbaDetoursFileMappingTable.h"
-using uba::u8;
-using uba::u16;
-using uba::u32;
-using uba::u64;
-using uba::s64;
+#include "PosixOS/UbaDetoursSharedPosix.h"
+#include "PosixOS/UbaDetoursRealPosix.h"
+using namespace uba;
 
-// Placement-new — pulled in via libstdc++'s <new>. Required for the
-// VariableMem<T> pattern that lets us construct non-trivially-constructible
-// globals (MemoryBlock, DirectoryTable) at a specific point in
-// uba_detour_core rather than via C++ static initialisers (we have no
-// _init / no dynamic linker).
 #include <new>
 
+typedef unsigned long uintptr_t;
 
-typedef unsigned long       uintptr_t;
-
-// Syscall numbers (SYS_openat = 257 etc.), open/mmap flags, FUTEX_WAIT,
-// PROT_*, MAP_FAILED and AT_FDCWD come from the real libc headers pulled
-// in via UbaBase.h -> UbaPlatform.h under UBA_STUB_BUILD.
-
-// Non-private futex ops — the system header only defines FUTEX_WAIT_PRIVATE
-// when linux/futex.h isn't present. UBA crosses process boundaries on these
-// words (server + stubbed child share the shm mapping), so we always use the
-// non-private (0/1) variants regardless of header availability.
+// Non-private futex: UBA crosses process boundaries (server + stubbed child share the shm mapping).
 #ifndef FUTEX_WAIT
 #define FUTEX_WAIT 0
 #endif
@@ -68,20 +31,32 @@ typedef unsigned long       uintptr_t;
 #define FUTEX_WAKE 1
 #endif
 
-#define PAGE_SIZE   0x1000
+#define PAGE_SIZE			0x1000
+#define UBA_COMM_MEM_SIZE	(64u * 1024u * 2u) // matches CommunicationMemSize in UbaProtocol.h
 
-// UBA communication mapping size (Linux). Must match
-// uba::CommunicationMemSize in UbaProtocol.h — 64*1024*2 on Linux.
-#define UBA_COMM_MEM_SIZE   (64u * 1024u * 2u)
+#define STUB_STR(name, lit) static const char name[] __attribute__((section(".text"), used)) = lit
 
-// --- text-section string literals (keeps .rodata empty) --------------------
-#define STUB_STR(name, lit) \
-    static const char name[] __attribute__((section(".text"), used)) = lit
+// Init-time chatter spams stderr across thousands of static-detoured invocations per build. Build.sh `-DUBA_STUB_VERBOSE=1` re-enables.
+#ifndef UBA_STUB_VERBOSE
+#define UBA_STUB_VERBOSE 0
+#endif
+#if UBA_STUB_VERBOSE
+#define STUB_INIT_LOG(buf, len) StubWrite(2, (buf), (len))
+#else
+// (void)sizeof so the args stay "used" — keeps -Werror=unused-variable happy.
+#define STUB_INIT_LOG(buf, len) ((void)sizeof((buf)), (void)sizeof((len)))
+#endif
 
 STUB_STR(s_envPrefix,    "UBA_COMID=");
 STUB_STR(s_envLogPrefix, "UBA_LOGFILE=");
 STUB_STR(s_envCwdPrefix, "UBA_CWD=");
-STUB_STR(s_shmPrefix,    "/dev/shm/uba_");
+STUB_STR(s_envRemotePrefix, "UBA_REMOTE=");
+STUB_STR(s_envFileMapDirPrefix, "UBA_FILE_MAPPING_DIR=");
+STUB_STR(s_envMemfdPrefix, "UBA_FILE_MAPPING_MEMFD=");
+
+// Backing the stub attaches through, matching the host. FmBackingDir/FmUseMemfd read these (stub getenv()
+// is a nullptr stub); set by the envp scan before the first FileMapping_MapFromHost.
+namespace uba { const char* g_ubaFileMappingDir = nullptr; bool g_ubaUseMemfd = false; }
 STUB_STR(s_msgNoEnv,    "[uba_stub] no UBA_COMID; pass-through\n");
 STUB_STR(s_msgBadVal,   "[uba_stub] UBA_COMID malformed (expected <uid>+<offset>)\n");
 STUB_STR(s_msgOpenFail, "[uba_stub] shm openat failed\n");
@@ -101,465 +76,326 @@ STUB_STR(s_msgInitTimeout, "[uba_stub] Init response timeout\n");
 STUB_STR(s_logPayload,     "Hello from UbaStaticStub");
 STUB_STR(s_nl,           "\n");
 
-// --- Syscall6 address baked by UbaStaticPatcher ---------------------------
-//
-// The patcher locates internal/runtime/syscall.Syscall6 in the target's
-// symbol table and rewrites the first word here with its absolute virtual
-// address. The second word is a magic guard that disambiguates the real
-// variable from incidental occurrences of the sentinel in compiled code
-// (e.g. comparison immediates generated by `if (g_syscall6Addr == ...)`).
-//
-// Layout at this symbol:
-//   +0  u64 addr      (init to 0xDEADBEEFC0FFEE00, patched to real VA)
-//   +8  u64 guard     (constant 0xFEEDFACE12345678, never rewritten)
-//
-// Patcher search pattern: both bytes together (16 bytes). That pattern
-// is unique in the blob.
-//
-// Volatile so the compiler doesn't constant-fold references into loads.
-struct UbaStubSyscall6Slot {
-    volatile u64 addr;
-    volatile u64 guard;
-};
+// Patcher bake slots: looks up the target symbol's VA and rewrites .addr.
+// Each {sentinel, guard} pair is searched as 16 bytes — unique pattern in the blob.
+// volatile prevents the compiler constant-folding references back into immediates.
+
+struct UbaStubSyscall6Slot { volatile u64 addr; volatile u64 guard; };
 static UbaStubSyscall6Slot g_syscall6 = { 0xDEADBEEFC0FFEE00ULL, 0xFEEDFACE12345678ULL };
 #define g_syscall6Addr (g_syscall6.addr)
 
-// Second bake slot — runtime.exit.abi0. Go's runtime issues the final
-// SYS_exit_group via an inline `syscall` in this function, bypassing
-// internal/runtime/syscall.Syscall6. Hooking it gives the stub a choke
-// point to send MessageType_Exit before the kernel terminates us.
-// Same sentinel+guard pattern as Syscall6 so the patcher's unique search
-// works. Untouched if the target has no runtime.exit.abi0 symbol.
-struct UbaStubExitSlot {
-    volatile u64 addr;
-    volatile u64 guard;
-};
+// runtime.exit.abi0 issues SYS_exit_group inline (bypasses Syscall6). Choke point so we can send MessageType_Exit first.
+struct UbaStubExitSlot { volatile u64 addr; volatile u64 guard; };
 static UbaStubExitSlot g_runtimeExit = { 0xDEADBEEFEEEEE500ULL, 0xCAFEBABE87654321ULL };
 #define g_runtimeExitAddr (g_runtimeExit.addr)
 
-// --- raw syscall wrappers --------------------------------------------------
-static inline s64 raw_syscall0(s64 num)
+// vfork redirected to plain SYS_fork (CoW) so child doesn't share parent pages.
+struct UbaStubVforkSlot { volatile u64 addr; volatile u64 guard; };
+static UbaStubVforkSlot g_vforkSyscall = { 0xDEADBEEF7AC0FFEEULL, 0xBADCAFE0BADCAFE1ULL };
+#define g_vforkSyscallAddr (g_vforkSyscall.addr)
+#define g_vforkSyscallSentinel (0xDEADBEEF7AC0FFEEULL)
+
+// RawSyscall0/1/3/6 live in UbaLinuxRawSyscall.h (cross-arch via RawSyscallDirect).
+
+static void StubWrite(int fd, const char* s, size_t n)
 {
-    s64 r;
-    __asm__ volatile("syscall" : "=a"(r) : "0"(num) : "rcx", "r11", "memory");
-    return r;
+	RawSyscall3(SYS_write, (s64)fd, (s64)s, (s64)n);
 }
 
-static inline s64 raw_syscall1(s64 num, s64 a)
+// Routes to UBA_LOGFILE if set, drops otherwise. Use for per-syscall traces. Errors still go to stderr via StubWrite(2, ...).
+static void StubDbgWrite(const char* s, size_t n)
 {
-    s64 r;
-    __asm__ volatile("syscall" : "=a"(r) : "0"(num), "D"(a) : "rcx", "r11", "memory");
-    return r;
+	if ((int)g_debugFile < 0) return;
+	RawSyscall3(SYS_write, (s64)g_debugFile, (s64)s, (s64)n);
 }
 
-static inline s64 raw_syscall3(s64 num, s64 a, s64 b, s64 c)
-{
-    s64 r;
-    __asm__ volatile("syscall" : "=a"(r) : "0"(num), "D"(a), "S"(b), "d"(c) : "rcx", "r11", "memory");
-    return r;
-}
-
-static inline s64 raw_syscall6(s64 num, s64 a, s64 b, s64 c, s64 d, s64 e, s64 f)
-{
-    s64 r;
-    register s64 r10 __asm__("r10") = d;
-    register s64 r8  __asm__("r8")  = e;
-    register s64 r9  __asm__("r9")  = f;
-    __asm__ volatile(
-        "syscall"
-        : "=a"(r)
-        : "0"(num), "D"(a), "S"(b), "d"(c), "r"(r10), "r"(r8), "r"(r9)
-        : "rcx", "r11", "memory"
-    );
-    return r;
-}
-
-static void stub_write(int fd, const char* s, size_t n)
-{
-    raw_syscall3(SYS_write, (s64)fd, (s64)s, (s64)n);
-}
-
-// Freestanding replacements for the libc primitives clang may lower
-// to, even in -ffreestanding mode. Marked extern "C" so the compiler
-// can emit a call to `memcpy`/`memset`/`memmove` directly. Naive byte
-// loops are fine for the stub's small buffer sizes; correctness wins
-// over speed.
+// Freestanding replacements: clang lowers to memcpy/memset/etc. even in -ffreestanding.
 extern "C" void* memcpy(void* dst, const void* src, size_t n)
 {
-    u8* d = (u8*)dst; const u8* s = (const u8*)src;
-    for (size_t i = 0; i < n; ++i) d[i] = s[i];
-    return dst;
+	u8* d = (u8*)dst; const u8* s = (const u8*)src;
+	for (size_t i = 0; i < n; ++i) d[i] = s[i];
+	return dst;
 }
 extern "C" void* memset(void* dst, int c, size_t n)
 {
-    u8* d = (u8*)dst;
-    for (size_t i = 0; i < n; ++i) d[i] = (u8)c;
-    return dst;
+	u8* d = (u8*)dst;
+	for (size_t i = 0; i < n; ++i) d[i] = (u8)c;
+	return dst;
 }
 extern "C" void* memmove(void* dst, const void* src, size_t n)
 {
-    u8* d = (u8*)dst; const u8* s = (const u8*)src;
-    if (d < s)
-        for (size_t i = 0; i < n; ++i) d[i] = s[i];
-    else
-        for (size_t i = n; i-- > 0; ) d[i] = s[i];
-    return dst;
+	u8* d = (u8*)dst; const u8* s = (const u8*)src;
+	if (d < s) for (size_t i = 0; i < n; ++i) d[i] = s[i];
+	else       for (size_t i = n; i-- > 0; ) d[i] = s[i];
+	return dst;
 }
 extern "C" int memcmp(const void* a, const void* b, size_t n)
 {
-    const u8* x = (const u8*)a; const u8* y = (const u8*)b;
-    for (size_t i = 0; i < n; ++i) { if (x[i] != y[i]) return x[i] - y[i]; }
-    return 0;
+	const u8* x = (const u8*)a; const u8* y = (const u8*)b;
+	for (size_t i = 0; i < n; ++i) { if (x[i] != y[i]) return x[i] - y[i]; }
+	return 0;
 }
 extern "C" size_t strlen(const char* s)
 {
-    const char* p = s;
-    while (*p) ++p;
-    return (size_t)(p - s);
+	const char* p = s;
+	while (*p) ++p;
+	return (size_t)(p - s);
 }
-// Freestanding str* helpers. Signatures match the symbol table entries glibc
-// emits (char* variants), not the const char* C++-overload inlines in
-// <string.h>. We skip the <string.h> declarations by defining our own with
-// __asm__ name mapping to bypass the overload set.
+// __asm__("name") bypasses glibc's <string.h> const-char C++ overload inlines so we map to the char* symbol-table entries.
 extern "C" char* __stub_strchr(const char* s, int c) __asm__("strchr");
 extern "C" char* __stub_strchr(const char* s, int c)
 {
-    for (; *s; ++s) if (*s == (char)c) return (char*)s;
-    return (c == 0) ? (char*)s : nullptr;
+	for (; *s; ++s) if (*s == (char)c) return (char*)s;
+	return (c == 0) ? (char*)s : nullptr;
 }
 extern "C" char* __stub_strrchr(const char* s, int c) __asm__("strrchr");
 extern "C" char* __stub_strrchr(const char* s, int c)
 {
-    const char* last = nullptr;
-    for (; *s; ++s) if (*s == (char)c) last = s;
-    if (c == 0) return (char*)s;
-    return (char*)last;
+	const char* last = nullptr;
+	for (; *s; ++s) if (*s == (char)c) last = s;
+	if (c == 0) return (char*)s;
+	return (char*)last;
 }
 extern "C" int strcmp(const char* a, const char* b)
 {
-    while (*a && *a == *b) { ++a; ++b; }
-    return (unsigned char)*a - (unsigned char)*b;
+	while (*a && *a == *b) { ++a; ++b; }
+	return (unsigned char)*a - (unsigned char)*b;
 }
 extern "C" char* __stub_strstr(const char* h, const char* n) __asm__("strstr");
 extern "C" char* __stub_strstr(const char* h, const char* n)
 {
-    if (!*n) return (char*)h;
-    for (; *h; ++h)
-    {
-        const char* hh = h; const char* nn = n;
-        while (*hh && *nn && *hh == *nn) { ++hh; ++nn; }
-        if (!*nn) return (char*)h;
-    }
-    return nullptr;
+	if (!*n) return (char*)h;
+	for (; *h; ++h)
+	{
+		const char* hh = h; const char* nn = n;
+		while (*hh && *nn && *hh == *nn) { ++hh; ++nn; }
+		if (!*nn) return (char*)h;
+	}
+	return nullptr;
 }
 
-// Stubs for the UbaMemory.cpp fallback path that would fire if MemoryBlock
-// were ever used without Init() (reserveSize == 0 → Allocate bounces to
-// aligned_alloc, Free bounces to aligned_free). The stub always constructs
-// MemoryBlock with a reserve size, so these should never be reached — but
-// they must resolve at link time. If they ever fire at runtime we abort.
-//
-// stub_not_reached: shared "dead-path" abort helper. Library/CRT stubs that
-// resolve link-time references on dead paths route through here so that
-// unexpected runtime entry produces a visible error (and a non-zero exit
-// code) instead of silent malfunction. Inline-attribute makes the call
-// site cheap; the body deliberately doesn't return.
+// Forward decl — flushes open write fds before abort so we don't leave InvalidValue placeholders on the host.
+static void StubFlushHandlesAtExit(const char* reason);
+
 __attribute__((noreturn, noinline))
-static void stub_not_reached(const char* what, size_t whatLen)
+static void StubNotReached(const char* what, size_t whatLen)
 {
-    static const char pre[] __attribute__((section(".text"))) = "[uba_stub] not-reached: ";
-    static const char nl[]  __attribute__((section(".text"))) = "\n";
-    stub_write(2, pre, sizeof(pre) - 1);
-    stub_write(2, what, whatLen);
-    stub_write(2, nl, 1);
-    raw_syscall1(231 /* SYS_exit_group */, 1);
-    __builtin_unreachable();
+	static const char pre[] __attribute__((section(".text"))) = "[uba_stub] not-reached: ";
+	static const char nl[]  __attribute__((section(".text"))) = "\n";
+	StubWrite(2, pre, sizeof(pre) - 1);
+	StubWrite(2, what, whatLen);
+	StubWrite(2, nl, 1);
+	StubFlushHandlesAtExit("StubNotReached");
+	RawSyscall1(231 /* SYS_exit_group */, 1);
+	__builtin_unreachable();
 }
-#define STUB_NOT_REACHED(label) do {                                         \
-    static const char _stub_msg[] __attribute__((section(".text"))) = label; \
-    stub_not_reached(_stub_msg, sizeof(_stub_msg) - 1);                      \
-} while (0)
+#define STUB_NOT_REACHED(label) do { static const char _stub_msg[] __attribute__((section(".text"))) = label; StubNotReached(_stub_msg, sizeof(_stub_msg) - 1); } while (0)
 
-extern "C" void* aligned_alloc(size_t, size_t)
-{
-    STUB_NOT_REACHED("aligned_alloc");
-}
-extern "C" void free(void*)
-{
-    STUB_NOT_REACHED("free");
-}
+// UbaParkingLot::Table::Create calls aligned_alloc for the Futex lock table — abort-on-reach would kill every Go binary using UBA's Futex.
+extern "C" void* aligned_alloc(size_t alignment, size_t size) { return StubAllocatorAllocate(size, alignment); }
+extern "C" void free(void*) {} // bump allocator is process-lifetime
 
-// Freestanding libc-like wrappers around Linux syscalls. Required because
-// we build with -nostdlib and shared UBA core code (UbaMemory.cpp,
-// UbaParkingLot.cpp) calls these by their POSIX names. Using raw SYSCALL
-// means we also don't rely on libc's TLS-based errno — callers inside
-// UBA core use return values, not errno, for our purposes.
+// Freestanding libc-like wrappers (we build with -nostdlib; shared UBA core calls these by POSIX names).
 extern "C" void* mmap(void* addr, size_t len, int prot, int flags, int fd, long off)
 {
-    // raw mmap returns -errno in -4096..-1 for errors, a page-aligned
-    // positive address on success. POSIX callers expect MAP_FAILED (-1)
-    // on error, so collapse the error range.
-    s64 r = raw_syscall6(SYS_mmap, (s64)addr, (s64)len, (s64)prot, (s64)flags, (s64)fd, (s64)off);
-    if (r < 0 && r >= -4096)
-        return MAP_FAILED;
-    return (void*)r;
+	// raw mmap returns -errno in -4096..-1; collapse to MAP_FAILED.
+	s64 r = RawSyscall6(SYS_mmap, (s64)addr, (s64)len, (s64)prot, (s64)flags, (s64)fd, (s64)off);
+	return (r < 0 && r >= -4096) ? MAP_FAILED : (void*)r;
 }
-extern "C" int munmap(void* addr, size_t len)
-{
-    return (int)raw_syscall6(11 /* SYS_munmap */, (s64)addr, (s64)len, 0, 0, 0, 0);
-}
-extern "C" int close(int fd)
-{
-    return (int)raw_syscall1(SYS_close, fd);
-}
-// Stubs for libc-provided helpers that shared UBA core references. Most of
-// these are either on dead paths (GetHugePageCount's fopen/fscanf) or used
-// on the uncontended fast path that we want to work without libc. Where a
-// function would actually fire, we implement it with raw syscalls so the
-// behavior matches libc's semantics.
+extern "C" int munmap(void* addr, size_t len) { return (int)RawSyscall6(11 /* SYS_munmap */, (s64)addr, (s64)len, 0, 0, 0, 0); }
+extern "C" int close(int fd)                  { return (int)RawSyscall1(SYS_close, fd); }
+
 extern "C" long syscall(long num, ...)
 {
-    // UBA core's only callers pass up to 4 args (SYS_futex wake/wait path)
-    // plus clock_gettime (2 args). Forward via va_list.
-    va_list ap; va_start(ap, num);
-    s64 a1 = va_arg(ap, s64);
-    s64 a2 = va_arg(ap, s64);
-    s64 a3 = va_arg(ap, s64);
-    s64 a4 = va_arg(ap, s64);
-    s64 a5 = va_arg(ap, s64);
-    s64 a6 = va_arg(ap, s64);
-    va_end(ap);
-    return (long)raw_syscall6(num, a1, a2, a3, a4, a5, a6);
+	va_list ap; va_start(ap, num);
+	s64 a1 = va_arg(ap, s64); s64 a2 = va_arg(ap, s64); s64 a3 = va_arg(ap, s64);
+	s64 a4 = va_arg(ap, s64); s64 a5 = va_arg(ap, s64); s64 a6 = va_arg(ap, s64);
+	va_end(ap);
+	return (long)RawSyscall6(num, a1, a2, a3, a4, a5, a6);
 }
-extern "C" int clock_gettime(int clk_id, struct timespec* tp)
-{
-    return (int)raw_syscall3(228 /* SYS_clock_gettime */, (s64)clk_id, (s64)tp, 0);
-}
-// When the stub blob is injected into a glibc-static target (qemu-system-* etc.)
-// the target's GLIBC has its own per-thread `__errno_location` returning a TLS
-// int.  Our glibc handlers (UbaGlibcHandlers.cpp) need to set that SAME int so
-// the target's user-code reads the errno we wrote.  But the stub blob can't
-// directly call into the target's libc — symbol resolution happened at the
-// stub's link time, and the target's `__errno_location` address is unknown
-// then.
-//
-// Solution: a writable function-pointer slot the patcher fills in.  The
-// patcher locates the slot via an entry in the GlibcHandlerTable (kind =
-// ImportSlot, name = "__errno_location") whose `offset` Build.sh stamps to
-// the blob-relative VA of g_glibc_errno_hook_fn.  At injection time the
-// patcher looks up the target's `__errno_location` in its `.symtab` and
-// writes the address into the slot.  Our stub's `__errno_location` then
-// defers to the target's per-thread errno when set, or falls back to a
-// shared int (used by stub-only callers in pre-init paths or when injecting
-// into a Go-static target that has no glibc errno).
-//
-// Not const so the slot is in .data (the linker script folds .data into
-// the extracted .text blob).  The patcher updates it at injection time.
+extern "C" int clock_gettime(int clk_id, struct timespec* tp) { return (int)RawSyscall3(228 /* SYS_clock_gettime */, (s64)clk_id, (s64)tp, 0); }
+
+// Glibc-static targets have their own per-thread __errno_location returning a TLS int. Our glibc handlers (UbaGlibc.cpp) must
+// set THAT int, not our own — but the target's address is unknown at the stub's link time. Patcher writes the target's
+// __errno_location VA into g_glibcErrnoHookFn via the ImportSlot mechanism. Not const so it lands in .data (folded into .text by the linker script).
 extern "C" int* (*g_glibc_errno_hook_fn)(void) __attribute__((used)) = nullptr;
 
 extern "C" int* __errno_location()
 {
-    if (auto fn = __atomic_load_n(&g_glibc_errno_hook_fn, __ATOMIC_ACQUIRE))
-        return fn();
-    static int errval = 0;
-    return &errval;
+	if (auto fn = __atomic_load_n(&g_glibc_errno_hook_fn, __ATOMIC_ACQUIRE))
+		return fn();
+	static int errval = 0;
+	return &errval;
 }
-// __tls_get_addr — per-thread TLS for the tiny .tbss the stub really uses
-// (ParkingLot::parkingLotExecutingFunction, ThreadLocalData + its guard,
-// getCurrentThreadId::threadId + its guard — total 0x25 bytes per thread).
-//
-// Why we need a real implementation instead of a shared scratch buffer:
-//   getCurrentThreadId() caches its tid in TLS. With shared scratch, the
-//   first thread's tid leaks to every other thread, and CriticalSection /
-//   ParkingLot reentrance checks fire incorrectly. ParkingLot's slow path
-//   would also corrupt across threads. The "we never reach the slow
-//   path" claim only held for trivial single-threaded targets like
-//   `qemu --help`; a real workload reaches it.
-//
-// Implementation: a tiny tid-keyed hash table with linear probing. 64
-// slots × 64 bytes = 4 KB total. The .tbss is 0x25 bytes so 64 is more
-// than enough; if the table ever fills we fall back to a shared buffer
-// (degenerate but no worse than the old behaviour). Slot ownership is
-// claimed via a single atomic CAS on `ownerTid`. After ownership the
-// thread reads/writes its 64-byte block without further synchronization.
+// Stub-side __tls_get_addr. clang emits callq __tls_get_addr for thread_locals (GD model) but we have no ld.so. We claim %gs
+// (unused by Go/glibc; they use %fs) and install per-thread blocks tagged with the owner tid. Mismatch = fork-inherited %gs;
+// allocate fresh. Separate arena from StubAllocator so TLS allocation can't recurse into anything needing TLS.
+#define ARCH_SET_GS 0x1001
+#define ARCH_GET_GS 0x1004
+
 namespace
 {
-    constexpr int kTlsSlots   = 64;
-    constexpr int kTlsBufSize = 64;   // total .tbss is 0x25; 64 leaves headroom
+	constexpr u32 kStubTlsBlockSize  = 256;
+	constexpr u32 kStubTlsHeaderSize = 8;
+	constexpr u64 kStubTlsArenaSize  = 128 * 1024;
+	static u8*              g_stubTlsArenaBase = nullptr;
+	static std::atomic<u32> g_stubTlsArenaPos { 0 };
+	alignas(64) static u8   g_stubTlsFallback[kStubTlsBlockSize] = {}; // arch_prctl-blocked sandboxes fall here; shared, wrong with >1 thread
+}
 
-    struct alignas(64) StubTlsSlot
-    {
-        // 0 = unowned. Set once via CAS to the syscall-returned tid.
-        u32  ownerTid;
-        // 64-byte per-thread block; offsets handed out match .tbss layout
-        // (parkingLotExecutingFunction at 0x0, threadLocalData at 0x8, ...).
-        char data[kTlsBufSize];
-    };
-
-    static StubTlsSlot g_tlsSlots[kTlsSlots] = {};
-
-    // Last-resort fallback when all slots are owned by other threads.
-    // Used only if tens of threads churn through the stub — shared, so
-    // hitting it is observably wrong, but better than crashing.
-    static char g_tlsFallback[kTlsBufSize];
+static u8* StubTlsArenaAlloc()
+{
+	u8* base = __atomic_load_n(&g_stubTlsArenaBase, __ATOMIC_ACQUIRE);
+	if (!base)
+	{
+		u8* fresh = (u8*)mmap(nullptr, kStubTlsArenaSize, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+		if (fresh == MAP_FAILED) return nullptr;
+		u8* expected = nullptr;
+		if (__atomic_compare_exchange_n(&g_stubTlsArenaBase, &expected, fresh, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+			base = fresh;
+		else { munmap(fresh, kStubTlsArenaSize); base = expected; }
+	}
+	u32 off = g_stubTlsArenaPos.fetch_add(kStubTlsBlockSize, std::memory_order_acq_rel);
+	if (off + kStubTlsBlockSize > kStubTlsArenaSize) return nullptr;
+	return base + off;
 }
 
 extern "C" void* __tls_get_addr(void* arg)
 {
-    struct TlsIndex { unsigned long mod; unsigned long off; };
-    auto*     idx = (TlsIndex*)arg;
-    const u64 off = idx ? idx->off : 0;
-    if (off >= kTlsBufSize)
-        return &g_tlsFallback[0]; // unexpected oversize TLS — degrade safely
+	struct TlsIndex { unsigned long mod; unsigned long off; };
+	auto* idx = (TlsIndex*)arg;
+	const u64 off = idx ? idx->off : 0;
+	if (off + kStubTlsHeaderSize >= kStubTlsBlockSize)
+		STUB_NOT_REACHED("stub __tls_get_addr: TLS offset overflow");
 
-    const u32 tid = (u32)raw_syscall0(186 /* SYS_gettid */);
-    const u32 hash = tid % kTlsSlots;
+	const u32 tid = (u32)RawSyscall0(186 /* SYS_gettid */);
 
-    for (int probe = 0; probe < kTlsSlots; ++probe)
-    {
-        const int slot = (hash + probe) % kTlsSlots;
-        u32 cur = __atomic_load_n(&g_tlsSlots[slot].ownerTid, __ATOMIC_ACQUIRE);
-        if (cur == tid)
-            return &g_tlsSlots[slot].data[off];
-        if (cur == 0)
-        {
-            u32 expected = 0;
-            if (__atomic_compare_exchange_n(&g_tlsSlots[slot].ownerTid,
-                    &expected, tid, false,
-                    __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
-            {
-                // Fresh slot — already zero-initialized via BSS, no work.
-                return &g_tlsSlots[slot].data[off];
-            }
-            // Lost the CAS race. Re-read this slot below.
-            cur = expected;
-            if (cur == tid) return &g_tlsSlots[slot].data[off];
-        }
-        // owned by someone else — keep probing
-    }
+	u64 gs_base = 0;
+	s64 r = RawSyscall3(158 /* SYS_arch_prctl */, (s64)ARCH_GET_GS, (s64)&gs_base, 0);
+	if (r >= 0 && gs_base != 0)
+	{
+		u32 owner = __atomic_load_n((u32*)gs_base, __ATOMIC_ACQUIRE);
+		if (owner == tid)
+			return (void*)(gs_base + kStubTlsHeaderSize + off);
+	}
 
-    // Table saturated. Old shared-scratch behaviour.
-    return &g_tlsFallback[off];
+	u8* block = StubTlsArenaAlloc();
+	if (!block)
+		return &g_stubTlsFallback[kStubTlsHeaderSize + off];
+
+	for (u32 i = 0; i < kStubTlsBlockSize; ++i) block[i] = 0;
+	__atomic_store_n((u32*)block, tid, __ATOMIC_RELEASE);
+
+	s64 setRet = RawSyscall3(158, (s64)ARCH_SET_GS, (s64)block, 0);
+	if (setRet < 0)
+		return &g_stubTlsFallback[kStubTlsHeaderSize + off];
+
+	return (void*)(block + kStubTlsHeaderSize + off);
 }
-// __cxa_thread_atexit is emitted for thread_local destructors. We never
-// exit threads cleanly (the process just dies), so make it a no-op.
-extern "C" int __cxa_thread_atexit(void(*)(void*), void*, void*) { return 0; }
-// __assert_fail is referenced by libc's <assert.h>, by libstdc++ debug
-// modes, and by BLAKE3's `assert()` calls.  Without a strong definition
-// in the blob, the compiler emits the assert path as `callq *(GOT slot)`
-// — and the stub linker script does NOT capture .got/.dynamic into the
-// extracted blob, so the slot reads zero at runtime and the call jumps
-// to address 0 (segfault).  Provide a strong definition so the call
-// resolves at link time to a direct RIP-relative call.  The body just
-// writes a one-line diagnostic and exit_group(2)s — invariants tripping
-// inside the stub are not recoverable.
+
+extern "C" int __cxa_thread_atexit(void(*)(void*), void*, void*) { return 0; } // we never exit threads cleanly
+
+// Strong def so libc/libstdc++/BLAKE3 assert() calls don't go through the GOT (linker script drops .got → call to 0 = SIGSEGV).
 __attribute__((noreturn))
-extern "C" void __assert_fail(const char* expr, const char* file,
-                              unsigned int line, const char* fn)
+extern "C" void __assert_fail(const char* expr, const char* file, unsigned int line, const char* fn)
 {
-    static const char pre[] __attribute__((section(".text"))) = "[uba_stub] assert: ";
-    static const char nl[]  __attribute__((section(".text"))) = "\n";
-    auto slen = [](const char* s){ if(!s) return 0; int n=0; while(s[n]) ++n; return n; };
-    raw_syscall3(1 /* SYS_write */, 2, (s64)pre,  sizeof(pre)-1);
-    if (expr) raw_syscall3(1, 2, (s64)expr, slen(expr));
-    raw_syscall3(1, 2, (s64)" at ", 4);
-    if (file) raw_syscall3(1, 2, (s64)file, slen(file));
-    if (fn)   { raw_syscall3(1, 2, (s64)" in ", 4); raw_syscall3(1, 2, (s64)fn, slen(fn)); }
-    raw_syscall3(1, 2, (s64)nl,   sizeof(nl)-1);
-    (void)line;
-    raw_syscall1(231 /* SYS_exit_group */, 134);  // SIGABRT-ish
-    __builtin_unreachable();
+	static const char pre[] __attribute__((section(".text"))) = "[uba_stub] assert: ";
+	static const char nl[]  __attribute__((section(".text"))) = "\n";
+	auto slen = [](const char* s){ if(!s) return 0; int n=0; while(s[n]) ++n; return n; };
+	RawSyscall3(1, 2, (s64)pre, sizeof(pre)-1);
+	if (expr) RawSyscall3(1, 2, (s64)expr, slen(expr));
+	RawSyscall3(1, 2, (s64)" at ", 4);
+	if (file) RawSyscall3(1, 2, (s64)file, slen(file));
+	if (fn)   { RawSyscall3(1, 2, (s64)" in ", 4); RawSyscall3(1, 2, (s64)fn, slen(fn)); }
+	RawSyscall3(1, 2, (s64)nl, sizeof(nl)-1);
+	(void)line;
+	RawSyscall1(231 /* SYS_exit_group */, 134);
+	__builtin_unreachable();
 }
-// Minimal strerror — shared UBA core uses it only inside FatalError format
-// strings. Return a fixed string so the output doesn't dereference null.
-extern "C" char* strerror(int) { return (char*)"(stub: strerror not linked)"; }
-// GetHugePageCount (UbaMemory.cpp) path uses these — but only on the huge-
-// pages branch, which we never trigger. Abort if hit so we notice rather
-// than silently returning fake values that callers might treat as success.
-extern "C" FILE* fopen(const char*, const char*) { STUB_NOT_REACHED("fopen"); }
-extern "C" int   fclose(FILE*)                   { STUB_NOT_REACHED("fclose"); }
-// __isoc23_fscanf is what glibc 2.38+ picks for fscanf when -std=c++20;
-// GetHugePageCount is dead code in the stub.
-extern "C" int __isoc23_fscanf(...)              { STUB_NOT_REACHED("__isoc23_fscanf"); }
-// Minimal vsnprintf for shared DEBUG_LOG_* macros. Covers the format
-// specifiers UbaDetoursShared.cpp:WriteDebugLogWithPrefix + the detour's
-// DEBUG_LOG call sites actually use: %s %d %u %x %llu %lld %p %c %% plus
-// width (%5d), zero-pad (%04x), precision (%.*s), and the ll/z length
-// modifiers. Not a full printf — drops flags/modifiers we haven't seen.
-static int stub_itoa_u(unsigned long long v, char* buf, int base)
+
+extern "C" char* strerror(int)            { return (char*)"(stub: strerror not linked)"; }
+extern "C" char* getenv(const char*)      { return nullptr; } // only FixPath2's "~" path uses this
+// GetHugePageCount (dead path) — abort if reached so we notice rather than silently faking success.
+extern "C" FILE*   fopen(const char*, const char*) { STUB_NOT_REACHED("fopen"); }
+extern "C" ssize_t write(int, const void*, size_t) { STUB_NOT_REACHED("write"); }
+extern "C" int     fclose(FILE*)                   { STUB_NOT_REACHED("fclose"); }
+extern "C" int     __isoc23_fscanf(...)            { STUB_NOT_REACHED("__isoc23_fscanf"); } // glibc 2.38+ fscanf with -std=c++20
+
+// Minimal vsnprintf for DEBUG_LOG_*. Supports %s %d %u %x %llu %lld %p %c %% with width (%5d), zero-pad (%04x), precision (%.*s), and ll/z modifiers.
+static int StubItoaU(unsigned long long v, char* buf, int base)
 {
-    static const char* d = "0123456789abcdef";
-    char tmp[32]; int n = 0;
-    if (v == 0) { buf[0] = '0'; return 1; }
-    while (v) { tmp[n++] = d[v % base]; v /= base; }
-    for (int i = 0; i < n; ++i) buf[i] = tmp[n-1-i];
-    return n;
+	static const char* d = "0123456789abcdef";
+	char tmp[32]; int n = 0;
+	if (v == 0) { buf[0] = '0'; return 1; }
+	while (v) { tmp[n++] = d[v % base]; v /= base; }
+	for (int i = 0; i < n; ++i) buf[i] = tmp[n-1-i];
+	return n;
 }
 extern "C" int vsnprintf(char* out, size_t cap, const char* fmt, va_list ap)
 {
-    size_t o = 0;
-    auto put = [&](char c){ if (o + 1 < cap) out[o] = c; ++o; };
-    auto puts_n = [&](const char* s, size_t n){ for (size_t i = 0; i < n; ++i) put(s[i]); };
-    while (*fmt)
-    {
-        if (*fmt != '%') { put(*fmt++); continue; }
-        ++fmt;
-        int pad = 0; bool zero = false; int prec = -1;
-        bool left = false;
-        if (*fmt == '-') { left = true; ++fmt; }
-        if (*fmt == '0') { zero = true; ++fmt; }
-        while (*fmt >= '0' && *fmt <= '9') { pad = pad * 10 + (*fmt - '0'); ++fmt; }
-        if (*fmt == '.') { ++fmt; prec = 0; if (*fmt == '*') { prec = va_arg(ap, int); ++fmt; }
-                           else while (*fmt >= '0' && *fmt <= '9') { prec = prec * 10 + (*fmt - '0'); ++fmt; } }
-        int longs = 0;
-        if (*fmt == 'l') { ++longs; ++fmt; if (*fmt == 'l') { ++longs; ++fmt; } }
-        else if (*fmt == 'z') { longs = 2; ++fmt; }
-        char spec = *fmt++;
-        char nbuf[32]; int nlen = 0;
-        const char* str = nullptr; size_t slen = 0;
-        switch (spec)
-        {
-        case 's': str = va_arg(ap, const char*);
-                  if (!str) str = "(null)";
-                  slen = 0; while (str[slen] && (prec < 0 || slen < (size_t)prec)) ++slen;
-                  if (pad > (int)slen && !left) for (int i = 0; i < pad - (int)slen; ++i) put(' ');
-                  puts_n(str, slen);
-                  if (pad > (int)slen && left) for (int i = 0; i < pad - (int)slen; ++i) put(' ');
-                  break;
-        case 'c': put((char)va_arg(ap, int)); break;
-        case '%': put('%'); break;
-        case 'd': case 'i': {
-            long long v = (longs == 2) ? va_arg(ap, long long)
-                        : (longs == 1) ? va_arg(ap, long)
-                                       : va_arg(ap, int);
-            bool neg = v < 0; unsigned long long u = neg ? (unsigned long long)-v : (unsigned long long)v;
-            nlen = stub_itoa_u(u, nbuf, 10);
-            int total = nlen + (neg ? 1 : 0);
-            if (pad > total && !zero && !left) for (int i = 0; i < pad - total; ++i) put(' ');
-            if (neg) put('-');
-            if (pad > total && zero) for (int i = 0; i < pad - total; ++i) put('0');
-            puts_n(nbuf, nlen);
-            if (pad > total && left) for (int i = 0; i < pad - total; ++i) put(' ');
-            break;
-        }
-        case 'o': case 'u': case 'x': case 'X': case 'p': {
-            unsigned long long u;
-            if (spec == 'p') { u = (unsigned long long)va_arg(ap, void*); put('0'); put('x'); }
-            else if (longs == 2) u = va_arg(ap, unsigned long long);
-            else if (longs == 1) u = va_arg(ap, unsigned long);
-            else u = va_arg(ap, unsigned int);
-            int base = (spec == 'u') ? 10 : (spec == 'o') ? 8 : 16;
-            nlen = stub_itoa_u(u, nbuf, base);
-            if (pad > nlen && !left) for (int i = 0; i < pad - nlen; ++i) put(zero ? '0' : ' ');
-            puts_n(nbuf, nlen);
-            if (pad > nlen && left) for (int i = 0; i < pad - nlen; ++i) put(' ');
-            break;
-        }
-        default: put('%'); put(spec); break; // unknown — passthrough
-        }
-    }
-    if (cap > 0) out[o < cap ? o : cap - 1] = 0;
-    return (int)o;
+	size_t o = 0;
+	auto put = [&](char c){ if (o + 1 < cap) out[o] = c; ++o; };
+	auto puts_n = [&](const char* s, size_t n){ for (size_t i = 0; i < n; ++i) put(s[i]); };
+	while (*fmt)
+	{
+		if (*fmt != '%') { put(*fmt++); continue; }
+		++fmt;
+		int pad = 0; bool zero = false; int prec = -1;
+		bool left = false;
+		if (*fmt == '-') { left = true; ++fmt; }
+		if (*fmt == '0') { zero = true; ++fmt; }
+		while (*fmt >= '0' && *fmt <= '9') { pad = pad * 10 + (*fmt - '0'); ++fmt; }
+		if (*fmt == '.') { ++fmt; prec = 0; if (*fmt == '*') { prec = va_arg(ap, int); ++fmt; }
+		else while (*fmt >= '0' && *fmt <= '9') { prec = prec * 10 + (*fmt - '0'); ++fmt; } }
+		int longs = 0;
+		if (*fmt == 'l') { ++longs; ++fmt; if (*fmt == 'l') { ++longs; ++fmt; } }
+		else if (*fmt == 'z') { longs = 2; ++fmt; }
+		char spec = *fmt++;
+		char nbuf[32]; int nlen = 0;
+		const char* str = nullptr; size_t slen = 0;
+		switch (spec)
+		{
+		case 's': str = va_arg(ap, const char*);
+			if (!str) str = "(null)";
+			slen = 0; while (str[slen] && (prec < 0 || slen < (size_t)prec)) ++slen;
+			if (pad > (int)slen && !left) for (int i = 0; i < pad - (int)slen; ++i) put(' ');
+			puts_n(str, slen);
+			if (pad > (int)slen && left) for (int i = 0; i < pad - (int)slen; ++i) put(' ');
+			break;
+		case 'c': put((char)va_arg(ap, int)); break;
+		case '%': put('%'); break;
+		case 'd': case 'i': {
+			long long v = (longs == 2) ? va_arg(ap, long long)
+						: (longs == 1) ? va_arg(ap, long)
+										: va_arg(ap, int);
+			bool neg = v < 0; unsigned long long u = neg ? (unsigned long long)-v : (unsigned long long)v;
+			nlen = StubItoaU(u, nbuf, 10);
+			int total = nlen + (neg ? 1 : 0);
+			if (pad > total && !zero && !left) for (int i = 0; i < pad - total; ++i) put(' ');
+			if (neg) put('-');
+			if (pad > total && zero) for (int i = 0; i < pad - total; ++i) put('0');
+			puts_n(nbuf, nlen);
+			if (pad > total && left) for (int i = 0; i < pad - total; ++i) put(' ');
+			break;
+		}
+		case 'o': case 'u': case 'x': case 'X': case 'p': {
+			unsigned long long u;
+			if (spec == 'p') { u = (unsigned long long)va_arg(ap, void*); put('0'); put('x'); }
+			else if (longs == 2) u = va_arg(ap, unsigned long long);
+			else if (longs == 1) u = va_arg(ap, unsigned long);
+			else u = va_arg(ap, unsigned int);
+			int base = (spec == 'u') ? 10 : (spec == 'o') ? 8 : 16;
+			nlen = StubItoaU(u, nbuf, base);
+			if (pad > nlen && !left) for (int i = 0; i < pad - nlen; ++i) put(zero ? '0' : ' ');
+			puts_n(nbuf, nlen);
+			if (pad > nlen && left) for (int i = 0; i < pad - nlen; ++i) put(' ');
+			break;
+		}
+		default: put('%'); put(spec); break; // unknown — passthrough
+		}
+	}
+	if (cap > 0) out[o < cap ? o : cap - 1] = 0;
+	return (int)o;
 }
 extern "C" int snprintf(char* out, size_t cap, const char* fmt, ...)
 {
@@ -568,343 +404,292 @@ extern "C" int snprintf(char* out, size_t cap, const char* fmt, ...)
     va_end(ap);
     return r;
 }
-// Placement-new works purely from <new>. The throwing + array + aligned
-// variants are routed through StubAllocatorAllocate (a fresh-mmap bump
-// allocator; see its definition below). We never free — all stub-lifetime
-// nodes are reclaimed implicitly when the process exits. This makes
-// PopulateDirectoryRecursive's `new u32[1024*1024]` fallback and
-// std::unordered_map's Node/Bucket allocations usable in the stub.
-extern "C" void* _Znam(size_t n)                     // operator new[](size_t)
-{
-    return uba::StubAllocatorAllocate(n, 16);
-}
-extern "C" void _ZdaPv(void*) {}                     // operator delete[](void*) — leak
-extern "C" void* _ZnwmSt11align_val_t(size_t n, size_t a) // new(size, align)
-{
-    return uba::StubAllocatorAllocate(n, a);
-}
-extern "C" void _ZdlPvmSt11align_val_t(void*, size_t, size_t) {} // leak
-// IsMemoryHandle — defined in UbaSharedMemoryView.cpp (which we don't link).
-// The only caller in the stub is MappedFileTable::ParseNoLock's re-mapping
-// branch (an existing entry is being updated). For files static-detoured Go
-// tools open, this branch is essentially dead — but it must resolve at link.
+// Placement new + array/aligned variants → StubAllocator (mmap bump + per-size-class freelist). We leak; process-lifetime.
+extern "C" void* _Znwm(size_t n)                          { return StubAllocatorAllocate(n, 16); }
+extern "C" void  _ZdlPvm(void*, size_t) {}
+extern "C" void  _ZdlPv(void*) {}
+extern "C" void* _Znam(size_t n)                          { return StubAllocatorAllocate(n, 16); }
+extern "C" void  _ZdaPv(void*) {}
+extern "C" void* _ZnwmSt11align_val_t(size_t n, size_t a) { return StubAllocatorAllocate(n, a); }
+extern "C" void  _ZdlPvmSt11align_val_t(void*, size_t, size_t) {}
+
 namespace uba {
-// Mirror the definition in UbaSharedMemoryView.cpp:163-167 verbatim so runtime
-// behavior matches if that branch is ever hit.
+
+// Mirrors UbaSharedMemoryView.cpp:IsMemoryHandle. MappedFileTable::ParseNoLock's remap branch is essentially dead for static-Go but must link.
 bool IsMemoryHandle(const tchar* name)
 {
-    return *name == MemoryHandleChar || *name == FreeableMemoryHandleChar;
+	return *name == MemoryHandleChar || *name == FreeableMemoryHandleChar;
 }
 
-// Called from UbaMemory.cpp's mmap-failure FatalError (dead path for us — the
-// stub's 1 GiB reservation always succeeds on Linux over-commit). If we ever
-// hit this, the mmap failure path is being exercised and we want to know.
-u32 GetLastError()
-{
-    STUB_NOT_REACHED("uba::GetLastError");
-}
-}
+// Dead path: stub's 1 GiB reservation always succeeds under Linux over-commit. Abort loudly if reached.
+u32 GetLastError() { STUB_NOT_REACHED("GetLastError"); }
 
-// uba::GetTime — TimerScope's entry/leave both call this. We back it with
-// CLOCK_MONOTONIC via clock_gettime syscall. Returns nanoseconds since an
-// arbitrary epoch (the stub's TimerScope only uses the delta).
-namespace uba {
 u64 GetTime()
 {
-    struct { s64 sec; s64 nsec; } ts = {0,0};
-    raw_syscall3(228 /* SYS_clock_gettime */, 1 /* CLOCK_MONOTONIC */, (s64)&ts, 0);
-    return (u64)ts.sec * 1'000'000'000ull + (u64)ts.nsec;
+	struct { s64 sec; s64 nsec; } ts = {0,0};
+	RawSyscall3(228 /* SYS_clock_gettime */, 1 /* CLOCK_MONOTONIC */, (s64)&ts, 0);
+	return (u64)ts.sec * 1'000'000'000ull + (u64)ts.nsec;
 }
 
-// WriteDebug / FlushDebugLog — normally in UbaDetoursFunctionsPosix.cpp, not
-// linked by the stub. These route the shared-code DEBUG_LOG_* macros (via
-// WriteDebugLogWithPrefix → WriteDebug) to the same fd g_logFd uses. Raw
-// SYS_write keeps us freestanding.
-void WriteDebug(const void* data, u32 dataLen)
+u64 GetFrequency() { return 1'000'000'000ull; }
+
+void WriteDebugInner(const void* data, u32 dataLen) // Raw writer; UbaDetoursShared.cpp's locked WriteDebug wraps this.
 {
-    if ((int)g_debugFile < 0) return;
-    raw_syscall3(1 /* SYS_write */, (s64)g_debugFile, (s64)data, (s64)dataLen);
+	if ((int)g_debugFile < 0) return;
+	RawSyscall3(1, (s64)g_debugFile, (s64)data, (s64)dataLen);
 }
+
 void FlushDebugLog()
 {
-    if ((int)g_debugFile < 0) return;
-    raw_syscall1(74 /* SYS_fsync */, (s64)g_debugFile);
+	if ((int)g_debugFile < 0) return;
+	RawSyscall1(74 /* SYS_fsync */, (s64)g_debugFile);
 }
 
-// MessageType_Exit sender. Called from uba_syscall_log when the target hits
-// SYS_exit / SYS_exit_group. Wire format matches the LD_PRELOAD Deinit send
-// in UbaDetoursFunctionsPosix.cpp:4496 — exit code, log name, ProcessStats,
-// KernelStats, fire-and-forget. After this the session's HandleExit sets
-// m_gotExitMessage = true and the process dies cleanly.
-void SendExitRpc(u32 exitCode)
-{
-    g_stats.detoursMemory = g_memoryBlock.writtenSize;
-    RPC_MESSAGE(Exit, log)
-    writer.WriteU32(exitCode);
-    writer.WriteString(TC(""));
-    g_stats.Write(writer);
-    g_kernelStats.Write(writer);
-    writer.Flush(false);
-    pcs.Leave();
-}
-}
 
-// FatalError stub. UbaDetoursShared.cpp's FatalError pulls Rpc_WriteLog +
-// exit() which don't exist in freestanding context; we gate out shared's
-// body with `#if !UBA_STUB_BUILD` and keep ours here.
-namespace uba {
+// UbaDetoursShared.cpp's FatalError pulls Rpc_WriteLog + exit() which we don't have freestanding.
 ANALYSIS_NORETURN void FatalError(u32 code, const tchar* format, ...)
 {
-    (void)code;
-    const char prefix[] = "[uba_stub] FatalError: ";
-    stub_write(2, prefix, sizeof(prefix) - 1);
-    size_t fl = 0; while (format[fl] && fl < 512) ++fl;
-    stub_write(2, format, fl);
-    stub_write(2, "\n", 1);
-    raw_syscall1(231 /* SYS_exit_group */, 1);
+	(void)code;
+	const char prefix[] = "[uba_stub] FatalError: ";
+	StubWrite(2, prefix, sizeof(prefix) - 1);
+	size_t fl = 0; while (format[fl] && fl < 512) ++fl;
+	StubWrite(2, format, fl);
+	StubWrite(2, "\n", 1);
+	::StubFlushHandlesAtExit("FatalError");
+	RawSyscall1(231 /* SYS_exit_group */, 1);
 }
 
-// Backing for Allocator<T>::allocate in stub builds. UnorderedMap allocates
-// node and bucket storage through this. Simple bump arena: carve from a
-// shared 16 MB mmap'd region, grow with another mmap if exhausted. Never
-// deallocates — fine because the detour runs for one process lifetime.
-struct StubArena
-{
-    u8* base = 0;
-    u64 used = 0;
-    u64 size = 0;
-};
+// Backing for stub-side Allocator<T>::allocate. UnorderedMap's rehash() deallocates the old bucket array so we can't bump-and-leak everything
+// (memory doubles each rehash). Design: pow2-rounded size classes with per-class freelists; oversize allocs bypass freelist and leak.
+// Arena is a chain of mmap'd chunks grown on demand; old chunks stay mmap'd so existing pointers remain valid after the active chunk advances.
+struct StubArena { u8* base = 0; u64 used = 0; u64 size = 0; u64 grownBytes = 0; };
 static StubArena g_stubArena;
+
+constexpr u64 kArenaChunkBytes = 16ull * 1024 * 1024;
+
+struct StubFreeBlock { StubFreeBlock* next; };
+constexpr u64 kStubMinSizeClassBits = 4;   // 16 B
+constexpr u64 kStubMaxSizeClassBits = 20;  // 1 MB
+constexpr u64 kStubNumSizeClasses   = kStubMaxSizeClassBits - kStubMinSizeClassBits + 1;
+static StubFreeBlock* g_stubFreeLists[kStubNumSizeClasses] = {nullptr};
+
+// Returns size-class index, or -1 if too big to track. Class size is (1 << kStubMinSizeClassBits) << index.
+static int StubSizeClass(u64 bytes)
+{
+	if (bytes == 0) bytes = 1;
+	u64 v = (1ull << kStubMinSizeClassBits);
+	int idx = 0;
+	while (v < bytes && idx < (int)kStubNumSizeClasses) { v <<= 1; ++idx; }
+	if (idx >= (int)kStubNumSizeClasses) return -1;
+	return idx;
+}
+
+static bool StubArenaGrow(u64 minBytes, u64 alignment)
+{
+	u64 needed = minBytes + alignment;
+	u64 chunkSize = (needed + kArenaChunkBytes - 1) & ~(kArenaChunkBytes - 1);
+	if (chunkSize < kArenaChunkBytes) chunkSize = kArenaChunkBytes;
+	void* m = mmap(nullptr, chunkSize, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+	if (m == MAP_FAILED) return false;
+	g_stubArena.base = (u8*)m;
+	g_stubArena.used = 0;
+	g_stubArena.size = chunkSize;
+	g_stubArena.grownBytes += chunkSize;
+	return true;
+}
 
 void* StubAllocatorAllocate(u64 bytes, u64 alignment)
 {
-    if (!g_stubArena.base)
-    {
-        constexpr u64 kArenaBytes = 16ull * 1024 * 1024;
-        void* m = mmap(nullptr, kArenaBytes, PROT_READ | PROT_WRITE,
-                       MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-        if (m == MAP_FAILED)
-        {
-            const char msg[] = "[uba_stub] StubArena mmap failed\n";
-            stub_write(2, msg, sizeof(msg) - 1);
-            raw_syscall1(231, 1);
-        }
-        g_stubArena.base = (u8*)m;
-        g_stubArena.size = kArenaBytes;
-    }
-    u64 mask = alignment - 1;
-    u64 pos = (g_stubArena.used + mask) & ~mask;
-    if (pos + bytes > g_stubArena.size)
-    {
-        const char msg[] = "[uba_stub] StubArena exhausted\n";
-        stub_write(2, msg, sizeof(msg) - 1);
-        raw_syscall1(231, 1);
-    }
-    void* p = g_stubArena.base + pos;
-    g_stubArena.used = pos + bytes;
-    return p;
-}
+	int sc = StubSizeClass(bytes);
+	if (sc >= 0 && g_stubFreeLists[sc])
+	{
+		StubFreeBlock* b = g_stubFreeLists[sc];
+		g_stubFreeLists[sc] = b->next;
+		return (void*)b;
+	}
+
+	// Round up to size-class size so future frees can put it on the right freelist.
+	u64 actualBytes = (sc >= 0) ? ((u64)1 << (sc + kStubMinSizeClassBits)) : bytes;
+
+	if (!g_stubArena.base)
+	{
+		if (!StubArenaGrow(actualBytes, alignment))
+		{
+			const char msg[] = "[uba_stub] StubArena initial mmap failed\n";
+			StubWrite(2, msg, sizeof(msg) - 1);
+			RawSyscall1(231, 1);
+		}
+	}
+	u64 mask = alignment - 1;
+	u64 pos = (g_stubArena.used + mask) & ~mask;
+	if (pos + actualBytes > g_stubArena.size)
+	{
+		// Old chunk's allocations remain valid; we never munmap.
+		if (!StubArenaGrow(actualBytes, alignment))
+		{
+			const char msg[] = "[uba_stub] StubArena grow failed\n";
+			StubWrite(2, msg, sizeof(msg) - 1);
+			RawSyscall1(231, 1);
+		}
+		pos = (g_stubArena.used + mask) & ~mask;
+	}
+	void* p = g_stubArena.base + pos;
+	g_stubArena.used = pos + actualBytes;
+	return p;
 }
 
-// futex(word, op, val, ...). Returns the raw kernel return value.
-// Non-private so it works across processes sharing the event memory.
-// `__attribute__((unused))` because the first consumer is Phase 2e.4b
-// (SharedEvent wait/wake); kept here so -Werror=unused-function doesn't
-// trip the build in the interim.
+void StubAllocatorFree(void* p, u64 bytes, u64 alignment)
+{
+	if (!p || bytes == 0) return;
+	(void)alignment;
+	int sc = StubSizeClass(bytes);
+	if (sc < 0) return; // too big to track on any freelist; leak it
+	StubFreeBlock* b = (StubFreeBlock*)p;
+	b->next = g_stubFreeLists[sc];
+	g_stubFreeLists[sc] = b;
+}
+
+} // namespace uba
+
+// futex non-private (cross-process event memory). Spurious wakes apply; callers loop on their own condition.
+__attribute__((unused)) static inline s64 FutexWait(volatile u32* word, u32 expected) { return RawSyscall6(SYS_futex, (s64)word, FUTEX_WAIT, (s64)expected, 0, 0, 0); }
+__attribute__((unused)) static inline s64 FutexWake(volatile u32* word, int count)    { return RawSyscall6(SYS_futex, (s64)word, FUTEX_WAKE, (s64)count, 0, 0, 0); }
+
+// EventFutex view (matches UbaEventFutex.inl). Tag at offset 0: 1=EventPThread, 2=SharedEventSemaphore, 3=EventFutex.
+// Static-detoured children use tag 3 so we can speak the protocol via futex syscalls alone.
+#define UBA_EVENT_TAG_FUTEX			3u
+#define UBA_RESET_AUTO				0u
+#define UBA_RESET_MANUAL			1u
+#define UBA_EVENT_STATE_RESET		0u
+#define UBA_EVENT_STATE_SIGNALED	2u
+#define UBA_EVENT_STATE_DESTROYED	3u
+#define UBA_EVENT_OFFSET_STATE		12
+#define UBA_EVENT_OFFSET_AUTOCOUNT	16
+#define UBA_EVENT_SIZE				104
+
 __attribute__((unused))
-static inline s64 futex_wait(volatile u32* word, u32 expected)
+static void EventWakeAuto(u8* ev)
 {
-    // FUTEX_WAIT sleeps only if *word == expected at the moment of the
-    // syscall. Spurious wakes + the usual EAGAIN-on-race contract apply;
-    // callers should loop on their own condition.
-    return raw_syscall6(SYS_futex, (s64)word, FUTEX_WAIT, (s64)expected, 0, 0, 0);
+	volatile u32* ac = (volatile u32*)(ev + UBA_EVENT_OFFSET_AUTOCOUNT);
+	__atomic_add_fetch(ac, 1, __ATOMIC_RELEASE);
+	FutexWake(ac, 1);
 }
 
+// Returns 1 on signal, 0 on destroyed/timeout. 0xffffffff = infinite.
 __attribute__((unused))
-static inline s64 futex_wake(volatile u32* word, int count)
+static int EventWaitAuto(u8* ev, u32 timeoutMs = 0xffffffffu)
 {
-    // FUTEX_WAKE with `count` == INT_MAX wakes every waiter; 1 wakes one.
-    return raw_syscall6(SYS_futex, (s64)word, FUTEX_WAKE, (s64)count, 0, 0, 0);
+	volatile u32* st = (volatile u32*)(ev + UBA_EVENT_OFFSET_STATE);
+	volatile u32* ac = (volatile u32*)(ev + UBA_EVENT_OFFSET_AUTOCOUNT);
+	for (;;)
+	{
+		if (__atomic_load_n(st, __ATOMIC_ACQUIRE) == UBA_EVENT_STATE_DESTROYED) return 0;
+		u32 c = __atomic_load_n(ac, __ATOMIC_ACQUIRE);
+		if (c != 0)
+		{
+			u32 expected = c;
+			if (__atomic_compare_exchange_n(ac, &expected, c - 1, 0, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) return 1;
+			continue;
+		}
+		if (timeoutMs == 0) return 0;
+		struct timespec ts = { 0, 0 };
+		const struct timespec* tsPtr = 0;
+		if (timeoutMs != 0xffffffffu) { ts.tv_sec = (long)(timeoutMs / 1000u); ts.tv_nsec = (long)((timeoutMs % 1000u) * 1000000u); tsPtr = &ts; }
+		RawSyscall6(SYS_futex, (s64)ac, FUTEX_WAIT, 0, (s64)tsPtr, 0, 0);
+		// Re-check once after timed wait — server may have signalled right before the kernel returned.
+		if (tsPtr && timeoutMs != 0xffffffffu)
+			if (__atomic_load_n(ac, __ATOMIC_ACQUIRE) == 0 && __atomic_load_n(st, __ATOMIC_ACQUIRE) != UBA_EVENT_STATE_DESTROYED) return 0;
+	}
 }
 
-// ------------------------------------------------------------------
-// EventFutex view (matches UbaEventFutex.inl in UBA core).
-//
-// Layout of one SharedEvent storage slot (13 u64s = 104 bytes):
-//   offset 0..7   EventHeader (byte 0 = tag; byte 1 = EventResetType)
-//   offset 8      m_initialized (bool, 1 byte)
-//   offset 9..11  compiler padding
-//   offset 12     m_state      (atomic u32: 0=Reset, 2=Signaled, 3=Destroyed)
-//   offset 16     m_autoCount  (atomic u32: auto-reset token counter)
-//
-// Tag values at offset 0: 1 = EventPThread, 2 = SharedEventSemaphore,
-// 3 = EventFutex. For static-detoured children, UBA session creates
-// tag 3 so we can speak the protocol via futex syscalls alone.
-#define UBA_EVENT_TAG_FUTEX   3u
-#define UBA_RESET_AUTO        0u
-#define UBA_RESET_MANUAL      1u
-#define UBA_EVENT_STATE_RESET     0u
-#define UBA_EVENT_STATE_SIGNALED  2u
-#define UBA_EVENT_STATE_DESTROYED 3u
-
-#define UBA_EVENT_OFFSET_STATE     12
-#define UBA_EVENT_OFFSET_AUTOCOUNT 16
-#define UBA_EVENT_SIZE             104
-
-// Auto-reset Set: bump m_autoCount + wake one waiter. Mirrors
-// EventFutex::Set() for EventResetType_Auto.
-__attribute__((unused))
-static void event_wake_auto(u8* ev)
+static int StubStartsWith(const char* s, const char* prefix)
 {
-    volatile u32* ac = (volatile u32*)(ev + UBA_EVENT_OFFSET_AUTOCOUNT);
-    __atomic_add_fetch(ac, 1, __ATOMIC_RELEASE);
-    futex_wake(ac, 1);
+	while (*prefix) { if (*s == 0 || *s != *prefix) return 0; ++s; ++prefix; }
+	return 1;
 }
 
-// Auto-reset IsSet with optional timeout. Returns 1 on signal, 0 if
-// the event was destroyed or `timeoutMs` elapsed. 0xffffffff = infinite.
-// Mirrors EventFutex::WaitAuto() semantics closely enough for stub use.
-__attribute__((unused))
-static int event_wait_auto(u8* ev, u32 timeoutMs = 0xffffffffu)
+// Parse ASCII decimal digits at *p into out_val; advance *p to first non-digit. Returns 1 if any digit consumed.
+static int ParseU64Dec(const char** p, u64* out_val)
 {
-    volatile u32* st = (volatile u32*)(ev + UBA_EVENT_OFFSET_STATE);
-    volatile u32* ac = (volatile u32*)(ev + UBA_EVENT_OFFSET_AUTOCOUNT);
-    for (;;)
-    {
-        if (__atomic_load_n(st, __ATOMIC_ACQUIRE) == UBA_EVENT_STATE_DESTROYED)
-            return 0;
-        u32 c = __atomic_load_n(ac, __ATOMIC_ACQUIRE);
-        if (c != 0)
-        {
-            u32 expected = c;
-            if (__atomic_compare_exchange_n(ac, &expected, c - 1, 0,
-                __ATOMIC_ACQUIRE, __ATOMIC_RELAXED))
-                return 1;
-            continue;
-        }
-        if (timeoutMs == 0)
-            return 0;
-        struct timespec ts = { 0, 0 };
-        const struct timespec* tsPtr = 0;
-        if (timeoutMs != 0xffffffffu)
-        {
-            ts.tv_sec  = (long)(timeoutMs / 1000u);
-            ts.tv_nsec = (long)((timeoutMs % 1000u) * 1000000u);
-            tsPtr = &ts;
-        }
-        raw_syscall6(SYS_futex, (s64)ac, FUTEX_WAIT, 0, (s64)tsPtr, 0, 0);
-        // Even on timeout we loop once to re-check the counter (the
-        // server may have signalled right before the kernel returned).
-        if (tsPtr && timeoutMs != 0xffffffffu)
-        {
-            // After one full timed wait, give up if still no signal.
-            // Approximation: re-check once, then exit if still 0.
-            if (__atomic_load_n(ac, __ATOMIC_ACQUIRE) == 0 &&
-                __atomic_load_n(st, __ATOMIC_ACQUIRE) != UBA_EVENT_STATE_DESTROYED)
-                return 0;
-        }
-    }
+	const char* s = *p;
+	u64 v = 0;
+	int any = 0;
+	while (*s >= '0' && *s <= '9') { v = v * 10u + (u64)(*s - '0'); ++s; ++any; }
+	*p = s;
+	if (!any) return 0;
+	*out_val = v;
+	return 1;
 }
 
-static int stub_startswith(const char* s, const char* prefix)
+// 16 hex digits (0-padded, MSB first). Does NOT match ValueToString's byte-swapped format.
+static void StubHex16(char* out, u64 v)
 {
-    while (*prefix)
-    {
-        if (*s == 0 || *s != *prefix) return 0;
-        ++s; ++prefix;
-    }
-    return 1;
+	static const char hex[] __attribute__((section(".text"), used)) = "0123456789abcdef";
+	for (int i = 15; i >= 0; --i) { out[i] = hex[v & 0xf]; v >>= 4; }
 }
 
-// Parse a sequence of ASCII decimal digits at *p into out_val and
-// advance *p to the first non-digit. Returns 1 if at least one digit
-// was consumed, 0 otherwise.
-static int parse_u64_dec(const char** p, u64* out_val)
+// `out` volatile: prevents auto-vectorization of the reverse-copy. SSE punpckhbw/pshuflw + movdqu stores fault inside stub-patched Go binaries
+// (RIP 0x686198 in clang++ wrapper, fault_addr=NULL via a register-allocator artifact). Scalar byte stores avoid it.
+static u32 StubDecU64(char* out_, u64 v)
 {
-    const char* s = *p;
-    u64 v = 0;
-    int any = 0;
-    while (*s >= '0' && *s <= '9')
-    {
-        v = v * 10u + (u64)(*s - '0');
-        ++s; ++any;
-    }
-    *p = s;
-    if (!any) return 0;
-    *out_val = v;
-    return 1;
+	volatile char* out = out_;
+	if (v == 0) { out[0] = '0'; return 1; }
+	char tmp[24]; int tl = 0;
+	while (v) { tmp[tl++] = (char)('0' + (v % 10)); v /= 10; }
+	for (int i = 0; i < tl; ++i) out[i] = tmp[tl - 1 - i];
+	return (u32)tl;
 }
 
-// Exactly matches uba::ValueToString. Writes pairs of hex chars per byte
-// (high-nibble first within each byte, little-endian across bytes),
-// skipping any whole high-order zero bytes. Returns the number of chars
-// written. Caller must ensure `out` has room for up to 16 chars + NUL.
-static u32 stub_hex_uba(char* out, u64 v)
-{
-    static const char hex[] __attribute__((section(".text"), used)) = "0123456789abcdef";
-    char* it = out;
-    for (int i = 0; i != 8; ++i)
-    {
-        *it++ = hex[(v >> 4) & 0xf];
-        *it++ = hex[ v       & 0xf];
-        v >>= 8;
-        if (!v) break;
-    }
-    *it = 0;
-    return (u32)(it - out);
-}
-
-// Writes 16 hex digits (0-padded, MSB first) for the given 64-bit value.
-// Used for dumping diagnostic addresses — deterministic layout regardless
-// of the value. Does NOT match uba::ValueToString's byte-swapped format.
-static void stub_hex16(char* out, u64 v)
-{
-    static const char hex[] __attribute__((section(".text"), used)) = "0123456789abcdef";
-    for (int i = 15; i >= 0; --i)
-    {
-        out[i] = hex[v & 0xf];
-        v >>= 4;
-    }
-}
-
-// --- stub state (populated during init) ------------------------------------
-//
-// Lives in ordinary .bss. The stub's linker script (UbaStaticStub.ld)
-// collapses .text / .rodata / .data / .bss into one output section and
-// materialises .bss as zero bytes so the blob is a self-contained glob.
-// The injected PT_LOAD is mapped RWX so these remain writable at runtime.
-static int   g_shmFd  = -1;
+// Stub state lives in .bss; linker script collapses .text/.rodata/.data/.bss into one output and materialises .bss as zero bytes.
+namespace uba { int g_comFd = -1; }
 static void* g_shmMem = 0;
 
-// Trampoline address is read by the bridge in UbaStaticStub.S via a
-// rip-relative indirect JMP. Declared non-static so the .S can reach it
-// via the standard symbol.
+namespace uba
+{
+	void SetLastError(u32) {}
+
+	ANALYSIS_NORETURN void UbaAssert(const tchar* text, const char* file, u32 line, const char* expr, bool /*allowTerminate*/, u32 terminateCode, void* /*context*/, u32 /*skipCallstackCount*/)
+	{
+		const char tag[] = "[UBA-STUB-ASSERT] ";
+		RawSyscallDirect(1 /*SYS_write*/, 2, (long)tag, sizeof(tag) - 1);
+		if (expr) { auto n = [](const char* s){ unsigned long k=0; while (s[k]) ++k; return (long)k; }(expr); RawSyscallDirect(1, 2, (long)expr, n); }
+		const char nl[] = "\n";
+		RawSyscallDirect(1, 2, (long)nl, 1);
+		(void)text; (void)file; (void)line;
+		RawSyscallDirect(231 /*SYS_exit_group*/, 9000 + (long)terminateCode, 0, 0);
+		__builtin_unreachable();
+	}
+}
+
 void* g_syscall6Trampoline __attribute__((used)) = 0;
 
-// Alt-stack for the Go syscall hook. Go goroutines enter syscall.Syscall6
-// with small per-goroutine stacks — during early goroutine-1 init (Go's
-// telemetry sync.Once in `compile`) only ~2 KB may remain to the guard
-// page, and the hook's C++ path (ToStringKeyNoCheck alone is a 1952-byte
-// frame) overflows it. uba_syscall_bridge switches to g_altStackTop
-// before any pushes via rip-relative memory moves — no scratch register
-// needed, so Go's register-ABI args survive untouched.
-//
-// TODO(multi-M): a single alt-stack is only safe while exactly one M is
-// routing syscalls through the hook. AOSP Go compile/link are single-M
-// during telemetry init (the only codepath we care about today). Multi-
-// threaded callers need per-M alt-stacks keyed off Go's g→m pointer, or
-// a spinlock-gated pool.
-// Alt-stack is mmap'd at uba_detour_core startup (see kAltStackBytes below)
+// Go goroutines enter syscall.Syscall6 with small per-goroutine stacks. Telemetry sync.Once in `compile` leaves ~2 KB to the guard page;
+// ToStringKeyNoCheck alone is 1952 bytes. SyscallBridge switches to g_altStackTop via rip-relative memory moves (no scratch register
+// needed, so Go's register-ABI args survive). Single alt-stack — safe only while one M routes through the hook.
+// Alt-stack is mmap'd at DetourCore startup (see kAltStackBytes below)
 // instead of living in .bss — keeps the blob small even for a 256 KB stack,
 // and avoids hitting the linker script's .bss→.text packing limit. Only
 // g_altStackTop is exposed to the asm bridge; the actual buffer base isn't
 // needed at runtime.
 extern "C" u8* g_altStackTop __attribute__((used)) = 0;
 
+// Lowest valid alt-stack address (= mmap result + guard-page size). Used by
+// the bridge entry's stack-pressure check (SyscallDispatch) to compute current
+// usage and update the peak watermark. The pre-guard page sits BELOW this and
+// is mapped PROT_NONE — overflow walks into it and faults deterministically
+// at the guard boundary instead of silently corrupting an adjacent mmap.
+extern "C" u8* g_altStackBase __attribute__((used)) = 0;
+
+// Peak alt-stack usage (g_altStackTop - lowest_observed_rsp), updated on every
+// bridge entry by SyscallDispatch. Diagnostic only — surfaces in DEBUG_LOG when
+// it grows. If this ever approaches kAltStackBytes we have a real risk and
+// should size up; if it stays in the low tens of KB we're comfortable.
+extern "C" u64 g_altStackPeakBytes __attribute__((used)) = 0;
+
 // Spinlock serializing bridge entries across OS threads (Go Ms). Held from
 // just after the first sigprocmask (signals blocked) to just before the
 // second sigprocmask (signals about to be unblocked), covering the alt-stack
-// use and the uba_syscall_log call. Without it, two Go Ms calling
+// use and the SyscallDispatch call. Without it, two Go Ms calling
 // syscall.Syscall6 concurrently race on the single shared alt-stack buffer,
 // corrupting each other's saved frames and eventually crashing Go with
 // "rip == r14 == <heap addr>" — a dispatched jump through a smashed
@@ -914,1232 +699,1084 @@ extern "C" u8* g_altStackTop __attribute__((used)) = 0;
 // blocked BEFORE the spin-acquire so a nested bridge entry (from a signal
 // handler that invokes syscall.Syscall6) can't self-deadlock.
 extern "C" u32 g_bridgeLock  __attribute__((used)) = 0;
-// 256 KB: PopulateDirectoryRecursive (invoked via Rpc_GetEntryInformation
-// when the directory cache misses) declares a 192 KB u32 array on the stack,
-// plus the usual bridge-push + C-frame descent. 64 KB was enough for
-// openat/CheckRemapping but would immediately overflow on a stat miss.
-static constexpr u64 kAltStackBytes = 256 * 1024;
+// 1 MB: belt-and-suspenders sizing. PopulateDirectoryRecursive used to
+// declare a 192 KB u32 array on the stack (now 4 KB inline, with heap
+// fallback). Other deep call chains under Rpc_GetEntryInformation /
+// Rpc_CheckRemapping descend through BLAKE3 (~2 KB ToStringKey frame)
+// plus several StringBuffer<> locals (~520 bytes each). The sysmon-frame
+// Go panic ("stack split at bad time") that recurs on AOSP builds is
+// consistent with alt-stack pressure as the most likely culprit.
+// 1 MB; mmap is zero-filled and demand-paged so essentially free until touched.
+static constexpr u64 kAltStackBytes = 1 * 1024 * 1024;
 
-// BLAKE3 forward decls for direct bisect calls from uba_detour_core.
+// BLAKE3 forward decls for direct bisect calls from DetourCore.
 extern "C" void blake3_hasher_init(void*);
 extern "C" void blake3_hasher_update(void*, const void*, size_t);
 extern "C" void blake3_hasher_finalize(const void*, void*, size_t);
 
-// Full signal mask used by uba_syscall_bridge (in UbaStaticStub.S) to block
-// all signals around the hook. Reason: Go's runtime sends itself SIGURG
-// for preemption and installs its handler with SA_ONSTACK. If SIGURG is
-// delivered while we're executing on the alt-stack, Go's handler inspects
-// the interrupted rsp, finds it outside any known goroutine stack, and
-// panics with a synthetic "SIGSEGV" trace. Blocking signals for the
-// duration of the hook closes that window.
-//
-// This is a read-only constant; the per-call old-mask that rt_sigprocmask
-// writes back is stored in a Go-stack slot inside the bridge, not in a
-// global — so concurrent Ms don't overwrite each other's saved masks.
+// Full signal mask blocked around the hook by SyscallBridge. Without this, Go's SIGURG-with-
+// SA_ONSTACK handler sees rsp on our alt-stack, panics with a synthetic SIGSEGV trace.
+// Read-only; per-call old-mask is saved on the Go stack so concurrent Ms don't collide.
 extern "C" u64 g_fullMask __attribute__((used)) = ~0ull;
 
 // Per-process debug log fd. Opened from UBA_LOGFILE env var when
-// uba_detour_core runs; -1 means "not configured, log to stderr only".
+// DetourCore runs; -1 means "not configured, log to stderr only".
 static int g_logFd = -1;
 
-// Set after the Init RPC succeeds. Once non-zero, the RPC plumbing (events,
-// message region) is live and ready for additional messages like CreateFile.
-// Consulted by the syscall bridge so it doesn't try to RPC before attach.
-//
-// Linkage: extern "C" so the glibc-static handlers in UbaGlibcHandlers.cpp can
-// gate their RPC paths on the same flag without pulling the variable through
-// a wrapper function (Phase 1 — F1.B/C/D handlers all consult this).
+// Non-zero after Init RPC succeeds. Bridge gates RPC on this. extern "C" so glibc handlers in UbaGlibc.cpp gate on the same flag.
 extern "C" u32 g_initDone __attribute__((used)) = 0;
 
-// Serialization of concurrent openat RPC requests is now provided by
-// uba::g_communicationLock + SCOPED_FUTEX inside the RPC_MESSAGE macro —
-// the same path LD_PRELOAD uses. No stub-local lock needed.
+// Init-response state lives in shared globals (g_processId/g_isChild/g_virtualWorkingDir) populated by Shared_Init in UbaDetoursSharedPosix.cpp.
 
-// Fields pulled from the MessageType_Init response. The LD_PRELOAD version
-// stashes most of these in globals too (see UbaDetoursFunctionsPosix.cpp
-// Init() around line 4346). We keep them here so later steps can hand
-// directoryTableHandle / mappedFileTableHandle off to FileMapping_MapFromHost.
-// Strings get copied into fixed stub-owned buffers because the server writes
-// them into the shm message region, which is overwritten on the next RPC.
-// Init-response scratch values. After parse, these are copied into the
-// uba:: namespace globals (defined below) that the shared detour code
-// reaches via the extern declarations in UbaDetoursShared.h.
-static u32  g_processId             = 0;
-static u8   g_isChild               = 0;
-static u8   g_trackInputs           = 0;
-// Renamed off the canonical `g_virtualApplication` / `g_virtualWorkingDir`
-// because UbaDetoursShared.h (stub build) defines those as macros that expand
-// to inline accessor calls. They're still just the Init-response scratch
-// buffers here — nothing populates the shared uba::g_virtual*Mem yet.
-static char g_initVirtualApp[512];
-static u64  g_initVirtualAppLen = 0;
-static char g_initVirtualWorkDir[512];
-static u64  g_initVirtualWorkDirLen  = 0;
-static u64  g_sharedMemoryAllocator = 0;
-static u64  g_permanentFilesHandle  = 0;
-static u64  g_directoryTableHandle  = 0;
-static u32  g_directoryTableSizeMain = 0;
-static u32  g_directoryTableSizeOverlay = 0;
-static u32  g_directoryTableCount   = 0;
-static u64  g_mappedFileTableHandle = 0;
-static u32  g_mappedFileTableSize   = 0;
-static u32  g_mappedFileTableCount  = 0;
-static u64  g_overlayTableHandle    = 0;
+// LD_PRELOAD heap-allocates this (Rpc_Init); stub has no operator new so we placement-new into a VariableMem slot baked into the blob.
+static VariableMem<DirectoryTable> s_directoryTableObj;
 
-// Mmap addresses of the three session-owned shm tables. Opened right after
-// Init parses the handles. Size is the UBA hardcoded max (Linux over-commits
-// virtual memory, so mapping 128 MB that only has ~180 bytes used is fine).
-static u8* g_directoryTableMem  = 0;
-static u8* g_mappedFileTableMem = 0;
-static u8* g_overlayTableMem    = 0;
-
-// MemoryBlock / DirectoryTable / MappedFileTable / ProcessStats /
-// g_communicationLock storage is provided by UbaDetoursShared.cpp via the
-// VARIABLE_MEM macro — which gives us both the underlying u64 storage
-// (g_memoryBlockMem etc.) and the corresponding references (g_memoryBlock
-// etc.). We keep that definition in exactly one place so the shared detour
-// code resolves to the same storage the stub's table-init code populates.
-//
-// The session-bound globals below (g_messageMappingMem, g_writeEvent ...)
-// are also not defined here anymore — UbaDetoursShared.cpp owns them for
-// LD_PRELOAD. For the stub build they are provided by the ProcessCommunication
-// BinaryWriter/Flush plumbing and populated by the Init handshake.
 namespace uba {
-// Session-bound state populated in uba_detour_core after we attach to shm.
-// Matches the LD_PRELOAD globals defined in UbaDetoursMainPosix.cpp; the
-// stub's BinaryWriter(ProcessCommunication)/Flush consult these to drive
-// the RPC wire. We define them here because we don't link the main-posix TU.
+// Session-bound state populated in DetourCore after shm attach. LD_PRELOAD defines these in UbaDetoursMainPosix.cpp; we don't link that TU.
 u8*          g_messageMappingMem = nullptr;
 SharedEvent* g_writeEvent  = nullptr;
 SharedEvent* g_readEvent   = nullptr;
 SharedEvent* g_cancelEvent = nullptr;
 int          g_sessionPid  = 0;
 bool         g_isCancelled = false;
-
-// g_processId is defined in UbaDetoursFunctionsPosix.cpp for the LD_PRELOAD
-// build; we don't link that TU, so we provide it here.
 u32          g_processId   = 0;
-}
 
-
-// --- Go-syscall hook --------------------------------------------------------
-//
-// Two 14-byte JMPs are written, one at Syscall6 (redirecting to our bridge)
-// and one at the end of the trampoline (jumping back to Syscall6+14 after
-// executing the displaced bytes). Both use the same non-register-clobbering
-// pattern:
-//     FF 25 00 00 00 00              jmpq *0(%rip)
-//     <8-byte absolute target>
-// Total 14 bytes.
-//
-// The bridge is hand-written in UbaStaticStub.S. Must not be
-// C++-mangled: the .S references it by plain name and so does our
-// hook-install code below.
-extern "C" void uba_syscall_bridge(void);
-
-static void write_jmp14(u8* dst, u64 target)
+// Called by Shared_Init in UbaDetoursSharedPosix.cpp — replaces the LD_PRELOAD path's `new DirectoryTable(mb)`.
+DirectoryTable* StubAllocDirectoryTable(MemoryBlock& mb)
 {
-    dst[0]  = 0xFF;
-    dst[1]  = 0x25;
-    dst[2]  = 0x00;
-    dst[3]  = 0x00;
-    dst[4]  = 0x00;
-    dst[5]  = 0x00;
-    // 8-byte target, little-endian
-    for (int i = 0; i < 8; ++i)
-        dst[6 + i] = (u8)(target >> (i * 8));
+	s_directoryTableObj.Create(mb);
+	return (DirectoryTable*)s_directoryTableObj.data;
+}
 }
 
-// Syscall numbers we decode arguments for. See sys/syscall.h; we only
-// pull in the ones file-I/O heavy Go tools actually hit.
-#define SYS_nr_read         0
-#define SYS_nr_write        1
-#define SYS_nr_close        3
-#define SYS_nr_fstat        5
-#define SYS_nr_lseek        8
-#define SYS_nr_mmap         9
-#define SYS_nr_pread64      17
-#define SYS_nr_pwrite64     18
-#define SYS_nr_dup          32
-#define SYS_nr_openat       257
-#define SYS_nr_mkdirat      258
-#define SYS_nr_newfstatat   262
-#define SYS_nr_unlinkat     263
-#define SYS_nr_renameat     264
-#define SYS_nr_readlinkat   267
-#define SYS_nr_faccessat    269
-#define SYS_nr_renameat2    316
-#define SYS_nr_statx        332
-#define SYS_nr_faccessat2   439
-#define SYS_nr_exit         60
-#define SYS_nr_exit_group   231
+// Hand-written bridge in UbaStaticStub.S — not C++-mangled (the .S references it by plain name).
+extern "C" void SyscallBridge(void);
+
+// Post-trampoline hook. Called when SyscallDispatch set handled=2 (wait4/waitid). REQUIRED per memory rule
+// "Rpc_UpdateTables MUST fire after a successful child wait". Bridge restored Go's rsp before calling us — we run on the
+// goroutine stack (~8 KB), NOT the alt-stack. DO NOT call DEBUG_LOG: its 32KB StringBuffer corrupts adjacent goroutine
+// stacks (surfaces later as "runtime: stack split at bad time" in sysmon→netpoll). PostHookMarker uses 128 bytes.
+static void PostHookMarker(const char* msg, u32 msglen)
+{
+	char buf[128];
+	char* p = buf;
+	s64 pid = RawSyscall0(39 /* SYS_getpid */);
+	s64 tid = RawSyscall0(186 /* SYS_gettid */);
+	*p++ = 'P'; *p++ = '=';
+	char tmp[24]; int tl = 0;
+	u64 v = (u64)pid; if (v == 0) tmp[tl++] = '0';
+	while (v) { tmp[tl++] = '0' + (char)(v % 10); v /= 10; }
+	while (tl--) *p++ = tmp[tl];
+	*p++ = ' '; *p++ = 'T'; *p++ = '=';
+	tl = 0; v = (u64)tid; if (v == 0) tmp[tl++] = '0';
+	while (v) { tmp[tl++] = '0' + (char)(v % 10); v /= 10; }
+	while (tl--) *p++ = tmp[tl];
+	*p++ = ' ';
+	for (u32 i = 0; i < msglen && (p - buf) < (s64)sizeof(buf) - 2; ++i) *p++ = msg[i];
+	*p++ = '\n';
+	s64 fd = RawSyscall6(257 /* SYS_openat */, -100, (s64)"/tmp/uba_post_hook.log", 0x441 /* O_WRONLY|O_CREAT|O_APPEND */, 0644, 0, 0);
+	if (fd < 0) return;
+	RawSyscall3(1, fd, (s64)buf, (s64)(p - buf));
+	RawSyscall1(3, fd);
+}
+
+extern "C" __attribute__((used, visibility("hidden")))
+void SyscallPostHook(void)
+{
+	static const char kEnterFn[] = "post_hook ENTERED FUNCTION";
+	PostHookMarker(kEnterFn, sizeof(kEnterFn) - 1);
+	if (!__atomic_load_n(&g_initDone, __ATOMIC_ACQUIRE)) {
+		static const char kInitNotDone[] = "post_hook EXIT — g_initDone=0";
+		PostHookMarker(kInitNotDone, sizeof(kInitNotDone) - 1);
+		return;
+	}
+	static const char kBeforeRpc[] = "post_hook before Rpc_UpdateTables";
+	PostHookMarker(kBeforeRpc, sizeof(kBeforeRpc) - 1);
+	Rpc_UpdateTables();
+	static const char kAfterRpc[] = "post_hook after Rpc_UpdateTables";
+	PostHookMarker(kAfterRpc, sizeof(kAfterRpc) - 1);
+}
+
+// 14-byte non-register-clobbering JMP: FF 25 00 00 00 00 + 8-byte absolute target = jmpq *0(%rip).
+static void WriteJmp14(u8* dst, u64 target)
+{
+	dst[0] = 0xFF; dst[1] = 0x25; dst[2] = 0x00; dst[3] = 0x00; dst[4] = 0x00; dst[5] = 0x00;
+	for (int i = 0; i < 8; ++i) dst[6 + i] = (u8)(target >> (i * 8));
+}
+
+#define SYS_nr_read			0
+#define SYS_nr_write		1
+#define SYS_nr_close		3
+#define SYS_nr_fstat		5
+#define SYS_nr_lseek		8
+#define SYS_nr_mmap			9
+#define SYS_nr_pread64		17
+#define SYS_nr_pwrite64		18
+#define SYS_nr_dup			32
+#define SYS_nr_dup2			33
+#define SYS_nr_dup3			292
+#define SYS_nr_nanosleep	35
+#define SYS_nr_execve		59
+#define SYS_nr_getcwd		79
+#define SYS_nr_chdir		80
+#define SYS_nr_fchdir		81
+#define SYS_nr_openat		257
+#define SYS_nr_mkdirat		258
+#define SYS_nr_newfstatat	262
+#define SYS_nr_unlinkat		263
+#define SYS_nr_renameat		264
+#define SYS_nr_getdents64	217
+#define SYS_nr_readlinkat	267
+#define SYS_nr_fchmodat		268
+#define SYS_nr_faccessat	269
+#define SYS_nr_utimensat	280
+#define SYS_nr_renameat2	316
+#define SYS_nr_statx		332
+#define SYS_nr_faccessat2	439
+#define SYS_nr_exit			60
+#define SYS_nr_clone		56
+#define SYS_nr_clone3		435
+#define SYS_nr_exit_group	231
+#define SYS_nr_wait4		61
+#define SYS_nr_waitid		247
+#define SYS_nr_pivot_root	155
+#define SYS_nr_chroot		161
+#define SYS_nr_mount		165
+#define SYS_nr_umount2		166
 
 // Writes one byte; advances *out. Caller ensures capacity.
-static void b_push(char** out, char c) { *(*out)++ = c; }
+static void BufChar(char** out, char c) { *(*out)++ = c; }
 
-static void b_append(char** out, const char* s, size_t n)
+static void BufAppend(char** out, const char* s, size_t n)
 {
     for (size_t i = 0; i < n; ++i) *(*out)++ = s[i];
 }
 
 // Append decimal representation of v (unsigned).
-static void b_dec(char** out, u64 v)
+static void BufDec(char** out, u64 v)
 {
     char tmp[24];
     int n = 0;
-    if (v == 0) { b_push(out, '0'); return; }
+    if (v == 0) { BufChar(out, '0'); return; }
     while (v)
     {
         tmp[n++] = (char)('0' + (v % 10));
         v /= 10;
     }
-    while (n--) b_push(out, tmp[n]);
-}
-
-// Append signed decimal. Small negative values (like AT_FDCWD = -100)
-// come through as huge unsigned bit patterns; render them as "-N".
-static void b_sdec(char** out, u64 v)
-{
-    s64 s = (s64)v;
-    if (s < 0) { b_push(out, '-'); b_dec(out, (u64)(-s)); }
-    else        { b_dec(out, (u64)s); }
+    while (n--) BufChar(out, tmp[n]);
 }
 
 // Append a C-string (reading from the target's memory). Stops at NUL
 // or `max` bytes. Caller caps the total emitted count.
-static void b_cstr(char** out, const char* s, size_t max)
+__attribute__((unused))
+static void BufCStr(char** out, const char* s, size_t max)
 {
-    if (!s) { b_append(out, "(null)", 6); return; }
-    b_push(out, '"');
+    if (!s) { BufAppend(out, "(null)", 6); return; }
+    BufChar(out, '"');
     for (size_t i = 0; i < max; ++i)
     {
         char c = s[i];
         if (!c) break;
-        if (c == '\\' || c == '"') { b_push(out, '\\'); b_push(out, c); }
-        else if (c == '\n')         { b_push(out, '\\'); b_push(out, 'n'); }
-        else if (c < 32 || c > 126) { b_push(out, '.'); }
-        else                        { b_push(out, c); }
+        if (c == '\\' || c == '"') { BufChar(out, '\\'); BufChar(out, c); }
+        else if (c == '\n')         { BufChar(out, '\\'); BufChar(out, 'n'); }
+        else if (c < 32 || c > 126) { BufChar(out, '.'); }
+        else                        { BufChar(out, c); }
     }
-    b_push(out, '"');
+    BufChar(out, '"');
 }
 
-// ────────────────────────────────────────────────────────────────────────────
-// Close tracking
-// ────────────────────────────────────────────────────────────────────────────
+// dup → fstat → close via raw syscalls so we don't re-enter detoured code mid-finalize.
+static bool StubFstatSnapshot(int fd, u64& outSize, u64& outLastWritten, u32& outAttrs)
+{
+	s64 dupFd = RawSyscall6(SYS_nr_dup, (s64)fd, 0, 0, 0, 0, 0);
+	if (dupFd < 0) return false;
+	alignas(8) u8 sb[144] = {0};
+	s64 sr = RawSyscall6(SYS_nr_fstat, dupFd, (s64)sb, 0, 0, 0, 0);
+	(void)RawSyscall6(SYS_nr_close, dupFd, 0, 0, 0, 0, 0);
+	if (sr != 0) return false;
+	outAttrs       = *(const u32*)(sb + 24);
+	outSize        = *(const u64*)(sb + 48);
+	u64 mtimeSec   = *(const u64*)(sb + 88);
+	u64 mtimeNsec  = *(const u64*)(sb + 96);
+	outLastWritten = mtimeSec * 10000000ull + mtimeNsec / 100;
+	return true;
+}
+
+// Mirrors LD_PRELOAD's Deinit flush. Without it, hard-exit via SYS_exit_group while holding a write fd leaves the closeId orphaned on the host —
+// surfaces later as size=34359738367 ghost entries in DIRTABLE. "BeforeExec" name is historical; exec and exit are equivalent here.
+static void StubFlushHandlesAtExit(const char* reason)
+{
+	if (!__atomic_load_n(&g_initDone, __ATOMIC_ACQUIRE)) return;
+	FlushWriteHandlesBeforeExec(reason, StubFstatSnapshot);
+}
+
+// Linux returns r in [-4095, -1] for errno; Go's Syscall6 ABI wants r1=result/-1, r2=0, errno positive.
+static inline void WriteSavedFromKernelRet(u64* saved, s64 r)
+{
+	if (r < 0 && r >= -4095) { saved[15] = (u64)(s64)-1; saved[14] = 0; saved[13] = (u64)(-r); }
+	else                     { saved[15] = (u64)r;       saved[14] = 0; saved[13] = 0; }
+}
+
+// Called from the asm bridge on every intercepted Go syscall. extern "C" so .S can call by plain name. Signals blocked by bridge — required
+// because we run on the alt-stack (outside any goroutine's known bounds) and Go's SIGURG/SA_ONSTACK handler would panic on the foreign rsp.
 //
-// openat hooks run BEFORE the real syscall, so we see (path, closeId) but not
-// the resulting fd. The bridge was changed to `call` the trampoline instead
-// of `jmp`; uba_syscall_post then runs after the real syscall with the fd in
-// rax, and correlates it with the pending openat.
-//
-// The fd→entry map is a fixed-size open-addressed table keyed by fd.
-// Concurrent multi-M Go programs would race (same caveat as g_altStackTop);
-// AOSP's single-M-during-init workload fits comfortably. If we ever grow a
-// per-M alt-stack, this table becomes per-M too.
-struct StubFdEntry
-{
-    u32         fd;        // 0xFFFFFFFF = slot empty
-    u32         closeId;
-    const char* path;      // borrowed — points into StubAllocator-owned dup
-};
-static constexpr u32 kFdTableSize = 256;      // linear-probe, ~75% fill OK
-alignas(64) static StubFdEntry g_fdTable[kFdTableSize];
-
-// Pending-openat state: written by uba_syscall_log's openat case,
-// consumed by uba_syscall_post once the fd comes back.
-static const char* g_pendingOpenatPath    = 0;
-static u32         g_pendingOpenatCloseId = 0;
-static bool        g_pendingOpenatValid   = false;
-
-static inline u32 fd_table_hash(int fd)
-{
-    u32 x = (u32)fd;
-    x ^= x >> 13; x *= 0x5bd1e995u; x ^= x >> 15;
-    return x & (kFdTableSize - 1);
-}
-static void fd_table_insert(int fd, u32 closeId, const char* path)
-{
-    if (fd < 0) return;
-    u32 h = fd_table_hash(fd);
-    for (u32 i = 0; i < kFdTableSize; ++i)
-    {
-        u32 slot = (h + i) & (kFdTableSize - 1);
-        StubFdEntry& e = g_fdTable[slot];
-        if (e.fd == 0xFFFFFFFFu || e.fd == (u32)fd)
-        {
-            e.fd = (u32)fd; e.closeId = closeId; e.path = path;
-            return;
-        }
-    }
-    // table full — silently drop (observation-only; close RPC just won't fire)
-}
-static bool fd_table_take(int fd, u32& outCloseId, const char*& outPath)
-{
-    if (fd < 0) return false;
-    u32 h = fd_table_hash(fd);
-    for (u32 i = 0; i < kFdTableSize; ++i)
-    {
-        u32 slot = (h + i) & (kFdTableSize - 1);
-        StubFdEntry& e = g_fdTable[slot];
-        if (e.fd == 0xFFFFFFFFu) return false;
-        if (e.fd == (u32)fd)
-        {
-            outCloseId = e.closeId;
-            outPath    = e.path;
-            e.fd = 0xFFFFFFFFu;
-            return true;
-        }
-    }
-    return false;
-}
-static void fd_table_init()
-{
-    for (u32 i = 0; i < kFdTableSize; ++i) g_fdTable[i].fd = 0xFFFFFFFFu;
-}
-
-// Called from uba_syscall_bridge AFTER the real syscall ran via the
-// trampoline (the bridge does `call *trampoline` now, not `jmp`). At
-// this point rax holds Go's r1 (the syscall result / fd on openat) and
-// we can correlate it with the pending-openat state written by the
-// pre-hook. Intentionally minimal and runs on Go's real goroutine
-// stack (not the alt-stack): we only touch a small table and a few
-// globals, no RPC, no BLAKE3, no locks — so the descent fits even on
-// a cramped goroutine stack without the alt-stack gymnastics the
-// pre-hook needs.
+// `handled` return: 0=passthrough trampoline runs; 1=synthesized (saved[] holds result, bridge skips trampoline); 2=trampoline + SyscallPostHook
+// (wait4/waitid — need real syscall then dirtable refresh). Bridge stashes this in a dedicated slot and recovers into %r11 (r8/r9 reserved for mmap).
 extern "C" __attribute__((used, visibility("hidden")))
-void uba_syscall_post(s64 r1)
+u64 SyscallDispatch(u64* saved)
 {
-    if (!__atomic_load_n(&g_initDone, __ATOMIC_ACQUIRE)) return;
-    if (!g_pendingOpenatValid) return;
-    g_pendingOpenatValid = false;
-    if (r1 < 0) return;                     // openat failed; nothing to track
-    fd_table_insert((int)r1, g_pendingOpenatCloseId, g_pendingOpenatPath);
+	// INVARIANT: every char* path handed to RawSyscall6 MUST be absolute. ResolvePath/FixPath first — kernel cwd may differ from g_virtualWorkingDir.
+	u64 handled = 0;
+
+	// saved[] mirrors UbaStaticStub.S push order: rax,rbx,rcx,rdx,rdi,rsi,rbp,r8,r9,r10,r11,r12,r13,r14,r15 + alignment pad at saved[0].
+	// Go's Syscall6 ABI: AX=trap, BX=a1, CX=a2, DI=a3, SI=a4, R8=a5, R9=a6.
+	u64 trap = saved[15];
+	u64 a1   = saved[14];
+	u64 a2   = saved[13];
+	u64 a3   = saved[11];
+	u64 a4   = saved[10];
+	u64 a5   = saved[ 8];
+	u64 a6   = saved[ 7];
+
+	// Alt-stack peak watermark. `saved` is the lowest-address local at the call boundary; sampled here at entry and again before return so the
+	// diff reflects what the dispatched handler ate. Single-threaded under g_bridgeLock — no atomics needed.
+	if (g_altStackBase)
+	{
+		u64 entryUsed = (u64)((u8*)g_altStackTop - (u8*)saved);
+		if (entryUsed > g_altStackPeakBytes)
+		{
+			g_altStackPeakBytes = entryUsed;
+			DEBUG_LOG(TC("alt-stack peak: %llu bytes (trap=%llu) at entry"), (unsigned long long)entryUsed, (unsigned long long)trap);
+		}
+	}
+
+	// Per-syscall trace buffer (read/write/lseek/pread64 cases append detail). Longest format "[uba] pread64(<u64>, ..., <u64>, <u64>)\n" < 128 bytes.
+	char buf[128];
+	char* p = buf;
+	BufAppend(&p, "[uba] ", 6);
+	switch (trap)
+	{
+		case SYS_nr_openat:
+		{
+			handled = 1;
+			auto trueOpen = [](const char* p, int fl, int m) { return Real_openat(errno, AT_FDCWD, p, fl, m); };
+			if (!a2 || !__atomic_load_n(&g_initDone, __ATOMIC_ACQUIRE))
+			{
+				s64 r = trueOpen((const char*)a2, (int)a3, (int)a4);
+				WriteSavedFromKernelRet(saved, r < 0 ? -(s64)errno : r);
+				break;
+			}
+			StringBuffer<> resolvedTemp;
+			const char* path = ResolvePath((int)a1, (const char*)a2, resolvedTemp);
+			if (!path) { WriteSavedFromKernelRet(saved, RawSyscall6(SYS_nr_openat, a1, a2, a3, a4, 0, 0)); break; } // unknown dirfd → kernel
+			int fd = Shared_open("openat", path, (int)a3, (int)a4, trueOpen);
+			WriteSavedFromKernelRet(saved, fd < 0 ? -(s64)errno : (s64)fd);
+			break;
+		}
+		case SYS_nr_newfstatat:
+		{
+			handled = 1;
+			int dirfd = (int)a1; const char* path = (const char*)a2; struct stat* sb = (struct stat*)a3; int flags = (int)a4;
+			if (!path || !sb || !__atomic_load_n(&g_initDone, __ATOMIC_ACQUIRE))
+			{
+				int r = Real_fstatat(errno, dirfd, path, sb, flags);
+				WriteSavedFromKernelRet(saved, r < 0 ? -(s64)errno : 0);
+				break;
+			}
+			StringBuffer<> resolvedTemp;
+			const char* resolved = ResolvePath(dirfd, path, resolvedTemp);
+			if (!resolved)
+			{
+				int r = Real_fstatat(errno, dirfd, path, sb, flags);
+				WriteSavedFromKernelRet(saved, r < 0 ? -(s64)errno : 0);
+				break;
+			}
+			int r = SharedStatPath("newfstatat", resolved, sb, (flags & AT_SYMLINK_NOFOLLOW) == 0);
+			WriteSavedFromKernelRet(saved, r < 0 ? -(s64)errno : 0);
+			break;
+		}
+		case SYS_nr_statx:
+		{
+			handled = 1;
+			int r = __atomic_load_n(&g_initDone, __ATOMIC_ACQUIRE)
+				? Shared_statx("statx", (int)a1, (const char*)a2, (int)a3, (unsigned int)a4, (struct ::statx*)a5)
+				: Real_statx(errno, (int)a1, (const char*)a2, (int)a3, (unsigned int)a4, (struct ::statx*)a5);
+			WriteSavedFromKernelRet(saved, r < 0 ? -(s64)errno : 0);
+			break;
+		}
+		// faccessat answers from the dirtable (existence ⇒ F_OK). We don't model EACCES — build runs as a single user, dirtable carries no perms.
+		case SYS_nr_faccessat:
+		case SYS_nr_faccessat2:
+		{
+			handled = 1;
+			int r = __atomic_load_n(&g_initDone, __ATOMIC_ACQUIRE)
+				? Shared_faccessat("faccessat", (int)a1, (const char*)a2, (int)a3, (int)a4)
+				: Real_faccessat(errno, (int)a1, (const char*)a2, (int)a3, (int)a4);
+			WriteSavedFromKernelRet(saved, r < 0 ? -(s64)errno : 0);
+			break;
+		}
+		case SYS_nr_readlinkat:
+		{
+			handled = 1;
+			int dfd = (int)a1; const char* path = (const char*)a2; char* outBuf = (char*)a3; u64 bufsiz = a4;
+			if (!path || !__atomic_load_n(&g_initDone, __ATOMIC_ACQUIRE))
+			{
+				long r = Real_readlinkat(errno, dfd, path, outBuf, bufsiz);
+				WriteSavedFromKernelRet(saved, r < 0 ? -(s64)errno : r);
+				break;
+			}
+			// g_virtualApplication empty (stub) ⇒ Shared_prepareReadlink would synthesize 0-byte /proc/self/exe — confuses Go's os.Executable().
+			if (path && g_virtualApplication.count == 0
+				&& path[0] == '/' && path[1] == 'p' && path[2] == 'r' && path[3] == 'o' && path[4] == 'c' && path[5] == '/'
+				&& path[6] == 's' && path[7] == 'e' && path[8] == 'l' && path[9] == 'f' && path[10] == '/'
+				&& path[11] == 'e' && path[12] == 'x' && path[13] == 'e' && path[14] == 0)
+			{
+				long r = Real_readlinkat(errno, dfd, path, outBuf, bufsiz);
+				WriteSavedFromKernelRet(saved, r < 0 ? -(s64)errno : r);
+				break;
+			}
+			u64 outLen = 0; int err = 0;
+			switch (Shared_prepareReadlink("readlinkat", path, outBuf, bufsiz, outLen, err))
+			{
+			case SharedReadlinkAction::Synthesized: saved[15] = (u64)outLen;    saved[14] = 0; saved[13] = 0;          break;
+			case SharedReadlinkAction::Error:       saved[15] = (u64)(s64)-1;   saved[14] = 0; saved[13] = (u64)err;   break;
+			case SharedReadlinkAction::Passthrough: { long r = Real_readlinkat(errno, dfd, path, outBuf, bufsiz); WriteSavedFromKernelRet(saved, r < 0 ? -(s64)errno : r); break; }
+			}
+			break;
+		}
+		case SYS_nr_mkdirat:
+		{
+			handled = 1;
+			int rc = __atomic_load_n(&g_initDone, __ATOMIC_ACQUIRE)
+				? Shared_mkdirat("mkdirat", (int)a1, (const char*)a2, (unsigned int)a3)
+				: Real_mkdirat(errno, (int)a1, (const char*)a2, (unsigned int)a3);
+			WriteSavedFromKernelRet(saved, rc < 0 ? -(s64)errno : 0);
+			break;
+		}
+		case SYS_nr_renameat:
+		case SYS_nr_renameat2: // flags ignored, mirroring LD_PRELOAD
+		{
+			handled = 1;
+			const char* fn = trap == SYS_nr_renameat2 ? "renameat2" : "renameat";
+			int rc = __atomic_load_n(&g_initDone, __ATOMIC_ACQUIRE)
+				? Shared_renameat(fn, (int)a1, (const char*)a2, (int)a3, (const char*)a4)
+				: Real_renameat(errno, (int)a1, (const char*)a2, (int)a3, (const char*)a4);
+			WriteSavedFromKernelRet(saved, rc < 0 ? -(s64)errno : 0);
+			break;
+		}
+		case SYS_nr_read:    BufAppend(&p, "read(", 5);    BufDec(&p, a1); BufAppend(&p, ", ..., ", 7); BufDec(&p, a3); BufAppend(&p, ")\n", 2); break;
+		case SYS_nr_write:   BufAppend(&p, "write(", 6);   BufDec(&p, a1); BufAppend(&p, ", ..., ", 7); BufDec(&p, a3); BufAppend(&p, ")\n", 2); break;
+		case SYS_nr_pread64: BufAppend(&p, "pread64(", 8); BufDec(&p, a1); BufAppend(&p, ", ..., ", 7); BufDec(&p, a3); BufAppend(&p, ", ", 2); BufDec(&p, a4); BufAppend(&p, ")\n", 2); break;
+		case SYS_nr_lseek:   BufAppend(&p, "lseek(", 6);   BufDec(&p, a1); BufAppend(&p, ", ", 2);     BufDec(&p, a2); BufAppend(&p, ", ", 2);  BufDec(&p, a3); BufAppend(&p, ")\n", 2); break;
+		case SYS_nr_close:
+		{
+			handled = 1;
+			int fd = (int)a1;
+			if (!__atomic_load_n(&g_initDone, __ATOMIC_ACQUIRE)) { WriteSavedFromKernelRet(saved, Real_close(errno, fd) < 0 ? -(s64)errno : 0); break; }
+			auto trueClose = [&]() { return Real_close(errno, fd); };
+			int rc = Shared_close("close", fd, trueClose, StubFstatSnapshot);
+			DEBUG_LOG(TC("close: fd=%d -> %d"), fd, rc);
+			WriteSavedFromKernelRet(saved, rc < 0 ? -(s64)errno : 0);
+			break;
+		}
+		case SYS_nr_getdents64: // Serve CreateDirFd fds from dirtable; kernel passthrough otherwise.
+		{
+			handled = 1;
+			int fd = (int)a1; void* buf = (void*)a2; unsigned int cnt = (unsigned int)a3;
+			if (!buf || !__atomic_load_n(&g_initDone, __ATOMIC_ACQUIRE))
+			{
+				s64 r = RawSyscall6(SYS_nr_getdents64, (s64)fd, (s64)buf, (s64)cnt, 0, 0, 0);
+				DEBUG_LOG(TC("getdents64: fd=%d cnt=%u (pre-init/null) -> %lld"), fd, cnt, (long long)r);
+				WriteSavedFromKernelRet(saved, r);
+				break;
+			}
+			int capturedErr = 0;
+			long lr = Shared_getdents64("getdents64", fd, buf, cnt, &capturedErr);
+			s64 r;
+			if (lr < 0 && capturedErr == 0) { r = RawSyscall6(SYS_nr_getdents64, (s64)fd, (s64)buf, (s64)cnt, 0, 0, 0); DEBUG_LOG(TC("getdents64: fd=%d cnt=%u (untracked, kernel) -> %lld"), fd, cnt, (long long)r); }
+			else if (lr < 0)                { r = -(s64)capturedErr; DEBUG_LOG(TC("getdents64: fd=%d cnt=%u -> -%d"), fd, cnt, capturedErr); }
+			else                            { r = (s64)lr;           DEBUG_LOG(TC("getdents64: fd=%d cnt=%u -> %lld (UBA dir)"), fd, cnt, (long long)r); }
+			WriteSavedFromKernelRet(saved, r);
+			break;
+		}
+		// fstat must agree with newfstatat on the same path — GNU rm's fts walk verifies st_dev/st_ino across fdopendir+later-fstat.
+		case SYS_nr_fstat:
+		{
+			handled = 1;
+			int fd = (int)a1; struct stat* sbOut = (struct stat*)a2;
+			if (!sbOut || !__atomic_load_n(&g_initDone, __ATOMIC_ACQUIRE)) { int r = Real_fstat(errno, fd, sbOut); WriteSavedFromKernelRet(saved, r < 0 ? -(s64)errno : 0); break; }
+			const char* origName = nullptr;
+			{
+				ScopedReadLock lock(g_fileHandlesLock);
+				auto it = g_fileHandles.find(fd);
+				if (it != g_fileHandles.end() && it->second.fileObject && it->second.fileObject->fileInfo)
+					origName = it->second.fileObject->fileInfo->originalName;
+			}
+			if (origName) { int r = SharedStatPath("fstat", origName, sbOut, true); WriteSavedFromKernelRet(saved, r < 0 ? -(s64)errno : 0); break; }
+			int r = Real_fstat(errno, fd, sbOut);
+			DEBUG_LOG(TC("fstat: fd=%d NODETOUR -> %d"), fd, r);
+			WriteSavedFromKernelRet(saved, r < 0 ? -(s64)errno : 0);
+			break;
+		}
+		case SYS_nr_unlinkat:
+		{
+			handled = 1;
+			int rc = __atomic_load_n(&g_initDone, __ATOMIC_ACQUIRE)
+				? Shared_unlinkat("unlinkat", (int)a1, (const char*)a2, (int)a3)
+				: Real_unlinkat(errno, (int)a1, (const char*)a2, (int)a3);
+			WriteSavedFromKernelRet(saved, rc < 0 ? -(s64)errno : 0);
+			break;
+		}
+		case SYS_nr_fchmodat:
+		{
+			handled = 1;
+			int dirfd = (int)a1; const char* path = (const char*)a2; mode_t mode = (mode_t)a3; int flags = (int)a4;
+			if (!path || !__atomic_load_n(&g_initDone, __ATOMIC_ACQUIRE)) { int r = Real_fchmodat(errno, dirfd, path, mode, flags); WriteSavedFromKernelRet(saved, r < 0 ? -(s64)errno : 0); break; }
+			StringBuffer<> resolvedTemp;
+			const char* resolved = ResolvePath(dirfd, path, resolvedTemp);
+			if (!resolved) { int r = Real_fchmodat(errno, dirfd, path, mode, flags); WriteSavedFromKernelRet(saved, r < 0 ? -(s64)errno : 0); break; }
+			int err = 0;
+			int rc = Shared_chmod("fchmodat", resolved, mode, err, [flags](const char* p, mode_t m) { return Real_fchmodat(errno, AT_FDCWD, p, m, flags); });
+			if (rc != 0 && err == 0) err = errno;
+			WriteSavedFromKernelRet(saved, rc < 0 ? -(s64)err : 0);
+			break;
+		}
+		// Dirtable hit → success without applying times (TODO: overlay-track). Mirrors LD_PRELOAD.
+		case SYS_nr_utimensat:
+		{
+			handled = 1;
+			int dirfd = (int)a1; const char* path = (const char*)a2;
+			if (!path || !__atomic_load_n(&g_initDone, __ATOMIC_ACQUIRE)) { s64 r = RawSyscall6(SYS_nr_utimensat, (s64)dirfd, (s64)a2, (s64)a3, (s64)a4, 0, 0); DEBUG_LOG(TC("utimensat: %s (pre-init/null) -> %lld"), path ? path : "(null)", (long long)r); WriteSavedFromKernelRet(saved, r); break; }
+			StringBuffer<> resolvedTemp;
+			const char* resolved = ResolvePath(dirfd, path, resolvedTemp);
+			if (!resolved) { s64 r = RawSyscall6(SYS_nr_utimensat, (s64)dirfd, (s64)path, (s64)a3, (s64)a4, 0, 0); DEBUG_LOG(TC("utimensat: dirfd=%d %s (unresolvable) -> %lld"), dirfd, path, (long long)r); WriteSavedFromKernelRet(saved, r); break; }
+			StringBuffer<> fixedFile;
+			if (!FixPath(fixedFile, resolved) || !CanDetour2(fixedFile)) { s64 r = RawSyscall6(SYS_nr_utimensat, (s64)dirfd, (s64)path, (s64)a3, (s64)a4, 0, 0); DEBUG_LOG(TC("utimensat: %s NODETOUR -> %lld"), resolved, (long long)r); WriteSavedFromKernelRet(saved, r); break; }
+			DevirtualizePath(fixedFile);
+			StringKey key = ToFilenameKey(fixedFile);
+			DirectoryTableEntryInformation info;
+			if (Rpc_GetEntryInformation(info, key, fixedFile, false)) { DEBUG_LOG(TC("utimensat: %s (-> %s) DIRTABLE -> 0 (skipped, NeedsFix)"), path, fixedFile.data); saved[15] = 0; saved[14] = 0; saved[13] = 0; break; }
+			DEBUG_LOG(TC("utimensat: %s (-> %s) DIRTABLE -> -1 (ENOENT)"), path, fixedFile.data);
+			saved[15] = (u64)(s64)-1; saved[14] = 0; saved[13] = (u64)ENOENT;
+			break;
+		}
+		// dup2/dup3 kernel-implicitly close newFd. Finalize the about-to-be-overwritten write fd FIRST or Deinit corrupts the writtenFile entry.
+		case SYS_nr_dup:
+		case SYS_nr_dup2:
+		case SYS_nr_dup3:
+		{
+			handled = 1;
+			int srcFd = (int)a1;
+			int newFd = (int)a2;
+			if ((trap == SYS_nr_dup2 || trap == SYS_nr_dup3) && srcFd != newFd && __atomic_load_n(&g_initDone, __ATOMIC_ACQUIRE))
+				Shared_PreFinalizeForOverwrite("dup2", newFd, StubFstatSnapshot);
+			s64 r = RawSyscall6((s64)trap, (s64)a1, (s64)a2, (s64)a3, 0, 0, 0);
+			if (r >= 0 && __atomic_load_n(&g_initDone, __ATOMIC_ACQUIRE))
+			{
+				bool newCloexec = (trap == SYS_nr_dup3) && (((s64)a3 & O_CLOEXEC) != 0); // dup/dup2 clear CLOEXEC; dup3 honors flags
+				DuplicateFd(srcFd, (int)r, newCloexec);
+			}
+			DEBUG_LOG(TC("dup(%d) -> %lld"), srcFd, (long long)r);
+			WriteSavedFromKernelRet(saved, r);
+			break;
+		}
+		// Agent's kernel cwd is the staging dir, not the build root. Return g_virtualWorkingDir so callers see UBA's view.
+		case SYS_nr_getcwd:
+		{
+			handled = 1;
+			char* buf = (char*)a1;
+			size_t size = (size_t)a2;
+			u32 len = g_virtualWorkingDir.count;
+			if (len > 1 && g_virtualWorkingDir.data[len - 1] == '/') --len;
+			if (!buf || size < (size_t)len + 1) { saved[15] = (u64)(s64)-1; saved[14] = 0; saved[13] = 34; DEBUG_LOG(TC("getcwd: -> -1 (ERANGE, size=%llu need=%u)"), (u64)size, len + 1); break; }
+			memcpy(buf, g_virtualWorkingDir.data, len);
+			buf[len] = 0;
+			saved[15] = (u64)(len + 1); saved[14] = 0; saved[13] = 0;
+			DEBUG_LOG(TC("getcwd: -> %s (synthesized)"), buf);
+			break;
+		}
+		case SYS_nr_chdir:
+		{
+			handled = 1;
+			const char* path = (const char*)a1;
+			if (!path || !*path) { DEBUG_LOG(TC("chdir: NULL/empty -> -1 (ENOENT)")); saved[15] = (u64)(s64)-1; saved[14] = 0; saved[13] = 2; break; }
+			int err = 0;
+			int rc = Shared_chdir("chdir", path, err);
+			if (rc == 0) { saved[15] = 0; saved[14] = 0; saved[13] = 0; }
+			else         { DEBUG_LOG(TC("chdir: %s -> -1 (errno %d)"), path, err); saved[15] = (u64)(s64)-1; saved[14] = 0; saved[13] = (u64)err; }
+			break;
+		}
+		case SYS_nr_fchdir:
+		{
+			handled = 1;
+			int err = 0;
+			int rc = Shared_fchdir((int)a1, err);
+			if (rc == 0) { saved[15] = 0;             saved[14] = 0; saved[13] = 0; }
+			else         { saved[15] = (u64)(s64)-1;  saved[14] = 0; saved[13] = (u64)err; }
+			break;
+		}
+		// Relative-path execve on the agent gets the staging-dir cwd (not the build root). Mirror LD_PRELOAD's Internal_exec: send
+		// MessageType_ExecProcess so host stages a patched copy, then execve into the returned realApplication.
+		case SYS_nr_execve:
+		{
+			handled = 1;
+			if (!__atomic_load_n(&g_initDone, __ATOMIC_ACQUIRE)) { s64 r = RawSyscall6(SYS_nr_execve, (s64)a1, (s64)a2, (s64)a3, 0, 0, 0); DEBUG_LOG(TC("execve: %s (pre-init passthrough) -> %lld"), a1 ? (const char*)a1 : "(null)", (long long)r); WriteSavedFromKernelRet(saved, r); break; }
+			// trueExecve returns 0 (unreachable on success — kernel replaces us) or positive errno on failure. RawSyscall6 returns -errno; flip sign.
+			auto trueExecve      = [](const char* p, char* const av[], char* const ev[]) -> int { s64 r = RawSyscall6(SYS_nr_execve, (s64)p, (s64)av, (s64)ev, 0, 0, 0); return (r >= 0) ? 0 : (int)(-r); };
+			auto trueNanosleepUs = [](u32 us) { struct timespec ts; ts.tv_sec = 0; ts.tv_nsec = (long)us * 1000; RawSyscall3(SYS_nr_nanosleep, (s64)&ts, 0, 0); };
+			int r = Shared_Internal_exec("execve", (const char*)a1, (char* const*)a2, (char* const*)a3, /*fixupPath*/ true, trueExecve, trueNanosleepUs, StubFstatSnapshot);
+			DEBUG_LOG(TC("execve: %s -> %d"), a1 ? (const char*)a1 : "(null)", r);
+			WriteSavedFromKernelRet(saved, (s64)r);
+			break;
+		}
+		// CLONE_VM|CLONE_VFORK: child shares parent's address space until execve. Child's chdir-for-cmd.Dir would poison parent's g_virtualWorkingDir.
+		// Snapshot+restore on the parent's stack — kernel preserves these pages across vfork, and child's eventual SYS_chdir+execve re-applies its desired cwd.
+		case SYS_nr_clone:
+		case SYS_nr_clone3:
+		{
+			handled = 1;
+			constexpr u64 vwdMaxSnap = 1024;
+			char savedVwdData[vwdMaxSnap];
+			u32 savedVwdCount = 0;
+			const bool snap = (g_virtualWorkingDir.count > 0 && g_virtualWorkingDir.count < vwdMaxSnap);
+			if (snap) { savedVwdCount = g_virtualWorkingDir.count; for (u32 i = 0; i <= savedVwdCount; ++i) savedVwdData[i] = g_virtualWorkingDir.data[i]; }
+			s64 r = RawSyscall6((s64)trap, (s64)a1, (s64)a2, (s64)a3, (s64)a4, (s64)a5, (s64)a6);
+			if (snap) { g_virtualWorkingDir.count = savedVwdCount; for (u32 i = 0; i <= savedVwdCount; ++i) g_virtualWorkingDir.data[i] = savedVwdData[i]; }
+			DEBUG_LOG(TC("clone%s: -> %lld (vwd-snap=%s)"), trap == SYS_nr_clone3 ? "3" : "", (long long)r, snap ? "yes" : "no");
+			WriteSavedFromKernelRet(saved, r);
+			break;
+		}
+		// Fork-child Go syscall.Exit bypasses runtime.exit.abi0 (it goes RawSyscall→Syscall6→our hook). Without firing MessageType_Exit here the
+		// host's IsActive sees the pid reaped before we report, returns ECHILD on waitid, and trips UbaProcess.cpp:498's m_messageCount != 0 assert.
+		case SYS_nr_exit:
+		case SYS_nr_exit_group:
+		{
+			handled = 1;
+			int exitCode = (int)a1;
+			StubFlushHandlesAtExit(trap == SYS_nr_exit_group ? "SYS_exit_group" : "SYS_exit");
+			if (__atomic_load_n(&g_initDone, __ATOMIC_ACQUIRE)) Shared_SendExit((u32)exitCode);
+			DEBUG_LOG(TC("syscall.exit_group: code=%d (Exit RPC sent)"), exitCode);
+			for (;;) RawSyscall1(SYS_nr_exit_group, (s64)exitCode); // never returns
+		}
+
+		// wait4/waitid: handled=2 runs trampoline first (preserves Go's enter/exit-syscall tracking), then SyscallPostHook fires Rpc_UpdateTables
+		// — REQUIRED invariant per memory rule. Earlier handled=1 design corrupted Go M state ("syscall frame is no longer valid").
+		case SYS_nr_wait4:
+		case SYS_nr_waitid:
+			handled = 2;
+			DEBUG_LOG(TC("syscall.%s: handled=2 (post-hook UpdateTables)"), trap == SYS_nr_wait4 ? TC("wait4") : TC("waitid"));
+			break;
+		case 102: case 107: handled = 1; WriteSavedFromKernelRet(saved, g_virtualUid); DEBUG_LOG(TC("syscall.getuid/geteuid: -> %u"), g_virtualUid); break;
+		case 104: case 108: handled = 1; WriteSavedFromKernelRet(saved, g_virtualGid); DEBUG_LOG(TC("syscall.getgid/getegid: -> %u"), g_virtualGid); break;
+		// Passthrough syscalls (mmap, mprotect, munmap, brk, rt_sigaction, rt_sigprocmask, rt_sigreturn, sched_yield, madvise, fcntl, getrlimit,
+		// capget, prctl, arch_prctl, setrlimit, gettid, futex, sched_getaffinity, clock_gettime, clock_nanosleep, set_robust_list, prlimit64).
+		case 9: case 10: case 11: case 12: case 13: case 14: case 15: case 24: case 28: case 72: case 97: case 125: case 157: case 158: case 160:
+		case 186: case 202: case 204: case 228: case 230: case 273: case 302:
+			break;
+		// Mount-NS syscalls from stub-patched Go targets: fail loud rather than passthrough.
+		case SYS_nr_mount:
+		case SYS_nr_umount2:
+		case SYS_nr_pivot_root:
+		case SYS_nr_chroot:
+			STUB_NOT_REACHED("mount-NS syscall via bridge (mount/umount2/pivot_root/chroot)");
+		default:
+			DEBUG_LOG(TC("syscall(0x%llx) (passthrough)"), (u64)trap);
+			break;
+	}
+	(void)a5; (void)a6;
+
+	// Per-syscall trace to debug log. Skip if only the "[uba] " prefix was written (handler logged via DEBUG_LOG instead of BufAppend).
+	size_t len = (size_t)(p - buf);
+	if (len > 6) StubDbgWrite(buf, len);
+
+	// Second alt-stack peak sample at function-exit. volatile char so the compiler doesn't elide the rsp probe.
+	if (g_altStackBase)
+	{
+		volatile char rspProbe = 0;
+		u64 exitUsed = (u64)((u8*)g_altStackTop - (u8*)&rspProbe);
+		if (exitUsed > g_altStackPeakBytes)
+		{
+			g_altStackPeakBytes = exitUsed;
+			DEBUG_LOG(TC("alt-stack peak: %llu bytes (trap=%llu) post-handler"), (unsigned long long)exitUsed, (unsigned long long)trap);
+		}
+	}
+
+	return handled; // signal mask + Go's rsp restored by SyscallBridge
 }
 
-// Called from the assembly bridge on every intercepted Go syscall. `saved`
-// points at the 16 saved GPRs (layout documented in UbaStaticStub.S).
-// extern "C" so the .S can call by plain name; otherwise C++ mangles it.
-//
-// Runs with all signals blocked (the bridge calls rt_sigprocmask before
-// entering C). Signal blocking is required because we switched to the
-// alt-stack, which puts rsp outside any goroutine's known bounds — and
-// Go's SIGURG handler (installed SA_ONSTACK) panics when it inspects an
-// interrupted rsp that isn't inside a goroutine stack.
-extern "C" __attribute__((used, visibility("hidden")))
-u64 uba_syscall_log(u64* saved)
-{
-    // Handled flag: the bridge stashes this return value into a dedicated
-    // slot on the alt-stack and recovers it into %r8 after the pop-15-regs
-    // sequence. Non-zero = pre-hook synthesized a return via saved[] and
-    // the bridge must ret without calling the trampoline; zero = run the
-    // real syscall. r8 is caller-saved in Go's internal ABI, so clobbering
-    // it across syscall.Syscall6 is safe. (r15 would NOT be safe — it is
-    // callee-saved as the closure-context register.)
-    u64 handled = 0;
-
-    // saved[] layout matches the asm bridge's push order in UbaStaticStub.S
-    // step 7: pushq rax,rbx,rcx,rdx,rdi,rsi,rbp,r8,r9,r10,r11,r12,r13,r14,r15
-    // followed by `subq $8` for the alignment pad. rsp at the call points
-    // at the pad (saved[0]); the saved registers are at saved[1..15] with
-    // r15 closest to rsp (last pushed) and rax furthest (first pushed).
-    //
-    // Go's syscall.Syscall6 internal ABI: AX=trap, BX=a1, CX=a2, DI=a3,
-    // SI=a4, R8=a5, R9=a6. Map those onto the slot layout below.
-    u64 trap = saved[15];            // rax = Go trap
-    u64 a1   = saved[14];            // rbx = Go a1
-    u64 a2   = saved[13];            // rcx = Go a2
-    u64 a3   = saved[11];            // rdi = Go a3
-    u64 a4   = saved[10];            // rsi = Go a4
-    u64 a5   = saved[ 8];            // r8  = Go a5
-    u64 a6   = saved[ 7];            // r9  = Go a6
-
-    char buf[512];
-    char* p = buf;
-
-    b_append(&p, "[uba] ", 6);
-    switch (trap)
-    {
-        case SYS_nr_openat:
-            b_append(&p, "openat(", 7);
-            b_sdec(&p, a1); b_append(&p, ", ", 2);
-            b_cstr(&p, (const char*)a2, 256); b_append(&p, ", 0x", 4);
-            { char h[16]; stub_hex16(h, a3); for (int i = 0; i < 16; ++i) b_push(&p, h[i]); }
-            b_append(&p, ")\n", 2);
-            // Fire the CreateFile RPC while we have the path. O_RDONLY=0,
-            // O_WRONLY=1, O_RDWR=2 map onto UBA's access bits: Read=1,
-            // Write=2. Now uses the shared uba::Rpc_CreateFileW (defined in
-            // UbaDetoursFileMappingTable.cpp:87-107) over the same shm/event
-            // wire protocol as the LD_PRELOAD detour — no ad-hoc code path.
-            if (a2 && __atomic_load_n(&g_initDone, __ATOMIC_ACQUIRE))
-            {
-                const char* path = (const char*)a2;
-                u64 plen = 0; while (path[plen] && plen < 4096) ++plen;
-                u64 flags = a3 & 0x3;
-                u8 access = (flags == 0) ? 1             /* Read */
-                          : (flags == 1) ? 2             /* Write */
-                                         : (1 | 2)       /* Read|Write */;
-                uba::StringView view(path, (uba::u32)plen);
-                uba::StringKey  key = uba::ToStringKeyNoCheck(path, plen);
-                char    newName[256] = {0};
-                uba::u64 outSize = 0;
-                uba::u32 outCloseId = 0;
-                DEBUG_LOG(TC("openat: %s (%s)"), path, (flags == 0) ? "O_RDONLY" : (flags == 1) ? "O_WRONLY" : "O_RDWR");
-                uba::Rpc_CreateFileW(view, key, access, newName, sizeof(newName), outSize, outCloseId, /*lock=*/true);
-
-                // Stash the (path, closeId) pair for uba_syscall_post to
-                // pick up once the real openat returns the fd. Dup the
-                // path into StubAllocator-owned memory because Go may
-                // reuse its string buffer after the syscall completes.
-                if (outCloseId)
-                {
-                    char* dup = (char*)uba::StubAllocatorAllocate(plen + 1, 1);
-                    for (u64 i = 0; i < plen; ++i) dup[i] = path[i];
-                    dup[plen] = 0;
-                    g_pendingOpenatPath    = dup;
-                    g_pendingOpenatCloseId = outCloseId;
-                    g_pendingOpenatValid   = true;
-                }
-
-                // Path substitution: if UBA remapped the path (e.g. remote
-                // worker staging, VFS redirect) the server returned a
-                // different newName. The trampoline's real openat must
-                // use newName — not the caller's original path — or
-                // UBA's bookkeeping and the kernel's file state diverge.
-                // We dup newName into StubAllocator-owned memory and
-                // overwrite saved[13] (the slot that holds rcx = Go ABI
-                // a2 = path). The bridge's register-restore pops this
-                // back into %rcx before jumping to the trampoline, so
-                // Go's Syscall6 sees the substituted pointer.
-                //
-                // For local sessions newName == path and differs==false,
-                // in which case we keep Go's original string untouched.
-                u64 nlen = 0; while (nlen < sizeof(newName) && newName[nlen]) ++nlen;
-                bool differs = (nlen != plen);
-                if (!differs)
-                {
-                    for (u64 i = 0; i < nlen; ++i)
-                        if (newName[i] != path[i]) { differs = true; break; }
-                }
-                if (differs && nlen > 0)
-                {
-                    char* subPath = (char*)uba::StubAllocatorAllocate(nlen + 1, 1);
-                    for (u64 i = 0; i < nlen; ++i) subPath[i] = newName[i];
-                    subPath[nlen] = 0;
-                    saved[13] = (u64)subPath;
-                }
-
-                // Emit the CreateFile marker as separate stub_write syscalls
-                // rather than building a single `char lbuf[512]` and copying
-                // the pieces into it. Reason: at -O2, clang vectorizes the
-                // inner copy loops using SSE moves that in some target
-                // memory layouts (specifically Go `compile` at stub_base
-                // 0x15d4000) fault with SIGSEGV/SI_KERNEL at the stack-to-
-                // stack memcpy. A few extra syscalls per openat is cheap
-                // (this only fires during session init for a handful of
-                // files) and sidesteps the class of bug entirely.
-                static const char s_pre[] __attribute__((section(".text"))) = "[uba_stub] CreateFile(";
-                static const char s_arr[] __attribute__((section(".text"))) = ") -> ";
-                static const char s_nl[]  __attribute__((section(".text"))) = "\n";
-                stub_write(2, s_pre, sizeof(s_pre) - 1);
-                stub_write(2, path, plen);
-                stub_write(2, s_arr, sizeof(s_arr) - 1);
-                stub_write(2, newName, nlen);
-                stub_write(2, s_nl, 1);
-                (void)access; (void)outSize; (void)outCloseId;
-            }
-            break;
-        case SYS_nr_newfstatat:
-            b_append(&p, "newfstatat(", 11);
-            b_sdec(&p, a1); b_append(&p, ", ", 2);
-            b_cstr(&p, (const char*)a2, 256);
-            b_append(&p, ")\n", 2);
-            if (a2 && a3 && __atomic_load_n(&g_initDone, __ATOMIC_ACQUIRE))
-            {
-                const char* path = (const char*)a2;
-                u64 plen = 0; while (path[plen] && plen < 4096) ++plen;
-                uba::StringView view(path, (uba::u32)plen);
-                uba::StringKey  key = uba::ToStringKeyNoCheck(path, plen);
-                uba::DirectoryTable::EntryInformation info;
-                if (uba::Rpc_GetEntryInformation(info, key, view, /*checkIfDir=*/false))
-                {
-                    DEBUG_LOG(TC("newfstatat: %s (size: %llu attr: %x) -> 0 (synthesized)"), path, (u64)info.size, (u32)info.attributes);
-                    // Linux x86-64 `struct stat` layout (uapi asm/stat.h).
-                    u8* sb = (u8*)a3;
-                    for (u64 i = 0; i < 144; ++i) sb[i] = 0;
-                    *(u64*)(sb +   0) = info.volumeSerial;   // st_dev
-                    *(u64*)(sb +   8) = info.fileIndex;      // st_ino
-                    *(u64*)(sb +  16) = 1;                   // st_nlink
-                    *(u32*)(sb +  24) = info.attributes;     // st_mode
-                    *(u64*)(sb +  48) = info.size;           // st_size
-                    *(u64*)(sb +  56) = 4096;                // st_blksize
-                    *(u64*)(sb +  64) = (info.size + 511) / 512; // st_blocks
-                    // lastWrite is 100-ns ticks since epoch (FromTimeSpec fmt).
-                    u64 sec  = info.lastWrite / 10000000ull;
-                    u64 nsec = (info.lastWrite % 10000000ull) * 100;
-                    *(u64*)(sb +  72) = sec;  *(u64*)(sb +  80) = nsec;  // atime
-                    *(u64*)(sb +  88) = sec;  *(u64*)(sb +  96) = nsec;  // mtime
-                    *(u64*)(sb + 104) = sec;  *(u64*)(sb + 112) = nsec;  // ctime
-                    // Synthesize the return: Go ABI r1=0 (success), r2=0, errno=0.
-                    saved[15] = 0;   // rax = r1
-                    saved[14] = 0;   // rbx = r2
-                    saved[13] = 0;   // rcx = errno
-                    handled = 1;
-                }
-            }
-            break;
-        // Read-only metadata queries — passthrough to the real syscall.
-        // The kernel's answer is authoritative for these; we just log the
-        // call so the trace shows what the target asked for.
-        case SYS_nr_statx:
-            DEBUG_LOG(TC("statx: %s"), (const char*)a2);
-            break;
-        case SYS_nr_faccessat:
-        case SYS_nr_faccessat2:
-            DEBUG_LOG(TC("faccessat: %s"), (const char*)a2);
-            break;
-        case SYS_nr_readlinkat:
-            // readlinkat(dirfd, path, buf, bufsize). If UBA's directory
-            // table knows the path AND it's a regular file (not a symlink),
-            // synthesize -1 / errno=EINVAL — that's the "exists but not a
-            // symlink" semantic LD_PRELOAD's readlinkat enforces (see
-            // UbaDetoursFunctionsPosix.cpp:1755). Without this, callers
-            // probing CAS-staged inputs via readlink fall through to the
-            // kernel and get ENOENT (because the CAS path differs from the
-            // original) or a path with unresolved .. components, breaking
-            // tools like rustc and Go's `os.Stat` symlink probes.
-            if (a2 && __atomic_load_n(&g_initDone, __ATOMIC_ACQUIRE))
-            {
-                const char* path = (const char*)a2;
-                u64 plen = 0; while (path[plen] && plen < 4096) ++plen;
-                uba::StringView view(path, (uba::u32)plen);
-                uba::StringKey  key = uba::ToStringKeyNoCheck(path, plen);
-                uba::DirectoryTable::EntryInformation info;
-                if (uba::Rpc_GetEntryInformation(info, key, view, /*checkIfDir=*/false))
-                {
-                    // S_IFMT = 0xF000, S_IFLNK = 0xA000.
-                    bool isSymlink = (info.attributes & 0xF000) == 0xA000;
-                    if (!isSymlink)
-                    {
-                        saved[15] = (u64)(-1);   // rax = r1 = -1
-                        saved[14] = 0;           // rbx = r2
-                        saved[13] = 22;          // rcx = errno = EINVAL
-                        handled = 1;
-                        DEBUG_LOG(TC("readlinkat: %s -> -1 EINVAL (UBA: regular file)"), path);
-                        break;
-                    }
-                }
-            }
-            DEBUG_LOG(TC("readlinkat: %s (passthrough)"), (const char*)a2);
-            break;
-        // Filesystem mutations — UBA's directory/CAS state needs to track
-        // these or it will diverge from the kernel's view. We currently
-        // don't fire any RPCs for them, so a target that invokes them
-        // would silently misbehave (e.g. CloseFile RPCs would emit wrong
-        // sizes after a rename, output files would land outside the CAS
-        // store after a mkdir). Assert until proper handling lands.
-        case SYS_nr_mkdirat:
-            DEBUG_LOG(TC("mkdirat: %s — NOT IMPLEMENTED"), (const char*)a2);
-            STUB_NOT_REACHED("mkdirat");
-        case SYS_nr_renameat:
-        case SYS_nr_renameat2:
-            DEBUG_LOG(TC("renameat: %s -> %s — NOT IMPLEMENTED"), (const char*)a2, (const char*)a4);
-            STUB_NOT_REACHED("renameat");
-        case SYS_nr_read:
-            b_append(&p, "read(", 5);
-            b_dec(&p, a1); b_append(&p, ", ..., ", 7);
-            b_dec(&p, a3); b_append(&p, ")\n", 2);
-            break;
-        case SYS_nr_write:
-            b_append(&p, "write(", 6);
-            b_dec(&p, a1); b_append(&p, ", ..., ", 7);
-            b_dec(&p, a3); b_append(&p, ")\n", 2);
-            break;
-        case SYS_nr_pread64:
-            b_append(&p, "pread64(", 8);
-            b_dec(&p, a1); b_append(&p, ", ..., ", 7);
-            b_dec(&p, a3); b_append(&p, ", ", 2);
-            b_dec(&p, a4); b_append(&p, ")\n", 2);
-            break;
-        case SYS_nr_close:
-            b_append(&p, "close(", 6);
-            b_dec(&p, a1); b_append(&p, ")\n", 2);
-            // If this fd was tracked through openat, capture its final
-            // metadata (size / mtime / mode) via dup+fstat BEFORE the real
-            // close runs, then notify UBA. Mirrors Shared_close's flow in
-            // the LD_PRELOAD detour: dup(fd), fstat(dup), close(dup) (then
-            // the real close of fd happens via the trampoline after the
-            // hook returns). The dup ensures fstat sees stdio-flushed
-            // contents even when the caller wrapped fd in fdopen, matching
-            // the rationale in UbaDetoursFunctionsPosix.cpp:994-1007.
-            if (__atomic_load_n(&g_initDone, __ATOMIC_ACQUIRE))
-            {
-                u32 closeId = 0; const char* path = 0;
-                if (fd_table_take((int)a1, closeId, path) && closeId)
-                {
-                    u64 fileSize      = 0;
-                    u64 lastWriteTime = 0;
-                    u32 attributes    = 0x8000; // S_IFREG fallback on fstat failure
-                    s64 dupFd = raw_syscall6(SYS_nr_dup, (s64)a1, 0, 0, 0, 0, 0);
-                    if (dupFd >= 0)
-                    {
-                        // Linux x86-64 `struct stat` layout (uapi asm/stat.h).
-                        alignas(8) u8 sb[144] = {0};
-                        s64 r = raw_syscall6(SYS_nr_fstat, dupFd, (s64)sb, 0, 0, 0, 0);
-                        if (r == 0)
-                        {
-                            attributes        = *(const u32*)(sb + 24);  // st_mode
-                            fileSize          = *(const u64*)(sb + 48);  // st_size
-                            u64 mtimeSec      = *(const u64*)(sb + 88);  // st_mtime
-                            u64 mtimeNsec     = *(const u64*)(sb + 96);  // st_mtime_nsec
-                            // FromTimeSpec-equivalent: 100-ns ticks since epoch.
-                            lastWriteTime = mtimeSec * 10000000ull + mtimeNsec / 100;
-                        }
-                        (void)raw_syscall6(SYS_nr_close, dupFd, 0, 0, 0, 0, 0);
-                    }
-                    DEBUG_LOG(TC("close: %s (fd: %llu size: %llu attr: %x)"), path ? path : "(null)", (u64)a1, (u64)fileSize, (u32)attributes);
-                    uba::Rpc_UpdateCloseHandle(path, closeId, /*deleteOnClose=*/false,
-                        /*newName=*/"", uba::SharedMemoryHandle{},
-                        fileSize, lastWriteTime, attributes, /*success=*/true);
-                    static const char s_pre[] __attribute__((section(".text"))) = "[uba_stub] CloseFile(";
-                    static const char s_mid[] __attribute__((section(".text"))) = ") size=";
-                    static const char s_nl[]  __attribute__((section(".text"))) = "\n";
-                    stub_write(2, s_pre, sizeof(s_pre) - 1);
-                    if (path) { u64 n=0; while (path[n] && n<256) ++n; stub_write(2, path, n); }
-                    stub_write(2, s_mid, sizeof(s_mid) - 1);
-                    { char h[16]; stub_hex16(h, fileSize); stub_write(2, h, 16); }
-                    stub_write(2, s_nl, 1);
-                }
-            }
-            break;
-        case SYS_nr_fstat:
-            b_append(&p, "fstat(", 6);
-            b_dec(&p, a1); b_append(&p, ", ...)\n", 7);
-            break;
-        case SYS_nr_lseek:
-            b_append(&p, "lseek(", 6);
-            b_dec(&p, a1); b_append(&p, ", ", 2);
-            b_dec(&p, a2); b_append(&p, ", ", 2);
-            b_dec(&p, a3); b_append(&p, ")\n", 2);
-            break;
-        case SYS_nr_unlinkat:
-            DEBUG_LOG(TC("unlinkat: %s — NOT IMPLEMENTED"), (const char*)a2);
-            STUB_NOT_REACHED("unlinkat");
-        default:
-        {
-            char h[16];
-            b_append(&p, "syscall(", 8);
-            stub_hex16(h, trap);
-            for (int i = 0; i < 16; ++i) b_push(&p, h[i]);
-            b_append(&p, ")\n", 2);
-            break;
-        }
-    }
-    (void)a5; (void)a6;
-
-    // Primitive per-syscall trace — goes ONLY to stderr now that the shared
-    // DEBUG_LOG_* macros emit pretty entries to the UBA_LOGFILE via
-    // uba::WriteDebug. Duplicating raw [uba] lines into the logfile would
-    // defeat the point of matching the LD_PRELOAD log format.
-    size_t len = (size_t)(p - buf);
-    stub_write(2, buf, len);
-    // Signal mask is restored by uba_syscall_bridge after we return
-    // (after the stack is switched back to Go's goroutine stack).
-    return handled;
-}
-
-// Install a 14-byte JMP hook at g_syscall6Addr. On success stores the
-// trampoline address in g_syscall6Trampoline; on failure emits a marker
-// and returns without installing.
-// SharedEvent::Set / IsSet. Normally provided by UbaEvent.cpp which we don't
-// link (it drags in pthread). Our session creates EventFutex (tag 3) for
-// static-detoured children — the only tag we'll see in the shm slots — so
-// we forward directly to the stub's raw-futex wake/wait helpers.
+// SharedEvent::Set/IsSet. UbaEvent.cpp drags pthread so we don't link it; our session creates EventFutex (tag 3) for static-detoured children.
 namespace uba {
-void SharedEvent::Set()
+
+void SharedEvent::Set()                  { EventWakeAuto((u8*)m_data); }
+bool SharedEvent::IsSet(u32 timeOutMs)   { return EventWaitAuto((u8*)m_data, timeOutMs) != 0; }
+
+// UbaPlatform.cpp's WriteLongString pulls Oodle; we don't link it. ProcessCreator's only caller passes threshold = CommunicationMemSize-4096 ≈ 60 KB,
+// far above any realistic compiler-driver cmdline. Implement only the under-threshold path; raw-exit if a pathological caller exceeds it.
+void BinaryWriter::WriteLongString(const StringView& str, u32 threshold)
 {
-    event_wake_auto((u8*)m_data);
-}
-bool SharedEvent::IsSet(u32 timeOutMs)
-{
-    return event_wait_auto((u8*)m_data, timeOutMs) != 0;
+	if (str.count >= threshold) RawSyscall1(231 /* SYS_exit_group */, 137);
+	WriteByte(0);
+	WriteString(str);
 }
 
-// BinaryWriter(ProcessCommunication_Write) ctor + Flush. Mirrors the
-// LD_PRELOAD definitions in UbaDetoursMainPosix.cpp but uses the stub's own
-// globals — matches wire behavior exactly (UBA_PROTOCOL_GUARD=0 on Linux).
-BinaryWriter::BinaryWriter(ProcessCommunication)
-{
-    constexpr u32 writable = CommunicationMemSize - sizeof(u64) * 13 * 3;
-    m_begin = g_messageMappingMem;
-    m_pos   = m_begin;
-    m_end   = m_begin + writable;
-}
-BinaryReader BinaryWriter::Flush(bool waitOnResponse)
-{
-    constexpr u32 writable = CommunicationMemSize - sizeof(u64) * 13 * 3;
-    g_writeEvent->Set();
-    if (!waitOnResponse)
-        return BinaryReader(nullptr, 0, 0);
-
-    // Wait for response. Poll cancel + session-liveness at 1 Hz. Matches the
-    // LD_PRELOAD Flush loop in UbaDetoursMainPosix.cpp:230.
-    while (true)
-    {
-        if (g_readEvent->IsSet(1000))
-            break;
-        if (g_sessionPid)
-        {
-            // kill(pid, 0) — probe session liveness without actually sending
-            // a signal. -ESRCH (=-3) means the process is gone.
-            s64 r = raw_syscall3(62 /* SYS_kill */, (s64)g_sessionPid, 0, 0);
-            if (r == -3)
-            {
-                g_isCancelled = true;
-                raw_syscall1(231, 1337);
-            }
-        }
-        if (g_cancelEvent && g_cancelEvent->IsSet(0))
-        {
-            g_isCancelled = true;
-            raw_syscall1(231, 1339);
-        }
-    }
-
-    BinaryReader reader(g_messageMappingMem, 0, writable);
-    m_begin = nullptr;
-    m_pos   = 0;
-    m_end   = nullptr;
-    return reader;
-}
 } // namespace uba
 
-static void install_syscall6_hook(void)
+static void InstallSyscall6Hook(void)
 {
-    u64 sc6 = g_syscall6Addr;
+	u64 sc6 = g_syscall6Addr;
 
-    // Allocate a trampoline page (RWX). Contains the 14 displaced bytes
-    // plus a 14-byte JMP back to the original site at sc6+14. Enough
-    // headroom for a future multi-slot trampoline.
-    s64 mmapRet = raw_syscall6(SYS_mmap,
-        0, PAGE_SIZE, PROT_READ | PROT_WRITE | PROT_EXEC,
-        MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    if ((void*)mmapRet == MAP_FAILED)
-    {
-        stub_write(2, s_msgTrampFail, sizeof(s_msgTrampFail) - 1);
-        return;
-    }
-    u8* tramp = (u8*)mmapRet;
+	// RWX trampoline: 14 displaced bytes + 14-byte JMP back to sc6+14.
+	s64 mmapRet = RawSyscall6(SYS_mmap, 0, PAGE_SIZE, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+	if ((void*)mmapRet == MAP_FAILED) { StubWrite(2, s_msgTrampFail, sizeof(s_msgTrampFail) - 1); return; }
+	u8* tramp = (u8*)mmapRet;
 
-    // Make the target's Syscall6 page writable. Page-align down.
-    u64 page = sc6 & ~((u64)(PAGE_SIZE - 1));
-    // The JMP may span two pages (14 bytes starting near a page boundary),
-    // so grant RWX to two pages to be safe.
-    s64 mp = raw_syscall3(SYS_mprotect, (s64)page, (s64)(PAGE_SIZE * 2),
-                          PROT_READ | PROT_WRITE | PROT_EXEC);
-    if (mp < 0)
-    {
-        stub_write(2, s_msgMprotFail, sizeof(s_msgMprotFail) - 1);
-        return;
-    }
+	// Grant RWX to two pages — the 14-byte JMP may span a page boundary.
+	u64 page = sc6 & ~((u64)(PAGE_SIZE - 1));
+	s64 mp = RawSyscall3(SYS_mprotect, (s64)page, (s64)(PAGE_SIZE * 2), PROT_READ | PROT_WRITE | PROT_EXEC);
+	if (mp < 0) { StubWrite(2, s_msgMprotFail, sizeof(s_msgMprotFail) - 1); return; }
 
-    u8* sc6p = (u8*)sc6;
+	u8* sc6p = (u8*)sc6;
 
-    // Copy displaced 14 bytes to trampoline[0..14]. Syscall.Syscall6's
-    // prologue on Linux x86-64 is just register MOVs — no RIP-relative
-    // operands — so the bytes can be safely relocated verbatim.
-    for (int i = 0; i < 14; ++i) tramp[i] = sc6p[i];
+	// Syscall.Syscall6's prologue on Linux x86-64 is pure register MOVs (no RIP-relative operands) so the 14 bytes relocate verbatim.
+	for (int i = 0; i < 14; ++i) tramp[i] = sc6p[i];
+	WriteJmp14(tramp + 14, sc6 + 14);
+	WriteJmp14(sc6p, (u64)(void*)SyscallBridge);
+	g_syscall6Trampoline = tramp;
 
-    // trampoline[14..28]: JMP back to sc6+14 to resume the original
-    // function at its post-prologue instruction.
-    write_jmp14(tramp + 14, sc6 + 14);
+	(void)RawSyscall3(SYS_mprotect, (s64)page, (s64)(PAGE_SIZE * 2), PROT_READ | PROT_EXEC);
 
-    // Now overwrite Syscall6's prologue with a JMP to our bridge.
-    write_jmp14(sc6p, (u64)(void*)uba_syscall_bridge);
-
-    // Publish the trampoline address so the bridge can jump through it
-    // after the log call.
-    g_syscall6Trampoline = tramp;
-
-    // Restore R|X on the target page. RWX is a red flag for anyone
-    // inspecting the process later, and the bridge doesn't need write
-    // access from this point onward.
-    (void)raw_syscall3(SYS_mprotect, (s64)page, (s64)(PAGE_SIZE * 2),
-                       PROT_READ | PROT_EXEC);
-
-    stub_write(2, s_msgHooked, sizeof(s_msgHooked) - 1);
+	STUB_INIT_LOG(s_msgHooked, sizeof(s_msgHooked) - 1);
 }
 
 // Declared in UbaStaticStub.S.
-extern "C" void uba_exit_bridge(void);
+extern "C" void ExitBridge(void);
 
-// Core of the exit bridge — receives the exit code, sends MessageType_Exit
-// via shared-code RPC_MESSAGE, then issues SYS_exit_group itself. Never
-// returns; annotated as noreturn so the asm bridge can tail into it.
+// Receives exit code, sends MessageType_Exit, then issues SYS_exit_group itself. Noreturn so the asm bridge can tail into it.
 extern "C" __attribute__((used, visibility("hidden"), noreturn))
-void uba_exit_core(int exitCode)
+void ExitCore(int exitCode)
 {
-    if (__atomic_load_n(&g_initDone, __ATOMIC_ACQUIRE))
-        uba::SendExitRpc((u32)exitCode);
+	// Flush BEFORE Shared_SendExit: host's CloseFile handlers must run before Exit tears process state down. Shared_SendExit is fire-and-forget.
+	StubFlushHandlesAtExit("ExitCore");
 
-    // No stderr trace here — we may be called with minimal stub state
-    // (compile/link skip send_init_rpc on some paths). Keep the exit path
-    // tiny so nothing can fault between the hook firing and SYS_exit_group
-    // terminating the process.
+	if (__atomic_load_n(&g_initDone, __ATOMIC_ACQUIRE))
+		Shared_SendExit((u32)exitCode);
 
-    // Infinite loop around the exit syscall so the compiler can't emit a
-    // fall-through into the next function in the translation unit
-    // (observed previously on Go `compile`: exit_group returned and we
-    // fell into uba_detour_core's envp-parse loop, which SEGV'd on a
-    // zeroed g_shmMem pointer).
-    for (;;)
-        raw_syscall1(231 /* SYS_exit_group */, (s64)exitCode);
+	// Infinite loop prevents compiler-emitted fall-through into the next TU function (observed on Go `compile`: exit_group returned, fell into DetourCore SEGV).
+	for (;;)
+		RawSyscall1(231 /* SYS_exit_group */, (s64)exitCode);
 }
 
-// Overwrite runtime.exit.abi0's prologue with a 14-byte JMP to
-// uba_exit_bridge. Unlike the syscall6 hook, we don't build a trampoline
-// back to the original — the target function terminates the process, so
-// resuming it after our RPC is unnecessary. We issue the exit ourselves.
-static void install_exit_hook(void)
+// Patch runtime.exit.abi0's prologue with a 14-byte JMP to ExitBridge. No trampoline back — the target terminates; we issue exit_group ourselves.
+static void InstallExitHook(void)
 {
-    u64 ex = g_runtimeExitAddr;
-    if (ex == 0xDEADBEEFEEEEE500ULL) return; // sentinel not patched
+	u64 ex = g_runtimeExitAddr;
+	if (ex == 0xDEADBEEFEEEEE500ULL) return; // sentinel not patched
 
-    u64 page = ex & ~((u64)(PAGE_SIZE - 1));
-    s64 mp = raw_syscall3(SYS_mprotect, (s64)page, (s64)(PAGE_SIZE * 2),
-                          PROT_READ | PROT_WRITE | PROT_EXEC);
-    if (mp < 0)
-    {
-        static const char m[] __attribute__((section(".text"))) = "[uba_stub] exit-hook mprotect failed\n";
-        stub_write(2, m, sizeof(m) - 1);
-        return;
-    }
+	u64 page = ex & ~((u64)(PAGE_SIZE - 1));
+	s64 mp = RawSyscall3(SYS_mprotect, (s64)page, (s64)(PAGE_SIZE * 2), PROT_READ | PROT_WRITE | PROT_EXEC);
+	if (mp < 0)
+	{
+		static const char m[] __attribute__((section(".text"))) = "[uba_stub] exit-hook mprotect failed\n";
+		StubWrite(2, m, sizeof(m) - 1);
+		return;
+	}
 
-    write_jmp14((u8*)ex, (u64)(void*)uba_exit_bridge);
+	WriteJmp14((u8*)ex, (u64)(void*)ExitBridge);
+	(void)RawSyscall3(SYS_mprotect, (s64)page, (s64)(PAGE_SIZE * 2), PROT_READ | PROT_EXEC);
 
-    (void)raw_syscall3(SYS_mprotect, (s64)page, (s64)(PAGE_SIZE * 2),
-                       PROT_READ | PROT_EXEC);
-
-    static const char m[] __attribute__((section(".text"))) = "[uba_stub] exit hook installed\n";
-    stub_write(2, m, sizeof(m) - 1);
+	static const char m[] __attribute__((section(".text"))) = "[uba_stub] exit hook installed\n";
+	STUB_INIT_LOG(m, sizeof(m) - 1);
 }
 
-// Open a session-owned shm region by its FileMappingHandle uid (e.g. 2, 3, 6)
-// and mmap `size` bytes of it read-only. Mirrors FileMapping_MapFromHost in
-// UbaFileMapping.inl:598. Returns the mapped address on success, nullptr on
-// failure (fd or mmap error).
-static u8* open_table_shm(u64 uid, u64 size, const char* hint)
+// C entry for the asm vfork bridge; runs on alt-stack. Returns kernel-style pid (0/child-pid/-1).
+extern "C" __attribute__((used, visibility("hidden")))
+long StaticForkForBridge(void)
 {
-    char path[64];
-    size_t pathLen = sizeof(s_shmPrefix) - 1;
-    for (size_t i = 0; i < pathLen; ++i) path[i] = s_shmPrefix[i];
-    pathLen += stub_hex_uba(path + pathLen, uid);
-    path[pathLen] = 0;
-
-    s64 fd = raw_syscall3(SYS_openat, (s64)AT_FDCWD, (s64)path, (s64)O_RDONLY);
-    if (fd < 0)
-    {
-        char line[96]; char* p = line;
-        const char pre[] = "[uba_stub] table open failed (";
-        for (size_t i = 0; i < sizeof(pre) - 1; ++i) *p++ = pre[i];
-        for (; *hint; ++hint) *p++ = *hint;
-        const char mid[] = ") path=";
-        for (size_t i = 0; i < sizeof(mid) - 1; ++i) *p++ = mid[i];
-        for (size_t i = 0; i < pathLen; ++i) *p++ = path[i];
-        *p++ = ' '; *p++ = 'e'; *p++ = '=';
-        b_sdec(&p, (u64)fd);
-        *p++ = '\n';
-        stub_write(2, line, (size_t)(p - line));
-        return 0;
-    }
-
-    s64 mmapRet = raw_syscall6(SYS_mmap,
-        0, (s64)size, (s64)PROT_READ, (s64)MAP_SHARED, fd, 0);
-    raw_syscall1(SYS_close, fd); // mmap keeps a vma reference; fd not needed.
-    if ((void*)mmapRet == MAP_FAILED)
-        return 0;
-    return (u8*)mmapRet;
+	return (long)Shared_fork();
 }
 
-// Open the directory / mapped-file / overlay tables using handles supplied
-// by the Init response. Sizes match UBA's hard-coded maxima from
-// UbaProtocol.h (Linux over-commits virtual memory, so mapping 128 MB that
-// is mostly unused is fine).
-static void open_table_shms(void)
-{
-    constexpr u64 kDirTableMaxSize    = 128ull * 1024 * 1024;
-    constexpr u64 kMappedTableMaxSize =  16ull * 1024 * 1024;
-    constexpr u64 kOverlayTableMaxSize = 16ull * 1024 * 1024;
+// Declared in UbaStaticStub.S.
+extern "C" void VforkBridge(void);
 
-    g_directoryTableMem  = open_table_shm(g_directoryTableHandle,  kDirTableMaxSize,    "DirTable");
-    g_mappedFileTableMem = open_table_shm(g_mappedFileTableHandle, kMappedTableMaxSize, "FileTable");
-    g_overlayTableMem    = open_table_shm(g_overlayTableHandle,    kOverlayTableMaxSize,"OverlayTable");
-    // "tables mapped" diagnostic elided: the `char line[160]` stack buffer
-    // triggered a SIGSEGV on Go `compile` even though earlier probes printed
-    // the same pointers via per-character writes. Kept removed until we
-    // understand why this specific local allocation poisons that binary.
+// Patch syscall.rawVforkSyscall.abi0's prologue with a 14-byte JMP to VforkBridge. Bridge swaps clone3+CLONE_VM|CLONE_VFORK for plain SYS_fork (CoW; child
+// chdir doesn't poison parent). Skipped if the patcher didn't bake an address (binary doesn't pull in os/exec).
+static void InstallVforkHook(void)
+{
+	u64 vfa = g_vforkSyscallAddr;
+	if (vfa == g_vforkSyscallSentinel) return;
+
+	u64 page = vfa & ~((u64)(PAGE_SIZE - 1));
+	s64 mp = RawSyscall3(SYS_mprotect, (s64)page, (s64)(PAGE_SIZE * 2), PROT_READ | PROT_WRITE | PROT_EXEC);
+	if (mp < 0)
+	{
+		static const char m[] __attribute__((section(".text"))) = "[uba_stub] vfork-hook mprotect failed\n";
+		StubWrite(2, m, sizeof(m) - 1);
+		return;
+	}
+
+	WriteJmp14((u8*)vfa, (u64)(void*)VforkBridge);
+	(void)RawSyscall3(SYS_mprotect, (s64)page, (s64)(PAGE_SIZE * 2), PROT_READ | PROT_EXEC);
+
+	static const char m[] __attribute__((section(".text"))) = "[uba_stub] vfork hook installed (clone3->fork)\n";
+	STUB_INIT_LOG(m, sizeof(m) - 1);
 }
 
-// Sends MessageType_Init to UBA via the session's shm-backed RPC.
-// Frame layout (matches UBA's existing wire format):
-//   [u32 0xdeadbeef guard][u8 MessageType_Init]
-// Then wakes write event, waits briefly on read event.
-//
-// Even though we don't do anything with the response, sending this message
-// lets the UBA session log it and tell us our comm plumbing works.
-static void send_init_rpc(void)
+// Shared_Init (UbaDetoursSharedPosix.cpp) drives MessageType_Init + table mapping + DirectoryTable adopt + env adoption.
+
+// Noinline because Go `compile`/`link` SEGV'd when this body was inlined into DetourCore (tight initial stack region).
+static __attribute__((noinline, unused)) void LogEventTags(void)
 {
-    if (!g_shmMem) return;
-
-    // SharedEvent offsets, matching what UbaDetoursMainPosix.cpp's
-    // shm-attach code assigns:
-    //   shm + 0   : cancel event
-    //   shm + 104 : server-to-client signal (we wait here)
-    //   shm + 208 : client-to-server signal (we wake here)
-    u8* ev_cancel    = (u8*)g_shmMem + 0 * UBA_EVENT_SIZE;
-    u8* ev_srv2cli   = (u8*)g_shmMem + 1 * UBA_EVENT_SIZE;
-    u8* ev_cli2srv   = (u8*)g_shmMem + 2 * UBA_EVENT_SIZE;
-    (void)ev_cancel;
-
-    // Message region starts after the three SharedEvent slots.
-    u8* msgRegion = (u8*)g_shmMem + 3 * UBA_EVENT_SIZE;
-
-    // Use UBA's BinaryWriter — its inline methods are available now.
-    // Note: the normal LD_PRELOAD detour writes a 0xdeadbeef guard
-    // before the message type, but only when `UBA_PROTOCOL_GUARD` is
-    // enabled (it's off by default). The server reads `messageType`
-    // from offset 0, so we skip the guard.
-    uba::BinaryWriter writer(msgRegion, 0, uba::CommunicationMemSize - 3 * UBA_EVENT_SIZE);
-    writer.WriteByte(uba::MessageType_Init);
-
-    // Hand off: wake the server's message thread.
-    event_wake_auto(ev_cli2srv);
-    stub_write(2, s_msgInitSent, sizeof(s_msgInitSent) - 1);
-
-    // Wait up to 500 ms for the server's response. If UBA doesn't
-    // understand our message (protocol mismatch) the read event never
-    // fires, and we don't want to hang the target process.
-    int r = event_wait_auto(ev_srv2cli, 500);
-    if (!r)
-    {
-        stub_write(2, s_msgInitTimeout, sizeof(s_msgInitTimeout) - 1);
-        return;
-    }
-
-    // Parse the full Init response. Mirror of HandleInit() in UbaProcess.cpp
-    // — any mismatch here desynchronises the stream and every later RPC
-    // lands on corrupt data. Fields we don't yet consume are still read so
-    // the reader ends up at the end-of-message boundary (required for any
-    // follow-up Init-style handshake, and pedagogically useful for logging).
-    {
-        uba::BinaryReader reader(msgRegion, 0, uba::CommunicationMemSize - 3 * UBA_EVENT_SIZE);
-        g_processId   = reader.ReadU32();
-        g_isChild     = reader.ReadByte();       // bool
-        g_trackInputs = reader.ReadByte();       // bool
-        g_initVirtualAppLen = reader.ReadString(g_initVirtualApp, sizeof(g_initVirtualApp));
-        g_initVirtualWorkDirLen  = reader.ReadString(g_initVirtualWorkDir, sizeof(g_initVirtualWorkDir));
-        g_sharedMemoryAllocator = reader.ReadU64();
-        g_permanentFilesHandle  = reader.ReadU64();
-        g_directoryTableHandle  = reader.ReadU64();
-        u64 packedDirSize       = reader.ReadU64();
-        g_directoryTableSizeMain    = (u32)(packedDirSize & 0xffffffffu);
-        g_directoryTableSizeOverlay = (u32)(packedDirSize >> 32);
-        g_directoryTableCount   = reader.ReadU32();
-        g_mappedFileTableHandle = reader.ReadU64();
-        g_mappedFileTableSize   = reader.ReadU32();
-        g_mappedFileTableCount  = reader.ReadU32();
-        g_overlayTableHandle    = reader.ReadU64();
-        // Trailing u16 vfsSize + bytes. We read the length so a future Log
-        // RPC writer starts at the correct offset; the blob itself is
-        // skipped for now.
-        u16 vfsSize = reader.ReadU16();
-        (void)vfsSize;
-
-        stub_write(2, s_msgInitResp, sizeof(s_msgInitResp) - 1);
-        char buf[384]; char* p = buf;
-        const char pi[] = "pid=";
-        for (size_t i = 0; i < sizeof(pi) - 1; ++i) *p++ = pi[i];
-        b_dec(&p, g_processId);
-        const char ic[] = " isChild="; for (size_t i = 0; i < sizeof(ic) - 1; ++i) *p++ = ic[i];
-        *p++ = (char)('0' + (g_isChild ? 1 : 0));
-        const char ti[] = " track="; for (size_t i = 0; i < sizeof(ti) - 1; ++i) *p++ = ti[i];
-        *p++ = (char)('0' + (g_trackInputs ? 1 : 0));
-        const char dt[] = " dir(h=0x"; for (size_t i = 0; i < sizeof(dt) - 1; ++i) *p++ = dt[i];
-        stub_hex16(p, g_directoryTableHandle); p += 16;
-        const char dm[] = " m="; for (size_t i = 0; i < sizeof(dm) - 1; ++i) *p++ = dm[i];
-        b_dec(&p, g_directoryTableSizeMain);
-        const char dov[] = " ov="; for (size_t i = 0; i < sizeof(dov) - 1; ++i) *p++ = dov[i];
-        b_dec(&p, g_directoryTableSizeOverlay);
-        const char dc[] = " cnt="; for (size_t i = 0; i < sizeof(dc) - 1; ++i) *p++ = dc[i];
-        b_dec(&p, g_directoryTableCount);
-        const char mp[] = ") map(h=0x"; for (size_t i = 0; i < sizeof(mp) - 1; ++i) *p++ = mp[i];
-        stub_hex16(p, g_mappedFileTableHandle); p += 16;
-        const char ms[] = " s="; for (size_t i = 0; i < sizeof(ms) - 1; ++i) *p++ = ms[i];
-        b_dec(&p, g_mappedFileTableSize);
-        const char mc[] = " cnt="; for (size_t i = 0; i < sizeof(mc) - 1; ++i) *p++ = mc[i];
-        b_dec(&p, g_mappedFileTableCount);
-        const char ovh[] = ") ov(h=0x"; for (size_t i = 0; i < sizeof(ovh) - 1; ++i) *p++ = ovh[i];
-        stub_hex16(p, g_overlayTableHandle); p += 16;
-        *p++ = ')';
-        *p++ = '\n';
-        stub_write(2, buf, (size_t)(p - buf));
-    }
-
-    // Second RPC (MessageType_Log) disabled — diagnostic "Hello from
-    // UbaStaticStub" message. Triggered a SEGV on Go `compile`/`link`
-    // immediately after Init RPC completed. The real per-syscall communication
-    // path (CreateFile / Close / etc. via Rpc_*) does not depend on this probe.
-
-    __atomic_store_n(&g_initDone, 1, __ATOMIC_RELEASE);
+	const u8* ev = (const u8*)g_shmMem;
+	u8 tC = ev[0]; u8 tW = ev[104]; u8 tR = ev[208];
+	char line[64]; char* p = line;
+	for (size_t i = 0; i < sizeof(s_msgEventTags) - 1; ++i) *p++ = s_msgEventTags[i];
+	*p++ = (char)('0' + tC);
+	*p++ = ' '; *p++ = 'w'; *p++ = '='; *p++ = (char)('0' + tW);
+	*p++ = ' '; *p++ = 'r'; *p++ = '='; *p++ = (char)('0' + tR);
+	*p++ = '\n';
+	StubWrite(2, line, (size_t)(p - line));
 }
 
-// Split out of uba_detour_core to keep that function's stack frame small.
-// Go's `compile` tool (and `link`) run with a tight initial stack region and
-// crashed when this ran inline inside the parent frame.
-static __attribute__((noinline, unused)) void log_event_tags(void)
+// Crash handler for SIGSEGV/SIGBUS/SIGILL/SIGFPE — writes one line to /tmp/uba_crash.<pid>.log then re-raises with SIG_DFL.
+// LD_PRELOAD workers get the equivalent via libUbaDetours's chained sigaction; this is the stub-patched counterpart.
+
+extern "C" void CrashRestorer(void); // UbaStaticStub.S — SYS_rt_sigreturn trampoline
+
+// Linux x86_64 kernel sigaction layout (NOT glibc's struct sigaction).
+struct uba_k_sigaction
 {
-    const u8* ev = (const u8*)g_shmMem;
-    u8 tC = ev[0];
-    u8 tW = ev[104];
-    u8 tR = ev[208];
-    char line[64];
-    char* p = line;
-    for (size_t i = 0; i < sizeof(s_msgEventTags) - 1; ++i)
-        *p++ = s_msgEventTags[i];
-    *p++ = (char)('0' + tC);
-    *p++ = ' '; *p++ = 'w'; *p++ = '='; *p++ = (char)('0' + tW);
-    *p++ = ' '; *p++ = 'r'; *p++ = '='; *p++ = (char)('0' + tR);
-    *p++ = '\n';
-    stub_write(2, line, (size_t)(p - line));
+	void (*sa_handler)(int, void*, void*);  // sa_sigaction (SA_SIGINFO)
+	unsigned long sa_flags;
+	void (*sa_restorer)(void);
+	unsigned long sa_mask[1];               // 8-byte kernel sigset_t
+};
+
+#define UBA_SA_SIGINFO   0x00000004ul
+#define UBA_SA_RESTORER  0x04000000ul
+
+// Async-signal-safe. `volatile char*` destinations defeat clang's loop vectorizer: movdqu loads of the const k_* arrays SEGV'd inside the patched blob's
+// PT_LOAD region in stub-patched Go binaries (e.g. Android clang++ wrapper). Volatile forces scalar byte-by-byte copies; `optimize("no-tree-vectorize")` is GCC-only.
+static void CrashHandler(int sig, void* info, void* uc)
+{
+	// siginfo_t kernel layout: si_signo@0, si_errno@4, si_code@8, si_addr@16. ucontext_t mcontext starts @40; gregs[REG_RIP=16] → 40+16*8=168.
+	int   si_code    = *(int*)((char*)info + 8);
+	void* fault_addr = *(void**)((char*)info + 16);
+	void* rip        = *(void**)((char*)uc + 168);
+	s64 pid = RawSyscall0(39  /* SYS_getpid */);
+	s64 tid = RawSyscall0(186 /* SYS_gettid */);
+
+	// Build "/tmp/uba_crash.<pid>.log"
+	char path[64]; char* p = path;
+	static const char k_pre[] __attribute__((section(".text"), used)) = "/tmp/uba_crash.";
+	static const char k_suf[] __attribute__((section(".text"), used)) = ".log";
+	for (size_t i = 0; i < sizeof(k_pre) - 1; ++i) *p++ = k_pre[i];
+	p += StubDecU64(p, (u64)pid);
+	for (size_t i = 0; i < sizeof(k_suf) - 1; ++i) *p++ = k_suf[i];
+	*p = 0;
+
+	s64 fd = RawSyscall6(SYS_openat, (s64)AT_FDCWD, (s64)path, (s64)(O_WRONLY | O_CREAT | O_APPEND), (s64)0644, 0, 0);
+	if (fd >= 0)
+	{
+		char buf[512];
+		volatile char* b = buf; // see top-of-function comment on `volatile`
+		static const char k_h0[]   __attribute__((section(".text"), used)) = "[stub-crash] sig=";
+		static const char k_pid[]  __attribute__((section(".text"), used)) = " pid=";
+		static const char k_tid[]  __attribute__((section(".text"), used)) = " tid=";
+		static const char k_rip[]  __attribute__((section(".text"), used)) = " rip=0x";
+		static const char k_flt[]  __attribute__((section(".text"), used)) = " fault=0x";
+		static const char k_sic[]  __attribute__((section(".text"), used)) = " si_code=";
+		static const char k_rDir[] __attribute__((section(".text"), used)) = " region=DirTable";
+		static const char k_rMap[] __attribute__((section(".text"), used)) = " region=FileTable";
+		static const char k_rOv[]  __attribute__((section(".text"), used)) = " region=OverlayTable";
+		static const char k_rShm[] __attribute__((section(".text"), used)) = " region=ShmEvents";
+		static const char k_rOth[] __attribute__((section(".text"), used)) = " region=other";
+
+		for (size_t i = 0; i < sizeof(k_h0)  - 1; ++i) *b++ = k_h0[i];   b += StubDecU64((char*)b, (u64)sig);
+		for (size_t i = 0; i < sizeof(k_pid) - 1; ++i) *b++ = k_pid[i];  b += StubDecU64((char*)b, (u64)pid);
+		for (size_t i = 0; i < sizeof(k_tid) - 1; ++i) *b++ = k_tid[i];  b += StubDecU64((char*)b, (u64)tid);
+		for (size_t i = 0; i < sizeof(k_rip) - 1; ++i) *b++ = k_rip[i];  StubHex16((char*)b, (u64)rip);        b += 16;
+		for (size_t i = 0; i < sizeof(k_flt) - 1; ++i) *b++ = k_flt[i];  StubHex16((char*)b, (u64)fault_addr); b += 16;
+		for (size_t i = 0; i < sizeof(k_sic) - 1; ++i) *b++ = k_sic[i];
+		if (si_code < 0) { *b++ = '-'; b += StubDecU64((char*)b, (u64)(-si_code)); }
+		else             {             b += StubDecU64((char*)b, (u64) si_code);   }
+
+		// Classify fault_addr against the known UBA mappings. Memory pointers fetched from the live table objects (populated by Shared_Init).
+		u64 addr = (u64)fault_addr;
+		const char* tag = k_rOth; size_t tlen = sizeof(k_rOth) - 1;
+		u64 dirBeg = g_directoryTable ? (u64)g_directoryTable->m_memory        : 0;
+		u64 ovBeg  = g_directoryTable ? (u64)g_directoryTable->m_overlayMemory : 0;
+		u64 mapBeg = (u64)g_mappedFileTable.m_mem;
+		u64 shmBeg = (u64)g_shmMem;
+		if      (dirBeg && addr >= dirBeg && addr < dirBeg + 128ull * 1024 * 1024) { tag = k_rDir; tlen = sizeof(k_rDir) - 1; }
+		else if (mapBeg && addr >= mapBeg && addr < mapBeg +  16ull * 1024 * 1024) { tag = k_rMap; tlen = sizeof(k_rMap) - 1; }
+		else if (ovBeg  && addr >= ovBeg  && addr < ovBeg  +  16ull * 1024 * 1024) { tag = k_rOv;  tlen = sizeof(k_rOv)  - 1; }
+		else if (shmBeg && addr >= shmBeg && addr < shmBeg + 4096)                 { tag = k_rShm; tlen = sizeof(k_rShm) - 1; }
+		for (size_t i = 0; i < tlen; ++i) *b++ = tag[i];
+
+		*b++ = '\n';
+		RawSyscall3(SYS_write, fd, (s64)buf, (s64)(b - buf));
+		RawSyscall1(SYS_close, fd);
+		RawSyscall3(SYS_write, 2, (s64)buf, (s64)(b - buf)); // also stderr — /tmp file gets cleaned up; stderr persists in host detour log
+	}
+
+	// SIG_DFL + tgkill the faulting thread so the kernel still terminates (and produces a core dump if ulimit allows).
+	struct uba_k_sigaction dfl = { 0, 0, 0, { 0 } };
+	RawSyscall6(13  /* SYS_rt_sigaction */, sig, (s64)&dfl, 0, 8, 0, 0);
+	RawSyscall6(234 /* SYS_tgkill */, pid, tid, sig, 0, 0, 0);
 }
 
-// --- main entry ------------------------------------------------------------
-// extern "C" so the .S can call it by its plain symbol name.
+// Forward decl — body lives below DetourCore.
+static __attribute__((noinline, used)) void EntryMark(const char* msg, u32 len);
+
+// Installs CrashHandler for SIGSEGV/SIGBUS/SIGILL/SIGFPE. `unused` because the DetourCore call site is currently `#if 0`'d (see comment there to re-enable).
+// Destinations of const-string copy loops MUST be `volatile char*` — see CrashHandler's comment on movdqu vectorization in stub-patched Go binaries.
+__attribute__((unused))
+static void InstallCrashHandlers(void)
+{
+	static const char k_a[] __attribute__((section(".text"), used)) = "[uba-entry] install: enter\n";
+	EntryMark(k_a, sizeof(k_a) - 1);
+
+	// Write the install log FIRST (before rt_sigaction) so we know whether this pid even entered InstallCrashHandlers; append rt_sigaction returns once known.
+	s64 pid = RawSyscall0(39 /* SYS_getpid */);
+
+	static const char k_b[] __attribute__((section(".text"), used)) = "[uba-entry] install: after getpid\n";
+	EntryMark(k_b, sizeof(k_b) - 1);
+
+	char path[64];
+	volatile char* p = path; // defeats movdqu-from-rodata vectorization for the byte writes below
+
+	static const char k_b_alloc[] __attribute__((section(".text"), used)) = "[uba-entry] install: stack alloc\n";
+	EntryMark(k_b_alloc, sizeof(k_b_alloc) - 1);
+
+	*p++ = '/'; *p++ = 't'; *p++ = 'm'; *p++ = 'p'; *p++ = '/';
+	*p++ = 'u'; *p++ = 'b'; *p++ = 'a'; *p++ = '_';
+	*p++ = 'i'; *p++ = 'n'; *p++ = 's'; *p++ = 't'; *p++ = 'a'; *p++ = 'l'; *p++ = 'l'; *p++ = '.';
+
+	static const char k_b_pre[] __attribute__((section(".text"), used)) = "[uba-entry] install: pre dec_u64\n";
+	EntryMark(k_b_pre, sizeof(k_b_pre) - 1);
+
+	p += StubDecU64((char*)p, (u64)pid);
+
+	static const char k_b_post[] __attribute__((section(".text"), used)) = "[uba-entry] install: post dec_u64\n";
+	EntryMark(k_b_post, sizeof(k_b_post) - 1);
+
+	*p++ = '.'; *p++ = 'l'; *p++ = 'o'; *p++ = 'g';
+	*p = 0;
+
+	static const char k_c[] __attribute__((section(".text"), used)) = "[uba-entry] install: path built\n";
+	EntryMark(k_c, sizeof(k_c) - 1);
+
+	s64 fd = RawSyscall6(SYS_openat, (s64)AT_FDCWD, (s64)path, (s64)(O_WRONLY | O_CREAT | O_APPEND), (s64)0644, 0, 0);
+
+	static const char k_d[] __attribute__((section(".text"), used)) = "[uba-entry] install: openat done\n";
+	EntryMark(k_d, sizeof(k_d) - 1);
+
+	if (fd >= 0)
+	{
+		char ebuf[64];
+		volatile char* eb = ebuf;
+		*eb++ = '['; *eb++ = 's'; *eb++ = 't'; *eb++ = 'u'; *eb++ = 'b';
+		*eb++ = '-'; *eb++ = 'i'; *eb++ = 'n'; *eb++ = 's'; *eb++ = 't';
+		*eb++ = 'a'; *eb++ = 'l'; *eb++ = 'l'; *eb++ = '-'; *eb++ = 'e';
+		*eb++ = 'n'; *eb++ = 't'; *eb++ = 'e'; *eb++ = 'r'; *eb++ = ']';
+		*eb++ = ' '; *eb++ = 'p'; *eb++ = 'i'; *eb++ = 'd'; *eb++ = '=';
+		eb += StubDecU64((char*)eb, (u64)pid);
+		*eb++ = '\n';
+		RawSyscall3(SYS_write, fd, (s64)ebuf, (s64)(eb - ebuf));
+	}
+
+	static const char k_e[] __attribute__((section(".text"), used)) = "[uba-entry] install: pre rt_sigaction\n";
+	EntryMark(k_e, sizeof(k_e) - 1);
+
+	struct uba_k_sigaction sa;
+	sa.sa_handler  = CrashHandler;
+	sa.sa_flags    = UBA_SA_SIGINFO | UBA_SA_RESTORER;
+	sa.sa_restorer = CrashRestorer;
+	sa.sa_mask[0]  = 0;
+	static const int sigs[] = { 11 /*SEGV*/, 7 /*BUS*/, 4 /*ILL*/, 8 /*FPE*/ };
+	s64 results[4] = { 0, 0, 0, 0 };
+	for (size_t i = 0; i < sizeof(sigs) / sizeof(sigs[0]); ++i)
+		results[i] = RawSyscall6(13 /* SYS_rt_sigaction */, sigs[i], (s64)&sa, 0, 8, 0, 0);
+
+	static const char k_f[] __attribute__((section(".text"), used)) = "[uba-entry] install: post rt_sigaction\n";
+	EntryMark(k_f, sizeof(k_f) - 1);
+
+	if (fd >= 0)
+	{
+		char buf[256];
+		volatile char* b = buf;
+		static const char k_h[]   __attribute__((section(".text"), used)) = "[stub-install-done] pid=";
+		static const char k_seg[] __attribute__((section(".text"), used)) = " segv=";
+		static const char k_bus[] __attribute__((section(".text"), used)) = " bus=";
+		static const char k_ill[] __attribute__((section(".text"), used)) = " ill=";
+		static const char k_fpe[] __attribute__((section(".text"), used)) = " fpe=";
+		for (size_t i = 0; i < sizeof(k_h) - 1; ++i) *b++ = k_h[i];
+		b += StubDecU64((char*)b, (u64)pid);
+		const char* tags[]  = { k_seg, k_bus, k_ill, k_fpe };
+		size_t      tlens[] = { sizeof(k_seg) - 1, sizeof(k_bus) - 1, sizeof(k_ill) - 1, sizeof(k_fpe) - 1 };
+		for (int i = 0; i < 4; ++i)
+		{
+			for (size_t j = 0; j < tlens[i]; ++j) *b++ = tags[i][j];
+			if (results[i] < 0) { *b++ = '-'; b += StubDecU64((char*)b, (u64)(-results[i])); }
+			else                {             b += StubDecU64((char*)b, (u64) results[i]);   }
+		}
+		*b++ = '\n';
+		RawSyscall3(SYS_write, fd, (s64)buf, (s64)(b - buf));
+		RawSyscall1(SYS_close, fd);
+	}
+}
+
+// Earliest-possible-from-C diagnostic — append `msg` to /tmp/uba_entry.log so we can tell how far init progressed if a stub binary SEGVs before InstallCrashHandlers runs.
+static __attribute__((noinline, used)) void EntryMark(const char* msg, u32 len)
+{
+	s64 fd = RawSyscall6(SYS_openat, (s64)AT_FDCWD, (s64)"/tmp/uba_entry.log", (s64)(O_WRONLY | O_CREAT | O_APPEND), (s64)0644, 0, 0);
+	if (fd >= 0)
+	{
+		RawSyscall3(SYS_write, fd, (s64)msg, (s64)len);
+		RawSyscall1(SYS_close, fd);
+	}
+}
+
 extern "C" __attribute__((used, visibility("default")))
-void uba_detour_core(char** envp)
+void DetourCore(char** envp)
 {
-    // Initialize the fd tracking table (all slots empty). Safe to do
-    // here for the same reason as the alt-stack init below.
-    fd_table_init();
+	// InstallCrashHandlers() and its /tmp/uba_entry.log diagnostics are gated off below — see the big block-comment inside `#if 0` for why and how to re-enable.
+#if 0
+	// What this block does (when enabled):
+	//   - Installs CrashHandler for SIGSEGV/SIGBUS/SIGILL/SIGFPE via rt_sigaction(2), with a sa_restorer trampoline in UbaStaticStub.S issuing SYS_rt_sigreturn.
+	//   - Handler writes one line to /tmp/uba_crash.<pid>.log on fault (rip, fault_addr, si_code, region classification), then SIG_DFL+re-raise.
+	// Why it's off: in stub-PATCHED Go binaries (Android clang++ wrapper) clang at -O2 auto-vectorizes the small const-string copy loops into movdqu stores, which
+	// SEGV with fault_addr=NULL inside the patched blob's PT_LOAD region. Things that DID NOT help: `volatile char*` everywhere, optimize("no-tree-vectorize")
+	// (clang rejects), -fno-vectorize -fno-slp-vectorize on the TU. To re-enable, drop UbaStaticStubCore.cpp to -O1 in DetoursStatic/Build.sh.
+	static const char k_core[] __attribute__((section(".text"), used)) = "[uba-entry] DetourCore entered\n";
+	EntryMark(k_core, sizeof(k_core) - 1);
+	InstallCrashHandlers();
+	static const char k_postinst[] __attribute__((section(".text"), used)) = "[uba-entry] InstallCrashHandlers returned\n";
+	EntryMark(k_postinst, sizeof(k_postinst) - 1);
+#endif
 
-    // Initialize the alt-stack. Safe to do here because uba_detour_core
-    // runs strictly before the Syscall6 hook is installed below (in
-    // InstallGoSyscall6Hook), which is the only producer of
-    // uba_syscall_bridge invocations. We mmap a fresh anonymous region
-    // rather than use a .bss array — 256 KB of zero-filled .bss would
-    // bloat the blob by that much (our linker script packs .bss into
-    // .text for the objcopy extraction), whereas an mmap costs nothing
-    // blob-wise.
-    {
-        void* m = mmap(nullptr, (u64)kAltStackBytes, PROT_READ | PROT_WRITE,
-                       MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-        if (m == MAP_FAILED)
-        {
-            static const char msg[] __attribute__((section(".text"))) =
-                "[uba_stub] alt-stack mmap failed; aborting\n";
-            stub_write(2, msg, sizeof(msg) - 1);
-            raw_syscall1(231 /*exit_group*/, 1);
-        }
-        g_altStackTop = (u8*)m + kAltStackBytes;
-    }
+	// Placement-new the shared g_fileHandles UnorderedMap into its .text/VARIABLE_MEM storage.
+	InitFileHandles();
 
-    // Single envp pass that locates UBA_COMID, UBA_LOGFILE, and UBA_CWD.
-    const char* value = 0;
-    const char* logPath = 0;
-    const char* cwdPath = 0;
-    for (char** p = envp; *p; ++p)
-    {
-        if (!value && stub_startswith(*p, s_envPrefix))
-            value = *p + sizeof(s_envPrefix) - 1;
-        else if (!logPath && stub_startswith(*p, s_envLogPrefix))
-            logPath = *p + sizeof(s_envLogPrefix) - 1;
-        else if (!cwdPath && stub_startswith(*p, s_envCwdPrefix))
-            cwdPath = *p + sizeof(s_envCwdPrefix) - 1;
-    }
+	// PID-NS check gates clone3+CLONE_PIDFD readback; common (non-NS) path stays plain fork.
+	g_parentInNonInitNs = CheckParentInNonInitPidNs();
 
-    // Match the LD_PRELOAD detour (UbaDetoursMainPosix.cpp:170-173): chdir
-    // into UBA_CWD so AT_FDCWD-relative paths (e.g. `@out/soong/...`) resolve
-    // against the session's intended working directory, not whatever the
-    // parent (UbaCli) happened to spawn us from. SYS_chdir = 80.
-    if (cwdPath && *cwdPath)
-        (void)raw_syscall1(80 /* SYS_chdir */, (s64)cwdPath);
+	// Alt-stack: guard-paged layout [pre 4KB PROT_NONE][stack PROT_RW][post 4KB PROT_NONE]. Stack grows DOWN so overflow walks into the pre-guard and faults
+	// deterministically. Without guards, overflow silently corrupts adjacent mappings (most damagingly Go's 0xc0_00_00_00_00_00 goroutine arena), producing
+	// "PC inside goroutine stack" SEGV_ACCERR crashes that look like wild jumps. mmap rather than .bss — our linker script packs .bss into .text.
+	// Safe to do here: DetourCore runs strictly before the Syscall6 hook is installed, and the bridge is the only producer of alt-stack switches.
+	{
+		constexpr u64 kGuardBytes = 4096;
+		u64 totalBytes = kGuardBytes + (u64)kAltStackBytes + kGuardBytes;
+		void* m = mmap(nullptr, totalBytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+		if (m == MAP_FAILED)
+		{
+			static const char msg[] __attribute__((section(".text"))) = "[uba_stub] alt-stack mmap failed; aborting\n";
+			StubWrite(2, msg, sizeof(msg) - 1);
+			RawSyscall1(231 /*exit_group*/, 1);
+		}
+		// Both mprotect failures are fatal — running without the guard would mask the very class of bug we're trying to catch.
+		if (RawSyscall6(10 /*SYS_mprotect*/, (s64)m, (s64)kGuardBytes, (s64)PROT_NONE, 0, 0, 0) != 0)
+		{
+			static const char msg[] __attribute__((section(".text"))) = "[uba_stub] alt-stack pre-guard mprotect failed; aborting\n";
+			StubWrite(2, msg, sizeof(msg) - 1);
+			RawSyscall1(231 /*exit_group*/, 1);
+		}
+		if (RawSyscall6(10 /*SYS_mprotect*/, (s64)((u8*)m + kGuardBytes + kAltStackBytes), (s64)kGuardBytes, (s64)PROT_NONE, 0, 0, 0) != 0)
+		{
+			static const char msg[] __attribute__((section(".text"))) = "[uba_stub] alt-stack post-guard mprotect failed; aborting\n";
+			StubWrite(2, msg, sizeof(msg) - 1);
+			RawSyscall1(231 /*exit_group*/, 1);
+		}
+		g_altStackBase = (u8*)m + kGuardBytes;
+		g_altStackTop  = g_altStackBase + kAltStackBytes;
+	}
 
-    // Open UBA_LOGFILE. Truncate so each run starts with a clean log (matches
-    // the LD_PRELOAD detour's PreInit behavior). The fd is stashed into both
-    // g_logFd (stub's own primitive per-syscall log) AND uba::g_debugFile so
-    // the shared-code DEBUG_LOG_DETOURED / DEBUG_LOG_TRUE / DEBUG_LOG_PIPE
-    // macros write pretty entries to the same file.
-    if (logPath && *logPath)
-    {
-        s64 fd = raw_syscall6(SYS_openat,
-            (s64)AT_FDCWD, (s64)logPath,
-            (s64)(O_WRONLY | O_CREAT | O_TRUNC),
-            (s64)0644, 0, 0);
-        if (fd >= 0)
-        {
-            g_logFd = (int)fd;
-            uba::g_debugFile = (uba::FileHandle)fd;
-        }
-    }
+	// PR_SET_PDEATHSIG=SIGHUP (catchable, NOT SIGKILL) so a dying child still runs SYS_exit_group → MessageType_Exit. Under SIGKILL the exit handshake is dropped.
+	(void)RawSyscall6(157 /* SYS_prctl */, 1 /* PR_SET_PDEATHSIG */, 1 /* SIGHUP */, 0, 0, 0, 0);
 
-    if (!value)
-    {
-        stub_write(2, s_msgNoEnv, sizeof(s_msgNoEnv) - 1);
-        return;
-    }
+	// Single envp pass: UBA_COMID, UBA_LOGFILE, UBA_CWD, UBA_REMOTE.
+	const char* value   = 0;
+	const char* logPath = 0;
+	const char* cwdPath = 0;
+	for (char** p = envp; *p; ++p)
+	{
+		if      (!value           && StubStartsWith(*p, s_envPrefix))       value   = *p + sizeof(s_envPrefix)       - 1;
+		else if (!logPath         && StubStartsWith(*p, s_envLogPrefix))    logPath = *p + sizeof(s_envLogPrefix)    - 1;
+		else if (!cwdPath         && StubStartsWith(*p, s_envCwdPrefix))    cwdPath = *p + sizeof(s_envCwdPrefix)    - 1;
+		else if (!g_runningRemote && StubStartsWith(*p, s_envRemotePrefix)) g_runningRemote = true;
+		else if (!g_ubaFileMappingDir && StubStartsWith(*p, s_envFileMapDirPrefix)) g_ubaFileMappingDir = *p + sizeof(s_envFileMapDirPrefix) - 1;
+		else if (StubStartsWith(*p, s_envMemfdPrefix)) g_ubaUseMemfd = (*p + sizeof(s_envMemfdPrefix) - 1)[0] == '1';
+	}
 
-    // Parse "<uid>+<offset>".
-    u64 uid = 0;
-    u64 offset = 0;
-    const char* cursor = value;
-    if (!parse_u64_dec(&cursor, &uid) || *cursor != '+')
-    {
-        stub_write(2, s_msgBadVal, sizeof(s_msgBadVal) - 1);
-        return;
-    }
-    ++cursor; // past '+'
-    if (!parse_u64_dec(&cursor, &offset))
-    {
-        stub_write(2, s_msgBadVal, sizeof(s_msgBadVal) - 1);
-        return;
-    }
+	// Mirror LD_PRELOAD (UbaDetoursMainPosix.cpp:170): chdir into UBA_CWD so AT_FDCWD-relative paths resolve against the session's intended dir, not parent's.
+	if (cwdPath && *cwdPath)
+		(void)RawSyscall1(80 /* SYS_chdir */, (s64)cwdPath);
 
-    // Build "/dev/shm/uba_<hex uid>"
-    char path[64];
-    size_t pathLen = sizeof(s_shmPrefix) - 1;
-    for (size_t i = 0; i < pathLen; ++i) path[i] = s_shmPrefix[i];
-    pathLen += stub_hex_uba(path + pathLen, uid);
-    path[pathLen] = 0;
+	// O_APPEND (not O_TRUNC) protects two scenarios from data loss: (1) patched binary execves into another and inherits UBA_LOGFILE; (2) child inherits parent's
+	// UBA_LOGFILE via UBA_EXEC. UbaCli arranges fresh per-process paths at session start so this is only relevant on re-entry. fd is shared between g_logFd
+	// (stub's primitive per-syscall log) and g_debugFile (shared DEBUG_LOG_* macros). Mirrors UbaDetoursFunctionsPosix.cpp:4201's execve-reached O_APPEND.
+	if (logPath && *logPath)
+	{
+		s64 fd = RawSyscall6(SYS_openat, (s64)AT_FDCWD, (s64)logPath, (s64)(O_WRONLY | O_CREAT | O_APPEND), (s64)0644, 0, 0);
+		if (fd >= 0) { g_logFd = (int)fd; g_debugFile = (FileHandle)fd; }
+	}
 
-    // openat(AT_FDCWD, path, O_RDWR)
-    s64 fd = raw_syscall3(SYS_openat, (s64)AT_FDCWD, (s64)path, (s64)O_RDWR);
-    if (fd < 0)
-    {
-        stub_write(2, s_msgOpenFail, sizeof(s_msgOpenFail) - 1);
-        return;
-    }
+	if (!value) { StubWrite(2, s_msgNoEnv, sizeof(s_msgNoEnv) - 1); return; }
 
-    // mmap(NULL, size, PROT_RW, MAP_SHARED, fd, offset)
-    s64 mmapRet = raw_syscall6(SYS_mmap,
-        0, (s64)UBA_COMM_MEM_SIZE, (s64)(PROT_READ | PROT_WRITE),
-        (s64)MAP_SHARED, fd, (s64)offset);
-    if ((void*)mmapRet == MAP_FAILED)
-    {
-        raw_syscall1(SYS_close, fd);
-        stub_write(2, s_msgMapFail, sizeof(s_msgMapFail) - 1);
-        return;
-    }
+	// Parse "<uid>+<offset>".
+	u64 uid = 0, offset = 0;
+	const char* cursor = value;
+	if (!ParseU64Dec(&cursor, &uid) || *cursor != '+') { StubWrite(2, s_msgBadVal, sizeof(s_msgBadVal) - 1); return; }
+	++cursor; // past '+'
+	if (!ParseU64Dec(&cursor, &offset))                 { StubWrite(2, s_msgBadVal, sizeof(s_msgBadVal) - 1); return; }
 
-    g_shmFd  = (int)fd;
-    g_shmMem = (void*)mmapRet;
+	// Comm shm attach via the shared FileMapping_MapFromHost (memfd path: pidfd_open + pidfd_getfd + mmap via RawSyscallDirect — see UbaFileMapping.inl).
+	u8* rptr = FileMapping_MapFromHost(FileMappingHandle::FromU64(uid), UBA_COMM_MEM_SIZE, offset, /*writable*/true, "Communication");
+	if (!rptr) { StubWrite(2, s_msgMapFail, sizeof(s_msgMapFail) - 1); return; }
 
-    // Report success: "attached to /dev/shm/uba_<hex>"
-    stub_write(2, s_msgAttached, sizeof(s_msgAttached) - 1);
-    stub_write(2, path, pathLen);
-    stub_write(2, s_nl, 1);
+	g_shmMem            = (void*)rptr;
+	g_messageMappingMem = (u8*)g_shmMem + 3 * UBA_EVENT_SIZE;
+	g_cancelEvent       = (SharedEvent*)((u8*)g_shmMem + 0 * UBA_EVENT_SIZE);
+	g_readEvent         = (SharedEvent*)((u8*)g_shmMem + 1 * UBA_EVENT_SIZE);
+	g_writeEvent        = (SharedEvent*)((u8*)g_shmMem + 2 * UBA_EVENT_SIZE);
 
-    // log_event_tags() disabled — triggered SEGV on Go `compile` and `link`
-    // during stub init. The tag check was diagnostic only; the session creates
-    // tag-3 (EventFutex) slots and our own SharedEvent::Set/IsSet dispatch
-    // handles the rest regardless.
-    //log_event_tags();
+	STUB_INIT_LOG(s_msgAttached, sizeof(s_msgAttached) - 1);
+	STUB_INIT_LOG(s_nl, 1);
 
-    // Report the Go syscall.Syscall6 address the patcher baked, then
-    // install the hook.
-    if (g_syscall6Addr == 0xDEADBEEFC0FFEE00ULL)
-    {
-        stub_write(2, s_msgNoSyscall, sizeof(s_msgNoSyscall) - 1);
-    }
-    else
-    {
-        char addr[16];
-        stub_hex16(addr, g_syscall6Addr);
-        stub_write(2, s_msgSyscall, sizeof(s_msgSyscall) - 1);
-        stub_write(2, addr, 16);
-        stub_write(2, s_nl, 1);
-        install_syscall6_hook();
-    }
+	// LogEventTags() disabled — SEGV'd on Go `compile`/`link`. Diagnostic only; session creates tag-3 (EventFutex) slots and our SharedEvent dispatch handles it.
+	//LogEventTags();
 
-    // Install the second hook: runtime.exit.abi0. Go's runtime issues the
-    // final SYS_exit_group via this function's inline `syscall`, bypassing
-    // Syscall6. Hooking it gives us a choke point to send MessageType_Exit.
-    install_exit_hook();
+	// Report Syscall6 address. Quiet on glibc-static targets (the errno hook slot is the discriminator).
+	if (g_syscall6Addr == 0xDEADBEEFC0FFEE00ULL)
+	{
+		if (!__atomic_load_n(&g_glibc_errno_hook_fn, __ATOMIC_ACQUIRE))
+			StubWrite(2, s_msgNoSyscall, sizeof(s_msgNoSyscall) - 1);
+	}
+	else
+	{
+		char addr[16];
+		StubHex16(addr, g_syscall6Addr);
+		STUB_INIT_LOG(s_msgSyscall, sizeof(s_msgSyscall) - 1);
+		STUB_INIT_LOG(addr, 16);
+		STUB_INIT_LOG(s_nl, 1);
+		InstallSyscall6Hook();
+	}
 
-    // BLAKE3 sanity probe: compute a StringKey over a fixed path and
-    // hex-dump to stderr. A regression in how libBLAKE3.a is pulled into
-    // the blob, or in the StringKey byte-order cast, will show up as a
-    // mismatched hash here. Reference (blake3, 16-byte output):
-    //   "/tmp/static-detour/hello.txt"
-    //     bytes    = eb 96 44 ac aa a4 2e fb c9 87 df 96 6e e7 00 c0
-    //     a (u64)  = 0xfb2ea4aaac4496eb
-    //     b (u64)  = 0xc000e76e96df87c9
-    // BLAKE3 sanity probe disabled — it SEGVs on Go `compile` / `link` inside
-    // blake3_hasher_init, even though the same build works on merge_zips and
-    // build_license_metadata (all are Go 1.23.4 static binaries). The probe is
-    // diagnostic only; the real hashing path flows through Rpc_CreateFileW and
-    // is exercised in practice. TODO: figure out why compile/link poison the
-    // BLAKE3 call. Adding `[dbg] pre/post-blake` probes showed the crash is
-    // specifically between the "before ToStringKeyNoCheck" and "after" markers.
+	// runtime.exit.abi0 issues SYS_exit_group inline, bypassing Syscall6. Hook it so we still send MessageType_Exit.
+	InstallExitHook();
 
-    // Attempt the Init RPC. UBA's session message thread should wake,
-    // log the message, and signal the read event. If the protocol is
-    // correctly matched, we'll see "Init response received".
-    send_init_rpc();
+	InstallVforkHook();
 
-    // Mmap the three session-owned tables identified by the Init response
-    // handles. Equivalent of FileMapping_MapFromHost(handle, Size, 0, false, ...)
-    // in UbaFileMapping.inl:598. The path pattern `/dev/shm/uba_<hex>` is
-    // produced by GetMappingHandleName — same 16-char hex layout we already
-    // use for the comm region (stub_hex_uba).
-    if (g_initDone)
-    {
-        open_table_shms();
+	// BLAKE3 sanity probe disabled — SEGV'd on Go `compile`/`link` inside blake3_hasher_init even though merge_zips / build_license_metadata succeed.
+	// Real hashing path runs through Rpc_CreateFileW and is exercised by every CreateFile. Reference (16-byte BLAKE3 of "/tmp/static-detour/hello.txt"):
+	//   eb 96 44 ac aa a4 2e fb c9 87 df 96 6e e7 00 c0  →  a=0xfb2ea4aaac4496eb, b=0xc000e76e96df87c9
 
-        // Run the same shared-code init the LD_PRELOAD detour runs. Placement-
-        // news MemoryBlock, DirectoryTable, MappedFileTable, g_stats,
-        // g_communicationLock etc. into the VARIABLE_MEM storage defined in
-        // UbaDetoursShared.cpp. Linux over-commits virtual memory so
-        // MemoryBlock's 1 GiB reservation is fine even though only a few KiB
-        // are written.
-        //
-        // Previously blocked on R_X86_64_RELATIVE relocations that the
-        // objcopy'd blob couldn't apply (no dynamic linker). Resolved by
-        // changing VARIABLE_MEM under UBA_STUB_BUILD=1 to emit only storage
-        // (no `type& name = ...` reference slot) and redirecting `g_xxx`
-        // references through non-inline `g_xxxStorage()` accessors —
-        // everything lowers to RIP-relative lea, zero relocations needed.
-        // See UbaDetoursShared.h for the details.
-        uba::InitSharedVariables();
+	// InitSharedVariables placement-news g_communicationLock / g_stats / g_memoryBlock / DirectoryTable / MappedFileTable storage. Must precede the Init RPC because
+	// Shared_Init's RPC_MESSAGE acquires g_communicationLock. Previously this lived in the post-init block (after SendInitRpc) but Shared_Init drives both now.
+	InitSharedVariables();
 
-        // `g_directoryTable` etc. are macros in stub builds (see
-        // UbaDetoursShared.h) that expand to
-        //   (*static_cast<T*>(uba::g_XStorage()))
-        // where g_XStorage() is a non-inline function returning &g_XMem. The
-        // storage sits in the stub's .text blob; the compiler emits RIP-rel
-        // leas for both the call and the cast, so no R_X86_64_RELATIVE is
-        // needed.
-        if (g_directoryTableMem)
-            g_directoryTable.Init(g_directoryTableMem, g_directoryTableCount, g_directoryTableSizeMain);
-        if (g_overlayTableMem && g_directoryTableSizeOverlay)
-            g_directoryTable.InitOverlay(g_overlayTableMem, g_directoryTableSizeOverlay);
-
-        if (g_mappedFileTableMem)
-            g_mappedFileTable.Init(g_mappedFileTableMem, g_mappedFileTableCount, g_mappedFileTableSize);
-
-        // Wire the LD_PRELOAD-shared globals to our shm layout. The event
-        // slots and message region are identical to what UbaDetoursMainPosix.cpp's
-        // OpenCom sets up; using the same names lets UbaDetoursFileMappingTable.cpp's
-        // Rpc_* helpers reach them via ordinary extern.
-        uba::g_messageMappingMem = (u8*)g_shmMem + 3 * UBA_EVENT_SIZE;
-        uba::g_cancelEvent       = (uba::SharedEvent*)((u8*)g_shmMem + 0 * UBA_EVENT_SIZE);
-        uba::g_readEvent         = (uba::SharedEvent*)((u8*)g_shmMem + 1 * UBA_EVENT_SIZE);
-        uba::g_writeEvent        = (uba::SharedEvent*)((u8*)g_shmMem + 2 * UBA_EVENT_SIZE);
-        uba::g_processId         = g_processId;
-        // Session pid — pid of the process that created the shm. UbaCli sets
-        // UBA_SESSION_PROCESS in the LD_PRELOAD path; we don't set it yet for
-        // static detours, so Flush()'s liveness poll is skipped when zero.
-        uba::g_sessionPid        = 0;
-
-        // "DirectoryTable init" diagnostic elided for the same reason as
-        // "tables mapped" above.
-    }
+	// Shared_Init: MessageType_Init send/parse + table mapping + DirectoryTable adopt + env adoption. One function shared with LD_PRELOAD's Init().
+	Shared_Init(envp);
+	__atomic_store_n(&g_initDone, 1, __ATOMIC_RELEASE);
 }

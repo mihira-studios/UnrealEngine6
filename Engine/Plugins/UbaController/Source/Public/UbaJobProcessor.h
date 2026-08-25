@@ -5,7 +5,7 @@
 #include "HAL/Runnable.h"
 #include "Templates/SharedPointer.h"
 #include "Templates/UniquePtr.h"
-#include "UbaExports.h"
+#include "UbaHost.h"
 #include "DistributedBuildControllerInterface.h"
 
 class FUbaControllerModule;

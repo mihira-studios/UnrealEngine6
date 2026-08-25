@@ -254,15 +254,8 @@ void SCurveEditorTree::RefreshTreeWidgetSelection()
 		{
 			if (CurveEditorTreeSelectionEntry.Value != ECurveEditorTreeSelectionState::None)
 			{
-				const FCurveEditorTreeItemID VisibleSelectionItem = STreeView<FCurveEditorTreeItemID>::IsItemVisible(CurveEditorTreeSelectionEntry.Key)
-					? CurveEditorTreeSelectionEntry.Key
-					: FindVisibleSelectionProxy(CurveEditorTreeSelectionEntry.Key);
-
-				if (VisibleSelectionItem.IsValid())
-				{
-					NewTreeWidgetSelection.AddUnique(VisibleSelectionItem);
-					CurrentTreeWidgetSelection.RemoveSwap(VisibleSelectionItem);
-				}
+				NewTreeWidgetSelection.Add(CurveEditorTreeSelectionEntry.Key);
+				CurrentTreeWidgetSelection.RemoveSwap(CurveEditorTreeSelectionEntry.Key);
 			}
 		}
 

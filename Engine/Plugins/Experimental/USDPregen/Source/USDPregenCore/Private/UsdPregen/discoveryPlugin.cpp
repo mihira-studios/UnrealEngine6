@@ -36,6 +36,7 @@
 #include "pxr/usd/usdSkel/animation.h"
 #include "USDIncludesEnd.h"
 
+#include <algorithm>
 #include <cinttypes>
 #include <memory>
 #include <mutex>
@@ -80,6 +81,37 @@ struct _VersionCache
 
 namespace
 {
+
+// Encodes a uint64 as base36 ([0-9a-z], lowercase only) without padding.
+// Produces at most 13 characters (36^13 > 2^64).
+//
+// Lowercase-only so the encoded value is stable across case-insensitive
+// filesystems (NTFS, APFS-by-default): a base62 encoding could produce
+// pairs like "aB" and "Ab" that collide on Windows but not on Linux.
+std::string
+EncodeUint64Base36(std::uint64_t value)
+{
+	static constexpr char alphabet[] = "0123456789abcdefghijklmnopqrstuvwxyz";
+	static constexpr std::uint64_t base = 36;
+
+	if (value == 0)
+	{
+		return "0";
+	}
+
+	// uint64_t max in base36 fits in 13 digits (36^13 > 2^64 > 36^12).
+	std::string result;
+	result.reserve(13);
+	while (value > 0)
+	{
+		result.push_back(alphabet[value % base]);
+		value /= base;
+	}
+
+	// Digits were emitted least-significant-first.
+	std::reverse(result.begin(), result.end());
+	return result;
+}
 
 // Attempts to populate a missing asset identifier using fallback discovery
 // rules defined by the given options.
@@ -144,6 +176,20 @@ _GetIdentifierFallback(
 		);
 
 		identifier = GetAssetFromFirstDirectReferenceOrPayload(prim);
+
+		// Handle cases where the asset layer has no default prim: Our initialPath
+		// will fall back to the pseudoroot path, and we'll fall in this branch,
+		// but our asset prim may not really have any reference or payload
+		if (identifier == pxr::SdfAssetPath{})
+		{
+			DEBUG_DISCOVERY(
+				"Asset prim <%s> has no direct reference or payload. Attempting "
+				"to extract from local layer stack.\n",
+				prim.GetPrimPath().GetText()
+			);
+
+			identifier = GetAssetFromFirstDefiningSpec(prim);
+		}
 	}
 
 	if (identifier == pxr::SdfAssetPath{})
@@ -645,13 +691,16 @@ DiscoveryPlugin::CreateRootDefinition(const pxr::UsdPrim& prim) const
 	{
 		internal::PersistentHasher hasher;
 
-		const std::string baseName = haveRealPath
+		const std::string baseName = pxr::TfStringGetBeforeSuffix(haveRealPath
 			? pxr::TfGetBaseName(identifier.GetResolvedPath())
-			: identifier.GetAuthoredPath();
+			: identifier.GetAuthoredPath());
 
 		if (haveRealPath)
 		{
-			hasher.AddFilePath(pxr::TfGetPathName(identifier.GetResolvedPath()));
+			// Hash the full identifier as we have removed the extension
+			// from the name, so we need it to be part of the hash or else
+			// ball.usda and ball.usdc will collide
+			hasher.AddFilePath(identifier.GetResolvedPath());
 		}
 
 		// If the root prim is not the pseudo root, add a hash of the
@@ -668,7 +717,12 @@ DiscoveryPlugin::CreateRootDefinition(const pxr::UsdPrim& prim) const
 			metadata[DiscoveryPluginTokens::definitionPrefix] = prefix;
 		}
 
-		name =  prefix + baseName + TfStringPrintf("_%" PRIu64, hasher.GetHash64());
+		// Base36-encode the hash so it fits in at most 13 chars (vs 20 for
+		// decimal): asset paths are already close to Windows' 260-char limit.
+		// Lowercase-only encoding so the resulting path is stable on
+		// case-insensitive filesystems like NTFS.
+		name = prefix + baseName + "_"
+			+ EncodeUint64Base36(hasher.GetHash64());
 	}
 
 	const std::string version = _GetVersionFallback(prim.GetStage(), GetOptions());

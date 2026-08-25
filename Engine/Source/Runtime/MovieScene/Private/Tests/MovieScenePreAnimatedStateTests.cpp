@@ -10,8 +10,11 @@
 #include "EntitySystem/MovieSceneEntitySystemLinker.h"
 #include "EntitySystem/MovieSceneEntitySystemRunner.h"
 #include "Evaluation/PreAnimatedState/MovieScenePreAnimatedCaptureSources.h"
+#include "Evaluation/PreAnimatedState/MovieScenePreAnimatedObjectGroupManager.h"
 #include "Evaluation/PreAnimatedState/MovieScenePreAnimatedStateExtension.h"
+#include "Evaluation/PreAnimatedState/MovieScenePreAnimatedStateStorage.h"
 #include "MovieSceneTestObjects.h"
+#include "UObject/ObjectKey.h"
 #include "UObject/Package.h"
 
 #define LOCTEXT_NAMESPACE "MovieScenePreAnimatedStateTests"
@@ -110,6 +113,78 @@ namespace Impl
 		TestValue1 = TestMagicNumber;
 		TestValue2 = TestMagicNumber;
 	}
+
+	// Trivial pre-animated value for the harness below; RestoreState is a no-op as these tests exercise entry
+	// lifetime rather than restored values.
+	struct FTestStorageValue
+	{
+		int32 Value = 0;
+		void RestoreState(const FObjectKey& Key, const UE::MovieScene::FRestoreStateParams& Params) {}
+	};
+
+	using FTestPreAnimatedStorage = UE::MovieScene::TSimplePreAnimatedStateStorage<FObjectKey, FTestStorageValue>;
+
+	// Backs a fresh linker with a real sparse-array storage and an object group manager, so tests can drive
+	// grouped and ungrouped meta-data and storage-entry lifetime through FPreAnimatedStateExtension directly.
+	struct FPreAnimatedStorageHarness
+	{
+		TStrongObjectPtr<UMovieSceneEntitySystemLinker> Linker;
+		TSharedPtr<FTestPreAnimatedStorage> Storage;
+		UE::MovieScene::TPreAnimatedStorageID<FTestPreAnimatedStorage> StorageID;
+		TSharedPtr<UE::MovieScene::FPreAnimatedObjectGroupManager> GroupManager;
+
+		FPreAnimatedStorageHarness()
+		{
+			using namespace UE::MovieScene;
+
+			Linker.Reset(NewObject<UMovieSceneEntitySystemLinker>(GetTransientPackage()));
+
+			StorageID = FPreAnimatedStateExtension::RegisterStorage<FTestPreAnimatedStorage>();
+			Storage = MakeShared<FTestPreAnimatedStorage>();
+			Storage->Initialize(StorageID, &Extension());
+			Extension().AddStorage(StorageID, Storage);
+
+			GroupManager = Extension().GetOrCreateGroupManager<FPreAnimatedObjectGroupManager>();
+		}
+
+		UE::MovieScene::FPreAnimatedStateExtension& Extension()
+		{
+			return Linker->PreAnimatedState;
+		}
+
+		void SetCapturingGlobalState(bool bEnabled)
+		{
+			Extension().NumRequestsForGlobalState = bEnabled ? 1 : 0;
+		}
+
+		// Allocate a real storage entry with a cached value, and build a grouped or ungrouped entry that references it.
+		UE::MovieScene::FPreAnimatedStateEntry MakeEntry(UObject* Object, bool bGrouped)
+		{
+			using namespace UE::MovieScene;
+
+			FObjectKey Key(Object);
+
+			FPreAnimatedStorageIndex StorageIndex = Storage->GetOrCreateStorageIndex(Key);
+
+			FTestStorageValue CachedValue;
+			CachedValue.Value = 42;
+			Storage->AssignPreAnimatedValue(StorageIndex, EPreAnimatedStorageRequirement::Transient, MoveTemp(CachedValue));
+
+			FPreAnimatedStateEntry Entry;
+			Entry.GroupHandle = bGrouped ? GroupManager->MakeGroupForKey(Key) : FPreAnimatedStorageGroupHandle();
+			Entry.ValueHandle.TypeID = StorageID;
+			Entry.ValueHandle.StorageIndex = StorageIndex;
+			return Entry;
+		}
+
+		UE::MovieScene::FPreAnimatedStateMetaData MakeContributor(const UE::MovieScene::FPreAnimatedStateEntry& Entry, bool bWantsRestoreState)
+		{
+			UE::MovieScene::FPreAnimatedStateMetaData MetaData;
+			MetaData.Entry = Entry;
+			MetaData.bWantsRestoreState = bWantsRestoreState;
+			return MetaData;
+		}
+	};
 }
 
 void UTestMovieSceneEvalHookSection::Begin(TSharedRef<FSharedPlaybackState> SharedPlaybackState, const UE::MovieScene::FEvaluationHookParams& Params) const
@@ -544,6 +619,141 @@ bool FMovieScenePreAnimatedStatePerformanceTest::RunTest(const FString& Paramete
 	{
 		State.SavePreAnimatedState(AnimType1, Producer);
 	}
+	return true;
+}
+
+/** A grouped value with overlapping Restore State and Keep State contributors and no global capture: removing the Restore State contributor keeps the storage entry for the Keep State contributor, and the group teardown releases it once. */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMovieScenePreAnimatedStateGroupedKeepOutlivesRestoreNoGlobalTest, "System.Engine.Sequencer.Pre-Animated State.Grouped Keep Outlives Restore No Global", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FMovieScenePreAnimatedStateGroupedKeepOutlivesRestoreNoGlobalTest::RunTest(const FString& Parameters)
+{
+	using namespace Impl;
+	using namespace UE::MovieScene;
+
+	FPreAnimatedStorageHarness Harness;
+	Harness.SetCapturingGlobalState(false);
+
+	FPreAnimatedStateEntry Entry = Harness.MakeEntry(Harness.Linker.Get(), /*bGrouped*/ true);
+
+	FPreAnimatedStateMetaData Restore = Harness.MakeContributor(Entry, /*bWantsRestoreState*/ true);
+	FPreAnimatedStateMetaData Keep    = Harness.MakeContributor(Entry, /*bWantsRestoreState*/ false);
+
+	Harness.Extension().AddMetaData(Restore);
+	Harness.Extension().AddMetaData(Keep);
+	TestTrue(TEXT("Entry should exist while both contributors are present."), Harness.Extension().MetaDataExists(Entry));
+
+	Harness.Extension().RemoveMetaData(Restore);
+	TestTrue(TEXT("Entry should still exist while the Keep State contributor remains."), Harness.Extension().MetaDataExists(Entry));
+	TestTrue(TEXT("Storage entry should remain allocated while the Keep State contributor remains."), Harness.Storage->IsStorageInitialized(Entry.ValueHandle.StorageIndex));
+
+	Harness.Extension().DiscardStateForGroup(Entry.GroupHandle);
+
+	return true;
+}
+
+/** Overlapping Restore State and Keep State contributors on a grouped value while capturing global state: the value is promoted to persistent and the storage entry kept until the group is torn down. */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMovieScenePreAnimatedStateGroupedKeepOutlivesRestoreWithGlobalTest, "System.Engine.Sequencer.Pre-Animated State.Grouped Keep Outlives Restore With Global", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FMovieScenePreAnimatedStateGroupedKeepOutlivesRestoreWithGlobalTest::RunTest(const FString& Parameters)
+{
+	using namespace Impl;
+	using namespace UE::MovieScene;
+
+	FPreAnimatedStorageHarness Harness;
+	Harness.SetCapturingGlobalState(true);
+
+	FPreAnimatedStateEntry Entry = Harness.MakeEntry(Harness.Linker.Get(), /*bGrouped*/ true);
+
+	Harness.Extension().AddMetaData(Harness.MakeContributor(Entry, /*bWantsRestoreState*/ true));
+	Harness.Extension().AddMetaData(Harness.MakeContributor(Entry, /*bWantsRestoreState*/ false));
+
+	Harness.Extension().RemoveMetaData(Harness.MakeContributor(Entry, /*bWantsRestoreState*/ true));
+	TestTrue(TEXT("Entry should still exist while the Keep State contributor remains."), Harness.Extension().MetaDataExists(Entry));
+	TestTrue(TEXT("Cached value should be kept (promoted to persistent) while capturing global state."), Harness.Storage->IsStorageInitialized(Entry.ValueHandle.StorageIndex));
+
+	Harness.Extension().DiscardStateForGroup(Entry.GroupHandle);
+
+	return true;
+}
+
+/** Removing both contributors (Restore then Keep) leaves the entry for a later sweep; the group teardown then releases it once. */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMovieScenePreAnimatedStateGroupedDrainThenDiscardTest, "System.Engine.Sequencer.Pre-Animated State.Grouped Drain Then Discard Group", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FMovieScenePreAnimatedStateGroupedDrainThenDiscardTest::RunTest(const FString& Parameters)
+{
+	using namespace Impl;
+	using namespace UE::MovieScene;
+
+	FPreAnimatedStorageHarness Harness;
+	Harness.SetCapturingGlobalState(false);
+
+	FPreAnimatedStateEntry Entry = Harness.MakeEntry(Harness.Linker.Get(), /*bGrouped*/ true);
+
+	FPreAnimatedStateMetaData Restore = Harness.MakeContributor(Entry, /*bWantsRestoreState*/ true);
+	FPreAnimatedStateMetaData Keep    = Harness.MakeContributor(Entry, /*bWantsRestoreState*/ false);
+
+	Harness.Extension().AddMetaData(Restore);
+	Harness.Extension().AddMetaData(Keep);
+
+	Harness.Extension().RemoveMetaData(Restore);
+	Harness.Extension().RemoveMetaData(Keep);
+	TestTrue(TEXT("Entry should linger after the last contributor is removed, until the group is swept."), Harness.Extension().MetaDataExists(Entry));
+
+	Harness.Extension().DiscardStateForGroup(Entry.GroupHandle);
+
+	return true;
+}
+
+/** A new Restore State contributor arriving after an earlier one was removed finds the kept storage entry still valid and requiring transient storage. */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMovieScenePreAnimatedStateGroupedReAddRestoreTest, "System.Engine.Sequencer.Pre-Animated State.Grouped Re-Add Restore", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FMovieScenePreAnimatedStateGroupedReAddRestoreTest::RunTest(const FString& Parameters)
+{
+	using namespace Impl;
+	using namespace UE::MovieScene;
+
+	FPreAnimatedStorageHarness Harness;
+	Harness.SetCapturingGlobalState(false);
+
+	FPreAnimatedStateEntry Entry = Harness.MakeEntry(Harness.Linker.Get(), /*bGrouped*/ true);
+
+	Harness.Extension().AddMetaData(Harness.MakeContributor(Entry, /*bWantsRestoreState*/ true));
+	Harness.Extension().AddMetaData(Harness.MakeContributor(Entry, /*bWantsRestoreState*/ false));
+	Harness.Extension().RemoveMetaData(Harness.MakeContributor(Entry, /*bWantsRestoreState*/ true));
+
+	Harness.Extension().AddMetaData(Harness.MakeContributor(Entry, /*bWantsRestoreState*/ true));
+
+	TestEqual(TEXT("A new Restore State contributor should require transient storage."),
+		(int32)Harness.Extension().GetStorageRequirement(Entry), (int32)EPreAnimatedStorageRequirement::Transient);
+	TestTrue(TEXT("The kept storage entry should still be valid for the new contributor."),
+		Harness.Storage->IsStorageInitialized(Entry.ValueHandle.StorageIndex));
+
+	Harness.Extension().DiscardStateForGroup(Entry.GroupHandle);
+
+	return true;
+}
+
+/** An ungrouped value with overlapping Restore State and Keep State contributors and no global capture: removing the Restore State contributor keeps the storage entry, and a later storage sweep releases it once. */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMovieScenePreAnimatedStateUngroupedKeepOutlivesRestoreNoGlobalTest, "System.Engine.Sequencer.Pre-Animated State.Ungrouped Keep Outlives Restore No Global", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FMovieScenePreAnimatedStateUngroupedKeepOutlivesRestoreNoGlobalTest::RunTest(const FString& Parameters)
+{
+	using namespace Impl;
+	using namespace UE::MovieScene;
+
+	FPreAnimatedStorageHarness Harness;
+	Harness.SetCapturingGlobalState(false);
+
+	FPreAnimatedStateEntry Entry = Harness.MakeEntry(Harness.Linker.Get(), /*bGrouped*/ false);
+
+	FPreAnimatedStateMetaData Restore = Harness.MakeContributor(Entry, /*bWantsRestoreState*/ true);
+	FPreAnimatedStateMetaData Keep    = Harness.MakeContributor(Entry, /*bWantsRestoreState*/ false);
+
+	Harness.Extension().AddMetaData(Restore);
+	Harness.Extension().AddMetaData(Keep);
+
+	Harness.Extension().RemoveMetaData(Restore);
+	TestTrue(TEXT("Ungrouped entry should still exist while the Keep State contributor remains."), Harness.Extension().MetaDataExists(Entry));
+	TestTrue(TEXT("Storage entry should remain allocated while the Keep State contributor remains."), Harness.Storage->IsStorageInitialized(Entry.ValueHandle.StorageIndex));
+
+	Harness.Extension().RemoveMetaData(Keep);
+	Harness.Extension().DiscardStateForStorage(Entry.ValueHandle.TypeID, Entry.ValueHandle.StorageIndex);
+
 	return true;
 }
 

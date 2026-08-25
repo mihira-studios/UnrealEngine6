@@ -1752,7 +1752,7 @@ void FHLSLMaterialTranslator::TranslateMaterial()
 		MaterialCompilationOutput.SubstrateMaterialCompilationOutput.SubstrateMaterialType = SUBSTRATE_MATERIAL_TYPE_COMPLEX;
 		MaterialCompilationOutput.SubstrateMaterialCompilationOutput.SubstrateMaterialBsdfFeatures |= ESubstrateBsdfFeature::Anisotropy;
 	}
-	if (uint16(MaterialCompilationOutput.SubstrateMaterialCompilationOutput.SubstrateMaterialBsdfFeatures & (ESubstrateBsdfFeature::Toon | ESubstrateBsdfFeature::Anisotropy)) == uint16(ESubstrateBsdfFeature::Toon | ESubstrateBsdfFeature::Anisotropy))
+	if (uint16(MaterialCompilationOutput.SubstrateMaterialCompilationOutput.SubstrateMaterialBsdfFeatures & (ESubstrateBsdfFeature::Anisotropy)) == uint16(ESubstrateBsdfFeature::Anisotropy))
 	{
 		MaterialCompilationOutput.bUsesAnisotropy = true;
 	}

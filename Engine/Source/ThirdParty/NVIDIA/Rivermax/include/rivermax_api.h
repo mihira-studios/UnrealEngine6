@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: Copyright (c) 2023-2025 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+ * SPDX-FileCopyrightText: Copyright (c) 2023-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
  * SPDX-License-Identifier: LicenseRef-NvidiaProprietary
  *
  * NVIDIA CORPORATION, its affiliates and licensors retain all intellectual
@@ -42,6 +42,26 @@ const char *rmx_get_version_string(void);
 
 //=============================================================================
 /** @} RivermaxVer */
+
+/** @addtogroup RivermaxStatus */
+/** @{ */
+//=============================================================================
+
+ /**
+  * @brief Return the string describing status code.
+  *
+  *  This function returns the description string of an status code.
+  *  If the status code is not recognized, "unknown status" is returned.
+  *
+  * @param[in] status A status code
+  * @return A NULL-terminated string with the description of the status code.
+  * @see rmx_status
+  */
+ __export
+ const char *rmx_status_to_string(rmx_status status);
+
+ //=============================================================================
+ /** @} RivermaxStatus */
 
 /** @addtogroup RivermaxInit
  *
@@ -86,6 +106,17 @@ rmx_status rmx_set_cpu_affinity(const uint64_t *bitmask, size_t core_count);
  */
 __export
 rmx_status rmx_enable_system_signal_handling(void);
+
+/**
+ * @brief Activates explicit control of device life cycle.
+ * @return Status code as defined by @ref rmx_status.
+ * @remark Device life cycle control is implicit by default.
+ * @remark When the explicit control is enabled, one shall use
+ *         APIs @ref rmx_open_device and @ref rmx_close_device
+ *         to open and close the required device.
+ */
+__export
+rmx_status rmx_activate_explicit_device_life_cycle_control(void);
 
 /**
  * @brief Initialize a library parameter descriptor
@@ -439,6 +470,30 @@ rmx_status rmx_apply_device_config(const rmx_device_iface *device_iface,
 __export
 rmx_status rmx_revert_device_config(const rmx_device_iface *device_iface,
     rmx_device_config *config);
+
+/**
+ * @brief Open device for use.
+ * @param [in] device A device interface obtained
+ *                    via @ref rmx_retrieve_device_iface
+ * @return Status code as defined by @ref rmx_status
+ * @see rmx_device_iface
+ * @note This method shall be used if and only if the explicit device life cycle
+ *       control is selected by @ref rmx_activate_explicit_device_life_cycle_control.
+ */
+__export
+rmx_status rmx_open_device(const rmx_device_iface* device);
+
+/**
+ * @brief Destroy allocated device instance.
+ * @param [in] device A device interface obtained
+ *                    via @ref rmx_retrieve_device_iface
+ * @return Status code as defined by @ref rmx_status
+ * @see rmx_device_iface
+ * @note This method shall be used if and only if the explicit device life cycle
+ *       control is selected by @ref rmx_activate_explicit_device_life_cycle_control.
+ */
+__export
+rmx_status rmx_close_device(const rmx_device_iface* device);
 
 //=============================================================================
 /**@} RivermaxDeviceInterface */
@@ -889,6 +944,7 @@ size_t rmx_input_get_mem_capacity_in_packets(const rmx_input_stream_params *para
  * @param[out] params        A stream creation parameters
  * @param[in]  sub_block_id  The index of the relevant memory sub-block
  * @return The memory details of the specified memory-block
+ * @remark Should be called after @ref rmx_input_determine_mem_layout.
  * @remark The return pointer can be used to register memory
  *         using @ref rmx_register_memory.
  * @warning Upon wrong @p sub_block_id index value, NULL is returned.
@@ -897,6 +953,18 @@ size_t rmx_input_get_mem_capacity_in_packets(const rmx_input_stream_params *para
 __export
 rmx_mem_region *rmx_input_get_mem_block_buffer(rmx_input_stream_params *params,
     size_t sub_block_id);
+
+/**
+ * @brief Get the resident memory details of the stream's auxiliary buffer.
+ * This API should be used to gain access to a memory region descriptor
+ * that will be used internally by the stream.
+ * @param[in] params         A stream creation parameters
+ * @remark Should be called after @ref rmx_input_determine_mem_layout.
+ * @return The resident memory details of the auxiliary buffer.
+ * @see rmx_input_stream_params
+ */
+__export
+rmx_mem_region *rmx_input_get_auxiliary_buffer(rmx_input_stream_params *params);
 
 /**
  * @brief Get a stride size for the specified memory sub-block
@@ -1467,6 +1535,48 @@ void rmx_output_media_set_packet_layout(rmx_output_media_mem_block *mem_block,
 __export
 void rmx_output_media_assign_mem_blocks(rmx_output_media_stream_params *params,
     rmx_output_media_mem_block *mem_blocks, size_t count);
+
+/**
+ * @brief Retrieves the resident memory details of the internal data buffer
+ * associated with a Media Output-Stream. This buffer is used to store the data
+ * that is prepared internally by Rivermax and then sent on the wire.
+ * This API should be used to gain access to a memory region descriptor.
+ * @param[in] params Pointer to the Media Output-Stream creation parameters.
+ * @remark Should be called after setting all the stream parameters.
+ * @return Pointer to the resident memory details of the internal data buffer.
+ */
+__export
+rmx_mem_region *rmx_output_media_get_internal_data_buffer(rmx_output_media_stream_params *params);
+
+/**
+ * @brief Retrieves the resident memory details of the internal data buffer
+ * associated with a Media Output-Stream. This buffer is used to store the data
+ * that is prepared internally by Rivermax and then sent on the wire. This API
+ * should be used to gain access to a memory region descriptor.
+ *
+ * This API is an alternative to @ref rmx_output_media_get_internal_data_buffer,
+ * and it extends the latter for the use-cases like SMPTE 2022-7, when the same
+ * data is transmitted via several devices and thus requires multiple
+ * registrations.
+ * @param[in] params Pointer to the Media Output-Stream creation parameters.
+ * @remark Should be called after setting all the stream parameters.
+ * @return Pointer to the resident memory details of the internal data buffer.
+ */
+__export
+rmx_mem_multi_key_region *rmx_output_media_get_dup_internal_data_buffer(rmx_output_media_stream_params *params);
+
+/**
+ * @brief Retrieves the resident memory details of the auxiliary buffer
+ * associated with a Media Output-Stream.
+ * This API should be used to gain access to a memory region descriptor
+ * that will be used internally by the stream control structures.
+ * @param[in] params Pointer to the Media Output-Stream creation parameters.
+ * @note Rivermax ignores the @p mkey parameter for the auxiliary buffer.
+ * @remark Should be called after setting all the stream parameters.
+ * @return Pointer to the resident memory details of the auxiliary buffer.
+ */
+__export
+rmx_mem_region *rmx_output_media_get_auxiliary_buffer(rmx_output_media_stream_params *params);
 
 //-----------------------------------------------------------------------------
 /**@} MediaOutputStream_Mem */

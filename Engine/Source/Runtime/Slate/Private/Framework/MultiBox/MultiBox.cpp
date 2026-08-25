@@ -759,7 +759,14 @@ void SMultiBoxWidget::AddBlockWidget(const FMultiBlock& Block, TSharedPtr<SHoriz
 			[
 				SNew(SBox)
 				.Padding(FMargin(5, 0))
-				.Visibility_Lambda([this, BlockRef](){ return (*FlattenSearchableBlocks.Find(BlockRef))->HierarchyTipVisibility; })
+				.Visibility(TAttribute<EVisibility>::Create(TAttribute<EVisibility>::FGetter::CreateSPLambda(this, [this, BlockRef]()
+				{
+					if (const TSharedPtr<FFlattenSearchableBlockInfo>* FoundBlockInfo = FlattenSearchableBlocks.Find(BlockRef))
+					{
+						return (*FoundBlockInfo)->HierarchyTipVisibility;
+					}
+					return EVisibility::Collapsed;
+				})))
 				[
 					SNew(STextBlock)
 					.Text(UE::MultiBoxUtils::GetSearchHierarchyInfoText((*FlattenBlockInfo)->SearchableTextHierarchyComponents))
@@ -1179,7 +1186,7 @@ void SMultiBoxWidget::BuildMultiBoxWidget()
 				SNew(SClippingHorizontalBox)
 					.AllowWrapButton(MultiBox->bAllowWrapButton)
 					.OnWrapButtonClicked(FOnGetContent::CreateSP(this, &SMultiBoxWidget::OnWrapButtonClicked))
-					.OnGetWidgetResizeParams(FOnGetWidgetResizeParams::CreateLambda(
+					.OnGetWidgetResizeParams(FOnGetWidgetResizeParams::CreateSPLambda(this,
 						[this](const TSharedRef<SWidget>& InWidget) -> FMenuEntryResizeParams
 						{
 							for (const TPair<TSharedPtr<SWidget>, TSharedPtr<const FMultiBlock>>& Pair : FinalMultiBoxWidgets)
@@ -1213,10 +1220,10 @@ void SMultiBoxWidget::BuildMultiBoxWidget()
 			MainWidget = VerticalBox = ClippedVerticalBox = SNew(SClippingVerticalBox)
 				.OnWrapButtonClicked(FOnGetContent::CreateSP(this, &SMultiBoxWidget::OnWrapButtonClicked))
 				.IsFocusable(MultiBox->bIsFocusable)
-				.SelectedIndex_Lambda( [this] ()
+				.SelectedIndex(TAttribute<int32>::Create(TAttribute<int32>::FGetter::CreateSPLambda(this, [this]()
 				{
 					return MultiBox->GetLastSelectedCommandIndex();
-				})
+				})))
 				.StyleSet(StyleSet)
 				.StyleName(StyleName);
 		}

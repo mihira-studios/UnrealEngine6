@@ -392,6 +392,7 @@ void FGDKRuntimeModule::Init()
 		SetNetworkConnectionType(nullptr);
 	}
 
+PRAGMA_DISABLE_DEPRECATION_WARNINGS // XGameProtocolRegisterForActivation & XGameInviteRegisterForEvent are deprecated in 260400
 	// protocol activation
 #if GDK_PROTOCOL_SUPPORT_XGAMEPROTOCOL
 	if (XGameRuntimeIsFeatureAvailable(XGameRuntimeFeature::XGame))
@@ -415,6 +416,7 @@ void FGDKRuntimeModule::Init()
 			GameInviteRegistrationToken = Token;
 		}
 	}
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 
 	// create the GDK user manager
@@ -440,6 +442,8 @@ void FGDKRuntimeModule::Teardown()
 {
 	if (bGDKEnvironmentInitialized)
 	{
+PRAGMA_DISABLE_DEPRECATION_WARNINGS // XGameProtocolUnregisterForActivation & XGameInviteUnregisterForEvent are deprecated in 260400
+
 #if GDK_PROTOCOL_SUPPORT_XGAMEPROTOCOL
 		if (XGameRuntimeIsFeatureAvailable(XGameRuntimeFeature::XGame) && ProtocolActivationRegistrationToken.IsSet())
 		{
@@ -455,6 +459,7 @@ void FGDKRuntimeModule::Teardown()
 			XGameInviteUnregisterForEvent(GameInviteRegistrationToken.GetValue(), true);
 			GameInviteRegistrationToken.Reset();
 		}
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 		if (XGameRuntimeIsFeatureAvailable(XGameRuntimeFeature::XNetworking) && NetworkConnectivityEventToken.IsSet() )
 		{

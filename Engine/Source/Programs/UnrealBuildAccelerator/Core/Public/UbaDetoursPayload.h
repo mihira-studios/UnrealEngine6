@@ -23,6 +23,7 @@ namespace uba
 		bool useCustomAllocator = true;
 		bool isRunningWine = false;
 		bool isChild = false;
+		bool allowLazyCopyOnWrite = false;
 		bool allowKeepFilesInMemory = IsWindows;
 		bool allowOutputFiles = IsWindows;
 		bool allowDiscardVirtualMemory = false;

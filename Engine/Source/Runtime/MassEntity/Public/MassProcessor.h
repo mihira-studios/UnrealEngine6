@@ -259,9 +259,9 @@ protected:
 	uint8 bRequiresGameThreadExecution : 1 = false;
 
 	/** Combine all query and processor requirements when resolving contention in FProcessingQueue
-	 *  A value of true is legacy mode, any multi-query processor forces aggregate requirements */
+	 *  A value of true is legacy mode */
 	UPROPERTY(EditDefaultsOnly, Category = Processor, config)
-	uint8 bAggregateRequirements : 1 = true;
+	uint8 bAggregateRequirements : 1 = false;
 
 #if WITH_EDITORONLY_DATA
 	/** Used to permanently remove a given processor class from PipeSetting's listing. Used primarily for test-time 

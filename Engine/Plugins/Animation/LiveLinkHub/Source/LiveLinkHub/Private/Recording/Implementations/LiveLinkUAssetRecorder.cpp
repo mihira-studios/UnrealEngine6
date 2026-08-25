@@ -484,7 +484,8 @@ void FLiveLinkUAssetRecorder::OnRecordingSaveThreadFinished_GameThread(FLiveLink
 		{
 			// Unload as this is not used again until the user loads it, and allows the bulk animation data to obtain a file handle correctly.
 			Recording.Reset();
-			LiveLinkHubModule.GetPlaybackController()->UnloadRecordingPackage(PackageToUnload);
+			constexpr bool bUnloadNextTick = true;
+			LiveLinkHubModule.GetPlaybackController()->UnloadRecordingPackage(PackageToUnload, bUnloadNextTick);
 		}
 	}
 }

@@ -2,11 +2,13 @@
 
 #pragma once
 
+#include "UbaNinjaParser.h"
+#include "UbaNinjaStringPool.h"
 #include "UbaStringBuffer.h"
 
 namespace uba
 {
-	// Per-edge workarounds for known issues when building Chromium through UbaNinja.
+	// Per-edge workarounds for known issues when building Chromium or AOSP through UbaNinja.
 	//
 	// Some edges must be forced to run locally:
 	//   - A handful of files hit bugs in Wine when compiled on Windows remote helpers.
@@ -47,11 +49,79 @@ namespace uba
 			#if PLATFORM_LINUX
 			TCV("v8_context_snapshot.bin"), // Requires glibc 2.38 and Epic's horde farm uses AWS AL2023
 			#endif
+
+			// TMP FOR AOSP
+			TCV("m.trusty_security_vm_x86_64.elf_.generato trusty_security..."), // Takes a very long time
+			TCV("m.i18n.module.intra.core.api.stubs.source_android_common...."), // Takes a very long time 
+			TCV("m.art.module.intra.core.api.stubs.source_android_common.m..."), // Takes a very long time
+			TCV("m.UserDictionaryProvider_android_common.dexpreopt.UserDic..."), // Ran remotely at end and hung
+			TCV("m.EasterEgg_android_common.dexpreopt.EasterEg package.inv..."), // Ran remotely at end and hung
+			TCV("g.java.java platformprotos.jar"), 
 		};
 
 		for (StringView str : forceRunLocally)
 			if (description == str.data)
 				return true;
+
+		StringView sv(description);
+		if (sv.EndsWith(TCV(".css.js")))
+			return true;
+		if (sv.EndsWith(TCV("_ts.json")))
+			return true;
+
+		// Link steps, just lots of file transfers
+		if (sv.StartsWith(TCV("solin ")) || sv.StartsWith(TCV("lin ")) ||  sv.StartsWith(TCV("alin ")))
+			return true;
+
 		return false;
+	}
+
+	// Bias added to an edge's Kahn critical-path weight to sort it earlier in
+	// Pass 1. Critical/Expensive sit far above max real Kahn weight (~hundreds
+	// on AOSP) so tiering dominates; within a tier Kahn weight still orders.
+	// Keyed on raw rule name (no description-rewriting via CXX_COMPILER→C++);
+	// chromium-style rules with `__` need full pre-`__` prefix.
+	inline double GetPriorityWeight(const StringPool& stringPool, const NinjaBuildEdge& edge)
+	{
+		if (edge.outputs.empty())
+			return 0.0;
+
+		CharStringView ruleName    = stringPool.GetString(edge.ruleName);
+		CharStringView firstOutput = stringPool.GetString(edge.outputs[0]);
+
+		const char* baseStart = firstOutput.data;
+		for (u32 i = 0; i < firstOutput.length; ++i)
+			if (firstOutput.data[i] == '/' || firstOutput.data[i] == '\\')
+				baseStart = firstOutput.data + i + 1;
+		u32 baseLen = u32(firstOutput.data + firstOutput.length - baseStart);
+
+		auto ruleIs = [&](const char* r, u32 rLen)
+		{
+			return ruleName.length == rLen && memcmp(ruleName.data, r, rLen) == 0;
+		};
+		auto baseIs = [&](const char* b, u32 bLen)
+		{
+			return baseLen == bLen && memcmp(baseStart, b, bLen) == 0;
+		};
+
+		#define UBA_RULE_IS(r)   ruleIs(r, u32(sizeof(r) - 1))
+		#define UBA_BASE_IS(b)   baseIs(b, u32(sizeof(b) - 1))
+
+		constexpr double Critical  = 1e8;
+		constexpr double Expensive = 1e6;
+
+		if (UBA_RULE_IS("g.java.java"))
+		{
+			if (UBA_BASE_IS("BluetoothLib.jar"))   return Critical;
+			if (UBA_BASE_IS("platformprotos.jar")) return Critical;
+		}
+
+		// kotlin compiles are slow per edge; front-load them.
+		if (UBA_RULE_IS("g.java.kotlin"))
+			return Expensive;
+
+		#undef UBA_RULE_IS
+		#undef UBA_BASE_IS
+		return 0.0;
 	}
 }

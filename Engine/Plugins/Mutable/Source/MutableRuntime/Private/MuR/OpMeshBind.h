@@ -234,19 +234,20 @@ namespace UE::Mutable::Private
 
 		const float TriNormSizeSquared = TriNorm.SizeSquared();
 		// Return the center of the triangle if the area is very small.
-		if (TriNormSizeSquared <= UE_SMALL_NUMBER)
+		if (TriNormSizeSquared < UE_KINDA_SMALL_NUMBER)
 		{
 			return FVector2f(1.0f/3.0f);
 		}
 
-		const float AreaABCInv = FMath::InvSqrt(TriNormSizeSquared);
+		const float InvNormSizeSquared = 1.0f / TriNormSizeSquared;
 
-		const FVector3f N = TriNorm * AreaABCInv;
 
-		const float AreaPBC = FVector3f::DotProduct(N, FVector3f::CrossProduct(B - Point, C - Point));
-		const float AreaPCA = FVector3f::DotProduct(N, FVector3f::CrossProduct(C - Point, A - Point));
+		const float AreaPBC = FVector3f::DotProduct(TriNorm, FVector3f::CrossProduct(B - Point, C - Point));
+		const float AreaPCA = FVector3f::DotProduct(TriNorm, FVector3f::CrossProduct(C - Point, A - Point));
 		
-		return FVector2f(AreaPBC, AreaPCA) * AreaABCInv;
+		FVector2f Result = FVector2f(AreaPBC, AreaPCA) * InvNormSizeSquared;
+
+		return Result;
 	}
 
 	inline void BindReshapePoint(
@@ -290,7 +291,7 @@ namespace UE::Mutable::Private
 		FVector3f PlaneNormal = TrianglePlane.GetNormal();
 		FPlane4f VertexPlane(Point, PlaneNormal);
 		FPlane4f NormalPlane(Point + Normal, PlaneNormal);
-	
+
 		// T1 = Triangle projected on the vertex plane along the triangle vertex normals
 		OutBindData.D = 
 			FVector3f 
@@ -308,8 +309,7 @@ namespace UE::Mutable::Private
 				FMath::RayPlaneIntersectionParam(TriangleC, ShapeMesh.Normals[Triangle.C], NormalPlane)
 			};
 
-
-		FVector2f PositionBarycentric = ComputeBarycentric(Point, 
+		FVector2f PositionBarycentric = ComputeBarycentric(Point,
 					TriangleA + ShapeMesh.Normals[Triangle.A] * OutBindData.D.X, 
 					TriangleB + ShapeMesh.Normals[Triangle.B] * OutBindData.D.Y, 
 					TriangleC + ShapeMesh.Normals[Triangle.C] * OutBindData.D.Z); 

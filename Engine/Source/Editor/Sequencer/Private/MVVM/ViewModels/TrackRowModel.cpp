@@ -95,7 +95,8 @@ FViewModelChildren FTrackRowModel::GetSectionModels()
 
 FOutlinerSizing FTrackRowModel::GetOutlinerSizing() const
 {
-	FViewDensityInfo Density = GetEditor()->GetViewDensity();
+	const TSharedPtr<FSequencerEditorViewModel> Editor = GetEditor();
+	FViewDensityInfo Density = Editor ? Editor->GetViewDensity() : FViewDensityInfo();
 
 	float Height = Density.UniformHeight.Get(SequencerLayoutConstants::SectionAreaDefaultHeight);
 	if (auto It = SectionList.Iterate<FSectionModel>(); It)

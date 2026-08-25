@@ -1,6 +1,6 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
-#include "UbaBase.h"
+#include "UbaLogWriter.h"
 
 namespace uba
 {
@@ -22,8 +22,16 @@ namespace uba
 		using UpdateStatusCallback = void(void* userData, const tchar* status);
 		virtual void SetUpdateStatusCallback(UpdateStatusCallback* callback, void* userData) {}
 
+		using LogCallback = void(void* userData, LogEntryType type, const tchar* str);
+		virtual void SetLogCallback(LogCallback* callback, void* userData) {}
+
 		virtual bool RequestCacheServer(tchar* outEndpoint, u32 outEndpointCapacity, Guid& outSessionKey, bool& outWriteAccess) { return false; }
 
+		// Tells the coordinator that no more agents should be requested. Subsequent
+		// SetTargetCoreCount calls become no-ops. Called before the coordinator-update
+		// loop is shut down so a final in-flight SetTargetCoreCount returns immediately
+		// instead of spawning new agents whose connect we'll then have to abort.
+		virtual void Stop() {}
 	};
 
 	// This is how the function signatures creating/destroying the coordinator module needs to exported

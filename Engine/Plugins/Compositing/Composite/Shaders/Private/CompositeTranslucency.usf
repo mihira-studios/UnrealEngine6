@@ -12,6 +12,7 @@ SamplerState Input_Sampler;
 uint PremultOp;
 float Fade;
 uint OverrideOutputAlpha;
+uint bInvertedAlpha;
 
 #define PremultOp_None 0u
 #define PremultOp_Premultiply 1u
@@ -28,6 +29,8 @@ void MainPS(
 {
     float2 TextureUV = ApplyScreenTransform(SvPosition.xy, SvPositionToInputTextureUV);
     float4 Color = Input_Texture.SampleLevel(Input_Sampler, TextureUV, 0);
+
+	Color.a = InvertAlpha(Color.a, bInvertedAlpha);
 
 	if(PremultOp == PremultOp_Premultiply)
 	{
@@ -52,6 +55,8 @@ void MainPS(
 	{
 		Color.a = 1.0f;
 	}
+
+	Color.a = InvertAlpha(Color.a, bInvertedAlpha);
 
 	OutColor = Color;
 }

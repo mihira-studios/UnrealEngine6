@@ -9,6 +9,7 @@
 #include "Widgets/Layout/SWrapBox.h"
 #include "Widgets/Text/STextBlock.h"
 #include "DetailWidgetRow.h"
+#include "IPropertyUtilities.h"
 #include "PropertyHandle.h"
 
 #define LOCTEXT_NAMESPACE "FunctionPropertyCustomization"
@@ -50,6 +51,9 @@ namespace UE::Dataflow
 		// Keep a weak pointer to the graph editor that is creating this customization
 		DataflowGraphEditor = SDataflowGraphEditor::GetSelectedGraphEditor();
 
+		// Used to rebuild the details panel after a button runs, so EditConditionHides buttons re-evaluate
+		const TSharedPtr<IPropertyUtilities> PropertyUtilities = CustomizationUtils.GetPropertyUtilities();
+
 		// Find all functions under the same category
 		const FName CategoryName = StructProperty->GetDefaultCategoryName();
 		const TSharedPtr<IPropertyHandle> OwnerProperty = StructProperty->GetParentHandle();
@@ -87,18 +91,24 @@ namespace UE::Dataflow
 						];
 					}
 
-					auto OnClicked = [this, ChildProperty, FunctionProperty]() -> FReply
+					auto OnClicked = [this, ChildProperty, FunctionProperty, PropertyUtilities]() -> FReply
 						{
 							// Retrieve context if any
 							const TSharedPtr<const SDataflowGraphEditor> DataflowGraphEditorPtr = DataflowGraphEditor.Pin();
 							const TSharedPtr<UE::Dataflow::FContext> Context = DataflowGraphEditorPtr ? DataflowGraphEditorPtr->GetDataflowContext() : TSharedPtr<UE::Dataflow::FContext>();
-							
+
 							// Execute function
 							UE::Dataflow::FContextThreaded EmptyContext;
 							FunctionProperty->Execute(Context.IsValid() ? *Context : EmptyContext);
 
 							// Triggers node invalidation
 							ChildProperty->NotifyFinishedChangingProperties();
+
+							// Rebuild the details panel so EditConditionHides buttons gated on properties this function changed re-evaluate their visibility
+							if (PropertyUtilities)
+							{
+								PropertyUtilities->RequestForceRefresh();
+							}
 
 							return FReply::Handled();
 						};

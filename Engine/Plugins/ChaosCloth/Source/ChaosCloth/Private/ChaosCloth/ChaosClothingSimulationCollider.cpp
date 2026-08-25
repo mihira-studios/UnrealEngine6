@@ -854,6 +854,11 @@ PRAGMA_DISABLE_DEPRECATION_WARNINGS
 	Scale = Scale3D.X;
 PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
+	// Bake in the authored ref pose scale of the root bone as set by the interchange importer
+	const FReal RootBoneScale = ReferenceSkeleton && ReferenceSkeleton->GetRefBonePose().Num() ?
+		ReferenceSkeleton->GetRefBonePose()[0].GetScale3D().X : 1.;
+	Scale *= RootBoneScale;
+
 	// Create physics asset collisions, this will affect all LODs, so store it at index 0
 	FClothCollisionData PhysicsAssetCollisionData;
 	FClothCollisionDataExtended PhysicsAssetCollisionDataExtended;

@@ -24,6 +24,7 @@
 #include "Logging/LogMacros.h"
 #include "Logging/LogVerbosity.h"
 #include "Misc/AssertionMacros.h"
+#include "Misc/AssetReadLoggerConfig.h"
 #include "Misc/EnumClassFlags.h"
 #include "Misc/OutputDeviceRedirector.h"
 #include "Misc/PackagePath.h"
@@ -3376,15 +3377,20 @@ struct FCoreUObjectDelegates
 	DECLARE_TS_MULTICAST_DELEGATE_OneParam(FOnObjectConstructed, UObject*);
 	static COREUOBJECT_API FOnObjectConstructed OnObjectConstructed;
 
-	/** Callback when packages end loading in LoadPackage or AsyncLoadPackage. All packages loaded recursively due to imports are included in the single call of the explicitly-loaded package. It is called in all `WITH_EDITOR` cases, including -game. But it is not called in the runtime game compiled without WITH_EDITOR. This difference in behavior between the two game configurations is necessary because WITH_EDITOR uses a different loading mechanism than runtime game. */
+#endif // WITH_EDITOR
+
+#if WITH_EDITOR || UE_ENABLE_ASSET_READ_LOGGER
+	/** Callback when packages end loading in LoadPackage or AsyncLoadPackage. All packages loaded recursively due to imports are included in the single call of the explicitly-loaded package. It is called in all `WITH_EDITOR` cases, including -game. But it is not called in the runtime game compiled without WITH_EDITOR. This difference in behavior between the two game configurations is necessary because WITH_EDITOR uses a different loading mechanism than runtime game.
+	 * In non-editor builds the callback is also available when the asset read logger is compiled in, so profiling hooks can observe package completions. */
 	DECLARE_MULTICAST_DELEGATE_OneParam(FOnEndLoadPackage, const FEndLoadPackageContext&);
 	static COREUOBJECT_API FOnEndLoadPackage OnEndLoadPackage;
-#endif // WITH_EDITOR
+#endif // WITH_EDITOR || UE_ENABLE_ASSET_READ_LOGGER
 
 	/** Callback when a package finishes loading via the async loader. Available in all builds (including shipping).
 	 *  This fires for each package that completes loading, providing the loaded UPackage.
 	 *  Note: This is called from the game thread after the package is fully loaded and post-loaded. */
 	DECLARE_MULTICAST_DELEGATE_OneParam(FOnPackageLoadCompleted, UPackage*);
+	UE_DEPRECATED(5.9, "Unsafe and will be removed: this delegate can broadcast a UPackage whose outer objects are still being mutated or already freed, so reading package state from it can crash. Editor/logger code should use FCoreUObjectDelegates::OnEndLoadPackage instead.")
 	static COREUOBJECT_API FOnPackageLoadCompleted OnPackageLoadCompleted;
 
 	DECLARE_MULTICAST_DELEGATE_OneParam(FOnHotfixableAssetLoaded, UObject*);

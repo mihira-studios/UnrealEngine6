@@ -917,12 +917,17 @@ void FVulkanCommandListContext::RHICopyToStagingBuffer(FRHIBuffer* SourceBufferR
 
 	StagingBuffer->QueuedNumBytes = NumBytes;
 
-	VkBufferCopy Region;
-	FMemory::Memzero(Region);
-	Region.size = NumBytes;
-	Region.srcOffset = Offset + VertexBuffer->GetOffset();
-	//Region.dstOffset = 0;
+	const VkBufferCopy Region =
+	{
+		.srcOffset = Offset + VertexBuffer->GetOffset(),
+		.dstOffset = 0,
+		.size = NumBytes
+	};
 	VulkanRHI::vkCmdCopyBuffer(CommandBuffer.GetHandle(), VertexBuffer->GetHandle(), StagingBuffer->StagingBuffer->GetHandle(), 1, &Region);
+
+	// Make the transfer write available/visible to host reads (Lock() will handle InvalidateMappedMemory())
+	const VkMemoryBarrier BarrierAfter = { VK_STRUCTURE_TYPE_MEMORY_BARRIER, nullptr, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_HOST_READ_BIT };
+	VulkanRHI::vkCmdPipelineBarrier(CommandBuffer.GetHandle(), VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &BarrierAfter, 0, nullptr, 0, nullptr);
 }
 
 void FVulkanCommandListContext::RHIWriteGPUFence(FRHIGPUFence* FenceRHI)

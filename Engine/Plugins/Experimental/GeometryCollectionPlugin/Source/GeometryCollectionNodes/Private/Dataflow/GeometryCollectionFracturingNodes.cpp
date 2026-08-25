@@ -1162,7 +1162,7 @@ void FMeshCutterDataflowNode::Evaluate(UE::Dataflow::FContext& Context, const FD
 				const float InYawRange = GetValue(Context, &YawRange);
 				const FTransform InTransform = GetValue(Context, &Transform);
 				const float InChanceToFracture = GetValue(Context, &ChanceToFracture);
-				const float InCollisionSampleSpacing = GetValue(Context, &CollisionSampleSpacing);
+				const float InCollisionSampleSpacing = AddSamplesForCollision ? GetValue(Context, &CollisionSampleSpacing) : 0.f;
 
 				// Note: per-cut mesh selection is not currently a dataflow input
 				const EMeshCutterPerCutMeshSelection InPerCutMeshSelection = PerCutMeshSelection;

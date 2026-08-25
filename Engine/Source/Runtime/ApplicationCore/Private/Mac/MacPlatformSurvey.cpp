@@ -26,7 +26,7 @@ bool FMacPlatformSurvey::GetSurveyResults( FHardwareSurveyResults& OutResults, b
 	vm_size_t PageSize;
 	host_page_size(mach_host_self(), &PageSize);
 	vm_statistics Stats;
-	mach_msg_type_number_t StatsSize = sizeof(Stats);
+	mach_msg_type_number_t StatsSize = HOST_VM_INFO_COUNT;
 	host_statistics(mach_host_self(), HOST_VM_INFO, (host_info_t)&Stats, &StatsSize);
 	uint64_t FreeMem = (Stats.free_count + Stats.inactive_count) * PageSize;
 	uint64_t UsedMem = (Stats.active_count + Stats.wire_count) * PageSize;

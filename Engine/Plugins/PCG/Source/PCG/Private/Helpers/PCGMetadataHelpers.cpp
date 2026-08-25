@@ -201,15 +201,17 @@ namespace PCGMetadataHelpers
 					continue;
 				}
 
-				// Copy entries (and keep the parent) only if they come from the same data and they are on the same domain.
-				const bool bCopyEntriesAndKeepParent = bSameOrigin && SourceAttribute->GetMetadataDomain()->GetDomainID() == TargetMetadataDomain->GetDomainID();
+				// Copy entries only if they come from the same data and they are on the same domain.
+				// We'll need to keep the parent too if we copy entries, but only if we support parenting (otherwise it makes no sense as there is no parent)
+				const bool bCopyEntries = bSameOrigin && SourceAttribute->GetMetadataDomain()->GetDomainID() == TargetMetadataDomain->GetDomainID();
+				const bool bKeepParent = bCopyEntries && TargetMetadata->MetadataDomainSupportsParenting(LocalDestinationAttribute.MetadataDomain);
 				const bool bSourceSupportsMultiEntries = SourceMetadata->MetadataDomainSupportsMultiEntries(LocalSourceAttribute.MetadataDomain);
 				const bool bTargetSupportsMultiEntries = TargetMetadata->MetadataDomainSupportsMultiEntries(LocalDestinationAttribute.MetadataDomain);
 
-				if (FPCGMetadataAttributeBase* NewAttr = TargetMetadataDomain->CopyAttribute(SourceAttribute, LocalDestinationAttribute.Name, /*bKeepParent=*/bCopyEntriesAndKeepParent, /*bCopyEntries=*/bCopyEntriesAndKeepParent, /*bCopyValues=*/true))
+				if (FPCGMetadataAttributeBase* NewAttr = TargetMetadataDomain->CopyAttribute(SourceAttribute, LocalDestinationAttribute.Name, /*bKeepParent=*/bKeepParent, /*bCopyEntries=*/bCopyEntries, /*bCopyValues=*/true))
 				{
 					// And finally, we create our source and target keys, to get all the metadata entry keys, to remap if we are not the same origin and that we have multiple entries.
-					if (!bCopyEntriesAndKeepParent)
+					if (!bCopyEntries)
 					{
 						TUniquePtr<const IPCGAttributeAccessorKeys> SourceKeys = PCGAttributeAccessorHelpers::CreateConstKeys(SourceData, InputSource);
 						TUniquePtr<IPCGAttributeAccessorKeys> TargetKeys = PCGAttributeAccessorHelpers::CreateKeys(TargetData, OutputTarget);

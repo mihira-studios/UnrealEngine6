@@ -203,13 +203,6 @@ void UChaosClothAsset::Serialize(FArchive& Ar)
 		Private::Serialize(ChaosArchive, GetClothCollectionsInternal());
 	}
 
-#if WITH_EDITOR
-	if (Ar.CustomVer(FUE5ReleaseStreamObjectVersion::GUID) < FUE5ReleaseStreamObjectVersion::RecalculateClothAssetSerializedBounds)
-	{
-		CalculateBounds();
-	}
-#endif
-
 	if (Ar.CustomVer(FFortniteMainBranchObjectVersion::GUID) < FFortniteMainBranchObjectVersion::AddClothAssetBase)
 	{
 		Ar << GetRefSkeleton(); // Moved to Cloth Asset Base serialization

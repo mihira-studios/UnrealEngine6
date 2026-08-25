@@ -213,7 +213,8 @@ FGuid FObjectBindingModel::GetObjectGuid() const
 FOutlinerSizing FObjectBindingModel::GetOutlinerSizing() const
 {
 	const float CompactHeight = 28.f;
-	FViewDensityInfo Density = GetEditor()->GetViewDensity();
+	const TSharedPtr<FSequencerEditorViewModel> Editor = GetEditor();
+	FViewDensityInfo Density = Editor ? Editor->GetViewDensity() : FViewDensityInfo();
 	return FOutlinerSizing(Density.UniformHeight.Get(CompactHeight));
 }
 

@@ -34,7 +34,7 @@ static void GetAllChildrenRecursively(
 }
 } // namespace SyncDetail
 
-FCurveEditorTreeItemID ApplySequencerToCurveEditorSelection(
+void ApplySequencerToCurveEditorSelection(
 	const TSharedPtr<FSequencerSelection>& InSelection, 
 	const TSharedRef<FCurveEditor>& InCurveEditorModel, 
 	const TSharedRef<SCurveEditorTree>& InCurveEditorTreeView
@@ -44,6 +44,7 @@ FCurveEditorTreeItemID ApplySequencerToCurveEditorSelection(
 	//we need to sort the hierarchy each time since the curve id's being used previously were not consistent in order of viewing/creation, persistent now for undo/redo
 	InCurveEditorModel->SuspendBroadcast();
 	ON_SCOPE_EXIT{ InCurveEditorModel->ResumeBroadcast(); };
+	InCurveEditorTreeView->ClearSelection();
 
 	//map of tree items id's to their actually sort order, need to use this since tree items ids are not in order anymore
 	TMap<const FCurveEditorTreeItemID, int32>  ItemToSortOrder;
@@ -65,7 +66,6 @@ FCurveEditorTreeItemID ApplySequencerToCurveEditorSelection(
 		return INDEX_NONE;
 	};
 
-	TArray<FCurveEditorTreeItemID> DirectSelection;
 	FCurveEditorTreeItemID FirstCurveEditorTreeItemID;
 	int32 FirstSortOrder = INDEX_NONE;
 	bool bSelectedIsChannel = true;
@@ -77,55 +77,53 @@ FCurveEditorTreeItemID ApplySequencerToCurveEditorSelection(
 			FCurveEditorTreeItemID CurveEditorTreeItem = CurveEditorItem->GetCurveEditorItemID();
 			if (CurveEditorTreeItem != FCurveEditorTreeItemID::Invalid())
 			{
-				DirectSelection.Add(CurveEditorTreeItem);
-
-				const bool bIsChannel = SelectedItem.AsModel()->IsA<FChannelModel>()
-					|| SelectedItem.AsModel()->IsA<FChannelGroupOutlinerModel>()
+				if (!InCurveEditorTreeView->IsItemSelected(CurveEditorTreeItem))
+				{
+					InCurveEditorTreeView->SetItemSelection(CurveEditorTreeItem, true);
+					bool bIsChannel = SelectedItem.AsModel()->IsA<FChannelModel>() || SelectedItem.AsModel()->IsA<FChannelGroupOutlinerModel>()
 					|| SelectedItem.AsModel()->IsA<FChannelGroupModel>();
-
-				if (!FirstCurveEditorTreeItemID.IsValid())
-				{
-					FirstCurveEditorTreeItemID = CurveEditorTreeItem;
-					FirstSortOrder = GetSortOrder(CurveEditorTreeItem);
-					bSelectedIsChannel = bIsChannel;
-				}
-				else
-				{
-					int32 SortOrder = GetSortOrder(CurveEditorTreeItem);
-					if (bIsChannel == false)
+					if (!FirstCurveEditorTreeItemID.IsValid())
 					{
-						if (bSelectedIsChannel == true)
-						{
-							FirstCurveEditorTreeItemID = CurveEditorTreeItem;
-							FirstSortOrder = SortOrder;
-							bSelectedIsChannel = false;
-						}
-						else if (SortOrder < FirstSortOrder)
-						{
-							FirstCurveEditorTreeItemID = CurveEditorTreeItem;
-							FirstSortOrder = SortOrder;
-							bSelectedIsChannel = false;
-						}
+						FirstCurveEditorTreeItemID = CurveEditorTreeItem;
+						FirstSortOrder = GetSortOrder(CurveEditorTreeItem);
+						bSelectedIsChannel = bIsChannel;
 					}
-					else if (bSelectedIsChannel == true) //its a channel only sort if selected is a non channel
+					else
 					{
-						if (SortOrder < FirstSortOrder)
+						int32 SortOrder = GetSortOrder(CurveEditorTreeItem);
+						if (bIsChannel == false)
 						{
-							FirstCurveEditorTreeItemID = CurveEditorTreeItem;
-							FirstSortOrder = SortOrder;
+							if (bSelectedIsChannel == true)
+							{
+								FirstCurveEditorTreeItemID = CurveEditorTreeItem;
+								FirstSortOrder = SortOrder;
+								bSelectedIsChannel = false;
+							}
+							else if (SortOrder < FirstSortOrder)
+							{
+								FirstCurveEditorTreeItemID = CurveEditorTreeItem;
+								FirstSortOrder = SortOrder;
+								bSelectedIsChannel = false;
+							}
+						}
+						else if (bSelectedIsChannel == true) //its a channel only sort if selected is a non channel
+						{
+							if (SortOrder < FirstSortOrder)
+							{
+								FirstCurveEditorTreeItemID = CurveEditorTreeItem;
+								FirstSortOrder = SortOrder;
+							}
 						}
 					}
 				}
 			}
 		}
 	}
-
-	if (FCurveEditorTree* const CurveEditorTree = InCurveEditorModel->GetTree())
+	
+	if (FirstCurveEditorTreeItemID.IsValid())
 	{
-		CurveEditorTree->SetDirectSelection(MoveTemp(DirectSelection), &InCurveEditorModel.Get());
+		InCurveEditorTreeView->RequestScrollIntoView(FirstCurveEditorTreeItemID);
 	}
-
-	return FirstCurveEditorTreeItemID.IsValid() ? FirstCurveEditorTreeItemID : FCurveEditorTreeItemID::Invalid();
 }
 
 namespace SyncDetail

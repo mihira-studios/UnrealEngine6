@@ -115,6 +115,8 @@ namespace uba
 	{
 		auto hdrs = (PIMAGE_NT_HEADERS)(PCHAR(mem) + PIMAGE_DOS_HEADER(mem)->e_lfanew);
 		auto pSech=IMAGE_FIRST_SECTION(hdrs);
+		// Local copy: clang ICEs if the __except filter below references the fileName parameter directly.
+		const tchar* fileNameData = fileName.data;
 		__try
 		{
 			auto& dataDir = hdrs->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
@@ -126,19 +128,19 @@ namespace uba
 			while(true)
 			{
 				if (u64((u8*)importDesc - (u8*)mem) + sizeof(IMAGE_IMPORT_DESCRIPTOR) > memSize)
-					return outError.Appendf(TC("Import parsing error1: %.*s"), fileName.count, fileName.data).ToFalse();
+					return outError.Appendf(TC("Import parsing error1: %.*s"), fileName.count, fileNameData).ToFalse();
 				if (importDesc->Name == NULL)
 					break;
 				char* name = (PCHAR)((DWORD_PTR)mem + GetOffset(importDesc->Name, pSech, hdrs));
 				if (u64((u8*)name - (u8*)mem) + 2 > memSize)
-					return outError.Appendf(TC("Import parsing error2: %.*s"), fileName.count, fileName.data).ToFalse();
+					return outError.Appendf(TC("Import parsing error2: %.*s"), fileName.count, fileNameData).ToFalse();
 				StringBuffer<256> wname;
 				wname.Append(name);
 				func(wname.data, IsKnownSystemFile(wname.data), nullptr);
 				++importDesc;
 			}
 		}
-		__except(UbaExceptionHandlerAllowAccessViolation(GetExceptionCode(), GetExceptionInformation(), fileName.data))
+		__except(UbaExceptionHandlerAllowAccessViolation(GetExceptionCode(), GetExceptionInformation(), fileNameData))
 		{
 			return false;
 		}

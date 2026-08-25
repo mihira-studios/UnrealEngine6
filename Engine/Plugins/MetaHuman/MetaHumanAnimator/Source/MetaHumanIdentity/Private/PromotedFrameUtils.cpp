@@ -2,6 +2,7 @@
 
 #include "PromotedFrameUtils.h"
 #include "CaptureData.h"
+#include "FrameNumberTransformer.h"
 #include "LandmarkConfigIdentityHelper.h"
 #include "MetaHumanIdentity.h"
 #include "MetaHumanIdentityPose.h"
@@ -183,11 +184,20 @@ int32 UPromotedFrameUtils::IdentityFrameNumberToImageSequenceFrameNumber(const U
 
 	check(ViewIndex >= 0 && ViewIndex < InFootageCaptureData->ImageSequences.Num() && ViewIndex < InFootageCaptureData->DepthSequences.Num());
 
-	UImgMediaSource* MediaSequence = bInIsImageSequence ? InFootageCaptureData->ImageSequences[ViewIndex] : InFootageCaptureData->DepthSequences[ViewIndex];
-	
+	UImgMediaSource* ImageSequence = InFootageCaptureData->ImageSequences[ViewIndex].Get();
+	UImgMediaSource* ResolvedSequence = bInIsImageSequence ? ImageSequence : InFootageCaptureData->DepthSequences[ViewIndex].Get();
+
+	// InFrameId is expected to be in the sequencer display rate.
+	const FFrameRate ImageRate = ImageSequence->FrameRateOverride;
+	const FFrameRate ResolvedRate = ResolvedSequence->FrameRateOverride;
+
 	TMap<TWeakObjectPtr<UObject>, TRange<FFrameNumber>> MediaFrameRanges;
 	TRange<FFrameNumber> ProcessingLimitFrameRange, MaxFrameRange;
-	InFootageCaptureData->GetFrameRanges(MediaSequence->FrameRateOverride, InAlignment, false, MediaFrameRanges, ProcessingLimitFrameRange, MaxFrameRange);
-	
-	return InFrameId - MediaFrameRanges[MediaSequence].GetLowerBoundValue().Value;
+	InFootageCaptureData->GetFrameRanges(ImageRate, InAlignment, false, MediaFrameRanges, ProcessingLimitFrameRange, MaxFrameRange);
+
+	const int32 ImageRateOffset = InFrameId - MediaFrameRanges[ResolvedSequence].GetLowerBoundValue().Value;
+
+	// Map the image-rate offset onto the resolved sequence's own frames (e.g. 30fps depth on a 60fps image sequence).
+	const UE::MetaHuman::FFrameNumberTransformer FrameNumberTransformer(ResolvedRate, ImageRate);
+	return FrameNumberTransformer.Transform(ImageRateOffset);
 }

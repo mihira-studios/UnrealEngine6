@@ -51,19 +51,17 @@ namespace UE::Mutable::Private
 		FVector3f VB = Shape.Positions[Triangle.B] + Shape.Normals[Triangle.B]*Binding.D.Y;
 		FVector3f VC = Shape.Positions[Triangle.C] + Shape.Normals[Triangle.C]*Binding.D.Z;
 
-		NewPosition = 
-				VA*Binding.PositionBaryCoords.X + 
-				VB*Binding.PositionBaryCoords.Y + 
-				VC*(1.0f - Binding.PositionBaryCoords.X - Binding.PositionBaryCoords.Y);
-	
+		NewPosition = VC
+				+ (VA - VC)*Binding.PositionBaryCoords.X 
+				+ (VB - VC)*Binding.PositionBaryCoords.Y;
+
 		FVector3f NVA = Shape.Positions[Triangle.A] + Shape.Normals[Triangle.A]*Binding.Vertex.NormalD.X;
 		FVector3f NVB = Shape.Positions[Triangle.B] + Shape.Normals[Triangle.B]*Binding.Vertex.NormalD.Y;
 		FVector3f NVC = Shape.Positions[Triangle.C] + Shape.Normals[Triangle.C]*Binding.Vertex.NormalD.Z;
 
-		NewNormalPosition = 
-				NVA*Binding.Vertex.NormalBaryCoords.X + 
-				NVB*Binding.Vertex.NormalBaryCoords.Y + 
-				NVC*(1.0f - Binding.Vertex.NormalBaryCoords.X - Binding.Vertex.NormalBaryCoords.Y);
+		NewNormalPosition = NVC
+				+ (NVA - NVC)*Binding.Vertex.NormalBaryCoords.X
+				+ (NVB - NVC)*Binding.Vertex.NormalBaryCoords.Y;
 	}
 
 	inline void GetDeform(const GeometryUtils::FMeshGeometry& Shape, const FReshapePointBindingData& Binding, FVector3f& NewPosition)
@@ -74,7 +72,7 @@ namespace UE::Mutable::Private
 		FVector3f VB = Shape.Positions[Triangle.B] + Shape.Normals[Triangle.B]*Binding.D.Y;
 		FVector3f VC = Shape.Positions[Triangle.C] + Shape.Normals[Triangle.C]*Binding.D.Z;
 
-		NewPosition = VA*Binding.S + VB*Binding.T + VC*(1.0f - Binding.S - Binding.T);
+		NewPosition = VC + (VA - VC)*Binding.S + (VB - VC)*Binding.T;
 	}
 
     //---------------------------------------------------------------------------------------------

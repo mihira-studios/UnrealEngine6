@@ -342,7 +342,7 @@ class ULevelEditorViewportSettings
 	float MinimumOrthographicZoom;
 
 	/** Allow translate/rotate widget */
-	UPROPERTY(EditAnywhere, config, Category=LookAndFeel, meta=( DisplayName = "Enable Combined Translate/Rotate Widget" ))
+	UPROPERTY(config, meta=( DisplayName = "Enable Combined Translate/Rotate Widget" ))
 	uint32 bAllowTranslateRotateZWidget:1;
 
 	/** Allow arcball rotation with rotate widget */

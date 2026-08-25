@@ -3504,51 +3504,90 @@ void USkeletalMeshComponent::UpdateClothTransform(ETeleportType TeleportType)
 
 void USkeletalMeshComponent::UpdateRigidBodyScaling(ETeleportType TeleportType)
 {
-	if (bEnablePerPolyCollision == false)
+	if (bEnablePerPolyCollision)
 	{
-		FVector3f SceneRelativeScale = FVector3f(GetRelativeScale3D());
+		return;
+	}
 
-		//Physics does not support nonuniform scaling of the bodies.
-		if (!SceneRelativeScale.IsUniform())
+	const FVector3f SceneRelativeScale = FVector3f(GetRelativeScale3D());
+
+	// Physics does not support nonuniform scaling of the bodies.
+	if (!SceneRelativeScale.IsUniform())
+	{
+		return;
+	}
+
+	// Scale didn't actually change - nothing to do.
+	if ((PrevRootRigidBodyScale - SceneRelativeScale).IsNearlyZero())
+	{
+		return;
+	}
+
+	// The legacy code computes a per-frame change factor (SceneRelativeScale / PrevRootRigidBodyScale)
+	// and applies it to every body. When the scale crosses zero that factor becomes 0 (going to zero) or
+	// Inf/NaN (coming back from zero), and the NaN corrupts body scale/mass and joint transforms
+	// irrecoverably. We therefore special-case the two zero crossings and only use the incremental factor
+	// on the safe nonzero->nonzero path.
+	const bool bGoingToZero = SceneRelativeScale.IsNearlyZero() && !PrevRootRigidBodyScale.IsNearlyZero();
+	const bool bComingFromZero = PrevRootRigidBodyScale.IsNearlyZero() && !SceneRelativeScale.IsNearlyZero();
+
+	if (bGoingToZero)
+	{
+		// NOTE: disabling physics here has two expected side effects for the scale-to-zero case: the
+		// animation / post-process anim blueprint may take over and modify the body transforms while scaled
+		// out, and a runtime SetAllBodiesSimulatePhysics(true) ragdoll returns in its physics-asset default state.
+		SetAllBodiesSimulatePhysics(false);
+
+	}
+	else if (bComingFromZero)
+	{
+		// RecreatePhysicsState() re-instantiates the bodies from the current bone transforms, which already
+		// carry the component's (target) world scale, so they come back at the correct scale. No post-creation
+		// rescale is needed here.
+		RecreatePhysicsState();
+	}
+	else
+	{
+		// Safe incremental path: PrevRootRigidBodyScale and SceneRelativeScale are both uniform and nonzero.
+		const FVector RelativeScale3DLocal = FVector(SceneRelativeScale / PrevRootRigidBodyScale);
+
+		// Defensive guard: must never feed a NaN/Inf factor into the bodies. That is the exact corruption
+		// the codepaths above should handle. 
+		if (RelativeScale3DLocal.ContainsNaN())
 		{
 			return;
 		}
 
-		if (!(PrevRootRigidBodyScale - SceneRelativeScale).IsNearlyZero())
+		for (FBodyInstance* BI : Bodies)
 		{
-			const FVector RelativeScale3DLocal = FVector(SceneRelativeScale / PrevRootRigidBodyScale);
-
-			for (FBodyInstance* BI : Bodies)
+			if (BI && BI->IsValidBodyInstance())
 			{
-				if (BI->IsValidBodyInstance())
+				//TODO(Chaos): Using current scale to compute for desired scale may lead to drift when scales are continuously varied.
+				// It may help if the scale can be pulled from somewhere else.
+				if (BI->UpdateBodyScale(RelativeScale3DLocal * BI->Scale3D, true))
 				{
-					//TODO(Chaos): Using current scale to compute for desired scale may lead to drift when scales are continuously varied. 
-					// It may help if the scale can be pulled from somewhere else. 
-					if (BI->UpdateBodyScale(RelativeScale3DLocal * BI->Scale3D, true))
-					{
-						//Reset rotation as before. 
-						BI->SetBodyTransform(GetBoneTransform(BI->InstanceBoneIndex), TeleportType, true);
-					}
+					//Reset rotation as before.
+					BI->SetBodyTransform(GetBoneTransform(BI->InstanceBoneIndex), TeleportType, true);
 				}
 			}
+		}
 
-			//Reset relative transform using the relative scale. 
-			for (int32 i = 0; i < Constraints.Num(); i++)
+		//Reset relative transform using the relative scale.
+		for (int32 i = 0; i < Constraints.Num(); i++)
+		{
+			check(Constraints[i]);
+			if (Chaos::FJointConstraint* JointConstraint = static_cast<Chaos::FJointConstraint*>(Constraints[i]->ConstraintHandle.Constraint))
 			{
-				check(Constraints[i]);
-				if (Chaos::FJointConstraint* JointConstraint = static_cast<Chaos::FJointConstraint*>(Constraints[i]->ConstraintHandle.Constraint))
-				{
-					Chaos::FTransformPair JointTransforms = JointConstraint->GetJointTransforms();
-					JointTransforms[0].SetTranslation(JointTransforms[0].GetTranslation() * RelativeScale3DLocal);
-					JointTransforms[1].SetTranslation(JointTransforms[1].GetTranslation() * RelativeScale3DLocal);
+				Chaos::FTransformPair JointTransforms = JointConstraint->GetJointTransforms();
+				JointTransforms[0].SetTranslation(JointTransforms[0].GetTranslation() * RelativeScale3DLocal);
+				JointTransforms[1].SetTranslation(JointTransforms[1].GetTranslation() * RelativeScale3DLocal);
 
-					JointConstraint->SetJointTransforms(JointTransforms);
-				}
+				JointConstraint->SetJointTransforms(JointTransforms);
 			}
-
-			PrevRootRigidBodyScale = FVector3f(GetRelativeScale3D());
 		}
 	}
+
+	PrevRootRigidBodyScale = SceneRelativeScale;
 }
 
 void USkeletalMeshComponent::CheckClothTeleport()

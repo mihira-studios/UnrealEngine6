@@ -338,6 +338,14 @@ void FRigMapperEditorModule::LoadFromJson(const FToolMenuContext& ToolMenuContex
 			else
 			{
 				bSucceeded = true;
+
+				if (URigMapperDefinitionEditorGraph* Graph = Cast<URigMapperDefinitionEditorGraph>(Definition->EditorGraph))
+				{
+					Graph->Modify();
+					Graph->RebuildGraph();
+					Graph->LayoutNodes();
+				}
+
 				LastPath = JsonFile.FilePath;
 			}
 		}

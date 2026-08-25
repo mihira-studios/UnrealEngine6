@@ -21,6 +21,8 @@ namespace UE::Mutable::Private
 
 		EImageFormat Format = EImageFormat::None;
 		EImageFormat FormatIfAlpha = EImageFormat::None;
+		bool bNeedsNormalmapLAEncoding = false;
+
 		Ptr<NodeImage> Source;
 
 	public:

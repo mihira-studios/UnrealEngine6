@@ -206,6 +206,10 @@ private:
 
 		/** The rectangle we use to determine the anchor point for this list */
 		FSlateRect Region;
+
+		/** When notifications must be parented (pure Wayland), the window this list is anchored to;
+		 *  Arrange() positions toasts in its lower-right client area instead of the monitor work area. */
+		TWeakPtr<SWindow> AnchorWindow;
 	};
 
 	/** Handle to a system which updates progress notifications (e.g a status bar) */

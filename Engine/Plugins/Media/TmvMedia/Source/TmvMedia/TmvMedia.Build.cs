@@ -30,6 +30,18 @@ namespace UnrealBuildTool.Rules
 					"RenderCore",
 				});
 
+			// Sparse output media-texture residency uses RHI-specific extension APIs
+			// (D3D12: ID3D12DynamicRHI + UpdateTileMappings on reserved resources) to
+			// commit/decommit per-mip physical backing. Each platform/RHI backend
+			// lives under Private/Platforms/<Platform>/ and is automatically
+			// excluded by UBT on non-matching targets, so this Build.cs only needs
+			// to opt in to the matching RHI module on the matching platform.
+			if (Target.Platform.IsInGroup(UnrealPlatformGroup.Windows))
+			{
+				AddEngineThirdPartyPrivateStaticDependencies(Target, "DX12");
+				PrivateDependencyModuleNames.Add("D3D12RHI");
+			}
+
 			// CQTest is a Developer module; only link it when developer/editor tools are being built
 			// so that it is never pulled into shipping or game-client binaries.
 			if (Target.bBuildEditor && Target.bBuildDeveloperTools)

@@ -46,6 +46,7 @@ FDataflowRemapFloatSamplerNode::FDataflowRemapFloatSamplerNode(const UE::Dataflo
 	RegisterInputConnection(&RemapSampler.NewMin, GET_MEMBER_NAME_CHECKED(FDataflowRemapFloatSampler, NewMin));
 	RegisterInputConnection(&RemapSampler.NewMax, GET_MEMBER_NAME_CHECKED(FDataflowRemapFloatSampler, NewMax));
 	RegisterInputConnection(&RemapSampler.Power, GET_MEMBER_NAME_CHECKED(FDataflowRemapFloatSampler, Power));
+	RegisterInputConnection(&RemapSampler.bClamp, GET_MEMBER_NAME_CHECKED(FDataflowRemapFloatSampler, bClamp));
 	RegisterOutputConnection(&Sampler, &Sampler);
 }
 

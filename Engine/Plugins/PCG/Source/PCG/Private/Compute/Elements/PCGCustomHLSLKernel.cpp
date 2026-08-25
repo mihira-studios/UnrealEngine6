@@ -2,6 +2,7 @@
 
 #include "Compute/Elements/PCGCustomHLSLKernel.h"
 
+#include "PCGCommon.h"
 #include "PCGComputeGraphElement.h"
 #include "PCGContext.h"
 #include "PCGModule.h"
@@ -174,7 +175,7 @@ namespace PCGCustomHLSLKernel
 			}
 			else if (FStringView(Stem) == TEXTVIEW("Seed"))
 			{
-				return ToHLSLInt(DefaultPoint.Seed);
+				return ToHLSLInt(PCGValueConstants::DefaultSeed);
 			}
 			else if (FStringView(Stem) == TEXTVIEW("Steepness"))
 			{

@@ -333,7 +333,7 @@ void UTexture::UpdateResourceWithParams(EUpdateResourceFlags InFlags)
 	ReleaseResource();
 
 	//Dedicated servers have no texture internals
-	if( FApp::CanEverRender() && !HasAnyFlags(RF_ClassDefaultObject) )
+	if( FApp::CanEverRender() && !IsTemplate() )
 	{
 		// Create a new texture resource.
 		FTextureResource* NewResource = CreateResource();

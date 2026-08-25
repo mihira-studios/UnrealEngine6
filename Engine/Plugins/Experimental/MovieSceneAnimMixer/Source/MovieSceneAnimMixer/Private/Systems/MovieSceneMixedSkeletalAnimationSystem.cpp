@@ -91,9 +91,17 @@ struct FSkeletalAnimMixerMutation : IMovieSceneEntityMutation
 			AnimMixerComponents->Target,
 			AnimMixerComponents->Task,
 			AnimMixerComponents->MixerEntry,
-			AnimMixerComponents->RootMotionSettings,
 			AnimMixerComponents->MirrorTable
 		});
+
+		// Backwards-compat root motion settings are only synthesized for sections outside a mixer
+		// track. Sections inside a mixer track get their settings from the Root Motion Settings
+		// decoration instead, so an undecorated section has no settings component and extracts no
+		// root motion.
+		if (!InOutEntityComponentTypes->Contains(AnimMixerComponents->MixerLayer))
+		{
+			InOutEntityComponentTypes->Set(AnimMixerComponents->RootMotionSettings);
+		}
 	}
 
 	virtual void InitializeAllocation(FEntityAllocation* Allocation, const FComponentMask& AllocationType) const
@@ -122,7 +130,7 @@ struct FSkeletalAnimMixerMutation : IMovieSceneEntityMutation
 		TComponentWriter<TInstancedStruct<FMovieSceneMixedAnimationTarget>> OutAnimTargets = Allocation->WriteComponents(AnimMixerComponents->Target, WriteContext);
 		TComponentWriter<TSharedPtr<FAnimNextEvaluationTask>> OutTasks = Allocation->WriteComponents(AnimMixerComponents->Task, WriteContext);
 		TComponentWriter<int32> OutPriorities = Allocation->WriteComponents(AnimMixerComponents->Priority, WriteContext);
-		TComponentWriter<FMovieSceneRootMotionSettings> OutRootMotionSettings = Allocation->WriteComponents(AnimMixerComponents->RootMotionSettings, WriteContext);
+		TOptionalComponentWriter<FMovieSceneRootMotionSettings> OutRootMotionSettings = Allocation->TryWriteComponents(AnimMixerComponents->RootMotionSettings, WriteContext);
 		TOptionalComponentReader<TObjectPtr<UMovieSceneAnimationMixerLayer>> OptMixerLayers = Allocation->TryReadComponents(AnimMixerComponents->MixerLayer);
 		
 		TComponentWriter<TObjectPtr<UMirrorDataTable>> OutMirrorTables = Allocation->WriteComponents(AnimMixerComponents->MirrorTable, WriteContext);
@@ -149,7 +157,10 @@ struct FSkeletalAnimMixerMutation : IMovieSceneEntityMutation
 				{
 					LegacySwapRootBone = SkelAnimTrack->SwapRootBone;
 				}
-				OutRootMotionSettings[Index].LegacySwapRootBone = LegacySwapRootBone;
+				if (OutRootMotionSettings)
+				{
+					OutRootMotionSettings[Index].LegacySwapRootBone = LegacySwapRootBone;
+				}
 				// Only apply the legacy section MirrorDataTable if set; otherwise
 				// preserve the value from the mirroring decoration (if any).
 				if (SkeletalAnim.Section->Params.MirrorDataTable)
@@ -177,25 +188,28 @@ struct FSkeletalAnimMixerMutation : IMovieSceneEntityMutation
 					}
 				}
 
-				OutRootMotionSettings[Index].bHasRootMotionOverride = false;
-
-				if (Track)
+				if (OutRootMotionSettings)
 				{
-					if (Track->RootMotionParams.bRootMotionsDirty) 
+					OutRootMotionSettings[Index].bHasRootMotionOverride = false;
+
+					if (Track)
 					{
-						constexpr bool bForce = true;
-						Track->SetUpRootMotions(bForce);
+						if (Track->RootMotionParams.bRootMotionsDirty)
+						{
+							constexpr bool bForce = true;
+							Track->SetUpRootMotions(bForce);
+						}
+
+						if (Track->RootMotionParams.bHaveRootMotion)
+						{
+							OutRootMotionSettings[Index].bHasRootMotionOverride = true;
+						}
 					}
 
-					if (Track->RootMotionParams.bHaveRootMotion)
+					if (UAnimSequence* AnimSequence = Cast<UAnimSequence>(SkeletalAnim.Section ? SkeletalAnim.Section->Params.Animation.Get() : nullptr))
 					{
-						OutRootMotionSettings[Index].bHasRootMotionOverride = true;
+						OutRootMotionSettings[Index].bForceRootLock = AnimSequence->bForceRootLock && AnimSequence->bEnableRootMotion;
 					}
-				}
-
-				if (UAnimSequence* AnimSequence = Cast<UAnimSequence>(SkeletalAnim.Section ? SkeletalAnim.Section->Params.Animation.Get() : nullptr))
-				{
-					OutRootMotionSettings[Index].bForceRootLock = AnimSequence->bForceRootLock && AnimSequence->bEnableRootMotion;
 				}
 			}
 		}

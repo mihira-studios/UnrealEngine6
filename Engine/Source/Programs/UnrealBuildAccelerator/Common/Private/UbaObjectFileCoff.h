@@ -13,12 +13,12 @@ namespace uba
 		ObjectFileCoff();
 		virtual bool Parse(Logger& logger, ObjectFileParseMode parseMode, const tchar* hint) override;
 
-		static bool CreateExtraFile(Logger& logger, const StringView& platform, MemoryBlock& memoryBlock, const AllExternalImports& allExternalImports, const AllInternalImports& allInternalImports, const UnorderedExports& allSharedExports, bool includeExportsInFile);
+		static bool CreateExtraFile(Logger& logger, const StringView& platform, MemoryBlock& memoryBlock, const AllExternalImports& allExternalImports, const AllInternalImports& allInternalImports, const UnorderedExports& allSharedExports, const UnorderedExports& allExplicitExports, bool includeExportsInFile);
 
 	private:
 		struct Info;
 
-		bool ParseExports();
+		bool ParseExports(UnorderedExports& outExports);
 		template<typename SymbolType> void ParseAllSymbols();
 
 		struct Info

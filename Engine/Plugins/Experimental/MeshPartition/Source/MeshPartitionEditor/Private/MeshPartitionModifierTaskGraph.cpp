@@ -111,7 +111,10 @@ Tasks::FTask FModifierTaskGraph::Execute(FMeshData&& InBaseMesh, const FGuid& In
 			UsedModifierPaths.Emplace(Modifier.ModifierPath);
 		}
 
-		UMeshPartitionEditorSubsystem::GetGraphCache()->CopyBaseGroupViewCacheData(InBaseGroupCacheKey, UsedModifierPaths, ActiveGroupCacheData);
+		if (MeshPartition::FModifierGraphCache* Cache = UMeshPartitionEditorSubsystem::GetGraphCache())
+		{
+			Cache->CopyBaseGroupViewCacheData(InBaseGroupCacheKey, UsedModifierPaths, ActiveGroupCacheData);
+		}
 	}
 
 	PrepareWeightLayers(Mesh, Group);
@@ -548,7 +551,10 @@ void FModifierTaskGraph::OnGraphCompleted()
 
 	if (bUsingCache)
 	{
-		UMeshPartitionEditorSubsystem::GetGraphCache()->CacheBaseGroupViewCacheData(BaseGroupKey, MoveTemp(ActiveGroupCacheData));
+		if (MeshPartition::FModifierGraphCache* Cache = UMeshPartitionEditorSubsystem::GetGraphCache())
+		{
+			Cache->CacheBaseGroupViewCacheData(BaseGroupKey, MoveTemp(ActiveGroupCacheData));
+		}
 	}
 
 	ExecuteEndTime = FPlatformTime::Cycles64();

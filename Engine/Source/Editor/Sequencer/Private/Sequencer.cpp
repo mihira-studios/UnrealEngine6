@@ -414,9 +414,7 @@ void FSequencer::InitSequencer(const FSequencerInitParams& InitParams
 
 	Settings = USequencerSettingsContainer::GetOrCreate<USequencerSettings>(*InitParams.ViewParams.UniqueName);
 
-	Settings->GetOnEvaluateSubSequencesInIsolationChanged().AddSP(this, &FSequencer::OnEvaluateSubSequencesInIsolationChanged);
-	Settings->GetOnShowSelectedNodesOnlyChanged().AddSP(this, &FSequencer::OnSelectedNodesOnlyChanged);
-	Settings->GetOnTimeDisplayFormatChanged().AddSP(this, &FSequencer::OnTimeDisplayFormatChanged);
+	BindToSequencerSettingsDelegates(Settings);
 
 	const FString TracksSettingsUniqueName = FString::Format(TEXT("{0}.TracksSettings"), { InitParams.ViewParams.UniqueName });
 	TracksSettings = USequencerSettingsContainer::GetOrCreate<UMovieSceneTracksSettings>(*TracksSettingsUniqueName);
@@ -837,18 +835,9 @@ void FSequencer::InitSequencer(const FSequencerInitParams& InitParams
 
 void FSequencer::SetSequencerSettings(USequencerSettings* InSettings)
 {
-	if (Settings)
-	{
-		Settings->GetOnEvaluateSubSequencesInIsolationChanged().RemoveAll(this);
-		Settings->GetOnShowSelectedNodesOnlyChanged().RemoveAll(this);
-		Settings->GetOnTimeDisplayFormatChanged().RemoveAll(this);
-	}
-
+	UnbindFromSequencerSettingsDelegates(Settings);
 	Settings = InSettings;
-
-	Settings->GetOnEvaluateSubSequencesInIsolationChanged().AddSP(this, &FSequencer::RestorePreAnimatedState);
-	Settings->GetOnShowSelectedNodesOnlyChanged().AddSP(this, &FSequencer::OnSelectedNodesOnlyChanged);
-	Settings->GetOnTimeDisplayFormatChanged().AddSP(this, &FSequencer::OnTimeDisplayFormatChanged);
+	BindToSequencerSettingsDelegates(Settings);
 
 	OnTimeDisplayFormatChanged();
 }
@@ -2134,8 +2123,33 @@ void FSequencer::DeleteSelectedKeys()
 
 	FSelectedKeysByChannel KeysByChannel(ViewModel->GetSelection()->KeySelection);
 	TSet<UObject*> ModifiedObjects;
-	FCriticalSection Mutex;
-	ParallelFor(KeysByChannel.SelectedChannels.Num(), [this, &KeysByChannel, &Mutex, &ModifiedObjects, &bAnythingRemoved](int32 Index)
+	for (const FSelectedChannelInfo& ChannelInfo : KeysByChannel.SelectedChannels)
+	{
+		if (ChannelInfo.OwningSection->IsReadOnly() || ChannelInfo.KeyHandles.Num() == 0)
+		{
+			continue;
+		}
+
+		UObject* Owner = nullptr;
+		const FMovieSceneChannelMetaData* ChannelMetaData = ChannelInfo.Channel.GetMetaData();
+		if (ChannelMetaData)
+		{
+			Owner = ChannelMetaData->WeakOwningObject.Get();
+		}
+		if (!Owner)
+		{
+			Owner = ChannelInfo.OwningSection;
+		}
+
+		if (!ModifiedObjects.Contains(Owner))
+		{
+			Owner->Modify();
+			ModifiedObjects.Add(Owner);
+			bAnythingRemoved = true;
+		}
+	}
+
+	ParallelFor(KeysByChannel.SelectedChannels.Num(), [this, &KeysByChannel](int32 Index)
 	{
 		const FSelectedChannelInfo& ChannelInfo = KeysByChannel.SelectedChannels[Index];
 
@@ -2161,26 +2175,6 @@ void FSequencer::DeleteSelectedKeys()
 			return;
 		}
 
-		UObject* Owner = nullptr;
-		const FMovieSceneChannelMetaData* ChannelMetaData = ChannelInfo.Channel.GetMetaData();
-		if (ChannelMetaData)
-		{
-			Owner = ChannelMetaData->WeakOwningObject.Get();
-		}
-		if (!Owner)
-		{
-			Owner = ChannelInfo.OwningSection;
-		}
-
-		{
-			FScopeLock Lock(&Mutex);
-			if (!ModifiedObjects.Contains(Owner))
-			{
-				Owner->Modify();
-				ModifiedObjects.Add(ChannelInfo.OwningSection);
-			}
-			bAnythingRemoved = true;
-		}
 		KeyArea->DeleteKeys(ChannelInfo.KeyHandles, GetLocalTime().Time.FloorToFrame());
 
 	},bUseParallel ? EParallelForFlags::None : EParallelForFlags::ForceSingleThread);
@@ -12941,6 +12935,26 @@ void FSequencer::UpdateTimeBases()
 		// We set the play position in terms of the display rate,
 		// but want evaluation ranges in the moviescene's tick resolution
 		PlayPosition.SetTimeBase(DisplayRate, TickResolution, EvaluationType);
+	}
+}
+
+void FSequencer::UnbindFromSequencerSettingsDelegates(USequencerSettings* InSettings)
+{
+	if (InSettings)
+	{
+		InSettings->GetOnEvaluateSubSequencesInIsolationChanged().RemoveAll(this);
+		InSettings->GetOnShowSelectedNodesOnlyChanged().RemoveAll(this);
+		InSettings->GetOnTimeDisplayFormatChanged().RemoveAll(this);
+	}
+}
+
+void FSequencer::BindToSequencerSettingsDelegates(USequencerSettings* InSettings)
+{
+	if (InSettings)
+	{
+		InSettings->GetOnEvaluateSubSequencesInIsolationChanged().AddSP(this, &FSequencer::OnEvaluateSubSequencesInIsolationChanged);
+		InSettings->GetOnShowSelectedNodesOnlyChanged().AddSP(this, &FSequencer::OnSelectedNodesOnlyChanged);
+		InSettings->GetOnTimeDisplayFormatChanged().AddSP(this, &FSequencer::OnTimeDisplayFormatChanged);
 	}
 }
 

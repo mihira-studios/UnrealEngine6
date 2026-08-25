@@ -14,20 +14,24 @@
 
 #include "GlintShadingLUTsData.h"
 
+
+#if OVERRIDE_GLINT_LUT_ASSSET_WITH_EMBEDDED_DATA
+#include "RenderTargetPool.h"
+static FGlintShadingLUTsStateData GlintShadingLUTsDataOverride; // Only for local debugging purpose.
+#endif
+
 void FGlintShadingLUTsStateData::Init(FRDGBuilder& GraphBuilder, FViewInfo& View)
 {
 #if OVERRIDE_GLINT_LUT_ASSSET_WITH_EMBEDDED_DATA
 
-	if (Substrate::IsGlintEnabled(View->GetShaderPlatform()))
+	if (Substrate::IsGlintEnabled(View.GetShaderPlatform()))
 	{
-		if (View.ViewState && View.ViewState->GlintShadingLUTsData.GlintShadingLUTs == nullptr)
+		if (GlintShadingLUTsDataOverride.GlintShadingLUTs == nullptr)
 		{
-			FGlintShadingLUTsStateData& GlintShadingLUTsStateData = View.ViewState->GlintShadingLUTsData;
-
 			const uint32 MipCount = 7;
 			const EPixelFormat PixelFormat = PF_FloatR11G11B10;
 
-			GlintShadingLUTsStateData.GlintShadingLUTs = GRenderTargetPool.FindFreeElement(
+			GlintShadingLUTsDataOverride.GlintShadingLUTs = GRenderTargetPool.FindFreeElement(
 				FRDGTextureDesc::Create2DArray(FIntPoint(GlintLut1DArrayMip0Width, 1), PixelFormat, FClearValueBinding::None, TexCreate_ShaderResource, GlintLut1DArrayMip0Height, MipCount), TEXT("Material.Glints"));
 
 			auto UploadGlintTextureArrayMipData = [&](uint32 LutArrayIndex, uint32 LutMipLevel, uint32 LutMipWidth, uint8* SrcData)
@@ -50,13 +54,13 @@ void FGlintShadingLUTsStateData::Init(FRDGBuilder& GraphBuilder, FViewInfo& View
 				uint32 SrcStride = SrcBytesPerPixel * LutMipWidth;
 
 				uint32 DstStride;
-				uint8* Dst = (uint8*)GraphBuilder.RHICmdList.LockTexture2DArray(GlintShadingLUTsStateData.GlintShadingLUTs->GetRHI()->GetTexture2DArray(), LutArrayIndex, LutMipLevel, RLM_WriteOnly, DstStride, false);
+				uint8* Dst = (uint8*)GraphBuilder.RHICmdList.LockTexture2DArray(GlintShadingLUTsDataOverride.GlintShadingLUTs->GetRHI()->GetTexture2DArray(), LutArrayIndex, LutMipLevel, RLM_WriteOnly, DstStride, false);
 
 				const uint8* Src = SrcData +LutArrayIndex * SrcStride;
 
 				FMemory::Memcpy(Dst, Src, SrcStride);
 
-				GraphBuilder.RHICmdList.UnlockTexture2DArray(GlintShadingLUTsStateData.GlintShadingLUTs->GetRHI()->GetTexture2DArray(), LutArrayIndex, LutMipLevel, false);
+				GraphBuilder.RHICmdList.UnlockTexture2DArray(GlintShadingLUTsDataOverride.GlintShadingLUTs->GetRHI()->GetTexture2DArray(), LutArrayIndex, LutMipLevel, false);
 			};
 
 			const uint32 GlintLut1DArraySize = GlintLut1DArrayMip0Height;
@@ -89,47 +93,62 @@ void FGlintShadingLUTsStateData::Init(FRDGBuilder& GraphBuilder, FViewInfo& View
 				UploadGlintTextureArrayMipData(LutArrayIndex, 6, GlintLut1DArrayMip6Width, (uint8*)GlintLut1DArrayMip6RGBA);
 			}
 
-			GlintShadingLUTsStateData.SetDictionaryParameter(16, 64, 0.5);	// Match the embedded LUT
+			GlintShadingLUTsDataOverride.SetDictionaryParameter(16, 64, 0.5);	// Match the embedded LUT
 		}
 	}
 	else
 	{
 		if (View.ViewState)
 		{
-			View.ViewState->GlintShadingLUTsData.GlintShadingLUTs = nullptr;
-			View.ViewState->GlintShadingLUTsData.RHIGlintShadingLUTs = nullptr;
+			GlintShadingLUTsDataOverride.GlintShadingLUTs = nullptr;
+			GlintShadingLUTsDataOverride.RHIGlintShadingLUTs = nullptr;
 		}
 	}
 
 	// Assign the RHI texture is is possible
-	if (View.ViewState && View.ViewState->GlintShadingLUTsData.RHIGlintShadingLUTs == nullptr && View.ViewState->GlintShadingLUTsData.GlintShadingLUTs != nullptr)
+	if (GlintShadingLUTsDataOverride.RHIGlintShadingLUTs == nullptr && GlintShadingLUTsDataOverride.GlintShadingLUTs != nullptr)
 	{
-		View.ViewState->GlintShadingLUTsData.RHIGlintShadingLUTs = View.ViewState->GlintShadingLUTsData.GlintShadingLUTs->GetRHI()->GetTexture2DArray();
+		GlintShadingLUTsDataOverride.RHIGlintShadingLUTs = GlintShadingLUTsDataOverride.GlintShadingLUTs->GetRHI()->GetTexture2DArray();
 	}
 
 #else
 
-	// Use the conditionally loaded asset
-	if (View.ViewState)
-	{
-		FGlintShadingLUTsStateData& GlintShadingLUTsStateData = View.ViewState->GlintShadingLUTsData;
+	// No more texture pointer caching here as we could then end up using dangling texture's RHI resource.
+	// This was noticed when switching editor preview modes with passes (in this case hit proxy pass) that builds the view uniform buffer without first calling Init (such as the hit proxy pass) See UE-383643.
 
-		GlintShadingLUTsStateData.GlintShadingLUTs = nullptr;
-		GlintShadingLUTsStateData.RHIGlintShadingLUTs = nullptr;
-		if (GEngine->GlintTexture)
-		{
-			if (Substrate::GlintLUTIndex() == 0)
-			{
-				GlintShadingLUTsStateData.RHIGlintShadingLUTs = GEngine->GlintTexture->GetResource()->TextureRHI->GetTexture2DArray();
-				GlintShadingLUTsStateData.SetDictionaryParameter(16, 64, 0.5);	// Match the embedded LUT
-			}
-			else
-			{
-				GlintShadingLUTsStateData.RHIGlintShadingLUTs = GEngine->GlintTexture2->GetResource()->TextureRHI->GetTexture2DArray();
-				GlintShadingLUTsStateData.SetDictionaryParameter(8, 256, 0.5);	// Match the embedded LUT
-			}
-		}
+#endif
+}
+
+FGlintShadingLUTsStateData FGlintShadingLUTsStateData::GetParameters(const FViewInfo& View)
+{
+#if OVERRIDE_GLINT_LUT_ASSSET_WITH_EMBEDDED_DATA
+
+	// The single data used when debugging and iterating locally on LUTs.
+	return GlintShadingLUTsDataOverride;
+
+#else
+
+	FGlintShadingLUTsStateData Out;
+
+	// Resolve the texture on demand.
+	auto ResolveRHI = [](UTexture2DArray* Texture) -> FRHITexture*
+	{
+		const FTextureResource* Resource = Texture ? Texture->GetResource() : nullptr;
+		return (Resource && Resource->TextureRHI) ? Resource->TextureRHI->GetTexture2DArray() : nullptr;
+	};
+
+	if (Substrate::GlintLUTIndex() == 0)
+	{
+		Out.RHIGlintShadingLUTs = ResolveRHI(GEngine->GlintTexture);
+		Out.SetDictionaryParameter(16, 64, 0.5);	// Match the embedded LUT
 	}
+	else
+	{
+		Out.RHIGlintShadingLUTs = ResolveRHI(GEngine->GlintTexture2);
+		Out.SetDictionaryParameter(8, 256, 0.5);	// Match the embedded LUT
+	}
+
+	return Out;
 
 #endif
 }

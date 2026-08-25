@@ -144,6 +144,7 @@ static const char* MutableNodeNames[] =
 	"ImageSwitch",
 	"ImageConditional",
 	"ImageFormat",
+	"ImageConform",
 	"ImageMultiLayer",
 	"ImageInvert",
 	"ImageVariation",

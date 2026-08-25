@@ -136,12 +136,12 @@ namespace UnrealBuildBase
 		/// </summary>
 		/// <param name="ProjectFile">Path to the project file</param>
 		/// <param name="FoundPlugins">Collection of plugins to build</param>
-		/// <param name="DefineConstants">Collection of constants to add to the projects</param>
+		/// <param name="CustomGlobalProperties">Additional MSBuild global properties to set while building the plugins</param>
 		/// <param name="Logger">Logger for output</param>
 		/// <param name="Plugins">Collection of built plugins</param>
 		/// <returns>True if the plugins compiled</returns>
 		public static bool BuildUbtPlugins(FileReference? ProjectFile, IEnumerable<FileReference> FoundPlugins,
-			IEnumerable<string>? DefineConstants, ILogger Logger, out (FileReference ProjectFile, FileReference TargetAssembly)[]? Plugins)
+			IReadOnlyDictionary<string, IEnumerable<string>>? CustomGlobalProperties, ILogger Logger, out (FileReference ProjectFile, FileReference TargetAssembly)[]? Plugins)
 		{
 			lock (UbtPluginFileCache)
 			{
@@ -160,13 +160,13 @@ namespace UnrealBuildBase
 				{
 					if (Unreal.IsEngineInstalled())
 					{
-						bBuildSuccess = BuildUbtPluginsInternal(PluginSet.EngineOnly, ProjectFile, Built, NotBuilt, DefineConstants, Logger);
-						bBuildSuccess |= BuildUbtPluginsInternal(PluginSet.ProjectOnly, ProjectFile, Built, NotBuilt, DefineConstants, Logger);
+						bBuildSuccess = BuildUbtPluginsInternal(PluginSet.EngineOnly, ProjectFile, Built, NotBuilt, CustomGlobalProperties, Logger);
+						bBuildSuccess |= BuildUbtPluginsInternal(PluginSet.ProjectOnly, ProjectFile, Built, NotBuilt, CustomGlobalProperties, Logger);
 					}
 					else
 					{
 						bBuildSuccess =
-							BuildUbtPluginsInternal(PluginSet.Both, ProjectFile, Built, NotBuilt, DefineConstants, Logger);
+							BuildUbtPluginsInternal(PluginSet.Both, ProjectFile, Built, NotBuilt, CustomGlobalProperties, Logger);
 					}
 				}
 
@@ -183,7 +183,7 @@ namespace UnrealBuildBase
 		}
 
 		private static bool BuildUbtPluginsInternal(PluginSet PluginSet, FileReference? ProjectFile,
-			List<FileReference> Built, IEnumerable<FileReference> NotBuilt, IEnumerable<string>? DefineConstants, ILogger Logger)
+			List<FileReference> Built, IEnumerable<FileReference> NotBuilt, IReadOnlyDictionary<string, IEnumerable<string>>? CustomGlobalProperties, ILogger Logger)
 		{
 			// Collect the work to be done
 			IEnumerable<FileReference>? ToBuild = null;
@@ -223,7 +223,7 @@ namespace UnrealBuildBase
 			bool bBuildSuccess = true;
 			Dictionary<FileReference, CsProjBuildRecordEntry>? BuiltPlugins =
 				CompileScriptModule.Build(Rules.RulesFileType.UbtPlugin, [.. NotBuilt],
-				BaseDirectories, DefineConstants, CompileScriptModule.BuildFlags.UseBuildRecords, out bBuildSuccess, Logger);
+				BaseDirectories, CustomGlobalProperties, CompileScriptModule.BuildFlags.UseBuildRecords, out bBuildSuccess, Logger);
 
 			// Add any built plugins back into the cache
 			foreach (KeyValuePair<FileReference, CsProjBuildRecordEntry> BuiltPlugin in BuiltPlugins)

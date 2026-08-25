@@ -29,101 +29,89 @@ const std::uint16_t lodCount = 2u;
 //   Op-Set-2: WeightedSum    – reads from Op-Set-1; outputCount=8 → exercises SIMD aligned-block path
 //   Op-Set-3: MLP (2 layers) – reads from Op-Set-2, scatters to controls [8..15]
 //   Op-Set-4: Scatter        – drives outputControlIndices on Op-Set-3
-const Vector<Matrix<dna::MachineLearnedBehaviorOperationType>> mlOperationTypes = {
-    {  // Type-0
-        {dna::MachineLearnedBehaviorOperationType::Gather},       // Op-Set-0
-        {dna::MachineLearnedBehaviorOperationType::MLP},          // Op-Set-1
-        {dna::MachineLearnedBehaviorOperationType::WeightedSum},  // Op-Set-2
-        {dna::MachineLearnedBehaviorOperationType::MLP},          // Op-Set-3
-        {dna::MachineLearnedBehaviorOperationType::Scatter}       // Op-Set-4
-    }};
+const Vector<Matrix<dna::MachineLearnedBehaviorOperationType>> mlOperationTypes = {{
+    // Type-0
+    {dna::MachineLearnedBehaviorOperationType::Gather},       // Op-Set-0
+    {dna::MachineLearnedBehaviorOperationType::MLP},          // Op-Set-1
+    {dna::MachineLearnedBehaviorOperationType::WeightedSum},  // Op-Set-2
+    {dna::MachineLearnedBehaviorOperationType::MLP},          // Op-Set-3
+    {dna::MachineLearnedBehaviorOperationType::Scatter}       // Op-Set-4
+}};
 
 // Gather params: control indices. MLP params: [neuralNetIndex]. WeightedSum params: [outputCount, weight_bits...].
 // Scatter params: output control indices.
-const Matrix<Matrix<std::uint32_t>> mlOperationParameters = {
-    {  // Type-0
-        {{0u, 1u, 2u, 3u, 4u, 5u, 6u, 7u}},  // Op-Set-0 Gather: gathers controls [0..7]
-        {{0u}},                                  // Op-Set-1 MLP:    neural net index 0
-        {{8u, 1065353216u}},                    // Op-Set-2 WS:     outputCount=8, weight=1.0 (0x3F800000)
-        {{1u}},                                  // Op-Set-3 MLP:    neural net index 1
-        {{8u, 9u, 10u, 11u, 12u, 13u, 14u, 15u}}  // Op-Set-4 Scatter: output control indices [8..15]
-    }};
+const Matrix<Matrix<std::uint32_t>> mlOperationParameters = {{
+    // Type-0
+    {{0u, 1u, 2u, 3u, 4u, 5u, 6u, 7u}},       // Op-Set-0 Gather: gathers controls [0..7]
+    {{0u}},                                   // Op-Set-1 MLP:    neural net index 0
+    {{8u, 1065353216u}},                      // Op-Set-2 WS:     outputCount=8, weight=1.0 (0x3F800000)
+    {{1u}},                                   // Op-Set-3 MLP:    neural net index 1
+    {{8u, 9u, 10u, 11u, 12u, 13u, 14u, 15u}}  // Op-Set-4 Scatter: output control indices [8..15]
+}};
 
-const Matrix<Matrix<std::uint16_t>> mlDependencyOperationSetIndices = {
-    {  // Type-0
-        {{}},    // Op-Set-0 Gather:  no deps
-        {{0u}},  // Op-Set-1 MLP:     dep on Op-Set-0
-        {{1u}},  // Op-Set-2 WS:      dep on Op-Set-1
-        {{2u}},  // Op-Set-3 MLP:     dep on Op-Set-2
-        {{3u}}   // Op-Set-4 Scatter: dep on Op-Set-3
-    }};
+const Matrix<Matrix<std::uint16_t>> mlDependencyOperationSetIndices = {{
+    // Type-0
+    {{}},    // Op-Set-0 Gather:  no deps
+    {{0u}},  // Op-Set-1 MLP:     dep on Op-Set-0
+    {{1u}},  // Op-Set-2 WS:      dep on Op-Set-1
+    {{2u}},  // Op-Set-3 MLP:     dep on Op-Set-2
+    {{3u}}   // Op-Set-4 Scatter: dep on Op-Set-3
+}};
 
-const Matrix<Matrix<std::uint16_t>> mlDependencyOperationIndices = {
-    {  // Type-0
-        {{}},    // Op-Set-0: no deps
-        {{0u}},  // Op-Set-1: dep op 0
-        {{0u}},  // Op-Set-2: dep op 0
-        {{0u}},  // Op-Set-3: dep op 0
-        {{0u}}   // Op-Set-4: dep op 0
-    }};
+const Matrix<Matrix<std::uint16_t>> mlDependencyOperationIndices = {{
+    // Type-0
+    {{}},    // Op-Set-0: no deps
+    {{0u}},  // Op-Set-1: dep op 0
+    {{0u}},  // Op-Set-2: dep op 0
+    {{0u}},  // Op-Set-3: dep op 0
+    {{0u}}   // Op-Set-4: dep op 0
+}};
 
 // Both LODs run the single operation in each set.
-const Matrix<Matrix<std::uint16_t>> mlOperationIndicesPerLOD = {
-    {  // Type-0
-        {{0u}, {0u}},  // Op-Set-0: LOD0={op0}, LOD1={op0}
-        {{0u}, {0u}},  // Op-Set-1
-        {{0u}, {0u}},  // Op-Set-2
-        {{0u}, {0u}},  // Op-Set-3
-        {{0u}, {0u}}   // Op-Set-4
-    }};
+const Matrix<Matrix<std::uint16_t>> mlOperationIndicesPerLOD = {{
+    // Type-0
+    {{0u}, {0u}},  // Op-Set-0: LOD0={op0}, LOD1={op0}
+    {{0u}, {0u}},  // Op-Set-1
+    {{0u}, {0u}},  // Op-Set-2
+    {{0u}, {0u}},  // Op-Set-3
+    {{0u}, {0u}}   // Op-Set-4
+}};
 
 // NN0: 1 layer (odd), linear activation, 8 inputs -> 8 outputs.
 //   Weights: diagonal × 2  =>  output[i] = 2 × input[i].
 // NN1: 2 layers (even), linear activation, 8 inputs -> 8 outputs.
 //   Weights: identity in both layers  =>  output = input passthrough.
 const Matrix<dna::ActivationFunction> mlbNetActivationFunctions = {
-    {dna::ActivationFunction::linear},                                              // NN0: 1 layer
-    {dna::ActivationFunction::linear, dna::ActivationFunction::linear}             // NN1: 2 layers
+    {dna::ActivationFunction::linear},                                  // NN0: 1 layer
+    {dna::ActivationFunction::linear, dna::ActivationFunction::linear}  // NN1: 2 layers
 };
 
 const Vector<Matrix<float>> mlbNetActivationFunctionParameters = {
-    {{}},        // NN0
-    {{}, {}}     // NN1
+    {{}},     // NN0
+    {{}, {}}  // NN1
 };
 
 const Vector<Matrix<float>> mlbNetWeights = {
-    {  // NN0 Layer 0: 8-in × 8-out, diagonal × 2  (row-major: row i = weights for output i)
-       {2.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
-        0.0f, 2.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
-        0.0f, 0.0f, 2.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
-        0.0f, 0.0f, 0.0f, 2.0f, 0.0f, 0.0f, 0.0f, 0.0f,
-        0.0f, 0.0f, 0.0f, 0.0f, 2.0f, 0.0f, 0.0f, 0.0f,
-        0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 2.0f, 0.0f, 0.0f,
-        0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 2.0f, 0.0f,
-        0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 2.0f}},
-    {  // NN1 Layer 0: 8-in × 8-out, identity
-       {1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
-        0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
-        0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
-        0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f,
-        0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f,
-        0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f,
-        0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f,
-        0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f},
-       // NN1 Layer 1: 8-in × 8-out, identity
-       {1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
-        0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
-        0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
-        0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f,
-        0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f,
-        0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f,
-        0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f,
-        0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f}}};
+    {// NN0 Layer 0: 8-in × 8-out, diagonal × 2  (row-major: row i = weights for output i)
+     {2.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 2.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
+      0.0f, 0.0f, 2.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 2.0f, 0.0f, 0.0f, 0.0f, 0.0f,
+      0.0f, 0.0f, 0.0f, 0.0f, 2.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 2.0f, 0.0f, 0.0f,
+      0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 2.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 2.0f}},
+    {// NN1 Layer 0: 8-in × 8-out, identity
+     {1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
+      0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f,
+      0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f,
+      0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f},
+     // NN1 Layer 1: 8-in × 8-out, identity
+     {1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
+      0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f,
+      0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f,
+      0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f}}};
 
 const Vector<Matrix<float>> mlbNetBiases = {
-    {{0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f}},              // NN0 Layer 0
-    {{0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f},               // NN1 Layer 0
-     {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f}}               // NN1 Layer 1
+    {{0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f}},  // NN0 Layer 0
+    {{0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f},   // NN1 Layer 0
+     {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f}}   // NN1 Layer 1
 };
 
 namespace input {

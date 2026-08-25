@@ -1757,6 +1757,8 @@ namespace impl
 			TSharedRef<FInstanceUpdateData::FComponent>& Component = OperationData->InstanceUpdateData.Components[ComponentIndex];
 			const FName& ComponentName = OperationData->ComponentNames[Component->Id];
 
+			const int32 ComponentFirstSurfaceIndex = OperationData->InstanceUpdateData.Surfaces.Num();
+
 			for (int32 MutableLODIndex = OperationData->FirstLODAvailable[ComponentName]; MutableLODIndex < Component->LODCount; ++MutableLODIndex)
 			{
 				TSharedRef<FInstanceUpdateData::FLOD>& LOD = OperationData->InstanceUpdateData.LODs[Component->FirstLOD + MutableLODIndex];
@@ -1785,12 +1787,13 @@ namespace impl
 
 					++LOD->SurfaceCount;
 					
-					const int32 GeneratedSurfaceIndex = GeneratedSurfaceIds.Find(SurfaceId);
+					const int32 ComponentSurfaceIndex = GeneratedSurfaceIds.Find(SurfaceId); // SurfaceIndex relative to the component
 					GeneratedSurfaceIds.Add(SurfaceId);
 
-					if (GeneratedSurfaceIndex != INDEX_NONE)
+					if (ComponentSurfaceIndex != INDEX_NONE)
 					{
-						TSharedRef<FInstanceUpdateData::FSurface> GeneratedSurface = OperationData->InstanceUpdateData.Surfaces[GeneratedSurfaceIndex];
+						const int32 SurfaceIndex = ComponentFirstSurfaceIndex + ComponentSurfaceIndex;
+						TSharedRef<FInstanceUpdateData::FSurface> GeneratedSurface = OperationData->InstanceUpdateData.Surfaces[SurfaceIndex];
 						OperationData->InstanceUpdateData.Surfaces.Add(GeneratedSurface);
 						continue;
 					}
@@ -1830,6 +1833,8 @@ namespace impl
 					}
 				}
 			}
+
+			GeneratedSurfaceIds.SetNum(0, EAllowShrinking::No);
 		}
 	}
 

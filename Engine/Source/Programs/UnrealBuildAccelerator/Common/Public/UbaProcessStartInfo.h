@@ -42,7 +42,7 @@ namespace uba
 
 		using ExitedCallback = void(void* userData, const ProcessHandle&, ProcessExitedResponse&);
 		ExitedCallback* exitedFunc = nullptr;	// Callback for when process is done (it has already exited)
-		void* userData = nullptr;				// User data provided to exit callback
+		void* userData = nullptr;				// User data provided to exit and predicted memory callbacks
 
 		const tchar* overlayFiles = TC("");   // Semi colon separated string containing paths to overlay files (files that are only visible to this process)
 

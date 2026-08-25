@@ -81,18 +81,22 @@ namespace uba
 		{
 			static_assert(Atomic<u32>::is_always_lock_free, "atomic<u32> not lock free; can't live in shared mem");
 
-			UBA_ASSERTF(!m_initialized.load(std::memory_order_acquire), "EventUlock already created");
+			UBA_ASSERTF(m_initialized.load(std::memory_order_acquire) == 0, "EventUlock already created");
 
 			m_resetType.value = rt;
 			m_state.store(EventUlockState_Reset, std::memory_order_relaxed);
 			m_autoCount.store(0, std::memory_order_relaxed);
-			m_initialized.store(true, std::memory_order_release);
+			m_initialized.store(1, std::memory_order_release);
+			// Wake any cross-process waiter parked in IsSet() that observed
+			// m_initialized==0 before we got here. Common case (no waiters)
+			// is one cheap syscall on the host's process-create path.
+			WakeAll(&m_initialized);
 			return true;
 		}
 
 		void Destroy()
 		{
-			if (!m_initialized.exchange(false, std::memory_order_acq_rel))
+			if (m_initialized.exchange(0, std::memory_order_acq_rel) == 0)
 				return;
 
 			// Publish Destroyed and wake every waiter so their loops exit
@@ -103,11 +107,15 @@ namespace uba
 			// Also kick the auto-reset counter in case a waiter is parked there.
 			m_autoCount.fetch_add(1, std::memory_order_release);
 			WakeAll(&m_autoCount);
+
+			// Wake anyone parked on m_initialized in IsSet's pre-init wait —
+			// they re-check m_state and return false (Destroyed).
+			WakeAll(&m_initialized);
 		}
 
 		void Set()
 		{
-			if (!m_initialized.load(std::memory_order_acquire))
+			if (m_initialized.load(std::memory_order_acquire) == 0)
 				return;
 
 			if (m_resetType.value == EventResetType_Manual)
@@ -126,7 +134,7 @@ namespace uba
 
 		void Reset()
 		{
-			if (!m_initialized.load(std::memory_order_acquire))
+			if (m_initialized.load(std::memory_order_acquire) == 0)
 				return;
 
 			if (m_resetType.value == EventResetType_Manual)
@@ -143,8 +151,57 @@ namespace uba
 
 		bool IsSet(u32 timeoutMs = ~0u)
 		{
-			if (!m_initialized.load(std::memory_order_acquire))
-				return false;
+			// Cross-process startup race: a waiter can observe shared memory
+			// before the producer's Create() store has propagated. Returning
+			// false instantly here turns callers like BinaryWriter::Flush into
+			// 100%-CPU spin loops. Park on m_initialized so we burn no CPU.
+			//
+			// Crucially we do NOT check m_state==Destroyed in this pre-init
+			// wait — if the slot was reused, m_state still reads as Destroyed
+			// from the previous owner's Destroy() until the new Create()'s
+			// (relaxed) store of Reset is observed. Bailing on stale Destroyed
+			// is what was causing the spin. Once m_initialized==1, the inner
+			// WaitManual/WaitAuto's Destroyed check covers genuine destruction.
+			// A genuinely-destroyed event that never gets re-created will exit
+			// here via timeout, which is the right behavior for a wait.
+			if (m_initialized.load(std::memory_order_acquire) == 0)
+			{
+				u64 deadlineNs = 0;
+				if (timeoutMs != ~0u && timeoutMs != 0)
+					deadlineNs = MonotonicNs() + u64(timeoutMs) * 1'000'000ull;
+
+				while (m_initialized.load(std::memory_order_acquire) == 0)
+				{
+					if (timeoutMs == 0)
+						return false;
+
+					u64 timeoutNs = 0;
+					if (timeoutMs != ~0u)
+					{
+						u64 nowNs = MonotonicNs();
+						if (nowNs >= deadlineNs)
+							return false;
+						timeoutNs = deadlineNs - nowNs;
+					}
+
+					int r = __ulock_wait2(UL_COMPARE_AND_WAIT_SHARED | ULF_NO_ERRNO,
+						&m_initialized, 0ull, timeoutNs, 0);
+					if (r >= 0)
+						continue;
+					int e = -r;
+					if (e == ETIMEDOUT)
+						return false;
+					if (e == EINTR || e == EFAULT)
+						continue;
+				}
+
+				// Adjust remaining timeout for the inner wait.
+				if (timeoutMs != ~0u && timeoutMs != 0)
+				{
+					u64 nowNs = MonotonicNs();
+					timeoutMs = nowNs >= deadlineNs ? 0u : u32((deadlineNs - nowNs) / 1'000'000ull);
+				}
+			}
 
 			if (m_resetType.value == EventResetType_Manual)
 				return WaitManual(timeoutMs);
@@ -267,11 +324,10 @@ namespace uba
 
 	private:
 		// EventHeader occupies the first 8 bytes (tag byte + m_resetType).
-		// The atomics below are plain u32s, naturally aligned. Apple Silicon
-		// and x86_64 both guarantee atomic 32-bit loads/stores on aligned
-		// addresses, which is all UL_COMPARE_AND_WAIT needs from userspace.
-		Atomic<bool> m_initialized { false };
-		// 3 bytes of compiler-inserted padding align the u32s.
+		// All three atomics are u32 so __ulock_wait2 can wait on each. Bool-
+		// padding would have left the dword at &m_initialized with undefined
+		// upper bytes, which UL_COMPARE_AND_WAIT can't compare against zero.
+		Atomic<u32>  m_initialized { 0 };
 		Atomic<u32>  m_state       { EventUlockState_Reset };
 		Atomic<u32>  m_autoCount   { 0 };
 	};

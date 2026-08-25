@@ -4,10 +4,12 @@
 #include "UbaEnvironment.h"
 #include "UbaFile.h"
 #include "UbaImportLibWriter.h"
+#include "UbaImportStubWriterElf.h"
 #include "UbaMap.h"
 #include "UbaPathUtils.h"
 #include "UbaVersion.h"
 #include "UbaWorkManager.h"
+#include <algorithm>
 
 namespace uba
 {
@@ -47,10 +49,12 @@ namespace uba
 		logger.Info(TC("    /S:<objfile>             Obj file to export from. Multiple allowed"));
 		logger.Info(TC("    /D:<objfile>             Obj file depending on obj files to strip. Multiple allowed"));
 		logger.Info(TC("    /O:<objfile>             Obj file to output containing exports and loopbacks"));
+		logger.Info(TC("    /L:<libfile>             Import lib to write directly from the computed export set (Windows)"));
 		logger.Info(TC("    /T:<platform>            Target platform"));
 		logger.Info(TC("    /M:<module>              Name of module. Needed in emd files"));
 		logger.Info(TC("    /E:<symbol>              Additional symbol to be exported. To solve combination of dynlist files"));
 		logger.Info(TC("    /COMPRESS                Write '/O' file compressed"));
+		logger.Info(TC("    /ELF[:<machine>]         Force an ELF import stub (.so). Optional machine: x86_64 (default) or aarch64/arm64"));
 		logger.Info(TC(""));
 		return -1;
 	}
@@ -77,8 +81,13 @@ namespace uba
 		ExtraExports extraExports;
 		std::string impLibName;
 		TString impLibFile;
-		TString platform;
+		TString exportsImpLibFile; // /L: optional import lib written by the exports (/S+/D) pass
+		StringBuffer<32> platform;
 		TString moduleName;
+		bool forceElf = false; // /ELF[:machine]: force an ELF import stub (.so) instead of a COFF import lib, regardless of target platform string
+		u16 elfMachineOverride = 0; // e_machine from /ELF:<machine> (0 = derive from platform string)
+
+		auto elfMachine = [&]() -> u16 { return elfMachineOverride ? elfMachineOverride : (platform.Contains(TC("arm64")) || platform.Contains(TC("aarch64"))) ? ElfMachine_Aarch64 : ElfMachine_X86_64; };
 
 		auto parseArg = [&](const tchar* arg, bool isRsp)
 			{
@@ -194,11 +203,23 @@ namespace uba
 						return -1;
 					extraObjFile = value.data;
 				}
+				else if (name.Equals(TCV("/L")))
+				{
+					if (!checkHasValue())
+						return -1;
+					exportsImpLibFile = value.data;
+				}
+				else if (name.StartsWith(TC("/ELF")))
+				{
+					forceElf = true;
+					if (value.count) // optional /ELF:<machine>
+						elfMachineOverride = (value.Contains(TC("aarch64")) || value.Contains(TC("arm64")) ) ? ElfMachine_Aarch64 : ElfMachine_X86_64;
+				}
 				else if (name.StartsWith(TC("/T")))
 				{
 					if (!checkHasValue())
 						return -1;
-					platform = value.data;
+					platform = value;
 				}
 				else if (name.StartsWith(TC("/M")))
 				{
@@ -234,9 +255,14 @@ namespace uba
 				{
 					return PrintHelp(TC(""));
 				}
-				else if (objFile.empty() && name[0] != '-' && name[0] != '/')
+				else if (name[0] != '-' && (!IsWindows || name[0] != '/')) // positional input (POSIX abs paths begin with '/')
 				{
-					objFile = name.data;
+					if (writeImpLib)
+						objFilesForImpLib.push_back(name.data);
+					else if (objFile.empty())
+						objFile = name.data;
+					else
+						objFilesForImpLib.push_back(name.data);
 					return 0;
 				}
 				else
@@ -286,7 +312,7 @@ namespace uba
 			CriticalSection cs;
 			Atomic<bool> success = true;
 
-			AllExternalImports& allExternalImports = *new AllExternalImports(16*1024); // Imports needed from the outside of the stripped obj files.
+			AllExternalImports& allExternalImports = *new AllExternalImports(256*1024); // Imports needed from the outside of the stripped obj files.
 
 			#if defined(__clang_analyzer__)
 			auto sg = MakeGuard([&]() { delete &allExternalImports; }); // Let it leak to speedup shutdown
@@ -294,61 +320,193 @@ namespace uba
 
 			u32 workerCount = DefaultProcessorCount-1;
 			WorkManagerImpl workManager(workerCount, TC("UbaWrk/StrpObj"));
-			workManager.ParallelFor(workerCount, objFilesDependencies, [&](const WorkContext&, auto& it)
-				{
-					const TString& exiFilename = *it;
 
-					SymbolFile symbolFile;
-					if (!symbolFile.ParseFile(logger, exiFilename.c_str()))
-					{
-						success = false;
-						return;
-					}
+			struct ExtAcc
+			{
+				AllExternalImports& g;
+				CriticalSection& cs;
+				AllExternalImports l;
+				~ExtAcc()
+				{
 					SCOPED_CRITICAL_SECTION(cs, _);
-					allExternalImports.insert(symbolFile.imports.begin(), symbolFile.imports.end());
-				}, TCV("ObjFilesDeps"));
-			if (!success)
-				return -1;
+					g.merge_move(l);
+				}
+			};
+
+			workManager.AddWork([&](const WorkContext&)
+				{
+					workManager.ParallelFor(workerCount, objFilesDependencies, [&, acc = ExtAcc{ allExternalImports, cs }](const WorkContext&, auto& it) mutable
+						{
+							SymbolFile symbolFile;
+							if (!symbolFile.ParseFile(logger, (*it).c_str()))
+							{
+								success = false;
+								return;
+							}
+							acc.l.merge_move(symbolFile.imports);
+						}, TCV("ObjFilesDeps"));
+				}, 1, TC("ObjFilesDepsAll"));
 
 			AllInternalImports& allInternalImports = *new AllInternalImports(512*1024); // Imports that the obj files has. Note these could be existing in the obj files and then we might need to create loopbacks
 			AllExports& allExports = *new AllExports(12*1024*1024); // Exports from all the obj files.
+			AllExports& allExplicitExports = *new AllExports(128*1024); // Symbols the obj files explicitly exported (/EXPORT:). Verbatim names; must be exported regardless of dependents.
 
 			#if defined(__clang_analyzer__)
-			auto sg2 = MakeGuard([&]() { delete &allInternalImports; delete &allExports; }); // Let then leak to speedup shutdown
+			auto sg2 = MakeGuard([&]() { delete &allInternalImports; delete &allExports; delete &allExplicitExports; }); // Let then leak to speedup shutdown
 			#endif
 
 			Map<TString, ObjectFile*> objectFiles;
 			auto g = MakeGuard([&]() { for (auto& kv : objectFiles) delete kv.second; });
+			CriticalSection cs2;
 
-			workManager.ParallelFor(workerCount, objFilesToExport, [&](const WorkContext&, auto& it)
+			struct StripAcc
+			{
+				AllInternalImports& gi;
+				AllExports& ge;
+				AllExports& gx;
+				CriticalSection& cs;
+				CriticalSection& cs2;
+				AllInternalImports li;
+				AllExports le;
+				AllExports lx;
+				~StripAcc()
 				{
-					const TString& exiFilename = *it;
+					{
+						SCOPED_CRITICAL_SECTION(cs, _);
+						ge.merge_move(le);
+					}
+					{
+						SCOPED_CRITICAL_SECTION(cs2, _);
+						gi.merge_move(li);
+						gx.merge_move(lx);
+					}
+				}
+			};
+
+			workManager.ParallelFor(workerCount, objFilesToExport, [&, acc = StripAcc{ allInternalImports, allExports, allExplicitExports, cs, cs2 }](const WorkContext&, auto& it) mutable
+				{
 					SymbolFile symbolFile;
-					if (!symbolFile.ParseFile(logger, exiFilename.c_str()))
+					if (!symbolFile.ParseFile(logger, (*it).c_str()))
 					{
 						success = false;
 						return;
 					}
-					SCOPED_CRITICAL_SECTION(cs, _);
-					allInternalImports.insert(symbolFile.imports.begin(), symbolFile.imports.end());
-					allExports.insert(symbolFile.exports.begin(), symbolFile.exports.end());
+					acc.li.merge_move(symbolFile.imports);
+					acc.le.merge_move(symbolFile.exports);
+					acc.lx.merge_move(symbolFile.explicitExports);
 				}, TCV("ObjFilesToStrip"));
+
+			// THIS IS REALLY IMPORTANT. We rely on work state dtors to have all maps being properly populated.
+			// .. and not waiting here could cause maps to be populated post being used
+			workManager.FlushWork();
+
 			if (!success)
 				return -1;
 
 			if (!extraObjFile.empty())
-				if (!ObjectFile::CreateExtraFile(logger, extraObjFile, moduleName, platform, allExternalImports, allInternalImports, allExports, extraExports, true))
+				if (!ObjectFile::CreateExtraFile(logger, extraObjFile, moduleName, platform, allExternalImports, allInternalImports, allExports, allExplicitExports, extraExports, true))
 					return -1;
 			//logger.Info(TC("Reduced export count from %llu to %llu"), totalExportCount.load(), totalKeptExportCount.size());
+
+			// If /L was given, write the import lib straight from the computed export set in this same pass —
+			// no intermediate obj round-trip. Export set matches exports.obj's .drectve:
+			// (allExternalImports ∩ allExports) ∪ explicit /EXPORT: ∪ ThisIsAnUnrealEngineModule. Names for the
+			// intersection come from the import side (exports may carry only a hash); explicit names are verbatim.
+			// Windows target -> COFF import lib (Windows host only). ELF target (Linux/Android) -> stub .so.
+			if (!exportsImpLibFile.empty())
+			{
+				UnorderedExports libExports;
+				auto addExport = [&](const char* name, u32 len, u8 isData, u64 size)
+					{
+						StringKey key = ToStringKeyRaw(name, len);
+						libExports.try_emplace(key, ExportInfo{ std::string(name, len), isData, 0, size });
+					};
+
+				for (auto& imp : allExternalImports)
+				{
+					const char* name = imp.c_str();
+					u32 len = u32(imp.size());
+					if (len > 6 && memcmp(name, "__imp_", 6) == 0) { name += 6; len -= 6; }
+					auto findIt = allExports.find(ToStringKeyRaw(name, len));
+					if (findIt == allExports.end())
+						continue;
+					addExport(name, len, findIt->second.isData, findIt->second.size);
+				}
+
+				const char* unrealMarker = "ThisIsAnUnrealEngineModule";
+				if (allExports.find(ToStringKeyRaw(unrealMarker, u32(strlen(unrealMarker)))) != allExports.end())
+					addExport(unrealMarker, u32(strlen(unrealMarker)), 0, 0);
+
+				// Explicit exports — exported regardless of whether any dependent imports them (addExport dedups).
+				for (auto& kv : allExplicitExports)
+					addExport(kv.second.symbol.c_str(), u32(kv.second.symbol.size()), kv.second.isData, kv.second.size);
+
+				for (auto& sym : extraExports)
+					if (!strchr(sym.c_str(), '*'))
+						addExport(sym.c_str(), u32(sym.size()), 0, 0);
+
+				// Lib name drives the DLL name / SONAME baked into the import lib. Use /M; fall back to the output filename.
+				StringBuffer<> libNameBuf;
+				if (!moduleName.empty())
+					libNameBuf.Append(moduleName);
+				else
+					libNameBuf.AppendFileName(exportsImpLibFile.c_str());
+				char libNameNarrow[256];
+				libNameBuf.Parse(libNameNarrow, sizeof(libNameNarrow));
+
+				bool targetIsElf = forceElf || platform.Contains(TC("Linux")) || platform.Contains(TC("Android"));
+				if (targetIsElf)
+				{
+					// soname must equal the real .so's filename (the /L output basename), so dependents' DT_NEEDED
+					// names the real library — not /M (which is the bare module name, no lib prefix / .so suffix).
+					StringBuffer<> sonameBuf;
+					sonameBuf.AppendFileName(exportsImpLibFile.c_str());
+					char sonameNarrow[256];
+					sonameBuf.Parse(sonameNarrow, sizeof(sonameNarrow));
+					if (!ImportStubWriterElf::Write(logger, libExports, sonameNarrow, elfMachine(), exportsImpLibFile.c_str()))
+						return -1;
+				}
+				else
+				{
+					#if PLATFORM_WINDOWS
+					// Assign index by sorted name. The set above is gathered from unordered containers (and under
+					// ParallelFor), so insertion order varies run-to-run; ImportLibWriter orders its offset table by
+					// index, so without this the lib would have an identical symbol set but non-deterministic bytes.
+					{
+						Vector<UnorderedExports::value_type*> ordered;
+						ordered.reserve(libExports.size());
+						for (auto& kv : libExports)
+							ordered.push_back(&kv);
+						std::sort(ordered.begin(), ordered.end(), [](const UnorderedExports::value_type* a, const UnorderedExports::value_type* b) { return a->second.symbol < b->second.symbol; });
+						u32 i = 0;
+						for (auto* kv : ordered)
+							kv->second.index = i++;
+					}
+
+					ImportLibWriter writer;
+					if (!writer.Write(logger, libExports, libNameNarrow, exportsImpLibFile.c_str()))
+						return -1;
+					logger.Debug(TC("Wrote import lib %s (%u exports)"), exportsImpLibFile.c_str(), (u32)libExports.size());
+					#else
+					return PrintHelp(TC("COFF import lib (/L for a Windows target) requires a Windows host"));
+					#endif
+				}
+			}
 		}
 		else if (writeImpLib)
 		{
 			StringBuffer<> currentDir;
 			GetCurrentDirectoryW(currentDir);
 			currentDir.EnsureEndsWithSlash();
-			ImportLibWriter writer;
+
 			if (objFilesForImpLib.empty() && !objFile.empty())
 				objFilesForImpLib.push_back(objFile);
+
+			bool targetIsElf = forceElf || platform.Contains(TC("Linux")) || platform.Contains(TC("Android"));
+
+			// ELF has no dllexport: exports are selected by linkage/visibility, not DllStorage. Parse with _All so
+			// LLVM IR (LTO bitcode) objects export their externally-linked symbols; the COFF/Windows path keeps _Exports.
+			ObjectFileParseMode parseMode = targetIsElf ? ObjectFileParseMode_All : ObjectFileParseMode_Exports;
 
 			Atomic<bool> success = true;
 			Vector<ObjectFile*> objFiles;
@@ -362,7 +520,7 @@ namespace uba
 				FixPath(o.c_str(), currentDir.data, currentDir.count, fixedPath);
 				if (fixedPath.EndsWith(TCV(".res")) || (fixedPath.EndsWith(TCV(".lib")) && !allowLibInputs))
 					return;
-				if (ObjectFile* objectFile = ObjectFile::OpenAndParse(logger, ObjectFileParseMode_Exports, fixedPath.data))
+				if (ObjectFile* objectFile = ObjectFile::OpenAndParse(logger, parseMode, fixedPath.data))
 				{
 					//objectFile->RemoveExportedSymbol("DllMain"); // This is used to patch xinput.lib
 					objFiles[it - objFilesForImpLib.begin()] = objectFile;
@@ -376,7 +534,32 @@ namespace uba
 			if (impLibName.empty() && objFiles.size() == 1)
 				impLibName = objFiles[0]->GetLibName();
 
-			writer.Write(logger, objFiles, impLibName.c_str(), impLibFile.c_str());
+			if (targetIsElf)
+			{
+				// Stub must match the real .so's dynamic symbol table: only default-visible symbols are auto-exported,
+				// so skip hidden ones (they aren't in the real lib's dynsym unless promoted, which doesn't apply here).
+				UnorderedExports merged;
+				for (ObjectFile* o : objFiles)
+					if (o)
+						for (auto& kv : o->GetExports())
+							if (!kv.second.isHidden)
+								merged.try_emplace(kv.first, kv.second);
+				if (impLibName.empty()) // SONAME: fall back to the output filename
+				{
+					StringBuffer<> n;
+					n.AppendFileName(impLibFile.c_str());
+					char buf[256];
+					n.Parse(buf, sizeof(buf));
+					impLibName = buf;
+				}
+				if (!ImportStubWriterElf::Write(logger, merged, impLibName.c_str(), elfMachine(), impLibFile.c_str()))
+					return -1;
+			}
+			else
+			{
+				ImportLibWriter writer;
+				writer.Write(logger, objFiles, impLibName.c_str(), impLibFile.c_str());
+			}
 		}
 		else
 		{

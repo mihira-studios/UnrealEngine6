@@ -365,6 +365,18 @@ USkeletalMesh* FControlRigAssetActions::GetSkeletalMeshFromControlRigAsset(const
 		{
 			return EditorAsset->GetPreviewMesh();
 		}
+		else
+		{
+			// If this is a cooked asset, we might need to deal with this ourselves
+			// instead of going thought the EditorData, which is no longer there
+			TSoftObjectPtr<USkeletalMesh> SkeletalMesh = RuntimeAsset->GetPreviewSkeletalMesh();
+			if (!SkeletalMesh.IsValid())
+			{
+				(void)SkeletalMesh.LoadSynchronous();
+			}
+
+			return SkeletalMesh.Get();
+		}
 	}
 	return nullptr;
 }

@@ -828,27 +828,39 @@ bool FModelContextProtocolServer::ProcessToolCallJsonRpcCall(const FHttpServerRe
 		}
 	}
 
+	// Only open a streamed text/event-stream response when the caller requested progress
+	// notifications (a progressToken). The empty first write exists solely to open the SSE stream so
+	// progress events can be pushed while the tool runs; an ordinary tool call has no progress events,
+	// so streaming its result as a second write over a keep-alive connection with no Content-Length
+	// (and no chunked-transfer path in the engine HTTP server) leaves HTTP/1.1 clients unable to frame
+	// the body. Those calls instead reply with a single application/json response below.
+	const bool bUseStreaming = ProgressToken.IsValid();
+
 	FModelContextProtocolToolContext& Context = Session->ActiveRequests.Add(ToolRequestId);
 	Context.Tool = Tool;
 	Context.ProgressToken = ProgressToken;
-	// Saving the callback for re-use with SSE event streaming
-	Context.EventStreamWrite = OnComplete;
 	Context.LastProgressSeconds = FPlatformTime::Seconds();
 
 	const FString SessionId = Session->ID;
 
-	TUniquePtr<FHttpServerResponse> Response = FHttpServerResponse::Create(FString(TEXT("")), UE::ModelContextProtocol::ContentTypeEventStream);
-	Response->Headers.Add(TEXT("Connection"), { TEXT("keep-alive") });
-	Response->Headers.Add(TEXT("Cache-Control"), { TEXT("no-cache") });
-	Response->Headers.Add(UE::ModelContextProtocol::Private::McpSessionIdHeader, { SessionId });
-	EnumAddFlags(Response->Flags, EHttpServerResponseFlags::MultipleWriteStream | EHttpServerResponseFlags::HasAdditionalWrites);
+	if (bUseStreaming)
+	{
+		// Saving the callback for re-use with SSE event streaming.
+		Context.EventStreamWrite = OnComplete;
 
-	OnComplete(MoveTemp(Response));
+		TUniquePtr<FHttpServerResponse> Response = FHttpServerResponse::Create(FString(TEXT("")), UE::ModelContextProtocol::ContentTypeEventStream);
+		Response->Headers.Add(TEXT("Connection"), { TEXT("keep-alive") });
+		Response->Headers.Add(TEXT("Cache-Control"), { TEXT("no-cache") });
+		Response->Headers.Add(UE::ModelContextProtocol::Private::McpSessionIdHeader, { SessionId });
+		EnumAddFlags(Response->Flags, EHttpServerResponseFlags::MultipleWriteStream | EHttpServerResponseFlags::HasAdditionalWrites);
+
+		OnComplete(MoveTemp(Response));
+	}
 
 	TWeakPtr<bool> WeakAlive = AliveGuard;
 	const double ToolCallStartTime = FPlatformTime::Seconds();
 	// Hop to the game thread only when needed; see `IModelContextProtocolTool::FResultCallback` for the contract. The synchronous game-thread path avoids a tick of latency.
-	auto HandleToolResult = [this, WeakAlive, RequestId, SessionId, ToolRequestId, ToolName, ToolCallStartTime, OnComplete](const FModelContextProtocolToolResult& Result)
+	auto HandleToolResult = [this, WeakAlive, RequestId, SessionId, ToolRequestId, ToolName, ToolArguments, ToolCallStartTime, OnComplete, bUseStreaming](const FModelContextProtocolToolResult& Result)
 	{
 		checkf(IsInGameThread(), TEXT("MCP tool result handler must run on the game thread; see IModelContextProtocolTool::FResultCallback."));
 
@@ -874,6 +886,28 @@ bool FModelContextProtocolServer::ProcessToolCallJsonRpcCall(const FHttpServerRe
 		const bool bSuccess = UE::ModelContextProtocol::Analytics::IsToolResultSuccess(Result.JsonObject);
 		UE::ModelContextProtocol::Analytics::RecordToolCallEvent(SessionId, ToolName, ToolCallDuration, bSuccess);
 
+		// Tool-search mode routes every actual toolset invocation through `call_tool`; without a second
+		// emission every routed call collapses onto the empty-prefix toolset hash and per-toolset
+		// analytics for the real targets stay invisible. Peek the call's arguments and emit one
+		// additional `ToolCall` event for the resolved inner tool. The outer `call_tool` event above
+		// remains so total dispatcher volume stays queryable. Self-dispatch (`call_tool` targeting
+		// itself top-level) is filtered out so the rejection does not double-count under `call_tool`.
+		if (ToolName.Equals(TEXT("call_tool"), ESearchCase::IgnoreCase) && ToolArguments.IsValid())
+		{
+			FString InnerToolsetName;
+			ToolArguments->TryGetStringField(TEXT("toolset_name"), InnerToolsetName);
+			FString InnerToolName;
+			ToolArguments->TryGetStringField(TEXT("tool_name"), InnerToolName);
+			const bool bIsSelfDispatch = InnerToolsetName.IsEmpty() && InnerToolName.Equals(TEXT("call_tool"), ESearchCase::IgnoreCase);
+			if (!InnerToolName.IsEmpty() && !bIsSelfDispatch)
+			{
+				const FString ResolvedFullName = InnerToolsetName.IsEmpty()
+					? InnerToolName
+					: (InnerToolsetName + TEXT(".") + InnerToolName);
+				UE::ModelContextProtocol::Analytics::RecordToolCallEvent(SessionId, ResolvedFullName, ToolCallDuration, bSuccess);
+			}
+		}
+
 		FString PrettyResultJson;
 		if (UE_LOG_ACTIVE(LogModelContextProtocol, VeryVerbose) && Result.JsonObject.IsValid()
 			&& FJsonSerializer::Serialize(Result.JsonObject.ToSharedRef(), TJsonWriterFactory<>::Create(&PrettyResultJson)))
@@ -885,12 +919,29 @@ bool FModelContextProtocolServer::ProcessToolCallJsonRpcCall(const FHttpServerRe
 		ResponseObject.Set(TEXT("result"), ResultValue);
 		Session->ActiveRequests.Remove(ToolRequestId);
 
+		if (!bUseStreaming)
+		{
+			// Ordinary (non-progress) tool call: reply with a single application/json response.
+			// FHttpServerResponse::Create frames it with a Content-Length, so HTTP/1.1 clients can
+			// detect end-of-message without a keep-alive stall, and the connection is never parked
+			// awaiting a second write. This is the same single-write path used by initialize, ping,
+			// tools/list, and the error responses above.
+			UE::ModelContextProtocol::Private::CompleteWithResult(OnComplete, RequestId, ResultValue, &SessionId);
+			return;
+		}
+
+		// Progress-streaming call: deliver the result as the final SSE write.
 		FUtf8String ResponseStr;
 		TSharedRef<TJsonWriter<UTF8CHAR, TCondensedJsonPrintPolicy<UTF8CHAR>>> JsonWriter = TJsonWriterFactory<UTF8CHAR, TCondensedJsonPrintPolicy<UTF8CHAR>>::Create(&ResponseStr);
 		FJsonSerializer::Serialize(ResponseObject.AsJsonObject(), JsonWriter);
 
 		TUniquePtr<FHttpServerResponse> ServerResponse = FHttpServerResponse::Create(UE::ModelContextProtocol::Private::FormatSSEMessage(ResponseStr), UE::ModelContextProtocol::ContentTypeEventStream);
-		EnumAddFlags(ServerResponse->Flags, EHttpServerResponseFlags::MultipleWriteStream | EHttpServerResponseFlags::SkipHeaderWrite);
+		// `CloseAfterWrite` instructs the HTTPServer to tear down the connection after this final
+		// SSE write completes. Required because the response carries no Content-Length and the
+		// engine has no chunked-transfer path: HTTP/1.1 clients (libcurl, browser fetch) cannot
+		// detect end-of-message on the unframed body and would otherwise stall ~15s waiting for
+		// the keep-alive timeout to close the socket.
+		EnumAddFlags(ServerResponse->Flags, EHttpServerResponseFlags::MultipleWriteStream | EHttpServerResponseFlags::SkipHeaderWrite | EHttpServerResponseFlags::CloseAfterWrite);
 
 		OnComplete(MoveTemp(ServerResponse));
 	};

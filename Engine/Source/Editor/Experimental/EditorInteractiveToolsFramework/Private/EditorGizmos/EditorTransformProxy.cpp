@@ -55,6 +55,11 @@ void UEditorTransformProxy::BeginTransformEditSequence()
 
 void UEditorTransformProxy::InputTranslateDelta(const FVector& InDeltaTranslate, EAxisList::Type InAxisList)
 {
+	if (InDeltaTranslate.IsNearlyZero(UE_DOUBLE_SMALL_NUMBER))
+	{
+		return;
+	}
+
 	if (FEditorViewportClient* ViewportClient = GetViewportClient())
 	{
 		FVector Translate = InDeltaTranslate;
@@ -71,6 +76,11 @@ void UEditorTransformProxy::InputTranslateDelta(const FVector& InDeltaTranslate,
 
 void UEditorTransformProxy::InputScaleDelta(const FVector& InDeltaScale, EAxisList::Type InAxisList)
 {
+	if (InDeltaScale.IsNearlyZero(UE_DOUBLE_SMALL_NUMBER))
+	{
+		return;
+	}
+
 	if (FEditorViewportClient* ViewportClient = GetViewportClient())
 	{
 		FVector Translate = FVector::ZeroVector;
@@ -93,6 +103,11 @@ void UEditorTransformProxy::InputScaleDelta(const FVector& InDeltaScale, EAxisLi
 
 void UEditorTransformProxy::InputRotateDelta(const FRotator& InDeltaRotate, EAxisList::Type InAxisList)
 {
+	if (InDeltaRotate.IsNearlyZero(UE_DOUBLE_SMALL_NUMBER))
+	{
+		return;
+	}
+
 	if (FEditorViewportClient* ViewportClient = GetViewportClient())
 	{
 		FVector Translate = FVector::ZeroVector;

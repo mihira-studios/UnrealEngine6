@@ -99,8 +99,6 @@ private:
 	bool ValidateExportEntries();
 	bool ShouldOverwriteAssets();
 
-	bool FoliageValidation();
-
 private:
 	TObjectPtr<UProceduralVegetation> ProceduralVegetation = nullptr;
 

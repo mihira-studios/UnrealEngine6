@@ -506,7 +506,6 @@ uint64 FSceneViewState::GetGPUSizeBytes(bool bLogSizes) const
 	TotalSize += GetBufferGPUSizeBytes(HairStrandsViewStateData.VoxelFeedbackBuffer, bLogSizes);
 	TotalSize += GetBufferGPUSizeBytes(ShaderPrintStateData.EntryBuffer, bLogSizes);
 	TotalSize += GetBufferGPUSizeBytes(ShaderPrintStateData.StateBuffer, bLogSizes);
-	TotalSize += GlintShadingLUTsData.GetGPUSizeBytes(bLogSizes);
 
 	// Per-view Lumen scene data is stored in a map in the FScene
 	if (Scene && bLumenSceneDataAdded)

@@ -89,7 +89,13 @@ public:
 public:
 	UE_API UMoverNetworkPredictionLiaisonComponent();
 
+
+
 protected:
+	friend class UMoverComponent;
+	void ResetSimulation();
+	void SetupSimulation();
+
 	TObjectPtr<UMoverComponent> MoverComp;	// the component that we're in charge of driving
 	FMoverSyncState* StartingOutSync;
 	FMoverAuxStateContext* StartingOutAux;

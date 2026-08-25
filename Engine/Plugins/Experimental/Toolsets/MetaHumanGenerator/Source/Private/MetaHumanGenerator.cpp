@@ -2,6 +2,7 @@
 
 #include "MetaHumanGenerator.h"
 #include "MetaHumanCharacterEditorSubsystem.h"
+#include "MetaHumanCharacterEditorModule.h"
 #include "MetaHumanCharacter.h"
 #include "Editor.h"
 
@@ -42,4 +43,9 @@ void UMetaHumanGeneratorSubsystemWrapper::ResetNeckToBody(UMetaHumanCharacter *I
 
 	NewState->ResetNeckRegion();
 	Subsystem->ApplyFaceState(InCharacter, NewState.ToSharedRef());
+}
+
+bool UMetaHumanGeneratorSubsystemWrapper::IsOptionalContentInstalled()
+{
+	return FMetaHumanCharacterEditorModule::IsOptionalMetaHumanContentInstalled();
 }

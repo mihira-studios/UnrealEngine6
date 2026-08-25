@@ -70,6 +70,7 @@ namespace uba
 		bool m_showPopup = false;
 		bool m_locked = false;
 		bool m_handlingTimer = false;
+		bool m_settingsDirty = false;
 
 		POINT m_mouseAnchor = {};
 		float m_scrollAtAnchorX = 0;

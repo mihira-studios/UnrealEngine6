@@ -5,10 +5,23 @@
 #include "UbaDetoursShared.h"
 #include "UbaEvent.h"
 #include "UbaProcessStats.h"
+#include "UbaFileMapping.h"
+
+namespace uba { extern bool g_parentInNonInitNs; }
+
 #include <dlfcn.h>
 #if PLATFORM_LINUX
 #include <sys/prctl.h>
-#elif UBA_USE_NATIVE_MAC_SEMAPHORES
+#include <sys/syscall.h>
+#include <signal.h>
+#include "UbaLinuxRawSyscall.h"
+#endif
+#if PLATFORM_MAC
+#include <pthread.h>
+#include <sys/event.h>
+#include <unistd.h>
+#endif
+#if UBA_USE_NATIVE_MAC_SEMAPHORES
 #include <mach/mach.h>
 #include <servers/bootstrap.h>
 #endif
@@ -16,7 +29,6 @@ using namespace uba;
 
 namespace uba
 {
-	int g_comFd = -1;
 	int g_sessionPid = -1;
 	SharedEvent* g_cancelEvent;
 	SharedEvent* g_readEvent;
@@ -36,10 +48,47 @@ static void __attribute__((constructor(102))) PreInitCtor()
 	SuppressDetourScope s;
 
 	#if PLATFORM_LINUX
-	prctl(PR_SET_PDEATHSIG, SIGHUP, 0, 0, 0); // We want the process to die if the parent die
+	// Reset sigmask: Go vfork bridge leaves all signals blocked on child side; without this
+	// SIGTERM stays blocked across execve. Raw syscall avoids ctor-time libc/detour reentrancy.
+	{
+		u64 emptyset = 0;
+		RawSyscallDirect(SYS_rt_sigprocmask, SIG_SETMASK, (long)&emptyset, 0, 8);
+	}
+
+	prctl(PR_SET_PDEATHSIG, SIGHUP, 0, 0, 0); // Catchable so child runs UBA's exit handshake; UbaNinja's reaper handles the orphan case.
+	#elif PLATFORM_MAC
+	// macOS has no PR_SET_PDEATHSIG equivalent — kqueue NOTE_EXIT on getppid() then _exit so a killed UbaHost cleans up the spawned compile tree instead of orphaning to launchd.
+	{
+		int kq = kqueue();
+		if (kq != -1)
+		{
+			struct kevent ke;
+			EV_SET(&ke, getppid(), EVFILT_PROC, EV_ADD | EV_ONESHOT, NOTE_EXIT, 0, NULL);
+			if (kevent(kq, &ke, 1, NULL, 0, NULL) == 0)
+			{
+				pthread_t t;
+				if (pthread_create(&t, NULL, [](void* arg) -> void*
+					{
+						int kqLocal = (int)(intptr_t)arg;
+						struct kevent ev;
+						kevent(kqLocal, NULL, 0, &ev, 1, NULL);
+						close(kqLocal);
+						_exit(1340);
+						return NULL;
+					}, (void*)(intptr_t)kq) == 0)
+					pthread_detach(t);
+				else
+					close(kq);
+			}
+			else
+				close(kq);
+		}
+	}
 	#endif
-	
+
 	InitSharedVariables();
+
+	u64 startTime = GetTime();
 
 	g_runningRemote = getenv("UBA_REMOTE") != nullptr;
 	
@@ -66,23 +115,18 @@ static void __attribute__((constructor(102))) PreInitCtor()
 	u32 comIdOffset = strtoul(plusIndex + 1, nullptr, 10);
 	unsetenv("UBA_COMID");
 
-	comIdName.Clear();
-	GetMappingHandleName(comIdName, comIdUid);
-
-	g_comFd = shm_open(comIdName.data, O_RDWR, S_IRUSR | S_IWUSR);
-
-	if (g_comFd == -1)
+	u8* rptr = FileMapping_MapFromHost(FileMappingHandle::FromU64(comIdUid), CommunicationMemSize, comIdOffset, true, TC("ComHandle"));
+	if (!rptr)
 	{
-		printf("UbaDetours: Failed to open shared mem: %s\n", comIdName.data);
+		u32 err = GetLastError();
+		const char* hint = "";
+		if (IsMemfdHandle(FileMappingHandle::FromU64(comIdUid)) && err == 1) // EPERM
+			hint = " - pidfd_getfd blocked (container seccomp?); give the container CAP_SYS_PTRACE or run the host with UBA_FILE_MAPPING_MEMFD=0";
+		else if (err == 2) // ENOENT
+			hint = " - shm file missing; host and this process disagree on UBA_FILE_MAPPING_DIR/UBA_FILE_MAPPING_MEMFD";
+		fprintf(stderr, "UbaDetours[%d]: Failed to attach comm mapping uid=%llu (err %u)%s\n", getpid(), comIdUid, err, hint);
 		return;
 	}
-	u8* rptr = (u8*)mmap(NULL, CommunicationMemSize, PROT_READ | PROT_WRITE, MAP_SHARED, g_comFd, s64(comIdOffset));
-	if (rptr == MAP_FAILED)
-	{
-		printf("UbaDetours: Failed to mmap fd: %u\n", g_comFd);
-		return;
-	}
-	fcntl(g_comFd, F_SETFD, FD_CLOEXEC); // Don't let grandchild processes inherit this fd
 
 	g_messageMappingMem = rptr;
 
@@ -172,16 +216,83 @@ static void __attribute__((constructor(102))) PreInitCtor()
 	chdir(realCwd);
 	unsetenv("UBA_CWD");
 
+	g_stats.attach.time += GetTime() - startTime;
+	g_stats.attach.count = 1;
+
+
 	// TODO: Don't know if we want this
 	//int old;
 	//pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, &old);
+
+	// Diagnostic: dump interrupted PC/RSP/callee-saved regs to /tmp/uba_pc.<pid> on SIGURG.
+	// Async-signal-safe — raw syscalls, no malloc, no printf.
+	#if PLATFORM_LINUX
+	{
+		struct sigaction sa = {};
+		sa.sa_flags = SA_SIGINFO;
+		sa.sa_sigaction = [](int /*sig*/, siginfo_t* /*info*/, void* uctx) {
+			#if defined(__x86_64__)
+			ucontext_t* uc = (ucontext_t*)uctx;
+			unsigned long long rip = uc->uc_mcontext.gregs[REG_RIP];
+			unsigned long long rsp = uc->uc_mcontext.gregs[REG_RSP];
+			unsigned long long rbp = uc->uc_mcontext.gregs[REG_RBP];
+			unsigned long long rbx = uc->uc_mcontext.gregs[REG_RBX];
+			unsigned long long r12 = uc->uc_mcontext.gregs[REG_R12];
+			unsigned long long r13 = uc->uc_mcontext.gregs[REG_R13];
+			unsigned long long r14 = uc->uc_mcontext.gregs[REG_R14];
+			unsigned long long r15 = uc->uc_mcontext.gregs[REG_R15];
+			unsigned int pid = (unsigned int)getpid();
+			char path[64]; char* p = path;
+			const char prefix[] = "/tmp/uba_pc.";
+			for (size_t i = 0; i < sizeof(prefix)-1; ++i) *p++ = prefix[i];
+			char digs[16]; int dl = 0; unsigned int v = pid; if (!v) digs[dl++] = '0';
+			while (v) { digs[dl++] = '0' + (char)(v % 10); v /= 10; }
+			while (dl--) *p++ = digs[dl]; *p = 0;
+			int fd = ::open(path, O_WRONLY|O_CREAT|O_TRUNC, 0644);
+			if (fd >= 0) {
+				char buf[512]; char* b = buf;
+				auto hex = [](unsigned long long v, char* out) -> int {
+					const char* hd = "0123456789abcdef";
+					int n = 0; char tmp[24]; int tl = 0;
+					if (!v) tmp[tl++] = '0';
+					while (v) { tmp[tl++] = hd[v & 0xf]; v >>= 4; }
+					out[n++] = '0'; out[n++] = 'x';
+					while (tl--) out[n++] = tmp[tl];
+					return n;
+				};
+				auto emit = [&](const char* lbl, unsigned long long v) {
+					while (*lbl) *b++ = *lbl++;
+					*b++ = '=';
+					b += hex(v, b);
+					*b++ = '\n';
+				};
+				emit("rip", rip);
+				emit("rsp", rsp);
+				emit("rbp", rbp);
+				emit("rbx", rbx);
+				emit("r12", r12);
+				emit("r13", r13);
+				emit("r14", r14);
+				emit("r15", r15);
+				(void)!::write(fd, buf, b - buf);
+				::close(fd);
+			}
+			#else
+			(void)uctx;
+			#endif
+		};
+		sigemptyset(&sa.sa_mask);
+		// SIGURG: rare in practice, and our sigaction wrapper chains if anyone overrides it.
+		sigaction(SIGURG, &sa, nullptr);
+	}
+	#endif
 
 	Init();
 }
 
 void CloseCom()
 {
-	if (g_comFd == -1)
+	if (!g_messageMappingMem)
 		return;
 	void* mem = g_messageMappingMem;
 	if (UseSemaphoreForSharedEvents())
@@ -199,8 +310,6 @@ void CloseCom()
 	g_writeEvent = nullptr;
 	g_messageMappingMem = nullptr;
 	munmap(mem, CommunicationMemSize);
-	close(g_comFd);
-	g_comFd = -1;
 }
 
 static void __attribute__((destructor(102))) InitDtor()
@@ -212,65 +321,3 @@ static void __attribute__((destructor(102))) InitDtor()
 	//printf("Exiting... %s   %u \n", __progname, getpid());
 }
 
-namespace uba
-{
-	constexpr u32 WritableMemSize = CommunicationMemSize - sizeof(SharedEvent) * 3;
-
-	BinaryWriter::BinaryWriter(ProcessCommunication)
-	{
-		m_begin = g_messageMappingMem;
-		m_pos = m_begin;
-		m_end = m_begin + WritableMemSize;
-
-		#if UBA_PROTOCOL_GUARD
-		WriteU32(0xdeadbeef);
-		#endif
-	}
-
-	BinaryReader BinaryWriter::Flush(bool waitOnResponse)
-	{
-		#if UBA_PROTOCOL_GUARD
-		if (BinaryReader(g_messageMappingMem, 0, WritableMemSize).ReadU32() != 0xdeadbeef)
-			exit(2345);
-		#endif
-
-		g_writeEvent->Set();
-
-		if (!waitOnResponse)
-			return BinaryReader(nullptr, 0, 0);
-
-		TimerScope ts(g_stats.waitOnResponse);
-		do
-		{
-			if (g_readEvent->IsSet(1000))
-				break;
-			
-			// check if session process is gone
-			if (kill(g_sessionPid, 0) == -1 && errno == ESRCH)
-			{
-				g_isCancelled = true;
-				exit(1337);
-			}
-
-			if (g_cancelEvent->IsSet(0))
-			{
-				g_isCancelled = true;
-				exit(1339);
-			}
-		} while (true);
-
-		BinaryReader reader(g_messageMappingMem, 0, WritableMemSize);
-
-		#if UBA_PROTOCOL_GUARD
-		u32 baadfood = reader.ReadU32();
-		if (baadfood != 0xbaadf00d)
-			exit(2345);
-		BinaryWriter(g_messageMappingMem, 0, CommunicationMemSize).WriteU32(0xcafebabe);
-		#endif
-
-		m_begin = nullptr;
-		m_pos = 0;
-		m_end = nullptr;
-		return reader;
-	}
-}

@@ -36,7 +36,14 @@ public class PLCrashReporter : ModuleRules
 				LibConfig = "Release";
 			}
 
-			string Lib = Path.Combine(PLLibPath, Target.Platform.ToString(), LibConfig, "libCrashReporter.a");
+			// TODO: This is a workaround for a poorly named folder (mac is case sensitive in Unreal) Should probably rename folder instead
+			string platformName = Target.Platform.ToString();
+			if (Target.Platform == UnrealTargetPlatform.IOS)
+			{
+				platformName = "iOS";
+			}
+
+			string Lib = Path.Combine(PLLibPath, platformName, LibConfig, "libCrashReporter.a");
 			PublicAdditionalLibraries.Add(Lib);
 			PublicDefinitions.AddRange(PLDefines);	
 		}

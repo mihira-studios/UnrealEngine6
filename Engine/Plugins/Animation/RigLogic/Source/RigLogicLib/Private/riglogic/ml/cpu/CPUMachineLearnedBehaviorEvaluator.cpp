@@ -101,8 +101,14 @@ void Evaluator::calculate(ControlsInputInstance* inputs,
         for (std::uint16_t opSetIdx = {}; opSetIdx < opSetCount; ++opSetIdx) {
             const auto& activeOpIndices = lodsPerType[opSetIdx].indicesPerLOD[lod];
             const auto opSetWorkBufferOffset = setOffsets[opSetIdx];
-            opsPerType[opSetIdx]
-                ->execute(activeOpIndices, lod, masks, inputBuffer, opSetWorkBufferOffset, allWorkPtrs, allWorkHalfSizes, setOffsets);
+            opsPerType[opSetIdx]->execute(activeOpIndices,
+                                          lod,
+                                          masks,
+                                          inputBuffer,
+                                          opSetWorkBufferOffset,
+                                          allWorkPtrs,
+                                          allWorkHalfSizes,
+                                          setOffsets);
         }
     }
 }

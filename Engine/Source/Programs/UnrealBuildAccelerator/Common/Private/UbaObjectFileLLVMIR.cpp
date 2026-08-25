@@ -2,6 +2,7 @@
 
 #include "UbaObjectFileLLVMIR.h"
 #include "UbaBinaryReaderWriter.h"
+#include "UbaMap.h"
 #include "UbaObjectFileCoff.h"
 
 #define UBA_LOG_STREAM 0
@@ -430,7 +431,6 @@ namespace uba
 				}
 				}
 			}
-			return newBlockInfo;
 		}
 
 		bool ReadAbbrevRecord()
@@ -440,7 +440,7 @@ namespace uba
 			u32 numOpInfo = ReadVBR(5);
 			for (u32 i = 0; i != numOpInfo; ++i)
 			{
-				bool isLiteral = Read(1);
+				bool isLiteral = Read(1) != 0;
 				if (isLiteral)
 				{
 					u64 op = ReadVBR64(8);
@@ -906,7 +906,13 @@ namespace uba
 
 				if (isExported)
 				{
-					m_exports.emplace(ToStringKeyRaw(name.data(), name.size()), ExportInfo{name, false, index++});
+					u64 valueType = recSize > 2 ? recIt[2] : 0;
+					u64 dataSize = valueType < m_typeSizes.size() ? m_typeSizes[valueType] : 0;
+					u32 typeAlign = valueType < m_typeAligns.size() ? u32(m_typeAligns[valueType]) : 0;
+					// GLOBALVAR alignment field is encoded as log2(align)+1 (0 = use the type's natural alignment).
+					u32 explicitAlign = (recSize > 6 && recIt[6] > 0) ? (1u << u32(recIt[6] - 1)) : 0;
+					u32 dataAlign = explicitAlign > typeAlign ? explicitAlign : typeAlign;
+					m_exports.emplace(ToStringKeyRaw(name.data(), name.size()), ExportInfo{name, true /*isData*/, index++, dataSize, 0 /*isHidden*/, dataAlign});
 				}
 				else if (name.find(".str") == -1)
 				{
@@ -941,6 +947,90 @@ namespace uba
 			(void)index;
 		}
 		return true;
+	}
+
+	// TYPE_BLOCK record codes (subset needed to size global variables).
+	enum TypeCodes
+	{
+		TYPE_CODE_NUMENTRY = 1, TYPE_CODE_VOID = 2, TYPE_CODE_FLOAT = 3, TYPE_CODE_DOUBLE = 4,
+		TYPE_CODE_LABEL = 5, TYPE_CODE_OPAQUE = 6, TYPE_CODE_INTEGER = 7, TYPE_CODE_POINTER = 8,
+		TYPE_CODE_FUNCTION_OLD = 9, TYPE_CODE_HALF = 10, TYPE_CODE_ARRAY = 11, TYPE_CODE_VECTOR = 12,
+		TYPE_CODE_X86_FP80 = 13, TYPE_CODE_FP128 = 14, TYPE_CODE_PPC_FP128 = 15, TYPE_CODE_METADATA = 16,
+		TYPE_CODE_X86_MMX = 17, TYPE_CODE_STRUCT_ANON = 18, TYPE_CODE_STRUCT_NAME = 19, TYPE_CODE_STRUCT_NAMED = 20,
+		TYPE_CODE_FUNCTION = 21, TYPE_CODE_TOKEN = 22, TYPE_CODE_BFLOAT = 23, TYPE_CODE_X86_AMX = 24,
+		TYPE_CODE_OPAQUE_POINTER = 25, TYPE_CODE_TARGET_TYPE = 26,
+	};
+
+	static u64 SizeRoundUp(u64 v, u64 a) { return a <= 1 ? v : ((v + a - 1) / a) * a; }
+
+	// Records the byte size/alignment of each TYPE_BLOCK type, in stream order, so GLOBALVAR exports can be given a
+	// real st_size. Type operands only reference earlier type ids (pointers are opaque, size 8), so one pass suffices.
+	// DataLayout is the x86_64/arm64 default (pointer = 8 bytes).
+	void ObjectFileLLVMIR::AddType(u32 typeCode, const Vector<u64>& ops)
+	{
+		auto push = [&](u64 size, u64 align) { m_typeSizes.push_back(size); m_typeAligns.push_back(align); };
+		auto sizeOf = [&](u64 t) { return t < m_typeSizes.size() ? m_typeSizes[t] : 0; };
+		auto alignOf = [&](u64 t) { return t < m_typeAligns.size() ? m_typeAligns[t] : 1; };
+
+		switch (typeCode)
+		{
+		case TYPE_CODE_NUMENTRY: // table size hint, not a type
+			return;
+		case TYPE_CODE_STRUCT_NAME: // names the following STRUCT_NAMED; not its own type entry
+			return;
+
+		case TYPE_CODE_VOID: case TYPE_CODE_LABEL: case TYPE_CODE_METADATA: case TYPE_CODE_TOKEN:
+		case TYPE_CODE_OPAQUE: case TYPE_CODE_FUNCTION_OLD: case TYPE_CODE_FUNCTION:
+			push(0, 1); return;
+
+		case TYPE_CODE_HALF: case TYPE_CODE_BFLOAT: push(2, 2); return;
+		case TYPE_CODE_FLOAT: push(4, 4); return;
+		case TYPE_CODE_DOUBLE: push(8, 8); return;
+		case TYPE_CODE_X86_FP80: case TYPE_CODE_FP128: case TYPE_CODE_PPC_FP128: push(16, 16); return;
+		case TYPE_CODE_X86_MMX: push(8, 8); return;
+		case TYPE_CODE_POINTER: case TYPE_CODE_OPAQUE_POINTER: push(8, 8); return;
+
+		case TYPE_CODE_INTEGER:
+		{
+			u64 bytes = ((ops.empty() ? 0 : ops[0]) + 7) / 8;
+			u64 align = bytes <= 1 ? 1 : bytes <= 2 ? 2 : bytes <= 4 ? 4 : bytes <= 8 ? 8 : 16;
+			push(SizeRoundUp(bytes, align), align);
+			return;
+		}
+		case TYPE_CODE_ARRAY:
+		{
+			u64 num = ops.size() > 0 ? ops[0] : 0;
+			u64 elt = ops.size() > 1 ? ops[1] : 0;
+			push(num * sizeOf(elt), alignOf(elt));
+			return;
+		}
+		case TYPE_CODE_VECTOR:
+		{
+			u64 num = ops.size() > 0 ? ops[0] : 0;
+			u64 elt = ops.size() > 1 ? ops[1] : 0;
+			u64 total = num * sizeOf(elt);
+			u64 align = 1; while (align < total) align <<= 1;
+			push(SizeRoundUp(total, align), align);
+			return;
+		}
+		case TYPE_CODE_STRUCT_ANON:
+		case TYPE_CODE_STRUCT_NAMED:
+		{
+			bool packed = !ops.empty() && ops[0] != 0;
+			u64 offset = 0, structAlign = 1;
+			for (u64 i = 1; i < ops.size(); ++i)
+			{
+				u64 ma = packed ? 1 : alignOf(ops[i]);
+				offset = SizeRoundUp(offset, ma) + sizeOf(ops[i]);
+				if (ma > structAlign) structAlign = ma;
+			}
+			push(SizeRoundUp(offset, structAlign), structAlign);
+			return;
+		}
+		default:
+			push(0, 1); // unknown / target-extension types: no size claimed
+			return;
+		}
 	}
 
 	bool ObjectFileLLVMIR::ParseBlock(Logger& logger, BitStreamReader& reader, BlockInfo& blockInfo, u32 blockId, u32 indent)
@@ -995,6 +1085,12 @@ namespace uba
 				record.clear();
 				reader.ReadRecord(record, entry.id, nullptr, blockId);
 			}
+			else if (blockId == TYPE_BLOCK_ID_NEW)
+			{
+				record.clear();
+				u32 typeCode = reader.ReadRecord(record, entry.id, nullptr, blockId);
+				AddType(typeCode, record);
+			}
 			else
 				reader.SkipRecord(entry.id);
 
@@ -1002,7 +1098,5 @@ namespace uba
 			//logger.Log(LogEntryType_Info, blob);
 			#endif
 		}
-
-		return true;
 	}
 }

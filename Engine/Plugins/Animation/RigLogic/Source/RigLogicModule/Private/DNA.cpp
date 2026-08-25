@@ -306,6 +306,10 @@ TSharedPtr<FDNAIndexMapping> UDNA::GetDNAIndexMapping(const USkeleton* Skeleton,
 		// and the follow-up Convert/Initialize. Falls back to UDNA::DNAReader when the context
 		// isn't built yet (e.g. before the first Initialize).
 		const IDNAReader* ReaderForMapping = RuntimeReaderSnapshot.IsValid() ? RuntimeReaderSnapshot.Get() : DNAReader.Get();
+		if (ReaderForMapping == nullptr)
+		{
+			return nullptr;
+		}
 
 		DNAIndexMapping = MakeShared<FDNAIndexMapping>();
 		DNAIndexMapping->Init(ReaderForMapping, Skeleton, SkeletalMesh);
@@ -425,7 +429,16 @@ void UDNA::RestoreLegacyUEMHCCompatibility()
 	InvalidateRigRuntimeContext();
 	InitializeRigRuntimeContext(LegacyReader);
 
-	DNAConfig = LegacyDNAConfig;
+	// Only overwrite the coord-system-related fields. Wholesale-assigning DNAConfig = LegacyDNAConfig
+	// here would silently reset user-tunable fields (Layers, MaxLODPerPlatform, MinLODPerPlatform,
+	// ExactLODs) to their UPROPERTY defaults, which causes property-panel edits routed through
+	// PostEditChangeProperty's Legacy-shape branch to revert on the next refresh.
+	DNAConfig.CoordinateSystemTransformPolicy = LegacyDNAConfig.CoordinateSystemTransformPolicy;
+	DNAConfig.CoordinateSystem = LegacyDNAConfig.CoordinateSystem;
+	DNAConfig.RotationSign = LegacyDNAConfig.RotationSign;
+	DNAConfig.RotationSequence = LegacyDNAConfig.RotationSequence;
+	DNAConfig.FaceWindingOrder = LegacyDNAConfig.FaceWindingOrder;
+
 	DNAReader = SourceReader;
 }
 
@@ -720,6 +733,27 @@ void UDNA::PreSave(FObjectPreSaveContext SaveContext)
 #endif
 }
 
+void UDNA::PostLoad()
+{
+	Super::PostLoad();
+
+#if WITH_EDITOR
+	if (!DNAReader.IsValid())
+	{
+		return;
+	}
+
+	const FDNAConfig LegacyConfig = FDNAConfig::Legacy();
+	if (DNAConfig.CoordinateSystem == LegacyConfig.CoordinateSystem &&
+		DNAConfig.RotationSign == LegacyConfig.RotationSign &&
+		DNAConfig.RotationSequence == LegacyConfig.RotationSequence &&
+		DNAConfig.FaceWindingOrder == LegacyConfig.FaceWindingOrder)
+	{
+		RestoreLegacyUEMHCCompatibility();
+	}
+#endif
+}
+
 #if WITH_EDITOR
 void UDNA::PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent)
 {
@@ -770,15 +804,26 @@ void UDNA::PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent)
 	{
 		DNAConfig.Layers = DNA_Helpers::AutoSelectImplicitlyLoadedLayers(DNAConfig.Layers);
 
-		UE::TWriteScopeLock DNAScopeLock(DNAUpdateLock);
-		pma::ScopedPtr<dna::MemoryStream> MemoryStream = pma::makeScoped<dna::MemoryStream>();
-		pma::ScopedPtr<dna::BinaryStreamWriter> DNAWriter = pma::makeScoped<dna::BinaryStreamWriter>(MemoryStream.get());
-		DNAWriter->setFrom(DNAReader->Unwrap());
-		DNAWriter->write();
-		MemoryStream->seek(0);
-		DNAReader = LoadDNAFromStream(MemoryStream.get(), DNAConfig);
-		InvalidateRigRuntimeContext();
-		InitializeRigRuntimeContext(DNAReader);
+		const FDNAConfig LegacyConfig = FDNAConfig::Legacy();
+		if (DNAConfig.CoordinateSystem == LegacyConfig.CoordinateSystem &&
+			DNAConfig.RotationSign == LegacyConfig.RotationSign &&
+			DNAConfig.RotationSequence == LegacyConfig.RotationSequence &&
+			DNAConfig.FaceWindingOrder == LegacyConfig.FaceWindingOrder)
+		{
+			RestoreLegacyUEMHCCompatibility();
+		}
+		else
+		{
+			UE::TWriteScopeLock DNAScopeLock(DNAUpdateLock);
+			pma::ScopedPtr<dna::MemoryStream> MemoryStream = pma::makeScoped<dna::MemoryStream>();
+			pma::ScopedPtr<dna::BinaryStreamWriter> DNAWriter = pma::makeScoped<dna::BinaryStreamWriter>(MemoryStream.get());
+			DNAWriter->setFrom(DNAReader->Unwrap());
+			DNAWriter->write();
+			MemoryStream->seek(0);
+			DNAReader = LoadDNAFromStream(MemoryStream.get(), DNAConfig);
+			InvalidateRigRuntimeContext();
+			InitializeRigRuntimeContext(DNAReader);
+		}
 
 		// Editing DNAConfig changes which LODs (and which Definition-layer entries)
 		// the reader exposes. Cached FDNAIndexMapping entries were built against the

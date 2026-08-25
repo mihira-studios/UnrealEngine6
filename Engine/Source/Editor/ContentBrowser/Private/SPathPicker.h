@@ -81,4 +81,7 @@ private:
 
 	/** If true, passes virtual paths to OnPathSelected instead of internal asset paths */
 	bool bOnPathSelectedPassesVirtualPaths;
+
+	/** Path currently selected in this picker. Used to suppress redundant OnPathSelected events. */
+	FString LastSelectedPath;
 };

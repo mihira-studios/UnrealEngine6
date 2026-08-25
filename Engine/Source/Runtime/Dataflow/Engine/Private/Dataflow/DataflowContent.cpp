@@ -271,13 +271,8 @@ UDataflowBaseContent::UDataflowBaseContent()
 
 UDataflowBaseContent::~UDataflowBaseContent()
 {
-	if(GetDataflowOwner())
-	{
-		if(IDataflowContentOwner* ContentOwner = Cast<IDataflowContentOwner>(GetDataflowOwner()))
-		{
-			ContentOwner->OnContentOwnerChanged.RemoveAll(this);
-		}
-	}
+	// Do not unbind from the owner's OnContentOwnerChanged here: during GC it may already be destroyed.
+	// It holds only a weak binding to this content anyway, which self-drops.
 }
 
 void UDataflowBaseContent::UpdateContentDatas()

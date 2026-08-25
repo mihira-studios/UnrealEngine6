@@ -79,8 +79,8 @@ namespace Chaos
 		CHAOSCLOTH_API void DrawLongRangeConstraint(const FDrawContext& Context = FDrawContext()) const;
 		CHAOSCLOTH_API void DrawWindAndPressureForces(const FDrawContext& Context = FDrawContext(), const FReal LengthScale = 10.) const;
 		CHAOSCLOTH_API void DrawWindVelocity(const FDrawContext& Context = FDrawContext(), const FReal LengthScale = 0.1) const;
-		CHAOSCLOTH_API void DrawLocalSpace(const FDrawContext& Context = FDrawContext(), const FReal LengthScale = 0.1) const;
-		CHAOSCLOTH_API void DrawVelocityScale(const FDrawContext& Context = FDrawContext(), const FReal LengthScale = 1) const;
+		CHAOSCLOTH_API void DrawLocalSpace(const FDrawContext& Context = FDrawContext(), const FReal LengthScale = 1.) const;
+		CHAOSCLOTH_API void DrawVelocityScale(const FDrawContext& Context = FDrawContext(), const FReal LengthScale = 0.1) const;
 		CHAOSCLOTH_API void DrawSelfCollision(const FDrawContext& Context = FDrawContext()) const;
 		CHAOSCLOTH_API void DrawSelfIntersection(const FDrawContext& Context = FDrawContext()) const;
 		CHAOSCLOTH_API void DrawSelfCollisionThickness(const FDrawContext& Context = FDrawContext()) const;
@@ -299,8 +299,8 @@ namespace Chaos
 		void DrawLongRangeConstraint(const FDrawContext& /*Context*/ = FDrawContext()) const {}
 		void DrawWindAndPressureForces(const FDrawContext& /*Context*/ = FDrawContext(), const FReal /*ForceLengthScale*/ = 10.) const {}
 		void DrawWindVelocity(const FDrawContext& /*Context*/ = FDrawContext(), const FReal /*LengthScale*/ = 0.1) const {}
-		void DrawLocalSpace(const FDrawContext& /*Context*/ = FDrawContext(), FReal /*LocalSpaceLengthScale*/ = 0.1) const {}
-		void DrawVelocityScale(const FDrawContext& /*Context*/ = FDrawContext(), const FReal /*LengthScale*/ = 1) const {}
+		void DrawLocalSpace(const FDrawContext& /*Context*/ = FDrawContext(), FReal /*LocalSpaceLengthScale*/ = 1.) const {}
+		void DrawVelocityScale(const FDrawContext& /*Context*/ = FDrawContext(), const FReal /*LengthScale*/ = 0.1) const {}
 		void DrawSelfCollision(const FDrawContext& /*Context*/ = FDrawContext()) const {}
 		void DrawSelfIntersection(const FDrawContext& /*Context*/ = FDrawContext()) const {}
 		void DrawSelfCollisionThickness(const FDrawContext& /*Context*/ = FDrawContext()) const {}
@@ -395,7 +395,7 @@ namespace Chaos
 		void DrawPointNormals(FPrimitiveDrawInterface* PDI) const
 		{
 			constexpr FReal DefaultLength = 20.;
-			return DrawAnimNormals(FDrawContext(PDI), DefaultLength);
+			return DrawPointNormals(FDrawContext(PDI), DefaultLength);
 		}
 		UE_DEPRECATED(5.8, "Use Context version of this method instead.")
 		void DrawCollision(FPrimitiveDrawInterface* PDI) const

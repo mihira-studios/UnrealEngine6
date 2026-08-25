@@ -1,15 +1,17 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
+#include "UbaTest.h"
 #include "UbaLogger.h"
 #include "UbaBinaryReaderWriter.h"
 #include "UbaFileMapping.h"
 #include "UbaSharedMemoryAllocator.h"
 #include "UbaSharedMemoryView.h"
-#include "UbaTest.h"
+
+UBA_DEFINE_TEST_GROUP(SharedMemory, 110)
 
 namespace uba
 {
-	bool TestSharedMemory(LoggerWithWriter& logger, const StringBufferBase& rootDir)
+	UBA_TEST(SharedMemory, Basic)
 	{
 		TrackSystemUsage tsu(logger);
 		FileMappingBackend backend;

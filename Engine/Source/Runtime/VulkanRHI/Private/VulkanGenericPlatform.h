@@ -31,6 +31,10 @@ class FVulkanGenericPlatformWindowContext
 public:
 	FVulkanGenericPlatformWindowContext(void* WindowHandleIn) : WindowHandle(WindowHandleIn) { }
 	void* GetWindowHandle() const { return WindowHandle; }
+	// Platform-defined opaque window id captured at context construction (0 if the platform does not
+	// track one). Used to release per-window RHI resources by a stable id rather than by a pointer
+	// that may be stale/reused by destroy time.
+	uint32 GetWindowId() const { return 0; }
 	// whether the platform can attempt to create a swapchains during present
 	static bool CanCreateSwapchainOnDemand() { return true; }
 	bool IsValid() const { return true; }
@@ -64,8 +68,9 @@ public:
 	// Allows platform specific GPU crash handling
 	static void OnGPUCrash(const TCHAR* Message) {}
 
-	// create the platform-specific surface object - required
+	// create/destroy the platform-specific surface object - required
 	static void CreateSurface(VkSurfaceKHR* OutSurface);
+	static void DestroySurface(uint32 WindowId, VkInstance Instance, VkSurfaceKHR Surface);
 
 	// most platforms support BC* but not ASTC* or ETC2*
 	static bool SupportsBCTextureFormats() { return true; }

@@ -750,14 +750,6 @@ bool FPCGComponentVisualizer::VisProxyHandleClick(FEditorViewportClient* InViewp
 	using namespace PCG::DataOverride;
 	using namespace PCG::DataOverride::Helpers;
 
-	// We need to register the gizmo tool with the current mode tool so the gizmo will work.
-	//  Has to be done here since we need an interactive tool context.
-	if (FEditorModeTools* ModeTools = InViewportClient->GetModeTools())
-	{
-		UE::TransformGizmoUtil::RegisterTransformGizmoContextObject(ModeTools->GetInteractiveToolsContext());
-		bRegisteredGizmoContextObject = true;
-	}
-
 	FPCGEditorModule* EditorModule = FModuleManager::GetModulePtr<FPCGEditorModule>("PCGEditor");
 
 	if (HPCGComponentVisualizerHitProxy* HitProxy = HitProxyCast<HPCGComponentVisualizerHitProxy>(VisProxy))
@@ -1094,6 +1086,15 @@ void FPCGComponentVisualizer::ResetGizmo()
 void FPCGComponentVisualizer::SetupGizmo(UInteractiveGizmoManager* GizmoManager, const FTransform& InitialTransform)
 {
 	ResetGizmo();
+
+	if (!bRegisteredGizmoContextObject)
+	{
+		if (UModeManagerInteractiveToolsContext* ToolsContext = GLevelEditorModeTools().GetInteractiveToolsContext())
+		{
+			UE::TransformGizmoUtil::RegisterTransformGizmoContextObject(ToolsContext);
+			bRegisteredGizmoContextObject = true;
+		}
+	}
 
 	ETransformGizmoSubElements TransformElements = ETransformGizmoSubElements::FullTranslateRotateScale;
 	Gizmo = UE::TransformGizmoUtil::CreateCustomTransformGizmo(GizmoManager, TransformElements, this, FString());

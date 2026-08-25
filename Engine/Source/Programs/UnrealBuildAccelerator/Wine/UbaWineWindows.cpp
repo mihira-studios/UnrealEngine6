@@ -24,6 +24,7 @@ extern int UnixSetsockopt(int fd, int level, int optname, char* optval, int optl
 extern int UnixGetTcpInfo(int fd, void* buf, int* len);
 //extern bool UnixGetTcpAutoTuning(int* outReadMin, int* outReadDefault, int* outReadMax, int* outWriteMin, int* outWriteDefault, int* outWriteMax);
 extern int UnixKillTcpHogs(unsigned short port);
+extern int UnixErrnoToWSA(int e);
 
 extern "C" INT WINAPI GetLinuxTcpInfo(SOCKET s, void* buf, INT* len)
 {
@@ -101,6 +102,14 @@ extern "C" int WINAPI SocketSetKeepAlive(uba::Socket s, int keepAliveTime, int k
 {
 	return uba::SocketSetKeepAlive(s, keepAliveTime, keepAliveTimeInterval);
 }
+extern "C" int WINAPI SocketSetUserTimeout(uba::Socket s, int timeoutMs)
+{
+	return uba::SocketSetUserTimeout(s, timeoutMs);
+}
+extern "C" int WINAPI SocketGetLastError()
+{
+	return UnixErrnoToWSA(uba::SocketGetLastError());
+}
 extern "C" int WINAPI SocketSetNoDelay(uba::Socket s)
 {
 	return uba::SocketSetNoDelay(s);
@@ -169,6 +178,18 @@ extern "C" int WINAPI SocketGetSendBuf(uba::Socket s, int& outSize)
 {
 	return uba::SocketGetSendBuf(s, outSize);
 }
+extern "C" int WINAPI SocketPoll2(uba::Socket s, int events, int timeoutMs, uba::Socket wakeupSocket, int* outRevents)
+{
+	return uba::SocketPoll2(s, events, timeoutMs, wakeupSocket, outRevents);
+}
+extern "C" uba::Socket WINAPI SocketCreateWakeupSocket()
+{
+	return uba::SocketCreateWakeupSocket();
+}
+extern "C" int WINAPI SocketWakeup(uba::Socket wakeupSocket)
+{
+	return uba::SocketWakeup(wakeupSocket);
+}
 
 using FileMappingHandle = uba::FileMappingHandle;
 using tchar = uba::tchar;
@@ -221,4 +242,17 @@ extern "C" FileMappingHandle WINAPI FileMapping_DuplicateFromHost(FileMappingHan
 extern "C" u8* WINAPI FileMapping_MapFromHost(FileMappingHandle handle, u64 size, u64 offset, bool writable, const char* hint)
 {
 	return uba::FileMapping_MapFromHost(handle, size, offset, writable, hint);
+}
+extern "C" u8* WINAPI FileMapping_MapFromHost2(FileMappingHandle handle, u64 size, u64 offset, MemoryMapType mapType, void* targetAddress, const char* hint)
+{
+	return uba::FileMapping_MapFromHost2(handle, size, offset, mapType, targetAddress, hint);
+}
+
+extern "C" char* CDECL wine_get_unix_file_name(const wchar_t* dosW); // wine kernelbase
+namespace uba { bool FileMapping_ResolveBackingUnix(uba::Logger&, const char* preferredDirUnix, u64 shmFloorBytes, char* outEnv, int outEnvCap); }
+
+extern "C" bool WINAPI FileMapping_ResolveBacking(uba::Logger& logger, const tchar* preferredDir, u64 shmFloorBytes, char* outEnv, int outEnvCap)
+{
+	char* unixDir = preferredDir ? wine_get_unix_file_name(preferredDir) : nullptr; // HeapAlloc'd, leaked once per session
+	return uba::FileMapping_ResolveBackingUnix(logger, unixDir, shmFloorBytes, outEnv, outEnvCap);
 }

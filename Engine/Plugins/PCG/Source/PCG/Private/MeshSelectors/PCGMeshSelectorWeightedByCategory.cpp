@@ -192,6 +192,7 @@ bool UPCGMeshSelectorWeightedByCategory::SelectMeshInstances(
 	int32 LastCheckpointIndex = CurrentPointIndex;
 	constexpr int32 TimeSlicingCheckFrequency = 1024;
 	TMap<TSoftObjectPtr<UStaticMesh>, PCGMetadataValueKey>& MeshToValueKey = Context.MeshToValueKey;
+	bool bHasInvalidRotations = false;
 
 	// Assign points to entries
 	const FConstPCGPointValueRanges InRanges(InPointData);
@@ -201,6 +202,13 @@ bool UPCGMeshSelectorWeightedByCategory::SelectMeshInstances(
 		const int32 InPointIndex = CurrentPointIndex++;
 
 		const FTransform& InTransform = InRanges.TransformRange[InPointIndex];
+
+		if (!InTransform.IsRotationNormalized())
+		{
+			bHasInvalidRotations = true;
+			continue;
+		}
+
 		const int64& InMetadataEntry = InRanges.MetadataEntryRange[InPointIndex];
 		const int32& InSeed = InRanges.SeedRange[InPointIndex];
 
@@ -280,6 +288,12 @@ bool UPCGMeshSelectorWeightedByCategory::SelectMeshInstances(
 				LastCheckpointIndex = CurrentPointIndex;
 			}
 		}
+	}
+
+	// @todo_pcg: we should log this only once, not once-per-call, but this requires a change in the context.
+	if (bHasInvalidRotations)
+	{
+		PCGLog::Validation::LogInvalidRotationsSkipped();
 	}
 
 	Context.CurrentPointIndex = CurrentPointIndex;

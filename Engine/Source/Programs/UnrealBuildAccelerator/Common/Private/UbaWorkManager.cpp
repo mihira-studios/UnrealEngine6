@@ -276,7 +276,7 @@ namespace uba
 
 	void WorkManagerImpl::AddWork(WorkFunction&& work, u32 count, const tchar* desc, const Color& color, WorkPriority priority, Bottleneck* bottleneck)
 	{
-		m_workQueue.Enqueue(std::move(work), count, desc, color, priority, bottleneck, m_workTracker.load());
+		m_workQueue.Enqueue(std::move(work), count, desc, color, priority, bottleneck, m_workTracker != nullptr);
 
 		SCOPED_FUTEX(m_availableWorkersLock, lock2);
 		while (count--)

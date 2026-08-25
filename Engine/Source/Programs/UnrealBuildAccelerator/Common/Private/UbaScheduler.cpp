@@ -32,6 +32,22 @@ namespace uba
 {
 	////////////////////////////////////////////////////////////////////////////////////////////////////
 
+	static inline void AtomicStatsAdd(u32& field, int delta)
+	{
+		std::atomic_ref<u32>(field).fetch_add(u32(delta), std::memory_order_relaxed);
+	}
+	static inline void AtomicStatsAdd(float& field, float delta)
+	{
+		if (delta == 0.0f)
+			return;
+		std::atomic_ref<float> ref(field);
+		float expected = ref.load(std::memory_order_relaxed);
+		while (!ref.compare_exchange_weak(expected, expected + delta, std::memory_order_relaxed, std::memory_order_relaxed))
+			;
+	}
+	static inline u32   AtomicStatsLoad(const u32& field)   { return std::atomic_ref<u32>(const_cast<u32&>(field)).load(std::memory_order_relaxed); }
+	static inline float AtomicStatsLoad(const float& field) { return std::atomic_ref<float>(const_cast<float&>(field)).load(std::memory_order_relaxed); }
+
 	#if PLATFORM_WINDOWS
 	constexpr u32 CreateTimeOffset = 32;
 	constexpr u32 PidOffset = 80;
@@ -70,14 +86,16 @@ namespace uba
 
 		CacheFetchInfo* cacheInfo = nullptr;
 
+		u64 predictedMemoryUsage = 0;
 		const u8* knownInputs;
 		const u8* knownOutputs;
 		u32 knownInputsCount;
 		u32 knownOutputsCount;
 		float weight = 1.0f;
 		u32 cacheBucketId = 0; // Zero means this process will not check cache
-		u32 memoryGroupId = 0; // Zero means no memory group so this process will not be taken into account in memory allocations
-		u64 predictedMemoryUsage = 0;
+		u64 memoryGroupId = 0; // Zero means no memory group so this process will not be taken into account in memory allocations
+		bool skipAsSuccessWhenScheduled = false;
+		bool hasUpdatedPredictedMemoryUsage = false;
 	};
 
 	////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -117,17 +135,19 @@ namespace uba
 	class SkippedProcess : public Process
 	{
 	public:
-		SkippedProcess(const ProcessStartInfo& i) : startInfo(i) {}
-		virtual u32 GetExitCode() override { return ProcessCancelExitCode; }
+		SkippedProcess(const ProcessStartInfo& i, u32 exitCode) : m_startInfo(i), m_exitCode(exitCode) {}
+		virtual u32 GetExitCode() override { return m_exitCode; }
 		virtual bool HasExited() override { return true; }
 		virtual bool WaitForExit(u32 millisecondsTimeout) override{ return true; }
-		virtual const ProcessStartInfo& GetStartInfo() const override { return startInfo; }
+		virtual const ProcessStartInfo& GetStartInfo() const override { return m_startInfo; }
 		virtual const Vector<ProcessLogLine>& GetLogLines() const override { static Vector<ProcessLogLine> v{ProcessLogLine{TC("Skipped"), LogEntryType_Warning}}; return v; }
 		virtual const Vector<u8>& GetTrackedInputs() const override { static Vector<u8> v; return v;}
 		virtual const Vector<u8>& GetTrackedOutputs() const override { static Vector<u8> v; return v;}
+		virtual u64 GetTotalWallTime() const override { return 0; }
 		virtual bool IsRemote() const override { return false; }
 		virtual ProcessExecutionType GetExecutionType() const override { return ProcessExecutionType_Skipped; }
-		ProcessStartInfoHolder startInfo;
+		ProcessStartInfoHolder m_startInfo;
+		u32 m_exitCode;
 	};
 
 	////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -383,6 +403,7 @@ namespace uba
 		info2->weight = info.weight;
 		info2->cacheBucketId = info.cacheBucketId;
 		info2->memoryGroupId = info.memoryGroupId;
+		info2->skipAsSuccessWhenScheduled = info.skipAsSuccessWhenScheduled;
 		info2->predictedMemoryUsage = info.predictedMemoryUsage;
 
 		const ApplicationRules* rules = m_session.GetRules(*info2);
@@ -454,12 +475,14 @@ namespace uba
 
 	void Scheduler::AddToQueue(ProcessQueue& queue, u32 entryIndex)
 	{
+		SCOPED_FUTEX(queue.lock, l);
 		UBA_FOR_ASSERT(auto res =) queue.insert(entryIndex);
 		UBA_ASSERT(res.second);
 	}
 
 	u32 Scheduler::PopFromQueue(ProcessQueue& queue)
 	{
+		SCOPED_FUTEX(queue.lock, l);
 		if (queue.empty())
 			return ~0u;
 		auto it = queue.begin();
@@ -470,18 +493,29 @@ namespace uba
 
 	Scheduler::ProcessEntry* Scheduler::PeekFromQueue(ProcessQueue& queue)
 	{
+		SCOPED_FUTEX(queue.lock, l);
 		if (queue.empty())
 			return nullptr;
-		return &m_processEntries[*queue.begin()];
+		int idx = *queue.begin();
+		l.Leave();
+		return &m_processEntries[idx];
+	}
+
+	void Scheduler::EraseFromQueue(ProcessQueue& queue, u32 entryIndex)
+	{
+		SCOPED_FUTEX(queue.lock, l);
+		queue.erase(entryIndex);
 	}
 
 	void Scheduler::ClearQueue(ProcessQueue& queue)
 	{
+		SCOPED_FUTEX(queue.lock, l);
 		queue.clear();
 	}
 
 	u32 Scheduler::GetQueueCount(ProcessQueue& queue)
 	{
+		SCOPED_FUTEX_READ(queue.lock, l);
 		return u32(queue.size());
 	}
 
@@ -548,38 +582,64 @@ namespace uba
 		}
 	}
 
-	void Scheduler::UpdateDependentsNoLock(RunStatus newRunStatus, ProcessLink* firstDependent, bool hadCacheHit)
+	void Scheduler::UpdateDependents(RunStatus newRunStatus, ProcessLink* firstDependent, bool hadCacheHit)
 	{
 		bool shouldSkip = newRunStatus == RunStatus_Failed || newRunStatus == RunStatus_Skipped;
 		for (ProcessLink* it = firstDependent; it; it = it->next)
 		{
 			u32 dependentIndex = it->entryIndex;
+			bool specHitZero = false;
+
+			SCOPED_FUTEX_READ(m_processEntriesLock, lock);
 			auto& dependent = m_processEntries[dependentIndex];
 
-			// If completing dep never confirmed a cache hit, decrement the dependent's speculative count.
-			// If it did confirm a hit, UpdateSpeculativeDependentsOnCacheHit already decremented it.
-			if (m_enableSpeculativeCacheTest && !hadCacheHit && dependent.speculativeDependencyCount > 0)
+			if (shouldSkip)
+				std::atomic_ref<bool>(dependent.shouldSkip).store(true, std::memory_order_release);
+
+			// Speculative count: count may already be 0 (entry had no speculative deps, or
+			// they all already completed). CAS-decrement-if-positive avoids underflow.
+			if (m_enableSpeculativeCacheTest && !hadCacheHit)
 			{
-				if (--dependent.speculativeDependencyCount == 0
-					&& dependent.cacheStatus == CacheStatus_QueuedForTest
-					&& !dependent.shouldSkip && !shouldSkip)
+				std::atomic_ref<u32> specRef(dependent.speculativeDependencyCount);
+				u32 expected = specRef.load(std::memory_order_relaxed);
+				while (expected > 0)
 				{
-					AddToQueue(m_readyToTestCache, dependentIndex);
-					dependent.cacheStatus = CacheStatus_QueuedForTestSpeculative;
+					if (!specRef.compare_exchange_weak(expected, expected - 1, std::memory_order_acq_rel, std::memory_order_relaxed))
+						continue;
+					if (expected == 1)
+						specHitZero = true;
+					break;
+					// CAS failed; expected updated, retry.
 				}
 			}
 
-			if (--dependent.dependencyCount)
+			// Main count: state machine guarantees > 0 here (each dep's setup gave us a slot).
+			u32 oldCount = std::atomic_ref<u32>(dependent.dependencyCount).fetch_sub(1, std::memory_order_acq_rel);
+			bool mainHitZero = (oldCount == 1);
+				
+			if (!specHitZero && !mainHitZero)
+				continue; // common case: no transition.
+
+			// One or both counters hit zero — do the state transition under READ lock too. Atomicity for
+			// THIS dependent is provided by the state-machine guarantee that only one thread brought the
+			// counter to zero (the unique handler). Stats are atomic. AddToQueue uses per-queue lock.
+			// cacheStatus / runStatus are plain fields, but only this thread will mutate them at this
+			// state-machine point — other paths handle different states (Running, Testing, Downloading)
+			// and can't be concurrently mutating this dependent.
+			bool dependentShouldSkip = std::atomic_ref<bool>(dependent.shouldSkip).load(std::memory_order_acquire);
+
+			if (specHitZero && dependent.cacheStatus == CacheStatus_QueuedForTest && !dependentShouldSkip && !shouldSkip)
 			{
-				if (shouldSkip)
-					dependent.shouldSkip = true;
-				continue;
+				AddToQueue(m_readyToTestCache, dependentIndex);
+				dependent.cacheStatus = CacheStatus_QueuedForTestSpeculative;
 			}
+
+			if (!mainHitZero)
+				continue;
 
 			float weight = dependent.info ? dependent.info->weight : 0.0f;
 
-			// dependencyCount hit zero
-			if (!shouldSkip && !dependent.shouldSkip && newRunStatus == RunStatus_Success)
+			if (!shouldSkip && !dependentShouldSkip && newRunStatus == RunStatus_Success)
 			{
 				switch (dependent.cacheStatus)
 				{
@@ -602,33 +662,30 @@ namespace uba
 				continue;
 			}
 
-			// Dep failed/skipped, or this dependent itself should be skipped
+			// Dep failed/skipped, or this dependent itself should be skipped.
 			if (dependent.cacheStatus == CacheStatus_Testing
 				|| dependent.cacheStatus == CacheStatus_QueuedForDownload
 				|| dependent.cacheStatus == CacheStatus_Downloading)
 			{
-				// Worker in flight — signal it to skip on completion. left→none happens when worker finishes.
-				TransitionStats(dependent, StatsState_None, weight); // left → none (worker will handle skip)
-				dependent.shouldSkip = true;
+				TransitionStats(dependent, StatsState_None, weight); // worker will handle skip
+				std::atomic_ref<bool>(dependent.shouldSkip).store(true, std::memory_order_release);
 			}
 			else if (dependent.cacheStatus == CacheStatus_QueuedForTestSpeculative)
 			{
-				// In test queue but not yet started — remove and skip directly.
-				TransitionStats(dependent, StatsState_None, weight); // left → none
-				m_readyToTestCache.erase(dependentIndex);
+				TransitionStats(dependent, StatsState_None, weight);
+				EraseFromQueue(m_readyToTestCache, dependentIndex);
 				dependent.cacheStatus = CacheStatus_Failed;
 				AddToQueue(m_readyToSkip, dependentIndex);
 			}
 			else if (dependent.runStatus == RunStatus_QueuedForRun)
 			{
-				TransitionStats(dependent, StatsState_None, weight); // left → none
+				TransitionStats(dependent, StatsState_None, weight);
 				dependent.cacheStatus = CacheStatus_Failed;
 				AddToQueue(m_readyToSkip, dependentIndex);
 			}
 			else if (dependent.cacheStatus == CacheStatus_PendingCompletion)
 			{
-				// Speculatively downloaded but a dep failed — treat as skipped.
-				TransitionStats(dependent, StatsState_None, weight); // left → none
+				TransitionStats(dependent, StatsState_None, weight);
 				dependent.runStatus = RunStatus_Skipped;
 				AddToQueue(m_readyToSkip, dependentIndex);
 			}
@@ -639,18 +696,32 @@ namespace uba
 	{
 		// Called under m_processEntriesLock when an entry confirms a cache hit (-> QueuedForDownload).
 		// Decrements speculativeDependencyCount for each dependent; promotes to cache test when it hits zero.
+		// Caller holds m_processEntriesLock (write). Use atomic_ref on speculativeDependencyCount /
+		// shouldSkip for consistency with UpdateDependents — both touch these fields, and even
+		// though they're mutually exclusive via the lock, mixed atomic + plain access to the same
+		// memory is technically UB per the C++ standard.
 		for (ProcessLink* it = firstDependent; it; it = it->next)
 		{
 			u32 dependentIndex = it->entryIndex;
 			auto& dependent = m_processEntries[dependentIndex];
 			if (dependent.runStatus >= RunStatus_Success)
 				continue; // already terminal
-			if (dependent.speculativeDependencyCount == 0)
+
+			std::atomic_ref<u32> specRef(dependent.speculativeDependencyCount);
+			u32 expected = specRef.load(std::memory_order_relaxed);
+			if (expected == 0)
 				continue; // already at zero (already promoted, or never had speculative deps)
-			if (m_enableSpeculativeCacheTest
-				&& --dependent.speculativeDependencyCount == 0
-				&& dependent.cacheStatus == CacheStatus_QueuedForTest
-				&& !dependent.shouldSkip)
+
+			bool hitZero = false;
+			while (expected > 0)
+				if (specRef.compare_exchange_weak(expected, expected - 1, std::memory_order_acq_rel, std::memory_order_relaxed))
+				{
+					if (expected == 1)
+						hitZero = true;
+					break;
+				}
+
+			if (m_enableSpeculativeCacheTest && hitZero && dependent.cacheStatus == CacheStatus_QueuedForTest && !std::atomic_ref<bool>(dependent.shouldSkip).load(std::memory_order_acquire))
 			{
 				AddToQueue(m_readyToTestCache, dependentIndex);
 				dependent.cacheStatus = CacheStatus_QueuedForTestSpeculative;
@@ -758,11 +829,11 @@ namespace uba
 		if (m_cancelled)
 		{
 			entry.runStatus = RunStatus_Skipped;
-			UpdateDependentsNoLock(RunStatus_Skipped, firstDependent, false); // newly created entry, no cache hit yet
 			entry.firstDependent = nullptr;
 			auto pi = entry.info;
 			entry.info = nullptr;
 			lock.Leave();
+			UpdateDependents(RunStatus_Skipped, firstDependent, false); // walk outside lock; per-dep re-acquire
 			ProcessLink::DeleteAll(firstDependent);
 			SkipProcess(*pi);
 			delete pi;
@@ -780,9 +851,11 @@ namespace uba
 
 	void Scheduler::GetStats(u32& outQueued, u32& outActiveLocal, u32& outActiveRemote, u32& outFinished)
 	{
+		// Stats are atomic — slightly inconsistent snapshot acceptable for telemetry. Read lock
+		// kept for m_finishedProcesses / m_totalProcesses coherence with each other.
 		SCOPED_FUTEX_READ(m_processEntriesLock, lock);
-		outActiveLocal  = m_stats.runningLocalCount;
-		outActiveRemote = m_stats.runningRemoteCount + m_stats.runningRemoteCrossArchCount + m_stats.runningRemoteCrossPlatformCount + m_stats.runningRemoteCrossArchAndPlatformCount;
+		outActiveLocal  = AtomicStatsLoad(m_stats.runningLocalCount);
+		outActiveRemote = AtomicStatsLoad(m_stats.runningRemoteCount) + AtomicStatsLoad(m_stats.runningRemoteCrossArchCount) + AtomicStatsLoad(m_stats.runningRemoteCrossPlatformCount) + AtomicStatsLoad(m_stats.runningRemoteCrossArchAndPlatformCount);
 		outFinished     = m_finishedProcesses;
 		outQueued       = m_totalProcesses - outFinished - outActiveLocal - outActiveRemote;
 	}
@@ -832,9 +905,15 @@ namespace uba
 		m_processFinished = processFinished;
 	}
 
+	void Scheduler::SetPredictedMemoryCallback(const Function<u64(void* userData)>& predictedMemory)
+	{
+		m_predictedMemoryFunc = predictedMemory;
+	}
+
 	void Scheduler::GetStats(SchedulerStats& outStats)
 	{
-		SCOPED_FUTEX_READ(m_processEntriesLock, lock);
+		// Stats fields are atomically updated; struct copy gives a per-field-atomic snapshot
+		// (fields may be slightly inconsistent across each other — acceptable for telemetry).
 		outStats = m_stats;
 	}
 
@@ -842,9 +921,9 @@ namespace uba
 	{
 		if (m_session.IsRemoteExecutionDisabled())
 			return 0;
-		SCOPED_FUTEX_READ(m_processEntriesLock, lock);
-		return	m_stats.activeRemoteCount + m_stats.activeRemoteCrossArchCount + m_stats.activeRemoteCrossPlatformCount + m_stats.activeRemoteCrossArchAndPlatformCount +
-				m_stats.readyRemoteCount + m_stats.readyRemoteCrossArchCount + m_stats.readyRemoteCrossPlatformCount + m_stats.readyRemoteCrossArchAndPlatformCount;
+		// Stats are atomic — no lock needed.
+		return	AtomicStatsLoad(m_stats.activeRemoteCount) + AtomicStatsLoad(m_stats.activeRemoteCrossArchCount) + AtomicStatsLoad(m_stats.activeRemoteCrossPlatformCount) + AtomicStatsLoad(m_stats.activeRemoteCrossArchAndPlatformCount) +
+				AtomicStatsLoad(m_stats.readyRemoteCount)  + AtomicStatsLoad(m_stats.readyRemoteCrossArchCount)  + AtomicStatsLoad(m_stats.readyRemoteCrossPlatformCount)  + AtomicStatsLoad(m_stats.readyRemoteCrossArchAndPlatformCount);
 	}
 
 	void Scheduler::GetProcessWeightThatCanRunRemotelyNow(float& outTotal, float& outCrossArchitecture, float& outCrossPlatform)
@@ -854,11 +933,11 @@ namespace uba
 		outCrossPlatform = 0;
 		if (m_session.IsRemoteExecutionDisabled())
 			return;
-		SCOPED_FUTEX_READ(m_processEntriesLock, lock);
-		float archAndPlatformWeight = m_stats.activeRemoteCrossArchAndPlatformWeight + m_stats.readyRemoteCrossArchAndPlatformWeight;
-		outCrossArchitecture = m_stats.activeRemoteCrossArchWeight + m_stats.readyRemoteCrossArchWeight;
-		outCrossPlatform     = m_stats.activeRemoteCrossPlatformWeight + m_stats.readyRemoteCrossPlatformWeight;
-		outTotal             = m_stats.activeRemoteWeight + m_stats.readyRemoteWeight + outCrossArchitecture + outCrossPlatform
+		// Stats are atomic — no lock needed.
+		float archAndPlatformWeight = AtomicStatsLoad(m_stats.activeRemoteCrossArchAndPlatformWeight) + AtomicStatsLoad(m_stats.readyRemoteCrossArchAndPlatformWeight);
+		outCrossArchitecture = AtomicStatsLoad(m_stats.activeRemoteCrossArchWeight)     + AtomicStatsLoad(m_stats.readyRemoteCrossArchWeight);
+		outCrossPlatform     = AtomicStatsLoad(m_stats.activeRemoteCrossPlatformWeight) + AtomicStatsLoad(m_stats.readyRemoteCrossPlatformWeight);
+		outTotal             = AtomicStatsLoad(m_stats.activeRemoteWeight) + AtomicStatsLoad(m_stats.readyRemoteWeight) + outCrossArchitecture + outCrossPlatform
 		                     + archAndPlatformWeight;
 		outCrossArchitecture += archAndPlatformWeight;
 		outCrossPlatform     += archAndPlatformWeight;
@@ -893,7 +972,8 @@ namespace uba
 			if (!m_updateThreadWakeup.IsSet())
 				break;
 
-			m_session.FlushDeadProcesses();
+			m_session.FlushDeadProcesses(true);
+			m_session.UpdateDirTableSnapshot(false);
 
 			while (DrainCompleteFromCache())
 				;
@@ -906,14 +986,12 @@ namespace uba
 
 			if (m_traceDetails)
 			{
-				SchedulerStats stats;
-				{
-					SCOPED_FUTEX_READ(m_processEntriesLock, lock)
-					stats = m_stats;
-					#define UBA_SCHEDULER_PROCESS_QUEUE(queue) u32 queue##LenNew = u32(m_readyTo##queue.size()); queuesChanged |= queue##LenNew != queue##Len; queue##Len = queue##LenNew;
-					UBA_SCHEDULER_PROCESS_QUEUES
-					#undef UBA_SCHEDULER_PROCESS_QUEUE
-				}
+				// Telemetry — per-field atomic loads of stats accept slight inconsistency across fields.
+				// Queue sizes use the per-queue lock via GetQueueCount.
+				SchedulerStats stats = m_stats; // struct copy; fields atomically updated by writers (relaxed)
+				#define UBA_SCHEDULER_PROCESS_QUEUE(queue) u32 queue##LenNew = GetQueueCount(m_readyTo##queue); queuesChanged |= queue##LenNew != queue##Len; queue##Len = queue##LenNew;
+				UBA_SCHEDULER_PROCESS_QUEUES
+				#undef UBA_SCHEDULER_PROCESS_QUEUE
 				StringBuffer<> temp;
 				if (queuesChanged)
 				{
@@ -1048,8 +1126,8 @@ namespace uba
 			FinishProcess(ph);
 
 			entry.firstDependent = nullptr;
-			UpdateDependentsNoLock(RunStatus_Skipped, firstDependent, false); // running process never confirmed a cache hit
 			lock.Leave();
+			UpdateDependents(RunStatus_Skipped, firstDependent, false); // walk outside lock; per-dep re-acquire
 			ProcessLink::DeleteAll(firstDependent);
 		}
 
@@ -1064,14 +1142,12 @@ namespace uba
 		UBA_ASSERTF((entry.cacheStatus == CacheStatus_Testing || entry.cacheStatus == CacheStatus_Downloading) && entry.runStatus == RunStatus_QueuedForRun, TC("Unexpected entry state. Run: %u Cache: %u"), u32(entry.runStatus), u32(entry.cacheStatus));
 
 		if (entry.cacheStatus == CacheStatus_Downloading)
-			--m_stats.activeCacheDownloads;
+			AtomicStatsAdd(m_stats.activeCacheDownloads, -1);
 
-		--m_stats.activeCacheQueries;
+		AtomicStatsAdd(m_stats.activeCacheQueries, -1);
 
-		// Record whether the hit was previously confirmed (Downloading) before overwriting cacheStatus.
-		// If it was Testing→Failed the hit was never confirmed; speculative counts must be decremented.
-		// If it was Downloading→Failed the hit was confirmed; UpdateSpeculativeDependentsOnCacheHit
-		// already ran so we must not double-decrement.
+		// Capture before overwrite: Testing->Failed = unconfirmed (must decrement speculative);
+		// Downloading→Failed = confirmed (UpdateSpeculativeDependentsOnCacheHit already ran).
 		bool hadCacheHit = (entry.cacheStatus == CacheStatus_Downloading);
 
 		entry.cacheStatus = CacheStatus_Failed;
@@ -1084,8 +1160,8 @@ namespace uba
 			entry.info = nullptr;
 			ProcessLink* firstDependent = entry.firstDependent;
 			entry.firstDependent = nullptr;
-			UpdateDependentsNoLock(RunStatus_Skipped, firstDependent, hadCacheHit);
 			lock.Leave();
+			UpdateDependents(RunStatus_Skipped, firstDependent, hadCacheHit); // walk outside lock; per-dep re-acquire
 			ProcessLink::DeleteAll(firstDependent);
 			SkipProcess(*pi);
 			delete pi;
@@ -1095,7 +1171,7 @@ namespace uba
 		UBA_ASSERT(entry.runStatus == RunStatus_QueuedForRun);
 
 		// Only add to run queue if all dependencies have completed.
-		// With speculative cache testing, dependencyCount can be > 0 here; UpdateDependentsNoLock
+		// With speculative cache testing, dependencyCount can be > 0 here; UpdateDependents
 		// will promote to the run queue when the last dep completes (cacheStatus == Failed case).
 		if (entry.dependencyCount == 0)
 		{
@@ -1116,14 +1192,12 @@ namespace uba
 			return;
 		if (m_session.IsRemoteExecutionDisabled())
 			return;
-		u32 count;
-		{
-			SCOPED_FUTEX_READ(m_processEntriesLock, lock);
-			count =	m_stats.activeRemoteCount    + m_stats.readyRemoteCount    + m_stats.pendingRemoteCount +
-					m_stats.activeRemoteCrossArchCount + m_stats.readyRemoteCrossArchCount + m_stats.pendingRemoteCrossArchCount +
-					m_stats.activeRemoteCrossPlatformCount + m_stats.readyRemoteCrossPlatformCount + m_stats.pendingRemoteCrossPlatformCount +
-					m_stats.activeRemoteCrossArchAndPlatformCount + m_stats.readyRemoteCrossArchAndPlatformCount + m_stats.pendingRemoteCrossArchAndPlatformCount;
-		}
+		// Stats are atomic — no lock needed.
+		u32 count =
+				AtomicStatsLoad(m_stats.activeRemoteCount)                        + AtomicStatsLoad(m_stats.readyRemoteCount)                        + AtomicStatsLoad(m_stats.pendingRemoteCount) +
+				AtomicStatsLoad(m_stats.activeRemoteCrossArchCount)               + AtomicStatsLoad(m_stats.readyRemoteCrossArchCount)               + AtomicStatsLoad(m_stats.pendingRemoteCrossArchCount) +
+				AtomicStatsLoad(m_stats.activeRemoteCrossPlatformCount)           + AtomicStatsLoad(m_stats.readyRemoteCrossPlatformCount)           + AtomicStatsLoad(m_stats.pendingRemoteCrossPlatformCount) +
+				AtomicStatsLoad(m_stats.activeRemoteCrossArchAndPlatformCount)    + AtomicStatsLoad(m_stats.readyRemoteCrossArchAndPlatformCount)    + AtomicStatsLoad(m_stats.pendingRemoteCrossArchAndPlatformCount);
 		if (count < m_maxLocalProcessors)
 			m_session.DisableRemoteExecution();
 		else
@@ -1244,9 +1318,10 @@ namespace uba
 			}, TC("UbaScheRemFin"));
 	}
 
-	u32 Scheduler::PopProcessNoLock(bool isLocal, bool isCrossArchitecture, bool isCrossPlatform, RunStatus& outPrevStatus, bool forReuse, bool& outShouldSleep)
+	u32 Scheduler::PopProcessNoLock(bool isLocal, bool isCrossArchitecture, bool isCrossPlatform, RunStatus& outPrevStatus, bool forReuse, bool& outShouldSleep, ProcessLink*& outSkipFirstDependent)
 	{
 		outShouldSleep = false;
+		outSkipFirstDependent = nullptr;
 
 		u32 skipEntry = PopFromQueue(m_readyToSkip);
 		if (skipEntry != ~0u)
@@ -1254,8 +1329,8 @@ namespace uba
 			auto& entry = m_processEntries[skipEntry];
 			outPrevStatus = entry.runStatus;
 			entry.runStatus = RunStatus_Skipped;
-			UpdateDependentsNoLock(RunStatus_Skipped, entry.firstDependent, false);
-			ProcessLink::DeleteAll(entry.firstDependent);
+			// Detach chain; caller walks it (and deletes) AFTER releasing m_processEntriesLock.
+			outSkipFirstDependent = entry.firstDependent;
 			entry.firstDependent = nullptr;
 			return skipEntry;
 		}
@@ -1306,35 +1381,71 @@ namespace uba
 		if (!m_maxLocalProcessors)
 			return ~0u;
 
-		auto getEntry = [&](float weightLeft)
+		// A candidate is only runnable if both its weight fits in the remaining budget and, when throttling,
+		// its predicted memory usage keeps us under the memory threshold.
+		auto getEntry = [&](float weightLeft, bool applyThrottle, bool& outMemoryBlocked)
 			{
+				outMemoryBlocked = false;
+				auto canRun = [&](ProcessEntry* entry)
+					{
+						if (entry->info->weight > weightLeft)
+							return false;
+
+						UpdatePredictedMemoryUsage(*entry->info);
+
+						u64 predictedMemoryUsage = entry->info->predictedMemoryUsage;
+						if (IsWindows && m_memWatchdog && entry->info->memoryGroupId)
+						{
+							SCOPED_FUTEX_READ(m_memGroupLookupLock, statsLock);
+							auto findIt = m_memGroupLookup.find(entry->info->memoryGroupId);
+							if (findIt != m_memGroupLookup.end())
+								predictedMemoryUsage = Max(predictedMemoryUsage, findIt->second.average);
+							else if (auto dbIt = m_memGroupDb.find(entry->info->memoryGroupId); dbIt != m_memGroupDb.end())
+								predictedMemoryUsage = Max(predictedMemoryUsage, dbIt->second.average);
+						}
+
+						if (applyThrottle && !LocalProcessMemoryOkToSpawn(AtomicStatsLoad(m_stats.runningLocalCount), predictedMemoryUsage))
+						{
+							outMemoryBlocked = true;
+							return false;
+						}
+						return true;
+					};
+
 				if (ProcessEntry* entry = PeekFromQueue(m_readyToRunLocal)) // Check local only first
-					if (entry->info->weight <= weightLeft)
+					if (canRun(entry))
 						return PopFromQueue(m_readyToRunLocal);
 				if (!m_forceRemote || (!m_hadMatchingSystemRequest && m_hadCrossSystemRequest)) // If force remote but we've had cross system requests we let local machine pop non-cross system queue
 					if (ProcessEntry* entry = PeekFromQueue(m_readyToRunRemote))
-						if (entry->info->weight <= weightLeft)
+						if (canRun(entry))
 							return PopFromQueue(m_readyToRunRemote);
 				if (m_forceRemote && (m_hadMatchingSystemRequest || m_hadCrossSystemRequest))
 					return ~0u;
 				if (ProcessEntry* entry = PeekFromQueue(m_readyToRunCrossArchitecture))
-					if (entry->info->weight <= weightLeft)
+					if (canRun(entry))
 						return PopFromQueue(m_readyToRunCrossArchitecture);
 				if (ProcessEntry* entry = PeekFromQueue(m_readyToRunCrossPlatform))
-					if (entry->info->weight <= weightLeft)
+					if (canRun(entry))
 						return PopFromQueue(m_readyToRunCrossPlatform);
 				if (ProcessEntry* entry = PeekFromQueue(m_readyToRunCrossArchAndPlatform))
-					if (entry->info->weight <= weightLeft)
+					if (canRun(entry))
 						return PopFromQueue(m_readyToRunCrossArchAndPlatform);
 				return ~0u;
 			};
 
 		if (forReuse)
-			return returnEntry(getEntry(100000.0f)); // Don't care about max weight
+		{
+			bool memoryBlocked;
+			return returnEntry(getEntry(100000.0f, false, memoryBlocked)); // Don't care about max weight or memory
+		}
 
 		float activeWeight = m_activeLocalProcessWeight;
 		float maxWeight = float(m_maxLocalProcessors) + 0.9f;
-		if (activeWeight > 1.0f && (activeWeight >= maxWeight || !LocalProcessOkToSpawn(m_stats.runningLocalCount)))
+
+		// Only start throttling once we already have one process running.
+		// Below that we always allow a process to run so the build keeps making progress.
+		bool applyThrottle = activeWeight > 0.0f;
+		if (applyThrottle && activeWeight >= maxWeight)
 			return ~0u;
 		if (activeWeight == 0)
 			maxWeight = 100000.0f; // If we are not running anything we must pick up the last process regardless of weight
@@ -1348,7 +1459,13 @@ namespace uba
 			return ~0u;
 		}
 
-		u32 entry = getEntry(maxWeight - activeWeight);
+		bool memoryBlocked = false;
+		u32 entry = getEntry(maxWeight - activeWeight, applyThrottle, memoryBlocked);
+
+		// Update the spawn-delay throttle once, after all queues were considered. We only delay if a candidate could have
+		// run but was held back by memory, and we didn't end up picking anything else.
+		SetMemDelaySpawning(entry == ~0u && memoryBlocked);
+
 		if (entry != ~0u)
 			m_activeLocalProcessWeight += m_processEntries[entry].info->weight;
 		return returnEntry(entry);
@@ -1389,10 +1506,7 @@ namespace uba
 		UBA_ASSERT(exitedResponse == ProcessExitedResponse_None);
 
 		if (!m_cancelled)
-		{
-			SCOPED_FUTEX(m_processEntriesLock, lock);
-			UpdateDependentsNoLock(RunStatus_Success, firstDependent, true); // hadCacheHit=true
-		}
+			UpdateDependents(RunStatus_Success, firstDependent, true); // hadCacheHit=true; per-dep re-acquire
 
 		ProcessLink::DeleteAll(firstDependent);
 		m_updateThreadWakeup.Set();
@@ -1413,15 +1527,15 @@ namespace uba
 	bool Scheduler::RunCacheQuery()
 	{
 		SCOPED_FUTEX(m_processEntriesLock, lock);
-		
-		if (m_stats.activeCacheQueries >= m_maxParallelCacheQueries)
+
+		if (AtomicStatsLoad(m_stats.activeCacheQueries) >= m_maxParallelCacheQueries)
 			return false;
 
 		u32 entryToProcess = ~0u;
 
 		// Some hard coded constants here.
 		// We want to some downloading while testing ahead.. so we always try to use half of the slots for downloading
-		if (m_stats.activeCacheDownloads < m_maxParallelCacheQueries/2)
+		if (AtomicStatsLoad(m_stats.activeCacheDownloads) < m_maxParallelCacheQueries/2)
 			entryToProcess = PopFromQueue(m_readyToDownloadCache);
 
 		if (entryToProcess == ~0u)
@@ -1431,7 +1545,7 @@ namespace uba
 			{
 				// We always reserve two entries in the worker for testing when speculative testing is enabled. Because sometimes there are bottlenecks where testing will happen sequentially
 				// and if we don't reserve these slots we might catch up with testing which we don't want in order to keep bandwidth maxed out
-				if (m_enableSpeculativeCacheTest && m_stats.activeCacheDownloads >= m_maxParallelCacheQueries - 2)
+				if (m_enableSpeculativeCacheTest && AtomicStatsLoad(m_stats.activeCacheDownloads) >= m_maxParallelCacheQueries - 2)
 					return false;
 				entryToProcess = PopFromQueue(m_readyToDownloadCache);
 			}
@@ -1445,14 +1559,14 @@ namespace uba
 		if (entry.cacheStatus == CacheStatus_QueuedForTest || entry.cacheStatus == CacheStatus_QueuedForTestSpeculative)
 		{
 			entry.cacheStatus = CacheStatus_Testing;
-			++m_stats.activeCacheQueries;
+			AtomicStatsAdd(m_stats.activeCacheQueries, 1);
 			lock.Leave();
 
 			m_cacheWorkManager->AddWork([this, info, entryToProcess](const WorkContext&)
 				{
 					ProcessStartInfo2& si = *info;
 
-					MessagePriority priority = m_stats.activeCacheDownloads != 0 ? HasPriority : NormalPriority;
+					MessagePriority priority = AtomicStatsLoad(m_stats.activeCacheDownloads) != 0 ? HasPriority : NormalPriority;
 					auto cacheInfo = new CacheFetchInfo(si, m_session, si.rootsHandle, priority);
 
 					for (auto cacheClient : m_cacheClients)
@@ -1470,7 +1584,7 @@ namespace uba
 						auto& hitEntry = m_processEntries[entryToProcess];
 						hitEntry.cacheStatus = CacheStatus_QueuedForDownload;
 						AddToQueue(m_readyToDownloadCache, entryToProcess);
-						--m_stats.activeCacheQueries;
+						AtomicStatsAdd(m_stats.activeCacheQueries, -1);
 						// Register A's expected output CAS keys so speculative dependents
 						// see them instead of stale on-disk values during their cache test.
 						if (m_enableSpeculativeCacheTest)
@@ -1493,8 +1607,8 @@ namespace uba
 		else if (entry.cacheStatus == CacheStatus_QueuedForDownload)
 		{
 			entry.cacheStatus = CacheStatus_Downloading;
-			++m_stats.activeCacheQueries;
-			++m_stats.activeCacheDownloads;
+			AtomicStatsAdd(m_stats.activeCacheQueries, 1);
+			AtomicStatsAdd(m_stats.activeCacheDownloads, 1);
 			lock.Leave();
 
 			m_cacheWorkManager->AddWork([this, info, entryToProcess](const WorkContext&)
@@ -1512,20 +1626,20 @@ namespace uba
 						SCOPED_FUTEX(m_processEntriesLock, lock);
 						auto& entry = m_processEntries[entryToProcess];
 
-						--m_stats.activeCacheDownloads;
+						AtomicStatsAdd(m_stats.activeCacheDownloads, -1);
 
 						if (m_cancelled || entry.shouldSkip)
 						{
 							// Build is being cancelled or a dep failed; skip the process.
-							--m_stats.activeCacheQueries;
+							AtomicStatsAdd(m_stats.activeCacheQueries, -1);
 							entry.cacheStatus = CacheStatus_Success;
 							entry.runStatus = RunStatus_Skipped;
 							ProcessLink* firstDependent = entry.firstDependent;
 							entry.firstDependent = nullptr;
 							TransitionStats(entry, StatsState_None, entry.info->weight);
 							entry.info = nullptr;
-							UpdateDependentsNoLock(RunStatus_Skipped, firstDependent, true);
 							lock.Leave();
+							UpdateDependents(RunStatus_Skipped, firstDependent, true); // walk outside lock; per-dep re-acquire
 							ProcessLink::DeleteAll(firstDependent);
 							SkipProcess(*info);
 							delete cacheInfo;
@@ -1540,7 +1654,7 @@ namespace uba
 							// Speculative path: dependencies are still in flight.
 							// Park cacheInfo (which holds the log lines) in info; DrainCompleteFromCache
 							// will create the CachedProcess and clean up when the last dep finishes.
-							--m_stats.activeCacheQueries;
+							AtomicStatsAdd(m_stats.activeCacheQueries, -1);
 							entry.cacheStatus = CacheStatus_PendingCompletion;
 							lock.Leave();
 							m_updateThreadWakeup.Set();
@@ -1601,7 +1715,8 @@ namespace uba
 					m_hadMatchingSystemRequest = true;
 			}
 			bool shouldSleep;
-			u32 indexToRun = PopProcessNoLock(isLocal, isCrossArchitecture, isCrossPlatform, prevStatus, false, shouldSleep);
+			ProcessLink* skipFirstDependent = nullptr;
+			u32 indexToRun = PopProcessNoLock(isLocal, isCrossArchitecture, isCrossPlatform, prevStatus, false, shouldSleep, skipFirstDependent);
 			if (indexToRun == ~0u)
 			{
 				lock.Leave();
@@ -1642,6 +1757,13 @@ namespace uba
 			}
 			lock.Leave();
 
+			// If we popped a skip-entry, walk its dependents OUTSIDE the lock now.
+			if (skipFirstDependent)
+			{
+				UpdateDependents(RunStatus_Skipped, skipFirstDependent, false);
+				ProcessLink::DeleteAll(skipFirstDependent);
+			}
+
 			if (wasSkipped || m_cancelled)
 			{
 				SkipProcess(*info);
@@ -1668,6 +1790,18 @@ namespace uba
 				};
 			UBA_ASSERT(si.rules);
 
+			if (info->skipAsSuccessWhenScheduled)
+			{
+				m_session.GetWorkManager().AddWork([si](const WorkContext& context)
+				{
+					ProcessHandle ph(new SkippedProcess(si, 0));
+					ProcessExitedResponse exitedResponse = ProcessExitedResponse_None;
+					if (auto func = si.exitedFunc)
+						func(si.userData, ph, exitedResponse);
+				}, 1, TC("Skip"), ColorWork);
+				return true;
+			}
+
 			if (isLocal)
 				m_session.RunProcess(si, true, canDetour);
 			else
@@ -1684,13 +1818,10 @@ namespace uba
 	{
 		if (m_maxRacingWeight == 0)
 			return false;
-		u32 runningLocalCount;
-		{
-			SCOPED_FUTEX_READ(m_processEntriesLock, lock);
-			if (!m_stats.runningRemoteCount && !m_stats.runningRemoteCrossArchCount && !m_stats.runningRemoteCrossPlatformCount && !m_stats.runningRemoteCrossArchAndPlatformCount)
-				return false;
-			runningLocalCount = m_stats.runningLocalCount;
-		}
+		// Stats are atomic — no lock needed.
+		if (!AtomicStatsLoad(m_stats.runningRemoteCount) && !AtomicStatsLoad(m_stats.runningRemoteCrossArchCount) && !AtomicStatsLoad(m_stats.runningRemoteCrossPlatformCount) && !AtomicStatsLoad(m_stats.runningRemoteCrossArchAndPlatformCount))
+			return false;
+		u32 runningLocalCount = AtomicStatsLoad(m_stats.runningLocalCount);
 
 		float totalWeight = m_activeLocalProcessWeight + m_activeRacingProcessWeight;
 		if (totalWeight >= m_maxRacingWeight)
@@ -1782,8 +1913,9 @@ namespace uba
 		{
 			bool shouldSleep;
 			RunStatus prevStatus;
+			ProcessLink* skipFirstDependent = nullptr;
 			SCOPED_FUTEX(m_processEntriesLock, lock);
-			u32 indexToRun = PopProcessNoLock(isLocal, false, false, prevStatus, forReuse, shouldSleep);
+			u32 indexToRun = PopProcessNoLock(isLocal, false, false, prevStatus, forReuse, shouldSleep, skipFirstDependent);
 			if (indexToRun == ~0u)
 			{
 				u64 usedTimeMs = TimeToMs(GetTime() - startTime);
@@ -1818,6 +1950,13 @@ namespace uba
 			}
 			lock.Leave();
 
+			// If we popped a skip-entry, walk its dependents OUTSIDE the lock now.
+			if (skipFirstDependent)
+			{
+				UpdateDependents(RunStatus_Skipped, skipFirstDependent, false);
+				ProcessLink::DeleteAll(skipFirstDependent);
+			}
+
 			if (wasSkipped)
 			{
 				SkipProcess(*newInfo);
@@ -1847,7 +1986,8 @@ namespace uba
 				DirectoryTableOverlay overlay;
 				overlay.committed = u32(outNextProcess.overlayFiles.size());
 				overlay.memory = outNextProcess.overlayFiles.data();
-				m_session.PopulateOverlayFiles(overlay, si.overlayFilesStr);
+				if (!m_session.PopulateOverlayFiles(overlay, si.overlayFilesStr))
+					m_session.GetLogger().Error(TC("Failed to populate overlay for next process (%s) — overlay files: %s"), si.GetDescription(), si.overlayFilesStr.c_str());
 				outNextProcess.overlayFiles.resize(overlay.size);
 			}
 
@@ -1884,53 +2024,64 @@ namespace uba
 
 		bool isDone = exitedResponse == ProcessExitedResponse_None;
 
-		SCOPED_FUTEX(m_processEntriesLock, lock);
-		u32 entryIndex = info.processIndex;
-		auto& entry = m_processEntries[entryIndex];
-		ProcessLink* firstDependent = entry.firstDependent;
-		if (isDone)
+		// Capture under lock; call UpdateDependents on these AFTER lock.Leave so the long
+		// per-dependent walk doesn't hold this lock — the bulk of scheduler contention.
+		ProcessLink* firstDependent = nullptr;
+		RunStatus depRunStatus = RunStatus_QueuedForRun;
+		bool depHadCacheHit = false;
+
 		{
-			// hadCacheHit: if cacheStatus is Downloading or beyond, the hit was already confirmed and
-			// UpdateSpeculativeDependentsOnCacheHit already fired — don't double-decrement.
-			bool hadCacheHit = (entry.cacheStatus >= CacheStatus_QueuedForDownload);
-			entry.runStatus = exitCode == 0 ? RunStatus_Success : RunStatus_Failed;
-			entry.firstDependent = nullptr;
-			if (!fromCache)
+			SCOPED_FUTEX(m_processEntriesLock, lock);
+			u32 entryIndex = info.processIndex;
+			auto& entry = m_processEntries[entryIndex];
+			if (isDone)
+			{
+				// hadCacheHit: if cacheStatus is Downloading or beyond, the hit was already confirmed and
+				// UpdateSpeculativeDependentsOnCacheHit already fired — don't double-decrement.
+				depHadCacheHit = (entry.cacheStatus >= CacheStatus_QueuedForDownload);
+				entry.runStatus = exitCode == 0 ? RunStatus_Success : RunStatus_Failed;
+				firstDependent = entry.firstDependent;
+				entry.firstDependent = nullptr;
+				depRunStatus = entry.runStatus;
+				if (!fromCache)
+					StatsRunning(m_stats, info.runningCategory, -1, si->weight);
+				TransitionStats(entry, StatsState_None, si->weight);
+				entry.info = nullptr;
+			}
+			else
+			{
+				UBA_ASSERT(!fromCache);
+				UBA_ASSERT(entry.cacheStatus == CacheStatus_Failed);
+
+				entry.canDetour = exitedResponse != ProcessExitedResponse_RerunNative;
+				entry.runStatus = RunStatus_QueuedForRun;
+				AddToQueue(GetReadyToRunQueue(entry), entryIndex);
 				StatsRunning(m_stats, info.runningCategory, -1, si->weight);
-			TransitionStats(entry, StatsState_None, si->weight);
-			entry.info = nullptr;
-			UpdateDependentsNoLock(entry.runStatus, firstDependent, hadCacheHit);
-		}
-		else
-		{
-			UBA_ASSERT(!fromCache);
-			UBA_ASSERT(entry.cacheStatus == CacheStatus_Failed);
-
-			entry.canDetour = exitedResponse != ProcessExitedResponse_RerunNative;
-			entry.runStatus = RunStatus_QueuedForRun;
-			AddToQueue(GetReadyToRunQueue(entry), entryIndex);
-			StatsRunning(m_stats, info.runningCategory, -1, si->weight);
-			TransitionStats(entry, StatsState_None, si->weight);  // Active → None (old category)
-			entry.category = Category_Local;               // now can only run locally
-			TransitionStats(entry, StatsState_Ready, si->weight); // None → Queued (new category)
-		}
-
-		if (info.runningCategory == Category_Local)
-		{
-			if (fromCache)
-			{
-				UBA_ASSERT(isDone);
-				entry.cacheStatus = CacheStatus_Success;
-				--m_stats.activeCacheQueries;
+				TransitionStats(entry, StatsState_None, si->weight);  // Active → None (old category)
+				entry.category = Category_Local;               // now can only run locally
+				TransitionStats(entry, StatsState_Ready, si->weight); // None → Queued (new category)
 			}
-			else if (!forReuse)
-			{
-				m_activeLocalProcessWeight -= info.weight;
-				info.weight = 0;
-			}
-		}
 
-		lock.Leave(); // entry reference can be bad after this since it can realloc
+			if (info.runningCategory == Category_Local)
+			{
+				if (fromCache)
+				{
+					UBA_ASSERT(isDone);
+					entry.cacheStatus = CacheStatus_Success;
+					AtomicStatsAdd(m_stats.activeCacheQueries, -1);
+				}
+				else if (!forReuse)
+				{
+					m_activeLocalProcessWeight -= info.weight;
+					info.weight = 0;
+				}
+			}
+		} // lock released — entry reference is invalid after this since vector can realloc
+
+		// Walk dependents OUTSIDE the lock. Per-dep re-acquire keeps each transition atomic
+		// while letting other threads make progress between dependents.
+		if (firstDependent)
+			UpdateDependents(depRunStatus, firstDependent, depHadCacheHit);
 
 		m_updateThreadWakeup.Set();
 
@@ -1976,7 +2127,7 @@ namespace uba
 
 	void Scheduler::SkipProcess(ProcessStartInfo2& info)
 	{
-		ProcessHandle ph(new SkippedProcess(info));
+		ProcessHandle ph(new SkippedProcess(info, ProcessCancelExitCode));
 		ProcessExitedResponse exitedResponse = ProcessExitedResponse_None;
 		if (auto func = info.exitedFunc)
 			func(info.userData, ph, exitedResponse);
@@ -1999,11 +2150,11 @@ namespace uba
 
 	#define UBA_STATS_SWITCH(field) \
 		switch (cat) { \
-		case Category_Local:                      s.field##LocalCount += u32(d); s.field##LocalWeight += w; return; \
-		case Category_Remote:                     s.field##RemoteCount += u32(d); s.field##RemoteWeight += w; return; \
-		case Category_RemoteCrossArch:            s.field##RemoteCrossArchCount += u32(d); s.field##RemoteCrossArchWeight += w; return; \
-		case Category_RemoteCrossPlatform:        s.field##RemoteCrossPlatformCount += u32(d); s.field##RemoteCrossPlatformWeight += w; return; \
-		case Category_RemoteCrossArchAndPlatform: s.field##RemoteCrossArchAndPlatformCount += u32(d); s.field##RemoteCrossArchAndPlatformWeight += w; return; \
+		case Category_Local:                      AtomicStatsAdd(s.field##LocalCount, d);                       AtomicStatsAdd(s.field##LocalWeight, w);                       return; \
+		case Category_Remote:                     AtomicStatsAdd(s.field##RemoteCount, d);                      AtomicStatsAdd(s.field##RemoteWeight, w);                      return; \
+		case Category_RemoteCrossArch:            AtomicStatsAdd(s.field##RemoteCrossArchCount, d);             AtomicStatsAdd(s.field##RemoteCrossArchWeight, w);             return; \
+		case Category_RemoteCrossPlatform:        AtomicStatsAdd(s.field##RemoteCrossPlatformCount, d);         AtomicStatsAdd(s.field##RemoteCrossPlatformWeight, w);         return; \
+		case Category_RemoteCrossArchAndPlatform: AtomicStatsAdd(s.field##RemoteCrossArchAndPlatformCount, d);  AtomicStatsAdd(s.field##RemoteCrossArchAndPlatformWeight, w);  return; \
 		default: return; }
 
 	void Scheduler::StatsActive(SchedulerStats& s, Category cat, int d, float w) { UBA_STATS_SWITCH(active)   }
@@ -2231,33 +2382,64 @@ namespace uba
 				stats.historyCounter = 1;
 			}
 		}
+
+		// Use the predicted memory as a baseline floor so it's reflected in m_memEstimatedUsage immediately.
+		// Overwrite (don't Max) so a one-off high estimate can't permanently poison the persisted DB; a later
+		// lower estimate lowers the floor and lets the rolling average converge back down.
+		if (info.predictedMemoryUsage > 0)
+		{
+			stats.baseline = info.predictedMemoryUsage;
+			if (stats.average < stats.baseline)
+				stats.average = stats.baseline;
+		}
+
 		m_memEstimatedUsage += stats.average;
 		++stats.activeProcessCount;
 	}
 
-	bool Scheduler::LocalProcessOkToSpawn(u32 runningLocalCount)
+	void Scheduler::UpdatePredictedMemoryUsage(ProcessStartInfo2& info)
+	{
+		if (info.hasUpdatedPredictedMemoryUsage)
+			return;
+
+		// Prefer the callback so callers that don't know the estimate at enqueue time can supply it lazily.
+		if (m_predictedMemoryFunc)
+			if (u64 predicted = m_predictedMemoryFunc(info.userData))
+				info.predictedMemoryUsage = predicted;
+
+		info.hasUpdatedPredictedMemoryUsage = true;
+	}
+
+	bool Scheduler::LocalProcessMemoryOkToSpawn(u32 runningLocalCount, u64 predictedMemoryUsage)
 	{
 		if (!m_memWaitThreshold)
 			return true;
 
-		if (m_memEstimatedUsage < m_memWaitThreshold && !m_lastKillTime)
-		{
-			if (m_memDelaySpawning)
-			{
-				m_session.GetTrace().SchedulerUpdate(false);
-				m_memDelaySpawning = false;
-			}
+		u64 estimatedUsage = predictedMemoryUsage + m_memEstimatedUsage.load();
+
+		if (estimatedUsage < m_memWaitThreshold && !m_lastKillTime)
 			return true;
-		}
 
 		if (!runningLocalCount) // Always let one run so it can finish eventually
 			return true;
 
-		if (m_memDelaySpawning)
-			return false;
+		return false;
+	}
 
-		m_memDelaySpawning = true;
-		m_session.GetTrace().SchedulerUpdate(true);
+	void Scheduler::SetMemDelaySpawning(bool delaySpawning)
+	{
+		if (m_memDelaySpawning == delaySpawning)
+			return;
+		m_memDelaySpawning = delaySpawning;
+		m_session.GetTrace().SchedulerUpdate(delaySpawning);
+	}
+
+	bool Scheduler::LocalProcessOkToSpawn(u32 runningLocalCount, u64 predictedMemoryUsage)
+	{
+		bool okToSpawn = LocalProcessMemoryOkToSpawn(runningLocalCount, predictedMemoryUsage);
+		SetMemDelaySpawning(!okToSpawn);
+		if (okToSpawn)
+			return true;
 
 #if 0//PLATFORM_WINDOWS
 		static bool hasBeenRunOnce;
@@ -2365,12 +2547,12 @@ namespace uba
 		BinaryReader reader(file.GetData(), 0, file.GetSize());
 		
 		u16 version = reader.ReadU16();
-		if (version != 1)
+		if (version != 2)
 			return;
 
-		while (reader.GetLeft() >= 20)
+		while (reader.GetLeft() >= 24)
 		{
-			u32 key = reader.ReadU32();
+			u64 key = reader.ReadU64();
 			u64 baseline = reader.ReadU64();
 			u64 average = reader.ReadU64();
 			m_memGroupDb[key] = MemGroupEntry{ baseline, average };
@@ -2389,18 +2571,18 @@ namespace uba
 		fileName.Append(m_session.GetRootDir()).Append("memgroups");
 		FileAccessor file(m_session.GetLogger(), fileName.data);
 
-		u64 fileSize = 2 + m_memGroupDb.size()*20;
+		u64 fileSize = 2 + m_memGroupDb.size()*24;
 
 		if (!file.CreateMemoryWrite(false, DefaultAttributes(), fileSize))
 			return;
 
 		BinaryWriter writer(file.GetData(), 0, fileSize);
 
-		writer.WriteU16(1); // Version
+		writer.WriteU16(2); // Version
 
 		for (auto& kv : m_memGroupDb)
 		{
-			writer.WriteU32(kv.first);
+			writer.WriteU64(kv.first);
 			writer.WriteU64(kv.second.baseline);
 			writer.WriteU64(kv.second.average);
 		}
@@ -2477,7 +2659,7 @@ namespace uba
 		}
 		u64 memPhys = memTotal - maxPageFile;
 
-		UnorderedMap<u32, u32> memoryGroupToIndex;
+		UnorderedMap<u64, u32> memoryGroupToIndex;
 
 		u64 memKillThreshold = 0;
 		
@@ -2637,11 +2819,9 @@ namespace uba
 
 				while (memUsed > memKillThreshold)
 				{
-					{
-						SCOPED_FUTEX_READ(m_processEntriesLock, lock);
-						if (m_stats.runningLocalCount <= 1)
-							break;
-					}
+					// Stats are atomic — no lock needed.
+					if (AtomicStatsLoad(m_stats.runningLocalCount) <= 1)
+						break;
 					m_lastKillTime = GetTime();
 
 					str.Clear().Appendf(TC("Low on memory (%s/%s). Kill threshold is %s"), BytesToText(memUsed).str, BytesToText(memTotal).str, BytesToText(memKillThreshold).str);

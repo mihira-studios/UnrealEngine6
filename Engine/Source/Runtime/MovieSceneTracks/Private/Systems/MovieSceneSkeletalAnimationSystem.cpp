@@ -1387,9 +1387,12 @@ bool UMovieSceneSkeletalAnimationSystem::IsRelevantImpl(UMovieSceneEntitySystemL
 	using namespace UE::MovieScene;
 	FMovieSceneTracksComponentTypes* TrackComponents = FMovieSceneTracksComponentTypes::Get();
 
+	// Must stay relevant for every entity we group, otherwise the system can unlink (removing its
+	// grouping) while pose-producer entities still hold a Group component, orphaning that group. The
+	// grouping filter does not exclude AnimMixerPoseProducer, so neither can this relevance filter -
+	// even though gather/evaluate skip those entities.
 	FEntityComponentFilter Filter;
 	Filter.All({TrackComponents->SkeletalAnimation});
-	Filter.None({TrackComponents->Tags.AnimMixerPoseProducer});
 	return InLinker->EntityManager.Contains(Filter);
 }
 

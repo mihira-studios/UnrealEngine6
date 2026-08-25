@@ -812,15 +812,18 @@ LayerWriter::GenerateOrReuseTarget(const pxr::TfSpan<Item*>& itemStack)
 	// for the hash.
 	PersistentHasher permHasher;
 
-	// If the current item is not the root, check that the path targeted by
-	// the asset reference matches the referenced layer default prim. If it
-	// doesn't we must add the referenced path to the permutation hash so
-	// that the same asset utilized multiple times but referencing different
-	// prims will each generate a unique target.
-	// The reason the root asset is excluded is because it is not introduced
-	// via a reference, and so the path at introduction and default prim
-	// will both be empty.
-	if (curItem->GetDepth() > 0)
+	// Check that the path targeted by the asset reference matches the referenced
+	// layer default prim. If it doesn't we must add the referenced path to the
+	// permutation hash so that the same asset utilized multiple times but
+	// referencing different prims will each generate a unique target.
+	//
+	// This runs for root items (depth == 0) too: when the asset layer is opened
+	// directly (e.g. worker discovery), the asset prim ends up at the root, but
+	// Item::GetPathAtIntroduction/GetDefaultPrim still report the prim's own
+	// scene path and the layer's authored defaultPrim (see
+	// util::GetIntroPathAndDefaultPrim), so this still works. 
+	// Skipping the root would produce a different permutation UID from submission 
+	// discovery, where the same asset is reached via a reference at depth > 0.
 	{
 		const TfToken& defaultPrim = curItem->GetDefaultPrim();
 		const pxr::SdfPath& introPath = curItem->GetPathAtIntroduction();

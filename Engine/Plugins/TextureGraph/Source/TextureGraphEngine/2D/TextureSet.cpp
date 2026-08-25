@@ -9,6 +9,20 @@
 #include "2D/Tex.h"
 #include "Helper/ColorUtil.h"
 #include "Model/Mix/MixUpdateCycle.h"
+#include "Misc/ScopeLock.h"
+
+/// Single process-wide lock serializing all access to the texture maps (TexturesMap here plus
+/// BoundTexturesMap/Callbacks in TargetTextureSet). Those maps are mutated from the render
+/// thread (SetTexture, via T_UpdateTargets) and the game thread (BindTo/FreeAt, from the
+/// editor); without serialization a concurrent rehash/remove crashes the editor (UE-376270).
+/// Kept as a function-local static rather than a class member so the fix is binary-compatible
+/// for hotfix (no class layout change). FCriticalSection is recursive, so the derived overrides
+/// may hold it across their bodies while calling the base methods below.
+FCriticalSection& GetTextureSetMapCS()
+{
+	static FCriticalSection MapCS;
+	return MapCS;
+}
 
 const BufferDescriptor TextureSet::GDesc[GMaxTextures] =
 {
@@ -45,6 +59,8 @@ void TextureSet::InitBufferDescriptor(int32 ti)
 
 TSet<FName> TextureSet::GetTextureList() const
 {
+	FScopeLock Lock(&GetTextureSetMapCS());
+
 	TSet<FName> TextureSet;
 
 	TexturesMap.GetKeys(TextureSet);
@@ -76,6 +92,8 @@ void TextureSet::SetTexture(FName TextureName, TiledBlobRef Texture)
 	/// Must either be in cache or a strong ref
 	check(Texture.IsKeepStrong() || TextureGraphEngine::GetBlobber()->Find(Texture->Hash()->Value()));
 
+	FScopeLock Lock(&GetTextureSetMapCS());
+
 	if (TexturesMap.Contains(TextureName))
 	{
 		TexturesMap[TextureName] = Texture;
@@ -88,6 +106,9 @@ void TextureSet::SetTexture(FName TextureName, TiledBlobRef Texture)
 
 bool TextureSet::RenameTexture(FName TextureName, FName NewName)
 {
+	/// Held across FreeAt/SetTexture (which re-lock) so the rename is atomic vs. concurrent access
+	FScopeLock Lock(&GetTextureSetMapCS());
+
 	if (TexturesMap.Contains(NewName))
 		return false;
 
@@ -188,6 +209,8 @@ void TextureSet::ChangeResolution(int32 InWidth, int32 InHeight, bool bRecreate)
 
 void TextureSet::Free()
 {
+	FScopeLock Lock(&GetTextureSetMapCS());
+
 	for (auto TextureEntry : TexturesMap)
 	{
 		TexturesMap[TextureEntry.Key] = TiledBlobRef();
@@ -198,6 +221,8 @@ void TextureSet::Free()
 
 void TextureSet::FreeAt(FName TextureName)
 {
+	FScopeLock Lock(&GetTextureSetMapCS());
+
 	if (TexturesMap.Contains(TextureName))
 	{
 		TexturesMap.Remove(TextureName);

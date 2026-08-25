@@ -206,7 +206,7 @@ NTSTATUS Detoured_NtQueryVolumeInformationFile(HANDLE FileHandle, PIO_STATUS_BLO
 			auto& info = *(FILE_FS_VOLUME_INFORMATION*)FsInformation;
 			UBA_ASSERT(IsValidEntry(entryOffset));
 			DirectoryTable::EntryInformation entryInfo;
-			g_directoryTable.GetEntryInformation(entryInfo, entryOffset);
+			g_directoryTable->GetEntryInformation(entryInfo, entryOffset);
 			UBA_ASSERT(entryInfo.attributes != 0);
 			info.VolumeCreationTime.QuadPart = 123;
 			info.VolumeSerialNumber = entryInfo.volumeSerial;
@@ -247,7 +247,7 @@ NTSTATUS Detoured_NtQueryVolumeInformationFile(HANDLE FileHandle, PIO_STATUS_BLO
 		if (FsInformationClass == FileFsVolumeInformation)
 		{
 			DirTableOffset tableOffset;
-			g_directoryTable.GetLatestOffset(tableOffset, listHandle.dir);
+			g_directoryTable->GetLatestOffset(tableOffset, listHandle.dir);
 			return runDefaultFsVolumeInfo(tableOffset);
 		}
 		UBA_ASSERTF(false, L"NtQueryVolumeInformationFile called in ListDirectoryHandle using class %u which is not implemented (%ls)", FsInformationClass, HandleToName(FileHandle));
@@ -279,9 +279,9 @@ NTSTATUS Detoured_NtQueryInformationFile(HANDLE FileHandle, PIO_STATUS_BLOCK IoS
 			if (listHandle.dir.latestOffset != InvalidTableOffset || listHandle.dir.latestOverlayOffset != InvalidTableOffset)
 			{
 				DirTableOffset entryOffset;
-				g_directoryTable.GetLatestOffset(entryOffset, listHandle.dir);
+				g_directoryTable->GetLatestOffset(entryOffset, listHandle.dir);
 				DirectoryTable::EntryInformation entryInfo;
-				g_directoryTable.GetEntryInformation(entryInfo, entryOffset);
+				g_directoryTable->GetEntryInformation(entryInfo, entryOffset);
 				info.VolumeSerialNumber = entryInfo.volumeSerial;
 				u64* id = (u64*)&info.FileId;
 				id[0] = 0;
@@ -447,7 +447,7 @@ NTSTATUS Detoured_NtQueryInformationFile(HANDLE FileHandle, PIO_STATUS_BLOCK IoS
 		if (!IsValidEntry(dh.dirTableOffset))
 			return runTrue();
 		DirectoryTable::EntryInformation entryInfo;
-		g_directoryTable.GetEntryInformation(entryInfo, dh.dirTableOffset);
+		g_directoryTable->GetEntryInformation(entryInfo, dh.dirTableOffset);
 		UBA_ASSERT(entryInfo.attributes != 0);
 		setBasicInformation(*(FILE_BASIC_INFORMATION*)FileInformation, entryInfo);
 		DEBUG_LOG_DETOURED(L"NtQueryInformationFile", L"(FileBasicInformation) %llu (%s) -> %ls", uintptr_t(FileHandle), HandleToName(FileHandle), ToString(STATUS_SUCCESS).data);
@@ -462,7 +462,7 @@ NTSTATUS Detoured_NtQueryInformationFile(HANDLE FileHandle, PIO_STATUS_BLOCK IoS
 		UBA_ASSERT(dh.type == HandleType_File);
 
 		DirectoryTable::EntryInformation entryInfo;
-		g_directoryTable.GetEntryInformation(entryInfo, dh.dirTableOffset);
+		g_directoryTable->GetEntryInformation(entryInfo, dh.dirTableOffset);
 		UBA_ASSERT(entryInfo.attributes != 0);
 		FileInfo& fi = *dh.fileObject->fileInfo;
 
@@ -487,7 +487,7 @@ NTSTATUS Detoured_NtQueryInformationFile(HANDLE FileHandle, PIO_STATUS_BLOCK IoS
 		if (!IsValidEntry(dh.dirTableOffset))
 			return runTrue();
 		DirectoryTable::EntryInformation entryInfo;
-		g_directoryTable.GetEntryInformation(entryInfo, dh.dirTableOffset);
+		g_directoryTable->GetEntryInformation(entryInfo, dh.dirTableOffset);
 		UBA_ASSERT(entryInfo.attributes != 0);
 		FileInfo& fi = *dh.fileObject->fileInfo;
 
@@ -562,13 +562,13 @@ NTSTATUS NTAPI Detoured_NtQueryDirectoryFile(HANDLE FileHandle, HANDLE Event, PI
 		{
 			// Check so directory has not changed since this handle was opened.. RestartScan means that it needs to be up-to-date
 			auto& dir = listHandle.dir;
-			if (!g_directoryTable.IsDirectoryUpToDate(dir))
+			if (!g_directoryTable->IsDirectoryUpToDate(dir))
 			{
 				StringBuffer<> fileNameLower(listHandle.originalName);
 				fileNameLower.MakeLower();
 				DirHash hash(fileNameLower);
 				SCOPED_READ_LOCK(dir.lock, lock);
-				g_directoryTable.PopulateDirectoryNoLock(hash.open, dir);
+				g_directoryTable->PopulateDirectoryNoLock(hash.open, dir);
 				listHandle.fileTableOffsets.resize(dir.files.size());
 				u32 it = 0;
 				for (auto& pair : dir.files)
@@ -615,7 +615,7 @@ NTSTATUS NTAPI Detoured_NtQueryDirectoryFile(HANDLE FileHandle, HANDLE Event, PI
 
 			DirectoryTable::EntryInformation entryInfo;
 			wchar_t fileName[512];
-			g_directoryTable.GetEntryInformation(entryInfo, fileOffset, fileName, sizeof_array(fileName));
+			g_directoryTable->GetEntryInformation(entryInfo, fileOffset, fileName, sizeof_array(fileName));
 			if (entryInfo.attributes == 0) // File was deleted
 				continue;
 
@@ -777,7 +777,7 @@ NTSTATUS Detoured_NtSetInformationFile(HANDLE FileHandle, PIO_STATUS_BLOCK IoSta
 {
 	DETOURED_CALL(NtSetInformationFile);
 
-	IoStatusBlock->Information = 1;
+	IoStatusBlock->Information = 0;
 	IoStatusBlock->Status = STATUS_SUCCESS;
 
 	HANDLE trueHandle = FileHandle;
@@ -808,7 +808,7 @@ NTSTATUS Detoured_NtSetInformationFile(HANDLE FileHandle, PIO_STATUS_BLOCK IoSta
 		if (attrUnchanged && info.CreationTime.QuadPart == -1 && info.LastWriteTime.QuadPart == -1)
 		{
 			DEBUG_LOG_DETOURED(L"NtSetInformationFile", L"(FileBasic) %llu IGNORE (%ls)", uintptr_t(FileHandle), HandleToName(FileHandle));
-			return TRUE;
+			return STATUS_SUCCESS;
 		}
 		return runTrue();
 	}
@@ -912,7 +912,7 @@ NTSTATUS Detoured_NtSetInformationFile(HANDLE FileHandle, PIO_STATUS_BLOCK IoSta
 			DEBUG_LOG_DETOURED(L"NtSetInformationFile", L"%llu (FileDispositionInfo %u)", uintptr_t(FileHandle), info.DeleteFileW);
 		}
 		if (fo.fileInfo->memoryFile)
-			return true;
+			return STATUS_SUCCESS;
 	}
 	if (FileInformationClass == FileAllocationInformation)
 	{
@@ -953,7 +953,7 @@ NTSTATUS Detoured_NtSetInformationObject(HANDLE ObjectHandle, OBJECT_INFORMATION
 NTSTATUS Detoured_NtRemoveIoCompletionEx(HANDLE IoCompletionHandle, FILE_IO_COMPLETION_INFORMATION *info, ULONG count, ULONG *written, LARGE_INTEGER* timeout, BOOLEAN alertable)
 {
 	auto res = True_NtRemoveIoCompletionEx(IoCompletionHandle, info, count, written, timeout, alertable);
-	DEBUG_LOG_TRUE(L"NtRemoveIoCompletionEx", L"%llu (Count: %u Key: %llu Timeout: %lluns) -> %s (%u)", u64(IoCompletionHandle), count, (written && *written) ? u64((ULONG_PTR)info[0].KeyContext) : 0ull, timeout ? u64(timeout->QuadPart) : 0ull, ToString(res).data, *written);
+	DEBUG_LOG_TRUE(L"NtRemoveIoCompletionEx", L"%llu (Count: %lu Key: %llu Timeout: %lluns) -> %s (%lu)", u64(IoCompletionHandle), count, (written && *written) ? u64((ULONG_PTR)info[0].KeyContext) : 0ull, timeout ? u64(timeout->QuadPart) : 0ull, ToString(res).data, *written);
 	if (res == STATUS_SUCCESS)
 		Rpc_UpdateTables(); // This is a bit ugly but we know this is how msbuild worker nodes sync with each other..
 	return res;
@@ -968,7 +968,7 @@ void TerminateProcessesInJob(JobInfo&& info, u32 exitCode)
 	for (auto& process : info.processes)
 	{
 		DWORD pid = GetProcessId(process);
-		DEBUG_LOG(L"PROCESS %u WILL BE TERMINATED by job", pid);
+		DEBUG_LOG(L"PROCESS %lu WILL BE TERMINATED by job", pid);
 		RPC_MESSAGE(ExitChildProcess, detach) // Let it be part of detach timer for now
 			writer.WriteU32(pid);
 		writer.WriteU32(exitCode);
@@ -997,7 +997,7 @@ NTSTATUS NTAPI Detoured_NtTerminateProcess(HANDLE ProcessHandle, NTSTATUS ExitSt
 	// NtTerminateProcess can be reached in three ways.. one is through ExitProcess, TerminateProcess and NtTerminateProcess
 	// If called through ExitMessage we don't want to do anymore work here.
 	DETOURED_CALL(TerminateProcess);
-	DEBUG_LOG_DETOURED(L"NtTerminateProcess", L"%llu (%ls) ExitCode: %u", u64(ProcessHandle), HandleToName(ProcessHandle), ExitStatus);
+	DEBUG_LOG_DETOURED(L"NtTerminateProcess", L"%llu (%ls) ExitCode: %lu", u64(ProcessHandle), HandleToName(ProcessHandle), ExitStatus);
 
 	HANDLE trueProcess = ProcessHandle;
 	bool isSelf = trueProcess == NtCurrentProcess() || trueProcess == NULL;
@@ -1012,12 +1012,12 @@ NTSTATUS NTAPI Detoured_NtTerminateProcess(HANDLE ProcessHandle, NTSTATUS ExitSt
 	if (isSelf)
 	{
 		// Not called through ExitProcess
-		if (!g_exitMessageSent)
+		if (!g_exitMessageSent && !DisallowDetourDepth())
 			CloseProcess((DWORD)ExitStatus);
 	}
 	else
 	{
-		DEBUG_LOG(L"PROCESS %u WILL BE TERMINATED", pid);
+		DEBUG_LOG(L"PROCESS %lu WILL BE TERMINATED", pid);
 		RPC_MESSAGE(ExitChildProcess, detach) // Let it be part of detach timer for now
 		writer.WriteU32(pid);
 		writer.WriteU32(ExitStatus);
@@ -1442,13 +1442,14 @@ NTSTATUS NTAPI Shared_NtCreateFile(bool IsCreateFunc, PHANDLE hFileHandle, ACCES
 	StringKey fileNameKey = ToStringKey(fileNameLower);
 
 	DirTableOffset dirTableOffset;
+	auto& dirTable = *g_directoryTable;
 
 	// All NtCreateFile that needs existing file is checked first
 	if (CreateDisposition == FILE_OPEN || CreateDisposition == FILE_OVERWRITE)
 	{
 		DirectoryTable::EntryInformation entryInfo;
 		if (Rpc_GetEntryOffset(dirTableOffset, fileNameKey, fileName, false))
-			g_directoryTable.GetEntryInformation(entryInfo, dirTableOffset);
+			dirTable.GetEntryInformation(entryInfo, dirTableOffset);
 		if (!entryInfo.attributes)
 		{
 			IoStatusBlock->Status = STATUS_OBJECT_NAME_NOT_FOUND;
@@ -1462,17 +1463,17 @@ NTSTATUS NTAPI Shared_NtCreateFile(bool IsCreateFunc, PHANDLE hFileHandle, ACCES
 		StringView dirName(fileNameLower.data, u32(lastSeparator - fileNameLower.data));
 		DirHash hash(dirName);
 
-		SCOPED_WRITE_LOCK(g_directoryTable.m_lookupLock, lookupLock);
-		auto insres = g_directoryTable.m_lookup.try_emplace(hash.key, g_memoryBlock);
+		SCOPED_WRITE_LOCK(dirTable.m_lookupLock, lookupLock);
+		auto insres = dirTable.m_lookup.try_emplace(hash.key, g_memoryBlock);
 		DirectoryTable::Directory& dir = insres.first->second;
 		if (insres.second)
-			if (g_directoryTable.EntryExistsNoLock(hash.key, dirName) != DirectoryTable::Exists_No)
+			if (dirTable.EntryExistsNoLock(hash.key, dirName) != DirectoryTable::Exists_No)
 				Rpc_UpdateDirectory(hash.key, dirName.data, dirName.count, false);
 		DirTableOffset parentDirTableOffset;
 
 		DirectoryTable::EntryInformation parentEntryInfo;
-		if (g_directoryTable.GetLatestOffset(parentDirTableOffset, dir))
-			g_directoryTable.GetEntryInformation(parentEntryInfo, parentDirTableOffset);
+		if (dirTable.GetLatestOffset(parentDirTableOffset, dir))
+			dirTable.GetEntryInformation(parentEntryInfo, parentDirTableOffset);
 		if (parentEntryInfo.attributes == 0)
 		{
 			IoStatusBlock->Status = STATUS_OBJECT_PATH_NOT_FOUND;
@@ -1481,7 +1482,7 @@ NTSTATUS NTAPI Shared_NtCreateFile(bool IsCreateFunc, PHANDLE hFileHandle, ACCES
 			return STATUS_OBJECT_PATH_NOT_FOUND;
 		}
 
-		if (CreateDisposition == FILE_CREATE && g_directoryTable.ContainsFile(hash.open, dir, fileNameKey))
+		if (CreateDisposition == FILE_CREATE && dirTable.ContainsFile(hash.open, dir, fileNameKey))
 		{
 			IoStatusBlock->Information = FILE_EXISTS;
 			IoStatusBlock->Status = STATUS_OBJECT_NAME_COLLISION;
@@ -1510,7 +1511,7 @@ NTSTATUS NTAPI Shared_NtCreateFile(bool IsCreateFunc, PHANDLE hFileHandle, ACCES
 	{
 		UBA_ASSERT(IsValidEntry(dirTableOffset));
 		DirectoryTable::EntryInformation entryInfo;
-		g_directoryTable.GetEntryInformation(entryInfo, dirTableOffset);
+		dirTable.GetEntryInformation(entryInfo, dirTableOffset);
 
 		// File/directory has been deleted
 		if (entryInfo.attributes == 0)
@@ -1573,16 +1574,16 @@ NTSTATUS NTAPI Shared_NtCreateFile(bool IsCreateFunc, PHANDLE hFileHandle, ACCES
 			UBA_ASSERT(fileNameLower.data[fileNameLower.count - 1] != '\\');
 			DirHash hash(fileNameLower);
 			UBA_ASSERT(!isDeleteOnClose);
-			SCOPED_WRITE_LOCK(g_directoryTable.m_lookupLock, lookupLock);
-			auto insres = g_directoryTable.m_lookup.try_emplace(hash.key, g_memoryBlock);
+			SCOPED_WRITE_LOCK(dirTable.m_lookupLock, lookupLock);
+			auto insres = dirTable.m_lookup.try_emplace(hash.key, g_memoryBlock);
 			DirectoryTable::Directory& dir = insres.first->second;
 			if (insres.second)
 			{
-				auto existsResult = g_directoryTable.EntryExistsNoLock(hash.key, fileNameLower);
+				auto existsResult = dirTable.EntryExistsNoLock(hash.key, fileNameLower);
 				if (existsResult != DirectoryTable::Exists_No)
 					Rpc_UpdateDirectory(hash.key, fileNameLower.data, fileNameLower.count, false);
 			}
-			g_directoryTable.PopulateDirectory(hash.open, dir);
+			dirTable.PopulateDirectory(hash.open, dir);
 
 			auto listHandle = new ListDirectoryHandle{ hash.key, dir };
 			listHandle->dirTableOffset = dirTableOffset;
@@ -1874,7 +1875,7 @@ NTSTATUS NTAPI Shared_NtCreateFile(bool IsCreateFunc, PHANDLE hFileHandle, ACCES
 				// We need to open file for read first and then copy content over to a memory file since this is actually a write
 				// (We end up in this code path is used for incremental linking)
 
-				DEBUG_LOG_DETOURED(funcName, L"INTERNAL READ FOR MEMORYWRITE (%ls) (%u %u)", fileName.data, CreateDisposition, CreateOptions);
+				DEBUG_LOG_DETOURED(funcName, L"INTERNAL READ FOR MEMORYWRITE (%ls) (%lu %lu)", fileName.data, CreateDisposition, CreateOptions);
 				UBA_ASSERT(!info.recursiveCall);
 				FileInfo temp = info;
 				info.recursiveCall = true;
@@ -1996,7 +1997,7 @@ NTSTATUS NTAPI Shared_NtCreateFile(bool IsCreateFunc, PHANDLE hFileHandle, ACCES
 	{
 		if (closeId)
 		{
-			UBA_ASSERTF(false, TC("We should never end up here.. previous directory table checking should prevent that: %s (CreateDisposition: %u CreateOptions: %u DesiredAccess: %u). This would likely be a race condition between multiple processes (%s)"), tempFileName.data, CreateDisposition, CreateOptions, DesiredAccess, ToString(res).data);
+			UBA_ASSERTF(res != STATUS_SHARING_VIOLATION, TC("We should never end up here.. previous directory table checking should prevent that: %s (CreateDisposition: %lu CreateOptions: %lu DesiredAccess: %lu). This would likely be a race condition between multiple processes (%s)"), tempFileName.data, CreateDisposition, CreateOptions, DesiredAccess, ToString(res).data);
 			info.lastDesiredAccess = lastDesiredAccess;
 			Rpc_UpdateCloseHandle(L"", closeId, false, L"", {}, 0, 0, 0, false);
 		}
@@ -2009,7 +2010,7 @@ NTSTATUS NTAPI Shared_NtCreateFile(bool IsCreateFunc, PHANDLE hFileHandle, ACCES
 	HANDLE trueHandle = *hFileHandle;
 	UBA_ASSERT(info.originalName);
 	*hFileHandle = CreateFileHandle(trueHandle);
-	DEBUG_LOG_TRUE(funcName, L"%ls%llu/%llu (%ls)%s (%u %u) -> %ls", isWriteStr, uintptr_t(*hFileHandle), u64(trueHandle), tempFileName.data, isDeleteOnClose ? TC(" DeleteOnClose") : TC(""), CreateDisposition, CreateOptions, ToString(res).data);
+	DEBUG_LOG_TRUE(funcName, L"%ls%llu/%llu (%ls)%s (%lu %lu) -> %ls", isWriteStr, uintptr_t(*hFileHandle), u64(trueHandle), tempFileName.data, isDeleteOnClose ? TC(" DeleteOnClose") : TC(""), CreateDisposition, CreateOptions, ToString(res).data);
 	return res;
 }
 
@@ -2035,6 +2036,42 @@ NTSTATUS NTAPI Detoured_NtOpenFile(PHANDLE FileHandle, ACCESS_MASK DesiredAccess
 
 #if DETOURED_INCLUDE_DEBUG
 thread_local bool t_ntReadFileCalled;
+#endif
+
+#if UBA_CATCH_NTREAD_EXCEPTIONS
+int ReadFileAccessViolation(PEXCEPTION_POINTERS ep, HANDLE fileHandle, const FileInfo& fi, const void* mem, u64 size, u64 readPos, u64 bytesRead, u64 length, bool hasByteOffset)
+{
+	if (ep->ExceptionRecord->ExceptionCode == EXCEPTION_ACCESS_VIOLATION)
+	{
+		u64 readWrite = ep->ExceptionRecord->NumberParameters >= 1 ? ep->ExceptionRecord->ExceptionInformation[0] : 0;
+		u64 faultAddr = ep->ExceptionRecord->NumberParameters >= 2 ? ep->ExceptionRecord->ExceptionInformation[1] : 0;
+		Rpc_WriteLogf(L"NtReadFile access violation: fault=0x%llx rw=%llu handle=0x%llx original=%ls name=%ls mem=0x%llx size=%llu readPos=%llu bytesRead=%llu length=%llu hasByteOffset=%d isFileMap=%d trueFileMapHandle=0x%llx trueFileMapOffset=%llu",
+			faultAddr, readWrite, uintptr_t(fileHandle),
+			fi.originalName ? fi.originalName : L"(null)", fi.name ? fi.name : L"(null)",
+			uintptr_t(mem), size, readPos, bytesRead, length,
+			hasByteOffset ? 1 : 0, fi.isFileMap ? 1 : 0,
+			fi.trueFileMapHandle.ToU64(), fi.trueFileMapOffset);
+
+		MEMORY_BASIC_INFORMATION mbiFault = {};
+		if (faultAddr && VirtualQuery((LPCVOID)faultAddr, &mbiFault, sizeof(mbiFault)))
+		{
+			Rpc_WriteLogf(L"  fault region: base=0x%llx allocBase=0x%llx size=%llu state=0x%x protect=0x%x type=0x%x allocProtect=0x%x",
+				uintptr_t(mbiFault.BaseAddress), uintptr_t(mbiFault.AllocationBase), u64(mbiFault.RegionSize),
+				u32(mbiFault.State), u32(mbiFault.Protect), u32(mbiFault.Type), u32(mbiFault.AllocationProtect));
+		}
+		MEMORY_BASIC_INFORMATION mbiMem = {};
+		if (mem && VirtualQuery(mem, &mbiMem, sizeof(mbiMem)))
+		{
+			Rpc_WriteLogf(L"  mem   region: base=0x%llx allocBase=0x%llx size=%llu state=0x%x protect=0x%x type=0x%x allocProtect=0x%x",
+				uintptr_t(mbiMem.BaseAddress), uintptr_t(mbiMem.AllocationBase), u64(mbiMem.RegionSize),
+				u32(mbiMem.State), u32(mbiMem.Protect), u32(mbiMem.Type), u32(mbiMem.AllocationProtect));
+		}
+
+		if (g_isRunningWine)
+			TerminateProcess(GetCurrentProcess(), EmergencyShutdownExitCode);
+	}
+	return EXCEPTION_CONTINUE_SEARCH;
+}
 #endif
 
 NTSTATUS NTAPI Detoured_NtReadFile(HANDLE FileHandle, HANDLE Event, PIO_APC_ROUTINE ApcRoutine, PVOID ApcContext, PIO_STATUS_BLOCK IoStatusBlock, PVOID Buffer, ULONG Length, PLARGE_INTEGER ByteOffset, PULONG Key)
@@ -2074,7 +2111,7 @@ NTSTATUS NTAPI Detoured_NtReadFile(HANDLE FileHandle, HANDLE Event, PIO_APC_ROUT
 	// TODO: Handle lpOverlapped - If a read happen and there is 0 left it should return 0 with SetLastError(ERROR_HANDLE_EOF)
 	if (!EnsureMapped(dh))
 	{
-		DEBUG_LOG_DETOURED(L"FileHandle", L"%llu %u (%ls) -> FAILED TO MAP", uintptr_t(FileHandle), Length, HandleToName(FileHandle));
+		DEBUG_LOG_DETOURED(L"FileHandle", L"%llu %lu (%ls) -> FAILED TO MAP", uintptr_t(FileHandle), Length, HandleToName(FileHandle));
 		return FALSE;
 	}
 	UBA_ASSERTF(fi.fileMapMem || !fi.memoryFile->isThrowAway, TC("Trying to read throw-away file %s"), HandleToName(FileHandle));
@@ -2100,7 +2137,19 @@ NTSTATUS NTAPI Detoured_NtReadFile(HANDLE FileHandle, HANDLE Event, PIO_APC_ROUT
 	{
 		u64 availableBytes = size - readPos;
 		bytesRead = Min((u64)Length, availableBytes);
-		memcpy(Buffer, (u8*)mem + readPos, bytesRead);
+
+		#if UBA_CATCH_NTREAD_EXCEPTIONS
+		__try
+		#endif
+		{
+			memcpy(Buffer, (u8*)mem + readPos, bytesRead);
+		}
+		#if UBA_CATCH_NTREAD_EXCEPTIONS
+		__except(ReadFileAccessViolation(GetExceptionInformation(), FileHandle, fi, mem, size, readPos, bytesRead, (u64)Length, ByteOffset != nullptr))
+		{
+		}
+		#endif
+
 		if (ByteOffset == nullptr)
 			dh.pos = readPos + bytesRead;
 	}
@@ -2117,7 +2166,7 @@ NTSTATUS NTAPI Detoured_NtReadFile(HANDLE FileHandle, HANDLE Event, PIO_APC_ROUT
 	if (ApcRoutine != nullptr)
 		ApcRoutine(ApcContext, IoStatusBlock, 0);
 
-	DEBUG_LOG_DETOURED(L"NtReadFile", L"(MemoryFile) %llu (%ls) %llu length=%u -> %s", uintptr_t(FileHandle), HandleToName(FileHandle), readPos, Length, ToString(status).data);
+	DEBUG_LOG_DETOURED(L"NtReadFile", L"(MemoryFile) %llu (%ls) %llu length=%lu -> %s", uintptr_t(FileHandle), HandleToName(FileHandle), readPos, Length, ToString(status).data);
 	return status;
 }
 
@@ -2282,14 +2331,14 @@ NTSTATUS NTAPI Detoured_NtFsControlFile(HANDLE FileHandle, HANDLE Event, PIO_APC
 			}
 			else
 			{
-				UBA_ASSERTF(false, L"NtFsControlFile code 0x%x not handled (%s)", FsControlCode, HandleToName(FileHandle));
+				UBA_ASSERTF(false, L"NtFsControlFile code 0x%lx not handled (%s)", FsControlCode, HandleToName(FileHandle));
 			}
 		}
 	}
 	UBA_ASSERT(!isListDirectoryHandle(FileHandle));
 
 	auto res = True_NtFsControlFile(trueHandle, Event, ApcRoutine, ApcContext, IoStatusBlock, FsControlCode, InputBuffer, InputBufferLength, OutputBuffer, OutputBufferLength);
-	DEBUG_LOG_TRUE(L"NtFsControlFile", L"(0x%x) %llu (%s) -> %s", FsControlCode, uintptr_t(FileHandle), HandleToName(FileHandle), ToString(res).data);
+	DEBUG_LOG_TRUE(L"NtFsControlFile", L"(0x%lx) %llu (%s) -> %s", FsControlCode, uintptr_t(FileHandle), HandleToName(FileHandle), ToString(res).data);
 	return res;
 }
 
@@ -2335,7 +2384,7 @@ NTSTATUS Detoured_NtDeviceIoControlFile(HANDLE FileHandle, HANDLE Event, PIO_APC
 			}
 			else
 			{
-				UBA_ASSERTF(false, TC("NtDeviceIoControlFile on detoured handle with code %u not handled (%s)"), IoControlCode, HandleToName(FileHandle));
+				UBA_ASSERTF(false, TC("NtDeviceIoControlFile on detoured handle with code %lu not handled (%s)"), IoControlCode, HandleToName(FileHandle));
 			}
 		}
 	}
@@ -2351,11 +2400,17 @@ NTSTATUS Detoured_NtDeviceIoControlFile(HANDLE FileHandle, HANDLE Event, PIO_APC
 			DEBUG_LOG_DETOURED(L"NtDeviceIoControlFile", L"(FSCTL_GET_REPARSE_POINT) %llu (%ls) -> STATUS_NOT_A_REPARSE_POINT", uintptr_t(FileHandle), HandleToName(FileHandle));
 			return STATUS_INVALID_DEVICE_REQUEST;
 		}
-		UBA_ASSERTF(false, TC("NtDeviceIoControlFile on detoured list handle with code %u not handled (%s)"), IoControlCode, HandleToName(FileHandle));
+		UBA_ASSERTF(false, TC("NtDeviceIoControlFile on detoured list handle with code %lu not handled (%s)"), IoControlCode, HandleToName(FileHandle));
 	}
 
 	auto res = True_NtDeviceIoControlFile(trueHandle, Event, ApcRoutine, ApcContext, IoStatusBlock, IoControlCode, InputBuffer, InputBufferLength, OutputBuffer, OutputBufferLength);
-	DEBUG_LOG_TRUE(L"NtDeviceIoControlFile", L"(0x%x) %llu (%s) -> %s", IoControlCode, uintptr_t(FileHandle), HandleToName(FileHandle), ToString(res).data);
+
+	#if UBA_DEBUG_LOG_ENABLED
+	if (IoControlCode == 0x1211b) // Spammy IOCTL_AFD_RIO in RadLink.exe
+		return res;
+	#endif
+
+	DEBUG_LOG_TRUE(L"NtDeviceIoControlFile", L"(0x%lx) %llu (%s) -> %s", IoControlCode, uintptr_t(FileHandle), HandleToName(FileHandle), ToString(res).data);
 	return res;
 }
 
@@ -2526,7 +2581,7 @@ NTSTATUS NTAPI Detoured_NtClose(HANDLE handle)
 		if ((fo->deleteOnClose || IsWrite(fo->desiredAccess, 0)) && g_rules->IsOutputFile({fi.originalName, orginalNameLen}, g_systemTemp) && !g_rules->IsThrowAway(StringView(fi.originalName, orginalNameLen), g_runningRemote))
 		{
 			// Need to report this file to host so it can be tracked in directory table
-			if (!mf->isReported)
+			if (!mf->isReported && !fo->closeId)
 			{
 				path = temp;
 				mf->isReported = true;
@@ -2546,29 +2601,6 @@ NTSTATUS NTAPI Detoured_NtClose(HANDLE handle)
 			PROCESS_MEMORY_COUNTERS_EX pmc;
 			GetProcessMemoryInfo(GetCurrentProcess(), (PROCESS_MEMORY_COUNTERS*)&pmc, sizeof(pmc));
 			AtomicMax(g_stats.peakMemory, pmc.PagefileUsage);
-
-
-			if (!fo->newName.empty())
-			{
-				// It might be that same process will open it again, so we will need to update the mapping table
-				StringBuffer<> fixedNewName;
-				FixPath(fixedNewName, fo->newName.c_str());
-				fixedNewName.MakeLower();
-				StringKey fileNameKey = ToStringKey(fixedNewName);
-				SCOPED_WRITE_LOCK(g_mappedFileTable.m_lookupLock, _);
-				auto insres = g_mappedFileTable.m_lookup.try_emplace(fileNameKey);
-				FileInfo& newInfo = insres.first->second;
-				newInfo = fi;
-				newInfo.originalName = g_memoryBlock.Strdup(fo->newName).data;
-				newInfo.name = newInfo.originalName;
-				newInfo.fileNameKey = fileNameKey;
-				UBA_ASSERT(!fo->deleteOnClose);
-				u32 refCount = fi.refCount;
-				fi = {};
-				fi.refCount = refCount;
-				fo->ownsFileInfo = false;
-				fo->newName.clear();
-			}
 		}
 	}
 	else if (fo->deleteOnClose) // We have used an optimized handle that actually never opens the file so we need to delete it manually
@@ -2674,7 +2706,7 @@ NTSTATUS Detoured_NtQueryObject(HANDLE Handle, OBJECT_INFORMATION_CLASS ObjectIn
 
 				StringBuffer<> buffer;
 
-				g_directoryTable.GetFinalPath(buffer, fixedPath.data);
+				g_directoryTable->GetFinalPath(buffer, fixedPath.data);
 				VirtualizePath(buffer);
 
 				// Remote machines will just use the native exe dir drive information
@@ -2988,7 +3020,7 @@ NTSTATUS NTAPI Detoured_ZwSetInformationFile(HANDLE FileHandle, PIO_STATUS_BLOCK
 NTSTATUS Detoured_RtlGetVersion(PRTL_OSVERSIONINFOW lpVersionInformation)
 {
 	NTSTATUS res = True_RtlGetVersion(lpVersionInformation);
-	DEBUG_LOG_TRUE(L"RtlGetVersion", L"%u.%u.%u -> %s", lpVersionInformation->dwMajorVersion, lpVersionInformation->dwMinorVersion, lpVersionInformation->dwBuildNumber, ToString(res).data);
+	DEBUG_LOG_TRUE(L"RtlGetVersion", L"%lu.%lu.%lu -> %s", lpVersionInformation->dwMajorVersion, lpVersionInformation->dwMinorVersion, lpVersionInformation->dwBuildNumber, ToString(res).data);
 	//lpVersionInformation->dwBuildNumber = 26052;
 	return res;
 }

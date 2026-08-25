@@ -5,6 +5,8 @@
 #include "AnimMixerBakeEvaluation.h"
 #include "AnimMixerTrailHierarchy.h"
 #include "AnimMixerBoneMatching.h"
+#include "DataRegistry.h"
+#include "ReferencePose.h"
 #include "Channels/MovieSceneDoubleChannel.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "EditorModeManager.h"
@@ -836,8 +838,10 @@ UAnimationMixerTrackEditMode::FCachedSectionPose& UAnimationMixerTrackEditMode::
 	FObjectKey SectionKey(Section);
 	FCachedSectionPose* Existing = CachedSectionPoses.Find(SectionKey);
 
-	// Return the cached pose if it was evaluated at the current frame
-	if (Existing && Existing->CachedAtFrame == CurrentFrame && Existing->Pose.IsValid())
+	// Return the cached pose if it was evaluated at the current frame. Validity is
+	// gated on the retained reference-pose handle rather than Pose.IsValid(), which
+	// would dereference the pose's raw reference-pose pointer.
+	if (Existing && Existing->CachedAtFrame == CurrentFrame && Existing->RefPoseHandle.IsValid())
 	{
 		return *Existing;
 	}
@@ -848,6 +852,7 @@ UAnimationMixerTrackEditMode::FCachedSectionPose& UAnimationMixerTrackEditMode::
 	CachedPose.WorldBoneTransforms.Reset();
 	CachedPose.RootBoneLocation = SkelMeshComp->GetComponentLocation();
 	CachedPose.Pose = UE::UAF::FLODPoseHeap();
+	CachedPose.RefPoseHandle = UE::UAF::FDataHandle();
 
 	TSharedPtr<ISequencer> Sequencer = WeakSequencer.Pin();
 	if (!Sequencer.IsValid())
@@ -868,6 +873,14 @@ UAnimationMixerTrackEditMode::FCachedSectionPose& UAnimationMixerTrackEditMode::
 	FBakeFilter SoloFilter;
 	SoloFilter.IncludeOnlySections.Add(FObjectKey(Section));
 
+	// Hold the reference pose for this cache entry's lifetime. The baked pose keeps
+	// only a raw FReferencePose*, which the data registry frees and regenerates on a
+	// required-bones change (e.g. an LOD change). Bone metadata is read through this
+	// handle and the loop is sized from the pose's own buffer, so the raw pointer is
+	// never dereferenced.
+	UE::UAF::FDataHandle RefPoseHandle =
+		UE::UAF::FDataRegistry::Get()->GetOrGenerateReferencePose(SkelMeshComp);
+
 	FBakeResult PoseResult = EvaluateAtTime(Linker, RootHandle, MixerTrack, FFrameTime(CurrentFrame), SoloFilter);
 
 	if (!PoseResult.IsValid())
@@ -877,8 +890,13 @@ UAnimationMixerTrackEditMode::FCachedSectionPose& UAnimationMixerTrackEditMode::
 
 	CachedPose.RootMotionTransform = PoseResult.RootMotionTransform;
 	CachedPose.Pose = MoveTemp(PoseResult.Pose);
+	CachedPose.RefPoseHandle = MoveTemp(RefPoseHandle);
 
-	const int32 NumBones = CachedPose.Pose.GetNumBones();
+	// Bound by the pose's own transform buffer rather than GetNumBones(), which
+	// re-queries the reference pose. The data registry can release and regenerate
+	// that reference pose between evaluations (e.g. an LOD change), leaving its bone
+	// count out of step with the buffer the bake produced.
+	const int32 NumBones = CachedPose.Pose.LocalTransformsView.Num();
 	if (NumBones > 0)
 	{
 		// Use the bake result's root motion transform as the base for world-space
@@ -888,7 +906,8 @@ UAnimationMixerTrackEditMode::FCachedSectionPose& UAnimationMixerTrackEditMode::
 		const FTransform ComponentTransform = CachedPose.RootMotionTransform;
 
 		const TArrayView<const FBoneIndexType> ParentMap =
-			CachedPose.Pose.GetLODBoneIndexToParentLODBoneIndexMap();
+			CachedPose.RefPoseHandle.GetRef<UE::UAF::FReferencePose>()
+				.GetLODBoneIndexToParentLODBoneIndexMap(CachedPose.Pose.LODLevel);
 
 		CachedPose.ParentBoneIndices.SetNum(NumBones);
 		for (int32 BoneIdx = 0; BoneIdx < NumBones; ++BoneIdx)

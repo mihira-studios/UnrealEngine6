@@ -1070,7 +1070,7 @@ TArray<FString> UModularRigController::GetPossibleBindings(const FName& InModule
 		return PossibleBindings;
 	}
 
-	const FProperty* TargetProperty = Module->ControlRigAssetReference.LoadStrongReference().GetVariablesStruct()->FindPropertyByName(InVariableName);
+	const FProperty* TargetProperty = Module->ControlRigAssetReference.LoadStrongReference().FindVariablePropertyByName(InVariableName);
 	if (!TargetProperty)
 	{
 		return PossibleBindings;
@@ -1140,7 +1140,11 @@ bool UModularRigController::CanBindModuleVariable(const FName& InModuleName, con
 		return false;
 	}
 
-	const FProperty* TargetProperty = AssetReference.GetVariablesStruct()->FindPropertyByName(InVariableName);
+	// Use FindVariablePropertyByName (not GetVariablesStruct()->FindPropertyByName): for BP-independent
+	// rigs the variables live in a UPropertyBag where the generated property name is sanitized (e.g.
+	// spaces become underscores), while the binding paths use the unsanitized DisplayName. Only
+	// FindVariablePropertyByName routes the lookup through the bag's name sanitization.
+	const FProperty* TargetProperty = AssetReference.FindVariablePropertyByName(InVariableName);
 	if (!TargetProperty)
 	{
 		OutErrorMessage = FText::FromString(FString::Printf(TEXT("Could not find variable %s in module %s"), *InVariableName.ToString(), *InModuleName.ToString()));
@@ -1176,14 +1180,14 @@ bool UModularRigController::CanBindModuleVariable(const FName& InModuleName, con
 	const FProperty* SourceProperty = nullptr;
 	if (SourceModule)
 	{
-		SourceProperty = SourceModule->ControlRigAssetReference.LoadStrongReference().GetVariablesStruct()->FindPropertyByName(*SourceVariableName);
+		SourceProperty = SourceModule->ControlRigAssetReference.LoadStrongReference().FindVariablePropertyByName(*SourceVariableName);
 	}
 	else
 	{
 		FControlRigAssetStrongReference Source(GetOuter());
 		if(Source.IsValid())
 		{
-			SourceProperty = Source.GetVariablesStruct()->FindPropertyByName(*SourceVariableName);
+			SourceProperty = Source.FindVariablePropertyByName(*SourceVariableName);
 		}
 	}
 	if (!SourceProperty)
@@ -1213,7 +1217,7 @@ bool UModularRigController::BindModuleVariable(const FName& InModuleName, const 
 	}
 	
 	FRigModuleReference* Module = FindModule(InModuleName);
-	const FProperty* TargetProperty = Module->ControlRigAssetReference.LoadStrongReference().GetVariablesStruct()->FindPropertyByName(InVariableName);
+	const FProperty* TargetProperty = Module->ControlRigAssetReference.LoadStrongReference().FindVariablePropertyByName(InVariableName);
 
 	FString SourceModuleName, SourceVariableName = InSourcePath;
 	(void)FRigHierarchyModulePath(InSourcePath).Split(&SourceModuleName, &SourceVariableName);
@@ -2134,9 +2138,9 @@ void UModularRigController::RefreshModuleVariables(const FRigModuleReference* In
 			for (int32 i=0; i<Override.Properties.Num(); i++)
 			{
 				const FControlRigOverrideValue::FPropertyInfo& Property = Override.Properties[i];
-				if (FProperty* TargetProperty = Module->ControlRigAssetReference.LoadStrongReference().GetVariablesStruct()->FindPropertyByName(Property.Property->GetFName()))
+				if (const FProperty* TargetProperty = Module->ControlRigAssetReference.LoadStrongReference().FindVariablePropertyByName(Property.Property->GetFName()))
 				{
-					CorrectedOverride.Properties[i].Property = TargetProperty;
+					CorrectedOverride.Properties[i].Property = const_cast<FProperty*>(TargetProperty);
 				}
 				else
 				{
@@ -2165,7 +2169,7 @@ void UModularRigController::RefreshModuleVariables(const FRigModuleReference* In
 			const FRigHierarchyModulePath BindingModulePath(Binding.Value);
 			if (BindingModulePath.HasModuleName(ModuleName))
 			{
-				if (const FProperty* Property = ModuleSource.GetVariablesStruct()->FindPropertyByName(BindingModulePath.GetElementFName()))
+				if (const FProperty* Property = ModuleSource.FindVariablePropertyByName(BindingModulePath.GetElementFName()))
 				{
 					// remove advanced, private or not editable properties
 					const bool bIsAdvanced = Property->HasAnyPropertyFlags(CPF_AdvancedDisplay);

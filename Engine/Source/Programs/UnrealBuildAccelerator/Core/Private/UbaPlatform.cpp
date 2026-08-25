@@ -12,8 +12,13 @@
 #include <execinfo.h>
 #include <limits.h>
 #include <dlfcn.h>
+#include <signal.h>
+#include <sys/syscall.h>
+#include <unistd.h>
 #if PLATFORM_LINUX
+#include <ucontext.h>
 #include <link.h>
+#include <sys/uio.h>
 #else
 #include <sys/sysctl.h>
 #include <mach-o/dyld.h>
@@ -81,7 +86,7 @@ namespace uba
 				if (HMODULE ntDllModule = GetModuleHandleW(L"ntdll.dll"))
 				{
 					using wine_get_version_func = const char*();
-					if (auto wine_get_version = (wine_get_version_func*)GetProcAddress(ntDllModule, "wine_get_version"))
+					if (auto wine_get_version = (wine_get_version_func*)(void*)GetProcAddress(ntDllModule, "wine_get_version"))
 						return wine_get_version();
 				}
 				return nullptr;
@@ -329,9 +334,76 @@ namespace uba
 #else
 		constexpr u32 maxCallers = 64;
 		void* callers[maxCallers];
-		u32 count = backtrace(callers, maxCallers);
+		u32 count = 0;
+#if PLATFORM_LINUX
+		// Walk the frame-pointer chain manually using process_vm_readv to dereference each
+		// saved RBP / return-address slot. This replaces glibc's backtrace() (which calls
+		// libgcc's _Unwind_Backtrace) because the latter SEGVs when:
+		//   - a frame's CFI is missing/corrupt (JIT'd code, hand-written asm without .cfi_*)
+		//   - another thread is mid-dlopen and the dl_iterate_phdr lock state is in flux
+		//   - the unwinder is invoked from inside an assert handler that itself trips the
+		//     unwinder again, deadlocking on the assert mutex (the failure mode we just hit
+		//     on AL2025: thread #2 stuck in nested SIGSEGV → futex wait → entire NetClnt
+		//     pool blocked → all detoured children hang → build stalls).
+		// process_vm_readv returns -EFAULT for unmapped pages instead of segfaulting, so a
+		// bad RBP just terminates the walk cleanly. Async-signal-safe (raw syscall, no malloc,
+		// no locks) — we can call this from segfault_sigaction without re-entering libgcc.
+		// Frame pointers are emitted in our Debug/Development builds (we don't pass
+		// -fomit-frame-pointer), so SysV ABI x86_64 layout holds: [RBP] = saved RBP,
+		// [RBP+8] = return address.
+		{
+			u64 fp = 0;
+			if (contextPtr)
+			{
+				ucontext_t* uc = (ucontext_t*)contextPtr;
+				#if PLATFORM_CPU_ARM_FAMILY
+				fp = (u64)uc->uc_mcontext.regs[29]; // X29 is FP on AArch64
+				if (count < maxCallers) callers[count++] = (void*)uc->uc_mcontext.pc;
+				#else
+				fp = (u64)uc->uc_mcontext.gregs[REG_RBP];
+				if (count < maxCallers) callers[count++] = (void*)uc->uc_mcontext.gregs[REG_RIP];
+				#endif
+			}
+			else
+			{
+				fp = (u64)__builtin_frame_address(0);
+			}
+
+			pid_t self = getpid();
+			u64 prevFp = 0;
+			while (count < maxCallers && fp && fp != prevFp && (fp & 7u) == 0)
+			{
+				// Bound the walk to a sane stack range. Saved RBP must be at a higher
+				// address than the current one (stack grows down, saved RBP points up the
+				// chain). Cap each step at 16 MiB to reject obviously-garbage values.
+				if (prevFp && (fp <= prevFp || fp - prevFp > (16ull << 20)))
+					break;
+
+				u64 frame[2] = { 0, 0 };
+				iovec local{ frame, sizeof(frame) };
+				iovec remote{ (void*)fp, sizeof(frame) };
+				ssize_t r = process_vm_readv(self, &local, 1, &remote, 1, 0);
+				if (r != (ssize_t)sizeof(frame))
+					break;
+
+				u64 ret = frame[1];
+				if (!ret)
+					break;
+				callers[count++] = (void*)ret;
+				prevFp = fp;
+				fp = frame[0];
+			}
+		}
+		// Skip frames are accounted for by the caller (segfault_sigaction passes contextPtr
+		// and bumps skipCallstack to elide its own frame). Our walker already injected the
+		// trapping PC from contextPtr at index 0, so the +2 bump that backtrace() needed is
+		// no longer correct.
+		(void)contextPtr;
+#else
+		count = backtrace(callers, maxCallers);
 		if (contextPtr) // Use this to know if we come from a signal
 			skipCallstack += 2;
+#endif
 #endif
 		if (count < skipCallstack)
 			skipCallstack = count;
@@ -359,8 +431,7 @@ namespace uba
 #if PLATFORM_WINDOWS
 		out.WriteBool(IsRunningWine());
 
-		// Each record's `end` field is the map key — kept sorted by `end`
-		// so LowerBound(addr) finds the first module whose end > addr.
+		// Sorted by `end`; LowerBound(addr) finds first module whose end > addr.
 		struct ModuleRec { u64 end; u64 start; u64 size; HMODULE handle; u32 index; };
 		Vector<ModuleRec> moduleEndAddresses;
 
@@ -472,8 +543,7 @@ namespace uba
 			}, &moduleEndAddresses);
 		#else
 		{
-			// dyld reports images by start address; derive end-address entries
-			// by sorting-by-start and using each next image's start as prev's end.
+			// dyld reports by start address; derive end via sort-by-start + next-image's-start.
 			Vector<ModuleRec> modules;
 			for (u32 i = 0, e = _dyld_image_count(); i < e; i++)
 			{
@@ -575,10 +645,19 @@ namespace uba
 	void* g_startOfCurrentLibrary;
 	void* g_endOfCurrentLibrary;
 	bool g_reportAllExceptions;
+	#if UBA_DEBUG
+	thread_local bool g_expectingAccessViolation;
+	#endif
+	
 	LONG UbaExceptionHandler(_EXCEPTION_POINTERS* ExceptionInfo)
 	{
 		auto& record = *ExceptionInfo->ExceptionRecord;
 		u32 exceptionCode = record.ExceptionCode;
+
+		#if UBA_DEBUG // A frame __except is expecting this AV; don't print a crash dump, let the unwind reach it.
+		if (g_expectingAccessViolation && exceptionCode == EXCEPTION_ACCESS_VIOLATION)
+			return EXCEPTION_CONTINUE_SEARCH;
+		#endif
 
 		if (!g_reportAllExceptions)
 		{
@@ -642,10 +721,93 @@ namespace uba
 		SIGSEGV,
 		//SIGTERM 
 	};
-	static void segfault_sigaction(int signal)
+	static void segfault_sigaction(int signal, siginfo_t* info, void* ucontext_v)
 	{
+		// Recursion guard: the first-level path eventually calls UbaAssert, which acquires
+		// the assert mutex and then calls __backtrace → libgcc _Unwind_Backtrace. The unwinder
+		// can itself SEGV on a corrupt frame, re-entering this handler. The second UbaAssert
+		// then blocks forever on the assert mutex held by the same thread, hanging the entire
+		// agent (every NetClnt worker waiting on RPC blocks downstream). On nested entry, dump
+		// a minimal record using async-signal-safe primitives only and _exit so the parent gets
+		// a clean disconnect instead of a deadlock.
+
+		#if PLATFORM_LINUX
+		int tid = (int)syscall(SYS_gettid);
+		#else
+		int tid = 0;//gettid();
+		#endif
+
+		static thread_local int s_inHandler = 0;
+		if (s_inHandler)
+		{
+			char buf[256];
+			int n = snprintf(buf, sizeof(buf),
+				"[NESTED SIGNAL %d] tid=%d — recursive fault inside crash handler (likely __backtrace); aborting without callstack to avoid mutex deadlock\n",
+				signal, tid);
+			(void)!write(2, buf, n);
+			_exit(128 + signal);
+		}
+		s_inHandler = 1;
+
 		const char* desc = signal == SIGSEGV ? "ERROR: Segmentation fault" : "ERROR: Unhandled signal";
-		uba::UbaAssert(desc, "", 0, "", true, -1, &signal, 0);
+
+		#if 0//PLATFORM_LINUX
+		ucontext_t* uc = (ucontext_t*)ucontext_v;
+		void* rip = uc ? (void*)uc->uc_mcontext.gregs[REG_RIP] : nullptr;
+		void* fault_addr = info ? info->si_addr : nullptr;
+		int pid = (int)getpid();
+		int sicode = info ? info->si_code : 0;
+
+		// JVM NPE-style faults look the same as real NULL-derefs from si_info; only post-mortem can distinguish.
+		bool skipLog = false;
+
+		// Per-pid file: detoured children may have stderr redirected away by the parent shell.
+		char path[64];
+		int n = snprintf(path, sizeof(path), "/tmp/uba_crash.%d.log", pid);
+		(void)n;
+		int fd = skipLog ? -1 : open(path, O_WRONLY | O_CREAT | O_APPEND, 0644);
+		if (fd >= 0)
+		{
+			char buf[512];
+			int blen = snprintf(buf, sizeof(buf),
+				"[SIGNAL %d] pid=%d tid=%d rip=%p fault_addr=%p si_code=%d\n",
+				signal, pid, tid, rip, fault_addr, sicode);
+			(void)!write(fd, buf, blen);
+			void* frames[40];
+			int n2 = backtrace(frames, 40);
+			for (int i = 0; i < n2; ++i)
+			{
+				blen = snprintf(buf, sizeof(buf), "  #%d %p\n", i, frames[i]);
+				(void)!write(fd, buf, blen);
+			}
+			// Dump /proc/self/maps so frame addresses can be resolved post-mortem (ASLR makes
+			// raw addresses meaningless). 8 KB cap covers typical layouts.
+			(void)!write(fd, "[maps]\n", 7);
+			int mapsFd = open("/proc/self/maps", O_RDONLY);
+			if (mapsFd >= 0)
+			{
+				char mbuf[1024];
+				ssize_t r;
+				int written = 0;
+				while ((r = read(mapsFd, mbuf, sizeof(mbuf))) > 0 && written < 8192)
+				{
+					(void)!write(fd, mbuf, (size_t)r);
+					written += (int)r;
+				}
+				close(mapsFd);
+			}
+			close(fd);
+		}
+		
+		fprintf(stderr, "\n[SIGNAL %d] tid=%d rip=%p fault_addr=%p si_code=%d\n", signal, tid, rip, fault_addr, sicode);
+		fflush(stderr);
+		#endif
+
+		// Pass the kernel-provided ucontext_t to UbaAssert. GetCallstack's RBP walker reads
+		// REG_RIP/REG_RBP out of it to seed the chain; the old backtrace() path treated this
+		// as just a "from signal" marker and worked with any non-null pointer (e.g. &signal),
+		// but the walker actually dereferences it.
+		uba::UbaAssert(desc, "", 0, "", true, -1, ucontext_v, 0);
 	}
 #endif
 
@@ -657,10 +819,11 @@ namespace uba
 		struct sigaction sa;
 		memset(&sa, 0, sizeof(struct sigaction));
 		sigemptyset(&sa.sa_mask);
-		sa.sa_handler = segfault_sigaction;
-		sa.sa_flags = 0;// SA_SIGINFO;
+		sa.sa_sigaction = segfault_sigaction;
+		sa.sa_flags = SA_SIGINFO;
 		for (auto signal : g_allSignals)
 			sigaction(signal, &sa, NULL);
+
 #endif
 	}
 
@@ -679,13 +842,46 @@ namespace uba
 	}
 	#endif
 
+	#if UBA_USE_MIMALLOC && !PLATFORM_WINDOWS
+	static void uba_mimalloc_error(int err, void* arg)
+	{
+		(void)arg;
+		// Dump backtrace when mimalloc detects an error (double free, OOM, corruption).
+		fprintf(stderr, "[mi-error err=%d] backtrace (resolve with: addr2line -e <bin> <addr>):\n", err);
+		void* frames[32];
+		int n = backtrace(frames, 32);
+		// Async-signal-safe: avoid backtrace_symbols (malloc) — would deadlock during heap corruption.
+		for (int i = 0; i < n; ++i)
+			fprintf(stderr, "  #%d %p\n", i, frames[i]);
+		fflush(stderr);
+	}
+	#endif
+
 	void InitMemory()
 	{
 		#if UBA_USE_MIMALLOC
+
+	#if MI_MALLOC_VERSION < 30000
+		// 2.x: original behavior, purge_delay only.
 		mi_option_set(mi_option_purge_delay, 100);
-		//mi_option_set(mi_option_eager_commit, 1);
-		//mi_option_set(mi_option_purge_decommits, 0);
+	#else
+		// 3.x rewrote the allocator (segment → arena). Arenas reserve 1 GiB chunks
+		// and only release on process exit (see arena.c:1347 — destroy_on_exit only).
+		// On a 50K-process chromium build with mixed long-lived state + transient
+		// per-edge allocs the defaults pile up to 25+ GB peak; the overrides below
+		// bring it back to ~10 GB (matching 2.1.2).
+		mi_option_set(mi_option_purge_delay, 100);              // 3.x default 1000 ms
+		mi_option_set(mi_option_purge_decommits, 1);            // explicit decommit (default already 1)
+		mi_option_set(mi_option_disallow_arena_alloc, 1);       // bypass arenas — go straight to OS
+		mi_option_set(mi_option_page_full_retain, 0);           // default 2: free pages kept per size class
+		mi_option_set(mi_option_page_max_reclaim, 0);           // default -1 (unlimited): per-theap retention
+		mi_option_set(mi_option_page_cross_thread_max_reclaim, 0); // default 16/32: cross-thread retention
+	#endif
+
 		OodleCore_Plugins_SetAllocators(Oodle_MallocAligned, Oodle_Free);
+		#if !PLATFORM_WINDOWS
+		mi_register_error(uba_mimalloc_error, nullptr);
+		#endif
 		#endif
 	}
 
@@ -783,6 +979,40 @@ namespace uba
 		WriteBytes(mem.data(), compressedSize);
 	}
 
+	BinaryWriter::PreparedLongString::PreparedLongString(const StringView& s, u32 threshold)
+	:	str(s)
+	{
+		if (s.count < threshold)
+			return;
+		u32 uncompressedSize = s.count * sizeof(tchar);
+		u64 needed = (u64)OodleLZ_GetCompressedBufferSizeNeeded(OodleLZ_Compressor_Kraken, uncompressedSize);
+		compressedBuffer.resize(needed);
+		u64 compressedSize = OodleLZ_Compress(OodleLZ_Compressor_Kraken, s.data, (OO_SINTa)uncompressedSize, compressedBuffer.data(), OodleLZ_CompressionLevel_Normal);
+		UBA_ASSERT(compressedSize != OODLELZ_FAILED);
+		compressedBuffer.resize(compressedSize);
+	}
+
+	u64 BinaryWriter::PreparedLongString::GetWriteSize() const
+	{
+		if (compressedBuffer.empty())
+			return 1 + GetStringWriteSize(str.data, str.count);
+		return 1 + Get7BitEncodedCount(str.count) + Get7BitEncodedCount(compressedBuffer.size()) + compressedBuffer.size();
+	}
+
+	void BinaryWriter::WriteLongString(const PreparedLongString& prepared)
+	{
+		if (prepared.compressedBuffer.empty())
+		{
+			WriteByte(0);
+			WriteString(prepared.str);
+			return;
+		}
+		WriteByte(sizeof(tchar));
+		Write7BitEncoded(prepared.str.count);
+		Write7BitEncoded(prepared.compressedBuffer.size());
+		WriteBytes(prepared.compressedBuffer.data(), prepared.compressedBuffer.size());
+	}
+
 	TString BinaryReader::ReadLongString()
 	{
 		u8 s = ReadByte();
@@ -806,17 +1036,21 @@ namespace uba
 		}
 		else
 		{
-			UBA_ASSERT(s == 1);
+			// Tolerate desync: return empty rather than assert, so a malformed message fails one
+			// process instead of taking down UbaNinja.
+			if (s != 1)
+				return TString();
 			char* temp = new char[stringLength+1];
 			auto g = MakeGuard([temp] { delete[] temp; });
 			temp[stringLength] = 0;
 			OO_SINTa decompLen = OodleLZ_Decompress(data, (OO_SINTa)compressedSize, temp, (OO_SINTa)uncompressedSize);
-			UBA_ASSERT(decompLen == (OO_SINTa)uncompressedSize);(void)decompLen;
+			if (decompLen != (OO_SINTa)uncompressedSize)
+				return TString();
 			return TString(temp, temp + stringLength);
 		}
 	}
 
-	bool BinaryWriter::WriteBytesCompressed(const void* data, u64 size)
+	bool BinaryWriter::WriteBytesCompressed(const void* data, u64 size, bool assertOnFail)
 	{
 		UBA_ASSERT(data);
 		UBA_ASSERT(size);
@@ -824,7 +1058,9 @@ namespace uba
 		Vector<u8> mem;
 		mem.resize(needed);
 		u64 compressedSize = OodleLZ_Compress(OodleLZ_Compressor_Kraken, data, (OO_SINTa)size, mem.data(), OodleLZ_CompressionLevel_Normal);
-		UBA_ASSERTF(compressedSize != OODLELZ_FAILED, TC("Failed to compress data of size %llu"), size);
+		UBA_ASSERTF(!assertOnFail || compressedSize != OODLELZ_FAILED, TC("Failed to compress data of size %llu"), size);
+		if (compressedSize == OODLELZ_FAILED)
+			return false;
 		Write7BitEncoded(compressedSize);
 		WriteBytes(mem.data(), compressedSize);
 		return true;

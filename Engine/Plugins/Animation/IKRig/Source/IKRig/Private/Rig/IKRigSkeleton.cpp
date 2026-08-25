@@ -296,6 +296,7 @@ void FIKRigSkeleton::UpdateLocalTransformFromGlobal(const int32 BoneIndex)
 	const FTransform& ChildGlobal  = CurrentPoseGlobal[BoneIndex];
 	const FTransform& ParentGlobal  = CurrentPoseGlobal[ParentIndex];
 	CurrentPoseLocal[BoneIndex] = ChildGlobal.GetRelativeTransform(ParentGlobal);
+	CurrentPoseLocal[BoneIndex].NormalizeRotation();
 }
 
 void FIKRigSkeleton::PropagateGlobalPoseBelowBone(const int32 StartBoneIndex)

@@ -300,8 +300,8 @@
 	EnumMacro(PFN_vkWriteResourceDescriptorsEXT, vkWriteResourceDescriptorsEXT) \
 	EnumMacro(PFN_vkWriteSamplerDescriptorsEXT, vkWriteSamplerDescriptorsEXT) \
 	EnumMacro(PFN_vkCmdSetRenderingAttachmentLocationsKHR, vkCmdSetRenderingAttachmentLocationsKHR) \
-	EnumMacro(PFN_vkCmdSetRenderingInputAttachmentIndicesKHR, vkCmdSetRenderingInputAttachmentIndicesKHR)
-
+	EnumMacro(PFN_vkCmdSetRenderingInputAttachmentIndicesKHR, vkCmdSetRenderingInputAttachmentIndicesKHR) \
+	EnumMacro(PFN_vkGetDescriptorSetLayoutSupport, vkGetDescriptorSetLayoutSupport)
 
 
 // List of all Vulkan entry points

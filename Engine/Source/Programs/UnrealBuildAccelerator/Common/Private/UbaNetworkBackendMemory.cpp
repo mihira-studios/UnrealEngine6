@@ -177,7 +177,7 @@ namespace uba
 	{
 	}
 
-	bool NetworkBackendMemory::StartListen(Logger& logger, u16 port, const tchar* ip, const ListenConnectedFunc& connectedFunc)
+	bool NetworkBackendMemory::StartListen(Logger& logger, u16 port, const tchar* ip, const ListenConnectedFunc& connectedFunc, bool linger)
 	{
 		SCOPED_WRITE_LOCK(m_connectedFuncLock, l);
 		m_connectedFunc = connectedFunc;

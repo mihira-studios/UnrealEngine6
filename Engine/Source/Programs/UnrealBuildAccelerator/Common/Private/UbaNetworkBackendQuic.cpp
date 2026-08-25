@@ -372,7 +372,7 @@ namespace uba
 	}
 
 
-	bool NetworkBackendQuic::StartListen(Logger& logger, u16 port, const wchar_t* ip, const ListenConnectedFunc& connectedFunc)
+	bool NetworkBackendQuic::StartListen(Logger& logger, u16 port, const wchar_t* ip, const ListenConnectedFunc& connectedFunc, bool linger)
 	{
 		if (!Init("UbaServer"))
 			return false;

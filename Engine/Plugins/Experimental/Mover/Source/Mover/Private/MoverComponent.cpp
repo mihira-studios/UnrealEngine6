@@ -1123,6 +1123,11 @@ void UMoverComponent::FindDefaultUpdatedComponent()
 void UMoverComponent::FindAndRegisterDefaults()
 {
 	FindDefaultUpdatedComponent();
+
+	if (UMoverNetworkPredictionLiaisonComponent* NppBackend = Cast<UMoverNetworkPredictionLiaisonComponent>(BackendLiaisonComp.GetObject()))
+	{
+		NppBackend->ResetSimulation();
+	}
 }
 
 void UMoverComponent::UpdateTickRegistration()

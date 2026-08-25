@@ -90,7 +90,7 @@ public:
 	/** Refresh the active extension's lists from the current delta context. */
 	void RefreshActiveExtensionLists();
 
-	/** Callbacks provided by the visualizer for extensions to invoke. Must be called before extensions are activated. */
+	/** Provide the visualizer callbacks for extensions to invoke. */
 	void SetVisualizerActions(const FPCGDeltaViewportCallbacks& InActions);
 
 	/** Delegate fired when a node is selected in the panel. */
@@ -132,6 +132,9 @@ private:
 
 	/** Builds an FPCGDeltaViewportContext from current panel state. */
 	FPCGDeltaViewportContext BuildExtensionContext();
+
+	/** Builds the callbacks to be forwarded to the extensions. */
+	FPCGDeltaViewportCallbacks CreateForwardingCallbacks();
 
 	/** Graph owning the nodes shown in the panel. Used to discover overridable nodes and observe structural changes. */
 	TWeakObjectPtr<UPCGGraph> Graph;

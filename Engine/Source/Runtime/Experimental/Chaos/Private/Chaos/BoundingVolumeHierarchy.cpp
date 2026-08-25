@@ -162,13 +162,11 @@ namespace Chaos
 		RootNode.MMin = GlobalBox.Min();
 		RootNode.MMax = GlobalBox.Max();
 		RootNode.MAxis = Axis;
-#if !UE_BUILD_SHIPPING && !UE_BUILD_TEST
-		RootNode.LeafIndex = -1;
-#endif
+		RootNode.LeafIndex = INDEX_NONE;
 		Elements.Add(RootNode);
 		if(AllObjects.Num() > MIN_NUM_OBJECTS) // TODO(mlentine): What is a good number to stop at?
 		{
-			int32 StartIndex = GenerateNextLevel(GlobalBox.Min(), GlobalBox.Max(), AllObjects, Axis, 1, bAllowMultipleSplitting);
+			int32 StartIndex = GenerateNextLevel(GlobalBox.Min(), GlobalBox.Max(), AllObjects, Axis, 1, bAllowMultipleSplitting, Elements, Leafs);
 			for(int32 i = 0; i < (Axis == -1 ? 8 : 2); i++)
 			{
 				Elements[0].MChildren.Add(StartIndex + i);
@@ -409,11 +407,11 @@ namespace Chaos
 	}
 
 	template<class OBJECT_ARRAY, class LEAF_TYPE, class T, int d>
-	int32 TBoundingVolumeHierarchy<OBJECT_ARRAY, LEAF_TYPE, T, d>::GenerateNextLevel(const TVector<T, d>& GlobalMin, const TVector<T, d>& GlobalMax, const TArray<int32>& Objects, const int32 Axis, const int32 Level, const bool AllowMultipleSplitting)
+	int32 TBoundingVolumeHierarchy<OBJECT_ARRAY, LEAF_TYPE, T, d>::GenerateNextLevel(const TVector<T, d>& GlobalMin, const TVector<T, d>& GlobalMax, const TArray<int32>& Objects, const int32 Axis, const int32 Level, const bool AllowMultipleSplitting, TArray<TBVHNode<T, d>>& OutElements, TArray<LEAF_TYPE>& OutLeafs)
 	{
 		if(Axis == -1)
 		{
-			return GenerateNextLevel(GlobalMin, GlobalMax, Objects, Level);
+			return GenerateNextLevel(GlobalMin, GlobalMax, Objects, Level, OutElements, OutLeafs);
 		}
 
 		TBVHNode<T, d> LocalElements[2];
@@ -480,22 +478,28 @@ namespace Chaos
 				AccumulateNextLevelCount(ObjectBox, NextLevelCenters[1], NextLevelCounts[1]);
 			}
 		}
-		PhysicsParallelFor(2, [&](int32 i)
+		// Build each child subtree into its own local arrays in parallel, then merge them into
+		// OutElements/OutLeafs in a fixed child order. This produces
+		// the same ordering a single-threaded build would, while keeping the parallelism.
+		TArray<TBVHNode<T, d>> ChildElements[2];
+		TArray<LEAF_TYPE> ChildLeafs[2];
+		int32 ChildStartIndex[2] = { INDEX_NONE, INDEX_NONE };
+		PhysicsParallelFor(2,
+		[this, &LocalElements, &LocalObjects, &LocalLeafs, &ChildStartIndex, &ChildElements, &ChildLeafs, &Objects, Level, &NextLevelBounds, &NextLevelCounts, &AllowMultipleSplitting]
+		(int32 GroupIndex)
 		{
-			LocalElements[i].MMin = NextLevelBounds[i].Min();
-			LocalElements[i].MMax = NextLevelBounds[i].Max();
-			LocalElements[i].MAxis = -1;
-#if !UE_BUILD_SHIPPING && !UE_BUILD_TEST
-			LocalElements[i].LeafIndex = -1;
-#endif
-			if(LocalObjects[i].Num() > MIN_NUM_OBJECTS && Level < MMaxLevels && LocalObjects[i].Num() < Objects.Num())
+			LocalElements[GroupIndex].MMin = NextLevelBounds[GroupIndex].Min();
+			LocalElements[GroupIndex].MMax = NextLevelBounds[GroupIndex].Max();
+			LocalElements[GroupIndex].MAxis = -1;
+			LocalElements[GroupIndex].LeafIndex = INDEX_NONE;
+			if(LocalObjects[GroupIndex].Num() > MIN_NUM_OBJECTS && Level < MMaxLevels && LocalObjects[GroupIndex].Num() < Objects.Num())
 			{
-				//we pick the axis that gives us the most culled even in the case when it goes in the wrong direction (i.e the biggest min)
+				//we pick the axis that gives us the most culled even in the case when it goes in the wrong direction (GroupIndex.e the biggest min)
 				int32 BestAxis = 0;
 				int32 MaxCulled = 0;
 				for(int32 LocalAxis = 0; LocalAxis < d; ++LocalAxis)
 				{
-					int32 CulledWorstCase = FMath::Min(NextLevelCounts[i].Neg[LocalAxis], NextLevelCounts[i].Pos[LocalAxis]);
+					int32 CulledWorstCase = FMath::Min(NextLevelCounts[GroupIndex].Neg[LocalAxis], NextLevelCounts[GroupIndex].Pos[LocalAxis]);
 					if(CulledWorstCase > MaxCulled)
 					{
 						MaxCulled = CulledWorstCase;
@@ -505,36 +509,71 @@ namespace Chaos
 
 				//todo(ocohen): use multi split when counts are very close
 				int32 NextAxis = BestAxis;
-				LocalElements[i].MAxis = NextAxis;
-				int32 StartIndex = GenerateNextLevel(LocalElements[i].MMin, LocalElements[i].MMax, LocalObjects[i], NextAxis, Level + 1, AllowMultipleSplitting);
-				for(int32 j = 0; j < (NextAxis == -1 ? 8 : 2); j++)
+				LocalElements[GroupIndex].MAxis = NextAxis;
+				ChildStartIndex[GroupIndex] = GenerateNextLevel(
+					LocalElements[GroupIndex].MMin,
+					LocalElements[GroupIndex].MMax,
+					LocalObjects[GroupIndex], NextAxis,
+					Level + 1,
+					AllowMultipleSplitting,
+					ChildElements[GroupIndex],
+					ChildLeafs[GroupIndex]);
+			}
+			else
+			{
+				LocalLeafs[GroupIndex] = MakeNewLeaf<OBJECT_ARRAY, T, d, TPayloadType>(
+					*MObjects,
+					LocalObjects[GroupIndex],
+					static_cast<LEAF_TYPE*>(nullptr));
+			}
+		});
+
+		// Deterministic merge of the child subtrees (child 0 then child 1), remapping their local node
+		// and leaf indices, then append this level's two nodes.
+		for(int32 GroupIndex = 0; GroupIndex < 2; ++GroupIndex)
+		{
+			if(ChildStartIndex[GroupIndex] != INDEX_NONE)
+			{
+				const int32 ElemOffset = OutElements.Num();
+				const int32 LeafOffset = OutLeafs.Num();
+				for(TBVHNode<T, d>& ChildNode : ChildElements[GroupIndex])
 				{
-					LocalElements[i].MChildren.Add(StartIndex + j);
+					if(ChildNode.MChildren.Num() > 0)
+					{
+						for(int32& GrandChildIndex : ChildNode.MChildren)
+						{
+							GrandChildIndex += ElemOffset;
+						}
+					}
+					else
+					{
+						ChildNode.LeafIndex += LeafOffset;
+					}
+				}
+				OutElements.Append(MoveTemp(ChildElements[GroupIndex]));
+				OutLeafs.Append(MoveTemp(ChildLeafs[GroupIndex]));
+
+				const int32 ChildRoot = ChildStartIndex[GroupIndex] + ElemOffset;
+				for(int32 j = 0; j < (LocalElements[GroupIndex].MAxis == -1 ? 8 : 2); j++)
+				{
+					LocalElements[GroupIndex].MChildren.Add(ChildRoot + j);
 				}
 			}
 			else
 			{
-				LocalLeafs[i] = MakeNewLeaf<OBJECT_ARRAY, T, d, TPayloadType>(*MObjects, LocalObjects[i], static_cast<LEAF_TYPE*>(nullptr));
+				LocalElements[GroupIndex].LeafIndex = OutLeafs.Num();
+				OutLeafs.Add(MoveTemp(LocalLeafs[GroupIndex]));
 			}
-		});
-		CriticalSection.Lock();
-		for(int i = 0; i < 2; ++i)
-		{
-			if(!LocalElements[i].MChildren.Num())
-			{
-				LocalElements[i].LeafIndex = Leafs.Num();
-				Leafs.Add(MoveTemp(LocalLeafs[i]));
-			}
-			check(LocalElements[i].LeafIndex < Leafs.Num() || LocalElements[i].MChildren.Num() > 0);
+			check(LocalElements[GroupIndex].LeafIndex < OutLeafs.Num() || LocalElements[GroupIndex].MChildren.Num() > 0);
 		}
-		int32 MinElem = Elements.Num();
-		Elements.Append(LocalElements);
-		CriticalSection.Unlock();
+		const int32 MinElem = OutElements.Num();
+		OutElements.Add(MoveTemp(LocalElements[0]));
+		OutElements.Add(MoveTemp(LocalElements[1]));
 		return MinElem;
 	}
 
 	template<class OBJECT_ARRAY, class LEAF_TYPE, class T, int d>
-	int32 TBoundingVolumeHierarchy<OBJECT_ARRAY, LEAF_TYPE, T, d>::GenerateNextLevel(const TVector<T, d>& GlobalMin, const TVector<T, d>& GlobalMax, const TArray<int32>& Objects, const int32 Level)
+	int32 TBoundingVolumeHierarchy<OBJECT_ARRAY, LEAF_TYPE, T, d>::GenerateNextLevel(const TVector<T, d>& GlobalMin, const TVector<T, d>& GlobalMax, const TArray<int32>& Objects, const int32 Level, TArray<TBVHNode<T, d>>& OutElements, TArray<LEAF_TYPE>& OutLeafs)
 	{
 		TArray<TBVHNode<T, d>> LocalElements;
 		TArray<TArray<int32>> LocalObjects;
@@ -610,29 +649,49 @@ namespace Chaos
 				LocalObjects[7].Add(Objects[i]);
 			}
 		}
-		PhysicsParallelFor(8, [&](int32 i)
+		// Build each child subtree into local arrays in parallel, then merge them deterministically below.
+		// See the 2-way overload above: appending to the shared array under a lock made node ordering
+		// thread-order-dependent and the cooked output non-deterministic.
+		TArray<TBVHNode<T, d>> ChildElements[8];
+		TArray<LEAF_TYPE> ChildLeafs[8];
+		int32 ChildStartIndex[8] = { INDEX_NONE, INDEX_NONE, INDEX_NONE, INDEX_NONE, INDEX_NONE, INDEX_NONE, INDEX_NONE, INDEX_NONE };
+		PhysicsParallelFor(8,
+		[this, &LocalElements, &LocalObjects, &LocalLeafs, &ChildStartIndex, &ChildElements, &ChildLeafs, &Objects, Level, &GlobalBox, &WorldCenter]
+		(int32 GroupIndex)
 		{
 			TVector<T, d> Min = GlobalBox.Min();
 			TVector<T, d> Max = GlobalBox.Max();
-			if(i % 2 == 0)
+			if(GroupIndex % 2 == 0)
+			{
 				Max[0] = WorldCenter[0];
+			}
 			else
+			{
 				Min[0] = WorldCenter[0];
-			if((i / 2) % 2 == 0)
+			}
+			if((GroupIndex / 2) % 2 == 0)
+			{
 				Max[1] = WorldCenter[1];
+			}
 			else
+			{
 				Min[1] = WorldCenter[1];
-			if(i < 4)
+			}
+			if(GroupIndex < 4)
+			{
 				Max[2] = WorldCenter[2];
+			}
 			else
+			{
 				Min[2] = WorldCenter[2];
-			LocalElements[i].MMin = Min;
-			LocalElements[i].MMax = Max;
-			LocalElements[i].MAxis = -1;
-#if !UE_BUILD_SHIPPING && !UE_BUILD_TEST
-			LocalElements[i].LeafIndex = -1;
-#endif
-			if(LocalObjects[i].Num() > MIN_NUM_OBJECTS && Level < MMaxLevels && LocalObjects[i].Num() < Objects.Num())
+			}
+			LocalElements[GroupIndex].MMin = Min;
+			LocalElements[GroupIndex].MMax = Max;
+			LocalElements[GroupIndex].MAxis = -1;
+			LocalElements[GroupIndex].LeafIndex = INDEX_NONE;
+			if(LocalObjects[GroupIndex].Num() > MIN_NUM_OBJECTS &&
+				Level < MMaxLevels &&
+				LocalObjects[GroupIndex].Num() < Objects.Num())
 			{
 				TAABB<T, d> LocalBox(Min, Max);
 				int32 NextAxis = 0;
@@ -645,35 +704,69 @@ namespace Chaos
 				{
 					NextAxis = 1;
 				}
-				if(LocalExtents[NextAxis] < LocalExtents[(NextAxis + 1) % 3] * 1.25 && LocalExtents[NextAxis] < LocalExtents[(NextAxis + 2) % 3] * 1.25 && LocalObjects[i].Num() > 4 * MIN_NUM_OBJECTS)
+				if(LocalExtents[NextAxis] < LocalExtents[(NextAxis + 1) % 3] * 1.25 &&
+					LocalExtents[NextAxis] < LocalExtents[(NextAxis + 2) % 3] * 1.25 &&
+					LocalObjects[GroupIndex].Num() > 4 * MIN_NUM_OBJECTS)
 				{
 					NextAxis = -1;
 				}
-				LocalElements[i].MAxis = NextAxis;
-				int32 StartIndex = GenerateNextLevel(LocalElements[i].MMin, LocalElements[i].MMax, LocalObjects[i], NextAxis, Level + 1, true);
-				for(int32 j = 0; j < (NextAxis == -1 ? 8 : 2); j++)
+				LocalElements[GroupIndex].MAxis = NextAxis;
+				ChildStartIndex[GroupIndex] = GenerateNextLevel(
+					LocalElements[GroupIndex].MMin,
+					LocalElements[GroupIndex].MMax,
+					LocalObjects[GroupIndex],
+					NextAxis,
+					Level + 1,
+					true,
+					ChildElements[GroupIndex],
+					ChildLeafs[GroupIndex]);
+			}
+			else
+			{
+				LocalLeafs[GroupIndex] = MakeNewLeaf<OBJECT_ARRAY, T, d, TPayloadType>(
+					*MObjects,
+					LocalObjects[GroupIndex],
+					static_cast<LEAF_TYPE*>(nullptr));
+			}
+		});
+
+		for(int32 GroupIndex = 0; GroupIndex < 8; ++GroupIndex)
+		{
+			if(ChildStartIndex[GroupIndex] != INDEX_NONE)
+			{
+				const int32 ElemOffset = OutElements.Num();
+				const int32 LeafOffset = OutLeafs.Num();
+				for(TBVHNode<T, d>& ChildNode : ChildElements[GroupIndex])
 				{
-					LocalElements[i].MChildren.Add(StartIndex + j);
+					if(ChildNode.MChildren.Num() > 0)
+					{
+						for(int32& GrandChildIndex : ChildNode.MChildren)
+						{
+							GrandChildIndex += ElemOffset;
+						}
+					}
+					else
+					{
+						ChildNode.LeafIndex += LeafOffset;
+					}
+				}
+				OutElements.Append(MoveTemp(ChildElements[GroupIndex]));
+				OutLeafs.Append(MoveTemp(ChildLeafs[GroupIndex]));
+				const int32 ChildRoot = ChildStartIndex[GroupIndex] + ElemOffset;
+				for(int32 j = 0; j < (LocalElements[GroupIndex].MAxis == -1 ? 8 : 2); j++)
+				{
+					LocalElements[GroupIndex].MChildren.Add(ChildRoot + j);
 				}
 			}
 			else
 			{
-				LocalLeafs[i] = MakeNewLeaf<OBJECT_ARRAY, T, d, TPayloadType>(*MObjects, LocalObjects[i], static_cast<LEAF_TYPE*>(nullptr));
+				LocalElements[GroupIndex].LeafIndex = OutLeafs.Num();
+				OutLeafs.Add(MoveTemp(LocalLeafs[GroupIndex]));
 			}
-		});
-		CriticalSection.Lock();
-		for(int i = 0; i < 8; ++i)
-		{
-			if(!LocalElements[i].MChildren.Num())
-			{
-				LocalElements[i].LeafIndex = Leafs.Num();
-				Leafs.Add(MoveTemp(LocalLeafs[i]));
-			}
-			check(LocalElements[i].LeafIndex < Leafs.Num() || LocalElements[i].MChildren.Num() > 0);
+			check(LocalElements[GroupIndex].LeafIndex < OutLeafs.Num() || LocalElements[GroupIndex].MChildren.Num() > 0);
 		}
-		int32 MinElem = Elements.Num();
-		Elements.Append(LocalElements);
-		CriticalSection.Unlock();
+		const int32 MinElem = OutElements.Num();
+		OutElements.Append(MoveTemp(LocalElements));
 		return MinElem;
 	}
 

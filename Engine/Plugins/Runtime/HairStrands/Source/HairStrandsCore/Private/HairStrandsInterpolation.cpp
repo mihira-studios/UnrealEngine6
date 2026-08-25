@@ -1819,7 +1819,7 @@ FHairGroupPublicData::FVertexFactoryInput InternalComputeHairStrandsVertexInputD
 		return OutVFInput;
 	}
 
-	const bool bSupportHasGuides = Instance->Guides.IsValid();
+	const bool bSupportHasGuides = Instance->Guides.NeedsGuides();
 	const bool bSupportDeformation = Instance->Strands.DeformedResource != nullptr;
 	bool bUseGuideAttributeOffsets = false;
 

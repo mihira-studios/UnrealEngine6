@@ -218,4 +218,23 @@ namespace PCGLog::Landscape
 	}
 }
 
+namespace PCGLog::Validation
+{
+	namespace Format
+	{
+		const FText InvalidRotationReset = LOCTEXT("InvalidRotationsReset", "Some elements have an invalid rotation and had their rotation reset. Make sure you are not setting individual components of the rotation quaternion (like `$Rotation.X`) without normalizing the quaternion afterwards.");
+		const FText InvalidRotationSkip = LOCTEXT("InvalidRotationsSkip", "Some elements have an invalid rotation and were skipped. Make sure you are not setting individual components of the rotation quaternion (like `$Rotation.X`) without normalizing the quaternion afterwards.");
+	}
+
+	void LogInvalidRotationsReset(const FPCGContext* InContext)
+	{
+		LogErrorOnGraph(Format::InvalidRotationReset, InContext);
+	}
+
+	void LogInvalidRotationsSkipped(const FPCGContext* InContext)
+	{
+		LogErrorOnGraph(Format::InvalidRotationSkip, InContext);
+	}
+}
+
 #undef LOCTEXT_NAMESPACE

@@ -184,11 +184,11 @@ namespace uba
 			if (m_disconnectCalled.fetch_add(1) != 0)
 				return;
 			SetShouldDisconnect();
-			int activeWorkerCount = --m_activeWorkerCount;
-			if (!activeWorkerCount) // Will disconnect in send if there are active workers
+			int refCount = --m_refCount;
+			if (refCount == 1) // Will disconnect in send if there are active workers
 				TestDisconnect();
 			//else
-			//	m_server.m_logger.Detail(TC("Connection %u disconnected while it has %u active workers (%s)"), m_id, activeWorkerCount, reason);
+			//	m_server.m_logger.Detail(TC("Connection %u disconnected while it has %u active workers (%s)"), m_id, refCount - 1, reason);
 		}
 
 		bool BeginStop()
@@ -201,7 +201,7 @@ namespace uba
 		{
 			u64 startTime = GetTime();
 			bool waitReported = false;
-			while (m_activeWorkerCount)
+			while (m_refCount)
 			{
 				u64 waitTime = GetTime() - startTime;
 				u64 waitTimeMs = TimeToMs(waitTime);
@@ -214,7 +214,7 @@ namespace uba
 				if (!waitReported)
 				{
 					waitReported = true;
-					m_server.m_logger.Warning(TC("Connection %u has waited %s to stop... something is stuck (Active worker count: %u)"), m_id, TimeToText(waitTime).str, m_activeWorkerCount.load());
+					m_server.m_logger.Warning(TC("Connection %u has waited %s to stop... something is stuck (Pending refs: %u)"), m_id, TimeToText(waitTime).str, m_refCount.load());
 					PrintAllCallstacks(m_server.m_logger);
 				}
 
@@ -325,16 +325,19 @@ namespace uba
 		{
 			auto& conn = *(Connection*)context;
 			u32 clientVersion = *(u32*)headerData;
-			if (clientVersion != SystemNetworkVersion)
+
+			if (clientVersion < SystemNetworkVersionMin || clientVersion > SystemNetworkVersionRoute)
 			{
 				conn.SendInitialResponse(1);
 				return false;
 			}
+			conn.m_clientVersion = clientVersion;
 
 			// Ok, we got a version, meaning that there is someone on the other side of the connection. Set to the actual timeout.. 10 minutes or so
 			conn.m_backend.SetRecvTimeout(conn.m_backendConnection, conn.m_server.m_receiveTimeoutMs, &conn, DefaultRecvTimeout);
 
-			conn.m_backend.SetRecvCallbacks(conn.m_backendConnection, &conn, sizeof(Guid), ReceiveClientUid, nullptr, TC("ReceiveClientUid"));
+			bool hasRoute = clientVersion >= SystemNetworkVersionRoute;
+			conn.m_backend.SetRecvCallbacks(conn.m_backendConnection, &conn, hasRoute ? sizeof(Guid)*2 : sizeof(Guid), ReceiveClientUid, nullptr, TC("ReceiveClientUid"));
 
 			return true;
 		}
@@ -359,9 +362,16 @@ namespace uba
 		static bool ReceiveClientUid(void* context, const Guid& connectionUid, u8* headerData, void*& outBodyContext, u8*& outBodyData, u32& outBodySize)
 		{
 			auto& conn = *(Connection*)context;
-			auto& server = conn.m_server;
-
 			Guid clientUid = *(Guid*)headerData;
+			if (conn.m_clientVersion >= SystemNetworkVersionRoute)
+				conn.m_route = *(Guid*)(headerData + sizeof(Guid));
+			return conn.ProcessConnectedClient(clientUid, connectionUid);
+		}
+
+		bool ProcessConnectedClient(const Guid& clientUid, const Guid& connectionUid)
+		{
+			auto& conn = *this;
+			auto& server = conn.m_server;
 
 			if (!server.m_allowNewClients)
 			{
@@ -376,12 +386,14 @@ namespace uba
 				}
 			}
 
+			conn.m_backend.SetRecvTimeout(conn.m_backendConnection, server.m_receiveTimeoutMs, &conn, DefaultRecvTimeout);
+
 			constexpr u32 HeaderSize = 6;
 			conn.m_backend.SetRecvCallbacks(conn.m_backendConnection, &conn, HeaderSize, ReceiveMessageHeader, ReceiveMessageBody, TC("ReceiveMessage"));
 
 			// If keep alive we change timeout to 60 seconds
 			if (server.m_useKeepAlive)
-				conn.m_backend.SetRecvTimeout(conn.m_backendConnection, KeepAliveIdleSeconds*1000, context, KeepAliveRecvTimeout);
+				conn.m_backend.SetRecvTimeout(conn.m_backendConnection, KeepAliveIdleSeconds*1000, &conn, KeepAliveRecvTimeout);
 
 			Guid cryptoIV;
 			if (conn.m_cryptoKey != InvalidCryptoKey)
@@ -415,7 +427,14 @@ namespace uba
 			if (oldCount == 0)
 			{
 				if (server.m_onConnectionFunction)
-					server.m_onConnectionFunction(clientUid, clientId);
+					if (!server.m_onConnectionFunction(clientUid, clientId))
+					{
+						--client.refCount;
+						client.connectionCount.fetch_sub(1);
+						conn.m_client = nullptr;
+						return false;
+					}
+
 				if (server.m_logConnections)
 					server.m_logger.Detail(TC("Client %u (%s) connected on connection %u (%s)"), clientId, GuidToString(clientUid).str, conn.m_id, GuidToString(connectionUid).str);
 			}
@@ -502,7 +521,7 @@ namespace uba
 
 			// If the connection is being shut down, don't dispatch new work. A client can
 			// drop connection at any time, so the local lifecycle must already tolerate
-			// un-drained bytes. Recycling the worker (instead of bumping m_activeWorkerCount)
+			// un-drained bytes. Recycling the worker (instead of bumping m_refCount)
 			// lets EndStop() unblock as soon as already-running workers finish, rather than
 			// waiting on every late message — typically SendFileToServer pushes for processes
 			// we just cancelled.
@@ -518,7 +537,7 @@ namespace uba
 			conn.m_server.m_recvBytes += wc.dataSize;
 			++conn.m_server.m_recvCount;
 
-			++conn.m_activeWorkerCount;
+			++conn.m_refCount;
 			wc.workAvailable.Set();
 			return true;
 		}
@@ -541,7 +560,7 @@ namespace uba
 
 		void Release()
 		{
-			if (--m_activeWorkerCount == 0)
+			if (--m_refCount == 1)
 				TestDisconnect();
 		}
 
@@ -563,6 +582,7 @@ namespace uba
 				if (m_server.m_logConnections)
 					m_server.m_logger.Detail(TC("Client %u (%s) disconnected"), m_client->id, GuidToString(m_client->uid).str);
 			}
+			--m_refCount; // drop the guard ref — unblocks EndStop() once we have fully returned
 		}
 
 		bool SendKeepAlive()
@@ -585,8 +605,10 @@ namespace uba
 		sockaddr m_remoteSockAddr;
 		CryptoKey m_cryptoKey;
 		Guid m_cryptoIV;
+		Guid m_route;
+		u32 m_clientVersion = 0;
 		Event m_disconnectCallbackCalled;
-		Atomic<int> m_activeWorkerCount = 1;
+		Atomic<int> m_refCount = 2; // Starts at 2: Disconnect() drops the connection ref, TestDisconnect() drops the guard ref on its way out.
 		Atomic<int> m_disconnectCalled = 0;
 		Atomic<bool> m_disconnected = false;
 		u32 m_id = 0;
@@ -932,6 +954,14 @@ namespace uba
 		UBA_ASSERT(m_connections.empty());
 		m_allClientsDisconnected = true;
 		m_workersEnabled = true;
+	}
+
+	void NetworkServer::ShutdownActiveConnections()
+	{
+		SCOPED_READ_LOCK(m_connectionsLock, lock);
+		for (auto& c : m_connections)
+			if (!c.m_disconnected)
+				c.m_backend.Shutdown(c.m_backendConnection);
 	}
 
 	bool NetworkServer::RegisterCryptoKey(const u8* cryptoKey128, u64 expirationTime, u64 cryptoUserData)
@@ -1470,7 +1500,7 @@ namespace uba
 
 	void NetworkServer::RemoveDisconnectedConnections()
 	{
-		bool clientRefCountChanged = false;
+		bool updateClients = false;
 
 		for (auto it=m_connections.begin(); it!=m_connections.end();)
 		{
@@ -1484,16 +1514,13 @@ namespace uba
 			auto& backend = con.m_backend;
 			void* backendConnection = con.m_backendConnection;
 			if (auto client = con.m_client)
-			{
 				--client->refCount;
-				clientRefCountChanged = true;
-			}
-
 			it = m_connections.erase(it);
 			backend.DeleteConnection(backendConnection);
+			updateClients = true;
 		}
 
-		if (!clientRefCountChanged)
+		if (!updateClients)
 			return;
 
 		SCOPED_WRITE_LOCK(m_clientsLock, lock);
@@ -1591,11 +1618,7 @@ namespace uba
 				Trace& trace = *m_trace;
 
 				u32 remotePos = reader.ReadU32();
-				u32 localPos;
-				{
-					SCOPED_FUTEX_READ(trace.m_memoryLock, l);
-					localPos = u32(trace.m_memoryPos);
-				}
+				u32 localPos = trace.GetPublishedSize();
 
 				writer.WriteU32(localPos);
 				u32 toWrite = Min(localPos - remotePos, u32(writer.GetCapacityLeft()));

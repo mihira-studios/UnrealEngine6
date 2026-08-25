@@ -133,11 +133,13 @@ namespace uba
 		bool writeToDisk = true;
 		bool allowDeleteVerified = false;
 		bool allowDeferredDeletes = true;
+		bool allowMemfd = true;
 		bool skipCleanupOnShutdown = false;
 		bool allowUnDropOfCas = true;
 		bool sideStepWineForSharedMemory = true;
 		u64 sharedMemoryCapacity = 1024ull*1024*1024*1024; // 1TB
 		u64 sharedMemoryCommitSize = 64ull*1024*1024;
+		u64 sharedMemoryInitialCommit = 0ull;
 		const tchar* sharedMemoryTempFile = TC("");
 		bool sharedMemoryTempFileSparse = true;
 		MutexHandle exclusiveMutex = InvalidMutexHandle; // Set this to hand over pre-exclusive access to storage. Storage will release mutex on shutdown
@@ -305,7 +307,7 @@ namespace uba
 			CasEntry* prevAccessed = nullptr;
 			CasEntry* nextAccessed = nullptr;
 			u64 size = 0; // Stored size of cas entry. Can be both compressed or uncompressed
-			u16 refCount = 0; // This is set while file is being read or queued to be written over network
+			Atomic<u16> refCount = 0; // This is set while file is being read or queued to be written over network
 			bool verified = false; // This flag needs to be set for below flags to be reliable. if this is false below flags are assumptions
 			bool exists = false; // File exists on disk
 			bool dropped = false; // This file is not seen anymore. will be deleted when refCount reaches zero or during shutdown

@@ -24,6 +24,44 @@ namespace PCGPointDeletionDelta::Constants
 	constexpr FLinearColor NormalColor(0.65f, 0.05f, 0.05f, 0.3f);
 }
 
+namespace PCGPointDeletionDelta
+{
+	/** Outcome of attempting to remove a single inserted instance from a collection. */
+	enum class ERemoveInsertedInstanceResult : uint8
+	{
+		NotFound,        // Key/index did not resolve to an inserted instance.
+		RemovedInstance, // The instance was removed.
+		RemovedDelta     // The instance was the final entry, so the whole insertion delta was removed.
+	};
+
+	/** Removes a single inserted point from the insertion delta identified by Key. */
+	ERemoveInsertedInstanceResult RemoveInsertedInstance(FPCGDeltaCollection& Collection, const FPCGDeltaKey& Key, const int32 InstanceIndex)
+	{
+		TInstancedStruct<FPCGDeltaBase>* DeltaStruct = Collection.Find(Key);
+		if (!DeltaStruct)
+		{
+			return ERemoveInsertedInstanceResult::NotFound;
+		}
+
+		FPCGPointInsertionDelta* InsertionDelta = DeltaStruct->GetMutablePtr<FPCGPointInsertionDelta>();
+		if (!InsertionDelta || !InsertionDelta->InsertedPoints.IsValidIndex(InstanceIndex))
+		{
+			return ERemoveInsertedInstanceResult::NotFound;
+		}
+
+		// RemoveAt preserves order so remaining entries keep stable relative indices.
+		InsertionDelta->InsertedPoints.RemoveAt(InstanceIndex);
+
+		if (InsertionDelta->InsertedPoints.IsEmpty())
+		{
+			Collection.Remove(Key);
+			return ERemoveInsertedInstanceResult::RemovedDelta;
+		}
+
+		return ERemoveInsertedInstanceResult::RemovedInstance;
+	}
+}
+
 TSharedRef<SWidget> FPCGPointDeletionViewportExtension::CreateWidget(FPCGDeltaViewportCallbacks Callbacks)
 {
 	CachedCallbacks = MoveTemp(Callbacks);
@@ -275,6 +313,35 @@ void FPCGPointDeletionViewportExtension::HandleDeletePressed()
 	{
 		RefreshLists(CachedContext);
 		return;
+	}
+
+	if (const TInstancedStruct<FPCGDeltaBase>* SelectedDelta = Collection->Find(CachedContext.SelectionDeltaKey))
+	{
+		if (SelectedDelta->GetPtr<FPCGPointInsertionDelta>())
+		{
+			// No specific inserted instance is resolved -— nothing to delete.
+			if (CachedContext.SelectedElementIndex == INDEX_NONE)
+			{
+				RefreshLists(CachedContext);
+				return;
+			}
+
+			FScopedTransaction Transaction(LOCTEXT("DeleteInsertedPoint", "PCG Manual Edit: Delete Inserted Point"));
+			PCGComponent->Modify();
+
+			PCGPointDeletionDelta::RemoveInsertedInstance(*Collection, CachedContext.SelectionDeltaKey, CachedContext.SelectedElementIndex);
+
+			PCG::DeltaViewportExtension::Helpers::MarkComponentDirty(PCGComponent, DataContainer);
+
+			if (CachedCallbacks.ClearSelection)
+			{
+				CachedCallbacks.ClearSelection();
+			}
+
+			RefreshLists(CachedContext);
+
+			return;
+		}
 	}
 
 	if (IsSelectionDeletionDelta())

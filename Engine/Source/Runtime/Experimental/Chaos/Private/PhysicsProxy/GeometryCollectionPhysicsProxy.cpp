@@ -5761,20 +5761,28 @@ void FGeometryCollectionPhysicsProxy::InitializeSharedCollisionStructures(
 							InnerRadius[GeometryIndex],
 							LocalErrorReporter);
 					}
-					
-					if (CollectionImplicits[TransformGroupIndex] && CollectionImplicits[TransformGroupIndex]->HasBoundingBox())
-					{
-						if(FImplicitObjectPtr Implicit = CollectionImplicits[TransformGroupIndex])
-						{
-							const auto BBox = Implicit->BoundingBox();
-							const FVec3 Extents = BBox.Extents(); // Chaos::FAABB3::Extents() is Max - Min
-							MaxChildBounds = MaxChildBounds.ComponentwiseMax(Extents);
-						}
-					}
 				}
 			}
 		}
 	});
+
+	// Accumulate MaxChildBounds sequentially here rather than inside the ParallelFor above, where the
+	// shared read-modify-write was a data race that made cooked output non-deterministic. Max is
+	// associative and commutative, so this matches a race-free reduction.
+	for (int32 GeometryIndex = 0; GeometryIndex < NumGeometries; ++GeometryIndex)
+	{
+		const int32 TransformGroupIndex = TransformIndex[GeometryIndex];
+		if (CollectionSimulatableParticles[TransformGroupIndex])
+		{
+			if (const Chaos::FImplicitObjectPtr& Implicit = CollectionImplicits[TransformGroupIndex])
+			{
+				if (Implicit->HasBoundingBox())
+				{
+					MaxChildBounds = MaxChildBounds.ComponentwiseMax(Implicit->BoundingBox().Extents());
+				}
+			}
+		}
+	}
 
 	// question: at the moment we always build cluster data in the asset. This 
 	// allows for per instance toggling. Is this needed? It increases memory 

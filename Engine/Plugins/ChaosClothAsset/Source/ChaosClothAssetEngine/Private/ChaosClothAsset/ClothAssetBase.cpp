@@ -164,6 +164,8 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	, MinQualityLevelLOD(0)
 	, DisableBelowMinLodStripping(FPerPlatformBool(false))
 	, MinLod(0)
+    , bSupportRayTracing(true)
+    , RayTracingMinLOD(0)
 {
 
 	// Add the LODInfo for the default LOD 0
@@ -748,6 +750,12 @@ void UChaosClothAssetBase::FinishPostLoadInternal(FSkinnedAssetPostLoadContext& 
 
 	// This scope allows us to use any locked properties without causing stalls
 	FSkinnedAssetAsyncBuildScope AsyncBuildScope(this);
+
+	// Match Bounds to the just-produced render data, otherwise rely on the serialized bounds
+	if (Context.bHasCachedDerivedData)
+	{
+		CalculateBounds();
+	}
 #endif
 
 	if (FApp::CanEverRender())

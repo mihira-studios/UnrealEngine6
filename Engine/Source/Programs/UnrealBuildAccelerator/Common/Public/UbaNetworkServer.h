@@ -69,6 +69,7 @@ namespace uba
 		bool StartListen(NetworkBackend& backend, u16 port = DefaultPort, const tchar* ip = TC("0.0.0.0"), bool requiresCrypto = false); // Start listen for new connections/clients
 		void DisallowNewClients();	// Disallow new clients to connect but old clients can still create more connections
 		void DisconnectClients();	// Disconnect all active connections
+		void ShutdownActiveConnections(); // Signal each currently-active connection to disconnect (backend.Shutdown — sets shutdownCalled + wakes recv/send polls). Connections tear down via the normal recv-exit path; m_workersEnabled / m_allClientsDisconnected are NOT touched, so the server stays usable. Used by CacheServer maintenance to drain stuck clients without DisconnectClients' shutdown semantics.
 
 		bool RegisterCryptoKey(const u8* cryptoKey128, u64 expirationTime = ~u64(0), u64 cryptoUserData = 0);
 		void SetClientsConfig(const Config& config);
@@ -84,7 +85,7 @@ namespace uba
 		void RegisterService(u8 serviceId, const WorkerFunction& function, TypeToNameFunction* typeToNameFunc = nullptr);
 		void UnregisterService(u8 serviceId);
 
-		using OnConnectionFunction = Function<void(const Guid& clientUid, u32 clientId)>;
+		using OnConnectionFunction = Function<bool(const Guid& clientUid, u32 clientId)>;
 		void RegisterOnClientConnected(u8 id, const OnConnectionFunction& func);
 		void UnregisterOnClientConnected(u8 id);
 

@@ -6,9 +6,11 @@
 #include "UbaSessionServer.h"
 #include "UbaTest.h"
 
+UBA_DEFINE_TEST_GROUP(Scheduler, 140)
+
 namespace uba
 {
-	bool TestLocalSchedule(LoggerWithWriter& logger, const StringBufferBase& testRootDir)
+	UBA_TEST(Scheduler, Local)
 	{
 		return RunLocal(logger, testRootDir, [](LoggerWithWriter& logger, SessionServer& session, const tchar* workingDir, const RunProcessFunction& runProcess, uintptr_t extraData)
 			{
@@ -72,7 +74,7 @@ namespace uba
 		return true;
 	}
 
-	bool TestLocalScheduleReuse(LoggerWithWriter& logger, const StringBufferBase& testRootDir)
+	UBA_TEST(Scheduler, LocalReuse)
 	{
 		return RunLocal(logger, testRootDir, [](LoggerWithWriter& logger, SessionServer& session, const tchar* workingDir, const RunProcessFunction& runProcess, uintptr_t extraData)
 			{
@@ -80,7 +82,7 @@ namespace uba
 			});
 	}
 
-	bool TestRemoteScheduleReuse(LoggerWithWriter& logger, const StringBufferBase& testRootDir)
+	UBA_TEST(Scheduler, RemoteReuse)
 	{
 		return RunRemote(logger, testRootDir, [](LoggerWithWriter& logger, SessionServer& session, const tchar* workingDir, const RunProcessFunction& runProcess, uintptr_t extraData)
 			{

@@ -29,6 +29,8 @@
 
 #define LOCTEXT_NAMESPACE "MetaHumanCharacterMigrationEditorModule"
 
+RIGLOGICMODULE_API TSharedPtr<IDNAReader> ReadDNAFromFile(const FString& Path, const FDNAConfig& DNAConfig);
+
 namespace UE::MetaHuman::Private
 {
 	TNotNull<const UMetaHumanMigrationDatabase*> GetMigrationDatabase()
@@ -339,7 +341,8 @@ void FMetaHumanCharacterMigrationEditorModule::MigrateMetaHuman(const UE::MetaHu
 
 	MigrateTask.EnterProgressFrame(1.0f, LOCTEXT("ReadingDNA", "Reading DNA file"));
 
-	TSharedPtr<IDNAReader> DNAReader = ReadDNAFromFile(DNAFilepath);
+	FDNAConfig DNAConfig = FDNAConfig::Source(ECoordinateSystemTransformPolicy::Transform);
+	TSharedPtr<IDNAReader> DNAReader = ReadDNAFromFile(DNAFilepath, DNAConfig);
 	if (!DNAReader.IsValid())
 	{
 		LogError(LOCTEXT("FailToReadDNA", "Failed reading DNA"));

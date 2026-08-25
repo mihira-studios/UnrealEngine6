@@ -48,6 +48,7 @@ protected:
 	// ~Begin FPCGEditor interface
 	virtual void BindCommands() override;
 	virtual void OnSelectedNodesChanged(const TSet<UObject*>& InNewSelection) override;
+	virtual void OnGraphChanged(UPCGGraphInterface* InGraph, EPCGChangeType ChangeType) override;
 
 	virtual TAttribute<FGraphAppearanceInfo> GetAppearanceInfo() const override;
 	virtual TSharedRef<FTabManager::FLayout> GetDefaultLayout() const override;
@@ -84,6 +85,16 @@ private:
 	
 	TObjectPtr<UPCGNode> GetNodeBeingInspected();
 	void SetNodeBeingInspected(TObjectPtr<UPCGEditorGraphNodeBase> InNode);
+
+	/** Returns true if the currently inspected EdNode no longer exists in its owning graph (i.e. was deleted). */
+	bool IsInspectedNodeStale() const;
+
+	/**
+	 * Fully releases inspection: clears base PCG inspection bookkeeping, tears down the drawn viewport scene,
+	 * clears the "Previewing Output of Node" banner and the stats overlay, and resets all inspection state.
+	 * Safe to call (no-op) when nothing is inspected.
+	 */
+	void ClearInspection();
 
 	void UpdateInspectedCollection();
 

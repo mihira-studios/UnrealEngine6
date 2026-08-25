@@ -10,15 +10,18 @@
 
 #include "USDIncludesStart.h"
 #include "pxr/pxr.h"
+#include "pxr/base/tf/diagnostic.h"
 #include "pxr/base/tf/token.h"
 #include "pxr/base/vt/dictionary.h"
 #include "pxr/base/vt/value.h"
 #include "USDIncludesEnd.h"
 
 #include <cctype>
+#include <mutex>
 #include <optional>
 #include <sstream>
 #include <string>
+#include <unordered_set>
 
 PREGEN_NAMESPACE_USING_DIRECTIVE
 
@@ -46,18 +49,13 @@ namespace
 			}
 		}
 
-		if (result.empty())
-		{
-			return StoragePlugin::EmptyValueSentinel();
-		}
 		return result;
 	}
 
 	// Convert a leaf VtValue into a string suitable for substitution into a
 	// path segment. Non-scalar values (dictionaries, arrays) intentionally
-	// produce an empty string so the sanitizer collapses them to the
-	// sentinel rather than dumping a stringified dict like "{a: 1}" into
-	// the path.
+	// produce an empty string so the enclosing `${...}` block collapses,
+	// rather than dumping a stringified dict like "{a: 1}" into the path.
 	std::string StringifyMetadataValue(const pxr::VtValue& value)
 	{
 		if (value.IsEmpty())
@@ -148,10 +146,11 @@ namespace
 		return std::nullopt;
 	}
 
-	// Look up `key` in extraSubstitutions first, then in the built-in
-	// placeholder map derived from targetUid/definitions/assetType. Returns
-	// the value sanitized for use as a package-path segment.
-	std::string ResolvePlaceholder(
+	// Look up `key` and return its raw, unsanitized value, or an empty
+	// string if the key has no value (or is unknown). ResolveBlock uses
+	// the emptiness of the returned value to decide whether to collapse
+	// the enclosing `${...}` block.
+	std::string ResolveRawPlaceholder(
 		const std::string& key,
 		const TargetUid& targetUid,
 		const ExtAssetDefinition* leafDefinition,
@@ -161,31 +160,31 @@ namespace
 		const auto extraIt = extraSubstitutions.find(key);
 		if (extraIt != extraSubstitutions.end())
 		{
-			return SanitizePackageSegment(extraIt->second);
+			return extraIt->second;
 		}
 
 		if (key == "DEFINITION_NAME")
 		{
-			return SanitizePackageSegment(leafDefinition ? leafDefinition->GetName() : std::string{});
+			return leafDefinition ? leafDefinition->GetName() : std::string{};
 		}
 		if (key == "DEFINITION_VERSION")
 		{
-			return SanitizePackageSegment(leafDefinition ? leafDefinition->GetVersion() : std::string{});
+			return leafDefinition ? leafDefinition->GetVersion() : std::string{};
 		}
 		if (key == "DEFINITION_UID")
 		{
-			return SanitizePackageSegment(leafDefinition ? leafDefinition->GetUniqueId() : std::string{});
+			return leafDefinition ? leafDefinition->GetUniqueId() : std::string{};
 		}
 		if (key == "PERMUTATION_ID")
 		{
-			return SanitizePackageSegment(targetUid.GetPermutationUid());
+			return targetUid.GetPermutationUid();
 		}
 		if (key == "ASSET_TYPE")
 		{
-			return SanitizePackageSegment(assetType);
+			return assetType;
 		}
 
-		// ${METADATA:foo} or ${METADATA:foo:bar} -> walk the leaf
+		// ${$METADATA:foo} or ${$METADATA:foo:bar} -> walk the leaf
 		// definition's metadata dictionary (populated from USD assetInfo,
 		// with built-in keys stripped, by the default discovery plugin's
 		// _AttachCustomAssetInfoMetadata). Nested dicts are descended via
@@ -195,7 +194,7 @@ namespace
 		{
 			if (!leafDefinition || !leafDefinition->HasMetadata())
 			{
-				return StoragePlugin::EmptyValueSentinel();
+				return {};
 			}
 
 			const std::string metadataPath = key.substr(metadataPrefix.size());
@@ -203,16 +202,200 @@ namespace
 				*leafDefinition->GetMetadata(), metadataPath);
 			if (!resolved.has_value())
 			{
-				return StoragePlugin::EmptyValueSentinel();
+				return {};
 			}
 
-			return SanitizePackageSegment(StringifyMetadataValue(*resolved));
+			return StringifyMetadataValue(*resolved);
 		}
 
-		// Unknown placeholders collapse to the sentinel (rather than being
-		// left literal) so a typo doesn't produce a path with a stray
-		// "${TYPO}" segment.
-		return StoragePlugin::EmptyValueSentinel();
+		// Unknown placeholders resolve to empty, which collapses the
+		// enclosing `${...}` block in ResolveBlock.
+		return {};
+	}
+
+	// Emit a one-shot deprecation warning per unique legacy template
+	// string. A pregen import resolves the same template hundreds of
+	// times (once per produced asset), so without dedup we'd flood the
+	// log with the same migration notice on every call.
+	void WarnLegacyTemplateOnce(
+		const std::string& legacyTemplate,
+		const std::string& migratedTemplate)
+	{
+		static std::mutex warnedMutex;
+		static std::unordered_set<std::string> warnedTemplates;
+
+		{
+			std::scoped_lock lock(warnedMutex);
+			if (!warnedTemplates.insert(legacyTemplate).second)
+			{
+				return;
+			}
+		}
+
+		TF_WARN(
+			"[USDPregen] Package sub-path template uses the deprecated "
+			"`${KEY}` placeholder form. Auto-migrating to the new "
+			"`${$KEY}` form for this resolve. Note that support for the old format "
+			"may be removed in the future.\n"
+			"  before: %s\n"
+			"  after:  %s",
+			legacyTemplate.c_str(),
+			migratedTemplate.c_str());
+	}
+
+	// Pre-pass that detects legacy `${KEY}` placeholders inside `templateStr`
+	// and rewrites them to the new `${$KEY}` form. Emits a one-shot warning
+	// for each unique legacy template seen.
+	//
+	// Recognized as legacy: a `${...}` block whose content is a non-empty
+	// run of identifier characters ([A-Za-z0-9_:]+) with no '$' inside.
+	// That catches all the built-in keys (DEFINITION_NAME, PERMUTATION_ID,
+	// METADATA:foo:bar, ...) plus identifier-shaped extraSubstitutions.
+	// Blocks containing any other character (notably '/') are already in
+	// the new form (or simply unrecognized) and are left untouched.
+	std::string MigrateLegacyPlaceholders(const std::string& templateStr)
+	{
+		std::string result;
+		result.reserve(templateStr.size());
+
+		bool didMigrate = false;
+		std::size_t cursor = 0;
+		while (cursor < templateStr.size())
+		{
+			const char character = templateStr[cursor];
+			if (character == '$'
+				&& (cursor + 1) < templateStr.size()
+				&& templateStr[cursor + 1] == '{')
+			{
+				const std::size_t closeIndex = templateStr.find('}', cursor + 2);
+				if (closeIndex != std::string::npos)
+				{
+					const std::string blockContent
+						= templateStr.substr(cursor + 2, closeIndex - (cursor + 2));
+
+					bool looksLegacy = !blockContent.empty();
+					for (char identChar : blockContent)
+					{
+						const unsigned char unsignedChar
+							= static_cast<unsigned char>(identChar);
+						if (!std::isalnum(unsignedChar)
+							&& identChar != '_'
+							&& identChar != ':')
+						{
+							looksLegacy = false;
+							break;
+						}
+					}
+
+					if (looksLegacy)
+					{
+						result += "${$";
+						result += blockContent;
+						result += '}';
+						didMigrate = true;
+						cursor = closeIndex + 1;
+						continue;
+					}
+				}
+			}
+
+			result.push_back(character);
+			++cursor;
+		}
+
+		if (didMigrate)
+		{
+			WarnLegacyTemplateOnce(templateStr, result);
+		}
+
+		return result;
+	}
+
+	// Resolve a `${...}` block.
+	//
+	// Walks `blockContent`. Each $IDENT (identifier chars + ':' for METADATA
+	// paths) is looked up via ResolveRawPlaceholder. If ANY $IDENT resolves
+	// to empty, the entire block collapses to an empty string. Otherwise the
+	// block is emitted with each $IDENT replaced by its sanitized value;
+	// literal characters between $IDENT references pass through verbatim
+	// (so the user can author path separators like '/' inside the block).
+	//
+	// Examples (with DEFINITION_NAME="Ball", DEFINITION_VERSION="2",
+	//           PERMUTATION_ID=""):
+	//   "$DEFINITION_NAME"                -> "Ball"
+	//   "versions/$DEFINITION_VERSION"    -> "versions/2"
+	//   "permutations/$PERMUTATION_ID"    -> ""
+	std::string ResolveBlock(
+		const std::string& blockContent,
+		const TargetUid& targetUid,
+		const ExtAssetDefinition* leafDefinition,
+		const std::string& assetType,
+		const std::unordered_map<std::string, std::string>& extraSubstitutions)
+	{
+		std::string result;
+		result.reserve(blockContent.size());
+		bool anyEmpty = false;
+
+		std::size_t cursor = 0;
+		while (cursor < blockContent.size())
+		{
+			const char character = blockContent[cursor];
+			if (character == '$' && (cursor + 1) < blockContent.size())
+			{
+				// Identifier characters: letters, digits, underscore, and
+				// colon (for METADATA:foo:bar paths)
+				std::size_t identStart = cursor + 1;
+				std::size_t identEnd = identStart;
+				while (identEnd < blockContent.size())
+				{
+					const char identCharacter = blockContent[identEnd];
+					const unsigned char unsignedChar
+						= static_cast<unsigned char>(identCharacter);
+					if (std::isalnum(unsignedChar)
+						|| identCharacter == '_'
+						|| identCharacter == ':')
+					{
+						++identEnd;
+					}
+					else
+					{
+						break;
+					}
+				}
+
+				if (identEnd > identStart)
+				{
+					const std::string identifier
+						= blockContent.substr(identStart, identEnd - identStart);
+					const std::string rawValue = ResolveRawPlaceholder(
+						identifier,
+						targetUid,
+						leafDefinition,
+						assetType,
+						extraSubstitutions);
+					if (rawValue.empty())
+					{
+						anyEmpty = true;
+					}
+					else
+					{
+						result += SanitizePackageSegment(rawValue);
+					}
+					cursor = identEnd;
+					continue;
+				}
+			}
+
+			// Plain character (literal scaffolding inside the block).
+			result.push_back(character);
+			++cursor;
+		}
+
+		if (anyEmpty)
+		{
+			return {};
+		}
+		return result;
 	}
 
 	// Collapse "//" -> "/" and trim a single trailing slash.
@@ -287,7 +470,7 @@ const std::string&
 StoragePlugin::DefaultPackageSubPathTemplate()
 {
 	static const std::string sTemplate =
-		"assets/${DEFINITION_NAME}/versions/${DEFINITION_VERSION}/permutations/${PERMUTATION_ID}";
+		"assets/${$DEFINITION_NAME}/${versions/$DEFINITION_VERSION}/${permutations/id_$PERMUTATION_ID}";
 	return sTemplate;
 }
 
@@ -311,22 +494,32 @@ StoragePlugin::ResolvePackageSubPathTemplate(
 	const ExtAssetDefinition* leafDefinition
 		= definitions.empty() ? nullptr : definitions.back();
 
+	// Pre-pass: rewrite any legacy `${KEY}` placeholders to `${$KEY}` so
+	// templates carried over from older saved configs (e.g. a stale
+	// USDPregen.ini) keep working. A one-shot deprecation warning is
+	// emitted per unique legacy template the first time it's seen.
+	//
+	// TODO: Remove in a release or two
+	const std::string migratedTemplate = MigrateLegacyPlaceholders(templateStr);
+
 	std::string result;
-	result.reserve(templateStr.size());
+	result.reserve(migratedTemplate.size());
 
 	std::size_t cursor = 0;
-	while (cursor < templateStr.size())
+	while (cursor < migratedTemplate.size())
 	{
 		// Look for the opening "${".
-		const char character = templateStr[cursor];
-		if (character == '$' && (cursor + 1) < templateStr.size() && templateStr[cursor + 1] == '{')
+		const char character = migratedTemplate[cursor];
+		if (character == '$' && (cursor + 1) < migratedTemplate.size() && migratedTemplate[cursor + 1] == '{')
 		{
-			const std::size_t closeIndex = templateStr.find('}', cursor + 2);
+			const std::size_t closeIndex = migratedTemplate.find('}', cursor + 2);
 			if (closeIndex != std::string::npos)
 			{
-				const std::string placeholderKey = templateStr.substr(cursor + 2, closeIndex - (cursor + 2));
-				result += ResolvePlaceholder(
-					placeholderKey,
+				const std::string blockContent
+					= migratedTemplate.substr(cursor + 2, closeIndex - (cursor + 2));
+
+				result += ResolveBlock(
+					blockContent,
 					targetUid,
 					leafDefinition,
 					assetType,

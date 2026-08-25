@@ -50,6 +50,7 @@ public:
 	void AbortComposition();
 
 	bool UpdateCachedGeometry(const FGeometry& AllottedGeometry);
+	bool UpdateCachedSlateWindow();
 
 	bool CEFCompositionRangeChanged(const CefRange& SelectionRange, const CefRenderHandler::RectList& CharacterBounds);
 	bool CEFTextSelectionChanged(const CefString& SelectedText, const CefRange& SelectionRange);

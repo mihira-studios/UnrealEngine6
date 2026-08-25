@@ -228,7 +228,22 @@ void FStaticMeshComponentBulkReregisterContext::AddSimpleConstructionScript(USim
 void FStaticMeshComponentBulkReregisterContext::SanitizeMeshComponents()
 {
 	// for contexts in which side effects are less predictable, e.g. in editor:
-	StaticMeshComponents.RemoveAllSwap([](const UPrimitiveComponent* Component) { return !IsValidChecked(Component) || !Component->IsRegistered() || Component->SceneProxy != nullptr; }, EAllowShrinking::No);
+	// Note: we must clear bBulkReregister on any component we stop tracking here.  The context destructor only clears the flag
+	// on components that remain in StaticMeshComponents, so a component dropped by this filter would leak the flag, triggering
+	// downstream validation asserts.
+	StaticMeshComponents.RemoveAllSwap([](UPrimitiveComponent* Component)
+		{
+			if (!IsValidChecked(Component) || !Component->IsRegistered() || Component->SceneProxy != nullptr)
+			{
+				// Only touch the flag on objects that are still valid; pending-kill objects are being torn down anyway.
+				if (IsValid(Component))
+				{
+					Component->bBulkReregister = false;
+				}
+				return true;
+			}
+			return false;
+		}, EAllowShrinking::No);
 }
 
 void FStaticMeshComponentBulkReregisterContext::AddConstructedComponent(USceneComponent* SceneComp)

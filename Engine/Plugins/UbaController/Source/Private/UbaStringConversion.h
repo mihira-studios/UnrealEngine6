@@ -3,7 +3,7 @@
 
 #include "CoreTypes.h"
 #include "Containers/StringConv.h"
-#include "UbaExports.h"
+#include "UbaHost.h"
 
 using FStringToUbaStringConversion = TStringConversion<TStringConvert<TCHAR, uba::tchar>>;
 using FUbaStringToStringConversion = TStringConversion<TStringConvert<uba::tchar, TCHAR>>;

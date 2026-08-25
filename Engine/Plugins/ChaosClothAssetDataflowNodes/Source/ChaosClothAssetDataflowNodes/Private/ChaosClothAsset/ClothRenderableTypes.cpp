@@ -92,7 +92,7 @@ namespace UE::Chaos::ClothAsset
 			}
 		}
 
-		static void AddAttributeAsColorToMesh(const FCollectionClothConstFacade& ClothFacade, FDynamicMesh3& InOutMesh, TConstArrayView<float> AttributeValue)
+		static void AddAttributeAsColorToMesh(TConstArrayView<FIntVector> Triangles, FDynamicMesh3& InOutMesh, TConstArrayView<float> AttributeValue)
 		{
 			using namespace UE::Geometry;
 
@@ -111,8 +111,6 @@ namespace UE::Chaos::ClothAsset
 
 			if (FDynamicMeshColorOverlay* const ColorAttributeLayer = InOutMesh.Attributes()->PrimaryColors())
 			{
-				TConstArrayView<FIntVector> Triangles = ClothFacade.GetSimIndices3D();
-
 				auto GetVertexColor = [&AttributeValue](int32 VtxIdx)
 					{
 						if (AttributeValue.IsValidIndex(VtxIdx))
@@ -509,7 +507,7 @@ namespace UE::Chaos::ClothAsset
 						TConstArrayView<float> MapValues = ClothFacade.GetWeightMap(AttributeKey.AttributeName);
 						if (MapValues.Num() > 0)
 						{
-							Private::AddAttributeAsColorToMesh(ClothFacade, DynamicMesh, MapValues);
+							Private::AddAttributeAsColorToMesh(ClothFacade.GetSimIndices3D(), DynamicMesh, MapValues);
 							bNeedVertexColorMaterial = true;
 						}
 					}
@@ -609,6 +607,18 @@ namespace UE::Chaos::ClothAsset
 				// only create components for the one that have vertices
 				if (DynamicMesh.VertexCount() > 0)
 				{
+					bool bNeedVertexColorMaterial = false;
+					const FDataflowNode::FAttributeKey AttributeKey = Instance.GetVertexAttributeToVisualize();
+					if (AttributeKey.GroupName == ClothCollectionGroup::RenderVertices)
+					{
+						TConstArrayView<float> MapValues = ClothFacade.GetUserDefinedAttribute<float>(AttributeKey.AttributeName, ClothCollectionGroup::RenderVertices);
+						if (MapValues.Num() > 0)
+						{
+							Private::AddAttributeAsColorToMesh(ClothFacade.GetRenderIndices(), DynamicMesh, MapValues);
+							bNeedVertexColorMaterial = true;
+						}
+					}
+
 					static const FName ComponentName = TEXT("Cloth_Render_Mesh");
 					if (UDynamicMeshComponent* Component = OutComponents.AddNewComponent<UDynamicMeshComponent>(ComponentName))
 					{
@@ -618,9 +628,13 @@ namespace UE::Chaos::ClothAsset
 						const TConstArrayView<FSoftObjectPath> MaterialPaths = ClothFacade.GetRenderMaterialSoftObjectPathName();
 						const int32 NumMaterials = MaterialPaths.Num();
 
+						UMaterialInterface* VertexColorMaterial = Private::GetTwoSidedMaterialForColoredPatterns();
+
 						for (int32 Index = 0; Index < NumMaterials; ++Index)
 						{
-							UMaterialInterface* const Material = Cast<UMaterialInterface>(MaterialPaths[Index].TryLoad());
+							UMaterialInterface* const Material = bNeedVertexColorMaterial
+								? VertexColorMaterial
+								: Cast<UMaterialInterface>(MaterialPaths[Index].TryLoad());
 							Component->SetMaterial(Index, Material);
 						}
 					}

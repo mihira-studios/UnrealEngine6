@@ -151,7 +151,9 @@ bool UPCGMeshSelectorPrimitiveData::SelectMeshInstances(
 	TArray<TPair</*MeshInstanceIndex*/int32, /*ReverseMeshInstanceIndex*/int32>> PrimitiveToMeshInstanceMapping;
 	PrimitiveToMeshInstanceMapping.Init({INDEX_NONE, INDEX_NONE}, Descriptors.Num());
 
-	PCGMetadataElementCommon::ApplyOnAccessor<int32>(*PrimitiveIndexKeys, *PrimitiveIndexAccessor, [&InTransformRange, &OutMeshInstances, &Descriptors, &PrimitiveToMeshInstanceMapping, &Context, bUseAttributeMaterialOverrides, InPointData, OutPointData, &CustomData](int32 PrimitiveIndex, int32 PointIndex)
+	bool bHasInvalidRotations = false;
+
+	PCGMetadataElementCommon::ApplyOnAccessor<int32>(*PrimitiveIndexKeys, *PrimitiveIndexAccessor, [&InTransformRange, &OutMeshInstances, &Descriptors, &PrimitiveToMeshInstanceMapping, &Context, bUseAttributeMaterialOverrides, InPointData, OutPointData, &CustomData, &bHasInvalidRotations](int32 PrimitiveIndex, int32 PointIndex)
 	{
 		if (!Descriptors.IsValidIndex(PrimitiveIndex))
 		{
@@ -160,6 +162,13 @@ bool UPCGMeshSelectorPrimitiveData::SelectMeshInstances(
 
 		const FPCGSoftISMComponentDescriptor& Descriptor = Descriptors[PrimitiveIndex];
 		const FTransform& InTransform = InTransformRange[PointIndex];
+
+		if (!InTransform.IsRotationNormalized())
+		{
+			bHasInvalidRotations = true;
+			return;
+		}
+
 		const bool bReverseInstance = InTransform.GetDeterminant() < 0;
 		int32& MeshInstanceIndex = bReverseInstance ? PrimitiveToMeshInstanceMapping[PrimitiveIndex].Value : PrimitiveToMeshInstanceMapping[PrimitiveIndex].Key;
 		if (MeshInstanceIndex == INDEX_NONE)
@@ -175,6 +184,11 @@ bool UPCGMeshSelectorPrimitiveData::SelectMeshInstances(
 		InstanceList.InstancesIndices.Emplace(PointIndex);
 
 	}, EPCGAttributeAccessorFlags::AllowBroadcastAndConstructible);
+
+	if (bHasInvalidRotations)
+	{
+		PCGLog::Validation::LogInvalidRotationsSkipped();
+	}
 
 	return true;
 }

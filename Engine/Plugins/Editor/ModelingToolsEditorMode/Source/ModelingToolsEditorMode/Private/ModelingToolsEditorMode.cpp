@@ -340,6 +340,11 @@ void UModelingToolsEditorMode::Enter()
 		const UActorComponent* ActorComp = Cast<UActorComponent>(InputObject);
 		const USceneComponent* SceneComp = Cast<USceneComponent>(ActorComp);
 		const USceneComponent* ParentSceneComp = SceneComp != nullptr ? SceneComp->GetAttachParent() : nullptr;
+		// Only consider the attach parent for the editability check if it's on the same actor, not for the actor-attached-to-actor case
+		if (ParentSceneComp != nullptr && ActorComp != nullptr && ParentSceneComp->GetOwner() != ActorComp->GetOwner())
+		{
+			ParentSceneComp = nullptr;
+		}
 		if (FComponentEditorUtils::CanEditComponentInstance(ActorComp, ParentSceneComp,/*bAllowUserContructionScript*/ true))
 		{
 			return true;

@@ -29,14 +29,38 @@
 
 #if WITH_EDITOR
 #include "Editor/EditorEngine.h"
-#include "Materials/Material.h"
+#include "Engine/StaticMesh.h"
 #include "Misc/MessageDialog.h"
 #include "Misc/ScopedSlowTask.h"
 #include "ScopedTransaction.h"
+#include "StaticMeshCompiler.h"
+#include "StaticMeshResources.h"
 #include "UObject/ObjectSaveContext.h"
 #endif
 
 #define LOCTEXT_NAMESPACE "CEClonerComponent"
+
+#if WITH_EDITOR
+namespace UE::ClonerEffector::Private
+{
+	static void SanitizeBakedMeshBounds(UStaticMesh* InMesh)
+	{
+		if (!InMesh || InMesh->IsCompiling())
+		{
+			return;
+		}
+
+		FStaticMeshRenderData* RenderData = InMesh->GetRenderData();
+		if (RenderData && RenderData->Bounds.ContainsNaN())
+		{
+			UE_LOGF(LogCECloner, Log, "%ls : NaN bounds detected on baked mesh, resetting to zero bounds...", *InMesh->GetPathName());
+			// Zeroing bounds as fallback to avoid NaN
+			RenderData->Bounds = FBoxSphereBounds(ForceInit);
+			InMesh->CalculateExtendedBounds();
+		}
+	}
+}
+#endif
 
 UCEClonerComponent::FOnClonerInitialized UCEClonerComponent::OnClonerInitializedDelegate;
 UCEClonerComponent::FOnClonerLayoutLoaded UCEClonerComponent::OnClonerLayoutLoadedDelegate;
@@ -126,6 +150,25 @@ void UCEClonerComponent::PreSave(FObjectPreSaveContext InSaveContext)
 {
 	Super::PreSave(InSaveContext);
 
+	// The baked meshes are built with UStaticMesh::Build(), this launches an mesh compilation (async or sync).
+	// While that build is ongoing, FStaticMeshRenderData::Bounds is left uninitialized (NaN). 
+	// Saving the level in that window serializes the NaN bounds and produces a warning on the next load. 
+	// To avoid that, we force any pending compilation to finish here so the render data (and its bounds) 
+	// are valid by the time the mesh is serialized.
+	TArray<UStaticMesh*> CompilingMeshes;
+	CompilingMeshes.Reserve(ClonerTree.RootItemAttachments.Num());
+	for (const FCEClonerAttachmentRootItem& RootItem : ClonerTree.RootItemAttachments)
+	{
+		if (UStaticMesh* BakedMesh = RootItem.MergedBakedMesh.Get(); BakedMesh && BakedMesh->IsCompiling())
+		{
+			CompilingMeshes.Add(BakedMesh);
+		}
+	}
+
+	if (!CompilingMeshes.IsEmpty())
+	{
+		FStaticMeshCompilingManager::Get().FinishCompilation(CompilingMeshes);
+	}
 	// Used MIDs could get gc'd on save, causing the mesh renderer to have an array of dangling pointers.
 	// MarkRenderStateDirty to update to the latest state.
 	MarkRenderStateDirty();
@@ -466,6 +509,9 @@ void UCEClonerComponent::OnActorStaticMeshPostBuild(UStaticMesh* InMesh)
 		InMesh->OnPostMeshBuild().RemoveAll(this);
 		const FName MeshName = MakeUniqueObjectName(this, UStaticMesh::StaticClass(), TEXT("ClonerMesh"));
 		InMesh->Rename(*MeshName.ToString(), this, REN_NonTransactional | REN_DoNotDirty);
+		// Done compiling, if bounds are NaN, they will be zero out, to avoid saving a mesh with NaN and triggering warning during deserialize
+		// UStaticMesh::Build can run async or synchronous, this will get called when build is done in both cases
+		UE::ClonerEffector::Private::SanitizeBakedMeshBounds(InMesh);
 	}
 }
 #endif // WITH_EDITOR
@@ -617,6 +663,14 @@ bool UCEClonerComponent::TickCloner(float InDelta)
 
 		OnEnabledChanged();
 		bClonerResourcesReady = true;
+#if WITH_EDITOR
+		// All baked meshes are loaded here thanks to CheckResourcesReady.
+		// Repair any mesh serialized with NaN bounds so the next save persists finite bounds and the warning stops recurring.
+		for (const FCEClonerAttachmentRootItem& RootItem : ClonerTree.RootItemAttachments)
+		{
+			UE::ClonerEffector::Private::SanitizeBakedMeshBounds(RootItem.MergedBakedMesh.Get());
+		}
+#endif
 	}
 
 	if (bEnabled)

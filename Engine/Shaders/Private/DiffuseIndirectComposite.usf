@@ -298,7 +298,8 @@ FSubstrateDeferredLighting SubstrateIndirectLighting(
 		const uint4 LumenFetchCoord				= uint4(LumenBufferCoord, ClosureIndex, 0);
 		const float3 InDiffuseLighting			= DiffuseIndirect_Lumen_0.Load(LumenFetchCoord).rgb;
 		const float3 InRoughSpecularLighting	= DiffuseIndirect_Lumen_2.Load(LumenFetchCoord).rgb;
-		const float4 InSpecularLighting			= bLumenReflectionInputIsSSR ? InputSpecularLighting : DiffuseIndirect_Lumen_3.Load(LumenFetchCoord).rgba;
+		const uint4 LumenSpecularFetchCoord		= uint4(PixelPos, ClosureIndex, 0);
+		const float4 InSpecularLighting			= bLumenReflectionInputIsSSR ? InputSpecularLighting : DiffuseIndirect_Lumen_3.Load(LumenSpecularFetchCoord).rgba;
 	#else
 		const float3 InDiffuseLighting			= InputDiffuseLighting;
 		const float3 InRoughSpecularLighting	= InputSpecularLighting.xyz;

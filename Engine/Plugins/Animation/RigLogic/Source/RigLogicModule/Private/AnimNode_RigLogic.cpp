@@ -209,7 +209,13 @@ void FAnimNode_RigLogic::CacheBones_AnyThread(const FAnimationCacheBonesContext&
 		}
 	}
 
-	if (!SharedRigRuntimeContext.IsValid())
+	// Both the runtime context AND the index mapping must be valid to make progress here.
+	// GetDNAIndexMapping() can return null when the underlying UDNAAsset has no DNA reader yet
+	// (e.g. a legacy UDNAAsset re-attached via AssetUserData after being superseded by
+	// UDNAAssetUserData on reimport). Evaluate_AnyThread already has the symmetric guard;
+	// without it here, CacheVariableJointAttributes / CacheDriverJoints below would deref a
+	// null LocalDNAIndexMapping.
+	if (!SharedRigRuntimeContext.IsValid() || !SharedDNAIndexMapping.IsValid())
 	{
 		return;
 	}

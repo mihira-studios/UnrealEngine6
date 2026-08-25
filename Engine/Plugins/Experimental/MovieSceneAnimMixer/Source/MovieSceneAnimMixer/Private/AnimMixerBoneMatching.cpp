@@ -29,7 +29,6 @@ static FTransform ComputeMatchOffset(
 	const FMovieSceneBoneMatchData& Settings)
 {
 	// Selective rotation offset from the matched bone's CS rotation.
-	// Applying DeltaRot to the root rotates the entire skeleton, so the bone's CS rotation changes by the same delta.
 	const bool bAnyRotation = Settings.bMatchRotationX || Settings.bMatchRotationY || Settings.bMatchRotationZ;
 	FQuat DeltaRot = FQuat::Identity;
 
@@ -62,7 +61,11 @@ static FTransform ComputeMatchOffset(
 		}
 
 		FQuat AdjustedUnderlyingQuat = QuatFromEuler(UnderlyingRotation.Euler(), RotationOrder);
-		DeltaRot = SecBoneQuat.Inverse() * AdjustedUnderlyingQuat;
+
+		// Root-local delta so the bone's component-space rotation (root rotation R times
+		// bone-relative rotation B) lands on AdjustedUnderlyingQuat once post-multiplied
+		// onto the root: DeltaRot = R^-1 * AdjustedUnderlyingQuat * B^-1.
+		DeltaRot = SectionRootCS.GetRotation().Inverse() * AdjustedUnderlyingQuat * SectionBoneRelToRoot.GetRotation().Inverse();
 		DeltaRot.Normalize();
 	}
 
@@ -255,7 +258,15 @@ FMovieSceneBoneMatchData ComputeBoneMatch(
 
 	if (!UnderlyingResult.IsValid() || !SectionResult.IsValid())
 	{
-		return Result;
+		// The underlying or section pose evaluated to nothing - e.g. the mixer
+		// track is muted/deactivated or its bound object (a muted/destroyed
+		// spawnable) is gone, so the rematch was triggered against an empty
+		// evaluation. Don't clobber the previously-computed match with identity;
+		// preserve the last-good transform and mark it dirty so it recomputes
+		// once evaluation is live again (unmute / reactivate / respawn).
+		FMovieSceneBoneMatchData Preserved = Settings;
+		Preserved.bIsDirty = true;
+		return Preserved;
 	}
 
 	Result.MatchTransform = ComputeMatchOffset(UnderlyingBoneCS, SectionBoneCS, SectionRootCS, SectionBoneRelToRoot, Settings);

@@ -14,6 +14,7 @@
 
 #include "InterchangeActorFactoryNode.h"
 #include "InterchangePhysicsAssetFactoryNode.h"
+#include "InterchangeSceneImportAssetFactoryNode.h"
 #include "InterchangeSkeletonFactoryNode.h"
 #include "InterchangeSourceData.h"
 #include "Nodes/InterchangeBaseNode.h"
@@ -253,12 +254,24 @@ void UUSDPregenPipeline::ExecutePipeline(
 	// scenes/ folder so they still land somewhere predictable instead of dropping out of the content browser.
 	FString SceneSubPath;
 
+	const bool bIsWorker = !PregenCtx->AllowedTargetUid.IsEmpty();
+
 	BaseNodeContainer->IterateNodesOfType<UInterchangeFactoryBaseNode>(
-		[BaseNodeContainer, &SceneSubPath, PregenCtx, &Registry, &SourceDatas](const FString& FactoryNodeUid, UInterchangeFactoryBaseNode* FactoryNode)
+		[BaseNodeContainer, &SceneSubPath, PregenCtx, &Registry, &SourceDatas, bIsWorker](const FString& FactoryNodeUid, UInterchangeFactoryBaseNode* FactoryNode)
 		{
 			// We only care about produced assets for now
 			if (FactoryNode->IsA<UInterchangeActorFactoryNode>())
 			{
+				return;
+			}
+
+			// Worker imports never want the SceneImportAsset: it's used to reimport the whole scene,
+			// but a worker is only importing one target at a time. Letting it through would put each
+			// worker's SceneImportAsset into the /scenes/ fallback folder, polluting the shared
+			// PregenContent plugin with one /scenes/ subfolder per worker task.
+			if (bIsWorker && FactoryNode->IsA<UInterchangeSceneImportAssetFactoryNode>())
+			{
+				FactoryNode->SetEnabled(false);
 				return;
 			}
 
@@ -281,8 +294,7 @@ void UUSDPregenPipeline::ExecutePipeline(
 			// Make sure our factory node has whatever prim path we used.
 			// This is important because we may have jumped to other nodes to find the right prim path,
 			// but we need to make sure it's in this exact factory node so that it can be retrieved from
-			// the asset later
-			
+			// the asset later			
 			if (!ResolvedPrimPath.IsEmpty())
 			{
 				UE::Interchange::USD::SetPrimPath(*FactoryNode, ResolvedPrimPath);

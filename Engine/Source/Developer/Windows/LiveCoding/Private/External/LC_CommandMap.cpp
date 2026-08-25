@@ -115,7 +115,21 @@ bool CommandMap::HandleCommands(const DuplexPipe* pipe, void* context)
 			}
 		}
 
+		// BEGIN EPIC MOD
+		if (header.commandId >= commands::COUNT)
+		{
+			return false;
+		}
+		// END EPIC MOD
+
 		const Action action = m_actions[header.commandId];
+
+		// BEGIN EPIC MOD
+		if (action == nullptr)
+		{
+			return false;
+		}
+		// END EPIC MOD
 
 		// make space for optional payload
 		void* payload = nullptr;

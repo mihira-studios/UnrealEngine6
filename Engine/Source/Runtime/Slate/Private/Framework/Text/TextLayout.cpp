@@ -2353,7 +2353,7 @@ int32 FTextLayout::GetLineCount() const
 
 void FTextLayout::GetAsText(FString& DisplayText, FTextOffsetLocations* const OutTextOffsetLocations) const
 {
-	GetAsTextAndOffsets(&DisplayText, OutTextOffsetLocations);
+	GetAsTextAndOffsets(&DisplayText, OutTextOffsetLocations, nullptr);
 }
 
 void FTextLayout::GetAsText(FText& DisplayText, FTextOffsetLocations* const OutTextOffsetLocations) const
@@ -2365,10 +2365,15 @@ void FTextLayout::GetAsText(FText& DisplayText, FTextOffsetLocations* const OutT
 
 void FTextLayout::GetTextOffsetLocations(FTextOffsetLocations& OutTextOffsetLocations) const
 {
-	GetAsTextAndOffsets(nullptr, &OutTextOffsetLocations);
+	GetAsTextAndOffsets(nullptr, &OutTextOffsetLocations, nullptr);
 }
 
 void FTextLayout::GetAsTextAndOffsets(FString* const OutDisplayText, FTextOffsetLocations* const OutTextOffsetLocations) const
+{
+	GetAsTextAndOffsets(OutDisplayText, OutTextOffsetLocations, nullptr);
+}
+
+void FTextLayout::GetAsTextAndOffsets(FString* const OutDisplayText, FTextOffsetLocations* const OutTextOffsetLocations, const TCHAR* LineTerminatorOverride) const
 {
 	int32 DisplayTextLength = 0;
 
@@ -2377,7 +2382,10 @@ void FTextLayout::GetAsTextAndOffsets(FString* const OutDisplayText, FTextOffset
 		OutTextOffsetLocations->OffsetData.Reserve(LineModels.Num());
 	}
 
-	static const int32 LineTerminatorLength = FCString::Strlen(LINE_TERMINATOR);
+	// Allow callers (e.g. the TSF/IME text-input path) to override the platform line terminator so that the
+	// flat-string offsets (ACP) use a single-character line break, keeping them in sync with what the IME expects.
+	const TCHAR* const ActualLineTerminator = LineTerminatorOverride ? LineTerminatorOverride : LINE_TERMINATOR;
+	const int32 LineTerminatorLength = FCString::Strlen(ActualLineTerminator);
 
 	for (int32 LineModelIndex = 0; LineModelIndex < LineModels.Num(); LineModelIndex++)
 	{
@@ -2388,7 +2396,7 @@ void FTextLayout::GetAsTextAndOffsets(FString* const OutDisplayText, FTextOffset
 		{
 			if (OutDisplayText)
 			{
-				*OutDisplayText += LINE_TERMINATOR;
+				*OutDisplayText += ActualLineTerminator;
 			}
 			DisplayTextLength += LineTerminatorLength;
 		}

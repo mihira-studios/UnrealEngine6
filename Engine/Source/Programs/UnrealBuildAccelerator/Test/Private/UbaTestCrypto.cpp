@@ -5,9 +5,11 @@
 #include "UbaStringBuffer.h"
 #include "UbaTest.h"
 
+UBA_DEFINE_TEST_GROUP(Crypto, 20)
+
 namespace uba
 {
-	bool TestCrypto(LoggerWithWriter& logger, const StringBufferBase& rootDir)
+	UBA_TEST(Crypto, Basic)
 	{
 		u64 key128[] = { 0x1234567812345678llu, 0x1234567812345678llu };
 

@@ -723,13 +723,15 @@ void FSkeletalMeshObjectNanite::UpdateSkinWeightBuffer(const TArrayView<const FS
 			LOD.UpdateSkinWeights(UpdateLODInfo);
 
 			ENQUEUE_RENDER_COMMAND(UpdateSkinCacheSkinWeightBuffer)(UE::RenderCommandPipe::SkeletalMesh,
-				[this](FRHICommandList& RHICmdList)
-			{
-				if (SkinCacheEntryForRayTracing)
+				[this, LODIndex, WeightBuffer = LOD.MeshObjectWeightBuffer](FRHICommandList& RHICmdList)
 				{
-					FGPUSkinCache::UpdateSkinWeightBuffer(SkinCacheEntryForRayTracing);
-				}
-			});
+					LODs[LODIndex].MeshObjectWeightBuffer_RenderThread = GetSkinWeightVertexBufferInfo(WeightBuffer);
+
+					if (SkinCacheEntryForRayTracing)
+					{
+						FGPUSkinCache::UpdateSkinWeightBuffer(SkinCacheEntryForRayTracing);
+					}
+				});
 		}
 	}
 }
@@ -767,6 +769,8 @@ void FSkeletalMeshObjectNanite::FSkeletalMeshObjectLOD::InitResources(const FSke
 		ENQUEUE_RENDER_COMMAND(FSkeletalMeshObjectLOD_InitResources)(UE::RenderCommandPipe::SkeletalMesh,
 			[this, &LODData, VertexBuffers = MoveTemp(VertexBuffers), InFeatureLevel](FRHICommandList& RHICmdList)
 		{
+			MeshObjectWeightBuffer_RenderThread = GetSkinWeightVertexBufferInfo(VertexBuffers.SkinWeightVertexBuffer);
+
 			VertexFactories.Empty(LODData.RenderSections.Num());
 
 			const FGPUSkinPassthroughVertexFactory::EVertexAttributeFlags VertexAttributeMask = FGPUSkinPassthroughVertexFactory::EVertexAttributeFlags::Position | FGPUSkinPassthroughVertexFactory::EVertexAttributeFlags::Tangent;
@@ -830,10 +834,10 @@ void FSkeletalMeshObjectNanite::UpdateRayTracingGeometry(FRHICommandListBase& RH
 }
 #endif
 
-FSkinWeightVertexBuffer* FSkeletalMeshObjectNanite::GetSkinWeightVertexBuffer(int32 LODIndex) const
+FSkinWeightVertexBufferInfo FSkeletalMeshObjectNanite::GetSkinWeightVertexBuffer_RenderThread(int32 LODIndex) const
 {
-	checkSlow(LODs.IsValidIndex(LODIndex));
-	return LODs[LODIndex].MeshObjectWeightBuffer;
+	check(LODs.IsValidIndex(LODIndex));
+	return LODs[LODIndex].MeshObjectWeightBuffer_RenderThread;
 }
 
 void FSkeletalMeshObjectNanite::FSkeletalMeshObjectLOD::GetResourceSizeEx(FResourceSizeEx& CumulativeResourceSize)

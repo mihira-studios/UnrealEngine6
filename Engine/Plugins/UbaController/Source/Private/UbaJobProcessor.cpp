@@ -51,6 +51,12 @@ namespace UbaJobProcessorOptions
 		bAutoLaunchVisualizer,
 		TEXT("If true, UBA visualizer will be launched automatically\n"));
 
+	static bool bUseTraceChannel = false;
+	static FAutoConsoleVariableRef CVarUseTraceChannel(
+		TEXT("r.UbaController.UseTraceChannel"),
+		bUseTraceChannel,
+		TEXT("If true, UBA sessions announce their trace on a per-MultiprocessId named channel (UbaController / UbaController_Worker<N>) and a single visualizer is reused across subsequent sessions using the same channel. If false, traces post to the default channel and each session spawns its own visualizer.\n"));
+
 	static bool bAllowProcessReuse = true;
 	static FAutoConsoleVariableRef CVarAllowProcessReuse(
 		TEXT("r.UbaController.AllowProcessReuse"),
@@ -252,17 +258,19 @@ void FUbaJobProcessor::CalculateKnownInputs()
 	}
 
 	// Get the compiler dependencies for all platforms)
-	ITargetPlatformManagerModule* TargetPlatformManager = GetTargetPlatformManager();
-	for (ITargetPlatform* TargetPlatform : GetTargetPlatformManager()->GetTargetPlatforms())
+	if (ITargetPlatformManagerModule* TargetPlatformManager = GetTargetPlatformManager())
 	{
-		KnownFileNames.Empty();
-		TargetPlatform->GetShaderCompilerDependencies(KnownFileNames);
-
-		for (const FString& ExtraFilePartialPath : KnownFileNames)
+		for (ITargetPlatform* TargetPlatform : TargetPlatformManager->GetTargetPlatforms())
 		{
-			if (!ExtraFilePartialPath.Contains(TEXT("*"))) // Seems like there are some *.x paths in there.. TODO: Do a find files
+			KnownFileNames.Empty();
+			TargetPlatform->GetShaderCompilerDependencies(KnownFileNames);
+
+			for (const FString& ExtraFilePartialPath : KnownFileNames)
 			{
-				AddKnownInput(UbaJobProcessorOptions::ReplaceEnvironmentVariablesInPath(ExtraFilePartialPath));
+				if (!ExtraFilePartialPath.Contains(TEXT("*"))) // Seems like there are some *.x paths in there.. TODO: Do a find files
+				{
+					AddKnownInput(UbaJobProcessorOptions::ReplaceEnvironmentVariablesInPath(ExtraFilePartialPath));
+				}
 			}
 		}
 	}
@@ -286,11 +294,11 @@ void FUbaJobProcessor::RunTaskWithUba(FDistributedBuildTask* Task)
 	FTaskCommandData& Data = Task->CommandData;
 
 	FString InputFileName = FPaths::GetCleanFilename(Data.InputFileName);
-	FString OutputFileName = FPaths::GetCleanFilename(Data.OutputFileName);
 	FString AppDir = FPaths::GetPath(Data.Command);
 	FStringToUbaStringConversion UbaInputFileNameStr(*InputFileName);
-	float TimeToLive = UbaJobProcessorOptions::bAllowProcessReuse ? UbaJobProcessorOptions::ProcessIdleTime : 0.0f;
-	FString Parameters = FString::Printf(TEXT("\"%s/\" %d 0 \"%s\" \"%s\" %s -TimeToLive=%.1f"), *Data.WorkingDirectory, Data.DispatcherPID, *InputFileName, *OutputFileName, *Data.ExtraCommandArgs, TimeToLive);
+	const float TimeToLive = UbaJobProcessorOptions::bAllowProcessReuse ? UbaJobProcessorOptions::ProcessIdleTime : 0.0f;
+	// UBA appends its own process-reuse flag. Workers that don't care about -TimeToLive should ignore it.
+	const FString Parameters = FString::Printf(TEXT("%s -TimeToLive=%.1f"), *Data.ExtraCommandArgs, TimeToLive);
 
 	uba::Config* Config = Config_Create();
 	uba::ConfigTable* RootTable = Config_RootTable(*Config);
@@ -315,7 +323,10 @@ void FUbaJobProcessor::RunTaskWithUba(FDistributedBuildTask* Task)
 		OverlayFiles << Data.InputFileName;
 
 		// register the main input file as a virtual file
-		SessionServer_CreateVirtualFile(UbaSessionServer, TCHAR_TO_UBASTRING(*Data.InputFileName), Data.InputFileData.GetData(), (uint64)Data.InputFileData.NumBytes(), true, false);
+		if (!SessionServer_CreateVirtualFile(UbaSessionServer, TCHAR_TO_UBASTRING(*Data.InputFileName), Data.InputFileData.GetData(), (uint64)Data.InputFileData.NumBytes(), true, false))
+		{
+			UE_LOGF(LogUbaController, Warning, "SessionServer_CreateVirtualFile failed (%ls)", *Data.InputFileName);
+		}
 
 		// register each source file required for the batch of tasks as an individual virtual file, using the same base filename as the input file with a sourcefile index appended
 		TStringBuilder<512> SourceVirtualFileName;
@@ -326,7 +337,10 @@ void FUbaJobProcessor::RunTaskWithUba(FDistributedBuildTask* Task)
 
 			OverlayFiles << ';' << SourceVirtualFileName;
 
-			SessionServer_CreateVirtualFile(UbaSessionServer, TCHAR_TO_UBASTRING(SourceVirtualFileName.ToString()), Source.GetData(), Source.GetSize(), true, false);
+			if (!SessionServer_CreateVirtualFile(UbaSessionServer, TCHAR_TO_UBASTRING(SourceVirtualFileName.ToString()), Source.GetData(), Source.GetSize(), true, false))
+			{
+				UE_LOGF(LogUbaController, Warning, "SessionServer_CreateVirtualFile failed (%ls)", *SourceVirtualFileName);
+			}
 		}
 
 		ConfigTable_AddValueString(*RootTable, TC("OverlayFiles"), FStringToUbaStringConversion(*OverlayFiles).Get());
@@ -442,7 +456,16 @@ FString GetUbaBinariesPath();
 
 void FUbaJobProcessor::StartUba()
 {
-	FString TraceName = FString::Printf(TEXT("UbaController_%s"), *FGuid::NewGuid().ToString(EGuidFormats::Digits));
+	static uint32 UbaSessionCounter = 0;
+	const uint32 ThisSession = UbaSessionCounter++;
+	const uint32 MultiprocessId = UE::GetMultiprocessId();
+	const uint32 EditorPid = FPlatformProcess::GetCurrentProcessId();
+	const FString TraceChannelName = (MultiprocessId == 0)
+		? FString(TEXT("UbaController"))
+		: FString::Printf(TEXT("UbaController_Worker%u"), MultiprocessId);
+	// The PID disambiguates trace names across editor restarts so a visualizer that
+	// retains a handle to an old trace mapping doesn't collide with the new session.
+	FString TraceName = FString::Printf(TEXT("%s_%u_%u"), *TraceChannelName, EditorPid, ThisSession);
 	UE_LOGF(LogUbaController, Display, "Starting up UBA/Horde connection for session %ls", *TraceName);
 
 	checkf(UbaServer == nullptr, TEXT("FUbaJobProcessor::StartUba() was called twice before FUbaJobProcessor::ShutDownUba()"));
@@ -462,8 +485,7 @@ void FUbaJobProcessor::StartUba()
 
 	if (!ControllerModule.GetDebugInfoPath().IsEmpty())
 	{
-		static uint32 UbaSessionCounter;
-		TraceOutputFilename = ControllerModule.GetDebugInfoPath() / FString::Printf(TEXT("UbaController.MultiprocessId-%u.Session-%u.uba"), UE::GetMultiprocessId(), UbaSessionCounter++);
+		TraceOutputFilename = ControllerModule.GetDebugInfoPath() / FString::Printf(TEXT("UbaController.MultiprocessId-%u.Session-%u.uba"), MultiprocessId, ThisSession);
 	}
 
 	uba::Config* Config = Config_Create();
@@ -483,6 +505,10 @@ void FUbaJobProcessor::StartUba()
 		ConfigTable_AddValueString(*SessionTable,  TC("TraceOutputFile"), TCHAR_TO_UBASTRING(*TraceOutputFilename));
 		ConfigTable_AddValueBool(*SessionTable,    TC("DetailedTrace"), UbaJobProcessorOptions::bDetailedTrace);
 		ConfigTable_AddValueString(*SessionTable,  TC("TraceName"), TCHAR_TO_UBASTRING(*TraceName));
+		if (UbaJobProcessorOptions::bUseTraceChannel)
+		{
+			ConfigTable_AddValueString(*SessionTable,  TC("TraceChannel"), TCHAR_TO_UBASTRING(*TraceChannelName));
+		}
 		ConfigTable_AddValueBool(*SessionTable,    TC("ShouldWriteToDisk"), !UbaJobProcessorOptions::bUseVirtualFiles); // files generated by processes should not be written to disk if virtual files are enabled, this will be handled manually
 		
 		// ConfigTable_AddValueBool(*SessionTable,    TC("RemoteTraceEnabled"), true); Enable this to have the remotes send back the uba trace to the host (ends up in log folder)
@@ -703,20 +729,30 @@ void FUbaJobProcessor::StartThread()
 void FUbaJobProcessor::HandleUbaJobFinished(FDistributedBuildTask* CompileTask, TArray<uint8>&& OutputFileData, uint32 ExitCode)
 {
 	checkf(CompileTask, TEXT("Invalid FDistributedBuildTask processing finished UBA job"));
-	constexpr uint64 VersionAndFileSizeSize = sizeof(uint32) + sizeof(uint64);
+
+	const FOutputDataValidator& CustomValidator = CompileTask->CommandData.OutputValidator;
 	bool bValidOutput = false;
-
 	int64 FileSize = 0;
-	if (OutputFileData.Num() > VersionAndFileSizeSize)
-	{
-		FMemoryReader OutputFile(OutputFileData);
-		int32 OutputVersion;
-		OutputFile << OutputVersion; // NOTE (SB): Do not care right now about the version.
-		OutputFile << FileSize;
 
-		if ((FileSize > 0) && (OutputFile.TotalSize() >= FileSize))
+	if (CustomValidator)
+	{
+		// Custom per-task output validation (e.g. PSDB SQLite/compressed format check).
+		bValidOutput = CustomValidator(OutputFileData);
+	}
+	else
+	{
+		// Default: validate as SCW output format (version uint32 + data-size uint64 header).
+		constexpr uint64 VersionAndFileSizeSize = sizeof(uint32) + sizeof(uint64);
+		if (OutputFileData.Num() > VersionAndFileSizeSize)
 		{
-			bValidOutput = true;
+			FMemoryReader OutputFile(OutputFileData);
+			int32 OutputVersion;
+			OutputFile << OutputVersion; // NOTE (SB): Do not care right now about the version.
+			OutputFile << FileSize;
+			if ((FileSize > 0) && (OutputFile.TotalSize() >= FileSize))
+			{
+				bValidOutput = true;
+			}
 		}
 	}
 

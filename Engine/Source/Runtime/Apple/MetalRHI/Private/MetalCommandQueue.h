@@ -11,7 +11,6 @@
 class FMetalCommandBuffer;
 class FMetalFence;
 class FMetalDevice;
-struct FMetalBreadcrumbEvent;
 
 class FMetalTiming
 {

@@ -2146,7 +2146,7 @@ namespace OpImageLayerInternal
 			NumBatches = OpImageLayerInternal::GetOpLayerNumBatchesLODRangeOffsetViews(BatchArgs);
 		}
 
-		bool bUseRelevancy = NumRelevantElems != -1;
+		bool bUseRelevancy = NumRelevantElems >= 0;
 		if (BatchArgs.Mask)
 		{
 			bUseRelevancy &= BatchArgs.Mask->GetFormat() != EImageFormat::L_UByteRLE;

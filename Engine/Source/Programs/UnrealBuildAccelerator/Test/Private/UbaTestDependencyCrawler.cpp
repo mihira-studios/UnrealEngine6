@@ -3,10 +3,13 @@
 #include "UbaDependencyCrawler.h"
 #include "UbaDirectoryIterator.h"
 #include "UbaLogger.h"
+#include "UbaTest.h"
+
+UBA_DEFINE_TEST_GROUP(DependencyCrawler, 90)
 
 namespace uba
 {
-	bool TestDependencyCrawler(LoggerWithWriter& logger, const StringBufferBase& rootDir)
+	UBA_TEST_DISABLED(DependencyCrawler, Basic, "hard coded paths in body")
 	{
 #if 0 // Commented out for now because of hard coded paths below
 

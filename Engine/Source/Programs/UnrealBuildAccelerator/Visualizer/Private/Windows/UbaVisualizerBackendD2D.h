@@ -63,6 +63,9 @@ namespace uba
 			}
 			virtual void Text(int x, int y, StringView str, const RECT* clipRect) override
 			{
+				if (!activeFontHandle)
+					return;
+
 				D2D1_RECT_F layoutRect = D2D1::RectF(float(x), float(y), float(x + 10000), float(y + 100));
 
 				if (clipRect)
@@ -76,25 +79,25 @@ namespace uba
 						return;
 					renderTarget.PushAxisAlignedClip(cr, D2D1_ANTIALIAS_MODE_ALIASED);
 				}
+				auto g = MakeGuard([&]() { if (clipRect) renderTarget.PopAxisAlignedClip(); });
 
 				if ((FontHandle)activeFontHandle == activeFont.handleUnderlined)
 				{
 					IDWriteTextLayout* layout = nullptr;
-					owner.m_dwFactory->CreateTextLayout(str.data, str.count, activeFontHandle, 10000.0f, 1000.0f, &layout);
-					DWRITE_TEXT_METRICS m{};
-					DWRITE_TEXT_RANGE range{ 0, str.count };
-					layout->SetUnderline(TRUE, range);
-					D2D1_POINT_2F origin = D2D1::Point2F(layoutRect.left, layoutRect.top);
-					renderTarget.DrawTextLayout(origin, layout, owner.m_textBrush);
-					layout->Release();
-				}
-				else
-				{
-					renderTarget.DrawText(str.data, str.count, activeFontHandle, &layoutRect, owner.m_textBrush);
+					HRESULT hr = owner.m_dwFactory->CreateTextLayout(str.data, str.count, activeFontHandle, 10000.0f, 1000.0f, &layout);
+					if (SUCCEEDED(hr) && layout)
+					{
+						DWRITE_TEXT_METRICS m{};
+						DWRITE_TEXT_RANGE range{ 0, str.count };
+						layout->SetUnderline(TRUE, range);
+						D2D1_POINT_2F origin = D2D1::Point2F(layoutRect.left, layoutRect.top);
+						renderTarget.DrawTextLayout(origin, layout, owner.m_textBrush);
+						layout->Release();
+						return;
+					}
 				}
 
-				if (clipRect)
-					renderTarget.PopAxisAlignedClip();
+				renderTarget.DrawText(str.data, str.count, activeFontHandle, &layoutRect, owner.m_textBrush);
 			}
 			virtual COLORREF GetTextColor() override
 			{
@@ -172,14 +175,16 @@ namespace uba
 				{
 					if (!process.bitmap)
 					{
-						if (owner.m_lastBitmapOffset + processFont.height > BitmapCacheHeight)
+						if (owner.m_lastBitmapOffset + processFont.height > owner.m_bitmapCacheHeight)
 						{
+							ID2D1BitmapRenderTarget* textRT = nullptr;
+							HRESULT hr = renderTarget.CreateCompatibleRenderTarget(D2D1::SizeF(float(256), float(owner.m_bitmapCacheHeight)), &textRT);
+							// Skip the cached text path this frame on failure rather than storing a null render target into m_lastBitmap.
+							if (FAILED(hr) || !textRT)
+								return;
+
 							if (owner.m_lastBitmap)
 								owner.m_textBitmaps.push_back(owner.m_lastBitmap);
-
-							ID2D1BitmapRenderTarget* textRT = nullptr;
-							renderTarget.CreateCompatibleRenderTarget(D2D1::SizeF(float(256), float(BitmapCacheHeight)), &textRT);
-							UBA_ASSERT(textRT);
 
 							owner.m_lastBitmapOffset = 0;
 							owner.m_lastBitmap = textRT;
@@ -192,7 +197,7 @@ namespace uba
 						lastSelectedBitmap = (ID2D1BitmapRenderTarget*)process.bitmap;
 
 					lastSelectedBitmap->BeginDraw();
-					PaintContextD2D textCacheContext{ owner, *lastSelectedBitmap, { 256, BitmapCacheHeight } };
+					PaintContextD2D textCacheContext{ owner, *lastSelectedBitmap, { 256, owner.m_bitmapCacheHeight } };
 					textCacheContext.SetFont(activeFont);
 					func(textCacheContext);
 					lastSelectedBitmap->EndDraw();
@@ -286,7 +291,7 @@ namespace uba
 				bm->Release();
 			m_textBitmaps.clear();
 			m_lastBitmap = 0;
-			m_lastBitmapOffset = BitmapCacheHeight;
+			m_lastBitmapOffset = m_bitmapCacheHeight;
 		}
 
 		virtual void Resize(int width, int height) override
@@ -305,6 +310,14 @@ namespace uba
 				if (m_d2dFactory->CreateHwndRenderTarget(prop, hwndProp, &m_d2dRenderTarget) != S_OK)
 					return;
 				//m_d2dRenderTarget->SetAntialiasMode(D2D1_ANTIALIAS_MODE_ALIASED);
+
+				// Clamp the text cache height to the device's max bitmap size (lower on RDP / software fallbacks). It's in pixels,
+				// but the cache is sized in DIPs and inherits our DPI, so convert it - else a DPI-aware (embedded) session requests >16k px.
+				float dpiX, dpiY;
+				m_d2dRenderTarget->GetDpi(&dpiX, &dpiY);
+				int maxCacheHeightDip = int(float(m_d2dRenderTarget->GetMaximumBitmapSize()) * 96.0f / dpiY);
+				m_bitmapCacheHeight = Min<int>(BitmapCacheHeight, maxCacheHeightDip);
+				m_lastBitmapOffset = m_bitmapCacheHeight;
 			}
 
 			if (m_dirty)
@@ -387,6 +400,7 @@ namespace uba
 		ID2D1SolidColorBrush* m_textBrush = nullptr;
 
 		ID2D1BitmapRenderTarget* m_lastBitmap = 0;
+		int m_bitmapCacheHeight = BitmapCacheHeight;
 		int m_lastBitmapOffset = BitmapCacheHeight;
 		Vector<ID2D1BitmapRenderTarget*> m_textBitmaps;
 

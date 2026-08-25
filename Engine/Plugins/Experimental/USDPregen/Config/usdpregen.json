@@ -1,6 +1,6 @@
 {
   "content": {
-    "plugin_name" : "InterchangePregenSharedContent"
+    "plugin_name" : "PregenContent"
   },
   "server": {
     "host": "127.0.0.1",

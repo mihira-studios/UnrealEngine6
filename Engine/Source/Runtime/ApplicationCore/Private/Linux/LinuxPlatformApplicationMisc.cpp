@@ -11,6 +11,8 @@
 #include "Unix/UnixFeedbackContext.h"
 #include "Linux/LinuxApplication.h"
 #include "Misc/ConfigCacheIni.h"
+#include "Misc/ScopeLock.h"
+#include "HAL/PlatformTime.h"
 
 THIRD_PARTY_INCLUDES_START
 	#include <SDL3/SDL.h>
@@ -18,6 +20,17 @@ THIRD_PARTY_INCLUDES_START
 THIRD_PARTY_INCLUDES_END
 
 bool GInitializedSDL = false;
+
+// Wall-clock backstop: if RHI refs are never released (e.g. a leaked surface), destroy the window
+// anyway this long after the destroy request so it can't leak forever. Far longer than any real
+// present drain -- the GPU is already idle by the time the RHI releases its ref.
+static float GWindowDestroyBackstopSeconds = 5.0f;
+static FAutoConsoleVariableRef CVarWindowDestroyBackstopSeconds(
+	TEXT("r.Vulkan.WindowDestroyBackstopSeconds"),
+	GWindowDestroyBackstopSeconds,
+	TEXT("Time to wait before destroying a window that was never released by the RHI."),
+	ECVF_RenderThreadSafe
+);
 
 namespace
 {
@@ -497,12 +510,25 @@ bool FLinuxPlatformApplicationMisc::IsUsingX11()
 	return IsUsingX11;
 }
 
-struct FDeferredDestroyWindow
+bool FLinuxPlatformApplicationMisc::RequiresParentedNotifications()
 {
-	SDL_Window* Window;
-	int32 FramesRemaining;
+	// Pure Wayland cannot position a top-level surface; parenting + the popup role lets Slate anchor toasts.
+	return IsUsingWayland();
+}
+
+// Tracks RHI surface ownership of an SDL window so SDL_DestroyWindow can fire on an explicit
+// RHI-release signal rather than a fixed frame delay. Keyed on SDL_GetWindowID (stable for the
+// window's life, 0 after destroy) -- NOT the raw SDL_Window*, because SDL can reissue a freed
+// pointer to a different window.
+struct FRHIWindowRegistryEntry
+{
+	SDL_Window* Window = nullptr;       // raw ptr, valid while the window is alive
+	int32 RefCount = 0;                 // live RHI surfaces backing this window
+	bool bDestroyRequested = false;     // FLinuxWindow::Destroy() was called
+	double DestroyRequestedTime = 0.0;  // FPlatformTime::Seconds() at request, for the backstop
 };
-static TArray<FDeferredDestroyWindow> GWindowsPendingDestroy;
+static TMap<Uint32 /*SDL_WindowID*/, FRHIWindowRegistryEntry> GRHIWindowRegistry;
+static FCriticalSection GRHIWindowRegistryCS;
 
 struct FDeferredHideWindow
 {
@@ -524,13 +550,17 @@ void FLinuxPlatformApplicationMisc::TearDown()
 
 		// Drain destroys before SDL_Quit. SDL_Quit would clean these up itself, but on Wayland
 		// that triggers a Mutter use-after-free in wl_client_destroy signal cleanup; explicit
-		// destroys give an orderly protocol teardown instead.
-		for (int32 i = GWindowsPendingDestroy.Num() - 1; i >= 0; --i)
+		// destroys give an orderly protocol teardown instead. At shutdown we destroy every tracked
+		// window regardless of refcount -- the ultimate backstop against a leaked RHI ref.
 		{
-			UE_LOGF(LogInit, Log, "TearDown: Destroying deferred window %p", GWindowsPendingDestroy[i].Window);
-			SDL_DestroyWindow(GWindowsPendingDestroy[i].Window);
+			FScopeLock Lock(&GRHIWindowRegistryCS);
+			for (auto& Pair : GRHIWindowRegistry)
+		{
+				UE_LOGF(LogInit, Log, "TearDown: Destroying tracked window %p (refs=%d)", Pair.Value.Window, Pair.Value.RefCount);
+				SDL_DestroyWindow(Pair.Value.Window);
+			}
+			GRHIWindowRegistry.Empty();
 		}
-		GWindowsPendingDestroy.Empty();
 
 		if (IsUsingX11())
 		{
@@ -601,14 +631,73 @@ bool FLinuxPlatformApplicationMisc::IsThisApplicationForeground()
 	return (LinuxApplication != nullptr) ? LinuxApplication->IsForeground() : true;
 }
 
-void FLinuxPlatformApplicationMisc::DeferDestroyWindow(SDL_Window* Window)
+uint32 FLinuxPlatformApplicationMisc::AcquireWindowForRHI(void* SdlWindow)
 {
-	// 3-frame defer gives the RHI thread time to drain in-flight presents.
-	// :todo: replace fixed delay with an explicit RHI sync point.
+	SDL_Window* Window = static_cast<SDL_Window*>(SdlWindow);
+	if (!Window)
+	{
+		return 0;
+	}
 
-	// Destroy supersedes hide: SDL_DestroyWindow tears down the role itself, and a stale
-	// hide entry firing on a destroyed pointer is unsafe (SDL may have reissued the
-	// pointer to a different window).
+	// The window is guaranteed alive here: the RHI only acquires right after creating a surface
+	// for it, which happens long before the window can be destroyed. Capture the id now and hand
+	// it back to the caller -- release will key on this id, never on the (later possibly stale or
+	// reused) pointer.
+	const Uint32 Id = SDL_GetWindowID(Window);
+	if (Id == 0)
+{
+		UE_LOGF(LogLinuxWindow, Verbose, "AcquireWindowForRHI failed with stale Window pointer");
+		return 0;
+	}
+
+	FScopeLock Lock(&GRHIWindowRegistryCS);
+	FRHIWindowRegistryEntry& Entry = GRHIWindowRegistry.FindOrAdd(Id);
+	Entry.Window = Window;
+	++Entry.RefCount;
+	UE_LOGF(LogLinuxWindow, Verbose, "AcquireWindowForRHI id=%u win=%p refs=%d", Id, Window, Entry.RefCount);
+	return Id;
+}
+
+void FLinuxPlatformApplicationMisc::ReleaseWindowForRHI(uint32 WindowId)
+{
+	if (WindowId == 0)
+	{
+		return;
+	}
+
+	// Key strictly on the id captured at acquire time. We deliberately do NOT re-derive the id from
+	// any pointer here: after the destroy backstop force-destroys a still-referenced window and drops
+	// its entry, a late release could otherwise resolve a reused SDL_Window* to a *different* live
+	// window's id and decrement the wrong refcount. SDL window ids are monotonic and never recycled,
+	// so a stale release simply finds no entry and no-ops.
+	FScopeLock Lock(&GRHIWindowRegistryCS);
+	FRHIWindowRegistryEntry* Entry = GRHIWindowRegistry.Find(WindowId);
+	if (Entry && Entry->RefCount > 0)
+		{
+		--Entry->RefCount;
+		}
+	UE_LOGF(LogLinuxWindow, Verbose, "ReleaseWindowForRHI id=%u refs=%d", WindowId, Entry ? Entry->RefCount : -1);
+	// Do NOT destroy here -- SDL_DestroyWindow must run on the game thread in PumpMessages.
+	}
+
+void FLinuxPlatformApplicationMisc::DeferDestroyWindow(SDL_Window* Window)
+	{
+	if (!Window)
+		{
+			return;
+		}
+
+	// Destroy() runs on the game thread while the window is still alive, so the id is valid.
+	const Uint32 Id = SDL_GetWindowID(Window);
+
+	FScopeLock Lock(&GRHIWindowRegistryCS);
+	FRHIWindowRegistryEntry& Entry = GRHIWindowRegistry.FindOrAdd(Id);
+	Entry.Window = Window;
+	Entry.bDestroyRequested = true;
+	Entry.DestroyRequestedTime = FPlatformTime::Seconds();
+
+	// Destroy supersedes hide: SDL_DestroyWindow tears down the role itself, and a stale hide
+	// entry firing on a destroyed pointer is unsafe (SDL may have reissued the pointer).
 	for (int32 i = GWindowsPendingHide.Num() - 1; i >= 0; --i)
 	{
 		if (GWindowsPendingHide[i].Window == Window)
@@ -616,17 +705,6 @@ void FLinuxPlatformApplicationMisc::DeferDestroyWindow(SDL_Window* Window)
 			GWindowsPendingHide.RemoveAt(i);
 		}
 	}
-
-	// Dedupe -- Slate's destroy paths can fire twice for the same window.
-	for (const FDeferredDestroyWindow& Pending : GWindowsPendingDestroy)
-	{
-		if (Pending.Window == Window)
-		{
-			return;
-		}
-	}
-
-	GWindowsPendingDestroy.Add({Window, 3});
 }
 
 void FLinuxPlatformApplicationMisc::DeferHideWindow(SDL_Window* Window)
@@ -675,14 +753,40 @@ void FLinuxPlatformApplicationMisc::PumpMessages( bool bFromMainLoop )
 			}
 		}
 
-		// Tick the deferred-destroy queue.
-		for (int32 i = GWindowsPendingDestroy.Num() - 1; i >= 0; --i)
+		// Destroy windows whose RHI surface refs have all been released (the explicit sync point),
+		// or whose backstop timeout has elapsed. Edge-triggered on the refcount/flag, NOT a
+		// per-call decrement -- PumpMessages(true) is not reliably once-per-frame, which is exactly
+		// why the old fixed-frame countdown was unsound.
 		{
-			if (--GWindowsPendingDestroy[i].FramesRemaining <= 0)
+			TArray<SDL_Window*> DestroyedWindows;
+		{
+				FScopeLock Lock(&GRHIWindowRegistryCS);
+				const double Now = FPlatformTime::Seconds();
+				for (auto It = GRHIWindowRegistry.CreateIterator(); It; ++It)
+				{
+					FRHIWindowRegistryEntry& Entry = It.Value();
+					if (!Entry.bDestroyRequested)
+					{
+						continue;
+					}
+
+					const bool bRefsClear = (Entry.RefCount <= 0);
+					const bool bTimedOut = (Now - Entry.DestroyRequestedTime) >= GWindowDestroyBackstopSeconds;
+					if (bRefsClear || bTimedOut)
+					{
+						UE_CLOGF(bTimedOut && !bRefsClear, LogLinuxWindow, Warning,
+							"SDL_DestroyWindow(%p) firing on BACKSTOP timeout with %d RHI ref(s) still held -- possible leaked surface.",
+							Entry.Window, Entry.RefCount);
+						UE_LOGF(LogLinuxWindow, Verbose, "SDL_DestroyWindow(%p) (refs=%d, requested)", Entry.Window, Entry.RefCount);
+						DestroyedWindows.Add(Entry.Window);
+						It.RemoveCurrent();
+					}
+				}
+			}
+			// Destroy windows outside of the lock
+			for (SDL_Window* SDLWindow : DestroyedWindows)
 			{
-				UE_LOGF(LogLinuxWindow, Verbose, "Deferred SDL_DestroyWindow(%p)", GWindowsPendingDestroy[i].Window);
-				SDL_DestroyWindow(GWindowsPendingDestroy[i].Window);
-				GWindowsPendingDestroy.RemoveAt(i);
+				SDL_DestroyWindow(SDLWindow);
 			}
 		}
 		if( LinuxApplication )

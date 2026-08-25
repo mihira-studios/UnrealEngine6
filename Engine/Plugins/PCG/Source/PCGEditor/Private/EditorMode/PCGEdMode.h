@@ -4,6 +4,7 @@
 
 #include "EdMode.h"
 #include "InteractiveToolManager.h"
+#include "Tools/LegacyEdModeWidgetHelpers.h"
 
 #include "PCGEdMode.generated.h"
 
@@ -11,7 +12,7 @@ class UPCGInteractiveToolBaseSettings;
 
 /** The unique state for the editor to be in, specific to PCG's toolkits. */
 UCLASS(Transient)
-class UPCGEditorMode : public UEdMode
+class UPCGEditorMode : public UBaseLegacyWidgetEdMode
 {
 	GENERATED_BODY()
 
@@ -44,8 +45,12 @@ public:
 
 	UPCGInteractiveToolBaseSettings* GetCurrentToolSettings() const;
 
+	/** True when the active PCG tool opts into the standard transform gizmo. */
+	bool ActiveToolUsesTransformGizmo() const;
+
 protected:
 	virtual void CreateToolkit() override;
+	virtual TSharedRef<FLegacyEdModeWidgetHelper> CreateWidgetHelper() override;
 
 	virtual void OnToolStarted(UInteractiveToolManager* Manager, UInteractiveTool* Tool) override;
 	virtual void OnToolEnded(UInteractiveToolManager* Manager, UInteractiveTool* Tool) override;

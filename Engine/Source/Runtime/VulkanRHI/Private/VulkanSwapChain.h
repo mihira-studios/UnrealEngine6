@@ -47,6 +47,7 @@ public:
 		Healthy = 0,
 		OutOfDate = -1,
 		SurfaceLost = -2,
+		NotReady = -3,
 	};
 	EStatus Present(FVulkanQueue* PresentQueue, FVulkanSemaphore* BackBufferRenderingDoneSemaphore);
 
@@ -71,7 +72,10 @@ protected:
 	bool bInternalFullScreen = false;
 
 	void* WindowHandle = nullptr;
-		
+	// Platform window id captured at creation (0 if untracked). Used to release per-window RHI
+	// resources by a stable id at destroy time instead of by the WindowHandle pointer.
+	uint32 WindowId = 0;
+
 	int32 CurrentImageIndex = -1;
 	int32 SemaphoreIndex = 0;
 	uint32 NumPresentCalls = 0;

@@ -27,21 +27,21 @@ public:
     FORCEINLINE MTL::CommandBuffer*& GetMTLCmdBuffer() { return CommandBuffer; }
 	
 #if WITH_RHI_BREADCRUMBS
-	void BeginBreadcrumb(FRHIBreadcrumbNode* Node)
+	void BeginBreadcrumb(FMetalBreadcrumbInstance* Instance)
 	{
 		FMetalBreadcrumbTrackerObject TrackerObject;
 		TrackerObject.Type = EMetalBreadcrumbTrackerType::Begin;
 		TrackerObject.CmdBuffer = this;
-		TrackerObject.Node = Node;
+		TrackerObject.Instance = Instance;
 		BreadcrumbTrackerStream.Add(TrackerObject);
 	}
-	
-	void EndBreadcrumb(FRHIBreadcrumbNode* Node)
+
+	void EndBreadcrumb(FMetalBreadcrumbInstance* Instance)
 	{
 		FMetalBreadcrumbTrackerObject TrackerObject;
 		TrackerObject.Type = EMetalBreadcrumbTrackerType::End;
 		TrackerObject.CmdBuffer = this;
-		TrackerObject.Node = Node;
+		TrackerObject.Instance = Instance;
 		BreadcrumbTrackerStream.Add(TrackerObject);
 	}
 #endif

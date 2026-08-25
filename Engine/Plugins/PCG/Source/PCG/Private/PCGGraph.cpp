@@ -653,9 +653,6 @@ void UPCGGraph::PostLoad()
 		FixInvalidEdges();
 	}
 
-	GenerationRadii.ApplyDeprecation();
-
-	
 	SetupEditorData();
 	
 	int32 CustomVersion = GetLinkerCustomVersion(FFortniteMainBranchObjectVersion::GUID);
@@ -677,8 +674,29 @@ void UPCGGraph::PostLoad()
 	if (HiGenExponential != 0)
 	{
 		HiGenGridSizeMultiplier = static_cast<double>(1 << HiGenExponential);
+
+		// Also propagate multiplier to generation radii, because this was the behavior we had in 5.7
+		auto UpdateGenerationRadius = [Multiplier = HiGenGridSizeMultiplier](double& Radius)
+		{
+			Radius = FMath::Min(Radius * Multiplier, PCGHiGenGrid::UnboundedGridSize() * FPCGRuntimeGenerationRadii::DefaultGenerationRadiusMultiplier);
+		};
+
+		UpdateGenerationRadius(GenerationRadii.GenerationRadius);
+		UpdateGenerationRadius(GenerationRadii.GenerationRadius400);
+		UpdateGenerationRadius(GenerationRadii.GenerationRadius800);
+		UpdateGenerationRadius(GenerationRadii.GenerationRadius1600);
+		UpdateGenerationRadius(GenerationRadii.GenerationRadius3200);
+		UpdateGenerationRadius(GenerationRadii.GenerationRadius6400);
+		UpdateGenerationRadius(GenerationRadii.GenerationRadius12800);
+		UpdateGenerationRadius(GenerationRadii.GenerationRadius25600);
+		UpdateGenerationRadius(GenerationRadii.GenerationRadius51200);
+		UpdateGenerationRadius(GenerationRadii.GenerationRadius102400);
+		UpdateGenerationRadius(GenerationRadii.GenerationRadius204800);
+
 		HiGenExponential = 0;
 	}
+
+	GenerationRadii.ApplyDeprecation();
 
 	if (bIsEditorOnly)
 	{

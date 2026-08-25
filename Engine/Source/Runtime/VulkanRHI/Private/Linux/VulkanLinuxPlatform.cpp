@@ -354,6 +354,22 @@ void FVulkanLinuxPlatform::GetDeviceExtensions(FVulkanDevice* Device, FVulkanDev
 	OutExtensions.Add(MakeUnique<FVulkanDeviceExtension>(Device, VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME, VULKAN_EXTENSION_ENABLED, VULKAN_EXTENSION_NOT_PROMOTED));
 }
 
+FVulkanLinuxPlatformWindowContext::FVulkanLinuxPlatformWindowContext(void* InWindowHandle)
+	: FVulkanGenericPlatformWindowContext(InWindowHandle)
+{
+	// Capture the SDL window id now, while the window is alive. The id is immutable for the window's
+	// life and never recycled, so it is a safe key for releasing per-window RHI resources later.
+	if (InWindowHandle)
+	{
+		WindowId = SDL_GetWindowID(static_cast<SDL_Window*>(InWindowHandle));
+	}
+}
+
+bool FVulkanLinuxPlatformWindowContext::IsValid() const
+{
+	return FVulkanLinuxPlatform::IsWindowValid(GetWindowHandle());
+}
+
 void FVulkanLinuxPlatform::CreateSurface(FVulkanPlatformWindowContext& WindowContext, VkInstance Instance, VkSurfaceKHR* OutSurface)
 {
 	EnsureSDLIsInited();
@@ -365,6 +381,21 @@ void FVulkanLinuxPlatform::CreateSurface(FVulkanPlatformWindowContext& WindowCon
 		UE_LOGF(LogInit, Error, "Error initializing SDL Vulkan Surface: %s", SDL_GetError());
 		check(0);
 	}
+
+	// The window now has a live Vulkan surface backing it; hold a ref so SDL_DestroyWindow cannot run
+	// until this surface is destroyed (see DestroySurface). The id this ref is keyed under rides with
+	// the window context (and onto the swapchain), so release keys on that immutable id -- never on
+	// the SDL_Window*, which may be stale or reused by the time the surface is torn down.
+	FLinuxPlatformApplicationMisc::AcquireWindowForRHI(WindowContext.GetWindowHandle());
+}
+
+void FVulkanLinuxPlatform::DestroySurface(uint32 WindowId, VkInstance Instance, VkSurfaceKHR Surface)
+{
+	// Destroy the VK surface first (it references the native window), then release the window ref by
+	// the id captured at acquire time so PumpMessages can run SDL_DestroyWindow once all surfaces
+	// backing the window are gone.
+	VulkanRHI::vkDestroySurfaceKHR(Instance, Surface, VULKAN_CPU_ALLOCATOR);
+	FLinuxPlatformApplicationMisc::ReleaseWindowForRHI(WindowId);
 }
 
 bool FVulkanLinuxPlatform::IsWindowValid(void* WindowHandle)
@@ -392,6 +423,18 @@ bool FVulkanLinuxPlatform::IsWindowValid(void* WindowHandle)
 
 	// Also check SDL's own hidden flag -- a hidden window has no valid surface role on Wayland.
 	if (SDL_GetWindowFlags(Window) & SDL_WINDOW_HIDDEN)
+	{
+		return false;
+	}
+
+	// On Wayland an xdg_popup's role is assigned lazily during Show(): SDL defers it until the popup's
+	// parent surface is ready, which can land after the window has left the hidden state above. Presenting
+	// in that gap commits a buffer to the still-roleless wl_surface, after which get_xdg_surface is rejected
+	// with xdg_wm_base error 4 and the compositor drops the display connection. Hold off until SDL has
+	// created the xdg_surface. Toplevels assign their role at creation, so they are never gated here.
+	if (FLinuxPlatformApplicationMisc::IsUsingWayland() &&
+		(SDL_GetWindowFlags(Window) & (SDL_WINDOW_POPUP_MENU | SDL_WINDOW_TOOLTIP)) != 0 &&
+		SDL_GetPointerProperty(SDL_GetWindowProperties(Window), SDL_PROP_WINDOW_WAYLAND_XDG_SURFACE_POINTER, nullptr) == nullptr)
 	{
 		return false;
 	}

@@ -3780,8 +3780,8 @@ namespace impl
 		void encode_luminance_direct(range_t endpoint_quant,
 			int32 v0,
 			int32 v1,
-			uint8 endpoint_unquantized[2],
-			uint8 endpoint_quantized[2])
+			uint8 endpoint_quantized[2],
+			uint8 endpoint_unquantized[2])
 		{
 			endpoint_quantized[0] = quantize_color(endpoint_quant, v0);
 			endpoint_quantized[1] = quantize_color(endpoint_quant, v1);
@@ -3803,8 +3803,8 @@ namespace impl
 			vec3i_t e0u = (e1u * int32(scaleu)) / 256;
 
 			endpoint_quantized[0] = static_cast<uint8>(e1q.r);
-			endpoint_quantized[1] = static_cast<uint8>(e1q.b);
-			endpoint_quantized[2] = static_cast<uint8>(e1q.g);
+			endpoint_quantized[1] = static_cast<uint8>(e1q.g);
+			endpoint_quantized[2] = static_cast<uint8>(e1q.b);
 			endpoint_quantized[3] = static_cast<uint8>(scaleq);
 
 			endpoint_unquantized[0] = e0u;
@@ -3971,7 +3971,7 @@ namespace impl
 		{
 			int32 l0 = (e0.r+e0.g+e0.b)/3;
 			int32 a0 = e0.a;
-			int32 l1 = (e1.r+e1.r+e1.r)/3;
+			int32 l1 = (e1.r+e1.g+e1.b)/3;
 			int32 a1 = e1.a;
 
 			int32 l0q = quantize_color(endpoint_quant, l0);

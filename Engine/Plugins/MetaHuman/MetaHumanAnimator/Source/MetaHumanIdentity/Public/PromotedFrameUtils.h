@@ -45,7 +45,8 @@ public:
 	static UE_API FString GetImagePathForFrame(const class UFootageCaptureData* InFootageCaptureData, const FString& InCamera, const int32 InFrameId, bool bInIsImageSequence, ETimecodeAlignment InAlignment);
 
 	/** Converts a frame number used by identity into the corresponding frame number in the underlying image sequence.
-		Accounts for the case where the media track in sequencer does not start at zero. */
+		Accounts for the case where the media track in sequencer does not start at zero.
+		@param InFrameId  Must be in the sequencer display rate. */
 	static UE_API int32 IdentityFrameNumberToImageSequenceFrameNumber(const class UFootageCaptureData* InFootageCaptureData, const FString& InCamera, const int32 InFrameId, bool bInIsImageSequence, ETimecodeAlignment InAlignment);
 };
 

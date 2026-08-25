@@ -216,8 +216,8 @@ class TBoundingVolumeHierarchy final : public ISpatialAcceleration<int32, T,d>
 	void FindAllIntersectionsHelperRecursive(const TBVHNode<T,d>& MyNode, const QUERY_OBJECT& ObjectBox, TArray<int32>& AccumulateElements) const;
 	void UpdateHierarchyImp(const TArray<int32>& AllObjects, const bool bAllowMultipleSplitting, const bool bUseVelocity, const T Dt);
 
-	int32 GenerateNextLevel(const TVector<T, d>& GlobalMin, const TVector<T, d>& GlobalMax, const TArray<int32>& Objects, const int32 Axis, const int32 Level, const bool AllowMultipleSplitting);
-	int32 GenerateNextLevel(const TVector<T, d>& GlobalMin, const TVector<T, d>& GlobalMax, const TArray<int32>& Objects, const int32 Level);
+	int32 GenerateNextLevel(const TVector<T, d>& GlobalMin, const TVector<T, d>& GlobalMax, const TArray<int32>& Objects, const int32 Axis, const int32 Level, const bool AllowMultipleSplitting, TArray<TBVHNode<T, d>>& OutElements, TArray<LEAF_TYPE>& OutLeafs);
+	int32 GenerateNextLevel(const TVector<T, d>& GlobalMin, const TVector<T, d>& GlobalMax, const TArray<int32>& Objects, const int32 Level, TArray<TBVHNode<T, d>>& OutElements, TArray<LEAF_TYPE>& OutLeafs);
 
 	OBJECT_ARRAY const* MObjects;
 	TArray<int32> MGlobalObjects;
@@ -226,7 +226,6 @@ class TBoundingVolumeHierarchy final : public ISpatialAcceleration<int32, T,d>
 	int32 MMaxLevels;
 	TArray<TBVHNode<T,d>> Elements;
 	TArray<LEAF_TYPE> Leafs;
-	FCriticalSection CriticalSection;
 };
 
 template<class OBJECT_ARRAY, class LEAF_TYPE, class T, int d>

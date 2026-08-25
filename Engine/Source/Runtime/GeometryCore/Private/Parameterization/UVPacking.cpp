@@ -841,7 +841,18 @@ bool FUVPacker::StandardPack(IUVMeshView* Mesh, int NumIslands, TFunctionRef<voi
 
 	Packer.Mesh = Mesh;
 
-	Packer.TextureResolution = this->TextureResolution;
+	// Clamp resolution to what the packer can handle --
+	// Lower bound of 2 b/c the rebalance step uses MaxChartEdge = TextureResolution - 1
+	// Upper bound of 16384 as the largest plausible texture the UVs could address (to avoid OOM; inspired by RHI limits)
+	const int32 MaxTextureResolution = 16384;
+	const int32 ClampedResolution = FMath::Clamp(this->TextureResolution, 2, MaxTextureResolution);
+	if (ClampedResolution != this->TextureResolution)
+	{
+		UE_LOG(LogGeometry, Warning,
+			TEXT("FUVPacker::StandardPack: TextureResolution %d out of supported range [2, %d]; clamping to %d."),
+			this->TextureResolution, MaxTextureResolution, ClampedResolution);
+	}
+	Packer.TextureResolution = ClampedResolution;
 	Packer.bPreserveRotation = this->bPreserveRotation;
 	Packer.bAllowFlips = this->bAllowFlips;
 

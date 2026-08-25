@@ -214,21 +214,23 @@ void FCEFTextInputMethodContext::GetScreenBounds(FVector2D& Position, FVector2D&
 	Size = TransformVector(CachedGeometry.GetAccumulatedRenderTransform(), CachedGeometry.GetLocalSize());
 }
 
-TSharedPtr<FGenericWindow> FCEFTextInputMethodContext::GetWindow()
+bool FCEFTextInputMethodContext::UpdateCachedSlateWindow()
 {
-	if (CachedSlateWindow.IsValid())
-	{
-		return CachedSlateWindow.Pin()->GetNativeWindow();
-	}
-
 	const TSharedPtr<SWidget> CachedSlateWidgetPtr = Owner->InternalBrowserSlateWidget.Pin();
 	if (!CachedSlateWidgetPtr.IsValid())
 	{
-		return nullptr;
+		return false;
 	}
 
-	TSharedPtr<SWindow> SlateWindow = FSlateApplication::Get().FindWidgetWindow(CachedSlateWidgetPtr.ToSharedRef());
-	CachedSlateWindow = SlateWindow;
+	TWeakPtr<SWindow> OldSlateWindow = CachedSlateWindow;
+	CachedSlateWindow = FSlateApplication::Get().FindWidgetWindow(CachedSlateWidgetPtr.ToSharedRef());
+
+	return OldSlateWindow != CachedSlateWindow;
+}
+
+TSharedPtr<FGenericWindow> FCEFTextInputMethodContext::GetWindow()
+{
+	const TSharedPtr<SWindow> SlateWindow = CachedSlateWindow.Pin();
 	return SlateWindow.IsValid() ? SlateWindow->GetNativeWindow() : nullptr;
 }
 

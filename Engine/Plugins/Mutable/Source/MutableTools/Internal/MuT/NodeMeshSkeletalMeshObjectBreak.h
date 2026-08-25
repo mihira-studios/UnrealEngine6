@@ -23,9 +23,11 @@ namespace UE::Mutable::Private
 
 		TArray<FName> RealTimeMorphNames;
 
-		uint8 LODIndex = 0;
+		uint8 BaseLODIndex = 0;
 
-		uint8 SectionIndex = 0;
+		uint8 BaseSectionIndex = 0;
+
+		uint8 LODBias = 0;
 
 		uint8 ConversionFlags = 0;
 

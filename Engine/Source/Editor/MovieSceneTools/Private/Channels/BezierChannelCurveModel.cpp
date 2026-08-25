@@ -44,11 +44,12 @@ FBezierChannelBufferedCurveModel<ChannelType>::FBezierChannelBufferedCurveModel(
 template<typename ChannelType>
 void FBezierChannelBufferedCurveModel<ChannelType>::DrawCurve(const FCurveEditor& InCurveEditor, const FCurveEditorScreenSpace& InScreenSpace, TArray<TTuple<double, double>>& OutInterpolatingPoints) const
 {
-	UMovieSceneSection* Section = WeakSection.Get();
+	UMovieSceneSection* Section    = WeakSection.Get();
+	UMovieScene*        MovieScene = Section ? Section->GetTypedOuter<UMovieScene>() : nullptr;
 
-	if (Section && Section->GetTypedOuter<UMovieScene>())
+	if (Section && MovieScene)
 	{
-		FFrameRate TickResolution = Section->GetTypedOuter<UMovieScene>()->GetTickResolution();
+		FFrameRate TickResolution = MovieScene->GetTickResolution();
 
 		const double StartTimeSeconds = InScreenSpace.GetInputMin();
 		const double EndTimeSeconds = InScreenSpace.GetInputMax();
@@ -95,12 +96,13 @@ FBezierChannelCurveModel<ChannelType, ChannelValue, KeyType>::FBezierChannelCurv
 template<typename ChannelType, typename ChannelValue, typename KeyType>
 void FBezierChannelCurveModel<ChannelType, ChannelValue, KeyType>::DrawCurve(const FCurveEditor& InCurveEditor, const FCurveEditorScreenSpace& InScreenSpace, TArray<TTuple<double, double>>& OutInterpolatingPoints) const
 {
-	ChannelType* Channel = this->GetChannelHandle().Get();
+	ChannelType*        Channel = this->GetChannelHandle().Get();
 	UMovieSceneSection* Section = this->template GetOwningObjectOrOuter<UMovieSceneSection>();
+	UMovieScene*     MovieScene = Section ? Section->GetTypedOuter<UMovieScene>() : nullptr;
 
-	if (Channel && Section && Section->GetTypedOuter<UMovieScene>())
+	if (Channel && Section && MovieScene)
 	{
-		FFrameRate   TickResolution = Section->GetTypedOuter<UMovieScene>()->GetTickResolution();
+		FFrameRate   TickResolution = MovieScene->GetTickResolution();
 
 		const double StartTimeSeconds = InScreenSpace.GetInputMin();
 		const double EndTimeSeconds = InScreenSpace.GetInputMax();
@@ -117,8 +119,9 @@ UE::CurveEditor::ICurveEditorCurveCachePool* FBezierChannelCurveModel<ChannelTyp
 	const UE::CurveEditor::FCurveDrawParamsHandle& CurveDrawParamsHandle,
 	const FCurveEditorScreenSpace& ScreenSpace)
 {
-	ChannelType* Channel = this->GetChannelHandle().Get();
+	ChannelType*        Channel = this->GetChannelHandle().Get();
 	UMovieSceneSection* Section = this->template GetOwningObjectOrOuter<UMovieSceneSection>();
+	UMovieScene*     MovieScene = Section ? Section->GetTypedOuter<UMovieScene>() : nullptr;
 
 	if (!CachedCurve.IsValid())
 	{
@@ -126,12 +129,12 @@ UE::CurveEditor::ICurveEditorCurveCachePool* FBezierChannelCurveModel<ChannelTyp
 		CachedCurve->Initialize(CurveEditor);
 	}
 
-	if (Channel && Section && Section->GetTypedOuter<UMovieScene>())
+	if (Channel && Section && MovieScene)
 	{
 		const FMovieSceneChannelMetaData* MetaData = this->GetChannelHandle().GetMetaData();
 		const bool bInvertInterpolatingPointsY = MetaData ? MetaData->bInvertValue : false;
 
-		const FFrameRate TickResolution = Section->GetTypedOuter<UMovieScene>()->GetTickResolution();
+		const FFrameRate TickResolution = MovieScene->GetTickResolution();
 
 		UE::MovieSceneTools::FMovieSceneUpdateCachedCurveData<ChannelType> UpdateData(
 			*CurveEditor,
@@ -221,11 +224,13 @@ void FBezierChannelCurveModel<ChannelType, ChannelValue, KeyType>::GetKeyDrawInf
 template <class ChannelType, class ChannelValue, class KeyType>
 TPair<ERichCurveInterpMode, ERichCurveTangentMode> FBezierChannelCurveModel<ChannelType, ChannelValue, KeyType>::GetInterpolationMode(const double& InTime, ERichCurveInterpMode DefaultInterpolationMode, ERichCurveTangentMode DefaultTangentMode) const
 {
-	ChannelType* Channel = this->GetChannelHandle().Get();
+	ChannelType*        Channel = this->GetChannelHandle().Get();
 	UMovieSceneSection* Section = this->template GetOwningObjectOrOuter<UMovieSceneSection>();
-	if (Channel && Section)
+	UMovieScene*     MovieScene = Section ? Section->GetTypedOuter<UMovieScene>() : nullptr;
+
+	if (Channel && Section && MovieScene)
 	{
-		FFrameRate TickResolution = Section->GetTypedOuter<UMovieScene>()->GetTickResolution();
+		FFrameRate TickResolution = MovieScene->GetTickResolution();
 
 		TMovieSceneChannelData<ChannelValue> ChannelData = Channel->GetData();
 		TArrayView<const FFrameNumber> Times = ChannelData.GetTimes();
@@ -366,9 +371,9 @@ void FBezierChannelCurveModel<ChannelType, ChannelValue, KeyType>::SetKeyAttribu
 	TRACE_CPUPROFILER_EVENT_SCOPE(FChannelCurveModel::SetKeyAttributes)
 	UE::MovieScene::FScopedSignedObjectModifyDefer Defer(false /*do not force upate*/);
 
-	ChannelType*             Channel     = this->GetChannelHandle().Get();
-	UMovieSceneSignedObject* SignedOwner = this->template GetOwningObjectOrOuter<UMovieSceneSignedObject>();
-	UMovieScene*             MovieScene  = SignedOwner ? SignedOwner->GetTypedOuter<UMovieScene>() : nullptr;
+	ChannelType*        Channel    = this->GetChannelHandle().Get();
+	UMovieSceneSection* Section    = this->template GetOwningObjectOrOuter<UMovieSceneSection>();
+	UMovieScene*        MovieScene = Section ? Section->GetTypedOuter<UMovieScene>() : nullptr;
 
 	// Rule: Auto means tangents and weights are auto computed.
 	// This is used below to correct invalid input InAttributes, e.g. if InAttributes says TangentMode is RCTM_Auto, then ArriveTangent cannot be set.
@@ -381,7 +386,7 @@ void FBezierChannelCurveModel<ChannelType, ChannelValue, KeyType>::SetKeyAttribu
 		}
 	};
 
-	if (Channel && SignedOwner && MovieScene && !this->IsReadOnly())
+	if (Channel && MovieScene && !this->IsReadOnly())
 	{
 		bool bAutoSetTangents = false;
 
@@ -505,7 +510,7 @@ void FBezierChannelCurveModel<ChannelType, ChannelValue, KeyType>::SetKeyAttribu
 			Channel->AutoSetTangents();
 		}
 		
-		OnPostOwnerChanged(SignedOwner);
+		OnPostOwnerChanged(Section);
 	}
 }
 
@@ -523,10 +528,10 @@ void FBezierChannelCurveModel<ChannelType, ChannelValue, KeyType>::GetCurveAttri
 template<typename ChannelType, typename ChannelValue, typename KeyType> 
 void FBezierChannelCurveModel<ChannelType, ChannelValue, KeyType>::SetCurveAttributes(const FCurveAttributes& InCurveAttributes)
 {
-	ChannelType*             Channel     = this->GetChannelHandle().Get();
-	UMovieSceneSignedObject* SignedOwner = this->template GetOwningObjectOrOuter<UMovieSceneSignedObject>();
+	ChannelType*        Channel = this->GetChannelHandle().Get();
+	UMovieSceneSection* Section = this->template GetOwningObjectOrOuter<UMovieSceneSection>();
 
-	if (Channel && SignedOwner && !this->IsReadOnly())
+	if (Channel && Section && !this->IsReadOnly())
 	{
 		if (InCurveAttributes.HasPreExtrapolation())
 		{
@@ -538,16 +543,25 @@ void FBezierChannelCurveModel<ChannelType, ChannelValue, KeyType>::SetCurveAttri
 			Channel->PostInfinityExtrap = InCurveAttributes.GetPostExtrapolation();
 		}
 
-		OnPostOwnerChanged(SignedOwner);
+		OnPostOwnerChanged(Section);
 	}
 }
 
 template <typename ChannelType, typename ChannelValue, typename KeyType>
 void FBezierChannelCurveModel<ChannelType, ChannelValue, KeyType>::OnPostOwnerChanged(TNotNull<UMovieSceneSignedObject*> InSignedOwner)
 {
+	this->LastSignature.Invalidate();
+
 	InSignedOwner->MarkAsChanged();
 	InSignedOwner->MarkPackageDirty();
-	
+
+	if (UMovieSceneSignedObject* SignedOwner = Cast<UMovieSceneSignedObject>(this->WeakOwningObject.Get());
+		SignedOwner && SignedOwner != InSignedOwner)
+	{
+		SignedOwner->MarkAsChanged();
+		SignedOwner->MarkPackageDirty();
+	}
+
 	this->CurveModifiedDelegate.Broadcast();
 }
 
@@ -591,11 +605,11 @@ void FBezierChannelCurveModel<ChannelType, ChannelValue, KeyType>::FeaturePointM
 template<typename ChannelType, typename ChannelValue, typename KeyType>
 void FBezierChannelCurveModel<ChannelType, ChannelValue, KeyType>::GetValueRange(double InMinTime, double InMaxTime, double& MinValue, double& MaxValue) const
 {
-	ChannelType* Channel = this->GetChannelHandle().Get();
-	UMovieSceneSignedObject* SignedOwner = this->template GetOwningObjectOrOuter<UMovieSceneSignedObject>();
-	UMovieScene*             MovieScene  = SignedOwner ? SignedOwner->GetTypedOuter<UMovieScene>() : nullptr;
+	ChannelType*        Channel    = this->GetChannelHandle().Get();
+	UMovieSceneSection* Section    = this->template GetOwningObjectOrOuter<UMovieSceneSection>();
+	UMovieScene*        MovieScene = Section ? Section->GetTypedOuter<UMovieScene>() : nullptr;
 
-	if (Channel && SignedOwner && MovieScene && !this->IsReadOnly())
+	if (Channel && MovieScene && !this->IsReadOnly())
 	{
 		const TConstArrayView<FFrameNumber> Times = Channel->GetData().GetTimes();
 		const TConstArrayView<ChannelValue> Values = Channel->GetData().GetValues();

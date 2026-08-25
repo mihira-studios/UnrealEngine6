@@ -53,6 +53,13 @@ public:
 	 */
 	bool HasAdditionalWrites() const { return Response.IsValid() && EnumHasAllFlags(Response->Flags, EHttpServerResponseFlags::MultipleWriteStream | EHttpServerResponseFlags::HasAdditionalWrites); }
 
+	/**
+	 * Determine if the connection should be destroyed once this response finishes writing.
+	 *
+	 * @return true if the current response carries the `CloseAfterWrite` flag
+	 */
+	bool ShouldCloseAfterWrite() const { return Response.IsValid() && EnumHasAnyFlags(Response->Flags, EHttpServerResponseFlags::CloseAfterWrite); }
+
 private:
 
 	/**

@@ -407,9 +407,10 @@ void FVulkanCommandListContext::FillDynamicRenderingInfo(const FRHIRenderPassInf
 			const VkSampleCountFlagBits Samples = bCustomResolveAttachment ? VK_SAMPLE_COUNT_1_BIT : static_cast<VkSampleCountFlagBits>(NumSamples);
 			if ((Samples > VK_SAMPLE_COUNT_1_BIT) && ColorEntry.ResolveTarget)
 			{
-				if (FVulkanView* ResolveView = FVulkanFramebuffer::GetColorResolveTargetViewDesc(Texture, MipIndex, ColorEntry.ArraySlice))
+				FVulkanTexture* ResolveTexture = ResourceCast(ColorEntry.ResolveTarget);
+				if (FVulkanView* ResolveView = FVulkanFramebuffer::GetColorResolveTargetViewDesc(ResolveTexture, MipIndex, ColorEntry.ArraySlice))
 				{
-					AttachmentInfo.resolveMode = VK_RESOLVE_MODE_SAMPLE_ZERO_BIT;
+					AttachmentInfo.resolveMode = IsInteger(TextureDesc.Format) ? VK_RESOLVE_MODE_SAMPLE_ZERO_BIT : VK_RESOLVE_MODE_AVERAGE_BIT;
 					AttachmentInfo.resolveImageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
 					AttachmentInfo.resolveImageView = ResolveView->GetTextureView().View;
 				}

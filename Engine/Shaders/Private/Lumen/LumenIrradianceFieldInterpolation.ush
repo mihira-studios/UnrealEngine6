@@ -111,7 +111,7 @@ void InterpolateIrradianceFromProbe(
 
 #define DISCARD_INVALID_PROBES 1
 #if DISCARD_INVALID_PROBES
-	float ProbeValid = SampleProbeValid(ProbeIndex);
+	float ProbeValid = max(SampleProbeValid(ProbeIndex), .001f);
 	Weight = max(Weight * ProbeValid, MinWeight);
 #endif
 

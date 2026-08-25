@@ -118,19 +118,36 @@ namespace OpImageMultiComposeInternal
 		};
 	}
 
-	EActiveStages ComputeActiveStages(const FImage& Base, const FImage& Source, const FImageFormatInfo& FormatInfo, const FIntRect& DstRect, const FIntRect& SrcRect)
+	inline int32 AlignDown(int32 Value, int32 Align)
 	{
-		const bool bIsSrcCompressionRectAligned = 
-				((SrcRect.Min.X % FormatInfo.Src.PixelsPerBlockX) == 0) &&
-				((SrcRect.Min.Y % FormatInfo.Src.PixelsPerBlockY) == 0) &&
-				((SrcRect.Max.X % FormatInfo.Src.PixelsPerBlockX) == 0) &&
-				((SrcRect.Max.Y % FormatInfo.Src.PixelsPerBlockY) == 0);
+		return FMath::DivideAndRoundDown(Value, Align) * Align;
+	}
 
-		const bool bIsDstCompressionRectAligned = 
-				((DstRect.Min.X % FormatInfo.Dst.PixelsPerBlockX) == 0) &&
-				((DstRect.Min.Y % FormatInfo.Dst.PixelsPerBlockY) == 0) &&
-				((DstRect.Max.X % FormatInfo.Dst.PixelsPerBlockX) == 0) &&
-				((DstRect.Max.Y % FormatInfo.Dst.PixelsPerBlockY) == 0);
+	inline int32 AlignUp(int32 Value, int32 Align)
+	{
+		return FMath::DivideAndRoundUp(Value, Align) * Align;
+	}
+
+	inline bool IsLogicallyAligned(int32 Value, int32 Align, int32 Size)
+	{
+		return (Value % Align == 0) || Value == Size;
+	}
+
+	EActiveStages ComputeActiveStages(const FImage& Base, const FImage& Source, FIntVector2 SrcLODSize, const FImageFormatInfo& FormatInfo, const FIntRect& DstRect, const FIntRect& SrcRect)
+	{
+		const FImageSize BaseSize = Base.GetSize();
+
+		const bool bIsSrcCompressionRectAligned =
+				IsLogicallyAligned(SrcRect.Min.X, FormatInfo.Src.PixelsPerBlockX, SrcLODSize.X) &&
+				IsLogicallyAligned(SrcRect.Min.Y, FormatInfo.Src.PixelsPerBlockY, SrcLODSize.Y) &&
+				IsLogicallyAligned(SrcRect.Max.X, FormatInfo.Src.PixelsPerBlockX, SrcLODSize.X) &&
+				IsLogicallyAligned(SrcRect.Max.Y, FormatInfo.Src.PixelsPerBlockY, SrcLODSize.Y);
+
+		const bool bIsDstCompressionRectAligned =
+				IsLogicallyAligned(DstRect.Min.X, FormatInfo.Dst.PixelsPerBlockX, BaseSize.X) &&
+				IsLogicallyAligned(DstRect.Min.Y, FormatInfo.Dst.PixelsPerBlockY, BaseSize.Y) &&
+				IsLogicallyAligned(DstRect.Max.X, FormatInfo.Dst.PixelsPerBlockX, BaseSize.X) &&
+				IsLogicallyAligned(DstRect.Max.Y, FormatInfo.Dst.PixelsPerBlockY, BaseSize.Y);
 
 		const bool bUncompressedFormatMissmatch =
 				FormatInfo.SrcDecompressedFormat != FormatInfo.DstDecompressedFormat &&
@@ -173,16 +190,6 @@ namespace OpImageMultiComposeInternal
 		EnumAddFlags(Result, bNeedsDstDecompression ? EActiveStages::DstDecompression : EActiveStages::None);
 
 		return Result;
-	}
-
-	int32 AlignDown(int32 Value, int32 Align)
-	{
-		return FMath::DivideAndRoundDown(Value, Align) * Align;
-	}
-
-	int32 AlignUp(int32 Value, int32 Align)
-	{
-		return FMath::DivideAndRoundUp(Value, Align) * Align;
 	}
 
 	FScratchMemoryAllocation AllocateScratchMemory(const FImage& Dst, const FImage& Src, TConstArrayView<FIntRect> DstRects, TConstArrayView<FIntRect> SrcRects, const FImageFormatInfo& FormatInfo)
@@ -258,10 +265,12 @@ namespace OpImageMultiComposeInternal
 		check(Dst.NumElemsPerBlockY == Src.NumElemsPerBlockY);
 
 		FIntVector2 DstSizeInBlocks = FIntVector2(
-				Dst.Size.X / Dst.NumElemsPerBlockX, Dst.Size.Y / Dst.NumElemsPerBlockY);
+				FMath::DivideAndRoundUp<int32>(Dst.Size.X, Dst.NumElemsPerBlockX),
+				FMath::DivideAndRoundUp<int32>(Dst.Size.Y, Dst.NumElemsPerBlockY));
 
 		FIntVector2 SrcSizeInBlocks = FIntVector2(
-				Src.Size.X / Src.NumElemsPerBlockX, Src.Size.Y / Src.NumElemsPerBlockY);
+				FMath::DivideAndRoundUp<int32>(Src.Size.X, Src.NumElemsPerBlockX),
+				FMath::DivideAndRoundUp<int32>(Src.Size.Y, Src.NumElemsPerBlockY));
 
 		FIntVector2 SubSizeInBlocks = FIntVector2(
 				Dst.SubSize.X / Dst.NumElemsPerBlockX, Dst.SubSize.Y / Dst.NumElemsPerBlockY);
@@ -306,6 +315,8 @@ namespace OpImageMultiComposeInternal
 		TSubImage<uint8> DecDst;
 		TSubImage<uint8> DecSrcAligned;
 		TSubImage<uint8> DecDstAligned;
+
+		FImageSize DstCompressionSubSize = FImageSize{0, 0};
 
 		FVector2f SrcSubPixelOffset = FVector2f(0, 0);
 
@@ -381,7 +392,11 @@ namespace OpImageMultiComposeInternal
 				AlignUp  (DstClippedBatchRect.Max.X, DstImage.NumElemsPerBlockX),
 				AlignUp  (DstClippedBatchRect.Max.Y, DstImage.NumElemsPerBlockY));
 
-		int32 SrcDataOffsetInBlocks = (AlignedBatchSrcRect.Min.Y / SrcImage.NumElemsPerBlockY) * (SrcImage.Size.X / SrcImage.NumElemsPerBlockX) + (AlignedBatchSrcRect.Min.X / SrcImage.NumElemsPerBlockX); 
+		Result.DstCompressionSubSize = FImageSize(
+				FMath::Min<int32>(AlignedBatchDstRect.Max.X, DstImage.Size.X) - AlignedBatchDstRect.Min.X,
+				FMath::Min<int32>(AlignedBatchDstRect.Max.Y, DstImage.Size.Y) - AlignedBatchDstRect.Min.Y);
+
+		int32 SrcDataOffsetInBlocks = (AlignedBatchSrcRect.Min.Y / SrcImage.NumElemsPerBlockY) * FMath::DivideAndRoundUp<int32>(SrcImage.Size.X, SrcImage.NumElemsPerBlockX) + (AlignedBatchSrcRect.Min.X / SrcImage.NumElemsPerBlockX);
 		int32 SrcDataOffsetInBytes =  SrcDataOffsetInBlocks * SrcImage.BytesPerBlock;
 
 		Result.Src = TConstSubImage<uint8> 
@@ -394,7 +409,7 @@ namespace OpImageMultiComposeInternal
 			.NumElemsPerBlockY = SrcImage.NumElemsPerBlockY,
 		};
 
-		int32 DstDataOffsetInBlocks = (AlignedBatchDstRect.Min.Y / DstImage.NumElemsPerBlockY) * (DstImage.Size.X / DstImage.NumElemsPerBlockX) + (AlignedBatchDstRect.Min.X / DstImage.NumElemsPerBlockX); 
+		int32 DstDataOffsetInBlocks = (AlignedBatchDstRect.Min.Y / DstImage.NumElemsPerBlockY) * FMath::DivideAndRoundUp<int32>(DstImage.Size.X, DstImage.NumElemsPerBlockX) + (AlignedBatchDstRect.Min.X / DstImage.NumElemsPerBlockX);
 		int32 DstDataOffsetInBytes =  DstDataOffsetInBlocks * DstImage.BytesPerBlock;
 		Result.Dst = TSubImage<uint8>
 		{
@@ -503,12 +518,12 @@ namespace OpImageMultiComposeInternal
 				continue;
 			}
 
-			EActiveStages ActiveStages = ComputeActiveStages(Base, Source, FormatInfo, DstRect, SrcRect);
-			check(EnumHasAllFlags(ScratchMemory.ActiveStages, ActiveStages)); 
-
 			uint32 SourceLODIndex = SourceMipPerRect[RectIndex];
 
 			FIntVector2 SourceLODSize = Source.CalculateMipSize(SourceLODIndex); 
+
+			EActiveStages ActiveStages = ComputeActiveStages(Base, Source, SourceLODSize, FormatInfo, DstRect, SrcRect);
+			check(EnumHasAllFlags(ScratchMemory.ActiveStages, ActiveStages)); 
 
 			TConstSubImage<uint8> SrcSubImage = TConstSubImage<uint8>
 			{
@@ -654,8 +669,8 @@ namespace OpImageMultiComposeInternal
 							uint8* ToPtr         = StageDst.DataView.GetData();
 
 							miro::FImageSize FromSize = miro::FImageSize(StageSrc.Size.X, StageSrc.Size.Y);
-							miro::FImageSize ToSize   = miro::FImageSize(StageDst.Size.X, StageDst.Size.Y); 
-							miro::FImageSize SubSize  = miro::FImageSize(StageDst.SubSize.X, StageDst.SubSize.Y);
+							miro::FImageSize ToSize   = miro::FImageSize(StageDst.Size.X, StageDst.Size.Y);
+							miro::FImageSize SubSize  = miro::FImageSize(WorkingSubImages.DstCompressionSubSize.X, WorkingSubImages.DstCompressionSubSize.Y);
 
 							FormatInfo.DstCompressionFunc(FromSize, ToSize, SubSize, FromPtr, ToPtr, CompressionQuality);
 						}
@@ -671,18 +686,15 @@ namespace OpImageMultiComposeInternal
 		FVector2f DstRectSize = FVector2f(DstRectInPixels.Width(), DstRectInPixels.Height());
 		FVector2f SrcRectSize = FVector2f(SrcRectInPixels.Width(), SrcRectInPixels.Height());
 
-		// Image multicompose only supports scaling down by less than 2 or scale up, for now pick the coord that 
-		// changes the most down so we never get values outside the limitations.
+		// Image multicompose only supports scaling down by less than 2 or scale up, for now pick the largest LOD 
+		// calculated for both axis so we never get values outside the limitations.
 		//
 		// NOTE: Doing this we may loose resolution if both dimensions change very differently, using layout packing
 		// strategies that maintain the original aspect ratio is advised to get the best results possible. 
-		int32 MostChangingCoord = static_cast<int32>((DstRectSize.X - SrcRectSize.X) > (DstRectSize.Y - SrcRectSize.Y));
+		float BestLODForXAxis = FMath::Log2(FMath::Max(1.0f, SrcRectSize.X)) -  FMath::Log2(FMath::Max(1.0f, DstRectSize.X));
+		float BestLODForYAxis = FMath::Log2(FMath::Max(1.0f, SrcRectSize.Y)) -  FMath::Log2(FMath::Max(1.0f, DstRectSize.Y));
 
-		const float BestLOD = 
-				FMath::Log2(FMath::Max(1.0f, FMath::Square(SrcRectSize[MostChangingCoord]))) * 0.5f - 
-				FMath::Log2(FMath::Max(1.0f, FMath::Square(DstRectSize[MostChangingCoord]))) * 0.5f;
-
-		return BestLOD;
+		return FMath::Max(BestLODForXAxis, BestLODForYAxis); 
 	}
 } // namespace UE::Mutable::Private
 

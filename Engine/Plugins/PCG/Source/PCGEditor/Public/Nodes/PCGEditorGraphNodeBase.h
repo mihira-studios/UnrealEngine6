@@ -60,6 +60,7 @@ public:
 	virtual void OnCommentBubbleToggled(bool bInCommentBubbleVisible) override;
 	virtual void PinDefaultValueChanged(UEdGraphPin* Pin) override;
 	virtual void PinConnectionListChanged(UEdGraphPin* Pin) override;
+	virtual void FindDiffs(UEdGraphNode* OtherNode, FDiffResults& Results) override;
 	// ~End UEdGraphNode interface
 
 	bool CanUserAddRemoveDynamicPins(EPCGPinDirection Direction) const;
@@ -83,6 +84,7 @@ public:
 	void PostCopy();
 	void RebuildAfterPaste();
 	virtual void PostPaste();
+	void InitNodeGuid();
 
 	void SetInspected(bool bInIsInspecting);
 	bool GetInspected() const;

@@ -8,6 +8,7 @@
 #include "PlanarCutPlugin.h"
 
 #include "Distance/DistLine3Triangle3.h"
+#include "MeshQueries.h"
 #include "Spatial/MeshSpatialSort.h"
 #include "Distance/DistSegment3Triangle3.h"
 #include "VertexConnectedComponents.h"
@@ -673,13 +674,33 @@ namespace AugmentedDynamicMesh
 	void AddCollisionSamplesPerComponent(FDynamicMesh3& Mesh, double Spacing)
 	{
 		checkSlow(IsAugmented(Mesh));
+
+		// We use 0 or negative spacing to disable collision samples
+		if (Spacing <= 0)
+		{
+			return;
+		}
+
+		// Set an approx ceiling for max collision samples; these are only used for point-implicit collision so 10k should be well above the max useful
+		constexpr int32 MaxCollisionSampleCount = 10000;
+		double UseSpacing = Spacing;
+		const double TotalArea = TMeshQueries<FDynamicMesh3>::GetVolumeArea(Mesh).Y;
+		const double MinSpacing = FMathd::Sqrt(2.0 * TotalArea / double(MaxCollisionSampleCount));
+		if (MinSpacing > Spacing)
+		{
+			UseSpacing = MinSpacing;
+			UE_LOG(LogPlanarCut, Warning,
+				TEXT("Collision sample spacing of %g is too small for this geometry (would generate an excessive number of vertices); clamping to %g."),
+				Spacing, UseSpacing);
+		}
+
 		FMeshConnectedComponents Components(&Mesh);
 		// TODO: if/when we switch to merged edges representation, pass a predicate here based on whether there's a normal seam ?
 		Components.FindConnectedTriangles();
 		TArray<TPointHashGrid3d<int>> KnownSamples;  KnownSamples.Reserve(Components.Num());
 		for (int ComponentIdx = 0; ComponentIdx < Components.Num(); ComponentIdx++)
 		{
-			KnownSamples.Emplace(.5 * Spacing / FMathd::InvSqrt3, -1);
+			KnownSamples.Emplace(.5 * UseSpacing / FMathd::InvSqrt3, -1);
 		}
 
 		TArray<int> AlreadySeen; AlreadySeen.Init(-1, Mesh.MaxVertexID());
@@ -702,7 +723,7 @@ namespace AugmentedDynamicMesh
 		}
 		AlreadySeen.Empty();
 
-		double SpacingThreshSq = Spacing * Spacing; // if points are more than Spacing apart, consider adding a new point between them
+		double SpacingThreshSq = UseSpacing * UseSpacing; // if points are more than Spacing apart, consider adding a new point between them
 		for (int ComponentIdx = 0; ComponentIdx < Components.Num(); ComponentIdx++)
 		{
 			FMeshConnectedComponents::FComponent& Component = Components.GetComponent(ComponentIdx);
@@ -731,7 +752,7 @@ namespace AugmentedDynamicMesh
 
 					// Pick number of samples based on the longest edge
 					double LongEdgeLen = FMathd::Sqrt(MaxEdgeLenSq);
-					int Divisions = FMath::FloorToInt32(LongEdgeLen / Spacing);
+					int Divisions = FMath::FloorToInt32(LongEdgeLen / UseSpacing);
 					double Factor = 1.0 / double(Divisions + 1);
 					int SecondEdgeIdx = (MaxEdgeIdx + 1) % 3;
 					int ThirdEdgeIdx = (MaxEdgeIdx + 2) % 3;
@@ -753,7 +774,7 @@ namespace AugmentedDynamicMesh
 
 						// Choose number of samples between the two edge points based on their distance
 						double AcrossDist = Distance( Triangle.BarycentricPoint(E1Bary), Triangle.BarycentricPoint(E2Bary) );
-						int DivisionsAcross = FMath::CeilToInt32(AcrossDist / Spacing);
+						int DivisionsAcross = FMath::CeilToInt32(AcrossDist / UseSpacing);
 						double FactorAcross = 1.0 / double(DivisionsAcross + 1);
 						for (int DivJ = 0; DivJ < DivisionsAcross; DivJ++)
 						{
@@ -764,7 +785,7 @@ namespace AugmentedDynamicMesh
 							{
 								continue;
 							}
-							TPair<int, double> VIDDist = KnownSamples[ComponentIdx].FindNearestInRadius(SamplePos, Spacing * .5, [&Mesh, SamplePos](int VID)
+							TPair<int, double> VIDDist = KnownSamples[ComponentIdx].FindNearestInRadius(SamplePos, UseSpacing * .5, [&Mesh, SamplePos](int VID)
 								{
 									return DistanceSquared(Mesh.GetVertex(VID), SamplePos);
 								});

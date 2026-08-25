@@ -1,6 +1,7 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "MassProcessingQueue.h"
+#include "Algo/Compare.h"
 #include "Containers/BitArray.h"
 #include "Containers/Queue.h"
 #include "MassProcessingTypes.h"
@@ -43,6 +44,27 @@ TRACE_DECLARE_ATOMIC_INT_COUNTER(MassProcessing_GlobalChunkHWM,    TEXT("Mass Gl
 namespace UE::Mass
 {
 	//----------------------------------------------------------------------//
+	//  FProcessingQueueAsyncCleanup
+	//----------------------------------------------------------------------//
+	struct FProcessingQueueAsyncCleanup
+	{
+		FProcessingQueueAsyncCleanup(FMassExecutionContext&& InExecutionContext,
+			FMassEntityManager& InEntityManager,
+			TFunction<void()> InOnDoneNotification,
+			TFunction<void()> InOnPreCommandFlushNotification)
+			: ExecutionContext(MoveTemp(InExecutionContext))
+			, OnDoneNotification(MoveTemp(InOnDoneNotification))
+			, OnPreCommandFlushNotification(MoveTemp(InOnPreCommandFlushNotification))
+			, ProcessingScope(InEntityManager.NewProcessingScope())
+		{}
+
+		FMassExecutionContext ExecutionContext;
+		TFunction<void()> OnDoneNotification;
+		TFunction<void()> OnPreCommandFlushNotification;
+		FMassEntityManager::FScopedProcessing ProcessingScope;
+	};
+
+	//----------------------------------------------------------------------//
 	//  FProcessingQueue
 	//----------------------------------------------------------------------//
 	void FProcessingQueue::AddProcessor(TNotNull<UMassProcessor*> InProcessor)
@@ -68,6 +90,11 @@ namespace UE::Mass
 
 	void FProcessingQueue::SetProcessors(TConstArrayView<UMassProcessor*> InProcessors)
 	{
+		if (!bProcessorListDirty && Algo::Compare(Processors.GetProcessorsView(), InProcessors))
+		{
+			return;
+		}
+
 		Processors.Reset();
 		AddProcessors(InProcessors);
 		InitQueue();
@@ -75,7 +102,22 @@ namespace UE::Mass
 
 	void FProcessingQueue::Execute(FProcessingContext&& ProcessingContext, TFunction<void()> OnDoneNotification, ENamedThreads::Type CurrentThread, TFunction<void()> OnPreCommandFlushNotification)
 	{
+		const bool bWasBlocking = bBlockMainThread;
+		bBlockMainThread = true;
+		Execute_GetEventRef(MoveTemp(ProcessingContext), OnDoneNotification, CurrentThread, OnPreCommandFlushNotification);
+		bBlockMainThread = bWasBlocking;
+	}
+
+	FGraphEventRef FProcessingQueue::Execute_GetEventRef(FProcessingContext&& ProcessingContext, TFunction<void()> OnDoneNotification, ENamedThreads::Type CurrentThread, TFunction<void()> OnPreCommandFlushNotification)
+	{
 		TRACE_CPUPROFILER_EVENT_SCOPE_STR("Mass FProcessingQueue::Execute");
+
+#if WITH_EDITOR
+		// The editor Mass environment relies on processing blocking the main thread to completion.
+		// The game-side default of bBlockMainThread=false is not safe here, so force it on in editor builds.
+		// Note: this also covers PIE since PIE runs in editor builds; that's an acceptable tradeoff for simplicity.
+		bBlockMainThread = true;
+#endif // WITH_EDITOR
 
 		if (bProcessorListDirty)
 		{
@@ -120,25 +162,72 @@ namespace UE::Mass
 		ExecutionChunkHWM.store(0, std::memory_order_relaxed);
 #endif
 
-		{
-			FMassEntityManager::FScopedProcessing ProcessingScope = EntityManager.NewProcessingScope();
-
 #if MASS_DO_PARALLEL
-			UE::Tasks::FTask QueueRunner = (UE::Tasks::Launch(TEXT("MassProcessingQueue Runner Task"),
-				[this, &ExecutionContext]()
+		if (bBlockMainThread)
+		{
+			{
+				FMassEntityManager::FScopedProcessing ProcessingScope = EntityManager.NewProcessingScope();
+
+				UE::Tasks::FTask QueueRunner = UE::Tasks::Launch(TEXT("MassProcessingQueue Runner Task"),
+					[this, &ExecutionContext]()
+					{
+						TRACE_CPUPROFILER_EVENT_SCOPE_TEXT("MassProcessingQueue Async Runner Task");
+						Run(ExecutionContext);
+					},
+					LowLevelTasks::ETaskPriority::Normal);
+
+				if (MainThreadProcessorCount > 0)
+				{
+					UE::Tasks::FTask MainThreadRunner = UE::Tasks::Launch(TEXT("Mass Main Thread Processing Task"),
+						[this, &ExecutionContext]()
+						{
+							TRACE_CPUPROFILER_EVENT_SCOPE_TEXT("MassProcessingQueue Main-Thread Runner Task");
+							RunMainThread(ExecutionContext);
+						},
+						UE::Tasks::ETaskPriority::Normal,
+						UE::Tasks::EExtendedTaskPriority::Inline);
+
+					MainThreadRunner.Wait();
+				}
+
+				QueueRunner.Wait();
+
+				check(CompletedProcessorCount.load() == ProcessorQueue.Num());
+			}
+
+			FinalizeAsyncCleanup(ExecutionContext, OnDoneNotification, OnPreCommandFlushNotification);
+			FGraphEventRef DummyEvent = FFunctionGraphTask::CreateAndDispatchWhenReady(
+				[]()
+				{
+					// Return a dummy event that is valid so the phase manager
+					// doesn't take the bWorkRequested=false path.
+				});
+
+			return DummyEvent;
+		}
+		else
+		{
+			TSharedPtr<FProcessingQueueAsyncCleanup> State = MakeShared<FProcessingQueueAsyncCleanup>(
+				MoveTemp(ExecutionContext), EntityManager,
+				MoveTemp(OnDoneNotification), MoveTemp(OnPreCommandFlushNotification));
+
+			FMassExecutionContext* StateExecutionContextPtr = &State->ExecutionContext;
+
+			FGraphEventRef RunnerEvent = FFunctionGraphTask::CreateAndDispatchWhenReady(
+				[this, StateExecutionContextPtr]()
 				{
 					TRACE_CPUPROFILER_EVENT_SCOPE_TEXT("MassProcessingQueue Async Runner Task");
-					Run(ExecutionContext);
+					Run(*StateExecutionContextPtr);
 				},
-				LowLevelTasks::ETaskPriority::Normal));
+				TStatId(), nullptr, ENamedThreads::AnyThread);
 
 			if (MainThreadProcessorCount > 0)
 			{
 				UE::Tasks::FTask MainThreadRunner = UE::Tasks::Launch(TEXT("Mass Main Thread Processing Task"),
-					[this, &ExecutionContext]()
+					[this, StateExecutionContextPtr]()
 					{
 						TRACE_CPUPROFILER_EVENT_SCOPE_TEXT("MassProcessingQueue Main-Thread Runner Task");
-						RunMainThread(ExecutionContext);
+						RunMainThread(*StateExecutionContextPtr);
 					},
 					UE::Tasks::ETaskPriority::Normal,
 					UE::Tasks::EExtendedTaskPriority::Inline);
@@ -146,32 +235,67 @@ namespace UE::Mass
 				MainThreadRunner.Wait();
 			}
 
-			if (bBlockMainThread)
-			{
-				QueueRunner.Wait();
+			// GT cleanup task, prereq'd on the async runner.
+			FGraphEventArray CleanupPrereqs{ RunnerEvent };
+			FGraphEventRef CleanupEvent = FFunctionGraphTask::CreateAndDispatchWhenReady(
+				[this, OwnedState = MoveTemp(State)]() mutable
+				{
+					TRACE_CPUPROFILER_EVENT_SCOPE_TEXT("MassProcessingQueue GT Cleanup");
 
-				check(CompletedProcessorCount.load() == ProcessorQueue.Num());
-			}
-			else
-			{
-				checkf(false, TEXT("BlockMainThread = false is not yet supported"));
-			}
+					checkf(CompletedProcessorCount.load() == ProcessorQueue.Num(),
+						TEXT("Mass processing queue runners returned with %d of %d processors completed - a processor was lost, never dispatched, or finished without reporting"),
+						CompletedProcessorCount.load(), ProcessorQueue.Num());
+
+					FMassExecutionContext LocalExecutionContext = MoveTemp(OwnedState->ExecutionContext);
+					TFunction<void()> LocalOnDoneNotification = MoveTemp(OwnedState->OnDoneNotification);
+					TFunction<void()> LocalOnPreCommandFlushNotification = MoveTemp(OwnedState->OnPreCommandFlushNotification);
+
+					OwnedState.Reset();
+
+					FinalizeAsyncCleanup(LocalExecutionContext, LocalOnDoneNotification, LocalOnPreCommandFlushNotification);
+				},
+				TStatId(), &CleanupPrereqs, ENamedThreads::GameThread);
+
+			return CleanupEvent;
+		}
 #else
+		{
+			FMassEntityManager::FScopedProcessing ProcessingScope = EntityManager.NewProcessingScope();
 			TRACE_CPUPROFILER_EVENT_SCOPE_TEXT("MassProcessingQueue Inline Runner");
 			RunMainThread(ExecutionContext);
-			check(CompletedProcessorCount.load() == ProcessorQueue.Num());
-#endif
+			checkf(CompletedProcessorCount.load() == ProcessorQueue.Num(),
+				TEXT("Mass processing queue runners returned with %d of %d processors completed - a processor was lost, never dispatched, or finished without reporting"),
+				CompletedProcessorCount.load(), ProcessorQueue.Num());
 		}
 
-		// There is a very small chance that the entity manager bookkeeping for the ProcessingScope count d
+		FinalizeAsyncCleanup(ExecutionContext, OnDoneNotification, OnPreCommandFlushNotification);
+		FGraphEventRef DummyEvent = FFunctionGraphTask::CreateAndDispatchWhenReady(
+			[]()
+			{
+				// Return a dummy event that is valid so the phase manager
+				// doesn't take the bWorkRequested=false path.
+			});
+
+		return DummyEvent;
+#endif
+	}
+
+	void FProcessingQueue::FinalizeAsyncCleanup(FMassExecutionContext& ExecutionContext,
+		const TFunction<void()>& OnDoneNotification,
+		const TFunction<void()>& OnPreCommandFlushNotification)
+	{
+		FMassEntityManager& EntityManager = ExecutionContext.GetEntityManagerChecked();
+
+		// There is a very small chance that the entity manager bookkeeping for the ProcessingScope
+		// count hasn't settled by the time we get here.
 		while (EntityManager.IsProcessing())
 		{
 			FPlatformProcess::YieldCycles(1);
 		}
 
 		//@todo: Command buffers need to be merged to sort them, but it would probably be faster to
-			//	 sort them in place and process the commands directly. This would need a multi-container 
-			//	 sort method.
+		//	 sort them in place and process the commands directly. This would need a multi-container
+		//	 sort method.
 		if (&ExecutionContext.Defer() != &EntityManager.Defer())
 		{
 			ExecutionContext.Defer().MoveAppend(EntityManager.Defer());
@@ -218,7 +342,10 @@ namespace UE::Mass
 
 	bool FProcessingQueue::ReleaseAndTryReserve(int32 IndexToRelease, int32 IndexToReserve)
 	{
-		// unlock:
+		// Releasing a contention slot can unblock another worker's TryReserve. Bump the change
+		// tracker so waiters in FChangeListener::WaitForChange see the state change immediately
+		// rather than relying on the WaitForChange timeout to retry.
+		FChangeScope ReleaseScope(QueueChangeTracker);
 		ActiveContentionTracker.Deactivate(IndexToRelease);
 		return TryReserve(IndexToReserve);
 	}
@@ -234,6 +361,8 @@ namespace UE::Mass
 
 	void FProcessingQueue::Release(int32 RequestorIndex)
 	{
+		// Bump the change tracker for the same reason as ReleaseAndTryReserve.
+		FChangeScope ReleaseScope(QueueChangeTracker);
 		ActiveContentionTracker.Deactivate(RequestorIndex);
 	}
 
@@ -330,6 +459,10 @@ namespace UE::Mass
 
 	void FProcessingQueue::DeactivateChunk(FQueuedChunk& InChunk)
 	{
+		// Bump the change tracker so ProcessChunks waiters keyed on chunk contention see the
+		// release immediately, rather than waiting for the chunk worker lambda to return and
+		// bump via its outer FChangeScope.
+		FChangeScope ReleaseScope(QueueChangeTracker);
 		ActiveChunkContentionTracker.ReleaseAccess(InChunk, InChunk.QueryInfo->ChunkContentionIndex);
 #if MASS_CONCURRENCY_STATS
 		--ActiveChunkCount;
@@ -370,7 +503,6 @@ namespace UE::Mass
 		{
 			if (AssignedProcessor)
 			{
-				FChangeScope ProcessorWorkerInlineScope(QueueChangeTracker);
 				FProcessorWorker ProcessorWorker(*this, ExecutionContext, true);
 				ProcessorWorker.AssignProcessor(AssignedProcessor);
 				ProcessorWorker.ExecuteProcessor();
@@ -381,12 +513,10 @@ namespace UE::Mass
 			UE::Tasks::FTask WorkerTask = UE::Tasks::Launch(TEXT("Mass Processor Worker Task"),
 				[this, &ExecutionContext, AssignedProcessor]()
 				{
-					FChangeScope ProcessorWorkerTaskScope(QueueChangeTracker);
 					TRACE_CPUPROFILER_EVENT_SCOPE_TEXT("Mass Processor Worker Task");
 					FProcessorWorker ProcessorWorker(*this, ExecutionContext);
 					if (AssignedProcessor)
 					{
-						FChangeScope ProcessorWorkerExecuteScope(QueueChangeTracker);
 						ProcessorWorker.AssignProcessor(AssignedProcessor);
 						ProcessorWorker.ExecuteProcessor();
 					}
@@ -400,9 +530,11 @@ namespace UE::Mass
 
 	void FProcessingQueue::MakeChunkWorker(FQueuedChunk* AssignedChunk, bool bInline)
 	{
+		// No outer FChangeScope on QueueChangeTracker is needed here: ChunkDone's call to
+		// DeactivateChunk self-announces, and ChunksRemaining is signalled via Task.Wait, not the
+		// change tracker.
 		if (bInline)
 		{
-			FChangeScope ChunkWorkerInlineScope(QueueChangeTracker);
 			FChunkWorker ChunkWorker(*this, AssignedChunk, bInline);
 			if (ChunkWorker.Chunk)
 			{
@@ -414,7 +546,6 @@ namespace UE::Mass
 			UE::Tasks::FTask WorkerTask = UE::Tasks::Launch(TEXT("Mass Chunk Worker Task"),
 				[this, AssignedChunk]()
 				{
-					FChangeScope ChunkWorkerTaskScope(QueueChangeTracker);
 					FChunkWorker ChunkWorker(*this, AssignedChunk);
 					if (ChunkWorker.Chunk)
 					{
@@ -491,7 +622,7 @@ namespace UE::Mass
 		for (;;)
 		{
 			// Dispatch all currently ready processors
-			while (PendingProcessorCount.load() > PendingMainThreadProcessorCount.load())
+			while (PendingProcessorCount.load() > 0)
 			{
 				FQueuedProcessor* QueuedProcessor = GetNextReadyProcessor(RemainingProcessorIndices);
 				if (!QueuedProcessor)
@@ -709,20 +840,6 @@ namespace UE::Mass
 
 		ChunkContentionMatrix.Init(DirectContendersCount);
 		ActiveChunkContentionTracker.Init(ChunkContentionMatrix);
-
-		if (UE::Mass::Tweakables::bForceInlineProcessorExecution)
-		{
-			// Force-inline mode: collapse every cross-processor conflict onto processor ContentionIndex.
-			for (int32 ProcessorIndexA = 0; ProcessorIndexA < ProcessorCount - 1; ++ProcessorIndexA)
-			{
-				FQueuedProcessor& QueuedProcessorA = ProcessorQueue[ProcessorIndexA];
-				for (int32 ProcessorIndexB = ProcessorIndexA + 1; ProcessorIndexB < ProcessorCount; ++ProcessorIndexB)
-				{
-					QueuedProcessorA.InitForceInlineContention(ContentionMatrix, ProcessorQueue[ProcessorIndexB]);
-				}
-			}
-			return;
-		}
 
 		for (int32 ProcessorIndexA = 0; ProcessorIndexA < ProcessorCount - 1; ++ProcessorIndexA)
 		{

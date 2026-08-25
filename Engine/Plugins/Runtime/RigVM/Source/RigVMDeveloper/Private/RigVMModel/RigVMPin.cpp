@@ -1233,11 +1233,13 @@ bool URigVMPin::IsValidDefaultValue(const FString& InDefaultValue) const
 		// perform single value validation
 		if (UClass* Class = Cast<UClass>(GetCPPTypeObject()))
 		{
-			if(Value.IsEmpty())
+			// "None" is the serialized form of a null object reference.
+			static const FString NoneString = TEXT("None");
+			if(Value.IsEmpty() || Value.Equals(NoneString, ESearchCase::CaseSensitive))
 			{
 				return true;
 			}
-			
+
 			UObject* Object = RigVMTypeUtils::FindObjectFromCPPTypeObjectPath(Value);
 			if(Object == nullptr)
 			{

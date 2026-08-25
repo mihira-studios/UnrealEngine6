@@ -240,6 +240,7 @@ namespace UE::Mutable::Private
 		TEXT("IM_LAYER"),
 		TEXT("IM_LAYERCOLOR"),
 		TEXT("IM_PIXELFORMAT"),
+		TEXT("IM_CONFORM"),
 		TEXT("IM_MIPMAP"),
 		TEXT("IM_RESIZE"),
 		TEXT("IM_RESIZELIKE"),

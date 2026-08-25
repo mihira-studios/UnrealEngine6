@@ -36,7 +36,6 @@
 #define addrinfoW addrinfo
 #define GetAddrInfoW getaddrinfo
 #define FreeAddrInfoW freeaddrinfo
-#define WSAGetLastError() errno
 #define strcpy_s(a, b, c) strcpy(a, c)
 #define WSABUF iovec
 #define WSABUFINIT(a, b) { (void*)a, b }
@@ -64,15 +63,19 @@ namespace uba
 {
 	constexpr u32 MaxHeaderSize = 33;
 	typedef void* WsaEvent;
+	struct ThreadedSendContext;
 
 	////////////////////////////////////////////////////////////////////////////////////////////////////
 
-	bool ShutdownSocket(Logger& logger, Socket s, const tchar* hint);
+	#define UBA_SEND_WAKEUP(conn) ((conn).threadedSendContext ? (conn).threadedSendContext->sendWakeupSocket : InvalidSocket)
+
+	bool ShutdownSocket(Logger& logger, Socket s, Socket recvWakeupSocket, Socket sendWakeupSocket, const tchar* hint);
 	bool CloseSocket(Logger& logger, Socket s, const tchar* hint);
 	bool SetKeepAlive(Logger& logger, Socket socket);
+	bool SetUserTimeout(Logger& logger, Socket socket, u32 timeoutMs);
 	bool SetBlocking(Logger& logger, Socket socket, bool blocking);
 	bool SetTimeout(Logger& logger, Socket socket, u32 timeoutMs);
-	bool SetLinger(Logger& logger, Socket socket, u32 lingerSeconds);
+	bool SetNoLinger(Logger& logger, Socket socket);
 	bool SetRecvBuf(Logger& logger, Socket socket, u32 windowSize);
 	bool SetSendBuf(Logger& logger, Socket socket, u32 windowSize);
 	bool SetSocketPriority(Logger& logger, Socket socket);
@@ -85,9 +88,11 @@ namespace uba
 	{
 		StringBuffer<128> ip;
 		u16 port;
+		bool linger = false;
 		ListenConnectedFunc connectedFunc;
 		Event listening;
 		Atomic<Socket> socket = InvalidSocket;
+		Atomic<Socket> wakeupSocket = InvalidSocket;
 		sockaddr_in addr;
 		Thread thread;
 	};
@@ -109,17 +114,23 @@ namespace uba
 		EventSlim blockQueueEvent;
 		Futex blockQueueLock;
 		Thread thread;
+		Socket sendWakeupSocket = InvalidSocket;
+		~ThreadedSendContext() { if (sendWakeupSocket != InvalidSocket) SocketClose(sendWakeupSocket); }
 	};
 
 	struct NetworkBackendTcp::Connection
 	{
-		Connection(Logger& l, Socket s) : logger(l), socket(s), ready(EventResetType_Manual) { CreateGuid(uid); }
+		Connection(Logger& l, Socket s, bool linger) : logger(l), socket(s), ready(EventResetType_Manual)
+		{
+			CreateGuid(uid);
+			if (!linger)
+				recvWakeupSocket = SocketCreateWakeupSocket();
+		}
 		~Connection()
 		{
 			delete threadedSendContext;
-			#if PLATFORM_WINDOWS
-			if (wsaEvent != WSA_INVALID_EVENT) WSACloseEvent(wsaEvent);
-			#endif
+			if (recvWakeupSocket != InvalidSocket)
+				SocketClose(recvWakeupSocket);
 		}
 
 		Logger& logger;
@@ -175,26 +186,7 @@ namespace uba
 		Connection(const Connection&) = delete;
 		void operator=(const Connection&) = delete;
 
-		#if PLATFORM_WINDOWS
-		WSAEVENT wsaEvent = WSA_INVALID_EVENT;
-		#endif
-
-		void CreateWSAEvent(Socket s)
-		{
-			#if PLATFORM_WINDOWS
-			if (IsRunningWine())
-				return;
-			WSAEVENT ev = WSACreateEvent();
-			if (ev == WSA_INVALID_EVENT)
-				return;
-			if (WSAEventSelect(ToPlatformSocket(s), ev, FD_WRITE | FD_CLOSE) == SOCKET_ERROR)
-			{
-				WSACloseEvent(wsaEvent);
-				return;
-			}
-			wsaEvent = ev;
-			#endif
-		}
+		Socket recvWakeupSocket = InvalidSocket;
 	};
 
 	////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -243,7 +235,7 @@ namespace uba
 				logger.Warning(TC("Failed to load UbaWine.dll.so (%s)"), LastErrorToText().data);
 
 		}
-#elif PLATFORM_LINUX
+#else
 		struct sigaction sa = { { SIG_IGN } };
 		sigaction(SIGPIPE, &sa, NULL); // Needed for broken pipe that can happen if helpers crash
 #endif
@@ -314,10 +306,11 @@ namespace uba
 				continue;
 			Socket s = conn.socket;
 			conn.socket = InvalidSocket;
+			conn.shutdownCalled = true;
 			auto context = conn.threadedSendContext;
 			if (context)
 				context->blockQueueEvent.Set();
-			ShutdownSocket(conn.logger, s, TC("Dtor"));
+			ShutdownSocket(conn.logger, s, conn.recvWakeupSocket, UBA_SEND_WAKEUP(conn), TC("Dtor"));
 			lock2.Leave();
 			conn.recvThread.Wait();
 			if (context)
@@ -345,12 +338,10 @@ namespace uba
 	{
 		auto& conn = *(Connection*)connection;
 		SCOPED_CRITICAL_SECTION(conn.shutdownLock, lock);
-		if (conn.socket == InvalidSocket)
-			return;
-		if (conn.shutdownCalled)
-			return;
-		ShutdownSocket(conn.logger, conn.socket, TC("Shutdown"));
+		bool shutdownCalled = conn.shutdownCalled;
 		conn.shutdownCalled = true;
+		if (conn.socket != InvalidSocket && !shutdownCalled)
+			ShutdownSocket(conn.logger, conn.socket, conn.recvWakeupSocket, UBA_SEND_WAKEUP(conn), TC("Shutdown"));
 	}
 
 	bool NetworkBackendTcp::Send(Logger& logger, void* connection, const void* data, u32 dataSize, SendContext& sendContext, const tchar* sendHint)
@@ -426,6 +417,7 @@ namespace uba
 			return;
 		auto context = new ThreadedSendContext();
 		context->blockQueueEvent.Create(EventResetType_Manual);
+		context->sendWakeupSocket = SocketCreateWakeupSocket();
 		context->thread.Start([this, connPtr = &conn] { ThreadSend(*connPtr); return 0; }, TC("UbaTcpSnd"));
 		conn.threadedSendContext = context;
 	}
@@ -452,7 +444,7 @@ namespace uba
 		SetSocketPriority(m_logger, conn.socket);
 	}
 
-	bool NetworkBackendTcp::StartListen(Logger& logger, u16 port, const tchar* ip, const ListenConnectedFunc& connectedFunc)
+	bool NetworkBackendTcp::StartListen(Logger& logger, u16 port, const tchar* ip, const ListenConnectedFunc& connectedFunc, bool linger)
 	{
 		if (!EnsureInitialized(logger))
 			return false;
@@ -468,6 +460,7 @@ namespace uba
 				entry.ip.Append(addr);
 				entry.port = port;
 				entry.connectedFunc = connectedFunc;
+				entry.linger = linger;
 			};
 
 		if (ip && *ip)
@@ -496,6 +489,7 @@ namespace uba
 			if (skipCount-- > 0)
 				continue;
 			e.listening.Create(EventResetType_Manual);
+			e.wakeupSocket = SocketCreateWakeupSocket();
 			e.thread.Start([this, &logger, &e]
 				{
 					ThreadListen(logger, e);
@@ -524,14 +518,18 @@ namespace uba
 		for (auto& e : m_listenEntries)
 		{
 			e.socket = InvalidSocket;
-			Socket tempSocket = SocketCreate(); // Create a temporary socket just to connect to listen socket to wakeup WSAPoll
-			if (tempSocket == InvalidSocket)
-				continue;
-			SocketConnect(tempSocket, (sockaddr*)&e.addr, sizeof(e.addr));
-			SocketClose(tempSocket);
+			if (e.wakeupSocket != InvalidSocket)
+				SocketWakeup(e.wakeupSocket);
 		}
 		for (auto& e : m_listenEntries)
 			e.thread.Wait();
+		for (auto& e : m_listenEntries)
+		{
+			if (e.wakeupSocket == InvalidSocket)
+				continue;
+			SocketClose(e.wakeupSocket);
+			e.wakeupSocket = InvalidSocket;
+		}
 		m_listenEntries.clear();
 	}
 
@@ -561,23 +559,28 @@ namespace uba
 		// Create a socket for listening to connections
 		Socket listenSocket = SocketCreate(result->ai_family, result->ai_socktype, result->ai_protocol);
 		if (listenSocket == InvalidSocket)
-			return logger.Error(TC("socket failed (%s)"), LastErrorToText(WSAGetLastError()).data);
+			return logger.Error(TC("socket failed (%s)"), LastErrorToText(SocketGetLastError()).data);
 
 		auto listenSocketCleanup = MakeGuard([&]() { CloseSocket(logger, listenSocket, TC("listen cleanup")); });
 
 		if (SocketReuseAddr(listenSocket) == SOCKET_ERROR)
-			return logger.Error(TC("setsockopt SO_REUSEADDR failed (error: %s)"), LastErrorToText(WSAGetLastError()).data);
+			return logger.Error(TC("setsockopt SO_REUSEADDR failed (error: %s)"), LastErrorToText(SocketGetLastError()).data);
 
 		// Setup the TCP listening socket
-		res = SocketBind(listenSocket, result->ai_addr, (socklen_t)result->ai_addrlen);
 
-		if (res == SOCKET_ERROR)
+		u32 retryCount = 0;
+		while (true)
 		{
-			int lastError = WSAGetLastError();
+			res = SocketBind(listenSocket, result->ai_addr, (socklen_t)result->ai_addrlen);
+			if (res != SOCKET_ERROR)
+				break;
+			int lastError = SocketGetLastError();
 			if (lastError != WSAEADDRINUSE)
 				return logger.Error(TC("bind %s:%hu failed (%s)"), entry.ip.data, entry.port, LastErrorToText(lastError).data);
-			logger.Info(TC("bind %s:%hu failed because address/port is in use. Some other process is already using this address/port"), entry.ip.data, entry.port);
-			return false;
+			if (retryCount == 5)
+				return logger.Info(TC("bind %s:%hu failed because address/port is in use. Some other process is already using this address/port (retried %u times)"), entry.ip.data, entry.port, retryCount).ToFalse();
+			++retryCount;
+			Sleep(retryCount*50);
 		}
 
 		entry.addr = *(sockaddr_in*)result->ai_addr;
@@ -588,9 +591,12 @@ namespace uba
 
 		res = SocketListen(listenSocket);
 		if (res == SOCKET_ERROR)
-			return logger.Error(TC("Listen failed (%s)"), LastErrorToText(WSAGetLastError()).data);
+			return logger.Error(TC("Listen failed (%s)"), LastErrorToText(SocketGetLastError()).data);
 
 		if (!SetKeepAlive(logger, listenSocket))
+			return false;
+
+		if (!SetUserTimeout(logger, listenSocket, UserTimeoutSeconds * 1000))
 			return false;
 
 		logger.Info(TC("Listening on %s:%hu"), entry.ip.data, entry.port);
@@ -601,15 +607,14 @@ namespace uba
 		while (true)
 		{
 			int revents = 0;
-			int timeoutMs = 5000;
-			int pollRes = SocketPoll(listenSocket, PollIN, timeoutMs, &revents);
+			int pollRes = SocketPoll2(listenSocket, PollIN, -1, entry.wakeupSocket, &revents);
 
 			if (entry.socket == InvalidSocket)
 				break;
 
 			if (pollRes < 0)
 			{
-				int lastError = WSAGetLastError();
+				int lastError = SocketGetLastError();
 				logger.Warning(TC("WSAPoll returned error %s"), LastErrorToText(lastError).data);
 				break;
 			}
@@ -629,7 +634,7 @@ namespace uba
 			if (clientSocket == InvalidSocket)
 			{
 				if (entry.socket != InvalidSocket)
-					logger.Info(TC("Accept failed with WSA error: %s"), LastErrorToText(WSAGetLastError()).data);
+					logger.Info(TC("Accept failed with WSA error: %s"), LastErrorToText(SocketGetLastError()).data);
 				break;
 			}
 
@@ -645,7 +650,14 @@ namespace uba
 				continue;
 			}
 
-			SetLinger(logger, clientSocket, 10);
+			if (!SetUserTimeout(logger, clientSocket, UserTimeoutSeconds * 1000))
+			{
+				CloseSocket(logger, clientSocket, TC("user timeout"));
+				continue;
+			}
+
+			if (!entry.linger)
+				SetNoLinger(logger, clientSocket);
 
 			// For some reason performance gets destroyed on wine when changing these
 			if (IsWindows && !IsRunningWine())
@@ -657,9 +669,8 @@ namespace uba
 			}
 
 			SCOPED_FUTEX(m_connectionsLock, lock);
-			auto it = m_connections.emplace(m_connections.end(), logger, clientSocket);
+			auto it = m_connections.emplace(m_connections.end(), logger, clientSocket, entry.linger);
 			auto& conn = *it;
-			conn.CreateWSAEvent(clientSocket);
 			#if UBA_USE_IOCP
 			if (m_iocpHandle)
 				CreateIoCompletionPort((HANDLE)ToPlatformSocket(clientSocket), m_iocpHandle, (ULONG_PTR)&conn, 0);
@@ -671,7 +682,8 @@ namespace uba
 
 			if (!entry.connectedFunc(&conn, remoteSockAddr))
 			{
-				ShutdownSocket(logger, clientSocket, TC("ThreadListen"));
+				conn.shutdownCalled = true;
+				ShutdownSocket(logger, clientSocket, conn.recvWakeupSocket, UBA_SEND_WAKEUP(conn), TC("ThreadListen"));
 				conn.ready.Set();
 				conn.recvThread.Wait();
 				SCOPED_FUTEX(m_connectionsLock, lock2);
@@ -767,8 +779,10 @@ namespace uba
 		if (s == InvalidSocket)
 			return;
 		if (!connection.shutdownCalled)
-			ShutdownSocket(logger, s, TC("ThreadRecv"));
-		connection.shutdownCalled = true;
+		{
+			connection.shutdownCalled = true;
+			ShutdownSocket(logger, s, connection.recvWakeupSocket, UBA_SEND_WAKEUP(connection), TC("ThreadRecv"));
+		}
 		CloseSocket(logger, s, TC("ThreadRecv"));
 	}
 
@@ -819,7 +833,7 @@ namespace uba
 
 		Socket socketFd = SocketCreate(remoteSocketAddr.sa_family, SOCK_STREAM, IPPROTO_TCP);
 		if (socketFd == InvalidSocket)
-			return logger.Error(TC("socket failed (%s)"), LastErrorToText(WSAGetLastError()).data);
+			return logger.Error(TC("socket failed (%s)"), LastErrorToText(SocketGetLastError()).data);
 
 		// Create guard in case we fail to connect (will be cancelled further down if we succeed)
 		auto socketClose = MakeGuard([&]() { CloseSocket(logger, socketFd, TC("Connect")); });
@@ -842,7 +856,7 @@ namespace uba
 
 		if (pollRes < 0)
 		{
-			int lastError = WSAGetLastError();
+			int lastError = SocketGetLastError();
 			logger.Warning(TC("WSAPoll returned error %s (%s)"), LastErrorToText(lastError).data, nameHint);
 			return false;
 		}
@@ -874,7 +888,10 @@ namespace uba
 		if (!SetKeepAlive(logger, socketFd))
 			return false;
 
-		SetLinger(logger, socketFd, 10);
+		if (!SetUserTimeout(logger, socketFd, UserTimeoutSeconds * 1000))
+			return false;
+
+		SetNoLinger(logger, socketFd);
 
 		// For some reason performance gets destroyed on wine when changing these
 		if (IsWindows && !IsRunningWine())
@@ -888,10 +905,10 @@ namespace uba
 		// Socket is good, cancel the socket close scope and break out of the loop.
 		socketClose.Cancel();
 
+		bool linger = false;
 		SCOPED_FUTEX(m_connectionsLock, lock);
-		auto it = m_connections.emplace(m_connections.end(), logger, socketFd);
+		auto it = m_connections.emplace(m_connections.end(), logger, socketFd, linger);
 		auto& conn = *it;
-		conn.CreateWSAEvent(socketFd);
 		#if UBA_USE_IOCP
 		if (m_iocpHandle)
 			CreateIoCompletionPort((HANDLE)ToPlatformSocket(socketFd), m_iocpHandle, (ULONG_PTR)&conn, 0);
@@ -903,7 +920,8 @@ namespace uba
 
 		if (!connectedFunc(&conn, remoteSocketAddr, timedOut))
 		{
-			ShutdownSocket(logger, conn.socket, TC("Connect"));
+			conn.shutdownCalled = true;
+			ShutdownSocket(logger, conn.socket, conn.recvWakeupSocket, UBA_SEND_WAKEUP(conn), TC("Connect"));
 			conn.ready.Set();
 			conn.recvThread.Wait();
 			UBA_ASSERT(!conn.threadedSendContext);
@@ -1073,8 +1091,8 @@ namespace uba
 			return;
 		if (connection.shutdownCalled)
 			return;
-		ShutdownSocket(logger, s, TC("ThreadSend"));
 		connection.shutdownCalled = true;
+		ShutdownSocket(logger, s, connection.recvWakeupSocket, UBA_SEND_WAKEUP(connection), TC("ThreadSend"));
 	}
 
 	bool NetworkBackendTcp::HandleSendError(Connection& connection, Logger& logger, const tchar* hint)
@@ -1091,87 +1109,50 @@ namespace uba
 		if (!shouldPoll)
 		{
 			#if UBA_LOG_SOCKET_ERRORS
-			logger.Info(TC("SendSocket - send returned an error for socket %llu: %s (%s)"), socket.internal, LastErrorToText(WSAGetLastError()).data, hint);
+			logger.Info(TC("SendSocket - send returned an error for socket %llu: %s (%s)"), socket.internal, LastErrorToText(SocketGetLastError()).data, hint);
 			#endif
 			return false;
 		}
 
 		u32 timeoutMs = 10 * 1000;
 
-#if PLATFORM_WINDOWS
-		if (connection.wsaEvent != WSA_INVALID_EVENT)
+		u32 timeoutCounter = 0;
+		while (true)
 		{
-			u32 timeoutCounter = 0;
-			while (true)
+			int revents = 0;
+			int res = SocketPoll2(socket, PollOUT, timeoutMs, UBA_SEND_WAKEUP(connection), &revents);
+			if (res > 0 && revents == 0) // wakeup fired (no events on real socket) — re-check shutdown and loop back
 			{
-				DWORD wr = WSAWaitForMultipleEvents(1, &connection.wsaEvent, FALSE, timeoutMs, FALSE);
-				if (wr == WSA_WAIT_TIMEOUT)
-				{
-					if (connection.shutdownCalled)
-						return false;
-					++timeoutCounter;
-					if (timeoutCounter == 4)
-						logger.Info(TC("SendSocket - WSAWaitForMultipleEvents returned timeout after 40 seconds for socket %llu (%s)"), socket.internal, hint);
-					if (timeoutCounter < 6*10) // Loop for 10 minutes
-						continue;
-					logger.Info(TC("SendSocket - WSAWaitForMultipleEvents returned timeout after 10 minutes for socket %llu (%s)"), socket.internal, hint);
-					return false;
-				}
-				if (wr == WSA_WAIT_FAILED)
-				{
-					#if UBA_LOG_SOCKET_ERRORS
-					logger.Info(TC("SendSocket - WSAWaitForMultipleEvents returned an error for socket %llu: %s (%s)"), socket.internal, LastErrorToText(WSAGetLastError()).data, hint);
-					#endif
-				}
-				WSANETWORKEVENTS ne{};
-				if (WSAEnumNetworkEvents(ToPlatformSocket(socket), connection.wsaEvent, &ne) == SOCKET_ERROR)
-				{
-					#if UBA_LOG_SOCKET_ERRORS
-					logger.Info(TC("SendSocket - WSAEnumNetworkEvents returned an error for socket %llu: %s (%s)"), socket.internal, LastErrorToText(WSAGetLastError()).data, hint);
-					#endif
-					return false;
-				}
-				if (ne.lNetworkEvents & FD_CLOSE)
-					return false;
-				break;
+				if (connection.shutdownCalled) return false;
+				continue;
 			}
-		}
-		else
-#endif
-		{
-			u32 timeoutCounter = 0;
-			while (true)
+			if (!res)
 			{
-				int revents = 0;
-				int res = SocketPoll(socket, PollOUT, timeoutMs, &revents);
-				if (!res)
-				{
-					if (connection.shutdownCalled)
-						return false;
-					++timeoutCounter;
-					if (timeoutCounter == 4)
-						logger.Info(TC("SendSocket - WSAPoll returned timeout after 40 seconds for socket %llu (%s)"), socket.internal, hint);
-					if (timeoutCounter < 6*10) // Loop for 10 minutes
-						continue;
-					logger.Info(TC("SendSocket - WSAPoll returned timeout after 10 minutes for socket %llu (%s)"), socket.internal, hint);
+				if (connection.shutdownCalled)
 					return false;
-				}
-				if (res < 0)
-				{
-					#if UBA_LOG_SOCKET_ERRORS
-					logger.Info(TC("SendSocket - WSAPoll returned an error for socket %llu: %s (%s)"), socket.internal, LastErrorToText(WSAGetLastError()).data, hint);
-					#endif
-					return false;
-				}
-				if (revents & (PollERR | PollHUP | PollNVAL))
-				{
-					#if UBA_LOG_SOCKET_ERRORS
-					logger.Info(TC("SendSocket - WSAPoll revents contained error flags for socket %llu: %s (%s)"), socket.internal, LastErrorToText(WSAGetLastError()).data, hint);
-					#endif
-					return false;
-				}
-				break;
+				++timeoutCounter;
+				if (timeoutCounter == 4)
+					logger.Info(TC("SendSocket - WSAPoll returned timeout after 40 seconds for socket %llu (%s)"), socket.internal, hint);
+				if (timeoutCounter < 6*10) // Loop for 10 minutes
+					continue;
+				logger.Info(TC("SendSocket - WSAPoll returned timeout after 10 minutes for socket %llu (%s)"), socket.internal, hint);
+				return false;
 			}
+			if (res < 0)
+			{
+				#if UBA_LOG_SOCKET_ERRORS
+				logger.Info(TC("SendSocket - WSAPoll returned an error for socket %llu: %s (%s)"), socket.internal, LastErrorToText(SocketGetLastError()).data, hint);
+				#endif
+				return false;
+			}
+			if (revents & (PollERR | PollHUP | PollNVAL))
+			{
+				#if UBA_LOG_SOCKET_ERRORS
+				logger.Info(TC("SendSocket - WSAPoll revents contained error flags for socket %llu: %s (%s)"), socket.internal, LastErrorToText(SocketGetLastError()).data, hint);
+				#endif
+				return false;
+			}
+			break;
 		}
 		return true;
 	}
@@ -1424,7 +1405,13 @@ namespace uba
 				while (true)
 				{
 					int revents = 0;
-					int res = SocketPoll(socket, PollIN, timeoutSliceMs, &revents);
+					int res = SocketPoll2(socket, PollIN, timeoutSliceMs, connection.recvWakeupSocket, &revents);
+					if (res > 0 && revents == 0) // wakeup fired (no events on real socket) — re-check shutdown and loop back
+					{
+						if (connection.shutdownCalled)
+							return false;
+						continue;
+					}
 					if (!res)
 					{
 						if (connection.shutdownCalled)
@@ -1451,14 +1438,14 @@ namespace uba
 					if (res < 0)
 					{
 						#if UBA_LOG_SOCKET_ERRORS
-						connection.logger.Info(TC("RecvSocket - WSAPoll returned an err-or for socket %llu and connection %s: %s (%s%s)"), socket.internal, GuidToString(connection.uid).str, LastErrorToText(WSAGetLastError()).data, connection.recvHint, hint);
+						connection.logger.Info(TC("RecvSocket - WSAPoll returned an err-or for socket %llu and connection %s: %s (%s%s)"), socket.internal, GuidToString(connection.uid).str, LastErrorToText(SocketGetLastError()).data, connection.recvHint, hint);
 						#endif
 						return false;
 					}
 					if ((revents & PollIN) == 0)
 					{
 						#if UBA_LOG_SOCKET_ERRORS
-						connection.logger.Info(TC("RecvSocket - WSAPoll revents contained error for socket %llu and connection %s: %s (%s%s)"), socket.internal, GuidToString(connection.uid).str, LastErrorToText(WSAGetLastError()).data, connection.recvHint, hint);
+						connection.logger.Info(TC("RecvSocket - WSAPoll revents contained error for socket %llu and connection %s: %s (%s%s)"), socket.internal, GuidToString(connection.uid).str, LastErrorToText(SocketGetLastError()).data, connection.recvHint, hint);
 						#endif
 						return false;
 					}
@@ -1474,7 +1461,7 @@ namespace uba
 			#endif
 
 			#if UBA_LOG_SOCKET_ERRORS
-			connection.logger.Info(TC("RecvSocket - read returned an err-or for socket %llu and connection %s: %s (%s%s)"), socket.internal, GuidToString(connection.uid).str, LastErrorToText(WSAGetLastError()).data, connection.recvHint, hint);
+			connection.logger.Info(TC("RecvSocket - read returned an err-or for socket %llu and connection %s: %s (%s%s)"), socket.internal, GuidToString(connection.uid).str, LastErrorToText(SocketGetLastError()).data, connection.recvHint, hint);
 			#endif
 			return false;
 		}
@@ -1495,7 +1482,7 @@ namespace uba
 
 			if (!result && !overlapped)
 			{
-				m_logger.Info(TC("GetQueuedCompletionStatus error (%s)"), LastErrorToText(WSAGetLastError()).data);
+				m_logger.Info(TC("GetQueuedCompletionStatus error (%s)"), LastErrorToText(SocketGetLastError()).data);
 				break;
 			}
 			if (completionKey == 1)
@@ -1532,7 +1519,7 @@ namespace uba
 
 						if (s != InvalidSocket)
 						{
-							ShutdownSocket(logger, s, TC("ThreadRecv"));
+							ShutdownSocket(logger, s, connection.recvWakeupSocket, UBA_SEND_WAKEUP(connection), TC("ThreadRecv"));
 							CloseSocket(logger, s, TC("ThreadRecv"));
 						}
 						return 0;
@@ -1693,7 +1680,7 @@ namespace uba
 
 		#if PLATFORM_WINDOWS
 		if (!GetTcpAutoTuning && IsRunningWine())
-			GetTcpAutoTuning = (decltype(GetTcpAutoTuning))GetProcAddress((HMODULE)GetUbaWineModule(), "GetTcpAutoTuning");
+			GetTcpAutoTuning = (decltype(GetTcpAutoTuning))(void*)GetProcAddress((HMODULE)GetUbaWineModule(), "GetTcpAutoTuning");
 		#else
 		GetTcpAutoTuning = UnixGetTcpAutoTuning;
 		#endif
@@ -1742,7 +1729,7 @@ namespace uba
 		if (IsRunningWine())
 		{
 			using KillTcpHogsFunc = bool(u16);
-			if (auto KillTcpHogs = (KillTcpHogsFunc*)GetProcAddress((HMODULE)GetUbaWineModule(), "KillTcpHogs"))
+			if (auto KillTcpHogs = (KillTcpHogsFunc*)(void*)GetProcAddress((HMODULE)GetUbaWineModule(), "KillTcpHogs"))
 				return KillTcpHogs(port);
 			return logger.Error(TC("Make sure UbaWine.dll.so is available to current binary"));
 		}
@@ -1817,7 +1804,7 @@ namespace uba
 		ULONG bufLen = sizeof(info);
 		if (GetAdaptersInfo(info, &bufLen) != ERROR_SUCCESS)
 		{
-			logger.Info(TC("GetAdaptersInfo failed (%s)"), LastErrorToText(WSAGetLastError()).data);
+			logger.Info(TC("GetAdaptersInfo failed (%s)"), LastErrorToText(SocketGetLastError()).data);
 			return;
 		}
 		for (IP_ADAPTER_INFO* it = info; it; it = it->Next)
@@ -1936,7 +1923,7 @@ namespace uba
 
 		Socket sock = SocketCreate(AF_INET, SOCK_STREAM, protoent->p_proto);
 		if (sock == InvalidSocket)
-			return logger.Error(TC("HttpConnection: socket failed (%s)"), LastErrorToText(WSAGetLastError()).data);
+			return logger.Error(TC("HttpConnection: socket failed (%s)"), LastErrorToText(SocketGetLastError()).data);
 		auto socketClose = MakeGuard([sock]() { SocketClose(sock); });
 
 		if (m_connectTimeOutMs)
@@ -2007,7 +1994,7 @@ namespace uba
 			readPos += bytesRead;
 
 		if (bytesRead == SOCKET_ERROR)
-			return logger.Error(TC("HttpConnection: socket recv error after reading %u bytes - %s (%hs %hs)"), readPos, LastErrorToText(WSAGetLastError()).data, m_host, path);
+			return logger.Error(TC("HttpConnection: socket recv error after reading %u bytes - %s (%hs %hs)"), readPos, LastErrorToText(SocketGetLastError()).data, m_host, path);
 
 		if (readPos == sizeof(buf))
 			return logger.Error(TC("HttpConnection: buffer overflow"));
@@ -2049,12 +2036,19 @@ namespace uba
 
 	////////////////////////////////////////////////////////////////////////////////////////////////////
 
-	bool ShutdownSocket(Logger& logger, Socket s, const tchar* hint)
+	bool ShutdownSocket(Logger& logger, Socket s, Socket recvWakeupSocket, Socket sendWakeupSocket, const tchar* hint)
 	{
-		if (SocketShutdown(s) == 0)
-			return true;
-		logger.Info(TC("Failed to shutdown socket %llu in %s (%s)"), s.internal, hint, LastErrorToText(WSAGetLastError()).data);
-		return false;
+		// Wake recv/send threads via their wakeup sockets. SocketWakeup on InvalidSocket is a no-op
+		// from the kernel's POV (send returns -1, harmless). No FIN goes on the wire — the actual
+		// connection teardown happens later in CloseSocket() with SO_LINGER {1,0} → RST.
+		(void)logger; (void)s; (void)hint;
+		if (recvWakeupSocket == InvalidSocket)
+			SocketShutdown(s);
+		else
+			SocketWakeup(recvWakeupSocket);
+		if (sendWakeupSocket != InvalidSocket)
+			SocketWakeup(sendWakeupSocket);
+		return true;
 	}
 
 	bool CloseSocket(Logger& logger, Socket s, const tchar* hint)
@@ -2063,35 +2057,46 @@ namespace uba
 			return true;
 		if (SocketClose(s) != SOCKET_ERROR)
 			return true;
-		logger.Info(TC("Failed to close socket %llu in %s (%s)"), s.internal, hint, LastErrorToText(WSAGetLastError()).data);
+		logger.Info(TC("Failed to close socket %llu in %s (%s)"), s.internal, hint, LastErrorToText(SocketGetLastError()).data);
 		return false;
 	}
 
 	bool SetBlocking(Logger& logger, Socket socket, bool blocking)
 	{
 		if (SocketSetBlocking(socket, blocking) != 0)
-			return logger.Error(TC("Setting non blocking socket failed (error: %s)"), LastErrorToText(WSAGetLastError()).data);
+			return logger.Error(TC("Setting non blocking socket failed (error: %s)"), LastErrorToText(SocketGetLastError()).data);
 		return true;
 	}
 
 	bool DisableNagle(Logger& logger, Socket socket)
 	{
 		if (SocketSetNoDelay(socket) != 0)
-			return logger.Error(TC("setsockopt TCP_NODELAY error: (error: %s)"), LastErrorToText(WSAGetLastError()).data);
+			return logger.Error(TC("setsockopt TCP_NODELAY error: (error: %s)"), LastErrorToText(SocketGetLastError()).data);
 		return true;
 	}
 
 	bool SetTimeout(Logger& logger, Socket socket, u32 timeoutMs)
 	{
 		if (SocketSetTimeout(socket, timeoutMs) != 0)
-			return logger.Error(TC("setsockopt SO_SNDTIMEO error: (error: %s)"), LastErrorToText(WSAGetLastError()).data);
+			return logger.Error(TC("setsockopt SO_SNDTIMEO error: (error: %s)"), LastErrorToText(SocketGetLastError()).data);
 		return true;
 	}
 
-	bool SetLinger(Logger& logger, Socket socket, u32 lingerSeconds)
+	bool SetNoLinger(Logger& logger, Socket socket)
 	{
-		if (SocketSetLinger(socket, lingerSeconds) != 0)
-			return logger.Error(TC("setsockopt SO_LINGER error: (error: %s)"), LastErrorToText(WSAGetLastError()).data);
+		// l_onoff=1 + l_linger=0 means close() (and kernel-driven cleanup on
+		// process death — crashes, SIGKILL, power-off) emits a TCP RST instead
+		// of FIN. The connection 4-tuple is gone the moment the kernel processes
+		// the close: no FIN_WAIT_2, no TIME_WAIT, port is immediately rebindable.
+		//
+		// UBA's protocol already assumes any in-flight message can be lost on
+		// disconnect (workers and the visualizer both reconnect/resync), so the
+		// loss of "be polite, drain send buffer" is irrelevant. The win is that
+		// `start UbaNinja ? connect visualizer ? kill UbaNinja ? start again`
+		// always works in <1 s, instead of waiting up to ~60 s for the kernel
+		// state machine to clear.
+		if (SocketSetLinger(socket, 0) != 0)
+			return logger.Error(TC("setsockopt SO_LINGER error: (error: %s)"), LastErrorToText(SocketGetLastError()).data);
 		return true;
 	}
 
@@ -2099,28 +2104,39 @@ namespace uba
 	{
 		if (SocketSetRecvBuf(socket, windowSize) == 0)
 			return true;
-		return logger.Error(TC("setsockopt SO_RCVBUF error: (error: %s)"), LastErrorToText(WSAGetLastError()).data);
+		return logger.Error(TC("setsockopt SO_RCVBUF error: (error: %s)"), LastErrorToText(SocketGetLastError()).data);
 	}
 
 	bool SetSendBuf(Logger& logger, Socket socket, u32 windowSize)
 	{
 		if (SocketSetSendBuf(socket, windowSize) == 0)
 			return true;
-		return logger.Error(TC("setsockopt SO_SNDBUF error: (error: %s)"), LastErrorToText(WSAGetLastError()).data);
+		return logger.Error(TC("setsockopt SO_SNDBUF error: (error: %s)"), LastErrorToText(SocketGetLastError()).data);
 	}
 
 	bool SetSocketPriority(Logger& logger, Socket socket)
 	{
 		if (SocketSetPriority(socket) == 0)
 			return true;
-		return logger.Error(TC("setsockopt SO_PRIORITY failed (%s)"), LastErrorToText(WSAGetLastError()).data);
+		return logger.Error(TC("setsockopt SO_PRIORITY failed (%s)"), LastErrorToText(SocketGetLastError()).data);
 	}
 
 	bool SetKeepAlive(Logger& logger, Socket socket) // This will make sure that WSAPoll exits when the network cable is pulled
 	{
 		if (SocketSetKeepAlive(socket, KeepAliveIdleSeconds, KeepAliveIntervalSeconds) != 0)
-			return logger.Error(TC("SocketSetKeepAlive (error: %s)"), LastErrorToText(WSAGetLastError()).data);
+			return logger.Error(TC("SocketSetKeepAlive (error: %s)"), LastErrorToText(SocketGetLastError()).data);
 		return true;
+	}
+
+	bool SetUserTimeout(Logger& logger, Socket socket, u32 timeoutMs)
+	{
+		if (SocketSetUserTimeout(socket, (int)timeoutMs) == 0)
+			return true;
+		#if PLATFORM_WINDOWS
+		if (IsRunningWine() && !GetUbaWineModule()) // Wine does not have TCP_MAXRT implemented (at least not 11.2)
+			return true;
+		#endif
+		return logger.Error(TC("SocketSetUserTimeout (error: %s)"), LastErrorToText(SocketGetLastError()).data);
 	}
 
 	#if !defined(TCP_INFO_v0) && PLATFORM_WINDOWS
@@ -2257,15 +2273,15 @@ namespace uba
 		//ULONG version = 0; // Specify 0 to retrieve the v0 version of this structure.
 		//ULONG bytesReturned;
 		//if (WSAIoctl(socket, SIO_TCP_INFO, &version, sizeof(ULONG), &ti, sizeof(TCP_INFO_v0), &bytesReturned, NULL, NULL) == SOCKET_ERROR)
-		//	return logger.Error(TC("WSAIoctl SIO_TCP_INFO failed (%s)"), LastErrorToText(WSAGetLastError()).data);
-		//logger.Info(TC("RTT=%uµs  InFlight=%u  Retrans=%u  Dupacks=%u  State=%u RcvWnd=%u  RcvBuf=%u"), ti.RttUs, ti.BytesInFlight, ti.BytesRetrans, ti.DupAcksIn, ti.State, ti.RcvWnd, ti.RcvBuf);
+		//	return logger.Error(TC("WSAIoctl SIO_TCP_INFO failed (%s)"), LastErrorToText(SocketGetLastError()).data);
+		//logger.Info(TC("RTT=%uÂµs  InFlight=%u  Retrans=%u  Dupacks=%u  State=%u RcvWnd=%u  RcvBuf=%u"), ti.RttUs, ti.BytesInFlight, ti.BytesRetrans, ti.DupAcksIn, ti.State, ti.RcvWnd, ti.RcvBuf);
 	#else
 		/*
 		struct tcp_info ti = {};
 		socklen_t len = sizeof(ti);
 		if (getsockopt(s, IPPROTO_TCP, TCP_INFO, &ti, &len) == 0)
 		{
-			printf("%s  rtt=%uµs  unacked=%u  retrans=%u  snd_cwnd=%u  state=%u\n",
+			printf("%s  rtt=%uÂµs  unacked=%u  retrans=%u  snd_cwnd=%u  state=%u\n",
 				   tag,
 				   ti.tcpi_rtt, ti.tcpi_unacked, ti.tcpi_retrans,
 				   ti.tcpi_snd_cwnd, ti.tcpi_state);

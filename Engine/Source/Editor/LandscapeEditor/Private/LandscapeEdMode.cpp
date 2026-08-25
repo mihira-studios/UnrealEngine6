@@ -4432,12 +4432,18 @@ FName FLandscapeTargetListInfo::GetLayerName() const
 
 void FEdModeLandscape::FInputProcessor::StartTrackingInput()
 {
-	FSlateApplication::Get().RegisterInputPreProcessor(AsShared());
+	if (FSlateApplication::IsInitialized())
+	{
+		FSlateApplication::Get().RegisterInputPreProcessor(AsShared());
+	}
 }
 
 void FEdModeLandscape::FInputProcessor::StopTrackingInput()
 {
-	FSlateApplication::Get().UnregisterInputPreProcessor(AsShared());
+	if (FSlateApplication::IsInitialized())
+	{
+		FSlateApplication::Get().UnregisterInputPreProcessor(AsShared());
+	}
 }
 
 bool FEdModeLandscape::FInputProcessor::HandleKeyDownEvent(FSlateApplication& SlateApp, const FKeyEvent& InKeyEvent)

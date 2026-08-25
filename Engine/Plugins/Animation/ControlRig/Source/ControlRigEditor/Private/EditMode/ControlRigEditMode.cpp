@@ -6603,6 +6603,13 @@ void FControlRigEditMode::OnWorldCleanup(UWorld* World, bool bSessionEnded, bool
 	{
 		DestroyShapesActors(nullptr);
 	}
+
+	// WorldPtr is a raw pointer, so if the world it points to is the one being torn down we must
+	// clear it here. Otherwise it is left dangling once the world is garbage collected.
+	if (WorldPtr == World)
+	{
+		WorldPtr = nullptr;
+	}
 }
 
 void FControlRigEditMode::OnEditorClosed()

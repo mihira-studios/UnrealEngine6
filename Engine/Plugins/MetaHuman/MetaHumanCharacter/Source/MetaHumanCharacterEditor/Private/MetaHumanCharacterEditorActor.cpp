@@ -253,49 +253,35 @@ void AMetaHumanCharacterEditorActor::SetShowNormalsOnFace(const bool InShowNorma
 {
 	FaceComponent->bDrawNormals = InShowNormals;
 	FaceComponent->MarkRenderStateDirty();
-	FlushPendingRenderStateUpdates();
 }
 
 void AMetaHumanCharacterEditorActor::SetShowNormalsOnBody(const bool InShowNormals)
 {
 	BodyComponent->bDrawNormals = InShowNormals;
 	BodyComponent->MarkRenderStateDirty();
-	FlushPendingRenderStateUpdates();
 }
 
 void AMetaHumanCharacterEditorActor::SetShowTangentsOnFace(const bool InShowTangents)
 {
 	FaceComponent->bDrawTangents = InShowTangents;
 	FaceComponent->MarkRenderStateDirty();
-	FlushPendingRenderStateUpdates();
 }
 
 void AMetaHumanCharacterEditorActor::SetShowTangentsOnBody(const bool InShowTangents)
 {
 	BodyComponent->bDrawTangents = InShowTangents;
 	BodyComponent->MarkRenderStateDirty();
-	FlushPendingRenderStateUpdates();
 }
 
 void AMetaHumanCharacterEditorActor::SetShowBinormalsOnFace(const bool InShowBinormals)
 {
 	FaceComponent->bDrawBinormals = InShowBinormals;
 	FaceComponent->MarkRenderStateDirty();
-	FlushPendingRenderStateUpdates();
 }
 
 void AMetaHumanCharacterEditorActor::SetShowBinormalsOnBody(const bool InShowBinormals)
 {
 	BodyComponent->bDrawBinormals = InShowBinormals;
 	BodyComponent->MarkRenderStateDirty();
-	FlushPendingRenderStateUpdates();
-}
-
-void AMetaHumanCharacterEditorActor::FlushPendingRenderStateUpdates() const
-{
-	if (UWorld* World = GetWorld())
-	{
-		World->SendAllEndOfFrameUpdates();
-	}
 }
 

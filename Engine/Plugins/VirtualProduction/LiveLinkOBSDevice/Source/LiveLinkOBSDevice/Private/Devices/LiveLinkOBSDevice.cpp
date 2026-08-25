@@ -154,10 +154,6 @@ void ULiveLinkOBSDevice::OnSettingChanged(const FPropertyChangedEvent& InPropert
         bReconnectAfterSettingsChange = true;
         Disconnect();
     }
-    else if (Changed == FilenameFormatName)
-    {
-        SendFilenameToOBS();
-    }
 }
 
 
@@ -223,8 +219,73 @@ bool ULiveLinkOBSDevice::StartRecording_Implementation()
         RecordingTakeNumber = Session.GetTakeNumber();
     }
 
-    SendFilenameToOBS();
+    // --- Recording start sequence (4 requests, all sent synchronously) ---
+    //
+    // OBS WebSocket processes requests sequentially per connection, so the order is:
+    //   1. GetProfileParameter  → OBS reads current FilenameFormatting, sends response
+    //   2. SetProfileParameter  → OBS sets Hub filename
+    //   3. StartRecord          → OBS starts recording (latches the Hub filename)
+    //   4. SetProfileParameter  → OBS restores original (sent from #1's response callback)
+    //
+    // Request #1's response callback fires after OBS has processed #1 but the callback
+    // itself runs on our game thread, by which time we've already sent #2 and #3. The
+    // restore (#4) is sent from the callback and arrives at OBS after #2/#3 are queued,
+    // so OBS processes them in the correct order: read → set → start → restore.
+    //
+    // If #1 fails, we fall back to whatever value was previously cached (from connect
+    // time or a prior recording). If nothing is cached, we skip the restore entirely —
+    // recording still works, filename preservation is best-effort.
 
+    // 1. Query the current FilenameFormatting — response callback sends the restore (#4).
+    TSharedRef<FJsonObject> QueryData = MakeShared<FJsonObject>();
+    QueryData->SetStringField(TEXT("parameterCategory"), TEXT("Output"));
+    QueryData->SetStringField(TEXT("parameterName"),     TEXT("FilenameFormatting"));
+
+    SendRequest(TEXT("GetProfileParameter"), QueryData,
+        [WeakThis = TWeakObjectPtr<ULiveLinkOBSDevice>(this)](const TSharedRef<FJsonObject>& ResponseData, bool bSuccess)
+        {
+            TStrongObjectPtr<ULiveLinkOBSDevice> This = WeakThis.Pin();
+            if (!This.IsValid())
+            {
+                return;
+            }
+
+            if (bSuccess)
+            {
+                FString Value;
+                if (ResponseData->TryGetStringField(TEXT("parameterValue"), Value))
+                {
+                    This->OriginalFilenameFormatting = MoveTemp(Value);
+                    This->bOriginalFilenameCached = true;
+                }
+            }
+            else
+            {
+                UE_LOGFMT(LogLiveLinkOBSDevice, Warning,
+                    "{DeviceName}: Failed to refresh OBS FilenameFormatting before recording. "
+                    "Proceeding with {State} value.",
+                    This->GetSettings()->DisplayName,
+                    This->bOriginalFilenameCached ? TEXT("previously cached") : TEXT("no cached"));
+            }
+
+            // 4. Restore the original filename. OBS has already started recording with the
+            // Hub filename by the time it processes this request.
+            This->RestoreOriginalFilenameFormatting();
+        });
+
+    // 2. Set the Hub-computed filename.
+    const FString HubFilename = EvaluateFilenameFormat();
+
+    UE_LOGFMT(LogLiveLinkOBSDevice, Log, "{DeviceName}: Setting OBS recording filename to '{Filename}'.",
+        GetSettings()->DisplayName, HubFilename);
+
+    TSharedRef<FJsonObject> SetFilenameData = MakeShared<FJsonObject>();
+    SetFilenameData->SetStringField(TEXT("parameterCategory"), TEXT("Output"));
+    SetFilenameData->SetStringField(TEXT("parameterName"),     TEXT("FilenameFormatting"));
+    SetFilenameData->SetStringField(TEXT("parameterValue"),    HubFilename);
+    SendRequest(TEXT("SetProfileParameter"), SetFilenameData);
+
+    // 3. Start recording.
     if (SendRequest(TEXT("StartRecord")).IsEmpty())
     {
         return false;
@@ -445,6 +506,8 @@ void ULiveLinkOBSDevice::OnDisconnect()
     RequestCounter = 0;
     PendingCallbacks.Empty();
     CachedRecordDirectory.Empty();
+    OriginalFilenameFormatting.Empty();
+    bOriginalFilenameCached = false;
 
     if (WebSocket)
     {
@@ -533,7 +596,7 @@ void ULiveLinkOBSDevice::HandleMessage(const FString& InMessage)
         case OBSWebSocketOpCode::Identified:
             UE_LOGFMT(LogLiveLinkOBSDevice, Log, "{DeviceName}: Identified. Device ready.", GetSettings()->DisplayName);
             bIdentified = true;
-            SendFilenameToOBS();
+            QueryOriginalFilenameFormatting();
             QueryRecordDirectory();
             // SetConnectionStatus(Connected) is deferred to QueryRecordDirectory's response
             // callback to ensure the take list is not refreshed before the record directory is cached.
@@ -778,23 +841,18 @@ void ULiveLinkOBSDevice::SendRaw(const FString& InJson)
 
 void ULiveLinkOBSDevice::HandleSlateNameChanged(FStringView InSlateName)
 {
+    // Slate name changes are captured at StartRecording time; no need to push eagerly to OBS.
     (void)InSlateName;
-    SendFilenameToOBS();
 }
 
 void ULiveLinkOBSDevice::HandleTakeNumberChanged(int32 InTakeNumber)
 {
+    // Take number changes are captured at StartRecording time; no need to push eagerly to OBS.
     (void)InTakeNumber;
-    SendFilenameToOBS();
 }
 
-void ULiveLinkOBSDevice::SendFilenameToOBS()
+FString ULiveLinkOBSDevice::EvaluateFilenameFormat() const
 {
-    if (!bIdentified)
-    {
-        return;
-    }
-
     UNamingTokensEngineSubsystem* TokenSubsystem = GEngine->GetEngineSubsystem<UNamingTokensEngineSubsystem>();
 
     FNamingTokenFilterArgs FilterArgs;
@@ -805,17 +863,65 @@ void ULiveLinkOBSDevice::SendFilenameToOBS()
         FilterArgs
     );
 
-    const FString Filename = Result.EvaluatedText.ToString();
+    return Result.EvaluatedText.ToString();
+}
 
-    UE_LOGFMT(LogLiveLinkOBSDevice, Log, "{DeviceName}: Setting OBS recording filename to '{Filename}'.",
-        GetSettings()->DisplayName, Filename);
-
-    // Update the "FilenameFormatting" key in the current OBS profile's [Output] section.
-    // OBS applies this when the next recording starts.
+void ULiveLinkOBSDevice::QueryOriginalFilenameFormatting()
+{
     TSharedRef<FJsonObject> RequestData = MakeShared<FJsonObject>();
     RequestData->SetStringField(TEXT("parameterCategory"), TEXT("Output"));
     RequestData->SetStringField(TEXT("parameterName"),     TEXT("FilenameFormatting"));
-    RequestData->SetStringField(TEXT("parameterValue"),    Filename);
+
+    SendRequest(TEXT("GetProfileParameter"), RequestData,
+        [WeakThis = TWeakObjectPtr<ULiveLinkOBSDevice>(this)](const TSharedRef<FJsonObject>& ResponseData, bool bSuccess)
+        {
+            TStrongObjectPtr<ULiveLinkOBSDevice> This = WeakThis.Pin();
+            if (!This.IsValid())
+            {
+                return;
+            }
+
+            if (bSuccess)
+            {
+                FString Value;
+                if (ResponseData->TryGetStringField(TEXT("parameterValue"), Value))
+                {
+                    This->OriginalFilenameFormatting = MoveTemp(Value);
+                    This->bOriginalFilenameCached = true;
+
+                    UE_LOGFMT(LogLiveLinkOBSDevice, Log,
+                        "{DeviceName}: Cached original OBS FilenameFormatting: '{Value}'.",
+                        This->GetSettings()->DisplayName, This->OriginalFilenameFormatting);
+                }
+            }
+            else
+            {
+                UE_LOGFMT(LogLiveLinkOBSDevice, Warning,
+                    "{DeviceName}: Failed to query original OBS FilenameFormatting. "
+                    "The user's OBS filename format may be overwritten during Hub recordings.",
+                    This->GetSettings()->DisplayName);
+            }
+        });
+}
+
+void ULiveLinkOBSDevice::RestoreOriginalFilenameFormatting()
+{
+    if (!bOriginalFilenameCached)
+    {
+        UE_LOGFMT(LogLiveLinkOBSDevice, Warning,
+            "{DeviceName}: Cannot restore OBS filename — original value was not cached.",
+            GetSettings()->DisplayName);
+        return;
+    }
+
+    UE_LOGFMT(LogLiveLinkOBSDevice, Log,
+        "{DeviceName}: Restoring original OBS FilenameFormatting: '{Value}'.",
+        GetSettings()->DisplayName, OriginalFilenameFormatting);
+
+    TSharedRef<FJsonObject> RequestData = MakeShared<FJsonObject>();
+    RequestData->SetStringField(TEXT("parameterCategory"), TEXT("Output"));
+    RequestData->SetStringField(TEXT("parameterName"),     TEXT("FilenameFormatting"));
+    RequestData->SetStringField(TEXT("parameterValue"),    OriginalFilenameFormatting);
 
     SendRequest(TEXT("SetProfileParameter"), RequestData);
 }

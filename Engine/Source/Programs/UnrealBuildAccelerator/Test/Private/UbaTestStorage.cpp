@@ -1,14 +1,16 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
+#include "UbaTest.h"
 #include "UbaFileAccessor.h"
 #include "UbaNetworkBackendTcp.h"
 #include "UbaStorageClient.h"
 #include "UbaStorageServer.h"
-#include "UbaTest.h"
+
+UBA_DEFINE_TEST_GROUP(Storage, 70)
 
 namespace uba
 {
-	bool TestStorage(LoggerWithWriter& logger, const StringBufferBase& testRootDir)
+	UBA_TEST(Storage, Basic)
 	{
 		#if PLATFORM_LINUX
 		if (true) // TODO: Revisit this... fails on farm but works locally
@@ -76,7 +78,7 @@ namespace uba
 		return true;
 	}
 
-	bool TestRemoteStorageStore(LoggerWithWriter& logger, const StringBufferBase& testRootDir)
+	UBA_TEST(Storage, RemoteStore)
 	{
 		auto& logWriter = logger.m_writer;
 		NetworkBackendTcp serverTcp(logWriter, TC("ServerTcp"));
@@ -133,7 +135,7 @@ namespace uba
 		return true;
 	}
 
-	bool TestRemoteStorageFetch(LoggerWithWriter& logger, const StringBufferBase& testRootDir)
+	UBA_TEST(Storage, RemoteFetch)
 	{
 		auto& logWriter = logger.m_writer;
 		NetworkBackendTcp serverTcp(logWriter, TC("ServerTcp"));
@@ -233,7 +235,7 @@ namespace uba
 		return true;
 	}
 
-	bool TestRemoteStorageStore2(LoggerWithWriter& logger, const StringBufferBase& testRootDir)
+	UBA_TEST(Storage, RemoteStore2)
 	{
 		auto& logWriter = logger.m_writer;
 		NetworkBackendTcp serverTcp(logWriter, TC("ServerTcp"));

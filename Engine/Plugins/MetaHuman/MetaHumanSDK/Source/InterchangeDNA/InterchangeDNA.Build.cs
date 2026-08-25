@@ -38,7 +38,8 @@ public class InterchangeDNA : ModuleRules
 				"ContentBrowser",
 				"ContentBrowserData",
 				"MetaHumanSDKEditor",
-				"UnrealEd"
+				"UnrealEd",
+				"PhysicsUtilities"
 			}
 		);
 	}

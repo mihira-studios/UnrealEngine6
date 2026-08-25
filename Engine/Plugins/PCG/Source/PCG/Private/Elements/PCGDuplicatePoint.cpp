@@ -93,17 +93,19 @@ bool FPCGDuplicatePointElement::ExecuteInternal(FPCGContext* Context) const
 					const FTransform DuplicateTransform = DuplicateAxisTransform * SourceDuplicateTransform;
 					FTransform CurrentTransform = InRanges.TransformRange[ReadIndex];
 
+					const int32 BaseWriteIndex = (StartWriteIndex * DuplicatesPerPoint) + NumWritten;
 					int32 LocalWriteIndex = 0;
+
 					if (bKeepSourcePoint)
 					{
-						const int32 WriteIndex = StartWriteIndex + NumWritten;
+						const int32 WriteIndex = BaseWriteIndex + LocalWriteIndex;
 						OutRanges.SetFromValueRanges(WriteIndex, InRanges, ReadIndex);
 						++LocalWriteIndex;
 					}
 
 					while (LocalWriteIndex < DuplicatesPerPoint)
 					{
-						const int32 WriteIndex = StartWriteIndex + NumWritten + LocalWriteIndex;
+						const int32 WriteIndex = BaseWriteIndex + LocalWriteIndex;
 						OutRanges.SetFromValueRanges(WriteIndex, InRanges, ReadIndex);
 						
 						CurrentTransform = DuplicateTransform * CurrentTransform;

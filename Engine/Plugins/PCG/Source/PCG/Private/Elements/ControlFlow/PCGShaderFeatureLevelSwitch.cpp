@@ -53,6 +53,16 @@ namespace PCGShaderFeatureLevelSwitch
 	{
 		if (GEditor && GEditor->IsPreviewPlatformActive())
 		{
+			// PreviewFeatureLevel is the host render level (e.g. Mac Metal SM5 renders via SM6), so derive the target level from the preview shader format to match the cook.
+			if (!GEditor->PreviewPlatform.PreviewShaderFormatName.IsNone())
+			{
+				const EShaderPlatform ShaderPlatform = ShaderFormatToLegacyShaderPlatform(GEditor->PreviewPlatform.PreviewShaderFormatName);
+				if (ShaderPlatform != SP_NumPlatforms)
+				{
+					return GetMaxSupportedFeatureLevel(ShaderPlatform);
+				}
+			}
+
 			return GEditor->GetActiveFeatureLevelPreviewType();
 		}
 		else

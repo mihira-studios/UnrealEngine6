@@ -508,11 +508,11 @@ STDAPI FTextStoreACP::GetWnd(TsViewCookie vcView, __RPC__deref_out_opt HWND *phw
 	return S_OK;
 }
 
-STDAPI FTextStoreACP::GetText(LONG acpStart, LONG acpEnd, __RPC__out_ecount_part(cchPlainReq, *pcchPlainOut) WCHAR *pchPlain, ULONG cchPlainReq, __RPC__out ULONG *pcchPlainOut, __RPC__out_ecount_part(ulRunInfoReq, *pulRunInfoOut) TS_RUNINFO *prgRunInfo, ULONG ulRunInfoReq, __RPC__out ULONG *pulRunInfoOut, __RPC__out LONG *pacpNext)
+STDAPI FTextStoreACP::GetText(LONG acpStart, LONG acpEnd, __RPC__out_ecount_part(cchPlainReq, *pcchPlainOut) WCHAR* pchPlain, ULONG cchPlainReq, __RPC__out ULONG* pcchPlainOut, __RPC__out_ecount_part(ulRunInfoReq, *pulRunInfoOut) TS_RUNINFO* prgRunInfo, ULONG ulRunInfoReq, __RPC__out ULONG* pulRunInfoOut, __RPC__out LONG* pacpNext)
 {
 	UE_LOG_CLINKAGE(LogTextStoreACP, Verbose, TEXT("GetText - From %d to %d"), acpStart, acpEnd);
 
-	if(!IsFlaggedReadLocked(LockManager.LockType))
+	if (!IsFlaggedReadLocked(LockManager.LockType))
 	{
 		return TS_E_NOLOCK;
 	}
@@ -523,40 +523,49 @@ STDAPI FTextStoreACP::GetText(LONG acpStart, LONG acpEnd, __RPC__out_ecount_part
 		acpEnd = StringLength;
 	}
 
-	// Validate range.
-	if( acpStart < 0 || acpStart > StringLength || acpEnd < 0 || acpEnd > StringLength )
+	// Validate range. acpStart must be a valid position, acpEnd must be within the document, and the range must
+	// not be inverted: the unsigned span arithmetic below would underflow if acpStart > acpEnd.
+	if (acpStart < 0 || acpStart > StringLength || acpEnd < 0 || acpEnd > StringLength || acpStart > acpEnd)
 	{
 		return TF_E_INVALIDPOS;
 	}
 
-	const uint32 BeginIndex = acpStart;
-	const uint32 Length = FMath::Min(cchPlainReq, acpEnd - BeginIndex);
+	const uint32 BeginIndex = static_cast<uint32>(acpStart);
+	const uint32 RangeLength = static_cast<uint32>(acpEnd - acpStart);
 
-	*pcchPlainOut = 0; // No characters yet copied to buffer.
-	// Write characters to buffer only if there is a buffer with allocated size.
-	if(pchPlain && cchPlainReq > 0)
+	// Plain text output is bounded ONLY by the plain-text buffer: cchPlainReq is a character count, whereas
+	// ulRunInfoReq counts TS_RUNINFO *structures*, not characters (see ITextStoreACP::GetText / TS_RUNINFO).
+	// Capping the returned character span by ulRunInfoReq mixes those units; instead we emit a single TS_RT_PLAIN
+	// run whose uCount is the character count we advance over, which is valid for any ulRunInfoReq >= 1.
+	const bool bWantsPlainText = (pchPlain != nullptr && cchPlainReq > 0);
+
+	uint32 PlainLength = 0;
+	*pcchPlainOut = 0;
+	if (bWantsPlainText)
 	{
 		FString StringInRange;
-		TextContext->GetTextInRange(BeginIndex, Length, StringInRange);
-
-		for(uint32 i = 0; i < Length; ++i)
-		{
-			pchPlain[i] = StringInRange[i];
-			++(*pcchPlainOut);
-		}
+		TextContext->GetTextInRange(BeginIndex, FMath::Min<uint32>(cchPlainReq, RangeLength), StringInRange);
+		PlainLength = static_cast<uint32>(StringInRange.Len());
+		FMemory::Memcpy(pchPlain, *StringInRange, PlainLength * sizeof(WCHAR));
+		*pcchPlainOut = PlainLength;
 	}
 
-	*pulRunInfoOut = 0; // No runs yet copied to buffer.
-	// Write runs to buffer only if there is a buffer with allocated size.
-	if(prgRunInfo && ulRunInfoReq > 0 && Length > 0)
+	// The run/advance span is decoupled from the plain buffer so that a run-only request (cchPlainReq == 0,
+	// pchPlain == NULL - a documented mode) still describes a run and advances pacpNext to make forward progress.
+	const uint32 RunLength = bWantsPlainText ? PlainLength : RangeLength;
+
+	*pulRunInfoOut = 0;
+	if (prgRunInfo && ulRunInfoReq > 0 && RunLength > 0)
 	{
-		// We only edit text that's been stripped of any markup, so we have no need to provide multiple runs.
-		prgRunInfo[0].uCount = FMath::Min(static_cast<uint32>(ulRunInfoReq), Length);
+		// We only edit text stripped of markup, so a single plain run suffices. TS_RUNINFO::uCount is a CHARACTER
+		// count and must equal the span this call accounts for; composition IMEs (Korean, UE-372861) desync if it
+		// disagrees with the returned/advanced characters.
+		prgRunInfo[0].uCount = RunLength;
 		prgRunInfo[0].type = TS_RT_PLAIN;
-		++(*pulRunInfoOut);
+		*pulRunInfoOut = 1;
 	}
 
-	*pacpNext = BeginIndex + Length;
+	*pacpNext = static_cast<LONG>(BeginIndex + FMath::Max<uint32>(PlainLength, RunLength));
 
 	return S_OK;
 }

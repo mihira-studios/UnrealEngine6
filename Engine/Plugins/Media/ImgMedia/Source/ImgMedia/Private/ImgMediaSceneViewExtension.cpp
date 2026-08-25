@@ -116,6 +116,11 @@ void FImgMediaSceneViewExtension::BeginRenderViewFamily(FSceneViewFamily& InView
 
 	if (!IsViewFamilyFilteredOut(InViewFamily) && GEngine != nullptr && CVarMipMapDebug != nullptr && CVarMipMapDebug->GetBool())
 	{
+		// Engine frame counter, so a glitch seen on screen can be matched to the
+		// [N] bracket in log lines when correlating a recording against the log.
+		GEngine->AddOnScreenDebugMessage(static_cast<int32>(0xF1A33044u), 0.25f, FColor::Yellow,
+			*FString::Printf(TEXT("GFrameCounter: %llu"), static_cast<unsigned long long>(GFrameCounter)));
+
 		const FString ViewName = InViewFamily.ProfileDescription.IsEmpty() ? TEXT("View") : InViewFamily.ProfileDescription;
 		for (const FSceneView* View : InViewFamily.Views)
 		{

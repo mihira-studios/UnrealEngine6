@@ -325,7 +325,10 @@ bool UPCGEditorGraphSchema::TryCreateConnectionInternal(UEdGraphPin* InA, UEdGra
 	}
 
 	UPCGGraph* PCGGraph = PCGNodeA->GetGraph();
-	check(PCGGraph);
+	if (!ensure(PCGGraph))
+	{
+		return false;
+	}
 
 	// UPCGEditorGraphSchema::TryCreateConnectionInternal is called directly by FDragConnection::DroppedOnPin
 	PCGGraph->PrimeGraphCompilationCache();
@@ -427,7 +430,10 @@ void UPCGEditorGraphSchema::BreakPinLinks(UEdGraphPin& TargetPin, bool bSendsNod
 	check(PCGNode);
 
 	UPCGGraph* PCGGraph = PCGNode->GetGraph();
-	check(PCGGraph);
+	if (!ensure(PCGGraph))
+	{
+		return;
+	}
 
 	if (TargetPin.Direction == EEdGraphPinDirection::EGPD_Input)
 	{
@@ -456,6 +462,11 @@ void UPCGEditorGraphSchema::BreakSinglePinLink(UEdGraphPin* SourcePin, UEdGraphP
 	check(SourcePCGNode && TargetPCGNode);
 
 	UPCGGraph* PCGGraph = SourcePCGNode->GetGraph();
+	if (!ensure(PCGGraph))
+	{
+		return;
+	}
+
 	PCGGraph->RemoveEdge(SourcePCGNode, SourcePin->PinName, TargetPCGNode, TargetPin->PinName);
 }
 

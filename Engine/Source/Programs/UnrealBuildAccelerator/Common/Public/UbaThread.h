@@ -11,7 +11,6 @@
 namespace uba
 {
 	class Event;
-	struct GroupAffinity;
 	using TraverseThreadFunc = Function<void(u32 tid, void** callstack, u32 callstackCount, const tchar* description)>;
 	using TraverseThreadErrorFunc = Function<void(const StringView& error)>;
 
@@ -23,8 +22,8 @@ namespace uba
 		~Thread();
 		void Start(Function<u32()>&& func, const tchar* description = nullptr);
 		bool Wait(u32 milliseconds = ~0u, Event* wakeupEvent = nullptr);
-		bool GetGroupAffinity(GroupAffinity& out);
 		bool IsInside() const;
+		void* GetNativeHandle() const { return m_handle; }
 
 	private:
 		Function<u32()>	m_func;
@@ -46,13 +45,11 @@ namespace uba
 		friend bool TraverseAllThreads(const TraverseThreadFunc& func, const TraverseThreadErrorFunc& errorFunc);
 	};
 
-
-	struct GroupAffinity
-	{
-		u64 mask = 0;
-		u16 group = 0;
-	};
-	bool SetThreadGroupAffinity(void* nativeThreadHandle, const GroupAffinity& affinity);
 	bool AlternateThreadGroupAffinity(void* nativeThreadHandle);
+
+	// Distribute a process across processor groups via CPU sets + ideal-processor hint. Returns false
+	// pre-Win10-1607 / when CpuSet APIs are unavailable; caller falls back to GROUP_AFFINITY.
+	bool DistributeProcessSoft(void* nativeProcessHandle, void* nativeMainThreadHandle);
+
 	bool TraverseAllThreads(const TraverseThreadFunc& func, const TraverseThreadErrorFunc& errorFunc);
 }

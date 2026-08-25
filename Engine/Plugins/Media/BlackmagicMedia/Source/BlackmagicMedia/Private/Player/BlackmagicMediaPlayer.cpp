@@ -552,10 +552,14 @@ void FBlackmagicMediaPlayer::Close()
 	Samples->EnableTimedDataChannels(this, EMediaIOSampleType::None);
 
 #if WITH_EDITOR
-	if (UCaptureCardMediaSource* Source = Cast<UCaptureCardMediaSource>(MediaSourceObject.Get()))
+	TWeakObjectPtr<UObject> WeakSourceObj = MediaSourceObject;
+	AsyncTask(ENamedThreads::GameThread, [WeakSourceObj]()
 	{
-		Source->ClearLastDetectedConfiguration();
-	}
+		if (UCaptureCardMediaSource* Source = Cast<UCaptureCardMediaSource>(WeakSourceObj.Get()))
+		{
+			Source->ClearLastDetectedConfiguration();
+		}
+	});
 #endif
 
 	Super::Close();

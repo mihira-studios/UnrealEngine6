@@ -3,6 +3,7 @@
 #include "MovieSceneAnimationTrackDecoration.h"
 #include "EntitySystem/MovieSceneEntitySystemLinker.h"
 #include "EntitySystem/MovieSceneEntityBuilder.h"
+#include "EntitySystem/BuiltInComponentTypes.h"
 #include "AnimMixerComponentTypes.h"
 #include "MovieSceneAnimationMixerTrack.h"
 #include "MovieSceneTracksComponentTypes.h"
@@ -30,6 +31,9 @@ void UMovieSceneAnimationTrackDecoration::ExtendEntityImpl(UMovieSceneEntitySyst
 	OutImportedEntity->AddBuilder(
 		FEntityBuilder()
 		.AddTag(FMovieSceneTracksComponentTypes::Get()->Tags.AnimMixerPoseProducer)
+		// Exempt mixer pose producers from hierarchical-bias override - they are routed/blended by the
+		// mixer (by target), not overridden by sequence depth.
+		.AddTag(FBuiltInComponentTypes::Get()->Tags.IgnoreHierarchicalBias)
 		.Add(AnimMixerComponents->Target, Target)
 		.Add(AnimMixerComponents->Priority, MixerLayer ? MixerLayer->GetLayerIndex() : 0)
 		.Add(AnimMixerComponents->MixerLayer, MixerLayer)

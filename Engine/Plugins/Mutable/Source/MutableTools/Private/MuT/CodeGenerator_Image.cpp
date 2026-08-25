@@ -24,6 +24,7 @@
 #include "MuT/ASTOpImageMultiLayer.h"
 #include "MuT/ASTOpImageNormalComposite.h"
 #include "MuT/ASTOpImagePixelFormat.h"
+#include "MuT/ASTOpImageConform.h"
 #include "MuT/ASTOpImageTransform.h"
 #include "MuT/ASTOpImageMakeGrowMap.h"
 #include "MuT/ASTOpImageSwizzle.h"
@@ -64,6 +65,7 @@
 #include "MuT/NodeImageConstant.h"
 #include "MuT/NodeImageExternal.h"
 #include "MuT/NodeImageFormat.h"
+#include "MuT/NodeImageConform.h"
 #include "MuT/NodeImageFromMaterialParameter.h"
 #include "MuT/NodeImageInterpolate.h"
 #include "MuT/NodeImageInvert.h"
@@ -136,6 +138,7 @@ namespace UE::Mutable::Private
 		case Node::EType::ImageSwitch: GenerateImage_Switch(Options, Result, static_cast<const NodeImageSwitch*>(Node)); break;
 		case Node::EType::ImageConditional: GenerateImage_Conditional(Options, Result, static_cast<const NodeImageConditional*>(Node)); break;
 		case Node::EType::ImageFormat: GenerateImage_Format(Options, Result, static_cast<const NodeImageFormat*>(Node)); break;
+		case Node::EType::ImageConform: GenerateImage_Conform(Options, Result, static_cast<const NodeImageConform*>(Node)); break;
 		case Node::EType::ImageObjectParameter: GenerateImage_Parameter(Options, Result, static_cast<const NodeImageObjectParameter*>(Node)); break;
 		case Node::EType::ImageMultiLayer: GenerateImage_MultiLayer(Options, Result, static_cast<const NodeImageMultiLayer*>(Node)); break;
 		case Node::EType::ImageInvert: GenerateImage_Invert(Options, Result, static_cast<const NodeImageInvert*>(Node)); break;
@@ -225,6 +228,7 @@ namespace UE::Mutable::Private
 		
 		// Image not suitable for multicompose operations
 		Result.bCanMulticompose = false;
+		Result.CanNormalLAEncode = EYesNoQuery::Yes;
 
         // TODO: check duplicates
         TManagedPtr<const FImage> pImage = InNode->Image;
@@ -309,6 +313,7 @@ namespace UE::Mutable::Private
 
 		Result.op = op;
 		Result.Parameter = true;
+		Result.CanNormalLAEncode = EYesNoQuery::No;
     }
 
 
@@ -318,6 +323,7 @@ namespace UE::Mutable::Private
 
 		// Image not suitable for multicompose operations
 		Result.bCanMulticompose = false;
+		Result.CanNormalLAEncode = EYesNoQuery::Yes;
 
         Ptr<ASTOpImageLayer> op = new ASTOpImageLayer();
 
@@ -330,6 +336,8 @@ namespace UE::Mutable::Private
 			FImageGenerationResult BaseResult;
 			GenerateImage(Options, BaseResult, Node->Base);
 			base = BaseResult.op;
+
+			Result.CanNormalLAEncode = BaseResult.CanNormalLAEncode; 
         }
         else
         {
@@ -375,6 +383,11 @@ namespace UE::Mutable::Private
 			BlendOptions.RectSize = TargetSize;
 			GenerateImage(BlendOptions, BlendedResult, Node->Blended);
 			blended = BlendedResult.op;
+
+			if (BlendedResult.CanNormalLAEncode != Result.CanNormalLAEncode)
+			{
+				Result.CanNormalLAEncode = EYesNoQuery::Mixed;
+			}
         }
         else
         {
@@ -393,10 +406,14 @@ namespace UE::Mutable::Private
 	{		
 		MUTABLE_CPUPROFILER_SCOPE(NodeImageLayerColor);
 
+
 		bool bCanMulticompose = true;
 
-        Ptr<ASTOpImageLayerColor> op = new ASTOpImageLayerColor();
+		Result.CanNormalLAEncode = EYesNoQuery::Yes;
+        
+		Ptr<ASTOpImageLayerColor> op = new ASTOpImageLayerColor();
 		op->blendType = Node->Type;
+
 
         // Base image
         Ptr<ASTOp> base;
@@ -406,6 +423,8 @@ namespace UE::Mutable::Private
 			GenerateImage(Options, BaseResult, Node->Base);
 			base = BaseResult.op;
 			bCanMulticompose = BaseResult.bCanMulticompose;
+			
+			Result.CanNormalLAEncode = BaseResult.CanNormalLAEncode; 
         }
         else
         {
@@ -464,6 +483,7 @@ namespace UE::Mutable::Private
 	{
 		MUTABLE_CPUPROFILER_SCOPE(NodeImageMultiLayer);
 
+
 		// Image not suitable for multicompose operations
 		Result.bCanMulticompose = false;
 
@@ -478,6 +498,8 @@ namespace UE::Mutable::Private
 			FImageGenerationResult BaseResult;
 			GenerateImage(Options, BaseResult, Node->Base);
 			base = BaseResult.op;
+			
+			Result.CanNormalLAEncode = BaseResult.CanNormalLAEncode; 
 		}
         else
         {
@@ -516,9 +538,14 @@ namespace UE::Mutable::Private
         Ptr<ASTOp> blended;
         if (Node->Blended)
         {
-			FImageGenerationResult MaskResult;
-			GenerateImage(Options, MaskResult, Node->Blended);
-			blended = MaskResult.op;
+			FImageGenerationResult BlendedResult;
+			GenerateImage(Options, BlendedResult, Node->Blended);
+			blended = BlendedResult.op;
+
+			if (BlendedResult.CanNormalLAEncode != Result.CanNormalLAEncode)
+			{
+				Result.CanNormalLAEncode = EYesNoQuery::Mixed;
+			}
         }
         else
         {
@@ -548,8 +575,10 @@ namespace UE::Mutable::Private
 	{
 		MUTABLE_CPUPROFILER_SCOPE(NodeImageNormalComposite);
 
+
 		// Image not suitable for multicompose operations
 		Result.bCanMulticompose = false;
+		Result.CanNormalLAEncode = EYesNoQuery::Yes;
 
         Ptr<ASTOpImageNormalComposite> op = new ASTOpImageNormalComposite();
 
@@ -563,6 +592,8 @@ namespace UE::Mutable::Private
 			FImageGenerationResult BaseResult;
 			GenerateImage(Options, BaseResult, Node->Base);
 			base = BaseResult.op;
+			
+			Result.CanNormalLAEncode = BaseResult.CanNormalLAEncode; 
 		}
         else
         {
@@ -614,6 +645,7 @@ namespace UE::Mutable::Private
 
 		// Image not suitable for multicompose operations
 		Result.bCanMulticompose = false;
+		Result.CanNormalLAEncode = EYesNoQuery::Yes;
 
         Ptr<ASTOpImageTransform> Op = new ASTOpImageTransform();
 
@@ -682,6 +714,8 @@ namespace UE::Mutable::Private
 			FImageGenerationResult BaseResult;
 			GenerateImage(NewOptions, BaseResult, Node->Base);
 			Base = BaseResult.op;
+			
+			Result.CanNormalLAEncode = BaseResult.CanNormalLAEncode; 
 		}
         else
         {
@@ -746,6 +780,7 @@ namespace UE::Mutable::Private
 
 		// Image not suitable for multicompose operations
 		Result.bCanMulticompose = false;
+		Result.CanNormalLAEncode = EYesNoQuery::Yes;
 
         Ptr<ASTOpImageInterpolate> op = new ASTOpImageInterpolate();
 
@@ -767,6 +802,9 @@ namespace UE::Mutable::Private
 
 		UE::Math::TIntVector2<int32> FinalRectSize = Options.RectSize;
 
+		bool bFirstTargetProcessed = false;
+		Result.CanNormalLAEncode =  EYesNoQuery::Yes;
+
         for ( int32 TargetIndex=0
             ; TargetIndex < Node->Targets.Num() && numTargets<MUTABLE_OP_MAX_INTERPOLATE_COUNT
             ; ++TargetIndex)
@@ -778,6 +816,16 @@ namespace UE::Mutable::Private
 				FImageGenerationResult BaseResult;
 				GenerateImage(ChildOptions, BaseResult, Node->Targets[TargetIndex]);
 				Ptr<ASTOp> target = BaseResult.op;
+
+				if (!bFirstTargetProcessed)
+				{
+					Result.CanNormalLAEncode = BaseResult.CanNormalLAEncode;
+					bFirstTargetProcessed = true;
+				}
+				else if (Result.CanNormalLAEncode != BaseResult.CanNormalLAEncode)
+				{
+					Result.CanNormalLAEncode = EYesNoQuery::Mixed;
+				}
 
 				if (FinalRectSize[0] == 0)
 				{
@@ -809,6 +857,7 @@ namespace UE::Mutable::Private
 	void CodeGenerator::GenerateImage_Swizzle(const FImageGenerationOptions& Options, FImageGenerationResult& Result, const NodeImageSwizzle* Node)
 	{
 		bool bCanMulticompose = true;
+		Result.CanNormalLAEncode = EYesNoQuery::Yes;
 
 		if (Node->NewFormat == EImageFormat::None)
 		{
@@ -868,6 +917,10 @@ namespace UE::Mutable::Private
 		FImageDesc FirstValidDesc;
 		int32 FirstValidSourceIndex = -1;
 
+
+		bool bFirstSourceProcessed = false;
+		Result.CanNormalLAEncode = EYesNoQuery::Yes;
+
 		check(MUTABLE_OP_MAX_SWIZZLE_CHANNELS >= Node->Sources.Num());
 		for (int32 SourceIndex = 0; SourceIndex < Node->Sources.Num(); ++SourceIndex)
 		{
@@ -878,6 +931,7 @@ namespace UE::Mutable::Private
                 Ptr<ASTOp> Source = BaseResult.op;
 				bCanMulticompose = bCanMulticompose && BaseResult.bCanMulticompose;
 
+		
 				if (!Source)
 				{
 					// TODO: Warn?
@@ -899,6 +953,17 @@ namespace UE::Mutable::Private
 					Source = FormatOp;
 				}
 				
+				if (!bFirstSourceProcessed)
+				{
+					Result.CanNormalLAEncode = BaseResult.CanNormalLAEncode;
+					bFirstSourceProcessed = true;
+				}
+				else if (Result.CanNormalLAEncode != BaseResult.CanNormalLAEncode)
+				{
+					Result.CanNormalLAEncode = EYesNoQuery::Mixed;
+				}
+
+
                 Ptr<ASTOp> SizedSource;
 				if (FirstValid && FirstValidDesc.m_size[0])
 				{
@@ -943,36 +1008,77 @@ namespace UE::Mutable::Private
 	{
 		MUTABLE_CPUPROFILER_SCOPE(NodeImageFormat);
 
+
 		bool bCanMulticompose = true; 
         
 		check(Node->Format != EImageFormat::None);
         
-		Ptr<ASTOpImagePixelFormat> fop = new ASTOpImagePixelFormat();
-        fop->Format = Node->Format;
-        fop->FormatIfAlpha = Node->FormatIfAlpha;
+
+		Ptr<ASTOpImagePixelFormat> FormatOp;
+
+		Result.CanNormalLAEncode = EYesNoQuery::Yes;
 
 		// Source is required
 		if (!Node->Source)
 		{
-            fop->Source = GenerateMissingImageCode(TEXT("Source image for format."), EImageFormat::RGBA_UByte, Node->GetMessageContext(), Options);
+			FormatOp = new ASTOpImagePixelFormat();
+			FormatOp->Format = Node->Format;
+			FormatOp->FormatIfAlpha = Node->FormatIfAlpha;
+            FormatOp->Source = GenerateMissingImageCode(TEXT("Source image for format."), EImageFormat::RGBA_UByte, Node->GetMessageContext(), Options);
 		}
 		else
 		{
 			FImageGenerationResult BaseResult;
 			GenerateImage(Options, BaseResult, Node->Source);
-			fop->Source = BaseResult.op;
 			Result.Parameter = BaseResult.Parameter;
 			bCanMulticompose = BaseResult.bCanMulticompose;
+
+			Result.CanNormalLAEncode = BaseResult.CanNormalLAEncode;	
+
+			FormatOp = GenerateFormatExpression(Node, BaseResult.op, BaseResult.CanNormalLAEncode);	
 		}
 
-        Result.op = fop;
+		Result.op = FormatOp;
 		Result.bCanMulticompose = bCanMulticompose;
 	}
 
+	void CodeGenerator::GenerateImage_Conform(const FImageGenerationOptions& Options, FImageGenerationResult& Result, const NodeImageConform* Node)
+	{
+		MUTABLE_CPUPROFILER_SCOPE(NodeImageConform);
+		
+
+		bool bCanMulticompose = true; 
+		Result.CanNormalLAEncode = EYesNoQuery::Yes;
+         
+		Ptr<ASTOpImageConform> ConformOp = new ASTOpImageConform();
+		ConformOp->ConformDescriptor = Node->ConformDescriptor;
+
+		// Source is required
+		if (!Node->Source)
+		{
+            ConformOp->Source = GenerateMissingImageCode(TEXT("Source image for conform operation."), EImageFormat::RGBA_UByte, Node->GetMessageContext(), Options);
+		}
+		else
+		{
+			FImageGenerationResult BaseResult;
+			GenerateImage(Options, BaseResult, Node->Source);
+			ConformOp->Source = BaseResult.op;
+			Result.Parameter = BaseResult.Parameter;
+			bCanMulticompose = BaseResult.bCanMulticompose;
+			
+			Result.CanNormalLAEncode = BaseResult.CanNormalLAEncode;
+		}
+
+        Result.op = ConformOp;
+		Result.bCanMulticompose = bCanMulticompose;
+	}
 
 	void CodeGenerator::GenerateImage_Saturate(const FImageGenerationOptions& Options, FImageGenerationResult& Result, const NodeImageSaturate* Node)
 	{
+		
+
 		bool bCanMulticompose = true; 
+		Result.CanNormalLAEncode = EYesNoQuery::Yes;
 
 		Ptr<ASTOpImageSaturate> op = new ASTOpImageSaturate();
         
@@ -984,6 +1090,8 @@ namespace UE::Mutable::Private
 			GenerateImage(Options, BaseResult, Node->Source);
 			Base = BaseResult.op;
 			bCanMulticompose = BaseResult.bCanMulticompose;
+
+			Result.CanNormalLAEncode = BaseResult.CanNormalLAEncode;
 		}
         else
         {
@@ -1016,7 +1124,10 @@ namespace UE::Mutable::Private
 
 	void CodeGenerator::GenerateImage_Luminance(const FImageGenerationOptions& Options, FImageGenerationResult& Result, const NodeImageLuminance* Node)
 	{
+		
+
 		bool bCanMulticompose = true; 
+		Result.CanNormalLAEncode = EYesNoQuery::Yes;
 		
 		Ptr<ASTOpImageLuminance> op = new ASTOpImageLuminance();
         
@@ -1028,6 +1139,7 @@ namespace UE::Mutable::Private
 			GenerateImage(Options, BaseResult, Node->Source);
 			base = BaseResult.op;
 			bCanMulticompose = BaseResult.bCanMulticompose;
+			Result.CanNormalLAEncode = BaseResult.CanNormalLAEncode;
         }
         else
         {
@@ -1045,7 +1157,10 @@ namespace UE::Mutable::Private
 	void CodeGenerator::GenerateImage_ColorMap(const FImageGenerationOptions& Options, FImageGenerationResult& Result, const NodeImageColorMap* Node)
 	{
 		// Image not suitable for multicompose operations
+		
+
 		Result.bCanMulticompose = false;
+		Result.CanNormalLAEncode = EYesNoQuery::Yes;
 
 		Ptr<ASTOpImageColorMap> op = new ASTOpImageColorMap();
 
@@ -1056,6 +1171,7 @@ namespace UE::Mutable::Private
 			FImageGenerationResult BaseResult;
 			GenerateImage(Options, BaseResult, Node->Base);
 			base = BaseResult.op;
+			Result.CanNormalLAEncode = BaseResult.CanNormalLAEncode;
 		}
         else
         {
@@ -1111,9 +1227,12 @@ namespace UE::Mutable::Private
 
 	void CodeGenerator::GenerateImage_Binarise(const FImageGenerationOptions& Options, FImageGenerationResult& Result, const NodeImageBinarise* Node)
 	{
+		
+
 		Ptr<ASTOpImageBinarize> op = new ASTOpImageBinarize();
 
 		bool bCanMulticompose = true; 
+		Result.CanNormalLAEncode = EYesNoQuery::Yes;
 
         // A image
         Ptr<ASTOp> BaseOp;
@@ -1123,6 +1242,7 @@ namespace UE::Mutable::Private
 			GenerateImage(Options, BaseResult, Node->Base);
 			BaseOp = BaseResult.op;
 			bCanMulticompose = BaseResult.bCanMulticompose;
+			Result.CanNormalLAEncode = BaseResult.CanNormalLAEncode;
 		}
         else
         {
@@ -1161,6 +1281,8 @@ namespace UE::Mutable::Private
         Ptr<ASTOp> base;
 		bool bParameter = false;
 		bool bCanMulticompose = true;
+		Result.CanNormalLAEncode = EYesNoQuery::Yes;
+
         if (Node->Base)
         {
 			FImageGenerationOptions NewOptions = Options;
@@ -1176,6 +1298,7 @@ namespace UE::Mutable::Private
         	base = BaseResult.op;
         	bParameter = BaseResult.Parameter;
 			bCanMulticompose = BaseResult.bCanMulticompose;
+			Result.CanNormalLAEncode = BaseResult.CanNormalLAEncode;
         }
         else
         {
@@ -1233,6 +1356,9 @@ namespace UE::Mutable::Private
 
 	void CodeGenerator::GenerateImage_PlainColor(const FImageGenerationOptions& Options, FImageGenerationResult& Result, const NodeImagePlainColor* Node)
 	{
+		
+		Result.CanNormalLAEncode = EYesNoQuery::Yes;
+
 		// Source color
         Ptr<ASTOp> base;
         if (Node->Color )
@@ -1296,6 +1422,7 @@ namespace UE::Mutable::Private
 		MUTABLE_CPUPROFILER_SCOPE(NodeImageSwitch);
 
 		bool bCanMulticompose = true;
+		Result.CanNormalLAEncode = EYesNoQuery::Yes;
 
         if (Node->Options.Num() == 0)
 		{
@@ -1320,6 +1447,9 @@ namespace UE::Mutable::Private
             op->Variable = GenerateMissingScalarCode(TEXT("Switch variable"), 0.0f, Node->GetMessageContext() );
 		}
 
+		bool bFirstOptionProcessed = false;
+		Result.CanNormalLAEncode = EYesNoQuery::Yes;
+
 		// Options
         for ( int32 OptionIndex=0; OptionIndex < Node->Options.Num(); ++OptionIndex)
         {
@@ -1331,6 +1461,16 @@ namespace UE::Mutable::Private
 				GenerateImage(Options, BaseResult, Node->Options[OptionIndex]);
 				branch = BaseResult.op;
 				bCanMulticompose = bCanMulticompose && BaseResult.bCanMulticompose;
+
+				if (!bFirstOptionProcessed)
+				{
+					Result.CanNormalLAEncode = BaseResult.CanNormalLAEncode;
+					bFirstOptionProcessed = true;
+				}
+				else if (BaseResult.CanNormalLAEncode != Result.CanNormalLAEncode)
+				{
+					Result.CanNormalLAEncode = EYesNoQuery::Mixed;
+				}
 			}
             else
             {
@@ -1350,6 +1490,8 @@ namespace UE::Mutable::Private
 
 	void CodeGenerator::GenerateImage_Conditional(const FImageGenerationOptions& Options, FImageGenerationResult& Result, const NodeImageConditional* Node)
 	{
+		
+
 		Ptr<ASTOpConditional> op = new ASTOpConditional();
         op->type = EOpType::IM_CONDITIONAL;
 
@@ -1366,14 +1508,23 @@ namespace UE::Mutable::Private
             op->condition = GenerateMissingBoolCode(TEXT("Conditional condition"), true, Node->GetMessageContext() );
         }
 
+
         // Options
 		FImageGenerationResult YesResult;
 		GenerateImage(Options, YesResult, Node->True);
 		op->yes = YesResult.op;
 
+		Result.CanNormalLAEncode = YesResult.CanNormalLAEncode;
+
+
 		FImageGenerationResult NoResult;
 		GenerateImage(Options, NoResult, Node->False);
 		op->no = NoResult.op;
+		
+		if (Result.CanNormalLAEncode != NoResult.CanNormalLAEncode)
+		{
+			Result.CanNormalLAEncode = EYesNoQuery::Mixed;
+		}
 		
         Result.op = op;
 		Result.bCanMulticompose = NoResult.bCanMulticompose && YesResult.bCanMulticompose;
@@ -1407,6 +1558,7 @@ namespace UE::Mutable::Private
         }
 
 		ProjectOp->Projector = projectorResult.op;
+		ProjectOp->LayoutIndex = Node->Layout;
 
 		int32 LayoutBlockIndex = -1;
 		if (Options.LayoutToApply)
@@ -1460,60 +1612,20 @@ namespace UE::Mutable::Private
 				return;
 			}
 
-
-            if (projectorResult.type == EProjectorType::Wrapping)
-            {
-                // For wrapping projector we need the entire mesh. The actual project operation
-                // will remove the faces that are not in the layout block we are generating.
-                Ptr<ASTOpConstantResource> cop = new ASTOpConstantResource();
-                cop->Type = EOpType::ME_CONSTANT;
-				cop->SourceDataDescriptor = CurrentMeshToProjectOp->GetSourceDataDescriptor();
-				TManagedPtr<FMesh> FormatMeshResult = MakeManaged<FMesh>();
-				CreateMeshOptimisedForWrappingProjection(FormatMeshResult.Get(), Node->Layout);
-
-                cop->SetValue(FormatMeshResult);
-
-                Ptr<ASTOpMeshFormat> FormatOp = new ASTOpMeshFormat();
-				FormatOp->Flags = 
-					FOperation::MeshFormatArgs::Vertex | 
-					FOperation::MeshFormatArgs::Index  | 
-					FOperation::MeshFormatArgs::ResetBufferIndices;
-
-				FormatOp->Format = cop;
-				FormatOp->Source = CurrentMeshToProjectOp;
-				CurrentMeshToProjectOp = FormatOp;
-            }
-            else
+			// For wrapping projectors we need the entire mesh (the projection itself removes the faces that are
+			// not in the layout block being generated), so the layout block is only extracted for the planar and
+			// cylindrical projectors.
+            if (projectorResult.type != EProjectorType::Wrapping &&
+				GeneratedLayoutBlockId != FLayoutBlock::InvalidBlockId)
             {
                 // Extract the mesh layout block
-                if (GeneratedLayoutBlockId!= FLayoutBlock::InvalidBlockId)
-                {
-                    Ptr<ASTOpMeshExtractLayoutBlocks> eop = new ASTOpMeshExtractLayoutBlocks();
-                    eop->Source = CurrentMeshToProjectOp;
-                    eop->LayoutIndex = Node->Layout;
+                Ptr<ASTOpMeshExtractLayoutBlocks> eop = new ASTOpMeshExtractLayoutBlocks();
+                eop->Source = CurrentMeshToProjectOp;
+                eop->LayoutIndex = Node->Layout;
 
-                    eop->Blocks.Add(GeneratedLayoutBlockId);
+                eop->Blocks.Add(GeneratedLayoutBlockId);
 
-					CurrentMeshToProjectOp = eop;
-                }
-
-                // Reformat the mesh to a more efficient format for this operation
-                Ptr<ASTOpConstantResource> cop = new ASTOpConstantResource();
-                cop->Type = EOpType::ME_CONSTANT;
-				cop->SourceDataDescriptor = CurrentMeshToProjectOp->GetSourceDataDescriptor();
-
-				TManagedPtr<FMesh> FormatMeshResult = MakeManaged<FMesh>();
-                CreateMeshOptimisedForProjection(FormatMeshResult.Get(), Node->Layout);
-
-                cop->SetValue(FormatMeshResult);
-
-                Ptr<ASTOpMeshFormat> FormatOp = new ASTOpMeshFormat();
-				FormatOp->Flags = FOperation::MeshFormatArgs::Vertex
-					| FOperation::MeshFormatArgs::Index
-					| FOperation::MeshFormatArgs::ResetBufferIndices;
-				FormatOp->Format = cop;
-				FormatOp->Source = CurrentMeshToProjectOp;
-				CurrentMeshToProjectOp = FormatOp;
+				CurrentMeshToProjectOp = eop;
             }
 
 			ProjectOp->Mesh = CurrentMeshToProjectOp;
@@ -1590,6 +1702,8 @@ namespace UE::Mutable::Private
 			FImageDesc desc = ImageRasterOp->image->GetImageDesc();
 			ImageRasterOp->SourceSizeX = desc.m_size[0];
 			ImageRasterOp->SourceSizeY = desc.m_size[1];
+
+			Result.CanNormalLAEncode = ImageResult.CanNormalLAEncode; 
 
 			if (RasterImageSize.X == 0)
 			{
@@ -1721,6 +1835,7 @@ namespace UE::Mutable::Private
 		MUTABLE_CPUPROFILER_SCOPE(NodeImageMipmap);
 
 		bool bCanMulticompose = true;
+		Result.CanNormalLAEncode = EYesNoQuery::Yes;
 
         Ptr<ASTOp> res;
 
@@ -1738,6 +1853,7 @@ namespace UE::Mutable::Private
 			GenerateImage(Options, BaseResult, Node->Source);
 			base = BaseResult.op;
 			bCanMulticompose = BaseResult.bCanMulticompose;
+			Result.CanNormalLAEncode = BaseResult.CanNormalLAEncode; 
 		}
         else
         {
@@ -1781,7 +1897,10 @@ namespace UE::Mutable::Private
 
 	void CodeGenerator::GenerateImage_Invert(const FImageGenerationOptions& Options, FImageGenerationResult& Result, const NodeImageInvert* Node)
 	{
+
 		bool bCanMulticompose = true;
+		Result.CanNormalLAEncode = EYesNoQuery::Yes;
+
 		Ptr<ASTOpImageInvert> op = new ASTOpImageInvert();
 
 		Ptr<ASTOp> a;
@@ -1791,6 +1910,7 @@ namespace UE::Mutable::Private
 			GenerateImage(Options, BaseResult, Node->Base);
 			a = BaseResult.op;
 			bCanMulticompose = BaseResult.bCanMulticompose;
+			Result.CanNormalLAEncode = BaseResult.CanNormalLAEncode; 
 		}
 		else
 		{
@@ -1808,8 +1928,14 @@ namespace UE::Mutable::Private
 
 	void CodeGenerator::GenerateImage_Variation(const FImageGenerationOptions& Options, FImageGenerationResult& Result, const NodeImageVariation* Node)
 	{
+		
+
 		bool bCanMulticompose = true;
+		Result.CanNormalLAEncode = EYesNoQuery::Yes;
+
 		Ptr<ASTOp> currentOp;
+
+		bool bFirstVariationProcessed = false;
 
         // Default case
         if (Node->DefaultImage )
@@ -1817,8 +1943,12 @@ namespace UE::Mutable::Private
             FImageGenerationResult BranchResults;
 			GenerateImage(Options, BranchResults, Node->DefaultImage);
 			currentOp = BranchResults.op;
+
+			Result.CanNormalLAEncode = BranchResults.CanNormalLAEncode;	
+			bFirstVariationProcessed = true;
         }
         
+
         // Process variations in reverse order, since conditionals are built bottom-up.
         for ( int32 t = int32(Node->Variations.Num() ) - 1; t >= 0; --t )
         {
@@ -1847,6 +1977,17 @@ namespace UE::Mutable::Private
 				GenerateImage(Options, VariationResult, Node->Variations[t].Image);
 				variationOp = VariationResult.op;
 				bCanMulticompose = bCanMulticompose && VariationResult.bCanMulticompose;
+
+				if (!bFirstVariationProcessed)
+				{
+					Result.CanNormalLAEncode = VariationResult.CanNormalLAEncode;	
+					bFirstVariationProcessed = true;
+				}
+				else if (Result.CanNormalLAEncode != VariationResult.CanNormalLAEncode)
+				{
+					Result.CanNormalLAEncode = EYesNoQuery::Mixed;	
+				}
+
             }
             else
             {
@@ -1901,6 +2042,7 @@ namespace UE::Mutable::Private
 	
 	void CodeGenerator::GenerateImage_Table(const FImageGenerationOptions& Options, FImageGenerationResult& Result, const NodeImageTable* InNode)
 	{
+
 		const NodeImageTable& node = *InNode;
 
 		bool bCanMulticompose = true;
@@ -1957,11 +2099,13 @@ namespace UE::Mutable::Private
 				return ImageOp;
 			});
 		Result.bCanMulticompose = bCanMulticompose;
+		Result.CanNormalLAEncode = EYesNoQuery::Yes;
 	}
 
 
 	void CodeGenerator::GenerateImage_MaterialBreak(const FImageGenerationOptions& InOptions, FImageGenerationResult& Result, const NodeImageMaterialBreak* Node)
 	{
+
 		Ptr<ASTOpMaterialBreak> MaterialOp = new ASTOpMaterialBreak();
 
 		// Set the parameter key that this break node will generate
@@ -1983,21 +2127,26 @@ namespace UE::Mutable::Private
 		MaterialOp->Type = EOpType::IM_MATERIAL_BREAK;
 
 		Result.op = MaterialOp;
+		Result.CanNormalLAEncode = EYesNoQuery::No;
 	}
 
 
 	void CodeGenerator::GenerateImage_FromMaterialParameter(const FImageGenerationOptions& InOptions, FImageGenerationResult& Result, const NodeImageFromMaterialParameter* InNode)
 	{
+
 		Ptr<ASTOpImageFromMaterialParameter> ImageOp = new ASTOpImageFromMaterialParameter();
 		ImageOp->MaterialParameter = InOptions.MaterialParameter;
 		ImageOp->ParameterKey = InNode->ImageParameterKey;
 
 		Result.op = ImageOp;
+		Result.CanNormalLAEncode = EYesNoQuery::No;
 	}
 
 
 	void CodeGenerator::GenerateImage_External(const FImageGenerationOptions& InOptions, FImageGenerationResult& Result, const NodeImageExternal* InNode)
 	{
+		
+
 		FExternalGenerationOptions Options;
 		Options.ImageOptions = InOptions;
 
@@ -2007,6 +2156,7 @@ namespace UE::Mutable::Private
 		Result.op = ExtensionResult.GetResult().Op;
 		Result.Parameter = false;
 		Result.bCanMulticompose = false;
+		Result.CanNormalLAEncode = EYesNoQuery::No;
 	}
 
 	
@@ -2022,6 +2172,7 @@ namespace UE::Mutable::Private
 		
 		Result.op = ReferenceConvert;
 		Result.Parameter = PassthroughImageResult.Parameter;
+		Result.CanNormalLAEncode = PassthroughImageResult.CanNormalLAEncode;
 	}
 
 

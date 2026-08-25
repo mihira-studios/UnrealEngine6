@@ -3834,6 +3834,11 @@ void USkinWeightsPaintTool::BeginChange()
 
 void USkinWeightsPaintTool::EndChange(const FText& TransactionLabel)
 {
+	if (!ensureMsgf(ActiveChange.IsValid(), TEXT("USkinWeightsPaintTool::EndChange called without a matching BeginChange (ActiveChange is null).")))
+	{
+		return;
+	}
+
 	// Close before Sync — Sync overwrites PreChangeWeights and Close needs it for Before snapshots.
 	ActiveChange->Close(this);
 	Weights.SyncWeightBuffers();

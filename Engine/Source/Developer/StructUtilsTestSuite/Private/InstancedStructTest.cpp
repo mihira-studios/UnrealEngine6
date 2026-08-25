@@ -336,6 +336,56 @@ namespace FInstancedStructTest
 				AITEST_EQUAL(TEXT("Case8: Float should be restored to saved value 50.0f"), 50.0f, InstancedStruct.Get<FTestStructSimple>().Float);
 			}
 
+			// Case 9: Polymorphic defaults (regression test for UE-384159). The Defaults hold the *base*
+			// type while the value is a *subclass* left at its constructor default (Float == 100.0f), so
+			// delta serialization omits Float on save. Because the serialized type differs from the
+			// Defaults' type, load must reconstruct from the subclass's own constructor default. The
+			// previous load path treated "subclass of the default's type" as compatible and copied the
+			// larger subclass layout out of the smaller base-typed default memory - an out-of-bounds read
+			// that left the omitted Float as garbage. Mirrors the bSameStruct exact-match used on save.
+			{
+				const FInstancedStruct DefaultStruct = FInstancedStruct::Make<FTestStructSimpleBase>();
+
+				FInstancedStruct InstancedStruct = FInstancedStruct::Make<FTestStructSimpleNonZeroDefault>(); // Float=100.0f
+
+				TArray<uint8> Memory;
+				FMemoryWriter Writer(Memory);
+				FObjectAndNameAsStringProxyArchive WriterProxy(Writer, /*bInLoadIfFindFails*/false);
+				AITEST_TRUE(TEXT("Case9: saving should succeed"), InstancedStruct.Serialize(WriterProxy, FInstancedStruct::StaticStruct(), &DefaultStruct));
+
+				// Stomp the in-memory value so a correct load has to actively restore the default.
+				InstancedStruct.GetMutable<FTestStructSimpleNonZeroDefault>().Float = 0.0f;
+
+				FMemoryReader Reader(Memory);
+				FObjectAndNameAsStringProxyArchive ReaderProxy(Reader, /*bInLoadIfFindFails*/true);
+				AITEST_TRUE(TEXT("Case9: loading should succeed"), InstancedStruct.Serialize(ReaderProxy, FInstancedStruct::StaticStruct(), &DefaultStruct));
+
+				AITEST_EQUAL(TEXT("Case9: subclass Float should be restored to its own default 100.0f, not out-of-bounds garbage"), 100.0f, InstancedStruct.Get<FTestStructSimpleNonZeroDefault>().Float);
+			}
+
+			// Case 10: Same polymorphic-default setup, but the subclass value differs from its default
+			// (Float == 50.0f), so it IS written. This path always worked (the written value overwrites
+			// whatever load seeds), and must keep working after the fix.
+			{
+				const FInstancedStruct DefaultStruct = FInstancedStruct::Make<FTestStructSimpleBase>();
+
+				FInstancedStruct InstancedStruct = FInstancedStruct::Make<FTestStructSimpleNonZeroDefault>();
+				InstancedStruct.GetMutable<FTestStructSimpleNonZeroDefault>().Float = 50.0f;
+
+				TArray<uint8> Memory;
+				FMemoryWriter Writer(Memory);
+				FObjectAndNameAsStringProxyArchive WriterProxy(Writer, /*bInLoadIfFindFails*/false);
+				AITEST_TRUE(TEXT("Case10: saving should succeed"), InstancedStruct.Serialize(WriterProxy, FInstancedStruct::StaticStruct(), &DefaultStruct));
+
+				InstancedStruct.GetMutable<FTestStructSimpleNonZeroDefault>().Float = 0.0f;
+
+				FMemoryReader Reader(Memory);
+				FObjectAndNameAsStringProxyArchive ReaderProxy(Reader, /*bInLoadIfFindFails*/true);
+				AITEST_TRUE(TEXT("Case10: loading should succeed"), InstancedStruct.Serialize(ReaderProxy, FInstancedStruct::StaticStruct(), &DefaultStruct));
+
+				AITEST_EQUAL(TEXT("Case10: subclass Float should be restored to saved value 50.0f"), 50.0f, InstancedStruct.Get<FTestStructSimpleNonZeroDefault>().Float);
+			}
+
 			return true;
 		}
 	};

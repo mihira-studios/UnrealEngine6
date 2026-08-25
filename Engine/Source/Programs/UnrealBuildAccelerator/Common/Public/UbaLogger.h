@@ -164,6 +164,7 @@ namespace uba
 	#endif
 
 	void LogToConsoleNoLineFeed(LogEntryType type, const tchar* str, u32 strLen);
+	u64 GetConsoleLogLineCount(); // monotonic count of complete (newline-terminated) lines written to g_consoleLogWriter
 
 	////////////////////////////////////////////////////////////////////////////////////////////////////
 }

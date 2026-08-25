@@ -54,6 +54,11 @@ void UPVBaseInteractiveTool::Shutdown(EToolShutdownType ShutdownType)
 		PreviewActor->Destroy();
 		PreviewActor = nullptr;
 	}
+	
+	if (NodeSettings)
+	{
+		NodeSettings->OnSettingsChangedDelegate.RemoveAll(this);
+	}
 
 	Super::Shutdown(ShutdownType);
 }

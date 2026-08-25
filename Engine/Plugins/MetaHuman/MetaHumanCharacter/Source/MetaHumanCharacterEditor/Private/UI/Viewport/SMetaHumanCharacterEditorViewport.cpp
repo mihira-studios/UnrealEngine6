@@ -2,6 +2,7 @@
 
 #include "SMetaHumanCharacterEditorViewport.h"
 
+#include "Application/ThrottleManager.h"
 #include "Brushes/SlateNoResource.h"
 #include "BufferVisualizationMenuCommands.h"
 #include "Components/SceneCaptureComponent2D.h"
@@ -159,6 +160,12 @@ void SMetaHumanCharacterEditorViewport::Update2DViewportOverlay(bool bEnable2DVi
 void SMetaHumanCharacterEditorViewport::Tick(const FGeometry& InAllottedGeometry, const double InCurrentTime, const float InDeltaTime)
 {
 	SAssetEditorViewport::Tick(InAllottedGeometry, InCurrentTime, InDeltaTime);
+
+	// Slate ticks this widget through throttle, so invalidate here while EditorEngine is paused for a popup menu.
+	if (Client.IsValid() && !FSlateThrottleManager::Get().IsAllowingExpensiveTasks())
+	{
+		Client->Invalidate();
+	}
 
 	if (ViewportWidget.IsValid())
 	{

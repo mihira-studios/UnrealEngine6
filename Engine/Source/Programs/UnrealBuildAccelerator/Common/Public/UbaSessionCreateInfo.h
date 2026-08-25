@@ -20,11 +20,13 @@ namespace uba
 		LogWriter& logWriter;
 		const tchar* rootDir = nullptr;			// Root dir for logs, binaries, temp files
 		const tchar* traceName = nullptr;		// Name of trace. This name can be used by UbaVisualizer to watch progress live
+		const tchar* traceChannelName = nullptr;// If set, the trace name is announced on this TraceChannel. When launchVisualizer is also set, a new visualizer is only spawned if no listener is detected on the channel; otherwise the existing visualizer picks up the trace via the channel.
 		const tchar* traceOutputFile = nullptr; // Output file. Will be written at end of run.
 		const tchar* extraInfo = nullptr;		// Extra info that will be stored in the trace info about the session
 		bool logToFile = false;					// Set to true to have all processes write a log file with function calls.
 		bool useUniqueId = true;				// If true, id of session will be "yymmdd_hhmmss". Otherwise "Debug"
 		bool allowCustomAllocator = true;		// Allow detouring of allocator inside processes.
+		bool allowLazyCopyOnWrite = true;		// Allow detoured process to map CoW as read-only and then make pages CoW based on need
 		bool launchVisualizer = false;			// Launch a UbaVisualizer process (this automatically enable trace)
 		bool allowMemoryMaps = true;			// Use memory maps where possible. Session creates memory maps of files that processes use
 		bool allowKeepFilesInMemory = true;		// Allow detoured process to keep output files in memory and send them to session through file mapping handle
@@ -45,6 +47,7 @@ namespace uba
 		bool useFakeVolumeSerial = true;		// Fake volume serials reduce the directory table size since serials end up being compressed down to one byte
 		bool allowDiscardVirtualMemory = false;	// Set to true to use DiscardVirtualMemory around map/unmap views of file mappings. This seems to speed up perf quite a lot
 		bool allowLinkDependencyCrawler = true;	// Enable crawler that reads ahead to find needed obj files for linker
+		bool dirTableSnapshotEnabled = true;	// Creates a snapshot of the dir table when everytime it grows by 200kb or more
 		int linkCrawlerMaxParallel = -2;		// If allowLinkDependencyCrawler is set, this controls number of decompress in parallel. If negative it is max cores - value
 		u64 deleteSessionsOlderThanSeconds = 12 * 60 * 60; // Delete session folders older than 12 hours by default . Set to 0 to not delete or 1 to delete all
 		u64 keepOutputFileMemoryMapsThreshold = 256 * 1024; // If allowMemoryMaps is true, output files will be kept in memory if smaller than this size

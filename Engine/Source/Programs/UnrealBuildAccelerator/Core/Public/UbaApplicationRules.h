@@ -210,6 +210,13 @@ namespace uba
 			return false;
 		}
 
+		// Return true if we allow file writes to happen before process has been exited by the kernel
+		// This is useful for processes that has tons of file mappings open and take a long time to exit
+		virtual bool ShouldWriteFilesBeforeWaitOnExit() const
+		{
+			return false;
+		}
+
 		virtual bool Time64AlwaysReturnZero() const
 		{
 			return false;

@@ -50,7 +50,7 @@ namespace UE::Mutable::Private
 	extern float ComputeProjectedFootprintBestMip(
 			const FMesh* pMesh, const FProjector& Projector, const FVector2f& TargetSize, const FVector2f& SourceSize);
 
-    extern void MeshProject(FMesh* Result, const FMesh* pMesh, const FProjector& Projector, bool& bOutSuccess);
+    extern void MeshProject(FMesh* Result, const FMesh* pMesh, const FProjector& Projector, int32 LayoutIndex, bool& bOutSuccess);
 
 	MUTABLERUNTIME_API extern void CreateMeshOptimisedForProjection(FMesh* Result, int32 LayoutIndex);
 	MUTABLERUNTIME_API extern void CreateMeshOptimisedForWrappingProjection(FMesh* Result, int32 LayoutIndex);

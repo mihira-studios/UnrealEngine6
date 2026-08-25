@@ -545,6 +545,15 @@ IMediaSamples::EFetchBestSampleResult FImgMediaLoader::FetchBestVideoSampleForTi
 
 		const TSharedPtr<FImgMediaFrame, ESPMode::ThreadSafe>* Frame;
 
+		// Throttling only caches skip-grid-aligned frames (see Update()/GetSkipFrame()), so
+		// align the request to that grid or GetCachedFrame() misses every off-grid index.
+		int32 FrameStride = 1;
+		if (SkipFramesLevel > 0)
+		{
+			FrameStride = 1 << SkipFramesLevel;
+			MaxIdx = GetSkipFrame(MaxIdx);
+		}
+
 		// Request data for the frame we would like... (in case it's not requested or in, yet)
 		RequestFrame(MaxIdx, PlayRate, bIsLoopingEnabled);
 
@@ -553,8 +562,46 @@ IMediaSamples::EFetchBestSampleResult FImgMediaLoader::FetchBestVideoSampleForTi
 		// Get a frame if we have one available right now...
 		Frame = GetCachedFrame(MaxIdx);
 
+		// Exact clock frame not cached? Substitute the nearest one - but never while blocking,
+		// where the facade needs the exact frame (or NoSample, to block until it loads).
+		if ((!bIsPlaybackBlocking) && ((Frame == nullptr) || ((*Frame).IsValid() == false)))
+		{
+			// Returning NoSample here freezes delivery, letting the facade clock (and our look-ahead
+			// target) run away from the displayed position - the "stuck far behind loading" symptom.
+			// Catch up instead: deliver the newest cached frame on the trailing side of the clock,
+			// dropping un-loaded frames, without regressing past the last shown frame. Compare on the
+			// unwrapped timeline (loop*NumFrames + index) so a fresh loop's low indices still rank as
+			// newer across the loop point.
+			const bool bHavePrevious = !QueuedSampleFetch.LastDuration.IsZero();
+			const int64 LastDeliveredUnwrapped = bHavePrevious
+				? (int64)QueuedSampleFetch.LastTimeStamp.GetLoopIndex() * NumFrames + (int32)TimeToFrameNumber(QueuedSampleFetch.LastTimeStamp.Time)
+				: 0;
+			const int32 SearchLimit = FMath::Max(NumFramesToLoad, 1);
+			const int32 Step = (PlayRate >= 0.0f) ? -1 : 1;
+
+			int32 ProbeIdx = (int32)MaxIdx + Step;
+			for (int32 Count = 0; (Count < SearchLimit) && (ProbeIdx >= 0) && (ProbeIdx < NumFrames); ++Count, ProbeIdx += Step)
+			{
+				const TSharedPtr<FImgMediaFrame, ESPMode::ThreadSafe>* ProbeFrame = GetCachedFrame(ProbeIdx);
+				if ((ProbeFrame != nullptr) && (*ProbeFrame).IsValid())
+				{
+					// Newest cached frame on the trailing side (shares the clock loop, MaxLoopIdx);
+					// use it only if it advances playback.
+					const int64 ProbeUnwrapped = (int64)MaxLoopIdx * NumFrames + ProbeIdx;
+					const bool bAdvances = !bHavePrevious ||
+						((PlayRate >= 0.0f) ? (ProbeUnwrapped > LastDeliveredUnwrapped) : (ProbeUnwrapped < LastDeliveredUnwrapped));
+					if (bAdvances)
+					{
+						Frame = ProbeFrame;
+						MaxIdx = ProbeIdx;
+					}
+					break;
+				}
+			}
+		}
+
 		// Got a potential frame?
-		if (Frame)
+		if (Frame && (*Frame).IsValid())
 		{
 			// Yes.
 
@@ -578,10 +625,12 @@ IMediaSamples::EFetchBestSampleResult FImgMediaLoader::FetchBestVideoSampleForTi
 			QueuedSampleFetch.LastTimeStamp.SetTime(SampleTime);
 			QueuedSampleFetch.LastTimeStamp.SetSequenceIndex(TimeRange.GetLowerBoundValue().GetSequenceIndex());
 			QueuedSampleFetch.LastTimeStamp.SetLoopIndex(QueuedSampleFetch.LoopIndex);
-			QueuedSampleFetch.LastDuration = FrameLength;
+			// A skipped sample covers its whole collapsed bucket (FrameStride frames) so
+			// consecutive deliveries tile contiguously and the facade timing stays stable.
+			QueuedSampleFetch.LastDuration = FrameLength * FrameStride;
 
-			// We are clear to return it as new result... Make a sample & initialize it...
-			auto Sample = MakeShared<FImgMediaTextureSample, ESPMode::ThreadSafe>();
+			// We are clear to return it as new result... Make a sample & initialize it.
+			const TSharedPtr<FImgMediaTextureSample, ESPMode::ThreadSafe> Sample = Reader->CreateSample();
 
 			ImgMediaLoader::CheckAndUpdateImgDimensions(SequenceDim, Frame->Get()->GetDim());
 

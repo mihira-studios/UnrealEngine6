@@ -173,8 +173,11 @@ FOutlinerSizing FCategoryGroupModel::GetOutlinerSizing() const
 	FOutlinerSizing FinalSizing = ComputedSizing;
 	if (!EnumHasAnyFlags(ComputedSizing.Flags, EOutlinerSizingFlags::CustomHeight))
 	{
-		FViewDensityInfo Density = GetEditor()->GetViewDensity();
-		FinalSizing.Height = Density.UniformHeight.Get(FinalSizing.Height);
+		if (TSharedPtr<FSequencerEditorViewModel> Editor = GetEditor())
+		{
+			FViewDensityInfo Density = Editor->GetViewDensity();
+			FinalSizing.Height = Density.UniformHeight.Get(FinalSizing.Height);
+		}
 	}
 	return FinalSizing;
 }

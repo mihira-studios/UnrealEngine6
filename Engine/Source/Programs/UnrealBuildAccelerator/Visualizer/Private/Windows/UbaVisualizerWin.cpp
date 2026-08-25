@@ -118,6 +118,8 @@ namespace uba
 			return false;
 		}
 
+		channel.StartListening();
+
 		m_listenTimeout.Create(EventResetType_Auto);
 
 		m_listenChannel.Append(channelName);
@@ -243,7 +245,8 @@ namespace uba
 			while (activeClient->IsConnected())
 			{
 				Sleep(500);
-				activeClient->SendKeepAlive();
+				if (!activeClient->SendKeepAlive())
+					break;
 			}
 			PostNewTitle(GetTitlePrefix(title).Appendf(L"Disconnected..."));
 
@@ -541,12 +544,14 @@ namespace uba
 		m_config.width = rect.right - rect.left;
 		m_config.height = rect.bottom - rect.top;
 		m_config.Save(m_logger);
+		m_settingsDirty = false;
 	}
 
 	void VisualizerWin::ChangeFontSize(int offset)
 	{
 		m_config.fontSize += offset;
 		m_config.fontSize = Max(m_config.fontSize, 10u);
+		m_settingsDirty = true;
 		UpdateDefaultFont();
 		Redraw(true);
 	}
@@ -1122,6 +1127,7 @@ namespace uba
 			{
 				bool* values = &m_config.showProgress;
 				values[m_buttonSelected] = !values[m_buttonSelected];
+				m_settingsDirty = true;
 
 				PaintContext* context = m_backend.CreateContext(m_clientWidth, m_clientHeight);
 				HitTestResult res;
@@ -1340,35 +1346,43 @@ namespace uba
 			}
 			case Popup_ShowProcessText:
 				m_config.ShowProcessText = !m_config.ShowProcessText;
+				m_settingsDirty = true;
 				Redraw(true);
 				break;
 			case Popup_ShowReadWriteColors:
 				m_config.ShowReadWriteColors = !m_config.ShowReadWriteColors;
+				m_settingsDirty = true;
 				DirtyBitmaps(false);
 				Redraw(true);
 				break;
 			case Popup_ScaleHorizontalWithScrollWheel:
 				m_config.ScaleHorizontalWithScrollWheel = !m_config.ScaleHorizontalWithScrollWheel;
+				m_settingsDirty = true;
 				break;
 			case Popup_ShowAllTraces:
 				m_config.ShowAllTraces = !m_config.ShowAllTraces;
+				m_settingsDirty = true;
 				break;
 			case Popup_SortActiveRemoteSessions:
 				m_config.SortActiveRemoteSessions = !m_config.SortActiveRemoteSessions;
+				m_settingsDirty = true;
 				Redraw(true);
 				break;
 			case Popup_AutoScaleHorizontal:
 				m_config.AutoScaleHorizontal = !m_config.AutoScaleHorizontal;
+				m_settingsDirty = true;
 				UpdateScrollbars(true);
 				Redraw(true);
 				break;
 			case Popup_LockTimelineToBottom:
 				m_config.LockTimelineToBottom = !m_config.LockTimelineToBottom;
+				m_settingsDirty = true;
 				Redraw(true);
 				break;
 			case Popup_DarkMode:
 			{
 				m_config.DarkMode = !m_config.DarkMode;
+				m_settingsDirty = true;
 				DirtyBitmaps(true);
 				UpdateTheme();
 				Redraw(true);
@@ -1376,6 +1390,7 @@ namespace uba
 			}
 			case Popup_AutoSaveSettings:
 				m_config.AutoSaveSettings = !m_config.AutoSaveSettings;
+				m_settingsDirty = true;
 				break;
 
 			case Popup_Replay:
@@ -1400,6 +1415,7 @@ namespace uba
 				break;
 
 			case Popup_OpenSettings:
+				SaveSettings();
 				ShellExecuteW(NULL, L"open", m_config.filename.c_str(), NULL, NULL, SW_SHOW);
 				break;
 
@@ -1470,6 +1486,8 @@ namespace uba
 
 			DestroyMenu(hMenu);
 			m_showPopup = false;
+			if (m_settingsDirty && m_config.AutoSaveSettings)
+				SaveSettings();
 			UnselectAndRedraw();
 			break;
 		}

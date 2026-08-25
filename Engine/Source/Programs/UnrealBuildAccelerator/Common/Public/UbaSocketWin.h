@@ -22,6 +22,8 @@ namespace uba
 		SOCKET_FUNCTION(Bind) \
 		SOCKET_FUNCTION(Listen) \
 		SOCKET_FUNCTION(SetKeepAlive) \
+		SOCKET_FUNCTION(SetUserTimeout) \
+		SOCKET_FUNCTION(GetLastError) \
 		SOCKET_FUNCTION(Poll) \
 		SOCKET_FUNCTION(Accept) \
 		SOCKET_FUNCTION(SetNoDelay) \
@@ -39,6 +41,9 @@ namespace uba
 		SOCKET_FUNCTION(GetCongestionAlgorithm) \
 		SOCKET_FUNCTION(GetRecvBuf) \
 		SOCKET_FUNCTION(GetSendBuf) \
+		SOCKET_FUNCTION(Poll2) \
+		SOCKET_FUNCTION(CreateWakeupSocket) \
+		SOCKET_FUNCTION(Wakeup) \
 
 	#define SOCKET_FUNCTION(func) decltype(impl::Socket##func)* g_socket##func##Func = impl::Socket##func;
 	SOCKET_FUNCTIONS
@@ -54,12 +59,17 @@ namespace uba
 	int SocketBind(Socket s, const sockaddr* addr, u32 addrSize) { return g_socketBindFunc(s, addr, addrSize); }
 	int SocketListen(Socket s) { return g_socketListenFunc(s); }
 	int SocketSetKeepAlive(Socket s, int keepAliveTime, int keepAliveTimeInterval) { return g_socketSetKeepAliveFunc(s, keepAliveTime, keepAliveTimeInterval); }
+	int SocketSetUserTimeout(Socket s, int timeoutMs) { return g_socketSetUserTimeoutFunc(s, timeoutMs); }
+	int SocketGetLastError() { return g_socketGetLastErrorFunc(); }
 	int SocketSetNoDelay(Socket s) { return g_socketSetNoDelayFunc(s); }
 	int SocketSetLinger(Socket s, int lingerSeconds) { return g_socketSetLingerFunc(s, lingerSeconds); }
 	int SocketSetTimeout(Socket s, int timeoutMs) { return g_socketSetTimeoutFunc(s, timeoutMs); }
 	int SocketSetRecvBuf(Socket s, int size) { return g_socketSetRecvBufFunc(s, size); }
 	int SocketSetSendBuf(Socket s, int size) { return g_socketSetSendBufFunc(s, size); }
 	int SocketPoll(Socket s, int events, int timeoutMs, int* outRevents) { return g_socketPollFunc(s, events, timeoutMs, outRevents); }
+	int SocketPoll2(Socket s, int events, int timeoutMs, Socket wakeupSocket, int* outRevents) { return g_socketPoll2Func(s, events, timeoutMs, wakeupSocket, outRevents); }
+	Socket SocketCreateWakeupSocket() { return g_socketCreateWakeupSocketFunc(); }
+	int SocketWakeup(Socket wakeupSocket) { return g_socketWakeupFunc(wakeupSocket); }
 	Socket SocketAccept(Socket s, sockaddr* outAddr, int addrLen) { return g_socketAcceptFunc(s, outAddr, addrLen); }
 	int SocketRecv(Socket s, void* data, int len) { return g_socketRecvFunc(s, data, len); }
 	int SocketRecv2(Socket s, RecvBuf* bufs, int bufCount) { return g_socketRecv2Func(s, bufs, bufCount); }
@@ -77,7 +87,7 @@ namespace uba
 	bool SocketInitWine(Logger& logger, HMODULE wineDll)
 	{
 		#define SOCKET_FUNCTION(func) \
-			auto func##Func = (decltype(Socket##func)*)GetProcAddress(wineDll, "Socket" #func); \
+			auto func##Func = (decltype(Socket##func)*)(void*)GetProcAddress(wineDll, "Socket" #func); \
 			if (!func##Func) return logger.Warning(TC("Socket" #func " is not exported from wine dll"));
 		SOCKET_FUNCTIONS
 		#undef SOCKET_FUNCTION

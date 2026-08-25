@@ -3,6 +3,8 @@
 #include "UbaApplication.h"
 #include "UbaBinaryParser.h"
 #include "UbaCacheClient.h"
+#include "UbaDirectoryTable.h"
+#include "UbaFile.h"
 #include "UbaCacheServer.h"
 #include "UbaClient.h"
 #include "UbaCompressedFileHeader.h"
@@ -290,6 +292,10 @@ namespace uba
 		AddExceptionHandler();
 		InitMemory();
 		SetMemoryWorkingSet(DefaultMemoryWorkingSet);
+
+		#if !PLATFORM_WINDOWS
+		SetupOrphanReaper();
+		#endif
 
 		u32 storageCapacityGb = DefaultCapacityGb;
 		StringBuffer<256> workDir;
@@ -676,25 +682,12 @@ namespace uba
 
 		auto parseArg = [&](const tchar* arg)
 		{
-			StringBuffer<1024> name;
-			StringBuffer<32*1024> value;
-
-			if (const tchar* equals = TStrchr(arg,'='))
-			{
-				name.Append(arg, equals - arg);
-				value.Append(equals+1);
-			}
-			else
-			{
-				name.Append(arg);
-			}
-
 			if (!application.empty())
 			{
 				if (!arguments.empty())
 					arguments += ' ';
 				TString argTemp;
-				bool hasSpace = TStrchr(arg, ' ');
+				bool hasSpace = TStrchr(arg, ' ') != 0;
 				if (hasSpace)
 				{
 					argTemp = arg;
@@ -713,6 +706,19 @@ namespace uba
 				if (hasSpace)
 					arguments += TC("\"");
 				return true;
+			}
+
+			StringBuffer<1024> name;
+			StringBuffer<32*1024> value;
+
+			if (const tchar* equals = TStrchr(arg,'='))
+			{
+				name.Append(arg, equals - arg);
+				value.Append(equals+1);
+			}
+			else
+			{
+				name.Append(arg);
 			}
 
 			if (commandType == CommandType_None)
@@ -995,7 +1001,7 @@ namespace uba
 				reader.Skip(sizeof(CompressedFileHeader));
 			else if (decompressInPlace)
 			{
-				logger.Info(TC("File %s has no uba header. Assumed not compressed (use -testCompress to ignore header check)"), fileToDecompress.c_str());
+				logger.Info(TC("File %s has no uba header. Assumed not compressed (use -testDecompress to ignore header check)"), fileToDecompress.c_str());
 				return true;
 			}
 
@@ -1249,7 +1255,7 @@ namespace uba
 						is64Bit = (magic == 0x20B);
 
 						if (fileSize > offset + 0x18 + 0x70 + 4)
-							isDotnet = *(u32*)(data + offset + 0x18 + 0x70);
+							isDotnet = (*(u32*)(data + offset + 0x18 + 0x70)) != 0;
 					}
 				}
 				logger.Info(TC("%s (Key: %s)"), application.c_str(), KeyToString(nameKey).data);
@@ -1378,14 +1384,17 @@ namespace uba
 
 			SessionServerCreateInfo info(storageServer, networkServer, logWriter);
 			info.useUniqueId = useUniqueId || useScheduler;
+			info.logToFile = logToFile;
 			info.traceEnabled = cacheCommand.empty() || writeCacheSummary;
 			info.detailedTrace = detailedTrace;
 			info.traceChildProcesses = traceChildProcesses;
 			info.launchVisualizer = launchVisualizer;
 			info.allowCustomAllocator = !disableCustomAllocator;
+			info.allowLazyCopyOnWrite = true;
 			//info.shouldWriteToDisk = shouldWriteToDisk;
 			info.rootDir = g_rootDir.data;
-			//info.traceName.Append(TCV("TESTTRACE"));
+			//info.traceName = TC("UbaCli.uba");
+			//info.traceOutputFile = TC("~/UbaCli.uba");
 			//info.storeIntermediateFilesCompressed = false;
 			info.readIntermediateFilesCompressed = true;
 			//info.treatTempDirAsEmpty = false;
@@ -1493,6 +1502,12 @@ namespace uba
 				if (!networkServer.StartListen(networkBackend, port, listenIp.data))
 					return false;
 			}
+			#if PLATFORM_LINUX
+			else
+			{
+				networkServer.StartListen(networkBackend, port, listenIp.data); // Still want to listen to be able to connect UbaVisualizer
+			}
+			#endif
 
 			CoordinatorWrapper coordinator;
 			auto cg = MakeGuard([&]() { coordinator.Destroy(); });
@@ -1584,6 +1599,61 @@ namespace uba
 				//RootPaths rootPaths;
 				//cacheClient->WriteToCache(rootPaths, 0, pinfo, nullptr, 1, nullptr, 0, nullptr, 0);
 			}
+
+			#if 0
+			{
+				MemoryBlock block(TC("ValidateDirTable"), 64*1024*1024);
+				DirectoryTable dirTable(block);
+				const u8* dirMem = sessionServer.GetDirectoryTableMemory();
+				DirTableSize dirSize = sessionServer.GetDirectoryTableSize(nullptr);
+				dirTable.Init(const_cast<u8*>(dirMem), 0, dirSize.main);
+				dirTable.ParseDirectoryTable({dirSize.main, 0});
+				StringBuffer<> wdNoSlash;
+				wdNoSlash.Append(workDir.data, workDir.count);
+				while (wdNoSlash.count > 1 && wdNoSlash.data[wdNoSlash.count - 1] == PathSeparator)
+					--wdNoSlash.count;
+				wdNoSlash.data[wdNoSlash.count] = 0;
+				StringView wd(wdNoSlash.data, wdNoSlash.count);
+
+				u32 mismatches = 0;
+				u32 checked = 0;
+				dirTable.TraverseFilesRecursiveNoLock(wd, [&](const DirectoryTable::EntryInformation& info, const StringBufferBase& path, DirTableOffset dirOffset)
+				{
+					(void)dirOffset;
+					if (IsDirectory(info.attributes))
+						return;
+					if (info.size == InvalidValue)
+						return; // file still open / not finalised — skip
+					if (!path.StartsWith(wd.data))
+						return; // outside the build root, ignore
+
+					FileInformation fi;
+					if (!GetFileInformation(fi, logger, StringView(path.data, path.count)))
+					{
+						logger.Warning(TC("[VALIDATE] dirtable has %s (size=%llu) but disk lstat failed"), path.data, info.size);
+						++mismatches;
+						return;
+					}
+					if (fi.size != info.size)
+					{
+						logger.Warning(TC("[VALIDATE] %s SIZE: dirtable=%llu disk=%llu"), path.data, info.size, fi.size);
+						++mismatches;
+					}
+					else if (fi.lastWriteTime != info.lastWrite && info.lastWrite != 0)
+					{
+						logger.Warning(TC("[VALIDATE] %s MTIME: dirtable=%llu disk=%llu (size matches=%llu)"), path.data, info.lastWrite, fi.lastWriteTime, info.size);
+						++mismatches;
+					}
+					++checked;
+				});
+
+				if (mismatches > 0)
+					logger.Warning(TC("[VALIDATE] %u of %u tracked files disagree with disk (mainTableBytes=%u)"), mismatches, checked + mismatches, dirSize.main);
+				else
+					logger.Info(TC("[VALIDATE] dirtable matches disk for %u tracked files (mainTableBytes=%u)"), checked, dirSize.main);
+			}
+			#endif
+			
 			return true;
 		};
 
@@ -1600,6 +1670,7 @@ namespace uba
 			pinfo.logFile = logFile.data;
 			pinfo.logLineUserData = &logger;
 			pinfo.rootsHandle = rootsHandle;
+			//pinfo.trackInputs = true;
 			if (enableStdOut)
 				pinfo.logLineFunc = [](void* userData, const tchar* line, u32 length, LogEntryType type) { ((Logger*)userData)->Log(type, line, length); };
 			logger.Info(TC("Running %s %s"), app.c_str(), arg.c_str());
@@ -1783,10 +1854,12 @@ namespace uba
 			sdkbin.Append(TCV(";C:\\Program Files (x86)\\Windows Kits\\10\\bin\\10.0.22621.0\\x64"));
 			if (sdkbin.count)
 			{
-				StringBuffer<4096> temp;
-				temp.count = GetEnvironmentVariableW(TC("PATH"), temp.data, temp.capacity);
-				temp.Append(sdkbin);
-				SetEnvironmentVariableW(TC("PATH"), temp.data);
+				u32 currentSize = GetEnvironmentVariableW(TC("PATH"), nullptr, 0);
+				TString str;
+				str.resize(currentSize);
+				str.resize(GetEnvironmentVariableW(TC("PATH"), str.data(), currentSize));
+				str += sdkbin.data;
+				SetEnvironmentVariableW(TC("PATH"), str.data());
 			}
 		}
 #endif

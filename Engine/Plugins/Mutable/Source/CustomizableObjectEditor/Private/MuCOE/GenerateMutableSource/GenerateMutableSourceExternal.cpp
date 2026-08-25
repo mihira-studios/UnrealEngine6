@@ -43,7 +43,8 @@ UE::Mutable::Private::Ptr<UE::Mutable::Private::NodeExternal> GenerateMutableSou
 
 	// TODO: limit to external mesh operations.
 	Key.Options.CurrentLOD = Node->IsAffectedByLOD() ? GenerationContext.CurrentLOD : 0;
-	
+	Key.Options.MeshOptions.LODOffset = Node->IsAffectedByLOD() ? GenerationContext.FromLOD - GenerationContext.CurrentLOD : 0;
+
 	if (const FGeneratedSourceExternalData* Generated = GenerationContext.GeneratedSourceExternals.Find(Key))
 	{
 		return Generated->Node;

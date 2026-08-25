@@ -2,6 +2,7 @@
 
 #include <StylusInputUtils.h>
 #include <Modules/ModuleManager.h>
+#include <Null/NullPlatformApplicationMisc.h>
 
 #include "WintabAPI.h"
 #include "WintabInterface.h"
@@ -20,6 +21,12 @@ namespace UE::StylusInput::Wintab
 
 	void FStylusInputWintabModule::StartupModule()
 	{
+		if (FNullPlatformApplicationMisc::IsUsingNullApplication())
+		{
+			UE_LOGF(Private::LogStylusInput, Log, "Null Application (headless) detected; Wintab interface will not be initialized.");
+			return;
+		}
+		
 		if (FWintabAPI::DriverIsAvailable())
 		{
 			RegisteredInterface = FWintabInterface::Create();
@@ -34,7 +41,7 @@ namespace UE::StylusInput::Wintab
 		}
 		else
 		{
-			UE_LOGF(Private::LogStylusInput, Log, "Wintab driver is not available; Wintab interface will be not be initialized.");
+			UE_LOGF(Private::LogStylusInput, Log, "Wintab driver is not available; Wintab interface will not be initialized.");
 		}
 	}
 

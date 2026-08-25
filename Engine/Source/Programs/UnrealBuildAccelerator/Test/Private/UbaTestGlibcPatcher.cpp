@@ -1,33 +1,18 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 //
-// UbaTestGlibcPatcher.cpp — Phase 1.A unit test for the glibc-static
-// detection + patching path (IsGlibcStaticBinary / PatchGlibcStaticBinary
-// / RequiresPatching dispatcher).
-//
-// Strategy: build a tiny synthetic ELF in memory containing
-//   - an ELF64 header,
-//   - one PT_LOAD covering the .text we synthesize,
-//   - a minimal section header table that exposes a SHT_SYMTAB pointing at
-//     symbol entries for the 9 MVP libc wrappers (and a strtab),
-//   - 7-byte stub bodies for each symbol (`mov rax, imm32 ; ret`).
-//
-// The fixture lives entirely in memory; we write it to a temp file inside
-// `testRootDir` so the patcher (which uses FileAccessor) can read it.
-//
-// We intentionally do not exercise the full e_entry-rewrite + PT_LOAD
-// inject flow against the synthetic ELF — the synthetic ELF doesn't have a
-// real entry point, and the patcher relies on the stub blob having sentinels
-// for the e_entry rewrite. The full PatchGlibcStaticBinary flow is exercised
-// only when the stub blob is present at the conventional path
-// (Engine/Binaries/Linux/UnrealBuildAccelerator/UbaStaticStub.bin).
-// When the stub blob is missing, we still verify detection (IsGlibcStaticBinary
-// and RequiresPatching) — that's a meaningful test even without the blob.
+// Unit test for glibc-static detection + patching path. Builds a synthetic ELF in memory
+// (ELF64 header + one PT_LOAD + SHT_SYMTAB exposing the 9 MVP libc wrappers + 7-byte stub
+// bodies). Fixture is written to testRootDir so the patcher's FileAccessor can read it.
+// The full PatchGlibcStaticBinary flow runs only when the stub blob is present at
+// Engine/Binaries/Linux/UnrealBuildAccelerator/UbaStaticStub.bin; otherwise detection-only.
 
+#include "UbaTest.h"
 #include "UbaFileAccessor.h"
 #include "UbaPlatform.h"
 #include "UbaStaticPatcher.h"
 #include "UbaStringBuffer.h"
-#include "UbaTest.h"
+
+UBA_DEFINE_TEST_GROUP(GlibcPatcher, 120)
 
 #include <stdint.h>
 #include <string.h>
@@ -38,17 +23,8 @@ namespace uba
 
 	namespace
 	{
-		// Minimal x86-64 ELF64 builder. Layout (file order):
-		//   [Ehdr 64]
-		//   [Phdr 56]                    PT_LOAD covering the synthetic .text
-		//   [.text bytes]                9 wrapper bodies, 8 bytes each
-		//   [.shstrtab bytes]
-		//   [.strtab bytes]
-		//   [.symtab Sym entries]        10 entries (1 null + 9 hooks)
-		//   [Shdrs (5 * 64)]             null, .text, .shstrtab, .symtab, .strtab
-		//
-		// Virtual address of .text is 0x400000; PT_LOAD vaddr = file offset
-		// of .text translated into VA so VaddrToFileOffset() can resolve.
+		// Minimal x86-64 ELF64 builder. File order: Ehdr(64), Phdr(56), .text, .shstrtab, .strtab,
+		// .symtab (10 entries: null + 9 hooks), Shdrs(5*64). .text VA = 0x400000.
 		struct SynthLayout
 		{
 			Vector<u8> bytes;
@@ -59,8 +35,7 @@ namespace uba
 		// 7-byte body: 48 c7 c0 ii ii ii ii  (mov rax, imm32) + 1-byte c3 (ret).
 		constexpr u32 kWrapperBodySize = 8;
 
-		// MVP libc names the patcher hooks (must match kGlibcAliasTable in
-		// UbaStaticPatcher.cpp — first alias of each row).
+		// MVP libc names the patcher hooks (must match first alias of each row in kGlibcAliasTable).
 		struct LibcSym { const char* name; u32 immValue; };
 		constexpr LibcSym kSyms[] = {
 			{ "__libc_open",  0xA0 },
@@ -278,7 +253,7 @@ namespace uba
 
 #endif // PLATFORM_LINUX
 
-	bool TestGlibcPatcher(LoggerWithWriter& logger, const StringBufferBase& testRootDir)
+	UBA_TEST(GlibcPatcher, Basic)
 	{
 #if !PLATFORM_LINUX
 		(void)logger; (void)testRootDir;
@@ -294,20 +269,20 @@ namespace uba
 		CHECK_TRUEF(WriteFile(logger, elfPath.data, layout.bytes), TC("Failed to write synthetic ELF to %s"), elfPath.data);
 
 		// 1. IsGlibcStaticBinary should accept it (≥5 of 9 MVP symbols hit).
-		CHECK_TRUEF(IsGlibcStaticBinary(logger, elfPath.data), TC("IsGlibcStaticBinary rejected synthetic glibc-static ELF"));
+		const u8* elfData = layout.bytes.data();
+		const u32  elfSize = (u32)layout.bytes.size();
+		CHECK_TRUEF(IsGlibcStaticBinary(logger, elfPath, elfData, elfSize), TC("IsGlibcStaticBinary rejected synthetic glibc-static ELF"));
 
 		// 2. IsGoStaticBinary should NOT accept it (no Syscall6 symbol).
-		CHECK_TRUEF(!IsGoStaticBinary(logger, elfPath.data), TC("IsGoStaticBinary erroneously accepted synthetic glibc-static ELF"));
+		CHECK_TRUEF(!IsGoStaticBinary(logger, elfPath, elfData, elfSize), TC("IsGoStaticBinary erroneously accepted synthetic glibc-static ELF"));
 
-		// 3. RequiresPatching dispatches to either; should accept.
-		CHECK_TRUEF(RequiresPatching(logger, elfPath.data), TC("RequiresPatching rejected synthetic glibc-static ELF"));
+		// 3. BinaryRequiresPatching dispatches to either; should accept.
+		CHECK_TRUEF(BinaryRequiresPatching(logger, elfPath, elfData, elfSize), TC("BinaryRequiresPatching rejected synthetic glibc-static ELF"));
 
 		// 4. Stripped variant: re-build the ELF without a symtab — must be rejected.
 		{
 			Vector<u8> stripped = layout.bytes;
-			// Trim down to only EHDR + PHDR + .text. Easy: truncate the file
-			// at textFileOff + textSize and zero shoff/shnum/shstrndx in the
-			// EHDR.
+			// Truncate at textFileOff + textSize and zero shoff/shnum/shstrndx in the EHDR.
 			u64 textEnd = layout.textFileOff;
 			// recover textSize from the phdr we wrote:
 			u64 textSize = 0;
@@ -321,20 +296,12 @@ namespace uba
 			StringBuffer<512> strippedPath;
 			strippedPath.Append(testRootDir).EnsureEndsWithSlash().Append(TCV("UbaTestGlibcStaticStripped.elf"));
 			CHECK_TRUEF(WriteFile(logger, strippedPath.data, stripped), TC("Failed to write stripped synthetic ELF"));
-			CHECK_TRUEF(!IsGlibcStaticBinary(logger, strippedPath.data), TC("IsGlibcStaticBinary should reject stripped (no symtab) ELFs (musl-static case)"));
+			CHECK_TRUEF(!IsGlibcStaticBinary(logger, strippedPath, stripped.data(), (u32)stripped.size()), TC("IsGlibcStaticBinary should reject stripped (no symtab) ELFs (musl-static case)"));
 		}
 
-		// 5. End-to-end patch step. Requires the stub blob — the .bin lives
-		//    at Engine/Binaries/Linux/UnrealBuildAccelerator/UbaStaticStub.bin
-		//    relative to the engine root. We try that conventional path
-		//    first; if missing, skip the patching test (still useful — the
-		//    detection tests above already passed). Note: PatchGlibcStaticBinary
-		//    requires a real blob with sentinels + a stamped GlibcHandlerTable.
+		// 5. End-to-end patch step. Requires the stub blob with sentinels + stamped GlibcHandlerTable.
 		StringBuffer<512> stubPath;
 		stubPath.Append(testRootDir);
-		// Walk up from testRootDir to find a checkout root containing
-		// Engine/. testRootDir is typically ~/UbaTest.
-		// Simplest: try a few likely locations for the stub blob.
 		const tchar* candidates[] = {
 			TC("/mnt/d/devel/fn/Engine/Binaries/Linux/UnrealBuildAccelerator/UbaStaticStub.bin"),
 			TC("/d/devel/fn/Engine/Binaries/Linux/UnrealBuildAccelerator/UbaStaticStub.bin"),
@@ -356,14 +323,14 @@ namespace uba
 
 		StringBuffer<512> outPath;
 		outPath.Append(testRootDir).EnsureEndsWithSlash().Append(TCV("UbaTestGlibcStaticOutput.elf"));
-		CHECK_TRUEF(PatchGlibcStaticBinary(logger, elfPath.data, outPath.data, foundStub),
+		// foundStub is a const tchar* literal; wrap into a StringView with TStrlen.
+		StringView stubView(foundStub, (u32)TStrlen(foundStub));
+		CHECK_TRUEF(PatchGlibcStaticBinary(logger, elfPath, elfData, elfSize, outPath, stubView),
 			TC("PatchGlibcStaticBinary failed against synthetic ELF"));
 
 		// Read the output and check that each MVP symbol's first byte is 0xE9 (JMP rel32).
 		Vector<u8> patched;
 		CHECK_TRUEF(ReadFileBytes(logger, outPath.data, patched), TC("Failed to read patched ELF"));
-		// The patcher only modifies the in-place body bytes; .text file
-		// offset is unchanged from the input layout.
 		u32 jmpHits = 0;
 		for (u32 i = 0; i < kSymCount; ++i)
 		{
@@ -376,15 +343,16 @@ namespace uba
 
 		logger.Info(TC("  TestGlibcPatcher: detection ok, %u/%u JMPs stamped"), jmpHits, kSymCount);
 
-		// 6. Optional: if the AOSP qemu-system-x86_64 binary is sitting on
-		//    this dev box, sanity-check the detector against a real
-		//    glibc-static target. Non-fatal when missing — the test fixture
-		//    above is the canonical assertion.
-		const tchar* qemuPath = TC("/home/honk/git/android/prebuilts/android-emulator/trusty-x86_64/bin/qemu-system-x86_64");
-		if (FileExists(logger, qemuPath))
+		// 6. Optional sanity-check against the AOSP qemu-system-x86_64 binary if present on the dev box.
+		StringView qemuView = TCV("/home/honk/git/android/prebuilts/android-emulator/trusty-x86_64/bin/qemu-system-x86_64");
+		if (FileExists(logger, qemuView.data))
 		{
-			CHECK_TRUEF(IsGlibcStaticBinary(logger, qemuPath), TC("IsGlibcStaticBinary should accept real qemu-system-x86_64"));
-			CHECK_TRUEF(!IsGoStaticBinary(logger, qemuPath), TC("IsGoStaticBinary should reject qemu-system-x86_64 (no Syscall6 symbol)"));
+			Vector<u8> qemuBytes;
+			CHECK_TRUEF(ReadFileBytes(logger, qemuView.data, qemuBytes), TC("Failed to read qemu binary"));
+			const u8* qd = qemuBytes.data();
+			const u32 qs = (u32)qemuBytes.size();
+			CHECK_TRUEF(IsGlibcStaticBinary(logger, qemuView, qd, qs), TC("IsGlibcStaticBinary should accept real qemu-system-x86_64"));
+			CHECK_TRUEF(!IsGoStaticBinary(logger, qemuView, qd, qs), TC("IsGoStaticBinary should reject qemu-system-x86_64 (no Syscall6 symbol)"));
 			logger.Info(TC("  TestGlibcPatcher: qemu-system-x86_64 detection ok"));
 		}
 		return true;

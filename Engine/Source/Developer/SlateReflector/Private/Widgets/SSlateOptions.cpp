@@ -106,7 +106,7 @@ void SSlateOptions::Construct( const FArguments& InArgs )
 		static void FillPaintSubmenu(FMenuBuilder& MenuBuilder)
 		{
 			FSlateIcon Icon(FWidgetReflectorStyle::GetStyleSetName(), "Icon.Empty");
-			AddMenuEntry(MenuBuilder, Icon, LOCTEXT("Paint_OnlyGameWindow", "Only Game Window"), TEXT("SlateDebugger.Paint.OnlyGameWindow"));
+			AddMenuEntry(MenuBuilder, Icon, LOCTEXT("Paint_OnlyProjectContent", "Only Project Content"), TEXT("SlateDebugger.Paint.OnlyProjectContent"));
 			AddMenuEntry(MenuBuilder, Icon, LOCTEXT("Paint_OnlyInvalidationRoot", "Only Invalidation Root"), TEXT("SlateDebugger.Paint.OnlyInvalidationRoot"));
 			AddMenuEntry(MenuBuilder, Icon, LOCTEXT("Paint_ToggleWidgetNameList", "Toggle Widget Name List"), TEXT("SlateDebugger.Paint.EnableWidgetNameList"));
 			AddMenuEntry(MenuBuilder, Icon, LOCTEXT("Paint_Draw Border", "Draw Border"), TEXT("SlateDebugger.Paint.DrawBorder"));
@@ -115,7 +115,7 @@ void SSlateOptions::Construct( const FArguments& InArgs )
 		static void FillPrepassSubmenu(FMenuBuilder& MenuBuilder)
 		{
 			FSlateIcon Icon(FWidgetReflectorStyle::GetStyleSetName(), "Icon.Empty");
-			AddMenuEntry(MenuBuilder, Icon, LOCTEXT("Prepass_OnlyGameWindow", "Only Game Window"), TEXT("SlateDebugger.Prepass.OnlyGameWindow"));
+			AddMenuEntry(MenuBuilder, Icon, LOCTEXT("Prepass_OnlyProjectContent", "Only Project Content"), TEXT("SlateDebugger.Prepass.OnlyProjectContent"));
 			AddMenuEntry(MenuBuilder, Icon, LOCTEXT("Prepass_OnlyInvalidationRoot", "Only Invalidation Root"), TEXT("SlateDebugger.Prepass.OnlyInvalidationRoot"));
 			AddMenuEntry(MenuBuilder, Icon, LOCTEXT("Prepass_ToggleWidgetNameList", "Toggle Widget Name List"), TEXT("SlateDebugger.Prepass.EnableWidgetNameList"));
 			AddMenuEntry(MenuBuilder, Icon, LOCTEXT("Prepass_Draw Border", "Draw Border"), TEXT("SlateDebugger.Prepass.DrawBorder"));

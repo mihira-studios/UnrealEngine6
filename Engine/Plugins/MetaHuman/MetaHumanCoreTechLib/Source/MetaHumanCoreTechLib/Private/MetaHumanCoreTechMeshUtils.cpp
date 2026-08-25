@@ -66,10 +66,22 @@ namespace UE::MetaHuman
 	
 	TArray<FVector3f> GetJointWorldTranslations(const TSharedPtr<IDNAReader>& InDNAReader)
 	{
-		TITAN_NAMESPACE::BodyGeometry<float> BodyGeometry;
-		BodyGeometry.Init(InDNAReader->Unwrap());
 		TArray<FVector3f> JointTranslations; 
 		JointTranslations.SetNumUninitialized(InDNAReader->GetJointCount());
+
+		const int32 NumMeshes = InDNAReader->GetMeshCount();
+		const int32 NumLODs = InDNAReader->GetLODCount();
+		if (NumMeshes == 0)
+		{
+			UE_LOGF(LogMetaHumanCoreTechLib, Warning, "GetJointWorldTranslations: DNA reader has no meshes, returning empty joint translations");
+			return {};
+		}
+		if (NumLODs != NumMeshes)
+		{
+			UE_LOGF(LogMetaHumanCoreTechLib, Warning, "GetJointWorldTranslations: DNA reader LOD count (%d) does not match mesh count (%d), returning empty joint translations", NumLODs, NumMeshes);
+			return {};
+		}
+
 		TITAN_NAMESPACE::BodyGeometry<float> Geometry;
 		Geometry.Init(InDNAReader->Unwrap());
 		for (uint16 ji = 0; ji < InDNAReader->GetJointCount(); ++ji)

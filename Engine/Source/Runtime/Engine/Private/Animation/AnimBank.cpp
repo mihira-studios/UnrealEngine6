@@ -1329,7 +1329,7 @@ void FAnimBankRenderData::Patch(FAnimBankTrackPool::FPatch&& Patch)
 		}
 	}
 	Tracks.Patch<FAnimBankTrackPackedData>(MoveTemp(Patch),
-		[&](FAnimBankTrackPackedData& Dst, const FAnimBankTrackPackedData& Src, bool bWasActive)
+		[&](FAnimBankTrackPackedData& Dst, const FAnimBankTrackPackedData& Src, bool bWasActive, int32 Index)
 	{
 		Dst = Src;
 	});

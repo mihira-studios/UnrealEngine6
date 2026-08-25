@@ -3,13 +3,14 @@
 #include "Framework/Notifications/NotificationManager.h"
 #include "Misc/ScopeLock.h"
 #include "Framework/Application/SlateApplication.h"
+#include "HAL/PlatformApplicationMisc.h"
 #include "Widgets/Notifications/SNotificationList.h"
 
 #define LOCTEXT_NAMESPACE "SlateNotifications"
 
 namespace NotificationManagerConstants
 {
-	// Offsets from the bottom-left corner of the work area
+	// Offsets from the bottom-right corner of the anchor area (work area, or parent window when parented)
 	const FVector2D NotificationOffset( 15.0f, 20.0f );
 }
 
@@ -46,9 +47,16 @@ void FSlateNotificationManager::FRegionalNotificationList::Arrange()
 	static const float StausBarHeight = FAppStyle::Get().GetFloat("StatusBar.Height", nullptr, 0.0f);
 
 	const FVector2D ScaledOffset = NotificationManagerConstants::NotificationOffset;
+
+	// When notifications must be parented (pure Wayland), anchor to the parent window's client rect
+	// instead of the monitor work area. Other platforms keep the work-area anchor.
+	TSharedPtr<SWindow> PinnedAnchorWindow = AnchorWindow.Pin();
+	const bool bAnchorToParent = FPlatformApplicationMisc::RequiresParentedNotifications() && PinnedAnchorWindow.IsValid();
+	const FSlateRect AnchorRect = bAnchorToParent ? PinnedAnchorWindow->GetClientRectInScreen() : Region;
+
 	FVector2D AnchorPoint(
-		Region.Right - ScaledOffset.X,
-		Region.Bottom - (ScaledOffset.Y + StausBarHeight));
+		AnchorRect.Right - ScaledOffset.X,
+		AnchorRect.Bottom - (ScaledOffset.Y + StausBarHeight));
 
 	for (int32 ListIndex = Notifications.Num() - 1; ListIndex >= 0; --ListIndex)
 	{
@@ -64,11 +72,11 @@ void FSlateNotificationManager::FRegionalNotificationList::Arrange()
 			PinnedWindow->SlatePrepass(FSlateApplicationBase::Get().GetApplicationScale() * PinnedWindow->GetDPIScaleFactor());
 #endif // PLATFORM_MAC
 			const FVector2D DesiredSize = PinnedWindow->GetDesiredSize();
-			
+
 			const FVector2D NewPosition(AnchorPoint.X - DesiredSize.X, AnchorPoint.Y - DesiredSize.Y - StackOffset);
-			
-			// Check if the point is inside the screen to prevent triggering change screen event
-			if (Region.ContainsPoint(NewPosition))
+
+			// Check if the point is inside the anchor area to prevent triggering change screen event
+			if (AnchorRect.ContainsPoint(NewPosition))
 			{
 				if( NewPosition != PinnedWindow->GetPositionInScreen() && DesiredSize != PinnedWindow->GetSizeInScreen())
 				{
@@ -176,7 +184,12 @@ TSharedRef<SNotificationList> FSlateNotificationManager::CreateStackForArea(cons
 	// Prevent tying a notification to a window that is minimized because a minimized window isn't painted
 	// and therefore the notification wouldn't be either.
 
-	if (Window.IsValid() && Window->IsVisible() && !Window->IsWindowMinimized())
+	// Also guard against a parent window whose native OS handle has been destroyed (e.g. during a
+	// project switch). AddWindowAsNativeChild skips MakeWindow when GetOSWindowHandle() is null,
+	// leaving the notification SWindow without a NativeWindow and causing an ensure in ShowWindow().
+	const bool bParentedToWindow = Window.IsValid() && Window->IsVisible() && !Window->IsWindowMinimized()
+		&& Window->GetNativeWindow().IsValid() && Window->GetNativeWindow()->GetOSWindowHandle();
+	if (bParentedToWindow)
 	{
 		FSlateApplication::Get().AddWindowAsNativeChild(NotificationWindow, Window.ToSharedRef(), bShowNotificationImmediately);
 	}
@@ -193,10 +206,18 @@ TSharedRef<SNotificationList> FSlateNotificationManager::CreateStackForArea(cons
 		}
 	}
 
+	// When notifications must be parented (pure Wayland), group lists by anchor window rather than
+	// work-area rectangle, so toasts sharing a parent stack together. Only when actually parented --
+	// a minimized/hidden parent falls back to a top-level window and must anchor to the work area.
+	const bool bGroupByAnchorWindow = FPlatformApplicationMisc::RequiresParentedNotifications() && bParentedToWindow;
+
 	bool bFound = false;
 	for (FRegionalNotificationList& List : RegionalLists)
 	{
-		if (FSlateRect::IsRectangleContained(List.Region, InRectangle))
+		const bool bMatches = bGroupByAnchorWindow
+			? (List.AnchorWindow.Pin() == Window)
+			: FSlateRect::IsRectangleContained(List.Region, InRectangle);
+		if (bMatches)
 		{
 			List.Notifications.Add(NotificationList);
 			bFound = true;
@@ -207,6 +228,10 @@ TSharedRef<SNotificationList> FSlateNotificationManager::CreateStackForArea(cons
 	{
 		FRegionalNotificationList NewList(FSlateApplication::Get().GetWorkArea(InRectangle));
 		NewList.Notifications.Add(NotificationList);
+		if (bGroupByAnchorWindow)
+		{
+			NewList.AnchorWindow = Window;
+		}
 		RegionalLists.Add(NewList);
 	}
 
@@ -223,22 +248,35 @@ TSharedPtr<SNotificationItem> FSlateNotificationManager::AddNotification(const F
 	// Early calls of this function can happen before Slate is initialized.
 	if( FSlateApplication::IsInitialized() )
 	{
-		FSlateRect PreferredWorkArea;
+		// Parent to ForWindow, else the root window. When notifications must be parented (pure Wayland)
+		// with neither set, fall back to the active top-level window; if still none, ParentWindow stays
+		// invalid and the notification is created top-level as before.
+		TSharedPtr<SWindow> ParentWindow;
 		if (Info.ForWindow.IsValid())
 		{
-			PreferredWorkArea = FSlateApplication::Get().GetWorkArea(Info.ForWindow->GetRectInScreen());
+			ParentWindow = Info.ForWindow;
 		}
 		else if (RootWindowPtr.IsValid())
 		{
-			// Retrieve the main editor window to display the notification in, otherwise use the preferred work area
-			PreferredWorkArea = FSlateApplication::Get().GetWorkArea(RootWindowPtr.Pin()->GetRectInScreen());
+			ParentWindow = RootWindowPtr.Pin();
+		}
+		else if (FPlatformApplicationMisc::RequiresParentedNotifications())
+		{
+			ParentWindow = FSlateApplication::Get().GetActiveTopLevelRegularWindow();
+		}
+
+		FSlateRect PreferredWorkArea;
+		if (ParentWindow.IsValid())
+		{
+			// Retrieve the parent window to display the notification in, otherwise use the preferred work area
+			PreferredWorkArea = FSlateApplication::Get().GetWorkArea(ParentWindow->GetRectInScreen());
 		}
 		else
 		{
 			PreferredWorkArea = FSlateApplication::Get().GetPreferredWorkArea();
 		}
 
-		TSharedRef<SNotificationList> List = CreateStackForArea(PreferredWorkArea, Info.ForWindow.IsValid() ? Info.ForWindow : RootWindowPtr.Pin());
+		TSharedRef<SNotificationList> List = CreateStackForArea(PreferredWorkArea, ParentWindow);
 
 		return List->AddNotification(Info);
 	}

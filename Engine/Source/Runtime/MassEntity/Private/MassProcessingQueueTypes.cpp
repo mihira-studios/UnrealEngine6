@@ -126,16 +126,14 @@ namespace UE::Mass
 	FQueuedProcessor::FQueuedProcessor(TNotNull<UMassProcessor*> InProcessor)
 		: Processor(InProcessor)
 	{
-		bAggregateRequirements = UE::Mass::Tweakables::bForceInlineProcessorExecution
-			|| Processor->bAggregateRequirements
-			|| (Processor->OwnedQueries.Num() > 1);
+		bAggregateRequirements = Processor->bAggregateRequirements;
 		QueryCount = Processor->OwnedQueries.Num();
 
 		for (const FElementBitSet& Composition : Processor->GetProcessorEntityCreationRequirements().GetCompositions())
 		{
 			DataAccess.IndirectWritesElements += Composition;
 		}
-		
+
 		DataAccess.WritesSubsystems = Processor->GetProcessorRequirements().GetRequiredMutableSubsystems();
 		DataAccess.ReadsSubsystems = Processor->GetProcessorRequirements().GetRequiredConstSubsystems() + DataAccess.WritesSubsystems;
 
@@ -149,7 +147,7 @@ namespace UE::Mass
 			QueryInfos[QueryIndex].DataAccess.IndirectReadsElements = Processor->OwnedQueries[QueryIndex]->GetIndirectReadOnlyFragments() + QueryInfos[QueryIndex].DataAccess.IndirectWritesElements;
 			QueryInfos[QueryIndex].DataAccess.WritesSubsystems = Processor->OwnedQueries[QueryIndex]->GetRequiredMutableSubsystems();
 			QueryInfos[QueryIndex].DataAccess.ReadsSubsystems = Processor->OwnedQueries[QueryIndex]->GetRequiredConstSubsystems() + QueryInfos[QueryIndex].DataAccess.WritesSubsystems;
-			
+
 			if (bAggregateRequirements)
 			{
 				DataAccess.Add(QueryInfos[QueryIndex].DataAccess);
@@ -330,92 +328,19 @@ namespace UE::Mass
 			return;
 		}
 
-		// note: We don't test direct vs direct fragment access because those can only collide within a single chunk.
-		//       See InitChunkWriteContention.
-	}
-
-	void FQueuedProcessor::InitForceInlineContention(FContentionMatrix& ContentionMatrix, FQueuedProcessor& Other)
-	{
-		// Force-inline mode collapses every conflict that the per-query/per-chunk init methods would
-		// have caught into a single processor-level mutual contention. bAggregateRequirements is
-		// forced true in this mode so this->DataAccess and Other.DataAccess cover every owned query's
-		// direct + indirect fragment and subsystem access.
-		if (Processor == Other.Processor)
+		// direct vs direct fragment access is promoted to global contention if we're executing in-line
+		if (UE::Mass::Tweakables::bForceInlineProcessorExecution)
 		{
-			return;
-		}
-
-		// Subsystem conflicts (aggregated)
-		if (DataAccess.SubsystemsCollide(Other.DataAccess))
-		{
-			ContentionMatrix.SetMutual(ContentionIndex, Other.ContentionIndex);
-			return;
-		}
-
-		// Direct + indirect fragment conflicts (aggregated, both directions)
-		if (DataAccess.CollidesWithDirect(Other.DataAccess) || DataAccess.CollidesWithIndirect(Other.DataAccess))
-		{
-			ContentionMatrix.SetMutual(ContentionIndex, Other.ContentionIndex);
-			return;
-		}
-
-		// Processor-level entity creation: both create overlapping compositions
-		if (Processor->GetProcessorEntityCreationRequirements().HasAny(Other.Processor->GetProcessorEntityCreationRequirements()))
-		{
-			ContentionMatrix.SetMutual(ContentionIndex, Other.ContentionIndex);
-			return;
-		}
-
-		// Per-query: another's creation may produce entities one of our queries would find,
-		// and vice versa; or two queries may declare overlapping creation compositions.
-		for (FMassEntityQuery* MyQuery : Processor->OwnedQueries)
-		{
-			// Other processor's creation matches one of our queries' archetype requirements
-			for (const FMassElementBitSet& Composition : Other.Processor->GetProcessorEntityCreationRequirements().GetCompositions())
+			if (DataA.DirectWritesElements.HasAny(DataB.DirectReadsElements)
+				|| DataB.DirectWritesElements.HasAny(DataA.DirectReadsElements))
 			{
-				if (MyQuery->DoesArchetypeMatchRequirements(Composition))
-				{
-					ContentionMatrix.SetMutual(ContentionIndex, Other.ContentionIndex);
-					return;
-				}
-			}
-
-			if (Other.Processor->GetProcessorEntityCreationRequirements().HasAny(MyQuery->GetEntityCreationRequirements()))
-			{
-				ContentionMatrix.SetMutual(ContentionIndex, Other.ContentionIndex);
+				ContentionMatrix.SetMutual(QueryInfos[MyQueryIndex].ChunkGlobalContentionIndex, Other.QueryInfos[OtherQueryIndex].ChunkGlobalContentionIndex);
 				return;
 			}
-
-			for (FMassEntityQuery* OtherQuery : Other.Processor->OwnedQueries)
-			{
-				// OtherQuery creates entities MyQuery would find
-				for (const FMassElementBitSet& Composition : OtherQuery->GetEntityCreationRequirements().GetCompositions())
-				{
-					if (MyQuery->DoesArchetypeMatchRequirements(Composition))
-					{
-						ContentionMatrix.SetMutual(ContentionIndex, Other.ContentionIndex);
-						return;
-					}
-				}
-
-				// MyQuery creates entities OtherQuery would find
-				for (const FMassElementBitSet& Composition : MyQuery->GetEntityCreationRequirements().GetCompositions())
-				{
-					if (OtherQuery->DoesArchetypeMatchRequirements(Composition))
-					{
-						ContentionMatrix.SetMutual(ContentionIndex, Other.ContentionIndex);
-						return;
-					}
-				}
-
-				// Both queries declare overlapping creation compositions
-				if (MyQuery->GetEntityCreationRequirements().HasAny(OtherQuery->GetEntityCreationRequirements()))
-				{
-					ContentionMatrix.SetMutual(ContentionIndex, Other.ContentionIndex);
-					return;
-				}
-			}
 		}
+
+		// note: We don't otherwise test direct vs direct fragment access because those can only collide within a single chunk.
+		//       See InitChunkWriteContention.
 	}
 
 	void FQueuedProcessor::InitChunkWriteContention(FContentionMatrix& ContentionMatrix, int32 MyQueryIndex, FQueuedProcessor& Other, int32 OtherQueryIndex)
@@ -659,21 +584,55 @@ namespace UE::Mass
 
 		if (UE::Mass::Tweakables::bForceInlineProcessorExecution)
 		{
-			// Force-inline mode: every cross-processor conflict was elevated to processor-level
-			// contention by InitForceInlineContention, so query/chunk contention is unused.
-			// Skip the query-level contention dance entirely and execute chunks directly.
 			ProcessorExecutionContext.SetPreQueryCallback([this](const FMassEntityQuery* SourceQuery)
 				{
 					RunningProcessor->SetCurrentQuery(SourceQuery);
+					WaitForQueryResources();
 				});
 
-			ProcessorExecutionContext.SetPostQueryCallback([](const FMassEntityQuery* /*SourceQuery*/)
+			ProcessorExecutionContext.SetPostQueryCallback([this](const FMassEntityQuery* SourceQuery)
 				{
+					RunningProcessor->SetCurrentQuery(SourceQuery);
+					ProcessChunks();
 				});
 
 			ProcessorExecutionContext.SetChunkQueueFunc([this](FMassChunkProcessingQueueParams&& Params)
 				{
-					ExecuteChunkInline(MoveTemp(Params));
+					if (Params.bParallelExecution)
+					{
+						UE::Tasks::FTask WorkerTask = UE::Tasks::Launch(TEXT("Mass Force-Inline Parallel Chunk"),
+							[this, LocalParams = MoveTemp(Params)]() mutable
+							{
+								static const FMassQueryRequirementIndicesMapping EmptyMapping;
+								FMassExecutionContext& SourceContext = *LocalParams.SourceContext;
+
+								TSharedPtr<FMassCommandBuffer> ChunkCommandBuffer = OwningQueue.GetOrCreateCommandBuffer();
+
+								{
+									FMassExecutionContext LocalExecutionContext(SourceContext);
+									LocalExecutionContext.PushQuery(*LocalParams.SourceQuery);
+									LocalExecutionContext.SetDeferredCommandBuffer(ChunkCommandBuffer);
+
+									LocalParams.Archetype->ExecutionFunctionForChunk(
+										LocalExecutionContext,
+										*LocalParams.ExecuteFunction,
+										LocalParams.RequirementMapping ? *LocalParams.RequirementMapping : EmptyMapping,
+										LocalParams.EntityRange,
+										LocalParams.ChunkCondition ? *LocalParams.ChunkCondition : FMassChunkConditionFunction{});
+
+									LocalExecutionContext.PopQuery(*LocalParams.SourceQuery);
+								}
+
+								OwningQueue.ReturnCommandBufferToPool(ChunkCommandBuffer);
+							},
+							UE::Tasks::ETaskPriority::Normal);
+
+						RunningProcessor->DispatchedChunkTasks.Add(MoveTemp(WorkerTask));
+					}
+					else
+					{
+						ExecuteChunkInline(MoveTemp(Params));
+					}
 				});
 		}
 		else
@@ -703,7 +662,7 @@ namespace UE::Mass
 
 		LOG_PROC_WORKER(TEXT("ExecuteProcessor: Processor CallExecute complete. Proc=%p"), RunningProcessor);
 		check(ChunksRemaining.load() == 0);
-		
+
 		FQueuedProcessor* CompletedProcessor = RunningProcessor;
 #if WITH_MASSENTITY_DEBUG
 		DebugCurrentExecutionContext = nullptr;
@@ -718,21 +677,17 @@ namespace UE::Mass
 
 	void FProcessorWorker::WaitForQueryResources()
 	{
-		// the processor has made a "ForEachEntityChunk" call so hold here until the query resources are free
+		// PreQueryCallback: the processor is about to run a query (gather chunks). Acquire both the
+		// query and global-chunk contention indices up front so chunk dispatch logic doesn't have to
 
 		LOG_PROC_WORKER(TEXT("WaitForQueryResources: Proc=%p"), RunningProcessor);
 
 		const FQueryInfo& QueryInfo = RunningProcessor->GetCurrentQueryInfo();
-		// release processor contention index and lock the query index:
+		// Release processor contention and acquire query contention.
 		OwningQueue.ReleaseAndReserve(RunningProcessor->ContentionIndex, QueryInfo.QueryContentionIndex);
+		OwningQueue.Reserve(QueryInfo.ChunkGlobalContentionIndex);
+		GlobalChunkContentionIndex = QueryInfo.ChunkGlobalContentionIndex;
 		LOG_PROC_WORKER(TEXT("WaitForQueryResources: Resources locked! Proc=%p"), RunningProcessor);
-		// the processor will continue to the query now which will queue chunks
-
-		if (bInlineExecution && OwningQueue.TryReserve(QueryInfo.ChunkContentionIndex))
-		{
-			// if executing in-line, try here to reserve global chunk resources so chunks can process immediately on queing
-			GlobalChunkContentionIndex = QueryInfo.ChunkContentionIndex;
-		}
 	}
 
 	void FProcessorWorker::ProcessChunks()
@@ -740,28 +695,22 @@ namespace UE::Mass
 		LOG_PROC_WORKER(TEXT("ProcessChunks: Proc=%p"), RunningProcessor);
 		UE_MT_SCOPED_WRITE_ACCESS(RunningProcessor->ChunkQueueAccessDetector);
 
+		// Query body is done; release the query contention index. Global chunk contention stays
+		// held (acquired in WaitForQueryResources) through the chunk dispatch phase below.
+		checkSlow(GlobalChunkContentionIndex == RunningProcessor->GetCurrentQueryInfo().ChunkGlobalContentionIndex);
+		OwningQueue.Release(RunningProcessor->GetCurrentQueryInfo().QueryContentionIndex);
+
 		TArray<int32>& Pending = RunningProcessor->PendingChunkIndices;
+		TArray<FQueuedChunk>& Queue = RunningProcessor->ChunkQueue;
+
 		if (!Pending.IsEmpty())
 		{
-			// All queued chunks should have the same query and thus the same contention indices.
-			// So we can get them and reserve them outside the processing loop.
-			const int32 QueryContentionIndex = RunningProcessor->ChunkQueue[0].QueryInfo->QueryContentionIndex;
-			const int32 DirectContentionIndex = RunningProcessor->ChunkQueue[0].QueryInfo->ChunkContentionIndex;
-
-
-			// the query has run so we can release that contention index and acquire the global chunk index if needed
-			if (GlobalChunkContentionIndex != INDEX_NONE)
-			{
-				OwningQueue.Release(QueryContentionIndex);
-			}
-			else
-			{
-				GlobalChunkContentionIndex = RunningProcessor->ChunkQueue[0].QueryInfo->ChunkGlobalContentionIndex;
-				OwningQueue.ReleaseAndReserve(QueryContentionIndex, GlobalChunkContentionIndex);
-			}
-
-			TArray<FQueuedChunk>& Queue = RunningProcessor->ChunkQueue;
-			const bool bRunInline = bInlineExecution || (!RunningProcessor->ChunkQueue[0].Params.bParallelExecution);
+			const int32 DirectContentionIndex = Queue[0].QueryInfo->ChunkContentionIndex;
+			// Inline-vs-async dispatch follows the chunk's parallel flag. Serial chunks
+			// (ForEachEntityChunk) run synchronously on whatever thread ProcessChunks is on;
+			// parallel chunks (ParallelForEachEntityChunk) dispatch to worker tasks, even when
+			// this processor itself is pinned to the game thread.
+			const bool bRunInline = !Queue[0].Params.bParallelExecution;
 
 			// Create listener before the dispatch loop so we don't miss completions that occur during dispatch
 			FChangeListener ChangeListener(OwningQueue.QueueChangeTracker);
@@ -799,30 +748,22 @@ namespace UE::Mass
 					ChangeListener.WaitForChange();
 				}
 			}
-
-			// Wait on all async chunk tasks
-			for (UE::Tasks::FTask& Task : RunningProcessor->DispatchedChunkTasks)
-			{
-				Task.Wait();
-			}
-			RunningProcessor->DispatchedChunkTasks.Reset();
-
-			RunningProcessor->ChunkQueue.Reset();
 		}
+
+		// Wait on all async chunk tasks (populated by parallel-chunk dispatch above; empty otherwise).
+		for (UE::Tasks::FTask& Task : RunningProcessor->DispatchedChunkTasks)
+		{
+			Task.Wait();
+		}
+		RunningProcessor->DispatchedChunkTasks.Reset();
+		RunningProcessor->ChunkQueue.Reset();
 
 		LOG_PROC_WORKER(TEXT("ProcessChunks: Chunks complete, waiting for main processor resource lock. Proc=%p"), RunningProcessor);
-		
-		// Chunks are all processed, so re-acquire lock for processor requirements
-		if (GlobalChunkContentionIndex == INDEX_NONE)
-		{
-			OwningQueue.Reserve(RunningProcessor->ContentionIndex);
-		}
-		else
-		{
-			OwningQueue.ReleaseAndReserve(GlobalChunkContentionIndex, RunningProcessor->ContentionIndex);
-			GlobalChunkContentionIndex = INDEX_NONE;
-		}
-		
+
+		// Release global chunk contention and re-acquire processor contention.
+		OwningQueue.ReleaseAndReserve(GlobalChunkContentionIndex, RunningProcessor->ContentionIndex);
+		GlobalChunkContentionIndex = INDEX_NONE;
+
 		if (!bInlineExecution)
 		{
 			// Chunk workers might have run on a different thread using this command buffer.
@@ -833,44 +774,28 @@ namespace UE::Mass
 
 	void FProcessorWorker::QueueChunk(FMassChunkProcessingQueueParams&& Params)
 	{
-		TArray<FQueuedChunk>& Queue = RunningProcessor->ChunkQueue;
 		UE_MT_SCOPED_WRITE_ACCESS(RunningProcessor->ChunkQueueAccessDetector);
+		TArray<FQueuedChunk>& Queue = RunningProcessor->ChunkQueue;
 		FQueuedChunk& QueuedChunk = Queue.Emplace_GetRef(FQueuedChunk(this, MoveTemp(Params)));
 
 		QueuedChunk.QueryInfo = &RunningProcessor->GetCurrentQueryInfo();
 		QueuedChunk.OwningProcessorWorker = this;
-		if (GlobalChunkContentionIndex == INDEX_NONE && QueuedChunk.Params.bParallelExecution == false)
-		{
-			GlobalChunkContentionIndex = QueuedChunk.QueryInfo->ChunkContentionIndex;
-			if (!OwningQueue.TryReserve(GlobalChunkContentionIndex))
-			{
-				GlobalChunkContentionIndex = INDEX_NONE;
-			}
-		}
-
-		bool ChunkQueued = true;
 		// chunk queueing is serial, but chunk completion can happen concurrently so we track completion atomically
 		++ChunksRemaining;
-		if (GlobalChunkContentionIndex != INDEX_NONE)
+
+		const bool bShouldRunInline = !QueuedChunk.Params.bParallelExecution;
+
+		if (bShouldRunInline && OwningQueue.TryActivateChunk(QueuedChunk, QueuedChunk.QueryInfo->ChunkContentionIndex))
 		{
-			// bHasGlobalChunkLock implies inline execution
-			if (OwningQueue.TryActivateChunk(QueuedChunk, QueuedChunk.QueryInfo->ChunkContentionIndex))
-			{
-				QueuedChunk.State = FQueuedChunk::EState::Running;
+			QueuedChunk.State = FQueuedChunk::EState::Running;
+			OwningQueue.MakeChunkWorker(&QueuedChunk, true /*bInline*/);
+			Queue.RemoveAt(Queue.Num() - 1, 1, EAllowShrinking::No);
 
-				// MakeChunkWorker with bInline = true will not return until the chunk is processed
-				OwningQueue.MakeChunkWorker(&QueuedChunk, true /*bInline*/);
-
-				// the chunk will be processed inline above so it's safe to remove it from the queue immediately
-				Queue.RemoveAt(Queue.Num() - 1, 1, EAllowShrinking::No);
-				ChunkQueued = false;
-			}
+			LOG_PROC_WORKER_CHUNK(&QueuedChunk, TEXT("QueueChunk: Chunk processed inline. ChunksRemaining=%d Proc=%p"), ChunksRemaining.load(), RunningProcessor);
+			return;
 		}
 
-		if (ChunkQueued)
-		{
-			RunningProcessor->PendingChunkIndices.Add(Queue.Num() - 1);
-		}
+		RunningProcessor->PendingChunkIndices.Add(Queue.Num() - 1);
 
 		LOG_PROC_WORKER_CHUNK(&QueuedChunk, TEXT("QueueChunk: Chunk queued. ChunksRemaining=%d Proc=%p"), ChunksRemaining.load(), RunningProcessor);
 	}
@@ -888,7 +813,8 @@ namespace UE::Mass
 			SourceContext,
 			*Params.ExecuteFunction,
 			Params.RequirementMapping ? *Params.RequirementMapping : EmptyMapping,
-			Params.EntityRange);
+			Params.EntityRange,
+			Params.ChunkCondition ? *Params.ChunkCondition : FMassChunkConditionFunction{});
 	}
 
 	void FProcessorWorker::ChunkDone(FQueuedChunk* InChunk)
@@ -920,7 +846,7 @@ namespace UE::Mass
 		Other.QueryInfo = nullptr;
 		Other.OwningProcessorWorker = nullptr;
 	}
-	
+
 	void FProcessorWorker::AssignProcessor(FQueuedProcessor* QueuedProcessor)
 	{
 		LOG_PROC_WORKER(TEXT("Processor Assigned: Processor=%s"), *QueuedProcessor->Processor->GetProcessorName());

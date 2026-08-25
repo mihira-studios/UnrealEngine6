@@ -2,6 +2,7 @@
 
 #include "TmvMediaFrameMipTextureBuffer.h"
 
+#include "CoreGlobals.h"
 #include "ProfilingDebugging/RealtimeGPUProfiler.h"
 #include "RHICommandList.h"
 #include "TmvMediaLog.h"
@@ -9,6 +10,9 @@
 
 DECLARE_GPU_STAT_NAMED(TmvConverter_AllocateTexture, TEXT("TmvConverter.AllocateTexture"));
 DECLARE_GPU_STAT_NAMED(TmvConverter_UploadTextureRegions, TEXT("TmvConverter.UploadTextureRegions"));
+
+/** Time spent uploading texture regions in render thread. */
+DECLARE_CYCLE_STAT(TEXT("TmvMedia Upload Texture Regions"), STAT_TmvMedia_UploadTextureRegions, STATGROUP_Media);
 
 FTmvMediaFrameMipTextureBuffer::FTmvMediaFrameMipTextureBuffer()
 {
@@ -323,20 +327,52 @@ FShaderResourceViewRHIRef FTmvMediaFrameMipTextureBuffer::GetShaderResourceView(
 void FTmvMediaFrameMipTextureBuffer::CopyTileRegions(int32 InFrameId, const FTmvMediaFrameMipInfo& InTmvMipInfo, TConstArrayView<FIntRect> InTileRegions, TConstArrayView<FTmvMediaShaderTileDesc> InTileInfos)
 {
 	using namespace UE::TmvMedia;
-	
-	TArray<FBufferRegion> TmpBufferRegionsToCopy = CalculateBufferRegionsToCopy(InTmvMipInfo, InTileRegions);
-	TWeakPtr<FPlaneTextureResources> PlaneTextureResourcesWeak = PlaneTextureResources;
 
-	ENQUEUE_RENDER_COMMAND(CopyFromUploadBuffer)([PlaneTextureResourcesWeak, BufferRegionsToCopy = MoveTemp(TmpBufferRegionsToCopy), FrameId = InFrameId](FRHICommandListImmediate& InRHICmdList)
+	TRACE_CPUPROFILER_EVENT_SCOPE_STR("TmvCopyTileRegions.Texture");
+
+	TArray<FBufferRegion> TmpBufferRegionsToCopy = CalculateBufferRegionsToCopy(InTmvMipInfo, InTileRegions);
+
+	const int32 NumRegionsIn  = InTileRegions.Num();
+	const int32 NumRegionsOut = TmpBufferRegionsToCopy.Num();
+	int64 TotalPixels = 0;
+	for (const FBufferRegion& R : TmpBufferRegionsToCopy)
+	{
+		TotalPixels += static_cast<int64>(R.Size.X) * static_cast<int64>(R.Size.Y);
+	}
+	const uint32 PlayerId = static_cast<uint32>(reinterpret_cast<UPTRINT>(this) >> 4) & 0xFFFFu;
+	const TCHAR* Path = TmpBufferRegionsToCopy.IsEmpty() ? TEXT("WHOLE") : TEXT("PARTIAL");
+	UE_LOGF(LogTmvMedia, VeryVerbose,
+		"TmvCopyTileRegions.Texture %ls player=%04x mip=%d frame=%d engFrame=%llu inRegs=%d outRegs=%d pixelsKpx=%lld",
+		Path, PlayerId, InTmvMipInfo.MipLevel, InFrameId,
+		static_cast<unsigned long long>(GFrameCounter),
+		NumRegionsIn, NumRegionsOut, TotalPixels / 1024);
+
+	TWeakPtr<FPlaneTextureResources> PlaneTextureResourcesWeak = PlaneTextureResources;
+	TWeakPtr<FTmvMediaFrameMipBuffer> WeakSelf = AsWeak();
+
+	// Render gate: claim a monotonic upload sequence (worker thread, before the
+	// command); the command records it once the texture updates are laid down.
+	const uint64 UploadSeq = BeginUpload();
+
+	ENQUEUE_RENDER_COMMAND(CopyFromUploadBuffer)([PlaneTextureResourcesWeak, WeakSelf, UploadSeq, BufferRegionsToCopy = MoveTemp(TmpBufferRegionsToCopy), FrameId = InFrameId, MipLevel = InTmvMipInfo.MipLevel, PlayerId](FRHICommandListImmediate& InRHICmdList)
 	{
 		RHI_BREADCRUMB_EVENT_STAT_F(InRHICmdList, TmvConverter_UploadTextureRegions, "TmvMediaConverter.StartCopy", "TmvMediaConverter.StartCopy %d", FrameId);
+		SCOPE_CYCLE_COUNTER(STAT_TmvMedia_UploadTextureRegions);
+		TRACE_CPUPROFILER_EVENT_SCOPE_STR("TmvConverter.RecordUpdateTexture2D");
 
-		TSharedPtr<FPlaneTextureResources> PlaneTextureResources = PlaneTextureResourcesWeak.Pin();
+		const TSharedPtr<FPlaneTextureResources> PlaneTextureResources = PlaneTextureResourcesWeak.Pin();
 		if (!PlaneTextureResources)
 		{
+			// No update possible - still mark the seq recorded so the gate doesn't
+			// pin this mip as permanently pending.
+			if (const TSharedPtr<FTmvMediaFrameMipBuffer> Self = WeakSelf.Pin())
+			{
+				Self->RecordUploadExecuted(UploadSeq);
+			}
 			return;
 		}
-			
+
+		int32 NumUpdates = 0;
 		for (const TSharedPtr<FPlaneTextureResource>& PlaneTexture : PlaneTextureResources->PlaneTextures)
 		{
 			if (PlaneTexture && PlaneTexture->Texture && PlaneTexture->CpuBuffer)
@@ -346,21 +382,36 @@ void FTmvMediaFrameMipTextureBuffer::CopyTileRegions(int32 InFrameId, const FTmv
 
 				if (!BufferRegionsToCopy.IsEmpty())
 				{
+					TRACE_CPUPROFILER_EVENT_SCOPE_STR("TmvConverter.UpdateTexture2D.Partial");
 					for (const FBufferRegion& Region : BufferRegionsToCopy)
 					{
 						// @todo: support interleaved layouts. Need a texture update for each interleaved component.
 						InRHICmdList.UpdateTexture2D(PlaneTexture->Texture, 0, CalculateTextureRegion(Region.Offset, Region.Size, PlaneTexture->Info), SourcePitch, Data);
+						NumUpdates++;
 					}
 				}
 				else
 				{
-					// Update the whole buffer
+					TRACE_CPUPROFILER_EVENT_SCOPE_STR("TmvConverter.UpdateTexture2D.Whole");
 					const FUpdateTextureRegion2D Region(0, 0, 0, 0, PlaneTexture->Info.Width, PlaneTexture->Info.Height);
 					// @todo: support interleaved layouts. Need a texture update for each interleaved component.
 					InRHICmdList.UpdateTexture2D(PlaneTexture->Texture, 0, Region, SourcePitch, Data);
+					NumUpdates++;
 				}
 			}
 		}
+
+		// Render gate: this upload's GPU work is now recorded on the render thread
+		// (see FTmvMediaFrameMipBuffer::RecordUploadExecuted).
+		if (const TSharedPtr<FTmvMediaFrameMipBuffer> Self = WeakSelf.Pin())
+		{
+			Self->RecordUploadExecuted(UploadSeq);
+		}
+
+		UE_LOGF(LogTmvMedia, VeryVerbose,
+			"TmvCopyTileRegions.Texture.Recorded player=%04x mip=%d frame=%d engFrameRT=%llu updates=%d",
+			PlayerId, MipLevel, FrameId,
+			static_cast<unsigned long long>(GFrameCounterRenderThread), NumUpdates);
 	});
 }
 

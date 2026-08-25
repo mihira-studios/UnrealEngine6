@@ -754,6 +754,10 @@ namespace uba
 		InitMemory();
 		SetMemoryWorkingSet(DefaultMemoryWorkingSet);
 
+		#if !PLATFORM_WINDOWS
+		SetupOrphanReaper();
+		#endif
+
 		if (useExceptionHandler)
 			AddExceptionHandler();
 
@@ -1212,7 +1216,7 @@ namespace uba
 				{
 					NetworkServerCreateInfo nsci(g_consoleLogWriter);
 					nsci.workerCount = 192;
-					nsci.receiveTimeoutSeconds = 60;
+					nsci.receiveTimeoutSeconds = 5*60; // 5min timeout
 
 					proxyNetworkServerPrefix = StringBuffer<256>().Append(TCV("UbaProxyServer (")).Append(GuidToString(client->GetUid()).str).Append(')').data;
 					bool ctorSuccess = true;
@@ -1229,7 +1233,7 @@ namespace uba
 
 					storageProxy = new StorageProxy(proxyInfo);
 
-					proxyServer->RegisterOnClientConnected(0, [&wakeupSessionWait](const Guid& clientUid, u32 clientId) { wakeupSessionWait.Set(); });
+					proxyServer->RegisterOnClientConnected(0, [&wakeupSessionWait](const Guid& clientUid, u32 clientId) { wakeupSessionWait.Set(); return true; });
 					proxyServer->SetWorkTracker(client->GetWorkTracker());
 					proxyServer->StartListen(networkBackendMem, proxyPort);
 					
@@ -1239,6 +1243,10 @@ namespace uba
 						if (sessionClient)
 							sessionClient->SendNotification(TCV("Failed to create proxy server"));
 						//NetworkBackendTcp::KillTcpHogs(logger, proxyPort)
+						delete storageProxy;
+						storageProxy = nullptr;
+						delete proxyServer;
+						proxyServer = nullptr;
 						return false;
 					}
 

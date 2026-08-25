@@ -20,7 +20,7 @@ namespace uba
 	inline bool IsEmpty(u64 v) { return v == 0; }
 	inline bool IsEmpty(u32 v) { return v == 0; }
 
-	const tchar EmptyCharArray[] = TC("                   ");
+	const tchar EmptyCharArray[] = TC("                    ");
 
 	void ProcessStats::Print(Logger& logger, u64 frequency)
 	{
@@ -41,7 +41,7 @@ namespace uba
 
 			for (Stat& s : stats)
 				if (s.timer.count)
-					logger.Info(TC("  %c") PERCENT_HS TC("%s %8u %9s"), ToUpper(s.name[0]), s.name + 1, EmptyCharArray + s.nameLen, s.timer.count.load(), TimeToText(s.timer.time, false, frequency).str);
+					logger.Info(TC("  %c") PERCENT_HS TC("%s%8u %9s"), ToUpper(s.name[0]), s.name + 1, EmptyCharArray + s.nameLen, s.timer.count.load(), TimeToText(s.timer.time, false, frequency).str);
 
 			logger.Info(TC(""));
 
@@ -99,7 +99,7 @@ namespace uba
 		else
 		{
 			u64 bits = reader.Read7BitEncoded();
-			#define UBA_PROCESS_STAT(var, ver) if (bits & (1 << Bit_##var)) uba::Read(reader, var, version);
+			#define UBA_PROCESS_STAT(var, ver) if (bits & (1ull << Bit_##var)) uba::Read(reader, var, version);
 			UBA_PROCESS_STATS
 			#undef UBA_PROCESS_STAT
 		}
@@ -163,7 +163,7 @@ namespace uba
 	{
 		if (!timer.count)
 			return;
-		logger.Info(TC("  %c") PERCENT_HS TC("%s %8u %9s"), ToUpper(name[0]), name+1, EmptyCharArray + strlen(name)+1, timer.count.load(), TimeToText(timer.time, false, frequency).str);
+		logger.Info(TC("  %c") PERCENT_HS TC("%s%8u %9s"), ToUpper(name[0]), name+1, EmptyCharArray + strlen(name)+1, timer.count.load(), TimeToText(timer.time, false, frequency).str);
 	}
 
 	void LogStat(Logger& logger, const char* name, const ExtendedTimer& timer, u64 frequency)
@@ -175,7 +175,7 @@ namespace uba
 	{
 		if (!timer.count)
 			return;
-		logger.Info(TC("  %c") PERCENT_HS TC("%s %8u %9s"), ToUpper(name[0]), name+1, EmptyCharArray + strlen(name)+1, timer.count.load(), TimeToText(timer.time, false, frequency).str);
+		logger.Info(TC("  %c") PERCENT_HS TC("%s%8u %9s"), ToUpper(name[0]), name+1, EmptyCharArray + strlen(name)+1, timer.count.load(), TimeToText(timer.time, false, frequency).str);
 		if (timer.bytes)
 			logger.Info(TC("     Bytes                    %9s"), BytesToText(timer.bytes).str);
 	}

@@ -171,7 +171,7 @@ FVulkanSwapChain* FVulkanSwapChain::Create(
 			UE_LOGF(LogVulkanRHI, Warning, "Swapchain surface bail (%ls) at %ls; returning null for caller retry.", \
 				VK_TYPE_TO_STRING(VkResult, ScopedResult), TEXT(#VkFunction)); \
 			DestroyRecreateInfo(); \
-			VulkanRHI::vkDestroySurfaceKHR(InInstance, Surface, VULKAN_CPU_ALLOCATOR); \
+			FVulkanPlatform::DestroySurface(WindowContext.GetWindowId(), InInstance, Surface); \
 			return nullptr; \
 		} \
 		else if (ScopedResult < VK_SUCCESS) \
@@ -194,7 +194,7 @@ FVulkanSwapChain* FVulkanSwapChain::Create(
 		FVulkanPlatform::CreateSurface(WindowContext, InInstance, &Surface);
 	}
 
-	auto DestroyRecreateInfo = [RecreateInfo, InInstance, &Device]()
+	auto DestroyRecreateInfo = [RecreateInfo, InInstance, &Device, &WindowContext]()
 	{
 		if (RecreateInfo != nullptr)
 		{
@@ -205,7 +205,7 @@ FVulkanSwapChain* FVulkanSwapChain::Create(
 			}
 			if (RecreateInfo->Surface != VK_NULL_HANDLE)
 			{
-				VulkanRHI::vkDestroySurfaceKHR(InInstance, RecreateInfo->Surface, VULKAN_CPU_ALLOCATOR);
+				FVulkanPlatform::DestroySurface(WindowContext.GetWindowId(), InInstance, RecreateInfo->Surface);
 				RecreateInfo->Surface = VK_NULL_HANDLE;
 			}
 		}
@@ -644,6 +644,7 @@ FVulkanSwapChain::FVulkanSwapChain(
 	, InternalHeight(InHeight)
 	, bInternalFullScreen(InIsFullscreen)
 	, WindowHandle(WindowContext.GetWindowHandle())
+	, WindowId(WindowContext.GetWindowId())
 	, LockToVsync(InLockToVsync)
 {
 	NextPresentTargetTime = (FPlatformTime::Seconds() - GStartTime);
@@ -694,7 +695,7 @@ void FVulkanSwapChain::Destroy(FVulkanSwapChainRecreateInfo* RecreateInfo)
 
 	if (!bRecreate)
 	{
-		VulkanRHI::vkDestroySurfaceKHR(Instance, Surface, VULKAN_CPU_ALLOCATOR);
+		FVulkanPlatform::DestroySurface(WindowId, Instance, Surface);
 	}
 
 	Surface = VK_NULL_HANDLE;
@@ -744,6 +745,14 @@ int32 FVulkanSwapChain::AcquireImageIndex(TRefCountPtr<FVulkanSemaphore>* OutSem
 	{
 		SemaphoreIndex = PrevSemaphoreIndex;
 		return (int32)EStatus::SurfaceLost;
+	}
+
+	if (Result == VK_NOT_READY)
+	{
+		// Given we always set UINT64_MAX, the spec suggests we should not receive a VK_NOT_READY return value
+		// When we do, handle it with the other errors.
+		SemaphoreIndex = PrevSemaphoreIndex;
+		return (int32)EStatus::NotReady;
 	}
 
 	++NumAcquireCalls;

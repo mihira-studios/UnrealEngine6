@@ -310,24 +310,50 @@ int WINAPI wWinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, 
 		channel.Append(TCV("Default")); // return PrintHelp(TC("No host/named/file provided. Add -host=<host> or -file=<file> or -named=<name>"));
 
 	bool showAllTraces = true;
+	StringBuffer<> legacyConfigPath;
 	if (!configPath.count)
 	{
-		configPath.count = ExpandEnvironmentStringsW(L"%PROGRAMDATA%", configPath.data, configPath.capacity) - 1;
-		configPath.Append(L"\\Epic\\UbaVisualizer\\UbaVisualizer");
+		StringBuffer<> fileLeaf;
+		fileLeaf.Append(L"\\UbaVisualizer");
 
 		OwnerInfo ownerInfo = GetOwnerInfo();
 		if (ownerInfo.pid)
 		{
-			configPath.Append('_').Append(ownerInfo.id);
+			fileLeaf.Append('_').Append(ownerInfo.id);
 			//showAllTraces = false; // It seems like showAllTraces is actually what most people want regardless of where a trace is initiated.
 		}
-		configPath.Append(L".toml");
+		fileLeaf.Append(L".toml");
+
+		DWORD localAppDataLen = ExpandEnvironmentStringsW(L"%LOCALAPPDATA%", configPath.data, configPath.capacity);
+		if (localAppDataLen && localAppDataLen <= configPath.capacity)
+		{
+			configPath.count = localAppDataLen - 1;
+			configPath.Append(L"\\Epic Games\\UbaVisualizer").Append(fileLeaf);
+		}
+
+		// Legacy machine-global location used to migrate old path
+		DWORD programDataLen = ExpandEnvironmentStringsW(L"%PROGRAMDATA%", legacyConfigPath.data, legacyConfigPath.capacity);
+		if (programDataLen && programDataLen <= legacyConfigPath.capacity)
+		{
+			legacyConfigPath.count = programDataLen - 1;
+			legacyConfigPath.Append(L"\\Epic\\UbaVisualizer").Append(fileLeaf);
+		}
 	}
 
 	VisualizerConfig visualizerConfig(configPath.data);
 	visualizerConfig.parent = parent;
 	visualizerConfig.ShowAllTraces = showAllTraces;
-	visualizerConfig.Load(logger);
+
+	if (!visualizerConfig.Load(logger) && configPath.count && legacyConfigPath.count)
+	{
+		// No per-user settings yet; migrate legacy machine-global settings forward and persist them.
+		visualizerConfig.filename = legacyConfigPath.data;
+		bool migrated = visualizerConfig.Load(logger);
+		visualizerConfig.filename = configPath.data;
+		if (migrated)
+			visualizerConfig.Save(logger);
+	}
+
 	if (useGDI)
 		visualizerConfig.useGDI = true;
 	if (useD2D)

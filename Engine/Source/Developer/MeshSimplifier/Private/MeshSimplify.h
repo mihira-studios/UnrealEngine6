@@ -129,6 +129,12 @@ protected:
 
 	TArray< float > WedgeAttributes;
 	FDisjointSet	WedgeDisjointSet;
+	
+	TArray< float >	BackupVertData;
+	int32			BackupMaterialIndex = INDEX_NONE;
+	float			BackupArea			= 0.0f;
+	float			TotalInputArea		= 0.0f;
+	bool			bBackupValid		= false;
 
 	enum ECornerFlags
 	{
@@ -171,6 +177,9 @@ protected:
 	bool	IsDuplicateTri( uint32 TriIndex ) const;
 	void	SetVertIndex( uint32 Corner, uint32 NewVertIndex );
 	void	RemoveDuplicateVerts( uint32 Corner );
+
+	void	CaptureBackupTriangle( uint32 TriIndex, float Area );
+	void	RestoreBackupTriangle( float& InOutMaxError );
 };
 
 

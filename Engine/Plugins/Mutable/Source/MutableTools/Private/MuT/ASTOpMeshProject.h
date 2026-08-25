@@ -20,6 +20,9 @@ namespace UE::Mutable::Private
 		ASTChild Mesh;
 		ASTChild Projector;
 
+		/** UV layout index to project with. */
+		uint8 LayoutIndex = 0;
+
 	public:
 
 		ASTOpMeshProject();

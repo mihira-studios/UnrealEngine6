@@ -38,7 +38,10 @@ static bool IsEncoderFFmpeg(const FString& InEncoderPath)
 
 static FString GetFFprobePath(const FString& InEncoderPath)
 {
-	check(IsEncoderFFmpeg(InEncoderPath));
+	if (!IsEncoderFFmpeg(InEncoderPath))
+	{
+		return FString();
+	}
 
 	// Get base filename with extension: e.g ffmpeg.exe
 	const FString EncoderFileName = FPaths::GetCleanFilename(InEncoderPath);

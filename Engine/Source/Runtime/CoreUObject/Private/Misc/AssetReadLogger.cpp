@@ -2,9 +2,8 @@
 
 #include "Misc/AssetReadLogger.h"
 
-// Define UE_ENABLE_ASSET_READ_LOGGER if you want to compile this in shipping builds.
+#if UE_ENABLE_ASSET_READ_LOGGER
 
-#if (!UE_BUILD_SHIPPING || defined(UE_ENABLE_ASSET_READ_LOGGER))
 #include "HAL/IConsoleManager.h"
 #include "HAL/FileManager.h"
 #include "HAL/PlatformMisc.h"
@@ -30,10 +29,7 @@
 #include "UObject/UObjectIterator.h"
 #include "UObject/LinkerLoad.h"
 #include "IO/IoDispatcherInternal.h"
-
-#if CSV_PROFILER
 #include "ProfilingDebugging/CsvProfiler.h"
-#endif
 
 DEFINE_LOG_CATEGORY_STATIC(LogAssetReadLogger, Log, All);
 
@@ -301,11 +297,20 @@ void FAssetReadLogger::Shutdown()
 
 	UE_LOG(LogAssetReadLogger, Log, TEXT("Shutting down asset read logger..."));
 
-	// Final sweep to catch any packages missed by delegate hooks
+	// Final sweep to catch any packages missed by delegate hooks.
 	if (IsInGameThread())
 	{
 		SweepForMissedPackages();
 	}
+
+	if (EngineInitCompleteDelegateHandle.IsValid())
+	{
+		FCoreDelegates::OnFEngineLoopInitComplete.Remove(EngineInitCompleteDelegateHandle);
+		EngineInitCompleteDelegateHandle.Reset();
+	}
+
+	// Unregister so no further package-load callbacks fire during teardown.
+	UnregisterAssetLoadingHooks();
 
 	UE_LOG(LogAssetReadLogger, Log, TEXT("Total read attempts: %lld"), TotalReadsAttempted.load());
 	UE_LOG(LogAssetReadLogger, Log, TEXT("Unique assets logged: %lld"), UniqueReadsLogged.load());
@@ -320,15 +325,6 @@ void FAssetReadLogger::Shutdown()
 	}
 
 	PrintContainerStatistics();
-
-	if (EngineInitCompleteDelegateHandle.IsValid())
-	{
-		FCoreDelegates::OnFEngineLoopInitComplete.Remove(EngineInitCompleteDelegateHandle);
-		EngineInitCompleteDelegateHandle.Reset();
-	}
-
-	// Unregister before closing file to prevent new writes during teardown.
-	UnregisterAssetLoadingHooks();
 
 	{
 		FScopeLock FileLock(&OutputFileLock);
@@ -509,7 +505,7 @@ void FAssetReadLogger::AppendCSVMetadataStats() const
 	if (TotalBytes > 0)
 	{
 		const double PreInitPct = 100.0 * static_cast<double>(PreInitBytes) / static_cast<double>(TotalBytes);
-		SetMB(TEXT("preinitPct"), PreInitPct); 
+		SetMB(TEXT("preinitPct"), PreInitPct);
 	}
 
 	if (BytesByChunk.Num() > 0)
@@ -543,25 +539,25 @@ void FAssetReadLogger::AppendCSVMetadataStats() const
 	UE_LOG(LogAssetReadLogger, Log,
 		TEXT("AppendCSVMetadataStats: pushed assets=%lld totalMB=%.1f containers=%d chunks=%d to CsvProfiler"),
 		TotalAssets, BytesToMB(TotalBytes), UniqueContainerNames.Num(), UniqueChunkIDs.Num());
-#else 
+#else
 	UE_LOG(LogAssetReadLogger, Warning, TEXT("AppendCSVMetadataStats: CsvProfiler disabled."));
 #endif // CSV_PROFILER
 }
 
 // Registers all delegate hooks for tracking package loads:
-// - OnPackageLoadCompleted: Primary hook, fires after any package finishes loading (all builds)
+// - OnEndLoadPackage: Primary hook, fires after each batch of packages finishes loading
 // - OnSyncLoadPackage: GameThread-only sync load start (for thread attribution)
 // - OnAsyncLoadPackage: Async load requests (tracks requesting thread for attribution)
 // - OnPakFileMounted2: Pak mount events (builds package-to-container cache for platforms without metadata)
 void FAssetReadLogger::RegisterAssetLoadingHooks()
 {
-	PackageLoadedDelegateHandle = FCoreUObjectDelegates::OnPackageLoadCompleted.AddRaw(
-		this, &FAssetReadLogger::OnPackageLoaded);
+	PackageLoadedDelegateHandle = FCoreUObjectDelegates::OnEndLoadPackage.AddRaw(
+		this, &FAssetReadLogger::OnEndLoadPackage);
 
 	SyncLoadPackageDelegateHandle = FCoreDelegates::OnSyncLoadPackage.AddRaw(
 		this, &FAssetReadLogger::OnSyncLoadPackageStarted);
 
-	// Track requesting thread for proper attribution when OnPackageLoadCompleted fires on GameThread.
+	// Track requesting thread for proper attribution when OnEndLoadPackage fires on GameThread.
 	AsyncLoadPackageDelegateHandle = FCoreDelegates::GetOnAsyncLoadPackage().AddRaw(
 		this, &FAssetReadLogger::OnAsyncLoadPackageRequested);
 
@@ -587,7 +583,7 @@ void FAssetReadLogger::UnregisterAssetLoadingHooks()
 {
 	if (PackageLoadedDelegateHandle.IsValid())
 	{
-		FCoreUObjectDelegates::OnPackageLoadCompleted.Remove(PackageLoadedDelegateHandle);
+		FCoreUObjectDelegates::OnEndLoadPackage.Remove(PackageLoadedDelegateHandle);
 		PackageLoadedDelegateHandle.Reset();
 	}
 
@@ -610,61 +606,109 @@ void FAssetReadLogger::UnregisterAssetLoadingHooks()
 	}
 }
 
-// Primary hook for package load completion. Always fires on GameThread, so we look up
-// the originating thread from AsyncLoadRequestThreads, or check PendingSyncLoadPackages.
-void FAssetReadLogger::OnPackageLoaded(UPackage* Package)
+// Bound to FCoreUObjectDelegates::OnEndLoadPackage. Fires on GameThread with a batch of
+// packages that finished loading. Snapshots the data we need from each UPackage (so no UObject
+// pointers are retained), then processes container detection / file-size / CSV logging
+// synchronously on the calling thread.
+void FAssetReadLogger::OnEndLoadPackage(const FEndLoadPackageContext& Context)
 {
-	if (Package == nullptr || !bIsEnabled.load())
+	if (!bIsEnabled.load())
 	{
 		return;
+	}
+
+	TArray<FPackageLoadSnapshot> Snapshots;
+	Snapshots.Reserve(Context.LoadedPackages.Num());
+
+	for (UPackage* Package : Context.LoadedPackages)
+	{
+		FPackageLoadSnapshot Snap;
+		if (!TryCapturePackageSnapshot(Package, Snap))
+		{
+			continue;
+		}
+
+		// Thread attribution touches GameThread-only maps, resolve here before dispatch.
+		{
+			FScopeLock Lock(&AsyncLoadRequestLock);
+			if (FString* FoundThread = AsyncLoadRequestThreads.Find(Snap.PackageName))
+			{
+				Snap.ThreadName = MoveTemp(*FoundThread);
+				AsyncLoadRequestThreads.Remove(Snap.PackageName);
+			}
+		}
+
+		if (Snap.ThreadName.IsEmpty())
+		{
+			bool bWasSyncLoad = false;
+			{
+				FScopeLock Lock(&PendingSyncLoadLock);
+				if (PendingSyncLoadPackages.Contains(Snap.AssetPath))
+				{
+					PendingSyncLoadPackages.Remove(Snap.AssetPath);
+					bWasSyncLoad = true;
+				}
+			}
+			Snap.ThreadName = bWasSyncLoad ? TEXT("GameThread_Sync") : GetCurrentThreadName();
+		}
+
+		Snapshots.Add(MoveTemp(Snap));
+	}
+
+	ProcessSnapshots(MoveTemp(Snapshots));
+}
+
+// Populates a snapshot from a UPackage. Caller must be on the GameThread (UPackage access is
+// not thread-safe). ThreadName is intentionally not set — callers with special attribution
+// (OnEndLoadPackage) compute it themselves; bulk scans (Backfill/Sweep) assign a fixed tag.
+bool FAssetReadLogger::TryCapturePackageSnapshot(UPackage* Package, FPackageLoadSnapshot& OutSnapshot)
+{
+	if (Package == nullptr)
+	{
+		return false;
 	}
 
 	FString AssetPath = Package->GetPathName();
 	if (!IsTrackableAssetPath(AssetPath))
 	{
-		return;
+		return false;
 	}
 
-	FAssetContainerInfo ContainerInfo = DetectAssetContainer(Package);
+	OutSnapshot.AssetPath = MoveTemp(AssetPath);
+	OutSnapshot.PackageName = Package->GetName();
+	OutSnapshot.LoadedPath = Package->GetLoadedPath();
+	OutSnapshot.PackageId = Package->GetPackageId();
+	OutSnapshot.PreloadedFileSize = Package->GetFileSize();
+	return true;
+}
 
-	int64 SizeBytes = GetPackageSizeBytes(Package);
-	if (SizeBytes <= 0)
+// Processes a batch of snapshots synchronously on the calling thread: container detection,
+// size lookup, and CSV logging for each package. Operates purely on data copied out from the
+// UPackage, so it never touches a UObject.
+void FAssetReadLogger::ProcessSnapshots(TArray<FPackageLoadSnapshot> Snapshots)
+{
+	for (const FPackageLoadSnapshot& Snap : Snapshots)
 	{
-		return;
-	}
-
-	// Resolve thread attribution from async request map (this delegate always fires on GameThread).
-	FString CurrentThreadName;
-	{
-		FScopeLock Lock(&AsyncLoadRequestLock);
-		FString* FoundThread = AsyncLoadRequestThreads.Find(Package->GetName());
-		if (FoundThread)
+		if (!bIsEnabled.load())
 		{
-			CurrentThreadName = MoveTemp(*FoundThread);
-			AsyncLoadRequestThreads.Remove(Package->GetName());
+			break;
 		}
-	}
 
-	if (CurrentThreadName.IsEmpty())
-	{
-		bool bWasSyncLoad = false;
+		FAssetContainerInfo ContainerInfo = DetectAssetContainer(Snap);
+
+		int64 SizeBytes = GetPackageSizeBytes(Snap);
+		if (SizeBytes <= 0)
 		{
-			FScopeLock Lock(&PendingSyncLoadLock);
-			if (PendingSyncLoadPackages.Contains(AssetPath))
-			{
-				PendingSyncLoadPackages.Remove(AssetPath);
-				bWasSyncLoad = true;
-			}
+			continue;
 		}
-		CurrentThreadName = bWasSyncLoad ? TEXT("GameThread_Sync") : GetCurrentThreadName();
-	}
 
-	LogAssetRead(AssetPath, ContainerInfo.Type, ContainerInfo.ChunkID,
-		ContainerInfo.Name, SizeBytes, CurrentThreadName);
+		LogAssetRead(Snap.AssetPath, ContainerInfo.Type, ContainerInfo.ChunkID,
+			ContainerInfo.Name, SizeBytes, Snap.ThreadName);
+	}
 }
 
 // GameThread-only sync load start hook. Adds package to PendingSyncLoadPackages so
-// OnPackageLoaded can attribute it as "GameThread_Sync". Background thread sync loads
+// OnEndLoadPackage can attribute it as "GameThread_Sync". Background thread sync loads
 // use OnSyncLoadPackageComplete instead.
 void FAssetReadLogger::OnSyncLoadPackageStarted(const FString& PackageName)
 {
@@ -686,65 +730,42 @@ void FAssetReadLogger::OnSyncLoadPackageStarted(const FString& PackageName)
 	UE_LOG(LogAssetReadLogger, Verbose, TEXT("Sync load started: %s"), *PackageName);
 }
 
-void FAssetReadLogger::ProcessPackageByName(const FString& PackageName)
-{
-	if (!bIsEnabled.load())
-	{
-		return;
-	}
-
-	UPackage* Package = FindPackage(nullptr, *PackageName);
-	if (Package)
-	{
-		OnPackageLoaded(Package);
-	}
-	else
-	{
-		UE_LOG(LogAssetReadLogger, Warning, TEXT("ProcessPackageByName: Could not find package %s"), *PackageName);
-	}
-}
-
 // Determines how a package was loaded: Pak, IoStore (IAD/IAS/Local), or LooseFile.
-// Resolution order: GetLoadedPath() -> DoesPackageExist() -> TryConvertLongPackageNameToFilename()
+// Operates purely on data copied out on GameThread so it is safe to run on a background thread.
+// Resolution order: LoadedPath -> DoesPackageExist() -> TryConvertLongPackageNameToFilename()
 // -> GetPakContainerInfo() -> IFileManager loose check -> GetIoStoreContainerInfo().
-FAssetContainerInfo FAssetReadLogger::DetectAssetContainer(UPackage* Package) const
+FAssetContainerInfo FAssetReadLogger::DetectAssetContainer(const FPackageLoadSnapshot& Snap) const
 {
 	FString PackageFileName;
-	const FPackagePath& LoadedPath = Package->GetLoadedPath();
-	if (!LoadedPath.IsEmpty())
+	if (!Snap.LoadedPath.IsEmpty())
 	{
-		PackageFileName = LoadedPath.GetLocalFullPath();
+		PackageFileName = Snap.LoadedPath.GetLocalFullPath();
 	}
 
-	if (PackageFileName.IsEmpty())
+	if (PackageFileName.IsEmpty() && !Snap.PackageName.IsEmpty())
 	{
-		FPackageName::DoesPackageExist(Package->GetName(), &PackageFileName);
+		FPackageName::DoesPackageExist(Snap.PackageName, &PackageFileName);
 	}
 
-	// Fallback for pak-loaded packages where GetLoadedPath() returns empty.
-	if (PackageFileName.IsEmpty())
+	if (PackageFileName.IsEmpty() && !Snap.PackageName.IsEmpty())
 	{
-		FString PackageName = Package->GetName();
-		if (!PackageName.IsEmpty())
+		FString BaseFilename;
+		if (FPackageName::TryConvertLongPackageNameToFilename(Snap.PackageName, BaseFilename))
 		{
-			FString BaseFilename;
-			if (FPackageName::TryConvertLongPackageNameToFilename(PackageName, BaseFilename))
+			for (const TCHAR* Extension : { TEXT(".uasset"), TEXT(".umap") })
 			{
-				for (const TCHAR* Extension : { TEXT(".uasset"), TEXT(".umap") })
+				FString TestPath = BaseFilename + Extension;
+				IPlatformFile* PakPlatformFile = FPlatformFileManager::Get().FindPlatformFile(TEXT("PakFile"));
+				if (PakPlatformFile && PakPlatformFile->FileExists(*TestPath))
 				{
-					FString TestPath = BaseFilename + Extension;
-					IPlatformFile* PakPlatformFile = FPlatformFileManager::Get().FindPlatformFile(TEXT("PakFile"));
-					if (PakPlatformFile && PakPlatformFile->FileExists(*TestPath))
-					{
-						PackageFileName = TestPath;
-						break;
-					}
+					PackageFileName = MoveTemp(TestPath);
+					break;
 				}
 			}
-			else
-			{
-				PackageFileName = PackageName;
-			}
+		}
+		else
+		{
+			PackageFileName = Snap.PackageName;
 		}
 	}
 
@@ -767,17 +788,15 @@ FAssetContainerInfo FAssetReadLogger::DetectAssetContainer(UPackage* Package) co
 		}
 	}
 
-	FPackageId PackageId = Package->GetPackageId();
-	if (PackageId.IsValid() && FIoDispatcher::IsInitialized())
+	if (Snap.PackageId.IsValid() && FIoDispatcher::IsInitialized())
 	{
-		FAssetContainerInfo IoStoreInfo = GetIoStoreContainerInfo(PackageId, Package->GetName());
+		FAssetContainerInfo IoStoreInfo = GetIoStoreContainerInfo(Snap.PackageId, Snap.PackageName);
 		if (IoStoreInfo.bIsValid)
 		{
 			return IoStoreInfo;
 		}
 	}
 
-	// Pak-loaded packages in UE5 can also have valid PackageIds, so don't assume IoStoreLocal.
 	return FAssetContainerInfo{EAssetContainerType::Unknown, -1, TEXT("Unknown"), false};
 }
 
@@ -1028,19 +1047,18 @@ int32 FAssetReadLogger::ExtractChunkIDFromPakFilename(const FString& FileName) c
 	return FCString::Atoi(*ChunkString);
 }
 
-// Returns on-disk size: tries UPackage::GetFileSize() -> IoDispatcher -> IFileManager.
-int64 FAssetReadLogger::GetPackageSizeBytes(UPackage* Package) const
+// Returns on-disk size: tries preloaded FileSize -> IoDispatcher -> IFileManager.
+// Safe to call on a background thread (operates on snapshot data only).
+int64 FAssetReadLogger::GetPackageSizeBytes(const FPackageLoadSnapshot& Snap) const
 {
-	int64 FileSize = Package->GetFileSize();
-	if (FileSize > 0)
+	if (Snap.PreloadedFileSize > 0)
 	{
-		return FileSize;
+		return Snap.PreloadedFileSize;
 	}
 
-	FPackageId PackageId = Package->GetPackageId();
-	if (PackageId.IsValid() && FIoDispatcher::IsInitialized())
+	if (Snap.PackageId.IsValid() && FIoDispatcher::IsInitialized())
 	{
-		FIoChunkId ChunkId = CreatePackageDataChunkId(PackageId);
+		FIoChunkId ChunkId = CreatePackageDataChunkId(Snap.PackageId);
 		TIoStatusOr<uint64> ChunkSize = FIoDispatcher::Get().GetSizeForChunk(ChunkId);
 		if (ChunkSize.IsOk())
 		{
@@ -1049,15 +1067,14 @@ int64 FAssetReadLogger::GetPackageSizeBytes(UPackage* Package) const
 	}
 
 	FString PackageFileName;
-	const FPackagePath& LoadedPath = Package->GetLoadedPath();
-	if (!LoadedPath.IsEmpty())
+	if (!Snap.LoadedPath.IsEmpty())
 	{
-		PackageFileName = LoadedPath.GetLocalFullPath();
+		PackageFileName = Snap.LoadedPath.GetLocalFullPath();
 	}
 
-	if (PackageFileName.IsEmpty())
+	if (PackageFileName.IsEmpty() && !Snap.PackageName.IsEmpty())
 	{
-		FPackageName::DoesPackageExist(Package->GetName(), &PackageFileName);
+		FPackageName::DoesPackageExist(Snap.PackageName, &PackageFileName);
 	}
 
 	if (!PackageFileName.IsEmpty())
@@ -1195,7 +1212,7 @@ void FAssetReadLogger::PrintContainerStatistics() const
 	}
 }
 
-// Stores requesting thread name for later attribution when OnPackageLoadCompleted fires on GameThread.
+// Stores requesting thread name for later attribution when OnEndLoadPackage fires on GameThread.
 void FAssetReadLogger::OnAsyncLoadPackageRequested(FStringView PackageName)
 {
 	if (!bIsEnabled.load())
@@ -1227,7 +1244,8 @@ bool FAssetReadLogger::IsTrackableAssetPath(const FString& AssetPath)
 	return true;
 }
 
-// Iterates all UPackage objects and logs any that were loaded before hooks were registered.
+// Snapshots all currently-loaded UPackage objects on the GameThread, then runs
+// the expensive container detection / size lookup / CSV write work synchronously.
 // Uses "PreInit" thread name to identify these entries in the CSV.
 void FAssetReadLogger::BackfillLoadedPackages()
 {
@@ -1240,45 +1258,31 @@ void FAssetReadLogger::BackfillLoadedPackages()
 
 	UE_LOG(LogAssetReadLogger, Log, TEXT("Backfilling already-loaded packages..."));
 
-	int32 BackfilledCount = 0;
+	TArray<FPackageLoadSnapshot> Snapshots;
 	int32 SkippedCount = 0;
 
-	ForEachObjectOfClass(UPackage::StaticClass(), [this, &BackfilledCount, &SkippedCount](UObject* Obj)
+	ForEachObjectOfClass(UPackage::StaticClass(), [&Snapshots, &SkippedCount](UObject* Obj)
 	{
-		UPackage* Package = Cast<UPackage>(Obj);
-		if (!Package)
-		{
-			return;
-		}
-
-		FString AssetPath = Package->GetPathName();
-
-		if (!IsTrackableAssetPath(AssetPath))
+		FPackageLoadSnapshot Snap;
+		if (!TryCapturePackageSnapshot(Cast<UPackage>(Obj), Snap))
 		{
 			SkippedCount++;
 			return;
 		}
-
-		FAssetContainerInfo ContainerInfo = DetectAssetContainer(Package);
-
-		int64 SizeBytes = GetPackageSizeBytes(Package);
-		if (SizeBytes <= 0)
-		{
-			SkippedCount++;
-			return;
-		}
-
-		LogAssetRead(AssetPath, ContainerInfo.Type, ContainerInfo.ChunkID,
-			ContainerInfo.Name, SizeBytes, TEXT("PreInit"));
-
-		BackfilledCount++;
+		Snap.ThreadName = TEXT("PreInit");
+		Snapshots.Add(MoveTemp(Snap));
 	});
 
-	UE_LOG(LogAssetReadLogger, Log, TEXT("Backfill complete: %d packages captured, %d skipped (transient/script/zero-size)"),
-		BackfilledCount, SkippedCount);
+	UE_LOG(LogAssetReadLogger, Log,
+		TEXT("Backfill: processing %d packages (%d skipped)"),
+		Snapshots.Num(), SkippedCount);
+
+	ProcessSnapshots(MoveTemp(Snapshots));
 }
 
-// Scans all UPackage objects for any missed by delegate hooks. Uses "Sweep" thread name.
+// Scans all UPackage objects for any missed by delegate hooks. Runs entirely on the GameThread
+// (ForEachObjectOfClass and UPackage access are not thread-safe): snapshots the new packages and
+// processes container detection / size lookup / CSV logging synchronously. Uses "Sweep" thread name.
 void FAssetReadLogger::SweepForMissedPackages()
 {
 	check(IsInGameThread());
@@ -1289,23 +1293,20 @@ void FAssetReadLogger::SweepForMissedPackages()
 
 	UE_LOG(LogAssetReadLogger, Log, TEXT("Sweeping for missed packages..."));
 
-	int32 NewCount = 0;
+	TArray<FPackageLoadSnapshot> Snapshots;
 	int32 AlreadyTrackedCount = 0;
-	ForEachObjectOfClass(UPackage::StaticClass(), [this, &NewCount, &AlreadyTrackedCount](UObject* Obj)
+
+	ForEachObjectOfClass(UPackage::StaticClass(), [this, &Snapshots, &AlreadyTrackedCount](UObject* Obj)
 	{
-		UPackage* Package = Cast<UPackage>(Obj);
-		if (!Package)
+		FPackageLoadSnapshot Snap;
+		if (!TryCapturePackageSnapshot(Cast<UPackage>(Obj), Snap))
 		{
 			return;
 		}
 
-		FString AssetPath = Package->GetPathName();
-		if (!IsTrackableAssetPath(AssetPath))
-		{
-			return;
-		}
-
-		uint64 PathHash = CityHash64(reinterpret_cast<const char*>(*AssetPath), AssetPath.Len() * sizeof(TCHAR));
+		// Cheap PathHash dedup on GameThread avoids allocating snapshots for already-tracked packages.
+		// LogAssetRead still dedupes authoritatively, so a race here is harmless — just redundant work.
+		uint64 PathHash = CityHash64(reinterpret_cast<const char*>(*Snap.AssetPath), Snap.AssetPath.Len() * sizeof(TCHAR));
 		{
 			FRWScopeLock ReadLock(AssetReadLock, SLT_ReadOnly);
 			FAssetReadInfo LookupInfo;
@@ -1317,21 +1318,15 @@ void FAssetReadLogger::SweepForMissedPackages()
 			}
 		}
 
-		FAssetContainerInfo ContainerInfo = DetectAssetContainer(Package);
-		int64 SizeBytes = GetPackageSizeBytes(Package);
-		if (SizeBytes <= 0)
-		{
-			return;
-		}
-
-		LogAssetRead(AssetPath, ContainerInfo.Type, ContainerInfo.ChunkID,
-			ContainerInfo.Name, SizeBytes, TEXT("Sweep"));
-
-		NewCount++;
+		Snap.ThreadName = TEXT("Sweep");
+		Snapshots.Add(MoveTemp(Snap));
 	});
 
-	UE_LOG(LogAssetReadLogger, Log, TEXT("Sweep complete: %d new packages found, %d already tracked"),
-		NewCount, AlreadyTrackedCount);
+	UE_LOG(LogAssetReadLogger, Log,
+		TEXT("Sweep: processing %d new packages, %d already tracked"),
+		Snapshots.Num(), AlreadyTrackedCount);
+
+	ProcessSnapshots(MoveTemp(Snapshots));
 }
 
 int32 FAssetReadLogger::CountLoadedPackages() const
@@ -1476,4 +1471,4 @@ FAssetContainerInfo FAssetReadLogger::LookupCachedContainerInfo(const FString& P
 	return FAssetContainerInfo{EAssetContainerType::Unknown, -1, TEXT(""), false};
 }
 
-#endif // (!UE_BUILD_SHIPPING || defined(UE_ENABLE_ASSET_READ_LOGGER))
+#endif // UE_ENABLE_ASSET_READ_LOGGER

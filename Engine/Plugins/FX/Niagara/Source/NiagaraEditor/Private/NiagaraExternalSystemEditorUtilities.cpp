@@ -35,7 +35,6 @@
 
 #include "NiagaraEmitter.h"
 
-#include "ToolsetRegistry/ToolsetLibrary.h"
 #include "JsonSchema/JsonSchemaGenerator.h"
 #include "JsonObjectConverter.h"
 #include "Serialization/JsonSerializer.h"
@@ -129,7 +128,7 @@ namespace
 			return FString();
 		}
 		TArray<FName> PropertyNames = GetAllPropertyNames(Object->GetClass());
-		return UToolsetLibrary::GetObjectProperties(Object, PropertyNames);
+		return UNiagaraExternalEditUtilities::GetPropertyProvider().GetObjectProperties(Object, PropertyNames);
 	}
 
 	/// Converts a stack item reference to a readable path for error messages
@@ -206,7 +205,7 @@ namespace
 			return false;
 		}
 
-		bool bSuccess = UToolsetLibrary::SetObjectProperties(Object, PropertiesJson, EBypassContainerCheck::Yes);
+		bool bSuccess = UNiagaraExternalEditUtilities::GetPropertyProvider().SetObjectProperties(Object, PropertiesJson);
 		if (!bSuccess)
 		{
 			OutErrors.Add(FText::Format(
@@ -320,6 +319,148 @@ namespace
 
 		return bSuccess;
 	}
+}
+
+//////////////////////////////////////////////////////////////////////////
+// Default property provider, used when no override is installed.
+
+namespace
+{
+	// Emits a "properties" sub-object. bUserVisibleOnly true restricts to editor-exposed properties;
+	// false keeps every non-deprecated one.
+	static FString DefaultListStructProperties(const UStruct* Struct, bool bUserVisibleOnly)
+	{
+		if (Struct == nullptr)
+		{
+			return FString();
+		}
+
+		FJsonSchemaPropertyFilter PropertyFilter;
+		PropertyFilter.SkipFlags |= CPF_Deprecated;
+
+		FJsonSchemaPropertyFilter::CustomCallback Cb;
+		Cb.BindLambda([bUserVisibleOnly](const FProperty* Property, const FString& ParameterDefaultString, const TSharedRef<FJsonObject>& OutputSchema)
+		{
+			// Returning true skips the property.
+			return bUserVisibleOnly ? !ShouldExportProperty(Property) : false;
+		});
+		PropertyFilter.CustomCb = &Cb;
+
+		const TSharedPtr<FJsonObject> Schema = FJsonSchemaGenerator::UStructToJsonSchemaObject(Struct, PropertyFilter);
+		if (!Schema.IsValid())
+		{
+			return FString();
+		}
+
+		const TSharedPtr<FJsonObject>* Properties = nullptr;
+		if (!Schema->TryGetObjectField(TEXT("properties"), Properties) || Properties == nullptr)
+		{
+			return FString();
+		}
+
+		FString OutString;
+		const TSharedRef<TJsonWriter<>> Writer = TJsonWriterFactory<>::Create(&OutString);
+		FJsonSerializer::Serialize(Properties->ToSharedRef(), Writer);
+		return OutString;
+	}
+
+	// No access-permission check: a property is included if it exists and converts to JSON. A provider
+	// override may apply stricter filtering.
+	static FString DefaultGetObjectProperties(const UObject* Object, const TArray<FName>& PropertyNames)
+	{
+		if (Object == nullptr)
+		{
+			return FString();
+		}
+
+		const TSharedRef<FJsonObject> PropertyData = MakeShared<FJsonObject>();
+		for (const FName& PropertyName : PropertyNames)
+		{
+			FProperty* Property = PropertyAccessUtil::FindPropertyByName(PropertyName, Object->GetClass());
+			if (Property == nullptr)
+			{
+				continue;
+			}
+
+			const TSharedPtr<FJsonValue> JsonValue = FJsonObjectConverter::UPropertyToJsonValue(Property, Property->ContainerPtrToValuePtr<void>(Object), 0, 0);
+			if (JsonValue.IsValid())
+			{
+				PropertyData->SetField(PropertyName.ToString(), JsonValue);
+			}
+		}
+
+		FString OutString;
+		const TSharedRef<TJsonWriter<>> Writer = TJsonWriterFactory<>::Create(&OutString);
+		FJsonSerializer::Serialize(PropertyData, Writer);
+		return OutString;
+	}
+
+	// Direct field import, not transactional: sibling fields that resolve are applied even when others fail.
+	static bool DefaultSetObjectProperties(UObject* Object, const FString& PropertiesJson)
+	{
+		if (Object == nullptr || PropertiesJson.IsEmpty())
+		{
+			return false;
+		}
+
+		const TSharedRef<TJsonReader<>> Reader = TJsonReaderFactory<>::Create(PropertiesJson);
+		TSharedPtr<FJsonObject> JsonObject;
+		if (!FJsonSerializer::Deserialize(Reader, JsonObject) || !JsonObject.IsValid())
+		{
+			return false;
+		}
+
+		return FJsonObjectConverter::JsonObjectToUStruct(JsonObject.ToSharedRef(), Object->GetClass(), Object, 0, 0);
+	}
+
+	FNiagaraExternalEditPropertyProvider MakeDefaultPropertyProvider()
+	{
+		FNiagaraExternalEditPropertyProvider Provider;
+		Provider.ListStructProperties = &DefaultListStructProperties;
+		Provider.GetObjectProperties  = &DefaultGetObjectProperties;
+		Provider.SetObjectProperties  = &DefaultSetObjectProperties;
+		return Provider;
+	}
+
+	// Process-wide active provider, lazily initialised to the default so calls work before any override is
+	// installed. Mutated only at module startup/shutdown.
+	FNiagaraExternalEditPropertyProvider& ActivePropertyProvider()
+	{
+		static FNiagaraExternalEditPropertyProvider Provider = MakeDefaultPropertyProvider();
+		return Provider;
+	}
+}
+
+void UNiagaraExternalEditUtilities::SetPropertyProvider(const FNiagaraExternalEditPropertyProvider& Provider)
+{
+	FNiagaraExternalEditPropertyProvider& Active = ActivePropertyProvider();
+	Active = Provider;
+
+	// Any callable the caller leaves unbound falls back to the default, so the active provider is always
+	// fully bound and the call sites can never invoke an unset (crashing) TFunction.
+	const FNiagaraExternalEditPropertyProvider Default = MakeDefaultPropertyProvider();
+	if (!Active.ListStructProperties)
+	{
+		Active.ListStructProperties = Default.ListStructProperties;
+	}
+	if (!Active.GetObjectProperties)
+	{
+		Active.GetObjectProperties = Default.GetObjectProperties;
+	}
+	if (!Active.SetObjectProperties)
+	{
+		Active.SetObjectProperties = Default.SetObjectProperties;
+	}
+}
+
+void UNiagaraExternalEditUtilities::ResetPropertyProvider()
+{
+	ActivePropertyProvider() = MakeDefaultPropertyProvider();
+}
+
+const FNiagaraExternalEditPropertyProvider& UNiagaraExternalEditUtilities::GetPropertyProvider()
+{
+	return ActivePropertyProvider();
 }
 
 //////////////////////////////////////////////////////////////////////////
@@ -1056,7 +1197,7 @@ void UNiagaraExternalEditUtilities::GetAvailableDynamicInputs(const FNiagaraType
 
 void UNiagaraExternalEditUtilities::GetSystemSchema(FNiagaraExt_SystemSchema& OutSchema)
 {
-	OutSchema.PropertySchema = UToolsetLibrary::ListStructProperties(UNiagaraSystem::StaticClass());
+	OutSchema.PropertySchema = UNiagaraExternalEditUtilities::GetPropertyProvider().ListStructProperties(UNiagaraSystem::StaticClass(), true);
 }
 
 void UNiagaraExternalEditUtilities::GetEmitterSchema(FNiagaraExt_EmitterSchema& OutSchema)
@@ -1116,12 +1257,12 @@ void UNiagaraExternalEditUtilities::GetEmitterSchema(FNiagaraExt_EmitterSchema& 
 
 void UNiagaraExternalEditUtilities::GetRendererSchema(TSubclassOf<UNiagaraRendererProperties> RendererClass, FNiagaraExt_RendererSchema& OutSchema)
 {
-	OutSchema.PropertySchema = UToolsetLibrary::ListStructProperties(RendererClass);
+	OutSchema.PropertySchema = UNiagaraExternalEditUtilities::GetPropertyProvider().ListStructProperties(RendererClass, true);
 	OutSchema.RendererClass = RendererClass;
 }
 void UNiagaraExternalEditUtilities::GetDataInterfaceSchema(TSubclassOf<UNiagaraDataInterface> DataInterfaceClass, FNiagaraExt_DataInterfaceSchema& OutSchema)
 {
-	OutSchema.PropertySchema = UToolsetLibrary::ListStructProperties(DataInterfaceClass);
+	OutSchema.PropertySchema = UNiagaraExternalEditUtilities::GetPropertyProvider().ListStructProperties(DataInterfaceClass, true);
 	OutSchema.DataInterfaceClass = DataInterfaceClass;
 }
 

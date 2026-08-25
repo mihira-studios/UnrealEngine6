@@ -77,10 +77,15 @@ void UPVColliderTransformTool::OnNodeSettingsChanged(UPCGSettings* InNodeSetting
 		ClearColliderPreviews();
 		SetupColliderPreviews();
 
-		if (SelectedComponentIndex != INDEX_NONE && CombinedGizmo)
+		if (MeshComponents.IsValidIndex(SelectedComponentIndex) && CombinedGizmo && MeshComponents[SelectedComponentIndex])
 		{
 			CombinedGizmo->SetVisibility(true);
 			CombinedGizmo->ReinitializeGizmoTransform(MeshComponents[SelectedComponentIndex]->GetComponentTransform());
+		}
+		else if (CombinedGizmo)
+		{
+			SelectedComponentIndex = INDEX_NONE;
+			CombinedGizmo->SetVisibility(false);
 		}
 	}
 }

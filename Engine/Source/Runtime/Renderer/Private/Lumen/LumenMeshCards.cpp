@@ -1002,6 +1002,8 @@ void FLumenSceneData::AddMeshCardsFromBuildData(int32 PrimitiveGroupIndex, const
 	const FVector3f FaceSurfaceArea(ScaledBoundSize.Y * ScaledBoundSize.Z, ScaledBoundSize.X * ScaledBoundSize.Z, ScaledBoundSize.Y * ScaledBoundSize.X);
 	const float LargestFaceArea = FaceSurfaceArea.GetMax();
 	const float MinFaceSurfaceArea = LumenMeshCards::GetCardMinSurfaceArea(PrimitiveGroup.IsEmissiveLightSource());
+	// Card lookup is done using a 32-bit mask so it cannot handle more than 32 cards
+	const uint32 MaxLookupCards = 32;
 
 	if (LargestFaceArea > MinFaceSurfaceArea
 		&& IsMatrixOrthogonal(LocalToWorld)) // #lumen_todo: implement card capture for non orthogonal local to world transforms
@@ -1017,6 +1019,10 @@ void FLumenSceneData::AddMeshCardsFromBuildData(int32 PrimitiveGroupIndex, const
 			if (MeshCardCullTest(CardBuildData, LocalToWorldScale, MinFaceSurfaceArea, CardIndexInBuildData))
 			{
 				++NumCards;
+				if (NumCards >= MaxLookupCards)
+				{
+					break;
+				}
 			}
 		}
 
@@ -1074,6 +1080,10 @@ void FLumenSceneData::AddMeshCardsFromBuildData(int32 PrimitiveGroupIndex, const
 					CardIndicesToUpdateInBuffer.Add(CardInsertIndex);
 
 					++LocalCardIndex;
+					if (uint32(LocalCardIndex) >= MaxLookupCards)
+					{
+						break;
+					}
 				}
 			}
 
@@ -1194,7 +1204,7 @@ void FLumenSceneData::RemoveCardFromAtlas(int32 CardIndex)
 	FLumenCard& Card = Cards[CardIndex];
 	FLumenCardCullingInfo& CardCullingInfo = CardCullingInfos[CardIndex];
 	NumDesiredSurfaceCacheTexels += CardCullingInfo.SetDesiredLockedResLevel(0, Card);
-	check(NumDesiredSurfaceCacheTexels >= 0);
+	ensure(NumDesiredSurfaceCacheTexels >= 0);
 	CardCullingInfo.DesiredLockedResLevelOnLastAlloc = 0;
 	FreeVirtualSurface(Card, Card.MinAllocatedResLevel, Card.MaxAllocatedResLevel);
 	CardIndicesToUpdateInBuffer.Add(CardIndex);

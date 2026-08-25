@@ -9,6 +9,7 @@ namespace UnrealBuildTool.Rules
 			PrivateDependencyModuleNames.AddRange(
 				[
 					"Core",
+					"ApplicationCore",
 					"Slate",
 					"SlateCore",
 					"StylusInput",

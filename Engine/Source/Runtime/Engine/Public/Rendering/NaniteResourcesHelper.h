@@ -276,7 +276,10 @@ namespace Nanite
 				}
 
 				Audit.bHasMasked |= (BlendMode == BLEND_Masked);
-				Entry.bHasTranslucency = IsTranslucentOnlyBlendMode(BlendMode);
+				// Only treat the section as Nanite-translucent when the blend mode is actually supported (which is gated
+				// by r.Nanite.AllowTranslucency). Otherwise the translucent material falls through as an unsupported
+				// blend mode (warned above) instead of being routed into the Nanite translucency pipeline.
+				Entry.bHasTranslucency = !Entry.bHasUnsupportedBlendMode && IsTranslucentOnlyBlendMode(BlendMode);
 
 				if (Material->bIsSky)
 				{

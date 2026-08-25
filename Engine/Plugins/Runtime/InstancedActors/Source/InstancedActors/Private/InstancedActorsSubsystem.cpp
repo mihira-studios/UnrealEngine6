@@ -501,8 +501,10 @@ FInstancedActorsInstanceHandle UInstancedActorsSubsystem::InstanceActor(TSubclas
 	FSharedStruct SharedSettings = GetOrCompileSettingsForActorClass(ActorClass);
 	const FInstancedActorsSettings& Settings = SharedSettings.Get<FInstancedActorsSettings>();
 
-	// Override the WP grid if the settings dictated it.
-	FName ManagerGrid = Settings.bOverride_OverrideWorldPartitionGrid ? Settings.OverrideWorldPartitionGrid : TEXT("MainGrid");
+	// Use the grid dictated by the settings, otherwise leave it as None.
+	// None always resolves to the world's default (first) runtime grid in both the spatial hash and hash set
+	// This matches the placement of a spawner with no explicit RuntimeGrid (e.g. a PCG actor on grid None).
+	FName ManagerGrid = Settings.bOverride_OverrideWorldPartitionGrid ? Settings.OverrideWorldPartitionGrid : NAME_None;
 
 	// We generate a guid (don't ask) so that WP can differentiate between PartitionActors in different world partition grids
 	// but we only need to use that when this is a WP world.

@@ -589,6 +589,25 @@ static bool BuildIntermediateResources(
 		return false;
 	}
 
+	// The cluster builder indexes fixed-size (MaxSectionArraySize) tables by material index. Reject any
+	// out-of-range index here, covering every build path, so the caller falls back to non-Nanite instead of crashing.
+	{
+		int32 MaxMaterialIndex = INDEX_NONE;
+		for (int32 MaterialIndex : InputMeshData.MaterialIndices)
+		{
+			MaxMaterialIndex = FMath::Max(MaxMaterialIndex, MaterialIndex);
+		}
+
+		if (MaxMaterialIndex >= MaxSectionArraySize)
+		{
+			UE_LOGF(LogStaticMesh, Warning,
+				"Failed to build Nanite mesh: a primitive references material index %d, but a Nanite cluster supports "
+				"at most %d materials. The mesh will render without Nanite. Reduce the number of materials to enable Nanite.",
+				MaxMaterialIndex, MaxSectionArraySize);
+			return false;
+		}
+	}
+
 	Resources.Sections			= InputMeshData.Sections;
 	Resources.NumInputVertices	= InputMeshData.Vertices.Position.Num();
 	Resources.NumInputTriangles	= InputMeshData.TriangleIndices.Num() / 3;
@@ -1009,8 +1028,26 @@ bool FBuilderModule::BuildMaterialIndices(const FMeshDataSectionArray& SectionAr
 {
 	if (SectionArray.IsEmpty() || SectionArray.Num() > MaxSectionArraySize)
 	{
-		UE_LOGF(LogStaticMesh, Log, "Unable to build Nanite data. Unsupported number of sections: %d.", SectionArray.Num());
+		UE_LOGF(LogStaticMesh, Warning,
+			"Unable to build Nanite data: the mesh has %d sections, but Nanite supports at most %d. "
+			"The mesh will render without Nanite. Reduce the number of material sections to enable Nanite.",
+			SectionArray.Num(), MaxSectionArraySize);
 		return false;
+	}
+
+	// The cluster builder indexes fixed-size (MaxSectionArraySize) tables by material index, so reject any
+	// section with an out-of-range index rather than let it crash the build.
+	for (const FMeshDataSection& Section : SectionArray)
+	{
+		if (Section.MaterialIndex >= MaxSectionArraySize)
+		{
+			UE_LOGF(LogStaticMesh, Warning,
+				"Unable to build Nanite data: a mesh section references material index %d, but Nanite supports at most "
+				"%d materials per mesh. The mesh will render without Nanite. Reduce the number of materials (or remap "
+				"sections to material indices below %d) to enable Nanite.",
+				Section.MaterialIndex, MaxSectionArraySize, MaxSectionArraySize);
+			return false;
+		}
 	}
 
 	// Build associated array of triangle index and material index.

@@ -14,7 +14,7 @@ namespace uba
 	bool FileMapping_GetWineBackend(FileMappingBackend& out, Logger& logger, HMODULE wineDll)
 	{
 		#define UBA_FM_FUNC(func) \
-			auto func##Func = (decltype(FileMapping_##func)*)GetProcAddress(wineDll, "FileMapping_" #func); \
+			auto func##Func = (decltype(FileMapping_##func)*)(void*)GetProcAddress(wineDll, "FileMapping_" #func); \
 			if (!func##Func) return logger.Warning(TC("FileMapping_" #func " is not exported from wine dll"));
 		UBA_FM_FUNCTIONS
 		#undef UBA_FM_FUNC

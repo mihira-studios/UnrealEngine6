@@ -22,6 +22,9 @@
 #include "Engine/AssetUserData.h"
 #include "Engine/Engine.h"
 #include "Animation/Skeleton.h"
+#include "Animation/MorphTarget.h"
+#include "PhysicsEngine/PhysicsAsset.h"
+#include "PhysicsAssetUtils.h"
 #include "Interfaces/IPluginManager.h"
 #include "AssetRegistry/IAssetRegistry.h"
 #include "AssetRegistry/AssetRegistryModule.h"
@@ -35,6 +38,149 @@
 #define LOCTEXT_NAMESPACE "FDNAInterchangeModule"
 
 DEFINE_LOG_CATEGORY_STATIC(LogInterchangeDNA, Log, All);
+
+namespace UE::InterchangeDNA::Private
+{
+	// Returns true if any skeletal mesh OTHER than InSkelMesh references the asset identified by the
+	// given AssetRegistry tag (e.g. "Skeleton" or "PhysicsAsset") whose value is the asset's export name.
+	// Used as a blast-radius guard: a from-scratch in-place rebuild of a shared companion would invalidate
+	// the other meshes that point at it, so we skip the rebuild in that case.
+	static bool IsCompanionSharedByAnotherMesh(USkeletalMesh* InSkelMesh, const FName InTagName, const UObject* InCompanion, FString& OutOtherMeshPath)
+	{
+		FAssetRegistryModule& AssetRegistryModule = FModuleManager::LoadModuleChecked<FAssetRegistryModule>(TEXT("AssetRegistry"));
+		IAssetRegistry& AssetRegistry = AssetRegistryModule.Get();
+
+		FARFilter Filter;
+		Filter.ClassPaths.Add(USkeletalMesh::StaticClass()->GetClassPathName());
+		Filter.TagsAndValues.Add(InTagName, FAssetData(InCompanion).GetExportTextName());
+
+		TArray<FAssetData> SkeletalMeshAssetData;
+		AssetRegistry.GetAssets(Filter, SkeletalMeshAssetData);
+
+		const FSoftObjectPath ThisMeshPath(InSkelMesh);
+		for (const FAssetData& AssetData : SkeletalMeshAssetData)
+		{
+			if (AssetData.GetSoftObjectPath() != ThisMeshPath)
+			{
+				OutOtherMeshPath = AssetData.GetSoftObjectPath().ToString();
+				return true;
+			}
+		}
+		return false;
+	}
+}
+
+// Rebuild the bone tree and purge
+// orphaned morph-target curves in place (preserving the USkeleton identity so external references stay
+// valid and see the regenerated data). Skipped when the skeleton is shared with another skeletal mesh.
+static void RegenerateSkeletonFromScratch(USkeletalMesh* InSkelMesh)
+{
+	if (!InSkelMesh)
+	{
+		return;
+	}
+
+	USkeleton* Skeleton = InSkelMesh->GetSkeleton();
+	if (!Skeleton)
+	{
+		return;
+	}
+
+	FString OtherMeshPath;
+	if (UE::InterchangeDNA::Private::IsCompanionSharedByAnotherMesh(InSkelMesh, TEXT("Skeleton"), Skeleton, OtherMeshPath))
+	{
+		UE_LOGFMT(LogInterchangeDNA, Warning,
+			"DNA Generate: skeleton '{0}' is shared by another skeletal mesh ('{1}'); skipping from-scratch "
+			"regeneration to avoid invalidating its bindings. Stale joints/curves may persist.",
+			*Skeleton->GetName(), *OtherMeshPath);
+		return;
+	}
+
+	// Bones: empty BoneTree + ReferenceSkeleton, regenerate the GUID, and re-merge from the fresh mesh.
+	Skeleton->RecreateBoneTree(InSkelMesh);
+
+	// Morph-target curve metadata: remove any morph target curve that is no longer backed by a morph target
+	// on the freshly imported mesh (AddCurveMetaData on import is additive and never removes stale entries).
+	TSet<FName> ValidMorphCurveNames;
+	for (const TObjectPtr<UMorphTarget>& MorphTarget : InSkelMesh->GetMorphTargets())
+	{
+		if (MorphTarget)
+		{
+			ValidMorphCurveNames.Add(MorphTarget->GetFName());
+		}
+	}
+
+	TArray<FName> AllCurveNames;
+	Skeleton->GetCurveMetaDataNames(AllCurveNames);
+
+	TArray<FName> StaleMorphCurveNames;
+	for (const FName& CurveName : AllCurveNames)
+	{
+		if (Skeleton->GetCurveMetaDataMorphTarget(CurveName) && !ValidMorphCurveNames.Contains(CurveName))
+		{
+			StaleMorphCurveNames.Add(CurveName);
+		}
+	}
+
+	if (StaleMorphCurveNames.Num() > 0)
+	{
+		Skeleton->RemoveCurveMetaData(TArrayView<FName>(StaleMorphCurveNames));
+	}
+}
+
+// On second Generate the existing PhysicsAsset is reused and its bodies/constraints are NOT
+// regenerated (the factory gates that work behind !bIsReImport), so they keep referencing stale bones.
+// Rebuild it in place from the freshly imported mesh (preserving the UPhysicsAsset identity so external
+// references stay valid). Skipped when the PhysicsAsset is shared with another skeletal mesh.
+static void RegeneratePhysicsAssetFromScratch(USkeletalMesh* InSkelMesh)
+{
+	if (!InSkelMesh)
+	{
+		return;
+	}
+
+	UPhysicsAsset* PhysicsAsset = InSkelMesh->GetPhysicsAsset();
+	if (!PhysicsAsset)
+	{
+		return;
+	}
+
+	FString OtherMeshPath;
+	if (UE::InterchangeDNA::Private::IsCompanionSharedByAnotherMesh(InSkelMesh, TEXT("PhysicsAsset"), PhysicsAsset, OtherMeshPath))
+	{
+		UE_LOGFMT(LogInterchangeDNA, Warning,
+			"DNA Generate: PhysicsAsset '{0}' is shared by another skeletal mesh ('{1}'); skipping from-scratch "
+			"regeneration to avoid invalidating its bodies/constraints. Stale bodies may persist.",
+			*PhysicsAsset->GetName(), *OtherMeshPath);
+		return;
+	}
+
+	// FPhysicsAssetUtils::CreateFromSkeletalMesh APPENDS bodies/constraints (it assumes a fresh, empty
+	// asset), so clear the existing setup first to avoid accumulating duplicate/stale bodies. It clears
+	// CollisionDisableTable and rebuilds BoundsBodies itself, so we only empty the body/constraint arrays.
+	PhysicsAsset->SkeletalBodySetups.Empty();
+	PhysicsAsset->ConstraintSetup.Empty();
+	PhysicsAsset->UpdateBodySetupIndexMap();
+
+	FPhysAssetCreateParams Params;
+	FText ErrorMessage;
+	const bool bSuccess = FPhysicsAssetUtils::CreateFromSkeletalMesh(
+		PhysicsAsset, InSkelMesh, Params, ErrorMessage,
+		/*bSetToMesh=*/false,
+		/*bShowProgress=*/false);
+	if (!bSuccess)
+	{
+		UE_LOGFMT(LogInterchangeDNA, Error,
+			"DNA Generate: failed to regenerate PhysicsAsset '{0}' from mesh '{1}': {2}",
+			*PhysicsAsset->GetName(), *InSkelMesh->GetName(), *ErrorMessage.ToString());
+		return;
+	}
+
+	// CreateFromSkeletalMesh mutates the body/constraint arrays by raw assignment (no PostEditChange), so
+	// the package's dirty flag never flips, mark it explicitly and nudge any open Phat editor to re-bind.
+	PhysicsAsset->MarkPackageDirty();
+	PhysicsAsset->RefreshPhysicsAssetChange();
+}
 
 
 namespace MenuExtention_DNAAsset
@@ -129,6 +275,11 @@ namespace MenuExtention_DNAAsset
 					{
 						if (USkeletalMesh* SkelMesh = Cast<USkeletalMesh>(ImportedObject))
 						{
+							// Rebuild the reused
+							// skeleton (bones + curve metadata) and PhysicsAsset in place to purge stale data.
+							RegenerateSkeletonFromScratch(SkelMesh);
+							RegeneratePhysicsAssetFromScratch(SkelMesh);
+
 							UDNAAssetUserData* DNAUserData = NewObject<UDNAAssetUserData>(SkelMesh);
 
 							if(UDNA* DNAAsset = WeakDNAAsset.Get())

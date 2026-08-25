@@ -1933,11 +1933,18 @@ void SVertexWeightEditor::RefreshView()
 	TArray<int32> Influences;
 	Tool->GetInfluences(Tool->GetMainMeshSelector()->GetSelectedVertices(), Influences);
 
-	// generate list view items
+	// Preserve existing items's widget if possible to avoid their spinbox's destruction triggering false value commits.
+	TArray<TSharedPtr<FWeightEditorElement>> PreviousItems = MoveTemp(ListViewItems);
 	ListViewItems.Reset();
+	ListViewItems.Reserve(Influences.Num());
 	for (const int32 InfluenceIndex : Influences)
 	{
-		ListViewItems.Add(MakeShareable(new FWeightEditorElement(InfluenceIndex)));
+		const TSharedPtr<FWeightEditorElement>* ExistingItem = PreviousItems.FindByPredicate(
+			[InfluenceIndex](const TSharedPtr<FWeightEditorElement>& Item)
+			{
+				return Item.IsValid() && Item->BoneIndex == InfluenceIndex;
+			});
+		ListViewItems.Add(ExistingItem ? *ExistingItem : MakeShareable(new FWeightEditorElement(InfluenceIndex)));
 	}
 	
 	ListView->RequestListRefresh();

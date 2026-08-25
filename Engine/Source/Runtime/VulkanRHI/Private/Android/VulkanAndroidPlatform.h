@@ -98,10 +98,13 @@ public:
 		return NativeWindow;
 	}
 
-	void* GetWindowHandle() const 
-	{ 
+	void* GetWindowHandle() const
+	{
 		return AndroidWindow;
 	}
+
+	// Android tracks window lifetime via the native accessor, not an SDL-style window id.
+	uint32 GetWindowId() const { return 0; }
 
 private:
 	ANativeWindow* NativeWindow = nullptr;

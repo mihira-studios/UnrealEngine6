@@ -19,6 +19,11 @@
 #include "Widgets/Images/SLayeredImage.h"
 #include "Widgets/Input/SButton.h"
 
+namespace PCGEditorGraphNodePin::Constants
+{
+	static constexpr int32 MaxPinLabelLength = 128;
+}
+
 void SPCGEditorGraphNodePin::Construct(const FArguments& InArgs, UEdGraphPin* InPin)
 {
 	// IMPLEMENTATION NOTE: this is the code from SGraphPin::Construct with additional padding exposed,
@@ -443,11 +448,19 @@ void SPCGEditorGraphNodePin::EnterLabelEditMode()
 
 bool SPCGEditorGraphNodePin::OnVerifyPinLabelChanged(const FText& InText, FText& OutErrorMessage)
 {
+	using namespace PCGEditorGraphNodePin;
+
 	const FString NewName = InText.ToString();
 
 	if (NewName.IsEmpty())
 	{
 		OutErrorMessage = NSLOCTEXT("PCGGraphEditor", "EmptyPinName", "Pin name cannot be empty.");
+		return false;
+	}
+
+	if (NewName.Len() > Constants::MaxPinLabelLength)
+	{
+		OutErrorMessage = FText::Format(NSLOCTEXT("PCGGraphEditor", "PinNameTooLong", "Pin name cannot exceed {0} characters."), Constants::MaxPinLabelLength);
 		return false;
 	}
 

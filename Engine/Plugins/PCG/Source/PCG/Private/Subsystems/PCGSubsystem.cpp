@@ -2036,6 +2036,34 @@ void UPCGSubsystem::OnObjectsReplaced(const TMap<UObject*, UObject*>& InOldToNew
 	{
 		RuntimeGenScheduler->OnObjectsReplaced(InOldToNewInstances);
 	}
+
+	if (TrackingManager)
+	{
+		const TSet<IPCGGraphExecutionSource*> RegisteredSources = TrackingManager->GetAllRegisteredExecutionSources();
+
+		for (const TPair<UObject*, UObject*>& OldToNew : InOldToNewInstances)
+		{
+			UPCGComponent* OldComponent = Cast<UPCGComponent>(OldToNew.Key);
+			UPCGComponent* NewComponent = Cast<UPCGComponent>(OldToNew.Value);
+
+			if (!OldComponent || !NewComponent)
+			{
+				continue;
+			}
+
+			if (RegisteredSources.Contains(OldComponent))
+			{
+				// Original component: remap the octree entry and partition-actor mappings.
+				TrackingManager->RemapExecutionSource(OldComponent, NewComponent, /*bDoPartitionMapping=*/true);
+			}
+			else if (APCGPartitionActor* PartitionActor = Cast<APCGPartitionActor>(OldComponent->GetOwner()))
+			{
+				// Local component: not in the octree, but its owning partition actor keeps a mapping
+				// keyed by the local component that must be repointed.
+				PartitionActor->RemapLocalComponent(OldComponent, NewComponent);
+			}
+		}
+	}
 }
 
 void UPCGSubsystem::OnLevelAddedToWorld(ULevel* InLevel, UWorld* InWorld)

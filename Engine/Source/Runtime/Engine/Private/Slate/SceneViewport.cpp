@@ -849,8 +849,8 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	if ( !IsCurrentlyGameViewport() || bReleaseMouseCapture )
 	{
 		// On mouse up outside of the game (editor viewport) or if the cursor is visible in game, we should make sure the mouse is no longer captured
-		// as long as the left or right mouse buttons are not still down
-		if ( !InMouseEvent.IsMouseButtonDown(EKeys::RightMouseButton) && !InMouseEvent.IsMouseButtonDown(EKeys::LeftMouseButton) )
+		// as long as the left/middle/right mouse buttons are not still down
+		if ( !InMouseEvent.IsMouseButtonDown(EKeys::RightMouseButton) && !InMouseEvent.IsMouseButtonDown(EKeys::LeftMouseButton) && !InMouseEvent.IsMouseButtonDown(EKeys::MiddleMouseButton) )
 		{
 			if ( bCursorHiddenDueToCapture )
 			{

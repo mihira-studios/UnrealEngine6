@@ -68,7 +68,7 @@ namespace uba
 
 		// Start listen on port/ip.
 		using ListenConnectedFunc = Function<bool(void* connection, const sockaddr& remoteSocketAddr)>;
-		virtual bool StartListen(Logger& logger, u16 port, const tchar* ip, const ListenConnectedFunc& connectedFunc) = 0;
+		virtual bool StartListen(Logger& logger, u16 port, const tchar* ip, const ListenConnectedFunc& connectedFunc, bool linger = false) = 0;
 		virtual void StopListen() = 0;
 
 		// Connect to remote ip/port

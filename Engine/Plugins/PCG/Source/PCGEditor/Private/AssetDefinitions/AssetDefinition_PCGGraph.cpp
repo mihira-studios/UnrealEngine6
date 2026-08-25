@@ -4,8 +4,7 @@
 
 #include "PCGEditor.h"
 #include "PCGGraph.h"
-
-#include "SDetailsDiff.h"
+#include "Widgets/SPCGEditorGraphDiff.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(AssetDefinition_PCGGraph)
 
@@ -37,7 +36,7 @@ EAssetCommandResult UAssetDefinition_PCGGraph::PerformAssetDiff(const FAssetDiff
 		return EAssetCommandResult::Unhandled;
 	}
 
-	SDetailsDiff::CreateDiffWindow(OldGraph, NewGraph, DiffArgs.OldRevision, DiffArgs.NewRevision, UPCGGraph::StaticClass());
+	SPCGEditorGraphDiff::CreateDiffWindow(OldGraph, NewGraph, DiffArgs.OldRevision, DiffArgs.NewRevision);
 	return EAssetCommandResult::Handled;
 }
 

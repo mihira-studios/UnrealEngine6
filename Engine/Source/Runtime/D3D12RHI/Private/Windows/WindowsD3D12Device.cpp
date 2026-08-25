@@ -1763,6 +1763,23 @@ void FD3D12DynamicRHI::Init()
 			CVarD3D12SubmissionAsyncMaxExecuteBatchSize->Set(1);
 			UE_LOGF(LogD3D12RHI, Warning, "Batched command list execution is disabled for async queues due to known bugs in the current driver.");
 		}
+
+		// NVIDIA's shader compiler had a bug that produced visible image corruption when TSR's
+		// 16-bit VALU compute shader permutation was used. The bug was in an optimization pass
+		// that silently dropped operand modifiers when vectorizing pairs of 16-bit instructions.
+		//
+		// Update 2026-05-29: NVIDIA reports the bug was fixed in driver version 610.00 and newer.
+		//
+		const auto CVarTSR16BitVALUNvidia = IConsoleManager::Get().FindConsoleVariable(TEXT("r.TSR.16BitVALU.Nvidia"));
+		if (!ensure(CVarTSR16BitVALUNvidia))
+		{
+			UE_LOGF(LogD3D12RHI, Error, "Couldn't find CVar r.TSR.16BitVALU.Nvidia to work around a known bug in certain drivers.");
+		}
+		else if (CurrentDriverVersion < FDriverVersion(TEXT("610.00")))
+		{
+			CVarTSR16BitVALUNvidia->Set(0);
+			UE_LOGF(LogD3D12RHI, Warning, "TSR 16-bit VALU is disabled on NVIDIA due to known compiler bugs in drivers older than 610.00.");
+		}
 	} // if NVIDIA
 
 #if WITH_AMD_AGS

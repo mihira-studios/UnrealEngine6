@@ -1,12 +1,15 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 #include "Subsystem/MetaHumanCharacterSkinMaterials.h"
 
+#include "MaterialDomain.h"
 #include "MetaHumanCharacter.h"
 #include "MetaHumanCharacterEditorLog.h"
+#include "MetaHumanCharacterEditorPreviewMaterialState.h"
 
 #include "Containers/Array.h"
 #include "Engine/SkeletalMesh.h"
 #include "Engine/Texture2D.h"
+#include "Materials/Material.h"
 #include "Materials/MaterialInstanceConstant.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "UObject/Package.h"
@@ -1108,19 +1111,37 @@ FMetaHumanCharacterFaceMaterialSet FMetaHumanCharacterSkinMaterials::GetHeadPrev
 			break;
 	};
 
-	check(BaseHeadMaterialLOD0);
-	check(BaseHeadMaterialLOD1);
-	check(BaseHeadMaterialLOD2);
-	check(BaseHeadMaterialLOD3);
-	check(BaseHeadMaterialLOD4);
-	check(BaseHeadMaterialLOD57);
-	check(BaseLeftEyeMaterial);
-	check(BaseRightEyeMaterial);
-	check(BaseLacrimalFluidMaterial);
-	check(BaseEyeOcclusionMaterial);
-	check(BaseTeethMaterial);
-	check(BaseEyelashesMaterialLOD0);
-	check(BaseEyelashesMaterialHiLODs);
+	// Plugin content can be missing on disk. Substitute the engine default so the returned set stays fully populated.
+	UMaterialInterface* const DefaultFallback = UMaterial::GetDefaultMaterial(MD_Surface);
+	bool bAnyFailed = false;
+
+	auto OrDefault = [DefaultFallback, &bAnyFailed](UMaterialInterface*& InOutMaterial, const TCHAR* InSlotName)
+	{
+		if (!InOutMaterial)
+		{
+			UE_LOGFMT(LogMetaHumanCharacterEditor, Warning,
+				"MetaHuman head preview material for slot '{Slot}' failed to load. Falling back to the engine default material.",
+				("Slot", InSlotName));
+			InOutMaterial = DefaultFallback;
+			bAnyFailed = true;
+		}
+	};
+
+	OrDefault(BaseHeadMaterialLOD0, TEXT("HeadLOD0"));
+	OrDefault(BaseHeadMaterialLOD1, TEXT("HeadLOD1"));
+	OrDefault(BaseHeadMaterialLOD2, TEXT("HeadLOD2"));
+	OrDefault(BaseHeadMaterialLOD3, TEXT("HeadLOD3"));
+	OrDefault(BaseHeadMaterialLOD4, TEXT("HeadLOD4"));
+	OrDefault(BaseHeadMaterialLOD57, TEXT("HeadLOD5to7"));
+	OrDefault(BaseLeftEyeMaterial, TEXT("EyeLeft"));
+	OrDefault(BaseRightEyeMaterial, TEXT("EyeRight"));
+	OrDefault(BaseLacrimalFluidMaterial, TEXT("LacrimalFluid"));
+	OrDefault(BaseEyeOcclusionMaterial, TEXT("EyeShell"));
+	OrDefault(BaseTeethMaterial, TEXT("Teeth"));
+	OrDefault(BaseEyelashesMaterialLOD0, TEXT("Eyelashes"));
+	OrDefault(BaseEyelashesMaterialHiLODs, TEXT("EyelashesHiLods"));
+
+	UE::MetaHuman::Private::bFacePreviewMaterialsFailed = bAnyFailed;
 
 	return FMetaHumanCharacterFaceMaterialSet
 	{
@@ -1173,7 +1194,17 @@ UMaterialInstanceDynamic* FMetaHumanCharacterSkinMaterials::GetBodyPreviewMateri
 			break;
 	};
 
-	check(BaseBodyMaterial);
+	// Plugin content can be missing on disk. Substitute the engine default so the returned material is non-null.
+	bool bBodyFailed = false;
+	if (!BaseBodyMaterial)
+	{
+		UE_LOGFMT(LogMetaHumanCharacterEditor, Warning,
+			"MetaHuman body preview material for slot 'Body' failed to load. Falling back to the engine default material.");
+		BaseBodyMaterial = UMaterial::GetDefaultMaterial(MD_Surface);
+		bBodyFailed = true;
+	}
+	UE::MetaHuman::Private::bBodyPreviewMaterialsFailed = bBodyFailed;
+
 	return UE::MetaHuman::CreateMaterialInstance(BaseBodyMaterial, InPreviewMaterialType);
 }
 

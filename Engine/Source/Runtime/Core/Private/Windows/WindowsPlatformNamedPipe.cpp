@@ -590,7 +590,7 @@ bool FWindowsPlatformNamedPipe::HasFailed() const
 
 void FWindowsPlatformNamedPipe::LogInternals(const char* Context) const
 {
-	if (CVarWindowsLogNamedPipeEvents.GetValueOnGameThread())
+	if (CVarWindowsLogNamedPipeEvents.GetValueOnAnyThread())
 	{
 		UE_LOGF(LogWindows, Log, "[%s] Name=%ls Pipe=0x%llX Overlapped=%llX:%llX:%llX:%llX bUseOverlapped=%d bIsServer=%d State=%d",
 			Context,

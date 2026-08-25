@@ -878,28 +878,28 @@ const Vector<Matrix<float>> mlbNetBiases = {{ // Mesh-0 Region-0
 namespace optimized {
 
 const Vector<Matrix<rl4::ml::cpu::OperationSetType>> mlOperationTypes = {{ // Type-0
-                                                                       {// Operation-0
-                                                                        rl4::ml::cpu::OperationSetType::MLP,
-                                                                        rl4::ml::cpu::OperationSetType::MLP,
-                                                                        rl4::ml::cpu::OperationSetType::MLP,
-                                                                        rl4::ml::cpu::OperationSetType::MLP}},
-                                                                      { // Type-1
-                                                                       {// Operation-0
-                                                                        rl4::ml::cpu::OperationSetType::MLP,
-                                                                        rl4::ml::cpu::OperationSetType::MLP,
-                                                                        rl4::ml::cpu::OperationSetType::MLP,
-                                                                        rl4::ml::cpu::OperationSetType::MLP,
-                                                                        rl4::ml::cpu::OperationSetType::MLP,
-                                                                        rl4::ml::cpu::OperationSetType::MLP},
-                                                                       {// Operation-1
-                                                                        rl4::ml::cpu::OperationSetType::MLP,
-                                                                        rl4::ml::cpu::OperationSetType::MLP},
-                                                                       {// Operation-2
-                                                                        rl4::ml::cpu::OperationSetType::WeightedSum64,
-                                                                        rl4::ml::cpu::OperationSetType::WeightedSum64},
-                                                                       {// Operation-3
-                                                                        rl4::ml::cpu::OperationSetType::MLP,
-                                                                        rl4::ml::cpu::OperationSetType::MLP}}};
+                                                                          {// Operation-0
+                                                                           rl4::ml::cpu::OperationSetType::MLP,
+                                                                           rl4::ml::cpu::OperationSetType::MLP,
+                                                                           rl4::ml::cpu::OperationSetType::MLP,
+                                                                           rl4::ml::cpu::OperationSetType::MLP}},
+                                                                         { // Type-1
+                                                                          {// Operation-0
+                                                                           rl4::ml::cpu::OperationSetType::MLP,
+                                                                           rl4::ml::cpu::OperationSetType::MLP,
+                                                                           rl4::ml::cpu::OperationSetType::MLP,
+                                                                           rl4::ml::cpu::OperationSetType::MLP,
+                                                                           rl4::ml::cpu::OperationSetType::MLP,
+                                                                           rl4::ml::cpu::OperationSetType::MLP},
+                                                                          {// Operation-1
+                                                                           rl4::ml::cpu::OperationSetType::MLP,
+                                                                           rl4::ml::cpu::OperationSetType::MLP},
+                                                                          {// Operation-2
+                                                                           rl4::ml::cpu::OperationSetType::WeightedSum64,
+                                                                           rl4::ml::cpu::OperationSetType::WeightedSum64},
+                                                                          {// Operation-3
+                                                                           rl4::ml::cpu::OperationSetType::MLP,
+                                                                           rl4::ml::cpu::OperationSetType::MLP}}};
 
 const Matrix<Matrix<std::uint32_t>> mlOperationParameters = {{ // Type-0
                                                               {// Operation Set 1

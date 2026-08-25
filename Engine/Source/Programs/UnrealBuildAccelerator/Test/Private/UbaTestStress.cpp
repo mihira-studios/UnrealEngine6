@@ -1,18 +1,20 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
+#include "UbaTest.h"
 #include "UbaCoordinatorWrapper.h"
 #include "UbaFileAccessor.h"
 #include "UbaNetworkBackendTcp.h"
 #include "UbaScheduler.h"
 #include "UbaSessionServer.h"
 #include "UbaStorageServer.h"
-#include "UbaTest.h"
+
+UBA_DEFINE_TEST_GROUP(Stress, 160)
 
 namespace uba
 {
 	void GetTestAppPath(LoggerWithWriter& logger, StringBufferBase& out);
 
-	bool TestStress(LoggerWithWriter& logger, const StringBufferBase& testRootDir)
+	UBA_TEST_DISABLED(Stress, Basic, "depends on CoordinatorHorde and credentials")
 	{
 		LogWriter& logWriter = logger.m_writer;
 		NetworkBackendTcp networkBackend(logWriter);
@@ -59,6 +61,7 @@ namespace uba
 		{
 			return logger.Error(TC("uri/pool/oidc must be populated for this test to work"));
 
+			#if 0 // populate uri/pool/oidc on CoordinatorCreateInfo and remove the early return above to actually run
 			StringBuffer<512> coordinatorWorkDir(testRootDir);
 			coordinatorWorkDir.EnsureEndsWithSlash().Append(TCV("Horde"));
 			StringBuffer<512> binariesDir;
@@ -71,6 +74,7 @@ namespace uba
 			cinfo.maxCoreCount = 400;
 			cinfo.logging = true;
 			CHECK_TRUE(coordinator.Create(logger, TC("Horde"), cinfo, networkBackend, networkServer, sessionServer.GetTrace()));
+			#endif
 		}
 		auto cg = MakeGuard([&]() { coordinator.Destroy(); });
 

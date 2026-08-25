@@ -7,6 +7,7 @@
 #include "Animation/AnimInstance.h"
 #include "Engine/SkeletalMeshSocket.h"
 #include "Engine/TextureLODSettings.h"
+#include "TextureCompressorModule.h"
 #include "Interfaces/ITargetPlatform.h"
 #include "MuCO/CustomizableObjectPrivate.h"
 #include "MuCO/CustomizableObjectExtension.h"
@@ -295,6 +296,7 @@ FGeneratedKey::FGeneratedKey(void* InFunctionAddress, const UEdGraphPin& InPin, 
 	FunctionAddress = InFunctionAddress;
 	Pin = &InPin;
 	LOD = Node.IsAffectedByLOD() ? GenerationContext.CurrentLOD : 0;
+	FromLOD = Node.IsAffectedByLOD() ? GenerationContext.FromLOD : 0;
 
 	if (bUseMaterialBreakStack)
 	{
@@ -327,6 +329,7 @@ uint32 GetTypeHash(const FGeneratedKey& Key)
 	uint32 Hash = GetTypeHash(Key.FunctionAddress);
 	Hash = HashCombine(Hash, GetTypeHash(Key.Pin));
 	Hash = HashCombine(Hash, GetTypeHash(Key.LOD));
+	Hash = HashCombine(Hash, GetTypeHash(Key.FromLOD));
 	Hash = HashCombine(Hash, GetTypeHash(Key.Flags));
 	//Hash = HashCombine(Hash, GetTypeHash(Key.LayoutFlags)); // Does not support array
 	//Hash = HashCombine(Hash, GetTypeHash(Key.MeshMorphStack)); // Does not support array
@@ -1488,6 +1491,55 @@ int32 GetTextureSizeInGame(const UTexture2D& Texture, const UTextureLODSettings&
 	const int32 TextureLODBias = LODSettings.CalculateLODBias(MaxTextureSizeAllowed, MaxTextureSizeAllowed, 0, 0, Texture.LODGroup, Texture.LODBias, 0, Texture.MipGenSettings, Texture.IsCurrentlyVirtualTextured(), Texture.IsStreamable());
 
 	return MaxTextureSizeAllowed >> TextureLODBias;
+}
+
+
+void GetCookedTextureSize(const FMutableGraphGenerationContext& GenerationContext, const UTexture2D* Texture, uint32& OutTextureSizeX, uint32& OutTextureSizeY, bool bSkipCinematicMips)
+{
+	if (!Texture)
+	{
+		ensureAlwaysMsgf(false, TEXT("Called GetCookedTextureSize for null texture."));
+		OutTextureSizeX = 0;
+		OutTextureSizeY = 0;
+		return;
+	}
+
+	const ITargetPlatform* TargetPlatform = GenerationContext.CompilationContext->Options.TargetPlatform;
+
+	// We replicate the same two-step computation the Texture Editor's Platforms Sizes.
+	FIntPoint CookedTopMip(Texture->Source.GetSizeX(), Texture->Source.GetSizeY());
+
+	TArray<TArray<FTextureBuildSettings>> BuildSettingsPerFormatPerLayer;
+	Texture->GetTargetPlatformBuildSettings(TargetPlatform, BuildSettingsPerFormatPerLayer);
+
+	if (!BuildSettingsPerFormatPerLayer.IsEmpty() && !BuildSettingsPerFormatPerLayer[0].IsEmpty())
+	{
+		// Layer 0 of the first supported format, matching the Platforms tab (Settings[0][0]).
+		const FTextureBuildSettings& BuildSettings = BuildSettingsPerFormatPerLayer[0][0];
+
+		int32 OutSizeX = 0, OutSizeY = 0, OutNumSlices = 0, OutMipCount = 0;
+		if (BuildSettings.GetOutputMipInfo(
+			Texture->Source.GetSizeX(), Texture->Source.GetSizeY(),
+			Texture->Source.GetNumSlices(), Texture->Source.GetNumMips(),
+			OutSizeX, OutSizeY, OutNumSlices, OutMipCount))
+		{
+			CookedTopMip.X = OutSizeX;
+			CookedTopMip.Y = OutSizeY;
+		}
+	}
+
+	// Pass NumCinematicMipLevels = 0 to match the Platforms tab. Cinematic mips are cooked and serialized,
+	// so they are part of the on-disk top mip and must not be stripped from the reported size here.
+	const int32 LODBias = TargetPlatform->GetTextureLODSettings().CalculateLODBias(
+		CookedTopMip.X, CookedTopMip.Y,
+		Texture->GetMinTextureSize(), Texture->GetMaxTextureSize(),
+		Texture->LODGroup, Texture->LODBias,
+		bSkipCinematicMips ? Texture->NumCinematicMipLevels : 0, // 0 will return cooked texture size with cinematic mips
+		Texture->MipGenSettings,
+		false, Texture->IsStreamable());
+
+	OutTextureSizeX = FMath::Max(CookedTopMip.X >> LODBias, 1);
+	OutTextureSizeY = FMath::Max(CookedTopMip.Y >> LODBias, 1);
 }
 
 

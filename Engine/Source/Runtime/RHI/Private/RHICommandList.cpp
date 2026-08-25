@@ -1549,10 +1549,7 @@ RHI_API FGraphEventRef FRHICommandListExecutor::Submit(TConstArrayView<FRHIComma
 
 	if (!SubmitState)
 	{
-		// RHIs that do not support parallel translate must always batch submissions to enforce the ordering of translate -> submit -> translate.
-		bool bBatchSubmissions = (!GRHISupportsParallelRHIExecute) || CVarRHICmdParallelTranslateBatchSubmissions.GetValueOnRenderThread();
-
-		SubmitState = new FSubmitState(bBatchSubmissions);
+		SubmitState = new FSubmitState();
 		FGraphEventRef NewCompletionEvent = FGraphEvent::CreateGraphEvent();
 		NewCompletionEvent->SetDebugName(TEXT("FRHICommandListExecutor::Submit::CompletionEvent"));
 
@@ -1574,14 +1571,17 @@ RHI_API FGraphEventRef FRHICommandListExecutor::Submit(TConstArrayView<FRHIComma
 			SubmitState->MaxCommandsPerTranslate     = CVarRHICmdParallelTranslateMaxCommandsPerTranslate.GetValueOnRenderThread();
 			SubmitState->bAllowSingleParallelCombine = CVarRHICmdParallelTranslateCombineSingleAndParallel.GetValueOnRenderThread();
 			SubmitState->bAllowParallelTranslate     = true;
+			SubmitState->bBatchSubmissions           = CVarRHICmdParallelTranslateBatchSubmissions.GetValueOnRenderThread();
 		}
 		else
 		{
 			// When parallel translate is disabled, allow translate chains to grow regardless of the total number
 			// of recorded commands. There's no point splitting translate chains as there's no parallelism to gain.
+			// Also, we must always batch submissions in this case, to enforce the ordering of translate -> submit -> translate.
 			SubmitState->MaxCommandsPerTranslate     = 0;
 			SubmitState->bAllowSingleParallelCombine = true;
 			SubmitState->bAllowParallelTranslate     = false;
+			SubmitState->bBatchSubmissions           = true;
 		}
 	}
 	

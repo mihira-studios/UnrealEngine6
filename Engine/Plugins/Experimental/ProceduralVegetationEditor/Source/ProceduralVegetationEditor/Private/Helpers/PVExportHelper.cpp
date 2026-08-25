@@ -523,6 +523,11 @@ namespace PV::Export::Internal
 				FPVFoliageInfo Info = FoliageFacade.GetFoliageInfo(FoliageNameIndex);
 				const FString FoliageName = Info.Mesh.ToString();
 				
+				if (FoliageName.IsEmpty())
+				{
+					continue;
+				}
+				
 				if (FoliageNameToDynamicMeshResult.Contains(FoliageName))
 				{
 					UE_LOGF(LogProceduralVegetationEditor, Warning, "Duplicate foliage name %ls in foliage facade", *FoliageName);
@@ -598,6 +603,11 @@ namespace PV::Export::Internal
  
 				for (FConvertFoliageToDynamicMeshResult& Result : ConvertFoliageToDynamicMeshResults)
 				{
+					if (Result.bSuccess == false)
+					{
+						continue;
+					}
+					
 					UE::Geometry::FDynamicMeshMaterialAttribute* MaterialIDs = Result.OutDynamicMesh.Attributes()->GetMaterialID();
 					if (!MaterialIDs)
 					{
@@ -660,7 +670,12 @@ namespace PV::Export::Internal
 				{
 					return;
 				}
- 
+
+				if (FMath::Abs(FoliageFacade.GetFoliageEntry(Index).Scale) <= UE_KINDA_SMALL_NUMBER)
+				{
+					return;
+				}
+
 				FGenerateDynamicMeshesResult& Result = GenerateDynamicMeshesResults[Index];
 				Result.DynamicMesh = ConvertFoliageToDynamicMeshResult.OutDynamicMesh;
 				Result.ConvertToDynamicMeshResultIndex = *PrevResultIndex;
@@ -1054,7 +1069,12 @@ namespace PV::Export::Internal
 			{
 				continue;
 			}
-				
+
+			if (FMath::Abs(FoliageFacade.GetFoliageEntry(Id).Scale) <= UE_KINDA_SMALL_NUMBER)
+			{
+				continue;
+			}
+
 			const FTransform Transform = FoliageFacade.GetFoliageTransform(Id);
 			const UE::Geometry::FTransformSRT3d GeoTransform(Transform);
  

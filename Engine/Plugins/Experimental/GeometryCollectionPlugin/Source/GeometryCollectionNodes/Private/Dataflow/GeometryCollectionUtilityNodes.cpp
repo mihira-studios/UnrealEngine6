@@ -2057,7 +2057,7 @@ void FResampleGeometryCollectionDataflowNode::Evaluate(UE::Dataflow::FContext& C
 
 			FFractureEngineUtility::ResampleGeometryCollection(InCollection,
 				InTransformSelection,
-				GetValue(Context, &CollisionSampleSpacing));
+				AddSamplesForCollision ? GetValue(Context, &CollisionSampleSpacing) : 0.f);
 
 			SetValue(Context, MoveTemp(InCollection), &Collection);
 

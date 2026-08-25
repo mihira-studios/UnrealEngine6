@@ -225,6 +225,7 @@ public:
 
 	FORCEINLINE const bool IsDepthBoundsTestSupported() const { return bDepthBoundsTestSupported; }
 	FORCEINLINE const bool IsHeapNotZeroedSupported  () const { return bHeapNotZeroedSupported; }
+	FORCEINLINE const bool IsHeapCreateNotResidentSupported() const { return bHeapCreateNotResidentSupported; }
 
 	FORCEINLINE const bool AreCopyQueueTimestampQueriesSupported() const { return bCopyQueueTimestampQueriesSupported; }
 
@@ -600,6 +601,7 @@ protected:
 	bool bDepthBoundsTestSupported = false;
 	bool bCopyQueueTimestampQueriesSupported = false;
 	bool bHeapNotZeroedSupported = false;
+	bool bHeapCreateNotResidentSupported = false;
 
 	int32 MaxNonSamplerDescriptors = 0;
 	int32 MaxSamplerDescriptors = 0;

@@ -237,7 +237,9 @@ namespace UE::Chaos::ClothAsset
 					const int32 MeshIndex = Meshes.Emplace(MakeUnique<FClothSimulationMesh>(*ClothSimulationModel, *ClothSimulationContext, Asset->GetCollections(ModelIndex), DebugName));
 
 					// Create collider simulation thread object
-					const int32 ColliderIndex = Colliders.Emplace(MakeUnique<FClothingSimulationCollider>(Asset->GetPhysicsAssetForModel(ModelIndex), &Asset->GetRefSkeleton()));
+					const FReferenceSkeleton* const ContextReferenceSkeleton = ClothComponentAdapter.GetReferenceSkeleton();  // Match the reference skeleton the simulation context builds bone transforms with
+					const FReferenceSkeleton* const ColliderReferenceSkeleton = ContextReferenceSkeleton ? ContextReferenceSkeleton : &Asset->GetRefSkeleton();
+					const int32 ColliderIndex = Colliders.Emplace(MakeUnique<FClothingSimulationCollider>(Asset->GetPhysicsAssetForModel(ModelIndex), ColliderReferenceSkeleton));
 					Colliders[ColliderIndex]->SetCollisionData(&CollisionSourcesProxy->GetCollisionData());
 
 					// Create cloth config simulation thread object

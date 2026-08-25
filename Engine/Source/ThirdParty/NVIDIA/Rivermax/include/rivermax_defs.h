@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: Copyright (c) 2023-2025 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+ * SPDX-FileCopyrightText: Copyright (c) 2023-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
  * SPDX-License-Identifier: LicenseRef-NvidiaProprietary
  *
  * NVIDIA CORPORATION, its affiliates and licensors retain all intellectual
@@ -78,8 +78,8 @@
 
 /** Current library version */
 #define RMX_VERSION_MAJOR  1
-#define RMX_VERSION_MINOR  71
-#define RMX_VERSION_PATCH  30
+#define RMX_VERSION_MINOR  90
+#define RMX_VERSION_PATCH  18
 
 /** @brief Status codes */
 typedef enum {
@@ -554,8 +554,8 @@ typedef struct rmx_input_packet_info_v1 {
 
 /**
  * @brief A descriptor for a Media Output-Stream builder */
-typedef struct rmx_output_media_stream_params_v1 {
-    RMX_PLACEHOLDER_ALIGNED(96);
+typedef struct rmx_output_media_stream_params_v2 {
+    RMX_PLACEHOLDER_ALIGNED(160);
 } rmx_output_media_stream_params;
 
 /**
@@ -591,7 +591,7 @@ typedef struct rmx_output_media_chunk_handle_metadata_v1 {
  * This handle is designed both to acquire a chunk
  * via @ref rmx_output_media_get_next_chunk and to commit it to the wire
  * via @ref rmx_output_media_commit_chunk. It maintains a cursor for each
- * of this APIs - one cursor for the last acquired chunk, and another
+ * of these APIs - one cursor for the last acquired chunk, and another
  * for the next chunk to commit.
  * @note This object can be reconstructed each time. However, it's highly
  *       recommended to reuse it for the same stream to reduce CPU cycles.
@@ -706,8 +706,10 @@ typedef struct rmx_lib_param_v1 {
 #define rmx_cleanup                                          rmx_cleanup_v1
 #define rmx_get_version_numbers                              rmx_get_version_numbers_v1
 #define rmx_get_version_string                               rmx_get_version_string_v1
+#define rmx_status_to_string                                 rmx_status_to_string_v1
 #define rmx_set_cpu_affinity                                 rmx_set_cpu_affinity_v1
 #define rmx_enable_system_signal_handling                    rmx_enable_system_signal_handling_v1
+#define rmx_activate_explicit_device_life_cycle_control      rmx_activate_explicit_device_life_cycle_control_v1
 #define rmx_get_device_list                                  rmx_get_device_list_v1
 #define rmx_free_device_list                                 rmx_free_device_list_v1
 #define rmx_get_device_count                                 rmx_get_device_count_v1
@@ -723,6 +725,8 @@ typedef struct rmx_lib_param_v1 {
 #define rmx_enquire_device_capabilities                      rmx_enquire_device_capabilities_v1
 #define rmx_apply_device_config                              rmx_apply_device_config_v1
 #define rmx_revert_device_config                             rmx_revert_device_config_v1
+#define rmx_open_device                                      rmx_open_device_v1
+#define rmx_close_device                                     rmx_close_device_v1
 #define rmx_init_user_clock                                  rmx_init_user_clock_v1
 #define rmx_set_user_clock_handler                           rmx_set_user_clock_handler_v1
 #define rmx_set_user_clock_context                           rmx_set_user_clock_context_v1
@@ -757,6 +761,7 @@ typedef struct rmx_lib_param_v1 {
 #define rmx_input_set_mem_sub_block_count                    rmx_input_set_mem_sub_block_count_v1
 #define rmx_input_set_entry_size_range                       rmx_input_set_entry_size_range_v1
 #define rmx_input_get_mem_block_buffer                       rmx_input_get_mem_block_buffer_v1
+#define rmx_input_get_auxiliary_buffer                       rmx_input_get_auxiliary_buffer_v1
 #define rmx_input_get_stride_size                            rmx_input_get_stride_size_v1
 #define rmx_input_determine_mem_layout                       rmx_input_determine_mem_layout_v1
 #define rmx_input_set_timestamp_format                       rmx_input_set_timestamp_format_v1
@@ -774,25 +779,28 @@ typedef struct rmx_lib_param_v1 {
 #define rmx_input_get_next_chunk                             rmx_input_get_next_chunk_v2
 #define rmx_input_get_chunk_completion                       rmx_input_get_chunk_completion_v1
 #define rmx_input_get_packet_info                            rmx_input_get_packet_info_v1
-#define rmx_output_media_init                                rmx_output_media_init_v1
-#define rmx_output_media_set_sdp                             rmx_output_media_set_sdp_v1
-#define rmx_output_media_set_idx_in_sdp                      rmx_output_media_set_idx_in_sdp_v1
-#define rmx_output_media_set_packets_per_frame               rmx_output_media_set_packets_per_frame_v1
-#define rmx_output_media_set_source_ports                    rmx_output_media_set_source_ports_v1
-#define rmx_output_media_set_tx_adaptive_scheduling_factor   rmx_output_media_set_tx_adaptive_scheduling_factor_v1
-#define rmx_output_media_set_pcp                             rmx_output_media_set_pcp_v1
-#define rmx_output_media_set_dscp                            rmx_output_media_set_dscp_v1
-#define rmx_output_media_set_ecn                             rmx_output_media_set_ecn_v1
-#define rmx_output_media_assign_mem_blocks                   rmx_output_media_assign_mem_blocks_v1
+#define rmx_output_media_init                                rmx_output_media_init_v2
+#define rmx_output_media_set_sdp                             rmx_output_media_set_sdp_v2
+#define rmx_output_media_set_idx_in_sdp                      rmx_output_media_set_idx_in_sdp_v2
+#define rmx_output_media_set_packets_per_frame               rmx_output_media_set_packets_per_frame_v2
+#define rmx_output_media_set_source_ports                    rmx_output_media_set_source_ports_v2
+#define rmx_output_media_set_tx_adaptive_scheduling_factor   rmx_output_media_set_tx_adaptive_scheduling_factor_v2
+#define rmx_output_media_set_pcp                             rmx_output_media_set_pcp_v2
+#define rmx_output_media_set_dscp                            rmx_output_media_set_dscp_v2
+#define rmx_output_media_set_ecn                             rmx_output_media_set_ecn_v2
+#define rmx_output_media_assign_mem_blocks                   rmx_output_media_assign_mem_blocks_v2
 #define rmx_output_media_init_mem_blocks                     rmx_output_media_init_mem_blocks_v1
 #define rmx_output_media_get_sub_block                       rmx_output_media_get_sub_block_v1
 #define rmx_output_media_get_dup_sub_block                   rmx_output_media_get_dup_sub_block_v1
 #define rmx_output_media_set_chunk_count                     rmx_output_media_set_chunk_count_v1
 #define rmx_output_media_set_sub_block_count                 rmx_output_media_set_sub_block_count_v1
-#define rmx_output_media_set_packets_per_chunk               rmx_output_media_set_packets_per_chunk_v1
-#define rmx_output_media_set_stride_size                     rmx_output_media_set_stride_size_v1
+#define rmx_output_media_set_packets_per_chunk               rmx_output_media_set_packets_per_chunk_v2
+#define rmx_output_media_set_stride_size                     rmx_output_media_set_stride_size_v2
+#define rmx_output_media_get_internal_data_buffer            rmx_output_media_get_internal_data_buffer_v1
+#define rmx_output_media_get_dup_internal_data_buffer        rmx_output_media_get_dup_internal_data_buffer_v1
+#define rmx_output_media_get_auxiliary_buffer                rmx_output_media_get_auxiliary_buffer_v1
 #define rmx_output_media_set_packet_layout                   rmx_output_media_set_packet_layout_v1
-#define rmx_output_media_create_stream                       rmx_output_media_create_stream_v1
+#define rmx_output_media_create_stream                       rmx_output_media_create_stream_v2
 #define rmx_output_media_destroy_stream                      rmx_output_media_destroy_stream_v1
 #define rmx_output_media_init_context                        rmx_output_media_init_context_v1
 #define rmx_output_media_set_context_block                   rmx_output_media_set_context_block_v1

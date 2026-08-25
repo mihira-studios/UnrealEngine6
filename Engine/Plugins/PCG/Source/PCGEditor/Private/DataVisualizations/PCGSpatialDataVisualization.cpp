@@ -353,12 +353,24 @@ FPCGTableVisualizerInfo IPCGSpatialDataVisualization::GetTableVisualizerInfoWith
 			}
 			else
 			{
+				FTransform TempTransform;
+
 				const FConstPCGPointValueRanges ValueRanges(PointData);
 				for (const int& Index : Indices)
 				{
 					const FBox LocalBounds = PCGPointHelpers::GetLocalBounds(ValueRanges.BoundsMinRange[Index], ValueRanges.BoundsMaxRange[Index]);
-					const FBox PointBoundingBox = LocalBounds.TransformBy(ValueRanges.TransformRange[Index].ToMatrixWithScale());
+					const FTransform& Transform = ValueRanges.TransformRange[Index];
 
+					const bool bRotationNormalized = Transform.IsRotationNormalized();
+					if (!bRotationNormalized) // just null out the rotation if it's invalid - we'll still show the 'right sized' box at the right position
+					{
+						TempTransform = Transform;
+						TempTransform.SetRotation(FQuat::Identity);
+					}
+
+					const FTransform& BoxTransform = (bRotationNormalized ? Transform : TempTransform);
+					const FBox PointBoundingBox = LocalBounds.TransformBy(BoxTransform.ToMatrixWithScale());
+					
 					BoundingBox += PointBoundingBox;
 				}
 			}

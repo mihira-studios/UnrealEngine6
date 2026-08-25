@@ -24,7 +24,8 @@ namespace uba
 		u64 internalHandle = 0;
 	};
 
-	enum SharedMemoryMapType { SharedMemoryMapType_ReadOnly, SharedMemoryMapType_ReadWrite, SharedMemoryMapType_CopyOnWrite };
+	// Must stay parallel to MemoryMapType (UbaFileMapping.h) - SharedMemoryView casts between them.
+	enum SharedMemoryMapType { SharedMemoryMapType_ReadOnly, SharedMemoryMapType_ReadWrite, SharedMemoryMapType_CopyOnWrite, SharedMemoryMapType_LazyCopyOnWrite };
 
 	////////////////////////////////////////////////////////////////////////////////////////////////////
 
@@ -44,6 +45,7 @@ namespace uba
 		u64 GetMappedSize() { return m_mappedSize; }
 		u64 GetCapacity() { return m_capacity; }
 
+		void SetMemory(u8* memory, u64 capacity);
 		u8* DetachMemory();
 		~SharedMemoryView();
 

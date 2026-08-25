@@ -1191,10 +1191,30 @@ TArray<FTransform> FMetaHumanCharacterSkelMeshUtils::GetUECoordinateComponentTra
 	   FDNAToSkelMeshMap* InDNAToSkelMeshMap, 
 	   EMetaHumanCharacterOrientation InCharacterOrientation)
 {
+	if (!InDNAToSkelMeshMap)
+	{
+		const FString SkelMeshName = GetNameSafe(InSkelMesh);
+		UE_LOGFMT(LogMetaHumanCharacterEditor, Error,
+			"GetUECoordinateComponentTransforms: DNA-to-SkelMesh map is null for '{SkelMeshName}'; ", SkelMeshName);
+		return {};
+	}
+
 	if (InJointPositions.Num() != InJointRotations.Num() || 
 		InJointPositions.Num() != InArchetypeDNAReader->GetJointCount())
 	{
 		return {};
+	}
+
+	// Re-build the joint table when its size doesn't match this DNA.
+	const int32 MappedJointCount = InDNAToSkelMeshMap->GetMappedJointCount();
+	const int32 DNAJointCount = InArchetypeDNAReader->GetJointCount();
+	if (MappedJointCount != DNAJointCount)
+	{
+		UE_LOGFMT(LogMetaHumanCharacterEditor, Display,
+			"GetUECoordinateComponentTransforms: joint table not mapped for this DNA "
+			"(mapped {MappedJointCount}, expected {DNAJointCount}); rebuilding via MapJoints.",
+			MappedJointCount, DNAJointCount);
+		InDNAToSkelMeshMap->MapJoints(InArchetypeDNAReader.Get());
 	}
 	
 	TArray<FTransform> ComponentTransforms;

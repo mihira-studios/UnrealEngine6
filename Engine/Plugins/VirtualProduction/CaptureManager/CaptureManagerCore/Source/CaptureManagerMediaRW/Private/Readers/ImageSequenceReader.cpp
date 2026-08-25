@@ -119,7 +119,6 @@ TValueOrError<TUniquePtr<UE::CaptureManager::FMediaTextureSample>, FText> FImage
 		MakeUnique<UE::CaptureManager::FMediaTextureSample>();
 
 	Sample->Dimensions = Dimensions;
-	Sample->Stride = Dimensions.X;
 	Sample->Time = FTimespan::FromSeconds(CurrentFrame);
 
 	IImageWrapperModule& ImageWrapperModule = FModuleManager::LoadModuleChecked<IImageWrapperModule>(TEXT("ImageWrapper"));
@@ -138,6 +137,7 @@ TValueOrError<TUniquePtr<UE::CaptureManager::FMediaTextureSample>, FText> FImage
 	RawFileData.Empty();
 
 	Sample->CurrentFormat = UE::CaptureManager::Private::ConvertFormat(ImageWrapper->GetFormat(), ImageWrapper->GetBitDepth());
+	Sample->Stride = Dimensions.X * UE::CaptureManager::GetNumberOfChannels(Sample->CurrentFormat);
 
 	TArray64<uint8> Buffer;
 	if (!ImageWrapper->GetRaw(Buffer))

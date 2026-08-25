@@ -51,6 +51,20 @@ namespace ElectraDecodersUtil
 		return rev;
 	}
 
+	// Returns true if the given dimensions exceed the configured maximum dimensions.
+	// The comparison is orientation-independent: the two dimensions are matched by
+	// magnitude (larger-against-larger, smaller-against-smaller) rather than positionally,
+	// so a portrait source is accepted against landscape-oriented limits and vice versa.
+	// A maximum of 0 means "no limit" for that dimension.
+	inline bool ExceedsMaxDimensions(const int64 InDimensionA, const int64 InDimensionB, const int64 InMaxDimensionA, const int64 InMaxDimensionB)
+	{
+		const int64 LongDimension = Max(InDimensionA, InDimensionB);
+		const int64 ShortDimension = Min(InDimensionA, InDimensionB);
+		const int64 MaxLongDimension = Max(InMaxDimensionA, InMaxDimensionB);
+		const int64 MaxShortDimension = Min(InMaxDimensionA, InMaxDimensionB);
+		return (LongDimension > MaxLongDimension && MaxLongDimension) || (ShortDimension > MaxShortDimension && MaxShortDimension);
+	}
+
 	ELECTRADECODERS_API	bool PrepareCodecTypeFormat(Electra::FCodecTypeFormat& InOutCodecTypeFormat);
 
 	ELECTRADECODERS_API int64  GetVariantValueSafeI64(const TMap<FString, FVariant>& InFromMap, const FString& InName, int64 InDefaultValue=0);

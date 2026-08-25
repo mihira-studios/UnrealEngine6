@@ -210,6 +210,7 @@ int32 UMaterialExpressionLandscapeLayerBlend::Compile(class FMaterialCompiler* C
 
 	// If the output has a ShadingModel type, regular arithmetic nodes (weight/blend) needs to be handled differently
 	int32 OutputCode = INDEX_NONE;
+	int32 DefaultCode = INDEX_NONE;
 	bool bIsShadingModel = false;
 	const EMaterialProperty Property = FMaterialAttributeDefinitionMap::GetProperty(Compiler->GetMaterialAttribute());
 	if (Property == MP_ShadingModel)
@@ -223,6 +224,8 @@ int32 UMaterialExpressionLandscapeLayerBlend::Compile(class FMaterialCompiler* C
 		if (IsResultMaterialAttributes(OutputIndex) && Property != MP_MAX)
 		{
 			OutputCode = FMaterialAttributeDefinitionMap::CompileDefaultExpression(Compiler, Compiler->GetMaterialAttribute());
+			// When blending MA, accumulate deltas from the default (LayerCode - DefaultCode) so that the formula Default + Sum(delta * W * InvSum) gives the correct weighted average.
+			DefaultCode = OutputCode;
 		}
 		else
 		{
@@ -243,6 +246,7 @@ int32 UMaterialExpressionLandscapeLayerBlend::Compile(class FMaterialCompiler* C
 															  static_cast<float>(Layer.ConstLayerInput.Y),
 				                                              static_cast<float>(Layer.ConstLayerInput.Z));
 
+			const int32 ContributionCode = (DefaultCode != INDEX_NONE) ? Compiler->Sub(LayerCode, DefaultCode) : LayerCode;
 			if (bIsShadingModel && Compiler->GetType(LayerCode) == EMaterialValueType::MCT_ShadingModel)
 			{
 				OutputCode = CompileShadingModelBlendFunction(Compiler, OutputCode, LayerCode, WeightCodes[LayerIdx]);
@@ -250,12 +254,12 @@ int32 UMaterialExpressionLandscapeLayerBlend::Compile(class FMaterialCompiler* C
 			else if (bNeedsRenormalize)
 			{
 				// Renormalize the weights as our height modification has made them non-uniform
-				OutputCode = Compiler->Add(OutputCode, Compiler->Mul(LayerCode, Compiler->Mul(InvWeightSumCode, WeightCodes[LayerIdx])));
+				OutputCode = Compiler->Add(OutputCode, Compiler->Mul(ContributionCode, Compiler->Mul(InvWeightSumCode, WeightCodes[LayerIdx])));
 			}
 			else
 			{
 				// No renormalization is necessary, so just add the weights
-				OutputCode = Compiler->Add(OutputCode, Compiler->Mul(LayerCode, WeightCodes[LayerIdx]));
+				OutputCode = Compiler->Add(OutputCode, Compiler->Mul(ContributionCode, WeightCodes[LayerIdx]));
 			}
 		}
 	}

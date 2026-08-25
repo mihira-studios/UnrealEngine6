@@ -3,6 +3,7 @@
 #include "TransformGizmoEditorSettings.h"
 #include "Editor.h"
 #include "EditorInteractiveGizmoManager.h"
+#include "EditorModeManager.h"
 #include "Settings/LevelEditorViewportSettings.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(TransformGizmoEditorSettings)
@@ -142,6 +143,19 @@ void UTransformGizmoEditorSettings::PostEditChangeProperty(FPropertyChangedEvent
 		if (ULevelEditorViewportSettings* const ViewportSettings = GetMutableDefault<ULevelEditorViewportSettings>())
 		{
 			ViewportSettings->bAllowTranslateRotateZWidget = bEnableCombinedTranslateRotate;
+			
+			// Mirror behavior in ULevelEditorViewportSettings::PostEditChangeProperty() for responding to this property
+			if (bEnableCombinedTranslateRotate)
+			{
+				// The combined gizmo only works with the legacy gizmo stack
+				UEditorInteractiveGizmoManager::SetTransformGizmoVersion(0);
+				GLevelEditorModeTools().SetWidgetMode(UE::Widget::WM_TranslateRotateZ);
+			}
+			else if (GLevelEditorModeTools().GetWidgetMode() == UE::Widget::WM_TranslateRotateZ)
+			{
+				GLevelEditorModeTools().SetWidgetMode(UE::Widget::WM_Translate);
+			}
+			ViewportSettings->SaveConfig();
 		}
 	}
 }
@@ -315,6 +329,12 @@ void UTransformGizmoEditorSettings::OnLegacySettingChanged(FName InPropertyName)
 		if (const ULevelEditorViewportSettings* const ViewportSettings = GetDefault<ULevelEditorViewportSettings>())
 		{
 			bEnableCombinedTranslateRotate = ViewportSettings->bAllowTranslateRotateZWidget;
+			
+			// The combined translate/rotate widget is a legacy-gizmo feature. Enabling it should disable the new gizmo stack.
+			if (bEnableCombinedTranslateRotate)
+			{
+				UEditorInteractiveGizmoManager::SetTransformGizmoVersion(0);
+			}
 		}
 	}
 }

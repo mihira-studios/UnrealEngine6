@@ -9,6 +9,7 @@
 #include "Widgets/Views/SListView.h"
 #include "Widgets/Views/STableRow.h"
 #include "EditorInteractiveGizmoManager.h"
+#include "EditorModeManager.h"
 #include "EditorTRSCustomizationUtils.h"
 #include "EditorTRSGizmoPresets.h"
 #include "Framework/MultiBox/MultiBoxBuilder.h"
@@ -645,6 +646,13 @@ void FTransformGizmoEditorSettingsCustomization::CustomizeDetails(const TSharedP
 
 					// @note: when legacy is turned off, we always switch to the default 5.8 Gizmo, not the "old" experimental one.
 					UEditorInteractiveGizmoManager::SetTransformGizmoVersion(bEnableLegacyGizmo ? 0 : 2);
+					
+					// Ensure that we switch away from the combined translation/rotation widget mode
+					// SetTransformGizmoVersion() can't do this conveniently due to it running at module startup prior to the level editor being created.
+					if (!bEnableLegacyGizmo && GLevelEditorModeTools().GetWidgetMode() == UE::Widget::WM_TranslateRotateZ)
+					{
+						GLevelEditorModeTools().SetWidgetMode(UE::Widget::WM_Translate);
+					}
 				})
 			];
 		}

@@ -152,7 +152,7 @@ void FApplePlatformMemory::NanoMallocInit()
 		vm_size_t regionSizeInBytes = 0;
 		mach_port_t regionObjectOut;
 		vm_region_extended_info_data_t regionInfo;
-		mach_msg_type_number_t infoSize = sizeof(vm_region_extended_info_data_t);
+		mach_msg_type_number_t infoSize = VM_REGION_EXTENDED_INFO_COUNT;
 		kr = vm_region_64(mach_task_self(), &address, &regionSizeInBytes, VM_REGION_EXTENDED_INFO, (vm_region_info_t) &regionInfo, &infoSize, &regionObjectOut);
 		check(kr == KERN_SUCCESS);
 		
@@ -364,7 +364,7 @@ FMalloc* FApplePlatformMemory::BaseAllocator()
         {
             // get free memory
 			vm_statistics64 Stats{};
-            mach_msg_type_number_t StatsSize = sizeof(Stats);
+            mach_msg_type_number_t StatsSize = HOST_VM_INFO64_COUNT;
             host_statistics64(mach_host_self(), HOST_VM_INFO64, (host_info_t)&Stats, &StatsSize);
             // 1 << FMath::CeilLogTwo(MemoryConstants.TotalPhysical) should really be FMath::RoundUpToPowerOfTwo,
             // but that overflows to 0 when MemoryConstants.TotalPhysical is close to 4GB, since CeilLogTwo returns 32
@@ -388,7 +388,7 @@ FPlatformMemoryStats FApplePlatformMemory::GetStats()
 	task_vm_info ProcessStats{};
 	mach_msg_type_number_t StatsSize = HOST_VM_INFO64_COUNT;
 	mach_msg_type_number_t ProcessStatsSize = TASK_VM_INFO_COUNT;
-	FMemory::Memset(&Stats, 0, StatsSize);
+	FMemory::Memset(&Stats, 0, sizeof(Stats));
 	if (host_statistics64(mach_host_self(), HOST_VM_INFO64, (host_info_t)&Stats, &StatsSize))
 	{
 		UE_LOGF(LogTemp, Warning, "Failed to fetch vm statistics");

@@ -10,20 +10,33 @@ public class NVAftermath : ModuleRules
 	{
 		Type = ModuleType.External;
 
-        if (Target.Platform == UnrealTargetPlatform.Win64 && Target.Architecture.bIsX64)
+		if (Target.Platform.IsInGroup(UnrealPlatformGroup.Windows))
 		{
+			string Arch = Target.Architecture.WindowsLibDir;
+
 			string ThirdPartyDir = Path.Combine(Target.UEThirdPartySourceDirectory, "NVIDIA", "NVaftermath");
 			string IncludeDir = Path.Combine(ThirdPartyDir, "include");
-			string LibrariesDir = Path.Combine(ThirdPartyDir, "lib", "x64");
+			string LibrariesDir = Path.Combine(ThirdPartyDir, "lib", Arch);
 			string BinariesDir = Path.Combine("$(EngineDir)", "Binaries", "ThirdParty", "NVIDIA", "NVaftermath", "Win64");
 
-			PublicDefinitions.Add("NV_AFTERMATH=1");
+			string LibName = $"GFSDK_Aftermath_Lib.{Arch}.lib";
+			string DllName = $"GFSDK_Aftermath_Lib.{Arch}.dll";
 
-			PublicSystemIncludePaths.Add(IncludeDir);
-            PublicAdditionalLibraries.Add(Path.Combine(LibrariesDir, "GFSDK_Aftermath_Lib.x64.lib"));
-			RuntimeDependencies.Add(Path.Combine(BinariesDir, "GFSDK_Aftermath_Lib.x64.dll"));
-            PublicDelayLoadDLLs.Add("GFSDK_Aftermath_Lib.x64.dll");
-        }
+			if (Target.Architecture == UnrealArch.Arm64 &&
+				(!File.Exists(Path.Combine(LibrariesDir, LibName)) || !File.Exists(Path.Combine(BinariesDir, DllName))))
+			{
+				PublicDefinitions.Add("NV_AFTERMATH=0"); // arm64 nvaftermath not found
+			}
+			else
+			{
+				PublicDefinitions.Add("NV_AFTERMATH=1");
+
+				PublicSystemIncludePaths.Add(IncludeDir);
+				PublicAdditionalLibraries.Add(Path.Combine(LibrariesDir, LibName));
+				RuntimeDependencies.Add(Path.Combine(BinariesDir, DllName));
+				PublicDelayLoadDLLs.Add(DllName);
+			}
+		}
 		else
 		{
 			PublicDefinitions.Add("NV_AFTERMATH=0");

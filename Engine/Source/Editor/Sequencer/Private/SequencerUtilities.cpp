@@ -46,6 +46,7 @@
 #include "Tracks/MovieScene3DTransformTrack.h"
 #include "Tracks/MovieSceneCameraCutTrack.h"
 #include "Tracks/MovieSceneCameraShakeTrack.h"
+#include "Tracks/MovieSceneCommonAnimationTrack.h"
 #include "Tracks/MovieSceneSpawnTrack.h"
 #include "Compilation/MovieSceneCompiledDataManager.h"
 #include "Framework/MultiBox/MultiBoxBuilder.h"
@@ -57,6 +58,7 @@
 #include "SequencerNodeTree.h"
 #include "MovieSceneBindingProxy.h"
 #include "ScopedTransaction.h"
+#include "Serialization/ArchiveReplaceObjectRef.h"
 #include "UnrealEdGlobals.h"
 #include "UnrealExporter.h"
 #include "UObject/Package.h"
@@ -136,6 +138,55 @@ static void ResetCopiedTracksFlags(UMovieSceneTrack* Track)
 
 namespace UE::Sequencer
 {
+	namespace Private
+	{
+		struct FCreateBindingParentOverrideKey
+		{
+			const ISequencer* Sequencer = nullptr;
+			const UObject* Object = nullptr;
+
+			FCreateBindingParentOverrideKey(const ISequencer& InSequencer, const UObject& InObject)
+				: Sequencer(&InSequencer)
+				, Object(&InObject)
+			{}
+
+			friend bool operator==(const FCreateBindingParentOverrideKey& InA, const FCreateBindingParentOverrideKey& InB)
+			{
+				return InA.Sequencer == InB.Sequencer && InA.Object == InB.Object;
+			}
+
+			friend uint32 GetTypeHash(const FCreateBindingParentOverrideKey& InKey)
+			{
+				return HashCombine(GetTypeHash(InKey.Sequencer), GetTypeHash(InKey.Object));
+			}
+		};
+
+		static TMap<FCreateBindingParentOverrideKey, FGuid>& GetCreateBindingParentOverrides()
+		{
+			static TMap<FCreateBindingParentOverrideKey, FGuid> ParentOverrides;
+			return ParentOverrides;
+		}
+
+		SEQUENCER_API void SetCreateBindingParentOverride(const ISequencer& InSequencer, const UObject& InObject, const FGuid& InParentBinding)
+		{
+			if (InParentBinding.IsValid())
+			{
+				GetCreateBindingParentOverrides().Add(FCreateBindingParentOverrideKey(InSequencer, InObject), InParentBinding);
+			}
+		}
+
+		FGuid TakeCreateBindingParentOverride(const ISequencer& InSequencer, const UObject& InObject)
+		{
+			const FCreateBindingParentOverrideKey Key(InSequencer, InObject);
+			FGuid OutParentBinding;
+			if (FGuid* ParentBinding = GetCreateBindingParentOverrides().Find(Key))
+			{
+				OutParentBinding = *ParentBinding;
+				GetCreateBindingParentOverrides().Remove(Key);
+			}
+			return OutParentBinding;
+		}
+	}
 
 	bool IteratePathToObject(UObject* CurrentObject, TFunctionRef<void(UObject*, const IObjectSchema&)> InCallback)
 	{
@@ -2014,6 +2065,8 @@ bool FSequencerUtilities::CanPasteFolders(const FString& TextToImport)
 void FSequencerUtilities::CopyTracks(const TArray<UMovieSceneTrack*>& Tracks, const TArray<UMovieSceneFolder*>& Folders, FString& ExportedText)
 {
 	TArray<UObject*> Objects;
+	TMap<UObject*, UObject*> SourceToDuplicate;
+	TArray<UMovieSceneTrack*> DuplicatesToRemap;
 	for (UMovieSceneTrack* Track : Tracks)
 	{
 		UMovieScene* MovieScene = Track->GetTypedOuter<UMovieScene>();
@@ -2026,6 +2079,29 @@ void FSequencerUtilities::CopyTracks(const TArray<UMovieSceneTrack*>& Tracks, co
 		CopyableTrack->bIsRootTrack = MovieScene->ContainsTrack(*Track);
 		CopyableTrack->bIsCameraCutTrack = Track->IsA<UMovieSceneCameraCutTrack>();
 
+		SourceToDuplicate.Add(Track, DuplicatedTrack);
+		DuplicatesToRemap.Add(DuplicatedTrack);
+
+		// A track's child tracks (e.g. an Animation Mixer track's Control Rig tracks) are
+		// re-outered to the MovieScene as siblings rather than owned as subobjects, so they
+		// are not part of the copied selection and StaticDuplicateObject leaves the parent's
+		// references aimed at them. Duplicate them alongside the parent - parented to the
+		// parent copy so they travel with the clipboard text - so paste can re-register them.
+		if (UMovieSceneCommonAnimationTrack* CommonTrack = Cast<UMovieSceneCommonAnimationTrack>(Track))
+		{
+			TArray<TObjectPtr<UMovieSceneTrack>> ChildTracks;
+			CommonTrack->GetAllChildTracks(ChildTracks);
+			for (UMovieSceneTrack* ChildTrack : ChildTracks)
+			{
+				if (ChildTrack)
+				{
+					UMovieSceneTrack* DuplicatedChild = Cast<UMovieSceneTrack>(StaticDuplicateObject(ChildTrack, DuplicatedTrack));
+					SourceToDuplicate.Add(ChildTrack, DuplicatedChild);
+					DuplicatesToRemap.Add(DuplicatedChild);
+				}
+			}
+		}
+
 		UMovieSceneFolder* Folder = nullptr;
 		for (UMovieSceneFolder* RootFolder : MovieScene->GetRootFolders())
 		{
@@ -2036,6 +2112,13 @@ void FSequencerUtilities::CopyTracks(const TArray<UMovieSceneTrack*>& Tracks, co
 				break;
 			}
 		}
+	}
+
+	// Remap every duplicate's references (including those held by subobjects such as mixer
+	// layers) from the originals onto their duplicates so the copied tracks are self-contained.
+	for (UMovieSceneTrack* Duplicate : DuplicatesToRemap)
+	{
+		FArchiveReplaceObjectRef<UObject> ReplaceTrackRefs(Duplicate, SourceToDuplicate);
 	}
 
 	ExportObjectsToText(Objects, /*out*/ ExportedText);
@@ -2156,6 +2239,24 @@ bool FSequencerUtilities::PasteTracks(const FString& TextToImport, FMovieScenePa
 				{
 					OutTracks.Add(NewTrack);
 					++NumTracksPasted;
+
+					// Child tracks travel as subobjects of the parent copy; re-register them on
+					// the same binding so they become MovieScene tracks again. The parent already
+					// references these duplicates via its child-track bookkeeping, so registering
+					// them keeps the pasted track independent of the source.
+					if (UMovieSceneCommonAnimationTrack* CommonTrack = Cast<UMovieSceneCommonAnimationTrack>(NewTrack))
+					{
+						TArray<TObjectPtr<UMovieSceneTrack>> ChildTracks;
+						CommonTrack->GetAllChildTracks(ChildTracks);
+						for (UMovieSceneTrack* ChildTrack : ChildTracks)
+						{
+							if (ChildTrack)
+							{
+								ResetCopiedTracksFlags(ChildTrack);
+								MovieScene->AddGivenTrack(ChildTrack, ObjectBinding.BindingID);
+							}
+						}
+					}
 				}
 			}
 		}
@@ -3070,13 +3171,26 @@ void FSequencerUtilities::CopyBindings(TSharedRef<ISequencer> Sequencer, const T
 		if (Binding)
 		{
 			CopyableBinding->Binding = *Binding;
+
+			TMap<UObject*, UObject*> SourceToDuplicate;
 			for (UMovieSceneTrack* Track : Binding->GetTracks())
 			{
 				// Tracks suffer from the same issues as Spawnable's Object Templates (reference to a privately owned object). We'll manually serialize the tracks to copy them,
 				// and then restore them on paste.
 				UMovieSceneTrack* DuplicatedTrack = Cast<UMovieSceneTrack>(StaticDuplicateObject(Track, CopyableBinding));
 
+				SourceToDuplicate.Add(Track, DuplicatedTrack);
 				CopyableBinding->Tracks.Add(DuplicatedTrack);
+			}
+
+			// A track may reference sibling tracks in the same binding by pointer rather than
+			// owning them as subobjects (e.g. an Animation Mixer track and the Control Rig child
+			// tracks that AddGivenTrack re-outers to the MovieScene). Duplicating each track in
+			// isolation leaves those cross-track pointers aimed at the originals, so remap every
+			// duplicate's references - including those held by its subobjects - onto the duplicates.
+			for (const TPair<UObject*, UObject*>& Pair : SourceToDuplicate)
+			{
+				FArchiveReplaceObjectRef<UObject> ReplaceTrackRefs(Pair.Value, SourceToDuplicate);
 			}
 		}
 
@@ -3365,6 +3479,8 @@ FGuid CreateGenericBinding(TSharedPtr<ISequencer> Sequencer, UMovieSceneSequence
 	using namespace UE::Sequencer;
 
 	UMovieScene* OwnerMovieScene = OwnerSequence->GetMovieScene();
+	const FGuid ParentBindingOverride = (Sequencer && InObject)
+		? Private::TakeCreateBindingParentOverride(*Sequencer, *InObject) : FGuid();
 
 	ISequencerModule& Module = FModuleManager::Get().LoadModuleChecked<ISequencerModule>("Sequencer");
 	bool bSpawnable = InParams.bSpawnable && OwnerSequence->AllowsSpawnableObjects();
@@ -3493,14 +3609,33 @@ FGuid CreateGenericBinding(TSharedPtr<ISequencer> Sequencer, UMovieSceneSequence
 	UObject* Context = Sequencer ? Sequencer->GetPlaybackContext() : nullptr;
 
 	FGuid ParentID;
+	int32 StartObjectIndex = 0;
+	bool bUsingParentBinding = false;
 
-	for (int32 Index = 0; Index < ObjectsToPossess.Num(); ++Index)
+	if (ParentBindingOverride.IsValid() && ObjectsToPossess.Num() > 0)
+	{
+		const bool bParentBindingExists = OwnerMovieScene->FindPossessable(ParentBindingOverride) != nullptr
+			|| OwnerMovieScene->FindSpawnable(ParentBindingOverride) != nullptr;
+		if (bParentBindingExists)
+		{
+			ParentID = ParentBindingOverride;
+			StartObjectIndex = ObjectsToPossess.Num() - 1;
+			bUsingParentBinding = true;
+
+			if (bParentContextsAreSignificant && StartObjectIndex > 0)
+			{
+				Context = ObjectsToPossess[StartObjectIndex - 1].Key;
+			}
+		}
+	}
+
+	for (int32 Index = StartObjectIndex; Index < ObjectsToPossess.Num(); ++Index)
 	{
 		UObject*             CurrentObject = ObjectsToPossess[Index].Key;
 		const IObjectSchema* Schema        = ObjectsToPossess[Index].Value;
 
 		// If we're not purposefully replacing a binding, then check to see if we already have one, and use that
-		if (Sequencer && !InParams.ReplacementGuid.IsValid() && CurrentObject)
+		if (Sequencer && !bUsingParentBinding && !InParams.ReplacementGuid.IsValid() && CurrentObject)
 		{
 			FGuid    ObjectGuid = Sequencer->FindCachedObjectId(*CurrentObject, Sequencer->GetFocusedTemplateID());
 

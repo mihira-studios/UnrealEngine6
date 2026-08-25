@@ -93,13 +93,19 @@ bool GetCacheTransitioned(uint InstanceId, int SceneRendererPrimaryViewId)
 
 bool ShouldCacheInstanceAsStatic(uint InstanceId, bool bViewUncached, bool bAllowWPO, int SceneRendererPrimaryViewId)
 {
-	if (bViewUncached || bAllowWPO)
+	if (bViewUncached)
 	{
 		return false;
 	}
-
+ 
 	FInstanceSceneData InstanceData = GetInstanceSceneDataUnchecked(InstanceId);
 	FPrimitiveSceneData PrimitiveData = GetPrimitiveData(InstanceData.PrimitiveId);
+ 
+	if (ShouldMaterialInvalidateShadowCache(PrimitiveData, bAllowWPO))
+	{
+		return false;
+	}
+	
 	// TODO: Move this also to the per-instance bit vector?
 	// Whole primitive decision takes precentence
 	if (GetCachePrimitiveAsDynamic(PrimitiveData.PersistentPrimitiveIndex))

@@ -235,7 +235,16 @@ namespace uba::ParkingLot
 		// Null until UnlockSlow() has traversed from the tail to fill in next pointers.
 		WordMutexQueueNode* next = nullptr;
 
+		#if PLATFORM_MAC
+		// Reference a thread-local event to avoid creating and destroying an event on every contended lock.
+		Private::PlatformManualResetEvent& event = []() -> Private::PlatformManualResetEvent&
+		{
+			thread_local Private::PlatformManualResetEvent tlsEvent;
+			return tlsEvent;
+		}();
+		#else
 		Private::PlatformManualResetEvent event;
+		#endif
 	};
 
 	bool WordMutex::TryEnter()
@@ -669,8 +678,10 @@ namespace uba::ParkingLot::Private
 
 	////////////////////////////////////////////////////////////////////////////////////////////////////
 
+	#if !UBA_STUB_BUILD
 	#pragma warning(push)
 	#pragma warning(disable:4324) // structure was padded due to alignment specifier
+	#endif
 
 	struct alignas(CacheLineSize) Thread final
 	{
@@ -700,7 +711,9 @@ namespace uba::ParkingLot::Private
 		Thread& operator=(const Thread&) = delete;
 	};
 
+	#if !UBA_STUB_BUILD
 	#pragma warning(pop)
+	#endif
 
 	class ThreadLocalData
 	{
@@ -770,7 +783,7 @@ namespace uba::ParkingLot::Private
 		WordMutex mutex;
 		Thread* head = nullptr;
 		Thread* tail = nullptr;
-		u64 padding[5]{};
+		[[maybe_unused]] u64 padding[5]{};
 	};
 
 	void Bucket::Enqueue(Thread* thread)
@@ -841,8 +854,10 @@ namespace uba::ParkingLot::Private
 
 	////////////////////////////////////////////////////////////////////////////////////////////////////
 
+	#if !UBA_STUB_BUILD
 	#pragma warning(push)
 	#pragma warning(disable:4200) // nonstandard extension used: zero-length array in struct/union
+	#endif
 
 	class Table final
 	{
@@ -879,7 +894,9 @@ namespace uba::ParkingLot::Private
 		std::atomic<Bucket*> buckets[0];
 	};
 
+	#if !UBA_STUB_BUILD
 	#pragma warning(pop)
+	#endif
 
 	Bucket& Table::FindOrCreateBucket(const void* address, DynamicUniqueLock<WordMutex>& outLock)
 	{
@@ -1036,6 +1053,7 @@ namespace uba::ParkingLot::Private
 			};
 
 			// Add waiting threads to the new table.
+			UBA_ANALYZER_SUPPRESS
 			for (Thread* thread : threads)
 			{
 				const u32 hash = HashAddress(thread->waitAddress.load(std::memory_order_relaxed));
@@ -1045,6 +1063,7 @@ namespace uba::ParkingLot::Private
 			}
 
 			// Assign any available buckets to the table to avoid having to free them.
+			UBA_ANALYZER_SUPPRESS
 			for (u32 index = 0; !availableBuckets.empty() && index < newTable.bucketCount; ++index)
 			{
 				newTable.FindOrCreateBucket(index, allocateBucket);

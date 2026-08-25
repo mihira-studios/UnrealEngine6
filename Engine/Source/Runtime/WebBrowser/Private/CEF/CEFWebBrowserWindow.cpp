@@ -1966,6 +1966,13 @@ void FCEFWebBrowserWindow::NotifyDocumentLoadingStateChange(bool IsLoading)
 
 		// Compatibility with Android script bindings: dispatch a custom ue:ready event when the document is fully loaded
 		ExecuteJavascript(TEXT("document.dispatchEvent(new CustomEvent('ue:ready', {details: window.ue}));"));
+
+		// CEF OSR doesn't maintain the focused state across page navigations due to the internal RenderWidgetHostView being replaced,
+		// so focus needs to be restored explicitly on the host from our tracked state.
+		if (bMainHasFocus && IsValid() && !InternalCefBrowser->GetHost()->GetWindowHandle())
+		{
+			InternalCefBrowser->GetHost()->SetFocus(true);
+		}
 	}
 
 	// Ignore a load completed notification if there was an error.

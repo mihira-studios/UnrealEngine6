@@ -940,6 +940,59 @@ void FMeshSimplifier::RemoveDuplicateVerts( uint32 Corner )
 	}
 }
 
+void FMeshSimplifier::CaptureBackupTriangle( uint32 TriIndex, float Area )
+{
+	const uint32 NumFloats = 3 + NumAttributes;
+
+	if( BackupVertData.Num() != static_cast< int32 >( 3 * NumFloats ) )
+	{
+		BackupVertData.SetNumUninitialized( 3 * NumFloats );
+	}
+
+	for( uint32 k = 0; k < 3; k++ )
+	{
+		const uint32 VertIndex = Indexes[ TriIndex * 3 + k ];
+		const float* SrcVertData = &Verts[ NumFloats * VertIndex ];
+		float* DstVertData = &BackupVertData[ NumFloats * k ];
+		FMemory::Memcpy( DstVertData, SrcVertData, NumFloats * sizeof( float ) );
+	}
+
+	BackupMaterialIndex = MaterialIndexes[ TriIndex ];
+	BackupArea = Area;
+	bBackupValid = true;
+}
+
+void FMeshSimplifier::RestoreBackupTriangle( float& InOutMaxError )
+{
+	if( !bBackupValid )
+	{
+		return;
+	}
+
+	const uint32 NumFloats = 3 + NumAttributes;
+
+	for( uint32 k = 0; k < 3; k++ )
+	{
+		float* DstVertData = &Verts[ NumFloats * k ];
+		const float* SrcVertData = &BackupVertData[ NumFloats * k ];
+		FMemory::Memcpy( DstVertData, SrcVertData, NumFloats * sizeof( float ) );
+
+		VertRefCount[ k ] = 1;
+		Indexes[ k ] = k;
+	}
+
+	MaterialIndexes[ 0 ] = BackupMaterialIndex;
+	TriRemoved[ 0 ] = false;
+
+	RemainingNumVerts = 3;
+	RemainingNumTris = 1;
+
+	CalcTriQuadric( 0 );
+
+	const float LostArea = FMath::Max( 0.0f, TotalInputArea - BackupArea );
+	InOutMaxError = FMath::Max( InOutMaxError, LostArea );
+}
+
 float FMeshSimplifier::Simplify(
 	uint32 TargetNumVerts, uint32 TargetNumTris, float TargetError,
 	uint32 LimitNumVerts, uint32 LimitNumTris, float LimitError )
@@ -964,6 +1017,16 @@ float FMeshSimplifier::Simplify(
 	for( uint32 TriIndex = 0; TriIndex < NumTris; TriIndex++ )
 	{
 		FixUpTri( TriIndex );
+
+		if( !TriRemoved[ TriIndex ] )
+		{
+			const float Area = GetTriQuadric( TriIndex ).a;
+			TotalInputArea += Area;
+			if( !bBackupValid || Area > BackupArea )
+			{
+				CaptureBackupTriangle( TriIndex, Area );
+			}
+		}
 	}
 
 	for( uint32 i = 0; i < NumIndexes; i++ )
@@ -1054,7 +1117,12 @@ float FMeshSimplifier::Simplify(
 			RemoveTri( TriIndex );
 		}
 	}
-	
+
+	if( bBackupValid && ( RemainingNumTris == 0 || RemainingNumVerts < 3 ) )
+	{
+		RestoreBackupTriangle( MaxError );
+	}
+
 	return MaxError;
 }
 

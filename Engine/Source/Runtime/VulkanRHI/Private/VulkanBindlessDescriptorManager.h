@@ -126,6 +126,8 @@ public:
 		return ResourceBindHeapInfo;
 	}
 
+	bool SupportsBindlessAccelerationStructures() const;
+
 private:
 	FVulkanDevice& Device;
 

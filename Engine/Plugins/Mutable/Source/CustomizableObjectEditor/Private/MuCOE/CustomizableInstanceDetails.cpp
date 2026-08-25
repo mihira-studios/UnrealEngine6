@@ -717,8 +717,11 @@ void FCustomizableInstanceDetails::FillChildrenMap(int32 ParamIndexInObject)
 
 	if (const FString* ParentName = UIMetadata.ExtraInformation.Find(FString("__ParentParamName")))
 	{
-		ParamChildren.Add(*ParentName, ParamIndexInObject);
-		ParamHasParent.Add(ParamIndexInObject, true);
+		if (CustomizableObject->ContainsParameter(*ParentName))
+		{
+			ParamChildren.Add(*ParentName, ParamIndexInObject);
+			ParamHasParent.Add(ParamIndexInObject, true);
+		}
 	}
 }
 
@@ -730,28 +733,41 @@ bool FCustomizableInstanceDetails::IsVisible(int32 ParamIndexInObject)
 	FMutableParamUIMetadata UIMetadata = CustomizableObject->GetParameterUIMetadata(ParamName);
 	const FString* ParentName = UIMetadata.ExtraInformation.Find(FString("__ParentParamName"));
 
-	const bool IsAProjectorParam = ParamName.EndsWith(NUM_LAYERS_PARAMETER_POSTFIX)
+	const bool bIsAProjectorParam = ParamName.EndsWith(NUM_LAYERS_PARAMETER_POSTFIX)
 		|| (ParamName.EndsWith(IMAGE_PARAMETER_POSTFIX) && CustomizableObject->GetPrivate()->IsParameterMultidimensional(ParamIndexInObject))
 		|| (ParamName.EndsWith(OPACITY_PARAMETER_POSTFIX) && CustomizableObject->GetPrivate()->IsParameterMultidimensional(ParamIndexInObject))
 		|| (ParamName.EndsWith(POSE_PARAMETER_POSTFIX));
 
-	if (!IsAProjectorParam && ParentName && CustomInstance->GetPrivate()->bShowOnlyRelevantParameters)
+	if (bIsAProjectorParam)
 	{
-		const FString* Value = UIMetadata.ExtraInformation.Find(FString("__DisplayWhenParentValueEquals"));
+		return false;
+	}
 
-		bool bParentIsBoolParam = CustomizableObject->GetParameterTypeByName(*ParentName) == EMutableParameterType::Bool;
-
-		FString SelectedOption = bParentIsBoolParam ?
-								 (CustomInstance->GetBoolParameterSelectedOption(*ParentName) ? FString("1") : FString("0")) :
-								 CustomInstance->GetIntParameterSelectedOption(*ParentName);
-
-		if (Value && CustomizableObject->GetPrivate()->FindParameter(*ParentName) != INDEX_NONE && SelectedOption != *Value)
+	if (ParentName)
+	{
+		if (!CustomizableObject->ContainsParameter(*ParentName))
 		{
-			return false;
+			return true; // Visible since Parent parameter got optimized out (Always Enabled)
+		}
+
+		if (CustomInstance->GetPrivate()->bShowOnlyRelevantParameters)
+		{
+			const FString* Value = UIMetadata.ExtraInformation.Find(FString("__DisplayWhenParentValueEquals"));
+
+			bool bParentIsBoolParam = CustomizableObject->GetParameterTypeByName(*ParentName) == EMutableParameterType::Bool;
+
+			FString SelectedOption = bParentIsBoolParam ?
+				(CustomInstance->GetBoolParameterSelectedOption(*ParentName) ? FString("1") : FString("0")) :
+				CustomInstance->GetIntParameterSelectedOption(*ParentName);
+
+			if (Value && CustomizableObject->GetPrivate()->FindParameter(*ParentName) != INDEX_NONE && SelectedOption != *Value)
+			{
+				return false;
+			}
 		}
 	}
 
-	return !IsAProjectorParam;
+	return true;
 }
 
 

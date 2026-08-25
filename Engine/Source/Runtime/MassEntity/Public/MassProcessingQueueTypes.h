@@ -4,12 +4,13 @@
 
 #include "MassEntityQuery.h"
 #include "MassExecutionContext.h"
+#include "Async/Fundamental/Oversubscription.h"
 #include "Tasks/Task.h"
 
 #define UE_API MASSENTITY_API
 
 // Default cap on concurrently-active Mass chunks tracked by FActiveChunkTracker.
-// Can be overridden via *.Build.cs 
+// Can be overridden via *.Build.cs
 #ifndef UE_MASS_MAX_ACTIVE_CHUNKS
 #define UE_MASS_MAX_ACTIVE_CHUNKS 512
 #endif
@@ -741,8 +742,10 @@ namespace UE::Mass
 	};
 
 	/**
-	 * Waits for an atomic variable to change or become a specific value.
-	 * Used with FChangeScope for efficient synchronization of workers waiting for resources.
+	 * Busy-waits for an atomic variable (incremented by FChangeScope) to change.
+	 * The spin marks itself oversubscribed so the scheduler can bring up a standby worker to make
+	 * progress on the queue - it mitigates, but does not eliminate, the busy-wait (and can't help once
+	 * the worker pool is already saturated).
 	 */
 	template <typename T>
 	struct FChangeListener
@@ -756,37 +759,19 @@ namespace UE::Mass
 
 		void WaitForChange()
 		{
+			// This spin can run inside a UE::Tasks worker (the queue runner, a processor worker, or
+			// ProcessChunks). Mark the worker as stalled so the scheduler can wake or spawn a standby worker
+			// to run the other queued Mass tasks that will advance the queue and release us. No-op when not
+			// on a task worker (e.g. the game thread).
+			LowLevelTasks::FOversubscriptionScope OversubscriptionScope;
 			for (;;)
 			{
-				// @todo: optimize spincount and pause for 1 cycle in the loop
-				for (int32 SpinCount = 0; SpinCount < 128; ++SpinCount)
+				const T CurrentValue = ValueToTrack.load(std::memory_order_acquire);
+				if (CurrentValue != InitialValue)
 				{
-					const T CurrentValue = ValueToTrack.load(std::memory_order_acquire);
-					if (CurrentValue != InitialValue)
-					{
-						// caller might wait for changes again
-						InitialValue = CurrentValue;
-						return;
-					}
-					FPlatformProcess::YieldCycles(1);
-				}
-				FPlatformProcess::YieldThread();
-			}
-		}
-
-		void WaitForValue(T TargetValue)
-		{
-			for (;;)
-			{
-				for (int32 SpinCount = 0; SpinCount < 2000; ++SpinCount)
-				{
-					const T CurrentValue = ValueToTrack.load(std::memory_order_acquire);
-					if (CurrentValue == TargetValue)
-					{
-						// caller might wait for changes again
-						InitialValue = CurrentValue;
-						return;
-					}
+					// caller might wait for changes again
+					InitialValue = CurrentValue;
+					return;
 				}
 				FPlatformProcess::YieldThread();
 			}
@@ -817,13 +802,13 @@ namespace UE::Mass
 	struct FQueryInfo
 	{
 		bool bChunksRequireGameThread = false;
-		
+
 		/** Contention index to run the query (gather chunks but not execute) */
 		int32 QueryContentionIndex = INDEX_NONE;
-		
+
 		/** Contention index for cross-chunk contention on each chunk processed */
 		int32 ChunkGlobalContentionIndex = INDEX_NONE;
-		
+
 		/** Contention index for direct chunk contention on each chunk processed */
 		int32 ChunkContentionIndex = INDEX_NONE;
 
@@ -863,8 +848,9 @@ namespace UE::Mass
 		/**
 		 * Aggregate all data access requirements of the processor and queries to all queries and the processor itself
 		 * Useful for emulating the legacy processor behavior.
+		 * Set from bAggregateRequirements on the input processor.
 		 */
-		bool bAggregateRequirements = true;
+		bool bAggregateRequirements;
 
 		/** Contention table index for this processor (does not include query requirements) */
 		int32 ContentionIndex = INDEX_NONE;
@@ -900,14 +886,6 @@ namespace UE::Mass
 		void InitCrossChunkWriteContention(FContentionMatrix& ContentionMatrix, int32 MyQueryIndex, FQueuedProcessor& Other, int32 OtherQueryIndex);
 		void InitChunkWriteContention(FContentionMatrix& ContentionMatrix, int32 MyQueryIndex, FQueuedProcessor& Other, int32 OtherQueryIndex);
 
-		/**
-		 * Force-inline mode: aggregate every conflict type (subsystem, direct & indirect fragment,
-		 * processor-level and query-level entity creation, cross-query archetype matching) onto the
-		 * processor-level ContentionIndex. Used in place of the per-query / per-chunk Init*Contention
-		 * methods when chunks execute inline and the chunk/query contention matrices are unused.
-		 */
-		void InitForceInlineContention(FContentionMatrix& ContentionMatrix, FQueuedProcessor& Other);
-
 		explicit FQueuedProcessor(TNotNull<UMassProcessor*> InProcessor);
 
 		void PrepareForExecute();
@@ -917,7 +895,7 @@ namespace UE::Mass
 
 		/** Multithreading access detector to ensure ChunkQueue is not altered concurrently */
 		UE_MT_DECLARE_RW_ACCESS_DETECTOR(ChunkQueueAccessDetector);
-		
+
 		/** Chunks that could not be executed immediately during the query and were queued. */
 		TArray<FQueuedChunk> ChunkQueue;
 

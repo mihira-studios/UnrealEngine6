@@ -3275,12 +3275,15 @@ void AddMobilePostProcessingPasses(FRDGBuilder& GraphBuilder, FScene* Scene, con
 			const int NumDownsamplePasses = BloomQuality == EBloomQuality::Q1 ? 4 : BloomQuality == EBloomQuality::Q2 ? 5 : 6;
 			FScreenPassTexture PostProcessDownsample_Bloom[MaxPasses];
 
-			int32 Divider = BloomQualityDivider;
+			// The bloom pyramid always steps by 2
+			const int32 BloomPyramidStep = 2;
+			int32 Divider = BloomPyramidStep;
+
 			for (int32 i = 0; i < NumDownsamplePasses; ++i)
 			{
 				FIntPoint OutputTextureFixedExtent = FIntPoint::DivideAndRoundUp(BloomOutputFixedTextureSize, Divider);
 				FIntPoint OutputViewExtent = FIntPoint::DivideAndRoundUp(BloomOutputTextureSize, Divider);
-				Divider *= BloomQualityDivider;
+				Divider *= BloomPyramidStep;
 
 				PostProcessDownsample_Bloom[i] = AddBloomDownPass(i == 0 ? BloomSetupOutputs.Bloom : PostProcessDownsample_Bloom[i - 1], BloomDownScale, OutputTextureFixedExtent, OutputViewExtent );
 			}
@@ -3302,7 +3305,7 @@ void AddMobilePostProcessingPasses(FRDGBuilder& GraphBuilder, FScene* Scene, con
 				return AddMobileBloomUpPass(GraphBuilder, View, BloomUpInputs);
 			};
 
-			Divider /= BloomQualityDivider;
+			Divider /= BloomPyramidStep;
 			const float BloomUpScale = 0.66f * 2.0f;
 			const float BloomGaussianIntensity = Settings.BloomIntensity * Settings.BloomGaussianIntensity;
 
@@ -3317,7 +3320,7 @@ void AddMobilePostProcessingPasses(FRDGBuilder& GraphBuilder, FScene* Scene, con
 				TintA *= BloomGaussianIntensity;
 				TintB *= BloomGaussianIntensity;
 
-				Divider /= BloomQualityDivider;
+				Divider /= BloomPyramidStep;
 				BloomUpOutputs = AddBloomUpPass(PostProcessDownsample_Bloom[IndexA], PostProcessDownsample_Bloom[IndexB], BloomUpScale, TintA, TintB, FIntPoint::DivideAndRoundUp(BloomOutputFixedTextureSize, Divider));
 			}
 
@@ -3328,7 +3331,7 @@ void AddMobilePostProcessingPasses(FRDGBuilder& GraphBuilder, FScene* Scene, con
 				TintA *= BloomGaussianIntensity;
 				FVector4f TintB = FVector4f(1.0f, 1.0f, 1.0f, 0.0f);
 
-				Divider /= BloomQualityDivider;
+				Divider /= BloomPyramidStep;
 				BloomUpOutputs = AddBloomUpPass(PostProcessDownsample_Bloom[Index], BloomUpOutputs, BloomUpScale, TintA, TintB, FIntPoint::DivideAndRoundUp(BloomOutputFixedTextureSize, Divider));
 			}
 
@@ -3340,7 +3343,7 @@ void AddMobilePostProcessingPasses(FRDGBuilder& GraphBuilder, FScene* Scene, con
 				TintA *= 0.5;
 				FVector4f TintB = FVector4f(1.0f, 1.0f, 1.0f, 0.0f);
 
-				Divider /= BloomQualityDivider;
+				Divider /= BloomPyramidStep;
 				BloomUpOutputs = AddBloomUpPass(PostProcessDownsample_Bloom[0], BloomUpOutputs, BloomUpScale, TintA, TintB, FIntPoint::DivideAndRoundUp(BloomOutputFixedTextureSize, Divider));
 			}
 

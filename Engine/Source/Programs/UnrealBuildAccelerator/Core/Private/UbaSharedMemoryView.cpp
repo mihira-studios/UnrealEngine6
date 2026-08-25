@@ -68,6 +68,12 @@ namespace uba
 		m_capacity = 0;
 	}
 
+	void SharedMemoryView::SetMemory(u8* memory, u64 capacity)
+	{
+		m_memory = memory;
+		m_capacity = capacity;
+	}
+
 	u8* SharedMemoryView::DetachMemory()
 	{
 		u8* mem = m_memory;
@@ -85,7 +91,8 @@ namespace uba
 
 	bool SharedMemoryView::InternalInit(SharedMemoryAllocatorHandle handle, u64 capacity, void* baseAddress, const tchar* hint)
 	{
-		UBA_ASSERT(!m_memory);
+		if (m_memory)
+			return true;
 		m_capacity = AlignUp(capacity, PageSize);
 		TimerScope ts(KernelStats::GetCurrent().virtualAlloc2);
 		m_memory = (u8*)m_fileMappingBackend.ReservePlaceholder(baseAddress, m_capacity);
@@ -132,10 +139,10 @@ namespace uba
 		UBA_ASSERTF(handle.IsValid(), TC("Allocator handle not initialized (%s)"), hint);
 		UBA_ASSERTF(m_memory, TC("Init failed?"));
 		UBA_ASSERTF(m_capacity != ~0ull, TC("Can't extend memory on a view directly mapped on to allocator mapping (%s)"), hint);
-		UBA_ASSERTF(AlignUp(offset, PageSize) == offset, TC("ExtendMemory got offset %llu parameter which is not aligned (%s)"), offset, hint);
+		UBA_ASSERTF(AlignUp(offset, 4*1024) == offset, TC("ExtendMemory got offset %llu parameter which is not aligned (%s)"), offset, hint);
 
 		u64 left = m_capacity - m_mappedSize;
-		UBA_ASSERTF(left >= size, TC("Want to extend memory more than capacity (Capacity: %llu, Committed: %llu, Requested: %llu)"), m_capacity, m_mappedSize, size);
+		UBA_ASSERTF(left >= size, TC("Want to extend memory more than capacity (Capacity: %llu, Committed: %llu, Requested: %llu) (%s)"), m_capacity, m_mappedSize, size, hint);
 		if (left < size)
 			return false;
 

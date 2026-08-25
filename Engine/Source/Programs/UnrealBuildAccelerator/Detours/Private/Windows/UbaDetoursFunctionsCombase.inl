@@ -17,7 +17,7 @@ HRESULT Detoured_CoCreateInstance(REFCLSID rclsid, LPUNKNOWN pUnkOuter, DWORD dw
 			return REGDB_E_CLASSNOTREG;
 
 		typedef HRESULT (WINAPI* FnDllGetClassObject)(REFCLSID, REFIID, LPVOID*);
-		auto DllGetClassObject = (FnDllGetClassObject)GetProcAddress(hMod, "DllGetClassObject");
+		auto DllGetClassObject = (FnDllGetClassObject)(void*)GetProcAddress(hMod, "DllGetClassObject");
 		if (!DllGetClassObject)
 			return REGDB_E_CLASSNOTREG;
 

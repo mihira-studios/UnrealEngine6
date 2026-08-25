@@ -62,6 +62,9 @@ namespace uba
 		u16 PopId();
 		void PushId(u16 id);
 
+		struct Info;
+		void GetProxyName(StringBufferBase& out, const Info& info);
+
 		NetworkServer& m_server;
 		bool m_traceFetch = false;
 		bool m_traceStore = false;
@@ -140,6 +143,7 @@ namespace uba
 			TString zone;
 			TString host;
 			u16 port = 0;
+			UnorderedSet<u32> failedClients;
 		};
 		ReaderWriterLock m_proxiesLock;
 		UnorderedMap<StringKey, ProxyEntry> m_proxies;

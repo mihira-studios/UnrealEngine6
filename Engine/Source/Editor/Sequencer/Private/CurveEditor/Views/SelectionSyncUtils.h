@@ -7,7 +7,6 @@
 class FCurveEditorTree;
 class FCurveEditor;
 class SCurveEditorTree;
-struct FCurveEditorTreeItemID;
 
 namespace UE::Sequencer
 {
@@ -15,7 +14,7 @@ class FCurveModelSyncer;
 class FSequencerSelection;
 
 /** Applies selection in Sequencer to Curve Editor. */
-FCurveEditorTreeItemID ApplySequencerToCurveEditorSelection(
+void ApplySequencerToCurveEditorSelection(
 	const TSharedPtr<FSequencerSelection>& InSelection, 
 	const TSharedRef<FCurveEditor>& InCurveEditorModel, 
 	const TSharedRef<SCurveEditorTree>& InCurveEditorTreeView

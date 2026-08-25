@@ -12,6 +12,8 @@
 #include "RHIResources.h"
 #include "Templates/SharedPointer.h"
 
+class FImgMediaTextureSample;
+
 /**
  * Information about an image sequence frame.
  */
@@ -477,6 +479,16 @@ public:
 
 	/** Query media metadata by name. Returns an empty variant if not available. */
 	virtual FVariant GetMediaInfo(FName InfoName) const { return FVariant(); }
+
+	/**
+	 * Factory hook: produce the texture sample that the loader will hand to the
+	 * media pipeline for this reader. Default returns a plain
+	 * FImgMediaTextureSample. Reader subclasses can override to return a
+	 * derived sample type that opts into per-reader behavior - e.g. TMV
+	 * returns a sample that exposes the sparse-residency create-flags hint
+	 * for its intermediate render target.
+	 */
+	virtual TSharedPtr<FImgMediaTextureSample, ESPMode::ThreadSafe> CreateSample();
 
 public:
 

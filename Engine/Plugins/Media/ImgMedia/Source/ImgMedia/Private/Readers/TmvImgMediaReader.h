@@ -5,6 +5,7 @@
 #include "Containers/ContainersFwd.h"
 #include "Decoder/ITmvMediaDemuxer.h"
 #include "IImgMediaReader.h"
+#include "Readers/TmvOverflowHysteresis.h"
 
 class FImgMediaLoader;
 class FTmvMediaFrameMipBufferPool;
@@ -67,6 +68,7 @@ public:
 	virtual bool ReadFrame(int32 InFrameId, const TMap<int32, FMediaTileSelection>& InMipTiles, TSharedPtr<FImgMediaFrame, ESPMode::ThreadSafe> OutFrame) override;
 	virtual void CancelFrame(int32 InFrameNumber) override {}
 	virtual void UncancelFrame(int32 InFrameNumber) override {}
+	virtual TSharedPtr<FImgMediaTextureSample, ESPMode::ThreadSafe> CreateSample() override;
 	//~ End IImgMediaReader
 
 protected:
@@ -91,6 +93,9 @@ protected:
 
 	/** Texture Sample Buffer Pool for this image reader. */
 	TSharedPtr<FTmvMediaFrameMipBufferPool> FrameMipBufferPool;
+
+	/** Residency-overflow upscale-fallback hysteresis (see FTmvOverflowHysteresis). */
+	FTmvOverflowHysteresis OverflowHysteresis;
 };
 
 /**

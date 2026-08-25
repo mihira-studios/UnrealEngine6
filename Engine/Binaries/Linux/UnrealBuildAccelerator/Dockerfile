@@ -5,5 +5,5 @@ RUN apt-get update && \
     apt-get clean && \
     rm -rf /var/lib/apt/lists/*
 COPY * /app/
-RUN chmod +x ./UbaAgent ./UbaCacheService ./UbaCli ./UbaStorageProxy
+RUN chmod +x ./UbaCacheService ./UbaCli
 ENTRYPOINT ["/app/UbaCli"]

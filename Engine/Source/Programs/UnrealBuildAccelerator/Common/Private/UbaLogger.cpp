@@ -13,6 +13,7 @@
 #include <io.h>
 #include <dbghelp.h>
 #else
+#include <unistd.h>
 #define _vsnwprintf_s(buffer,capacity,count,format,args) vsnprintf(buffer, capacity, format, args) // TODO: This will overflow
 #define _vscwprintf(format, args) vsnprintf(0, 0, format, args)
 #endif
@@ -252,10 +253,14 @@ namespace uba
 #if PLATFORM_WINDOWS
 		HANDLE m_stdout = 0;
 		u32 m_defaultAttributes = 0;
+#else
+		bool m_isTty = false;
 #endif
 	};
 	UBA_API LogWriter& g_consoleLogWriter = *new ConsoleLogWriter(); // Leak to prevent asan annoyances during shutdown when asserts happen
 	thread_local u32 t_consoleLogScopeCount = 0;
+	Atomic<u64> g_consoleLogLineCount{0};
+	u64 GetConsoleLogLineCount() { return g_consoleLogLineCount.load(); }
 
 	class NullLogWriter final : public LogWriter
 	{
@@ -277,6 +282,8 @@ namespace uba
 			GetConsoleScreenBufferInfo(m_stdout, &csbi);
 			m_defaultAttributes = csbi.wAttributes;
 		}
+#else
+		m_isTty = isatty(fileno(stdout)) != 0;
 #endif
 	}
 
@@ -311,6 +318,8 @@ namespace uba
 
 	void ConsoleLogWriter::LogNoLock(LogEntryType type, const tchar* str, u32 strLen, const tchar* prefix, u32 prefixLen, bool addEndOfLine)
 	{
+		if (addEndOfLine)
+			g_consoleLogLineCount.fetch_add(1, std::memory_order_relaxed);
 #if PLATFORM_WINDOWS
 		if (!m_stdout)
 		{
@@ -353,7 +362,26 @@ namespace uba
 			TFputs(prefix, stdout);
 			TFputs(TC(" - "), stdout);
 		}
-		TFputs(str, stdout);
+		// ANSI colour for warnings (bright yellow) and errors (bright red). Only emit when
+		// stdout is a TTY — otherwise the escapes would be garbage in log files / pipes.
+		const tchar* colorPrefix = nullptr;
+		if (m_isTty)
+		{
+			if (type == LogEntryType_Warning)
+				colorPrefix = TC("\033[93m");
+			else if (type == LogEntryType_Error)
+				colorPrefix = TC("\033[91m");
+		}
+		if (colorPrefix)
+		{
+			TFputs(colorPrefix, stdout);
+			TFputs(str, stdout);
+			TFputs(TC("\033[0m"), stdout);
+		}
+		else
+		{
+			TFputs(str, stdout);
+		}
 		if (addEndOfLine)
 			TFputs(TC("\n"), stdout);
 #endif
@@ -372,7 +400,7 @@ namespace uba
 #if PLATFORM_WINDOWS
 		size_t size = ::FormatMessageW(FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS, NULL, lastError, MAKELANGID(LANG_ENGLISH, SUBLANG_ENGLISH_US), data, capacity, NULL);
 		if (!size)
-			AppendValue(lastError);
+			Append(TCV("Unknown win32 error ")).AppendValue(lastError);
 		else
 			Resize(size - 2);
 #else

@@ -146,16 +146,32 @@ namespace uba
 
 		struct OverflowedWrittenFilesMessage;
 
+		struct MoveSource { TString name; TString backedName; };
+
 		struct Shared
 		{
+			Futex activeFilesLock;
+			UnorderedMap<u32, ActiveFile> activeFiles;
+
 			Futex writtenFilesLock;
 			UnorderedMap<StringKey, WrittenFile> writtenFiles;
-			OverflowedWrittenFilesMessage* firstOverflowMessage = nullptr;
 			UnorderedSet<SharedMemoryHandle> sharedMemoryHandles; // Track created memory handles. entries can be transferred to WrittenFiles
 			DirectoryTableOverlay overlay;
 			TString m_tempPath;
 			u32 m_tempPathId = ~0u;
+		
+			Set<TString> createdDirectories;
+			Set<TString> removedDirectories;
+			Set<TString> deletedFiles;
+			Map<TString, MoveSource> movedFiles; // To, From (note it is backwards). From can have backedName so we can turn it to a write if source gets overwritten
+
+			#if !PLATFORM_WINDOWS
+			Map<TString, TString> symlinks;
+			#endif
 		};
+
+		OverflowedWrittenFilesMessage* m_firstOverflowMessage = nullptr;
+		DirTableSnapshot* m_dirTableSnapshot = nullptr;
 
 		u32 m_nativeProcessId = 0;
 		u32 m_nativeProcessExitCode = ~0u;
@@ -174,6 +190,7 @@ namespace uba
 		TString m_realApplication;
 		const tchar* m_realWorkingDir = nullptr;
 		u64 m_startTime = 0;
+		u64 m_exitTime = 0;
 		Event m_waitForParent;
 		Futex m_logLinesLock;
 		Vector<ProcessLogLine> m_logLines;
@@ -196,7 +213,7 @@ namespace uba
 		Event m_messageThreadDone;
 		Thread* m_messageThread = nullptr;
 
-		bool m_extractExports = false;
+		u8 m_extractExportsVersion = 0; // .exi format version requested by the /extractexports<N> token (2 or 3); 0 = no extraction
 
 		ProcessImpl(const ProcessImpl&) = delete;
 		void operator=(const ProcessImpl&) = delete;

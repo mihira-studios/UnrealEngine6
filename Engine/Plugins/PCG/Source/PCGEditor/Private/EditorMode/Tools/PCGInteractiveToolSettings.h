@@ -313,4 +313,5 @@ class UPCGInteractiveTool : public UInteractiveTool
 
 public:
 	virtual bool RequiresSettings() const { return true; }
+	virtual bool UsesTransformGizmo() const { return false; }
 };

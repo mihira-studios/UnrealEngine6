@@ -140,10 +140,25 @@ void UCustomizableObject::PreSave(FObjectPreSaveContext ObjectSaveContext)
 		// Load cached data before saving
 		if (GetPrivate()->TryLoadCompiledCookDataForPlatform(TargetPlatform))
 		{
-			// Change current platform ModelResources' outer from TransientPkg to CO before save. 
+			// Change current platform ModelResources' outer from TransientPkg to CO before save, and
+			// give it the deterministic name so the cooked export name is stable across runs/platforms.
 			// PostSaveRoot will set the outer to TransientPkg again. This is done to avoid serializing multiple ModelResources when cooking more than one platform at once.
 			TObjectPtr<UModelResources> ModelResources = GetPrivate()->GetModelResources(true);
-			ModelResources->Rename(nullptr, this, REN_DontCreateRedirectors);
+
+			const FString ModelResourcesName = GetModelResourcesNameForPlatform(*this, *TargetPlatform);
+
+			// A stale object may already occupy the deterministic name under this CO (e.g. a previous
+			// save whose object hasn't been GC'd yet). Move it aside so the Rename below doesn't
+			// force-destroy a still-referenced object.
+			if (UObject* Existing = StaticFindObjectFast(UModelResources::StaticClass(), this, FName(*ModelResourcesName)))
+			{
+				if (Existing != ModelResources)
+				{
+					Existing->Rename(nullptr, GetTransientPackage(), REN_DontCreateRedirectors | REN_NonTransactional | REN_DoNotDirty);
+				}
+			}
+
+			ModelResources->Rename(*ModelResourcesName, this, REN_DontCreateRedirectors);
 
 			UE::Mutable::Private::FMutableCachedPlatformData& CachedPlatformData = *GetPrivate()->CachedPlatformsData.Find(TargetPlatform->PlatformName());
 			TSharedPtr<FModelStreamableBulkData> ModelStreamableBulkData = GetPrivate()->GetModelStreamableBulkData(true);
@@ -484,8 +499,7 @@ TObjectPtr<UModelResources> LoadModelResources_Internal(FArchive& MemoryReader, 
 	// Make sure mutable has been initialised.
 	UCustomizableObjectSystem::GetInstance();
 
-	const FString ModelResourcesName = GetModelResourcesNameForPlatform(*Outer, *InTargetPlatform);
-	TObjectPtr<UModelResources> LocalModelResources = NewObject<UModelResources>((UObject*)GetTransientPackage(), FName(*ModelResourcesName), RF_Public);
+	TObjectPtr<UModelResources> LocalModelResources = NewObject<UModelResources>((UObject*)GetTransientPackage(), NAME_None, RF_Public);
 
 	FObjectAndNameAsStringProxyArchive ObjectReader(MemoryReader, true);
 	LocalModelResources->Serialize(ObjectReader);

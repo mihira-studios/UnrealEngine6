@@ -1,5 +1,6 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
+#include "UbaTest.h"
 #include "UbaCacheClient.h"
 #include "UbaCacheBucket.h"
 #include "UbaCacheServer.h"
@@ -13,12 +14,13 @@
 #include "UbaRootPaths.h"
 #include "UbaSessionServer.h"
 #include "UbaStorageServer.h"
-#include "UbaTest.h"
+
+UBA_DEFINE_TEST_GROUP(Cache, 80)
 
 namespace uba
 {
 	template<typename Key, typename Value, typename Hash = std::hash<Key>, typename EqualTo = std::equal_to<Key>>
-	using GrowingNoLockUnorderedMap = UnorderedMap<Key, Value, Hash, EqualTo, GrowingAllocatorNoLock<std::pair<const Key, Value>>>;
+	using GrowingNoLockUnorderedMap = UnorderedMap<Key, Value, Hash, EqualTo, GrowingAllocatorNoLock>;
 
 	struct TestRecord
 	{
@@ -98,7 +100,7 @@ namespace uba
 		entries.UpdateEntries(logger, oldToNewCasKeyOffset, temp, temp2, temp3);
 	}
 
-	bool TestCacheEntry(LoggerWithWriter& logger, const StringBufferBase& rootDir)
+	UBA_TEST(Cache, Entry)
 	{
 		CacheEntries entries;
 
@@ -289,7 +291,7 @@ namespace uba
 		storage.InvalidateCachedFileInfo(GetKeyAndFixedName(fixedFilePath, fileName.data));
 	}
 
-	bool TestCompactPathTable(LoggerWithWriter& logger, const StringBufferBase& rootDir)
+	UBA_TEST(Cache, CompactPath)
 	{
 		for (u32 useCommon=0; useCommon<=1; ++useCommon)
 		{
@@ -363,7 +365,7 @@ namespace uba
 		return true;
 	}
 
-	bool TestCompactCasKeyTable(LoggerWithWriter& logger, const StringBufferBase& rootDir)
+	UBA_TEST(Cache, CompactCasKey)
 	{
 		CompactCasKeyTable table;
 		u32 offset0 = table.AddNoLock(CasKeyZero, 0);
@@ -386,7 +388,7 @@ namespace uba
 		return true;
 	}
 
-	bool TestHashTable(LoggerWithWriter& logger, const StringBufferBase& rootDir)
+	UBA_TEST(Cache, HashTable)
 	{
 		{
 			MemoryBlock memoryBlock(TC("TestHashTable"), 1024*1024);
@@ -483,7 +485,7 @@ namespace uba
 		return true;
 	}
 
-	bool TestCacheClientAndServer(LoggerWithWriter& logger, const StringBufferBase& testRootDir)
+	UBA_TEST(Cache, ClientAndServer)
 	{
 		LogWriter& logWriter = logger.m_writer;
 		NetworkBackendTcp tcpBackend(logWriter);
@@ -651,7 +653,7 @@ namespace uba
 	}
 
 #if 0
-	bool TestLoadCache(LoggerWithWriter& logger, const StringBufferBase& testRootDir)
+	UBA_TEST(Cache, Load)
 	{
 		#if PLATFORM_WINDOWS
 		const tchar* fileName = TC("e:\\temp\\uploads\\114629205754");

@@ -5,9 +5,11 @@
 #include "UbaPlatform.h"
 #include "UbaTest.h"
 
+UBA_DEFINE_TEST_GROUP(Config, 30)
+
 namespace uba
 {
-	bool TestLoadConfig(LoggerWithWriter& logger, const StringBufferBase& rootDir)
+	UBA_TEST(Config, Load)
 	{
 		static const char* configText =
 			"RootDir = \"e:\\foo\"\r\n"
@@ -32,7 +34,7 @@ namespace uba
 		return true;
 	}
 
-	bool TestSaveConfig(LoggerWithWriter& logger, const StringBufferBase& rootDir)
+	UBA_TEST(Config, Save)
 	{
 		Vector<char> data;
 		{

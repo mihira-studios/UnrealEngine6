@@ -122,7 +122,15 @@ namespace UE::MaterialTranslatorUtils
 	// Check for whether development feature with the given name should be enabled (currently just used for editor Selection Color).
 	bool IsDevelopmentFeatureEnabled(const FName& FeatureName, EShaderPlatform Platform, UMaterial* Material);
 
+
 } // namespace UE::MaterialTranslatorUtils
+
+/** Builds a conservative-vs-compilation shader parameter diff string for the given material. */
+FString DescribeCompilationShaderParametersDifferences(const FMaterial* InMaterial, const FCompilationShaderParameters& InCompilationParams);
+
+/** Returns a field-by-field diff of two FMaterialShaderParametersBase structs. */
+FString DescribeShaderParameterDifferences(const FMaterialShaderParametersBase& A,
+		const FMaterialShaderParametersBase& B, const TCHAR* LabelA = TEXT("A"), const TCHAR* LabelB = TEXT("B"));
 
 ///////////////////////////////////////////////////////
 // CompactBinary interface for FRecordedMaterialResourceForCooking

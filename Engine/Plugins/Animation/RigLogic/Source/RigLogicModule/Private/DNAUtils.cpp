@@ -149,6 +149,11 @@ TSharedPtr<IDNAReader> LoadDNAFromBuffer(TArray<uint8>* DNABuffer, const FDNACon
 	return LoadDNAFromBufferImpl<FDNAReader<dna::BinaryStreamReader>>(DNABuffer, DNAConfig);
 }
 
+RIGLOGICMODULE_API TSharedPtr<IDNAReader> ReadDNAFromFile(const FString& Path, const FDNAConfig& DNAConfig)
+{
+	return LoadDNAFromFileImpl<FLegacyDNAReader<dna::BinaryStreamReader>>(Path, DNAConfig);
+}
+
 // Deprecated
 TSharedPtr<IDNAReader> ReadDNAFromFile(const FString& Path, EDNADataLayer Layer, uint16_t MaxLOD)
 {

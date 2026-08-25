@@ -464,6 +464,20 @@ void UDataflowEditorVertexAttributePaintTool::Setup()
 		if (const TSharedPtr<FDataflowConstructionScene> Scene = Mode->GetDataflowConstructionScene().Pin())
 		{
 			Scene->SetVisibility(false);
+			TWeakObjectPtr<UDataflowEditorVertexAttributePaintTool> WeakThis = this;
+			Scene->OnConstructionSceneUpdated.AddWeakLambda(this, [WeakThis, WeakScene = TWeakPtr<FDataflowConstructionScene>(Scene)]()
+				{
+					if (TStrongObjectPtr<UDataflowEditorVertexAttributePaintTool> This = WeakThis.Pin())
+					{
+						if (This->PreviewMesh)
+						{
+							if (const TSharedPtr<FDataflowConstructionScene> PinnedScene = WeakScene.Pin())
+							{
+								PinnedScene->SetVisibility(false);
+							}
+						}
+					}
+				});
 		}
 	}
 }

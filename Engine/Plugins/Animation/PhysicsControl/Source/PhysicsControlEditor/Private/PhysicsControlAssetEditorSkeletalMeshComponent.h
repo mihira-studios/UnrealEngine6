@@ -13,7 +13,10 @@ class UMaterialInterface;
 class UMaterialInstanceDynamic;
 class FPhysicsControlAssetEditorData;
 
-UCLASS()
+// This is an internal component used only by the Physics Control Asset editor preview scene. It is
+// marked Hidden so it does not appear in editor class pickers (e.g. the component class dropdown),
+// as it is not intended to be selected or used outside of that editor.
+UCLASS(Hidden)
 class UPhysicsControlAssetEditorSkeletalMeshComponent : public UDebugSkelMeshComponent
 {
 	GENERATED_UCLASS_BODY()

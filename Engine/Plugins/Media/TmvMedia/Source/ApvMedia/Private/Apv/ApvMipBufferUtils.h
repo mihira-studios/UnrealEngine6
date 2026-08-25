@@ -58,15 +58,49 @@ namespace UE::ApvMedia
 	/** Wrap a FrameMipBuffer in an Apv Image buffer structure. */
 	inline oapv_imgb_t* ApvSetupImageBuffer(const FTmvMediaFrameMipInfo& InMipInfo, FTmvMediaFrameMipBuffer& InResourceBuffer)
 	{
-		TUniquePtr<FApvImageBitmap> OutFrame = MakeUnique<FApvImageBitmap>();		
+		TUniquePtr<FApvImageBitmap> OutFrame = MakeUnique<FApvImageBitmap>();
 		if (OutFrame->Init(InMipInfo.Width, InMipInfo.Height, GetApvColorSpace(InMipInfo), /*bAllocate*/ false))
 		{
 			for (int i = 0; i < OutFrame->np; ++i)
 			{
+				// GetPlaneBufferForComponent returns:
+				//   - scanline: pointer to the start of plane i in the mip buffer
+				//   - tiled:    pointer to the intra-tile offset of plane i in tile 0
+				//               (Planes[] describes per-tile layout in tiled mode, so
+				//               GetPlaneBufferOffset() yields the intra-tile offset)
+				// Either pointer is the correct base for the decoder's per-row addressing.
 				OutFrame->a[i] = InResourceBuffer.GetPlaneBufferForComponent(i);
-				if (!ensure(OutFrame->a[i]))
+				if (!OutFrame->a[i])
 				{
+					UE_LOGF(LogApvMedia, Warning,
+						"ApvSetupImageBuffer: GetPlaneBufferForComponent(%d) returned null for mip=%d - decode will be skipped (this frame's tile bytes won't reach the buffer; shader will read stale/uninit slot bytes if rendered before next decode lands).",
+						i, InMipInfo.MipLevel);
 					return nullptr;	// don't let an invalid memory frame be used.
+				}
+			}
+
+			if (InMipInfo.Layout == ETmvMediaFrameBufferLayout::Tiled)
+			{
+				// Tile-major layout: tell the decoder to write tiles contiguously.
+				// `tile_size` is the per-tile byte stride (== all-plane size of a single
+				// tile, since planes are interleaved inside each tile); `tile_stride[c]`
+				// is the per-row byte advance within plane c of a tile.
+				OutFrame->tiled_layout  = 1;
+				OutFrame->num_tile_cols = InMipInfo.NumTiles.X;
+				OutFrame->num_tile_rows = InMipInfo.NumTiles.Y;
+				OutFrame->tile_size     = static_cast<int>(InMipInfo.GetAllPlaneMemorySizeInBytes());
+				for (int c = 0; c < OutFrame->np && c < OAPV_MAX_CC && c < InMipInfo.Planes.Num(); ++c)
+				{
+					const FTmvMediaFramePlaneInfo& PlaneInfo = InMipInfo.Planes[c];
+					// PlaneInfo.NumLines holds the tile height in samples (set in
+					// ApvMediaTmvDecoder::CreateMipInfos), PlaneInfo.Stride is the
+					// per-row byte advance within a tile.
+					OutFrame->tile_h[c]      = PlaneInfo.NumLines;
+					OutFrame->tile_stride[c] = static_cast<int>(PlaneInfo.Stride);
+					// Derive tile width in component samples from the row stride.
+					const int32 BytesPerComp = (PlaneInfo.BitDepth + 7) / 8;
+					OutFrame->tile_w[c]      = (BytesPerComp > 0)
+						? (static_cast<int>(PlaneInfo.Stride) / BytesPerComp) : 0;
 				}
 			}
 			return OutFrame.Release();

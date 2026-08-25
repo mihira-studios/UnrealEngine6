@@ -44,10 +44,10 @@ TArray<uint8> ConvertYUVToMono(const UE::CaptureManager::FMediaTextureSample* In
 	using namespace UE::CaptureManager;
 
 	TArray<uint8> NewBuffer;
-	NewBuffer.SetNumUninitialized(InSample->Stride * InSample->Dimensions.Y);
+	NewBuffer.SetNumUninitialized(InSample->Dimensions.X * InSample->Dimensions.Y);
 
 	uint32 StrideY = InSample->Stride;
-	int32 MonoStride = InSample->Stride;
+	int32 MonoStride = InSample->Dimensions.X;
 
 	ParallelFor(InSample->Dimensions.Y, [&NewBuffer, StrideY, MonoStride, InScaleRange, InSample](int32 Y) mutable
 	{
@@ -76,10 +76,10 @@ TArray<uint8> ConvertYUY2ToMono(const UE::CaptureManager::FMediaTextureSample* I
 	using namespace UE::CaptureManager;
 
 	TArray<uint8> NewBuffer;
-	NewBuffer.SetNumUninitialized(InSample->Stride * InSample->Dimensions.Y);
+	NewBuffer.SetNumUninitialized(InSample->Dimensions.X * InSample->Dimensions.Y);
 
-	int32 YUY2Stride = InSample->Stride * 2;
-	int32 MonoStride = InSample->Stride;
+	int32 YUY2Stride = InSample->Stride;
+	int32 MonoStride = InSample->Dimensions.X;
 
 	ParallelFor(InSample->Dimensions.Y, [&NewBuffer, YUY2Stride, MonoStride, InScaleRange, InSample](int32 Y) mutable
 	{
@@ -216,7 +216,7 @@ TArray<uint8> ConvertYUY2ToBGRA(const UE::CaptureManager::FMediaTextureSample* I
 	TArray<uint8> NewBuffer;
 	NewBuffer.SetNumUninitialized(InSample->Dimensions.X * InSample->Dimensions.Y * Channels);
 
-	int32 YUY2Stride = InSample->Stride * 2;
+	int32 YUY2Stride = InSample->Stride;
 	int32 BGRAStride = InSample->Dimensions.X * Channels;
 
 	ParallelFor(InSample->Dimensions.Y, [&NewBuffer, YUY2Stride, BGRAStride, InSample](int32 Y) mutable
@@ -256,10 +256,10 @@ TArray<FColor> UEConvertYUVToMono(const UE::CaptureManager::FMediaTextureSample*
 	using namespace UE::CaptureManager;
 
 	TArray<FColor> NewBuffer;
-	NewBuffer.SetNumUninitialized(InSample->Stride * InSample->Dimensions.Y);
+	NewBuffer.SetNumUninitialized(InSample->Dimensions.X * InSample->Dimensions.Y);
 
 	uint32 StrideY = InSample->Stride;
-	int32 MonoStride = InSample->Stride;
+	int32 MonoStride = InSample->Dimensions.X;
 
 	ParallelFor(InSample->Dimensions.Y, [&NewBuffer, StrideY, MonoStride, InScaleRange, InSample](int32 Y) mutable
 	{
@@ -290,10 +290,10 @@ TArray<FColor> UEConvertYUY2ToMono(const UE::CaptureManager::FMediaTextureSample
 	using namespace UE::CaptureManager;
 
 	TArray<FColor> NewBuffer;
-	NewBuffer.SetNumUninitialized(InSample->Stride * InSample->Dimensions.Y);
+	NewBuffer.SetNumUninitialized(InSample->Dimensions.X * InSample->Dimensions.Y);
 
-	int32 YUY2Stride = InSample->Stride * 2;
-	int32 MonoStride = InSample->Stride;
+	int32 YUY2Stride = InSample->Stride;
+	int32 MonoStride = InSample->Dimensions.X;
 
 	ParallelFor(InSample->Dimensions.Y, [&NewBuffer, YUY2Stride, MonoStride, InScaleRange, InSample](int32 Y) mutable
 	{
@@ -422,7 +422,7 @@ TArray<FColor> UEConvertYUY2ToBGRA(const UE::CaptureManager::FMediaTextureSample
 	TArray<FColor> NewBuffer;
 	NewBuffer.SetNumUninitialized(InSample->Dimensions.X * InSample->Dimensions.Y);
 
-	int32 YUY2Stride = InSample->Stride * 2;
+	int32 YUY2Stride = InSample->Stride;
 
 	int32 BGRAStride = InSample->Dimensions.X;
 

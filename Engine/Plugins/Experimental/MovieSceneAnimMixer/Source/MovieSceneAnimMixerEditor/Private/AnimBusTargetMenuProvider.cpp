@@ -49,18 +49,14 @@ void FAnimBusTargetMenuProvider::PopulateBusTargetSubmenu(
 	TSharedPtr<ISequencer> Sequencer,
 	UMovieSceneAnimationMixerTrack* Track)
 {
-	UMovieSceneSequence* RootSequence = Sequencer ? Sequencer->GetRootMovieSceneSequence() : nullptr;
-
-	// List known buses
-	TArray<FName> KnownBuses;
-	if (RootSequence)
-	{
-		KnownBuses = FAnimMixerBusUtils::GatherBusNamesFromSequence(RootSequence);
-	}
-
 	TArray<UMovieSceneAnimationMixerTrack*> TracksForObject = Sequencer
 		? AnimMixerEditorBusUtils::GatherMixerTracksForSameObject(Track, *Sequencer)
 		: TArray<UMovieSceneAnimationMixerTrack*>();
+
+	// List buses referenced by this character. Buses are scoped per bound object,
+	// so only surface buses this character's own tracks reference - buses on other
+	// characters are unreachable from here.
+	TArray<FName> KnownBuses = AnimMixerEditorBusUtils::GatherBusNamesFromTracks(TracksForObject);
 
 	for (const FName& BusName : KnownBuses)
 	{

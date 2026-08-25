@@ -8,6 +8,8 @@
 #include "UbaStringBuffer.h"
 #include "UbaTimer.h"
 
+#include <memory>
+
 #define UBA_TRACK_WORK 1
 
 namespace uba
@@ -182,17 +184,21 @@ namespace uba
 		{
 			iterator it;
 			iterator end;
-			u32 refCount;
 			u32 activeCount;
 			bool isDone;
 			Futex lock;
 			EventSlim* doneEvent;
 		};
 
-		auto context = new Context();
+		// shared_ptr lifetime is what makes this race-safe: ReaderWriterLock::Leave()
+		// releases the lock state before WakeWaitingThreads runs, so another thread
+		// can acquire+release+free the lock while we're still mid-wake. Holding the
+		// Context via shared_ptr ensures its destruction is deferred until every
+		// lambda copy is destroyed, which is sequenced after every SCOPED_FUTEX
+		// destructor (and therefore every WakeWaitingThreads) has fully unwound.
+		auto context = std::make_shared<Context>();
 		context->it = container.begin();
 		context->end = container.end();
-		context->refCount = workCount + 1;
 		context->activeCount = 0;
 		context->isDone = false;
 		context->doneEvent = &doneEvent;
@@ -214,10 +220,6 @@ namespace uba
 							context->doneEvent->Set();
 							context->doneEvent = nullptr;
 						}
-						if (--context->refCount)
-							return;
-						l.Leave();
-						delete context;
 						return;
 					}
 
@@ -238,8 +240,12 @@ namespace uba
 							funcCopy(wc, itBatch[i]);
 				}
 			};
-		
-		AddWork(std::move(work), workCount, description.data, ColorWork, priority, bottleneck);
+
+		// Copy `work` for AddWork so std::move doesn't null out main thread's
+		// shared_ptr capture. Each lambda instance carries its own shared_ptr ref
+		// — AddWork's Function<> holds one, main keeps one.
+		auto workCopy = work;
+		AddWork(std::move(workCopy), workCount, description.data, ColorWork, priority, bottleneck);
 
 		{
 			#if UBA_TRACK_WORK

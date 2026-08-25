@@ -13,14 +13,19 @@
 namespace uba
 {
 	#if !PLATFORM_WINDOWS
-	u64 GetMonoticTimeNs()
+	u64 GetRawTimeNs()
 	{
 		#if PLATFORM_MAC
 		return clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
 		#else
+		// CLOCK_REALTIME, not CLOCK_MONOTONIC: under WSL2/Hyper-V the kernel's
+		// TSC calibration can be off by several percent, but CLOCK_REALTIME is
+		// step-corrected to track the host wall-clock via host-time-integration.
+		// Same vDSO cost (~17 ns/call), accurate units, agrees with the visualizer
+		// running on the host.
 		struct timespec ts;
-		if (clock_gettime(CLOCK_MONOTONIC, &ts) == -1)
-			FatalError(1401, TC("clock_gettime(CLOCK_MONOTONIC) failed"));
+		if (clock_gettime(CLOCK_REALTIME, &ts) == -1)
+			FatalError(1401, TC("clock_gettime(CLOCK_REALTIME) failed"));
 		return u64(ts.tv_sec * 1'000'000'000LL + ts.tv_nsec);
 		#endif
 	}
@@ -37,7 +42,7 @@ namespace uba
 		gettimeofday(&tv, NULL); // Returns time in microseconds since 1 Jan 1970
 		return u64(tv.tv_sec) * 1'000'000ull + u64(tv.tv_usec);
 	#else
-		return GetMonoticTimeNs();
+		return GetRawTimeNs();
 	#endif
 	}
 
@@ -50,8 +55,6 @@ namespace uba
 		return 1000000LL;
 	#else
 		return 1'000'000'000LL;
-		//static u64 frequency = []() { timespec ts; clock_getres(CLOCK_MONOTONIC, &ts); return u64(ts.tv_sec * 1'000'000'000LL + ts.tv_nsec); }();
-		//return frequency;
 	#endif
 	}
 

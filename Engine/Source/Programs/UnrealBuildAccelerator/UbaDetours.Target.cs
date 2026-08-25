@@ -18,5 +18,22 @@ public class UbaDetoursTarget : TargetRules
 			bAllowLTCG = false;
 		}
 
+		// Force EAGER (non-lazy) PLT binding on POSIX. With lazy binding, the
+		// dynamic linker (ld.so) acquires an internal mutex on the first call
+		// to each imported symbol. Inside our SIGSEGV/SIGBUS/SIGILL handler
+		// (uba::segfault_sigaction in UbaPlatform.cpp), calls to libc helpers
+		// (snprintf, write, etc.) would trip lazy binding the first time —
+		// and if the signal arrived while the main thread was inside a
+		// dlopen/dlsym/another lazy-bind, the handler deadlocks or crashes
+		// trying to re-enter the same ld.so mutex. Observed symptom: rsync /
+		// aapt2 / sh / clang++ cores all dying with SIGBUS at libUbaDetours.so
+		// PLT entries (e.g. __errno_location@plt), no /tmp/uba_crash log
+		// produced. With -z now, every PLT slot is resolved at load time,
+		// so signal handlers can call any imported function without
+		// touching ld.so. POSIX-only — Windows resolves imports differently.
+		if (Target.Platform.IsInGroup(UnrealPlatformGroup.Linux))
+		{
+			AdditionalLinkerArguments = "-Wl,-z,now";
+		}
 	}
 }

@@ -49,6 +49,7 @@
 #include "TextureCompiler.h"
 #include "UObject/MetaData.h"
 #include "UObject/GCObjectScopeGuard.h"
+#include "UObject/GarbageCollection.h"
 #include "ContentStreaming.h"
 #include "Materials/Material.h"
 
@@ -906,6 +907,16 @@ bool FWorldPartitionHLODUtilities::BuildHLOD(const FHLODBuildParams& InBuildPara
 			{
 				RVTComponent->MarkRenderStateDirty();
 			}
+		}
+
+		// When building HLODs in the editor, the engine is not ticked between actors (unlike the commandlet
+		// path, which calls FakeEngineTick()).
+		// When processing multiple HLOD actors, the render scenes and their reserved buffers accumulate 
+		// across actors and can exhaust the GPU virtual address space. GC now so each build world is fully
+		// released before the next actor is processed.
+		if (!IsRunningCommandlet())
+		{
+			CollectGarbage(GARBAGE_COLLECTION_KEEPFLAGS);
 		}
 	};
 

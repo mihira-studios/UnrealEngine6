@@ -365,18 +365,50 @@ static bool ProcessReflection(T* ShaderReflection,
 					if (VariableDesc.uFlags & D3D_SVF_USED)
 					{
 						const FString VariableName(VariableDesc.Name);
+		
+						// Bug in DXC reflection, collapses an array-of-matrices to a single matrix in one specific
+						// case: when the array length equals the matrix component count (Rows*Cols), e.g.
+						// float4x4[16].
+						uint32 VariableSize = VariableDesc.Size;
+						{
+							D3D12_SHADER_TYPE_DESC TypeDesc{};
+							if (ID3D12ShaderReflectionType* VarType = Variable->GetType())
+							{
+								VarType->GetDesc(&TypeDesc);
+							}
 
-						CCHeaderWriter.WritePackedUBField(*VariableName, VariableDesc.StartOffset, VariableDesc.Size);
-						
+							if (TypeDesc.Class == D3D_SVC_MATRIX_ROWS || TypeDesc.Class == D3D_SVC_MATRIX_COLUMNS)
+							{
+								if (const FShaderParameterParser::FParsedShaderParameter* Parsed = ShaderParameterParser.FindParameterInfosUnsafe(VariableName))
+								{
+									if (!Parsed->ParsedArraySize.IsEmpty())
+									{
+										const int32 ArrayCount = FCString::Atoi(*FString(Parsed->ParsedArraySize));
+										const uint32 MatrixComponentCount = TypeDesc.Rows * TypeDesc.Columns;
+
+										// Only fires for the DXC misreport: parsed array length == Rows*Cols.
+										if (ArrayCount > 1 && (uint32)ArrayCount == MatrixComponentCount)
+										{
+											const uint32 StorageRows = (TypeDesc.Class == D3D_SVC_MATRIX_ROWS) ? TypeDesc.Rows : TypeDesc.Columns;
+											const uint32 ElementStride = StorageRows * 16u;
+											VariableSize = FMath::Max<uint32>(VariableDesc.Size, ElementStride * (uint32)ArrayCount);
+										}
+									}
+								}
+							}
+						}
+
+						CCHeaderWriter.WritePackedUBField(*VariableName, VariableDesc.StartOffset, VariableSize);
+
 						const uint32 MbrOffset = VariableDesc.StartOffset / sizeof(float);
-						const uint32 MbrSize = VariableDesc.Size / sizeof(float);
+						const uint32 MbrSize = VariableSize / sizeof(float);
 						unsigned DestCBPrecision = TEXT('h');
 						unsigned SourceOffset = MbrOffset;
 						unsigned DestOffset = MbrOffset;
 						unsigned DestSize = MbrSize;
 						unsigned DestCBIndex = 0;
 						InsertRange(CBRanges, BindIndex, SourceOffset, DestSize, DestCBIndex, DestCBPrecision, DestOffset);
-						
+
 						if(bIsRootCB)
 						{
 							HandleReflectedRootConstantBufferMember(
@@ -384,7 +416,7 @@ static bool ProcessReflection(T* ShaderReflection,
 								ShaderParameterParser,
 								FString(VariableDesc.Name),
 								VariableDesc.StartOffset,
-								VariableDesc.Size,
+								VariableSize,
 								Output);
 						}
 						else
@@ -395,11 +427,11 @@ static bool ProcessReflection(T* ShaderReflection,
 								VariableName,
 								BindIndex,
 								VariableDesc.StartOffset,
-								VariableDesc.Size,
+								VariableSize,
 								Output);
 						}
-						
-						ConstantBufferSize = FMath::Max<int32>(ConstantBufferSize, VariableDesc.StartOffset + VariableDesc.Size);
+
+						ConstantBufferSize = FMath::Max<int32>(ConstantBufferSize, VariableDesc.StartOffset + VariableSize);
 					}
 				}
 				
@@ -741,7 +773,8 @@ void CompileToMetalLib(FMetalShaderBytecode& InMetalBytecode,
 					   uint32& OutputSizeVS,
 					   uint32& MaxInputPrimitivesPerMeshThreadgroupGS,
 					   CrossCompiler::FHlslccHeaderWriter& CCHeaderWriter,
-					   auto CompileCallback)
+					   auto CompileCallback,
+					   FString* OutActualEntryPoint = nullptr)
 {
 	// Uncomment to enable IR validation.
 	//IRCompilerSetValidationFlags(CompilerInstance, IRCompilerValidationFlagAll);
@@ -764,92 +797,92 @@ void CompileToMetalLib(FMetalShaderBytecode& InMetalBytecode,
 		return;
 	}
 	ShaderStageOut = IRObjectGetMetalIRShaderStage(AirBytecode);
-	
-	// Reflect air
-	bool bNeedsAirReflection = (ShaderStageOut == IRShaderStageVertex || ShaderStageOut == IRShaderStageFragment || ShaderStageOut == IRShaderStageCompute
-#if PLATFORM_SUPPORTS_GEOMETRY_SHADERS
-								|| ShaderStageOut == IRShaderStageGeometry
-#endif
-								);
-	
-	if (bNeedsAirReflection || bDumpDebugInfo)
+
+	IRShaderReflection* AirReflection = IRShaderReflectionCreate();
+	IRObjectGetReflection(AirBytecode, ShaderStageOut, AirReflection);
+
+	// RT-only: MSC (LLVM) appends ".N" when the requested entry-point name collides with an
+	// already-linked symbol. Capture the emitted name so the header binds the real symbol.
+	if (OutActualEntryPoint)
 	{
-		IRShaderReflection* AirReflection = IRShaderReflectionCreate();
-		IRObjectGetReflection(AirBytecode, ShaderStageOut, AirReflection);
-		
-		if(bDumpDebugInfo)
+		if (const char* Emitted = IRShaderReflectionGetEntryPointFunctionName(AirReflection))
 		{
-			ReflectionJSON = IRShaderReflectionCopyJSONString(AirReflection);
-			if(ReflectionJSON)
-			{
-				FString ReflectionString = ANSI_TO_TCHAR(ReflectionJSON);
-				DumpDebugShaderText(Input, ReflectionString, TEXT("reflection.json"));
-			}
+			*OutActualEntryPoint = ANSI_TO_TCHAR(Emitted);
 		}
-		
-		switch (ShaderStageOut)
-		{
-			case IRShaderStageVertex:
-			{
-				// Retrieve VS infos only if GS emulation is used (VS output size is useless otherwise).
-#if PLATFORM_SUPPORTS_GEOMETRY_SHADERS
-				IRVersionedVSInfo Info;
-				bool bSuccessfulReflectionVS = IRShaderReflectionCopyVertexInfo(AirReflection, IRReflectionVersion_1_0, &Info);
-				check(bSuccessfulReflectionVS);
-				
-				OutputSizeVS = Info.info_1_0.vertex_output_size_in_bytes;
-				
-				IRShaderReflectionReleaseVertexInfo(&Info);
-#endif
-				
-				if(!ReflectionJSON)
-				{
-					// Serialize Reflection for vs (required to generate stage_in functions at PSO creation-time)
-					ReflectionJSON = IRShaderReflectionCopyJSONString(AirReflection);
-					checkSlow(ReflectionJSON);
-				}
-				break;
-			}
-#if PLATFORM_SUPPORTS_GEOMETRY_SHADERS
-			case IRShaderStageGeometry:
-			{
-				IRVersionedGSInfo Info;
-				bool bSuccessfulReflectionGS = IRShaderReflectionCopyGeometryInfo(AirReflection, IRReflectionVersion_1_0, &Info);
-				check(bSuccessfulReflectionGS);
-				
-				MaxInputPrimitivesPerMeshThreadgroupGS = Info.info_1_0.max_input_primitives_per_mesh_threadgroup;
-				
-				IRShaderReflectionReleaseGeometryInfo(&Info);
-				break;
-			}
-#endif
-			case IRShaderStageFragment:
-			{
-				IRVersionedFSInfo Info;
-				bool bSuccessfulReflectionPS = IRShaderReflectionCopyFragmentInfo(AirReflection, IRReflectionVersion_1_0, &Info);
-				check(bSuccessfulReflectionPS);
-				
-				bUsesDiscard = Info.info_1_0.discards;
-				
-				IRShaderReflectionReleaseFragmentInfo(&Info);
-				break;
-			}	
-			case IRShaderStageCompute:
-			{
-				IRVersionedCSInfo Info;
-				bool bSuccessfulReflectionCS = IRShaderReflectionCopyComputeInfo(AirReflection, IRReflectionVersion_1_0, &Info);
-				check(bSuccessfulReflectionCS);
-				
-				CCHeaderWriter.WriteNumThreads(Info.info_1_0.tg_size[0], Info.info_1_0.tg_size[1], Info.info_1_0.tg_size[2]);
-				
-				IRShaderReflectionReleaseComputeInfo(&Info);
-				break;
-			}
-			default:
-				break;
-		}
-		IRShaderReflectionDestroy(AirReflection);
 	}
+	
+	if(bDumpDebugInfo)
+	{
+		ReflectionJSON = IRShaderReflectionCopyJSONString(AirReflection);
+		if(ReflectionJSON)
+		{
+			FString ReflectionString = ANSI_TO_TCHAR(ReflectionJSON);
+			DumpDebugShaderText(Input, ReflectionString, TEXT("reflection.json"));
+		}
+	}
+	
+	switch (ShaderStageOut)
+	{
+		case IRShaderStageVertex:
+		{
+			// Retrieve VS infos only if GS emulation is used (VS output size is useless otherwise).
+#if PLATFORM_SUPPORTS_GEOMETRY_SHADERS
+			IRVersionedVSInfo Info;
+			bool bSuccessfulReflectionVS = IRShaderReflectionCopyVertexInfo(AirReflection, IRReflectionVersion_1_0, &Info);
+			check(bSuccessfulReflectionVS);
+			
+			OutputSizeVS = Info.info_1_0.vertex_output_size_in_bytes;
+			
+			IRShaderReflectionReleaseVertexInfo(&Info);
+#endif
+			
+			if(!ReflectionJSON)
+			{
+				// Serialize Reflection for vs (required to generate stage_in functions at PSO creation-time)
+				ReflectionJSON = IRShaderReflectionCopyJSONString(AirReflection);
+				checkSlow(ReflectionJSON);
+			}
+			break;
+		}
+#if PLATFORM_SUPPORTS_GEOMETRY_SHADERS
+		case IRShaderStageGeometry:
+		{
+			IRVersionedGSInfo Info;
+			bool bSuccessfulReflectionGS = IRShaderReflectionCopyGeometryInfo(AirReflection, IRReflectionVersion_1_0, &Info);
+			check(bSuccessfulReflectionGS);
+			
+			MaxInputPrimitivesPerMeshThreadgroupGS = Info.info_1_0.max_input_primitives_per_mesh_threadgroup;
+			
+			IRShaderReflectionReleaseGeometryInfo(&Info);
+			break;
+		}
+#endif
+		case IRShaderStageFragment:
+		{
+			IRVersionedFSInfo Info;
+			bool bSuccessfulReflectionPS = IRShaderReflectionCopyFragmentInfo(AirReflection, IRReflectionVersion_1_0, &Info);
+			check(bSuccessfulReflectionPS);
+			
+			bUsesDiscard = Info.info_1_0.discards;
+			
+			IRShaderReflectionReleaseFragmentInfo(&Info);
+			break;
+		}	
+		case IRShaderStageCompute:
+		{
+			IRVersionedCSInfo Info;
+			bool bSuccessfulReflectionCS = IRShaderReflectionCopyComputeInfo(AirReflection, IRReflectionVersion_1_0, &Info);
+			check(bSuccessfulReflectionCS);
+			
+			CCHeaderWriter.WriteNumThreads(Info.info_1_0.tg_size[0], Info.info_1_0.tg_size[1], Info.info_1_0.tg_size[2]);
+			
+			IRShaderReflectionReleaseComputeInfo(&Info);
+			break;
+		}
+		default:
+			break;
+	}
+	IRShaderReflectionDestroy(AirReflection);
 	
 	// Retrieve the generated .metallib
 	IRMetalLibBinary* GeneratedMetalLib = IRMetalLibBinaryCreate();
@@ -1299,6 +1332,7 @@ void FMetalCompileShaderMSC::DoCompileMetalShader(
 		{
 			check(Frequency == EShaderFrequency::SF_RayHitGroup);
 
+			FString FinalExtendedEntryPointName;
 			CompileToMetalLib(ShaderInfo.MetalBytecodeExtended, ShaderInfo.ExtendedBytecodeShaderStage, Input, Output, ReflectionJSON,
 							  bDumpDebugInfo, bUsesDiscard, OutputSizeVS, MaxInputPrimitivesPerMeshThreadgroupGS, CCHeaderWriter, [&](IRError **CompileError) 
 			{
@@ -1321,7 +1355,7 @@ void FMetalCompileShaderMSC::DoCompileMetalShader(
 					IRCompilerSetEntryPointName(CompilerInstance, TCHAR_TO_ANSI(*ShaderInfo.UniqueRayIntersectionEntryPoint));
 					return IRCompilerAllocCompileAndLink(CompilerInstance, TCHAR_TO_ANSI(*ShaderInfo.RayIntersectionEntryPoint), DXILBytecode, CompileError);
 				}
-			});
+			}, &FinalExtendedEntryPointName);
 
 			if (!Output.bSucceeded)
 			{
@@ -1334,6 +1368,19 @@ void FMetalCompileShaderMSC::DoCompileMetalShader(
 				IRObjectDestroy(DXILBytecode);
 				IRCompilerDestroy(CompilerInstance);
 				return;
+			}
+
+			// Bind the header to the symbol MSC actually emitted (may carry an LLVM ".N" suffix).
+			if (!FinalExtendedEntryPointName.IsEmpty())
+			{
+				if (!ShaderInfo.RayAnyHitEntryPoint.IsEmpty())
+				{
+					ShaderInfo.UniqueRayAnyHitEntryPoint = FinalExtendedEntryPointName;
+				}
+				else
+				{
+					ShaderInfo.UniqueRayIntersectionEntryPoint = FinalExtendedEntryPointName;
+				}
 			}
 		}
 		Output.bSucceeded = true;

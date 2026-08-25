@@ -22,6 +22,7 @@
 #include "Widgets/Input/SButton.h"
 #include "Widgets/Input/SCheckBox.h"
 #include "Widgets/Layout/SBox.h"
+#include "Widgets/Layout/SScrollBox.h"
 #include "Widgets/Layout/SWidgetSwitcher.h"
 #include "Widgets/Text/STextBlock.h"
 #include "Widgets/Views/SListView.h"
@@ -298,12 +299,18 @@ class SAssetGroupItemDetails : public SCompoundWidget
 				[
 					SAssignNew(ReportView, SMetaHumanAssetReportView)
 				]
-				// Sub-asset exclusion checkboxes (populated dynamically in SetItem)
+				// Sub-asset exclusion panel — scrolls if more than ~7 lines of checkboxes.
 				+ SVerticalBox::Slot()
 				.AutoHeight()
+				.MaxHeight(130.f)
 				.Padding(FMetaHumanStyleSet::Get().GetMargin("ItemDetails.DetailsSectionMargin"))
 				[
-					SAssignNew(ExclusionPanel, SVerticalBox)
+					SNew(SScrollBox)
+					.ScrollBarAlwaysVisible(false)
+					+ SScrollBox::Slot()
+					[
+						SAssignNew(ExclusionPanel, SVerticalBox)
+					]
 				]
 				// Asset Details section
 				+ SVerticalBox::Slot()
@@ -357,8 +364,10 @@ class SAssetGroupItemDetails : public SCompoundWidget
 						]
 					]
 				]
+				// Dependent-packages list — takes remaining space, scrolls internally.
 				+ SVerticalBox::Slot()
 				.FillContentHeight(1)
+				.Padding(FMetaHumanStyleSet::Get().GetMargin("ItemDetails.DetailsSectionMargin"))
 				[
 					SAssignNew(ListView, SListView<TSharedPtr<FAssetDetails>>)
 					.ListViewStyle(&FMetaHumanStyleSet::Get().GetWidgetStyle<FTableViewStyle>("MetaHumanManager.ListViewStyle"))

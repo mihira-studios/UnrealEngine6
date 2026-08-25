@@ -183,11 +183,10 @@ namespace uba
 
 	StringView MemoryBlock::Strdup(const StringView& str)
 	{
-		u64 memSize = (str.count + 1) * sizeof(tchar);
-		void* mem = Allocate(memSize, sizeof(tchar), TC("Strdup"));
-		const void* src = str.data;
-		memcpy(mem, src, memSize);
-		return StringView((tchar*)mem, str.count);
+		tchar* mem = (tchar*)Allocate((str.count + 1) * sizeof(tchar), alignof(tchar), TC("Strdup"));
+		memcpy(mem, str.data, str.count * sizeof(tchar));
+		mem[str.count] = 0;
+		return StringView(mem, str.count);
 	}
 
 	tchar* MemoryBlock::Strdup(const tchar* str)

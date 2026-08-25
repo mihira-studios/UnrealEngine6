@@ -21,6 +21,11 @@ TProtocolResult<void> FCPSFileStream::StartFile(const FString& InTakeName, const
 {
 	FString FilePathToBeSaved = FPaths::Combine(BaseDir, InTakeName, InFileName);
 
+	if (!FPaths::IsUnderDirectory(FilePathToBeSaved, BaseDir))
+	{
+		return FCaptureProtocolError(FString::Format(TEXT("Unable to write a file to {0}"), { FPaths::ConvertRelativePathToFull(FilePathToBeSaved) }));
+	}
+
 	checkf(!Writer, TEXT("Writer must be nullptr when new file arrives"));
 	Writer = TUniquePtr<FArchive>(IFileManager::Get().CreateFileWriter(*FilePathToBeSaved, EFileWrite::FILEWRITE_None));
 

@@ -11,6 +11,7 @@
 #include "MuT/ASTOpSwitch.h"
 #include "MuT/ASTOpImagePatch.h"
 #include "MuT/ASTOpImagePixelFormat.h"
+#include "MuT/ASTOpImageConform.h"
 #include "MuT/ASTOpImageLayer.h"
 #include "MuT/ASTOpImageLayerColor.h"
 #include "MuT/ASTOpImageRasterMesh.h"
@@ -169,7 +170,7 @@ namespace UE::Mutable::Private
 					float FactorX = float(Size[0]) / float(SourceDesc.m_size[0]);
 					float FactorY = float(Size[1]) / float(SourceDesc.m_size[1]);
 					*OutBlockX = int32(*OutBlockX * FactorX);
-					*OutBlockY = int32(*OutBlockX * FactorY);
+					*OutBlockY = int32(*OutBlockY * FactorY);
 				}
 				else
 				{
@@ -251,6 +252,18 @@ namespace UE::Mutable::Private
 
 			Ptr<ASTOpImageResize> NewOp = UE::Mutable::Private::Clone<ASTOpImageResize>(this);
 			NewOp->Source = SourceOp->Source.child();
+
+			Result = NewOp;
+			break;
+		}
+
+		case EOpType::IM_CONFORM:
+		{
+			// Integrate the resize into the conform and remove resize. 
+			Ptr<const ASTOpImageConform> SourceOp = static_cast<const ASTOpImageConform*>(SourceAt.get());
+
+			Ptr<ASTOpImageConform> NewOp = UE::Mutable::Private::Clone<ASTOpImageConform>(SourceOp);
+			NewOp->ConformDescriptor.m_size = FImageSize(Size[0], Size[1]);
 
 			Result = NewOp;
 			break;

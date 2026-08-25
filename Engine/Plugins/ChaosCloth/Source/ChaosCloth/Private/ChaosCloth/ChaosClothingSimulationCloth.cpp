@@ -422,7 +422,18 @@ void FClothingSimulationCloth::FLODData::Update(FClothingSimulationSolver* Solve
 		const FReal LocalSpaceScaleInv = 1. / LocalSpaceScale;
 		const Softs::FSolverReal MeshScale = Cloth->Mesh->GetScale() * LocalSpaceScaleInv;
 		const Softs::FSolverReal MaxDistancesScale = (Softs::FSolverReal)Cloth->MaxDistancesMultiplier;
-		ClothConstraints.Update(Cloth->Config->GetProperties(SolverDatum.LODIndex), WeightMaps, VertexSets, FaceSets, FaceIntMaps, MeshScale, MaxDistancesScale, Cloth->ReferenceSpaceTransform.GetRotation(), Solver->GetLocalSpaceRotation(), LocalSpaceScale, Solver->GetLocalSpaceLocation());
+		ClothConstraints.Update(
+			Cloth->Config->GetProperties(SolverDatum.LODIndex),
+			WeightMaps,
+			VertexSets,
+			FaceSets,
+			FaceIntMaps,
+			MeshScale,
+			MaxDistancesScale,
+			Solver->GetLocalSpaceRotation(),
+			Cloth->ReferenceSpaceTransform.GetRotation(),
+			LocalSpaceScale,
+			Solver->GetLocalSpaceLocation());
 
 		if (const TSharedPtr<Softs::FPBDSkinnedTriangleMeshCollisionConstraints>& SkinnedTriangleCollisionConstraint = ClothConstraints.GetSkinnedTriangleCollisionsConstraint())
 		{

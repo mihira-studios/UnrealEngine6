@@ -44,7 +44,7 @@ public:
 
 	void UnbindCefBrowser();
 	void CacheBrowserSlateInfo(const TSharedRef<SWidget>& Widget);
-	void SetFocus(bool bHasFocus);
+	void SetFocus(bool bInFocus);
 	void UpdateCachedGeometry(const FGeometry& AllottedGeometry);
 
 	/**
@@ -112,6 +112,9 @@ private:
 
 	/** Notification interface object for IMEs */
 	TSharedPtr<ITextInputMethodChangeNotifier> TextInputMethodChangeNotifier;
+
+	/** Caches the focus state from Slate. */
+	bool bHasFocus;
 
 	/** Saves the active state of the TextInputMethodContext when the browser loses focus. */
 	bool bContextWasActiveWhenFocusLost;

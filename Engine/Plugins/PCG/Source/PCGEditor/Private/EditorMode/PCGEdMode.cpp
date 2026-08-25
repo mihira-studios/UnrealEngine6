@@ -42,6 +42,46 @@
 
 #define LOCTEXT_NAMESPACE "UPCGEditorMode"
 
+/** Widget helper that exposes the standard editor transform gizmo. */
+class FPCGEditorModeWidgetHelper : public FLegacyEdModeWidgetHelper
+{
+public:
+	virtual bool ShouldDrawWidget() const override
+	{
+		return ActiveToolUsesTransformGizmo() && FLegacyEdModeWidgetHelper::ShouldDrawWidget();
+	}
+
+	virtual bool UsesTransformWidget() const override
+	{
+		return ActiveToolUsesTransformGizmo() && FLegacyEdModeWidgetHelper::UsesTransformWidget();
+	}
+
+	virtual bool UsesTransformWidget(const UE::Widget::EWidgetMode WidgetMode) const override
+	{
+		return ActiveToolUsesTransformGizmo() && FLegacyEdModeWidgetHelper::UsesTransformWidget(WidgetMode);
+	}
+
+	virtual bool CanCycleWidgetMode() const override
+	{
+		return ActiveToolUsesTransformGizmo() && FLegacyEdModeWidgetHelper::CanCycleWidgetMode();
+	}
+
+	/** Keep the project's ITF TRS gizmo enabled. */
+	virtual bool RequiresLegacyViewportInteractions() const override
+	{
+		return false;
+	}
+
+	TWeakObjectPtr<UPCGEditorMode> PCGEditorMode;
+
+private:
+	bool ActiveToolUsesTransformGizmo() const
+	{
+		const UPCGEditorMode* Mode = PCGEditorMode.Get();
+		return Mode && Mode->ActiveToolUsesTransformGizmo();
+	}
+};
+
 const FEditorModeID UPCGEditorMode::EM_PCGEditorModeId = TEXT("EM_PCGEditorMode");
 
 namespace PCGEditorMode
@@ -370,6 +410,27 @@ bool UPCGEditorMode::IsSelectionAllowed(AActor* InActor, bool bInSelection) cons
 void UPCGEditorMode::CreateToolkit()
 {
 	Toolkit = MakeShared<FPCGEditorModeToolkit>();
+}
+
+TSharedRef<FLegacyEdModeWidgetHelper> UPCGEditorMode::CreateWidgetHelper()
+{
+	TSharedRef<FPCGEditorModeWidgetHelper> Helper = MakeShared<FPCGEditorModeWidgetHelper>();
+	Helper->PCGEditorMode = this;
+
+	return Helper;
+}
+
+bool UPCGEditorMode::ActiveToolUsesTransformGizmo() const
+{
+	UInteractiveToolManager* ToolManager = GetToolManager();
+	if (!ToolManager || !ToolManager->HasActiveTool(EToolSide::Left))
+	{
+		return false;
+	}
+
+	// Generic tool opt-in. Any PCG tool that overrides UsesTransformGizmo() gets the standard transform gizmo.
+	const UPCGInteractiveTool* ActiveTool = Cast<UPCGInteractiveTool>(ToolManager->GetActiveTool(EToolSide::Left));
+	return ActiveTool && ActiveTool->UsesTransformGizmo();
 }
 
 void UPCGEditorMode::OnToolStarted(UInteractiveToolManager* Manager, UInteractiveTool* Tool)

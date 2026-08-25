@@ -1599,13 +1599,14 @@ namespace UE::Mutable::Private
 					
 				Op = new ASTOpMeshSkeletalMeshBreak();
 				Op->SkeletalMeshParameter = SkeletalMeshParameter;
-				Op->LODIndex = Node->LODIndex + StaticOptions.LODIndex;
-				Op->SectionIndex = Node->SectionIndex;
+				Op->BaseLODIndex = Node->BaseLODIndex;
+				Op->BaseSectionIndex = Node->BaseSectionIndex;
+				Op->LODBias = Node->LODBias;
 				Op->ConversionFlags = Node->ConversionFlags;
 
 				// Assign an ID prefix to the mesh. 
 				uint32 MeshID = Op->Hash();
-				MeshID = HashCombine(MeshID, GetTypeHash(Op->SectionIndex));
+				MeshID = HashCombine(MeshID, GetTypeHash(Op->BaseSectionIndex));
 				MeshID = UniqueMeshIds.EnsureUnique(MeshID);
 				Op->MeshID = MeshID;
 

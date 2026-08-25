@@ -288,7 +288,12 @@ namespace uba
 			m_memoryHandle.internal = u64(::OpenFileMappingW(PAGE_READWRITE, false, namedTrace));
 #else
 			u64 traceCapacity = 128 * 1024 * 1024;
+			// Darwin's shm_open rejects O_NOFOLLOW with EINVAL — see matching comment in UbaFileMapping.inl FileMapping_Create.
+			#if PLATFORM_MAC
+			int oflags = O_RDONLY;
+			#else
 			int oflags = O_RDONLY | O_NOFOLLOW;
+			#endif
 			m_memoryHandle.shmFd = shm_open(namedTrace, oflags, S_IRUSR | S_IWUSR);
 			m_memoryHandle.internal = ~0ull;
 

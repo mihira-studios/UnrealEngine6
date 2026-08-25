@@ -1,5 +1,6 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
+#include "UbaTest.h"
 #include "UbaBinaryParser.h"
 #include "UbaBinaryReaderWriter.h"
 #include "UbaDefinitions.h"
@@ -7,16 +8,18 @@
 #include "UbaFileMappingBuffer.h"
 #include "UbaPathUtils.h"
 #include "UbaPlatform.h"
+#include "UbaProcessStartInfoHolder.h"
 #include "UbaProcessUtils.h"
 #include "UbaEvent.h"
 #include "UbaFile.h"
 #include "UbaLogger.h"
 #include "UbaRootPaths.h"
 #include "UbaSharedMemoryAllocator.h"
-#include "UbaTest.h"
 #include "UbaThread.h"
 #include "UbaTimer.h"
 #include "UbaDirectoryIterator.h"
+
+UBA_DEFINE_TEST_GROUP(Basic, 10)
 
 #if 0 // PLATFORM_WINDOWS
 #define DEBUG_LOG_DETOURED(...)
@@ -36,7 +39,7 @@ namespace uba
 {
 	bool GetCpuTime(u64& outTotalTime, u64& outIdleTime);
 
-	bool TestEncodings(LoggerWithWriter& logger, const StringBufferBase& rootDir)
+	UBA_TEST(Basic, Encodings)
 	{
 		StringBuffer<> buf;
 
@@ -54,7 +57,7 @@ namespace uba
 		return true;
 	}
 
-	bool TestTime(LoggerWithWriter& logger, const StringBufferBase& rootDir)
+	UBA_TEST(Basic, Time)
 	{
 #if 0
 		LoggerWithWriter consoleLogger(g_consoleLogWriter); (void)consoleLogger;
@@ -85,7 +88,7 @@ namespace uba
 	}
 
 	template<class EventType>
-	bool TestEventsImpl(LoggerWithWriter& logger, const StringBufferBase& rootDir, EventType& ev, EventType& ev2)
+	bool TestEventsImpl(LoggerWithWriter& logger, const StringBufferBase& testRootDir, EventType& ev, EventType& ev2)
 	{
 		Thread t([&]()
 			{
@@ -117,15 +120,15 @@ namespace uba
 		return true;
 	}
 
-	bool TestEvents(LoggerWithWriter& logger, const StringBufferBase& rootDir)
+	UBA_TEST(Basic, Events)
 	{
 		Event ev;
 		CHECK_TRUEF(ev.Create(EventResetType_Manual), TC("Failed to create event"));
-		CHECK_TRUE(TestEventsImpl(logger, rootDir, ev, ev));
+		CHECK_TRUE(TestEventsImpl(logger, testRootDir, ev, ev));
 		return true;
 	}
 
-	bool TestSharedEvents(LoggerWithWriter& logger, const StringBufferBase& rootDir)
+	UBA_TEST(Basic, SharedEvents)
 	{
 		#if !PLATFORM_WINDOWS
 		if (IsRunningDarling()) // bug in darling, this does not work
@@ -138,14 +141,14 @@ namespace uba
 		MappedView view = mappingBuffer.AllocAndMapView(1024, 1, TC("Foo"));
 		SharedEvent* ev = new (view.memory) SharedEvent();
 		CHECK_TRUEF(ev->Create(EventResetType_Manual), TC("Failed to create event"));
-		CHECK_TRUE(TestEventsImpl(logger, rootDir, *ev, *ev));
+		CHECK_TRUE(TestEventsImpl(logger, testRootDir, *ev, *ev));
 		ev->~SharedEvent();
 		mappingBuffer.UnmapView(view, TC("Foo"));
 		#endif
 		return true;
 	}
 
-	bool TestSharedEvents2(LoggerWithWriter& logger, const StringBufferBase& rootDir)
+	UBA_TEST(Basic, SharedEvents2)
 	{
 		#if !PLATFORM_WINDOWS
 		SharedEvent ev;
@@ -154,12 +157,12 @@ namespace uba
 		ev.ToString(tmp);
 		SharedEvent ev2;
 		ev2.Create(tmp, false);
-		CHECK_TRUE(TestEventsImpl(logger, rootDir, ev, ev2));
+		CHECK_TRUE(TestEventsImpl(logger, testRootDir, ev, ev2));
 		#endif
 		return true;
 	}
 
-	bool TestPaths(LoggerWithWriter& logger, const StringBufferBase& rootDir)
+	UBA_TEST(Basic, Paths)
 	{
 		const tchar* workingDir = IsWindows ? TC("e:\\dev\\") : TC("/dev/bar/");
 		tchar buffer[1024];
@@ -206,9 +209,9 @@ namespace uba
 		return true;
 	}
 
-	bool TestFiles(LoggerWithWriter& logger, const StringBufferBase& rootDir)
+	UBA_TEST(Basic, Files)
 	{
-		StringBuffer<> testFileName(rootDir);
+		StringBuffer<> testFileName(testRootDir);
 		testFileName.Append(TCV("UbaTestFile"));
 
 		FileAccessor fileHandle(logger, testFileName.data);
@@ -226,7 +229,7 @@ namespace uba
 		CHECK_TRUEF(GetFileLastWriteTime(writeTime, fileHandle2), TC("Failed to get last written time"));
 
 		u64 writeTime2 = 0;
-		TraverseDir(logger, rootDir, [&](const DirectoryEntry& de)
+		TraverseDir(logger, testRootDir, [&](const DirectoryEntry& de)
 			{
 				if (Equals(de.name, TC("UbaTestFile")))
 					writeTime2 = de.lastWritten;
@@ -263,7 +266,7 @@ namespace uba
 		u64 size = 0;
 		CHECK_TRUEF(FileExists(logger, testFileName.data, &size) || size != 1, TC("UbaTestFile not found"));
 
-		StringBuffer<> testFileName2(rootDir);
+		StringBuffer<> testFileName2(testRootDir);
 		testFileName2.Append(TCV("UbaTestFile2"));
 
 		DeleteFileW(testFileName2.data);
@@ -285,7 +288,7 @@ namespace uba
 		CHECK_TRUEF(GetCurrentDirectoryW(currentDir), TC("GetCurrentDirectoryW failed"));
 
 		bool foundFile = false;
-		if (!TraverseDir(logger, rootDir, [&](const DirectoryEntry& de) { foundFile |= TStrcmp(de.name, TC("UbaTestFile2")) == 0; }, true))
+		if (!TraverseDir(logger, testRootDir, [&](const DirectoryEntry& de) { foundFile |= TStrcmp(de.name, TC("UbaTestFile2")) == 0; }, true))
 			return logger.Error(TC("Failed to TraverseDir '.'"));
 
 		CHECK_TRUEF(foundFile, TC("Did not find UbaTestFile2 with TraverseDir"));
@@ -296,13 +299,13 @@ namespace uba
 		return true;
 	}
 
-	bool TestTraverseDir(LoggerWithWriter& logger, const StringBufferBase& rootDir)
+	UBA_TEST(Basic, TraverseDir)
 	{
 		LoggerWithWriter nullLogger(g_nullLogWriter);
 		CHECK_TRUE(!TraverseDir(nullLogger, AsView(TC("TestDir2")), [&](const DirectoryEntry&) {}, true));
 		u32 foundCount = 0;
 
-		StringBuffer<> testDir(rootDir);
+		StringBuffer<> testDir(testRootDir);
 		testDir.Append(TCV("TraverseDir")).EnsureEndsWithSlash();
 		CHECK_TRUE(CreateDirectoryW(testDir.data));
 
@@ -327,12 +330,12 @@ namespace uba
 		return true;
 	}
 
-	bool TestOverlappedIO(LoggerWithWriter& logger, const StringBufferBase& rootDir)
+	UBA_TEST(Basic, OverlappedIO)
 	{
 		if (!EventIsNative)
 			return true;
 
-		StringBuffer<> testFileName(rootDir);
+		StringBuffer<> testFileName(testRootDir);
 		testFileName.Append(TCV("UbaTestFile"));
 
 		u64 left = 2*1024*1024;
@@ -353,7 +356,7 @@ namespace uba
 		return true;
 	}
 
-	bool TestMemoryBlock(LoggerWithWriter& logger, const StringBufferBase& rootDir)
+	UBA_TEST(Basic, MemoryBlock)
 	{
 		{
 			MemoryBlock block(TC("TestMemoryBlock"), 1024 * 1024);
@@ -374,7 +377,7 @@ namespace uba
 		return true;
 	}
 
-	bool TestParseArguments(LoggerWithWriter& logger, const StringBufferBase& rootDir)
+	UBA_TEST(Basic, ParseArguments)
 	{
 		auto ParseArguments = [](Vector<TString>& a, const tchar* args) { uba::ParseArguments(args, [&](const tchar* arg, u32 argLen) { a.push_back({arg, argLen}); }); };
 
@@ -449,7 +452,173 @@ namespace uba
 		return true;
 	}
 
-	bool TestBinaryWriter(LoggerWithWriter& logger, const StringBufferBase& rootDir)
+	// Drive ProcessStartInfoHolder::Expand() against shell command-line shapes from real builds.
+	// Each row asserts whether Expand wraps to `sh -c '...'` and that the wrapped payload byte-exactly equals the original fullCmd.
+	UBA_TEST(Basic, ProcessStartInfoExpand)
+	{
+	#if !PLATFORM_WINDOWS
+		struct Case
+		{
+			const tchar* label;
+			const tchar* app;        // empty → full cmdline in args
+			const tchar* args;
+			bool expectWrap;
+			const tchar* expectFull; // sh argv[2] after `'\''`-unescape (wrapped), or applicationStr + " " + argumentsStr (unwrapped)
+		};
+
+		const Case cases[] = {
+			{ TC("printf-glued-redirect"), TC(""), TC("/bin/printf '#!/bin/sh\\nexec foo $@\\n'> out/path.sh"), true, TC("/bin/printf '#!/bin/sh\\nexec foo $@\\n'> out/path.sh") },
+			{ TC("redirect-spaced"),       TC(""), TC("cmd arg > out"),      true, TC("cmd arg > out") },
+			{ TC("redirect-fused-right"),  TC(""), TC("cmd arg >out"),       true, TC("cmd arg >out") },
+			{ TC("redirect-fused-both"),   TC(""), TC("cmd>out"),            true, TC("cmd>out") },
+			{ TC("append-spaced"),         TC(""), TC("cmd >> out"),         true, TC("cmd >> out") },
+			{ TC("append-fused"),          TC(""), TC("cmd>>out"),           true, TC("cmd>>out") },
+			{ TC("stdin-spaced"),          TC(""), TC("cmd < in"),           true, TC("cmd < in") },
+			{ TC("stdin-fused"),           TC(""), TC("cmd <in"),            true, TC("cmd <in") },
+			{ TC("stderr-to-stdout"),      TC(""), TC("cmd 2>&1"),           true, TC("cmd 2>&1") },
+			{ TC("background"),            TC(""), TC("cmd &"),              true, TC("cmd &") },
+			{ TC("pipe-spaced"),           TC(""), TC("cmd | wc -l"),        true, TC("cmd | wc -l") },
+			{ TC("pipe-fused"),            TC(""), TC("cmd|wc"),             true, TC("cmd|wc") },
+			{ TC("andlist-spaced"),        TC(""), TC("cmd1 && cmd2"),       true, TC("cmd1 && cmd2") },
+			{ TC("andlist-fused"),         TC(""), TC("cmd1&&cmd2"),         true, TC("cmd1&&cmd2") },
+			{ TC("orlist-spaced"),         TC(""), TC("cmd1 || cmd2"),       true, TC("cmd1 || cmd2") },
+			{ TC("orlist-fused"),          TC(""), TC("cmd1||cmd2"),         true, TC("cmd1||cmd2") },
+			{ TC("seq-spaced"),            TC(""), TC("cmd1 ; cmd2"),        true, TC("cmd1 ; cmd2") },
+			{ TC("seq-fused"),             TC(""), TC("cmd1;cmd2"),          true, TC("cmd1;cmd2") },
+			{ TC("dollar-paren"),          TC(""), TC("echo $(date +%s)"),   true, TC("echo $(date +%s)") },
+			{ TC("backtick"),              TC(""), TC("echo `date +%s`"),    true, TC("echo `date +%s`") },
+			{ TC("if-keyword"),            TC(""), TC("if [ -f x ]; then echo; fi"), true, TC("if [ -f x ]; then echo; fi") },
+			{ TC("for-keyword"),           TC(""), TC("for i in a b c; do echo $i; done"), true, TC("for i in a b c; do echo $i; done") },
+			{ TC("cd-keyword"),            TC(""), TC("cd /tmp && ls"),      true, TC("cd /tmp && ls") },
+			{ TC("export-keyword"),        TC(""), TC("export X=1"),         true, TC("export X=1") },
+			{ TC("env-var-prefix"),        TC(""), TC("PWD=/proc/self/cwd /usr/bin/clang -c x.c"), true, TC("PWD=/proc/self/cwd /usr/bin/clang -c x.c") },
+			{ TC("subshell-leading"),      TC(""), TC("(cd /tmp; ls)"),      true, TC("(cd /tmp; ls)") },
+			{ TC("dotsh-application"),     TC("/usr/bin/setup.sh"), TC("--foo bar"), true, TC("/usr/bin/setup.sh --foo bar") },
+			{ TC("hash-comment-trailer"),  TC(""), TC("/bin/cmd arg # hash of input list: a b c"), true, TC("/bin/cmd arg # hash of input list: a b c") },
+
+			// Shouldn't wrap (no shell metachars outside quotes)
+			{ TC("plain-app-args"),        TC("/bin/echo"), TC("hello world"), false, TC("/bin/echo hello world") },
+			// Explicit application -> arguments are literal argv; metachars in them must not wrap.
+			{ TC("explicit-app-literal-semicolon"), TC("/bin/UbaTestApp"), TC("write=sp,d spawn=read=sp,d;size=sp,9 unlink=sp"), false, TC("/bin/UbaTestApp write=sp,d spawn=read=sp,d;size=sp,9 unlink=sp") },
+			{ TC("explicit-app-literal-pipe"),      TC("/bin/UbaTestApp"), TC("a|b"), false, TC("/bin/UbaTestApp a|b") },
+			{ TC("plain-empty-app"),       TC(""), TC("/bin/echo hello"),     false, TC("/bin/echo hello") },
+			{ TC("gt-inside-singlequotes"),TC(""), TC("/bin/grep -e '^>' file"), false, TC("/bin/grep -e '^>' file") },
+			{ TC("gt-inside-doublequotes"),TC(""), TC("/bin/grep -e \">>>\" file"), false, TC("/bin/grep -e \">>>\" file") },
+			// Quoted single-char metachars become argLen==1 after ParseArguments strips quotes, so they still trigger wrap (safe — sh re-parses with quotes intact).
+			{ TC("semi-quoted-becomes-token"),TC(""), TC("/bin/grep ';' file"),  true, TC("/bin/grep ';' file") },
+			{ TC("gt-quoted-becomes-token"),  TC(""), TC("/bin/grep '>' file"),  true, TC("/bin/grep '>' file") },
+			{ TC("pipe-quoted-becomes-token"),TC(""), TC("/bin/grep '|' file"),  true, TC("/bin/grep '|' file") },
+			{ TC("hash-mid-token"),        TC(""), TC("/bin/grep arg#foo file"), false, TC("/bin/grep arg#foo file") },
+			// `if_something` starts with shell keyword as substring but tokLen
+			// differs — must not match.
+			{ TC("if-prefix-not-keyword"), TC(""), TC("if_check_thing -v"),     false, TC("if_check_thing -v") },
+		};
+
+		const u32 caseCount = sizeof(cases) / sizeof(cases[0]);
+		for (u32 ci = 0; ci < caseCount; ++ci)
+		{
+			const Case& c = cases[ci];
+
+			ProcessStartInfoHolder h;
+			h.applicationStr = c.app;
+			h.application = h.applicationStr.c_str();
+			h.argumentsStr = c.args;
+			h.arguments = h.argumentsStr.c_str();
+
+			h.Expand();
+
+			bool gotWrap = Equals(h.applicationStr.c_str(), TC("sh"));
+			UBA_TEST_CHECK(gotWrap == c.expectWrap,
+				"case[%u] %s: expected wrap=%i, got wrap=%i (app='%s', args='%s')",
+				ci, c.label, (int)c.expectWrap, (int)gotWrap,
+				h.applicationStr.c_str(), h.argumentsStr.c_str());
+
+			if (c.expectWrap)
+			{
+				// argumentsStr is `-c '<escaped>'`. Strip outer `-c '` and trailing `'`.
+				UBA_TEST_CHECK(h.argumentsStr.size() >= 5 &&
+					h.argumentsStr.compare(0, 4, TC("-c '")) == 0 &&
+					h.argumentsStr.back() == TC('\''),
+					"case[%u] %s: wrapped form not `-c '...'`: '%s'",
+					ci, c.label, h.argumentsStr.c_str());
+
+				// Reverse the `'\''` escape applied by Expand to recover the
+				// original fullCmd byte-for-byte.
+				TString recovered;
+				const tchar* p = h.argumentsStr.c_str() + 4; // after `-c '`
+				const tchar* end = h.argumentsStr.c_str() + h.argumentsStr.size() - 1; // strip trailing `'`
+				while (p < end)
+				{
+					if (end - p >= 4 && p[0] == TC('\'') && p[1] == TC('\\') &&
+						p[2] == TC('\'') && p[3] == TC('\''))
+					{
+						recovered += TC('\'');
+						p += 4;
+					}
+					else
+					{
+						recovered += *p++;
+					}
+				}
+				UBA_TEST_CHECK(Equals(recovered.c_str(), c.expectFull),
+					"case[%u] %s: wrapped payload mismatch\n  expected: %s\n  got:      %s",
+					ci, c.label, c.expectFull, recovered.c_str());
+			}
+			else
+			{
+				// Without wrap, applicationStr is the first argv and
+				// argumentsStr is the remainder. Compare the recomposed line.
+				TString full = h.applicationStr;
+				if (!h.argumentsStr.empty())
+				{
+					full += TC(" ");
+					full += h.argumentsStr;
+				}
+				UBA_TEST_CHECK(Equals(full.c_str(), c.expectFull),
+					"case[%u] %s: post-Expand recomposed line mismatch\n  expected: %s\n  got:      %s",
+					ci, c.label, c.expectFull, full.c_str());
+			}
+		}
+
+		// === idempotency: a second Expand() must be a no-op ===
+		// (Guaranteed by the `expanded` flag; verify the flag's behavior.)
+		{
+			ProcessStartInfoHolder h;
+			h.applicationStr = TC("");
+			h.application = h.applicationStr.c_str();
+			h.argumentsStr = TC("/bin/printf 'a'>out");
+			h.arguments = h.argumentsStr.c_str();
+			h.Expand();
+			TString afterFirstApp = h.applicationStr;
+			TString afterFirstArgs = h.argumentsStr;
+			bool secondReturn = h.Expand();
+			UBA_TEST_CHECK(!secondReturn, "second Expand() should return false (already expanded)");
+			UBA_TEST_CHECK(Equals(h.applicationStr.c_str(), afterFirstApp.c_str()),
+				"second Expand() must not change applicationStr ('%s' -> '%s')",
+				afterFirstApp.c_str(), h.applicationStr.c_str());
+			UBA_TEST_CHECK(Equals(h.argumentsStr.c_str(), afterFirstArgs.c_str()),
+				"second Expand() must not change argumentsStr");
+		}
+
+		// === single quote inside payload — `'\''` escaping ===
+		// Real-world: printf '...d'\''Antras...' must round-trip through the
+		// wrap and unwrap without corruption.
+		{
+			ProcessStartInfoHolder h;
+			h.applicationStr = TC("");
+			h.application = h.applicationStr.c_str();
+			h.argumentsStr = TC("/bin/echo 'has '\\''quote'\\'' inside' > out");
+			h.arguments = h.argumentsStr.c_str();
+			h.Expand();
+			UBA_TEST_CHECK(Equals(h.applicationStr.c_str(), TC("sh")),
+				"single-quote-in-payload: expected wrap to sh, got app='%s'",
+				h.applicationStr.c_str());
+		}
+	#endif
+		return true;
+	}
+
+	UBA_TEST(Basic, BinaryWriter)
 	{
 		auto testString = [&](const tchar* str)
 		{
@@ -490,7 +659,7 @@ namespace uba
 	}
 
 	#if PLATFORM_WINDOWS
-	bool TestKnownSystemFiles(LoggerWithWriter& logger, const StringBufferBase& rootDir)
+	UBA_TEST(Basic, KnownSystemFiles)
 	{
 		for (auto systemFile : g_knownSystemFiles)
 			CHECK_TRUEF(IsKnownSystemFile(systemFile), TC("IsKnownSystemFile returned false for %s which is a system file"), systemFile);
@@ -499,7 +668,7 @@ namespace uba
 	}
 	#endif
 
-	bool TestRootPaths(LoggerWithWriter& logger, const StringBufferBase& rootDir)
+	UBA_TEST(Basic, RootPaths)
 	{
 		#if PLATFORM_WINDOWS
 		const tchar root1[] = TC("c:\\temp\\");
@@ -584,7 +753,7 @@ namespace uba
 	}
 #endif
 
-	bool TestBinDependencies(LoggerWithWriter& logger, const StringBufferBase& rootDir)
+	UBA_TEST(Basic, BinDependencies)
 	{
 
 #if PLATFORM_WINDOWS
@@ -606,7 +775,7 @@ namespace uba
 		return true;
 	}
 
-	bool TestVolumeCache(LoggerWithWriter& logger, const StringBufferBase& rootDir)
+	UBA_TEST_IF(Basic, VolumeCache, IsWindows)
 	{
 		VolumeCache cache;
 		CHECK_TRUE(cache.Init(logger));
@@ -619,7 +788,7 @@ namespace uba
 		traverseDone.IsSet();
 	}
 
-	bool TestThreads(LoggerWithWriter& logger, const StringBufferBase& rootDir)
+	UBA_TEST(Basic, Threads)
 	{
 		Event traverseDone(EventResetType_Manual);
 
@@ -671,7 +840,7 @@ namespace uba
 		return true;
 	}
 
-	bool TestImageDigestStream(LoggerWithWriter& logger, const StringBufferBase& rootDir)
+	UBA_TEST(Basic, ImageDigestStream)
 	{
 		#if 0//PLATFORM_WINDOWS
 

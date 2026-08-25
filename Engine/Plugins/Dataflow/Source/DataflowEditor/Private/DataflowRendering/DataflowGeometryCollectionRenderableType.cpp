@@ -723,7 +723,7 @@ namespace UE::Dataflow::Private
 		}
 
 		template<typename T>
-		void TransferTypedAttributeVertexColor(FGeometryCollection& GeomCollection, const FDataflowNode::FAttributeKey& ValueAttributeKey, const UDataflowGeometryCollectionSurfaceRenderSettings* Settings) const
+		void TransferTypedAttributeVertexColor(FGeometryCollection& GeomCollection, const FDataflowNode::FAttributeKey& ValueAttributeKey, const UDataflowGeometryCollectionSurfaceRenderSettings* Settings, const T& DefaultValue) const
 		{
 			TManagedArray<FLinearColor>* ColorAttribute = GeomCollection.FindAttributeTyped<FLinearColor>(FGeometryCollection::ColorAttribute, FGeometryCollection::VerticesGroup);
 			const TManagedArray<T>* ValueAttribute = GeomCollection.FindAttributeTyped<T>(ValueAttributeKey.AttributeName, ValueAttributeKey.GroupName);
@@ -736,9 +736,9 @@ namespace UE::Dataflow::Private
 
 				const int32 NumVertices = ColorAttribute->Num();
 
-				T MaxValue{ 0 };
-				T MinValue{ 0 };
-				T Range{ 0 };
+				T MaxValue = DefaultValue;
+				T MinValue = DefaultValue;
+				T Range = DefaultValue;
 				if constexpr (std::is_same_v<T, int32>)
 				{
 					if (const int32* MaxValuePtr = Algo::MaxElement(*ValueAttribute))
@@ -782,6 +782,10 @@ namespace UE::Dataflow::Private
 						NormalizedValue.Normalize();
 						(*ColorAttribute)[Index] = FLinearColor(NormalizedValue);
 					}
+					else if constexpr (std::is_same_v<T, FLinearColor>)
+					{
+						(*ColorAttribute)[Index] = Value;
+					}
 				}
 			}
 		}
@@ -796,23 +800,27 @@ namespace UE::Dataflow::Private
 			switch (AttributeType)
 			{
 			case FManagedArrayCollection::EArrayType::FFloatType:
-				TransferTypedAttributeVertexColor<float>(GeomCollection, ValueAttributeKey, Settings);
+				TransferTypedAttributeVertexColor<float>(GeomCollection, ValueAttributeKey, Settings, 0.f);
 				break;
 			case FManagedArrayCollection::EArrayType::FDoubleType:
-				TransferTypedAttributeVertexColor<double>(GeomCollection, ValueAttributeKey, Settings);
+				TransferTypedAttributeVertexColor<double>(GeomCollection, ValueAttributeKey, Settings, 0.0);
 				break;
 			case FManagedArrayCollection::EArrayType::FVectorType:
-				TransferTypedAttributeVertexColor<FVector3f>(GeomCollection, ValueAttributeKey, Settings);
+				TransferTypedAttributeVertexColor<FVector3f>(GeomCollection, ValueAttributeKey, Settings, FVector3f::ZeroVector);
 				break;
 			case FManagedArrayCollection::EArrayType::FVector3dType:
-				TransferTypedAttributeVertexColor<FVector3d>(GeomCollection, ValueAttributeKey, Settings);
+				TransferTypedAttributeVertexColor<FVector3d>(GeomCollection, ValueAttributeKey, Settings, FVector3d::ZeroVector);
 				break;
 			case FManagedArrayCollection::EArrayType::FInt32Type:
-				TransferTypedAttributeVertexColor<int32>(GeomCollection, ValueAttributeKey, Settings);
+				TransferTypedAttributeVertexColor<int32>(GeomCollection, ValueAttributeKey, Settings, 0);
 				break;
 			case FManagedArrayCollection::EArrayType::FBoolType:
-				TransferTypedAttributeVertexColor<bool>(GeomCollection, ValueAttributeKey, Settings);
+				TransferTypedAttributeVertexColor<bool>(GeomCollection, ValueAttributeKey, Settings, false);
 				break;
+			case FManagedArrayCollection::EArrayType::FLinearColorType:
+				TransferTypedAttributeVertexColor<FLinearColor>(GeomCollection, ValueAttributeKey, Settings, FColor::Black);
+				break;
+
 			}
 		}
 

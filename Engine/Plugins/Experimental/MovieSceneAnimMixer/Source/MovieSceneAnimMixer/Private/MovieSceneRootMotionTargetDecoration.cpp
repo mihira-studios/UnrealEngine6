@@ -11,6 +11,15 @@
 UMovieSceneRootMotionTargetDecoration::UMovieSceneRootMotionTargetDecoration(const FObjectInitializer& Init)
 	: Super(Init)
 {
+	// Invalidate the accumulated-offset cache whenever this decoration (or its hosted
+	// section) is modified.
+	OnSignatureChanged().AddWeakLambda(this, [this]()
+	{
+		if (UMovieSceneAnimationMixerTrack* MixerTrack = GetTypedOuter<UMovieSceneAnimationMixerTrack>())
+		{
+			MixerTrack->InvalidateAccumulatedOffsetCache();
+		}
+	});
 }
 
 void UMovieSceneRootMotionTargetDecoration::OnDecorationAdded(UMovieSceneTrack* Track)

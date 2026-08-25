@@ -22,6 +22,8 @@
 
 extern UNREALED_API UEditorEngine* GEditor;
 
+RIGLOGICMODULE_API TSharedPtr<IDNAReader> ReadDNAFromFile(const FString& Path, const FDNAConfig& DNAConfig);
+
 class FImportToolStateCommandChange : public FToolCommandChange
 {
 public:
@@ -279,8 +281,9 @@ void UMetaHumanCharacterImportFromDNAProperties::ImportMesh()
 	// Snapshot state before any mutations so the undo CommandChange captures the correct OldState
 	OwnerTool->UpdateOriginalState();
 	TArray<FVector3f> OutVertices;
-	TSharedPtr<IDNAReader> BodyDNAReader = ReadDNAFromFile(DNABody.FilePath, EDNADataLayer::All);
-	TSharedPtr<IDNAReader> HeadDNAReader = ReadDNAFromFile(DNAHead.FilePath, EDNADataLayer::All);
+	FDNAConfig DNAConfig = FDNAConfig::Source(ECoordinateSystemTransformPolicy::Transform);
+	TSharedPtr<IDNAReader> BodyDNAReader = ReadDNAFromFile(DNABody.FilePath, DNAConfig);
+	TSharedPtr<IDNAReader> HeadDNAReader = ReadDNAFromFile(DNAHead.FilePath, DNAConfig);
 	
 	EImportErrorCode ErrorCode = EImportErrorCode::Success;
 	if (!DNABody.FilePath.IsEmpty() && !DNAHead.FilePath.IsEmpty())
@@ -404,8 +407,9 @@ void UMetaHumanCharacterImportFromDNAProperties::Conform()
 	
 	TArray<FVector3f> OutVertices;
 	TArray<FVector3f> JointRotations;
-	TSharedPtr<IDNAReader> BodyDNAReader = ReadDNAFromFile(DNABody.FilePath, EDNADataLayer::All);
-	TSharedPtr<IDNAReader> HeadDNAReader = ReadDNAFromFile(DNAHead.FilePath, EDNADataLayer::All);
+	FDNAConfig DNAConfig = FDNAConfig::Source(ECoordinateSystemTransformPolicy::Transform);
+	TSharedPtr<IDNAReader> BodyDNAReader = ReadDNAFromFile(DNABody.FilePath, DNAConfig);
+	TSharedPtr<IDNAReader> HeadDNAReader = ReadDNAFromFile(DNAHead.FilePath, DNAConfig);
 
 	bool bConformedFaceStateFromBody = false;
 	if (!ImportOptions.bIsolateHeadFromBody)
@@ -501,7 +505,8 @@ void UMetaHumanCharacterImportFromDNAProperties::ImportJoints()
 	// Snapshot state before any mutations so the undo CommandChange captures the correct OldState
 	OwnerTool->UpdateOriginalState();
 	TArray<FVector3f> OutVertices;
-	TSharedPtr<IDNAReader> BodyDNAReader = ReadDNAFromFile(DNABody.FilePath, EDNADataLayer::All);
+	FDNAConfig DNAConfig = FDNAConfig::Source(ECoordinateSystemTransformPolicy::Transform);
+	TSharedPtr<IDNAReader> BodyDNAReader = ReadDNAFromFile(DNABody.FilePath, DNAConfig);
 	EImportErrorCode ErrorCode = EImportErrorCode::Success;
 	if (!BodyDNAReader.IsValid())
 	{
@@ -564,8 +569,9 @@ void UMetaHumanCharacterImportFromDNAProperties::ImportWholeRig()
 	OwnerTool->UpdateOriginalState();
 	EImportErrorCode ErrorCode = EImportErrorCode::Success;
 
-	TSharedPtr<IDNAReader> BodyDNAReader = ReadDNAFromFile(DNABody.FilePath, EDNADataLayer::All);
-	TSharedPtr<IDNAReader> HeadDNAReader = ReadDNAFromFile(DNAHead.FilePath, EDNADataLayer::All);
+	FDNAConfig DNAConfig = FDNAConfig::Source(ECoordinateSystemTransformPolicy::Transform);
+	TSharedPtr<IDNAReader> BodyDNAReader = ReadDNAFromFile(DNABody.FilePath, DNAConfig);
+	TSharedPtr<IDNAReader> HeadDNAReader = ReadDNAFromFile(DNAHead.FilePath, DNAConfig);
 
 	if (!DNABody.FilePath.IsEmpty() && !DNAHead.FilePath.IsEmpty())
 	{

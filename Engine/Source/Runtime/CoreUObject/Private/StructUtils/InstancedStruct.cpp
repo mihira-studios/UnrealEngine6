@@ -219,8 +219,9 @@ bool FInstancedStruct::Serialize(FArchive& Ar, UStruct* DefaultsStruct, const vo
 			Ar.Preload(SerializedScriptStruct);
 		}
 
-		// Create a new one using the struct default values.
-		if (DefaultInstancedStruct && SerializedScriptStruct && SerializedScriptStruct->IsChildOf(DefaultInstancedStruct->GetScriptStruct()))
+		// Seed from the default's memory only on an exact type match. That memory is sized for the
+		// default's struct, so copying a larger subclass layout out of it would read past the allocation.
+		if (DefaultInstancedStruct && SerializedScriptStruct && SerializedScriptStruct == DefaultInstancedStruct->GetScriptStruct())
 		{
 			InitializeAs(SerializedScriptStruct, DefaultInstancedStruct->GetMemory());
 		}

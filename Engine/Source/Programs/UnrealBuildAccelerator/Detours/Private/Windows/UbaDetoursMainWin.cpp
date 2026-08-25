@@ -28,7 +28,6 @@ namespace uba
 	HANDLE g_writeEvent;
 	HANDLE g_readEvent;
 	HANDLE g_cancelEvent;
-	HANDLE g_messageMappingHandle;
 	u8* g_writeMessageMappingMem;
 	bool g_useSignalObjectAndWait;
 
@@ -55,8 +54,8 @@ namespace uba
 		if (!DuplicateHandle(g_hostProcess, payload.writeEvent, GetCurrentProcess(), &g_readEvent, SYNCHRONIZE, false, 0))
 			return -3;
 
-		FileMappingHandle communicationHandle = FileMapping_DuplicateFromHost(FileMappingHandle::FromU64(payload.communicationHandle), "Communication");
-		u8* mem = FileMapping_MapFromHost(communicationHandle, CommunicationMemSize, payload.communicationOffset, true, "Communication");
+		FileMappingHandle comHandle = FileMapping_DuplicateFromHost(FileMappingHandle::FromU64(payload.communicationHandle), "Communication");
+		u8* mem = FileMapping_MapFromHost(comHandle, CommunicationMemSize, payload.communicationOffset, true, "Communication");
 		if (!mem)
 		{
 			return -5;
@@ -74,8 +73,8 @@ namespace uba
 
 	int Disconnect()
 	{
-		::UnmapViewOfFile(g_writeMessageMappingMem);
-		::CloseHandle(g_messageMappingHandle);
+		//::UnmapViewOfFile(g_writeMessageMappingMem); // Could be linux backend
+		//::CloseHandle(comHandle.internal); // Could be linux backend
 		::CloseHandle(g_cancelEvent);
 		::CloseHandle(g_readEvent);
 		::CloseHandle(g_writeEvent);
@@ -174,7 +173,6 @@ BOOL WINAPI DllMain(HINSTANCE hinst, DWORD dwReason, LPVOID reserved)
 {
 	using namespace uba;
 
-	static GROUP_AFFINITY GroupAffinity;
 
 	u64 startTime = GetTime();
 
@@ -184,7 +182,6 @@ BOOL WINAPI DllMain(HINSTANCE hinst, DWORD dwReason, LPVOID reserved)
 	if (dwReason == DLL_PROCESS_ATTACH)
 	{
 		SetThreadErrorMode(GetThreadErrorMode() | SEM_FAILCRITICALERRORS | SEM_NOOPENFILEERRORBOX, nullptr);
-		GetThreadGroupAffinity(GetCurrentThread(), &GroupAffinity);
 
 		if (!DetourRestoreAfterWith())
 			TerminateCurrentProcess(1344);
@@ -210,7 +207,6 @@ BOOL WINAPI DllMain(HINSTANCE hinst, DWORD dwReason, LPVOID reserved)
 	{
 		//DEBUG_LOG_TRUE(TC("DllMain"), TC("THREAD_ATTACH %u"), GetCurrentThreadId());
 		SetThreadErrorMode(GetThreadErrorMode() | SEM_FAILCRITICALERRORS | SEM_NOOPENFILEERRORBOX, nullptr);
-		SetThreadGroupAffinity(GetCurrentThread(), &GroupAffinity, NULL);
 	}
 	else if (dwReason == DLL_THREAD_DETACH)
 	{

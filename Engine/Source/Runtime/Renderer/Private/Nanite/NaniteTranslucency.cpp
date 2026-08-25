@@ -175,7 +175,10 @@ TGlobalResource<FTranslucencyFactoryResource> GTranslucencyFactoryResource;
 
 void SetTranslucencyParameters(FRDGBuilder& GraphBuilder, const FScene* Scene, const FViewInfo& View, const Nanite::FRasterResults* RasterResults, FNaniteTranslucencyParameters& Parameters)
 {
-	if (RasterResults)
+	// Bind real raster buffers only when Nanite translucency is enabled. When it is disabled the translucency pass
+	// never runs (see RenderTranslucency), and the raster results may not have these buffers allocated, so reading
+	// them would dereference null. Fall through to the default buffers instead.
+	if (NaniteTranslucencySupported() && RasterResults)
 	{
 		Parameters.InViews = GraphBuilder.CreateSRV(RasterResults->ViewsBuffer);
 		Parameters.RasterBinMeta = GraphBuilder.CreateSRV(RasterResults->RasterBinMeta);

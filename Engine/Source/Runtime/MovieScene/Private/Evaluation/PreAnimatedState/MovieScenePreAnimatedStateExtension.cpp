@@ -191,14 +191,23 @@ void FPreAnimatedStateExtension::RemoveMetaData(const FPreAnimatedStateMetaData&
 			else
 			{
 				// We still have contributors animating the value, but they're all set to KeepState.
-				// At this point we can discard the pre-animated value, we don't need it anymore, unless we want to
-				// later restore global state, in which case we keep that value in persistent storage.
-				EPreAnimatedStorageRequirement SourceRequirement = IsCapturingGlobalState() ?
-					EPreAnimatedStorageRequirement::Transient : EPreAnimatedStorageRequirement::Persistent;
-				NewRequirement = Storage->DiscardPreAnimatedStateStorage(StorageIndex, SourceRequirement);
+				// When capturing global state, move the cached value into persistent storage. Otherwise leave the
+				// storage entry untouched: it stays paired with the meta-data the remaining KeepState contributors
+				// reference, and is released when that meta-data is. Freeing it here would leave the meta-data
+				// pointing at a released entry for a later discard to free again.
+				if (IsCapturingGlobalState())
+				{
+					NewRequirement = Storage->DiscardPreAnimatedStateStorage(StorageIndex, EPreAnimatedStorageRequirement::Transient);
+				}
+				else
+				{
+					NewRequirement = EPreAnimatedStorageRequirement::None;
+				}
 			}
 
-			if (NewRequirement == EPreAnimatedStorageRequirement::None)
+			// Keep the aggregate and its group until the last contributor leaves; KeepState contributors still
+			// reference both the aggregate and its storage entry.
+			if (TotalNum == 0 && NewRequirement == EPreAnimatedStorageRequirement::None)
 			{
 				if (MetaData.Entry.GroupHandle.IsValid())
 				{

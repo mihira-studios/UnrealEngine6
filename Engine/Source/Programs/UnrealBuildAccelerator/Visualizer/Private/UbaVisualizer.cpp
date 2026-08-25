@@ -515,8 +515,10 @@ namespace uba
 		if (pos.y >= posY)
 			outResult.section = 2;
 
-		SessionRec sortedSessions[1024];
-		Populate(sortedSessions, m_traceView, m_config.SortActiveRemoteSessions);
+		Vector<SessionRec> sortedSessions;
+		sortedSessions.resize(m_traceView.sessions.size());
+
+		Populate(sortedSessions.data(), m_traceView, m_config.SortActiveRemoteSessions);
 
 		for (u64 sessionIt = 0, sessionEnd = m_traceView.sessions.size(); sessionIt != sessionEnd; ++sessionIt)
 		{
@@ -802,12 +804,14 @@ namespace uba
 				StringBuffer<> str;
 				str.Appendf(TC("Unsupported trace version %u (Versions supported are %u to %u)"), m_traceView.version, TraceReadCompatibilityVersion, TraceVersion);
 				context.SetTextColor(m_textWarningColor);
+				context.SetFont(m_popupFont);
 				DrawCenteredText(context, &str, 1, nullptr);
 			}
 			else
 			{
 				m_traceView.Clear();
 				FinishIncompatible();
+				PaintEmptyScreen(context);
 			}
 			return;
 		}
@@ -1137,8 +1141,10 @@ namespace uba
 
 		TraceView::WorkRecord selectedWork;
 
-		SessionRec sortedSessions[1024];
-		Populate(sortedSessions, m_traceView, m_config.SortActiveRemoteSessions);
+		Vector<SessionRec> sortedSessions;
+		sortedSessions.resize(m_traceView.sessions.size());
+
+		Populate(sortedSessions.data(), m_traceView, m_config.SortActiveRemoteSessions);
 
 		u32 visibleBoxes = 0;
 

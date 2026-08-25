@@ -2175,8 +2175,8 @@ void UMeshVertexPaintTool::PrecomputeFilterData()
 	{
 		if (Mesh->IsEdge(eid))
 		{
-			UVSeamEdges[eid] = UVs->IsSeamEdge(eid);
-			NormalSeamEdges[eid] = Normals->IsSeamEdge(eid);
+			UVSeamEdges[eid] = UVs ? UVs->IsSeamEdge(eid) : false;
+			NormalSeamEdges[eid] = Normals ? Normals->IsSeamEdge(eid) : false;
 		}
 	});
 

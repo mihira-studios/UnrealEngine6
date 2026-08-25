@@ -21,6 +21,11 @@ bool FFileStream::StartFile(const FString& InTakeName, const FString& InFileName
 
 	FString FilePathToBeSaved = FPaths::Combine(BaseDir, InTakeName, InFileName);
 
+	if (!FPaths::IsUnderDirectory(FilePathToBeSaved, BaseDir))
+	{
+		return false;
+	}
+
 	checkf(!Writer, TEXT("Writer must be nullptr when new file arrives"));
 	Writer = TUniquePtr<FArchive>(IFileManager::Get().CreateFileWriter(*FilePathToBeSaved, EFileWrite::FILEWRITE_None));
 

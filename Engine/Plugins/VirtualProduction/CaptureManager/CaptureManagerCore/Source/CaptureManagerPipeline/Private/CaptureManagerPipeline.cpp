@@ -128,9 +128,11 @@ FCaptureManagerPipeline::FResult FCaptureManagerPipeline::Run()
 		int32 Code = -10;
 
 		TArray<FGuid> ParellelNodeIds, SyncNodeIds;
-		ParallelNodes.Lock()->GetKeys(ParellelNodeIds);
-		SyncNodes.Lock()->GetKeys(SyncNodeIds);
-		
+		{
+			ParallelNodes.Lock()->GetKeys(ParellelNodeIds);
+			SyncNodes.Lock()->GetKeys(SyncNodeIds);
+		}
+
 		for (const FGuid& UniqueId : ParellelNodeIds)
 		{
 			ThreadSafeResult.Lock()->Add(UniqueId, MakeError(MoveTemp(Message), Code));
@@ -190,36 +192,38 @@ FCaptureManagerPipeline::FResult FCaptureManagerPipeline::Run()
 		}
 	});
 
-	TMonitor<FNodeMap>::FHelper SyncNodesHelper = SyncNodes.Lock();
-	TArray<FGuid> SyncedNodeIds;
-	SyncNodesHelper->GetKeys(SyncedNodeIds);
-
-	for (const FGuid& UniqueId : SyncedNodeIds)
 	{
-		TSharedPtr<FCaptureManagerPipelineNode> Node = SyncNodesHelper->FindChecked(UniqueId);
-		FString Name = Node->GetName();
+		TMonitor<FNodeMap>::FHelper SyncNodesHelper = SyncNodes.Lock();
+		TArray<FGuid> SyncedNodeIds;
+		SyncNodesHelper->GetKeys(SyncedNodeIds);
 
-		Impl->QueueWait(Name).BindLambda([this, Id = UniqueId, ExeNode = MoveTemp(Node), &ThreadSafeResult](FControlFlowNodeRef InSubFlow) mutable
+		for (const FGuid& UniqueId : SyncedNodeIds)
 		{
-			FCaptureManagerPipelineNode::FResult Result = ExeNode->Execute();
-			ThreadSafeResult.Lock()->Add(MoveTemp(Id), Result);
+			TSharedPtr<FCaptureManagerPipelineNode> Node = SyncNodesHelper->FindChecked(UniqueId);
+			FString Name = Node->GetName();
 
-			SyncNodes.Lock()->Remove(Id);
+			Impl->QueueWait(Name).BindLambda([this, Id = UniqueId, ExeNode = MoveTemp(Node), &ThreadSafeResult](FControlFlowNodeRef InSubFlow) mutable
+			{
+				FCaptureManagerPipelineNode::FResult Result = ExeNode->Execute();
+				ThreadSafeResult.Lock()->Add(MoveTemp(Id), Result);
 
-			if (InSubFlow->HasCancelBeenRequested())
-			{
-				return;
-			}
+				SyncNodes.Lock()->Remove(Id);
 
-			if (Result.HasValue())
-			{
-				InSubFlow->ContinueFlow();
-			}
-			else
-			{
-				InSubFlow->CancelFlow();
-			}
-		});
+				if (InSubFlow->HasCancelBeenRequested())
+				{
+					return;
+				}
+
+				if (Result.HasValue())
+				{
+					InSubFlow->ContinueFlow();
+				}
+				else
+				{
+					InSubFlow->CancelFlow();
+				}
+			});
+		}
 	}
 
 	Impl->ExecuteFlow();

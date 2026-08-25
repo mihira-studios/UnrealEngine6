@@ -84,6 +84,7 @@ namespace UE::Mutable::Private
 	class NodeImageConditional;
 	class NodeImageConstant;
 	class NodeImageFormat;
+	class NodeImageConform;
 	class NodeImageFromMaterialParameter;
 	class NodeImageInterpolate;
 	class NodeImageInvert;
@@ -472,6 +473,15 @@ namespace UE::Mutable::Private
         //!
         Ptr<ASTOp> GenerateMissingBoolCode(const TCHAR* strWhere, bool value, const void* errorContext );
 
+		enum class EYesNoQuery
+		{
+			Yes,
+			No,
+			Mixed,
+		};
+
+		Ptr<ASTOpImagePixelFormat> GenerateFormatExpression(const NodeImageFormat* NodeFormat, Ptr<ASTOp> SubExpression, EYesNoQuery CanNormalLAEncode);
+
         //!
 		template<class NODE_TABLE, ETableColumnType TYPE, EOpType OPTYPE, typename F>
 		Ptr<ASTOp> GenerateTableSwitch( const NODE_TABLE& node, F&& GenerateOption );
@@ -535,6 +545,7 @@ namespace UE::Mutable::Private
 			Ptr<ASTOp> op;
 			bool Parameter = false;
 			bool bCanMulticompose = true;
+			EYesNoQuery CanNormalLAEncode = EYesNoQuery::Yes;
 		};
 
 		/** */
@@ -586,6 +597,7 @@ namespace UE::Mutable::Private
 		void GenerateImage_Switch(const FImageGenerationOptions&, FImageGenerationResult&, const NodeImageSwitch*);
 		void GenerateImage_Conditional(const FImageGenerationOptions&, FImageGenerationResult&, const NodeImageConditional*);
 		void GenerateImage_Format(const FImageGenerationOptions&, FImageGenerationResult&, const NodeImageFormat*);
+		void GenerateImage_Conform(const FImageGenerationOptions&, FImageGenerationResult&, const NodeImageConform*);
 		void GenerateImage_Parameter(const FImageGenerationOptions&, FImageGenerationResult&, const NodeImageObjectParameter*);
 		void GenerateImage_MultiLayer(const FImageGenerationOptions&, FImageGenerationResult&, const NodeImageMultiLayer*);
 		void GenerateImage_Invert(const FImageGenerationOptions&, FImageGenerationResult&, const NodeImageInvert*);

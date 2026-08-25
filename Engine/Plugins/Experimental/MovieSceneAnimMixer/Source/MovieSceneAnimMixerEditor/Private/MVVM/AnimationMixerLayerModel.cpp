@@ -576,7 +576,8 @@ FViewModelChildren FAnimationMixerLayerModel::GetTopLevelChannels()
 
 FOutlinerSizing FAnimationMixerLayerModel::GetOutlinerSizing() const
 {
-	FViewDensityInfo Density = GetEditor()->GetViewDensity();
+	const TSharedPtr<FSequencerEditorViewModel> Editor = GetEditor();
+	FViewDensityInfo Density = Editor ? Editor->GetViewDensity() : FViewDensityInfo();
 	const float SectionAreaDefaultHeight = 27.0f;
 	float Height = Density.UniformHeight.Get(SectionAreaDefaultHeight);
 	if (auto It = SectionList.Iterate<FSectionModel>(); It)

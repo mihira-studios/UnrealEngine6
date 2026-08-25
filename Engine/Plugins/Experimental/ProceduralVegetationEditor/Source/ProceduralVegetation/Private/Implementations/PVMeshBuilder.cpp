@@ -1265,7 +1265,10 @@ void FPVMeshBuilder::GenerateBranchMeshData(const bool bPrimitiveIsTrunk, const 
 		const float LengthFromRoot = PointFacade.GetLengthFromRoot(PointIndex);
 		const FVector3f& PointPosition = PointPositionAttribute[PointIndex];
 
-		const float PointScale = PV::AttributesHelper::GetBranchPointScale(PointScaleAttribute, BranchPointsAttribute, BranchParentNumberAttribute, BranchIndex, BranchPointIndex);
+		const bool bIsFusedRootPoint = BranchPointIndex == 0 && !bPrimitiveIsTrunk;
+		const float PointScale = bIsFusedRootPoint
+			? PV::AttributesHelper::GetBranchPointScale(PointScaleAttribute, BranchPointsAttribute, BranchParentNumberAttribute, BranchIndex, 0)
+			: PointScaleAttribute[PointIndex];
 		
 		const auto [TextureCoordV, TextureCoordUOffset, NewRange] =
 			ComputePointUVData(PointIndex, BranchPointIndex, bPrimitiveIsTrunk, PrimitivePoints, PointFacade, PointPositionAttribute.ManagedArray->GetConstArray(), PointScale);
@@ -1309,8 +1312,9 @@ void FPVMeshBuilder::GenerateBranchMeshData(const bool bPrimitiveIsTrunk, const 
 			}
 			if (TangentVector.IsNearlyZero())
 			{
-				const TArray<FVector3f> FallbackBudDirData = PV::AttributesHelper::GetBudDirection(
-					BudDirectionAttribute, BranchPointsAttribute, BranchParentNumberAttribute, PointPositionAttribute, BranchIndex, BranchPointIndex);
+				const TArray<FVector3f> FallbackBudDirData = bIsFusedRootPoint
+				? PV::AttributesHelper::GetBudDirection(BudDirectionAttribute, BranchPointsAttribute, BranchParentNumberAttribute, PointPositionAttribute, BranchIndex, 0)
+				: BudDirectionAttribute[PointIndex].Array;
 				TangentVector = PV::FBudDirectionConstView(FallbackBudDirData).Apical.GetSafeNormal();
 			}
 			if (TangentVector.IsNearlyZero())

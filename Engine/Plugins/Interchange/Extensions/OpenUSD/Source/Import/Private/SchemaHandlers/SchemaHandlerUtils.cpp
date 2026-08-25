@@ -1028,33 +1028,72 @@ namespace UE::Interchange::USD
 			return;
 		}
 
-		// Let's iterate over the Shader Nodes, the TextureSample ones, more specifically,
-		// to see if we have to retrieve any attributes related to the conversion of geompropvalues
-		// we'll store the UID of the shader node in order to retrieve it during the baking phase (in the post factory import)
-		TArray<FString> ShaderNodesTextureSampleUIDs;
-		NodeContainer.IterateNodesOfType<UInterchangeShaderNode>(
-			[&ShaderNodesTextureSampleUIDs, &MaterialNodeUid](const FString& ShaderUid, UInterchangeShaderNode* ShaderNode)
-			{
-				using namespace UE::Interchange::Materials::Standard::Nodes;
+		// Walk the shader graph rooted at the material node and build a geomprop-name -> shader-UID
+		// map, so each GeomPropValues entry below can be paired with its TextureSample shader node
+		// by *name* rather than by traversal order. The MaterialX translator stamps the geomprop
+		// name on its TextureSample shader nodes via the UE:GeomPropName attribute (set in
+		// USDMaterialXShaderGraph.cpp + carried through in MaterialXSurfaceShaderAbstract.cpp).
+		//
+		// Reachability via connection walking (rather than filtering by "UID starts with the
+		// material UID") avoids assumptions about how the schema handlers mint their UIDs --
+		// notably MaterialXSchemaHandler's clones produce per-target UIDs that don't share the
+		// material UID as a textual prefix. We follow both Inputs:*:Connect connections and
+		// string-valued Inputs:*:Value / :Parameter inputs, mirroring the deep-clone walk in
+		// MaterialXSchemaHandler.
+		TMap<FString, FString> GeomPropNameToShaderUid;
+		if (const UInterchangeShaderNode* RootMaterialNode = Cast<UInterchangeShaderNode>(NodeContainer.GetNode(MaterialNodeUid)))
+		{
+			using namespace UE::Interchange::Materials::Standard::Nodes;
 
-				// We only care about baking the geomprop nodes that were generated when parsing this Material, and
-				// they should always have the Uid of the material as a prefix
-				if (!ShaderUid.StartsWith(MaterialNodeUid))
+			// Temporarily copy-pasted here so that we can submit this on a patch version
+			const static FString GeomPropNameAttribute = TEXT("UE:GeomPropName");
+
+			TSet<FString> Visited;
+			TArray<const UInterchangeShaderNode*> ToProcess;
+
+			Visited.Add(MaterialNodeUid);
+			ToProcess.Add(RootMaterialNode);
+
+			while (!ToProcess.IsEmpty())
+			{
+				const UInterchangeShaderNode* Current = ToProcess.Pop();
+
+				FString ShaderType;
+				bool bIsGeomProp = false;
+				FString GeomPropName;
+				if (Current->GetCustomShaderType(ShaderType)
+					&& ShaderType == TextureSample::Name.ToString()
+					&& Current->GetBooleanAttribute(::MaterialX::Attributes::GeomPropImage, bIsGeomProp)
+					&& bIsGeomProp
+					&& Current->GetStringAttribute(GeomPropNameAttribute, GeomPropName)
+					&& !GeomPropName.IsEmpty())
 				{
-					return;
+					GeomPropNameToShaderUid.Add(GeomPropName, Current->GetUniqueID());
 				}
 
-				if (FString ShaderType; ShaderNode->GetCustomShaderType(ShaderType) && ShaderType == TextureSample::Name.ToString())
+				TArray<FString> InputNames;
+				UInterchangeShaderPortsAPI::GatherInputs(Current, InputNames);
+				for (const FString& InputName : InputNames)
 				{
-					if (bool bIsGeomProp; ShaderNode->GetBooleanAttribute(::MaterialX::Attributes::GeomPropImage, bIsGeomProp) && bIsGeomProp)
+					FString ConnectedUid;
+					FString OutputName;
+					if (UInterchangeShaderPortsAPI::GetInputConnection(Current, InputName, ConnectedUid, OutputName) && !ConnectedUid.IsEmpty())
 					{
-						ShaderNodesTextureSampleUIDs.Emplace(ShaderNode->GetUniqueID());
+						bool bAlreadyVisited = false;
+						Visited.Add(ConnectedUid, &bAlreadyVisited);
+						if (!bAlreadyVisited)
+						{
+							if (const UInterchangeShaderNode* ConnectedShader = Cast<UInterchangeShaderNode>(NodeContainer.GetNode(ConnectedUid)))
+							{
+								ToProcess.Add(ConnectedShader);
+							}
+						}
 					}
 				}
 			}
-		);
+		}
 
-		if (GeomPropValues.Num() != ShaderNodesTextureSampleUIDs.Num())
+		if (GeomPropValues.Num() != GeomPropNameToShaderUid.Num())
 		{
 			USD_LOG_USERWARNING(FText::Format(
 				LOCTEXT(
@@ -1064,7 +1103,7 @@ namespace UE::Interchange::USD
 				FText::FromString(MeshNode->GetUniqueID()),
 				FText::FromString(MaterialNodeUid),
 				GeomPropValues.Num(),
-				ShaderNodesTextureSampleUIDs.Num()
+				GeomPropNameToShaderUid.Num()
 			));
 
 			return;
@@ -1074,9 +1113,25 @@ namespace UE::Interchange::USD
 
 		for (int32 Index = 0; Index < GeomPropValues.Num(); ++Index)
 		{
+			const FString* ShaderUidForGeomProp = GeomPropNameToShaderUid.Find(GeomPropValues[Index].Name);
+			if (!ShaderUidForGeomProp)
+			{
+				USD_LOG_USERWARNING(FText::Format(
+					LOCTEXT(
+						"FailedToBakePrimvars_MissingGeomPropShader",
+						"Failed to bake primvars for mesh '{0}' and material '{1}': No geomprop TextureSample shader node found for primvar '{2}'."
+					),
+					FText::FromString(MeshNode->GetUniqueID()),
+					FText::FromString(MaterialNodeUid),
+					FText::FromString(GeomPropValues[Index].Name)
+				));
+
+				return;
+			}
+
 			MeshNode->AddStringAttribute(USD::Primvar::Name + FString::FromInt(Index), GeomPropValues[Index].Name);
 			MeshNode->AddBooleanAttribute(USD::Primvar::TangentSpace + FString::FromInt(Index), GeomPropValues[Index].bTangentSpace);
-			MeshNode->AddStringAttribute(USD::Primvar::ShaderNodeTextureSample + FString::FromInt(Index), ShaderNodesTextureSampleUIDs[Index]);
+			MeshNode->AddStringAttribute(USD::Primvar::ShaderNodeTextureSample + FString::FromInt(Index), *ShaderUidForGeomProp);
 		}
 #endif	  // WITH_EDITOR
 	}
@@ -1980,6 +2035,11 @@ namespace UE::Interchange::USD
 
 	void SetPrimPath(UInterchangeBaseNode& BaseNode, const FString& PrimPath)
 	{
+		// CreateUserDefinedAttribute is strictly create-if-not-exists. Since we're cloning nodes
+		// that already have prim path attributes, we have to remove the old value first if we want
+		// to add new ones
+		UInterchangeUserDefinedAttributesAPI::RemoveUserDefinedAttribute(&BaseNode, PrimPathAttributeKeyString);
+
 		TOptional<FString> PayloadKey;
 		UInterchangeUserDefinedAttributesAPI::CreateUserDefinedAttribute(&BaseNode, PrimPathAttributeKeyString, PrimPath, PayloadKey);
 	}

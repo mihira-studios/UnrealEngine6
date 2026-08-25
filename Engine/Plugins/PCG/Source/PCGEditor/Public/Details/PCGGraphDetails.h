@@ -14,6 +14,13 @@ public:
 
 	virtual void CustomizeDetails(IDetailLayoutBuilder& DetailBuilder) override;
 
+	/**
+	 * Identifier the diff view sets on its details views (via FDetailsViewArgs::ViewIdentifier)
+	 * to ask this customization to skip editor-action buttons (Open Graph Parameters, Run
+	 * Determinism Test) that don't make sense in a read-only diff context.
+	 */
+	static const FName DiffViewIdentifier;
+
 private:
 	TArray<TWeakObjectPtr<UPCGGraph>> SelectedGraphs;
 };

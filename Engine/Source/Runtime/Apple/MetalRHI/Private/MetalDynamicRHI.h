@@ -262,7 +262,7 @@ public:
 	// If the GraphEvent is nullptr, processes the queue until no further progress is made.
 	void ProcessInterruptQueueUntil(FGraphEvent* GraphEvent);
 	
-	void ProcessPendingCommandBuffers();
+	void ProcessPendingCommandBuffers(TArrayView<FMetalCommandBuffer*> CommandBuffers);
 
 	// Called when the GPU has crashed. This function will not return.
 	void ProcessInterruptQueueOnGPUCrash();
@@ -301,9 +301,7 @@ private:
 	
 	FCriticalSection ObjectsToDeleteCS;
 	TArray<FMetalDeferredDeleteObject> ObjectsToDelete;
-	
-	TArray<FMetalCommandBuffer*> CmdBuffersPendingCompletion;
-	
+
 #if METAL_USE_METAL_SHADER_CONVERTER
     struct IRCompiler* CompilerInstance;
 #endif

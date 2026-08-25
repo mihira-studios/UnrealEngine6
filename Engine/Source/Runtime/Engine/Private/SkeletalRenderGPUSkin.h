@@ -43,6 +43,8 @@ enum class ESkeletalMeshGPUSkinTechnique : uint8
 	MeshDeformer
 };
 
+FSkinWeightVertexBufferInfo GetSkinWeightVertexBufferInfo(const FSkinWeightVertexBuffer* Buffer);
+
 /** 
 * Stores the updated matrices needed to skin the verts.
 * Created by the game thread and sent to the rendering thread as an update 

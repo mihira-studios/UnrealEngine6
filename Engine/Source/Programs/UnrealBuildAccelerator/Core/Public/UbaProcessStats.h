@@ -47,7 +47,15 @@ namespace uba
 		UBA_PROCESS_STAT(createSharedMemory, 50) \
 		UBA_PROCESS_STAT(commitSharedMemory, 50) \
 		UBA_PROCESS_STAT(getSharedMemory, 50) \
-
+		UBA_PROCESS_STAT(sendInput, 53) \
+		UBA_PROCESS_STAT(callstack, 53) \
+		UBA_PROCESS_STAT(checkRemapping, 53) \
+		UBA_PROCESS_STAT(registerCreateWrite, 53) \
+		UBA_PROCESS_STAT(forkProcess, 53) \
+		UBA_PROCESS_STAT(execProcess, 53) \
+		UBA_PROCESS_STAT(startProcess, 53) \
+		UBA_PROCESS_STAT(inheritFiles, 53) \
+		UBA_PROCESS_STAT(symlink, 53) \
 
 		#define UBA_PROCESS_STAT(T, ver) Timer T;
 		UBA_PROCESS_STATS
@@ -92,7 +100,7 @@ namespace uba
 			uba::Write(writer, waitOnResponse);
 
 			u64 bits = 0;
-			#define UBA_PROCESS_STAT(var, ver) if (!uba::IsEmpty(var)) bits |= (1 << Bit_##var);
+			#define UBA_PROCESS_STAT(var, ver) if (!uba::IsEmpty(var)) bits |= (1llu << Bit_##var);
 			UBA_PROCESS_STATS
 			#undef UBA_PROCESS_STAT
 

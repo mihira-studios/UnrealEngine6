@@ -9,6 +9,7 @@
 #include "HitProxies.h"
 #include "ISequencer.h"
 #include "LODPose.h"
+#include "DataRegistryTypes.h"
 #include "UObject/ObjectKey.h"
 #include "UObject/WeakObjectPtr.h"
 
@@ -158,6 +159,7 @@ private:
 		FFrameNumber CachedAtFrame;
 		FTransform RootMotionTransform = FTransform::Identity;
 		UE::UAF::FLODPoseHeap Pose;
+		UE::UAF::FDataHandle RefPoseHandle;
 		TArray<FTransform> WorldBoneTransforms;
 		TArray<int32> ParentBoneIndices;
 		FVector RootBoneLocation = FVector::ZeroVector;

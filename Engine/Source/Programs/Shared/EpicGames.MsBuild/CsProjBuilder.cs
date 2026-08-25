@@ -55,17 +55,17 @@ namespace EpicGames.MsBuild
 		/// <param name="bBuildSuccess">Set to true/false depending on if all projects compiled or are up-to-date</param>
 		/// <param name="hook">Interface to fetch data about the building environment</param>
 		/// <param name="baseDirectories">Base directories of the engine and project</param>
-		/// <param name="defineConstants">Collection of constants to be defined while building projects</param>
+		/// <param name="customGlobalProperties">Additional MSBuild global properties to set while building projects. Each value is joined into a semicolon-delimited property value.</param>
 		/// <param name="logger">Destination logger</param>
 		public static Dictionary<FileReference, CsProjBuildRecordEntry> Build(HashSet<FileReference> foundProjects,
 			bool bForceCompile, out bool bBuildSuccess, CsProjBuildHook hook, IEnumerable<DirectoryReference> baseDirectories,
-			IEnumerable<string> defineConstants, ILogger logger)
+			IReadOnlyDictionary<string, IEnumerable<string>> customGlobalProperties, ILogger logger)
 		{
 			// Register the MS build path prior to invoking the internal routine.  By not having the internal routine
 			// inline, we avoid having the issue of the Microsoft.Build libraries being resolved prior to the build path
 			// being set.
 			MsBuildSupport.RegisterMsBuildPath(hook);
-			return BuildInternal(foundProjects, bForceCompile, out bBuildSuccess, hook, baseDirectories, defineConstants, logger);
+			return BuildInternal(foundProjects, bForceCompile, out bBuildSuccess, hook, baseDirectories, customGlobalProperties, logger);
 		}
 
 		/// <summary>
@@ -76,11 +76,11 @@ namespace EpicGames.MsBuild
 		/// <param name="bBuildSuccess">Set to true/false depending on if all projects compiled or are up-to-date</param>
 		/// <param name="hook">Interface to fetch data about the building environment</param>
 		/// <param name="baseDirectories">Base directories of the engine and project</param>
-		/// <param name="defineConstants">Collection of constants to be defined while building projects</param>
+		/// <param name="customGlobalProperties">Additional MSBuild global properties to set while building projects. Each value is joined into a semicolon-delimited property value.</param>
 		/// <param name="logger">Destination logger</param>
 		private static Dictionary<FileReference, CsProjBuildRecordEntry> BuildInternal(HashSet<FileReference> foundProjects,
 			bool bForceCompile, out bool bBuildSuccess, CsProjBuildHook hook, IEnumerable<DirectoryReference> baseDirectories,
-			IEnumerable<string> defineConstants, ILogger logger)
+			IReadOnlyDictionary<string, IEnumerable<string>> customGlobalProperties, ILogger logger)
 		{
 			Stopwatch stopwatch = Stopwatch.StartNew();
 			FileReference csharpTargetsFile = FileReference.Combine(hook.EngineDirectory, "Source", "Programs", "Shared", "UnrealEngine.CSharp.targets");
@@ -99,9 +99,9 @@ namespace EpicGames.MsBuild
 #endif
 			};
 
-			if (defineConstants.Any())
+			foreach (KeyValuePair<string, IEnumerable<string>> customProperty in customGlobalProperties)
 			{
-				globalProperties.Add("DefineConstants", String.Join("%3B", defineConstants));
+				globalProperties.Add(customProperty.Key, String.Join("%3B", customProperty.Value));
 			}
 
 			ConcurrentDictionary<FileReference, CsProjBuildRecordEntry> buildRecords = new(hook.ValidBuildRecords);

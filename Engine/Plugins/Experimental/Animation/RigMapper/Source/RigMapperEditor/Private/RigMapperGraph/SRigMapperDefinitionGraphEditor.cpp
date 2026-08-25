@@ -331,6 +331,11 @@ void SRigMapperDefinitionGraphEditor::OnDeleteSelectedNodes()
 		Node->DestroyNode();
 	}
 	GraphEditor->ClearSelectionSet();
+
+	if (URigMapperDefinitionEditorGraph* RigMapperGraph = Cast<URigMapperDefinitionEditorGraph>(CurrentGraph))
+	{
+		RigMapperGraph->OnGraphStructureUpdated.Broadcast();   // Refresh the structure view.
+	}
 }
 
 bool SRigMapperDefinitionGraphEditor::CanDeleteNodes()

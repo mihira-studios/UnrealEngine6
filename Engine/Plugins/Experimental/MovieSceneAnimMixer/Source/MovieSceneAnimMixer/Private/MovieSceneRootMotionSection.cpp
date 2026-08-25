@@ -320,6 +320,9 @@ void UMovieSceneRootMotionSection::RebuildAccumulatedOffsetCache(
 		// still samples Section. Used to anchor a downstream section to an
 		// upstream section's accumulated position.
 		UMovieSceneSection* OwnerSectionOverride = nullptr;
+		// Set for a section's own loop-boundary entries; their loop delta is
+		// conjugated by the keyed offset rather than post-multiplied by it.
+		bool bIsLoopBoundary = false;
 	};
 
 	TArray<FPendingEntry> PendingEntries;
@@ -357,6 +360,7 @@ void UMovieSceneRootMotionSection::RebuildAccumulatedOffsetCache(
 				LoopEntry.EntryStartFrame = FFrameTime(TransitionTick);
 				LoopEntry.Section = Section;
 				LoopEntry.EvalTime = FFrameTime(TransitionTick) - 1;
+				LoopEntry.bIsLoopBoundary = true;
 				OutEntries.Add(LoopEntry);
 				return true; // continue to get all boundaries
 			});
@@ -573,12 +577,13 @@ void UMovieSceneRootMotionSection::RebuildAccumulatedOffsetCache(
 				: Settings->InitialRootTransform;
 			FTransform Delta = Result.RootMotionTransform * InitialRoot.Inverse();
 
-			// Bake the user-keyed offset into Delta only for entries that
-			// anchor evaluation outside the owning section.
+			// Cross-section and end-of-section anchors post-multiply the offset for
+			// the downstream section. Loop-boundary anchors conjugate the loop delta
+			// so the runtime's per-frame offset reorients the whole loop just once.
 			const bool bIsEndOfSectionEntry = Pending.Section->HasEndFrame()
 				&& Pending.EntryStartFrame.FrameNumber == Pending.Section->GetExclusiveEndFrame();
 			const bool bShouldBakeOffset = Pending.OwnerSectionOverride || bIsEndOfSectionEntry;
-			if (bShouldBakeOffset)
+			if (bShouldBakeOffset || Pending.bIsLoopBoundary)
 			{
 				FVector OffsetLocation = FVector::ZeroVector;
 				FRotator OffsetRotation = FRotator::ZeroRotator;
@@ -594,9 +599,17 @@ void UMovieSceneRootMotionSection::RebuildAccumulatedOffsetCache(
 				{
 					FTransform OffsetTransform(OffsetRotation, OffsetLocation);
 					FVector Pivot = Settings->RootOriginLocation;
-					Delta *= FTransform(-Pivot);
-					Delta = Delta * OffsetTransform;
-					Delta *= FTransform(Pivot);
+					const FTransform PivotOffset = FTransform(-Pivot) * OffsetTransform * FTransform(Pivot);
+					if (Pending.bIsLoopBoundary)
+					{
+						// Conjugate so the runtime's per-frame offset reorients the
+						// accumulated trajectory once instead of re-applying each loop.
+						Delta = PivotOffset.Inverse() * Delta * PivotOffset;
+					}
+					else
+					{
+						Delta = Delta * PivotOffset;
+					}
 				}
 			}
 

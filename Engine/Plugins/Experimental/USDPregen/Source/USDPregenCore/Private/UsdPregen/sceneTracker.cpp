@@ -896,6 +896,33 @@ SceneTracker::_GetOverrideDepthForSpec(const PcpPrimIndex& index,
 		curNode = curNode.GetParentNode();
 	}
 
+	// Also consult _identifierInfo for the root node's layer. When an asset
+	// is opened directly (e.g. worker discovery, no defaultPrim on the asset
+	// layer), the asset's own content lives in the root layer with no
+	// Reference/Payload arc above it. Without this check the walk above
+	// always falls through to the `return 0` fallback and misattributes the
+	// asset's intrinsic properties to depth 0 (the entry-point scene root),
+	// which then leak into the permutation hash as fake "override" entries
+	// and cause the worker to produce a different TargetUid from submission
+	// discovery, which reaches the same asset via a reference and never hits
+	// this fallback. _identifierInfo entries are now upserted on push (see
+	// _PushAsset), so when the synthetic root and the real asset share an
+	// identifier (cube.usda for both, etc.), the deepest asset wins and this
+	// lookup returns the correct owning depth.
+	if (curNode)
+	{
+		const std::string resolvedPath
+			= pxr::TfNormPath(
+			      curNode.GetLayerStack()->GetIdentifier()
+			      .rootLayer->GetResolvedPath());
+
+		if (auto itr = _identifierInfo.find(resolvedPath);
+			itr != _identifierInfo.end())
+		{
+			return itr->second.assetDepth;
+		}
+	}
+
 	return 0;
 }
 
@@ -1231,12 +1258,19 @@ SceneTracker::_CreateAndPushNewItem(
 	auto newItem = std::make_unique<Item>(
 				       prim, assetDefn, handle, parentItem, overridePaths);
 
-	_identifierInfo.insert({
-		assetDefn->GetIdentifier().GetResolvedPath(), {
-			prim.GetPrimPath(),
-			newItem->GetDepth()
-		}
-	});
+	// insert_or_assign so that when multiple items in the stack share the
+	// same identifier (the typical case being a synthetic root and a real
+	// asset both keyed to the same asset layer, e.g. when an asset .usd is
+	// opened directly with no defaultPrim and discovery synthesises a root
+	// definition for the pseudo-root above the real asset prim), the deepest
+	// item wins the slot. Override-depth attribution via
+	// _GetOverrideDepthForSpec consults this map; leaving the shallower
+	// synthetic-root entry in place mis-attributes the asset's intrinsic
+	// properties as overrides from depth 0 and pollutes the permutation hash.
+	_identifierInfo.insert_or_assign(
+		assetDefn->GetIdentifier().GetResolvedPath(),
+		_IdentifierEntry{ prim.GetPrimPath(), newItem->GetDepth() }
+	);
 
 	_itemStack.push_back(std::move(newItem));
 

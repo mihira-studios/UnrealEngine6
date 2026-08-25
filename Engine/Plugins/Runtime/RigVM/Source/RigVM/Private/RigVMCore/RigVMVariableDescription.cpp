@@ -52,6 +52,12 @@ FRigVMGraphVariableDescription RigVMVariableUtils::VariableDescriptionFromProper
 
 #if WITH_EDITOR
 	Variable.Name = *InPropertyDesc.GetMetaData(TEXT("DisplayName"));
+	if (Variable.Name.IsNone())          
+	{
+		// cooked asset in editor build (UEFN) has metadata stripped
+		// Use the property desc name instead
+		Variable.Name = InPropertyDesc.Name;
+	}
 #else
 	Variable.Name = InPropertyDesc.Name;
 #endif

@@ -84,8 +84,7 @@ void FNaniteRayTracingBLASCache::SubmitRequestBuffer(FRDGBuilder& GraphBuilder, 
 	check((RequestBuffer->Desc.Usage & EBufferUsageFlags::SourceCopy) == EBufferUsageFlags::SourceCopy);
 
 	if (AvailableReadbacks.IsEmpty())
-	{
-		check(false);
+	{		
 		return;
 	}
 

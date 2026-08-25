@@ -46,55 +46,79 @@ void SNavigationEntry::Construct(const FArguments& Args, const TSharedRef<STable
 	RowData = Args._Item;
 	IsMultiSelectModeAttr = Args._IsMultiSelectMode;
 	IsCheckedAttr = Args._IsChecked;
+	IsDisabledByRuleAttr = Args._IsDisabledByRule;
 	OnCheckChangedCallback = Args._OnCheckChanged;
 
 	STableRow::Construct(
 		STableRow::FArguments()
 		.Content()
 		[
-			SNew(SHorizontalBox)
-
-			// Checkbox — only visible in multi-select mode
-			+ SHorizontalBox::Slot()
-			.AutoWidth()
-			.VAlign(VAlign_Center)
-			.Padding(FMargin(4.f, 0.f, 2.f, 0.f))
+			// Wrap the row content in an SBox whose IsEnabled mirrors IsContentEnabled.
+			// This dims the icon / name / checkbox and blocks input on the checkbox when
+			// the row is disabled by the Assembly multi-select rule, while leaving the
+			// STableRow itself enabled so plain (non-Ctrl) row clicks still propagate.
+			SNew(SBox)
+			.IsEnabled(this, &SNavigationEntry::IsContentEnabled)
 			[
-				SNew(SCheckBox)
-				.Visibility(this, &SNavigationEntry::GetCheckBoxVisibility)
-				.IsChecked_Lambda([this]()
-				{
-					return IsCheckedAttr.Get() ? ECheckBoxState::Checked : ECheckBoxState::Unchecked;
-				})
-				.OnCheckStateChanged_Lambda([this](ECheckBoxState)
-				{
-					OnCheckChangedCallback.ExecuteIfBound();
-				})
-			]
+				SNew(SHorizontalBox)
 
-			// Verification status icon
-			+ SHorizontalBox::Slot()
-			.VAlign(VAlign_Center)
-			.Padding(TAttribute<FMargin>::CreateSP(this, &SNavigationEntry::GetMarginForItem))
-			.AutoWidth()
-			[
-				SNew(SImage)
-				.Image(this, &SNavigationEntry::GetIconForItem)
-			]
+				// Checkbox — only visible in multi-select mode
+				+ SHorizontalBox::Slot()
+				.AutoWidth()
+				.VAlign(VAlign_Center)
+				.Padding(FMargin(4.f, 0.f, 2.f, 0.f))
+				[
+					SNew(SCheckBox)
+					.Visibility(this, &SNavigationEntry::GetCheckBoxVisibility)
+					.IsChecked_Lambda([this]()
+					{
+						return IsCheckedAttr.Get() ? ECheckBoxState::Checked : ECheckBoxState::Unchecked;
+					})
+					.OnCheckStateChanged_Lambda([this](ECheckBoxState)
+					{
+						OnCheckChangedCallback.ExecuteIfBound();
+					})
+				]
 
-			// Asset name
-			+ SHorizontalBox::Slot()
-			.FillWidth(1)
-			[
-				SNew(STextBlock)
-				.Font(FMetaHumanStyleSet::Get().GetFontStyle("ItemNavigation.ListItemFont"))
-				.Text(FText::FromString(RowData->Name.ToString()))
-				.ToolTipText(FText::FromString(RowData->Name.ToString()))
-				.OverflowPolicy(ETextOverflowPolicy::Ellipsis)
+				// Verification status icon
+				+ SHorizontalBox::Slot()
+				.VAlign(VAlign_Center)
+				.Padding(TAttribute<FMargin>::CreateSP(this, &SNavigationEntry::GetMarginForItem))
+				.AutoWidth()
+				[
+					SNew(SImage)
+					.Image(this, &SNavigationEntry::GetIconForItem)
+				]
+
+				// Asset name
+				+ SHorizontalBox::Slot()
+				.FillWidth(1)
+				[
+					SNew(STextBlock)
+					.Font(FMetaHumanStyleSet::Get().GetFontStyle("ItemNavigation.ListItemFont"))
+					.Text(FText::FromString(RowData->Name.ToString()))
+					.ToolTipText(this, &SNavigationEntry::GetItemTooltip)
+					.OverflowPolicy(ETextOverflowPolicy::Ellipsis)
+				]
 			]
 		],
 		Owner
 	);
+}
+
+bool SNavigationEntry::IsContentEnabled() const
+{
+	return !IsDisabledByRuleAttr.Get();
+}
+
+FText SNavigationEntry::GetItemTooltip() const
+{
+	if (IsDisabledByRuleAttr.Get())
+	{
+		return LOCTEXT("AssemblyMultiSelectNotAllowedTooltip",
+			"Multi-item packages are not supported for MetaHuman Assemblies.");
+	}
+	return RowData.IsValid() ? FText::FromName(RowData->Name) : FText::GetEmpty();
 }
 
 const FSlateBrush* SNavigationEntry::GetIconForItem() const
@@ -221,6 +245,7 @@ void SNavigationSection::Construct(const FArguments& InArgs)
 	NavigateCallback = InArgs._OnNavigate;
 	IsMultiSelectModeAttr = InArgs._IsMultiSelectMode;
 	CheckedItems = InArgs._CheckedItems;
+	IsItemDisabledByRuleCallback = InArgs._IsItemDisabledByRule;
 
 	RebuildDisplayedItems();
 
@@ -322,6 +347,15 @@ TSharedRef<ITableRow> SNavigationSection::OnGenerateWidgetForItem(
 		{
 			return CheckedItems != nullptr && CheckedItems->Contains(ItemKey);
 		})
+		.IsDisabledByRule_Lambda([this, Item]()
+		{
+			// Visual dim is gated on multi-select mode: in single-select mode rows look
+			// normal; the disabled appearance + tooltip only appear once the user has
+			// expressed multi-select intent (Ctrl+click).
+			return IsMultiSelectModeAttr.Get()
+				&& IsItemDisabledByRuleCallback.IsBound()
+				&& IsItemDisabledByRuleCallback.Execute(Item);
+		})
 		.OnCheckChanged(FSimpleDelegate::CreateSP(this, &SNavigationSection::ToggleChecked, Item));
 }
 
@@ -375,6 +409,22 @@ void SNavigationSection::OnExpansionChanged(bool bIsExpanded) const
 	if (bIsExpanded && !DisplayedItems.IsEmpty())
 	{
 		ItemsList->SetSelection(DisplayedItems[0]);
+
+		// In single-select mode the first item of a newly-expanded section becomes the
+		// active selection so the detail pane and the parent navigation's
+		// LastSingleClickItem both update. SetSelection above uses ESelectInfo::Direct
+		// which OnSelectionChanged intentionally ignores, so fire the navigate callback
+		// explicitly — mirroring the initial-display path in Construct. In multi-select
+		// mode we deliberately skip this so the user's existing CheckedItems set is not
+		// disturbed; the visual highlight is left in place and the user picks via the
+		// checkboxes.
+		if (!IsMultiSelectModeAttr.Get())
+		{
+			FNavigatePayload Payload;
+			Payload.DetailItems = {DisplayedItems[0]};
+			Payload.MultiSelectItems = {DisplayedItems[0]};
+			NavigateCallback.ExecuteIfBound(Payload);
+		}
 	}
 }
 
@@ -671,7 +721,8 @@ int32 SAssetGroupNavigation::UpdateSection(int32 InsertionCursor, EMetaHumanAsse
 			.SectionItem(Sections[InsertionCursor])
 			.InitiallyCollapsed(Sections.Num() > 1)
 			.IsMultiSelectMode_Lambda([this]() { return bMultiSelectMode; })
-			.CheckedItems(&CheckedItems);
+			.CheckedItems(&CheckedItems)
+			.IsItemDisabledByRule(FOnIsItemDisabled::CreateSP(this, &SAssetGroupNavigation::IsRowDisabledByAssemblyRule));
 
 		SectionWidgets.Insert(NewSection, InsertionCursor);
 
@@ -695,7 +746,12 @@ void SAssetGroupNavigation::OnItemClicked(TSharedRef<FMetaHumanAssetDescription>
 {
 	if (bIsCtrlHeld)
 	{
-		// Enter multi-select mode if not already active.
+		// Enter multi-select mode if not already active. We do this BEFORE the Assembly
+		// restriction guard below so that even when the click itself is refused, the UI
+		// transitions to multi-select — that is what makes the disabled-row dim and the
+		// "Multi-item packages are not supported for MetaHuman Assemblies." tooltip appear,
+		// which is how the user understands why the Ctrl+click did nothing.
+		const bool bWasMultiSelect = bMultiSelectMode;
 		if (!bMultiSelectMode)
 		{
 			bMultiSelectMode = true;
@@ -705,6 +761,24 @@ void SAssetGroupNavigation::OnItemClicked(TSharedRef<FMetaHumanAssetDescription>
 			{
 				CheckedItems.Add(LastSingleClickItem->AssetData.PackageName);
 			}
+		}
+
+		// Assembly-restriction guard. This click would create a multi-item set containing
+		// an Assembly — refuse to toggle CheckedItems. On a fresh transition we still flush
+		// the new multi-select state to the UI (checkboxes appear, the clicked row dims)
+		// and refire the navigate callback for the preserved selection so downstream
+		// Verify/Package counts pick up the new mode.
+		if (IsRowDisabledByAssemblyRule(Item))
+		{
+			if (!bWasMultiSelect)
+			{
+				RefreshAllSectionLists();
+				if (LastSingleClickItem.IsValid())
+				{
+					FireNavigateCallback(LastSingleClickItem.ToSharedRef());
+				}
+			}
+			return;
 		}
 
 		// Toggle the clicked item.
@@ -771,6 +845,64 @@ void SAssetGroupNavigation::RefreshAllSectionLists()
 	{
 		Section->RefreshList();
 	}
+}
+
+bool SAssetGroupNavigation::IsRowDisabledByAssemblyRule(const TSharedPtr<FMetaHumanAssetDescription>& Item) const
+{
+	if (!Item.IsValid())
+	{
+		return false;
+	}
+
+	const FName ItemKey = Item->AssetData.PackageName;
+
+	// A row already in the operative set is never disabled — the user must always be able
+	// to remove items to escape a (transient) forbidden state and to deselect normally.
+	if (bMultiSelectMode)
+	{
+		if (CheckedItems.Contains(ItemKey))
+		{
+			return false;
+		}
+	}
+	else if (LastSingleClickItem.IsValid() && LastSingleClickItem->AssetData.PackageName == ItemKey)
+	{
+		return false;
+	}
+
+	// The rule only fires when there is something to combine the candidate with — an empty
+	// operative set means there is no risk of a multi-item Assembly package being formed.
+	const bool bOperativeSetNonEmpty = bMultiSelectMode
+		? !CheckedItems.IsEmpty()
+		: LastSingleClickItem.IsValid();
+	if (!bOperativeSetNonEmpty)
+	{
+		return false;
+	}
+
+	// Disabled if either Item is itself an Assembly, or any item in the operative set is.
+	if (Item->AssetType == EMetaHumanAssetType::CharacterAssembly)
+	{
+		return true;
+	}
+
+	if (bMultiSelectMode)
+	{
+		// CheckedItems is keyed by PackageName; resolve to descriptions via AllItems to
+		// inspect AssetType. AllItems is small (bounded by the on-disk asset count) and
+		// the rule is only evaluated per row at paint time, so this is not hot.
+		for (const TSharedRef<FMetaHumanAssetDescription>& Candidate : AllItems)
+		{
+			if (CheckedItems.Contains(Candidate->AssetData.PackageName)
+				&& Candidate->AssetType == EMetaHumanAssetType::CharacterAssembly)
+			{
+				return true;
+			}
+		}
+		return false;
+	}
+
+	return LastSingleClickItem->AssetType == EMetaHumanAssetType::CharacterAssembly;
 }
 
 void SAssetGroupNavigation::SelectAsset(const FAssetData& Asset)

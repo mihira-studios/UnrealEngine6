@@ -328,7 +328,56 @@ void UMoverNetworkPredictionLiaisonComponent::EndPlay(const EEndPlayReason::Type
 
 void UMoverNetworkPredictionLiaisonComponent::InitializeComponent()
 {
+	SetupSimulation();
+
+	Super::InitializeComponent();
+}
+
+
+void UMoverNetworkPredictionLiaisonComponent::UninitializeComponent()
+{
+	NetworkPredictionProxy.EndPlay();
+
+	if (Simulation)
+	{
+		Simulation->Uninit();
+		Simulation = nullptr;
+	}
+
+	Super::UninitializeComponent();
+}
+
+
+void UMoverNetworkPredictionLiaisonComponent::RegisterComponentTickFunctions(bool bRegister)
+{
+	Super::RegisterComponentTickFunctions(bRegister);
+}
+
+void UMoverNetworkPredictionLiaisonComponent::InitializeNetworkPredictionProxy()
+{
 	MoverComp = GetOwner()->FindComponentByClass<UMoverComponent>();
+
+
+	if (ensureAlwaysMsgf(MoverComp, TEXT("UMoverNetworkPredictionLiaisonComponent on actor %s failed to find associated Mover component. This actor's movement will not be simulated. Verify its setup."), *GetNameSafe(GetOwner())))
+	{
+		NetworkPredictionProxy.Init<FMoverActorModelDef>(GetWorld(), GetReplicationProxies(), this, this);
+	}
+}
+
+void UMoverNetworkPredictionLiaisonComponent::ResetSimulation()
+{
+	SetupSimulation();
+}
+
+void UMoverNetworkPredictionLiaisonComponent::SetupSimulation()
+{
+	MoverComp = GetOwner()->FindComponentByClass<UMoverComponent>();
+
+	if (Simulation)
+	{
+		Simulation->Uninit();
+		Simulation = nullptr;
+	}
 
 	if (ensureMsgf(MoverComp, TEXT("Use of UMoverNetworkPredictionLiaisonComponent requires a sibling UMoverComponent. No movement will occur.")))
 	{
@@ -365,43 +414,13 @@ void UMoverNetworkPredictionLiaisonComponent::InitializeComponent()
 		Simulation->Init(SimInitParams);
 	}
 
-	Super::InitializeComponent();
 }
 
-
-void UMoverNetworkPredictionLiaisonComponent::UninitializeComponent()
-{
-	NetworkPredictionProxy.EndPlay();
-
-	if (Simulation)
-	{
-		Simulation->Uninit();
-		Simulation = nullptr;
-	}
-
-	Super::UninitializeComponent();
-}
 
 void UMoverNetworkPredictionLiaisonComponent::OnRegister()
 {
 	Super::OnRegister();
 }
 
-
-void UMoverNetworkPredictionLiaisonComponent::RegisterComponentTickFunctions(bool bRegister)
-{
-	Super::RegisterComponentTickFunctions(bRegister);
-}
-
-void UMoverNetworkPredictionLiaisonComponent::InitializeNetworkPredictionProxy()
-{
-	MoverComp = GetOwner()->FindComponentByClass<UMoverComponent>();
-
-
-	if (ensureAlwaysMsgf(MoverComp, TEXT("UMoverNetworkPredictionLiaisonComponent on actor %s failed to find associated Mover component. This actor's movement will not be simulated. Verify its setup."), *GetNameSafe(GetOwner())))
-	{
-		NetworkPredictionProxy.Init<FMoverActorModelDef>(GetWorld(), GetReplicationProxies(), this, this);
-	}
-}
 
 #undef LOCTEXT_NAMESPACE

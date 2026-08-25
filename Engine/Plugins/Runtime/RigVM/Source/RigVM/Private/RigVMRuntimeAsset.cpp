@@ -745,7 +745,7 @@ FName URigVMRuntimeAsset::AddHostMemberVariableFromExternal(FRigVMExternalVariab
 		Description.PropertyFlags |= CPF_DisableEditOnInstance;
 	}
 
-	// [GuidDedupe] If the caller passed a Guid that is already in use by another property in this
+	// If the caller passed a Guid that is already in use by another property in this
 	// bag (e.g. duplicate-paste of a variable carries the source's Guid forward), regenerate it.
 	// Two descs sharing a Guid corrupt tagged-property load via the PropertyGuid name-redirect at
 	// UStruct::SerializeVersionedTaggedProperties — the second tag's name gets rewritten to the first
@@ -771,6 +771,10 @@ FName URigVMRuntimeAsset::AddHostMemberVariableFromExternal(FRigVMExternalVariab
 				}
 			}
 		}
+	}
+	else
+	{
+		Description.Guid = FGuid::NewGuid();
 	}
 
 	int32 OldNumVariables = Variables.Num();

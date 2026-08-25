@@ -3,10 +3,11 @@
 #pragma once
 
 #include "UbaBinaryReaderWriter.h"
+#include "UbaDefinitions.h"
 #include "UbaPathUtils.h"
 #include "UbaUnorderedMap.h"
 
-#if 0
+#if 1
 #define WRITE_DEBUG(format, ...) \
 { \
 	static int debugFile = open("/dev/tty", O_WRONLY); \
@@ -64,11 +65,35 @@ namespace uba
 	class DirectoryTable
 	{
 	public:
-		using EntryLookup = GrowingUnorderedMap<StringKey, DirTableOffset>;
+
+		// m_block==nullptr -> system heap (used by snapshot builder so per-build rehashes free
+		// their old bucket arrays); m_block set -> bump-allocate from the mapping arena.
+		struct BucketAllocator : Allocator
+		{
+			void* Allocate(u64 size, u64 align)
+			{
+				if (!m_block)
+					return Allocator::Allocate(size, align);
+				u64 aligned = AlignUp(m_block->writtenSize, align);
+				if (aligned + size > m_block->reserveSize)
+					return Allocator::Allocate(size, align);
+				return m_block->Allocate(size, align, TC("Buckets"));
+			}
+			void Deallocate(void* p, u64 size, u64 align)
+			{
+				if (!m_block || p < m_block->memory || p >= m_block->memory + m_block->reserveSize)
+					Allocator::Deallocate(p, size, align);
+			}
+			BucketAllocator() : m_block(nullptr) {}
+			BucketAllocator(MemoryBlock& b) : m_block(&b) {}
+			MemoryBlock* m_block;
+		};
+
+		using EntryLookup = UnorderedMap<StringKey, DirTableOffset, std::hash<StringKey>, std::equal_to<StringKey>, GrowingAllocator, BucketAllocator, u32>;
 
 		struct Directory
 		{
-			Directory(MemoryBlock& block) : files(block) {}
+			Directory(MemoryBlock& block) : files(block, block) {}
 			u32 latestOffset = InvalidTableOffset;
 			u32 populatedOffset = InvalidTableOffset;
 			u32 latestOverlayOffset = InvalidTableOffset;
@@ -77,6 +102,7 @@ namespace uba
 			ReaderWriterLock lock;
 		};
 
+		using DirLookup = UnorderedMap<StringKey, Directory, std::hash<StringKey>, std::equal_to<StringKey>, GrowingAllocator, BucketAllocator, u32>;
 
 		inline void Init(const u8* mem, u32 tableCount, u32 tableSize);
 		inline void InitOverlay(const u8* mem, u32 tableSize);
@@ -116,7 +142,9 @@ namespace uba
 
 		inline u32 GetAttributes(DirTableOffset tableOffset);
 		inline u32 GetEntryInformation(EntryInformation& outInfo, DirTableOffset tableOffset, tchar* outFileName = nullptr, u32 fileNameCapacity = 0);
+		inline bool GetEntrySymlink(StringBufferBase& out, DirTableOffset tableOffset);
 		inline void GetFinalPath(StringBufferBase& out, const tchar* path);
+		inline bool GetRealPath(StringBufferBase& out, const tchar* path, u32 maxLinkDepth = 40);
 		inline bool GetLatestOffset(DirTableOffset& out, const Directory& dir);
 		inline bool ContainsFile(const StringKeyHasher& hasher, Directory& dir, StringKey fileNameKey);
 
@@ -135,7 +163,7 @@ namespace uba
 
 		MemoryBlock& m_memoryBlock;
 		ReaderWriterLock m_lookupLock;
-		GrowingUnorderedMap<StringKey, Directory> m_lookup;
+		DirLookup m_lookup;
 
 		ReaderWriterLock m_memoryLock;
 		const u8* m_memory = nullptr;
@@ -151,7 +179,7 @@ namespace uba
 	{
 		m_memory = mem;
 		m_lookup.reserve(tableCount + 100);
-		m_memoryBlock.CommitNoLock(tableCount*(sizeof(GrowingUnorderedMap<StringKey, Directory>::value_type)+16), TC(""));
+		m_memoryBlock.CommitNoLock(tableCount*(sizeof(DirLookup::value_type)+16), TC(""));
 		ParseDirectoryTable({tableSize, 0u});
 	}
 
@@ -277,7 +305,15 @@ namespace uba
 
 		u32 prevTableOffset = u32(reader.Read7BitEncoded());
 
+		// Inline cache. The 192 KB (48*1024) frame is fine on the host / LD_PRELOAD side where the C stack is multi-MB, but it overflows
+		// the static-stub's 256 KB alt-stack when combined with the bridge save area + Rpc machinery + BLAKE3 frames, scribbling into adjacent
+		// mmap regions and producing "stack split at bad time" panics on Go binaries. Stub uses a 4 KB inline buffer; the heap fallback below
+		// already handles long chains in either build.
+		#if UBA_STUB_BUILD
+		u32 buffer[1024];
+		#else
 		u32 buffer[48*1024];
+		#endif
 		u32 count = 0;
 		u32* readerOffsets = buffer;
 		readerOffsets[count++] = u32(reader.GetPosition());
@@ -294,7 +330,7 @@ namespace uba
 			readerOffsets[count++] = u32(reader.GetPosition());
 			if (count == sizeof_array(buffer))
 			{
-				readerOffsets = new u32[1024*1024]; // This sucks, but somethings the directory is huuuge. Ideally these files should be spread out over multiple directories
+				readerOffsets = new u32[1024*1024]; // This sucks, but sometimes the directory is huuuge. Ideally these files should be spread out over multiple directories
 				memcpy(readerOffsets, buffer, sizeof(buffer));
 			}
 		}
@@ -323,7 +359,7 @@ namespace uba
 	{
 		u64 itemCount = reader.Read7BitEncoded();
 
-		files.reserve(files.size() + itemCount);
+		files.reserve(u32(files.size() + itemCount));
 
 		StringBuffer<> filename;
 		filename.Append(PathSeparator);
@@ -338,6 +374,12 @@ namespace uba
 			u32 attr = reader.ReadFileAttributes();
 			reader.ReadVolumeSerial();
 			reader.ReadFileIndex();
+
+			#if UBA_SUPPORT_SYMLINKS
+			if (IsSymlink(attr))
+				reader.SkipString();
+			#endif
+
 			if (!IsDirectory(attr))
 			{
 				reader.ReadFileTime();
@@ -347,7 +389,11 @@ namespace uba
 			StringKey filenameKey = ToStringKey(hasher, filename.data, filename.count);
 			
 			DirTableOffset& fileOffset = files[filenameKey];
-			//UBA_ASSERTF(fileOffset.internal == InvalidTableOffset || !IsOverlayOffset(fileOffset.internal) || IsOverlayOffset(offset), TC("File %s is updated from main table while existing in overlay"), filename.data);
+			// Overlay-vs-main-table conflict resolution: the overlay represents the live process-tree's view (output sizes written via Rpc_UpdateCloseHandle → RegisterOverlayCreateOrWrite).
+			// The main table is a disk-scan snapshot from WriteDirectoryEntriesInternal, which may have observed the file mid-write.
+			// If we already have an overlay-flagged entry and the new one is from the main table, the main-table size is stale — keep the overlay. Overlay entries always overwrite
+			if (!isOverlayFlag && fileOffset.internal != InvalidTableOffset && IsOverlayOffset(fileOffset.internal))
+				continue;
 			fileOffset.internal = offset | isOverlayFlag; // Always write, since same file might have been added with new info
 		}
 	}
@@ -485,6 +531,10 @@ namespace uba
 			outInfo.attributes = reader.ReadFileAttributes();
 			if (outInfo.attributes)
 			{
+				#if UBA_SUPPORT_SYMLINKS
+				UBA_ASSERT(!IsSymlink(outInfo.attributes));
+				#endif
+				
 				outInfo.volumeSerial = reader.ReadVolumeSerial();
 				outInfo.fileIndex = reader.ReadFileIndex();
 			}
@@ -502,6 +552,12 @@ namespace uba
 		outInfo.attributes = reader.ReadFileAttributes();
 		outInfo.volumeSerial = reader.ReadVolumeSerial();
 		outInfo.fileIndex = reader.ReadFileIndex();
+
+		#if UBA_SUPPORT_SYMLINKS
+		if (IsSymlink(outInfo.attributes))
+			reader.SkipString();
+		#endif
+
 		if (IsDirectory(outInfo.attributes))
 		{
 			outInfo.size = 0;
@@ -513,6 +569,25 @@ namespace uba
 			outInfo.size = reader.ReadFileSize();
 		}
 		return u32(reader.GetPosition());
+	}
+
+	bool DirectoryTable::GetEntrySymlink(StringBufferBase& out, DirTableOffset tableOffset)
+	{
+#if UBA_SUPPORT_SYMLINKS
+		if (IsDirectoryEntry(tableOffset))
+			return false;
+		BinaryReader reader(GetReader(tableOffset.internal));
+		reader.SkipString();
+		u32 attributes = reader.ReadFileAttributes();
+		if (!IsSymlink(attributes))
+			return false;
+		reader.ReadVolumeSerial();
+		reader.ReadFileIndex();
+		reader.ReadString(out);
+		return true;
+#else
+		return false;
+#endif
 	}
 
 	void DirectoryTable::GetFinalPath(StringBufferBase& out, const tchar* path)
@@ -585,6 +660,170 @@ namespace uba
 		}
 	}
 
+	bool DirectoryTable::GetRealPath(StringBufferBase& out, const tchar* path, u32 maxLinkDepth)
+	{
+#if UBA_SUPPORT_SYMLINKS
+		UBA_ASSERT(IsAbsolutePath(path));
+
+		// Working buffer for the path being walked. When a symlink is hit
+		// we splice the target into this and restart from the top.
+		StringBuffer<MaxPath> work;
+		work.Append(path);
+
+	restart:
+
+		if (maxLinkDepth-- == 0)
+			return false; // ELOOP — too many levels of symbolic links
+
+		out.Clear();
+
+		const tchar* end = work.data + work.count;
+		const tchar* p = work.data;
+
+		StringBuffer<> forHash;
+		StringKeyHasher hasher;
+
+		// Set up the root and skip past it. After this, `p` points at the
+		// first byte of the first real component, and `parent` is the root
+		// Directory if it's tracked. Each loop iteration then processes one
+		// component, looking it up in its parent's `files` — including the
+		// FIRST component (so a top-level symlink like `/lib` is detected).
+		//   Linux:   root path is "" (UbaDirectoryTableHolder treats dirlen==0
+		//            as root). Skip leading "/" without adding it to hasher
+		//            or out — components prepend their own '/'.
+		//   Windows: root is "X:\" — copy first 3 chars into out + hasher.
+		Directory* parent = nullptr;
+		if constexpr (IsWindows)
+		{
+			out.Append(p, 3);
+			forHash.Append(p, 3);
+			if (CaseInsensitiveFs)
+				forHash.MakeLower();
+			hasher.Update(forHash.data, forHash.count);
+			p += 3;
+		}
+		else
+		{
+			if (*p == '/')
+				++p;
+		}
+
+		SCOPED_READ_LOCK(m_lookupLock, lock);
+
+		// Seed `parent` with the root Directory (if tracked). This is what
+		// allows iter 1 to find a top-level symlink like `/lib` in root's
+		// files map.
+		{
+			StringKey rootKey = ToStringKey(hasher);
+			auto findIt = m_lookup.find(rootKey);
+			if (findIt != m_lookup.end())
+			{
+				parent = &findIt->second;
+				PopulateDirectory(hasher, *parent);
+			}
+		}
+
+		while (p < end)
+		{
+			const tchar* slash = TStrchr(p, PathSeparator);
+			if (!slash)
+				slash = end;
+
+			// Component is [p, slash). Hash key includes the leading '/' so
+			// the cumulative hash matches "/foo", "/foo/bar", etc.
+			forHash.Clear().Append(PathSeparator).Append(p, u64(slash - p));
+			if (CaseInsensitiveFs)
+				forHash.MakeLower();
+			hasher.Update(forHash.data, forHash.count);
+			StringKey fileNameKey = ToStringKey(hasher);
+
+			bool emitted = false;
+
+			if (parent)
+			{
+				SCOPED_READ_LOCK(parent->lock, lock2);
+				auto fileIt = parent->files.find(fileNameKey);
+				if (fileIt != parent->files.end())
+				{
+					UBA_ASSERT(IsValidEntry(fileIt->second));
+					BinaryReader reader(GetReader(fileIt->second.internal));
+					StringBuffer<> fileName;
+					reader.ReadString(fileName);
+					u32 attributes = reader.ReadFileAttributes();
+
+					if (IsSymlink(attributes))
+					{
+						reader.ReadVolumeSerial();
+						reader.ReadFileIndex();
+						StringBuffer<> linkTarget;
+						reader.ReadString(linkTarget);
+
+						// `out` at this point is the resolved prefix UP TO
+						// (but not including) the symlink component —
+						// exactly the parent directory POSIX uses for
+						// relative-link resolution. `slash..end` (if any)
+						// is the unresolved tail to keep walking.
+						StringBuffer<MaxPath> next;
+						if (IsAbsolutePath(linkTarget.data))
+							next.Append(linkTarget);
+						else
+						{
+							next.Append(out);
+							next.Append(PathSeparator).Append(linkTarget);
+						}
+						if (slash != end)
+							next.Append(slash); // slash starts with '/'
+
+						// Normalize `..` segments before restarting so chained prefix-symlinks
+						// like Soong/AOSP `gen/cmd/src/gen -> ../../src` then `gen/src/include
+						// -> ../../include` resolve in subsequent passes. Without this the
+						// walker can't promote `parent` past the `..` and skips later symlinks.
+						// `next` is absolute (starts at root via `out` or with leading '/'), so
+						// workingDir is unused.
+						StringBuffer<MaxPath> fixed;
+						FixPath(fixed, ToView(next), StringView());
+						work.Clear();
+						work.Append(fixed);
+
+						// Unwinds both SCOPED_READ_LOCKs (destructors run on
+						// scope exit), then restarts the walk from the new
+						// `work` path with depth--.
+						goto restart;
+					}
+					out.Append(PathSeparator).Append(fileName);
+					emitted = true;
+				}
+			}
+
+			if (!emitted)
+				out.Append(PathSeparator).Append(p, u64(slash - p));
+
+			if (slash == end)
+				return true;
+
+			p = slash + 1;
+
+			// Promote: if the path-so-far is a tracked directory, descend
+			// into it for next iteration. Otherwise leave parent null and
+			// remaining components emit verbatim.
+			auto findIt = m_lookup.find(fileNameKey);
+			if (findIt != m_lookup.end())
+			{
+				parent = &findIt->second;
+				PopulateDirectory(hasher, *parent);
+			}
+			else
+			{
+				parent = nullptr;
+			}
+		}
+		return true;
+#else
+		return false;
+#endif
+
+	}
+
 	bool DirectoryTable::GetLatestOffset(DirTableOffset& out, const Directory& dir)
 	{
 		if (dir.latestOverlayOffset != InvalidTableOffset)
@@ -645,6 +884,12 @@ namespace uba
 			func(fileName, isDir);
 			reader.ReadVolumeSerial();
 			reader.ReadFileIndex();
+
+			#if UBA_SUPPORT_SYMLINKS
+			if (IsSymlink(attr))
+				reader.SkipString();
+			#endif
+
 			if (isDir)
 				continue;
 			reader.ReadFileTime();
@@ -693,7 +938,7 @@ namespace uba
 
 	DirectoryTable::DirectoryTable(MemoryBlock& block)
 	:	m_memoryBlock(block)
-	,	m_lookup(block)
+	,	m_lookup(block, block)
 	{
 	}
 

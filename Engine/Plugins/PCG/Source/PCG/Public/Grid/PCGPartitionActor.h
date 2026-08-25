@@ -90,6 +90,9 @@ public:
 	UE_API void RemapGraphInstance(const UPCGComponent* OldOriginalComponent, UPCGComponent* NewOriginalComponent);
 	UE_API bool RemoveGraphInstance(UPCGComponent* OriginalComponent);
 
+	// Repoint the local-component mappings when a local component is reinstanced (e.g. OnObjectsReplaced).
+	void RemapLocalComponent(UPCGComponent* OldLocalComponent, UPCGComponent* NewLocalComponent);
+
 	UE_DEPRECATED(5.6, "This function will be removed")
 	UE_API void CleanupDeadGraphInstances(bool bRemoveNonNullOnly = false);
 

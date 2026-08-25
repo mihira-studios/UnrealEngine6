@@ -16,6 +16,7 @@
 #include "MuT/ASTOpImageMultiCompose.h"
 #include "MuT/ASTOpImagePatch.h"
 #include "MuT/ASTOpImagePixelFormat.h"
+#include "MuT/ASTOpImageConform.h"
 #include "MuT/ASTOpImageMultiLayer.h"
 #include "MuT/ASTOpImageLayer.h"
 #include "MuT/ASTOpImageLayerColor.h"
@@ -1377,6 +1378,28 @@ namespace UE::Mutable::Private
 			break;
 		}
 
+		case EOpType::IM_CONFORM:
+		{
+			// If we are not changing channel order, just remove the swizzle and adjust the format.
+			bool bSameChannelOrder = true;
+			int32 NumChannelsInFormat = GetImageFormatData(CurrentSwizzleOp->Format).Channels;
+			for (int32 C = 0; C < NumChannelsInFormat; ++C)
+			{
+				if (CurrentSwizzleOp->Sources[C] && CurrentSwizzleOp->SourceChannels[C] != C)
+				{
+					bSameChannelOrder = false;
+				}
+			}
+
+			if (bSameChannelOrder)
+			{
+				Ptr<ASTOpImageConform> NewOp = UE::Mutable::Private::Clone<ASTOpImageConform>(at);
+				NewOp->ConformDescriptor.m_format = CurrentSwizzleOp->Format;
+				NewOp->ConformDescriptor.FormatIfAlpha = EImageFormat::None;
+				newAt = NewOp;
+			}
+			break;
+		}
 		case EOpType::IM_BLANKLAYOUT:
 		{
 			// We can remove the swizzle entirely.

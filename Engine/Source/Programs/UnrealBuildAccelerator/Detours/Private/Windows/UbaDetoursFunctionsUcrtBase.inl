@@ -224,7 +224,7 @@ intptr_t Detoured__get_osfhandle(int fd)
 		if (fdTemp >= 0 && fdTemp <= 2)
 		{
 			intptr_t res = intptr_t(g_stdHandle[fdTemp]);
-			DEBUG_LOG_DETOURED(L"_get_osfhandle", L"(%i) -> %llu", fd, res);
+			DEBUG_LOG_DETOURED(L"_get_osfhandle", L"(%i) -> %llu", fd, u64(res));
 			return res;
 		}
 	}
@@ -279,6 +279,9 @@ int Detoured__wspawnl(int mode, const wchar_t* cmdname, const wchar_t* arg0, con
 	DETOURED_CALL(_wspawnl);
 	StringBuffer<32*1024> cmdLine; // Need long commandline for cmake/ninja
 
+	UBA_ASSERTF(mode == 0 /*_P_WAIT*/, L"_wspawnl called with unsupported mode %i (only _P_WAIT handled)", mode);
+	UBA_ASSERTF(arg0 != nullptr, L"_wspawnl called with null arg0");
+
 	if (cmdname == nullptr)
 		cmdname = arg0;
 
@@ -292,12 +295,12 @@ int Detoured__wspawnl(int mode, const wchar_t* cmdname, const wchar_t* arg0, con
 	}
 
 	// TODO: Not sure what the rule is here.. very confusing with CreateProcess having application in two places
-	cmdLine.Append('\"').Append(cmdname).Append('\"');
+	cmdLine.Append('\"').Append(arg0).Append('\"');
 
-	//wcscpy_s(cmdLine, 1024, arg0);
-	//wcscat_s(cmdLine, 1024, L" ");
-	//wcscat_s(cmdLine, 1024, arg1);
-	cmdLine.Append(arg1);
+	// arg1..argN are appended raw, separated by a single space. Callers (e.g. dumpbin) hand us pre-joined command-line
+	// fragments that already contain spaces, so we must not quote/escape them here.
+	if (arg1)
+		cmdLine.Append(' ').Append(arg1);
 	va_list args;
 	va_start(args, arg1);
 	while (wchar_t* argstr = va_arg(args, wchar_t*))
@@ -309,11 +312,15 @@ int Detoured__wspawnl(int mode, const wchar_t* cmdname, const wchar_t* arg0, con
 	STARTUPINFO si;
 	ZeroMemory(&si, sizeof(si));
 	si.cb = sizeof(si);
+	si.dwFlags = STARTF_USESTDHANDLES;
+	si.hStdInput = Detoured_GetStdHandle(STD_INPUT_HANDLE); // A console stdin is redirected to NUL inside Detoured_CreateProcessW
+	si.hStdOutput = Detoured_GetStdHandle(STD_OUTPUT_HANDLE);
+	si.hStdError = Detoured_GetStdHandle(STD_ERROR_HANDLE);
 	PROCESS_INFORMATION pi;
 	ZeroMemory(&pi, sizeof(pi));
 
 	DWORD flags = CREATE_NO_WINDOW;
-	if (!Detoured_CreateProcessW(cmdname, cmdLine.data, NULL, NULL, false, flags, NULL, NULL, &si, &pi))
+	if (!Detoured_CreateProcessW(cmdname, cmdLine.data, NULL, NULL, true, flags, NULL, NULL, &si, &pi))
 	{
 		UBA_ASSERT(false);
 		return -1;
@@ -329,7 +336,7 @@ int Detoured__wspawnl(int mode, const wchar_t* cmdname, const wchar_t* arg0, con
 	}
 
 	DWORD exitCode = 0;
-	if (!GetExitCodeProcess(pi.hProcess, &exitCode))
+	if (!Detoured_GetExitCodeProcess(pi.hProcess, &exitCode))
 	{
 		UBA_ASSERT(false);
 		return -1;

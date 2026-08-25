@@ -43,17 +43,98 @@ namespace uba
 #endif
 	}
 
-	bool SetThreadGroupAffinity(void* nativeThreadHandle, const GroupAffinity& affinity)
+#if PLATFORM_WINDOWS
+	// Query CPU set IDs grouped by processor group. CPU set IDs are opaque ULONGs — round-trip,
+	// never construct. Returns false if CpuSet APIs are unavailable (pre-Win10-1607).
+	static bool QueryCpuSetsByGroup(Vector<Vector<ULONG>>& outIdsPerGroup)
+	{
+		outIdsPerGroup.clear();
+
+		ULONG bytesNeeded = 0;
+		GetSystemCpuSetInformation(nullptr, 0, &bytesNeeded, GetCurrentProcess(), 0);
+		if (bytesNeeded == 0)
+			return false;
+
+		Vector<u8> buf(bytesNeeded);
+		if (!GetSystemCpuSetInformation((PSYSTEM_CPU_SET_INFORMATION)buf.data(), bytesNeeded, &bytesNeeded, GetCurrentProcess(), 0))
+			return false;
+
+		int groupCount = GetProcessorGroupCount();
+		outIdsPerGroup.resize(groupCount);
+
+		for (u8* p = buf.data(), *end = p + bytesNeeded; p < end; )
+		{
+			auto* info = (PSYSTEM_CPU_SET_INFORMATION)p;
+			if (info->Type == CpuSetInformation)
+			{
+				u16 g = info->CpuSet.Group;
+				if (g < groupCount)
+					outIdsPerGroup[g].push_back(info->CpuSet.Id);
+			}
+			p += info->Size; // entries are variable-length
+		}
+		return true;
+	}
+
+	// Cache CPU set topology — doesn't change at runtime. Empty outer vector = CpuSet APIs unavailable.
+	static const Vector<Vector<ULONG>>& GetCpuSetsByGroup()
+	{
+		static Vector<Vector<ULONG>> cache = []() {
+			Vector<Vector<ULONG>> v;
+			QueryCpuSetsByGroup(v);
+			return v;
+		}();
+		return cache;
+	}
+
+	// All CpuSet IDs flat across groups, cached. Saves DistributeProcessSoft a per-call alloc+memcpy.
+	static const Vector<ULONG>& GetAllCpuSetIds()
+	{
+		static Vector<ULONG> cache = []() {
+			Vector<ULONG> v;
+			for (const auto& g : GetCpuSetsByGroup())
+				v.insert(v.end(), g.begin(), g.end());
+			return v;
+		}();
+		return cache;
+	}
+#endif
+
+	bool DistributeProcessSoft(void* nativeProcessHandle, void* nativeMainThreadHandle)
 	{
 #if PLATFORM_WINDOWS
-		if (GetProcessorGroupCount() <= 1)
+		int groupCount = GetProcessorGroupCount();
+		if (groupCount <= 1)
 			return true;
-		GROUP_AFFINITY groupAffinity = {};
-		groupAffinity.Mask = affinity.mask;
-		groupAffinity.Group = affinity.group;
-		return ::SetThreadGroupAffinity(nativeThreadHandle, &groupAffinity, NULL);
+
+		const auto& allIds = GetAllCpuSetIds();
+		if (allIds.empty())
+			return false;
+
+		HANDLE proc = (HANDLE)nativeProcessHandle;
+		if (!::SetProcessDefaultCpuSets(proc, allIds.data(), (ULONG)allIds.size()))
+			return false;
+
+		if (nativeMainThreadHandle)
+		{
+			// Explicit wide CpuSet selection on the main thread — without this it keeps the
+			// primary-group GROUP_AFFINITY from CreateProcess, which worker threads then inherit
+			// and get clamped to one group regardless of process default CpuSets.
+			::SetThreadSelectedCpuSets((HANDLE)nativeMainThreadHandle, allIds.data(), (ULONG)allIds.size());
+
+			// Soft hint: round-robin the main thread's ideal processor across groups for placement.
+			static Atomic<int> counter;
+			int groupIdx = (counter++) % groupCount;
+			PROCESSOR_NUMBER ideal = {};
+			ideal.Group = (USHORT)groupIdx;
+			ideal.Number = 0;
+			::SetThreadIdealProcessorEx((HANDLE)nativeMainThreadHandle, &ideal, NULL);
+		}
+		return true;
 #else
-		return false;
+		(void)nativeProcessHandle;
+		(void)nativeMainThreadHandle;
+		return true;
 #endif
 	}
 
@@ -76,9 +157,14 @@ namespace uba
 
 	void Thread::Start(Function<u32()>&& f, const tchar* description)
 	{
+		// Most threads use 260-300kb stack space (mostly network messages)
+		// And biggest seen use 560kb (two network messages or so)
+		// So let's set stack size to 1mb
+		u64 stackSize = 1024*1024;
+
 		m_func = std::move(f);
 #if PLATFORM_WINDOWS
-		m_handle = CreateThread(NULL, 0, [](LPVOID p) -> DWORD { return ((Thread*)p)->m_func(); }, this, 0, NULL);
+		m_handle = CreateThread(NULL, stackSize, [](LPVOID p) -> DWORD { return ((Thread*)p)->m_func(); }, this, 0, NULL);
 		UBA_ASSERT(m_handle);
 		if (!m_handle)
 			return;
@@ -93,15 +179,14 @@ namespace uba
 		auto& pth = *(pthread_t*)&m_handle;
 
 		pthread_attr_t tattr;
-		// initialized with default attributes
 		err = pthread_attr_init(&tattr);
 
-		// TODO: Need to figure out a better value, or decrease stack usage
-		// without this though we get a bus error on Intel Macs
-		#if !defined(__arm__) && !defined(__arm64__)
-		size_t size = PTHREAD_STACK_MIN * 500;
-		err = pthread_attr_setstacksize(&tattr, size);
+		// Have no idea if this is needed but play safe for now (intel macs are becoming very uncommon)
+		#if PLATFORM_MAC && !defined(__arm__) && !defined(__arm64__)
+		stackSize = 4 * 1024 * 1024;
 		#endif
+
+		err = pthread_attr_setstacksize(&tattr, stackSize);
 
 		err = pthread_create(&pth, &tattr, [](void* p) -> void*
 			{
@@ -209,22 +294,6 @@ namespace uba
 		m_func = {};
 		m_handle = nullptr;
 		return true;
-	}
-
-	bool Thread::GetGroupAffinity(GroupAffinity& out)
-	{
-#if PLATFORM_WINDOWS
-		if (GetProcessorGroupCount() <= 1)
-			return true;
-		GROUP_AFFINITY aff;
-		if (!::GetThreadGroupAffinity(m_handle, &aff))
-			return false;
-		out.mask = aff.Mask;
-		out.group = aff.Group;
-		return true;
-#else
-		return false;
-#endif
 	}
 
 	bool Thread::IsInside() const
@@ -516,6 +585,8 @@ namespace uba
 			func(thread, callstack, callstackCount, nullptr);
 		}
 #endif
+#if !PLATFORM_WINDOWS
 		return true;
+#endif
 	}
 }

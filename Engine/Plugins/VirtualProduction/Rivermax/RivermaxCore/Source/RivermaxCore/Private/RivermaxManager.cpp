@@ -46,15 +46,8 @@ namespace UE::RivermaxCore
 	TMap<uint8, FString> FRivermaxTracingUtils::RmaxOutAncSendingFrameTraceEvents;
 
 	// Environment variable used to specify where Rivermax library is located. This enables having an installed version different than the one used by Unreal
-	// There is a known issue in 1.71.1 Rivermax version on linux, which is the reason for the split.
-#if PLATFORM_LINUX
-	
-	static const FString RivermaxLibraryEnvironmentVariable = TEXT("RIVERMAX_PATH_1_80_24");
-	static const uint32 RivermaxVersion[3] = { 1, 80, 24 };
-#else
-	static const FString RivermaxLibraryEnvironmentVariable = TEXT("RIVERMAX_PATH_1_71_30");
-	static const uint32 RivermaxVersion[3] = { 1, 71, 30 };
-#endif
+	static const FString RivermaxLibraryEnvironmentVariable = TEXT("RIVERMAX_PATH_1_90_18");
+	static const uint32 RivermaxVersion[3] = { 1, 90, 18 };
 }
 
 namespace UE::RivermaxCore::Private

@@ -287,12 +287,17 @@ void FDynamicWindTransformProvider::UnregisterProxy(const FSkinningSceneExtensio
 	}
 
 	const USkeletalMesh* SkeletalMesh = Cast<USkeletalMesh>(ExtensionProxy->GetSkinnedAsset());
-	if (SkeletalMesh == nullptr)
+	if (!SkeletalMesh)
 	{
 		return;
 	}
 
 	const USkeleton* Skeleton = SkeletalMesh->GetSkeleton();
+	if (!Skeleton)
+	{
+		return;
+	}
+
 	const bool bUsesBoneMap = ExtensionProxy->GetBoneTransformStorageMode() == EBoneTransformStorageMode::BoneMap;
 	auto EntryID = SkeletonLookup.FindId(FSkeletonKey{ Skeleton->GetGuid(), bUsesBoneMap });
 

@@ -124,6 +124,12 @@ bool UCustomizableObjectNodeSkeletalMeshParameter::HasPinViewer() const
 }
 
 
+bool UCustomizableObjectNodeSkeletalMeshParameter::IsAffectedByLOD() const
+{
+	return true;
+}
+
+
 FName UCustomizableObjectNodeSkeletalMeshParameter::GetCategory() const
 {
 	return UEdGraphSchema_CustomizableObject::PC_Mesh;

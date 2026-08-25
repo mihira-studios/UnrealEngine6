@@ -200,9 +200,18 @@ bool FPCGSaveDataViewElement::ExecuteInternal(FPCGContext* InContext) const
 		return true;
 	}
 
-	if (!bOverwriteFile && FPlatformFileManager::Get().GetPlatformFile().FileExists(*FilePath))
+	IPlatformFile& PlatformFile = FPlatformFileManager::Get().GetPlatformFile();
+	const bool bFileExists = PlatformFile.FileExists(*FilePath);
+
+	if (!bOverwriteFile && bFileExists)
 	{
 		PCGLog::LogErrorOnGraph(LOCTEXT("NoOverwriteFile", "File would be overwritten. Enable 'Overwrite Existing File' to bypass this check."));
+		return true;
+	}
+
+	if (bFileExists && PlatformFile.IsReadOnly(*FilePath))
+	{
+		PCGLog::LogErrorOnGraph(FText::Format(LOCTEXT("ReadOnlyFile", "Cannot save to read-only file '{0}'. If it is under source control, check it out (or clear the read-only flag) before saving."), FText::FromString(FilePath)), InContext);
 		return true;
 	}
 

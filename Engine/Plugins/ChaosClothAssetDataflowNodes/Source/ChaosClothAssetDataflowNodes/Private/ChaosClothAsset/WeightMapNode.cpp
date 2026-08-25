@@ -541,39 +541,62 @@ void FChaosClothAssetWeightMapNode::GetWeightsFromSnapshot(UE::Chaos::ClothAsset
 
 	OutValues.Reset();
 
-	int32 InVertexCount = 0;
-	int32 InFaceCount = 0;
+	TConstArrayView<FVector3f> ClothVertices;
+	TConstArrayView<FIntVector> ClothFaceIndices;
 	if (ClothFacade && ClothFacade->IsValid())
 	{
 		if (MeshTarget == EChaosClothAssetWeightMapMeshTarget::Simulation)
 		{
-			InVertexCount = ClothFacade->GetNumSimVertices3D();
-			InFaceCount = ClothFacade->GetNumSimFaces();
+			ClothVertices = ClothFacade->GetSimPosition3D();
+			ClothFaceIndices = ClothFacade->GetSimIndices3D();
 		}
 		else if (MeshTarget == EChaosClothAssetWeightMapMeshTarget::Render)
 		{
-			InVertexCount = ClothFacade->GetNumRenderVertices();
-			InFaceCount = ClothFacade->GetNumRenderFaces();
+			ClothVertices = ClothFacade->GetRenderPosition();
+			ClothFaceIndices = ClothFacade->GetRenderIndices();
 		}
 	}
 
 	const TManagedArray<float>* VtxWeights = Snapshot.Data.FindAttribute<float>(ChaosClothAssetWeightMapNode::Private::VertexWeightsAttributeName, ChaosClothAssetWeightMapNode::Private::VertexGroupName);
 	if (VtxWeights)
 	{
-		bool bMatchOriginalTopology = true;
-		bMatchOriginalTopology &= (Snapshot.Data.NumElements(ChaosClothAssetWeightMapNode::Private::VertexGroupName) == InVertexCount);
-		bMatchOriginalTopology &= (Snapshot.Data.NumElements(ChaosClothAssetWeightMapNode::Private::FaceGroupName) == InFaceCount);
-		// todo : add more checks
-
 		const TManagedArray<FVector3f>* VtxPositions = Snapshot.Data.FindAttribute<FVector3f>(ChaosClothAssetWeightMapNode::Private::VertexPositionsAttributeName, ChaosClothAssetWeightMapNode::Private::VertexGroupName);
-		const TManagedArray<FIntVector>* FaceIndices = Snapshot.Data.FindAttribute<FIntVector>(ChaosClothAssetWeightMapNode::Private::FaceIndicesAttributeName, ChaosClothAssetWeightMapNode::Private::FaceGroupName);
-		const bool bIsValidSourceMesh = (VtxPositions && FaceIndices);
+		bool bSameVertices = (VtxPositions && VtxPositions->Num() == ClothVertices.Num());
+		if (bSameVertices)
+		{
+			// more expensive check
+			for (int32 VtxIndex = 0; VtxIndex < ClothVertices.Num(); ++VtxIndex)
+			{
+				if (!FVector3f::PointsAreSame(ClothVertices[VtxIndex], (*VtxPositions)[VtxIndex]))
+				{
+					bSameVertices = false;
+					break;
+				}
+			}
+		}
 
-		const bool bIsValidTargetMesh = (InVertexCount > 0 && InFaceCount > 0);
+		const TManagedArray<FIntVector>* FaceIndices = Snapshot.Data.FindAttribute<FIntVector>(ChaosClothAssetWeightMapNode::Private::FaceIndicesAttributeName, ChaosClothAssetWeightMapNode::Private::FaceGroupName);
+		bool bSameFaceIndices = (FaceIndices && FaceIndices->Num() == ClothFaceIndices.Num());
+		if (bSameVertices && bSameFaceIndices)
+		{
+			// more expensive check
+			for (int32 FaceIndex = 0; FaceIndex < ClothFaceIndices.Num(); ++FaceIndex)
+			{
+				if (ClothFaceIndices[FaceIndex] != (*FaceIndices)[FaceIndex])
+				{
+					bSameFaceIndices = false;
+					break;
+				}
+			}
+		}
+
+		bool bMatchOriginalTopology = (bSameVertices && bSameFaceIndices);
+		const bool bIsValidSourceMesh = (VtxPositions && FaceIndices);
+		const bool bIsValidTargetMesh = (ClothVertices.Num() > 0 && ClothFaceIndices.Num() > 0);
 
 		if (!bMatchOriginalTopology)
 		{
-			if (bIsValidSourceMesh && bIsValidTargetMesh)
+			if (bIsValidSourceMesh && bIsValidTargetMesh && ClothFacade)
 			{
 				// We need to transfer the transfer the data over to the new topology 
 				if (MeshTarget == EChaosClothAssetWeightMapMeshTarget::Simulation)

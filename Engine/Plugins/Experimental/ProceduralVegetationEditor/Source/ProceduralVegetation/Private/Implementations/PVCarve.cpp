@@ -382,7 +382,14 @@ void FPVCarve::CarveFromBottom(FManagedArrayCollection& OutCollection, const FMa
 			if (BranchNumbersToLengthFromRoots.Contains(BranchNumber) && BranchNumbersToLengthFromRoots[BranchNumber] < CarveLengthFromRoot)
 			{
 				const int32 Index = BranchNumbersToBranchIDs[BranchNumber];
-				MarkSubtreeForRemoval(Index, BranchFacadeSource, BranchNumbersToBranchIDs, BranchesToRemove,PointsToRemove);
+
+				// Do not remove the child's first point if it is the fused point with the kept new base point
+				// (TrunkPoints[EndIndex]); otherwise the new base is deleted and the re-grounded trunk floats above the origin.
+				const TArray<int32>& ChildBranchPoints = BranchFacadeSource.GetPoints(Index);
+				
+				const bool bSkipFirstPoint = ChildBranchPoints.Num() > 0 && ChildBranchPoints[0] == TrunkPoints[EndIndex];
+
+				MarkSubtreeForRemoval(Index, BranchFacadeSource, BranchNumbersToBranchIDs, BranchesToRemove, PointsToRemove, bSkipFirstPoint);
 			}
 		}
 
@@ -394,6 +401,9 @@ void FPVCarve::CarveFromBottom(FManagedArrayCollection& OutCollection, const FMa
 
 		TArray<int32> UpdatedTrunkPoints = TArray(&TrunkPoints[EndIndex], NumOfPointsInTrunk - EndIndex);
 		BranchFacadeOut.SetPoints(TrunkIndex, UpdatedTrunkPoints);
+
+		// Re-grounding dropped the old trunk base point; keep branchSourceBudNumber on the new base.
+		BranchFacadeOut.SetBranchSourceBudNumber(TrunkIndex, PointFacadeSource.GetBudNumber(UpdatedTrunkPoints[0]));
 
 		// Adjust End point
 		const int32 CurrentPointIndex = TrunkPoints[EndIndex];

@@ -157,6 +157,9 @@ bool FPCGCopyAttributesElement::ExecuteInternal(FPCGContext* Context) const
 	TArray<FPCGTaggedData> Targets = Context->InputData.GetInputsByPin(PCGCopyPointsConstants::TargetPointsLabel);
 
 	TArray<FPCGTaggedData>& Outputs = Context->OutputData.TaggedData;
+	
+	const bool bCopyAllAttributes = Settings->bCopyAllAttributes;
+	const bool bCopyAllDomains = bCopyAllAttributes && Settings->bCopyAllDomains;
 
 	const int32 NumSources = Sources.Num();
 	const int32 NumTargets = Targets.Num();
@@ -201,7 +204,7 @@ bool FPCGCopyAttributesElement::ExecuteInternal(FPCGContext* Context) const
 		bool bSuccess = false;
 		UPCGData* OutputData = nullptr;
 
-		auto DoCopy = [this, TargetData, &Sources, Context, Settings, &bSuccess, &OutputData](int32 SourceIndex)
+		auto DoCopy = [this, TargetData, &Sources, Context, Settings, &bSuccess, &OutputData, bCopyAllAttributes, bCopyAllDomains](int32 SourceIndex)
 		{
 			const FPCGTaggedData& Source = Sources[SourceIndex];
 			const UPCGData* SourceData = Source.Data;
@@ -222,15 +225,15 @@ bool FPCGCopyAttributesElement::ExecuteInternal(FPCGContext* Context) const
 				return;
 			}
 
-			// Early out when trying to copy all attributes from self, since nothing will happen
-			if (bIsSameData && Settings->bCopyAllAttributes)
+			// Early out when trying to copy all attributes from self, since nothing will happen (Only when we do not have a mapping or copying all domains)
+			if (bIsSameData && ((bCopyAllAttributes && Settings->MetadataDomainsMapping.IsEmpty()) || bCopyAllDomains))
 			{
 				PCGE_LOG(Verbose, LogOnly, LOCTEXT("TrivialAllCopy", "Copying all attributes on itself is a trivial operation."));
 				return;
 			}
 
 			// Early out when trying to copy same value to self
-			if (bIsSameData && Settings->InputSource == Settings->OutputTarget)
+			if (bIsSameData && Settings->InputSource == Settings->OutputTarget && !bCopyAllAttributes)
 			{
 				PCGE_LOG(Verbose, LogOnly, LOCTEXT("TrivialCopy", "Copying attribute to itself is a trivial operation."));
 				return;
@@ -241,7 +244,7 @@ bool FPCGCopyAttributesElement::ExecuteInternal(FPCGContext* Context) const
 				OutputData = TargetData->DuplicateData(Context);
 			}
 
-			if (Settings->bCopyAllAttributes)
+			if (bCopyAllAttributes)
 			{
 				PCGMetadataHelpers::FPCGCopyAllAttributesParams Params
 				{
@@ -250,7 +253,7 @@ bool FPCGCopyAttributesElement::ExecuteInternal(FPCGContext* Context) const
 					.OptionalContext = Context,
 				};
 
-				if (Settings->bCopyAllDomains)
+				if (bCopyAllDomains)
 				{
 					Params.InitializeMappingForAllDomains();
 				}

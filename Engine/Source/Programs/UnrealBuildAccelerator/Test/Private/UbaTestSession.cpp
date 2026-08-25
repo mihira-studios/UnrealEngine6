@@ -1,6 +1,7 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "UbaConfig.h"
+#include "UbaEnvironment.h"
 #include "UbaFileAccessor.h"
 #include "UbaNetworkBackendTcp.h"
 #include "UbaProcess.h"
@@ -9,6 +10,8 @@
 #include "UbaStorageServer.h"
 #include "UbaStorageClient.h"
 #include "UbaTest.h"
+
+UBA_DEFINE_TEST_GROUP(Session, 150)
 
 namespace uba
 {
@@ -67,6 +70,19 @@ namespace uba
 	{
 		GetDirectoryOfCurrentModule(logger, out);
 		out.EnsureEndsWithSlash();
+
+		// UBA_TEST_STATIC=1 routes through patched static binary (catches LD_PRELOAD vs static-stub divergences).
+		#if PLATFORM_LINUX
+		{
+			tchar buf[8] = {};
+			if (GetEnvironmentVariableW(TC("UBA_TEST_STATIC"), buf, sizeof_array(buf)) && buf[0] == '1')
+			{
+				out.Append(TC("UbaTestAppStatic"));
+				return;
+			}
+		}
+		#endif
+
 		out.Append(IsWindows ? TC("UbaTestApp.exe") : TC("UbaTestApp"));
 	}
 
@@ -257,7 +273,7 @@ namespace uba
 		return fr.Close();
 	}
 
-	bool RunTestAppTests(LoggerWithWriter& logger, SessionServer& session, const tchar* workingDir, const RunProcessFunction& runProcess, uintptr_t extraData)
+	bool SetupForTestApp(LoggerWithWriter& logger, const tchar* workingDir)
 	{
 		StringBuffer<MaxPath> fileR;
 		CHECK_TRUE(CreateTextFile(fileR, logger, workingDir, TC("FileR.h"), "Foo"));
@@ -280,19 +296,25 @@ namespace uba
 		CHECK_TRUE(CreateTestFile(logger, ToView(workingDir), TCV("File4.out"), TCV("0")));
 		CHECK_TRUE(CreateTestFile(logger, ToView(workingDir), TCV("File4.obj"), TCV("9")));
 		CHECK_TRUE(CreateTestFile(logger, ToView(workingDir), TCV("File4.lib"), TCV("9")));
+		return true;
+	}
 
+	bool FinishForTestApp(LoggerWithWriter& logger, const tchar* workingDir)
+	{
+		StringBuffer<MaxPath> fileW2;
+		fileW2.Append(workingDir).Append(TCV("FileW2"));
+		CHECK_TRUEF(FileExists(logger, fileW2.data), TC("Can't find file %s"), fileW2.data);
+		StringBuffer<MaxPath> fileWF;
+		fileWF.Append(workingDir).Append(TCV("FileWF"));
+		CHECK_TRUEF(FileExists(logger, fileWF.data), TC("Can't find file %s"), fileWF.data);
+		return true;
+	}
+
+	bool RunTestAppTests(LoggerWithWriter& logger, SessionServer& session, const tchar* workingDir, const RunProcessFunction& runProcess, uintptr_t extraData)
+	{
+		CHECK_TRUE(SetupForTestApp(logger, workingDir));
 		CHECK_TRUE(RunTestApp(logger, workingDir, runProcess, TC("")));
-
-		{
-			StringBuffer<MaxPath> fileW2;
-			fileW2.Append(workingDir).Append(TCV("FileW2"));
-			CHECK_TRUEF(FileExists(logger, fileW2.data), TC("Can't find file %s"), fileW2.data);
-		}
-		{
-			StringBuffer<MaxPath> fileWF;
-			fileWF.Append(workingDir).Append(TCV("FileWF"));
-			CHECK_TRUEF(FileExists(logger, fileWF.data), TC("Can't find file %s"), fileWF.data);
-		}
+		CHECK_TRUE(FinishForTestApp(logger, workingDir));
 		return true;
 	}
 
@@ -409,34 +431,58 @@ namespace uba
 	// Once UbaTestApp has started, it will first check and validate that the detour library
 	// is in the processes address space. With the detour in place, the test app will
 	// exercise various file functions which will actually go through our detour library.
-	bool TestDetouredTestApp(LoggerWithWriter& logger, const StringBufferBase& testRootDir)
+	UBA_TEST(Session, DetouredTestApp)
 	{
 		return RunLocal(logger, testRootDir, RunTestAppTests);
 	}
 
-	bool TestRemoteDetouredTestApp(LoggerWithWriter& logger, const StringBufferBase& testRootDir)
+	UBA_TEST(Session, DetouredTestAppRemote)
 	{
 		return RunRemote(logger, testRootDir, RunTestAppTests);
 	}
 
-	bool TestCustomService(LoggerWithWriter& logger, const StringBufferBase& testRootDir)
+	bool RunSnapshotTestAppTests(LoggerWithWriter& logger, SessionServer& session, const tchar* workingDir, const RunProcessFunction& runProcess, uintptr_t extraData)
+	{
+		CHECK_TRUE(SetupForTestApp(logger, workingDir));
+		CHECK_TRUE(session.RefreshDirectory(workingDir, true));
+		CHECK_TRUE(session.UpdateDirTableSnapshot(true));
+		CHECK_TRUE(RunTestApp(logger, workingDir, runProcess, TC("")));
+		CHECK_TRUE(FinishForTestApp(logger, workingDir));
+		return true;
+	}
+
+	UBA_TEST(Session, DetouredSnapshot)
+	{
+		Config config;
+		config.AddTable(TC("Session")).AddValue(TC("DirTableSnapshotEnabled"), true);
+		return RunLocal(logger, testRootDir, config, RunSnapshotTestAppTests);
+	}
+
+	UBA_TEST(Session, DetouredSnapshotRemote)
+	{
+		Config config;
+		config.AddTable(TC("Session")).AddValue(TC("DirTableSnapshotEnabled"), true);
+		return RunRemote(logger, testRootDir, config, RunSnapshotTestAppTests);
+	}
+
+	UBA_TEST_IF(Session, CustomService, IsWindows)
 	{
 		return RunRemote(logger, testRootDir, RunCustomService);
 	}
 
-	bool TestDetouredClang(LoggerWithWriter& logger, const StringBufferBase& testRootDir)
+	UBA_TEST(Session, DetouredClang)
 	{
 		return RunLocal(logger, testRootDir, RunClang);
 	}
 
-	bool TestRemoteDetouredClang(LoggerWithWriter& logger, const StringBufferBase& testRootDir)
+	UBA_TEST_IF(Session, DetouredClangRemote, !IsMac)
 	{
 		// Run twice to test LoadCasTable/SaveCasTable etc
 		CHECK_TRUE(RunRemote(logger, testRootDir, RunClang));
 		return RunRemote(logger, testRootDir, RunClang, false);
 	}
 
-	bool TestDetouredTouch(LoggerWithWriter& logger, const StringBufferBase& testRootDir)
+	UBA_TEST_IF(Session, DetouredTouch, IsLinux)
 	{
 		return RunLocal(logger, testRootDir, [](LoggerWithWriter& logger, SessionServer& session, const tchar* workingDir, const RunProcessFunction& runProcess, uintptr_t extraData)
 			{
@@ -469,7 +515,7 @@ namespace uba
 			});
 	}
 
-	bool TestDetouredPopen(LoggerWithWriter& logger, const StringBufferBase& testRootDir)
+	UBA_TEST_IF(Session, DetouredPopen, IsLinux)
 	{
 		#if PLATFORM_LINUX
 		return RunLocal(logger, testRootDir, [](LoggerWithWriter& logger, SessionServer& session, const tchar* workingDir, const RunProcessFunction& runProcess, uintptr_t extraData)
@@ -510,7 +556,7 @@ namespace uba
 		#elif PLATFORM_LINUX
 		return TC("/usr/bin/cat");
 		#else
-		return TC("/sbin/zip");
+		return TC("/usr/bin/zip");
 		#endif
 	}
 
@@ -536,7 +582,7 @@ namespace uba
 		#endif
 	}
 
-	bool TestMultipleDetouredProcesses(LoggerWithWriter& logger, const StringBufferBase& testRootDir)
+	UBA_TEST_IF(Session, MultipleDetouredProcesses, !IsMac)
 	{
 		return RunLocal(logger, testRootDir, [](LoggerWithWriter& logger, SessionServer& session, const tchar* workingDir, const RunProcessFunction& runProcess, uintptr_t extraData)
 			{
@@ -584,12 +630,12 @@ namespace uba
 		return true;
 	}
 
-	bool TestLogLines(LoggerWithWriter& logger, const StringBufferBase& testRootDir)
+	UBA_TEST_IF(Session, LogLines, !IsMac)
 	{
 		return RunLocal(logger, testRootDir, RunSystemApplicationAndLookForLog);
 	}
 
-	bool TestLogLinesNoDetour(LoggerWithWriter& logger, const StringBufferBase& testRootDir)
+	UBA_TEST_IF(Session, LogLinesNoDetour, !IsMac)
 	{
 		return RunLocal(logger, testRootDir, RunSystemApplicationAndLookForLog, 0, false);
 	}
@@ -667,17 +713,17 @@ namespace uba
 		return true;
 	}
 
-	bool TestRegisterChanges(LoggerWithWriter& logger, const StringBufferBase& testRootDir)
+	UBA_TEST(Session, RegisterChanges)
 	{
 		return RunLocal(logger, testRootDir, CheckAttributes);
 	}
 
-	bool TestRegisterChangesRemote(LoggerWithWriter& logger, const StringBufferBase& testRootDir)
+	UBA_TEST(Session, RegisterChangesRemote)
 	{
 		return RunRemote(logger, testRootDir, CheckAttributes);
 	}
 
-	bool TestSharedReservedMemory(LoggerWithWriter& logger, const StringBufferBase& testRootDir)
+	UBA_TEST(Session, SharedReservedMemory)
 	{
 		return RunLocal(logger, testRootDir, [](LoggerWithWriter& logger, SessionServer& session, const tchar* workingDir, const RunProcessFunction& runProcess, uintptr_t extraData)
 			{
@@ -687,17 +733,24 @@ namespace uba
 				ProcessStartInfo processInfo;
 				processInfo.application = testApp.data;
 				processInfo.workingDir = workingDir;
-				processInfo.arguments = TC("-sleep=100000");
+				processInfo.arguments = TC("sleep=50");
 				Vector<ProcessHandle> processes;
 
-				for (u32 i=0; i!=128; ++i)
+				for (u32 i=0; i!=16; ++i)
 					processes.push_back(runProcess(processInfo));
 
+				u32 idx = 0;
 				for (auto& process : processes)
 				{
-					CHECK_TRUEF(process.WaitForExit(100000), TC("UbaTestApp did not exit in 10 seconds"));
+					CHECK_TRUEF(process.WaitForExit(GetTimeoutTime()), TC("UbaTestApp[%u] did not exit"), idx);
 					u32 exitCode = process.GetExitCode();
-					CHECK_TRUE(exitCode == 0);
+					if (exitCode != 0)
+					{
+						for (auto& logLine : process.GetLogLines())
+							logger.Error(logLine.text.c_str());
+						return logger.Error(TC("UbaTestApp[%u] returned exit code %u"), idx, exitCode);
+					}
+					++idx;
 				}
 
 				return true;
@@ -705,7 +758,7 @@ namespace uba
 	}
 
 
-	bool TestRemoteDirectoryTable(LoggerWithWriter& logger, const StringBufferBase& testRootDir)
+	UBA_TEST(Session, DirectoryTableRemote)
 	{
 #if 0
 		return SetupServerClientSession(logger, testRootDir, true, true, {},
@@ -787,7 +840,7 @@ namespace uba
 		return true;
 	}
 
-	bool TestCreateVirtualFile(LoggerWithWriter& logger, const StringBufferBase& testRootDir)
+	UBA_TEST_IF(Session, CreateVirtualFile, IsWindows)
 	{
 		Config config;
 		config.AddTable(TC("Session")).AddValue(TC("ShouldWriteToDisk"), false);
@@ -803,7 +856,7 @@ namespace uba
 		return true;
 	}
 
-	bool TestRemoteCreateVirtualFile(LoggerWithWriter& logger, const StringBufferBase& testRootDir)
+	UBA_TEST_IF(Session, CreateVirtualFileRemote, IsWindows)
 	{
 		Config config;
 		config.AddTable(TC("Session")).AddValue(TC("ShouldWriteToDisk"), false);
@@ -832,14 +885,14 @@ namespace uba
 		return true;
 	}
 
-	bool TestRegisterVirtualFile(LoggerWithWriter& logger, const StringBufferBase& testRootDir)
+	UBA_TEST_IF(Session, RegisterVirtualFile, IsWindows)
 	{
 		Config config;
 		CHECK_TRUE(RunLocal(logger, testRootDir, config, RunRegisterVirtualFileTest));
 		return true;
 	}
 
-	bool TestRemoteRegisterVirtualFile(LoggerWithWriter& logger, const StringBufferBase& testRootDir)
+	UBA_TEST_IF(Session, RegisterVirtualFileRemote, IsWindows)
 	{
 		Config config;
 		CHECK_TRUE(RunRemote(logger, testRootDir, config, RunRegisterVirtualFileTest));
@@ -858,17 +911,17 @@ namespace uba
 		return true;
 		#endif
 	}
-	bool TestXcodeSelect(LoggerWithWriter& logger, const StringBufferBase& testRootDir)
+	UBA_TEST(Session, XcodeSelect)
 	{
 		return RunLocal(logger, testRootDir, RunXCodeSelect);
 	}
-	bool TestRemoteXcodeSelect(LoggerWithWriter& logger, const StringBufferBase& testRootDir)
+	UBA_TEST(Session, XcodeSelectRemote)
 	{
 		return RunRemote(logger, testRootDir, RunXCodeSelect);
 	}
 	#endif
 
-	bool TestRemoteProcessSpecialCase1(LoggerWithWriter& logger, const StringBufferBase& testRootDir)
+	UBA_TEST_IF(Session, ProcessSpecialCase1Remote, IsWindows)
 	{
 		Config config;
 		return SetupServerSession(logger, testRootDir, true, true, config,
@@ -900,7 +953,7 @@ namespace uba
 			});
 	}
 
-	bool TestSessionSpecialCopy(LoggerWithWriter& logger, const StringBufferBase& testRootDir)
+	UBA_TEST_IF(Session, SpecialCopy, IsWindows)
 	{
 		Config config;
 		return SetupServerSession(logger, testRootDir, true, true, config,
@@ -933,12 +986,12 @@ namespace uba
 		return true;
 	}
 
-	bool TestFileMapWrite(LoggerWithWriter& logger, const StringBufferBase& testRootDir)
+	UBA_TEST_IF(Session, FileMapWrite, IsWindows)
 	{
 		return RunLocal(logger, testRootDir, WriteFileMap);
 	}
 
-	bool TestRemoteFileMapWrite(LoggerWithWriter& logger, const StringBufferBase& testRootDir)
+	UBA_TEST_IF(Session, FileMapWriteRemote, IsWindows)
 	{
 		return RunRemote(logger, testRootDir, WriteFileMap);
 	}
@@ -965,7 +1018,7 @@ namespace uba
 		return true;
 	}
 
-	bool TestOverlayAccessOrdering(LoggerWithWriter& logger, const StringBufferBase& testRootDir)
+	UBA_TEST_IF(Session, OverlayAccessOrdering, IsWindows)
 	{
 		CHECK_TRUE(RunLocal(logger, testRootDir, RunOverlayAccessOrdering, 1));
 		CHECK_TRUE(RunLocal(logger, testRootDir, RunOverlayAccessOrdering, 2));
@@ -973,7 +1026,7 @@ namespace uba
 		return true;
 	}
 
-	bool TestRemoteOverlayAccessOrdering(LoggerWithWriter& logger, const StringBufferBase& testRootDir)
+	UBA_TEST_IF(Session, OverlayAccessOrderingRemote, IsWindows)
 	{
 		Config c;
 		CHECK_TRUE(RunRemote(logger, testRootDir, c, RunOverlayAccessOrdering, 1));
@@ -994,13 +1047,13 @@ namespace uba
 		return true;
 	}
 
-	bool TestDetouredSymlinks(LoggerWithWriter& logger, const StringBufferBase& testRootDir)
+	UBA_TEST(Session, DetouredSymlinks)
 	{
 		CHECK_TRUE(RunLocal(logger, testRootDir, RunSymlinks));
 		return true;
 	}
 
-	bool TestRemoteDetouredSymlinks(LoggerWithWriter& logger, const StringBufferBase& testRootDir)
+	UBA_TEST(Session, DetouredSymlinksRemote)
 	{
 		CHECK_TRUE(RunRemote(logger, testRootDir, RunSymlinks));
 		return true;

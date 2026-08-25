@@ -71,38 +71,42 @@ void SPathPicker::Construct( const FArguments& InArgs )
 	{
 		const FName VirtualPath = IContentBrowserDataModule::Get().GetSubsystem()->ConvertInternalPathToVirtual(*DefaultPath);
 		// Path is created by SPathView::Construct if necessary
+		if (bOnPathSelectedPassesVirtualPaths)
+		{
+			LastSelectedPath = VirtualPath.ToString();
+		}
+		else
+		{
+			LastSelectedPath = DefaultPath;
+		}
+
 		if (InArgs._PathPickerConfig.bNotifyDefaultPathSelected)
 		{
-			if (bOnPathSelectedPassesVirtualPaths)
-			{
-				OnPathSelected.ExecuteIfBound(VirtualPath.ToString());
-			}
-			else
-			{				
-				OnPathSelected.ExecuteIfBound(DefaultPath);
-			}
+			OnPathSelected.ExecuteIfBound(LastSelectedPath);
 		}
 	}
 }
 
 void SPathPicker::OnItemSelectionChanged(const FContentBrowserItem& SelectedItem, ESelectInfo::Type SelectInfo)
 {
-	if (SelectInfo == ESelectInfo::Direct)
-	{
-		return;
-	}
-
+	FString NewSelectedPath;
 	FName SelectedPackagePath;
 	if (SelectedItem.IsFolder())
 	{
 		if (bOnPathSelectedPassesVirtualPaths)
 		{
-			OnPathSelected.ExecuteIfBound(SelectedItem.GetVirtualPath().ToString());
+			NewSelectedPath = SelectedItem.GetVirtualPath().ToString();
 		}
 		else if (SelectedItem.Legacy_TryGetPackagePath(SelectedPackagePath))
 		{
-			OnPathSelected.ExecuteIfBound(SelectedPackagePath.ToString());
+			NewSelectedPath = SelectedPackagePath.ToString();
 		}
+	}
+
+	if (!NewSelectedPath.IsEmpty() && NewSelectedPath != LastSelectedPath)
+	{
+		LastSelectedPath = NewSelectedPath;
+		OnPathSelected.ExecuteIfBound(NewSelectedPath);
 	}
 }
 

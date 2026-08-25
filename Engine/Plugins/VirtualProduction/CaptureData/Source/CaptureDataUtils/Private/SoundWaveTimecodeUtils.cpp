@@ -67,8 +67,10 @@ FTimecode USoundWaveTimecodeUtils::GetTimecode(const USoundWave* InSoundWave)
 	check(SoundWaveTimecodeInfo->NumSamplesPerSecond > 0);
 
 	constexpr bool bRollover = true;
-	FTimecode Timecode(SoundWaveTimecodeInfo->GetNumSecondsSinceMidnight(), SoundWaveTimecodeInfo->TimecodeRate, bRollover);
-	Timecode.bDropFrameFormat = SoundWaveTimecodeInfo->bTimecodeIsDropFrame;
+	FTimecode Timecode(SoundWaveTimecodeInfo->GetNumSecondsSinceMidnight(),
+					   SoundWaveTimecodeInfo->TimecodeRate,
+					   SoundWaveTimecodeInfo->bTimecodeIsDropFrame,
+					   bRollover);
 
 	return Timecode;
 }

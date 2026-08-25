@@ -10,7 +10,7 @@ namespace uba
 	// Minimal std::list replacement: doubly-linked, heap-allocated nodes.
 	// Elements never move in memory — pointers/refs/iterators stay valid
 	// across insert/erase of other elements.
-	template<typename T, typename Alloc = Allocator<T>>
+	template<typename T, typename NodeAlloc = Allocator>
 	class List
 	{
 		struct NodeBase
@@ -24,8 +24,6 @@ namespace uba
 			template<typename... Args>
 			Node(Args&&... args) : value(std::forward<Args>(args)...) {}
 		};
-
-		using NodeAlloc = Allocator<Node>;
 
 	public:
 		using value_type = T;
@@ -258,7 +256,7 @@ namespace uba
 		template<typename... Args>
 		Node* create_node(Args&&... args)
 		{
-			Node* n = m_alloc.allocate(1);
+			Node* n = (Node*)m_alloc.Allocate(sizeof(Node), alignof(Node));
 			new (n) Node(std::forward<Args>(args)...);
 			return n;
 		}
@@ -266,7 +264,7 @@ namespace uba
 		void destroy_node(Node* n)
 		{
 			n->~Node();
-			m_alloc.deallocate(n, 1);
+			m_alloc.Deallocate(n, sizeof(Node), alignof(Node));
 		}
 
 		void link_before(NodeBase* pos, NodeBase* n)

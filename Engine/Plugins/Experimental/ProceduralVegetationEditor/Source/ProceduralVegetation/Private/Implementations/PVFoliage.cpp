@@ -132,6 +132,11 @@ namespace PVFoliage
 
 		for (const auto& AttachmentPoint : FilteredAttachmentPoints)
 		{
+			if (FMath::Abs(AttachmentPoint.Scale) <= UE_KINDA_SMALL_NUMBER)
+			{
+				continue;
+			}
+
 			const int32 PickedFoliageIndex = ConditionPicker::PickCandidateIndex(
 				FoliageInfos.Num(),
 				DistributionConditions,

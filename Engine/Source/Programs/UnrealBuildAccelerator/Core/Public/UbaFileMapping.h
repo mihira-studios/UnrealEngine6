@@ -32,7 +32,12 @@ namespace uba
 #endif
 #endif
 
-	enum MemoryMapType { MemoryMapType_ReadOnly, MemoryMapType_ReadWrite, MemoryMapType_CopyOnWrite };
+	// LazyCopyOnWrite: like CopyOnWrite but on Windows the view is mapped read-only so it does
+	// not eagerly charge commit for the whole view. Pages are flipped to copy-on-write on the
+	// first write fault by a vectored exception handler (see RegisterLazyCowRange in the detour),
+	// so commit tracks only the pages the tool actually dirties. On POSIX it is identical to
+	// CopyOnWrite (MAP_PRIVATE already commits lazily on write fault).
+	enum MemoryMapType { MemoryMapType_ReadOnly, MemoryMapType_ReadWrite, MemoryMapType_CopyOnWrite, MemoryMapType_LazyCopyOnWrite };
 
 	FileMappingHandle FileMapping_Create(Logger& logger, u32 flProtect, u64 maxSize, const fmchar* name, const fmchar* hint);
 	FileMappingHandle FileMapping_CreateFromFile(Logger& logger, FileHandle file, u32 flProtect, u64 maxSize, const fmchar* hint);
@@ -47,6 +52,12 @@ namespace uba
 
 	FileMappingHandle FileMapping_DuplicateFromHost(FileMappingHandle handle, const char* hint);
 	u8* FileMapping_MapFromHost(FileMappingHandle handle, u64 size, u64 offset, bool writable, const char* hint);
+	u8* FileMapping_MapFromHost2(FileMappingHandle handle, u64 size, u64 offset, MemoryMapType mapType, void* targetAddress, const char* hint);
+
+	// Pick memfd/shm/disk backing once before any mapping is created (Linux). outEnv gets the env var to inject into children.
+	bool FileMapping_ResolveBacking(Logger& logger, const fmchar* preferredDir, u64 shmFloorBytes, char* outEnv = nullptr, int outEnvCap = 0);
+	extern char g_fileMappingBackingEnv[512]; // ResolveBacking's choice; the session injects it into children
+
 
 	////////////////////////////////////////////////////////////////////////////////////////////////////
 
@@ -62,6 +73,7 @@ namespace uba
 		UBA_FM_FUNC(UnmapPlaceholder) \
 		UBA_FM_FUNC(DuplicateFromHost) \
 		UBA_FM_FUNC(MapFromHost) \
+		UBA_FM_FUNC(ResolveBacking) \
 
 		//UBA_FM_FUNC(CopyMem)
 

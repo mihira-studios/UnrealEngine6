@@ -13,6 +13,7 @@
 #include "MuT/ASTOpConditional.h"
 #include "MuT/ASTOpImageCompose.h"
 #include "MuT/ASTOpImageMultiCompose.h"
+#include "MuT/ASTOpImageConform.h"
 #include "MuT/ASTOpImageMipmap.h"
 #include "MuT/ASTOpImagePatch.h"
 #include "MuT/ASTOpImageLayer.h"
@@ -241,6 +242,16 @@ namespace UE::Mutable::Private
 			break;
 		}
 
+		case EOpType::IM_CONFORM:
+		{
+			Ptr<ASTOpImageConform> NewOp = UE::Mutable::Private::Clone<ASTOpImageConform>(sourceAt);
+
+			NewOp->ConformDescriptor.m_format = format;
+			NewOp->ConformDescriptor.FormatIfAlpha = FormatIfAlpha;
+
+			at = NewOp;
+			break;
+		}
 		default:
 		{
 
@@ -560,6 +571,16 @@ namespace UE::Mutable::Private
 			break;
 		}
 
+		case EOpType::IM_CONFORM:
+		{
+			Ptr<ASTOpImageConform> NewOp = UE::Mutable::Private::Clone<ASTOpImageConform>(at);
+
+			NewOp->ConformDescriptor.m_format = format;
+			NewOp->ConformDescriptor.FormatIfAlpha = currentFormatOp->FormatIfAlpha;
+
+			newAt = NewOp;
+			break;
+		}
 
 		default:
 			break;

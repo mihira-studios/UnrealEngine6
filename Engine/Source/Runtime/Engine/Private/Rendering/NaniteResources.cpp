@@ -719,7 +719,9 @@ void FSceneProxyBase::OnMaterialsUpdated(bool bOverrideMaterialRelevance)
 		if (!bOverrideMaterialRelevance)
 		{
 			MaterialSection.MaterialRelevance = ShadingMaterial->GetRelevance_Concurrent(GetScene().GetShaderPlatform());
-			MaterialSection.bTranslucent = IsTranslucentBlendMode(ShadingMaterial->GetBlendMode());
+			// Only route through the Nanite translucency pipeline when the blend mode is supported (gated by
+			// r.Nanite.AllowTranslucency). Otherwise it is handled as an unsupported blend mode and falls back.
+			MaterialSection.bTranslucent = Nanite::IsSupportedBlendMode(ShadingMaterial->GetBlendMode()) && IsTranslucentBlendMode(ShadingMaterial->GetBlendMode());
 		}
 		CombinedMaterialRelevance |= MaterialSection.MaterialRelevance;
 

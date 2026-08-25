@@ -312,10 +312,10 @@ UMovieSceneStitchAnimSection::UMovieSceneStitchAnimSection(const FObjectInitiali
 
 	UMovieSceneSequence* OuterSequence = GetTypedOuter<UMovieSceneSequence>();
 
-	if (OuterSequence)
+	if (UMovieScene* MovieScene = OuterSequence ? OuterSequence->GetMovieScene() : nullptr)
 	{
-		FFrameRate TickResolution = GetTypedOuter<UMovieSceneSequence>()->GetMovieScene()->GetTickResolution();
-		FFrameRate DisplayRate = GetTypedOuter<UMovieSceneSequence>()->GetMovieScene()->GetDisplayRate();
+		FFrameRate TickResolution = MovieScene->GetTickResolution();
+		FFrameRate DisplayRate = MovieScene->GetDisplayRate();
 
 		FFrameTime EndTime = ConvertFrameTime(FFrameTime(5), DisplayRate, TickResolution);
 

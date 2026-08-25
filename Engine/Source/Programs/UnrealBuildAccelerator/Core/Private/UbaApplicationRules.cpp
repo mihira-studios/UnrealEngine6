@@ -159,6 +159,11 @@ namespace uba
 		{
 			return true;
 		}
+
+		virtual bool ShouldWriteFilesBeforeWaitOnExit() const override
+		{
+			return true;
+		}
 	};
 
 	class ApplicationRulesVcLink : public ApplicationRulesVC
@@ -251,6 +256,11 @@ namespace uba
 		{
 			return true;
 		}
+
+		virtual bool ShouldWriteFilesBeforeWaitOnExit() const override
+		{
+			return true;
+		}
 	};
 
 	class ApplicationCvtresExe : public ApplicationRulesLinkExe { virtual bool Time64AlwaysReturnZero() const override { return true; } };
@@ -312,6 +322,11 @@ namespace uba
 		}
 
 		virtual bool SupportsPlaceholder(StringView fileName) const override { return SupportsLinkerPlaceholder(fileName); }
+
+		virtual bool ShouldWriteFilesBeforeWaitOnExit() const override
+		{
+			return true;
+		}
 	};
 
 	// ==== Clang tool chain ====
@@ -788,6 +803,14 @@ namespace uba
 		}
 	};
 
+	class ApplicationRulesDumpbin : public ApplicationRules
+	{
+		virtual bool CanDependOnCompressedFiles() override
+		{
+			return true;
+		}
+	};
+
 	template<typename T, size_t size>
 	constexpr u32 ApplicationHash(T (&buffer)[size])
 	{
@@ -826,6 +849,7 @@ namespace uba
 			{ ApplicationHash(TC("clang++.exe")),				new ApplicationRulesClangPlusPlusExe() },
 			{ ApplicationHash(TC("clang-cl.exe")),				new ApplicationRulesClangClExe() },
 			{ ApplicationHash(TC("verse-clang-cl.exe")),		new ApplicationRulesClangClExe() },
+			{ ApplicationHash(TC("epicclang-cl.exe")),			new ApplicationRulesClangClExe() },
 			{ ApplicationHash(TC("ispc.exe")),					new ApplicationRulesISPCExe() },
 			{ ApplicationHash(TC("radlink.exe")),				new ApplicationRulesRadLinkExe() },
 			{ 3340509542,										new ApplicationRulesClangPlusPlusExePlatform1() },
@@ -848,12 +872,16 @@ namespace uba
 			{ ApplicationHash(TC("pgocvt.exe")),				new ApplicationRulesLinkExe() },
 			{ ApplicationHash(TC("pgomgr.exe")),				new ApplicationRulesVcLink() },
 			{ ApplicationHash(TC("icx.exe")),					new ApplicationRulesIcxExe() },
+			{ ApplicationHash(TC("dumpbin.exe")),				new ApplicationRulesDumpbin() },
 			//{ L"MSBuild.dll"),				new ApplicationRules() },
 			//{ L"BreakpadSymbolEncoder.exe"),	new ApplicationRulesClang() },
 			//{ L"cmd.exe"),		new ApplicationRules() },
 #else
 			{ ApplicationHash(TC("clang++")),					new ApplicationRulesClangPlusPlusExe() },
+			{ ApplicationHash(TC("clang")),						new ApplicationRulesClangPlusPlusExe() },
 			{ ApplicationHash(TC("verse-clang++")),				new ApplicationRulesClangPlusPlusExe() },
+			{ ApplicationHash(TC("verse-clang")),				new ApplicationRulesClangPlusPlusExe() },
+			{ ApplicationHash(TC("epicclang++")),				new ApplicationRulesClangPlusPlusExe() },
 			{ ApplicationHash(TC("ld.lld")),					new ApplicationRulesLdLLdExe() },
 			{ ApplicationHash(TC("ispc")),						new ApplicationRulesISPCExe() },
 			{ ApplicationHash(TC("shadercompileworker")),		new ApplicationRulesShaderCompileWorker() },

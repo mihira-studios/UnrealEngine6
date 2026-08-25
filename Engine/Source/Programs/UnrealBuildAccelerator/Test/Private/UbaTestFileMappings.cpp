@@ -1,10 +1,12 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
+#include "UbaTest.h"
 #include "UbaLogger.h"
 #include "UbaFileMapping.h"
 #include "UbaFileMappingBuffer.h"
 #include "UbaSharedMemoryAllocator.h"
-#include "UbaTest.h"
+
+UBA_DEFINE_TEST_GROUP(FileMapping, 40)
 
 namespace uba
 {
@@ -19,10 +21,10 @@ namespace uba
 		return true;
 	}
 
-	bool TestFileMapping(LoggerWithWriter& logger, const StringBufferBase& rootDir)
+	UBA_TEST(FileMapping, Basic)
 	{
 		FileMappingBackend backend;
-		CHECK_TRUE(TestFileMappingInner(logger, rootDir, backend));
+		CHECK_TRUE(TestFileMappingInner(logger, testRootDir, backend));
 
 		#if PLATFORM_WINDOWS
 		if (!IsRunningWine())
@@ -31,7 +33,7 @@ namespace uba
 		CHECK_TRUEF(m, TC("Failed to load UbaWine module"));
 		FileMappingBackend wineBackend;
 		CHECK_TRUE(FileMapping_GetWineBackend(wineBackend, logger, m));
-		CHECK_TRUE(TestFileMappingInner(logger, rootDir, wineBackend));
+		CHECK_TRUE(TestFileMappingInner(logger, testRootDir, wineBackend));
 		#endif
 		return true;
 	}
@@ -84,10 +86,10 @@ namespace uba
 		return true;
 	}
 
-	bool TestFileMappingBuffer(LoggerWithWriter& logger, const StringBufferBase& rootDir)
+	UBA_TEST(FileMapping, Buffer)
 	{
 		FileMappingBackend backend;
-		CHECK_TRUE(TestFileMappingBufferInner(logger, rootDir, backend));
+		CHECK_TRUE(TestFileMappingBufferInner(logger, testRootDir, backend));
 
 #if PLATFORM_WINDOWS
 		if (!IsRunningWine())
@@ -96,7 +98,7 @@ namespace uba
 		CHECK_TRUEF(m, TC("Failed to load UbaWine module"));
 		FileMappingBackend wineBackend;
 		CHECK_TRUE(FileMapping_GetWineBackend(wineBackend, logger, m));
-		CHECK_TRUE(TestFileMappingBufferInner(logger, rootDir, wineBackend));
+		CHECK_TRUE(TestFileMappingBufferInner(logger, testRootDir, wineBackend));
 #endif
 		return true;
 	}

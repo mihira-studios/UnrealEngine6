@@ -29,6 +29,12 @@ namespace uba
 		class BitStreamReader;
 		bool ParseBlock(Logger& logger, BitStreamReader& reader, BlockInfo& blockInfo, u32 blockId, u32 indent);
 
+		// Resolves a TYPE_BLOCK record (in stream order) to its byte size, used to give GLOBALVAR exports a real
+		// st_size. Copy relocations against a data symbol require a non-zero size, which bitcode otherwise omits.
+		void AddType(u32 typeCode, const Vector<u64>& ops);
+		Vector<u64> m_typeSizes;
+		Vector<u64> m_typeAligns;
+
 		enum DllStorage : u8
 		{
 			DllStorage_None,

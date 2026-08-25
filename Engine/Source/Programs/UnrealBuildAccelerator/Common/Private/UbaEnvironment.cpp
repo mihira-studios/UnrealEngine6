@@ -9,6 +9,20 @@
 #include <powerbase.h>
 #pragma comment(lib, "Powrprof.lib")
 #include <winternl.h>
+#elif PLATFORM_LINUX
+#include <sys/prctl.h>
+#include <sys/stat.h>
+#include <sys/types.h>
+#include <poll.h>
+#include <fcntl.h>
+#include <unistd.h>
+#include <stdlib.h>
+#include <signal.h>
+#include <dirent.h>
+#include <string.h>
+#ifndef __NR_pidfd_open
+#define __NR_pidfd_open 434
+#endif
 #elif PLATFORM_MAC
 #include <mach/vm_statistics.h>
 #include <mach/mach_types.h>
@@ -16,6 +30,14 @@
 #include <mach/mach_host.h>
 #include <mach/mach.h>
 #include <sys/sysctl.h>
+#include <sys/stat.h>
+#include <sys/types.h>
+#include <fcntl.h>
+#include <unistd.h>
+#include <signal.h>
+#include <stdlib.h>
+#include <string.h>
+#include <libproc.h>
 #endif
 
 #if PLATFORM_WINDOWS
@@ -27,6 +49,8 @@ typedef struct _PROCESSOR_POWER_INFORMATION {
     ULONG  MaxIdleState;
     ULONG  CurrentIdleState;
 } PROCESSOR_POWER_INFORMATION, *PPROCESSOR_POWER_INFORMATION;
+#else
+extern char** environ;
 #endif
 
 namespace uba
@@ -598,6 +622,282 @@ namespace uba
 		}
 		#endif
 	}
+
+	#if PLATFORM_LINUX
+	static char g_orphanReaperCgroup[512];
+
+	const char* GetOrphanReaperCgroup() { return g_orphanReaperCgroup; }
+
+	static bool TaskHasSessionTag(pid_t p, const char* tag, size_t tagLen)
+	{
+		char path[64];
+		int n = snprintf(path, sizeof(path), "/proc/%d/environ", (int)p);
+		if (n <= 0 || (u32)n >= sizeof(path)) return false;
+		int fd = ::open(path, O_RDONLY | O_CLOEXEC);
+		if (fd < 0) return false;
+		char buf[8192];
+		ssize_t r = ::read(fd, buf, sizeof(buf) - 1);
+		::close(fd);
+		if (r <= 0) return false;
+		for (ssize_t i = 0; i < r; )
+		{
+			const char* entry = buf + i;
+			ssize_t entryLen = 0;
+			while (i + entryLen < r && buf[i + entryLen]) ++entryLen;
+			if (entryLen > 20 && strncmp(entry, "UBA_SESSION_PROCESS=", 20) == 0)
+				return entryLen == (ssize_t)(20 + tagLen) && strncmp(entry + 20, tag, tagLen) == 0;
+			i += entryLen + 1;
+		}
+		return false;
+	}
+
+	// Two passes catch fork()s racing with the walk. Caller handles the leader.
+	static void KillDescendantsViaProc(pid_t rootPid)
+	{
+		char hostTag[16];
+		int hostTagLenI = snprintf(hostTag, sizeof(hostTag), "%d", (int)::getpid());
+		size_t hostTagLen = (hostTagLenI > 0) ? (size_t)hostTagLenI : 0;
+
+		pid_t stack[1024];
+		u32 stackSize = 0;
+		stack[stackSize++] = rootPid;
+
+		for (int pass = 0; pass < 2; ++pass)
+		{
+			u32 cursor = 0;
+			if (pass) stack[stackSize++] = rootPid;
+
+			while (cursor < stackSize && stackSize < sizeof(stack)/sizeof(stack[0]) - 64)
+			{
+				pid_t p = stack[cursor++];
+
+				char taskDir[64];
+				int n = snprintf(taskDir, sizeof(taskDir), "/proc/%d/task", (int)p);
+				if (n <= 0 || (u32)n >= sizeof(taskDir)) continue;
+				DIR* d = ::opendir(taskDir);
+				if (!d) continue;
+				while (struct dirent* e = ::readdir(d))
+				{
+					if (e->d_name[0] < '0' || e->d_name[0] > '9') continue;
+					char childrenPath[128];
+					n = snprintf(childrenPath, sizeof(childrenPath), "%s/%s/children", taskDir, e->d_name);
+					if (n <= 0 || (u32)n >= sizeof(childrenPath)) continue;
+					int fd = ::open(childrenPath, O_RDONLY | O_CLOEXEC);
+					if (fd < 0) continue;
+					char buf[4096];
+					ssize_t r = ::read(fd, buf, sizeof(buf) - 1);
+					::close(fd);
+					if (r <= 0) continue;
+					buf[r] = 0;
+					char* tok = buf;
+					while (*tok)
+					{
+						while (*tok && (*tok < '0' || *tok > '9')) ++tok;
+						if (!*tok) break;
+						pid_t cp = 0;
+						while (*tok >= '0' && *tok <= '9') { cp = cp * 10 + (*tok - '0'); ++tok; }
+						if (cp <= 1 || cp == rootPid) continue;
+						if (hostTagLen && !TaskHasSessionTag(cp, hostTag, hostTagLen)) continue;
+						::kill(cp, SIGKILL);
+						if (stackSize < sizeof(stack)/sizeof(stack[0]))
+							stack[stackSize++] = cp;
+					}
+				}
+				::closedir(d);
+			}
+		}
+	}
+	#endif
+
+	#if PLATFORM_MAC
+	// No environ-via-/proc on macOS; can't filter by UBA_SESSION_PROCESS like the Linux variant.
+	static void KillDescendantsViaProc(pid_t rootPid)
+	{
+		pid_t stack[1024];
+		u32 stackSize = 0;
+		stack[stackSize++] = rootPid;
+
+		for (int pass = 0; pass < 2; ++pass)
+		{
+			u32 cursor = 0;
+			if (pass) stack[stackSize++] = rootPid;
+
+			while (cursor < stackSize && stackSize < sizeof(stack)/sizeof(stack[0]) - 64)
+			{
+				pid_t p = stack[cursor++];
+				pid_t kids[256];
+				int n = proc_listpids(PROC_PPID_ONLY, (uint32_t)p, kids, (int)sizeof(kids));
+				if (n <= 0) continue;
+				int count = n / (int)sizeof(pid_t);
+				for (int i = 0; i < count; ++i)
+				{
+					pid_t cp = kids[i];
+					if (cp <= 1 || cp == rootPid) continue;
+					::kill(cp, SIGKILL);
+					if (stackSize < sizeof(stack)/sizeof(stack[0]))
+						stack[stackSize++] = cp;
+				}
+			}
+		}
+	}
+	#endif
+
+	#if PLATFORM_LINUX || PLATFORM_MAC
+	void CancelProcessTree(int leaderPid)
+	{
+		if (leaderPid <= 1) return;
+		::kill(-leaderPid, SIGKILL);
+		KillDescendantsViaProc((pid_t)leaderPid);
+		::kill((pid_t)leaderPid, SIGKILL);
+	}
+	#endif
+
+	#if PLATFORM_LINUX
+
+	// Build /sys/fs/cgroup<rel>/uba-<pid>/ from /proc/self/cgroup's v2 line `0::<rel>` and mkdir.
+	// Failure (EACCES/EROFS/no cgroupv2/no delegation) leaves the path empty; watchdog falls back
+	// to /proc-walk by UBA_SESSION_PROCESS env-var match — same correctness, just not kernel-atomic.
+	static void TryCreateSessionCgroup()
+	{
+		int fd = ::open("/proc/self/cgroup", O_RDONLY | O_CLOEXEC);
+		if (fd >= 0)
+		{
+			char buf[1024];
+			ssize_t n = ::read(fd, buf, sizeof(buf) - 1);
+			::close(fd);
+			if (n > 0)
+			{
+				buf[n] = 0;
+				const char* line = buf;
+				while (line && *line)
+				{
+					if (line[0] == '0' && line[1] == ':' && line[2] == ':')
+					{
+						const char* path = line + 3;
+						const char* eol = path;
+						while (*eol && *eol != '\n') ++eol;
+						const char base[] = "/sys/fs/cgroup";
+						constexpr u32 baseLen = sizeof(base) - 1;
+						u32 rel = u32(eol - path);
+						if (baseLen + rel + 32 < sizeof(g_orphanReaperCgroup))
+						{
+							char tmp[sizeof(g_orphanReaperCgroup)];
+							int len = snprintf(tmp, sizeof(tmp), "%s%.*s/uba-%d", base, (int)rel, path, (int)::getpid());
+							if (len > 0 && ::mkdir(tmp, 0755) == 0)
+								memcpy(g_orphanReaperCgroup, tmp, size_t(len) + 1);
+						}
+						break;
+					}
+					while (*line && *line != '\n') ++line;
+					if (*line == '\n') ++line;
+				}
+			}
+		}
+
+		// UBA_VERBOSE_ORPHAN_REAPER=1 prints how to enable cgroup v2 delegation (Delegate=yes in user@.service.d).
+		if (!g_orphanReaperCgroup[0])
+		{
+			const char* v = getenv("UBA_VERBOSE_ORPHAN_REAPER");
+			if (v && *v && *v != '0')
+			{
+				LoggerWithWriter logger(g_consoleLogWriter);
+				logger.Info(TC("Orphan reaper using /proc-walk fallback (cgroup v2 delegation unavailable). "
+					"For kernel-atomic cgroup.kill: "
+					"sudo mkdir -p /etc/systemd/system/user@.service.d && "
+					"echo -e '[Service]\\nDelegate=yes' | sudo tee /etc/systemd/system/user@.service.d/delegate.conf && "
+					"sudo systemctl daemon-reexec, then log out and back in."));
+			}
+		}
+	}
+
+	// Args: $1=host_pid  $2=cgroup_path (empty if unavailable)  $3=host_pgid.
+	// /proc walk catches setsid/nsjail descendants that kill(-pgid) misses; three passes catch grandchildren.
+	static const char kWatchdogScript[] =
+		"while kill -0 \"$1\" 2>/dev/null; do sleep 0.2; done; "
+		"if [ -n \"$2\" ] && [ -d \"$2\" ]; then "
+		"  printf 1 > \"$2/cgroup.kill\" 2>/dev/null; "
+		"  rmdir \"$2\" 2>/dev/null; "
+		"else "
+		"  if [ -n \"$3\" ]; then kill -KILL -- -\"$3\" 2>/dev/null; fi; "
+		"  self=$$; pass=0; "
+		"  while [ $pass -lt 3 ]; do "
+		"    killed=0; "
+		"    for d in /proc/[0-9]*; do "
+		"      p=${d#/proc/}; "
+		"      [ \"$p\" = \"$self\" ] && continue; "
+		// Wrap pipe in (...) 2>/dev/null so the shell's own redirect-failure message is suppressed too.
+		"      if ( tr '\\0' '\\n' < \"$d/environ\" | grep -q \"^UBA_SESSION_PROCESS=$1$\" ) 2>/dev/null; then "
+		"        kill -KILL \"$p\" 2>/dev/null && killed=1; "
+		"      fi; "
+		"    done; "
+		"    [ $killed -eq 0 ] && break; "
+		"    sleep 0.1; pass=$((pass+1)); "
+		"  done; "
+		"fi";
+
+	void SetupOrphanReaper()
+	{
+		if (setpgid(0, 0) != 0 && errno != EPERM) {}
+
+		TryCreateSessionCgroup();
+
+		pid_t parentPid = getpid();
+		pid_t parentPgid = getpgrp();
+
+		pid_t watcher = fork();
+		if (watcher < 0)
+			return;
+		if (watcher == 0)
+		{
+			setpgid(0, 0); // leave host's pgid so kill(-pgid) below can't hit us
+			prctl(PR_SET_NAME, (unsigned long)"uba-orphankill", 0, 0, 0);
+
+			char hostStr[16], pgidStr[16];
+			snprintf(hostStr, sizeof(hostStr), "%d", (int)parentPid);
+			snprintf(pgidStr, sizeof(pgidStr), "%d", (int)parentPgid);
+			const char* cgroupArg = g_orphanReaperCgroup[0] ? g_orphanReaperCgroup : "";
+			char* argv[] = { (char*)"uba-orphankill", (char*)"-c", (char*)kWatchdogScript, (char*)"uba-orphankill", hostStr, (char*)cgroupArg, pgidStr, nullptr };
+			execve("/bin/sh", argv, ::environ);
+			_exit(127);
+		}
+	}
+	#endif // PLATFORM_LINUX (SetupOrphanReaper)
+
+	#if PLATFORM_MAC
+	// `ps -E -ww -ax` prints env after command; awk match is anywhere on the line.
+	static const char kMacWatchdogScript[] =
+		"while kill -0 \"$1\" 2>/dev/null; do sleep 0.2; done; "
+		"self=$$; pass=0; "
+		"while [ $pass -lt 3 ]; do "
+		"  killed=0; "
+		"  for p in $(ps -E -ww -ax -o pid=,command= 2>/dev/null | "
+		"             awk -v t=\"UBA_SESSION_PROCESS=$1\" -v me=\"$self\" "
+		"                 '$0 ~ t && $1 != me { print $1 }'); do "
+		"    kill -KILL \"$p\" 2>/dev/null && killed=1; "
+		"  done; "
+		"  [ $killed -eq 0 ] && break; "
+		"  sleep 0.1; pass=$((pass+1)); "
+		"done";
+
+	void SetupOrphanReaper()
+	{
+		pid_t parentPid = getpid();
+
+		pid_t watcher = fork();
+		if (watcher < 0)
+			return;
+		if (watcher == 0)
+		{
+			setsid(); // detach so host's session-end signals don't kill us
+
+			char hostStr[16];
+			snprintf(hostStr, sizeof(hostStr), "%d", (int)parentPid);
+			char* argv[] = { (char*)"uba-orphankill", (char*)"-c", (char*)kMacWatchdogScript, (char*)"uba-orphankill", hostStr, nullptr };
+			execve("/bin/sh", argv, ::environ);
+			_exit(127);
+		}
+	}
+	#endif // PLATFORM_MAC
 
 	#if PLATFORM_WINDOWS
 	StringView GetUbaWineModulePath()

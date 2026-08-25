@@ -80,9 +80,11 @@ namespace uba
 		u32 dependencyCount = 0; // Number of elements in dependencies
 
 		u32 cacheBucketId = 0; // Bucket that cache should be fetched from. Zero means that it will not fetch anything
-		u32 memoryGroupId = 0; // Group that calculates average of memory usage.
+		u64 memoryGroupId = 0; // Group that calculates average of memory usage.
 
 		u64 predictedMemoryUsage = 0; // If zero, this will not be used for memory predictions
+
+		bool skipAsSuccessWhenScheduled = false; // If set to true, then this process will be seen as successful straight away when scheduled
 	};
 
 	////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -147,7 +149,8 @@ namespace uba
 		bool EnqueueFromFile(const tchar* yamlFilename, const Function<void(EnqueueProcessInfo&)>& enqueued = {}); // Enqueue actions from file. Example of format of file is at the end of this file
 		bool EnqueueFromSpecialJson(const tchar* jsonFilename, const tchar* workingDir, const tchar* description, RootsHandle rootsHandle, void* userData = nullptr);
 
-		void SetProcessFinishedCallback(const Function<void(const ProcessHandle&)>& processFinished); // Set callback 
+		void SetProcessFinishedCallback(const Function<void(const ProcessHandle&)>& processFinished); // Set callback
+		void SetPredictedMemoryCallback(const Function<u64(void* userData)>& predictedMemory); // Set callback queried per process (via its userData) to obtain an up-to-date memory estimate in bytes (0 means unknown). Called from the scheduler thread while it holds internal locks, so it must return quickly and must not call back into the scheduler.
 
 		SessionServer& GetSession() { return m_session; }
 		u32 GetCacheClientCount() { return u32(m_cacheClients.size()); }
@@ -204,10 +207,11 @@ namespace uba
 		void AddToQueue(ProcessQueue& queue, u32 entryIndex);
 		u32 PopFromQueue(ProcessQueue& queue);
 		ProcessEntry* PeekFromQueue(ProcessQueue& queue);
+		void EraseFromQueue(ProcessQueue& queue, u32 entryIndex);
 		u32 GetQueueCount(ProcessQueue& queue);
 		void ClearQueue(ProcessQueue& queue);
 		void SetupDependents(ProcessEntry& entry, u32 entryIndex, const EnqueueProcessInfo& info);
-		void UpdateDependentsNoLock(RunStatus newRunStatus, ProcessLink* firstDependent, bool hadCacheHit);
+		void UpdateDependents(RunStatus newRunStatus, ProcessLink* firstDependent, bool hadCacheHit);
 		void UpdateSpeculativeDependentsOnCacheHit(ProcessLink* firstDependent);
 		bool DrainCompleteFromCache();
 		void SkipAllQueued();
@@ -216,7 +220,7 @@ namespace uba
 		void RemoteSlotAvailable(bool isCrossArchitecture, bool isCrossPlatform);
 		void ProcessExited(ExitProcessInfo* info, const ProcessHandle& handle);
 		bool CanRun();
-		u32 PopProcessNoLock(bool isLocal, bool isCrossArchitecture, bool isCrossPlatform, RunStatus& outPrevStatus, bool forReuse, bool& outShouldSleep);
+		u32 PopProcessNoLock(bool isLocal, bool isCrossArchitecture, bool isCrossPlatform, RunStatus& outPrevStatus, bool forReuse, bool& outShouldSleep, ProcessLink*& outSkipFirstDependent);
 		bool RunCacheQuery();
 		bool RunQueuedProcess(bool isLocal, bool isCrossArchitecture, bool isCrossPlatform);
 		bool RaceRemoteProcess();
@@ -236,7 +240,10 @@ namespace uba
 		void KillNewestLocalProcess(StringView reason);
 		void NativeProcessCreated(ProcessImpl& process);
 		void LocalProcessStart(ProcessStartInfo2& info);
-		bool LocalProcessOkToSpawn(u32 runningLocalCount);
+		void UpdatePredictedMemoryUsage(ProcessStartInfo2& info);
+		bool LocalProcessMemoryOkToSpawn(u32 runningLocalCount, u64 predictedMemoryUsage);
+		void SetMemDelaySpawning(bool delaySpawning);
+		bool LocalProcessOkToSpawn(u32 runningLocalCount, u64 predictedMemoryUsage = 0);
 		void LocalProcessExit(ProcessStartInfo2& info, const ProcessHandle& handle);
 		void LoadMemTrackTable();
 		void SaveMemTrackTable();
@@ -256,7 +263,7 @@ namespace uba
 			bool canDetour;
 		};
 
-		struct ProcessQueue : Set<u32> {};
+		struct ProcessQueue : Set<u32> { Futex lock; };
 
 		SessionServer& m_session;
 		u32 m_maxLocalProcessors;
@@ -277,6 +284,7 @@ namespace uba
 		ProcessQueue m_readyToCompleteFromCache; // Cache download done but deps were still pending; fired when last dep completes
 
 		Function<void(const ProcessHandle&)> m_processFinished;
+		Function<u64(void* userData)> m_predictedMemoryFunc;
 
 		Event m_updateThreadWakeup;
 		Thread m_updateThread;
@@ -333,8 +341,8 @@ namespace uba
 		struct MemGroupStats;
 		struct MemGroupEntry;
 		Futex m_memGroupLookupLock;
-		UnorderedMap<u32, MemGroupStats> m_memGroupLookup;
-		UnorderedMap<u32, MemGroupEntry> m_memGroupDb;
+		UnorderedMap<u64, MemGroupStats> m_memGroupLookup;
+		UnorderedMap<u64, MemGroupEntry> m_memGroupDb;
 
 		Futex m_processesLock;
 		struct ProcessRecord { ProcessImpl& process; ExitProcessInfo* ep; };

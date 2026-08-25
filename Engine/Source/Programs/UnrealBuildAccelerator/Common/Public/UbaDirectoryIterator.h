@@ -2,6 +2,7 @@
 
 #pragma once
 
+#include "UbaDefinitions.h"
 #include "UbaFile.h"
 #include "UbaLogger.h"
 #include "UbaPathUtils.h"
@@ -243,21 +244,24 @@ namespace uba
 
 			while (true)
 			{
+				#if !UBA_SUPPORT_SYMLINKS
 				int res = stat(dirPath2, &attr);
 				if (res == 0)
 					break;
-
-				// In the case of symlinks we may need to try lstat just in case.
 				if (errno == ENOENT)
-					res = lstat(dirPath2, &attr);
-				if (res == 0)
+				#endif
+
+				if (lstat(dirPath2, &attr) == 0)
 					break;
 
 				if (errno == EAGAIN)
 					continue;
 
 				skipEntry = true;
-				UBA_ASSERTF(errno == ENODEV || errno == EACCES || errno == EPERM, "TraverseDir:stat error handling not added for file %s (error %s)", dirPath2, strerror(errno));
+				// ENOENT is a benign race: readdir returned an entry that was
+				// unlinked before we could stat it. Common for /proc/<pid> dirs
+				// where the process exits mid-traversal.
+				UBA_ASSERTF(errno == ENODEV || errno == EACCES || errno == EPERM || errno == ENOENT, "TraverseDir:lstat error handling not added for file %s (error %s)", dirPath2, strerror(errno));
 				break;
 			}
 

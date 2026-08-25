@@ -16,6 +16,7 @@
 #include "MuT/ASTOpImageMultiCompose.h"
 #include "MuT/ASTOpImagePatch.h"
 #include "MuT/ASTOpImagePixelFormat.h"
+#include "MuT/ASTOpImageConform.h"
 #include "MuT/ASTOpImageBlankLayout.h"
 #include "MuT/ASTOpImagePlainColor.h"
 #include "MuT/ASTOpSwitch.h"
@@ -176,6 +177,18 @@ namespace UE::Mutable::Private
 
 				at = fop;
 			}
+			break;
+		}
+
+		case EOpType::IM_CONFORM:
+		{
+			UE::Mutable::Private::Ptr<ASTOpImageConform> ConformOp = UE::Mutable::Private::Clone<ASTOpImageConform>(sourceAt);
+	
+			// Differently to the ImageMipmap op where a value of 0 mips means generate all lods, in an ImageConform operation 0 value means 
+			// keep the LODs that come form source and 0xFF generate all LODs, so we need to translate the value semantics.
+			ConformOp->ConformDescriptor.m_lods = Levels == 0 ? 0xFF : Levels;
+			at = ConformOp;
+
 			break;
 		}
 

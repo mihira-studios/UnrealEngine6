@@ -120,9 +120,24 @@ void GetBufferPositions_PartialTiles(in int2 InPixelPos, out int4 OutBufferPosit
 
 	int xTileCoord = (InPixelPos.x) % TileSize.x;
 	int yTileCoord = (InPixelPos.y) % TileSize.y;
-	
+
 	// Always default initialize `out` parameters to avoid error X3508 in FXC
 	OutBufferPositions = 0;
+
+	// Sentinel for "unmapped tile": when virtualization is on and the visible
+	// tile count exceeds the per-mip budget, overflow tiles get no slot and
+	// their TileMappingBuffer entry stays at its zero-initialized default.
+	// Strides[0] is the Y plane's per-row byte stride - always > 0 for a
+	// valid tile, so Strides[0] == 0 is an unambiguous "not populated" flag.
+	// MainPS catches the negative sentinel position below and discards the
+	// pixel so the lower-mip upscale pass remains visible (instead of
+	// sampling from whatever data happens to be at buffer offset 0, which
+	// produced magenta and green artifacts pre-fix).
+	if (TileDesc.Strides[0] == 0)
+	{
+		OutBufferPositions = int4(-1, -1, -1, -1);
+		return;
+	}
 
 	// Luminance is always full size.
 	OutBufferPositions[0] = TileDesc.Offsets[0] + yTileCoord * TileDesc.Strides[0] + xTileCoord;
@@ -199,6 +214,19 @@ half4 MainPS(noperspective float4 UVAndScreenPos : TEXCOORD0) : SV_Target0
 #else
 	GetBufferPositions_Planar(PixelPos, BufferPositions);
 #endif
+
+	// Unmapped-tile fallback (PartialTiles + virtualization only). The
+	// PartialTiles getter sets BufferPositions to all -1 when the tile
+	// descriptor was never populated (visibility exceeded the slot budget).
+	// Discard so the destination keeps whatever the lower-mip upscale pass
+	// (which is drawn first for the same screen region) wrote there. Without
+	// this discard, reading from buffer offset 0 + a tiny xTileCoord lands
+	// inside slot 0's bytes - typically a bright-Y tile, which YCbCr-converts
+	// to magenta when Cb/Cr are also read from offset 0.
+	if (BufferPositions[0] < 0)
+	{
+		discard;
+	}
 
 	float4 Color = float4(1.0f, 1.0f, 1.0f, 1.0f);
 	for (int i=0; i < NUM_CHANNELS; ++i)

@@ -412,7 +412,12 @@ void FVulkanQueue::SubmitPayloads(TArrayView<FVulkanPayload*> Payloads, TMap<VkS
 			for (FVulkanSemaphore* Semaphore : Payload->SignalSemaphores)
 			{
 				SemaphoreStorage.Add(Semaphore->GetHandle());
-				SignaledSemas.Add(Semaphore->GetHandle(), { NextTimelineSemaphoreValue, QueueType });
+
+				// Externally-waited semaphores (like rendering done semaphore) are never waited by a payload
+				if (!Semaphore->IsExternallyWaited())
+				{
+					SignaledSemas.Add(Semaphore->GetHandle(), { NextTimelineSemaphoreValue, QueueType });
+				}
 			}
 			SubmitInfo.signalSemaphoreCount = Payload->SignalSemaphores.Num();
 			SubmitInfo.pSignalSemaphores = &SemaphoreStorage[FirstSempahoreIndex];

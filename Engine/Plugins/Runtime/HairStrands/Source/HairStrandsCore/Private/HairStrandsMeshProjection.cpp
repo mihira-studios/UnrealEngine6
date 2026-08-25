@@ -324,14 +324,30 @@ static bool AddHairStrandUpdateMeshTrianglesPass(
 		CommonParameters.RDGMeshPreviousPositionBuffer = CommonParameters.RDGMeshPositionBuffer;
 	}
 
-	// On some platform the TangentSRV can be null as it is not create by default (requires CPU access flags).
-	// In such a case we bind the index buffer as a dummy data, and we use face normal.
-	if (CommonParameters.MeshTangentBuffer == nullptr)
+	// On some platform the TangentSRV can be null as it is not created by default (requires CPU access flags).
+	// For the RDG path the TangentSRV can also be null on platforms that do not support manual vertex fetch or enable gpu skin cache.
+	// In such cases we bind any valid buffer as a dummy data (not sampled), and we use face normal.
+	if (CommonParameters.MeshTangentBuffer == nullptr || CommonParameters.RDGMeshTangentBuffer == nullptr)
 	{
-		CommonParameters.MeshTangentBuffer = CommonParameters.MeshIndexBuffer;
-		for (FSectionData& SectionData : SectionDatas)
+		bool bUseFaceNormal = false;
+
+		if (CommonParameters.MeshTangentBuffer == nullptr)
 		{
-			SectionData.bUseFaceNormal = 1u;
+			CommonParameters.MeshTangentBuffer = CommonParameters.MeshIndexBuffer;
+			bUseFaceNormal = bUseFaceNormal || (bUseRDGPositionBuffer == false);
+		}
+		if (CommonParameters.RDGMeshTangentBuffer == nullptr)
+		{
+			CommonParameters.RDGMeshTangentBuffer = CommonParameters.UniqueTriangleIndices;
+			bUseFaceNormal = bUseFaceNormal || (bUseRDGPositionBuffer == true);
+		}
+
+		if (bUseFaceNormal)
+		{
+			for (FSectionData& SectionData : SectionDatas)
+			{
+				SectionData.bUseFaceNormal = 1u;
+			}
 		}
 	}
 

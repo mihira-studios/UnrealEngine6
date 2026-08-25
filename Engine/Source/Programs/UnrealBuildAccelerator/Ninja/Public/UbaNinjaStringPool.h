@@ -4,11 +4,10 @@
 
 #include "UbaSynchronization.h"
 #include "UbaVector.h"
+#include <atomic>
 
 namespace uba
 {
-	// Lightweight char-based string reference with cached length (like Ninja's StringPiece)
-	// Note: Different from UBA's StringView which uses tchar*
 	struct CharStringView
 	{
 		const char* data = nullptr;
@@ -25,42 +24,46 @@ namespace uba
 		}
 	};
 
-	// String pool with integer IDs for fast lookups (like Ninja's string interning)
+	// 64 hash shards keyed by `hash & 63` (Swiss-table style + Futex per shard).
+	// IDs are dense (1..N) from a global counter; ID 0 = empty.
+	// m_strings is pre-sized once (Reserve / ctor) and never reallocated, so
+	// concurrent Intern + GetString are safe — Intern publishes the id only
+	// after the slot is written; per-shard mutex is the release barrier.
 	class StringPool
 	{
 	public:
 		StringPool(MemoryBlock& memoryBlock);
 
-		// Intern a string and return its unique ID (single-threaded only — call from one thread at a time)
+		// Thread-safe; locks at most one shard mutex.
 		u32 Intern(const char* str, u32 length);
 		u32 Intern(const CharStringView& view) { return Intern(view.data, view.length); }
+		u32 InternThreadSafe(const char* str, u32 length) { return Intern(str, length); }
 
-		// Thread-safe variant — safe to call from parallel work items
-		u32 InternThreadSafe(const char* str, u32 length);
-
-		// Get string view by ID (inline for performance)
 		inline CharStringView GetString(u32 id) const
 		{
-			if (id >= m_strings.size())
+			if (id == 0) return CharStringView{ "", 0 };
+			if (id >= m_nextId.load(std::memory_order_acquire))
 				return CharStringView{ "", 0 };
 			const StringEntry& entry = m_strings[id];
 			return CharStringView{ entry.data, entry.length };
 		}
 
-		// Get raw char* by ID (inline for performance)
 		inline const char* GetCStr(u32 id) const
 		{
-			if (id >= m_strings.size())
-				return "";
+			if (id == 0) return "";
+			if (id >= m_nextId.load(std::memory_order_acquire)) return "";
 			return m_strings[id].data;
 		}
 
-		// Reserve capacity for expected number of unique strings
+		// MUST be called before any concurrent Intern — resizes m_strings.
 		void Reserve(u32 capacity);
 
-		// Number of interned strings (including ID 0 = empty).
-		// Useful for sizing flat arrays indexed by stringId.
-		inline u32 Size() const { return u32(m_strings.size()); }
+		// Number of interned strings (including ID 0).
+		inline u32 Size() const { return m_nextId.load(std::memory_order_acquire); }
+
+		static constexpr u32 ShardBits  = 6;
+		static constexpr u32 ShardCount = 1u << ShardBits; // 64
+		static constexpr u32 ShardMask  = ShardCount - 1;
 
 	private:
 		struct StringEntry
@@ -70,26 +73,32 @@ namespace uba
 			u32 hash;
 		};
 
-		// Swiss Tables style: separate control bytes and IDs for cache-friendly lookups
-		// Control byte: 0x80 = empty, 0xFF = deleted, [0-0x7F] = hash & 0x7F
-		static constexpr u8 kEmpty = 0x80;
+		// Swiss Tables style: ctrl bytes + ids in parallel arrays.
+		static constexpr u8 kEmpty   = 0x80;
 		static constexpr u8 kDeleted = 0xFF;
 
-		MemoryBlock& m_memoryBlock;
-		Vector<StringEntry> m_strings;  // ID -> StringEntry
-		Vector<u8> m_ctrl;              // Control bytes (1 per slot, SIMD-friendly)
-		Vector<u32> m_ids;              // String IDs (separate array)
-		u32 m_hashMask;                 // Fast modulo: hash & m_hashMask
-		u32 m_hashCount;                // Number of entries in hash table
+		struct Shard
+		{
+			Vector<u8>  ctrl;
+			Vector<u32> ids;
+			u32         hashMask  = 0;
+			u32         hashCount = 0;
+			Futex       mutex;
+		};
 
-		Futex m_mutex;  // Protects InternThreadSafe for use from parallel work items
+		MemoryBlock& m_memoryBlock;
+		Shard        m_shards[ShardCount];
+
+		// Pre-sized; never grown under concurrent Intern. Index 0 = empty placeholder.
+		Vector<StringEntry> m_strings;
+		std::atomic<u32>    m_nextId { 1 };
 
 		static u32 HashString(const char* data, u32 length);
-		void RehashTable(u32 newSize);
-		u32 FindSlot(u32 hash, const char* str, u32 length) const;
-		u32 InternImpl(const char* str, u32 length, u32 hash);
+		// Non-static — read m_strings on grow. Caller holds the shard mutex.
+		void RehashShard(Shard& shard, u32 newSize);
+		u32  FindSlot(const Shard& shard, u32 hash, const char* str, u32 length) const;
+		u32 InternImplLocked(Shard& shard, const char* str, u32 length, u32 hash);
 	};
 
-	// Empty string ID constant
 	static constexpr u32 StringId_Empty = 0;
 }

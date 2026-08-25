@@ -90,6 +90,7 @@ struct FHairGroupInstance : public FHairStrandsInstance
 		const FHairStrandsBulkData& GetData() const { return RestResource->BulkData; }
 
 		bool IsValid() const { return RestResource != nullptr; }
+		bool NeedsGuides() const { return IsValid() && (bIsSimulationEnable || bIsDeformationEnable || bHasGlobalInterpolation || bIsSimulationCacheEnable); }
 		bool HasValidRootData() const { return RestRootResource != nullptr && DeformedRootResource != nullptr; }
 
 		// Resources - Strands rest position data for sim & render strands

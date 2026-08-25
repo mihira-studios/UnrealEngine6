@@ -59,8 +59,7 @@ namespace uba
 		TCV("libBrokenLocale.so"),
 		TCV("libnss_"),           // prefix: libnss_files.so.2, libnss_dns.so.2, libnss_systemd.so.2, ...
 		TCV("libcrypt.so"),
-		// Kernel-policy / syscall coupled
-		TCV("libselinux.so"),
+		// Kernel-policy / syscall coupled. libselinux deliberately omitted — AOSP sbox ships its own copy (and libpcre2), helper system copy may ABI-mismatch.
 		TCV("libcap.so"),
 		TCV("libacl.so"),
 		TCV("libattr.so"),
@@ -97,7 +96,7 @@ namespace uba
 		TCV("libgmodule-2.0.so"),
 		TCV("libgthread-2.0.so"),
 		TCV("libpcre.so"),
-		TCV("libpcre2-"),
+		// libpcre2- excluded — paired with libselinux above.
 
 		TCV("libnspr4.so"),
 		TCV("libplc4.so"),      // NSPR companion
@@ -289,11 +288,17 @@ namespace uba
 
 				if (loaderPath.StartsWith(TCV("${ORIGIN}")) || loaderPath.StartsWith(TCV("$ORIGIN")))
 				{
+					// Expand $ORIGIN to lib's dir; absolute loaderPath bypasses HandleEnsureBinaryFile's applicationDir join (would otherwise anchor at launcher's bin/).
 					u32 skip = loaderPath.StartsWith(TCV("${ORIGIN}")) ? 9 : 7;
 					StringView rest = loaderPath.Skip(skip);
 					if (rest.StartsWith(TCV("/")))
 						rest = rest.Skip(1);
-					loaderPaths[loaderPathsCount++] = fixedLoaderPaths.emplace_back(rest.ToString()).c_str();
+					TString resolved;
+					resolved.append(originalPath.data, originalPath.count);
+					if (!resolved.empty() && resolved.back() != '/')
+						resolved.push_back('/');
+					resolved.append(rest.data, rest.count);
+					loaderPaths[loaderPathsCount++] = fixedLoaderPaths.emplace_back(std::move(resolved)).c_str();
 				}
 				else
 					loaderPaths[loaderPathsCount++] = fixedLoaderPaths.emplace_back(loaderPath.ToString()).c_str();

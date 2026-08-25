@@ -670,6 +670,10 @@ void FWindowsWindow::Destroy()
 	}
 
 	::DestroyWindow( HWnd );
+	// Null HWnd so callers (e.g. GetOSWindowHandle) can't observe a stale handle after the
+	// OS window is gone. Without this, CreateWindowEx can receive the dead handle as a parent
+	// and fail with ERROR_INVALID_WINDOW_HANDLE (1400).
+	HWnd = nullptr;
 }
 
 /** Native window should implement this function by performing the equivalent of the Win32 minimize-to-taskbar operation */

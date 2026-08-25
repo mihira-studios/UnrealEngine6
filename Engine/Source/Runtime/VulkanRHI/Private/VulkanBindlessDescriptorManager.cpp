@@ -328,6 +328,68 @@ FVulkanBindlessDescriptorManager::~FVulkanBindlessDescriptorManager()
 	checkf(BindlessPipelineLayout == VK_NULL_HANDLE, TEXT("DeInit() was not called on FVulkanBindlessDescriptorManager!"));
 }
 
+bool FVulkanBindlessDescriptorManager::SupportsBindlessAccelerationStructures() const
+{
+	if (!IsSupported() || !Device.GetOptionalExtensions().HasRaytracingExtensions())
+	{
+		return false;
+	}
+
+	// Descriptor heaps are always supported
+	if (UseDescriptorHeaps())
+	{
+		return true;
+	}
+
+	// Need to check against mutable descriptors for descriptor buffers
+	const VkDescriptorType DescriptorTypes[] = {
+		VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,
+		VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
+		VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER,
+		VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER,
+		VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+		VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
+		VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR
+	};
+
+	const VkMutableDescriptorTypeListEXT MutableDescriptorTypeList = {
+		.descriptorTypeCount = UE_ARRAY_COUNT(DescriptorTypes),
+		.pDescriptorTypes = DescriptorTypes
+	};
+
+	const VkMutableDescriptorTypeCreateInfoEXT MutableDescriptorTypeCreateInfo = {
+		.sType = VK_STRUCTURE_TYPE_MUTABLE_DESCRIPTOR_TYPE_CREATE_INFO_EXT,
+		.pNext = nullptr,
+		.mutableDescriptorTypeListCount = 1,
+		.pMutableDescriptorTypeLists = &MutableDescriptorTypeList
+	};
+
+	const VkDescriptorSetLayoutBinding DescriptorSetLayoutBinding = {
+		.binding = 0,
+		.descriptorType = VK_DESCRIPTOR_TYPE_MUTABLE_EXT,
+		.descriptorCount = 1,
+		.stageFlags = VK_SHADER_STAGE_ALL,
+		.pImmutableSamplers = nullptr
+	};
+
+	const VkDescriptorSetLayoutCreateInfo DescriptorSetLayoutCreateInfo = {
+		.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
+		.pNext = &MutableDescriptorTypeCreateInfo,
+		.flags = 0,
+		.bindingCount = 1,
+		.pBindings = &DescriptorSetLayoutBinding
+	};
+
+	VkDescriptorSetLayoutSupport LayoutSupport = {
+		.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_SUPPORT,
+		.pNext = nullptr,
+		.supported = false
+	};
+	VulkanRHI::vkGetDescriptorSetLayoutSupport(Device.GetHandle(), &DescriptorSetLayoutCreateInfo, &LayoutSupport);
+
+	return (LayoutSupport.supported == VK_TRUE);
+}
+
 void FVulkanBindlessDescriptorManager::Init()
 {
 	Configuration = UE::RHICore::GetBindlessConfigurationOnStartup(GMaxRHIShaderPlatform);
@@ -646,7 +708,7 @@ void FVulkanBindlessDescriptorManager::InitDescriptorBuffers()
 			ResourceState.DescriptorTypes.Add(VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER);
 			ResourceState.DescriptorTypes.Add(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER);
 			ResourceState.DescriptorTypes.Add(VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER);
-			if (Device.GetOptionalExtensions().HasRaytracingExtensions())
+			if (Device.GetOptionalExtensions().HasRaytracingExtensions() && SupportsBindlessAccelerationStructures())
 			{
 				ResourceState.DescriptorTypes.Add(VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR);
 			}

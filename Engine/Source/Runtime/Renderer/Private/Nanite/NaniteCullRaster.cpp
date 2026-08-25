@@ -1488,7 +1488,7 @@ static uint32 PackMaterialBitFlags(
 
 static uint32 PackMaterialBitFlags_GameThread(const FMaterial& RasterMaterial, const FNaniteRasterPipeline& RasterPipeline)
 {
-	const bool bProgrammableVertexUVs = RasterMaterial.HasVertexInterpolator() || RasterMaterial.GetNumCustomizedUVs() > 0;
+	const bool bProgrammableVertexUVs = RasterMaterial.MaterialUsesVertexInterpolator_GameThread() || RasterMaterial.GetNumCustomizedUVs() > 0;
 
 	return PackMaterialBitFlags(
 		RasterMaterial,
@@ -1501,7 +1501,7 @@ static uint32 PackMaterialBitFlags_GameThread(const FMaterial& RasterMaterial, c
 
 static uint32 PackMaterialBitFlags_RenderThread(const FMaterial& RasterMaterial, const FNaniteRasterPipeline& RasterPipeline)
 {
-	const bool bProgrammableVertexUVs = RasterMaterial.HasVertexInterpolator() || RasterMaterial.GetNumCustomizedUVs() > 0;
+	const bool bProgrammableVertexUVs = RasterMaterial.MaterialUsesVertexInterpolator_RenderThread() || RasterMaterial.GetNumCustomizedUVs() > 0;
 
 	return PackMaterialBitFlags(
 		RasterMaterial,

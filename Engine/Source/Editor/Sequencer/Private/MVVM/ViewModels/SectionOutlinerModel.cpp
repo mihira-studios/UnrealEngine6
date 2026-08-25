@@ -233,7 +233,8 @@ void FSectionOutlinerModel::CreateCurveModels(TArray<TUniquePtr<FCurveModel>>& O
 FOutlinerSizing FSectionOutlinerModel::GetOutlinerSizing() const
 {
 	// Get height from the associated section model
-	FViewDensityInfo Density = GetEditor()->GetViewDensity();
+	const TSharedPtr<FSequencerEditorViewModel> Editor = GetEditor();
+	FViewDensityInfo Density = Editor ? Editor->GetViewDensity() : FViewDensityInfo();
 	const float SectionAreaDefaultHeight = 27.0f;
 	float Height = Density.UniformHeight.Get(SectionAreaDefaultHeight);
 

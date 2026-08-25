@@ -231,12 +231,21 @@ void FDirectoryWatchRequestMac::ProcessChanges( size_t EventCount, void* EventPa
 			continue;
 		}
 
+		const bool bIsDir = ( Flags & kFSEventStreamEventFlagItemIsDir ) != 0;
+
 		const FString FilePath = UTF8_TO_TCHAR(([[(NSString*)(CFStringRef)CFArrayGetValueAtIndex(EventPathArray,EventIndex) precomposedStringWithCanonicalMapping] cStringUsingEncoding:NSUTF8StringEncoding]));
-		if( bFileNeedsChecking && !FPlatformFileManager::Get().GetPlatformFile().FileExists(*FilePath) )
+		// FileExists() only reports regular files, so use DirectoryExists() for directory events.
+		// Otherwise a renamed/created directory fails the existence check and is misreported as a removal.
+		if( bFileNeedsChecking )
 		{
-			Action = FFileChangeData::FCA_Removed;
+			IPlatformFile& PlatformFile = FPlatformFileManager::Get().GetPlatformFile();
+			const bool bExists = bIsDir ? PlatformFile.DirectoryExists(*FilePath) : PlatformFile.FileExists(*FilePath);
+			if( !bExists )
+			{
+				Action = FFileChangeData::FCA_Removed;
+			}
 		}
 
-		FileChanges.Emplace(FFileChangeData(FilePath, Action), (Flags & kFSEventStreamEventFlagItemIsDir) != 0);
+		FileChanges.Emplace(FFileChangeData(FilePath, Action), bIsDir);
 	}
 }

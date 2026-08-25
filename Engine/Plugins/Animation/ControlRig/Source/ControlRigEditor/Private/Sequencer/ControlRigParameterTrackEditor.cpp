@@ -2549,7 +2549,7 @@ void FControlRigParameterTrackEditor::AddControlRigFromComponent(FGuid InGuid)
 		{
 			if (UControlRig* CR = ControlRigComponent->GetControlRig())
 			{
-				AddControlRig(CR->GetClass(), BoundActor, InGuid, CR);
+				AddControlRig(CR->GetAssetReference(), BoundActor, InGuid, CR);
 			}
 		}
 	}
@@ -3164,7 +3164,9 @@ void FControlRigParameterTrackEditor::AddTrackForComponent(USceneComponent* InCo
 		if(bAutoGenerateControlRigTrack && !SkelMeshComp->GetDefaultAnimatingRig().IsNull())
 		{
 			UObject* Object = SkelMeshComp->GetDefaultAnimatingRig().LoadSynchronous();
-			if (Object != nullptr && (Object->IsA<UControlRigBlueprint>() || Object->IsA<UControlRigComponent>() || Object->IsA<URigVMBlueprintGeneratedClass>()))
+			TScriptInterface<IControlRigRuntimeAssetInterface> RuntimeAsset = Object;
+			TScriptInterface<IControlRigEditorAssetInterface> EditorAsset = Object;
+			if (RuntimeAsset || EditorAsset)
 			{
 				if (TSharedPtr<ISequencer> Sequencer = GetSequencer())
 				{
@@ -3177,13 +3179,13 @@ void FControlRigParameterTrackEditor::AddTrackForComponent(USceneComponent* InCo
 						if (Track == nullptr)
 						{
 							FControlRigAssetStrongReference RigSource;
-							if (FControlRigAssetInterfacePtr EditorAsset = Object)
+							if (EditorAsset)
 							{
 								RigSource = EditorAsset->GetRuntimeAssetInterface().GetObject();
 							}
 							else
 							{
-								RigSource = Object;
+								RigSource = RuntimeAsset.GetObject();
 							}
 
 							if (RigSource.IsValid())

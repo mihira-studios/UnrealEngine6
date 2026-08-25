@@ -83,13 +83,12 @@ namespace uba
 	}
 
 
-	const char* GetSymbolName(const Elf64SectionHeader* sections, const Elf64Sym& symbol, const char* symTableNames, const char* dynTableNames, const char* sectionNamesTable)
+	// names = the string table that owns this symbol's section (.strtab for SHT_SYMTAB, .dynstr for SHT_DYNSYM).
+	const char* GetSymbolName(const Elf64SectionHeader* sections, const Elf64Sym& symbol, const char* names, const char* sectionNamesTable)
 	{
 		u8 symbolType = ELF64_ST_TYPE(symbol.st_info);
 		if (symbolType == STT_FUNC || symbolType == STT_NOTYPE || symbolType == STT_OBJECT)
-			return symTableNames + symbol.st_name;
-		if (symbolType == SHT_DYNSYM)
-			return dynTableNames + symbol.st_name;
+			return names + symbol.st_name;
 		if (symbolType == STT_SECTION && symbol.st_shndx != 65535)
 			return sectionNamesTable + sections[symbol.st_shndx].sh_name;
 		return "";
@@ -154,13 +153,20 @@ namespace uba
 				for (u64 j=0; j!=symbolCount; ++j)
 				{
 					auto& symbol = symbols[j];
-					const char* symbolName = GetSymbolName(sections, symbol, symTableNames, dynTableNames, sectionNamesTable);
+					const char* names = section.sh_type == SHT_DYNSYM ? dynTableNames : symTableNames;
+					const char* symbolName = GetSymbolName(sections, symbol, names, sectionNamesTable);
 					if (!*symbolName)
 						continue;
 
 					u8 symbolType = ELF64_ST_TYPE(symbol.st_info);
 					u32 symbolBinding = ELF64_ST_BIND(symbol.st_info);
-					//u32 symbolVisibility = ELF64_ST_VISIBILITY(symbol.st_other);
+					u32 symbolVisibility = ELF64_ST_VISIBILITY(symbol.st_other);
+
+					// Keep hidden/internal globals as exports too, tagged isHidden. Visible symbols are auto-exported;
+					// hidden ones are candidates that downstream logic (the merge strip pass) promotes to exported only
+					// when a dependent imports them. Dropping hidden here would empty the .exi for hidden-by-default
+					// platforms (e.g. Sony), breaking export promotion.
+					bool isHidden = !(symbolVisibility == STV_DEFAULT || symbolVisibility == STV_PROTECTED);
 
 					if (symbolBinding == STB_GLOBAL)
 					{
@@ -168,7 +174,7 @@ namespace uba
 						{
 							std::string tmp = symbolName;
 							StringKey key = ToStringKeyRaw(tmp.data(), tmp.size());
-							m_exports.emplace(key, ExportInfo{std::move(tmp), false, 0});
+							m_exports.emplace(key, ExportInfo{std::move(tmp), u8(symbolType == STT_OBJECT), 0, symbol.st_size, u8(isHidden)});
 						}
 						else
 							m_imports.emplace(symbolName);
@@ -179,7 +185,7 @@ namespace uba
 						{
 							std::string tmp = symbolName;
 							StringKey key = ToStringKeyRaw(tmp.data(), tmp.size());
-							m_exports.emplace(key, ExportInfo{std::move(tmp), false, 0});
+							m_exports.emplace(key, ExportInfo{std::move(tmp), u8(symbolType == STT_OBJECT), 0, symbol.st_size, u8(isHidden)});
 						}
 					}
 					else if (symbolBinding == STB_LOCAL)
@@ -188,7 +194,7 @@ namespace uba
 							continue;
 						std::string tmp = symbolName;
 						StringKey key = ToStringKeyRaw(tmp.data(), tmp.size());
-						m_exports.emplace(key, ExportInfo{std::move(tmp), false, 0});
+						m_exports.emplace(key, ExportInfo{std::move(tmp), u8(symbolType == STT_OBJECT), 0, symbol.st_size, u8(isHidden)});
 					}
 				}
 			}

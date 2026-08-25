@@ -68,7 +68,7 @@ void FPVConvertToSeedPointImplementation::SetBaseDirection(const UPCGPointData* 
 		
 		if (PrimaryAxis == 0)
 		{
-			AxillaryDirection = FMath::Lerp(CentroidDirection,AvoidanceDirection,Params.AvoidanceBias).GetSafeNormal();
+			AxillaryDirection = FMath::Lerp(CentroidDirection,AvoidanceDirection,Params.AvoidanceBias).GetSafeNormal(UE_SMALL_NUMBER, FVector::ForwardVector);
 			ApicalDirection = FVector::UpVector;
 			UpVector = FVector::CrossProduct(AxillaryDirection,ApicalDirection);
 
@@ -79,9 +79,9 @@ void FPVConvertToSeedPointImplementation::SetBaseDirection(const UPCGPointData* 
 		else
 		{
 			ApicalDirection = FVector::UpVector;
-			ApicalDirection =  FMath::Lerp(ApicalDirection,AvoidanceDirection,Params.Avoidance).GetSafeNormal();
+			ApicalDirection =  FMath::Lerp(ApicalDirection,AvoidanceDirection,Params.Avoidance).GetSafeNormal(UE_SMALL_NUMBER, FVector::UpVector);
 			UpVector = FVector::RightVector;
-			AxillaryDirection =   FVector::CrossProduct(UpVector,ApicalDirection);
+			AxillaryDirection = FVector::CrossProduct(UpVector,ApicalDirection).GetSafeNormal(UE_SMALL_NUMBER, FVector::ForwardVector);
 
 			BorderAdjustedApicalDirection = ApicalDirection;
 		}

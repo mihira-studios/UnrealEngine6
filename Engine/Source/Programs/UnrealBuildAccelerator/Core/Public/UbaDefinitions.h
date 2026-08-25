@@ -17,9 +17,12 @@
 
 #define UBA_PROTOCOL_GUARD 0
 
-// Need special binary patching to be able to hook Go applications on Linux
-// Note this also only works for non-static applications
+// Need special binary patching to be able to hook Go applications on Linux. Only works for non-static applications.
 #define UBA_SUPPORTS_GO PLATFORM_LINUX && !PLATFORM_CPU_ARM_FAMILY
+
+#define UBA_SUPPORT_SYMLINKS !PLATFORM_WINDOWS
+
+#define UBA_CATCH_NTREAD_EXCEPTIONS 0
 
 namespace uba
 {

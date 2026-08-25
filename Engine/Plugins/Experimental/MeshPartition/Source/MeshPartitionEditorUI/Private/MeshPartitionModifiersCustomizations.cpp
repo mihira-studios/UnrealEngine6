@@ -71,8 +71,12 @@ void FMegaMeshProjectSculptLayersModifierDetails::CustomizeDetails(IDetailLayout
 	];
 
 	// ensure this stack is rebuilt when Mesh Layers are updated elsewhere in the editor
-	ModifierUpdatesHandle = Modifier.Get()->OnMeshLayersPanelRequestRebuild.AddLambda([this]() {
-		Controller->RefreshLayersStackView();
+	TWeakPtr<IMeshLayersController> WeakController = Controller;
+	ModifierUpdatesHandle = Modifier.Get()->OnMeshLayersPanelRequestRebuild.AddLambda([WeakController]() {
+		if (TSharedPtr<IMeshLayersController> PinnedController = WeakController.Pin())
+		{
+			PinnedController->RefreshLayersStackView();
+		}
 	});
 }
 

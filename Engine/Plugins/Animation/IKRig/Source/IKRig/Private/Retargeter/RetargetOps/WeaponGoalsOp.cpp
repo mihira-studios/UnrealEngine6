@@ -184,13 +184,21 @@ void FIKRetargetWeaponGoalOp::Run(
 		};
 	if (FIKRigGoal* LeftHandGoal = GoalContainer.FindGoalByName(LeftHandGoalName))
 	{
-		const float Alpha = Settings.LeftHandIKAlpha * Settings.Alpha;
-		BlendGoalToIKHandBone(LeftHandGoal, BoneIndices[(int32)ERetargetWeaponBone::IKHandLeft], Alpha);
+		const int32 IKHandLeftIndex = BoneIndices[(int32)ERetargetWeaponBone::IKHandLeft];
+		if (IKHandLeftIndex != INDEX_NONE)
+		{
+			const float Alpha = Settings.LeftHandIKAlpha * Settings.Alpha;
+			BlendGoalToIKHandBone(LeftHandGoal, IKHandLeftIndex, Alpha);
+		}
 	}
 	if (FIKRigGoal* RightHandGoal = GoalContainer.FindGoalByName(RightHandGoalName))
 	{
-		const float Alpha = Settings.RightHandIKAlpha * Settings.Alpha;
-		BlendGoalToIKHandBone(RightHandGoal, BoneIndices[(int32)ERetargetWeaponBone::IKHandRight], Alpha);
+		const int32 IKHandRightIndex = BoneIndices[(int32)ERetargetWeaponBone::IKHandRight];
+		if (IKHandRightIndex != INDEX_NONE)
+		{
+			const float Alpha = Settings.RightHandIKAlpha * Settings.Alpha;
+			BlendGoalToIKHandBone(RightHandGoal, IKHandRightIndex, Alpha);
+		}
 	}
 }
 

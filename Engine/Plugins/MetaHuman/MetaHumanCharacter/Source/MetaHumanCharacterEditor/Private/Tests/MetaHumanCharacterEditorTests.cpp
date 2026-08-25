@@ -39,6 +39,8 @@
 #include "Cloud/MetaHumanTDSUtils.h"
 #include "Cloud/MetaHumanCloudServicesSettings.h"
 
+#include "Tests/MetaHumanCharacterTestUtils.h"
+
 DEFINE_LOG_CATEGORY_STATIC(LogMetaHumanCharacterEditorTests, Log, All)
 
 
@@ -302,28 +304,6 @@ static bool CheckSynthesizedTexturesInFaceMaterial(const UMaterialInterface* Fac
 	return Character->SynthesizedFaceTextures[TextureType].Get() == Cast<UTexture2D>(OutTexture);
 }
 
-static TUniquePtr<UE::MetaHuman::TDSUtils::FScopedExchangeCodeHandler> MakeTDSScopedExchangeCodeHandler()
-{
-	FString TemplateHost;
-
-	if (FParse::Value(FCommandLine::Get(), TEXT("-TdsTemplateHost="), TemplateHost))
-	{
-		FString TemplateName;
-
-		if (FParse::Value(FCommandLine::Get(), TEXT("-TdsTemplateName="), TemplateName))
-		{
-			const UMetaHumanCloudServicesSettings* Settings = GetDefault<UMetaHumanCloudServicesSettings>();
-
-			return MakeUnique<UE::MetaHuman::TDSUtils::FScopedExchangeCodeHandler>(
-				TemplateHost,
-				TemplateName,
-				Settings->ProdEosConstants.ClientCredentialsId
-			);
-		}
-	}
-
-	return {};
-}
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMetaHumanCharacterEditorTest, "MetaHumanCreator.Character.AssetCreation", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter);
 
@@ -424,7 +404,7 @@ bool FMetHumanCharacterOpenAndClose::RunTest(const FString& InParams)
 	// Autorigging needs to run at least once in an editor session before attempting any texture service requests
 	{
 		// Do TDS authentication, if requested
-		TUniquePtr<UE::MetaHuman::TDSUtils::FScopedExchangeCodeHandler> ScopedExchangeHandler = MakeTDSScopedExchangeCodeHandler();
+		TUniquePtr<UE::MetaHuman::TDSUtils::FScopedExchangeCodeHandler> ScopedExchangeHandler = UE::MetaHuman::TestUtils::MakeTDSScopedExchangeCodeHandler();
 		UTEST_TRUE("Exchange code succesfully generated", !ScopedExchangeHandler.IsValid() || ScopedExchangeHandler->HasExchangeCode());
 
 		// AR may throw errors but we are not tracking them as part of this test, only need to kick off the request
@@ -786,7 +766,7 @@ bool FMetaHumanCharacterRequestTexturesMixedResolutions::RunTest(const FString& 
 	UTEST_TRUE_EXPR(Subsystem->TryAddObjectToEdit(Character));
 
 	// Do TDS authentication, if requested
-	TUniquePtr<UE::MetaHuman::TDSUtils::FScopedExchangeCodeHandler> ScopedExchangeHandler = MakeTDSScopedExchangeCodeHandler();
+	TUniquePtr<UE::MetaHuman::TDSUtils::FScopedExchangeCodeHandler> ScopedExchangeHandler = UE::MetaHuman::TestUtils::MakeTDSScopedExchangeCodeHandler();
 	UTEST_TRUE("Exchange code succesfully generated", !ScopedExchangeHandler.IsValid() || ScopedExchangeHandler->HasExchangeCode());
 
 	Subsystem->RequestTextureSources(Character,
@@ -972,7 +952,7 @@ bool FMetaHumanTextureSynthesisServiceTests::RunTest(const FString& InParams)
 
 	{
 		// Do TDS authentication, if requested
-		TUniquePtr<UE::MetaHuman::TDSUtils::FScopedExchangeCodeHandler> ScopedExchangeHandler = MakeTDSScopedExchangeCodeHandler();
+		TUniquePtr<UE::MetaHuman::TDSUtils::FScopedExchangeCodeHandler> ScopedExchangeHandler = UE::MetaHuman::TestUtils::MakeTDSScopedExchangeCodeHandler();
 		UTEST_TRUE("Exchange code succesfully generated", !ScopedExchangeHandler.IsValid() || ScopedExchangeHandler->HasExchangeCode());
 
 		TextureSynthesisServiceRequest->RequestTexturesAsync(MakeConstArrayView<FFaceTextureRequestParams>(TextureTypesToRequest.GetData(), TextureTypesToRequest.Num()));
@@ -1046,7 +1026,7 @@ bool FMetaHumanCharacterAutoRigServiceTest::RunTest(const FString& InParams)
 	
 	{
 		// Do TDS authentication, if requested
-		TUniquePtr<UE::MetaHuman::TDSUtils::FScopedExchangeCodeHandler> ScopedExchangeHandler = MakeTDSScopedExchangeCodeHandler();
+		TUniquePtr<UE::MetaHuman::TDSUtils::FScopedExchangeCodeHandler> ScopedExchangeHandler = UE::MetaHuman::TestUtils::MakeTDSScopedExchangeCodeHandler();
 		UTEST_TRUE("Exchange code succesfully generated", !ScopedExchangeHandler.IsValid() || ScopedExchangeHandler->HasExchangeCode());
 
 		// Reset the character to set a face state and autorig with blend shapes

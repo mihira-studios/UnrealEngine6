@@ -148,13 +148,15 @@ FGTAOCommonParameters GetGTAOCommonParameters(
 	)
 {
 	const FSceneTextureParameters SceneTextureParameters = GetSceneTextureParameters(GraphBuilder, View);
+	const FRDGSystemTextures& SystemTextures = FRDGSystemTextures::Get(GraphBuilder);
+	FRDGTextureRef VelocityTexture = GetIfProduced(SceneTextureParameters.GBufferVelocityTexture, SystemTextures.Black);
 
 	FGTAOCommonParameters CommonParameters;
 	CommonParameters.SceneTextures = GetSceneTextureShaderParameters(View);
 	CommonParameters.SceneTexturesViewport = FScreenPassTextureViewport(SceneTextureParameters.SceneDepthTexture, View.ViewRect);
 
 	CommonParameters.SceneDepth = FScreenPassTexture(SceneTextureParameters.SceneDepthTexture, View.ViewRect);
-	CommonParameters.SceneVelocity = FScreenPassTexture(SceneTextureParameters.GBufferVelocityTexture, View.ViewRect);
+	CommonParameters.SceneVelocity = FScreenPassTexture(VelocityTexture, View.ViewRect);
 
 	CommonParameters.ShaderQuality = FSSAOHelper::GetAmbientOcclusionShaderLevel(View);
 	CommonParameters.DownscaleFactor = CVarGTAODownsample.GetValueOnRenderThread() > 0 ? 2 : 1;

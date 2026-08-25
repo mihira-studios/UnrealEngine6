@@ -27,13 +27,30 @@ struct FLinuxPlatformApplicationMisc : public FGenericPlatformApplicationMisc
 	static bool FullscreenSameAsWindowedFullscreen() { return true; }
 	static APPLICATIONCORE_API bool IsUsingWayland();			// Is SDL using native Wayland video driver
 	static APPLICATIONCORE_API bool IsUsingX11();			    // Is SDL using X11 video driver
+	static APPLICATIONCORE_API bool RequiresParentedNotifications();	// True on pure Wayland (cannot position top-level windows)
 
 	// Unix specific
 	static APPLICATIONCORE_API void EarlyUnixInitialization(class FString& OutCommandLine);
 	static bool ShouldIncreaseProcessLimits() { return true; }
 
-	/** Queue SDL_DestroyWindow for 3 PumpMessages ticks so the RHI thread can drain. */
+	/** Mark a window for destruction once all RHI surface refs are released. The actual
+	 *  SDL_DestroyWindow runs on the game thread in PumpMessages once the refcount reaches
+	 *  zero (or a wall-clock backstop elapses). Replaces the old fixed-frame defer. */
 	static APPLICATIONCORE_API void DeferDestroyWindow(struct SDL_Window* Window);
+
+	/** Register that an RHI surface now backs this window. Called from the RHI right after a
+	 *  Vulkan surface is created for the window. Thread-safe (RHI thread). Returns the SDL window
+	 *  id the ref was recorded under (0 on failure). Release must be keyed on this immutable,
+	 *  never-recycled id (the RHI carries it on the window context / swapchain) rather than on a
+	 *  pointer that may be stale or reused by destroy time. */
+	static APPLICATIONCORE_API uint32 AcquireWindowForRHI(void* SdlWindow);
+
+	/** Release an RHI surface ref for the window previously acquired under WindowId. Called from
+	 *  the RHI right after the Vulkan surface is destroyed. Thread-safe (RHI thread). Never destroys
+	 *  the window itself. Keyed on the immutable, never-recycled SDL window id, so a release that
+	 *  arrives after the window is already gone (e.g. via the destroy backstop) is a safe no-op and
+	 *  can never decrement a different window's refcount. */
+	static APPLICATIONCORE_API void ReleaseWindowForRHI(uint32 WindowId);
 
 	/** Queue SDL_HideWindow for 3 PumpMessages ticks. Caller must set
 	 *  UE.window.present_enabled=false on the window first. */

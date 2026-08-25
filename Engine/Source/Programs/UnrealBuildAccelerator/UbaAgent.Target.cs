@@ -54,6 +54,7 @@ public class UbaAgentTarget : TargetRules
 		var BinariesFolder = Path.Combine("Binaries", Target.Platform.ToString(), "UnrealBuildAccelerator");
 
 		string BinaryName = null;
+		bool usingSanitizer = false;
 
 		if (Target.Platform.IsInGroup(UnrealPlatformGroup.Windows))
 		{
@@ -70,6 +71,7 @@ public class UbaAgentTarget : TargetRules
 				"UBA_DETOURS_LIBRARY_ANSI=\"UbaDetours.dll\"",
 				"UBA_DETOURS_LIBRARY_LINUX=\"libUbaDetours.so\"",
 			});
+			usingSanitizer = Rules.WindowsPlatform.bEnableAddressSanitizer;
 		}
 		else
 		{
@@ -88,6 +90,14 @@ public class UbaAgentTarget : TargetRules
 				"UBA_AGENT_EXECUTABLE=\"UbaAgent\"",
 				"__NO_INLINE__",
 			});
+
+			if (!Rules.bShouldCompileAsDLL)
+			{
+				// There is a hack in UBT that adds '-rdynamic' and no option to disable it.. by adding this at the end we override it
+				// Reason is because we don't want to leak operator new/delete to loaded dlls that link them weak
+				Rules.AdditionalLinkerArguments += " -Wl,--no-export-dynamic";
+			}
+			usingSanitizer = Rules.LinuxPlatform.bEnableAddressSanitizer || Rules.LinuxPlatform.bEnableThreadSanitizer;
 		}
 		else
 		{
@@ -132,7 +142,7 @@ public class UbaAgentTarget : TargetRules
 		int useMiMalloc = 0;
 		if (Target.Platform.IsInGroup(UnrealPlatformGroup.Windows) || (!Rules.bShouldCompileAsDLL && Target.Platform.IsInGroup(UnrealPlatformGroup.Linux)))
 		{
-			if (Rules.bUsePCHFiles && !Rules.LinuxPlatform.bEnableThreadSanitizer)
+			if (Rules.bUsePCHFiles && !usingSanitizer)
 			{
 				useMiMalloc = 1;
 			}
@@ -177,6 +187,8 @@ public class UbaAgentTarget : TargetRules
 
 		Rules.WindowsPlatform.bSetResourceVersions = true;
 		Rules.BuildVersion = $"{UbaVersion}-{Rules.Version.Changelist}";
+
+		Rules.CppCompileWarningSettings.CastFunctionTypeMismatchWarningLevel = WarningLevel.Off;
 	}
 
 	public UbaAgentTarget(TargetInfo Target) : base(Target)

@@ -25,6 +25,10 @@ namespace UE::Mutable::Private
 			return;
 		}
 
+		if (pBase->GetVertexBuffers().IsDescriptor())
+		{
+			return; // Success.
+		}
 
 		Result->CopyFrom(*pBase);
 

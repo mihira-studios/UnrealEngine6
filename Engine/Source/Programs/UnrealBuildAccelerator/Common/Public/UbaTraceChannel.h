@@ -24,13 +24,24 @@ namespace uba
 		bool Read(StringBufferBase& outTraceName);
 		bool IsInitialized();
 
+		// Register that the current process is actively listening on this channel.
+		// The registration is held for the lifetime of the TraceChannel and is
+		// automatically released by the OS if the process exits.
+		bool StartListening();
+
+		// True if some process has called StartListening on this channel and is still alive.
+		bool IsListenerActive();
+
 		Logger& m_logger;
 
 		#if UBA_USE_TRACE_CHANNEL_FILE
 		TString m_channelFile;
+		TString m_listenerFile;
 		struct timespec m_lastModified;
 		#else
+		TString m_channelName;
 		MutexHandle m_mutex = InvalidMutexHandle;
+		MutexHandle m_listenerMutex = InvalidMutexHandle;
 		FileMappingHandle m_memHandle;
 		void* m_mem = nullptr;
 		#endif

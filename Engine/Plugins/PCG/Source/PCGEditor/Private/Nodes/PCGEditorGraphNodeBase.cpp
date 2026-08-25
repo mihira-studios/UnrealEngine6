@@ -29,6 +29,7 @@
 #include "Schema/PCGEditorGraphSchema.h"
 
 #include "CoreGlobals.h"
+#include "DiffResults.h"
 #include "GraphEditorActions.h"
 #include "ScopedTransaction.h"
 #include "ToolMenu.h"
@@ -220,6 +221,44 @@ UPCGEditorGraphNodeBase::UPCGEditorGraphNodeBase(const FObjectInitializer& Objec
 	bCanRenameNode = false;
 }
 
+void UPCGEditorGraphNodeBase::InitNodeGuid()
+{
+	if (PCGNode)
+	{
+		// Assign a deterministic NodeGuid based on the underlying UPCGNode's name.
+		// UPCGNode names are serialized and stable across revisions, which allows
+		// FGraphDiffControl to reliably match editor nodes when diffing two revisions.
+		NodeGuid = FGuid::NewDeterministicGuid(PCGNode->GetName());
+	}
+}
+
+void UPCGEditorGraphNodeBase::FindDiffs(UEdGraphNode* OtherNode, FDiffResults& Results)
+{
+	Super::FindDiffs(OtherNode, Results);
+
+	// Compare the underlying UPCGSettings between matched nodes
+	const UPCGEditorGraphNodeBase* OtherPCGNode = Cast<UPCGEditorGraphNodeBase>(OtherNode);
+	if (!OtherPCGNode)
+	{
+		return;
+	}
+
+	const UPCGSettings* SettingsA = GetSettings();
+	const UPCGSettings* SettingsB = OtherPCGNode->GetSettings();
+
+	if (SettingsA && SettingsB)
+	{
+		FDiffSingleResult Diff;
+		Diff.Diff = EDiffType::NODE_PROPERTY;
+		Diff.Node1 = this;
+		Diff.Node2 = OtherNode;
+		Diff.ToolTip = LOCTEXT("DIF_PCGSettingsPropertyToolTip", "A PCG Settings property has changed");
+		Diff.Category = EDiffType::MODIFICATION;
+
+		DiffProperties(SettingsA->GetClass(), SettingsB->GetClass(), const_cast<UPCGSettings*>(SettingsA), const_cast<UPCGSettings*>(SettingsB), Results, Diff);
+	}
+}
+
 void UPCGEditorGraphNodeBase::Construct(UPCGNode* InPCGNode)
 {
 	check(InPCGNode);
@@ -237,6 +276,8 @@ void UPCGEditorGraphNodeBase::Construct(UPCGNode* InPCGNode)
 		const ENodeEnabledState NewEnabledState = !PCGSettingsInterface->bEnabled ? ENodeEnabledState::Disabled : ENodeEnabledState::Enabled;
 		SetEnabledState(NewEnabledState);
 	}
+	
+	InitNodeGuid();
 
 	// Update to current graph/inspection state.
 	const UPCGEditorGraph* Graph = Cast<UPCGEditorGraph>(GetOuter());
@@ -1864,6 +1905,17 @@ bool UPCGEditorGraphNodeBase::ShouldCreatePin(const UPCGPin* InPin) const
 void UPCGEditorGraphNodeBase::CreatePins(const TArray<UPCGPin*>& InInputPins, const TArray<UPCGPin*>& InOutputPins)
 {
 	bool bHasAdvancedPin = false;
+	
+	const FString NodeName = PCGNode ? PCGNode->GetName() : TEXT("UNKNOWN");
+	auto InitPinGuid = [&NodeName](UEdGraphPin* Pin, bool bIn)
+	{
+		// Assign deterministic PinIds so FGraphDiffControl can match pins across
+		// reconstructed editor graphs. PinIds are normally random GUIDs, but the editor
+		// graph is transient and recreated on load, so we derive stable IDs from the
+		// owning PCG node name + pin name + direction.
+		const FString PinIdentity = FString::Printf(TEXT("%s_%s_%s"), *NodeName, *Pin->PinName.ToString(), bIn ? TEXT("In") : TEXT("Out"));
+		Pin->PinId = FGuid::NewDeterministicGuid(PinIdentity);
+	};
 
 	for (const UPCGPin* InputPin : InInputPins)
 	{
@@ -1876,6 +1928,7 @@ void UPCGEditorGraphNodeBase::CreatePins(const TArray<UPCGPin*>& InInputPins, co
 		Pin->PinFriendlyName = GetPinFriendlyName(InputPin);
 		Pin->bAdvancedView = InputPin->Properties.IsAdvancedPin() && !IsPinDefaultValueActivated(InputPin->Properties.Label);
 		bHasAdvancedPin |= Pin->bAdvancedView;
+		InitPinGuid(Pin, /*bIn=*/true);
 	}
 
 	for (const UPCGPin* OutputPin : InOutputPins)
@@ -1889,6 +1942,7 @@ void UPCGEditorGraphNodeBase::CreatePins(const TArray<UPCGPin*>& InInputPins, co
 		Pin->PinFriendlyName = GetPinFriendlyName(OutputPin);
 		Pin->bAdvancedView = OutputPin->Properties.IsAdvancedPin() && !IsPinDefaultValueActivated(OutputPin->Properties.Label);
 		bHasAdvancedPin |= Pin->bAdvancedView;
+		InitPinGuid(Pin, /*bIn=*/false);
 	}
 
 	if (bHasAdvancedPin && AdvancedPinDisplay == ENodeAdvancedPins::NoPins)

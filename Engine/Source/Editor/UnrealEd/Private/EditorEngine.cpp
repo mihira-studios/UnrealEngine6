@@ -6316,15 +6316,29 @@ void UEditorEngine::UpdateIsVanillaProduct()
 						{
 							if (!Receipt.BuildPlugins.Contains(Plugin->GetName()))
 							{
+								// Check that the plugin has modules that supports the current target.
+								// The plugin descriptor might say that it supports the current target but the module(s) might say otherwise.
+								// In that case, we wouldn't find them in the BuildProducts but it doesn't mean that they are 3rd party plugins and they wouldn't impact the editor experience.
+								bool bHasModuleInCurrentConfiguration = false;
+
+								for (const FModuleDescriptor& ModuleDescriptor : Plugin->GetDescriptor().Modules)
+								{
+									bHasModuleInCurrentConfiguration = ModuleDescriptor.IsLoadedInCurrentConfiguration();
+									if (bHasModuleInCurrentConfiguration)
+									{
+										break;
+									}
+								}
+
 								// Check if we have build products for that plugin. Mainly for plugins that aren't enabled by default but would have had their binaries built.
-								if (Algo::FindByPredicate(Receipt.BuildProducts, 
+								if (bHasModuleInCurrentConfiguration &&
+									Algo::FindByPredicate(Receipt.BuildProducts, 
 									[&Plugin](const FBuildProduct& BuildProduct)
 									{
 										// Look for the plugin .modules file
 										return BuildProduct.Type == TEXT("RequiredResource") && FPaths::IsUnderDirectory(BuildProduct.Path, Plugin->GetBaseDir());
 									}) == nullptr)
 								{
-								
 									bHasThirdPartyPlugin = true;
 									break;
 								}

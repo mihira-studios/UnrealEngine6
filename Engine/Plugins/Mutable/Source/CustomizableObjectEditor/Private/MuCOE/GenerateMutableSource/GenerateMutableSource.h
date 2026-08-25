@@ -173,6 +173,7 @@ public:
 	const UEdGraphPin* Pin;
 	
 	int32 LOD;
+	int32 FromLOD;
 
 	/** Flag used to generate this mesh. Bit mask of EMutableMeshConversionFlags */
 	EMutableMeshConversionFlags Flags = EMutableMeshConversionFlags::None;
@@ -280,7 +281,10 @@ struct FGeneratedSourceSkeletalMeshKey
 	const UEdGraphPin* Pin = nullptr;
 	
 	FSourceSkeletalMeshOptions Options;
-	
+
+	/** Pointer to control if this is a node inside a Mutable Macro. */
+	TArray<const UCustomizableObjectNodeMacroInstance*> MacroContext;
+
 	bool operator==(const FGeneratedSourceSkeletalMeshKey& Other) const = default;
 };
 
@@ -294,6 +298,9 @@ struct FGeneratedSourceSkeletalMeshObjectKey
 	
 	FSourceSkeletalMeshObjectOptions Options;
 	
+	/** Pointer to control if this is a node inside a Mutable Macro. */
+	TArray<const UCustomizableObjectNodeMacroInstance*> MacroContext;
+
 	bool operator==(const FGeneratedSourceSkeletalMeshObjectKey& Other) const = default;
 };
 
@@ -732,6 +739,7 @@ struct FMutableGraphGenerationContext
 			TSoftObjectPtr<const UStreamableRenderAsset> Mesh;
 			int32 LOD = 0; // Mesh Data LOD (i.e., LOD where we are getting the vertices from)
 			int32 CurrentLOD = 0; // Derived data LOD (i.e., LOD where we are generating the non-Core Data like morphs)
+			int32 FromLOD = 0; // Connected data LOD
 			int32 MaterialIndex = 0;
 
 			/** Flag used to generate this mesh. Bit mask of EMutableMeshConversionFlags */
@@ -747,18 +755,7 @@ struct FMutableGraphGenerationContext
 			FName AnimBPSlotName;
 			TSoftClassPtr<UAnimInstance> AnimInstance;
 
-			bool operator==( const FKey& OtherKey ) const
-			{
-				return Mesh == OtherKey.Mesh &&
-					LOD == OtherKey.LOD && 
-					CurrentLOD == OtherKey.CurrentLOD &&
-					MaterialIndex == OtherKey.MaterialIndex &&
-					Flags == OtherKey.Flags &&
-					GameplayTags == OtherKey.GameplayTags &&
-					AnimBPSlotName == OtherKey.AnimBPSlotName &&
-					AnimInstance == OtherKey.AnimInstance &&
-					SkeletalMeshNode == OtherKey.SkeletalMeshNode;
-			}
+			bool operator==(const FKey& OtherKey) const = default;
 		};
 
 		FKey Key;
@@ -1016,6 +1013,9 @@ int32 GetMaxTextureSize(const UTexture2D& ReferenceTexture, const UTextureLODSet
 
 // Max texture size of the texture with per platform MaxTextureSize and LODBias applied.
 int32 GetTextureSizeInGame(const UTexture2D& Texture, const UTextureLODSettings& LODSettings);
+
+// Compute the size Texture will have in-game on the TargetPlatform (cooked) using Source data only.
+void GetCookedTextureSize(const FMutableGraphGenerationContext& GenerationContext, const UTexture2D* Texture, uint32& OutTextureSizeX, uint32& OutTextureSizeY, bool bSkipCinematicMips);
 
 // Get the BlockSize in pixels in-game for an image with ReferenceTexture and NumBlocksX and NumBlocksY blocks. 
 void GetLayoutBlockSizeInPixels(const FMutableGraphGenerationContext& GenerationContext, const UTexture2D* ReferenceTexture, const int32 NumBlocksX, const int32 NumBlocksY, uint16& BlockSizeX, uint16& BlockSizeY);

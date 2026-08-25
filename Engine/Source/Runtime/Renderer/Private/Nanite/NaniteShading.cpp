@@ -818,7 +818,7 @@ void BuildShadingCommands(FRDGBuilder& GraphBuilder, FScene& Scene, ENaniteMeshP
 
 uint32 PackMaterialBitFlags(const FMaterial& Material, uint32 BoundTargetMask, bool bNoDerivativeOps, bool bVoxel, bool bCurve)
 {
-	const bool bMaterialHasProgrammableVertexUVs = Material.HasVertexInterpolator() || Material.GetNumCustomizedUVs() > 0;
+	const bool bMaterialHasProgrammableVertexUVs = Material.MaterialUsesVertexInterpolator_RenderThread() || Material.GetNumCustomizedUVs() > 0;
 
 	FNaniteMaterialFlags Flags = { 0 };
 	Flags.bPixelDiscard = Material.IsMasked();
@@ -1102,10 +1102,14 @@ bool LoadBasePassPipeline(
 	auto LoadShadingMaterial = [&](const FMaterialRenderProxy* MaterialProxyPtr)
 	{
 		const FMaterial& ShadingMaterial = MaterialProxy->GetIncompleteMaterialWithFallback(FeatureLevel);
-		checkf(Nanite::IsSupportedMaterialDomain(ShadingMaterial.GetMaterialDomain()), TEXT("Material '%s' uses unsupported material domain '%s'."),
-				*ShadingMaterial.GetFriendlyName(), *MaterialDomainString(ShadingMaterial.GetMaterialDomain()));
-		checkf(Nanite::IsSupportedBlendMode(ShadingMaterial), TEXT("Material '%s' uses unsupported blend mode '%s'."),
-				*ShadingMaterial.GetFriendlyName(), *GetBlendModeString(ShadingMaterial.GetBlendMode()));
+
+		// Unsupported materials (e.g. a translucent material while r.Nanite.AllowTranslucency is disabled) must not
+		// reach the base pass. Fail here so the caller retries with the default material rather than asserting; the
+		// material audit has already warned about the unsupported blend mode/domain.
+		if (!Nanite::IsSupportedMaterialDomain(ShadingMaterial.GetMaterialDomain()) || !Nanite::IsSupportedBlendMode(ShadingMaterial))
+		{
+			return false;
+		}
 
 		const FMaterialShadingModelField ShadingModels = ShadingMaterial.GetShadingModels();
 
@@ -1445,7 +1449,8 @@ static void DispatchComputeShaderBundle(
 					Dispatch.Shader				= bBindless ? ShadingCommand.PipelineGroup->ComputeShader : ShadingCommand.Pipeline->ComputeShader;
 					Dispatch.WorkGraphShader	= bBindless ? ShadingCommand.PipelineGroup->WorkGraphShader : ShadingCommand.Pipeline->WorkGraphShader;
 					Dispatch.Constants = ShadingCommand.PassData;
-					Dispatch.PipelineState = Dispatch.Shader ? FindComputePipelineState(Dispatch.Shader) : nullptr;
+					// Fallback-PSO platforms emulate the bundle from Dispatch.Shader and never consume this PipelineState, so don't take a verify-use it can't balance.
+					Dispatch.PipelineState = Dispatch.Shader ? FindComputePipelineState(Dispatch.Shader, !PLATFORM_USE_FALLBACK_PSO) : nullptr;
 
 					if (Dispatch.Shader)
 					{

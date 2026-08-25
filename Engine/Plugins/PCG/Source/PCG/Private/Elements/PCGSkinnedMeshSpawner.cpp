@@ -139,7 +139,18 @@ bool FPCGSkinnedMeshSpawnerElement::PrepareDataInternal(FPCGContext* InContext) 
 		// Compute CRC if it has not been computed (it likely isn't, but this is to futureproof this)
 		if (!Context->DependenciesCrc.IsValid())
 		{
-			GetDependenciesCrc(FPCGGetDependenciesCrcParams(&Context->InputData, Settings, Context->ExecutionSource.Get()), Context->DependenciesCrc);
+			FPCGDataCollection TempCollection;
+			const FPCGDataCollection* InputDataCollectionPtr = &Context->InputData;
+
+			// If the collection didn't have any Data crc information yet, we need to compute it, but can't do it on the input directly.
+			if (Context->InputData.DataCrcs.Num() != Context->InputData.TaggedData.Num())
+			{
+				TempCollection = Context->InputData;
+				TempCollection.ComputeCrcs(ShouldComputeFullOutputDataCrc(Context));
+				InputDataCollectionPtr = &TempCollection;
+			}
+
+			GetDependenciesCrc(FPCGGetDependenciesCrcParams(InputDataCollectionPtr, Settings, Context->ExecutionSource.Get()), Context->DependenciesCrc);
 		}
 		
 		if (Context->DependenciesCrc.IsValid() && ManagedResourcesContainerHelper.IsValid())

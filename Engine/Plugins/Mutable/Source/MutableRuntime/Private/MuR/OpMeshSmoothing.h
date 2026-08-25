@@ -156,8 +156,17 @@ namespace UE::Mutable::Private
 
 	FORCEINLINE int32 FindOppositeFace(UE::Geometry::FIndex2i EdgeFaces, int32 Face)
 	{
-		check(EdgeFaces[0] == Face || EdgeFaces[1] == Face);
-		return Face == EdgeFaces[0] ? EdgeFaces[1] : EdgeFaces[0];
+		if (Face == EdgeFaces[0])
+		{
+			return EdgeFaces[1];
+		}
+
+		if (Face == EdgeFaces[1])
+		{
+			return EdgeFaces[0];
+		}	
+
+		return INDEX_NONE;
 	}
 
 	FORCEINLINE uint32 FindFaceVertexNotInEdge(uint64 Edge, const UE::Geometry::FIndex3i& F)
@@ -327,6 +336,9 @@ namespace UE::Mutable::Private
 #if DO_CHECK
 			++BowtiedRingsFound;
 #endif
+			VertexRings.SetNum(RingBeginOffset, EAllowShrinking::No);
+			VertexRingsOffsets.Add(VertexRings.Num());
+
 			//continue;
 		
 			// The following code for computing bowtied rings is incomplete, but it gives an idea of how to proceed.
@@ -515,6 +527,13 @@ namespace UE::Mutable::Private
 
 			const int32 LaplacianVertexDataBegin = LaplacianDataVertexOffsets[UniqueVertexIndex];
 			const int32 LaplacianVertexDataEnd   = LaplacianDataVertexOffsets[UniqueVertexIndex + 1];
+			++UniqueVertexIndex;
+
+			// Skip empty rings caused by bowtied topology. 
+			if (LaplacianVertexDataEnd <= LaplacianVertexDataBegin)
+			{
+				continue;
+			}
 
 			const bool bIsOpenRing   = LaplacianVertexRingData[LaplacianVertexDataEnd - 1] < 0;
 			const int32 RingNumElems = LaplacianVertexDataEnd - LaplacianVertexDataBegin - static_cast<int32>(bIsOpenRing);
@@ -563,7 +582,6 @@ namespace UE::Mutable::Private
 				(WeightedPositionLaplacian / FMath::Max(UE_KINDA_SMALL_NUMBER, TotalWeight));
 
 			AccumulatedPositions[VertexIndex] = VertexPosition + (VertexPositionLaplacian-VertexPosition)*0.5f;
-			++UniqueVertexIndex;
 		}
 
 		// Copy positions to the collapsed vertices.

@@ -1,10 +1,13 @@
 ﻿// Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "SimpleViewRetimeTool.h"
+#include "Channels/MovieSceneChannel.h"
 #include "EditorFontGlyphs.h"
 #include "Framework/Application/SlateApplication.h"
 #include "Framework/Commands/UICommandList.h"
 #include "Misc/InputState.h"
+#include "MovieSceneSection.h"
+#include "MVVM/ViewModels/ChannelModel.h"
 #include "Sequencer.h"
 #include "SequencerCommands.h"
 #include "SequencerSettings.h"
@@ -26,6 +29,110 @@ namespace UE::Sequencer::SimpleView
 {
 
 using namespace UE::Sequencer::ToolableTimeline;
+
+/**
+ * Simple view has its own key selection separate from full view. @See FToolableTimelineKeySelection::SyncKeySelectionToSequencer()
+ * Because of that, SequencerHelpers::RemoveDuplicateKeys cannot map these moved key
+ * handles back to channel models. Ideally that helper would have a channel-model based
+ * overload so Sequencer full and simple views can share the same duplicate-key removal logic.
+ * This helper can stay smaller because the Simple View drag cache already carries the
+ * channel model for each moved key.
+ */
+static bool RemoveDuplicateKeysForRetimedKeys(FMultiChannelKeyCache<FSimpleViewRetimeToolChannelKeyCache>& InChannelCache)
+{
+	TMap<TViewModelPtr<FChannelModel>, TArray<FKeyHandle>> ChannelToMovedKeyHandles;
+
+	InChannelCache.ForEachChannelKey([&ChannelToMovedKeyHandles](FChannelKeyRangeCache<FSimpleViewRetimeToolChannelKeyCache>&
+			, const TViewModelPtr<FChannelModel>& InChannelModel
+			, const int32
+			, const FSimpleViewRetimeToolChannelKeyCache& InKeyCache)
+		{
+			FMovieSceneChannel* const Channel = InChannelModel.IsValid() ? InChannelModel->GetChannel() : nullptr;
+			if (!Channel || Channel->GetIndex(InKeyCache.Handle) == INDEX_NONE)
+			{
+				return true;
+			}
+
+			ChannelToMovedKeyHandles.FindOrAdd(InChannelModel).AddUnique(InKeyCache.Handle);
+			return true;
+		});
+
+	bool bRemovedDuplicateKeys = false;
+
+	for (const TPair<TViewModelPtr<FChannelModel>, TArray<FKeyHandle>>& ChannelToMovedKeys : ChannelToMovedKeyHandles)
+	{
+		if (!ChannelToMovedKeys.Key.IsValid() || ChannelToMovedKeys.Value.IsEmpty())
+		{
+			continue;
+		}
+
+		UMovieSceneSection* const Section = ChannelToMovedKeys.Key->GetSection();
+		FMovieSceneChannel* const Channel = ChannelToMovedKeys.Key->GetChannel();
+		if (!Section || Section->IsReadOnly() || !Channel)
+		{
+			continue;
+		}
+
+		TArray<FFrameNumber> CheckedKeyTimes;
+		TArray<FKeyHandle> HandlesToRemove;
+
+		for (const FKeyHandle MovedHandle : ChannelToMovedKeys.Value)
+		{
+			if (Channel->GetIndex(MovedHandle) == INDEX_NONE)
+			{
+				continue;
+			}
+
+			FFrameNumber KeyTime;
+			Channel->GetKeyTime(MovedHandle, KeyTime);
+			if (CheckedKeyTimes.Contains(KeyTime))
+			{
+				continue;
+			}
+
+			CheckedKeyTimes.Add(KeyTime);
+
+			TArray<FFrameNumber> OutKeyTimes;
+			TArray<FKeyHandle> OutKeyHandles;
+			Channel->GetKeys(TRange<FFrameNumber>(KeyTime, KeyTime), &OutKeyTimes, &OutKeyHandles);
+			if (OutKeyHandles.Num() <= 1)
+			{
+				continue;
+			}
+
+			FKeyHandle KeyHandleToKeep = OutKeyHandles[0];
+
+			for (const FKeyHandle CandidateHandle : ChannelToMovedKeys.Value)
+			{
+				if (OutKeyHandles.Contains(CandidateHandle))
+				{
+					KeyHandleToKeep = CandidateHandle;
+					break;
+				}
+			}
+
+			for (const FKeyHandle Handle : OutKeyHandles)
+			{
+				if (Handle != KeyHandleToKeep)
+				{
+					HandlesToRemove.AddUnique(Handle);
+				}
+			}
+		}
+
+		if (HandlesToRemove.IsEmpty())
+		{
+			continue;
+		}
+
+		Section->Modify();
+		Channel->DeleteKeys(HandlesToRemove);
+
+		bRemovedDuplicateKeys = true;
+	}
+
+	return bRemovedDuplicateKeys;
+}
 
 FSimpleViewRetimeTool::FSimpleViewRetimeTool(const TSharedRef<FToolableTimeline>& InTimeline)
 	: FToolableTimelineBaseTool(InTimeline)
@@ -855,7 +962,19 @@ void FSimpleViewRetimeTool::OnDragEnd(const bool bInCommit)
 		// Because we are throttling and may have missed an update, make sure the key times get updated
 		if (bInCommit)
 		{
-			ApplyDragResultsIfThrottleOpen(Timeline, /*bInForceApply=*/true);
+			// Apply the final key times without broadcasting so duplicate-key cleanup and
+			// the commit refresh produce one TrackValueChanged notification. A non-hotfix
+			// cleanup should move this into a shared apply/remove path so callers do not
+			// have to manually coordinate this notification order.
+			UpdateKeyTimeThrottle.NotifyActivity();
+			UpdateKeyTimes(Timeline, /*bInNotifyMovieSceneDataChanged=*/false);
+
+			RemoveDuplicateKeysForRetimedKeys(MouseDownOp->GetChannelCache());
+
+			if (const TSharedPtr<FSequencer> Sequencer = Timeline->GetSequencer())
+			{
+				Sequencer->NotifyMovieSceneDataChanged(EMovieSceneDataChangeType::TrackValueChanged);
+			}
 		}
 		else
 		{

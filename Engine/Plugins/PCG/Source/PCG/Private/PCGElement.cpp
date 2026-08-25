@@ -681,8 +681,12 @@ void IPCGElement::PostExecute(FPCGContext* Context) const
 		}
 	}
 
+	const UPCGSettingsInterface* SettingsInterface = Context->GetInputSettingsInterface();
+
 	// Data overrides must be applied before the Crc
-	if (!Context->OutputData.TaggedData.IsEmpty()
+	if (SettingsInterface
+		&& SettingsInterface->bEnabled // Ignore overrides if node is disabled.
+		&& !Context->OutputData.TaggedData.IsEmpty()
 		&& EnumHasAnyFlags(GetDataOverridePhase(), EPCGDataOverridePhase::PostExecute)
 		&& PCG::DataOverride::HasAnyDataOverrides(Context, Context->OutputData.TaggedData))
 	{

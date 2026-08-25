@@ -96,6 +96,9 @@ void UPCGEditorGraph::ReconstructGraph()
 			NodeType* GraphNode = NodeCreator.CreateNode(bSelectNewNode, NodeClass);
 			GraphNode->Construct(PCGNode);
 			NodeCreator.Finalize();
+
+			// Need to reset it there because Finalize will override the guid.
+			GraphNode->InitNodeGuid();
 			NodeLookup.Add(PCGNode, GraphNode);
 		}
 	};

@@ -110,6 +110,13 @@ namespace OnlineHotfixManagerCVars
 		bHotfixOnLoadIncludesOnDiskPluginInis,
 		TEXT("If true, when the hotfix on load system is active it will also load and apply syntax from on-disk plugin inis"),
 		ECVF_Default);
+
+	static bool bHotfixOnLoadUnconditionallyApplyChanges = true;
+	static FAutoConsoleVariableRef HotfixOnLoadUnconditionallyApplyChanges(
+		TEXT("hotfix.HotfixOnLoadUnconditionallyApplyChanges"),
+		bHotfixOnLoadUnconditionallyApplyChanges,
+		TEXT("If true, when the hotfix on load system is active it will apply changes even when no changes are reported. Necessary to accomodate instances when Default inis are re-applied for non-plugin assets."),
+		ECVF_Default);
 }
 
 namespace
@@ -1040,7 +1047,7 @@ void UOnlineHotfixManager::FinalizeHotfixProcess(EHotfixResult HotfixResult)
 #endif
 			// Unconditonally apply hotfixes the first time we get a non-failure response
 			// Afterwards, only apply hotfixes if the data actually changed
-			if (!bHasAppliedHotfixesToLoadedAssets || HotfixResult != EHotfixResult::SuccessNoChange)
+			if (OnlineHotfixManagerCVars::bHotfixOnLoadUnconditionallyApplyChanges || !bHasAppliedHotfixesToLoadedAssets || HotfixResult != EHotfixResult::SuccessNoChange)
 			{
 				ApplyHotfixesToLoadedAssets();
 				bHasAppliedHotfixesToLoadedAssets = true;

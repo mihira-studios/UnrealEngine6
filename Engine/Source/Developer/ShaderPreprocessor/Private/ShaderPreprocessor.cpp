@@ -126,6 +126,25 @@ extern "C"
 
 		return (size_t)Next;
 	}
+
+	void StbAssertFailed(const char* File, int Line, const char* Expression, const char* Format, ...)
+	{
+		ANSICHAR Message[1024];
+		Message[0] = '\0';
+		if (Format && Format[0])
+		{
+			va_list Args;
+			va_start(Args, Format);
+			FCStringAnsi::GetVarArgs(Message, UE_ARRAY_COUNT(Message), Format, Args);
+			va_end(Args);
+		}
+		checkf(false, TEXT("[stb_preprocess] %hs(%d): assert(%hs)%s%hs"),
+			File ? File : "<unknown>",
+			Line,
+			Expression ? Expression : "",
+			Message[0] ? TEXT(" -- ") : TEXT(""),
+			Message);
+	}
 }
 
 struct FStbLoadedInclude
@@ -193,21 +212,45 @@ struct FStbPreprocessContext
 	void ShaderPrintGenerate(char*& PreprocessFile, TArray<FShaderDiagnosticData>* OutDiagnosticDatas);
 };
 
-static void StbLoadedIncludeTrimPaddingChecked(FStbLoadedInclude* ContentsCached)
+static void CopyStringToAnsiCharArray(const TCHAR* Text, int32 TextLen, TArray<ANSICHAR>& Out)
 {
-	// Need 15 characters beyond null terminator, so an unaligned SSE read at the null terminator can safely read 15 extra unused characters
-	// without going out of memory bounds.  ShaderConvertAndStripComments adds this padding in the form of extra trailing zeroes.  Make sure
-	// these zeroes are there.
-	static const char SixteenZeroes[16] = { 0 };
-	checkf(ContentsCached->DataLength >= 16 && memcmp(&ContentsCached->Data[ContentsCached->DataLength - 16], SixteenZeroes, 16) == 0,
-		TEXT("Shader preprocessor ANSI files must include 15 bytes of zero padding past null terminator"));
-
-	ContentsCached->DataLength -= 15;
+	Out.SetNumUninitialized(TextLen + 1);
+	ANSICHAR* OutData = Out.GetData();
+	for (int32 CharIndex = 0; CharIndex < TextLen; CharIndex++, OutData++, Text++)
+	{
+		*OutData = (ANSICHAR)*Text;
+	}
+	*OutData = 0;
 }
 
-static FORCEINLINE void StbLoadedIncludeTrimPadding(FStbLoadedInclude* ContentsCached)
+// Adds 16 bytes of zeroes at end, to allow SSE reads at the end of the buffer without reading past the end of the heap allocation
+static void CopyStringToAnsiCharArraySSEPadded(const TCHAR* Text, int32 TextLen, TArray<ANSICHAR>& Out)
 {
-	// For includes cached at startup, don't bother with the assert, since we know they came from a "safe" source that always adds the padding.
+	constexpr int32 SSEPadding = 16;
+	Out.SetNumUninitialized(TextLen + SSEPadding);
+	ANSICHAR* OutData = Out.GetData();
+	for (int32 CharIndex = 0; CharIndex < TextLen; CharIndex++, OutData++, Text++)
+	{
+		*OutData = (ANSICHAR)*Text;
+	}
+	FMemory::Memset(OutData, 0, SSEPadding * sizeof(ANSICHAR));
+}
+
+static void StbLoadedIncludeTrimPadding(FStbLoadedInclude* ContentsCached)
+{
+	// Need 15 characters beyond null terminator, so an unaligned SSE read at the null terminator can safely read 15 extra unused characters
+	// without going out of memory bounds.  ShaderConvertAndStripComments adds this padding in the form of extra trailing zeroes.  Verify the
+	// data pointer is valid and the trailing zeroes are there before trimming; any caller that gets past this check is guaranteed to have a
+	// non-null, NUL-terminated buffer that the C preprocessor can scan safely.  Callers must populate FileName before calling so the assert
+	// message identifies which include misbehaved.
+	static const char SixteenZeroes[16] = { 0 };
+	checkf(ContentsCached->Data != nullptr && ContentsCached->DataLength >= 16 &&
+		memcmp(&ContentsCached->Data[ContentsCached->DataLength - 16], SixteenZeroes, 16) == 0,
+		TEXT("Shader preprocessor ANSI source '%hs' is malformed (Data=%p, Length=%llu); requires non-null buffer with 15 bytes of zero padding past null terminator."),
+		ContentsCached->FileName ? ContentsCached->FileName : "<unnamed>",
+		ContentsCached->Data,
+		(unsigned long long)ContentsCached->DataLength);
+
 	ContentsCached->DataLength -= 15;
 }
 
@@ -222,6 +265,12 @@ static const ANSICHAR* StbLoadFile(const ANSICHAR* Filename, void* RawContext, s
 
 		// Reset this after we consume it (although StbResolveInclude should clear it as well before StbLoadFile is called again)
 		Context.SharedIncludeIndex = INDEX_NONE;
+
+		checkf(ContentsCached->Data != nullptr && ContentsCached->DataLength > 0,
+			TEXT("StbLoadFile: shared include '%hs' (requested as '%hs') has invalid data (Data=%p, Length=%llu)."),
+			ContentsCached->FileName ? ContentsCached->FileName : "<unnamed>",
+			Filename ? Filename : "<null>",
+			ContentsCached->Data, (unsigned long long)ContentsCached->DataLength);
 
 		*OutLength = ContentsCached->DataLength;
 		return ContentsCached->Data;
@@ -262,8 +311,17 @@ static const ANSICHAR* StbLoadFile(const ANSICHAR* Filename, void* RawContext, s
 			}
 		}
 
-		StbLoadedIncludeTrimPaddingChecked(&ContentsCached);
+		// Populate the ANSI filename for diagnostic identification by the TrimPadding assert (and any later use).
+		CopyStringToAnsiCharArray(&FilenameConverted[0], FilenameConverted.Len(), ContentsCached.LocalFileName);
+		ContentsCached.FileName = ContentsCached.LocalFileName.GetData();
+		StbLoadedIncludeTrimPadding(&ContentsCached);
 	}
+
+	// Defense-in-depth: even cache hits must yield a non-null buffer, since downstream C preprocessor code dereferences it unconditionally.
+	checkf(ContentsCached.Data != nullptr && ContentsCached.DataLength > 0,
+		TEXT("StbLoadFile: include '%s' resolved to invalid data (Data=%p, Length=%llu)."),
+		*FilenameConverted, ContentsCached.Data, (unsigned long long)ContentsCached.DataLength);
+
 	*OutLength = ContentsCached.DataLength;
 	return ContentsCached.Data;
 }
@@ -324,30 +382,6 @@ static bool HasDependencyFromResultPath(const FShaderPreprocessDependencies& Dep
 
 	// Entry will have FileName set if it was encountered
 	return HashIndex != INDEX_NONE && CacheShared[HashIndex].FileName != nullptr;
-}
-
-static void CopyStringToAnsiCharArray(const TCHAR* Text, int32 TextLen, TArray<ANSICHAR>& Out)
-{
-	Out.SetNumUninitialized(TextLen + 1);
-	ANSICHAR* OutData = Out.GetData();
-	for (int32 CharIndex = 0; CharIndex < TextLen; CharIndex++, OutData++, Text++)
-	{
-		*OutData = (ANSICHAR)*Text;
-	}
-	*OutData = 0;
-}
-
-// Adds 16 bytes of zeroes at end, to allow SSE reads at the end of the buffer without reading past the end of the heap allocation
-static void CopyStringToAnsiCharArraySSEPadded(const TCHAR* Text, int32 TextLen, TArray<ANSICHAR>& Out)
-{
-	constexpr int32 SSEPadding = 16;
-	Out.SetNumUninitialized(TextLen + SSEPadding);
-	ANSICHAR* OutData = Out.GetData();
-	for (int32 CharIndex = 0; CharIndex < TextLen; CharIndex++, OutData++, Text++)
-	{
-		*OutData = (ANSICHAR)*Text;
-	}
-	FMemory::Memset(OutData, 0, SSEPadding * sizeof(ANSICHAR));
 }
 
 static const ANSICHAR* StbResolveInclude(const ANSICHAR* PathInSource, uint32 PathLen, const ANSICHAR* ParentPathAnsi, void* RawContext)

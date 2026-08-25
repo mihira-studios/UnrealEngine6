@@ -179,6 +179,17 @@ void SAssetDialog::Construct(const FArguments& InArgs, const FSharedAssetDialogC
 	PathPicker = StaticCastSharedRef<SPathPicker>(FContentBrowserSingleton::Get().CreatePathPicker(PathPickerConfig));
 
 	TArray<FString> SelectedVirtualPaths = PathPicker->GetPaths();
+
+	// The path view defers its population (and therefore the application of DefaultPath) until its
+	// first paint, so GetPaths() is empty here even when the caller supplied a path. Seed the selection
+	// from DefaultPath explicitly; otherwise the fallbacks below would override it with the global default.
+	if (SelectedVirtualPaths.Num() == 0 && !DefaultPath.IsEmpty())
+	{
+		const FName VirtualDefaultPath = IContentBrowserDataModule::Get().GetSubsystem()->ConvertInternalPathToVirtual(*DefaultPath);
+		PathPicker->SetPaths({ VirtualDefaultPath.ToString() });
+		SelectedVirtualPaths = PathPicker->GetPaths();
+	}
+
 	if (SelectedVirtualPaths.Num() == 0)
 	{
 		// No paths selected, choose PathView's default selection

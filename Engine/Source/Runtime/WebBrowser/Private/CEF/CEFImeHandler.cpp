@@ -10,6 +10,7 @@
 FCEFImeHandler::FCEFImeHandler(CefRefPtr<CefBrowser> Browser)
 	: InternalCefBrowser(Browser)
 	, TextInputMethodSystem(nullptr)
+	, bHasFocus(false)
 	, bContextWasActiveWhenFocusLost(false)
 {
 
@@ -68,6 +69,8 @@ void FCEFImeHandler::ActivateContext()
 			TextInputMethodChangeNotifier->NotifyLayoutChanged(ITextInputMethodChangeNotifier::ELayoutChangeType::Created);
 		}
 	}
+
+	TextInputMethodContext->UpdateCachedSlateWindow();
 
 	TSharedRef<FCEFTextInputMethodContext> TextInputMethodContextRef = TextInputMethodContext.ToSharedRef();
 	if (!TextInputMethodSystem->IsActiveContext(TextInputMethodContextRef))
@@ -159,30 +162,37 @@ void FCEFImeHandler::UnbindCefBrowser()
 	}
 }
 
-
 void FCEFImeHandler::CacheBrowserSlateInfo(const TSharedRef<SWidget>& Widget)
 {
 	InternalBrowserSlateWidget = Widget;
 }
 
-void FCEFImeHandler::SetFocus(bool bHasFocus)
+void FCEFImeHandler::SetFocus(bool bInFocus)
 {
+	// Skip duplicate SetFocus calls sent by Slate e.g. when docking/undocking tabs
+	if (bInFocus == bHasFocus)
+	{
+		return;
+	}
+
+	bHasFocus = bInFocus;
+
 	if (!TextInputMethodSystem || !TextInputMethodContext.IsValid())
 	{
 		return;
 	}
 
-	if (bContextWasActiveWhenFocusLost && bHasFocus)
-	{
-		// Reactivate the context when we get focus back, for the case where the focused element in the page hasn't changed.
-		// If the user clicked on a different element to focus the browser, then we'll get a FocusChanged message and we'll adjust activation accordingly
-		ActivateContext();
-	}
-	else
+	if (!bInFocus)
 	{
 		// Save the current activated state of the context, so we can restore it if we get the focus back.
 		bContextWasActiveWhenFocusLost = TextInputMethodSystem->IsActiveContext(TextInputMethodContext.ToSharedRef());
 		DeactivateContext();
+	}
+	else if (bContextWasActiveWhenFocusLost)
+	{
+		// Reactivate the context when we get focus back, for the case where the focused element in the page hasn't changed.
+		// If the user clicked on a different element to focus the browser, then we'll get a FocusChanged message and we'll adjust activation accordingly
+		ActivateContext();
 	}
 }
 

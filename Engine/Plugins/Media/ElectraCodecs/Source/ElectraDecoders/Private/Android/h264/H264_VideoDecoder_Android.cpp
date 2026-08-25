@@ -35,8 +35,8 @@ public:
 		{
 			return 0;
 		}
-		// Limit to 1080p for now.
-		if ((Width && Width > 1920) || (Height && Height > 1088))
+		// Limit to 1080p for now (orientation-independent, so portrait sources are not rejected).
+		if (ElectraDecodersUtil::ExceedsMaxDimensions(Width, Height, 1920, 1088))
 		{
 			return 0;
 		}

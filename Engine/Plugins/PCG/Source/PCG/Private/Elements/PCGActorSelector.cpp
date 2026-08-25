@@ -249,8 +249,8 @@ namespace PCGActorSelector
 
 		case EPCGActorFilter::Original:
 		{
-			APCGPartitionActor* PartitionActor = Cast<APCGPartitionActor>(Self);
-			AActor* OriginalActor = PartitionActor && InExecutionSource ? InExecutionSource->GetExecutionState().GetTypedTarget<AActor>() : nullptr;
+			IPCGGraphExecutionSource* OriginalSource = InExecutionSource ? InExecutionSource->GetExecutionState().GetOriginalSource() : nullptr;
+			AActor* OriginalActor = OriginalSource ? OriginalSource->GetExecutionState().GetTypedTarget<AActor>() : nullptr;
 			if (OriginalActor)
 			{
 				ActorsToCheck.Add(OriginalActor);

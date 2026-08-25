@@ -44,6 +44,7 @@
 #include "MuT/NodeImageBinarise.h"
 #include "MuT/NodeImageColorMap.h"
 #include "MuT/NodeImageFormat.h"
+#include "MuT/NodeImageConform.h"
 #include "MuT/NodeImageInterpolate.h"
 #include "MuT/NodeImageInvert.h"
 #include "MuT/NodeImageLayer.h"
@@ -206,25 +207,13 @@ UE::Mutable::Private::Ptr<UE::Mutable::Private::NodeImage> GenerateMutableSource
 			UE::Mutable::Private::Ptr<UE::Mutable::Private::NodeImageConvert> ImagePassthroughConvertNode = new UE::Mutable::Private::NodeImageConvert();
 			ImagePassthroughConvertNode->ImageParameter = ImageParameterNode;
 
-			UE::Mutable::Private::Ptr<UE::Mutable::Private::NodeImageResize> ResizeNode = new UE::Mutable::Private::NodeImageResize();
-			ResizeNode->Base = ImagePassthroughConvertNode;
-			ResizeNode->bRelative = false;
-
 			FUintVector2 TextureSize(TypedNodeParam->TextureSizeX, TypedNodeParam->TextureSizeY);
 
 			if (const UTexture2D* ReferenceTexture = TypedNodeParam->ReferenceValue)
 			{
-				const FIntPoint SourceSize = ReferenceTexture->Source.GetLogicalSize();
-				
-				int32 LODBias = GenerationContext.CompilationContext->Options.TargetPlatform->GetTextureLODSettings().CalculateLODBias(
-					SourceSize.X, SourceSize.Y, 
-					ReferenceTexture->GetMinTextureSize(), ReferenceTexture->GetMaxTextureSize(),
-					ReferenceTexture->LODGroup, ReferenceTexture->LODBias,
-					ReferenceTexture->NumCinematicMipLevels, ReferenceTexture->MipGenSettings,
-					false, ReferenceTexture->IsStreamable());
-
-				TextureSize.X = FMath::Max(ReferenceTexture->Source.GetSizeX() >> LODBias, 1);
-				TextureSize.Y = FMath::Max(ReferenceTexture->Source.GetSizeY() >> LODBias, 1);
+				// Get the cooked texture size with Cinematic Mips since that's what will be cooked for the input textures.
+				constexpr bool bSkipCinematicMips = false;
+				GetCookedTextureSize(GenerationContext, ReferenceTexture, TextureSize.X, TextureSize.Y, bSkipCinematicMips);
 
 				// TODO: Remove Hack
 				// Hack - Due to legacy reasons, Mutable adds a LODBias at the top of the root and propagates it to all leaves. 
@@ -251,16 +240,25 @@ UE::Mutable::Private::Ptr<UE::Mutable::Private::NodeImage> GenerateMutableSource
 				}
 			}
 
-			ResizeNode->SizeX = TextureSize.X;
-			ResizeNode->SizeY = TextureSize.Y;
-
-			UE::Mutable::Private::Ptr<UE::Mutable::Private::NodeImageFormat> ImageFormat = GenerateMutableImageFormat(ResizeNode, TypedNodeParam->ReferenceValue, GenerationContext, TypedNodeParam);
-			
-			// Set expected image formats in game
+			// This node is discarded, only used to get the formats.
+			UE::Mutable::Private::Ptr<UE::Mutable::Private::NodeImageFormat> ImageFormat = GenerateMutableImageFormat(ImagePassthroughConvertNode, TypedNodeParam->ReferenceValue, GenerationContext, TypedNodeParam);
+		
 			ImagePassthroughConvertNode->ImageDescriptor.m_format = ImageFormat->Format;
 			ImagePassthroughConvertNode->ImageDescriptor.FormatIfAlpha = ImageFormat->FormatIfAlpha;
+			
+			// Set expected image formats and sizes in game.
+			UE::Mutable::Private::Ptr<UE::Mutable::Private::NodeImageConform> ImageConform = new UE::Mutable::Private::NodeImageConform();
 
-			Result = ImageFormat;
+			ImageConform->Source = ImagePassthroughConvertNode;
+
+			ImageConform->ConformDescriptor = UE::Mutable::Private::FImageDesc(
+				UE::Mutable::Private::FImageSize(TextureSize.X, TextureSize.Y),
+				ImageFormat->Format,
+				ImageFormat->FormatIfAlpha,
+				0);
+
+
+			Result = ImageConform;
 		}
 	}
 
@@ -681,8 +679,14 @@ UE::Mutable::Private::Ptr<UE::Mutable::Private::NodeImage> GenerateMutableSource
 		int32 MaxReferenceTextureSizeInGame = ReferenceTextureSize;
 		if (TypedNodeProject->ReferenceTexture)
 		{
-			const UTextureLODSettings& TextureLODSettings = CompilationOptions.TargetPlatform->GetTextureLODSettings();
-			MaxReferenceTextureSizeInGame = GetTextureSizeInGame(*TypedNodeProject->ReferenceTexture, TextureLODSettings);
+			//const UTextureLODSettings& TextureLODSettings = CompilationOptions.TargetPlatform->GetTextureLODSettings();
+			//MaxReferenceTextureSizeInGame = GetTextureSizeInGame(*TypedNodeProject->ReferenceTexture, TextureLODSettings);
+
+			FUintVector2 TextureSize(0, 0);
+			constexpr bool bSkipCinematicMips = false;
+			GetCookedTextureSize(GenerationContext, TypedNodeProject->ReferenceTexture, TextureSize.X, TextureSize.Y, bSkipCinematicMips);
+			
+			MaxReferenceTextureSizeInGame = FMath::Max(TextureSize.X, TextureSize.Y);
 		}
 
 		FUintVector2 TextureSize(TypedNodeProject->TextureSizeX, TypedNodeProject->TextureSizeY);
@@ -765,8 +769,19 @@ UE::Mutable::Private::Ptr<UE::Mutable::Private::NodeImage> GenerateMutableSource
 			ImageNode->Mesh = MeshNode;
 		}
 
-		if (const UEdGraphPin* ConnectedPin = FollowInputPin(*TypedNodeProject->MeshMaskPin()))
+		// TODO: Remove with the Texture Parameters lod bias hack. 
+		// In this case the projected image has no relation with the source image. The properties should be discarded.
+		// The only place where the context generation properties is used is to revert the LodBias applied at root for
+		// image parameters.
+		FGeneratedImageProperties* PrevImageProperties = GenerationContext.CurrentImageProperties;
+		GenerationContext.CurrentImageProperties = nullptr;
+		ON_SCOPE_EXIT
 		{
+			GenerationContext.CurrentImageProperties = PrevImageProperties;
+		};
+
+		if (const UEdGraphPin* ConnectedPin = FollowInputPin(*TypedNodeProject->MeshMaskPin()))
+		{		
 			UE::Mutable::Private::Ptr<UE::Mutable::Private::NodeImage> MeshMaskNode = GenerateMutableSourceImage(ConnectedPin, GenerationContext, ReferenceTextureSize);
 			ImageNode->Mask = MeshMaskNode;
 		}
@@ -794,6 +809,7 @@ UE::Mutable::Private::Ptr<UE::Mutable::Private::NodeImage> GenerateMutableSource
 			UE::Mutable::Private::Ptr<UE::Mutable::Private::NodeImage> SourceNode = GenerateMutableSourceImage(ConnectedPin, GenerationContext, FMath::Max(TextureSize.X, TextureSize.Y));
 			ImageNode->Image = SourceNode;
 		}
+
 	}
 
 	else if (const UCustomizableObjectNodeTextureBinarise* TypedNodeTexBin = Cast<UCustomizableObjectNodeTextureBinarise>(Node))
@@ -1461,28 +1477,11 @@ UE::Mutable::Private::Ptr<UE::Mutable::Private::NodeImageFormat> GenerateMutable
 					{
 						// We'll have to trust the reference texture because the actual internal settings are opaque.
 						// See GetQualityFormat in TextureFormatASTC.cpp to understand how it works, but it depends on some inaccessible texture name constants like this:
-						//bool bIsNormalMapFormat = TextureFormatName == GTextureFormatNameASTC_NormalAG ||
+						// bool bIsNormalMapFormat = TextureFormatName == GTextureFormatNameASTC_NormalAG ||
 						//		TextureFormatName == GTextureFormatNameASTC_NormalRG ||
 						//		TextureFormatName == GTextureFormatNameASTC_NormalLA ||
 						//		TextureFormatName == GTextureFormatNameASTC_NormalRG_Precise;
-						bool bIsNormalMapFormat = ReferenceTexture->IsNormalMap();
-
-						if (bIsNormalMapFormat)
-						{
-							// Insert a channel swizzle
-							UE::Mutable::Private::Ptr<UE::Mutable::Private::NodeImageSwizzle> Swizzle = new UE::Mutable::Private::NodeImageSwizzle;
-							Swizzle->SetFormat(UE::Mutable::Private::EImageFormat::RGBA_UByte);
-							Swizzle->Sources[0] = InSource;
-							Swizzle->Sources[1] = InSource;
-							Swizzle->Sources[2] = InSource;
-							Swizzle->Sources[3] = InSource;
-							Swizzle->SourceChannels[0] = 0;
-							Swizzle->SourceChannels[1] = 0;
-							Swizzle->SourceChannels[2] = 0;
-							Swizzle->SourceChannels[3] = 1;
-
-							ImageFormat->Source = Swizzle;
-						}
+						ImageFormat->bNeedsNormalmapLAEncoding = ReferenceTexture->IsNormalMap();
 					}
 				}
 

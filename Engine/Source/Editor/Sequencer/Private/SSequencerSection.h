@@ -130,6 +130,9 @@ private:
 	 */
 	void UpdateUnderlappingSegments();
 
+	/** @return the underlapping section models */
+	TArray<TSharedPtr<FSectionModel>> GetUnderlappingSectionModels() const;
+
 	/**
 	 * Retrieve the tooltip text for this section
 	 */

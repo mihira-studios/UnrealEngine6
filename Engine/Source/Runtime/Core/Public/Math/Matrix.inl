@@ -429,18 +429,17 @@ inline TMatrix<T> TMatrix<T>::TransposeAdjoint() const
 	return TA;
 }
 
-// NOTE: There is some compiler optimization issues with WIN64 that cause FORCEINLINE to cause a crash
-// Remove any scaling from this matrix (ie magnitude of each row is 1)
+// NOTE: Tolerance is no longer used and remains for API backwards compatibility reasons
 template<typename T>
-inline void TMatrix<T>::RemoveScaling(T Tolerance/*=UE_SMALL_NUMBER*/)
+inline void TMatrix<T>::RemoveScaling(T /*Tolerance=UE_SMALL_NUMBER*/)
 {
 	// For each row, find magnitude, and if its non-zero re-scale so its unit length.
 	const T SquareSum0 = (M[0][0] * M[0][0]) + (M[0][1] * M[0][1]) + (M[0][2] * M[0][2]);
 	const T SquareSum1 = (M[1][0] * M[1][0]) + (M[1][1] * M[1][1]) + (M[1][2] * M[1][2]);
 	const T SquareSum2 = (M[2][0] * M[2][0]) + (M[2][1] * M[2][1]) + (M[2][2] * M[2][2]);
-	const T Scale0 = FMath::FloatSelect(SquareSum0 - Tolerance, FMath::InvSqrt(SquareSum0), T(1));
-	const T Scale1 = FMath::FloatSelect(SquareSum1 - Tolerance, FMath::InvSqrt(SquareSum1), T(1));
-	const T Scale2 = FMath::FloatSelect(SquareSum2 - Tolerance, FMath::InvSqrt(SquareSum2), T(1));
+	const T Scale0 = SquareSum0 > T(0) ? FMath::InvSqrt(SquareSum0) : T(1);
+	const T Scale1 = SquareSum1 > T(0) ? FMath::InvSqrt(SquareSum1) : T(1);
+	const T Scale2 = SquareSum2 > T(0) ? FMath::InvSqrt(SquareSum2) : T(1);
 	M[0][0] *= Scale0;
 	M[0][1] *= Scale0;
 	M[0][2] *= Scale0;

@@ -60,13 +60,13 @@ FAutoConsoleVariableRef CVarWasapiInvalidateDeviceOnGetFailure(
 	TEXT("invalidation. Has no effect when RefreshCacheOnGetFailure is 1 (Refresh subsumes invalidation)."),
 	ECVF_Default);
 
-static int32 bWasapiRefreshCacheOnGetFailureCVar = 1;
+static int32 bWasapiRefreshCacheOnGetFailureCVar = 0;
 FAutoConsoleVariableRef CVarWasapiRefreshCacheOnGetFailure(
 	TEXT("au.AudioMixerWasapi.RefreshCacheOnGetFailure"),
 	bWasapiRefreshCacheOnGetFailureCVar,
-	TEXT("When 1 (default), FAudioMixerWasapi recovery paths (GetMMDevice and render-thread device-loss ")
-	TEXT("detection) trigger IAudioPlatformDeviceInfoCache::Refresh to drop and rebuild the device cache ")
-	TEXT("from the OS. Set to 0 to disable the refresh-on-failure recovery."),
+	TEXT("When 1, recovery paths trigger a full IAudioPlatformDeviceInfoCache::Refresh on device ")
+	TEXT("failure. Default 0: the full Refresh holds the cache lock across COM enumeration and can ")
+	TEXT("stall the game thread, so recovery uses a cheap per-device re-read instead."),
 	ECVF_Default);
 
 namespace Audio
@@ -393,9 +393,8 @@ namespace Audio
 
 	void FAudioMixerWasapi::UpdateCacheFromFailedDevice(const FString& InDeviceID) const
 	{
-		// Refresh wins over Invalidate when both CVars are on: re-enumerating from the OS
-		// naturally evicts the stale entry, and Refresh additionally rebuilds DefaultRenderId /
-		// DefaultCaptureId, which per-device InvalidateDevice does not touch.
+		// Full Refresh holds the cache lock across COM enumeration and can stall the game thread, so
+		// it is opt-in (RefreshCacheOnGetFailure); default recovery is a cheap per-device re-read.
 		if (IAudioPlatformDeviceInfoCache* Cache = GetDeviceInfoCache())
 		{
 			if (bWasapiRefreshCacheOnGetFailureCVar)
@@ -404,7 +403,16 @@ namespace Audio
 			}
 			else if (bWasapiInvalidateDeviceOnGetFailureCVar && !InDeviceID.IsEmpty())
 			{
-				Cache->InvalidateDevice(FName(*InDeviceID));
+				// Re-read just the failed endpoint off the cache lock (COM in BuildCacheEntry, then a
+				// short map write): present -> Active, gone -> stays NotPresent. Reuses the concrete
+				// cache's existing OnDeviceAdded, so no header change is needed.
+				FWindowsMMDeviceCache* DeviceCache = static_cast<FWindowsMMDeviceCache*>(Cache);
+				DeviceCache->InvalidateDevice(FName(*InDeviceID));
+
+				const double RefreshStartTime = FPlatformTime::Seconds();
+				DeviceCache->OnDeviceAdded(InDeviceID, /*bIsRender*/ true);
+				UE_LOGF(LogAudioMixer, Display, "FAudioMixerWasapi::UpdateCacheFromFailedDevice: targeted re-read of '%ls' took %.2f ms",
+					*InDeviceID, (FPlatformTime::Seconds() - RefreshStartTime) * 1000.0);
 			}
 		}
 	}

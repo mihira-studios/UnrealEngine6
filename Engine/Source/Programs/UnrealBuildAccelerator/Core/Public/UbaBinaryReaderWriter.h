@@ -42,7 +42,21 @@ namespace uba
 		inline void WriteUtf8String(const CharType* str, u64 len);
 
 		void WriteLongString(const StringView& str, u32 threshold = 10000);
-		bool WriteBytesCompressed(const void* data, u64 size);
+
+		// Pre-encoded form for callers that need to know the on-wire size before writing
+		// (e.g. slot reservation in lock-free ring buffers). The constructor compresses
+		// when needed; GetWriteSize then returns the exact byte count.
+		struct PreparedLongString
+		{
+			PreparedLongString(const StringView& s, u32 threshold = 10000);
+			u64 GetWriteSize() const;
+
+			StringView str;
+			Vector<u8> compressedBuffer; // Empty -> short-string path (length below threshold).
+		};
+		void WriteLongString(const PreparedLongString& prepared);
+
+		bool WriteBytesCompressed(const void* data, u64 size, bool assertOnFail = true);
 
 		inline void WriteFileTime(u64 fileTime) { WriteU64(fileTime); }
 		inline void WriteFileAttributes(u32 attributes) { Write7BitEncoded(attributes); }
@@ -137,8 +151,8 @@ namespace uba
 
 	////////////////////////////////////////////////////////////////////////////////////////////////////
 
-	#define UBA_ASSERT_WRITE(size) UBA_ASSERTF(m_pos + size <= m_end, TC("BinaryWriter overflow. Written: %llu, Capacity: %llu, Trying to write: %llu"), u64(m_pos - m_begin), u64(m_end - m_begin), u64(size))
-	#define UBA_ASSERT_READ(size) UBA_ASSERTF(m_pos + size <= m_end, TC("BinaryReader overflow. Read: %llu, Size: %llu, Trying to read: %llu"), u64(m_pos - m_begin), u64(m_end - m_begin), u64(size))
+	#define UBA_ASSERT_WRITE(size) UBA_ASSERTF(m_pos + size <= m_end, TC("BinaryWriter overflow. Written: %llu, Capacity: %llu, Trying to write: %zu"), u64(m_pos - m_begin), u64(m_end - m_begin), size_t(size))
+	#define UBA_ASSERT_READ(size) UBA_ASSERTF(m_pos + size <= m_end, TC("BinaryReader overflow. Addr: 0x%llx Offset: %llu, Size: %llu, Trying to read: %zu"), u64(m_begin), u64(m_pos - m_begin), u64(m_end - m_begin), size_t(size))
 
 	template<typename CharType>
 	inline u64 GetUtf8WrittenBytes(const CharType* str, u64 strlen)

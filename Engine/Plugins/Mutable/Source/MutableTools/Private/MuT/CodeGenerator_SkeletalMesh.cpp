@@ -110,22 +110,33 @@ namespace UE::Mutable::Private
 
     void CodeGenerator::GenerateSkeletalMesh_New(FSkeletalMeshGenerationResult& Result, const FSkeletalMeshGenerationOptions& Options, const NodeSkeletalMeshNew* Node)
     {
-		FirstPassGenerator::FSkeletalMeshData* SkeletalMeshData = nullptr;
-		for (FirstPassGenerator::FSkeletalMeshData& SkeletalMesh : FirstPass.SkeletalMeshes)
-		{
-			if (SkeletalMesh.SkeletalMeshNode == Node)
-			{
-				SkeletalMeshData = &SkeletalMesh;
-				break;
-			}
-		}
-
-		if (!SkeletalMeshData)
-		{
-			return;
-		}
-
-    	uint8 NumLODs = FMath::Min(Options.NumLODs, static_cast<uint8>(Node->LODs.Num()));
+    	const uint8 NumLODs = FMath::Min(Options.NumLODs, static_cast<uint8>(Node->LODs.Num()));
+    	
+    	// Merge the surfaces that do share LOD and Node.
+    	TArray<TArray<int32>> MergedSurfacesPerLOD;
+    	MergedSurfacesPerLOD.SetNum(NumLODs);
+    	
+    	bool bHasSurfaces = false;
+    	for (FirstPassGenerator::FSkeletalMeshData& SkeletalMeshData : FirstPass.SkeletalMeshes)
+    	{
+    		if (SkeletalMeshData.SkeletalMeshNode == Node)
+    		{
+				check(SkeletalMeshData.SurfacesPerLOD.Num() <= MAX_uint8);
+				const uint8 MinNumLODs = FMath::Min(NumLODs, static_cast<uint8>(SkeletalMeshData.SurfacesPerLOD.Num()));
+    			for (uint8 LODIndex = Options.FirstLODAvailable; LODIndex < MinNumLODs; ++LODIndex)
+    			{
+    				TArray<int32>& MeshDataSurfacesPerLOD = SkeletalMeshData.SurfacesPerLOD[LODIndex];
+    				bHasSurfaces |= !MeshDataSurfacesPerLOD.IsEmpty();
+    				
+    				MergedSurfacesPerLOD[LODIndex].Append(MeshDataSurfacesPerLOD);
+    			}
+    		}
+    	}
+    	
+    	if (!bHasSurfaces)
+    	{
+    		return;
+    	}
     	
     	TArray<FLODTask> LODTasks;
     	LODTasks.SetNum(NumLODs);
@@ -135,11 +146,10 @@ namespace UE::Mutable::Private
     	for (int32 LODIndex = Options.FirstLODAvailable; LODIndex < NumLODs; ++LODIndex)
     	{
 			const NodeLOD* LODNode = Node->LODs[LODIndex].get();
-			if (LODNode && SkeletalMeshData->SurfacesPerLOD.IsValidIndex(LODIndex))
+			if (LODNode && MergedSurfacesPerLOD.IsValidIndex(LODIndex))
     		{
-				FLODGenerationOptions LODOptions(Options.GenericOptions, LODIndex, Options.Component, SkeletalMeshData->SurfacesPerLOD[LODIndex]);
+				FLODGenerationOptions LODOptions(Options.GenericOptions, LODIndex, Options.Component, MergedSurfacesPerLOD[LODIndex]);
 				
-    			bool bWasEmpty = false;
     			LastLODTask = GenerateLOD(LODOptions, LODNode, LastLODTask);
     			LODTasks[LODIndex] = LastLODTask;
     		}
@@ -180,14 +190,21 @@ namespace UE::Mutable::Private
 				else if (SkeletalMeshNewOp->MaterialSlotMaterials.IsValidIndex(MaterialSlotIndex) &&
 					SkeletalMeshNewOp->MaterialSlotMaterials[MaterialSlotIndex].child() != MaterialSlot.Material)
 				{
-					if (MaterialSlot.Material && MaterialSlot.Material->GetOpType() == EOpType::MI_CONDITIONAL)
+					if (MaterialSlot.Material)
 					{
-						ASTOp::MapChildFunc Identity = [](const Ptr<ASTOp>& o) {return o; };
+						if (MaterialSlot.Material->GetOpType() == EOpType::MI_CONDITIONAL)
+						{
+							ASTOp::MapChildFunc Identity = [](const Ptr<ASTOp>& o) {return o; };
 
-						Ptr<ASTOpConditional> NewConditional = static_cast<ASTOpConditional*>(MaterialSlot.Material->Clone(Identity).get());
-						NewConditional->no = SkeletalMeshNewOp->MaterialSlotMaterials[MaterialSlotIndex].child();
+							Ptr<ASTOpConditional> NewConditional = static_cast<ASTOpConditional*>(MaterialSlot.Material->Clone(Identity).get());
+							NewConditional->no = SkeletalMeshNewOp->MaterialSlotMaterials[MaterialSlotIndex].child();
 
-						SkeletalMeshNewOp->MaterialSlotMaterials[MaterialSlotIndex] = NewConditional;
+							SkeletalMeshNewOp->MaterialSlotMaterials[MaterialSlotIndex] = NewConditional;
+						}
+						else
+						{
+							SkeletalMeshNewOp->MaterialSlotMaterials[MaterialSlotIndex] = MaterialSlot.Material;
+						}
 					}
     			}
     		}

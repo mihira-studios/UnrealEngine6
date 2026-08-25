@@ -33,8 +33,10 @@ namespace uba
 		#endif
 
 		m_channelFile = fileName.EnsureEndsWithSlash().Append(TCV("UbaTrace_")).Append(channelName).ToString();
+		m_listenerFile = StringBuffer<>().Append(m_channelFile.c_str()).Append(TCV(".listener")).ToString();
 
 	#else
+		m_channelName = channelName;
 		StringBuffer<245> channelMutex;
 		channelMutex.Append(TCV("Uba")).Append(channelName).Append(TCV("Channel"));
 		m_memHandle = FileMapping_Create(m_logger, PAGE_READWRITE, 256, channelName, TC("TraceChannel"));
@@ -80,9 +82,12 @@ namespace uba
 			FileMapping_Close(m_logger, m_memHandle, TC("TraceChannel"));
 		if (m_mutex != InvalidMutexHandle)
 			CloseMutex(m_mutex);
+		if (m_listenerMutex != InvalidMutexHandle)
+			CloseMutex(m_listenerMutex);
 		m_mem = nullptr;
 		m_memHandle = {};
 		m_mutex = InvalidMutexHandle;
+		m_listenerMutex = InvalidMutexHandle;
 		#endif
 	}
 
@@ -272,6 +277,68 @@ namespace uba
 		return !m_channelFile.empty();
 #else
 		return m_mutex != InvalidMutexHandle;
+#endif
+	}
+
+	bool TraceChannel::StartListening()
+	{
+#if UBA_USE_TRACE_CHANNEL_FILE
+		if (m_listenerFile.empty())
+			return false;
+		FileHandle file = CreateFileW(m_listenerFile.c_str(), GENERIC_WRITE, 0, CREATE_ALWAYS, DefaultAttributes());
+		if (file == InvalidFileHandle)
+			return m_logger.Warning(TC("Failed to create listener pidfile %s (%s)"), m_listenerFile.c_str(), LastErrorToText().data);
+		auto g = MakeGuard([&]() { CloseFile(m_listenerFile.c_str(), file); });
+#if PLATFORM_WINDOWS
+		u32 pid = (u32)GetCurrentProcessId();
+#else
+		u32 pid = (u32)getpid();
+#endif
+		return WriteFile(m_logger, m_listenerFile.c_str(), file, &pid, sizeof(pid));
+#else
+		if (m_channelName.empty())
+			return false;
+		StringBuffer<256> name;
+		name.Append(TCV("Uba")).Append(m_channelName.c_str()).Append(TCV("Listener"));
+		m_listenerMutex = CreateMutexW(false, name.data);
+		return m_listenerMutex != InvalidMutexHandle;
+#endif
+	}
+
+	bool TraceChannel::IsListenerActive()
+	{
+#if UBA_USE_TRACE_CHANNEL_FILE
+		if (m_listenerFile.empty())
+			return false;
+		FileHandle file = CreateFileW(m_listenerFile.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, OPEN_EXISTING, DefaultAttributes());
+		if (file == InvalidFileHandle)
+			return false;
+		auto g = MakeGuard([&]() { CloseFile(m_listenerFile.c_str(), file); });
+		u32 pid = 0;
+		if (!ReadFile(m_logger, m_listenerFile.c_str(), file, &pid, sizeof(pid)))
+			return false;
+		if (pid == 0)
+			return false;
+#if PLATFORM_WINDOWS
+		HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+		if (h == NULL)
+			return false;
+		CloseHandle(h);
+		return true;
+#else
+		// kill(pid, 0) sends no signal; it just probes whether the pid resolves to a live process.
+		return kill((pid_t)pid, 0) == 0;
+#endif
+#else
+		if (m_channelName.empty())
+			return false;
+		StringBuffer<256> name;
+		name.Append(TCV("Uba")).Append(m_channelName.c_str()).Append(TCV("Listener"));
+		HANDLE h = OpenMutexW(SYNCHRONIZE, FALSE, name.data);
+		if (h == NULL)
+			return false;
+		CloseHandle(h);
+		return true;
 #endif
 	}
 

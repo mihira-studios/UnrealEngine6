@@ -54,6 +54,11 @@ public class UEOgg : ModuleRules
 				: "_fPIC";
 			PublicAdditionalLibraries.Add(Path.Combine(OggLibPath, "Unix", Target.Architecture.LinuxName, "libogg" + fPIC + ".a"));
 		}
+		else if (Target.Platform == UnrealTargetPlatform.VisionOS)
+        {
+			string LibName = (Target.Architecture == UnrealArch.IOSSimulator) ? "libogg.sim.a" : "libogg.a";
+            PublicAdditionalLibraries.Add(Path.Combine(OggLibPath, PlatformSubdirectoryName, LibName));        
+        }
         else if (Target.Platform == UnrealTargetPlatform.TVOS)
         {
             PublicAdditionalLibraries.Add(Path.Combine(OggLibPath, "tvos", "libogg.a"));
@@ -61,7 +66,7 @@ public class UEOgg : ModuleRules
 		else if (Target.IsInPlatformGroup(UnrealPlatformGroup.IOS))
         {
 			string LibName = (Target.Architecture == UnrealArch.IOSSimulator) ? "libogg.sim.a" : "libogg.a";
-            PublicAdditionalLibraries.Add(Path.Combine(OggLibPath, PlatformSubdirectoryName, LibName));        
+            PublicAdditionalLibraries.Add(Path.Combine(OggLibPath, "ios", LibName));        
         }
     }
 }

@@ -2323,13 +2323,13 @@ void FViewInfo::SetupUniformBufferParameters(
 
 	// Glint
 	ViewUniformShaderParameters.GlintSampler = TStaticSamplerState<SF_Trilinear, AM_Clamp, AM_Clamp, AM_Clamp>::GetRHI();
-	if (ViewState)
 	{
-		ViewUniformShaderParameters.GlintTexture = ViewState->GlintShadingLUTsData.RHIGlintShadingLUTs ? ViewState->GlintShadingLUTsData.RHIGlintShadingLUTs : nullptr;
+		const FGlintShadingLUTsStateData GlintData = FGlintShadingLUTsStateData::GetParameters(*this);
+		ViewUniformShaderParameters.GlintTexture = GlintData.RHIGlintShadingLUTs;
 		ViewUniformShaderParameters.GlintLUTParameters0 = FVector4f(
-			ViewState->GlintShadingLUTsData.Dictionary_Alpha,
-			*reinterpret_cast<float*>(&ViewState->GlintShadingLUTsData.Dictionary_N),
-			*reinterpret_cast<float*>(&ViewState->GlintShadingLUTsData.Dictionary_NLevels),
+			GlintData.Dictionary_Alpha,
+			*reinterpret_cast<const float*>(&GlintData.Dictionary_N),
+			*reinterpret_cast<const float*>(&GlintData.Dictionary_NLevels),
 			Substrate::GlintLevelBias());
 		ViewUniformShaderParameters.GlintLUTParameters1 = FVector4f(
 			Substrate::GlintLevelMin(),

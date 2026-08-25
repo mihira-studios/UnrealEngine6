@@ -314,6 +314,7 @@ public:
 	SLATE_BEGIN_ARGS(SCompositeActorListItemRow) { }
 		SLATE_EVENT(FOnGenerateColumnWidget, OnGenerateColumnWidget)
 		SLATE_ARGUMENT(const FCompositeSpawnableBindings*, SpawnableBindings)
+		SLATE_ARGUMENT(TWeakObjectPtr<UObject>, BindingsOwner)
 	SLATE_END_ARGS()
 
 	void Construct(const FArguments& InArgs, const TSharedRef<STableViewBase>& InOwnerTable, const FActorListItemRef& InActorItem)
@@ -321,6 +322,7 @@ public:
 		ActorItem = InActorItem;
 		OnGenerateColumnWidget = InArgs._OnGenerateColumnWidget;
 		SpawnableBindings = InArgs._SpawnableBindings;
+		BindingsOwner = InArgs._BindingsOwner;
 
 		STableRow<FActorListItemRef>::FArguments Args = FSuperRowType::FArguments()
 		   .Style(&FAppStyle::Get().GetWidgetStyle<FTableRowStyle>("SceneOutliner.TableViewRow"));
@@ -387,7 +389,9 @@ private:
 
 		// Hint for entries that have a binding but no resolved actor yet (e.g. a sequencer
 		// spawnable that hasn't materialized, or a Multi-User peer awaiting Tick re-resolve).
-		if (ActorItem.IsValid() && SpawnableBindings != nullptr
+		// Hotfix: BindingsOwner gates the SpawnableBindings deref; the raw pointer aliases the owner
+		// UObject's memory, and this row can tick once more after the owner is torn down on map switch.
+		if (ActorItem.IsValid() && BindingsOwner.IsValid() && SpawnableBindings != nullptr
 			&& SpawnableBindings->HasBindingAt(ActorItem->Index))
 		{
 			return LOCTEXT("SpawnableRef", "[Pending Spawnable]");
@@ -411,6 +415,10 @@ private:
 	FActorListItemRef ActorItem;
 	FOnGenerateColumnWidget OnGenerateColumnWidget;
 	const FCompositeSpawnableBindings* SpawnableBindings = nullptr;
+
+	/** Weak handle to the UObject that owns SpawnableBindings; gates the raw-pointer deref so a row
+	 *  ticked after the owner's destruction can't dangle. */
+	TWeakObjectPtr<UObject> BindingsOwner;
 };
 
 FCompositeActorPickerListRef::FCompositeActorPickerListRef(const TWeakObjectPtr<UObject>& InActorListOwner, const FName& InActorListPropertyName, TArray<TSoftObjectPtr<AActor>>* InActorList, const FCompositeSpawnableBindings* InSpawnableBindings)
@@ -584,11 +592,12 @@ void SCompositeActorPickerTable::Construct(const FArguments& InArgs, const FComp
 				SAssignNew(ListView, SListView<FActorListItemRef>)
 				.HeaderRow(HeaderRow)
 				.ListItemsSource(&FilteredActorListItems)
-				.OnGenerateRow_Lambda([OnGenerateColumnWidget = InArgs._OnGenerateColumnWidget, SpawnableBindings = ActorListRef.SpawnableBindings](FActorListItemRef InListItem, const TSharedRef<STableViewBase>& OwnerTable)
+				.OnGenerateRow_Lambda([OnGenerateColumnWidget = InArgs._OnGenerateColumnWidget, SpawnableBindings = ActorListRef.SpawnableBindings, BindingsOwner = ActorListRef.ActorListOwner](FActorListItemRef InListItem, const TSharedRef<STableViewBase>& OwnerTable)
 				{
 					return SNew(SCompositeActorListItemRow, OwnerTable, InListItem)
 						.OnGenerateColumnWidget(OnGenerateColumnWidget)
-						.SpawnableBindings(SpawnableBindings);
+						.SpawnableBindings(SpawnableBindings)
+						.BindingsOwner(BindingsOwner);
 				})
 				.OnContextMenuOpening(this, &SCompositeActorPickerTable::CreateListContextMenu)
 				.OnSelectionChanged(this, &SCompositeActorPickerTable::OnActorSelectionChanged)
@@ -899,7 +908,8 @@ void SCompositeActorPickerTable::OnActorSelectionChanged(FActorListItemRef Actor
 			{
 				constexpr bool bIsSelected = true;
 				constexpr bool bNotifyAfterSelect = false;
-				GEditor->SelectActor(Actor, bIsSelected, bNotifyAfterSelect);
+				constexpr bool bSelectEvenIfHidden = true;
+				GEditor->SelectActor(Actor, bIsSelected, bNotifyAfterSelect, bSelectEvenIfHidden);
 			}
 
 			constexpr bool bNotify = false;

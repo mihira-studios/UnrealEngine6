@@ -301,7 +301,14 @@ void FHttpConnection::CompleteWrite()
 	QUICK_SCOPE_CYCLE_COUNTER(STAT_FHttpConnection_CompleteWrite);
 	check(EHttpConnectionState::Writing == State);
 
-	if (bKeepAlive && !bGracefulDestroyRequested)
+	// `CloseAfterWrite` overrides keep-alive: the just-written response explicitly requested
+	// that the connection be torn down. Used by streaming responses (`MultipleWriteStream`)
+	// without `Content-Length` or chunked framing - the socket close is the client's only
+	// end-of-message signal. Any queued `PendingResponse` is dropped along with the
+	// connection, matching the existing teardown drop semantics below.
+	const bool bCloseAfterWrite = WriteContext.ShouldCloseAfterWrite();
+
+	if (bKeepAlive && !bGracefulDestroyRequested && !bCloseAfterWrite)
 	{
 		// Drain a response queued by `OnProcessingComplete` while we were mid-`Writing`. Transition
 		// through `AwaitingProcessing` so `BeginWrite` can re-enter `Writing` cleanly. `LastRequestNumber`

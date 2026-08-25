@@ -225,6 +225,15 @@ struct FGenericPlatformApplicationMisc
 	}
 
 	/*
+	 * Return true if notification windows must be parented to an existing window and anchored to it,
+	 * for platforms that cannot position top-level windows at an absolute screen coordinate (pure Wayland).
+	 */
+	static bool RequiresParentedNotifications()
+	{
+		return false;
+	}
+
+	/*
 	* Set whether gamepads are allowed at the platform level.
 	*/
 	static void SetGamepadsAllowed(bool bAllowed)

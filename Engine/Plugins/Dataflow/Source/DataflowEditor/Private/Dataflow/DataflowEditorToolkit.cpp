@@ -1401,10 +1401,19 @@ void FDataflowEditorToolkit::ConvertToEmbeddedDataflow()
 	{
 		if (TObjectPtr<UObject> BoundAsset = EditorContent->GetDataflowOwner())
 		{
+			const TObjectPtr<UDataflow> PreviousDataflowAsset = EditorContent->GetDataflowAsset();
+
 			UDataflow* NewDataflowAsset = nullptr;
 			if (UE::DataflowAssetDefinitionHelpers::EmbedDataflowAsset(BoundAsset, NewDataflowAsset))
 			{
 				BoundAsset->Modify();
+
+				// Make sure the previous dataflow asset is no longer in the list of editing object to avoid confusing the save/save commands
+				if (PreviousDataflowAsset)
+				{
+					RemoveEditingObject(PreviousDataflowAsset);
+				}
+
 				ResetEditor();
 			}
 		}
@@ -1418,9 +1427,17 @@ void FDataflowEditorToolkit::ConvertToExternalDataflow()
 	{
 		if (TObjectPtr<UObject> BoundAsset = EditorContent->GetDataflowOwner())
 		{
+			const TObjectPtr<UDataflow> PreviousDataflowAsset = EditorContent->GetDataflowAsset();
+
 			UDataflow* NewDataflowAsset = nullptr;
 			if (UE::DataflowAssetDefinitionHelpers::MakeShareableDataflowAsset(BoundAsset, NewDataflowAsset))
 			{
+				// Make sure the previous dataflow asset is no longer in the list of editing object to avoid confusing the save/save commands
+				if (PreviousDataflowAsset)
+				{
+					RemoveEditingObject(PreviousDataflowAsset);
+				}
+
 				ResetEditor();
 			}
 		}
@@ -1865,6 +1882,14 @@ void FDataflowEditorToolkit::ResetEditor()
 					if (GraphEditorTab)
 					{
 						GraphEditorTab->SetContent(SNew(SSpacer));
+					}
+				}
+				if (EditorModeManager)
+				{
+					if (UDataflowEditorMode* const DataflowMode = Cast<UDataflowEditorMode>(EditorModeManager->GetActiveScriptableMode(UDataflowEditorMode::EM_DataflowEditorModeId)))
+					{
+						// Make sure DataflowMode gets the up to date version of the GraphEditor, otherwise this may cause issue with launching the tools if the weakptr is stale 
+						DataflowMode->SetDataflowGraphEditor(GraphEditor);
 					}
 				}
 			}

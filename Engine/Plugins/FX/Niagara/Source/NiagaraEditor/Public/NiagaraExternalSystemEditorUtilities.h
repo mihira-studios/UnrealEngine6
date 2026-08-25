@@ -20,6 +20,25 @@ class UNiagaraStackFunctionInput;
 
 #define UE_API NIAGARAEDITOR_API
 
+/**
+ * Indirection for the property reflection behind UNiagaraExternalEditUtilities' external-edit calls. Holding only
+ * plain TFunctions (no external-plugin types in the signatures) lets NiagaraEditor build without any provider
+ * plugin. An installable provider supplies a richer implementation while loaded. SetPropertyProvider fills
+ * any member left unbound with the default JsonUtilities-based implementation, so an override can replace just the
+ * operations it cares about and the active provider's callables are always safe to invoke.
+ */
+struct FNiagaraExternalEditPropertyProvider
+{
+	/** JSON Schema string for the editable properties of a struct or class. */
+	TFunction<FString(const UStruct* Struct, bool bUserVisibleOnly)> ListStructProperties;
+
+	/** The named properties of an object as a JSON value string. */
+	TFunction<FString(const UObject* Object, const TArray<FName>& PropertyNames)> GetObjectProperties;
+
+	/** Applies a JSON property string to an object; returns true on success. */
+	TFunction<bool(UObject* Object, const FString& PropertiesJson)> SetObjectProperties;
+};
+
 //Tools for external code to modify Niagara Systems.
 //Provides minimal public API required for info about and modification of Niagara internals.
 //
@@ -1232,6 +1251,12 @@ public:
 	 */
 	UE_API static UNiagaraSystem* CreateNiagaraSystem(const FString& AssetName, const FString& AssetPath, UNiagaraSystem* TemplateSystem, FNiagaraExternalEditContext& Context);
 	UE_API static void GetAvailableDynamicInputs(const FNiagaraTypeDefinition& Type, TArray<UNiagaraScript*>& OutDynamicInputScripts, FNiagaraExternalEditContext& Context);
+
+	// Override the installable provider (see FNiagaraExternalEditPropertyProvider). Process-wide state with no
+	// locking; install and reset only at module startup/shutdown.
+	UE_API static void SetPropertyProvider(const FNiagaraExternalEditPropertyProvider& Provider);
+	UE_API static void ResetPropertyProvider();
+	UE_API static const FNiagaraExternalEditPropertyProvider& GetPropertyProvider();
 
 
 	//Schemas Layer - Defines constant data about editable properties and inputs based on specific classes or assets rather than a specific System being edited.

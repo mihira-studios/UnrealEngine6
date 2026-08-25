@@ -254,7 +254,9 @@ public:
 	{
 		if (InMaterialInterface)
 		{
-			bSubstrateEnabled = Substrate::IsSubstrateEnabled();
+			bSubstrateEnabled = Substrate::IsSubstrateEnabled() 
+				&& InMaterialInterface->GetMaterial()
+				&& InMaterialInterface->GetMaterial()->HasSubstrateFrontMaterialConnected(); // Only enable substrate export path for materials that have the front material connected, otherise use the hidden conversion / legacy path.
 			MaterialInterface = InMaterialInterface;
 			Material = MaterialInterface ? MaterialInterface->GetMaterial() : NULL;
 			PropertyToCompile = InPropertyToCompile;

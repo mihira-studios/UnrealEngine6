@@ -303,5 +303,12 @@ namespace uba
 		while (current < value && !target.compare_exchange_weak(current, value, std::memory_order_relaxed, std::memory_order_relaxed)) {}
 	}
 
+	template<typename T>
+	void AtomicMin(Atomic<T>& target, T value)
+	{
+		T current = target.load(std::memory_order_relaxed);
+		while (current > value && !target.compare_exchange_weak(current, value, std::memory_order_relaxed, std::memory_order_relaxed)) {}
+	}
+
 	////////////////////////////////////////////////////////////////////////////////////////////////////
 }

@@ -157,22 +157,22 @@ public:
 
 #pragma region Shared
 	/** Applies to axis lengths and radii. Use the GetModifiedAxisSizeMultiplier to account for various other project/editor settings. */
-	UPROPERTY(EditAnywhere, Category = "Shared", meta = (ClampMin = 0.1f, DisplayPriority = -1))
+	UPROPERTY(EditAnywhere, Category = "Shared", meta = (ClampMin = 0.1f, ClampMax = 100.0f, DisplayPriority = -1))
 	float AxisSizeMultiplier = 1.0f;
 
 	/** Applies to arrow heads, planar and uniform handles. */
-	UPROPERTY(EditAnywhere, Category = "Shared", meta = (ClampMin = 0.01f, DisplayPriority = -1))
+	UPROPERTY(EditAnywhere, Category = "Shared", meta = (ClampMin = 0.01f, ClampMax = 4.0f, DisplayPriority = -1))
 	float HandleSizeMultiplier = 1.0f;
 
 	/** Applies to both translate and scale planar handles. */
-	UPROPERTY(EditAnywhere, Category = "Shared", meta = (ClampMin = 0.01f, DisplayPriority = -1))
+	UPROPERTY(EditAnywhere, Category = "Shared", meta = (ClampMin = 0.01f, ClampMax = 300.0f, DisplayPriority = -1))
 	float PlanarAxisOffsetFromOrigin = 50.0f;
 
 	/** Used to prevent sub-pixel line sizes. */
 	UPROPERTY(EditAnywhere, Category = "Shared", meta = (ClampMin = 0.01f))
 	float MinLineThickness = 1.0f;
 
-	UPROPERTY(EditAnywhere, Category = "Shared", meta = (ClampMin = 0.01f))
+	UPROPERTY(EditAnywhere, Category = "Shared", meta = (ClampMin = 0.01f, ClampMax = 3.0f))
 	float LineThicknessMultiplier = 1.0f;
 
 	UPROPERTY(EditAnywhere, Category = "Shared", meta = (ClampMin = 0.01f))

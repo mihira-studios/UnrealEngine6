@@ -78,18 +78,15 @@ void FAnimBusSectionInterface::PopulateChangeBusMenu(FMenuBuilder& MenuBuilder)
 	TWeakPtr<FAnimBusSectionInterface> WeakThis = SharedThis(this);
 	TSharedPtr<ISequencer> Sequencer = WeakSequencer.Pin();
 	UMovieSceneAnimationMixerTrack* MixerTrack = GetMixerTrack();
-	UMovieSceneSequence* RootSequence = Sequencer ? Sequencer->GetRootMovieSceneSequence() : nullptr;
-
-	// List known buses
-	TArray<FName> KnownBuses;
-	if (RootSequence)
-	{
-		KnownBuses = FAnimMixerBusUtils::GatherBusNamesFromSequence(RootSequence);
-	}
 
 	TArray<UMovieSceneAnimationMixerTrack*> TracksForObject = Sequencer
 		? AnimMixerEditorBusUtils::GatherMixerTracksForSameObject(MixerTrack, *Sequencer)
 		: TArray<UMovieSceneAnimationMixerTrack*>();
+
+	// List buses referenced by this character. Buses are scoped per bound object,
+	// so only surface buses this character's own tracks reference - buses on other
+	// characters are unreachable from here.
+	TArray<FName> KnownBuses = AnimMixerEditorBusUtils::GatherBusNamesFromTracks(TracksForObject);
 
 	UMovieSceneAnimBusSection* BusSection = GetBusSection();
 	const FName CurrentBusName = BusSection ? BusSection->BusName : NAME_None;

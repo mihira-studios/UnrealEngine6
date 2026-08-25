@@ -205,15 +205,21 @@ namespace UE::RHICore::Nvidia::Aftermath
 			return;
 		}
 
+#if PLATFORM_CPU_ARM_FAMILY && !PLATFORM_WINDOWS_ARM64EC
+		const TCHAR* AftermathDLLName = TEXT("GFSDK_Aftermath_Lib.arm64.dll");
+#else
+		const TCHAR* AftermathDLLName = TEXT("GFSDK_Aftermath_Lib.x64.dll");
+#endif // PLATFORM_CPU_ARM_FAMILY && !PLATFORM_WINDOWS_ARM64EC
+
 		const FString AftermathBinariesRoot = FPaths::EngineDir() / TEXT("Binaries/ThirdParty/NVIDIA/NVaftermath/Win64/");
 
 		FPlatformProcess::PushDllDirectory(*AftermathBinariesRoot);
-		DllHandle = FPlatformProcess::GetDllHandle(TEXT("GFSDK_Aftermath_Lib.x64.dll"));
+		DllHandle = FPlatformProcess::GetDllHandle(AftermathDLLName);
 		FPlatformProcess::PopDllDirectory(*AftermathBinariesRoot);
 
 		if (DllHandle == nullptr)
 		{
-			UE_LOGF(LogNvidiaAftermath, Warning, "Failed to load GFSDK_Aftermath_Lib.x64.dll");
+			UE_LOGF(LogNvidiaAftermath, Warning, "Failed to load %ls", AftermathDLLName);
 		}
 #endif
 	}

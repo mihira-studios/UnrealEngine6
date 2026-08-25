@@ -16,6 +16,8 @@
 
 namespace uba
 {
+	static_assert(sizeof(Atomic<u16>) == sizeof(u16));
+
 	constexpr u32 CasTableVersionWithoutIsExecutable = 34;
 
 	constexpr u32 CasTableVersion = IsWindows ? 32 : 35;
@@ -41,9 +43,10 @@ namespace uba
 		table.GetValueAsString(rootDir, TC("RootDir"));
 		table.GetValueAsBool(writeToDisk, TC("WriteToDisk"));
 		table.GetValueAsBool(asyncUnmapViewOfFile, TC("AsyncUnmapViewOfFile"));
-		table.GetValueAsU64(casCapacityBytes, TC("CasCapacityBytes"));
+		table.GetValueAsBytes(casCapacityBytes, TC("CasCapacityBytes"));
 		table.GetValueAsBool(storeCompressed, TC("StoreCompressed"));
 		table.GetValueAsBool(allowDeferredDeletes, TC("AllowDeferredDeletes"));
+		table.GetValueAsBool(allowMemfd, TC("AllowMemfd"));
 		table.GetValueAsBool(skipCleanupOnShutdown, TC("SkipCleanupOnShutdown"));
 		table.GetValueAsBool(allowUnDropOfCas, TC("AllowUnDropOfCas"));
 		table.GetValueAsBool(sideStepWineForSharedMemory, TC("SideStepWineForSharedMemory"));
@@ -51,8 +54,9 @@ namespace uba
 		table.GetValueAsU32(maxParallelCopyOrLink, TC("MaxParallelCopyOrLink"));
 		table.GetValueAsU32(deleteCasBatchSize, TC("DeleteCasBatchSize"));
 
-		table.GetValueAsU64(sharedMemoryCapacity, TC("SharedMemoryCapacity"));
-		table.GetValueAsU64(sharedMemoryCommitSize, TC("SharedMemoryCommitSize"));
+		table.GetValueAsBytes(sharedMemoryCapacity, TC("SharedMemoryCapacity"));
+		table.GetValueAsBytes(sharedMemoryCommitSize, TC("SharedMemoryCommitSize"));
+		table.GetValueAsBytes(sharedMemoryInitialCommit, TC("SharedMemoryInitialCommit"));
 		table.GetValueAsString(sharedMemoryTempFile, TC("SharedMemoryTempFile"));
 		table.GetValueAsBool(sharedMemoryTempFileSparse, TC("SharedMemoryTempFileSparse"));
 
@@ -719,9 +723,6 @@ namespace uba
 		}
 		else
 		{
-			// This should never happen
-			// But it does. LOL. I've seen it on the farm on big builds containing both lots of helpers and lots of cache misses and hits
-
 			SCOPED_FUTEX(m_deferredCasCreationLookupLock, deferredLock);
 			#if UBA_DEBUG
 			auto findIt = m_deferredCasCreationLookupByName.find(fileNameKey);
@@ -729,20 +730,13 @@ namespace uba
 				return m_logger.Error(TC("Found deferred entry for %s with different cas key while writing cas. A ReportFileWrite is missing somewhere"), fileName);
 			#endif
 
+			// Another thread registered a deferred creation for this casKey between our HasCasFile and now — drain it and fall through to the immediate write (casEntryLock keeps it safe).
 			auto findIt2 = m_deferredCasCreationLookup.find(casKey);
 			if (findIt2 != m_deferredCasCreationLookup.end())
 			{
 				DeferredCasCreation& dcc = findIt2->second;
 				++dcc.refCount;
 				deferredLock.Leave();
-
-				//#if UBA_DEBUG
-				//return m_logger.Error(TC("This should not happen. (%s)"), fileName);
-				//#endif
-
-				// Saw this on d:\devel\fn\engine\plugins\runtime\audiowidgets\intermediate\build\win64\unrealeditor\inc\audiowidgets\uht\audiospectrogramviewport.generated.h
-				// but build finished properly with no issues (2026-02-12)
-				m_logger.Info(TC("Investigate how we get here. (%s)"), fileName);
 
 				SCOPED_FUTEX(dcc.lock, dccLock);
 				deferredLock.Enter();
@@ -1042,6 +1036,8 @@ namespace uba
 		return success;
 	}
 
+	char g_fileMappingBackingEnv[512] = {};
+
 	FileMappingBackend& GetFileMappingBackend(const StorageCreateInfo& info, Logger& logger)
 	{
 		#if PLATFORM_WINDOWS
@@ -1089,6 +1085,30 @@ namespace uba
 		m_rootDir.count = GetFullPathNameW(info.rootDir, m_rootDir.capacity, m_rootDir.data, NULL);
 		m_rootDir.Replace('/', PathSeparator).EnsureEndsWithSlash();
 
+		// The mapping backing (memfd/shm/disk) is process-wide (setenv + pidfd + g_fileMappingBackingEnv),
+		// so resolve once even if multiple StorageImpls construct in parallel. 1GB floor below which
+		// /dev/shm can't back the working set.
+		static Futex s_backingLock;
+		static bool s_backingResolved = false;
+		SCOPED_FUTEX(s_backingLock, backingLock);
+#if PLATFORM_LINUX
+		// Backing is auto-resolved to memfd at startup. If a later storage can't use memfd, force a
+		// re-resolve to /dev/shm before its mappings (comm + on-demand file) are created.
+		const char* curMemfd = getenv("UBA_FILE_MAPPING_MEMFD");
+		if (!info.allowMemfd && curMemfd && *curMemfd == '1')
+			s_backingResolved = false;
+#endif
+		if (!s_backingResolved)
+		{
+#if PLATFORM_LINUX
+			if (!info.allowMemfd)
+				setenv("UBA_FILE_MAPPING_MEMFD", "0", 1);
+#endif
+			GetFileMappingBackend(info, m_logger).ResolveBacking(m_logger, m_rootDir.data, 1ull*1024*1024*1024, g_fileMappingBackingEnv, sizeof_array(g_fileMappingBackingEnv));
+			s_backingResolved = true;
+		}
+		backingLock.Leave();
+
 		if (m_writeToDisk)
 		{
 			m_tempPath.Append(m_rootDir).Append(TCV("castemp"));
@@ -1102,9 +1122,14 @@ namespace uba
 		m_casCompressor = info.casCompressor;
 		m_casCompressionLevel = info.casCompressionLevel;
 
-		m_sharedMemory.Init(info.sharedMemoryCapacity, info.sharedMemoryCommitSize, info.sharedMemoryTempFile, info.sharedMemoryTempFileSparse);
+		if (!m_sharedMemory.Init(info.sharedMemoryCapacity, info.sharedMemoryCommitSize, info.sharedMemoryTempFile, info.sharedMemoryTempFileSparse))
+			FatalError(9887, TC("Failed to create shared memory"));
 
-		m_casDataBuffer.Init(TC("CasData"), 32ull*1024*1024*1024, 1ull*1024*1024);
+		if (!m_casDataBuffer.Init(TC("CasData"), 32ull*1024*1024*1024, 1ull*1024*1024))
+			FatalError(9887, TC("Failed to initalize CasDataBuffer"));
+
+		if (info.sharedMemoryInitialCommit)
+			m_sharedMemory.Reserve(AlignUp(info.sharedMemoryInitialCommit, PageSize));
 	}
 
 	StorageImpl::~StorageImpl()
@@ -1162,7 +1187,7 @@ namespace uba
 	bool StorageImpl::GetFileEntry(FileEntry*& out, const tchar* file)
 	{
 		out = nullptr;
-		StringBuffer<> forKey;
+		StringBuffer<MaxPath> forKey;
 		if (!FixPath(file, nullptr, 0, forKey))
 			return m_logger.Error(TC("GetCasEntry - FixPath failed for %s"), file);
 		if (CaseInsensitiveFs)
@@ -1772,8 +1797,10 @@ namespace uba
 		CasEntry& casEntry = it->second;
 		lookupLock.Leave();
 		CasEntryWriteLock casEntryLock(casEntry);
-		UBA_ASSERT(casEntry.verified && casEntry.exists);
-		UBA_ASSERT(casEntry.refCount < 65534);
+		UBA_ASSERTF(casEntry.refCount < 65534, TC("CasEntry %s ref count wraparound?"), CasKeyString(casKey).data);
+		bool isOk = casEntry.verified && casEntry.exists;
+		if (!isOk)
+			return false;
 		++casEntry.refCount;
 		return true;
 	}
@@ -1833,7 +1860,7 @@ namespace uba
 
 	bool StorageImpl::StoreCasFile(CasKey& out, const tchar* fileName, const CasKey& casKeyOverride, bool deferCreation, CasEntry** outEntry)
 	{
-		StringBuffer<> forKey;
+		StringBuffer<MaxPath> forKey;
 		forKey.Append(fileName);
 		if (CaseInsensitiveFs)
 			forKey.MakeLower();
@@ -1848,13 +1875,18 @@ namespace uba
 		{
 			UBA_ASSERT(fileEntry.casKey != CasKeyInvalid);
 
-			if (fileEntry.casKey != CasKeyZero)
+			CasKey verifiedKey = fileEntry.casKey;
+			u64 verifiedSize = fileEntry.size;
+			u64 verifiedLastWritten = fileEntry.lastWritten;
+			entryLock.Leave();
+
+			if (verifiedKey != CasKeyZero)
 			{
-				UBA_ASSERT(casKeyOverride == CasKeyZero || casKeyOverride == fileEntry.casKey);
- 				if (!AddCasFile(fileNameKey, fileName, fileEntry.casKey, deferCreation, fileEntry.size, fileEntry.lastWritten, outEntry, dropCasAfterUse))
+				UBA_ASSERT(casKeyOverride == CasKeyZero || casKeyOverride == verifiedKey);
+ 				if (!AddCasFile(fileNameKey, fileName, verifiedKey, deferCreation, verifiedSize, verifiedLastWritten, outEntry, dropCasAfterUse))
 					return false;
 			}
-			out = fileEntry.casKey;
+			out = verifiedKey;
 			return true;
 		}
 		fileEntry.verified = true;
@@ -1912,16 +1944,19 @@ namespace uba
 			if (casKeyOverride != CasKeyZero && casKeyOverride != fileEntry.casKey)
 			{
 				fileEntry.casKey = casKeyOverride;
-				if (!AddCasFile(fileNameKey, fileName, fileEntry.casKey, deferCreation, storedSize, lastWriteTime, outEntry, dropCasAfterUse))
+				entryLock.Leave();
+				if (!AddCasFile(fileNameKey, fileName, casKeyOverride, deferCreation, storedSize, lastWriteTime, outEntry, dropCasAfterUse))
 					return false;
-				out = fileEntry.casKey;
+				out = casKeyOverride;
 				return true;
 			}
 			if (fileSize == fileEntry.size && (lastWriteTime && lastWriteTime == fileEntry.lastWritten) && fileEntry.casKey != CasKeyInvalid)
 			{
-				if (!AddCasFile(fileNameKey, fileName, fileEntry.casKey, deferCreation, storedSize, lastWriteTime, outEntry, dropCasAfterUse))
+				CasKey existingKey = fileEntry.casKey;
+				entryLock.Leave();
+				if (!AddCasFile(fileNameKey, fileName, existingKey, deferCreation, storedSize, lastWriteTime, outEntry, dropCasAfterUse))
 					return false;
-				out = fileEntry.casKey;
+				out = existingKey;
 				return true;
 			}
 		}
@@ -1971,10 +2006,13 @@ namespace uba
 		if (fileEntry.casKey == CasKeyZero)
 			return false;
 
-		if (!AddCasFile(fileNameKey, fileName, fileEntry.casKey, deferCreation, storedSize, lastWriteTime, outEntry, dropCasAfterUse))
+		CasKey newKey = fileEntry.casKey;
+		entryLock.Leave();
+
+		if (!AddCasFile(fileNameKey, fileName, newKey, deferCreation, storedSize, lastWriteTime, outEntry, dropCasAfterUse))
 			return false;
 
-		out = fileEntry.casKey;
+		out = newKey;
 		return true;
 	}
 
@@ -2037,7 +2075,7 @@ namespace uba
 
 	bool StorageImpl::StoreCasKey(CasKey& out, const tchar* fileName, const CasKey& casKeyOverride)
 	{
-		StringBuffer<> forKey;
+		StringBuffer<MaxPath> forKey;
 		forKey.Append(fileName);
 		if (CaseInsensitiveFs)
 			forKey.MakeLower();
@@ -2204,7 +2242,7 @@ namespace uba
 		UBA_ASSERT(sourceFindIt != m_deferredCasCreationLookupByName.end());
 		DeferredSource* source = &sourceFindIt->second;
 		deferredLock.Leave();
-		StringBuffer<> deferredCreation(source->fileName);
+		StringBuffer<MaxPath> deferredCreation(source->fileName);
 		//u64 deferredFileSize = findIt->second.fileSize;
 
 		if (casEntry.beingWritten)
@@ -2482,7 +2520,7 @@ namespace uba
 		BottleneckScope bs(m_maxParallelCopyOrLinkBottleneck, stats.copyOrLinkWait);
 		#endif
 
-		StringBuffer<> forKey;
+		StringBuffer<MaxPath> forKey;
 		forKey.Append(destination);
 		if (CaseInsensitiveFs)
 			forKey.MakeLower();
@@ -2758,7 +2796,7 @@ namespace uba
 		// We need to populate FileEntry and set the correct caskey even if it is not what we are writing to disk
 		// If we don't do this, then CacheClient will re-calculate the cas from the placeholder file and send wrong keys
 
-		StringBuffer<> forKey;
+		StringBuffer<MaxPath> forKey;
 		forKey.Append(destination);
 		if (CaseInsensitiveFs)
 			forKey.MakeLower();
@@ -2789,10 +2827,10 @@ namespace uba
 
 	bool StorageImpl::FakeCopy(const CasKey& casKey, const tchar* destination, u64 size, u64 lastWritten, u32 fileAttributes, bool deleteExisting)
 	{
-		if (deleteExisting) 
+		if (deleteExisting)
 			DeleteFileW(destination);
 
-		StringBuffer<> forKey;
+		StringBuffer<MaxPath> forKey;
 		forKey.Append(destination);
 		if (CaseInsensitiveFs)
 			forKey.MakeLower();
@@ -2983,7 +3021,9 @@ namespace uba
 
 		SCOPED_FUTEX(fileEntry->lock, entryLock);
 		fileEntry->verified = false;
-		return DropCasFile(fileEntry->casKey, true, file);
+		CasKey casKey = fileEntry->casKey;
+		entryLock.Leave();
+		return DropCasFile(casKey, true, file);
 	}
 
 	bool StorageImpl::GetFileSize(u64& outSize, const CasKey& casKey, const tchar* hint)

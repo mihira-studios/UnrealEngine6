@@ -26,6 +26,7 @@
 #include "Camera/CameraComponent.h"
 #include "ClassViewerFilter.h"
 #include "ClassViewerModule.h"
+#include "Components/ActorComponent.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Containers/ArrayBuilder.h"
 #include "EngineUtils.h"
@@ -43,8 +44,13 @@
 #include "MovieSceneToolHelpers.h"
 #include "KeyParams.h"
 #include "KeyPropertyParams.h"
+#include "EntitySystem/BuiltInComponentTypes.h"
+#include "EntitySystem/MovieScenePropertyRegistry.h"
+#include "EntitySystem/MovieScenePropertyTraits.h"
 #include "Sections/MovieScene3DTransformSection.h"
 #include "Sections/MovieSceneBindingLifetimeSection.h"
+#include "Sections/MovieSceneDoubleSection.h"
+#include "Sections/MovieSceneFloatSection.h"
 #include "Tracks/IMovieSceneTransformOrigin.h"
 #include "Tracks/MovieScene3DTransformTrack.h"
 #include "Tracks/MovieScenePropertyTrack.h"
@@ -74,15 +80,23 @@
 #include "Bindings/MovieSceneReplaceableDirectorBlueprintBinding.h"
 #include "Bindings/MovieSceneReplaceableActorBinding.h"
 #include "AssetToolsModule.h"
+#include "BakingAnimationKeySettings.h"
 #include "Kismet2/KismetEditorUtilities.h"
 #include "Kismet2/BlueprintEditorUtils.h"
 #include "MovieSceneSequencePlayer.h"
+#include "UObject/ObjectKey.h"
+#include "UObject/UnrealType.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(LevelSequenceEditorSubsystem)
 
 DEFINE_LOG_CATEGORY(LogLevelSequenceEditor);
 
 #define LOCTEXT_NAMESPACE "LevelSequenceEditor"
+
+namespace UE::Sequencer::Private
+{
+	SEQUENCER_API void SetCreateBindingParentOverride(const ISequencer& InSequencer, const UObject& InObject, const FGuid& InParentBinding);
+}
 
 namespace UE::Sequencer
 {
@@ -993,6 +1007,240 @@ void ULevelSequenceEditorSubsystem::AddDefaultTracksForActor(TSharedRef<ISequenc
 		}
 	};
 
+	TMap<FObjectKey, FGuid> CachedPropertyOwnerBindings;
+	TSet<FObjectKey> KnownMissingPropertyOwnerBindings;
+
+	auto GetCachedComponentBinding = [&InSequencer, &CachedPropertyOwnerBindings, &KnownMissingPropertyOwnerBindings]
+		(UObject* const InPropertyOwner, const bool bInCreateHandleIfMissing) -> FGuid
+	{
+		const FObjectKey OwnerKey(InPropertyOwner);
+		if (const FGuid* const CachedBinding = CachedPropertyOwnerBindings.Find(OwnerKey))
+		{
+			return *CachedBinding;
+		}
+
+		if (!bInCreateHandleIfMissing && KnownMissingPropertyOwnerBindings.Contains(OwnerKey))
+		{
+			return FGuid();
+		}
+
+		const FGuid ComponentBinding = InSequencer->GetHandleToObject(InPropertyOwner, bInCreateHandleIfMissing);
+		if (ComponentBinding.IsValid())
+		{
+			CachedPropertyOwnerBindings.Add(OwnerKey, ComponentBinding);
+			KnownMissingPropertyOwnerBindings.Remove(OwnerKey);
+		}
+		else if (!bInCreateHandleIfMissing)
+		{
+			KnownMissingPropertyOwnerBindings.Add(OwnerKey);
+		}
+
+		return ComponentBinding;
+	};
+
+	auto FindExistingChildComponentBinding = [&InSequencer, MovieScene](const FGuid& InParentBinding, UObject* const InPropertyOwner) -> FGuid
+	{
+		if (!InParentBinding.IsValid() || !InPropertyOwner)
+		{
+			return FGuid();
+		}
+
+		for (int32 PossessableIndex = 0; PossessableIndex < MovieScene->GetPossessableCount(); ++PossessableIndex)
+		{
+			const FMovieScenePossessable& Possessable = MovieScene->GetPossessable(PossessableIndex);
+			if (Possessable.GetParent() != InParentBinding)
+			{
+				continue;
+			}
+
+			const FGuid CandidateGuid = Possessable.GetGuid();
+			for (const TWeakObjectPtr<>& WeakBoundObject : InSequencer->FindObjectsInCurrentSequence(CandidateGuid))
+			{
+				if (WeakBoundObject.Get() == InPropertyOwner)
+				{
+					return CandidateGuid;
+				}
+			}
+		}
+
+		return FGuid();
+	};
+
+	auto FindPropertyTrackByPath = [MovieScene](const FGuid& InBinding, const FString& InPropertyPath) -> UMovieScenePropertyTrack*
+	{
+		if (!InBinding.IsValid())
+		{
+			return nullptr;
+		}
+
+		const TArray<UMovieSceneTrack*> PropertyTracks = MovieScene->FindTracks(UMovieScenePropertyTrack::StaticClass(), InBinding, NAME_None);
+		for (UMovieSceneTrack* const Track : PropertyTracks)
+		{
+			UMovieScenePropertyTrack* const PropertyTrack = Cast<UMovieScenePropertyTrack>(Track);
+			if (PropertyTrack && PropertyTrack->GetPropertyPath() == InPropertyPath)
+			{
+				return PropertyTrack;
+			}
+		}
+
+		return nullptr;
+	};
+
+	auto ResolvePropertyTrackClass = [](const FProperty* const InLeafProperty
+		, const UE::MovieScene::FPropertyDefinition* const InPropertyDefinition) -> TSubclassOf<UMovieSceneTrack>
+	{
+		if (!InLeafProperty)
+		{
+			return nullptr;
+		}
+
+		const FString& MetaSequencerTrackClass = InLeafProperty->GetMetaData(TEXT("SequencerTrackClass"));
+		if (!MetaSequencerTrackClass.IsEmpty())
+		{
+			UClass* MetaClass = UClass::TryFindTypeSlow<UClass>(MetaSequencerTrackClass);
+			if (!MetaClass)
+			{
+				MetaClass = LoadObject<UClass>(nullptr, *MetaSequencerTrackClass);
+			}
+			if (MetaClass)
+			{
+				return MetaClass;
+			}
+		}
+
+		if (InPropertyDefinition && InPropertyDefinition->TraitsInstance)
+		{
+			if (const TSubclassOf<UMovieSceneTrack> TrackType = InPropertyDefinition->TraitsInstance->GetTrackClass(InLeafProperty))
+			{
+				return TrackType;
+			}
+		}
+
+		return InPropertyDefinition ? InPropertyDefinition->DefaultTrackType : nullptr;
+	};
+
+	auto FindMatchingPropertyDefinition = [](const FProperty* InProperty) -> const UE::MovieScene::FPropertyDefinition*
+	{
+		if (!InProperty)
+		{
+			return nullptr;
+		}
+
+		const UE::MovieScene::FPropertyRegistry& PropertyRegistry = UE::MovieScene::FBuiltInComponentTypes::Get()->PropertyRegistry;
+		for (const UE::MovieScene::FPropertyDefinition& PropertyDefinition : PropertyRegistry.GetProperties())
+		{
+			if (PropertyDefinition.DefaultTrackType && PropertyDefinition.Handler->SupportsProperty(PropertyDefinition, *InProperty))
+			{
+				return &PropertyDefinition;
+			}
+		}
+
+		return nullptr;
+	};
+
+	auto TryDirectKeyNumericProperty = [&InSequencer, &CreateDefaultTrackSection](UMovieScenePropertyTrack* const InPropertyTrack
+		, UObject* const InPropertyOwner, const TSharedRef<FPropertyPath>& InPropertyPath) -> bool
+	{
+		if (!InPropertyTrack || !InPropertyOwner || !InPropertyPath->IsValid() || InPropertyPath->GetNumProperties() <= 0)
+		{
+			return false;
+		}
+
+		const void* PropertyContainer = InPropertyOwner;
+		for (int32 PropertyIndex = 0; PropertyIndex < InPropertyPath->GetNumProperties() - 1; ++PropertyIndex)
+		{
+			const FPropertyInfo& PropertyInfo = InPropertyPath->GetPropertyInfo(PropertyIndex);
+			const FProperty* const CurrentProperty = PropertyInfo.Property.Get();
+			if (!CurrentProperty || PropertyInfo.ArrayIndex != INDEX_NONE)
+			{
+				return false;
+			}
+
+			if (const FStructProperty* const StructProperty = CastField<FStructProperty>(CurrentProperty))
+			{
+				PropertyContainer = StructProperty->ContainerPtrToValuePtr<void>(PropertyContainer);
+			}
+			else if (const FObjectProperty* const ObjectProperty = CastField<FObjectProperty>(CurrentProperty))
+			{
+				const void* const ObjectValuePtr = ObjectProperty->ContainerPtrToValuePtr<void>(PropertyContainer);
+				UObject* const ObjectValue = ObjectProperty->GetObjectPropertyValue(ObjectValuePtr);
+				if (!ObjectValue)
+				{
+					return false;
+				}
+				PropertyContainer = ObjectValue;
+			}
+			else
+			{
+				return false;
+			}
+		}
+
+		const FPropertyInfo& LeafPropertyInfo = InPropertyPath->GetLeafMostProperty();
+		const FProperty* const LeafProperty = LeafPropertyInfo.Property.Get();
+		if (!LeafProperty)
+		{
+			return false;
+		}
+		if (LeafPropertyInfo.ArrayIndex != INDEX_NONE)
+		{
+			return false;
+		}
+
+		const FFrameNumber KeyTime = InSequencer->GetLocalTime().Time.FrameNumber;
+		UMovieSceneSection* SectionToKey = InPropertyTrack->GetSectionToKey();
+
+		if (!SectionToKey)
+		{
+			float Weight = 1.f;
+			SectionToKey = InPropertyTrack->FindOrExtendSection(KeyTime, Weight);
+		}
+		if (!SectionToKey && InPropertyTrack->GetAllSections().IsEmpty())
+		{
+			CreateDefaultTrackSection(InPropertyTrack, InPropertyOwner);
+			SectionToKey = InPropertyTrack->GetAllSections().Num() > 0 ? InPropertyTrack->GetAllSections()[0] : nullptr;
+		}
+
+		if (!SectionToKey)
+		{
+			return false;
+		}
+
+		SectionToKey->Modify();
+
+		const void* const LeafValuePtr = LeafProperty->ContainerPtrToValuePtr<void>(PropertyContainer);
+		if (!LeafValuePtr)
+		{
+			return false;
+		}
+
+		if (const FFloatProperty* const FloatProperty = CastField<FFloatProperty>(LeafProperty))
+		{
+			const float Value = FloatProperty->GetPropertyValue(LeafValuePtr);
+			if (UMovieSceneFloatSection* const FloatSection = Cast<UMovieSceneFloatSection>(SectionToKey))
+			{
+				FloatSection->GetChannel().GetData().UpdateOrAddKey(KeyTime, FMovieSceneFloatValue(Value));
+				return true;
+			}
+			if (UMovieSceneDoubleSection* const DoubleSection = Cast<UMovieSceneDoubleSection>(SectionToKey))
+			{
+				DoubleSection->GetChannel().GetData().UpdateOrAddKey(KeyTime, FMovieSceneDoubleValue(Value));
+				return true;
+			}
+		}
+		else if (const FDoubleProperty* const DoubleProperty = CastField<FDoubleProperty>(LeafProperty))
+		{
+			const double Value = DoubleProperty->GetPropertyValue(LeafValuePtr);
+			if (UMovieSceneDoubleSection* const DoubleSection = Cast<UMovieSceneDoubleSection>(SectionToKey))
+			{
+				DoubleSection->GetChannel().GetData().UpdateOrAddKey(KeyTime, FMovieSceneDoubleValue(Value));
+				return true;
+			}
+		}
+
+		return false;
+	};
+
 	// add default tracks
 	for (const FLevelSequenceTrackSettings& TrackSettings : GetDefault<ULevelSequenceEditorSettings>()->TrackSettings)
 	{
@@ -1146,12 +1394,98 @@ void ULevelSequenceEditorSubsystem::AddDefaultTracksForActor(TSharedRef<ISequenc
 
 				break;
 			}
+			// Excluded properties clear the path above; skip all further work for them.
+			if (!bReplaceWithTransformTrack && !PropertyPath->IsValid())
+			{
+				continue;
+			}
 
-			const bool bCreateHandleIfMissing = false;
-			FGuid ComponentBinding = InSequencer->GetHandleToObject(PropertyOwner, bCreateHandleIfMissing);
+			FGuid ComponentBinding;
+
+			const FObjectKey PropertyOwnerKey(PropertyOwner);
+			if (PropertyOwner == &Actor && Binding.IsValid())
+			{
+				ComponentBinding = Binding;
+				CachedPropertyOwnerBindings.Add(PropertyOwnerKey, ComponentBinding);
+			}
+			else if (const FGuid* CachedBinding = CachedPropertyOwnerBindings.Find(PropertyOwnerKey))
+			{
+				ComponentBinding = *CachedBinding;
+			}
+			else if (KnownMissingPropertyOwnerBindings.Contains(PropertyOwnerKey))
+			{
+				ComponentBinding.Invalidate();
+			}
+			else if (PropertyOwner->IsA<UActorComponent>())
+			{
+				// Avoid the expensive initial lookup for unbound components; we will create on demand below.
+				KnownMissingPropertyOwnerBindings.Add(PropertyOwnerKey);
+				ComponentBinding.Invalidate();
+			}
+			else
+			{
+				ComponentBinding = GetCachedComponentBinding(PropertyOwner, /*bInCreateHandleIfMissing=*/false);
+			}
+
+			auto EnsurePropertyOwnerBinding = [&ComponentBinding, &Binding, &Actor, PropertyOwner, MovieScene
+				, &FindExistingChildComponentBinding, &CachedPropertyOwnerBindings
+				, &KnownMissingPropertyOwnerBindings, &InSequencer]() -> bool
+			{
+				if (ComponentBinding.IsValid())
+				{
+					return true;
+				}
+
+				UE::Sequencer::FCreateBindingParams CreateBindingParams;
+				CreateBindingParams.bSetupDefaults = false;
+				FGuid ParentBindingToApply;
+
+				if (Binding.IsValid())
+				{
+					if (const UActorComponent* const PropertyOwnerComponent = Cast<UActorComponent>(PropertyOwner))
+					{
+						if (PropertyOwnerComponent->GetOwner() == &Actor)
+						{
+							ComponentBinding = FindExistingChildComponentBinding(Binding, PropertyOwner);
+							if (ComponentBinding.IsValid())
+							{
+								CachedPropertyOwnerBindings.Add(FObjectKey(PropertyOwner), ComponentBinding);
+								KnownMissingPropertyOwnerBindings.Remove(FObjectKey(PropertyOwner));
+							}
+							else
+							{
+								ParentBindingToApply = Binding;
+							}
+						}
+					}
+				}
+
+				if (!ComponentBinding.IsValid())
+				{
+					if (ParentBindingToApply.IsValid())
+					{
+						UE::Sequencer::Private::SetCreateBindingParentOverride(*InSequencer, *PropertyOwner, ParentBindingToApply);
+					}
+
+					ComponentBinding = InSequencer->CreateBinding(*PropertyOwner, CreateBindingParams);
+				}
+
+				if (ComponentBinding.IsValid())
+				{
+					CachedPropertyOwnerBindings.Add(FObjectKey(PropertyOwner), ComponentBinding);
+					KnownMissingPropertyOwnerBindings.Remove(FObjectKey(PropertyOwner));
+				}
+
+				return ComponentBinding.IsValid();
+			};
 
 			if (bReplaceWithTransformTrack)
 			{
+				if (!EnsurePropertyOwnerBinding())
+				{
+					continue;
+				}
+
 				UClass* TrackClass = UMovieScene3DTransformTrack::StaticClass();
 				UMovieSceneTrack* NewTrack = MovieScene->FindTrack(TrackClass, ComponentBinding);
 				if (!NewTrack)
@@ -1162,37 +1496,78 @@ void ULevelSequenceEditorSubsystem::AddDefaultTracksForActor(TSharedRef<ISequenc
 				continue;
 			}
 
-			bool bFoundPropertyTrack = false;
-			if (ComponentBinding.IsValid())
-			{
-				TArray<UMovieSceneTrack*> Tracks = MovieScene->FindTracks(UMovieScenePropertyTrack::StaticClass(), ComponentBinding, NAME_None);
-				for (UMovieSceneTrack* Track : Tracks)
-				{
-					UMovieScenePropertyTrack* PropertyTrack = Cast<UMovieScenePropertyTrack>(Track);
-					if (PropertyTrack)
-					{
-						if (PropertyTrack->GetPropertyPath() == PropertyTrackSettings.PropertyPath)
-						{
-							bFoundPropertyTrack = true;
-							break;
-						}
-					}
-				}
-			}
-
-			if (bFoundPropertyTrack)
+			const bool bCanKeyProperty = InSequencer->CanKeyProperty(FCanKeyPropertyParams(PropertyOwner->GetClass(), *PropertyPath));
+			if (!bCanKeyProperty)
 			{
 				continue;
 			}
 
-			if (!InSequencer->CanKeyProperty(FCanKeyPropertyParams(PropertyOwner->GetClass(), *PropertyPath)))
+			UMovieScenePropertyTrack* ExistingPropertyTrack = FindPropertyTrackByPath(ComponentBinding, PropertyTrackSettings.PropertyPath);
+
+			if (ExistingPropertyTrack)
+			{
+				TryDirectKeyNumericProperty(ExistingPropertyTrack, PropertyOwner, PropertyPath);
+				continue;
+			}
+
+			if (!ComponentBinding.IsValid())
+			{
+				if (!EnsurePropertyOwnerBinding())
+				{
+					continue;
+				}
+
+				ExistingPropertyTrack = FindPropertyTrackByPath(ComponentBinding, PropertyTrackSettings.PropertyPath);
+			}
+
+			if (ExistingPropertyTrack)
+			{
+				TryDirectKeyNumericProperty(ExistingPropertyTrack, PropertyOwner, PropertyPath);
+				continue;
+			}
+
+			if (!ComponentBinding.IsValid())
+			{
+				continue;
+			}
+
+			const FProperty* const LeafProperty = PropertyPath->IsValid() ? PropertyPath->GetLeafMostProperty().Property.Get() : nullptr;
+			const UE::MovieScene::FPropertyDefinition* const PropertyDefinition = FindMatchingPropertyDefinition(LeafProperty);
+			if (!ExistingPropertyTrack)
+			{
+				TSubclassOf<UMovieSceneTrack> PropertyTrackClass = ResolvePropertyTrackClass(LeafProperty, PropertyDefinition);
+				if (PropertyTrackClass && PropertyTrackClass->IsChildOf(UMovieScenePropertyTrack::StaticClass()))
+				{
+					UMovieSceneTrack* const AddedTrack = MovieScene->AddTrack(PropertyTrackClass, ComponentBinding);
+					if (UMovieScenePropertyTrack* const NewPropertyTrack = Cast<UMovieScenePropertyTrack>(AddedTrack))
+					{
+						if (LeafProperty)
+						{
+							NewPropertyTrack->SetPropertyNameAndPath(LeafProperty->GetFName(), PropertyTrackSettings.PropertyPath);
+							if (!PropertyDefinition || !PropertyDefinition->TraitsInstance || !PropertyDefinition->TraitsInstance->InitializeTrackFromProperty(NewPropertyTrack, LeafProperty))
+							{
+								NewPropertyTrack->InitializeFromProperty(LeafProperty, PropertyDefinition);
+							}
+						}
+						CreateDefaultTrackSection(NewPropertyTrack, PropertyOwner);
+					}
+				}
+			}
+
+			UMovieScenePropertyTrack* PropertyTrackToKey = ExistingPropertyTrack;
+			if (!PropertyTrackToKey)
+			{
+				PropertyTrackToKey = FindPropertyTrackByPath(ComponentBinding, PropertyTrackSettings.PropertyPath);
+			}
+
+			const bool bKeyedDirectly = TryDirectKeyNumericProperty(PropertyTrackToKey, PropertyOwner, PropertyPath);
+			if (bKeyedDirectly)
 			{
 				continue;
 			}
 
 			// key property
 			FKeyPropertyParams KeyPropertyParams(TArrayBuilder<UObject*>().Add(PropertyOwner), *PropertyPath, ESequencerKeyMode::ManualKey);
-
 			InSequencer->KeyProperty(KeyPropertyParams);
 		}
 	}

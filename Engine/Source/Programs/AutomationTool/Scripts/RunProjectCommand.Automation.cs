@@ -1011,6 +1011,12 @@ namespace AutomationScripts
 			Args += " -CrashForUAT";
 			Args += " " + AdditionalCommandLine;
 
+			// Avoid issues with dotnet not allowing any files with an exclusive advisory lock to be opened for read-only or copied
+			// https://github.com/dotnet/runtime/issues/34126
+			if (ServerPlatformDesc.Type == UnrealTargetPlatform.Linux || ServerPlatformDesc.Type == UnrealTargetPlatform.Mac)
+			{
+				Args += " -noexclusivelockonwrite";
+			}
 
 			if (ServerParams.Cook && ServerPlatformDesc.Type == UnrealTargetPlatform.Linux && !String.IsNullOrEmpty(ServerParams.ServerDeviceAddress))
 			{

@@ -10,6 +10,10 @@
 #include "Data/PCGBasePointData.h"
 #include "Data/PCGStaticMeshResourceData.h"
 #include "DataTypes/PVFoliageData.h"
+
+#include "Engine/StaticMesh.h"
+#include "Engine/SkeletalMesh.h"
+
 #include "Facades/PVFoliageFacade.h"
 #include "GeometryCollection/ManagedArrayCollection.h"
 #include "Helpers/PCGHelpers.h"
@@ -202,6 +206,50 @@ bool FPVFoliageElement::ExecuteInternal(FPCGContext* InContext) const
 		{
 			PCGLog::LogErrorOnGraph(LOCTEXT("NullFoliageMesh", "A foliage mesh is [None] or doesn't exist"), InContext);
 			return true;
+		}
+		if (const UObject* MeshObject = FoliageInfo.Mesh.ToSoftObjectPath().TryLoad(nullptr, StaticCast<ELoadFlags>(LOAD_Quiet | LOAD_NoWarn)))
+		{
+			bool bHasZeroBounds = false;
+			bool bHasNaniteAssemblies = false;
+			if (const UStaticMesh* StaticMesh = Cast<UStaticMesh>(MeshObject))
+			{
+				const FBoxSphereBounds Bounds = StaticMesh->GetBounds();
+				bHasZeroBounds = Bounds.BoxExtent.IsZero() && Bounds.SphereRadius == 0;
+#if WITH_EDITORONLY_DATA
+				bHasNaniteAssemblies = !StaticMesh->GetNaniteSettings().NaniteAssemblyData.Nodes.IsEmpty();
+#endif
+			}
+			if (const USkeletalMesh* SkeletalMesh = Cast<USkeletalMesh>(MeshObject))
+			{
+				const FBoxSphereBounds Bounds = SkeletalMesh->GetBounds();
+				bHasZeroBounds = Bounds.BoxExtent.IsZero() && Bounds.SphereRadius == 0;
+#if WITH_EDITORONLY_DATA
+				bHasNaniteAssemblies = !SkeletalMesh->GetNaniteSettings().NaniteAssemblyData.Nodes.IsEmpty();
+#endif
+			}
+			if (bHasZeroBounds)
+			{
+				PCGLog::LogErrorOnGraph(
+					FText::Format(
+						LOCTEXT("EmptyFoliageMesh", "A foliage mesh [{0}] has zero bounds. This is not supported."),
+						FText::FromString(FoliageInfo.Mesh.GetAssetName())
+					),
+					InContext
+				);
+				return true;
+			}
+			if (bHasNaniteAssemblies)
+			{
+				PCGLog::LogErrorOnGraph(
+					FText::Format(
+						LOCTEXT("NaniteAssembliesFoliageMesh",
+							"A foliage mesh [{0}] has Nanite Assemblies. Nanite Assembly foliage is not supported yet."),
+						FText::FromString(FoliageInfo.Mesh.GetAssetName())
+					),
+					InContext
+				);
+				return true;
+			}
 		}
 	}
 	

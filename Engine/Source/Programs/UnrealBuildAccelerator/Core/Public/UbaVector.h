@@ -16,18 +16,18 @@ namespace uba
 		// Vector to extend in-place on bump allocators (GrowingAllocator[NoLock]) without
 		// reallocating + copying the old buffer.
 		template<typename A, typename = void>
-		struct has_try_grow_in_place : std::false_type {};
+		struct HasTryGrowInPlace : std::false_type {};
 
 		template<typename A>
-		struct has_try_grow_in_place<A, std::void_t<
-			decltype(std::declval<A&>().try_grow_in_place(
+		struct HasTryGrowInPlace<A, std::void_t<
+			decltype(std::declval<A&>().TryGrowInPlace(
 				std::declval<typename A::value_type*>(),
 				std::declval<u64>(),
 				std::declval<u64>()))>> : std::true_type {};
 	}
 
 	// Minimal std::vector replacement. Contiguous storage; doubles capacity on grow.
-	template<typename T, typename Alloc = Allocator<T>>
+	template<typename T, typename Alloc = Allocator>
 	class Vector
 	{
 	public:
@@ -69,7 +69,7 @@ namespace uba
 		~Vector()
 		{
 			clear();
-			if (m_data) m_alloc.deallocate(m_data, m_capacity);
+			if (m_data) m_alloc.Deallocate(m_data, sizeof(T)*m_capacity, alignof(T));
 		}
 
 		Vector& operator=(const Vector& o)
@@ -88,7 +88,7 @@ namespace uba
 			if (this != &o)
 			{
 				clear();
-				if (m_data) m_alloc.deallocate(m_data, m_capacity);
+				if (m_data) m_alloc.Deallocate(m_data, sizeof(T)*m_capacity, alignof(T));
 				m_data = nullptr; m_size = 0; m_capacity = 0;
 				swap(o);
 			}
@@ -171,16 +171,16 @@ namespace uba
 
 			// Bump-allocator fast path: extend the existing buffer in place when it sits at
 			// the allocator's tail. Zero copies, no wasted old buffer left behind.
-			if constexpr (detail::has_try_grow_in_place<Alloc>::value)
+			if constexpr (detail::HasTryGrowInPlace<Alloc>::value)
 			{
-				if (m_data && m_alloc.try_grow_in_place(m_data, m_capacity, n))
+				if (m_data && m_alloc.TryGrowInPlace(m_data, sizeof(T)*m_capacity, sizeof(T)*n))
 				{
 					m_capacity = n;
 					return;
 				}
 			}
 
-			T* newData = m_alloc.allocate(n);
+			T* newData = (T*)m_alloc.Allocate(sizeof(T)*n, alignof(T));
 			if (m_data)
 			{
 				if constexpr (std::is_trivially_copyable_v<T>)
@@ -198,7 +198,7 @@ namespace uba
 							m_data[i].~T();
 					}
 				}
-				m_alloc.deallocate(m_data, m_capacity);
+				m_alloc.Deallocate(m_data, sizeof(T)*m_capacity, alignof(T));
 			}
 			m_data = newData;
 			m_capacity = n;

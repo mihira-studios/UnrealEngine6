@@ -27,6 +27,9 @@ public:
 		SLATE_ATTRIBUTE(bool, IsMultiSelectMode)
 		/** Whether this specific item is currently checked in multi-select mode. */
 		SLATE_ATTRIBUTE(bool, IsChecked)
+		/** True when this row is disabled because adding it to the current selection would create
+		 *  a multi-item set containing a MetaHuman Assembly — see SAssetGroupNavigation. */
+		SLATE_ATTRIBUTE(bool, IsDisabledByRule)
 		/** Called when the checkbox state changes for this entry. */
 		SLATE_EVENT(FSimpleDelegate, OnCheckChanged)
 	SLATE_END_ARGS()
@@ -41,8 +44,17 @@ private:
 	/** Checkbox visibility — only shown in multi-select mode. */
 	EVisibility GetCheckBoxVisibility() const;
 
+	/** Inverse of IsDisabledByRuleAttr — bound to the content wrapper's IsEnabled so the row's
+	 *  inner widgets dim and the checkbox blocks input, but plain row clicks still propagate. */
+	bool IsContentEnabled() const;
+
+	/** Returns the Assembly-restriction message when disabled, else the asset name (which also
+	 *  serves as the ellipsis-overflow tooltip on the text block). */
+	FText GetItemTooltip() const;
+
 	TAttribute<bool> IsMultiSelectModeAttr;
 	TAttribute<bool> IsCheckedAttr;
+	TAttribute<bool> IsDisabledByRuleAttr;
 	FSimpleDelegate OnCheckChangedCallback;
 };
 
@@ -92,6 +104,11 @@ DECLARE_DELEGATE_OneParam(FOnNavigate, const FNavigatePayload&);
 
 DECLARE_DELEGATE_TwoParams(FOnExpansionChanged, TSharedPtr<FSectionItem>, bool);
 
+/** Returns true if the supplied row should be disabled in the navigation list because
+ *  selecting it would create a multi-item set containing a MetaHuman Assembly. Bound by
+ *  SAssetGroupNavigation; queried per-row at paint time. */
+DECLARE_DELEGATE_RetVal_OneParam(bool, FOnIsItemDisabled, const TSharedPtr<FMetaHumanAssetDescription>&);
+
 // Collapsible navigation section expanding to show a list of items
 class SNavigationSection final : public SCompoundWidget
 {
@@ -106,6 +123,8 @@ public:
 		/** Shared multi-select state owned by SAssetGroupNavigation. */
 		SLATE_ATTRIBUTE(bool, IsMultiSelectMode)
 		SLATE_ARGUMENT(TSet<FName>*, CheckedItems)
+		/** Predicate invoked per-row to determine the Assembly-restriction disabled state. */
+		SLATE_EVENT(FOnIsItemDisabled, IsItemDisabledByRule)
 	SLATE_END_ARGS()
 
 	void Construct(const FArguments& InArgs);
@@ -170,6 +189,8 @@ private:
 	TAttribute<bool> IsMultiSelectModeAttr;
 	/** Non-owning pointer — owned by SAssetGroupNavigation. */
 	TSet<FName>* CheckedItems = nullptr;
+	/** Per-row Assembly-restriction predicate, supplied by SAssetGroupNavigation. */
+	FOnIsItemDisabled IsItemDisabledByRuleCallback;
 
 	/**
 	 * Items currently presented to the SListView. Equal to SectionItem's items when no
@@ -218,6 +239,17 @@ private:
 
 	/** Build the multi-select array from CheckedItems and fire NavigateCallback. */
 	void FireNavigateCallback(TSharedRef<FMetaHumanAssetDescription> DetailItem);
+
+	/**
+	 * Returns true if Item should be disabled because adding it to the current selection
+	 * would create a multi-item set containing a MetaHuman Assembly. Rule:
+	 *   * Item not already in the operative set, AND
+	 *   * the operative set is non-empty, AND
+	 *   * the operative set contains a CharacterAssembly OR Item is a CharacterAssembly.
+	 * The operative set is CheckedItems (resolved to descriptions) in multi-select mode,
+	 * or {LastSingleClickItem} in single-select mode.
+	 */
+	bool IsRowDisabledByAssemblyRule(const TSharedPtr<FMetaHumanAssetDescription>& Item) const;
 
 	TArray<TSharedRef<FSectionItem>> Sections;
 	TArray<TSharedRef<SNavigationSection>> SectionWidgets;

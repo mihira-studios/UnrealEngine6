@@ -117,7 +117,10 @@ enum class EVulkanSemaphoreFlags : uint8
 	Timeline           = 1 << 3,
 
 	// Will not be queued for deferred deletion
-	ImmediateDeletion  = 1 << 4
+	ImmediateDeletion  = 1 << 4,
+
+	// Inform submission pipeline that the wait will not come from a payload (rendering done semaphore is consumed by vkQueuePresentKHR)
+	ExternallyWaited   = 1 << 5
 };
 ENUM_CLASS_FLAGS(EVulkanSemaphoreFlags);
 
@@ -143,6 +146,11 @@ public:
 	bool IsExternallySignaled() const
 	{
 		return EnumHasAnyFlags(Flags, EVulkanSemaphoreFlags::ExternallySignaled);
+	}
+
+	bool IsExternallyWaited() const
+	{
+		return EnumHasAnyFlags(Flags, EVulkanSemaphoreFlags::ExternallyWaited);
 	}
 
 	bool IsTimeline() const

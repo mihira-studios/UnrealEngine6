@@ -267,6 +267,16 @@ void FPVEditor::OnSelectedNodesChanged(const TSet<UObject*>& InNewSelection)
 	}
 }
 
+void FPVEditor::OnGraphChanged(UPCGGraphInterface* InGraph, EPCGChangeType ChangeType)
+{
+	FPCGEditor::OnGraphChanged(InGraph, ChangeType);
+
+	if (!!(ChangeType & EPCGChangeType::Structural) && IsInspectedNodeStale())
+	{
+		ClearInspection();
+	}
+}
+
 TAttribute<FGraphAppearanceInfo> FPVEditor::GetAppearanceInfo() const
 {
 	FGraphAppearanceInfo AppearanceInfo;
@@ -541,6 +551,33 @@ void FPVEditor::ChangeNodeInspection(UPCGEditorGraphNodeBase* InNode)
 	SetNodeBeingInspected(InNode);
 }
 
+void FPVEditor::ClearInspection()
+{
+	if (!NodeBeingInspected)
+	{
+		return;
+	}
+
+	const TObjectPtr<UPCGEditorGraphNodeBase> PreviouslyInspectedNode = NodeBeingInspected;
+	NodeBeingInspected = nullptr;
+	CollectionBeingInspected = nullptr;
+
+	if (PreviouslyInspectedNode && PreviouslyInspectedNode->GetPCGNode() && PreviouslyInspectedNode->GetPCGNode()->GetSettings())
+	{
+		SetNodeInspected(PreviouslyInspectedNode, /*bValue=*/false);
+	}
+
+	if (EditorViewport.IsValid())
+	{
+		EditorViewport->ClearNodeInspection();
+		EditorViewport->ResetScene();
+		EditorViewport->SetOverlayText(FText::GetEmpty());
+		EditorViewport->PopulateStatsOverlayText({});
+	}
+
+	UpdateCollectionSpreadSheet();
+}
+
 void FPVEditor::OnLockNodeSelection()
 {
 	if (IPVRenderSettings* NodeBeingInspectedRenderSettings = GetRenderSettings(GetNodeBeingInspected()))
@@ -596,10 +633,25 @@ TObjectPtr<UPCGNode> FPVEditor::GetNodeBeingInspected()
 		: nullptr;
 }
 
+bool FPVEditor::IsInspectedNodeStale() const
+{
+	if (!NodeBeingInspected)
+	{
+		return false;
+	}
+
+	const UEdGraph* OwningGraph = NodeBeingInspected->GetGraph();
+	const bool bStillInGraph = OwningGraph && OwningGraph->Nodes.Contains(NodeBeingInspected);
+	return !bStillInGraph || !IsValid(NodeBeingInspected->GetPCGNode());
+}
+
 void FPVEditor::SetNodeBeingInspected(const TObjectPtr<UPCGEditorGraphNodeBase> InNode)
 {
 	NodeBeingInspected = InNode;
 	SetNodeInspected(NodeBeingInspected, true);
+	
+	UpdateInspectedCollection();
+	UpdateStats();
 }
 
 void FPVEditor::UpdateInspectedCollection()

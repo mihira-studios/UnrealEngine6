@@ -207,8 +207,14 @@ protected:
 
 	/**
 	 * Create/update intermediate render target as needed. If no color conversion is needed, the RT will be used as the output.
+	 *
+	 * InExtraCreateFlags - additional ETextureCreateFlags OR'd into the create flags before
+	 * the FRHITextureCreateDesc is constructed. Lets a caller request extra capabilities on
+	 * the intermediate target (e.g. TexCreate_ReservedResource for sparse residency) without
+	 * affecting samples that don't opt in. Default of None preserves existing behavior for
+	 * all current callers.
 	 */
-	void CreateIntermediateRenderTarget(FRHICommandListImmediate& RHICmdList, const FIntPoint & InDim, EPixelFormat InPixelFormat, bool bInSRGB, const FLinearColor & InClearColor, uint8 InNumMips, bool bNeedsUAVSupport);
+	void CreateIntermediateRenderTarget(FRHICommandListImmediate& RHICmdList, const FIntPoint & InDim, EPixelFormat InPixelFormat, bool bInSRGB, const FLinearColor & InClearColor, uint8 InNumMips, bool bNeedsUAVSupport, ETextureCreateFlags InExtraCreateFlags = ETextureCreateFlags::None);
 	
 	/**
 	 * Caches next available sample from queue in MediaTexture owner to keep single consumer access

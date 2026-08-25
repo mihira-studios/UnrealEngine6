@@ -28,6 +28,17 @@ enum class EHttpServerResponseFlags : uint8
 
 	/** Used to indicate if the next response write should skip including headers, used with MultipleWriteStream */
 	SkipHeaderWrite		= 1 << 2,
+
+	/**
+	 * Destroy the connection immediately after this response is written, bypassing the
+	 * keep-alive return to `AwaitingRead`. Required for streaming responses (`MultipleWriteStream`)
+	 * that emit neither `Content-Length` nor `Transfer-Encoding: chunked` framing: HTTP/1.1
+	 * clients fall back to read-to-EOF semantics for unframed bodies, so the socket close is
+	 * the only end-of-message signal they receive. Without this flag, the socket idles until
+	 * `FHttpConnection::ConnectionKeepAliveTimeout` (15s) elapses, masking the response delivery.
+	 * Set on the final write of a streaming sequence.
+	 */
+	CloseAfterWrite		= 1 << 3,
 };
 
 ENUM_CLASS_FLAGS(EHttpServerResponseFlags);

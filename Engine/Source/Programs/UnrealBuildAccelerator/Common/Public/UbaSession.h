@@ -62,6 +62,8 @@ namespace uba
 	struct NextProcessInfo;
 	using RootsHandle = u64;
 
+	////////////////////////////////////////////////////////////////////////////////////////////////////
+
 	class Session : public DirectoryTableHolder
 	{
 	public:
@@ -82,10 +84,11 @@ namespace uba
 		using GetNextProcessFunction = Function<bool(Process& handle, NextProcessInfo& outNextProcess, u32 prevExitCode, BinaryReader& prevStats, u32 timeoutMs, bool& outShouldExit)>;
 		void RegisterGetNextProcess(GetNextProcessFunction&& function); // Register a custom service (that can be communicated with from the remote agents)
 
+		bool AddEnvironmentVariable(const tchar* name, const tchar* value);
+
 		bool GetOutputFileSize(u64& outSize, const tchar* filePath); // Available if ShouldWriteToDisk is false
 		bool GetOutputFileData(void* outData, const tchar* filePath, bool deleteInternalMapping); // Available if ShouldWriteToDisk is false
 		bool WriteOutputFile(const tchar* filePath, bool deleteInternalMapping); // Available if ShouldWriteToDisk is false
-
 
 		const tchar* GetId(); // Id for session. Will be "yymmdd_hhmmss" unless SessionCreateInfo.useUniqueId is set to false
 		u32 GetActiveProcessCount(); // Current active processes running inside session
@@ -118,7 +121,9 @@ namespace uba
 
 		bool PopulateOverlayFiles(DirectoryTableOverlay& overlay, StringView overlayFiles);
 
-		void FlushDeadProcesses();
+		void FlushDeadProcesses(bool reapZombies);
+
+		bool UpdateDirTableSnapshot(bool force);
 
 		const tchar* FixLogFile(const tchar* logFile, StringBufferBase& temp, const tchar* processArguments, u32 processId);
 		void SetProcessAsIdle(ProcessImpl& process, BinaryReader& prevStats, u32 prevExitCode);
@@ -174,7 +179,7 @@ namespace uba
 		virtual bool ProcessCancelled(ProcessImpl& process);
 		virtual bool GetInitResponse(InitResponse& out, const InitMessage& msg);
 		virtual bool CreateFile(CreateFileResponse& out, const CreateFileMessage& msg);
-		virtual bool CreateFileForRead(CreateFileResponse& out, TrackWorkScope& tws, const StringView& fileName, const StringKey& fileNameKey, ProcessImpl& process, const ApplicationRules& rules);
+		virtual bool CreateFileForRead(CreateFileResponse& out, TrackWorkScope& tws, StringView fileName, StringKey fileNameKey, ProcessImpl& process, const ApplicationRules& rules);
 		virtual bool CloseFile(CloseFileResponse& out, const CloseFileMessage& msg);
 		virtual bool DeleteFile(DeleteFileResponse& out, const DeleteFileMessage& msg);
 		virtual bool CopyFile(CopyFileResponse& out, const CopyFileMessage& msg);
@@ -221,7 +226,12 @@ namespace uba
 		void PushTempDirectory(u32 id);
 		void ClearTempDirectory(u32 id);
 
-		bool ExtractSymbolsFromObjectFile(ProcessImpl& process, const CloseFileMessage& msg, const tchar* fileName, u64 fileSize);
+		bool CreateSnapshot(u32 currSize);
+		DirTableSnapshot* ReferenceDirTableSnapshot();
+		void ReleaseDirTableSnapshot(DirTableSnapshot* snapshot);
+
+		bool ExtractSymbolsFromObjectFile(ProcessImpl& process, const tchar* fileName, const tchar* backedName, u64 fileSize, SharedMemoryHandle memoryHandle, u32 attributes);
+		bool ExtractSymbolsForProcessTree(ProcessImpl& rootProcess);
 		bool DevirtualizeDepsFile(RootsHandle rootsHandle, MemoryBlock& destData, const void* sourceData, u64 sourceSize, bool escapeSpaces, const tchar* hint);
 
 		#if PLATFORM_LINUX
@@ -231,6 +241,7 @@ namespace uba
 		void TraceWrittenFile(u32 processId, const StringView& file, u64 size = 0);
 
 		void RunDependencyCrawler(ProcessImpl& process);
+		bool OpenFileForDependencyCrawler(TrackWorkScope& tracker, StringView fileName, const DependencyCrawler::AccessFileFunc& func, bool& stopCrawling, ProcessHandle& ph, bool isLinkCrawler, const ApplicationRules& rules);
 
 		Storage& m_storage;
 		SharedMemoryAllocator& m_sharedMemory;
@@ -247,6 +258,7 @@ namespace uba
 
 
 		bool m_allowCustomAllocator;
+		bool m_allowLazyCopyOnWrite;
 		bool m_allowMemoryMaps;
 		bool m_allowKeepFilesInMemory;
 		bool m_allowOutputFiles;
@@ -264,6 +276,7 @@ namespace uba
 		bool m_extractObjFilesSymbols;
 		bool m_allowLinkDependencyCrawler;
 		bool m_allowDiscardVirtualMemory;
+		bool m_dirTableSnapshotEnabled;
 		bool m_ownsTrace;
 
 		u64 m_keepOutputFileMemoryMapsThreshold;
@@ -319,6 +332,10 @@ namespace uba
 		FixedSizeFileMappingAllocator m_processCommunicationAllocator;
 		std::string m_detoursLibrary[2][2]; // [nonlinux/linux][x64/arm64]
 
+		#if PLATFORM_LINUX
+		TString m_stubBinary[2]; // [x64/arm64]
+		#endif
+
 		Futex m_processStatsLock;
 		ProcessStats m_processStats;
 
@@ -326,14 +343,8 @@ namespace uba
 		UnorderedMap<u32, ProcessHandle> m_processes;
 		Vector<ProcessHandle> m_deadProcesses;
 		WorkManagerImpl& m_processMessageThreads;
+
 		UnorderedMap<TString, Timer> m_applicationStats;
-
-		Futex m_outputFilesLock;
-		UnorderedMap<TString, TString> m_outputFiles;
-
-		Futex m_activeFilesLock;
-		struct ActiveFile { TString name; StringKey nameKey; Process* owner; };
-		UnorderedMap<u32, ActiveFile> m_activeFiles;
 
 		Futex m_virtualSourceFilesLock;
 		struct VirtualSourceFile { FileMappingHandle mappingHandle; SharedMemoryHandle memoryHandle; u64 size; };
@@ -342,7 +353,7 @@ namespace uba
 		Futex m_rootsLookupLock;
 		UnorderedMap<RootsHandle, RootsEntry> m_rootsLookup;
 
-		u32 m_wantsOnCloseIdCounter = 1;
+		Atomic<u32> m_wantsOnCloseIdCounter = 1;
 
 		SessionStats m_stats;
 		Trace& m_trace;
@@ -359,6 +370,7 @@ namespace uba
 		Futex m_environmentVariablesLock;
 		Vector<tchar> m_environmentVariables;
 		UnorderedSet<const tchar*, HashStringNoCase, EqualStringNoCase> m_localEnvironmentVariables;
+		Vector<std::pair<TString, TString>> m_additionalEnvironmentVariables;
 
 		GetNextProcessFunction m_getNextProcessFunction;
 		CustomServiceFunction m_customServiceFunction;
@@ -366,10 +378,6 @@ namespace uba
 		Bottleneck m_writeFilesBottleneck;
 		u64 m_writeFilesFileMapMax;
 		u64 m_writeFilesNoBufferingMin;
-
-		#if UBA_DEBUG_LOGGER
-		Logger* m_debugLogger = nullptr;
-		#endif
 
 		#if PLATFORM_WINDOWS
 		Futex m_isX64ApplicationLock;
@@ -395,15 +403,24 @@ namespace uba
 
 		SearchPathCache m_searchPathCache;
 
+		ReaderWriterLock m_dirTableSnapshotLock;
+		DirTableSnapshot* m_dirTableSnapshot = nullptr;
+		Atomic<u32> m_dirTableSnapshotInProgress = 0;
+		u32 m_dirTableSizeForSnapshot = 0;
+
 		#if PLATFORM_LINUX
 		Futex m_patchedBinariesLock;
 		struct PatchedBinary { CasKey key; Futex lock; bool handled = false; };
 		UnorderedMap<TString, PatchedBinary> m_patchedBinaries;
+		Futex m_handledPatchedCasKeysLock;
+		UnorderedMap<CasKey, Futex> m_handledPatchedCasKeys;
 		#endif
 
 		friend class ProcessImpl;
 		friend struct WrittenFile;
 	};
+
+	////////////////////////////////////////////////////////////////////////////////////////////////////
 
 	void GenerateNameForProcess(StringBufferBase& out, const tchar* arguments, u32 counterSuffix);
 	bool GetZone(StringBufferBase& outZone);
@@ -418,6 +435,8 @@ namespace uba
 		FileAccess_ReadWrite = 3
 	};
 
+	////////////////////////////////////////////////////////////////////////////////////////////////////
+
 	struct InitMessage
 	{
 		ProcessImpl& process;
@@ -428,10 +447,10 @@ namespace uba
 		SharedMemoryAllocatorHandle sharedMemoryAllocatorHandle;
 		SharedMemoryHandle permanentFilesHandle;
 		u64 permanentFilesOffset = 0;
-		u64 directoryTableHandle = 0;
+		FileMappingHandle directoryTableHandle = 0;
 		DirTableSize directoryTableSize;
 		u32 directoryTableCount = 0;
-		u64 mappedFileTableHandle = 0;
+		FileMappingHandle mappedFileTableHandle = 0;
 		u32 mappedFileTableSize = 0;
 		u32 mappedFileTableCount = 0;
 	};
@@ -452,6 +471,7 @@ namespace uba
 		u32 closeId = 0;
 		u32 mappedFileTableSize = 0;
 		DirTableSize directoryTableSize;
+		DirTableOffset dirTableOffset;
 	};
 
 	struct CloseFileMessage
@@ -524,6 +544,10 @@ namespace uba
 		StringBuffer<> toName;
 
 		u32 flags = 0;
+
+		// Preserved across the rename when fromName is a symlink — RegisterOverlayCreateOrWrite
+		// needs the target string to keep S_IFLNK on the destination entry.
+		StringBuffer<MaxPath> symlinkContent;
 	};
 
 	struct MoveFileResponse
@@ -552,8 +576,8 @@ namespace uba
 		StringKey filePathKey;
 		StringBuffer<> symlinkFilePath;
 		StringKey contentPathKey;
-		StringBuffer<> symlinkContentPath;
-		StringBuffer<> symlinkContent;
+		StringBuffer<MaxPath> symlinkContentPath;
+		StringBuffer<MaxPath> symlinkContent;
 		u64 fileSize = 0;
 		u64 lastWriteTime = 0;
 		u32 fileAttributes = 0;
@@ -626,9 +650,20 @@ namespace uba
 
 	struct ListDirectoryResponse
 	{
-		u32 tableOffset = 0;
+		DirTableOffset tableOffset;
 		DirTableSize directoryTableSize;
 	};
+
+	////////////////////////////////////////////////////////////////////////////////////////////////////
+
+	struct ActiveFile
+	{
+		TString name;
+		StringKey nameKey;
+		u32 refCount = 0;
+	};
+
+	////////////////////////////////////////////////////////////////////////////////////////////////////
 
 	struct WrittenFile
 	{
@@ -650,6 +685,8 @@ namespace uba
 		Session::FileMappingEntry* entryToReduceRefCount = nullptr;
 	};
 
+	////////////////////////////////////////////////////////////////////////////////////////////////////
+
 	struct NextProcessInfo
 	{
 		TString arguments;
@@ -659,6 +696,8 @@ namespace uba
 		TString breadcrumbs;
 		Vector<u8> overlayFiles;
 	};
+
+	////////////////////////////////////////////////////////////////////////////////////////////////////
 }
 
 template<> struct std::hash<uba::ProcessHandle> { size_t operator()(const uba::ProcessHandle& g) const { return g.GetHash(); } };

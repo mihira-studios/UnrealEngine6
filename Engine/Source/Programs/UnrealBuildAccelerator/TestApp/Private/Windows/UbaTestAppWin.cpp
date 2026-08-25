@@ -41,6 +41,152 @@ int WriteTestFile(const void* data, int size, const wchar_t* fileName)
 	return 0;
 }
 
+// Verb dispatcher — see UbaTestSession.cpp / TestVerb* for the testing protocol.
+// Each verb is one argv entry "name=arg" or "name=a,b". Verbs self-verify; nonzero exit = fail.
+static bool VEq(const wchar_t* a, int n, const wchar_t* w) { int x=(int)wcslen(w); return n==x && wcsncmp(a,w,x)==0; }
+static int VErr(const wchar_t* fmt, ...) { va_list a; va_start(a,fmt); wchar_t b[1024]; _vsnwprintf_s(b,1024,_TRUNCATE,fmt,a); va_end(a); wprintf(L"verb fail: %s (gle=%u)\n", b, GetLastError()); return 1; }
+static void VSplit(const wchar_t* v, wchar_t* a, size_t aCap, wchar_t* b, size_t bCap, wchar_t sep=L',')
+{
+	const wchar_t* s = wcschr(v, sep);
+	size_t aL = s ? (size_t)(s - v) : wcslen(v);
+	if (aL >= aCap) aL = aCap - 1;
+	memcpy(a, v, aL*sizeof(wchar_t)); a[aL] = 0;
+	if (s) wcsncpy_s(b, bCap, s+1, _TRUNCATE); else b[0] = 0;
+}
+static bool VAttrOK(DWORD a, DWORD must, DWORD mustnot=0) { return a != INVALID_FILE_ATTRIBUTES && (a & must) == must && (a & mustnot) == 0; }
+static int VRunVerb(const wchar_t* arg)
+{
+	const wchar_t* eq = wcschr(arg, L'='); int nL = eq?(int)(eq-arg):(int)wcslen(arg);
+	const wchar_t* v = eq?eq+1:L"";
+	if (VEq(arg,nL,L"mkdir"))    return CreateDirectoryW(v, NULL) ? 0 : VErr(L"mkdir %s", v);
+	if (VEq(arg,nL,L"rmdir"))    return RemoveDirectoryW(v) ? 0 : VErr(L"rmdir %s", v);
+	if (VEq(arg,nL,L"unlink"))   return DeleteFileW(v) ? 0 : VErr(L"unlink %s", v);
+	if (VEq(arg,nL,L"touch"))
+	{
+		HANDLE h = CreateFileW(v, GENERIC_WRITE, FILE_SHARE_READ|FILE_SHARE_WRITE, NULL, CREATE_ALWAYS, 0, NULL);
+		if (h == INVALID_HANDLE_VALUE) return VErr(L"touch %s", v);
+		CloseHandle(h); return 0;
+	}
+	if (VEq(arg,nL,L"write") || VEq(arg,nL,L"append"))
+	{
+		bool app = arg[0]==L'a';
+		wchar_t p[512], c[2048]; VSplit(v, p, 512, c, 2048);
+		HANDLE h = CreateFileW(p, GENERIC_WRITE, FILE_SHARE_READ|FILE_SHARE_WRITE, NULL, app?OPEN_ALWAYS:CREATE_ALWAYS, 0, NULL);
+		if (h == INVALID_HANDLE_VALUE) return VErr(L"write %s", p);
+		if (app) SetFilePointer(h, 0, NULL, FILE_END);
+		DWORD len = (DWORD)wcslen(c); char buf[2048]; for (DWORD i=0;i<len;++i) buf[i]=(char)c[i];
+		DWORD wn=0; BOOL ok = (len==0) || (WriteFile(h, buf, len, &wn, NULL) && wn==len);
+		CloseHandle(h); return ok ? 0 : VErr(L"write %s", p);
+	}
+	if (VEq(arg,nL,L"read"))
+	{
+		wchar_t p[512], expect[2048]; VSplit(v, p, 512, expect, 2048);
+		HANDLE h = CreateFileW(p, GENERIC_READ, FILE_SHARE_READ|FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+		if (h == INVALID_HANDLE_VALUE) return VErr(L"read open %s", p);
+		char buf[2048]; DWORD got=0; BOOL ok = ReadFile(h, buf, sizeof(buf), &got, NULL); CloseHandle(h);
+		if (!ok) return VErr(L"read %s", p);
+		DWORD eL = (DWORD)wcslen(expect);
+		if (got != eL) return VErr(L"read %s len=%u want=%u", p, got, eL);
+		for (DWORD i=0;i<eL;++i) if (buf[i] != (char)expect[i]) return VErr(L"read %s mismatch@%u", p, i);
+		return 0;
+	}
+	if (VEq(arg,nL,L"size"))
+	{
+		wchar_t p[512], n[64]; VSplit(v, p, 512, n, 64);
+		WIN32_FILE_ATTRIBUTE_DATA d;
+		if (!GetFileAttributesExW(p, GetFileExInfoStandard, &d)) return VErr(L"size %s", p);
+		LARGE_INTEGER li; li.LowPart = d.nFileSizeLow; li.HighPart = d.nFileSizeHigh;
+		long long want = _wtoi64(n);
+		return li.QuadPart == want ? 0 : VErr(L"size %s got=%lld want=%lld", p, li.QuadPart, want);
+	}
+	if (VEq(arg,nL,L"stat"))      return GetFileAttributesW(v) != INVALID_FILE_ATTRIBUTES ? 0 : VErr(L"stat %s", v);
+	if (VEq(arg,nL,L"notexists")) return GetFileAttributesW(v) == INVALID_FILE_ATTRIBUTES ? 0 : VErr(L"notexists %s", v);
+	if (VEq(arg,nL,L"isdir"))     return VAttrOK(GetFileAttributesW(v), FILE_ATTRIBUTE_DIRECTORY) ? 0 : VErr(L"isdir %s", v);
+	if (VEq(arg,nL,L"isfile"))    { DWORD a = GetFileAttributesW(v); return (a != INVALID_FILE_ATTRIBUTES && !(a & FILE_ATTRIBUTE_DIRECTORY)) ? 0 : VErr(L"isfile %s", v); }
+	if (VEq(arg,nL,L"islink"))    return VAttrOK(GetFileAttributesW(v), FILE_ATTRIBUTE_REPARSE_POINT) ? 0 : VErr(L"islink %s", v);
+	if (VEq(arg,nL,L"rename"))    { wchar_t s[512],d[512]; VSplit(v,s,512,d,512); return MoveFileW(s,d) ? 0 : VErr(L"rename %s,%s", s, d); }
+	if (VEq(arg,nL,L"copy"))      { wchar_t s[512],d[512]; VSplit(v,s,512,d,512); return CopyFileW(s,d,FALSE) ? 0 : VErr(L"copy %s,%s", s, d); }
+	if (VEq(arg,nL,L"chdir"))     return SetCurrentDirectoryW(v) ? 0 : VErr(L"chdir %s", v);
+	if (VEq(arg,nL,L"cwd"))
+	{
+		wchar_t cur[1024]; if (!GetCurrentDirectoryW(1024, cur)) return VErr(L"cwd get");
+		return _wcsicmp(cur, v) == 0 ? 0 : VErr(L"cwd got=%s want=%s", cur, v);
+	}
+	if (VEq(arg,nL,L"listdir"))
+	{
+		wchar_t p[512], cs[64]; VSplit(v, p, 512, cs, 64);
+		int want = _wtoi(cs);
+		wchar_t pat[1024]; _snwprintf_s(pat, 1024, _TRUNCATE, L"%s\\*", p);
+		WIN32_FIND_DATAW fd; HANDLE h = FindFirstFileW(pat, &fd);
+		if (h == INVALID_HANDLE_VALUE) return VErr(L"listdir %s", p);
+		int n = 0;
+		do { if (wcscmp(fd.cFileName, L".") && wcscmp(fd.cFileName, L"..")) ++n; } while (FindNextFileW(h, &fd));
+		FindClose(h);
+		return n == want ? 0 : VErr(L"listdir %s got=%d want=%d", p, n, want);
+	}
+	if (VEq(arg,nL,L"listcontains") || VEq(arg,nL,L"listexcludes"))
+	{
+		bool wantPresent = arg[4] == L'c';
+		wchar_t p[512], name[256]; VSplit(v, p, 512, name, 256);
+		wchar_t pat[1024]; _snwprintf_s(pat, 1024, _TRUNCATE, L"%s\\*", p);
+		WIN32_FIND_DATAW fd; HANDLE h = FindFirstFileW(pat, &fd);
+		if (h == INVALID_HANDLE_VALUE) return VErr(L"list %s", p);
+		bool found = false;
+		do { if (_wcsicmp(fd.cFileName, name) == 0) { found = true; break; } } while (FindNextFileW(h, &fd));
+		FindClose(h);
+		return (found == wantPresent) ? 0 : VErr(L"list %s want %s of %s", p, wantPresent?L"contain":L"exclude", name);
+	}
+	if (VEq(arg,nL,L"sleep")) { Sleep((DWORD)_wtoi(v)); return 0; }
+	if (VEq(arg,nL,L"spawn"))
+	{
+		wchar_t self[1024]; GetModuleFileNameW(NULL, self, 1024);
+		wchar_t cmd[2048]; _snwprintf_s(cmd, 2048, _TRUNCATE, L"\"%s\" ", self);
+		size_t at = wcslen(cmd); wcscpy_s(cmd+at, 2048-at, v);
+		for (wchar_t* p = cmd+at; *p; ++p) if (*p == L';') *p = L' ';
+		STARTUPINFOW si{}; si.cb = sizeof(si); PROCESS_INFORMATION pi{};
+		if (!CreateProcessW(NULL, cmd, NULL, NULL, TRUE, 0, NULL, NULL, &si, &pi)) return VErr(L"spawn %s", cmd);
+		WaitForSingleObject(pi.hProcess, INFINITE);
+		DWORD ec = 1; GetExitCodeProcess(pi.hProcess, &ec);
+		CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
+		return ec == 0 ? 0 : VErr(L"spawn child ec=%u (%s)", ec, v);
+	}
+	if (VEq(arg,nL,L"symlink"))   { wchar_t t[512],l[512]; VSplit(v,t,512,l,512); return CreateSymbolicLinkW(l,t,0) ? 0 : VErr(L"symlink %s,%s", t, l); }
+	if (VEq(arg,nL,L"open"))
+	{
+		wchar_t p[512], m[16]; VSplit(v, p, 512, m, 16);
+		DWORD acc = 0, disp = 0;
+		if (m[0] == L'r') { acc = GENERIC_READ;  disp = OPEN_EXISTING; }
+		else if (m[0] == L'w') { acc = GENERIC_WRITE; disp = CREATE_ALWAYS; }
+		else if (m[0] == L'a') { acc = GENERIC_WRITE; disp = OPEN_ALWAYS; }
+		else if (m[0] == L'x') { acc = GENERIC_WRITE; disp = CREATE_NEW; }
+		else return VErr(L"open mode '%s'", m);
+		HANDLE h = CreateFileW(p, acc, FILE_SHARE_READ|FILE_SHARE_WRITE, NULL, disp, 0, NULL);
+		if (h == INVALID_HANDLE_VALUE) return VErr(L"open %s,%s", p, m);
+		CloseHandle(h); return 0;
+	}
+	if (VEq(arg,nL,L"nfiles"))
+	{
+		wchar_t d[512], pre[64], cs[16]; const wchar_t* c1 = wcschr(v, L','); const wchar_t* c2 = c1 ? wcschr(c1+1, L',') : nullptr;
+		if (!c1 || !c2) return VErr(L"nfiles syntax %s", v);
+		size_t dL = (size_t)(c1 - v); if (dL >= 512) dL = 511;
+		memcpy(d, v, dL*sizeof(wchar_t)); d[dL] = 0;
+		size_t pL = (size_t)(c2 - c1 - 1); if (pL >= 64) pL = 63;
+		memcpy(pre, c1+1, pL*sizeof(wchar_t)); pre[pL] = 0;
+		wcsncpy_s(cs, 16, c2+1, _TRUNCATE);
+		int n = _wtoi(cs);
+		for (int i = 0; i < n; ++i)
+		{
+			wchar_t f[768]; _snwprintf_s(f, 768, _TRUNCATE, L"%s\\%s%d", d, pre, i);
+			HANDLE h = CreateFileW(f, GENERIC_WRITE, FILE_SHARE_READ|FILE_SHARE_WRITE, NULL, CREATE_ALWAYS, 0, NULL);
+			if (h == INVALID_HANDLE_VALUE) return VErr(L"nfiles %s", f);
+			CloseHandle(h);
+		}
+		return 0;
+	}
+	if (VEq(arg,nL,L"mustfail")) return VRunVerb(v) != 0 ? 0 : VErr(L"mustfail succeeded: %s", v); // Inverts inner result; inner's failure print is expected.
+	return VErr(L"unknown verb %s", arg);
+}
+
 int wmain(int argc, wchar_t* argv[])
 {
 	HMODULE detoursHandle = GetModuleHandleW(L"UbaDetours.dll");
@@ -322,6 +468,13 @@ int wmain(int argc, wchar_t* argv[])
 	{
 		wchar_t* arg = argv[i];
 
+		if (arg[0] != L'-' && wcschr(arg, L'='))
+		{
+			int r = VRunVerb(arg);
+			if (r) return r;
+			continue;
+		}
+
 		if (wcscmp(arg, L"-child") == 0)
 		{
 			if (GetFileAttributes(L"FileW2") == INVALID_FILE_ATTRIBUTES)
@@ -547,7 +700,7 @@ int wmain(int argc, wchar_t* argv[])
 			if (ReadTestFile(buf, sizeof(buf), L"File.h") == -1)
 				return -1;
 			if (wcscmp(toExpect, buf) != 0)
-				return LogError(L"-readFileMap did not read what was expected");
+				return LogError(L"-readFileMap did not read what was expected (read %s, expected %s)", buf, toExpect);
 		}
 		else if (wcscmp(arg, L"-readWriteFileMap") == 0)
 		{

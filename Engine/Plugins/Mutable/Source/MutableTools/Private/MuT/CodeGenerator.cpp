@@ -24,6 +24,8 @@
 #include "MuT/ASTOpConstantResource.h"
 #include "MuT/ASTOpBoolAnd.h"
 #include "MuT/ASTOpImageCompose.h"
+#include "MuT/ASTOpImagePixelFormat.h"
+#include "MuT/ASTOpImageSwizzle.h"
 #include "MuT/ASTOpImageLayer.h"
 #include "MuT/ASTOpMeshBindShape.h"
 #include "MuT/ASTOpMeshClipDeform.h"
@@ -54,6 +56,7 @@
 #include "MuT/NodeComponentVariation.h"
 #include "MuT/NodeImage.h"
 #include "MuT/NodeImageConstant.h"
+#include "MuT/NodeImageFormat.h"
 #include "MuT/NodeMesh.h"
 #include "MuT/NodeMeshConstant.h"
 #include "MuT/NodeSurfaceModifier.h"
@@ -1317,6 +1320,18 @@ namespace UE::Mutable::Private
 				
 				Ptr<ASTOpLODNew> LODOp = new ASTOpLODNew();
 
+				struct FSurfaceOpsKey
+				{
+					uint32 SurfaceId = 0;
+					Ptr<ASTOp> MeshOp;
+					Ptr<ASTOp> FinalCondition;
+
+					bool operator==(const FSurfaceOpsKey& Other) const = default;
+				};
+
+				TArray<FSurfaceOpsKey> GeneratedOps;
+				GeneratedOps.Reserve(SurfaceTasks.Num());
+
 				for (int32 SelectedSurfaceIndex=0; SelectedSurfaceIndex < SurfaceTasks.Num(); ++SelectedSurfaceIndex)
 				{
 					FSurfaceTask& SurfaceTask = SurfaceTasks[SelectedSurfaceIndex];
@@ -1330,7 +1345,15 @@ namespace UE::Mutable::Private
 					}
 					
 					const uint32 SurfaceId = GetTypeHash(SurfaceGenerationResult.SharedSurfaceGuid);
-					
+
+					FSurfaceOpsKey SurfaceOpsKey(SurfaceId, SurfaceData.ResultMeshOp, SurfaceData.FinalCondition);
+					if (GeneratedOps.Find(SurfaceOpsKey) != INDEX_NONE)
+					{
+						continue;
+					}
+
+					GeneratedOps.Add(SurfaceOpsKey);
+
 					Ptr<ASTOp> MaterialOp = SurfaceGenerationResult.MaterialOp;
 					
 					if (SurfaceData.FinalCondition)
@@ -2806,5 +2829,43 @@ namespace UE::Mutable::Private
 		}
 
 		return false;
+	}
+
+	Ptr<ASTOpImagePixelFormat> CodeGenerator::GenerateFormatExpression(const NodeImageFormat* FormatNode, Ptr<ASTOp> SubExpression, EYesNoQuery CanNormalLAEncode)
+	{
+		Ptr<ASTOpImagePixelFormat> FormatOp = new ASTOpImagePixelFormat();
+
+		FormatOp->Source = SubExpression;
+		FormatOp->Format = FormatNode->Format;
+		FormatOp->FormatIfAlpha = FormatNode->FormatIfAlpha;
+
+		// Parameter formats don't need to apply the swizzle. For parameters the data will be cooked using
+		// the editor encoder which will do the swizzle if needed.
+		// FIXME: This is fragile and does not support sub expressions with a mix of parameters and constants.
+		if (FormatNode->bNeedsNormalmapLAEncoding)
+		{
+			if (CanNormalLAEncode == EYesNoQuery::Yes)
+			{
+				Ptr<ASTOpImageSwizzle> NormalLASwizzle = new ASTOpImageSwizzle();
+				NormalLASwizzle->Sources[0] = SubExpression;
+				NormalLASwizzle->Sources[1] = SubExpression;
+				NormalLASwizzle->Sources[2] = SubExpression;
+				NormalLASwizzle->Sources[3] = SubExpression;
+				NormalLASwizzle->SourceChannels[0] = 0;
+				NormalLASwizzle->SourceChannels[1] = 0;
+				NormalLASwizzle->SourceChannels[2] = 0;
+				NormalLASwizzle->SourceChannels[3] = 1;
+
+				NormalLASwizzle->Format = EImageFormat::RGBA_UByte;
+
+				FormatOp->Source = NormalLASwizzle;
+			}
+			else if (CanNormalLAEncode == EYesNoQuery::Mixed)
+			{
+				UE_LOGF(LogMutableCore, Log, " While generating format expression, the format needs needs Normal LA encoding but the subexpression has mixed CanNormaLAEncode, swizzle not applied.");
+			}
+		}
+
+		return FormatOp;
 	}
 }

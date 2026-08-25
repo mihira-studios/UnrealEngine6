@@ -139,13 +139,26 @@ void FMeshElementIndexer::AddReferenceToKey(int32 KeyIndex, int32 ReferenceIndex
 	}
 
 	int32 Chunk = GetChunkForKey(KeyIndex);
-	int32 ChunkElement = GetChunkElementForKey(KeyIndex);
 
-	// Try and add it to the key immediately if there's any room
-	if (Chunk >= PerChannelIndices[KeyChannelIndex].Chunks.Num() ||
-		!PerChannelIndices[KeyChannelIndex].Chunks[Chunk].Add(ChunkElement, ReferenceIndex))
+	bool bChunkAdded = false;
+
+	// Try and add it to the key immediately if there's any room, unless the reference is already indexed
+	if (Chunk < PerChannelIndices[KeyChannelIndex].Chunks.Num())
 	{
-		// Otherwise mark key and referencer as stale and they will be built in batch at first need
+		int32 ChunkElement = GetChunkElementForKey(KeyIndex);
+
+		// Check if the key is not already in the chunk before attempting to add it.
+		bChunkAdded = PerChannelIndices[KeyChannelIndex].Chunks[Chunk].Contains(ChunkElement, ReferenceIndex);
+
+		if (!bChunkAdded)
+		{
+			bChunkAdded = PerChannelIndices[KeyChannelIndex].Chunks[Chunk].Add(ChunkElement, ReferenceIndex);
+		}
+	}
+	
+	// Otherwise mark key and referencer as stale and they will be built in batch at first need
+	if (!bChunkAdded)
+	{
 		PerChannelIndices[KeyChannelIndex].StaleKeyIndices.Add(KeyIndex);
 		PerChannelIndices[KeyChannelIndex].StaleReferencerIndices.Add(ReferenceIndex);
 	}
@@ -577,7 +590,7 @@ bool FMeshElementIndexer::FChunk::Add(int32 Index, int32 Value)
 	// Find index in sorted view where this value would go
 	int32 ViewIndex = Algo::LowerBound(View, Value);
 	bool bExists = (ViewIndex < Count[Index] && View[ViewIndex] == Value);
-	check(!bExists);
+	ensureMsgf(!bExists, TEXT("FMeshElementIndexer: duplicate reference %d added to key (chunk element %d)"), Value, Index);
 
 	if (!bExists)
 	{

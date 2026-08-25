@@ -262,6 +262,12 @@ void SPCGManualEditPanel::RefreshNodeList()
 			return true;
 		}
 
+		// Do not surface disabled nodes for manual editing even if they're marked.
+		if (!Settings->bEnabled)
+		{
+			return true;
+		}
+
 		TSharedPtr<FPCGManualEditNodeEntry> Entry = MakeShared<FPCGManualEditNodeEntry>();
 		Entry->Node = Node;
 		Entry->bIsMarked = bIsMarked;
@@ -609,6 +615,39 @@ void SPCGManualEditPanel::SetVisualizerActions(const FPCGDeltaViewportCallbacks&
 	VisualizerCallbacks = InActions;
 }
 
+FPCGDeltaViewportCallbacks SPCGManualEditPanel::CreateForwardingCallbacks()
+{
+	// SharedThis() requires shared ownership. Validate the panel.
+	if (!ensure(DoesSharedInstanceExist()))
+	{
+		return {};
+	}
+
+	TWeakPtr<SPCGManualEditPanel> WeakSelf = SharedThis(this);
+
+	// Forwards a single FPCGDeltaViewportCallbacks member to the live VisualizerCallbacks, if bound.
+	auto ForwardLambda = [WeakSelf](auto Member)
+	{
+		return [WeakSelf, Member]<typename... T>(T&&... Args)
+		{
+			TSharedPtr<SPCGManualEditPanel> Self = WeakSelf.Pin();
+			if (Self && (Self->VisualizerCallbacks.*Member))
+			{
+				Invoke(Self->VisualizerCallbacks.*Member, Forward<T>(Args)...);
+			}
+		};
+	};
+
+	// Construct forwardable callbacks fed to an extension.
+	FPCGDeltaViewportCallbacks Callbacks;
+	Callbacks.RevertDelta = ForwardLambda(&FPCGDeltaViewportCallbacks::RevertDelta);
+	Callbacks.RevertAllRestorableDeltas = ForwardLambda(&FPCGDeltaViewportCallbacks::RevertAllRestorableDeltas);
+	Callbacks.RequestListRefresh = ForwardLambda(&FPCGDeltaViewportCallbacks::RequestListRefresh);
+	Callbacks.ClearSelection = ForwardLambda(&FPCGDeltaViewportCallbacks::ClearSelection);
+	Callbacks.SelectElement = ForwardLambda(&FPCGDeltaViewportCallbacks::SelectElement);
+	return Callbacks;
+}
+
 void SPCGManualEditPanel::UpdateConfigurationSection()
 {
 	if (!ConfigurationSection.IsValid())
@@ -652,7 +691,7 @@ void SPCGManualEditPanel::SwapActiveExtensionIfChanged()
 		DeltaTypeWidgetSlot->AddSlot()
 		   .AutoHeight()
 			[
-				ActiveExtension->CreateWidget(VisualizerCallbacks)
+				ActiveExtension->CreateWidget(CreateForwardingCallbacks())
 			];
 	}
 }

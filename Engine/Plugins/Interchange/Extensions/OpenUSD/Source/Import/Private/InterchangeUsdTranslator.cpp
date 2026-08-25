@@ -44,8 +44,6 @@
 #include "Mesh/InterchangeMeshPayload.h"
 #include "Nodes/InterchangeSourceNode.h"
 
-#include "MaterialX/MaterialXUtils/MaterialXManager.h"
-
 #include "AnalyticsEventAttribute.h"
 #include "HAL/IConsoleManager.h"
 #include "InterchangeResult.h"
@@ -300,11 +298,6 @@ TArray<FString> UInterchangeUSDTranslator::GetSupportedFormats() const
 	TArray<FString> Extensions;
 	if (GInterchangeEnableUSDImport)
 	{
-		if (IsInGameThread())
-		{
-			// ensure that MaterialX material functions are loaded in the Game Thread
-			UE::Interchange::MaterialX::AreMaterialFunctionPackagesLoaded();
-		}
 		FModuleManager::Get().LoadModuleChecked(TEXT("UnrealUSDWrapper"));
 		UnrealUSDWrapper::AddUsdImportFileFormatDescriptions(Extensions);
 	}

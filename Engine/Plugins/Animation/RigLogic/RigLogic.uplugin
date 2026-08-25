@@ -21,7 +21,7 @@
 		},
 		{
 			"Name": "RigLogicLibTest",
-			"Type": "Runtime",
+			"Type": "UncookedOnly",
 			"LoadingPhase": "PreDefault",
 			"PlatformAllowList": [
 				"Win64"

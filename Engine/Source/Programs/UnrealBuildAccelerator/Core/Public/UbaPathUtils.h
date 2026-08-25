@@ -296,6 +296,7 @@ namespace uba
 		if (fileName[0] != '/')
 		{
 			UBA_ASSERTF(workingDir && *workingDir, "Need workingDir to fix path %s", fileName);
+			UBA_ASSERTF(workingDirCharLen < bufferCharCapacity, TC("Buffer overflow (Capacity %llu, workingDirCharLen %llu) fixing path %s with workingDir %s"), bufferCharCapacity, workingDirCharLen, fileName, workingDir);
 			memcpy(buffer, workingDir, workingDirCharLen);
 			memPos = workingDirCharLen;
 		}
@@ -305,6 +306,7 @@ namespace uba
 				++fileName;
 		}
 		u64 len = strlen(fileName);
+		UBA_ASSERTF(memPos + len + 1 <= bufferCharCapacity, TC("Buffer overflow (Capacity %llu, memPos %llu, len %llu) fixing path %s"), bufferCharCapacity, memPos, len, fileName);
 		memcpy(buffer + memPos, fileName, len);
 		memPos += len;
 		if (buffer[memPos -1] == '\"')
@@ -368,6 +370,7 @@ namespace uba
 			buffer[1] = 0;
 			memPos = 1;
 		}
+		UBA_ASSERTF(memPos + 1 <= bufferCharCapacity, TC("Buffer overflow (Capacity %llu, memPos %llu) fixing path %s"), bufferCharCapacity, memPos, fileName);
 		buffer[memPos] = 0;
 
 		if (outBufferCharLen)

@@ -59,6 +59,40 @@ void UMetaHumanCollection::Build(
 		OnComplete.ExecuteIfBound(EMetaHumanBuildStatus::Failed);
 		return;
 	}
+	
+	// Resolve any duplicate item keys by permuting their Variations.
+	//
+	// Ideally item keys should never get into this state, but it can happen e.g. there are two 
+	// items referencing different assets, but then one of the assets is deleted and redirected to 
+	// the other -- both items would refer to the same asset, causing a key collision.
+	{
+		TSet<FMetaHumanPaletteItemKey> SeenItemKeys;
+		SeenItemKeys.Reserve(Items.Num());
+
+		for (FMetaHumanCharacterPaletteItem& Item : Items)
+		{
+			FMetaHumanPaletteItemKey ItemKey = Item.GetItemKey();
+			if (ItemKey.IsNull())
+			{
+				// Null items don't take part in the build, so they can't cause a collision
+				continue;
+			}
+
+			if (SeenItemKeys.Contains(ItemKey))
+			{
+				const FName NewVariation = GenerateUniqueVariationName(ItemKey);
+
+				UE_LOGFMT(LogMetaHumanCharacterPalette, Warning,
+					"Collection '{Collection}' contained duplicate item key '{Key}'. Reassigning Variation to '{Variation}' to restore uniqueness before building.",
+					GetPathName(), ItemKey.ToDebugString(), NewVariation.ToString());
+
+				Item.Variation = NewVariation;
+				ItemKey = Item.GetItemKey();
+			}
+
+			SeenItemKeys.Add(ItemKey);
+		}
+	}
 
 	// Give the pipeline a chance to validate and fix up the Collection before building.
 	{

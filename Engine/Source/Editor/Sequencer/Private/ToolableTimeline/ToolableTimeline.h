@@ -22,9 +22,11 @@ class FTabManager;
 class FUICommandInfo;
 class FUICommandList;
 class ISequencer;
+class UMovieSceneSection;
 class USequencerSettings;
 enum class EMovieSceneDataChangeType;
 enum class EMovieSceneTransformChannel : uint32;
+struct FMovieSceneChannelMetaData;
 struct FSequencerSelectedKey;
 struct FTimeRangeArgs;
 struct FTimeSliderArgs;
@@ -323,6 +325,7 @@ protected:
 
 	/** Delegate handles for lifetime-managed timeline bindings created during Initialize(). */
 	FDelegateHandle MovieSceneDataChangedDelegateHandle;
+	FDelegateHandle ChannelChangedDelegateHandle;
 	FDelegateHandle OutlinerSelectionChangedDelegateHandle;
 	FDelegateHandle PinStateChangedDelegateHandle;
 	FDelegateHandle TimelineSettingsChangedDelegateHandle;
@@ -372,6 +375,8 @@ protected:
 	friend class FToolableTimeSliderController;
 
 	void HandleMovieSceneDataChanged(const EMovieSceneDataChangeType InChangeType);
+
+	void HandleChannelChanged(const TArray<FFrameNumber>& InFrames, const FMovieSceneChannelMetaData* InMetaData, UMovieSceneSection* InSection);
 
 	void HandlePinStateChanged(const TViewModelPtr<IPinnableExtension>& InPinnableExtension, const bool bInPinned);
 

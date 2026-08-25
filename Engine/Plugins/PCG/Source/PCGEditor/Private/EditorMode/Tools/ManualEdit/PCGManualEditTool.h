@@ -51,6 +51,9 @@ public:
 
 	virtual bool RequiresSettings() const override { return true; }
 
+	/** Manual Edit selects a PCG-spawned element and uses the standard transform gizmo to create an override. */
+	virtual bool UsesTransformGizmo() const override { return true; }
+
 	static FName StaticGetToolTag();
 
 private:

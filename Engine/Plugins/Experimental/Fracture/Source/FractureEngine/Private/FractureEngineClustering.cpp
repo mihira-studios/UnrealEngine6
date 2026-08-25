@@ -1118,6 +1118,12 @@ bool FFractureEngineClustering::MergeSelectedClusters(FGeometryCollection& Geome
 {
 	Chaos::Facades::FCollectionHierarchyFacade HierarchyFacade(GeometryCollection);
 
+	// Merging a selection element does not make sense, skip it 
+	if (Selection.Num() <= 1)
+	{
+		return false;
+	}
+
 	const int32 NumTransforms = GeometryCollection.NumElements(FGeometryCollection::TransformGroup);
 	if (Selection.Num() > NumTransforms)
 	{
@@ -1149,7 +1155,7 @@ bool FFractureEngineClustering::MergeSelectedClusters(FGeometryCollection& Geome
 	if (!bHasClusters)
 	{
 		// Cluster selected bones beneath common parent
-		int32 LowestCommonAncestor = FGeometryCollectionClusteringUtility::FindLowestCommonAncestor(&GeometryCollection, Selection);
+		const int32 LowestCommonAncestor = FGeometryCollectionClusteringUtility::FindLowestCommonAncestor(&GeometryCollection, Selection);
 		if (LowestCommonAncestor != INDEX_NONE && HierarchyFacade.GetParent(LowestCommonAncestor) != INDEX_NONE)
 		{
 			FGeometryCollectionClusteringUtility::ClusterBonesUnderNewNodeWithParent(&GeometryCollection, LowestCommonAncestor, Selection, true);

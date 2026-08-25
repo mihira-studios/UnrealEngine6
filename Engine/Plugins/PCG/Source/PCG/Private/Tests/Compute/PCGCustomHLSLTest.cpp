@@ -413,7 +413,7 @@ bool FPCGCustomHLSLGeneratorDefaultInitTest::RunTest(const FString& Parameters)
                 }
                 if (Ranges.SeedRange.GetSingleValue().IsSet())
                 {
-                    bPassed &= TestEqual(TEXT("DefaultInit: default Seed"), Ranges.SeedRange.GetSingleValue().GetValue(), DefaultPoint.Seed);
+                    bPassed &= TestEqual(TEXT("DefaultInit: default Seed"), Ranges.SeedRange.GetSingleValue().GetValue(), PCGValueConstants::DefaultSeed);
                 }
                 return bPassed;
             });

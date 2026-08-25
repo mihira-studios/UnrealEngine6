@@ -32,3 +32,19 @@
 #else
 #define STB_ASSUME(expr)
 #endif
+
+// The following macros can be defined to override assertion handling:
+// STB_COMMON_ASSERT(expr)
+// STB_COMMON_ASSERTF(expr, fmt, ...)     -- printf-style message describing the failure
+// Both forms must be defined together if overriding; the override receives a printf-style format string and varargs
+// suitable for routing to a host application's diagnostic system.
+// By default (if not specified) <assert.h> is used and the format string is discarded.
+#if !defined(STB_COMMON_ASSERT) && !defined(STB_COMMON_ASSERTF)
+#include <assert.h>
+#define STB_COMMON_ASSERT(expr) assert(expr)
+#define STB_COMMON_ASSERTF(expr, fmt, ...) assert(expr)
+#elif defined(STB_COMMON_ASSERT) && defined(STB_COMMON_ASSERTF)
+// both are defined
+#else
+#error "You must define both or neither of STB_COMMON_ASSERT/STB_COMMON_ASSERTF"
+#endif

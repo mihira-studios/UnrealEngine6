@@ -1143,12 +1143,9 @@ bool SSequencerSection::CheckForEasingHandleInteraction( const FPointerEvent& Mo
 	{
 		AllUnderlappingSections.Add(SectionModel);
 	}
-	for (const FOverlappingSections& Segment : UnderlappingSegments)
+	for (const TSharedPtr<FSectionModel>& Section : GetUnderlappingSectionModels())
 	{
-		for (const TWeakPtr<FSectionModel>& Section : Segment.Sections)
-		{
-			AllUnderlappingSections.AddUnique(Section.Pin());
-		}
+		AllUnderlappingSections.AddUnique(Section);
 	}
 
 	TSharedPtr<FTrackAreaViewModel> TrackAreaViewModel = GetTrackAreaViewModel();
@@ -1215,12 +1212,9 @@ bool SSequencerSection::CheckForEdgeInteraction( const FPointerEvent& MouseEvent
 	{
 		AllUnderlappingSections.Add(SectionModel);
 	}
-	for (const FOverlappingSections& Segment : UnderlappingSegments)
+	for (const TSharedPtr<FSectionModel>& Section : GetUnderlappingSectionModels())
 	{
-		for (const TWeakPtr<FSectionModel>& Section : Segment.Sections)
-		{
-			AllUnderlappingSections.AddUnique(Section.Pin());
-		}
+		AllUnderlappingSections.AddUnique(Section);
 	}
 
 	FGeometry SectionGeometry = MakeHandlesGeometry(AllottedGeometry);
@@ -1624,15 +1618,12 @@ void SSequencerSection::PaintEasingHandles( FSequencerSectionPainter& InPainter,
 		}
 	}
 
-	for (const FOverlappingSections& Segment : UnderlappingSegments)
+	for (const TSharedPtr<FSectionModel>& Section : GetUnderlappingSectionModels())
 	{
-		for (const TWeakPtr<FSectionModel>& Section : Segment.Sections)
+		UMovieSceneSection* SectionObject = Section->GetSection();
+		if (IsSectionHighlighted(SectionObject, Hotspot))
 		{
-			UMovieSceneSection* SectionObject = Section.Pin()->GetSection();
-			if (IsSectionHighlighted(SectionObject, Hotspot))
-			{
-				AllUnderlappingSections.AddUnique(Section.Pin());
-			}
+			AllUnderlappingSections.AddUnique(Section);
 		}
 	}
 
@@ -1829,15 +1820,12 @@ void SSequencerSection::DrawSectionHandles( const FGeometry& AllottedGeometry, F
 		}
 	}
 
-	for (const FOverlappingSections& Segment : UnderlappingSegments)
+	for (const TSharedPtr<FSectionModel>& Section : GetUnderlappingSectionModels())
 	{
-		for (const TWeakPtr<FSectionModel>& Section : Segment.Sections)
+		UMovieSceneSection* SectionObject = Section->GetSection();
+		if (IsSectionHighlighted(SectionObject, Hotspot))
 		{
-			UMovieSceneSection* SectionObject = Section.Pin()->GetSection();
-			if (IsSectionHighlighted(SectionObject, Hotspot))
-			{
-				AllUnderlappingSections.AddUnique(Section.Pin());
-			}
+			AllUnderlappingSections.AddUnique(Section);
 		}
 	}
 
@@ -2074,6 +2062,22 @@ void SSequencerSection::UpdateUnderlappingSegments()
 		UnderlappingSegments.Reset();
 		UnderlappingEasingSegments.Reset();
 	}
+}
+
+TArray<TSharedPtr<FSectionModel>> SSequencerSection::GetUnderlappingSectionModels() const
+{
+	TArray<TSharedPtr<FSectionModel>> ValidSectionModels;
+	for (const FOverlappingSections& Segment : UnderlappingSegments)
+	{
+		for (const TWeakPtr<FSectionModel>& WeakSection : Segment.Sections)
+		{
+			if (TSharedPtr<FSectionModel> Section = WeakSection.Pin())
+			{
+				ValidSectionModels.AddUnique(Section);
+			}
+		}
+	}
+	return ValidSectionModels;
 }
 
 FReply SSequencerSection::OnMouseButtonDoubleClick( const FGeometry& MyGeometry, const FPointerEvent& MouseEvent )

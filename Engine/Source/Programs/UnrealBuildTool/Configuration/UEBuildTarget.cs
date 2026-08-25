@@ -6050,8 +6050,10 @@ namespace UnrealBuildTool
 				}
 				EnabledUbtPlugins.SortBy(P => P.FullName);
 
-				// Build the plugins
-				bool bCompiled = PluginsBase.BuildUbtPlugins(ProjectFile, EnabledUbtPlugins, RulesAssembly.PreprocessorDefines, Logger, out BuiltPlugins);
+				// Build the plugins. Scope the rules preprocessor defines to *.ubtplugin.csproj via UnrealEngine.CSharp.targets
+				// so they don't leak into shared deps and invalidate their build records (which UAT script compilation also uses).
+				Dictionary<string, IEnumerable<string>> CustomGlobalProperties = new() { { "UbtPluginDefineConstants", RulesAssembly.PreprocessorDefines ?? [] } };
+				bool bCompiled = PluginsBase.BuildUbtPlugins(ProjectFile, EnabledUbtPlugins, CustomGlobalProperties, Logger, out BuiltPlugins);
 				if (!bCompiled)
 				{
 					throw new BuildException("Not all plugins compiled");

@@ -64,19 +64,12 @@ namespace uba
 		return false;
 	}
 
-	// Scan for shell metacharacters outside quoted regions that ParseArguments
-	// doesn't already expose as distinct tokens — $(...), backticks, and the
-	// statement separator ';' (ParseArguments splits on whitespace, not on ';').
-	//
-	// Must be idempotent w.r.t. our own shell-wrap output so Expand() can be
-	// called twice without re-wrapping: within `"..."` we recognise `\"` as an
-	// escaped quote (doesn't toggle the quote state) and `\\` as an escaped
-	// backslash (the next `"` is NOT escaped). Without this, the wrapped form
-	// `sh -c "echo \"$(cmd)\""` would appear to contain an unquoted `$(` and
-	// trigger a second wrap.
+	// Catches fused shell metachars (`'...'>OUT`, `cmd|foo`, `2>&1`) that ParseArguments misses as standalone tokens.
+	// Idempotent for `sh -c "..."` wraps (honours `\"`, `\\` inside double quotes).
 	static bool ContainsShellMetaOutsideQuotes(const tchar* cmd, u32 len)
 	{
 		bool inSingle = false, inDouble = false;
+		bool prevWasWhitespace = true; // Start-of-string counts as a word boundary.
 		for (u32 i = 0; i < len; ++i)
 		{
 			tchar c = cmd[i];
@@ -84,14 +77,18 @@ namespace uba
 			{
 				// Skip any escaped char inside "..." (covers \", \\, \$ etc.).
 				++i;
+				prevWasWhitespace = false;
 				continue;
 			}
-			if (c == TC('\'') && !inDouble) { inSingle = !inSingle; continue; }
-			if (c == TC('"')  && !inSingle) { inDouble = !inDouble; continue; }
-			if (inSingle || inDouble) continue;
+			if (c == TC('\'') && !inDouble) { inSingle = !inSingle; prevWasWhitespace = false; continue; }
+			if (c == TC('"')  && !inSingle) { inDouble = !inDouble; prevWasWhitespace = false; continue; }
+			if (inSingle || inDouble) { prevWasWhitespace = false; continue; }
 			if (c == TC('`')) return true;
 			if (c == TC('$') && i + 1 < len && cmd[i + 1] == TC('(')) return true;
-			if (c == TC(';')) return true;
+			if (c == TC('>') || c == TC('<') || c == TC('|') || c == TC(';')) return true;
+			if (c == TC('&')) return true;
+			if (c == TC('#') && prevWasWhitespace) return true; // `#` is a shell comment only at word boundary — guards ninja's trailing `# hash of inputs`.
+			prevWasWhitespace = (c == TC(' ') || c == TC('\t') || c == TC('\n'));
 		}
 		return false;
 	}
@@ -198,33 +195,38 @@ namespace uba
 				requiresShell = true;
 		}
 
-		// First-token checks: env-var prefix (PWD=... cmd), shell keywords
-		// (if/for/while/cd/...), leading subshell '('.
-		if (!requiresShell)
-			requiresShell = IsShellKeywordFirstToken(fullCmd.c_str(), u32(fullCmd.size()));
-
-		// Metachars exposed as tokens by ParseArguments: |, ;, <, >, &&, ||.
-		// Also backslash-escaped glob chars (\*, \?, \[) which indicate the
-		// caller relies on the shell to strip the escape.
-		if (!requiresShell)
+		// Only shell-parse a bare command line (empty application). With an explicit application the
+		// arguments are literal argv, so metachars in them must not pull in /bin/sh.
+		if (appEmpty)
 		{
-			ParseArguments(argumentsStr.c_str(), argumentsStr.size(), [&](const tchar* arg, u32 argLen)
-			{
-				StringView view(arg, argLen);
-				requiresShell |= argLen == 1 && (*arg == '<' || *arg == '>' || *arg == '|' || *arg == ';');
-				requiresShell |= argLen == 2 && (view.Equals(TCV("&&")) || view.Equals(TCV("||")));
-				if (!requiresShell)
-					for (u32 i = 0; i + 1 < argLen; ++i)
-						if (arg[i] == TC('\\') && (arg[i+1] == TC('*') || arg[i+1] == TC('?') || arg[i+1] == TC('[')))
-							{ requiresShell = true; break; }
-			});
-		}
+			// First-token checks: env-var prefix (PWD=... cmd), shell keywords
+			// (if/for/while/cd/...), leading subshell '('.
+			if (!requiresShell)
+				requiresShell = IsShellKeywordFirstToken(fullCmd.c_str(), u32(fullCmd.size()));
 
-		// Metachars ParseArguments doesn't model distinctly: $(...), backticks,
-		// and ';' when fused to adjacent tokens (e.g. "fi;"). Scan the raw
-		// fullCmd respecting quotes.
-		if (!requiresShell)
-			requiresShell = ContainsShellMetaOutsideQuotes(fullCmd.c_str(), u32(fullCmd.size()));
+			// Metachars exposed as tokens by ParseArguments: |, ;, <, >, &&, ||.
+			// Also backslash-escaped glob chars (\*, \?, \[) which indicate the
+			// caller relies on the shell to strip the escape.
+			if (!requiresShell)
+			{
+				ParseArguments(argumentsStr.c_str(), argumentsStr.size(), [&](const tchar* arg, u32 argLen)
+				{
+					StringView view(arg, argLen);
+					requiresShell |= argLen == 1 && (*arg == '<' || *arg == '>' || *arg == '|' || *arg == ';');
+					requiresShell |= argLen == 2 && (view.Equals(TCV("&&")) || view.Equals(TCV("||")));
+					if (!requiresShell)
+						for (u32 i = 0; i + 1 < argLen; ++i)
+							if (arg[i] == TC('\\') && (arg[i+1] == TC('*') || arg[i+1] == TC('?') || arg[i+1] == TC('[')))
+								{ requiresShell = true; break; }
+				});
+			}
+
+			// Metachars ParseArguments doesn't model distinctly: $(...), backticks,
+			// and ';' when fused to adjacent tokens (e.g. "fi;"). Scan the raw
+			// fullCmd respecting quotes.
+			if (!requiresShell)
+				requiresShell = ContainsShellMetaOutsideQuotes(fullCmd.c_str(), u32(fullCmd.size()));
+		}
 
 		if (requiresShell)
 		{

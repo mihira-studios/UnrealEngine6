@@ -78,7 +78,11 @@ TObjectPtr<UAnimPreviewInstance> UPhysicsControlAssetEditorSkeletalMeshComponent
 
 void UPhysicsControlAssetEditorSkeletalMeshComponent::DebugDraw(const FSceneView* View, FPrimitiveDrawInterface* PDI)
 {
-	check(EditorData);
+	if (!EditorData)
+	{
+		// Nothing to draw if our editor data is not available
+		return;
+	}
 
 	UPhysicsAsset* const PhysicsAsset = GetPhysicsAsset();
 
@@ -157,6 +161,13 @@ void UPhysicsControlAssetEditorSkeletalMeshComponent::DebugDraw(const FSceneView
 
 FPrimitiveSceneProxy* UPhysicsControlAssetEditorSkeletalMeshComponent::CreateSceneProxy()
 {
+	if (!EditorData)
+	{
+		// EditorData may not be set up yet, or may have been torn down, so fall back to the
+		// default behavior rather than dereferencing it
+		return UDebugSkelMeshComponent::CreateSceneProxy();
+	}
+
 	FPrimitiveSceneProxy* Proxy = NULL;
 	EPhysicsAssetEditorMeshViewMode MeshViewMode = EditorData->GetCurrentMeshViewMode(EditorData->bRunningSimulation);
 	if (MeshViewMode != EPhysicsAssetEditorMeshViewMode::None)
@@ -169,14 +180,32 @@ FPrimitiveSceneProxy* UPhysicsControlAssetEditorSkeletalMeshComponent::CreateSce
 
 FTransform UPhysicsControlAssetEditorSkeletalMeshComponent::GetPrimitiveTransform(const FTransform& BoneTM, const int32 BodyIndex, const EAggCollisionShape::Type PrimType, const int32 PrimIndex, const float Scale) const
 {
-	UPhysicsAsset* PhysicsAsset = EditorData->PhysicsControlAsset->GetPhysicsAsset();
+	if (!EditorData)
+	{
+		return FTransform::Identity;
+	}
+
+	UPhysicsControlAsset* PhysicsControlAsset = EditorData->PhysicsControlAsset;
+	UPhysicsAsset* PhysicsAsset = PhysicsControlAsset ? PhysicsControlAsset->GetPhysicsAsset() : nullptr;
 	if (!PhysicsAsset)
 	{
 		UE_LOGF(LogPhysicsControl, Warning, "GetPrimitiveTransform - no physics asset");
 		return FTransform::Identity;
 	}
 
+	if (!PhysicsAsset->SkeletalBodySetups.IsValidIndex(BodyIndex))
+	{
+		UE_LOGF(LogPhysicsControl, Warning, "GetPrimitiveTransform - body index out of range");
+		return FTransform::Identity;
+	}
+
 	UBodySetup* SharedBodySetup = PhysicsAsset->SkeletalBodySetups[BodyIndex];
+	if (!SharedBodySetup)
+	{
+		UE_LOGF(LogPhysicsControl, Warning, "GetPrimitiveTransform - no body setup");
+		return FTransform::Identity;
+	}
+
 	FVector Scale3D(Scale);
 
 	FTransform ManTM = FTransform::Identity;
@@ -231,14 +260,31 @@ FTransform UPhysicsControlAssetEditorSkeletalMeshComponent::GetPrimitiveTransfor
 
 FColor UPhysicsControlAssetEditorSkeletalMeshComponent::GetPrimitiveColor(const int32 BodyIndex, const EAggCollisionShape::Type PrimitiveType, const int32 PrimitiveIndex) const
 {
-	UPhysicsAsset* PhysicsAsset = EditorData->PhysicsControlAsset->GetPhysicsAsset();
+	if (!EditorData)
+	{
+		return BoneUnselectedColor;
+	}
+
+	UPhysicsControlAsset* PhysicsControlAsset = EditorData->PhysicsControlAsset;
+	UPhysicsAsset* PhysicsAsset = PhysicsControlAsset ? PhysicsControlAsset->GetPhysicsAsset() : nullptr;
 	if (!PhysicsAsset)
 	{
 		UE_LOGF(LogPhysicsControl, Warning, "GetPrimitiveColor - no physics asset");
 		return BoneUnselectedColor;
 	}
 
+	if (!PhysicsAsset->SkeletalBodySetups.IsValidIndex(BodyIndex))
+	{
+		UE_LOGF(LogPhysicsControl, Warning, "GetPrimitiveColor - body index out of range");
+		return BoneUnselectedColor;
+	}
+
 	UBodySetup* SharedBodySetup = PhysicsAsset->SkeletalBodySetups[BodyIndex];
+	if (!SharedBodySetup)
+	{
+		UE_LOGF(LogPhysicsControl, Warning, "GetPrimitiveColor - no body setup");
+		return BoneUnselectedColor;
+	}
 
 	FPhysicsControlAssetEditorData::FSelection Body(BodyIndex, PrimitiveType, PrimitiveIndex);
 
@@ -285,6 +331,11 @@ FColor UPhysicsControlAssetEditorSkeletalMeshComponent::GetPrimitiveColor(const 
 
 UMaterialInterface* UPhysicsControlAssetEditorSkeletalMeshComponent::GetPrimitiveMaterial(const int32 BodyIndex, const EAggCollisionShape::Type PrimitiveType, const int32 PrimitiveIndex) const
 {
+	if (!EditorData)
+	{
+		return BoneUnselectedMaterial;
+	}
+
 	if (EditorData->bRunningSimulation)
 	{
 		return PrimitiveType == EAggCollisionShape::TaperedCapsule ? BoneNoCollisionMaterial : BoneUnselectedMaterial;

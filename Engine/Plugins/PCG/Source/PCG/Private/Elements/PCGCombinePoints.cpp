@@ -46,7 +46,14 @@ bool FPCGCombinePointsElement::ExecuteInternal(FPCGContext* Context) const
 		FPCGPoint InputPoint = InRanges.GetPoint(0);
 		InputPoint.ApplyScaleToBounds();
 
-		const FTransform& PointTransform = Settings->bUseFirstPointTransform ? InputPoint.Transform : Settings->PointTransform;
+		FTransform PointTransform = Settings->bUseFirstPointTransform ? InputPoint.Transform : Settings->PointTransform;
+
+		if (!PointTransform.IsRotationNormalized())
+		{
+			PointTransform.SetRotation(FQuat::Identity);
+			PCGLog::Validation::LogInvalidRotationsReset();
+		}
+
 		const FMatrix InversePointTransform = PointTransform.ToInverseMatrixWithScale();
 
 		FPCGTaggedData& Output = Outputs.Add_GetRef(Inputs[i]);
@@ -63,10 +70,29 @@ bool FPCGCombinePointsElement::ExecuteInternal(FPCGContext* Context) const
 		FPCGPoint OutPoint = FPCGPoint();
 		FBox OutBox(EForceInit::ForceInit);
 
+		bool bHasInvalidRotation = false;
+		FTransform TempTransform;
+
 		for (int j = 0; j < InputPointData->GetNumPoints(); ++j)
 		{
-			OutBox += PCGPointHelpers::GetLocalBounds(InRanges.BoundsMinRange[j], InRanges.BoundsMaxRange[j]).TransformBy(InRanges.TransformRange[j].ToMatrixWithScale() * InversePointTransform);
+			const FTransform& PointToCombineTransform = InRanges.TransformRange[j];
+
+			const bool bIsRotationNormalized = PointToCombineTransform.IsRotationNormalized();
+			if (!bIsRotationNormalized)
+			{
+				TempTransform = PointToCombineTransform;
+				TempTransform.SetRotation(FQuat::Identity);
+				bHasInvalidRotation = true;
+			}
+
+			const FTransform& BoxTransform = (bIsRotationNormalized ? PointToCombineTransform : TempTransform);
+			OutBox += PCGPointHelpers::GetLocalBounds(InRanges.BoundsMinRange[j], InRanges.BoundsMaxRange[j]).TransformBy(BoxTransform.ToMatrixWithScale() * InversePointTransform);
 		};
+
+		if (bHasInvalidRotation)
+		{
+			PCGLog::Validation::LogInvalidRotationsReset();
+		}
 
 		OutPoint.SetLocalBounds(OutBox);
 		OutPoint.Transform = PointTransform;

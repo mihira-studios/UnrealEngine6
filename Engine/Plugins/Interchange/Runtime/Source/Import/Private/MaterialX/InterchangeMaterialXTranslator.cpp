@@ -27,14 +27,12 @@ EInterchangeTranslatorAssetType UInterchangeMaterialXTranslator::GetSupportedAss
 
 TArray<FString> UInterchangeMaterialXTranslator::GetSupportedFormats() const
 {
-	// Call to UInterchangeMaterialXTranslator::GetSupportedFormats is not supported out of game thread
-	// A more global solution must be found for translators which require some initialization
-	if(!IsInGameThread() || (!GInterchangeEnableMaterialXImport && !GIsAutomationTesting))
+	if (!GInterchangeEnableMaterialXImport && !GIsAutomationTesting)
 	{
 		return TArray<FString>{};
 	}
 
-	return UE::Interchange::MaterialX::AreMaterialFunctionPackagesLoaded() ? TArray<FString>{ TEXT("mtlx;MaterialX File Format") } : TArray<FString>{};
+	return TArray<FString>{ TEXT("mtlx;MaterialX File Format") };
 }
 
 bool UInterchangeMaterialXTranslator::Translate(UInterchangeBaseNodeContainer& BaseNodeContainer) const

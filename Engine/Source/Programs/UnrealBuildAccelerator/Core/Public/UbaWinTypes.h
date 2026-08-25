@@ -2,6 +2,7 @@
 
 #pragma once
 
+#include "UbaPlatform.h"
 #include <winternl.h>
 
 struct FILE_DIRECTORY_INFORMATION {
@@ -206,13 +207,14 @@ struct FILE_FS_VOLUME_INFORMATION {
 	FILE_INFO_CLASS(FileRenameInformationEx, 65) \
 
 
-#define FILE_INFO_CLASS(name, value) constexpr FILE_INFORMATION_CLASS name = (FILE_INFORMATION_CLASS)value;
+// const (not constexpr): clang rejects the out-of-range cast to this fixed-type-less winternl enum in a constant expression.
+#define FILE_INFO_CLASS(name, value) [[maybe_unused]] const FILE_INFORMATION_CLASS name = (FILE_INFORMATION_CLASS)value;
 FILE_INFO_CLASSES
 #undef FILE_INFO_CLASS
 
 constexpr OBJECT_INFORMATION_CLASS ObjectNameInformation = (OBJECT_INFORMATION_CLASS)1;
 
-enum FS_INFORMATION_CLASS {};
+enum FS_INFORMATION_CLASS : int {};
 
 constexpr FS_INFORMATION_CLASS FileFsVolumeInformation = (FS_INFORMATION_CLASS)1;
 constexpr FS_INFORMATION_CLASS FileFsDeviceInformation = (FS_INFORMATION_CLASS)4;

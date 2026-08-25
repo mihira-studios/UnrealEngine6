@@ -22,6 +22,7 @@ class FCompositePassTranslucencyShader : public FGlobalShader
 		SHADER_PARAMETER(uint32, PremultOp)
 		SHADER_PARAMETER(float, Fade)
 		SHADER_PARAMETER(uint32, OverrideOutputAlpha)
+		SHADER_PARAMETER(uint32, bInvertedAlpha)
 		RENDER_TARGET_BINDING_SLOTS()
 	END_SHADER_PARAMETER_STRUCT()
 };
@@ -59,6 +60,7 @@ namespace UE
 				Parameters->PremultOp = static_cast<uint32>(PremultOp);
 				Parameters->Fade = Fade;
 				Parameters->OverrideOutputAlpha = static_cast<uint32>(OverrideOutputAlpha);
+				Parameters->bInvertedAlpha = static_cast<uint32>(Metadata.bInvertedAlpha);
 				Parameters->RenderTargets[0] = Output.GetRenderTargetBinding();
 
 				TShaderMapRef<FCompositePassTranslucencyShader> PixelShader(GlobalShaderMap);

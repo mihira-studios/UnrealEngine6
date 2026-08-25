@@ -473,7 +473,6 @@ namespace UE::Mutable::Private
 		return ConstantMaterial;
 	}
 
-
 	void CodeGenerator::GenerateMaterialImage(
 		const TPair<FParameterKey, FImageParameterData>& ImageData,
 		FImageGenerationResult& OutImageGenerated,
@@ -614,12 +613,10 @@ namespace UE::Mutable::Private
 
 				if (formatNode)
 				{
-					Ptr<ASTOpImagePixelFormat> fop = new ASTOpImagePixelFormat();
-					fop->Format = formatNode->Format;
-					fop->FormatIfAlpha = formatNode->FormatIfAlpha;
-					fop->Source = imageAd;
-					check(fop->Format != EImageFormat::None);
-					imageAd = fop;
+					Ptr<ASTOpImagePixelFormat> FormatOp = GenerateFormatExpression(formatNode.get(), imageAd, Result.CanNormalLAEncode);
+
+					check(FormatOp->Format != EImageFormat::None);
+					imageAd = FormatOp;
 				}
 
 				// Store the image parameter into the modify operation
@@ -670,6 +667,10 @@ namespace UE::Mutable::Private
 						imageAd = BlankImageOp;
 					}
 
+					bool bFirstBlockProcessed = false;
+
+					EYesNoQuery BlocksCanNormalLAEncode = EYesNoQuery::Yes;
+
 					// Skip the block addition for this image if the layout was from a extension.
 					if (!LayoutFromExtension[LayoutIndex])
 					{
@@ -685,6 +686,17 @@ namespace UE::Mutable::Private
 							ImageOptions.LayoutBlockId = pLayout->Blocks[BlockIndex].Id;
 							FImageGenerationResult ImageResult;
 							GenerateImage(ImageOptions, ImageResult, pImageNode);
+
+							if (!bFirstBlockProcessed)
+							{
+								BlocksCanNormalLAEncode = ImageResult.CanNormalLAEncode;
+								bFirstBlockProcessed = true;
+							}
+							else if (BlocksCanNormalLAEncode != ImageResult.CanNormalLAEncode)
+							{
+								BlocksCanNormalLAEncode = EYesNoQuery::Mixed;
+							}
+
 							Ptr<ASTOp> blockAd = ImageResult.op;
 
 							if (!blockAd)
@@ -819,12 +831,9 @@ namespace UE::Mutable::Private
 
 					if (formatNode)
 					{
-						Ptr<ASTOpImagePixelFormat> fop = new ASTOpImagePixelFormat();
-						fop->Format = formatNode->Format;
-						fop->FormatIfAlpha = formatNode->FormatIfAlpha;
-						fop->Source = imageAd;
-						check(fop->Format != EImageFormat::None);
-						imageAd = fop;
+						Ptr<ASTOpImagePixelFormat> FormatOp = GenerateFormatExpression(formatNode.get(), imageAd, BlocksCanNormalLAEncode);
+						check(FormatOp->Format != EImageFormat::None);
+						imageAd = FormatOp;
 					}
 
 					// Add image parameter

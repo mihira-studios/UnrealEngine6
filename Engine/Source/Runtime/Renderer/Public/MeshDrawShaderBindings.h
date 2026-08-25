@@ -217,7 +217,7 @@ public:
 						if (Parameter.GetBaseIndex() == LooseParameter.BaseIndex)
 						{
 							checkSlow(Parameter.GetNumBytes() == LooseParameter.Size);
-							ensureMsgf(sizeof(ParameterType) == Parameter.GetNumBytes(), TEXT("Attempted to set fewer bytes than the shader required.  Setting %" SIZE_T_FMT " bytes on loose parameter at BaseIndex %u, Size %u.  This can cause GPU hangs, depending on usage."), sizeof(ParameterType), Parameter.GetBaseIndex(), Parameter.GetNumBytes());
+							ensureMsgf(sizeof(ParameterType) == Parameter.GetNumBytes(), TEXT("Size mismatch between the value being set and the size the shader requires.  Setting %" SIZE_T_FMT " bytes on loose parameter at BaseIndex %u, which requires %u bytes.  This can cause GPU hangs, depending on usage."), sizeof(ParameterType), Parameter.GetBaseIndex(), Parameter.GetNumBytes());
 							const int32 NumBytesToSet = FMath::Min<int32>(sizeof(ParameterType), Parameter.GetNumBytes());
 							FMemory::Memcpy(LooseDataOffset, &Value, NumBytesToSet);
 							const int32 NumBytesToClear = FMath::Min<int32>(0, Parameter.GetNumBytes() - NumBytesToSet);

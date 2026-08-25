@@ -19,6 +19,7 @@
 #include "Widgets/SGizmoTree.h"
 #include "WorkspaceMenuStructure.h"
 #include "WorkspaceMenuStructureModule.h"
+#include "Settings/LevelEditorViewportSettings.h"
 
 #define LOCTEXT_NAMESPACE "FEditorInteractiveToolsFrameworkModule"
 
@@ -77,6 +78,16 @@ void FEditorInteractiveToolsFrameworkModule::OnUsesNewTRSGizmosChanged(bool bInU
 
 	ToggleCVars(ITFGizmoEnabledCVars, bWillEditorTRSGizmo);
 	ToggleCVars(ITFGizmoDisabledCVars, !bWillEditorTRSGizmo);
+
+	if (bWillEditorTRSGizmo)
+	{
+		// The combined translate/rotate widget is not supported with the new system
+		ULevelEditorViewportSettings* ViewportSettings = GetMutableDefault<ULevelEditorViewportSettings>();
+		ViewportSettings->bAllowTranslateRotateZWidget = false;
+		
+		UTransformGizmoEditorSettings* GizmoSettings = GetMutableDefault<UTransformGizmoEditorSettings>();
+		GizmoSettings->bEnableCombinedTranslateRotate = false; 
+	}
 }
 
 void FEditorInteractiveToolsFrameworkModule::OnPostEngineInit()

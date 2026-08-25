@@ -143,7 +143,7 @@ namespace UE::Private::FractureHelpers
 			*OutGeomCollection, 
 			InTransformSelectionArr, 
 			InUniformFractureProcSettings.Grout,
-			InUniformFractureProcSettings.CollisionSampleSpacing,
+			InUniformFractureProcSettings.AddSamplesForCollision ? InUniformFractureProcSettings.CollisionSampleSpacing : 0.0f,
 			InUniformFractureProcSettings.RandomSeed, 
 			InUniformFractureProcSettings.Transform, 
 			true, 
@@ -468,7 +468,7 @@ int32 FFractureEngineFracturing::VoronoiFracture(FManagedArrayCollection& InOutC
 					return INDEX_NONE;
 				}
 				
-				int ResultGeometryIndex = CutMultipleWithPlanarCells(VoronoiPlanarCells, *GeomCollection, TransformSelectionArr, InGrout, InCollisionSampleSpacing, InRandomSeed, InTransform, true, true, nullptr, Origin, IslandSplitSettings);
+				int ResultGeometryIndex = CutMultipleWithPlanarCells(VoronoiPlanarCells, *GeomCollection, TransformSelectionArr, InGrout, InAddSamplesForCollision ? InCollisionSampleSpacing : 0.0f, InRandomSeed, InTransform, true, true, nullptr, Origin, IslandSplitSettings);
 
 				UE::Private::FractureHelpers::ProcessNewlyFracturedBones(*GeomCollection, ResultGeometryIndex);
 
@@ -548,7 +548,7 @@ int32 FFractureEngineFracturing::PlaneCutter(FManagedArrayCollection& InOutColle
 			InternalSurfaceMaterials.NoiseSettings = NoiseSettings;
 		}
 
-		float CollisionSampleSpacingVal = InCollisionSampleSpacing;
+		float CollisionSampleSpacingVal = InAddSamplesForCollision ? InCollisionSampleSpacing : 0.0f;
 		float GroutVal = InGrout;
 
 		RandomReduceSelection(InTransformSelection, InRandomSeed, InChanceToFracture);
@@ -700,7 +700,7 @@ int32 FFractureEngineFracturing::SliceCutter(FManagedArrayCollection& InOutColle
 			InternalSurfaceMaterials.NoiseSettings = NoiseSettings;
 		}
 
-		float CollisionSampleSpacingVal = InCollisionSampleSpacing;
+		float CollisionSampleSpacingVal = InAddSamplesForCollision ? InCollisionSampleSpacing : 0.0f;
 		float GroutVal = InGrout;
 
 		RandomReduceSelection(InTransformSelection, InRandomSeed, InChanceToFracture);
@@ -1087,7 +1087,7 @@ int32 FFractureEngineFracturing::BrickCutter(FManagedArrayCollection& InOutColle
 			InternalSurfaceMaterials.NoiseSettings = NoiseSettings;
 		}
 
-		float CollisionSampleSpacingVal = InCollisionSampleSpacing;
+		float CollisionSampleSpacingVal = InAddSamplesForCollision ? InCollisionSampleSpacing : 0.0f;
 
 		RandomReduceSelection(InTransformSelection, InRandomSeed, InChanceToFracture);
 		UE::Private::FractureHelpers::ConvertToLeafSelection(*GeomCollection, InTransformSelection);
@@ -1102,7 +1102,7 @@ int32 FFractureEngineFracturing::BrickCutter(FManagedArrayCollection& InOutColle
 		const bool bBricksAreTouching = InGrout <= UE_KINDA_SMALL_NUMBER;
 		FPlanarCells Cells = FPlanarCells(BricksToCut, bBricksAreTouching);
 
-		int32 ResultGeometryIndex = CutMultipleWithPlanarCells(Cells, *GeomCollection, TransformSelectionArr, GroutVal, InPointSpacing, InRandomSeed, InTransform, true, true, nullptr, Origin, IslandSplitSettings);
+		int32 ResultGeometryIndex = CutMultipleWithPlanarCells(Cells, *GeomCollection, TransformSelectionArr, GroutVal, CollisionSampleSpacingVal, InRandomSeed, InTransform, true, true, nullptr, Origin, IslandSplitSettings);
 
 		UE::Private::FractureHelpers::ProcessNewlyFracturedBones(*GeomCollection, ResultGeometryIndex);
 

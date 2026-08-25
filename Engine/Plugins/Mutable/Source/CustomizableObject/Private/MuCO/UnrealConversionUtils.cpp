@@ -1508,7 +1508,8 @@ namespace UnrealConversionUtils
 		const int32 LODIndex = Context->LODIndex;
 		USkeletalMesh *const SkeletalMesh = Context->SkeletalMesh.Get();
 
-		if (!Context->OriginalLOD->RenderSections.IsValidIndex(SectionIndex))
+		if (!Context->OriginalLOD->RenderSections.IsValidIndex(SectionIndex) ||
+			Context->OriginalLOD->RenderSections[SectionIndex].bDisabled)
 		{
 			return;
 		}
@@ -1930,8 +1931,15 @@ namespace UnrealConversionUtils
 			OutResult->EnsureSurfaceData();
 			if (OutResult->Surfaces.Num())
 			{
+				int32 MaterialIndex = Section.MaterialIndex;
+				const FSkeletalMeshLODInfo* SourceLODInfo = SkeletalMesh->GetLODInfo(Context->LODIndex);
+				if (SourceLODInfo && SourceLODInfo->LODMaterialMap.IsValidIndex(SectionIndex) && SourceLODInfo->LODMaterialMap[SectionIndex] != INDEX_NONE)
+				{
+					MaterialIndex = SourceLODInfo->LODMaterialMap[SectionIndex];
+				}
+
 				check(OutResult->Surfaces.Num() == 1);
-				OutResult->Surfaces[0].Id = Section.MaterialIndex;
+				OutResult->Surfaces[0].Id = MaterialIndex;
 				OutResult->Surfaces[0].bCastShadow = Section.bCastShadow;
 				OutResult->Surfaces[0].bRecomputeTangent = Section.bRecomputeTangent;
 			}
@@ -1953,18 +1961,18 @@ namespace UnrealConversionUtils
 
 					const FClothBufferIndexMapping& SectionClothIndexMapping = ClothVertexBuffer.GetClothIndexMapping()[SectionIndex];
 					
-					const uint32 FirstClothVertex = SectionClothIndexMapping.BaseVertexIndex;
-					
 					uint32 FirstClothVertexNextSection = ClothVertexBuffer.GetNumVertices();
 					for (int32 MappingIndex = SectionIndex + 1; MappingIndex < SectionClothIndexMappings.Num(); ++MappingIndex)
 					{
-						const int32 BaseVertexIndex = SectionClothIndexMappings[MappingIndex].BaseVertexIndex;
-						if (BaseVertexIndex)
+						const int32 MappingOffset = SectionClothIndexMappings[MappingIndex].MappingOffset;
+						if (MappingOffset)
 						{
-							FirstClothVertexNextSection = BaseVertexIndex;
+							FirstClothVertexNextSection = MappingOffset;
+							break;
 						}
 					}
-					const uint32 NumClothVertex = FirstClothVertexNextSection - FirstClothVertex;
+
+					const uint32 NumClothVertex = FirstClothVertexNextSection - SectionClothIndexMapping.MappingOffset;
 					const uint32 NumInfluences = SectionClothIndexMapping.LODBiasStride / Section.NumVertices;
 
 					uint32 NumClothLOD = NumClothVertex / (NumInfluences * Section.NumVertices);
@@ -1979,7 +1987,7 @@ namespace UnrealConversionUtils
 						uint32 NumVertices = SectionClothIndexMapping.LODBiasStride * NumClothLOD;
 
 						OutResult->ClothSections[0].Data.SetNumUninitialized(NumVertices);
-						FMemory::Memcpy(OutResult->ClothSections[0].Data.GetData(), &Context->DataLOD->ClothVertexBuffer.MappingData(SectionClothIndexMapping.BaseVertexIndex), NumVertices * sizeof(FMeshToMeshVertData));
+						FMemory::Memcpy(OutResult->ClothSections[0].Data.GetData(), &Context->DataLOD->ClothVertexBuffer.MappingData(SectionClothIndexMapping.MappingOffset), NumVertices * sizeof(FMeshToMeshVertData));
 					}
 				}
 			}
@@ -2101,7 +2109,57 @@ namespace UnrealConversionUtils
 		});
 	}
 
-	UE::Tasks::FTask ConvertSkeletalMeshFromRuntimeData(USkeletalMesh* SkeletalMesh, int32 LODIndex, int32 SectionIndex, uint8 ConversionFlags, UE::Mutable::Private::TManagedPtr<UE::Mutable::Private::FMesh> Result)
+	int32 FindSectionAtLOD(USkeletalMesh& SkeletalMesh, int32 BaseLODIndex, int32 BaseSectionIndex, int32 LODBias)
+	{
+		const int32 TargetLODIndex = BaseLODIndex + LODBias;
+		if (TargetLODIndex < 0 || TargetLODIndex >= SkeletalMesh.GetLODNum())
+		{
+			return INDEX_NONE;
+		}
+
+		const FSkeletalMeshRenderData* RenderData = SkeletalMesh.GetResourceForRendering();
+		if (!RenderData || !RenderData->LODRenderData.IsValidIndex(BaseLODIndex) ||
+			!RenderData->LODRenderData[BaseLODIndex].RenderSections.IsValidIndex(BaseSectionIndex))
+		{
+			return INDEX_NONE;
+		}
+
+		if (LODBias == 0)
+		{
+			return BaseSectionIndex;
+		}
+
+		const FSkeletalMeshLODInfo* SourceLODInfo = SkeletalMesh.GetLODInfo(BaseLODIndex);
+		const FSkeletalMeshLODInfo* TargetLODInfo = SkeletalMesh.GetLODInfo(BaseLODIndex + LODBias);
+		if (!SourceLODInfo || !TargetLODInfo)
+		{
+			return INDEX_NONE;
+		}
+
+		const int32 SourceMaterialIndex = SourceLODInfo->LODMaterialMap.IsValidIndex(BaseSectionIndex) && SourceLODInfo->LODMaterialMap[BaseSectionIndex] != INDEX_NONE ?
+			SourceLODInfo->LODMaterialMap[BaseSectionIndex] :
+			RenderData->LODRenderData[BaseLODIndex].RenderSections[BaseSectionIndex].MaterialIndex;
+
+		const FSkeletalMeshLODRenderData& TargetLODRenderData = RenderData->LODRenderData[TargetLODIndex];
+
+		const int32 NumSections = TargetLODRenderData.RenderSections.Num();
+		for (int32 Index = 0; Index < NumSections; ++Index)
+		{
+			const int32 MaterialIndex = TargetLODInfo->LODMaterialMap.IsValidIndex(Index) && TargetLODInfo->LODMaterialMap[Index] != INDEX_NONE ?
+				TargetLODInfo->LODMaterialMap[Index] :
+				TargetLODRenderData.RenderSections[Index].MaterialIndex;
+
+			// Note: This maps mesh sections across LODs by MaterialSlot. If two mesh sections within a LOD use the same MaterialSlot it will return the first one.
+			if (MaterialIndex == SourceMaterialIndex)
+			{
+				return Index;
+			}
+		}
+
+		return INDEX_NONE;
+	}
+
+	UE::Tasks::FTask ConvertSkeletalMeshFromRuntimeData(USkeletalMesh* SkeletalMesh, int32 BaseLODIndex, int32 BaseSectionIndex, int32 LODBias, uint8 ConversionFlags, UE::Mutable::Private::TManagedPtr<UE::Mutable::Private::FMesh> Result)
 	{
 		MUTABLE_CPUPROFILER_SCOPE(ConvertSkeletalMeshFromRuntimeData);
 
@@ -2110,7 +2168,9 @@ namespace UnrealConversionUtils
 			return UE::Tasks::MakeCompletedTask<void>();
 		}
 		
-		if (!SkeletalMesh->GetResourceForRendering()->LODRenderData.IsValidIndex(LODIndex))
+		const int32 LODIndex = BaseLODIndex + LODBias;
+		const int32 SectionIndex = FindSectionAtLOD(*SkeletalMesh, BaseLODIndex, BaseSectionIndex, LODBias);
+		if (SectionIndex == INDEX_NONE)
 		{
 			return UE::Tasks::MakeCompletedTask<void>();
 		}

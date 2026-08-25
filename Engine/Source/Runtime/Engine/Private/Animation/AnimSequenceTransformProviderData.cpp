@@ -287,7 +287,7 @@ void FAnimSequenceTransformProviderRenderData::Patch(TArray<FAnimSequenceTrackPo
 	{
 		if (InPatches[LayerIndex].GetNumTracks() > 0)
 		{
-			Layers[LayerIndex].Tracks.Patch<FAnimSequenceTrackPackedData>(MoveTemp(InPatches[LayerIndex]), [WorldTime](FAnimSequenceTrackRenderData& Dst, const FAnimSequenceTrackPackedData& Src, bool bWasActive)
+			Layers[LayerIndex].Tracks.Patch<FAnimSequenceTrackPackedData>(MoveTemp(InPatches[LayerIndex]), [WorldTime](FAnimSequenceTrackRenderData& Dst, const FAnimSequenceTrackPackedData& Src, bool bWasActive, int32 Index)
 			{
 				Dst.Patch(Src, WorldTime, bWasActive);
 			});

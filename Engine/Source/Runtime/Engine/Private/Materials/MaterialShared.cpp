@@ -1218,6 +1218,17 @@ bool FMaterial::MaterialUsesAnisotropy_RenderThread() const
 	return RenderingThreadShaderMap ? (RenderingThreadShaderMap->UsesAnisotropy() || EnumHasAnyFlags(RenderingThreadShaderMap->GetSubstrateMaterialBsdfFeatures(), ESubstrateBsdfFeature::Anisotropy)) : false;
 }
 
+bool FMaterial::MaterialUsesVertexInterpolator_GameThread() const
+{
+	return GameThreadShaderMap ? GameThreadShaderMap->UsesVertexInterpolator() : false;
+}
+
+bool FMaterial::MaterialUsesVertexInterpolator_RenderThread() const
+{
+	check(IsInParallelRenderingThread());
+	return RenderingThreadShaderMap ? RenderingThreadShaderMap->UsesVertexInterpolator() : false;
+}
+
 bool FMaterial::MaterialIsLightFunctionAtlasCompatible_GameThread() const
 {
 	return GameThreadShaderMap ? GameThreadShaderMap->IsLightFunctionAtlasCompatible() : false;
@@ -1798,7 +1809,7 @@ bool FMaterialResource::IsDeferredDecal() const { return Material->MaterialDomai
 bool FMaterialResource::IsVolumetricPrimitive() const { return Material->MaterialDomain == MD_Volume; }
 bool FMaterialResource::IsSpecialEngineMaterial() const { return Material->bUsedAsSpecialEngineMaterial; }
 bool FMaterialResource::HasVertexPositionOffsetConnected() const { return GetCachedExpressionData().IsPropertyConnected(MP_WorldPositionOffset); }
-bool FMaterialResource::HasPixelDepthOffsetConnected() const { return Material->HasPixelDepthOffsetConnected(); }
+bool FMaterialResource::HasPixelDepthOffsetConnected() const { return GetCachedExpressionData().IsPropertyConnected(MP_PixelDepthOffset); }
 EMaterialShadingRate FMaterialResource::GetShadingRate() const { return Material->ShadingRate; }
 bool FMaterialResource::IsVariableRateShadingAllowed() const { return Material->bAllowVariableRateShading; }
 FString FMaterialResource::GetBaseMaterialPathName() const { return Material->GetPathName(); }
@@ -2243,47 +2254,47 @@ uint32 FMaterialResource::GetMaterialDecalResponse() const
 
 bool FMaterialResource::HasBaseColorConnected() const
 {
-	return Material->HasBaseColorConnected();
+	return GetCachedExpressionData().IsPropertyConnected(MP_BaseColor);
 }
 
 bool FMaterialResource::HasNormalConnected() const
 {
-	return Material->HasNormalConnected();
+	return GetCachedExpressionData().IsPropertyConnected(MP_Normal);
 }
 
 bool FMaterialResource::HasRoughnessConnected() const
 {
-	return Material->HasRoughnessConnected();
+	return GetCachedExpressionData().IsPropertyConnected(MP_Roughness);
 }
 
 bool FMaterialResource::HasSpecularConnected() const
 {
-	return Material->HasSpecularConnected();
+	return GetCachedExpressionData().IsPropertyConnected(MP_Specular);
 }
 
 bool FMaterialResource::HasMetallicConnected() const
 {
-	return Material->HasMetallicConnected();
+	return GetCachedExpressionData().IsPropertyConnected(MP_Metallic);
 }
 
 bool FMaterialResource::HasEmissiveColorConnected() const
 {
-	return Material->HasEmissiveColorConnected();
+	return GetCachedExpressionData().IsPropertyConnected(MP_EmissiveColor);
 }
 
 bool FMaterialResource::HasAnisotropyConnected() const
 {
-	return Material->HasAnisotropyConnected();
+	return GetCachedExpressionData().IsPropertyConnected(MP_Anisotropy);
 }
 
 bool FMaterialResource::HasAmbientOcclusionConnected() const
 {
-	return Material->HasAmbientOcclusionConnected();
+	return GetCachedExpressionData().IsPropertyConnected(MP_AmbientOcclusion);
 }
 
 bool FMaterialResource::HasDisplacementConnected() const
 {
-	return Material->HasDisplacementConnected();
+	return GetCachedExpressionData().IsPropertyConnected(MP_Displacement);
 }
 
 bool FMaterialResource::IsSubstrateMaterial() const
@@ -6869,6 +6880,164 @@ bool IsDevelopmentFeatureEnabled(const FName& FeatureName, EShaderPlatform Platf
 }
 
 }  // namespace UE::MaterialTranslatorUtils
+
+FString DescribeCompilationShaderParametersDifferences(const FMaterial* InMaterial, const FCompilationShaderParameters& InCompilationParams)
+{
+	const FConservativeShaderParameters ConservativeParams(InMaterial);
+	return DescribeShaderParameterDifferences(ConservativeParams, InCompilationParams, TEXT("Conservative Parameters"), TEXT("Compilation Parameters"));
+}
+
+FString DescribeShaderParameterDifferences(
+	const FMaterialShaderParametersBase& A,
+	const FMaterialShaderParametersBase& B,
+	const TCHAR* LabelA,
+	const TCHAR* LabelB)
+{
+	TStringBuilder<2048> Result;
+	int32 DiffCount = 0;
+
+#define COMPARE_BOOL(Field) \
+    if (A.Field != B.Field) \
+    { \
+        Result.Appendf(TEXT("  DIFF [%s]: %s=%s vs %s=%s\n"), TEXT(#Field), LabelA, A.Field ? TEXT("true") : TEXT("false"), LabelB, B.Field ? TEXT("true") : TEXT("false")); \
+        ++DiffCount; \
+    }
+
+#define COMPARE_INT(Field) \
+    if (A.Field != B.Field) \
+    { \
+        Result.Appendf(TEXT("  DIFF [%s]: %s=%d vs %s=%d\n"), TEXT(#Field), LabelA, (int32)A.Field, LabelB, (int32)B.Field); \
+        ++DiffCount; \
+    }
+
+	// --- Scalar / Enum fields ---
+	COMPARE_INT(MaterialDomain);
+	COMPARE_INT(BlendMode);
+	COMPARE_INT(FeatureLevel);
+	COMPARE_INT(QualityLevel);
+	COMPARE_INT(PreshaderGap);
+	COMPARE_INT(BlendableLocation);
+	COMPARE_INT(NumCustomizedUVs);
+	COMPARE_INT(StencilCompare);
+	COMPARE_INT(NumMaterialCacheTags);
+
+	if (A.ShadingModels != B.ShadingModels)
+	{
+		Result.Appendf(TEXT("  DIFF [ShadingModels]: %s=0x%X vs %s=0x%X\n"),
+			LabelA, A.ShadingModels.GetShadingModelField(),
+			LabelB, B.ShadingModels.GetShadingModelField());
+		++DiffCount;
+	}
+
+	// --- 16-bit packed flags ---
+	COMPARE_BOOL(bIsUsedWithStaticMesh);
+	COMPARE_BOOL(bIsTranslucentSurfaceLighting);
+	COMPARE_BOOL(bHasFirstPersonInterpolation);
+	COMPARE_BOOL(bIsSubstrateMaterial);
+	COMPARE_BOOL(bUsesTemporalResponsiveness);
+	COMPARE_BOOL(bUsesMotionVectorWorldOffset);
+	COMPARE_BOOL(bSamplesMaterialCache);
+	COMPARE_BOOL(bHasMaterialCacheOutput);
+	COMPARE_BOOL(bIsUsedWithMeshDeformer);
+	COMPARE_BOOL(bIsUsedWithInstancedSkinnedMesh);
+
+	// --- 64-bit packed flags: General ---
+	COMPARE_BOOL(bIsDefaultMaterial);
+	COMPARE_BOOL(bIsSpecialEngineMaterial);
+	COMPARE_BOOL(bIsMasked);
+	COMPARE_BOOL(bIsDitherMasked);
+	COMPARE_BOOL(bIsTwoSided);
+	COMPARE_BOOL(bIsThinSurface);
+	COMPARE_BOOL(bIsDistorted);
+	COMPARE_BOOL(bShouldCastDynamicShadows);
+	COMPARE_BOOL(bWritesEveryPixel);
+	COMPARE_BOOL(bWritesEveryPixelShadowPass);
+
+	// --- Property connected flags ---
+	COMPARE_BOOL(bHasDiffuseAlbedoConnected);
+	COMPARE_BOOL(bHasF0Connected);
+	COMPARE_BOOL(bHasBaseColorConnected);
+	COMPARE_BOOL(bHasNormalConnected);
+	COMPARE_BOOL(bHasRoughnessConnected);
+	COMPARE_BOOL(bHasSpecularConnected);
+	COMPARE_BOOL(bHasMetallicConnected);
+	COMPARE_BOOL(bHasEmissiveColorConnected);
+	COMPARE_BOOL(bHasAmbientOcclusionConnected);
+	COMPARE_BOOL(bHasAnisotropyConnected);
+
+	// --- Mesh modification flags ---
+	COMPARE_BOOL(bIsTessellationEnabled);
+	COMPARE_BOOL(bHasDisplacementConnected);
+	COMPARE_BOOL(bHasVertexPositionOffsetConnected);
+	COMPARE_BOOL(bHasPixelDepthOffsetConnected);
+	COMPARE_BOOL(bMaterialMayModifyMeshPosition);
+
+	// --- Usage flags (bIsUsedWith*) ---
+	COMPARE_BOOL(bIsUsedWithStaticLighting);
+	COMPARE_BOOL(bIsUsedWithParticleSprites);
+	COMPARE_BOOL(bIsUsedWithMeshParticles);
+	COMPARE_BOOL(bIsUsedWithNiagaraSprites);
+	COMPARE_BOOL(bIsUsedWithNiagaraMeshParticles);
+	COMPARE_BOOL(bIsUsedWithNiagaraRibbons);
+	COMPARE_BOOL(bIsUsedWithLandscape);
+	COMPARE_BOOL(bIsUsedWithBeamTrails);
+	COMPARE_BOOL(bIsUsedWithSplineMeshes);
+	COMPARE_BOOL(bIsUsedWithSkeletalMesh);
+	COMPARE_BOOL(bIsUsedWithMorphTargets);
+	COMPARE_BOOL(bIsUsedWithAPEXCloth);
+	COMPARE_BOOL(bIsUsedWithGeometryCache);
+	COMPARE_BOOL(bIsUsedWithGeometryCollections);
+	COMPARE_BOOL(bIsUsedWithHairStrands);
+	COMPARE_BOOL(bIsUsedWithWater);
+	COMPARE_BOOL(bIsUsedWithInstancedStaticMeshes);
+	COMPARE_BOOL(bIsUsedWithLidarPointCloud);
+	COMPARE_BOOL(bIsUsedWithVirtualHeightfieldMesh);
+	COMPARE_BOOL(bIsUsedWithNeuralNetworks);
+	COMPARE_BOOL(bIsUsedWithNanite);
+	COMPARE_BOOL(bIsUsedWithVoxels);
+	COMPARE_BOOL(bIsUsedWithCurves);
+	COMPARE_BOOL(bIsUsedWithVolumetricCloud);
+	COMPARE_BOOL(bIsUsedWithHeterogeneousVolumes);
+
+	// --- Misc flags ---
+	COMPARE_BOOL(bIsTranslucencyWritingVelocity);
+	COMPARE_BOOL(bIsTranslucencyWritingCustomDepth);
+	COMPARE_BOOL(bIsDitheredLODTransition);
+	COMPARE_BOOL(bHasPerInstanceCustomData);
+	COMPARE_BOOL(bHasPerInstanceRandom);
+	COMPARE_BOOL(bHasVertexInterpolator);
+	COMPARE_BOOL(bHasRuntimeVirtualTextureOutput);
+	COMPARE_BOOL(bIsStencilTestEnabled);
+	COMPARE_BOOL(bIsTranslucencySurface);
+	COMPARE_BOOL(bShouldDisableDepthTest);
+	COMPARE_BOOL(bHasRenderTracePhysicalMaterialOutput);
+	COMPARE_BOOL(bIsMobileSeparateTranslucencyEnabled);
+	COMPARE_BOOL(bAlwaysEvaluateWorldPositionOffset);
+	COMPARE_BOOL(bDisablePreExposureScale);
+	COMPARE_BOOL(bAllowVariableRateShading);
+
+#undef COMPARE_BOOL
+#undef COMPARE_INT
+
+	if (DiffCount == 0)
+	{
+		// Make sure no additional properties have been added which have been missed here.
+		if (FMemory::Memcmp(&A, &B, sizeof(FMaterialShaderParametersBase)) == 0)
+		{
+			Result.Appendf(TEXT("FMaterialShaderParametersBase: %s and %s are identical."), LabelA, LabelB);
+		}
+		else
+		{
+			Result.Appendf(TEXT("FMaterialShaderParametersBase: %s and %s are different but properties are missing from DescribeShaderParameterDifferences ."), LabelA, LabelB);
+		}
+	}
+	else
+	{
+		Result.Appendf(TEXT("FMaterialShaderParametersBase: %d difference(s) between %s and %s."), DiffCount, LabelA, LabelB);
+	}
+
+	return FString(Result.ToView());
+}
 
 const TArray<TObjectPtr<UObject>>& FEditorMaterialResourceBase::GetMatDefaultTextures() const
 {

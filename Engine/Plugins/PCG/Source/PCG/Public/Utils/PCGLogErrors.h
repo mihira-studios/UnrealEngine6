@@ -158,4 +158,10 @@ namespace PCGLog
 	{
 		PCG_API void LogLandscapeCacheNotAvailableError(const FPCGContext* InContext = nullptr);
 	}
+
+	namespace Validation
+	{
+		PCG_API void LogInvalidRotationsReset(const FPCGContext* InContext = nullptr);
+		PCG_API void LogInvalidRotationsSkipped(const FPCGContext* InContext = nullptr);
+	}
 }

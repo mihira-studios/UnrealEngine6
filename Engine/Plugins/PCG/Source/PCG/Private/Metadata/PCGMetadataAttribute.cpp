@@ -1132,12 +1132,15 @@ void FPCGMetadataAttributeBase::FlattenAndCompress(const TArrayView<const PCGMet
 
 	// First gather all value keys associated with the entry keys to keep.
 	// If we compress data, we also store the unique value keys used (that is not default).
+	// We need to keep the number of values that are not the default value.
+	int32 NonDefaultValuesNum = 0;
 	for (const PCGMetadataEntryKey& EntryKey : InEntryKeysToKeep)
 	{
 		AllValueKeys.Add(GetValueKey(EntryKey));
-		if (bUseValueKeys)
+		if (AllValueKeys.Last() != PCGDefaultValueKey)
 		{
-			if (AllValueKeys.Last() != PCGDefaultValueKey)
+			NonDefaultValuesNum++;
+			if (bUseValueKeys)
 			{
 				AllUniqueValueKeys.AddUnique(AllValueKeys.Last());
 			}
@@ -1147,22 +1150,22 @@ void FPCGMetadataAttributeBase::FlattenAndCompress(const TArrayView<const PCGMet
 	// Then for each value key (or unique values keys), gather the value in a NewValues array
 	// and also keep a mapping between old value key and new value key.
 	// Only done if the old value key is not the default one.
-
 	TMap<PCGMetadataValueKey, PCGMetadataValueKey> ValueKeyMapping;
 	FScriptArray NewValues{};
 	FScriptArrayHelper NewValuesHelper{UnderlyingProperty->GetProperty(), &NewValues};
 
 	const TArray<PCGMetadataValueKey>& AllValueKeysRef = !bUseValueKeys ? AllValueKeys : AllUniqueValueKeys;
+	const int32 NumValuesToAllocate = !bUseValueKeys ? NonDefaultValuesNum : AllUniqueValueKeys.Num();
 	if (UnderlyingProperty->IsPlainOldData())
 	{
-		NewValuesHelper.AddUninitializedValues(AllValueKeysRef.Num());
+		NewValuesHelper.AddUninitializedValues(NumValuesToAllocate);
 	}
 	else
 	{
-		NewValuesHelper.AddValues(AllValueKeysRef.Num());
+		NewValuesHelper.AddValues(NumValuesToAllocate);
 	}
 
-	ValueKeyMapping.Reserve(AllValueKeysRef.Num());
+	ValueKeyMapping.Reserve(NumValuesToAllocate);
 
 	int32 Count = 0;
 	for (PCGMetadataValueKey ValueKey : AllValueKeysRef)

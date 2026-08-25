@@ -433,12 +433,12 @@ namespace uba
 
 	bool FileAccessor::OpenMemoryRead(u64 offset, bool errorOnFail)
 	{
-		if (!OpenFileSequentialRead(m_logger, m_fileName, m_fileHandle))
+		if (!OpenFileSequentialRead(m_logger, m_fileName, m_fileHandle, true, false, false))
 			return errorOnFail ? m_logger.Error(TC("Failed to open file %s for read (%s)"), m_fileName, LastErrorToText().data) : false;
 
 		FileBasicInformation info;
 		if (!GetFileBasicInformationByHandle(info))
-			return m_logger.Error(TC("GetFileInformationByHandle failed on %s"), m_fileName);
+			return errorOnFail ? m_logger.Error(TC("GetFileInformationByHandle failed on %s"), m_fileName) : false;
 
 		m_size = info.size;
 #if PLATFORM_WINDOWS
@@ -448,7 +448,7 @@ namespace uba
 			m_mappingHandle = FileMapping_CreateFromFile(m_logger, InvalidFileHandle, PAGE_READONLY, 1, m_fileName);
 
 		if (!m_mappingHandle.IsValid())
-			return m_logger.Error(TC("Failed to create mapping handle for %s with size %llu (%s)"), m_fileName, m_size, LastErrorToText().data);
+			return errorOnFail ? m_logger.Error(TC("Failed to create mapping handle for %s with size %llu (%s)"), m_fileName, m_size, LastErrorToText().data) : false;
 #else
 		m_mappingHandle.internal = ~0ull;
 		m_mappingHandle.shmFd = AsFileDescriptor(m_fileHandle);
@@ -457,7 +457,7 @@ namespace uba
 #endif
 		m_data = FileMapping_Map(m_logger, m_mappingHandle, FILE_MAP_READ, offset, m_size);
 		if (!m_data)
-			return m_logger.Error(TC("%s - MapViewOfFile failed (%s)"), m_fileName, LastErrorToText().data);
+			return errorOnFail ? m_logger.Error(TC("%s - MapViewOfFile failed (%s)"), m_fileName, LastErrorToText().data) : false;
 
 		return true;
 	}

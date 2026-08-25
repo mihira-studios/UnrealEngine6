@@ -109,7 +109,6 @@ namespace uba
 					if (++rec->doneCounter == rec->workCount)
 						rec->done.Set();
 				}
-				return 0;
 			};
 
 			u32 workerCount = 0;
@@ -1380,6 +1379,31 @@ namespace uba
 
 	////////////////////////////////////////////////////////////////////////////////////////////////////
 
+	static OO_SINTa DecompressBlock(const u8* src, u32 srcLen, u8* dst, u32 dstLen, bool& outCrashed)
+	{
+#if PLATFORM_WINDOWS && UBA_DEBUG
+		g_expectingAccessViolation = true;
+		__try
+		{
+#endif
+			void* decoderMem = nullptr;
+			u64 decoderMemSize = 0;
+			OO_SINTa res = OodleLZ_Decompress(src, (OO_SINTa)srcLen, dst, (OO_SINTa)dstLen, OodleLZ_FuzzSafe_Yes, OodleLZ_CheckCRC_No, OodleLZ_Verbosity_None, NULL, 0, NULL, NULL, decoderMem, decoderMemSize);
+#if PLATFORM_WINDOWS && UBA_DEBUG
+			g_expectingAccessViolation = false;
+			return res;
+		}
+		__except(EXCEPTION_EXECUTE_HANDLER)
+		{
+			g_expectingAccessViolation = false;
+			outCrashed = true;
+			return 0;
+		}
+#else
+			return res;
+#endif
+	}
+
 	bool DecompressWriter::DecompressMemoryToMemory(const u8* compressedData, u64 compressedSize, u8* writeData, u64 decompressedSize, const tchar* readHint, const tchar* writeHint)
 	{
 		UBA_ASSERTF(compressedData, TC("DecompressMemoryToMemory got readmem nullptr (%s)"), readHint);
@@ -1392,7 +1416,8 @@ namespace uba
 			struct WorkRec
 			{
 				Logger* logger;
-				const tchar* hint;
+				const tchar* readHint;
+				const tchar* writeHint;
 				Atomic<u64> refCount = 2;
 				const u8* readPos = nullptr;
 				u8* writePos = nullptr;
@@ -1407,7 +1432,8 @@ namespace uba
 
 			WorkRec* rec = new WorkRec();
 			rec->logger = &m_logger;
-			rec->hint = readHint;
+			rec->readHint = readHint;
+			rec->writeHint = writeHint;
 			rec->readPos = compressedData;
 			rec->writePos = writeData;
 			rec->decompressedSize = decompressedSize;
@@ -1439,7 +1465,7 @@ namespace uba
 						{
 							bool f = false;
 							if (rec->error.compare_exchange_strong(f, true))
-								rec->logger->Warning(TC("Decompressed block size %u is invalid. Decompressed file is %u (%s)"), decompressedBlockSize, rec->decompressedSize, rec->hint);
+								rec->logger->Warning(TC("Decompressed block size %u is invalid. Decompressed file is %u (%s -> %s)"), decompressedBlockSize, rec->decompressedSize, rec->readHint, rec->writeHint);
 							if (!--rec->refCount)
 								delete rec;
 							rec->done.Set();
@@ -1452,14 +1478,18 @@ namespace uba
 						rec->writePos += decompressedBlockSize;
 						lock.Leave();
 
-						void* decoderMem = nullptr;
-						u64 decoderMemSize = 0;
-						OO_SINTa decompLen = OodleLZ_Decompress(readPos, (OO_SINTa)compressedBlockSize, writePos, (OO_SINTa)decompressedBlockSize, OodleLZ_FuzzSafe_Yes, OodleLZ_CheckCRC_No, OodleLZ_Verbosity_None, NULL, 0, NULL, NULL, decoderMem, decoderMemSize);
+						bool crashed = false;
+						OO_SINTa decompLen = DecompressBlock(readPos, compressedBlockSize, writePos, decompressedBlockSize, crashed);
 						if (decompLen != decompressedBlockSize)
 						{
 							bool f = false;
 							if (rec->error.compare_exchange_strong(f, true))
-								rec->logger->Warning(TC("Expecting to be able to decompress %u bytes to %u bytes but got %llu (%s)"), compressedBlockSize, decompressedBlockSize, decompLen, rec->hint);
+							{
+								if (crashed)
+									rec->logger->Warning(TC("Access violation decompressing %u bytes to %u bytes (corrupt compressed block) (%s -> %s)"), compressedBlockSize, decompressedBlockSize, rec->readHint, rec->writeHint);
+								else
+									rec->logger->Warning(TC("Expecting to be able to decompress %u bytes to %u bytes but got %llu (%s -> %s)"), compressedBlockSize, decompressedBlockSize, decompLen, rec->readHint, rec->writeHint);
+							}
 							if (!--rec->refCount)
 								delete rec;
 							rec->done.Set();
@@ -1506,10 +1536,11 @@ namespace uba
 					return m_logger.Warning(TC("Decompressed block size %u is invalid. Decompressed file is %u (%s -> %s)"), decompressedBlockSize, decompressedSize, readHint, writeHint);
 				readPos += sizeof(u32) * 2;
 
-				void* decoderMem = nullptr;
-				u64 decoderMemSize = 0;
 				TimerScope ts(stats.decompressToMem);
-				OO_SINTa decompLen = OodleLZ_Decompress(readPos, (OO_SINTa)compressedBlockSize, writePos, (OO_SINTa)decompressedBlockSize, OodleLZ_FuzzSafe_Yes, OodleLZ_CheckCRC_No, OodleLZ_Verbosity_None, NULL, 0, NULL, NULL, decoderMem, decoderMemSize);
+				bool crashed = false;
+				OO_SINTa decompLen = DecompressBlock(readPos, compressedBlockSize, writePos, decompressedBlockSize, crashed);
+				if (crashed)
+					return m_logger.Warning(TC("Access violation decompressing %u to %u bytes at pos %llu (corrupt compressed block). File compressed size: %llu Decompressed size: %llu (%s -> %s)"), compressedBlockSize, decompressedBlockSize, decompressedSize - left, compressedSize, decompressedSize, readHint, writeHint);
 				if (decompLen != decompressedBlockSize)
 					return m_logger.Warning(TC("Expecting to be able to decompress %u to %u bytes at pos %llu but got %llu. File compressed size: %llu Decompressed size: %llu (%s -> %s)"), compressedBlockSize, decompressedBlockSize, decompressedSize - left, decompLen, compressedSize, decompressedSize, readHint, writeHint);
 				writePos += decompressedBlockSize;
@@ -1626,33 +1657,51 @@ namespace uba
 			u8* readBuffer = slot;
 			u8* writePos = dest;
 			u64 left = decompressedSize;
+			bool sizeRead = false;
+			u32 sizes[2];
+
 			while (left)
 			{
-				u32 sizes[2];
-				if (!ReadFile(m_logger, fileName, fileHandle, sizes, sizeof(u32) * 2))
+				if (!sizeRead)
 				{
-					u64 compressedSize;
-					if (!uba::GetFileSizeEx(compressedSize, fileHandle))
-						return m_logger.Error(TC("GetFileSize failed for %s (%s)"), fileName, LastErrorToText().data);
-					if (bytesRead + 8 > compressedSize)
-						return m_logger.Error(TC("File %s corrupt. Tried to read 8 bytes. File is smaller than expected (Read: %llu, Size: %llu)"), fileName, bytesRead, compressedSize);
-					return false;
+					if (!ReadFile(m_logger, fileName, fileHandle, sizes, sizeof(u32) * 2))
+					{
+						u64 compressedSize;
+						if (!uba::GetFileSizeEx(compressedSize, fileHandle))
+							return m_logger.Error(TC("GetFileSize failed for %s (%s)"), fileName, LastErrorToText().data);
+						if (bytesRead + 8 > compressedSize)
+							return m_logger.Error(TC("File %s corrupt. Tried to read 8 bytes. File is smaller than expected (Read: %llu, Size: %llu)"), fileName, bytesRead, compressedSize);
+						return false;
+					}
+					bytesRead += 8;
 				}
+
 				u32 compressedBlockSize = sizes[0];
 				u32 decompressedBlockSize = sizes[1];
 
-				bytesRead += 8;
+				u32 toRead = compressedBlockSize;
 
-				if (!ReadFile(m_logger, fileName, fileHandle, readBuffer, compressedBlockSize))
+				sizeRead = false;
+
+				if (left > decompressedBlockSize && toRead < BufferSlotHalfSize - sizeof(u32) * 2)
+				{
+					toRead += sizeof(u32) * 2;
+					sizeRead = true;
+				}
+
+				if (!ReadFile(m_logger, fileName, fileHandle, readBuffer, toRead))
 				{
 					u64 compressedSize;
 					if (!uba::GetFileSizeEx(compressedSize, fileHandle))
 						return m_logger.Error(TC("GetFileSize failed for %s (%s)"), fileName, LastErrorToText().data);
-					if (bytesRead + compressedBlockSize > compressedSize)
-						return m_logger.Error(TC("File %s corrupt. Compressed block size (%u) is larger than what is left of file (%llu)"), fileName, compressedBlockSize, compressedSize - bytesRead);
+					if (bytesRead + toRead > compressedSize)
+						return m_logger.Error(TC("File %s corrupt. Compressed block size (%u) is larger than what is left of file (%llu)"), fileName, toRead, compressedSize - bytesRead);
 					return false;
 				}
-				bytesRead += compressedBlockSize;
+				bytesRead += toRead;
+
+				if (sizeRead)
+					memcpy(sizes, readBuffer + compressedBlockSize, sizeof(u32) * 2);
 
 				TimerScope ts(stats.decompressToMem);
 				OO_SINTa decompLen = OodleLZ_Decompress(readBuffer, (OO_SINTa)compressedBlockSize, writePos, (OO_SINTa)decompressedBlockSize, OodleLZ_FuzzSafe_Yes, OodleLZ_CheckCRC_No, OodleLZ_Verbosity_None, NULL, 0, NULL, NULL, decoderMem, decoderMemSize);

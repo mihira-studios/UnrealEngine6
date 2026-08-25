@@ -5,10 +5,19 @@
 #include "ColorManagement/ColorSpace.h"
 #include "ColorManagement/TransferFunctions.h"
 #include "MediaShaders.h"
+#include "Misc/Crc.h"
+#include "PixelFormat.h"
 #include "PostProcess/DrawRectangle.h"
 #include "ProfilingDebugging/RealtimeGPUProfiler.h"
+#include "RHIDefinitions.h"
+#include "RHIResources.h"
+#include "SampleConverter/SparseOutputMip/TmvSparseOutputBackend.h"
+#include "SampleConverter/SparseOutputMip/TmvSparseOutputManager.h"
+#include "SampleConverter/TmvMediaTileResidency.h"
 #include "ScreenPass.h"
+#include "TmvMediaFrameInfo.h"
 #include "TmvMediaLog.h"
+#include "TmvMediaTuningCVars.h"
 #include "TmvStructuredBufferSwizzlingShader.h"
 #include "TmvTextureBufferSwizzlingShader.h"
 #include "Utils/TmvMediaFrameUtils.h"
@@ -17,11 +26,103 @@ DECLARE_GPU_STAT_NAMED(TmvMediaConverter, TEXT("TmvMediaConverter"));
 DECLARE_GPU_STAT_NAMED(TmvMediaConverter_MipRender, TEXT("TmvMediaConverter.MipRender"));
 DECLARE_GPU_STAT_NAMED(TmvMediaConverter_MipUpscale, TEXT("TmvMediaConverter.MipRender.MipUpscale"));
 
+// PIMPL definition for the converter's tile-descriptor GPU cache. Keeps
+// FBufferRHIRef / FShaderResourceViewRHIRef out of the converter's public-ish
+// header (now Internal) and any future consumer of that header.
+struct FTmvMediaTextureSampleConverter::FTileDescGpuCache
+{
+	struct FEntry
+	{
+		FBufferRHIRef Buffer;
+		FShaderResourceViewRHIRef SRV;
+		uint32 DescriptorsHash = 0;     // FCrc::MemCrc32 over the last-uploaded FTmvMediaShaderTileDesc array
+		int32 Capacity = 0;             // number of FTmvMediaShaderTileDesc the buffer can hold
+	};
+	TMap<int32, FEntry> ByMip;
+};
+
 static bool bTmvConverterTintMipmaps = false;
 static FAutoConsoleVariableRef CVarTmvConverterTintMipmaps(
 	TEXT("TmvConverter.TintMipmaps"),
 	bTmvConverterTintMipmaps,
 	TEXT("The TMV sample converter will tint the mipmaps for visualizing (0-Red, 1-Green, 2-blue, 3-Yellow, 4+Pink).\n"),
+	ECVF_RenderThreadSafe);
+
+// Render gate: skip rendering a mip whose decode/upload for the frame being
+// converted hasn't landed in the shader-access buffer yet, keeping the previous
+// frame's output for that region instead of sampling not-yet-uploaded (green)
+// memory. Closes the ordering race between the decode worker's CopyTileRegions
+// and the converter's Convert. Default on; set 0 to render unconditionally
+// (legacy behavior) for A/B comparison.
+static int32 GTmvConverterSkipMipUntilUploaded = 1;
+static FAutoConsoleVariableRef CVarTmvConverterSkipMipUntilUploaded(
+	TEXT("r.TmvMedia.SkipMipUntilUploaded"),
+	GTmvConverterSkipMipUntilUploaded,
+	TEXT("If 1 (default), the TMV sample converter skips rendering a mip whose upload ")
+	TEXT("for the current frame hasn't been recorded yet (keeping last frame's output ")
+	TEXT("for the region) instead of sampling un-uploaded GPU memory and showing a green ")
+	TEXT("frame. Set 0 to render unconditionally (pre-fix behavior)."),
+	ECVF_RenderThreadSafe);
+
+// Coarse-current fallback. The output RT is never cleared, so any region a mip
+// doesn't redraw this frame keeps the PREVIOUS frame's pixels - under motion that
+// shows as a stale ghost/seam (a gated mip frozen for several frames, or a mip
+// only partially decoded this frame). When enabled, before drawing a mip's own
+// (possibly partial) tiles the converter fills that output mip from the NEAREST
+// coarser mip that is ready this frame, upscaled full-region, so the whole region
+// is current; the mip's sharp tiles then overlay where decoded. Nearest (not
+// coarsest) keeps it as sharp as possible.
+static int32 GTmvConverterCoarseCurrentFallback = 2;
+static FAutoConsoleVariableRef CVarTmvConverterCoarseCurrentFallback(
+	TEXT("r.TmvMedia.CoarseCurrentFallback"),
+	GTmvConverterCoarseCurrentFallback,
+	TEXT("Fill a mip's region from the nearest COARSER mip that is ready this frame ")
+	TEXT("(upscaled) so the never-cleared output RT never shows a previous frame where ")
+	TEXT("the current frame didn't redraw (stale ghost/seam). 0=off; ")
+	TEXT("1=only mips whose upload is still pending this frame (cheap; fixes gated-mip ")
+	TEXT("stale); 2 (default)=also mips that are under-decoded this frame (decoded coverage ")
+	TEXT("below r.TmvMedia.CoarseFallbackCoverageThreshold of their intended region) - fixes ")
+	TEXT("partial-decode seams while leaving fully-decoded frames untouched."),
+	ECVF_RenderThreadSafe);
+
+// Coverage threshold (percent) below which a mip counts as under-decoded for the
+// mode-2 coarse-current fallback. A mip whose decoded area is at least this % of
+// its intended (full-visible) area is treated as complete and pays nothing; below
+// it, the gap is filled from a coarser ready mip. Lower = fewer fallback draws
+// (cheaper, but tolerates more stale); higher = more aggressive refresh.
+static int32 GTmvConverterCoarseFallbackCoverageThreshold = 95;
+static FAutoConsoleVariableRef CVarTmvConverterCoarseFallbackCoverageThreshold(
+	TEXT("r.TmvMedia.CoarseFallbackCoverageThreshold"),
+	GTmvConverterCoarseFallbackCoverageThreshold,
+	TEXT("Percent of a mip's intended region that must be decoded this frame for it to ")
+	TEXT("count as complete (no coarse-current fallback). Used only by ")
+	TEXT("r.TmvMedia.CoarseCurrentFallback=2. Default 95."),
+	ECVF_RenderThreadSafe);
+
+// Adjacent-mip prefill. Hardware texture filtering (trilinear/aniso) can sample a
+// mip just OUTSIDE the set the decoder was asked for this frame - when the
+// per-pixel LOD lands between mip levels, or the camera moves so the sampled mip
+// shifts to a neighbor before that mip's decode/upload has landed. Those neighbor
+// mips are not in ConverterParams.Viewports, so r.TmvMedia.CoarseCurrentFallback
+// (which only fills the requested set) never populates them and they read
+// stale/garbage. When enabled, after rendering the visible set the converter
+// dilates the populated range by one mip on each side: the finer neighbor
+// (minVisible-1) upscaled from the finest ready visible mip, and the coarser
+// neighbor (maxVisible+1) downscaled from the coarsest ready visible mip, over the
+// visible footprint only - so filtering into an adjacent not-yet-ready mip during
+// a transition reads coherent (blurry-but-current) data instead of glitching.
+// Costs an extra bounded draw per side (the finer side is the larger); on by
+// default. Complements CoarseCurrentFallback (which covers the in-set case).
+static int32 GTmvConverterPrefillAdjacentMips = 1;
+static FAutoConsoleVariableRef CVarTmvConverterPrefillAdjacentMips(
+	TEXT("r.TmvMedia.PrefillAdjacentMips"),
+	GTmvConverterPrefillAdjacentMips,
+	TEXT("If 1 (default), after rendering the visible mips the TMV converter also fills ")
+	TEXT("the mip immediately finer than the finest visible (upscaled) and the mip ")
+	TEXT("immediately coarser than the coarsest visible (downscaled), over the visible ")
+	TEXT("footprint, so hardware filtering into an adjacent not-yet-ready mip during a ")
+	TEXT("transition shows coherent data instead of a glitch. 0=off. Complements ")
+	TEXT("r.TmvMedia.CoarseCurrentFallback."),
 	ECVF_RenderThreadSafe);
 
 namespace UE::TmvMedia::Converter
@@ -316,7 +417,8 @@ namespace UE::TmvMedia::Converter
 		, const FTmvMediaFrameMipBufferHandle& BufferData
 		, const FIntPoint& SampleSize
 		, const FIntPoint& TextureSize
-		, const TArray<FIntRect>& MipViewports)
+		, const TArray<FIntRect>& MipViewports
+		, FTmvMediaTextureSampleConverter::FTileDescGpuCache& TileDescGpuCache)
 	{
 		RHI_BREADCRUMB_EVENT_STAT(RHICmdList, TmvMediaConverter_MipRender, "TmvMediaConverter.MipRender");
 
@@ -398,19 +500,48 @@ namespace UE::TmvMedia::Converter
 		{
 			TRACE_CPUPROFILER_EVENT_SCOPE_STR("TmvMediaConverter.TileDesc");
 
-			// This buffer is allocated on already allocated block, therefore the risk of fragmentation is mitigated.
-			const FRHIBufferCreateDesc CreateDesc =
-				FRHIBufferCreateDesc::CreateStructured<FTmvMediaShaderTileDesc>(TEXT("TmvMediaConverter_TileDesc"), ConverterParams.TileInfoPerMipLevel[SampleMipLevel].Num())
-				.AddUsage(EBufferUsageFlags::ShaderResource | EBufferUsageFlags::Dynamic | EBufferUsageFlags::FastVRAM)
-				.SetInitActionInitializer()
-				.DetermineInitialState();
+			// Cache the structured buffer + SRV per mip level. The tile-descriptor set on a given
+			// mip rarely changes frame to frame (only when the visible tile set shifts), so without
+			// caching we re-create N tiny FRHIBuffer+SRV pairs every frame, fill the RHI deferred-
+			// delete queue during mip transitions, and trigger FlushPendingDeleteRHIResources_
+			// NonRealtime stalls on the render thread.
+			const TArray<FTmvMediaShaderTileDesc>& Descs = ConverterParams.TileInfoPerMipLevel[SampleMipLevel];
+			const int32 DescsNum = Descs.Num();
+			const SIZE_T DescsBytes = static_cast<SIZE_T>(DescsNum) * sizeof(FTmvMediaShaderTileDesc);
+			const uint32 DescsHash = FCrc::MemCrc32(Descs.GetData(), DescsBytes);
 
-			TRHIBufferInitializer<FTmvMediaShaderTileDesc> Initializer = RHICmdList.CreateBufferInitializer(CreateDesc);
-			Initializer.WriteArray(MakeConstArrayView(ConverterParams.TileInfoPerMipLevel[SampleMipLevel]));
+			FTmvMediaTextureSampleConverter::FTileDescGpuCache::FEntry& Cache = TileDescGpuCache.ByMip.FindOrAdd(SampleMipLevel);
 
-			FBufferRHIRef BufferRef = Initializer.Finalize();
+			if (!Cache.Buffer.IsValid() || Cache.Capacity < DescsNum)
+			{
+				// First touch of this mip level, or the tile count grew past capacity: allocate.
+				// This is the only path that hits the RHI buffer allocator; it should only fire
+				// on initial decode and on rare growth events, not every frame.
+				const FRHIBufferCreateDesc CreateDesc =
+					FRHIBufferCreateDesc::CreateStructured<FTmvMediaShaderTileDesc>(TEXT("TmvMediaConverter_TileDesc"), DescsNum)
+					.AddUsage(EBufferUsageFlags::ShaderResource | EBufferUsageFlags::Dynamic | EBufferUsageFlags::FastVRAM)
+					.SetInitActionInitializer()
+					.DetermineInitialState();
 
-			Parameters.TileMappingBuffer = RHICmdList.CreateShaderResourceView(BufferRef, FRHIViewDesc::CreateBufferSRV().SetTypeFromBuffer(BufferRef));
+				TRHIBufferInitializer<FTmvMediaShaderTileDesc> Initializer = RHICmdList.CreateBufferInitializer(CreateDesc);
+				Initializer.WriteArray(MakeConstArrayView(Descs));
+
+				Cache.Buffer = Initializer.Finalize();
+				Cache.SRV = RHICmdList.CreateShaderResourceView(Cache.Buffer, FRHIViewDesc::CreateBufferSRV().SetTypeFromBuffer(Cache.Buffer));
+				Cache.Capacity = DescsNum;
+				Cache.DescriptorsHash = DescsHash;
+			}
+			else if (Cache.DescriptorsHash != DescsHash)
+			{
+				// Buffer fits but contents changed: re-upload in place. No new RHI allocation,
+				// no SRV recreation, nothing enters the deferred-delete queue.
+				void* Mapped = RHICmdList.LockBuffer(Cache.Buffer, 0, DescsBytes, RLM_WriteOnly);
+				FMemory::Memcpy(Mapped, Descs.GetData(), DescsBytes);
+				RHICmdList.UnlockBuffer(Cache.Buffer);
+				Cache.DescriptorsHash = DescsHash;
+			}
+
+			Parameters.TileMappingBuffer = Cache.SRV;
 		}
 
 		Parameters.UnswizzledBuffer = BufferData->GetShaderResourceView(0);
@@ -444,7 +575,8 @@ namespace UE::TmvMedia::Converter
 		, const FTmvMediaFrameMipBufferHandle& BufferData
 		, const FIntPoint& SampleSize
 		, const FIntPoint& TextureSize
-		, const TArray<FIntRect>& MipViewports)
+		, const TArray<FIntRect>& MipViewports
+		, FTmvMediaTextureSampleConverter::FTileDescGpuCache& TileDescGpuCache)
 	{
 		if (!RenderTargetTextureRHI.IsValid() || !BufferData.IsValid())
 		{
@@ -453,10 +585,10 @@ namespace UE::TmvMedia::Converter
 
 		// Using the same transition pattern as ConvertTextureToOutput.
 		RHICmdList.Transition(FRHITransitionInfo(RenderTargetTextureRHI, ERHIAccess::Unknown, ERHIAccess::RTV));
-		
+
 		if (BufferData->IsStructuredBuffer())
 		{
-			RenderMip_StructuredBuffer(RHICmdList, RenderTargetTextureRHI, ConverterParams, SampleMipLevel, TextureMipLevel, BufferData, SampleSize, TextureSize, MipViewports);
+			RenderMip_StructuredBuffer(RHICmdList, RenderTargetTextureRHI, ConverterParams, SampleMipLevel, TextureMipLevel, BufferData, SampleSize, TextureSize, MipViewports, TileDescGpuCache);
 		}
 		else
 		{
@@ -467,7 +599,7 @@ namespace UE::TmvMedia::Converter
 	}
 
 
-	bool RenderThreadSwizzler(FRHICommandListImmediate& RHICmdList, FTextureRHIRef RenderTargetTextureRHI, TMap<int32, FTmvMediaFrameMipBufferHandle>& MipBuffers, const FTmvMediaTextureSampleConverterParameters ConverterParams)
+	bool RenderThreadSwizzler(FRHICommandListImmediate& RHICmdList, FTextureRHIRef RenderTargetTextureRHI, TMap<int32, FTmvMediaFrameMipBufferHandle>& MipBuffers, const FTmvMediaTextureSampleConverterParameters& ConverterParams, FTmvMediaTextureSampleConverter::FTileDescGpuCache& TileDescGpuCache, int32 ResidentFloor)
 	{
 		RHI_BREADCRUMB_EVENT_STAT_F(RHICmdList, TmvMediaConverter, "TmvMediaConverter.Convert", "TmvMediaConverter.Convert %d", ConverterParams.FrameId);
 		int32 MipToUpscale = ConverterParams.UpscaleMip;
@@ -477,7 +609,30 @@ namespace UE::TmvMedia::Converter
 		{
 			for (int32 MipLevel = 0; MipLevel <= MipToUpscale; MipLevel++)
 			{
+				// Defense-in-depth: never write to a mip the sparse-output manager
+				// hasn't backed with physical memory. Under normal operation the
+				// manager commits everything in [TargetFloor, MaxSparse] before
+				// this swizzler runs, but if a commit failed (budget exhaustion)
+				// we'd otherwise write to unmapped tiles and trigger undefined
+				// behavior. The cost of skipping is a temporarily missing fine
+				// mip; the UpscaleMip path already covers reading it back via a
+				// coarser source.
+				if (MipLevel < ResidentFloor)
+				{
+					continue;
+				}
+
 				FTmvMediaFrameMipBufferHandle BufferDataToUpscale = MipBuffers[MipToUpscale];
+				// Render gate: don't upscale from a source mip whose upload for this
+				// frame hasn't landed yet - keep last frame's output instead of
+				// blowing up not-yet-uploaded (green) memory across the lower mips.
+				if (GTmvConverterSkipMipUntilUploaded != 0
+					&& BufferDataToUpscale.IsValid()
+					&& BufferDataToUpscale->IsUploadPending())
+				{
+					continue;
+				}
+
 				if (BufferDataToUpscale.IsValid())
 				{
 					RHI_BREADCRUMB_EVENT_STAT(RHICmdList, TmvMediaConverter_MipUpscale, "TmvMediaConverter.MipRender.MipUpscale");
@@ -486,7 +641,7 @@ namespace UE::TmvMedia::Converter
 					const int MipLevelDiv = 1 << MipLevel;
 					const FIntPoint Dim = ConverterParams.FullResolution / MipLevelDiv;
 					FakeViewport.Add(FIntRect(FIntPoint(0, 0), Dim));
-					RenderMip(RHICmdList, RenderTargetTextureRHI, ConverterParams, MipToUpscale, MipLevel, BufferDataToUpscale, (ConverterParams.FullResolution / (1 << MipToUpscale)), Dim, FakeViewport);
+					RenderMip(RHICmdList, RenderTargetTextureRHI, ConverterParams, MipToUpscale, MipLevel, BufferDataToUpscale, (ConverterParams.FullResolution / (1 << MipToUpscale)), Dim, FakeViewport, TileDescGpuCache);
 				}
 			}
 		}
@@ -498,9 +653,15 @@ namespace UE::TmvMedia::Converter
 		for (const TPair<int32, TArray<FIntRect>>& MipLevelViewports : ConverterParams.Viewports)
 		{
 			int32 MipLevel = MipLevelViewports.Key;
-			
+
 			// Sanity check.
 			if (!MipBuffers.Contains(MipLevel))
+			{
+				continue;
+			}
+
+			// Same defense-in-depth clamp as the upscale loop above.
+			if (MipLevel < ResidentFloor)
 			{
 				continue;
 			}
@@ -516,7 +677,185 @@ namespace UE::TmvMedia::Converter
 				{
 					continue;
 				}
-				RenderMip(RHICmdList, RenderTargetTextureRHI, ConverterParams, MipLevel, MipLevel, BufferData, Dim, Dim, MipLevelViewports.Value);
+
+				const bool bMipPending = GTmvConverterSkipMipUntilUploaded != 0
+					&& BufferData->IsUploadPending();
+
+				// Coarse-current fallback (r.TmvMedia.CoarseCurrentFallback).
+				//   mode 1 -> fill gated mips only.
+				//   mode 2 -> also fill UNDER-DECODED mips: those whose decoded area
+				//             (Viewports) is below CoverageThreshold% of their intended
+				//             area (FullVisibleViewports). Fully-decoded mips skip the
+				//             fallback entirely, so good frames pay nothing.
+				bool bUnderDecoded = false;
+				if (GTmvConverterCoarseCurrentFallback >= 2 && !bMipPending)
+				{
+					const TArray<FIntRect>* IntendedVp = ConverterParams.FullVisibleViewports.Find(MipLevel);
+					if (IntendedVp)
+					{
+						int64 IntendedArea = 0;
+						for (const FIntRect& R : *IntendedVp)
+						{
+							IntendedArea += static_cast<int64>(FMath::Max(0, R.Width())) * FMath::Max(0, R.Height());
+						}
+						int64 DecodedArea = 0;
+						for (const FIntRect& R : MipLevelViewports.Value)
+						{
+							DecodedArea += static_cast<int64>(FMath::Max(0, R.Width())) * FMath::Max(0, R.Height());
+						}
+						bUnderDecoded = IntendedArea > 0
+							&& DecodedArea * 100 < IntendedArea * static_cast<int64>(GTmvConverterCoarseFallbackCoverageThreshold);
+					}
+				}
+
+				const bool bWantCoarseBase =
+					(GTmvConverterCoarseCurrentFallback == 1 && bMipPending)
+					|| (GTmvConverterCoarseCurrentFallback >= 2 && (bMipPending || bUnderDecoded));
+
+				int32 NearestReadyCoarser = INDEX_NONE;
+				if (bWantCoarseBase || bMipPending)
+				{
+					for (const TPair<int32, FTmvMediaFrameMipBufferHandle>& Pair : MipBuffers)
+					{
+						if (Pair.Key > MipLevel
+							&& Pair.Value.IsValid() && Pair.Value->IsValidForRendering()
+							&& !(GTmvConverterSkipMipUntilUploaded != 0 && Pair.Value->IsUploadPending())
+							&& (NearestReadyCoarser == INDEX_NONE || Pair.Key < NearestReadyCoarser))
+						{
+							NearestReadyCoarser = Pair.Key;
+						}
+					}
+				}
+
+				// Fill mip M's intended region with the nearest coarser ready mip,
+				// upscaled, BEFORE mip M's own (possibly partial) tiles overlay it. We
+				// draw over the intended region (not the whole output mip) so the cost
+				// scales with the mip's actual footprint, and only when the mip is
+				// gated or under-decoded - so a fully decoded frame draws no base.
+				if (bWantCoarseBase && NearestReadyCoarser != INDEX_NONE)
+				{
+					const TArray<FIntRect>* IntendedVp = ConverterParams.FullVisibleViewports.Find(MipLevel);
+					TArray<FIntRect> FallbackViewport;
+					if (IntendedVp && IntendedVp->Num() > 0)
+					{
+						FallbackViewport = *IntendedVp;
+					}
+					else
+					{
+						FallbackViewport.Add(FIntRect(FIntPoint(0, 0), Dim));
+					}
+					RenderMip(RHICmdList, RenderTargetTextureRHI, ConverterParams,
+						NearestReadyCoarser, MipLevel, MipBuffers[NearestReadyCoarser],
+						(ConverterParams.FullResolution / (1 << NearestReadyCoarser)).ComponentMax(FIntPoint(1, 1)),
+						Dim, FallbackViewport, TileDescGpuCache);
+				}
+
+				// Render gate: if this frame's upload for this mip hasn't been
+				// recorded on the render thread yet, sampling the buffer now would
+				// read not-yet-uploaded (green) memory. Skip the sharp draw; the
+				// coarse-current base above (when enabled) keeps the region current,
+				// otherwise the never-cleared RT keeps last frame's output.
+				if (bMipPending)
+				{
+					continue;
+				}
+
+				RenderMip(RHICmdList, RenderTargetTextureRHI, ConverterParams, MipLevel, MipLevel, BufferData, Dim, Dim, MipLevelViewports.Value, TileDescGpuCache);
+			}
+		}
+
+		// Adjacent-mip prefill (r.TmvMedia.PrefillAdjacentMips): dilate the populated
+		// mip range by one on each side so hardware filtering into a neighbor mip
+		// during a visibility/LOD transition reads coherent data instead of a stale or
+		// not-yet-decoded mip. The finer neighbor is upscaled from the finest ready
+		// visible mip; the coarser neighbor downscaled from the coarsest ready visible
+		// mip; both over the visible footprint scaled to the target resolution.
+		if (GTmvConverterPrefillAdjacentMips != 0 && ConverterParams.Viewports.Num() > 0)
+		{
+			// A visible mip is usable as a prefill source only once its own upload has
+			// landed (same gate the sharp draw uses), else we'd propagate green memory.
+			auto IsReadySource = [&MipBuffers](int32 InMipLevel) -> bool
+			{
+				const FTmvMediaFrameMipBufferHandle* Buf = MipBuffers.Find(InMipLevel);
+				return Buf && Buf->IsValid() && (*Buf)->IsValidForRendering()
+					&& !(GTmvConverterSkipMipUntilUploaded != 0 && (*Buf)->IsUploadPending());
+			};
+
+			// Dest footprint for a prefill: the source mip's intended visible region
+			// scaled to the target resolution (bounded to the on-screen plate area).
+			// Falls back to the full target mip if the source footprint is unknown.
+			auto BuildFootprint = [&ConverterParams](int32 InSourceMip, int32 InTargetMip, const FIntPoint& InTargetDim) -> TArray<FIntRect>
+			{
+				TArray<FIntRect> Out;
+				if (const TArray<FIntRect>* SrcVp = ConverterParams.FullVisibleViewports.Find(InSourceMip))
+				{
+					const int32 Shift = InSourceMip - InTargetMip; // >0 finer target (upscale), <0 coarser (downscale)
+					Out.Reserve(SrcVp->Num());
+					for (const FIntRect& R : *SrcVp)
+					{
+						FIntRect S = R;
+						if (Shift > 0)
+						{
+							S.Min.X <<= Shift; S.Min.Y <<= Shift;
+							S.Max.X <<= Shift; S.Max.Y <<= Shift;
+						}
+						else if (Shift < 0)
+						{
+							const int32 Down = -Shift;
+							S.Min.X >>= Down; S.Min.Y >>= Down;
+							S.Max.X >>= Down; S.Max.Y >>= Down;
+						}
+						S.Min = S.Min.ComponentMax(FIntPoint(0, 0));
+						S.Max = S.Max.ComponentMin(InTargetDim);
+						if (S.Max.X > S.Min.X && S.Max.Y > S.Min.Y)
+						{
+							Out.Add(S);
+						}
+					}
+				}
+				if (Out.Num() == 0)
+				{
+					Out.Add(FIntRect(FIntPoint(0, 0), InTargetDim));
+				}
+				return Out;
+			};
+
+			// Viewports is a TSortedMap (ascending): first key is the finest visible
+			// mip, last key the coarsest.
+			const int32 MinVisible = ConverterParams.Viewports.CreateConstIterator().Key();
+			int32 MaxVisible = MinVisible;
+			for (const TPair<int32, TArray<FIntRect>>& Vp : ConverterParams.Viewports)
+			{
+				MaxVisible = Vp.Key;
+			}
+
+			// The output texture's mip chain can be shorter than the full resolution
+			// implies, so a neighbor target must be clamped to the texture's actual
+			// mip count - otherwise RenderMip binds a non-existent mip subresource
+			// (null RTV) and FD3D12CommandContext::SetRenderTargets ensures.
+			const int32 OutputNumMips = RenderTargetTextureRHI.IsValid() ? RenderTargetTextureRHI->GetDesc().NumMips : 0;
+
+			// Finer neighbor: upscale from the finest visible mip into MinVisible-1.
+			// Skip if below the sparse resident floor (its tiles aren't backed) or if
+			// the existing UpscaleMip path already filled it.
+			const int32 FinerTarget = MinVisible - 1;
+			if (FinerTarget >= 0 && FinerTarget >= ResidentFloor && FinerTarget > MipToUpscale && IsReadySource(MinVisible))
+			{
+				const FIntPoint SourceDim = (ConverterParams.FullResolution / (1 << MinVisible)).ComponentMax(FIntPoint(1, 1));
+				const FIntPoint TargetDim = (ConverterParams.FullResolution / (1 << FinerTarget)).ComponentMax(FIntPoint(1, 1));
+				RenderMip(RHICmdList, RenderTargetTextureRHI, ConverterParams, MinVisible, FinerTarget,
+					MipBuffers[MinVisible], SourceDim, TargetDim, BuildFootprint(MinVisible, FinerTarget, TargetDim), TileDescGpuCache);
+			}
+
+			// Coarser neighbor: downscale from the coarsest visible mip into MaxVisible+1
+			// (only while the target mip still has a non-degenerate resolution).
+			const int32 CoarserTarget = MaxVisible + 1;
+			const FIntPoint CoarserTargetDim = ConverterParams.FullResolution / (1 << CoarserTarget);
+			if (CoarserTarget < OutputNumMips && CoarserTargetDim.X >= 1 && CoarserTargetDim.Y >= 1 && IsReadySource(MaxVisible))
+			{
+				const FIntPoint SourceDim = (ConverterParams.FullResolution / (1 << MaxVisible)).ComponentMax(FIntPoint(1, 1));
+				RenderMip(RHICmdList, RenderTargetTextureRHI, ConverterParams, MaxVisible, CoarserTarget,
+					MipBuffers[MaxVisible], SourceDim, CoarserTargetDim, BuildFootprint(MaxVisible, CoarserTarget, CoarserTargetDim), TileDescGpuCache);
 			}
 		}
 
@@ -525,18 +864,104 @@ namespace UE::TmvMedia::Converter
 	}
 }
 
+FTmvMediaTextureSampleConverter::FTmvMediaTextureSampleConverter()
+	: TileDescGpuCache(MakeUnique<FTileDescGpuCache>())
+{
+}
+
 FTmvMediaTextureSampleConverter::~FTmvMediaTextureSampleConverter() = default;
 
 bool FTmvMediaTextureSampleConverter::Convert(FRHICommandListImmediate& RHICmdList, FTextureRHIRef& InDstTexture, const FConversionHints& Hints)
 {
+	const FTmvMediaTextureSampleConverterParameters ConverterParamsCopy = GetParams_ThreadSafe();
+
+	// Sparse-output residency. When the intermediate target was created with
+	// ReservedResource (decided per-sample by GetIntermediateTargetCreateFlagsHint
+	// against UE::TmvMedia::IsSparseOutputMipEnabled + plate size threshold),
+	// the destination texture has virtual address space but no physical
+	// backing. Register it with the singleton manager (idempotent) and
+	// request the floor mip the converter is about to write this frame -
+	// the minimum key in Viewports is the finest mip the decoder fed us.
+	// UpdateTileMappings runs on the graphics queue and is ordered before
+	// ExecuteCommandLists for the converter's render passes below, so the
+	// commit is live by the time RenderMip executes on the GPU.
+	//
+	// ResidentFloor is published by the manager after the commit pass; we
+	// hand it to the swizzler so any below-floor render passes are skipped
+	// (defense-in-depth backstop for budget-exhausted commit failures).
+	int32 ResidentFloor = 0;
+	if (InDstTexture.IsValid()
+		&& UE::TmvMedia::IsSparseOutputMipEnabled()
+		&& EnumHasAnyFlags(InDstTexture->GetDesc().Flags, ETextureCreateFlags::ReservedResource))
+	{
+		FTmvSparseOutputManager& Manager = FTmvSparseOutputManager::Get();
+		if (Manager.IsEnabled())
+		{
+			const FRHITextureDesc& Desc = InDstTexture->GetDesc();
+			FTmvSparseOutputLayout Layout;
+			Layout.Dim = Desc.Extent;
+			Layout.Format = Desc.Format;
+			Layout.NumMips = Desc.NumMips;
+			Layout.BytesPerPixel = static_cast<int32>(GPixelFormats[Desc.Format].BlockBytes);
+			Layout.MinSparseBytes = static_cast<int64>(UE::TmvMedia::GetSparseOutputMipMinBytesMB()) * 1024ll * 1024ll;
+
+			if (Manager.RegisterOutput(InDstTexture.GetReference(), Layout))
+			{
+				int32 TargetFloor = Layout.NumMips - 1;
+				if (ConverterParamsCopy.Viewports.Num() > 0)
+				{
+					// TSortedMap iterates ascending; first key is the smallest (finest) mip.
+					TargetFloor = ConverterParamsCopy.Viewports.CreateConstIterator().Key();
+				}
+
+				FTmvSparseOutputFrameRequest Request;
+				Request.Texture = InDstTexture.GetReference();
+				Request.TargetFloor = TargetFloor;
+				Manager.RequestFloor(Request);
+
+				ResidentFloor = Manager.GetResidentFloor(InDstTexture.GetReference());
+			}
+		}
+	}
+
 	//smell: lock MipBufferCriticalSection to protect MipBuffers or make a copy?
-	return UE::TmvMedia::Converter::RenderThreadSwizzler(RHICmdList, InDstTexture, MipBuffers, GetParams_ThreadSafe());
+	return UE::TmvMedia::Converter::RenderThreadSwizzler(RHICmdList, InDstTexture, MipBuffers, ConverterParamsCopy, *TileDescGpuCache, ResidentFloor);
 }
 
 bool FTmvMediaTextureSampleConverter::HasMipLevelBuffer(int32 RequestedMipLevel) const
 {
 	FScopeLock Lock(&MipBufferCriticalSection);
 	return MipBuffers.Contains(RequestedMipLevel);
+}
+
+void FTmvMediaTextureSampleConverter::ClearInactiveOwnerVisibility(const TSet<int32>& InActiveMipLevels)
+{
+	// Snapshot the (MipLevel -> BufferHandle) entries under the map lock, then
+	// release the lock before touching the pool (SetOwnerVisibility takes the
+	// pool's own critical section, and nesting both could create a lock-order
+	// hazard with concurrent allocator threads).
+	TArray<TPair<int32, FTmvMediaFrameMipBufferHandle>, TInlineAllocator<8>> Snapshot;
+	{
+		FScopeLock Lock(&MipBufferCriticalSection);
+		Snapshot.Reserve(MipBuffers.Num());
+		for (const TPair<int32, FTmvMediaFrameMipBufferHandle>& Pair : MipBuffers)
+		{
+			if (!InActiveMipLevels.Contains(Pair.Key))
+			{
+				Snapshot.Emplace(Pair.Key, Pair.Value);
+			}
+		}
+	}
+	const TSet<FIntPoint> EmptyVisible;
+	for (const TPair<int32, FTmvMediaFrameMipBufferHandle>& Pair : Snapshot)
+	{
+		const FTmvMediaFrameMipBufferHandle& Buffer = Pair.Value;
+		FTmvMediaTileResidency* Residency = Buffer.IsValid() ? Buffer->GetResidency() : nullptr;
+		if (Residency && Residency->IsShared() && Residency->SharedPool.IsValid())
+		{
+			Residency->SharedPool->SetOwnerVisibility(Residency->SharedOwner, EmptyVisible);
+		}
+	}
 }
 
 FTmvMediaFrameMipBufferHandle FTmvMediaTextureSampleConverter::GetOrCreateMipLevelBuffer(int32 RequestedMipLevel, TFunction<FTmvMediaFrameMipBufferHandle()> AllocatorFunc)

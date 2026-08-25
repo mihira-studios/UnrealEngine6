@@ -278,6 +278,11 @@ TArray<UFootageCaptureData::FPathAssociation> UFootageCaptureData::CheckImageSeq
 
 UFootageCaptureData::FVerifyResult UFootageCaptureData::ViewsContainsValidData(ECaptureDataInitializedCheck InInitializedCheck) const
 {
+	auto IsFrameRateValid = [](const FFrameRate& InFrameRate)
+		{
+			return InFrameRate.Numerator > 0 && InFrameRate.Denominator > 0;
+		};
+
 	if (EnumHasAnyFlags(InInitializedCheck, ECaptureDataInitializedCheck::ImageSequences))
 	{
 		CHECK_AND_PRINT_RET(!ImageSequences.IsEmpty(), TEXT("Capture Data doesn't contain image sequences"));
@@ -287,7 +292,7 @@ UFootageCaptureData::FVerifyResult UFootageCaptureData::ViewsContainsValidData(E
 			UImgMediaSource* ImageSequence = ImageSequences[Index];
 
 			CHECK_AND_PRINT_RET(FImageSequenceUtils::IsImageSequenceValid(ImageSequence), TEXT("Image Sequence asset is invalid"));
-			CHECK_AND_PRINT_RET(ImageSequence->FrameRateOverride.IsValid(), TEXT("Image Sequence asset contains invalid frame rate"));
+			CHECK_AND_PRINT_RET(IsFrameRateValid(ImageSequence->FrameRateOverride), TEXT("Image Sequence asset contains invalid frame rate"));
 		}
 	}
 
@@ -300,7 +305,7 @@ UFootageCaptureData::FVerifyResult UFootageCaptureData::ViewsContainsValidData(E
 			UImgMediaSource* DepthSequence = DepthSequences[Index];
 
 			CHECK_AND_PRINT_RET(FImageSequenceUtils::IsImageSequenceValid(DepthSequence), TEXT("Depth Sequence asset is invalid"));
-			CHECK_AND_PRINT_RET(DepthSequence->FrameRateOverride.IsValid(), TEXT("Depth Sequence asset contains invalid frame rate"));
+			CHECK_AND_PRINT_RET(IsFrameRateValid(DepthSequence->FrameRateOverride), TEXT("Depth Sequence asset contains invalid frame rate"));
 		}
 	}
 
@@ -330,6 +335,24 @@ UFootageCaptureData::FVerifyResult UFootageCaptureData::CalibrationContainsValid
 
 static TRange<FFrameNumber> GetFrameRange(const FFrameRate& InTargetRate, const FTimecode& InMediaTimecode, const FFrameRate& InMediaTimecodeRate, bool bInMediaStartFrameIsZero, const FFrameRate& InMediaRate, const FFrameNumber& InMediaDuration)
 {
+	// FFrameRate::TransformTime crashes on a zero-numerator source rate, and rates can still be
+	// uninitialized while an asset is being edited in the editor. Returning an empty range avoids
+	// feeding a bad rate into the transform.
+	auto IsFrameRateUsable = [](const FFrameRate& InRate)
+	{
+		return InRate.Numerator > 0 && InRate.Denominator > 0;
+	};
+
+	if (!IsFrameRateUsable(InTargetRate) || !IsFrameRateUsable(InMediaTimecodeRate) || !IsFrameRateUsable(InMediaRate))
+	{
+		UE_LOGF(LogCaptureDataCore, Warning,
+			"GetFrameRange skipped: invalid frame rate (Target=%d/%d, MediaTimecode=%d/%d, Media=%d/%d). Returning empty range.",
+			InTargetRate.Numerator, InTargetRate.Denominator,
+			InMediaTimecodeRate.Numerator, InMediaTimecodeRate.Denominator,
+			InMediaRate.Numerator, InMediaRate.Denominator);
+		return TRange<FFrameNumber>(0, 0);
+	}
+
 	const FFrameNumber MediaStartFrame = bInMediaStartFrameIsZero ? 0 : InMediaTimecode.ToFrameNumber(InMediaTimecodeRate);
 	const FFrameTime TargetStartFrameTime = FFrameRate::TransformTime(MediaStartFrame, InMediaTimecodeRate, InTargetRate);
 	const FFrameTime TargetDurationTime = FFrameRate::TransformTime(InMediaDuration, InMediaRate, InTargetRate);

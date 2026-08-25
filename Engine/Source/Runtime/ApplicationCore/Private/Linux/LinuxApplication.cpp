@@ -254,10 +254,10 @@ bool FLinuxApplication::IsCursorDirectlyOverSlateWindow() const
 
 bool FLinuxApplication::RequiresPerWindowTooltips() const
 {
-	// Wayland needs per-toplevel pooling so xdg_popup gets the correct parent. X11 popups
-	// float over any window without that constraint, and the extra 1x1 SDL/Vulkan windows
-	// pooling produces have triggered NVIDIA WSI cascades there.
-	return FLinuxPlatformApplicationMisc::IsUsingWayland();
+	// Both X11 and Wayland SDL3 backends require a tooltip parent. Per-owner
+	// pooling ties each tooltip's lifecycle to its actual owner so hide,
+	// show, and destroy affect only that owner's tooltip.
+	return true;
 }
 
 TSharedPtr<FGenericWindow> FLinuxApplication::GetWindowUnderCursor()

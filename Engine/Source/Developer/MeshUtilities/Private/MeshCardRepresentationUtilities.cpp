@@ -109,6 +109,11 @@ struct FIntBox
 		return AxisDistance;
 	}
 
+	FVector3f GetCenter() const
+	{
+		return FVector3f(Max + Min) * 0.5f;
+	}
+
 	FIntVector Min;
 	FIntVector Max;
 };
@@ -473,7 +478,22 @@ void GenerateSurfelsForDirection(
 							return A.CellZ < B.CellZ;
 						}
 
-						return A.MinRayZ > B.MinRayZ;
+						if (A.MinRayZ != B.MinRayZ)
+						{
+							return A.MinRayZ > B.MinRayZ;
+						}
+
+						if (A.Position.X != B.Position.X)
+						{
+							return A.Position.X < B.Position.X;
+						}
+
+						if (A.Position.Y != B.Position.Y)
+						{
+							return A.Position.Y < B.Position.Y;
+						}
+
+						return A.Position.Z < B.Position.Z;
 					}
 				};
 
@@ -830,7 +850,25 @@ void LimitClusters(const FClusteringParams& ClusteringParams, const FSurfelScene
 		{
 			FORCEINLINE bool operator()(const FSurfelCluster& A, const FSurfelCluster& B) const
 			{
-				return A.WeightedCoverage > B.WeightedCoverage;
+				if (A.WeightedCoverage != B.WeightedCoverage)
+				{
+					return A.WeightedCoverage > B.WeightedCoverage;
+				}
+
+				const FVector3f CenterA = A.Bounds.GetCenter();
+				const FVector3f CenterB = B.Bounds.GetCenter();
+				
+				if (CenterA.X != CenterB.X)
+				{
+					return CenterA.X < CenterB.X;
+				}
+
+				if (CenterA.Y != CenterB.Y)
+				{
+					return CenterA.Y < CenterB.Y;
+				}
+
+				return CenterA.Z < CenterB.Z;
 			}
 		};
 

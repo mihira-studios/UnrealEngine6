@@ -18,6 +18,30 @@
 	#else
 	#define ANALYSIS_NORETURN __analysis_noreturn
 	#endif
+#elif UBA_STUB_BUILD
+	// Freestanding stub: pure C headers only — anything pulling in <cmath>/<memory>/pthread/libstdc++ must stay behind `#if !UBA_STUB_BUILD`.
+	// libc isn't linked; stub provides bodies via raw-syscall wrappers.
+	#include <stddef.h>
+	#include <stdarg.h>
+	#include <stdio.h>
+	#include <stdlib.h>
+	#include <string.h>
+	#include <errno.h>
+	#include <fcntl.h>
+	#include <unistd.h>
+	#include <limits.h>
+	#include <sys/mman.h>
+	#include <sys/stat.h>
+	#include <sys/syscall.h>
+	#include <time.h>
+	#include <atomic>      // UbaSynchronization
+	#include <functional>  // hash/equal_to (DirectoryTable)
+	#include <utility>     // std::pair
+	#define ANALYSIS_NORETURN
+	// -ffreestanding strips these from stdlib; shared core references them on dead paths or via stub-local bodies — declare so .cpp compiles.
+	extern "C" char* getenv(const char* name);
+	extern "C" void* aligned_alloc(size_t alignment, size_t size);
+	extern "C" void free(void* ptr);
 #else
 	#include <fcntl.h>
 	#include <wchar.h>
@@ -148,6 +172,7 @@ namespace uba
 	inline LARGE_INTEGER ToLargeInteger(u64 v) { LARGE_INTEGER li; li.QuadPart = (LONGLONG)v; return li; }
 	inline LARGE_INTEGER ToLargeInteger(u32 high, u32 low) { LARGE_INTEGER li; li.HighPart = (LONG)high; li.LowPart = low; return li; }
 	inline bool IsDirectory(u32 attributes) { return (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0; }
+	inline bool IsSymlink(u32 attributes) { return false; };
 	inline bool IsExecutable(u32 attributes) { return false; }
 	inline tchar* TStrdup(const tchar* s) { return _wcsdup(s); }
 	#define TStrlen(s) u32(wcslen(s))
@@ -161,10 +186,13 @@ namespace uba
 	#define TStrcat_s wcscat_s
 	#define TFputs fputws
 	#define UBA_NOINLINE __declspec(noinline)
+	#if UBA_DEBUG
+	extern thread_local bool g_expectingAccessViolation;
+	#endif
 #else
 	inline constexpr tchar PathSeparator = '/';
 	inline constexpr tchar NonPathSeparator = '\\';
-	inline constexpr u32 MaxPath = 1024;
+	inline constexpr u32 MaxPath = IsLinux ? 2048 : 1024; // AOSP and similar deep-symlink builds need more headroom; we assert at this limit.
 	#define TStrlen(s) u32(strlen(s))
 	#define TStrchr(a, b) strchr(a, b)
 	#define TStrrchr(a, b) strrchr(a, b)
@@ -183,11 +211,14 @@ namespace uba
 	inline u64 FromTimeSpec(const timespec& ts) { return u64(ts.tv_sec) * 10'000'000ull + u64(ts.tv_nsec/100); }
 	inline timespec ToTimeSpec(u64 time) { timespec ts; ts.tv_sec = time / 10'000'000ull; ts.tv_nsec = (time - (u64(ts.tv_sec) * 10'000'000ull)) * 100; return ts; }
 	inline bool IsDirectory(u32 attributes) { return S_ISDIR(attributes); }
+	inline bool IsSymlink(u32 attributes) { return S_ISLNK(attributes); };
 	inline bool IsExecutable(u32 attributes) { return (attributes & (S_IXUSR | S_IXGRP | S_IXOTH)) != 0; }
 	inline tchar* TStrdup(const tchar* s) { return strdup(s); }
 	#if PLATFORM_LINUX
 	inline constexpr bool CaseInsensitiveFs = false;
+	#define st_atimespec st_atim
 	#define st_mtimespec st_mtim
+	#define st_ctimespec st_ctim
 	#else
 	inline constexpr bool CaseInsensitiveFs = false; // This can be true since mac can allow insensitive file system.
 	#endif

@@ -88,21 +88,34 @@ void FMassProcessingPhase::ExecuteTick(float DeltaTime, ELevelTick TickType, ENa
 
 	bIsDuringMassProcessing = true;	
 
-	if (UE::Mass::Tweakables::bUseProcessingQueue && PhaseManager->IsPaused() == false)
+	if (bRunInParallelMode && UE::Mass::Tweakables::bUseProcessingQueue && PhaseManager->IsPaused() == false)
 	{
 		ObserversLockPtr = EntityManager.GetOrMakeObserversLock().ToSharedPtr();
-		FMassProcessingContext Context(EntityManager, DeltaTime);
-		auto OnProcessingDone = [this, DeltaTime]()
+		bool bWorkRequested = false;
+		if (PhaseProcessor->IsEmpty() == false)
+		{
+			FMassProcessingContext Context(EntityManager, DeltaTime);
+			auto OnProcessingDone = [this, DeltaTime]()
+				{
+					OnParallelExecutionDone(DeltaTime);
+				};
+			auto OnPreCommandFlush = [this]()
+				{
+					bIsDuringMassProcessing = false;
+					ObserversLockPtr = nullptr;
+				};
+			const FGraphEventRef CleanupEvent = ProcessingQueue.Execute_GetEventRef(MoveTemp(Context), OnProcessingDone, CurrentThread, OnPreCommandFlush);
+			if (CleanupEvent.IsValid())
 			{
-				OnParallelExecutionDone(DeltaTime);
-			};
-		auto OnPreCommandFlush = [this]()
-			{
-				bIsDuringMassProcessing = false;
-				ObserversLockPtr = nullptr;
-			};
-		ProcessingQueue.Execute(MoveTemp(Context), OnProcessingDone, CurrentThread, OnPreCommandFlush);
-		ObserversLockPtr = nullptr;
+				MyCompletionGraphEvent->DontCompleteUntil(CleanupEvent);
+				bWorkRequested = true;
+			}
+		}
+		if (bWorkRequested == false)
+		{
+			ObserversLockPtr = nullptr;
+			OnParallelExecutionDone(DeltaTime);
+		}
 	}
 	else if (bRunInParallelMode && PhaseManager->IsPaused() == false)
 	{
@@ -605,11 +618,6 @@ void FMassProcessingPhaseManager::OnPhaseStart(FMassProcessingPhase& Phase)
 			{
 				UE::Mass::FProcessingQueue& PhaseQueue = ProcessingPhases[PhaseAsInt].ProcessingQueue;
 				TConstArrayView<UMassProcessor*> Processors = PhaseProcessor->GetChildProcessorsView();
-				UE_LOGF(LogMass, Log, "FMassProcessingPhaseManager::OnPhaseStart SetProcessors: Phase=%d ProcessorCount=%d", PhaseAsInt, Processors.Num());
-				for (int32 i = 0; i < Processors.Num(); ++i)
-				{
-					UE_LOGF(LogMass, Log, "  [%d] %ls", i, Processors[i] ? *Processors[i]->GetName() : TEXT("null"));
-				}
 				PhaseQueue.SetProcessors(Processors);
 			}
 

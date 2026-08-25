@@ -2,6 +2,7 @@
 
 #include "TmvImgMediaReader.h"
 
+#include "TmvImgMediaTextureSample.h"
 #include "Async/Mutex.h"
 #include "Decoder/ITmvMediaDecoder.h"
 #include "Decoder/ITmvMediaDecoderFactory.h"
@@ -13,12 +14,24 @@
 #include "Loader/ImgMediaLoader.h"
 #include "SampleConverter/TmvMediaTextureSampleConverter.h"
 #include "SampleConverter/TmvMediaFrameMipBufferPool.h"
+#include "SampleConverter/TmvMediaTileResidency.h"
+#include "SampleConverter/TmvSharedTileSession.h"
+#include "SampleConverter/TmvTileDescriptorBuilder.h"
 #include "Templates/SharedPointer.h"
+#include "TmvMediaTuningCVars.h"
 #include "MediaPlayer.h"
 #include "Utils/TmvMediaUtils.h"
 
 namespace UE::ImgMedia
 {
+	static bool bTmvReaderForceOutputFullPrecision = true;	// Default to true to preserve behavior since it may affect quality.
+
+	static FAutoConsoleVariableRef CVarbTmvReaderForceOutputFullPrecision(
+		TEXT("r.TmvReader.ForceOutputFullPrecision"),
+		bTmvReaderForceOutputFullPrecision,
+		TEXT("Force selecting half float precision pixel format. If this is disabled, a memory conservative format with less than half float precision may be selected for YUV formats that have no alpha channel."),
+		ECVF_Default);
+
 	/**
 	 * Implementation of an access unit interface that is backed by a single file.
 	 */
@@ -367,6 +380,21 @@ namespace UE::ImgMedia
 		Skipped
 	};
 
+	/** Helper: expand a list of FIntRect tile regions into a flat set of (X, Y) tile coords. */
+	static void ExpandTileRegionsToSet(const TArray<FIntRect>& InRegions, TSet<FIntPoint>& OutSet)
+	{
+		for (const FIntRect& R : InRegions)
+		{
+			for (int32 Y = R.Min.Y; Y < R.Max.Y; ++Y)
+			{
+				for (int32 X = R.Min.X; X < R.Max.X; ++X)
+				{
+					OutSet.Add(FIntPoint(X, Y));
+				}
+			}
+		}
+	}
+
 	/** Setup a mip decoding request for the given mip's tile selection. */
 	ETmvSetupResult TmvSetupMipRequest(
 		// ImgMedia parameters
@@ -402,6 +430,111 @@ namespace UE::ImgMedia
 
 		if (bInVisibleTilesOnly)
 		{
+			// Virtualized path: query the buffer's residency map, assign slots
+			// to newly-visible tiles (LRU-evicting non-visible tiles when the
+			// budget is full), and emit a parallel (TileCoordsToDecode,
+			// TileDstSlots) pair for the decoder. TileRegions is rebuilt as
+			// 1x1 rects from the actual decode set so the post-decode upload
+			// (CopyTileRegions) walks the same tiles the decoder wrote.
+			//
+			// Read the buffer's latched allocation-time decision, NOT
+			// InTmvMipInfo.IsVirtualized() (live CVars): a mid-clip toggle must
+			// not make this path disagree with how the buffer was sized, or a
+			// non-virtualized full decode would overrun a budgeted buffer.
+			if (OutMipRequest.MipBuffer->IsAllocatedVirtualized())
+			{
+				FTmvMediaTileResidency& Residency = *OutMipRequest.MipBuffer->GetResidency();
+				FTmvSharedTileSession Session(*OutMipRequest.MipBuffer);
+				const TArray<FIntRect> FullVisible = InCurrentTileSelection.GetVisibleRegions();
+
+				// Cheap visible-tile count from rect arithmetic.
+				int32 VisibleCount = 0;
+				for (const FIntRect& R : FullVisible)
+				{
+					VisibleCount += FMath::Max(0, R.Max.X - R.Min.X) * FMath::Max(0, R.Max.Y - R.Min.Y);
+				}
+
+				Session.EnsureCapacityFor(VisibleCount);
+
+				// Shared-pool mode: build VisibleSet so we can publish it for
+				// cross-owner eviction protection. Local mode: VisibleSet only
+				// needed when an eviction can actually happen (visible > capacity).
+				const bool bMightEvictLocal = !Residency.IsShared() && (VisibleCount > Residency.Capacity);
+				TSet<FIntPoint> VisibleSet;
+				if (Residency.IsShared() || bMightEvictLocal)
+				{
+					VisibleSet.Reserve(VisibleCount);
+					ExpandTileRegionsToSet(FullVisible, VisibleSet);
+				}
+
+				Session.PublishVisibility(VisibleSet);
+
+				TArray<FIntPoint> CoordsToDecode;
+				TArray<int32> DstSlots;
+				TArray<FIntRect> DecodedRects;
+				CoordsToDecode.Reserve(VisibleCount);
+				DstSlots.Reserve(VisibleCount);
+				DecodedRects.Reserve(VisibleCount);
+				int32 NumOverflowed = 0;
+
+				for (const FIntRect& R : FullVisible)
+				{
+					for (int32 Y = R.Min.Y; Y < R.Max.Y; ++Y)
+					{
+						for (int32 X = R.Min.X; X < R.Max.X; ++X)
+						{
+							const FIntPoint Tile(X, Y);
+
+							const FTmvSharedTileSession::FSlotResolution Resolution = Session.ResolveSlot(Tile, VisibleSet);
+							if (Resolution.Result == FTmvSharedTileSession::ESlotResult::AlreadyResident)
+							{
+								continue;
+							}
+							if (Resolution.Result == FTmvSharedTileSession::ESlotResult::Overflowed)
+							{
+								// Hit the retry cap or grow is structurally
+								// impossible (4 GB RHI ceiling, etc.). Skip the
+								// tile with a one-shot overflow warning.
+								++NumOverflowed;
+								if (NumOverflowed == 1)
+								{
+									UE_LOGF(LogImgMedia, Warning,
+										"TmvSetupMipRequest mip=%d: AllocateSlot returned INDEX_NONE even after blocking-grow retries. Tile (%d,%d) skipped.",
+										InCurrentMipLevel, Tile.X, Tile.Y);
+								}
+								continue;
+							}
+
+							CoordsToDecode.Add(Tile);
+							DstSlots.Add(Resolution.Slot);
+							DecodedRects.Add(FIntRect(Tile, Tile + FIntPoint(1, 1)));
+						}
+					}
+				}
+
+				// Overflow count rides on the buffer (read back via the request's
+				// MipBuffer handle) so FTmvMediaDecoderMipRequest stays ABI-frozen.
+				OutMipRequest.MipBuffer->SetPendingDecodeOverflowCount(NumOverflowed);
+
+				if (CoordsToDecode.IsEmpty() && InCurrentTileSelection.IsAnyVisible())
+				{
+					// All visible tiles already resident in the buffer - no
+					// decode needed this call. (Caller drops the request.)
+					SetupResult = ETmvSetupResult::Skipped;
+				}
+				else
+				{
+					// Routing also rides on the buffer (consumed by the decoder via
+					// the MipBuffer handle) instead of the public request struct.
+					OutMipRequest.MipBuffer->SetPendingDecodeRouting(MoveTemp(CoordsToDecode), MoveTemp(DstSlots));
+					OutMipRequest.TileRegions = MoveTemp(DecodedRects);
+					SetupResult = ETmvSetupResult::Success;
+				}
+				return SetupResult;
+			}
+
+			// Non-virtualized path: use MipTilesPresent's delta (or full visible set
+			// if no delta cache) and natural-tile-index offsets in the upload buffer.
 			TArray<FIntRect> TileRegionsToRead;
 			{
 				TRACE_CPUPROFILER_EVENT_SCOPE(ApvReaderGpu.CalculateRegions);
@@ -646,6 +779,11 @@ bool FTmvImgMediaReader::IsContainerFileExtensionSupported(const FString& InExte
 	return ITmvMediaModule::GetOrLoad().FindDemuxerFactoryForExtension(InExtension).IsValid();
 }
 
+TSharedPtr<FImgMediaTextureSample, ESPMode::ThreadSafe> FTmvImgMediaReader::CreateSample()
+{
+	return MakeShared<FTmvImgMediaTextureSample, ESPMode::ThreadSafe>();
+}
+
 TSharedPtr<FTmvImgMediaReader> FTmvImgMediaReader::CreateReader(const TSharedRef<FImgMediaLoader>& InLoader, const FString& InMediaFilePath)
 {
 	const FString Extension = FPaths::GetExtension(InMediaFilePath);
@@ -702,6 +840,19 @@ bool FTmvImgMediaReader::ReadFrame(int32 InFrameId, const TMap<int32, FMediaTile
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE_TEXT(*FString::Printf(TEXT("TmvImgMedia.ReadFrame %d"), InFrameId));
 
+	const double ReadFrameStartT = FPlatformTime::Seconds();
+	bool bSuccess = false;
+	ON_SCOPE_EXIT
+	{
+		const double ReadFrameMs = (FPlatformTime::Seconds() - ReadFrameStartT) * 1000.0;
+		if (ReadFrameMs > 1000.0)
+		{
+			UE_LOGF(LogImgMedia, Warning,
+				"TmvImgMediaReader: SLOW ReadFrame frame=%d took %.0f ms (success=%d).",
+				InFrameId, ReadFrameMs, (int32)bSuccess);
+		}
+	};
+
 	check(ParserPool);
 	check(DecoderPool);
 	check(FrameMipBufferPool);
@@ -752,11 +903,59 @@ bool FTmvImgMediaReader::ReadFrame(int32 InFrameId, const TMap<int32, FMediaTile
 	ConverterParams.bHasTiles = FrameInfo.bHasTiles;
 	ConverterParams.TileDimWithBorders = FrameInfo.TileDimensions + FrameInfo.TileBorder * 2;
 	ConverterParams.SourceColorSettings = Loader->GetSourceColorSettings();
+
+	// Populate per-tile byte descriptors so the structured-buffer swizzle shader can
+	// look up where each tile lives inside the mip buffer (TiledPartial path) and the
+	// CPU-side partial-copy logic in FTmvMediaFrameMipStructuredBuffer::
+	// CalculateBufferRegionsToCopy can compute byte regions per dirty tile.
+	//
+	// Only fill this when the decoder is producing a Tiled layout - for scanline
+	// layout the renderer takes the PlanarFull path and ignores TileInfoPerMipLevel.
+	// (TmvMediaShaderTileDesc has FIntVector4 Offsets[c] = byte offset of plane c
+	// within the mip buffer, FIntVector4 Strides[c] = per-row byte stride of plane c.)
+	{
+		const bool bAnyTiled = MipInfos.ContainsByPredicate([](const FTmvMediaFrameMipInfo& M)
+		{
+			return M.Layout == ETmvMediaFrameBufferLayout::Tiled;
+		});
+		if (bAnyTiled)
+		{
+			ConverterParams.TileInfoPerMipLevel.Reset();
+			ConverterParams.TileInfoPerMipLevel.SetNum(MipInfos.Num());
+
+			for (const FTmvMediaFrameMipInfo& Mi : MipInfos)
+			{
+				if (Mi.Layout != ETmvMediaFrameBufferLayout::Tiled)
+				{
+					continue;
+				}
+				if (!ConverterParams.TileInfoPerMipLevel.IsValidIndex(Mi.MipLevel))
+				{
+					continue;
+				}
+
+				// Virtualized mips are sized+zeroed here and filled from their
+				// residency map post-decode; non-virtualized mips are filled now.
+				FTmvTileDescriptorBuilder::BuildNaturalIndex(Mi, ConverterParams.TileInfoPerMipLevel[Mi.MipLevel]);
+			}
+		}
+	}
+
 	const int32 NumMipLevels = Loader->GetNumMipLevels();
 
 	// Force mip level to be upscaled to all higher quality mips.
 	TMap<int32, FMediaTileSelection> MipTilesCopy = InMipTiles;
-	const int32 MipToUpscale = FMath::Clamp(Loader->GetMinimumLevelToUpscale(), -1, NumMipLevels - 1);
+	int32 MipToUpscale = FMath::Clamp(Loader->GetMinimumLevelToUpscale(), -1, NumMipLevels - 1);
+
+	// Force MipToUpscale to the smallest mip when the shader's overflow-fallback
+	// path (discard for unmapped tiles) can fire and we have no project-supplied
+	// upscale layer. The decision (and its post-overflow hysteresis) lives in
+	// FTmvOverflowHysteresis.
+	const bool bForceUpscaleForFallback = OverflowHysteresis.ShouldForceUpscaleFallback();
+	if (bForceUpscaleForFallback && MipToUpscale < 0 && NumMipLevels > 0)
+	{
+		MipToUpscale = NumMipLevels - 1;
+	}
 
 	if (NumMipLevels > 1 && MipToUpscale >= 0)
 	{
@@ -782,6 +981,26 @@ bool FTmvImgMediaReader::ReadFrame(int32 InFrameId, const TMap<int32, FMediaTile
 
 	TArray<FTmvMediaDecoderMipRequest> MipRequests;
 	MipRequests.Reserve(MipTilesCopy.Num());
+
+	// Publish empty owner-visibility on every cached mip buffer NOT used this
+	// frame, so the shared pool can evict their previously-pinned tiles when
+	// other plates need slots. Without this, a plate transitioning from
+	// using mips 1+2 (close) to mips 4+5 (far) leaves stale VisibleTiles
+	// snapshots in the mip-1/mip-2 pools; those slots stay non-evictable
+	// forever, other plates can't reuse them, and the pool grows beyond
+	// actual concurrent demand.
+	{
+		TSet<int32> ActiveMips;
+		ActiveMips.Reserve(MipTilesCopy.Num());
+		for (const TPair<int32, FMediaTileSelection>& Pair : MipTilesCopy)
+		{
+			if (Pair.Value.IsAnyVisible())
+			{
+				ActiveMips.Add(Pair.Key);
+			}
+		}
+		SampleConverter->ClearInactiveOwnerVisibility(ActiveMips);
+	}
 
 	for (const TPair<int32, FMediaTileSelection>& TilesPerMip : MipTilesCopy)
 	{
@@ -831,11 +1050,64 @@ bool FTmvImgMediaReader::ReadFrame(int32 InFrameId, const TMap<int32, FMediaTile
 		}
 	}
 
+	// Update the per-clip overflow hysteresis counter from this frame's total
+	// overflow count across all mip requests.
+	int32 TotalOverflowed = 0;
+	for (const FTmvMediaDecoderMipRequest& MipRequest : MipRequests)
+	{
+		// Overflow count now rides on the (Internal) mip buffer rather than the
+		// ABI-frozen request struct. Non-virtualized buffers never set it (stays 0).
+		if (MipRequest.MipBuffer.IsValid())
+		{
+			TotalOverflowed += MipRequest.MipBuffer->GetPendingDecodeOverflowCount();
+		}
+	}
+	OverflowHysteresis.RecordFrame(TotalOverflowed);
+
+	const double DecodeStartT = FPlatformTime::Seconds();
 	ETmvMediaDecoderResult DecodeResult = DecoderHandle->Decode(*AccessUnit, MipRequests);
+	const double DecodeMs = (FPlatformTime::Seconds() - DecodeStartT) * 1000.0;
+	if (DecodeMs > 200.0)
+	{
+		// Anything past ~200 ms is suspicious for what should be a sub-frame
+		// operation. Logs help correlate against the 10s ImgMedia BlockingFetch
+		// timeout we keep seeing during multi-plate appear events.
+		UE_LOGF(LogImgMedia, Warning,
+			"TmvImgMediaReader: SLOW Decode for frame %d took %.0f ms (mip requests=%d, overflows=%d).",
+			InFrameId, DecodeMs, MipRequests.Num(), TotalOverflowed);
+	}
 	if (DecodeResult != ETmvMediaDecoderResult::Success)
 	{
 		UE_LOGF(LogImgMedia, Verbose, "TmvImgMediaReader: Failed tile/mip decoding request for frame %d.", InFrameId);
 		return false;
+	}
+
+	// For virtualized mips, rebuild TileInfoPerMipLevel from the buffer's
+	// residency map so the upload (CopyTileRegions) and the swizzle shader
+	// see slot-based byte offsets instead of natural-tile-index offsets.
+	// Must run AFTER decode (decoder doesn't read this) and BEFORE
+	// CopyTileRegions / SetParams_ThreadSafe.
+	for (const FTmvMediaDecoderMipRequest& MipRequest : MipRequests)
+	{
+		const FTmvMediaFrameMipInfo& Mi = MipRequest.MipInfo;
+		// Use the buffer's latched decision, not Mi.IsVirtualized() (live CVars):
+		// the decode that just ran could span a CVar toggle, and the rebuild must
+		// match the buffer the decoder actually wrote into.
+		if (!MipRequest.MipBuffer.IsValid() || !MipRequest.MipBuffer->IsAllocatedVirtualized())
+		{
+			continue;
+		}
+		if (!ConverterParams.TileInfoPerMipLevel.IsValidIndex(Mi.MipLevel))
+		{
+			continue;
+		}
+
+		const FTmvMediaTileResidency* Residency = MipRequest.MipBuffer->GetResidency();
+		if (!Residency)
+		{
+			continue;
+		}
+		FTmvTileDescriptorBuilder::BuildFromResidency(Mi, *Residency, ConverterParams.TileInfoPerMipLevel[Mi.MipLevel]);
 	}
 
 	for (const FTmvMediaDecoderMipRequest& MipRequest : MipRequests)
@@ -846,8 +1118,14 @@ bool FTmvImgMediaReader::ReadFrame(int32 InFrameId, const TMap<int32, FMediaTile
 			OutFrame->MipTilesPresent.Include(MipLevel, MipTilesCopy[MipLevel]);
 			OutFrame->NumTilesRead += MipRequest.OutNumTilesDecoded;
 
-			// Upload newly decoded tiles to gpu.
-			MipRequest.MipBuffer->CopyTileRegions(InFrameId, MipRequest.MipInfo, MipRequest.TileRegions, GetTileInfoForMipLevel(ConverterParams, MipLevel));
+			// Upload newly decoded tiles to GPU. Shared-pool buffers consult their
+			// own CaptureWriteState() snapshot (taken under the decoder's read lock)
+			// so the per-tile copy targets the EXACT upload+SA pair the decoder
+			// wrote into. Critical when a concurrent grow swapped the pool's
+			// current refs between decode and this call (the green-frame race).
+			MipRequest.MipBuffer->CopyTileRegions(
+				InFrameId, MipRequest.MipInfo, MipRequest.TileRegions,
+				GetTileInfoForMipLevel(ConverterParams, MipLevel));
 		}
 		else
 		{
@@ -859,13 +1137,55 @@ bool FTmvImgMediaReader::ReadFrame(int32 InFrameId, const TMap<int32, FMediaTile
 	// Create viewport(s) with all mip/tiles present in the frame.
 	UpdateTmvConverterViewports(ConverterParams, SampleConverter, OutFrame, ConverterParams.Viewports);
 
+	// Also publish the FULL visible region per mip (intended coverage from this
+	// frame's tile selection, regardless of how much actually decoded). The
+	// converter's coarse-current fallback compares this against the decoded
+	// Viewports to fill only under-decoded mips (so good frames pay nothing).
+	ConverterParams.FullVisibleViewports.Reset();
+	for (const TPair<int32, FMediaTileSelection>& TilesPerMip : MipTilesCopy)
+	{
+		const int32 CurrentMipLevel = TilesPerMip.Key;
+		if (!SampleConverter->HasMipLevelBuffer(CurrentMipLevel))
+		{
+			continue;
+		}
+		const TArray<FIntRect> VisibleRegions = TilesPerMip.Value.GetVisibleRegions();
+		if (VisibleRegions.IsEmpty())
+		{
+			continue;
+		}
+		const int32 MipLevelDiv = 1 << CurrentMipLevel;
+		const FIntPoint CurrentMipDim = (ConverterParams.FullResolution / MipLevelDiv).ComponentMax(FIntPoint(1, 1));
+		const FIntRect FullFrameViewport(FIntPoint::ZeroValue, CurrentMipDim);
+		TArray<FIntRect>& OutVp = ConverterParams.FullVisibleViewports.Add(CurrentMipLevel);
+		if (ConverterParams.bHasTiles)
+		{
+			for (const FIntRect& TileRegion : VisibleRegions)
+			{
+				FIntRect Viewport;
+				Viewport.Min = FIntPoint(ConverterParams.TileDimWithBorders.X * TileRegion.Min.X, ConverterParams.TileDimWithBorders.Y * TileRegion.Min.Y);
+				Viewport.Max = FIntPoint(ConverterParams.TileDimWithBorders.X * TileRegion.Max.X, ConverterParams.TileDimWithBorders.Y * TileRegion.Max.Y);
+				Viewport.Clip(FullFrameViewport);
+				OutVp.Add(Viewport);
+			}
+		}
+		else
+		{
+			OutVp.Add(FullFrameViewport);
+		}
+	}
+
 	// The final output frame after the sample converter is RGBA.
-	OutFrame->Format = EMediaTextureSampleFormat::FloatRGBA;	// todo: investigate using FloatRGB (half memory footprint).
-	OutFrame->Stride = ConverterParams.FullResolution.X * 4 * 2;
+	const bool bUseRGBAFormat = MipInfos[0].NumComponents >= 4 || bTmvReaderForceOutputFullPrecision; 
+	OutFrame->Format =  bUseRGBAFormat ? EMediaTextureSampleFormat::FloatRGBA : EMediaTextureSampleFormat::FloatRGB;
+	const EPixelFormat PixelFormat = bUseRGBAFormat ? PF_FloatRGBA : PF_FloatRGB;
+	const FPixelFormatInfo& PixelFormatInfo = GPixelFormats[PixelFormat];
+	OutFrame->Stride = ConverterParams.FullResolution.X * PixelFormatInfo.BlockBytes;
 
 	SampleConverter->SetParams_ThreadSafe(ConverterParams);
 
 	UE_LOGF(LogImgMedia, Verbose, "Reader %p: Read Pixels Complete. %i", this, InFrameId);
+	bSuccess = true;
 	return true;
 }
 

@@ -16,4 +16,10 @@ namespace AnimMixerEditorBusUtils
 	// correctly for tracks in any sub-sequence.
 	TArray<UMovieSceneAnimationMixerTrack*> GatherMixerTracksForSameObject(
 		UMovieSceneAnimationMixerTrack* Track, ISequencer& Sequencer);
+
+	// Gather the bus names (targets and sections) referenced by the given mixer
+	// tracks, sorted. Buses are scoped per bound object, so pass the tracks for a
+	// single character (see GatherMixerTracksForSameObject) to get the buses
+	// relevant to that character rather than every bus in the sequence.
+	TArray<FName> GatherBusNamesFromTracks(TArrayView<UMovieSceneAnimationMixerTrack* const> MixerTracks);
 }

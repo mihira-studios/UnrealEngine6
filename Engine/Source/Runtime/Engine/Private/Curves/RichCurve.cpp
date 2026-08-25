@@ -1555,7 +1555,11 @@ void FRichCurve::CompressCurve(FCompressedRichCurve& OutCurve, float ErrorThresh
 		}
 
 		OutCurve.CompressedKeys.Empty(PackedDataSize);
-		OutCurve.CompressedKeys.AddUninitialized(PackedDataSize);
+		// Zero-initialize rather than AddUninitialized: the interp-mode/time/value sections below are
+		// written at Align()'d offsets, so the alignment-gap bytes are never written. Leaving them
+		// uninitialized leaks heap garbage into the serialized payload and makes the AnimationSequence
+		// DDC output non-deterministic from run to run (DDC-Verify mismatches). Zeroing keeps the gaps stable.
+		OutCurve.CompressedKeys.AddZeroed(PackedDataSize);
 
 		int32 WriteOffset = 0;
 		uint8* BasePtr = OutCurve.CompressedKeys.GetData();

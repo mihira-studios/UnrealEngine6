@@ -2,6 +2,7 @@
 
 #pragma once
 
+#include "Async/TaskGraphInterfaces.h"
 #include "Containers/Array.h"
 #include "MassProcessingTypes.h"
 #include "MassProcessingQueueTypes.h"
@@ -30,14 +31,25 @@ namespace UE::Mass
 		/** Clear the processing queue and re-initialize with the provided array */
 		UE_API void SetProcessors(TConstArrayView<UMassProcessor*> InProcessors);
 
-		/** Immediately execute the processors in the queue */
+		/**
+		 * Immediately execute the processors in the queue.
+		 * Blocks the calling thread until completion.
+		 */
 		UE_API void Execute(FProcessingContext&& ProcessingContext, TFunction<void()> OnDoneNotification, ENamedThreads::Type CurrentThread, TFunction<void()> OnPreCommandFlushNotification);
 
-		/** Immediately execute the processors in the queue */
+		/**
+		 * Immediately execute the processors in the queue.
+		 * Will block the calling threa when bBlockMainThread is true.
+		 * 
+		 * Returns a graph event the caller can chain on. 
+		 */
+		FGraphEventRef Execute_GetEventRef(FProcessingContext&& ProcessingContext, TFunction<void()> OnDoneNotification, ENamedThreads::Type CurrentThread, TFunction<void()> OnPreCommandFlushNotification);
+
+		/**  Resolve dependencies and build the contention matrices for the current processor list */
 		UE_API void InitQueue();
 
 		/** Should Execute(...) await the completion of all processors before returning */
-		bool bBlockMainThread = true;
+		bool bBlockMainThread = false;
 
 	private:
 		friend FProcessorWorker;
@@ -45,6 +57,16 @@ namespace UE::Mass
 
 		void RunMainThread(FMassExecutionContext& ExecutionContext);
 		void Run(FMassExecutionContext& ExecutionContext);
+
+		/**
+		 * Post-runner cleanup shared by blocking and non-blocking paths: spin on the entity manager's
+		 * processing flag, merge worker command buffers into the execution context, fire callbacks,
+		 * and flush deferred commands. Callers must ensure any FScopedProcessing they own is destroyed
+		 * before invoking this (the IsProcessing spin assumes the only outstanding scope was their own).
+		 */
+		void FinalizeAsyncCleanup(FMassExecutionContext& ExecutionContext,
+			const TFunction<void()>& OnDoneNotification,
+			const TFunction<void()>& OnPreCommandFlushNotification);
 
 		enum class EThreadFlag : uint8
 		{

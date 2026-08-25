@@ -622,6 +622,22 @@ void APCGPartitionActor::RemapGraphInstance(const UPCGComponent* OldOriginalComp
 #endif
 }
 
+void APCGPartitionActor::RemapLocalComponent(UPCGComponent* OldLocalComponent, UPCGComponent* NewLocalComponent)
+{
+	check(OldLocalComponent && NewLocalComponent);
+
+	// LocalToOriginal is keyed by the local component, so a reinstanced local leaves a stale key.
+	// Repoint it to the new local and rebuild the derived OriginalToLocal map.
+	TSoftObjectPtr<UPCGComponent> OriginalComponent;
+	if (!LocalToOriginal.RemoveAndCopyValue(OldLocalComponent, OriginalComponent))
+	{
+		return;
+	}
+
+	LocalToOriginal.Emplace(NewLocalComponent, OriginalComponent);
+	RebuildOriginalToLocal();
+}
+
 bool APCGPartitionActor::RemoveGraphInstance(UPCGComponent* OriginalComponent)
 {
 	UPCGComponent* LocalComponent = GetLocalComponent(OriginalComponent);
@@ -634,8 +650,26 @@ bool APCGPartitionActor::RemoveGraphInstance(UPCGComponent* OriginalComponent)
 		return false;
 	}
 
-	Modify(!LocalComponent->IsInPreviewMode());
+#if !WITH_EDITOR
+	// When in a cooked build, we have to make sure that we are not removing the graph instance if we were generated offline.
+	// Otherwise we can end up in a situation where the original component gets unloaded and the PA is not (because original's bounds are smaller).
+	// This would trigger a cleanup, the PA would lose its generated resources, but would still be alive. When the original gets streamed in again,
+	// we won't try to regenerate (and throw a warning saying that we have a mismatch between the generated flag on the original and local)
+	// NOTE: This is only in a cooked build and not in PIE, because in PIE it is less clear about what should happen when the original dies and the
+	// PA does not. Technically, we support tracking and so if the original changes we should update the PAs. This is a flaw in our flow where we don't
+	// make the difference between "generated in editor and immutable" and "generated in editor but can change".
+	// There is also another check when unregistering PCG Component to know if it is an unload unregister, that happens only in Editor, which should
+	// cover the exact case of the PCG Component being streamed out. But deleting the original PCG Component will cleanup the PAs.
+	if (OriginalComponent && !OriginalComponent->IsManagedByRuntimeGenSystem() && OriginalComponent->IsGeneratedOffline())
+	{
+		const AActor* OriginalActor = OriginalComponent->GetOwner();
+		UE_LOGF(LogPCG, Log, "Original component on actor '%ls' got unloaded but Partition actor '%ls' will not cleanup since it was generated offline. "
+			"If it needs to be cleaned up, call Cleanup on the original component first.", OriginalActor ? *OriginalActor->GetName() : TEXT("UNKNOWN"), *GetName());
+		return false;
+	}
+#endif // !WITH_EDITOR
 
+	Modify(!LocalComponent->IsInPreviewMode());
 	OriginalToLocal.Remove(OriginalComponent);
 	LocalToOriginal.Remove(LocalComponent);
 

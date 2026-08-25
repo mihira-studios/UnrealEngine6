@@ -13,6 +13,8 @@ EXPORTS
 	SocketBind
 	SocketListen
 	SocketSetKeepAlive
+	SocketSetUserTimeout
+	SocketGetLastError
 	SocketPoll
 	SocketAccept
 	SocketSetNoDelay
@@ -30,6 +32,9 @@ EXPORTS
 	SocketGetCongestionAlgorithm
 	SocketGetRecvBuf
 	SocketGetSendBuf
+	SocketPoll2
+	SocketCreateWakeupSocket
+	SocketWakeup
 	FileMapping_Create
 	FileMapping_CreateFromFile
 	FileMapping_Map
@@ -41,3 +46,5 @@ EXPORTS
 	FileMapping_UnmapPlaceholder
 	FileMapping_DuplicateFromHost
 	FileMapping_MapFromHost
+	FileMapping_MapFromHost2
+	FileMapping_ResolveBacking

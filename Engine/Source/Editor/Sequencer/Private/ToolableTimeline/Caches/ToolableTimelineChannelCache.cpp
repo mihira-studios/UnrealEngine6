@@ -2,6 +2,7 @@
 
 #include "ToolableTimelineChannelCache.h"
 #include "ISequencerTrackEditor.h"
+#include "MVVM/Extensions/ITopLevelChannelHolderExtension.h"
 #include "MVVM/Selection/Selection.h"
 #include "MVVM/ViewModels/ChannelModel.h"
 #include "Sequencer.h"
@@ -11,7 +12,21 @@
 namespace UE::Sequencer::ToolableTimeline
 {
 
+static void AddChannelModelIfKeyable(const TViewModelPtr<FChannelModel>& InChannelModel
+	, TSet<TViewModelPtr<FChannelModel>>& InOutVisitedChannelModels
+	, TSet<TWeakViewModelPtr<FChannelModel>>& OutWeakChannelModels)
+{
+	if (InChannelModel.IsValid()
+		&& InChannelModel->GetKeyArea().IsValid()
+		&& !InOutVisitedChannelModels.Contains(InChannelModel))
+	{
+		InOutVisitedChannelModels.Add(InChannelModel);
+		OutWeakChannelModels.Add(InChannelModel);
+	}
+}
+
 static void GatherChannelsFromViewModel(const TViewModelPtr<FViewModel>& InViewModel
+	, TSet<TViewModelPtr<FChannelModel>>& InOutVisitedChannelModels
 	, TSet<TWeakViewModelPtr<FChannelModel>>& OutWeakChannelModels)
 {
 	if (!InViewModel.IsValid())
@@ -21,20 +36,24 @@ static void GatherChannelsFromViewModel(const TViewModelPtr<FViewModel>& InViewM
 
 	if (FChannelModel* const ChannelModel = InViewModel->CastThis<FChannelModel>())
 	{
-		if (ChannelModel->GetKeyArea().IsValid())
-		{
-			OutWeakChannelModels.Add(InViewModel->CastThisShared<FChannelModel>());
-		}
+		AddChannelModelIfKeyable(InViewModel->CastThisShared<FChannelModel>(), InOutVisitedChannelModels, OutWeakChannelModels);
 	}
 
 	if (FChannelGroupModel* const ChannelGroup = InViewModel->CastThis<FChannelGroupModel>())
 	{
 		for (const TWeakViewModelPtr<FChannelModel>& WeakChannel : ChannelGroup->GetChannels())
 		{
-			const TViewModelPtr<FChannelModel> Channel = WeakChannel.Pin();
-			if (Channel.IsValid() && Channel->GetKeyArea().IsValid())
+			AddChannelModelIfKeyable(WeakChannel.Pin(), InOutVisitedChannelModels, OutWeakChannelModels);
+		}
+	}
+
+	if (ITopLevelChannelHolderExtension* const TopLevelChannelHolder = InViewModel->CastThis<ITopLevelChannelHolderExtension>())
+	{
+		for (const TViewModelPtr<FChannelGroupModel>& TopLevelChannel : TopLevelChannelHolder->GetTopLevelChannels().IterateSubList<FChannelGroupModel>())
+		{
+			for (const TWeakViewModelPtr<FChannelModel>& WeakChannel : TopLevelChannel->GetChannels())
 			{
-				OutWeakChannelModels.Add(WeakChannel);
+				AddChannelModelIfKeyable(WeakChannel.Pin(), InOutVisitedChannelModels, OutWeakChannelModels);
 			}
 		}
 	}
@@ -43,12 +62,13 @@ static void GatherChannelsFromViewModel(const TViewModelPtr<FViewModel>& InViewM
 	{
 		if (const TViewModelPtr<IOutlinerExtension> ChildOutlinerItem = ChildIt->CastThisShared<IOutlinerExtension>())
 		{
-			GatherChannelsFromViewModel(ChildOutlinerItem, OutWeakChannelModels);
+			GatherChannelsFromViewModel(ChildOutlinerItem, InOutVisitedChannelModels, OutWeakChannelModels);
 		}
 	}
 }
 
 static void GatherChannelsFromPinnedOutlinerItem(const TViewModelPtr<FViewModel>& InViewModel
+	, TSet<TViewModelPtr<FChannelModel>>& InOutVisitedChannelModels
 	, TSet<TWeakViewModelPtr<FChannelModel>>& OutWeakChannelModels)
 {
 	if (!InViewModel.IsValid())
@@ -60,20 +80,21 @@ static void GatherChannelsFromPinnedOutlinerItem(const TViewModelPtr<FViewModel>
 	{
 		if (PinnableExtension && PinnableExtension->IsPinned())
 		{
-			GatherChannelsFromViewModel(InViewModel, OutWeakChannelModels);
+			GatherChannelsFromViewModel(InViewModel, InOutVisitedChannelModels, OutWeakChannelModels);
 			return;
 		}
 	}
 
 	for (FViewModelListIterator ChildIt = InViewModel->GetChildren(EViewModelListType::Outliner); ChildIt; ++ChildIt)
 	{
-		GatherChannelsFromPinnedOutlinerItem(*ChildIt, OutWeakChannelModels);
+		GatherChannelsFromPinnedOutlinerItem(*ChildIt, InOutVisitedChannelModels, OutWeakChannelModels);
 	}
 }
 
 static TSet<TWeakViewModelPtr<FChannelModel>> GetAllChannels(const ISequencer& InSequencer)
 {
 	TSet<TWeakViewModelPtr<FChannelModel>> OutWeakChannelModels;
+	TSet<TViewModelPtr<FChannelModel>> VisitedChannelModels;
 
 	const TSharedPtr<FSequencerEditorViewModel> RootViewModel = InSequencer.GetViewModel();
 	if (!RootViewModel.IsValid())
@@ -87,7 +108,7 @@ static TSet<TWeakViewModelPtr<FChannelModel>> GetAllChannels(const ISequencer& I
 		return OutWeakChannelModels;
 	}
 
-	GatherChannelsFromViewModel(RootSequenceModel, OutWeakChannelModels);
+	GatherChannelsFromViewModel(RootSequenceModel, VisitedChannelModels, OutWeakChannelModels);
 
 	return OutWeakChannelModels;
 }
@@ -95,6 +116,7 @@ static TSet<TWeakViewModelPtr<FChannelModel>> GetAllChannels(const ISequencer& I
 static TSet<TWeakViewModelPtr<FChannelModel>> GetChannelsFromSelectedOutlinerItems(const ISequencer& InSequencer)
 {
 	TSet<TWeakViewModelPtr<FChannelModel>> OutWeakChannelModels;
+	TSet<TViewModelPtr<FChannelModel>> VisitedChannelModels;
 
 	const TSharedPtr<FSequencerEditorViewModel> RootViewModel = InSequencer.GetViewModel();
 	if (!RootViewModel.IsValid())
@@ -110,7 +132,7 @@ static TSet<TWeakViewModelPtr<FChannelModel>> GetChannelsFromSelectedOutlinerIte
 
 	for (const TViewModelPtr<IOutlinerExtension>& SelectedOutlinerItem : Selection->Outliner)
 	{
-		GatherChannelsFromViewModel(SelectedOutlinerItem, OutWeakChannelModels);
+		GatherChannelsFromViewModel(SelectedOutlinerItem, VisitedChannelModels, OutWeakChannelModels);
 	}
 
 	return OutWeakChannelModels;
@@ -119,6 +141,7 @@ static TSet<TWeakViewModelPtr<FChannelModel>> GetChannelsFromSelectedOutlinerIte
 static TSet<TWeakViewModelPtr<FChannelModel>> GetChannelsFromPinnedOutlinerItems(const ISequencer& InSequencer)
 {
 	TSet<TWeakViewModelPtr<FChannelModel>> OutWeakChannelModels;
+	TSet<TViewModelPtr<FChannelModel>> VisitedChannelModels;
 
 	const TSharedPtr<FSequencerEditorViewModel> RootViewModel = InSequencer.GetViewModel();
 	if (!RootViewModel.IsValid())
@@ -132,7 +155,7 @@ static TSet<TWeakViewModelPtr<FChannelModel>> GetChannelsFromPinnedOutlinerItems
 		return OutWeakChannelModels;
 	}
 
-	GatherChannelsFromPinnedOutlinerItem(RootSequenceModel, OutWeakChannelModels);
+	GatherChannelsFromPinnedOutlinerItem(RootSequenceModel, VisitedChannelModels, OutWeakChannelModels);
 
 	return OutWeakChannelModels;
 }
@@ -206,12 +229,22 @@ void FToolableTimelineChannelCache::ApplyExtendedFilters(const FToolableTimeline
 void FToolableTimelineChannelCache::GatherChannelsFromAdditionalSelectedViewModels(const ISequencer& InSequencer
 	, TSet<TWeakViewModelPtr<FChannelModel>>& OutWeakChannelModels)
 {
+	TSet<TViewModelPtr<FChannelModel>> VisitedChannelModels;
+	for (const TWeakViewModelPtr<FChannelModel>& WeakChannelModel : OutWeakChannelModels)
+	{
+		const TViewModelPtr<FChannelModel> ChannelModel = WeakChannelModel.Pin();
+		if (ChannelModel.IsValid())
+		{
+			VisitedChannelModels.Add(ChannelModel);
+		}
+	}
+
 	for (const TPair<FDelegateHandle, FOnEnumerateAdditionalSimpleViewSelectedModels::FDelegate>& AdditionalModels
 		: SimpleView::FSequencerSimpleViewExtender::GetRegisteredAdditionalSelectedModels())
 	{
-		AdditionalModels.Value.ExecuteIfBound(InSequencer, [&OutWeakChannelModels](const FViewModelPtr& InViewModel)
+		AdditionalModels.Value.ExecuteIfBound(InSequencer, [&VisitedChannelModels, &OutWeakChannelModels](const FViewModelPtr& InViewModel)
 			{
-				GatherChannelsFromViewModel(InViewModel, OutWeakChannelModels);
+				GatherChannelsFromViewModel(InViewModel, VisitedChannelModels, OutWeakChannelModels);
 				return true;
 			});
 	}

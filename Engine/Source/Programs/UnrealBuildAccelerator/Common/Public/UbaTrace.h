@@ -67,7 +67,7 @@ namespace uba
 		#undef UBA_TRACE_TYPE
 	};
 
-	static constexpr u32 TraceVersion = 52;
+	static constexpr u32 TraceVersion = 53;
 	static constexpr u32 TraceReadCompatibilityVersion = 6;
 
 	////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -153,21 +153,33 @@ namespace uba
 
 		float UpdateCpuLoad();
 
+		// Backstop publish hook. Called from SessionServer::TraceSessionUpdate so the size
+		// header keeps advancing under steady write pressure even when no single writer
+		// happens to be the last-out.
+		void PublishIfQuiet();
+
+		// Snapshot of the published size header. Drives PublishIfQuiet first so callers
+		// streaming the trace to remote consumers see a fresh value.
+		u32 GetPublishedSize();
+
 	private:
-		struct WriterScope;
+		struct TraceWriter;
 		void ThreadLoop();
 		void FreeMemory();
-		bool EnsureMemory(u64 size);
+		bool CommitTo(u64 endPosition); // Slow path. Caller must hold m_memoryLock.
+		void PublishHeaderTo(u64 desired);
 		u32 AddString(StringView string);
 
 		LoggerWithWriter m_logger;
 		TString m_namedTrace;
 		TraceChannel m_channel;
-		Futex m_memoryLock;
+		Futex m_memoryLock; // Only held during the page-commit slow path.
 		FileMappingHandle m_memoryHandle;
 		u8* m_memoryBegin = nullptr;
-		u64 m_memoryPos = 0;
-		u64 m_memoryCommitted = 0;
+		Atomic<u64> m_memoryReserved = 0;
+		Atomic<u64> m_memoryCommitted = 0;
+		Atomic<u64> m_firstAbortPos = ~u64(0);
+		Atomic<u32> m_inflightWriters = 0;
 		u64 m_memoryCapacity = 0;
 		u64 m_startTime = ~u64(0);
 

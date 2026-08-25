@@ -30,7 +30,22 @@
 // and now, include the GenericPlatform class
 #include "../VulkanGenericPlatform.h"
 
-typedef FVulkanGenericPlatformWindowContext FVulkanPlatformWindowContext;
+// Carries the SDL_Window* plus the SDL window id captured at construction time (while the window is
+// provably alive). The id rides with the context through swapchain creation so the surface can be
+// released by that immutable, never-recycled id -- never by re-deriving it from a pointer that may
+// be stale or reused by destroy time. Ctor/IsValid are defined out-of-line so SDL stays out of this
+// header and IsValid can reach FVulkanLinuxPlatform::IsWindowValid.
+class FVulkanLinuxPlatformWindowContext : public FVulkanGenericPlatformWindowContext
+{
+public:
+	explicit FVulkanLinuxPlatformWindowContext(void* InWindowHandle);
+	uint32 GetWindowId() const { return WindowId; }
+	bool IsValid() const;
+private:
+	uint32 WindowId = 0;
+};
+
+typedef FVulkanLinuxPlatformWindowContext FVulkanPlatformWindowContext;
 
 class FVulkanLinuxPlatform : public FVulkanGenericPlatform
 {
@@ -47,6 +62,7 @@ public:
 	static void GetDeviceLayers(TArray<const ANSICHAR*>& OutLayers) {}
 
 	static void CreateSurface(FVulkanPlatformWindowContext& WindowContext, VkInstance Instance, VkSurfaceKHR* OutSurface);
+	static void DestroySurface(uint32 WindowId, VkInstance Instance, VkSurfaceKHR Surface);
 
 	/** Returns false if the native window handle has been destroyed (e.g. Wayland surface invalidated). */
 	static bool IsWindowValid(void* WindowHandle);

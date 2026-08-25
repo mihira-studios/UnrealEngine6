@@ -493,14 +493,8 @@ void FXGEControllerModule::WriteOutThreadProc()
 				Writer << Task->ID;
 				Writer << Task->CommandData.Command;
 
-				const FString InputFileName = FPaths::GetCleanFilename(Task->CommandData.InputFileName);
-				const FString OutputFileName = FPaths::GetCleanFilename(Task->CommandData.OutputFileName);
-				FString WorkerParameters = FString::Printf(TEXT("\"%s/\" %d 0 \"%s\" \"%s\" -xge_int %s"),
-					*Task->CommandData.WorkingDirectory,
-					Task->CommandData.DispatcherPID,
-					*InputFileName,
-					*OutputFileName,
-					*Task->CommandData.ExtraCommandArgs);
+				// XGE only prepends its own sentinel flag. Workers that don't care about -xge_int should ignore it.
+				FString WorkerParameters = FString::Printf(TEXT("-xge_int %s"), *Task->CommandData.ExtraCommandArgs);
 
 				Writer << WorkerParameters;
 				*reinterpret_cast<uint32*>(WriteBuffer.GetData()) = WriteBuffer.Num() - sizeof(uint32);

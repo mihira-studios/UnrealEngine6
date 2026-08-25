@@ -66,6 +66,7 @@ void URigMapperDefinitionEditorGraph::RebuildGraph()
 	ConstructNodes();
 	NotifyGraphChanged();
 	RequestRefreshLayout(true);
+	OnGraphStructureUpdated.Broadcast();
 }
 
 void URigMapperDefinitionEditorGraph::ConstructNodes()

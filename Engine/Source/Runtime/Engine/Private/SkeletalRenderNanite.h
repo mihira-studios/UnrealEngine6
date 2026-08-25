@@ -125,7 +125,7 @@ public:
 	virtual bool IsNaniteMesh() const override { return true; }
 	virtual const Nanite::FMaterialAudit* GetNaniteMaterials() const override { return &NaniteMaterials; }
 
-	virtual FSkinWeightVertexBuffer* GetSkinWeightVertexBuffer(int32 LODIndex) const;
+	virtual FSkinWeightVertexBufferInfo GetSkinWeightVertexBuffer_RenderThread(int32 LODIndex) const override;
 
 #if RHI_RAYTRACING	
 	FRayTracingGeometry RayTracingGeometry;
@@ -173,6 +173,7 @@ private:
 		TUniquePtr<FUnifiedBoneBuffer> UnifiedBoneBuffer;
 
 		FSkinWeightVertexBuffer* MeshObjectWeightBuffer = nullptr;
+		FSkinWeightVertexBufferInfo MeshObjectWeightBuffer_RenderThread;
 
 		FSkeletalMeshObjectLOD(ERHIFeatureLevel::Type InFeatureLevel, FSkeletalMeshRenderData* InRenderData, int32 InLOD)
 		: RenderData(InRenderData)

@@ -350,6 +350,7 @@ namespace UE::MediaCapture
 			{
 				// At the moment we only support Texture inputs
 				check(InputResource->Type == ERDGViewableResourceType::Texture);
+				FRDGTextureRef InputTexture = static_cast<FRDGTextureRef>(InputResource);
 
 				FRHICopyTextureInfo CopyInfo;
 				FVector2D SizeU;
@@ -357,13 +358,13 @@ namespace UE::MediaCapture
 				GetCopyInfo(Args, CopyInfo, SizeU, SizeV);
 
 				// If true, we will need to go through our different shader to convert from source format to out format (i.e RGB to YUV)
-				const bool bRequiresFormatConversion = Args.MediaCapture->DesiredPixelFormat != Args.GetFormat();
+				const bool bRequiresFormatConversion = Args.MediaCapture->DesiredPixelFormat != Args.GetFormat() || Args.MediaCapture->DesiredPixelFormat != InputTexture->Desc.Format;
 
 				RDG_EVENT_SCOPE_STAT(Args.GraphBuilder, MediaCapture_Conversion, "MediaCapture_Conversion");
 				TRACE_CPUPROFILER_EVENT_SCOPE(UMediaCapture::FormatConversion);
 				
 				FConversionPassArgs ConversionPassArgs;
-				ConversionPassArgs.SourceRGBTexture = static_cast<FRDGTextureRef>(InputResource);
+				ConversionPassArgs.SourceRGBTexture = InputTexture;
 				ConversionPassArgs.CopyInfo = CopyInfo;
 				ConversionPassArgs.bRequiresFormatConversion = bRequiresFormatConversion;
 				ConversionPassArgs.SizeU = SizeU;
@@ -391,14 +392,18 @@ namespace UE::MediaCapture
 		{
 			check(Args.InputResource && Args.InputResource->Type == ERDGViewableResourceType::Texture);
 			FRDGTextureDesc InputResourceDesc = static_cast<FRDGTextureRef>(Args.InputResource)->Desc;
-			
+
+			// Capture render pipeline still creates the pass resources even if it doesn't execute, and the format of the render target created here
+			// is used to determine the format of passes down the line, so if the format does not need uncompression, simply pass it through.
+			EPixelFormat OutputFormat = IsBlockCompressedFormat(InputResourceDesc.Format) ? PF_FloatRGBA : InputResourceDesc.Format;
+
 			FRDGTextureDesc UncompressedOutputTextureDesc = InputResourceDesc;
 			UncompressedOutputTextureDesc.Reset();
 			UncompressedOutputTextureDesc.NumMips = 1;
 			UncompressedOutputTextureDesc.Flags = TexCreate_None;
 			UncompressedOutputTextureDesc.Flags |= TexCreate_RenderTargetable | TexCreate_ShaderResource | TexCreate_UAV | TexCreate_NoFastClear;
 			UncompressedOutputTextureDesc.ClearValue = FClearValueBinding(FLinearColor(0, 0, 0, 0));
-			UncompressedOutputTextureDesc.Format = PF_FloatRGBA;
+			UncompressedOutputTextureDesc.Format = OutputFormat;
 
 			TRefCountPtr<IPooledRenderTarget> RenderTarget = AllocatePooledTexture(UncompressedOutputTextureDesc, TEXT("MediaCapture Uncompressed Output"));
 			return RenderTargetResource(MoveTemp(RenderTarget));

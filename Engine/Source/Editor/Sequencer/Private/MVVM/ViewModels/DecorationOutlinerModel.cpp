@@ -408,7 +408,8 @@ void FDecorationOutlinerModel::BuildSidebarMenu(FMenuBuilder& MenuBuilder)
  -----------------------------------------------------------------------------------*/
 FOutlinerSizing FDecorationOutlinerModel::GetOutlinerSizing() const
 {
-	const FViewDensityInfo Density = GetEditor()->GetViewDensity();
+	const TSharedPtr<FSequencerEditorViewModel> Editor = GetEditor();
+	const FViewDensityInfo Density = Editor ? Editor->GetViewDensity() : FViewDensityInfo();
 	float Height = Density.UniformHeight.Get(SequencerLayoutConstants::SectionAreaDefaultHeight);
 	if (auto It = SectionModelList.Iterate<FSectionModel>().begin(); It != SectionModelList.Iterate<FSectionModel>().end())
 	{

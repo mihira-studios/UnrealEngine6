@@ -81,7 +81,7 @@ public:
 				{
 					continue;
 				}
-				if ((Width > Cfg.Width && Cfg.Width) || (Height > Cfg.Height && Cfg.Height))
+				if (ElectraDecodersUtil::ExceedsMaxDimensions(Width, Height, Cfg.Width, Cfg.Height))
 				{
 					continue;
 				}

@@ -3,6 +3,7 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Collections.Immutable;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
@@ -277,13 +278,13 @@ namespace UnrealBuildBase
 		/// <param name="RulesFileType"></param>
 		/// <param name="FoundProjects">Projects to be compiled</param>
 		/// <param name="BaseDirectories">Base directories for all the projects</param>
-		/// <param name="DefineConstants">Collection of constants to be added to the project</param>
+		/// <param name="CustomGlobalProperties">Additional MSBuild global properties to set while building projects</param>
 		/// <param name="BuildFlags">Collection of flags to customize compilation</param>
 		/// <param name="bBuildSuccess"></param>
 		/// <param name="Logger"></param>
 		/// <returns>Collection of all the projects.  They will have been compiled.</returns>
 		public static Dictionary<FileReference, CsProjBuildRecordEntry> Build(Rules.RulesFileType RulesFileType,
-			HashSet<FileReference> FoundProjects, IEnumerable<DirectoryReference> BaseDirectories, IEnumerable<string>? DefineConstants,
+			HashSet<FileReference> FoundProjects, IEnumerable<DirectoryReference> BaseDirectories, IReadOnlyDictionary<string, IEnumerable<string>>? CustomGlobalProperties,
 			BuildFlags BuildFlags, out bool bBuildSuccess, ILogger Logger)
 		{
 			CsProjBuildHook Hook = new Hook(Logger, RulesFileType);
@@ -388,7 +389,7 @@ namespace UnrealBuildBase
 			}
 
 			// Fall back to the slower approach: use msbuild to load csproj files & build as necessary
-			return Build(FoundProjects, BuildFlags.HasFlag(BuildFlags.ForceCompile), out bBuildSuccess, Hook, BaseDirectories, DefineConstants, Logger);
+			return Build(FoundProjects, BuildFlags.HasFlag(BuildFlags.ForceCompile), out bBuildSuccess, Hook, BaseDirectories, CustomGlobalProperties, Logger);
 		}
 
 		/// <summary>
@@ -399,9 +400,9 @@ namespace UnrealBuildBase
 		[MethodImpl(MethodImplOptions.NoInlining)]
 		static Dictionary<FileReference, CsProjBuildRecordEntry> Build(HashSet<FileReference> FoundProjects,
 			bool bForceCompile, out bool bBuildSuccess, CsProjBuildHook Hook, IEnumerable<DirectoryReference> BaseDirectories,
-			IEnumerable<string>? DefineConstants, ILogger Logger)
+			IReadOnlyDictionary<string, IEnumerable<string>>? CustomGlobalProperties, ILogger Logger)
 		{
-			return CsProjBuilder.Build(FoundProjects, bForceCompile, out bBuildSuccess, Hook, BaseDirectories, DefineConstants ?? ([]), Logger);
+			return CsProjBuilder.Build(FoundProjects, bForceCompile, out bBuildSuccess, Hook, BaseDirectories, CustomGlobalProperties ?? ImmutableDictionary<string, IEnumerable<string>>.Empty, Logger);
 		}
 
 		/// <summary>

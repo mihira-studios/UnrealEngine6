@@ -12,6 +12,7 @@
 #include "IO/IoHash.h"
 #include "IO/PackageId.h"
 #include "Misc/AssertionMacros.h"
+#include "Misc/AssetReadLoggerConfig.h"
 #include "Misc/DateTime.h"
 #include "Misc/Guid.h"
 #include "Misc/ObjectThumbnail.h"
@@ -326,14 +327,16 @@ public:
         *   Note: This flag is accessed on different threads, do not mix with other bitfields above as the value returned might get corrupted.
         */
 	bool bIsCookedForEditor{ false };
+#endif
 
+#if WITH_EDITORONLY_DATA || UE_ENABLE_ASSET_READ_LOGGER
 private:
 	/** This flag is manipulated on different threads, do not mix with other bitfields above as they might get corrupted. */
 	std::atomic<bool> bHasBeenEndLoaded{ false };
 
 public:
 	/** This flag becomes true for loaded packages after serialization and postload and before returning from LoadPackage or calling load completion delegate.
-	  *  For newly created packages in editor, it becomes true once the package is saved. 
+	  *  For newly created packages in editor, it becomes true once the package is saved.
 	*/
 	bool GetHasBeenEndLoaded() const
 	{
@@ -343,7 +346,7 @@ public:
 	{
 		bHasBeenEndLoaded.store(bValue, std::memory_order_release);
 	}
-#endif
+#endif // WITH_EDITORONLY_DATA || UE_ENABLE_ASSET_READ_LOGGER
 
 private:
 #if WITH_EDITORONLY_DATA

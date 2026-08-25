@@ -615,36 +615,39 @@ const FInstancedPropertyBag* UPropertyBagHierarchyViewModel::GetPropertyBag() co
 
 void UPropertyBagHierarchyViewModel::AddMissingPropertiesToRoot(bool bSendNotification)
 {
-	if (!HierarchyRoot.IsValid())
+	if (!HierarchyRoot.IsValid() || !PropertyBagSchema.IsValid())
 	{
 		return;
 	}
-	
-	TArray<UPropertyBagHierarchyProperty*> NewProperties;
-	
-	if (const FInstancedPropertyBag* PropertyBag = GetPropertyBag())
+
+	const FInstancedPropertyBag* InstancedPropertyBag = GetPropertyBag();
+	const UPropertyBag* PropertyBag = InstancedPropertyBag ? InstancedPropertyBag->GetPropertyBagStruct() : nullptr;
+
+	// If the property bag is null or empty, there is nothing to do
+	if (!PropertyBag || PropertyBag->GetPropertyDescs().IsEmpty())
 	{
-		TArray<const UPropertyBagHierarchyProperty*> AllContainedProperties;
-		HierarchyRoot->GetChildrenOfType(AllContainedProperties, true);
-		
-		if (PropertyBagSchema.IsValid())
-		{
-			for (const FPropertyBagPropertyDesc& Desc : PropertyBag->GetPropertyBagStruct()->GetPropertyDescs())
-			{
-				if (!AllContainedProperties.ContainsByPredicate([Desc](const UPropertyBagHierarchyProperty* Candidate)
-				{
-					return Candidate->GetPropertyId() == Desc.ID;
-				}))
-				{
-					UPropertyBagHierarchyProperty* NewHierarchyProperty = NewObject<UPropertyBagHierarchyProperty>(HierarchyRoot.Get());
-					NewHierarchyProperty->Initialize(Desc);
-					HierarchyRoot->GetChildrenMutable().Add(NewHierarchyProperty);
-					NewProperties.Add(NewHierarchyProperty);
-				}
-			}
-		}		
+		return;
 	}
+
+	TArray<UPropertyBagHierarchyProperty*> NewProperties;
+
+	TArray<const UPropertyBagHierarchyProperty*> AllContainedProperties;
+	HierarchyRoot->GetChildrenOfType(AllContainedProperties, true);
 	
+	for (const FPropertyBagPropertyDesc& Desc : PropertyBag->GetPropertyDescs())
+	{
+		if (!AllContainedProperties.ContainsByPredicate([Desc](const UPropertyBagHierarchyProperty* Candidate)
+		{
+			return Candidate->GetPropertyId() == Desc.ID;
+		}))
+		{
+			UPropertyBagHierarchyProperty* NewHierarchyProperty = NewObject<UPropertyBagHierarchyProperty>(HierarchyRoot.Get());
+			NewHierarchyProperty->Initialize(Desc);
+			HierarchyRoot->GetChildrenMutable().Add(NewHierarchyProperty);
+			NewProperties.Add(NewHierarchyProperty);
+		}
+	}
+
 	if (NewProperties.Num() > 0)
 	{
 		if (HierarchyRootViewModel.IsValid())

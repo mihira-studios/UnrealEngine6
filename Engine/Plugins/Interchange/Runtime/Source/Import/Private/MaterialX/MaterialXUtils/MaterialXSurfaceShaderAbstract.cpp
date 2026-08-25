@@ -587,6 +587,9 @@ void FMaterialXSurfaceShaderAbstract::ConnectImageInputToOutput(const FConnectNo
 {
 	using namespace UE::Interchange::Materials::Standard::Nodes;
 
+	// Temporarily copy-pasted here so that we can submit this on a patch version
+	constexpr const char* GeomPropNameAttribute = "UE:GeomPropName";
+
 	if(UInterchangeTextureNode* TextureNode = CreateTextureNode<UInterchangeTexture2DNode>(Connect.UpstreamNode))
 	{
 		//By default set the output of a texture to RGB
@@ -608,6 +611,15 @@ void FMaterialXSurfaceShaderAbstract::ConnectImageInputToOutput(const FConnectNo
 		{
 			// Add a custom attribute that this image node is in fact a geompropvalue converted to an image, in order to update the TextureSample material expression with the baked texture
 			TextureShaderNode->AddBooleanAttribute(mx::Attributes::GeomPropImage, true);
+
+			// Carry the geompropvalue (primvar) name through to the Interchange shader node, so the
+			// USD pipeline can pair this TextureSample with the right entry in GeomPropValueNames
+			// by name instead of by traversal order (see AddPrimvarBakingAttributes in
+			// SchemaHandlerUtils.cpp).
+			if (Connect.UpstreamNode->hasAttribute(GeomPropNameAttribute))
+			{
+				TextureShaderNode->AddStringAttribute(GeomPropNameAttribute, Connect.UpstreamNode->getAttribute(GeomPropNameAttribute).c_str());
+			}
 		}
 		UInterchangeShaderPortsAPI::ConnectOuputToInputByName(Connect.ParentShaderNode, Connect.InputChannelName, TextureShaderNode->GetUniqueID(), OutputChannel);
 	}
@@ -1372,14 +1384,18 @@ void FMaterialXSurfaceShaderAbstract::ConnectNotInputToOutput(const FConnectNode
 void FMaterialXSurfaceShaderAbstract::ConnectSparseVolumeInputToOutput(const FConnectNode& Connect)
 {
 	using namespace UE::Interchange::Materials::Standard::Nodes;
+
+	// Temporarily copy-pasted here so that we can submit this on a patch version
+	constexpr const char* GeomPropNameAttribute = "UE:GeomPropName";
+	
 	// the sparse_volume node is not standard, it's only here for USD, just like <geompropvalue> baked from primvars coming from a surface material
 	// this one should only be created from a volume material in USD
 	// we'll set the SparseVolumeTexture in the PostProcessFactory
 	int32 OutputIndex = Connect.OutputName == "outA" ? 0 : 1;
 	UInterchangeShaderNode* TextureShaderNode = CreateShaderNode(Connect.UpstreamNode, Connect.UpstreamNode->getName().c_str(), TEXT("SparseVolumeTextureSampleParameter"));
-	if (Connect.UpstreamNode->hasAttribute(mx::Attributes::GeomPropSparseVolume))
+	if (Connect.UpstreamNode->hasAttribute(GeomPropNameAttribute))
 	{
-		TextureShaderNode->AddStringAttribute(UE::Interchange::USD::Primvar::ShaderNodeSparseVolumeTextureSample, Connect.UpstreamNode->getAttribute(mx::Attributes::GeomPropSparseVolume).c_str());
+		TextureShaderNode->AddStringAttribute(UE::Interchange::USD::Primvar::ShaderNodeSparseVolumeTextureSample, Connect.UpstreamNode->getAttribute(GeomPropNameAttribute).c_str());
 	}
 	const std::string& OutputTypeA = Connect.UpstreamNode->getNodeDef()->getOutput("outA")->getType();
 	

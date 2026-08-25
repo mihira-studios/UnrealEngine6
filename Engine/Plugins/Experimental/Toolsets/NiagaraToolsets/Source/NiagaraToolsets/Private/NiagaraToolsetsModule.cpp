@@ -14,6 +14,9 @@
 
 #include "ToolsetRegistry/ToolsetRegistry.h"
 #include "ToolsetRegistry/UToolsetRegistry.h"
+#include "ToolsetRegistry/ToolsetLibrary.h"
+
+#include "NiagaraExternalSystemEditorUtilities.h"
 
 #define LOCTEXT_NAMESPACE "FNiagaraToolsetsModule"
 
@@ -54,17 +57,37 @@ void FNiagaraToolsetsModule::RegisterToolsets()
 		}
 
 		bToolsetsRegistered = true;
+
+		// Converters must be registered before the toolset classes: RegisterToolsetClass bakes each
+		// tool's schema at registration and resolves converters then.
+		InstancedValueConverter = MakeShared<FToolsetNiagaraInstancedValueConverter>();
+		ToolsetRegistrySubsystem.GetValue()->ToolsetRegistry.RegisterConverter(InstancedValueConverter);
+
+		TypeDefConverter = MakeShared<FToolsetNiagaraTypeDefinitionConverter>();
+		ToolsetRegistrySubsystem.GetValue()->ToolsetRegistry.RegisterConverter(TypeDefConverter);
+
 		UToolsetRegistry::RegisterToolsetClass(UNiagaraToolset_Info::StaticClass());
 		UToolsetRegistry::RegisterToolsetClass(UNiagaraToolset_Component::StaticClass());
 		UToolsetRegistry::RegisterToolsetClass(UNiagaraToolset_Blueprint::StaticClass());
 		UToolsetRegistry::RegisterToolsetClass(UNiagaraToolset_System::StaticClass());
 		UToolsetRegistry::RegisterToolsetClass(UNiagaraToolset_Assets::StaticClass());
 
-		InstancedValueConverter = MakeShared<FToolsetNiagaraInstancedValueConverter>();
-		ToolsetRegistrySubsystem.GetValue()->ToolsetRegistry.RegisterConverter(InstancedValueConverter);
-
-		TypeDefConverter = MakeShared<FToolsetNiagaraTypeDefinitionConverter>();
-		ToolsetRegistrySubsystem.GetValue()->ToolsetRegistry.RegisterConverter(TypeDefConverter);
+		// Back Niagara's external-edit property reflection with UToolsetLibrary, which adds the
+		// permission and block-list checks and container diff that the default provider omits.
+		FNiagaraExternalEditPropertyProvider Provider;
+		Provider.ListStructProperties = [](const UStruct* Struct, bool bUserVisibleOnly)
+		{
+			return UToolsetLibrary::ListStructProperties(Struct, bUserVisibleOnly);
+		};
+		Provider.GetObjectProperties = [](const UObject* Object, const TArray<FName>& PropertyNames)
+		{
+			return UToolsetLibrary::GetObjectProperties(Object, PropertyNames);
+		};
+		Provider.SetObjectProperties = [](UObject* Object, const FString& PropertiesJson)
+		{
+			return UToolsetLibrary::SetObjectProperties(Object, PropertiesJson, EBypassContainerCheck::Yes);
+		};
+		UNiagaraExternalEditUtilities::SetPropertyProvider(Provider);
 	}
 }
 
@@ -73,6 +96,9 @@ void FNiagaraToolsetsModule::UnregisterToolsets()
 	if(bToolsetsRegistered)
 	{
 		bToolsetsRegistered = false;
+
+		UNiagaraExternalEditUtilities::ResetPropertyProvider();
+
 		UToolsetRegistry::UnregisterToolsetClass(UNiagaraToolset_Info::StaticClass());
 		UToolsetRegistry::UnregisterToolsetClass(UNiagaraToolset_Component::StaticClass());
 		UToolsetRegistry::UnregisterToolsetClass(UNiagaraToolset_Blueprint::StaticClass());

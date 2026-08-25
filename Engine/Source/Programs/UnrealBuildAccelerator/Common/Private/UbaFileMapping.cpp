@@ -11,6 +11,9 @@
 #include <dirent.h>
 #include <sys/file.h>
 #endif
+#if PLATFORM_LINUX
+#include "UbaLinuxRawSyscall.h" // RawSyscallDirect for UBA_USE_MEMFD path in UbaFileMapping.inl
+#endif
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 

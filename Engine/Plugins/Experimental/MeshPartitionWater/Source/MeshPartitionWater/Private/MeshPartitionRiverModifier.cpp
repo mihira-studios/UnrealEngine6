@@ -119,28 +119,29 @@ TArray<FBox> URiverModifier::ComputeBounds() const
 
 	if (const UWaterSplineComponent* SplineComp = GetWaterSpline())
 	{
-		const UWaterBodyComponent* WaterBodyComponent = GetWaterBodyComponent();
-		check(WaterBodyComponent);
-		const UWaterSplineMetadata* WaterSplineMetadata = WaterBodyComponent->GetWaterSplineMetadata();
-		check(WaterSplineMetadata);
-		
-		const FWaterBodyHeightmapSettings& HeightmapSettings = WaterBodyComponent->GetWaterHeightmapSettings();
-		const float Falloff = HeightmapSettings.FalloffSettings.FalloffWidth;
-		const float EdgeOffset = HeightmapSettings.FalloffSettings.EdgeOffset;
-
-		auto GetWidthForDistanceAlongSpline = [&](float DistanceAlongSpline)
+		if (const UWaterBodyComponent* WaterBodyComponent = GetWaterBodyComponent())
 		{
-			const float Key = SplineComp->GetInputKeyValueAtDistanceAlongSpline(DistanceAlongSpline);
-			const float HalfWidth = Falloff + EdgeOffset + WaterSplineMetadata->RiverWidth.Eval(Key);
-			return HalfWidth;
-		};
+			if (const UWaterSplineMetadata* WaterSplineMetadata = WaterBodyComponent->GetWaterSplineMetadata())
+			{
+				const FWaterBodyHeightmapSettings& HeightmapSettings = WaterBodyComponent->GetWaterHeightmapSettings();
+				const float Falloff = HeightmapSettings.FalloffSettings.FalloffWidth;
+				const float EdgeOffset = HeightmapSettings.FalloffSettings.EdgeOffset;
 
-		auto GetHeightForDistanceAlongSpline = [this](float)
-		{
-			return MaxZDistance;
-		};
+				auto GetWidthForDistanceAlongSpline = [&](float DistanceAlongSpline)
+				{
+					const float Key = SplineComp->GetInputKeyValueAtDistanceAlongSpline(DistanceAlongSpline);
+					const float HalfWidth = Falloff + EdgeOffset + WaterSplineMetadata->RiverWidth.Eval(Key);
+					return HalfWidth;
+				};
 
-		Boxes = Utils::CollectBoundingBoxesForSpline(SplineComp, GetWidthForDistanceAlongSpline, GetHeightForDistanceAlongSpline, FMath::Square(500.));
+				auto GetHeightForDistanceAlongSpline = [this](float)
+				{
+					return MaxZDistance;
+				};
+
+				Boxes = Utils::CollectBoundingBoxesForSpline(SplineComp, GetWidthForDistanceAlongSpline, GetHeightForDistanceAlongSpline, FMath::Square(500.));
+			}
+		}
 	}
 
 	return Boxes;

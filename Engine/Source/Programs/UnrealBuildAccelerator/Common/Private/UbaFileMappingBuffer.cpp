@@ -46,7 +46,7 @@ namespace uba
 		if (!m_memoryHandle.IsValid())
 			return false;
 		m_memory = m_allocator.ReserveMemory(m_memoryHandle, m_capacity); // We manually commit to memory
-		return true;
+		return m_memory != nullptr;
 	}
 
 	MappedView FileMappingBuffer::AllocAndMapView(u64 size, u64 alignment, const tchar* hint, bool isIndependent)

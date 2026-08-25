@@ -19,6 +19,61 @@
 #include "HAL/PlatformApplicationMisc.h"
 
 /**
+ * Line terminator used for the TSF/IME (ITextInputMethodContext) ACP coordinate space.
+ * The platform default LINE_TERMINATOR is "\r\n" (2 chars) on Windows, but the Korean (and other
+ * composition-based) IME calculates ACP indices assuming a single-character line break. Exposing a
+ * 2-char line break leaves an unaddressable position between '\r' and '\n', which desyncs composition.
+ * Every method that talks to TSF must use this single-character terminator so the ACP space matches 1:1.
+ */
+static const TCHAR* const GIMETSFLineTerminator = TEXT("\n");
+
+namespace SlateEditableTextLayoutIME
+{
+	/**
+	 * Computes the minimal changed sub-range between two strings by trimming their common prefix and
+	 * common suffix, expressed in the half-open form TSF's NotifyTextChanged() expects:
+	 *     acpStart  = OutBeginIndex
+	 *     acpOldEnd = OutBeginIndex + OutOldLength
+	 *     acpNewEnd = OutBeginIndex + OutNewLength
+	 * Reporting only the touched span (rather than the whole document) avoids the overflow-like
+	 * behaviour TSF exhibits on full-document change reports and keeps composition anchoring stable.
+	 *
+	 * Both strings must already be in the same coordinate space the rest of the IME path uses, i.e. a
+	 * single-character (\n) line terminator - see GIMETSFLineTerminator.
+	 *
+	 * @return true if the strings differ (out-params then describe a non-empty edit); false if identical.
+	 */
+	static bool ComputeMinimalChangedRange(const FString& OldString, const FString& NewString, int32& OutBeginIndex, int32& OutOldLength, int32& OutNewLength)
+	{
+		const int32 OldLen = OldString.Len();
+		const int32 NewLen = NewString.Len();
+		const int32 MinLen = FMath::Min(OldLen, NewLen);
+
+		int32 CommonPrefixLen = 0;
+		while (CommonPrefixLen < MinLen && OldString[CommonPrefixLen] == NewString[CommonPrefixLen])
+		{
+			++CommonPrefixLen;
+		}
+
+		int32 OldSuffixStart = OldLen;
+		int32 NewSuffixStart = NewLen;
+		while (OldSuffixStart > CommonPrefixLen && NewSuffixStart > CommonPrefixLen
+			&& OldString[OldSuffixStart - 1] == NewString[NewSuffixStart - 1])
+		{
+			--OldSuffixStart;
+			--NewSuffixStart;
+		}
+
+		OutBeginIndex = CommonPrefixLen;
+		OutOldLength = OldSuffixStart - CommonPrefixLen;
+		OutNewLength = NewSuffixStart - CommonPrefixLen;
+
+		// Identical strings collapse to a zero-length edit; let the caller skip the notification entirely.
+		return OutOldLength != 0 || OutNewLength != 0;
+	}
+}
+
+/**
  * Ensure that text transactions are always completed.
  * i.e. never forget to call EndEditTransaction();
  */
@@ -2722,7 +2777,9 @@ void FSlateEditableTextLayout::UpdateCursorHighlight()
 	if (bIsComposing)
 	{
 		FTextLayout::FTextOffsetLocations OffsetLocations;
-		TextLayout->GetTextOffsetLocations(OffsetLocations);
+		// CompositionRange comes from TSF in the \n ACP space, so resolve it back to a text location using
+		// the same single-character line terminator, otherwise the composition underline lands on the wrong glyph.
+		TextLayout->GetAsTextAndOffsets(nullptr, &OffsetLocations, GIMETSFLineTerminator);
 
 		const FTextRange CompositionRange = TextInputMethodContext->GetCompositionRange();
 		const FTextLocation CompositionBeginLocation = OffsetLocations.OffsetToTextLocation(CompositionRange.BeginIndex);
@@ -3208,9 +3265,32 @@ void FSlateEditableTextLayout::EndEditTransaction()
 
 		if (TextInputMethodChangeNotifier.IsValid() && TextInputMethodContext.IsValid())
 		{
-			uint32 OldLen = StateBeforeChangingText.GetValue().Text.ToString().Len();
-			uint32 NewLen = EditedText.ToString().Len();
-			TextInputMethodChangeNotifier->NotifyTextChanged(0, OldLen, NewLen);
+			// Don't notify TSF while the IME is composing: TSF already drives (and knows about) its own
+			// composition edits, and reporting them back as an "external" change double-counts indices and
+			// corrupts the position model. EndComposition() calls EndEditTransaction() while bIsComposing is
+			// still true, so the final commit is suppressed here too - which is correct, TSF already has it.
+			if (!TextInputMethodContext->IsComposing())
+			{
+				// Compute the changed range in the SAME single-character (\n) ACP space that every other
+				// IME/TSF method reports, so the notified indices line up 1:1 with TSF's model. Using
+				// GetEditableText() here (CRLF on Windows) would put the notification in a different space
+				// than GetTextLength()/GetSelectionRange()/GetTextInRange(), reintroducing the desync.
+				FString OldString = StateBeforeChangingText.GetValue().Text.ToString();
+				OldString.ReplaceInline(TEXT("\r\n"), TEXT("\n"), ESearchCase::CaseSensitive);
+				FString NewString;
+				TextLayout->GetAsTextAndOffsets(&NewString, nullptr, GIMETSFLineTerminator);
+
+				// Report only the actually-changed span instead of the whole document. ComputeMinimalChangedRange
+				// returns false when the two \n-space strings are identical, in which case there is nothing for
+				// TSF to reconcile and we skip the (degenerate, zero-length) notification entirely.
+				int32 ChangedBeginIndex = 0;
+				int32 ChangedOldLength = 0;
+				int32 ChangedNewLength = 0;
+				if (SlateEditableTextLayoutIME::ComputeMinimalChangedRange(OldString, NewString, ChangedBeginIndex, ChangedOldLength, ChangedNewLength))
+				{
+					TextInputMethodChangeNotifier->NotifyTextChanged(ChangedBeginIndex, ChangedOldLength, ChangedNewLength);
+				}
+			}
 		}
 
 		// Text was actually changed, so push the undo state we previously saved off
@@ -3944,7 +4024,7 @@ uint32 FSlateEditableTextLayout::FTextInputMethodContext::GetTextLength()
 	}
 
 	FTextLayout::FTextOffsetLocations OffsetLocations;
-	OwnerLayout->TextLayout->GetTextOffsetLocations(OffsetLocations);
+	OwnerLayout->TextLayout->GetAsTextAndOffsets(nullptr, &OffsetLocations, GIMETSFLineTerminator);
 	return OffsetLocations.GetTextLength();
 }
 
@@ -3962,7 +4042,7 @@ void FSlateEditableTextLayout::FTextInputMethodContext::GetSelectionRange(uint32
 	const FTextLocation SelectionLocation = OwnerLayout->SelectionStart.Get(CursorInteractionPosition);
 
 	FTextLayout::FTextOffsetLocations OffsetLocations;
-	OwnerLayout->TextLayout->GetTextOffsetLocations(OffsetLocations);
+	OwnerLayout->TextLayout->GetAsTextAndOffsets(nullptr, &OffsetLocations, GIMETSFLineTerminator);
 
 	const bool bHasSelection = SelectionLocation != CursorInteractionPosition;
 	if (bHasSelection)
@@ -4007,7 +4087,7 @@ void FSlateEditableTextLayout::FTextInputMethodContext::SetSelectionRange(const 
 	const uint32 MaxIndex = FMath::Min(MinIndex + Length, TextLength);
 
 	FTextLayout::FTextOffsetLocations OffsetLocations;
-	OwnerLayout->TextLayout->GetTextOffsetLocations(OffsetLocations);
+	OwnerLayout->TextLayout->GetAsTextAndOffsets(nullptr, &OffsetLocations, GIMETSFLineTerminator);
 
 	// We need to translate the indices into document space
 	const FTextLocation MinTextLocation = OffsetLocations.OffsetToTextLocation(MinIndex);
@@ -4044,8 +4124,11 @@ void FSlateEditableTextLayout::FTextInputMethodContext::GetTextInRange(const uin
 		return;
 	}
 
-	const FText EditedText = OwnerLayout->GetEditableText();
-	OutString = EditedText.ToString().Mid(BeginIndex, Length);
+	// Use the same single-character (\n) line-terminator ACP space the rest of the IME path uses,
+	// so BeginIndex/Length coming from TSF index into the correct characters across line breaks.
+	FString FullText;
+	OwnerLayout->TextLayout->GetAsTextAndOffsets(&FullText, nullptr, GIMETSFLineTerminator);
+	OutString = FullText.Mid(BeginIndex, Length);
 }
 
 void FSlateEditableTextLayout::FTextInputMethodContext::SetTextInRange(const uint32 BeginIndex, const uint32 Length, const FString& InString)
@@ -4085,7 +4168,7 @@ int32 FSlateEditableTextLayout::FTextInputMethodContext::GetCharacterIndexFromPo
 	const FTextLocation CharacterPosition = OwnerLayout->TextLayout->GetTextLocationAt(Point * OwnerLayout->TextLayout->GetScale());
 
 	FTextLayout::FTextOffsetLocations OffsetLocations;
-	OwnerLayout->TextLayout->GetTextOffsetLocations(OffsetLocations);
+	OwnerLayout->TextLayout->GetAsTextAndOffsets(nullptr, &OffsetLocations, GIMETSFLineTerminator);
 
 	return OffsetLocations.TextLocationToOffset(CharacterPosition);
 }
@@ -4100,7 +4183,7 @@ bool FSlateEditableTextLayout::FTextInputMethodContext::GetTextBounds(const uint
 	}
 
 	FTextLayout::FTextOffsetLocations OffsetLocations;
-	OwnerLayout->TextLayout->GetTextOffsetLocations(OffsetLocations);
+	OwnerLayout->TextLayout->GetAsTextAndOffsets(nullptr, &OffsetLocations, GIMETSFLineTerminator);
 
 	const FTextLocation BeginLocation = OffsetLocations.OffsetToTextLocation(BeginIndex);
 	const FTextLocation EndLocation = OffsetLocations.OffsetToTextLocation(BeginIndex + Length);

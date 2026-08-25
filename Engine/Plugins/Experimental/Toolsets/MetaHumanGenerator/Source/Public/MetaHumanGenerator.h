@@ -27,4 +27,8 @@ class METAHUMANGENERATOR_API UMetaHumanGeneratorSubsystemWrapper : public UObjec
 public:
 	UFUNCTION(BlueprintCallable, Category = "MetaHumanGenerator")
 	static void ResetNeckToBody(UMetaHumanCharacter* InCharacter);
+
+private:
+	UFUNCTION(BlueprintCallable, Category = "MetaHumanGenerator")
+	static bool IsOptionalContentInstalled();
 };

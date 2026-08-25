@@ -170,8 +170,13 @@ namespace uba
 #else
 			auto written = write(AsFileDescriptor(fileHandle), buffer, writeLeft);
 			if (written == -1)
+			{
+				if (errno == EINTR)
+					continue; // signal-interrupted; retry from same position
 				return false;
+			}
 #endif
+			buffer += written;
 			writeLeft -= written;
 		}
 		return true;
@@ -314,7 +319,13 @@ namespace uba
 #else
 		ENSURE_TERMINATED(fileName);
 		struct stat attr;
+		// With symlink support, lstat preserves S_IFLNK so the dirtable can record symlinks
+		// distinctly from their targets. Without it, fall back to stat (target-resolving).
+	#if UBA_SUPPORT_SYMLINKS
+		int res = lstat(fileName.data, &attr);
+	#else
 		int res = stat(fileName.data, &attr);
+	#endif
 		if (res != 0)
 		{
 			if (errno != ENOENT)
@@ -601,7 +612,7 @@ namespace uba
 		cacheKey.push_back(TC('\x1f'));
 		cacheKey.append(applicationDir.data, applicationDir.count);
 
-		SCOPED_FUTEX_READ(m_lock, lock);
+		SCOPED_FUTEX_READ(m_lock, readLock);
 		auto it = m_map.find(cacheKey);
 		if (it != m_map.end())
 		{
@@ -610,15 +621,16 @@ namespace uba
 			out.Append(it->second.c_str(), u32(it->second.size()));
 			return true;
 		}
-		lock.Leave();
+		readLock.Leave();
 
 		int result = InternalSearchPathForFile(logger, out, file, workingDir, applicationDir);
-		if (result == -1)
-			return false; // don't cache hard errors
+		if (result != 1)
+			return false; // Cache only cache hits - Files could be created later and we don't want cache to say they don't exist. Ideally maybe SearchPathCache should be used in very specific scenarios
 
-		lock.Enter();
-		m_map.emplace(std::move(cacheKey), result == 1 ? out.ToString() : TString());
-		return result == 1;
+		SCOPED_FUTEX(m_lock, writeLock);
+		if (m_map.find(cacheKey) == m_map.end())
+			m_map.emplace(std::move(cacheKey), out.ToString());
+		return true;
 	}
 
 	FileHandle CreateFileW(const tchar* fileName, u32 desiredAccess, u32 shareMode, u32 createDisp, u32 flagsAndAttributes)
@@ -735,6 +747,11 @@ namespace uba
 			SetLastError(ERROR_PATH_NOT_FOUND);
 			return false;
 		}
+		if (errno == EACCES)
+		{
+			SetLastError(ERROR_ACCESS_DENIED);
+			return InvalidFileHandle;
+		}
 		UBA_ASSERTF(false, TC("CreateDirectoryW failed creating %s - error handling %i not handled (%s)"), pathName, errno, strerror(errno));
 		return false;
 #endif
@@ -761,6 +778,16 @@ namespace uba
 			SetLastError(ERROR_DIR_NOT_EMPTY);
 			return false;
 		}
+		if (errno == ENOTDIR)
+		{
+			SetLastError(ERROR_ACCESS_DENIED);
+			return false;
+		}
+		if (errno == EPERM || errno == EACCES)
+		{
+			SetLastError(ERROR_ACCESS_DENIED);
+			return false;
+		}
 		UBA_ASSERTF(false, TC("RemoveDirectoryW error handling not implemented (%s): %s"), strerror(errno), pathName);
 		return false;
 #endif
@@ -783,6 +810,16 @@ namespace uba
 			return false;
 		}
 		if (errno == EPERM)
+		{
+			SetLastError(ERROR_ACCESS_DENIED);
+			return false;
+		}
+		if (errno == ENOTEMPTY || errno == EEXIST)
+		{
+			SetLastError(ERROR_DIR_NOT_EMPTY);
+			return false;
+		}
+		if (errno == EISDIR)
 		{
 			SetLastError(ERROR_ACCESS_DENIED);
 			return false;
@@ -997,7 +1034,7 @@ namespace uba
 #if PLATFORM_WINDOWS
 		return FILE_ATTRIBUTE_DIRECTORY;
 #else
-		return S_IFDIR | S_IRUSR | S_IWUSR | S_IRGRP | S_IROTH;
+		return S_IFDIR | S_IRUSR | S_IWUSR | S_IXUSR | S_IRGRP | S_IXGRP | S_IROTH | S_IXOTH;
 #endif
 	}
 
@@ -1084,7 +1121,7 @@ namespace uba
 	bool SearchPathW(const tchar* a, const tchar* b, const tchar* c, u32 d, tchar* e, tchar** f)
 	{
 #if PLATFORM_WINDOWS
-		return ::SearchPathW(a, b, c, d, e, f);
+		return ::SearchPathW(a, b, c, d, e, f) != 0;
 #else
 		UBA_ASSERTF(false, TC("SearchPathW not implemented"));
 		return false;

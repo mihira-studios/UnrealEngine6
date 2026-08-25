@@ -79,7 +79,8 @@ struct Evaluator::Accessor {
                     if (expectedType == rl4::ml::cpu::OperationSetType::MLP) {
                         ASSERT_EQ(opSet->getType(), rl4::ml::cpu::OperationSetType::MLP);
                         const auto& params =
-                            rltests::ml::block4::optimized::mlOperationParameters[mlTypeIndex][mlOperationSetIndex][mlOperationIndex];
+                            rltests::ml::block4::optimized::mlOperationParameters[mlTypeIndex][mlOperationSetIndex]
+                                                                                 [mlOperationIndex];
                         const auto neuralNetIndex = static_cast<std::uint16_t>(params[0]);
                         RuntimeTemplateInstantiator rti{&config};
                         rti.invoke<MLPSetVerifier, void>(opSet, mlOperationIndex, neuralNetIndex);

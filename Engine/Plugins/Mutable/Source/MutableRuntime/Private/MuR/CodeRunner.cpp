@@ -257,7 +257,7 @@ namespace UE::Mutable::Private
 	}
 
 
-	TTuple<UE::Tasks::FTask, TFunction<void()>> CodeRunner::LoadExternalMeshAsync(FExternalResourceId Id, int32 LODIndex, int32 SectionIndex, uint8 ConversionFlags, TFunction<void(TManagedPtr<FMesh>)>& ResultCallback)
+	TTuple<UE::Tasks::FTask, TFunction<void()>> CodeRunner::LoadExternalMeshAsync(FExternalResourceId Id, int32 BaseLODIndex, int32 BaseSectionIndex, int32 LODBias, uint8 ConversionFlags, TFunction<void(TManagedPtr<FMesh>)>& ResultCallback)
 	{
 		MUTABLE_CPUPROFILER_SCOPE(LoadExternalImageAsync);
 
@@ -266,7 +266,7 @@ namespace UE::Mutable::Private
 			if (Id.ReferenceResourceId == PASSTHROUGH_ID_INVALID)
 			{
 				// It's a parameter mesh
-				return ExternalResourceProvider->GetMeshAsync(Id.MeshParameter, LODIndex, SectionIndex, ConversionFlags, ResultCallback);
+				return ExternalResourceProvider->GetMeshAsync(Id.MeshParameter, BaseLODIndex, BaseSectionIndex, LODBias, ConversionFlags, ResultCallback);
 			}
 			else
 			{
@@ -2740,7 +2740,7 @@ namespace UE::Mutable::Private
 						TManagedPtr<FMesh> Result = CreateMesh();
 
 						bool bOutSuccess = false;
-						MeshProject(Result.Get(), Mesh.Get(), Projector, bOutSuccess);
+						MeshProject(Result.Get(), Mesh.Get(), Projector, Args.LayoutIndex, bOutSuccess);
 						if (!bOutSuccess)
 						{
 							StoreMesh(Item, Mesh);
@@ -3381,6 +3381,123 @@ namespace UE::Mutable::Private
             break;
         }
 
+        case EOpType::IM_CONFORM:
+        {
+			FOperation::ImageConformArgs Args = Program.GetOpArgs<FOperation::ImageConformArgs>(Item.At);
+            switch (Item.Stage)
+            {
+            case 0:
+                AddOp(FScheduledOp(Item.At, Item, 1), FScheduledOp(Args.Source, Item));
+                break;
+
+            case 1:
+            {
+				MUTABLE_CPUPROFILER_SCOPE(IM_CONFORM)
+
+				TManagedPtr<const FImage> Source = LoadImage(FCacheAddress(Args.Source, Item));
+			
+				EImageFormat SourceFormat = Source->GetFormat();
+				EImageFormat TargetFormat = SourceFormat;
+
+				if (Args.ConformDescriptor.FormatIfAlpha != EImageFormat::None && 
+					GetImageFormatData(SourceFormat).Channels > 3)
+				{
+					TargetFormat = Args.ConformDescriptor.FormatIfAlpha;
+				}
+				else if (Args.ConformDescriptor.m_format != EImageFormat::None)
+				{
+					TargetFormat = Args.ConformDescriptor.m_format;
+				}
+			
+				EImageFormat SourceUncompressedFormat = GetUncompressedFormat(Source->GetFormat());
+
+				int32 MipsToSkip = Item.ExecutionOptions;
+				FImageSize ConformSize = FImageSize(
+						FMath::Max(1, Args.ConformDescriptor.m_size.X >> MipsToSkip),
+						FMath::Max(1, Args.ConformDescriptor.m_size.Y >> MipsToSkip));
+	
+				FImageSize TargetSize = Args.ConformDescriptor.m_size == FImageSize{0,0} ? Source->GetSize() : ConformSize;
+
+
+				if (TargetSize != Source->GetSize() && SourceUncompressedFormat != Source->GetFormat())
+				{
+					MUTABLE_CPUPROFILER_SCOPE(IM_CONFORM::Decompress)
+					TManagedPtr<FImage> Uncompressed = CreateImage(Source->GetSizeX(), Source->GetSizeY(), Source->GetLODCount(), SourceUncompressedFormat, EInitializationType::NotInitialized);
+					
+					bool bSuccess = true;
+					ImOp.ImagePixelFormat(bSuccess, Settings.ImageCompressionQuality, Uncompressed.Get(), Source.Get());
+					check(bSuccess);
+
+					Source = Uncompressed;
+				}	
+
+				if (Source->GetSize() != TargetSize)
+				{
+					MUTABLE_CPUPROFILER_SCOPE(IM_CONFORM::Resize)
+					check(Source->GetFormat() == GetUncompressedFormat(Source->GetFormat()));
+
+					// ImageResizeLinear does not populate mips, the new image drops the mips. The ImageMipMap step will repopulate if needed.
+					// TODO: Optimization, if The resize exactly down by two we could simply drop a mip.
+					TManagedPtr<FImage> Resized = CreateImage(TargetSize.X, TargetSize.Y, 1, Source->GetFormat(), EInitializationType::NotInitialized);
+					ImOp.ImageResizeLinear(Resized.Get(), Settings.ImageCompressionQuality, Source.Get());
+
+					Source = Resized;
+				}
+
+
+				if (Source->GetFormat() != TargetFormat)
+				{
+					MUTABLE_CPUPROFILER_SCOPE(IM_CONFORM::Refromat)
+					TManagedPtr<FImage> Reformated = CreateImage(Source->GetSizeX(), Source->GetSizeY(), Source->GetLODCount(), TargetFormat, EInitializationType::NotInitialized);
+
+					bool bSuccess = true;
+					ImOp.ImagePixelFormat(bSuccess, Settings.ImageCompressionQuality, Reformated.Get(), Source.Get());
+					check(bSuccess);
+
+					Source = Reformated;
+				}
+
+
+				const int32 MaxLevelCount = FImage::GetMipmapCount(Source->GetSizeX(), Source->GetSizeY());
+
+				int32 TargetNumLODs = Source->GetLODCount();
+				if (Args.ConformDescriptor.m_lods == 0xFF)
+				{
+					TargetNumLODs = FMath::Max(Source->GetLODCount(), MaxLevelCount);
+				}
+				else if (Args.ConformDescriptor.m_lods != 0)
+				{
+					TargetNumLODs = FMath::Max((int32)Args.ConformDescriptor.m_lods, Source->GetLODCount());
+					TargetNumLODs = FMath::Min(TargetNumLODs, MaxLevelCount);
+				}
+
+				if (Source->GetLODCount() < TargetNumLODs)
+				{
+					int32 StartLOD = Source->GetLODCount() - 1;
+
+					// We can add mips in place, takeover source.
+					TManagedPtr<FImage> Image = CloneOrTakeOver(MoveTemp(Source));
+			
+					Image->DataStorage.SetNumLODs(TargetNumLODs);
+
+					FMipmapGenerationSettings MipSettings{};
+					ImOp.ImageMipmap(Settings.ImageCompressionQuality, Image.Get(), Image.Get(), StartLOD, TargetNumLODs, MipSettings);
+					
+					Source = Image;
+				}
+
+				StoreImage(Item, Source);
+
+				break;
+            }
+
+            default:
+                check(false);
+            }
+
+            break;
+        }
+
         case EOpType::IM_MIPMAP:
         {
 			FOperation::ImageMipmapArgs Args = Program.GetOpArgs<FOperation::ImageMipmapArgs>(Item.At);
@@ -3769,8 +3886,8 @@ namespace UE::Mutable::Private
 						SrcImageSize.Y / SourceLayoutGridSize.Y);
 
 				FIntVector2 DstLayoutGridSizeInPixels = FIntVector2(
-						DstImageSize.X / SourceLayoutGridSize.X,
-						DstImageSize.Y / SourceLayoutGridSize.Y);
+						DstImageSize.X / ComposeLayoutGridSize.X,
+						DstImageSize.Y / ComposeLayoutGridSize.Y);
 
 				float BestMaxLODForSourceImage = 0.0f;
 				float BestMinLODForSourceImage = std::numeric_limits<float>::max();
@@ -7280,7 +7397,7 @@ namespace UE::Mutable::Private
 							}
 
 						}
-						else
+						else if(LODs.IsValidIndex(ItemLODIndex))
 						{
 							FScheduledOp LODOp(LODs[ItemLODIndex], Item);
 							LODOp.ExecutionOptions = static_cast<uint8>(EMeshContentFlags::AllFlags);
@@ -7333,7 +7450,7 @@ namespace UE::Mutable::Private
 								Result->LODs[LODIndex] = SkeletalMeshLOD;
 							}
 						}
-						else
+						else if (LODs.IsValidIndex(ItemLODIndex))
 						{
 							const FOperation::ADDRESS LODAddress = LODs[ItemLODIndex];
 
@@ -8673,6 +8790,69 @@ namespace UE::Mutable::Private
 
 			break;
 		}
+
+		case EOpType::IM_CONFORM:
+		{
+			MUTABLE_CPUPROFILER_SCOPE(RunCodeImageDesc_IM_CONFORM);
+			FOperation::ImageConformArgs Args = Program.GetOpArgs<FOperation::ImageConformArgs>(Item.At);
+			switch (Item.Stage)
+			{
+			case 0:
+			{
+				AddOp(FScheduledOp(Item.At, Item, 1), 
+						FScheduledOp(Args.Source, Item, 0));
+				break;
+			}
+			case 1:
+			{
+				FExtendedImageDesc Result = LoadImageDesc(FCacheAddress(Args.Source, Item));
+ 
+				EImageFormat OldFormat = Result.m_format;
+				EImageFormat NewFormat = OldFormat;
+
+				if (Args.ConformDescriptor.FormatIfAlpha != EImageFormat::None && 
+					GetImageFormatData(OldFormat).Channels > 3)
+				{
+					NewFormat = Args.ConformDescriptor.FormatIfAlpha;
+				}
+				else if (Args.ConformDescriptor.m_format != EImageFormat::None)
+				{
+					NewFormat = Args.ConformDescriptor.m_format;
+				}
+
+				FImageSize TargetSize = Result.m_size;
+				if (Args.ConformDescriptor.m_size != FImageSize(0, 0))
+				{
+					TargetSize = Args.ConformDescriptor.m_size;
+				}
+
+				const int32 MaxLevelCount = FImage::GetMipmapCount(TargetSize.X, TargetSize.Y);
+				int32 TargetNumLODs = Result.m_lods;
+				if (Args.ConformDescriptor.m_lods == 0xFF)
+				{
+					TargetNumLODs = FMath::Max((int32)Result.m_lods, MaxLevelCount);
+				}
+				else if (Args.ConformDescriptor.m_lods != 0)
+				{
+					TargetNumLODs = FMath::Max((int32)Args.ConformDescriptor.m_lods, (int32)Result.m_lods);
+					TargetNumLODs = FMath::Min(TargetNumLODs, MaxLevelCount); 
+				}
+
+				Result.m_format = NewFormat;
+				Result.m_lods = TargetNumLODs;
+				Result.m_size = TargetSize;
+
+				StoreImageDesc(Item, Result);
+				break;
+			}
+
+			default:
+				check(false);
+			}
+
+			break;
+		}
+
 
 		case EOpType::IM_MIPMAP:
 		{

@@ -8,6 +8,9 @@
 #include "Templates/SharedPointer.h"
 #include "TmvMediaFrameInfo.h"
 
+// Full definition lives in Internal/SampleConverter/TmvMediaFrameMipBuffer.h.
+// The pool's public API only needs the handle (above) and a raw pointer for
+// internal pool storage; the .cpp pulls in the full type.
 class FTmvMediaFrameMipBuffer;
 
 #define UE_API TMVMEDIA_API

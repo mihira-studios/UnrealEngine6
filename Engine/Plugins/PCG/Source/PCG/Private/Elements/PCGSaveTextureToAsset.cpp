@@ -88,9 +88,13 @@ namespace PCGSaveTextureToAssetHelpers
 		switch (InFormat)
 		{
 		// HDR formats: sRGB is forced off because the sRGB transfer function clamps to [0,1] and applies gamma, which is incompatible with linear float data.
+		// Uncompressed formats are preferred because BC6H is RGB-only and discards the alpha channel.
 		case TSF_RGBA16F:
+			Texture->CompressionSettings = TC_HDR;
+			Texture->SRGB = false;
+			break;
 		case TSF_RGBA32F:
-			Texture->CompressionSettings = TC_HDR_Compressed;
+			Texture->CompressionSettings = TC_HDR_F32;
 			Texture->SRGB = false;
 			break;
 		case TSF_R16F:

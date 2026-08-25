@@ -338,7 +338,12 @@ UMovieScene* UWidgetAnimation::GetMovieScene() const
 UObject* UWidgetAnimation::CreateDirectorInstance(TSharedRef<const FSharedPlaybackState> SharedPlaybackState, FMovieSceneSequenceID SequenceID)
 {
 	// Widget animations do not create separate director instances, but just re-use the UUserWidget from the playback context
-	UUserWidget* WidgetContext = CastChecked<UUserWidget>(SharedPlaybackState->GetPlaybackContext());
+	UUserWidget* WidgetContext = CastChecked<UUserWidget>(SharedPlaybackState->GetPlaybackContext(), ECastCheckedType::NullAllowed);
+	if (!WidgetContext)
+	{
+		return nullptr;
+	}
+
 	return WidgetContext;
 }
 

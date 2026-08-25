@@ -538,10 +538,21 @@ void SMetaHumanIdentityPartsEditor::AddPartsFromAsset(UObject* InAsset, bool bIn
 		}
 		else if (InAsset->IsA<UFootageCaptureData>())
 		{
-			CaptureData = CastChecked<UFootageCaptureData>(InAsset);
+			UFootageCaptureData* FootageCaptureData = CastChecked<UFootageCaptureData>(InAsset);
+			UFootageCaptureData::FVerifyResult VerifyResult = FootageCaptureData->VerifyData(ECaptureDataInitializedCheck::Full);
+
+			if (VerifyResult.HasValue())
+			{
+				CaptureData = FootageCaptureData;
+			}
+			else
+			{
+				UE_LOGF(LogMetaHumanIdentity, Error, "Unable to create a Face component from an asset '%ls'. Reason: %ls", *InAsset->GetPathName(), *VerifyResult.GetError());
+				return;
+			}
 		}
 
-		if (CaptureData != nullptr)
+		if (CaptureData)
 		{
 			FScopedTransaction Transaction(LOCTEXT("AddFaceFromStaticMesh", "Add MetaHuman Identity Face from Static Mesh"));
 
@@ -562,7 +573,7 @@ void SMetaHumanIdentityPartsEditor::AddPartsFromAsset(UObject* InAsset, bool bIn
 
 				const EIdentityErrorCode Conformed = FacePart->Conform(EConformType::Copy);
 				if (Conformed != EIdentityErrorCode::None)
-				{			
+				{
 					const bool bIsError = UMetaHumanIdentity::HandleError(Conformed);
 					if (bIsError)
 					{
@@ -591,7 +602,7 @@ void SMetaHumanIdentityPartsEditor::AddPartsFromAsset(UObject* InAsset, bool bIn
 		}
 		else
 		{
-			UE_LOGF(LogMetaHumanIdentity, Error, "Unable to create a Face from mesh of type '%ls'. It should be either a Static or Skeletal mesh", *InAsset->GetClass()->GetName());
+			UE_LOGF(LogMetaHumanIdentity, Error, "Unable to create a Face from asset of type '%ls'. It should be either a Static, Skeletal mesh or a Footage Capture Data", *InAsset->GetClass()->GetName());
 		}
 	}
 	else

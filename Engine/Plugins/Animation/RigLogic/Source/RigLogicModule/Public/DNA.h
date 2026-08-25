@@ -89,6 +89,7 @@ public:
 	UE_API bool Init(const FString& Filename, const FDNAConfig& InDNAConfig);
 	UE_API void Serialize(FArchive& Ar) override;
 	UE_API void PreSave(FObjectPreSaveContext SaveContext);
+	UE_API void PostLoad() override;
 
 	/** Alias or Copy DNA Reader and optionally reinitialize RigLogic with the new DNA data.
 	*

@@ -76,68 +76,66 @@ namespace uba
 		// workingDir must end with a path separator.
 		void Init(StringView workingDir, u64 buildStartTime);
 
-		// Record deps and timing for a finished process.
-		// Call only for processes that succeeded (exit code == 0).
-		//
-		// If primaryOutputAbsPath is non-null it is used as the edge's declared
-		// primary output (the key in .ninja_log / .ninja_deps) rather than
-		// whatever file UBA's tracking happened to see first. Pass it to avoid
-		// keying log entries off a sidecar like `.rc.res.d` or `.pdb`.
-		//
-		// If `restat` is true the edge's rule has `restat = 1` — meaning the
-		// command may not rewrite all outputs every time (e.g. `lld-link` leaves
-		// the import .lib alone when exports didn't change, proto generators
-		// that stabilize on identical output, etc.). For these we record the
-		// mtime as "now" (wall-clock time) instead of the output file's own
-		// mtime. That matches ninja's semantics: the output is "logically
-		// up-to-date as of this build". Subsequent up-to-date checks compare
-		// current input mtimes against this recorded "now" rather than the
-		// file's possibly-stale or UBA-sync-bumped actual mtime, so a restat
-		// edge that ran-with-no-changes doesn't get re-marked dirty every run.
-		// `cmdHashOverride`, when non-zero, is stored verbatim as the log entry's
-		// command hash rather than re-hashing si.arguments. The caller knows the
-		// pre-Expand ninja command; si.arguments by the time RecordResult runs
-		// may be the post-Expand form (e.g. `sh -c "..."`), so having callers
-		// pass the deterministic upstream hash avoids coupling the log format to
-		// Expand()'s transformation rules.
+		// Add handle.GetTrackedOutputs() to cross-edge written-set. MUST be
+		// called synchronously from the exit callback before any async
+		// RecordResult dispatch — producer-before-consumer ordering relies on it.
+		void RegisterOutputs(const ProcessHandle& handle);
+
+		// Register one statically-declared edge output (absolute path) into the
+		// cross-edge set. Called from EnqueueCommands BEFORE any edge runs, so
+		// the set is complete the moment RecordResult executes — independent of
+		// run order, cache state, or partial-build failures.
+		void RegisterStaticOutput(StringView absPath);
+
+		// Walk kept deps records and drop dep_ids whose path is in m_outputKeys.
+		// Belt-and-braces for anything that slipped past the per-call filter.
+		void FilterDepsForOutputs(Logger& logger);
+
+		// Record deps + timing for a successful process (exit code == 0).
+		// primaryOutputAbsPath, when non-null, is the edge's declared primary
+		// output (use it to avoid keying off a sidecar like .pdb / .rc.res.d).
+		// restat=true (rule has restat=1 / phony_output): mtime stored as Now()
+		// so a no-op rerun doesn't dirty-mark the edge next run.
+		// cmdHashOverride, non-zero: stored verbatim; otherwise we hash
+		// si.arguments. Callers know the pre-Expand command; arguments here may
+		// be post-Expand (sh -c "..."), so the override avoids coupling the log
+		// format to Expand()'s transformations.
 		void RecordResult(Logger& logger, const ProcessHandle& handle,
 			const tchar* primaryOutputAbsPath = nullptr,
 			bool restat = false,
 			u64 cmdHashOverride = 0);
 
-		// Write .ninja_deps and .ninja_log into ninjaDir.
 		// ninjaDir must end with a path separator.
 		bool Save(Logger& logger, StringView ninjaDir);
 
 	private:
-		// Returns the path ID, writing a path record to m_pathBuf if this is a new path.
-		// absPath must be a non-empty absolute path (or any unique path string).
+		// Returns the path ID; writes a path record to m_pathBuf if new.
 		u32 GetOrAddPath(StringView absPath);
 
-		// Convert an absolute path to be relative to m_workingDir.
-		// Writes into out and returns true if the path is under m_workingDir; otherwise copies absPath as-is.
+		// Strip m_workingDir prefix from absPath if present; otherwise copy as-is.
 		void MakeRelative(StringBufferBase& out, StringView absPath) const;
 
-		TString           m_workingDir;      // includes trailing separator
+		TString           m_workingDir;      // trailing separator
 
-		// --- path table ---
-		// Guards m_pathIds and m_pathBuf.
-		// Path records are appended to m_pathBuf while holding the write lock,
-		// BEFORE the id is inserted into m_pathIds.  Any thread that later reads
-		// an id from m_pathIds is guaranteed to find the record already in m_pathBuf.
+		// Path records appended to m_pathBuf under write lock BEFORE id is
+		// inserted into m_pathIds — any reader observing the id sees the record.
 		ReaderWriterLock  m_pathLock;
 		UnorderedMap<TString, u32> m_pathIds;
-		Vector<u8>        m_pathBuf;         // all path records (binary)
+		Vector<u8>        m_pathBuf;
 		u32               m_nextPathId = 0;
 
-		// --- deps records ---
 		ReaderWriterLock  m_depsLock;
-		Vector<u8>        m_depsBuf;         // all deps records (binary)
+		Vector<u8>        m_depsBuf;
 
-		// --- log records ---
 		ReaderWriterLock  m_logLock;
-		Vector<u8>        m_logBuf;          // text lines (not including the header)
+		Vector<u8>        m_logBuf;
 
-		u64               m_buildStart = 0;  // GetTime() at build start
+		// Absolute paths (lowercased on case-insensitive FS) of every file any
+		// edge in this build produces. RecordResult consults this to drop
+		// intermediate-artifact inputs (*.mojom-shared.h etc.).
+		ReaderWriterLock        m_outputKeysLock;
+		UnorderedSet<TString>   m_outputKeys;
+
+		u64               m_buildStart = 0;
 	};
 }

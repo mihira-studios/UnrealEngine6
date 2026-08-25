@@ -19,6 +19,7 @@
 #include "MetaHumanCharacterEditorSettings.h"
 #include "MetaHumanCharacterEditorSubsystem.h"
 #include "MetaHumanCharacterEditorModule.h"
+#include "MetaHumanCharacterEditorPreviewMaterialState.h"
 #include "MetaHumanCharacterEnvironmentLightRig.h"
 #include "MetaHumanSDKEditor.h"
 #include "PhysicsEngine/BoxElem.h"
@@ -56,6 +57,54 @@ namespace UE::MetaHuman::Private
 	static bool CanUseLumen()
 	{
 		return IsRayTracingEnabled() || DoesProjectSupportDistanceFields();
+	}
+
+	// One row in the red banner stack.
+	struct FViewportRedBanner
+	{
+		FText Title;
+		FText Subtitle;
+	};
+
+	// Stacks banners upward from the bottom of the viewport. Index 0 is the bottom row.
+	static void DrawRedBanners(FCanvas* InCanvas, FViewport* InViewport, TConstArrayView<FViewportRedBanner> InBanners)
+	{
+		if (InBanners.IsEmpty())
+		{
+			return;
+		}
+
+		const FLinearColor TextColor = FLinearColor::Red;
+		const float FontScale = 1.5f;
+		UFont* Font = GEngine->GetMediumFont();
+		const FVector2D ScreenSize = FVector2D(InViewport->GetSizeXY());
+		const float DPIScale = InCanvas->GetDPIScale();
+		const float X = ScreenSize.X / DPIScale * 0.5f - 200.f;
+		const float BottomTitleY = ScreenSize.Y / DPIScale - 50.f;
+
+		constexpr float BannerSlotHeight = 50.f;
+
+		for (int32 BannerIndex = 0; BannerIndex < InBanners.Num(); ++BannerIndex)
+		{
+			const FViewportRedBanner& Banner = InBanners[BannerIndex];
+			const float TitleY = BottomTitleY - BannerIndex * BannerSlotHeight;
+			const float SubtitleY = TitleY + 20.f;
+
+			FCanvasTextItem TitleItem(FVector2D(X, TitleY), Banner.Title, Font, TextColor);
+			TitleItem.Scale = FVector2D(FontScale, FontScale);
+			TitleItem.bCentreX = false;
+			TitleItem.bCentreY = false;
+			TitleItem.EnableShadow(FLinearColor::Black);
+
+			FCanvasTextItem SubtitleItem(FVector2D(X - 70.f, SubtitleY), Banner.Subtitle, Font, TextColor);
+			SubtitleItem.Scale = FVector2D(FontScale, FontScale);
+			SubtitleItem.bCentreX = false;
+			SubtitleItem.bCentreY = false;
+			SubtitleItem.EnableShadow(FLinearColor::Black);
+
+			InCanvas->DrawItem(TitleItem);
+			InCanvas->DrawItem(SubtitleItem);
+		}
 	}
 }
 
@@ -879,33 +928,25 @@ void FMetaHumanCharacterViewportClient::Draw(FViewport* InViewport, FCanvas* InC
 			DrawInfos(InCanvas, LOCTEXT("ShortcutsTitle", "Hotkeys"), Shortcuts, DrawInfoOptions);
 		}
 
-		if(!FMetaHumanCharacterEditorModule::IsOptionalMetaHumanContentInstalled())
+		TArray<UE::MetaHuman::Private::FViewportRedBanner, TInlineAllocator<2>> Banners;
+
+		if (!FMetaHumanCharacterEditorModule::IsOptionalMetaHumanContentInstalled())
 		{
-			FText OptionalContentMissingText = LOCTEXT("OptionalContentMissingViewportMessage", "METAHUMAN CREATOR CORE DATA IS MISSING.");
-			FText OptionalContentMissingTextContext = LOCTEXT("OptionalContentMissingViewportContext", "Some features will be unavailable until it's added to your project.");
-			FLinearColor TextColor = FLinearColor::Red;
-			float FontScale = 1.5f;
-			UFont* Font = GEngine->GetMediumFont();
-			FVector2D ScreenSize = FVector2D(InViewport->GetSizeXY());
-			float X = ScreenSize.X / InCanvas->GetDPIScale() * 0.5f - 200.f;
-			float Y = ScreenSize.Y / InCanvas->GetDPIScale() - 50.f;
-
-			FCanvasTextItem OptionalContentTextItem(FVector2D(X, Y), OptionalContentMissingText, Font, TextColor);
-			FCanvasTextItem OptionalContentContextTextItem(FVector2D(X - 70.f, Y + 20.f), OptionalContentMissingTextContext, Font, TextColor);
-
-			OptionalContentTextItem.Scale = FVector2D(FontScale, FontScale);
-			OptionalContentTextItem.bCentreX = false;
-			OptionalContentTextItem.bCentreY = false;
-			OptionalContentTextItem.EnableShadow(FLinearColor::Black);
-			
-			OptionalContentContextTextItem.Scale = FVector2D(FontScale, FontScale);
-			OptionalContentContextTextItem.bCentreX = false;
-			OptionalContentContextTextItem.bCentreY = false;
-			OptionalContentContextTextItem.EnableShadow(FLinearColor::Black);
-
-			InCanvas->DrawItem(OptionalContentTextItem);
-			InCanvas->DrawItem(OptionalContentContextTextItem);
+			Banners.Add({
+				LOCTEXT("OptionalContentMissingViewportMessage", "METAHUMAN CREATOR CORE DATA IS MISSING."),
+				LOCTEXT("OptionalContentMissingViewportContext", "Some features will be unavailable until it's added to your project.")
+			});
 		}
+
+		if (UE::MetaHuman::Private::bFacePreviewMaterialsFailed || UE::MetaHuman::Private::bBodyPreviewMaterialsFailed)
+		{
+			Banners.Add({
+				LOCTEXT("PreviewMaterialsMissingViewportMessage", "METAHUMAN PREVIEW MATERIALS FAILED TO LOAD."),
+				LOCTEXT("PreviewMaterialsMissingViewportContext", "Plugin content may be missing or corrupted. Showing fallback materials.")
+			});
+		}
+
+		UE::MetaHuman::Private::DrawRedBanners(InCanvas, InViewport, Banners);
 	}	
 }
 
@@ -946,13 +987,11 @@ void FMetaHumanCharacterViewportClient::SetShortcuts(const TArray<TPair<FText, F
 void FMetaHumanCharacterViewportClient::ShowFaceBonesOnCharacter(const bool InDrawFaceBones)
 {
 	bDrawFaceBones = InDrawFaceBones;
-	Invalidate();
 }
 
 void FMetaHumanCharacterViewportClient::ShowBodyBonesOnCharacter(const bool InDrawBodyBones)
 {
 	bDrawBodyBones = InDrawBodyBones;
-	Invalidate();
 }
 
 void FMetaHumanCharacterViewportClient::DrawDebugBones(const USkeletalMeshComponent* MetaHumanSkeletalMeshComponent, bool bIsFaceComponent, FPrimitiveDrawInterface* PDI)
@@ -1049,37 +1088,31 @@ void FMetaHumanCharacterViewportClient::DrawDebugBones(const USkeletalMeshCompon
 void FMetaHumanCharacterViewportClient::ShowFaceNormalsOnCharacter(const bool InShowFaceNormals)
 {
 	WeakCharacterActor.Get()->SetShowNormalsOnFace(InShowFaceNormals);
-	Invalidate();
 }
 
 void FMetaHumanCharacterViewportClient::ShowBodyNormalsOnCharacter(const bool InShowBodyNormals)
 {
 	WeakCharacterActor.Get()->SetShowNormalsOnBody(InShowBodyNormals);
-	Invalidate();
 }
 
 void FMetaHumanCharacterViewportClient::ShowFaceTangentsOnCharacter(const bool InShowFaceTangents)
 {
 	WeakCharacterActor.Get()->SetShowTangentsOnFace(InShowFaceTangents);
-	Invalidate();
 }
 
 void FMetaHumanCharacterViewportClient::ShowBodyTangentsOnCharacter(const bool InShowBodyTangents)
 {
 	WeakCharacterActor.Get()->SetShowTangentsOnBody(InShowBodyTangents);
-	Invalidate();
 }
 
 void FMetaHumanCharacterViewportClient::ShowFaceBinormalsOnCharacter(const bool InShowFaceBinormals)
 {
 	WeakCharacterActor.Get()->SetShowBinormalsOnFace(InShowFaceBinormals);
-	Invalidate();
 }
 
 void FMetaHumanCharacterViewportClient::ShowBodyBinormalsOnCharacter(const bool InShowBodyBinormals)
 {
 	WeakCharacterActor.Get()->SetShowBinormalsOnBody(InShowBodyBinormals);
-	Invalidate();
 }
 
 void FMetaHumanCharacterViewportClient::SetSelectedPoint(const FVector& InPoint)

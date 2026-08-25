@@ -99,6 +99,29 @@ int SocketSetKeepAlive(Socket s, int keepAliveTime, int keepAliveTimeInterval)
 	return 0;
 }
 
+int SocketSetUserTimeout(Socket s, int timeoutMs)
+{
+#if PLATFORM_WINDOWS
+	DWORD maxrtSec = (DWORD)((timeoutMs + 999) / 1000);
+	return setsockopt(ToPlatformSocket(s), IPPROTO_TCP, TCP_MAXRT, (const char*)&maxrtSec, sizeof(maxrtSec));
+#elif PLATFORM_LINUX
+	unsigned int ms = (unsigned int)timeoutMs;
+	return setsockopt(ToPlatformSocket(s), IPPROTO_TCP, TCP_USER_TIMEOUT, &ms, sizeof(ms));
+#else
+	(void)s; (void)timeoutMs;
+	return 0;
+#endif
+}
+
+int SocketGetLastError()
+{
+#if PLATFORM_WINDOWS
+	return WSAGetLastError();
+#else
+	return errno;
+#endif
+}
+
 int SocketSetNoDelay(Socket s)
 {
 #if !PLATFORM_MAC
@@ -111,13 +134,10 @@ int SocketSetNoDelay(Socket s)
 
 int SocketSetLinger(Socket s, int lingerSeconds)
 {
-#if PLATFORM_MAC // Mac does not seem to automatically close the socket if the process crashes
 	struct linger so_linger;
 	so_linger.l_onoff = 1;
 	so_linger.l_linger = u16(lingerSeconds);
 	return setsockopt(ToPlatformSocket(s), SOL_SOCKET, SO_LINGER, (const char*)&so_linger, sizeof(so_linger));
-#endif
-	return 0;
 }
 
 int SocketSetTimeout(Socket s, int timeoutMs)
@@ -219,6 +239,108 @@ int SocketPoll(Socket s, int events, int timeoutMs, int* outRevents)
 	realEvents |= (p.revents & POLLWRBAND) ? PollWRBAND : 0;
 	*outRevents = realEvents;
 	return res;
+}
+
+int SocketPoll2(Socket s, int events, int timeoutMs, Socket wakeupSocket, int* outRevents)
+{
+	int realEvents = 0;
+	realEvents |= (events & PollIN) ? POLLIN : 0;
+	realEvents |= (events & PollPRI) ? POLLPRI : 0;
+	realEvents |= (events & PollOUT) ? POLLOUT : 0;
+	realEvents |= (events & PollRDNORM) ? POLLRDNORM : 0;
+	realEvents |= (events & PollWRNORM) ? POLLWRNORM : 0;
+	realEvents |= (events & PollWRBAND) ? POLLWRBAND : 0;
+
+#if PLATFORM_WINDOWS
+	WSAPOLLFD p[2];
+	p[0].fd = ToPlatformSocket(s);
+	p[0].revents = 0;
+	p[0].events = (SHORT)realEvents;
+	p[1].fd = ToPlatformSocket(wakeupSocket);
+	p[1].revents = 0;
+	p[1].events = POLLRDNORM;
+	int res = WSAPoll(p, 2, timeoutMs);
+#else
+	pollfd p[2];
+	p[0].fd = ToPlatformSocket(s);
+	p[0].revents = 0;
+	p[0].events = (short)realEvents;
+	p[1].fd = ToPlatformSocket(wakeupSocket);
+	p[1].revents = 0;
+	p[1].events = POLLIN;
+	int res = poll(p, 2, timeoutMs);
+#endif
+	if (res > 0 && (p[1].revents & POLLIN))
+	{
+		// Drain wakeup datagrams. Non-blocking socket → recv returns once empty.
+		char drain[64];
+		while (::recv(ToPlatformSocket(wakeupSocket), drain, sizeof(drain), 0) > 0) {}
+	}
+	if (!outRevents)
+		return res;
+	realEvents = 0;
+	realEvents |= (p[0].revents & POLLIN) ? PollIN : 0;
+	realEvents |= (p[0].revents & POLLPRI) ? PollPRI : 0;
+	realEvents |= (p[0].revents & POLLOUT) ? PollOUT : 0;
+	realEvents |= (p[0].revents & POLLERR) ? PollERR : 0;
+	realEvents |= (p[0].revents & POLLHUP) ? PollHUP : 0;
+	realEvents |= (p[0].revents & POLLNVAL) ? PollNVAL : 0;
+	realEvents |= (p[0].revents & POLLRDNORM) ? PollRDNORM : 0;
+	realEvents |= (p[0].revents & POLLWRNORM) ? PollWRNORM : 0;
+	realEvents |= (p[0].revents & POLLWRBAND) ? PollWRBAND : 0;
+	*outRevents = realEvents;
+	return res;
+}
+
+Socket SocketCreateWakeupSocket()
+{
+	// UDP socket on 127.0.0.1, connected to itself: send/recv have no destination/source bookkeeping.
+	// Single fd per blocking thread. Cheaper than a TCP socketpair (no listen/accept handshake, smaller buffers).
+#if PLATFORM_WINDOWS
+	SOCKET fd = WSASocketW(AF_INET, SOCK_DGRAM, IPPROTO_UDP, NULL, 0, WSA_FLAG_OVERLAPPED);
+	if (fd == INVALID_SOCKET)
+		return InvalidSocket;
+#elif PLATFORM_LINUX
+	int fd = ::socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, IPPROTO_UDP);
+	if (fd == -1)
+		return InvalidSocket;
+#else
+	int fd = ::socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+	if (fd == -1)
+		return InvalidSocket;
+	int fdFlags = fcntl(fd, F_GETFD, 0);
+	if (fdFlags != -1) fcntl(fd, F_SETFD, fdFlags | FD_CLOEXEC);
+#endif
+	sockaddr_in addr = {};
+	addr.sin_family = AF_INET;
+	addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+	addr.sin_port = 0;
+	socklen_t alen = sizeof(addr);
+	if (::bind(fd, (sockaddr*)&addr, sizeof(addr)) != 0 || ::getsockname(fd, (sockaddr*)&addr, &alen) != 0 || ::connect(fd, (sockaddr*)&addr, sizeof(addr)) != 0)
+	{
+#if PLATFORM_WINDOWS
+		closesocket(fd);
+#else
+		close(fd);
+#endif
+		return InvalidSocket;
+	}
+#if PLATFORM_WINDOWS
+	u_long nb = 1;
+	ioctlsocket(fd, FIONBIO, &nb);
+#else
+	int flags = fcntl(fd, F_GETFL, 0);
+	if (flags != -1) fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+#endif
+	return FromPlatformSocket(fd);
+}
+
+int SocketWakeup(Socket wakeupSocket)
+{
+	char one = 'x';
+	// Connected UDP socket → no destination needed. Non-blocking → never stalls. Idempotent: extra
+	// bytes accumulate harmlessly until the waiter drains them in SocketPoll2.
+	return (int)::send(ToPlatformSocket(wakeupSocket), &one, 1, 0);
 }
 
 Socket SocketAccept(Socket s, sockaddr* outAddr, int addrLen)

@@ -69,7 +69,7 @@ float2 GetTexCoords_{DataInterfaceName}(uint InDataIndex, float3 InWorldPos)
 
 float2 GetTexelSize_{DataInterfaceName}(uint InDataIndex)
 {
-	return 1.0f / float2(GetNumElements_{DataInterfaceName}(InDataIndex));
+	return 1.0f / float2(GetResolution_{DataInterfaceName}(InDataIndex));
 }
 
 float2 GetTexelSizeWorld_{DataInterfaceName}(uint InDataIndex)

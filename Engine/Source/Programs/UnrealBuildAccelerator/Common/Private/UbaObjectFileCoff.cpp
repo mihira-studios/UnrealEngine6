@@ -207,7 +207,7 @@ namespace uba
 
 		if (parseMode == ObjectFileParseMode_Exports)
 		{
-			if (!ParseExports())
+			if (!ParseExports(m_exports))
 				return false;
 		}
 		else
@@ -216,11 +216,17 @@ namespace uba
 				ParseAllSymbols<ImageSymbolEx>();
 			else
 				ParseAllSymbols<ImageSymbol>();
+
+			// Also record what this file explicitly exports (its .drectve /EXPORT: directives), kept separate from
+			// the full defined-symbol set in m_exports. These are the symbols that must end up in the import lib
+			// even when no in-build dependent imports them. Verbatim names (needed downstream by the lib writer).
+			if (!ParseExports(m_explicitExports))
+				return false;
 		}
 		return true;
 	}
 
-	bool ObjectFileCoff::ParseExports()
+	bool ObjectFileCoff::ParseExports(UnorderedExports& outExports)
 	{
 		auto sections = (ImageSectionHeader*)(m_data + m_info.sectionsMemOffset);
 		for (u32 i=0; i!=m_info.sectionCount; ++i)
@@ -277,7 +283,7 @@ namespace uba
 				tmp = tmp.substr(0, comma - tmp.data());
 			}
 			StringKey key = ToStringKeyRaw(tmp.data(), tmp.size());
-			m_exports.emplace(key, ExportInfo{tmp, isData, index++});
+			outExports.emplace(key, ExportInfo{tmp, isData, index++});
 		}
 		return true;
 	}
@@ -340,7 +346,7 @@ namespace uba
 		}
 	}
 
-	bool ObjectFileCoff::CreateExtraFile(Logger& logger, const StringView& platform, MemoryBlock& memoryBlock, const AllExternalImports& allExternalImports, const AllInternalImports& allInternalImports, const AllExports& allExports, bool includeExportsInFile)
+	bool ObjectFileCoff::CreateExtraFile(Logger& logger, const StringView& platform, MemoryBlock& memoryBlock, const AllExternalImports& allExternalImports, const AllInternalImports& allInternalImports, const AllExports& allExports, const AllExports& allExplicitExports, bool includeExportsInFile)
 	{
 		std::string tmp;
 
@@ -358,7 +364,6 @@ namespace uba
 				totalStringSize += u32(symbol.size()) + 1;
 		}
 		u32 loopbackCount = u32(neededLoopbacks.size());
-		UBA_ASSERT(loopbackCount < 65536);
 
 		auto allocate = [&](u64 size) { return memoryBlock.Allocate(size, 1, TC("")); };
 		auto write = [&](const void* data, u64 size) { memcpy(allocate(size), data, size); };
@@ -394,6 +399,9 @@ namespace uba
 			u32 directiveRawDataStart = u32(memoryBlock.writtenSize);
 			directiveSection.PointerToRawData = directiveRawDataStart;
 
+			// Dedup so a symbol that is both demanded by a dependent and explicitly exported only emits once.
+			UnorderedSet<StringKey> writtenExports;
+
 			for (auto& imp : allExternalImports)
 			{
 				AnsiStringView impSym(imp);
@@ -403,13 +411,22 @@ namespace uba
 				auto findIt = allExports.find(impKey);
 				if (findIt == allExports.end())
 					continue;
-				writeExport(impSym, findIt->second.isData);
+				if (!writtenExports.insert(impKey).second)
+					continue;
+				writeExport(impSym, findIt->second.isData != 0);
 			}
 
 			tmp = "ThisIsAnUnrealEngineModule";
 			StringKey isUnrealKey = ToStringKeyRaw(tmp.data(), tmp.size());
 			if (allExports.find(isUnrealKey) != allExports.end())
-				writeExport(tmp, false);
+				if (writtenExports.insert(isUnrealKey).second)
+					writeExport(tmp, false);
+
+			// Explicit exports (source files' own /EXPORT: directives) — must be exported even if no dependent
+			// imports them, so they are not subject to the allExternalImports ∩ allExports intersection above.
+			for (auto& kv : allExplicitExports)
+				if (writtenExports.insert(kv.first).second)
+					writeExport(AnsiStringView(kv.second.symbol), kv.second.isData != 0);
 
 			write("", 1);
 			directiveSection.SizeOfRawData = u32(memoryBlock.writtenSize) - directiveRawDataStart;

@@ -177,7 +177,9 @@ void FDataflowCollectionAddScalarVertexPropertyNode::SetVertexAttributeValues(UE
 	const int32 NumVertices = Facade.GetVertexPositions().Num();
 
 	TArray<float> WeightsToStore;
-	WeightsToStore.SetNum(NumVertices);
+	WeightsToStore.SetNumZeroed(NumVertices);
+	// Seed with the weights already stored on the active snapshot so vertices outside the current paint set (such as other components painted into the same collection) are preserved instead of being zeroed.
+	GetWeightsFromActiveSnapshot(InCollection, InGroupName, WeightsToStore);
 
 	const TManagedArray<float>* AttributeArray = InCollection.FindAttributeTyped<float>(InAttribName, InGroupName);
 	if (AttributeArray && AttributeArray->Num() == NumVertices)
@@ -233,7 +235,7 @@ void FDataflowCollectionAddScalarVertexPropertyNode::GetExtraVertexMapping(UE::D
 // DEPRECATED 5.8
 void FDataflowCollectionAddScalarVertexPropertyNode::ReportVertexWeights(const TArray<float>& SetupWeights, const TArray<float>& FinalWeights, const TArray<int32>& WeightIndices)
 {
-	VertexWeights.SetNum(SetupWeights.Num());
+	VertexWeights.Init(0.0f, SetupWeights.Num());
 	ComputeWeightsToStore(SetupWeights, FinalWeights, WeightIndices, VertexWeights);
 }
 
@@ -242,12 +244,7 @@ void FDataflowCollectionAddScalarVertexPropertyNode::ComputeWeightsToStore(TCons
 	check((WeightIndices.Num() == FinalWeights.Num()) || (WeightIndices.IsEmpty() && (InputWeights.Num() == FinalWeights.Num())));
 	check(WeightsToStore.Num() == InputWeights.Num());
 
-	// zero the values first 
-	for (float& WeightToStore : WeightsToStore)
-	{
-		WeightToStore = 0;
-	}
-
+	// The caller seeds WeightsToStore with the previously stored values, so vertices outside WeightIndices are left untouched here.
 	for (int32 WeightIndex = 0, NumWeights = FinalWeights.Num(); WeightIndex <NumWeights; ++WeightIndex)
 	{
 		const int32 VertexIndex = WeightIndices.IsEmpty() ? WeightIndex : WeightIndices[WeightIndex];

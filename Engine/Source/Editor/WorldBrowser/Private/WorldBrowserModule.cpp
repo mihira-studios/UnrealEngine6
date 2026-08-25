@@ -97,6 +97,8 @@ void FWorldBrowserModule::StartupModule()
 
 void FWorldBrowserModule::ShutdownModule()
 {
+	OnBrowseWorld.Broadcast(nullptr);
+	
 	ReleaseWorldModel();
     ShutdownDelegate.Broadcast(); 
 

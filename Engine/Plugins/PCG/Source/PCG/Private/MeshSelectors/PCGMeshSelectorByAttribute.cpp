@@ -294,17 +294,26 @@ bool UPCGMeshSelectorByAttribute::SelectMeshInstances(
 				Partition.SetNum(WriteIndex);
 			}
 
-			auto AddPointsToInstanceList = [&OutMeshInstances, &CurrentPartitionDescriptor, &MaterialOverrideHelper, &InTransformRange, &InMetadataEntryRange, PartitionIndex, InPointData](const TArray<int32>& PointIndices, bool bReverseTransform)
+			bool bHasInvalidRotation = false;
+
+			auto AddPointsToInstanceList = [&OutMeshInstances, &CurrentPartitionDescriptor, &MaterialOverrideHelper, &InTransformRange, &InMetadataEntryRange, &bHasInvalidRotation, PartitionIndex, InPointData](const TArray<int32>& PointIndices, bool bReverseTransform)
 			{
 				if (MaterialOverrideHelper.OverridesMaterials())
 				{
-					for (int32 PointIndex = 0; PointIndex < PointIndices.Num(); ++PointIndex)
+					for(int32 PointIndex : PointIndices)
 					{
-						const FTransform& InTransform = InTransformRange[PointIndices[PointIndex]];
-						const int64& InMetadataEntry = InMetadataEntryRange[PointIndices[PointIndex]];
+						const FTransform& InTransform = InTransformRange[PointIndex];
+
+						if (!InTransform.IsRotationNormalized())
+						{
+							bHasInvalidRotation = true;
+							continue;
+						}
+
+						const int64& InMetadataEntry = InMetadataEntryRange[PointIndex];
 						FPCGMeshInstanceList& InstanceList = PCGMeshSelectorAttribute::GetInstanceList(OutMeshInstances, CurrentPartitionDescriptor, CurrentPartitionDescriptor.StaticMesh, MaterialOverrideHelper.GetMaterialOverrides(InMetadataEntry), bReverseTransform, InPointData, PartitionIndex);
 						InstanceList.Instances.Emplace(InTransform);
-						InstanceList.InstancesIndices.Emplace(PointIndices[PointIndex]);
+						InstanceList.InstancesIndices.Emplace(PointIndex);
 					}
 				}
 				else
@@ -313,13 +322,21 @@ bool UPCGMeshSelectorByAttribute::SelectMeshInstances(
 
 					check(InstanceList.Instances.Num() == InstanceList.InstancesIndices.Num());
 					const int32 InstanceOffset = InstanceList.Instances.Num();
-					InstanceList.Instances.SetNum(InstanceOffset + PointIndices.Num());
-					InstanceList.InstancesIndices.Append(PointIndices);
+					InstanceList.Instances.Reserve(InstanceOffset + PointIndices.Num());
+					InstanceList.InstancesIndices.Reserve(InstanceOffset + PointIndices.Num());
 
-					for(int32 PointIndex = 0; PointIndex < PointIndices.Num(); ++PointIndex)
+					for (int32 PointIndex : PointIndices)
 					{
-						const FTransform& InTransform = InTransformRange[PointIndices[PointIndex]];
-						InstanceList.Instances[InstanceOffset + PointIndex] = InTransform;
+						const FTransform& InTransform = InTransformRange[PointIndex];
+
+						if (!InTransform.IsRotationNormalized())
+						{
+							bHasInvalidRotation = true;
+							continue;
+						}
+
+						InstanceList.Instances.Emplace(InTransform);
+						InstanceList.InstancesIndices.Emplace(PointIndex);
 					}
 				}
 			};
@@ -328,6 +345,12 @@ bool UPCGMeshSelectorByAttribute::SelectMeshInstances(
 				TRACE_CPUPROFILER_EVENT_SCOPE(UPCGMeshSelectorByAttribute::SelectEntries::AddPointsToInstanceList);
 				AddPointsToInstanceList(Partition, false);
 				AddPointsToInstanceList(ReverseInstances, true);
+
+				// @todo_pcg: we should log this only once, not once-per-call, but this requires a change in the context.
+				if (bHasInvalidRotation)
+				{
+					PCGLog::Validation::LogInvalidRotationsSkipped();
+				}
 			}
 
 			if (Context.ShouldStop())

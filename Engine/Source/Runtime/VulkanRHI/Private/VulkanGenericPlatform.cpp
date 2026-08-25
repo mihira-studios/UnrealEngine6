@@ -147,6 +147,11 @@ void FVulkanGenericPlatform::DestroySwapchainKHR(VkDevice Device, VkSwapchainKHR
 	VulkanRHI::vkDestroySwapchainKHR(Device, Swapchain, Allocator);
 }
 
+void FVulkanGenericPlatform::DestroySurface(uint32 /*WindowId*/, VkInstance Instance, VkSurfaceKHR Surface)
+{
+	VulkanRHI::vkDestroySurfaceKHR(Instance, Surface, VULKAN_CPU_ALLOCATOR);
+}
+
 PRAGMA_DISABLE_CAST_FUNCTION_TYPE_MISMATCH_WARNINGS
 bool FVulkanGenericPlatform::LoadVulkanInstanceFunctions(VkInstance InInstance)
 {

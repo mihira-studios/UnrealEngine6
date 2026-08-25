@@ -47,7 +47,7 @@ void FAnimRuntimeTransformProviderRenderData::Patch(FAnimRuntimeTrackPool::FPatc
 	Tracks.Patch<FAnimRuntimeTrackData>(
 		MoveTemp(Patch),
 		// Assignment
-		[&] (FAnimRuntimeTrackData& Dst, const FAnimRuntimeTrackData& Src, bool bWasActive)
+		[&] (FAnimRuntimeTrackData& Dst, const FAnimRuntimeTrackData& Src, bool bWasActive, int32 Index)
 		{
 			// Retire the previous transform data if it's not a duplicate of the current.
 			if (Dst.Current != Dst.Previous)
@@ -71,7 +71,7 @@ void FAnimRuntimeTransformProviderRenderData::Patch(FAnimRuntimeTrackPool::FPatc
 			}
 		},
 		// Deactivate
-		[&] (FAnimRuntimeTrackData& Dst)
+		[&] (FAnimRuntimeTrackData& Dst, int32 Index)
 		{
 			if (Dst.Previous != Dst.Current)
 			{

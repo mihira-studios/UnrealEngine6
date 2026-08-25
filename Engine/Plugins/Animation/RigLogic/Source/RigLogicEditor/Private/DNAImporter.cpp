@@ -186,7 +186,20 @@ void UDNAImporter::ExportDNA(UDNA* DNAToExport, const FString FolderForExport)
 
 	if (!FolderForExport.IsEmpty() && IFileManager::Get().DirectoryExists(*FolderForExport))
 	{
-		WriteDNAToFile(DNAToExport->GetDNAReader().Get(), EDNADataLayer::All, FullExportPath);
+		// UEMHC Legacy case, see UDNA::RestoreLegacyUEMHCCompatibility where DNA data != DNAConfig
+		TSharedPtr<IDNAReader> DNAReader = DNAToExport->GetDNAReader();
+		const bool IsSameCoordinateSystem = (DNAReader->GetCoordinateSystem() == DNAToExport->DNAConfig.CoordinateSystem &&
+											DNAReader->GetRotationSequence() == DNAToExport->DNAConfig.RotationSequence &&
+											DNAReader->GetRotationSign() == DNAToExport->DNAConfig.RotationSign &&
+											DNAReader->GetFaceWindingOrder() == DNAToExport->DNAConfig.FaceWindingOrder);
+		if (!IsSameCoordinateSystem)
+		{
+			TArray<uint8> DNABuffer;
+			SaveDNAToBuffer(DNAReader.Get(), EDNADataLayer::All, DNABuffer);
+			DNAReader = LoadDNAFromBuffer(&DNABuffer, DNAToExport->DNAConfig);
+		}
+
+		WriteDNAToFile(DNAReader.Get(), EDNADataLayer::All, FullExportPath);
 
 		Message = FText::Format(LOCTEXT("DNA_ExportMessageSuccess", "DNA Asset {0} successfuly exported!"), DNAName);
 		bWritingDNAToFileDone = true;

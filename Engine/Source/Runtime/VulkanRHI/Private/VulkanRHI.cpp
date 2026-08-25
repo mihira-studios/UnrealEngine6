@@ -933,11 +933,20 @@ void FVulkanDynamicRHI::InitInstance()
 		const bool bUseAMDCompatibilityMode = GVulkanAMDCompatibilityMode && (Device->GetVendorId() == EGpuVendorId::Amd);
 		if (GVulkanAMDCompatibilityMode)
 		{
-			// Some crashes were found in rt pipeline creation in version 25.X.X and some
-			// distros max out at versions prior to 26.X.X, let them use the engine without ray tracing.
+			// Disable ray tracing if driver doesn't support acceleration structures in the mutable descriptor set
+			if (GRHISupportsRayTracing && !Device->GetBindlessDescriptorManager()->SupportsBindlessAccelerationStructures())
+			{
+				GRHISupportsRayTracing = false;
+				GRHISupportsRayTracingShaders = false;
+				GRHISupportsInlineRayTracing = false;
+				UE_LOGF(LogVulkanRHI, Warning, "The driver does not support acceleration structures in the mutable descriptor set, ray tracing disabled.");
+			}
+
 			if (Device->GetOptionalExtensionProperties().PhysicalDeviceDriverProperties.driverID == VK_DRIVER_ID_MESA_RADV)
 			{
-				if (Props.driverVersion < VK_MAKE_VERSION(26, 0, 0))
+				// Some crashes were found in rt pipeline creation in version 25.X.X and some
+				// distros max out at versions prior to 26.X.X, let them use the engine without ray tracing.
+				if (GRHISupportsRayTracing && (Props.driverVersion < VK_MAKE_VERSION(26, 0, 0)))
 				{
 					GRHISupportsRayTracing = false;
 					GRHISupportsRayTracingShaders = false;

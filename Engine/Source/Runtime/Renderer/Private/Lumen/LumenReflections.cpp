@@ -1878,7 +1878,7 @@ void FDeferredShadingSceneRenderer::RenderRayTracedTranslucencyView(
 	FRDGTextureRef& InOutFinalRadiance,
 	FRDGTextureRef& InOutFinalThroughput)
 {
-	if (!View.bTranslucentSurfaceLighting || !RayTracedTranslucency::IsEnabled(View))
+	if (View.ParallelMeshDrawCommandPasses[EMeshPass::FrontLayerTranslucencyGBuffer] == nullptr || !RayTracedTranslucency::IsEnabled(View))
 	{
 		return;
 	}

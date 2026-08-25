@@ -568,6 +568,7 @@ void DetectThinGeometryCS(
 			// Not similar patches or has pixel animation should reset relaxation weight to 0
 			// to use more strict history clamping.
 			HistoryRelaxationWeight = select(and(bSameDistribution, not(bHasPixelAnimation)), HistoryRelaxationWeight, tsr_tensor_half::Const(0));
+			ThinGeometryEdge = select(bHasPixelAnimation, tsr_tensor_half::Const(0), ThinGeometryEdge);
 			//Debug[0].SetComponent(2,HistoryRelaxationWeight);
 		}
 

@@ -1,9 +1,9 @@
 {
 	"MajorVersion": 5,
 	"MinorVersion": 8,
-	"PatchVersion": 0,
+	"PatchVersion": 1,
 	"Changelist": 0,
-	"CompatibleChangelist": 0,
+	"CompatibleChangelist": 55116800,
 	"IsLicenseeVersion": 0,
 	"IsPromotedBuild": 0,
 	"BranchName": "UE5"

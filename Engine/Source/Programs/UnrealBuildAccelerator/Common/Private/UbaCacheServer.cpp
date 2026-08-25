@@ -655,9 +655,9 @@ namespace uba
 					m_logger.Info(TC("Waiting for %llu client(s) to disconnect before starting maintenance"), m_connections.size());
 				firstLoop = false;
 				lock2.Leave();
+				m_server.ShutdownActiveConnections();
 				Sleep(200);
 				lock2.Enter();
-				// m_server.DisconnectClients(); // TODO, if we've waited enough we want to kick all clients
 			}
 
 			lock2.Leave();
@@ -1648,7 +1648,10 @@ namespace uba
 				if (path.count <= 2)
 					return m_logger.Error(TC("Client %u has provided corrupt %s path %s. Corrupt data? (Offset: %u TableSize: %u ClientVersion: %u PathtableVersion: %u)"), clientId, direction, path.data, casKeyOffset, casKeyTableSize, clientVersion, connectionBucket.pathTable.GetVersion());
 
-				
+				for (u32 ci = 0, ce = path.count; ci != ce; ++ci)
+					if (path.data[ci] < 0x20)
+						return m_logger.Error(TC("Client %u provided corrupt %s path with control char 0x%02x at index %u - rejecting entry (path table desynced). Bucket: %llu CasKey: %s CasKeyOffset: %u PathOffset: %u PathTableSize: %u ClientVersion: %u PathtableVersion: %u"), clientId, direction, u32(path.data[ci]), ci, bucket.m_id, CasKeyString(casKey).str, casKeyOffset, pathOffset, connectionBucket.pathTable.GetSize(), clientVersion, connectionBucket.pathTable.GetVersion());
+
 				pathOffset = bucket.m_pathTable.Add(path.data, path.count);
 				if (pathOffset == ~0u)
 				{

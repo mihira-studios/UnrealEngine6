@@ -128,9 +128,12 @@ namespace UE::StylusInput::Wintab
 
 	void SetPropertyStatus(FStylusInputPacket& Packet, const PACKET& WintabPacket, const int8* Data)
 	{
-		// Todo incorporate if tablet context is actually able to support Z values (or proximity?); if not, probably any packet is touching the tablet 
-		Packet.PenStatus = (WintabPacket.pkStatus & TPS_INVERT ? EPenStatus::CursorIsInverted : EPenStatus::None)
-			| (WintabPacket.pkZ <= 0 ? EPenStatus::CursorIsTouching : EPenStatus::None);
+		// CursorIsTouching is owned by ProcessPacket and set on Packet.PenStatus BEFORE this handler runs.
+		// OR-in only the inversion bit so we never clobber it.
+		if (WintabPacket.pkStatus & TPS_INVERT)
+		{
+			Packet.PenStatus = Packet.PenStatus | EPenStatus::CursorIsInverted;
+		}
 	}
 	static_assert(std::is_same_v<FPacketPropertyHandler::FFuncSetProperty, decltype(SetPropertyStatus)>);
 
@@ -1041,11 +1044,21 @@ namespace UE::StylusInput::Wintab
 
 		if (const FTabletContext* TabletContext = GetTabletContextInternal(TabletContextID))
 		{
-			const bool bPacketOnDigitizer = !static_cast<bool>(TabletContext->SupportedProperties & ETabletSupportedProperties::Z) || WintabPacket.pkZ == 0;
+			const ETabletSupportedProperties Supported = TabletContext->SupportedProperties;
+
+			// Contact is derived from tip pressure. Devices without a pressure axis fall back to pkZ proximity height.
+			// Read the raw packet field: Packet.NormalPressure is not populated until the property loop below.
+			const bool bPacketOnDigitizer = static_cast<bool>(Supported & ETabletSupportedProperties::NormalPressure)
+				? WintabPacket.pkNormalPressure > 0
+				: !static_cast<bool>(Supported & ETabletSupportedProperties::Z) || WintabPacket.pkZ == 0;
+
 			Packet.Type = bPacketOnDigitizer
 							  ? bLastPacketOnDigitizer ? EPacketType::OnDigitizer : EPacketType::StylusDown
 							  : bLastPacketOnDigitizer ? EPacketType::StylusUp : EPacketType::AboveDigitizer;
 			bLastPacketOnDigitizer = bPacketOnDigitizer;
+
+			// PenStatus is primarily based on just determined contact. SetPropertyStatus called in the loop below OR-contributes only the CursorIsInverted bit.
+			Packet.PenStatus = bPacketOnDigitizer ? EPenStatus::CursorIsTouching : EPenStatus::None;
 
 			for (int32 Index = 0, Num = TabletContext->NumPacketProperties; Index < Num; ++Index)
 			{

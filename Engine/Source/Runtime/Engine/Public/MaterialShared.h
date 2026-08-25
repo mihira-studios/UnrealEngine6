@@ -1839,6 +1839,7 @@ public:
 	bool UsesVelocitySceneTexture() const { return GetContent()->MaterialCompilationOutput.UsesVelocitySceneTexture(); }
 	bool UsesDistanceCullFade() const { return GetContent()->MaterialCompilationOutput.bUsesDistanceCullFade; }
 	bool UsesAnisotropy() const { return GetContent()->MaterialCompilationOutput.bUsesAnisotropy; }
+	bool UsesVertexInterpolator() const { return GetContent()->MaterialCompilationOutput.bUsesVertexInterpolator; }
 	bool IsLightFunctionAtlasCompatible() const { return GetContent()->MaterialCompilationOutput.bIsLightFunctionAtlasCompatible; }
 
 	const FSubstrateMaterialCompilationOutput& GetSubstrateMaterialCompilationOutput() const { return GetContent()->MaterialCompilationOutput.SubstrateMaterialCompilationOutput; }
@@ -2745,6 +2746,10 @@ public:
 
 	ENGINE_API bool MaterialUsesAnisotropy_GameThread() const;
 	ENGINE_API bool MaterialUsesAnisotropy_RenderThread() const;
+
+	/** Returns whether the material uses any Vertex Interpolators(not just contains). */
+	ENGINE_API bool MaterialUsesVertexInterpolator_GameThread() const;
+	ENGINE_API bool MaterialUsesVertexInterpolator_RenderThread() const;
 
 	/** Get whether or not the material is compatible with the light function atlas. */
 	ENGINE_API bool MaterialIsLightFunctionAtlasCompatible_GameThread() const;

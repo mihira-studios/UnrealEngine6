@@ -3,6 +3,9 @@
 #pragma once
 
 // No includes in this file!
+#ifndef UBA_USE_MEMFD
+#define UBA_USE_MEMFD 0 // PLATFORM_LINUX — This does not work cross linux namespaces
+#endif
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 
@@ -59,13 +62,203 @@ static void InternalDiscard(Logger& logger, u8* mem, u64 size, const tchar* from
 	}
 #endif
 }
+#else  // !PLATFORM_WINDOWS
+
+#if PLATFORM_LINUX
+	// Linux syscall UAPI constants, lifted so the !UBA_USE_MEMFD shm_open fallback can use raw
+	// syscalls too. Without this the stub blob links unresolved shm_open/shm_unlink/fcntl/close
+	// stubs (no libc, no librt) and SIGSEGVs the first time the !UBA_USE_MEMFD branch executes.
+	// macOS keeps using libc (no raw-syscall path exists for darwin).
+	#if defined(__x86_64__)
+		#define UBA_NR_OPEN         2
+		#define UBA_NR_CLOSE        3
+		#define UBA_NR_MMAP         9
+		#define UBA_NR_MUNMAP       11
+		#define UBA_NR_GETPID       39
+		#define UBA_NR_FCNTL        72
+		#define UBA_NR_FTRUNCATE    77
+		#define UBA_NR_OPENAT       257
+		#define UBA_NR_UNLINKAT     263
+		#define UBA_NR_MKDIRAT      258
+		#define UBA_NR_STATFS       137
+		#define UBA_NR_FORK         57
+		#define UBA_NR_WAIT4        61
+		#define UBA_NR_EXIT_GROUP   231
+		#define UBA_NR_PRCTL        157
+		#define UBA_NR_MEMFD_CREATE 319
+		#define UBA_NR_PIDFD_OPEN   434
+		#define UBA_NR_PIDFD_GETFD  438
+	#elif defined(__aarch64__)
+		#define UBA_NR_UNLINKAT     35
+		#define UBA_NR_FCNTL        25
+		#define UBA_NR_FTRUNCATE    46
+		#define UBA_NR_OPENAT       56
+		#define UBA_NR_CLOSE        57
+		#define UBA_NR_MKDIRAT      34
+		#define UBA_NR_STATFS       43
+		#define UBA_NR_CLONE        220
+		#define UBA_NR_WAIT4        260
+		#define UBA_NR_EXIT_GROUP   94
+		#define UBA_NR_PRCTL        167
+		#define UBA_NR_GETPID       172
+		#define UBA_NR_MUNMAP       215
+		#define UBA_NR_MMAP         222
+		#define UBA_NR_MEMFD_CREATE 279
+		#define UBA_NR_PIDFD_OPEN   434
+		#define UBA_NR_PIDFD_GETFD  438
+	#else
+		#error "UbaFileMapping.inl: unsupported Linux architecture"
+	#endif
+	#define UBA_MFD_CLOEXEC          0x0001U
+	#define UBA_PROT_NONE            0x0
+	#define UBA_PROT_READ            0x1
+	#define UBA_PROT_WRITE           0x2
+	#define UBA_MAP_SHARED           0x01
+	#define UBA_MAP_PRIVATE          0x02
+	#define UBA_MAP_FIXED            0x10
+	#define UBA_MAP_ANONYMOUS        0x20
+	#define UBA_MAP_FIXED_NOREPLACE  0x100000
+	#define UBA_AT_FDCWD             (-100)
+	#define UBA_O_RDONLY             0x0
+	#define UBA_O_RDWR               0x2
+	#define UBA_O_CLOEXEC            0x80000
+	#define UBA_F_SETFD              2
+	#define UBA_FD_CLOEXEC           1
+	// mmap-style return: r1 in [-4095, -1] is -errno, anything else is the mapped address.
+	inline bool UbaSyscallIsErr(long r) { return (unsigned long)r > (unsigned long)-4096L; }
+
+	// UBA_FILE_MAPPING_DIR => disk files under it; else /dev/shm. Uncached: ResolveBacking's setenv may run after an early mapping.
+	inline const char* FmBackingDir()
+	{
+#if UBA_STUB_BUILD
+		extern const char* g_ubaFileMappingDir; // stub getenv() is a nullptr stub; set by its envp scan
+		return (g_ubaFileMappingDir && *g_ubaFileMappingDir) ? g_ubaFileMappingDir : nullptr;
 #else
-Atomic<u64> g_mappingUidCounter = 0;
-static pthread_mutex_t g_mappingUidCounterLock = PTHREAD_MUTEX_INITIALIZER;
+		const char* d = getenv("UBA_FILE_MAPPING_DIR");
+		return (d && *d) ? d : nullptr;
+#endif
+	}
+	// memfd mode for CREATION only. Attach side dispatches on FileMappingHandle::MemfdFlag — the
+	// creator's mode travels with the handle, so mixed-mode trees still attach correctly.
+	inline bool FmUseMemfd()
+	{
+#if UBA_STUB_BUILD
+		extern bool g_ubaUseMemfd; // set by the stub's envp scan
+		return g_ubaUseMemfd;
+#else
+		const char* m = getenv("UBA_FILE_MAPPING_MEMFD");
+		return m && *m == '1';
+#endif
+	}
+#if !UBA_STUB_BUILD
+	inline long FmRawFork() // arm64 has no fork; clone(SIGCHLD) is the equivalent
+	{
+	#if defined(__x86_64__)
+		return RawSyscallDirect(UBA_NR_FORK, 0, 0, 0).r1;
+	#else
+		return RawSyscallDirect(UBA_NR_CLONE, 17 /*SIGCHLD*/, 0, 0, 0, 0).r1;
+	#endif
+	}
+	// memfd works only if a child can pidfd_getfd back to us — fork a child that tries it. PR_SET_PTRACER_ANY
+	// lifts yama scope=1 (some LSMs still reject). outWhy gets the failing step+errno on false.
+	inline bool FmMemfdProbe(char* outWhy, int whyCap)
+	{
+		// Config can force memfd off (the host's detoured children can't attach memfd mappings).
+		if (const char* m = getenv("UBA_FILE_MAPPING_MEMFD"); m && *m == '0') { snprintf(outWhy, whyCap, "not allowed by config"); return false; }
+
+		RawSyscallDirect(UBA_NR_PRCTL, 0x59616d61 /*PR_SET_PTRACER*/, -1L /*PR_SET_PTRACER_ANY*/, 0, 0, 0);
+		long probeFd = RawSyscallDirect(UBA_NR_MEMFD_CREATE, (long)"ubaprobe", UBA_MFD_CLOEXEC, 0).r1;
+		if (UbaSyscallIsErr(probeFd)) { snprintf(outWhy, whyCap, "memfd_create errno=%ld", -probeFd); return false; }
+		long myPid = RawSyscallDirect(UBA_NR_GETPID, 0, 0, 0).r1;
+		long child = FmRawFork();
+		if (child == 0)
+		{ // child: raw syscalls only — glibc/wine state is unsafe after a raw fork. Exit code carries the errno.
+			long pidfd = RawSyscallDirect(UBA_NR_PIDFD_OPEN, myPid, 0, 0).r1;
+			if (UbaSyscallIsErr(pidfd)) RawSyscallDirect(UBA_NR_EXIT_GROUP, 50 + (-pidfd & 0x3f), 0, 0);
+			long got = RawSyscallDirect(UBA_NR_PIDFD_GETFD, pidfd, probeFd, 0).r1;
+			RawSyscallDirect(UBA_NR_EXIT_GROUP, UbaSyscallIsErr(got) ? 128 + (-got & 0x7f) : 0, 0, 0);
+			__builtin_unreachable();
+		}
+		if (child < 0) { RawSyscallDirect(UBA_NR_CLOSE, probeFd, 0, 0); snprintf(outWhy, whyCap, "fork errno=%ld", -child); return false; }
+		long status = 0;
+		long w = RawSyscallDirect(UBA_NR_WAIT4, child, (long)&status, 0, 0).r1;
+		RawSyscallDirect(UBA_NR_CLOSE, probeFd, 0, 0); // only after the child has grabbed it — closing earlier races pidfd_getfd -> EBADF
+		if (UbaSyscallIsErr(w)) { snprintf(outWhy, whyCap, "wait4 errno=%ld", -w); return false; }
+		if ((status & 0x7f) != 0) { snprintf(outWhy, whyCap, "killed sig %ld", status & 0x7f); return false; }
+		int code = (int)((status >> 8) & 0xff);
+		if (code >= 128) { snprintf(outWhy, whyCap, "pidfd_getfd errno=%d", code - 128); return false; }
+		if (code >= 50) { snprintf(outWhy, whyCap, "pidfd_open errno=%d", code - 50); return false; }
+		return true;
+	}
+#endif
+	// "<dir>/uba_NNNN" (disk) or "/dev/shm/uba_NNNN" (shm). Returns true if disk-backed.
+	inline bool FmBuildShmPath(const char* name, char* out, int outSize)
+	{
+		const char* prefix = FmBackingDir();
+		bool disk = prefix != nullptr;
+		if (!disk) prefix = "/dev/shm";
+		int i = 0;
+		for (; prefix[i] && i < outSize - 1; ++i) out[i] = prefix[i];
+		while (*name && i < outSize - 1) out[i++] = *name++;
+		out[i] = 0;
+		return disk;
+	}
+	inline int FmShmOpen(const char* name, int flags, int mode)
+	{
+		char path[512];
+		FmBuildShmPath(name, path, sizeof(path));
+		auto r = RawSyscallDirect(UBA_NR_OPENAT, UBA_AT_FDCWD, (long)path, flags | UBA_O_CLOEXEC, mode);
+		if (UbaSyscallIsErr(r.r1)) { SetLastError((int)-r.r1); return -1; }
+		return (int)r.r1;
+	}
+	inline int FmShmUnlink(const char* name)
+	{
+		char path[512];
+		FmBuildShmPath(name, path, sizeof(path));
+		auto r = RawSyscallDirect(UBA_NR_UNLINKAT, UBA_AT_FDCWD, (long)path, 0);
+		if (UbaSyscallIsErr(r.r1)) { SetLastError((int)-r.r1); return -1; }
+		return 0;
+	}
+	inline int FmFcntl(int fd, int cmd, int arg)
+	{
+		auto r = RawSyscallDirect(UBA_NR_FCNTL, fd, cmd, arg);
+		if (UbaSyscallIsErr(r.r1)) { SetLastError((int)-r.r1); return -1; }
+		return (int)r.r1;
+	}
+	inline int FmClose(int fd)
+	{
+		auto r = RawSyscallDirect(UBA_NR_CLOSE, fd, 0, 0);
+		if (UbaSyscallIsErr(r.r1)) { SetLastError((int)-r.r1); return -1; }
+		return 0;
+	}
+	inline void* FmMmap(void* addr, u64 size, int prot, int flags, int fd, u64 offset)
+	{
+		auto r = RawSyscallDirect(UBA_NR_MMAP, (long)addr, (long)size, prot, flags, fd, (long)offset);
+		if (UbaSyscallIsErr(r.r1)) { SetLastError((int)-r.r1); return (void*)-1L; } // MAP_FAILED
+		return (void*)r.r1;
+	}
+	inline int FmMunmap(void* addr, u64 size)
+	{
+		auto r = RawSyscallDirect(UBA_NR_MUNMAP, (long)addr, (long)size, 0);
+		if (UbaSyscallIsErr(r.r1)) { SetLastError((int)-r.r1); return -1; }
+		return 0;
+	}
+#else // PLATFORM_MAC — libSystem is always linked; just delegate to glibc.
+	inline int FmShmOpen(const char* name, int flags, int mode) { return shm_open(name, flags, mode); }
+	inline int FmShmUnlink(const char* name) { return shm_unlink(name); }
+	inline int FmFcntl(int fd, int cmd, int arg) { return fcntl(fd, cmd, arg); }
+	inline int FmClose(int fd) { return close(fd); }
+	inline void* FmMmap(void* addr, u64 size, int prot, int flags, int fd, u64 offset) { return mmap(addr, size, prot, flags, fd, (off_t)offset); }
+	inline int FmMunmap(void* addr, u64 size) { return munmap(addr, size); }
+#endif
+
+#if !UBA_USE_MEMFD
+
 void AppendPrefixAndValue(char* out, const char* prefix, u64 value, bool addSeparatorAfterPrefix = false)
 {
-	strcpy(out, prefix);
-	out += strlen(prefix);
+	// Hand-rolled copy: stub blob links without libc, so strcpy/strlen are unresolved
+	// (clang -O2 does NOT always inline these for non-trivial buffer pairs).
+	while (*prefix) *out++ = *prefix++;
 	if (addSeparatorAfterPrefix)
 		*out++ = '/';
 	constexpr char hexChars[] = "0123456789abcdef";
@@ -104,25 +297,66 @@ u64 ParseMappingUid(const char* str)
 	return result;
 }
 
-// Per-user directory for shm lock files. Avoids /tmp's sticky bit (can't unlink others'
-// files), umask stripping mkdir(0777) down to 0700, and systemd PrivateTmp=yes isolating
-// /tmp per service. Prefers $XDG_RUNTIME_DIR (per-user tmpfs), then $TMPDIR, then /tmp.
-// Uses pthread_once rather than a function-local static so this compiles/links without
-// libstdc++ (e.g. winegcc, which doesn't pull in __cxa_guard_acquire/_release).
+#if !UBA_STUB_BUILD
+// glibc create/unlink (errno-setting, unlike the raw FmShm* above) that honor UBA_FILE_MAPPING_DIR.
+inline int FmHostShmOpen(const char* leafName, int flags, int mode)
+{
+	const char* dir = getenv("UBA_FILE_MAPPING_DIR");
+	if (dir && *dir)
+	{
+		char p[512];
+		snprintf(p, sizeof(p), "%s%s", dir, leafName);
+		return open(p, flags, mode);
+	}
+	return shm_open(leafName, flags, mode);
+}
+inline int FmHostShmUnlink(const char* leafName)
+{
+	const char* dir = getenv("UBA_FILE_MAPPING_DIR");
+	if (dir && *dir)
+	{
+		char p[512];
+		snprintf(p, sizeof(p), "%s%s", dir, leafName);
+		return unlink(p);
+	}
+	return shm_unlink(leafName);
+}
+
+// Host-only: shm uid counter + lock-dir GC. The stub never creates shms or
+// runs GC — it just maps existing shm names produced by the host.
+Atomic<u64> g_mappingUidCounter = 0;
+static pthread_mutex_t g_mappingUidCounterLock = PTHREAD_MUTEX_INITIALIZER;
+
+// /tmp preferred — shared so user B's GC reclaims user A's leaked shms after a crash.
+// XDG_RUNTIME_DIR per-user fallback when /tmp isn't usable (PrivateTmp=yes, sandbox, ro fs).
+// pthread_once over function-local static so this links without libstdc++ (winegcc).
 char g_lockDirBuf[256];
+bool g_lockDirShared = false;
 pthread_once_t g_lockDirOnce = PTHREAD_ONCE_INIT;
 void InitLockDir()
 {
-	const char* xdg = getenv("XDG_RUNTIME_DIR");
-	if (xdg && *xdg)
-		snprintf(g_lockDirBuf, sizeof(g_lockDirBuf), "%s/uba_shm_locks", xdg);
-	else
+	auto isUsable = [](const char* p)
 	{
-		const char* tmp = getenv("TMPDIR");
-		if (!tmp || !*tmp)
-			tmp = "/tmp";
-		snprintf(g_lockDirBuf, sizeof(g_lockDirBuf), "%s/uba_shm_locks_%u", tmp, (unsigned)getuid());
+		struct stat st;
+		return ::stat(p, &st) == 0 && S_ISDIR(st.st_mode) && access(p, R_OK|W_OK|X_OK) == 0;
+	};
+
+	const char* tmp = getenv("TMPDIR");
+	if (!tmp || !*tmp)
+		tmp = "/tmp";
+	if (isUsable(tmp))
+	{
+		snprintf(g_lockDirBuf, sizeof(g_lockDirBuf), "%s/uba_shm_locks", tmp);
+		g_lockDirShared = true;
+		return;
 	}
+	const char* xdg = getenv("XDG_RUNTIME_DIR");
+	if (xdg && *xdg && isUsable(xdg))
+	{
+		snprintf(g_lockDirBuf, sizeof(g_lockDirBuf), "%s/uba_shm_locks", xdg);
+		return;
+	}
+	snprintf(g_lockDirBuf, sizeof(g_lockDirBuf), "uba_shm_locks"); // last resort — cwd
 }
 const char* GetLockDir()
 {
@@ -136,13 +370,17 @@ bool GarbageCollectFileMappings(Logger& logger)
 	char filePath[512];
 	strcpy(filePath, GetLockDir());
 
-	// Create dir (per-user, 0700 — also survives a strict umask unchanged)
-	if (mkdir(filePath, 0700) == -1)
-		if (errno != EEXIST)
-		{
-			logger.Error(TC("Failed to create %s for memory mapping (%s)"), filePath, strerror(errno));
-			return false;
-		}
+	// Failure is fatal: without a usable lock dir we'd hand out invalid handles
+	// and the next FileMapping_Create caller would deadlock on g_mappingUidCounterLock
+	// (locked by our caller and not unlocked on the false-return path).
+	mode_t dirMode = g_lockDirShared ? 0777 : 0700;
+	if (mkdir(filePath, dirMode) == 0)
+	{
+		if (g_lockDirShared)
+			chmod(filePath, 0777); // override umask so other users can write into the shared dir
+	}
+	else if (errno != EEXIST)
+		FatalError(9886, TC("Failed to create %s for memory mapping (%s)"), filePath, strerror(errno));
 
 	// Clear out all orphaned shm_open
 	if (DIR* dir = opendir(filePath))
@@ -186,7 +424,7 @@ bool GarbageCollectFileMappings(Logger& logger)
 			{
 				char uidName[64];
 				GetMappingHandleName(uidName, uid);
-				if (shm_unlink(uidName) == 0)
+				if (FmHostShmUnlink(uidName) == 0)
 					;// logger.Info("Removed old shared memory %s", uidName.data);
 				remove(filePath);
 			}
@@ -202,7 +440,105 @@ bool GarbageCollectFileMappings(Logger& logger)
 		logger.Info("Starting shared memory files at %u", g_mappingUidCounter.load());
 	return true;
 }
+#endif // !UBA_STUB_BUILD
+#endif // !UBA_USE_MEMFD
+#endif // !PLATFORM_WINDOWS
+
+// Host-side functions — gated out of the static-stub build. The stub only needs
+// FileMapping_MapFromHost / FileMapping_MapFromHost2 (memfd path uses RawSyscallDirect,
+// no glibc, no Logger). Gating these out avoids unresolved Logger:: symbols at stub link.
+#if !UBA_STUB_BUILD
+
+// outEnv gets the env var the caller injects into children ("UBA_FILE_MAPPING_MEMFD=1"/"..._DIR=<dir>"/"").
+bool FileMapping_ResolveBackingUnix(Logger& logger, const char* preferredDirUnix, u64 shmFloorBytes, char* outEnv, int outEnvCap)
+{
+	if (outEnv && outEnvCap) outEnv[0] = 0;
+#if PLATFORM_LINUX
+	char why[48] = ""; // memfd-unavailable reason, folded into the shm/disk decision line
+
+	// Inherited memfd decision from a parent? Verify it still works from this process before honoring —
+	// a stale UBA_FILE_MAPPING_MEMFD=1 (baked into a container image or CI env) would otherwise make
+	// every mapping created here unattachable ("Failed to attach comm mapping").
+	if (const char* m = getenv("UBA_FILE_MAPPING_MEMFD"); m && *m == '1')
+	{
+		if (FmMemfdProbe(why, sizeof(why)))
+		{
+			if (outEnv) snprintf(outEnv, outEnvCap, "UBA_FILE_MAPPING_MEMFD=1");
+			logger.Info("FileMapping backing: memfd (inherited)");
+			return true;
+		}
+		setenv("UBA_FILE_MAPPING_MEMFD", "0", 1); // sanitize environ so children don't inherit the stale choice
+		logger.Warning("FileMapping backing: ignoring inherited UBA_FILE_MAPPING_MEMFD=1 - memfd does not work in this process (%s)", why);
+	}
+	if (const char* cur = getenv("UBA_FILE_MAPPING_DIR"); cur && *cur)
+	{
+		if (outEnv) snprintf(outEnv, outEnvCap, "UBA_FILE_MAPPING_DIR=%s", cur);
+		logger.Info("FileMapping backing: disk %s (UBA_FILE_MAPPING_DIR override)", cur);
+		return true; // operator (or a parent) already chose disk-backed
+	}
+
+	if (!why[0] && FmMemfdProbe(why, sizeof(why))) // memfd first — anonymous RAM, no /dev/shm or disk limits
+	{
+		setenv("UBA_FILE_MAPPING_MEMFD", "1", 1);
+		if (outEnv) snprintf(outEnv, outEnvCap, "UBA_FILE_MAPPING_MEMFD=1");
+		logger.Info("FileMapping backing: memfd");
+		return true;
+	}
+	// pidfd_getfd EPERM without a blocking config is the container signature (default docker/podman
+	// seccomp gates it behind CAP_SYS_PTRACE) — tell the container owner how to get fast backing back.
+	const char* containerHint = strstr(why, "pidfd_getfd errno=1")
+		? " Container? memfd needs CAP_SYS_PTRACE (or a seccomp profile allowing pidfd_getfd); alternatively raise --shm-size to use /dev/shm."
+		: "";
+
+	// raw statfs avoids needing <sys/vfs.h> across the many .inl includers
+	struct { u64 w[16]; } sf; // kernel struct statfs: all fields 64-bit on x86_64/aarch64
+	auto r = RawSyscallDirect(UBA_NR_STATFS, (long)"/dev/shm", (long)&sf, 0);
+	u64 total = UbaSyscallIsErr(r.r1) ? 0 : sf.w[1] /*f_bsize*/ * sf.w[2] /*f_blocks*/;
+	if (total >= shmFloorBytes)
+	{
+		logger.Info("FileMapping backing: /dev/shm (%lluMB; memfd: %s)", total >> 20, why);
+		return false;
+	}
+
+	if (!preferredDirUnix || !*preferredDirUnix)
+	{
+		logger.Warning("FileMapping backing: /dev/shm (%lluMB < floor %lluMB, no fallback dir; memfd: %s) - mappings may fail with ENOSPC under load.%s", total >> 20, shmFloorBytes >> 20, why, containerHint);
+		return false;
+	}
+
+	char dir[1024]; // "<preferredDir>/uba_filemap"
+	int i = 0;
+	for (; preferredDirUnix[i] && i < (int)sizeof(dir) - 16; ++i) dir[i] = preferredDirUnix[i];
+	if (i && dir[i-1] != '/') dir[i++] = '/';
+	for (const char* leaf = "uba_filemap"; *leaf; ++leaf) dir[i++] = *leaf;
+	dir[i] = 0;
+
+	RawSyscallDirect(UBA_NR_MKDIRAT, UBA_AT_FDCWD, (long)dir, 0777); // best-effort; EEXIST is fine
+	setenv("UBA_FILE_MAPPING_DIR", dir, 1);
+	if (outEnv) snprintf(outEnv, outEnvCap, "UBA_FILE_MAPPING_DIR=%s", dir);
+	logger.Info("FileMapping backing: disk %s (/dev/shm %lluMB < floor %lluMB; memfd: %s) - this works but is slower.%s", dir, total >> 20, shmFloorBytes >> 20, why, containerHint);
+	return true;
+#else
+	(void)logger; (void)preferredDirUnix; (void)shmFloorBytes;
+	return false; // mac: not the constrained target — keep shm
 #endif
+}
+
+bool FileMapping_ResolveBacking(Logger& logger, const fmchar* preferredDir, u64 shmFloorBytes, char* outEnv, int outEnvCap)
+{
+	if (outEnv && outEnvCap) outEnv[0] = 0;
+#if PLATFORM_WINDOWS
+	(void)logger; (void)preferredDir; (void)shmFloorBytes;
+	return false; // native Windows host: SEC_RESERVE + pagefile commit, no tmpfs limit
+#elif defined(UBA_FM_STRING_TYPE)
+	// winelib: the real entry is the WINAPI wrapper (translates the wchar Windows path); this native
+	// symbol only satisfies the default function pointer and is never dispatched.
+	(void)logger; (void)preferredDir; (void)shmFloorBytes;
+	return false;
+#else
+	return FileMapping_ResolveBackingUnix(logger, preferredDir, shmFloorBytes, outEnv, outEnvCap);
+#endif
+}
 
 FileMappingHandle FileMapping_Create(Logger& logger, u32 flProtect, u64 maxSize, const fmchar* name, const fmchar* hint)
 {
@@ -213,10 +549,44 @@ FileMappingHandle FileMapping_Create(Logger& logger, u32 flProtect, u64 maxSize,
 	UBA_ASSERT(!name);
 	UBA_ASSERT((flProtect & (~u32(PAGE_READWRITE | SEC_RESERVE))) == 0);
 
+#if PLATFORM_LINUX
+	if (FmUseMemfd())
+	{
+	alignas(16) static const char s_memfdName[] = "uba"; // memfd_create requires a non-null name; not user-visible.
+	auto rc = RawSyscallDirect(UBA_NR_MEMFD_CREATE, (long)s_memfdName, UBA_MFD_CLOEXEC, 0);
+	int shmFd = (int)rc.r1;
+	if (shmFd < 0)
+	{
+		SetLastError(-shmFd);
+		UBA_ASSERTF(false, "memfd_create failed for %s (errno %d)", hint, -shmFd);
+		return {};
+	}
+	if (maxSize != 0)
+	{
+		auto rt = RawSyscallDirect(UBA_NR_FTRUNCATE, shmFd, (long)maxSize, 0);
+		if (rt.r1 < 0)
+		{
+			SetLastError(-(int)rt.r1);
+			RawSyscallDirect(UBA_NR_CLOSE, shmFd, 0, 0);
+			return {};
+		}
+	}
+	SetLastError(0);
+	int myPid = (int)RawSyscallDirect(UBA_NR_GETPID, 0, 0, 0).r1;
+	FileMappingHandle h;
+	h.internal = FileMappingMemfdFlag | (u64(u32(myPid)) << 32) | u64(u32(shmFd)); // tagged (creatorPid, creatorFd) — recipient does pidfd_open+pidfd_getfd
+	h.shmFd = shmFd;
+	h.lockFd = -1;
+	return h;
+	}
+#endif // PLATFORM_LINUX
 	pthread_mutex_lock(&g_mappingUidCounterLock);
 	if (!g_mappingUidCounter)
 		if (!GarbageCollectFileMappings(logger))
+		{
+			pthread_mutex_unlock(&g_mappingUidCounterLock);
 			return {};
+		}
 	pthread_mutex_unlock(&g_mappingUidCounterLock);
 
 	// Let's find a free shm name
@@ -233,7 +603,8 @@ FileMappingHandle FileMapping_Create(Logger& logger, u32 flProtect, u64 maxSize,
 
 		AppendPrefixAndValue(lockFilePath, GetLockDir(), uid, true);
 
-		lockFd = open(lockFilePath, O_CREAT | O_RDWR | O_NOFOLLOW | O_EXCL | O_CLOEXEC, S_IRUSR | S_IWUSR);
+		mode_t lockFileMode = g_lockDirShared ? 0666 : (S_IRUSR | S_IWUSR); // 0666 in shared mode so any user can flock/remove
+		lockFd = open(lockFilePath, O_CREAT | O_RDWR | O_NOFOLLOW | O_EXCL | O_CLOEXEC, lockFileMode);
 		if (lockFd == -1)
 		{
 			if (errno == EEXIST)
@@ -251,8 +622,16 @@ FileMappingHandle FileMapping_Create(Logger& logger, u32 flProtect, u64 maxSize,
 
 		GetMappingHandleName(uidName, uid);
 
+		// Linux shm_open is implemented via open("/dev/shm/<name>", …) so O_NOFOLLOW
+		// is meaningful (and a useful guard). Darwin's shm_open is a kernel-namespace
+		// call that validates oflag against {O_RDONLY,O_WRONLY,O_RDWR,O_CREAT,O_EXCL,
+		// O_TRUNC} and returns EINVAL for any other bit, so O_NOFOLLOW must be omitted.
+		#if PLATFORM_MAC
+		int oflags = O_CREAT | O_RDWR | O_EXCL;
+		#else
 		int oflags = O_CREAT | O_RDWR | O_NOFOLLOW | O_EXCL;
-		shmFd = shm_open(uidName, oflags, S_IRUSR | S_IWUSR);
+		#endif
+		shmFd = FmHostShmOpen(uidName, oflags, S_IRUSR | S_IWUSR);
 		if (shmFd != -1)
 			break;
 
@@ -262,8 +641,8 @@ FileMappingHandle FileMapping_Create(Logger& logger, u32 flProtect, u64 maxSize,
 			// We hold the exclusive flock, so no other process owns this uid.
 			// The shm is an orphan from a previous run that lost its lock file
 			// (e.g. ftruncate failure). Unlink it and retry with a fresh shm.
-			shm_unlink(uidName);
-			shmFd = shm_open(uidName, oflags, S_IRUSR | S_IWUSR);
+			FmHostShmUnlink(uidName);
+			shmFd = FmHostShmOpen(uidName, oflags, S_IRUSR | S_IWUSR);
 			if (shmFd != -1)
 				break;
 			err = errno;
@@ -290,7 +669,7 @@ FileMappingHandle FileMapping_Create(Logger& logger, u32 flProtect, u64 maxSize,
 		{
 			SetLastError(errno);
 			close(shmFd);
-			shm_unlink(uidName);
+			FmHostShmUnlink(uidName);
 			remove(lockFilePath);
 			close(lockFd);
 			//UBA_ASSERTF(false, "Failed to truncate file mapping '%s' to size %llu (%s)", name, maxSize, strerror(errno));
@@ -302,7 +681,7 @@ FileMappingHandle FileMapping_Create(Logger& logger, u32 flProtect, u64 maxSize,
 	h.shmFd = shmFd;
 	h.lockFd = lockFd;
 	return h;
-#endif
+#endif // !PLATFORM_WINDOWS
 }
 
 FileMappingHandle FileMapping_CreateFromFile(Logger& logger, FileHandle file, u32 protect, u64 maxSize, const fmchar* hint)
@@ -353,6 +732,21 @@ u8* FileMapping_Map(Logger& logger, FileMappingHandle fileMappingObject, u32 des
 		return nullptr;
 	if (allowDiscard)
 		InternalDiscard(logger, res, bytesToMap, TC("MapViewOfFile"), TC(""));
+#elif UBA_USE_MEMFD
+	int prot = 0;
+	if (desiredAccess & FILE_MAP_READ)
+		prot |= UBA_PROT_READ;
+	if (desiredAccess & FILE_MAP_WRITE)
+		prot |= UBA_PROT_WRITE;
+	UBA_ASSERT(fileMappingObject.IsValid());
+	int shmFd = fileMappingObject.shmFd;
+	auto rm = RawSyscallDirect(UBA_NR_MMAP, 0, (long)bytesToMap, prot, UBA_MAP_SHARED, shmFd, (long)offset);
+	if (UbaSyscallIsErr(rm.r1))
+	{
+		SetLastError(-(int)rm.r1);
+		return nullptr;
+	}
+	u8* res = (u8*)rm.r1;
 #else
 	int prot = 0;
 	if (desiredAccess & FILE_MAP_READ)
@@ -395,7 +789,7 @@ bool FileMapping_Commit(Logger& logger, void* address, u64 size, bool allowDisca
 		InternalDiscard(logger, (u8*)address, size, TC("MapViewCommit"), TC(""));
 	return true;
 #else
-	return true;
+	return true; // no real commit on Linux — pages fault in lazily
 #endif
 }
 
@@ -421,6 +815,13 @@ bool FileMapping_Unmap(Logger& logger, const void* address, u64 bytesToUnmap, co
 	if (allowDiscard)
 		InternalDiscard(logger, (u8*)address, bytesToUnmap, TC("UnmapViewOfFile"), hint);
 	return ::UnmapViewOfFile(address);
+#elif UBA_USE_MEMFD
+	UBA_ASSERTF(bytesToUnmap, TC("bytesToUnmap is zero unmapping %p (%s)"), address, hint);
+	auto ru = RawSyscallDirect(UBA_NR_MUNMAP, (long)address, (long)bytesToUnmap, 0);
+	if (ru.r1 == 0)
+		return true;
+	UBA_ASSERT(false);
+	return false;
 #else
 	UBA_ASSERTF(bytesToUnmap, TC("bytesToUnmap is zero unmapping %p (%s)"), address, hint);
 	if (munmap((void*)address, bytesToUnmap) == 0)
@@ -447,6 +848,20 @@ bool FileMapping_Close(Logger& logger, FileMappingHandle h, const fmchar* hint)
 #if PLATFORM_WINDOWS
 	return ::CloseHandle(AsHANDLE(h));
 #else
+	#if PLATFORM_LINUX
+	if (IsMemfdHandle(h))
+	{
+		// memfd: kernel reclaims when last fd ref drops across all processes. No name to unlink.
+		// internal == ~0ull marks a FileMapping_CreateFromFile handle whose fd is caller-owned.
+		if (h.shmFd != -1 && h.internal != ~0ull)
+		{
+			auto rc = RawSyscallDirect(UBA_NR_CLOSE, h.shmFd, 0, 0);
+			if (rc.r1 < 0)
+				UBA_ASSERTF(false, "Failed to close memfd (errno %ld)", -rc.r1);
+		}
+		return true;
+	}
+	#endif
 	if (h.shmFd != -1 && h.internal != ~0ull)
 		if (close(h.shmFd) != 0)
 			UBA_ASSERTF(false, "Failed to close file mapping (%s)", strerror(errno));
@@ -455,7 +870,7 @@ bool FileMapping_Close(Logger& logger, FileMappingHandle h, const fmchar* hint)
 	{
 		char uidName[128];
 		GetMappingHandleName(uidName, h.internal);
-		if (shm_unlink(uidName) != 0)
+		if (FmHostShmUnlink(uidName) != 0)
 		{
 			SetLastError(errno);
 			UBA_ASSERTF(false, "Failed to unlink %s (%s)", uidName, strerror(errno));
@@ -472,16 +887,25 @@ bool FileMapping_Close(Logger& logger, FileMappingHandle h, const fmchar* hint)
 #endif
 }
 
+#endif // !UBA_STUB_BUILD — host-side Logger/FileHandle-using functions end here.
+
 void* FileMapping_ReservePlaceholder(void* baseAddress, u64 capacity)
 {
 #if PLATFORM_WINDOWS
 	void* memory = VirtualAlloc2(GetCurrentProcess(), baseAddress, capacity, MEM_RESERVE | MEM_RESERVE_PLACEHOLDER, PAGE_NOACCESS, nullptr, 0);
 #else
-	int flags = MAP_PRIVATE | MAP_ANONYMOUS;
+#if PLATFORM_LINUX
+	int flags = UBA_MAP_PRIVATE | UBA_MAP_ANONYMOUS;
+	if (baseAddress)
+		flags |= UBA_MAP_FIXED;
+	void* memory = FmMmap(baseAddress, capacity, UBA_PROT_NONE, flags, -1, 0);
+#else
+	int flags = MAP_PRIVATE | MAP_ANON;
 	if (baseAddress)
 		flags |= MAP_FIXED;
-	void* memory = mmap(baseAddress, capacity, PROT_NONE, flags, -1, 0);
-	if (memory == MAP_FAILED)
+	void* memory = FmMmap(baseAddress, capacity, PROT_NONE, flags, -1, 0);
+#endif
+	if (memory == (void*)-1L)
 		memory = nullptr;
 #endif
 	UBA_ASSERTF(memory, TC("VirtualAlloc2 failed (%s)"), LastErrorToText().data);
@@ -496,6 +920,8 @@ void* FileMapping_MapPlaceholder(FileMappingHandle handle, MemoryMapType mapType
 		protect = PAGE_READONLY;
 	else if (mapType == MemoryMapType_CopyOnWrite)
 		protect = PAGE_WRITECOPY;
+	else if (mapType == MemoryMapType_LazyCopyOnWrite)
+		protect = PAGE_READONLY; // Caller flips pages to PAGE_WRITECOPY on first write fault to avoid eager full-view commit
 
 	size = AlignUp(size, 4*1024); // This is needed for VirtualFree to align properly
 
@@ -512,11 +938,24 @@ void* FileMapping_MapPlaceholder(FileMappingHandle handle, MemoryMapType mapType
 	//TimerScope ts(kernelStats.mapViewOfFile3);
 	void* viewA = MapViewOfFile3(AsHANDLE(handle), GetCurrentProcess(), (u8*)targetAddress+targetOffset, handleOffset, size, MEM_REPLACE_PLACEHOLDER, protect, nullptr, 0);
 #else
-	//UBA_ASSERT(mapType != MemoryMapType_CopyOnWrite);
+#if PLATFORM_LINUX
+	u32 protect = UBA_PROT_READ;
+	u32 mapFlags = UBA_MAP_FIXED;
+	if (mapType == MemoryMapType_CopyOnWrite || mapType == MemoryMapType_LazyCopyOnWrite) // POSIX MAP_PRIVATE already commits lazily on write fault
+	{
+		mapFlags |= UBA_MAP_PRIVATE;
+		protect |= UBA_PROT_WRITE;
+	}
+	else
+	{
+		mapFlags |= UBA_MAP_SHARED;
+		if (mapType == MemoryMapType_ReadWrite)
+			protect |= UBA_PROT_WRITE;
+	}
+#else
 	u32 protect = PROT_READ;
 	u32 mapFlags = MAP_FIXED;
-
-	if (mapType == MemoryMapType_CopyOnWrite)
+	if (mapType == MemoryMapType_CopyOnWrite || mapType == MemoryMapType_LazyCopyOnWrite) // POSIX MAP_PRIVATE already commits lazily on write fault
 	{
 		mapFlags |= MAP_PRIVATE;
 		protect |= PROT_WRITE;
@@ -527,9 +966,9 @@ void* FileMapping_MapPlaceholder(FileMappingHandle handle, MemoryMapType mapType
 		if (mapType == MemoryMapType_ReadWrite)
 			protect |= PROT_WRITE;
 	}
-	//TimerScope ts(kernelStats.mapViewOfFile3);
-	void* viewA = mmap((u8*)targetAddress+targetOffset, size, protect, mapFlags, handle.shmFd, handleOffset);
-	if (viewA == MAP_FAILED)
+#endif
+	void* viewA = FmMmap((u8*)targetAddress+targetOffset, size, protect, mapFlags, handle.shmFd, handleOffset);
+	if (viewA == (void*)-1L)
 		viewA = nullptr;
 #endif
 	return viewA;
@@ -538,35 +977,33 @@ void* FileMapping_MapPlaceholder(FileMappingHandle handle, MemoryMapType mapType
 bool FileMapping_UnmapPlaceholder(void* memory, u64 capacity, u64 mappedSize, u64* subMappings, u64 subMappingsCount)
 {
 #if PLATFORM_WINDOWS
-	bool res; (void)res;
 	if (mappedSize)
 	{
 		auto& kernelStats = KernelStats::GetCurrent();
 		{
 			TimerScope ts(kernelStats.unmapViewOfFile2);
-			res = UnmapViewOfFile2(GetCurrentProcess(), memory, MEM_PRESERVE_PLACEHOLDER);
-			UBA_ASSERT(res);
+			if (!UnmapViewOfFile2(GetCurrentProcess(), memory, MEM_PRESERVE_PLACEHOLDER))
+				UBA_ASSERTF(false, TC("UnmapViewOfFile2 failed (%u)"), GetLastError());
 		}
 
 		for (u64 i=0;i!=subMappingsCount; ++i)
 		{
 			TimerScope ts(kernelStats.unmapViewOfFile2);
-			res = UnmapViewOfFile2(GetCurrentProcess(), (u8*)memory + subMappings[i], MEM_PRESERVE_PLACEHOLDER);
-			UBA_ASSERT(res);
+			if (!UnmapViewOfFile2(GetCurrentProcess(), (u8*)memory + subMappings[i], MEM_PRESERVE_PLACEHOLDER))
+				UBA_ASSERTF(false, TC("UnmapViewOfFile2 failed (%u)"), GetLastError());
 		}
 
 		if (mappedSize < capacity || subMappingsCount)
 		{
 			TimerScope ts(kernelStats.virtualFree);
-			res = VirtualFree(memory, capacity, MEM_RELEASE | MEM_COALESCE_PLACEHOLDERS);
-			UBA_ASSERTF(res, TC("VirtualFree failed (%u)"), GetLastError());
+			if (!VirtualFree(memory, capacity, MEM_RELEASE | MEM_COALESCE_PLACEHOLDERS))
+				UBA_ASSERTF(false, TC("VirtualFree failed (%u)"), GetLastError());
 		}
-		mappedSize = 0;
 	}
-	res = VirtualFree(memory, 0, MEM_RELEASE);
-	UBA_ASSERTF(res, TC("VirtualFree failed (%u)"), GetLastError());
+	if (!VirtualFree(memory, 0, MEM_RELEASE))
+		UBA_ASSERTF(false, TC("VirtualFree failed (%u)"), GetLastError());
 #else
-	int res = munmap(memory, capacity);
+	int res = FmMunmap(memory, capacity);
 	UBA_ASSERT(res == 0); (void)res;
 #endif
 	return true;
@@ -583,12 +1020,48 @@ FileMappingHandle FileMapping_DuplicateFromHost(FileMappingHandle handle, const 
 	}
 	return FileMappingHandle(u64(realHandle));
 #else
+	#if PLATFORM_LINUX
+	if (IsMemfdHandle(handle)) // per-handle, not FmUseMemfd(): creator's mode travels with the handle
+	{
+	u32 creatorPid = u32((handle.internal & ~FileMappingMemfdFlag) >> 32);
+	u32 creatorFd  = u32(handle.internal & 0xffffffffu);
+	auto rp = RawSyscallDirect(UBA_NR_PIDFD_OPEN, (long)creatorPid, 0, 0);
+	int pidfd = (int)rp.r1;
+	if (pidfd < 0)
+	{
+		SetLastError(-pidfd);
+		UBA_ASSERTF(false, "pidfd_open(%u) failed for %s (errno %d)", creatorPid, hint, -pidfd);
+		return {};
+	}
+	auto rg = RawSyscallDirect(UBA_NR_PIDFD_GETFD, pidfd, (long)creatorFd, 0);
+	int shmFd = (int)rg.r1;
+	RawSyscallDirect(UBA_NR_CLOSE, pidfd, 0, 0);
+	if (shmFd < 0)
+	{
+		SetLastError(-shmFd);
+		UBA_ASSERTF(false, "pidfd_getfd(pid=%u fd=%u) failed for %s (errno %d)", creatorPid, creatorFd, hint, -shmFd);
+		return {};
+	}
+	FileMappingHandle newHandle = handle;
+	newHandle.shmFd = shmFd;
+	return newHandle;
+	}
+	#endif // PLATFORM_LINUX
 	char uidName[128];
 	GetMappingHandleName(uidName, handle.internal);
-	int shmFd = shm_open(uidName, O_RDWR, S_IRUSR | S_IWUSR);
-	UBA_ASSERTF(shmFd != -1, "shm_open failed for %s and handle %s (%s)", hint, uidName, strerror(errno));
+#if PLATFORM_LINUX
+	int shmFd = FmShmOpen(uidName, UBA_O_RDWR, 0600);
+#else
+	int shmFd = FmShmOpen(uidName, O_RDWR, S_IRUSR | S_IWUSR);
+#endif
+	UBA_ASSERTF(shmFd != -1, "shm_open failed for %s and handle %s", hint, uidName);
 	if (shmFd == -1)
 		return {};
+#if PLATFORM_LINUX
+	FmFcntl(shmFd, UBA_F_SETFD, UBA_FD_CLOEXEC);
+#else
+	FmFcntl(shmFd, F_SETFD, FD_CLOEXEC);
+#endif
 	FileMappingHandle newHandle = handle;
 	newHandle.shmFd = shmFd;
 	return newHandle;
@@ -597,26 +1070,106 @@ FileMappingHandle FileMapping_DuplicateFromHost(FileMappingHandle handle, const 
 
 u8* FileMapping_MapFromHost(FileMappingHandle handle, u64 size, u64 offset, bool writable, const char* hint)
 {
+	MemoryMapType mapType = writable ? MemoryMapType_ReadWrite : MemoryMapType_ReadOnly;
+	return FileMapping_MapFromHost2(handle, size, offset, mapType, nullptr, hint);
+}
+
+u8* FileMapping_MapFromHost2(FileMappingHandle handle, u64 size, u64 offset, MemoryMapType mapType, void* targetAddress, const char* hint)
+{
 #if PLATFORM_WINDOWS
 	DWORD dwDesiredAccess = FILE_MAP_READ;
-	if (writable)
+	if (mapType == MemoryMapType_ReadWrite)
 		dwDesiredAccess |= FILE_MAP_WRITE;
+	else if (mapType == MemoryMapType_CopyOnWrite)
+		dwDesiredAccess = FILE_MAP_COPY;
 	LARGE_INTEGER li;
 	li.QuadPart = (LONGLONG)offset;
 	//TimerScope ts(g_kernelStats.mapViewOfFile);
-	u8* mem = (u8*)::MapViewOfFile(AsHANDLE(handle), dwDesiredAccess, li.HighPart, li.LowPart, size);
-	UBA_ASSERT(mem);
+	u8* mem = (u8*)::MapViewOfFileEx(AsHANDLE(handle), dwDesiredAccess, li.HighPart, li.LowPart, size, targetAddress);
 	::CloseHandle(AsHANDLE(handle));
 	return mem;
 #else
+	#if PLATFORM_LINUX
+	if (IsMemfdHandle(handle)) // per-handle, not FmUseMemfd(): creator's mode travels with the handle
+	{
+	u32 creatorPid = u32((handle.internal & ~FileMappingMemfdFlag) >> 32);
+	u32 creatorFd  = u32(handle.internal & 0xffffffffu);
+	auto rp = RawSyscallDirect(UBA_NR_PIDFD_OPEN, (long)creatorPid, 0, 0);
+	int pidfd = (int)rp.r1;
+	if (pidfd < 0)
+	{
+		SetLastError(-pidfd);
+		UBA_ASSERTF(false, "pidfd_open(%u) failed for %s (errno %d)", creatorPid, hint, -pidfd);
+		return nullptr;
+	}
+	auto rg = RawSyscallDirect(UBA_NR_PIDFD_GETFD, pidfd, (long)creatorFd, 0);
+	int shmFd = (int)rg.r1;
+	RawSyscallDirect(UBA_NR_CLOSE, pidfd, 0, 0);
+	if (shmFd < 0)
+	{
+		SetLastError(-shmFd);
+		UBA_ASSERTF(false, "pidfd_getfd(pid=%u fd=%u) failed for %s (errno %d)", creatorPid, creatorFd, hint, -shmFd);
+		return nullptr;
+	}
+	int prot = UBA_PROT_READ;
+	if (mapType == MemoryMapType_ReadWrite || mapType == MemoryMapType_CopyOnWrite)
+		prot |= UBA_PROT_WRITE;
+	int mmapFlags = (mapType == MemoryMapType_CopyOnWrite) ? UBA_MAP_PRIVATE : UBA_MAP_SHARED;
+	if (targetAddress)
+		mmapFlags |= UBA_MAP_FIXED_NOREPLACE;
+	auto rm = RawSyscallDirect(UBA_NR_MMAP, (long)targetAddress, (long)size, prot, mmapFlags, shmFd, (long)offset);
+	RawSyscallDirect(UBA_NR_CLOSE, shmFd, 0, 0);
+	if (!UbaSyscallIsErr(rm.r1))
+		return (u8*)rm.r1;
+	SetLastError(-(int)rm.r1);
+	if (targetAddress)
+		return nullptr;
+	UBA_ASSERTF(false, "mmap failed for %s (errno %ld)", hint, -rm.r1);
+	return nullptr;
+	}
+	#endif // PLATFORM_LINUX
 	char uidName[128];
 	GetMappingHandleName(uidName, handle.internal);
-	int shmFd = shm_open(uidName, O_RDONLY, S_IRUSR | S_IWUSR);
-	UBA_ASSERTF(shmFd != -1, "shm_open failed for %s and handle %s (%s)", hint, uidName, strerror(errno));
-	u8* mem = (u8*)mmap(NULL, size, PROT_READ, MAP_SHARED, shmFd, 0);
-	UBA_ASSERTF(mem != MAP_FAILED, "mmap failed (%s)", strerror(errno));
-	close(shmFd);
-	return mem;
+#if PLATFORM_LINUX
+	int openFlags = (mapType == MemoryMapType_ReadWrite) ? UBA_O_RDWR : UBA_O_RDONLY;
+	int shmFd = FmShmOpen(uidName, openFlags, 0600);
+	UBA_ASSERTF(shmFd != -1, "shm_open failed for %s and handle %s", hint, uidName);
+	if (shmFd == -1)
+		return nullptr; // GetLastError() = openat errno (ENOENT typically means creator used a different backing/dir)
+	int prot = UBA_PROT_READ;
+	if (mapType == MemoryMapType_ReadWrite || mapType == MemoryMapType_CopyOnWrite)
+		prot |= UBA_PROT_WRITE;
+	int mmapFlags = (mapType == MemoryMapType_CopyOnWrite) ? UBA_MAP_PRIVATE : UBA_MAP_SHARED;
+	if (targetAddress)
+		mmapFlags |= UBA_MAP_FIXED_NOREPLACE;
+#else
+	int openFlags = (mapType == MemoryMapType_ReadWrite) ? O_RDWR : O_RDONLY;
+	int shmFd = FmShmOpen(uidName, openFlags, S_IRUSR | S_IWUSR);
+	UBA_ASSERTF(shmFd != -1, "shm_open failed for %s and handle %s", hint, uidName);
+	if (shmFd == -1)
+		return nullptr;
+	int prot = PROT_READ;
+	if (mapType == MemoryMapType_ReadWrite || mapType == MemoryMapType_CopyOnWrite)
+		prot |= PROT_WRITE;
+	int mmapFlags = (mapType == MemoryMapType_CopyOnWrite) ? MAP_PRIVATE : MAP_SHARED;
+	if (targetAddress)
+		mmapFlags |= MAP_FIXED;
+#endif
+	void* mem = FmMmap(targetAddress, size, prot, mmapFlags, shmFd, offset);
+	if (mem != (void*)-1L)
+	{
+		FmClose(shmFd);
+		return (u8*)mem;
+	}
+	if (targetAddress)
+	{
+		FmClose(shmFd);
+		return nullptr;
+	}
+	[[maybe_unused]] int mmapErr = (int)GetLastError(); // capture before FmClose overwrites
+	FmClose(shmFd);
+	UBA_ASSERTF(false, "mmap failed for %s (errno=%d size=%llu offset=%llu prot=0x%x flags=0x%x targetAddress=%p shmFd=%d uidName=%s)", hint, mmapErr, (u64)size, (u64)offset, prot, mmapFlags, targetAddress, shmFd, uidName);
+	return nullptr;
 #endif
 }
 

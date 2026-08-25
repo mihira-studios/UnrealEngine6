@@ -83,7 +83,10 @@ namespace UE::Mutable::Private
 		}
 
 		FImageDesc(const FImageSize& InSize, EImageFormat InFormat, EImageFormat InFormatIfAlpha, uint8 InLods)
-			: m_size(InSize), m_format(InFormat), FormatIfAlpha(InFormatIfAlpha), m_lods(InLods)
+			: m_size(InSize)
+            , m_format(InFormat) 
+			, FormatIfAlpha(InFormatIfAlpha) 
+			, m_lods(InLods)
 		{
 		}
 
@@ -107,6 +110,16 @@ namespace UE::Mutable::Private
 				m_format == Other.m_format && 
 				FormatIfAlpha == Other.FormatIfAlpha &&
 				m_lods == Other.m_lods;
+		}
+
+		friend inline uint32 GetTypeHash(const FImageDesc& Desc)
+		{
+			uint32 Result = GetTypeHash(Desc.m_size);
+			Result = HashCombineFast(Result, GetTypeHash(Desc.m_format));
+			Result = HashCombineFast(Result, GetTypeHash(Desc.FormatIfAlpha));
+			Result = HashCombineFast(Result, GetTypeHash(Desc.m_lods));
+
+			return Result;
 		}
 	};
 

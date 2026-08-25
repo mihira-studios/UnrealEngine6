@@ -906,7 +906,7 @@ bool FMenuStack::GetToolTipForceFieldRect(const TSharedRef<IMenu>& InMenu, const
 				FWidgetPath WidgetPath = InPathContainingMenu.GetPathDownTo(MenuContent.ToSharedRef());
 				if (!WidgetPath.IsValid())
 				{
-					FSlateApplication::Get().GeneratePathToWidgetChecked(MenuContent.ToSharedRef(), WidgetPath);
+					FSlateApplication::Get().GeneratePathToWidgetUnchecked(MenuContent.ToSharedRef(), WidgetPath);
 				}
 				if (WidgetPath.IsValid())
 				{

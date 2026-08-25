@@ -75,7 +75,11 @@ void UCustomizableSkeletalMeshActorPrivate::Init(UCustomizableObjectInstance* In
 	{
 		return;
 	}
-	
+
+	// The current Actor transform will be lost when the component hierarchy is rebuild. 
+	// Cache it here and set it back after the component hierarchy recreation.
+	const FTransform ActorTransform = GetPublic()->GetActorTransform(); 
+
 	const int32 NumComponents = Object->GetComponentCount();
 	
 	for (TObjectPtr<USkeletalMeshComponent> Component : GetPublic()->SkeletalMeshComponents)
@@ -125,6 +129,7 @@ void UCustomizableSkeletalMeshActorPrivate::Init(UCustomizableObjectInstance* In
 		GetPublic()->CustomizableSkeletalComponents.Add(CustomizableComponent);
 	}
 
+	GetPublic()->SetActorTransform(ActorTransform);
 	Instance->UpdateSkeletalMeshAsync();
 }
 

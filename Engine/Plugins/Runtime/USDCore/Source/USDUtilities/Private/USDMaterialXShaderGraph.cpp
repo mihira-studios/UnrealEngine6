@@ -501,7 +501,7 @@ mx::NodePtr FUsdMaterialXShaderGraph::GetNode(const pxr::UsdShadeConnectionSourc
 			// we'll use that name later in the ExecutePostFactoryPipeline to assign the asset to the SparseVolumeTextureSample
 			TUsdStore<std::string> GeomPropName;
 			pxr::UsdShadeShader{ Source.source.GetPrim() }.GetInput(pxr::TfToken{ "geomprop" }).Get<std::string>(&(*GeomPropName));
-			ConnectedNode->setAttribute("UE:GeomPropSparseVolume", *GeomPropName);
+			ConnectedNode->setAttribute("UE:GeomPropName", *GeomPropName);
 		}
 		bIsNodeAlreadyExist = false;
 	}
@@ -529,6 +529,11 @@ mx::InputPtr FUsdMaterialXShaderGraph::GetInput(mx::NodePtr Node, const pxr::Usd
 			InputType = "filename";
 			TUsdStore<std::string> Value;
 			UsdInput.Get<std::string>(&Value.Get());
+			// Stash the geomprop name (e.g. "specmask", "mask") on the rewritten <image> MaterialX
+			// node. The MaterialX node's file input value gets discarded later by SetInputValue's
+			// "filename" branch, so we'd otherwise lose the only handle on which primvar this
+			// node is meant to consume. Same "UE:GeomPropName" key the <sparse_volume> path uses
+			Node->setAttribute("UE:GeomPropName", *Value);
 			if (!GeomPropValueNames.FindByPredicate(
 					[&Value](const FGeomProp& Other)
 					{

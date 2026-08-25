@@ -63,7 +63,7 @@ namespace uba
 		virtual bool PrepareProcess(ProcessImpl& process, bool isChild, StringBufferBase& outRealApplication, const tchar*& outRealWorkingDir) override;
 		virtual Vector<tchar>& GetProcessEnvironmentVariables() override;
 		virtual bool ProcessThreadStart(ProcessImpl& process) override;
-		virtual bool CreateFileForRead(CreateFileResponse& out, TrackWorkScope& tws, const StringView& fileName, const StringKey& fileNameKey, ProcessImpl& process, const ApplicationRules& rules) override;
+		virtual bool CreateFileForRead(CreateFileResponse& out, TrackWorkScope& tws, StringView fileName, StringKey fileNameKey, ProcessImpl& process, const ApplicationRules& rules) override;
 		virtual bool DeleteFile(DeleteFileResponse& out, const DeleteFileMessage& msg) override;
 		virtual bool MoveFile(MoveFileResponse& out, const MoveFileMessage& msg) override;
 		virtual bool Chmod(ChmodResponse& out, const ChmodMessage& msg) override;
@@ -105,13 +105,14 @@ namespace uba
 		bool SendGetNextMessage();
 		void CancelGetNextMessageQueue();
 		bool HandleGetNextResponse(BinaryReader& reader, u32 processId, bool& outNewProcess, bool& outShouldExit, NextProcessInfo& outNextProcess);
-		void SendReturnProcess(u32 processId, const tchar* reason);
+		void SendReturnProcess(u32 processId, const tchar* reason, ...);
 		bool SendProcessInputs(ProcessImpl& process);
 		bool SendProcessFinished(ProcessImpl& process, u32 exitCode);
 		void SendPing(u64 memAvail, u64 memTotal);
 		void SendLogEntry(StringView text, LogEntryType type = LogEntryType_Info, bool ack = false);
 		bool SendRootsHandle(RootsHandle rootsHandle);
-		void SendLogFileToServer(ProcessImpl& pi);
+		void SendLogFilesToServer(ProcessImpl& pi);
+		void GetLogFiles(List<WrittenFile>& outLogFiles, ProcessImpl& pi);
 		void GetLogFileName(StringBufferBase& out, const tchar* logFile, const tchar* arguments, u32 processId);
 		u32 WriteLogLines(BinaryWriter& writer, ProcessImpl& process);
 		bool ParseDirectoryTable();
@@ -125,7 +126,7 @@ namespace uba
 
 		StringBuffer<128> m_name;
 		StringBuffer<MaxPath> m_processWorkingDir;
-		u32 m_sessionId = 0;
+		u32 m_sessionId = ~0u;
 		u32 m_uiLanguage = 0;
 		u32 m_defaultPriorityClass;
 		Atomic<u32> m_maxIdleSeconds = ~0u;

@@ -181,8 +181,20 @@ void FLinuxWindow::Initialize( FLinuxApplication* const Application, const TShar
 		!Definition->IsModalWindow && !Definition->IsRegularWindow &&
 		!bShouldActivate && Definition->SizeWillChangeOften)
 	{
-		SDL_SetBooleanProperty( Props, SDL_PROP_WINDOW_CREATE_UTILITY_BOOLEAN, true );
 		SDL_SetPointerProperty( Props, SDL_PROP_WINDOW_CREATE_PARENT_POINTER, InParent->GetHWnd() );
+
+		// On Wayland only xdg_popup surfaces can be positioned relative to their parent, so give the
+		// notification the popup-menu role. UTILITY and MENU are mutually exclusive at creation (swap,
+		// not add); keep bIsNotificationWindow so focus-revert handling stays on the notification path.
+		if (FLinuxPlatformApplicationMisc::IsUsingWayland())
+		{
+			SDL_SetBooleanProperty( Props, SDL_PROP_WINDOW_CREATE_MENU_BOOLEAN, true );
+			bIsPopupWindow = true;
+		}
+		else
+		{
+			SDL_SetBooleanProperty( Props, SDL_PROP_WINDOW_CREATE_UTILITY_BOOLEAN, true );
+		}
 		bIsNotificationWindow = true;
 		UE_LOGF(LogLinuxWindowType, Verbose, "*** New Window is a Notification Window ***");
 	}
@@ -684,10 +696,11 @@ void FLinuxWindow::Destroy()
 		OwningApplication->RemoveEventWindow( HWnd );
 		OwningApplication->RemoveNotificationWindow( HWnd );
 
-		UE_LOGF(LogLinuxWindow, Verbose, "Deferring SDL_DestroyWindow(%p) to next PumpMessages tick", HWnd);
+		UE_LOGF(LogLinuxWindow, Verbose, "Requesting SDL_DestroyWindow(%p) once RHI surface refs are released", HWnd);
 
-		// Gate the RHI thread off the surface immediately; the actual SDL_DestroyWindow
-		// is deferred so any in-flight presents have time to drain.
+		// Gate the RHI thread off the surface immediately; the actual SDL_DestroyWindow waits
+		// until the RHI releases its last surface ref (or a backstop elapses). The gate stops
+		// *new* present work; the refcount tracks *existing* surface ownership.
 		SDL_SetBooleanProperty(SDL_GetWindowProperties(HWnd), "UE.window.present_enabled", false);
 
 		// Hit test callback can fire during wl_display_roundtrip on other windows; clear
@@ -887,6 +900,23 @@ void FLinuxWindow::ReshapeWindow( int32 NewX, int32 NewY, int32 NewWidth, int32 
 			// Setting it would poison SDL's cached position used for popup offset calculations.
 			const bool bIsWaylandToplevel = FLinuxPlatformApplicationMisc::IsUsingWayland() &&
 				!(SDL_GetWindowFlags(HWnd) & (SDL_WINDOW_POPUP_MENU | SDL_WINDOW_TOOLTIP));
+
+			// Apply the size before setting the position. A Wayland popup's position is derived by the
+			// compositor from an xdg_positioner that SDL builds using the popup's current size, so a
+			// stale size positions it for the wrong dimensions -- the popup appears to grow without
+			// moving and only snaps into place once the size catches up (notably on Mutter).
+			SDL_SetWindowSize( HWnd, NewWidth, NewHeight );
+
+			// Only the Wayland popup case needs the size flushed before the position: the reposition's
+			// positioner reads the now-current size. X11 re-applies position inside its own resize path
+			// and Wayland toplevels don't set a position here, so neither needs this extra round-trip
+			// (avoids a second blocking SDL_SyncWindow on the per-frame notification reshape).
+			const bool bIsWaylandPopup = FLinuxPlatformApplicationMisc::IsUsingWayland() && !bIsWaylandToplevel;
+			if (bIsWaylandPopup)
+			{
+				SDL_SyncWindow( HWnd );
+			}
+
 			if (!bIsWaylandToplevel)
 			{
 				SDL_SetWindowPosition( HWnd, NewX, NewY );
@@ -903,7 +933,6 @@ void FLinuxWindow::ReshapeWindow( int32 NewX, int32 NewY, int32 NewWidth, int32 
 					OwningApplication->GetMessageHandler()->OnMovedWindow(LinuxWindow.ToSharedRef(), 0, 0);
 				}
 			}
-			SDL_SetWindowSize( HWnd, NewWidth, NewHeight );
 			SDL_SetWindowFullscreen(HWnd, false);
 			SDL_SyncWindow( HWnd );
 

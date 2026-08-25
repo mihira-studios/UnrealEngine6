@@ -1909,6 +1909,18 @@ namespace UE::Mutable::Private
 					break;
 				}
 
+			case EOpType::IM_CONFORM:
+				{
+					check(!Item.bEvaluate);
+					
+					FOperation::ImageConformArgs Args = Program.GetOpArgs<FOperation::ImageConformArgs>(Item.At);
+					PushOp(FScheduledOpInline(Args.Source, Item));
+
+					StoreNone(Item);
+					break;
+				}
+
+
 			case EOpType::IM_MIPMAP:
 				{
 					check(!Item.bEvaluate);

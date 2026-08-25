@@ -250,12 +250,14 @@ TOptional<FText> FWindowsImageWriter::Append(UE::CaptureManager::FMediaTextureSa
 		{
 			InSample->Buffer = ConvertYUY2ToMono(InSample, true);
 			InSample->CurrentFormat = EMediaTexturePixelFormat::U8_Mono;
+			InSample->Stride = InSample->Dimensions.X * GetNumberOfChannels(InSample->CurrentFormat);
 		}
 		else if (InSample->CurrentFormat == UE::CaptureManager::EMediaTexturePixelFormat::U8_I420 ||
 				 InSample->CurrentFormat == UE::CaptureManager::EMediaTexturePixelFormat::U8_NV12)
 		{
 			InSample->Buffer = ConvertYUVToMono(InSample, true);
 			InSample->CurrentFormat = EMediaTexturePixelFormat::U8_Mono;
+			InSample->Stride = InSample->Dimensions.X * GetNumberOfChannels(InSample->CurrentFormat);
 		}
 		else
 		{
@@ -268,16 +270,19 @@ TOptional<FText> FWindowsImageWriter::Append(UE::CaptureManager::FMediaTextureSa
 		{
 			InSample->Buffer = ConvertI420ToBGRA(InSample);
 			InSample->CurrentFormat = EMediaTexturePixelFormat::U8_BGRA;
+			InSample->Stride = InSample->Dimensions.X * GetNumberOfChannels(InSample->CurrentFormat);
 		}
 		else if (InSample->CurrentFormat == UE::CaptureManager::EMediaTexturePixelFormat::U8_NV12)
 		{
 			InSample->Buffer = ConvertNV12ToBGRA(InSample);
 			InSample->CurrentFormat = EMediaTexturePixelFormat::U8_BGRA;
+			InSample->Stride = InSample->Dimensions.X * GetNumberOfChannels(InSample->CurrentFormat);
 		}
 		else if (InSample->CurrentFormat == UE::CaptureManager::EMediaTexturePixelFormat::U8_YUY2)
 		{
 			InSample->Buffer = ConvertYUY2ToBGRA(InSample);
 			InSample->CurrentFormat = EMediaTexturePixelFormat::U8_BGRA;
+			InSample->Stride = InSample->Dimensions.X * GetNumberOfChannels(InSample->CurrentFormat);
 		}
 		else
 		{
@@ -301,7 +306,7 @@ TOptional<FText> FWindowsImageWriter::Append(UE::CaptureManager::FMediaTextureSa
 	HRESULT Result = WindowsImagingFactory->CreateBitmapFromMemory(InSample->Dimensions.X,
 																   InSample->Dimensions.Y,
 																   PixelFormat,
-																   InSample->Stride * GetNumberOfChannels(InSample->CurrentFormat),
+																   InSample->Stride,
 																   InSample->Buffer.Num(),
 																   InSample->Buffer.GetData(),
 																   &Bitmap);

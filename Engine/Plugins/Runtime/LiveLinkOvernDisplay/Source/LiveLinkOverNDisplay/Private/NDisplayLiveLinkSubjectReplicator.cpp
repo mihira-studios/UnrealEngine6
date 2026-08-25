@@ -399,7 +399,14 @@ void FNDisplayLiveLinkSubjectReplicator::HandleNewSubject(FArchive& Ar, FLiveLin
 		FString RoleClassName;
 		Ar << RoleClassName;
 		SubjectRole = StaticLoadClass(UObject::StaticClass(), NULL, *RoleClassName, NULL, LOAD_None, NULL);
-		check(SubjectRole);
+
+		// In a multi-platform environment, a Live Link subject may not be available on all platforms.
+		// In such cases, the SubjectRole is invalid. Ignore the subject and do not add it to the tracked subjects.
+		if (!IsValid(SubjectRole))
+		{
+			UE_LOGF(LogNDisplayLiveLinkSubjectReplicator, Warning, "Unknown subject role class: %ls", *RoleClassName);
+			return;
+		}
 
 		//On Agents, create the virtual subject directly in LiveLink so it's part of the system
 		ULiveLinkVirtualSubject* ReplicatedSubject = Cast<ULiveLinkVirtualSubject>(LiveLinkClient->GetSubjectSettings(SubjectKey));
@@ -468,7 +475,13 @@ void FNDisplayLiveLinkSubjectReplicator::ProcessLiveLinkData_Agent(EFrameType Fr
 {
 	//Find associated tracked subject data to broadcast role and static data. Should always be found
 	auto* FoundTrackedSubjectPtr = TrackedSubjects.FindByPredicate([SubjectKey](const UNDisplayAgentVirtualSubject* Other) { return Other->GetAssociatedSubjectKey() == SubjectKey; });
-	check(FoundTrackedSubjectPtr);
+
+	// In a multi-platform environment, a Live Link subject may not be available on all platforms. Ignore if it's not tracked.
+	if (!FoundTrackedSubjectPtr)
+	{
+		return;
+	}
+
 	UNDisplayAgentVirtualSubject* FoundTrackedSubject = *FoundTrackedSubjectPtr;
 	
 	FrameData.GetBaseData()->WorldTime = FPlatformTime::Seconds();

@@ -20,10 +20,14 @@ namespace uba
 		bool GetValueAsString(TString& out, const tchar* key) const;
 		bool GetValueAsU32(u32& out, const tchar* key) const;
 		bool GetValueAsU64(u64& out, const tchar* key) const;
+		bool GetValueAsBytes(u64& out, const tchar* key) const;
 		bool GetValueAsInt(int& out, const tchar* key) const;
 		bool GetValueAsBool(bool& out, const tchar* key) const;
 
 		const ConfigTable* GetTable(const tchar* name) const;
+
+		template<typename Func /* = void(const tchar* name, const ConfigTable&) */> 
+		void IterateTables(const Func& func) const { for (auto& kv : m_tables) func(kv.first.c_str(), kv.second); }
 
 		ConfigTable& AddTable(const tchar* name);
 

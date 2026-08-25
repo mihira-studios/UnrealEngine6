@@ -1655,7 +1655,7 @@ UE::Mutable::Private::TManagedPtr<UE::Mutable::Private::FMesh> GenerateMutableSk
 	// Get the mesh generation flags to use
 	EMutableMeshConversionFlags CurrentFlags = GenerationContext.MeshGenerationFlags.Last();
 	
-	FMutableGraphGenerationContext::FGeneratedMeshData::FKey Key = { Source.Mesh, LODIndexConnected, GenerationContext.CurrentLOD, SectionIndexConnected, CurrentFlags, CurrentNode, Source.GameplayTags, Source.AnimBPSlotName, Source.AnimInstance};
+	FMutableGraphGenerationContext::FGeneratedMeshData::FKey Key = { Source.Mesh, LODIndexConnected, GenerationContext.CurrentLOD, GenerationContext.FromLOD, SectionIndexConnected, CurrentFlags, CurrentNode, Source.GameplayTags, Source.AnimBPSlotName, Source.AnimInstance};
 	UE::Mutable::Private::TManagedPtr<UE::Mutable::Private::FMesh> MutableMesh = GenerationContext.FindGeneratedMesh(Key);
 	if (MutableMesh)
 	{
@@ -1686,7 +1686,7 @@ UE::Mutable::Private::TManagedPtr<UE::Mutable::Private::FMesh> GenerateMutableSt
 	// Get the mesh generation flags to use
 	EMutableMeshConversionFlags CurrentFlags = GenerationContext.MeshGenerationFlags.Last();
 
-	FMutableGraphGenerationContext::FGeneratedMeshData::FKey Key = { Mesh, LODIndex, GenerationContext.CurrentLOD, SectionIndex, CurrentFlags, CurrentNode };
+	FMutableGraphGenerationContext::FGeneratedMeshData::FKey Key = { Mesh, LODIndex, GenerationContext.CurrentLOD, GenerationContext.FromLOD, SectionIndex, CurrentFlags, CurrentNode };
 	UE::Mutable::Private::TManagedPtr<UE::Mutable::Private::FMesh> MutableMesh = GenerationContext.FindGeneratedMesh(Key);
 	if (MutableMesh)
 	{
@@ -2895,8 +2895,9 @@ UE::Mutable::Private::Ptr<UE::Mutable::Private::NodeMesh> GenerateMutableSourceM
 
 		{
 			TypedNodeParam->GetPinSection(*Pin, BaseLODIndex, BaseSectionIndex);
-			BreakNode->LODIndex = BaseLODIndex;
-			BreakNode->SectionIndex = BaseSectionIndex;
+			BreakNode->BaseLODIndex = BaseLODIndex;
+			BreakNode->BaseSectionIndex = BaseSectionIndex;
+			BreakNode->LODBias = GenerationContext.CurrentLOD - GenerationContext.FromLOD;
 		}
 		
 		BreakNode->ConversionFlags = (uint8)GenerationContext.MeshGenerationFlags.Last();

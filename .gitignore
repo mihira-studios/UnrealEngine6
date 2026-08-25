@@ -109,6 +109,7 @@
 !*.vcxproj
 !*.vcxproj.filters
 !*.sln
+!*.slnx
 !*.xcodeproj
 !*.xcconfig
 !*.vsprops
@@ -130,7 +131,8 @@
 *~
 
 # Exceptions
-/*.sln
+*.sln
+*.slnx
 /*.xcodeproj
 /Makefile
 /CMakeLists.txt
@@ -227,6 +229,8 @@ Content/
 # Ignore intermediate folders
 Intermediate/
 obj/
+uatbin/
+uatobj/
 
 # Ignore any saved local files
 Saved/

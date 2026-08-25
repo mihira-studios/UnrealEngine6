@@ -5,7 +5,9 @@
 #include "Encoder/ITmvMediaEncoderFactory.h"
 #include "Encoder/ITmvMediaMuxerFactory.h"
 #include "ITmvMediaModule.h"
+#include "Misc/CoreDelegates.h"
 #include "Modules/ModuleManager.h"
+#include "SampleConverter/TmvSharedTilePool.h"
 #include "TmvMediaLog.h"
 #include "Transcoder/TmvMediaTranscodeJobManager.h"
 #include "Transcoder/TmvMediaTranscodeJobRunner.h"
@@ -20,10 +22,26 @@ public:
 	{
 		TranscodeJobManager = MakeShared<FTmvMediaTranscodeJobManager>();
 		TranscodeJobRunner = MakeShared<FTmvMediaTranscodeJobRunner>();
+
+		// Backstop for the shared tile pool: pools are normally dropped as each
+		// clip's last owner unregisters (FTmvSharedTilePoolManager::ReleaseOwner),
+		// but free any that survive (e.g. a clip still open at exit) while the RHI
+		// is still alive, rather than at static-destruction time.
+		EnginePreExitHandle = FCoreDelegates::OnEnginePreExit.AddLambda([]()
+		{
+			FTmvSharedTilePoolManager::Get().ReleaseAll();
+		});
 	}
 
 	virtual void ShutdownModule() override
 	{
+		if (EnginePreExitHandle.IsValid())
+		{
+			FCoreDelegates::OnEnginePreExit.Remove(EnginePreExitHandle);
+			EnginePreExitHandle.Reset();
+		}
+		FTmvSharedTilePoolManager::Get().ReleaseAll();
+
 		TranscodeJobRunner.Reset();
 		TranscodeJobManager.Reset();
 	}
@@ -232,6 +250,8 @@ private:
 
 	TSharedPtr<FTmvMediaTranscodeJobManager> TranscodeJobManager;
 	TSharedPtr<FTmvMediaTranscodeJobRunner> TranscodeJobRunner;
+
+	FDelegateHandle EnginePreExitHandle;
 };
 
 ITmvMediaModule* ITmvMediaModule::Get()

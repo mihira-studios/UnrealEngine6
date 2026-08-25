@@ -84,6 +84,7 @@
 	DETOURED_FUNCTION(CreateFileMappingW) \
 	DETOURED_FUNCTION(OpenFileMappingW) \
 	DETOURED_FUNCTION(MapViewOfFile) \
+	DETOURED_FUNCTION(MapViewOfFile3) \
 	DETOURED_FUNCTION(MapViewOfFileEx) \
 	DETOURED_FUNCTION(FlushViewOfFile) \
 	DETOURED_FUNCTION(UnmapViewOfFile) \
@@ -115,6 +116,7 @@
 	DETOURED_FUNCTION(WriteConsoleW) \
 	DETOURED_FUNCTION(ReadConsoleW) \
 	DETOURED_FUNCTION(VirtualAlloc) \
+	DETOURED_FUNCTION(AddVectoredExceptionHandler) \
 	DETOURED_FUNCTION(PathSearchAndQualifyW) \
 	DETOURED_FUNCTIONS_KERNELBASE_DEBUG \
 
@@ -238,13 +240,13 @@
 	DETOURED_FUNCTION(_msize_base) \
 	DETOURED_FUNCTION(_recalloc_base) \
 
-#define DETOURED_FUNCTIONS_COMBASE \
-	DETOURED_FUNCTION(CoCreateInstance)
-
 #else
 #define DETOURED_FUNCTIONS_MEMORY
 #define DETOURED_FUNCTIONS_MEMORY_NON_WINE
 #endif
+
+#define DETOURED_FUNCTIONS_COMBASE \
+	DETOURED_FUNCTION(CoCreateInstance)
 
 #if DETOURED_INCLUDE_DEBUG
 
@@ -274,7 +276,6 @@
 	DETOURED_FUNCTION(SetConsoleTitleW) \
 	DETOURED_FUNCTION(CreateConsoleScreenBuffer) \
 	DETOURED_FUNCTION(OpenProcess) \
-	DETOURED_FUNCTION(AddVectoredExceptionHandler) \
 	DETOURED_FUNCTION(RemoveVectoredExceptionHandler) \
 	DETOURED_FUNCTION(RaiseFailFastException) \
 	DETOURED_FUNCTION(SetErrorMode) \
@@ -365,7 +366,6 @@
 	DETOURED_FUNCTION(IsProcessorFeaturePresent) \
 	DETOURED_FUNCTION(VirtualAlloc2) \
 	DETOURED_FUNCTION(VirtualAlloc2FromApp) \
-	DETOURED_FUNCTION(MapViewOfFile3) \
 	DETOURED_FUNCTION(UnmapViewOfFile2) \
 	DETOURED_FUNCTION(GetModuleHandleW) \
 	DETOURED_FUNCTION(GetStartupInfoW) \

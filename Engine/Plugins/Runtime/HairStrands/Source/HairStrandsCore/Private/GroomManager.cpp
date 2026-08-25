@@ -1893,20 +1893,23 @@ static void RunHairStrandsInterpolation_Strands(
 	{
 		for (FInstanceData& InstanceData : InstanceDatas)
 		{
-			if (InstanceData.Instance->Guides.DeformedResource)
+			if (InstanceData.Instance->Guides.NeedsGuides())
 			{
-				// Disable culling when drawing only guides, as the culling output has been computed for the strands, not for the guides.
-				InstanceData.Instance->HairGroupPublicData->SetCullingResultAvailable(false);
+				if (InstanceData.Instance->Guides.DeformedResource)
+				{
+					// Disable culling when drawing only guides, as the culling output has been computed for the strands, not for the guides.
+					InstanceData.Instance->HairGroupPublicData->SetCullingResultAvailable(false);
 					
-				AddHairTangentPass(
-					GraphBuilder,
-					ShaderMap,
-					InstanceData.Instance->Guides.RestResource->GetPointCount(),
-					InstanceData.Instance->HairGroupPublicData,
-					RegisterAsSRV(GraphBuilder, InstanceData.Instance->Guides.DeformedResource->GetBuffer(FHairStrandsDeformedResource::Current)),
-					RegisterAsUAV(GraphBuilder, InstanceData.Instance->Guides.DeformedResource->TangentBuffer));
+					AddHairTangentPass(
+						GraphBuilder,
+						ShaderMap,
+						InstanceData.Instance->Guides.RestResource->GetPointCount(),
+						InstanceData.Instance->HairGroupPublicData,
+						RegisterAsSRV(GraphBuilder, InstanceData.Instance->Guides.DeformedResource->GetBuffer(FHairStrandsDeformedResource::Current)),
+						RegisterAsUAV(GraphBuilder, InstanceData.Instance->Guides.DeformedResource->TangentBuffer));
+				}
+				InstanceData.Instance->HairGroupPublicData->VFInput = InternalComputeHairStrandsVertexInputData(&GraphBuilder, InstanceData.Instance, ViewMode);
 			}
-			InstanceData.Instance->HairGroupPublicData->VFInput = InternalComputeHairStrandsVertexInputData(&GraphBuilder, InstanceData.Instance, ViewMode);
 		}
 	}
 
@@ -2666,7 +2669,7 @@ struct FHairLOD
 	float ContinuousLODRadiusScale = 1.f;
 };
 
-static FHairLOD ComputeHairLODIndex(const FHairGroupInstance* Instance, const TArray<const FSceneView*>& Views)
+static FHairLOD ComputeHairLODIndex(const FHairGroupInstance* Instance, const TArray<const FSceneView*>& Views, bool bStrandsSupported)
 {
 	check(Instance);
 
@@ -2723,6 +2726,9 @@ static FHairLOD ComputeHairLODIndex(const FHairGroupInstance* Instance, const TA
 	// This assumes that these LODs are contiguous
 	int32 MinLODIndexWithStrands = INDEX_NONE;
 	int32 MaxLODIndexWithStrands = INDEX_NONE;
+
+	// Extract only if active shader platform supports strands without conversion.
+	if (bStrandsSupported)
 	{
 		int32 LODIndex = 0;
 		const TArray<EHairGeometryType>& GeometryTypes = Instance->HairGroupPublicData->GetLODGeometryTypes();
@@ -3039,6 +3045,9 @@ static void RunHairLODSelection(
 		ShaderPlatform = Views[0]->GetShaderPlatform();
 	}
 	
+	// Detect if strands are supported by active shader platform
+	bool bStrandsSupported = IsHairStrandsEnabled(EHairStrandsShaderType::Strands, ShaderPlatform);
+
 	// Detect if one of the current view has path tracing enabled for allocating raytracing resources
 	bool bHasPathTracingView = false;
 	#if RHI_RAYTRACING
@@ -3130,7 +3139,7 @@ static void RunHairLODSelection(
 		InstanceData.HairGroupPublicData 	= Instance->HairGroupPublicData;
 		InstanceData.PrevHairLODIndex 		= Instance->HairGroupPublicData->GetLODIndex();
 		InstanceData.PrevMeshLODIndex 		= Instance->HairGroupPublicData->GetMeshLODIndex();
-		InstanceData.HairLOD 				= ComputeHairLODIndex(Instance, Views);
+		InstanceData.HairLOD 				= ComputeHairLODIndex(Instance, Views, bStrandsSupported);
 		InstanceData.MeshLODIndex 			= GetMeshLODIndex(GraphBuilder, ShaderMap, Scene, Instance, InstanceData.MeshLODLocalToWorld);
 
 		const EHairGeometryType GeometryType = GetLODGeometryType(Instance, InstanceData.HairLOD.HairLODIndex, ShaderPlatform);

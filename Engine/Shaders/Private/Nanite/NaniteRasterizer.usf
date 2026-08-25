@@ -1654,7 +1654,7 @@ void ClusterTraceBricks( uint VisibleIndex, uint GroupThreadIndex, FNaniteView N
 			const int BrickStartIndex	= firstbitlow( BrickStartMask & LaneMask );
 			const uint BrickLaneData	= WaveReadLaneAt( MarkBufferValue, BrickStartIndex );
 			
-			const uint BrickLane		= BrickLaneData & 0xFFu;
+			const uint BrickLane		= BrickLaneData & 0x1Fu;
 			const uint BrickThread		= PixelIndex - ( BrickLaneData >> 8 );
 
 			const uint3 BrickData		= GroupBrickData[ BrickLane ];

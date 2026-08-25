@@ -657,53 +657,40 @@ void FMetalDynamicRHI::ProcessInterruptQueueUntil(FGraphEvent* GraphEvent)
 	}
 }
 
-void FMetalDynamicRHI::ProcessPendingCommandBuffers()
+void FMetalDynamicRHI::ProcessPendingCommandBuffers(TArrayView<FMetalCommandBuffer*> CommandBuffers)
 {
 	double SecondsPerCycle = FPlatformTime::GetSecondsPerCycle64();
-	bool bContinueProcessing = true;
-	
-	CmdBuffersPendingCompletion.RemoveAll([SecondsPerCycle, &bContinueProcessing](FMetalCommandBuffer* CommandBuffer) 
-	{ 
+
+	for (FMetalCommandBuffer* CommandBuffer : CommandBuffers)
+	{
 		MTL::CommandBuffer* CompletedBuffer = CommandBuffer->GetMTLCmdBuffer();
-		
-		MTL::CommandBufferStatus Status = CompletedBuffer->status();
-		if (Status == MTL::CommandBufferStatusCompleted && bContinueProcessing)
-		{
+
 #if WITH_RHI_BREADCRUMBS
-			FMetalBreadcrumbProfiler::GetInstance()->ResolveBreadcrumbTrackerStream(CommandBuffer->BreadcrumbTrackerStream);
+		FMetalBreadcrumbProfiler::GetInstance()->ResolveBreadcrumbTrackerStream(CommandBuffer);
 #endif
 
-			uint64_t* Start = CommandBuffer->BeginWorkTimestamp;
-			uint64_t* End = CommandBuffer->EndWorkTimestamp;
-			
-			if(CommandBuffer->CounterSamples.Num())
-			{
-				for(FMetalCounterSamplePtr Sample : CommandBuffer->CounterSamples)
-				{
-					uint64_t StartTime, EndTime;
-					Sample->ResolveStageCounters(StartTime, EndTime);
-					
-					*Start = *Start > 0 ? FMath::Min(StartTime, *Start) : StartTime;
-					*End = *End > 0 ? FMath::Max(EndTime, *End) : EndTime;
-				}
-			}
-			else
-			{
-				*Start = CompletedBuffer->GPUStartTime() / SecondsPerCycle;
-				*End = CompletedBuffer->GPUEndTime() / SecondsPerCycle;
-			}
+		uint64_t* Start = CommandBuffer->BeginWorkTimestamp;
+		uint64_t* End = CommandBuffer->EndWorkTimestamp;
 
-			delete CommandBuffer;
-			
-			return true;
+		if(CommandBuffer->CounterSamples.Num())
+		{
+			for(FMetalCounterSamplePtr Sample : CommandBuffer->CounterSamples)
+			{
+				uint64_t StartTime, EndTime;
+				Sample->ResolveStageCounters(StartTime, EndTime);
+
+				*Start = *Start > 0 ? FMath::Min(StartTime, *Start) : StartTime;
+				*End = *End > 0 ? FMath::Max(EndTime, *End) : EndTime;
+			}
 		}
 		else
 		{
-			bContinueProcessing = false;
+			*Start = CompletedBuffer->GPUStartTime() / SecondsPerCycle;
+			*End = CompletedBuffer->GPUEndTime() / SecondsPerCycle;
 		}
-	
-		return false; 
-	});
+
+		delete CommandBuffer;
+	}
 }
 
 FMetalDynamicRHI::FProcessResult FMetalDynamicRHI::ProcessInterruptQueue()
@@ -747,33 +734,41 @@ FMetalDynamicRHI::FProcessResult FMetalDynamicRHI::ProcessInterruptQueue()
 
 			uint64 LastSignaledFenceValue = CurrentEvent.LastSignaledValue.load(std::memory_order_acquire);
 			
-			// Handle command buffer errors
+			// Handle command buffer errors and check that every work command buffer has finished on the GPU. 
+			bool bWorkCommandBuffersFinished = true;
 			for(FMetalCommandBuffer* CommandBuffer : Payload->CommandBuffersToExecute)
-			{	
+			{
 				MTL::CommandBuffer* CompletedBuffer = CommandBuffer->GetMTLCmdBuffer();
-				if (CompletedBuffer->status() == MTL::CommandBufferStatusError)
+				MTL::CommandBufferStatus CBStatus = CompletedBuffer->status();
+				if (CBStatus == MTL::CommandBufferStatusError)
 				{
 					FMetalCommandQueue::HandleMetalCommandBufferFailure(CompletedBuffer);
 				}
+				else if (CBStatus != MTL::CommandBufferStatusCompleted)
+				{
+					bWorkCommandBuffersFinished = false;
+				}
 			}
-			
+
 			MTL::CommandBufferStatus Status = MTL::CommandBufferStatusCompleted;
-			
+
 			if(Payload->SignalCommandBuffer)
 			{
-				MTL::CommandBuffer* SignalBuffer = Payload->SignalCommandBuffer->GetMTLCmdBuffer(); 
+				MTL::CommandBuffer* SignalBuffer = Payload->SignalCommandBuffer->GetMTLCmdBuffer();
 				Status = SignalBuffer->status();
 				if(Status == MTL::CommandBufferStatusError)
 				{
 					FMetalCommandQueue::HandleMetalCommandBufferFailure(SignalBuffer);
 				}
 			}
-			
+
 			// Remove Completed status check when we remove completion handlers
-			bool bCommandBufferFinished = Status == MTL::CommandBufferStatusCompleted || Status == MTL::CommandBufferStatusError;
+			bool bCommandBufferFinished = bWorkCommandBuffersFinished
+				&& (Status == MTL::CommandBufferStatusCompleted || Status == MTL::CommandBufferStatusError);
 			if (!bCommandBufferFinished)
 			{
-				// Skip processing this queue and move on to the next.
+				// Skip processing this queue and move on to the next. Retried on the next interrupt
+				// tick (the thread self-wakes on a 1ms timeout) once the work has completed.
 				Result.Status |= EQueueStatus::Pending;
 				break;
 			}
@@ -781,18 +776,6 @@ FMetalDynamicRHI::FProcessResult FMetalDynamicRHI::ProcessInterruptQueue()
 			if(Payload->SignalCommandBuffer)
 			{
 				delete Payload->SignalCommandBuffer;
-			}
-
-			if (!Payload->EventStream.IsEmpty())
-			{			
-				check(CurrentQueue.Timing);
-				CurrentQueue.Timing->EventStream.Append(MoveTemp(Payload->EventStream));
-			}
-			
-			if (Payload->Timing.IsSet())
-			{
-				// Switch the new timing struct into the queue. This redirects timestamp results to separate each frame's work.
-				CurrentQueue.Timing = Payload->Timing.GetValue();
 			}
 
 			// Resolve query results
@@ -821,15 +804,22 @@ FMetalDynamicRHI::FProcessResult FMetalDynamicRHI::ProcessInterruptQueue()
 					TimestampQuery->Release();
 				}
 			}
-			
-			// Add to pending completion
-			for(FMetalCommandBuffer* CommandBuffer : Payload->CommandBuffersToExecute)
+
+			// Resolve breadcrumb/work timestamps into the payload's EventStream chunks before they are
+			// appended to Queue.Timing, so no write targets a chunk ProcessEvents has already freed.
+			ProcessPendingCommandBuffers(Payload->CommandBuffersToExecute);
+
+			if (!Payload->EventStream.IsEmpty())
 			{
-				CmdBuffersPendingCompletion.Add(CommandBuffer);
+				check(CurrentQueue.Timing);
+				CurrentQueue.Timing->EventStream.Append(MoveTemp(Payload->EventStream));
 			}
 
-			// Resolve breadcrumb timestamps into the event stream before signalling sync points.
-			ProcessPendingCommandBuffers();
+			if (Payload->Timing.IsSet())
+			{
+				// Switch the new timing struct into the queue. This redirects timestamp results to separate each frame's work.
+				CurrentQueue.Timing = Payload->Timing.GetValue();
+			}
 
 			// Signal the CPU events of all sync points associated with this batch.
 			for (FMetalSyncPointRef& SyncPoint : Payload->SyncPointsToSignal)

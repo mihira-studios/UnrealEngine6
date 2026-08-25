@@ -538,6 +538,7 @@ namespace UE::Mutable::Private
 		FGeneratedSourceSkeletalMeshKey Key;
 		Key.Pin = Pin;
 		Key.Options = Options;
+		Key.MacroContext = GenerationContext.MacroNodesStack;
 
 		Ptr<NodeSkeletalMesh> Result;
 		
@@ -581,6 +582,10 @@ namespace UE::Mutable::Private
 		else if (UCONodeClipSkeletalMeshWithSkeletalMesh* SkeletalMeshClipNode = Cast<UCONodeClipSkeletalMeshWithSkeletalMesh>(Node))
 		{
 			Result = GenerateMutableSourceSkeletalMeshClip(*SkeletalMeshClipNode, GenerationContext, Options);
+		}
+		else if (UCONodeSkeletalMeshTransformWithBone* SkeletalMeshTransformWithBone = Cast<UCONodeSkeletalMeshTransformWithBone>(Node))
+		{
+			Result = GenerateMutableSkeletalMeshTransformWithBone(*SkeletalMeshTransformWithBone, GenerationContext, Options);
 		}
 		else
 		{

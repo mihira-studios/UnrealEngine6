@@ -329,6 +329,8 @@ struct FWrapLayer
 
 	static void CmdSetRenderingAttachmentLocationsKHR(VkResult Result, VkCommandBuffer CommandBuffer, const VkRenderingAttachmentLocationInfo* LocationInfo) VULKAN_LAYER_BODY
 	static void CmdSetRenderingInputAttachmentIndicesKHR(VkResult Result, VkCommandBuffer CommandBuffer, const VkRenderingInputAttachmentIndexInfo* InputAttachmentIndexInfo) VULKAN_LAYER_BODY
+
+	static void GetDescriptorSetLayoutSupport(VkResult Result, VkDevice Device, const VkDescriptorSetLayoutCreateInfo* CreateInfo, VkDescriptorSetLayoutSupport* OutSupport) VULKAN_LAYER_BODY
 };
 
 
@@ -2333,6 +2335,12 @@ namespace VulkanRHI
 		FWrapLayer::CmdSetRenderingInputAttachmentIndicesKHR(VK_SUCCESS, CommandBuffer, InputAttachmentIndexInfo);
 	}
 
+	static FORCEINLINE_DEBUGGABLE void vkGetDescriptorSetLayoutSupport(VkDevice Device, const VkDescriptorSetLayoutCreateInfo* CreateInfo, VkDescriptorSetLayoutSupport* OutSupport)
+	{
+		FWrapLayer::GetDescriptorSetLayoutSupport(VK_RESULT_MAX_ENUM, Device, CreateInfo, OutSupport);
+		VULKANAPINAMESPACE::vkGetDescriptorSetLayoutSupport(Device, CreateInfo, OutSupport);
+		FWrapLayer::GetDescriptorSetLayoutSupport(VK_SUCCESS, Device, CreateInfo, OutSupport);
+	}
 
 
 #if VULKAN_ENABLE_IMAGE_TRACKING_LAYER

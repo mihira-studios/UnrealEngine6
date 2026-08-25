@@ -65,20 +65,22 @@ void WriteString(FArchive* OutputFile, const char* String)
 
 #if WITH_RHI_BREADCRUMBS
 
-void FMetalBreadcrumbProfiler::ResolveBreadcrumbTrackerStream(TArray<FMetalBreadcrumbTrackerObject>& BreadcrumbTrackerStream)
+void FMetalBreadcrumbProfiler::ResolveBreadcrumbTrackerStream(FMetalCommandBuffer* CmdBuffer)
 {
-	for(FMetalBreadcrumbTrackerObject& Tracker : BreadcrumbTrackerStream)
+	FScopeLock Lock(&Mutex);
+
+	for(FMetalBreadcrumbTrackerObject& Tracker : CmdBuffer->BreadcrumbTrackerStream)
 	{
 		switch(Tracker.Type)
 		{
 			case EMetalBreadcrumbTrackerType::Begin:
 			{
-				OnBreadcrumbBegin(Tracker.Node);
+				OnBreadcrumbBegin(Tracker.Instance);
 				break;
 			}
 			case EMetalBreadcrumbTrackerType::End:
-			{	
-				OnBreadcrumbEnd(Tracker.Node);
+			{
+				OnBreadcrumbEnd(Tracker.Instance);
 				break;
 			}
 			case EMetalBreadcrumbTrackerType::Encode:
@@ -86,10 +88,15 @@ void FMetalBreadcrumbProfiler::ResolveBreadcrumbTrackerStream(TArray<FMetalBread
 				AddSample(Tracker.CounterSample);
 				break;
 			}
+			case EMetalBreadcrumbTrackerType::Invalid:
 			default:
-				check(0);
+				// Out-of-range Type implies memory corruption, not a missed case.
+				checkf(false, TEXT("FMetalBreadcrumbTrackerObject has invalid Type %u"), uint8(Tracker.Type));
+				break;
 		}
 	}
+
+	ResolveTopForCmdBuffer(CmdBuffer);
 }
 
 #endif

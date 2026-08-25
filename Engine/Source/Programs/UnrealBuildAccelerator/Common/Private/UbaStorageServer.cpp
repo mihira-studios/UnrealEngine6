@@ -47,7 +47,7 @@ namespace uba
 
 		m_server.RegisterOnClientConnected(ServiceId, [this](const Guid& clientUid, u32 clientId)
 			{
-				LoadCasTable(true);
+				return LoadCasTable(true);
 			});
 
 		m_server.RegisterOnClientDisconnected(ServiceId, [this](const Guid& clientUid, u32 clientId)
@@ -205,15 +205,42 @@ namespace uba
 	void StorageServer::OnDisconnected(u32 clientId)
 	{
 		{
-			SCOPED_WRITE_LOCK(m_proxiesLock, lock);
-			for (auto it=m_proxies.begin(); it!=m_proxies.end(); ++it)
+			Info info;
 			{
-				ProxyEntry& e = it->second;
-				if (e.clientId != clientId)
-					continue;
-				m_logger.Detail(TC("Proxy %s:%u for zone %s removed"), e.host.c_str(), e.port, e.zone.c_str());
-				m_proxies.erase(it);
-				break;
+				SCOPED_WRITE_LOCK(m_connectionInfoLock, lock);
+				auto findIt = m_connectionInfo.find(clientId);
+				bool found = findIt != m_connectionInfo.end();
+				if (found)
+				{
+					info = std::move(findIt->second);
+					m_connectionInfo.erase(findIt);
+				}
+			}
+
+			if (!info.zone.empty())
+			{
+				StringBuffer<256> proxyName;
+				GetProxyName(proxyName, info);
+				if (!proxyName.IsEmpty())
+				{
+					auto proxyKey = ToStringKeyNoCheck(proxyName.data, proxyName.count);
+
+					SCOPED_WRITE_LOCK(m_proxiesLock, proxiesLock);
+					auto findIt2 = m_proxies.find(proxyKey);
+					if (findIt2 != m_proxies.end())
+					{
+						ProxyEntry& e = findIt2->second;
+						if (e.clientId == clientId || e.clientId == ~0u)
+						{
+							m_logger.Detail(TC("Proxy %s:%u for zone %s removed"), e.host.c_str(), e.port, e.zone.c_str());
+							m_proxies.erase(findIt2->first);
+						}
+						else
+						{
+							e.failedClients.erase(clientId);
+						}
+					}
+				}
 			}
 		}
 		{
@@ -301,11 +328,6 @@ namespace uba
 				for (CasEntry* casEntry : refCounts)
 					ReleaseCasEntry(*casEntry, m_dropIndependentMappingsOnCopy);
 			}
-		}
-
-		{
-			SCOPED_WRITE_LOCK(m_connectionInfoLock, lock);
-			m_connectionInfo.erase(clientId);
 		}
 	}
 
@@ -444,34 +466,28 @@ namespace uba
 		// If host is also in AWS, then we want different proxies per zone but if host is not in AWS, we want one proxy for all zones in a region
 
 		StringBuffer<256> proxyName;
-
-		if (!m_zone.empty() && info.zone.size() == m_zone.size() && Equals(m_zone.c_str(), info.zone.c_str(), u64(m_zone.size() - 1)))
-		{
-			// Host is inside AWS and same region.... if aws availability zone is different than host, then we use proxy
-			if (m_zone != info.zone)
-				proxyName.Append(info.zone.c_str());
-		}
-		else if (m_zone != info.zone)
-		{
-			// We remove last character from zone to make sure all AWS availability zones in the same region use same proxy if host zone is outside AWS
-			proxyName.Append(info.zone.c_str(), info.zone.size() - 1);
-		}
-
+		GetProxyName(proxyName, info);
 		if (proxyName.IsEmpty())
 			return false;
 
-		if (writeCasHeader)
-		{
-			writer.WriteU16(u16(~0));
-			writer.Write7BitEncoded(0);
-			writer.WriteByte(1 << 2);
-		}
+		auto writeHeader = [&]()
+			{
+				if (writeCasHeader)
+				{
+					writer.WriteU16(u16(~0));
+					writer.Write7BitEncoded(0);
+					writer.WriteByte(1 << 2);
+				}
+			};
 
 		auto proxyKey = ToStringKeyNoCheck(proxyName.data, proxyName.count);
 		SCOPED_WRITE_LOCK(m_proxiesLock, proxiesLock);
 		ProxyEntry& proxy = m_proxies[proxyKey];
 		if (proxy.clientId == ~0u)
 		{
+			if (proxy.failedClients.contains(clientId))
+				return false;
+
 			proxy.clientId = clientId;
 			proxy.host = info.internalAddress;
 			proxy.port = info.proxyPort;
@@ -479,6 +495,7 @@ namespace uba
 
 			m_logger.Detail(TC("%s:%u (client %u) is assigned as proxy for zone %s"), proxy.host.c_str(), proxy.port, clientId, proxy.zone.c_str());
 
+			writeHeader();
 			writer.WriteBool(true);
 			if (m_trace)
 				m_trace->ProxyCreated(proxy.clientId, proxyName.data);
@@ -489,6 +506,7 @@ namespace uba
 			if (clientId == proxy.clientId)
 				proxyHost = TC("inprocess");
 
+			writeHeader();
 			writer.WriteBool(false);
 			writer.WriteString(proxyHost);
 			if (m_trace)
@@ -498,6 +516,21 @@ namespace uba
 		writer.WriteU16(proxy.port);
 		writer.WriteU32(proxy.clientId);
 		return true;
+	}
+
+	void StorageServer::GetProxyName(StringBufferBase& out, const Info& info)
+	{
+		if (!m_zone.empty() && info.zone.size() == m_zone.size() && Equals(m_zone.c_str(), info.zone.c_str(), u64(m_zone.size() - 1)))
+		{
+			// Host is inside AWS and same region.... if aws availability zone is different than host, then we use proxy
+			if (m_zone != info.zone)
+				out.Append(info.zone.c_str());
+		}
+		else if (m_zone != info.zone)
+		{
+			// We remove last character from zone to make sure all AWS availability zones in the same region use same proxy if host zone is outside AWS
+			out.Append(info.zone.c_str(), info.zone.size() - 1);
+		}
 	}
 
 	bool StorageServer::HandleMessage(const ConnectionInfo& connectionInfo, const WorkContext& workContext, u8 messageType, BinaryReader& reader, BinaryWriter& writer)
@@ -1281,7 +1314,8 @@ namespace uba
 					if (e.clientId != proxyClientId)
 						continue;
 					m_logger.Detail(TC("Proxy %u (%s:%u) for zone %s removed (bad proxy reported by client %u)"), proxyClientId, e.host.c_str(), e.port, e.zone.c_str(), connectionInfo.GetId());
-					m_proxies.erase(it);
+					e.failedClients.emplace(proxyClientId);
+					e.clientId = ~0u;
 					break;
 				}
 				lock.Leave();

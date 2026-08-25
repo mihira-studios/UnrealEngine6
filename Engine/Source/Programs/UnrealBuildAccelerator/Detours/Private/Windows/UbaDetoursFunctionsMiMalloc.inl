@@ -92,7 +92,11 @@ wchar_t* Detoured__wcsdup(const wchar_t* s)
 {
 	DETOURED_CALL_MEM(_wcsdup);
 	TRACK_UCRT_ALLOC(alloc)
-	return (wchar_t*)mi_wcsdup((const unsigned short*)(s));
+#if MI_MALLOC_VERSION < 30000
+	return (wchar_t*)mi_wcsdup((const unsigned short*)s);
+#else
+	return mi_wcsdup(s);
+#endif
 }
 
 wchar_t* Detoured__mbsdup(const wchar_t* s)
@@ -159,7 +163,11 @@ void* Detoured__aligned_offset_realloc(void* memblock, size_t size, size_t align
 errno_t Detoured__wdupenv_s(wchar_t** buffer, size_t* numberOfElements, const wchar_t* varname)
 {
 	DETOURED_CALL_MEM(_wdupenv_s);
-	auto res = mi_wdupenv_s((unsigned short**)(buffer), numberOfElements, (const unsigned short*)(varname));
+#if MI_MALLOC_VERSION < 30000
+	auto res = mi_wdupenv_s((unsigned short**)buffer, numberOfElements, (const unsigned short*)varname);
+#else
+	auto res = mi_wdupenv_s(buffer, numberOfElements, varname);
+#endif
 	TRACK_UCRT_ALLOC(alloc)
 	DEBUG_LOG_DETOURED(L"_wdupenv_s", L"(%ls) -> %u", varname, res);
 	return res;

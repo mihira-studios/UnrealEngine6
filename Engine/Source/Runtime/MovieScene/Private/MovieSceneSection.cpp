@@ -6,6 +6,7 @@
 #include "MovieSceneCommonHelpers.h"
 #include "MovieSceneTimeHelpers.h"
 #include "Decorations/IMovieSceneSectionDecoration.h"
+#include "Decorations/IMovieSceneSectionProviderDecoration.h"
 #include "Decorations/IMovieSceneLifetimeDecoration.h"
 #include "Evaluation/MovieSceneEvalTemplate.h"
 #include "EntitySystem/MovieSceneEntityManager.h"
@@ -898,14 +899,32 @@ UMovieSceneSection* UMovieSceneSection::SplitSection(FQualifiedFrameTime SplitTi
 
 	if (TryModify())
 	{
-		// Duplicate the current section to be the section on the right side of the trim point
-		UMovieSceneTrack* Track = CastChecked<UMovieSceneTrack>(GetOuter());
-		Track->Modify();
+		// A section is owned either directly by a track, or by a decoration that hosts its own
+		// sections (e.g. animation mask sections on a mixer layer). Resolve whichever owner this
+		// section belongs to so the duplicated right-hand section can be registered with it.
+		UObject* Owner = GetOuter();
+		UMovieSceneTrack* OwningTrack = Cast<UMovieSceneTrack>(Owner);
+		IMovieSceneSectionProviderDecoration* SectionProvider = OwningTrack ? nullptr : Cast<IMovieSceneSectionProviderDecoration>(Owner);
 
-		UMovieSceneSection* NewSection = DuplicateObject<UMovieSceneSection>(this, Track);
+		if (!OwningTrack && !SectionProvider)
+		{
+			return nullptr;
+		}
+
+		Owner->Modify();
+
+		// Duplicate the current section to be the section on the right side of the trim point
+		UMovieSceneSection* NewSection = DuplicateObject<UMovieSceneSection>(this, Owner);
 		check(NewSection);
 
-		Track->AddSection(*NewSection);
+		// Tracks register the new section before trimming. Section provider decorations may
+		// auto-resolve overlapping ranges when a section is added, which would collapse the
+		// freshly-duplicated section while it still spans the full range - so for those we add
+		// only after both halves have been trimmed below.
+		if (OwningTrack)
+		{
+			OwningTrack->AddSection(*NewSection);
+		}
 
 		TrimSection(SplitTime, false, bDeleteKeys);
 		Easing.AutoEaseOutDuration = 0;
@@ -916,6 +935,11 @@ UMovieSceneSection* UMovieSceneSection::SplitSection(FQualifiedFrameTime SplitTi
 		NewSection->Easing.AutoEaseInDuration = 0;
 		NewSection->Easing.bManualEaseIn = false;
 		NewSection->Easing.ManualEaseInDuration = 0;
+
+		if (SectionProvider)
+		{
+			SectionProvider->AddSection(NewSection);
+		}
 
 		return NewSection;
 	}

@@ -1105,6 +1105,9 @@ void FD3D12Adapter::InitializeDevices()
 
 				// D3D12_HEAP_FLAG_CREATE_NOT_ZEROED is supported
 				bHeapNotZeroedSupported = true;
+
+				// D3D12_HEAP_FLAG_CREATE_NOT_RESIDENT requires a version of D3D12 which understands the flag.
+				bHeapCreateNotResidentSupported = true;
 			}
 #endif
 #if D3D12_MAX_DEVICE_INTERFACE >= 9
@@ -1131,6 +1134,15 @@ void FD3D12Adapter::InitializeDevices()
 				UE_LOGF(LogD3D12RHI, Log, "ID3D12Device12 is supported.");
 			}
 #endif
+
+#if ENABLE_RESIDENCY_MANAGEMENT
+			// If the OS does not understand D3D12_HEAP_FLAG_CREATE_NOT_RESIDENT (pre-Windows 10 20H1) resources cannot be created evicted. 
+			if (!bHeapCreateNotResidentSupported)
+			{
+				UE_LOGF(LogD3D12RHI, Log, "D3D12_HEAP_FLAG_CREATE_NOT_RESIDENT is not supported (requires ID3D12Device8); forcing resources to start resident.");
+				GD3D12StartResourceResident = true;
+			}
+#endif // ENABLE_RESIDENCY_MANAGEMENT
 
 #if D3D12_MAX_FEATURE_OPTIONS >= 19
 			D3D12_FEATURE_DATA_D3D12_OPTIONS19 Features19{};

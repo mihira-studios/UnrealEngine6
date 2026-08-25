@@ -11,3 +11,4 @@ FMediaDelegates::FOnPreSampleRenderDelegate FMediaDelegates::OnPreSampleRender_R
 #endif //UE_MEDIAUTILS_DEVELOPMENT_DELEGATE
 
 FMediaDelegates::FOnSampleRenderedDelegate FMediaDelegates::OnSampleRendered_RenderThread;
+FMediaDelegates::FOnMediaTextureResourceReleasedDelegate FMediaDelegates::OnMediaTextureResourceReleased_RenderThread;

@@ -6,6 +6,8 @@
 #include "UbaStorageServer.h"
 #include "UbaTest.h"
 
+UBA_DEFINE_TEST_GROUP(StdOut, 100)
+
 namespace uba
 {
 	void GetTestAppPath(LoggerWithWriter& logger, StringBufferBase& out);
@@ -78,22 +80,18 @@ namespace uba
 		return true;
 	}
 
-	bool TestStdOutLocal(LoggerWithWriter& logger, const StringBufferBase& testRootDir)
+	UBA_TEST_IF(StdOut, Local, IsWindows)
 	{
-		if constexpr (!IsWindows)
-			return true;
 		return TestStdOut(logger, testRootDir, false);
 	}
 
-	bool TestStdOutRemote(LoggerWithWriter& logger, const StringBufferBase& testRootDir)
+	UBA_TEST_DISABLED(StdOut, Remote, "depends on a running UbaAgent")
 	{
 		return TestStdOut(logger, testRootDir, true);
 	}
 
-	bool TestStdOutViaCmd(LoggerWithWriter& logger, const StringBufferBase& testRootDir)
+	UBA_TEST_IF(StdOut, ViaCmd, IsWindows)
 	{
-		if constexpr (!IsWindows)
-			return true;
 		StringBuffer<> args;
 		args.Append(TCV("/c \""));
 		GetTestAppPath(logger, args);

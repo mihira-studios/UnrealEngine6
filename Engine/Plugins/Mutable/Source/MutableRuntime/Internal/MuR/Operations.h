@@ -208,6 +208,10 @@ namespace UE::Mutable::Private
         /** Convert between pixel formats */
         IM_PIXELFORMAT,
 
+
+		/** Conform the image to a given image descriptor */
+		IM_CONFORM,
+
         /** Generate mipmaps up to a provided level */
         IM_MIPMAP,
 
@@ -815,8 +819,9 @@ namespace UE::Mutable::Private
     	struct MeshSkeletalMeshBreakArgs
     	{
     		PARAMETER SkeletalMeshParameter;
-    		uint8 LOD = 0;
-			uint8 Section = 0;
+    		uint8 BaseLOD = 0;
+			uint8 BaseSection = 0;
+			uint8 LODBias = 0;
 			uint8 Flags = 0;
 			uint32 MeshID = 0;
 		};
@@ -973,6 +978,12 @@ namespace UE::Mutable::Private
 			EImageFormat format;
 			EImageFormat formatIfAlpha;
         };
+
+		struct ImageConformArgs
+		{
+			ADDRESS Source;
+			FImageDesc ConformDescriptor;
+		};
 
         struct ImageMipmapArgs
         {
@@ -1315,6 +1326,7 @@ namespace UE::Mutable::Private
         {
             ADDRESS Mesh;
             ADDRESS Projector;
+            uint8 LayoutIndex;
         };
 
         struct MeshApplyPoseArgs

@@ -321,7 +321,7 @@ namespace UE::Mutable::Private
 		ThisData.StateCondition = CurrentStateCondition.Last();
 		ThisData.PositiveTags = CurrentPositiveTags;
 		ThisData.NegativeTags = CurrentNegativeTags;
-		const int32 SurfaceIndex = Surfaces.Add(ThisData);
+		const int32 SurfaceIndex = Surfaces.AddUnique(ThisData);
 
 		if (ensure(SkeletalMeshes.Num() && CurrentLOD >= 0))
 		{
@@ -1043,6 +1043,8 @@ namespace UE::Mutable::Private
 		bIsSkeletalMeshEntryPoint = false;
 
 		Generate_Generic(InNode->Base.get());
+		Generate_Generic(InNode->BaseShape.get());
+		Generate_Generic(InNode->TargetShape.get());
 
 		bIsSkeletalMeshEntryPoint = bOldIsSkeletalMeshEntryPoint;
 

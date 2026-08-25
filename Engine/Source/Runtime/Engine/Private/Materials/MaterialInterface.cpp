@@ -758,7 +758,7 @@ FMaterialRelevance UMaterialInterface::GetRelevance_Internal(const UMaterial* Ma
 	MaterialRelevance.bUsesSingleLayerWaterMaterial = (bUsesSingleLayerWaterMaterial && !bIsSinglePassWaterTranslucent);
 	MaterialRelevance.bUsesAnisotropy = bUsesAnisotropy;
 	MaterialRelevance.bUsesCustomizedUVs = MaterialResource->GetNumCustomizedUVs() > 0;
-	MaterialRelevance.bUsesVertexInterpolator = MaterialResource->HasVertexInterpolator();
+	MaterialRelevance.bUsesVertexInterpolator = MaterialResource->MaterialUsesVertexInterpolator_GameThread();
 	MaterialRelevance.SubstrateClosureCountMask = SubstrateBSDFCountMask;
 	MaterialRelevance.SubstrateUintPerPixel = SubstrateUintPerPixel;
 	MaterialRelevance.SubstrateTileTypeMask = GetSubstrateTileTypeAsUint8(MaterialResource->MaterialGetSubstrateTileType_GameThread());

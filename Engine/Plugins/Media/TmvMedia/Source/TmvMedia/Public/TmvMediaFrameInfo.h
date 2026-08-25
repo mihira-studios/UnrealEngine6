@@ -9,6 +9,45 @@
 
 #define UE_API TMVMEDIA_API
 
+// Free helpers exposed from TmvMediaFrameMipBufferPool.cpp so the inline
+// FTmvMediaFrameMipInfo methods below can consult the runtime CVars without
+// pulling the IConsoleManager header into every translation unit that touches
+// FTmvMediaFrameMipInfo. Only the accessors that inline-public methods reach
+// live here; sparse-output and shared-pool accessors are declared in
+// Internal/TmvMediaTuningCVars.h.
+namespace UE::TmvMedia
+{
+	/** True when mip-buffer virtualization (r.TmvMedia.VirtualizeMipBuffers) is on. */
+	TMVMEDIA_API bool IsVirtualizationEnabled();
+
+	/**
+	 * Legacy fixed-formula per-mip slot budget:
+	 * budget(mip) = max(MipBudgetMin, MipBudgetBase >> mip).
+	 * Used only when MipBudgetBase > 0 (explicit override). Callers should
+	 * clamp against the mip's worst-case tile count themselves.
+	 */
+	TMVMEDIA_API int32 GetMipBudget(int32 MipLevel);
+
+	/**
+	 * UHD-viewport heuristic for the per-mip slot budget:
+	 * budget = K * (3840 * 2160) / (TileWidth * TileHeight),
+	 * floored by MipBudgetMin. Same value applies at every mip; per-mip
+	 * worst-case clamping (in FTmvMediaFrameMipInfo) handles small mips.
+	 * Used when MipBudgetBase == 0 (the default).
+	 */
+	TMVMEDIA_API int32 ComputeHeuristicMipBudget(int32 TileWidth, int32 TileHeight);
+
+	/** True when r.TmvMedia.GrowMipBuffersOnDemand allows runtime growth. */
+	TMVMEDIA_API bool IsGrowOnDemandEnabled();
+
+	/**
+	 * Returns the per-mip slot growth ceiling (r.TmvMedia.MipBudgetMax). A
+	 * return of 0 means "no cap from the CVar"; callers must still clamp to
+	 * the mip's worst-case tile count.
+	 */
+	TMVMEDIA_API int32 GetMipBudgetMax();
+}
+
 /** Defines currently supported component data types. */
 enum class ETmvMediaFrameComponentType : int8
 {
@@ -304,6 +343,105 @@ struct FTmvMediaFrameMipInfo
 		default:
 			return GetAllPlaneMemorySizeInBytes();
 		}
+	}
+
+	/**
+	 * Returns the worst-case tile count for this mip (NumTiles.X * NumTiles.Y).
+	 * Used as the clamp for the slot budget so we never allocate MORE slots
+	 * than the mip actually has tiles.
+	 */
+	int32 GetWorstCaseTileCount() const
+	{
+		return NumTiles.X * NumTiles.Y;
+	}
+
+	/**
+	 * Returns the effective number of resident tile slots for this mip,
+	 * accounting for the global virtualization CVar and the per-mip budget.
+	 * When virtualization is off OR the worst-case tile count is already
+	 * below the budget, this returns the worst case (i.e. legacy behavior).
+	 *
+	 * Budget source:
+	 *  - r.TmvMedia.MipBudgetBase > 0 -> legacy fixed formula via GetMipBudget
+	 *  - r.TmvMedia.MipBudgetBase == 0 (default) -> UHD heuristic via
+	 *    ComputeHeuristicMipBudget(TileWidth, TileHeight), same value at
+	 *    every mip and clamped to worst case here.
+	 */
+	int32 GetBudgetedSlotCount() const
+	{
+		const int32 WorstCase = GetWorstCaseTileCount();
+		if (Layout != ETmvMediaFrameBufferLayout::Tiled || !UE::TmvMedia::IsVirtualizationEnabled())
+		{
+			return WorstCase;
+		}
+		// MipBudgetBase>0 -> fixed formula (explicit override).
+		// MipBudgetBase==0 (default, returned as 0 sentinel by GetMipBudget) -> UHD heuristic.
+		const int32 FixedFormula = UE::TmvMedia::GetMipBudget(MipLevel);
+		const int32 ChosenBudget = (FixedFormula > 0)
+			? FixedFormula
+			: UE::TmvMedia::ComputeHeuristicMipBudget(TileWidth, TileHeight);
+		return FMath::Min(WorstCase, ChosenBudget);
+	}
+
+	/**
+	 * Returns true when this mip is actually virtualized - i.e. the budget is
+	 * strictly below the worst-case tile count, so a logical-to-physical tile
+	 * indirection is needed. When false, the buffer layout is identity-mapped
+	 * (slot index == tile index) and decode/sample paths can take the fast
+	 * path that pre-dates virtualization.
+	 */
+	bool IsVirtualized() const
+	{
+		// Use GetBudgetedSlotCount() - not GetMipBudget() directly - because
+		// GetMipBudget() returns 0 as a sentinel meaning "use the heuristic",
+		// which makes the comparison "0 < WorstCase" pass unconditionally
+		// even when the heuristic actually exceeds worst case. That bug
+		// forced every Tiled mip through the virtualized path (per-frame
+		// descriptor rebuild, residency tracking) even when the effective
+		// budget was at or above worst case - paying the overhead with none
+		// of the benefit.
+		return Layout == ETmvMediaFrameBufferLayout::Tiled
+			&& UE::TmvMedia::IsVirtualizationEnabled()
+			&& GetBudgetedSlotCount() < GetWorstCaseTileCount();
+	}
+
+	/**
+	 * Returns the memory size in bytes accounting for the virtualization
+	 * budget. Equivalent to GetMemorySizeInBytes() unless this mip is
+	 * virtualized, in which case the size shrinks from
+	 * (WorstCaseTiles * AllPlaneBytes) to (BudgetedSlots * AllPlaneBytes).
+	 */
+	SIZE_T GetBudgetedMemorySizeInBytes() const
+	{
+		if (Layout == ETmvMediaFrameBufferLayout::Tiled)
+		{
+			return GetAllPlaneMemorySizeInBytes() * static_cast<SIZE_T>(GetBudgetedSlotCount());
+		}
+		return GetMemorySizeInBytes();
+	}
+
+	/**
+	 * Returns the maximum slot count the buffer can grow to for this mip,
+	 * given the r.TmvMedia.MipBudgetMax CVar and the mip's worst-case tile
+	 * count. When grow-on-demand is disabled this matches GetBudgetedSlotCount()
+	 * (no growth possible). When MipBudgetMax is 0 (default), the ceiling is
+	 * the worst-case tile count - past which there's nothing to virtualize.
+	 */
+	int32 GetMaxGrowSlotCount() const
+	{
+		const int32 WorstCase = GetWorstCaseTileCount();
+		if (Layout != ETmvMediaFrameBufferLayout::Tiled || !UE::TmvMedia::IsVirtualizationEnabled())
+		{
+			return WorstCase;
+		}
+		if (!UE::TmvMedia::IsGrowOnDemandEnabled())
+		{
+			// No growth: ceiling == initial budget.
+			return GetBudgetedSlotCount();
+		}
+		const int32 CVarCap = UE::TmvMedia::GetMipBudgetMax();
+		const int32 EffectiveCap = (CVarCap > 0) ? FMath::Min(CVarCap, WorstCase) : WorstCase;
+		return FMath::Max(GetBudgetedSlotCount(), EffectiveCap);
 	}
 
 	/**

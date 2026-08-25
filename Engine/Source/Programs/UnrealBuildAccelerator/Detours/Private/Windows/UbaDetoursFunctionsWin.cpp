@@ -59,6 +59,12 @@ DETOURED_FUNCTIONS_MEMORY_NON_WINE
 #include <detours/detours.h>
 #include <stdio.h>
 
+#define UBA_LOG_COW_STATS 0
+
+#if UBA_USE_MIMALLOC
+extern "C" bool _mi_prim_random_buf(void* buf, size_t buf_len);
+#endif
+
 namespace uba
 {
 	extern HANDLE g_hostProcess;
@@ -87,8 +93,10 @@ constexpr int StdOutFd = -2;
 #if UBA_DEBUG_LOG_ENABLED
 bool g_debugFileFlushOnWrite = false;
 
-void WriteDebug(const void* data, u32 dataLen)
+void WriteDebugInner(const void* data, u32 dataLen)
 {
+	if (g_debugFile == InvalidFileHandle) // Re-check under g_debugLogMutex — closes the reuse handle-swap race.
+		return;
 	auto readMem = (const u8*)data;
 	ULONG toWrite = (ULONG)dataLen;
 	DWORD lastError = GetLastError();
@@ -126,6 +134,7 @@ DETOURED_FUNCTIONS_MEMORY_NON_WINE
 
 bool g_isDetachedProcess;
 bool g_isRunningWine;
+bool g_useLazyCow;
 int g_uiLanguage;
 u32 g_processId;
 
@@ -484,8 +493,95 @@ bool EnsureMapped(DetouredHandle& handle, DWORD dwFileOffsetHigh = 0, DWORD dwFi
 	info.fileMapMem = view.DetachMemory() + (offset - alignedOffsetStart);
 	info.fileMapMemSize = info.size;
 
-	DEBUG_LOG_TRUE(L"INTERNAL MapViewOfFileEx", L"(%ls) (size: %llu) (%ls) -> 0x%llx", info.name, numberOfBytesToMap, info.originalName, uintptr_t(info.fileMapMem));
+	DEBUG_LOG_TRUE(L"INTERNAL MapViewOfFileEx", L"(%ls) (size: %llu) %s (%ls) -> 0x%llx", info.name, numberOfBytesToMap, (type == SharedMemoryMapType_ReadOnly ? L"ReadOnly" : L"CoW"), info.originalName, uintptr_t(info.fileMapMem));
 	return true;
+}
+
+struct LazyCowRange
+{
+	u8* base;
+	u64 size;
+
+	#if UBA_LOG_COW_STATS
+	u64 cowSize;
+	#endif
+};
+ReaderWriterLock& g_lazyCowLock = *new ReaderWriterLock();
+Vector<LazyCowRange>& g_lazyCowRanges = *new Vector<LazyCowRange>(); // sorted ascending by base
+PVOID g_lazyCowHandler = nullptr;
+
+u64 LazyCowUpperBound(uintptr_t addr)
+{
+	u64 lo = 0, hi = g_lazyCowRanges.size();
+	while (lo < hi)
+	{
+		u64 mid = lo + (hi - lo) / 2;
+		if ((uintptr_t)g_lazyCowRanges[mid].base <= addr)
+			lo = mid + 1;
+		else
+			hi = mid;
+	}
+	return lo;
+}
+
+LONG CALLBACK LazyCowExceptionHandler(PEXCEPTION_POINTERS ep)
+{
+	auto* r = ep->ExceptionRecord;
+	if (r->ExceptionCode != EXCEPTION_ACCESS_VIOLATION || r->NumberParameters < 2)
+		return EXCEPTION_CONTINUE_SEARCH;
+	if (r->ExceptionInformation[0] != 1) // 1 == write access (0 read, 8 execute)
+		return EXCEPTION_CONTINUE_SEARCH;
+	u64 addr = (u64)r->ExceptionInformation[1];
+
+	SCOPED_READ_LOCK(g_lazyCowLock, lock);
+	u64 ub = LazyCowUpperBound(addr);
+	if (ub == 0)
+		return EXCEPTION_CONTINUE_SEARCH;
+	LazyCowRange& rg = g_lazyCowRanges[ub - 1]; // greatest base <= addr
+	u64 end = (u64)rg.base + rg.size;
+	if (addr >= end)
+		return EXCEPTION_CONTINUE_SEARCH;
+
+	#if UBA_LOG_COW_STATS
+	rg.cowSize += PageSize;
+	#endif
+
+	lock.Leave();
+
+	u64 page = addr & ~u64(PageSize - 1);
+	u64 size = Min(PageSize, end - page);
+	DWORD oldProtect;
+	if (!VirtualProtect((void*)page, size, PAGE_WRITECOPY, &oldProtect)) // VirtualProtect is not detoured - safe to call here
+		return EXCEPTION_CONTINUE_SEARCH;
+	return EXCEPTION_CONTINUE_EXECUTION; // retry the faulting write; the kernel now copies-on-write this one page
+}
+
+void RegisterLazyCowRange(u8* base, u64 size)
+{
+	SCOPED_WRITE_LOCK(g_lazyCowLock, lock);
+	u64 ub = LazyCowUpperBound((uintptr_t)base);
+	if (ub > 0 && g_lazyCowRanges[ub - 1].base == base) // same view remapped - keep the larger size
+	{
+		if (size > g_lazyCowRanges[ub - 1].size)
+			g_lazyCowRanges[ub - 1].size = size;
+		return;
+	}
+	g_lazyCowRanges.insert(g_lazyCowRanges.begin() + ub, { base, size });
+}
+
+void UnregisterLazyCowRange(u8* base)
+{
+	SCOPED_WRITE_LOCK(g_lazyCowLock, lock);
+	u64 ub = LazyCowUpperBound((uintptr_t)base);
+	if (ub <= 0 || g_lazyCowRanges[ub - 1].base != base)
+		return;
+
+	#if UBA_LOG_COW_STATS
+	auto& t = g_lazyCowRanges[ub - 1];
+	DEBUG_LOG(L"COW %llu/%llu", t.cowSize, t.size);
+	#endif
+
+	g_lazyCowRanges.erase(g_lazyCowRanges.begin() + (ub - 1));
 }
 
 ReaderWriterLock& g_longPathNameCacheLock = *new ReaderWriterLock();
@@ -503,6 +599,11 @@ void Rpc_AllocFailed(const wchar_t* allocType, u32 error)
 
 void CloseCaches()
 {
+	#if UBA_LOG_COW_STATS
+	for (auto& t : g_lazyCowRanges)
+		DEBUG_LOG(L"COW %llu/%llu", t.cowSize, t.size);
+	#endif
+
 	for (auto& it : g_mappedFileTable.m_lookup)
 	{
 		FileInfo& info = it.second;
@@ -521,7 +622,7 @@ void CloseCaches()
 
 		// Let them leak
 		if (info.memoryFile && !info.memoryFile->isLocalOnly)
-			info.memoryFile->memoryView.Reset();
+			info.memoryFile->memoryView.DetachMemory();
 		//if (info.memoryFile && info.memoryFile != &g_emptyMemoryFile)
 		//	delete info.memoryFile;
 	}
@@ -556,6 +657,17 @@ void SendExitMessage(DWORD exitCode, u64 startTime)
 	PROCESS_MEMORY_COUNTERS_EX pmc;
 	GetProcessMemoryInfo(GetCurrentProcess(), (PROCESS_MEMORY_COUNTERS*)&pmc, sizeof(pmc));
 	AtomicMax(g_stats.peakMemory, pmc.PagefileUsage);
+
+	FILETIME creationTime, exitTimeFt, kernelTime, userTime;
+	if (GetProcessTimes(GetCurrentProcess(), &creationTime, &exitTimeFt, &kernelTime, &userTime))
+	{
+		ULARGE_INTEGER k, u;
+		k.LowPart = kernelTime.dwLowDateTime;
+		k.HighPart = kernelTime.dwHighDateTime;
+		u.LowPart = userTime.dwLowDateTime;
+		u.HighPart = userTime.dwHighDateTime;
+		AtomicMax(g_stats.cpuTime, u64(k.QuadPart + u.QuadPart));
+	}
 
 	if (g_consoleStringIndex)
 		Shared_WriteConsole(L"\n", 1, 0);
@@ -622,6 +734,36 @@ void* FindIATEntryByName(HMODULE moduleBase, const char* importDllName, const ch
 	return nullptr;
 }
 
+// Returns true if function is imported from outside dlls, false if module(exe) itself is handling the import
+bool IsFunctionImportedFromAnyDll(HMODULE moduleBase, const char* importFuncName)
+{
+	u8* base = reinterpret_cast<u8*>(moduleBase);
+	auto* dos = reinterpret_cast<IMAGE_DOS_HEADER*>(base);
+	if (dos->e_magic != IMAGE_DOS_SIGNATURE)
+		return false;
+	auto* nt = reinterpret_cast<IMAGE_NT_HEADERS64*>(base + dos->e_lfanew);
+	if (nt->Signature != IMAGE_NT_SIGNATURE)
+		return false;
+	const auto& dir = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
+	if (!dir.VirtualAddress || !dir.Size)
+		return false;
+	for (auto* imp = reinterpret_cast<IMAGE_IMPORT_DESCRIPTOR*>(base + dir.VirtualAddress); imp->Name; ++imp)
+	{
+		auto* origThunk = reinterpret_cast<IMAGE_THUNK_DATA64*>(base + imp->OriginalFirstThunk);
+		if (!imp->OriginalFirstThunk)
+			origThunk = reinterpret_cast<IMAGE_THUNK_DATA64*>(base + imp->FirstThunk);
+		for (; origThunk->u1.AddressOfData; ++origThunk)
+		{
+			if (origThunk->u1.Ordinal & IMAGE_ORDINAL_FLAG64)
+				continue;
+			auto* importByName = reinterpret_cast<IMAGE_IMPORT_BY_NAME*>(base + origThunk->u1.AddressOfData);
+			if (strcmp(reinterpret_cast<const char*>(importByName->Name), importFuncName) == 0)
+				return true;
+		}
+	}
+	return false;
+}
+
 bool PatchIAT(HMODULE exeBase, const char* importDllName, const char* importFuncName, void* newFunc, void** oldFuncOut = nullptr)
 {
 	void* slot = FindIATEntryByName(exeBase, importDllName, importFuncName);
@@ -639,6 +781,41 @@ bool PatchIAT(HMODULE exeBase, const char* importDllName, const char* importFunc
 	return true;
 }
 
+static void IdentifyPatcher(StringBufferBase& out, void* fn)
+{
+	const u8* p = reinterpret_cast<const u8*>(fn);
+	void* target = nullptr;
+
+	if (p[0] == 0xE9)	// jmp rel32
+		target = (void*)(p + 5 + *reinterpret_cast<const int*>(p + 1));
+	else if (p[0] == 0xFF && p[1] == 0x25)	// jmp [rip+disp32]
+	{
+		void** slot = (void**)(p + 6 + *reinterpret_cast<const int*>(p + 2));
+		target = *slot;
+	}
+	else if (p[0] == 0x48 && p[1] == 0xB8 && p[10] == 0xFF && p[11] == 0xE0) // mov rax,imm64; jmp rax
+		target = *reinterpret_cast<void* const*>(p + 2);
+	else if (p[0] == 0x68 && p[5] == 0xC3)	// push imm32; ret
+		target = (void*)(uintptr_t)*reinterpret_cast<const u32*>(p + 1);
+
+	//Rpc_WriteLogf(L"prologue: %02x %02x %02x %02x %02x %02x", p[0], p[1], p[2], p[3], p[4], p[5]);
+	if (!target)
+	{
+		out.Append(TCV("Function referenced is too small to be detoured."));
+		return;
+	}
+
+	HMODULE mod = nullptr;
+	if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, reinterpret_cast<LPCWSTR>(target), &mod) && mod)
+	{
+		wchar_t path[MAX_PATH] = {};
+		GetModuleFileNameW(mod, path, MAX_PATH);
+		out.Appendf(L"Function already hooked by: %s (target %p)", path, target);
+	}
+	else
+		out.Appendf(L"Function has hook target %p in unknown/private memory", target);
+}
+
 void DetourAttachFunction(void** trueFunc, void* detouredFunc, const char* funcName)
 {
 	if (!*trueFunc)
@@ -649,15 +826,16 @@ void DetourAttachFunction(void** trueFunc, void* detouredFunc, const char* funcN
 	auto error = DetourAttach(trueFunc, detouredFunc);
 	if (error == NO_ERROR)
 		return;
-	const char* errorString = "Unknown error";
+	StringBuffer<1024> errorString;
 	switch (error)
 	{
-	case ERROR_INVALID_BLOCK: errorString = "The function referenced is too small to be detoured."; break;
-	case ERROR_INVALID_HANDLE: errorString = "The ppPointer parameter is NULL or points to a NULL pointer."; break;
-	case ERROR_INVALID_OPERATION: errorString = "No pending transaction exists."; break;
-	case ERROR_NOT_ENOUGH_MEMORY: errorString = "Not enough memory exists to complete the operation."; break;
+	case ERROR_INVALID_BLOCK: IdentifyPatcher(errorString, *trueFunc); break;
+	case ERROR_INVALID_HANDLE: errorString = TCV("The ppPointer parameter is NULL or points to a NULL pointer."); break;
+	case ERROR_INVALID_OPERATION: errorString = TCV("No pending transaction exists."); break;
+	case ERROR_NOT_ENOUGH_MEMORY: errorString = TCV("Not enough memory exists to complete the operation."); break;
+	default: errorString = TCV("Unknown error");
 	}
-	Rpc_WriteLogf(L"Failed to detour %hs (%hs)", funcName, errorString);
+	Rpc_WriteLogf(L"Failed to detour %hs (%s)", funcName, errorString.data);
 	ExitProcess(error);
 }
 
@@ -692,7 +870,7 @@ int DetourAttachFunctions(bool runningRemote)
 {
 	DetourTransactionBegin();
 
-	#define DETOURED_FUNCTION(Func) True_##Func = (decltype(True_##Func))GetProcAddress(moduleHandle, #Func);
+	#define DETOURED_FUNCTION(Func) True_##Func = (decltype(True_##Func))(void*)GetProcAddress(moduleHandle, #Func);
 
 	if (HMODULE moduleHandle = GetModuleHandleW(L"kernelbase.dll"))
 	{
@@ -795,7 +973,7 @@ void OnModuleLoaded(HMODULE moduleHandle, const StringView& name)
 	// SymLoadModuleExW do something bad that cause remote wine to fail everything after this call.. TODO: Revisit
 	if (g_isRunningWine && !True_SymLoadModuleExW && name.Contains(L"dbghelp.dll"))
 	{
-		True_SymLoadModuleExW = (SymLoadModuleExWFunc*)GetProcAddress(moduleHandle, "SymLoadModuleExW");
+		True_SymLoadModuleExW = (SymLoadModuleExWFunc*)(void*)GetProcAddress(moduleHandle, "SymLoadModuleExW");
 		UBA_ASSERT(True_SymLoadModuleExW);
 		DetourTransactionBegin();
 		DetourAttachFunction((PVOID*)&True_SymLoadModuleExW, Detoured_SymLoadModuleExW, "SymLoadModuleExW");
@@ -805,7 +983,7 @@ void OnModuleLoaded(HMODULE moduleHandle, const StringView& name)
 	// ImageGetDigestStream is buggy in wine so we have to detour it for ShaderCompileWorker
 	if (g_isRunningWine && !True_ImageGetDigestStream && name.Contains(L"imagehlp.dll"))
 	{
-		True_ImageGetDigestStream = (ImageGetDigestStreamFunc*)GetProcAddress(moduleHandle, "ImageGetDigestStream");
+		True_ImageGetDigestStream = (ImageGetDigestStreamFunc*)(void*)GetProcAddress(moduleHandle, "ImageGetDigestStream");
 		UBA_ASSERT(True_ImageGetDigestStream);
 		DetourTransactionBegin();
 		DetourAttachFunction((PVOID*)&True_ImageGetDigestStream, Detoured_ImageGetDigestStream, "ImageGetDigestStream");
@@ -816,7 +994,7 @@ void OnModuleLoaded(HMODULE moduleHandle, const StringView& name)
 	if (!True_SHGetKnownFolderPath && name.Contains(L"shell32.dll"))
 	{
 		DetourTransactionBegin();
-		#define DETOURED_FUNCTION(Func) True_##Func = (decltype(True_##Func))GetProcAddress(moduleHandle, #Func);
+		#define DETOURED_FUNCTION(Func) True_##Func = (decltype(True_##Func))(void*)GetProcAddress(moduleHandle, #Func);
 		DETOURED_FUNCTIONS_SHELL32
 		#undef DETOURED_FUNCTION
 		#define DETOURED_FUNCTION(Func) DetourAttachFunction((PVOID*)&True_##Func, Detoured_##Func, #Func);
@@ -828,8 +1006,8 @@ void OnModuleLoaded(HMODULE moduleHandle, const StringView& name)
 
 int DetourDetachFunctions()
 {
-	if (g_directoryTable.m_memory)
-		True_UnmapViewOfFile(g_directoryTable.m_memory);
+	if (g_directoryTable->m_memory)
+		True_UnmapViewOfFile(g_directoryTable->m_memory);
 
 	if (g_mappedFileTable.m_mem)
 		True_UnmapViewOfFile(g_mappedFileTable.m_mem);
@@ -859,7 +1037,6 @@ void PreInit(const DetoursPayload& payload)
 {
 	#if UBA_USE_MIMALLOC
 	//mi_option_enable(mi_option_large_os_pages);
-	mi_option_disable(mi_option_abandoned_page_reset);
 	#endif
 
 	InitSharedVariables();
@@ -869,6 +1046,7 @@ void PreInit(const DetoursPayload& payload)
 	g_rulesIndex = payload.rulesIndex;
 	g_rules = GetApplicationRules()[payload.rulesIndex].rules;
 	g_useMiMalloc = payload.useCustomAllocator;
+
 	g_runningRemote = payload.runningRemote;
 	g_isChild = payload.isChild;
 	g_allowKeepFilesInMemory = payload.allowKeepFilesInMemory;
@@ -878,34 +1056,37 @@ void PreInit(const DetoursPayload& payload)
 	g_isDetachedProcess = g_rules->AllowDetach();
 	g_isRunningWine = payload.isRunningWine;
 	g_uiLanguage = payload.uiLanguage;
-
-	if (g_isRunningWine) // There are crashes when running in Wine and really hard to debug
-	{
-		//g_useMiMalloc = false;
-		//g_checkRtlHeap = false;
-	}
+	g_useLazyCow = payload.allowLazyCopyOnWrite && !g_isRunningWine;
 
 	#if UBA_DEBUG_VALIDATE
 	if (g_runningRemote)
 		g_validateFileAccess = false;
 	#endif
 
+	if (!payload.logFile.IsEmpty())
 	{
-		if (!payload.logFile.IsEmpty())
+		g_logName.Append(payload.logFile);
+		HANDLE debugFile = CreateFileW(payload.logFile.data, GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+		#if UBA_DEBUG_LOG_ENABLED
+		g_debugFile = (FileHandle)(u64)debugFile;
+		#else
+		if (debugFile != INVALID_HANDLE_VALUE)
 		{
-			g_logName.Append(payload.logFile);
-			HANDLE debugFile = CreateFileW(payload.logFile.data, GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
-			#if UBA_DEBUG_LOG_ENABLED
-			g_debugFile = (FileHandle)(u64)debugFile;
-			#else
-			if (debugFile != INVALID_HANDLE_VALUE)
-			{
-				const char str[] = "Run in debug to get this file populated";
-				DWORD written = 0;
-				WriteFile(debugFile, str, sizeof(str), &written, NULL);
-				CloseHandle(debugFile);
-			}
-			#endif
+			const char str[] = "Run in debug to get this file populated";
+			DWORD written = 0;
+			WriteFile(debugFile, str, sizeof(str), &written, NULL);
+			CloseHandle(debugFile);
+		}
+		#endif
+	}
+
+	if (g_useMiMalloc)
+	{
+		// If mimalloc exists in the binary, then we don't want to detour because it is likely an optimization that is made for that specific binary
+		if (!IsFunctionImportedFromAnyDll(GetModuleHandleW(nullptr), "malloc"))
+		{
+			g_useMiMalloc = false;
+			DEBUG_LOG(L"Disabling mimalloc detour: host exe imports no `malloc` (statically-linked allocator, e.g. rpmalloc)");
 		}
 	}
 
@@ -940,21 +1121,18 @@ void PreInit(const DetoursPayload& payload)
 			FatalError(1349, L"Failed to reserve memory for cl.exe (%u)", GetLastError());
 	}
 
-	auto preloadDll = [](const tchar* dll)
-		{
-			if (!LoadLibraryExW(dll, NULL, LOAD_LIBRARY_SEARCH_SYSTEM32))
-				FatalError(1351, L"Failed to preload %s (%u)", dll, GetLastError());
-		};
+	
+	#if UBA_USE_MIMALLOC
+	_mi_prim_random_buf(nullptr, 0); // Mimalloc loads bcrypt and can deadlock processes, let's call this to initialize static variable
+	#endif
 
-	// Mimalloc loads bcrypt and can deadlock processes, so we might just as well load it ourselves
-	if (g_useMiMalloc)
-	{
-		preloadDll(TC("bcrypt.dll"));
-		preloadDll(TC("bcryptprimitives.dll"));
-	}
 	if (const tchar* const* preloads = g_rules->LibrariesToPreload())
 		for (auto it = preloads; *it; ++it)
-			preloadDll(*it);
+		{
+			DEBUG_LOG(L"Preloading %s", *it);
+			if (!LoadLibraryExW(*it, NULL, LOAD_LIBRARY_SEARCH_SYSTEM32))
+				FatalError(1351, L"Failed to preload %s (%u)", *it, GetLastError());
+		}
 }
 
 struct PatchImportInfo
@@ -1106,6 +1284,9 @@ void Init(const DetoursPayload& payload, u64 startTime)
 	FileMappingHandle mappedFileTableHandle;
 	u32 mappedFileTableSize;
 	u32 mappedFileTableCount;
+	FileMappingHandle directoryTableSnapshotHandle;
+	u64 directoryTableSnapshotAddress;
+	u32 directoryTableSnapshotSize;
 	FileMappingHandle overlayFilesHandle;
 
 	{
@@ -1127,6 +1308,11 @@ void Init(const DetoursPayload& payload, u64 startTime)
 		mappedFileTableHandle = FileMappingHandle::FromU64(reader.ReadU64());
 		mappedFileTableSize = reader.ReadU32();
 		mappedFileTableCount = reader.ReadU32();
+
+		directoryTableSnapshotHandle = FileMappingHandle::FromU64(reader.ReadU64());
+		directoryTableSnapshotAddress = reader.ReadU64();
+		directoryTableSnapshotSize = reader.ReadU32();
+
 		overlayFilesHandle = FileMappingHandle::FromU64(reader.ReadU64());
 
 		if (u16 vfsSize = reader.ReadU16())
@@ -1177,6 +1363,9 @@ void Init(const DetoursPayload& payload, u64 startTime)
 		}
 	}
 
+	if (g_useLazyCow)
+		g_lazyCowHandler = True_AddVectoredExceptionHandler(1, LazyCowExceptionHandler);
+
 	g_sharedMemoryAllocator = g_sharedMemoryFileMappingBackend.DuplicateFromHost(sharedMemoryAllocatorHandle, "SharedMem");
 	UBA_ASSERT(g_sharedMemoryAllocator.IsValid());
 
@@ -1188,8 +1377,36 @@ void Init(const DetoursPayload& payload, u64 startTime)
 	TimerScope ts2(g_stats.dirTable);
 	u8* directoryTableMem = FileMapping_MapFromHost(FileMapping_DuplicateFromHost(directoryTableHandle, "DirTable"), DirTableMaxSize, 0, false, "DirTable");
 	u8* overlayTableMem = FileMapping_MapFromHost(FileMapping_DuplicateFromHost(overlayFilesHandle, "OverlayTable"), OverlayTableMaxSize, 0, false, "OverlayTable");
-	g_directoryTable.Init(directoryTableMem, directoryTableCount, directoryTableSize.main);
-	g_directoryTable.InitOverlay(overlayTableMem, directoryTableSize.overlay);
+	if (directoryTableSnapshotHandle.IsValid())
+	{
+		MemoryMapType mapType = g_useLazyCow ? MemoryMapType_LazyCopyOnWrite : MemoryMapType_CopyOnWrite;
+		u8* directoryTableSnapshotMem = FileMapping_MapFromHost2(FileMapping_DuplicateFromHost(directoryTableSnapshotHandle, "FileTable"), directoryTableSnapshotSize, 0, mapType, (void*)directoryTableSnapshotAddress, "FileTable");
+
+		RPC_MESSAGE(SnapshotDuplicated, init)
+		writer.Flush();
+		RPC_MESSAGE_END;
+
+		if (u64(directoryTableSnapshotMem) == directoryTableSnapshotAddress)
+		{
+			if (g_useLazyCow)
+				RegisterLazyCowRange(directoryTableSnapshotMem, directoryTableSnapshotSize);
+			g_directoryTable = (DirectoryTable*)directoryTableSnapshotMem;
+			g_directoryTable->m_memory = directoryTableMem;
+			g_directoryTable->ParseDirectoryTable({directoryTableSize.main, 0});
+			DEBUG_LOG(L"Using dir table snapshot with size %u", g_directoryTable->m_memorySize);
+		}
+		else
+		{
+			DEBUG_LOG(L"Failed to map snapshot (Needed address 0x%llx but got 0x%llx)", directoryTableSnapshotAddress, u64(directoryTableSnapshotMem));
+		}
+	}
+	
+	if (!g_directoryTable)
+	{
+		g_directoryTable = new DirectoryTable(g_memoryBlock);
+		g_directoryTable->Init(directoryTableMem, directoryTableCount, directoryTableSize.main);
+	}
+	g_directoryTable->InitOverlay(overlayTableMem, directoryTableSize.overlay);
 	ts2.Leave();
 
 	if (permanentFilesHandle.IsValid())
@@ -1328,23 +1545,30 @@ extern "C"
 		{
 			#if UBA_DEBUG_LOG_ENABLED
 			SuppressCreateFileDetourScope scope;
-			HANDLE debugFile = (HANDLE)g_debugFile;
-			g_debugFile = InvalidFileHandle;
-			CloseHandle(debugFile);
-			debugFile = CreateFileW(g_logName.data, GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
-			g_debugFile = (FileHandle)(u64)debugFile;
+			{
+				// Serialize the handle swap against concurrent loggers. isLogging()/WriteDebug read g_debugFile
+				// under g_debugLogMutex; without this a logging thread sees InvalidFileHandle (dropped line) or
+				// writes through the handle being closed. Scope closes before LogHeader, which self-locks.
+				SCOPED_FUTEX(g_debugLogMutex, l);
+				HANDLE debugFile = (HANDLE)g_debugFile;
+				g_debugFile = InvalidFileHandle;
+				CloseHandle(debugFile);
+				debugFile = CreateFileW(g_logName.data, GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+				g_debugFile = (FileHandle)(u64)debugFile;
+			}
 			LogHeader(ToView(outArguments));
 			#endif
 
-			const u8* overlayMemory = g_directoryTable.m_overlayMemory;
-			g_directoryTable.DeinitOverlay();
-			g_directoryTable.m_overlayMemory = overlayMemory;
+			auto& dirTable = *g_directoryTable;
+			const u8* overlayMemory = dirTable.m_overlayMemory;
+			dirTable.DeinitOverlay();
+			dirTable.m_overlayMemory = overlayMemory;
 
 			if (u32 overlaySize = directoryTableSize.overlay)
 			{
 				directoryTableSize.overlay = 0; // Want to just parse normal directory first
-				g_directoryTable.ParseDirectoryTableNoLock(directoryTableSize);
-				g_directoryTable.InitOverlay(overlayMemory, overlaySize);
+				dirTable.ParseDirectoryTableNoLock(directoryTableSize);
+				dirTable.InitOverlay(overlayMemory, overlaySize);
 			}
 		}
 

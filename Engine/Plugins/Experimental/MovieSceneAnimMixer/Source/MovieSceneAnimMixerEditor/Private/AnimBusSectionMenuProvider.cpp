@@ -39,12 +39,13 @@ void FAnimBusSectionMenuProvider::PopulateAddMixerItemMenu(
 		return;
 	}
 
-	// Gather known bus names from the sequence hierarchy
-	TArray<FName> KnownBuses;
-	if (UMovieSceneSequence* RootSequence = Sequencer->GetRootMovieSceneSequence())
-	{
-		KnownBuses = FAnimMixerBusUtils::GatherBusNamesFromSequence(RootSequence);
-	}
+	// Gather the mixer tracks bound to this character. Used both to filter the
+	// bus list and to run cycle checks in the submenu. Buses are scoped per bound
+	// object, so only surface buses this character's own tracks reference.
+	TArray<UMovieSceneAnimationMixerTrack*> TracksForObject =
+		AnimMixerEditorBusUtils::GatherMixerTracksForSameObject(MixerTrack, *Sequencer);
+
+	TArray<FName> KnownBuses = AnimMixerEditorBusUtils::GatherBusNamesFromTracks(TracksForObject);
 
 	TWeakObjectPtr<UMovieSceneAnimationMixerTrack> WeakMixerTrack = MixerTrack;
 	TWeakPtr<ISequencer> WeakSequencer = Sequencer;
@@ -132,13 +133,6 @@ void FAnimBusSectionMenuProvider::PopulateAddMixerItemMenu(
 
 		Seq->NotifyMovieSceneDataChanged(EMovieSceneDataChangeType::MovieSceneStructureItemAdded);
 	};
-
-	UMovieSceneSequence* RootSequence = Sequencer ? Sequencer->GetRootMovieSceneSequence() : nullptr;
-
-	// Pre-compute tracks for this object so the submenu lambda can do cycle checks
-	TArray<UMovieSceneAnimationMixerTrack*> TracksForObject = Sequencer
-		? AnimMixerEditorBusUtils::GatherMixerTracksForSameObject(MixerTrack, *Sequencer)
-		: TArray<UMovieSceneAnimationMixerTrack*>();
 
 	MenuBuilder.AddSubMenu(
 		LOCTEXT("BusSectionMenu", "Bus"),

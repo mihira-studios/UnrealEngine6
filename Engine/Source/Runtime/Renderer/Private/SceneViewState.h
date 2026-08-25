@@ -457,8 +457,6 @@ public:
 
 	FShaderPrintStateData ShaderPrintStateData;
 
-	FGlintShadingLUTsStateData GlintShadingLUTsData;
-
 	bool bLumenSceneDataAdded;
 	float LumenSurfaceCacheResolution;
 

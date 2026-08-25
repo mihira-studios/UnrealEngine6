@@ -73,6 +73,7 @@ namespace UE::Mutable::Private
 			ImageSwitch,
 			ImageConditional,
 			ImageFormat,
+			ImageConform,
 			ImageMultiLayer,
 			ImageInvert,
 			ImageVariation,

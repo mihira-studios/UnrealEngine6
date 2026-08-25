@@ -541,6 +541,12 @@ EMeshResult TDynamicMeshOverlay<RealType, ElementSize>::SetTriangle(int tid, con
 		return EMeshResult::Failed_InvalidNeighbourhood;
 	}
 
+	if (ParentMesh->IsTriangle(tid) == false)
+	{
+		checkSlow(false);
+		return EMeshResult::Failed_NotATriangle;
+	}
+
 	InternalSetTriangle(tid, tv, true, bAllowElementFreeing);
 
 	//updateTimeStamp(true);
@@ -1506,6 +1512,12 @@ void TDynamicMeshOverlay<RealType, ElementSize>::OnCollapseEdge(const FDynamicMe
 	for (int i = 0; i < 2; ++i)
 	{
 		if (kept_elemid[i] == FDynamicMesh3::InvalidID || removed_elemid[i] == FDynamicMesh3::InvalidID)
+		{
+			continue;
+		}
+
+		// Guard against seam-end edge collapse case or otherwise corrupted mesh data
+		if (!ensure(IsElement(kept_elemid[i]) && IsElement(removed_elemid[i])))
 		{
 			continue;
 		}

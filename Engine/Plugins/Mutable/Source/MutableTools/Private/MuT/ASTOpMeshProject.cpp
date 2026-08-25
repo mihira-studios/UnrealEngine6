@@ -33,7 +33,8 @@ namespace UE::Mutable::Private
 		{
 			const ASTOpMeshProject* Other = static_cast<const ASTOpMeshProject*>(&OtherUntyped);
 			return Mesh == Other->Mesh &&
-				Projector == Other->Projector;
+				Projector == Other->Projector &&
+				LayoutIndex == Other->LayoutIndex;
 		}
 		return false;
 	}
@@ -45,7 +46,8 @@ namespace UE::Mutable::Private
 
 		Result = HashCombineFast(Result, GetTypeHash(Mesh));
 		Result = HashCombineFast(Result, GetTypeHash(Projector));
-		
+		Result = HashCombineFast(Result, GetTypeHash(LayoutIndex));
+
 		return Result;
 	}
 
@@ -55,6 +57,7 @@ namespace UE::Mutable::Private
 		Ptr<ASTOpMeshProject> New = new ASTOpMeshProject();
 		New->Mesh = MapChild(Mesh.child());
 		New->Projector = MapChild(Projector.child());
+		New->LayoutIndex = LayoutIndex;
 		return New;
 	}
 
@@ -83,6 +86,8 @@ namespace UE::Mutable::Private
 			{
 				Args.Projector = Projector->LinkedAddress;
 			}
+
+			Args.LayoutIndex = LayoutIndex;
 
 			++Program.NumOps;
 			LinkedAddress = MakeProgramAddress(GetOpType(), Program.ByteCode.Num());

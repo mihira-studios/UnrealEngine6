@@ -26,6 +26,9 @@ struct FGlintShadingLUTsStateData
 
 	static void Init(FRDGBuilder& GraphBuilder, FViewInfo& View);
 
+	// Resolves the glint LUT texture and its parameters to use this frame.
+	static FGlintShadingLUTsStateData GetParameters(const FViewInfo& View);
+
 private:
 	void SetDictionaryParameter(int32 NumberOfLevels, int32 NumberOfDistributionsPerChannel, float Dictionary_Alpha);
 };

@@ -247,42 +247,42 @@ FMaterialXManager::FMaterialXManager()
 		{mx::Category::AbsorptionVDF,					FMaterialXMaterialFunction{TInPlaceType<EInterchangeMaterialXVDF>{}, EInterchangeMaterialXVDF::Absorption}},
 		{mx::Category::AnisotropicVDF,					FMaterialXMaterialFunction{TInPlaceType<EInterchangeMaterialXVDF>{}, EInterchangeMaterialXVDF::Anisotropic}},
 		// Utility nodes
-		{mx::Category::ArtisticIOR,						FMaterialXMaterialFunction{TInPlaceType<FString>{}, MaterialFunctionPackage(UE::MaterialFunctions::Path::MxArtisticIOR)}},
-		{mx::Category::ChiangHairAbsorptionFromColor,	FMaterialXMaterialFunction{TInPlaceType<FString>{}, MaterialFunctionPackage(UE::MaterialFunctions::Path::MxChiangHairAbsorptionFromColor)}},
-		{mx::Category::ChiangHairRoughness,				FMaterialXMaterialFunction{TInPlaceType<FString>{}, MaterialFunctionPackage(UE::MaterialFunctions::Path::MxChiangHairRoughness)}},
-		{mx::Category::DeonHairAbsorptionFromMelanin,	FMaterialXMaterialFunction{TInPlaceType<FString>{}, MaterialFunctionPackage(UE::MaterialFunctions::Path::MxDeonHairAbsorptionFromMelanin)}},
-		{mx::Category::RoughnessAnisotropy,				FMaterialXMaterialFunction{TInPlaceType<FString>{}, MaterialFunctionPackage(UE::MaterialFunctions::Path::MxRoughnesAnisotropy)}},
-		{mx::Category::RoughnessDual,					FMaterialXMaterialFunction{TInPlaceType<FString>{}, MaterialFunctionPackage(UE::MaterialFunctions::Path::MxRoughnessDual)}},
+		{mx::Category::ArtisticIOR,						FMaterialXMaterialFunction{TInPlaceType<FString>{}, UE::MaterialFunctions::Path::MxArtisticIOR}},
+		{mx::Category::ChiangHairAbsorptionFromColor,	FMaterialXMaterialFunction{TInPlaceType<FString>{}, UE::MaterialFunctions::Path::MxChiangHairAbsorptionFromColor}},
+		{mx::Category::ChiangHairRoughness,				FMaterialXMaterialFunction{TInPlaceType<FString>{}, UE::MaterialFunctions::Path::MxChiangHairRoughness}},
+		{mx::Category::DeonHairAbsorptionFromMelanin,	FMaterialXMaterialFunction{TInPlaceType<FString>{}, UE::MaterialFunctions::Path::MxDeonHairAbsorptionFromMelanin}},
+		{mx::Category::RoughnessAnisotropy,				FMaterialXMaterialFunction{TInPlaceType<FString>{}, UE::MaterialFunctions::Path::MxRoughnesAnisotropy}},
+		{mx::Category::RoughnessDual,					FMaterialXMaterialFunction{TInPlaceType<FString>{}, UE::MaterialFunctions::Path::MxRoughnessDual}},
 		// Math																								
-		{mx::Category::Place2D,							FMaterialXMaterialFunction{TInPlaceType<FString>{}, MaterialFunctionPackage(UE::MaterialFunctions::Path::MxPlace2D)}},
-		{mx::Category::Refract,							FMaterialXMaterialFunction{TInPlaceType<FString>{}, MaterialFunctionPackage(UE::MaterialFunctions::Path::Refract)}},
-		{mx::Category::Rotate3D,						FMaterialXMaterialFunction{TInPlaceType<FString>{}, MaterialFunctionPackage(UE::MaterialFunctions::Path::MxRotate3D)}},
+		{mx::Category::Place2D,							FMaterialXMaterialFunction{TInPlaceType<FString>{}, UE::MaterialFunctions::Path::MxPlace2D}},
+		{mx::Category::Refract,							FMaterialXMaterialFunction{TInPlaceType<FString>{}, UE::MaterialFunctions::Path::Refract}},
+		{mx::Category::Rotate3D,						FMaterialXMaterialFunction{TInPlaceType<FString>{}, UE::MaterialFunctions::Path::MxRotate3D}},
 		// ColorTransform																					
-		{mx::Category::ACEScgToLinRec709,				FMaterialXMaterialFunction{TInPlaceType<FString>{}, MaterialFunctionPackage(UE::MaterialFunctions::Path::MxACEScgToRec709)}},
-		{mx::Category::AdobeRgbToLinRec709,				FMaterialXMaterialFunction{TInPlaceType<FString>{}, MaterialFunctionPackage(UE::MaterialFunctions::Path::MxAdobeRGBToRec709)}},
-		{mx::Category::LinAdobeRgbToLinRec709,			FMaterialXMaterialFunction{TInPlaceType<FString>{}, MaterialFunctionPackage(UE::MaterialFunctions::Path::MxLinearAdobeRGBToRec709)}},
-		{mx::Category::LinDisplayP3ToLinRec709,			FMaterialXMaterialFunction{TInPlaceType<FString>{}, MaterialFunctionPackage(UE::MaterialFunctions::Path::MxLinearDisplayP3ToRec709)}},
-		{mx::Category::SrgbDisplayP3ToLinRec709,		FMaterialXMaterialFunction{TInPlaceType<FString>{}, MaterialFunctionPackage(UE::MaterialFunctions::Path::MxSrgbDisplayP3ToRec709)}},
-		{mx::Category::SrgbTextureToLinRec709,			FMaterialXMaterialFunction{TInPlaceType<FString>{}, MaterialFunctionPackage(UE::MaterialFunctions::Path::MxSrgbToRec709)}},
+		{mx::Category::ACEScgToLinRec709,				FMaterialXMaterialFunction{TInPlaceType<FString>{}, UE::MaterialFunctions::Path::MxACEScgToRec709}},
+		{mx::Category::AdobeRgbToLinRec709,				FMaterialXMaterialFunction{TInPlaceType<FString>{}, UE::MaterialFunctions::Path::MxAdobeRGBToRec709}},
+		{mx::Category::LinAdobeRgbToLinRec709,			FMaterialXMaterialFunction{TInPlaceType<FString>{}, UE::MaterialFunctions::Path::MxLinearAdobeRGBToRec709}},
+		{mx::Category::LinDisplayP3ToLinRec709,			FMaterialXMaterialFunction{TInPlaceType<FString>{}, UE::MaterialFunctions::Path::MxLinearDisplayP3ToRec709}},
+		{mx::Category::SrgbDisplayP3ToLinRec709,		FMaterialXMaterialFunction{TInPlaceType<FString>{}, UE::MaterialFunctions::Path::MxSrgbDisplayP3ToRec709}},
+		{mx::Category::SrgbTextureToLinRec709,			FMaterialXMaterialFunction{TInPlaceType<FString>{}, UE::MaterialFunctions::Path::MxSrgbToRec709}},
 		// Procedural																						
-		{mx::Category::Checkerboard,					FMaterialXMaterialFunction{TInPlaceType<FString>{}, MaterialFunctionPackage(UE::MaterialFunctions::Path::MxCheckerboard)}},
-		{mx::Category::Circle,							FMaterialXMaterialFunction{TInPlaceType<FString>{}, MaterialFunctionPackage(UE::MaterialFunctions::Path::MxCircle)}},
-		{mx::Category::Line,							FMaterialXMaterialFunction{TInPlaceType<FString>{}, MaterialFunctionPackage(UE::MaterialFunctions::Path::MxLine)}},
-		{mx::Category::Ramp,							FMaterialXMaterialFunction{TInPlaceType<FString>{}, MaterialFunctionPackage(UE::MaterialFunctions::Path::MxRamp)}},
-		{mx::Category::RampGradient,					FMaterialXMaterialFunction{TInPlaceType<FString>{}, MaterialFunctionPackage(UE::MaterialFunctions::Path::MxRampGradient)}},
-		{mx::Category::RandomColor,						FMaterialXMaterialFunction{TInPlaceType<FString>{}, MaterialFunctionPackage(UE::MaterialFunctions::Path::MxRandomColor)}},
-		{mx::Category::RandomFloat,						FMaterialXMaterialFunction{TInPlaceType<FString>{}, MaterialFunctionPackage(UE::MaterialFunctions::Path::MxRandomFloat)}},
-		{mx::Category::TiledCircles,					FMaterialXMaterialFunction{TInPlaceType<FString>{}, MaterialFunctionPackage(UE::MaterialFunctions::Path::MxTiledCircles)}},
-		{mx::Category::UnifiedNoise3D,					FMaterialXMaterialFunction{TInPlaceType<FString>{}, MaterialFunctionPackage(UE::MaterialFunctions::Path::MxUnifiedNoise3D)}},
+		{mx::Category::Checkerboard,					FMaterialXMaterialFunction{TInPlaceType<FString>{}, UE::MaterialFunctions::Path::MxCheckerboard}},
+		{mx::Category::Circle,							FMaterialXMaterialFunction{TInPlaceType<FString>{}, UE::MaterialFunctions::Path::MxCircle}},
+		{mx::Category::Line,							FMaterialXMaterialFunction{TInPlaceType<FString>{}, UE::MaterialFunctions::Path::MxLine}},
+		{mx::Category::Ramp,							FMaterialXMaterialFunction{TInPlaceType<FString>{}, UE::MaterialFunctions::Path::MxRamp}},
+		{mx::Category::RampGradient,					FMaterialXMaterialFunction{TInPlaceType<FString>{}, UE::MaterialFunctions::Path::MxRampGradient}},
+		{mx::Category::RandomColor,						FMaterialXMaterialFunction{TInPlaceType<FString>{}, UE::MaterialFunctions::Path::MxRandomColor}},
+		{mx::Category::RandomFloat,						FMaterialXMaterialFunction{TInPlaceType<FString>{}, UE::MaterialFunctions::Path::MxRandomFloat}},
+		{mx::Category::TiledCircles,					FMaterialXMaterialFunction{TInPlaceType<FString>{}, UE::MaterialFunctions::Path::MxTiledCircles}},
+		{mx::Category::UnifiedNoise3D,					FMaterialXMaterialFunction{TInPlaceType<FString>{}, UE::MaterialFunctions::Path::MxUnifiedNoise3D}},
 		// Adjustment																						
-		{mx::Category::ColorCorrect,					FMaterialXMaterialFunction{TInPlaceType<FString>{}, MaterialFunctionPackage(UE::MaterialFunctions::Path::MxColorCorrect)}},
-		{mx::Category::HsvAdjust,						FMaterialXMaterialFunction{TInPlaceType<FString>{}, MaterialFunctionPackage(UE::MaterialFunctions::Path::MxHsvAdjust)}},
+		{mx::Category::ColorCorrect,					FMaterialXMaterialFunction{TInPlaceType<FString>{}, UE::MaterialFunctions::Path::MxColorCorrect}},
+		{mx::Category::HsvAdjust,						FMaterialXMaterialFunction{TInPlaceType<FString>{}, UE::MaterialFunctions::Path::MxHsvAdjust}},
 		// NPR
-		{mx::Category::GoochShade,						FMaterialXMaterialFunction{TInPlaceType<FString>{}, MaterialFunctionPackage(UE::MaterialFunctions::Path::MxGoochShade)}},
+		{mx::Category::GoochShade,						FMaterialXMaterialFunction{TInPlaceType<FString>{}, UE::MaterialFunctions::Path::MxGoochShade}},
 		// Channel
-		{mx::Category::Separate2,						FMaterialXMaterialFunction{TInPlaceType<FString>{}, MaterialFunctionPackage(UE::MaterialFunctions::Path::BreakOutFloat2Components)}},
-		{mx::Category::Separate3,						FMaterialXMaterialFunction{TInPlaceType<FString>{}, MaterialFunctionPackage(UE::MaterialFunctions::Path::BreakOutFloat3Components)}},
-		{mx::Category::Separate4,						FMaterialXMaterialFunction{TInPlaceType<FString>{}, MaterialFunctionPackage(UE::MaterialFunctions::Path::BreakOutFloat4Components)}},
+		{mx::Category::Separate2,						FMaterialXMaterialFunction{TInPlaceType<FString>{}, UE::MaterialFunctions::Path::BreakOutFloat2Components}},
+		{mx::Category::Separate3,						FMaterialXMaterialFunction{TInPlaceType<FString>{}, UE::MaterialFunctions::Path::BreakOutFloat3Components}},
+		{mx::Category::Separate4,						FMaterialXMaterialFunction{TInPlaceType<FString>{}, UE::MaterialFunctions::Path::BreakOutFloat4Components}},
 	}
 	, CategoriesToSkip {
 		mx::Category::ACEScgToLinRec709,
@@ -352,13 +352,6 @@ FMaterialXManager::FMaterialXManager()
 	, bIsSubstrateEnabled{ IInterchangeImportModule::IsAvailable() ? IInterchangeImportModule::Get().IsSubstrateEnabled() : false }
 	, bIsSubstrateAdaptiveGBufferEnabled{ IInterchangeImportModule::IsAvailable() ? IInterchangeImportModule::Get().IsSubstrateAdaptiveGBufferEnabled() : false }
 {
-	// Load in the Game thread
-	MaterialFunctionPackage(UE::MaterialFunctions::Path::MxAnd);
-	MaterialFunctionPackage(UE::MaterialFunctions::Path::MxOr);
-	MaterialFunctionPackage(UE::MaterialFunctions::Path::MxNot);
-	MaterialFunctionPackage(UE::MaterialFunctions::Path::MxXor);
-	MaterialFunctionPackage(UE::MaterialFunctions::Path::DitherMask);
-
 	if (bIsSubstrateEnabled)
 	{
 		// Vertical Layering
@@ -757,37 +750,7 @@ namespace UE::Interchange::MaterialX
 {	
 	bool AreMaterialFunctionPackagesLoaded()
 	{
-#if WITH_EDITOR
-		auto ArePackagesLoaded = [](const TArray<FString>& TextPaths) -> bool
-		{
-			bool bAllLoaded = true;
-			for(const FString& TextPath : TextPaths)
-			{
-				const FString FunctionPath{ FPackageName::ExportTextPathToObjectPath(TextPath) };
-				if(FPackageName::DoesPackageExist(FunctionPath))
-				{
-					if(!FSoftObjectPath(FunctionPath).TryLoad())
-					{
-						UE_LOGF(LogInterchangeImport, Warning, "Couldn't load %ls", *FunctionPath);
-						bAllLoaded = false;
-					}
-				}
-				else
-				{
-					UE_LOGF(LogInterchangeImport, Warning, "Couldn't find %ls", *FunctionPath);
-					bAllLoaded = false;
-				}
-			}
-
-			return bAllLoaded;
-		};
-
-		static const bool bPackagesLoaded =	ArePackagesLoaded(FMaterialXManager::GetInstance().MaterialFunctionsToLoad.Array());
-
-		return bPackagesLoaded;
-#else
-		return false;
-#endif
+		return true;
 	}
 }
 

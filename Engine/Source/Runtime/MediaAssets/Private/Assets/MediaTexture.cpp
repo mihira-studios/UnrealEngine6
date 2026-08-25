@@ -374,6 +374,7 @@ void UMediaTexture::TickResource(FTimespan Timecode)
 	// media player bookkeeping
 	UpdatePlayerAndQueue();
 	
+#if WITH_EDITOR
 	// Detect texture dimension changes
 	if (LastDimensions != Dimensions)
 	{
@@ -384,6 +385,7 @@ void UMediaTexture::TickResource(FTimespan Timecode)
 		}
 		LastDimensions = Dimensions;
 	}
+#endif
 
 	if (!CurrentPlayer.IsValid())
 	{

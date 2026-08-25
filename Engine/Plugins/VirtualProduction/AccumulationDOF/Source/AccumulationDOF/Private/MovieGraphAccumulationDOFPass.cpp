@@ -425,9 +425,13 @@ void FMovieGraphAccumulationDOFPass::ApplyMovieGraphOverridesToSceneView(
 
 	FSceneView* View = const_cast<FSceneView*>(InOutFamily->Views[0]);
 
-	// Override AA method: use TAA only when bUseJitterAA is false and view state is available
 	const bool bUseJitterAA = CachedDOFComponent.IsValid() ? CachedDOFComponent->bUseJitterAA : true;
-	const bool bCanUseTAA = !bUseJitterAA && View->State != nullptr;
+	const bool bWantsMotionBlur = CachedDOFComponent.IsValid() && CachedDOFComponent->bEnableMotionBlur;
+	const bool bMotionBlurInjection = bInInjectionPass && bWantsMotionBlur && !FMath::IsNearlyZero(CachedMotionBlurFraction);
+
+	// The temporal-upscaler injection path requires a temporal AA method to run, so use TAA when
+	// bUseJitterAA is false or this is the motion-blur injection pass.
+	const bool bCanUseTAA = (!bUseJitterAA || bMotionBlurInjection) && View->State != nullptr;
 	View->AntiAliasingMethod = bCanUseTAA ? AAM_TemporalAA : AAM_None;
 
 	// Disable motion blur for capture passes — only the injection pass should have motion blur

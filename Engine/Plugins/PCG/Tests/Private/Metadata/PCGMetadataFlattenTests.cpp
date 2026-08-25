@@ -488,3 +488,32 @@ TEST_CASE_METHOD(PCGTests::FPCGBaseTestWithBasicContext, "PCG::Metadata::Flatten
 		REQUIRE_EQUAL(Attribute2->GetValueFromItemKey<FString>(ChildMetadataEntryRange[i]), StringValues[i]);
 	}
 }
+
+/**
+ * Flattening point data that has metadata entries for all the points but some of the entries that point to the default value
+ * should only allocate the number of values of all the non-default values.
+ */
+TEST_CASE_METHOD(PCGTests::FPCGBaseTestWithBasicContext, "PCG::Metadata::FlattenPartiallySetAttributes", "[PCG][Metadata][Flatten]")
+{
+	constexpr int32 NumPoints = 10;
+	UPCGPointArrayData* PointData = CreateData<UPCGPointArrayData>();
+	PointData->AllocateProperties(EPCGPointNativeProperties::MetadataEntry);
+	PointData->SetNumPoints(NumPoints);
+	
+	FPCGMetadataAttribute<FName>* NameAttribute = PointData->Metadata->CreateAttribute<FName>(TEXT("Attr"), NAME_None, false, false);
+
+	TPCGValueRange<int64> MetadataEntryRange = PointData->GetMetadataEntryValueRange();
+	for (int32 i = 0; i < NumPoints; ++i)
+	{
+		PointData->Metadata->InitializeOnSet(MetadataEntryRange[i]);
+		// Set half the values
+		if (i % 2 == 0)
+		{
+			NameAttribute->SetValue(MetadataEntryRange[i], FName("Hi"));
+		}
+	}
+
+	PointData->Flatten();
+
+	REQUIRE_EQUAL(NameAttribute->GetValueKeyOffsetForChild(), NumPoints/2);
+}

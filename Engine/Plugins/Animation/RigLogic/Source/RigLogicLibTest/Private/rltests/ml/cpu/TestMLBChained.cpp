@@ -44,11 +44,7 @@ protected:
 TEST_P(MLBChainedInferenceTest, InferencePerLOD) {
     using namespace rltests::ml::chained;
 
-    auto inputInstanceFactory = ControlsFactory::getInstanceFactory(0,
-                                                                    rawControlCount,
-                                                                    0,
-                                                                    mlControlCount,
-                                                                    0);
+    auto inputInstanceFactory = ControlsFactory::getInstanceFactory(0, rawControlCount, 0, mlControlCount, 0);
     rl4::Vector<rl4::ControlInitializer> initialValues;
     auto inputInstance = inputInstanceFactory(initialValues, &this->memRes);
     auto inputBuffer = inputInstance->getInputBuffer();

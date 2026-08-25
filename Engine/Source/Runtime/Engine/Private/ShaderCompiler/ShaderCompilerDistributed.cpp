@@ -237,7 +237,16 @@ void FShaderCompileDistributedThreadRunnable_Interface::DispatchShaderCompileJob
 	TaskCommandData.OutputFileName = OutputFilePath;
 	TStringBuilder<64> SubprocessCommandLine;
 	FCommandLine::BuildSubprocessCommandLine(ECommandLineArgumentFlags::ProgramContext, false /*bOnlyInherited*/, SubprocessCommandLine);
-	TaskCommandData.ExtraCommandArgs = FString::Printf(TEXT("%s%s"), *SubprocessCommandLine, GIsBuildMachine ? TEXT(" -buildmachine") : TEXT(""));
+
+	// Build the full ShaderCompileWorker command line here.
+	TaskCommandData.ExtraCommandArgs = FString::Printf(
+		TEXT("\"%s/\" %d 0 \"%s\" \"%s\" %s%s"),
+		*WorkingDirectory,
+		Manager->ProcessId,
+		*FPaths::GetCleanFilename(InputFilePath),
+		*FPaths::GetCleanFilename(OutputFilePath),
+		*SubprocessCommandLine,
+		GIsBuildMachine ? TEXT(" -buildmachine") : TEXT(""));
 
 	{
 		TUniquePtr<FArchive> InputFileAr;

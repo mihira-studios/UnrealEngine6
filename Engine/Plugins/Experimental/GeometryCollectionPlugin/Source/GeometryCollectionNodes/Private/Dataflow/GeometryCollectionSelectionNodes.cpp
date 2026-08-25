@@ -2707,6 +2707,7 @@ void FCollectionSelectionByAttributeDataflowNode::Evaluate(UE::Dataflow::FContex
 
 FCollectionSelectionByPrimitiveDataflowNode::FCollectionSelectionByPrimitiveDataflowNode(const UE::Dataflow::FNodeParameters& InParam, FGuid InGuid)
 	: FDataflowNode(InParam, InGuid)
+	, Transform(FTransform::Identity)
 {
 	RegisterInputConnection(&Collection);
 	RegisterInputConnection(&Primitive);
@@ -2736,33 +2737,38 @@ void FCollectionSelectionByPrimitiveDataflowNode::Evaluate(UE::Dataflow::FContex
 				{
 					GeometryCollection::Facades::FCollectionTransformSelectionFacade TransformSelectionFacade(InCollection);
 
-					const FDataflowPrimitiveTypesStorage& InPrimitive = GetValue(Context, &Primitive);
+					const FDataflowPrimitiveTypesStorage InPrimitive = GetValue(Context, &Primitive);
 
 					TBitArray<> VertexSelection; 
 					VertexSelection.Init(false, InCollection.NumElements(FGeometryCollection::VerticesGroup));
-					
-					if (const FBox* InBox = InPrimitive.TryGet<FBox>())
+					if (IsConnected(&Primitive))
 					{
-						TransformSelectionFacade.SelectVerticesInTransformedBox(*InBox, InTransform, VertexSelection);
+						if (const FBox* InBox = InPrimitive.TryGet<FBox>())
+						{
+							TransformSelectionFacade.SelectVerticesInTransformedBox(*InBox, InTransform, VertexSelection);
+						}
+						else if (const FSphere* InSphere = InPrimitive.TryGet<FSphere>())
+						{
+							FSphere TransformedSphere = InSphere->TransformBy(InTransform);
+							TransformSelectionFacade.SelectVerticesInSphere(TransformedSphere, VertexSelection);
+						}
+						else if (const FDataflowPlane* InPlane = InPrimitive.TryGet<FDataflowPlane>())
+						{
+							FDataflowPlane TransformedPlane = InPlane->GetTransformed(InTransform);
+							TransformSelectionFacade.SelectVerticesOnPlaneSide(TransformedPlane.AsPlane(), bPositiveSide, VertexSelection);
+						}
 					}
-					else if (const FSphere* InSphere = InPrimitive.TryGet<FSphere>())
-					{
-						FSphere TransformedSphere = InSphere->TransformBy(InTransform);
-						TransformSelectionFacade.SelectVerticesInSphere(TransformedSphere, VertexSelection);
-					}
-					else if (const FDataflowPlane* InPlane = InPrimitive.TryGet<FDataflowPlane>())
-					{
-						FDataflowPlane TransformedPlane = InPlane->GetTransformed(InTransform);
-						TransformSelectionFacade.SelectVerticesOnPlaneSide(TransformedPlane.AsPlane(), bPositiveSide, VertexSelection);
-					}
-
 					FDataflowSelection OutSelection(OutGroupName);
 					OutSelection.Initialize(InCollection.NumElements(OutGroupName), false);
 
-					TArray<int32> IntArray; IntArray.SetNumUninitialized(VertexSelection.Num());
+					TArray<int32> IntArray;
+					IntArray.Reserve(VertexSelection.Num());
 					for (int32 Idx = 0; Idx < VertexSelection.Num(); ++Idx)
 					{
-						IntArray[Idx] = VertexSelection[Idx] ? 1 : 0;
+						if (VertexSelection[Idx])
+						{
+							IntArray.Add(Idx);
+						}
 					}
 
 					if (OutGroupName == FDataflowVertexSelection::VerticesGroupName)
@@ -2823,22 +2829,24 @@ void FCollectionSelectionByPrimitiveDataflowNode::DebugDraw(UE::Dataflow::FConte
 {
 	if ((DebugDrawParameters.bNodeIsSelected || DebugDrawParameters.bNodeIsPinned))
 	{
-		const FTransform& InTransform = GetValue(Context, &Transform);
-
-		const FDataflowPrimitiveTypesStorage& InPrimitive = GetValue(Context, &Primitive);
-		if (const FBox* InBox = InPrimitive.TryGet<FBox>())
+		if (IsConnected(&Primitive))
 		{
-			UE::Dataflow::SelectionNodes::Private::DebugDrawBox(*InBox, InTransform, DataflowRenderingInterface);
-		}
-		else if (const FSphere* InSphere = InPrimitive.TryGet<FSphere>())
-		{
-			FSphere TransformedSphere = InSphere->TransformBy(InTransform);
-			UE::Dataflow::SelectionNodes::Private::DebugDrawSphere(TransformedSphere, DataflowRenderingInterface);
-		}
-		else if (const FDataflowPlane* InPlane = InPrimitive.TryGet<FDataflowPlane>())
-		{
-			FDataflowPlane TransformedPlane = InPlane->GetTransformed(InTransform);
-			UE::Dataflow::SelectionNodes::Private::DebugDrawPlane(TransformedPlane.AsTransform(), PlaneSize, VertexPerEdge, DataflowRenderingInterface);
+			const FTransform& InTransform = GetValue(Context, &Transform);
+			const FDataflowPrimitiveTypesStorage InPrimitive = GetValue(Context, &Primitive);
+			if (const FBox* InBox = InPrimitive.TryGet<FBox>())
+			{
+				UE::Dataflow::SelectionNodes::Private::DebugDrawBox(*InBox, InTransform, DataflowRenderingInterface);
+			}
+			else if (const FSphere* InSphere = InPrimitive.TryGet<FSphere>())
+			{
+				FSphere TransformedSphere = InSphere->TransformBy(InTransform);
+				UE::Dataflow::SelectionNodes::Private::DebugDrawSphere(TransformedSphere, DataflowRenderingInterface);
+			}
+			else if (const FDataflowPlane* InPlane = InPrimitive.TryGet<FDataflowPlane>())
+			{
+				FDataflowPlane TransformedPlane = InPlane->GetTransformed(InTransform);
+				UE::Dataflow::SelectionNodes::Private::DebugDrawPlane(TransformedPlane.AsTransform(), PlaneSize, VertexPerEdge, DataflowRenderingInterface);
+			}
 		}
 	}
 }

@@ -3199,7 +3199,7 @@ void UGroomComponent::InitResources(bool bIsBindingReloading)
 			#if RHI_RAYTRACING
 			HairGroupInstance->Strands.ViewRayTracingMask = EHairViewRayTracingMask::None;
 			HairGroupInstance->Strands.RenRaytracingResourceShared = GroomAsset->GetStrandsRaytracingResourcesPtr(GroupIt);
-			if (IsHairRayTracingEnabled() && bVisibleInRayTracing)
+			if (IsHairRayTracingEnabled() && bVisibleInRayTracing && HairGroupInstance->Strands.IsValid())
 			{
 				// Visible to ray tracing if the user has opted in
 				// If the project has path tracing, resources for pathtracing will be lazyly allocated on demand

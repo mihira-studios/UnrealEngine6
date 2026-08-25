@@ -15,8 +15,10 @@ namespace uba
 	static constexpr u8 CacheServiceId = 3;
 	
 	static constexpr u32 SystemNetworkVersion = 1339;
+	static constexpr u32 SystemNetworkVersionMin = 1339;
+	static constexpr u32 SystemNetworkVersionRoute = 1340;
 	static constexpr u32 StorageNetworkVersion = 4;
-	static constexpr u32 SessionNetworkVersion = 53;
+	static constexpr u32 SessionNetworkVersion = 55;
 	static constexpr u32 CacheNetworkVersion = 5;
 	static constexpr u32 CacheBucketVersion = 3;
 
@@ -55,6 +57,7 @@ namespace uba
 		UBA_SESSION_MESSAGE(CopyFile) \
 		UBA_SESSION_MESSAGE(CreateDirectory) \
 		UBA_SESSION_MESSAGE(RemoveDirectory) \
+		UBA_SESSION_MESSAGE(MoveFile) \
 		UBA_SESSION_MESSAGE(ListDirectory) \
 		UBA_SESSION_MESSAGE(GetDirectoriesFromServer) \
 		UBA_SESSION_MESSAGE(GetNameToHashFromServer) \
@@ -68,6 +71,7 @@ namespace uba
 		UBA_SESSION_MESSAGE(Ping) \
 		UBA_SESSION_MESSAGE(Notification) \
 		UBA_SESSION_MESSAGE(GetNextProcess) \
+		UBA_SESSION_MESSAGE(FlushProcess) \
 		UBA_SESSION_MESSAGE(Custom) \
 		UBA_SESSION_MESSAGE(UpdateEnvironment) \
 		UBA_SESSION_MESSAGE(Summary) \
@@ -140,6 +144,7 @@ namespace uba
 	static constexpr u32 KeepAliveIdleSeconds = 60;
 	static constexpr u32 KeepAliveIntervalSeconds = 1;
 	static constexpr u32 KeepAliveProbeCount = 10;
+	static constexpr u32 UserTimeoutSeconds = 60;
 
 	// Response types for SessionMessageType_ProcessAvailable
 	enum SessionProcessAvailableResponse : u32

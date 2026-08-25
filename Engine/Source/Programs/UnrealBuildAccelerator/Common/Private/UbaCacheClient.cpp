@@ -99,6 +99,7 @@ namespace uba
 		Futex sendCasKeyTableNetworkLock;
 		u32 casKeyTableSizeSent = 0;
 		Atomic<u32> casKeyTableSizeMaxToSend = 0;
+		Atomic<bool> sendCorrupted = false;
 	};
 
 	////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -356,7 +357,7 @@ namespace uba
 			CasKey casKey;
 
 			StringBuffer<512> path;
-			bool isOutput = outputsReader.GetLeft();
+			bool isOutput = outputsReader.GetLeft() != 0;
 			if (isOutput)
 				outputsReader.ReadString(path);
 			else if (inputsReader.GetLeft())
@@ -571,7 +572,12 @@ namespace uba
 		if (!SendCasTable(bucket, stats, requiredCasTableSize))
 			return false;
 
-		// actual cache entry now when we know server has the needed tables
+		// Send actual cache entry now when we know server has the needed tables. A concurrent send on this
+		// bucket may have failed ambiguously (shifting the server scratch table) after our tables were confirmed,
+		// which would make our offsets resolve to the wrong place on the server.
+		if (bucket.sendCorrupted)
+			return false;
+
 		if (!SendCacheEntry(tws, bucket, stats, rootPaths, cmdKey, inputsStringToCasKey, outputsStringToCasKey, logLines, logLinesSize, info))
 			return false;
 
@@ -1324,7 +1330,11 @@ namespace uba
 
 			StackBinaryReader<16> reader;
 			if (!msg.Send(reader))
+			{
+				if (!bucket.sendCorrupted.exchange(true))
+					m_logger.Debug(TC("Disabling cache stores for bucket %u this session: path table send failed (error %u; server scratch table may be out of sync)"), bucket.id, msg.GetError());
 				return false;
+			}
 
 			bucket.pathTableSizeSent += toSend;
 		}
@@ -1356,7 +1366,11 @@ namespace uba
 
 			StackBinaryReader<16> reader;
 			if (!msg.Send(reader))
+			{
+				if (!bucket.sendCorrupted.exchange(true))
+					m_logger.Debug(TC("Disabling cache stores for bucket %u this session: cas key table send failed (error %u; server scratch table may be out of sync)"), bucket.id, msg.GetError());
 				return false;
+			}
 
 			bucket.casKeyTableSizeSent += toSend;
 		}

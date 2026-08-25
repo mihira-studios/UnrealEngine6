@@ -181,8 +181,18 @@ private:
     void HandleSlateNameChanged(FStringView InSlateName);
     void HandleTakeNumberChanged(int32 InTakeNumber);
 
-    /** Evaluate the FilenameFormat naming-tokens template and push the result to OBS as the recording filename. */
-    void SendFilenameToOBS();
+    /** Evaluate the FilenameFormat naming-tokens template and return the result. */
+    FString EvaluateFilenameFormat() const;
+
+    /**
+     * Query the original FilenameFormatting value from OBS and cache it.
+     * Called after identification. Also sent as part of the recording start
+     * sequence so the cached value is always fresh when we restore.
+     */
+    void QueryOriginalFilenameFormatting();
+
+    /** Restore the original OBS FilenameFormatting that was cached. */
+    void RestoreOriginalFilenameFormatting();
 
     // ----------------------------------------------------------------
     // Ingest helpers
@@ -253,6 +263,15 @@ private:
 
     /** Cached OBS record directory, queried via GetRecordDirectory after identification. */
     FString CachedRecordDirectory;
+
+    /**
+     * The user's original FilenameFormatting value from the OBS profile, captured at connect time.
+     * Restored after each Hub-driven recording so manual OBS recordings use the user's own format.
+     */
+    FString OriginalFilenameFormatting;
+
+    /** True once OriginalFilenameFormatting has been successfully read from OBS. */
+    bool bOriginalFilenameCached = false;
 
     /** Maps TakeId -> full file path on disk. Guarded by FullTakePathsMutex. */
     TMap<int32, FString> FullTakePaths;

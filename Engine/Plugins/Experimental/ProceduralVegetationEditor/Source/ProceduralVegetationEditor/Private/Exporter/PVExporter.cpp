@@ -150,11 +150,6 @@ bool FPVExporter::Export()
 		return false;
 	}
 
-	if (!FoliageValidation())
-	{
-		return false;
-	}
-
 	FScopedSlowTask ProgressSlowTask(ExportEntries.Num(), LOCTEXT("ExportAsset_SlowTask", "Exporting Asset(s) ..."));
 	ProgressSlowTask.MakeDialog(false);
 
@@ -345,44 +340,6 @@ bool FPVExporter::ShouldOverwriteAssets()
 
 	const EDialogReturnType UserResponse = PackagesDialogModule.ShowPackagesDialog();
 	return UserResponse == DRT_Save;
-}
-
-bool FPVExporter::FoliageValidation()
-{
-	FString NodeNames;
-	for (const TObjectPtr<UPVExportEntry>& ExportEntry : ExportEntries)
-	{
-		if (!ExportEntry->bExportFoliage)
-		{
-			if (!NodeNames.IsEmpty())
-			{
-				NodeNames += TEXT(", ");
-			}
-			NodeNames += "'" + ExportEntry->Node->GetAuthoredTitleName().ToString() + "'";
-		}
-	}
-
-	if (!NodeNames.IsEmpty())
-	{
-		const FString Message = NodeNames +
-			TEXT(" does not use input from foliage distributor node. Do you want to export with default foliage distribution?");
-		const EAppReturnType::Type Ret = FMessageDialog::Open(EAppMsgType::YesNoCancel, FText::FromString(Message));
-		if (Ret != EAppReturnType::Cancel)
-		{
-			const bool bShouldExportFoliage = Ret == EAppReturnType::Yes;
-			for (const TObjectPtr<UPVExportEntry>& ExportEntry : ExportEntries)
-			{
-				ExportEntry->bExportFoliage = !ExportEntry->bExportFoliage
-					? bShouldExportFoliage
-					: true;
-			}
-		}
-		else
-		{
-			return false;
-		}
-	}
-	return true;
 }
 
 #undef LOCTEXT_NAMESPACE

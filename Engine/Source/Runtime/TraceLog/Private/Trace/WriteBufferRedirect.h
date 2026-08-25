@@ -67,6 +67,7 @@ FWriteBuffer* TWriteBufferQueue<BufferSize>::AllocBuffer()
 	static_assert(PLATFORM_CACHE_LINE_SIZE % alignof(FWriteBuffer) == 0);
 	static_assert(UsableBufferSize % alignof(FWriteBuffer) == 0);
 	static_assert(UsableBufferSize <= UINT16_MAX);
+	static_assert(BufferSize % PLATFORM_CACHE_LINE_SIZE == 0); // _aligned_alloc requirement
 
 	uint8* AllocBase = (uint8*) Writer_MemoryAllocate(BufferSize, PLATFORM_CACHE_LINE_SIZE);
 
@@ -285,7 +286,8 @@ inline void TBoundedRedirectScope<BufferSize>::Reset()
 
 // Default size for fallback allocations. These are temporary
 // allocations so fewer larger allocations makes sense.
-constexpr uint16 OnConnectBufferSize = 65520;
+// Should be a 128 byte multiple close to max value of uint16.
+constexpr uint16 OnConnectBufferSize = 65408;
 
 /**
  * Specialized redirect buffer queue for OnConnect callback.

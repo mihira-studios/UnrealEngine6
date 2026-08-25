@@ -78,7 +78,7 @@ namespace uba
 			m_fileMapping = m_fileMappingBackend.Create(m_logger, PAGE_READWRITE|SEC_RESERVE, m_capacity, nullptr, TC("SharedMemoryAllocator"));
 		}
 		if (!m_fileMapping.IsValid())
-			return false;
+			return m_logger.Error(TC("Failed to create file mapping for SharedMemoryAllocator"));
 
 		m_memory = m_fileMappingBackend.Map(m_logger, m_fileMapping, FILE_MAP_READ|FILE_MAP_WRITE, 0, m_capacity, false);
 		UBA_ASSERTF(m_memory, TC("MapViewOfFile failed trying to map %llu bytes (%s)"), m_capacity, LastErrorToText().data);
@@ -106,6 +106,11 @@ namespace uba
 		if (m_tempFile != InvalidFileHandle && !keepFileMapping)
 			CloseFile(TC(""), m_tempFile);
 		m_tempFile = InvalidFileHandle;
+	}
+
+	void SharedMemoryAllocator::Reserve(u64 size)
+	{
+		FreeNoLock(AllocateNoLock(size));
 	}
 
 	SharedMemoryAllocator::operator SharedMemoryAllocatorHandle() const
@@ -525,7 +530,7 @@ namespace uba
 
 		if (h.slices.size() == 1)
 		{
-			UBA_ASSERT(memory >= m_memory && memory < m_memory + m_reserved);
+			// UBA_ASSERT(memory >= m_memory && memory < m_memory + m_reserved); // TSAN does not like the m_reserved 
 			ReleaseHandle(handle);
 			return;
 		}

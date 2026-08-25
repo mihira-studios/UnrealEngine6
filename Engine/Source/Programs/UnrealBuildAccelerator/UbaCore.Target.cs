@@ -10,5 +10,6 @@ public class UbaCoreTarget : TargetRules
 		LaunchModuleName = "UbaCore";
 		bShouldCompileAsDLL = true;
 		UbaAgentTarget.CommonUbaSettings(this, Target);
+		bDisableLinking = true;
 	}
 }

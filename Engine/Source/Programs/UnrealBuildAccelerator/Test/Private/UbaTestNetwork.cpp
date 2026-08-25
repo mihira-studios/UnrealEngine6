@@ -9,9 +9,11 @@
 #include "UbaNetworkBackendMemory.h"
 #include "UbaTest.h"
 
+UBA_DEFINE_TEST_GROUP(Network, 60)
+
 namespace uba
 {
-	bool TestSockets(LoggerWithWriter& logger, const StringBufferBase& testRootDir)
+	UBA_TEST(Network, Sockets)
 	{
 		static constexpr u16 port = 1346;
 		Atomic<u8> result = 0;
@@ -60,7 +62,7 @@ namespace uba
 		return true;
 	}
 
-	bool TestClientServer(LoggerWithWriter& logger, const StringBufferBase& testRootDir)
+	UBA_TEST(Network, ClientServer)
 	{
 		auto& logWriter = logger.m_writer;
 		NetworkBackendTcp networkBackend(logWriter);
@@ -98,7 +100,7 @@ namespace uba
 		return true;
 	}
 
-	bool TestClientServer2(LoggerWithWriter& logger, const StringBufferBase& testRootDir)
+	UBA_TEST(Network, ClientServer2)
 	{
 		auto& logWriter = logger.m_writer;
 		NetworkBackendTcp networkBackend(logWriter);
@@ -140,7 +142,7 @@ namespace uba
 		return true;
 	}
 
-	bool TestClientServerMem(LoggerWithWriter& logger, const StringBufferBase& testRootDir)
+	UBA_TEST(Network, ClientServerMem)
 	{
 		auto& logWriter = logger.m_writer;
 		NetworkBackendMemory networkBackend(logWriter);
@@ -176,7 +178,7 @@ namespace uba
 		return true;
 	}
 
-	bool TestClientServerCrypto(LoggerWithWriter& logger, const StringBufferBase& testRootDir)
+	UBA_TEST(Network, ClientServerCrypto)
 	{
 		auto& logWriter = logger.m_writer;
 		NetworkBackendTcp networkBackend(logWriter);

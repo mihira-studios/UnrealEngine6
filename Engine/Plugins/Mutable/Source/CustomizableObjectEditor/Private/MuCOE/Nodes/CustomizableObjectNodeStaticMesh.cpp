@@ -458,38 +458,45 @@ FText UCustomizableObjectNodeStaticMesh::GetTooltipText() const
 
 void UCustomizableObjectNodeStaticMesh::GetPinSection(const UEdGraphPin& Pin, int32& OutLODIndex, int32& OutSectionIndex) const
 {
-	for (OutLODIndex = 0; OutLODIndex < LODs.Num(); ++OutLODIndex)
+	OutLODIndex = INDEX_NONE;
+	OutSectionIndex = INDEX_NONE;
+	
+	if (UE::Mutable::Private::LoadObject(StaticMesh))
 	{
-		const FCustomizableObjectNodeStaticMeshLOD& LOD = LODs[OutLODIndex];
-
-		for (OutSectionIndex = 0; OutSectionIndex < LOD.Materials.Num(); ++OutSectionIndex)
+		for (OutLODIndex = 0; OutLODIndex < LODs.Num(); ++OutLODIndex)
 		{
-			const FCustomizableObjectNodeStaticMeshMaterial& Material = LOD.Materials[OutSectionIndex];
+			const FCustomizableObjectNodeStaticMeshLOD& LOD = LODs[OutLODIndex];
 
-			// Is a Layout pin?
-			if (Material.LayoutPinRef.Get() == &Pin)
+			for (OutSectionIndex = 0; OutSectionIndex < LOD.Materials.Num(); ++OutSectionIndex)
 			{
-				return;
-			}
+				const FCustomizableObjectNodeStaticMeshMaterial& Material = LOD.Materials[OutSectionIndex];
 
-			// Is a Mesh pin?
-			if (Material.MeshPinRef.Get() == &Pin)
-			{
-				return;
-			}
-			
-			// Is an Image pin?
-			for (int32 ImageIndex = 0; ImageIndex < Material.ImagePinsRef.Num(); ++ImageIndex)
-			{
-				if (Material.ImagePinsRef[ImageIndex].Get() == &Pin)
+				// Is a Layout pin?
+				if (Material.LayoutPinRef.Get() == &Pin)
 				{
 					return;
 				}
+
+				// Is a Mesh pin?
+				if (Material.MeshPinRef.Get() == &Pin)
+				{
+					return;
+				}
+			
+				// Is an Image pin?
+				for (int32 ImageIndex = 0; ImageIndex < Material.ImagePinsRef.Num(); ++ImageIndex)
+				{
+					if (Material.ImagePinsRef[ImageIndex].Get() == &Pin)
+					{
+						return;
+					}
+				}
 			}
 		}
+	
+		check(false); // Pin not found. Probably a new pin has been added which is not contemplated in this function. 
 	}
 	
-	check(false); // Pin not found. Probably a new pin has been added which is not contemplated in this function.
 }
 
 

@@ -162,8 +162,6 @@ namespace PVGrafter
 			};
 
 		using FBranchSegmentKey = TPair<int32, int32>;
-		const auto MakeBranchSegmentKey = [](int32 A, int32 B) ->FBranchSegmentKey { return FBranchSegmentKey(FMath::Min(A, B), FMath::Max(A, B)); };
-
 		struct FInterpolatedPointValue
 		{
 			float PointAlpha;
@@ -172,6 +170,33 @@ namespace PVGrafter
 
 		TMap<FBranchSegmentKey, TArray<FInterpolatedPointValue>> InterpolatedPoints;
 		InterpolatedPoints.Reserve(AttachmentPoints.Num());
+
+		const auto FindExistingSegmentPoint = [&InterpolatedPoints](const FBranchSegmentKey& BranchSegmentKey, float PointAlpha)->int32
+		{
+			constexpr float MinPointAlphaDist = 0.01f;
+
+			if (FMath::IsNearlyEqual(PointAlpha, 0.f, MinPointAlphaDist))
+			{
+				return BranchSegmentKey.Key;
+			}
+			
+			if (FMath::IsNearlyEqual(PointAlpha, 1.f, MinPointAlphaDist))
+			{
+				return BranchSegmentKey.Value;
+			}
+
+			TArray<FInterpolatedPointValue>* InterpolatedPointValues = InterpolatedPoints.Find(BranchSegmentKey);
+
+			const FInterpolatedPointValue* ExistingValue = InterpolatedPointValues 
+				? InterpolatedPointValues->FindByPredicate([&](const auto& X) { return FMath::IsNearlyEqual(X.PointAlpha, PointAlpha, MinPointAlphaDist); })
+				: nullptr;
+			if (ExistingValue)
+			{
+				return ExistingValue->AttachmentPointIndex;
+			}
+			
+			return INDEX_NONE;
+		};
 
 		for (const PV::DistributionHelper::FAttachmentPoint& AttachmentPoint : AttachmentPoints)
 		{
@@ -205,16 +230,13 @@ namespace PVGrafter
 			}
 			else
 			{
-				const auto BranchSegmentKey = MakeBranchSegmentKey(AttachmentPoint.PointIndexA, AttachmentPoint.PointIndexB);
-				TArray<FInterpolatedPointValue>& InterpolatedPointValues = InterpolatedPoints.FindOrAdd(BranchSegmentKey);
-
-				const FInterpolatedPointValue* ExistingValue = InterpolatedPointValues.FindByPredicate(
-					[&](const auto& X) { return FMath::IsNearlyEqual(X.PointAlpha, AttachmentPoint.PointAlpha); });
-				if (ExistingValue)
-				{
-					AttachmentPointIndex = ExistingValue->AttachmentPointIndex;
-				}
-				else
+				// PointIndexA/B are always ordered root->tip by the distribution helpers, so PointAlpha
+				// shares one reference frame per segment. The key is intentionally NOT orientation-normalized:
+				// merging (A,B) with (B,A) would compare alphas measured in opposite directions.
+				const auto BranchSegmentKey = FBranchSegmentKey(AttachmentPoint.PointIndexA, AttachmentPoint.PointIndexB);
+				AttachmentPointIndex = FindExistingSegmentPoint(BranchSegmentKey, AttachmentPoint.PointAlpha);
+				
+				if (AttachmentPointIndex == INDEX_NONE)
 				{
 					AttachmentPointIndex = PV::Utilities::AddInterpolatedPointToCollection(
 						OutCollection,
@@ -226,7 +248,7 @@ namespace PVGrafter
 
 					CurrentBudNumber++;
 
-					InterpolatedPointValues.Add({ AttachmentPoint.PointAlpha, AttachmentPointIndex });
+					InterpolatedPoints.FindOrAdd(BranchSegmentKey).Add({ AttachmentPoint.PointAlpha, AttachmentPointIndex });
 
 					auto& Points = BranchPointsAttribute[AttachmentPoint.BranchIndex];
 					Points.Add(AttachmentPointIndex);

@@ -144,7 +144,8 @@ void FPCGManualEditPanelManager::UpdateManualEditPanelVisibility()
 	Graph->ForEachNodeRecursively([&bPanelShouldBeVisible](const UPCGNode* Node)
 	{
 		const UPCGSettingsInterface* Settings = Node ? Node->GetSettingsInterface() : nullptr;
-		if (Settings && (Settings->IsMarkedForManualEditing() || Settings->IsTemporaryManualEditingEnabled()))
+		// Skip disabled nodes so the panel hides when every marked node is disabled in the graph.
+		if (Settings && Settings->bEnabled && (Settings->IsMarkedForManualEditing() || Settings->IsTemporaryManualEditingEnabled()))
 		{
 			bPanelShouldBeVisible = true;
 			return false;

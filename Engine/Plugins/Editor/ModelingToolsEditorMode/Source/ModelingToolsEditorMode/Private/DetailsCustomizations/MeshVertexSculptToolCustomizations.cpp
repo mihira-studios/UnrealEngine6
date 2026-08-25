@@ -168,8 +168,12 @@ void FMeshSculptLayerPropertiesDetails::CustomizeDetails(IDetailLayoutBuilder& D
 	// verify invariant that this is always a fresh details object (if this were not the case, would need to unbind delegate handle above.)
 	ensureMsgf(!SculptUpdatesHandle.IsValid(), TEXT("Unexpected re-use of detail customization object"));
 	// ensure this stack is rebuilt when Mesh Layers are updated elsewhere in the editor
-	SculptUpdatesHandle = SculptLayersProperties->OnMeshLayersPanelRequestRebuild.AddLambda([this]() {
-		Controller->RefreshLayersStackView();
+	TWeakPtr<IMeshLayersController> WeakController = Controller;
+	SculptUpdatesHandle = SculptLayersProperties->OnMeshLayersPanelRequestRebuild.AddLambda([WeakController]() {
+		if (TSharedPtr<IMeshLayersController> PinnedController = WeakController.Pin())
+		{
+			PinnedController->RefreshLayersStackView();
+		}
 	});
 }
 
