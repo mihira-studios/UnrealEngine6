@@ -300,6 +300,28 @@ namespace TheatreSplashInternal
 		return 96;
 	}
 
+	/**
+	 * The application icon, for the taskbar and alt-tab entries.
+	 * The file fallback exists only for a target that somehow shipped without the resource compiled in.
+	 */
+	static HICON LoadAppIcon(HINSTANCE InInstance, int32 InWidth, int32 InHeight)
+	{
+		// IDICON_UEGame, from Runtime/Launch/Resources/Windows/resource.h:15. Hardcoded because that header
+		// is not on this module's include path; the value is part of the engine's resource contract.
+		constexpr int32 IconResourceId = 123;
+
+		if (HICON Icon = static_cast<HICON>(LoadImage(InInstance, MAKEINTRESOURCE(IconResourceId),
+			IMAGE_ICON, InWidth, InHeight, 0)))
+		{
+			return Icon;
+		}
+
+		const FString IconPath = FPaths::ConvertRelativePathToFull(
+			FPaths::EngineDir() / TEXT("Build/Windows/Resources/Default.ico"));
+
+		return static_cast<HICON>(LoadImage(nullptr, *IconPath, IMAGE_ICON, InWidth, InHeight, LR_LOADFROMFILE));
+	}
+
 	/** Decodes the splash art into a device-independent WIC source. Splash thread only. */
 	static bool LoadBackground()
 	{
@@ -945,6 +967,12 @@ namespace TheatreSplashInternal
 			WndClass.hInstance = Instance;
 			WndClass.hCursor = LoadCursor(nullptr, IDC_ARROW);
 			WndClass.lpszClassName = WindowClassName;
+
+			// Without these the taskbar and alt-tab show the blank default. Both sizes are set deliberately:
+			// hIcon feeds alt-tab and the taskbar, hIconSm the window's own small icon, and letting Windows
+			// downscale the large one for the small slot looks noticeably worse than loading it at size.
+			WndClass.hIcon = LoadAppIcon(Instance, GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON));
+			WndClass.hIconSm = LoadAppIcon(Instance, GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON));
 
 			if (RegisterClassEx(&WndClass) == 0 && GetLastError() != ERROR_CLASS_ALREADY_EXISTS)
 			{

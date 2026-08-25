@@ -146,3 +146,35 @@ way.
    retarget execution path) before `WriteSkelAnimCache`'s contract is frozen?
 
 > **Ratification record:** _pending._
+
+---
+
+## Amendment (ADR 32, 2026-08-24)
+
+**The proxy rig this ADR calls "Manny" is formally `UEFN_Mannequin`** — `SK_UEFN_Mannequin` /
+`SKM_UEFN_Mannequin`, from the Game Animation Sample
+(`C:\Unreal Projects\GameAnimationSample\Content\Characters\UEFN_Mannequin\Meshes\`) — per ADR 32 D1.
+
+**Record the nature of the gap accurately.** This ADR **never listed the proxy skeleton's identity as
+an open item.** Its two open items were (a) whether `IKRig`'s `.uplugin` is in `Theatre.exe`'s
+`EnablePlugins` allowlist and (b) whether `FIKRetargetProcessor::RunRetargeter` is reachable outside
+the anim-graph node — both declared moot by ADR 28's Verification section when it dropped the IK
+Retargeter entirely. The skeleton's identity was therefore an **unstated assumption**, now closed for
+the first time by ADR 32 — not a tracked gap that has been answered. Do not restate it as the latter.
+
+**"Manny" is a misleading nickname in this context.** GAS also ships an actual `SK_Mannequin` (the
+UE5_Mannequins skeleton shared by Manny and Quinn), plus `SK_UE4_Mannequin`. Neither is the choice.
+The Motion Matching data the proxy exists to drive — ~150 `PSD_*` PoseSearchDatabase assets and the
+~2.73 GB source animation library behind them — is authored against `UEFN_Mannequin`. Anyone reading
+this ADR and reaching for the asset that matches the nickname would pick the wrong skeleton.
+
+**D2 is unaffected.** The layer-placement decision does not depend on which skeleton the proxy uses:
+the scratch proxy-space pose track still never enters `master`, `lay` or `scene_clips`, and retarget
+output still lands as an ordinary take through the existing, unmodified `animlib` pipeline.
+
+**Open item (a) is doubly moot.** Beyond ADR 28 dropping the IK Retargeter, `IKRig.uplugin` is in any
+case `"EnabledByDefault": true`, so the allowlist question never had a negative answer available.
+
+**Mechanism remains superseded by ADR 28**, which is itself still `Proposed`, and which ADR 32 D9
+proposes to amend further (rest-basis alignment; capture space). See
+`32-ADR-proxy-skeleton-gas-scope-and-driving-mechanism.md`.

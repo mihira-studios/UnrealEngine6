@@ -403,3 +403,123 @@ this as a gap requiring a designed mitigation, shipping nothing here was never a
        original sketch.
 
 **Pending record:** awaiting lead sign-off on items 1-7 above; no items currently in dispute.
+
+---
+
+## Amendment (ADR 32, 2026-08-24) — PROPOSED, awaiting lead ratification
+
+**This entire section is a proposal, not a decision.** Nothing below is settled and no implementation
+should proceed against it. **The body of this ADR above is unchanged pending sign-off** — D1, D2 and
+D3 are not edited here; this section only records what ADR 32 D9 proposes to change and why. This ADR
+is itself still `Proposed`, so a proposal against a proposal: both need the same signature.
+
+Source: `32-ADR-proxy-skeleton-gas-scope-and-driving-mechanism.md`, D1 and D9.
+
+### (a) `proxy_rig` is formally `uefn_mannequin`
+
+Per ADR 32 D1 the proxy is `SK_UEFN_Mannequin` / `SKM_UEFN_Mannequin` from the Game Animation Sample.
+The bone-map schema's `proxy_rig` field takes the required value **`uefn_mannequin`**, replacing this
+ADR's example value `"manny"`. Combined with `schema_version` and the existing load-time hard-reject,
+a future proxy change becomes a detected, version-gated migration rather than a silent
+reinterpretation of joint names that happen to collide.
+
+The consequential fact, which D1 did not have available when D1 was written: **the proxy is an
+externally authored Epic skeleton whose rig convention Theatre does not control and cannot change.**
+Its Motion Matching data (~150 `PSD_*` databases over a ~2.73 GB animation library) is bound to it.
+Theatre's own convention is the Maya rig — forward +Y, right −X, up +Z, hard-coded at
+`theatre_py/python/querylib/get_prim_basis_vectors.py:76-79` — and the ratifying note for that
+convention says a +X-forward UE game rig must be fixed **in the asset**, which is exactly what is
+impossible here.
+
+### (b) PROPOSED amendment to D1 — delta-from-rest transfer
+
+**The problem.** D1 specifies a bare per-frame local-rotation copy with **no rest-basis alignment
+term**. That is correct only if proxy and production joint local frames agree. D1 could reasonably
+assume that while "Manny" was an unnamed, notionally in-house rig; it cannot assume it against an
+external skeleton Theatre does not own.
+
+**D2 and D3 do not mitigate this, and the reason matters.** D2 rescales the root/pelvis joint's
+per-frame world-space translation *delta* only. D3 applies a *translation-only* nudge to the contact
+joint's declared `char_parent_joint` and explicitly leaves the contact joint's own local orientation
+untouched. **Neither stage touches joint orientation anywhere.** A local-frame basis mismatch is a
+constant rotational offset on every joint on every frame, so it passes through D2 and D3 entirely
+uncorrected. D1's missing term is not partially covered downstream — it is wholly uncovered. ADR 29
+D3 step 4 already half-concedes the issue ("joint local rotation axis convention … differs by
+rig/DCC export") while D1 has no matching term.
+
+**Proposed fix:**
+
+```
+local_char[j][t] = rest_char[j] * (rest_proxy[j]^-1 * local_proxy[j][t])
+```
+
+Transfer the proxy joint's *deviation from its own rest pose* into the production joint's rest frame,
+rather than copying an absolute local rotation across two unrelated bases. No new data source is
+needed: D1 already requires reading the production skeleton's `restTransforms`/`bindTransforms` for
+its unmapped-joint rule.
+
+**The multiplication convention must be pinned in the ratified text, not left to the implementer.**
+As written the formula is convention-ambiguous: USD's `Gf` types are row-vector / pre-multiplying, so
+in USD order the deviation term reads `local_proxy * rest_proxy^-1` and the composition reads
+`(…) * rest_char`, while UE's `FQuat`/`FTransform` composition reads the other way round. **Both
+readings compile, both produce plausible-looking animation, and only one is right.** This is the
+silently-wrong-output shape; the ratifying decision states the convention and the order explicitly.
+
+**Honest limitation, stated unprompted.** This is exact only when both rest poses represent the same
+*semantic* pose. An A-pose proxy against a T-pose production character has that difference absorbed
+as deviation-from-own-rest, which is usually but not always the intent. It is a large improvement
+over an unaligned copy; it is **not** a general retarget solution and does not recover what an IK
+retargeter would have given.
+
+**Recommendation:** the bone-map JSON records each skeleton's rest-pose type (e.g.
+`rest_pose: "a_pose" | "t_pose"` on both `proxy_rig` and the character) so a mismatch is at least
+*detectable* and a future version-gated correction becomes possible. Additive to the schema.
+
+**Mitigating fact, stated fairly:** the proxy never becomes a USD prim, so `get_prim_basis_vectors`
+is never called on it. The conflict is confined to the UE-side proxy → production rotation transfer;
+it does not reach the USD basis tool or Theatre's Maya-convention ruling for USD prims.
+
+### (c) SEPARATE gap — local-versus-world capture contradiction
+
+**This is not the same bug as (b) and must not be folded into it.** D1 specifies copying **local**
+joint rotations and narrows `WriteSkelAnimCache` to capture proxy-space per-frame **local** joint
+transforms. Shipped code captures **world** transforms: `TheatreWaypointTake.cpp:257` calls
+`GetBoneTransform(BoneName)`, and `SkinnedMeshComponent.h:1516` defaults that overload to
+`RTS_World`. Nobody has reconciled the two.
+
+Writing a world-space rotation into a `UsdSkelAnimation`'s `rotations` array — which is
+parallel-indexed **local** joint data — stores a fully-composed pose as if it were local. The result
+is plausible-looking, grossly wrong animation with **no error raised anywhere in the chain.**
+
+Fix: capture with `RTS_ParentBoneSpace` (`SceneComponent.h:51`) for the transfer input, **or** convert
+explicitly at the boundary. **Pick one and pin it in the ratified text** — both readings compile and
+only one is right, so this cannot be left to the implementer.
+
+### (d) Incidental simplification to D3
+
+Because the shipped capture is already world-space (`TheatreWaypointTake.cpp:257`,
+`SkinnedMeshComponent.h:1516`), **D3 step 1's "record contact-joint world locations" needs no new
+position field** — only the per-frame plant flag. D3 gets slightly cheaper. This holds regardless of
+how (c) is decided for the *transfer* input, provided the contact capture and the transfer capture
+are allowed to use different spaces; if the ratified answer to (c) is a single global capture space,
+this simplification is withdrawn and D3 needs the world position recorded explicitly.
+
+### Ratification checklist for this amendment only
+
+1. [ ] **(a)** `proxy_rig` becomes a required `uefn_mannequin`, replacing the example `"manny"`;
+       the proxy is accepted as an externally authored skeleton Theatre cannot modify.
+2. [ ] **(b)** Adopt delta-from-rest transfer as an amendment to D1 — yes or no.
+3. [ ] **(b′)** If yes: **which multiplication convention and order** the ratified text pins
+       (USD row-vector `local_proxy * rest_proxy^-1 * rest_char`, or the UE-order equivalent).
+       Silently-wrong-output fork; must be answered explicitly, not inherited from the formula's
+       written order.
+4. [ ] **(b″)** Whether `rest_pose` (`a_pose`/`t_pose`) is added to the bone-map schema, and
+       acknowledgement that the A-pose-versus-T-pose limitation is **unmeasured** for
+       `UEFN_Mannequin` and for every production character (ADR 32 open item 4).
+5. [ ] **(c)** Which fix for the local-versus-world capture contradiction: `RTS_ParentBoneSpace` at
+       capture, or an explicit boundary conversion. Also a silently-wrong-output fork.
+6. [ ] **(d)** Whether D3 step 1 drops the world-position field, contingent on the answer to (c).
+7. [ ] Acknowledges that **the body of this ADR is unamended pending the above**, and that ADR 32's
+       D9 makes no claim of compile or runtime verification — the user owns builds.
+
+> **Ratification record:** _pending._
