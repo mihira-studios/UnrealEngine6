@@ -3,6 +3,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Containers/Ticker.h"
 #include "Framework/Docking/TabManager.h"
 #include "Modules/ModuleManager.h"
 #include "TimerManager.h"
@@ -174,6 +175,78 @@ private:
 	 * open. Driven by the toolbar Settings dropdown, so it is available in both modes.
 	 */
 	void ToggleLayerStackWindow();
+
+	/**
+	 * Turn the ENGINE's package autosave off (UEditorLoadingSavingSettings::bAutoSaveEnable), so it
+	 * cannot compete with Theatre's own autosave below. Shell only - see the definition.
+	 */
+	void DisableEnginePackageAutoSave();
+
+	/**
+	 * Theatre's autosave scheduler: tracks the interval, opens the warning countdown, and at zero
+	 * invokes the SAME save the toolbar button does (UTheatreStatics::SaveStage, which resolves the
+	 * layer to write on the Python side). Ticker callback, always returns true (it lives for the
+	 * session); no-ops when there is no stage.
+	 */
+	bool TickAutoSave(float DeltaTime);
+
+	/** Run the pending autosave right now and show the confirmation. Shared by the tick and "Save Now". */
+	void PerformAutoSave();
+
+	/** The stage actor an autosave would write, or null. Cached, because the tick runs continuously. */
+	class AUsdStageActor* ResolveStageActorForAutoSave();
+
+	/**
+	 * Whether it is a good moment to save. SaveStage dispatches Python on the game thread, so it must
+	 * not land mid-drag or over an open menu - those block regardless. bRequireIdle adds the quiet-period
+	 * test on top, which is wanted when OPENING a countdown and not when finishing one (mouse movement
+	 * counts as interaction, so requiring it at the end would stall the save while the user reached for
+	 * the card's own buttons).
+	 */
+	bool IsSafeToAutoSave(bool bRequireIdle) const;
+
+	/** Mount the autosave countdown card as a viewport overlay (shell only). Session-lived. */
+	void MountAutoSaveToastOverlay();
+
+	/**
+	 * True while the layer an autosave would write has unsaved edits. Refreshed by TickAutoSave and
+	 * read by the toolbar's Save button, which shows a dot while it is set - so the badge costs no USD
+	 * work of its own, and the badge and the scheduler can never disagree about what "dirty" means.
+	 */
+	bool bStageDirty = false;
+
+	/**
+	 * FPlatformTime::Seconds() stamp the autosave interval is measured from - reset on every save, and
+	 * whenever one comes due but is skipped. 0 until the first tick stamps it.
+	 *
+	 * A wall-clock stamp rather than an accumulator fed by the ticker's DeltaTime: FTSTicker hands the
+	 * delegate the ENGINE FRAME delta, not the element's own delay (Ticker.cpp: Element->Fire(DeltaTime)),
+	 * so accumulating that would advance ~16ms per 5s tick and the interval would never be reached.
+	 */
+	double LastAutoSaveTime = 0.0;
+
+	/**
+	 * FPlatformTime::Seconds() the running countdown ends at, or 0 when none is running - which is also
+	 * what the toast's visibility is driven from. Non-zero means a save is committed to happen: the
+	 * only ways out are the card's Skip button and disabling autosave.
+	 */
+	double AutoSaveCountdownEndTime = 0.0;
+
+	/** FPlatformTime::Seconds() the "Stage saved" confirmation stops being shown, or 0 when not shown. */
+	double AutoSaveToastExpiryTime = 0.0;
+
+	/** Stage actor cache for the tick - re-resolved whenever it goes stale (stage closed/reopened). */
+	TWeakObjectPtr<class AUsdStageActor> CachedAutoSaveStageActor;
+
+	/**
+	 * Held so ShutdownModule can remove it. TickAutoSave never retires itself (unlike the two mount
+	 * tickers, which return false once done), so leaving it registered would call into a raw `this`
+	 * after the module is gone.
+	 */
+	FTSTicker::FDelegateHandle AutoSaveTickerHandle;
+
+	/** Autosave countdown card, mounted over the viewport for the session; hidden when idle. */
+	TSharedPtr<SWidget> AutoSaveToastOverlayWidget;
 
 	/**
 	 * Plugin-side chip factory (builds chip buttons from the studio STheatreIconButton), registered

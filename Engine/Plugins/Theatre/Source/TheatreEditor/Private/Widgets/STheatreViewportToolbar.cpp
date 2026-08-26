@@ -1,4 +1,4 @@
-// Copyright Mihira Visual Labs Pvt Ltd.
+﻿// Copyright Mihira Visual Labs Pvt Ltd.
 
 #include "Widgets/STheatreViewportToolbar.h"
 
@@ -58,6 +58,10 @@ namespace ViewportToolbarStyles
 	/** Breathing room between rows, so each hover highlight reads as its own pill. */
 	constexpr float MenuRowGap = 1.5f;
 
+	/** Diameter of the unsaved-changes dot on the Save button, and its inset from the button's corner. */
+	constexpr float DirtyDotSize = 7.f;
+	constexpr float DirtyDotInset = 3.f;
+
 	/** How far in front of the view a new light lands, in cm. */
 	constexpr double LightSpawnDistanceAhead = 500.0;
 
@@ -89,6 +93,7 @@ void STheatreViewportToolbar::Construct(const FArguments& InArgs)
 {
 	OnToggleLayers = InArgs._OnToggleLayers;
 	OnToggleLog = InArgs._OnToggleLog;
+	IsStageDirty = InArgs._IsStageDirty;
 
 	// Once, before any dropdown is built: SButton holds its style by raw pointer, so every row in
 	// both menus points at this one member.
@@ -104,9 +109,7 @@ void STheatreViewportToolbar::Construct(const FArguments& InArgs)
 	};
 
 	// --- File -------------------------------------------------------------------------------
-	Add(MakeButton(
-			TEXT("Theatre.Icons.Save"),
-			LOCTEXT("SaveTooltip", "Save the USD stage"),
+	Add(MakeSaveButton(
 			FSimpleDelegate::CreateLambda([]()
 			{
 				if (AUsdStageActor* StageActor = ViewportToolbarStyles::FindStageActor())
@@ -280,6 +283,54 @@ TSharedRef<SWidget> STheatreViewportToolbar::MakeButton(
 	// silently dropped - leaving an icon-only button with no affordance at all.
 	Button->SetToolTipText(Tooltip);
 	return Button;
+}
+
+TSharedRef<SWidget> STheatreViewportToolbar::MakeSaveButton(FSimpleDelegate OnClicked)
+{
+	TAttribute<bool> DirtyAttr = IsStageDirty;
+
+	// Accent, matching the countdown card's icon: both are saying the same thing about the same layer.
+	DirtyDotBrush = ViewportToolbarStyles::MakeRounded(
+		FTheatreAppStyle::Get().GetColor("Theatre.Colours.Accent"),
+		ViewportToolbarStyles::DirtyDotSize * 0.5f);
+
+	TSharedRef<SWidget> Button = MakeButton(TEXT("Theatre.Icons.Save"), FText::GetEmpty(), OnClicked);
+
+	// The tooltip has to be an ATTRIBUTE, so it can follow the dot - hence set here rather than being
+	// passed to MakeButton, which takes a fixed FText.
+	Button->SetToolTipText(TAttribute<FText>::CreateLambda([DirtyAttr]()
+	{
+		return DirtyAttr.Get(false)
+			? LOCTEXT("SaveTooltipDirty", "Save the USD stage (unsaved changes)")
+			: LOCTEXT("SaveTooltip", "Save the USD stage");
+	}));
+
+	// Overlaid rather than placed beside the icon: a badge must not change the button's footprint, or
+	// the whole toolbar would shift sideways every time the stage went dirty.
+	return SNew(SOverlay)
+		+ SOverlay::Slot()
+		[
+			Button
+		]
+		+ SOverlay::Slot()
+		.HAlign(HAlign_Right)
+		.VAlign(VAlign_Top)
+		.Padding(FMargin(0.f, ViewportToolbarStyles::DirtyDotInset, ViewportToolbarStyles::DirtyDotInset, 0.f))
+		[
+			SNew(SBox)
+			// HitTestInvisible, not Collapsed-when-clean-only: the dot sits ON the button, so it must
+			// never eat the click that saves.
+			.Visibility_Lambda([DirtyAttr]()
+			{
+				return DirtyAttr.Get(false) ? EVisibility::HitTestInvisible : EVisibility::Collapsed;
+			})
+			.WidthOverride(ViewportToolbarStyles::DirtyDotSize)
+			.HeightOverride(ViewportToolbarStyles::DirtyDotSize)
+			[
+				SNew(SImage)
+				.Image(&DirtyDotBrush)
+			]
+		];
 }
 
 TSharedRef<SWidget> STheatreViewportToolbar::MakeGizmoButton(const FName& IconName, const FText& Tooltip, int32 GizmoMode)

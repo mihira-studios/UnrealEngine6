@@ -1,4 +1,4 @@
-// Copyright Epic Games, Inc. All Rights Reserved.
+﻿// Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "TheatreEditor.h"
 
@@ -23,6 +23,7 @@
 #include "Widgets/Views/SListView.h"
 #include "Widgets/Docking/SDockTab.h"
 #include "Core/TheatreTabFactory.h"
+#include "Widgets/STheatreAutoSaveToast.h"
 #include "SlateWidgetRegistry.h"
 #include "Containers/Ticker.h"
 
@@ -34,6 +35,9 @@
 #include "USDStageActor.h"
 #include "HAL/PlatformMisc.h"
 #include "TheatreStageSettings.h"
+#include "Settings/EditorLoadingSavingSettings.h"
+#include "UsdWrappers/SdfLayer.h"
+#include "UsdWrappers/UsdStage.h"
 
 #include "Actions/TheatreOpenUsdStage.h"
 #include "TheatreUsdStageTreeView.h"
@@ -92,6 +96,30 @@
 #include "Widgets/STheatreUsdLayerStackView.h"
 
 #define LOCTEXT_NAMESPACE "FTheatreEditorModule"
+
+namespace TheatreAutoSave
+{
+	/**
+	 * How often TickAutoSave runs - NOT the autosave interval, which is a user setting measured in
+	 * minutes. Sub-second because two visible things hang off this tick: the Save button's dirty dot,
+	 * which should appear as soon as an edit lands, and the moment the countdown card opens. The tick
+	 * itself only reads a few flags and one cached layer's dirty bit; the countdown NUMBER is computed
+	 * per paint, so it stays smooth regardless of this rate.
+	 */
+	constexpr float TickIntervalSeconds = 0.5f;
+
+	/**
+	 * Quiet period required before a due autosave is allowed to fire. Saving dispatches Python on the
+	 * game thread, so it must not land in the middle of a gizmo drag or a keystroke run. Well under
+	 * the engine's own 30s equivalent (AutoSaveInteractionDelayInSeconds): a USD layer write is far
+	 * cheaper than a package save, so it needs a pause, not an absence.
+	 */
+	constexpr double IdleRequiredSeconds = 3.0;
+
+	/** How long the "Stage saved" confirmation stays up after the save. */
+	constexpr double SavedToastSeconds = 2.0;
+
+}
 
 namespace
 {
@@ -319,6 +347,321 @@ void FTheatreEditorModule::StartupModule()
 	// bus (and, outside Theatre.exe, the bus never appears - then we give up).
 	FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateRaw(
 		this, &FTheatreEditorModule::TryMountOutlinerOverlay), 0.1f);
+
+	// Theatre's autosave. Ticked coarsely rather than run off a fixed-interval timer so a change to
+	// the interval in Project Settings takes effect without a restart, and so the elapsed clock can be
+	// held back while the user is mid-interaction. Runs in BOTH hosts: it no-ops when there is no
+	// stage actor, which is every non-Theatre session in the stock editor.
+	AutoSaveTickerHandle = FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateRaw(
+		this, &FTheatreEditorModule::TickAutoSave), TheatreAutoSave::TickIntervalSeconds);
+}
+
+void FTheatreEditorModule::DisableEnginePackageAutoSave()
+{
+	// The engine's autosave (FPackageAutoSaver, created by UUnrealEdEngine and ticked every frame)
+	// saves UE MAP AND ASSET PACKAGES. In Theatre that is pure churn: the editor world is an untitled
+	// map that every USD-generated actor dirties, so it autosaves copies of a map nobody opens, while
+	// the USD layers holding the actual work stay unsaved. Theatre's own autosave replaces it.
+	//
+	// bAutoSaveEnable is the ONLY gate that stops both halves. SuspendAutoSave() looks like the polite
+	// lever but is leaky: CanAutoSave() never consults the suspend counter, so the countdown toast
+	// still appears, and its "Save Now" button takes the force path, which skips the suspend check.
+	//
+	// In MEMORY only - deliberately no SaveConfig(), so the user's own EditorPerProjectUserSettings.ini
+	// is never rewritten. The launcher's DefaultEditorPerProjectUserSettings.ini carries the same value
+	// declaratively; this override is what makes it stick when a saved user ini already has the key.
+	//
+	// SHELL ONLY (called from TryMountOutlinerOverlay, so the viewport-service bus has confirmed we are
+	// in Theatre.exe). Inside the stock editor the setting belongs to the user's whole editor session,
+	// not to us - Theatre's autosave simply runs alongside theirs there.
+	UEditorLoadingSavingSettings* LoadingSavingSettings = GetMutableDefault<UEditorLoadingSavingSettings>();
+	if (!LoadingSavingSettings || !LoadingSavingSettings->bAutoSaveEnable)
+	{
+		return;
+	}
+
+	LoadingSavingSettings->bAutoSaveEnable = false;
+	UE_LOG(LogTemp, Display,
+		TEXT("[autosave] disabled the engine package autosave; Theatre saves the USD stage instead"));
+}
+
+void FTheatreEditorModule::MountAutoSaveToastOverlay()
+{
+	ITheatreViewportService* ViewportService = GetTheatreViewportService();
+	if (!ViewportService)
+	{
+		// No shell (e.g. loaded inside the stock editor) - autosave still runs, it just has no card.
+		return;
+	}
+
+	// Bottom-RIGHT, floating clear of whatever the dock currently occupies its edges with. Notifications
+	// belong out of the way of the work, and the bottom-left media row plus the bottom-centre chat pill
+	// already own the rest of that edge.
+	//
+	// Mounted ONCE for the session and hidden when idle, like the media panel - a card that mounts and
+	// unmounts would have to re-enter the overlay stack at a different Z each time.
+	AutoSaveToastOverlayWidget = SNew(SBox)
+		.Visibility_Lambda([this]()
+		{
+			const bool bShow = AutoSaveCountdownEndTime != 0.0 || AutoSaveToastExpiryTime != 0.0;
+			// SelfHitTestInvisible, not Visible: this box FILLS the viewport, so anything but this would
+			// have its empty area swallow clicks meant for viewport navigation. The card itself keeps
+			// normal hit-testing, which is what its two buttons need.
+			return bShow ? EVisibility::SelfHitTestInvisible : EVisibility::Collapsed;
+		})
+		// Ordinary arrow cursor - see STheatreViewportToolbar for why overlay chrome must answer the
+		// cursor query itself rather than letting the viewport's gizmo cursor leak through.
+		.Cursor(EMouseCursor::Default)
+		.HAlign(HAlign_Right)
+		.VAlign(VAlign_Bottom)
+		.Padding_Lambda([]() -> FMargin
+		{
+			// Edge-based, not keyed on a drawer Id: the bottom edge holds the Asset Library in Set Design
+			// and the Timeline in Shot Design, and GetDockEdgeChromeExtent also reports a COLLAPSED
+			// drawer's tab - so the card rides up with an opening drawer and settles onto the tab when it
+			// closes, with no invalidation of our own. Re-queried every layout pass.
+			//
+			// The right edge is cleared the same way, so the Camera Console (which docks there full-height
+			// and paints ABOVE viewport overlays) slides the card aside instead of hiding it.
+			const float Gap = GetChromeGap();
+			float BottomExtent = 0.f;
+			float RightExtent = 0.f;
+			if (ITheatreViewportService* VS = GetTheatreViewportService())
+			{
+				BottomExtent = VS->GetDockEdgeChromeExtent(ETheatreDockEdge::Bottom);
+				RightExtent = VS->GetDockEdgeChromeExtent(ETheatreDockEdge::Right);
+			}
+
+			return FMargin(0.f, 0.f, RightExtent + Gap, BottomExtent + Gap);
+		})
+		[
+			SNew(STheatreAutoSaveToast)
+			.Mode_Lambda([this]()
+			{
+				// Countdown wins while one is running: a Skip-then-immediate-redue sequence would
+				// otherwise flash the confirmation over a live countdown.
+				return AutoSaveCountdownEndTime != 0.0
+					? STheatreAutoSaveToast::EMode::Countdown
+					: STheatreAutoSaveToast::EMode::Saved;
+			})
+			.SecondsRemaining_Lambda([this]()
+			{
+				if (AutoSaveCountdownEndTime == 0.0)
+				{
+					return 0;
+				}
+				// Computed per paint rather than per tick, so the number counts down smoothly however
+				// coarsely TickAutoSave runs. Ceil so it shows "1s" for the last whole second and only
+				// reaches 0 when the save is actually due.
+				// CeilToInt returns int64; narrowed here so both returns of this lambda deduce int32, which
+				// is what the attribute is.
+				return FMath::Max(0, (int32)FMath::CeilToInt(AutoSaveCountdownEndTime - FPlatformTime::Seconds()));
+			})
+			.OnSaveNow(FSimpleDelegate::CreateRaw(this, &FTheatreEditorModule::PerformAutoSave))
+			.OnSkip(FSimpleDelegate::CreateLambda([this]()
+			{
+				// Postpone a FULL interval, exactly as the engine's own Cancel button does
+				// (FPackageAutoSaver::OnAutoSaveCancel -> ResetAutoSaveTimer). Skipping means "not now",
+				// not "not ever", and it deliberately shows no confirmation card.
+				AutoSaveCountdownEndTime = 0.0;
+				AutoSaveToastExpiryTime = 0.0;
+				LastAutoSaveTime = FPlatformTime::Seconds();
+				UE_LOG(LogTemp, Display, TEXT("[autosave] skipped by the user; next one in a full interval"));
+			}))
+		];
+
+	ViewportService->AddViewportOverlay(AutoSaveToastOverlayWidget.ToSharedRef());
+	UE_LOG(LogTemp, Display, TEXT("[autosave] mounted the countdown card (bottom-right, drawer-anchored) into shell"));
+}
+
+AUsdStageActor* FTheatreEditorModule::ResolveStageActorForAutoSave()
+{
+	if (AUsdStageActor* Cached = CachedAutoSaveStageActor.Get())
+	{
+		return Cached;
+	}
+
+	// World checked explicitly, unlike the user-triggered Save paths: this runs on a ticker from module
+	// startup, so it can be reached before the editor world exists. PlayWorld skipped too - autosaving
+	// the stage in the middle of a play session is not something the user asked for.
+	UWorld* EditorWorld = (GEditor && !GEditor->PlayWorld) ? GEditor->GetEditorWorldContext().World() : nullptr;
+	if (!EditorWorld)
+	{
+		return nullptr;
+	}
+
+	for (TActorIterator<AUsdStageActor> It(EditorWorld); It; ++It)
+	{
+		CachedAutoSaveStageActor = *It;
+		return *It;
+	}
+
+	return nullptr;
+}
+
+bool FTheatreEditorModule::IsSafeToAutoSave(bool bRequireIdle) const
+{
+	// Same subset of tests the engine's own FPackageAutoSaver::CanAutoSave uses, minus everything that
+	// is about packages.
+	const FSlateApplication& SlateApp = FSlateApplication::Get();
+
+	const bool bHardBlocked = GIsSlowTask
+		|| SlateApp.HasAnyMouseCaptor()
+		|| SlateApp.IsDragDropping()
+		|| SlateApp.AnyMenusVisible();
+	if (bHardBlocked)
+	{
+		return false;
+	}
+
+	if (!bRequireIdle)
+	{
+		return true;
+	}
+
+	// Slate's own clock for both halves: LastUserInteractionTime is stamped from GetCurrentTime(), and
+	// mouse MOVEMENT stamps it too (ProcessMouseMoveEvent) - which is why this is asked only when
+	// OPENING a countdown. Requiring it at the end as well would leave the card sitting at "0s" for as
+	// long as the user kept the mouse moving, including while they were reaching for Skip.
+	return (SlateApp.GetCurrentTime() - SlateApp.GetLastUserInteractionTime())
+		> TheatreAutoSave::IdleRequiredSeconds;
+}
+
+void FTheatreEditorModule::PerformAutoSave()
+{
+	const double Now = FPlatformTime::Seconds();
+
+	// Whatever happens below, the countdown is over and the interval starts again - a failed or
+	// impossible save must not leave the card counting down forever.
+	AutoSaveCountdownEndTime = 0.0;
+	LastAutoSaveTime = Now;
+
+	AUsdStageActor* StageActor = ResolveStageActorForAutoSave();
+	if (!StageActor)
+	{
+		return;
+	}
+
+	// The layer the save will write. Read BEFORE saving, for the log line: SaveStage clears the dirty
+	// flag, and the edit target is what save_root_layer resolves to Python-side.
+	const UE::FUsdStage& Stage = StageActor->GetUsdStage();
+	const UE::FSdfLayer EditTarget = Stage ? Stage.GetEditTarget() : UE::FSdfLayer();
+
+	UTheatreStatics::SaveStage(StageActor);
+	bStageDirty = false;
+
+	// Swap the card to its confirmation for a couple of seconds. The user was just told a save was
+	// coming, so they are looking at the card - saying nothing when it lands reads as it having failed.
+	AutoSaveToastExpiryTime = Now + TheatreAutoSave::SavedToastSeconds;
+
+	UE_LOG(LogTemp, Display, TEXT("[autosave] saved '%s'"),
+		EditTarget ? *EditTarget.GetRealPath() : TEXT("<no edit target>"));
+}
+
+bool FTheatreEditorModule::TickAutoSave(float /*DeltaTime*/)
+{
+	// Wall clock, NOT the DeltaTime this callback is handed - see LastAutoSaveTime for why that delta
+	// cannot be accumulated.
+	const double Now = FPlatformTime::Seconds();
+
+	// Retire the confirmation card independently of everything below, so it disappears on time even
+	// while autosave is disabled or the stage has gone away.
+	if (AutoSaveToastExpiryTime != 0.0 && Now >= AutoSaveToastExpiryTime)
+	{
+		AutoSaveToastExpiryTime = 0.0;
+	}
+
+	// Dirty state FIRST, before any of the scheduling gates below: it also drives the toolbar Save
+	// button's badge, which has to keep telling the truth even with autosave switched off. Tested on the
+	// stage's EDIT TARGET because that is the layer SaveStage writes (save_root_layer resolves it
+	// Python-side) - asking about any other one would make the badge lie about what a save would do.
+	AUsdStageActor* StageActor = ResolveStageActorForAutoSave();
+	if (StageActor)
+	{
+		const UE::FUsdStage& Stage = StageActor->GetUsdStage();
+		const UE::FSdfLayer EditTarget = Stage ? Stage.GetEditTarget() : UE::FSdfLayer();
+		bStageDirty = EditTarget && EditTarget.IsDirty();
+	}
+	else
+	{
+		bStageDirty = false;
+	}
+
+	const UTheatreStageSettings& StageSettings = UTheatreStageSettings::Get();
+	if (!StageSettings.bAutoSaveEnabled || !StageActor)
+	{
+		// Hold the clock at "just saved" so re-enabling the setting (or opening a stage) grants a full
+		// interval rather than firing immediately, and drop any countdown already on screen.
+		LastAutoSaveTime = Now;
+		AutoSaveCountdownEndTime = 0.0;
+		return true;
+	}
+
+	if (LastAutoSaveTime == 0.0)
+	{
+		LastAutoSaveTime = Now; // first tick - start the clock from here, not from engine start
+		return true;
+	}
+
+	// --- A countdown is already running -----------------------------------------------------------
+	if (AutoSaveCountdownEndTime != 0.0)
+	{
+		// Saved by hand (or by the agent) while the clock was running: there is nothing left to write,
+		// so drop the countdown instead of showing a card for a save that would be a no-op.
+		if (!bStageDirty)
+		{
+			AutoSaveCountdownEndTime = 0.0;
+			LastAutoSaveTime = Now;
+			return true;
+		}
+
+		if (Now >= AutoSaveCountdownEndTime)
+		{
+			// At zero the save is committed - the user had the whole countdown to skip it. The one thing
+			// still deferred is landing it mid-drag or over an open menu: hold at zero (the card clamps
+			// its label there) and take the next tick instead. No idle requirement here - see
+			// IsSafeToAutoSave.
+			if (IsSafeToAutoSave(/*bRequireIdle*/ false))
+			{
+				PerformAutoSave();
+			}
+		}
+		return true;
+	}
+
+	// --- No countdown yet ---------------------------------------------------------------------------
+	if (!bStageDirty)
+	{
+		// Nothing to save, so keep pushing the window forward: the interval measures time since the last
+		// save, not time since the editor started.
+		LastAutoSaveTime = Now;
+		return true;
+	}
+
+	const double IntervalSeconds = FMath::Max(1, StageSettings.AutoSaveIntervalMinutes) * 60.0;
+	// Clamped to the interval: a warning longer than the gap it warns about would start its countdown
+	// the instant the previous save finished.
+	const double WarningSeconds = FMath::Min(IntervalSeconds, (double)FMath::Max(0, StageSettings.AutoSaveWarningSeconds));
+	if (Now - LastAutoSaveTime < IntervalSeconds - WarningSeconds)
+	{
+		return true;
+	}
+
+	// Don't OPEN a countdown mid-interaction either: a card appearing over the viewport during a drag is
+	// its own interruption, and the save at the end would only be deferred anyway.
+	if (!IsSafeToAutoSave(/*bRequireIdle*/ true))
+	{
+		return true;
+	}
+
+	if (WarningSeconds <= 0.0)
+	{
+		PerformAutoSave(); // warning disabled - save straight away, confirmation card only
+		return true;
+	}
+
+	AutoSaveCountdownEndTime = Now + WarningSeconds;
+	return true;
 }
 
 bool FTheatreEditorModule::TryMountOutlinerOverlay(float /*DeltaTime*/)
@@ -395,8 +738,12 @@ bool FTheatreEditorModule::TryMountOutlinerOverlay(float /*DeltaTime*/)
 	MountAgentChatOverlay();
 
 	// The bus is confirmed present by this point, which is the shell test the feedback-context swap
-	// needs and could not get in StartupModule.
+	// needs and could not get in StartupModule. The engine-autosave override wants the same test, for
+	// the same reason: it must apply to Theatre.exe and not to the user's stock editor session. The
+	// autosave card needs the bus itself, to mount onto.
 	InstallTheatreFeedbackContext();
+	DisableEnginePackageAutoSave();
+	MountAutoSaveToastOverlay();
 
 	// Ctrl+D on the chip dock, so it fires whether the last click was in the Outliner or the viewport.
 	// Routed through the store's RequestDuplicate (the MVVM structural-edit path), reading the store's
@@ -509,6 +856,9 @@ bool FTheatreEditorModule::TryMountOutlinerOverlay(float /*DeltaTime*/)
 				SNew(STheatreViewportToolbar)
 				.OnToggleLayers(FSimpleDelegate::CreateLambda([this]() { ToggleLayerStackWindow(); }))
 				.OnToggleLog(FSimpleDelegate::CreateLambda([this]() { ToggleLogWindow(); }))
+				// Read from the autosave scheduler's flag rather than polled from USD here, so the dot and
+				// the countdown always agree about whether there is anything to save.
+				.IsStageDirty_Lambda([this]() { return bStageDirty; })
 			];
 		ViewportService->AddViewportOverlay(ViewportToolbarOverlayWidget.ToSharedRef());
 		UE_LOG(LogTemp, Display, TEXT("[toolbar] mounted viewport toolbar overlay (top-centre) into shell"));
@@ -1117,6 +1467,14 @@ void FTheatreEditorModule::OnMainFrameLoaded(TSharedPtr<SWindow> InRootWindow, b
 
 void FTheatreEditorModule::ShutdownModule()
 {
+	// The autosave ticker is the only one that never retires itself, so it has to come off here or it
+	// keeps calling into a raw `this`.
+	if (AutoSaveTickerHandle.IsValid())
+	{
+		FTSTicker::GetCoreTicker().RemoveTicker(AutoSaveTickerHandle);
+		AutoSaveTickerHandle.Reset();
+	}
+
 	// Drop the "Cmd" console executor if WE registered it (see StartupModule). Unregister before the
 	// TUniquePtr releases it, or the modular-feature registry keeps a dangling pointer.
 	if (ConsoleCmdExecutor.IsValid())
@@ -1182,6 +1540,11 @@ void FTheatreEditorModule::ShutdownModule()
 			{
 				ViewportService->RemoveViewportOverlay(ViewportToolbarOverlayWidget.ToSharedRef());
 			}
+			// Same for the autosave card: mounted once for the session, so nothing else pulls it off.
+			if (AutoSaveToastOverlayWidget.IsValid())
+			{
+				ViewportService->RemoveViewportOverlay(AutoSaveToastOverlayWidget.ToSharedRef());
+			}
 			// Same for the agent chat pill: session-lived in both modes, so nothing else ever pulls it.
 			if (AgentChatOverlayWidget.IsValid())
 			{
@@ -1194,6 +1557,7 @@ void FTheatreEditorModule::ShutdownModule()
 		ModeSwitchOverlayWidget.Reset();
 		MediaPanelOverlayWidget.Reset();
 		ViewportToolbarOverlayWidget.Reset();
+		AutoSaveToastOverlayWidget.Reset();
 		AgentChatOverlayWidget.Reset();
 		ViewportAgentChat.Reset();
 		bTimelinePanelRegistered = false;

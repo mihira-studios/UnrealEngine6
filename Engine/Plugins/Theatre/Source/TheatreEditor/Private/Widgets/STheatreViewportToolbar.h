@@ -1,4 +1,4 @@
-// Copyright Mihira Visual Labs Pvt Ltd.
+﻿// Copyright Mihira Visual Labs Pvt Ltd.
 
 #pragma once
 
@@ -31,6 +31,13 @@ public:
 		SLATE_EVENT(FSimpleDelegate, OnToggleLayers)
 		/** Settings dropdown -> "Log": toggles the floating output-log window. */
 		SLATE_EVENT(FSimpleDelegate, OnToggleLog)
+		/**
+		 * Whether the stage has unsaved edits - drives the dot on the Save button. Supplied rather than
+		 * computed here so the badge and the autosave scheduler read ONE answer: the scheduler already
+		 * tests the layer a save would write, and a second opinion polled per paint could disagree with
+		 * it (and would put a USD call in the paint path).
+		 */
+		SLATE_ATTRIBUTE(bool, IsStageDirty)
 	SLATE_END_ARGS()
 
 	void Construct(const FArguments& InArgs);
@@ -38,6 +45,16 @@ public:
 private:
 	/** One icon-only button in its INACTIVE look. Tooltip is mandatory (see the class comment). */
 	TSharedRef<SWidget> MakeButton(const FName& IconName, const FText& Tooltip, FSimpleDelegate OnClicked);
+
+	/**
+	 * The Save button, which is MakeButton plus an unsaved-changes dot in its top-right corner.
+	 *
+	 * The dot is the only always-visible answer to "is my work on disk", which matters more here than
+	 * in the stock editor: Theatre's saves are USD layer writes, and autosave can also land one without
+	 * the user asking. A badge rather than a changed icon, so the button's glyph stays the one the user
+	 * learned; the tooltip changes with it, because a small dot alone is easy to miss.
+	 */
+	TSharedRef<SWidget> MakeSaveButton(FSimpleDelegate OnClicked);
 
 	/**
 	 * A gizmo-group button. Builds BOTH looks up front and visibility-swaps them, because the accent
@@ -94,4 +111,10 @@ private:
 	/** Window toggles for the settings rows, supplied by whoever mounts the toolbar. */
 	FSimpleDelegate OnToggleLayers;
 	FSimpleDelegate OnToggleLog;
+
+	/** Unsaved-changes state for the Save button's dot. */
+	TAttribute<bool> IsStageDirty;
+
+	/** The dot itself. A member because SImage holds its brush by raw pointer. */
+	FSlateBrush DirtyDotBrush;
 };
