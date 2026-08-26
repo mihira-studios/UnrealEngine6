@@ -150,6 +150,14 @@ struct FTheatreNavSourceSpan
 	 *  nothing, is the signature of T3 having been got wrong. */
 	bool bGatherTimeWindingFlipped = false;
 
+	/** Raw `theatre:navArea` value authored on the prim, or empty when absent (ADR 33 A1 D10).
+	 *
+	 *  Carried on the span rather than re-read downstream because the Recast stage has no USD access at
+	 *  all — ADR 30 D2 keeps pxr out of it — so the gather is the only place this can be obtained.
+	 *  Stored RAW, not pre-parsed, so a malformed value survives to the point where it can be reported
+	 *  against a named prim instead of being silently normalised away here. */
+	FString NavAreaOverride;
+
 	/** Set when geometry was approximated rather than read exactly. */
 	ETheatreNavGatherSkipReason Approximation = ETheatreNavGatherSkipReason::None;
 };
@@ -278,6 +286,38 @@ struct FTheatreBakeReport
        *  beneath it, which is D11's specific failure mode caught rather than shipped. */
       int32 WalkableSpansDiscardedByMerge = 0;
 
+      /** Walkable spans pruned as unreachable from any mark (ADR 33 A2 B).
+       *
+       *  Read this WITH MarkAnchorsFound. A large prune with 2 anchors is the feature working: layers
+       *  nobody asked for, removed. A large prune with 1 anchor means half the navmesh was kept for one
+       *  mark and the other mark had nowhere to anchor, so the solve is about to report off-navmesh. A
+       *  large prune with 0 anchors cannot happen -- with no anchors the pass leaves the field alone
+       *  rather than deleting everything, so that the query stage reports the real cause. */
+      int32 WalkableSpansPrunedByAnchor = 0;
+
+      /** How many of the two marks found a span to anchor to. Anything below 2 means the solve cannot
+       *  succeed, and knowing it HERE rather than at the query stage says whether the mark is off the
+       *  surface or the surface is missing. */
+      int32 MarkAnchorsFound = 0;
+
+      /** Walkable spans the prune KEPT. The number that matters, and the one whose absence let a prune
+       *  delete 475,774 of 475,902 spans and surface three stages later as "zero contours". Read as a
+       *  fraction of kept+pruned: a small fraction means the anchors are on isolated fragments, not on
+       *  the real surface. */
+      int32 WalkableSpansKeptByAnchor = 0;
+
+      /** Anchors whose own span was walkable when the mark was anchored and had been filtered away by
+       *  the time the prune ran — i.e. a mark standing on ground occluded by the very object it was
+       *  placed against. The specific diagnosis for a mark authored at a tree or a rock. */
+      int32 MarkAnchorsOccluded = 0;
+
+      /** True only when the mark-anchored pass actually ran. Needed because "0 anchors, 0 kept, 0
+       *  pruned" is what a DISABLED pass looks like AND what a pass that found nothing looks like, and
+       *  the report drew a "the solve CANNOT succeed" conclusion from the ambiguity on a run where the
+       *  pass was simply switched off. Same class of mistake as the pre-gather refusal printing a wall
+       *  of zero stages: a report must not invent findings for work that was never asked for. */
+      bool bMarkAnchoredPruningRan = false;
+
       /** Non-empty => Status must be SolvedWithGaps, never Solved. Surfaces to the human
        *  through the same clarification_needed channel as a feasibility failure. */
       TArray<FTheatreNavGatherGap> Gaps;
@@ -291,6 +331,14 @@ struct FTheatreBakeReport
       int32 PolyMeshPolyCount = 0;         // after rcBuildPolyMesh              (Recast.h:1489)
       int32 PolyMeshVertCount = 0;
       int32 DetailMeshTriCount = 0;        // after rcBuildPolyMeshDetail        (Recast.h:1510)
+
+      /** Polygons carrying a non-zero dtQueryFilter flag, i.e. the ones pathfinding can actually see.
+       *
+       *  Reported separately from PolyMeshPolyCount because the two diverging is the signature of the
+       *  flag-assignment bug that produces a healthy-looking navmesh which finds no paths:
+       *  rcBuildPolyMesh leaves rcPolyMesh::flags zeroed and 0 fails every default filter. Equal counts
+       *  are the normal case in v1, where the only areas are walkable and null. */
+      int32 WalkablePolyCount = 0;
 
       /** Raw dtStatus from dtCreateNavMeshData. uint32 rather than dtStatus so this header needs no
        *  Detour include — dtStatus is an unsigned int typedef in Detour/DetourStatus.h. */

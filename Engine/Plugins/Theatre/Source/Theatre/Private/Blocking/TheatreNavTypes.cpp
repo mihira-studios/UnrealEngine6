@@ -117,6 +117,22 @@ FString FTheatreBakeReport::ToDetailedString() const
 		Out += FString::Printf(TEXT("  message           : %s\n"), *Message);
 	}
 
+	// A solve refused BEFORE the gather ran stops here.
+	//
+	// Every stage line below would print a zero, and every "<-- ZERO" and "solve CANNOT succeed" callout
+	// would fire — for stages that were never asked to do anything. That is not a report of a failure,
+	// it is a report of a failure PLUS eight invented ones, and it reads as a malfunction. The one real
+	// case today is OverMaxDistance (FR3's gate, which runs first by design), but the test is on the
+	// evidence rather than the reason so any future pre-gather refusal inherits it.
+	const bool bRefusedBeforeGather =
+		Status == ETheatreNavSolveStatus::Failed && ComponentsConsidered == 0 && !RequestedBoxUE.IsValid;
+
+	if (bRefusedBeforeGather)
+	{
+		Out += TEXT("  (refused before the gather ran; no stage below was executed)\n");
+		return Out;
+	}
+
 	Out += FString::Printf(TEXT("  agent             : radius %.1f  height %.1f  climb %.1f  slope %.1f deg  (%s)\n"),
 		AgentRadiusCm, AgentHeightCm, AgentMaxClimbCm, AgentMaxSlopeDegrees,
 		bParamsMeasured ? TEXT("measured") : TEXT("CONFIGURED, not measured"));
@@ -148,6 +164,31 @@ FString FTheatreBakeReport::ToDetailedString() const
 	Out += FString::Printf(TEXT("  merge (D11)       : %d walkable spans discarded as coincident\n"),
 		WalkableSpansDiscardedByMerge);
 
+	// Anchors first, because the prune count is uninterpretable without them: a big prune with 2 anchors
+	// is the feature working, with 1 it means the other mark has nowhere to stand.
+	// Kept is printed next to pruned because pruned ALONE is uninterpretable: "475,774 pruned" reads as
+	// the feature working hard right up until you notice only 128 were kept.
+	//
+	// And the callouts are gated on the pass having RUN. A disabled pass reports 0/0/0, which is
+	// indistinguishable from a pass that found nothing — and drawing "the solve CANNOT succeed" from
+	// that ambiguity is inventing a finding for work nobody asked for.
+	if (!bMarkAnchoredPruningRan)
+	{
+		Out += TEXT("  prune (A2 B)      : disabled\n");
+	}
+	else
+	{
+		const int32 WalkableBeforePrune = WalkableSpansKeptByAnchor + WalkableSpansPrunedByAnchor;
+		Out += FString::Printf(
+			TEXT("  prune (A2 B)      : %d/2 anchors (%d occluded), kept %d of %d walkable spans, pruned %d%s%s\n"),
+			MarkAnchorsFound, MarkAnchorsOccluded,
+			WalkableSpansKeptByAnchor, WalkableBeforePrune, WalkableSpansPrunedByAnchor,
+			MarkAnchorsFound < 2
+				? TEXT("   <-- fewer than 2 anchors; the solve CANNOT succeed") : TEXT(""),
+			(WalkableBeforePrune > 1000 && WalkableSpansKeptByAnchor * 100 < WalkableBeforePrune)
+				? TEXT("   <-- kept under 1%; anchors are on fragments, not the surface") : TEXT(""));
+	}
+
 	Out += FString::Printf(TEXT("  recast stages\n"));
 	Out += FString::Printf(TEXT("    walkable tris   : %d%s\n"), WalkableTrianglesMarked, Flag(WalkableTrianglesMarked));
 	Out += FString::Printf(TEXT("    hf spans        : %d%s\n"), HeightfieldSpanCount,   Flag(HeightfieldSpanCount));
@@ -158,8 +199,12 @@ FString FTheatreBakeReport::ToDetailedString() const
 		PolyMeshPolyCount, PolyMeshVertCount, Flag(PolyMeshPolyCount));
 	Out += FString::Printf(TEXT("    detail mesh     : %d tris\n"), DetailMeshTriCount);
 
-	Out += FString::Printf(TEXT("  detour            : status 0x%08x, %d bytes\n"),
-		DetourStatus, NavMeshDataBytes);
+	Out += FString::Printf(TEXT("  detour            : status 0x%08x, %d bytes, %d/%d polys pathable%s\n"),
+		DetourStatus, NavMeshDataBytes, WalkablePolyCount, PolyMeshPolyCount,
+		// The specific catastrophe worth naming inline: a navmesh that builds, loads and renders, and
+		// then finds no paths at all because every polygon fails dtQueryFilter's flag test.
+		(PolyMeshPolyCount > 0 && WalkablePolyCount == 0)
+			? TEXT("   <-- NO poly carries a filter flag; findPath can never succeed") : TEXT(""));
 
 	Out += FString::Printf(TEXT("  timings (s)       : gather %.4f  rasterize %.4f  region %.4f  poly %.4f  detour %.4f  query %.4f  TOTAL %.4f\n"),
 		GatherSeconds, RasterizeSeconds, RegionSeconds, PolyMeshSeconds, DetourSeconds, QuerySeconds,

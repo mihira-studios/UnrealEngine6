@@ -3,6 +3,7 @@
 
 #include "Blocking/TheatreNavGeometry.h"
 
+#include "Blocking/TheatreNavAreas.h"
 #include "Blocking/TheatreNavCoords.h"
 
 #include "Components/InstancedStaticMeshComponent.h"
@@ -15,6 +16,10 @@
 #include "Interface_CollisionDataProviderCore.h"
 #include "PhysicsEngine/BodySetup.h"
 #include "USDStageActor.h"
+#include "UsdWrappers/UsdAttribute.h"
+#include "UsdWrappers/UsdPrim.h"
+#include "UsdWrappers/UsdStage.h"
+#include "UsdWrappers/SdfPath.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogTheatreNavGather, Log, All);
 
@@ -56,11 +61,13 @@ namespace TheatreNavGeometry
 		static FTheatreNavSourceSpan& BeginSpan(
 			FTheatreNavTriSoup& InOutSoup,
 			const FString& InPrimPath,
-			FName InComponentName)
+			FName InComponentName,
+			const FString& InNavAreaOverride)
 		{
 			FTheatreNavSourceSpan& Span = InOutSoup.Sources.AddDefaulted_GetRef();
 			Span.PrimPath = InPrimPath;
 			Span.ComponentName = InComponentName;
+			Span.NavAreaOverride = InNavAreaOverride;
 			Span.FirstIndex = InOutSoup.Indices.Num();
 			return Span;
 		}
@@ -125,6 +132,47 @@ namespace TheatreNavGeometry
 			}
 			return InStageActor->GetSourcePrimPath(InComponent);
 		}
+
+		/**
+		 *  Reads the `theatre:navArea` override off a prim, or empty if it is not authored.
+		 *
+		 *  ADR 33 A1 D10's escape hatch, and the reason it exists: category policy is keyed off
+		 *  prim-path prefixes, which WILL be wrong for anything walkable authored under fol/ or
+		 *  anything unwalkable under prp/. Without this the rule has no override and a stage that needs
+		 *  one has to be re-organised instead.
+		 *
+		 *  GetAuthoredAttributeValue, deliberately, not GetAttributeValue: "authored" returns false when
+		 *  the attribute is absent, which is exactly the Absent case. The non-authored variant returns a
+		 *  default-constructed value instead, so an unauthored prim would come back as an empty string
+		 *  that the strict parser then has to treat as Absent anyway — same answer by a route that
+		 *  cannot distinguish "not authored" from "authored empty".
+		 *
+		 *  Empty on every failure path, which the parser reads as Absent, which falls through to the
+		 *  category default. A missing stage actor or an unresolvable prim must never silently flip a
+		 *  component's walkability.
+		 */
+		static FString ResolveNavAreaOverride(AUsdStageActor* InStageActor, const FString& InPrimPath)
+		{
+			if (!InStageActor || InPrimPath.IsEmpty())
+			{
+				return FString();
+			}
+
+			const UE::FUsdPrim Prim = InStageActor->GetUsdStage().GetPrimAtPath(UE::FSdfPath(*InPrimPath));
+			if (!Prim)
+			{
+				return FString();
+			}
+
+			FString Value;
+			if (!UsdUtils::GetAuthoredAttributeValue<FString>(
+					Prim, TheatreNavAreas::NavAreaAttributeName, Value))
+			{
+				return FString();
+			}
+
+			return Value;
+		}
 	}
 
 
@@ -136,6 +184,42 @@ namespace TheatreNavGeometry
 	 *  gather came to report /world/sq01/env/cliff1/tergnd as "unreadable" from one probe and
 	 *  gather it cleanly from another. The culled delta is the only signal that separates them, so
 	 *  the choice is made HERE, once, rather than at each of the two call sites. */
+	bool CheckHopFeasible(
+		const FVector& InStartUE,
+		const FVector& InGoalUE,
+		double InMaxHopDistanceCm,
+		FTheatreBakeReport& OutReport)
+	{
+		// Non-positive means NO CEILING, and it must be a supported value rather than an assert.
+		//
+		// The original asserted on <= 0, which made FR3's bound un-disableable — and that is wrong for a
+		// reason worth keeping: the gate is correct for the PRODUCTION path, where the orchestrator
+		// authors marks within a shot, and an obstruction for EXPLORATION, where a human probes wide
+		// areas using whatever prims exist as stand-in marks. A constraint that cannot be switched off
+		// for investigation gets worked around by editing the constant, which is how a ratified bound
+		// quietly becomes a different number.
+		if (InMaxHopDistanceCm <= 0.0)
+		{
+			return true;
+		}
+
+		const double SeparationCm = FVector::Dist(InStartUE, InGoalUE);
+		if (SeparationCm <= InMaxHopDistanceCm)
+		{
+			return true;
+		}
+
+		OutReport.Status = ETheatreNavSolveStatus::Failed;
+		OutReport.FailureReason = ETheatreNavFailureReason::OverMaxDistance;
+		OutReport.Message = FString::Printf(
+			TEXT("Marks are %.0fcm apart, over the %.0fcm hop ceiling FR3 bounds this to. Refused ")
+			TEXT("BEFORE gathering: the box is never grown to fit a longer hop, because the bounded-AABB ")
+			TEXT("scoping in D1 is exactly what FR3 buys. Split the move into intermediate marks."),
+			SeparationCm, InMaxHopDistanceCm);
+		return false;
+	}
+
+
 	ETheatreNavGatherSkipReason ClassifyEmptySpan(int32 InCulledByThisComponent)
 	{
 		return InCulledByThisComponent > 0
@@ -403,6 +487,12 @@ namespace TheatreNavGeometry
 
 				const FString PrimPath = ResolvePrimPath(StageActor, Component);
 				const FName ComponentName = Component->GetFName();
+
+				// Read ONCE per component, here, rather than at rasterisation time. The Recast stage has
+				// no stage actor and no USD access by design (ADR 30 D2 keeps pxr out of it), so the
+				// gather is the only place this value can be obtained — and doing it per component
+				// rather than per triangle keeps it one stage read instead of thousands.
+				const FString NavAreaOverride = ResolveNavAreaOverride(StageActor, PrimPath);
 				const FVector BoundsExtent = ComponentBox.GetExtent();
 
 				// Characters, not set geometry. Reported rather than dropped so a scene where the
@@ -446,7 +536,7 @@ namespace TheatreNavGeometry
 					// totals across components); the per-component delta is what classifies a gap.
 					const int32 CulledBefore = OutReport.TrianglesCulled;
 
-					FTheatreNavSourceSpan& Span = BeginSpan(OutSoup, PrimPath, ComponentName);
+					FTheatreNavSourceSpan& Span = BeginSpan(OutSoup, PrimPath, ComponentName, NavAreaOverride);
 
 					for (int32 InstanceIndex = 0; InstanceIndex < InstanceCount; ++InstanceIndex)
 					{
@@ -506,7 +596,7 @@ namespace TheatreNavGeometry
 						{
 							const int32 CulledBefore = OutReport.TrianglesCulled;
 
-							FTheatreNavSourceSpan& Span = BeginSpan(OutSoup, PrimPath, ComponentName);
+							FTheatreNavSourceSpan& Span = BeginSpan(OutSoup, PrimPath, ComponentName, NavAreaOverride);
 							const bool bFlipped = AppendTriMeshToSoup(
 								TriData, ComponentToWorld, SearchBox, OutSoup, OutReport.TrianglesCulled);
 							EndSpan(OutSoup, Span, bFlipped);
@@ -544,7 +634,7 @@ namespace TheatreNavGeometry
 					UBodySetup* BodySetup = Mesh ? Mesh->GetBodySetup() : nullptr;
 					if (BodySetup && BodySetup->AggGeom.BoxElems.Num() > 0)
 					{
-						FTheatreNavSourceSpan& Span = BeginSpan(OutSoup, PrimPath, ComponentName);
+						FTheatreNavSourceSpan& Span = BeginSpan(OutSoup, PrimPath, ComponentName, NavAreaOverride);
 						bool bAnyFlipped = false;
 
 						for (const FKBoxElem& BoxElem : BodySetup->AggGeom.BoxElems)
@@ -594,7 +684,7 @@ namespace TheatreNavGeometry
 
 					if (MaxExtent <= InParams.ObbFallbackMaxExtentCm)
 					{
-						FTheatreNavSourceSpan& Span = BeginSpan(OutSoup, PrimPath, ComponentName);
+						FTheatreNavSourceSpan& Span = BeginSpan(OutSoup, PrimPath, ComponentName, NavAreaOverride);
 						// Bounds are already world-space and axis-aligned, so identity transform. 12
 						// triangles regardless of how complex the source mesh was.
 						const bool bFlipped = AppendBoxToSoup(ComponentBox, FTransform::Identity, OutSoup);

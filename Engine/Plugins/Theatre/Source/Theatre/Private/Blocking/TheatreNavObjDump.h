@@ -48,4 +48,28 @@ namespace TheatreNavObjDump
 		const TArray<int32>& InIndices,
 		const FString& InFilePath,
 		const FString& InObjectName = TEXT("mesh"));
+
+	/**
+	 *  Writes a waypoint polyline as VIEWABLE GEOMETRY: a flat ribbon along each segment plus a square
+	 *  marker at each waypoint.
+	 *
+	 *  Not an OBJ `l` polyline, deliberately. OBJ does define line elements, but importer support is
+	 *  inconsistent — Maya in particular may drop them or turn them into curves on a separate node —
+	 *  and a debug artefact that silently imports as nothing is worse than no artefact. Triangles
+	 *  import everywhere.
+	 *
+	 *  Raised by InZOffsetCm so it does not z-fight with the navmesh it is meant to be inspected
+	 *  against. The markers are wider than the ribbon so the waypoint COUNT is readable at a glance,
+	 *  which is the thing worth seeing: two waypoints over a corridor of eleven polygons means the path
+	 *  is a straight line and the navmesh routed around nothing.
+	 *
+	 *  @param InPointsUE   Waypoints in UE world space, in order. Fewer than 2 is refused.
+	 *  @param InWidthCm    Ribbon width. Markers are drawn at 3x this.
+	 *  @param InZOffsetCm  Vertical lift above the waypoints.
+	 */
+	bool WritePathRibbon(
+		const TArray<FVector>& InPointsUE,
+		double InWidthCm,
+		double InZOffsetCm,
+		const FString& InFilePath);
 }

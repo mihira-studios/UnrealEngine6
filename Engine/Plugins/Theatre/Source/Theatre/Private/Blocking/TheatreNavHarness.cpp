@@ -3,8 +3,11 @@
 
 #include "Blocking/TheatreNavHarness.h"
 
+#include "Blocking/TheatreNavDetour.h"
 #include "Blocking/TheatreNavGeometry.h"
+#include "Blocking/TheatreNavMeshHandle.h"
 #include "Blocking/TheatreNavObjDump.h"
+#include "Blocking/TheatreNavQuery.h"
 #include "Blocking/TheatreNavRecast.h"
 #include "Blocking/TheatreNavTypes.h"
 
@@ -107,6 +110,61 @@ namespace TheatreNavHarness
 			TEXT("Theatre.Nav.CoincidentSurfaceMerge"), 1,
 			TEXT("ADR 33 A1 D11 on/off. Exposed so its effect can be measured rather than argued "
 				 "about — turn it off and compare the discarded-span count against the holes."),
+			ECVF_Default);
+
+		static TAutoConsoleVariable<int32> CVarMarkAnchoredPruning(
+			TEXT("Theatre.Nav.MarkAnchoredPruning"), 1,
+			TEXT("ADR 33 A2 (B). Discard every walkable span not reachable from a mark. Removes layers "
+				 "nobody asked for — a base terrain under a hero surface, a crate top, scaffolding with "
+				 "no mark on it — while their geometry keeps blocking. Turn it off to see the stacked "
+				 "layers it removes."),
+			ECVF_Default);
+
+		static TAutoConsoleVariable<int32> CVarMedianFilter(
+			TEXT("Theatre.Nav.MedianFilterWalkableArea"), 1,
+			TEXT("ADR 33 A2 (C). rcMedianFilterWalkableArea, which exists in UE's Recast and was never "
+				 "called. Smooths single-cell area speckle, i.e. the small bumps and ridges. Treats a "
+				 "symptom: the cause is env collision at 11-103m triangle edges meeting prop collision "
+				 "at 4-9cm, fixable only upstream in the assets."),
+			ECVF_Default);
+
+		// DEFAULT OFF while spike 1 is being explored, at the lead's call 2026-08-26. Marks are currently
+		// pre-existing prims picked by hand across whole sets, so FR3's shot-length bound refuses probes
+		// that are legitimate INVESTIGATION even though they are not legitimate SHOTS.
+		//
+		// It is off, not deleted, and it announces itself on every run. FR3 is a ratified forcing ruling
+		// and D1's bounded-AABB scoping is what it bought — the production path must set this back to
+		// 5000 (5s at ~10m/s, the same bound the worst-case box test asserts). An unbounded hop is
+		// affordable for a dev probe at ~160ms; it is not a shape the design committed to.
+		static TAutoConsoleVariable<float> CVarMaxHopDistanceCm(
+			TEXT("Theatre.Nav.MaxHopDistanceCm"), -1.0f,
+			TEXT("FR3's feasibility ceiling on mark separation, in cm. Non-positive (current default) "
+				 "means NO CEILING — set while marks are hand-picked prims and probes span whole sets. "
+				 "Production should set 5000: 5s at ~10m/s, the physical bound ADR 33's worst-case box "
+				 "test asserts. Not a tuning knob — raising it above that reopens D1's bounded-AABB "
+				 "scoping decision, which is the thing FR3 bought."),
+			ECVF_Default);
+
+		// Both DERIVED by default (negative = derive), not chosen. Horizontal is exactly
+		// rcErodeWalkableArea's inset, ceil(radius/cs) cells, because that is how far the navmesh edge
+		// sits inside the true walkable boundary — a mark placed against a wall is that far off BY
+		// CONSTRUCTION. Vertical is one agent step: within a step of a surface is standing on it.
+		//
+		// The previous fixed 100/300 were invented, and the 300 let a mark 274cm above the ground latch
+		// onto a scrap of cliff and report success. That is mark relocation by the back door (A6).
+		static TAutoConsoleVariable<float> CVarSnapExtentXYCm(
+			TEXT("Theatre.Nav.SnapExtentXYCm"), -1.0f,
+			TEXT("Horizontal snap tolerance in cm. Negative (default) derives it as ceil(AgentRadiusCm / "
+				 "CellSizeCm) * CellSizeCm — exactly the erosion inset, so correctly-placed marks against "
+				 "a wall are accepted and nothing further is. Raising it starts pulling marks off the "
+				 "surface they were authored on, which brief A6 forbids."),
+			ECVF_Default);
+
+		static TAutoConsoleVariable<float> CVarSnapExtentZCm(
+			TEXT("Theatre.Nav.SnapExtentZCm"), -1.0f,
+			TEXT("Vertical snap tolerance in cm. Negative (default) derives it as AgentMaxClimbCm — one "
+				 "step. A mark further than a step from any surface is in mid-air, and should be reported "
+				 "as such rather than snapped to whatever happens to be in range."),
 			ECVF_Default);
 
 		static TAutoConsoleVariable<int32> CVarDumpObj(
@@ -216,6 +274,17 @@ namespace TheatreNavHarness
 			return;
 		}
 
+		// FR3's gate, FIRST — before the box, the gather, and 160ms of Recast. An out-of-envelope hop
+		// is a feasibility answer, and reaching it via a full solve is waste, not diligence.
+		FTheatreBakeReport Report;
+		if (!TheatreNavGeometry::CheckHopFeasible(
+				Start, End, CVarMaxHopDistanceCm.GetValueOnGameThread(), Report))
+		{
+			UE_LOG(LogTheatreNav, Log, TEXT("%s"), *Report.ToDetailedString());
+			UE_LOG(LogTheatreNav, Warning, TEXT("=== NavProbe INFEASIBLE: %s ==="), *Report.Message);
+			return;
+		}
+
 		const FBox SearchBox = TheatreNavGeometry::MakeSearchBox(
 			Start, End, XYMargin,
 			CVarZBelowCm.GetValueOnGameThread(),
@@ -230,24 +299,72 @@ namespace TheatreNavHarness
 			FVector::Dist(Start, End), *SearchBox.ToString());
 
 		FTheatreNavTriSoup Soup;
-		FTheatreBakeReport Report;
 
 		const bool bGathered = TheatreNavGeometry::GatherNavGeometry(World, GatherParams, Soup, Report);
 
 		// Sub-step 3. Runs before the report is logged so the Recast stage counts are IN the report
 		// rather than in a second one — a split report is how "which stage produced zero" gets lost.
 		TheatreNavRecast::FRecastBuild Build;
+		FTheatreNavMeshHandle NavHandle;
+		TheatreNavQuery::FTheatreNavPath Path;
 		bool bBuilt = false;
+		bool bNavMeshReady = false;
+		bool bPathFound = false;
 
 		if (bGathered)
 		{
 			TheatreNavRecast::FRecastBuildParams BuildParams(SearchBox, Agent.GetValue());
 			BuildParams.CellSizeCm = CVarCellSizeCm.GetValueOnGameThread();
 			BuildParams.CellHeightCm = CVarCellHeightCm.GetValueOnGameThread();
+
+			// Derived HERE, above the build, because the anchor radius must be the SAME NUMBER as the
+			// query's horizontal snap tolerance. When they differ the two stages disagree about which
+			// surface a mark is on: the build anchors to whatever is within its radius, prunes everything
+			// else, and the query then snaps onto a surface that no longer exists. Measured 2026-08-26 —
+			// anchor 40cm found a sliver, the real surface was 121cm away, and pruning to the sliver
+			// deleted 475,774 of 475,902 spans.
+			const double CVarSnapXY = CVarSnapExtentXYCm.GetValueOnGameThread();
+			const double CVarSnapZ = CVarSnapExtentZCm.GetValueOnGameThread();
+
+			const double SnapXY = CVarSnapXY >= 0.0
+				? CVarSnapXY
+				: TheatreNavQuery::DeriveSnapExtentXYCm(Agent->RadiusCm, BuildParams.CellSizeCm);
+			const double SnapZ = CVarSnapZ >= 0.0
+				? CVarSnapZ
+				: TheatreNavQuery::DeriveSnapExtentZCm(Agent->MaxClimbCm);
+
+			UE_LOG(LogTheatreNav, Log,
+				TEXT("snap tolerance: %.1fcm XY / %.1fcm Z (%s) — also the anchor radius"),
+				SnapXY, SnapZ,
+				(CVarSnapXY < 0.0 && CVarSnapZ < 0.0) ? TEXT("derived") : TEXT("CVar override"));
+
+			BuildParams.AnchorSearchRadiusCm = SnapXY;
 			BuildParams.SurfaceFuseToleranceCm = CVarSurfaceFuseToleranceCm.GetValueOnGameThread();
 			BuildParams.bCoincidentSurfaceMerge = CVarCoincidentSurfaceMerge.GetValueOnGameThread() != 0;
+			BuildParams.bMarkAnchoredPruning = CVarMarkAnchoredPruning.GetValueOnGameThread() != 0;
+			BuildParams.bMedianFilterWalkableArea = CVarMedianFilter.GetValueOnGameThread() != 0;
+			BuildParams.StartMarkUE = Start;
+			BuildParams.GoalMarkUE = End;
 
 			bBuilt = TheatreNavRecast::BuildRecastNavData(Soup, BuildParams, Build, Report);
+
+			// Sub-step 4. Chained here rather than in a separate command because the Recast
+			// intermediates it consumes live in `Build`, whose lifetime is this scope.
+			if (bBuilt)
+			{
+				bNavMeshReady = TheatreNavDetour::BuildDetourNavMesh(
+					Build, Agent.GetValue(),
+					BuildParams.CellSizeCm, BuildParams.CellHeightCm,
+					TheatreNavDetour::DefaultMaxSearchNodes,
+					NavHandle, Report);
+			}
+
+			// Sub-step 5.
+			if (bNavMeshReady)
+			{
+				bPathFound = TheatreNavQuery::FindPath(
+					NavHandle, Start, End, SnapXY, SnapZ, Path, Report);
+			}
 		}
 
 		// Logged unconditionally, pass or fail. The report IS the deliverable of this stage — a failure
@@ -265,6 +382,30 @@ namespace TheatreNavHarness
 		if (!bBuilt)
 		{
 			UE_LOG(LogTheatreNav, Error, TEXT("=== NavProbe FAILED (recast): %s ==="), *Report.Message);
+		}
+		else if (!bNavMeshReady)
+		{
+			UE_LOG(LogTheatreNav, Error, TEXT("=== NavProbe FAILED (detour): %s ==="), *Report.Message);
+		}
+		else if (!bPathFound)
+		{
+			// NOT logged as an engine error. Under ADR 33 D9 an infeasible mark pair is a legitimate
+			// two-state ANSWER — the report names which mark and why — not a malfunction. Logging it as
+			// Error would train the reader to treat a correct feasibility verdict as a bug.
+			UE_LOG(LogTheatreNav, Warning, TEXT("=== NavProbe INFEASIBLE: %s ==="), *Report.Message);
+		}
+		else
+		{
+			UE_LOG(LogTheatreNav, Log, TEXT("  path              : %d waypoints, %.0fcm travelled for "
+				"%.0fcm of separation, snap %.1f/%.1fcm, %d polys"),
+				Path.WaypointsUE.Num(), Path.GetPathLengthCm(), FVector::Dist(Start, End),
+				Path.SnapDistanceCm[0], Path.SnapDistanceCm[1], Path.CorridorPolyCount);
+
+			for (int32 WaypointIndex = 0; WaypointIndex < Path.WaypointsUE.Num(); ++WaypointIndex)
+			{
+				UE_LOG(LogTheatreNav, Log, TEXT("    [%d] %s"),
+					WaypointIndex, *Path.WaypointsUE[WaypointIndex].ToString());
+			}
 		}
 
 		if (CVarDumpObj.GetValueOnGameThread() != 0)
@@ -289,23 +430,41 @@ namespace TheatreNavHarness
 			// winding and UE world space, so they load into the same scene and line up — which is the
 			// only way to see WHERE the navmesh is rather than how many polygons it has. A count of 47
 			// cannot tell you it landed on a boulder instead of the ground.
+			const FString ObjStem = FPaths::GetBaseFilename(ObjPath, /*bRemovePath=*/false);
+
 			if (bBuilt)
 			{
 				TArray<FVector> NavVerts;
 				TArray<int32> NavIndices;
 				if (TheatreNavRecast::ExtractDetailMeshUE(Build, NavVerts, NavIndices))
 				{
-					const FString NavObjPath = FPaths::GetBaseFilename(ObjPath, /*bRemovePath=*/false)
-						+ TEXT("-navmesh.obj");
+					const FString NavObjPath = ObjStem + TEXT("-navmesh.obj");
 					TheatreNavObjDump::WriteTriangles(NavVerts, NavIndices, NavObjPath, TEXT("navmesh"));
 					UE_LOG(LogTheatreNav, Log, TEXT("Wrote navmesh OBJ: %s"), *NavObjPath);
+				}
+			}
+
+			// Third artefact: the path itself. Same stem, same space, same winding as the other two, so
+			// all three load into one Maya scene and line up. The question this answers and the report
+			// cannot is whether the path goes AROUND anything — a two-waypoint ribbon straight across a
+			// hole looks identical to a two-waypoint ribbon across open ground in every count we print.
+			if (bPathFound)
+			{
+				const FString PathObjPath = ObjStem + TEXT("-path.obj");
+				if (TheatreNavObjDump::WritePathRibbon(
+						Path.WaypointsUE, /*InWidthCm=*/10.0, /*InZOffsetCm=*/5.0, PathObjPath))
+				{
+					UE_LOG(LogTheatreNav, Log, TEXT("Wrote path OBJ: %s"), *PathObjPath);
 				}
 			}
 		}
 
 		UE_LOG(LogTheatreNav, Log,
-			TEXT("=== NavProbe END status=%s tris=%d gaps=%d gather=%.4fs ==="),
+			TEXT("=== NavProbe END status=%s tris=%d gaps=%d navmesh=%s path=%s total=%.4fs ==="),
 			LexToString(Report.Status), Report.TrianglesGathered, Report.Gaps.Num(),
-			Report.GatherSeconds);
+			bNavMeshReady ? TEXT("READY") : TEXT("none"),
+			bPathFound ? *FString::Printf(TEXT("%d waypoints"), Path.WaypointsUE.Num())
+					   : TEXT("infeasible"),
+			Report.TotalSeconds());
 	}
 }

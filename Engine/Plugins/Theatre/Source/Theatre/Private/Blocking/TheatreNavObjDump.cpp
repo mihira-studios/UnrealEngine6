@@ -209,4 +209,78 @@ namespace TheatreNavObjDump
 			InVerts.Num(), InIndices.Num() / 3, *InFilePath);
 		return true;
 	}
+
+	bool WritePathRibbon(
+		const TArray<FVector>& InPointsUE,
+		double InWidthCm,
+		double InZOffsetCm,
+		const FString& InFilePath)
+	{
+		if (InPointsUE.Num() < 2)
+		{
+			UE_LOG(LogTheatreNavObj, Warning,
+				TEXT("Refusing to write a path OBJ with %d points to '%s'."),
+				InPointsUE.Num(), *InFilePath);
+			return false;
+		}
+
+		TArray<FVector> Verts;
+		TArray<int32> Indices;
+
+		const double HalfWidth = FMath::Max(InWidthCm, 1.0) * 0.5;
+		const FVector Lift(0.0, 0.0, InZOffsetCm);
+
+		// One quad per segment. Perpendicular is taken in XY only: a ribbon that banked with the
+		// terrain would be harder to read against the navmesh underneath it, which is the whole point
+		// of the lift.
+		for (int32 SegIndex = 0; SegIndex + 1 < InPointsUE.Num(); ++SegIndex)
+		{
+			const FVector P0 = InPointsUE[SegIndex] + Lift;
+			const FVector P1 = InPointsUE[SegIndex + 1] + Lift;
+
+			FVector Dir = P1 - P0;
+			Dir.Z = 0.0;
+			if (!Dir.Normalize())
+			{
+				// Two waypoints at the same XY. Nothing to draw, and normalising a zero vector would
+				// give a NaN ribbon that renders as garbage rather than as an absence.
+				continue;
+			}
+
+			const FVector Perp = FVector(-Dir.Y, Dir.X, 0.0) * HalfWidth;
+
+			const int32 Base = Verts.Num();
+			Verts.Add(P0 - Perp);   // A
+			Verts.Add(P0 + Perp);   // B
+			Verts.Add(P1 + Perp);   // C
+			Verts.Add(P1 - Perp);   // D
+
+			// (A, C, B) and (A, D, C), not the natural (A,B,C)/(A,C,D): those wind clockwise from above
+			// and would give the ribbon a -Z normal, so it renders black or invisible in a viewer with
+			// backface culling on.
+			Indices.Append({ Base + 0, Base + 2, Base + 1 });
+			Indices.Append({ Base + 0, Base + 3, Base + 2 });
+		}
+
+		// A marker per waypoint, wider than the ribbon and lifted a little further so it stays legible
+		// where segments meet.
+		const double MarkerHalf = HalfWidth * 3.0;
+		const FVector MarkerLift(0.0, 0.0, InZOffsetCm + 1.0);
+
+		for (const FVector& Point : InPointsUE)
+		{
+			const FVector Centre = Point + MarkerLift;
+			const int32 Base = Verts.Num();
+
+			Verts.Add(Centre + FVector(-MarkerHalf, -MarkerHalf, 0.0));
+			Verts.Add(Centre + FVector( MarkerHalf, -MarkerHalf, 0.0));
+			Verts.Add(Centre + FVector( MarkerHalf,  MarkerHalf, 0.0));
+			Verts.Add(Centre + FVector(-MarkerHalf,  MarkerHalf, 0.0));
+
+			Indices.Append({ Base + 0, Base + 1, Base + 2 });
+			Indices.Append({ Base + 0, Base + 2, Base + 3 });
+		}
+
+		return WriteTriangles(Verts, Indices, InFilePath, TEXT("path"));
+	}
 }

@@ -68,6 +68,36 @@ namespace TheatreNavGeometry
 		bool bIncludeSkeletalMeshes = false;
 	};
 
+	/**
+	 *  FR3's feasibility gate, and the ONLY thing that should ever look at raw mark separation.
+	 *
+	 *  ADR 33 declared this (ETheatreNavFailureReason::OverMaxDistance, "fail fast, never grow the
+	 *  box") and nothing implemented it, so an out-of-envelope hop was solved anyway: a 8919cm probe on
+	 *  2026-08-26 built an 834x603 grid with 527k heightfield spans over 163ms before discovering the
+	 *  marks were in disconnected regions. The answer was correct; spending a Recast build to reach it
+	 *  was not.
+	 *
+	 *  FR3 is a ratified forcing ruling: film shots run 3-5 seconds and marks are bounded in separation
+	 *  by the shot. The default ceiling is the same 5s-at-~10m/s physical bound the worst-case box test
+	 *  in Theatre.Blocking.NavGeometry.SearchBox already asserts against, so the two cannot drift apart
+	 *  silently.
+	 *
+	 *  This is a FEASIBILITY ANSWER, not an error — same class as a mark that will not snap. Growing the
+	 *  box to accommodate a longer hop is explicitly forbidden, because the whole bounded-AABB scoping
+	 *  decision (D1) is what FR3 bought.
+	 *
+	 *  @return true when the hop is within the envelope. False sets Status/FailureReason/Message.
+	 */
+	THEATRE_API bool CheckHopFeasible(
+		const FVector& InStartUE,
+		const FVector& InGoalUE,
+		double InMaxHopDistanceCm,
+		FTheatreBakeReport& OutReport);
+
+	/** FR3's ceiling in cm: 5 seconds at ~10 m/s, the physical bound ADR 33's worst-case box test
+	 *  already uses. Not a tuning knob — raising it reopens D1's scoping decision. */
+	constexpr double DefaultMaxHopDistanceCm = 5000.0;
+
 	/** Which reason an empty span earned, given how many triangles the clip box took from it.
 	 *
 	 *  Public because this single comparison is the difference between "move your box" and "re-cook

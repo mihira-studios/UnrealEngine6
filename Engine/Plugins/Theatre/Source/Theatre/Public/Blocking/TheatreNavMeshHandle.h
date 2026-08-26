@@ -4,6 +4,8 @@
 
 #include "CoreMinimal.h"
 
+#include "Blocking/TheatreNavTypes.h"
+
 // Forward declarations only — both are `class`, verified at DetourNavMesh.h:549 and
 // DetourNavMeshQuery.h:348. Declaring either as `struct` is an ODR violation, not a warning.
 // Callers that dereference these must live in Private/Blocking/; this header stays free of Detour
@@ -54,6 +56,14 @@ public:
 	 *  @param InNavData         Buffer from dtCreateNavMeshData. Consumed either way; do not free or
 	 *                           reuse it after this call, and do not retry with the same pointer.
 	 *  @param InNavDataBytes    Size of that buffer, as reported by dtCreateNavMeshData.
+	 *  @param InAgent           Mesh-level agent dimensions. UE MOVED walkableHeight/Radius/Climb OUT
+	 *                           of dtMeshHeader and UP into dtNavMeshParams, so the tile data no longer
+	 *                           carries them and they cannot be recovered from the buffer.
+	 *  @param InCellSizeCm      The cs the tile was built with. Needed because
+	 *                           dtNavMeshParams::resolutionParams[i].bvQuantFactor is 1/cs, and UE
+	 *                           ALSO removed bvQuantFactor from dtMeshHeader. Getting this wrong does
+	 *                           not fail — it silently mis-quantises the BV tree, so findNearestPoly
+	 *                           starts missing polygons it should find.
 	 *  @param InMaxSearchNodes  dtNavMeshQuery::init's maxNodes. Limits: 0 < value <= 65536
 	 *                           (DetourNavMeshQuery.h:356). Asserted, not clamped.
 	 *  @param OutDetourStatus   Raw dtStatus from whichever init failed, 0 on success. uint32 rather
@@ -64,6 +74,8 @@ public:
 	static FTheatreNavMeshHandle CreateSingleTile(
 		unsigned char* InNavData,
 		int32 InNavDataBytes,
+		const FTheatreNavAgentParams& InAgent,
+		double InCellSizeCm,
 		int32 InMaxSearchNodes,
 		uint32& OutDetourStatus);
 

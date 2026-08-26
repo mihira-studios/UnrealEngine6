@@ -100,10 +100,8 @@ namespace TheatreNavRecast
 		 *  floor in the branches. Slope still applies afterwards via rcClearUnwalkableTriangles, so a
 		 *  vertical env wall is still not floor; category decides ELIGIBILITY, slope decides the rest.
 		 *
-		 *  theatre:navArea is not read yet — nothing queries the attribute — so the override is passed
-		 *  empty and every prim takes its category default. That is a known gap, not an oversight: the
-		 *  USD read is a separate piece, and wiring the resolution path now means it is the only thing
-		 *  left to add.
+		 *  The `theatre:navArea` override arrives on the span, read once per component by the gather —
+		 *  which is the only stage with USD access, since ADR 30 D2 keeps pxr out of this one.
 		 */
 		static void AssignTriangleAreas(
 			const FTheatreNavTriSoup& InSoup,
@@ -129,7 +127,7 @@ namespace TheatreNavRecast
 				ETheatreNavAreaOverride Override = ETheatreNavAreaOverride::Absent;
 
 				const uint8 AreaId = TheatreNavAreas::ResolveAreaId(
-					Span.PrimPath, /*InOverrideValue=*/FString(), Category, Override);
+					Span.PrimPath, Span.NavAreaOverride, Category, Override);
 
 				if (Override == ETheatreNavAreaOverride::Malformed)
 				{
@@ -181,6 +179,405 @@ namespace TheatreNavRecast
 					OutBlockingTris += TriCount;
 				}
 			}
+		}
+
+		/**
+		 *  ADR 33 A2 (B), phase 1 of 2 — pick the span each mark is standing on.
+		 *
+		 *  RUNS BEFORE the ledge and low-height filters. That is a correction to an earlier ordering call
+		 *  of mine which was wrong. Anchoring after the filters looked right — prune from the final set,
+		 *  so an occluded floor can never become an anchor — but it fails on exactly the case that
+		 *  matters: a mark placed AT a tree stands on ground the tree itself occludes, so by the time the
+		 *  filters have run the mark's real surface is already non-walkable and the anchor latches onto
+		 *  some unrelated scrap nearby. Measured 2026-08-26: both marks anchored to slivers and the prune
+		 *  then deleted 475,774 of 475,902 walkable spans, leaving 128 and no contours.
+		 *
+		 *  So the phases split: anchor while the mark's own surface still exists, prune once the filters
+		 *  have had their say. An anchor whose span is filtered away between the phases is not an error —
+		 *  it IS the diagnosis, and phase 2 counts it.
+		 *
+		 *  @return the anchor span, or nullptr when nothing walkable is within the radius.
+		 */
+		static rcSpan* FindMarkAnchor(
+			rcHeightfield& InHeightfield,
+			const FVector& InMarkUE,
+			int32 InAnchorRadiusCells)
+		{
+			rcReal MarkRecast[3];
+			TheatreNav::UnrealToRecastFlat(InMarkUE, MarkRecast);
+
+			// Grid indices come from components 0 and 2. Component 1 is the VERTICAL axis (Recast is
+			// Y-up), so using it as a grid coordinate silently indexes a wrong column.
+			const int32 CentreX = FMath::FloorToInt(
+				(MarkRecast[0] - InHeightfield.bmin[0]) / InHeightfield.cs);
+			const int32 CentreZ = FMath::FloorToInt(
+				(MarkRecast[2] - InHeightfield.bmin[2]) / InHeightfield.cs);
+
+			const double MarkHeightCells = (MarkRecast[1] - InHeightfield.bmin[1]) / InHeightfield.ch;
+
+			rcSpan* Best = nullptr;
+			double BestDelta = TNumericLimits<double>::Max();
+
+			for (int32 OffsetZ = -InAnchorRadiusCells; OffsetZ <= InAnchorRadiusCells; ++OffsetZ)
+			{
+				for (int32 OffsetX = -InAnchorRadiusCells; OffsetX <= InAnchorRadiusCells; ++OffsetX)
+				{
+					const int32 X = CentreX + OffsetX;
+					const int32 Z = CentreZ + OffsetZ;
+					if (X < 0 || X >= InHeightfield.width || Z < 0 || Z >= InHeightfield.height)
+					{
+						continue;
+					}
+
+					for (rcSpan* Span = InHeightfield.spans[X + Z * InHeightfield.width];
+						 Span; Span = Span->next)
+					{
+						if (Span->data.area == RC_NULL_AREA)
+						{
+							continue;
+						}
+
+						// Nearest by smax, the walkable SURFACE. Comparing against smin would measure the
+						// mark against the underside of the solid it is standing on.
+						const double Delta =
+							FMath::Abs(static_cast<double>(Span->data.smax) - MarkHeightCells);
+						if (Delta < BestDelta)
+						{
+							BestDelta = Delta;
+							Best = Span;
+						}
+					}
+				}
+			}
+
+			return Best;
+		}
+
+
+		/**
+		 *  ADR 33 A2 (B), phase 2 of 2 — keep only the walkable components the anchors sit in.
+		 *
+		 *  Labels every currently-walkable span into connected components, then keeps the components
+		 *  containing the anchors and nulls the rest. Pruned spans stay solid and keep occluding; they
+		 *  only stop being floor.
+		 *
+		 *  Components are labelled FIRST and selected second, rather than flood-filling outward from the
+		 *  anchors. The two are equivalent when an anchor is on a real surface, and very much not when it
+		 *  is on a sliver: flood-fill-from-anchor happily returns a 64-span island and prunes the world,
+		 *  whereas labelling first makes the size of what is about to be kept visible BEFORE keeping it.
+		 *  That is what OutKeptSpans exists for, and it is the number that would have caught this
+		 *  immediately.
+		 *
+		 *  Connectivity is the standard heightfield test — two walkable spans in 4-adjacent columns are
+		 *  connected when their tops are within walkableClimb. Deliberately the same predicate Recast
+		 *  uses to build the compact heightfield, so a span kept here is one the next stage also treats
+		 *  as connected. Anything looser keeps spans that then fail to link, which presents as a
+		 *  mysteriously fragmented navmesh.
+		 *
+		 *  @return spans pruned. OutAnchorsOccluded counts anchors whose own span was filtered away
+		 *          between the phases — a mark standing on ground its own object occludes.
+		 */
+		static int32 PruneToAnchoredComponents(
+			rcHeightfield& InOutHeightfield,
+			TArrayView<rcSpan* const> InAnchors,
+			const FVector& InStartMarkUE,
+			const FVector& InGoalMarkUE,
+			int32 InWalkableClimbCells,
+			int32 InAnchorRadiusCells,
+			int32& OutAnchorsOccluded,
+			int32& OutKeptSpans,
+			int32& OutTotalWalkable)
+		{
+			OutAnchorsOccluded = 0;
+			OutKeptSpans = 0;
+			OutTotalWalkable = 0;
+
+			const int32 Width = InOutHeightfield.width;
+			const int32 Height = InOutHeightfield.height;
+			const int32 ColumnCount = Width * Height;
+			if (ColumnCount <= 0)
+			{
+				return 0;
+			}
+
+			// Flattened once. Walking the span linked lists inside the labelling would make this
+			// quadratic in span count, and a large box already carries 500k+ spans.
+			TArray<TArray<rcSpan*>> Columns;
+			Columns.SetNum(ColumnCount);
+			TMap<rcSpan*, TPair<int32, int32>> SpanLocation;
+
+			for (int32 ColumnIndex = 0; ColumnIndex < ColumnCount; ++ColumnIndex)
+			{
+				for (rcSpan* Span = InOutHeightfield.spans[ColumnIndex]; Span; Span = Span->next)
+				{
+					const int32 SpanIndex = Columns[ColumnIndex].Add(Span);
+					if (Span->data.area != RC_NULL_AREA)
+					{
+						++OutTotalWalkable;
+						SpanLocation.Add(Span, TPair<int32, int32>(ColumnIndex, SpanIndex));
+					}
+				}
+			}
+
+			if (OutTotalWalkable == 0)
+			{
+				return 0;
+			}
+
+			// --- Label components over the walkable set.
+			TMap<TPair<int32, int32>, int32> ComponentOf;
+			TArray<int32> ComponentSize;
+
+			const int32 NeighbourOffsets[4][2] = { { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 } };
+			TArray<TPair<int32, int32>> Frontier;
+
+			for (int32 ColumnIndex = 0; ColumnIndex < ColumnCount; ++ColumnIndex)
+			{
+				for (int32 SpanIndex = 0; SpanIndex < Columns[ColumnIndex].Num(); ++SpanIndex)
+				{
+					if (Columns[ColumnIndex][SpanIndex]->data.area == RC_NULL_AREA)
+					{
+						continue;
+					}
+
+					const TPair<int32, int32> Seed(ColumnIndex, SpanIndex);
+					if (ComponentOf.Contains(Seed))
+					{
+						continue;
+					}
+
+					const int32 Label = ComponentSize.Add(0);
+					Frontier.Reset();
+					Frontier.Add(Seed);
+					ComponentOf.Add(Seed, Label);
+
+					while (Frontier.Num() > 0)
+					{
+						const TPair<int32, int32> Current = Frontier.Pop(EAllowShrinking::No);
+						++ComponentSize[Label];
+
+						const rcSpan* CurrentSpan = Columns[Current.Key][Current.Value];
+						const int32 X = Current.Key % Width;
+						const int32 Z = Current.Key / Width;
+
+						for (const int32(&Offset)[2] : NeighbourOffsets)
+						{
+							const int32 NX = X + Offset[0];
+							const int32 NZ = Z + Offset[1];
+							if (NX < 0 || NX >= Width || NZ < 0 || NZ >= Height)
+							{
+								continue;
+							}
+
+							const int32 NeighbourColumn = NX + NZ * Width;
+							for (int32 NeighbourIndex = 0;
+								 NeighbourIndex < Columns[NeighbourColumn].Num(); ++NeighbourIndex)
+							{
+								const rcSpan* Neighbour = Columns[NeighbourColumn][NeighbourIndex];
+								if (Neighbour->data.area == RC_NULL_AREA)
+								{
+									continue;
+								}
+
+								// smax is UNSIGNED. Subtract in a signed type — a downhill step would
+								// otherwise wrap to a huge positive and the climb test would pass for
+								// anything.
+								const int64 Drop = static_cast<int64>(Neighbour->data.smax)
+									- static_cast<int64>(CurrentSpan->data.smax);
+								if (FMath::Abs(Drop) > static_cast<int64>(InWalkableClimbCells))
+								{
+									continue;
+								}
+
+								const TPair<int32, int32> Key(NeighbourColumn, NeighbourIndex);
+								if (!ComponentOf.Contains(Key))
+								{
+									ComponentOf.Add(Key, Label);
+									Frontier.Add(Key);
+								}
+							}
+						}
+					}
+				}
+			}
+
+			// --- Select the anchors' components.
+			//
+			// The phase-1 anchor is nearest-by-HEIGHT, which is the right rule for a mark sitting on a
+			// surface and a meaningless one for a mark floating metres above it — and a mark authored at
+			// an asset origin does exactly that. So the component the nearest span belongs to is treated
+			// as a CANDIDATE, and where a substantially larger component also has a span within the same
+			// radius, that one wins.
+			//
+			// This is not the horizontal search brief A6 forbids. A6 is about moving the MARK to a better
+			// location; this picks which SURFACE, among those the mark is already within tolerance of, it
+			// is standing on. Same distinction as layer disambiguation. The mark's coordinates never
+			// change, and the query stage still enforces the snap tolerance independently.
+			auto LargestComponentNearMark = [&](const FVector& InMarkUE) -> int32
+			{
+				rcReal MarkRecast[3];
+				TheatreNav::UnrealToRecastFlat(InMarkUE, MarkRecast);
+
+				const int32 CentreX = FMath::FloorToInt(
+					(MarkRecast[0] - InOutHeightfield.bmin[0]) / InOutHeightfield.cs);
+				const int32 CentreZ = FMath::FloorToInt(
+					(MarkRecast[2] - InOutHeightfield.bmin[2]) / InOutHeightfield.cs);
+
+				int32 BestLabel = INDEX_NONE;
+				int32 BestSize = 0;
+
+				for (int32 OffsetZ = -InAnchorRadiusCells; OffsetZ <= InAnchorRadiusCells; ++OffsetZ)
+				{
+					for (int32 OffsetX = -InAnchorRadiusCells; OffsetX <= InAnchorRadiusCells; ++OffsetX)
+					{
+						const int32 X = CentreX + OffsetX;
+						const int32 Z = CentreZ + OffsetZ;
+						if (X < 0 || X >= Width || Z < 0 || Z >= Height)
+						{
+							continue;
+						}
+
+						const int32 ColumnIndex = X + Z * Width;
+						for (int32 SpanIndex = 0; SpanIndex < Columns[ColumnIndex].Num(); ++SpanIndex)
+						{
+							if (Columns[ColumnIndex][SpanIndex]->data.area == RC_NULL_AREA)
+							{
+								continue;
+							}
+							if (const int32* Label =
+									ComponentOf.Find(TPair<int32, int32>(ColumnIndex, SpanIndex)))
+							{
+								if (ComponentSize[*Label] > BestSize)
+								{
+									BestSize = ComponentSize[*Label];
+									BestLabel = *Label;
+								}
+							}
+						}
+					}
+				}
+
+				return BestLabel;
+			};
+
+			const FVector MarkPositions[2] = { InStartMarkUE, InGoalMarkUE };
+
+			TSet<int32> KeptComponents;
+			for (int32 AnchorIndex = 0; AnchorIndex < InAnchors.Num(); ++AnchorIndex)
+			{
+				rcSpan* const Anchor = InAnchors[AnchorIndex];
+				if (Anchor == nullptr)
+				{
+					continue;
+				}
+
+				// The anchor WAS walkable in phase 1. If it is not now, the filters removed it — the mark
+				// stands on ground occluded by the very object it was placed against. Counted, not worked
+				// around: substituting a different surface here would be the horizontal search brief A6
+				// forbids, dressed up as a technicality.
+				const TPair<int32, int32>* Location = SpanLocation.Find(Anchor);
+				if (Location == nullptr)
+				{
+					++OutAnchorsOccluded;
+					continue;
+				}
+
+				const int32* NearestLabel = ComponentOf.Find(*Location);
+				if (NearestLabel == nullptr)
+				{
+					continue;
+				}
+
+				// Prefer the largest component the mark is within radius of, over the one the
+				// nearest-by-height span happens to belong to. Measured 2026-08-26: the nearest span was
+				// a fragment inside the hole the tree's own collision carves, its component held 64
+				// spans, and keeping only that pruned 475,774 of 475,902.
+				const int32 LargestLabel = LargestComponentNearMark(MarkPositions[AnchorIndex]);
+				const int32 ChosenLabel =
+					(LargestLabel != INDEX_NONE && ComponentSize[LargestLabel] > ComponentSize[*NearestLabel])
+						? LargestLabel
+						: *NearestLabel;
+
+				if (ChosenLabel != *NearestLabel)
+				{
+					UE_LOG(LogTheatreNavRecast, Log,
+						TEXT("anchor %d: nearest span sits on a %d-span component, preferring the "
+							 "%d-span one also within radius"),
+						AnchorIndex, ComponentSize[*NearestLabel], ComponentSize[ChosenLabel]);
+				}
+
+				KeptComponents.Add(ChosenLabel);
+			}
+
+			// Nothing to keep means every anchor was occluded or absent. Pruning everything would turn
+			// that into an empty navmesh, which the Detour stage would then report as its own problem.
+			// Leave the field untouched so the QUERY stage reports off-navmesh and names the real cause
+			// with the distance to the nearest surface attached.
+			if (KeptComponents.Num() == 0)
+			{
+				return 0;
+			}
+
+			for (const int32 Label : KeptComponents)
+			{
+				OutKeptSpans += ComponentSize[Label];
+			}
+
+			// The component-size distribution, because "kept 128 of 475902" does not say WHICH of two
+			// very different things went wrong, and guessing between them has already cost two rounds.
+			//
+			//   largest component is huge, anchors are on small ones  -> the ANCHORING is picking
+			//     slivers. Nearest-by-height is meaningless for a mark floating metres above the
+			//     surface, which is exactly what a mark authored at an asset origin does.
+			//   every component is small                              -> the walkable FIELD is genuinely
+			//     shattered, and no anchoring rule can assemble a path out of it.
+			{
+				TArray<int32> Sorted = ComponentSize;
+				Sorted.Sort([](int32 A, int32 B) { return A > B; });
+
+				FString TopSizes;
+				for (int32 Index = 0; Index < FMath::Min(5, Sorted.Num()); ++Index)
+				{
+					TopSizes += FString::Printf(TEXT("%s%d"), Index ? TEXT(", ") : TEXT(""), Sorted[Index]);
+				}
+
+				FString AnchorRanks;
+				for (const int32 Label : KeptComponents)
+				{
+					const int32 Size = ComponentSize[Label];
+					const int32 Rank = Sorted.IndexOfByKey(Size);
+					AnchorRanks += FString::Printf(TEXT("%s%d spans (rank %d)"),
+						AnchorRanks.IsEmpty() ? TEXT("") : TEXT(", "), Size, Rank + 1);
+				}
+
+				UE_LOG(LogTheatreNavRecast, Log,
+					TEXT("walkable components: %d total, largest [%s]; anchors sit on %s"),
+					ComponentSize.Num(), *TopSizes, *AnchorRanks);
+			}
+
+			int32 Pruned = 0;
+			for (int32 ColumnIndex = 0; ColumnIndex < ColumnCount; ++ColumnIndex)
+			{
+				for (int32 SpanIndex = 0; SpanIndex < Columns[ColumnIndex].Num(); ++SpanIndex)
+				{
+					rcSpan* Span = Columns[ColumnIndex][SpanIndex];
+					if (Span->data.area == RC_NULL_AREA)
+					{
+						continue;
+					}
+
+					const int32* Label = ComponentOf.Find(TPair<int32, int32>(ColumnIndex, SpanIndex));
+					if (Label == nullptr || !KeptComponents.Contains(*Label))
+					{
+						// Cleared to null, NOT unlinked: the span is still solid geometry and must keep
+						// occluding. It only stops being floor.
+						Span->data.area = RC_NULL_AREA;
+						++Pruned;
+					}
+				}
+			}
+
+			return Pruned;
 		}
 
 		/**
@@ -479,6 +876,33 @@ namespace TheatreNavRecast
 		// --- Filters, in the order the outcome depends on.
 		rcFilterLowHangingWalkableObstacles(&Ctx, WalkableClimbCells, *Heightfield);
 
+		// ADR 33 A2 (B) phase 1 — anchor the marks HERE, while the surface each one is standing on still
+		// exists. The low-height filter below will delete the ground under any object whose collision
+		// rises within agent height of it, and a mark placed AT an object is standing on exactly that
+		// ground. Anchoring afterwards latches onto unrelated scraps; measured, that pruned 475,774 of
+		// 475,902 spans.
+		rcSpan* MarkAnchors[2] = { nullptr, nullptr };
+
+		if (InParams.bMarkAnchoredPruning)
+		{
+			const double AnchorRadiusCm = InParams.AnchorSearchRadiusCm >= 0.0
+				? InParams.AnchorSearchRadiusCm
+				: FMath::CeilToDouble(InParams.Agent.RadiusCm / InParams.CellSizeCm) * InParams.CellSizeCm;
+
+			const int32 AnchorRadiusCells =
+				FMath::Max(1, FMath::CeilToInt(AnchorRadiusCm / InParams.CellSizeCm));
+
+			MarkAnchors[0] = FindMarkAnchor(*Heightfield, InParams.StartMarkUE, AnchorRadiusCells);
+			MarkAnchors[1] = FindMarkAnchor(*Heightfield, InParams.GoalMarkUE, AnchorRadiusCells);
+
+			OutReport.MarkAnchorsFound =
+				(MarkAnchors[0] != nullptr ? 1 : 0) + (MarkAnchors[1] != nullptr ? 1 : 0);
+
+			UE_LOG(LogTheatreNavRecast, Log,
+				TEXT("mark anchors: %d/2 found within %.0fcm (%d cells), pre-filter"),
+				OutReport.MarkAnchorsFound, AnchorRadiusCm, AnchorRadiusCells);
+		}
+
 		// D11 BEFORE the ledge filter. See MergeCoincidentSurfaces: the seams are ledge marks, so the
 		// redundant surface has to be gone before the ledge filter looks for a drop.
 		if (InParams.bCoincidentSurfaceMerge)
@@ -515,6 +939,61 @@ namespace TheatreNavRecast
 			*Heightfield);
 
 		rcFilterWalkableLowHeightSpans(&Ctx, WalkableHeightCells, *Heightfield);
+
+		// ADR 33 A2 (B) phase 2. Phase 1 ran above, before the ledge and low-height filters — see
+		// FindMarkAnchor for why the two are deliberately on opposite sides of them.
+		if (InParams.bMarkAnchoredPruning && MarkAnchors[0] == nullptr && MarkAnchors[1] == nullptr)
+		{
+			UE_LOG(LogTheatreNavRecast, Warning,
+				TEXT("mark-anchored prune: neither mark found a surface to anchor to; pruning skipped so "
+					 "the query stage can name the real cause."));
+		}
+		else if (InParams.bMarkAnchoredPruning)
+		{
+			OutReport.bMarkAnchoredPruningRan = true;
+
+			int32 AnchorsOccluded = 0;
+			int32 KeptSpans = 0;
+			int32 TotalWalkableSpans = 0;
+
+			// The SAME radius phase 1 used and the same number the query stage will snap with. Recomputed
+			// rather than captured because a divergence between the two is the bug this whole pass just
+			// spent two rounds on.
+			const double PruneAnchorRadiusCm = InParams.AnchorSearchRadiusCm >= 0.0
+				? InParams.AnchorSearchRadiusCm
+				: FMath::CeilToDouble(InParams.Agent.RadiusCm / InParams.CellSizeCm) * InParams.CellSizeCm;
+			const int32 PruneAnchorRadiusCells =
+				FMath::Max(1, FMath::CeilToInt(PruneAnchorRadiusCm / InParams.CellSizeCm));
+
+			OutReport.WalkableSpansPrunedByAnchor = PruneToAnchoredComponents(
+				*Heightfield, MakeArrayView(MarkAnchors, 2),
+				InParams.StartMarkUE, InParams.GoalMarkUE,
+				WalkableClimbCells, PruneAnchorRadiusCells,
+				AnchorsOccluded, KeptSpans, TotalWalkableSpans);
+
+			OutReport.MarkAnchorsOccluded = AnchorsOccluded;
+			OutReport.WalkableSpansKeptByAnchor = KeptSpans;
+
+			UE_LOG(LogTheatreNavRecast, Log,
+				TEXT("mark-anchored prune: %d/2 anchors, %d occluded between phases, kept %d of %d "
+					 "walkable spans (%.1f%%), pruned %d"),
+				OutReport.MarkAnchorsFound, AnchorsOccluded, KeptSpans, TotalWalkableSpans,
+				TotalWalkableSpans > 0 ? 100.0 * KeptSpans / TotalWalkableSpans : 0.0,
+				OutReport.WalkableSpansPrunedByAnchor);
+
+			// A prune that keeps a sliver of the walkable set is the failure this pass has already caused
+			// once: 128 spans kept of 475,902, then zero contours. It is caught here rather than left to
+			// surface three stages later as "rcBuildContours produced nothing", which says nothing about
+			// why. Not fatal — the numbers are the finding, and the operator can disable the pass.
+			if (TotalWalkableSpans > 1000 && KeptSpans * 100 < TotalWalkableSpans)
+			{
+				UE_LOG(LogTheatreNavRecast, Warning,
+					TEXT("mark-anchored prune kept under 1%% of the walkable set (%d of %d). The anchors "
+						 "are almost certainly on isolated fragments rather than the real surface. Disable "
+						 "with Theatre.Nav.MarkAnchoredPruning 0 to compare."),
+					KeptSpans, TotalWalkableSpans);
+			}
+		}
 
 		// Timings are split per stage, not lumped. FTheatreBakeReport says why: which stage dominates
 		// decides whether a deferred soup cache or an async split ever gets built, and guessing that is
@@ -555,6 +1034,20 @@ namespace TheatreNavRecast
 		{
 			return FailStage(OutReport, ETheatreNavFailureReason::RecastStageFailed,
 				TEXT("rcErodeWalkableArea"), Ctx.LastError);
+		}
+
+		// ADR 33 A2 (C). Between erosion and regions: it smooths single-cell area speckle, and doing it
+		// before region building means the regions form over the smoothed field rather than around the
+		// speckle. Measured 2026-08-26: 41% of navmesh triangles had aspect > 50 (p90 480, max 7151),
+		// which is where the small bumps and ridges come from.
+		//
+		// Honest scope: this treats a SYMPTOM. The cause is env collision proxies at 11-103m triangle
+		// edges meeting prop collision at 4-9cm, and the durable fix for that is upstream in the assets.
+		// Do not expect this to make a 103m terrain facet follow the terrain.
+		if (InParams.bMedianFilterWalkableArea && !rcMedianFilterWalkableArea(&Ctx, *Compact))
+		{
+			return FailStage(OutReport, ETheatreNavFailureReason::RecastStageFailed,
+				TEXT("rcMedianFilterWalkableArea"), Ctx.LastError);
 		}
 
 		// MONOTONE, not watershed — and NOT a quality preference. Watershed is unreachable.

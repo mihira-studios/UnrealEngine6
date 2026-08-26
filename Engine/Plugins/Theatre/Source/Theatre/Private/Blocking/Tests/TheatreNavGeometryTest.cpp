@@ -594,4 +594,110 @@ bool FTheatreNavGeometryGapReportTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+
+/**
+ *  FR3's feasibility gate.
+ *
+ *  Guards a gap that was live for the whole of spike 1: ETheatreNavFailureReason::OverMaxDistance was
+ *  declared and stringified but never set by anything, so an out-of-envelope hop was solved anyway. On
+ *  2026-08-26 an 8919cm probe built an 834x603 grid with 527k heightfield spans over 163ms before
+ *  discovering the marks were in disconnected regions. The verdict was right; paying a full Recast
+ *  build to reach it was not.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FTheatreNavHopFeasibilityTest,
+	"Theatre.Blocking.NavGeometry.HopFeasibility",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FTheatreNavHopFeasibilityTest::RunTest(const FString& Parameters)
+{
+	using namespace TheatreNavGeometry;
+
+	const FVector Origin = FVector::ZeroVector;
+
+	// The DOCUMENTED ceiling must match the physical bound the worst-case box test above already asserts,
+	// or the two drift apart and one of them starts lying. This constant is what production sets; the
+	// harness cvar currently defaults to disabled for exploration, which is a separate decision.
+	TestEqual(TEXT("documented ceiling is FR3's 5s at ~10m/s"), DefaultMaxHopDistanceCm, 5000.0);
+
+	{
+		FTheatreBakeReport Report;
+		TestTrue(TEXT("a hop inside the envelope passes"),
+			CheckHopFeasible(Origin, FVector(4000.0, 0.0, 0.0), DefaultMaxHopDistanceCm, Report));
+		TestTrue(TEXT("...and does not touch the report"),
+			Report.Status == ETheatreNavSolveStatus::NotRun && Report.Message.IsEmpty());
+	}
+
+	{
+		// Exactly at the ceiling is IN. A gate that rejects its own stated limit makes the documented
+		// number wrong by one epsilon and nothing says so.
+		FTheatreBakeReport Report;
+		TestTrue(TEXT("exactly at the ceiling is feasible"),
+			CheckHopFeasible(Origin, FVector(5000.0, 0.0, 0.0), DefaultMaxHopDistanceCm, Report));
+	}
+
+	{
+		// The measured failure: 8919cm between the marks that cost 163ms to refuse.
+		FTheatreBakeReport Report;
+		TestFalse(TEXT("the 8919cm probe is refused"),
+			CheckHopFeasible(Origin, FVector(8919.0, 0.0, 0.0), DefaultMaxHopDistanceCm, Report));
+		TestTrue(TEXT("...as OverMaxDistance, not a generic failure"),
+			Report.FailureReason == ETheatreNavFailureReason::OverMaxDistance);
+		TestTrue(TEXT("...with a reason naming both numbers"),
+			Report.Message.Contains(TEXT("8919")) && Report.Message.Contains(TEXT("5000")));
+		TestFalse(TEXT("...and it renders without an unhandled reason"),
+			Report.ToDetailedString().Contains(TEXT("<unhandled")));
+	}
+
+	{
+		// Non-positive means NO CEILING and must be a supported value, not an assert. The original
+		// asserted on <= 0, which made a ratified bound un-disableable — and a constraint that cannot be
+		// switched off for investigation gets worked around by editing the constant instead, which is how
+		// the bound quietly becomes a different number.
+		FTheatreBakeReport Report;
+		TestTrue(TEXT("a zero ceiling disables the gate"),
+			CheckHopFeasible(Origin, FVector(1.0e6, 0.0, 0.0), 0.0, Report));
+		TestTrue(TEXT("a negative ceiling disables the gate"),
+			CheckHopFeasible(Origin, FVector(1.0e6, 0.0, 0.0), -1.0, Report));
+		TestTrue(TEXT("...and a disabled gate leaves the report untouched"),
+			Report.Status == ETheatreNavSolveStatus::NotRun && Report.Message.IsEmpty());
+	}
+
+	{
+		// An early refusal must NOT print a stage wall. Every stage line would read zero and every
+		// "<-- ZERO" / "solve CANNOT succeed" callout would fire for stages never asked to run, which
+		// reads as eight extra malfunctions on top of the one real answer.
+		FTheatreBakeReport Report;
+		CheckHopFeasible(Origin, FVector(9000.0, 0.0, 0.0), DefaultMaxHopDistanceCm, Report);
+		const FString Text = Report.ToDetailedString();
+
+		TestTrue(TEXT("the real reason is still named"), Text.Contains(TEXT("OverMaxDistance")));
+		TestTrue(TEXT("and it says why nothing else ran"),
+			Text.Contains(TEXT("refused before the gather")));
+		TestFalse(TEXT("no invented ZERO-stage callouts"), Text.Contains(TEXT("<-- ZERO")));
+		TestFalse(TEXT("no false anchor warning"), Text.Contains(TEXT("CANNOT succeed")));
+		TestFalse(TEXT("no recast stage block at all"), Text.Contains(TEXT("recast stages")));
+	}
+
+	{
+		// Distance is 3D, not planar. A mark directly above another is not a short hop just because its
+		// XY separation is zero — that is a climb, and FR3 bounds the move, not its footprint.
+		FTheatreBakeReport Report;
+		TestFalse(TEXT("vertical separation counts toward the ceiling"),
+			CheckHopFeasible(Origin, FVector(0.0, 0.0, 6000.0), DefaultMaxHopDistanceCm, Report));
+	}
+
+	{
+		// Order must not matter; a gate that depends on which mark is "first" would pass or fail the
+		// same shot depending on authoring order.
+		FTheatreBakeReport Forward, Reverse;
+		const FVector Far(9000.0, 0.0, 0.0);
+		TestEqual(TEXT("the gate is symmetric"),
+			CheckHopFeasible(Origin, Far, DefaultMaxHopDistanceCm, Forward),
+			CheckHopFeasible(Far, Origin, DefaultMaxHopDistanceCm, Reverse));
+	}
+
+	return true;
+}
+
 #endif // WITH_DEV_AUTOMATION_TESTS

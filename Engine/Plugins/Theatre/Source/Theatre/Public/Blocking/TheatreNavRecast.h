@@ -76,6 +76,54 @@ namespace TheatreNavRecast
 		/** D11 on/off, exposed so its effect can be measured rather than argued about. */
 		bool bCoincidentSurfaceMerge = true;
 
+		/**
+		 *  ADR 33 A2 (B) — mark-anchored layer pruning. The two marks, UE world space cm.
+		 *
+		 *  Required when bMarkAnchoredPruning is on: the pruning is SEEDED from these, so without them
+		 *  there is nothing to anchor to. They are the same two points the search box was derived from.
+		 */
+		FVector StartMarkUE = FVector::ZeroVector;
+		FVector GoalMarkUE = FVector::ZeroVector;
+
+		/**
+		 *  Discard every walkable span not reachable from a mark.
+		 *
+		 *  The lead's rule: "if there is no end mark on the scaffolding, we never need to calculate the
+		 *  nav mesh that goes up there." It is justified by the AUTHORING CONVENTION, not by geometry —
+		 *  in this set `env/cliff1/clifwh` (the hero walkable surface) is placed ON `env/cliff1/tergnd`
+		 *  (a coarse base terrain), so where the hero surface exists the base is never what anyone walks
+		 *  on. Measured 2026-08-26: navigating both produced 4 components stacked 210/270/700cm apart,
+		 *  and the two marks anchored into two different ones, which is why the path solve failed.
+		 *
+		 *  COMPLEMENTARY to D11, not a replacement. The merge fuses surfaces that are near-coincident
+		 *  (within one step); this removes surfaces that are genuinely separated AND irrelevant. Turning
+		 *  the merge off does not turn this on, or vice versa.
+		 *
+		 *  Why it also gets walk-under right, which a plain "topmost wins" does not: scaffolding with no
+		 *  mark on it is unreachable, so its deck is pruned, while its geometry still blocks — and
+		 *  rcFilterWalkableLowHeightSpans leaves the ground beneath intact because the clearance exceeds
+		 *  agent height. A solid crate gets the opposite and equally correct treatment: its top is
+		 *  pruned, and the ground under it was already removed as low-ceiling, so the footprint is a hole
+		 *  a ground path routes around.
+		 */
+		bool bMarkAnchoredPruning = true;
+
+		/** How far from a mark, in cm, to look for a span to anchor to. Same reasoning as the query
+		 *  stage's horizontal snap tolerance: the navmesh is inset from the true walkable boundary by
+		 *  the erosion radius, so a mark placed against a wall is that far from any span. Negative
+		 *  derives it as ceil(AgentRadius / cs) * cs. */
+		double AnchorSearchRadiusCm = -1.0;
+
+		/**
+		 *  ADR 33 A2 (C) — rcMedianFilterWalkableArea, which exists in UE's Recast and was never called.
+		 *
+		 *  Smooths single-cell area speckle. Measured 2026-08-26: 41% of navmesh triangles had an aspect
+		 *  ratio over 50 (p90 480, max 7151), which is what produces the small bumps and ridges. This
+		 *  treats the symptom — the cause is env collision proxies at 11-103m triangle edges meeting
+		 *  prop collision at 4-9cm, and the durable fix for that is upstream in the assets.
+		 */
+		bool bMedianFilterWalkableArea = true;
+
 		int32 MinRegionAreaCells = 8;
 		int32 MergeRegionAreaCells = 20;
 		int32 MaxEdgeLenCells = 12;

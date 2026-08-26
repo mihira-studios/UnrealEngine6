@@ -4,6 +4,7 @@
 #include "Blocking/TheatreNavMeshHandle.h"
 
 #include "Detour/DetourAlloc.h"
+#include "Detour/DetourCommon.h"
 #include "Detour/DetourNavMesh.h"
 #include "Detour/DetourNavMeshQuery.h"
 #include "Detour/DetourStatus.h"
@@ -99,6 +100,8 @@ void FTheatreNavMeshHandle::Reset()
 FTheatreNavMeshHandle FTheatreNavMeshHandle::CreateSingleTile(
 	unsigned char* InNavData,
 	int32 InNavDataBytes,
+	const FTheatreNavAgentParams& InAgent,
+	double InCellSizeCm,
 	int32 InMaxSearchNodes,
 	uint32& OutDetourStatus)
 {
@@ -129,20 +132,90 @@ FTheatreNavMeshHandle FTheatreNavMeshHandle::CreateSingleTile(
 		return Handle;
 	}
 
-	// DT_TILE_FREE_DATA transfers ownership of InNavData to Mesh (DetourNavMesh.h:171), so from here
-	// on a successful init means dtFreeNavMesh releases the buffer too. On failure it does NOT, which
-	// is why the failure path below frees it explicitly.
-	const dtStatus MeshStatus = Mesh->init(InNavData, InNavDataBytes, DT_TILE_FREE_DATA);
+	// DO NOT USE dtNavMesh::init(data, dataSize, flags). It is BROKEN in UE's fork.
+	//
+	// That single-tile convenience overload declares a stack-local `dtNavMeshParams params;` and fills
+	// only orig/tileWidth/tileHeight/maxTiles/maxPolys before calling init(&params)
+	// (DetourNavMesh.cpp:1064-1082). UE added `resolutionParams[DT_RESOLUTION_COUNT]` to that struct
+	// and never initialises it there — then init(&params) asserts
+	// `m_params.resolutionParams[i].bvQuantFactor != 0` over all three entries (:1019). So the overload
+	// fires an assertion on uninitialised stack memory, or worse passes on garbage in a build with
+	// DO_CHECK off. Verified by crash in this checkout, 2026-08-26. Same class as the rcBuildRegions
+	// declaration bug: an upstream convenience API that UE's own additions invalidated.
+	//
+	// Doing it by hand: build the params properly, init, then addTile.
+	const dtMeshHeader* Header = reinterpret_cast<const dtMeshHeader*>(InNavData);
+	if (Header->version != DT_NAVMESH_VERSION)
+	{
+		// Replicated from the overload we are bypassing — skipping it would reinterpret a
+		// wrong-version buffer as a header and read garbage bounds.
+		OutDetourStatus = static_cast<uint32>(DT_FAILURE | DT_WRONG_VERSION);
+
+		UE_LOG(LogTheatreNav, Error,
+			TEXT("CreateSingleTile: tile data is version %d, expected %d."),
+			Header->version, DT_NAVMESH_VERSION);
+
+		dtFreeNavMesh(Mesh);
+		FreeNavTileData(InNavData);
+		return Handle;
+	}
+
+	// Zero-initialised because dtNavMeshParams is a bare POD and resolutionParams is exactly the field
+	// the broken overload left as garbage.
+	dtNavMeshParams MeshParams{};
+
+	// UE moved these three out of dtMeshHeader and up to the mesh level, which is why they have to be
+	// passed in rather than read back off the tile.
+	MeshParams.walkableHeight = InAgent.HeightCm;
+	MeshParams.walkableRadius = InAgent.RadiusCm;
+	MeshParams.walkableClimb = InAgent.MaxClimbCm;
+
+	// 1/cs, matching Epic's own fill (RecastNavMeshGenerator.cpp:5636-5637). All three resolutions get
+	// the same value: this navmesh has exactly one, and Epic does the same in its own single-resolution
+	// fallback (PImplRecastNavMesh.cpp:588-589). A zero here is what the assertion catches.
+	checkf(InCellSizeCm > 0.0, TEXT("CreateSingleTile: cell size must be positive, got %f."), InCellSizeCm);
+	const dtReal BvQuantFactor = static_cast<dtReal>(1.0 / InCellSizeCm);
+	for (int32 ResolutionIndex = 0; ResolutionIndex < DT_RESOLUTION_COUNT; ++ResolutionIndex)
+	{
+		MeshParams.resolutionParams[ResolutionIndex].bvQuantFactor = BvQuantFactor;
+	}
+
+	// The rest as the bypassed overload computed them. tileHeight is the Z extent of the RECAST box,
+	// which is index 2 — Recast is Y-up, so index 1 is vertical and would give a nonsense tile grid.
+	dtVcopy(MeshParams.orig, Header->bmin);
+	MeshParams.tileWidth = Header->bmax[0] - Header->bmin[0];
+	MeshParams.tileHeight = Header->bmax[2] - Header->bmin[2];
+	MeshParams.maxTiles = 1;
+	MeshParams.maxPolys = Header->polyCount;
+
+	const dtStatus MeshStatus = Mesh->init(&MeshParams);
 	if (dtStatusFailed(MeshStatus))
 	{
 		OutDetourStatus = static_cast<uint32>(MeshStatus);
 
 		UE_LOG(LogTheatreNav, Error,
-			TEXT("CreateSingleTile: dtNavMesh::init failed, status 0x%08x, %d bytes."),
+			TEXT("CreateSingleTile: dtNavMesh::init(params) failed, status 0x%08x."), OutDetourStatus);
+
+		// Nothing has taken ownership yet. Free the mesh shell and the buffer separately — this is the
+		// exact split-ownership case the unconditional contract in the header exists to close.
+		dtFreeNavMesh(Mesh);
+		FreeNavTileData(InNavData);
+		return Handle;
+	}
+
+	// DT_TILE_FREE_DATA transfers ownership of InNavData to Mesh (DetourNavMesh.h:171), so a successful
+	// addTile means dtFreeNavMesh releases the buffer too. On failure it does NOT.
+	const dtStatus TileStatus = Mesh->addTile(
+		InNavData, InNavDataBytes, DT_TILE_FREE_DATA, /*lastRef=*/0, /*result=*/nullptr);
+
+	if (dtStatusFailed(TileStatus))
+	{
+		OutDetourStatus = static_cast<uint32>(TileStatus);
+
+		UE_LOG(LogTheatreNav, Error,
+			TEXT("CreateSingleTile: dtNavMesh::addTile failed, status 0x%08x, %d bytes."),
 			OutDetourStatus, InNavDataBytes);
 
-		// init() did not take ownership. Free the mesh shell and the buffer separately — this is the
-		// exact split-ownership case the unconditional contract in the header exists to close.
 		dtFreeNavMesh(Mesh);
 		FreeNavTileData(InNavData);
 		return Handle;
