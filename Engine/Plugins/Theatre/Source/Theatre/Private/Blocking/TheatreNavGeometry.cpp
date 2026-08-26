@@ -86,14 +86,17 @@ namespace TheatreNavGeometry
 			const FString& InPrimPath,
 			FName InComponentName,
 			ETheatreNavGatherSkipReason InReason,
-			const FVector& InExtent)
+			const FVector& InExtent,
+			int32 InTrianglesCulled = 0)
 		{
 			FTheatreNavGatherGap& Gap = InOutReport.Gaps.AddDefaulted_GetRef();
 			Gap.PrimPath = InPrimPath;
 			Gap.ComponentName = InComponentName;
 			Gap.Reason = InReason;
 			Gap.WorldBoundsExtentCm = InExtent;
+			Gap.TrianglesCulled = InTrianglesCulled;
 		}
+
 
 		static AUsdStageActor* FindStageActor(UWorld* InWorld)
 		{
@@ -125,39 +128,105 @@ namespace TheatreNavGeometry
 	}
 
 
+	/** Which reason an empty span earned.
+	 *
+	 *  An empty span has exactly two causes and they demand opposite responses: the clip box
+	 *  rejected every triangle (move the box; the asset is fine), or the collision data really was
+	 *  unusable (fix the asset; the box is fine). Collapsing them into one reason is how the
+	 *  gather came to report /world/sq01/env/cliff1/tergnd as "unreadable" from one probe and
+	 *  gather it cleanly from another. The culled delta is the only signal that separates them, so
+	 *  the choice is made HERE, once, rather than at each of the two call sites. */
+	ETheatreNavGatherSkipReason ClassifyEmptySpan(int32 InCulledByThisComponent)
+	{
+		return InCulledByThisComponent > 0
+			? ETheatreNavGatherSkipReason::AllTrianglesCulled
+			: ETheatreNavGatherSkipReason::CollisionDataUnreadable;
+	}
+
+
 	bool AppendTriMeshToSoup(
 		const FTriMeshCollisionData& InData,
 		const FTransform& InLocalToWorld,
-		FTheatreNavTriSoup& InOutSoup)
+		const FBox& InClipBoxUE,
+		FTheatreNavTriSoup& InOutSoup,
+		int32& OutTrianglesCulled)
 	{
 		// T3 sources 2 and 3, resolved here so no call site can apply one and forget the other.
 		const bool bFlip = TheatreNav::NeedsGatherTimeWindingFlip(InLocalToWorld, InData.bFlipNormals);
+
+		// A programmer error in the caller's box derivation, not a data condition. Asserting beats
+		// either silent interpretation: "cull nothing" reintroduces the 235MB case the culling exists
+		// to prevent, and "cull everything" would masquerade as an empty scene.
+		checkf(InClipBoxUE.IsValid, TEXT("AppendTriMeshToSoup: clip box is invalid."));
 
 		if (InData.Vertices.Num() < 3 || InData.Indices.Num() < 1)
 		{
 			return bFlip;
 		}
 
-		const int32 VertBase = InOutSoup.Verts.Num();
-		InOutSoup.Verts.Reserve(VertBase + InData.Vertices.Num());
+		// Lazy vertex emission. SourceToSoup[i] is the soup index for source vertex i, or INDEX_NONE
+		// if no surviving triangle has referenced it yet. One transient int32 per source vertex
+		// (~39MB for a 9.8M-vert cliff) instead of a permanent transformed double vertex each
+		// (~235MB) — and vertices outside the box are never transformed at all.
+		TArray<int32> SourceToSoup;
+		SourceToSoup.Init(INDEX_NONE, InData.Vertices.Num());
 
-		for (const FVector3f& LocalVert : InData.Vertices)
+		auto TransformSourceVert = [&InData, &InLocalToWorld](int32 InSourceIndex) -> FVector
 		{
 			// T6: widen float32 mesh-local to double, THEN transform in double. Never the reverse.
 			// FTriMeshCollisionData::Vertices is FVector3f and bb3 sets are 4km x 6km, which is
 			// exactly where a narrowed world position starts losing centimetres.
-			const FVector WorldVert = InLocalToWorld.TransformPosition(FVector(LocalVert));
-			InOutSoup.Verts.Add(WorldVert);
-			InOutSoup.WorldBounds += WorldVert;
-		}
+			return InLocalToWorld.TransformPosition(FVector(InData.Vertices[InSourceIndex]));
+		};
 
-		InOutSoup.Indices.Reserve(InOutSoup.Indices.Num() + InData.Indices.Num() * 3);
+		// Commits a source vertex to the soup on first use, returning its soup index.
+		auto EmitVert = [&SourceToSoup, &InOutSoup](int32 InSourceIndex, const FVector& InWorldVert) -> int32
+		{
+			int32& SoupIndex = SourceToSoup[InSourceIndex];
+			if (SoupIndex == INDEX_NONE)
+			{
+				SoupIndex = InOutSoup.Verts.Add(InWorldVert);
+				InOutSoup.WorldBounds += InWorldVert;
+			}
+			return SoupIndex;
+		};
 
 		for (const FTriIndices& Tri : InData.Indices)
 		{
-			int32 I0 = VertBase + Tri.v0;
-			int32 I1 = VertBase + Tri.v1;
-			int32 I2 = VertBase + Tri.v2;
+			// Defensive: malformed collision data must not index out of bounds.
+			if (!InData.Vertices.IsValidIndex(Tri.v0)
+				|| !InData.Vertices.IsValidIndex(Tri.v1)
+				|| !InData.Vertices.IsValidIndex(Tri.v2))
+			{
+				++OutTrianglesCulled;
+				continue;
+			}
+
+			// Transformed up front because the cull test needs world positions. A rejected triangle
+			// costs three transforms and nothing else; a vertex shared by several kept triangles is
+			// transformed more than once but stored exactly once. Both are far cheaper than
+			// materialising every vertex in the mesh.
+			const FVector W0 = TransformSourceVert(Tri.v0);
+			const FVector W1 = TransformSourceVert(Tri.v1);
+			const FVector W2 = TransformSourceVert(Tri.v2);
+
+			// Conservative triangle-AABB vs box. Over-including costs a few triangles; under-including
+			// punches invisible holes in the navmesh, so the test must never be tightened into exact
+			// SAT without a very good reason.
+			FBox TriBounds(ForceInit);
+			TriBounds += W0;
+			TriBounds += W1;
+			TriBounds += W2;
+
+			if (!TriBounds.Intersect(InClipBoxUE))
+			{
+				++OutTrianglesCulled;
+				continue;
+			}
+
+			int32 I0 = EmitVert(Tri.v0, W0);
+			int32 I1 = EmitVert(Tri.v1, W1);
+			int32 I2 = EmitVert(Tri.v2, W2);
 
 			if (bFlip)
 			{
@@ -254,6 +323,11 @@ namespace TheatreNavGeometry
 		const double StartSeconds = FPlatformTime::Seconds();
 
 		OutSoup.Reset();
+
+		// Zeroed explicitly because AppendTriMeshToSoup ACCUMULATES into it across every component,
+		// unlike the other counters which are assigned once at the end. Re-using a report would
+		// otherwise double-count.
+		OutReport.TrianglesCulled = 0;
 
 		OutReport.RequestedBoxUE = InParams.SearchBoxUE;
 		OutReport.AgentRadiusCm = InParams.Agent.RadiusCm;
@@ -367,6 +441,11 @@ namespace TheatreNavGeometry
 					bool bAnyFlipped = false;
 					int32 InstancesGathered = 0;
 
+					// Snapshot so this component's contribution to the running total can be recovered.
+					// AppendTriMeshToSoup accumulates into the report-wide counter by design (a caller
+					// totals across components); the per-component delta is what classifies a gap.
+					const int32 CulledBefore = OutReport.TrianglesCulled;
+
 					FTheatreNavSourceSpan& Span = BeginSpan(OutSoup, PrimPath, ComponentName);
 
 					for (int32 InstanceIndex = 0; InstanceIndex < InstanceCount; ++InstanceIndex)
@@ -377,17 +456,22 @@ namespace TheatreNavGeometry
 							continue;
 						}
 
-						bAnyFlipped |= AppendTriMeshToSoup(TriData, InstanceToWorld, OutSoup);
+						// Culling per instance, not per component, is a large win here: a scattered
+						// prop typically has most of its instances outside the box entirely.
+						bAnyFlipped |= AppendTriMeshToSoup(
+							TriData, InstanceToWorld, SearchBox, OutSoup, OutReport.TrianglesCulled);
 						++InstancesGathered;
 					}
 
 					EndSpan(OutSoup, Span, bAnyFlipped);
 
+					const int32 CulledByThis = OutReport.TrianglesCulled - CulledBefore;
+
 					if (Span.IndexCount == 0)
 					{
 						DiscardSpanIfEmpty(OutSoup, Span);
 						AddGap(OutReport, PrimPath, ComponentName,
-							ETheatreNavGatherSkipReason::CollisionDataUnreadable, BoundsExtent);
+							ClassifyEmptySpan(CulledByThis), BoundsExtent, CulledByThis);
 						continue;
 					}
 
@@ -416,11 +500,18 @@ namespace TheatreNavGeometry
 					if (Mesh && Mesh->ContainsPhysicsTriMeshData(true))
 					{
 						FTriMeshCollisionData TriData;
+						int32 CulledByThis = 0;
+
 						if (Mesh->GetPhysicsTriMeshData(&TriData, true))
 						{
+							const int32 CulledBefore = OutReport.TrianglesCulled;
+
 							FTheatreNavSourceSpan& Span = BeginSpan(OutSoup, PrimPath, ComponentName);
-							const bool bFlipped = AppendTriMeshToSoup(TriData, ComponentToWorld, OutSoup);
+							const bool bFlipped = AppendTriMeshToSoup(
+								TriData, ComponentToWorld, SearchBox, OutSoup, OutReport.TrianglesCulled);
 							EndSpan(OutSoup, Span, bFlipped);
+
+							CulledByThis = OutReport.TrianglesCulled - CulledBefore;
 
 							if (Span.IndexCount > 0)
 							{
@@ -432,8 +523,11 @@ namespace TheatreNavGeometry
 							DiscardSpanIfEmpty(OutSoup, Span);
 						}
 
+						// CulledByThis stays 0 when GetPhysicsTriMeshData itself failed, which is
+						// exactly the case that IS a genuine asset defect — so the classifier lands on
+						// CollisionDataUnreadable there without needing a separate branch.
 						AddGap(OutReport, PrimPath, ComponentName,
-							ETheatreNavGatherSkipReason::CollisionDataUnreadable, BoundsExtent);
+							ClassifyEmptySpan(CulledByThis), BoundsExtent, CulledByThis);
 						continue;
 					}
 
@@ -487,6 +581,17 @@ namespace TheatreNavGeometry
 					// ADR 30 D4: conservative box for small uncollided components, skip-and-report for
 					// large ones.
 					const double MaxExtent = BoundsExtent.GetMax();
+
+					// Ordered before the max-extent gate on purpose: a zero-extent box passes that gate
+					// most easily of all, so checking it second would let the degenerate case through
+					// the guard written to catch the opposite problem.
+					if (MaxExtent < InParams.ObbFallbackMinExtentCm)
+					{
+						AddGap(OutReport, PrimPath, ComponentName,
+							ETheatreNavGatherSkipReason::DegenerateBounds, BoundsExtent);
+						continue;
+					}
+
 					if (MaxExtent <= InParams.ObbFallbackMaxExtentCm)
 					{
 						FTheatreNavSourceSpan& Span = BeginSpan(OutSoup, PrimPath, ComponentName);
@@ -521,10 +626,17 @@ namespace TheatreNavGeometry
 		{
 			OutReport.Status = ETheatreNavSolveStatus::Failed;
 			OutReport.FailureReason = ETheatreNavFailureReason::RecastStageFailed;
+			// The culled count is in the message deliberately: it separates the two very different
+			// causes of an empty gather. 0 culled means nothing was found at all (wrong world, wrong
+			// component types, no collision anywhere); a large culled count means geometry WAS found
+			// and all of it sat outside the box, i.e. the box is in the wrong place. A bare "no
+			// triangles" cannot distinguish those and would send you debugging the wrong stage.
 			OutReport.Message = FString::Printf(
-				TEXT("Gather produced no triangles. %d components considered, %d gaps. Box %s. ")
-				TEXT("An empty gather is never a clean result — check the gap list before the Recast stages."),
-				OutReport.ComponentsConsidered, OutReport.Gaps.Num(), *SearchBox.ToString());
+				TEXT("Gather produced no triangles. %d components considered, %d gaps, %d triangles culled ")
+				TEXT("as outside the box. Box %s. An empty gather is never a clean result — if the culled ")
+				TEXT("count is large the box is misplaced, if it is zero nothing was found at all."),
+				OutReport.ComponentsConsidered, OutReport.Gaps.Num(), OutReport.TrianglesCulled,
+				*SearchBox.ToString());
 			return false;
 		}
 

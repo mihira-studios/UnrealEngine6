@@ -43,6 +43,8 @@ const TCHAR* LexToString(ETheatreNavGatherSkipReason InReason)
 	case ETheatreNavGatherSkipReason::TooLargeToBox:               return TEXT("TooLargeToBox");
 	case ETheatreNavGatherSkipReason::ComponentUnresolved:         return TEXT("ComponentUnresolved");
 	case ETheatreNavGatherSkipReason::CollisionDataUnreadable:     return TEXT("CollisionDataUnreadable");
+	case ETheatreNavGatherSkipReason::AllTrianglesCulled:          return TEXT("AllTrianglesCulled");
+	case ETheatreNavGatherSkipReason::DegenerateBounds:            return TEXT("DegenerateBounds");
 	}
 	return TEXT("<unhandled ETheatreNavGatherSkipReason>");
 }
@@ -127,6 +129,24 @@ FString FTheatreBakeReport::ToDetailedString() const
 	Out += FString::Printf(TEXT("  gather            : %d/%d components, %d tris, %d verts, %d winding-flipped\n"),
 		ComponentsGathered, ComponentsConsidered, TrianglesGathered, VerticesGathered,
 		ComponentsWindingFlipped);
+	Out += FString::Printf(TEXT("  culled            : %d tris outside the box%s\n"),
+		TrianglesCulled,
+		// The diagnostic case worth calling out inline: everything was rejected, which means the box
+		// is in the wrong place rather than the scene being empty.
+		(TrianglesGathered == 0 && TrianglesCulled > 0)
+			? TEXT("   <-- ALL of it; the box is in the wrong place") : TEXT(""));
+
+	// D10's split, printed before the Recast stages because it is what DECIDES those stages' inputs.
+	// An unattributed count is called out inline: under D10 unattributed geometry blocks, so it is the
+	// first suspect when the walkable stages come back at zero.
+	Out += FString::Printf(TEXT("  areas (D10)       : %d walkable-candidate tris, %d blocking, %d unattributed%s\n"),
+		WalkableCandidateTriangles, BlockingTriangles, UnattributedTriangles,
+		UnattributedTriangles > 0
+			? TEXT("   <-- unattributed geometry BLOCKS; check prim paths before blaming Recast")
+			: TEXT(""));
+
+	Out += FString::Printf(TEXT("  merge (D11)       : %d walkable spans discarded as coincident\n"),
+		WalkableSpansDiscardedByMerge);
 
 	Out += FString::Printf(TEXT("  recast stages\n"));
 	Out += FString::Printf(TEXT("    walkable tris   : %d%s\n"), WalkableTrianglesMarked, Flag(WalkableTrianglesMarked));
@@ -154,10 +174,20 @@ FString FTheatreBakeReport::ToDetailedString() const
 
 		for (const FTheatreNavGatherGap& Gap : Gaps)
 		{
-			Out += FString::Printf(TEXT("    %-28s  extent %8.1f cm  %s\n"),
+			// The culled count is printed only where it is meaningful. On an AllTrianglesCulled row it
+			// is the whole explanation — "this component is outside your box, by this much" — and on a
+			// CollisionDataUnreadable row a non-zero value says the asset is genuinely bad AND partly
+			// out of frame, which are two separate things to act on. A zero is suppressed rather than
+			// printed: "(0 tris culled)" reads as a measurement when it is an absence.
+			const FString Culled = Gap.TrianglesCulled > 0
+				? FString::Printf(TEXT("  (%d tris culled)"), Gap.TrianglesCulled)
+				: FString();
+
+			Out += FString::Printf(TEXT("    %-28s  extent %8.1f cm  %s%s\n"),
 				LexToString(Gap.Reason),
 				Gap.WorldBoundsExtentCm.GetMax(),
-				Gap.PrimPath.IsEmpty() ? *Gap.ComponentName.ToString() : *Gap.PrimPath);
+				Gap.PrimPath.IsEmpty() ? *Gap.ComponentName.ToString() : *Gap.PrimPath,
+				*Culled);
 		}
 
 		if (Status == ETheatreNavSolveStatus::Solved)

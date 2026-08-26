@@ -62,8 +62,25 @@ enum class ETheatreNavGatherSkipReason : uint8
 	TooLargeToBox,
 	/** GetGeneratedComponent returned nothing for the prim path. */
 	ComponentUnresolved,
-	/** Tri mesh data claimed to exist but came back empty or malformed. */
-	CollisionDataUnreadable
+	/** Tri mesh data claimed to exist but came back empty or malformed. Means the ASSET is wrong.
+	 *  Never used for "the component was outside the box" — see AllTrianglesCulled, which is the
+	 *  case this reason used to swallow. */
+	CollisionDataUnreadable,
+	/** Collision data read fine; every triangle fell outside the clip box, so the component
+	 *  contributed nothing.
+	 *
+	 *  This is NOT an asset defect and must never be reported as one. Before this reason existed the
+	 *  case was labelled CollisionDataUnreadable, which sent a reader to re-cook collision on a
+	 *  perfectly good mesh: /world/sq01/env/cliff1/tergnd gathered cleanly from one probe box and was
+	 *  reported "unreadable" from another, on the same asset in the same session (2026-08-26).
+	 *  Collision data is a property of the mesh, not of where the box is pointed. */
+	AllTrianglesCulled,
+	/** Component bounds have effectively zero extent, so there is nothing to box.
+	 *
+	 *  Caught explicitly because a zero-extent box trivially satisfies ObbFallbackMaxExtentCm and
+	 *  would otherwise emit 12 zero-area triangles AND increment ComponentsGathered — coverage the
+	 *  report claims and Recast silently discards. Observed on /world/sq01/fol/gclmpe1 and gclmpd1. */
+	DegenerateBounds
 };
 
 const TCHAR* LexToString(ETheatreNavSolveStatus InStatus);
@@ -146,6 +163,11 @@ struct FTheatreNavGatherGap
 
 	/** World-space extent, so a human can tell a missing doorknob from a missing cliff. */
 	FVector WorldBoundsExtentCm = FVector::ZeroVector;
+
+	/** Triangles this component lost to the clip box. Meaningful only for the trimesh paths; 0
+	 *  elsewhere. Carried per-gap rather than only in the report total because the total cannot say
+	 *  WHICH component vanished, and that is the question a gap row exists to answer. */
+	int32 TrianglesCulled = 0;
 };
 
 /**
@@ -173,8 +195,16 @@ struct FTheatreNavTriSoup
 
 	TArray<FTheatreNavSourceSpan> Sources;
 
-	/** Accumulated during gather. Asserted against the requested box: triangles landing outside it
-	 *  mean a component transform was misapplied, which is otherwise invisible. */
+	/** Accumulated during gather. NOT contained by the requested box, and must never be asserted to
+	 *  be — the clip test is a conservative triangle-AABB test, so a triangle whose AABB clips the
+	 *  box is kept WHOLE, vertices and all. One coarse terrain triangle spanning the set drags its
+	 *  far vertices thousands of cm outside. Measured 2026-08-26: soup area 5.1x the box area, from
+	 *  ordinary geometry with nothing wrong with it.
+	 *
+	 *  Consequence for the Recast stage: size the heightfield from the REQUESTED BOX, never from
+	 *  this. At cs=10cm that 5.1x is ~8x the cells for no added coverage, and the factor is unbounded
+	 *  — it scales with how coarse the source triangles are. This field is a diagnostic, not an
+	 *  extent. */
 	FBox WorldBounds = FBox(ForceInit);
 
 	int32 NumTriangles() const { return Indices.Num() / 3; }
@@ -224,6 +254,29 @@ struct FTheatreBakeReport
       int32 ComponentsWindingFlipped = 0;
       int32 TrianglesGathered = 0;
       int32 VerticesGathered = 0;
+
+      /** Triangles rejected by the clip-box test during gather. Reported because the pair
+       *  (gathered, culled) is diagnostic in a way neither number is alone: gathered=0 with
+       *  culled=0 means nothing was found, while gathered=0 with culled=10,000,000 means the box is
+       *  in the wrong place. A bare zero cannot distinguish those. */
+      int32 TrianglesCulled = 0;
+
+      // --- Nav area policy (ADR 33 A1 D10). Counted per TRIANGLE, before slope is applied.
+      int32 WalkableCandidateTriangles = 0;
+      int32 BlockingTriangles = 0;
+
+      /** Triangles whose component resolved no prim category. Under D10 these are BLOCKING, so a
+       *  non-zero value here is the first thing to check when a navmesh comes back empty — an
+       *  unattributed landscape becomes an obstacle and takes the whole floor with it. */
+      int32 UnattributedTriangles = 0;
+
+      /** Walkable spans dropped by the coincident-surface merge (ADR 33 A1 D11).
+       *
+       *  Mandatory diagnostic, on the same reasoning as TrianglesCulled: zero confirms the set really
+       *  was single-valued as the zero-down-face evidence predicts, and a large count means either a
+       *  set that violates that or — under D10, with prp/ walkable — a TALL PROP EATING THE GROUND
+       *  beneath it, which is D11's specific failure mode caught rather than shipped. */
+      int32 WalkableSpansDiscardedByMerge = 0;
 
       /** Non-empty => Status must be SolvedWithGaps, never Solved. Surfaces to the human
        *  through the same clarification_needed channel as a feasibility failure. */

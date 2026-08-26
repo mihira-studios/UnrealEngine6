@@ -5,11 +5,13 @@
 
 #include "Blocking/TheatreNavGeometry.h"
 #include "Blocking/TheatreNavObjDump.h"
+#include "Blocking/TheatreNavRecast.h"
 #include "Blocking/TheatreNavTypes.h"
 
 #include "Editor.h"
 #include "Engine/World.h"
 #include "HAL/IConsoleManager.h"
+#include "Misc/DateTime.h"
 #include "Misc/Paths.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogTheatreNav, Log, All);
@@ -77,6 +79,34 @@ namespace TheatreNavHarness
 			TEXT("Theatre.Nav.ObbFallbackMaxExtentCm"), 500.0f,
 			TEXT("Uncollided components with max world extent at or below this get a conservative "
 				 "12-triangle box obstacle. Above it they are skipped and reported (ADR 30 D4)."),
+			ECVF_Default);
+
+		static TAutoConsoleVariable<float> CVarCellSizeCm(
+			TEXT("Theatre.Nav.CellSizeCm"), 10.0f,
+			TEXT("Recast cs. Cell count scales with 1/cs^2, so this is the dominant cost knob and the "
+				 "first thing to coarsen if the poly mesh approaches Detour's 65535-vertex ceiling."),
+			ECVF_Default);
+
+		static TAutoConsoleVariable<float> CVarCellHeightCm(
+			TEXT("Theatre.Nav.CellHeightCm"), 5.0f,
+			TEXT("Recast ch. Also the quantisation of every vertical tolerance: walkableClimb and the "
+				 "surface fuse tolerance both become ceil(cm/ch), so a coarse value silently rounds "
+				 "them up. Set this before tuning either."),
+			ECVF_Default);
+
+		static TAutoConsoleVariable<float> CVarSurfaceFuseToleranceCm(
+			TEXT("Theatre.Nav.SurfaceFuseToleranceCm"), -1.0f,
+			TEXT("ADR 33 A1 D11. Vertical separation at or below which two walkable surfaces are the "
+				 "SAME surface seen twice. Negative means use Theatre.Nav.AgentMaxClimbCm, which is "
+				 "both the default and the principled ceiling: within one step height Recast would "
+				 "have connected them anyway, so fusing removes a seam without changing reachability. "
+				 "Beyond it, fusing DOES change reachability."),
+			ECVF_Default);
+
+		static TAutoConsoleVariable<int32> CVarCoincidentSurfaceMerge(
+			TEXT("Theatre.Nav.CoincidentSurfaceMerge"), 1,
+			TEXT("ADR 33 A1 D11 on/off. Exposed so its effect can be measured rather than argued "
+				 "about — turn it off and compare the discarded-span count against the holes."),
 			ECVF_Default);
 
 		static TAutoConsoleVariable<int32> CVarDumpObj(
@@ -204,14 +234,37 @@ namespace TheatreNavHarness
 
 		const bool bGathered = TheatreNavGeometry::GatherNavGeometry(World, GatherParams, Soup, Report);
 
+		// Sub-step 3. Runs before the report is logged so the Recast stage counts are IN the report
+		// rather than in a second one — a split report is how "which stage produced zero" gets lost.
+		TheatreNavRecast::FRecastBuild Build;
+		bool bBuilt = false;
+
+		if (bGathered)
+		{
+			TheatreNavRecast::FRecastBuildParams BuildParams(SearchBox, Agent.GetValue());
+			BuildParams.CellSizeCm = CVarCellSizeCm.GetValueOnGameThread();
+			BuildParams.CellHeightCm = CVarCellHeightCm.GetValueOnGameThread();
+			BuildParams.SurfaceFuseToleranceCm = CVarSurfaceFuseToleranceCm.GetValueOnGameThread();
+			BuildParams.bCoincidentSurfaceMerge = CVarCoincidentSurfaceMerge.GetValueOnGameThread() != 0;
+
+			bBuilt = TheatreNavRecast::BuildRecastNavData(Soup, BuildParams, Build, Report);
+		}
+
 		// Logged unconditionally, pass or fail. The report IS the deliverable of this stage — a failure
 		// with no report is the silent-failure mode the whole design forbids.
 		UE_LOG(LogTheatreNav, Log, TEXT("\n%s"), *Report.ToDetailedString());
 
 		if (!bGathered)
 		{
-			UE_LOG(LogTheatreNav, Error, TEXT("=== NavProbe FAILED: %s ==="), *Report.Message);
+			UE_LOG(LogTheatreNav, Error, TEXT("=== NavProbe FAILED (gather): %s ==="), *Report.Message);
 			return;
+		}
+
+		// NOT an early return. A failed Recast stage still wants the soup dumped — the soup is the
+		// input that failed, and inspecting it is the whole point of having the dump.
+		if (!bBuilt)
+		{
+			UE_LOG(LogTheatreNav, Error, TEXT("=== NavProbe FAILED (recast): %s ==="), *Report.Message);
 		}
 
 		if (CVarDumpObj.GetValueOnGameThread() != 0)
@@ -219,11 +272,35 @@ namespace TheatreNavHarness
 			FString ObjPath = Args.IsValidIndex(6) ? Args[6] : FString();
 			if (ObjPath.IsEmpty())
 			{
+				// Timestamped, NOT a fixed gather.obj. The fixed path silently overwrote the previous
+				// probe's dump, and on 2026-08-26 that invalidated two analyses in one session —
+				// run-N geometry was compared against run-M's box with nothing in either file saying
+				// they were different runs. Comparing consecutive probes is the ENTIRE point of the
+				// dump, so the default must not destroy the thing being compared against.
+				const FString Stamp = FDateTime::Now().ToString(TEXT("%Y%m%d-%H%M%S"));
 				ObjPath = FPaths::ConvertRelativePathToFull(
-					FPaths::ProjectSavedDir() / TEXT("TheatreNav") / TEXT("gather.obj"));
+					FPaths::ProjectSavedDir() / TEXT("TheatreNav")
+						/ FString::Printf(TEXT("gather-%s.obj"), *Stamp));
 			}
 
 			TheatreNavObjDump::WriteSoup(Soup, ObjPath);
+
+			// Second OBJ: the navmesh itself, alongside the soup that produced it. Both are in UE
+			// winding and UE world space, so they load into the same scene and line up — which is the
+			// only way to see WHERE the navmesh is rather than how many polygons it has. A count of 47
+			// cannot tell you it landed on a boulder instead of the ground.
+			if (bBuilt)
+			{
+				TArray<FVector> NavVerts;
+				TArray<int32> NavIndices;
+				if (TheatreNavRecast::ExtractDetailMeshUE(Build, NavVerts, NavIndices))
+				{
+					const FString NavObjPath = FPaths::GetBaseFilename(ObjPath, /*bRemovePath=*/false)
+						+ TEXT("-navmesh.obj");
+					TheatreNavObjDump::WriteTriangles(NavVerts, NavIndices, NavObjPath, TEXT("navmesh"));
+					UE_LOG(LogTheatreNav, Log, TEXT("Wrote navmesh OBJ: %s"), *NavObjPath);
+				}
+			}
 		}
 
 		UE_LOG(LogTheatreNav, Log,

@@ -42,6 +42,27 @@ namespace
 		return FVector::CrossProduct(V1 - V0, V2 - V0).GetSafeNormal();
 	}
 
+	/** A box large enough to keep any test geometry, for the tests that are not about culling. */
+	const FBox NoCullBox(FVector(-1.0e9, -1.0e9, -1.0e9), FVector(1.0e9, 1.0e9, 1.0e9));
+
+	/**
+	 *  Wrapper for tests whose subject is winding, precision or indexing rather than culling. Asserts
+	 *  nothing was culled, so a future change that makes the cull test over-eager fails HERE — in the
+	 *  tests that are not about culling — rather than quietly shrinking their inputs and weakening
+	 *  what they check.
+	 */
+	bool AppendNoCull(
+		const FTriMeshCollisionData& InData,
+		const FTransform& InTransform,
+		FTheatreNavTriSoup& InOutSoup)
+	{
+		int32 Culled = 0;
+		const bool bFlipped = TheatreNavGeometry::AppendTriMeshToSoup(
+			InData, InTransform, NoCullBox, InOutSoup, Culled);
+		check(Culled == 0);
+		return bFlipped;
+	}
+
 	/** A single flat ground triangle, CCW from above, so its UE normal is +Z. */
 	FTriMeshCollisionData MakeGroundTriangle(bool bInFlipNormals)
 	{
@@ -72,7 +93,7 @@ bool FTheatreNavGeometryTriMeshTest::RunTest(const FString& Parameters)
 	// Identity transform, no bFlipNormals: the source winding must survive untouched.
 	{
 		FTheatreNavTriSoup Soup;
-		const bool bFlipped = TheatreNavGeometry::AppendTriMeshToSoup(
+		const bool bFlipped = AppendNoCull(
 			MakeGroundTriangle(false), FTransform::Identity, Soup);
 
 		TestFalse(TEXT("identity + no bFlipNormals does not flip"), bFlipped);
@@ -84,7 +105,7 @@ bool FTheatreNavGeometryTriMeshTest::RunTest(const FString& Parameters)
 	// bFlipNormals alone must reverse it.
 	{
 		FTheatreNavTriSoup Soup;
-		const bool bFlipped = TheatreNavGeometry::AppendTriMeshToSoup(
+		const bool bFlipped = AppendNoCull(
 			MakeGroundTriangle(true), FTransform::Identity, Soup);
 
 		TestTrue(TEXT("bFlipNormals flips"), bFlipped);
@@ -96,7 +117,7 @@ bool FTheatreNavGeometryTriMeshTest::RunTest(const FString& Parameters)
 	{
 		FTheatreNavTriSoup Soup;
 		const FTransform Mirrored(FQuat::Identity, FVector::ZeroVector, FVector(-1.0, 1.0, 1.0));
-		const bool bFlipped = TheatreNavGeometry::AppendTriMeshToSoup(
+		const bool bFlipped = AppendNoCull(
 			MakeGroundTriangle(false), Mirrored, Soup);
 
 		TestTrue(TEXT("mirrored transform flips"), bFlipped);
@@ -110,7 +131,7 @@ bool FTheatreNavGeometryTriMeshTest::RunTest(const FString& Parameters)
 	{
 		FTheatreNavTriSoup Soup;
 		const FTransform Mirrored(FQuat::Identity, FVector::ZeroVector, FVector(-1.0, 1.0, 1.0));
-		const bool bFlipped = TheatreNavGeometry::AppendTriMeshToSoup(
+		const bool bFlipped = AppendNoCull(
 			MakeGroundTriangle(true), Mirrored, Soup);
 
 		TestFalse(TEXT("mirrored + bFlipNormals cancel"), bFlipped);
@@ -125,7 +146,7 @@ bool FTheatreNavGeometryTriMeshTest::RunTest(const FString& Parameters)
 		const FVector FarOffset(412345.75, -598765.5, 24680.125);
 		const FTransform FarTransform(FQuat::Identity, FarOffset, FVector::OneVector);
 
-		TheatreNavGeometry::AppendTriMeshToSoup(MakeGroundTriangle(false), FarTransform, Soup);
+		AppendNoCull(MakeGroundTriangle(false), FarTransform, Soup);
 
 		TestTrue(TEXT("far-from-origin vertex keeps sub-cm precision"),
 			Soup.Verts[0].Equals(FarOffset, 1e-6));
@@ -134,8 +155,8 @@ bool FTheatreNavGeometryTriMeshTest::RunTest(const FString& Parameters)
 	// Appending twice must offset the second batch's indices, not alias the first's vertices.
 	{
 		FTheatreNavTriSoup Soup;
-		TheatreNavGeometry::AppendTriMeshToSoup(MakeGroundTriangle(false), FTransform::Identity, Soup);
-		TheatreNavGeometry::AppendTriMeshToSoup(
+		AppendNoCull(MakeGroundTriangle(false), FTransform::Identity, Soup);
+		AppendNoCull(
 			MakeGroundTriangle(false),
 			FTransform(FQuat::Identity, FVector(1000.0, 0.0, 0.0), FVector::OneVector),
 			Soup);
@@ -154,8 +175,8 @@ bool FTheatreNavGeometryTriMeshTest::RunTest(const FString& Parameters)
 	// requested box, and that check is worthless if bounds only track the last component.
 	{
 		FTheatreNavTriSoup Soup;
-		TheatreNavGeometry::AppendTriMeshToSoup(MakeGroundTriangle(false), FTransform::Identity, Soup);
-		TheatreNavGeometry::AppendTriMeshToSoup(
+		AppendNoCull(MakeGroundTriangle(false), FTransform::Identity, Soup);
+		AppendNoCull(
 			MakeGroundTriangle(false),
 			FTransform(FQuat::Identity, FVector(1000.0, 0.0, 0.0), FVector::OneVector),
 			Soup);
@@ -169,9 +190,122 @@ bool FTheatreNavGeometryTriMeshTest::RunTest(const FString& Parameters)
 	{
 		FTheatreNavTriSoup Soup;
 		FTriMeshCollisionData Empty;
-		TheatreNavGeometry::AppendTriMeshToSoup(Empty, FTransform::Identity, Soup);
+		AppendNoCull(Empty, FTransform::Identity, Soup);
 
 		TestTrue(TEXT("empty collision data appends nothing"), Soup.IsEmpty());
+	}
+
+	return true;
+}
+
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FTheatreNavGeometryCullTest,
+	"Theatre.Blocking.NavGeometry.TriMeshCulling",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FTheatreNavGeometryCullTest::RunTest(const FString& Parameters)
+{
+	// The ground triangle spans (0,0,0)-(100,0,0)-(0,100,0).
+	const FBox TightBox(FVector(-10.0, -10.0, -10.0), FVector(200.0, 200.0, 10.0));
+
+	// Inside: kept, nothing culled.
+	{
+		FTheatreNavTriSoup Soup;
+		int32 Culled = 0;
+		TheatreNavGeometry::AppendTriMeshToSoup(
+			MakeGroundTriangle(false), FTransform::Identity, TightBox, Soup, Culled);
+
+		TestEqual(TEXT("a triangle inside the box is kept"), Soup.NumTriangles(), 1);
+		TestEqual(TEXT("nothing culled"), Culled, 0);
+		TestEqual(TEXT("its three vertices were emitted"), Soup.Verts.Num(), 3);
+	}
+
+	// Far outside: culled, and — the point of the whole change — NO vertices are emitted. Culling
+	// triangles while still materialising every vertex would not have fixed anything, since the
+	// vertex array is where the 235MB actually goes.
+	{
+		FTheatreNavTriSoup Soup;
+		int32 Culled = 0;
+		const FTransform FarAway(FQuat::Identity, FVector(100000.0, 0.0, 0.0), FVector::OneVector);
+		TheatreNavGeometry::AppendTriMeshToSoup(
+			MakeGroundTriangle(false), FarAway, TightBox, Soup, Culled);
+
+		TestEqual(TEXT("a triangle outside the box is culled"), Soup.NumTriangles(), 0);
+		TestEqual(TEXT("one triangle counted as culled"), Culled, 1);
+		TestEqual(TEXT("NO orphan vertices are emitted for culled triangles"), Soup.Verts.Num(), 0);
+		TestTrue(TEXT("bounds stay untouched when everything is culled"),
+			!static_cast<bool>(Soup.WorldBounds.IsValid));
+	}
+
+	// Straddling the boundary: kept. Under-including here would punch an invisible hole in the
+	// navmesh at exactly the place a character walks out of the box, so the test must be conservative.
+	{
+		FTheatreNavTriSoup Soup;
+		int32 Culled = 0;
+		// Shifted so the triangle hangs mostly outside but clips the corner.
+		const FTransform Straddle(FQuat::Identity, FVector(150.0, 150.0, 0.0), FVector::OneVector);
+		TheatreNavGeometry::AppendTriMeshToSoup(
+			MakeGroundTriangle(false), Straddle, TightBox, Soup, Culled);
+
+		TestEqual(TEXT("a straddling triangle is kept"), Soup.NumTriangles(), 1);
+		TestEqual(TEXT("nothing culled"), Culled, 0);
+	}
+
+	// Mixed mesh: shared vertices must be emitted once, and only for surviving triangles. This is the
+	// remap's real job — an implementation that emitted per-triangle would pass the counts above and
+	// fail here with duplicated vertices.
+	{
+		FTriMeshCollisionData Data;
+		// Two triangles sharing an edge, near the origin.
+		Data.Vertices.Add(FVector3f(0.0f, 0.0f, 0.0f));      // 0  shared
+		Data.Vertices.Add(FVector3f(100.0f, 0.0f, 0.0f));    // 1  shared
+		Data.Vertices.Add(FVector3f(0.0f, 100.0f, 0.0f));    // 2
+		Data.Vertices.Add(FVector3f(100.0f, 100.0f, 0.0f));  // 3
+		// And a third triangle far away, which must contribute nothing at all.
+		Data.Vertices.Add(FVector3f(500000.0f, 0.0f, 0.0f)); // 4
+		Data.Vertices.Add(FVector3f(500100.0f, 0.0f, 0.0f)); // 5
+		Data.Vertices.Add(FVector3f(500000.0f, 100.0f, 0.0f));// 6
+
+		auto AddTri = [&Data](int32 A, int32 B, int32 C)
+		{
+			FTriIndices Tri;
+			Tri.v0 = A;
+			Tri.v1 = B;
+			Tri.v2 = C;
+			Data.Indices.Add(Tri);
+		};
+		AddTri(0, 1, 2);
+		AddTri(1, 3, 2);
+		AddTri(4, 5, 6);
+
+		FTheatreNavTriSoup Soup;
+		int32 Culled = 0;
+		TheatreNavGeometry::AppendTriMeshToSoup(Data, FTransform::Identity, TightBox, Soup, Culled);
+
+		TestEqual(TEXT("two near triangles kept"), Soup.NumTriangles(), 2);
+		TestEqual(TEXT("one far triangle culled"), Culled, 1);
+		// 4 unique vertices, not 6 (per-triangle emission) and not 7 (no culling at all).
+		TestEqual(TEXT("shared vertices emitted once, far vertices not at all"), Soup.Verts.Num(), 4);
+
+		// The surviving indices must actually address the right positions after remapping — an
+		// off-by-one in the remap would still produce the counts above.
+		for (int32 Index : Soup.Indices)
+		{
+			TestTrue(TEXT("every index is in range"), Soup.Verts.IsValidIndex(Index));
+			TestTrue(TEXT("no index addresses a far-away vertex"), Soup.Verts[Index].X < 1000.0);
+		}
+	}
+
+	// The counter accumulates rather than resetting, so a caller can total across many components.
+	{
+		FTheatreNavTriSoup Soup;
+		int32 Culled = 7;
+		const FTransform FarAway(FQuat::Identity, FVector(100000.0, 0.0, 0.0), FVector::OneVector);
+		TheatreNavGeometry::AppendTriMeshToSoup(
+			MakeGroundTriangle(false), FarAway, TightBox, Soup, Culled);
+
+		TestEqual(TEXT("cull counter accumulates, never resets"), Culled, 8);
 	}
 
 	return true;
@@ -321,6 +455,141 @@ bool FTheatreNavGeometrySearchBoxTest::RunTest(const FString& Parameters)
 	TestTrue(
 		FString::Printf(TEXT("worst-case hop box stays under 70m (got %.0fcm)"), LongestSideCm),
 		LongestSideCm < 7000.0);
+
+	return true;
+}
+
+
+/**
+ *  The gap-reason split.
+ *
+ *  Guards the regression this reason pair was created for: /world/sq01/env/cliff1/tergnd gathered
+ *  cleanly from one probe box and was reported CollisionDataUnreadable from another, in the same
+ *  session, on the same asset. Collision data is a property of the mesh, not of where the box points,
+ *  so at most one of those two reports could be true. The culled delta is the only available signal
+ *  that separates them.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FTheatreNavGeometryEmptySpanReasonTest,
+	"Theatre.Blocking.NavGeometry.EmptySpanReason",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FTheatreNavGeometryEmptySpanReasonTest::RunTest(const FString& Parameters)
+{
+	using namespace TheatreNavGeometry;
+
+	// Nothing culled => the data really was unusable. This is the asset-defect verdict and it must
+	// stay reachable; a classifier that always blamed the box would be just as wrong in reverse.
+	TestTrue(TEXT("no culled triangles reads as an asset defect"),
+		ClassifyEmptySpan(0) == ETheatreNavGatherSkipReason::CollisionDataUnreadable);
+
+	// Anything culled => the component was outside the box. One triangle is enough: the span is empty
+	// and something was rejected, so rejection is the whole explanation.
+	TestTrue(TEXT("a single culled triangle already means outside-the-box"),
+		ClassifyEmptySpan(1) == ETheatreNavGatherSkipReason::AllTrianglesCulled);
+	TestTrue(TEXT("a large culled count means the same thing"),
+		ClassifyEmptySpan(10000000) == ETheatreNavGatherSkipReason::AllTrianglesCulled);
+
+	// A negative delta is arithmetically impossible — the counter only increments — so if one ever
+	// arrives the subtraction that produced it is wrong. Blame the asset rather than silently
+	// claiming the box is misplaced: the asset verdict sends a human to look at the data, and looking
+	// is what surfaces the real bug.
+	TestTrue(TEXT("an impossible negative delta does not read as outside-the-box"),
+		ClassifyEmptySpan(-1) == ETheatreNavGatherSkipReason::CollisionDataUnreadable);
+
+	return true;
+}
+
+
+/**
+ *  Per-component culled deltas.
+ *
+ *  ClassifyEmptySpan is only correct if the number handed to it is this component's own culled count.
+ *  AppendTriMeshToSoup deliberately ACCUMULATES into a shared counter so a caller can total across
+ *  components, which means the per-component value has to be recovered by subtraction. This guards
+ *  that recovery: if the accumulator were ever reset per call, every delta would equal the running
+ *  total and the second component in any gather would be misclassified.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FTheatreNavGeometryCulledDeltaTest,
+	"Theatre.Blocking.NavGeometry.CulledDelta",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FTheatreNavGeometryCulledDeltaTest::RunTest(const FString& Parameters)
+{
+	const FBox TightBox(FVector(-10.0, -10.0, -10.0), FVector(200.0, 200.0, 10.0));
+	const FTriMeshCollisionData Data = MakeGroundTriangle(false);
+
+	FTheatreNavTriSoup Soup;
+	int32 Running = 0;
+
+	// Component A: inside the box, contributes, culls nothing.
+	const int32 BeforeA = Running;
+	TheatreNavGeometry::AppendTriMeshToSoup(Data, FTransform::Identity, TightBox, Soup, Running);
+	const int32 DeltaA = Running - BeforeA;
+
+	// Component B: far outside, contributes nothing, culls its one triangle.
+	const int32 BeforeB = Running;
+	const FTransform FarAway(FQuat::Identity, FVector(100000.0, 0.0, 0.0), FVector::OneVector);
+	TheatreNavGeometry::AppendTriMeshToSoup(Data, FarAway, TightBox, Soup, Running);
+	const int32 DeltaB = Running - BeforeB;
+
+	TestEqual(TEXT("component A culled nothing"), DeltaA, 0);
+	TestEqual(TEXT("component B culled its own triangle"), DeltaB, 1);
+	TestEqual(TEXT("the shared counter holds the total, not the last delta"), Running, 1);
+
+	// The point of the whole exercise: the same soup, two components, opposite verdicts.
+	TestTrue(TEXT("A is not blamed for B's rejection"),
+		TheatreNavGeometry::ClassifyEmptySpan(DeltaA) == ETheatreNavGatherSkipReason::CollisionDataUnreadable);
+	TestTrue(TEXT("B is correctly reported as outside the box"),
+		TheatreNavGeometry::ClassifyEmptySpan(DeltaB) == ETheatreNavGatherSkipReason::AllTrianglesCulled);
+
+	return true;
+}
+
+
+/**
+ *  The gap row a human actually reads.
+ *
+ *  A correct reason that renders as an unreadable row helps nobody, and the culled count is the half
+ *  of an AllTrianglesCulled row that says HOW far outside the box the component was.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FTheatreNavGeometryGapReportTest,
+	"Theatre.Blocking.NavGeometry.GapReport",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FTheatreNavGeometryGapReportTest::RunTest(const FString& Parameters)
+{
+	FTheatreBakeReport Report;
+	Report.Status = ETheatreNavSolveStatus::SolvedWithGaps;
+
+	FTheatreNavGatherGap& Culled = Report.Gaps.AddDefaulted_GetRef();
+	Culled.PrimPath = TEXT("/world/sq01/env/cliff1/tergnd");
+	Culled.Reason = ETheatreNavGatherSkipReason::AllTrianglesCulled;
+	Culled.TrianglesCulled = 4242;
+
+	FTheatreNavGatherGap& Bad = Report.Gaps.AddDefaulted_GetRef();
+	Bad.PrimPath = TEXT("/world/sq01/prp/brokenc1");
+	Bad.Reason = ETheatreNavGatherSkipReason::CollisionDataUnreadable;
+
+	FTheatreNavGatherGap& Degenerate = Report.Gaps.AddDefaulted_GetRef();
+	Degenerate.PrimPath = TEXT("/world/sq01/fol/gclmpe1");
+	Degenerate.Reason = ETheatreNavGatherSkipReason::DegenerateBounds;
+
+	const FString Text = Report.ToDetailedString();
+
+	TestTrue(TEXT("the culled reason is named"), Text.Contains(TEXT("AllTrianglesCulled")));
+	TestTrue(TEXT("the degenerate reason is named"), Text.Contains(TEXT("DegenerateBounds")));
+	TestTrue(TEXT("the culled count is shown"), Text.Contains(TEXT("4242 tris culled")));
+	TestTrue(TEXT("the culpable prim is named"), Text.Contains(TEXT("/world/sq01/env/cliff1/tergnd")));
+
+	// A zero count must not render, or every genuine asset defect grows a "(0 tris culled)" tail that
+	// reads as a measurement rather than an absence.
+	TestFalse(TEXT("a zero culled count is not printed"), Text.Contains(TEXT("(0 tris culled)")));
+
+	// LexToString must not fall through to its <unhandled> arm for anything the gather can emit.
+	TestFalse(TEXT("no unhandled reason reaches the report"), Text.Contains(TEXT("<unhandled")));
 
 	return true;
 }

@@ -404,3 +404,197 @@ POD geometry contract (ADR 30 D1/D2). Once the gather, build and query stages ar
        item 1 means this ADR claims no compile and no runtime verification of anything.
 
 > **Ratification record:** _pending._
+
+---
+
+# Amendment A1 — Nav area policy and coincident-surface merge
+
+**Status: LEAD-RATIFIED 2026-08-26.** Both decisions below were ruled by the project lead in session.
+They are not proposals. They add D10 and D11 to the Decision section above and are binding on
+sub-step 3.
+
+**Why this amendment exists and did not before:** every decision in the body of this ADR was written
+against zero runtime evidence — Open item 1 says so explicitly. On 2026-08-26 `GatherNavGeometry`
+executed for the first time, against bb3 `sq01`. The measurements below are the first real data this
+initiative has ever had, and two of them force decisions the body could not have made.
+
+## Evidence base — first real gather, 2026-08-26
+
+Recorded here because both decisions rest on it and it is not reproducible from the source tree.
+
+**E1 — Foliage contributes walkable surface high above the ground.** Slope alone (44°) marks as
+walkable:
+
+| span | walkable tris | of those, >1 m above the ground band |
+|---|---|---|
+| `/world/sq01/fol/ficutb1` (tree) | 81 | **81** |
+| `/world/sq01/fol/ficupa1` (palm) | 336 | **142** |
+| `/world/sq01/prp/grocka1` (boulder) | 3443 | 0 |
+| `/world/sq01/env/cliff1/clifwh` | 13 | 0 |
+
+223 canopy triangles pass the walkable-slope test in a single ~15 m box containing two plants.
+`rcFilterWalkableLowHeightSpans` removes some, but the topmost frond layer has open sky above it and
+survives; beyond that the only defence is `minRegionArea`, a tuning parameter rather than a
+guarantee. Once those polygons exist `dtNavMeshQuery::findNearestPoly` can snap a mark onto them.
+
+**E2 — Triangle count is NOT the problem.** The same box gathered 17,941 triangles total. Recast
+routinely processes millions. **Do not build a mesh-simplification step**; it costs asset work, does
+not change what is semantically walkable, and leaves fewer still-walkable canopy triangles.
+
+**E3 — Env collision proxies are open shells with zero downward faces.**
+
+| span | tris | up | side | down | boundary edges |
+|---|---|---|---|---|---|
+| `clifwh` | 27 | 27 | 0 | **0** | 15 |
+| `cliffw` | 3 | 2 | 1 | **0** | 5 |
+| `tergnd` | 2 | 2 | 0 | **0** | 4 |
+
+Not one closed solid anywhere in the set. The env collision proxies are heightfield patches —
+structurally incapable of representing an overhang, bridge, cave or mezzanine.
+
+**E4 — Winding is correct, and the old detection heuristic was wrong.** The prior guidance ("every
+source group carrying `__flipped`, or none, means the winding resolution is wrong") is **retired**.
+Every prim carries the same Y-up→Z-up mirror, so every component legitimately flips; 8-of-8 flipped
+was a false alarm. The valid test is the **sign of the ground normal**: `tergnd` mean Nz **+0.997**,
+`clifwh` +0.991 with 27/27 faces up. Use that, never the flip count.
+
+---
+
+## D10 — Nav area policy: `env/` and `prp/` are walkable, everything else is `RC_NULL_AREA`
+
+Walkable surface is decided by **prim category, then slope** — never by slope alone.
+
+| USD category | Rasterised as | Effect |
+|---|---|---|
+| `env/` | walkable, subject to slope | provides floor |
+| `prp/` | walkable, subject to slope | provides floor |
+| `fol/` | `RC_NULL_AREA` | blocks, never becomes floor |
+| `chr/` and everything else | `RC_NULL_AREA` | blocks, never becomes floor |
+
+Per-prim override: a custom USD string attribute **`theatre:navArea`**, authored via the same
+mechanism as `theatre:skelRootSuffix` (`primlib.set_custom_string_attr`). Category is the default;
+the attribute wins where present.
+
+**`theatre:navArea` is the one-way door in this amendment.** Once shots author it, its name, its
+value set and its meaning-when-absent are a pipeline contract that cannot be quietly changed. Ratified
+as such.
+
+### Why `prp/` is walkable — a correction to the originally proposed policy
+
+The first proposal put `prp/` in `RC_NULL_AREA` alongside `fol/`. **The lead rejected that, correctly.**
+A `RC_NULL_AREA` prop is an *obstacle*: a 30 cm rock half-buried in terrain would punch a hole in
+walkable ground and force the character to path around it, which reads as wrong on screen. E1 shows
+`grocka1`'s 3443 walkable triangles all sit at ground level — a rock a character should step over,
+not circle. Keeping `prp/` walkable is the behaviour a director expects.
+
+### The weakness, recorded rather than hidden
+
+Keying policy off prim-path prefixes **will** be wrong for anything walkable authored under a
+non-walkable category, and for anything unwalkable under `prp/`. That is precisely why
+`theatre:navArea` exists; it is not optional polish. A build that ships the category defaults without
+the override mechanism has shipped a rule with no escape hatch.
+
+---
+
+## D11 — Coincident-surface merge, NOT "keep the topmost span"
+
+**The requirement, in the lead's words:** as long as surfaces overlap, the result is one continuous
+navmesh even if offset from the true surface; a genuine gap appears as a hole.
+
+**Offset is cheap here specifically because ADR 29's two-bone IK pass runs downstream** and corrects
+foot placement against real geometry at bake time. The navmesh must be topologically right, not
+geometrically exact. This reasoning does **not** transfer to a game navmesh.
+
+### The rule
+
+> Within a heightfield column, walk walkable spans top-down. Discard any span within
+> `SurfaceFuseToleranceCm` of the one above it — same surface, offset. A span separated by **more**
+> than the tolerance is a genuine second layer and is **KEPT**.
+
+It is the topmost **walkable** span that competes. `RC_NULL_AREA` spans still rasterise and still
+occlude, so a low canopy correctly removes the floor beneath it via `rcFilterWalkableLowHeightSpans`.
+D10 and D11 compose rather than fight.
+
+| case | result |
+|---|---|
+| two cliff walls (`clifwh` / `cliffw`) diverging by 20 cm | fused, continuous |
+| boulder embedded in ground | fused, character steps over |
+| 3 m crate under `prp/` | two layers, ground preserved, path goes around |
+| walkway 3 m above ground | both preserved |
+| genuine gap, no geometry | hole |
+
+### Why not "keep the topmost walkable span, period"
+
+That was the original proposal and **D10 breaks it.** With `prp/` walkable, a 3 m crate's top becomes
+the topmost walkable span, the ground beneath it is discarded, and its near-vertical sides put it far
+beyond `walkableClimb` (35 cm) from anything — leaving a **hole in the ground where the crate stands
+plus an unreachable walkable island on top of it.** That is strictly worse than either policy alone,
+and it fails silently as a plausible-looking wrong path. The correction is recorded because the
+naive form is the one a reader will reinvent.
+
+### `Theatre.Nav.SurfaceFuseToleranceCm` — default and ceiling are both `AgentMaxClimbCm`
+
+An earlier argument in this initiative held that a fuse threshold was an unprincipled guess and that a
+pure upper envelope avoided it. **That argument depended on `env/`-only walkability**, where E3
+guarantees the input has no height. D10 makes props walkable, props have height, and the threshold
+becomes load-bearing. The objection does not survive D10.
+
+The threshold is nonetheless **not** a guess:
+
+> Two surfaces within one step height are surfaces Recast would have connected anyway, so fusing them
+> removes a seam without changing reachability. Fusing beyond one step height **does** change
+> reachability.
+
+So `AgentMaxClimbCm` is the principled *ceiling*, not merely a convenient default. Exceeding it is a
+correctness change, not a tuning choice.
+
+**Do not reuse `walkableClimb` as `flagMergeThr` by convention.** That silently makes one number serve
+two jobs — "how high can the mannequin step" and "how far apart are two surfaces still the same
+surface." They are separate cvars that happen to share a default.
+
+### Mandatory diagnostic
+
+The merge **must report the count of discarded walkable spans**, on the same reasoning as
+`TrianglesCulled` in D7 — the pair is diagnostic where neither number is alone. `discarded = 0`
+confirms the set really was single-valued as E3 predicts. A large count means either a set that
+violates E3 or, under D10, **a tall prop eating the ground beneath it** — which is the D11 failure
+mode above, caught rather than shipped.
+
+---
+
+## Consequences for the build order
+
+Sub-step 3 (Recast build) gains two obligations that its entry in the Build Order section does not
+mention:
+
+1. Per-triangle area assignment from the owning `FTheatreNavSourceSpan`'s `PrimPath` **before**
+   `rcRasterizeTriangles`, rather than `rcMarkWalkableTriangles` on slope alone.
+2. The coincident-surface merge pass over the heightfield, plus its discarded-span counter in
+   `FTheatreBakeReport`.
+
+**Unchanged and reaffirmed:** size the Recast heightfield from the **requested box**, never from
+`FTheatreNavTriSoup::WorldBounds`. Measured 2026-08-26, soup area is **5.1×** box area from ordinary
+geometry — the clip test is a conservative triangle-AABB test, so a clipping triangle is kept whole
+and coarse terrain drags its far vertices thousands of cm outside. The factor is unbounded; it scales
+with source-triangle coarseness.
+
+## Ratification checklist — amendment items
+
+10. [x] **D10** — `env/` + `prp/` walkable, all else `RC_NULL_AREA`, `theatre:navArea` per-prim
+        override. **RULED 2026-08-26.** Accepts `theatre:navArea` as a one-way pipeline contract and
+        accepts that prefix-keyed policy needs the override to be correct.
+11. [x] **D11** — coincident-surface merge with genuinely separated layers preserved;
+        `SurfaceFuseToleranceCm` defaulting to and ceilinged at `AgentMaxClimbCm`; discarded-span
+        count mandatory. **RULED 2026-08-26.** Accepts the correction away from "keep the topmost
+        span," which D10 breaks on tall props.
+
+## Open sub-questions this amendment does not close
+
+1. **`theatre:navArea`'s value set is unspecified.** `walkable` / `null` at minimum; whether it also
+   carries Recast area *IDs* for future cost-weighted pathing is undecided. Deciding it late is
+   expensive — it is the one-way door.
+2. **No `prp/` asset in the probed set is tall enough to exercise D11's second layer.** The 3 m crate
+   is reasoning, not a measurement. First set containing one is the real test.
+3. **`StaticMeshComponent0`, extent 1,638,400 cm (16.4 km), no resolved prim path**, present in every
+   probe and dropped every time. If it is a landscape it is real ground being silently lost, and it
+   has no category under D10 because it has no prim path.

@@ -52,14 +52,33 @@ namespace TheatreNavGeometry
 		 *  unreachable, and over-blocking at that scale is worse than under-blocking. */
 		double ObbFallbackMaxExtentCm = 500.0;
 
+		/** Lower bound on the same fallback. A component whose bounds are smaller than this in every
+		 *  axis is reported DegenerateBounds and contributes nothing.
+		 *
+		 *  Needed because the max-extent gate above is satisfied MOST easily by a zero-extent box, so
+		 *  the degenerate case sails through the guard meant to catch cliffs. It then emits 8
+		 *  coincident verts and 12 zero-area triangles and increments ComponentsGathered — the report
+		 *  claims coverage that Recast discards. Default is deliberately tiny: this exists to catch
+		 *  degeneracy, not to filter small props. */
+		double ObbFallbackMinExtentCm = 1.0;
+
 		/** Skeletal meshes are characters, not set geometry — and the rehearsal proxy must never be an
 		 *  obstacle to itself. Off by default as a decision, not an oversight. Flipping it on is
 		 *  supported so the behaviour can be tested rather than argued about. */
 		bool bIncludeSkeletalMeshes = false;
 	};
 
+	/** Which reason an empty span earned, given how many triangles the clip box took from it.
+	 *
+	 *  Public because this single comparison is the difference between "move your box" and "re-cook
+	 *  this asset", and getting it wrong is not visible in the output — it produces a confident,
+	 *  well-formatted, wrong instruction. It is exposed so it can be tested, not because callers
+	 *  outside the gather need it. */
+	THEATRE_API ETheatreNavGatherSkipReason ClassifyEmptySpan(int32 InCulledByThisComponent);
+
 	/**
-	 *  Appends one component's complex-collision triangles, transformed into UE world space.
+	 *  Appends one component's complex-collision triangles, transformed into UE world space and
+	 *  culled to InClipBoxUE.
 	 *
 	 *  Pure: no world, no UObject, no editor. This is where a winding or precision bug would live, so
 	 *  it is separated from enumeration specifically to be unit-testable with synthetic input.
@@ -67,12 +86,35 @@ namespace TheatreNavGeometry
 	 *  Resolves both gather-time winding flips internally (T3 sources 2 and 3) from InLocalToWorld's
 	 *  determinant and InData.bFlipNormals — the caller cannot forget one.
 	 *
+	 *  CULLING IS NOT AN OPTIMISATION HERE, IT IS LOAD-BEARING. bb3's heavy environment meshes are
+	 *  9.8-10.8M triangles each. Without culling, a box clipping one corner of a cliff pulls the whole
+	 *  mesh: GetPhysicsTriMeshData allocates a full copy and the soup copies it again as doubles,
+	 *  ~235MB of vertices alone, for geometry where a few thousand triangles were inside the box.
+	 *  ADR 30 D3 anticipated clipping but placed it at rasterisation (rcRasterizeTriangles'
+	 *  vertsbmin/vertsbmax), which trims what Recast PROCESSES, not what the soup HOLDS — a
+	 *  distinction that did not matter for corridor-sized boxes and does for ADR 33's.
+	 *
+	 *  Vertices are emitted lazily through a remap: a source vertex is transformed and stored only
+	 *  when a surviving triangle first references it. Culling triangles alone would not help, because
+	 *  the vertex array is where the memory actually goes.
+	 *
+	 *  The test is a conservative triangle-AABB vs box overlap, deliberately not exact SAT. It keeps
+	 *  some triangles that do not truly intersect, which is the safe direction: over-including costs
+	 *  a few triangles, under-including punches invisible holes in the navmesh.
+	 *
+	 *  @param InClipBoxUE  UE world space. Must be valid — an invalid box is a programmer error in the
+	 *                      caller's box derivation, not a data condition, and is asserted rather than
+	 *                      silently treated as "cull everything" or "cull nothing". Pass a
+	 *                      deliberately huge box to disable culling.
+	 *  @param OutTrianglesCulled  Incremented (not reset) by the number of triangles rejected.
 	 *  @return true if the winding was flipped, for FTheatreBakeReport::ComponentsWindingFlipped.
 	 */
 	THEATRE_API bool AppendTriMeshToSoup(
 		const FTriMeshCollisionData& InData,
 		const FTransform& InLocalToWorld,
-		FTheatreNavTriSoup& InOutSoup);
+		const FBox& InClipBoxUE,
+		FTheatreNavTriSoup& InOutSoup,
+		int32& OutTrianglesCulled);
 
 	/**
 	 *  Appends an axis-aligned box, expressed in the local space of InLocalToWorld, as 12 triangles

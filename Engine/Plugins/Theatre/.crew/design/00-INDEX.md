@@ -31,11 +31,16 @@ The active initiative. Read in this order: **21** (scope) → **22** (spine) →
 | 30 | ADR — direct Recast/Detour corridor bake | **PARTLY SUPERSEDED** by 33. Live: D1, D2, D3 (with 33 T4's correction), D4, D7a, D10, D11, D12. Dead: D5–D9. **Retained for its evidence base** — the seven wrapper failure modes. |
 | 31 | ADR — launcher-owned splash | **ACCEPTED** 2026-08-21. Unrelated to this initiative. |
 | 32 | ADR — proxy skeleton, GAS scope, driving mechanism | **LIVE, pending ratification.** Primary open item is D3 (placement of the 2.73 GB animation library). D9 is a *proposal only* and needs four explicit answers. |
-| 33 | ADR — bounded-AABB nav solve + spike-1 build plan | **LIVE, pending ratification.** Supersedes 30 on scoping and 26 in full. Carries the spike-1 build order and six verified implementation traps. Checklist items 7 and 8 already ruled. |
+| 33 | ADR — bounded-AABB nav solve + spike-1 build plan | **LIVE, pending ratification.** Supersedes 30 on scoping and 26 in full. Carries the spike-1 build order and six verified implementation traps. Checklist items 7 and 8 already ruled. **Amendment A1 (2026-08-26) is LEAD-RATIFIED and binding** — nav area policy (D10) and coincident-surface merge (D11), plus the first real gather-run evidence base. Read A1 before touching sub-step 3; it retires the `__flipped`-count winding heuristic and forbids a mesh-simplification step. |
 
-### Load-bearing state, 2026-08-25
+### Load-bearing state, 2026-08-26
 
-- **Nothing in 21–33 has been compiled or run.** Zero implementation code exists.
+- **Spike 1 sub-steps 1–2 are built and green: 14/14 automation tests, `Theatre.Blocking.*`.**
+  `GatherNavGeometry` has now executed against a real set (bb3 `sq01`), which produced ADR 33
+  Amendment A1's evidence base and three gather bug-fixes. Sub-steps 3–5 (Recast build → Detour init
+  → findPath) are still unwritten. Everything in 21–32 remains uncompiled.
+- **Two decisions are lead-ratified off that run** — ADR 33 D10 (nav area policy) and D11
+  (coincident-surface merge). `theatre:navArea` is a one-way pipeline contract.
 - Ratified so far: brief 21 and its amendments A3/A5/A6, ADR 30 D4, ADR 31, ADR 33 checklist items
   7–8, and six lead forcing rulings — IK Retargeter rejection and two-bone IK (2026-08-17), the
   Recast pivot (2026-08-20), `/Theatre/` over `/Game/` for proxy content, and FR1–FR3 + ADR 26's
