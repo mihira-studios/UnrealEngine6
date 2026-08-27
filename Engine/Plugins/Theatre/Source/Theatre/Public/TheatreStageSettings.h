@@ -38,6 +38,21 @@ public:
 	UPROPERTY(EditAnywhere, Config, Category = Preview)
 	FDirectoryPath PackagesRoot;
 
+	// Periodically invoke Theatre's own stage save - the same path as the toolbar Save button
+	// (UTheatreStatics::SaveStage), so an autosave and a manual save write exactly the same thing.
+	// This REPLACES the engine's package autosave, which is turned off in the Theatre shell: that one
+	// writes UE map/asset packages, and none of Theatre's work lives there.
+	UPROPERTY(EditAnywhere, Config, Category = AutoSave, meta = (DisplayName = "Enable AutoSave"))
+	bool bAutoSaveEnabled = true;
+
+	UPROPERTY(EditAnywhere, Config, Category = AutoSave, meta = (DisplayName = "Frequency in Minutes", ClampMin = "1"))
+	int32 AutoSaveIntervalMinutes = 5;
+
+	// How long the countdown card is shown before the save runs, giving the user the chance to skip it
+	// or bring it forward. 0 saves with no warning at all.
+	UPROPERTY(EditAnywhere, Config, Category = AutoSave, meta = (DisplayName = "Warning in Seconds", ClampMin = "0", UIMax = "30"))
+	int32 AutoSaveWarningSeconds = 10;
+
 	UPROPERTY(EditAnywhere, Config, Category = Simulation)
 	TSubclassOf<UAnimInstance> SimulationAnimBlueprintClass;
 	

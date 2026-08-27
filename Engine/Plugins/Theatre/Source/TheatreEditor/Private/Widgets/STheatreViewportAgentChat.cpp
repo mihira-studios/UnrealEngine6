@@ -14,6 +14,7 @@
 #include "Styling/CoreStyle.h"
 #include "TheatreAgentChatHistory.h"
 #include "TheatreAgentSettings.h"
+#include "Framework/Application/SlateApplication.h"
 #include "Widgets/Input/SButton.h"
 #include "Widgets/Input/SEditableText.h"
 #include "Widgets/Layout/SBorder.h"
@@ -144,6 +145,10 @@ static constexpr float PillContentHeight = 40.f;
 static constexpr float PillPaddingH      = 8.f;
 static constexpr float PillPaddingV      = 6.f;
 static constexpr float PillHeight        = PillContentHeight + PillPaddingV * 2.f;
+
+/** Open/close timing. Growing is the longer half - it is the part the eye actually follows. */
+static constexpr float PillGrowSeconds   = 0.24f;
+static constexpr float PillSettleSeconds = 0.19f;
 
 namespace
 {
@@ -664,8 +669,20 @@ void STheatreViewportAgentChat::Construct(const FArguments& InArgs)
 	// Circular plate behind the leading chat icon: the accent mixed down into the surface, so the badge
 	// reads as tinted glass on the pill rather than a saturated dot. Blend (not a runtime alpha) keeps
 	// it opaque, so it does not pick up whatever the viewport shows through the translucent pill.
-	IconBadgeBrush = FTheatreAppStyle::MakeRoundedBrush(
-		FTheatreAppStyle::Blend(AgentChatStyle::Surface(), AgentChatStyle::Accent(), 0.28f), IconBadgeRadius);
+	const FLinearColor IconBadgeFill =
+		FTheatreAppStyle::Blend(AgentChatStyle::Surface(), AgentChatStyle::Accent(), 0.28f);
+	IconBadgeBrush = FTheatreAppStyle::MakeRoundedBrush(IconBadgeFill, IconBadgeRadius);
+
+	// The badge is the collapse/expand control in BOTH states, so it is a button rather than a plate.
+	// Same fill as the plate it replaces, with hover and pressed derived from it, so the resting look
+	// is unchanged.
+	PillToggleStyle = FTheatreAppStyle::MakeRoundedButtonStyle(IconBadgeFill, IconBadgeRadius);
+
+	// Two stages back to back: the pill grows outward from the centred circle, then the badge settles
+	// to the leading edge while the contents fade in. Closing plays the same thing backwards, so the
+	// contents fade out and the badge re-centres before the pill shrinks back into it.
+	PillGrowCurve   = PillAnim.AddCurve(0.f, PillGrowSeconds, ECurveEaseFunction::CubicOut);
+	PillSettleCurve = PillAnim.AddCurve(PillGrowSeconds, PillSettleSeconds, ECurveEaseFunction::CubicOut);
 
 	ChildSlot
 	[
@@ -691,6 +708,12 @@ void STheatreViewportAgentChat::Construct(const FArguments& InArgs)
 			return FMargin(56.f, 0.f, 56.f, 0.f);
 		}))
 		[
+			// Held shut whenever the pill is retracted. ChatBox's own visibility is driven
+			// imperatively from several places (a reply arriving, the dismiss countdown), any of which
+			// would otherwise pop the panel open above a closed circle.
+			SNew(SBox)
+			.Visibility(this, &STheatreViewportAgentChat::GetTranscriptHostVisibility)
+			[
 			SAssignNew(ChatBox, SBorder)
 			.BorderImage(&ChatBgBrush)
 			.Padding(FMargin(12.f, 10.f))
@@ -799,6 +822,7 @@ void STheatreViewportAgentChat::Construct(const FArguments& InArgs)
 					]
 				]
 			]
+			]
 		]
 
 		// ── Clarification — FLOATS between the transcript and the pill ───────────
@@ -817,8 +841,15 @@ void STheatreViewportAgentChat::Construct(const FArguments& InArgs)
 		// overlay chain clips, so the row renders past the wrapper's bounds.
 		.Padding(FMargin(-ClarificationOverhang, 6.f, -ClarificationOverhang, 0.f))
 		[
-			SAssignNew(ClarificationBox, SVerticalBox)
-			.Visibility(EVisibility::Collapsed)
+			// Held shut while retracted, for the same reason as the transcript above: this box's own
+			// visibility is set imperatively as clarifications arrive and would otherwise raise cards
+			// over a closed circle.
+			SNew(SBox)
+			.Visibility(this, &STheatreViewportAgentChat::GetClarificationHostVisibility)
+			[
+				SAssignNew(ClarificationBox, SVerticalBox)
+				.Visibility(EVisibility::Collapsed)
+			]
 		]
 
 		// ── Peek line — the latest agent line while the transcript is collapsed ──
@@ -987,8 +1018,16 @@ void STheatreViewportAgentChat::Construct(const FArguments& InArgs)
 		// Margin = (1 - 0.64) / 2 * viewport_width  →  pill fills 64% of viewport.
 		+SVerticalBox::Slot()
 		.AutoHeight()
-		.Padding(TAttribute<FMargin>::CreateLambda([]() -> FMargin
+		.Padding(TAttribute<FMargin>::CreateLambda([this]() -> FMargin
 		{
+			// None until the pill is fully open: the box around this widget is sized to the exact
+			// current width on every frame of the animation, so any margin here would eat into it and
+			// the card could never reach either a full diameter or a full width.
+			if (GetPillGrowAlpha() < 1.f)
+			{
+				return FMargin(0.f);
+			}
+
 			if (GEditor)
 			{
 				if (FViewport* VP = GEditor->GetActiveViewport())
@@ -1010,24 +1049,38 @@ void STheatreViewportAgentChat::Construct(const FArguments& InArgs)
 			[
 				SNew(SBox)
 				.HeightOverride(PillContentHeight)
+				// The input carries a minimum width, so it cannot be squeezed - it has to be CUT. This
+				// is what makes the pill read as opening over its contents rather than squashing them.
+				.Clipping(EWidgetClipping::ClipToBounds)
 				[
 					SNew(SHorizontalBox)
 
 					// Leading chat-icon badge — the pill's identity mark, always present regardless of
-					// which mode the switcher beside it is in.
+					// which mode the switcher beside it is in, and the control that collapses the pill
+					// to a circle or opens it back out.
+					//
+					// Its slot padding is symmetric while collapsed so the badge centres in the circle:
+					// card padding (8) + badge (36) + card padding (8) is exactly the collapsed
+					// diameter, and any asymmetric slot padding would push it off centre.
 					+SHorizontalBox::Slot()
 					.AutoWidth()
 					.VAlign(VAlign_Center)
-					.Padding(FMargin(2.f, 0.f, 4.f, 0.f))
+					.Padding(TAttribute<FMargin>(this, &STheatreViewportAgentChat::GetBadgeSlotPadding))
 					[
 						SNew(SBox)
 						.WidthOverride(IconBadgeSize)
 						.HeightOverride(IconBadgeSize)
 						[
-							SNew(SBorder)
-							.BorderImage(&IconBadgeBrush)
+							SNew(SButton)
+							.ButtonStyle(&PillToggleStyle)
 							.HAlign(HAlign_Center)
 							.VAlign(VAlign_Center)
+							.ContentPadding(FMargin(0.f))
+							// Not focusable: taking Slate focus here would kill the viewport's camera and
+							// gizmo keys. Expanding hands focus to the input deliberately instead.
+							.IsFocusable(false)
+							.ToolTipText(this, &STheatreViewportAgentChat::GetPillToggleTooltip)
+							.OnClicked(this, &STheatreViewportAgentChat::HandlePillToggleClicked)
 							[
 								SNew(SImage)
 								.Image(FTheatreAppStyle::Get().GetBrush("Theatre.Icons.Chat"))
@@ -1037,12 +1090,24 @@ void STheatreViewportAgentChat::Construct(const FArguments& InArgs)
 						]
 					]
 
+					// Everything past the badge fades in together over the second stage, so it sits under
+					// one wrapper whose opacity is pushed from TickPillAnimation. RenderOpacity is a plain
+					// construction argument rather than an attribute, so it cannot be bound and has to be
+					// driven imperatively.
+					+SHorizontalBox::Slot()
+					.FillWidth(1.f)
+					.Padding(FMargin(0.f))
+					[
+						SAssignNew(PillContentFade, SHorizontalBox)
+
 					// Left area — switches between input / spinner / options
 					+SHorizontalBox::Slot()
 					.FillWidth(1.f)
+					.Padding(FMargin(0.f))
 					[
 						SAssignNew(PillModeSwitcher, SWidgetSwitcher)
 						.WidgetIndex(0)
+						.Visibility(this, &STheatreViewportAgentChat::GetPillExpandedVisibility)
 
 						// Slot 0 — idle: text input (Send lives outside the switcher)
 						+SWidgetSwitcher::Slot()
@@ -1104,6 +1169,7 @@ void STheatreViewportAgentChat::Construct(const FArguments& InArgs)
 					[
 						SNew(SBox)
 						.MinDesiredWidth(88.f)
+						.Visibility(this, &STheatreViewportAgentChat::GetPillExpandedVisibility)
 						[
 							SNew(SButton)
 							.ButtonStyle(&ActionButtonStyle)
@@ -1120,10 +1186,16 @@ void STheatreViewportAgentChat::Construct(const FArguments& InArgs)
 							]
 						]
 					]
+					]
 				]
 			]
 		]
 	];
+
+	if (PillContentFade.IsValid())
+	{
+		PillContentFade->SetRenderOpacity(0.f);
+	}
 
 	if (UTheatreAgentChatHistory* History = GetChatHistory())
 	{
@@ -1759,6 +1831,13 @@ EVisibility STheatreViewportAgentChat::GetAgentChoiceVisibility() const
 
 EVisibility STheatreViewportAgentChat::GetBarRowVisibility() const
 {
+	// Nothing sits above the circle while retracted, including an agent-choice bar raised by a
+	// clarification that arrived in the meantime.
+	if (bPillCollapsed)
+	{
+		return EVisibility::Collapsed;
+	}
+
 	return (GetShowChatVisibility() == EVisibility::Visible
 		|| GetAgentChoiceVisibility() == EVisibility::Visible)
 		? EVisibility::Visible
@@ -2285,6 +2364,165 @@ bool STheatreViewportAgentChat::IsTranscriptOpen() const
 	return ChatBox.IsValid() && ChatBox->GetVisibility() != EVisibility::Collapsed;
 }
 
+float STheatreViewportAgentChat::GetCollapsedSize()
+{
+	// The pill's full height, NOT the badge's. A circle of this diameter and the open pill are the
+	// same shape with the same ends - only the width differs - which is what a later open/close
+	// animation needs in order to look like one thing growing rather than two things swapping.
+	return PillHeight;
+}
+
+float STheatreViewportAgentChat::GetPillGrowAlpha() const
+{
+	return PillGrowCurve.GetLerp();
+}
+
+EVisibility STheatreViewportAgentChat::GetPillExpandedVisibility() const
+{
+	// Laid out from the FIRST frame of opening, and kept laid out until the close finishes - the fade
+	// alone carries it in and out. Tying this to the grow curve instead looked identical but broke
+	// focus: the curve still reads 0 on the frame the pill is clicked open, so the input was collapsed
+	// at the moment it was asked to take keyboard focus, and Slate will not focus a collapsed widget.
+	//
+	// Laying it out early is safe because the card's width is driven from outside, so the contents'
+	// own minimum width cannot push it around, and the card clips whatever does not fit yet.
+	return (!bPillCollapsed || PillAnim.IsPlaying()) ? EVisibility::Visible : EVisibility::Collapsed;
+}
+
+EActiveTimerReturnType STheatreViewportAgentChat::TickPillAnimation(double, float)
+{
+	if (PillContentFade.IsValid())
+	{
+		PillContentFade->SetRenderOpacity(PillSettleCurve.GetLerp());
+	}
+
+	if (bFocusInputOnOpen && InputBox.IsValid() && FSlateApplication::IsInitialized()
+		&& InputBox->GetVisibility().IsVisible())
+	{
+		bFocusInputOnOpen = false;
+		FSlateApplication::Get().SetKeyboardFocus(InputBox, EFocusCause::SetDirectly);
+	}
+
+	if (PillAnim.IsPlaying())
+	{
+		return EActiveTimerReturnType::Continue;
+	}
+
+	// Give up on a focus request that never found a visible input, so it cannot fire into a later open.
+	bFocusInputOnOpen = false;
+	bPillAnimTimerRunning = false;
+	return EActiveTimerReturnType::Stop;
+}
+
+EVisibility STheatreViewportAgentChat::GetPanelHostVisibility(const TSharedPtr<SWidget>& Panel) const
+{
+	// Mirrors the panel it holds, rather than just tracking the pill.
+	//
+	// A slot contributes nothing - padding included - only while its DIRECT child is collapsed. These
+	// hosts sit between the vertical box and a panel whose own visibility is set imperatively, so a
+	// host that stayed visible over an empty panel would still apply its slot's padding and leave a
+	// gap above the pill with nothing in it.
+	if (bPillCollapsed || !Panel.IsValid())
+	{
+		return EVisibility::Collapsed;
+	}
+
+	return Panel->GetVisibility() == EVisibility::Collapsed
+		? EVisibility::Collapsed
+		: EVisibility::Visible;
+}
+
+EVisibility STheatreViewportAgentChat::GetTranscriptHostVisibility() const
+{
+	return GetPanelHostVisibility(ChatBox);
+}
+
+EVisibility STheatreViewportAgentChat::GetClarificationHostVisibility() const
+{
+	return GetPanelHostVisibility(ClarificationBox);
+}
+
+FMargin STheatreViewportAgentChat::GetBadgeSlotPadding() const
+{
+	// While the pill grows, the badge is held in the MIDDLE of whatever width the card currently has,
+	// so it appears to stay put as the ends travel away from it. The second stage then walks it over to
+	// the leading edge. Measured off this widget's own allotted width, which is the width the overlay
+	// wrapper is driving, so the two cannot disagree about where the middle is.
+	const float ContentWidth = FMath::Max(0.f, GetTickSpaceGeometry().GetLocalSize().X - PillPaddingH * 2.f);
+	const float CentredLeft  = FMath::Max(0.f, (ContentWidth - IconBadgeSize) * 0.5f);
+	const float SettleAlpha  = PillSettleCurve.GetLerp();
+
+	return FMargin(
+		FMath::Lerp(CentredLeft, 2.f, SettleAlpha), 0.f,
+		FMath::Lerp(0.f, 4.f, SettleAlpha), 0.f);
+}
+
+FText STheatreViewportAgentChat::GetPillToggleTooltip() const
+{
+	return bPillCollapsed
+		? LOCTEXT("PillExpandTip", "Open the agent chat")
+		: LOCTEXT("PillCollapseTip", "Close the agent chat");
+}
+
+FReply STheatreViewportAgentChat::HandlePillToggleClicked()
+{
+	bPillCollapsed = !bPillCollapsed;
+
+	// Relative rather than from the start: interrupting a half-open pill reverses from where it is
+	// instead of snapping to one end and replaying.
+	PillAnim.PlayRelative(AsShared(), /*bForward*/ !bPillCollapsed);
+
+	// Push once up front: the timer first fires on the next tick, which would otherwise leave one
+	// frame of fully-opaque contents inside a pill that has not opened yet.
+	if (PillContentFade.IsValid())
+	{
+		PillContentFade->SetRenderOpacity(PillSettleCurve.GetLerp());
+	}
+
+	if (!bPillAnimTimerRunning)
+	{
+		bPillAnimTimerRunning = true;
+		RegisterActiveTimer(0.f,
+			FWidgetActiveTimerDelegate::CreateSP(this, &STheatreViewportAgentChat::TickPillAnimation));
+	}
+
+	// Both directions reset the transcript, so opening always lands on the clean peek state rather
+	// than restoring whatever was on screen before - including anything the agent put there while the
+	// pill was shut. Any dismiss countdown over it is abandoned with it.
+	bTranscriptPinned = false;
+	bIsDismissing = false;
+	if (DismissProgressBar.IsValid())
+	{
+		DismissProgressBar->SetVisibility(EVisibility::Collapsed);
+	}
+	if (ChatBox.IsValid())
+	{
+		ChatBox->SetVisibility(EVisibility::Collapsed);
+	}
+
+	if (bPillCollapsed)
+	{
+		// Hand the keyboard back. Holding focus in a hidden text box would leave the viewport's camera
+		// and gizmo keys dead with nothing on screen to explain why.
+		if (FSlateApplication::IsInitialized())
+		{
+			FSlateApplication::Get().ClearKeyboardFocus(EFocusCause::SetDirectly);
+		}
+	}
+	else
+	{
+		// Opened by hand means the user intends to type, so the input takes focus. This is the one place
+		// overlay chrome deliberately takes keyboard focus from the viewport.
+		//
+		// Deferred to the animation tick rather than done here: the input's visibility is a bound
+		// attribute, so on this frame it may still hold the value from the last update pass - and Slate
+		// silently refuses focus to a widget that is collapsed at the moment it is asked.
+		bFocusInputOnOpen = true;
+	}
+
+	return FReply::Handled();
+}
+
 FReply STheatreViewportAgentChat::HandleShowChatClicked()
 {
 	const bool bOpening = !IsTranscriptOpen();
@@ -2341,6 +2579,12 @@ FText STheatreViewportAgentChat::GetMessageCountText() const
 
 EVisibility STheatreViewportAgentChat::GetShowChatVisibility() const
 {
+	// Nothing above the pill survives the collapse - the circle is the whole widget while retracted.
+	if (bPillCollapsed)
+	{
+		return EVisibility::Collapsed;
+	}
+
 	// Strictly a REVEAL control: it disappears once the transcript is up, where the panel's own Hide
 	// button takes over. One bar that flips between "Show chat" and "Hide chat" read badly - it sat
 	// under an open panel still competing for the same job.
@@ -2384,6 +2628,11 @@ FText STheatreViewportAgentChat::GetPeekText() const
 
 EVisibility STheatreViewportAgentChat::GetPeekVisibility() const
 {
+	if (bPillCollapsed)
+	{
+		return EVisibility::Collapsed;
+	}
+
 	// The peek exists to say what happened while the transcript is away, so it is mutually exclusive
 	// with the transcript and needs something to report.
 	//

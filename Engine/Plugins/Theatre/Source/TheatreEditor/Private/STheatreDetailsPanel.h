@@ -6,72 +6,30 @@
 #include "Widgets/SCompoundWidget.h"
 #include "Widgets/Input/SVectorInputBox.h"
 
+class FTheatreDetailsContext;
+class SVerticalBox;
+struct FTheatreDetailProperty;
+
 class THEATREEDITOR_API STheatreDetailsPanel : public SCompoundWidget
 {
 	public:
 	SLATE_BEGIN_ARGS(STheatreDetailsPanel)
 		: _ActorName (FText::FromString("None"))
-		, _LocationX (TOptional<float>())
-		, _LocationY (TOptional<float>())
-		, _LocationZ (TOptional<float>())
-		, _RotationRoll (TOptional<float>())
-		, _RotationPitch (TOptional<float>())
-		, _RotationYaw (TOptional<float>())
-		, _ScaleX (TOptional<float>())
-		, _ScaleY (TOptional<float>())
-		, _ScaleZ (TOptional<float>())
 	{}
 		SLATE_ATTRIBUTE(FText, ActorName)
 
-		SLATE_ATTRIBUTE(TOptional<float>, LocationX)
-		SLATE_ATTRIBUTE(TOptional<float>, LocationY)
-		SLATE_ATTRIBUTE(TOptional<float>, LocationZ)
-
-		SLATE_ATTRIBUTE(TOptional<float>, RotationRoll)
-		SLATE_ATTRIBUTE(TOptional<float>, RotationPitch)
-		SLATE_ATTRIBUTE(TOptional<float>, RotationYaw)
-
-		SLATE_ATTRIBUTE(TOptional<float>, ScaleX)
-		SLATE_ATTRIBUTE(TOptional<float>, ScaleY)
-		SLATE_ATTRIBUTE(TOptional<float>, ScaleZ)
-
-		SLATE_EVENT(FOnFloatValueCommitted, OnLocationXCommitted)
-		SLATE_EVENT(FOnFloatValueCommitted, OnLocationYCommitted)
-		SLATE_EVENT(FOnFloatValueCommitted, OnLocationZCommitted)
-
-		SLATE_EVENT(FOnFloatValueCommitted, OnRotationRollCommitted)
-		SLATE_EVENT(FOnFloatValueCommitted, OnRotationPitchCommitted)
-		SLATE_EVENT(FOnFloatValueCommitted, OnRotationYawCommitted)
-
-		SLATE_EVENT(FOnFloatValueCommitted, OnScaleXCommitted)
-		SLATE_EVENT(FOnFloatValueCommitted, OnScaleYCommitted)
-		SLATE_EVENT(FOnFloatValueCommitted, OnScaleZCommitted)
-
-		SLATE_EVENT(FOnFloatValueChanged, OnLocationXChanged)
-		SLATE_EVENT(FOnFloatValueChanged, OnLocationYChanged)
-		SLATE_EVENT(FOnFloatValueChanged, OnLocationZChanged)
-
-		SLATE_EVENT(FOnFloatValueChanged, OnRotationRollChanged)
-		SLATE_EVENT(FOnFloatValueChanged, OnRotationPitchChanged)
-		SLATE_EVENT(FOnFloatValueChanged, OnRotationYawChanged)
-
-		SLATE_EVENT(FOnFloatValueChanged, OnScaleXChanged)
-		SLATE_EVENT(FOnFloatValueChanged, OnScaleYChanged)
-		SLATE_EVENT(FOnFloatValueChanged, OnScaleZChanged)
-
-		SLATE_EVENT(FSimpleDelegate, OnTransformBeginChange)
-		SLATE_EVENT(FOnFloatValueChanged, OnTransformEndChange)
+		/** Supplies both the rows to draw and the values they read. */
+		SLATE_ARGUMENT(TSharedPtr<FTheatreDetailsContext>, Context)
 	SLATE_END_ARGS()
 
 	void Construct(const FArguments& InArgs);
+	virtual ~STheatreDetailsPanel() override;
 
 	private:
 	//Cached attributes
 	TAttribute<FText> ActorName;
 
-	TAttribute<TOptional<float>> LocationX, LocationY, LocationZ;
-	TAttribute<TOptional<float>> RotationRoll, RotationPitch, RotationYaw;
-	TAttribute<TOptional<float>> ScaleX, ScaleY, ScaleZ;
+	TSharedPtr<FTheatreDetailsContext> Context;
 
 	/**
 	 * Styles backing the transform fields. SVectorInputBox takes these as SLATE_STYLE_ARGUMENTs,
@@ -80,6 +38,62 @@ class THEATREEDITOR_API STheatreDetailsPanel : public SCompoundWidget
 	 */
 	FEditableTextBoxStyle TransformInputStyle;
 	FSpinBoxStyle TransformSpinBoxStyle;
+	/** The Advanced heading behaves as a button but must not look like one until hovered. */
+	FButtonStyle AdvancedHeaderStyle;
+	/** The choice row's picker, and the rows inside its list. */
+	FButtonStyle ChoiceButtonStyle;
+	FButtonStyle ChoiceRowStyle;
+
+	/** The rows area, repopulated whenever the focused subject's row set changes. */
+	TSharedPtr<SVerticalBox> RowsBox;
+
+	/** What RowsBox currently holds, so an unchanged row set does not rebuild widgets. */
+	TArray<const FTheatreDetailProperty*> BuiltRows;
+
+	/** The rows a subject keeps out of the way, revealed by the Advanced disclosure. */
+	TSharedPtr<SVerticalBox> AdvancedRowsBox;
+	bool bAdvancedExpanded = false;
+
+
+	FDelegateHandle ContextChangedHandle;
+
+	void HandleContextChanged();
+	void RebuildRows();
+
+	/** The editable half of a row - the widget the value is read from and written through. */
+	TSharedRef<SWidget> MakeValueWidget(const FTheatreDetailProperty& Row);
+
+	/** One numeric field, shared by the single-value rows and the multi-field ones. */
+	TSharedRef<SWidget> MakeScalarField(const FTheatreDetailProperty& Row, int32 Channel);
+
+	/** A named pick from a fixed list, showing whatever the subjects currently resolve to. */
+	TSharedRef<SWidget> MakeChoiceField(const FTheatreDetailProperty& Row);
+	FText GetChoiceLabel(const FTheatreDetailProperty* Row) const;
+	void  CommitChoice(const FTheatreDetailProperty& Row, int32 Index);
+
+	/** Appends one row, with its group heading if the group just changed. */
+	void AddRowTo(const TSharedRef<SVerticalBox>& Box, const FTheatreDetailProperty& Row, FName& InOutGroup);
+
+	/** The unit drawn after a value; empty when the row has none or the selection disagrees. */
+	FText GetUnitSuffix(const FTheatreDetailProperty* Row) const;
+
+	/** Reads one channel across the whole selection; unset when they disagree. */
+	TOptional<float> ReadChannel(const FTheatreDetailProperty* Row, int32 Channel) const;
+
+	void DragChannel(const FTheatreDetailProperty& Row, int32 Channel, float Value);
+	void CommitChannel(const FTheatreDetailProperty& Row, int32 Channel, float Value);
+
+	/** Unset when the selection's colours disagree, which is what swaps the swatch for a label. */
+	TOptional<FLinearColor> ReadColor(const FTheatreDetailProperty* Row) const;
+	FLinearColor GetSwatchColor(const FTheatreDetailProperty* Row) const;
+	int32 GetColorWidgetIndex(const FTheatreDetailProperty* Row) const;
+	void CommitColor(const FTheatreDetailProperty& Row, FLinearColor NewColor);
+
+	void BeginEditTransaction(const FTheatreDetailProperty& Row);
+	void EndEditTransaction();
+
+	/** Open only for the duration of a spinner drag. */
+	bool bIsDragging = false;
 
 	TSharedRef<SWidget> MakeCategoryHeader(const FString& Title);
 

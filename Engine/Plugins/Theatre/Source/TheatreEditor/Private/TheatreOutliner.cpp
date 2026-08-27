@@ -510,24 +510,43 @@ void STheatreOutliner::OnViewportSelectionChanged(UObject* NewSelection)
 		return;
 	}
 
+	// Both selection sets matter. Selecting in the outliner puts the component in, a viewport click
+	// puts the actor in, and either or both can be populated depending on the path. GetSourcePrimPath
+	// accepts either, decaying an actor to its root component.
 	TArray<USceneComponent*> AllSelectedComponents;
+	Selection->GetSelectedObjects<USceneComponent>(AllSelectedComponents);
+
+	TArray<const UObject*> SelectionObjects;
+	for (USceneComponent* Component : AllSelectedComponents)
 	{
-		// Push the components last as we'll show info for the last selected component,
-		// and we must first select the actor before we can select its individual components
-		TArray<USceneComponent*> SelectedComponents;
-		Selection->GetSelectedObjects<USceneComponent>(SelectedComponents);
-		AllSelectedComponents.Append(SelectedComponents);
+		SelectionObjects.Add(Component);
 	}
 
-	if (AllSelectedComponents.Num() == 0)
+	if (USelection* ActorSelection = GEditor ? GEditor->GetSelectedActors() : nullptr)
+	{
+		TArray<AActor*> SelectedActors;
+		ActorSelection->GetSelectedObjects<AActor>(SelectedActors);
+
+		for (AActor* SelectedActor : SelectedActors)
+		{
+			SelectionObjects.Add(SelectedActor);
+		}
+	}
+
+	if (SelectionObjects.Num() == 0)
 	{
 		// Nothing selected in the level -> clear selection in the outliner
 		Store->SetSelection({}, ESelectionSource::ViewportSync);
 		return;
 	}
 
-	// Find the exact stage actor that owns these components, if any
+	// This walk only answers "which stage actor owns the selection", and it can only answer it for a
+	// prim whose component lives inside the stage actor's own component hierarchy. A prim that was
+	// given its own actor - every light, every camera - sits outside that hierarchy, so the walk
+	// comes up empty for them. That is not a reason to treat the selection as nothing: the stage
+	// actor already attached is the right thing to resolve against.
 	AUsdStageActor* OwnerActor = nullptr;
+	if (AllSelectedComponents.Num() > 0)
 	{
 		USceneComponent* AttachParent = AllSelectedComponents[AllSelectedComponents.Num() - 1]->GetAttachParent();
 		while (AttachParent)
@@ -544,23 +563,19 @@ void STheatreOutliner::OnViewportSelectionChanged(UObject* NewSelection)
 		}
 	}
 
-	// selected component is not something we spawned
 	if (!OwnerActor)
 	{
-		// In case no USD prim is selected, clear outliner selection
-		Store->SetSelection({}, ESelectionSource::ViewportSync);
-		return;
+		OwnerActor = UsdStageActor;
 	}
-
-	if (OwnerActor != UsdStageActor)
+	else if (OwnerActor != UsdStageActor)
 	{
 		AttachToStageActor(OwnerActor);
 	}
 
 	TArray<TheatreVm::FNodeId> Ids;
-	for (USceneComponent* Component : AllSelectedComponents)
+	for (const UObject* Object : SelectionObjects)
 	{
-		const FString FoundPrimPath = OwnerActor->GetSourcePrimPath(Component);
+		const FString FoundPrimPath = OwnerActor->GetSourcePrimPath(Object);
 		if (!FoundPrimPath.IsEmpty())
 		{
 			const TheatreVm::FNodeId Id = Store->ResolveByPath(FoundPrimPath);
