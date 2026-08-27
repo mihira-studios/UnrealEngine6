@@ -4,19 +4,13 @@
 #include "Input/TheatreInputSubsystem.h"
 
 #include "TheatreStatics.h"
-#include "ITheatreViewportService.h"
 #include "Input/ITheatreCameraHandlerFactory.h"
 #include "CineCameraActor.h"
 #include "LevelEditor.h"
-#include "USDClassesModule.h"
-#include "USDStageActor.h"
-#include "USDStageModule.h"
 #include "Framework/Application/SlateApplication.h"
-#include "Modules/ModuleManager.h"
 #include "Editor.h"
 #include "LevelEditorViewport.h"
 #include "Selection.h"
-#include "Containers/Ticker.h"
 
 // Diagnostics for the gamepad->selection->camera-handler chain. This path fails SILENTLY - a bind
 // can succeed against a bus that never broadcasts, and a registered pre-processor that is never fed
@@ -36,6 +30,22 @@ static TAutoConsoleVariable<int32> CVarLogInputDiagnostics(
 static bool ShouldLogInputDiagnostics()
 {
 	return CVarLogInputDiagnostics.GetValueOnAnyThread() != 0;
+}
+
+/**
+ * True while keyboard focus sits in a text-entry widget, i.e. the user is typing.
+ *
+ * Slate offers no RTTI-free "is this an editable text widget" query, so this matches on the widget
+ * TYPE NAME - the same approach the engine itself takes in FPendingWidgetFocus::MakeNoTextEdit
+ * (Editor/SequencerWidgets/Private/WidgetFocusUtils.cpp). Testing the FOCUSED LEAF is enough:
+ * SSearchBox, SEditableTextBox, SMultiLineEditableTextBox and SSpinBox all forward keyboard focus to
+ * an inner SEditableText / SMultiLineEditableText, so every one of them lands on a type name
+ * containing "EditableText".
+ */
+static bool IsTypingInTextField(const FSlateApplication& SlateApp)
+{
+	const TSharedPtr<SWidget> FocusedWidget = SlateApp.GetKeyboardFocusedWidget();
+	return FocusedWidget.IsValid() && FocusedWidget->GetType().ToString().Contains(TEXT("EditableText"));
 }
 
 // ============================================================
@@ -99,13 +109,6 @@ void UTheatreInputSubsystem::Deinitialize()
 	// Static event — it outlives this subsystem, so an unbind here is mandatory, not hygiene.
 	USelection::SelectionChangedEvent.Remove(SelectionChangedHandle);
 	SelectionChangedHandle.Reset();
-
-	if (AUsdStageActor* Stage = ObservedStageActor.Get())
-	{
-		Stage->OnPrimChanged.Remove(PrimChangedHandle);
-	}
-	PrimChangedHandle.Reset();
-	ObservedStageActor = nullptr;
 
 	FSlateApplication::Get().UnregisterInputPreProcessor(InputListener);
 
@@ -198,109 +201,17 @@ void UTheatreInputSubsystem::OnActorSelectionChanged(const TArray<UObject*>& Sel
 		UE_CLOG(ShouldLogInputDiagnostics(), LogTheatreInput, Display,
 			TEXT("[handler] camera input handler spawned for '%s' (factory available=%d)"),
 			*Selection[0]->GetName(), Factory != nullptr ? 1 : 0);
-
-		// Remember the camera by prim path (this survives the resync that destroys the actor
-		// pointer above) and make sure we're listening for resyncs on the current stage so we can
-		// restore selection/pilot after one.
-		IUsdStageModule& UsdStageModule = FModuleManager::GetModuleChecked<IUsdStageModule>(TEXT("USDStage"));
-		AUsdStageActor& UsdStageActor = UsdStageModule.GetUsdStageActor(IUsdClassesModule::GetCurrentWorld());
-		SelectedCameraPrim = UsdStageActor.GetSourcePrimPath(SelectedCameraActor.Get());
-		EnsureBoundToStage(&UsdStageActor);
 	}
 	else
 	{
 		SelectedCameraActor = nullptr;
-		// NOTE: intentionally do NOT clear SelectedCameraPrim here. A stage resync deselects the
-		// camera (firing this with an empty selection) *before* OnPrimChanged fires, so clearing it
-		// now would defeat the restore. It's overwritten the next time a camera is selected.
 	}
 }
 
-
-void UTheatreInputSubsystem::EnsureBoundToStage(AUsdStageActor* StageActor)
-{
-	if (!StageActor || ObservedStageActor.Get() == StageActor)
-	{
-		return; // already bound to this stage (or nothing to bind)
-	}
-
-	if (AUsdStageActor* Previous = ObservedStageActor.Get())
-	{
-		Previous->OnPrimChanged.Remove(PrimChangedHandle);
-	}
-
-	PrimChangedHandle = StageActor->OnPrimChanged.AddUObject(this, &UTheatreInputSubsystem::OnUsdPrimChanged);
-	ObservedStageActor = StageActor;
-}
-
-void UTheatreInputSubsystem::OnUsdPrimChanged(const FString& /*PrimPath*/, bool bResync)
-{
-	// A resync deselects *every* USD-generated actor (the stage actor's DeselectActorsAndComponents
-	// walks the whole prim-twin tree), not just the prim that changed. So operating on any prim's
-	// take collaterally deselects the camera we're tracking — even when that camera itself wasn't
-	// rebuilt (its actor survives, so its pilot lock does too). Restore it on any resync; info-only
-	// changes don't deselect, so they're ignored.
-	if (!bResync || SelectedCameraPrim.IsEmpty())
-	{
-		return;
-	}
-
-	// Defer one tick: if our camera *was* the thing rebuilt, its regenerated actor isn't resolvable
-	// until the rebuild finishes. Re-resolve by prim path (covers both the rebuilt case and the
-	// merely-deselected case) and restore selection (+ pilot if we were piloting).
-	const FString CameraPrim = SelectedCameraPrim;
-	TWeakObjectPtr<AUsdStageActor> WeakStage = ObservedStageActor;
-	const bool bRestorePilot = bIsPiloting;
-
-	FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda(
-		[CameraPrim, WeakStage, bRestorePilot](float) -> bool
-		{
-			AUsdStageActor* Stage = WeakStage.Get();
-			if (!Stage || !GEditor)
-			{
-				return false;
-			}
-
-			USceneComponent* Comp = Stage->GetGeneratedComponent(CameraPrim);
-			ACineCameraActor* Cam = Comp ? Cast<ACineCameraActor>(Comp->GetOwner()) : nullptr;
-			if (!Cam)
-			{
-				return false; // not resolvable — degrade gracefully
-			}
-
-			GEditor->SelectNone(false, true);
-			GEditor->SelectActor(Cam, true, true);
-
-			if (bRestorePilot)
-			{
-				// PATH B: restore pilot on the rebuilt camera through the viewport-handle bus.
-				if (ITheatreViewportService* ViewportService = GetTheatreViewportService())
-				{
-					ViewportService->SetPilotActor(Cam);
-				}
-			}
-
-			return false; // one-shot
-		}));
-}
 
 void UTheatreInputSubsystem::CycleCamera(bool bForward)
 {
 	UTheatreStatics::CycleCamera(bForward);
-}
-
-void UTheatreInputSubsystem::CyclePilotCamera(bool bForward)
-{
-	UTheatreStatics::CyclePilotCamera(bForward);
-}
-
-void UTheatreInputSubsystem::ToggleCameraPilot()
-{
-	bIsPiloting = !bIsPiloting;
-	if (bIsPiloting)
-		UTheatreStatics::EnterCameraPilot();
-	else
-		UTheatreStatics::ExitCameraPilot();
 }
 
 
@@ -354,20 +265,24 @@ bool FTheatreInputListener::HandleKeyDownEvent(FSlateApplication& SlateApp, cons
 		}
 	}
 
-	// C = toggle pilot mode on/off
-	if (InKeyEvent.GetKey() == EKeys::C && !InKeyEvent.IsRepeat())
+	// --- Theatre's own bare-key shortcuts ([, ]) ---------------------------------------------------
+	// TWO GUARDS, both mandatory before any of them may fire:
+	//
+	// 1. NOT WHILE TYPING. This class is a Slate input PRE-processor (RegisterInputPreProcessor), so
+	//    it sees every key BEFORE focus routing - a bracket typed into the Asset Library search box or
+	//    the agent chat pill reaches the shortcut as well as the text field. Widget-level shortcuts do
+	//    not have this problem: bubble routing gives the focused field the key first, which is why the
+	//    chip dock's panel keys ("3", "O") are safe by construction. A pre-processor sits above that
+	//    routing, so it has to test focus itself.
+	// 2. BARE KEY ONLY. Ctrl / Alt / Cmd chords belong to whatever command system owns them, so a
+	//    chord must not also trigger the shortcut. Shift is deliberately still allowed.
+	const bool bBareKey = !InKeyEvent.IsControlDown() && !InKeyEvent.IsAltDown() && !InKeyEvent.IsCommandDown();
+	if (!bBareKey || IsTypingInTextField(SlateApp))
 	{
-		AsyncTask(ENamedThreads::GameThread, []()
-		{
-			if (UTheatreInputSubsystem* Sub = GEditor->GetEditorSubsystem<UTheatreInputSubsystem>())
-			{
-				Sub->ToggleCameraPilot();
-			}
-		});
-		return true;
+		return false; // not ours - let it route normally
 	}
 
-	// ] = cycle to next camera, [ = cycle to previous (selection or pilot depending on mode)
+	// ] = cycle selection to next camera, [ = cycle to previous
 	if ((InKeyEvent.GetKey() == EKeys::RightBracket || InKeyEvent.GetKey() == EKeys::LeftBracket) && !InKeyEvent.IsRepeat())
 	{
 		const bool bForward = InKeyEvent.GetKey() == EKeys::RightBracket;
@@ -375,10 +290,7 @@ bool FTheatreInputListener::HandleKeyDownEvent(FSlateApplication& SlateApp, cons
 		{
 			if (UTheatreInputSubsystem* Sub = GEditor->GetEditorSubsystem<UTheatreInputSubsystem>())
 			{
-				if (Sub->bIsPiloting)
-					Sub->CyclePilotCamera(bForward);
-				else
-					Sub->CycleCamera(bForward);
+				Sub->CycleCamera(bForward);
 			}
 		});
 		return true;

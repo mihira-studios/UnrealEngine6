@@ -3,6 +3,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Animation/CurveSequence.h"
 #include "Styling/SlateTypes.h"
 #include "Widgets/SCompoundWidget.h"
 
@@ -101,6 +102,32 @@ public:
 	virtual FReply OnMouseMove(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent) override;
 	virtual FReply OnMouseWheel(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent) override;
 	virtual FVector2D ComputeDesiredSize(float LayoutScaleMultiplier) const override;
+
+	// ── Collapsed / expanded pill ────────────────────────────────────────────
+	//
+	// A second, outer collapse: the whole pill retracts to a circle carrying just the leading badge.
+	// Deliberately the SAME card at the SAME height and corner radius - a circle is a stadium with no
+	// middle - so only its WIDTH differs between the two states. That is what will let it be animated
+	// later without the shape having to change mid-flight.
+	//
+	// The width itself is applied by the overlay wrapper in TheatreEditor.cpp, which reads
+	// IsPillCollapsed(); this widget only decides the state and hides the contents that would
+	// otherwise hold the card open.
+
+	/** Circle diameter when collapsed. Equals the expanded pill's height, which is what keeps the ends identical. */
+	static float GetCollapsedSize();
+
+	/** True while retracted to the circle. Read by the overlay wrapper to size the box around it. */
+	bool IsPillCollapsed() const { return bPillCollapsed; }
+
+	/**
+	 * How far the pill has grown, 0..1. The overlay wrapper turns this into a width and keeps the pill
+	 * centred at every step, so it opens outward in both directions from where the circle sat.
+	 *
+	 * Kept as progress rather than pixels because only the wrapper knows how wide the open pill is
+	 * allowed to be - it depends on the window and on what else is on the bottom edge.
+	 */
+	float GetPillGrowAlpha() const;
 
 private:
 	FReply HandleSendClicked();
@@ -266,6 +293,34 @@ private:
 	 */
 	FReply HandleShowChatClicked();
 
+	/** Retract to the circle, or open back out to the pill. Bound to the leading badge in both states. */
+	FReply HandlePillToggleClicked();
+
+	/** Collapsed while retracted, so the input and Send cannot hold the card wider than the circle. */
+	EVisibility GetPillExpandedVisibility() const;
+
+	/**
+	 * Pushes the pill contents' opacity while the open/close animation runs.
+	 *
+	 * Imperative rather than bound because RenderOpacity is a plain construction argument, not a Slate
+	 * attribute, so it cannot read from a delegate. Stops itself once the sequence settles.
+	 */
+	EActiveTimerReturnType TickPillAnimation(double CurrentTime, float DeltaTime);
+
+	/**
+	 * Visibility for a host box wrapping a panel above the pill. Collapses with the pill, and also
+	 * whenever the panel it holds is itself collapsed - otherwise the host's slot padding survives an
+	 * empty panel and shows up as a gap.
+	 */
+	EVisibility GetPanelHostVisibility(const TSharedPtr<SWidget>& Panel) const;
+	EVisibility GetTranscriptHostVisibility() const;
+	EVisibility GetClarificationHostVisibility() const;
+
+	/** Symmetric while retracted, so the badge centres in the circle; offset once the pill is open. */
+	FMargin GetBadgeSlotPadding() const;
+
+	FText GetPillToggleTooltip() const;
+
 	/** True when the transcript is on screen. */
 	bool IsTranscriptOpen() const;
 
@@ -310,12 +365,28 @@ private:
 	TSharedPtr<SWidgetSwitcher>  PillModeSwitcher;
 	TSharedPtr<STextBlock>       StatusTextWidget;
 	TSharedPtr<SHorizontalBox>   DismissProgressBar;
+	/** Everything past the leading badge, held together so one opacity fades all of it at once. */
+	TSharedPtr<SHorizontalBox>   PillContentFade;
 	/** The floating clarification layer, rebuilt on its own by RefreshClarification. */
 	TSharedPtr<SVerticalBox>     ClarificationBox;
 	FDelegateHandle              HistoryChangedHandle;
 
 	/** The user opened the transcript by hand, so nothing may auto-collapse it. */
 	bool    bTranscriptPinned    = false;
+	/** Retracted to the circle. Starts collapsed - the pill is opt-in, not the resting state. */
+	bool    bPillCollapsed       = true;
+
+	/**
+	 * Two stages back to back: the pill grows outward from the centred circle, and only once it is open
+	 * does the badge travel to the leading edge with the contents fading in behind it. Closing unwinds
+	 * both. Interrupting mid-flight resumes from where it is.
+	 */
+	FCurveSequence PillAnim;
+	FCurveHandle   PillGrowCurve;
+	FCurveHandle   PillSettleCurve;
+	bool           bPillAnimTimerRunning = false;
+	/** Focus the input as soon as it is actually laid out - see TickPillAnimation. */
+	bool           bFocusInputOnOpen     = false;
 	/** How many entries the transcript renders; older ones sit behind the "N earlier messages" header. */
 	int32   VisibleMessageCap    = 20;
 	/** Entries the cap is currently hiding, recomputed on every rebuild. */
@@ -357,6 +428,8 @@ private:
 	FSlateBrush  BarBrush;
 	FSlateBrush  CountBadgeBrush;
 	FButtonStyle BarButtonStyle;
+	/** The leading badge as a button: same fill as the plate it replaces, with hover/press derived. */
+	FButtonStyle PillToggleStyle;
 	/** Answer cards: plain and picked. Selection is shown by fill, RECOMMENDED by its own badge. */
 	FButtonStyle CardButtonStyle;
 	FButtonStyle CardSelectedButtonStyle;

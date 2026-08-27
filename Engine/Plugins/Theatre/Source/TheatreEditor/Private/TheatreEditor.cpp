@@ -1,4 +1,4 @@
-// Copyright Epic Games, Inc. All Rights Reserved.
+﻿// Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "TheatreEditor.h"
 
@@ -23,6 +23,7 @@
 #include "Widgets/Views/SListView.h"
 #include "Widgets/Docking/SDockTab.h"
 #include "Core/TheatreTabFactory.h"
+#include "Widgets/STheatreAutoSaveToast.h"
 #include "SlateWidgetRegistry.h"
 #include "Containers/Ticker.h"
 
@@ -34,6 +35,9 @@
 #include "USDStageActor.h"
 #include "HAL/PlatformMisc.h"
 #include "TheatreStageSettings.h"
+#include "Settings/EditorLoadingSavingSettings.h"
+#include "UsdWrappers/SdfLayer.h"
+#include "UsdWrappers/UsdStage.h"
 
 #include "Actions/TheatreOpenUsdStage.h"
 #include "TheatreUsdStageTreeView.h"
@@ -76,6 +80,7 @@
 #include "Widgets/SBoxPanel.h"
 
 #include "STheatreDetailsPanel.h"
+#include "Details/TheatreDetailsContext.h"
 #include "Widgets/STheatreIconButton.h"
 #include "Widgets/STheatreIconToggleButton.h"
 #include "Widgets/STheatreToggleSwitch.h"
@@ -91,6 +96,30 @@
 #include "Widgets/STheatreUsdLayerStackView.h"
 
 #define LOCTEXT_NAMESPACE "FTheatreEditorModule"
+
+namespace TheatreAutoSave
+{
+	/**
+	 * How often TickAutoSave runs - NOT the autosave interval, which is a user setting measured in
+	 * minutes. Sub-second because two visible things hang off this tick: the Save button's dirty dot,
+	 * which should appear as soon as an edit lands, and the moment the countdown card opens. The tick
+	 * itself only reads a few flags and one cached layer's dirty bit; the countdown NUMBER is computed
+	 * per paint, so it stays smooth regardless of this rate.
+	 */
+	constexpr float TickIntervalSeconds = 0.5f;
+
+	/**
+	 * Quiet period required before a due autosave is allowed to fire. Saving dispatches Python on the
+	 * game thread, so it must not land in the middle of a gizmo drag or a keystroke run. Well under
+	 * the engine's own 30s equivalent (AutoSaveInteractionDelayInSeconds): a USD layer write is far
+	 * cheaper than a package save, so it needs a pause, not an absence.
+	 */
+	constexpr double IdleRequiredSeconds = 3.0;
+
+	/** How long the "Stage saved" confirmation stays up after the save. */
+	constexpr double SavedToastSeconds = 2.0;
+
+}
 
 namespace
 {
@@ -318,6 +347,321 @@ void FTheatreEditorModule::StartupModule()
 	// bus (and, outside Theatre.exe, the bus never appears - then we give up).
 	FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateRaw(
 		this, &FTheatreEditorModule::TryMountOutlinerOverlay), 0.1f);
+
+	// Theatre's autosave. Ticked coarsely rather than run off a fixed-interval timer so a change to
+	// the interval in Project Settings takes effect without a restart, and so the elapsed clock can be
+	// held back while the user is mid-interaction. Runs in BOTH hosts: it no-ops when there is no
+	// stage actor, which is every non-Theatre session in the stock editor.
+	AutoSaveTickerHandle = FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateRaw(
+		this, &FTheatreEditorModule::TickAutoSave), TheatreAutoSave::TickIntervalSeconds);
+}
+
+void FTheatreEditorModule::DisableEnginePackageAutoSave()
+{
+	// The engine's autosave (FPackageAutoSaver, created by UUnrealEdEngine and ticked every frame)
+	// saves UE MAP AND ASSET PACKAGES. In Theatre that is pure churn: the editor world is an untitled
+	// map that every USD-generated actor dirties, so it autosaves copies of a map nobody opens, while
+	// the USD layers holding the actual work stay unsaved. Theatre's own autosave replaces it.
+	//
+	// bAutoSaveEnable is the ONLY gate that stops both halves. SuspendAutoSave() looks like the polite
+	// lever but is leaky: CanAutoSave() never consults the suspend counter, so the countdown toast
+	// still appears, and its "Save Now" button takes the force path, which skips the suspend check.
+	//
+	// In MEMORY only - deliberately no SaveConfig(), so the user's own EditorPerProjectUserSettings.ini
+	// is never rewritten. The launcher's DefaultEditorPerProjectUserSettings.ini carries the same value
+	// declaratively; this override is what makes it stick when a saved user ini already has the key.
+	//
+	// SHELL ONLY (called from TryMountOutlinerOverlay, so the viewport-service bus has confirmed we are
+	// in Theatre.exe). Inside the stock editor the setting belongs to the user's whole editor session,
+	// not to us - Theatre's autosave simply runs alongside theirs there.
+	UEditorLoadingSavingSettings* LoadingSavingSettings = GetMutableDefault<UEditorLoadingSavingSettings>();
+	if (!LoadingSavingSettings || !LoadingSavingSettings->bAutoSaveEnable)
+	{
+		return;
+	}
+
+	LoadingSavingSettings->bAutoSaveEnable = false;
+	UE_LOG(LogTemp, Display,
+		TEXT("[autosave] disabled the engine package autosave; Theatre saves the USD stage instead"));
+}
+
+void FTheatreEditorModule::MountAutoSaveToastOverlay()
+{
+	ITheatreViewportService* ViewportService = GetTheatreViewportService();
+	if (!ViewportService)
+	{
+		// No shell (e.g. loaded inside the stock editor) - autosave still runs, it just has no card.
+		return;
+	}
+
+	// Bottom-RIGHT, floating clear of whatever the dock currently occupies its edges with. Notifications
+	// belong out of the way of the work, and the bottom-left media row plus the bottom-centre chat pill
+	// already own the rest of that edge.
+	//
+	// Mounted ONCE for the session and hidden when idle, like the media panel - a card that mounts and
+	// unmounts would have to re-enter the overlay stack at a different Z each time.
+	AutoSaveToastOverlayWidget = SNew(SBox)
+		.Visibility_Lambda([this]()
+		{
+			const bool bShow = AutoSaveCountdownEndTime != 0.0 || AutoSaveToastExpiryTime != 0.0;
+			// SelfHitTestInvisible, not Visible: this box FILLS the viewport, so anything but this would
+			// have its empty area swallow clicks meant for viewport navigation. The card itself keeps
+			// normal hit-testing, which is what its two buttons need.
+			return bShow ? EVisibility::SelfHitTestInvisible : EVisibility::Collapsed;
+		})
+		// Ordinary arrow cursor - see STheatreViewportToolbar for why overlay chrome must answer the
+		// cursor query itself rather than letting the viewport's gizmo cursor leak through.
+		.Cursor(EMouseCursor::Default)
+		.HAlign(HAlign_Right)
+		.VAlign(VAlign_Bottom)
+		.Padding_Lambda([]() -> FMargin
+		{
+			// Edge-based, not keyed on a drawer Id: the bottom edge holds the Asset Library in Set Design
+			// and the Timeline in Shot Design, and GetDockEdgeChromeExtent also reports a COLLAPSED
+			// drawer's tab - so the card rides up with an opening drawer and settles onto the tab when it
+			// closes, with no invalidation of our own. Re-queried every layout pass.
+			//
+			// The right edge is cleared the same way, so the Camera Console (which docks there full-height
+			// and paints ABOVE viewport overlays) slides the card aside instead of hiding it.
+			const float Gap = GetChromeGap();
+			float BottomExtent = 0.f;
+			float RightExtent = 0.f;
+			if (ITheatreViewportService* VS = GetTheatreViewportService())
+			{
+				BottomExtent = VS->GetDockEdgeChromeExtent(ETheatreDockEdge::Bottom);
+				RightExtent = VS->GetDockEdgeChromeExtent(ETheatreDockEdge::Right);
+			}
+
+			return FMargin(0.f, 0.f, RightExtent + Gap, BottomExtent + Gap);
+		})
+		[
+			SNew(STheatreAutoSaveToast)
+			.Mode_Lambda([this]()
+			{
+				// Countdown wins while one is running: a Skip-then-immediate-redue sequence would
+				// otherwise flash the confirmation over a live countdown.
+				return AutoSaveCountdownEndTime != 0.0
+					? STheatreAutoSaveToast::EMode::Countdown
+					: STheatreAutoSaveToast::EMode::Saved;
+			})
+			.SecondsRemaining_Lambda([this]()
+			{
+				if (AutoSaveCountdownEndTime == 0.0)
+				{
+					return 0;
+				}
+				// Computed per paint rather than per tick, so the number counts down smoothly however
+				// coarsely TickAutoSave runs. Ceil so it shows "1s" for the last whole second and only
+				// reaches 0 when the save is actually due.
+				// CeilToInt returns int64; narrowed here so both returns of this lambda deduce int32, which
+				// is what the attribute is.
+				return FMath::Max(0, (int32)FMath::CeilToInt(AutoSaveCountdownEndTime - FPlatformTime::Seconds()));
+			})
+			.OnSaveNow(FSimpleDelegate::CreateRaw(this, &FTheatreEditorModule::PerformAutoSave))
+			.OnSkip(FSimpleDelegate::CreateLambda([this]()
+			{
+				// Postpone a FULL interval, exactly as the engine's own Cancel button does
+				// (FPackageAutoSaver::OnAutoSaveCancel -> ResetAutoSaveTimer). Skipping means "not now",
+				// not "not ever", and it deliberately shows no confirmation card.
+				AutoSaveCountdownEndTime = 0.0;
+				AutoSaveToastExpiryTime = 0.0;
+				LastAutoSaveTime = FPlatformTime::Seconds();
+				UE_LOG(LogTemp, Display, TEXT("[autosave] skipped by the user; next one in a full interval"));
+			}))
+		];
+
+	ViewportService->AddViewportOverlay(AutoSaveToastOverlayWidget.ToSharedRef());
+	UE_LOG(LogTemp, Display, TEXT("[autosave] mounted the countdown card (bottom-right, drawer-anchored) into shell"));
+}
+
+AUsdStageActor* FTheatreEditorModule::ResolveStageActorForAutoSave()
+{
+	if (AUsdStageActor* Cached = CachedAutoSaveStageActor.Get())
+	{
+		return Cached;
+	}
+
+	// World checked explicitly, unlike the user-triggered Save paths: this runs on a ticker from module
+	// startup, so it can be reached before the editor world exists. PlayWorld skipped too - autosaving
+	// the stage in the middle of a play session is not something the user asked for.
+	UWorld* EditorWorld = (GEditor && !GEditor->PlayWorld) ? GEditor->GetEditorWorldContext().World() : nullptr;
+	if (!EditorWorld)
+	{
+		return nullptr;
+	}
+
+	for (TActorIterator<AUsdStageActor> It(EditorWorld); It; ++It)
+	{
+		CachedAutoSaveStageActor = *It;
+		return *It;
+	}
+
+	return nullptr;
+}
+
+bool FTheatreEditorModule::IsSafeToAutoSave(bool bRequireIdle) const
+{
+	// Same subset of tests the engine's own FPackageAutoSaver::CanAutoSave uses, minus everything that
+	// is about packages.
+	const FSlateApplication& SlateApp = FSlateApplication::Get();
+
+	const bool bHardBlocked = GIsSlowTask
+		|| SlateApp.HasAnyMouseCaptor()
+		|| SlateApp.IsDragDropping()
+		|| SlateApp.AnyMenusVisible();
+	if (bHardBlocked)
+	{
+		return false;
+	}
+
+	if (!bRequireIdle)
+	{
+		return true;
+	}
+
+	// Slate's own clock for both halves: LastUserInteractionTime is stamped from GetCurrentTime(), and
+	// mouse MOVEMENT stamps it too (ProcessMouseMoveEvent) - which is why this is asked only when
+	// OPENING a countdown. Requiring it at the end as well would leave the card sitting at "0s" for as
+	// long as the user kept the mouse moving, including while they were reaching for Skip.
+	return (SlateApp.GetCurrentTime() - SlateApp.GetLastUserInteractionTime())
+		> TheatreAutoSave::IdleRequiredSeconds;
+}
+
+void FTheatreEditorModule::PerformAutoSave()
+{
+	const double Now = FPlatformTime::Seconds();
+
+	// Whatever happens below, the countdown is over and the interval starts again - a failed or
+	// impossible save must not leave the card counting down forever.
+	AutoSaveCountdownEndTime = 0.0;
+	LastAutoSaveTime = Now;
+
+	AUsdStageActor* StageActor = ResolveStageActorForAutoSave();
+	if (!StageActor)
+	{
+		return;
+	}
+
+	// The layer the save will write. Read BEFORE saving, for the log line: SaveStage clears the dirty
+	// flag, and the edit target is what save_root_layer resolves to Python-side.
+	const UE::FUsdStage& Stage = StageActor->GetUsdStage();
+	const UE::FSdfLayer EditTarget = Stage ? Stage.GetEditTarget() : UE::FSdfLayer();
+
+	UTheatreStatics::SaveStage(StageActor);
+	bStageDirty = false;
+
+	// Swap the card to its confirmation for a couple of seconds. The user was just told a save was
+	// coming, so they are looking at the card - saying nothing when it lands reads as it having failed.
+	AutoSaveToastExpiryTime = Now + TheatreAutoSave::SavedToastSeconds;
+
+	UE_LOG(LogTemp, Display, TEXT("[autosave] saved '%s'"),
+		EditTarget ? *EditTarget.GetRealPath() : TEXT("<no edit target>"));
+}
+
+bool FTheatreEditorModule::TickAutoSave(float /*DeltaTime*/)
+{
+	// Wall clock, NOT the DeltaTime this callback is handed - see LastAutoSaveTime for why that delta
+	// cannot be accumulated.
+	const double Now = FPlatformTime::Seconds();
+
+	// Retire the confirmation card independently of everything below, so it disappears on time even
+	// while autosave is disabled or the stage has gone away.
+	if (AutoSaveToastExpiryTime != 0.0 && Now >= AutoSaveToastExpiryTime)
+	{
+		AutoSaveToastExpiryTime = 0.0;
+	}
+
+	// Dirty state FIRST, before any of the scheduling gates below: it also drives the toolbar Save
+	// button's badge, which has to keep telling the truth even with autosave switched off. Tested on the
+	// stage's EDIT TARGET because that is the layer SaveStage writes (save_root_layer resolves it
+	// Python-side) - asking about any other one would make the badge lie about what a save would do.
+	AUsdStageActor* StageActor = ResolveStageActorForAutoSave();
+	if (StageActor)
+	{
+		const UE::FUsdStage& Stage = StageActor->GetUsdStage();
+		const UE::FSdfLayer EditTarget = Stage ? Stage.GetEditTarget() : UE::FSdfLayer();
+		bStageDirty = EditTarget && EditTarget.IsDirty();
+	}
+	else
+	{
+		bStageDirty = false;
+	}
+
+	const UTheatreStageSettings& StageSettings = UTheatreStageSettings::Get();
+	if (!StageSettings.bAutoSaveEnabled || !StageActor)
+	{
+		// Hold the clock at "just saved" so re-enabling the setting (or opening a stage) grants a full
+		// interval rather than firing immediately, and drop any countdown already on screen.
+		LastAutoSaveTime = Now;
+		AutoSaveCountdownEndTime = 0.0;
+		return true;
+	}
+
+	if (LastAutoSaveTime == 0.0)
+	{
+		LastAutoSaveTime = Now; // first tick - start the clock from here, not from engine start
+		return true;
+	}
+
+	// --- A countdown is already running -----------------------------------------------------------
+	if (AutoSaveCountdownEndTime != 0.0)
+	{
+		// Saved by hand (or by the agent) while the clock was running: there is nothing left to write,
+		// so drop the countdown instead of showing a card for a save that would be a no-op.
+		if (!bStageDirty)
+		{
+			AutoSaveCountdownEndTime = 0.0;
+			LastAutoSaveTime = Now;
+			return true;
+		}
+
+		if (Now >= AutoSaveCountdownEndTime)
+		{
+			// At zero the save is committed - the user had the whole countdown to skip it. The one thing
+			// still deferred is landing it mid-drag or over an open menu: hold at zero (the card clamps
+			// its label there) and take the next tick instead. No idle requirement here - see
+			// IsSafeToAutoSave.
+			if (IsSafeToAutoSave(/*bRequireIdle*/ false))
+			{
+				PerformAutoSave();
+			}
+		}
+		return true;
+	}
+
+	// --- No countdown yet ---------------------------------------------------------------------------
+	if (!bStageDirty)
+	{
+		// Nothing to save, so keep pushing the window forward: the interval measures time since the last
+		// save, not time since the editor started.
+		LastAutoSaveTime = Now;
+		return true;
+	}
+
+	const double IntervalSeconds = FMath::Max(1, StageSettings.AutoSaveIntervalMinutes) * 60.0;
+	// Clamped to the interval: a warning longer than the gap it warns about would start its countdown
+	// the instant the previous save finished.
+	const double WarningSeconds = FMath::Min(IntervalSeconds, (double)FMath::Max(0, StageSettings.AutoSaveWarningSeconds));
+	if (Now - LastAutoSaveTime < IntervalSeconds - WarningSeconds)
+	{
+		return true;
+	}
+
+	// Don't OPEN a countdown mid-interaction either: a card appearing over the viewport during a drag is
+	// its own interruption, and the save at the end would only be deferred anyway.
+	if (!IsSafeToAutoSave(/*bRequireIdle*/ true))
+	{
+		return true;
+	}
+
+	if (WarningSeconds <= 0.0)
+	{
+		PerformAutoSave(); // warning disabled - save straight away, confirmation card only
+		return true;
+	}
+
+	AutoSaveCountdownEndTime = Now + WarningSeconds;
+	return true;
 }
 
 bool FTheatreEditorModule::TryMountOutlinerOverlay(float /*DeltaTime*/)
@@ -394,8 +738,12 @@ bool FTheatreEditorModule::TryMountOutlinerOverlay(float /*DeltaTime*/)
 	MountAgentChatOverlay();
 
 	// The bus is confirmed present by this point, which is the shell test the feedback-context swap
-	// needs and could not get in StartupModule.
+	// needs and could not get in StartupModule. The engine-autosave override wants the same test, for
+	// the same reason: it must apply to Theatre.exe and not to the user's stock editor session. The
+	// autosave card needs the bus itself, to mount onto.
 	InstallTheatreFeedbackContext();
+	DisableEnginePackageAutoSave();
+	MountAutoSaveToastOverlay();
 
 	// Ctrl+D on the chip dock, so it fires whether the last click was in the Outliner or the viewport.
 	// Routed through the store's RequestDuplicate (the MVVM structural-edit path), reading the store's
@@ -457,14 +805,11 @@ bool FTheatreEditorModule::TryMountOutlinerOverlay(float /*DeltaTime*/)
 			}
 		}));
 
-	// --- Set/Shot mode switch + Log button: always-on top-RIGHT viewport overlay --------------------
-	// The toolbar is NOT mounted in the standalone shell, so the switch AND the debug Log toggle are
-	// surfaced here as a viewport overlay so they are ALWAYS visible in BOTH modes. The wrapper FILLS
-	// the viewport (AddOverlayWidget slots with no alignment) and is SelfHitTestInvisible so only the
-	// controls themselves are interactive - empty regions pass the mouse through to viewport nav.
-	// The Log button toggles a standalone FLOATING top-level window (ToggleLogWindow): it is a
-	// programmer/debug tool (the engine output log), so it lives in its own SWindow rather than docked
-	// app chrome - which also sidesteps a docked right-panel overlapping this switch.
+	// --- Set/Shot mode switch: always-on top-RIGHT viewport overlay ---------------------------------
+	// The toolbar is NOT mounted in the standalone shell, so the switch is surfaced here as a viewport
+	// overlay so it is ALWAYS visible in BOTH modes. The wrapper FILLS the viewport (AddOverlayWidget
+	// slots with no alignment) and is SelfHitTestInvisible so only the controls themselves are
+	// interactive - empty regions pass the mouse through to viewport nav.
 	{
 		ModeSwitchOverlayWidget = SNew(SBox)
 			.Visibility(EVisibility::SelfHitTestInvisible)
@@ -480,54 +825,18 @@ bool FTheatreEditorModule::TryMountOutlinerOverlay(float /*DeltaTime*/)
 				+ SHorizontalBox::Slot()
 				.AutoWidth()
 				.VAlign(VAlign_Center)
-				.Padding(FMargin(0.f, 0.f, 8.f, 0.f))   // gap before the next control
-				[
-					SNew(STheatreIconButton)
-					.bFlat(true)
-					.CornerRadius(15.f)
-					.Height(30.f)
-					.Width(80.f)
-					.Label(FText::FromString("Layers"))
-					// Non-focusable: this overlay button is a CHILD of the viewport widget, so clicking it
-					// would steal Slate keyboard focus from the viewport and kill its F / P / gizmo shortcuts
-					// (OnMouseEnter cannot re-arm them here - moving from a child to the 3D area never leaves
-					// and re-enters the viewport widget). Keeping focus where it was preserves the shortcuts.
-					.IsFocusable(false)
-					.DefaultBtnColor(FTheatreAppStyle::Get().GetColor("Theatre.Colours.ButtonDefault"))
-					.OnClicked_Lambda([this]() { ToggleLayerStackWindow(); return FReply::Handled(); })
-				]
-				+ SHorizontalBox::Slot()
-				.AutoWidth()
-				.VAlign(VAlign_Center)
-				.Padding(FMargin(0.f, 0.f, 8.f, 0.f))   // gap before the switch; keeps the switch rightmost
-				[
-					SNew(STheatreIconButton)
-					.bFlat(true)
-					.CornerRadius(15.f)
-					.Height(30.f)
-					.Width(70.f)
-					.Label(FText::FromString("Log"))
-					// Non-focusable for the same reason as the "Layers" button above: it is a child of the
-					// viewport widget, so a focus grab here would kill the viewport's keyboard shortcuts.
-					.IsFocusable(false)
-					.DefaultBtnColor(FTheatreAppStyle::Get().GetColor("Theatre.Colours.ButtonDefault"))
-					.OnClicked_Lambda([this]() { ToggleLogWindow(); return FReply::Handled(); })
-				]
-				+ SHorizontalBox::Slot()
-				.AutoWidth()
-				.VAlign(VAlign_Center)
 				[
 					BuildModeSwitch()
 				]
 			];
 		ViewportService->AddViewportOverlay(ModeSwitchOverlayWidget.ToSharedRef());
-		UE_LOG(LogTemp, Display, TEXT("[switch] mounted mode switch + Log button overlay (top-right) into shell"));
+		UE_LOG(LogTemp, Display, TEXT("[switch] mounted mode switch overlay (top-right) into shell"));
 	}
 
 	// --- Viewport toolbar: top-CENTRE overlay ------------------------------------------------------
-	// Deliberately centre-aligned rather than sharing the top-right cluster with the mode switch and the
-	// Log/Layers buttons: at a narrow window width those would collide, and the toolbar is the primary
-	// control surface so it should not be the thing that gets pushed off. The wrapper FILLS the viewport
+	// Deliberately centre-aligned rather than sharing the top-right cluster with the mode switch: at a
+	// narrow window width the two would collide, and the toolbar is the primary control surface so it
+	// should not be the thing that gets pushed off. The wrapper FILLS the viewport
 	// and is SelfHitTestInvisible so only the buttons themselves are interactive - the empty area either
 	// side still passes the mouse through to viewport navigation.
 	{
@@ -541,7 +850,15 @@ bool FTheatreEditorModule::TryMountOutlinerOverlay(float /*DeltaTime*/)
 			.Cursor(EMouseCursor::Default)
 			.Padding(FMargin(0.f, 12.f, 0.f, 0.f))
 			[
+				// Layers and Log live in the toolbar's Settings dropdown. Both open a standalone
+				// FLOATING top-level window rather than docked app chrome: they are programmer/debug
+				// tools, and a docked right-hand panel would overlap the mode switch.
 				SNew(STheatreViewportToolbar)
+				.OnToggleLayers(FSimpleDelegate::CreateLambda([this]() { ToggleLayerStackWindow(); }))
+				.OnToggleLog(FSimpleDelegate::CreateLambda([this]() { ToggleLogWindow(); }))
+				// Read from the autosave scheduler's flag rather than polled from USD here, so the dot and
+				// the countdown always agree about whether there is anything to save.
+				.IsStageDirty_Lambda([this]() { return bStageDirty; })
 			];
 		ViewportService->AddViewportOverlay(ViewportToolbarOverlayWidget.ToSharedRef());
 		UE_LOG(LogTemp, Display, TEXT("[toolbar] mounted viewport toolbar overlay (top-centre) into shell"));
@@ -791,6 +1108,53 @@ void FTheatreEditorModule::MountMediaPanelOverlay()
 	UE_LOG(LogTemp, Display, TEXT("[media] mounted bottom-left minimized stack (Outliner/Asset Library/Timeline restore + Media Panel)"));
 }
 
+float FTheatreEditorModule::GetAgentChatPillOpenWidth() const
+{
+	// As wide as clears the bottom-left media row - below that, shrink rather than overlap. Measured
+	// off the row's own desired width, since its contents auto-size and collapse per mode (the restore
+	// button only while the Outliner is closed, the Media Panel only in Shot Design), so there is no
+	// second copy of those metrics here.
+	const float ViewportWidth = AgentChatOverlayWidget.IsValid()
+		? AgentChatOverlayWidget->GetTickSpaceGeometry().GetLocalSize().X : 0.f;
+	const float RowRight = MediaPanelOverlayWidget.IsValid()
+		? MediaPanelOverlayWidget->GetDesiredSize().X : 0.f;
+	if (ViewportWidth <= 0.f || RowRight <= 0.f)
+	{
+		return TheatreAgentChatPillWidth; // first layout pass - nothing measured yet
+	}
+
+	const float Available = ViewportWidth - 2.f * (RowRight + GetChromeGap());
+	return FMath::Min(TheatreAgentChatPillWidth, FMath::Max(0.f, Available));
+}
+
+float FTheatreEditorModule::GetAgentChatPillWidth() const
+{
+	const float ClosedWidth = STheatreViewportAgentChat::GetCollapsedSize();
+	if (!ViewportAgentChat.IsValid())
+	{
+		return ClosedWidth;
+	}
+
+	// The first stage is the one that moves the width; the second only settles the contents inside it.
+	return FMath::Lerp(ClosedWidth, GetAgentChatPillOpenWidth(), ViewportAgentChat->GetPillGrowAlpha());
+}
+
+float FTheatreEditorModule::GetAgentChatPillLeftOffset() const
+{
+	const float ViewportWidth = AgentChatOverlayWidget.IsValid()
+		? AgentChatOverlayWidget->GetTickSpaceGeometry().GetLocalSize().X : 0.f;
+	if (ViewportWidth <= 0.f)
+	{
+		return 0.f;
+	}
+
+	// Centred on whatever width it currently has, so it stays centred through the whole animation and
+	// therefore opens outward in BOTH directions from where the circle sat. Expressed as an offset
+	// rather than HAlign_Center because the number is what a later change would animate to park it in a
+	// corner instead.
+	return FMath::Max(0.f, (ViewportWidth - GetAgentChatPillWidth()) * 0.5f);
+}
+
 void FTheatreEditorModule::MountAgentChatOverlay()
 {
 	ITheatreViewportService* ViewportService = GetTheatreViewportService();
@@ -800,31 +1164,43 @@ void FTheatreEditorModule::MountAgentChatOverlay()
 	}
 
 	AgentChatOverlayWidget = SNew(SBox)
-		// SelfHitTestInvisible: this box FILLS the viewport, so without it the empty area around the pill
-		// would swallow clicks meant for viewport navigation. The pill keeps normal hit-testing.
-		.Visibility(EVisibility::SelfHitTestInvisible)
+		// Set Design only: the agent dresses the set, so it has nothing to offer once the work is
+		// per-shot. Collapsed rather than unmounted because the overlay is mounted once for the
+		// session and the mode can flip repeatedly.
+		//
+		// SelfHitTestInvisible while shown: this box FILLS the viewport, so without it the empty area
+		// around the pill would swallow clicks meant for viewport navigation. The pill keeps normal
+		// hit-testing.
+		.Visibility_Lambda([this]()
+		{
+			return bIsShotDesignMode ? EVisibility::Collapsed : EVisibility::SelfHitTestInvisible;
+		})
 		// Ordinary arrow cursor - see STheatreViewportToolbar for why overlay chrome must answer the
 		// cursor query itself rather than letting the viewport's gizmo cursor leak through.
 		.Cursor(EMouseCursor::Default)
-		.HAlign(HAlign_Center)
+		// Left-aligned with an explicit left offset rather than HAlign_Center. Centring is still what
+		// it LOOKS like - the offset is computed to centre it - but expressing the position as a number
+		// is what will let the collapsed circle slide sideways before the pill opens out of it, without
+		// having to take the layout apart at that point.
+		.HAlign(HAlign_Left)
 		.VAlign(VAlign_Bottom)
-		.Padding_Lambda([]() -> FMargin
+		.Padding_Lambda([this]() -> FMargin
 		{
-			// Identical anchor to the Media Panel row, so the pill lands on that row's baseline: one
-			// chrome gap above whatever occupies the bottom edge, edge-based rather than keyed on a
-			// drawer Id so it clears whichever of the Asset Library / Timeline is registered. Re-queried
-			// every layout pass, so the pill tracks the drawer toggling with no explicit invalidation.
+			// One chrome gap above whatever occupies the bottom edge - edge-based rather than keyed on
+			// a drawer Id, so it clears whichever panel is registered there. Re-queried every layout
+			// pass, so the pill tracks panel toggling with no explicit invalidation.
+			//
+			// Nothing is reserved when the edge is empty. The Asset Library moved to the left edge, so
+			// in Set Design - the only mode this pill is shown in - the bottom edge is now bare, and a
+			// drawer-tab-sized allowance would just float the pill above nothing.
 			const float Gap = GetChromeGap();
-			float BottomOffset = TheatreDrawerTabHeight;
+			float BottomOffset = 0.f;
 			if (ITheatreViewportService* VS = GetTheatreViewportService())
 			{
-				const float Occupied = VS->GetDockEdgeChromeExtent(ETheatreDockEdge::Bottom);
-				if (Occupied > 0.f)
-				{
-					BottomOffset = Occupied;
-				}
+				BottomOffset = VS->GetDockEdgeChromeExtent(ETheatreDockEdge::Bottom);
 			}
-			return FMargin(0.f, 0.f, 0.f, BottomOffset + Gap);
+
+			return FMargin(GetAgentChatPillLeftOffset(), 0.f, 0.f, BottomOffset + Gap);
 		})
 		[
 			SNew(SBox)
@@ -834,21 +1210,7 @@ void FTheatreEditorModule::MountAgentChatOverlay()
 			// back to its near-full-width default. Overriding here leaves the widget untouched.
 			.WidthOverride_Lambda([this]() -> FOptionalSize
 			{
-				// Centred, so the pill only clears the bottom-left media row while the window is wide
-				// enough for it; below that, shrink rather than overlap. Measured off the row's own
-				// desired width - its contents auto-size and collapse per mode (the restore button only
-				// while the Outliner is closed, the Media Panel only in Shot Design), so there is no
-				// second copy of those metrics here.
-				const float ViewportWidth = AgentChatOverlayWidget.IsValid()
-					? AgentChatOverlayWidget->GetTickSpaceGeometry().GetLocalSize().X : 0.f;
-				const float RowRight = MediaPanelOverlayWidget.IsValid()
-					? MediaPanelOverlayWidget->GetDesiredSize().X : 0.f;
-				if (ViewportWidth <= 0.f || RowRight <= 0.f)
-				{
-					return TheatreAgentChatPillWidth; // first layout pass - nothing measured yet
-				}
-				const float Available = ViewportWidth - 2.f * (RowRight + GetChromeGap());
-				return FMath::Min(TheatreAgentChatPillWidth, FMath::Max(0.f, Available));
+				return GetAgentChatPillWidth();
 			})
 			[
 				SAssignNew(ViewportAgentChat, STheatreViewportAgentChat)
@@ -861,9 +1223,8 @@ void FTheatreEditorModule::MountAgentChatOverlay()
 
 TSharedRef<SWidget> FTheatreEditorModule::BuildOutlinerOverlay()
 {
-	// Build the outliner FIRST (this creates the STheatreOutliner that the details panel binds
-	// its selection-changed handler to), then the details panel, which reflects the selected
-	// prim via PanelState->SelectedActor.
+	// Build the outliner FIRST: it attaches the VM store to the stage actor, and the details
+	// panel follows that store's selection channel.
 	TSharedPtr<SWidget> OutlinerPanel = BuildTheatreOutliner(nullptr);
 	TSharedPtr<SWidget> DetailsPanelWidget = BuildTheatreDetailsPanel(nullptr);
 
@@ -1106,6 +1467,14 @@ void FTheatreEditorModule::OnMainFrameLoaded(TSharedPtr<SWindow> InRootWindow, b
 
 void FTheatreEditorModule::ShutdownModule()
 {
+	// The autosave ticker is the only one that never retires itself, so it has to come off here or it
+	// keeps calling into a raw `this`.
+	if (AutoSaveTickerHandle.IsValid())
+	{
+		FTSTicker::GetCoreTicker().RemoveTicker(AutoSaveTickerHandle);
+		AutoSaveTickerHandle.Reset();
+	}
+
 	// Drop the "Cmd" console executor if WE registered it (see StartupModule). Unregister before the
 	// TUniquePtr releases it, or the modular-feature registry keeps a dangling pointer.
 	if (ConsoleCmdExecutor.IsValid())
@@ -1171,6 +1540,11 @@ void FTheatreEditorModule::ShutdownModule()
 			{
 				ViewportService->RemoveViewportOverlay(ViewportToolbarOverlayWidget.ToSharedRef());
 			}
+			// Same for the autosave card: mounted once for the session, so nothing else pulls it off.
+			if (AutoSaveToastOverlayWidget.IsValid())
+			{
+				ViewportService->RemoveViewportOverlay(AutoSaveToastOverlayWidget.ToSharedRef());
+			}
 			// Same for the agent chat pill: session-lived in both modes, so nothing else ever pulls it.
 			if (AgentChatOverlayWidget.IsValid())
 			{
@@ -1183,6 +1557,7 @@ void FTheatreEditorModule::ShutdownModule()
 		ModeSwitchOverlayWidget.Reset();
 		MediaPanelOverlayWidget.Reset();
 		ViewportToolbarOverlayWidget.Reset();
+		AutoSaveToastOverlayWidget.Reset();
 		AgentChatOverlayWidget.Reset();
 		ViewportAgentChat.Reset();
 		bTimelinePanelRegistered = false;
@@ -1210,6 +1585,12 @@ void FTheatreEditorModule::ShutdownModule()
 	}
 	SelectedActor = nullptr;
 	PanelState.Reset();
+
+	if (DetailsContext.IsValid())
+	{
+		DetailsContext->Stop();
+		DetailsContext.Reset();
+	}
 
 	if (ChipFactory.IsValid())
 	{
@@ -1748,271 +2129,45 @@ TSharedPtr<SWidget> FTheatreEditorModule::BuildTheatreStatusbar(const TSharedRef
 }
 
 
-namespace TheatreDetailsTransform
-{
-	enum class EChannel : uint8
-	{
-		Location,
-		Rotation,
-		Scale
-	};
-
-	/**
-	 * Publishes a transform edit the same way the gizmo does when a manipulation stops.
-	 *
-	 * SetActorLocation and friends only touch the UE component. AUsdStageActor writes a prim back out
-	 * from FCoreUObjectDelegates::OnObjectPropertyChanged, so without this broadcast the edit never
-	 * reaches USD and is lost on the next stage load. The write is whole-transform, so one broadcast
-	 * carries location, rotation and scale regardless of which channel is named.
-	 */
-	void NotifyChanged(AActor* Actor, EChannel Channel)
-	{
-		if (!Actor)
-		{
-			return;
-		}
-
-		FName PropertyName;
-		switch (Channel)
-		{
-			case EChannel::Rotation:
-				PropertyName = USceneComponent::GetRelativeRotationPropertyName();
-				break;
-			case EChannel::Scale:
-				PropertyName = USceneComponent::GetRelativeScale3DPropertyName();
-				break;
-			default:
-				PropertyName = USceneComponent::GetRelativeLocationPropertyName();
-				break;
-		}
-
-		if (FProperty* TransformProperty = USceneComponent::StaticClass()->FindPropertyByName(PropertyName))
-		{
-			FPropertyChangedEvent PropertyChangedEvent(TransformProperty, EPropertyChangeType::ValueSet);
-			FCoreUObjectDelegates::OnObjectPropertyChanged.Broadcast(Actor, PropertyChangedEvent);
-		}
-
-		Actor->PostEditMove(true);
-	}
-}
-
 TSharedPtr<SWidget> FTheatreEditorModule::BuildTheatreDetailsPanel(const TSharedPtr<ILevelEditor>& LevelEditor)
 {
-
-	// --- HELPER LAMBDA: Transaction Management ---
-	// We need a flag to know if we are currently inside a drag operation
-	TSharedPtr<bool> bIsDragging = MakeShareable(new bool(false));
-	
-	TSharedPtr<FTheatrePanelState> State = this->PanelState;
-
-	auto HandleBeginSlider = [this, bIsDragging]()
+	// The outliner's prim selection is the panel's input. Started here rather than at module
+	// startup so the VM store is only created once a panel wants it.
+	if (!DetailsContext.IsValid())
 	{
-		if (AActor* Actor = SelectedActor.Get())
+		DetailsContext = MakeShared<FTheatreDetailsContext>();
+		DetailsContext->Start();
+	}
+
+	TSharedPtr<FTheatreDetailsContext> Context = DetailsContext;
+
+	TSharedRef<STheatreDetailsPanel> NewDetailsPanel =
+		SNew(STheatreDetailsPanel)
+		.Context(Context)
+		.ActorName(TAttribute<FText>::CreateLambda([Context]() -> FText
 		{
-			*bIsDragging = true;
-			GEditor->BeginTransaction(FText::FromString("Transform Actor"));
-			Actor->Modify();
-		}
-	};
+			const TArray<FResolvedSubject>& Subjects = Context->GetSubjects();
+			if (Subjects.Num() == 1)
+			{
+				return FText::FromString(Subjects[0].DisplayName);
+			}
+			if (Subjects.Num() > 1)
+			{
+				return FText::Format(
+					NSLOCTEXT("Theatre", "TheatreDetailsMultiSelected", "{0} selected"),
+					FText::AsNumber(Subjects.Num()));
+			}
+			return FText::FromString("None");
+		}));
 
-	auto HandleEndSlider = [bIsDragging](float)
-	{
-		if (*bIsDragging)
-		{
-			GEditor->EndTransaction();
-			*bIsDragging = false;
-		}
-	};
-	// ---------------------------------------------
-	
-    TSharedRef<STheatreDetailsPanel> NewDetailsPanel =
-        SNew(STheatreDetailsPanel)
+	DetailsPanel = NewDetailsPanel;
 
-        // ── Actor info ────────────────────────────────────────────────────
-        .ActorName(TAttribute<FText>::CreateLambda([State]() -> FText
-        {
-            if (State->SelectedActor.IsValid())
-                return FText::FromString(State->SelectedActor->GetActorLabel());
-            return FText::FromString("None");
-        }))
-
-        // ── Location (Display + Change + Commit) ─────────────────────────────
-        .LocationX(TAttribute<TOptional<float>>::CreateLambda([State]() -> TOptional<float> {
-            return State->SelectedActor.IsValid() ? TOptional<float>(State->SelectedActor->GetActorLocation().X) : TOptional<float>();
-        }))
-        .OnLocationXChanged_Lambda([State](float NewValue) {
-            if (AActor* Actor = State->SelectedActor.Get()) {
-                FVector Loc = Actor->GetActorLocation(); Loc.X = NewValue; Actor->SetActorLocation(Loc);
-            	GEditor->RedrawAllViewports(false);
-            }
-        })
-        .OnLocationXCommitted_Lambda([State](float NewValue, ETextCommit::Type) {
-            if (AActor* Actor = State->SelectedActor.Get()) {
-                FScopedTransaction Transaction(FText::FromString("Set Location X"));
-                Actor->Modify(); FVector Loc = Actor->GetActorLocation(); Loc.X = NewValue; Actor->SetActorLocation(Loc);
-                TheatreDetailsTransform::NotifyChanged(Actor, TheatreDetailsTransform::EChannel::Location);
-            }
-        })
-
-        .LocationY(TAttribute<TOptional<float>>::CreateLambda([State]() -> TOptional<float> {
-            return State->SelectedActor.IsValid() ? TOptional<float>(State->SelectedActor->GetActorLocation().Y) : TOptional<float>();
-        }))
-        .OnLocationYChanged_Lambda([State](float NewValue) {
-            if (AActor* Actor = State->SelectedActor.Get()) {
-                FVector Loc = Actor->GetActorLocation(); Loc.Y = NewValue; Actor->SetActorLocation(Loc);
-            	GEditor->RedrawAllViewports(false);
-            }
-        })
-        .OnLocationYCommitted_Lambda([State](float NewValue, ETextCommit::Type) {
-            if (AActor* Actor = State->SelectedActor.Get()) {
-                FScopedTransaction Transaction(FText::FromString("Set Location Y"));
-                Actor->Modify(); FVector Loc = Actor->GetActorLocation(); Loc.Y = NewValue; Actor->SetActorLocation(Loc);
-                TheatreDetailsTransform::NotifyChanged(Actor, TheatreDetailsTransform::EChannel::Location);
-            }
-        })
-
-        .LocationZ(TAttribute<TOptional<float>>::CreateLambda([State]() -> TOptional<float> {
-            return State->SelectedActor.IsValid() ? TOptional<float>(State->SelectedActor->GetActorLocation().Z) : TOptional<float>();
-        }))
-        .OnLocationZChanged_Lambda([State](float NewValue) {
-            if (AActor* Actor = State->SelectedActor.Get()) {
-                FVector Loc = Actor->GetActorLocation(); Loc.Z = NewValue; Actor->SetActorLocation(Loc);
-            	GEditor->RedrawAllViewports(false);
-            }
-        })
-        .OnLocationZCommitted_Lambda([State](float NewValue, ETextCommit::Type) {
-            if (AActor* Actor = State->SelectedActor.Get()) {
-                FScopedTransaction Transaction(FText::FromString("Set Location Z"));
-                Actor->Modify(); FVector Loc = Actor->GetActorLocation(); Loc.Z = NewValue; Actor->SetActorLocation(Loc);
-                TheatreDetailsTransform::NotifyChanged(Actor, TheatreDetailsTransform::EChannel::Location);
-            }
-        })
-
-        // ── Rotation (Display + Change + Commit) ─────────────────────────────
-        .RotationRoll(TAttribute<TOptional<float>>::CreateLambda([State]() -> TOptional<float> {
-            return State->SelectedActor.IsValid() ? TOptional<float>(State->SelectedActor->GetActorRotation().Roll) : TOptional<float>();
-        }))
-        .OnRotationRollChanged_Lambda([State](float NewValue) {
-            if (AActor* Actor = State->SelectedActor.Get()) {
-                FRotator Rot = Actor->GetActorRotation(); Rot.Roll = NewValue; Actor->SetActorRotation(Rot);
-            	GEditor->RedrawAllViewports(false);
-            }
-        })
-        .OnRotationRollCommitted_Lambda([State](float NewValue, ETextCommit::Type) {
-            if (AActor* Actor = State->SelectedActor.Get()) {
-                FScopedTransaction Transaction(FText::FromString("Set Roll"));
-                Actor->Modify(); FRotator Rot = Actor->GetActorRotation(); Rot.Roll = NewValue; Actor->SetActorRotation(Rot);
-                TheatreDetailsTransform::NotifyChanged(Actor, TheatreDetailsTransform::EChannel::Rotation);
-            }
-        })
-
-        .RotationPitch(TAttribute<TOptional<float>>::CreateLambda([State]() -> TOptional<float> {
-            return State->SelectedActor.IsValid() ? TOptional<float>(State->SelectedActor->GetActorRotation().Pitch) : TOptional<float>();
-        }))
-        .OnRotationPitchChanged_Lambda([State](float NewValue) {
-            if (AActor* Actor = State->SelectedActor.Get()) {
-                FRotator Rot = Actor->GetActorRotation(); Rot.Pitch = NewValue; Actor->SetActorRotation(Rot);
-            	GEditor->RedrawAllViewports(false);
-            }
-        })
-        .OnRotationPitchCommitted_Lambda([State](float NewValue, ETextCommit::Type) {
-            if (AActor* Actor = State->SelectedActor.Get()) {
-                FScopedTransaction Transaction(FText::FromString("Set Pitch"));
-                Actor->Modify(); FRotator Rot = Actor->GetActorRotation(); Rot.Pitch = NewValue; Actor->SetActorRotation(Rot);
-                TheatreDetailsTransform::NotifyChanged(Actor, TheatreDetailsTransform::EChannel::Rotation);
-            }
-        })
-
-        .RotationYaw(TAttribute<TOptional<float>>::CreateLambda([State]() -> TOptional<float> {
-            return State->SelectedActor.IsValid() ? TOptional<float>(State->SelectedActor->GetActorRotation().Yaw) : TOptional<float>();
-        }))
-        .OnRotationYawChanged_Lambda([State](float NewValue) {
-            if (AActor* Actor = State->SelectedActor.Get()) {
-                FRotator Rot = Actor->GetActorRotation(); Rot.Yaw = NewValue; Actor->SetActorRotation(Rot);
-            	GEditor->RedrawAllViewports(false);
-            }
-        })
-        .OnRotationYawCommitted_Lambda([State](float NewValue, ETextCommit::Type) {
-            if (AActor* Actor = State->SelectedActor.Get()) {
-                FScopedTransaction Transaction(FText::FromString("Set Yaw"));
-                Actor->Modify(); FRotator Rot = Actor->GetActorRotation(); Rot.Yaw = NewValue; Actor->SetActorRotation(Rot);
-                TheatreDetailsTransform::NotifyChanged(Actor, TheatreDetailsTransform::EChannel::Rotation);
-            }
-        })
-
-        // ── Scale (Display + Change + Commit) ─────────────────────────────
-        .ScaleX(TAttribute<TOptional<float>>::CreateLambda([State]() -> TOptional<float> {
-            return State->SelectedActor.IsValid() ? TOptional<float>(State->SelectedActor->GetActorScale3D().X) : TOptional<float>();
-        }))
-        .OnScaleXChanged_Lambda([State](float NewValue) {
-            if (AActor* Actor = State->SelectedActor.Get()) {
-                FVector Scale = Actor->GetActorScale3D(); Scale.X = NewValue; Actor->SetActorScale3D(Scale);
-            	GEditor->RedrawAllViewports(false);
-            }
-        })
-        .OnScaleXCommitted_Lambda([State](float NewValue, ETextCommit::Type) {
-            if (AActor* Actor = State->SelectedActor.Get()) {
-                FScopedTransaction Transaction(FText::FromString("Set Scale X"));
-                Actor->Modify(); FVector Scale = Actor->GetActorScale3D(); Scale.X = NewValue; Actor->SetActorScale3D(Scale);
-                TheatreDetailsTransform::NotifyChanged(Actor, TheatreDetailsTransform::EChannel::Scale);
-            }
-        })
-
-        .ScaleY(TAttribute<TOptional<float>>::CreateLambda([State]() -> TOptional<float> {
-            return State->SelectedActor.IsValid() ? TOptional<float>(State->SelectedActor->GetActorScale3D().Y) : TOptional<float>();
-        }))
-        .OnScaleYChanged_Lambda([State](float NewValue) {
-            if (AActor* Actor = State->SelectedActor.Get()) {
-                FVector Scale = Actor->GetActorScale3D(); Scale.Y = NewValue; Actor->SetActorScale3D(Scale);
-            	GEditor->RedrawAllViewports(false);
-            }
-        })
-        .OnScaleYCommitted_Lambda([State](float NewValue, ETextCommit::Type) {
-            if (AActor* Actor = State->SelectedActor.Get()) {
-                FScopedTransaction Transaction(FText::FromString("Set Scale Y"));
-                Actor->Modify(); FVector Scale = Actor->GetActorScale3D(); Scale.Y = NewValue; Actor->SetActorScale3D(Scale);
-                TheatreDetailsTransform::NotifyChanged(Actor, TheatreDetailsTransform::EChannel::Scale);
-            }
-        })
-
-        .ScaleZ(TAttribute<TOptional<float>>::CreateLambda([State]() -> TOptional<float> {
-            return State->SelectedActor.IsValid() ? TOptional<float>(State->SelectedActor->GetActorScale3D().Z) : TOptional<float>();
-        }))
-        .OnScaleZChanged_Lambda([State](float NewValue) {
-            if (AActor* Actor = State->SelectedActor.Get()) {
-                FVector Scale = Actor->GetActorScale3D(); Scale.Z = NewValue; Actor->SetActorScale3D(Scale);
-            	GEditor->RedrawAllViewports(false);
-            }
-        })
-        .OnScaleZCommitted_Lambda([State](float NewValue, ETextCommit::Type) {
-            if (AActor* Actor = State->SelectedActor.Get()) {
-                FScopedTransaction Transaction(FText::FromString("Set Scale Z"));
-                Actor->Modify(); FVector Scale = Actor->GetActorScale3D(); Scale.Z = NewValue; Actor->SetActorScale3D(Scale);
-                TheatreDetailsTransform::NotifyChanged(Actor, TheatreDetailsTransform::EChannel::Scale);
-            }
-        })
-
-        // ── Transaction Events ─────────────────────────────────────────────
-        .OnTransformBeginChange_Lambda(HandleBeginSlider)
-        .OnTransformEndChange_Lambda(HandleEndSlider);
-
-    DetailsPanel = NewDetailsPanel;
-
-    // The editor's own selection is the single source of truth for the panel: every path that
-    // changes what is selected - a viewport click, the Theatre outliner (which selects through
-    // GEditor->SelectActor), the level outliner - lands here.
-    if (!OnEditorSelectionChangedHandle.IsValid())
-    {
-        OnEditorSelectionChangedHandle = USelection::SelectionChangedEvent.AddRaw(
-            this, &FTheatreEditorModule::OnEditorSelectionChanged);
-    }
-
-    return SNew(SBorder)
-        .Padding(2.f)
-        .BorderImage(FTheatreAppStyle::Get().GetBrush("Theatre.Panels.Background"))
-        [
-            NewDetailsPanel
-        ];
+	return SNew(SBorder)
+		.Padding(2.f)
+		.BorderImage(FAppStyle::GetBrush("ToolPanel.GroupBorder"))
+		[
+			NewDetailsPanel
+		];
 }
 
 void FTheatreEditorModule::BuildTheatreViewport(const TSharedRef<ILevelEditor>& LevelEditor)

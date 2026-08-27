@@ -32,7 +32,6 @@
 #include "CineCameraComponent.h"
 #include "Selection.h"
 #include "LevelEditorViewport.h"
-#include "ITheatreViewportService.h"
 #include "TheatreStageSettings.h"
 #include "TimelineObjects/TheatreScene.h"
 #include "TimelineObjects/TheatreShots.h"
@@ -802,125 +801,6 @@ void UTheatreStatics::CycleCamera(bool bForward)
 
 	GEditor->SelectNone(false, true);
 	GEditor->SelectActor(CameraActors[NextIndex], true, true);
-}
-
-void UTheatreStatics::CyclePilotCamera(bool bForward)
-{
-	// Camera pilot runs through the launcher's viewport-handle bus (PATH B), not the Level
-	// Editor's global viewport client (null in the Theatre.exe shell).
-	ITheatreViewportService* ViewportService = GetTheatreViewportService();
-	if (!ViewportService) return;
-
-	ACineCameraActor* CurrentCamera = Cast<ACineCameraActor>(ViewportService->GetPilotActor());
-	if (!CurrentCamera) return;
-
-	IUsdStageModule& UsdStageModule = FModuleManager::GetModuleChecked<IUsdStageModule>(TEXT("USDStage"));
-	AUsdStageActor* StageActor = &UsdStageModule.GetUsdStageActor(IUsdClassesModule::GetCurrentWorld());
-	if (!IsValid(StageActor)) return;
-
-	const FString CurrentPrim = StageActor->GetSourcePrimPath(CurrentCamera);
-
-	TArray<FString> AllPrims = ListPrimsOnStage(StageActor->RootLayer.FilePath);
-	TArray<FString> CameraPrims;
-	for (const FString& PrimPath : AllPrims)
-	{
-		if (IsCameraPrim(PrimPath, StageActor))
-			CameraPrims.Add(PrimPath);
-	}
-
-	if (CameraPrims.IsEmpty()) return;
-	CameraPrims.Sort();
-
-	const int32 CurrentIndex = CameraPrims.IndexOfByKey(CurrentPrim);
-	if (CurrentIndex == INDEX_NONE) return;
-
-	const int32 N = CameraPrims.Num();
-	const int32 NextIndex = (CurrentIndex + (bForward ? 1 : -1) + N) % N;
-
-	if (USceneComponent* Comp = StageActor->GetGeneratedComponent(CameraPrims[NextIndex]))
-	{
-		if (ACineCameraActor* NextCamera = Cast<ACineCameraActor>(Comp->GetOwner()))
-		{
-			// Keep editor selection in sync with the piloted camera, so the camera being piloted is
-			// also the selected one (the controller input handler is registered on selection).
-			if (GEditor)
-			{
-				GEditor->SelectNone(false, true);
-				GEditor->SelectActor(NextCamera, true, true);
-			}
-
-			// PATH B: pilot the next camera through the bus (drives the shell viewport's view
-			// transform to follow the CineCamera each tick).
-			ViewportService->SetPilotActor(NextCamera);
-		}
-	}
-}
-
-void UTheatreStatics::EnterCameraPilot()
-{
-	ACineCameraActor* TargetCamera = nullptr;
-	
-	for (FSelectionIterator It(*GEditor->GetSelectedActors()); It; ++It)
-	{
-		if (ACineCameraActor* Cam = Cast<ACineCameraActor>(*It))
-		{
-			TargetCamera = Cam;
-			break;
-		}
-	}
-
-	if (!TargetCamera)
-	{
-		IUsdStageModule& UsdStageModule = FModuleManager::GetModuleChecked<IUsdStageModule>(TEXT("USDStage"));
-		AUsdStageActor* StageActor = &UsdStageModule.GetUsdStageActor(IUsdClassesModule::GetCurrentWorld());
-		if (!IsValid(StageActor)) return;
-
-		TArray<FString> AllPrims = ListPrimsOnStage(StageActor->RootLayer.FilePath);
-
-		TArray<FString> CameraPrims;
-		for (const FString& PrimPath : AllPrims)
-		{
-			if (IsCameraPrim(PrimPath, StageActor))
-				CameraPrims.Add(PrimPath);
-		}
-
-		if (CameraPrims.IsEmpty()) return;
-		CameraPrims.Sort();
-
-		if (USceneComponent* Comp = StageActor->GetGeneratedComponent(CameraPrims[0]))
-			TargetCamera = Cast<ACineCameraActor>(Comp->GetOwner());
-	}
-
-	ITheatreViewportService* ViewportService = GetTheatreViewportService();
-	if (!TargetCamera || !ViewportService) return;
-
-	// Ensure the piloted camera is also the selected actor: the controller input handler is
-	// registered on camera selection, so without this the user couldn't drive a camera they
-	// entered pilot on while nothing was selected. Harmless if it's already the selection.
-	if (GEditor && !GEditor->GetSelectedActors()->IsSelected(TargetCamera))
-	{
-		GEditor->SelectNone(false, true);
-		GEditor->SelectActor(TargetCamera, true, true);
-	}
-
-	// PATH B: lock the shell viewport to the camera through the bus.
-	ViewportService->SetPilotActor(TargetCamera);
-}
-
-void UTheatreStatics::ExitCameraPilot()
-{
-	ITheatreViewportService* ViewportService = GetTheatreViewportService();
-	if (!ViewportService) return;
-
-	ACineCameraActor* PilotedCamera = Cast<ACineCameraActor>(ViewportService->GetPilotActor());
-
-	ViewportService->ClearPilotActor();
-
-	if (PilotedCamera && GEditor)
-	{
-		GEditor->SelectNone(false, true);
-		GEditor->SelectActor(PilotedCamera, true, true);
-	}
 }
 
 void UTheatreStatics::RefreshStage(AUsdStageActor* Stage)

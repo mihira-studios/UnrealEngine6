@@ -323,15 +323,6 @@ public:
 	/* Cycle editor selection through all USD camera actors in the scene. bForward=true selects next, false selects previous. */
 	static void CycleCamera(bool bForward);
 
-	/* Cycle the piloted camera to the next or previous USD camera without leaving pilot mode. */
-	static void CyclePilotCamera(bool bForward);
-
-	/* Pilot the selected camera actor, or the first USD camera in the scene if nothing is selected. */
-	static void EnterCameraPilot();
-
-	/* Exit pilot mode and restore selection to the camera that was being piloted. */
-	static void ExitCameraPilot();
-
 	/* Function to refresh a given USD Stage Actor */
 	static void RefreshStage(AUsdStageActor* Stage);
 	

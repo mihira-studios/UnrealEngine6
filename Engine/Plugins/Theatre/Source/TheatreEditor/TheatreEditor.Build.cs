@@ -40,6 +40,8 @@ public class TheatreEditor : ModuleRules
 				"JsonUtilities",
 				"Slate",
 				"SlateCore",
+				// OpenColorPicker, for the details panel's light-colour row.
+				"AppFramework",
 				"UnrealEd",
 				"LevelEditor",
 				"EditorSubsystem",
