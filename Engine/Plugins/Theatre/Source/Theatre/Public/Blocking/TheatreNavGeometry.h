@@ -66,6 +66,81 @@ namespace TheatreNavGeometry
 		 *  obstacle to itself. Off by default as a decision, not an oversight. Flipping it on is
 		 *  supported so the behaviour can be tested rather than argued about. */
 		bool bIncludeSkeletalMeshes = false;
+
+		/** Gate on PROVENANCE, not on class: a component with no USD prim path is not part of the shot.
+		 *
+		 *  Lead directive 2026-08-27 — "ignore any camera actors, or any future unreal actors which may
+		 *  or may not contain volumes". A class deny-list cannot satisfy the second half of that, because
+		 *  it cannot name what does not exist yet. Provenance can: every Unreal actor type added from
+		 *  here on has no prim path and is excluded without anyone touching this code.
+		 *
+		 *  On by default. Off is supported so a scene can be gathered without a stage for testing, and
+		 *  ONLY for that — see the hard refusal in GatherNavGeometry when no AUsdStageActor exists,
+		 *  which stops this flag turning "no attribution" into "exclude the entire world". */
+		bool bRequireUsdPrimAttribution = true;
+
+		/** Substitute render geometry when complex collision does not represent the object.
+		 *
+		 *  Lead directive 2026-08-27, after bb3 sq01 showed env collision authored at 11-103m triangle
+		 *  edges: cliff_hero_rock_03/_04 resolve to a slab, so Recast builds walkable floor across them
+		 *  and a path walks through the rock. */
+		bool bSubstituteRenderGeometry = true;
+
+		/** Which categories may have render geometry substituted.
+		 *
+		 *  fol/ IS DELIBERATELY ABSENT and must stay absent unless someone rules otherwise with their
+		 *  eyes open. Foliage render geometry is every leaf card; rasterising it as blocking carves
+		 *  holes the size of tree canopies. The record already has 223 canopy triangles reaching the
+		 *  WALKABLE set from slope alone (ADR 33 A1 D10) — substituting canopy render geo would be that
+		 *  failure with three orders of magnitude more triangles behind it.
+		 *
+		 *  Grass with degenerate collision is CORRECTLY ignorable. A rock with degenerate collision is
+		 *  not. That asymmetry is the whole reason this is a category list rather than a bool. */
+		bool bSubstituteRenderGeometryForEnv = true;
+		bool bSubstituteRenderGeometryForPrp = true;
+
+		/** Collision is judged unrepresentative when its own bounds are this fraction (or less) of the
+		 *  component's render bounds on the vertical axis.
+		 *
+		 *  VERTICAL, not volume, and that is the point: the failure being detected is a 3D object whose
+		 *  collision is a flat slab. A rock 3m tall whose collision has no height is not a rock to
+		 *  Recast. Volume ratio would false-negative here, because a slab spanning the rock's footprint
+		 *  has a similar XY extent and only the Z tells the truth.
+		 *
+		 *  Ground is safe from this test by construction — real ground IS flat, so its collision Z and
+		 *  render Z agree and the ratio stays near 1. */
+		double DegenerateCollisionHeightRatio = 0.25;
+
+		/** Collision is ALSO unrepresentative when one triangle stands in for more than this multiple of
+		 *  the agent's footprint (radius squared).
+		 *
+		 *  This is the test that actually fires on bb3, and the height-ratio one above is kept only
+		 *  because it catches a different failure. Measured 2026-08-27 on sq01, cm2 per collision
+		 *  triangle:
+		 *
+		 *      env/cliff1/tergnd     4 tris   98,824,378   <-- ~100m square PER TRIANGLE
+		 *      env/cliff1/cliffw    28 tris    3,631,305
+		 *      env/cliff1/clifwh    78 tris      383,794
+		 *      fol/bantrc12       2915 tris        1,343
+		 *      prp/grocka1        8842 tris           38
+		 *      prp/medrka1        6728 tris            2
+		 *
+		 *  The population is BIMODAL with two orders of magnitude of empty space between 1,343 and
+		 *  383,794, so this factor is a separator rather than a tuning knob — anything from ~10x to
+		 *  ~250x agent footprint partitions the same set. 100x (115,600 cm2, a 3.4m square) sits in the
+		 *  middle of the gap, which is where a threshold belongs when one is available.
+		 *
+		 *  Why the height test could never catch this: tergnd's collision IS the ground. It is not a
+		 *  slab standing in for a tall object, so its collision Z matches its render Z and the ratio
+		 *  sits near 1. The defect is RESOLUTION, and only area per triangle sees it. */
+		double CoarseCollisionAgentFootprintFactor = 100.0;
+
+		/** Per-component ceiling on substituted render triangles.
+		 *
+		 *  A bound, and one that REPORTS when it bites (FTheatreBakeReport::RenderFallbackTrianglesDropped).
+		 *  A silent truncation leaves a hole in exactly the object the substitution existed to represent,
+		 *  which reads as full coverage in every count the report prints. */
+		int32 RenderFallbackMaxTrianglesPerComponent = 50000;
 	};
 
 	/**

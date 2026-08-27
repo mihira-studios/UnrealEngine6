@@ -9,7 +9,7 @@
 #include "Detour/DetourNavMeshQuery.h"
 #include "Detour/DetourStatus.h"
 
-DEFINE_LOG_CATEGORY_STATIC(LogTheatreNav, Log, All);
+DEFINE_LOG_CATEGORY_STATIC(LogTheatreNavMesh, Log, All);
 
 namespace
 {
@@ -111,7 +111,7 @@ FTheatreNavMeshHandle FTheatreNavMeshHandle::CreateSingleTile(
 
 	if (InNavData == nullptr || InNavDataBytes <= 0)
 	{
-		UE_LOG(LogTheatreNav, Error,
+		UE_LOG(LogTheatreNavMesh, Error,
 			TEXT("CreateSingleTile: refusing null/empty nav data (ptr %s, %d bytes)."),
 			InNavData == nullptr ? TEXT("null") : TEXT("valid"), InNavDataBytes);
 
@@ -127,7 +127,7 @@ FTheatreNavMeshHandle FTheatreNavMeshHandle::CreateSingleTile(
 	dtNavMesh* Mesh = dtAllocNavMesh();
 	if (Mesh == nullptr)
 	{
-		UE_LOG(LogTheatreNav, Error, TEXT("CreateSingleTile: dtAllocNavMesh failed."));
+		UE_LOG(LogTheatreNavMesh, Error, TEXT("CreateSingleTile: dtAllocNavMesh failed."));
 		FreeNavTileData(InNavData);
 		return Handle;
 	}
@@ -151,7 +151,7 @@ FTheatreNavMeshHandle FTheatreNavMeshHandle::CreateSingleTile(
 		// wrong-version buffer as a header and read garbage bounds.
 		OutDetourStatus = static_cast<uint32>(DT_FAILURE | DT_WRONG_VERSION);
 
-		UE_LOG(LogTheatreNav, Error,
+		UE_LOG(LogTheatreNavMesh, Error,
 			TEXT("CreateSingleTile: tile data is version %d, expected %d."),
 			Header->version, DT_NAVMESH_VERSION);
 
@@ -193,7 +193,7 @@ FTheatreNavMeshHandle FTheatreNavMeshHandle::CreateSingleTile(
 	{
 		OutDetourStatus = static_cast<uint32>(MeshStatus);
 
-		UE_LOG(LogTheatreNav, Error,
+		UE_LOG(LogTheatreNavMesh, Error,
 			TEXT("CreateSingleTile: dtNavMesh::init(params) failed, status 0x%08x."), OutDetourStatus);
 
 		// Nothing has taken ownership yet. Free the mesh shell and the buffer separately — this is the
@@ -212,7 +212,7 @@ FTheatreNavMeshHandle FTheatreNavMeshHandle::CreateSingleTile(
 	{
 		OutDetourStatus = static_cast<uint32>(TileStatus);
 
-		UE_LOG(LogTheatreNav, Error,
+		UE_LOG(LogTheatreNavMesh, Error,
 			TEXT("CreateSingleTile: dtNavMesh::addTile failed, status 0x%08x, %d bytes."),
 			OutDetourStatus, InNavDataBytes);
 
@@ -224,7 +224,7 @@ FTheatreNavMeshHandle FTheatreNavMeshHandle::CreateSingleTile(
 	dtNavMeshQuery* Query = dtAllocNavMeshQuery();
 	if (Query == nullptr)
 	{
-		UE_LOG(LogTheatreNav, Error, TEXT("CreateSingleTile: dtAllocNavMeshQuery failed."));
+		UE_LOG(LogTheatreNavMesh, Error, TEXT("CreateSingleTile: dtAllocNavMeshQuery failed."));
 
 		// Mesh owns the buffer now, so this single free releases both.
 		dtFreeNavMesh(Mesh);
@@ -236,7 +236,7 @@ FTheatreNavMeshHandle FTheatreNavMeshHandle::CreateSingleTile(
 	{
 		OutDetourStatus = static_cast<uint32>(QueryStatus);
 
-		UE_LOG(LogTheatreNav, Error,
+		UE_LOG(LogTheatreNavMesh, Error,
 			TEXT("CreateSingleTile: dtNavMeshQuery::init failed, status 0x%08x, %d nodes."),
 			OutDetourStatus, InMaxSearchNodes);
 

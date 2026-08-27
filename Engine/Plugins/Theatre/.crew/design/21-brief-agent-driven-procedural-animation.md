@@ -119,3 +119,91 @@ Specifically overturned:
 `26-ADR-intent-preserving-mark-relocation-scope.md` is superseded in full by this ruling and carries
 a banner to that effect. Its D3 ("full functional-purpose reasoning is out of v1") was already an
 honest statement of a gap; that gap is now simply wider, and named.
+
+---
+
+## Amendment — 2026-08-27 (lead rulings, ratified on the spot)
+
+Appended, not edited into the body above. Sourced from a live session review of the first solved
+paths over bb3 `sq01`.
+
+**A7 — The shot envelope extends to 10–15 seconds. RATIFIED 2026-08-27. This amends A5.**
+
+A5 fixed the envelope at "film shots run 3–5 seconds." The lead's ruling widens it: **shots of 10–15
+seconds in which characters walk around and talk are real production cases**, so a long hop is a
+legitimate v1 target rather than a plumbing test. The specific pair that prompted this — an 8,919 cm
+solve, 12× outside the 5,000 cm ceiling A5 implied — is accepted as a valid test case on those
+grounds.
+
+**What A5 said that still stands, unchanged:**
+
+- The bound is still *supplied by the shot*, and the formula is unchanged: a nav volume can never
+  exceed `v_max × shot_duration` plus margin. Only `duration` changes, and it roughly triples.
+- Kilometre-scale hops remain out of v1.
+- ADR 30 D5–D9 (the per-corridor chained-bake machinery) **stay dead.** A 3× envelope does not
+  resurrect them: the bounded-AABB solve measured 0.163 s over a 4171 × 3016 × 772 cm box, so the
+  approach A5 justified still holds at the wider envelope with room to spare. This is stated
+  explicitly because "the envelope tripled" is exactly the kind of change a later reader would expect
+  to reopen a superseded design, and it does not.
+
+**Why this ruling matters beyond a number — it is what makes A8 affordable.** The budget available
+for path naturalness is `(v_max × duration) − shortest_path_length`. At 3–5 seconds that budget is
+near zero on any hop of interesting length, which would have made A8 undeliverable by construction.
+At 10–15 seconds it is substantial. The lead's pushback was on exactly this point and it is correct.
+
+**Two arithmetic consequences carried forward. Neither contradicts the ruling; both are things that
+will otherwise be rediscovered as bugs.**
+
+- **8,919 cm in 15 s is 5.9 m/s — a run, not a walk-and-talk.** A 15-second *walk* at ~1.4 m/s is
+  ~2,100 cm; a jog is ~4,500 cm. The accepted pair therefore exercises the long-corridor and
+  disconnected-island cases, which is real value, but it is **not** a walk-and-talk case. A
+  walk-and-talk probe pair — roughly 1,500–2,500 cm, both marks on open navmesh, with the straight
+  segment crossing a genuine obstacle — does not yet exist in the record and is the pair A8's work has
+  to be tuned against. It is needed *in addition to* the 8,919 cm pair, not instead of it.
+- **`Theatre.Nav.MaxHopDistanceCm = 5000` no longer follows from its own derivation.** It was
+  `10 m/s × 5 s`. Under A7 the same derivation gives 15,000 cm, at which point the gate stops working
+  as the fat-finger detector it earned its keep as — the 20,507 cm coordinate typo it would have
+  caught is only 1.4× past 15,000. The honest fix is to derive the ceiling **per shot** from that
+  shot's duration and locomotion mode, not from one global constant. Until marks carry a duration
+  there is nothing to derive it from, so the cvar stays disabled (`-1`) per the standing ruling — but
+  **do not restore a hard 5,000 in production without re-deriving it.** The gate and A8's naturalness
+  budget share the same `v_max × duration` expression and must come from one number per shot, or the
+  gate will pass hops the budget cannot afford.
+
+**A8 — Solved paths must be plausible human paths, not shortest paths. Lead's ask, 2026-08-26;
+recorded here as a v1 requirement.**
+
+Two distinct defects, both observed on real solves and not to be conflated:
+
+1. **Obstacle hugging.** `findStraightPath` string-pulls the polygon corridor into the shortest taut
+   line, and a taut line around a convex obstacle lies *on* the navmesh boundary by construction. The
+   boundary is already inset from the real obstacle by `rcErodeWalkableArea` (agent radius quantised
+   to cells — 40 cm at radius 34 / cs 10), so the character grazes every obstacle at exactly one agent
+   radius. Physically legal, visually wrong: people leave personal space.
+2. **Long straight runs.** Humans rarely walk in long perfectly straight lines; a very long hop wants
+   some low-frequency variation to read as a person rather than a path-follower.
+
+**Two constraints on any solution to A8, both of which are requirements and not implementation
+detail:**
+
+- **The added length must be checked against the A7 budget.** A design that adds comfort margin or
+  meander without measuring the result against `v_max × duration` produces a path the character
+  cannot walk in the time available — silently wrong output, which is the failure class this
+  initiative has repeatedly guarded against.
+- **It must be deterministic.** Any variation must reproduce exactly between takes, or re-shoots
+  break. Seed from stable identity — shot plus mark identity — never from wall-clock, call order, or
+  frame number.
+
+A8 does not reopen A6. Making a path *nicer* between two feasible marks is not relocating a mark; an
+infeasible mark is still reported and never moved.
+
+**A9 — Cold-gather cost is accepted as a non-blocker. RATIFIED 2026-08-27.** Render-geometry
+substitution raised a cold gather from 0.15 s to 7.78 s on a 4.78 M-triangle source asset. The lead's
+call: acceptable, not a concern at this stage, and the per-asset soup cache is **not** scoped.
+
+**The residue, recorded because it changes what was ruled:** "initially" presumes the cost amortises
+across a session, and amortisation is **unconfirmed** against the current build — the evidence is one
+earlier 7.14 s-then-0.15 s pair, plus a short-circuit that skips the source read when no collision
+triangle falls in the box, itself unverified. If it does *not* amortise, 7.78 s is not an initial cost
+but a **per-probe** cost, which is a materially different thing to have accepted. Running the same
+probe twice in one editor session, with no rebuild, settles it at zero cost.

@@ -45,6 +45,9 @@ const TCHAR* LexToString(ETheatreNavGatherSkipReason InReason)
 	case ETheatreNavGatherSkipReason::CollisionDataUnreadable:     return TEXT("CollisionDataUnreadable");
 	case ETheatreNavGatherSkipReason::AllTrianglesCulled:          return TEXT("AllTrianglesCulled");
 	case ETheatreNavGatherSkipReason::DegenerateBounds:            return TEXT("DegenerateBounds");
+	case ETheatreNavGatherSkipReason::RenderGeometryFallback:      return TEXT("RenderGeometryFallback");
+	case ETheatreNavGatherSkipReason::DegenerateCollisionNoFallback: return TEXT("DegenerateCollisionNoFallback");
+	case ETheatreNavGatherSkipReason::NotSceneGeometry:            return TEXT("NotSceneGeometry");
 	}
 	return TEXT("<unhandled ETheatreNavGatherSkipReason>");
 }
@@ -151,6 +154,44 @@ FString FTheatreBakeReport::ToDetailedString() const
 		// is in the wrong place rather than the scene being empty.
 		(TrianglesGathered == 0 && TrianglesCulled > 0)
 			? TEXT("   <-- ALL of it; the box is in the wrong place") : TEXT(""));
+
+	// Printed only when non-zero. An exclusion line reading "0" every run is noise that trains the
+	// reader past it, and this is a line that must be READ on the day it is non-zero.
+	if (ComponentsExcludedNotSceneGeometry > 0)
+	{
+		Out += FString::Printf(
+			TEXT("  excluded          : %d components with no USD prim path (not scene geometry)\n"),
+			ComponentsExcludedNotSceneGeometry);
+	}
+
+	if (ComponentsUsingRenderFallback > 0 || ComponentsDegenerateCollisionUnfixed > 0)
+	{
+		// The pair is the diagnostic, not either number: components substituted next to the triangles
+		// that substitution actually yielded. A high component count against a low triangle count is
+		// the substitution SUCCEEDING mechanically and FAILING in effect — the classic case being a
+		// Nanite fallback LOD as coarse as the collision it replaced.
+		Out += FString::Printf(
+			TEXT("  collision (A2 D)  : %d components substituted with render geo (%d tris), ")
+			TEXT("%d left unfixed\n"),
+			ComponentsUsingRenderFallback, TrianglesFromRenderFallback,
+			ComponentsDegenerateCollisionUnfixed);
+
+		if (ComponentsUsingRenderFallback > 0 && TrianglesFromRenderFallback < ComponentsUsingRenderFallback * 32)
+		{
+			Out += TEXT("                      <-- substitution yielded almost nothing; the render LOD is ")
+				   TEXT("as coarse as the collision (check Nanite fallback meshes)\n");
+		}
+	}
+
+	if (RenderFallbackTrianglesDropped > 0)
+	{
+		// NEVER suppressed. A truncated substitution leaves a hole in exactly the object the
+		// substitution was invoked to represent, and silence there reads as full coverage.
+		Out += FString::Printf(
+			TEXT("  budget            : %d render-fallback tris DROPPED over budget   <-- coverage is ")
+			TEXT("incomplete for those components\n"),
+			RenderFallbackTrianglesDropped);
+	}
 
 	// D10's split, printed before the Recast stages because it is what DECIDES those stages' inputs.
 	// An unattributed count is called out inline: under D10 unattributed geometry blocks, so it is the

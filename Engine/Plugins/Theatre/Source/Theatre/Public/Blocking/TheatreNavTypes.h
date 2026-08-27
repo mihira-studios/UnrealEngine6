@@ -80,7 +80,35 @@ enum class ETheatreNavGatherSkipReason : uint8
 	 *  Caught explicitly because a zero-extent box trivially satisfies ObbFallbackMaxExtentCm and
 	 *  would otherwise emit 12 zero-area triangles AND increment ComponentsGathered — coverage the
 	 *  report claims and Recast silently discards. Observed on /world/sq01/fol/gclmpe1 and gclmpd1. */
-	DegenerateBounds
+	DegenerateBounds,
+
+	/** Complex collision existed but does not REPRESENT the object, so render geometry was gathered
+	 *  instead. Contributed geometry — reported because it is a substitution, not a plain read.
+	 *
+	 *  The case this exists for, measured on bb3 sq01 2026-08-27: env assets ship collision authored at
+	 *  11-103m triangle edges. `cliff_hero_rock_03`/`_04` resolve to a handful of triangles in a flat
+	 *  slab, so Recast sees no obstacle at all, builds walkable floor straight across them, and a path
+	 *  walks THROUGH the rock with nothing in any report saying so. Silently-wrong output, which is why
+	 *  detection is not optional even where the substitution is declined. */
+	RenderGeometryFallback,
+
+	/** Collision does not represent the object AND render geometry could not be substituted — either
+	 *  the category is excluded from the fallback (fol/, see GatherParams) or no render LOD was usable.
+	 *
+	 *  Distinct from NoCollisionData on purpose: there IS collision, it reads fine, and it is a lie.
+	 *  Reported so the asset can be fixed rather than the gather being blamed. */
+	DegenerateCollisionNoFallback,
+
+	/** The component resolved no USD prim path, so it is not part of the shot.
+	 *
+	 *  NOT an asset defect and NOT a gap in coverage — it is geometry that was never scene geometry:
+	 *  editor gizmos, camera proxies, draw-frustum components, and whatever Unreal actor types get
+	 *  added in future. Provenance is the test rather than a class deny-list precisely because a
+	 *  deny-list cannot cover what does not exist yet.
+	 *
+	 *  Distinct from ETheatreNavCategory::Unknown, which means "HAS a prim path that does not match the
+	 *  convention" and correctly stays BLOCKING under D10. This reason means there is no prim at all. */
+	NotSceneGeometry
 };
 
 const TCHAR* LexToString(ETheatreNavSolveStatus InStatus);
@@ -262,6 +290,36 @@ struct FTheatreBakeReport
       int32 ComponentsWindingFlipped = 0;
       int32 TrianglesGathered = 0;
       int32 VerticesGathered = 0;
+
+      /** Components inside the box that carry no USD prim path and were therefore never scene
+       *  geometry. Counted rather than silently dropped: the day someone legitimately places a native
+       *  UE mesh as a set piece, a path will walk through it, and this line is the only thing that will
+       *  explain why. Reported as a count with names logged, NOT as gaps — a gap means "we tried and
+       *  failed", this means "we deliberately ignored it", and blurring the two trains a reader to skim
+       *  the gap list. */
+      int32 ComponentsExcludedNotSceneGeometry = 0;
+
+      /** Components whose complex collision did not represent the object and whose render geometry was
+       *  substituted for it (ETheatreNavGatherSkipReason::RenderGeometryFallback).
+       *
+       *  Read WITH TrianglesFromRenderFallback. A high component count with a low triangle count means
+       *  the substitution found nothing better than the collision it replaced — on a Nanite mesh that is
+       *  the fallback LOD being as coarse as the collision, which is the substitution failing while
+       *  reporting success. */
+      int32 ComponentsUsingRenderFallback = 0;
+      int32 TrianglesFromRenderFallback = 0;
+
+      /** Components detected as having unrepresentative collision where no substitution was made —
+       *  category excluded from the fallback, or no usable render LOD. These still block using the
+       *  collision they have, which is to say they mostly do not block at all. Asset defects, listed so
+       *  they can be fixed upstream. */
+      int32 ComponentsDegenerateCollisionUnfixed = 0;
+
+      /** Triangles dropped because a render-geometry substitution exceeded its budget.
+       *
+       *  MUST be printed whenever non-zero. A silent truncation here reads as "we covered everything"
+       *  while the navmesh has a hole in exactly the object the substitution was invoked to represent. */
+      int32 RenderFallbackTrianglesDropped = 0;
 
       /** Triangles rejected by the clip-box test during gather. Reported because the pair
        *  (gathered, culled) is diagnostic in a way neither number is alone: gathered=0 with

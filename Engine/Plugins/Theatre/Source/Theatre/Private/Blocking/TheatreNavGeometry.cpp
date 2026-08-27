@@ -15,6 +15,11 @@
 #include "HAL/PlatformTime.h"
 #include "Interface_CollisionDataProviderCore.h"
 #include "PhysicsEngine/BodySetup.h"
+// Render geometry substitution for unrepresentative collision. Editor-only path — Theatre is an
+// editor plugin, so LODResources is populated and CPU-readable without bAllowCPUAccess.
+#include "MeshDescription.h"
+#include "StaticMeshAttributes.h"
+#include "StaticMeshResources.h"
 #include "USDStageActor.h"
 #include "UsdWrappers/UsdAttribute.h"
 #include "UsdWrappers/UsdPrim.h"
@@ -225,6 +230,398 @@ namespace TheatreNavGeometry
 		return InCulledByThisComponent > 0
 			? ETheatreNavGatherSkipReason::AllTrianglesCulled
 			: ETheatreNavGatherSkipReason::CollisionDataUnreadable;
+	}
+
+
+	/**
+	 *  Does this collision mesh actually REPRESENT the object, or is it a proxy standing in for it?
+	 *
+	 *  The failure being detected, measured on bb3 sq01 2026-08-27: env assets ship collision authored
+	 *  at 11-103m triangle edges, so `cliff_hero_rock_03`/`_04` collapse into a flat slab. Recast then
+	 *  sees no obstacle, builds walkable floor straight across them, and a path walks THROUGH the rock
+	 *  with every count in the report reading as success. Under-blocking is silent; that is what makes
+	 *  it worse than over-blocking, which announces itself as an unreachable scene.
+	 *
+	 *  THE TEST IS VERTICAL EXTENT, not triangle count and not volume, and each rejection matters:
+	 *
+	 *  - Triangle count would condemn a legitimately simple object. A cube's collision IS 12 triangles
+	 *    and is a perfect representation of it.
+	 *  - Volume ratio false-negatives on exactly the case this exists for: a slab spanning the rock's
+	 *    footprint has almost the same XY extent as the rock, so the ratio stays high while the object
+	 *    has no height at all. Only Z tells the truth.
+	 *  - Vertical extent asks the one question that matters — "can the agent be stopped by this?" A 3m
+	 *    rock whose collision has no height cannot stop anybody.
+	 *
+	 *  Ground is safe by construction rather than by exemption: real ground IS flat, so its collision Z
+	 *  and its render Z agree and the ratio sits near 1. Nothing has to know that ground is special.
+	 */
+	bool IsCollisionUnrepresentative(
+		const FTriMeshCollisionData& InData,
+		const UStaticMesh& InMesh,
+		const FVector& InScale3D,
+		const FGatherParams& InParams,
+		FString& OutWhy)
+	{
+		OutWhy.Reset();
+
+		if (InData.Vertices.Num() < 3 || InData.Indices.Num() < 1)
+		{
+			return false;
+		}
+
+		// Both boxes in MESH LOCAL space, so the component transform cancels and a scaled or rotated
+		// placement cannot change the verdict. The same asset must be judged identically everywhere it
+		// is placed, or the navmesh depends on which instance the box happened to catch.
+		FBox CollisionLocal(ForceInit);
+		for (const FVector3f& Vertex : InData.Vertices)
+		{
+			CollisionLocal += FVector(Vertex);
+		}
+
+		const FBox RenderLocal = InMesh.GetBoundingBox();
+		if (!CollisionLocal.IsValid || !RenderLocal.IsValid)
+		{
+			return false;
+		}
+
+		// --- TEST 1: RESOLUTION. The one that actually fires on bb3.
+		//
+		// Scaled to world before measuring, because a 4-triangle plane scaled 100x is a hundred times
+		// worse and the same asset placed at two scales is genuinely two different qualities of
+		// collision. Judging in local space would give a 1m prop and a 100m terrain built from the same
+		// mesh the same verdict.
+		//
+		// XY footprint rather than true surface area: this asks how much GROUND one triangle stands in
+		// for, and ground is what the agent walks on. A vertical wall collapsing to few triangles is
+		// harmless — the agent cannot walk on it either way.
+		const FVector ScaledSize = CollisionLocal.GetSize() * InScale3D.GetAbs();
+		const int32 TriangleCount = InData.Indices.Num();
+		const double AgentFootprintCm2 = InParams.Agent.RadiusCm * InParams.Agent.RadiusCm;
+		const double AreaPerTriangleCm2 =
+			(ScaledSize.X * ScaledSize.Y) / static_cast<double>(FMath::Max(TriangleCount, 1));
+
+		if (AreaPerTriangleCm2 > AgentFootprintCm2 * InParams.CoarseCollisionAgentFootprintFactor)
+		{
+			OutWhy = FString::Printf(
+				TEXT("%d tris at %.0f cm2/tri, over %.0fx the agent footprint"),
+				TriangleCount, AreaPerTriangleCm2, InParams.CoarseCollisionAgentFootprintFactor);
+			return true;
+		}
+
+		// --- TEST 2: FLATNESS. A DIFFERENT failure, kept because it is real even though bb3 does not
+		// exhibit it: a tall object whose collision is a flat slab. That one can have perfectly
+		// respectable triangle density and still not be an obstacle, so resolution cannot see it.
+		const double RenderHeight = RenderLocal.GetSize().Z;
+		if (RenderHeight <= KINDA_SMALL_NUMBER)
+		{
+			// A flat asset (a decal plane, a ground card) has no height to lose. Not degenerate — there
+			// is simply nothing here for the test to be about.
+			return false;
+		}
+
+		const double HeightRatio = CollisionLocal.GetSize().Z / RenderHeight;
+		if (HeightRatio <= InParams.DegenerateCollisionHeightRatio)
+		{
+			OutWhy = FString::Printf(
+				TEXT("collision is %.0f%% of the object's height"), HeightRatio * 100.0);
+			return true;
+		}
+
+		return false;
+	}
+
+
+	/**
+	 *  Builds an FTriMeshCollisionData from a static mesh's RENDER geometry, for substitution.
+	 *
+	 *  Returns the COARSEST LOD, deliberately. What the substitution needs is silhouette — enough shape
+	 *  that the agent can be stopped by the object — not surface detail, and the coarsest LOD carries
+	 *  the silhouette at the lowest cost. Taking LOD0 would pay six figures of triangles per cliff for
+	 *  detail that Recast quantises into 10cm cells and throws away immediately.
+	 *
+	 *  KNOWN RISK, and it is why FTheatreBakeReport prints components-substituted next to triangles-
+	 *  yielded: on a Nanite mesh, LODResources holds the Nanite FALLBACK mesh, which can be as coarse as
+	 *  the collision it is replacing. When that happens the substitution succeeds mechanically and
+	 *  achieves nothing, and only the pair of counts makes it visible.
+	 *
+	 *  Editor-only path. Theatre is an editor plugin (Type: "Editor"), so LODResources is populated and
+	 *  CPU-readable; this would need bAllowCPUAccess in a cooked build.
+	 */
+	/**
+	 *  Source geometry from the mesh description — the FIRST place to look, ahead of LODResources.
+	 *
+	 *  On a Nanite asset LODResources holds the generated coarse FALLBACK mesh, and a static mesh's
+	 *  complex collision is built from that same fallback. So both hand back the identical triangles
+	 *  and substituting one for the other gains exactly nothing — measured on bb3 sq01 2026-08-27,
+	 *  `cliffw` came back 10217 -> 10217 and `tergnd` 736 -> 736. The mesh description is the imported
+	 *  SOURCE, which for a Nanite asset is the full-resolution mesh, and is the only route to that
+	 *  detail that does not involve traversing Nanite's own cluster data.
+	 *
+	 *  Editor-only, and Theatre is an editor plugin. Returns false rather than asserting when the
+	 *  description is absent — some assets have no source description retained, and LODResources is
+	 *  then a legitimate second choice rather than an error.
+	 */
+	bool TryBuildFromMeshDescription(
+		const UStaticMesh& InMesh,
+		const FTransform& InLocalToWorld,
+		const FBox& InClipBoxUE,
+		int32 InMaxTriangles,
+		FTriMeshCollisionData& OutData,
+		int32& OutTrianglesDropped)
+	{
+#if WITH_EDITOR
+		UStaticMesh& MutableMesh = const_cast<UStaticMesh&>(InMesh);
+		if (!MutableMesh.IsMeshDescriptionValid(0))
+		{
+			return false;
+		}
+
+		const FMeshDescription* Description = MutableMesh.GetMeshDescription(0);
+		if (!Description)
+		{
+			return false;
+		}
+
+		if (Description->Triangles().Num() < 1)
+		{
+			return false;
+		}
+
+		TVertexAttributesConstRef<FVector3f> Positions =
+			Description->GetVertexPositions();
+
+		// Vertex IDs are SPARSE — the description keeps deleted slots — so a remap is required rather
+		// than using GetValue() as a direct index. Sized by array size, not by count, for that reason.
+		TArray<int32> Remap;
+		Remap.Init(INDEX_NONE, Description->Vertices().GetArraySize());
+
+		OutData.Vertices.Reset();
+		OutData.Indices.Reset();
+
+		// CULL TO THE BOX FIRST, BUDGET SECOND. The order is the whole correctness argument.
+		//
+		// The first version budgeted by INDEX ORDER and culled afterwards, which on a 4.78-million-
+		// triangle Nanite source meant keeping an arbitrary, spatially incoherent 1% of the mesh.
+		// Measured on bb3 sq01 2026-08-27: in one box all 50,000 kept triangles fell outside it and the
+		// component contributed nothing after a 6.8s read; in another, 474 survived and the walkable
+		// field went from 7 components to 463 — Recast handed a random sample of a cliff and
+		// reconstructing a shattered surface from it.
+		//
+		// It also POISONED THE ACCEPTANCE TEST. `tergnd` was declined for still being coarse at 50,000
+		// triangles, but the truncation is what made it coarse: an index-order slice keeps the mesh's
+		// full spatial extent while dropping 99% of its density. The budget was causing the rejection
+		// it was then blamed for.
+		//
+		// Culled by triangle AABB against the clip box: conservative (keeps a few triangles that only
+		// graze it) and never wrongly drops one, which matters because a dropped triangle is a hole in
+		// an obstacle and nothing downstream can tell.
+		// Cull in MESH LOCAL space: bring the clip box back through the transform ONCE, rather than
+		// pushing every vertex forward through it. On a 4.78-million-triangle source that is the
+		// difference between one inverse transform and fourteen million forward ones, and the cull is
+		// the only thing most of those triangles will ever be used for.
+		//
+		// InverseTransformBy on a rotated transform yields a CONSERVATIVE local box — it can only ever
+		// be larger than the true swept region, so it keeps a few triangles it need not. That is the
+		// safe direction: a wrongly-kept triangle costs a little rasterisation, a wrongly-dropped one is
+		// a hole in an obstacle that nothing downstream can detect.
+		const FBox LocalClipBox = InClipBoxUE.InverseTransformBy(InLocalToWorld);
+
+		int32 InBoxTriangles = 0;
+
+		for (const FTriangleID TriangleID : Description->Triangles().GetElementIDs())
+		{
+			TArrayView<const FVertexID> TriangleVerts = Description->GetTriangleVertices(TriangleID);
+			if (TriangleVerts.Num() != 3)
+			{
+				continue;
+			}
+
+			FBox TriangleBox(ForceInit);
+			TriangleBox += FVector(Positions[TriangleVerts[0]]);
+			TriangleBox += FVector(Positions[TriangleVerts[1]]);
+			TriangleBox += FVector(Positions[TriangleVerts[2]]);
+
+			if (!TriangleBox.Intersect(LocalClipBox))
+			{
+				continue;
+			}
+
+			++InBoxTriangles;
+
+			// Counted before the budget test so OutTrianglesDropped means "in-box triangles we could
+			// not afford" — the number that actually describes missing coverage. Under the old ordering
+			// it meant "triangles beyond the first N anywhere in the asset", which was unactionable.
+			if (OutData.Indices.Num() >= InMaxTriangles)
+			{
+				continue;
+			}
+
+			FTriIndices Tri;
+			int32* const Slots[3] = { &Tri.v0, &Tri.v1, &Tri.v2 };
+
+			for (int32 Corner = 0; Corner < 3; ++Corner)
+			{
+				const int32 SourceIndex = TriangleVerts[Corner].GetValue();
+				if (!Remap.IsValidIndex(SourceIndex))
+				{
+					return false;
+				}
+
+				if (Remap[SourceIndex] == INDEX_NONE)
+				{
+					Remap[SourceIndex] = OutData.Vertices.Add(Positions[TriangleVerts[Corner]]);
+				}
+
+				*Slots[Corner] = Remap[SourceIndex];
+			}
+
+			OutData.Indices.Add(Tri);
+		}
+
+		OutTrianglesDropped = InBoxTriangles - OutData.Indices.Num();
+
+		return OutData.Indices.Num() > 0 && OutData.Vertices.Num() >= 3;
+#else
+		return false;
+#endif
+	}
+
+
+	bool BuildRenderGeometry(
+		const UStaticMesh& InMesh,
+		const FTransform& InLocalToWorld,
+		const FBox& InClipBoxUE,
+		int32 InMaxTriangles,
+		bool bInFlipNormals,
+		FTriMeshCollisionData& OutData,
+		int32& OutTrianglesDropped,
+		const TCHAR*& OutSourceName)
+	{
+		OutTrianglesDropped = 0;
+		OutSourceName = TEXT("none");
+
+		// SOURCE FIRST, fallback second. Ordering is the whole point of this function — see
+		// TryBuildFromMeshDescription for why LODResources cannot help on a Nanite asset.
+		//
+		// WHICH ONE WON IS REPORTED, always. Without it a substitution that quietly fell through to
+		// LODResources is indistinguishable from one that read the source mesh, and those two have
+		// opposite meanings for whether this approach works at all.
+		if (TryBuildFromMeshDescription(
+				InMesh, InLocalToWorld, InClipBoxUE, InMaxTriangles, OutData, OutTrianglesDropped))
+		{
+			OutData.bFlipNormals = bInFlipNormals;
+			OutSourceName = TEXT("MeshDescription(0)");
+			return true;
+		}
+
+		OutTrianglesDropped = 0;
+		OutSourceName = TEXT("LODResources(coarsest)");
+
+		const FStaticMeshRenderData* RenderData = InMesh.GetRenderData();
+		if (!RenderData || RenderData->LODResources.Num() == 0)
+		{
+			return false;
+		}
+
+		const int32 LodIndex = RenderData->LODResources.Num() - 1;
+		const FStaticMeshLODResources& Lod = RenderData->LODResources[LodIndex];
+
+		const int32 VertexCount = Lod.VertexBuffers.PositionVertexBuffer.GetNumVertices();
+		if (VertexCount < 3)
+		{
+			return false;
+		}
+
+		TArray<uint32> Indices;
+		Lod.IndexBuffer.GetCopy(Indices);
+		if (Indices.Num() < 3)
+		{
+			return false;
+		}
+
+		const int32 AvailableTriangles = Indices.Num() / 3;
+		const int32 TriangleCount = FMath::Min(AvailableTriangles, InMaxTriangles);
+		OutTrianglesDropped = AvailableTriangles - TriangleCount;
+
+		OutData.Vertices.Reset(VertexCount);
+		for (int32 Index = 0; Index < VertexCount; ++Index)
+		{
+			OutData.Vertices.Add(Lod.VertexBuffers.PositionVertexBuffer.VertexPosition(Index));
+		}
+
+		OutData.Indices.Reset(TriangleCount);
+		for (int32 Triangle = 0; Triangle < TriangleCount; ++Triangle)
+		{
+			FTriIndices Tri;
+			Tri.v0 = static_cast<int32>(Indices[Triangle * 3 + 0]);
+			Tri.v1 = static_cast<int32>(Indices[Triangle * 3 + 1]);
+			Tri.v2 = static_cast<int32>(Indices[Triangle * 3 + 2]);
+			OutData.Indices.Add(Tri);
+		}
+
+		// CARRY THE COLLISION'S bFlipNormals THROUGH. It is describing THIS geometry.
+		//
+		// The first version of this hardcoded false, reasoning that "render index buffers do not carry
+		// collision's convention". That was wrong, and the way it was wrong is worth keeping: a static
+		// mesh's COMPLEX COLLISION IS ITS RENDER MESH, so the flag GetPhysicsTriMeshData returned was
+		// describing exactly these triangles. Dropping it inverted two ground surfaces on bb3 sq01
+		// (2026-08-27) — Recast read the terrain as facing down, walkable spans fell 475,902 -> 93,714,
+		// anchors went 2/2 -> 1/2, and the probe reported the start mark's own ground as "6457cm away".
+		//
+		// It presented as a scene problem and was a normals bug. The tell was in the gather line:
+		// winding-flipped 7 -> 5, exactly the two substituted components.
+		OutData.bFlipNormals = bInFlipNormals;
+
+		return true;
+	}
+
+
+	/**
+	 *  How many of these triangles lie in the clip box, measured in MESH LOCAL space.
+	 *
+	 *  Exists so the substitution can be judged like against like. Comparing a box-culled replacement
+	 *  against a whole-asset original is what made the first acceptance rule reject a 390x improvement:
+	 *  `cliffw` offered 10,933 in-box triangles against collision's 28 and was refused because the
+	 *  culled slice was "4% of the object's height" — inevitable, since the box is 772cm tall and the
+	 *  asset is 1.2km. Both sides must be measured over the same region or the ratio is meaningless.
+	 */
+	int32 CountTrianglesInLocalBox(const FTriMeshCollisionData& InData, const FBox& InLocalBox)
+	{
+		int32 Count = 0;
+		for (const FTriIndices& Tri : InData.Indices)
+		{
+			if (!InData.Vertices.IsValidIndex(Tri.v0)
+				|| !InData.Vertices.IsValidIndex(Tri.v1)
+				|| !InData.Vertices.IsValidIndex(Tri.v2))
+			{
+				continue;
+			}
+
+			FBox TriangleBox(ForceInit);
+			TriangleBox += FVector(InData.Vertices[Tri.v0]);
+			TriangleBox += FVector(InData.Vertices[Tri.v1]);
+			TriangleBox += FVector(InData.Vertices[Tri.v2]);
+
+			Count += TriangleBox.Intersect(InLocalBox) ? 1 : 0;
+		}
+		return Count;
+	}
+
+
+	/** May this category have render geometry substituted for unrepresentative collision?
+	 *
+	 *  fol/ IS ABSENT DELIBERATELY — see FGatherParams. Foliage render geometry is every leaf card, and
+	 *  the record already has 223 canopy triangles reaching the walkable set from slope alone. */
+	bool IsCategorySubstitutable(
+		ETheatreNavCategory InCategory,
+		const TheatreNavGeometry::FGatherParams& InParams)
+	{
+		switch (InCategory)
+		{
+		case ETheatreNavCategory::Env: return InParams.bSubstituteRenderGeometryForEnv;
+		case ETheatreNavCategory::Prp: return InParams.bSubstituteRenderGeometryForPrp;
+		default:                       return false;
+		}
 	}
 
 
@@ -451,8 +848,28 @@ namespace TheatreNavGeometry
 		AUsdStageActor* StageActor = FindStageActor(InWorld);
 		if (!StageActor)
 		{
-			// Not fatal — gathering works on any component. But prim attribution will be empty, which
-			// makes the gap list much harder to act on, so say so once.
+			// HARD REFUSAL when provenance gating is on, and this is not defensive coding.
+			//
+			// With bRequireUsdPrimAttribution, "no stage actor" stops meaning "worse diagnostics" and
+			// starts meaning ResolvePrimPath returns empty for EVERY component — so the gate excludes
+			// the entire world and the run produces a clean, well-formatted, confident report describing
+			// an empty scene. That is the exact silently-wrong-output class this subsystem exists to
+			// refuse. A run that cannot tell scene geometry from editor geometry must not proceed.
+			if (InParams.bRequireUsdPrimAttribution)
+			{
+				OutReport.Status = ETheatreNavSolveStatus::Failed;
+				OutReport.FailureReason = ETheatreNavFailureReason::RecastStageFailed;
+				OutReport.Message = TEXT(
+					"Gather: no AUsdStageActor in the world, so no component can be attributed to a prim. "
+					"With bRequireUsdPrimAttribution set, every component would be excluded as "
+					"non-scene geometry and the solve would report an empty scene as though it succeeded. "
+					"Open a stage, or clear bRequireUsdPrimAttribution deliberately for a stage-less test.");
+				UE_LOG(LogTheatreNavGather, Error, TEXT("%s"), *OutReport.Message);
+				return false;
+			}
+
+			// Only reachable with the gate deliberately cleared. Gathering works on any component, but
+			// prim attribution will be empty, which makes the gap list much harder to act on.
 			UE_LOG(LogTheatreNavGather, Warning,
 				TEXT("No AUsdStageActor in the world; gathered geometry will have no prim attribution."));
 		}
@@ -494,6 +911,30 @@ namespace TheatreNavGeometry
 				// rather than per triangle keeps it one stage read instead of thousands.
 				const FString NavAreaOverride = ResolveNavAreaOverride(StageActor, PrimPath);
 				const FVector BoundsExtent = ComponentBox.GetExtent();
+
+				// PROVENANCE GATE — before the collision read, before D10, before anything costs money.
+				//
+				// No prim path means this was never scene geometry: camera proxies, draw frustums,
+				// editor gizmos, and every Unreal actor type added in future. Tested on provenance
+				// rather than a class deny-list because a deny-list cannot name what does not exist yet
+				// (lead directive 2026-08-27).
+				//
+				// This is NOT the same condition as ETheatreNavCategory::Unknown, which means a prim
+				// path exists but does not match the convention — that correctly stays BLOCKING under
+				// D10 and must keep doing so. Measured on bb3 sq01 2026-08-27, this gate is what stops
+				// CameraProxyMeshComponent_0 contributing 9340 blocking triangles, 35% of that box's
+				// entire gather, and being asked a D10 question it should never have reached.
+				//
+				// Counted, never silent: the day a native UE mesh is legitimately placed as a set piece,
+				// a path walks through it and this counter is the only thing that will say why.
+				if (InParams.bRequireUsdPrimAttribution && PrimPath.IsEmpty())
+				{
+					++OutReport.ComponentsExcludedNotSceneGeometry;
+					UE_LOG(LogTheatreNavGather, Verbose,
+						TEXT("Excluded %s (%s): no USD prim path, not scene geometry."),
+						*ComponentName.ToString(), *Component->GetClass()->GetName());
+					continue;
+				}
 
 				// Characters, not set geometry. Reported rather than dropped so a scene where the
 				// obstacle set looks wrong shows the exclusion instead of hiding it.
@@ -594,11 +1035,132 @@ namespace TheatreNavGeometry
 
 						if (Mesh->GetPhysicsTriMeshData(&TriData, true))
 						{
+							// --- Does that collision represent the object, or stand in for it?
+							//
+							// Detection runs even where substitution is DECLINED. A rock that cannot
+							// stop the agent is a finding whether or not we can fix it here, and a
+							// gather that quietly moves on has hidden the reason a path walks through
+							// a rock. Reported either way; substituted only where it is safe.
+							ETheatreNavGatherSkipReason Substitution = ETheatreNavGatherSkipReason::None;
+							FString UnrepresentativeWhy;
+
+							if (InParams.bSubstituteRenderGeometry
+								&& IsCollisionUnrepresentative(
+									TriData, *Mesh, ComponentToWorld.GetScale3D(),
+									InParams, UnrepresentativeWhy))
+							{
+								const ETheatreNavCategory Category =
+									TheatreNavAreas::CategoryFromPrimPath(PrimPath);
+
+								if (IsCategorySubstitutable(Category, InParams))
+								{
+									FTriMeshCollisionData RenderData;
+									int32 Dropped = 0;
+
+									const TCHAR* RenderSource = TEXT("none");
+
+									// ACCEPT ON IMPROVEMENT, IN THE BOX. Both halves matter.
+									//
+									// IN THE BOX, because judging a box-culled replacement against the
+									// whole asset compares different regions. The first rule ran
+									// IsCollisionUnrepresentative on the culled slice, whose height is
+									// necessarily a small fraction of a 1.2km cliff, and so refused
+									// cliffw's 10,933 in-box triangles against collision's 28.
+									//
+									// ON IMPROVEMENT, because "is the replacement good?" is the wrong
+									// question — the alternative is not perfect geometry, it is the
+									// collision we already condemned. tergnd offered 30 in-box triangles
+									// against 4 and was refused for not clearing an absolute bar, which
+									// left the 4-triangle version in place. Better beats good here.
+									const FBox LocalClipBox = SearchBox.InverseTransformBy(ComponentToWorld);
+									const int32 CollisionInBox =
+										CountTrianglesInLocalBox(TriData, LocalClipBox);
+
+									// SHORT-CIRCUIT: nothing of this asset is in the box, so there is nothing
+									// to substitute and no reason to pay for the source read.
+									//
+									// Sound because collision is COARSER than the source: a coarse
+									// triangle's AABB strictly contains the region its finer counterparts
+									// occupy, so no collision triangle intersecting the box implies no
+									// source triangle does either. Worth the reasoning — without this,
+									// probe 1 spent 7.14s deserialising 4.78M source triangles for two
+									// components the GAPS list had already reported as fully culled.
+									const bool bBuilt = CollisionInBox > 0
+										&& BuildRenderGeometry(
+											*Mesh, ComponentToWorld, SearchBox,
+											InParams.RenderFallbackMaxTrianglesPerComponent,
+											TriData.bFlipNormals,
+											RenderData, Dropped, RenderSource);
+
+									const int32 SubstituteInBox = bBuilt ? RenderData.Indices.Num() : 0;
+									const bool bMaterialGain =
+										SubstituteInBox > FMath::Max(CollisionInBox, 1) * 2;
+
+									if (bBuilt && bMaterialGain)
+									{
+										UE_LOG(LogTheatreNavGather, Log,
+											TEXT("%s (%s): collision unrepresentative (%s); substituting ")
+											TEXT("from %s — IN BOX %d -> %d tris (%.0fx)%s."),
+											*PrimPath, *ComponentName.ToString(), *UnrepresentativeWhy,
+											RenderSource, CollisionInBox, SubstituteInBox,
+											SubstituteInBox / static_cast<double>(FMath::Max(CollisionInBox, 1)),
+											Dropped > 0
+												? *FString::Printf(TEXT(", %d over budget DROPPED"), Dropped)
+												: TEXT(""));
+
+										TriData = MoveTemp(RenderData);
+										Substitution = ETheatreNavGatherSkipReason::RenderGeometryFallback;
+										++OutReport.ComponentsUsingRenderFallback;
+										OutReport.TrianglesFromRenderFallback += TriData.Indices.Num();
+										OutReport.RenderFallbackTrianglesDropped += Dropped;
+									}
+									else
+									{
+										Substitution = ETheatreNavGatherSkipReason::DegenerateCollisionNoFallback;
+										++OutReport.ComponentsDegenerateCollisionUnfixed;
+
+										// Two DIFFERENT outcomes, said differently. "Nothing of this asset
+										// is in the box" is not a verdict on the asset at all, and
+										// reporting it as "no source carries more detail" sent a reader
+										// after an asset defect that did not exist.
+										if (CollisionInBox == 0 && SubstituteInBox == 0)
+										{
+											UE_LOG(LogTheatreNavGather, Log,
+												TEXT("%s (%s): collision unrepresentative (%s), but no ")
+												TEXT("geometry of it lies inside the box. Nothing to ")
+												TEXT("substitute; not an asset verdict."),
+												*PrimPath, *ComponentName.ToString(), *UnrepresentativeWhy);
+										}
+										else
+										{
+											UE_LOG(LogTheatreNavGather, Warning,
+												TEXT("%s (%s): collision unrepresentative (%s); best source ")
+												TEXT("(%s) offers IN BOX %d -> %d tris, not a material gain. ")
+												TEXT("Left as authored — it will not block. The asset's ")
+												TEXT("collision needs fixing."),
+												*PrimPath, *ComponentName.ToString(), *UnrepresentativeWhy,
+												RenderSource, CollisionInBox, SubstituteInBox);
+										}
+									}
+								}
+								else
+								{
+									Substitution = ETheatreNavGatherSkipReason::DegenerateCollisionNoFallback;
+									++OutReport.ComponentsDegenerateCollisionUnfixed;
+									UE_LOG(LogTheatreNavGather, Log,
+										TEXT("%s (%s): collision unrepresentative (%s), but category %s is ")
+										TEXT("not substitutable. Left as authored."),
+										*PrimPath, *ComponentName.ToString(), *UnrepresentativeWhy,
+										TheatreNavAreas::LexToString(Category));
+								}
+							}
+
 							const int32 CulledBefore = OutReport.TrianglesCulled;
 
 							FTheatreNavSourceSpan& Span = BeginSpan(OutSoup, PrimPath, ComponentName, NavAreaOverride);
 							const bool bFlipped = AppendTriMeshToSoup(
 								TriData, ComponentToWorld, SearchBox, OutSoup, OutReport.TrianglesCulled);
+							Span.Approximation = Substitution;
 							EndSpan(OutSoup, Span, bFlipped);
 
 							CulledByThis = OutReport.TrianglesCulled - CulledBefore;
@@ -711,6 +1273,89 @@ namespace TheatreNavGeometry
 		OutReport.TrianglesGathered = OutSoup.NumTriangles();
 		OutReport.VerticesGathered = OutSoup.Verts.Num();
 		OutReport.GatherSeconds = FPlatformTime::Seconds() - StartSeconds;
+
+		// PER-COMPONENT CENSUS. The totals have never been able to answer the question that actually
+		// matters about a coarse gather — WHICH component is coarse. "3220 triangles from 7 components
+		// across a 41x30m box" is a number you cannot act on; "this cliff contributed 12" is.
+		//
+		// Density is printed next to the count deliberately, on the same reasoning as every other paired
+		// count here: 12 triangles is correct for a crate and catastrophic for a cliff, and only the
+		// count beside the footprint distinguishes them. cm2/tri is the mean area each triangle is
+		// standing in for — compare it against the agent radius squared (34^2 = 1156) to see whether a
+		// triangle can encode any feature the agent could navigate around.
+		if (OutSoup.Sources.Num() > 0)
+		{
+			struct FCensusRow
+			{
+				const FTheatreNavSourceSpan* Span = nullptr;
+				int32 Triangles = 0;
+				double AreaPerTriangleCm2 = 0.0;
+			};
+
+			TArray<FCensusRow> Ranked;
+			Ranked.Reserve(OutSoup.Sources.Num());
+
+			for (const FTheatreNavSourceSpan& Source : OutSoup.Sources)
+			{
+				FCensusRow Row;
+				Row.Span = &Source;
+				Row.Triangles = Source.IndexCount / 3;
+
+				// Footprint from the span's own vertices, IN THE BOX — so this measures what the gather
+				// actually handed Recast, not what the asset contains. A cliff mostly outside the box
+				// must not be judged coarse on the strength of the part that was culled.
+				FBox Footprint(ForceInit);
+				for (int32 Offset = 0; Offset < Source.IndexCount; ++Offset)
+				{
+					Footprint += OutSoup.Verts[OutSoup.Indices[Source.FirstIndex + Offset]];
+				}
+
+				if (Row.Triangles > 0 && Footprint.IsValid)
+				{
+					const FVector Size = Footprint.GetSize();
+					Row.AreaPerTriangleCm2 = (Size.X * Size.Y) / static_cast<double>(Row.Triangles);
+				}
+
+				Ranked.Add(Row);
+			}
+
+			// Coarsest FIRST, by area per triangle. Sorting by triangle count would put a crate at the
+			// top and bury the cliff, which is the opposite of useful — the offender is the component
+			// standing the most ground per triangle, not the one with the fewest.
+			Ranked.Sort([](const FCensusRow& A, const FCensusRow& B)
+			{
+				return A.AreaPerTriangleCm2 > B.AreaPerTriangleCm2;
+			});
+
+			// THE SAME NUMBER the substitution decision uses, read from the same param. It must be one
+			// value, not two that happen to agree: A2 attempt 3 took three tries to land because the
+			// anchor radius and the snap tolerance were separately-derived numbers that drifted, and the
+			// build and the query then disagreed about which surface a mark was on. A census that flags
+			// a component the detector does not act on — or the reverse — would be the same bug wearing
+			// a different hat, and it would be read as evidence about the scene rather than about us.
+			const double AgentFootprintCm2 =
+				InParams.Agent.RadiusCm * InParams.Agent.RadiusCm;
+			const double CoarseThresholdCm2 =
+				AgentFootprintCm2 * InParams.CoarseCollisionAgentFootprintFactor;
+
+			UE_LOG(LogTheatreNavGather, Log,
+				TEXT("per-component census (%d gathered), COARSEST FIRST; agent footprint %.0f cm2, ")
+				TEXT("coarse above %.0f cm2/tri:"),
+				Ranked.Num(), AgentFootprintCm2, CoarseThresholdCm2);
+
+			for (const FCensusRow& Row : Ranked)
+			{
+				UE_LOG(LogTheatreNavGather, Log, TEXT("    %6d tris  %10.0f cm2/tri  %s  (%s)%s%s"),
+					Row.Triangles,
+					Row.AreaPerTriangleCm2,
+					Row.Span->PrimPath.IsEmpty() ? TEXT("<no prim>") : *Row.Span->PrimPath,
+					*Row.Span->ComponentName.ToString(),
+					Row.AreaPerTriangleCm2 > CoarseThresholdCm2 ? TEXT("  <-- COARSE") : TEXT(""),
+					Row.Span->Approximation != ETheatreNavGatherSkipReason::None
+						? *FString::Printf(TEXT("  [%s]"), LexToString(Row.Span->Approximation))
+						: TEXT(""));
+			}
+		}
 
 		if (OutSoup.IsEmpty())
 		{

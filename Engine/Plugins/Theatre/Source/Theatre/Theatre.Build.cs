@@ -65,6 +65,12 @@ public class Theatre : ModuleRules
 				"MotionWarping",
 				"Navmesh",
 				"PhysicsCore",
+				// Nav gather's render-geometry substitution reads UStaticMesh::GetMeshDescription, the
+				// editor-side SOURCE geometry. Needed because LODResources on a Nanite asset holds only
+				// the generated coarse fallback, and complex collision is built from that same fallback —
+				// so both routes hand back identical triangles and the substitution gains nothing.
+				"MeshDescription",
+				"StaticMeshDescription",
 				"VCamCore"
 				// ... add private dependencies that you statically link with here ...
 			}

@@ -15,6 +15,17 @@ namespace TheatreNavQuery
 {
 	namespace Private
 	{
+		/**
+		 *  Candidate cap for the snap's own polygon ranking.
+		 *
+		 *  128 matches Detour's internal findNearestPoly buffer (DetourNavMeshQuery.cpp:1199) so the
+		 *  candidate set we rank is the same one Detour would have considered — nothing is excluded here
+		 *  that Detour would have seen. Detour's header warns that a search overlapping more than 128
+		 *  polygons "may return an invalid result"; the snap extents are tens of centimetres against
+		 *  polygons metres across, so the cap is unreachable in practice. It is a bound, not a policy.
+		 */
+		constexpr int32 kMaxSnapCandidates = 128;
+
 		static bool Fail(
 			FTheatreBakeReport& OutReport,
 			ETheatreNavFailureReason InReason,
@@ -77,6 +88,7 @@ namespace TheatreNavQuery
 			const FVector& InTowardUE,
 			const dtReal* InExtents,
 			double InSnapExtentXYCm,
+			double InSnapExtentZCm,
 			dtPolyRef& OutRef,
 			FVector& OutSnappedUE,
 			double& OutSnapDistanceCm)
@@ -84,48 +96,127 @@ namespace TheatreNavQuery
 			OutRef = 0;
 
 			dtReal MarkRecast[3];
-			dtReal TowardRecast[3];
 			TheatreNav::UnrealToRecastFlat(InMarkUE, MarkRecast);
-			TheatreNav::UnrealToRecastFlat(InTowardUE, TowardRecast);
 
-			dtReal SnappedRecast[3] = { 0.0, 0.0, 0.0 };
+			// InTowardUE stays in UE space — the score below is measured in UE cm alongside the
+			// tolerances, and swizzling it to Recast only to swizzle candidates back would add a
+			// conversion with nothing to gain.
+			dtPolyRef Candidates[kMaxSnapCandidates];
+			int32 CandidateCount = 0;
 
-			// referencePt = the OTHER mark, so the nearest-polygon choice is biased toward the direction
-			// of travel. Without it the snap is direction-blind: a mark at a tree's origin sits inside the
-			// hole the trunk's collision plus the erosion ring carves, and the nearest navmesh point can
-			// be on ANY side of the trunk. Pick the far side and the path walks a semicircle around the
-			// trunk before setting off. Observed 2026-08-26.
+			// WHY NOT findNearestPoly's referencePt OVERLOAD — UE-fork divergence, verified in source.
 			//
-			// It does not move the mark further than the tolerance allows — it breaks the tie sensibly
-			// instead of arbitrarily, among surfaces the mark is already within tolerance of. Same
-			// distinction as layer disambiguation, not the mark relocation brief A6 forbids.
+			// It reads as "bias the choice toward the reference". It is not. It re-anchors the WHOLE
+			// query: DetourNavMeshQuery.cpp:1215 computes closestPointOnPoly(ref, referenceLocation, ..)
+			// and :1221 scores dtVdistSqr(referenceLocation, closestPtPoly), so THE MARK'S OWN DISTANCE
+			// NEVER ENTERS THE RANKING, and the nearestPt out-param comes back as the winning polygon's
+			// goal-facing extremity rather than the point nearest the mark. :1227-1228 additionally
+			// disable BOTH horizontal extent tests (`insideX = referencePt || ...`), and the vertical
+			// test at :1222 measures that same goal-anchored point. Supplying a referencePt voids every
+			// bound AND corrupts the returned point.
+			//
+			// Measured 2026-08-27, two refusals on marks that were fine: one 121cm from surface refused
+			// because the pull reached 175cm goal-ward, and one standing ON the navmesh (0cm horizontal,
+			// 5cm vertical) refused the same way. It is an unconditional goal-ward pull, not a tie-break.
+			//
+			// So we take the candidate set and rank it ourselves.
 			//
 			// The other mark's ORIGINAL position is the reference, never its snapped one: the director's
 			// intent is the stable thing, and using snapped positions would make the result depend on
 			// which mark was processed first.
-			const dtStatus Status = InQuery.findNearestPoly(
-				MarkRecast, InExtents, &InFilter, &OutRef, SnappedRecast, TowardRecast);
+			const dtStatus Status = InQuery.queryPolygons(
+				MarkRecast, InExtents, &InFilter, Candidates, &CandidateCount, kMaxSnapCandidates);
 
-			if (dtStatusFailed(Status) || OutRef == 0)
+			if (dtStatusFailed(Status) || CandidateCount <= 0)
 			{
+				// Distinct from the refusal below ON PURPOSE. "Nothing in the extent" and "candidates
+				// found, all too far once measured" are different diagnoses that used to print
+				// identically, which cost a session working out which one had happened.
+				UE_LOG(LogTheatreNavQuery, Log,
+					TEXT("SnapMark: no navmesh polygon found within %.0fcm XY / %.0fcm Z of %s."),
+					InSnapExtentXYCm, InSnapExtentZCm, *InMarkUE.ToString());
 				return false;
 			}
 
-			OutSnappedUE = TheatreNav::RecastFlatToUnreal(SnappedRecast);
+			// THE OBJECTIVE:  minimise  d(mark -> candidate)  +  dist2D(candidate -> other mark).
+			//
+			// Counting the snap displacement as travel is the whole trick, and it needs no tuning
+			// constant. Both cases fall out of the one expression:
+			//
+			//   Mark on open ground — its own polygon scores (0 + separation) and wins outright. The
+			//   direction term cannot drag a mark off a surface it is already standing on, which is
+			//   precisely the failure the referencePt overload produced.
+			//
+			//   Mark inside an erosion hole (the semicircle case) — every rim point costs about the same
+			//   to reach, so the second term decides it, and the goal-facing rim wins because the
+			//   remaining walk is shorter. Without this the near-side rim wins on raw proximity and the
+			//   path leaves a tree on the wrong side of the trunk before setting off.
+			//
+			// dist2D to the other mark is a PROXY for the real remaining path length. It can mislead when
+			// the goal-facing candidate is behind a wall — findPath catches that immediately afterwards,
+			// and the tolerance test below bounds displacement either way, so A6 holds regardless.
+			double BestScore = TNumericLimits<double>::Max();
+			FVector BestSnappedUE = FVector::ZeroVector;
+			dtPolyRef BestRef = 0;
+
+			// Kept so the refusal below can name how close the nearest REJECTED candidate was. A bare
+			// "none within tolerance" cannot distinguish "missed by 3cm" from "missed by 40m", and those
+			// send a reader to completely different places.
+			double NearestRejectedXYCm = TNumericLimits<double>::Max();
+			double NearestRejectedZCm = 0.0;
+
+			for (int32 Index = 0; Index < CandidateCount; ++Index)
+			{
+				const dtPolyRef Candidate = Candidates[Index];
+
+				// Anchored on the MARK, deliberately. This is the point the character would stand on if
+				// this polygon were chosen, so it is the only point either the tolerance or the score may
+				// be measured from.
+				dtReal PointOnPolyRecast[3] = { 0.0, 0.0, 0.0 };
+				if (dtStatusFailed(InQuery.closestPointOnPoly(Candidate, MarkRecast, PointOnPolyRecast)))
+				{
+					continue;
+				}
+
+				const FVector CandidateUE = TheatreNav::RecastFlatToUnreal(PointOnPolyRecast);
+				const double HorizontalOffsetCm = FVector::Dist2D(InMarkUE, CandidateUE);
+				const double VerticalOffsetCm = FMath::Abs(InMarkUE.Z - CandidateUE.Z);
+
+				// THE A6 GUARD. queryPolygons selects on polygon BOUNDS via the BV tree, so a polygon
+				// qualifies as a candidate while its geometry lies outside the box entirely. No candidate
+				// beyond tolerance is ever selectable — the mark is reported, never moved.
+				if (HorizontalOffsetCm > InSnapExtentXYCm || VerticalOffsetCm > InSnapExtentZCm)
+				{
+					if (HorizontalOffsetCm < NearestRejectedXYCm)
+					{
+						NearestRejectedXYCm = HorizontalOffsetCm;
+						NearestRejectedZCm = VerticalOffsetCm;
+					}
+					continue;
+				}
+
+				const double Score = HorizontalOffsetCm + FVector::Dist2D(CandidateUE, InTowardUE);
+				if (Score < BestScore)
+				{
+					BestScore = Score;
+					BestSnappedUE = CandidateUE;
+					BestRef = Candidate;
+				}
+			}
+
+			if (BestRef == 0)
+			{
+				UE_LOG(LogTheatreNavQuery, Log,
+					TEXT("SnapMark: %d candidate polygons near %s, none within the %.0fcm XY / %.0fcm Z ")
+					TEXT("tolerance. Nearest rejected was %.0fcm XY / %.0fcm Z. Refused, not moved."),
+					CandidateCount, *InMarkUE.ToString(), InSnapExtentXYCm, InSnapExtentZCm,
+					NearestRejectedXYCm, NearestRejectedZCm);
+				return false;
+			}
+
+			OutRef = BestRef;
+			OutSnappedUE = BestSnappedUE;
 			OutSnapDistanceCm = FVector::Dist(InMarkUE, OutSnappedUE);
-
-			// TOLERANCE ENFORCED HERE, not by Detour. Supplying a referencePt makes Detour SKIP its own
-			// horizontal extent check — `insideX = referencePt || ...` at DetourNavMeshQuery.cpp:1227,
-			// and the header notes "extents are not precise when using a referencePt". So the bound that
-			// keeps a mark from being pulled onto a surface it was not authored against would silently
-			// stop existing. Checking it explicitly is strictly better than trusting the box anyway.
-			const double HorizontalOffsetCm =
-				FVector::Dist2D(InMarkUE, OutSnappedUE);
-			if (HorizontalOffsetCm > InSnapExtentXYCm)
-			{
-				OutRef = 0;
-				return false;
-			}
 
 			return true;
 		}
@@ -198,7 +289,8 @@ namespace TheatreNavQuery
 		FVector SnappedStartUE = InStartUE;
 		FVector SnappedGoalUE = InGoalUE;
 
-		if (!SnapMark(*Query, Filter, InStartUE, /*InTowardUE=*/InGoalUE, Extents, InSnapExtentXYCm,
+		if (!SnapMark(*Query, Filter, InStartUE, /*InTowardUE=*/InGoalUE, Extents,
+				InSnapExtentXYCm, InSnapExtentZCm,
 				StartRef, SnappedStartUE, OutPath.SnapDistanceCm[0]))
 		{
 			// A REPORT, not a relocation (ADR 33 D9 / brief A6). Naming the searched extent is what makes
@@ -215,7 +307,8 @@ namespace TheatreNavQuery
 				*DescribeNearestSurface(*Query, Filter, InStartUE)));
 		}
 
-		if (!SnapMark(*Query, Filter, InGoalUE, /*InTowardUE=*/InStartUE, Extents, InSnapExtentXYCm,
+		if (!SnapMark(*Query, Filter, InGoalUE, /*InTowardUE=*/InStartUE, Extents,
+				InSnapExtentXYCm, InSnapExtentZCm,
 				GoalRef, SnappedGoalUE, OutPath.SnapDistanceCm[1]))
 		{
 			return Fail(OutReport, ETheatreNavFailureReason::GoalOffNavMesh, FString::Printf(
