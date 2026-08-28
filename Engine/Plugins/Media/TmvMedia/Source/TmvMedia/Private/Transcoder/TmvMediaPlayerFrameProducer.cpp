@@ -4,6 +4,7 @@
 
 #include "Async/Async.h"
 #include "Engine/TextureRenderTarget2D.h"
+#include "HAL/PlatformTime.h"
 #include "IMediaEventSink.h"
 #include "MediaDelegates.h"
 #include "MediaPlayer.h"
@@ -19,6 +20,7 @@
 #include "Transcoder/TmvMediaFrameConverter.h"
 #include "Transcoder/TmvMediaFrameMips.h"
 #include "Transcoder/TmvMediaTranscodeJob.h"
+#include "Transcoder/TmvMediaTranscodeMemoryBudget.h"
 #include "Utils/TmvMediaTimeUtils.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(TmvMediaPlayerFrameProducer)
@@ -76,14 +78,20 @@ bool UTmvMediaPlayerFrameProducer::Start(UTmvMediaTranscodeJob* InParentJob)
 		return false;
 	}
 
-	MaxProcessingFrames = InParentJob->Settings.NumProducerThreads;
-	if (MaxProcessingFrames <= 0)
+	RequestedMaxProcessingFrames = InParentJob->Settings.NumProducerThreads;
+	if (RequestedMaxProcessingFrames <= 0)
 	{
-		MaxProcessingFrames = 8;	// Default producer threads. Todo: Make this configurable?
+		RequestedMaxProcessingFrames = 8;	// Default when unset.
 	}
 
-	// Upper bound for this to avoid overloading the system. Todo: Make this configurable?
-	MaxProcessingFrames = FMath::Min(MaxProcessingFrames, FPlatformMisc::NumberOfCores());
+	// Upper bound to avoid overloading the system.
+	RequestedMaxProcessingFrames = FMath::Min(RequestedMaxProcessingFrames, FPlatformMisc::NumberOfCores());
+
+	// Start at a single in-flight frame. The per-frame readback footprint is only known once the
+	// first frame renders; TryApplyMemoryAwareConcurrencyLimit then raises this to the memory-aware
+	// ceiling. Starting low avoids a burst of full-res readbacks before that ceiling is computed.
+	MaxProcessingFrames = 1;
+	bConcurrencyLimitApplied = false;
 
 	// Create media source.
 	if (InParentJob->Settings.InputSource == ETmvMediaTranscodeInputSource::File)
@@ -349,6 +357,19 @@ void UTmvMediaPlayerFrameProducer::Tick(UTmvMediaTranscodeJob* InParentJob, cons
 		}
 	case EState::MediaCompleted:
 
+		// Poll the refusal here as well as in HandlePlaying. A refusal latched after the producer left
+		// Playing would otherwise be reported nowhere: this branch completes once SubmittedCount reaches
+		// zero, and a refused frame never incremented it. The short-output guard below would not catch
+		// it either, because the refused frame still advanced LastRenderedSampleTime before being
+		// dropped, so the frame counts look complete.
+		//
+		// Not reachable today - the footprint the refusal is gated on only changes on the first frame,
+		// long before this state. Kept unconditional so the guarantee does not rest on that invariant.
+		if (TryFailOnInsufficientMemory(InParentJob))
+		{
+			return;
+		}
+
 		if ((WatchdogTimeRemaining -= DeltaTime) < 0.0f)
 		{
 			UE_LOGF(LogTmvMedia, Error, "Transcode Frame Producer: Timed out waiting for media to finish encoding.");
@@ -425,6 +446,69 @@ void UTmvMediaPlayerFrameProducer::Tick(UTmvMediaTranscodeJob* InParentJob, cons
 	}
 }
 
+bool UTmvMediaPlayerFrameProducer::TryFailOnInsufficientMemory(UTmvMediaTranscodeJob* InParentJob)
+{
+	// Report the budget the render thread refused on, not a fresh measurement: memory moves between the
+	// two threads, and quoting different numbers in the two messages for one refusal reads like an
+	// inconsistency in the log.
+	UE::TmvMedia::FFrameMemoryBudget Budget;
+	if (!ProducerResource.IsValid() || !ProducerResource->TryGetRefusedFrameBudget(Budget))
+	{
+		return false;
+	}
+
+	const FText Message = FText::Format(
+		LOCTEXT("InsufficientMemoryForFrame",
+			"Not enough memory to transcode a single frame: one frame needs ~{0} MB, but only ~{1} MB of "
+			"the ~{2} MB available can be budgeted for transcoding. Lower the source resolution, close "
+			"other GPU applications, or transcode on a machine with more memory."),
+		FText::AsNumber(Budget.BytesPerFrame >> 20),
+		FText::AsNumber(Budget.BudgetedBytes >> 20),
+		FText::AsNumber(Budget.Available >> 20));
+	UTmvMediaTranscodeJob::SafeReportError(InParentJob, Message);
+
+	// The user-facing message stays in round numbers; the pool breakdown that says which one ran out
+	// only matters when investigating, so it rides on the log line.
+	UE_LOGF(LogTmvMedia, Error, "Transcode Frame Producer: %ls (%ls, fraction %.2f)",
+		*Message.ToString(), *UE::TmvMedia::DescribeBudgetPools(Budget), Budget.Fraction);
+	CurrentState = EState::Failed;
+	return true;
+}
+
+void UTmvMediaPlayerFrameProducer::TryApplyMemoryAwareConcurrencyLimit()
+{
+	if (bConcurrencyLimitApplied || !ProducerResource.IsValid())
+	{
+		return;
+	}
+
+	if (!UE::TmvMedia::IsMemoryAwareConcurrencyEnabled())
+	{
+		MaxProcessingFrames = RequestedMaxProcessingFrames;	// Legacy fixed cap.
+		bConcurrencyLimitApplied = true;
+		return;
+	}
+
+	const uint64 StagingBytesPerFrame = ProducerResource->GetEstimatedFrameStagingBytes();
+	if (StagingBytesPerFrame == 0)
+	{
+		return;	// Footprint not known until the first frame renders; stay at 1 for now.
+	}
+
+	// Settled once, at the first frame, while the job is still close to idle - deliberately not
+	// re-measured on a timer. Free memory stops being an independent signal the moment frames are in
+	// flight, because the frames this ceiling authorised are subtracted from it: a later reading sees
+	// the job's own footprint and reads it back as pressure. A periodic review was tried and reverted;
+	// it settled at fraction/(1+fraction) of memory rather than the configured fraction - 38% instead
+	// of 60% - and shrank the ceiling on every pass. Anything that re-measures later must add the
+	// in-flight cost back before comparing.
+	const UE::TmvMedia::FFrameMemoryBudget Budget = UE::TmvMedia::ComputeReadbackFrameBudget(StagingBytesPerFrame);
+
+	MaxProcessingFrames = UE::TmvMedia::ClampConcurrencyToBudget(
+		Budget, RequestedMaxProcessingFrames, TEXT("Transcode Frame Producer"));
+	bConcurrencyLimitApplied = true;
+}
+
 void UTmvMediaPlayerFrameProducer::HandlePlaying(UTmvMediaTranscodeJob* InParentJob, float InDeltaTime)
 {
 	using namespace UE::TmvMedia;
@@ -435,6 +519,15 @@ void UTmvMediaPlayerFrameProducer::HandlePlaying(UTmvMediaTranscodeJob* InParent
 		CurrentState = EState::Failed;
 		return; // error, not started.
 	}
+
+	if (TryFailOnInsufficientMemory(InParentJob))
+	{
+		return;
+	}
+
+	// Now that frames are rendering, the per-frame readback footprint is (or soon will be) known;
+	// raise the in-flight ceiling from its conservative start to what memory can hold.
+	TryApplyMemoryAwareConcurrencyLimit();
 
 	// Get which frame the player is on.
 	const FTimespan RenderedSampleTime = ProducerResource->GetLastRenderedSampleTime();

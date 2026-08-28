@@ -14,6 +14,7 @@
 #include "HAL/IConsoleManager.h"
 #include "IBlackmagicMediaModule.h"
 #include "IMediaIOCoreModule.h"
+#include "MediaIOCoreDisplayedFieldRegistry.h"
 #include "MediaIOCoreSubsystem.h"
 #include "MediaIOCoreFileWriter.h"
 #include "Misc/ScopeLock.h"
@@ -500,6 +501,22 @@ void UBlackmagicMediaCapture::OnFrameCapturedInternal_AnyThread(const FCaptureBa
 		Frame.FrameIdentifier = InBaseData.SourceFrameNumber;
 		Frame.bEvenFrame = GFrameCounterRenderThread % 2 == 0;
 
+		// Displayed-field sync: when enabled, start the interlaced pair on the field actually displayed for the
+		// synced input at this render frame instead of the parity guess, reusing the existing bEvenFrame contract.
+		{
+			using namespace UE::MediaIOCore;
+			const FName SyncName = InterlaceFieldSync::GetSyncName();
+			EDisplayedFieldIdentity DisplayedField = EDisplayedFieldIdentity::Unknown;
+			// SourceFrameNumberRenderThread holds the global GFrameCounter value (see MediaCapture.cpp), the same
+			// domain the registry records under at display time, so this exact-frame lookup aligns.
+			if (!SyncName.IsNone()
+				&& FDisplayedFieldRegistry::Get().Lookup(SyncName, InBaseData.SourceFrameNumberRenderThread, DisplayedField)
+				&& DisplayedField != EDisplayedFieldIdentity::Unknown)
+			{
+				Frame.bEvenFrame = DisplayedField == EDisplayedFieldIdentity::FirstField;
+			}
+		}
+
 		bool bSent = false;
 		{
 			TRACE_CPUPROFILER_EVENT_SCOPE(UBlackmagicMediaCapture::SendVideoFrameData);
@@ -846,6 +863,22 @@ void UBlackmagicMediaCapture::OnRHIResourceCaptured_AnyThread(const FCaptureBase
 		Frame.Timecode = Timecode;
 		Frame.FrameIdentifier = InBaseData.SourceFrameNumber;
 		Frame.bEvenFrame = GFrameCounterRenderThread % 2 == 0;
+
+		// Displayed-field sync: when enabled, start the interlaced pair on the field actually displayed for the
+		// synced input at this render frame instead of the parity guess, reusing the existing bEvenFrame contract.
+		{
+			using namespace UE::MediaIOCore;
+			const FName SyncName = InterlaceFieldSync::GetSyncName();
+			EDisplayedFieldIdentity DisplayedField = EDisplayedFieldIdentity::Unknown;
+			// SourceFrameNumberRenderThread holds the global GFrameCounter value (see MediaCapture.cpp), the same
+			// domain the registry records under at display time, so this exact-frame lookup aligns.
+			if (!SyncName.IsNone()
+				&& FDisplayedFieldRegistry::Get().Lookup(SyncName, InBaseData.SourceFrameNumberRenderThread, DisplayedField)
+				&& DisplayedField != EDisplayedFieldIdentity::Unknown)
+			{
+				Frame.bEvenFrame = DisplayedField == EDisplayedFieldIdentity::FirstField;
+			}
+		}
 
 		bool bSent = false;
 		{

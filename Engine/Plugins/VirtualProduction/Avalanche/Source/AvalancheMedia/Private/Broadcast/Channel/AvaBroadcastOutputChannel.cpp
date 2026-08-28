@@ -983,6 +983,12 @@ void FAvaBroadcastOutputChannel::PostLoadMediaOutputs(bool bInIsProfileActive, F
 		}
 	}
 
+	// Ensure all media outputs are transactional. JsonObjectConverter allocates UObject with no flags.
+	for (UMediaOutput* MediaOutput : MediaOutputs)
+	{
+		MediaOutput->SetFlags(RF_Transactional);
+	}
+
 	// Complete missing fields (legacy support)
 	for (FAvaBroadcastMediaOutputInfo& MediaOutputInfo : MediaOutputInfos)
 	{

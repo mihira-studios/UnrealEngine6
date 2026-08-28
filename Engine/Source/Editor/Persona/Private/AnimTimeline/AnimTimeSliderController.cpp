@@ -89,6 +89,7 @@ FAnimTimeSliderController::FAnimTimeSliderController( const FTimeSliderArgs& InA
 	, TimeSliderArgs( InArgs )
 	, DistanceDragged( 0.0f )
 	, MouseDragType( DRAG_NONE )
+	, bMouseDownInTimeSlider( false )
 	, bPanning( false )
 	, DraggedTimeIndex(INDEX_NONE)
 	, SecondaryNumericTypeInterface(InSecondaryNumericTypeInterface)
@@ -537,11 +538,31 @@ int32 FAnimTimeSliderController::DrawEditableTimes(const FGeometry& AllottedGeom
 	return LayerId + 1;
 }
 
-FReply FAnimTimeSliderController::OnMouseButtonDown( SWidget& WidgetOwner, const FGeometry& MyGeometry, const FPointerEvent& MouseEvent )
+void FAnimTimeSliderController::ResetMouseDown(const FGeometry& InGeometry, const FPointerEvent& InPointerEvent)
 {
 	DistanceDragged = 0;
-	MouseDownPosition[0] = MouseDownPosition[1] = MouseEvent.GetScreenSpacePosition();
-	MouseDownGeometry = MyGeometry;
+	MouseDownPosition[0] = MouseDownPosition[1] = InPointerEvent.GetScreenSpacePosition();
+	MouseDownGeometry = InGeometry;
+}
+
+FReply FAnimTimeSliderController::OnMouseButtonDown( SWidget& WidgetOwner, const FGeometry& MyGeometry, const FPointerEvent& MouseEvent )
+{
+	ResetMouseDown(MyGeometry, MouseEvent);
+
+	// This entry point is used by the track area, where a press that never turns into a drag is a
+	// selection change rather than a request to move the play head.
+	bMouseDownInTimeSlider = false;
+
+	return FReply::Unhandled();
+}
+
+FReply FAnimTimeSliderController::OnTimeSliderMouseButtonDown( SWidget& WidgetOwner, const FGeometry& MyGeometry, const FPointerEvent& MouseEvent )
+{
+	ResetMouseDown(MyGeometry, MouseEvent);
+
+	// Pressing anywhere in the time slider moves the play head to that time, dragging is not required.
+	bMouseDownInTimeSlider = true;
+
 	return FReply::Unhandled();
 }
 
@@ -549,6 +570,11 @@ FReply FAnimTimeSliderController::OnMouseButtonUp( SWidget& WidgetOwner, const F
 {
 	bool bHandleLeftMouseButton  = MouseEvent.GetEffectingButton() == EKeys::LeftMouseButton  && WidgetOwner.HasMouseCapture();
 	bool bHandleRightMouseButton = MouseEvent.GetEffectingButton() == EKeys::RightMouseButton && WidgetOwner.HasMouseCapture() && TimeSliderArgs.AllowZoom ;
+
+	// Consume the flag on every path out of here, so that it can never leak into a later release whose
+	// press this controller was never told about
+	const bool bWasMouseDownInTimeSlider = bMouseDownInTimeSlider;
+	bMouseDownInTimeSlider = false;
 
 	FScrubRangeToScreen RangeToScreen = FScrubRangeToScreen(TimeSliderArgs.ViewRange.Get(), MyGeometry.Size);
 	FFrameTime          MouseTime     = ComputeFrameTimeFromMouse(MyGeometry, MouseEvent.GetScreenSpacePosition(), RangeToScreen);
@@ -651,8 +677,14 @@ FReply FAnimTimeSliderController::OnMouseButtonUp( SWidget& WidgetOwner, const F
 			}
 		case DRAG_NONE:
 			{
-				// DRAG_NONE is an expected case because Controller's OnMouseButtonUp 
-				// is called from SSequenceTimeSliders's OnMouseButtonUp
+				// The press never travelled far enough to start a drag, so treat it as a click and set the
+				// time. Only the time slider does this - see the note in OnMouseButtonDown.
+				if (bWasMouseDownInTimeSlider)
+				{
+					TimeSliderArgs.OnEndScrubberMovement.ExecuteIfBound();
+					CommitScrubPosition(MouseTime, /*bIsScrubbing=*/false);
+				}
+
 				break;
 			}
 		default:
@@ -718,8 +750,6 @@ FReply FAnimTimeSliderController::OnMouseMove( SWidget& WidgetOwner, const FGeom
 		
 		if ( DistanceDragged != 0.f )
 		{
-			DistanceDragged = 0.f;
-		
 			return FReply::Handled().CaptureMouse(WidgetOwner.AsShared());
 		}
 	}
@@ -839,13 +869,12 @@ FReply FAnimTimeSliderController::OnMouseMove( SWidget& WidgetOwner, const FGeom
 		// only capture mouse if MouseDragType is valid
 		if ( MouseDragType != DRAG_NONE && DistanceDragged != 0.f )
 		{
-			DistanceDragged = 0.f;
-		
 			return FReply::Handled().CaptureMouse(WidgetOwner.AsShared());
 		}
 	}
-	
-	DistanceDragged = 0.f;
+
+	// DistanceDragged has to accumulate across moves to reach the drag trigger distance, so it is only
+	// reset on mouse down and mouse up
 
 	return FReply::Handled();
 }

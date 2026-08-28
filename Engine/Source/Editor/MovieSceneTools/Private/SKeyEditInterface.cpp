@@ -82,7 +82,7 @@ void SKeyEditInterface::Initialize()
 	// register details customizations for this instance
 	StructureDetailsView->GetDetailsView()->RegisterInstancedCustomPropertyTypeLayout("MovieSceneObjectBindingID", FOnGetPropertyTypeCustomizationInstance::CreateSP(this, &SKeyEditInterface::CreateBindingIDCustomization));
 	StructureDetailsView->GetDetailsView()->RegisterInstancedCustomPropertyTypeLayout("MovieSceneEvent", FOnGetPropertyTypeCustomizationInstance::CreateSP(this, &SKeyEditInterface::CreateEventCustomization));
-	StructureDetailsView->GetDetailsView()->RegisterInstancedCustomPropertyTypeLayout("FrameNumber", FOnGetPropertyTypeCustomizationInstance::CreateSP(this, &SKeyEditInterface::CreateFrameNumberCustomization));
+	StructureDetailsView->GetDetailsView()->RegisterInstancedCustomPropertyTypeLayout("FrameNumber", FOnGetPropertyTypeCustomizationInstance::CreateSP(Sequencer.ToSharedRef(), &ISequencer::MakeFrameNumberDetailsCustomization));
 
 	FMovieSceneToolsModule::Get().CustomizeKeyStructInstancedPropertyTypes(StructureDetailsView.ToSharedRef(), WeakSection);
 
@@ -109,11 +109,6 @@ TSharedRef<IPropertyTypeCustomization> SKeyEditInterface::CreateBindingIDCustomi
 		return MakeShared<FMovieSceneObjectBindingIDCustomization>(SequenceID, WeakSequencer);
 	}
 	return MakeShared<FMovieSceneObjectBindingIDCustomization>(FMovieSceneSequenceID(), WeakSequencer);
-}
-
-TSharedRef<IPropertyTypeCustomization> SKeyEditInterface::CreateFrameNumberCustomization()
-{
-	return WeakSequencer.Pin()->MakeFrameNumberDetailsCustomization();
 }
 
 TSharedRef<IPropertyTypeCustomization> SKeyEditInterface::CreateEventCustomization()

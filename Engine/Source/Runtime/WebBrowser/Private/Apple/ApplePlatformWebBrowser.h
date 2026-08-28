@@ -91,6 +91,7 @@ enableFloatingCloseButton : (bool)bEnableFloatingCloseButton;
 -(void)setAllowingScreenshots:(bool)AllowScreenshots;
 -(void)set3D:(bool)InIs3DBrowser;
 -(void)setDefaultVisibility;
+-(bool)isVisible;
 -(void)setVisibility:(bool)InIsVisible;
 -(void)disableCallbacksOnShutdown;
 -(void)stopLoading;

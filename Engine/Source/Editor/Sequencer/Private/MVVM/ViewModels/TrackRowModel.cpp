@@ -67,8 +67,10 @@ void FTrackRowModel::Initialize()
 		if (Sequencer)
 		{
 			TrackEditor = Sequencer->GetTrackEditor(Track);
-			ensure(TrackEditor);
-			SetExpansion(TrackEditor->GetDefaultExpansionState(Track));
+			if (ensure(TrackEditor))
+			{
+				SetExpansion(TrackEditor->GetDefaultExpansionState(Track));
+			}
 		}
 	}
 }
@@ -368,6 +370,13 @@ FSlateColor FTrackRowModel::GetLabelColor() const
 
 TSharedPtr<SWidget> FTrackRowModel::CreateOutlinerViewForColumn(const FCreateOutlinerViewParams& InParams, const FName& InColumnName)
 {
+	// Tracks whose type has no registered track editor have a null TrackEditor; fall back to the
+	// outliner's generic column generators rather than showing no widget at all.
+	if (!TrackEditor)
+	{
+		return FEvaluableOutlinerItemModel::CreateOutlinerViewForColumn(InParams, InColumnName);
+	}
+
 	FBuildColumnWidgetParams Params(SharedThis(this), InParams);
 	return TrackEditor->BuildOutlinerColumnWidget(Params, InColumnName);
 }

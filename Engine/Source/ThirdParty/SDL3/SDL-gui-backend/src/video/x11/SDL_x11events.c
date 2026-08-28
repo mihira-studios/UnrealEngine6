@@ -584,7 +584,18 @@ void X11_ReconcileKeyboardState(SDL_VideoDevice *_this)
         } else if (!x11KeyPressed && sdlKeyPressed) {
             X11_HandleModifierKeys(videodata, scancode, false);
             SDL_SendKeyboardKeyIgnoreModifiers(0, SDL_GLOBAL_KEYBOARD_ID, keycode, scancode, false);
+/* EG BEGIN */
+        } else if (x11KeyPressed && sdlKeyPressed) {
+            // Epic Games: a modifier physically held across the reconcile must keep its
+            // physically-pressed bit. The clear above wiped sdl_physically_pressed_modifiers, and the
+            // final X11_ReconcileModifiers(true) only preserves modifiers still present there, so
+            // without this a held modifier (e.g. Ctrl+Alt held while the pointer crosses into an
+            // interactive tooltip window, which X11 follows with a KeymapNotify) is dropped from
+            // SDL_GetModState() even though the key never went up. X11_HandleModifierKeys returns
+            // early for non-modifier keys, and no key event is sent because SDL already has it down.
+            X11_HandleModifierKeys(videodata, scancode, true);
         }
+/* EG END */
     }
 
     // Update the latched/locked state for modifiers other than Caps, Num, and Scroll lock.
@@ -618,9 +629,22 @@ static void X11_DispatchFocusOut(SDL_VideoDevice *_this, SDL_WindowData *data)
      * remove focus here.  Doing so will incorrectly remove focus from that
      * window, and the focus lost event for this window will have already
      * been dispatched anyway. */
-    if (data->window == SDL_GetKeyboardFocus()) {
+/* EG BEGIN */
+    // Epic Games: also clear focus when the FocusOut is for the toplevel that hosts the currently
+    // focused popup. SDL_WINDOW_POPUP_MENU popups (e.g. UE menus) hold SDL's internal keyboard focus
+    // while real X11 input focus stays on the toplevel parent, so a genuine focus-out on the toplevel
+    // (switching to another application) would otherwise no-op here, so the app never learns it lost
+    // focus and any open menu stays stuck over the newly focused window. FocusIn already re-focuses
+    // the toplevel; this mirrors that on the way out.
+    SDL_Window *keyboard_focus = SDL_GetKeyboardFocus();
+    SDL_Window *focus_toplevel = keyboard_focus;
+    while (focus_toplevel && SDL_WINDOW_IS_POPUP(focus_toplevel)) {
+        focus_toplevel = focus_toplevel->parent;
+    }
+    if (data->window == keyboard_focus || data->window == focus_toplevel) {
         SDL_SetKeyboardFocus(NULL);
     }
+/* EG END */
 #ifdef X_HAVE_UTF8_STRING
     if (data->ic) {
         X11_XUnsetICFocus(data->ic);

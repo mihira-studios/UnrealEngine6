@@ -165,6 +165,11 @@ void UDynamicMeshComponentToolTarget::CommitMeshDescription(const FCommitter& Co
 UDynamicMesh* UDynamicMeshComponentToolTarget::GetDynamicMeshContainer()
 {
 	UDynamicMeshComponent* DynamicMeshComponent = Cast<UDynamicMeshComponent>(Component);
+	if (DynamicMeshComponent == nullptr)
+	{
+		return nullptr;
+	}
+
 	return DynamicMeshComponent->GetDynamicMesh();
 }
 
@@ -182,9 +187,14 @@ UDynamicMeshComponent* UDynamicMeshComponentToolTarget::GetDynamicMeshComponent(
 
 void UDynamicMeshComponentToolTarget::CommitDynamicMeshChange(TUniquePtr<FToolCommandChange> Change, const FText& ChangeMessage)
 {
+	UDynamicMesh* DynamicMesh = GetDynamicMeshContainer();
+	if (DynamicMesh == nullptr)
+	{
+		return;
+	}
+
 	FScopedTransaction Transaction(ChangeMessage);
 	check(GUndo != nullptr);
-	UDynamicMesh* DynamicMesh = GetDynamicMeshContainer();
 	DynamicMesh->Modify();
 	GUndo->StoreUndo(DynamicMesh, MoveTemp(Change));
 
@@ -200,6 +210,11 @@ FDynamicMesh3 UDynamicMeshComponentToolTarget::GetDynamicMesh()
 {
 	UDynamicMesh* DynamicMesh = GetDynamicMeshContainer();
 	FDynamicMesh3 Mesh;
+	if (DynamicMesh == nullptr)
+	{
+		return Mesh;
+	}
+
 	DynamicMesh->ProcessMesh([&](const FDynamicMesh3& ReadMesh) { Mesh = ReadMesh; });
 	return Mesh;
 }

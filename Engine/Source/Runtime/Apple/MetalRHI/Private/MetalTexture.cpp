@@ -1274,6 +1274,21 @@ MTLTexturePtr FMetalSurface::GetDrawableTexture()
 		check(Viewport);
 		Texture = NS::RetainPtr(Viewport->GetDrawableTexture(EMetalViewportAccessRHI, this));
 
+		if (!Texture)
+		{
+			// No drawable texture is available this frame (occluded/zero-sized window, or nextDrawable() provided a
+			// drawable with a nil texture on Apple Silicon).
+			FRHITextureCreateDesc FallbackCreateDesc =
+				FRHITextureCreateDesc::Create2D(TEXT("BackBufferFallback"), GetDesc().Extent.X, GetDesc().Extent.Y, GetDesc().Format)
+				.SetClearValue(GetDesc().ClearValue)
+				.SetFlags(GetDesc().Flags & ~ETextureCreateFlags::Presentable);
+
+			FMetalTextureCreateDesc MetalFallbackDesc(Device, FallbackCreateDesc);
+			Texture = NS::TransferPtr(Device.GetDevice()->newTexture(MetalFallbackDesc.Desc.get()));
+
+			UE_LOG(LogMetal, Warning, TEXT("Failed to acquire a drawable texture for the viewport back buffer; rendering this frame into a transient substitute texture."));
+		}
+
 #if PLATFORM_SUPPORTS_BINDLESS_RENDERING
 		if(IsMetalBindlessEnabled())
 		{

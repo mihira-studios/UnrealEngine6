@@ -100,8 +100,11 @@ void FPVRotateBranches::ApplyRotateBranches(const FPVRotateBranchesParams& InRot
 					? RandomStream.FRandRange(-UE_PI, UE_PI) * InRotateBranchesParams.Randomness
 					: 0.f;
 				const float RotationDeg = (FMath::DegreesToRadians(InRotateBranchesParams.Rotation * PointState.RotationSign) + RandomAngleRad) * BlendedMultiplier;
-				const FVector3f& ParentApical = Attributes.BudDirection[Params.ParentPointIndex].Apical;
-				Result.Rotation = FQuat4f(ParentApical, RotationDeg);
+				const FVector3f ParentApicalNormalized = Attributes.BudDirection[Params.ParentPointIndex].Apical.GetSafeNormal();
+				if (!ParentApicalNormalized.IsNearlyZero())
+				{
+					Result.Rotation = FQuat4f(ParentApicalNormalized, RotationDeg);
+				}
 			}
 
 			if (InRotateBranchesParams.bAlternatingRotations && Params.ChildBranchIndices.Num() > 0)

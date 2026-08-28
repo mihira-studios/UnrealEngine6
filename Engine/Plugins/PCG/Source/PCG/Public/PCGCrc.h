@@ -48,13 +48,9 @@ struct FPCGCrc
 		Value = HashCombineFast(Value, InOtherCrcValue);
 	}
 
-	/** Compares Crc. This and other Crc must be valid. */
+	/** Compares Crc. This and other Crc should be valid (but may not be for old data). */
 	bool operator==(const FPCGCrc& InOtherCrc) const
 	{
-#if WITH_EDITOR
-		ensure(IsValid() && InOtherCrc.IsValid());
-#endif
-
 		return IsValid() && InOtherCrc.IsValid() && Value == InOtherCrc.Value;
 	}
 

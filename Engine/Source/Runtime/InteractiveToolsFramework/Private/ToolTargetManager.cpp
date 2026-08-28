@@ -127,26 +127,42 @@ void UToolTargetManager::EnumerateSelectedAndTargetableComponents(const FToolBui
 		return Component && (!InputFilterFunction || InputFilterFunction(Component));
 	}));
 
+	// Targets are built factory-by-factory (in factory registration order), but some tools
+	// distinguish inputs by selection order. Flag which inputs get claimed, then fire ComponentFunc
+	// over InputObjects in selection order rather than factory-registration order. A set flag also
+	// marks an input as no longer present in Remaining, which lets us map each factory's Used flags
+	// (1:1 with the shrinking Remaining set) back onto InputObjects.
+	TArray<bool> Targetable;
+	Targetable.Init(false, InputObjects.Num());
+
+	TArray<UObject*> Remaining = InputObjects;
 	TArray<bool> Used;
 	for (TObjectPtr<UToolTargetFactory> Factory : Factories)
 	{
-		int32 NumTargets = Factory->CanBuildTargets(InputObjects, TargetRequirements, Used);
-		if (NumTargets > 0)
+		if (Remaining.IsEmpty())
 		{
-			for (int32 Index = 0; Index < Used.Num(); ++Index)
+			break;
+		}
+		if (Factory->CanBuildTargets(Remaining, TargetRequirements, Used) > 0)
+		{
+			int32 RemainingIndex = 0;
+			for (int32 Index = 0; Index < InputObjects.Num(); ++Index)
 			{
-				if (Used[Index] && ensure(InputObjects.IsValidIndex(Index)))
+				if (!Targetable[Index])		// still present in Remaining
 				{
-					ComponentFunc(static_cast<UActorComponent*>(InputObjects[Index]));
+					Targetable[Index] = Used[RemainingIndex++];
 				}
 			}
-			ensureMsgf(ToolTargetManagerLocals::RemoveByFlags(InputObjects, Used) > 0, 
+			ensureMsgf(ToolTargetManagerLocals::RemoveByFlags(Remaining, Used) > 0,
 				TEXT("Factory claimed it could build target(s) without using any objects."));
+		}
+	}
 
-			if (InputObjects.IsEmpty())
-			{
-				break;
-			}
+	for (int32 Index = 0; Index < InputObjects.Num(); ++Index)
+	{
+		if (Targetable[Index])
+		{
+			ComponentFunc(static_cast<UActorComponent*>(InputObjects[Index]));
 		}
 	}
 }
@@ -193,23 +209,38 @@ UToolTarget* UToolTargetManager::BuildFirstSelectedTargetable(const FToolBuilder
 		return Component && (!InputFilterFunction || InputFilterFunction(Component));
 	}));
 
+	// InputObjects is in selection order and is not mutated here, so an input's index is its
+	// selection index. Pick the factory that would claim the earliest-selected input so that
+	// "first targetable" means first in selection order, not first in factory registration order.
+	// Ties (an input claimable by multiple factories) resolve to the earliest-registered factory.
+	UToolTargetFactory* FirstFactory = nullptr;
+	int32 FirstIndex = MAX_int32;
 	TArray<bool> Used;
 	for (TObjectPtr<UToolTargetFactory> Factory : Factories)
 	{
-		int32 NumTargets = Factory->CanBuildTargets(InputObjects, TargetType, Used);
-		if (NumTargets > 0)
+		if (Factory->CanBuildTargets(InputObjects, TargetType, Used) > 0)
 		{
-			return Factory->BuildFirstTarget(InputObjects, TargetType, Used);
+			for (int32 Index = 0; Index < Used.Num(); ++Index)
+			{
+				if (Used[Index])
+				{
+					if (Index < FirstIndex)
+					{
+						FirstIndex = Index;
+						FirstFactory = Factory;
+					}
+					break;
+				}
+			}
 		}
 	}
-	return nullptr;
+
+	return FirstFactory ? FirstFactory->BuildFirstTarget(InputObjects, TargetType, Used) : nullptr;
 }
 
 TArray<TObjectPtr<UToolTarget>> UToolTargetManager::BuildAllSelectedTargetable(const FToolBuilderState& SceneState,
 	const FToolTargetTypeRequirements& TargetType)
 {
-	TArray<TObjectPtr<UToolTarget>> TargetsOut;
-
 	// Gather input objects
 	TArray<UObject*> InputObjects;
 	InputObjects.Append(ToolBuilderUtil::FindAllComponents(SceneState, [this](UActorComponent* Component)
@@ -217,23 +248,72 @@ TArray<TObjectPtr<UToolTarget>> UToolTargetManager::BuildAllSelectedTargetable(c
 		return Component && (!InputFilterFunction || InputFilterFunction(Component));
 	}));
 
+	// Targets are built factory-by-factory (in factory registration order), but some tools
+	// distinguish targets by selection order. Collect each input's target(s) into a per-input slot,
+	// then emit the slots in selection order. A claimed flag also marks an input as no longer
+	// present in Remaining, which lets us map each factory's Used flags (1:1 with the shrinking
+	// Remaining set) back onto InputObjects.
+	TArray<TArray<UToolTarget*>> TargetsPerInput;
+	TargetsPerInput.SetNum(InputObjects.Num());
+	TArray<bool> Claimed;
+	Claimed.Init(false, InputObjects.Num());
+
+	TArray<UObject*> Remaining = InputObjects;
 	TArray<bool> Used;
 	for (TObjectPtr<UToolTargetFactory> Factory : Factories)
 	{
-		int32 NumTargets = Factory->CanBuildTargets(InputObjects, TargetType, Used);
-		if (NumTargets > 0)
+		if (Remaining.IsEmpty())
 		{
-			TargetsOut.Append(Factory->BuildTargets(InputObjects, TargetType, Used));
-			ensureMsgf(ToolTargetManagerLocals::RemoveByFlags(InputObjects, Used) > 0,
-				TEXT("Factory claimed it could build target(s) without using any objects."));
+			break;
+		}
+		if (Factory->CanBuildTargets(Remaining, TargetType, Used) > 0)
+		{
+			TArray<UToolTarget*> Built = Factory->BuildTargets(Remaining, TargetType, Used);
 
-			if (InputObjects.IsEmpty())
+			// Map Used (1:1 with Remaining) onto the InputObjects positions claimed this round.
+			// These are ascending, so ClaimedThisRound[0] is the earliest-selected claimed input.
+			TArray<int32> ClaimedThisRound;
+			int32 RemainingIndex = 0;
+			for (int32 Index = 0; Index < InputObjects.Num(); ++Index)
 			{
-				break;
+				if (!Claimed[Index])		// still present in Remaining
+				{
+					if (Used[RemainingIndex++])
+					{
+						Claimed[Index] = true;
+						ClaimedThisRound.Add(Index);
+					}
+				}
 			}
+
+			if (Built.Num() == ClaimedThisRound.Num())
+			{
+				// Common 1:1 case: place each target at the input it was built from.
+				for (int32 Index = 0; Index < Built.Num(); ++Index)
+				{
+					TargetsPerInput[ClaimedThisRound[Index]].Add(Built[Index]);
+				}
+			}
+			else if (ClaimedThisRound.Num() > 0)
+			{
+				// Combined targets: the factory merged several inputs into fewer targets and does
+				// not expose per-target attribution, so place them at the earliest input claimed.
+				TargetsPerInput[ClaimedThisRound[0]].Append(Built);
+			}
+
+			ensureMsgf(ToolTargetManagerLocals::RemoveByFlags(Remaining, Used) > 0,
+				TEXT("Factory claimed it could build target(s) without using any objects."));
 		}
 	}
 
+	TArray<TObjectPtr<UToolTarget>> TargetsOut;
+	for (const TArray<UToolTarget*>& InputTargets : TargetsPerInput)
+	{
+		for (UToolTarget* Target : InputTargets)
+		{
+			TargetsOut.Add(Target);
+		}
+	}
 	return TargetsOut;
 }
 

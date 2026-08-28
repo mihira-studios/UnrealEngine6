@@ -43,6 +43,14 @@ namespace UnrealBuildTool
 			return DirectoryReference.Combine(DeveloperDir, $"Platforms/{AppleOSName}.platform/Developer/SDKs/{AppleOSName}.sdk");
 		}
 
+		/// <summary>
+		/// Gets the Developer directory for an Xcode platform
+		/// </summary>
+		public static DirectoryReference GetPlatformDeveloperDirectory(string AppleOSName)
+		{
+			return DirectoryReference.Combine(DeveloperDir, $"Platforms/{AppleOSName}.platform/Developer");
+		}
+
 		public static string? GetPlatformSDKVersion(string AppleOSName)
 		{
 			return GetVersionFromSDKDir(AppleOSName);

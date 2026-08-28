@@ -2,6 +2,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Data/Registry/PCGDataTypeIdentifier.h"
 #include "PCGSubgraph.h"
 #include "ProceduralVegetation.h"
 #include "Nodes/PVBaseSettings.h"
@@ -52,12 +53,14 @@ public:
 	//~UPCGSettings interface implementation
 	virtual UPCGNode* CreateNode() const override;
 	virtual FString GetAdditionalTitleInformation() const override;
+	virtual FPCGDataTypeIdentifier GetCurrentPinTypesID(const UPCGPin* InPin) const override;
 
 protected:
 	virtual FPCGElementPtr CreateElement() const override;
 	virtual void SetSubgraphInternal(UPCGGraphInterface* InGraph) override;
 	virtual bool HasExecutionDependencyPin() const override { return false; }
-	
+	virtual TArray<FPCGPinProperties> OutputPinProperties() const override;
+
 #if WITH_EDITOR
 	virtual void PostEditChangeProperty(struct FPropertyChangedEvent& PropertyChangedEvent) override;
 	virtual EPCGChangeType GetChangeTypeForProperty(const FName& InPropertyName) const override;
@@ -71,7 +74,10 @@ public:
 	
 	virtual UPCGGraphInterface* GetSubgraphInterface() const override;
 
-	virtual UPCGGraphInterface* GetOriginalSubgraphInterface() const override { return SubgraphInstance->GraphInstance; }
+	virtual UPCGGraphInterface* GetOriginalSubgraphInterface() const override
+	{
+		return SubgraphInstance ? SubgraphInstance->GraphInstance : nullptr;
+	}
 	virtual bool IsDynamicGraph() const override { return true;}
 
 protected:

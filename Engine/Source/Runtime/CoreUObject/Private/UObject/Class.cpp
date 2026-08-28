@@ -5185,9 +5185,9 @@ bool UClass::Rename( const TCHAR* InName, UObject* NewOuter, ERenameFlags Flags 
 
 PRAGMA_DISABLE_DEPRECATION_WARNINGS
 	// If we have a default object, rename that to the same package as the class, and rename so it still matches the class name (Default__ClassName)
-	if(bSuccess && (ClassDefaultObject != NULL))
+	if(bSuccess && (ClassDefaultObject != nullptr))
 	{
-		ClassDefaultObject->Rename(*GetDefaultObjectName().ToString(), NewOuter, Flags);
+		bSuccess &= ClassDefaultObject->Rename(*GetDefaultObjectName().ToString(), NewOuter, Flags);
 	}
 PRAGMA_ENABLE_DEPRECATION_WARNINGS
 

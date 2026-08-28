@@ -61,6 +61,9 @@ static int32 GHairStrandsDebugVoxel_MaxSegmentPerVoxel = 2048;
 static FAutoConsoleVariableRef CVarHairStrandsDebugVoxel_WorldSize(TEXT("r.HairStrands.DebugData.VoxelSize"), GHairStrandsDebugVoxel_WorldSize, TEXT("Voxel size use for creating debug data."));
 static FAutoConsoleVariableRef CVarHairStrandsDebugVoxel_MaxSegmentPerVoxel(TEXT("r.HairStrands.DebugData.MaxSegmentPerVoxel"), GHairStrandsDebugVoxel_MaxSegmentPerVoxel, TEXT("Max number of segments per Voxel size when creating debug data."));
 
+static int32 GHairRaytracingMaxMemoryInMbPerInstance = 2048;
+static FAutoConsoleVariableRef CVarHairRaytracingMaxMemoryInMbPerInstance(TEXT("r.HairStrands.Raytracing.MaxMemoryPerInstance"), GHairRaytracingMaxMemoryInMbPerInstance, TEXT("Maximum memory in MB used by a hair strands ray tracing geometry instance. Used to avoid building acceleration structures whose scratch buffer would exceed the RHI limits."));
+
 bool ValidateHairBulkData()
 {
 	return GHairStrandsBulkData_Validation > 0;
@@ -2007,6 +2010,54 @@ static void ConvertPointToRaytracingVertexCount(EHairStrandsRayTracingPrimitiveT
 	}
 }
 
+static EHairStrandsRayTracingPrimitiveType GetRaytracingPrimitiveType()
+{
+	EHairStrandsRayTracingPrimitiveType Out = EHairStrandsRayTracingPrimitiveType::Triangle;
+	if (GetSupportHairStrandsLinearSweptSpheres(GMaxRHIShaderPlatform) && IsHairStrandsLinearSweptSpheresEnabled())
+	{
+		Out = EHairStrandsRayTracingPrimitiveType::LinearSweptSphere;
+	}
+	else if (GetSupportHairStrandsProceduralPrimitive(GMaxRHIShaderPlatform))
+	{
+		Out = EHairStrandsRayTracingPrimitiveType::Procedural;
+	}
+	return Out;
+}
+
+// Estimate the BLAS primitive count for strands RT geometry from its point count, to ensure it doesn't exceed the RHI scratch
+// buffer limit (4Gb limits)
+uint32 GetHairRaytracingProceduralSplits();
+bool CanAllocateRaytracingResources(uint32 InPointCount)
+{
+	if (GHairRaytracingMaxMemoryInMbPerInstance <= 0)
+	{
+		return false;
+	}
+
+	// Estimate the number of primitive count
+	uint32 OutVertexCount = 0; 
+	uint32 OutIndexCount = 0;
+	const EHairStrandsRayTracingPrimitiveType PrimitiveType = GetRaytracingPrimitiveType();
+	ConvertPointToRaytracingVertexCount(PrimitiveType, InPointCount, OutVertexCount, OutIndexCount);
+
+	// Estimated
+	// Type			Primitives (P)		Vertex bytes		Index bytes			Input B/prim
+	// Procedural	Points x splits		Points x 8 x 16		0					32
+	// Triangle		Points x 8			Points x 4 x 16		Points x 24 x 4		20 (8 VB + 12 IB)
+	// LSS			Points x 1			(Points+1) x 16		Points x 2  x 4		24 (16 VB + 8 IB)
+	uint32 EstimatedBytePerPrimitive = 0;
+	uint32 EstimatedPrimitiveCount = 0;
+	switch (PrimitiveType)
+	{
+		case EHairStrandsRayTracingPrimitiveType::LinearSweptSphere:		EstimatedBytePerPrimitive = 32u; EstimatedPrimitiveCount = OutIndexCount / 2u; break;
+		case EHairStrandsRayTracingPrimitiveType::Procedural:				EstimatedBytePerPrimitive = 20u; EstimatedPrimitiveCount = InPointCount * GetHairRaytracingProceduralSplits(); break;
+		case EHairStrandsRayTracingPrimitiveType::Triangle: default: 		EstimatedBytePerPrimitive = 24u; EstimatedPrimitiveCount = OutIndexCount / 3u; break;
+	}
+
+	const uint64 EstimatedMemory = uint64(EstimatedBytePerPrimitive) * uint64(EstimatedPrimitiveCount);
+	return EstimatedMemory < uint64(GHairRaytracingMaxMemoryInMbPerInstance) * 1048576u/*MBytes to bytes*/;
+}
+
 // RT geometry for strands is built as a 4 sided cylinder
 //   each vertex of the curve becomes 4 points
 //   each curve segment turns into 2*4=8 triangles (3 indices for each)
@@ -2022,16 +2073,7 @@ FHairStrandsRaytracingResource::FHairStrandsRaytracingResource(const FHairStrand
 	MaxVertexCount = 0;
 	MaxIndexCount = 0;
 	MaxAvailableCurveCount = 0;
-
-	RayTracingPrimitiveType = EHairStrandsRayTracingPrimitiveType::Triangle;
-	if (GetSupportHairStrandsLinearSweptSpheres(GMaxRHIShaderPlatform) && IsHairStrandsLinearSweptSpheresEnabled())
-	{
-		RayTracingPrimitiveType = EHairStrandsRayTracingPrimitiveType::LinearSweptSphere;
-	}
-	else if (GetSupportHairStrandsProceduralPrimitive(GMaxRHIShaderPlatform))
-	{
-		RayTracingPrimitiveType = EHairStrandsRayTracingPrimitiveType::Procedural;
-	}
+	RayTracingPrimitiveType = GetRaytracingPrimitiveType();
 }
 
 FHairStrandsRaytracingResource::FHairStrandsRaytracingResource(const FHairCardsBulkData& InData, const FHairResourceName& ResourceName, const FName& InOwnerName) :

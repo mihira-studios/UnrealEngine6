@@ -159,8 +159,19 @@ TArray<UMovieSceneAnimationMixerTrack*> GatherMixerTracksForSameObject(
 		return {};
 	}
 
-	// Now gather all mixer tracks across the full hierarchy that resolve to
-	// the same bound object
+	return GatherMixerTracksForBoundObject(BoundObject, Sequencer);
+}
+
+TArray<UMovieSceneAnimationMixerTrack*> GatherMixerTracksForBoundObject(
+	UObject* BoundObject, ISequencer& Sequencer)
+{
+	if (!BoundObject)
+	{
+		return {};
+	}
+
+	// Gather all mixer tracks across the full hierarchy that resolve to the
+	// given bound object
 	TArray<UMovieSceneAnimationMixerTrack*> Result;
 
 	UMovieSceneSequence* RootSequence = Sequencer.GetRootMovieSceneSequence();

@@ -95,6 +95,8 @@ void FMegaMeshTessellateBackgroundOpBase::TessellateROI(FDynamicMesh3& Mesh, con
 	}
 
 
+	bool bTessellateSucceeded = false;
+
 	switch (TessellationMethod)
 	{
 	case EMegaMeshRemeshModifierTessellateMethod::UniformRings:
@@ -118,7 +120,7 @@ void FMegaMeshTessellateBackgroundOpBase::TessellateROI(FDynamicMesh3& Mesh, con
 		FSelectiveTessellate Tessellate(&InputMesh, &Mesh);
 		TUniquePtr<FTessellationPattern> Pattern = FSelectiveTessellate::CreateConcentricRingsTessellationPattern(&InputMesh, EdgeTessLevels, TriTessLevels);
 		Tessellate.Pattern = Pattern.Get();
-		Tessellate.Compute();
+		bTessellateSucceeded = Tessellate.Compute();
 	}
 	break;
 	case EMegaMeshRemeshModifierTessellateMethod::AdaptiveRings:
@@ -139,7 +141,7 @@ void FMegaMeshTessellateBackgroundOpBase::TessellateROI(FDynamicMesh3& Mesh, con
 		FSelectiveTessellate Tessellate(&InputMesh, &Mesh);
 		TUniquePtr<FTessellationPattern> Pattern = FSelectiveTessellate::CreateConcentricRingsTessellationPattern(&InputMesh, EdgeTessLevels, TriTessLevels);
 		Tessellate.Pattern = Pattern.Get();
-		Tessellate.Compute();
+		bTessellateSucceeded = Tessellate.Compute();
 	}
 	break;
 	case EMegaMeshRemeshModifierTessellateMethod::AdaptiveRegular:
@@ -150,10 +152,17 @@ void FMegaMeshTessellateBackgroundOpBase::TessellateROI(FDynamicMesh3& Mesh, con
 		FSelectiveTessellate Tessellate(&InputMesh, &Mesh);
 		TUniquePtr<FTessellationPattern> Pattern = FSelectiveTessellate::CreateRedGreenTessellationPattern(&InputMesh, TriTessLevels);
 		Tessellate.Pattern = Pattern.Get();
-		Tessellate.Compute();
+		bTessellateSucceeded = Tessellate.Compute();
 	}
 	break;
 	};
+
+	if (!bTessellateSucceeded)
+	{
+		// Restore the input so writeback gets a valid mesh.
+		Mesh.Copy(InputMesh);
+		return;
+	}
 
 	if (bVertexSmoothing || bEdgeFlips)
 	{

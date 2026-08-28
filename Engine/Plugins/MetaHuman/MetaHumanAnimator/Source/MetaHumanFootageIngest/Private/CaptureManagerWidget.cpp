@@ -1472,22 +1472,21 @@ void SCaptureManagerWidget::HandleTakeNumberCommited(const FText& InNewNumber, E
 
 FText SCaptureManagerWidget::GetTakeNumber() const
 {
-	if (CaptureSourcesWidget == nullptr)
-	{
-		return FText();
-	}
+	int32 TakeNumber = 1; // Default
 
-	const FFootageCaptureSource* CurrentCaptureSource = CaptureSourcesWidget->GetCurrentCaptureSource();
-	if (CurrentCaptureSource == nullptr)
+	if (CaptureSourcesWidget != nullptr)
 	{
-		return FText();
+		const FFootageCaptureSource* CurrentCaptureSource = CaptureSourcesWidget->GetCurrentCaptureSource();
+		if (CurrentCaptureSource != nullptr)
+		{
+			TakeNumber = CurrentCaptureSource->TakeNumber;
+		}
 	}
 
 	FNumberFormattingOptions Options;
 	Options.SetMaximumIntegralDigits(3);
 	Options.SetMaximumFractionalDigits(0);
-
-	return FText::AsNumber(CurrentCaptureSource->TakeNumber, &Options);
+	return FText::AsNumber(TakeNumber, &Options);
 }
 
 bool SCaptureManagerWidget::VerifySlateName(const FText& InNewName, FText& OutErrorText)

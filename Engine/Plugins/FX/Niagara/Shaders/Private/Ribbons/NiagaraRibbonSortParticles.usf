@@ -11,13 +11,8 @@ uint CountOffset;
 int MergeSortSourceBlockSize;
 int MergeSortDestinationBlockSize;
 
-#if RIBBONLINK_IS_FLOAT
-	#define FRibbonLink	float
-	bool CompareRibbonLink(float Lhs, float Rhs) { return Lhs > Rhs; }
-#else
-	#define FRibbonLink	int
-	bool CompareRibbonLink(int Lhs, int Rhs) { return Lhs < Rhs; }
-#endif
+#define FRibbonLink	float
+bool CompareRibbonLink(float Lhs, float Rhs) { return RibbonLinkOrderIsFloat != 0 ? (Lhs > Rhs) : (Lhs < Rhs); }
 
 groupshared uint			SortParticleIDs[THREADGROUP_SIZE + 1];
 groupshared FRibbonLink		SortLinkIDs[THREADGROUP_SIZE + 1];

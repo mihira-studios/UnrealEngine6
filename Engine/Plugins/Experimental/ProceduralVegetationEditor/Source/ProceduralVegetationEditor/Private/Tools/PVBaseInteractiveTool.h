@@ -10,6 +10,9 @@
 
 #include "PVBaseInteractiveTool.generated.h"
 
+struct FPCGTaggedData;
+class IPCGBaseSubsystem;
+class UPVData;
 class UPVBaseSettings;
 class UEditorInteractiveToolsContext;
 
@@ -27,7 +30,7 @@ public:
 	TObjectPtr<UWorld> GetTargetWorld();
 
 	bool HasCollection() const;
-	const FManagedArrayCollection& GetCollection();
+	const TSharedPtr<FManagedArrayCollection>& GetCollection() const;
 
 	template <typename T = UPVBaseSettings>
 	TObjectPtr<T> GetNodeSettings() { return CastChecked<T>(NodeSettings); }
@@ -35,8 +38,13 @@ public:
 	template <typename T = UPVBaseSettings>
 	TObjectPtr<const T> GetNodeSettings() const { return CastChecked<const T>(NodeSettings); }
 
+protected:
+	virtual void OnNodeExecuted() {}
+
 private:
-	void CacheInspectedCollection();
+	void OnGraphExecuted(IPCGBaseSubsystem* InSubsystem, IPCGGraphExecutionSource* InExecutionSource, EPCGGenerationStatus InGenerationStatus);
+
+	bool CacheData(const TArray<FPCGTaggedData>& InTaggedData);
 
 protected:
 	UPROPERTY(Transient)
@@ -52,5 +60,6 @@ protected:
 	TObjectPtr<UEditorInteractiveToolsContext> InteractiveToolsContext;
 
 private:
-	TSharedPtr<FManagedArrayCollection> Collection;
+	UPROPERTY(Transient)
+	TObjectPtr<const UPVData> InputData = nullptr;
 };

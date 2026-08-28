@@ -33,6 +33,16 @@ namespace UnrealBuildTool
 		private readonly string TargetOSName;
 
 		/// <summary>
+		/// SDK name for the device platform (like "iPhoneOS"), used to locate the Xcode platform directory
+		/// </summary>
+		private readonly string DeviceOSPrefix;
+
+		/// <summary>
+		/// Developer directory for the device platform
+		/// </summary>
+		public DirectoryReference PlatformDeveloperDir => ApplePlatformSDK.GetPlatformDeveloperDirectory(DeviceOSPrefix);
+
+		/// <summary>
 		/// The version of the SDK being used to build with
 		/// </summary>
 		public string SDKVersion;
@@ -82,6 +92,7 @@ namespace UnrealBuildTool
 		protected AppleToolChainSettings(string OSPrefix, string? SimulatorOSPrefix, string TargetOSName, string TargetOSVersion, bool bVerbose, ILogger Logger)
 		{
 			this.TargetOSName = TargetOSName;
+			DeviceOSPrefix = OSPrefix;
 #pragma warning disable CA1308 // Normalize strings to uppercase - file path should use the correct case
 			PlatformDirName = OSPrefix.ToLowerInvariant();
 #pragma warning restore CA1308

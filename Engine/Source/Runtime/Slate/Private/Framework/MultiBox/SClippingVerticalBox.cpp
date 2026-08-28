@@ -8,10 +8,10 @@
 #include "Rendering/DrawElements.h"
 #include "Widgets/Images/SImage.h"
 #include "Widgets/Input/SComboButton.h"
+#include "Widgets/Layout/SBorder.h"
 #include "Framework/Application/SlateApplication.h"
-#include "Framework/MultiBox/SToolBarButtonBlock.h"
+#include "Styling/StyleDefaults.h"
 #include "Styling/ToolBarStyle.h"
-#include "Widgets/Images/SLayeredImage.h"
 #include "Widgets/Text/STextBlock.h"
 
 #define LOCTEXT_NAMESPACE "ClippingVerticalBox"
@@ -33,17 +33,16 @@ void SClippingVerticalBox::OnArrangeChildren( const FGeometry& AllottedGeometry,
 	const int32 NumChildren = ArrangedChildren.Num();
 	const int32 OverflowButtonIndex = NumChildren - 1;
 	LastToolBarButtonIndex = OverflowButtonIndex - 1;
-	const bool bHasLabel = ToolBarStyle.bShowLabels;
-	
-	const int32 OverflowButtonSize =  ToolBarStyle.ButtonContentMaxWidth;
-	
+
+	const int32 OverflowButtonSize = ToolBarStyle.ButtonContentMaxWidth;
+
 	for (int32 ChildIdx = LastToolBarButtonIndex; ChildIdx >= 0; --ChildIdx)
 	{
 		const FArrangedWidget& CurrentWidget = ArrangedChildren[ChildIdx];
 		const FVector2D CurrentWidgetLocalPosition = CurrentWidget.Geometry.GetLocalPositionAtCoordinates(FVector2D::ZeroVector);
 
 		/* if we're not on the last toolbar button, the button furthest Y should also take into account
-		 the height of the overflow button so as not to be positioned over it */
+		 the height of the wrap button so as not to be positioned over it */
 		const int32 CurrentWidgetMaxY = LastToolBarButtonIndex != ChildIdx ?
 			CurrentWidgetLocalPosition.Y + CurrentWidget.Geometry.Size.Y + OverflowButtonSize :
 			CurrentWidgetLocalPosition.Y + CurrentWidget.Geometry.Size.Y; 
@@ -55,18 +54,77 @@ void SClippingVerticalBox::OnArrangeChildren( const FGeometry& AllottedGeometry,
 			ClippedWidgets.Insert(CurrentWidget.Widget.ToWeakPtr(), 0);
 			ClippedIndices.Add(ChildIdx);
 
+			// Drop the widget and remove it from the hit-test grid
+			const_cast<SClippingVerticalBox*>(this)->InvalidateChildRemovedFromTree(CurrentWidget.Widget.Get());
 			ArrangedChildren.Remove(ChildIdx);
 		}
 		else if (LastToolBarButtonIndex == ChildIdx)
 		{
-			ArrangedChildren.Remove(OverflowButtonIndex);	
-			return;
+			// The bottom button fits, so nothing is clipped. The wrap button will be removed below
+			break;
 		}
 	}
-	FArrangedWidget& ArrangedButton = ArrangedChildren[ArrangedChildren.Num() - 1];
-	FVector2D Size = ArrangedButton.Geometry.GetLocalSize();
-	Size.Y = OverflowButtonSize;
-	ArrangedButton.Geometry = AllottedGeometry.MakeChild(Size, FSlateLayoutTransform(AllottedGeometry.GetLocalSize() - Size));
+
+	// The wrap button is present only when something was clipped, so reposition it only then
+	if (!ClippedIndices.IsEmpty())
+	{
+		// Something was clipped, so the wrap button is shown as the last arranged child
+		const int32 ArrangedWrapButtonIndex = ArrangedChildren.Num() - 1;
+		check(ArrangedChildren.Num() > 0 && ArrangedChildren[ArrangedWrapButtonIndex].Widget == Children[Children.Num() - 1].GetWidget());
+		FArrangedWidget& ArrangedButton = ArrangedChildren[ArrangedWrapButtonIndex];
+		FVector2D Size = ArrangedButton.Geometry.GetLocalSize();
+		Size.Y = OverflowButtonSize;
+		ArrangedButton.Geometry = AllottedGeometry.MakeChild(Size, FSlateLayoutTransform(AllottedGeometry.GetLocalSize() - Size));
+
+		// ClippedIndices just changed, so re-evaluate the wrap button's bound BorderImage now to avoid a flicker
+		WrapButtonBorder->UpdateAllAttributes();
+	}
+	else
+	{
+		// Nothing is clipped, so drop the wrap button and remove it from the hit-test grid
+		const int32 ArrangedWrapButtonIndex = ArrangedChildren.Num() - 1;
+		check(ArrangedChildren.Num() > 0 && ArrangedChildren[ArrangedWrapButtonIndex].Widget == Children[Children.Num() - 1].GetWidget());
+		const_cast<SClippingVerticalBox*>(this)->InvalidateChildRemovedFromTree(ArrangedChildren[ArrangedWrapButtonIndex].Widget.Get());
+		ArrangedChildren.Remove(ArrangedWrapButtonIndex);
+	}
+
+	RebuildFastPathChildren(ArrangedChildren);
+}
+
+FChildren* SClippingVerticalBox::GetAllChildren()
+{
+	return &FastPathChildren;
+}
+
+void SClippingVerticalBox::RebuildFastPathChildren(const FArrangedChildren& ArrangedChildren) const
+{
+	// GetAllChildren hands out FastPathChildren, so it has to mirror the children left in ArrangedChildren
+	// after clipping. Raising ChildOrder on a change is what makes the fast path rebuild from the new view.
+	bool bChanged = ArrangedChildren.Num() != FastPathChildren.Num();
+	if (!bChanged)
+	{
+		for (int32 Index = 0; Index < ArrangedChildren.Num(); ++Index)
+		{
+			if (FastPathChildren[Index] != ArrangedChildren[Index].Widget)
+			{
+				bChanged = true;
+				break;
+			}
+		}
+	}
+
+	if (!bChanged)
+	{
+		return;
+	}
+
+	FastPathChildren.Empty(ArrangedChildren.Num());
+	for (int32 Index = 0; Index < ArrangedChildren.Num(); ++Index)
+	{
+		FastPathChildren.Add(ArrangedChildren[Index].Widget);
+	}
+
+	const_cast<SClippingVerticalBox*>(this)->Invalidate(EInvalidateWidgetReason::ChildOrder);
 }
 
 int32 SClippingVerticalBox::OnPaint( const FPaintArgs& Args, const FGeometry& AllottedGeometry, const FSlateRect& MyCullingRect, FSlateWindowElementList& OutDrawElements, int32 LayerId, const FWidgetStyle& InWidgetStyle, bool bParentEnabled ) const
@@ -97,29 +155,16 @@ void SClippingVerticalBox::Construct( const FArguments& InArgs )
 
 void SClippingVerticalBox::AddWrapButton()
 {
-	InitializeWrapButton( WrapButton, false );
-	InitializeWrapButton( SelectedWrapButton, true );
+	InitializeWrapButton();
 
 	AddSlot()
 	.Padding( 0.f )
 	[
-		SNew( SVerticalBox )
-		+ SVerticalBox::Slot()
-		.Padding(0.f)
-		[
-			WrapButton.ToSharedRef()
-		]
-		+ SVerticalBox::Slot()
-		.Padding(0.f)
-		[
-			SelectedWrapButton.ToSharedRef()
-		]
-
+		WrapButton.ToSharedRef()
 	];
- 
 }
 
-void SClippingVerticalBox::InitializeWrapButton( TSharedPtr<SComboButton>& Button, bool bCreateSelectedAppearance  )
+void SClippingVerticalBox::InitializeWrapButton()
 {
 	const FToolBarStyle& ToolBarStyle = StyleSet->GetWidgetStyle<FToolBarStyle>(StyleName);
 	const TSharedRef<SImage> IconWidget =
@@ -131,30 +176,20 @@ void SClippingVerticalBox::InitializeWrapButton( TSharedPtr<SComboButton>& Butto
 	Style = ToolBarStyle.ButtonStyle;
 	Style.SetNormalPadding(0 );
 	Style.SetPressedPadding( 0 );
-	
-	SelectedStyle = ToolBarStyle.ButtonStyle;
-	SelectedStyle.SetNormalPadding(0 );
-	SelectedStyle.SetPressedPadding( 0 );
-	SelectedStyle.SetNormal( FSlateRoundedBoxBrush( FStyleColors::Primary, 4.f,
-		FLinearColor(0, 0, 0, .8f), 0.5) );
+
+	// Highlight drawn behind the wrap button content while the selected item is in the overflow menu.
+	SelectedBackgroundBrush = FSlateRoundedBoxBrush( FStyleColors::Primary, 4.f,
+		FLinearColor(0, 0, 0, .8f), 0.5);
 
 	// Construct the wrap button used in toolbars and menu bars
 	// Always allow this to be focusable to prevent the menu from collapsing during interaction
 	// clang-format off
-	Button =
+	WrapButton =
 		SNew( SComboButton )
 		.HasDownArrow( false )
-		.Visibility_Lambda( [this, bCreateSelectedAppearance] ()
-		{
-			const bool bShowingSelected = ClippedIndices.Contains(SelectedIndex.Get());
-			if ( bCreateSelectedAppearance )
-			{
-				return bShowingSelected ? EVisibility::Visible : EVisibility::Collapsed;				
-			}
-			return !bShowingSelected ? EVisibility::Visible : EVisibility::Collapsed;
-		})
-		.ButtonStyle( bCreateSelectedAppearance ? &SelectedStyle : &Style )
-		.ContentPadding( FMargin(2.f, 8.f) )	
+		.ButtonStyle( &Style )
+		.ContentPadding( FMargin(0.f) )
+		.VAlign( VAlign_Fill )
 		.ToolTipText( NSLOCTEXT("Slate", "ExpandToolbar", "Click to expand toolbar") )
 		.OnGetMenuContent_Lambda( [ this ] ()
 		{
@@ -166,7 +201,16 @@ void SClippingVerticalBox::InitializeWrapButton( TSharedPtr<SComboButton>& Butto
 		.IsFocusable(true)
 		.ButtonContent()
 		[
-		SNew(SVerticalBox)
+			SAssignNew(WrapButtonBorder, SBorder)
+			.HAlign(HAlign_Fill)
+			.VAlign(VAlign_Center)
+			.Padding( FMargin(2.f, 8.f) )
+			.BorderImage_Lambda( [this] () -> const FSlateBrush*
+			{
+				return ClippedIndices.Contains(SelectedIndex.Get()) ? &SelectedBackgroundBrush : FStyleDefaults::GetNoBrush();
+			})
+			[
+				SNew(SVerticalBox)
 				+ SVerticalBox::Slot()
 				.Padding(  ToolBarStyle.bShowLabels ? ToolBarStyle.IconPaddingWithVisibleLabel : ToolBarStyle.IconPadding )
 				.AutoHeight()
@@ -183,7 +227,7 @@ void SClippingVerticalBox::InitializeWrapButton( TSharedPtr<SComboButton>& Butto
 					.Text( LOCTEXT("ClippingVerticalBox.Icon.More", "More") )
 					.TextStyle(&FCoreStyle::Get().GetWidgetStyle<FTextBlockStyle>("SmallText"))
 				]
-			
+			]
 		];
 	// clang-format on
 }

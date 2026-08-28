@@ -17,6 +17,7 @@
 #include "MediaIOCoreBinarySampleBase.h"
 #include "MediaIOCoreCaptionSampleBase.h"
 #include "MediaIOCoreDeinterlacer.h"
+#include "MediaIOCoreDisplayedFieldRegistry.h"
 #include "MediaIOCoreModule.h"
 #include "MediaIOCoreSamples.h"
 #include "MediaIOCoreSubtitleSampleBase.h"
@@ -225,6 +226,13 @@ bool FMediaIOCorePlayerBase::Open(const FString& Url, const IMediaOptions* Optio
 	OpenUrl = Url;
 	MediaSourceObject = const_cast<UObject*>(Options->ToUObject());
 	const bool bReadMediaOptions = ReadMediaOptions(Options);
+
+	// Surface this input's source URL when displayed-field sync is on, so an integrator can read off the exact
+	// value to set MediaIO.InterlaceFieldSync.InputUrlFilter to when more than one interlaced input is open.
+	if (UE::MediaIOCore::InterlaceFieldSync::IsEnabled())
+	{
+		UE_LOGF(LogMediaIOCore, Display, "InterlaceFieldSync: opened input '%ls' (use this URL for MediaIO.InterlaceFieldSync.InputUrlFilter to select it).", *OpenUrl);
+	}
 
 	// When AutoDetect is true, we can't create textures now as we don't know the video format.
 	// In this case we need to wait until auto-detection is finished, and video format is known.
@@ -949,7 +957,20 @@ TArray<TSharedRef<FMediaIOCoreTextureSampleBase>> FMediaIOCorePlayerBase::Deinte
 {
 	if (Deinterlacer)
 	{
-		return Deinterlacer->Deinterlace(InVideoFrame);
+		TArray<TSharedRef<FMediaIOCoreTextureSampleBase>> DeinterlacedSamples = Deinterlacer->Deinterlace(InVideoFrame);
+
+		// Tag the bob field pair (first sample = temporally-earlier field) so an interlaced output can follow the
+		// displayed field; only the two-sample bob result has a first/second distinction.
+		using namespace UE::MediaIOCore;
+		const FName SyncName = InterlaceFieldSync::GetInputSyncName(OpenUrl);
+		if (!SyncName.IsNone() && DeinterlacedSamples.Num() == 2)
+		{
+			FDisplayedFieldRegistry& Registry = FDisplayedFieldRegistry::Get();
+			Registry.TagSample(&DeinterlacedSamples[0].Get(), SyncName, EDisplayedFieldIdentity::FirstField);
+			Registry.TagSample(&DeinterlacedSamples[1].Get(), SyncName, EDisplayedFieldIdentity::SecondField);
+		}
+
+		return DeinterlacedSamples;
 	}
 	return {};
 }
@@ -1203,6 +1224,9 @@ bool FMediaIOCorePlayerBase::JustInTimeSampleRender_RenderThread(FRHICommandList
 
 	// Update proxy sample configuration
 	JITRProxySample->CopyConfiguration(SourceSample);
+
+	// The proxy, not the source, is rendered on the JIT path, so carry any displayed-field tag across to it.
+	UE::MediaIOCore::FDisplayedFieldRegistry::Get().PropagateTag(SourceSample.Get(), JITRProxySample.Get());
 
 	// Now we know which sample to use, transfer its texture
 	TransferTexture_RenderThread(RHICmdList, SourceSample, JITRProxySample);

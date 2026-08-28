@@ -362,6 +362,26 @@ static float GetBestBlendPointTimeAtStart(UAnimSequenceBase* FirstAnimSeq, UAnim
 	return SmallIndex * 1.0f / FrameRate;
 }
 
+/** Returns the skeleton to sample InAnimSequence's root motion against and fills OutRequiredBoneIndexArray with
+ *  every bone in its reference skeleton, or returns null if the animation has no skeleton.
+ */
+static USkeleton* GetSkeletonForRootMotionPose(const UAnimSequenceBase* InAnimSequence, TArray<FBoneIndexType>& OutRequiredBoneIndexArray)
+{
+	USkeleton* Skeleton = InAnimSequence ? InAnimSequence->GetSkeleton() : nullptr;
+	if (!Skeleton)
+	{
+		return nullptr;
+	}
+
+	OutRequiredBoneIndexArray.Reset();
+	OutRequiredBoneIndexArray.AddUninitialized(Skeleton->GetReferenceSkeleton().GetNum());
+	for (int32 BoneIndex = 0; BoneIndex < OutRequiredBoneIndexArray.Num(); ++BoneIndex)
+	{
+		OutRequiredBoneIndexArray[BoneIndex] = BoneIndex;
+	}
+	return Skeleton;
+}
+
 TOptional<FTransform>  UMovieSceneCommonAnimationTrack::GetRootMotion(FFrameTime CurrentTime)
 {
 	TOptional<FTransform> Transform;
@@ -396,19 +416,12 @@ TOptional<FTransform>  UMovieSceneCommonAnimationTrack::GetRootMotion(FFrameTime
 			if (UMovieSceneSkeletalAnimationSection* AnimSection = Cast<UMovieSceneSkeletalAnimationSection>(FieldEntry.Section))
 			{
 				FFrameNumber EvaluationFrame = FieldEntry.ForcedTime == TNumericLimits<int32>::Lowest() ? CurrentTime.FrameNumber : FieldEntry.ForcedTime;
-				if (AnimSection->Params.Animation)
+				TArray<FBoneIndexType> RequiredBoneIndexArray;
+				if (USkeleton* Skeleton = GetSkeletonForRootMotionPose(AnimSection->Params.Animation, RequiredBoneIndexArray))
 				{
-					UAnimSequenceBase* ValidAnimSequence = AnimSection->Params.Animation;
 					FMemMark Mark(FMemStack::Get());
 					FCompactPose OutPose;
-					TArray<FBoneIndexType> RequiredBoneIndexArray;
-					RequiredBoneIndexArray.AddUninitialized(ValidAnimSequence->GetSkeleton()->GetReferenceSkeleton().GetNum());
-					for (int32 BoneIndex = 0; BoneIndex < RequiredBoneIndexArray.Num(); ++BoneIndex)
-					{
-						RequiredBoneIndexArray[BoneIndex] = BoneIndex;
-					}
-
-					FBoneContainer BoneContainer(RequiredBoneIndexArray, UE::Anim::FCurveFilterSettings(UE::Anim::ECurveFilterMode::None), *ValidAnimSequence->GetSkeleton());
+					FBoneContainer BoneContainer(RequiredBoneIndexArray, UE::Anim::FCurveFilterSettings(UE::Anim::ECurveFilterMode::None), *Skeleton);
 					OutPose.ResetToRefPose(BoneContainer);
 					FBlendedCurve OutCurve;
 					OutCurve.InitFrom(BoneContainer);
@@ -498,28 +511,22 @@ void UMovieSceneCommonAnimationTrack::SetUpRootMotions(bool bForce)
 				{
 					bAnySectionsHaveOffset = true;
 				}
-				if (ValidAnimSequence == nullptr)
+				if (ValidAnimSequence == nullptr && AnimSection->Params.Animation && AnimSection->Params.Animation->GetSkeleton())
 				{
 					ValidAnimSequence = AnimSection->Params.Animation;
 				}
 				// Only propagate offsets as long as root motion offsets are matched. Non-matched offsets should operate directly on the transform values.
 				if (PrevAnimSection && bCurrentSectionIsMatched)
 				{
-					if (UAnimSequenceBase* PrevAnimSequence = PrevAnimSection->Params.Animation)
-					{	
+					TArray<FBoneIndexType> RequiredBoneIndexArray;
+					if (USkeleton* PrevSkeleton = GetSkeletonForRootMotionPose(PrevAnimSection->Params.Animation, RequiredBoneIndexArray))
+					{
 						if (bAnySectionsHaveOffset)
-						{ 
+						{
 							RootMotionParams.RootMotionStartOffset = AnimSection->GetRootMotionStartOffset();
 							FMemMark Mark(FMemStack::Get());
 							FCompactPose OutPose;
-							TArray<FBoneIndexType> RequiredBoneIndexArray;
-							RequiredBoneIndexArray.AddUninitialized(PrevAnimSequence->GetSkeleton()->GetReferenceSkeleton().GetNum());
-							for (int32 BoneIndex = 0; BoneIndex < RequiredBoneIndexArray.Num(); ++BoneIndex)
-							{
-								RequiredBoneIndexArray[BoneIndex] = BoneIndex;
-							}
-
-							FBoneContainer BoneContainer(RequiredBoneIndexArray, UE::Anim::FCurveFilterSettings(UE::Anim::ECurveFilterMode::None), *PrevAnimSequence->GetSkeleton());
+							FBoneContainer BoneContainer(RequiredBoneIndexArray, UE::Anim::FCurveFilterSettings(UE::Anim::ECurveFilterMode::None), *PrevSkeleton);
 							OutPose.ResetToRefPose(BoneContainer);
 							FBlendedCurve OutCurve;
 							OutCurve.InitFrom(BoneContainer);
@@ -592,17 +599,11 @@ void UMovieSceneCommonAnimationTrack::SetUpRootMotions(bool bForce)
 		FMemMark Mark(FMemStack::Get());
 		FCompactPose OutPose;
 
-		if (ValidAnimSequence)
+		TArray<FBoneIndexType> RequiredBoneIndexArray;
+		if (USkeleton* Skeleton = GetSkeletonForRootMotionPose(ValidAnimSequence, RequiredBoneIndexArray))
 		{
-			TArray<FBoneIndexType> RequiredBoneIndexArray;
 			const UE::Anim::FCurveFilterSettings CurveFilterSettings;
-			RequiredBoneIndexArray.AddUninitialized(ValidAnimSequence->GetSkeleton()->GetReferenceSkeleton().GetNum());
-			for (int32 BoneIndex = 0; BoneIndex < RequiredBoneIndexArray.Num(); ++BoneIndex)
-			{
-				RequiredBoneIndexArray[BoneIndex] = BoneIndex;
-			}
-
-			FBoneContainer BoneContainer(RequiredBoneIndexArray, CurveFilterSettings, *ValidAnimSequence->GetSkeleton());
+			FBoneContainer BoneContainer(RequiredBoneIndexArray, CurveFilterSettings, *Skeleton);
 			OutPose.ResetToRefPose(BoneContainer);
 			FBlendedCurve OutCurve;
 			OutCurve.InitFrom(BoneContainer);
@@ -680,18 +681,18 @@ static FTransform GetTransformForBoneRelativeToIndex(UAnimSequence* AnimSequence
 	const FCompactPoseBoneIndex& ParentCPIndex, double Seconds)
 {
 	FTransform  WorldTransform = FTransform::Identity;
+	TArray<FBoneIndexType> RequiredBoneIndexArray;
+	USkeleton* Skeleton = GetSkeletonForRootMotionPose(AnimSequence, RequiredBoneIndexArray);
+	if (!Skeleton)
+	{
+		return WorldTransform;
+	}
 	//AnimSequence->GetBoneTransform doesn't seem to be as accurate as GetAnimationPose
 	FMemMark Mark(FMemStack::Get());
 	FCompactPose OutPose;
-	TArray<FBoneIndexType> RequiredBoneIndexArray;
 	const UE::Anim::FCurveFilterSettings CurveFilterSettings;
-	RequiredBoneIndexArray.AddUninitialized(AnimSequence->GetSkeleton()->GetReferenceSkeleton().GetNum());
-	for (int32 BoneIndex = 0; BoneIndex < RequiredBoneIndexArray.Num(); ++BoneIndex)
-	{
-		RequiredBoneIndexArray[BoneIndex] = BoneIndex;
-	}
 
-	FBoneContainer BoneContainer(RequiredBoneIndexArray, CurveFilterSettings, *AnimSequence->GetSkeleton());
+	FBoneContainer BoneContainer(RequiredBoneIndexArray, CurveFilterSettings, *Skeleton);
 	OutPose.ResetToRefPose(BoneContainer);
 	FBlendedCurve OutCurve;
 	OutCurve.InitFrom(BoneContainer);

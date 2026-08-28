@@ -2396,11 +2396,24 @@ bool FUnixPlatformProcess::ExecProcess(const TCHAR* URL, const TCHAR* Params, in
 		}
 
 		bInvoked = true;
-		bool bGotReturnCode = FPlatformProcess::GetProcReturnCode(ProcHandle, &ReturnCode);
-		check(bGotReturnCode)
-		if (OutReturnCode != nullptr)
+		if (FPlatformProcess::GetProcReturnCode(ProcHandle, &ReturnCode))
 		{
-			*OutReturnCode = ReturnCode;
+			if (OutReturnCode != nullptr)
+			{
+				*OutReturnCode = ReturnCode;
+			}
+		}
+		else
+		{
+			// The process launched but was terminated by a signal rather than exiting normally
+			// (e.g. killed by the OOM killer or an external SIGKILL, or crashed).
+			// No exit code is available - treat as a launch failure.
+			bInvoked = false;
+			if (OutReturnCode != nullptr)
+			{
+				*OutReturnCode = -1;
+			}
+			UE_LOGF(LogHAL, Warning, "Process '%ls' terminated abnormally with no return code (killed by a signal).", *ExecutableFileName);
 		}
 
 		FPlatformProcess::CloseProc(ProcHandle);

@@ -389,7 +389,7 @@ UMovieSceneSection* UMovieSceneSkeletalAnimationSection::SplitSection(FQualified
 		FMovieSceneSkeletalAnimRootMotionTrackParams* RootMotionParams = GetRootMotionParams();
 		if (RootMotionParams->bHaveRootMotion)
 		{
-			if (UAnimSequence* AnimSequence = Cast<UAnimSequence>(Params.Animation))
+			if (UAnimSequence* AnimSequence = Cast<UAnimSequence>(Params.Animation); AnimSequence && AnimSequence->GetSkeleton())
 			{
 				const FReferenceSkeleton& RefSkeleton = AnimSequence->GetSkeleton()->GetReferenceSkeleton();
 				RootTransform = Track->GetRootMotion(SplitTime.Time);
@@ -681,7 +681,8 @@ int32 UMovieSceneSkeletalAnimationSection::SetBoneIndexForRootMotionCalculations
 	}
 	else if (const UAnimSequence* AnimSequence = Cast<UAnimSequence>(Params.Animation))
 	{
-		if (TempRootBoneIndex.IsSet() == false || TempRootBoneIndex.GetValue() == INDEX_NONE)
+		// Both searches below walk the skeleton's reference skeleton.
+		if (AnimSequence->GetSkeleton() && (TempRootBoneIndex.IsSet() == false || TempRootBoneIndex.GetValue() == INDEX_NONE))
 		{
 			//but if not first find first
 			int32 RootIndex = INDEX_NONE;

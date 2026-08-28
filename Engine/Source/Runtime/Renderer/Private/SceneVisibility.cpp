@@ -2393,7 +2393,7 @@ void FComputeAndMarkRelevance::Finalize()
 			SecondaryView->bUsesCustomDepth = View.bUsesCustomDepth;
 			SecondaryView->bUsesCustomStencil = View.bUsesCustomStencil;
 			SecondaryView->SubstrateViewData.MaxClosurePerPixel = View.SubstrateViewData.MaxClosurePerPixel;
-			SecondaryView->SubstrateViewData.MaxBytesPerPixel = View.SubstrateViewData.MaxClosurePerPixel;
+			SecondaryView->SubstrateViewData.MaxBytesPerPixel = View.SubstrateViewData.MaxBytesPerPixel;
 			SecondaryView->SubstrateViewData.UsesTileTypeMask = View.SubstrateViewData.UsesTileTypeMask;
 			SecondaryView->SubstrateViewData.bUsesAnisotropy = View.SubstrateViewData.bUsesAnisotropy;
 		}

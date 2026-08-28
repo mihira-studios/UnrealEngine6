@@ -123,6 +123,13 @@ void FRetargetAutoPoseGenerator::AlignBone(
 	
 	// get the normalized chain parameter to match
 	const float Param = Processor->GetParamOfBoneInChain(BoneToAlign, SideToAlign, ChainToAlign);
+	if (Param < 0.f)
+	{
+		// GetParamOfBoneInChain returned INDEX_NONE (chain unresolvable, or bone
+		// not in the picked chain's BoneIndices). Skip this bone; auto-align
+		// continues on the rest (UE-295251).
+		return;
+	}
 
 	// find tangents to align between source/target
 	FVector DirectionToAlign;
@@ -385,6 +392,16 @@ bool FRetargetAutoPoseGenerator::GetChainTangent(
 	FVector& OutDirection) const
 {
 	check(Param >= 0.f);
+
+	// Bail if the chain isn't resolved on this skeleton. Auto-Align iterates
+	// every bone and the mapped ("match" side) chain may reference a chain
+	// that doesn't resolve here (UE-309592). Returning false lets AlignBone
+	// skip this bone and continue, rather than crashing the editor. This
+	// mirrors the primary guard added upstream in GetFirstChainMappingForBone.
+	if (!Processor->GetBoneChains().GetResolvedBoneChainByName(ChainName, SourceOrTarget))
+	{
+		return false;
+	}
 	
 	// cannot use chain tangent at the end of the chain
 	if (Param + ParamStepSize >= 1.0f)

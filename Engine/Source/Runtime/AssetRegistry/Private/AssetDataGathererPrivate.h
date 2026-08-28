@@ -9,6 +9,7 @@
 #include "Containers/StringFwd.h"
 #include "Misc/Optional.h"
 #include "Misc/StringBuilder.h"
+#include "Misc/Timespan.h"
 #include "Templates/RefCounting.h"
 #include "Templates/UniquePtr.h"
 
@@ -207,6 +208,11 @@ public:
 	bool IsDependsDataGatherEnabled() const;
 	/** Add file to be scheduled for reading asynchronously. */
 	void AddFile(const FName PackageName, FGatheredPathData&& AssetData);
+	/**
+	* Waits for all scheduled directories to be completed or until the given timeout is elapsed (default: wait for all directories).
+	* Returns true if all scheduled directories have been completed, false otherwise.
+	*/
+	bool Wait(FTimespan Timeout = FTimespan::MaxValue());
 	/** 
 	* Schedule immediately and waits for all reads for the directories listed in WaitBatchDirectories. The 
 	* list will be updated with all child directories waited on if the passed in directory was listed as recursive.

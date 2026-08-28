@@ -66,7 +66,8 @@ void FMonocularAnimationPipelineModels::SetModelConfiguration(EHyprsenseRealtime
 {
 	ModelConfiguration = InModelConfiguration;
 
-	const FString ContentRoot = (NNEBackend == TEXT("NNERuntimeCoreML")) ? TEXT("/MetaHumanCoreML") : TEXT("/MetaHumanCoreTech");
+	const bool bUseCoreML = NNEBackend == TEXT("NNERuntimeCoreML");
+	const FString ContentRoot = bUseCoreML ? TEXT("/MetaHumanCoreML") : TEXT("/MetaHumanCoreTech");
 	const FString RealtimeMonoRoot = ContentRoot + TEXT("/RealtimeMono");
 
 	FaceHeadPoseTracker = RealtimeMonoRoot + TEXT("/HeadPoseTracker.HeadPoseTracker");
@@ -93,8 +94,10 @@ void FMonocularAnimationPipelineModels::SetModelConfiguration(EHyprsenseRealtime
 	case EHyprsenseRealtimeNodeModelConfiguration::SmallFace:
 		if (bFoundBodyTrackerPlugin)
 		{
-			FaceDetector = MetaHumanBodyPluginContentDir + TEXT("/FaceModels/SmallFaceDetector.SmallFaceDetector");
-			FaceSolver = MetaHumanBodyPluginContentDir + TEXT("/FaceModels/SmallFaceSolver.SmallFaceSolver");
+			// CoreML models are located within a /CoreML subfolder.
+			const FString FaceModelsDir = MetaHumanBodyPluginContentDir + TEXT("/FaceModels") + (bUseCoreML ? TEXT("/CoreML") : TEXT(""));
+			FaceDetector = FaceModelsDir + TEXT("/SmallFaceDetector.SmallFaceDetector");
+			FaceSolver = FaceModelsDir + TEXT("/SmallFaceSolver.SmallFaceSolver");
 		}
 		else
 		{
@@ -199,6 +202,11 @@ namespace ModelVariants
 		{
 			{ OutputRole::Scores, { TEXT("output"), UE::NNE::FTensorShape::Make({1, 46104, 2}) } },
 			{ OutputRole::Boxes,  { TEXT("873"),    UE::NNE::FTensorShape::Make({1, 46104, 4}) } },
+		},
+		// Small faces CoreML variant (46,104 detections)
+		{
+			{ OutputRole::Scores, { TEXT("scores"), UE::NNE::FTensorShape::Make({1, 46104, 2}) } },
+			{ OutputRole::Boxes,  { TEXT("boxes"),  UE::NNE::FTensorShape::Make({1, 46104, 4}) } },
 		},
 	};
 

@@ -269,11 +269,20 @@ FTransform FComponentSpacePoseProvider::CalculateComponentSpaceTransform(const F
 	// @todo: use the skeletal mesh reference pose instead of the one from the skeleton if needed
 	const USkeleton* Skeleton = BoneContainer.GetSkeletonAsset();
 	const FReferenceSkeleton& ReferenceSkeleton = Skeleton->GetReferenceSkeleton();
-	const int32 ParentIndex = ReferenceSkeleton.GetParentIndex(SkeletonBoneIdx.GetInt());
-	check(ParentIndex >= 0);
+	const TArray<FTransform>& RefBonePose = ReferenceSkeleton.GetRefBonePose();
+	if (!RefBonePose.IsValidIndex(SkeletonBoneIdx.GetInt()))
+	{
+		UE_LOGF(LogPoseSearch, Error, "FComponentSpacePoseProvider::CalculateComponentSpaceTransform - SkeletonBoneIdx %d out of bound [0, %d) from Skeleton %ls RefBonePose", SkeletonBoneIdx.GetInt(), RefBonePose.Num(), *Skeleton->GetName());
+		return FTransform::Identity;
+	}
 
-	const TArray<FTransform>& RefBonePose = Skeleton->GetReferenceSkeleton().GetRefBonePose();
-	return RefBonePose[SkeletonBoneIdx.GetInt()] * CalculateComponentSpaceTransform(FSkeletonPoseBoneIndex(ParentIndex));
+	const int32 ParentIndex = ReferenceSkeleton.GetParentIndex(SkeletonBoneIdx.GetInt());
+	if (ParentIndex >= 0)
+	{
+		return RefBonePose[SkeletonBoneIdx.GetInt()] * CalculateComponentSpaceTransform(FSkeletonPoseBoneIndex(ParentIndex));
+	}
+
+	return RefBonePose[SkeletonBoneIdx.GetInt()];
 }
 
 const USkeleton* FComponentSpacePoseProvider::GetSkeletonAsset() const
@@ -319,17 +328,20 @@ FTransform FAIPComponentSpacePoseProvider::CalculateComponentSpaceTransform(cons
 	// @todo: use the skeletal mesh reference pose instead of the one from the skeleton if needed
 	const USkeleton* Skeleton = BoneContainer.GetSkeletonAsset();
 	const FReferenceSkeleton& ReferenceSkeleton = Skeleton->GetReferenceSkeleton();
-	const int32 ParentIndex = ReferenceSkeleton.GetParentIndex(SkeletonBoneIdx.GetInt());
-
-	const FTransform ParentTransform = (ParentIndex >= 0) ? CalculateComponentSpaceTransform(FSkeletonPoseBoneIndex(ParentIndex)) : FTransform::Identity;
 	const TArray<FTransform>& RefBonePose = ReferenceSkeleton.GetRefBonePose();
-	
-	if (RefBonePose.IsValidIndex(SkeletonBoneIdx.GetInt()))
+	if (!RefBonePose.IsValidIndex(SkeletonBoneIdx.GetInt()))
 	{
-		return RefBonePose[SkeletonBoneIdx.GetInt()] * ParentTransform;
+		UE_LOGF(LogPoseSearch, Error, "FAIPComponentSpacePoseProvider::CalculateComponentSpaceTransform - SkeletonBoneIdx %d out of bound [0, %d) from Skeleton %ls RefBonePose", SkeletonBoneIdx.GetInt(), RefBonePose.Num(), *Skeleton->GetName());
+		return FTransform::Identity;
 	}
 
-	return FTransform::Identity;
+	const int32 ParentIndex = ReferenceSkeleton.GetParentIndex(SkeletonBoneIdx.GetInt());
+	if (ParentIndex >= 0)
+	{
+		return RefBonePose[SkeletonBoneIdx.GetInt()] * CalculateComponentSpaceTransform(FSkeletonPoseBoneIndex(ParentIndex));
+	}
+
+	return RefBonePose[SkeletonBoneIdx.GetInt()];
 }
 
 const USkeleton* FAIPComponentSpacePoseProvider::GetSkeletonAsset() const

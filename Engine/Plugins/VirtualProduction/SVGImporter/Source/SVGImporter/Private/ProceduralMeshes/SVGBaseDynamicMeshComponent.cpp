@@ -16,7 +16,7 @@ void USVGBaseDynamicMeshComponent::OnRegister()
 	{
 		if (AActor* Owner = GetOwner())
 		{
-			USVGEngineSubsystem::OnSVGShapesUpdated().Execute(Owner);
+			USVGEngineSubsystem::OnSVGShapesUpdated().ExecuteIfBound(Owner);
 		}
 
 		bMeshHasBeenUpdated = false;

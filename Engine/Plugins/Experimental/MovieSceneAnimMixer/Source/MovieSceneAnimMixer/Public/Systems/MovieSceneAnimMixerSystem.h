@@ -271,6 +271,10 @@ public:
 	MOVIESCENEANIMMIXER_API TSharedPtr<FMovieSceneMixerRootMotionComponentData> FindRootMotion(FObjectKey InObject) const;
 	void AssignRootMotion(FObjectKey InObjectKey, TSharedPtr<FMovieSceneMixerRootMotionComponentData> RootMotion);
 
+	// Re-bases the root motion baseline for an object after it has been manually moved and keyed,
+	// so the next evaluation doesn't re-apply root motion on top of the previous baseline.
+	MOVIESCENEANIMMIXER_API void UpdateRootMotionOffset(UObject* InObject);
+
 	// Look up a mixer by (bound object, target).
 	TSharedPtr<FMovieSceneAnimMixer> FindMixer(const FMovieSceneAnimMixerKey& InKey) const;
 

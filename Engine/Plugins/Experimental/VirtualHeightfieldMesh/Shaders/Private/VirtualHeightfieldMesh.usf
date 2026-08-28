@@ -236,6 +236,13 @@ void CollectQuadsCS(
 		{
 			// No task pulled. Rewind.
 			InterlockedAdd(RWQueueInfo[0].NumActive, 1, NumActive);
+
+			// Task can still be active, prevent threads from exiting early if so.
+			if (NumActive >= 0) 
+			{
+				uint Dummy;
+				InterlockedAdd(NumGroupTasks, 1, Dummy);
+			}
 		}
 		else
 		{

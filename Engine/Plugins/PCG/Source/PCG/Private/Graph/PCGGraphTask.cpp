@@ -34,6 +34,32 @@ bool FPCGGraphTask::CanExecuteOnlyOnMainThread() const
 	return (Element && Element->CanExecuteOnlyOnMainThread(Context)) || (Context && Context->CanExecuteOnlyOnMainThread());
 }
 
+bool FPCGGraphTask::IsGridLinkage() const
+{
+	// Non-cooked builds have the Element available and it answers directly. Cooked/standalone builds resolve the
+	// Element lazily (null until execution prep), so fall back to the cooked settings type.
+	if (Element && Element->IsGridLinkage())
+	{
+		return true;
+	}
+
+	return Cast<UPCGGridLinkageSettings>(CookedSettings) != nullptr;
+}
+
+bool FPCGGraphTask::IsComputeGraphElement() const
+{
+	// Non-cooked builds have the Element available and it answers directly. Cooked/standalone builds resolve the
+	// Element lazily (null until execution prep), so fall back to the cooked settings type.
+#if WITH_EDITOR
+	if (Element && Element->IsComputeGraphElement())
+	{
+		return true;
+	}
+#endif
+
+	return Cast<UPCGComputeGraphSettings>(CookedSettings) != nullptr;
+}
+
 #if WITH_EDITOR
 void FPCGGraphTask::LogVisual(ELogVerbosity::Type InVerbosity, const FText& InMessage) const
 {
@@ -60,13 +86,13 @@ bool FPCGGraphTask::IsApproximatelyEqual(const FPCGGraphTask& Other) const
 	bool bElementsMatch = (Element == Other.Element);
 	if (!bElementsMatch && Element && Other.Element)
 	{
-		if (Element->IsGridLinkage() && Other.Element->IsGridLinkage())
+		if (IsGridLinkage() && Other.IsGridLinkage())
 		{
 			const PCGGraphExecutor::FPCGGridLinkageElement& LinkageElement = static_cast<const PCGGraphExecutor::FPCGGridLinkageElement&>(*Element);
 			const PCGGraphExecutor::FPCGGridLinkageElement& OtherLinkageElement = static_cast<const PCGGraphExecutor::FPCGGridLinkageElement&>(*Other.Element);
 			bElementsMatch = (LinkageElement == OtherLinkageElement);
 		}
-		else if (Element->IsComputeGraphElement() && Other.Element->IsComputeGraphElement())
+		else if (IsComputeGraphElement() && Other.IsComputeGraphElement())
 		{
 			const FPCGComputeGraphElement& ComputeGraphElement = static_cast<const FPCGComputeGraphElement&>(*Element);
 			const FPCGComputeGraphElement& OtherComputeGraphElement = static_cast<const FPCGComputeGraphElement&>(*Other.Element);

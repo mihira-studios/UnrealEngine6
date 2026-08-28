@@ -33,6 +33,8 @@
 #include "PathTracing.h"
 #include "PSOPrecacheSettings.h"
 
+FIntRect GetUserSceneTextureTileRect(const FViewInfo& View, FIntPoint Divisor);
+
 namespace
 {
 
@@ -1299,7 +1301,7 @@ FScreenPassTexture AddPostProcessMaterialChain(
 		if (!UserSceneTextureOutput.IsNone())
 		{
 			// Writing to UserSceneTexture, don't set Outputs or CurrentInput, as this is writing to a disjoint texture that's not part of the chain
-			FIntRect OutputRect = GetDownscaledViewRect(View.UnconstrainedViewRect, View.GetFamilyViewRect().Max, UserTextureDivisor);
+			FIntRect OutputRect = GetUserSceneTextureTileRect(View, UserTextureDivisor);
 			FRDGTextureRef UserOutput = ((FViewFamilyInfo*)View.Family)->GetSceneTextures().FindOrAddUserSceneTexture(GraphBuilder, ViewIndex, UserSceneTextureOutput, UserTextureDivisor, Inputs.bUserSceneTextureFirstRender, MaterialInterface, OutputRect);
 			Inputs.OverrideOutput = FScreenPassRenderTarget(UserOutput, OutputRect, ERenderTargetLoadAction::ELoad);
 			Inputs.bUserSceneTextureOutput = true;

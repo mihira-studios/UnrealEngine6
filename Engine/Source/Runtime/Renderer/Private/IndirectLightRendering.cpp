@@ -445,12 +445,6 @@ class FReflectionEnvironmentSkyLightingPS : public FGlobalShader
 			PermutationVector.Set<Substrate::FSubstrateTileType>(0);
 		}
 
-		// Hair shading is classified only for complex & complex special tiles
-		if (Substrate::IsSubstrateEnabled() && PermutationVector.Get<FHairComplexTransmittance>() && PermutationVector.Get<Substrate::FSubstrateTileType>() < ESubstrateTileType::EComplex) 
-		{
-			PermutationVector.Set<Substrate::FSubstrateTileType>(0);
-		}
-
 		return PermutationVector;
 	}
 

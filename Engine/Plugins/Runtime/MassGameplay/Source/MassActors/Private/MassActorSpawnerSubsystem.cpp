@@ -454,6 +454,22 @@ ESpawnRequestStatus UMassActorSpawnerSubsystem::ProcessSpawnRequestImpl(const FS
 		{
 			if (UMassAgentComponent* AgentComp = Args.Request.SpawnedActor->FindComponentByClass<UMassAgentComponent>())
 			{
+				if (AgentComp->IsEntityPendingCreation() == false && AgentComp->IsPuppet() == false
+					&& AgentComp->IsPuppetReplicationPending() == false && AgentComp->IsNetSimulating() == false)
+				{
+					// SetPuppetHandle requires the component to be in the EntityPendingCreation state. The component can
+					// end up elsewhere: component registration cycling (e.g. editor-triggered global component
+					// re-registration) while the actor sat in the pool re-registers it as a regular agent, and the next
+					// PrePhysics phase creates a full entity for it (EntityCreated); or the component never registered
+					// at all (None). Reset it back to a clean registration - unregistering destroys the stray entity
+					// if one was created.
+					UE_VLOG_UELOG(this, LogMassActor, Warning
+						, TEXT("%hs: %s's agent component expected to be in EntityPendingCreation state but has entity handle %s. Re-registering the component.")
+						, __FUNCTION__, *GetNameSafe(Args.Request.SpawnedActor), *AgentComp->GetEntityHandle().DebugGetDescription());
+
+					AgentComp->UnregisterWithAgentSubsystem();
+					AgentComp->RegisterWithAgentSubsystem();
+				}
 				AgentComp->SetPuppetHandle(Args.Request.MassAgent);
 			}
 		}

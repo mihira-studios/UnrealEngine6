@@ -1174,6 +1174,12 @@ void UMeshPartitionEditorComponent::UpdateModifierList()
 	}
 
 	UWorld* World = GetWorld();
+
+	if (!ensure(World != nullptr))
+	{
+		return;
+	}
+
 	const AMeshPartition* MeshPartition = CastChecked<const AMeshPartition>(GetOwner());
 
 	TSet<MeshPartition::UModifierComponent*> LoadedModifiers;
@@ -1243,17 +1249,11 @@ void UMeshPartitionEditorComponent::UpdateModifierList()
 	// No AMeshPartitionModifier is currently loaded, we need to remove all preview representation.
 	if (CurrentModifiers.Num() == 0)
 	{
-		GEditor->GetSelectedActors()->DeselectAll(MeshPartition::APreviewSection::StaticClass());
+		TArray<TObjectPtr<MeshPartition::APreviewSection>> PreviewSectionsCopy = PreviewSections;
+		DestroyPreviewSections(PreviewSectionsCopy);
 
 		GroupRegistry.Reset();
-
-		for (MeshPartition::APreviewSection* PreviewSection : PreviewSections)
-		{
-			World->DestroyActor(PreviewSection);
-			PreviewSection = nullptr;
-		}
-
-		PreviewSections.Empty();
+		PreviewSections.Reset();
 
 		return;
 	}
@@ -1362,7 +1362,12 @@ TArray<FBox> UMeshPartitionEditorComponent::GetIntersectingPreviewSections(TCons
 void UMeshPartitionEditorComponent::DestroyPreviewSections(TArray<TObjectPtr<MeshPartition::APreviewSection>>& InSectionsToDestroy)
 {
 	UWorld* World = GetWorld();
-	
+
+	if (!ensure(World != nullptr))
+	{
+		return;
+	}
+
 	// Safety measure in case some handle still exist on actors we are about to destroy.
 	GEditor->GetSelectedActors()->DeselectAll(MeshPartition::APreviewSection::StaticClass());
 	

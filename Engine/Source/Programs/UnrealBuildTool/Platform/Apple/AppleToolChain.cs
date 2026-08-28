@@ -692,6 +692,24 @@ namespace UnrealBuildTool
 			Arguments.Add($"-target {ToolChainSettings.Value.GetTargetTuple(CompileEnvironment.Architecture, Target!.Platform, Target!.Type)}");
 			Arguments.Add($"-sdk {ToolChainSettings.Value.GetSDKPath(CompileEnvironment.Architecture)}");
 
+			// We invoke swift-frontend directly, which (unlike the swiftc driver) does not add the default macro plugin
+			// search paths, so pass them along explicitly. Without these, any macro the SDK declares via #externalMacro
+			// fails to expand - for instance SwiftUI's @State became a macro in the Xcode 27 SDK, where it had been a
+			// property wrapper before, which breaks SwiftMain.swift with "plugin for module 'SwiftUIMacros' not found".
+			// Note that the driver loads the platform plugins out-of-process (-external-plugin-path, via
+			// swift-plugin-server), but that server returns a malformed response when spawned under our build executor,
+			// so we load them in-process instead. Both come from the same Xcode, so they're ABI compatible.
+			DirectoryReference PlatformDeveloperDir = ToolChainSettings.Value.PlatformDeveloperDir;
+			foreach (string PluginDir in new[] { "usr/lib/swift/host/plugins", "usr/local/lib/swift/host/plugins" })
+			{
+				Arguments.Add($"-plugin-path \"{DirectoryReference.Combine(PlatformDeveloperDir, PluginDir)}\"");
+			}
+			DirectoryReference ToolchainUsrDir = AppleToolChainSettings.ToolchainDir.ParentDirectory!;
+			foreach (string PluginDir in new[] { "lib/swift/host/plugins", "local/lib/swift/host/plugins" })
+			{
+				Arguments.Add($"-plugin-path \"{DirectoryReference.Combine(ToolchainUsrDir, PluginDir)}\"");
+			}
+
 			Arguments.Add($"-swift-version 5");
 			if (CompileEnvironment.bCreateDebugInfo)
 			{

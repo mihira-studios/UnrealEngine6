@@ -316,10 +316,23 @@ void FMetalViewport::CreateNativeLayer(int32 NewNativeLayer, void* NativeViewHan
 	
 	if (WindowHandle)
 	{
-		float ContentScaleFactor = FSlateApplication::Get().GetApplicationScale() * MacApplication->FindWindowByNSWindow(WindowHandle)->GetDPIScaleFactor();
-		SizeX = ContentScaleFactor * WindowHandle.openGLFrame.size.width;
-		SizeY = ContentScaleFactor * WindowHandle.openGLFrame.size.height;
-	}	
+		TSharedPtr<FMacWindow> MacWindow = MacApplication->FindWindowByNSWindow(WindowHandle);
+		if (MacWindow.IsValid())
+		{
+			const float ContentScaleFactor = FSlateApplication::Get().GetApplicationScale() * MacWindow->GetDPIScaleFactor();
+			const NSRect ContentRect = WindowHandle.openGLFrame;
+			const uint32 NewSizeX = ContentScaleFactor * ContentRect.size.width;
+			const uint32 NewSizeY = ContentScaleFactor * ContentRect.size.height;
+
+			// The window can still be zero-sized here (mid-creation or animating from zero, e.g. a slow-task
+			// dialog during startup). Keep the Slate-clamped size rather than creating a degenerate back buffer.
+			if (NewSizeX > 0 && NewSizeY > 0)
+			{
+				SizeX = NewSizeX;
+				SizeY = NewSizeY;
+			}
+		}
+	}
 	
 	bool bWaitForRenderingThread = true;
 #if WITH_MULTI_VIEW_SLATE_WINDOW_SUPPORT
@@ -380,8 +393,8 @@ void FMetalViewport::CreateNativeLayer(int32 NewNativeLayer, void* NativeViewHan
 		
 		DrawLayers.Add(NewNativeLayer, DrawLayer
 	    {
-			.Drawable = nullptr,
 			.BackBuffer = {nullptr, nullptr},
+			.Drawable = nullptr,
 			.View = View
 		});
 		

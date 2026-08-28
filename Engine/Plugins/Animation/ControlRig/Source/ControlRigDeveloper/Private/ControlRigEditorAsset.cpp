@@ -1039,7 +1039,7 @@ void IControlRigEditorAssetInterface::PreSave(FObjectPreSaveContext ObjectSaveCo
 		SetItemTypeDisplayName(TEXT("Rig Module"));
 		SetCustomThumbnail(GetRigModuleSettings().Icon.ToString());
 	}
-	else if (GetRigVMAssetInterface()->GetRuntimeAssetInterface()->GetRigVMHostClass()->IsChildOf(UModularRig::StaticClass()))
+	else if (IsModularRig())
 	{
 		SetControlRigType(EControlRigType::ModularRig);
 		SetItemTypeDisplayName(TEXT("Modular Rig"));

@@ -94,6 +94,7 @@ bool UBinkMediaPlayer::SupportsRate( float Rate, bool Unthinned ) const { return
 bool UBinkMediaPlayer::SupportsScrubbing() const { return true; }
 bool UBinkMediaPlayer::SupportsSeeking() const { return true; }
 FString UBinkMediaPlayer::GetDesc() { return TEXT("UBinkMediaPlayer"); }
+UBinkMediaPlayer::FOnMediaChanged& UBinkMediaPlayer::OnMediaChanged() { return MediaChangedEvent; }
 
 FTimespan UBinkMediaPlayer::GetDuration() const 
 {
@@ -314,47 +315,57 @@ bool UBinkMediaPlayer::Open(const FString& Url)
 
 	IPlatformFile& PlatformFile = FPlatformFileManager::Get().GetPlatformFile();
 
+	{
+		// Hold GBinkHLProcessLock across open + texture-buffer registration.
+		// BinkHLOpen publishes the new Bink to the global HL list playing and
+		// with NULL plane buffers; if the render thread runs BinkHLProcess
+		// before CreateCPU registers real buffers below, the async decode
+		// workers write the first frame through those NULL pointers.
+		FScopeLock HLLock(&GBinkHLProcessLock);
+
 #if PLATFORM_ANDROID
-	FString MoviePath = Url;
-	FPaths::NormalizeFilename(MoviePath);
+		FString MoviePath = Url;
+		FPaths::NormalizeFilename(MoviePath);
 
-	if (!IAndroidPlatformFile::GetPlatformPhysical().FileExists(*MoviePath)) {
-		UE_LOGF(LogBinkMoviePlayer, Error, "UBinkMediaPlayer::Open: Failed! File doesn't exist. URL :%ls File :%ls", *Url, *MoviePath);
-		return false;
-	}
-
-	int64 FileOffset      = IAndroidPlatformFile::GetPlatformPhysical().FileStartOffset(*MoviePath);
-	FString FileRootPath  = IAndroidPlatformFile::GetPlatformPhysical().FileRootPath(*MoviePath);
-
-	if (IAndroidPlatformFile::GetPlatformPhysical().IsAsset(*MoviePath)) 
-	{
-		FString APKPath = BinkGetAndroidAPKPath();
-		if (!APKPath.IsEmpty())
+		if (!IAndroidPlatformFile::GetPlatformPhysical().FileExists(*MoviePath))
 		{
-			bnk = BinkHLOpen(TCHAR_TO_UTF8(*APKPath), (U32)BinkSoundTrack, (U32)BinkSoundTrackStart, (U32)BinkBufferMode, (U64)FileOffset);
+			UE_LOGF(LogBinkMoviePlayer, Error, "UBinkMediaPlayer::Open: Failed! File doesn't exist. URL :%ls File :%ls", *Url, *MoviePath);
+			return false;
 		}
-	}
-	else 
-	{
-		bnk = BinkHLOpen(TCHAR_TO_UTF8(*FileRootPath), (U32)BinkSoundTrack, (U32)BinkSoundTrackStart, (U32)BinkBufferMode, (U64)FileOffset);
-	}
+
+		int64 FileOffset      = IAndroidPlatformFile::GetPlatformPhysical().FileStartOffset(*MoviePath);
+		FString FileRootPath  = IAndroidPlatformFile::GetPlatformPhysical().FileRootPath(*MoviePath);
+
+		if (IAndroidPlatformFile::GetPlatformPhysical().IsAsset(*MoviePath)) 
+		{
+			FString APKPath = BinkGetAndroidAPKPath();
+			if (!APKPath.IsEmpty())
+			{
+				bnk = BinkHLOpen(TCHAR_TO_UTF8(*APKPath), (U32)BinkSoundTrack, (U32)BinkSoundTrackStart, (U32)BinkBufferMode, (U64)FileOffset);
+			}
+		}
+		else 
+		{
+			bnk = BinkHLOpen(TCHAR_TO_UTF8(*FileRootPath), (U32)BinkSoundTrack, (U32)BinkSoundTrackStart, (U32)BinkBufferMode, (U64)FileOffset);
+		}
 #else
-	if (FPlatformFileManager::Get().GetPlatformFile().FileExists(*Url)) 
-	{
-		FString AbsPath = PlatformFile.ConvertToAbsolutePathForExternalAppForRead(*Url);
-		bnk = BinkHLOpen(TCHAR_TO_UTF8(*AbsPath), (U32)BinkSoundTrack, (U32)BinkSoundTrackStart, (U32)BinkBufferMode, 0);
-	}
+		if (FPlatformFileManager::Get().GetPlatformFile().FileExists(*Url)) 
+		{
+			FString AbsPath = PlatformFile.ConvertToAbsolutePathForExternalAppForRead(*Url);
+			bnk = BinkHLOpen(TCHAR_TO_UTF8(*AbsPath), (U32)BinkSoundTrack, (U32)BinkSoundTrackStart, (U32)BinkBufferMode, 0);
+		}
 #endif
 
-	if(!bnk) 
-	{
-		UE_LOGF(LogBinkMoviePlayer, Error, "UBinkMediaPlayer::Open: Failed! BinkHLOpen failed. URL: %ls Error: %ls", *Url, UTF8_TO_TCHAR(BinkGetError()));
-		return false;
-	}
+		if(!bnk) 
+		{
+			UE_LOGF(LogBinkMoviePlayer, Error, "UBinkMediaPlayer::Open: Failed! BinkHLOpen failed. URL: %ls Error: %ls", *Url, UTF8_TO_TCHAR(BinkGetError()));
+			return false;
+		}
 
-	// Create CPU-side decode buffers immediately on the game thread.
-	// GPU textures are created lazily on the render thread on first Draw_textures call.
-	bink_textures = FBinkTextures::CreateCPU(bnk, nullptr);
+		// Create CPU-side decode buffers immediately on the game thread.
+		// GPU textures are created lazily on the render thread on first Draw_textures call.
+		bink_textures = FBinkTextures::CreateCPU(bnk, nullptr);
+	}
 
 	if (!bink_textures)
 	{

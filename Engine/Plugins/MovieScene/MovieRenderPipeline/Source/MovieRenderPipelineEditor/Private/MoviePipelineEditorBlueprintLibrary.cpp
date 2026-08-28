@@ -484,6 +484,7 @@ bool UMoviePipelineEditorBlueprintLibrary::SaveBasicConfigAsGraphConfig(UMoviePi
 	SaveDialogConfig.DialogTitleOverride = LOCTEXT("SaveAsGraph_DialogTitle", "Save As Movie Render Graph Config");
 	SaveDialogConfig.DefaultPath = TEXT("/Game/");
 	SaveDialogConfig.DefaultAssetName = TEXT("NewMovieRenderGraphConfig");
+	SaveDialogConfig.AssetClassNames.Add(UMovieGraphConfig::StaticClass()->GetClassPathName());
 	SaveDialogConfig.ExistingAssetPolicy = ESaveAssetDialogExistingAssetPolicy::AllowButWarn;
 
 	const FContentBrowserModule& ContentBrowserModule = FModuleManager::LoadModuleChecked<FContentBrowserModule>("ContentBrowser");
@@ -498,7 +499,32 @@ bool UMoviePipelineEditorBlueprintLibrary::SaveBasicConfigAsGraphConfig(UMoviePi
 	const FString NewAssetName = FPaths::GetBaseFilename(NewPackageName);
 
 	UPackage* NewPackage = CreatePackage(*NewPackageName);
-	NewPackage->MarkAsFullyLoaded();
+	const TArray<UPackage*> PackagesToSave = { NewPackage };
+
+	// Force the target package fully loaded before the class check below, which only sees objects already in memory. An existing
+	// package that is still on disk would otherwise pass that check and get silently overwritten by the save. For a package that
+	// does not exist on disk this is also what marks it fully loaded, so it covers the new-asset case too.
+	if (!UPackageTools::HandleFullyLoadingPackages(
+		PackagesToSave, LOCTEXT("SaveAsGraph_FullyLoadOperation", "Save Movie Render Graph Config")))
+	{
+		return false;
+	}
+
+	// StaticDuplicateObject() is fatal, not recoverable, when an object of an incompatible class already occupies the target path, so
+	// refuse the save instead of reaching it. The dialog above validates against the asset registry, but duplication cares about every
+	// object in memory, including objects that were never registered as assets.
+	if (const UObject* ExistingObject = FindObject<UObject>(NewPackage, *NewAssetName))
+	{
+		if (!ExistingObject->GetClass()->IsChildOf(GeneratedGraph->GetClass()))
+		{
+			FMessageDialog::Open(EAppMsgType::Ok, FText::Format(
+				LOCTEXT("SaveAsGraph_IncompatibleExistingObject",
+					"Cannot save the Movie Render Graph config to '{0}' because an object of type '{1}' already exists there. Choose a different name or location."),
+				FText::FromString(SaveObjectPath), FText::FromName(ExistingObject->GetClass()->GetFName())));
+
+			return false;
+		}
+	}
 
 	// The generated graph was built by programmatically modifying a duplicate of the default graph via
 	// UMovieGraphConfig APIs (InsertBefore, AddLabeledEdge, etc.). These APIs only update the runtime
@@ -520,8 +546,6 @@ bool UMoviePipelineEditorBlueprintLibrary::SaveBasicConfigAsGraphConfig(UMoviePi
 	SavedGraph->SetFlags(RF_Public | RF_Transactional | RF_Standalone);
 	SavedGraph->MarkPackageDirty();
 
-	TArray<UPackage*> PackagesToSave;
-	PackagesToSave.Add(NewPackage);
 	if (!UEditorLoadingAndSavingUtils::SavePackages(PackagesToSave, true))
 	{
 		return false;

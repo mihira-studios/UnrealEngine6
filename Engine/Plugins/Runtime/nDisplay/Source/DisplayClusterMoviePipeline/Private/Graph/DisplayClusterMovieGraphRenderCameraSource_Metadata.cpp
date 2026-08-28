@@ -126,30 +126,6 @@ namespace UE::DisplayClusterMovieGraph
 	}
 
 	/**
-	 * Builds the layer name override.
-	 *
-	 * @param InRenderDataIdentifier  Identifies the render pass.
-	 * @return                        The composed layer name override string.
-	 */
-	static FString GetLayerNameOverride(
-		const FMovieGraphRenderDataIdentifier& InRenderDataIdentifier)
-	{
-		TArray<FString> Tokens;
-		Tokens.Add(InRenderDataIdentifier.LayerName);
-		Tokens.Add(InRenderDataIdentifier.RendererName);
-		Tokens.Add(InRenderDataIdentifier.SubResourceName);
-		Tokens.Add(InRenderDataIdentifier.CameraName);
-
-		FString OutLayerName = Tokens[0];
-		for (int32 Index = 1; Index < Tokens.Num(); ++Index)
-		{
-			OutLayerName = FString::Printf(TEXT("%s_%s"), *OutLayerName, *Tokens[Index]);
-		}
-
-		return OutLayerName;
-	}
-
-	/**
 	 * Appends per-sample spatial metadata.
 	 *
 	 * @param InViewport              nDisplay Viewport.
@@ -227,8 +203,10 @@ void FDisplayClusterMovieGraphRenderCameraSource::ApplyCameraOverridesToSampleSt
 	UE::DisplayClusterMovieGraph::GetFormatResolveArgsFromCameraInfo(CameraViewports[InCameraIndex], InRenderDataIdentifier, InOutSampleState.AdditionalFileMetadata, InOutSampleState.AdditionalFormatArgs);
 	UE::DisplayClusterMovieGraph::GetCameraNameTokenOverridesFromCameraInfo(CameraViewports[InCameraIndex], InOutSampleState.CameraNameTokenOverrides);
 
-	// Override layer name
-	InOutSampleState.LayerNameOverride = UE::DisplayClusterMovieGraph::GetLayerNameOverride(InRenderDataIdentifier);
+	// Generate layer name for all viewports. Special token '@autolayer' used to force layer name generation.
+	// Since this leaves no unnamed pass, the unnamed "primary" RGBA layer is instead injected by the
+	// CVar "MoviePipeline.ForcePrimaryRGBALayer" (see MovieGraphImageSequenceOutputNode.cpp).
+	InOutSampleState.LayerNameOverride = TEXT("@autolayer");
 
 	// Get viewport metadata.
 	int32 ContextNum = 0;

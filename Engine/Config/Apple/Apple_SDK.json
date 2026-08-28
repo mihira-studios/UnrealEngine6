@@ -2,7 +2,7 @@
 	"//1": "Xcode versions:",
 		"MainVersion": "26.1.1",
 		"MinVersion": "15.2.0",
-		"MaxVersion": "26.9.0",
+		"MaxVersion": "27.9.0",
 	"//2": "!!!",
 	"//3": "NOTE: If you update the MaxVersion, double check the AppleVersionToLLVMVersion array below!!!",
 	"//4": "!!!",
@@ -22,6 +22,7 @@
 			"16.0.0-17.0.6",
 			"16.3.0-19.1.4",
 			"26.0.0-19.1.5",
-			"26.4.0-21.1.6"
+			"26.4.0-21.1.6",
+			"27.0.0-21.1.6"
 		]
 }

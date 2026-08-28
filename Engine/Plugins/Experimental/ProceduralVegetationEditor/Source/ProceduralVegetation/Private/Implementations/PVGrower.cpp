@@ -1130,6 +1130,21 @@ TArray<UPVGrowerPoint*> FPVGrower::FindSproutCandidates(UPVGrowerData* Skeleton)
 	return SproutCandidates;
 }
 
+float GetPriorityGradient(const FRichCurve* Curve, const EPVRampBasis RampBasis, const float RelativeLFR, const float RelativeLFT)
+{
+	if (!Curve)
+	{
+		return 0;
+	}
+	
+	if (RampBasis == EPVRampBasis::PlantTargetLength)
+	{
+		return Curve->Eval(RelativeLFR);
+	}
+	
+	return Curve->Eval(RelativeLFT);
+}
+
 TArray<UPVGrowerPoint*> FPVGrower::FindSprouts(const FPVGrowerParams& InGrowerParams, TArray<UPVGrowerPoint*> SproutCandidates, const int InCycle)
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(PV::Grower::FindSprouts);
@@ -1211,48 +1226,20 @@ TArray<UPVGrowerPoint*> FPVGrower::FindSprouts(const FPVGrowerParams& InGrowerPa
 			
 			if (!InGrowerParams.TrunkGrowth.bApicalUseChildGradient )
 			{
-				if (ApicalRampBasis == EPVRampBasis::PlantTargetLength)
-				{
-					ApicalPriorityGradient = ApicalGradientCurve->Eval(RelativeLFR);
-				}
-				else
-				{
-					ApicalPriorityGradient = ApicalGradientCurve->Eval(RelativeLFT);
-				}
+				ApicalPriorityGradient = GetPriorityGradient(ApicalGradientCurve, ApicalRampBasis, RelativeLFR, RelativeLFT);
 			}
 			else
 			{
-				if (ApicalRampBasis == EPVRampBasis::PlantTargetLength)
-				{
-					ApicalPriorityGradient = ApicalGradientChildCurve->Eval(RelativeLFR);
-				}
-
-				else
-				{
-					ApicalPriorityGradient = ApicalGradientChildCurve->Eval(RelativeLFT);
-				}
+				ApicalPriorityGradient = GetPriorityGradient(ApicalGradientChildCurve, ApicalRampBasis, RelativeLFR, RelativeLFT);
 			}
 			
-
-			if (!InGrowerParams.TrunkGrowth.bAxillaryUseChildGradient )
+			if (InGrowerParams.TrunkGrowth.bAxillaryUseChildGradient )
 			{
-				AxillaryPriorityGradient = 1 - AxillaryGradientCurve->Eval(RelativeLFR);
+				AxillaryPriorityGradient = 1.0 - GetPriorityGradient(AxillaryGradientChildCurve, InGrowerParams.TrunkGrowth.AxillaryChildRampBasis, RelativeLFR, RelativeLFT);
 			}
-
-			EPVRampBasis AxillaryRampBasis = InGrowerParams.TrunkGrowth.AxillaryRampBasis;
-			if (InGrowerParams.TrunkGrowth.bAxillaryUseChildGradient)
-			{
-				AxillaryRampBasis = InGrowerParams.TrunkGrowth.AxillaryChildRampBasis;
-			}
-			
-			else if (AxillaryRampBasis == EPVRampBasis::PlantTargetLength)
-			{
-				AxillaryPriorityGradient = 1 - AxillaryGradientChildCurve->Eval(RelativeLFR);//1 - FMath::Lerp(0,1,RelativeLFT);
-			}
-
 			else
 			{
-				AxillaryPriorityGradient = 1 - AxillaryGradientChildCurve->Eval(RelativeLFT);
+				AxillaryPriorityGradient = 1.0 - GetPriorityGradient(AxillaryGradientCurve, InGrowerParams.TrunkGrowth.AxillaryRampBasis, RelativeLFR, RelativeLFT);
 			}
 		}
 

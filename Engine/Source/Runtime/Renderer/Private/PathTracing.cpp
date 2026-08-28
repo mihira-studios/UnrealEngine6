@@ -949,8 +949,17 @@ struct FPathTracingState
 	uint32_t FrameIndex = 0;
 };
 
-FPathTracingState* GetPathTracingStateFromView(const FViewInfo& View)
+RDG_REGISTER_BLACKBOARD_STRUCT(FPathTracingState)
+
+FPathTracingState* GetPathTracingStateFromView(const FViewInfo& View, FRDGBuilder& GraphBuilder)
 {
+    if (View.ViewState == nullptr)
+    {
+        // Current view does not have a valid state for storing persistent information, use the GraphBuilder instead so we can keep the surrounding code simple
+        // Although the data will be lost after the frame is done, we at least won't get a crash or need to check for special cases in surrounding code
+        // NOTE: If multiple views come through this code path on a given frame, it is possible they will share the same state. This should be ok in most cases.
+        return &GraphBuilder.Blackboard.GetOrCreate<FPathTracingState>();
+    }
 	if (!View.ViewState->PathTracingState.IsValid())
 	{
 		View.ViewState->PathTracingState = MakePimpl<FPathTracingState>();
@@ -2220,7 +2229,7 @@ void PreparePathTracingCloudMaterial(FRDGBuilder& GraphBuilder, FScene* Scene, T
 		}
 
 		const int Resolution = Params.CloudParameters.CloudAccelMapResolution;
-		FPathTracingState* PathTracingState = GetPathTracingStateFromView(View);
+		FPathTracingState* PathTracingState = GetPathTracingStateFromView(View, GraphBuilder);
 		if (PathTracingState->CloudAccelerationMap && PathTracingState->CloudAccelerationMap->GetDesc().Extent.X == Resolution)
 		{
 			// we already have a map from a previous iteration, re-use it
@@ -2301,8 +2310,6 @@ void PreparePathTracingHeterogeneousVolumeMaterial(
 	FPathTracingHeterogeneousVolumesCallableInfo& CallableInfo
 )
 {
-	check(View.ViewState);
-
 	if (!ShouldCompileRayTracingCallableShadersForProject(Scene->GetShaderPlatform()))
 	{
 		return;
@@ -2437,15 +2444,9 @@ void PreparePathTracingHeterogeneousVolumes(
 		return;
 	}
 
-	for (int32 ViewIndex = 0; ViewIndex < Views.Num(); ViewIndex++)
+	for (FViewInfo& View : Views)
 	{
-		FViewInfo& View = Views[ViewIndex];
-		if (View.ViewState == nullptr)
-		{
-			continue;
-		}
-
-		FPathTracingState* PathTracingState = GetPathTracingStateFromView(View);
+		FPathTracingState* PathTracingState = GetPathTracingStateFromView(View, GraphBuilder);
 
 		// Empty shader ids
 		PathTracingState->HeterogeneousVolumesCallableInfo.Empty();
@@ -4091,7 +4092,7 @@ void FDeferredShadingSceneRenderer::RenderPathTracing(
 		GPathTracingRealtimeDenoiserResources.Roughness = RoughnessTexture;
 		GPathTracingRealtimeDenoiserResources.LinearDepth = LinearDepthTexture;		
 
-		FPathTracingState* PathTracingState = GetPathTracingStateFromView(View);
+		FPathTracingState* PathTracingState = GetPathTracingStateFromView(View, GraphBuilder);
 
 		const bool bUsePrimaryRays = DebugMode == PATH_TRACER_DEBUG_VIZ_PRIMARY_RAYS;
 		const int SamplesPerPixel = bUsePrimaryRays ? FMath::Max(CVarPathTracingVisualizeSamplesPerPixel.GetValueOnRenderThread(), 1) : 1;
@@ -4307,7 +4308,7 @@ void FDeferredShadingSceneRenderer::RenderPathTracing(
 
 	Config.PathTracingData.MaxSamples = MaxSPP;
 
-	FPathTracingState* PathTracingState = GetPathTracingStateFromView(View);
+	FPathTracingState* PathTracingState = GetPathTracingStateFromView(View, GraphBuilder);
 	const bool bFirstTime = !PathTracingState->RadianceRT.IsValid() && !PathTracingState->LastRadianceRT.IsValid(); // we just initialized (or reset) the option state for this view -- don't bother comparing in this case
 
 	if (!bFirstTime && Config.UseMISCompensation != PathTracingState->LastConfig.UseMISCompensation)
@@ -4327,9 +4328,12 @@ void FDeferredShadingSceneRenderer::RenderPathTracing(
 		Scene->PathTracingSkylightColor = SkyColor;
 		if (!View.bIsOfflineRender)
 		{
-			// reset accumulation, unless this is an offline render, in which case it is ok for the color to evolve
-			// across temporal samples
-			View.ViewState->PathTracingInvalidate();
+            // reset accumulation, unless this is an offline render, in which case it is ok for the color to evolve
+            // across temporal samples
+            if (View.ViewState != nullptr)
+            {
+                View.ViewState->PathTracingInvalidate();
+            }
 		}
 		
 	}
@@ -4459,7 +4463,10 @@ void FDeferredShadingSceneRenderer::RenderPathTracing(
 	{
 		// remember the options we used for next time
 		PathTracingState->LastConfig = Config;
-		View.ViewState->PathTracingInvalidate();
+        if (View.ViewState != nullptr)
+        {
+            View.ViewState->PathTracingInvalidate();
+        }
 	}
 	// copy the base exposure from last time, so we can have a consistent exposure when we accumulate samples
 	Config.PathTracingData.BaseExposure = PathTracingState->LastConfig.PathTracingData.BaseExposure;

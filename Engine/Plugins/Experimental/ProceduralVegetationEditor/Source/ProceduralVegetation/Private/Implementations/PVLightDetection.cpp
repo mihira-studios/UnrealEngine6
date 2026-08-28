@@ -11,6 +11,7 @@
 #include "StaticMeshResources.h"
 #include "Engine/StaticMesh.h"
 #include "Nodes/PVObjectInteractionSettings.h"
+#include "ProceduralVegetationModule.h"
 
 IMPLEMENT_GLOBAL_SHADER(FPVLightDetectionCS, "/Plugins/Experimental/ProceduralVegetationEditor/PVLightDetectionCS.usf", "MainCS", SF_Compute);
 IMPLEMENT_GLOBAL_SHADER(FPVLightVectorCalculationCS, "/Plugins/Experimental/ProceduralVegetationEditor/PVLightVectorCalculationCS.usf", "MainCS", SF_Compute);
@@ -92,6 +93,19 @@ void FPVLightDetection::BuildLeafMeshGeometry(const UStaticMesh* Mesh, FPVLeafMe
 	if (!Mesh->GetRenderData() || !Mesh->GetRenderData()->LODResources.IsValidIndex(0)) return;
 
 	const FStaticMeshLODResources& Lod = Mesh->GetRenderData()->LODResources[0];
+
+	// For Nanite meshes in cooked builds the CPU-side index/vertex data is stripped
+	// unless bAllowCPUAccess is set. GetNumIndices()/GetNumVertices() still report the cached
+	// meta counts, but the backing storage is empty, so reading it trips the check() in
+	// FRawStaticIndexBuffer::GetIndex. Bail cleanly if the CPU geometry isn't resident.
+	if (Lod.IndexBuffer.GetIndexDataSize() == 0)
+	{
+		UE_LOG(LogProceduralVegetation, Verbose,
+			TEXT("BuildLeafMeshGeometry: CPU geometry unavailable for '%s' (Nanite/cooked, bAllowCPUAccess off) - skipping."),
+			*Mesh->GetName());
+		return;
+	}
+
 	const int32 NumVerts   = Lod.GetNumVertices();
 	const int32 NumIndices = Lod.IndexBuffer.GetNumIndices();
 
@@ -184,6 +198,16 @@ void FPVLightDetection::BuildPVCollisionData(const TArray<FPVColliderParams>& Co
 		if (!ColliderMesh->GetRenderData() || !ColliderMesh->GetRenderData()->LODResources.IsValidIndex(0)) continue;
 
 		const FStaticMeshLODResources& Lod = ColliderMesh->GetRenderData()->LODResources[0];
+
+		// UE-386321: skip meshes whose CPU index/vertex data was stripped at cook (Nanite,
+		// bAllowCPUAccess off) - reading GetIndex on the empty storage would assert.
+		if (Lod.IndexBuffer.GetIndexDataSize() == 0)
+		{
+			UE_LOG(LogProceduralVegetation, Verbose,
+				TEXT("BuildPVCollisionData: CPU geometry unavailable for '%s' (Nanite/cooked, bAllowCPUAccess off) - skipping collider."),
+				*ColliderMesh->GetName());
+			continue;
+		}
 
 		// Find or register shared geometry for this unique mesh
 		FGeometryCacheEntry* CacheEntry = GeometryCache.Find(ColliderMesh);

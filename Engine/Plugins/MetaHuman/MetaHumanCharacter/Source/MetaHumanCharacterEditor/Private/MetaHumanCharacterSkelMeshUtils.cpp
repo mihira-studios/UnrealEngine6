@@ -653,6 +653,19 @@ namespace UE::MetaHuman
 			return false;
 		}
 
+		// Non-finite UVs cannot be matched, and they hang the kd-tree build inside GetClosestUVIndices
+		for (int32 TemplateUVIndex = 0; TemplateUVIndex < InTemplateUVs.Num(); ++TemplateUVIndex)
+		{
+			const FVector2f& TemplateUV = InTemplateUVs[TemplateUVIndex];
+			if (!FMath::IsFinite(TemplateUV.X) || !FMath::IsFinite(TemplateUV.Y))
+			{
+				UE_LOGF(LogMetaHumanCharacterEditor, Error,
+					"Template mesh has a non-finite UV at index %d of %d (%f, %f). Fix UV channel 0 on the template mesh before conforming.",
+					TemplateUVIndex, InTemplateUVs.Num(), TemplateUV.X, TemplateUV.Y);
+				return false;
+			}
+		}
+
 		// Get template indices in DNA UV order by finding closest corresponding UVs
 		TArray<TPair<int32, float>> TemplateUVIndices = UE::MetaHuman::GetClosestUVIndices(InTemplateUVs, ArchetypeUVs);
 

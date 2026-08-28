@@ -159,7 +159,12 @@ UAIAsyncTaskBlueprintProxy* UAIBlueprintHelperLibrary::CreateMoveToProxyObject(U
 	const TStrongObjectPtr<AAIController> AIController = WeakAIController.Pin();
 	if (AIController != nullptr)
 	{
-		UWorld* World = GEngine->GetWorldFromContextObjectChecked(WorldContextObject);
+		UWorld* World = GEngine->GetWorldFromContextObject(WorldContextObject, EGetWorldErrorMode::LogAndReturnNull);
+		if (World == nullptr)
+		{
+			return nullptr;
+		}
+
 		MyObj = NewObject<UAIAsyncTaskBlueprintProxy>(World);
 
 		FAIMoveRequest MoveReq;

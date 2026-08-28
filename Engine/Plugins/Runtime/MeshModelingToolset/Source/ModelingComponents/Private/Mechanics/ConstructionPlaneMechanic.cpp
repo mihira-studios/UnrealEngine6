@@ -52,6 +52,8 @@ void UConstructionPlaneMechanic::Initialize(UWorld* TargetWorld, const FFrame3d&
 
 	ClickToSetPlaneBehavior = NewObject<USingleClickInputBehavior>();
 	ClickToSetPlaneBehavior->ModifierCheckFunc = FInputDeviceState::IsCtrlKeyDown;
+	// Include the ctrl modifier so that binding-complexity-based input priority is aware of the requirement.
+	ClickToSetPlaneBehavior->Modifiers.RegisterModifier(-1, FInputDeviceState::IsCtrlKeyDown);
 	ClickToSetPlaneBehavior->Modifiers.RegisterModifier(FSelectClickedAction::ShiftModifier, FInputDeviceState::IsShiftKeyDown);
 	ClickToSetPlaneBehavior->Initialize(SetPlaneCtrlClickBehaviorTarget.Get());
 
@@ -79,6 +81,8 @@ void UConstructionPlaneMechanic::Initialize(UWorld* TargetWorld, const FFrame3d&
 		}
 	};
 	MiddleClickToSetGizmoBehavior->ModifierCheckFunc = FInputDeviceState::IsCtrlKeyDown;
+	// Include the ctrl modifier so that binding-complexity-based input priority is aware of the requirement.
+	MiddleClickToSetGizmoBehavior->Modifiers.RegisterModifier(-1, FInputDeviceState::IsCtrlKeyDown);
 	MiddleClickToSetGizmoBehavior->SetUseMiddleMouseButton();
 	MiddleClickToSetGizmoBehavior->Initialize();	// This takes no target because this behavior is its own target.
 	

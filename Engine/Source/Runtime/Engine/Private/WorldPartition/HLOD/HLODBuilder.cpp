@@ -71,6 +71,11 @@ bool UHLODBuilder::ComputeHLODHash(FHLODHashBuilder& HashBuilder, const UActorCo
 
 void UHLODBuilder::ComputeHLODHash(FHLODHashBuilder& HashBuilder, const TArray<UActorComponent*>& InSourceComponents)
 {
+	// The per-component scope below resets the builder so each component is hashed in isolation.
+	// Preserve the hash already accumulated by the caller (base key, HLOD settings, ...) so it is not
+	// lost by that reset, and reincorporate it once the component hashes have been gathered.
+	uint32 AccumulatedHash = HashBuilder.GetCrc();
+
 	// We get the hash of each component
 	TArray<uint32> ComponentsHashes;
 
@@ -99,7 +104,10 @@ void UHLODBuilder::ComputeHLODHash(FHLODHashBuilder& HashBuilder, const TArray<U
 	// Sort the components hashes to ensure the order of components won't have an impact on the final hash
 	ComponentsHashes.Sort();
 
-	// Incorporate all hashes
+	// Reincorporate the caller's accumulated hash (dropped by the per-component reset above),
+	// then add the order-independent component hashes.
+	HashBuilder.Reset();
+	HashBuilder << AccumulatedHash;
 	HashBuilder << ComponentsHashes;
 }
 

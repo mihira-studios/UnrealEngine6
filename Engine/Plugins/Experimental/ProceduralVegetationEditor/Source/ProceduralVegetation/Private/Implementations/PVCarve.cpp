@@ -41,8 +41,15 @@ namespace
 }
 
 void FPVCarve::ApplyCarve(FManagedArrayCollection& OutCollection, const FManagedArrayCollection& SourceCollection,
-                          const ECarveBasis CarveBasis, const float Carve)
+                          const ECarveBasis CarveBasis, const float Carve, int32* OutFirstInvalidBranchIndex)
 {
+	// Establish the documented output-only contract up front so it holds on every path
+	// (early-out, FromBottom, FromTop) regardless of the caller-supplied value.
+	if (OutFirstInvalidBranchIndex != nullptr)
+	{
+		*OutFirstInvalidBranchIndex = INDEX_NONE;
+	}
+
 	if (Carve == 0.0f)
 	{
 		return;
@@ -54,7 +61,7 @@ void FPVCarve::ApplyCarve(FManagedArrayCollection& OutCollection, const FManaged
 	}
 	else
 	{
-		CarveFromTop(OutCollection, SourceCollection, Carve, CarveBasis);
+		CarveFromTop(OutCollection, SourceCollection, Carve, CarveBasis, OutFirstInvalidBranchIndex);
 	}
 }
 
@@ -136,7 +143,7 @@ void FPVCarve::RecomputeAttributes(FManagedArrayCollection& OutCollection, const
 }
 
 void FPVCarve::CarveFromTop(FManagedArrayCollection& OutCollection, const FManagedArrayCollection& SourceCollection, const float Carve,
-                            const ECarveBasis CarveBasis)
+                            const ECarveBasis CarveBasis, int32* OutFirstInvalidBranchIndex)
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(PVCarve::CarveFromTop);
 
@@ -236,11 +243,27 @@ void FPVCarve::CarveFromTop(FManagedArrayCollection& OutCollection, const FManag
 					return PointFacadeSource.GetBudNumber(PointIndex) == SourceBudNumber;
 				});
 
-			// Safety check
-			checkf(RootPointIndexPtr != nullptr, TEXT("Crave: No point with matching bud number found"));
-			check(BranchPoints[0] == *RootPointIndexPtr);
-			
-			const float FirstPointTargetPScale = PointFacadeSource.GetPointScale(*RootPointIndexPtr);
+			// A branch's first point is its source-bud (junction) point for well-formed data, so the base
+			// point's scale is the value needed here. Two malformations can break that invariant: no point
+			// matches branchSourceBudNumber, or a matching point exists but is not the first point. Both are
+			// reported non-fatally (imported/licensee data can trip them) and both surface the first offending
+			// branch so FPVCarveElement can log the branch and its upstream node chain on that rare path.
+			const bool bFoundSourceBudPoint = RootPointIndexPtr != nullptr;
+			ensureMsgf(bFoundSourceBudPoint, TEXT("Crave: no point matches the branch source bud number; using the branch base point"));
+
+			const bool bSourceBudPointIsFirst = bFoundSourceBudPoint && (*RootPointIndexPtr == BranchPoints[0]);
+			if (bFoundSourceBudPoint)
+			{
+				ensureMsgf(bSourceBudPointIsFirst, TEXT("Crave: the branch source bud point is not the branch's first point; using the branch base point"));
+			}
+
+			if (!bSourceBudPointIsFirst && OutFirstInvalidBranchIndex != nullptr && *OutFirstInvalidBranchIndex == INDEX_NONE)
+			{
+				*OutFirstInvalidBranchIndex = BranchIndex;
+			}
+
+			// Well-formed data: BranchPoints[0] is the source-bud point; both malformations above fall back to it.
+			const float FirstPointTargetPScale = PointFacadeSource.GetPointScale(BranchPoints[0]);
 			const bool IsTrunk = PlantFacadeSource.IsTrunkIndex(BranchIndex);
 			
 			int EndIndex = 1;
@@ -478,8 +501,9 @@ void FPVCarve::ComputeMetadata(TMap<int32, int32>& OutBranchNumbersToBranchIDs, 
 		OutBranchNumbersToBranchIDs.Add(BranchNumber, BranchIndex);
 
 		const TArray<int32>& BranchPoints = BranchFacadeSource.GetPoints(BranchIndex);
-		check(BranchPoints.Num() > 0);
 
+		// Empty branches are legitimate here (CarveFromTop/CarveFromBottom skip them later); handle the
+		// zero-point case gracefully below rather than asserting, which ran before that downstream guard.
 		if (BranchPoints.Num() > 0)
 		{
 			const int32 FirstPointIndex = BranchFacadeSource.GetPoints(BranchIndex)[0];

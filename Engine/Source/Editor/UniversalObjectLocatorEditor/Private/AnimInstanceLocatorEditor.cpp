@@ -112,8 +112,10 @@ private:
 		if (Handle)
 		{
 			const FUniversalObjectLocatorFragment& Fragment = Handle->GetFragment();
-			const FAnimInstanceLocatorFragment* Payload = Fragment.GetPayloadAs(FAnimInstanceLocatorFragment::FragmentType);
-			Type = Payload->Type;
+			if (const FAnimInstanceLocatorFragment* Payload = Fragment.GetPayloadAs(FAnimInstanceLocatorFragment::FragmentType))
+			{
+				Type = Payload->Type;
+			}
 		}
 
 		return Type;

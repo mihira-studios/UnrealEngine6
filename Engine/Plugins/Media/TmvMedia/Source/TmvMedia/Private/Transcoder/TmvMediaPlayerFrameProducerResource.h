@@ -2,12 +2,13 @@
 
 #pragma once
 
+#include "Misc/FrameRate.h"
 #include "Misc/Timespan.h"
 #include "RHIFwd.h"
 #include "Templates/Atomic.h"
 #include "Templates/SharedPointer.h"
 #include "TmvMediaFrameInfo.h"
-#include "Misc/FrameRate.h"
+#include "Transcoder/TmvMediaTranscodeMemoryBudget.h"
 #include "UObject/WeakObjectPtr.h"
 #include "UObject/WeakObjectPtrTemplates.h"
 
@@ -22,6 +23,12 @@ struct FTmvMediaTranscodeJobTime;
 namespace UE::TmvMedia
 {
 	struct FFrameReadbackRequest;
+
+	/**
+	 * Budgets one in-flight readback frame, applying the readback stage's own peak-footprint scale to
+	 * the measured staging size. Queries live memory stats, so the result reflects conditions now.
+	 */
+	FFrameMemoryBudget ComputeReadbackFrameBudget(uint64 InStagingBytesPerFrame);
 }
 
 /**
@@ -75,11 +82,43 @@ public:
 	}
 
 	/**
-	 * Set the media frame rate to use to compute the frame indices.  
+	 * Set the media frame rate to use to compute the frame indices.
 	 */
 	void SetMediaFrameRate_RenderThread(const FFrameRate& InFrameRate)
 	{
 		MediaFrameRate_RenderThread = InFrameRate;
+	}
+
+	/**
+	 * Returns the size in bytes of one in-flight frame's readback staging (all mips), as measured from
+	 * the most recently rendered frame. 0 until the first frame has rendered.
+	 *
+	 * This is the raw staging size, not a per-pool cost: ComputeReadbackFrameBudget charges it
+	 * unscaled to the GPU-shared pool and scaled to the physical one.
+	 */
+	uint64 GetEstimatedFrameStagingBytes() const
+	{
+		return EstimatedFrameStagingBytes.load(std::memory_order_relaxed);
+	}
+
+	/**
+	 * Retrieves the budget the render thread actually refused on, so the failure is reported with the
+	 * figures that made the decision. Re-measuring on the game thread instead would take a fresh
+	 * reading a moment later and print a second, different set of numbers for the same refusal.
+	 *
+	 * @return false if no frame has been refused, leaving OutBudget untouched.
+	 */
+	bool TryGetRefusedFrameBudget(UE::TmvMedia::FFrameMemoryBudget& OutBudget) const
+	{
+		// Acquire pairs with the release store made after RefusedFrameBudget is written, so the budget
+		// is guaranteed visible to this thread once the flag reads true.
+		if (!bInsufficientMemoryForFrame.load(std::memory_order_acquire))
+		{
+			return false;
+		}
+
+		OutBudget = RefusedFrameBudget;
+		return true;
 	}
 
 private:
@@ -125,6 +164,31 @@ private:
 
 	/** Number of frames submitted to the converter/decoder (in flight after the producer). */
 	std::atomic_int32_t SubmittedCount = 0;
+
+	/**
+	 * Size in bytes of one in-flight frame's readback staging, all mips. Written on the render thread
+	 * from the readback texture desc and read on the game thread to size the producer's concurrency
+	 * ceiling. 0 until the first frame has rendered.
+	 *
+	 * Republished on every rendered frame rather than latched at the first, so a resolution or format
+	 * change is picked up; a steady-state job just rewrites the same value. Readback heaps are D3D12
+	 * system/shared memory, so this figure is charged unscaled to the GPU-shared pool and scaled by
+	 * MediaPlayer.HostBytesPerFrameScale for the physical pool - see ComputeReadbackFrameBudget.
+	 */
+	std::atomic<uint64> EstimatedFrameStagingBytes = 0;
+
+	/**
+	 * Set on the render thread when one frame's cost exceeds the budgeted share of a pool it draws on -
+	 * physical or GPU-shared, whichever failed. RefusedFrameBudget records which.
+	 */
+	std::atomic<bool> bInsufficientMemoryForFrame = false;
+
+	/**
+	 * The budget as evaluated at the moment of refusal. Written on the render thread before
+	 * bInsufficientMemoryForFrame is set and read on the game thread only after observing that flag, so
+	 * the release/acquire pair on the flag publishes it safely without needing to be atomic itself.
+	 */
+	UE::TmvMedia::FFrameMemoryBudget RefusedFrameBudget;
 
 	/** 
 	 * Array of pending readback requests. Those are requests that have been submitted to the

@@ -1417,10 +1417,15 @@ namespace GeometryCollection::Facades
 						const int32 VertexStart = VertexStarts[GeometryIdx];
 						const int32 VertexEnd = VertexStart + VertexCounts[GeometryIdx];
 
-						if (VertexIdx >= VertexStart && VertexIdx < VertexEnd)
+						const int32 TransformIndex = TransformIndices[GeometryIdx];
+						const bool bIsRigid = (!SimulationTypeAttribute.IsValid() || (SimulationTypeAttribute.IsValidIndex(TransformIndex) && SimulationTypeAttribute[TransformIndex] == FGeometryCollection::ESimulationTypes::FST_Rigid));
+						if (bIsRigid)
 						{
-							OutSelection.AddUnique(TransformIndices[GeometryIdx]);
-							break;
+							if (VertexIdx >= VertexStart && VertexIdx < VertexEnd)
+							{
+								OutSelection.AddUnique(TransformIndex);
+								break;
+							}
 						}
 					}
 				}
@@ -1431,21 +1436,26 @@ namespace GeometryCollection::Facades
 				{
 					const int32 VertexStart = VertexStarts[GeometryIdx];
 
-					bool bAllIncluded = true;
-					for (int32 Offset = 0; Offset < VertexCounts[GeometryIdx]; ++Offset)
+					const int32 TransformIndex = TransformIndices[GeometryIdx];
+					const bool bIsRigid = (!SimulationTypeAttribute.IsValid() || (SimulationTypeAttribute.IsValidIndex(TransformIndex) && SimulationTypeAttribute[TransformIndex] == FGeometryCollection::ESimulationTypes::FST_Rigid));
+					if (bIsRigid)
 					{
-						const int32 VertexIdx = VertexStart + Offset;
-
-						if (!InVertexSelection.Contains(VertexIdx))
+						bool bAllIncluded = true;
+						for (int32 Offset = 0; Offset < VertexCounts[GeometryIdx]; ++Offset)
 						{
-							bAllIncluded = false;
-							break;
-						}
-					}
+							const int32 VertexIdx = VertexStart + Offset;
 
-					if (bAllIncluded)
-					{
-						OutSelection.AddUnique(TransformIndices[GeometryIdx]);
+							if (!InVertexSelection.Contains(VertexIdx))
+							{
+								bAllIncluded = false;
+								break;
+							}
+						}
+
+						if (bAllIncluded)
+						{
+							OutSelection.AddUnique(TransformIndices[GeometryIdx]);
+						}
 					}
 				}
 			}
@@ -1475,10 +1485,15 @@ namespace GeometryCollection::Facades
 						const int32 FaceStart = FaceStarts[GeometryIdx];
 						const int32 FaceEnd = FaceStart + FaceCounts[GeometryIdx];
 
-						if (FaceIdx >= FaceStart && FaceIdx < FaceEnd)
+						const int32 TransformIndex = TransformIndices[GeometryIdx];
+						const bool bIsRigid = (!SimulationTypeAttribute.IsValid() || (SimulationTypeAttribute.IsValidIndex(TransformIndex) && SimulationTypeAttribute[TransformIndex] == FGeometryCollection::ESimulationTypes::FST_Rigid));
+						if (bIsRigid)
 						{
-							OutSelection.AddUnique(TransformIndices[GeometryIdx]);
-							break;
+							if (FaceIdx >= FaceStart && FaceIdx < FaceEnd)
+							{
+								OutSelection.AddUnique(TransformIndex);
+								break;
+							}
 						}
 					}
 				}
@@ -1489,21 +1504,26 @@ namespace GeometryCollection::Facades
 				{
 					const int32 FaceStart = FaceStarts[GeometryIdx];
 
-					bool bAllIncluded = true;
-					for (int32 Offset = 0; Offset < FaceCounts[GeometryIdx]; ++Offset)
+					const int32 TransformIndex = TransformIndices[GeometryIdx];
+					const bool bIsRigid = (!SimulationTypeAttribute.IsValid() || (SimulationTypeAttribute.IsValidIndex(TransformIndex) && SimulationTypeAttribute[TransformIndex] == FGeometryCollection::ESimulationTypes::FST_Rigid));
+					if (bIsRigid)
 					{
-						const int32 FaceIdx = FaceStart + Offset;
-
-						if (!InFaceSelection.Contains(FaceIdx))
+						bool bAllIncluded = true;
+						for (int32 Offset = 0; Offset < FaceCounts[GeometryIdx]; ++Offset)
 						{
-							bAllIncluded = false;
-							break;
-						}
-					}
+							const int32 FaceIdx = FaceStart + Offset;
 
-					if (bAllIncluded)
-					{
-						OutSelection.AddUnique(TransformIndices[GeometryIdx]);
+							if (!InFaceSelection.Contains(FaceIdx))
+							{
+								bAllIncluded = false;
+								break;
+							}
+						}
+
+						if (bAllIncluded)
+						{
+							OutSelection.AddUnique(TransformIndex);
+						}
 					}
 				}
 			}

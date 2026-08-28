@@ -2,6 +2,7 @@
 
 using UnrealBuildTool;
 using System.IO;
+using EpicGames.Core;
 
 public class UEOgg : ModuleRules
 {
@@ -66,7 +67,15 @@ public class UEOgg : ModuleRules
 		else if (Target.IsInPlatformGroup(UnrealPlatformGroup.IOS))
         {
 			string LibName = (Target.Architecture == UnrealArch.IOSSimulator) ? "libogg.sim.a" : "libogg.a";
-            PublicAdditionalLibraries.Add(Path.Combine(OggLibPath, "ios", LibName));        
+            string LibPath = Path.Combine(OggLibPath, PlatformSubdirectoryName);
+
+			// Some installs have the incorrect path of "IOS" instead of "ios", 
+			// so use the correct case sensitive path to keep UBA happy
+			DirectoryReference LibPathRef = new DirectoryReference(LibPath);
+			DirectoryReference FixedLibDirRef = DirectoryReference.FindCorrectCase(LibPathRef);
+
+            string LibFilePath = Path.Combine(FixedLibDirRef.FullName, LibName);
+            PublicAdditionalLibraries.Add(LibFilePath);
         }
     }
 }

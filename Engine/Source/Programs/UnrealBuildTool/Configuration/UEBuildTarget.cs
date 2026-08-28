@@ -2720,6 +2720,7 @@ namespace UnrealBuildTool
 				Makefile = context.Makefile,
 				TargetName = TargetName,
 				GenerateHeaderFuncs = context.GenerateHeaderFuncs,
+				bPrecompile = false,
 			};
 
 			RunCodeGen(BuildConfiguration, [codeGenContext], Logger);
@@ -2908,6 +2909,7 @@ namespace UnrealBuildTool
 			internal required TargetMakefile Makefile;
 			internal required string TargetName;
 			internal required List<GenerateHeaderFunc> GenerateHeaderFuncs;
+			internal required bool bPrecompile;
 			internal Task? uhtRun;
 			internal Task? uhtTimestamp;
 			internal Task? vniRun;

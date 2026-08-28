@@ -4,9 +4,11 @@
 #include "Variants/MovieSceneTimeWarpVariantPayloads.h"
 #include "Variants/MovieSceneTimeWarpGetter.h"
 #include "MovieScene.h"
+#include "MovieSceneSequence.h"
 #include "MovieSceneTimeHelpers.h"
 
 #include "UObject/FortniteMainBranchObjectVersion.h"
+#include "UObject/UObjectGlobals.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(MovieSceneTimeWarpVariant)
 
@@ -480,7 +482,19 @@ bool FMovieSceneTimeWarpVariant::ImportTextItem(const TCHAR*& Buffer, int32 Port
 			if (const TCHAR* Result = FMovieSceneCustomTimeWarpGetterStruct::StaticStruct()->ImportText(Buffer, &Struct, Parent, PortFlags, ErrorText, []{ return FMovieSceneCustomTimeWarpGetterStruct::StaticStruct()->GetName(); }))
 			{
 				Buffer = Result;
-				Set(Struct.Object);
+
+				// The getter is exported as a bare object path, so importing only ever resolves back to the getter owned by
+				// whatever exported it. Storing that pointer directly would make this variant share - and once saved, hard
+				// import - a private subobject belonging to another sequence, so materialize our own copy instead.
+				// Mirrors the outer choice made when a custom time-warp is first created (see FMovieSceneTimeWarpVariantCustomization).
+				UMovieSceneTimeWarpGetter* Getter = Struct.Object;
+				if (Getter && Parent)
+				{
+					UObject* GetterOuter = Parent->GetTypedOuter<UMovieSceneSequence>();
+					Getter = DuplicateObject(Getter, GetterOuter ? GetterOuter : Parent);
+				}
+
+				Set(Getter);
 				return true;
 			}
 			return false;

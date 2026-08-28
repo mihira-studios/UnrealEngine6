@@ -106,8 +106,6 @@ class FRayTracingBarycentricsCS : public FGlobalShader
 		SHADER_PARAMETER_RDG_TEXTURE_UAV(RWTexture2D<float4>, Output)
 		SHADER_PARAMETER_STRUCT_REF(FViewUniformShaderParameters, ViewUniformBuffer)
 		SHADER_PARAMETER_RDG_UNIFORM_BUFFER(FSceneUniformParameters, Scene)
-		SHADER_PARAMETER_RDG_UNIFORM_BUFFER(FNaniteRasterUniformParameters, NaniteRasterUniformBuffer)
-		SHADER_PARAMETER_RDG_UNIFORM_BUFFER(FNaniteShadingUniformParameters, NaniteShadingUniformBuffer)
 		SHADER_PARAMETER(float, RTDebugVisualizationNaniteCutError)
 		SHADER_PARAMETER(float, TimingScale)
 	END_SHADER_PARAMETER_STRUCT()
@@ -148,8 +146,6 @@ void RenderRayTracingBarycentricsCS(FRDGBuilder& GraphBuilder, const FViewInfo& 
 	PassParameters->Output = GraphBuilder.CreateUAV(SceneColor);
 	PassParameters->ViewUniformBuffer = View.ViewUniformBuffer;
 	PassParameters->Scene = View.GetSceneUniforms().GetBuffer(GraphBuilder);
-	PassParameters->NaniteRasterUniformBuffer = CreateDebugNaniteRasterUniformBuffer(GraphBuilder);
-	PassParameters->NaniteShadingUniformBuffer = CreateDebugNaniteShadingUniformBuffer(GraphBuilder);
 
 	PassParameters->RTDebugVisualizationNaniteCutError = 0.0f;
 	PassParameters->TimingScale = GetRayTracingDebugTimingScale();

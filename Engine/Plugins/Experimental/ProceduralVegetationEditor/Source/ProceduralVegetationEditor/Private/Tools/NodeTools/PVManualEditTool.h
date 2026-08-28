@@ -71,8 +71,13 @@ protected:
 	virtual void OnNodeSettingsChanged(UPCGSettings* InNodeSettings, EPCGChangeType InChangeType) override;
 	// ~End UPCGAssetEditorInteractiveTool Interface
 
+	// ~Begin UPVBaseInteractiveTool Interface
+	virtual void OnNodeExecuted() override;
+	// ~End UPVBaseInteractiveTool Interface
+
 private:
-	void InitializeToolData();
+	void InitializeTool();
+	bool IsToolInitialized() const;
 
 	void OnGizmoTransformBegin(UTransformProxy* TransformProxy);
 	void OnGizmoTransformChanged(UTransformProxy* TransformProxy, FTransform Transform);

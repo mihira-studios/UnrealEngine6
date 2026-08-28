@@ -10,9 +10,14 @@
 class FCineAssemblySchemaSequencerCustomization : public ISequencerCustomization
 {
 public:
+	FCineAssemblySchemaSequencerCustomization();
+
 	virtual void RegisterSequencerCustomization(FSequencerCustomizationBuilder& Builder) override;
-	virtual void UnregisterSequencerCustomization() override {}
+	virtual void UnregisterSequencerCustomization() override;
 
 private:
 	ESequencerPasteSupport OnPaste();
+
+	/** Customizations inherited from ULevelSequence that should be applied alongside this customization. */
+	TArray<TUniquePtr<ISequencerCustomization>> BaseCustomizations;
 };

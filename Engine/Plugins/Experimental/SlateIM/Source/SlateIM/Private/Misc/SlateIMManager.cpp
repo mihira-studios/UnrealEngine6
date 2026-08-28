@@ -380,7 +380,11 @@ namespace SlateIM
 
 	bool FSlateIMManager::CanUpdateSlateIM() const
 	{
-		return !bIsSlateIMModalOpen && !UE::IsSavingPackage(nullptr) && FSlateApplication::IsInitialized() && FSlateApplication::Get().GetNumExternalModalWindowsActive() == 0;
+		return !bIsSlateIMModalOpen
+			&& !UE::IsSavingPackage(nullptr)
+			&& FSlateApplication::IsInitialized()
+			&& FSlateApplication::Get().GetNumExternalModalWindowsActive() == 0
+			&& !FSlateApplication::Get().GetActiveModalWindow().IsValid();
 	}
 
 	void FSlateIMManager::ValidateRootName(FName RootName) const

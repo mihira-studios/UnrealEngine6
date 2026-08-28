@@ -19,14 +19,14 @@ namespace Audio
 		}
 		else
 		{
-			CaptureDevice.GetDeviceIdFromIndex(DeviceIndex, eAll, DeviceId);
+			CaptureDevice.GetDeviceIdFromIndex(DeviceIndex, eCapture, DeviceId);
 		}
 
 		if (!DeviceId.IsEmpty())
 		{
 			FWasapiDeviceEnumeration::FDeviceInfo DeviceInfo;
 
-			// DeviceIndex is for collection of all devices here
+			// DeviceIndex is for collection of all capture devices here
 			if (CaptureDevice.GetDeviceInfo(DeviceId, DeviceInfo))
 			{
 				FCaptureDeviceInfo CaptureDeviceInfo;

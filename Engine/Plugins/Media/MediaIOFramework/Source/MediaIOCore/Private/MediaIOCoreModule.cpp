@@ -5,6 +5,7 @@
 #include "IMediaIOCoreDeviceProvider.h"
 #include "IMediaIOCoreModule.h"
 #include "Interfaces/IPluginManager.h"
+#include "MediaIOCoreDisplayedFieldRegistry.h"
 #include "Misc/Paths.h"
 #include "Modules/ModuleManager.h"
 #include "ShaderCore.h"
@@ -22,8 +23,16 @@ public:
 	{
 		FString PluginShaderDir = FPaths::Combine(IPluginManager::Get().FindPlugin(TEXT("MediaIOFramework"))->GetBaseDir(), TEXT("Shaders"));
 		AddShaderSourceDirectoryMapping(TEXT("/MediaIOShaders"), PluginShaderDir);
+
+		// Record which field each synced input displays so interlaced outputs can lock their field phase to it.
+		UE::MediaIOCore::FDisplayedFieldRegistry::Initialize();
 	}
-	
+
+	virtual void ShutdownModule() override
+	{
+		UE::MediaIOCore::FDisplayedFieldRegistry::Shutdown();
+	}
+
 	virtual void RegisterDeviceProvider(IMediaIOCoreDeviceProvider* InProvider) override
 	{
 		if (InProvider)

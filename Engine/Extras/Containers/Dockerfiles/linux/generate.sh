@@ -45,6 +45,9 @@ function generateDockerfile {
 		# 
 		--opt build-secret-vars='["IsBuildMachine", "UE_HORDE_URL","UE_HORDE_TOKEN","UE_CloudDataCacheAccessToken","UE_CloudDataCacheHost","UE_CloudDataCacheHttpVersion","UE_CloudDataCacheWriteOnly","UE_CloudPublishDescriptorHost","UE_CloudPublishDescriptorHttpVersion","UE_CloudPublishHost","UE_CloudPublishHttpVersion"]'
 		
+		# This disables UBA for any miscellaneous build steps outside of the main step that creates the Installed Build
+		--opt standalone-build-args='-AllCores -NoUBA'
+		
 		# This automatically sets the Build ID so we don't need to specify it manually (requires ue4-docker version 0.0.119 or newer)
 		--opt automatic-build-id=true
 		

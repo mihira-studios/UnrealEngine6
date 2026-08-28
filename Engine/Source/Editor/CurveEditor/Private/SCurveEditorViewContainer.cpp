@@ -433,12 +433,18 @@ void SCurveEditorViewContainer::OnMouseCaptureLost(const FCaptureLostEvent& Capt
 	{
 		return;
 	}
-	GEditor->GetTimerManager()->SetTimerForNextTick([this]()
+	// Deferred to next tick because this can fire during OnMouseMove(). Capture weak (the widget may be
+	// destroyed first) and re-test DragOperation, which the completing drag (mouse up / Escape) can reset
+	// between scheduling and firing - dereferencing it unset would assert in TOptional::GetValue().
+	GEditor->GetTimerManager()->SetTimerForNextTick([WeakThis = StaticCastWeakPtr<SCurveEditorViewContainer>(AsWeak())]()
 		{
-			if (!HasMouseCapture())
+			if (TSharedPtr<SCurveEditorViewContainer> This = WeakThis.Pin())
 			{
-				DragOperation->Cancel();
-				DragOperation.Reset();
+				if (!This->HasMouseCapture() && This->DragOperation.IsSet())
+				{
+					This->DragOperation->Cancel();
+					This->DragOperation.Reset();
+				}
 			}
 		});
 #endif

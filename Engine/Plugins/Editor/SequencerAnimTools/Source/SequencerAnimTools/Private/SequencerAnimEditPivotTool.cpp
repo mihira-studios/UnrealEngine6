@@ -328,6 +328,10 @@ void USequencerPivotTool::Setup()
 	UInteractiveTool::Setup();
 
 	ClickBehavior = NewObject<USingleClickInputBehavior>(this);
+	// TODO: This dummy modifier was added to respect binding-complexity-based input priority.
+	// Ctrl is currently queried outside of ITF in IsHitByClick()
+	// It should be replaced by correct use of the modifier system.
+	ClickBehavior->Modifiers.RegisterModifier(-1, FInputDeviceState::IsCtrlKeyDown);
 	ClickBehavior->Initialize(this);
 	AddInputBehavior(ClickBehavior);
 

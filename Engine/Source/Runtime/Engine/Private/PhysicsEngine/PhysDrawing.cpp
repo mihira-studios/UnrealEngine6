@@ -1215,9 +1215,9 @@ void FKSkinnedTriangleMeshElem::DrawElemWire(class FPrimitiveDrawInterface* PDI,
 		PDI->AddReserveLines(SDPG_World, Elements.Num() * 3);
 		for (const Chaos::TVec3<int32>& Element : Elements)
 		{
-			const FVector P0 = ElemTM.TransformPosition(FVector(Positions[Element[0]]));
-			const FVector P1 = ElemTM.TransformPosition(FVector(Positions[Element[1]]));
-			const FVector P2 = ElemTM.TransformPosition(FVector(Positions[Element[2]]));
+			const FVector P0 = ElemTM.TransformPosition(FVector(Positions[Element[0]]) * Scale);  // ElemTM has scale removed
+			const FVector P1 = ElemTM.TransformPosition(FVector(Positions[Element[1]]) * Scale);
+			const FVector P2 = ElemTM.TransformPosition(FVector(Positions[Element[2]]) * Scale);
 			PDI->DrawLine(P0, P1, Color, SDPG_World);
 			PDI->DrawLine(P1, P2, Color, SDPG_World);
 			PDI->DrawLine(P2, P0, Color, SDPG_World);
@@ -1235,7 +1235,7 @@ void FKSkinnedTriangleMeshElem::DrawElemSolid(class FPrimitiveDrawInterface* PDI
 		FDynamicMeshBuilder MeshBuilder(PDI->View->GetFeatureLevel());
 		for (const Chaos::Softs::FSolverVec3& Position : Positions)
 		{
-			MeshBuilder.AddVertex(FDynamicMeshVertex(FVector3f(Position)));
+			MeshBuilder.AddVertex(FDynamicMeshVertex(FVector3f(Position) * Scale));  // ElemTM has scale removed
 		}
 		for (const Chaos::TVec3<int32>& Element : Elements)
 		{

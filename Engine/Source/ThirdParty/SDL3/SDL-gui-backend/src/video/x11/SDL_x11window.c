@@ -2405,6 +2405,28 @@ bool X11_SetWindowFocusable(SDL_VideoDevice *_this, SDL_Window *window, bool foc
 
         return true;
     }
+/* EG BEGIN */
+    // Epic Games: tooltip windows are created input-transparent (empty ShapeInput region) so the
+    // cursor falls through to whatever is behind them. When UE expands a tooltip into an interactive
+    // (Ctrl+Alt) documentation tooltip it toggles focusability; restore the default full-window input
+    // region so the tooltip can receive pointer input, and put the empty region back when it returns
+    // to a passive tooltip. Keyboard focus is deliberately left untouched.
+    else if (window->flags & SDL_WINDOW_TOOLTIP) {
+#ifdef SDL_VIDEO_DRIVER_X11_XSHAPE
+        SDL_WindowData *data = window->internal;
+        Display *display = data->videodata->display;
+        if (focusable) {
+            X11_XShapeCombineMask(display, data->xwindow, ShapeInput, 0, 0, None, ShapeSet);
+        } else {
+            Region region = X11_XCreateRegion();
+            X11_XShapeCombineRegion(display, data->xwindow, ShapeInput, 0, 0, region, ShapeSet);
+            X11_XDestroyRegion(region);
+        }
+        X11_XFlush(display);
+#endif
+        return true;
+    }
+/* EG END */
 
     return true;
 }

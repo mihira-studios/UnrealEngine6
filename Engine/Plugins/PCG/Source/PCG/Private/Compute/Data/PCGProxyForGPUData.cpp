@@ -191,7 +191,10 @@ bool FPCGProxyForGPUDataCollection::GetCPUData(FPCGContext* InContext, int32 InD
 
 			FRDGPooledBuffer* RDGBuffer = Buffer.GetReference();
 
-			ReadbackRequest->EnqueueCopy(RHICmdList, Buffer->GetRHI());
+			FRHIBuffer* SourceBufferRHI = Buffer->GetRHI();
+			RHICmdList.Transition(FRHITransitionInfo(SourceBufferRHI, ERHIAccess::Unknown, ERHIAccess::CopySrc));
+
+			ReadbackRequest->EnqueueCopy(RHICmdList, SourceBufferRHI);
 
 			auto ExecuteAsync = [](auto&& RunnerFunc) -> void
 			{

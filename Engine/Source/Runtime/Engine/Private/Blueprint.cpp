@@ -521,6 +521,7 @@ void UBlueprint::Serialize(FArchive& Ar)
 bool UBlueprint::RenameGeneratedClasses(const TCHAR* NewName, UObject* NewOuter, ERenameFlags Flags)
 {
 	const bool bRenameGeneratedClasses = !(Flags & REN_SkipGeneratedClasses);
+	const bool bIsTest = Flags & REN_Test;
 
 	if (bRenameGeneratedClasses)
 	{
@@ -533,36 +534,20 @@ bool UBlueprint::RenameGeneratedClasses(const TCHAR* NewName, UObject* NewOuter,
 				}
 			};
 
-		const auto CheckRedirectors = [](FName NewClassName, UClass* OldClass, UObject* NewOuter)
-			{
-				if (UObjectRedirector* Redirector = FindObjectFast<UObjectRedirector>(NewOuter, NewClassName))
-				{
-					// If we found a redirector, check that the object it points to is of the same class.
-					const bool bFoundRedirector =
-						Redirector->DestinationObject &&
-						(Redirector->DestinationObject->GetClass() == OldClass->GetClass())
-					;
-
-					if (bFoundRedirector)
-					{
-						Redirector->Rename(nullptr, GetTransientPackage(), REN_DontCreateRedirectors | REN_AllowPackageLinkerMismatch);
-					}
-				}
-			};
-
 		FName NewSkelClassName;
 		FName NewGenClassName;
 		GetBlueprintClassNames(NewGenClassName, NewSkelClassName, FName(NewName));
 
 		UPackage* NewTopLevelObjectOuter = NewOuter ? NewOuter->GetOutermost() : nullptr;
+
 		if (GeneratedClass != nullptr)
 		{
 			const FString NewGenClassNameString = NewGenClassName.ToString();
-
-			TryFreeName(NewGenClassNameString, NewTopLevelObjectOuter, Flags);
-			CheckRedirectors(NewGenClassName, GeneratedClass, NewTopLevelObjectOuter);
-			const bool bMovedOK = GeneratedClass->Rename(*NewGenClassNameString, NewTopLevelObjectOuter, Flags);
-			if (!bMovedOK)
+			if (!bIsTest)
+			{
+				TryFreeName(NewGenClassNameString, NewTopLevelObjectOuter, Flags);
+			}
+			if (!GeneratedClass->Rename(*NewGenClassNameString, NewTopLevelObjectOuter, Flags))
 			{
 				return false;
 			}
@@ -576,11 +561,11 @@ bool UBlueprint::RenameGeneratedClasses(const TCHAR* NewName, UObject* NewOuter,
 		if (bShouldMoveSkeleton)
 		{
 			const FString NewSkelClassNameString = NewSkelClassName.ToString();
-
-			TryFreeName(NewSkelClassNameString, NewTopLevelObjectOuter, Flags);
-			CheckRedirectors(NewSkelClassName, SkeletonGeneratedClass, NewTopLevelObjectOuter);
-			const bool bMovedOK = SkeletonGeneratedClass->Rename(*NewSkelClassNameString, NewTopLevelObjectOuter, Flags);
-			if (!bMovedOK)
+			if (!bIsTest)
+			{
+				TryFreeName(NewSkelClassNameString, NewTopLevelObjectOuter, Flags);
+			}
+			if (!SkeletonGeneratedClass->Rename(*NewSkelClassNameString, NewTopLevelObjectOuter, Flags))
 			{
 				return false;
 			}

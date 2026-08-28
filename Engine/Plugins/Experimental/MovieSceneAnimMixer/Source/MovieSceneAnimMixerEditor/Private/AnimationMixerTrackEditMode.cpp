@@ -28,6 +28,8 @@
 #include "Tools/TrailCategory.h"
 #include "Tools/MotionTrailOptions.h"
 #include "Systems/MovieSceneRootMotionSystem.h"
+#include "Systems/MovieSceneAnimMixerSystem.h"
+#include "EntitySystem/MovieSceneEntitySystemLinker.h"
 #include "Tools/MotionTrailMenuHelpers.h"
 #include "UnrealEdGlobals.h"
 
@@ -52,6 +54,21 @@ void FOffsetDragState::SnapshotFromDecoration(UMovieSceneRootMotionSettingsDecor
 	if (Decoration->Rotation[0].Evaluate(Time, Val)) { DragStartRotationOffset.Roll = Val; }
 	if (Decoration->Rotation[1].Evaluate(Time, Val)) { DragStartRotationOffset.Pitch = Val; }
 	if (Decoration->Rotation[2].Evaluate(Time, Val)) { DragStartRotationOffset.Yaw = Val; }
+}
+
+void FOffsetDragState::AccumulateWorldDelta(const FVector& WorldDrag, const FRotator& WorldRot, const FTransform& ComponentTransform, const FQuat& AccumulatedRotation, bool bWorldSpace)
+{
+	// In world space the mesh component transform cancels out of the conversion: the
+	// compensation divides by it and the skeleton renders the root bone back through it, and
+	// the actor transform it is conjugated by cancels against the store. That leaves the
+	// accumulated frame alone, so a world drag needs no component-space mapping at all. In
+	// animation space the root bone still renders through the mesh, so unwind that whole
+	// transform - scale included - there.
+	FVector LocalDrag = bWorldSpace ? WorldDrag : ComponentTransform.InverseTransformVector(WorldDrag);
+
+	LocalDrag = AccumulatedRotation.UnrotateVector(LocalDrag);
+	AccumulatedLocalDrag += LocalDrag;
+	AccumulatedLocalRot += WorldRot;
 }
 
 } // namespace UE::Sequencer
@@ -635,16 +652,19 @@ bool UAnimationMixerTrackEditMode::InputDelta(FEditorViewportClient* InViewportC
 					? Data.MeshComp->GetComponentTransform()
 					: FTransform::Identity;
 
-				// Accumulate the drag delta in component-local space so the
-				// offset channels receive values in animation space
-				if (bDoTranslation)
-				{
-					DragState.AccumulatedLocalDrag += ComponentTransform.InverseTransformVector(InDrag);
-				}
-				if (bDoRotation)
-				{
-					DragState.AccumulatedLocalRot += InRot;
-				}
+				// Map the world-space drag into the offset's space (see AccumulateWorldDelta),
+				// feeding only the deltas the active widget produced this frame.
+				const bool bWorldSpace = (EMovieSceneRootMotionSpace)Data.Decoration->RootMotionSpace.GetDefault().Get(
+					(uint8)EMovieSceneRootMotionSpace::AnimationSpace) == EMovieSceneRootMotionSpace::WorldSpace;
+
+				const FQuat AccumulatedRotation = GetCachedAnimSpaceAccumulatedRotation(Data.Section.Get());
+
+				DragState.AccumulateWorldDelta(
+					bDoTranslation ? InDrag : FVector::ZeroVector,
+					bDoRotation ? InRot : FRotator::ZeroRotator,
+					ComponentTransform,
+					AccumulatedRotation,
+					bWorldSpace);
 
 				if (!bManipulatorMadeChange)
 				{
@@ -829,6 +849,15 @@ void UAnimationMixerTrackEditMode::KeyOffsetChannels(
 	}
 }
 
+FQuat UAnimationMixerTrackEditMode::GetCachedAnimSpaceAccumulatedRotation(UMovieSceneSection* Section) const
+{
+	if (const FCachedSectionPose* Cached = CachedSectionPoses.Find(FObjectKey(Section)))
+	{
+		return Cached->AnimSpaceAccumulatedTransform.GetRotation();
+	}
+	return FQuat::Identity;
+}
+
 UAnimationMixerTrackEditMode::FCachedSectionPose& UAnimationMixerTrackEditMode::GetOrEvaluateSectionPose(
 	UMovieSceneSection* Section,
 	UMovieSceneAnimationMixerTrack* MixerTrack,
@@ -889,6 +918,7 @@ UAnimationMixerTrackEditMode::FCachedSectionPose& UAnimationMixerTrackEditMode::
 	}
 
 	CachedPose.RootMotionTransform = PoseResult.RootMotionTransform;
+	CachedPose.AnimSpaceAccumulatedTransform = PoseResult.AnimSpaceAccumulatedTransform;
 	CachedPose.Pose = MoveTemp(PoseResult.Pose);
 	CachedPose.RefPoseHandle = MoveTemp(RefPoseHandle);
 
@@ -904,6 +934,28 @@ UAnimationMixerTrackEditMode::FCachedSectionPose& UAnimationMixerTrackEditMode::
 		// for the evaluated time, which matters for out-of-range sections that are
 		// clamped to their nearest edge rather than drawn at the current playhead.
 		const FTransform ComponentTransform = CachedPose.RootMotionTransform;
+
+		// RootMotionTransform is the world-space root motion; for component-space-root
+		// destinations the runtime instead applies it on the root bone and renders through
+		// the mesh component transform. Reproduce that projection so the drawn root matches
+		// the rendered one for meshes offset from the actor root. Other destinations (and
+		// missing live data) keep the world-space value.
+		FTransform RenderedRootTransform = FTransform::Identity;
+		bool bUseRenderedRoot = false;
+		if (UMovieSceneAnimMixerSystem* AnimMixerSystem = Linker->FindSystem<UMovieSceneAnimMixerSystem>())
+		{
+			if (TSharedPtr<FMovieSceneMixerRootMotionComponentData> RootMotionData =
+					AnimMixerSystem->FindRootMotion(FObjectKey(SkelMeshComp)))
+			{
+				if (RootMotionData->bComponentSpaceRoot)
+				{
+					RenderedRootTransform =
+						RootMotionData->ConvertWorldSpaceRootToComponentSpace(CachedPose.RootMotionTransform)
+						* SkelMeshComp->GetComponentTransform();
+					bUseRenderedRoot = true;
+				}
+			}
+		}
 
 		const TArrayView<const FBoneIndexType> ParentMap =
 			CachedPose.RefPoseHandle.GetRef<UE::UAF::FReferencePose>()
@@ -933,7 +985,7 @@ UAnimationMixerTrackEditMode::FCachedSectionPose& UAnimationMixerTrackEditMode::
 
 			if (ParentIdx == INDEX_NONE)
 			{
-				CachedPose.WorldBoneTransforms[BoneIdx] = LocalTransform * ComponentTransform;
+				CachedPose.WorldBoneTransforms[BoneIdx] = bUseRenderedRoot ? RenderedRootTransform : LocalTransform * ComponentTransform;
 			}
 			else if (ParentIdx < NumBones)
 			{

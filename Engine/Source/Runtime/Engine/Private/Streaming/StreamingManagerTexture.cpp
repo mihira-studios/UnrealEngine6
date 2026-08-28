@@ -2480,45 +2480,67 @@ bool FRenderAssetStreamingManager::HandleListStreamingRenderAssetsCommand( const
 		FTexturePlatformData** TexturePlatformData = Cast<UTexture>(RenderAsset) ? const_cast<UTexture*>(Cast<UTexture>(RenderAsset))->GetRunningPlatformData() : nullptr;
 		if (AssetType == EStreamableRenderAssetType::Texture && TexturePlatformData && *TexturePlatformData)
 		{
-			const UTexture2D* Texture2D = Cast<UTexture2D>(RenderAsset);
-			const UVolumeTexture* VolumeTexture = Cast<UVolumeTexture>(RenderAsset);
-			const UTexture2DArray* Texture2DArray = Cast<UTexture2DArray>(RenderAsset);
-			const TIndirectArray<struct FTexture2DMipMap>& TextureMips = (*TexturePlatformData)->Mips;
-
-			auto OutputMipsString = [&](int32 OutputIndex)->FString
+			if ((*TexturePlatformData)->VTData)
 			{
-				const FTexture2DMipMap& OutputMips = TextureMips[OutputIndex];
-				if (Texture2D)
-				{
-					return FString::Printf(TEXT("%dx%d"), OutputMips.SizeX, OutputMips.SizeY);
-				}
-				else if (VolumeTexture)
-				{
-					return FString::Printf(TEXT("%dx%dx%d"), OutputMips.SizeX, OutputMips.SizeY, OutputMips.SizeZ);
-				}
-				else if (Texture2DArray)
-				{
-					return FString::Printf(TEXT("%dx%d*%d"), OutputMips.SizeX, OutputMips.SizeY, OutputMips.SizeZ);
-				}
-				else // Unkown type fallback
-				{
-					return FString::Printf(TEXT("%d?%d?%d"), OutputMips.SizeX, OutputMips.SizeY, OutputMips.SizeZ);
-				}
-			};
+				// Output virtual texture specific information.
+				// TODO: A per-texture streamed-tile count from the VT pool (see r.VT.DumpPoolUsage) would be more meaningful here.
+				// But it would need a public Renderer query API to access from Engine.
 
-			if (StreamingRenderAsset.LastRenderTime != UE_MAX_FLT)
-			{
-				UE_LOGF(LogContentStreaming, Log, "    Current=%ls  Wanted=%ls MaxAllowed=%ls LastRenderTime=%.3f BudgetBias=%d Group=%ls",
-					*OutputMipsString(CurrentMipIndex), *OutputMipsString(WantedMipIndex), *OutputMipsString(MaxAllowedMipIndex),
-					StreamingRenderAsset.LastRenderTime, StreamingRenderAsset.BudgetMipBias,
+				const UTexture2D* Texture2D = Cast<UTexture2D>(RenderAsset);
+				const int32 SizeX = Texture2D ? Texture2D->GetSizeX() : 0;
+				const int32 SizeY = Texture2D ? Texture2D->GetSizeY() : 0;
+				const int32 NumVTMips = (*TexturePlatformData)->GetNumVTMips();
+				const float LastRenderTime = StreamingRenderAsset.LastRenderTime;
+
+				UE_LOGF(LogContentStreaming, Log, "    [VT] Size=%dx%d NumVTMips=%d CurrentLOD=%d WantedLOD=%d MaxAllowedLOD=%d LastRenderTime=%ls BudgetBias=%d Group=%ls",
+					SizeX, SizeY, NumVTMips,
+					CurrentMipIndex, WantedMipIndex, MaxAllowedMipIndex,
+					LastRenderTime == UE_MAX_FLT ? TEXT("NotTracked") : *FString::Printf(TEXT("%.3f"), LastRenderTime),
+					StreamingRenderAsset.BudgetMipBias,
 					UTexture::GetTextureGroupString(static_cast<TextureGroup>(StreamingRenderAsset.LODGroup)));
 			}
 			else
 			{
-				UE_LOGF(LogContentStreaming, Log, "    Current=%ls Wanted=%ls MaxAllowed=%ls BudgetBias=%d Group=%ls",
-					*OutputMipsString(CurrentMipIndex), *OutputMipsString(WantedMipIndex), *OutputMipsString(MaxAllowedMipIndex),
-					StreamingRenderAsset.BudgetMipBias,
-					UTexture::GetTextureGroupString(static_cast<TextureGroup>(StreamingRenderAsset.LODGroup)));
+				const UTexture2D* Texture2D = Cast<UTexture2D>(RenderAsset);
+				const UVolumeTexture* VolumeTexture = Cast<UVolumeTexture>(RenderAsset);
+				const UTexture2DArray* Texture2DArray = Cast<UTexture2DArray>(RenderAsset);
+				const TIndirectArray<struct FTexture2DMipMap>& TextureMips = (*TexturePlatformData)->Mips;
+
+				auto OutputMipsString = [&](int32 OutputIndex)->FString
+				{
+					const FTexture2DMipMap& OutputMips = TextureMips[OutputIndex];
+					if (Texture2D)
+					{
+						return FString::Printf(TEXT("%dx%d"), OutputMips.SizeX, OutputMips.SizeY);
+					}
+					else if (VolumeTexture)
+					{
+						return FString::Printf(TEXT("%dx%dx%d"), OutputMips.SizeX, OutputMips.SizeY, OutputMips.SizeZ);
+					}
+					else if (Texture2DArray)
+					{
+						return FString::Printf(TEXT("%dx%d*%d"), OutputMips.SizeX, OutputMips.SizeY, OutputMips.SizeZ);
+					}
+					else // Unkown type fallback
+					{
+						return FString::Printf(TEXT("%d?%d?%d"), OutputMips.SizeX, OutputMips.SizeY, OutputMips.SizeZ);
+					}
+				};
+
+				if (StreamingRenderAsset.LastRenderTime != UE_MAX_FLT)
+				{
+					UE_LOGF(LogContentStreaming, Log, "    Current=%ls  Wanted=%ls MaxAllowed=%ls LastRenderTime=%.3f BudgetBias=%d Group=%ls",
+						*OutputMipsString(CurrentMipIndex), *OutputMipsString(WantedMipIndex), *OutputMipsString(MaxAllowedMipIndex),
+						StreamingRenderAsset.LastRenderTime, StreamingRenderAsset.BudgetMipBias,
+						UTexture::GetTextureGroupString(static_cast<TextureGroup>(StreamingRenderAsset.LODGroup)));
+				}
+				else
+				{
+					UE_LOGF(LogContentStreaming, Log, "    Current=%ls Wanted=%ls MaxAllowed=%ls BudgetBias=%d Group=%ls",
+						*OutputMipsString(CurrentMipIndex), *OutputMipsString(WantedMipIndex), *OutputMipsString(MaxAllowedMipIndex),
+						StreamingRenderAsset.BudgetMipBias,
+						UTexture::GetTextureGroupString(static_cast<TextureGroup>(StreamingRenderAsset.LODGroup)));
+				}
 			}
 		}
 		else

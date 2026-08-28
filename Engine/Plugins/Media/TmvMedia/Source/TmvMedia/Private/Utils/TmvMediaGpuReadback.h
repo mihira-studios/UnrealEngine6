@@ -37,8 +37,15 @@ struct FTmvMediaTextureReadbackParams
 /**
  * Represents a readback request scheduled with CopyToStagingBuffer
  * Wraps a staging buffer with a FRHIGPUFence for synchronization.
- * 
- * Copied from FRHIGPUMemoryReadback. Difference is, mip index is supported.
+ *
+ * Forked from FRHIGPUMemoryReadback / FRHIGPUTextureReadback, which diverge in four ways:
+ * - EnqueueCopy takes a source mip index;
+ * - Lock/Unlock may run outside the render thread where the RHI allows it, keeping the readback copy
+ *   off the render thread on those platforms. Gated on SupportsAnyThreadReadback, which is false on
+ *   Metal; callers must branch on it rather than assume, since Lock returns nullptr and Unlock is
+ *   fatal if called off the render thread where it is unsupported;
+ * - staging reuse revalidates extent and format, not just dimension;
+ * - the deprecated Lock/Unlock overloads are dropped.
  */
 class FTmvMediaGpuReadback
 {

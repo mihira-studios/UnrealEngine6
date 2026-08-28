@@ -37,14 +37,19 @@ public:
 	void UpdateLoadedActorsState();
 	void UpdateVisibility(const FVector& InCameraLocation, double InMinDrawDistance, double InMaxDrawDistance, bool bForceVisibilityUpdate);
 
-	void SetHLODLoadingState(bool bInShouldBeLoaded);
+	// Returns true if the loading state changed.
+	bool SetHLODLoadingState(bool bInShouldBeLoaded);
 
-	void RegisterHLODActor(AWorldPartitionHLOD* Actor);
+	void RegisterHLODActor(AWorldPartitionHLOD* Actor, bool bInHideActor);
 	void UnregisterHLODActor(AWorldPartitionHLOD* Actor);
+	void UpdateHLODActor(AWorldPartitionHLOD* Actor);
 
 private:
 	void OnActorDescContainerInstanceRegistered(UActorDescContainerInstance* InContainerInstance);
 	void OnActorDescContainerInstanceUnregistered(UActorDescContainerInstance* InContainerInstance);
+
+	FHLODSceneNode* FindHLODActorNode(const FGuid& InActorGuid) const;
+	void RemoveFromTopLevelHLODActorNodes(FHLODSceneNode* InHLODSceneNode);
 
 private:
 	struct FContainerInstanceHLODActorData

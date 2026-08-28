@@ -947,6 +947,10 @@ public:
 		case BLEND_Additive:
 		case BLEND_AlphaComposite:
 		case BLEND_AlphaHoldout:
+		//Also gracefully handle Substrate blend mode in case it is disabled.
+		//case BLEND_TranslucentGreyTransmittance:	=> BLEND_Translucent
+		//case BLEND_ColoredTransmittanceOnly:		=> BLEND_Modulate
+		case BLEND_TranslucentColoredTransmittance:
 			{
 				switch (InMaterialProperty)
 				{

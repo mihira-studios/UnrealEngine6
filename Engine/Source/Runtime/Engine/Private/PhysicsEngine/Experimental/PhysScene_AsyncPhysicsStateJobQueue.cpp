@@ -75,11 +75,17 @@ void FPhysScene_AsyncPhysicsStateJobQueue::AddJob(const FJob& Job)
 
 	if (DeferNewJobsScopeCount > 0)
 	{
+		// DeferredJobs is game-thread-only; no lock required.
+		checkSlow(!DeferredJobs.Contains(Job));
 		DeferredJobs.Add(Job);
 	}
 	else
 	{
 		FWriteScopeLock Lock(JobsLock);
+		// Identity is (Processor, Type); all current drivers (UActorComponent, UFastGeoContainer)
+		// gate their registration state machine so at most one job per processor+type is ever in
+		// flight. RemoveJob relies on this invariant to remove a single instance on every branch.
+		checkSlow(!JobsToExecute.Contains(Job) && !CompletedJobs.Contains(Job) && !(ExecutingJob == Job));
 		JobsToExecute.Add(Job);
 	}
 }
@@ -89,36 +95,56 @@ void FPhysScene_AsyncPhysicsStateJobQueue::RemoveJob(const FJob& Job)
 	TRACE_CPUPROFILER_EVENT_SCOPE(FPhysScene_AsyncPhysicsStateJobQueue::RemoveJob);
 	check(IsInGameThread());
 	check(Job.IsValid());
-	Job.Owner = this;
+
+	// The caller identifies the job by Processor+Type only (operator==), so the temporary
+	// Job passed in has an empty RootedInputs set. The stored instance carries the RootedInputs
+	// populated by OnPreExecute_GameThread; OnPostExecute_GameThread must run against that instance
+	// so the root references tracked in RootCounts are released. Running it against the empty
+	// temporary would leak RootCounts and trip ensure(RootCounts.IsEmpty()) at scene teardown.
+	TOptional<FJob> FoundJob;
+
+	// Removes the single stored instance matching Job (identity is Processor+Type). When bCapture is
+	// set, the removed instance is copied into FoundJob so OnPostExecute_GameThread can run against
+	// it (it carries the RootedInputs; the caller's temporary does not). The wait path passes false
+	// because FoundJob already holds the instance to post-execute -- there it only needs to drop the
+	// stale copy so it is not executed or post-executed a second time.
+	auto ExtractJob = [&Job, &FoundJob](TArray<FJob>& Jobs, bool bCapture = true) -> bool
+	{
+		int32 Index = INDEX_NONE;
+		if (Jobs.Find(Job, Index))
+		{
+			if (bCapture)
+			{
+				FoundJob = Jobs[Index];
+			}
+			Jobs.RemoveAt(Index);
+			return true;
+		}
+		return false;
+	};
 
 	bool bWaitForJobToComplete = false;
-	bool bFoundJob = false;
 	{
 		FWriteScopeLock Lock(JobsLock);
-		// First test in CompletedJobs, if found, leave JobsToExecute 
-		// as it will be cleaned up by the async task.
-		if (CompletedJobs.Remove(Job))
+		// First test in CompletedJobs; if found, leave JobsToExecute as it will be
+		// cleaned up (by position) by the async task.
+		if (!ExtractJob(CompletedJobs))
 		{
-			bFoundJob = true;
-		}
-		// If the job is executing, wait for it to complete
-		else if (ExecutingJob == Job)
-		{
-			bFoundJob = true;
-			bWaitForJobToComplete = true;
-		}
-		// Else it's safe to remove it from JobsToExecute
-		else if (JobsToExecute.Remove(Job))
-		{
-			bFoundJob = true;
-		}
-		else if (DeferredJobs.Remove(Job))
-		{
-			bFoundJob = true;
+			// If the job is executing, snapshot it and wait for it to complete below
+			if (ExecutingJob == Job)
+			{
+				FoundJob = ExecutingJob;
+				bWaitForJobToComplete = true;
+			}
+			// Else it's safe to remove it from JobsToExecute, or from DeferredJobs
+			else if (!ExtractJob(JobsToExecute))
+			{
+				ExtractJob(DeferredJobs);
+			}
 		}
 	}
 
-	if (bFoundJob)
+	if (FoundJob.IsSet())
 	{
 		if (bWaitForJobToComplete)
 		{
@@ -126,7 +152,7 @@ void FPhysScene_AsyncPhysicsStateJobQueue::RemoveJob(const FJob& Job)
 			AsyncJobTask.Wait();
 			FWriteScopeLock Lock(JobsLock);
 			// If job is completed, needs to be removed from CompletedJobs
-			if (!CompletedJobs.Remove(Job))
+			if (!ExtractJob(CompletedJobs, /*bCapture*/ false))
 			{
 				// Else if it's still the executing job, finish executing it
 				if (ExecutingJob == Job)
@@ -134,12 +160,14 @@ void FPhysScene_AsyncPhysicsStateJobQueue::RemoveJob(const FJob& Job)
 					UE::FTimeout NeverTimeout(UE::FTimeout::Never());
 					ExecutingJob->Execute(NeverTimeout);
 					ExecutingJob.Reset();
-					JobsToExecute.Remove(Job);
+					ExtractJob(JobsToExecute, /*bCapture*/ false);
 				}
 			}
-			check(!ExecutingJob.IsSet());
+			// The target job is no longer the one executing. An unrelated job may remain (the async
+			// task can advance to a subsequent job that has not yet completed), which is expected.
+			check(!(ExecutingJob == Job));
 		}
-		Job.OnPostExecute_GameThread();
+		FoundJob->OnPostExecute_GameThread();
 	}
 }
 

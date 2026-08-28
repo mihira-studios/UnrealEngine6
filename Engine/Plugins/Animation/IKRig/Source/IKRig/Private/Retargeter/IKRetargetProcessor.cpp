@@ -1864,16 +1864,34 @@ bool FIKRetargetProcessor::GetFirstChainMappingForBone(
 	}
 	
 	// bone must be in a chain that is mapped to alternate chain (source-to-target or vice versa)
+	const ERetargetSourceOrTarget OtherSide =
+		(SourceOrTarget == ERetargetSourceOrTarget::Source)
+			? ERetargetSourceOrTarget::Target
+			: ERetargetSourceOrTarget::Source;
+
 	const TSet<FName> ChainsThatContainBone = AllBoneChains.GetChainsThatContainBone(BoneIndex, SourceOrTarget);
 	for (const FName ChainContainingBone : ChainsThatContainBone)
 	{
 		const FName MappedChain = GetFirstChainMappedToChain(ChainContainingBone, SourceOrTarget);
-		if (MappedChain != NAME_None)
+		if (MappedChain == NAME_None)
 		{
-			OutChainContainingBone = ChainContainingBone;
-			OutMappedChain = MappedChain;
-			return true;
+			continue;
 		}
+
+		// The mapping table stores names against the IK Rig's declared chains,
+		// which are NOT reconciled against mesh-resolved chains. Skip pairs whose
+		// match-side chain has no resolved counterpart on the other skeleton
+		// (UE-309592). This also fixes the latent semantic bug in IsBoneMapped,
+		// which would otherwise report true for bones whose mapped counterpart
+		// cannot actually be sampled.
+		if (AllBoneChains.GetResolvedBoneChainByName(MappedChain, OtherSide) == nullptr)
+		{
+			continue;
+		}
+
+		OutChainContainingBone = ChainContainingBone;
+		OutMappedChain = MappedChain;
+		return true;
 	}
 	
 	return false;
@@ -1889,7 +1907,16 @@ FTransform FIKRetargetProcessor::GetGlobalRetargetPoseAtParam(
 		return Chain->GetTransformAtChainParam(Chain->RefPoseGlobalTransforms, Param);
 	}
 
-	checkNoEntry();
+	// The requested chain is declared by the IK Rig but not resolvable on the
+	// current skeleton (UE-309592). Recover gracefully with identity - callers
+	// already tolerate this fallback (e.g. GetChainTangent produces a zero
+	// vector which downstream handling treats as a skipped bone).
+	// Uses UE_LOGF (not ensureMsgf) so the CrashReporter drives aren't filled
+	// up by this legitimately-recoverable condition on misconfigured assets.
+	UE_LOGF(LogIKRig, Warning,
+		"GetGlobalRetargetPoseAtParam: chain '%ls' is not resolved for %ls skeleton. Returning identity.",
+		*InChainName.ToString(),
+		SourceOrTarget == ERetargetSourceOrTarget::Source ? TEXT("Source") : TEXT("Target"));
 	return FTransform::Identity;
 }
 

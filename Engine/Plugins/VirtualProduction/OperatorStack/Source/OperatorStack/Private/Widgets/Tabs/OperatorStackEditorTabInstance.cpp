@@ -297,7 +297,8 @@ bool FOperatorStackEditorTabInstance::CheckActiveSelection(float, TWeakObjectPtr
 {
 	const UTypedElementSelectionSet* Selection = InSelectionWeak.Get();
 
-	if (!GEditor || !Selection || IsEngineExitRequested())
+	const TSharedPtr<ILevelEditor> LevelEditor = LevelEditorWeak.Pin();
+	if (!GEditor || !Selection || !LevelEditor.IsValid() || IsEngineExitRequested())
 	{
 		return false; // Stop
 	}
@@ -327,14 +328,14 @@ bool FOperatorStackEditorTabInstance::CheckActiveSelection(float, TWeakObjectPtr
 
 	TSharedPtr<SOperatorStackEditorWidget> Widget = GetOperatorStackEditorWidget();
 
-	TSharedPtr<ILevelEditor> LevelEditor = LevelEditorWeak.Pin();
+	const UWorld* const LevelEditorWorld = LevelEditor->GetWorld();
 	TArray<FOperatorStackEditorItemPtr> SelectedItems;
 	Algo::TransformIf(
 		SelectedObjects,
 		SelectedItems,
-		[LevelEditor](const UObject* InObject)
+		[LevelEditorWorld](const UObject* InObject)
 		{
-			return InObject && InObject->GetWorld() == LevelEditor->GetWorld();
+			return InObject && InObject->GetWorld() == LevelEditorWorld;
 		},
 		[](UObject* InObject)
 		{

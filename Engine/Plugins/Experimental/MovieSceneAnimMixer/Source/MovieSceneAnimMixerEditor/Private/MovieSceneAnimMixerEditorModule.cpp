@@ -369,6 +369,19 @@ namespace UE::MovieScene
 		return FTransform::Identity;
 	}
 
+	void FAnimMixerRootMotionOffsetProvider::UpdateRootMotionOffset(UMovieSceneEntitySystemLinker* Linker, UObject* AnimatedObject)
+	{
+		if (!Linker || !AnimatedObject)
+		{
+			return;
+		}
+
+		if (UMovieSceneAnimMixerSystem* AnimMixerSystem = Linker->FindSystem<UMovieSceneAnimMixerSystem>())
+		{
+			AnimMixerSystem->UpdateRootMotionOffset(AnimatedObject);
+		}
+	}
+
 	void FAnimMixerBakeScope::BeginBakeScope()
 	{
 		UMovieSceneAnimMixerSystem::PushForceRootBoneDestinationScope();

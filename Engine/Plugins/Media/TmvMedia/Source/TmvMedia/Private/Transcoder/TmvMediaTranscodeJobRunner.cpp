@@ -230,17 +230,19 @@ void FTmvMediaTranscodeJobRunner::DiscardCurrentJob(double InCurrentTime)
 		return;
 	}
 
+	const double ElapsedSeconds = InCurrentTime - CurrentJobStartTime;
+
 	if (bCurrentJobTimedOut)
 	{
-		UE_LOGF(LogTmvMedia, Error, "Transcode Job \"%ls\" aborted after timeout.", *CurrentJob->JobName);
+		UE_LOGF(LogTmvMedia, Error, "Transcode Job \"%ls\" aborted after timeout in %.1fs.", *CurrentJob->JobName, ElapsedSeconds);
 	}
 	else if (CurrentJob->StopReason == ETmvMediaTranscodeJobStopReason::Cancelled)
 	{
-		UE_LOGF(LogTmvMedia, Display, "Transcode Job \"%ls\" cancelled.", *CurrentJob->JobName);
+		UE_LOGF(LogTmvMedia, Display, "Transcode Job \"%ls\" cancelled after %.1fs.", *CurrentJob->JobName, ElapsedSeconds);
 	}
 	else
 	{
-		UE_LOGF(LogTmvMedia, Display, "Transcode Job \"%ls\" completed.", *CurrentJob->JobName);
+		UE_LOGF(LogTmvMedia, Display, "Transcode Job \"%ls\" completed in %.1fs.", *CurrentJob->JobName, ElapsedSeconds);
 	}
 
 	// Discard first (stops + unregisters), then broadcast while the strong ref is still

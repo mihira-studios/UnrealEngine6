@@ -1989,9 +1989,12 @@ void FControlRigBaseEditor::SaveAssetAs_ExecuteImpl()
 	FControlRigAssetInterfacePtr RigBlueprint = GetControlRigAssetInterface();
 	if(const UControlRig* ControlRig = GetControlRig())
 	{
-		UControlRig* CDO = ControlRig->GetClass()->GetDefaultObject<UControlRig>();
-		CDO->DynamicHierarchy->CopyHierarchy(RigBlueprint->GetHierarchy());
-		RigBlueprint->UpdateElementKeyRedirector(CDO);
+		if (RigBlueprint->GetRigVMAssetInterface()->IsBlueprintAsset())
+		{
+			UControlRig* CDO = ControlRig->GetClass()->GetDefaultObject<UControlRig>();
+			CDO->DynamicHierarchy->CopyHierarchy(RigBlueprint->GetHierarchy());
+			RigBlueprint->UpdateElementKeyRedirector(CDO);
+		}
 	}
 
 	FBlueprintActionDatabase& ActionDatabase = FBlueprintActionDatabase::Get();

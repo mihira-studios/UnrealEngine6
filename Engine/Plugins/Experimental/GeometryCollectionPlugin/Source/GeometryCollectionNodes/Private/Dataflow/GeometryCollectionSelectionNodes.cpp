@@ -591,7 +591,7 @@ void FCollectionTransformSelectionParentDataflowNode::Evaluate(UE::Dataflow::FCo
 		FDataflowTransformSelection InTransformSelection = GetValue<FDataflowTransformSelection>(Context, &TransformSelection);
 
 		GeometryCollection::Facades::FCollectionTransformSelectionFacade TransformSelectionFacade(InCollection);
-		TArray<int32> SelectionArr = InTransformSelection.AsArray();
+		TArray<int32> SelectionArr = InTransformSelection.AsArrayValidated(InCollection);
 		TransformSelectionFacade.SelectParent(SelectionArr);
 
 		InTransformSelection.SetFromArray(SelectionArr);
@@ -632,7 +632,7 @@ void FCollectionTransformSelectionChildrenDataflowNode::Evaluate(UE::Dataflow::F
 		FDataflowTransformSelection InTransformSelection = GetValue<FDataflowTransformSelection>(Context, &TransformSelection);
 
 		GeometryCollection::Facades::FCollectionTransformSelectionFacade TransformSelectionFacade(InCollection);
-		TArray<int32> SelectionArr = InTransformSelection.AsArray();
+		TArray<int32> SelectionArr = InTransformSelection.AsArrayValidated(InCollection);
 
 		TransformSelectionFacade.SelectChildren(SelectionArr);
 		InTransformSelection.SetFromArray(SelectionArr);
@@ -654,7 +654,7 @@ void FCollectionTransformSelectionSiblingsDataflowNode::Evaluate(UE::Dataflow::F
 		FDataflowTransformSelection InTransformSelection = GetValue<FDataflowTransformSelection>(Context, &TransformSelection);
 
 		GeometryCollection::Facades::FCollectionTransformSelectionFacade TransformSelectionFacade(InCollection);
-		TArray<int32> SelectionArr = InTransformSelection.AsArray();
+		TArray<int32> SelectionArr = InTransformSelection.AsArrayValidated(InCollection);
 
 		TransformSelectionFacade.SelectSiblings(SelectionArr);
 		InTransformSelection.SetFromArray(SelectionArr);
@@ -683,7 +683,7 @@ void FCollectionTransformSelectionLevelDataflowNode::Evaluate(UE::Dataflow::FCon
 		}
 
 		GeometryCollection::Facades::FCollectionTransformSelectionFacade TransformSelectionFacade(OutCollection);
-		TArray<int32> SelectionArr = InTransformSelection.AsArray();
+		TArray<int32> SelectionArr = InTransformSelection.AsArrayValidated(OutCollection);
 
 		TransformSelectionFacade.SelectLevel(SelectionArr);
 		InTransformSelection.SetFromArray(SelectionArr);
@@ -731,7 +731,7 @@ void FCollectionTransformSelectionContactDataflowNode::Evaluate(UE::Dataflow::FC
 		FDataflowTransformSelection InTransformSelection = GetValue<FDataflowTransformSelection>(Context, &TransformSelection);
 
 		GeometryCollection::Facades::FCollectionTransformSelectionFacade TransformSelectionFacade(InCollection);
-		TArray<int32> SelectionArr = InTransformSelection.AsArray();
+		TArray<int32> SelectionArr = InTransformSelection.AsArrayValidated(InCollection);
 
 		TransformSelectionFacade.SelectContact(SelectionArr, bAllowContactInParentLevels);
 		InTransformSelection.SetFromArray(SelectionArr);

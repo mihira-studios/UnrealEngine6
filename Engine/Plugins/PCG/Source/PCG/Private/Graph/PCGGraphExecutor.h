@@ -531,6 +531,8 @@ namespace PCGGraphExecutor
 	public:
 		virtual bool IsGridLinkage() const override { return true; }
 		virtual bool ExecuteInternal(FPCGContext* Context) const override;
+		// Must run on the game thread: ExecuteGridLinkage can call Generate() which broadcasts non-thread-safe dynamic delegates.
+		virtual bool CanExecuteOnlyOnMainThread(FPCGContext* Context) const override { return true; }
 
 	protected:
 		virtual bool SupportsGPUResidentData(FPCGContext* InContext) const override;

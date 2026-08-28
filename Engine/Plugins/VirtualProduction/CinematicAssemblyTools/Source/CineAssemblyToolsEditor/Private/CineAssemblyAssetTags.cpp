@@ -58,31 +58,41 @@ namespace UE::CineAssemblyTools::Private
 
 	FAssetData GetSchemaAssetData(const FAssetData& AssemblyAssetData)
 	{
-		const FAssetRegistryModule& AssetRegistryModule = FModuleManager::GetModuleChecked<FAssetRegistryModule>("AssetRegistry");
-
 		const FGuid SchemaID = GetSchemaID(AssemblyAssetData, UCineAssembly::AssetRegistryTag_SchemaGuid);
-		if (SchemaID.IsValid())
-		{
-			const TMultiMap<FName, FString> TagValues = { { UCineAssemblySchema::SchemaGuidPropertyName, SchemaID.ToString() } };
 
-			// Find the schema asset with the matching SchemaID
-			TArray<FAssetData> SchemaAssets;
-			AssetRegistryModule.Get().GetAssetsByTagValues(TagValues, SchemaAssets);
-			if (!SchemaAssets.IsEmpty())
-			{
-				return SchemaAssets[0];
-			}
-		}
-
-		// Fallback to finding the schema asset by class and then checking the asset name to find the matching one
 		FString SchemaName;
 		AssemblyAssetData.GetTagValue(UCineAssembly::AssetRegistryTag_AssemblyType, SchemaName);
 
+		// Without either tag there is nothing to match a schema against, so skip the asset registry query entirely
+		if (!SchemaID.IsValid() && SchemaName.IsEmpty())
+		{
+			return FAssetData();
+		}
+
+		// Gather the schemas by class rather than by tag value. A filter containing only tags and values is not accelerated for
+		// in-memory assets, so it iterates every UObject in memory and calls GetAssetRegistryTags on every loaded asset.
+		const FAssetRegistryModule& AssetRegistryModule = FModuleManager::GetModuleChecked<FAssetRegistryModule>("AssetRegistry");
+
+		TArray<FAssetData> AllSchemas;
+		AssetRegistryModule.Get().GetAssetsByClass(UCineAssemblySchema::StaticClass()->GetClassPathName(), AllSchemas);
+
+		// Find the schema asset with the matching SchemaID
+		if (SchemaID.IsValid())
+		{
+			const FString SchemaIDString = SchemaID.ToString();
+
+			for (const FAssetData& SchemaAssetData : AllSchemas)
+			{
+				if (SchemaAssetData.TagsAndValues.FindTag(UCineAssemblySchema::SchemaGuidPropertyName).Equals(SchemaIDString))
+				{
+					return SchemaAssetData;
+				}
+			}
+		}
+
+		// Fallback to checking the schema asset names to find the matching one
 		if (!SchemaName.IsEmpty())
 		{
-			TArray<FAssetData> AllSchemas;
-			AssetRegistryModule.Get().GetAssetsByClass(UCineAssemblySchema::StaticClass()->GetClassPathName(), AllSchemas);
-
 			if (const FAssetData* FoundSchema = Algo::FindBy(AllSchemas, FName(*SchemaName), &FAssetData::AssetName))
 			{
 				return *FoundSchema;

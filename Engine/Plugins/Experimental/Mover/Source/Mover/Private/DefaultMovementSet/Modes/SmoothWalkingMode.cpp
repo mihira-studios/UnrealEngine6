@@ -6,8 +6,22 @@
 #include "MoverComponent.h"
 #include "DefaultMovementSet/Settings/CommonLegacyMovementSettings.h"
 #include "Math/SpringMath.h"
+#include "NetworkPredictionWorldManager.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(SmoothWalkingMode)
+
+// Movers that don't run local simulation ticks (e.g. interpolated network sim proxies) never generate moves,
+// so the DidGenerateMove staleness flag is meaningless for them and their replicated spring state must be
+// trusted as received.
+static inline bool IsSmoothWalkingMoverSimulatingLocally(const UMoverComponent* MoverComp)
+{
+	if (MoverComp && MoverComp->GetOwnerRole() == ROLE_SimulatedProxy && UNetworkPredictionWorldManager::ActiveInstance)
+	{
+		return UNetworkPredictionWorldManager::ActiveInstance->GetSettings().SimulatedProxyNetworkLOD != ENetworkLOD::Interpolated;
+	}
+
+	return true;
+}
 
 void USmoothWalkingMode::SimulationTick_Implementation(const FSimulationTickParams& Params, FMoverTickEndData& OutputState)
 {
@@ -45,7 +59,7 @@ void USmoothWalkingMode::GenerateWalkMove_Implementation(FMoverTickStartData& St
 	// If the state was not there already or is stale, we need to initialize some of the intermediate state to whatever we have as the current state to avoid 
 	// a discontinuity. Unfortunately there is no way currently to initialize the angular velocities or accelerations right now as these are not 
 	// carried between movement modes in FMoverDefaultSyncState.
-	if (bIsSmoothWalkingStateNew || !bDidGenerateMoveSinceLastFrame)
+	if (bIsSmoothWalkingStateNew || (!bDidGenerateMoveSinceLastFrame && IsSmoothWalkingMoverSimulatingLocally(GetMoverComponent())))
 	{
 		SpringState.SpringVelocity = InOutVelocity;
 		SpringState.SpringAcceleration = FVector::ZeroVector;

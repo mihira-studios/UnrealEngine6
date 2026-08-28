@@ -104,6 +104,7 @@ void FPVEditor::Initialize(
 	SetStackBeingInspected(Stack);
 
 	// Ask for generation
+	LastGeneratedRootGraph = ProceduralVegetationGraph;
 	ExecutionSource->Generate();
 
 	// Select the first available output
@@ -256,14 +257,29 @@ void FPVEditor::OnSelectedNodesChanged(const TSet<UObject*>& InNewSelection)
 
 	// TODO: Hacky way to execute embedded subgraphs
 	// change execution source when focused graph is changed.
-	if (ExecutionSource && GetFocusedGraph())
+	UPCGGraph* FocusedGraph = GetFocusedGraph();
+	if (ExecutionSource && FocusedGraph)
 	{
-		ExecutionSource->SetGraphInterface(GetFocusedGraph());
+		ExecutionSource->SetGraphInterface(FocusedGraph);
 
 		FPCGStack Stack;
 		Stack.PushFrame(ExecutionSource.Get());
-		Stack.PushFrame(GetFocusedGraph());
+		Stack.PushFrame(FocusedGraph);
 		SetStackBeingInspected(Stack);
+
+		// Nothing has executed for a newly focused root graph, so every node would report as culled with no
+		// inspection data to render. PCG's refresh path goes through IPCGGraphExecutionState::Generate, which
+		// FPCGDefaultExecutionState does not implement, so it has to be requested here.
+		//
+		// Record the graph only once generation is actually scheduled: Generate() drops a request made while one
+		// is in flight, and backgrounding a tab reports the main graph as focused, so navigating between two
+		// embedded subgraphs lands here twice and the first pass takes the slot. Honest bookkeeping means the
+		// second graph is picked up on the next selection change rather than lost.
+		if (LastGeneratedRootGraph.Get() != FocusedGraph && ExecutionSource->GetCurrentGenerationTask() == InvalidPCGTaskId)
+		{
+			LastGeneratedRootGraph = FocusedGraph;
+			ExecutionSource->Generate();
+		}
 	}
 }
 

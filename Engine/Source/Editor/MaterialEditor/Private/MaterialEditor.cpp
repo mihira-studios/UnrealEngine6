@@ -2975,9 +2975,13 @@ bool FMaterialEditor::UpdateOriginalMaterial()
 		ResetLoaders(OriginalMaterial->GetPackage());
 
 		// overwrite the original material in place by constructing a new one with the same name
-		OriginalMaterial = (UMaterial*)StaticDuplicateObject( Material, OriginalMaterial->GetOuter(), OriginalMaterial->GetFName(), 
-			RF_AllFlags, 
-			OriginalMaterial->GetClass());
+		// It is unusual to have an active transaction here, but if so the Editor can check, so suppress it
+		{
+			TGuardValue<ITransaction*> SuppressTransaction(GUndo, nullptr);
+			OriginalMaterial = (UMaterial*)StaticDuplicateObject( Material, OriginalMaterial->GetOuter(), OriginalMaterial->GetFName(), 
+				RF_AllFlags, 
+				OriginalMaterial->GetClass());
+		}
 
 		// Post load has been called, allow materials to be compiled in PostLoad.
 		UMaterial::ForceNoCompilationInPostLoad(false);

@@ -1387,7 +1387,7 @@ void FApplyMeshProcessorToGeometryCollectionDataflowNode::Evaluate(UE::Dataflow:
 			UE::Geometry::FGeometryCollectionToDynamicMeshes::FToMeshOptions ToMeshOptions;
 			ToMeshOptions.bWeldVertices = bWeldVertices;
 			ToMeshOptions.bSaveIsolatedVertices = bPreserveIsolatedVertices;
-			if (CollectionToMeshes.InitFromTransformSelection(InCollection, InTransformSelection.AsArray(), ToMeshOptions)
+			if (CollectionToMeshes.InitFromTransformSelection(InCollection, InTransformSelection.AsArrayValidated(InCollection), ToMeshOptions)
 				&& !CollectionToMeshes.Meshes.IsEmpty())
 			{
 				// Temporarily create a UDynamicMesh as a container to hold the meshes we pass to BP

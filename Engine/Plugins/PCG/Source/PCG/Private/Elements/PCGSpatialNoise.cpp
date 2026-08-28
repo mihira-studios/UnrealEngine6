@@ -89,6 +89,13 @@ namespace PCGSpatialNoise
 		return FVector2D(double(V.X), double(V.Y));
 	}
 
+	// C++ % returns negative values for negative operands, this always wraps into [0, Modulus)
+	inline int32 PositiveMod(int32 Value, int32 Modulus)
+	{
+		const int32 Result = Value % Modulus;
+		return Result < 0 ? (Result + Modulus) : Result;
+	}
+
 	inline FVector2D Fract(FVector2D V)
 	{
 		return FVector2D(Fract(V.X), Fract(V.Y));
@@ -147,7 +154,10 @@ namespace PCGSpatialNoise
 	template<typename Func>
 	FVoronoi2DResult CalcVoronoi2D(const FVector2D Position, Func&& HashFunc)
 	{
-		const FInt32Point WorldIdx = FloorInt(Position);
+		// VoronoiHash2D jitters cell feature points around the integer lattice corners ([-0.5, 0.5] offsets),
+		// so the 3x3 search must be centered on the nearest lattice point rather than on the containing cell,
+		// otherwise the closest feature point can be missed, creating visible seams along cell boundaries.
+		const FInt32Point WorldIdx = FloorInt(Position + FVector2D(0.5, 0.5));
 
 		FVector2D CellHashValue = FVector2D::ZeroVector;
 		FVector2D CellPosition = FVector2D::ZeroVector;
@@ -251,10 +261,14 @@ namespace PCGSpatialNoise
 			const double S = FMath::Sin(I.X + T);
 			const double C = FMath::Cos(I.Y + T);
 
-			const FVector2D Temp = FVector2D(
-				FMath::Abs(S) > 0.0001 ? (P.X / S) : 1000.0,
-				FMath::Abs(C) > 0.0001 ? (P.Y / C) : 1000.0
-			);
+			// As S or C tends toward zero the quotient explodes, so the sample's contribution (inverse length) tends
+			// toward zero. Just skip it in that case since it will have no contribution.
+			if (FMath::Abs(S) <= 0.0001 || FMath::Abs(C) <= 0.0001)
+			{
+				continue;
+			}
+			
+			const FVector2D Temp(P.X / S, P.Y / C);
 
 			Value += FMath::InvSqrt(Temp.SquaredLength());
 		}
@@ -325,8 +339,12 @@ namespace PCGSpatialNoise
 		Result.Y0 = TopDist * Scale.Y;
 		Result.Y1 = BottomDist * Scale.Y;
 
-		Result.FracX = FMath::Clamp(LeftDist / (LocalBox.Max.X - LocalBox.Min.X), 0.0, 1.0);
-		Result.FracY = FMath::Clamp(TopDist / (LocalBox.Max.Y - LocalBox.Min.Y), 0.0, 1.0);
+		const double SizeX = LocalBox.Max.X - LocalBox.Min.X;
+		const double SizeY = LocalBox.Max.Y - LocalBox.Min.Y;
+
+		// degenerate boxes would produce NaN fractions, which survive the clamps below
+		Result.FracX = FMath::IsNearlyZero(SizeX) ? 0.0 : FMath::Clamp(LeftDist / SizeX, 0.0, 1.0);
+		Result.FracY = FMath::IsNearlyZero(SizeY) ? 0.0 : FMath::Clamp(TopDist / SizeY, 0.0, 1.0);
 
 		return Result;
 	};
@@ -619,7 +637,16 @@ namespace PCGSpatialNoise
 
 	void DoVoronoi2D(const FSharedParams& SharedParams, const FBufferParams& BufferParams, const UPCGSpatialNoiseSettings& Settings)
 	{
-		if (SharedParams.bTiling)
+		const FVector LocalBoxSize = SharedParams.LocalBox.IsValid ? SharedParams.LocalBox.GetSize() : FVector::ZeroVector;
+		const bool bCanTile = !FMath::IsNearlyZero(LocalBoxSize.X) && !FMath::IsNearlyZero(LocalBoxSize.Y);
+		const double VoronoiCellRandomness = FMath::Clamp(Settings.VoronoiCellRandomness, 0.0, 1.0);
+
+		if (SharedParams.bTiling && !bCanTile)
+		{
+			PCGE_LOG_C(Warning, GraphAndLog, SharedParams.Context, LOCTEXT("CannotTileDegenerateBounds", "Source bounds have a zero-size X or Y dimension and cannot be tiled, tiling was disabled."));
+		}
+
+		if (SharedParams.bTiling && bCanTile)
 		{
 			/**
 
@@ -631,7 +658,6 @@ namespace PCGSpatialNoise
 			const FInt32Point InteriorOffset = FloorInt(FVector2D(SharedParams.Transform.GetTranslation()));
 			const int32 TiledVoronoiResolution = FMath::Max(1, Settings.TiledVoronoiResolution);
 			const int32 MaxBlendingTileIndex = TiledVoronoiResolution - Settings.TiledVoronoiEdgeBlendCellCount;
-			const FVector LocalBoxSize = SharedParams.LocalBox.GetSize();
 
 			// copy this so the new transform converts to the cell index
 			FSharedParams UseSharedParams = SharedParams;
@@ -649,13 +675,14 @@ namespace PCGSpatialNoise
 					TiledVoronoiResolution,
 					EdgeOffset = FloorInt(FVector2D(Settings.Transform.GetTranslation())),
 					EdgeBlendCellCount = Settings.TiledVoronoiEdgeBlendCellCount,
-					VoronoiCellRandomness = Settings.VoronoiCellRandomness					
+					VoronoiCellRandomness
 				] (const FInt32Point Cell)
 				{
 					if (EdgeBlendCellCount > 0 && (Cell.X < EdgeBlendCellCount || Cell.Y < EdgeBlendCellCount || Cell.X >= MaxBlendingTileIndex || Cell.Y >= MaxBlendingTileIndex))
 					{
-						// global seed for edge cells
-						return VoronoiHash2D(FInt32Point((Cell.X + EdgeOffset.X) % TiledVoronoiResolution, (Cell.Y + EdgeOffset.Y) % TiledVoronoiResolution)) * VoronoiCellRandomness;
+						// global seed for edge cells; neighbor searches reach cell indices as low as -2, which must
+						// wrap to the opposite side of the tile for the borders to match seamlessly
+						return VoronoiHash2D(FInt32Point(PositiveMod(Cell.X + EdgeOffset.X, TiledVoronoiResolution), PositiveMod(Cell.Y + EdgeOffset.Y, TiledVoronoiResolution))) * VoronoiCellRandomness;
 					}
 					else
 					{
@@ -667,7 +694,7 @@ namespace PCGSpatialNoise
 		else
 		{
 			DoVoronoi2DInternal(SharedParams, BufferParams, Settings,
-				[VoronoiCellRandomness = Settings.VoronoiCellRandomness](const FInt32Point CellIdx) {
+				[VoronoiCellRandomness](const FInt32Point CellIdx) {
 					return VoronoiHash2D(CellIdx) * VoronoiCellRandomness;
 				}
 			);

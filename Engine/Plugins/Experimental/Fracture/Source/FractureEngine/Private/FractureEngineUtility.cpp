@@ -240,7 +240,7 @@ void FFractureEngineUtility::FixTinyGeo(FManagedArrayCollection& InOutCollection
 {
 	if (TUniquePtr<FGeometryCollection> GeomCollection = TUniquePtr<FGeometryCollection>(InOutCollection.NewCopy<FGeometryCollection>()))
 	{
-		const TArray<int32> TransformSelectionArr = InTransformSelection.AsArray();
+		const TArray<int32> TransformSelectionArr = InTransformSelection.AsArrayValidated(*GeomCollection);
 
 		TArray<int32> SmallIndices;
 		TArray<double> Volumes;
@@ -314,7 +314,7 @@ void FFractureEngineUtility::RecomputeNormalsInGeometryCollection(FManagedArrayC
 {
 	if (TUniquePtr<FGeometryCollection> GeomCollection = TUniquePtr<FGeometryCollection>(InOutCollection.NewCopy<FGeometryCollection>()))
 	{
-		TArray<int32> TransformSelectionArr = InTransformSelection.AsArray();
+		TArray<int32> TransformSelectionArr = InTransformSelection.AsArrayValidated(*GeomCollection);
 
 		RecomputeNormalsAndTangents(InOnlyTangents, InRecomputeSharpEdges, InSharpEdgeAngleThreshold, *GeomCollection, TransformSelectionArr, InOnlyInternalSurfaces);
 
@@ -328,7 +328,7 @@ int32 FFractureEngineUtility::ResampleGeometryCollection(FManagedArrayCollection
 {
 	if (TUniquePtr<FGeometryCollection> GeomCollection = TUniquePtr<FGeometryCollection>(InOutCollection.NewCopy<FGeometryCollection>()))
 	{
-		TArray<int32> TransformSelectionArr = InTransformSelection.AsArray();
+		TArray<int32> TransformSelectionArr = InTransformSelection.AsArrayValidated(*GeomCollection);
 
 		AddCollisionSampleVertices(InCollisionSampleSpacing, *GeomCollection, TransformSelectionArr);
 

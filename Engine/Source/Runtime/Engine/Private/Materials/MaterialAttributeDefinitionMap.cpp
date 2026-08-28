@@ -899,6 +899,24 @@ uint64 FMaterialAttributeDefinitionMap::GetCustomOutputNodesBitmask(TConstArrayV
 	{
 		if (Expression)
 		{
+			// Skip custom outputs with no connected input - they compile to nothing, so
+			// counting them as "used" would trip the missing-shader-type assert. This mirrors
+			// the connection check in MaterialCachedData.cpp.
+			bool bHasConnectedInput = false;
+			for (int32 InputIndex = 0, NumInputs = Expression->CountInputs(); InputIndex < NumInputs; ++InputIndex)
+			{
+				const FExpressionInput* ExpressionInput = Expression->GetInput(InputIndex);
+				if (ExpressionInput && ExpressionInput->IsConnected())
+				{
+					bHasConnectedInput = true;
+					break;
+				}
+			}
+			if (!bHasConnectedInput)
+			{
+				continue;
+			}
+
 			for (auto& Attribute : GMaterialPropertyAttributesMap.CustomAttributes)
 			{
 				if (Expression->IsA(Attribute.CustomOutputExpressionStaticClass))

@@ -856,34 +856,56 @@ void UIKRetargetBatchOperation::NotifyUserOfResults(
 		// log details of what assets were created
 		for (const UObject* NewAsset : NewAssets)
 		{
-			UE_LOGF(LogTemp, Display, "Duplicate and Retarget - New Asset Created: %ls", *NewAsset->GetName());
+			if (NewAsset)
+			{
+				UE_LOGF(LogTemp, Display, "Duplicate and Retarget - New Asset Created: %ls", *NewAsset->GetName());
+			}
 		}
 	
 		// notify user that retarget completed
+		// Guard against a null TargetMesh so the notification does not crash even
+		// if the batch context was populated without a target mesh set.
+		const FString TargetMeshName = Context.TargetMesh
+			? Context.TargetMesh->GetName()
+			: FString(TEXT("Unknown"));
 		FNotificationInfo Notification(FText::GetEmpty());
 		Notification.ExpireDuration = NotificationDuration;
 		Notification.Text = FText::Format(
 			LOCTEXT("MultiNonDuplicatedAsset", "{0} assets were retargeted to new skeleton {1}. See Output for details."),
 			FText::AsNumber(NewAssets.Num()),
-			FText::FromString(Context.TargetMesh->GetName()));
+			FText::FromString(TargetMeshName));
 		FSlateNotificationManager::Get().AddNotification(Notification);
 	}
 }
 
 void UIKRetargetBatchOperation::GetNewAssets(TArray<UObject*>& NewAssets) const
 {
+	// Filter nulls at the source so every consumer (NotifyUserOfResults's two
+	// loops, CleanupIfCancelled, etc.) is automatically protected. Null values
+	// can appear in DuplicatedAnimAssets / DuplicatedBlueprints when
+	// EditorAnimUtils::DuplicateAssets<AssetType> does Cast<AssetType>(Value)
+	// on a duplicated object of a different type and inserts the resulting
+	// nullptr into the return map. Consumers subsequently dereferencing that
+	// entry (e.g. FAssetData(NewObject) -> UObject::GetAssetRegistryTags, or
+	// NewAsset->GetName()) crashed reading address 0x0 (UE-368234).
 	TArray<UAnimationAsset*> NewAnims;
 	DuplicatedAnimAssets.GenerateValueArray(NewAnims);
 	for (UAnimationAsset* NewAnim : NewAnims)
 	{
-		NewAssets.Add(Cast<UObject>(NewAnim));
+		if (NewAnim)
+		{
+			NewAssets.Add(NewAnim);
+		}
 	}
 
 	TArray<UAnimBlueprint*> NewBlueprints;
 	DuplicatedBlueprints.GenerateValueArray(NewBlueprints);
 	for (UAnimBlueprint* NewBlueprint : NewBlueprints)
 	{
-		NewAssets.Add(Cast<UObject>(NewBlueprint));
+		if (NewBlueprint)
+		{
+			NewAssets.Add(NewBlueprint);
+		}
 	}
 }
 

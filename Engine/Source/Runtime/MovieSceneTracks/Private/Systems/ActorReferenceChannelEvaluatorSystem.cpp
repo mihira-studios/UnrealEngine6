@@ -2,6 +2,7 @@
 
 #include "Systems/ActorReferenceChannelEvaluatorSystem.h"
 
+#include "Async/TaskGraphInterfaces.h"
 #include "Channels/MovieSceneActorReferenceChannel.h"
 #include "EntitySystem/BuiltInComponentTypes.h"
 #include "EntitySystem/MovieSceneEntitySystemLinker.h"
@@ -49,7 +50,6 @@ namespace UE::MovieScene
 				// the second case.
 				else if (ObjectBinding.Object.IsValid() && !OutResult.WeakActor.IsValid())
 				{
-					ensure(ObjectBinding.Object == OutResult.ObjectBindingID);
 					ResolveActorReference(ObjectBinding, InstanceHandle, OutResult);
 				}
 			}
@@ -115,6 +115,7 @@ void UActorReferenceChannelEvaluatorSystem::OnSchedulePersistentTasks(UE::MovieS
 	.Write(TracksComponents->ActorReferenceResult)
 	.FilterNone({ BuiltInComponents->Tags.Ignored })
 	.SetStat(GET_STATID(MovieSceneEval_EvaluateActorReferenceChannelTask))
+	.SetDesiredThread(Linker->EntityManager.GetGatherThread())
 	.Fork_PerEntity<FEvaluateActorReferenceChannels>(&Linker->EntityManager, TaskScheduler, InstanceRegistry);
 }
 
@@ -134,6 +135,7 @@ void UActorReferenceChannelEvaluatorSystem::OnRun(FSystemTaskPrerequisites& InPr
 	.Write(TracksComponents->ActorReferenceResult)
 	.FilterNone({ BuiltInComponents->Tags.Ignored })
 	.SetStat(GET_STATID(MovieSceneEval_EvaluateActorReferenceChannelTask))
+	.SetDesiredThread(Linker->EntityManager.GetGatherThread())
 	.Dispatch_PerEntity<FEvaluateActorReferenceChannels>(&Linker->EntityManager, InPrerequisites, &Subsequents, InstanceRegistry);
 }
 

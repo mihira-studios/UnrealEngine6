@@ -148,7 +148,7 @@ void UPVSkeletonVisualizerComponent::RebuildSkeleton()
 				const int32 IndexA = BranchPoints[BranchPointIndex];
 				const int32 PointBudNumber = PointFacade.GetBudNumber(IndexA);
 				FVector PositionA = FVector(PointsPositions[IndexA]);
-				if (OnDrawPoint.IsBound())
+				if (OnDrawPoint.IsBound() && PointBudNumber != INDEX_NONE)
 				{
 					if (!OnDrawPoint.Execute(PointBudNumber, PositionA))
 					{

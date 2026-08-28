@@ -20,7 +20,7 @@ namespace UnrealBuildTool
 		public const int MinimumNDKAPILevel = 26;
 		public const int MinimumBestVersion = (28 << 24) | (0 << 16) | (3 << 8);
 		public const string MinimumBestVersionString = "28.0.3";
-		public const string FallbackBestVersionString = "35.0.1";
+		public const string FallbackBestVersionString = "36.1.0";
 
 		// this is architectures with the dash, which we match in filenames that have inlined arch name
 		public static readonly Dictionary<UnrealArch, string> AllCpuSuffixes = new()

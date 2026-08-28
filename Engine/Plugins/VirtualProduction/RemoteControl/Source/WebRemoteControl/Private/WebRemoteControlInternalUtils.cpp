@@ -5,6 +5,7 @@
 #include "HttpServerRequest.h"
 #include "Kismet/KismetSystemLibrary.h"
 #include "Misc/Base64.h"
+#include "Misc/Parse.h"
 #include "PlatformHttp.h"
 #include "RCAllowedRemoteFunctionCallUtilities.h"
 #include "RemoteControlSettings.h"
@@ -176,21 +177,16 @@ bool DeserializeCall(const FHttpServerRequest& InRequest, FRCCall& OutCall, cons
 
 		// If some parameters were provided, deserialize them
 		const FBlockDelimiters& ParametersDelimiters = CallRequest.GetStructParameters().FindChecked(FRCCallRequest::ParametersLabel());
-		if (ParametersDelimiters.BlockStart > 0)
+		if (ParametersDelimiters.GetBlockSize() > 0
+			&& CallRequest.TCHARBody.IsValidIndex(ParametersDelimiters.BlockStart)
+			&& CallRequest.TCHARBody.IsValidIndex(ParametersDelimiters.BlockEnd - 1))
 		{
 			FMemoryReader Reader(CallRequest.TCHARBody);
 			Reader.Seek(ParametersDelimiters.BlockStart);
 			Reader.SetLimitSize(ParametersDelimiters.BlockEnd);
 
 			FRCJsonStructDeserializerBackend Backend(Reader);
-			if (FStructDeserializer::Deserialize((void*)OutCall.ParamStruct.GetStructMemory(), *const_cast<UStruct*>(OutCall.ParamStruct.GetStruct()), Backend, FStructDeserializerPolicies()))
-			{
-				if (!WebRemoteControlInternalUtils::ValidateFunctionCall(OutCall, &ErrorText))
-				{
-					bSuccess = false;
-				}
-			}
-			else
+			if (!FStructDeserializer::Deserialize((void*)OutCall.ParamStruct.GetStructMemory(), *const_cast<UStruct*>(OutCall.ParamStruct.GetStruct()), Backend, FStructDeserializerPolicies()))
 			{
 				ErrorText = TEXT("Parameters object improperly formatted.");
 				bSuccess = false;
@@ -201,6 +197,8 @@ bool DeserializeCall(const FHttpServerRequest& InRequest, FRCCall& OutCall, cons
 	{
 		bSuccess = false;
 	}
+
+	bSuccess = bSuccess && WebRemoteControlInternalUtils::ValidateFunctionCall(OutCall, &ErrorText);
 
 	if (!bSuccess)
 	{
@@ -595,7 +593,10 @@ bool WebRemoteControlInternalUtils::ValidateFunctionCall(const FRCCall& InRCCall
 				for (FString& Command : SplitCommands)
 				{
 					Command.TrimStartAndEndInline();
-					if (Command.StartsWith(TEXT("py ")) || Command.StartsWith(TEXT("python ")))
+
+					// Mirror FPythonScriptPlugin::Exec_Runtime's use of FParse::Command to determine if it's a Python script.
+					const TCHAR* Cmd = *Command;
+					if (FParse::Command(&Cmd, TEXT("py")) || FParse::Command(&Cmd, TEXT("python")))
 					{
 						if (OutErrorText)
 						{

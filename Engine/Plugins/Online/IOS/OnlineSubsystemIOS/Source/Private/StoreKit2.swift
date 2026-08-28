@@ -12,8 +12,15 @@ import StoreKit
 #if os(tvOS)
 			print("Refund is not supported on tvOS.")
 #else
-			let status = try await Transaction.beginRefundRequest(for: transactionId, in:inScene)
-			print("Refund status: \(status)")
+			do
+			{
+				let status = try await Transaction.beginRefundRequest(for: transactionId, in:inScene)
+				print("Refund status: \(status)")
+			}
+			catch
+			{
+				print("Refund request failed: \(error)")
+			}
 #endif
 		}
 	}

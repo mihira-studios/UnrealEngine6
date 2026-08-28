@@ -360,7 +360,13 @@ void FPVMaterialSettings::SetOutputUVs(FManagedArrayCollection& Collection, TArr
 
 		const bool IsTrunk = PlantFacade.IsTrunkIndex(BranchIndex);
 		const int StartingIndex = IsTrunk ? 0 : 1;
-		
+
+		// TRangeBound::GetValue() asserts when the bound is Open (unbounded). URange comes from a
+		// user-editable FFloatRange UPROPERTY, so guard the reads and fall back to the default [0,1]
+		// range when either bound is open.
+		const float URangeMin = URange.HasLowerBound() ? URange.GetLowerBoundValue() : 0.0f;
+		const float URangeMax = URange.HasUpperBound() ? URange.GetUpperBoundValue() : 1.0f;
+
 		for (int j= StartingIndex; j < BranchPoints.Num(); j++)
 		{
 			FVector2f& UV = PointUVData[BranchPoints[j]].BaseUVs;
@@ -372,7 +378,7 @@ void FPVMaterialSettings::SetOutputUVs(FManagedArrayCollection& Collection, TArr
 
 			PointFacade.SetTextureCoordV(BranchPoints[j], UV.Y);
 			PointFacade.SetTextureCoordUOffset(BranchPoints[j], UV.X);
-			PointFacade.SetURange( BranchPoints[j], FVector2f(URange.GetLowerBound().GetValue(), URange.GetUpperBound().GetValue()));
+			PointFacade.SetURange( BranchPoints[j], FVector2f(URangeMin, URangeMax));
 		}
 	}
 }

@@ -448,16 +448,11 @@ void FPhysicsReplication::OnTick(float DeltaSeconds, TMap<TWeakObjectPtr<UPrimit
 		return;
 	}
 
-	// Don't tick unless we have data to process
-	if (ComponentsToTargets.Num() == 0 && ReplicatedTargetsQueue.Num() == 0)
-	{
-		return;
-	}
-
 	NetworkPhysicsTickOffsetAssigned = false;
 	NetworkPhysicsTickOffset = 0; // LocalFrame = ServerFrame - NetworkPhysicsTickOffset;
 
-	if (UPhysicsSettings::Get()->PhysicsPrediction.bEnablePhysicsPrediction)
+	const bool bPhysicsPredictionEnabled = UPhysicsSettings::Get()->PhysicsPrediction.bEnablePhysicsPrediction;
+	if (bPhysicsPredictionEnabled)
 	{
 		if (UWorld* World = GetOwningWorld())
 		{
@@ -469,8 +464,11 @@ void FPhysicsReplication::OnTick(float DeltaSeconds, TMap<TWeakObjectPtr<UPrimit
 		}
 	}
 
+	const bool bHasTargetsToProcess = ComponentsToTargets.Num() > 0 || ReplicatedTargetsQueue.Num() > 0;
+
+	// The tick offset has to reach the physics thread even when there is nothing else to process, so marshal it before the early out below.
 	const FRigidBodyErrorCorrection& PhysicErrorCorrection = UPhysicsSettings::Get()->PhysicErrorCorrection;
-	if (PhysicsReplicationAsync)
+	if (PhysicsReplicationAsync && (bPhysicsPredictionEnabled || bHasTargetsToProcess))
 	{
 		PrepareAsyncData_External(PhysicErrorCorrection);
 		if (ensure(AsyncInput))
@@ -478,6 +476,13 @@ void FPhysicsReplication::OnTick(float DeltaSeconds, TMap<TWeakObjectPtr<UPrimit
 			AsyncInput->NetworkPhysicsTickOffsetAssigned = NetworkPhysicsTickOffsetAssigned;
 			AsyncInput->NetworkPhysicsTickOffset = NetworkPhysicsTickOffset;
 		}
+	}
+
+	// The tick offset is marshaled above, but the rest of the tick needs targets to act on
+	if (!bHasTargetsToProcess)
+	{
+		AsyncInput = nullptr;
+		return;
 	}
 
 	// Get the ping between this PC & the server

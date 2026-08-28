@@ -16,6 +16,8 @@
 #include "PathTracing.h"
 #include "Materials/Material.h"
 #include "Internationalization/Internationalization.h"
+#include "RHIGPUReadback.h"
+#include "RHISurfaceDataConversion.h"
 
 class FVisualizeBufferPS : public FGlobalShader
 {
@@ -184,38 +186,72 @@ TUniquePtr<FImagePixelData> ReadbackPixelData(FRHICommandListImmediate& RHICmdLi
 	check(Texture);
 	check(Texture->GetTexture2D());
 
-	const int32 MSAAXSamples = Texture->GetNumSamples();
-	SourceRect.Min.X *= MSAAXSamples;
-	SourceRect.Max.X *= MSAAXSamples;
+	if (!ensureMsgf(!Texture->IsMultisampled(), TEXT("Readback of multisampled texture %s is not supported"), *Texture->GetName().ToString()))
+	{
+		return nullptr;
+	}
 
 	// todo: SourceRect is not clipped to Texture bounds
 
-	switch (Texture->GetFormat())
+	const EPixelFormat Format = Texture->GetFormat();
+	if (Format != PF_FloatRGBA && Format != PF_A32B32G32R32F && Format != PF_A2B10G10R10 && Format != PF_R8G8B8A8 && Format != PF_B8G8R8A8)
+	{
+		return nullptr;
+	}
+
+	FRHIGPUTextureReadback Readback(TEXT("VisualizeBufferReadback"));
+	Readback.EnqueueCopy(RHICmdList, Texture, FResolveRect(SourceRect.Min.X, SourceRect.Min.Y, SourceRect.Max.X, SourceRect.Max.Y));
+	RHICmdList.SubmitAndBlockUntilGPUIdle();
+
+	int32 RowPitchInPixels = 0;
+	uint8* RawData = static_cast<uint8*>(Readback.Lock(RowPitchInPixels));
+	if (!RawData)
+	{
+		return nullptr;
+	}
+
+	const int32 Width = SourceRect.Width();
+	const int32 Height = SourceRect.Height();
+	const uint32 SrcPitch = RowPitchInPixels * GPixelFormats[Format].BlockBytes;
+
+	TUniquePtr<FImagePixelData> PixelData;
+
+	switch (Format)
 	{
 	case PF_FloatRGBA:
 	{
-		TArray<FFloat16Color> RawPixels;
-		RawPixels.SetNum(SourceRect.Width() * SourceRect.Height());
-		RHICmdList.ReadSurfaceFloatData(Texture, SourceRect, RawPixels, (ECubeFace)0, 0, 0);
-		TUniquePtr<TImagePixelData<FFloat16Color>> PixelData = MakeUnique<TImagePixelData<FFloat16Color>>(SourceRect.Size(), TArray64<FFloat16Color>(MoveTemp(RawPixels)));
-
-		check(PixelData->IsDataWellFormed());
-		return PixelData;
+		TArray64<FFloat16Color> Pixels;
+		Pixels.SetNumUninitialized(Width * Height);
+		ConvertRawR16G16B16A16FDataToFFloat16Color(Width, Height, RawData, SrcPitch, Pixels.GetData());
+		PixelData = MakeUnique<TImagePixelData<FFloat16Color>>(SourceRect.Size(), MoveTemp(Pixels));
+		break;
 	}
 
-	case PF_A32B32G32R32F:
 	case PF_A2B10G10R10:
 	{
 		FReadSurfaceDataFlags ReadDataFlags(RCM_MinMax);
 		ReadDataFlags.SetLinearToGamma(false);
 
-		TArray<FLinearColor> RawPixels;
-		RawPixels.SetNum(SourceRect.Width() * SourceRect.Height());
-		RHICmdList.ReadSurfaceData(Texture, SourceRect, RawPixels, ReadDataFlags);
-		TUniquePtr<TImagePixelData<FLinearColor>> PixelData = MakeUnique<TImagePixelData<FLinearColor>>(SourceRect.Size(), TArray64<FLinearColor>(MoveTemp(RawPixels)));
+		TArray64<FLinearColor> Pixels;
+		Pixels.SetNumUninitialized(Width * Height);
+		ConvertRAWSurfaceDataToFLinearColor(Format, Width, Height, RawData, SrcPitch, Pixels.GetData(), ReadDataFlags);
+		PixelData = MakeUnique<TImagePixelData<FLinearColor>>(SourceRect.Size(), MoveTemp(Pixels));
+		break;
+	}
 
-		check(PixelData->IsDataWellFormed());
-		return PixelData;
+	case PF_A32B32G32R32F:
+	{
+		TArray64<FLinearColor> Pixels;
+		Pixels.SetNumUninitialized(Width * Height);
+
+		const uint32 DstPitch = Width * sizeof(FLinearColor);
+		for (int32 Y = 0; Y < Height; ++Y)
+		{
+			FMemory::Memcpy(Pixels.GetData() + Y * Width, RawData + Y * SrcPitch, DstPitch);
+		}
+
+		PixelData = MakeUnique<TImagePixelData<FLinearColor>>(SourceRect.Size(), MoveTemp(Pixels));
+		break;
 	}
 
 	case PF_R8G8B8A8:
@@ -224,17 +260,21 @@ TUniquePtr<FImagePixelData> ReadbackPixelData(FRHICommandListImmediate& RHICmdLi
 		FReadSurfaceDataFlags ReadDataFlags;
 		ReadDataFlags.SetLinearToGamma(false);
 
-		TArray<FColor> RawPixels;
-		RawPixels.SetNum(SourceRect.Width() * SourceRect.Height());
-		RHICmdList.ReadSurfaceData(Texture, SourceRect, RawPixels, ReadDataFlags);
-		TUniquePtr<TImagePixelData<FColor>> PixelData = MakeUnique<TImagePixelData<FColor>>(SourceRect.Size(), TArray64<FColor>(MoveTemp(RawPixels)));
-
-		check(PixelData->IsDataWellFormed());
-		return PixelData;
-	}
+		TArray64<FColor> Pixels;
+		Pixels.SetNumUninitialized(Width * Height);
+		ConvertRAWSurfaceDataToFColor(Format, Width, Height, RawData, SrcPitch, Pixels.GetData(), ReadDataFlags);
+		PixelData = MakeUnique<TImagePixelData<FColor>>(SourceRect.Size(), MoveTemp(Pixels));
+		break;
 	}
 
-	return nullptr;
+	default:
+		break;
+	}
+
+	Readback.Unlock();
+
+	check(PixelData.IsValid() && PixelData->IsDataWellFormed());
+	return PixelData;
 }
 
 void AddDumpToPipePass(FRDGBuilder& GraphBuilder, FScreenPassTexture Input, FImagePixelPipe* OutputPipe)

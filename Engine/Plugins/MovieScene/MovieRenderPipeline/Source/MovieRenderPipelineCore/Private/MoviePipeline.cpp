@@ -41,6 +41,7 @@
 #include "MoviePipelineDebugSettings.h"
 #include "MoviePipelineQueue.h"
 #include "HAL/FileManager.h"
+#include "Misc/App.h"
 #include "Misc/CoreDelegates.h"
 #include "MoviePipelineCommandLineEncoder.h"
 #include "Kismet/KismetSystemLibrary.h"
@@ -110,8 +111,15 @@ void UMoviePipeline::Initialize(UMoviePipelineExecutorJob* InJob)
 	// for FCoreDelegateS::OnBeginFrame to get called to actually start processing.
 	UE_LOGF(LogMovieRenderPipeline, Log, "[%lld] Initializing overall Movie Pipeline", GFrameCounter);
 
-	bPrevGScreenMessagesEnabled = GAreScreenMessagesEnabled;
-	GAreScreenMessagesEnabled = false;
+	// If the process has no renderer available (eg. launched with -nullrhi, or is a dedicated server/
+	// commandlet without rendering allowed), none of the render-target creation later in this pipeline
+	// can ever succeed, so abort before doing any other work rather than asserting deep in a render pass.
+	if (!ensureAlwaysMsgf(FApp::CanEverRender(), TEXT("Movie Render Pipeline cannot render because the current process has no renderer available (eg. launched with -nullrhi, or is a dedicated server/commandlet without rendering allowed). Aborting.")))
+	{
+		CurrentJob = InJob;
+		Shutdown(true);
+		return;
+	}
 
 	if (!ensureAlwaysMsgf(InJob, TEXT("MoviePipeline cannot be initialized with null job. Aborting.")))
 	{
@@ -169,6 +177,9 @@ void UMoviePipeline::Initialize(UMoviePipelineExecutorJob* InJob)
 		Shutdown(true);
 		return;
 	}
+
+	bPrevGScreenMessagesEnabled = GAreScreenMessagesEnabled;
+	GAreScreenMessagesEnabled = false;
 
 	UMoviePipelineDebugSettings* DebugSetting = FindOrAddSettingForShot<UMoviePipelineDebugSettings>(nullptr);
 	if (DebugSetting)
@@ -397,10 +408,14 @@ void UMoviePipeline::ShutdownImpl(bool bIsError)
 	// the existing work already processed.
 	if (PipelineState == EMovieRenderPipelineState::Uninitialized)
 	{
-		// If initialize is not called, no need to do anything.
+		// Initialize() may have aborted before any frame-driven state exists to transition through
+		// (eg. no renderer available, invalid job). Still notify listeners that the job is done -
+		// otherwise a command-line render waits forever on OnMoviePipelineWorkFinished() to exit.
+		PipelineState = EMovieRenderPipelineState::Finished;
+		OnMoviePipelineFinishedImpl();
 		return;
 	}
-	
+
 	if (PipelineState == EMovieRenderPipelineState::Finished)
 	{
 		// If already shut down, no need to do anything.

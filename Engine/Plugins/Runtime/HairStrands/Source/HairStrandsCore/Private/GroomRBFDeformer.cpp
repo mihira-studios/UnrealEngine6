@@ -454,12 +454,15 @@ static void ApplyDeformationToGroom(const TArray<FRBFDeformedPositions>& Deforme
 	if (bHasMaskedData || bHasTrimmedData)
 	{
 		TVertexAttributesRef<float> RWVertexWidth = HairDescription.VertexAttributes().GetAttributesRef<float>(HairAttribute::Vertex::Width);
-		for (int32 VertexIndex = 0; VertexIndex < GroomNumVertices; ++VertexIndex)
+		if (RWVertexWidth.IsValid())
 		{
-			if (!FlattenedIsValid[VertexIndex])
+			for (int32 VertexIndex = 0; VertexIndex < GroomNumVertices; ++VertexIndex)
 			{
-				FVertexID VertexID(VertexIndex);
-				RWVertexWidth[VertexID] = 0.f;
+				if (!FlattenedIsValid[VertexIndex])
+				{
+					FVertexID VertexID(VertexIndex);
+					RWVertexWidth[VertexID] = 0.f;
+				}
 			}
 		}
 	}

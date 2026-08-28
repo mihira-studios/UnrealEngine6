@@ -230,7 +230,7 @@ void UCustomizableInstancePrivate::BindObjectDelegates(UCustomizableObject*  Cur
 	}
 
 	// Unbind callback from the previous CO
-	if (CurrentCustomizableObject)
+	if (IsValid(CurrentCustomizableObject))
 	{
 		CurrentCustomizableObject->GetPrivate()->Status.GetOnStateChangedDelegate().RemoveAll(this);
 	}

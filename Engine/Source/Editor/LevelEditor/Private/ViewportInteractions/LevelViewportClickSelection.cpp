@@ -139,10 +139,22 @@ void ULevelViewportClickSelection::OnClickDown(const FInputDeviceRay& InClickPos
 
 FInputRayHit ULevelViewportClickSelection::BeginHoverSequenceHitTest(const FInputDeviceRay& PressPos)
 {
-	if (GetHitProxy(PressPos))
+	if (LastPosition.IsSet() && LastPosition.GetValue() == PressPos.ScreenPosition)
 	{
+		// Hold onto the last hover status if the mouse has not moved
+		return LastResult.Get(false) ? FInputRayHit(0.0f) : FInputRayHit();
+	}
+
+	LastProxy = GetHitProxy(PressPos);
+	LastPosition = PressPos.ScreenPosition;
+
+	if (LastProxy.IsValid())
+	{
+		LastResult = true;
 		return FInputRayHit(0.0);
 	}
+	
+	LastResult = false;
 	return FInputRayHit();
 }
 
@@ -153,23 +165,26 @@ void ULevelViewportClickSelection::OnBeginHover(const FInputDeviceRay& DevicePos
 
 bool ULevelViewportClickSelection::OnUpdateHover(const FInputDeviceRay& DevicePos)
 {
-	if (HHitProxy* HitProxy = GetHitProxy(DevicePos))
+	if (LastProxy.IsValid())
 	{
-		const EMouseCursor::Type Cursor = FEditorViewportSelectability::PassesAdditionalObjectSelectablePredicates(HitProxy)
-			? HitProxy->GetMouseCursor() : EMouseCursor::Default;
+		const EMouseCursor::Type Cursor = FEditorViewportSelectability::PassesAdditionalObjectSelectablePredicates(LastProxy)
+			? LastProxy->GetMouseCursor()
+			: EMouseCursor::Default;
+		
 		SetMouseCursorOverride(Cursor);
 		if (FEditorViewportClient* Client = GetEditorViewportClient())
 		{
-			Client->CheckHoveredHitProxy(HitProxy);
+			Client->CheckHoveredHitProxy(LastProxy);
 		}
-		return true;
+		LastProxy = nullptr;
 	}
-
-	return false;
+	
+	return true;
 }
 
 void ULevelViewportClickSelection::OnEndHover()
 {
+	LastPosition.Reset();
 	ClearMouseCursorOverride();
 	if (FEditorViewportClient* Client = GetEditorViewportClient())
 	{

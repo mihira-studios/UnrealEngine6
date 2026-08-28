@@ -38,12 +38,12 @@ static FAutoConsoleVariableRef CVarVulkanSwapChainIgnoreExtraImages(
 	ECVF_ReadOnly
 );
 
-int32 GShouldCpuWaitForFence = 1;
+static int32 GShouldCpuWaitForFence = 1;
 static FAutoConsoleVariableRef CVarCpuWaitForFence(
 	TEXT("r.Vulkan.CpuWaitForFence"),
 	GShouldCpuWaitForFence,
 	TEXT("Whether to have the Cpu wait for the fence in AcquireImageIndex"),
-	ECVF_RenderThreadSafe
+	ECVF_ReadOnly
 );
 
 int32 GVulkanCPURHIFramePacer = 1;
@@ -649,14 +649,13 @@ FVulkanSwapChain::FVulkanSwapChain(
 {
 	NextPresentTargetTime = (FPlatformTime::Seconds() - GStartTime);
 
-#if VULKAN_USE_IMAGE_ACQUIRE_FENCES
 	ImageAcquiredFences.AddUninitialized(NumSwapChainImages);
 	FVulkanFenceManager& FenceMgr = Device.GetFenceManager();
 	for (uint32 BufferIndex = 0; BufferIndex < NumSwapChainImages; ++BufferIndex)
 	{
-		ImageAcquiredFences[BufferIndex] = FenceMgr.AllocateFence(true);
+		ImageAcquiredFences[BufferIndex] = FenceMgr.AllocateFence();
 	}
-#endif
+
 	ImageAcquiredSemaphore.SetNum(NumSwapChainImages);
 	for (uint32 BufferIndex = 0; BufferIndex < NumSwapChainImages; ++BufferIndex)
 	{
@@ -682,14 +681,12 @@ void FVulkanSwapChain::Destroy(FVulkanSwapChainRecreateInfo* RecreateInfo)
 	}
 	SwapChain = VK_NULL_HANDLE;
 
-#if VULKAN_USE_IMAGE_ACQUIRE_FENCES
 	FVulkanFenceManager& FenceMgr = Device.GetFenceManager();
 	for (int32 Index = 0; Index < ImageAcquiredFences.Num(); ++Index)
 	{
 		FenceMgr.ReleaseFence(ImageAcquiredFences[Index]);
 	}
 	ImageAcquiredFences.Empty();
-#endif
 
 	ImageAcquiredSemaphore.Empty();
 
@@ -709,18 +706,15 @@ int32 FVulkanSwapChain::AcquireImageIndex(TRefCountPtr<FVulkanSemaphore>* OutSem
 	// We'll wait with an "infinite" timeout, the function will block until an image is ready.
 	// The ImageAcquiredSemaphore[ImageAcquiredSemaphoreIndex] will get signaled when the image is ready (upon function return).
 	uint32 ImageIndex = 0;
-	const int32 PrevSemaphoreIndex = SemaphoreIndex;
-	SemaphoreIndex = (SemaphoreIndex + 1) % ImageAcquiredSemaphore.Num();
+	const int32 PrevSyncIndex = SyncIndex;
+	SyncIndex = (SyncIndex + 1) % ImageAcquiredSemaphore.Num();
 
 	// If we have not called present for any of the swapchain images, it will cause a crash/hang
 	checkf(!(NumAcquireCalls == ImageAcquiredSemaphore.Num() - 1 && NumPresentCalls == 0), TEXT("vkAcquireNextImageKHR will fail as no images have been presented before acquiring all of them"));
-#if VULKAN_USE_IMAGE_ACQUIRE_FENCES
-	FVulkanFenceManager& FenceMgr = Device.GetFenceManager();
-	FenceMgr.ResetFence(ImageAcquiredFences[SemaphoreIndex]);
-	const VkFence AcquiredFence = ImageAcquiredFences[SemaphoreIndex]->GetHandle();
-#else
-	const VkFence AcquiredFence = VK_NULL_HANDLE;
-#endif
+
+	const VkFence AcquiredFence = GShouldCpuWaitForFence ? ImageAcquiredFences[SyncIndex]->GetHandle() : VK_NULL_HANDLE;
+	const VkSemaphore AcquiredSemaphore = GShouldCpuWaitForFence ? VK_NULL_HANDLE : ImageAcquiredSemaphore[SyncIndex]->GetHandle();
+
 	VkResult Result;
 	{
 		SCOPE_CYCLE_COUNTER(STAT_VulkanAcquireBackBuffer);
@@ -730,20 +724,20 @@ int32 FVulkanSwapChain::AcquireImageIndex(TRefCountPtr<FVulkanSemaphore>* OutSem
 			Device.GetHandle(),
 			SwapChain,
 			UINT64_MAX,
-			ImageAcquiredSemaphore[SemaphoreIndex]->GetHandle(),
+			AcquiredSemaphore,
 			AcquiredFence,
 			&ImageIndex);
 	}
 
 	if (Result == VK_ERROR_OUT_OF_DATE_KHR)
 	{
-		SemaphoreIndex = PrevSemaphoreIndex;
+		SyncIndex = PrevSyncIndex;
 		return (int32)EStatus::OutOfDate;
 	}
 
 	if (Result == VK_ERROR_SURFACE_LOST_KHR)
 	{
-		SemaphoreIndex = PrevSemaphoreIndex;
+		SyncIndex = PrevSyncIndex;
 		return (int32)EStatus::SurfaceLost;
 	}
 
@@ -751,14 +745,8 @@ int32 FVulkanSwapChain::AcquireImageIndex(TRefCountPtr<FVulkanSemaphore>* OutSem
 	{
 		// Given we always set UINT64_MAX, the spec suggests we should not receive a VK_NOT_READY return value
 		// When we do, handle it with the other errors.
-		SemaphoreIndex = PrevSemaphoreIndex;
+		SyncIndex = PrevSyncIndex;
 		return (int32)EStatus::NotReady;
-	}
-
-	++NumAcquireCalls;
-	if (OutSemaphore)
-	{
-		*OutSemaphore = ImageAcquiredSemaphore[SemaphoreIndex];
 	}
 
 #if VULKAN_HAS_DEBUGGING_ENABLED
@@ -776,14 +764,21 @@ int32 FVulkanSwapChain::AcquireImageIndex(TRefCountPtr<FVulkanSemaphore>* OutSem
 		checkf(Result == VK_SUCCESS || Result == VK_SUBOPTIMAL_KHR, TEXT("vkAcquireNextImageKHR failed Result = %d"), int32(Result));
 	}
 	CurrentImageIndex = (int32)ImageIndex;
+	++NumAcquireCalls;
 
-#if VULKAN_USE_IMAGE_ACQUIRE_FENCES
+	if (GShouldCpuWaitForFence)
 	{
 		SCOPE_CYCLE_COUNTER(STAT_VulkanWaitSwapchain);
-		const bool bResult = FenceMgr.WaitForFence(ImageAcquiredFences[SemaphoreIndex], UINT64_MAX);
+		FVulkanFenceManager& FenceMgr = Device.GetFenceManager();
+		const bool bResult = FenceMgr.WaitForFence(ImageAcquiredFences[SyncIndex], UINT64_MAX);
 		ensure(bResult);
+		FenceMgr.ResetFence(ImageAcquiredFences[SyncIndex]);
 	}
-#endif
+	else if (OutSemaphore)
+	{
+		*OutSemaphore = ImageAcquiredSemaphore[SyncIndex];
+	}
+
 	return CurrentImageIndex;
 }
 

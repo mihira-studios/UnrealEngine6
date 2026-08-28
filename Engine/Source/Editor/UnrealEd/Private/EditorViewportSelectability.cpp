@@ -94,6 +94,8 @@ TMap<FDelegateHandle, FOnIsObjectSelectableInViewport>& FEditorViewportSelectabi
 FEditorViewportSelectability::FEditorViewportSelectability(const FOnGetWorld& InOnGetWorld, const FOnIsObjectSelectableInViewport& InOnIsObjectSelectableInViewport)
 	: OnGetWorld(InOnGetWorld)
 	, OnIsObjectSelectableInViewportDelegate(InOnIsObjectSelectableInViewport)
+	, DragStartPosition(FVector::ZeroVector)
+	, DragEndPosition(FVector::ZeroVector)
 {
 }
 
@@ -562,6 +564,11 @@ void FEditorViewportSelectability::EndTracking(FEditorViewportClient* const InVi
 	InViewport->GetMousePos(MousePosition);
 
 	DragEndPosition = FVector(MousePosition);
+
+	if (DragStartPosition.ContainsNaN())
+	{
+		DragStartPosition = DragEndPosition;
+	}
 
 	if (DragStartPosition.X > DragEndPosition.X)
 	{

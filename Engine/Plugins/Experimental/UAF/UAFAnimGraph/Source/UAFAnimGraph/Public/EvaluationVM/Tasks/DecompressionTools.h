@@ -34,6 +34,18 @@ public:
 	static UE_API void GetAnimationPose(const UAnimSequence* AnimSequence, const FAnimExtractContext& ExtractionContext, const FEvaluationTaskContext& VMContext, FValueBundle& OutCollection, bool bForceUseRawData = false);
 
 	/**
+	 * Extracts a pose, optionally leaving the root bone animated even when the anim sequence has
+	 * Force Root Lock enabled. Pass true for bSuppressForceRootLock only when the caller takes over
+	 * root bone handling and pins the root itself.
+	 */
+	static UE_API void GetAnimationPose(
+		const UAnimSequence* AnimSequence,
+		const FAnimExtractContext& ExtractionContext,
+		FLODPose& OutAnimationPoseData,
+		bool bForceUseRawData,
+		bool bSuppressForceRootLock);
+
+	/**
 	* Get Bone Transform of the Time given, relative to Parent for all RequiredBones
 	* This returns different transform based on additive or not. Or what kind of additive.
 	*/
@@ -63,6 +75,15 @@ public:
 		FAnimSequenceDecompressionContext& DecompressionContext,
 		FName RetargetSource,
 		const FRootMotionReset& RootMotionReset);
+
+private:
+
+	static void GetBonePose(
+		const UAnimSequence* AnimSequence,
+		const FAnimExtractContext& ExtractionContext,
+		FLODPose& OutAnimationPoseData,
+		bool bForceUseRawData,
+		bool bSuppressForceRootLock);
 };
 
 } // end namespace UE::UAF

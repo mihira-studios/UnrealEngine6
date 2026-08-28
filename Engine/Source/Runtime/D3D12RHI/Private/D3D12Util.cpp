@@ -836,7 +836,7 @@ void FD3D12DynamicRHI::DumpActiveBreadcrumbs(FRHIBreadcrumbState::EVerbosity Ver
 
 		ForEachQueue([&](FD3D12Queue& Queue)
 		{
-			if (!Queue.DiagnosticBuffer)
+			if (!Queue.DiagnosticBuffer || !Queue.DiagnosticBuffer->IsValid())
 				return;
 
 			uint32 const DeviceIndex = Queue.Device->GetGPUIndex();
@@ -906,7 +906,7 @@ void FD3D12DynamicRHI::OutputGPUCrashReport(FTextBuilder& ErrorMessage)
 		FString ShaderDiagnostics;
 		ForEachQueue([&](FD3D12Queue& Queue)
 		{
-			if (!Queue.DiagnosticBuffer)
+			if (!Queue.DiagnosticBuffer || !Queue.DiagnosticBuffer->IsValid())
 				return;
 
 			ShaderDiagnostics += Queue.DiagnosticBuffer->GetShaderDiagnosticMessages(Queue.Device->GetGPUIndex(), Queue.QueueIndex, GetD3DCommandQueueTypeName(Queue.QueueType));

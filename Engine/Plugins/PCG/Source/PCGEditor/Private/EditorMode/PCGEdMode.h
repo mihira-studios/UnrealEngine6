@@ -60,6 +60,12 @@ protected:
 	void AcceptActiveToolActionOrTool() const;
 	void CancelActiveToolActionOrTool() const;
 
+	/** Registers a tool like UEdMode::RegisterTool, then rebinds its command to confirm discarding unapplied changes before switching tools. */
+	void RegisterToolWithSwitchConfirmation(TSharedPtr<FUICommandInfo> UICommand, FString ToolIdentifier, UInteractiveToolBuilder* Builder);
+
+	/** Returns true if the active tool has no unapplied changes, or if the user confirms discarding them. */
+	bool ConfirmDiscardOfActiveToolChanges() const;
+
 	void ConfigureRealTimeViewportsOverride(bool bEnable);
 
 private:
@@ -74,4 +80,7 @@ private:
 
 	bool bIsToolActive = false;
 	bool bEnteredToolSinceLastTick = false;
+
+	/** Tool switch mode to restore when exiting the mode. */
+	EToolManagerToolSwitchMode ToolSwitchModeToRestoreOnExit = EToolManagerToolSwitchMode::CustomizableAcceptIfAble;
 };

@@ -330,7 +330,9 @@ void UPCGSettings::PostEditUndo()
 	// CachedOverridableParams was reset to previous value
 	// Therefore we need to rebuild the properties array since it is transient.
 	InitializeCachedOverridableParams();
-	InitializeOverriddenSettingsPropertyBag();
+
+	// Invalidate the cached property bag so it can be rebuilt on next use.
+	OverriddenSettingsPropertyBag = nullptr;
 
 	Super::PostEditUndo();
 }
@@ -374,7 +376,8 @@ void UPCGSettings::PostLoad()
 	InitializeCachedOverridableParams(/*bReset=*/false);
 #endif // WITH_EDITOR
 
-	InitializeOverriddenSettingsPropertyBag();
+	// Invalidate the cached property bag so it can be rebuilt on next use.
+	OverriddenSettingsPropertyBag = nullptr;
 
 #if WITH_EDITOR
 	if (ExecutionMode_DEPRECATED != EPCGSettingsExecutionMode::Enabled)
@@ -402,7 +405,8 @@ void UPCGSettings::PostInitProperties()
 	OnSettingsChangedDelegate.AddUObject(this, &UPCGSettings::OnSettingsChanged);
 #endif //WITH_EDITOR
 
-	InitializeOverriddenSettingsPropertyBag();
+	// Invalidate the cached property bag so it can be rebuilt on next use.
+	OverriddenSettingsPropertyBag = nullptr;
 
 	// For new objects, use type hash as a seed so we don't get multiple nodes doing randomness in an identical way (we had a case where
 	// a Point Subset followed by a Density Noise produced uniform densities because the random seeds/streams were correllated).
@@ -502,6 +506,12 @@ bool UPCGSettings::HasOverridableParam(FName InParamName) const
 FInstancedPropertyBag UPCGSettings::CreateEmptyPropertyBagInstance() const
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(UPCGSettings::CreateEmptyPropertyBagInstance);
+
+	// Build the property bag on first use.
+	if (!OverriddenSettingsPropertyBag)
+	{
+		const_cast<UPCGSettings*>(this)->InitializeOverriddenSettingsPropertyBag();
+	}
 
 	FInstancedPropertyBag Instance;
 	Instance.InitializeFromBagStruct(OverriddenSettingsPropertyBag);
@@ -840,7 +850,9 @@ void UPCGSettings::PostPaste()
 	// Params are not properly built when importing from pasted text (because param
 	// Properties are transient/unserialized), so we should reinitialize in post
 	InitializeCachedOverridableParams(/*bReset=*/true);
-	InitializeOverriddenSettingsPropertyBag();
+
+	// Invalidate the cached property bag so it can be rebuilt on next use.
+	OverriddenSettingsPropertyBag = nullptr;
 }
 
 bool UPCGSettings::CanUseExecutionDependencyPinForCulling() const
@@ -1324,6 +1336,7 @@ void UPCGSettings::InitializeCachedOverridableParams(bool bReset)
 void UPCGSettings::InitializeOverriddenSettingsPropertyBag()
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(UPCGSettings::InitializeOverriddenSettingsPropertyBag);
+	check(IsInGameThread());
 
 	const UClass* BaseClass = UPCGSettings::StaticClass();
 	const UClass* SettingsClass = GetClass();

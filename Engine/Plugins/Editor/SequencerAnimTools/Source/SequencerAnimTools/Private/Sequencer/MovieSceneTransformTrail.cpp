@@ -44,19 +44,54 @@ using namespace UE::AIE;
 *
 *****************************************************************************************************************/
 
+//the space menu picks sockets and bones with the socket chooser(see MotionTrailMenuHelpers.cpp), so the name we are handed may name a socket or a bone
+//instead of a component, find the component that owns it, preferring the skeletal mesh component that the chooser listed them from.
+static USceneComponent* GetComponentFromSocketOrBoneName(const AActor* InActor, const FName& InSocketName)
+{
+	if (USceneComponent* SkeletalMeshComponent = Cast<USceneComponent>(InActor->GetComponentByClass(USkeletalMeshComponent::StaticClass())))
+	{
+		if (SkeletalMeshComponent->DoesSocketExist(InSocketName))
+		{
+			return SkeletalMeshComponent;
+		}
+	}
+
+	TInlineComponentArray<USceneComponent*> Components(InActor);
+	for (USceneComponent* Component : Components)
+	{
+		if (Component->DoesSocketExist(InSocketName))
+		{
+			return Component;
+		}
+	}
+	return nullptr;
+}
+
 void FOptionalParentSpace::SetSpace(TSharedPtr<ISequencer>&  InSequencer, AActor* InActor, const FName& InComponentName)
 {
 	if (InActor)
 	{
 		bIsValid = true;
-		ComponentName = NAME_None; 
+		ComponentName = NAME_None;
+		SpaceBindingID = FGuid();
 		ParentSpace.Actor.Actor = InActor;
+		//the component and the socket are both optional, if the name is neither a component nor a socket/bone on this actor
+		//then we just use the actor, and it's root component, as the space.
+		ParentSpace.Actor.Component = nullptr;
+		ParentSpace.Actor.SocketName = NAME_None;
 		if (InComponentName != NAME_None)
 		{
 			if (USceneComponent* Component = GetComponentFromName(InActor, InComponentName))
 			{
 				ParentSpace.Actor.Component = Component;
 				ComponentName = InComponentName;
+			}
+			else if (USceneComponent* SocketComponent = GetComponentFromSocketOrBoneName(InActor, InComponentName))
+			{
+				//keep both the socket and the component it lives on, we store the components name since that is what we re-resolve the component with
+				ParentSpace.Actor.Component = SocketComponent;
+				ParentSpace.Actor.SocketName = InComponentName;
+				ComponentName = SocketComponent->GetFName();
 			}
 		}
 
@@ -69,14 +104,26 @@ void FOptionalParentSpace::SetSpace(TSharedPtr<ISequencer>&  InSequencer, AActor
 			ParentSpace.ParentTransforms = MakeShared<FArrayOfTransforms>();
 		}
 
-		check(InSequencer);
+		FMovieSceneEvaluationState* State = InSequencer.IsValid() ? InSequencer->GetEvaluationState() : nullptr;
+		if (State == nullptr)
+		{
+			return;
+		}
+
 		TArray<FMovieSceneObjectBindingID> Bindings;
-		FMovieSceneEvaluationState* State = InSequencer->GetEvaluationState();
-		State->FilterObjectBindings(ParentSpace.Actor.Component.Get(), *InSequencer, &Bindings);
+		USceneComponent* SpaceComponent = ParentSpace.Actor.Component.Get();
+		if (SpaceComponent)
+		{
+			State->FilterObjectBindings(SpaceComponent, *InSequencer, &Bindings);
+		}
 		if (Bindings.Num() <= 0)
 		{
-			AActor* ParentActor = ParentSpace.Actor.Component->GetOwner();
-			State->FilterObjectBindings(ParentActor, *InSequencer, &Bindings);
+			//no binding for the component, or we have no component at all, so look for one on the owning actor
+			AActor* ParentActor = SpaceComponent ? SpaceComponent->GetOwner() : InActor;
+			if (ParentActor)
+			{
+				State->FilterObjectBindings(ParentActor, *InSequencer, &Bindings);
+			}
 		}
 		if (Bindings.Num() > 0)
 		{
@@ -102,8 +149,11 @@ void FOptionalParentSpace::ClearSpace()
 {
 	bIsValid = false;
 	ParentSpace.Actor.Actor = nullptr;
+	ParentSpace.Actor.Component = nullptr;
+	ParentSpace.Actor.SocketName = NAME_None;
 	SpaceBindingID = FGuid();
 	ComponentName = NAME_None;
+	SpaceTransformDependencies = FSequencerTransformDependencies();
 }
 
 /****************************************************************************************************************
@@ -297,8 +347,16 @@ FTransform FMovieSceneTransformTrail::GetParentSpaceTransform()  const
 			};
 
 			USceneComponent* ParentComponent = GetParentComponent();
-			
-			FTransform ParentSpaceTM = ParentComponent ? ParentComponent->GetComponentToWorld() : FTransform::Identity;				
+
+			FTransform ParentSpaceTM = FTransform::Identity;
+			if (ParentComponent)
+			{
+				//if we are in the space of a socket or a bone we want it's transform, not the components
+				const FName& SpaceSocketName = ParentSpace.ParentSpace.Actor.SocketName;
+				ParentSpaceTM = (SpaceSocketName.IsNone() == false && ParentComponent->DoesSocketExist(SpaceSocketName))
+					? ParentComponent->GetSocketTransform(SpaceSocketName)
+					: ParentComponent->GetComponentToWorld();
+			}
 			if (PreviousParentSpaceTM.Equals(ParentSpaceTM) == false)
 			{
 				CachedDrawData.PointsToDraw.SetNum(0);
@@ -394,7 +452,14 @@ bool FMovieSceneTransformTrail::TrailOrSpaceHasChanged()
 
 	if (ParentSpace.bIsValid == true)
 	{
-		if (BindingHasChanged(ParentSpace.SpaceBindingID, ParentSpace.ParentSpace.Actor.Component.Get(), TransformDependencies))
+		//the space may be the actor itself, in which case we watch it's root component, the same one we take the space transform from
+		USceneComponent* SpaceComponent = ParentSpace.ParentSpace.Actor.Component.Get();
+		if (SpaceComponent == nullptr && ParentSpace.ParentSpace.Actor.Actor.IsValid())
+		{
+			SpaceComponent = ParentSpace.ParentSpace.Actor.Actor->GetRootComponent();
+		}
+		//the space keeps it's own dependencies, if it shared the trails then the two checks would overwrite each other and report a change every tick
+		if (BindingHasChanged(ParentSpace.SpaceBindingID, SpaceComponent, ParentSpace.SpaceTransformDependencies))
 		{
 			return true;
 		}
@@ -928,9 +993,14 @@ void FMovieSceneTransformTrail::UpdateNeedsEvaluation(const FGuid& InTrailGuid, 
 {
 	if (ParentSpace.bIsValid)
 	{
-		FActorForWorldTransforms Actors;
-		Actors.Actor = ParentSpace.ParentSpace.Actor.Actor;
-		Actors.Component = ParentSpace.ParentSpace.Actor.Component;
+		//copy the whole thing so that the socket or bone, if we are in the space of one, comes along with the actor and component
+		FActorForWorldTransforms Actors = ParentSpace.ParentSpace.Actor;
+		if (Actors.Component.IsValid())
+		{
+			//the evaluation uses the actors root component whenever an actor is set, so when we have picked a specific component(and possibly a
+			//socket or bone on it) we only pass that along, it resolves the actor it needs to tick from the component.
+			Actors.Actor = nullptr;
+		}
 		SequencerHierarchy->EvaluateActor(InTrailGuid, Actors, ParentSpace.ParentSpace.WorldTransforms, ParentSpace.ParentSpace.ParentTransforms);
 	}
 }

@@ -3,13 +3,38 @@
 #include "UI/Utils/DMWidgetLibrary.h"
 
 #include "Components/MaterialValues/DMMaterialValueFloat.h"
+#include "IDetailCustomization.h"
 #include "IDetailTreeNode.h"
 #include "IPropertyRowGenerator.h"
+#include "Materials/Material.h"
 #include "Model/DynamicMaterialModelBase.h"
 #include "Modules/ModuleManager.h"
 #include "PropertyEditorModule.h"
 #include "Utils/DMMaterialModelFunctionLibrary.h"
 #include "Utils/DMPrivate.h"
+
+namespace
+{
+
+/** Disables the built-in material customization by registering an instanced empty customization (instanced customizations take precedence). */
+void DisableMaterialCustomization(const TSharedRef<IPropertyRowGenerator>& InRowGenerator)
+{
+	class FEmptyDetailCustomization : public IDetailCustomization
+	{
+	public:
+		//~ Begin IDetailCustomization
+		virtual void CustomizeDetails(IDetailLayoutBuilder& InDetailBuilder) override {}
+		//~ End IDetailCustomization
+	};
+
+	InRowGenerator->RegisterInstancedCustomPropertyLayout(UMaterial::StaticClass(), FOnGetDetailCustomizationInstance::CreateLambda(
+		[]()
+		{
+			return MakeShared<FEmptyDetailCustomization>();
+		}));
+}
+
+} // Anonymous namespace
 
 IDMWidgetLibrary& IDMWidgetLibrary::Get()
 {
@@ -191,6 +216,10 @@ FDMPropertyHandle FDMWidgetLibrary::CreatePropertyHandle(const FDMPropertyHandle
 	PreviewRowGeneratorArgs.bShouldShowHiddenProperties = true;
 
 	PropertyHandle.PreviewHandle.PropertyRowGenerator = PropertyEditor.CreatePropertyRowGenerator(PreviewRowGeneratorArgs);
+
+	// Disable material customization as we're only looking for tree nodes in the default detail layout.
+	DisableMaterialCustomization(PropertyHandle.PreviewHandle.PropertyRowGenerator.ToSharedRef());
+
 	PropertyHandle.PreviewHandle.PropertyRowGenerator->SetObjects({InParams.Object});
 
 	if (const TSharedPtr<IDetailTreeNode> FoundTreeNode = SearchGeneratorForNode(
@@ -221,6 +250,10 @@ FDMPropertyHandle FDMWidgetLibrary::CreatePropertyHandle(const FDMPropertyHandle
 			OriginalRowGeneratorArgs.bShouldShowHiddenProperties = true;
 
 			PropertyHandle.OriginalHandle.PropertyRowGenerator = PropertyEditor.CreatePropertyRowGenerator(OriginalRowGeneratorArgs);
+
+			// Disable material customization as we're only looking for tree nodes in the default detail layout.
+			DisableMaterialCustomization(PropertyHandle.OriginalHandle.PropertyRowGenerator.ToSharedRef());
+
 			PropertyHandle.OriginalHandle.PropertyRowGenerator->SetObjects({OriginalObject});
 
 			if (const TSharedPtr<IDetailTreeNode> FoundTreeNode = SearchGeneratorForNode(

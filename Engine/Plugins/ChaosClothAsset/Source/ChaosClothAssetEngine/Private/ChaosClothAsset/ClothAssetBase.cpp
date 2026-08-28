@@ -20,6 +20,7 @@
 #include "Engine/SkeletalMesh.h"
 #include "Engine/SkinnedAssetAsyncCompileUtils.h"
 #if WITH_EDITOR
+#include "CoreGlobals.h"
 #include "DerivedDataCacheInterface.h"
 #include "Engine/RendererSettings.h"
 #include "Features/IModularFeatures.h"
@@ -832,7 +833,8 @@ void UChaosClothAssetBase::CacheDerivedData(FSkinnedAssetCompilationContext* Con
 	using namespace UE::Chaos::ClothAssetBase::Private;
 	TRACE_CPUPROFILER_EVENT_SCOPE(UChaosClothAssetBase::CacheDerivedData);
 
-	// Try DDC fetch for the running platform. On hit, sets render data.
+	// Try DDC fetch for the running platform. On hit, sets render data and reconciles LODInfo to it,
+	// storing the render data back under the reconciled key when the count changes.
 	// On miss, render data is not set, caller should do full Build + StoreDerivedData.
 	ITargetPlatform* const RunningPlatform = GetTargetPlatformManagerRef().GetRunningTargetPlatform();
 	if (!RunningPlatform)
@@ -863,6 +865,38 @@ void UChaosClothAssetBase::CacheDerivedData(FSkinnedAssetCompilationContext* Con
 			*RunningPlatform->PlatformName(),
 			FetchSeconds * 1000.0,
 			*FormatDDCKeyTail(Key));
+
+		// The renderer indexes LODInfo once per render LOD, so the fetched render data decides the count.
+		// The count is clamped to the one LOD minimum every build guarantees.
+		if (const int32 NumFetchedLODs = FMath::Max(GetResourceForRendering()->LODRenderData.Num(), 1);
+			NumFetchedLODs != LODInfo.Num())
+		{
+			const int32 NumPreviousLODInfoEntries = LODInfo.Num();
+			LODInfo.SetNum(NumFetchedLODs);
+			if (!GetResourceForRendering()->LODRenderData.Num())
+			{
+				GetResourceForRendering()->DerivedDataKey = BuildDerivedDataKey(RunningPlatform);  // Resizing LODInfo changed the key the platform walk asserts
+			}
+			else
+			{
+				StoreDerivedData();  // Stores the fetched render data back under the new key
+			}
+
+			// The new count only reaches the package on a re-save.
+			// A cook has nothing to re-save and its warnings can become errors, so it logs at Display instead.
+			if (!IsRunningCookCommandlet())
+			{
+				UE_LOGF(LogChaosClothAsset, Warning,
+					"[%ls] DDC hit: reconciled LODInfo from %d to %d entries to match the fetched render LODs. The package needs to be re-saved.",
+					*GetName(), NumPreviousLODInfoEntries, NumFetchedLODs);
+			}
+			else
+			{
+				UE_LOGF(LogChaosClothAsset, Display,
+					"[%ls] DDC hit: reconciled LODInfo from %d to %d entries to match the fetched render LODs.",
+					*GetName(), NumPreviousLODInfoEntries, NumFetchedLODs);
+			}
+		}
 	}
 	else
 	{

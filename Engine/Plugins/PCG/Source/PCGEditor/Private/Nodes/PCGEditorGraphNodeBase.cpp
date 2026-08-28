@@ -1354,8 +1354,7 @@ void UPCGEditorGraphNodeBase::ReconstructNode()
 	// Transfer persistent data from old to new pins
 	for (UEdGraphPin* OldPin : OldPins)
 	{
-		const FName& OldPinName = OldPin->PinName;
-		if (UEdGraphPin** NewPin = Pins.FindByPredicate([&OldPinName](UEdGraphPin* InPin) { return InPin->PinName == OldPinName; }))
+		if (UEdGraphPin** NewPin = Pins.FindByPredicate([OldPin](UEdGraphPin* InPin) { return InPin->PinName == OldPin->PinName && InPin->Direction == OldPin->Direction; }))
 		{
 			(*NewPin)->MovePersistentDataFromOldPin(*OldPin);
 		}

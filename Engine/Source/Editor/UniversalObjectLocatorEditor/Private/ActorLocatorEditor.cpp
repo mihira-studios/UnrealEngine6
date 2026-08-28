@@ -115,9 +115,10 @@ AActor* FActorLocatorEditor::GetActor(TWeakPtr<IFragmentEditorHandle> InWeakHand
 	if (TSharedPtr<IFragmentEditorHandle> Handle = InWeakHandle.Pin())
 	{
 		const FUniversalObjectLocatorFragment& Fragment = Handle->GetFragment();
-		ensure(Fragment.GetFragmentTypeHandle() == FActorLocatorFragment::FragmentType);
-		const FActorLocatorFragment* Payload = Fragment.GetPayloadAs(FActorLocatorFragment::FragmentType);
-		return (AActor*)Payload->Path.ResolveObject();
+		if(const FActorLocatorFragment* Payload = Fragment.GetPayloadAs(FActorLocatorFragment::FragmentType))
+		{
+			return Cast<AActor>(Payload->Path.ResolveObject());
+		}
 	}
 
 	return nullptr;

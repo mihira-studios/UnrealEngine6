@@ -15,6 +15,7 @@
 #include "Rendering/SkeletalMeshRenderData.h"
 #if WITH_EDITOR
 #include "ChaosOutfitAsset/OutfitAssetBuilder.h"
+#include "CoreGlobals.h"
 #include "DerivedDataCacheInterface.h"
 #include "Interfaces/ITargetPlatform.h"
 #include "Rendering/SkeletalMeshLODModel.h"
@@ -219,11 +220,6 @@ void UChaosOutfitAsset::Build(const TObjectPtr<const UChaosOutfit> InOutfit, UE:
 	// Set the new reference skeleton
 	SetReferenceSkeleton(&TempReferenceSkeleton);
 
-	// Set LODInfo from the outfit data
-	const int32 NumLODs = GetNumLODsFromPieces();
-	LODInfo.Reset(NumLODs);
-	LODInfo.AddDefaulted(NumLODs);
-
 	// Set render data from the merge result
 	if (!TempSkeletalMeshRenderData->LODRenderData.Num())
 	{
@@ -234,6 +230,11 @@ void UChaosOutfitAsset::Build(const TObjectPtr<const UChaosOutfit> InOutfit, UE:
 
 	ReleaseResourcesFence.Wait();  // Make sure the release resources fence has completed before deleting/replacing the render data
 	SetResourceForRendering(MoveTemp(TempSkeletalMeshRenderData));
+
+	// LODInfo needs one entry per render LOD
+	const int32 NumLODs = GetResourceForRendering()->LODRenderData.Num();
+	LODInfo.Reset(NumLODs);
+	LODInfo.AddDefaulted(NumLODs);
 
 	CalculateBounds();
 
@@ -298,6 +299,18 @@ void UChaosOutfitAsset::Serialize(FArchive& Ar)
 				// We can replace it directly here, even when Serialize runs off the game thread (async load).
 				SetResourceForRendering(MakeUnique<FSkeletalMeshRenderData>());
 				GetResourceForRendering()->Serialize(Ar, this);
+
+				// The render data is what gets drawn, so it wins when a cooked package disagrees on the LOD count.
+				// The count is clamped to the one LOD minimum every build guarantees.
+				if (const int32 NumCookedLODs = FMath::Max(GetResourceForRendering()->LODRenderData.Num(), 1);
+					NumCookedLODs != LODInfo.Num())
+				{
+					const int32 NumPreviousLODInfoEntries = LODInfo.Num();
+					LODInfo.SetNum(NumCookedLODs);  // The editor derives the cooked head key below from the reconciled count
+					UE_LOGF(LogChaosOutfitAsset, Display,
+						"[%ls] Serialize: reconciled LODInfo from %d to %d entries to match the cooked render LODs.",
+						*GetName(), NumPreviousLODInfoEntries, NumCookedLODs);
+				}
 #if WITH_EDITOR
 				EstablishCookedHeadKey();
 #else
@@ -370,7 +383,7 @@ FString UChaosOutfitAsset::BuildDerivedDataKey(const ITargetPlatform* TargetPlat
 		KeySuffix += Piece.AssetGuid.ToString();
 	}
 
-	// Number of LODs (stable - derived from pieces, not render data which may not exist at fetch time)
+	// Number of LODs contributed by the pieces, available before the render data exists at fetch time
 	KeySuffix += TEXT("_");
 	KeySuffix += FString::FromInt(GetNumLODsFromPieces());
 
@@ -402,10 +415,30 @@ void UChaosOutfitAsset::BeginPostLoadAssetImpl(FSkinnedAssetPostLoadContext& Con
 
 			if (!IsInitialBuildDone())
 			{
+				const int32 NumPreviousLODInfoEntries = LODInfo.Num();
+
 				// DDC miss: full rebuild including expensive merge. Build() stores result to DDC.
 				// FinishPostLoadInternal handles CalculateInvRefMatrices + InitResources.
 				constexpr bool bDeferResourceInit = true;
 				Build(Outfit, nullptr, bDeferResourceInit);
+
+				if (LODInfo.Num() != NumPreviousLODInfoEntries)
+				{
+					// The DDC key is computed from the count the package holds, so every load misses until a re-save.
+					// A cook has nothing to re-save and its warnings can become errors, so it logs at Display instead.
+					if (!IsRunningCookCommandlet())
+					{
+						UE_LOGF(LogChaosOutfitAsset, Warning,
+							"[%ls] PostLoad: reconciled LODInfo from %d to %d entries to match the rebuilt render LODs. The package needs to be re-saved.",
+							*GetName(), NumPreviousLODInfoEntries, LODInfo.Num());
+					}
+					else
+					{
+						UE_LOGF(LogChaosOutfitAsset, Display,
+							"[%ls] PostLoad: reconciled LODInfo from %d to %d entries to match the rebuilt render LODs.",
+							*GetName(), NumPreviousLODInfoEntries, LODInfo.Num());
+					}
+				}
 			}
 		}
 		else
@@ -441,6 +474,21 @@ void UChaosOutfitAsset::BeginPostLoadAssetImpl(FSkinnedAssetPostLoadContext& Con
 				UE_LOGF(LogChaosOutfitAsset, Error,
 					"[%ls] PostLoad: no Outfit, no Dataflow, no DDC entry; asset is unbuilt and cannot produce render data.",
 					*GetName());
+
+				// The constructor's empty build installs placeholder render data that can still reach the renderer,
+				// so the serialized LODInfo count follows its LOD count
+				if (const FSkeletalMeshRenderData* const PlaceholderRenderData = GetResourceForRendering())
+				{
+					if (const int32 NumPlaceholderLODs = FMath::Max(PlaceholderRenderData->LODRenderData.Num(), 1);
+						NumPlaceholderLODs != LODInfo.Num())
+					{
+						const int32 NumPreviousLODInfoEntries = LODInfo.Num();
+						LODInfo.SetNum(NumPlaceholderLODs);
+						UE_LOGF(LogChaosOutfitAsset, Display,
+							"[%ls] PostLoad: reconciled LODInfo from %d to %d entries to match the placeholder render LODs.",
+							*GetName(), NumPreviousLODInfoEntries, NumPlaceholderLODs);
+					}
+				}
 			}
 		}
 	}

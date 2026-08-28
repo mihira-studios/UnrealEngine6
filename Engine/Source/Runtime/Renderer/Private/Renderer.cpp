@@ -602,6 +602,23 @@ void FRendererModule::DrawTileMesh(FCanvasRenderContext& RenderContext, FMeshPas
 		{
 			if (ShadingPath == EShadingPath::Deferred)
 			{
+				if (TranslucentRenderStateNeedsStencilMask(MeshMaterial, ETranslucencyPass::TPT_AllTranslucency))
+				{
+					// SetTranslucentRenderState will select a depth-stencil state that writes stencil mask bits, bind a transient depth-stencil sink to absorb the stencil writes (mirrors AddEditorPrimitivePass).
+					FRDGTextureDesc DepthStencilSinkDesc = FRDGTextureDesc::Create2D(
+						RenderContext.GetRenderTarget()->Desc.Extent,
+						PF_DepthStencil,
+						FClearValueBinding::DepthFar,
+						TexCreate_DepthStencilTargetable);
+
+					FRDGTextureRef DepthStencilSink = GraphBuilder.CreateTexture(DepthStencilSinkDesc, TEXT("DrawTileMesh.DepthStencilSink"));
+					PassParameters->RenderTargets.DepthStencil = FDepthStencilBinding(
+						DepthStencilSink,
+						ERenderTargetLoadAction::ENoAction,
+						ERenderTargetLoadAction::EClear,
+						FExclusiveDepthStencil::DepthNop_StencilWrite);
+				}
+
 				PassParameters->TranslucentBasePass = CreateTranslucentBasePassUniformBuffer(GraphBuilder, Scene, View);
 
 				AddDrawDynamicMeshPass(GraphBuilder, RDG_EVENT_NAME("TranslucentDeferred"), PassParameters, View, RenderContext.GetViewportRect(), RenderContext.GetScissorRect(),

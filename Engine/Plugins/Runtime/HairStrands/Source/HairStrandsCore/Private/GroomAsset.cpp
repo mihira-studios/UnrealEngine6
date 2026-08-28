@@ -3546,6 +3546,7 @@ FHairStrandsRaytracingResource** UGroomAsset::GetStrandsRaytracingResourcesPtr(u
 	return nullptr;
 }
 
+bool CanAllocateRaytracingResources(uint32 InPointCount);
 FHairStrandsRaytracingResource* UGroomAsset::AllocateStrandsRaytracingResources(uint32 GroupIndex)
 {
 	if (IsRayTracingAllowed() && GetHairGroupsPlatformData().IsValidIndex(GroupIndex))
@@ -3554,7 +3555,7 @@ FHairStrandsRaytracingResource* UGroomAsset::AllocateStrandsRaytracingResources(
 		FHairGroupResources& GroupResource = GetHairGroupsResources()[GroupIndex];
 		check(GroupData.Strands.HasValidData());
 
-		if (GroupResource.Strands.RaytracingResource == nullptr)
+		if (GroupResource.Strands.RaytracingResource == nullptr && CanAllocateRaytracingResources(GroupData.Strands.BulkData.Header.PointCount))
 		{
 			GroupResource.Strands.RaytracingResource = new FHairStrandsRaytracingResource(GroupData.Strands.BulkData, FHairResourceName(GetFName(), GroupIndex), GetAssetPathName());
 		}

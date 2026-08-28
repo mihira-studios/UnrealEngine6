@@ -614,7 +614,8 @@ void AddHairStrandInitMeshSamplesPass(
 	FHairStrandsLODRestRootResource& RestLODData = *RestResources->GetLOD(LODIndex);
 
 	const uint32 TotalSectionCount = RestLODData.GetBulkData().Header.MeshSectionCount;
-	const uint32 UniqueSectionIndicesCount = RestLODData.GetBulkData().Header.UniqueSectionIndices.Num();
+	const TArray<uint32>& UniqueSectionIndices = RestLODData.GetBulkData().Header.UniqueSectionIndices;
+	const uint32 UniqueSectionIndicesCount = UniqueSectionIndices.Num();
 	const uint32 EffectiveSectionCount = MeshData.Sections.Num();
 	if (EffectiveSectionCount == 0 || RestLODData.SampleCount == 0 || UniqueSectionIndicesCount == 0)
 	{
@@ -645,15 +646,17 @@ void AddHairStrandInitMeshSamplesPass(
 	SectionDatas.Init(FSectionData(), FMath::Max(uint32(MeshData.Sections.Num()), TotalSectionCount));
 	for (const FCachedGeometry::Section& Section : MeshData.Sections)
 	{
-		const uint32 SectionIndex = Section.SectionIndex;
-		SectionDatas[SectionIndex].bIsSwapped = 
-			bUseRDGPositionBuffer ?
-			(Section.RDGPositionBuffer != CommonParameters.RDGMeshPositionBuffer0 ? 1u : 0u) :
-			(Section.PositionBuffer    != CommonParameters.MeshPositionBuffer0    ? 1u : 0u);
+		if (UniqueSectionIndices.Contains(Section.SectionIndex))
+		{
+			SectionDatas[Section.SectionIndex].bIsSwapped = 
+				bUseRDGPositionBuffer ?
+				(Section.RDGPositionBuffer != CommonParameters.RDGMeshPositionBuffer0 ? 1u : 0u) :
+				(Section.PositionBuffer    != CommonParameters.MeshPositionBuffer0    ? 1u : 0u);
 
-		// Sanity check
-		check(CommonParameters.RDGMeshPositionBuffer0 == Section.RDGPositionBuffer || CommonParameters.RDGMeshPositionBuffer0 == Section.RDGPreviousPositionBuffer);
-		check(CommonParameters.MeshPositionBuffer0    == Section.PositionBuffer    || CommonParameters.MeshPositionBuffer0    == Section.PreviousPositionBuffer);
+			// Sanity check
+			check(CommonParameters.RDGMeshPositionBuffer0 == Section.RDGPositionBuffer || CommonParameters.RDGMeshPositionBuffer0 == Section.RDGPreviousPositionBuffer);
+			check(CommonParameters.MeshPositionBuffer0    == Section.PositionBuffer    || CommonParameters.MeshPositionBuffer0    == Section.PreviousPositionBuffer);
+		}
 	}
 	CommonParameters.MeshSectionBuffer = GraphBuilder.CreateSRV(CreateStructuredBuffer(GraphBuilder, TEXT("Hair.SkelMeshSectionBuffer"), sizeof(FSectionData),  SectionDatas.Num(), SectionDatas.GetData(), sizeof(FSectionData) * SectionDatas.Num()));
 

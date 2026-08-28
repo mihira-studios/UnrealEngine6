@@ -403,10 +403,10 @@ FText FLandscapeEditorCustomNodeBuilder_Layers::GetLayerDisplayName(int32 InLaye
 	ALandscape* Landscape = LandscapeEdMode ? LandscapeEdMode->GetLandscape() : nullptr;
 	if (LandscapeEdMode && Landscape)
 	{
-		const ULandscapeEditLayerBase* EditLayer = LandscapeEdMode->GetEditLayerConst(InLayerIndex);
-		check(EditLayer != nullptr);
-
-		return FText::FromName(EditLayer->GetName());
+		if (const ULandscapeEditLayerBase* EditLayer = LandscapeEdMode->GetEditLayerConst(InLayerIndex))
+		{
+			return FText::FromName(EditLayer->GetName());
+		}
 	}
 
 	return FText::FromString(TEXT("None"));
@@ -651,10 +651,11 @@ FReply FLandscapeEditorCustomNodeBuilder_Layers::OnToggleLock(int32 InLayerIndex
 {
 	if (FEdModeLandscape* LandscapeEdMode = GetEditorMode())
 	{
-		ULandscapeEditLayerBase* EditLayer =  LandscapeEdMode->GetEditLayer(InLayerIndex);
-		check(EditLayer != nullptr);
-		const FScopedTransaction Transaction(LOCTEXT("Landscape_Layers_Locked", "Set Layer Locked"));
-		EditLayer->SetLocked(!EditLayer->IsLocked(), /*bInModify = */true);
+		if (ULandscapeEditLayerBase* EditLayer = LandscapeEdMode->GetEditLayer(InLayerIndex))
+		{
+			const FScopedTransaction Transaction(LOCTEXT("Landscape_Layers_Locked", "Set Layer Locked"));
+			EditLayer->SetLocked(!EditLayer->IsLocked(), /*bInModify = */true);
+		}
 	}
 	return FReply::Handled();
 }
@@ -684,9 +685,10 @@ const FSlateBrush* FLandscapeEditorCustomNodeBuilder_Layers::GetLockBrushForLaye
 	bool bIsLocked = false;
 	if (FEdModeLandscape* LandscapeEdMode = GetEditorMode())
 	{
-		const ULandscapeEditLayerBase* EditLayer = LandscapeEdMode->GetEditLayerConst(InLayerIndex);
-		check(EditLayer != nullptr);
-		bIsLocked = EditLayer->IsLocked();
+		if (const ULandscapeEditLayerBase* EditLayer = LandscapeEdMode->GetEditLayerConst(InLayerIndex))
+		{
+			bIsLocked = EditLayer->IsLocked();
+		}
 	}
 	return bIsLocked ? FAppStyle::GetBrush(TEXT("PropertyWindow.Locked")) : FAppStyle::GetBrush(TEXT("PropertyWindow.Unlocked"));
 }

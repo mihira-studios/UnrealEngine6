@@ -2064,17 +2064,16 @@ void FAssetThumbnailPool::ProcessPendingObjectThumbnails()
 
 			if ( UObject* Asset = ObjectPath.ResolveObject() )
 			{
-				if ( !PendingObjectThumbnailIt.Value().IsObjectThumbnailReady() && PendingObjectThumbnailIt.Value().IsTextureReadbackReady() )
-				{
-					UE_LOGF(LogThumbnails, Verbose, "Enqueue thumbnail readback data copy for %ls", *Asset->GetFullName());
-					PendingObjectThumbnailIt.Value().EnqueueReadbackDataCopy();
-				}
-				else if ( PendingObjectThumbnailIt.Value().IsObjectThumbnailReady() )
+				if ( PendingObjectThumbnailIt.Value().IsObjectThumbnailReady() )
 				{
 					LocalObjectThumbnailsCache.Add(ObjectPath, PendingObjectThumbnailIt.Value().ConsumeObjectThumbnailUnchecked());
 					UE_LOGF(LogThumbnails, Verbose, "Cached object thumbnail for %ls", *Asset->GetFullName());
-				
+
 					PendingObjectThumbnailIt.RemoveCurrent();
+				}
+				else
+				{
+					PendingObjectThumbnailIt.Value().EnqueueReadbackDataCopy();
 				}
 			}
 			else

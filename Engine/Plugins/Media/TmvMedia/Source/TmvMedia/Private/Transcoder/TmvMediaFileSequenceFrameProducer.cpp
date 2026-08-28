@@ -12,13 +12,66 @@
 #include "Transcoder/TmvMediaFrameConverter.h"
 #include "Transcoder/TmvMediaFrameMips.h"
 #include "Transcoder/TmvMediaTranscodeJob.h"
+#include "Transcoder/TmvMediaTranscodeMemoryBudget.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(TmvMediaFileSequenceFrameProducer)
 
 #define LOCTEXT_NAMESPACE "TmvMediaFileSequenceFrameProducer"
 
+static float GTmvTranscodeFileSequenceMemoryBudgetFraction = 0.6f;
+static FAutoConsoleVariableRef CVarTmvTranscodeFileSequenceMemoryBudgetFraction(
+	TEXT("TmvMedia.Transcode.FileSequence.MemoryBudgetFraction"),
+	GTmvTranscodeFileSequenceMemoryBudgetFraction,
+	TEXT("Lower this when a file-sequence transcode starves the rest of the machine, or raise it to ")
+	TEXT("trade memory headroom for throughput on a machine dedicated to transcoding.\n")
+	TEXT("Fraction (0.05..1.0) of currently-available physical memory the in-flight frames may occupy. ")
+	TEXT("Default 0.6."),
+	ECVF_Default);
+
+static float GTmvTranscodeFileSequenceBytesPerFrameScale = 3.0f;
+static FAutoConsoleVariableRef CVarTmvTranscodeFileSequenceBytesPerFrameScale(
+	TEXT("TmvMedia.Transcode.FileSequence.BytesPerFrameScale"),
+	GTmvTranscodeFileSequenceBytesPerFrameScale,
+	TEXT("Change this only when the per-frame estimate is wrong for your content: compare the machine's ")
+	TEXT("peak working set against the MB/frame the concurrency log reports. This is a cost model, not ")
+	TEXT("a tuning knob - use MemoryBudgetFraction to trade memory for throughput.\n")
+	TEXT("Multiplier on the decoded mip-chain size covering the converter's parallel buffer set, the ")
+	TEXT("source image still alive during ChangeFormat, and the encoder's output buffer. Default 3.0, ")
+	TEXT("measured against peak working set on a 16K sequence."),
+	ECVF_Default);
+
 namespace UE::TmvMedia
 {
+	/**
+	 * Caps concurrent frame decoding to what physical memory can hold, from the measured size of a
+	 * decoded mip 0. Only ever lowers InRequestedThreads, and returns it unchanged when the size is
+	 * not yet known or the clamp is disabled.
+	 */
+	static int32 ComputeFileSequenceConcurrencyLimit(uint64 InMip0Bytes, bool bInGenerateMips, int32 InRequestedThreads)
+	{
+		if (!IsMemoryAwareConcurrencyEnabled() || InMip0Bytes == 0)
+		{
+			return InRequestedThreads;
+		}
+
+		// A frame in flight holds more than its mip 0: generated mips add a third, and the scale
+		// covers the converter's parallel buffer set, the source image still alive during
+		// ChangeFormat, and the encoder's output buffer. This path never stages through the GPU, so
+		// only physical memory bounds it.
+		const double MipChainFactor = bInGenerateMips ? (4.0 / 3.0) : 1.0;
+		const uint64 BytesPerFrame = (uint64)(InMip0Bytes * MipChainFactor
+			* (double)FMath::Max(1.0f, GTmvTranscodeFileSequenceBytesPerFrameScale));
+
+		// Host only: this path decodes straight into CPU buffers, so it never charges the GPU-shared pool.
+		FFrameMemoryCost Cost;
+		Cost.HostBytes = BytesPerFrame;
+
+		const FFrameMemoryBudget Budget = ComputeFrameMemoryBudget(
+			Cost, GTmvTranscodeFileSequenceMemoryBudgetFraction);
+
+		return ClampConcurrencyToBudget(Budget, InRequestedThreads, TEXT("FileSequenceFrameProducer"));
+	}
+
 	/**
 	 * Assuming the filename is something like "filename00000.extension"
 	 * We are assuming only one extension, not dot naming.
@@ -192,12 +245,17 @@ void UTmvMediaFileSequenceFrameProducer::ProcessAllImages(UTmvMediaTranscodeJob*
 	int NumDone = 0;
 	int TotalNum = FoundFiles.Num();
 	NumActiveFrames = 0;
+	MeasuredMip0Bytes = 0;
+	// With the clamp disabled this starts latched, so the loop fans out immediately as it used to.
+	bool bConcurrencyClamped = !UE::TmvMedia::IsMemoryAwareConcurrencyEnabled();
 	for (const FString& FileName : FoundFiles)
 	{
-		// Wait for threads to finish if we have too many.
+		// Wait for threads to finish if we have too many. Poll finely: the memory clamp can settle on
+		// one or two frames for high-resolution sequences, and at that width the loop sits at capacity
+		// on every iteration, so a coarse sleep would be added to each frame's turnaround.
 		while (NumActiveFrames >= NumThreads)
 		{
-			FPlatformProcess::Sleep(0.1f);
+			FPlatformProcess::Sleep(0.01f);
 		}
 
 		++NumDone;
@@ -228,6 +286,30 @@ void UTmvMediaFileSequenceFrameProducer::ProcessAllImages(UTmvMediaTranscodeJob*
 				--Self->NumActiveFrames;
 			}
 		});
+
+		if (!bConcurrencyClamped)
+		{
+			// Let the first frame decode on its own before fanning out: the source resolution is only
+			// known once an image has been decoded. Waiting on the measurement rather than on the 
+			// frame releases the fan-out as soon as the size is known, without also serializing
+			// that frame's mip generation, conversion and encode.
+			while (MeasuredMip0Bytes.load(std::memory_order_relaxed) == 0
+				&& NumActiveFrames > 0
+				&& !IsCancelled(InParentJob))
+			{
+				FPlatformProcess::Sleep(0.01f);
+			}
+
+			// Retry on the next frame if this one failed to decode, rather than leaving the budget
+			// unset for the rest of the job.
+			const uint64 MeasuredBytes = MeasuredMip0Bytes.load(std::memory_order_relaxed);
+			if (MeasuredBytes > 0)
+			{
+				NumThreads = UE::TmvMedia::ComputeFileSequenceConcurrencyLimit(
+					MeasuredBytes, InParentJob->Settings.bEnableMipMapping, NumThreads);
+				bConcurrencyClamped = true;
+			}
+		}
 
 		// Do we want to cancel?
 		if (IsCancelled(InParentJob))
@@ -266,6 +348,13 @@ bool UTmvMediaFileSequenceFrameProducer::ProcessImage(UTmvMediaTranscodeJob* InP
 	{
 		TRACE_CPUPROFILER_EVENT_SCOPE(UTmvMediaFileSequenceFrameProducer::ProcessImageCustom:ChangeFormat);
 		Image->ChangeFormat(ERawImageFormat::RGBA16F, EGammaSpace::Linear);
+	}
+
+	// Record the decoded size once, so ProcessAllImages can size the concurrency budget. Stored after
+	// the format change because that is the representation carried through the rest of the pipeline.
+	if (MeasuredMip0Bytes.load(std::memory_order_relaxed) == 0)
+	{
+		MeasuredMip0Bytes.store((uint64)Image->GetImageSizeBytes(), std::memory_order_relaxed);
 	}
 
 	// Push to next stage

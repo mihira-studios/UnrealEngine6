@@ -1179,11 +1179,13 @@ void USkeletalMeshComponent::TermArticulated()
 {
 	const bool bIsGameThread = IsInGameThread();
 	const bool bIsAsyncDestroyPhysicsStateRunning = IsAsyncDestroyPhysicsStateRunning();
-	const bool bPrepareAsyncPayload = bIsAsyncDestroyPhysicsStateRunning && bIsGameThread;
-	const bool bUseAsyncPayload = bIsAsyncDestroyPhysicsStateRunning && !bIsGameThread;
+	// A prepared destroy payload discriminates the consume pass from the prepare pass. The consume pass runs either on a worker or, under bWaitForCompletion, synchronously on the game thread, so thread identity alone cannot tell the passes apart.
+	const bool bAsyncPayloadAlreadyPrepared = !AsyncDestroyPhysicsStatePayload.IsEmpty() || !AsyncDestroyConstraintsPayload.IsEmpty() || AggregatePayload.IsValid();
+	const bool bPrepareAsyncPayload = bIsAsyncDestroyPhysicsStateRunning && bIsGameThread && !bAsyncPayloadAlreadyPrepared;
+	const bool bUseAsyncPayload = (bIsAsyncDestroyPhysicsStateRunning && !bIsGameThread) || bAsyncPayloadAlreadyPrepared;
 	check(!bPrepareAsyncPayload || !bUseAsyncPayload);
 
-	if (bIsGameThread)
+	if (!bUseAsyncPayload)
 	{
 		ResetRootBodyIndex();
 

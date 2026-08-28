@@ -36,6 +36,17 @@ static void InitializeEncoderCommandDefaults(UCaptureManagerSettings* InSettings
 
 	InSettings->CustomAudioCommandArguments.ReplaceInline(TEXT("{InputFileName}"), TEXT("{input}"));
 	InSettings->CustomAudioCommandArguments.ReplaceInline(TEXT("{OutputFileName}"), TEXT("{output}"));
+
+	// Upgrade a value left over from the previous default (pre -fps_mode passthrough) to the current
+	// default, and write it back so the RGB/depth sync fix reaches users who never set a custom
+	// command and Reset to Default reflects it. A customised command never matches and is preserved.
+	if (InSettings->CustomVideoCommandArguments == EncoderDefaults::LegacyVideoCommandArgs_NoFpsMode)
+	{
+		InSettings->CustomVideoCommandArguments = FString(EncoderDefaults::VideoCommandArgs);
+		InSettings->UpdateSinglePropertyInConfigFile(
+			InSettings->GetClass()->FindPropertyByName(GET_MEMBER_NAME_CHECKED(UCaptureManagerSettings, CustomVideoCommandArguments)),
+			InSettings->GetDefaultConfigFilename());
+	}
 }
 
 } // namespace UE::CaptureManager::Private

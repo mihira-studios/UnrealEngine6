@@ -111,6 +111,9 @@ private:
 
 	TObjectPtr<UPCGDefaultExecutionSource> ExecutionSource;
 
+	/** Root graph the execution source was last asked to generate, so refocusing the same graph does not regenerate it. */
+	TWeakObjectPtr<UPCGGraph> LastGeneratedRootGraph;
+
 	TObjectPtr<UProceduralVegetation> ProceduralVegetationBeingEdited = nullptr;
 
 	TSharedPtr<SPVEditorViewport> EditorViewport = nullptr;

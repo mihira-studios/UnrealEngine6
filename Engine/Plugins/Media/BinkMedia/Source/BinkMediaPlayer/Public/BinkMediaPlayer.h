@@ -356,7 +356,7 @@ public:
 
 	/** Gets an event delegate that is invoked when media has been opened or closed. */
 	DECLARE_EVENT(UBinkMediaPlayer, FOnMediaChanged)
-	FOnMediaChanged& OnMediaChanged() { return MediaChangedEvent; }
+	FOnMediaChanged& OnMediaChanged();
 
 	/** Holds a delegate that is invoked when a media source has been closed. */
 	UPROPERTY(BlueprintAssignable, Category="Media|BinkMediaPlayer")

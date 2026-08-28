@@ -2178,6 +2178,11 @@ bool URigVMEdGraphNode::ShouldDrawNodeAsControlPointOnly(int32& OutInputPinIndex
 {
 	if (Cast<URigVMRerouteNode>(GetModelNode()))
 	{
+		if (Pins.IsEmpty())
+		{
+			return false;
+		}
+		
 		OutInputPinIndex = 0;
 		OutOutputPinIndex = Pins.Num()/2;
 

@@ -1496,7 +1496,7 @@ void FPCGGraphCompiler::CompileTopGraph(UPCGGraph* InGraph, uint32 GenerationGri
 				// that is set to true when we know we cross boundaries.
 				// By definition, if we cross a boundary, then an input will be used multiple times.
 				const FPCGGraphTask* InputTask = CompiledTasks.IsValidIndex(TaskInput.TaskId) ? &CompiledTasks[TaskInput.TaskId] : nullptr;
-				const bool bCrossBoundaries = InputTask && InputTask->Element && InputTask->Element->IsGridLinkage();
+				const bool bCrossBoundaries = InputTask && InputTask->IsGridLinkage();
 				TaskInput.bIsUsedMultipleTimes = bCrossBoundaries;
 				SeenInputs.Emplace(std::move(InputOrigin));
 			}

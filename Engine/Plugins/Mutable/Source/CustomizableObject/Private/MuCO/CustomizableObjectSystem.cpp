@@ -1920,9 +1920,8 @@ namespace impl
 					Image->bIsNonProgressive = Props.MipGenSettings == TMGS_NoMipmaps;
 					Image->bIsPassThrough = Props.IsPassThrough;
 				}
-				
 			},
-			GetMaterialTask,
+			UE::Tasks::Prerequisites(GetMaterialTask, LastTask), // Careful here. MakeCompletedTask breaks the chain of task dependencies, hence why we need two prerequisites.
 			LowLevelTasks::ETaskPriority::Inherit);
 
 			UE::Tasks::AddNested(LastTask);

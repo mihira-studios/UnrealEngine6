@@ -202,9 +202,9 @@ struct FMaterialRange
 
 struct FStripDesc
 {
-	uint32 Bitmasks[4][3];
-	uint32 NumPrevRefVerticesBeforeDwords;
-	uint32 NumPrevNewVerticesBeforeDwords;
+	uint32 Bitmasks[4][3] = {};
+	uint32 NumPrevRefVerticesBeforeDwords = 0;
+	uint32 NumPrevNewVerticesBeforeDwords = 0;
 
 	friend FArchive& operator<<(FArchive& Ar, FStripDesc& Desc);
 };

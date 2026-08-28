@@ -23,6 +23,7 @@
 #include "BaseGizmos/TransformGizmoUtil.h"
 #include "Components/StaticMeshComponent.h"
 #include "Editor/UnrealEdEngine.h"
+#include "Misc/MessageDialog.h"
 #include "Tools/EdModeInteractiveToolsContext.h"
 
 // Commands
@@ -286,45 +287,49 @@ void UPCGEditorMode::Enter()
 		}
 	});
 
+	// Switching tools must cancel the in-progress edit rather than silently committing it. The tool commands ask for confirmation first.
+	ToolSwitchModeToRestoreOnExit = ToolManager->GetToolSwitchMode();
+	ToolManager->SetToolSwitchMode(EToolManagerToolSwitchMode::CustomizableCancelIfAble);
+
 	FPCGEditorModeToolCommands& ToolManagerCommands = FPCGEditorModeToolCommands::Get();
 	
 	{
 		UPCGDrawSplineToolBuilder* DrawSplineToolBuilder = NewObject<UPCGDrawSplineToolBuilder>();
 		DrawSplineToolBuilder->SetSplineToolClass(UPCGDrawSplineTool::StaticClass());
-		RegisterTool(ToolManagerCommands.EnableDrawSplineTool, UPCGInteractiveToolSettings_Spline::StaticGetToolTag().ToString(), DrawSplineToolBuilder);
+		RegisterToolWithSwitchConfirmation(ToolManagerCommands.EnableDrawSplineTool, UPCGInteractiveToolSettings_Spline::StaticGetToolTag().ToString(), DrawSplineToolBuilder);
 	}
 	
 	{
 		UPCGDrawSplineToolBuilder* DrawSurfaceToolBuilder = NewObject<UPCGDrawSplineToolBuilder>();
 		DrawSurfaceToolBuilder->SetSplineToolClass(UPCGDrawSplineSurfaceTool::StaticClass());
-		RegisterTool(ToolManagerCommands.EnableDrawSurfaceTool, UPCGInteractiveToolSettings_SplineSurface::StaticGetToolTag().ToString(), DrawSurfaceToolBuilder);
+		RegisterToolWithSwitchConfirmation(ToolManagerCommands.EnableDrawSurfaceTool, UPCGInteractiveToolSettings_SplineSurface::StaticGetToolTag().ToString(), DrawSurfaceToolBuilder);
 	}
 	
 	{
 		UPCGPaintToolBuilder* PaintToolBuilder = NewObject<UPCGPaintToolBuilder>();
-		RegisterTool(ToolManagerCommands.EnablePaintTool, UPCGInteractiveToolSettings_PaintTool::StaticGetToolTag().ToString(), PaintToolBuilder);
+		RegisterToolWithSwitchConfirmation(ToolManagerCommands.EnablePaintTool, UPCGInteractiveToolSettings_PaintTool::StaticGetToolTag().ToString(), PaintToolBuilder);
 	}
 	
 	{
 		UPCGVolumeToolBuilder* VolumeToolBuilder = NewObject<UPCGVolumeToolBuilder>();
-		RegisterTool(ToolManagerCommands.EnableVolumeTool, UPCGInteractiveToolSettings_Volume::StaticGetToolTag().ToString(), VolumeToolBuilder);
+		RegisterToolWithSwitchConfirmation(ToolManagerCommands.EnableVolumeTool, UPCGInteractiveToolSettings_Volume::StaticGetToolTag().ToString(), VolumeToolBuilder);
 	}
 
 	{
 		UPCGQueryToolBuilder* QueryToolBuilder = NewObject<UPCGQueryToolBuilder>();
 		QueryToolBuilder->SetToolClass(UPCGQueryTool::StaticClass());
-		RegisterTool(ToolManagerCommands.EnableQueryTool, UPCGQueryTool::StaticGetToolTag().ToString(), QueryToolBuilder);
+		RegisterToolWithSwitchConfirmation(ToolManagerCommands.EnableQueryTool, UPCGQueryTool::StaticGetToolTag().ToString(), QueryToolBuilder);
 	}
 
 	{
 		UPCGQueryToolBuilder* QueryToolBuilder = NewObject<UPCGQueryToolBuilder>();
 		QueryToolBuilder->SetToolClass(UPCGIsolateTool::StaticClass());
-		RegisterTool(ToolManagerCommands.EnableIsolateTool, UPCGIsolateTool::StaticGetToolTag().ToString(), QueryToolBuilder);
+		RegisterToolWithSwitchConfirmation(ToolManagerCommands.EnableIsolateTool, UPCGIsolateTool::StaticGetToolTag().ToString(), QueryToolBuilder);
 	}
 
 	{
 		UPCGManualEditToolBuilder* ManualEditToolBuilder = NewObject<UPCGManualEditToolBuilder>();
-		RegisterTool(ToolManagerCommands.EnableManualEditTool, UPCGManualEditTool::StaticGetToolTag().ToString(), ManualEditToolBuilder);
+		RegisterToolWithSwitchConfirmation(ToolManagerCommands.EnableManualEditTool, UPCGManualEditTool::StaticGetToolTag().ToString(), ManualEditToolBuilder);
 	}
 
 	ToolManager->SelectActiveToolType(EToolSide::Left, "DrawSpline");
@@ -339,6 +344,7 @@ void UPCGEditorMode::Exit()
 
 	if (UInteractiveToolManager* ToolManager = GetToolManager())
 	{
+		ToolManager->SetToolSwitchMode(ToolSwitchModeToRestoreOnExit);
 		ToolManager->OnToolShutdownRequest.Unbind();
 		ToolManager->OnToolPostBuild.RemoveAll(this);
 	}
@@ -560,6 +566,57 @@ void UPCGEditorMode::CancelActiveToolActionOrTool() const
 	UEditorInteractiveToolsContext* ToolsContext = GetInteractiveToolsContext();
 	const EToolShutdownType ShutdownType = ToolsContext->CanCancelActiveTool() ? EToolShutdownType::Cancel : EToolShutdownType::Completed;
 	ToolsContext->EndTool(ShutdownType);
+}
+
+void UPCGEditorMode::RegisterToolWithSwitchConfirmation(TSharedPtr<FUICommandInfo> UICommand, FString ToolIdentifier, UInteractiveToolBuilder* Builder)
+{
+	RegisterTool(UICommand, ToolIdentifier, Builder);
+
+	if (!Toolkit.IsValid())
+	{
+		return;
+	}
+
+	UEditorInteractiveToolsContext* UseToolsContext = GetInteractiveToolsContext();
+	if (!ensure(UseToolsContext))
+	{
+		return;
+	}
+
+	// Rebind the execute action mapped by RegisterTool so switching tools asks before discarding the active tool's unapplied changes.
+	Toolkit->GetToolkitCommands()->MapAction(UICommand,
+		FExecuteAction::CreateWeakLambda(UseToolsContext, [this, ToolIdentifier, UseToolsContext]()
+		{
+			if (ConfirmDiscardOfActiveToolChanges())
+			{
+				UseToolsContext->StartTool(ToolIdentifier);
+			}
+		}),
+		FCanExecuteAction::CreateWeakLambda(UseToolsContext, [this, ToolIdentifier, UseToolsContext]()
+		{
+			return ShouldToolStartBeAllowed(ToolIdentifier) && UseToolsContext->ToolManager->CanActivateTool(EToolSide::Mouse, ToolIdentifier);
+		}),
+		FIsActionChecked::CreateWeakLambda(UseToolsContext, [ToolIdentifier, UseToolsContext]()
+		{
+			return UseToolsContext->IsToolActive(EToolSide::Mouse, ToolIdentifier);
+		}),
+		EUIActionRepeatMode::RepeatDisabled);
+}
+
+bool UPCGEditorMode::ConfirmDiscardOfActiveToolChanges() const
+{
+	const UEditorInteractiveToolsContext* ToolsContext = GetInteractiveToolsContext();
+	if (!ToolsContext || !ToolsContext->CanAcceptActiveTool())
+	{
+		return true;
+	}
+
+	const EAppReturnType::Type Choice = FMessageDialog::Open(
+		EAppMsgType::YesNo,
+		LOCTEXT("DiscardActiveToolChangesMessage", "The active tool has unapplied changes that will be discarded. Switch tools anyway?"),
+		LOCTEXT("DiscardActiveToolChangesTitle", "Discard Tool Changes"));
+
+	return Choice == EAppReturnType::Yes;
 }
 
 void UPCGEditorMode::ConfigureRealTimeViewportsOverride(const bool bEnable)

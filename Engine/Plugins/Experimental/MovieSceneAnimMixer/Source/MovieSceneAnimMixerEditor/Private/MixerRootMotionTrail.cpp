@@ -300,19 +300,23 @@ bool FMixerRootMotionTrail::ApplyDelta(const FVector& Pos, const FRotator& Rot, 
 	const EAutoChangeMode AutoChangeMode = SequencerPin ? SequencerPin->GetAutoChangeMode() : EAutoChangeMode::None;
 	const bool bShouldAutoKey = (AutoChangeMode == EAutoChangeMode::AutoKey || AutoChangeMode == EAutoChangeMode::All);
 
-	// Accumulate the drag delta in component-local space, matching the
-	// edit mode's InputDelta pattern. The offset channels receive absolute
-	// values: DragStartOffset + AccumulatedDelta.
-	if (USkeletalMeshComponent* Comp = WeakBoundComponent.Get())
-	{
-		FTransform ComponentTransform = Comp->GetComponentTransform();
-		DragState.AccumulatedLocalDrag += ComponentTransform.InverseTransformVector(Pos);
-	}
-	else
-	{
-		DragState.AccumulatedLocalDrag += Pos;
-	}
-	DragState.AccumulatedLocalRot += Rot;
+	// Accumulate the drag delta, matching the edit mode's InputDelta pattern. The offset
+	// channels receive absolute values: DragStartOffset + AccumulatedDelta. The helper maps
+	// the world drag into the offset's space using the mesh and accumulated-root rotations
+	// the evaluator applies.
+	const bool bWorldSpace = (EMovieSceneRootMotionSpace)Decoration->RootMotionSpace.GetDefault().Get(
+		(uint8)EMovieSceneRootMotionSpace::AnimationSpace) == EMovieSceneRootMotionSpace::WorldSpace;
+	const FTransform ComponentTransform = WeakBoundComponent.IsValid()
+		? WeakBoundComponent->GetComponentTransform()
+		: FTransform::Identity;
+
+	UAnimationMixerTrackEditMode* MixerEditMode = Cast<UAnimationMixerTrackEditMode>(
+		GLevelEditorModeTools().GetActiveScriptableMode(UAnimationMixerTrackEditMode::ModeName));
+	const FQuat AccumulatedRotation = MixerEditMode
+		? MixerEditMode->GetCachedAnimSpaceAccumulatedRotation(Decoration->GetTypedOuter<UMovieSceneSection>())
+		: FQuat::Identity;
+
+	DragState.AccumulateWorldDelta(Pos, Rot, ComponentTransform, AccumulatedRotation, bWorldSpace);
 
 	FFrameNumber KeyTime = KeyTool->GetPrimarySelectedKeyTime();
 
@@ -330,8 +334,7 @@ bool FMixerRootMotionTrail::ApplyDelta(const FVector& Pos, const FRotator& Rot, 
 	}
 
 	// Invalidate cached skeleton poses so they re-evaluate with new offsets
-	if (UAnimationMixerTrackEditMode* MixerEditMode = Cast<UAnimationMixerTrackEditMode>(
-			GLevelEditorModeTools().GetActiveScriptableMode(UAnimationMixerTrackEditMode::ModeName)))
+	if (MixerEditMode)
 	{
 		MixerEditMode->InvalidateAllCachedPoses();
 	}

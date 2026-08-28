@@ -170,6 +170,11 @@ TOptional<uint16> ComputeFastPropertyPtrOffset(UClass* ObjectClass, const FMovie
 
 TOptional<FResolvedFastProperty> FPropertyRegistry::ResolveFastProperty(UObject* Object, const FMovieScenePropertyBinding& PropertyBinding, FCustomAccessorView CustomAccessors)
 {
+	if (!Object)
+	{
+		return TOptional<FResolvedFastProperty>();
+	}
+
 	UClass* Class = Object->GetClass();
 
 	if (CustomAccessors.Num() != 0)
@@ -200,6 +205,11 @@ TOptional<FResolvedFastProperty> FPropertyRegistry::ResolveFastProperty(UObject*
 
 TOptional<FResolvedProperty> FPropertyRegistry::ResolveProperty(UObject* Object, const FMovieScenePropertyBinding& PropertyBinding, FCustomAccessorView CustomAccessors)
 {
+	if (!Object)
+	{
+		return TOptional<FResolvedProperty>();
+	}
+
 	TOptional< FResolvedFastProperty > FastProperty = FPropertyRegistry::ResolveFastProperty(Object, PropertyBinding, CustomAccessors);
 	if (FastProperty.IsSet())
 	{

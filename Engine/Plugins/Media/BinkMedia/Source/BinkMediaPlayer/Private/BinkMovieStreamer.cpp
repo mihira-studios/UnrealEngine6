@@ -104,7 +104,12 @@ bool FBinkMovieStreamer::Tick(FRHICommandListBase& RHICmdList, float DeltaTime)
 
 	// Decode the next frame for all playing Binks. During loading screens the game thread
 	// DrawBinks path may not fire, so the streamer calls BinkHLProcess itself.
-	BinkHLProcess();
+	{
+		// Serialize against a concurrent game-thread BinkHLOpen that hasn't
+		// registered its texture buffers yet (see GBinkHLProcessLock).
+		FScopeLock HLLock(&GBinkHLProcessLock);
+		BinkHLProcess();
+	}
 
 	FSlateTexture2DRHIRef* CurrentTexture = Texture.Get();
 	if (CurrentTexture)

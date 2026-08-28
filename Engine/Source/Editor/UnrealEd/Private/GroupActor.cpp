@@ -43,12 +43,16 @@ void AGroupActor::PostActorCreated()
 
 void AGroupActor::PostLoad()
 {
-	GetLevel()->ConditionalPostLoad();
+	if( ULevel* Level = GetLevel() )
+	{
+		Level->ConditionalPostLoad();
+	}
 
-	if( !GetWorld()->IsPlayInEditor() && !IsRunningCommandlet() && GIsEditor )
+	UWorld* World = GetWorld();
+	if( World && !World->IsPlayInEditor() && !IsRunningCommandlet() && GIsEditor )
 	{
 		// Cache group on de-serialization
-		GetWorld()->ActiveGroupActors.AddUnique(this);
+		World->ActiveGroupActors.AddUnique(this);
 
 		// Fix up references for GetParentForActor()
 		for(int32 i=0; i<GroupActors.Num(); ++i)
@@ -64,14 +68,17 @@ void AGroupActor::PostLoad()
 
 void AGroupActor::PostEditChangeProperty( FPropertyChangedEvent& PropertyChangedEvent )
 {
-	// Re-instate group as active if it had children after undo/redo
-	if(GroupActors.Num() || SubGroups.Num())
+	if( UWorld* World = GetWorld() )
 	{
-		GetWorld()->ActiveGroupActors.AddUnique(this);
-	}
-	else // Otherwise, attempt to remove them
-	{
-		GetWorld()->ActiveGroupActors.Remove(this);
+		// Re-instate group as active if it had children after undo/redo
+		if(GroupActors.Num() || SubGroups.Num())
+		{
+			World->ActiveGroupActors.AddUnique(this);
+		}
+		else // Otherwise, attempt to remove them
+		{
+			World->ActiveGroupActors.Remove(this);
+		}
 	}
 	Super::PostEditChangeProperty(PropertyChangedEvent);
 }
@@ -80,14 +87,22 @@ void AGroupActor::PostEditUndo()
 {
 	Super::PostEditUndo();
 
+	UWorld* World = GetWorld();
+
 	if (!IsValidChecked(this))
 	{
-		GetWorld()->ActiveGroupActors.RemoveSwap(this);
+		if (World)
+		{
+			World->ActiveGroupActors.RemoveSwap(this);
+		}
 	}
 	else
 	{
 		// Cache group on de-serialization
-		GetWorld()->ActiveGroupActors.AddUnique(this);
+		if (World)
+		{
+			World->ActiveGroupActors.AddUnique(this);
+		}
 
 		// Fix up references for GetParentForActor()
 		for (int32 i = 0; i < GroupActors.Num(); ++i)

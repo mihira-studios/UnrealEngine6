@@ -2,10 +2,12 @@
 
 #include "Operations/SelectiveTessellate.h"
 #include "VectorTypes.h"
+#include "GeometryBase.h"
 #include "DynamicMesh/DynamicMesh3.h"
 #include "Async/ParallelFor.h"
 #include "Util/ProgressCancel.h"
 #include "Distance/DistLine3Line3.h"
+#include "HAL/IConsoleManager.h"
 #include "Misc/AssertionMacros.h"
 #include "Util/CompactMaps.h"
 #include "DynamicMesh/DynamicMeshAttributeSet.h"
@@ -16,6 +18,21 @@ using namespace UE::Geometry;
 
 namespace SelectiveTessellateLocals 
 {	
+	static TAutoConsoleVariable<int32> CVarSelectiveTessellateMaxNewElements(
+		TEXT("SelectiveTessellate.MaxNewElements"),
+		100000000,
+		TEXT("Limit the max verts or tris a single Selective Tessellate may generate. ")
+		TEXT("If exceeded, operation is stopped and mesh is left unmodified."));
+
+	// @param ExistingMaxID The ID value that new IDs will be created after. Existing+New must be <= MAX_int32 to avoid overflow.
+	// @param NumAlreadyGenerated Elements of the same kind already generated earlier in this operation, sharing the same CVar-configured budget.
+	int64 GetMaxNewTessellationElements(int32 ExistingMaxID, int64 NumAlreadyGenerated = 0)
+	{
+		const int64 ConfiguredLimit = FMath::Max<int64>(0, FMath::Clamp<int64>(CVarSelectiveTessellateMaxNewElements.GetValueOnAnyThread(), 1, MAX_int32) - NumAlreadyGenerated);
+		const int64 HeadroomLimit = FMath::Max<int64>(0, (int64)MAX_int32 - ExistingMaxID);
+		return FMath::Min(ConfiguredLimit, HeadroomLimit);
+	}
+
 	// Forward declare
 	class FTessellationData;
 
@@ -134,11 +151,12 @@ namespace SelectiveTessellateLocals
 		{
 		}
 
-		void Init(const FTessellationPattern* Pattern) 
+		/** @return false if the SelectiveTessellate.MaxNewElements safety limit or int32 ID range would be exceeded. */
+		bool Init(const FTessellationPattern* Pattern)
 		{
-			this->InitEdgeVertexBuffers(Pattern);
-			this->InitTriVertexBuffers(Pattern); 
-			this->InitTrianglesBuffers(Pattern);
+			return this->InitEdgeVertexBuffers(Pattern) &&
+				this->InitTriVertexBuffers(Pattern) &&
+				this->InitTrianglesBuffers(Pattern);
 		}
 
 
@@ -224,22 +242,31 @@ namespace SelectiveTessellateLocals
 
 	protected:
 
-		virtual void InitEdgeVertexBuffers(const FTessellationPattern* Pattern)
+		virtual bool InitEdgeVertexBuffers(const FTessellationPattern* Pattern)
 		{
-			int BufferNumVertices = 0;
+			const int64 MaxNewElements = GetMaxNewTessellationElements(MaxID);
+
+			int64 BufferNumVertices = 0;
 			for (const int EdgeID : Mesh->EdgeIndicesItr())
 			{
 				const int NumNewVertices = Pattern->GetNumberOfNewVerticesForEdgePatch(EdgeID); 
 				if (NumNewVertices > 0)
 				{
 					EdgesToTessellate.Add(EdgeID);
-					EdgeCoordOffsets.Add(EdgeID, FIndex2i(BufferNumVertices, NumNewVertices));
-					EdgeIDOffsets.Add(FIndex2i(EdgeID, AnyTriangleID), FIndex2i(BufferNumVertices, NumNewVertices));
+					EdgeCoordOffsets.Add(EdgeID, FIndex2i(static_cast<int32>(BufferNumVertices), NumNewVertices));
+					EdgeIDOffsets.Add(FIndex2i(EdgeID, AnyTriangleID), FIndex2i(static_cast<int32>(BufferNumVertices), NumNewVertices));
 					BufferNumVertices += NumNewVertices;
+
+					if (BufferNumVertices > MaxNewElements)
+					{
+						UE_LOG(LogGeometry, Error, TEXT("FTessellationData::InitEdgeVertexBuffers: tessellated edge vertex count exceeds the SelectiveTessellate.MaxNewElements safety limit (%lld). Aborting tessellation."), MaxNewElements);
+						return false;
+					}
 				}
 			}
 
-			EdgeIDs.SetNum(BufferNumVertices);
+			const int32 TotalNumVertices = static_cast<int32>(BufferNumVertices);
+			EdgeIDs.SetNum(TotalNumVertices);
 			
 			for (int Index = 0; Index < EdgeIDs.Num(); ++Index)
 			{
@@ -247,13 +274,18 @@ namespace SelectiveTessellateLocals
 			}
 			
 			// Pre-allocate memory for linear coordinates we will be computing
-			EdgeCoord.SetNum(BufferNumVertices);
+			EdgeCoord.SetNum(TotalNumVertices);
+
+			return true;
 		}
 
 
-		virtual void InitTriVertexBuffers(const FTessellationPattern* Pattern) 
+		virtual bool InitTriVertexBuffers(const FTessellationPattern* Pattern)
 		{
-			int BufferNumVertices = 0;
+			// Inner vertex IDs continue on from the edge vertex IDs (LastEdgeVIDs below)
+			const int64 MaxNewElements = GetMaxNewTessellationElements(MaxID + EdgeIDs.Num(), EdgeIDs.Num());
+
+			int64 BufferNumVertices = 0;
 			for (int TriangleID = 0; TriangleID < Mesh->MaxTriangleID(); ++TriangleID)
 			{
 				if (this->IsValidTriangle(TriangleID))
@@ -261,13 +293,20 @@ namespace SelectiveTessellateLocals
 					const int NumNewVertices = Pattern->GetNumberOfNewVerticesForTrianglePatch(TriangleID); 
 					if (NumNewVertices > 0) 
 					{
-						InnerOffsets.Add(TriangleID, FIndex2i(BufferNumVertices, NumNewVertices));
+						InnerOffsets.Add(TriangleID, FIndex2i(static_cast<int32>(BufferNumVertices), NumNewVertices));
 						BufferNumVertices += NumNewVertices;
+
+						if (BufferNumVertices > MaxNewElements)
+						{
+							UE_LOG(LogGeometry, Error, TEXT("FTessellationData::InitTriVertexBuffers: tessellated inner vertex count exceeds the SelectiveTessellate.MaxNewElements safety limit (%lld). Aborting tessellation."), MaxNewElements);
+							return false;
+						}
 					}
 				}
 			}
 
-			InnerIDs.SetNum(BufferNumVertices);
+			const int32 TotalNumVertices = static_cast<int32>(BufferNumVertices);
+			InnerIDs.SetNum(TotalNumVertices);
 			
 			// IDs of the new vertices/elements added inside triangles start with the last id added along edges. It is 
 			// possible that none of the edges were tessellated in which case we start with the max vertex/element id. 
@@ -278,13 +317,17 @@ namespace SelectiveTessellateLocals
 			}
 
 			// Pre-allocate memory for barycentric coordinates we will be computing
-			InnerCoord.SetNum(BufferNumVertices);
+			InnerCoord.SetNum(TotalNumVertices);
+
+			return true;
 		}
 
 
-		virtual void InitTrianglesBuffers(const FTessellationPattern* Pattern) 
+		virtual bool InitTrianglesBuffers(const FTessellationPattern* Pattern)
 		{
-			int BufferNumTriangles = 0;
+			const int64 MaxNewElements = GetMaxNewTessellationElements(Mesh->MaxTriangleID());
+
+			int64 BufferNumTriangles = 0;
 			for (int TriangleID = 0; TriangleID < Mesh->MaxTriangleID(); ++TriangleID)
 			{
 				if (this->IsValidTriangle(TriangleID))
@@ -293,13 +336,20 @@ namespace SelectiveTessellateLocals
 					if (NumNewTriangles > 0) 
 					{	
 						TrianglesToTessellate.Add(TriangleID);
-						TrianglesOffsets.Add(TriangleID, FIndex2i(BufferNumTriangles, NumNewTriangles));
+						TrianglesOffsets.Add(TriangleID, FIndex2i(static_cast<int32>(BufferNumTriangles), NumNewTriangles));
 						BufferNumTriangles += NumNewTriangles;
+
+						if (BufferNumTriangles > MaxNewElements)
+						{
+							UE_LOG(LogGeometry, Error, TEXT("FTessellationData::InitTrianglesBuffers: tessellated triangle count exceeds the SelectiveTessellate.MaxNewElements safety limit (%lld). Aborting tessellation."), MaxNewElements);
+							return false;
+						}
 					}
 				}
 			}
 
-			TriangleIDs.SetNum(BufferNumTriangles);
+			const int32 TotalNumTriangles = static_cast<int32>(BufferNumTriangles);
+			TriangleIDs.SetNum(TotalNumTriangles);
 
 			for (int Index = 0; Index < TriangleIDs.Num(); ++Index) 
 			{
@@ -307,7 +357,9 @@ namespace SelectiveTessellateLocals
 			}
 
 			// Pre-allocate memory for triangles we will be computing
-			Triangles.SetNum(BufferNumTriangles);
+			Triangles.SetNum(TotalNumTriangles);
+
+			return true;
 		}
 
 		virtual bool IsValidTriangle(int TriangleID) const
@@ -340,10 +392,12 @@ namespace SelectiveTessellateLocals
 
 	protected:
 
-		virtual void InitEdgeVertexBuffers(const FTessellationPattern* Pattern) override
+		virtual bool InitEdgeVertexBuffers(const FTessellationPattern* Pattern) override
 		{
-			int CoordBufferSize = 0;
-			int VIDBufferSize = 0;
+			const int64 MaxNewElements = GetMaxNewTessellationElements(MaxID);
+
+			int64 CoordBufferSize = 0;
+			int64 VIDBufferSize = 0;
 			for (const int EdgeID : Mesh->EdgeIndicesItr())
 			{
 				const int NumNewVertices = Pattern->GetNumberOfNewVerticesForEdgePatch(EdgeID); 
@@ -356,24 +410,24 @@ namespace SelectiveTessellateLocals
 				if (NumNewVertices > 0 && bIsValidEdge)
 				{
 					EdgesToTessellate.Add(EdgeID);			
-					EdgeCoordOffsets.Add(EdgeID, FIndex2i(CoordBufferSize, NumNewVertices));	
+					EdgeCoordOffsets.Add(EdgeID, FIndex2i(static_cast<int32>(CoordBufferSize), NumNewVertices));
 					CoordBufferSize += NumNewVertices;
 
 					if (Overlay->IsSetTriangle(EdgeTri.A)) 
 					{	
-						EdgeIDOffsets.Add(FIndex2i(EdgeID, EdgeTri.A), FIndex2i(VIDBufferSize, NumNewVertices));
+						EdgeIDOffsets.Add(FIndex2i(EdgeID, EdgeTri.A), FIndex2i(static_cast<int32>(VIDBufferSize), NumNewVertices));
 						
 						if (bIsNotBndry && Overlay->IsSetTriangle(EdgeTri.B)) 
 						{
 							if (Overlay->IsSeamEdge(EdgeID) == true) 
 							{
-								EdgeIDOffsets.Add(FIndex2i(EdgeID, EdgeTri.B), FIndex2i(VIDBufferSize + NumNewVertices, NumNewVertices));
-								VIDBufferSize += 2*NumNewVertices;
+								EdgeIDOffsets.Add(FIndex2i(EdgeID, EdgeTri.B), FIndex2i(static_cast<int32>(VIDBufferSize + NumNewVertices), NumNewVertices));
+								VIDBufferSize += 2 * static_cast<int64>(NumNewVertices);
 							}
 							else 
 							{
 								// Not a seam edge so simply point to the same data block as FIndex2i(EdgeID, EdgeTri.A) case
-								EdgeIDOffsets.Add(FIndex2i(EdgeID, EdgeTri.B), FIndex2i(VIDBufferSize, NumNewVertices));
+								EdgeIDOffsets.Add(FIndex2i(EdgeID, EdgeTri.B), FIndex2i(static_cast<int32>(VIDBufferSize), NumNewVertices));
 								VIDBufferSize += NumNewVertices;
 							}
 						}
@@ -385,13 +439,19 @@ namespace SelectiveTessellateLocals
 					else 
 					{
 						checkSlow(bIsNotBndry && Overlay->IsSetTriangle(EdgeTri.B));
-						EdgeIDOffsets.Add(FIndex2i(EdgeID, EdgeTri.B), FIndex2i(VIDBufferSize, NumNewVertices));
+						EdgeIDOffsets.Add(FIndex2i(EdgeID, EdgeTri.B), FIndex2i(static_cast<int32>(VIDBufferSize), NumNewVertices));
 						VIDBufferSize += NumNewVertices;
+					}
+
+					if (CoordBufferSize > MaxNewElements || VIDBufferSize > MaxNewElements)
+					{
+						UE_LOG(LogGeometry, Error, TEXT("FOverlayTessellationData::InitEdgeVertexBuffers: tessellated edge element count exceeds the SelectiveTessellate.MaxNewElements safety limit (%lld). Aborting tessellation."), MaxNewElements);
+						return false;
 					}
 				}
 			}
 
-			EdgeIDs.SetNum(VIDBufferSize);
+			EdgeIDs.SetNum(static_cast<int32>(VIDBufferSize));
 			
 			for (int Index = 0; Index < EdgeIDs.Num(); ++Index)
 			{
@@ -399,7 +459,9 @@ namespace SelectiveTessellateLocals
 			}
 			
 			// Pre-allocate memory for linear coordinates we will be computing
-			EdgeCoord.SetNum(CoordBufferSize);
+			EdgeCoord.SetNum(static_cast<int32>(CoordBufferSize));
+
+			return true;
 		}
 
 		virtual bool IsValidTriangle(int TriangleID) const override
@@ -605,8 +667,9 @@ namespace SelectiveTessellateLocals
 			}
 
 			// We iterate through rings and count how many vertices we are introducing per ring
-			int NumNewTriangleVertices = 0;
-			for (int RingLevel = TessLevel; RingLevel > 0; RingLevel -= 2) // next inner ring has 2 less segments
+			// Overflow guard: sum in int64 and saturate the return so int32 wraparound can't bypass the MaxNewElements abort.
+			int64 NumNewTriangleVertices = 0;
+			for (int64 RingLevel = TessLevel; RingLevel > 0; RingLevel -= 2) // next inner ring has 2 less segments
 			{
 				// 3 corners plus TessLevel - 1 vertcies along each of the 3 edges.
 				NumNewTriangleVertices += 3 + 3 * (RingLevel - 1);
@@ -615,7 +678,7 @@ namespace SelectiveTessellateLocals
 				NumNewTriangleVertices += RingLevel == 2 ? 1 : 0;
 			}
 
-			return NumNewTriangleVertices;
+			return static_cast<int>(FMath::Min<int64>(NumNewTriangleVertices, MAX_int32));
 		}
 
 
@@ -630,21 +693,22 @@ namespace SelectiveTessellateLocals
 			const int TessLevel = GetInnerLevelAsSegments(InTriangleID);
 
 			// Count how many triangles are we generating when connecting outer ring with the first inner ring
-			int NumNewTrianglesPerFace = 0;
+			// Overflow guard: sum in int64 and saturate the return so int32 wraparound can't bypass the MaxNewElements abort.
+			int64 NumNewTrianglesPerFace = 0;
 			for (int EdgeIdx = 0; EdgeIdx < 3; ++EdgeIdx) 
 			{
 				const int EdgeID = Mesh->GetTriEdge(InTriangleID, EdgeIdx);
-				const int OuterEdgeTriangles = this->GetNumberOfNewVerticesForEdgePatch(EdgeID) + 1;
-				const int InnerEdgeTriangles = TessLevel;
+				const int64 OuterEdgeTriangles = static_cast<int64>(this->GetNumberOfNewVerticesForEdgePatch(EdgeID)) + 1;
+				const int64 InnerEdgeTriangles = TessLevel;
 				NumNewTrianglesPerFace += OuterEdgeTriangles + InnerEdgeTriangles;
 			}
 
 			// Iterate over every pair of inner rings and count how many triangles we are generating between them
-			int RingLevel = TessLevel;
+			int64 RingLevel = TessLevel;
 			while (RingLevel > 0) 
 			{	
-				const int CurRingLevel = RingLevel;
-				const int NextRingLevel = RingLevel - 2;
+				const int64 CurRingLevel = RingLevel;
+				const int64 NextRingLevel = RingLevel - 2;
 				
 				if (NextRingLevel < 0) 
 				{	
@@ -660,7 +724,7 @@ namespace SelectiveTessellateLocals
 				RingLevel -= 2;
 			}
 
-			return NumNewTrianglesPerFace;
+			return static_cast<int>(FMath::Min<int64>(NumNewTrianglesPerFace, MAX_int32));
 		}
 
 
@@ -884,7 +948,10 @@ namespace SelectiveTessellateLocals
 							FSelectiveTessellate::FTessellationInformation& TessInfo) 
 	{	
 
-		TessData.Init(Pattern);
+		if (!TessData.Init(Pattern))
+		{
+			return false;
+		}
 
 		// Tessellate edge patches
 		TArray<int> EdgesToTessellate = TessData.EdgesToTessellate.Array();
@@ -1006,7 +1073,10 @@ namespace SelectiveTessellateLocals
 		//TODO: The overlay tessellation data should only compute and contain the connectivity information since we 
 	 	// can simply  reuse coordinates from the geometry tessellation (i.e. overlay elements live on the vertices). 
 		SelectiveTessellateLocals::FOverlayTessellationData OverlayTessData(Mesh, Overlay);
-		OverlayTessData.Init(Pattern);
+		if (!OverlayTessData.Init(Pattern))
+		{
+			return false;
+		}
 
 		// Tessellate edge patches
 		TArray<int> EdgesToTessellate = OverlayTessData.EdgesToTessellate.Array();

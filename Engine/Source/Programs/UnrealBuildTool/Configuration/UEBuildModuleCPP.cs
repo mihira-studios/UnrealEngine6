@@ -9,6 +9,7 @@ using System.IO;
 using System.Linq;
 using System.Text;
 using EpicGames.Core;
+using EpicGames.UHT.Utils;
 using Microsoft.CodeAnalysis;
 using Microsoft.Extensions.Logging;
 using UnrealBuildBase;
@@ -141,7 +142,12 @@ namespace UnrealBuildTool
 						foreach (FileItem GeneratedCodeFile in dir.EnumerateFiles())
 						{
 							// Exclude timestamp files, since they're always updated and cause collisions between builds
-							if (!GeneratedCodeFile.Name.Equals("Timestamp", StringComparison.OrdinalIgnoreCase) && !GeneratedCodeFile.HasExtension(".cpp"))
+							bool bIsTimestamp = GeneratedCodeFile.Name.Equals("Timestamp", StringComparison.OrdinalIgnoreCase);
+							// Exclude cache files as they're not build products, and also cause collisions between builds
+							bool bIsCacheFile = GeneratedCodeFile.Name.Equals(UhtInputCache.CacheFilename, StringComparison.Ordinal);
+							// C++ source files are also not build products.
+							bool bIsCppFile = GeneratedCodeFile.HasExtension(".cpp");
+							if (!bIsTimestamp && !bIsCacheFile && !bIsCppFile)
 							{
 								BuildProducts.Add(GeneratedCodeFile.Location, BuildProductType.BuildResource);
 							}

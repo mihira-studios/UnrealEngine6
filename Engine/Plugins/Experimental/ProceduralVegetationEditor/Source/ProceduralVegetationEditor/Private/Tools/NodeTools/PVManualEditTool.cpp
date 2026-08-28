@@ -46,18 +46,6 @@ void UPVManualEditTool::Setup()
 {
 	Super::Setup();
 
-	if (!HasCollection())
-	{
-		RequestShutdown(EToolShutdownType::Cancel);
-		return;
-	}
-
-	if (!Attributes.InitializeFromCollection(GetCollection()))
-	{
-		RequestShutdown(EToolShutdownType::Cancel);
-		return;
-	}
-
 	USingleClickInputBehavior* ClickBehavior = NewObject<USingleClickInputBehavior>(this);
 	ClickBehavior->Initialize(this);
 	AddInputBehavior(ClickBehavior);
@@ -86,16 +74,26 @@ void UPVManualEditTool::Setup()
 	TransformProxy->OnTransformChanged.AddUObject(this, &UPVManualEditTool::OnGizmoTransformChanged);
 	TransformProxy->OnEndTransformEdit.AddUObject(this, &UPVManualEditTool::OnGizmoTransformEnd);
 
-	Selection = MakeUnique<FSkeletonPointsSelection>(&GetCollection());
-
 	PreviewComponent = NewObject<UPVSkeletonVisualizerComponent>(PreviewActor, TEXT("PVVisualizerComponent"), RF_Transient);
 	PreviewComponent->SetupAttachment(PreviewActor->GetRootComponent());
 	PreviewComponent->RegisterComponent();
 	PreviewComponent->GetDynamicMeshComponent()->RegisterComponentWithWorld(TargetWorld);
 	PreviewComponent->GetPointMeshInstancerComponent()->RegisterComponentWithWorld(TargetWorld);
 	PreviewComponent->SetUseMeshPreview(true);
+	PreviewComponent->SetVisibility(false);
+	PreviewComponent->OnDrawPoint.BindLambda(
+		[Settings = GetNodeSettings<UPVManualEditSettings>()](const int32 PointBudNumber, FVector& PointLocation)
+			{
+				const bool bIsRemoved = Settings->ManualEditSettings.RemovedPoints[PointBudNumber];
+				if (!bIsRemoved)
+				{
+					PointLocation += FVector(Settings->ManualEditSettings.RelativeOffsets[PointBudNumber]);
+				}
+				return !bIsRemoved;
+			}
+	);
 	
-	InitializeToolData();
+	InitializeTool();
 }
 
 void UPVManualEditTool::OnTick(float DeltaTime)
@@ -139,7 +137,7 @@ void UPVManualEditTool::OnTick(float DeltaTime)
 void UPVManualEditTool::Render(IToolsContextRenderAPI* RenderAPI)
 {
 	FPrimitiveDrawInterface* PDI = RenderAPI ? RenderAPI->GetPrimitiveDrawInterface() : nullptr;
-	if (!PDI || !HasCollection())
+	if (!PDI || !IsToolInitialized())
 	{
 		return;
 	}
@@ -179,6 +177,11 @@ void UPVManualEditTool::Shutdown(EToolShutdownType ShutdownType)
 
 FInputRayHit UPVManualEditTool::IsHitByClick(const FInputDeviceRay& ClickPos)
 {
+	if (!IsToolInitialized())
+	{
+		return FInputRayHit();
+	}
+
 	if (FViewport* FocusedViewport = GetToolManager()->GetContextQueriesAPI()->GetFocusedViewport())
 	{
 		if (FocusedViewport->GetHitProxy(ClickPos.ScreenPosition.X, ClickPos.ScreenPosition.Y))
@@ -194,6 +197,11 @@ FInputRayHit UPVManualEditTool::IsHitByClick(const FInputDeviceRay& ClickPos)
 
 void UPVManualEditTool::OnClicked(const FInputDeviceRay& ClickPos)
 {
+	if (!IsToolInitialized())
+	{
+		return;
+	}
+
 	FViewport* FocusedViewport = GetToolManager()->GetContextQueriesAPI()->GetFocusedViewport();
 	if (!FocusedViewport)
 	{
@@ -272,6 +280,11 @@ bool UPVManualEditTool::OnUpdateHover(const FInputDeviceRay& DevicePos)
 	HoveredBranchPointIndex = INDEX_NONE;
 	HoveredType = PV::Tools::ESkeletonHoverType::None;
 
+	if (!IsToolInitialized())
+	{
+		return false;
+	}
+
 	FViewport* FocusedViewport = GetToolManager()->GetContextQueriesAPI()->GetFocusedViewport();
 	if (!FocusedViewport)
 	{
@@ -347,6 +360,11 @@ void UPVManualEditTool::PostUndo(bool bSuccess)
 
 void UPVManualEditTool::OnNodeSettingsChanged(UPCGSettings* InNodeSettings, EPCGChangeType InChangeType)
 {
+	if (!IsToolInitialized())
+	{
+		return;
+	}
+
 	if (InChangeType == EPCGChangeType::Settings)
 	{
 		if (Selection->HasSelection())
@@ -381,8 +399,32 @@ void UPVManualEditTool::OnNodeSettingsChanged(UPCGSettings* InNodeSettings, EPCG
 	}
 }
 
-void UPVManualEditTool::InitializeToolData()
+void UPVManualEditTool::OnNodeExecuted()
 {
+	InitializeTool();
+}
+
+void UPVManualEditTool::InitializeTool()
+{
+	if (!PreviewComponent)
+	{
+		return;
+	}
+
+	const TSharedPtr<FManagedArrayCollection>& CurrentCollection = GetCollection();
+	if (CurrentCollection == nullptr || !Attributes.InitializeFromCollection(*CurrentCollection))
+	{
+		Selection.Reset();
+		PreviewComponent->SetVisibility(false);
+		return;
+	}
+
+	Selection = MakeUnique<FSkeletonPointsSelection>(CurrentCollection.Get());
+	if (CombinedGizmo)
+	{
+		CombinedGizmo->SetVisibility(false);
+	}
+
 	const TObjectPtr<UPVManualEditSettings> ManualEditSettings = GetNodeSettings<UPVManualEditSettings>();
 
 	TArray<FVector3f>& Offsets = ManualEditSettings->ManualEditSettings.RelativeOffsets;
@@ -400,24 +442,24 @@ void UPVManualEditTool::InitializeToolData()
 		}
 	}
 
-	PreviewComponent->OnDrawPoint.BindLambda(
-		[Settings = GetNodeSettings<UPVManualEditSettings>()](const int32 PointBudNumber, FVector& PointLocation)
-			{
-				const bool bIsRemoved = Settings->ManualEditSettings.RemovedPoints[PointBudNumber];
-				if (!bIsRemoved)
-				{
-					PointLocation += FVector(Settings->ManualEditSettings.RelativeOffsets[PointBudNumber]);
-				}
-				return !bIsRemoved;
-			}
-	);
-	PreviewComponent->SetCollection(&GetCollection());
+	PreviewComponent->SetVisibility(true);
+	PreviewComponent->SetCollection(GetCollection().Get());
 	PreviewComponent->SetBuildOctree(true);
 	PreviewComponent->SetUseMeshPreview(true);
 }
 
+bool UPVManualEditTool::IsToolInitialized() const
+{
+	return HasCollection() && Attributes.IsValid() && Selection.IsValid();
+}
+
 void UPVManualEditTool::OnGizmoTransformBegin(UTransformProxy* InTransformProxy)
 {
+	if (!IsToolInitialized())
+	{
+		return;
+	}
+
 	GEditor->BeginTransaction(NSLOCTEXT("PVManualEditTool", "MoveTransform", "Move Transform"));
 	bIsTransforming = true;
 	NodeSettings->Modify();
@@ -425,6 +467,11 @@ void UPVManualEditTool::OnGizmoTransformBegin(UTransformProxy* InTransformProxy)
 
 void UPVManualEditTool::OnGizmoTransformChanged(UTransformProxy* InTransformProxy, FTransform InTransform)
 {
+	if (!IsToolInitialized())
+	{
+		return;
+	}
+
 	if (Selection->HasSelection())
 	{
 		const TObjectPtr<UPVManualEditSettings> ManualEditSettings = GetNodeSettings<UPVManualEditSettings>();
@@ -525,6 +572,11 @@ void UPVManualEditTool::OnGizmoTransformChanged(UTransformProxy* InTransformProx
 
 void UPVManualEditTool::OnGizmoTransformEnd(UTransformProxy* InTransformProxy)
 {
+	if (!IsToolInitialized())
+	{
+		return;
+	}
+
 	bIsTransforming = false;
 	GEditor->EndTransaction();
 	GetNodeSettings()->PostEditChange();
@@ -538,7 +590,7 @@ void UPVManualEditTool::RenderSelectionHighlights(
 	const int32 SelectedBranchPointIndex
 )
 {
-	if (!Selection || !Selection->HasSelection())
+	if (!IsToolInitialized())
 	{
 		return;
 	}

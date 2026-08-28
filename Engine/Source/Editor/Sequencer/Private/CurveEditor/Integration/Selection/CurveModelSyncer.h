@@ -98,6 +98,9 @@ private:
 	/** Applies Sequencer's selection to the curve editor tree. */
 	void SyncSequencerToCurveEditor(FSequencer& InSequencer, FCurveEditorTree& InTree);
 	
+	/** Destroys the FScopedTransaction by the pending sync update if needed before GEditor becomes nullptr... preventing a crash on shutdown. */
+	void OnPreExit() { CleanUpPendingSyncSelection(); }
+	
 	/** Cancels any pending transactions. */
 	void CleanUpPendingSyncSelection();
 };

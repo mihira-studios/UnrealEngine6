@@ -51,7 +51,6 @@ private:
 	 * Create a binding ID customization for the details panel
 	 */
 	UE_API TSharedRef<IPropertyTypeCustomization> CreateBindingIDCustomization();
-	UE_API TSharedRef<IPropertyTypeCustomization> CreateFrameNumberCustomization();
 	UE_API TSharedRef<IPropertyTypeCustomization> CreateEventCustomization();
 
 	/**

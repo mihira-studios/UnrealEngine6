@@ -145,6 +145,10 @@ void UISMEditorTool::Setup()
 	DoubleClickBehavior = NewObject<ULocalDoubleClickInputBehavior>();
 	DoubleClickBehavior->SetDefaultPriority(ClickOrDragBehavior->GetPriority().MakeHigher());
 	DoubleClickBehavior->Initialize();
+	// Duplicate the click-drag behavior's modifiers to respect binding-complexity-based input priority
+	// Use dummy modifier indices to avoid conflicting with existing behavior.s
+	DoubleClickBehavior->Modifiers.RegisterModifier(-1, FInputDeviceState::IsShiftKeyDown);
+	DoubleClickBehavior->Modifiers.RegisterModifier(-2, FInputDeviceState::IsCtrlKeyDown);
 	DoubleClickBehavior->IsHitByClickFunc = [this](const FInputDeviceRay& ClickPos) { return IsHitByClick(ClickPos); };
 	DoubleClickBehavior->OnUpdateModifierStateFunc = [this](int ModifierID, bool bIsOn) { return OnUpdateModifierState(ModifierID, bIsOn); };
 	DoubleClickBehavior->OnClickedFunc = [this](const FInputDeviceRay& ClickPos) { return OnDoubleClicked(ClickPos); };

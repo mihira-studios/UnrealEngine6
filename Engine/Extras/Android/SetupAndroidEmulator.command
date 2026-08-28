@@ -22,7 +22,7 @@ if [ -z "${AVD_DEVICE}" ]; then
     AVD_DEVICE="pixel_6"
 fi
 if [ -z "${DEVICE_API_VERSION}" ]; then
-    DEVICE_API_VERSION="35"
+    DEVICE_API_VERSION="36"
 fi
 if [ -z "${DEVICE_DATA_SIZE}" ]; then
     DEVICE_DATA_SIZE="48G"

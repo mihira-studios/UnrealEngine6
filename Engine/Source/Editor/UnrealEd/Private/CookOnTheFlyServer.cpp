@@ -12781,7 +12781,8 @@ bool UCookOnTheFlyServer::GetAllPackageFilenamesFromAssetRegistry(const FString&
 					UE_LOGF(LogCook, Warning, "Could not resolve package %ls from %ls",
 						*PackageName.ToString(), *AssetRegistryPath);
 				}
-				else
+				//Do not resolve the NormalizedFileName for generated packages (ie WP cells in most cases) when creating a subsequent release . This results in including the packages in the cook and is only required when cooking DLC. 
+				else if (!bGeneratedPackage || IsCookingDLC())
 				{
 					const bool bContainsMap = !!(RegistryData.PackageFlags & PKG_ContainsMap);
 					PackageFileName = FPackageDatas::LookupFileNameOnDisk(PackageName,

@@ -239,7 +239,12 @@ namespace D3DX12Residency
 			{
 				// There are too many open residency sets, consider using less or increasing the value of MAX_NUM_CONCURRENT_CMD_LISTS
 				RESIDENCY_CHECK(false);
-				return E_OUTOFMEMORY;
+
+				// BEGIN EPIC MOD
+				// Users have been misled by the E_OUTOFMEMORY error code to believe that they have run out of VRAM. Using
+				// E_FAIL here to better signal to the user that they have in fact run out of command lists in the residency set.
+				return E_FAIL;
+				// END EPIC MOD
 			}
 
 			CurrentSetSize = 0;

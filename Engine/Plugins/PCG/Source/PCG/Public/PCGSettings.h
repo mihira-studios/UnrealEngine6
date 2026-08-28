@@ -614,7 +614,7 @@ protected:
 	UE_API void InitializeCachedOverridableParams(bool bReset = false);
 
 	// @todo_pcg: This could potentially be done once per class rather than once per class instance.
-	/** Called on load to cache the overridden settings property bag. */
+	/** Builds and caches the overridden settings property bag. */
 	void InitializeOverriddenSettingsPropertyBag();
 
 	/**
@@ -627,8 +627,11 @@ protected:
 	UPROPERTY(meta = (PCGNoHash))
 	TArray<FPCGSettingsOverridableParam> CachedOverridableParams;
 
-	/** Property bag used to create instances of overridden parameter structs for execution. */
-	UPROPERTY(Transient)
+	/**
+	* Property bag used to create instances of overridden parameter structs for execution.
+	* SkipSerialization to avoid including in the Crc, since this is purely a function of the class layout which is already captured in the Crc.
+	*/
+	UPROPERTY(Transient, meta = (SkipSerialization))
 	TObjectPtr<const UPropertyBag> OverriddenSettingsPropertyBag = nullptr;
 
 	// We need to make sure that if we have hard references that are overridable, and they are overriden by paths

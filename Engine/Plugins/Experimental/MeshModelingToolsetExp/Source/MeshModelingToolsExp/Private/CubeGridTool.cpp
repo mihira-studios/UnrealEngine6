@@ -1062,6 +1062,11 @@ void UCubeGridTool::Setup()
 	SelectedCornerRenderer.LineThickness = CornerLineThickness;
 
 	ClickDragBehavior = NewObject<UClickDragInputBehavior>();
+	// Register modifiers duplicating the hover behavior's modifiers so that
+	// binding-complexity-based priority can route ctrl + shift clicks appropriately.
+	// Use dummy IDs so the hover behavior remains the driver of tracked state.
+	ClickDragBehavior->Modifiers.RegisterModifier(-1, FInputDeviceState::IsShiftKeyDown);
+	ClickDragBehavior->Modifiers.RegisterModifier(-2, FInputDeviceState::IsCtrlKeyDown);
 	ClickDragBehavior->Initialize(this);
 	AddInputBehavior(ClickDragBehavior, this);
 

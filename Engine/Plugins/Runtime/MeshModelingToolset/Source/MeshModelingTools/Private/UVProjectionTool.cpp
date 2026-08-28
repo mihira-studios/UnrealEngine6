@@ -187,6 +187,8 @@ void UUVProjectionTool::Setup()
 	SetPlaneCtrlClickBehaviorTarget->InvisibleComponentsToHitTest.Add(UE::ToolTarget::GetTargetComponent(Target));
 	ClickToSetPlaneBehavior = NewObject<USingleClickInputBehavior>();
 	ClickToSetPlaneBehavior->ModifierCheckFunc = FInputDeviceState::IsCtrlKeyDown;
+	// Include the ctrl modifier to respect binding-complexity-based input priority
+	ClickToSetPlaneBehavior->Modifiers.RegisterModifier(-1, FInputDeviceState::IsCtrlKeyDown);
 	ClickToSetPlaneBehavior->Modifiers.RegisterModifier(FSelectClickedAction::ShiftModifier, FInputDeviceState::IsShiftKeyDown);
 	ClickToSetPlaneBehavior->Initialize(SetPlaneCtrlClickBehaviorTarget.Get());
 	AddInputBehavior(ClickToSetPlaneBehavior);

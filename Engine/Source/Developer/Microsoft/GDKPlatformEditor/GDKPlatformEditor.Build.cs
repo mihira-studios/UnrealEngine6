@@ -37,5 +37,7 @@ public class GDKPlatformEditor : ModuleRules
 				"PropertyEditor",
 			}
 		);
+
+		RuntimeDependencies.Add("$(EngineDir)/Binaries/DotNET/Microsoft/PartnerCenterTool/*");
 	}
 }

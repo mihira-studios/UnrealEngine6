@@ -35,10 +35,15 @@ void UPVGrowerSettings::PostInitProperties()
 	{
 		GrowerParams.FoliageMesh = LoadObject<UStaticMesh>(nullptr,
 			TEXT("/ProceduralVegetationEditor/DefaultAssets/Visualization/SM_SM_LeafScaled.SM_SM_LeafScaled"));
+#if WITH_EDITOR
+		// The cached leaf geometry is only consumed by the editor-time growth simulation.
+		// Building it at runtime is wasted work and, for cooked Nanite meshes with CPU access
+		// stripped, previously crashed reading the mesh index buffer
 		if (GrowerParams.FoliageMesh)
 		{
 			FPVLightDetection::BuildLeafMeshGeometry(GrowerParams.FoliageMesh, GrowerParams.CachedLeafMeshGeometry);
 		}
+#endif
 	}
 }
 
@@ -52,10 +57,15 @@ void UPVGrowerSettings::PostLoad()
 		GrowerParams.Auxin.MinGravitationalDot = 0.0f;
 	}
 
+#if WITH_EDITOR
+	// Rebuild the transient leaf-geometry cache only in-editor; it is used solely by the
+	// growth simulation during authoring. Doing it at runtime is wasted work and, for cooked
+	// Nanite meshes with CPU access stripped, previously crashed on load. See UE-386321.
 	if (GrowerParams.FoliageMesh)
 	{
 		FPVLightDetection::BuildLeafMeshGeometry(GrowerParams.FoliageMesh, GrowerParams.CachedLeafMeshGeometry);
 	}
+#endif
 }
 
 #if WITH_EDITOR
@@ -103,6 +113,15 @@ void UPVGrowerSettings::PostEditChangeProperty(FPropertyChangedEvent& PropertyCh
 		if (Preset)
 		{
 			GrowerParams = Preset->GrowthParams;
+
+			// CachedLeafMeshGeometry is not a UPROPERTY, so a preset loaded from disk carries an empty
+			// cache and the copy above discards the one built for this node. Without a rebuild the
+			// simulation produces no leaves and no leaf light occlusion, bending growth upwards.
+			GrowerParams.CachedLeafMeshGeometry.Reset();
+			if (GrowerParams.FoliageMesh)
+			{
+				FPVLightDetection::BuildLeafMeshGeometry(GrowerParams.FoliageMesh, GrowerParams.CachedLeafMeshGeometry);
+			}
 		}
 	}
 
@@ -345,7 +364,6 @@ TArray<FPCGPinProperties> UPVGrowerSettings::InputPinProperties() const
 	FPCGPinProperties& BifurcationPin = Properties.Emplace_GetRef(PV::Pins::GrowerBifurcationInputLabel, FPCGDataTypeIdentifier{ FPVDataTypeInfoGrowerBifurcation::AsId()});
     BifurcationPin.SetAllowMultipleConnections(true);
     BifurcationPin.SetAdvancedPin();
-    BifurcationPin.bAllowMultipleData = false;
 
 	FPCGPinProperties& DirectionalPin = Properties.Emplace_GetRef(PV::Pins::GrowerDirectionalInputLabel, FPCGDataTypeIdentifier{ FPVDataTypeInfoGrowerDirectional::AsId()});
 	DirectionalPin.SetAllowMultipleConnections(true);

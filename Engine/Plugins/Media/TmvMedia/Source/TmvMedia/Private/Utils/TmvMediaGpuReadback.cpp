@@ -31,41 +31,54 @@ void FTmvMediaGpuTextureReadback::EnqueueCopy(FRHICommandList& InRHICmdList, FRH
 		{
 			SCOPED_GPU_MASK(InRHICmdList, FRHIGPUMask::FromIndex(GPUIndex));
 
-			// Assume for now that every enqueue happens on a texture of the same format and size (when reused).
+			FIntVector StagingTextureSize;
+
+			// Passing 0 or negative for size means read back the entire mip being copied.
+			if (InReadbackParams.Size.X > 0 && InReadbackParams.Size.Y > 0)
+			{
+				StagingTextureSize = InReadbackParams.Size;
+			}
+			else
+			{
+				// Dimensions of the requested mip, not of mip 0: the copy below writes this single
+				// mip into the staging resource, so allocating at full mip-0 extent would waste
+				// (and, at 8K+, fail to keep resident) an order of magnitude more memory.
+				StagingTextureSize = InSourceTexture->GetMipDimensions(InReadbackParams.SourceMip);
+			}
+
 			bool bNeedTextureCreation = true;
 
 			if (DestinationStagingTextures[GPUIndex])
 			{
-				if (GRHIGlobals.SupportLinearTextureVolumeFormat)
+				const FRHITextureDesc& StagingDesc = DestinationStagingTextures[GPUIndex]->GetDesc();
+
+				// Staging is now sized to the mip being read rather than the whole source, so a reused
+				// buffer is only valid while the extent and format still match. Previously an oversized
+				// buffer happened to fit any smaller source; it no longer does.
+				bNeedTextureCreation =
+					StagingDesc.Extent.X != StagingTextureSize.X ||
+					StagingDesc.Extent.Y != StagingTextureSize.Y ||
+					StagingDesc.Format != InSourceTexture->GetDesc().Format;
+
+				if (!bNeedTextureCreation && GRHIGlobals.SupportLinearTextureVolumeFormat)
 				{
-					bNeedTextureCreation = DestinationStagingTextures[GPUIndex]->GetDesc().Dimension != InSourceTexture->GetDesc().Dimension;
-				}
-				else
-				{
-					// Some platform support only 2d texture for readback, so assuming that if we have a staging texture is always a 2d texture 
-					bNeedTextureCreation = false;
+					bNeedTextureCreation =
+						StagingDesc.Dimension != InSourceTexture->GetDesc().Dimension ||
+						(StagingDesc.Dimension == ETextureDimension::Texture3D && StagingDesc.Depth != StagingTextureSize.Z);
 				}
 			}
 
 			if (bNeedTextureCreation)
 			{
-				FIntVector StagingTextureSize;
-
-				// Passing 0 or negative for size means read back the entire texture.
-				if (InReadbackParams.Size.X > 0 && InReadbackParams.Size.Y > 0)
-				{
-					StagingTextureSize = InReadbackParams.Size;
-				}
-				else
-				{
-					StagingTextureSize = InSourceTexture->GetSizeXYZ();
-				}
-
 				FString FenceName = Fence->GetFName().ToString();
 
 				FRHITextureCreateDesc Desc = FRHITextureCreateDesc(InSourceTexture->GetDesc(), ERHIAccess::CopyDest, *FenceName)
 					.SetExtent(StagingTextureSize.X, StagingTextureSize.Y)
-					.SetFlags(ETextureCreateFlags::CPUReadback | ETextureCreateFlags::HideInVisualizeTexture);
+					.SetFlags(ETextureCreateFlags::CPUReadback | ETextureCreateFlags::HideInVisualizeTexture)
+					// The copy targets DestMipIndex 0 with NumMips 1, so the staging resource only ever
+					// holds one mip. Inheriting the source's mip count from its desc would size every
+					// per-mip staging buffer for a full mip chain at this extent.
+					.SetNumMips(1);
 
 				if (GRHIGlobals.SupportLinearTextureVolumeFormat)
 				{

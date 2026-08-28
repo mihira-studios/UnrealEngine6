@@ -381,10 +381,14 @@ void UMetaHumanCrowdEditorPipeline::BuildCollection(const FBuildCollectionParams
 		const UMetaHumanItemEditorPipeline* ItemEditorPipeline = ItemPipeline->GetEditorPipeline();
 		if (!ItemEditorPipeline)
 		{
-			// Can't build this item without an editor pipeline
+			UE_LOGFMT(LogMetaHumanCrowdEditor, Error,
+				"Cannot build Crowd Collection: item {Item} in slot {Slot} has a runtime pipeline with "
+				"no editor pipeline instance. Click on the Editor Pipeline property to create a new "
+				"editor pipeline instance.",
+				ItemPath.ToDebugString(), Item.SlotName);
 
-			// TODO: Log
-			continue;
+			OnComplete.ExecuteIfBound(EMetaHumanBuildStatus::Failed, nullptr);
+			return;
 		}
 
 		FInstancedStruct ItemBuildInput;
@@ -475,10 +479,14 @@ void UMetaHumanCrowdEditorPipeline::BuildCollection(const FBuildCollectionParams
 		const UMetaHumanItemEditorPipeline* ItemEditorPipeline = ItemPipeline->GetEditorPipeline();
 		if (!ItemEditorPipeline)
 		{
-			// Can't build this item without an editor pipeline
+			UE_LOGFMT(LogMetaHumanCrowdEditor, Error,
+				"Cannot build Crowd Collection: item {Item} in slot {Slot} has a runtime pipeline with "
+				"no editor pipeline instance. Click on the Editor Pipeline property to create a new "
+				"editor pipeline instance.",
+				ItemPath.ToDebugString(), Item.SlotName);
 
-			// TODO: Log
-			continue;
+			OnComplete.ExecuteIfBound(EMetaHumanBuildStatus::Failed, nullptr);
+			return;
 		}
 
 		FInstancedStruct ItemBuildInput;
@@ -562,10 +570,14 @@ void UMetaHumanCrowdEditorPipeline::BuildCollection(const FBuildCollectionParams
 			const UMetaHumanItemEditorPipeline* ItemEditorPipeline = ItemPipeline->GetEditorPipeline();
 			if (!ItemEditorPipeline)
 			{
-				// Can't build this item without an editor pipeline
+				UE_LOGFMT(LogMetaHumanCrowdEditor, Error,
+					"Cannot build Crowd Collection: item {Item} in slot {Slot} has a runtime pipeline with "
+					"no editor pipeline instance. Click on the Editor Pipeline property to create a new "
+					"editor pipeline instance.",
+					ItemPath.ToDebugString(), Item.SlotName);
 
-				// TODO: Log
-				continue;
+				OnComplete.ExecuteIfBound(EMetaHumanBuildStatus::Failed, nullptr);
+				return;
 			}
 
 			// TODO: There should be more checking here to make sure the item pipeline is 
@@ -615,10 +627,14 @@ void UMetaHumanCrowdEditorPipeline::BuildCollection(const FBuildCollectionParams
 			const UMetaHumanItemEditorPipeline* ItemEditorPipeline = ItemPipeline->GetEditorPipeline();
 			if (!ItemEditorPipeline)
 			{
-				// Can't build this item without an editor pipeline
+				UE_LOGFMT(LogMetaHumanCrowdEditor, Error,
+					"Cannot build Crowd Collection: item {Item} in slot {Slot} has a runtime pipeline with "
+					"no editor pipeline instance. Click on the Editor Pipeline property to create a new "
+					"editor pipeline instance.",
+					ItemPath.ToDebugString(), Item.SlotName);
 
-				// TODO: Log
-				continue;
+				OnComplete.ExecuteIfBound(EMetaHumanBuildStatus::Failed, nullptr);
+				return;
 			}
 
 			// TODO: There should be more checking here to make sure the item pipeline is 

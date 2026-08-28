@@ -465,6 +465,9 @@ extern "C"
 	// Everything below here is implementation details
 	//
 
+	// Returns 'count' unchanged, asserting it is not negative.  Lengths here are pointer differences, so an
+	// inverted pair otherwise becomes an enormous allocation request rather than a diagnosable failure.
+	extern ptrdiff_t stbds_arrcheckcount(ptrdiff_t count);
 	extern void* stbds_arrinlinef(size_t* buf, size_t elemsize, size_t elemcount);
 	extern void* stbds_arrinline_suballocf(void* a, size_t min_capacity);
 	extern void* stbds_arrgrowf(void* a, size_t elemsize, size_t addlen, size_t min_cap);
@@ -532,6 +535,7 @@ extern "C"
 		stbds_array_header* h = stbds_header(a);												\
 		char* used_end = a + ((h->length + sizeof(size_t) - 1) & ~(sizeof(size_t) - 1));		\
 		char* capacity_end = a + h->capacity;													\
+		STB_COMMON_ASSERT(h->length >= 0 && h->capacity >= h->length);							\
 		h->capacity = h->length;																\
 		if (capacity_end - used_end < sizeof(stbds_array_header) + min_capacity)				\
 		{																						\
@@ -550,10 +554,10 @@ extern "C"
 		}}   (void)0
 
 
-#define stbds_arrsetcap(a, n) ((!(a) || (n) > stbds_header(a)->capacity) ? (stbds_arrgrow(a, 0, n), 0) : 0)
-#define stbds_arrsetlen(a, n) ((stbds_arrcap(a) < (size_t)(n) ? stbds_arrsetcap((a), (size_t)(n)), 0 : 0), (a) ? stbds_header(a)->length = (size_t)(n) : 0)
-#define stbds_arrsetlennocap(a, n) (stbds_header(a)->length = n)
-#define stbds_arrinitlen(a, n) ((stbds_arrsetcap((a), (size_t)(n)), stbds_header(a)->length = (size_t)(n)))
+#define stbds_arrsetcap(a, n) ((!(a) || stbds_arrcheckcount(n) > stbds_header(a)->capacity) ? (stbds_arrgrow(a, 0, n), 0) : 0)
+#define stbds_arrsetlen(a, n) ((stbds_arrcap(a) < stbds_arrcheckcount(n) ? stbds_arrsetcap((a), (n)), 0 : 0), (a) ? stbds_header(a)->length = (n) : 0)
+#define stbds_arrsetlennocap(a, n) (stbds_header(a)->length = stbds_arrcheckcount(n))
+#define stbds_arrinitlen(a, n) ((stbds_arrsetcap((a), (n)), stbds_header(a)->length = (n)))
 #define stbds_arrcap(a) ((a) ? stbds_header(a)->capacity : 0)
 #define stbds_arrcapnonull(a) (stbds_header(a)->capacity)
 #define stbds_arrlen(a) ((a) ? (ptrdiff_t)stbds_header(a)->length : 0)
@@ -659,8 +663,10 @@ typedef struct
 	int inlinealloc;		// Allocated inline, don't free!
 	void* hash_table;
 	ptrdiff_t temp;
-	int capacity;
-	int length;
+	// Signed, so an underflowed length stays negative and trips stbds_arrcheckcount instead of wrapping to a
+	// near-SIZE_MAX value on its way to the allocator.
+	ptrdiff_t capacity;
+	ptrdiff_t length;
 } stbds_array_header;
 
 #ifdef _MSC_VER

@@ -742,7 +742,9 @@ void FWebSocketMessageHandler::HandleWebSocketFunctionCall(const FRemoteControlW
 
 		// If some parameters were provided, deserialize them
 		const FBlockDelimiters& ParametersDelimiters = Body.GetStructParameters().FindChecked(FRCCallRequest::ParametersLabel());
-		if (ParametersDelimiters.BlockStart > 0)
+		if (ParametersDelimiters.GetBlockSize() > 0
+			&& WebSocketMessage.RequestPayload.IsValidIndex(ParametersDelimiters.BlockStart)
+			&& WebSocketMessage.RequestPayload.IsValidIndex(ParametersDelimiters.BlockEnd - 1))
 		{
 			// Extract function parameters from the request payload
 			const int64 DelimitersSize = ParametersDelimiters.GetBlockSize();

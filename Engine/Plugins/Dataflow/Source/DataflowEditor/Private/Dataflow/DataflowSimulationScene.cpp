@@ -66,6 +66,20 @@ namespace DataflowSimulationScene::Private
 		}
 		return NewObject<UChaosCacheCollection>(GetTransientPackage(), BaseName);
 	}
+
+	static void OverrideBlueprintBoolProperty(AActor* PreviewActor, FName PropertyName, bool bValue)
+	{
+		if (PreviewActor)
+		{
+			if (const FProperty* Property = PreviewActor->GetClass()->FindPropertyByName(PropertyName))
+			{
+				if (const FBoolProperty* BoolProperty = CastField<FBoolProperty>(Property))
+				{
+					BoolProperty->SetPropertyValue_InContainer(PreviewActor, bValue);
+				}
+			}
+		}
+	}
 }
 //
 // Simulation Scene
@@ -243,6 +257,22 @@ void FDataflowSimulationScene::ResetSimulationScene()
 void  FDataflowSimulationScene::SetSimulationLocked(const bool bSimulationLocked, const bool bIsPlaying) 
 { 
 	bIsSimulationLocked = bSimulationLocked;
+
+	if (IsValid(PreviewActor))
+	{
+		// 5.8 fix : Send the state of bIsSimulationLocked to the preview blueprint so that special logic can ebe set for that (see UE-388201)
+		const FName IsInCacheModeName("IsInCacheMode");
+		DataflowSimulationScene::Private::OverrideBlueprintBoolProperty(PreviewActor, IsInCacheModeName, bIsSimulationLocked);
+
+		// Notify a freshly spawned preview actor (the simulation Blueprint) of the current simulation enabled state
+		if (PreviewWorld)
+		{
+			if (const UDataflowSimulationManager* const SimulationManager = PreviewWorld->GetSubsystem<UDataflowSimulationManager>())
+			{
+				SimulationManager->NotifyActorOfCurrentSimulationEnabled(PreviewActor);
+			}
+		}
+	}
 }
 
 void FDataflowSimulationScene::PauseSimulationScene() const
@@ -306,8 +336,8 @@ void FDataflowSimulationScene::RebuildSimulationScene()
 		EditorContent->SetSimulationDirty(false);
 	}
 
-	// Set the locked simulation flag to false
-	bIsSimulationLocked = !IsSimulationEnabled();
+	// Set the locked simulation flag to the inverse of simulation state
+	SetSimulationLocked(!IsSimulationEnabled(), false);
 
 	// Update simulation visualizations
 	for (const TPair<FName, TUniquePtr<UE::Dataflow::IDataflowSimulationVisualization>>& Visualization : UE::Dataflow::FDataflowSimulationVisualizationRegistry::GetInstance().GetVisualizations())
@@ -444,13 +474,13 @@ void FDataflowSimulationScene::RecordSimulationCache()
 			if(SimulationGenerator.IsValid())
 			{
 				SimulationGenerator->RequestGeneratorAction(UE::Dataflow::EDataflowGeneratorActions::StartGenerate);
-				bIsSimulationLocked = true;
+				SetSimulationLocked(true, false);
 			}
 		}
 		else
 		{
 			bIsRecordingCache = true;
-			bIsSimulationLocked = false;
+			SetSimulationLocked(false, false);
 		
 			SimulationTime = TimeRange[0] - DeltaTime;
 			GetWorld()->GetSubsystem<UDataflowSimulationManager>()->SetSimulationEnabled(true);
@@ -487,7 +517,7 @@ void FDataflowSimulationScene::UpdateSimulationCache()
 			if(SimulationTime >= TimeRange[1]+UE_SMALL_NUMBER)
 			{
 				bIsRecordingCache = false;
-				bIsSimulationLocked = true;
+				SetSimulationLocked(true, false);
 				
 				CacheManager->EndEvaluate();
 				GetWorld()->GetSubsystem<UDataflowSimulationManager>()->SetSimulationEnabled(false);

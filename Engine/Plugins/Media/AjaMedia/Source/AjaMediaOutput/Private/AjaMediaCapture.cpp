@@ -14,6 +14,7 @@
 #include "IAjaMediaModule.h"
 #include "IMediaIOCoreModule.h"
 #include "MediaIOCoreDefinitions.h"
+#include "MediaIOCoreDisplayedFieldRegistry.h"
 #include "MediaIOCoreFileWriter.h"
 #include "MediaIOCoreSubsystem.h"
 #include "Misc/ScopeLock.h"
@@ -857,8 +858,24 @@ void UAjaMediaCapture::OnFrameCapturedInternal_AnyThread(const FCaptureBaseData&
 		FrameBuffer.Timecode = Timecode;
 		FrameBuffer.FrameIdentifier = InBaseData.SourceFrameNumber;
 
-		// This will most likely be wrong when using the AnyThread callback 
+		// This will most likely be wrong when using the AnyThread callback
 		FrameBuffer.bEvenFrame = GFrameCounterRenderThread % 2 == 0;
+
+		// Displayed-field sync: when enabled, start the interlaced pair on the field actually displayed for the
+		// synced input at this render frame instead of the parity guess, reusing the existing bEvenFrame contract.
+		{
+			using namespace UE::MediaIOCore;
+			const FName SyncName = InterlaceFieldSync::GetSyncName();
+			EDisplayedFieldIdentity DisplayedField = EDisplayedFieldIdentity::Unknown;
+			// SourceFrameNumberRenderThread holds the global GFrameCounter value (see MediaCapture.cpp), the same
+			// domain the registry records under at display time, so this exact-frame lookup aligns.
+			if (!SyncName.IsNone()
+				&& FDisplayedFieldRegistry::Get().Lookup(SyncName, InBaseData.SourceFrameNumberRenderThread, DisplayedField)
+				&& DisplayedField != EDisplayedFieldIdentity::Unknown)
+			{
+				FrameBuffer.bEvenFrame = DisplayedField == EDisplayedFieldIdentity::FirstField;
+			}
+		}
 
 		bool bSetVideoResult = false;
 		{

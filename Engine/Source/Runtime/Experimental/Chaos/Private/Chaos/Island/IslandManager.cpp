@@ -1311,6 +1311,15 @@ namespace Chaos::Private
 			FPBDIslandParticle* Node0 = GetOrCreateGraphNode(ConstrainedParticles[0]);
 			FPBDIslandParticle* Node1 = GetOrCreateGraphNode(ConstrainedParticles[1]);
 
+			// Self-referencing constraints do not add physics information to the solver, thus, they should be filtered out at constraint creation time.
+			// Nevertheless, the island manager and the solver are robust enough to handle them without data corruption.
+			// We add an ensure to create a crash dump if self-referencing constraints slip into the island manager to detect their root cause and eliminate at creation time.
+			ensureMsgf(Node0 != Node1, 
+				TEXT("Self-referencing constraint added to the IslandManager. Constraint type: %s, Connected body debug name: %s"),
+				*(Constraint->GetType().ToString()),
+				Node0 ? *(Node0->GetParticle()->GetDebugName()) : *(FString())
+				);
+
 			UE_MT_SCOPED_WRITE_ACCESS(GlobalEdgesAccessDetector);
 
 			// Create the edge and bind it to the nodes
@@ -1352,15 +1361,28 @@ namespace Chaos::Private
 		UE_MT_SCOPED_WRITE_ACCESS(LocalEdgeAccessDetector);
 		UE_MT_SCOPED_WRITE_ACCESS(LocalNodeAccessDetector);
 
-		if (Node0 != nullptr)
+		// A self-referencing constraint (both ends on the same particle) must only appear once in
+		// that node's edge array - adding it twice would leave two array slots referencing the same
+		// edge, which breaks the swap-removal bookkeeping in UnbindEdgeFromNodes.
+		if ((Node0 != nullptr) && (Node0 == Node1))
 		{
 			Edge->Nodes[0] = Node0;
-			Edge->NodeArrayIndices[0] = Node0->Edges.Add(Edge);
-		}
-		if (Node1 != nullptr)
-		{
 			Edge->Nodes[1] = Node1;
-			Edge->NodeArrayIndices[1] = Node1->Edges.Add(Edge);
+			Edge->NodeArrayIndices[0] = Node0->Edges.Add(Edge);
+			Edge->NodeArrayIndices[1] = Edge->NodeArrayIndices[0];
+		}
+		else
+		{
+			if (Node0 != nullptr)
+			{
+				Edge->Nodes[0] = Node0;
+				Edge->NodeArrayIndices[0] = Node0->Edges.Add(Edge);
+			}
+			if (Node1 != nullptr)
+			{
+				Edge->Nodes[1] = Node1;
+				Edge->NodeArrayIndices[1] = Node1->Edges.Add(Edge);
+			}
 		}
 
 		// To retain order between ticks for constraints at the same level we assign a permanent sort key to
@@ -1373,7 +1395,13 @@ namespace Chaos::Private
 		UE_MT_SCOPED_WRITE_ACCESS(LocalEdgeAccessDetector);
 		UE_MT_SCOPED_WRITE_ACCESS(LocalNodeAccessDetector);
 
-		for (int32 NodeIndex = 0; NodeIndex < 2; ++NodeIndex)
+		// A self-referencing constraint (both ends on the same particle) only has a single entry in
+		// that particle's edge array (see BindEdgeToNodes), so it must only be unbound once even
+		// though both Node slots point at the same node.
+		const bool bIsSelfReferencing = (Edge->Nodes[0] != nullptr) && (Edge->Nodes[0] == Edge->Nodes[1]);
+		const int32 NumNodeSlotsToUnbind = bIsSelfReferencing ? 1 : 2;
+
+		for (int32 NodeIndex = 0; NodeIndex < NumNodeSlotsToUnbind; ++NodeIndex)
 		{
 			if (FPBDIslandParticle* Node = Edge->Nodes[NodeIndex])
 			{
@@ -1405,16 +1433,26 @@ namespace Chaos::Private
 				Node->Edges.RemoveAtSwap(ArrayIndex, EAllowShrinking::No);
 				Edge->Nodes[NodeIndex] = nullptr;
 				Edge->NodeArrayIndices[NodeIndex] = INDEX_NONE;
+				if (bIsSelfReferencing)
+				{
+					// Both slots referred to the single array entry we just removed above
+					Edge->Nodes[1] = nullptr;
+					Edge->NodeArrayIndices[1] = INDEX_NONE;
+				}
 
 				// Update the array index of the edge we swapped in
 				if (ArrayIndex < Node->Edges.Num())
 				{
-					// We don't know which of the edges nodes we are...
-					if (Node->Edges[ArrayIndex]->Nodes[0] == Node)
+					// We don't know which of the edge's node slots we are - and if the swapped-in edge
+					// is itself self-referencing, we are BOTH slots and must update them both.
+					const bool bSwappedInSlot0 = (Node->Edges[ArrayIndex]->Nodes[0] == Node);
+					const bool bSwappedInSlot1 = (Node->Edges[ArrayIndex]->Nodes[1] == Node);
+
+					if (bSwappedInSlot0)
 					{
-						checkf(Node->Edges[ArrayIndex]->NodeArrayIndices[0] == Node->Edges.Num(), 
+						checkf(Node->Edges[ArrayIndex]->NodeArrayIndices[0] == Node->Edges.Num(),
 							TEXT("The node we swapped in was not at the end of the array. Node->Edges[ArrayIndex]->NodeArrayIndices[0]: %d, Node->Edges.Num(): %d, Node->DebugName: %s, Node->Edges[ArrayIndex]->Type: %s, Edges[ArrayIndex]->Node[0]: %s, Edges[ArrayIndex]->Node[1]: %s."),
-							Node->Edges[ArrayIndex]->NodeArrayIndices[0], Node->Edges.Num(), 
+							Node->Edges[ArrayIndex]->NodeArrayIndices[0], Node->Edges.Num(),
 							*(Node->GetParticle()->GetDebugName()),
 							*(Node->Edges[ArrayIndex]->GetConstraint()->GetType().ToString()),
 							Node->Edges[ArrayIndex]->Nodes[0] ? *(Node->Edges[ArrayIndex]->Nodes[0]->GetParticle()->GetDebugName()) : *(FString()),
@@ -1422,11 +1460,11 @@ namespace Chaos::Private
 
 						Node->Edges[ArrayIndex]->NodeArrayIndices[0] = ArrayIndex;
 					}
-					else if (Node->Edges[ArrayIndex]->Nodes[1] == Node)
+					if (bSwappedInSlot1)
 					{
 						checkf(Node->Edges[ArrayIndex]->NodeArrayIndices[1] == Node->Edges.Num(),
 							TEXT("The node we swapped in was not at the end of the array. Node->Edges[ArrayIndex]->NodeArrayIndices[1]: %d, Node->Edges.Num(): %d, Node: %s, Node->Edges[ArrayIndex]->Type: %s, Edges[ArrayIndex]->Node[0]: %s, Edges[ArrayIndex]->Node[1]: %s."),
-							Node->Edges[ArrayIndex]->NodeArrayIndices[1], Node->Edges.Num(), 
+							Node->Edges[ArrayIndex]->NodeArrayIndices[1], Node->Edges.Num(),
 							*(Node->GetParticle()->GetDebugName()),
 							*(Node->Edges[ArrayIndex]->GetConstraint()->GetType().ToString()),
 							Node->Edges[ArrayIndex]->Nodes[0] ? *(Node->Edges[ArrayIndex]->Nodes[0]->GetParticle()->GetDebugName()) : *(FString()),
@@ -1434,12 +1472,12 @@ namespace Chaos::Private
 
 						Node->Edges[ArrayIndex]->NodeArrayIndices[1] = ArrayIndex;
 					}
-					else
+					if (!bSwappedInSlot0 && !bSwappedInSlot1)
 					{
 						// If we get here, the list Node->Edges must be corrupted.
-						checkf(false, 
+						checkf(false,
 							TEXT("Node %s was not found between Node->Edges[ArrayIndex]->Nodes[0] %s and Node->Edges[ArrayIndex]->Nodes[1] %s."),
-							*(Node->GetParticle()->GetDebugName()), 
+							*(Node->GetParticle()->GetDebugName()),
 							*(Node->Edges[ArrayIndex]->Nodes[0]->GetParticle()->GetDebugName()),
 							*(Node->Edges[ArrayIndex]->Nodes[1]->GetParticle()->GetDebugName()));
 					}
@@ -1850,7 +1888,12 @@ namespace Chaos::Private
 				// awake if either node is moving when we add them
 				Island = CreateIsland();
 				AddNodeToIsland(Node0, Island);
-				AddNodeToIsland(Node1, Island);
+				if (Node1 != Node0)
+				{
+					// A self-referencing constraint (both ends on the same particle) must only add
+					// its node to the island once.
+					AddNodeToIsland(Node1, Island);
+				}
 			}
 		}
 

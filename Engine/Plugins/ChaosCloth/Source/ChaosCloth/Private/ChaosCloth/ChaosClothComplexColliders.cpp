@@ -76,12 +76,15 @@ namespace Chaos {
 
 		for (FSkinnedTriangleMeshData& Data : SkinnedTriangleMeshes)
 		{
-			const FTransform RootTransformInv = FTransform(CollisionRangeTransforms[Data.Index].Inverse());
+			// Rigid root inverse so the relative transforms keep each bone's scale
+			FTransform RootTransform(CollisionRangeTransforms[Data.Index]);
+			RootTransform.SetScale3D(FVector::OneVector);
+			const FTransform RootTransformInv = RootTransform.Inverse();
 			TArray<FTransform> SubBoneTransforms;
 			SubBoneTransforms.Reserve(Data.MappedSubBones.Num());
 			for (int32 SubBoneIndex : Data.MappedSubBones)
 			{
-				SubBoneTransforms.Emplace(TRigidTransform<FReal, 3>(CollisionSubBones.Transforms[SubBoneIndex]) * RootTransformInv);
+				SubBoneTransforms.Emplace(FTransform(CollisionSubBones.Transforms[SubBoneIndex]) * RootTransformInv);  // single to double, keeps scale
 			}
 			FSkinnedTriangleMesh& SkinnedTriangleMesh = Data.SkinnedTriangleMesh->GetObjectChecked<FSkinnedTriangleMesh>();
 			SkinnedTriangleMesh.SkinPositions(SubBoneTransforms, TArrayView<Softs::FSolverVec3>(Data.SkinnedPositions.Positions));

@@ -101,23 +101,24 @@ namespace Chaos
 	{
 		check(Positions.Num() == BoneData.Num());
 		check(RelativeTransforms.Num() == ReferenceRelativeTransforms.Num());
-		TArray<FTransform3f> BoneTransforms;
-		BoneTransforms.SetNum(RelativeTransforms.Num());
+		// Compose as matrices so a non-uniform bone scale applies along the bone's own axis
+		TArray<FMatrix44f> BoneMatrices;
+		BoneMatrices.SetNum(RelativeTransforms.Num());
 		for (int32 Index = 0; Index < RelativeTransforms.Num(); ++Index)
 		{
-			BoneTransforms[Index] = FTransform3f(ReferenceRelativeTransforms[Index] * RelativeTransforms[Index]);
+			BoneMatrices[Index] = FMatrix44f(ReferenceRelativeTransforms[Index].ToMatrixWithScale() * RelativeTransforms[Index].ToMatrixWithScale());
 		}
 
 		// TODO: ISPC version
 
-		auto AddInfluence = [&BoneTransforms](FVec3f& OutPosition, const FVec3f& RefPosition, const uint16 BoneIndex, const float BoneWeight)
+		auto AddInfluence = [&BoneMatrices](FVec3f& OutPosition, const FVec3f& RefPosition, const uint16 BoneIndex, const float BoneWeight)
 			{
-				OutPosition += BoneTransforms[BoneIndex].TransformPosition(RefPosition) * BoneWeight;
+				OutPosition += BoneMatrices[BoneIndex].TransformPosition(RefPosition) * BoneWeight;
 			};
 
 		for (int32 VertIndex = 0; VertIndex < BoneData.Num(); ++VertIndex)
 		{
-			// This is taken from ChaosClothingSimulationMesh although it uses FMatrix44f matrices instead of FTransform3f.
+			// This is taken from ChaosClothingSimulationMesh.
 			const uint16* const RESTRICT BoneIndices = BoneData[VertIndex].BoneIndices;
 			const float* const RESTRICT BoneWeights = BoneData[VertIndex].BoneWeights;
 			// WARNING - HORRIBLE UNROLLED LOOP + JUMP TABLE BELOW

@@ -66,19 +66,29 @@ namespace UE::Editor::DataStorage
 
 		const TArrayView<const TableViewerItemPtr> ItemsSourceRef(*RowsSource);
 
+		// Exclude the actual root rows (and any already-placed row) from the parent/child map, and skip self-parenting, to keep the view valid.
+		TSet<TableViewerItemPtr> Handled;
+		const TArrayView<const TableViewerItemPtr> RootItems = GetRootItems();
+		Handled.Reserve(RootItems.Num() + ItemsSourceRef.Num());
+		for (const TableViewerItemPtr& Root : RootItems)
+		{
+			Handled.Add(Root);
+		}
+
 		// For each item, grab the parent and add the item to the parent item's array of children
 		for (TableViewerItemPtr Item : ItemsSourceRef)
 		{
-			if (TableViewerItemPtr Parent = OnGetParent.Execute(Item))
+			bool bAlreadyHandled = false;
+			Handled.Add(Item, &bAlreadyHandled);
+			if (bAlreadyHandled)
 			{
-				if (TArray<TableViewerItemPtr>* FoundChildren = TreeMap.Find(Parent))
-				{
-					FoundChildren->Add(Item);
-				}
-				else
-				{
-					TreeMap.Emplace(Parent, {Item});
-				}
+				// Already a root, or already placed as a child of another parent.
+				continue;
+			}
+
+			if (TableViewerItemPtr Parent = OnGetParent.Execute(Item); Parent.IsValid() && Parent != Item)
+			{
+				TreeMap.FindOrAdd(Parent).Add(Item);
 			}
 		}
 	}

@@ -920,9 +920,13 @@ void FAnimNode_BlendStack_Standalone::UpdateAssetPlayer(const FAnimationUpdateCo
 
 bool FAnimNode_BlendStack_Standalone::IsSampleGraphAvailableForPlayer(const int32 PlayerIndex)
 {
-	// If we have any sample graphs, our player has been assigned a pose link index.
-	// Players with a stored pose don't need to run the graph.
-	return !PerSampleGraphPoseLinks.IsEmpty() && !AnimPlayers[PlayerIndex].HasValidPoseContext();
+	// A player runs its sample graph only if it has been assigned a valid pose link index.
+	// PoseLinkIndex can be INDEX_NONE even when PerSampleGraphPoseLinks is populated: on Blueprint
+	// reinstancing the transient AnimPlayers array is property-copied, but PoseLinkIndex is not a
+	// UPROPERTY and resets to its default. Players with a stored pose don't need to run the graph.
+	return !PerSampleGraphPoseLinks.IsEmpty()
+		&& AnimPlayers[PlayerIndex].GetPoseLinkIndex() != INDEX_NONE
+		&& !AnimPlayers[PlayerIndex].HasValidPoseContext();
 }
 
 bool FAnimNode_BlendStack_Standalone::EvaluateSample(FPoseContext& Output, const int32 PlayerIndex)

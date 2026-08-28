@@ -328,12 +328,39 @@ bool URigVMHost::InitializeVM(const FName& InEventName)
 {
 	FRigVMExtendedExecuteContext& ExtendedExecuteContext = GetRigVMExtendedExecuteContext();
 
-	const TArray<FRigVMExternalVariable> ExternalVariables = GetExternalVariablesImpl(false);
+	TArray<FRigVMExternalVariable> ExternalVariables = GetExternalVariablesImpl(false);
 	if (!VM->IsNativized())
 	{
 		if (VM->GetExternalVariableDefs().Num() != ExternalVariables.Num())
 		{
 			return false;	// The rig did compile with errors
+		}
+
+		// A serialized instance bag (e.g. inside a saved Level Sequence) can drift from the asset's variables and
+		// trip the assert in SetExternalVariablesInstanceData. Bag structs are de-duplicated by layout, so a differing
+		// struct means drift: migrate to the asset's (matches by GUID, preserving instance values) and re-resolve.
+		if (GeneratedBy.GetObject() != nullptr)
+		{
+			if (const UPropertyBag* AssetVariablesStruct = Cast<UPropertyBag>(GeneratedBy->GetVariablesStruct()))
+			{
+				if (Variables.GetPropertyBagStruct() != AssetVariablesStruct)
+				{
+					Variables.MigrateToNewBagStruct(AssetVariablesStruct);
+					Variables.Refresh();
+					ExternalVariables = GetExternalVariablesImpl(false);
+
+					// Still unresolved after migrate: skip rather than feed the VM null memory.
+					const bool bStillUnresolved = ExternalVariables.ContainsByPredicate(
+						[](const FRigVMExternalVariable& InVariable) { return InVariable.GetMemory() == nullptr; });
+					if (bStillUnresolved)
+					{
+						UE_LOGF(LogRigVM, Warning,
+							"%ls: skipping InitializeVM - external variables could not be reconciled with '%ls'.",
+							*GetPathName(), *GeneratedBy.GetObject()->GetPathName());
+						return false;
+					}
+				}
+			}
 		}
 	}
 
@@ -1507,8 +1534,28 @@ TArray<FRigVMExternalVariable> URigVMHost::GetExternalVariablesImpl(bool bFallba
 
 	if (GeneratedBy)
 	{
-		FRigVMPropertyBag& MutableVariables = const_cast<URigVMHost*>(this)->Variables;
+		URigVMHost* MutableThis = const_cast<URigVMHost*>(this);
+		FRigVMPropertyBag& MutableVariables = MutableThis->Variables;
 		ExternalVariables = GeneratedBy->GetExternalVariables();
+
+		if (MutableVariables.Num() != ExternalVariables.Num())
+		{
+			GeneratedBy->InitializeVariables(MutableThis);
+			ExternalVariables = GeneratedBy->GetExternalVariables();
+		}
+		else
+		{
+			for (int32 VariableIndex = 0; VariableIndex < MutableVariables.Num(); VariableIndex++)
+			{
+				if (!MutableVariables.GetProperty(VariableIndex)->SameType(ExternalVariables[VariableIndex].GetProperty()))
+				{
+					GeneratedBy->InitializeVariables(MutableThis);
+					ExternalVariables = GeneratedBy->GetExternalVariables();
+					break;
+				}
+			}
+		}
+
 		for (FRigVMExternalVariable& Variable : ExternalVariables)
 		{
 			Variable.SetMemory(MutableVariables.GetDataByName<uint8>(Variable.GetName()));

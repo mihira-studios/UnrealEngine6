@@ -10,6 +10,8 @@
 #include "Tests/MetaHumanCharacterTestUtils.h"
 
 #include "Engine/Texture2D.h"
+#include "ImageCore.h"
+#include "ImageUtils.h"
 #include "HAL/FileManager.h"
 #include "HAL/PlatformFileManager.h"
 #include "JsonObjectConverter.h"
@@ -148,6 +150,13 @@ BEGIN_DEFINE_SPEC(FDCCExportTest, "MetaHumanCreator.DCCExport.ExportCharacterFor
 			return false;
 		}
 		return FJsonObjectConverter::JsonObjectStringToUStruct(JsonString, &OutManifest);
+	}
+
+	/** Load an exported image file (relative to the character output folder) into an FImage. Returns true on success. */
+	bool LoadExportedImage(const FString& CharacterName, const FString& RelativePath, FImage& OutImage) const
+	{
+		const FString FullPath = OutputFolder / CharacterName / RelativePath;
+		return FImageUtils::LoadImage(*FullPath, OutImage);
 	}
 
 END_DEFINE_SPEC(FDCCExportTest)
@@ -391,6 +400,19 @@ void FDCCExportTest::Define()
 				TestTrue(
 					FString::Printf(TEXT("Maps file %s exists on disk"), *MapFile),
 					DoesExportedFileExist(CharacterName, Manifest.Folders.Maps / MapFile));
+			}
+
+			// The exported eyelashes map must decode to an RGBA (4-channel) format with an alpha channel:
+			// the grayscale strand data is packed into the alpha channel over an RGB tint, so a grayscale
+			// (G8) export would mean the alpha channel was lost. A grayscale PNG decodes to ERawImageFormat::G8,
+			// whereas an RGBA PNG decodes to ERawImageFormat::BGRA8.
+			FImage EyelashesImage;
+			const bool bEyelashesImageLoaded = LoadExportedImage(CharacterName, Manifest.Folders.Maps / TEXT("Eyelashes_Color.png"), EyelashesImage);
+			TestTrue(TEXT("Eyelashes_Color.png could be loaded from disk"), bEyelashesImageLoaded);
+			if (bEyelashesImageLoaded)
+			{
+				TestEqual(TEXT("Eyelashes_Color.png is in BGRA8 (RGBA) format"), static_cast<int32>(EyelashesImage.Format), static_cast<int32>(ERawImageFormat::BGRA8));
+				TestTrue(TEXT("Eyelashes_Color.png has an alpha channel"), ERawImageFormat::HasAlphaChannel(EyelashesImage.Format));
 			}
 
 			// ---- Masks folder and files ----

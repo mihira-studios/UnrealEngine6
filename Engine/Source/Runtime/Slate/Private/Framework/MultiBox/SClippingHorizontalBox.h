@@ -68,6 +68,7 @@ public:
 	/** SWidget interface */
 	virtual int32 OnPaint( const FPaintArgs& Args, const FGeometry& AllottedGeometry, const FSlateRect& MyCullingRect, FSlateWindowElementList& OutDrawElements, int32 LayerId, const FWidgetStyle& InWidgetStyle, bool bParentEnabled ) const override;
 	virtual FVector2D ComputeDesiredSize(float) const override;
+	virtual FChildren* GetAllChildren() override;
 
 	/** SPanel interface */
 	virtual void OnArrangeChildren( const FGeometry& AllottedGeometry, FArrangedChildren& ArrangedChildren ) const override;
@@ -86,6 +87,12 @@ public:
 private:
 	void OnWrapButtonOpenChanged(bool bIsOpen);
 	EActiveTimerReturnType UpdateWrapButtonStatus(double CurrentTime, float DeltaTime);
+
+	/**
+	 * Rebuilds the fast-path child view (returned by GetAllChildren) so it mirrors the post-clip kept set,
+	 * raising ChildOrder when that set changes.
+	 */
+	void RebuildFastPathChildren(const FArrangedChildren& ArrangedChildren) const;
 
 	/** The button that is displayed when a toolbar or menubar is clipped */
 	TSharedPtr<SComboButton> WrapButton;
@@ -111,4 +118,10 @@ private:
 	FOnGetWidgetResizeParams OnGetWidgetResizeParams;
 
 	mutable TArray<TWeakPtr<SWidget>> ClippedWidgets;
+
+	/**
+	 * The subset of children exposed to the dynamic-invalidation fast path.
+	 * This is a non-owning view, so the real slots still own the widgets.
+	 */
+	mutable TSlotlessChildren<SWidget, false> FastPathChildren{ this };
 };

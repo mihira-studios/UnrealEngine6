@@ -270,8 +270,11 @@ void UCompositeViewProjectionComponent::UpdateProjection(UWorld* InWorld) const
 {
 	using namespace UE::Composite::Private;
 
-	if (!IsValid(InWorld))
+	if (!IsValid(InWorld) || InWorld != GetWorld())
 	{
+		// This handler is bound to the process-wide FWorldDelegates::OnWorldPreSendAllEndOfFrameUpdates
+		// multicast, which every world broadcasts. Ignore broadcasts from worlds we don't belong to,
+		// otherwise (e.g.) the editor-world instance would keep writing to the PIE world's MPC instance.
 		return;
 	}
 

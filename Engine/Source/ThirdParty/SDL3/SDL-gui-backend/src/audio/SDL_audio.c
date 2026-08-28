@@ -2455,6 +2455,11 @@ void SDL_DefaultAudioDeviceChanged(SDL_AudioDevice *new_default_device)
                 logdev->physical_device = new_default_device;
                 logdev->prev = NULL;
                 logdev->next = new_default_device->logical_devices;
+                /* EG BEGIN */
+                if (logdev->next) {
+                    logdev->next->prev = logdev;
+                }
+                /* EG END */
                 new_default_device->logical_devices = logdev;
                 SDL_UnlockRWLock(current_audio.subsystem_rwlock);
 

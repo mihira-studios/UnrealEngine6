@@ -30,6 +30,11 @@ public:
 protected:
 	UE_API virtual void BuildBehaviors() override;
 	UE_API virtual void ProcessClick_Internal(const FViewportClick& InViewportClick, HHitProxy* InHitProxy, FSceneView& View) override;
+
+private:
+	TOptional<FVector2d> LastPosition;
+	TOptional<bool> LastResult;
+	TRefCountPtr<HHitProxy> LastProxy;
 };
 
 /**

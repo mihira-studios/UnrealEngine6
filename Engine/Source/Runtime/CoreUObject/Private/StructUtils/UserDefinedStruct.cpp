@@ -473,7 +473,7 @@ uint32 UUserDefinedStruct::GetUserDefinedStructTypeHash(const void* Src, const U
 				BoolValues = (BoolValues << 1) + ( BoolProperty->GetPropertyValue_InContainer(Src, I) ? 1 : 0 );
 			}
 		}
-		else if (ensure(It->HasAllPropertyFlags(CPF_HasGetValueTypeHash)))
+		else if (It->HasAllPropertyFlags(CPF_HasGetValueTypeHash))
 		{
 			for (int32 I = 0; I < It->ArrayDim; ++I)
 			{

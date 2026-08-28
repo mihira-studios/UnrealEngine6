@@ -98,6 +98,7 @@ bool GetSupportHairStrandsLinearSweptSpheres(EShaderPlatform InShaderPlatform);
 
 #if RHI_RAYTRACING
 void AllocateRaytracingResources(FHairGroupInstance* Instance, bool bNeedDynamicResources, FName OwnerName);
+bool CanAllocateRaytracingResources(uint32 InPointCount);
 #endif
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -3199,7 +3200,7 @@ void UGroomComponent::InitResources(bool bIsBindingReloading)
 			#if RHI_RAYTRACING
 			HairGroupInstance->Strands.ViewRayTracingMask = EHairViewRayTracingMask::None;
 			HairGroupInstance->Strands.RenRaytracingResourceShared = GroomAsset->GetStrandsRaytracingResourcesPtr(GroupIt);
-			if (IsHairRayTracingEnabled() && bVisibleInRayTracing && HairGroupInstance->Strands.IsValid())
+			if (IsHairRayTracingEnabled() && bVisibleInRayTracing && HairGroupInstance->Strands.IsValid() && CanAllocateRaytracingResources(HairGroupInstance->Strands.GetData().Header.PointCount))
 			{
 				// Visible to ray tracing if the user has opted in
 				// If the project has path tracing, resources for pathtracing will be lazyly allocated on demand

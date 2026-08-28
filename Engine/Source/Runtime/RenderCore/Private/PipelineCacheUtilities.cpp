@@ -135,63 +135,52 @@ namespace Private
 		{ }
 
 		/**
-		 * FShaderHash values are serialized like a binary stream, so assume every serialization of this size is a FShaderHash.
+		 * Serialize an FShaderHash, de-duplicating repeated values.
 		 */
-		virtual void Serialize(void* V, int64 Length) override
+		friend FArchive& operator<<(FIndexedHashAndFNameProxyArchive& Ar, FShaderHash& Hash)
 		{
-			if (Length == sizeof(FShaderHash))
+			if (Ar.IsLoading())
 			{
-				FShaderHash Hash;
-				if (IsLoading())
+				uint64 Index64 = ReadVarUIntFromArchive(Ar.InnerArchive);
+
+				// if this is 0, then it was saved verbatim. If not zero, then it refers to the index in the array
+				if (Index64 == 0)
 				{
-					uint64 Index64 = ReadVarUIntFromArchive(InnerArchive);
+					Ar.InnerArchive.Serialize(&Hash.Hash, sizeof(Hash.Hash));
 
-					// if this is 0, then it was saved verbatim. If not zero, then it refers to the index in the array
-					if (Index64 == 0)
-					{
-						InnerArchive.Serialize(&Hash.Hash, sizeof(Hash.Hash));
-
-						HashesLoaded.Add(Hash);
-					}
-					else
-					{
-						int32 Index = static_cast<int32>(Index64 - 1);
-						if (Index >= 0 && Index < HashesLoaded.Num())
-						{
-							Hash = HashesLoaded[Index];
-						}
-						else
-						{
-							SetError();
-						}
-					}
-
-					FMemory::Memcpy(V, &Hash.Hash, sizeof(Hash));
+					Ar.HashesLoaded.Add(Hash);
 				}
 				else
 				{
-					FMemory::Memcpy(&Hash.Hash, V, sizeof(Hash));
-
-					// We rely on elements' indices in TSet being in the insertion order, which they are now and should remain so in the future.
-					FSetElementId Id = HashesSeenOnSave.FindId(Hash);
-					if (Id.IsValidId())
+					int32 Index = static_cast<int32>(Index64 - 1);
+					if (Index >= 0 && Index < Ar.HashesLoaded.Num())
 					{
-						int32 Index = Id.AsInteger();
-						WriteVarUIntToArchive(InnerArchive, uint64(Index) + 1);
+						Hash = Ar.HashesLoaded[Index];
 					}
 					else
 					{
-						WriteVarUIntToArchive(InnerArchive, 0ULL);
-						InnerArchive.Serialize(&Hash.Hash, sizeof(Hash.Hash));
-
-						HashesSeenOnSave.Add(Hash);
+						Ar.SetError();
 					}
 				}
 			}
 			else
 			{
-				return Super::Serialize(V, Length);
+				// We rely on elements' indices in TSet being in the insertion order, which they are now and should remain so in the future.
+				FSetElementId Id = Ar.HashesSeenOnSave.FindId(Hash);
+				if (Id.IsValidId())
+				{
+					int32 Index = Id.AsInteger();
+					WriteVarUIntToArchive(Ar.InnerArchive, uint64(Index) + 1);
+				}
+				else
+				{
+					WriteVarUIntToArchive(Ar.InnerArchive, 0ULL);
+					Ar.InnerArchive.Serialize(&Hash.Hash, sizeof(Hash.Hash));
+
+					Ar.HashesSeenOnSave.Add(Hash);
+				}
 			}
+			return Ar;
 		}
 	};
 

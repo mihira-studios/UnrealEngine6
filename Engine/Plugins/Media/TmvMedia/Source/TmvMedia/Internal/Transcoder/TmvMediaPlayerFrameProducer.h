@@ -44,6 +44,26 @@ protected:
 	/** Sub-Tick function that handles the "playing" state. */
 	void HandlePlaying(UTmvMediaTranscodeJob* InParentJob, float InDeltaTime);
 
+	/**
+	 * Caps MaxProcessingFrames to what memory can hold, from the per-frame readback footprint. No-op
+	 * until the resource reports a size (after the first frame renders), and applied only once.
+	 *
+	 * Deliberately one-shot. Free memory has the in-flight frames subtracted from it, so re-measuring
+	 * once the job is running reads its own footprint back as external pressure and ratchets the
+	 * ceiling down. See the comment on the definition.
+	 */
+	void TryApplyMemoryAwareConcurrencyLimit();
+
+	/**
+	 * Fails the job if the render thread refused a frame readback for lack of memory. Polled every
+	 * tick, though the flag behind it can only be set when the per-frame footprint changes - the first
+	 * frame, or a resolution/format change - so this catches a frame that never fit, not pressure that
+	 * arrives later. Failing is the only safe response: refusing the readback drops that frame from the
+	 * output, and the play head has already advanced past it by this point.
+	 * @return true if the job was failed.
+	 */
+	bool TryFailOnInsufficientMemory(UTmvMediaTranscodeJob* InParentJob);
+
 	/** CLose the player and associated resources. */
 	void Close(const UTmvMediaTranscodeJob* InParentJob);
 
@@ -139,6 +159,15 @@ protected:
 
 	/** Maximum number of concurrently processing frames. */
 	int32 MaxProcessingFrames = 1;
+
+	/**
+	 * Settings-requested ceiling on concurrent in-flight frames (core-capped). MaxProcessingFrames
+	 * starts at 1 and opens up to this once the memory-aware limit is computed.
+	 */
+	int32 RequestedMaxProcessingFrames = 1;
+
+	/** True once TryApplyMemoryAwareConcurrencyLimit has run (needs the first frame's readback size). */
+	bool bConcurrencyLimitApplied = false;
 
 	/**
 	 * Once the media is completed (MediaCompleted state), this counter keeps track of how many frames still in flight

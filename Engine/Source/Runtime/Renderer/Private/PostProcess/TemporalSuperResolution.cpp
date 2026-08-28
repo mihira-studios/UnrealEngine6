@@ -700,8 +700,8 @@ public:
 		// Whether alpha channel is supported.
 		const bool bSupportsAlpha = CVarTSRAlphaChannel.GetValueOnAnyThread() >= 0 ? (CVarTSRAlphaChannel.GetValueOnAnyThread() > 0) : IsPostProcessingWithAlphaChannelSupported();
 
-		// Whether to use 16bit VALU
-		bool bUse16BitVALU = Use16BitVALU(Parameters.Platform);
+		// Whether to use 16bit VALU, mirror the logic in RemapPermutation.
+		bool bUse16BitVALU = Use16BitVALU(Parameters.Platform) && !bSupportsAlpha && PermutationVector.Get<FWaveSizeOps>() != 0;
 
 		if (PermutationVector.Get<FWaveSizeOps>() != SelectWaveSize(Parameters.Platform, { 16, 32, 64 }))
 		{

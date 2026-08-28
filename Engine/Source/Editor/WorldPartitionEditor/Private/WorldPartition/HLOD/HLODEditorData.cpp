@@ -5,6 +5,7 @@
 #include "WorldPartition/HLOD/HLODActor.h"
 #include "WorldPartition/HLOD/HLODActorDesc.h"
 #include "WorldPartition/HLOD/HLODLoaderAdapter.h"
+#include "WorldPartition/HLOD/HLODSourceActorsFromCell.h"
 
 #include "WorldPartition/ActorDescContainerInstanceCollection.h"
 #include "WorldPartition/LoaderAdapter/LoaderAdapterActorList.h"
@@ -365,40 +366,128 @@ void FHLODSceneNode::UpdateVisibility(const FVector& InCameraLocation, double In
 	}
 }
 
-void FWorldPartitionHLODEditorData::SetHLODLoadingState(bool bInShouldBeLoaded)
+bool FWorldPartitionHLODEditorData::SetHLODLoadingState(bool bInShouldBeLoaded)
 {
 	if (bInShouldBeLoaded && !HLODActorsLoader.IsValid())
 	{
 		HLODActorsLoader.Reset(new FLoaderAdapterHLOD(WorldPartition->GetTypedOuter<UWorld>()));
+		return true;
 	}
 	else if (!bInShouldBeLoaded && HLODActorsLoader.IsValid())
 	{
 		HLODActorsLoader.Reset();
+
+		// Unloading takes care of hiding HLOD actors that were loaded through the loader adapter, but some can't be
+		// unloaded (ex: unsaved actors created by an in-editor HLOD build). Those must be hidden explicitly.
+		for (auto& [ContainerInstance, HLODActorData] : PerContainerInstanceHLODActorDataMap)
+		{
+			for (auto& [HLODActorGuid, HLODActorNode] : HLODActorData.HLODActorNodes)
+			{
+				if (HLODActorNode->HLODActor)
+				{
+					HLODActorNode->bCachedIsVisible = false;
+					HLODActorNode->HLODActor->SetVisibility(false);
+				}
+			}
+		}
+		return true;
 	}
+
+	return false;
 }
 
-void FWorldPartitionHLODEditorData::RegisterHLODActor(AWorldPartitionHLOD* Actor)
+FHLODSceneNode* FWorldPartitionHLODEditorData::FindHLODActorNode(const FGuid& InActorGuid) const
 {
-	const FGuid& ActorGuid = Actor->GetActorGuid();
+	for (const auto& [ContainerInstance, HLODActorData] : PerContainerInstanceHLODActorDataMap)
+	{
+		if (const TUniquePtr<FHLODSceneNode>* NodePtr = HLODActorData.HLODActorNodes.Find(InActorGuid))
+		{
+			return NodePtr->Get();
+		}
+	}
+	return nullptr;
+}
+
+void FWorldPartitionHLODEditorData::RemoveFromTopLevelHLODActorNodes(FHLODSceneNode* InHLODSceneNode)
+{
 	for (auto& [ContainerInstance, HLODActorData] : PerContainerInstanceHLODActorDataMap)
 	{
-		if (TUniquePtr<FHLODSceneNode>* NodePtr = HLODActorData.HLODActorNodes.Find(ActorGuid))
+		if (HLODActorData.TopLevelHLODActorNodes.RemoveSingleSwap(InHLODSceneNode) > 0)
 		{
-			(*NodePtr)->HLODActor = Actor;
 			return;
 		}
 	}
 }
 
-void FWorldPartitionHLODEditorData::UnregisterHLODActor(AWorldPartitionHLOD* Actor)
+void FWorldPartitionHLODEditorData::RegisterHLODActor(AWorldPartitionHLOD* Actor, bool bInHideActor)
 {
 	const FGuid& ActorGuid = Actor->GetActorGuid();
-	for (auto& [ContainerInstance, HLODActorData] : PerContainerInstanceHLODActorDataMap)
+
+	FHLODSceneNode* HLODSceneNode = FindHLODActorNode(ActorGuid);
+
+	// HLOD actors created after their container instance was registered (ex: from an in-editor HLOD build) have no
+	// actor descriptor to create a scene node from. Create a node for them here so they are properly managed.
+	if (!HLODSceneNode)
 	{
-		if (TUniquePtr<FHLODSceneNode>* NodePtr = HLODActorData.HLODActorNodes.Find(ActorGuid))
+		FContainerInstanceHLODActorData& ContainerInstanceHLODActorData = PerContainerInstanceHLODActorDataMap.FindOrAdd(WorldPartition->GetActorDescContainerInstance());
+		TUniquePtr<FHLODSceneNode>& NewHLODSceneNode = ContainerInstanceHLODActorData.HLODActorNodes.Emplace(ActorGuid, new FHLODSceneNode());
+		HLODSceneNode = NewHLODSceneNode.Get();
+
+		FVector Origin, Extent;
+		Actor->GetActorBounds(false, Origin, Extent);
+		HLODSceneNode->Bounds = FBox::BuildAABB(Origin, Extent);
+
+		// The node hierarchy will be resolved once the actor is built, see UpdateHLODActor().
+		ContainerInstanceHLODActorData.TopLevelHLODActorNodes.Add(HLODSceneNode);
+	}
+
+	HLODSceneNode->HLODActor = Actor;
+
+	if (bInHideActor)
+	{
+		HLODSceneNode->bCachedIsVisible = false;
+		Actor->SetVisibility(false);
+	}
+}
+
+void FWorldPartitionHLODEditorData::UnregisterHLODActor(AWorldPartitionHLOD* Actor)
+{
+	if (FHLODSceneNode* HLODSceneNode = FindHLODActorNode(Actor->GetActorGuid()))
+	{
+		HLODSceneNode->HLODActor = nullptr;
+	}
+}
+
+void FWorldPartitionHLODEditorData::UpdateHLODActor(AWorldPartitionHLOD* Actor)
+{
+	FHLODSceneNode* HLODSceneNode = FindHLODActorNode(Actor->GetActorGuid());
+	if (!HLODSceneNode)
+	{
+		return;
+	}
+
+	// Building an HLOD actor updates its geometry, refresh the node bounds accordingly.
+	FVector Origin, Extent;
+	Actor->GetActorBounds(false, Origin, Extent);
+	HLODSceneNode->Bounds = FBox::BuildAABB(Origin, Extent);
+
+	// Resolve child HLOD links, mirroring what FHLODActorDesc::Init() does. This matters for HLOD actors freshly
+	// created by an in-editor HLOD build, whose scene node was created without any hierarchy information.
+	if (const UWorldPartitionHLODSourceActorsFromCell* HLODCellSourceActors = Cast<UWorldPartitionHLODSourceActorsFromCell>(Actor->GetSourceActors()))
+	{
+		for (const FWorldPartitionRuntimeCellObjectMapping& SubActor : HLODCellSourceActors->GetActors())
 		{
-			(*NodePtr)->HLODActor = nullptr;
-			return;
+			if (SubActor.ContainerID.IsMainContainer())
+			{
+				// Only HLOD actors have scene nodes, so a successful lookup also validates that the sub actor is an HLOD.
+				FHLODSceneNode* ChildHLODSceneNode = FindHLODActorNode(SubActor.ActorInstanceGuid);
+				if (ChildHLODSceneNode && ChildHLODSceneNode->ParentHLOD == nullptr)
+				{
+					ChildHLODSceneNode->ParentHLOD = HLODSceneNode;
+					HLODSceneNode->ChildrenHLODs.Add(ChildHLODSceneNode);
+					RemoveFromTopLevelHLODActorNodes(ChildHLODSceneNode);
+				}
+			}
 		}
 	}
 }

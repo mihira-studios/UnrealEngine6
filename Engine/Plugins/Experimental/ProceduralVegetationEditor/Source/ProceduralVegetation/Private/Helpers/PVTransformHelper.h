@@ -154,6 +154,15 @@ inline bool RecursiveRotateBranchPoints(
 			};
 			RotatePointsBody(InParams, Result, PointState.UserState);
 
+			if (!ensure(!Result.Rotation.ContainsNaN()))
+			{
+				Result.Rotation = FQuat4f::Identity;
+			}
+			else if (!ensure(Result.Rotation.IsNormalized()))
+			{
+				Result.Rotation.Normalize();
+			}
+
 			const FVector3f& PointPosition = Attributes.PointPosition[InParams.PointIndex];
 			const FVector3f RelativePosition = PointPosition - PointState.ParentIdentityPosition;
 

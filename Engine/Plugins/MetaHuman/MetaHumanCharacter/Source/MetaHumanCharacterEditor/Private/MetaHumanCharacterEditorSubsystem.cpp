@@ -59,6 +59,7 @@
 #include "DNAAssetUserData.h"
 #include "Cloud/MetaHumanTextureSynthesisServiceRequest.h"
 #include "Cloud/MetaHumanARServiceRequest.h"
+#include "Containers/BackgroundableTicker.h"
 #include "Widgets/Notifications/SNotificationList.h"
 #include "Misc/ScopedSlowTask.h"
 #include "ImageCoreUtils.h"
@@ -286,8 +287,8 @@ namespace UE::MetaHuman
 			// Update tasks in the task graph as MH service request uses AsyncTask to defer callbacks onto the game thread
 			FTaskGraphInterface::Get().ProcessThreadUntilIdle(ENamedThreads::GameThread);
 
-			// Update tickers and delegates
-			FTSTicker::GetCoreTicker().Tick(DeltaTime);
+			// Pump the backgroundable ticker so it delivers cloud-service completions
+			FTSBackgroundableTicker::GetCoreTicker().Tick(DeltaTime);
 
 			// Waits a little bit to give time for background tasks to finish
 			FPlatformProcess::Sleep(DeltaTime);
@@ -304,7 +305,7 @@ namespace UE::MetaHuman
 			FTaskGraphInterface::Get().ProcessThreadUntilIdle(ENamedThreads::GameThread);
 
 			// Update tickers and delegates
-			FTSTicker::GetCoreTicker().Tick(DeltaTime);
+			FTSBackgroundableTicker::GetCoreTicker().Tick(DeltaTime);
 
 			// Waits a little bit to give time for background tasks to finish
 			FPlatformProcess::Sleep(DeltaTime);

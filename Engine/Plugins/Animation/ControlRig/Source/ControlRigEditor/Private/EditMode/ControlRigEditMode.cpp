@@ -4973,20 +4973,38 @@ void FControlRigEditMode::CreateShapeActors(UControlRig* InControlRig)
 	const TArray<TSoftObjectPtr<UControlRigShapeLibrary>> ShapeLibraries = InControlRig->GetShapeLibraries();
 
 	const int32 ControlRigIndex = RuntimeControlRigs.Find(InControlRig);
-	const URigHierarchy* Hierarchy = InControlRig->GetHierarchy();
+	URigHierarchy* Hierarchy = InControlRig->GetHierarchy();
 
-	// get controls for which shapes are needed in the editor
-	TArray<FRigControlElement*> Controls;
-	GetControlsEligibleForShapes(InControlRig, Controls);
+	// Prevent evaluating the rig while we resolve and use control elements.
+	// Evaluation (e.g. construction) can reallocate internal hierarchy storage.
+	UE::TScopeLock EvaluateLock(InControlRig->GetEvaluateMutex());
+
+	// Only the keys of the controls needing shapes are retained, in case the control ptrs 
+	// are invalidated during the creation of shape actors
+	TArray<FRigElementKey> ControlKeys;
+	{
+		TArray<FRigControlElement*> Controls;
+		GetControlsEligibleForShapes(InControlRig, Controls);
+		Algo::Transform(Controls, ControlKeys, [](const FRigControlElement* Control) 
+			{ return Control->GetKey(); });
+	}
 
 	// new shape actors to be created
 	TArray<AControlRigShapeActor*> NewShapeActors;
-	NewShapeActors.Reserve(Controls.Num());
+	NewShapeActors.Reserve(ControlKeys.Num());
 
 	TArray<const FControlRigShapeDefinition*> ShapeDefinitions;
-	for (FRigControlElement* ControlElement : Controls)
+	for (const FRigElementKey& ControlKey : ControlKeys)
 	{
-		const FRigControlSettings& ControlSettings = ControlElement->Settings;
+		FRigControlElement* ControlElement = Hierarchy->Find<FRigControlElement>(ControlKey);
+		if (!ControlElement)
+		{
+			continue;
+		}
+
+		// Copied rather than referenced: spawning the shape actor below re-enters the engine,
+		// which can destroy the element this would otherwise point into.
+		const FRigControlSettings ControlSettings = ControlElement->Settings;
 		
 		FControlShapeActorCreationParam Param;
 		Param.ManipObj = InControlRig;

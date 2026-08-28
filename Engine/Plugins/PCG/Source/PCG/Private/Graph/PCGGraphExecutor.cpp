@@ -2895,10 +2895,23 @@ void FPCGGraphExecutor::CullInactiveDownstreamNodes(FPCGTaskId InCompletedTaskId
 					const UPCGNode* Node = RemovedTask.Node;
 					const int PinCount = Node ? Node->GetOutputPins().Num() : 0;
 
-					// Dynamically culled grid linkage tasks must do special processing to prevent downstream tasks from never finishing execution
-					if (RemovedTask.Element && RemovedTask.Element->IsGridLinkage())
+					// Dynamically culled grid linkage tasks must do special processing to prevent downstream tasks from never finishing execution.
+					// In cooked/standalone builds the linkage element is resolved lazily at execution prep, so a task culled before it executes still has a null Element.
+					// Without this, downstream finer-grid linkages never receive the empty-data sentinel and force endless upstream regenerations.
+					if (RemovedTask.IsGridLinkage())
 					{
-						static_cast<PCGGraphExecutor::FPCGGridLinkageElement*>(RemovedTask.Element.Get())->OnUpstreamLinkCulled(RemovedTask.ExecutionSource.Get());
+						FPCGElementPtr ResolvedCookedElement;
+						const IPCGElement* LinkageElement = RemovedTask.Element.Get();
+						if (!LinkageElement)
+						{
+							ResolvedCookedElement = RemovedTask.CookedSettings->GetElement();
+							LinkageElement = ResolvedCookedElement.Get();
+						}
+
+						if (ensure(LinkageElement && LinkageElement->IsGridLinkage()))
+						{
+							static_cast<const PCGGraphExecutor::FPCGGridLinkageElement*>(LinkageElement)->OnUpstreamLinkCulled(RemovedTask.ExecutionSource.Get());
+						}
 					}
 
 					if (PinCount > 0)

@@ -13,7 +13,8 @@
 
 RWTexture2D<float> ConservativeDepthTextureUAV;
 
-int2 ConservativeDepthTextureSize;
+// Size of the view-grid sub-rect to fill
+int2 ConservativeDepthFillSize;
 int DestinationPixelSizeAtFullRes;
 
 // TODO: Merge this with the similar implementations in LightGridInjection.usf and MegaLightsVolume.ush
@@ -45,7 +46,7 @@ void GenerateConservativeDepthBufferCS(uint3 DispatchThreadId : SV_DispatchThrea
 {
 	ResolvedView = ResolveView();
 
-	if (all(DispatchThreadId.xy < uint2(ConservativeDepthTextureSize)))
+	if (all(DispatchThreadId.xy < uint2(ConservativeDepthFillSize)))
 	{
 		FScreenRect ScreenRect = ComputeFroxelCullRect(DispatchThreadId, 0.5f);
 

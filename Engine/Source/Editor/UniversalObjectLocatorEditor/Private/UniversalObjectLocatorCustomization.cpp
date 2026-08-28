@@ -48,15 +48,14 @@ public:
 	// IFragmentEditorHandle interface
 	virtual const FUniversalObjectLocatorFragment& GetFragment() const override
 	{
-		const FUniversalObjectLocator* Value = nullptr;
-		PropertyHandle->EnumerateConstRawData(
-			[&Value](const void* Data, int32 DataIndex, int32 Num)
-			{
-				Value = static_cast<const FUniversalObjectLocator*>(Data);
-				return false;
-			}
-		);
-		check(Value->Fragments.IsValidIndex(FragmentIndex));
+		static const FUniversalObjectLocatorFragment EmptyFragment;
+
+		const FUniversalObjectLocator* Value = GetLocatorValue();
+		if(Value == nullptr || !Value->Fragments.IsValidIndex(FragmentIndex))
+		{
+			return EmptyFragment;
+		}
+
 		return Value->Fragments[FragmentIndex];
 	}
 
@@ -72,14 +71,21 @@ public:
 	
 	virtual void SetValue(const FUniversalObjectLocatorFragment& InNewValue) override
 	{
+		if(!IsFragmentValid())
+		{
+			return;
+		}
+
 		FScopedTransaction Transaction(LOCTEXT("EditLocatorFragmentTransaction", "Edit Locator Fragment"));
 
 		PropertyHandle->NotifyPreChange();
 
 		PropertyHandle->EnumerateRawData([this, &InNewValue](void* RawData, int32 Index, int32 Num){
 			FUniversalObjectLocator* Reference = static_cast<FUniversalObjectLocator*>(RawData);
-			check(Reference->Fragments.IsValidIndex(FragmentIndex));
-			Reference->Fragments[FragmentIndex] = InNewValue;
+			if(Reference != nullptr && Reference->Fragments.IsValidIndex(FragmentIndex))
+			{
+				Reference->Fragments[FragmentIndex] = InNewValue;
+			}
 			return true;
 		});
 
@@ -90,6 +96,35 @@ public:
 
 		PropertyHandle->NotifyPostChange(EPropertyChangeType::ValueSet);
 		PropertyHandle->NotifyFinishedChangingProperties();
+	}
+
+	// Check whether the fragment this item refers to can still be accessed. Widgets can outlive the data they were
+	// built from (objects being GC'd or the details panel being repointed), so this must be checked before use
+	bool IsFragmentValid() const
+	{
+		const FUniversalObjectLocator* Value = GetLocatorValue();
+		return Value != nullptr && Value->Fragments.IsValidIndex(FragmentIndex);
+	}
+
+	// Get the locator that owns this item's fragment, or nullptr if it is no longer accessible
+	const FUniversalObjectLocator* GetLocatorValue() const
+	{
+		if(!PropertyHandle.IsValid() || !PropertyHandle->IsValidHandle())
+		{
+			return nullptr;
+		}
+
+		const FUniversalObjectLocator* Value = nullptr;
+		PropertyHandle->EnumerateConstRawData(
+			[&Value](const void* Data, int32 DataIndex, int32 Num)
+			{
+				Value = static_cast<const FUniversalObjectLocator*>(Data);
+				// Instances whose owning object has gone away enumerate a null address, so keep looking for a valid one
+				return Value == nullptr;
+			}
+		);
+
+		return Value;
 	}
 
 	// Fragment index in the overall fragment chain
@@ -703,6 +738,12 @@ FText FUniversalObjectLocatorCustomization::GetFragmentText(TWeakPtr<FFragmentIt
 	
 	if (FragmentItem->LocatorEditor.IsValid())
 	{
+		if(!FragmentItem->IsFragmentValid())
+		{
+			// Deliberately not cached, as the fragment may become accessible again before the next rebuild
+			return NoneText;
+		}
+
 		FragmentItem->DisplayText = FragmentItem->LocatorEditor->GetDisplayText(&FragmentItem->GetFragment());
 		return FragmentItem->DisplayText.GetValue();
 	}
@@ -733,6 +774,12 @@ FText FUniversalObjectLocatorCustomization::GetFragmentTooltipText(TWeakPtr<FFra
 
 	if (FragmentItem->LocatorEditor.IsValid())
 	{
+		if(!FragmentItem->IsFragmentValid())
+		{
+			// Deliberately not cached, as the fragment may become accessible again before the next rebuild
+			return NoneText;
+		}
+
 		FragmentItem->TooltipText = FragmentItem->LocatorEditor->GetDisplayTooltip(&FragmentItem->GetFragment());
 		return FragmentItem->TooltipText.GetValue();
 	}
@@ -764,6 +811,12 @@ const FSlateBrush* FUniversalObjectLocatorCustomization::GetFragmentIcon(TWeakPt
 		if(const TSharedPtr<ILocatorFragmentEditor>* FoundLocator = ApplicableLocators.Find(FragmentItem->LocatorEditorType))
 		{
 			check(FoundLocator->IsValid());
+			if(!FragmentItem->IsFragmentValid())
+			{
+				// Deliberately not cached, as the fragment may become accessible again before the next rebuild
+				return nullptr;
+			}
+
 			FragmentItem->Icon = FoundLocator->Get()->GetDisplayIcon(&FragmentItem->GetFragment()).GetIcon();
 			return FragmentItem->Icon.GetValue();
 		}

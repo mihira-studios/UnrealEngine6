@@ -771,9 +771,10 @@ void UPCGComponent::PostProcessGraph(const FBox& InNewBounds, bool bInGenerated,
 			// We want to use only the local bounds if the original component was not executed.
 			const UPCGGraph* Graph = GraphInstance ? GraphInstance->GetGraph() : nullptr;
 			
-			if (!ensure(Graph))
+			if (!Graph)
 			{
-				// Should never happen, but previous behavior if we were in this state would be to go through with the total bounds.
+				// Should not happen normally, but because this is run after the generation, the graph could have been GC-ed (by an Undo for example).
+				// Previous behavior if we were in this state would be to go through with the total bounds.
 				bEnableLocalRefreshForPCGComponentDependencies = false;
 			}
 			else

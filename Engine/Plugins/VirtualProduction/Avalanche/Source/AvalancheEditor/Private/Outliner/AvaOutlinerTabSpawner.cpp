@@ -30,19 +30,19 @@ FAvaOutlinerTabSpawner::FAvaOutlinerTabSpawner(int32 InOutlinerId, const TShared
 TSharedRef<SWidget> FAvaOutlinerTabSpawner::CreateTabBody()
 {
 	const TSharedPtr<IAvaEditor> Editor = EditorWeak.Pin();
-	if (!ensure(Editor.IsValid()))
+	if (!Editor.IsValid())
 	{
 		return GetNullWidget();
 	}
 
 	const TSharedPtr<FAvaOutlinerExtension> OutlinerExtension = Editor->FindExtension<FAvaOutlinerExtension>();
-	if (!ensure(OutlinerExtension.IsValid()))
+	if (!OutlinerExtension.IsValid())
 	{
 		return GetNullWidget();
 	}
 
 	const TSharedPtr<IAvaOutliner> Outliner = OutlinerExtension->GetAvaOutliner();
-	if (!ensure(Outliner.IsValid()))
+	if (!Outliner.IsValid())
 	{
 		return GetNullWidget();
 	}

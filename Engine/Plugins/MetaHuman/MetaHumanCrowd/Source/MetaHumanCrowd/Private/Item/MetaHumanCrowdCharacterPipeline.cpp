@@ -32,20 +32,6 @@ void UMetaHumanCrowdCharacterPipeline::SetDefaultEditorPipeline()
 
 const UMetaHumanItemEditorPipeline* UMetaHumanCrowdCharacterPipeline::GetEditorPipeline() const
 {
-	// If there's no editor pipeline instance, we can use the Class Default Object, because
-	// pipelines are stateless and won't be modified when used.
-	//
-	// This is unfortunately a slow path, as it involves looking the class up by name. We could
-	// cache this if it becomes a performance issue.
-	if (!EditorPipeline)
-	{
-		const TSubclassOf<UMetaHumanItemEditorPipeline> EditorPipelineClass = GetEditorPipelineClass();
-		if (EditorPipelineClass)
-		{
-			return EditorPipelineClass.GetDefaultObject();
-		}
-	}
-
 	return EditorPipeline;
 }
 

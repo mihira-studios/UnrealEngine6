@@ -410,6 +410,8 @@ void UToolMeshSelectorSelectionMechanic::Setup(UInteractiveTool* ParentToolIn)
 	{
 		return Input.bShiftKeyDown;
 	};
+	// Include the shift modifier so that binding-complexity-based input priority is aware of the requirement.
+	EdgeLoopDoubleClickBehavior->Modifiers.RegisterModifier(-1, FInputDeviceState::IsShiftKeyDown);
 	EdgeLoopDoubleClickBehavior->IsHitByClickFunc = [this](const FInputDeviceRay& Click)
 	{
 		return OnEdgeLoopDoubleClickHit(Click);

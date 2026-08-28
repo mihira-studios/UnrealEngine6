@@ -22,6 +22,7 @@
 #include "ImageWriteQueue.h"
 #include "Misc/Paths.h"
 #include "Async/TaskGraphInterfaces.h"
+#include "HAL/IConsoleManager.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(MovieGraphImageSequenceOutputNode)
 
@@ -63,9 +64,38 @@
 		OutInjectedNodes.Add(BurnInNode);																		\
 	}																											\
 
+/**
+ * When true, a multi-layer EXR is guaranteed an unnamed "primary" RGBA layer for readers that require one.
+ * Injection only applies when at least one pass uses the "@autolayer" token and no pass has an empty layer name
+ * override, since such a pass already claims the unnamed RGBA slot. When it applies, the first "@autolayer" pass
+ * is duplicated and prepended as element [0] of the write list to serve as the unnamed RGBA layer.
+ */
+static bool GMoviePipelineForcePrimaryRGBALayer = true;
+static FAutoConsoleVariableRef CVarMoviePipelineForcePrimaryRGBALayer(
+	TEXT("MoviePipeline.ForcePrimaryRGBALayer"),
+	GMoviePipelineForcePrimaryRGBALayer,
+	TEXT("Ensures a multi-layer EXR contains an unnamed \"primary\" RGBA layer, which some applications \n")
+	TEXT("require to read it. Only affects files where at least one pass uses the \"@autolayer\" procedural\n")
+	TEXT("layer naming token and no pass has an empty layer name override (such a pass already claims the\n")
+	TEXT("unnamed RGBA slot); an extra unnamed layer is then added as a copy of the first \"@autolayer\" pass.\n"),
+	ECVF_Default);
+
 namespace UE::MovieGraph
 {
-	void UpdateMetadataLayerNamesToMatchExrLayerNames(const FMovieGraphRenderDataIdentifier& InIdentifier, const FString& LayerName, TMap<FString, FStringFormatArg>& InOutMetadata)
+	/**
+	 * Renames a layer's per-layer metadata keys to match its final EXR layer name so pipeline tools can look
+	 * up metadata by layer name instead of parsing the full renderer/camera path.
+	 * @param InIdentifier             Render data identifier used to build the metadata key prefix for this layer.
+	 * @param LayerName                Final EXR layer name ("rgba" when empty); becomes the new key prefix.
+	 * @param InOutMetadata            Metadata map remapped in place from the old prefix to the new one.
+	 * @param bRemoveOldMetadataKeys   If true, the old metadata keys are erased after remapping;
+	 *                                 pass false to leave them for a later pass.
+	 */
+	void UpdateMetadataLayerNamesToMatchExrLayerNames(
+		const FMovieGraphRenderDataIdentifier& InIdentifier,
+		const FString& LayerName,
+		TMap<FString, FStringFormatArg>& InOutMetadata,
+		const bool bRemoveOldMetadataKeys = true)
 	{
 		// We rename the metadata in the file when we write it to disk, because there's no other way to know what metadata goes with the actual layer name in the exr,
 		// and we don't want to require complex string manipulation in pipeline tools, so we rename `unreal/<layerName>/<rendererName>/<cameraName>/foo` to just
@@ -85,8 +115,11 @@ namespace UE::MovieGraph
 
 				NewMetadataNames.Add(NewKey, KVP.Value);
 
-				// We want to remove the old keys to prevent confusion
-				OldMetadataKeys.Add(KVP.Key);
+				if (bRemoveOldMetadataKeys)
+				{
+					// We want to remove the old keys to prevent confusion
+					OldMetadataKeys.Add(KVP.Key);
+				}
 			}
 		}
 
@@ -717,6 +750,31 @@ void UMovieGraphImageSequenceOutputNode_MultiLayerEXR::OnReceiveImageDataImpl(UM
 	{
 		return InPayload->bForceLosslessCompression ? InParentNode->LosslessCompression : InParentNode->Compression;
 	};
+
+	// Class path of this output node, used to check per-payload output-type restrictions.
+	const FSoftClassPath SelfClassPath(GetClass());
+
+	// Validates a render ID's payload; returns nullptr to skip (missing payload or opted out of this output type).
+	auto GetValidatedPayload = [InRawFrameData, SelfClassPath](
+		const FMovieGraphRenderDataIdentifier& RenderID) -> const UE::MovieGraph::FMovieGraphSampleState*
+	{
+		const TUniquePtr<FImagePixelData>& ImageData = InRawFrameData->ImageOutputData[RenderID];
+		checkf(ImageData.IsValid(), TEXT("Unexpected empty image data: incorrectly moved or its production failed?"));
+
+		const UE::MovieGraph::FMovieGraphSampleState* Payload = ImageData->GetPayload<UE::MovieGraph::FMovieGraphSampleState>();
+		if (!ensureMsgf(Payload, TEXT("Image data is missing the expected FMovieGraphSampleState payload.")))
+		{
+			return nullptr;
+		}
+
+		// This payload may have opted out of being written by this output type.
+		if (!Payload->OutputTypeRestrictions.IsEmpty() && !Payload->OutputTypeRestrictions.Contains(SelfClassPath))
+		{
+			return nullptr;
+		}
+
+		return Payload;
+	};
 	
 	check(InRawFrameData);
 
@@ -745,11 +803,8 @@ void UMovieGraphImageSequenceOutputNode_MultiLayerEXR::OnReceiveImageDataImpl(UM
 			
 			for (const FMovieGraphRenderDataIdentifier& RenderID : RenderConfig.RenderIDs)
 			{
-				const TUniquePtr<FImagePixelData>& ImageData = InRawFrameData->ImageOutputData[RenderID];
-				checkf(ImageData.IsValid(), TEXT("Unexpected empty image data: incorrectly moved or its production failed?"));
-
-				const UE::MovieGraph::FMovieGraphSampleState* Payload = ImageData->GetPayload<UE::MovieGraph::FMovieGraphSampleState>();
-				if (!ensureMsgf(Payload, TEXT("Image data is missing the expected FMovieGraphSampleState payload.")))
+				const UE::MovieGraph::FMovieGraphSampleState* Payload = GetValidatedPayload(RenderID);
+				if (!Payload)
 				{
 					continue;
 				}
@@ -771,6 +826,56 @@ void UMovieGraphImageSequenceOutputNode_MultiLayerEXR::OnReceiveImageDataImpl(UM
 		TUniquePtr<FEXRImageWriteTask> MultiLayerImageTask = CreateImageWriteTask(Filename, ParentNode->Compression, bUseMultipart, ParentNode->CompressionLevel);
 		PrepareTaskGlobalMetadata(*MultiLayerImageTask, InRawFrameData, RenderConfig.ResolveArgs.FileMetadata);
 
+		// Sentinel LayerNameOverride value: forces this layer's name to be procedurally
+		// generated from its render tokens, opting it out of the unnamed "primary" RGBA slot.
+		static const TCHAR* const GAutoGenerateLayerNameToken = TEXT("@autolayer");
+
+		// Render IDs to write as layers, with the primary RGBA source optionally prepended below.
+		TArray<FMovieGraphRenderDataIdentifier> RenderIdsToWrite = RenderConfig.RenderIDs;
+
+		// Index into RenderConfig.RenderIDs of the pass to copy as the unnamed primary RGBA layer.
+		// Injection only applies when at least one layer uses the "@autolayer" token; if so, this is set to
+		// the first such pass and its renderID is prepended to RenderIdsToWrite as element [0] below.
+		int32 PrimaryLayerSourceIndex = INDEX_NONE;
+		if (GMoviePipelineForcePrimaryRGBALayer && !RenderConfig.RenderIDs.IsEmpty())
+		{
+			for (int32 RenderIdIndex = 0; RenderIdIndex < RenderConfig.RenderIDs.Num(); RenderIdIndex++)
+			{
+				const UE::MovieGraph::FMovieGraphSampleState* Payload = GetValidatedPayload(RenderConfig.RenderIDs[RenderIdIndex]);
+				if (!Payload)
+				{
+					continue;
+				}
+
+				// A pass with no LayerNameOverride already becomes the unnamed primary on its own, and a second
+				// unnamed layer would collide with it in the EXR, so injection is unsafe. Passes carrying an
+				// explicit name (burn-ins, Object IDs) never claim that slot, so they don't disqualify anything.
+				if (Payload->LayerNameOverride.IsEmpty())
+				{
+					PrimaryLayerSourceIndex = INDEX_NONE;
+					break;
+				}
+
+				// Among the remaining passes, only one carrying the "@autolayer" token is eligible as the copy
+				// source for the injected primary RGBA layer. Take the first such pass.
+				if ((PrimaryLayerSourceIndex == INDEX_NONE) && (Payload->LayerNameOverride == GAutoGenerateLayerNameToken))
+				{
+					PrimaryLayerSourceIndex = RenderIdIndex;
+				}
+			}
+		}
+
+		// True if an extra unnamed primary RGBA layer is injected.
+		const bool bInjectPrimaryRGBALayer = PrimaryLayerSourceIndex != INDEX_NONE;
+
+		// Prepend the injected primary so it is written first as the unnamed RGBA layer; the same
+		// source pass is still written again later under its own name from its original position in the list.
+		if (bInjectPrimaryRGBALayer)
+		{
+			const FMovieGraphRenderDataIdentifier& PrimaryLayerRenderId = RenderConfig.RenderIDs[PrimaryLayerSourceIndex];
+			RenderIdsToWrite.Insert(PrimaryLayerRenderId, 0);
+		}
+
 		// Keep track of the lowest render layer index found among the layers that are included. This will be used as the index provided to the output
 		// future. This index is used to determine what the first render layer is when "First Render Layer Only" is turned on for displaying media
 		// post-render, so for multi-layer EXRs, the layer with the lowest index should be used as the index for the file.
@@ -780,22 +885,16 @@ void UMovieGraphImageSequenceOutputNode_MultiLayerEXR::OnReceiveImageDataImpl(UM
 		bool bHasGeneratedPrimaryRGBALayer = false;
 		int32 LayerIndex = 0;
 		int32 ShotIndex = 0;
-		for (const FMovieGraphRenderDataIdentifier& RenderID : RenderConfig.RenderIDs)
+		for (int32 RenderIdIndex = 0; RenderIdIndex < RenderIdsToWrite.Num(); RenderIdIndex++)
 		{
+			const FMovieGraphRenderDataIdentifier& RenderID = RenderIdsToWrite[RenderIdIndex];
+
+			const UE::MovieGraph::FMovieGraphSampleState* Payload = GetValidatedPayload(RenderID);
+			if (!Payload)
+			{
+				continue;
+			}
 			const TUniquePtr<FImagePixelData>& ImageData = InRawFrameData->ImageOutputData[RenderID];
-			checkf(ImageData.IsValid(), TEXT("Unexpected empty image data: incorrectly moved or its production failed?"));
-
-			const UE::MovieGraph::FMovieGraphSampleState* Payload = ImageData->GetPayload<UE::MovieGraph::FMovieGraphSampleState>();
-			if (!ensureMsgf(Payload, TEXT("Image data is missing the expected FMovieGraphSampleState payload.")))
-			{
-				continue;
-			}
-
-			// This payload may have opted out of being written by this output type.
-			if (!Payload->OutputTypeRestrictions.IsEmpty() && !Payload->OutputTypeRestrictions.Contains(FSoftClassPath(GetClass())))
-			{
-				continue;
-			}
 			
 			ShotIndex = Payload->TraversalContext.ShotIndex;
 
@@ -812,8 +911,21 @@ void UMovieGraphImageSequenceOutputNode_MultiLayerEXR::OnReceiveImageDataImpl(UM
 			// layer. Otherwise, the layer name will be procedurally generated if the payload didn't specify a layer name override. Having a "primary"
 			// layer in the EXR expands compatibility with a number of applications that read EXRs.
 			FString LayerName = Payload->LayerNameOverride;
-			if (bHasGeneratedPrimaryRGBALayer && LayerName.IsEmpty())
+
+			// This is the injected primary: the source pass prepended at index 0, so it is reached before its own named
+			// occurrence later in the list.
+			const bool bIsInjectedPrimaryRGBALayer = bInjectPrimaryRGBALayer && RenderIdIndex == 0;
+			if (bIsInjectedPrimaryRGBALayer)
 			{
+				// Empty the layer name. This layer will be the "primary" RGBA layer without a name.
+				LayerName.Empty();
+			}
+
+			const bool bGenerateLayerName = bHasGeneratedPrimaryRGBALayer && LayerName.IsEmpty();
+			if (bGenerateLayerName || LayerName == GAutoGenerateLayerNameToken)
+			{
+				LayerName.Empty();
+
 				// If there is more than one layer, then we will prefix the layer. The first layer is not prefixed (and gets inserted as RGBA)
 				// as most programs that handle EXRs expect the main image data to be in an unnamed layer. We only postfix with cameraname
 				// if there's multiple cameras, as pipelines may be already be built around the generic "one camera" support.
@@ -852,15 +964,22 @@ void UMovieGraphImageSequenceOutputNode_MultiLayerEXR::OnReceiveImageDataImpl(UM
 					Tokens.Add(RenderID.CameraName);
 				}
 
-				if (ensureMsgf(!Tokens.IsEmpty(), TEXT("Missing expected EXR layer token.")))
+				// Remove empty tokens
+				Tokens.RemoveAll([](const FString& Token)
 				{
-					LayerName = Tokens[0];
-					
-					for (int32 Index = 1; Index < Tokens.Num(); ++Index)
-					{
-						LayerName = FString::Printf(TEXT("%s_%s"), *LayerName, *Tokens[Index]);
-					}
+					return Token.IsEmpty();
+				});
+
+				// Join tokens together
+				LayerName = FString::Join(Tokens, TEXT("_"));
+
+				// If the layer name is still empty, we need a fallback
+				if (LayerName.IsEmpty())
+				{
+					LayerName = RenderID.LayerName;
 				}
+
+				ensureMsgf(!LayerName.IsEmpty(), TEXT("Failed to generate a non-empty EXR layer name."));
 			}
 			else
 			{
@@ -868,8 +987,10 @@ void UMovieGraphImageSequenceOutputNode_MultiLayerEXR::OnReceiveImageDataImpl(UM
 				bHasGeneratedPrimaryRGBALayer = true;
 			}
 
+			// The duplicated primary must copy, not move: the same source image is written again later under its own
+			// name, so moving here would leave that named layer empty. (Multiple output nodes also require a copy.)
 			TUniquePtr<FImagePixelData> PixelData;
-			if (GetNumFileOutputNodes(*InRawFrameData->EvaluatedConfig, RenderID.RootBranchName) > 1)
+			if (bIsInjectedPrimaryRGBALayer || GetNumFileOutputNodes(*InRawFrameData->EvaluatedConfig, RenderID.RootBranchName) > 1)
 			{
 				PixelData = ImageData->CopyImageData();
 			}
@@ -894,8 +1015,14 @@ void UMovieGraphImageSequenceOutputNode_MultiLayerEXR::OnReceiveImageDataImpl(UM
 			MultiLayerImageTask->Width = RenderConfig.MaximumResolution.X;
 			MultiLayerImageTask->Height = RenderConfig.MaximumResolution.Y;
 
+			// The injected primary (the duplicate) shares the same source metadata keys as its named source pass,
+			// and the primary is processed first. If it removed those old keys, the named pass would later have
+			// nothing left to remap to the new layer names. So pass false for the primary/duplicate to leave the
+			// metadata intact; the named pass removes the old keys itself when it does its own remap.
+			const bool bRemoveOldMetadataKeys = !bIsInjectedPrimaryRGBALayer;
+
 			// Rename the per-layer metadata to match the EXR layer names to make fetching metadata simple string lookups.
-			UE::MovieGraph::UpdateMetadataLayerNamesToMatchExrLayerNames(RenderID, LayerName, MultiLayerImageTask->FileMetadata);
+			UE::MovieGraph::UpdateMetadataLayerNamesToMatchExrLayerNames(RenderID, LayerName, MultiLayerImageTask->FileMetadata, bRemoveOldMetadataKeys);
 
 			LayerIndex++;
 		}

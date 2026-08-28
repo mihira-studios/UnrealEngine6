@@ -651,7 +651,7 @@ bool ULevelSequence::Rename(const TCHAR* NewName, UObject* NewOuter, ERenameFlag
 #if WITH_EDITOR
 	if (DirectorBlueprint)
 	{
-		DirectorBlueprint->Rename(*GetDirectorBlueprintName(), this, Flags);
+		bRetVal &= DirectorBlueprint->Rename(*GetDirectorBlueprintName(), this, Flags);
 	}
 #endif
 

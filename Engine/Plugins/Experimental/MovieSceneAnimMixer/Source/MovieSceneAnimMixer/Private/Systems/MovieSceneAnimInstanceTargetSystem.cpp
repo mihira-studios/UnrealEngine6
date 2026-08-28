@@ -345,6 +345,13 @@ namespace UE::MovieScene
 				return;
 			}
 
+			// The proxy replays its task every anim tick and can outlive this unbind, so
+			// the task has to be cleared explicitly.
+			if (USequencerMixedAnimInstance* SequencerInstance = Cast<USequencerMixedAnimInstance>(Component->GetAnimInstance()))
+			{
+				SequencerInstance->SetMixerTask(nullptr);
+			}
+
 			FAnimCustomInstanceHelper::UnbindFromSkeletalMeshComponent<USequencerMixedAnimInstance>(Component);
 
 			// Restore LOD before reinitializing anim instance

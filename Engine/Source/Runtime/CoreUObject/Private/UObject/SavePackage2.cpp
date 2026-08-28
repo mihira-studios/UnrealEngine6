@@ -96,12 +96,12 @@ static FAutoConsoleVariableRef CVar_FixupStandaloneFlags(
 	TEXT("If non-zero, when the UAsset of a package is missing RF_Standalone, the flag is added. If zero, the flags are not changed and the save fails.")
 );
 
-int32 GMemoryMappedBulkDataAlignment = 1;
+int32 GMemoryMappedBulkDataAlignment = 16;
 static FAutoConsoleVariableRef CVar_MemoryMappedBulkDataAlignment(
 	TEXT("cook.MemoryMappedBulkDataAlignment"),
 	GMemoryMappedBulkDataAlignment,
 	TEXT("0 - Target platform memory mapping alignment is respected, might result in big zero-padding")
-	TEXT("1 - No special alignment required, 1-byte alignment used (no padding, default)")
+	TEXT("1 - No special alignment required, 1-byte alignment used")
 	TEXT("Any other non-zero value - overrides the memory mapped data alignment, implies padding")
 );
 

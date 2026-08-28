@@ -1945,44 +1945,29 @@ void FOpenXRHMD::EnumerateViews(FPipelinedFrameState& PipelineState)
 	}
 	XR_ENSURE(xrEnumerateViewConfigurationViews(Instance, System, SelectedViewConfigurationType, ViewConfigCount, &ViewConfigCount, PipelineState.ViewConfigs.GetData()));
 
-	if (Session)
+	// We can't locate the views yet, but we can already retrieve their field-of-views
+	PipelineState.Views.SetNum(PipelineState.ViewConfigs.Num());
+	for (int ViewIndex = 0; ViewIndex < PipelineState.Views.Num(); ViewIndex++)
 	{
-		LocateViews(PipelineState, true);
-
-		check(PipelineState.bXrFrameStateUpdated);
-	}
-	else if (bViewConfigurationFovSupported)
-	{
-		// We can't locate the views yet, but we can already retrieve their field-of-views
-		PipelineState.Views.SetNum(PipelineState.ViewConfigs.Num());
-		for (int ViewIndex = 0; ViewIndex < PipelineState.Views.Num(); ViewIndex++)
-		{
-			XrView& View = PipelineState.Views[ViewIndex];
-			View.type = XR_TYPE_VIEW;
-			View.next = nullptr;
-			View.fov = ViewFov[ViewIndex].recommendedFov;
-			View.pose = ToXrPose(FTransform::Identity);
-		}
-	}
-	else
-	{
-		// Ensure the views have sane values before we locate them
-		PipelineState.Views.SetNum(PipelineState.ViewConfigs.Num());
-		for (XrView& View : PipelineState.Views)
-		{
-			View.type = XR_TYPE_VIEW;
-			View.next = nullptr;
-			View.fov = XrFovf{ -PI / 4.0f, PI / 4.0f, PI / 4.0f, -PI / 4.0f };
-			View.pose = ToXrPose(FTransform::Identity);
-		}
+		XrView& View = PipelineState.Views[ViewIndex];
+		View.type = XR_TYPE_VIEW;
+		View.next = nullptr;
+		View.fov =
+			bViewConfigurationFovSupported ? 
+			ViewFov[ViewIndex].recommendedFov :
+			XrFovf{-PI / 4.0f, PI / 4.0f, PI / 4.0f, -PI / 4.0f};
+		View.pose = ToXrPose(FTransform::Identity);
 	}
 
-	if (IsExtensionEnabled(XR_EXT_FRAME_SYNTHESIS_EXTENSION_NAME) && PipelineState.ViewConfigs.Num())
+	const bool bUseFrameSynthesis =
+		!PipelineState.Views.IsEmpty() &&
+		IsExtensionEnabled(XR_EXT_FRAME_SYNTHESIS_EXTENSION_NAME) &&
+		ViewFrameSynthesis[0].recommendedMotionVectorImageRectWidth > 0 &&
+		ViewFrameSynthesis[0].recommendedMotionVectorImageRectHeight > 0;
+	if (bUseFrameSynthesis)
 	{
-		// Variable size between views is not currently supported
-		XrFrameSynthesisConfigViewEXT& FrameSynthConfig = ViewFrameSynthesis[0];
-		RecommendedMotionVectorTextureSize = FIntPoint(FrameSynthConfig.recommendedMotionVectorImageRectWidth, FrameSynthConfig.recommendedMotionVectorImageRectHeight);
-		ensure(RecommendedMotionVectorTextureSize.X && RecommendedMotionVectorTextureSize.Y);
+		const XrFrameSynthesisConfigViewEXT& Config = ViewFrameSynthesis[0];
+		RecommendedMotionVectorTextureSize = FIntPoint(Config.recommendedMotionVectorImageRectWidth, Config.recommendedMotionVectorImageRectHeight);
 	}
 }
 
@@ -3900,6 +3885,12 @@ void FOpenXRHMD::OnBeginRendering_RenderThread(FRDGBuilder& GraphBuilder, FScene
 
 void FOpenXRHMD::LocateViews(FPipelinedFrameState& PipelineState, bool ResizeViewsArray)
 {
+	if (!ensure(Session))
+	{
+		UE_LOGF(LogHMD, Error, "Attempted to locate views with no session");
+		return;
+	}
+
 	check(PipelineState.bXrFrameStateUpdated);
 	FReadScopeLock DeviceLock(DeviceMutex);
 
@@ -4076,8 +4067,7 @@ void FOpenXRHMD::OnBeginSimulation_GameThread()
 	}
 
 	bShouldWait = false;
-
-	EnumerateViews(PipelineState);
+	LocateViews(PipelineState, true);
 }
 
 bool FOpenXRHMD::ReadNextEvent(XrEventDataBuffer* buffer)

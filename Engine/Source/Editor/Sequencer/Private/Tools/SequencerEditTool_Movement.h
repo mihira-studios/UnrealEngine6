@@ -54,6 +54,14 @@ private:
 
 	TSharedPtr<UE::Sequencer::ISequencerEditToolDragOperation> CreateDrag(const FPointerEvent& MouseEvent);
 
+	/**
+	 * Returns the track area that received a pointer event. This tool is shared between the main and
+	 * pinned track areas, so drags must operate in the coordinate space of the area that actually
+	 * received the event - otherwise pinned drags are mapped through the main tree view, breaking
+	 * vertical row placement. Mirrors FSequencerEditTool_Selection.
+	 */
+	static UE::Sequencer::STrackAreaView& GetEventTrackArea(SWidget& OwnerWidget);
+
 	bool GetHotspotTime(FFrameTime& HotspotTime) const;
 	FFrameTime GetHotspotOffsetTime(FFrameTime CurrentTime) const;
 	void UpdateCursorDecorator(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent);
@@ -72,6 +80,13 @@ private:
 
 	/** TrackArea this object belongs to */
 	UE::Sequencer::STrackAreaView& TrackArea;
+
+	/**
+	 * The track area the active drag is happening in (pinned or main). This tool is shared between
+	 * both areas, so OnPaint uses this to draw the move indicator only in the area being dragged in
+	 * rather than duplicating it across both.
+	 */
+	TWeakPtr<UE::Sequencer::STrackAreaView> WeakDragTrackArea;
 
 	/** Software cursor decorator brush */
 	const FSlateBrush* CursorDecorator;

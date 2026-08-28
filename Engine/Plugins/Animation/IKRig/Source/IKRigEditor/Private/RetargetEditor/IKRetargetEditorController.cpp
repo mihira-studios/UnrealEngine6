@@ -918,6 +918,11 @@ void FIKRetargetEditorController::ShowDetailsForOp(const int32 OpIndex) const
 	auto MemoryProvider = [Asset, OpIndex]() -> uint8*
 	{
 		UIKRetargeterController* Controller = UIKRetargeterController::GetController(Asset);
+		if (!Controller)
+		{
+			return nullptr;
+		}
+
 		if (FIKRetargetOpBase* OpToEdit = Controller->GetRetargetOpByIndex(OpIndex))
 		{
 			return reinterpret_cast<uint8*>(OpToEdit->GetSettings());

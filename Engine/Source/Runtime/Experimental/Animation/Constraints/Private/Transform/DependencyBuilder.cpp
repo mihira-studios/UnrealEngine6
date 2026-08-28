@@ -785,11 +785,13 @@ bool FConstraintCycleChecker::HasPrerequisiteDependencyWith(const FTickFunction*
 		return false;
 	}
 
+	constexpr bool bEvenIfGarbage = false;
+	
 	// is InSecondary a Prereq of InPrimary?
 	const TArray<FTickPrerequisite>& Prerequisites = InPrimary->GetPrerequisites();
 	const bool bIsSecondaryAPrereq = Prerequisites.ContainsByPredicate([InSecondary](const FTickPrerequisite& Prereq)
 	{
-		const FTickFunction* PrereqFunction = Prereq.Get();
+		const FTickFunction* PrereqFunction = Prereq.PrerequisiteObject.IsValid(bEvenIfGarbage) ? Prereq.PrerequisiteTickFunction : nullptr;
 		return PrereqFunction && (PrereqFunction == InSecondary);
 	});
 
@@ -808,9 +810,12 @@ bool FConstraintCycleChecker::HasPrerequisiteDependencyWith(const FTickFunction*
 	// otherwise, recurse
 	for (const FTickPrerequisite& Prerequisite : Prerequisites)
 	{
-		if (HasPrerequisiteDependencyWith(InSecondary, Prerequisite.Get(), InOutVisitedFunctions))
+		if (Prerequisite.PrerequisiteObject.IsValid(bEvenIfGarbage))
 		{
-			return true;
+			if (HasPrerequisiteDependencyWith(InSecondary, Prerequisite.PrerequisiteTickFunction, InOutVisitedFunctions))
+			{
+				return true;
+			}			
 		}
 	}
 

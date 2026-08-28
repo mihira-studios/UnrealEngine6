@@ -172,6 +172,26 @@ void UWorldPartitionHLODEditorSubsystem::Initialize(FSubsystemCollectionBase& Co
 	HLODActorEditorRegisteredHandle = AWorldPartitionHLOD::GetHLODActorEditorRegisteredDelegate().AddUObject(this, &UWorldPartitionHLODEditorSubsystem::OnHLODActorRegistered);
 	HLODActorEditorUnregisteredHandle = AWorldPartitionHLOD::GetHLODActorEditorUnregisteredDelegate().AddUObject(this, &UWorldPartitionHLODEditorSubsystem::OnHLODActorUnregistered);
 
+	AWorldPartitionHLOD::GetHLODBuildEventDelegate().AddWeakLambda(this, [this](const FWorldPartitionHLODBuildEvent& InBuildEvent)
+	{
+		if (InBuildEvent.EventType != FWorldPartitionHLODBuildEvent::EEventType::EndBuild)
+		{
+			return;
+		}
+
+		AWorldPartitionHLOD* Actor = InBuildEvent.TargetHLODActor;
+		if (UWorld* World = Actor ? Actor->GetWorld() : nullptr)
+		{
+			if (UWorldPartition* WorldPartition = World->GetWorldPartition())
+			{
+				if (TPimplPtr<FWorldPartitionHLODEditorData>* HLODEditorData = WorldPartitionsHLODEditorData.Find(WorldPartition))
+				{
+					(*HLODEditorData)->UpdateHLODActor(Actor);
+				}
+			}
+		}
+	});
+
 	FLevelEditorModule& LevelEditorModule = FModuleManager::LoadModuleChecked<FLevelEditorModule>("LevelEditor");
 	if (TSharedPtr<ILevelEditor> FirstLevelEditor = LevelEditorModule.GetFirstLevelEditor())
 	{
@@ -189,6 +209,8 @@ void UWorldPartitionHLODEditorSubsystem::Deinitialize()
 
 	AWorldPartitionHLOD::GetHLODActorEditorRegisteredDelegate().Remove(HLODActorEditorRegisteredHandle);
 	AWorldPartitionHLOD::GetHLODActorEditorUnregisteredDelegate().Remove(HLODActorEditorUnregisteredHandle);
+
+	AWorldPartitionHLOD::GetHLODBuildEventDelegate().RemoveAll(this);
 
 	UWorldPartitionHLODsBuilder::GetOnWorldPartitionHLODBuildWithFiltersCompleted().RemoveAll(this);
 
@@ -586,7 +608,11 @@ void UWorldPartitionHLODEditorSubsystem::OnHLODActorRegistered(AWorldPartitionHL
 		{
 			if (TPimplPtr<FWorldPartitionHLODEditorData>* HLODEditorData = WorldPartitionsHLODEditorData.Find(WorldPartition))
 			{
-				(*HLODEditorData)->RegisterHLODActor(Actor);
+				// When HLODs in editor are turned off, keep newly registered HLOD actors hidden. Never do this in
+				// commandlets (ex: HLOD builder commandlet), as HLOD actors created there will be saved and must not
+				// end up on disk with hidden components.
+				const bool bHideActor = !IsHLODInEditorEnabled() && !IsRunningCommandlet();
+				(*HLODEditorData)->RegisterHLODActor(Actor, bHideActor);
 			}
 		}
 	}
@@ -636,8 +662,10 @@ void UWorldPartitionHLODEditorSubsystem::Tick(float DeltaTime)
 	bool bCameraMoved = false;
 	bool bClearLoadedActorState = false;
 
+	const bool bHLODInEditorEnabled = IsHLODInEditorEnabled();
+
 	// Check cached global settings
-	if (IsHLODInEditorEnabled())
+	if (bHLODInEditorEnabled)
 	{
 		IWorldPartitionEditorModule* WorldPartitionEditorModule = FModuleManager::GetModulePtr<IWorldPartitionEditorModule>("WorldPartitionEditor");
 
@@ -680,9 +708,17 @@ void UWorldPartitionHLODEditorSubsystem::Tick(float DeltaTime)
 	{
 		TPimplPtr<FWorldPartitionHLODEditorData>& HLODEditorData = Pair.Value;
 
-		HLODEditorData->SetHLODLoadingState(IsHLODInEditorEnabled());
-		
-		if (IsHLODInEditorEnabled())
+		// When HLODs in editor get turned back on, HLOD actors that were explicitly hidden while the option was off
+		// won't necessarily be reloaded (ex: unsaved actors created by an in-editor HLOD build are always loaded), so
+		// force a full state & visibility update to unhide them.
+		const bool bHLODLoadingStateChanged = HLODEditorData->SetHLODLoadingState(bHLODInEditorEnabled);
+		if (bHLODLoadingStateChanged && bHLODInEditorEnabled)
+		{
+			bForceHLODStateUpdate = true;
+			bForceHLODVisibilityUpdate = true;
+		}
+
+		if (bHLODInEditorEnabled)
 		{
 			bool bNeedsInitialization = !HLODEditorData->IsLoadedActorsStateInitialized();
 

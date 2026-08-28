@@ -32,9 +32,10 @@ TOptional<FFrameTime> UMovieSceneBaseCacheSection::GetOffsetTime() const
 
 TOptional<TRange<FFrameNumber> > UMovieSceneBaseCacheSection::GetAutoSizeRange() const
 {
-	if(ParamsPtr)
+	const UMovieScene* MovieScene = GetTypedOuter<UMovieScene>();
+	if(ParamsPtr && MovieScene)
 	{
-		const FFrameRate FrameRate = GetTypedOuter<UMovieScene>()->GetTickResolution();
+		const FFrameRate FrameRate = MovieScene->GetTickResolution();
 		const FFrameTime AnimationLength = ParamsPtr->GetSequenceLength() * FrameRate;
 		const int32 IFrameNumber = AnimationLength.FrameNumber.Value + static_cast<int32>(AnimationLength.GetSubFrame() + 0.5f);
 
@@ -47,11 +48,12 @@ void UMovieSceneBaseCacheSection::TrimSection(FQualifiedFrameTime TrimTime, bool
 {
 	SetFlags(RF_Transactional);
 
-	if (TryModify() && ParamsPtr)
+	const UMovieScene* MovieScene = GetTypedOuter<UMovieScene>();
+	if (TryModify() && ParamsPtr && MovieScene)
 	{
 		if (bTrimLeft)
 		{
-			FFrameRate FrameRate = GetTypedOuter<UMovieScene>()->GetTickResolution();
+			FFrameRate FrameRate = MovieScene->GetTickResolution();
 
 			ParamsPtr->FirstLoopStartFrameOffset = HasStartFrame() ? GetFirstLoopStartOffsetAtTrimTime(TrimTime, *ParamsPtr, GetInclusiveStartFrame(), FrameRate) : 0;
 		}
@@ -62,11 +64,12 @@ void UMovieSceneBaseCacheSection::TrimSection(FQualifiedFrameTime TrimTime, bool
 
 UMovieSceneSection* UMovieSceneBaseCacheSection::SplitSection(FQualifiedFrameTime SplitTime, bool bDeleteKeys)
 {
-	if(ParamsPtr)
+	const UMovieScene* MovieScene = GetTypedOuter<UMovieScene>();
+	if(ParamsPtr && MovieScene)
 	{
 		const FFrameNumber InitialFirstLoopStartFrameOffset = ParamsPtr->FirstLoopStartFrameOffset;
 
-		FFrameRate FrameRate = GetTypedOuter<UMovieScene>()->GetTickResolution();
+		FFrameRate FrameRate = MovieScene->GetTickResolution();
 
 		const FFrameNumber NewOffset = HasStartFrame() ? GetFirstLoopStartOffsetAtTrimTime(SplitTime, *ParamsPtr, GetInclusiveStartFrame(), FrameRate) : 0;
 
@@ -88,9 +91,10 @@ UMovieSceneSection* UMovieSceneBaseCacheSection::SplitSection(FQualifiedFrameTim
 void UMovieSceneBaseCacheSection::GetSnapTimes(TArray<FFrameNumber>& OutSnapTimes, bool bGetSectionBorders) const
 {
 	Super::GetSnapTimes(OutSnapTimes, bGetSectionBorders);
-	if(ParamsPtr)
+	const UMovieScene* MovieScene = GetTypedOuter<UMovieScene>();
+	if(ParamsPtr && MovieScene)
 	{
-		const FFrameRate   FrameRate = GetTypedOuter<UMovieScene>()->GetTickResolution();
+		const FFrameRate   FrameRate = MovieScene->GetTickResolution();
 		const FFrameNumber StartFrame = GetInclusiveStartFrame();
 		const FFrameNumber EndFrame = GetExclusiveEndFrame() - 1; // -1 because we don't need to add the end frame twice
 

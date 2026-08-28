@@ -72,10 +72,11 @@ namespace UnrealBuildTool
 		/// <param name="CookFlavor"></param>
 		/// <param name="Configuration"></param>
 		/// <param name="bIsDataDeploy"></param>
+		/// <param name="bDisallowExternalFilesDir"></param>
 		/// <param name="bSkipGradleBuild"></param>
 		/// <param name="bIsArchive"></param>
 		/// <returns></returns>
-		bool PrepForUATPackageOrDeploy(FileReference ProjectFile, string ProjectName, DirectoryReference ProjectDirectory, string ExecutablePath, string EngineDirectory, bool bForDistribution, string CookFlavor, UnrealTargetConfiguration Configuration, bool bIsDataDeploy, bool bSkipGradleBuild, bool bIsArchive);
+		bool PrepForUATPackageOrDeploy(FileReference ProjectFile, string ProjectName, DirectoryReference ProjectDirectory, string ExecutablePath, string EngineDirectory, bool bForDistribution, string CookFlavor, UnrealTargetConfiguration Configuration, bool bIsDataDeploy, bool bDisallowExternalFilesDir, bool bSkipGradleBuild, bool bIsArchive);
 
 		/// <summary>
 		/// 

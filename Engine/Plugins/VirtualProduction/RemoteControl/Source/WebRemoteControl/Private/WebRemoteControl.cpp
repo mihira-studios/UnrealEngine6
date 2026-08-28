@@ -927,7 +927,13 @@ bool FWebRemoteControlModule::HandleBatchRequest(const FHttpServerRequest& Reque
 	JsonWriter->WriteIdentifierPrefix("Responses");
 	JsonWriter->WriteArrayStart();
 
-	BatchRequest.Passphrase = Request.Headers[WebRemoteControlInternalUtils::PassphraseHeader].Last();
+	{
+		const TArray<FString>* const PassphraseHeader = Request.Headers.Find(WebRemoteControlInternalUtils::PassphraseHeader);
+		if (PassphraseHeader && !PassphraseHeader->IsEmpty())
+		{
+			BatchRequest.Passphrase = PassphraseHeader->Last();
+		}
+	}
 
 	for (FRCRequestWrapper& Wrapper : BatchRequest.Requests)
 	{

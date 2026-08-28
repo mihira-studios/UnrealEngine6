@@ -481,7 +481,14 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 		const int32 Count = bSingleValueToArrayConversion ? AccessorResult.Keys->GetNum() : 1;
 		const IPCGAttributeAccessorKeys& AttributeKeys = bSingleValueToArrayConversion ? *AccessorResult.Keys : FirstEntry;
 		
-		const bool bParamOverridden = AttributeAccessor->CopyTo(AttributeKeys, *PropertyAccessor, PropertyObjectKey, /*Index=*/ 0, /*Count=*/ Count, EPCGAttributeAccessorFlags::AllowBroadcastAndConstructible | EPCGAttributeAccessorFlags::AllowRangeOfValuesIntoSingleContainer);
+		bool bParamOverridden = false;
+
+		{
+			// Need to guard the copy, as we could be copying soft object paths into object ptr and there could be a loading, and GC cannot run in that case.
+			FGCScopeGuard Scope;
+			bParamOverridden = AttributeAccessor->CopyTo(AttributeKeys, *PropertyAccessor, PropertyObjectKey, /*Index=*/ 0, /*Count=*/ Count, EPCGAttributeAccessorFlags::AllowBroadcastAndConstructible | EPCGAttributeAccessorFlags::AllowRangeOfValuesIntoSingleContainer);
+		}
+
 		if (!bParamOverridden)
 		{
 			PCGE_LOG_C(Warning, GraphAndLog, this, FText::Format(LOCTEXT("ConversionFailed", "Parameter '{0}' ({1}) cannot be converted from attribute '{2}' ({3})"),

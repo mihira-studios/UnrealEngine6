@@ -14,7 +14,7 @@ if "%5" equ "-noninteractive" (
 
 rem hardcoded versions for compatibility with non-Turnkey manual running
 if "%AVD_DEVICE%" equ "" set AVD_DEVICE=pixel_6
-if "%DEVICE_API_VERSION%" equ "" set DEVICE_API_VERSION=35
+if "%DEVICE_API_VERSION%" equ "" set DEVICE_API_VERSION=36
 if "%DEVICE_DATA_SIZE%" equ "" set DEVICE_DATA_SIZE=48G
 if "%DEVICE_RAM_SIZE%" equ "" set DEVICE_RAM_SIZE=6144
 

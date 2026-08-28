@@ -1654,7 +1654,7 @@ void ClusterTraceBricks( uint VisibleIndex, uint GroupThreadIndex, FNaniteView N
 			const int BrickStartIndex	= firstbitlow( BrickStartMask & LaneMask );
 			const uint BrickLaneData	= WaveReadLaneAt( MarkBufferValue, BrickStartIndex );
 			
-			const uint BrickLane		= BrickLaneData & 0x1Fu;
+			const uint BrickLane		= min( BrickLaneData & 0xFFu, 31u ); // Workaround. Not just &0x1F, because that ends up triggering a codegen bug on a specific platform.
 			const uint BrickThread		= PixelIndex - ( BrickLaneData >> 8 );
 
 			const uint3 BrickData		= GroupBrickData[ BrickLane ];

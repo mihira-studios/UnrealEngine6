@@ -2869,7 +2869,8 @@ void FSequencer::NotifyMovieSceneDataChangedInternal()
 
 void FSequencer::NotifyMovieSceneDataChanged( EMovieSceneDataChangeType DataChangeType )
 {
-	if (!GetFocusedMovieSceneSequence()->GetMovieScene())
+	UMovieSceneSequence* FocusedSequence = GetFocusedMovieSceneSequence();
+	if (!FocusedSequence || !FocusedSequence->GetMovieScene())
 	{
 		if (RootSequence.IsValid())
 		{
@@ -4812,6 +4813,7 @@ void FSequencer::AddReferencedObjects( FReferenceCollector& Collector )
 {
 	Collector.AddReferencedObject( CompiledDataManager );
 	Collector.AddReferencedObject( Settings );
+	Collector.AddReferencedObject( TracksSettings );
 	if (TimeUndoRedoHandler.UndoRedoProxy)
 	{
 		Collector.AddReferencedObject(TimeUndoRedoHandler.UndoRedoProxy);
@@ -7119,7 +7121,7 @@ void FSequencer::SynchronizeExternalSelectionWithSequencerSelection()
 				if ( Actor != nullptr )
 				{
 					ULevel* ActorLevel = Actor->GetLevel();
-					if (!FLevelUtils::IsLevelLocked(ActorLevel))
+					if (ActorLevel != nullptr && !FLevelUtils::IsLevelLocked(ActorLevel))
 					{
 						SelectedSequencerActors.Add(Actor);
 					}
@@ -7128,14 +7130,12 @@ void FSequencer::SynchronizeExternalSelectionWithSequencerSelection()
 				UActorComponent* ActorComponent = Cast<UActorComponent>(RuntimeObject.Get());
 				if ( ActorComponent != nullptr )
 				{
-					if (!FLevelUtils::IsLevelLocked(ActorComponent->GetOwner()->GetLevel()))
-					{	
+					AActor* ComponentOwner = ActorComponent->GetOwner();
+					ULevel* ComponentLevel = ComponentOwner ? ComponentOwner->GetLevel() : nullptr;
+					if (ComponentLevel != nullptr && !FLevelUtils::IsLevelLocked(ComponentLevel))
+					{
 						SelectedSequencerComponents.Add(ActorComponent);
-						Actor = ActorComponent->GetOwner();
-						if (Actor != nullptr)
-						{
-							SelectedSequencerActors.Add(Actor);
-						}	
+						SelectedSequencerActors.Add(ComponentOwner);
 					}
 				}
 			}

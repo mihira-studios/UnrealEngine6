@@ -42,15 +42,10 @@ public:
 
 	FValueCache( TSharedRef<FPropertyNode> InPropertyNode, UObject* InOwnerObject )
 		: PropertyNode( InPropertyNode )
+		, OwnerObject( InOwnerObject )
 	{
-		OwnerObject = InOwnerObject;
-
-		FProperty* Property = InPropertyNode->GetProperty();
-
-		check(Property);
-		check(OwnerObject);
-
-		FPropertyNode* ParentNode = InPropertyNode->GetParentNode();
+		check(InPropertyNode->GetProperty());
+		check(InOwnerObject);
 	}
 
 	/**
@@ -69,6 +64,11 @@ public:
 		if(FProperty* Property = PropertyNodePtr ? PropertyNodePtr->GetProperty() : nullptr)
 		{
 			FPropertyValueAddresses PropertyValueAddresses = GetPropertyValueAddresses();
+			if( PropertyValueAddresses.Address == nullptr )
+			{
+				// Leave the cache empty; ScanForChanges treats an empty cache as "nothing to compare against"
+				return;
+			}
 
 			// Not supported yet
 			check( !Property->IsA( FArrayProperty::StaticClass() ) );
@@ -149,7 +149,8 @@ public:
 
 			if (bPropertyValid)
 			{
-				bChanged = !Property->Identical(PropertyValueAddresses.Address, Data.GetData());
+				// Data is empty when the value could not be cached, in which case there is no previous value to compare against
+				bChanged = !Data.IsEmpty() && !Property->Identical(PropertyValueAddresses.Address, Data.GetData());
 				if (bRecacheNewValues)
 				{
 					CacheValue();
@@ -182,8 +183,11 @@ private:
 	 */
 	FPropertyValueAddresses GetPropertyValueAddresses()
 	{
+		// The owner is resolved through a weak pointer every time: it can be destroyed behind our back between scans,
+		// and the addresses below are computed straight off the owner's memory.
+		UObject* OwnerObjectPtr = OwnerObject.Get();
 		TSharedPtr<FPropertyNode> PropertyNodePtr = PropertyNode.Pin();
-		if (FProperty* Property = PropertyNodePtr ? PropertyNodePtr->GetProperty() : nullptr)
+		if (FProperty* Property = (OwnerObjectPtr && PropertyNodePtr) ? PropertyNodePtr->GetProperty() : nullptr)
 		{
 			FPropertyNode* ParentNode = PropertyNodePtr->GetParentNode();
 			FArrayProperty* OuterArrayProp = Property->GetOwner<FArrayProperty>();
@@ -192,11 +196,11 @@ private:
 
 			FPropertyValueAddresses ValueAddresses;
 
-			ValueAddresses.BaseAddress = (OuterArrayProp == NULL && OuterSetProp == NULL && OuterMapProp == NULL)
-				? PropertyNodePtr->GetValueBaseAddressFromObject(OwnerObject)
-				: (ParentNode ? ParentNode->GetValueBaseAddressFromObject(OwnerObject) : nullptr);
+			ValueAddresses.BaseAddress = (OuterArrayProp == nullptr && OuterSetProp == nullptr && OuterMapProp == nullptr)
+				? PropertyNodePtr->GetValueBaseAddressFromObject(OwnerObjectPtr)
+				: (ParentNode ? ParentNode->GetValueBaseAddressFromObject(OwnerObjectPtr) : nullptr);
 
-			ValueAddresses.Address = PropertyNodePtr->GetValueAddressFromObject(OwnerObject);
+			ValueAddresses.Address = PropertyNodePtr->GetValueAddressFromObject(OwnerObjectPtr);
 
 			return ValueAddresses;
 		}
@@ -211,11 +215,12 @@ private:
 	/** The property node we are inspecting */
 	TWeakPtr<FPropertyNode> PropertyNode;
 
-	/** The top level object owning the value (e.g if the value is from a property on a component, the top level object is most likely the actor owner of the component) */
-	TWeakObjectPtr<UObject> CachedTopLevelObject;
-
-	/** The address of the owning object */
-	UObject*	OwnerObject = nullptr;
+	/**
+	 * The object owning the value (e.g if the value is from a property on a component, this is the component).
+	 * Weak because the owner is frequently destroyed while this cache is still alive - a Blueprint recompile
+	 * reinstances the actors and components it generated, leaving every cache built from them pointing at dead objects.
+	 */
+	TWeakObjectPtr<UObject> OwnerObject;
 };
 
 
@@ -323,7 +328,8 @@ void FPropertyChangeListener::CreatePropertyCaches( TSharedRef<FPropertyNode>& P
 		// Only examine struct properties if they are built in (they are treated as whole units).  Otherwise just examine the children
 		bValidProperty &= ( bIsBuiltInStructProp || !Property->IsA( FStructProperty::StaticClass() ) );
 
-		if( bValidProperty )
+		// A null owner means the object property this node hangs off of does not point at anything, so there is no value to cache
+		if( bValidProperty && ParentObject )
 		{
 			TSharedPtr<FValueCache> ValueCache( new FValueCache( PropertyNode, ParentObject ) );
 			ValueCache->CacheValue();
@@ -335,7 +341,7 @@ void FPropertyChangeListener::CreatePropertyCaches( TSharedRef<FPropertyNode>& P
 	if( !bIsBuiltInStructProp )
 	{
 		// Only one object supported
-		UObject* NewParent = ObjectNode ? ObjectNode->GetUObject(0) : ParentObject;
+		UObject* NewParent = ObjectNode ? (ObjectNode->GetNumObjects() > 0 ? ObjectNode->GetUObject(0) : nullptr) : ParentObject;
 
 		// Cache each child value
 		for( int32 ChildIndex = 0; ChildIndex < PropertyNode->GetNumChildNodes(); ++ChildIndex )

@@ -12,6 +12,7 @@
 class FArrangedChildren;
 class FPaintArgs;
 class FSlateWindowElementList;
+class SBorder;
 class SComboButton;
 
 template <>
@@ -43,6 +44,7 @@ public:
 	/** SWidget interface */
 	virtual int32 OnPaint( const FPaintArgs& Args, const FGeometry& AllottedGeometry, const FSlateRect& MyCullingRect, FSlateWindowElementList& OutDrawElements, int32 LayerId, const FWidgetStyle& InWidgetStyle, bool bParentEnabled ) const override;
 	virtual FVector2D ComputeDesiredSize(float) const override;
+	virtual FChildren* GetAllChildren() override;
 
 	/** SPanel interface */
 	virtual void OnArrangeChildren( const FGeometry& AllottedGeometry, FArrangedChildren& ArrangedChildren ) const override;
@@ -62,20 +64,21 @@ private:
 	void OnWrapButtonOpenChanged(bool bIsOpen);
 	EActiveTimerReturnType UpdateWrapButtonStatus(double CurrentTime, float DeltaTime);
 
+	/** Initializes the wrap button that opens the overflow menu when the toolbar is clipped. */
+	void InitializeWrapButton();
+
 	/**
-	 * Initializes a wrap button that can handle clipped content
-	 * 
-	 * @param Button the SComboButton that will make up the clipped overflow button
-	 * @param bCreateSelectedAppearance if true, the button will have a "selected" appearance to denote that something within it is selected
+	 * Rebuilds the fast-path child view (returned by GetAllChildren) so it mirrors the post-clip kept set,
+	 * raising ChildOrder when that set changes.
 	 */
-	void InitializeWrapButton( TSharedPtr<SComboButton>& Button, bool bCreateSelectedAppearance );
-	
+	void RebuildFastPathChildren(const FArrangedChildren& ArrangedChildren) const;
+
 private:
-	/** The button that is displayed when a toolbar or menubar is clipped and something within it is not selected */
+	/** The button that is displayed when a toolbar or menubar is clipped, opening the overflow menu */
 	TSharedPtr<SComboButton> WrapButton;
 
-	/** The button that is displayed when a toolbar or menubar is clipped and something within the clipped content is selected */
-	TSharedPtr<SComboButton> SelectedWrapButton;
+	/** The border behind the wrap button content that draws the selected highlight. */
+	TSharedPtr<SBorder> WrapButtonBorder;
 
 	/** Callback for when the wrap button is clicked */
 	FOnGetContent OnWrapButtonClicked;
@@ -88,11 +91,11 @@ private:
 	/** The style to use */
 	const ISlateStyle* StyleSet = nullptr;
 
-	/** the button style for the clipped content button when nothing within the clipped content is selected */
+	/** the button style for the clipped content button */
 	FButtonStyle Style;
-	
-	/** the button style for the clipped content button when something within the clipped content is selected */
-	FButtonStyle SelectedStyle;
+
+	/** Highlight brush drawn behind the wrap button content while the selected toolbar item is clipped into the overflow menu. */
+	FSlateBrush SelectedBackgroundBrush;
 
 	/** the index in the toolbar that is currently selected */
 	TAttribute<int32> SelectedIndex = INDEX_NONE;
@@ -104,4 +107,10 @@ private:
 
 	mutable TArray<TWeakPtr<SWidget>> ClippedWidgets;
 	mutable TArray<int32> ClippedIndices;
+
+	/**
+	 * The subset of children exposed to the dynamic-invalidation fast path.
+	 * This is a non-owning view, so the real slots still own the widgets.
+	 */
+	mutable TSlotlessChildren<SWidget, false> FastPathChildren{ this };
 };

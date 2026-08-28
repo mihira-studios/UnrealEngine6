@@ -26,6 +26,25 @@
 
 #define LOCTEXT_NAMESPACE "MovieSceneAnimationMixerTrack"
 
+namespace
+{
+	// Hashes the track's eval-disabled (mute/deactivate) state - whole track plus
+	// each row. Playhead-independent, so it's stable across scrubbing.
+	uint32 ComputeEvalDisabledSig(const UMovieSceneTrack* Track)
+	{
+		uint32 Sig = Track->IsEvalDisabled(/*bInCheckLocal=*/true) ? 0xF00Du : 0u;
+		const int32 MaxRow = Track->GetMaxRowIndex();
+		for (int32 Row = 0; Row <= MaxRow; ++Row)
+		{
+			if (Track->IsRowEvalDisabled(Row, /*bInCheckLocal=*/true))
+			{
+				Sig = HashCombineFast(Sig, (uint32)(Row + 1));
+			}
+		}
+		return Sig;
+	}
+}
+
 bool FMovieSceneByteChannelDefaultOnly::SerializeFromMismatchedTag(const FPropertyTag& Tag, FStructuredArchive::FSlot Slot)
 {
 	static const FName MovieSceneByteChannel("MovieSceneByteChannel");
@@ -468,6 +487,23 @@ UMovieSceneAnimationMixerTrack::UMovieSceneAnimationMixerTrack(const FObjectInit
 #endif
 
 	MixedAnimationTarget = TInstancedStruct<FMovieSceneMixedAnimationTarget>::Make();
+
+	// Invalidate the accumulated-offset cache when the track's mute/enable state
+	// changes. Gated on the eval-disabled signature so unrelated edits (which also
+	// bump the track signature) and scrubbing don't trigger a rebuild.
+	OnSignatureChanged().AddWeakLambda(this, [this]()
+	{
+		if (UMovieSceneRootMotionTargetDecoration* Decoration = FindDecoration<UMovieSceneRootMotionTargetDecoration>())
+		{
+			if (UMovieSceneRootMotionSection* RootMotionSection = Decoration->GetRootMotionSection())
+			{
+				if (RootMotionSection->CacheBuiltEvalDisabledSig != ComputeEvalDisabledSig(this))
+				{
+					InvalidateAccumulatedOffsetCache();
+				}
+			}
+		}
+	});
 }
 
 
@@ -1780,6 +1816,9 @@ void UMovieSceneAnimationMixerTrack::RebuildDirtyAccumulatedOffsetCache(
 			}
 
 			RootMotionSection->RebuildAccumulatedOffsetCache(Linker, InstanceHandle, this);
+
+			// Remember the state this rebuild ran against, for the signature check.
+			RootMotionSection->CacheBuiltEvalDisabledSig = ComputeEvalDisabledSig(this);
 		}
 	}
 }

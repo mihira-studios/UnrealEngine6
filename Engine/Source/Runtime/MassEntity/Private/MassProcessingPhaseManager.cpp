@@ -215,7 +215,12 @@ void FMassPhaseProcessorConfigurationHelper::Configure(TArrayView<UMassProcessor
 	{
 		SCOPE_CYCLE_COUNTER(STAT_Mass_PhaseConfigurePipelineCreation);
 
+		// reusing the processor instances pruned during previous graph builds - keeping the instances alive
+		// lets their queries retain cached archetype data, so the queries only need to process archetypes
+		// added since the last time the given query updated. ResolveDependencies call below will repopulate
+		// InOutOptionalResult with this build's results, including the new pruned processors list.
 		TmpPipeline.AppendProcessors(InOutOptionalResult.PrunedProcessors);
+		InOutOptionalResult.Reset();
 
 		if (TmpPipeline.Num())
 		{
@@ -606,8 +611,6 @@ void FMassProcessingPhaseManager::OnPhaseStart(FMassProcessingPhase& Phase)
 		{
 			UMassCompositeProcessor* PhaseProcessor = ProcessingPhases[PhaseAsInt].PhaseProcessor;
 			check(PhaseProcessor);
-
-			GraphBuildState.LastResult.Reset();
 
 			FMassPhaseProcessorConfigurationHelper Configurator(*PhaseProcessor, ProcessingPhasesConfig[PhaseAsInt], *Owner.Get(), Phase.Phase);
 			Configurator.Configure(DynamicProcessors, RemovedDynamicProcessors, ProcessorExecutionFlags, EntityManager.ToSharedRef(), GraphBuildState.LastResult);

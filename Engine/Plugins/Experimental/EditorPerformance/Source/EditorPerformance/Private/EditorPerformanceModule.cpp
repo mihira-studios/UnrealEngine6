@@ -153,6 +153,8 @@ void FEditorPerformanceModule::InitializeEditor()
 {
 	UEditorPerformanceSettings* EditorPerformanceSettings = GetMutableDefault<UEditorPerformanceSettings>();
 
+	FEditorDiagnosticsCommands::Register();
+
 	constexpr bool bLoop = true;
 
 	FTimerDelegate HighFrequencyUpdateDelegate;
@@ -182,8 +184,6 @@ void FEditorPerformanceModule::InitializeEditor()
 		ShowPerformanceReportTab();
 	}
 #endif // WITH_RELOAD
-
-	FEditorDiagnosticsCommands::Register();
 
 	UToolMenu* Menu = UToolMenus::Get()->ExtendMenu("LevelEditor.StatusBar.ToolBar");
 

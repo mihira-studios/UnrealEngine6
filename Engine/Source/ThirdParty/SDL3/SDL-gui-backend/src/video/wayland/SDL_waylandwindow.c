@@ -2102,10 +2102,18 @@ void Wayland_ShowWindow(SDL_VideoDevice *_this, SDL_Window *window)
             }
             /* EG END */
 
-            if (window->flags & SDL_WINDOW_TOOLTIP) {
+            /* EG BEGIN */
+            // Epic Games: gate the click-through region on NOT_FOCUSABLE. A passive tooltip stays
+            // decoration, but an interactive tooltip (UE clears NOT_FOCUSABLE via SDL_SetWindowFocusable
+            // to expand a rich/documentation tooltip) must keep its restored full input region across a
+            // show, the same way the popup-menu branch below honors the focusable flag. Without the gate
+            // a hide/show cycle would silently revert an interactive tooltip back to click-through.
+            if ((window->flags & SDL_WINDOW_TOOLTIP) && (window->flags & SDL_WINDOW_NOT_FOCUSABLE)) {
                 struct wl_region *region;
 
-                // Tooltips can't be interacted with, so turn off the input region to avoid blocking anything behind them
+                // A passive tooltip is decoration: turn off the input region so it doesn't block
+                // anything behind it.
+            /* EG END */
                 region = wl_compositor_create_region(c->compositor);
                 wl_region_add(region, 0, 0, 0, 0);
                 wl_surface_set_input_region(data->surface, region);
@@ -3359,6 +3367,30 @@ bool Wayland_SetWindowFocusable(SDL_VideoDevice *_this, SDL_Window *window, bool
 
         return true;
     }
+/* EG BEGIN */
+    // Epic Games: tooltip popups are created input-transparent (empty wl_surface input region) so
+    // the cursor falls through to whatever is behind them. When UE expands a tooltip into an
+    // interactive (Ctrl+Alt) documentation tooltip it toggles focusability; clear the input region
+    // (NULL = whole surface) so the tooltip can receive pointer input, and restore the empty region
+    // when it returns to a passive tooltip. Keyboard focus is deliberately left untouched.
+    else if (window->flags & SDL_WINDOW_TOOLTIP) {
+        SDL_WindowData *wind = window->internal;
+
+        if (wind && wind->surface) {
+            if (focusable) {
+                wl_surface_set_input_region(wind->surface, NULL);
+            } else {
+                struct wl_region *region = wl_compositor_create_region(wind->waylandData->compositor);
+                wl_region_add(region, 0, 0, 0, 0);
+                wl_surface_set_input_region(wind->surface, region);
+                wl_region_destroy(region);
+            }
+            wl_surface_commit(wind->surface);
+        }
+
+        return true;
+    }
+/* EG END */
 
     return SDL_SetError("wayland: focus can only be toggled on popup menu windows");
 }

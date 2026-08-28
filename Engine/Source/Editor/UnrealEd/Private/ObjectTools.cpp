@@ -121,6 +121,8 @@
 #include "Engine/DataTable.h"
 #include "RHIGPUReadback.h"
 
+#include <atomic>
+
 DEFINE_LOG_CATEGORY_STATIC(LogObjectTools, Log, All);
 
 #define LOCTEXT_NAMESPACE "ObjectTools"
@@ -4351,6 +4353,8 @@ namespace ObjectTools
 			}
 		}
 
+		TArray<UObjectRedirector*, TInlineAllocator<8>> CompatibleRedirectors;
+
 		if ( !bMoveFailed )
 		{
 			// Make sure that a target package exists.
@@ -4420,8 +4424,33 @@ namespace ObjectTools
 					// We can rename on top of an object redirection (basically destroy the redirection and put us in its place).
 					UPackage* NewPackage = CreatePackage( *FullPackageName );
 
-					bool bFoundCompatibleRedirector = false;
-					UObjectRedirector* Redirector = nullptr;
+					const auto TryMoveRedirector = [&CompatibleRedirectors, NewPackage](FStringView ObjectName, UObject *DstObject) -> bool {
+						// If we found a redirector, check that the object it points to is of the same class.
+						UObjectRedirector *Redirector = 
+							Cast<UObjectRedirector>(StaticFindObject(UObjectRedirector::StaticClass(), NewPackage, ObjectName));
+
+						if (Redirector
+							&& Redirector->DestinationObject
+							&& Redirector->DestinationObject->GetClass() == DstObject->GetClass())
+						{
+							// Test renaming the redirector into a dummy package.
+							if (Redirector->Rename(*Redirector->GetName(), CreatePackage(TEXT("/Temp/TempRedirectors")), 
+									REN_Test))
+							{
+								// Actually rename the redirector here so it doesn't get in the way of the rename below.
+								Redirector->Rename(*Redirector->GetName(), CreatePackage(TEXT("/Temp/TempRedirectors")),
+									REN_DontCreateRedirectors | REN_DoNotDirty);
+
+								CompatibleRedirectors.Add(Redirector);
+								return false;
+							} 
+							else
+							{
+								return true;
+							}
+						}
+						return false;
+					};
 
 					UPackage* OldPackage = Object->GetPackage();
 					if (NewPackage != OldPackage)
@@ -4454,26 +4483,42 @@ namespace ObjectTools
 							NewPackage->SetWorldTileInfo(MakeUnique<FWorldTileInfo>(*OldPackage->GetWorldTileInfo()));
 						}
 
-						Redirector = Cast<UObjectRedirector>(StaticFindObject(UObjectRedirector::StaticClass(), NewPackage, *NewObjectName));
-						// If we found a redirector, check that the object it points to is of the same class.
-						if (Redirector
-							&& Redirector->DestinationObject
-							&& Redirector->DestinationObject->GetClass() == Object->GetClass())
-						{
-							// Test renaming the redirector into a dummy package.
-							if (Redirector->Rename(*Redirector->GetName(), CreatePackage(TEXT("/Temp/TempRedirectors")), REN_Test))
-							{
-								// Actually rename the redirector here so it doesn't get in the way of the rename below.
-								Redirector->Rename(*Redirector->GetName(), CreatePackage(TEXT("/Temp/TempRedirectors")), REN_DontCreateRedirectors);
+						bMoveRedirectorFailed |= TryMoveRedirector(NewObjectName, Object);
 
-								bFoundCompatibleRedirector = true;
-							}
-							else
+						if (UBlueprint *Blueprint = Cast<UBlueprint>(Object))
+						{
+							FName NewSkelClassName;
+							FName NewGenClassName;
+							Blueprint->GetBlueprintClassNames(NewGenClassName, NewSkelClassName, FName(NewObjectName));
+
+							if (Blueprint->GeneratedClass)
 							{
-								bMoveFailed = true;
-								bMoveRedirectorFailed = true;
+								bMoveRedirectorFailed |= TryMoveRedirector(
+									NewGenClassName.ToString(), 
+									Blueprint->GeneratedClass
+								);
+								bMoveRedirectorFailed |= TryMoveRedirector(
+									FString::Printf(TEXT("%s%s"), DEFAULT_OBJECT_PREFIX, *NewGenClassName.ToString()),
+									Blueprint->GeneratedClass->GetDefaultObject()
+								);
+								
+							}
+
+							if (Blueprint->SkeletonGeneratedClass && 
+								Blueprint->SkeletonGeneratedClass != Blueprint->GeneratedClass) 
+							{
+								bMoveRedirectorFailed |= TryMoveRedirector(
+									NewSkelClassName.ToString(), 
+									Blueprint->SkeletonGeneratedClass
+								);
+								bMoveRedirectorFailed |= TryMoveRedirector(
+									FString::Printf(TEXT("%s%s"), DEFAULT_OBJECT_PREFIX, *NewSkelClassName.ToString()),
+									Blueprint->SkeletonGeneratedClass->GetDefaultObject()
+								);
 							}
 						}
+
+						bMoveFailed = bMoveRedirectorFailed;
 					}
 					else
 					{
@@ -4501,7 +4546,7 @@ namespace ObjectTools
 								Path = FPaths::Combine(*FPaths::ProjectDir(), TEXT("Content"), TEXT("Sounds"), *LanguageExt, *(FPackageName::GetLongPackageAssetName(NewPackageName) + FPackageName::GetAssetPackageExtension()));
 
 								// Move the package into the correct file location by saving it
-								GEditor->Exec( NULL, *FString::Printf(TEXT("OBJ SAVEPACKAGE PACKAGE=\"%s\" FILE=\"%s\""), *NewPackageName, *Path) );
+								GEditor->Exec(nullptr, *FString::Printf(TEXT("OBJ SAVEPACKAGE PACKAGE=\"%s\" FILE=\"%s\""), *NewPackageName, *Path) );
 							}
 						}
 						else
@@ -4512,22 +4557,33 @@ namespace ObjectTools
 						}
 					}
 
-					if (bFoundCompatibleRedirector)
+					if (!CompatibleRedirectors.IsEmpty())
 					{
 						// Rename the redirector back since we are just testing
 						UPackage* DestinationPackage = FindPackage(NULL, *FullPackageName);
 
 						if ( ensure(DestinationPackage) )
 						{
-							if ( Redirector->Rename(*Redirector->GetName(), DestinationPackage, REN_Test) )
+							for (int32 i = 0; i < CompatibleRedirectors.Num(); ++i)
 							{
-								Redirector->Rename(*Redirector->GetName(), DestinationPackage, REN_DontCreateRedirectors);
-							}
-							else
-							{
-								UE_LOGF(LogObjectTools, Warning, "RenameObjectsInternal failed to return a redirector '%ls' to its original location. This was because there was already an asset in the way. Deleting redirector.", *Redirector->GetName());
-								DeleteRedirector(Redirector);
-								Redirector = NULL;
+								UObjectRedirector *Redirector = CompatibleRedirectors[i];
+								if (Redirector->Rename(*Redirector->GetName(), DestinationPackage, REN_Test))
+								{
+									Redirector->Rename(*Redirector->GetName(), DestinationPackage, 
+										REN_DontCreateRedirectors | REN_DoNotDirty);
+								}
+								else
+								{
+									DeleteRedirector(Redirector);
+									CompatibleRedirectors[i] = nullptr;
+
+									// If the above rename failed, then something is now occupying a spot
+									// required by the object
+									bMoveFailed = true;
+									ErrorMessage += FText::Format( NSLOCTEXT("UnrealEd", "Error_CouldntRestoreRedirector", 
+										"Failed to return redirector '{0}' to its original location, deleting.\n"), 
+										FText::FromString(Redirector->GetName())).ToString();
+								}
 							}
 						}
 					}
@@ -4544,15 +4600,14 @@ namespace ObjectTools
 			const FString& ObjName = MoveInfo.NewObjName;
 			const FString FullObjectPath = FString::Printf(TEXT("%s.%s"), *PkgName, *ObjName);
 
-			// We can rename on top of an object redirection (basically destroy the redirection and put us in its place).
-			UObjectRedirector* Redirector = Cast<UObjectRedirector>( StaticFindObject(UObjectRedirector::StaticClass(), NULL, *FullObjectPath) );
-			// If we found a redirector, check that the object it points to is of the same class.
-			if ( Redirector
-				&& Redirector->DestinationObject
-				&& Redirector->DestinationObject->GetClass() == Object->GetClass() )
+			// Delete any redirectors for this object. By this point, they will have been moved back to their 
+			// original locations. For non UBlueprints, this should only be a single redirector if it exists.
+			for (UObjectRedirector *Redirector : CompatibleRedirectors)
 			{
-				DeleteRedirector(Redirector);
-				Redirector = NULL;
+				if (Redirector) 
+				{
+					DeleteRedirector(Redirector);
+				}
 			}
 
 			UPackage* OldPackage = Object->GetOutermost();
@@ -5574,65 +5629,122 @@ UE_TRACE_EVENT_END()
 
 namespace ThumbnailTools
 {
+	// Holds the poll guard beside the promise, off FAsyncObjectThumbnail, so that struct's layout - and its
+	// ABI - is unchanged. (FRHIGPUTextureReadback/TPromise/TFuture are all 'final', so we can't subclass any
+	// of the struct's members to carry it.) ObjectThumbnailPromise aliases &Promise (the first member), so
+	// the state is recoverable from that shared pointer via GetReadbackState().
+	struct FThumbnailReadbackState
+	{
+		TPromise<FObjectThumbnail> Promise;   // must stay first: the aliased pointer targets it
+		std::atomic<bool> bPollInFlight{ false };
+		std::atomic<bool> bValueSet{ false };
+
+		~FThumbnailReadbackState()
+		{
+			// A TPromise must be fulfilled before it's destroyed. If the owning thumbnail was destroyed
+			// before the readback finished, no poll ever set the value; complete it empty so ~TPromise()
+			// doesn't assert on a broken promise.
+			if (!bValueSet.load())
+			{
+				Promise.SetValue(FObjectThumbnail());
+			}
+		}
+	};
+
+	static FThumbnailReadbackState& GetReadbackState(const TSharedPtr<TPromise<FObjectThumbnail>>& AliasedPromise)
+	{
+		return *reinterpret_cast<FThumbnailReadbackState*>(AliasedPromise.Get());
+	}
+
 	FAsyncObjectThumbnail::FAsyncObjectThumbnail(int32 InWidth, int32 InHeight, TSharedRef<FRHIGPUTextureReadback> InTextureReadback)
 	: ImageWidth(InWidth)
 	, ImageHeight(InHeight)
 	, TextureReadback(InTextureReadback)
 	{}
 
-	bool FAsyncObjectThumbnail::IsTextureReadbackReady() const { return TextureReadback->IsReady() && !ObjectThumbnailFuture.IsSet(); }
 	bool FAsyncObjectThumbnail::IsObjectThumbnailReady() const { return ObjectThumbnailFuture.IsSet() && ObjectThumbnailFuture->IsReady(); }
 
+	// Unused; kept because the shipped header declares it. Readback is now polled on the render thread.
+	bool FAsyncObjectThumbnail::IsTextureReadbackReady() const { return true; }
+
+	// Name kept for the shipped header's ABI. Called each tick; enqueues a render-thread command that polls
+	// the fence and, once ready, copies the data and fulfills the future (read via IsObjectThumbnailReady()).
+	// The game thread never touches the readback, so it can't race EnqueueCopy()/Clear().
 	void FAsyncObjectThumbnail::EnqueueReadbackDataCopy()
 	{
-		check(TextureReadback->IsReady());
+		if (IsObjectThumbnailReady())
 		{
-			ObjectThumbnailPromise = MakeShared<TPromise<FObjectThumbnail>>();
-			ObjectThumbnailFuture = ObjectThumbnailPromise->GetFuture();
+			return;
+		}
 
-			ENQUEUE_RENDER_COMMAND(CopyReadbackDataToThumbnailRTCommand)(
-			[ObjectThumbnailPromise = this->ObjectThumbnailPromise, ImageWidth = this->ImageWidth, ImageHeight = this->ImageHeight, TextureReadback = this->TextureReadback]
-			(FRHICommandListImmediate& RHICmdList)
+		// Created on the first poll; ObjectThumbnailPromise aliases the promise inside the state so the
+		// in-flight guard travels with it without enlarging FAsyncObjectThumbnail. Reused by later polls.
+		if (!ObjectThumbnailFuture.IsSet())
+		{
+			TSharedRef<FThumbnailReadbackState> State = MakeShared<FThumbnailReadbackState>();
+			ObjectThumbnailPromise = TSharedPtr<TPromise<FObjectThumbnail>>(State, &State->Promise);
+			ObjectThumbnailFuture = State->Promise.GetFuture();
+		}
+
+		// Keep at most one poll command in flight.
+		bool bExpected = false;
+		if (!GetReadbackState(ObjectThumbnailPromise).bPollInFlight.compare_exchange_strong(bExpected, true))
+		{
+			return;
+		}
+
+		ENQUEUE_RENDER_COMMAND(PollThumbnailReadbackRTCommand)(
+		[ObjectThumbnailPromise = this->ObjectThumbnailPromise, ImageWidth = this->ImageWidth, ImageHeight = this->ImageHeight, TextureReadback = this->TextureReadback]
+		(FRHICommandListImmediate& RHICmdList)
+		{
+			// GPU copy may not be done yet; retry on a later tick.
+			if (!TextureReadback->IsReady())
 			{
-				FObjectThumbnail ObjectThumbnail;
-				ObjectThumbnail.SetImageSize(ImageWidth, ImageHeight);
+				GetReadbackState(ObjectThumbnailPromise).bPollInFlight.store(false);
+				return;
+			}
 
-				int32 ReadbackWidth = 0, ReadbackHeight = 0;
-				void* ReadbackBuffer = TextureReadback->Lock(ReadbackWidth, &ReadbackHeight);
+			FObjectThumbnail ObjectThumbnail;
+			ObjectThumbnail.SetImageSize(ImageWidth, ImageHeight);
 
-				if (ReadbackBuffer)
+			int32 ReadbackWidth = 0, ReadbackHeight = 0;
+			void* ReadbackBuffer = TextureReadback->Lock(ReadbackWidth, &ReadbackHeight);
+
+			if (ReadbackBuffer)
+			{
+				TArray<uint8>& ImageData = ObjectThumbnail.AccessImageData();
+				ImageData.Empty();
+				ImageData.AddUninitialized(ObjectThumbnail.GetImageWidth() * ObjectThumbnail.GetImageHeight() * sizeof(FColor));
+
+				check(ReadbackBuffer && ObjectThumbnail.GetImageWidth() <= ReadbackWidth && ObjectThumbnail.GetImageHeight() <= ReadbackHeight);
+
+				if (ObjectThumbnail.GetImageWidth() == ReadbackWidth && ObjectThumbnail.GetImageHeight() == ReadbackHeight)
 				{
-					TArray<uint8>& ImageData = ObjectThumbnail.AccessImageData();
-					ImageData.Empty();
-					ImageData.AddUninitialized(ObjectThumbnail.GetImageWidth() * ObjectThumbnail.GetImageHeight() * sizeof(FColor));
+					FMemory::Memcpy( (void*)ImageData.GetData(), ReadbackBuffer, ObjectThumbnail.GetImageWidth() * ObjectThumbnail.GetImageHeight() * sizeof(FColor) );
+				}
+				else // Copy one line at a time
+				{
+					int32 SrcPitchElem = ReadbackWidth;
+					int32 DstPitchElem = ObjectThumbnail.GetImageWidth();
 
-					check(ReadbackBuffer && ObjectThumbnail.GetImageWidth() <= ReadbackWidth && ObjectThumbnail.GetImageHeight() <= ReadbackHeight);
+					const uint8* SrcColorData = reinterpret_cast<const uint8*>(ReadbackBuffer);
 
-					if (ObjectThumbnail.GetImageWidth() == ReadbackWidth && ObjectThumbnail.GetImageHeight() == ReadbackHeight)
+					for (int32 RowIndex = 0; RowIndex < ObjectThumbnail.GetImageHeight(); RowIndex++)
 					{
-						FMemory::Memcpy( (void*)ImageData.GetData(), ReadbackBuffer, ObjectThumbnail.GetImageWidth() * ObjectThumbnail.GetImageHeight() * sizeof(FColor) );
-					}
-					else // Copy one line at a time
-					{
-						int32 SrcPitchElem = ReadbackWidth;
-						int32 DstPitchElem = ObjectThumbnail.GetImageWidth();
-
-						const uint8* SrcColorData = reinterpret_cast<const uint8*>(ReadbackBuffer);
-
-						for (int32 RowIndex = 0; RowIndex < ObjectThumbnail.GetImageHeight(); RowIndex++)
-						{
-							const void* SrcPtr = SrcColorData + RowIndex * SrcPitchElem * sizeof(FColor);
-							void* DstPtr = ImageData.GetData() + RowIndex * DstPitchElem * sizeof(FColor);
-							FMemory::Memcpy(DstPtr, SrcPtr, DstPitchElem * sizeof(FColor));
-						}
+						const void* SrcPtr = SrcColorData + RowIndex * SrcPitchElem * sizeof(FColor);
+						void* DstPtr = ImageData.GetData() + RowIndex * DstPitchElem * sizeof(FColor);
+						FMemory::Memcpy(DstPtr, SrcPtr, DstPitchElem * sizeof(FColor));
 					}
 				}
+			}
 
-				TextureReadback->Unlock();
+			TextureReadback->Unlock();
 
-				ObjectThumbnailPromise->SetValue(MoveTemp(ObjectThumbnail));
-			});
-		}
+			// Leave bPollInFlight set: the promise is now fulfilled, so no further poll commands run.
+			// Mark set first so the state's destructor won't re-fulfill it.
+			GetReadbackState(ObjectThumbnailPromise).bValueSet.store(true);
+			ObjectThumbnailPromise->SetValue(MoveTemp(ObjectThumbnail));
+		});
 	}
 
 	void ReadbackThumbnail(FTextureRenderTargetResource* RenderTargetResource, FObjectThumbnail& OutThumbnail)

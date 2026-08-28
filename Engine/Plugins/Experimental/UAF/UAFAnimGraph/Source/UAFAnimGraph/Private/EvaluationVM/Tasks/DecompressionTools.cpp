@@ -566,6 +566,17 @@ namespace Private
 
 void FDecompressionTools::GetAnimationPose(const UAnimSequence* AnimSequence, const FAnimExtractContext& ExtractionContext, FLODPose& OutAnimationPoseData, bool bForceUseRawData)
 {
+	constexpr bool bSuppressForceRootLock = false;
+	GetAnimationPose(AnimSequence, ExtractionContext, OutAnimationPoseData, bForceUseRawData, bSuppressForceRootLock);
+}
+
+void FDecompressionTools::GetAnimationPose(
+	const UAnimSequence* AnimSequence,
+	const FAnimExtractContext& ExtractionContext,
+	FLODPose& OutAnimationPoseData,
+	bool bForceUseRawData,
+	bool bSuppressForceRootLock)
+{
 	if (OutAnimationPoseData.GetRefPose().IsValid() == false)
 	{
 		return;
@@ -594,7 +605,7 @@ void FDecompressionTools::GetAnimationPose(const UAnimSequence* AnimSequence, co
 	}
 	else
 	{
-		GetBonePose(AnimSequence, ExtractionContext, OutAnimationPoseData, bForceUseRawData);
+		GetBonePose(AnimSequence, ExtractionContext, OutAnimationPoseData, bForceUseRawData, bSuppressForceRootLock);
 	}
 
 	// Check that all bone atoms coming from animation are normalized
@@ -651,6 +662,17 @@ void FDecompressionTools::GetAnimationPose(const UAnimSequence* AnimSequence, co
 }
 
 void FDecompressionTools::GetBonePose(const UAnimSequence* AnimSequence, const FAnimExtractContext& ExtractionContext, FLODPose& OutAnimationPoseData, bool bForceUseRawData /*= false*/)
+{
+	constexpr bool bSuppressForceRootLock = false;
+	GetBonePose(AnimSequence, ExtractionContext, OutAnimationPoseData, bForceUseRawData, bSuppressForceRootLock);
+}
+
+void FDecompressionTools::GetBonePose(
+	const UAnimSequence* AnimSequence,
+	const FAnimExtractContext& ExtractionContext,
+	FLODPose& OutAnimationPoseData,
+	bool bForceUseRawData,
+	bool bSuppressForceRootLock)
 {
 	SCOPE_CYCLE_COUNTER(STAT_AnimSeq_GetBonePose);
 	CSV_SCOPED_TIMING_STAT(Animation, AnimSeq_GetBonePose);
@@ -714,6 +736,7 @@ void FDecompressionTools::GetBonePose(const UAnimSequence* AnimSequence, const F
 	}
 	const bool bTreatAnimAsAdditive = (AnimSequence->IsValidAdditive() && !bForceUseRawData); // Raw data is never additive
 	const bool bApplyForceRootLock =
+		!bSuppressForceRootLock &&
 #if WITH_EDITOR
 		!ExtractionContext.bIgnoreRootLock &&
 #endif

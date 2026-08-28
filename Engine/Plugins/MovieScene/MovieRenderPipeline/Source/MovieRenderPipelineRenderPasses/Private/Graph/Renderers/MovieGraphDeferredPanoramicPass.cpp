@@ -553,7 +553,7 @@ void FMovieGraphDeferredPanoramicPass::Render(const FMovieGraphTraversalContext&
 				// the view doesn't update histories until the end, allowing us to render the same
 				// scene multiple times.
 				const bool bWorldIsPaused = !(SpatialIndex == (NumSpatialSamples - 1));
-				const int32 FrameIndex = InTimeData.RenderedFrameNumber * ((InTimeData.TemporalSampleCount * NumSpatialSamples) + (InTimeData.TemporalSampleIndex * NumSpatialSamples)) + SpatialIndex;
+				const int32 FrameIndex = (InTimeData.RenderedFrameNumber * InTimeData.TemporalSampleCount * NumSpatialSamples) + (InTimeData.TemporalSampleIndex * NumSpatialSamples) + SpatialIndex;
 
 				// We need to do this check before we start seeing if we need anti-aliasing samples so that when it falls back
 				// to no AA, it still does the right thing and produces AA if they have spatial/temporal samples.

@@ -228,7 +228,7 @@ protected:
 	UPROPERTY()
 	int32 ChannelIndex = INDEX_NONE;
 	
-	UPROPERTY()
+	UPROPERTY(Instanced)
 	TArray<TObjectPtr<UMediaOutput>> MediaOutputs;
 
 	UPROPERTY()

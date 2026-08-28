@@ -216,6 +216,9 @@ private:
 
 	TOptional<int32> PreviousLayoutNumSections = TOptional<int32>();
 
+	/** Populated row count from the previous child-track layout; a change forces a relayout. */
+	TOptional<int32> PreviousLayoutNumRows = TOptional<int32>();
+
 	/** Handles lightweight decoration sync when child track changes */
 	void OnChildTrackChanged();
 	FDelegateHandle ChildTrackChangedHandle;

@@ -43,7 +43,7 @@ struct FIKRigStructToView
 		}
 		
 		uint8* Memory = MemoryProvider();
-		if (!ensure(Memory != nullptr))
+		if (!ensureMsgf(Memory != nullptr, TEXT("Struct memory is no longer available for '%s'."), *UniqueName.ToString()))
 		{
 			return false;
 		}
@@ -83,7 +83,19 @@ public:
 
 	TSharedPtr<FStructOnScope>& GetStructOnScope()
 	{
+		if (!StructToView.Type || !StructToView.MemoryProvider.IsSet())
+		{
+			StructOnScope.Reset();
+			return StructOnScope;
+		}
+
 		uint8* Memory = StructToView.MemoryProvider();
+		if (Memory == nullptr)
+		{
+			StructOnScope.Reset();
+			return StructOnScope;
+		}
+
 		StructOnScope = MakeShared<FStructOnScope>(StructToView.Type, Memory);
 		return StructOnScope;
 	}

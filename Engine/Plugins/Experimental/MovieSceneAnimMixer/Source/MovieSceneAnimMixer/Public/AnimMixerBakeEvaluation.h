@@ -41,6 +41,10 @@ struct FBakeFilter
 	// When set, the conversion task writes the pre-conversion animation-space
 	// root here. Populated automatically by FBakeEvaluationScope.
 	TSharedPtr<FTransform> CaptureAnimSpaceRoot;
+
+	// When set, the conversion task writes the accumulated/initial-root transform the
+	// offset is applied relative to here. Populated automatically by FBakeEvaluationScope.
+	TSharedPtr<FTransform> CaptureAnimSpaceAccumulated;
 };
 
 struct FBakeResult
@@ -48,6 +52,7 @@ struct FBakeResult
 	FFrameTime Time;
 	FTransform RootMotionTransform = FTransform::Identity;
 	FTransform AnimationSpaceRootMotion = FTransform::Identity;
+	FTransform AnimSpaceAccumulatedTransform = FTransform::Identity;
 	UE::UAF::FLODPoseHeap Pose;
 	FBlendedHeapCurve Curves;
 	UE::Anim::FHeapAttributeContainer Attributes;

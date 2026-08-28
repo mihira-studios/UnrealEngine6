@@ -111,6 +111,8 @@ namespace UnrealConversionUtils
 			const void* InMutableData,
 			const uint32 MutableDataSize)
 		{
+			MUTABLE_CPUPROFILER_SCOPE(InitSkinWeightVertexBuffer);
+
 			OutVertexWeightBuffer.SetNeedsCPUAccess(bNeedCPUAccess);
 
 			FSkinWeightDataVertexBuffer* VertexBuffer = OutVertexWeightBuffer.GetDataVertexBuffer();
@@ -122,62 +124,97 @@ namespace UnrealConversionUtils
 			}
 
 			int32 MaxBoneInfluences = VertexBuffer->GetMaxBoneInfluences();
-			if (MaxBoneInfluences == NumBoneInfluences)
-			{
-				VertexBuffer->Init(NumBones, NumVertices);
-				uint32 OutVertexWeightBufferSize = VertexBuffer->GetVertexDataSize();
-				ensure(MutableDataSize == OutVertexWeightBufferSize);
-				void* Data = VertexBuffer->GetWeightData();
-				FMemory::Memcpy(Data, InMutableData, OutVertexWeightBufferSize);
-			}
-			else if (NumBones>0)
-			{
-				// We need to expand it with blank data interleaved
-				uint32 MutableVertexDataSize = MutableDataSize / NumVertices;
-				uint32 FinalVertexDataSize = ( MutableDataSize / NumBones) * MaxBoneInfluences;
-				VertexBuffer->Init(NumVertices*MaxBoneInfluences, NumVertices);
-				uint32 OutVertexWeightBufferSize = VertexBuffer->GetVertexDataSize();
-				ensure(FinalVertexDataSize*NumVertices == OutVertexWeightBufferSize);
-
-				int32 BoneIndexSize = OutVertexWeightBuffer.GetBoneIndexByteSize();
-				int32 WeightSize = OutVertexWeightBuffer.GetBoneWeightByteSize();
-
-				const uint8* MutableData = reinterpret_cast<const uint8*>(InMutableData);
-				uint8* Data = VertexBuffer->GetWeightData();
-				FMemory::Memzero(Data, OutVertexWeightBufferSize);
-				for (int32 V=0; V<NumVertices; ++V)
-				{
-					// Bone indices
-					FMemory::Memcpy(Data, MutableData, NumBoneInfluences*BoneIndexSize);
-					MutableData += NumBoneInfluences * BoneIndexSize;
-					Data += MaxBoneInfluences * BoneIndexSize;
-
-					// Weights
-					FMemory::Memcpy(Data, MutableData, NumBoneInfluences * WeightSize);
-					MutableData += NumBoneInfluences * WeightSize;
-					Data += MaxBoneInfluences * WeightSize;
-				}
-			}
 
 			bool bIsVariableBonesPerVertex = VertexBuffer->GetVariableBonesPerVertex();
-			check(!FGPUBaseSkinVertexFactory::UseUnlimitedBoneInfluences(NumBoneInfluences) || bIsVariableBonesPerVertex);
-			if (bIsVariableBonesPerVertex)
+
+			if (!bIsVariableBonesPerVertex)
 			{
-				OutVertexWeightBuffer.RebuildLookupVertexBuffer();
-
+				if (MaxBoneInfluences == NumBoneInfluences)
 				{
-					MUTABLE_CPUPROFILER_SCOPE(OptimizeVertexAndLookupBuffers);
+					VertexBuffer->Init(NumBones, NumVertices);
+					uint32 OutVertexWeightBufferSize = VertexBuffer->GetVertexDataSize();
+					ensure(MutableDataSize == OutVertexWeightBufferSize);
+					void* Data = VertexBuffer->GetWeightData();
+					FMemory::Memcpy(Data, InMutableData, OutVertexWeightBufferSize);
+				}
+				else if (NumBones > 0)
+				{
+					// We need to expand it with blank data interleaved
+					uint32 MutableVertexDataSize = MutableDataSize / NumVertices;
+					uint32 FinalVertexDataSize = (MutableDataSize / NumBones) * MaxBoneInfluences;
+					VertexBuffer->Init(NumVertices * MaxBoneInfluences, NumVertices);
+					uint32 OutVertexWeightBufferSize = VertexBuffer->GetVertexDataSize();
+					ensure(FinalVertexDataSize * NumVertices == OutVertexWeightBufferSize);
 
-					// Everything in this scope is optional and makes extra copies, but will optimize the variable bone
-					// influences buffers. Without it, the vertices are assumed to have a constant NumBoneInfluences per vertex.
-					TArray<FSkinWeightInfo> TempVertices;
-					OutVertexWeightBuffer.GetSkinWeights(TempVertices);
+					int32 BoneIndexSize = OutVertexWeightBuffer.GetBoneIndexByteSize();
+					int32 WeightSize = OutVertexWeightBuffer.GetBoneWeightByteSize();
 
-					// The assignment operator actually optimizes the DataVertexBuffer
-					OutVertexWeightBuffer = TempVertices;
+					const uint8* MutableData = reinterpret_cast<const uint8*>(InMutableData);
+					uint8* Data = VertexBuffer->GetWeightData();
+					FMemory::Memzero(Data, OutVertexWeightBufferSize);
+					for (int32 V = 0; V < NumVertices; ++V)
+					{
+						// Bone indices
+						FMemory::Memcpy(Data, MutableData, NumBoneInfluences * BoneIndexSize);
+						MutableData += NumBoneInfluences * BoneIndexSize;
+						Data += MaxBoneInfluences * BoneIndexSize;
+
+						// Weights
+						FMemory::Memcpy(Data, MutableData, NumBoneInfluences * WeightSize);
+						MutableData += NumBoneInfluences * WeightSize;
+						Data += MaxBoneInfluences * WeightSize;
+					}
 				}
 			}
-	
+			else // TODO: Add engine API to optimize initialization when using UnlimitedBoneInfluences.
+			{
+				const int32 BoneIndexSize = OutVertexWeightBuffer.GetBoneIndexByteSize();
+				const int32 WeightSize = OutVertexWeightBuffer.GetBoneWeightByteSize();
+
+				TArray<FSkinWeightInfo> TempVertices;
+				TempVertices.SetNumZeroed(NumVertices);
+
+				const uint8* MutableData = reinterpret_cast<const uint8*>(InMutableData);
+
+				for (int32 VertexIndex = 0; VertexIndex < NumVertices; ++VertexIndex)
+				{
+					FSkinWeightInfo& SkinWeightInfo = TempVertices[VertexIndex];
+
+					// Bone indices
+					if (BoneIndexSize == sizeof(FBoneIndexType))
+					{
+						FMemory::Memcpy(&SkinWeightInfo.InfluenceBones[0], MutableData, NumBoneInfluences * BoneIndexSize);
+						MutableData += NumBoneInfluences * BoneIndexSize;
+					}
+					else
+					{
+						for (int32 InfluenceIndex = 0; InfluenceIndex < NumBoneInfluences; ++InfluenceIndex)
+						{
+							SkinWeightInfo.InfluenceBones[InfluenceIndex] = static_cast<FBoneIndexType>(*MutableData);
+							MutableData += BoneIndexSize;
+						}
+					}
+
+					// Weights
+					if (WeightSize == sizeof(uint16))
+					{
+						FMemory::Memcpy(&SkinWeightInfo.InfluenceWeights[0], MutableData, NumBoneInfluences * WeightSize);
+						MutableData += NumBoneInfluences * WeightSize;
+					}
+					else
+					{
+						for (int32 InfluenceIndex = 0; InfluenceIndex < NumBoneInfluences; ++InfluenceIndex)
+						{
+							const uint16 SourceWeight = *MutableData;
+							SkinWeightInfo.InfluenceWeights[InfluenceIndex] = static_cast<uint16>((SourceWeight << 8) | SourceWeight);
+							MutableData += WeightSize;
+						}
+					}
+				}
+
+				// The assignment operator actually optimizes the DataVertexBuffer
+				OutVertexWeightBuffer = TempVertices;
+			}
 		}
 
 		/** 
@@ -584,8 +621,6 @@ namespace UnrealConversionUtils
 			LODResource.MultiSizeIndexContainer.CreateIndexBuffer(ElementSize);
 		}
 		
-		check(LODResource.MultiSizeIndexContainer.GetDataTypeSize() == ElementSize);
-		
 		// UE-363228: Add a collapsed triangle whenever instead of disabling missing sections
 		const bool bAddCollapsedTriangle = LODResource.RenderSections.Num() != InMutableMesh->Surfaces.Num();
 
@@ -596,7 +631,27 @@ namespace UnrealConversionUtils
 			LODResource.MultiSizeIndexContainer.GetIndexBuffer()->Insert(0, IndexCount);
 		}
 
-		FMemory::Memcpy(LODResource.MultiSizeIndexContainer.GetIndexBuffer()->GetPointerTo(0), DataPtr, MutableIndexCount * ElementSize);
+		// The mutable mesh sizes its indices from its own vertex count, so it may be narrower than the buffer it is
+		// being copied into. The copy below converts the width instead of requiring both to match.
+		const int32 DestElementSize = LODResource.MultiSizeIndexContainer.GetDataTypeSize();
+
+		if (DestElementSize == ElementSize)
+		{
+			FMemory::Memcpy(LODResource.MultiSizeIndexContainer.GetIndexBuffer()->GetPointerTo(0), DataPtr, MutableIndexCount * ElementSize);
+		}
+		else
+		{
+			// Narrowing would silently corrupt the mesh. It must never be requested.
+			check(ElementSize == static_cast<int32>(sizeof(uint16)));
+			check(DestElementSize == static_cast<int32>(sizeof(uint32)));
+
+			const uint16* Src = reinterpret_cast<const uint16*>(DataPtr);
+			uint32* Dest = static_cast<uint32*>(LODResource.MultiSizeIndexContainer.GetIndexBuffer()->GetPointerTo(0));
+			for (int32 Index = 0; Index < MutableIndexCount; ++Index)
+			{
+				Dest[Index] = Src[Index];
+			}
+		}
 	
 		check(!RenderToMutableSectionIndexMap || RenderToMutableSectionIndexMap->Num() == LODResource.RenderSections.Num());
 		for (int32 SectionIndex = 0; SectionIndex < LODResource.RenderSections.Num(); ++SectionIndex)
@@ -626,7 +681,7 @@ namespace UnrealConversionUtils
 				const int32 IndexEnd = Surface->SubMeshes.Last().IndexEnd; 
 			
 				check(IndexBegin <= IndexEnd);
-				check(IndexEnd*ElementSize <= LODResource.MultiSizeIndexContainer.GetIndexBuffer()->GetResourceDataSize())
+				check(IndexEnd * DestElementSize <= LODResource.MultiSizeIndexContainer.GetIndexBuffer()->GetResourceDataSize())
 
 				check((IndexEnd - IndexBegin) % 3 == 0);
 				const int32 NumTriangles = (IndexEnd - IndexBegin) / 3;
@@ -2196,9 +2251,16 @@ namespace UnrealConversionUtils
 				{
 					UE_LOGF(LogMutable, Error, "Unable to read LOD %d Data from the CPU. Enable bAllowCPUAccess on the Skeletal Mesh %ls.", LODIndex, *SkeletalMesh->GetName());
 				}
+				else if (Context->OriginalLOD->StreamingBulkData.CanLoadFromDisk())
+				{
+					UE_LOGF(LogMutable, Error, "Unable to load LOD %d Data from Skeletal Mesh %ls.", LODIndex, *SkeletalMesh->GetName());
+				}
 				else
 				{
-					UE_LOGF(LogMutable, Error, "Unable to read LOD %d Data from Skeletal Mesh %ls.", LODIndex, *SkeletalMesh->GetName());
+					UE_LOGF(LogMutable, Error,
+						"Unable to load LOD %d for Skeletal Mesh %ls. Ensure SKM LOD settings are compatible with the LOD settings of the Customizable Object.",
+						LODIndex,
+						*SkeletalMesh->GetName());
 				}
 
 				return;
@@ -2276,10 +2338,19 @@ namespace UnrealConversionUtils
 							{
 								UE_LOGF(LogMutable, Error, "Unable to read LOD %d Data from the CPU. Enable bAllowCPUAccess on the Skeletal Mesh %ls.", LODIndex, *SkeletalMesh->GetName());
 							}
-							else
+							else if (Context->OriginalLOD->StreamingBulkData.CanLoadFromDisk())
 							{
 								UE_LOGF(LogMutable, Error, "Unable to read LOD %d Data from Skeletal Mesh %ls.", LODIndex, *SkeletalMesh->GetName());
 							}
+							else
+							{
+								UE_LOGF(LogMutable, Error,
+									"Unable to load LOD %d for Skeletal Mesh %ls. Ensure SKM LOD settings are compatible with the LOD settings of the Customizable Object.",
+									LODIndex,
+									*SkeletalMesh->GetName());
+							}
+							
+							return;
 						}
 					}
 

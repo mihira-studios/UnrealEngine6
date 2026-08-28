@@ -70,6 +70,10 @@ namespace UE::UniversalObjectLocator
 						{
 							const FUniversalObjectLocatorFragment& OldFragment = Handle->GetFragment();
 							const FUsdPrimLocatorFragment* OldCastFragment = OldFragment.GetPayloadAs(FUsdPrimLocatorFragment::FragmentType);
+							if (!OldCastFragment)
+							{
+								return;
+							}
 
 							FUniversalObjectLocatorFragment NewFragment{FUsdPrimLocatorFragment::FragmentType};
 							FUsdPrimLocatorFragment* NewCastFragment = NewFragment.GetPayloadAs(FUsdPrimLocatorFragment::FragmentType);

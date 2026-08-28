@@ -244,7 +244,10 @@ bool FVulkanViewport::TryAcquireImageIndex(FVulkanCommandListContext& Context)
 			AcquiredImageIndex = Result;
 
 			// Wait for semaphore signal before writing to backbuffer image
-			Context.AddWaitSemaphore(VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT, AcquiredSemaphore);
+			if (AcquiredSemaphore.IsValid())
+			{
+				Context.AddWaitSemaphore(VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT, AcquiredSemaphore);
+			}
 
 			if (BackBufferData[AcquiredImageIndex].bFirstUse)
 			{

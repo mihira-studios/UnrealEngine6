@@ -381,7 +381,14 @@ UObject* UDNAAssetImportFactory::FactoryCreateFile(UClass* InClass, UObject* InP
 				
 		DNAAsset->AssetImportData->UpdateFilenameOnly(Filename);
 
-		if (Choice == EDNAImportCoordinateSystemChoice::MetaHumanAssemblyCompatible)
+		const FDNAConfig LegacyConfig = FDNAConfig::Legacy();
+		const bool bIsLegacyDNAConfig =
+			DNAConfig.CoordinateSystem == LegacyConfig.CoordinateSystem &&
+			DNAConfig.RotationSign == LegacyConfig.RotationSign &&
+			DNAConfig.RotationSequence == LegacyConfig.RotationSequence &&
+			DNAConfig.FaceWindingOrder == LegacyConfig.FaceWindingOrder;
+
+		if (Choice == EDNAImportCoordinateSystemChoice::MetaHumanAssemblyCompatible || bIsLegacyDNAConfig)
 		{
 			DNAAsset->RestoreLegacyUEMHCCompatibility();
 		}

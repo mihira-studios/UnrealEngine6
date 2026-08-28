@@ -279,6 +279,11 @@ int32 UE::ToolTarget::GetTriangleCount(UToolTarget* Target)
 	if (DynamicMeshSource)
 	{
 		UDynamicMesh* DynamicMesh = DynamicMeshSource->GetDynamicMeshContainer();
+		if (DynamicMesh == nullptr)
+		{
+			return 0;
+		}
+
 		return DynamicMesh->GetTriangleCount();
 	}
 
@@ -301,6 +306,11 @@ FDynamicMesh3 UE::ToolTarget::GetDynamicMeshCopy(UToolTarget* Target, const FGet
 	{
 		UDynamicMesh* DynamicMesh = DynamicMeshSource->GetDynamicMeshContainer();
 		FDynamicMesh3 Mesh;
+		if (DynamicMesh == nullptr)
+		{
+			return Mesh;
+		}
+
 		DynamicMesh->ProcessMesh([&](const FDynamicMesh3& ReadMesh) { Mesh = ReadMesh; });
 		return Mesh;
 	}
@@ -415,6 +425,12 @@ void UE::ToolTarget::Internal::CommitDynamicMeshViaIPersistentDynamicMeshSource(
 	const FDynamicMesh3& UpdatedMesh, bool bHaveModifiedTopology)
 {
 	UDynamicMesh* DynamicMesh = DynamicMeshSource.GetDynamicMeshContainer();
+	if (!ensureMsgf(DynamicMesh, TEXT("Unable to commit mesh, perhaps the Component backing the "
+		"ToolTarget was destroyed while the tool was active?")))
+	{
+		return;
+	}
+
 	TUniquePtr<FDynamicMesh3> CurrentMesh = DynamicMesh->ExtractMesh();
 	TSharedPtr<FDynamicMesh3> CurrentMeshShared(CurrentMesh.Release());
 

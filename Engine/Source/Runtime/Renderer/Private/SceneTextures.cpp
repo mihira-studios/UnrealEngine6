@@ -559,6 +559,17 @@ FSceneTextureShaderParameters FMinimalSceneTextures::GetSceneTextureShaderParame
 	return OutSceneTextureShaderParameters;
 }
 
+// UserSceneTextures are allocated at a single view's resolution (without tiling) and shared across the views of a family.  Generates a
+// rect starting at the origin, rather than using the view's offset rect.  Views are processed sequentially through their full post process
+// chain, so reusing the same textures across views within a frame is safe.  Handles cube map and VR rendering, and split screen where the
+// views have the same rect size -- supporting differently sized split screen views would add complexity (would require separate User Scene
+// Textures per resolution), and may be added in the future, but the immediate goal was a simple fix for VR, that would be hotfix friendly.
+FIntRect GetUserSceneTextureTileRect(const FViewInfo& View, FIntPoint Divisor)
+{
+	const FIntPoint TileSize = View.UnconstrainedViewRect.Size();
+	return GetDownscaledViewRect(FIntRect(FIntPoint::ZeroValue, TileSize), TileSize, Divisor);
+}
+
 FRDGTextureRef FMinimalSceneTextures::FindOrAddUserSceneTexture(FRDGBuilder& GraphBuilder, int32 ViewIndex, FName Name, FIntPoint ResolutionDivisor, bool& bOutFirstRender, const UMaterialInterface* MaterialInterface, const FIntRect& OutputRect) const
 {
 	check(ResolutionDivisor.X >= 1 && ResolutionDivisor.Y >= 1);
@@ -651,9 +662,24 @@ FScreenPassTextureSlice FMinimalSceneTextures::GetUserSceneTexture(FRDGBuilder& 
 	TArray<FTransientUserSceneTexture>* TransientTextures = UserSceneTextures.Find(Name);
 	if (TransientTextures)
 	{
+		const FIntRect TileRect = GetUserSceneTextureTileRect(View, (*TransientTextures)[0].ResolutionDivisor);
+
+#if !(UE_BUILD_SHIPPING)
+		static bool bPrintWarning = true;
+		if (TileRect.Size() != (*TransientTextures)[0].Texture->Desc.Extent && bPrintWarning)
+		{
+			UE_LOGF(LogRenderer, Warning,
+				"UserSceneTexture is shared across views of differing resolution (view %dx%d vs texture %dx%d); rendering artifacts may result.",
+				TileRect.Width(), TileRect.Height(),
+				(*TransientTextures)[0].Texture->Desc.Extent.X, (*TransientTextures)[0].Texture->Desc.Extent.Y);
+
+			bPrintWarning = false;
+		}
+#endif
+
 		FScreenPassTextureSlice TransientTextureSlice(
 			GraphBuilder.CreateSRV(FRDGTextureSRVDesc((*TransientTextures)[0].Texture)),
-			GetDownscaledViewRect(View.UnconstrainedViewRect, View.GetFamilyViewRect().Max, (*TransientTextures)[0].ResolutionDivisor));
+			TileRect);
 
 #if !(UE_BUILD_SHIPPING)
 		(*TransientTextures)[0].bUsed = true;

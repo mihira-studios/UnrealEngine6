@@ -15,7 +15,7 @@
 
 DEFINE_LOG_CATEGORY(LogBink);
 
-TSharedPtr<FBinkMovieStreamer, ESPMode::ThreadSafe> MovieStreamer;
+TSharedPtr<FBinkMovieStreamer, ESPMode::ThreadSafe> GBinkMovieStreamer;
 
 EPixelFormat bink_force_pixel_format = PF_Unknown;
 static bool  bink_initialized        = false;
@@ -69,6 +69,8 @@ void BinkGetHDRSettings(int32& OutTonemap, int32& OutNits)
 	}
 }
 
+FCriticalSection GBinkHLProcessLock;
+
 void BinkCloseOnRenderThread(struct BINK*& InOutBnk, struct FBinkTextures*& InOutTextures)
 {
 	HBINK OldBnk                = InOutBnk;
@@ -80,8 +82,13 @@ void BinkCloseOnRenderThread(struct BINK*& InOutBnk, struct FBinkTextures*& InOu
 	{
 		ENQUEUE_RENDER_COMMAND(BinkClose)([OldBnk, OldTextures](FRHICommandListImmediate& RHICmdList)
 		{
-			if (OldTextures) { OldTextures->Destroy(); }
+			// BinkClose must run BEFORE the texture buffers are freed: the bink async
+			// worker threads decode directly into the CPU buffers registered via
+			// BinkHLRegisterTextureBuffers, and BinkClose is what waits for any
+			// in-flight frame decode to finish. Freeing the buffers first lets the
+			// decoder scribble into freed memory (access violation on BinkTxx threads).
 			if (OldBnk) { BinkClose(OldBnk); }
+			if (OldTextures) { OldTextures->Destroy(); }
 		});
 	}
 }
@@ -164,8 +171,8 @@ struct FBinkMediaPlayerModule : IModuleInterface, FTickableGameObject
 			printf("Bink Error: %s\n", BinkGetError());
 		}
 
-		MovieStreamer = MakeShareable(new FBinkMovieStreamer);
-		GetMoviePlayer()->RegisterMovieStreamer(MovieStreamer);
+		GBinkMovieStreamer = MakeShareable(new FBinkMovieStreamer);
+		GetMoviePlayer()->RegisterMovieStreamer(GBinkMovieStreamer);
 
 #if BINKPLUGIN_UE4_EDITOR
 		static ISettingsModule* SettingsModule = FModuleManager::GetModulePtr<ISettingsModule>("Settings");
@@ -194,7 +201,7 @@ struct FBinkMediaPlayerModule : IModuleInterface, FTickableGameObject
 				GEngine->GameViewport->OnDrawn().Remove(overlayHook);
 			}
 		}
-		MovieStreamer.Reset();
+		GBinkMovieStreamer.Reset();
 #if BINKPLUGIN_UE4_EDITOR
 		FEditorDelegates::BeginPIE.RemoveAll(this);
 		FEditorDelegates::EndPIE.RemoveAll(this);
@@ -226,6 +233,9 @@ struct FBinkMediaPlayerModule : IModuleInterface, FTickableGameObject
 		// UpdateDeferredResource and before any editor texture render commands.
 		ENQUEUE_RENDER_COMMAND(BinkProcess)([](FRHICommandListImmediate& RHICmdList)
 		{
+			// GBinkHLProcessLock keeps BinkHLProcess from decoding a Bink that the
+			// game thread has opened but not yet registered texture buffers for.
+			FScopeLock HLLock(&GBinkHLProcessLock);
 			BinkHLProcess();
 		});
 

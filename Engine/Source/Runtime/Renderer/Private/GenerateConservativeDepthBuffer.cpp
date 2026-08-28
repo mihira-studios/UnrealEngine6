@@ -18,7 +18,7 @@ class FGenerateConservativeDepthBufferCS : public FGlobalShader
 	BEGIN_SHADER_PARAMETER_STRUCT(FParameters, )
 		SHADER_PARAMETER_STRUCT_REF(FViewUniformShaderParameters, ViewUniformBuffer)
 		SHADER_PARAMETER_RDG_TEXTURE_UAV(RWTexture2D<float>, ConservativeDepthTextureUAV)
-		SHADER_PARAMETER(FIntPoint, ConservativeDepthTextureSize)
+		SHADER_PARAMETER(FIntPoint, ConservativeDepthFillSize)
 		SHADER_PARAMETER(int32, DestinationPixelSizeAtFullRes)
 		SHADER_PARAMETER_STRUCT_INCLUDE(FHZBParameters, HZBParameters)
 	END_SHADER_PARAMETER_STRUCT()
@@ -34,24 +34,21 @@ IMPLEMENT_GLOBAL_SHADER(FGenerateConservativeDepthBufferCS, "/Engine/Private/Gen
 
 
 
-void AddGenerateConservativeDepthBufferPass(FViewInfo& View, FRDGBuilder& GraphBuilder, FRDGTextureRef ConservativeDepthTexture, int32 DestinationPixelSizeAtFullRes)
+void AddGenerateConservativeDepthBufferPass(FViewInfo& View, FRDGBuilder& GraphBuilder, FRDGTextureRef ConservativeDepthTexture, FIntPoint ConservativeDepthFillSize, int32 DestinationPixelSizeAtFullRes)
 {
 	if (View.HZB)
 	{
 		FGenerateConservativeDepthBufferCS::FPermutationDomain Permutation;
 		TShaderMapRef<FGenerateConservativeDepthBufferCS> ComputeShader(GetGlobalShaderMap(View.GetFeatureLevel()), Permutation);
 
-		FIntVector ConservativeDepthTextureSize3D = ConservativeDepthTexture->Desc.GetSize();
-		FIntPoint ConservativeDepthTextureSize = FIntPoint(ConservativeDepthTextureSize3D.X, ConservativeDepthTextureSize3D.Y);
-
 		FGenerateConservativeDepthBufferCS::FParameters* Parameters = GraphBuilder.AllocParameters<FGenerateConservativeDepthBufferCS::FParameters>();
 		Parameters->ViewUniformBuffer = View.ViewUniformBuffer;
 		Parameters->ConservativeDepthTextureUAV = GraphBuilder.CreateUAV(FRDGTextureUAVDesc(ConservativeDepthTexture));
-		Parameters->ConservativeDepthTextureSize = ConservativeDepthTextureSize;
+		Parameters->ConservativeDepthFillSize = ConservativeDepthFillSize;
 		Parameters->DestinationPixelSizeAtFullRes = DestinationPixelSizeAtFullRes;
 		Parameters->HZBParameters = GetHZBParameters(GraphBuilder, View, EHZBType::FurthestHZB);
 
-		const FIntVector DispatchCount = DispatchCount.DivideAndRoundUp(FIntVector(ConservativeDepthTextureSize.X, ConservativeDepthTextureSize.Y, 1), FIntVector(8, 8, 1));
+		const FIntVector DispatchCount = FIntVector::DivideAndRoundUp(FIntVector(ConservativeDepthFillSize.X, ConservativeDepthFillSize.Y, 1), FIntVector(8, 8, 1));
 		FComputeShaderUtils::AddPass(
 			GraphBuilder, RDG_EVENT_NAME("GenerateConservativeDepthBuffer"),
 			ComputeShader, Parameters, DispatchCount);

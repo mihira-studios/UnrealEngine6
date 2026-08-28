@@ -304,15 +304,15 @@ void UImgMediaSource::GetDetailsPanelInfoElements(TArray<FInfoElement>& OutInfoE
 
 void UImgMediaSource::PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent)
 {
+	// Some edits invalidate previously cached (converted) frames; collect that decision here and
+	// empty the cache once below.
+	bool bShouldEmptyGlobalCache = false;
+
 	// Has FillGapsInSequence changed?
 	if (PropertyChangedEvent.GetPropertyName() == GET_MEMBER_NAME_CHECKED(ThisClass, bFillGapsInSequence))
 	{
-		// Clear the cache, as effectively the frames have changed.
-		FImgMediaGlobalCache* GlobalCache = IImgMediaModule::GetGlobalCache();
-		if (GlobalCache != nullptr)
-		{
-			GlobalCache->EmptyCache();
-		}
+		// Effectively the frames have changed.
+		bShouldEmptyGlobalCache = true;
 	}
 	else if (PropertyChangedEvent.GetMemberPropertyName() == GET_MEMBER_NAME_CHECKED(ThisClass, SequencePath))
 	{
@@ -326,6 +326,20 @@ void UImgMediaSource::PostEditChangeProperty(FPropertyChangedEvent& PropertyChan
 	if (PropertyChangedEvent.GetMemberPropertyName() == GET_MEMBER_NAME_CHECKED(ThisClass, SourceColorSettings))
 	{
 		NativeSourceColorSettings->Update(SourceColorSettings);
+
+		// Color/encoding overrides (including the color-space change handled above) feed frame
+		// conversion, so the cached converted frames are now stale.
+		bShouldEmptyGlobalCache = true;
+	}
+
+	// Emptying the cache forces a re-read, which drives the paused-refresh path to re-convert the
+	// displayed sample with the new settings.
+	if (bShouldEmptyGlobalCache)
+	{
+		if (FImgMediaGlobalCache* GlobalCache = IImgMediaModule::GetGlobalCache())
+		{
+			GlobalCache->EmptyCache();
+		}
 	}
 
 	Super::PostEditChangeProperty(PropertyChangedEvent);

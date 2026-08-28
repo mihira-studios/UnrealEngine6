@@ -580,7 +580,7 @@ FPropertyAccess::Result FPropertyValueImpl::ImportText( const TArray<FObjectBase
             {
             	if (CurObject)
             	{
-            		UObject* Archetype = CurObject->GetArchetype();
+            		UObject* Archetype = FPropertyNode::GetArchetype(CurObject);
             		if (Archetype)
             		{
             			TSharedRef< FPropertyPath > PropertyPath = FPropertyNode::CreatePropertyPath(InPropertyNode->AsShared());

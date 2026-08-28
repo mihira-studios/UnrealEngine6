@@ -179,9 +179,11 @@ static const USkinnedMeshComponent* GetMesh(TConstArrayView<FChooserEvaluationCo
 
 static const UWorld* GetWorld(TConstArrayView<FChooserEvaluationContext*> AnimContexts)
 {
-	const USkinnedMeshComponent* SkinnedMeshComponent = GetMesh(AnimContexts);
-	check(SkinnedMeshComponent);
-	return SkinnedMeshComponent->GetWorld();
+	if (const UActorComponent* ActorComponent = Cast<UActorComponent>(GetAnimContext(AnimContexts[0])))
+	{
+		return ActorComponent->GetWorld();
+	}
+	return nullptr;
 }
 
 //////////////////////////////////////////////////////////////////////////

@@ -1207,16 +1207,18 @@ static char* preprocessor_skip_whitespace_fast(char* s)
 }
 
 // This is used when trimming macro arguments of trailing whitespace
+// 'start' bounds the scan: an all-whitespace argument would otherwise walk off the front of the buffer and keep
+// going, since the array header sitting in front of it can hold byte values that are themselves whitespace.
 // @OPTIMIZE: turn this into a smart state-machine scanner?
-static const char* preprocessor_skip_whitespace_reverse(const char* s)
+static const char* preprocessor_skip_whitespace_reverse(const char* s, const char* start)
 {
 	for (;;)
 	{
-		while (char_is_whitespace(s[-1]))
+		while (s > start && char_is_whitespace(s[-1]))
 			--s;
 
 		// handle backslash continuation
-		if (s[-1] == '\\' && char_is_newline(s[1]))
+		if (s > start && s[-1] == '\\' && char_is_newline(s[1]))
 		{
 			--s;
 		}
@@ -1439,7 +1441,7 @@ static FORCE_INLINE const char* copy_and_filter_macro(parse_state* cs, const cha
 		!(c->macro_bloom_filter[bloom_filter_offset][2] & (1ull << (start[identifier_length - 1] & 0x3f))))
 	{
 		cs->src_offset = p - cs->src;
-		arrsetlennocap(cs->dest, (size_t)(q - cs->dest));  // set the output buffer size to account for the above-copied identifier
+		arrsetlennocap(cs->dest, q - cs->dest);  // set the output buffer size to account for the above-copied identifier
 		return p;		// Not a macro, return end of parse
 	}
 
@@ -1479,7 +1481,7 @@ static int copy_to_action_point(parse_state* cs)
 
 		// expand output so there's room to copy entire file unmodified, plus padding so SSE operations can write to the end of the buffer without special cases.
 		// +1 accounts for the NUL terminator byte that the inner loop writes before the exit condition is checked.
-		int out_len = arrlen(out);
+		ptrdiff_t out_len = arrlen(out);
 		arrsetcap(out, out_len + (cs->src_length - cs->src_offset) + SSE_READ_PADDING + 1);
 		cs->dest = out;  // arrsetcap may realloc 'out' to a new address; keep cs->dest in sync so copy_and_filter_macro uses a valid pointer
 		q = out + out_len;
@@ -1604,7 +1606,7 @@ static int copy_to_action_point(parse_state* cs)
 				cs->state_limit = PP_STATE_saw_cr;	// line_number mismatches, so need to output match newlines at first opportunity, namely next time we see a
 													// newline not in a comment
 				state = prev_state;					// reset parse state to before the backslash
-				arrsetlen(out, (size_t)(q - out));
+				arrsetlen(out, q - out);
 			}
 		}
 		else
@@ -1622,7 +1624,7 @@ static int copy_to_action_point(parse_state* cs)
 			cs->state_limit = PP_STATE_active_count;
 
 			// output newlines to the output buffer until synchronized again
-			arrsetlen(out, (size_t)(q - out));
+			arrsetlen(out, q - out);
 			while (cs->dest_line_number < cs->src_line_number)
 			{
 				arrput(out, '\n');
@@ -1632,7 +1634,7 @@ static int copy_to_action_point(parse_state* cs)
 	}
 
 	// set output to the amount we actually copied... don't count the copy of the last character
-	arrsetlennocap(out, (size_t)(q - 1 - out));
+	arrsetlennocap(out, q - 1 - out);
 	cs->dest = out;
 
 	cs->src_offset = (size_t)(p - 1 - cs->src);
@@ -1663,7 +1665,7 @@ static int copy_to_action_point_macro_expansion(parse_state* cs)
 
 	// expand output so copying entire file unmodified is possible.
 	// +1 accounts for the NUL terminator byte that the inner loop writes before the exit condition is checked.
-	int out_len = arrlen(out);
+	ptrdiff_t out_len = arrlen(out);
 	arrsetcap(out, out_len + (cs->src_length - cs->src_offset) + SSE_READ_PADDING + 1);
 	cs->dest = out;  // arrsetcap may realloc 'out' to a new address; keep cs->dest in sync so copy_and_filter_macro uses a valid pointer
 	q = out + out_len;
@@ -1711,7 +1713,7 @@ static int copy_to_action_point_macro_expansion(parse_state* cs)
 	cs->src_offset = (size_t)(p - 1 - cs->src);
 
 	// set output to the amount we actually copied... don't count the copy of the last character
-	arrsetlennocap(out, (size_t)(q - 1 - out));
+	arrsetlennocap(out, q - 1 - out);
 	cs->dest = out;
 
 	return state;
@@ -2127,6 +2129,8 @@ static char* convert_backslash_continuation(char* src, char* no_slashes_before_t
 				p += 2;
 				while (*p != 0 && (p[0] != '*' || p[1] != '/'))
 					++p;
+				if (*p == 0)  // unterminated comment; skipping the '*/' here would step over the NUL terminator
+					break;
 				p += 2;
 				arrput(copy, ' ');	// avoid token pasting
 				continue;
@@ -2915,7 +2919,7 @@ static const char* copy_argument(const char* text, int* line_number, char** p_ou
 		// we don't have a length bound, so we don't copy as we go, we make a second pass
 		const char* q = p;
 		ptrdiff_t addlen;
-		size_t oldlen;
+		ptrdiff_t oldlen;
 		while (!char_is_argument_parse_action((uint8)*p))
 		{
 			++p;
@@ -2985,6 +2989,7 @@ static const char* copy_argument(const char* text, int* line_number, char** p_ou
 				}
 				if (*p == 0)
 				{
+					*p_out = out;
 					return p;
 				}
 				STB_COMMON_ASSERT(*p == ch);
@@ -2998,7 +3003,10 @@ static const char* copy_argument(const char* text, int* line_number, char** p_ou
 					while (!char_is_end_of_line(*p))
 						++p;
 					if (*p == 0)
+					{
+						*p_out = out;
 						return p;
+					}
 					p += newline_char_count(p[0], p[1]);
 					arrput(out, '\n');
 					++*line_number;
@@ -3020,7 +3028,10 @@ static const char* copy_argument(const char* text, int* line_number, char** p_ou
 						}
 					}
 					if (*p == 0)
+					{
+						*p_out = out;
 						return p;
+					}
 					p += 2;
 					arrput(out, ' ');
 				}
@@ -3075,7 +3086,7 @@ static void maybe_expand_macro(parse_state* cs, struct macro_definition* pending
 		{
 		not_macro:
 			cs->src_offset = p - cs->src;
-			arrsetlen(cs->dest, (size_t)(q - cs->dest));  // set the output buffer size to account for the above-copied identifier
+			arrsetlen(cs->dest, q - cs->dest);  // set the output buffer size to account for the above-copied identifier
 			return;
 		}
 
@@ -3160,7 +3171,7 @@ static void maybe_expand_macro(parse_state* cs, struct macro_definition* pending
 					*q++ = ' ';	 // avoid token-pasting
 				}
 				cs->src_offset = p - cs->src;
-				arrsetlen(cs->dest, (size_t)(q - cs->dest));  // set the output buffer size to account for the above-copied identifier
+				arrsetlen(cs->dest, q - cs->dest);  // set the output buffer size to account for the above-copied identifier
 				break;
 			}
 
@@ -3207,7 +3218,7 @@ static void maybe_expand_macro(parse_state* cs, struct macro_definition* pending
 				// If no parentheses or the macro is disabled (say because we are encountering it nested), just leave the echoed identifier
 				if (*p != '(' || md->disabled)
 				{
-					arrsetlen(cs->dest, (size_t)(q - cs->dest));  // set the output buffer size to account for the above-copied identifier
+					arrsetlen(cs->dest, q - cs->dest);  // set the output buffer size to account for the above-copied identifier
 					return;
 				}
 				++p;
@@ -3426,10 +3437,9 @@ static void maybe_expand_macro(parse_state* cs, struct macro_definition* pending
 				// if this is a single line argument, need to strip trailing whitespace so token-pasting works
 				if (arg_newlines == 0)
 				{
-					if (e - 1 > p)
+					if (e > p)
 					{
-						e = (char*)preprocessor_skip_whitespace_reverse(e);
-						STB_COMMON_ASSERT(e > p);
+						e = (char*)preprocessor_skip_whitespace_reverse(e, p);
 					}
 					*e = 0;
 					len = e - p; // reset new length after stripping trailing ws
@@ -3437,10 +3447,14 @@ static void maybe_expand_macro(parse_state* cs, struct macro_definition* pending
 
 #if SSE_READ_PADDING
 				// Need to ensure padding for safe SSE reads without special cases -- normally this comes from a stack allocated buffer with plenty
-				// of padding, so it won't need to reallocate, but we need to handle edge cases.  We need to check padding before the
-				// stbds_arrinline_suballoc_char call, which trims the allocation.
-				int copy_len = arrlennonull(copy);
-				int copy_capacity_padding = arrcapnonull(copy) - copy_len;
+				// of padding, so it won't need to reallocate, but we need to handle edge cases.  Both the measurement and the growth belong before
+				// stbds_arrinline_suballoc_char, which trims this array's capacity down to its length: measuring on one side of that trim and acting
+				// on the other leaves the argument with no slack at all behind its null terminator.
+				ptrdiff_t copy_len = arrlennonull(copy);
+				if (arrcapnonull(copy) - copy_len < SSE_READ_PADDING)
+				{
+					arrsetcap(copy, copy_len + SSE_READ_PADDING);
+				}
 #endif
 
 				// Sub-allocate the remaining space in argument_buffer for subsequent arguments.  Note that it's necessary to do the suballocation BEFORE
@@ -3448,13 +3462,6 @@ static void maybe_expand_macro(parse_state* cs, struct macro_definition* pending
 				// the sub-allocation first preserves the null terminator -- without this, the sub-allocation will overwrite it.  We only suballocate if
 				// a minimum of 200 characters is available, as copy_argument reserves this.
 				stbds_arrinline_suballoc_char(argument_buffer, 200);
-
-#if SSE_READ_PADDING
-				if (copy_capacity_padding < SSE_READ_PADDING)
-				{
-					arrsetcap(copy, copy_len + SSE_READ_PADDING);
-				}
-#endif
 
 				arrsetlen(copy, len); // set argument string len to exclude null terminator
 				arrput(arguments, copy);
@@ -3525,16 +3532,14 @@ static void maybe_expand_macro(parse_state* cs, struct macro_definition* pending
 				e = copy + arrlen(copy);
 
 				// strip trailing whitespace
-				while (char_is_whitespace(e[-1]))
+				while (e > copy && char_is_whitespace(e[-1]))
 					--e;
-				if (e < copy)
-					e = copy;
 				*e = 0;
 
 #if SSE_READ_PADDING
 				// Need to ensure padding for safe SSE reads without special cases -- normally this comes from a stack allocated buffer with
 				// plenty of padding, so this will have sufficient padding, but we need to handle edge cases.
-				int copy_len = arrlennonull(copy);
+				ptrdiff_t copy_len = arrlennonull(copy);
 				if (arrcapnonull(copy) - copy_len < SSE_READ_PADDING)
 				{
 					arrsetcap(copy, copy_len + SSE_READ_PADDING);
@@ -3635,7 +3640,7 @@ static void maybe_expand_macro(parse_state* cs, struct macro_definition* pending
 				acs.src_length = arrlen(arguments[an]);
 				acs.dest = tmp;
 				acs.src_offset = 0;
-				preprocess_string(&acs, in_macro_expansion, identifier, &ffm);
+				preprocess_string(&acs, in_macro_expansion, md->symbol_name, &ffm);
 				tmp = acs.dest;
 				if (ffm)
 				{
@@ -3674,8 +3679,10 @@ static void maybe_expand_macro(parse_state* cs, struct macro_definition* pending
 		//   5. preprocess temporary buffer
 		//
 
+		// 'identifier' points into cs->dest, which this call both overwrites in place and can reallocate, so the
+		// diagnostic name has to come from the macro definition rather than from the copy sitting in the output.
 		md->disabled = 1;  // don't disable earlier, because if you CALL foo() WITH foo, it should still get expanded
-		preprocess_string(&ncs, IN_MACRO_yes, identifier, final_function_macro);
+		preprocess_string(&ncs, IN_MACRO_yes, md->symbol_name, final_function_macro);
 		cs->dest = ncs.dest;
 		arrfree(ncs.src);
 

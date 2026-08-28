@@ -614,17 +614,18 @@ bool FWidgetBlueprintOperationUtils::RenameWidget(UWidgetBlueprint* WidgetBluepr
 
 	const FName OldObjectName = Widget->GetFName();
 
-	UClass* ParentClass = WidgetBlueprint->ParentClass;
-	check(ParentClass);
-
 	bool bRenamed = false;
 
 	TSharedPtr<INameValidatorInterface> NameValidator = MakeShareable(new FKismetNameValidator(WidgetBlueprint, OldObjectName));
 
 	const FName NewFName = Private::SanitizeWidgetName(NewDisplayName, Widget->GetFName());
 
-	FObjectPropertyBase* ExistingProperty = CastField<FObjectPropertyBase>(ParentClass->FindPropertyByName(NewFName));
-	const bool bBindWidget = ExistingProperty && FWidgetBlueprintEditorUtils::IsBindWidgetProperty(ExistingProperty) && Widget->IsA(ExistingProperty->PropertyClass);
+	bool bBindWidget = false;
+	if (UClass* ParentClass = WidgetBlueprint->ParentClass)
+	{
+		FObjectPropertyBase* ExistingProperty = CastField<FObjectPropertyBase>(ParentClass->FindPropertyByName(NewFName));
+		bBindWidget = ExistingProperty && FWidgetBlueprintEditorUtils::IsBindWidgetProperty(ExistingProperty) && Widget->IsA(ExistingProperty->PropertyClass);
+	}
 
 	// NewName should be already validated. But one must make sure that NewTemplateName is also unique.
 	const bool bUniqueNameForTemplate = (EValidatorResult::Ok == NameValidator->IsValid(NewFName) || bBindWidget);
@@ -1285,15 +1286,19 @@ bool FWidgetBlueprintOperationUtils::VerifyWidgetRename(UWidgetBlueprint* Widget
 		}
 	}
 
-	FObjectPropertyBase* Property = CastField<FObjectPropertyBase>(WidgetBlueprint->ParentClass->FindPropertyByName(NewNameSlug));
-	if (Property && FWidgetBlueprintEditorUtils::IsBindWidgetProperty(Property))
+	UClass* ParentClass = WidgetBlueprint->ParentClass;
+	if (ParentClass)
 	{
-		if (!TemplateWidget->IsA(Property->PropertyClass))
+		FObjectPropertyBase* Property = CastField<FObjectPropertyBase>(ParentClass->FindPropertyByName(NewNameSlug));
+		if (Property && FWidgetBlueprintEditorUtils::IsBindWidgetProperty(Property))
 		{
-			OutErrorMessage = FText::Format(LOCTEXT("WidgetBindingOfWrongType", "Widget Binding is not type {0}"), Property->PropertyClass->GetDisplayNameText());
-			return false;
+			if (!TemplateWidget->IsA(Property->PropertyClass))
+			{
+				OutErrorMessage = FText::Format(LOCTEXT("WidgetBindingOfWrongType", "Widget Binding is not type {0}"), Property->PropertyClass->GetDisplayNameText());
+				return false;
+			}
+			return true;
 		}
-		return true;
 	}
 
 	FKismetNameValidator Validator(WidgetBlueprint);

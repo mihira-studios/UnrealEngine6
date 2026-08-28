@@ -6,9 +6,24 @@
 #include "DefaultMovementSet/Settings/CommonLegacyMovementSettings.h"
 #include "Math/SpringMath.h"
 #include "MoveLibrary/RollbackBlackboard.h"
+#include "NetworkPredictionWorldManager.h"
 
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(SimpleSpringWalkingMode)
+
+
+// Movers that don't run local simulation ticks (e.g. interpolated network sim proxies) never generate moves,
+// so the DidGenerateMove staleness flag is meaningless for them and their replicated spring state must be
+// trusted as received.
+static inline bool IsSimpleSpringWalkingMoverSimulatingLocally(const UMoverComponent* MoverComp)
+{
+	if (MoverComp && MoverComp->GetOwnerRole() == ROLE_SimulatedProxy && UNetworkPredictionWorldManager::ActiveInstance)
+	{
+		return UNetworkPredictionWorldManager::ActiveInstance->GetSettings().SimulatedProxyNetworkLOD != ENetworkLOD::Interpolated;
+	}
+
+	return true;
+}
 
 
 
@@ -32,7 +47,7 @@ void USimpleSpringWalkingMode::GenerateWalkMove_Implementation(FMoverTickStartDa
 
 
 	// If the spring state is stale, we need to reset its internal state
-	if (!bIsSpringStateNew)
+	if (!bIsSpringStateNew && IsSimpleSpringWalkingMoverSimulatingLocally(GetMoverComponent()))
 	{
 		bool bDidGenerateMoveSinceLastFrame = false;
 		SimContext.Blackboard.TryGet(DidGenerateMoveEntry, bDidGenerateMoveSinceLastFrame);

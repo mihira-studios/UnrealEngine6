@@ -719,14 +719,14 @@ void FRootMotionSettingsDecorationEditor::RecenterRootTransform(
 		return;
 	}
 
-	// Evaluate this section in isolation at the current time,
-	// skipping root motion space conversion to get the animation-space transform
+	// Evaluate this section in isolation at the current time. Run the conversion so the
+	// keyed root offset is applied; the animation-space root is captured for use below.
 	FInstanceHandle InstanceHandle = SequencerPtr->GetEvaluationTemplate().GetRootInstanceHandle();
 	FQualifiedFrameTime Time = SequencerPtr->GetLocalTime();
 
 	AnimMixerBakeEvaluation::FBakeFilter Filter;
 	Filter.IncludeOnlySections.Add(FObjectKey(Section));
-	Filter.bSkipRootMotionConversion = true;
+	Filter.bSkipRootMotionConversion = false;
 
 	AnimMixerBakeEvaluation::FBakeResult Result =
 		AnimMixerBakeEvaluation::EvaluateAtTime(
@@ -735,7 +735,8 @@ void FRootMotionSettingsDecorationEditor::RecenterRootTransform(
 
 	FScopedTransaction Transaction(LOCTEXT("RecenterRootTransform", "Re-center Root Transform"));
 	Settings->Modify();
-	Settings->RootOriginLocation = Result.RootMotionTransform.GetTranslation();
+	// The pivot is in animation space, so use the pre-world-conversion root.
+	Settings->RootOriginLocation = Result.AnimationSpaceRootMotion.GetTranslation();
 }
 
 void FRootMotionSettingsDecorationEditor::OpenBoneMatchDialog(

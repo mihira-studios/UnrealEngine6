@@ -1959,12 +1959,19 @@ void FInstancedStaticMeshSceneProxy::GetDynamicRayTracingInstances(FRayTracingIn
 				if (InstancedRenderData)
 				{
 					auto VF = RenderData->RayTracingProxy->bUsingRenderingLODs ? &InstancedRenderData->VertexFactories[LODIndex] : &InstancedRenderData->RayTracingProxyVertexFactories[LODIndex];
-					check(MeshBatch.VertexFactory == VF);
+					ensure(MeshBatch.VertexFactory == VF);
 				}
 				else
 				{
-					auto VF = RenderData->RayTracingProxy->bUsingRenderingLODs ? &RenderData->LODVertexFactories[LODIndex].VertexFactory : &(*RenderData->RayTracingProxy->LODVertexFactories)[LODIndex].VertexFactory;
-					check(MeshBatch.VertexFactory == VF);
+					if (RenderData->RayTracingProxy->bUsingRenderingLODs)
+					{
+						const FStaticMeshVertexFactories& VFs = RenderData->LODVertexFactories[LODIndex];
+						ensure(MeshBatch.VertexFactory == &VFs.VertexFactory || MeshBatch.VertexFactory == &VFs.VertexFactoryOverrideColorVertexBuffer);
+					}
+					else
+					{
+						ensure(MeshBatch.VertexFactory == &(*RenderData->RayTracingProxy->LODVertexFactories)[LODIndex].VertexFactory);
+					}
 				}
 
 				MeshBatch.ReverseCulling = bReverseCulling;

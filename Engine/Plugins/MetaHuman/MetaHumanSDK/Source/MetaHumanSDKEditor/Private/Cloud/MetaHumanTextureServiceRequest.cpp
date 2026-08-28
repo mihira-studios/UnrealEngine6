@@ -7,6 +7,7 @@
 
 #include "Policies/CondensedJsonPrintPolicy.h"
 #include "ImageUtils.h"
+#include "Containers/BackgroundableTicker.h"
 #include "Logging/StructuredLog.h"
 #include "Async/Async.h"
 #include "Misc/EngineVersion.h"
@@ -153,17 +154,19 @@ namespace UE::MetaHuman
 							HighFrequencyData->GetMutable(RequestParams.Type).SetNumUninitialized(Data.GetSize());
 							FMemory::Memcpy(HighFrequencyData->GetMutable(RequestParams.Type).GetData(), Data.GetData(), Data.GetSize());
 							
-							// Callback to be executed on the game thread. TaskGraphMainTick guarantees that the function
-							// will be run at a safe place, i.e. outside GC, PostLoads and Flushing. The delegates will spawn
-							// slow talk dialogs which are also going to flush the render thread. Not running on the main tick
-							// may cause recursive flush calls and a potential crash.
-							Async(EAsyncExecution::TaskGraphMainTick,
+							// Callback to be executed on the game thread. Registered on the backgroundable ticker
+							// (a separate FTSTicker from the core ticker) so the synchronous WaitForCloudRequests
+							// loop can pump it without re-entering the core ticker.
+							// TODO: Ideally, this should be on a custom MetaHuman Service Ticker, but this ticker
+							// should be good enough.
+							FTSBackgroundableTicker::GetCoreTicker().AddTicker(TEXT("MHTextureCompletion"), 0.0f,
 								  [
 									  SharedFromThis,
 									  RequestCounter,
 									  TextureCount,
 									  HighFrequencyDataSharedRef = HighFrequencyData.ToSharedRef()
 								  ]
+								  (float) -> bool
 								  {
 									  const bool bInvokeDelegate = ++(*RequestCounter) == TextureCount;
 									  SharedFromThis->MetaHumanServiceRequestProgressDelegate.ExecuteIfBound(*RequestCounter / static_cast<float>(TextureCount));
@@ -172,6 +175,7 @@ namespace UE::MetaHuman
 										  TSharedRef<THighFrequencyData> Response(HighFrequencyDataSharedRef);
 										  SharedFromThis->CachedRequestCompleteDelegate.Execute(Response);
 									  }
+									  return false;	// one-shot
 								  });
 						}
 						else

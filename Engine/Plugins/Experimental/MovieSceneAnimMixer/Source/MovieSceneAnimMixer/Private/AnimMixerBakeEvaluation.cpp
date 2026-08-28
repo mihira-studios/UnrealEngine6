@@ -33,6 +33,7 @@ struct FBakeEvaluationScope
 	FMovieSceneContext OriginalContext;
 	TInstancedStruct<FMovieSceneMixedAnimationTarget> OriginalTarget;
 	TSharedPtr<FTransform> CaptureTarget;
+	TSharedPtr<FTransform> CaptureAccumTarget;
 
 	FBakeEvaluationScope(
 		UMovieSceneEntitySystemLinker* InLinker,
@@ -65,6 +66,9 @@ struct FBakeEvaluationScope
 		{
 			CaptureTarget = MakeShared<FTransform>(FTransform::Identity);
 			BakeTarget.Filter.CaptureAnimSpaceRoot = CaptureTarget;
+
+			CaptureAccumTarget = MakeShared<FTransform>(FTransform::Identity);
+			BakeTarget.Filter.CaptureAnimSpaceAccumulated = CaptureAccumTarget;
 		}
 
 		MixerTrack->MixedAnimationTarget =
@@ -150,6 +154,11 @@ struct FBakeEvaluationScope
 		else
 		{
 			Result.AnimationSpaceRootMotion = Result.RootMotionTransform;
+		}
+
+		if (CaptureAccumTarget)
+		{
+			Result.AnimSpaceAccumulatedTransform = *CaptureAccumTarget;
 		}
 
 		return Result;

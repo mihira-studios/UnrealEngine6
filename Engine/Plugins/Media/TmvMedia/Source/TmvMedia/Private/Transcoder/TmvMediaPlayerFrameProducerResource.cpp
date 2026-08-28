@@ -22,8 +22,48 @@
 DECLARE_GPU_STAT_NAMED(TmvMediaFrameProducer_ConvertFrame, TEXT("TmvMediaFrameProducer.ConvertFrame"));
 DECLARE_GPU_STAT_NAMED(TmvMediaFrameProducer_ReadbackFrame, TEXT("TmvMediaFrameProducer.ReadbackFrame"));
 
+static float GTmvTranscodeMediaPlayerMemoryBudgetFraction = 0.6f;
+static FAutoConsoleVariableRef CVarTmvTranscodeMediaPlayerMemoryBudgetFraction(
+	TEXT("TmvMedia.Transcode.MediaPlayer.MemoryBudgetFraction"),
+	GTmvTranscodeMediaPlayerMemoryBudgetFraction,
+	TEXT("Lower this when a transcode starves the rest of the machine or the job fails for memory, or ")
+	TEXT("raise it to trade memory headroom for throughput on a machine dedicated to transcoding.\n")
+	TEXT("Fraction (0.05..1.0) of each currently-available memory pool - physical and GPU-shared alike - ")
+	TEXT("that in-flight readback frames may occupy; the rest is left for the decoder, encoder queue and ")
+	TEXT("the rest of the app. A share of what is already free, so it compounds with whatever headroom ")
+	TEXT("the machine has. Default 0.6."),
+	ECVF_RenderThreadSafe);
+
+static float GTmvTranscodeMediaPlayerHostBytesPerFrameScale = 3.0f;
+static FAutoConsoleVariableRef CVarTmvTranscodeMediaPlayerHostBytesPerFrameScale(
+	TEXT("TmvMedia.Transcode.MediaPlayer.HostBytesPerFrameScale"),
+	GTmvTranscodeMediaPlayerHostBytesPerFrameScale,
+	TEXT("Change this only when the per-frame estimate is wrong for your content: compare the machine's ")
+	TEXT("peak working set against the MB/frame the concurrency log reports. This is a cost model, not ")
+	TEXT("a tuning knob - use MemoryBudgetFraction to trade memory for throughput.\n")
+	TEXT("Multiplier on the measured readback staging size covering the readback heap, the CPU frame ")
+	TEXT("copy handed to the encoder, and decoder read-ahead slack. Applies to the physical-memory ")
+	TEXT("budget only; the GPU-shared pool is charged the unscaled staging size, since that is all of ")
+	TEXT("the frame that lives there. Default 3.0."),
+	ECVF_RenderThreadSafe);
+
 namespace UE::TmvMedia
 {
+	FFrameMemoryBudget ComputeReadbackFrameBudget(uint64 InStagingBytesPerFrame)
+	{
+		FFrameMemoryCost Cost;
+
+		// The staging heap is the only part of a frame that occupies the GPU-shared pool, so that pool
+		// is charged the measured size and nothing more. The host scale on top covers the CPU FrameMips
+		// copy handed to the encoder and the decoder's read-ahead, which are ordinary allocations -
+		// billing them to the GPU-shared budget as well would understate what fits there by the whole
+		// multiplier, and could refuse a frame the pool has ample room for.
+		Cost.GpuSharedBytes = InStagingBytesPerFrame;
+		Cost.HostBytes = (uint64)(InStagingBytesPerFrame * (double)FMath::Max(1.0f, GTmvTranscodeMediaPlayerHostBytesPerFrameScale));
+
+		return ComputeFrameMemoryBudget(Cost, GTmvTranscodeMediaPlayerMemoryBudgetFraction);
+	}
+
 	/**
 	 * Only works for channel that have the same number of bits per channel for all channels.
 	 * Some exceptions: PF_R5G6B5_UNORM, PF_FloatR11G11B10.
@@ -336,6 +376,13 @@ void FTmvMediaPlayerFrameProducerResource::OnMediaTextureRendered_RenderThread(c
 		return;
 	}
 
+	// Driven by the media texture rather than the producer's state machine, so this keeps firing
+	// while the job winds down; further conversion work would only add memory pressure.
+	if (bInsufficientMemoryForFrame.load(std::memory_order_relaxed))
+	{
+		return;
+	}
+
 	FRHITexture* MediaTextureRhi = InMediaTextureResource->GetTexture2DRHI();
 	if (!MediaTextureRhi)
 	{
@@ -349,12 +396,15 @@ void FTmvMediaPlayerFrameProducerResource::OnMediaTextureRendered_RenderThread(c
 		*InMediaTextureSample->GetDuration().ToString(),
 		*LastRenderedSampleTime.load().ToString());
 
-	// Avoid re-encoding already rendered samples.
-	// Because of this, we only support going forward. Could use a Set instead.
-	if (InMediaTextureSample->GetTime().Time < LastRenderedSampleTime)
+	// Avoid re-encoding already rendered samples: only accept a strictly newer time. The player can
+	// re-deliver the same sample at end-of-stream (block-on-range settling on the last frame), so
+	// rejecting equal times too - not just earlier ones - stops the same frame being read back and
+	// encoded twice. LastRenderedSampleTime starts at MinValue, so the first frame (even at time 0)
+	// still passes. Could use a Set instead.
+	if (InMediaTextureSample->GetTime().Time <= LastRenderedSampleTime)
 	{
-		UE_LOGF(LogTmvMedia, Error,
-			"Transcode Frame Producer: Sample Time %ls earlier than last rendered time %ls.",
+		UE_LOGF(LogTmvMedia, Verbose,
+			"Transcode Frame Producer: Sample Time %ls not newer than last rendered time %ls; skipping to avoid a duplicate.",
 			*InMediaTextureSample->GetTime().Time.ToString(),
 			*LastRenderedSampleTime.load().ToString());
 		return;
@@ -448,6 +498,59 @@ void FTmvMediaPlayerFrameProducerResource::OnMediaTextureRendered_RenderThread(c
 			UE::TmvMedia::AddCopyTexturePass(GraphBuilder, MediaTextureRdg, RenderTargetRdg);
 		}
 		ReadbackRdg = RenderTargetRdg;
+	}
+
+	// Publish the per-frame readback footprint so the producer can cap concurrency to what host
+	// memory can hold. Uses the RDG desc directly (deterministic and available now; the staging
+	// texture itself isn't allocated until GraphBuilder.Execute).
+	const uint64 FrameStagingBytes = ReadbackRdg->Desc.CalcMemorySizeEstimate();
+	const uint64 PreviousStagingBytes = EstimatedFrameStagingBytes.exchange(FrameStagingBytes, std::memory_order_relaxed);
+
+	// Only re-budget when the footprint actually changes. In practice that is the first frame and no
+	// other: RenderTargetRhi is created once and released only at teardown, so from the frame it exists
+	// ReadbackRdg is that fixed-desc target and this size is constant for the rest of the job. The
+	// comparison is kept rather than replaced with a "first frame" flag because it is the honest
+	// condition - but note that the producer's in-flight ceiling is applied once too, so anything that
+	// ever makes the render target recreatable mid-job has to revise that ceiling as well, not just
+	// re-run the single-frame check below.
+	//
+	// Two reasons not to re-check on a timer:
+	//
+	// FPlatformMemory::GetStats is a syscall triple that the platform layer warns against calling
+	// often, and it slows down under paging - exactly the condition this guard exists to detect.
+	//
+	// More importantly, available memory is not an independent signal once the job is running. The
+	// in-flight frames this budget authorised are themselves subtracted from it, so re-measuring later
+	// reads the job's own footprint back as if it were external pressure. A periodic re-check was tried
+	// and had to be removed: it ratcheted the ceiling down every interval and, on a machine with little
+	// headroom to start with, could drive free memory under the single-frame threshold and fail a job
+	// that was running fine. Re-introducing it requires adding the in-flight cost back first.
+	if (PreviousStagingBytes != FrameStagingBytes && UE::TmvMedia::IsMemoryAwareConcurrencyEnabled())
+	{
+		const UE::TmvMedia::FFrameMemoryBudget Budget = UE::TmvMedia::ComputeReadbackFrameBudget(FrameStagingBytes);
+		if (!Budget.bFitsSingleFrame)
+		{
+			// Refuse here rather than on the game thread: this callback is what enqueues the copy, so
+			// by the time the producer could react the unaffordable work is already in flight.
+			// Submitting anyway lets the residency manager evict the staging buffer mid-copy, which
+			// faults the GPU (DXGI_ERROR_DEVICE_HUNG) instead of failing the job.
+			//
+			// Publish the deciding budget before the flag, with a release store: the game thread reads
+			// it back to report the failure, so both messages quote the same figures rather than a
+			// second reading taken however many milliseconds later.
+			RefusedFrameBudget = Budget;
+			bInsufficientMemoryForFrame.store(true, std::memory_order_release);
+
+			UE_LOGF(LogTmvMedia, Error,
+				"Transcode Frame Producer: Refusing frame readback: one frame needs ~%llu MB but only ~%llu MB "
+				"of the ~%llu MB available memory can be budgeted (%ls, fraction %.2f). Failing the job instead "
+				"of risking a GPU fault.",
+				Budget.BytesPerFrame >> 20, Budget.BudgetedBytes >> 20, Budget.Available >> 20,
+				*UE::TmvMedia::DescribeBudgetPools(Budget), Budget.Fraction);
+
+			GraphBuilder.Execute();
+			return;
+		}
 	}
 
 	if (PendingRequests.Num() < 32)	// Protect against too many pushes.

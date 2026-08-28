@@ -633,6 +633,12 @@ UObject* FLevelEditorViewportClient::GetOrCreateMaterialFromTexture(UTexture* Un
 	IAssetRegistry& AssetRegistry = FModuleManager::LoadModuleChecked<FAssetRegistryModule>(AssetRegistryConstants::ModuleName).Get();
 	IAssetTools& AssetTools = FModuleManager::LoadModuleChecked<FAssetToolsModule>("AssetTools").Get();
 
+	// Material creation must not be recorded into an active transation(this is called inside "Place Objects").
+	// If recorded, undoing the transaction marks the new material as garbage while 
+	// Material Editors/Material Resources can still reference it.
+	// This creates a crash waiting to happen the next time gc runs.
+	TGuardValue<ITransaction*> SuppressTransaction(GUndo, nullptr);
+
 	// Check if a base material and corresponding params are set in the Settings to determine whether to create a Material or MIC
 	const ULevelEditorViewportSettings* ViewportSettings = GetDefault<ULevelEditorViewportSettings>();
 	UMaterialInterface* BaseMaterial = ViewportSettings->MaterialForDroppedTextures.LoadSynchronous();

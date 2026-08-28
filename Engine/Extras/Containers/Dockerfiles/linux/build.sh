@@ -94,13 +94,23 @@ function buildImage() {
 	local logfile="$3"
 	local args=("${@:4}")
 	echo "[docker buildx build -t $image" "${args[@]}" "$context]"
+	echo "(Log file: $LOG_DIRECTORY/$logfile)"
 	echo
-	docker buildx build -t "$image" "${args[@]}" "$context" &> "$LOG_DIRECTORY/$logfile" || {
-		echo 'Error: image build failed! Log output:'
-		echo
-		cat "$LOG_DIRECTORY/$logfile"
-		exit 1
-	}
+	
+	if [[ ! -z "$CONTAINER_LIVE_LOG_OUTPUT" ]]; then
+		(set -o pipefail; docker buildx build -t "$image" "${args[@]}" "$context" |& tee "$LOG_DIRECTORY/$logfile") || {
+			echo
+			echo 'Error: image build failed!'
+			exit 1
+		}
+	else
+		docker buildx build -t "$image" "${args[@]}" "$context" &> "$LOG_DIRECTORY/$logfile" || {
+			echo 'Error: image build failed! Log output:'
+			echo
+			cat "$LOG_DIRECTORY/$logfile"
+			exit 1
+		}
+	fi
 }
 
 # Print our build configuration values

@@ -234,6 +234,17 @@ bool UDNAImporter::ConvertFromLegacyAssetUserData(USkeletalMesh* SkeletalMesh)
 
 		UDNA* NewDNAAsset = NewObject<UDNA>(DNAPackage, UDNA::StaticClass());
 		NewDNAAsset->SetDNAReader(LegacyDNA->GetDNAReader());
+
+		// SetDNAReader populates NewDNAAsset->DNAConfig from the source reader.
+		const FDNAConfig LegacyConfig = FDNAConfig::Legacy();
+		if (NewDNAAsset->DNAConfig.CoordinateSystem == LegacyConfig.CoordinateSystem &&
+			NewDNAAsset->DNAConfig.RotationSign == LegacyConfig.RotationSign &&
+			NewDNAAsset->DNAConfig.RotationSequence == LegacyConfig.RotationSequence &&
+			NewDNAAsset->DNAConfig.FaceWindingOrder == LegacyConfig.FaceWindingOrder)
+		{
+			NewDNAAsset->RestoreLegacyUEMHCCompatibility();
+		}
+
 		NewDNAAsset->AssetImportData = DuplicateObject(LegacyDNA->AssetImportData.Get(), NewDNAAsset);
 
 		NewDNAAsset->Rename(*DNAName, DNAPackage);

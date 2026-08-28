@@ -372,7 +372,6 @@ int VirtualShadowMapId;
 #include "LightFunctionAtlas/LightFunctionAtlasCommon.usf"
 
 Texture2D<float> ConservativeDepthTexture;
-float2 PrevConservativeDepthTextureSize;
 Texture2D<float> PrevConservativeDepthTexture;
 uint UseConservativeDepthTexture;
 
@@ -785,7 +784,8 @@ float2 FixupHistoryUV(float2 UV, float2 Size, float PrevCellNDCPositionZ, out bo
 
 	float2 FullResOffset = FullResUV - ScreenCoord;
 
-	const float2 PrevConservativeDepthGatherUV = GatherUV / (PrimaryView.VolumetricFogViewGridUVToPrevViewRectUV.xy * PrimaryView.VolumetricFogPrevViewGridRectUVToResourceUV.xy);
+	// The conservative depth texture is allocated at the resource grid size.
+	const float2 PrevConservativeDepthGatherUV = min(GatherUV / PrimaryView.VolumetricFogViewGridUVToPrevViewRectUV.xy, PrimaryView.VolumetricFogPrevUVMax.xy);
 	const float4 PrevSceneDepths = PrevConservativeDepthTexture.Gather(LightScatteringHistorySampler, PrevConservativeDepthGatherUV);
 	const bool4 ValidSamples = PrevSceneDepths < PrevCellNDCPositionZ;
 	
@@ -868,7 +868,9 @@ void LightScatteringCS(
 		CellNDCPosition.xyz /= CellNDCPosition.w;
 		float2 UVs = CellNDCPosition.xy * float2(0.5f, -0.5f) + 0.5f;
 
-		const float SceneDepth = ConservativeDepthTexture.Load(uint3(GridCoordinate.xy, 0));
+		// The conservative depth texture is allocated at the resource (max) grid size but only the view-grid sub-rect is written
+		const uint2 ConservativeDepthCoord = min(GridCoordinate.xy, uint2(VolumetricFog.ViewGridSizeInt.xy) - 1);
+		const float SceneDepth = ConservativeDepthTexture.Load(uint3(ConservativeDepthCoord, 0));
 
 		if (SceneDepth > CellNDCPosition.z)
 		{

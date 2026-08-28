@@ -1907,41 +1907,47 @@ void InjectTranslucencyLightingVolume(
 	uint32 DeferredLightParameterFlags = CVarTranslucencyLightingVolumeAccurateRectLights.GetValueOnRenderThread() != 0 ?
 		0U : ELightShaderParameterFlags::RectAsSpotLight;
 
-	// Inject into each volume cascade. Operate on one cascade at a time to reduce render target switches.
-	for (uint32 VolumeCascadeIndex = 0; VolumeCascadeIndex < TVC_MAX; VolumeCascadeIndex++)
+	auto InjectBatchedLightsForCascade = [&](uint32 VolumeCascadeIndex)
 	{
 		// for stereo case, using PrimaryViewIndex essentially shares the lighting volume textures
 		const uint32 TextureIndex = Textures.GetIndex(View, VolumeCascadeIndex);
 		FRDGTextureRef VolumeAmbientTexture = Textures.Ambient[TextureIndex];
 		FRDGTextureRef VolumeDirectionalTexture = Textures.Directional[TextureIndex];
 
-		// Batched lights
+		TBitArray<SceneRenderingAllocator>& BatchedLocalLights = Collector.InjectionDataPerView[ViewIndex].BatchedLocalLights[VolumeCascadeIndex];
+		if (BatchedLocalLights.Num() > 0)
 		{
-			TBitArray<SceneRenderingAllocator>& BatchedLocalLights = Collector.InjectionDataPerView[ViewIndex].BatchedLocalLights[VolumeCascadeIndex];
-			if (BatchedLocalLights.Num() > 0)
-			{
-				const uint32 NumUint32Elements = FMath::DivideAndRoundUp(BatchedLocalLights.Num(), 32);
-				const uint32 InitialDataSize = NumUint32Elements * sizeof(uint32);
-				BatchedLocalLights.PadToNum(NumUint32Elements * 32, false);
+			const uint32 NumUint32Elements = FMath::DivideAndRoundUp(BatchedLocalLights.Num(), 32);
+			const uint32 InitialDataSize = NumUint32Elements * sizeof(uint32);
+			BatchedLocalLights.PadToNum(NumUint32Elements * 32, false);
 
-				FRDGBufferRef BatchedLocalLightsRDG = CreateStructuredBuffer(
-					GraphBuilder,
-					TEXT("TranslucencyLightingVolume.BatchedLocalLights"),
-					sizeof(uint32),
-					NumUint32Elements,
-					BatchedLocalLights.GetData(),
-					InitialDataSize
-				);
+			FRDGBufferRef BatchedLocalLightsRDG = CreateStructuredBuffer(
+				GraphBuilder,
+				TEXT("TranslucencyLightingVolume.BatchedLocalLights"),
+				sizeof(uint32),
+				NumUint32Elements,
+				BatchedLocalLights.GetData(),
+				InitialDataSize
+			);
 
-				InjectTranslucencyLightingVolumeBatch(GraphBuilder, View, ViewIndex,
-					BatchedLocalLights.Num(), BatchedLocalLightsRDG,
-					LightInjectionData.bAnyBatchedLightsWithVirtualShadowMaps,
-					VolumeCascadeIndex, VolumeAmbientTexture, VolumeDirectionalTexture,
-					Renderer);
-			}
+			InjectTranslucencyLightingVolumeBatch(GraphBuilder, View, ViewIndex,
+				BatchedLocalLights.Num(), BatchedLocalLightsRDG,
+				LightInjectionData.bAnyBatchedLightsWithVirtualShadowMaps,
+				VolumeCascadeIndex, VolumeAmbientTexture, VolumeDirectionalTexture,
+				Renderer);
 		}
 
-		// Unbatched lights
+		Textures.Ambient[TextureIndex] = VolumeAmbientTexture;
+		Textures.Directional[TextureIndex] = VolumeDirectionalTexture;
+	};
+
+	auto InjectUnbatchedLightsForCascade = [&](uint32 VolumeCascadeIndex)
+	{
+		// for stereo case, using PrimaryViewIndex essentially shares the lighting volume textures
+		const uint32 TextureIndex = Textures.GetIndex(View, VolumeCascadeIndex);
+		FRDGTextureRef VolumeAmbientTexture = Textures.Ambient[TextureIndex];
+		FRDGTextureRef VolumeDirectionalTexture = Textures.Directional[TextureIndex];
+
 		for (int32 LightIndex = 0; LightIndex < LightInjectionData.Unbatched.Num(); LightIndex++)
 		{
 			const FTranslucentLightInjectionCollector::FInjectionData& InjectionData = LightInjectionData.Unbatched[LightIndex];
@@ -2063,9 +2069,35 @@ void InjectTranslucencyLightingVolume(
 				});
 			}
 		}
+	};
 
-		Textures.Ambient[TextureIndex] = VolumeAmbientTexture;
-		Textures.Directional[TextureIndex] = VolumeDirectionalTexture;
+	for (uint32 VolumeCascadeIndex = 0; VolumeCascadeIndex < TVC_MAX; VolumeCascadeIndex++)
+	{
+		InjectBatchedLightsForCascade(VolumeCascadeIndex);
+	}
+
+	// Move every cascade's UAV->RTV transition ahead of the raster injection passes instead of interleaving them per cascade.
+	if (LightInjectionData.Unbatched.Num() > 0)
+	{
+		FRDGTextureAccessArray BatchBarrierTextures;
+
+		for (uint32 VolumeCascadeIndex = 0; VolumeCascadeIndex < TVC_MAX; VolumeCascadeIndex++)
+		{
+			const uint32 TextureIndex = Textures.GetIndex(View, VolumeCascadeIndex);
+
+			if (Textures.Ambient[TextureIndex] && Textures.Directional[TextureIndex])
+			{
+				BatchBarrierTextures.Emplace(Textures.Ambient[TextureIndex], ERHIAccess::RTV);
+				BatchBarrierTextures.Emplace(Textures.Directional[TextureIndex], ERHIAccess::RTV);
+			}
+		}
+
+		AddBarrierPass(GraphBuilder, ERDGPassFlags::Raster | ERDGPassFlags::SkipRenderPass | ERDGPassFlags::NeverMerge, BatchBarrierTextures);
+	}
+
+	for (uint32 VolumeCascadeIndex = 0; VolumeCascadeIndex < TVC_MAX; VolumeCascadeIndex++)
+	{
+		InjectUnbatchedLightsForCascade(VolumeCascadeIndex);
 	}
 
 	GraphBuilder.FlushSetupQueue();

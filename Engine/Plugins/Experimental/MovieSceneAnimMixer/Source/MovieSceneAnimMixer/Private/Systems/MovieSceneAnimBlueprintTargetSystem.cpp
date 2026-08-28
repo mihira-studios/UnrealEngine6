@@ -55,11 +55,13 @@ namespace UE::MovieScene
 				return;
 			}
 			
-			FAnimSubsystem_SequencerMixer* MixerSubsystem = Component->GetAnimInstance()->FindSubsystem<FAnimSubsystem_SequencerMixer>();
-
-			if (MixerSubsystem)
+			// The anim instance may already be gone by the time state is restored.
+			if (UAnimInstance* AnimInstance = Component->GetAnimInstance())
 			{
-				MixerSubsystem->ResetEvalTasks();
+				if (FAnimSubsystem_SequencerMixer* MixerSubsystem = AnimInstance->FindSubsystem<FAnimSubsystem_SequencerMixer>())
+				{
+					MixerSubsystem->ResetEvalTasks();
+				}
 			}
 
 			InOutCachedValue.MeshRestoreState.RestoreLOD();

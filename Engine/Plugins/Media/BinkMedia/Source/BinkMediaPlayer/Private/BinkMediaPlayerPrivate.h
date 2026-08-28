@@ -65,6 +65,17 @@ BINKMEDIAPLAYER_API void BinkGetHDRSettings(int32& OutTonemap, int32& OutNits);
 // Nulls out both pointers. Safe to call from the game thread.
 BINKMEDIAPLAYER_API void BinkCloseOnRenderThread(struct BINK*& InOutBnk, struct FBinkTextures*& InOutTextures);
 
+// Serializes the BinkHLOpen -> BinkHLRegisterTextureBuffers window against
+// BinkHLProcess. BinkHLOpen publishes the new Bink to the global HL list with
+// NULL plane buffers (BINKNOFRAMEBUFFERS); if the render thread runs
+// BinkHLProcess before the texture buffers are registered, the async decode
+// workers write frame data through those NULL pointers. The HL API assumes a
+// single-threaded pump, but the plugin opens on the game thread while the
+// render thread pumps BinkHLProcess, so this lock provides that serialization.
+// Hold it around any BinkHLOpen+RegisterTextureBuffers sequence and around
+// every BinkHLProcess call.
+extern BINKMEDIAPLAYER_API FCriticalSection GBinkHLProcessLock;
+
 #if PLATFORM_ANDROID
 // Retrieves the APK code path via JNI. Returns empty string on failure.
 BINKMEDIAPLAYER_API FString BinkGetAndroidAPKPath();

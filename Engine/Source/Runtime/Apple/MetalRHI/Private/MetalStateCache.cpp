@@ -507,6 +507,13 @@ bool FMetalStateCache::SetRenderPassInfo(FRHIRenderPassInfo const& InRenderTarge
 			RenderPass->setRenderTargetWidth(RTWidth);
 			RenderPass->setRenderTargetHeight(RTHeight);
 			RenderPass->setDefaultRasterSampleCount(1);
+			
+			// Attachment-less passes can bind a PSO whose VS writes render_target_array_index
+			// (combined VSM/one-pass-point shadow VS); Metal requires a non-zero length.
+			if (Device.SupportsFeature(EMetalFeaturesLayeredRendering))
+			{
+				RenderPass->setRenderTargetArrayLength(1);
+			}
 		}
 		else
 		{

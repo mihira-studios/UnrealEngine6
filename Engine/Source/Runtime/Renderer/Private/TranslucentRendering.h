@@ -99,6 +99,9 @@ FRDGTextureMSAA CreatePostDOFTranslucentTexture(FRDGBuilder& GraphBuilder, ETran
 
 bool IsStandardTranslucencyPassSeparated();
 
+/** True when SetTranslucentRenderState will select a depth-stencil state that writes stencil mask bits for this material/pass, requiring a stencil attachment on the render pass. */
+bool TranslucentRenderStateNeedsStencilMask(const FMaterial& Material, ETranslucencyPass::Type InTranslucencyPassType);
+
 bool ShouldDrawInTranslucentBasePass(const FMaterial& Material, ETranslucencyPass::Type TranslucencyPass, float AutoBeforeDOFTranslucencyBoundary);
 
 FViewShaderParameters GetSeparateTranslucencyViewParameters(const FViewInfo& View, const FSeparateTranslucencyDimensions& SeparateTranslucencyDimensions, ETranslucencyPass::Type TranslucencyPass);

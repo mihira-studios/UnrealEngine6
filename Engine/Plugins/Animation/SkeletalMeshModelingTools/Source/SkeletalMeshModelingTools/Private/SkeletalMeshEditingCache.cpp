@@ -361,7 +361,7 @@ void USkeletalMeshEditingCache::Render(FPrimitiveDrawInterface* PDI, TFunction<v
 	const TArray<FTransform>& ComponentSpaceTransforms = GetComponentSpaceBoneTransforms();
 	const FTransform& PreviewActorTransform = PreviewMesh->GetActor()->GetActorTransform();
 	
-	const int32 NumBones = RefSkeleton.GetRawBoneNum();	
+	const int32 NumBones = FMath::Min(RefSkeleton.GetRawBoneNum(), ComponentSpaceTransforms.Num());
 
 	TArray<FTransform> WorldTransforms;
 	WorldTransforms.AddUninitialized(NumBones);
@@ -423,10 +423,11 @@ void USkeletalMeshEditingCache::DrawHUD(FEditorViewportClient* ViewportClient, F
 	{
 		// See FSkeletonSelectionEditMode::DrawHUD
 		const FReferenceSkeleton& RefSkeleton = GetEditingMeshComponent()->GetRefSkeleton();
+		const TArray<FTransform>& ComponentSpaceTransforms = GetComponentSpaceBoneTransforms();
 		const int32 BoneIndex = GetFirstSelectedBoneIndex();
 
 		// Draw name of selected bone
-		if (RefSkeleton.IsValidIndex(BoneIndex))
+		if (RefSkeleton.IsValidIndex(BoneIndex) && ComponentSpaceTransforms.IsValidIndex(BoneIndex))
 		{
 			const FIntPoint ViewPortSize = SkeletalMeshEditingCacheLocal::GetDPIUnscaledSize(Viewport, ViewportClient);
 			const int32 HalfX = ViewPortSize.X / 2;
@@ -434,7 +435,7 @@ void USkeletalMeshEditingCache::DrawHUD(FEditorViewportClient* ViewportClient, F
 
 			const FName BoneName = RefSkeleton.GetBoneName(BoneIndex);
 
-			const FMatrix BoneMatrix = (GetComponentSpaceBoneTransforms()[BoneIndex] * GetTransform()).ToMatrixNoScale();
+			const FMatrix BoneMatrix = (ComponentSpaceTransforms[BoneIndex] * GetTransform()).ToMatrixNoScale();
 			const FPlane Proj = View->Project(BoneMatrix.GetOrigin());
 			if (Proj.W > 0.f)
 			{

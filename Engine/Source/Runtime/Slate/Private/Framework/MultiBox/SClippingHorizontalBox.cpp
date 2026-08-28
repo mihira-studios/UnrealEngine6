@@ -315,9 +315,14 @@ void SClippingHorizontalBox::OnArrangeChildren(const FGeometry& AllottedGeometry
 
 	if (NumClippedWidgets == 0)
 	{
-		// None of the children are being clipped, so remove the wrap button and early out.
-		ArrangedChildren.Remove(ArrangedChildren.Num() - 1);
+		// Nothing is clipped, so drop the wrap button, remove it from the hit-test grid, and early out
+		const int32 ArrangedWrapButtonIndex = ArrangedChildren.Num() - 1;
+		// The last slot can hold a wrapper around WrapButton, not WrapButton itself, so the check compares against the slot widget. See AddWrapButton
+		check(ArrangedChildren.Num() > 0 && ArrangedChildren[ArrangedWrapButtonIndex].Widget == Children[Children.Num() - 1].GetWidget());
+		const_cast<SClippingHorizontalBox*>(this)->InvalidateChildRemovedFromTree(ArrangedChildren[ArrangedWrapButtonIndex].Widget.Get());
+		ArrangedChildren.Remove(ArrangedWrapButtonIndex);
 
+		RebuildFastPathChildren(ArrangedChildren);
 		return;
 	}
 
@@ -344,6 +349,8 @@ void SClippingHorizontalBox::OnArrangeChildren(const FGeometry& AllottedGeometry
 		// Remove the widget if it was clipped.
 		if (Info->bWasClipped)
 		{
+			// Drop the widget and remove it from the hit-test grid
+			const_cast<SClippingHorizontalBox*>(this)->InvalidateChildRemovedFromTree(ArrangedChildren[Index].Widget.Get());
 			ArrangedChildren.Remove(Index);
 			--Index;
 			continue;
@@ -359,7 +366,10 @@ void SClippingHorizontalBox::OnArrangeChildren(const FGeometry& AllottedGeometry
 	{
 		const FMargin& Padding = ToolBarStyle.WrapButtonStyle.Padding;  
 	
-		FGeometry& WrapButtonGeometry = ArrangedChildren[ArrangedChildren.Num() - 1].Geometry;
+		const int32 ArrangedWrapButtonIndex = ArrangedChildren.Num() - 1;
+		// The last slot can hold a wrapper around WrapButton, not WrapButton itself, so the check compares against the slot widget. See AddWrapButton
+		check(ArrangedChildren.Num() > 0 && ArrangedChildren[ArrangedWrapButtonIndex].Widget == Children[Children.Num() - 1].GetWidget());
+		FGeometry& WrapButtonGeometry = ArrangedChildren[ArrangedWrapButtonIndex].Geometry;
 		FVector2f WrapButtonSize(WrapButtonWidth, WrapButtonGeometry.GetLocalSize().Y);
 		FVector2f WrapButtonPosition(*WrapX, 0.0f);
 		
@@ -390,8 +400,51 @@ void SClippingHorizontalBox::OnArrangeChildren(const FGeometry& AllottedGeometry
 	}
 	else
 	{
-		ArrangedChildren.Remove(ArrangedChildren.Num() - 1);
+		// The wrap button isn't shown here, so drop it and remove it from the hit-test grid
+		const int32 ArrangedWrapButtonIndex = ArrangedChildren.Num() - 1;
+		// The last slot can hold a wrapper around WrapButton, not WrapButton itself, so the check compares against the slot widget. See AddWrapButton
+		check(ArrangedChildren.Num() > 0 && ArrangedChildren[ArrangedWrapButtonIndex].Widget == Children[Children.Num() - 1].GetWidget());
+		const_cast<SClippingHorizontalBox*>(this)->InvalidateChildRemovedFromTree(ArrangedChildren[ArrangedWrapButtonIndex].Widget.Get());
+		ArrangedChildren.Remove(ArrangedWrapButtonIndex);
 	}
+
+	RebuildFastPathChildren(ArrangedChildren);
+}
+
+FChildren* SClippingHorizontalBox::GetAllChildren()
+{
+	return &FastPathChildren;
+}
+
+void SClippingHorizontalBox::RebuildFastPathChildren(const FArrangedChildren& ArrangedChildren) const
+{
+	// GetAllChildren hands out FastPathChildren, so it has to mirror the children left in ArrangedChildren
+	// after clipping. Raising ChildOrder on a change is what makes the fast path rebuild from the new view.
+	bool bChanged = ArrangedChildren.Num() != FastPathChildren.Num();
+	if (!bChanged)
+	{
+		for (int32 Index = 0; Index < ArrangedChildren.Num(); ++Index)
+		{
+			if (FastPathChildren[Index] != ArrangedChildren[Index].Widget)
+			{
+				bChanged = true;
+				break;
+			}
+		}
+	}
+
+	if (!bChanged)
+	{
+		return;
+	}
+
+	FastPathChildren.Empty(ArrangedChildren.Num());
+	for (int32 Index = 0; Index < ArrangedChildren.Num(); ++Index)
+	{
+		FastPathChildren.Add(ArrangedChildren[Index].Widget);
+	}
+
+	const_cast<SClippingHorizontalBox*>(this)->Invalidate(EInvalidateWidgetReason::ChildOrder);
 }
 
 int32 SClippingHorizontalBox::OnPaint( const FPaintArgs& Args, const FGeometry& AllottedGeometry, const FSlateRect& MyCullingRect, FSlateWindowElementList& OutDrawElements, int32 LayerId, const FWidgetStyle& InWidgetStyle, bool bParentEnabled ) const

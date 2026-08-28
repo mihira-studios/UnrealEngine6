@@ -77,7 +77,7 @@ protected:
 	uint32 WindowId = 0;
 
 	int32 CurrentImageIndex = -1;
-	int32 SemaphoreIndex = 0;
+	int32 SyncIndex = 0;
 	uint32 NumPresentCalls = 0;
 	uint32 NumAcquireCalls = 0;
 
@@ -88,9 +88,8 @@ protected:
 	double NextPresentTargetTime = 0;
 
 	TArray<TRefCountPtr<FVulkanSemaphore>> ImageAcquiredSemaphore;
-#if VULKAN_USE_IMAGE_ACQUIRE_FENCES
 	TArray<FVulkanFence*> ImageAcquiredFences;
-#endif
+
 	int8 LockToVsync = 0;
 
 	uint32 PresentID = 0;

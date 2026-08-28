@@ -203,6 +203,8 @@ void UMeshSpaceDeformerTool::Setup()
 
 	USingleClickInputBehavior* ClickToSetPlaneBehavior = NewObject<USingleClickInputBehavior>();
 	ClickToSetPlaneBehavior->ModifierCheckFunc = FInputDeviceState::IsCtrlKeyDown;
+	// Include the ctrl modifier to respect binding-complexity-based input priority
+	ClickToSetPlaneBehavior->Modifiers.RegisterModifier(-1, FInputDeviceState::IsCtrlKeyDown);
 	ClickToSetPlaneBehavior->Initialize(SetPointInWorldConnector.Get());
 	AddInputBehavior(ClickToSetPlaneBehavior);
 

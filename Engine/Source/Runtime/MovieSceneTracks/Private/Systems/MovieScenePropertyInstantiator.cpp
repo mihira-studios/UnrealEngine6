@@ -1098,6 +1098,11 @@ bool UMovieScenePropertyInstantiatorSystem::ResolveProperty(UE::MovieScene::FCus
 {
 	using namespace UE::MovieScene;
 
+	if (!Object)
+	{
+		return false;
+	}
+
 	if (ResolvedProperties.IsValidIndex(GroupID.GroupIndex))
 	{
 #if !UE_BUILD_SHIPPING

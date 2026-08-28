@@ -213,6 +213,10 @@ FRichCurve* FEaseCurveTool::GetToolRichCurve() const
 
 FEaseCurveTangents FEaseCurveTool::GetEaseCurveTangents() const
 {
+	if (!IsValid(EaseCurve))
+	{
+		return FEaseCurveTangents();
+	}
 	return EaseCurve->GetTangents();
 }
 
@@ -243,6 +247,11 @@ void FEaseCurveTool::SetEaseCurveTangents(const FEaseCurveTangents& InTangents
 	, const bool bInSetSequencerTangents
 	, const FText& InTransactionText)
 {
+	if (!IsValid(EaseCurve))
+	{
+		return;
+	}
+
 	if (InTangents == GetEaseCurveTangents())
 	{
 		return;
@@ -405,7 +414,13 @@ void FEaseCurveTool::UpdateEaseCurveFromKeySelections()
 {
 	bRefreshForKeySelectionChange = false;
 
-	KeyCache = FEaseCurveKeySelection(SequencerWeak.Pin());
+	const TSharedPtr<ISequencer> Sequencer = SequencerWeak.Pin();
+	if (!Sequencer.IsValid() || !IsValid(EaseCurve))
+	{
+		return;
+	}
+
+	KeyCache = FEaseCurveKeySelection(Sequencer);
 	UpdateEaseCurveFromKeyCache();
 }
 

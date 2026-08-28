@@ -65,6 +65,11 @@ void FStylusInputHandler::OnPacket(const FStylusInputPacket& Packet, IStylusInpu
 void FStylusInputHandler::ProcessPacket(const FStylusInputPacket& Packet, IStylusInputInstance* Instance)
 {
 	const IStylusInputTabletContext* TabletContext = GetTabletContext(Instance, Packet.TabletContextID);
+	if (!TabletContext)
+	{
+		ActivePressure = 1.0f;
+		return;
+	}
 	const ETabletSupportedProperties SupportedProperties = TabletContext->GetSupportedProperties();
 	const bool bSupportsNormalPressure = (SupportedProperties & ETabletSupportedProperties::NormalPressure) != ETabletSupportedProperties::None;
 	ActivePressure = bSupportsNormalPressure ? Packet.NormalPressure : 1.0f;

@@ -1871,7 +1871,7 @@ void FMeshTerrainModeToolkit::OnActiveViewportChanged(TSharedPtr<IAssetViewport>
 	}
 
 #if ENABLE_STYLUS_SUPPORT
-	if (StylusInputHandler)
+	if (StylusInputHandler && NewViewport.IsValid())
 	{
 		StylusInputHandler->RegisterWindow(NewViewport->AsWidget());
 	}

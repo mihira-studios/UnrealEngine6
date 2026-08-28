@@ -157,6 +157,7 @@ bool FPCGDeleteAttributesElement::ExecuteInternal(FPCGContext* Context) const
 	}
 
 	TArray<FPCGTaggedData> Inputs = Context->InputData.GetInputsByPin(PCGPinConstants::DefaultInputLabel);
+	TArray<FPCGTaggedData>& Outputs = Context->OutputData.TaggedData;
 
 	for (const FPCGTaggedData& InputTaggedData : Inputs)
 	{
@@ -181,7 +182,8 @@ bool FPCGDeleteAttributesElement::ExecuteInternal(FPCGContext* Context) const
 
 		if (!InputMetadataDomain)
 		{
-			// Domain is supported but not allocated, nothing to do.
+			// Domain is supported but not allocated, nothing to do so keep data as-is.
+			Outputs.Add(InputTaggedData);
 			continue;
 		}
 
@@ -220,7 +222,6 @@ bool FPCGDeleteAttributesElement::ExecuteInternal(FPCGContext* Context) const
 			}
 		}
 
-		TArray<FPCGTaggedData>& Outputs = Context->OutputData.TaggedData;
 		FPCGTaggedData& Output = Outputs.Add_GetRef(InputTaggedData);
 		Output.Data = OutputData;
 	}

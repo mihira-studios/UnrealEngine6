@@ -297,6 +297,9 @@ void UUVEditorSeamTool::Setup()
 	// (applied/live preview) viewport
 	ULocalSingleClickInputBehavior* UnwrapClickBehavior = NewObject<ULocalSingleClickInputBehavior>();
 	UnwrapClickBehavior->Initialize();
+	// Duplicate the hover behavior's modifier to respect binding-complexity-based input priority
+	// Use dummy id to not affect the state changes driven by the hover behavior.
+	UnwrapClickBehavior->Modifiers.RegisterModifier(-1, FInputDeviceState::IsShiftKeyDown);
 	UnwrapClickBehavior->IsHitByClickFunc = [this](const FInputDeviceRay& InputRay) {
 		FInputRayHit HitResult;
 		HitResult.bHit = Get2DHitVertex(InputRay.WorldRay) != IndexConstants::InvalidID;
@@ -351,6 +354,9 @@ void UUVEditorSeamTool::Setup()
 	// Now the applied/live preview viewport...
 	ULocalSingleClickInputBehavior* LivePreviewClickBehavior = NewObject<ULocalSingleClickInputBehavior>();
 	LivePreviewClickBehavior->Initialize();
+	// Duplicate the hover behavior's modifier to respect binding-complexity-based input priority
+	// Use dummy id to not affect the state changes driven by the hover behavior.
+	LivePreviewClickBehavior->Modifiers.RegisterModifier(-1, FInputDeviceState::IsShiftKeyDown);
 	LivePreviewClickBehavior->IsHitByClickFunc = [this](const FInputDeviceRay& InputRay) {
 		FInputRayHit HitResult;
 		HitResult.bHit = Get3DHitVertex(InputRay.WorldRay) != IndexConstants::InvalidID;

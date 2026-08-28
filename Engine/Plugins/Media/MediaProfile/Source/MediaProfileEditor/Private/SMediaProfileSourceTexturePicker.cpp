@@ -56,13 +56,14 @@ void SMediaProfileSourceTexturePicker::Construct(const FArguments& InArgs)
 			]
 		];
 
-	if (TSharedPtr<SWidget> AdditionalWidget = InArgs._AdditionalContent.Widget)
+	// A named slot always holds a valid widget (SNullWidget by default), so test against it rather than for null.
+	if (InArgs._AdditionalContent.Widget != SNullWidget::NullWidget)
 	{
-		int32 SlotIndex = InArgs._AdditionalContentBeforeMediaButton ? 0 : INDEX_NONE;
+		const int32 SlotIndex = InArgs._AdditionalContentBeforeMediaButton ? 0 : INDEX_NONE;
 		ButtonsBox->InsertSlot(SlotIndex)
 		.AutoWidth()
 		[
-			AdditionalWidget.ToSharedRef()
+			InArgs._AdditionalContent.Widget
 		];
 	}
 

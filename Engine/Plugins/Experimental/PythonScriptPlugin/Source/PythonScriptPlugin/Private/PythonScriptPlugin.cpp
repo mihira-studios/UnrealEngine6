@@ -1535,8 +1535,13 @@ void FPythonScriptPlugin::ShutdownPython()
 	PyUnrealModule.Reset();
 	PyDefaultGlobalDict.Reset();
 	PyDefaultLocalDict.Reset();
-	PyConsoleGlobalDict.Reset();
-	PyConsoleLocalDict.Reset();
+	// Use Release() instead of Reset() to avoid decrementing the console dict's refcount here.
+	// Python callbacks cleared during module shutdowns above (PySlate/PyCore::ShutdownModule) may
+	// have already decremented it via func_dealloc -> func_clear -> Py_CLEAR(func_globals), leaving
+	// the refcount at 1. An early Reset() would drive it to 0 and trigger dict_dealloc with
+	// partially-torn-down Python state, crashing deep in python311.dll. Py_Finalize() below handles cleanup.
+	PyConsoleGlobalDict.Release();
+	PyConsoleLocalDict.Release();
 
 	ShutdownPyMethodWithClosure();
 

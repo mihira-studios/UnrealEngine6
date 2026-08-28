@@ -18,6 +18,7 @@
 #include "MetaHumanCharacterEditorStyle.h"
 #include "MetaHumanCharacterEditorSubsystem.h"
 #include "MetaHumanCharacterEditorWardrobeSettings.h"
+#include "Misc/MessageDialog.h"
 #include "Misc/ObjectThumbnail.inl"
 #include "ObjectTools.h"
 #include "Slate/DeferredCleanupSlateBrush.h"
@@ -968,6 +969,17 @@ FReply SMetaHumanCharacterEditorBlendToolPanel::OnSavePresetButtonClicked()
 
 	const FString SaveAssetName = FPackageName::ObjectPathToPathWithinPackage(AssetPathAndName);
 	const FString SaveAssetDir = FPackageName::GetLongPackagePath(AssetPathAndName);
+
+	// Disallow selecting the edited asset
+	const FString TargetObjectPath = FString::Printf(TEXT("%s.%s"), *(SaveAssetDir / SaveAssetName), *SaveAssetName);
+	if (FindObject<UObject>(nullptr, *TargetObjectPath) == Character)
+	{
+		FMessageDialog::Open(EAppMsgCategory::Error, EAppMsgType::Ok,
+			LOCTEXT("SavePresetOverSelfMessage", "The blended preset cannot overwrite the MetaHuman Character currently being edited. Choose a different path."),
+			LOCTEXT("SavePresetOverSelfTitle", "Save Blended Preset"));
+
+		return FReply::Handled();
+	}
 
 	// Duplicate the current character asset to get an identical copy with all properties
 	UObject* DuplicatedObject = AssetTools.DuplicateAsset(SaveAssetName, SaveAssetDir, Character);

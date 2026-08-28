@@ -1784,15 +1784,19 @@ FReply SInteractiveCurveEditorView::OnMouseButtonDown(const FGeometry& MyGeometr
 
 void SInteractiveCurveEditorView::OnMouseCaptureLost(const FCaptureLostEvent& CaptureLostEvent)
 {
-	// Delaying nulling out until next tick because this could be invoked during OnMouseMove()
+	// Delaying nulling out until next tick because this could be invoked during OnMouseMove().
+	// Capture weak in case the widget is destroyed before the tick fires.
 #if WITH_EDITOR
-	GEditor->GetTimerManager()->SetTimerForNextTick([this]()
-	{
-		if (!HasMouseCapture())
+	GEditor->GetTimerManager()->SetTimerForNextTick([WeakThis = StaticCastWeakPtr<SInteractiveCurveEditorView>(AsWeak())]()
 		{
-			DragOperation.Reset();
-		}
-	});
+			if (TSharedPtr<SInteractiveCurveEditorView> This = WeakThis.Pin())
+			{
+				if (!This->HasMouseCapture())
+				{
+					This->DragOperation.Reset();
+				}
+			}
+		});
 #endif
 }
 

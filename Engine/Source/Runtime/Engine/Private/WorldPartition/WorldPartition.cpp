@@ -510,10 +510,11 @@ void UWorldPartition::ShutdownEditorGameWorld()
 	// No check here since CancelPIE can be called after PrePIEEnded
 	if (bIsPIE)
 	{
+		// ShutdownEditorGameWorld clears the bForceExternalActorLevelReferenceForPIE flags using the list RuntimeHash->EditorAlwaysLoadedActor, but
+		// FlushStreaming() will empty that list right below. So this step must be done before the flush.
+		RuntimeHash->ShutdownEditorGameWorld();
 		FlushStreaming();
-		RuntimeHash->ShutdownEditorGameWorld();
 		ExternalDataLayerManager->ShutdownEditorGameWorld();
-		RuntimeHash->ShutdownEditorGameWorld();
 		OnShutdownEditorGameWorldForPIE.Broadcast(this);
 		bIsPIE = false;
 	}

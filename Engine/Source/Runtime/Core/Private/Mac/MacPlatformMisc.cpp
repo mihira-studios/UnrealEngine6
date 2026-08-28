@@ -2333,14 +2333,13 @@ void FMacCrashContext::GenerateInfoInFolder(char const* const InfoFolder) const
 		// Copy all the GPU restart logs from the user machine into our log
 		if ( !GMacAppInfo.bIsSandboxed && GIsGPUCrashed && GMacAppInfo.KernelErrorDir )
 		{
-			struct dirent DirEntry;
-			struct dirent* DirResult;
-			while(readdir_r(GMacAppInfo.KernelErrorDir, &DirEntry, &DirResult) == 0 && DirResult == &DirEntry)
+			struct dirent* DirEntry;
+			while((DirEntry = readdir(GMacAppInfo.KernelErrorDir)) != nullptr)
 			{
-				if (strstr(DirEntry.d_name, ".gpuRestart"))
+				if (strstr(DirEntry->d_name, ".gpuRestart"))
 				{
 					FCStringAnsi::Strncpy(FilePath, "/Library/Logs/DiagnosticReports/", PATH_MAX);
-					FCStringAnsi::StrncatTruncateDest(FilePath, PATH_MAX, DirEntry.d_name);
+					FCStringAnsi::StrncatTruncateDest(FilePath, PATH_MAX, DirEntry->d_name);
 					if (access(FilePath, R_OK|F_OK) == 0)
 					{
 						char const* SysLogHeader = "\nAppending GPU Restart Log: ";

@@ -102,7 +102,11 @@ void UUVEditorBrushSelectTool::Setup()
 	// Hook up to the input routers
 	ULocalClickDragInputBehavior* UnwrapClickDragBehavior = NewObject<ULocalClickDragInputBehavior>();
 	UnwrapClickDragBehavior->Initialize();
-	UnwrapClickDragBehavior->CanBeginClickDragFunc = [](const FInputDeviceRay&) 
+	// Duplicate the hover behavior's modifiers to respect binding-complexity-based input priority
+	// Use dummy ids to not affect the state changes driven by the hover behavior.
+	UnwrapClickDragBehavior->Modifiers.RegisterModifier(-1, FInputDeviceState::IsShiftKeyDown);
+	UnwrapClickDragBehavior->Modifiers.RegisterModifier(-2, FInputDeviceState::IsCtrlKeyDown);
+	UnwrapClickDragBehavior->CanBeginClickDragFunc = [](const FInputDeviceRay&)
 	{
 		// Accept all hits
 		return FInputRayHit(0.0);
@@ -191,6 +195,10 @@ void UUVEditorBrushSelectTool::Setup()
 
 	ULocalClickDragInputBehavior* LivePreviewClickDragBehavior = NewObject<ULocalClickDragInputBehavior>();
 	LivePreviewClickDragBehavior->Initialize();
+	// Duplicate the hover behavior's modifiers (dummy IDs, hover remains the driver of the tracked state) so that
+	// binding-complexity-based input priority is aware that this drag's behavior depends on shift/ctrl.
+	LivePreviewClickDragBehavior->Modifiers.RegisterModifier(-1, FInputDeviceState::IsShiftKeyDown);
+	LivePreviewClickDragBehavior->Modifiers.RegisterModifier(-2, FInputDeviceState::IsCtrlKeyDown);
 	LivePreviewClickDragBehavior->CanBeginClickDragFunc = [this](const FInputDeviceRay& DragPos)
 	{
 		UUVEditorMeshSelectionMechanic::FRaycastResult HitResult;

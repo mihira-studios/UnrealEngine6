@@ -1740,6 +1740,11 @@ void FLandscapeComponentGrassData::InitializeFrom(const TArray<uint16>& HeightDa
 		// At the time this data was serialized, weights were stored per ULandscapeGrassType. Nowadays, we use FNames instead, but for old data, we 
 		//  use the ULandscapeGrassType's name as its grass name : 
 		ULandscapeGrassType* GrassType = Pair.Key;
+		if (GrassType == nullptr)
+		{
+			// The grass type may be null if the asset was deleted or not yet resolved during async loading; skip it
+			continue;
+		}
 		FName GrassName = GrassType->GetGrassNameFallback();
 		WeightOffsets.Add(GrassName, CopyOffset);
 		check(Pair.Value.Num() == NumElements);
@@ -1748,6 +1753,9 @@ void FLandscapeComponentGrassData::InitializeFrom(const TArray<uint16>& HeightDa
 		FMemory::Memcpy(&CopyDest[CopyOffset], Pair.Value.GetData(), CopySize);
 		CopyOffset += CopySize;
 	}
+
+	// Shrink if any null grass type keys were skipped, so the buffer size matches the actually-written data
+	HeightWeightData.SetNum(CopyOffset);
 }
 
 void FLandscapeComponentGrassData::FixupFallbackGrassNames(const TMap<FName, TObjectPtr<ULandscapeGrassType>>& InNamedGrassTypes)

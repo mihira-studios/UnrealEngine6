@@ -538,7 +538,7 @@ void FMovieGraphDeferredPass::Render(const FMovieGraphTraversalContext& InFrameT
 				const bool bIsLastTile = FIntPoint(TileX, TileY) == FIntPoint(TileCount.X - 1, TileCount.Y - 1);
 				const bool bHasTiles = (TileCount.X * TileCount.Y) > 1;
 				const bool bWorldIsPaused = !(SpatialIndex == (NumSpatialSamples - 1));
-				const int32 FrameIndex = InTimeData.RenderedFrameNumber * ((InTimeData.TemporalSampleCount * NumSpatialSamples) + (InTimeData.TemporalSampleIndex * NumSpatialSamples)) + SpatialIndex;
+				const int32 FrameIndex = (InTimeData.RenderedFrameNumber * InTimeData.TemporalSampleCount * NumSpatialSamples) + (InTimeData.TemporalSampleIndex * NumSpatialSamples) + SpatialIndex;
 
 				// We only allow a spatial jitter if we have more than one sample
 				FVector2f SpatialShiftAmount = FVector2f(0.f, 0.f);

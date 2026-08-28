@@ -4916,6 +4916,13 @@ FAssetDataGatherer::ETickResult FAssetDataGatherer::TickInternal(double& TickSta
 	// Call Schedule to push any recently added uncached files to the read queue, and also give it a list of any new directory priorities we have
 	FileReadScheduler->Schedule(LocalPriorityDirectories);
 
+	if (bSynchronousTick)
+	{
+		// If we are in a synchronous tick, wait and retract jobs so we can ensure forward 
+		// progress within the gatherer in the event all task threads are blocked waiting on the gatherer.
+		FileReadScheduler->Wait(FTimespan::FromMilliseconds(100.0));
+	}
+
 	// Collect any completed reads for processing on this thread
 	TArray<TUniquePtr<FReadContext>> CompletedReadContexts;
 	FileReadScheduler->CollectCompletedReads(CompletedReadContexts);
@@ -6552,6 +6559,11 @@ void FFileReadScheduler::ScheduleDirectory(UE::Tasks::FTaskConcurrencyLimiter& T
 				ReadTask.Wait();
 			});
 	}
+}
+
+bool FFileReadScheduler::Wait(FTimespan Timeout)
+{
+	return ReadConcurrencyLimiter.Wait(Timeout);
 }
 
 void FFileReadScheduler::WaitOnDirectoriesAndUpdateWaitList(FWaitBatchDirectorySet& WaitBatchDirectories)

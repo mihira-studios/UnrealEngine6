@@ -1211,7 +1211,7 @@ namespace UnrealBuildTool
 			{
 				List<string> outputFiles = [];
 				outputFiles.Add(mi.ModuleName + ".init.gen.cpp");
-				outputFiles.Add(mi.ModuleName + "Classes.cpp");
+				outputFiles.Add(mi.ModuleName + "Classes.h");
 
 				foreach (FileItem? f in mi.PublicUObjectClassesHeaders.Concat(mi.PublicUObjectHeaders).Concat(mi.InternalUObjectHeaders).Concat(mi.PrivateUObjectHeaders))
 				{

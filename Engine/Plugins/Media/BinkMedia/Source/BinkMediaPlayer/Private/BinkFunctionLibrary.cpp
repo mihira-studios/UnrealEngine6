@@ -14,7 +14,7 @@
 #include "Rendering/SlateRenderer.h"
 #include "Slate/SlateViewportProvider.h"
 
-extern TSharedPtr<FBinkMovieStreamer, ESPMode::ThreadSafe> MovieStreamer;
+extern TSharedPtr<FBinkMovieStreamer, ESPMode::ThreadSafe> GBinkMovieStreamer;
 
 // Render-thread draw of all overlay Binks to the backbuffer.
 // Each job has already had its bink_textures validated on the game thread.
@@ -128,10 +128,10 @@ void UBinkFunctionLibrary::Bink_DrawOverlays()
 FTimespan UBinkFunctionLibrary::BinkLoadingMovie_GetDuration() 
 {
 	double ms = 0;
-	if (MovieStreamer.IsValid() && MovieStreamer.Get()->bnk) 
+	if (GBinkMovieStreamer.IsValid() && GBinkMovieStreamer.Get()->bnk)
 	{
 		BINKHLINFO info = {};
-		BinkHLGetInfo(MovieStreamer.Get()->bnk, &info);
+		BinkHLGetInfo(GBinkMovieStreamer.Get()->bnk, &info);
 		ms = ((double)info.Frames) * ((double)info.FrameRateDiv) * 1000.0 / ((double)info.FrameRate);
 	}
 	return FTimespan::FromMilliseconds(ms);
@@ -140,10 +140,10 @@ FTimespan UBinkFunctionLibrary::BinkLoadingMovie_GetDuration()
 FTimespan UBinkFunctionLibrary::BinkLoadingMovie_GetTime() 
 {
 	double ms = 0;
-	if (MovieStreamer.IsValid() && MovieStreamer.Get()->bnk) 
+	if (GBinkMovieStreamer.IsValid() && GBinkMovieStreamer.Get()->bnk)
 	{
 		BINKHLINFO info = {};
-		BinkHLGetInfo(MovieStreamer.Get()->bnk, &info);
+		BinkHLGetInfo(GBinkMovieStreamer.Get()->bnk, &info);
 		ms = ((double)info.FrameNum) * ((double)info.FrameRateDiv) * 1000.0 / ((double)info.FrameRate);
 	}
 	return FTimespan::FromMilliseconds(ms);

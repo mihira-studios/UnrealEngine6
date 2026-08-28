@@ -98,8 +98,7 @@ namespace PCGActionsHelpers
 		}
 		else
 		{
-			// While it is tempting to test in the expected order, since we're looking to add a new node, we can accept anything that we can narrow from the current type - otherwise we might be throwing away all 'any' nodes.
-			return Algo::AnyOf(PinProps, [Pin, CompatibilityMask](const FPCGPinProperties& Props) { return IsValid(FPCGModule::GetConstDataTypeRegistry().IsCompatible(Pin->GetCurrentTypesID(), Props.AllowedTypes), CompatibilityMask); });
+			return Algo::AnyOf(PinProps, [Pin, CompatibilityMask](const FPCGPinProperties& Props) { return IsValid(FPCGModule::GetConstDataTypeRegistry().IsCompatible(Props.AllowedTypes, Pin->GetCurrentTypesID()), CompatibilityMask); });
 		}
 	}
 

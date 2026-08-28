@@ -147,6 +147,10 @@ public:
 
 	bool bAccumulatedOffsetCacheDirty = false;
 
+	// Eval-disabled (mute/deactivate) signature the cache was last built against; a
+	// mismatch means a mute/enable change made it stale. Sits in the bool's padding.
+	uint32 CacheBuiltEvalDisabledSig = 0;
+
 private:
 
 	UPROPERTY()

@@ -52,6 +52,7 @@ public:
 	virtual int32 OnPaintTimeSlider( bool bMirrorLabels, const FGeometry& AllottedGeometry, const FSlateRect& MyCullingRect, FSlateWindowElementList& OutDrawElements, int32 LayerId, const FWidgetStyle& InWidgetStyle, bool bParentEnabled ) const override;
 	virtual int32 OnPaintViewArea( const FGeometry& AllottedGeometry, const FSlateRect& MyCullingRect, FSlateWindowElementList& OutDrawElements, int32 LayerId, bool bEnabled, const FPaintViewAreaArgs& Args ) const override;
 	virtual FReply OnMouseButtonDown( SWidget& WidgetOwner, const FGeometry& MyGeometry, const FPointerEvent& MouseEvent ) override;
+	virtual FReply OnTimeSliderMouseButtonDown( SWidget& WidgetOwner, const FGeometry& MyGeometry, const FPointerEvent& MouseEvent ) override;
 	virtual FReply OnMouseButtonUp( SWidget& WidgetOwner, const FGeometry& MyGeometry, const FPointerEvent& MouseEvent ) override;
 	virtual FReply OnMouseButtonDoubleClick(SWidget& OwnerWidget, const FGeometry& MyGeometry, const FPointerEvent& MouseEvent) override;
 	virtual FReply OnMouseMove( SWidget& WidgetOwner, const FGeometry& MyGeometry, const FPointerEvent& MouseEvent ) override;
@@ -163,6 +164,10 @@ private:
 
 	TSharedRef<SWidget> OpenSetPlaybackRangeMenu(FFrameNumber FrameNumber);
 	FFrameTime ComputeFrameTimeFromMouse(const FGeometry& Geometry, FVector2D ScreenSpacePosition, FScrubRangeToScreen RangeToScreen, bool CheckSnapping = true) const;
+
+	/** Cache the state a mouse interaction starts from, shared by all mouse down entry points */
+	void ResetMouseDown(const FGeometry& InGeometry, const FPointerEvent& InPointerEvent);
+
 private:
 
 	struct FScrubPixelRange
@@ -220,7 +225,13 @@ private:
 	};
 	
 	DragType MouseDragType;
-	
+
+	/**
+	 * Whether the current mouse interaction started in the time slider. Only allow a click to set the time
+	 * when it did - mouse events forwarded from the track area must leave the play head alone.
+	 */
+	bool bMouseDownInTimeSlider;
+
 	/** If we are currently panning the panel */
 	bool bPanning;
 

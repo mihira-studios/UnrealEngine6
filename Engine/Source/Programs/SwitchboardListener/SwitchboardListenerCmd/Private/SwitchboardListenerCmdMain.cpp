@@ -116,7 +116,7 @@ int32 SwitchboardListenerMain()
 
 		GFrameCounter++;
 		UE::Stats::FStats::AdvanceFrame(false);
-		GLog->FlushThreadedLogs();
+		GLog->FlushThreadedLogs(EOutputDeviceRedirectorFlushOptions::Async);
 
 		// Run garbage collection for the UObjects for the rest of the frame or at least to 2 ms
 		IncrementalPurgeGarbage(true, FMath::Max<float>(0.002f, IdealFrameTime - (FPlatformTime::Seconds() - CurrentTime)));

@@ -148,7 +148,17 @@ namespace D3DX12Residency
 #if ENABLE_RESIDENCY_MANAGEMENT
 		if (GEnableResidencyManagement && pSet)
 		{
-			VERIFYD3D12RESULT(pSet->Open());
+			const HRESULT hr = pSet->Open();
+			if (FAILED(hr))
+			{
+				FString Message;
+				if (hr == E_FAIL)
+				{
+					Message = TEXT("No command list slot was available. Too many residency sets are open concurrently. \
+								    Consider raising MAX_NUM_CONCURRENT_CMD_LISTS in d3dx12residency.h");
+				}
+				VerifyD3D12Result(hr, "pSet->Open()", __FILE__, __LINE__, nullptr, Message);
+			}
 		}
 #endif
 	}

@@ -117,7 +117,7 @@ namespace PCG::IO::Json
 
 		void AppendSelectionByElement(const TSharedPtr<FJsonObject>& InOutJsonObject, JsonKeyValuesMap& InOutKeyValueMap, const int32 NumElements)
 		{
-			if (!ensure(NumElements > 0))
+			if (NumElements <= 0)
 			{
 				return;
 			}

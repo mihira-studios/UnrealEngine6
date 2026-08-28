@@ -383,7 +383,10 @@ struct FGatherMixableSkeletalAnimations
 			AnimData.bFireNotifies = bFireNotifies && !AnimParams.bSkipAnimNotifiers && !bLooped;
 			// TODO: We want to allow for additive to be set on the section properties
 			AnimData.bAdditive = AnimData.AnimSequence.IsValid() ? AnimData.AnimSequence->IsValidAdditive() : false;
-			AnimData.bSuppressForceRootLock = OptionalRootMotionSettings && OptionalRootMotionSettings[Index].bForceRootLock;
+			// Only the root bone source reads bone 0, so it is the only one that needs the lock lifted.
+			AnimData.bSuppressForceRootLock = OptionalRootMotionSettings
+				&& OptionalRootMotionSettings[Index].bForceRootLock
+				&& OptionalRootMotionSettings[Index].RootMotionSource == EMovieSceneRootMotionSource::RootBone;
 
 
 			AnimData.PendingNotifies.Reset();
@@ -458,11 +461,6 @@ void FMovieSceneSkeletalAnimationEvaluationTask::Execute(UE::UAF::FEvaluationVM&
 
 		const bool bExtractRootMotion = AnimationData.RootMotionOverride.IsSet();
 		FAnimExtractContext ExtractionContext(AnimationData.ToPosition, bExtractRootMotion, DeltaTime, false);
-#if WITH_EDITOR
-		// When the extraction task will handle root motion, suppress Force Root Lock
-		// during pose evaluation so the root bone retains its actual motion.
-		ExtractionContext.bIgnoreRootLock = AnimationData.bSuppressForceRootLock;
-#endif
 
 		FKeyframeState Keyframe = VM.MakeUninitializedKeyframe(bIsAdditive);
 
@@ -470,7 +468,7 @@ void FMovieSceneSkeletalAnimationEvaluationTask::Execute(UE::UAF::FEvaluationVM&
 
 		if (EnumHasAnyFlags(VM.GetFlags(), EEvaluationFlags::Bones))
 		{
-			FDecompressionTools::GetAnimationPose(AnimSequencePtr, ExtractionContext, Keyframe.Pose, bUseRawData);
+			FDecompressionTools::GetAnimationPose(AnimSequencePtr, ExtractionContext, Keyframe.Pose, bUseRawData, AnimationData.bSuppressForceRootLock);
 
 			// Legacy root motion override: the common animation track pre-computes root motion
 			// transforms and passes them in via RootMotionOverride.

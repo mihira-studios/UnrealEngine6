@@ -36,16 +36,21 @@ public class PLCrashReporter : ModuleRules
 				LibConfig = "Release";
 			}
 
-			// TODO: This is a workaround for a poorly named folder (mac is case sensitive in Unreal) Should probably rename folder instead
-			string platformName = Target.Platform.ToString();
+			string LibDir = Path.Combine(PLLibPath, Target.Platform.ToString(), LibConfig);
+
 			if (Target.Platform == UnrealTargetPlatform.IOS)
 			{
-				platformName = "iOS";
+				// Some installs have the incorrect path of "iOS" instead of "IOS", 
+				// so use the correct case sensitive path to keep UBA happy
+				DirectoryReference LibDirRef = new DirectoryReference(LibDir);
+				DirectoryReference FixedLibDirRef = DirectoryReference.FindCorrectCase(LibDirRef);
+
+				LibDir = FixedLibDirRef.FullName;
 			}
 
-			string Lib = Path.Combine(PLLibPath, platformName, LibConfig, "libCrashReporter.a");
+			string Lib = Path.Combine(LibDir, "libCrashReporter.a");
 			PublicAdditionalLibraries.Add(Lib);
-			PublicDefinitions.AddRange(PLDefines);	
+			PublicDefinitions.AddRange(PLDefines);
 		}
-    }
+	}
 }

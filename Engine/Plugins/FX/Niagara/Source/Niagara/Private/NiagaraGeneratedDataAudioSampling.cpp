@@ -75,8 +75,8 @@ public:
 		, MixerInput(InMixer.AddNewInput(InNumSamplesToBuffer, 1.0f))
 		, AudioDeviceId(InDeviceId)
 		, Submix(InSoundSubmix)
+		, InitializedEvent(UE_SOURCE_LOCATION)
 	{
-		InitializedEvent.Emplace(UE_SOURCE_LOCATION);
 		SamplesTillInitialized = InMinimumSamplesForActivation;
 	}
 
@@ -189,22 +189,20 @@ public:
 			ActiveChannelCount = SubmixChannelCount;
 		}
 
-		const int32 PrevSamplesRemaining = SamplesTillInitialized.fetch_sub(NumSamples, std::memory_order_relaxed);
-		if (PrevSamplesRemaining > 0 && ((PrevSamplesRemaining - NumSamples) <= 0))
+		if (SamplesTillInitialized.load(std::memory_order_relaxed) > 0)
 		{
-			InitializedEvent->Trigger();
+			const int32 PrevSamplesRemaining = SamplesTillInitialized.fetch_sub(NumSamples, std::memory_order_relaxed);
+			if (PrevSamplesRemaining > 0 && ((PrevSamplesRemaining - NumSamples) <= 0))
+			{
+				InitializedEvent.Trigger();
+			}
 		}
 	}
 	// End ISubmixBufferListener overrides
 
-	using FOptionalEvent = TOptional<UE::Tasks::FTaskEvent>;
-	FOptionalEvent GetInitializedEvent()
+	UE::Tasks::FTaskEvent GetInitializedEvent() const
 	{
 		return InitializedEvent;
-	}
-	void ReleaseInitializedEvent()
-	{
-		InitializedEvent.Reset();
 	}
 
 private:
@@ -224,7 +222,7 @@ private:
 	TWeakObjectPtr<USoundSubmix> Submix = nullptr;
 	bool bIsRegistered = false;
 
-	FOptionalEvent InitializedEvent;
+	UE::Tasks::FTaskEvent InitializedEvent;
 	std::atomic<int32> SamplesTillInitialized;
 };
 
@@ -688,12 +686,14 @@ public:
 		}
 
 		{
-			FSubmixListener::FOptionalEvent Event = SubmixListener->GetInitializedEvent();
-			if (Event.IsSet())
+			UE::Tasks::FTaskEvent InitializedEvent = SubmixListener->GetInitializedEvent();
+			if (!InitializedEvent.IsCompleted())
 			{
 				TRACE_CPUPROFILER_EVENT_SCOPE(NiagaraAudioSampling::EventWait);
-				Event->Wait();
-				SubmixListener->ReleaseInitializedEvent();
+				if (!InitializedEvent.Wait(FTimespan()))
+				{
+					return;
+				}
 			}
 		}
 

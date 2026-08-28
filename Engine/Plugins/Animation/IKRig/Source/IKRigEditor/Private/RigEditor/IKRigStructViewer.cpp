@@ -145,12 +145,17 @@ void FIKRigStructViewerCustomization::CustomizeDetails(IDetailLayoutBuilder& Det
 
 	// show the struct in the details panel
 	const TSharedPtr<FStructOnScope>& StructOnScope = StructViewer->GetStructOnScope();
+	if (!StructOnScope.IsValid())
+	{
+		return;
+	}
+
 	FName StructTitle = StructViewer->GetTypeName();
 	IDetailCategoryBuilder& CategoryBuilder = DetailBuilder.EditCategory(StructTitle);
 
 	// determine if this struct is customized
 	// if it is, then we add the stuct itself and let the customization do its thing, otherwise we add all the struct properties
-	const UStruct* Struct = StructViewer->GetStructOnScope().Get()->GetStruct();
+	const UStruct* Struct = StructOnScope->GetStruct();
 	FPropertyEditorModule& PropertyEditorModule = FModuleManager::GetModuleChecked<FPropertyEditorModule>("PropertyEditor");
 	const bool bIsStructCustomized =  PropertyEditorModule.IsCustomizedStruct(Struct, FCustomPropertyTypeLayoutMap());
 

@@ -181,11 +181,6 @@ void FDNAIndexMapping::MapDriverJoints(const IDNAReader* DNAReader, const USkele
 {
 	LLM_SCOPE_BYNAME(TEXT("Animation/RigLogic"));
 
-	if ((DNAReader->GetRBFSolverCount() == 0) && (DNAReader->GetSwingCount() == 0) && (DNAReader->GetTwistCount() == 0))
-	{
-		return;
-	}
-
 	const FReferenceSkeleton& RefSkeleton = SkeletalMesh->GetRefSkeleton();
 	const uint32 ControlCount = DNAReader->GetRawControlCount();
 

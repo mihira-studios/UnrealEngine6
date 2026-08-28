@@ -13,6 +13,7 @@
 #include "Channels/MovieSceneChannelHandle.h"
 #include "MVVM/Extensions/IDraggableTrackAreaExtension.h"
 #include "MVVM/Extensions/ISectionDragOwnerExtension.h"
+#include "MVVM/ViewModels/VirtualTrackArea.h"
 
 
 class FSequencer;
@@ -27,7 +28,6 @@ namespace Sequencer
 class IDraggableTrackAreaExtension;
 class FSectionModel;
 class FTrackModel;
-class FVirtualTrackArea;
 
 } // namespace Sequencer
 } // namespace UE
@@ -234,6 +234,13 @@ protected:
 
 	/** Cached drag owner track model (computed in AddModel) */
 	TWeakPtr<UE::Sequencer::FViewModel> CachedDragOwnerTrackModel;
+
+	/**
+	 * Virtual track area captured from the most recent drag update. OnPaint uses this so section
+	 * drop previews are drawn in the coordinate space of the track area the drag is happening in
+	 * (pinned or main), rather than always assuming the main track area.
+	 */
+	TOptional<UE::Sequencer::FVirtualTrackArea> DragVirtualTrackArea;
 
 protected:
 	void GetSections(TArray<UMovieSceneSection*>& OutSections) override { OutSections = Sections.Array(); }

@@ -33,8 +33,12 @@ struct FPVCarveParams
 
 struct FPVCarve
 {
+	// OutFirstInvalidBranchIndex, when provided, receives the first branch (if any) whose
+	// branchSourceBudNumber either matched none of its own points, or matched a point that is not
+	// the branch's first, so callers can log diagnostics on that rare path without this hot path
+	// paying for a scan otherwise. Left as INDEX_NONE when all branches are valid.
 	static void ApplyCarve(FManagedArrayCollection& OutCollection, const FManagedArrayCollection& SourceCollection, const ECarveBasis CarveBasis,
-	                       const float Carve);
+	                       const float Carve, int32* OutFirstInvalidBranchIndex = nullptr);
 
 	static void UpdatePointScales(PV::Facades::FPointFacade& PointFacadeOut, const PV::Facades::FPointFacade& PointFacadeSource,
 	                              const TArray<int>& BranchPoints, const float LastPointScale, const int32 LastPointIndex, const float CarveRatio,
@@ -44,7 +48,7 @@ struct FPVCarve
 	                                const TMap<int32, int32>& BranchesNewIDsToOldIDs);
 
 	static void CarveFromTop(FManagedArrayCollection& OutCollection, const FManagedArrayCollection& SourceCollection, const float Carve,
-	                         const ECarveBasis CarveBasis);
+	                         const ECarveBasis CarveBasis, int32* OutFirstInvalidBranchIndex = nullptr);
 
 	static void CarveFromBottom(FManagedArrayCollection& OutCollection, const FManagedArrayCollection& SourceCollection, const float Carve);
 

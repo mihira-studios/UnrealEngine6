@@ -275,7 +275,7 @@ void FClusterMergeToNeighborsDataflowNode::Evaluate(UE::Dataflow::FContext& Cont
 				NeighborSelectionMethod == EClusterNeighborSelectionMethodEnum::Dataflow_ClusterNeighborSelectionMethod_LargestNeighbor ?
 				UE::PlanarCut::ENeighborSelectionMethod::LargestNeighbor : UE::PlanarCut::ENeighborSelectionMethod::NearestCenter;
 
-			TArray<int32> Selection = InTransformSelection.AsArray();
+			TArray<int32> Selection = InTransformSelection.AsArrayValidated(*GeomCollection);
 			TArray<double> Volumes;
 			FindBoneVolumes(
 				*GeomCollection,
@@ -309,7 +309,7 @@ void FClusterMergeDataflowNode::Evaluate(UE::Dataflow::FContext& Context, const 
 			Chaos::Facades::FCollectionHierarchyFacade HierarchyFacade(*GeomCollection);
 			HierarchyFacade.GenerateLevelAttribute();
 
-			TArray<int32> Selection = InTransformSelection.AsArray();
+			TArray<int32> Selection = InTransformSelection.AsArrayValidated(*GeomCollection);
 			FFractureEngineClustering::MergeSelectedClusters(*GeomCollection, Selection);
 			SetValue(Context, (const FManagedArrayCollection&)(*GeomCollection), &Collection);
 		}

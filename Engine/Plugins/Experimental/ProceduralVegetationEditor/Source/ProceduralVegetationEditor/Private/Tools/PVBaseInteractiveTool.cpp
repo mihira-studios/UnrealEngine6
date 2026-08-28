@@ -4,6 +4,7 @@
 
 #include "ContextObjectStore.h"
 #include "InteractiveToolManager.h"
+#include "PCGData.h"
 #include "PCGGraphExecutionInspection.h"
 
 #include "AssetEditorMode/Tools/PCGAssetEditorInteractiveTool.h"
@@ -16,16 +17,23 @@
 
 #include "Nodes/PVBaseSettings.h"
 
+#include "Subsystems/IPCGBaseSubsystem.h"
+
 #include "Tools/EdModeInteractiveToolsContext.h"
 
 void UPVBaseInteractiveTool::Setup()
 {
 	Super::Setup();
-
+	
+	if (!ExecutionSource)
+	{
+		return;
+	}
+	
 	InteractiveToolsContext = Cast<UEditorInteractiveToolsContext>(GetToolManager()->GetOuter());
+	check(InteractiveToolsContext);
 	TargetWorld = GetToolManager()->GetWorld();
 
-	// Retrieve NodeSettings from PCG's generic context object
 	NodeSettings = Cast<UPVBaseSettings>(NodeToolContext->NodeSettings);
 
 	if (ensureMsgf(TargetWorld, TEXT("Target World should be valid when setting up a PV tool")))
@@ -40,11 +48,38 @@ void UPVBaseInteractiveTool::Setup()
 		PreviewActor->SetRootComponent(Root);
 	}
 
-	CacheInspectedCollection();
+	IPCGBaseSubsystem* Subsystem = ExecutionSource->GetExecutionState().GetSubsystem();
+	check(Subsystem);
+	Subsystem->GetOnPCGSourceGenerationDone().AddUObject(this, &UPVBaseInteractiveTool::OnGraphExecuted);
+
+	const FPCGGraphExecutionInspection& Inspection = ExecutionSource->GetExecutionState().GetInspection();
+	const UPVToolContextObject* PVToolContext = InteractiveToolsContext->ContextObjectStore->FindContext<UPVToolContextObject>();
+	if (!PVToolContext)
+	{
+		return;
+	}
+
+	Inspection.InspectData(
+		PVToolContext->InspectionStack,
+		[this](const FPCGDataCollection& Data)
+			{
+				if (Data.TaggedData.Num())
+				{
+					CacheData(Data.TaggedData);
+				}
+			}
+	);
 }
 
 void UPVBaseInteractiveTool::Shutdown(EToolShutdownType ShutdownType)
 {
+	if (IPCGBaseSubsystem* Subsystem = ExecutionSource ? ExecutionSource->GetExecutionState().GetSubsystem() : nullptr)
+	{
+		Subsystem->GetOnPCGSourceGenerationDone().RemoveAll(this);
+	}
+	
+	InputData = nullptr;
+	
 	if (PreviewActor)
 	{
 		if (USceneComponent* const RootComponent = PreviewActor->GetRootComponent())
@@ -75,33 +110,66 @@ TObjectPtr<UWorld> UPVBaseInteractiveTool::GetTargetWorld()
 
 bool UPVBaseInteractiveTool::HasCollection() const
 {
-	return Collection.IsValid();
+	return InputData != nullptr;
 }
 
-const FManagedArrayCollection& UPVBaseInteractiveTool::GetCollection()
+const TSharedPtr<FManagedArrayCollection>& UPVBaseInteractiveTool::GetCollection() const
 {
-	check(HasCollection());
-	return *Collection.Get();
+	static const TSharedPtr<FManagedArrayCollection> NullData(nullptr);
+	return InputData != nullptr ? InputData->GetSharedCollection() : NullData;
 }
 
-void UPVBaseInteractiveTool::CacheInspectedCollection()
+void UPVBaseInteractiveTool::OnGraphExecuted(
+	IPCGBaseSubsystem* InSubsystem,
+	IPCGGraphExecutionSource* InExecutionSource,
+	EPCGGenerationStatus InGenerationStatus
+)
 {
-	// Retrieve vegetation collection from PVE-specific context object
-	const UPVToolContextObject* PVToolContext = GetToolManager()->GetContextObjectStore()->FindContext<UPVToolContextObject>();
-	if (!PVToolContext)
+	if (InExecutionSource != ExecutionSource || InGenerationStatus != EPCGGenerationStatus::Completed)
 	{
 		return;
 	}
 
-	const FPCGGraphExecutionInspection& Inspection = ExecutionSource->GetExecutionState().GetInspection();
-	if (const TSharedPtr<FPCGInspectionData> InspectionData = Inspection.GetInspectionDataPtr(PVToolContext->InspectionStack))
+	const FPCGGraphExecutionInspection& Inspection = InExecutionSource->GetExecutionState().GetInspection();
+
+	const UPVToolContextObject* PVToolContext = GetToolManager()->GetContextObjectStore()->FindContext<UPVToolContextObject>();
+	if (!PVToolContext)
 	{
-		if (const FPCGTaggedData* TaggedData = InspectionData->Data ? InspectionData->Data->TaggedData.GetData() : nullptr)
-		{
-			if (const UPVData* PVData = Cast<UPVData>(TaggedData->Data.Get()))
+		InputData = nullptr;
+		return;
+	}
+
+	const bool bHasData = Inspection.InspectData(
+		PVToolContext->InspectionStack,
+		[this](const FPCGDataCollection& Data)
 			{
-				Collection = PVData->GetSharedCollection();
+				if (Data.TaggedData.Num())
+				{
+					if (CacheData(Data.TaggedData))
+					{
+						OnNodeExecuted();
+					}
+				}
 			}
+	);
+	
+	if (!bHasData)
+	{
+		InputData = nullptr;
+	}
+}
+
+bool UPVBaseInteractiveTool::CacheData(const TArray<FPCGTaggedData>& InTaggedData)
+{
+	for (const FPCGTaggedData& TaggedData : InTaggedData)
+	{
+		const UPVData* PVData = Cast<UPVData>(TaggedData.Data.Get());
+		if (PVData != nullptr && InputData != PVData)
+		{
+			InputData = PVData;
+			return true;
 		}
 	}
+	
+	return false;
 }

@@ -265,8 +265,19 @@ struct FMaterialCachedExpressionData
 
 	inline int32 GetNumParameters(EMaterialParameterType Type) const { return GetParameterTypeEntry(Type).ParameterInfoSet.Num(); }
 	int32 FindParameterIndex(EMaterialParameterType Type, const FMemoryImageMaterialParameterInfo& HashedParameterInfo) const;
+	
+	/** Finds parameter by ParameterInfo and fills parameter value and properties in the given FMaterialParameterMetadata. */
 	ENGINE_API bool GetParameterValue(EMaterialParameterType Type, const FMemoryImageMaterialParameterInfo& ParameterInfo, FMaterialParameterMetadata& OutResult) const;
-	void GetParameterValueByIndex(EMaterialParameterType Type, int32 ParameterIndex, FMaterialParameterMetadata& OutResult) const;
+
+	/** Finds parameter by ParameterIndex and fills parameter value and properties in the given FMaterialParameterMetadata. */
+	void FillParameterMetadataByIndex(EMaterialParameterType Type, int32 ParameterIndex, FMaterialParameterMetadata& OutResult) const;
+
+	/** Finds parameter by ParameterIndex and fills parameters properties fields in the given FMaterialParameterMetadata. */
+	void FillParameterPropertiesByIndex(EMaterialParameterType Type, int32 ParameterIndex, FMaterialParameterMetadata& OutResult) const;
+
+	/** Finds parameter by ParameterIndex and fills parameter value field in the given FMaterialParameterMetadata. */
+	void FillParameterValueByIndex(EMaterialParameterType Type, int32 ParameterIndex, FMaterialParameterMetadata& OutResult) const;
+
 	const FGuid& GetExpressionGuid(EMaterialParameterType Type, int32 Index) const;
 	void GetAllParametersOfType(EMaterialParameterType Type, TMap<FMaterialParameterInfo, FMaterialParameterMetadata>& OutParameters) const;
 	void GetAllParameterInfoOfType(EMaterialParameterType Type, TArray<FMaterialParameterInfo>& OutParameterInfo, TArray<FGuid>& OutParameterIds) const;

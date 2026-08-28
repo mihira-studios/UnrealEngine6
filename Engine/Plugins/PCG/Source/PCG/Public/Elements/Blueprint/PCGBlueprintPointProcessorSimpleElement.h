@@ -11,6 +11,8 @@
  * Simple point processor element that supports the following two overrides:
  * - RangePointLoopBody is the more efficient but more complex loop operating on a point range per call.
  * - PointLoopBody is the less efficient but simplest loop operating on a single point per call.
+ * 
+ * Implementation note: Will process the first input pin named 'In', or the first point pin if not found. Same for 'Out' and output pins.
  */
 UCLASS(MinimalAPI, Abstract, BlueprintType, Blueprintable, hidecategories = (Object))
 class UPCGBlueprintPointProcessorSimpleElement : public UPCGBlueprintBaseElement

@@ -7555,7 +7555,7 @@ namespace UE::Mutable::Private
 					{
 						[&]()
 						{
-							if (!SkeletalMesh)
+							if (!SkeletalMesh || SkeletalMesh->LODs.IsEmpty())
 							{
 								StoreSkeletalMesh(Item, nullptr); 
 								return;
@@ -8179,7 +8179,7 @@ namespace UE::Mutable::Private
 					}
 					else
 					{
-						StoreMesh(Item, nullptr);
+						StoreSkeletalMesh(Item, nullptr);
 					}
 					break;
 				}
@@ -8260,7 +8260,7 @@ namespace UE::Mutable::Private
 					}
 					else
 					{
-						StoreMesh(Item, nullptr);
+						StoreSkeletalMesh(Item, nullptr);
 					}
 					break;
 				}

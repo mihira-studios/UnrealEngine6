@@ -33,4 +33,10 @@ private:
 
 	/** Number of frame being currently processed (in flight). */
 	std::atomic<int32> NumActiveFrames = 0;
+
+	/**
+	 * Size in bytes of the first frame's decoded mip 0, recorded once by ProcessImage. Used to size
+	 * the concurrency budget: the source resolution is only known after an image has been decoded.
+	 */
+	std::atomic<uint64> MeasuredMip0Bytes = 0;
 };

@@ -216,12 +216,14 @@ void OutputMipLevel(const uint MipLevel, uint2 MipPixelPos, float4 Color, float 
 	// This is hugly, but compile time.
 	#if CONFIG_GATHER_INPUT_LAYOUT == GATHER_INPUT_LAYOUT_RGB_COC
 	{
+#if !DIM_DISABLE_OUTPUT_MIP0
 		if (MipLevel == 0)
 		{
 			OutputMips_0_SceneColor[MipPixelPos] = OutputSceneColor;
 		}
+#endif
 #if DIM_REDUCE_MIP_COUNT > 1
-		else if (MipLevel == 1)
+		if (MipLevel == 1)
 		{
 			OutputMips_1_SceneColor[MipPixelPos] = OutputSceneColor;
 		}
@@ -241,13 +243,15 @@ void OutputMipLevel(const uint MipLevel, uint2 MipPixelPos, float4 Color, float 
 	}
 	#elif CONFIG_GATHER_INPUT_LAYOUT == GATHER_INPUT_LAYOUT_RGB_ALPHA_COC || CONFIG_GATHER_INPUT_LAYOUT == GATHER_INPUT_LAYOUT_RGB_SEPARATE_COC
 	{
+#if !DIM_DISABLE_OUTPUT_MIP0
 		if (MipLevel == 0)
 		{
 			OutputMips_0_SceneColor[MipPixelPos] = OutputSceneColor;
 			OutputMips_0_SeparateCoc[MipPixelPos] = OutputSeparateCoc;
 		}
+#endif
 #if DIM_REDUCE_MIP_COUNT > 1
-		else if (MipLevel == 1)
+		if (MipLevel == 1)
 		{
 			OutputMips_1_SceneColor[MipPixelPos] = OutputSceneColor;
 			OutputMips_1_SeparateCoc[MipPixelPos] = OutputSeparateCoc;

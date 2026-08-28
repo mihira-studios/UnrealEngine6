@@ -1174,6 +1174,9 @@ namespace UnrealBuildTool
 			// See https://github.com/EpicGames/UnrealEngine/pull/2778 and https://github.com/EpicGames/UnrealEngine/pull/2793 for discussion
 			List<string> ExternalLibraries = [];
 
+			// libcrypto.a and libssl.a share one version script per link; only handle the first of them.
+			bool bOpenSSLIsolationHandled = false;
+
 			// add libraries in a library group
 			ResponseLines.Add(String.Format("--start-group"));
 
@@ -1193,6 +1196,28 @@ namespace UnrealBuildTool
 					if (LinkEnvironment.bIsBuildingDLL && (AdditionalLibraryReference.FullName.Contains("libcrypto", StringComparison.Ordinal) || AdditionalLibraryReference.FullName.Contains("libssl", StringComparison.Ordinal)))
 					{
 						ResponseLines.Add($"--whole-archive \"{NormalizeCommandLinePath(AdditionalLibraryReference, LinkEnvironment.RootPaths)}\" --no-whole-archive");
+
+						// Version-namespace the bundled OpenSSL so a host process' system libcrypto/libssl can't
+						// interpose it (and vice versa). Not --exclude-libs: that would confine an OpenSSL instance (with its state) to each DSO.
+						// Skip for MergeModules since it already hides OpenSSL via its own "local: *;" script and this would
+						// override that (exact match beats "*"), which is likely not desirable.
+						if (!bOpenSSLIsolationHandled && TargetRules?.bMergeModules != true)
+						{
+							FileReference OpenSSLVersionScript = FileReference.Combine(AdditionalLibraryReference.Directory, "UE_OpenSSL.ver");
+							if (FileReference.Exists(OpenSSLVersionScript))
+							{
+								ResponseLines.Add("--undefined-version");
+								ResponseLines.Add($"--version-script=\"{NormalizeCommandLinePath(OpenSSLVersionScript, LinkEnvironment.RootPaths)}\"");
+								LinkAction.PrerequisiteItems.Add(FileItem.GetItemByFileReference(OpenSSLVersionScript));
+							}
+							else
+							{
+								// Missing .ver means this link keeps unversioned OpenSSL symbols and stays exposed to
+								// interposition by a system libcrypto/libssl. Regenerate with GenerateLinuxVersionScript.py.
+								Logger.LogWarning("{Output}: no UE_OpenSSL.ver next to {Archive} - linking bundled OpenSSL without symbol isolation. Regenerate with GenerateLinuxVersionScript.py", OutputFile.Location.GetFileName(), AdditionalLibraryReference.FullName);
+							}
+							bOpenSSLIsolationHandled = true;
+						}
 					}
 					else
 					{

@@ -36,6 +36,18 @@ namespace BlackmagicDesign
 		const uint32_t DefaultAudioSampleRate = static_cast<uint32_t>(bmdDefaultAudioSampleRate);
 		const BMDAudioSampleType DefaultAudioSampleType = bmdAudioSampleType32bitInteger;
 
+		static const ANSICHAR* GetTimecodeFormatName(ETimecodeFormat InTimecodeFormat)
+		{
+			switch (InTimecodeFormat)
+			{
+			case ETimecodeFormat::TCF_LTC:		return "LTC";
+			case ETimecodeFormat::TCF_VITC1:	return "VITC1";
+			case ETimecodeFormat::TCF_Auto:		return "Auto";
+			case ETimecodeFormat::TCF_None:		return "None";
+			}
+			return "Unknown";
+		}
+
 		/** Implements buffer guarding */
 		struct FSampleBufferHolder : public BlackmagicDesign::IInputEventCallback::FFrameBufferHolder
 		{
@@ -579,7 +591,14 @@ namespace BlackmagicDesign
 			{
 				if (ReadTimecodeCounter > 0)
 				{
-					bResult = InChannelOptions.TimecodeFormat == ETimecodeFormat::TCF_None || InChannelOptions.TimecodeFormat == ChannelOptions.TimecodeFormat;
+					// Only one BMDTimecodeFormat is read per channel and it isn't renegotiated while the stream runs,
+					// so the second listener reads the format the first one set. TCF_Auto maps to bmdTimecodeRP188Any
+					// and is accepted in either direction, which can narrow an Auto listener to a single format.
+					const ETimecodeFormat RequestedFormat = InChannelOptions.TimecodeFormat;
+					bResult = RequestedFormat == ETimecodeFormat::TCF_None
+						|| RequestedFormat == ETimecodeFormat::TCF_Auto
+						|| ChannelOptions.TimecodeFormat == ETimecodeFormat::TCF_Auto
+						|| RequestedFormat == ChannelOptions.TimecodeFormat;
 				}
 			}
 
@@ -978,6 +997,20 @@ namespace BlackmagicDesign
 				{
 					Helpers::ETimecodeFormatToBMDTimecodeFormat(InListener.Option.TimecodeFormat, DeviceTimecodeFormat);
 					ChannelOptions.TimecodeFormat = InListener.Option.TimecodeFormat;
+				}
+				else if (InListener.Option.TimecodeFormat != ChannelOptions.TimecodeFormat)
+				{
+					// An Auto listener still reads whatever format the channel settled on, so only an explicit request warrants a warning.
+					if (InListener.Option.TimecodeFormat == ETimecodeFormat::TCF_Auto)
+					{
+						UE_LOGF(LogBlackmagicCore, Verbose,"Timecode format 'Auto' requested on device '%d' is narrowed to '%s', the format the channel is already reading.",
+							ChannelInfo.DeviceIndex, GetTimecodeFormatName(ChannelOptions.TimecodeFormat));
+					}
+					else
+					{
+						UE_LOGF(LogBlackmagicCore, Warning,"Timecode format '%s' requested on device '%d' is not applied, the channel is already reading '%s'.",
+							GetTimecodeFormatName(InListener.Option.TimecodeFormat), ChannelInfo.DeviceIndex, GetTimecodeFormatName(ChannelOptions.TimecodeFormat));
+					}
 				}
 
 				++ReadTimecodeCounter;

@@ -137,10 +137,18 @@ namespace UE::Editor::DataStorage
 		
 		FRowHandleArrayView Rows(TopLevelRowsNode->GetRows());
 
+		// Dedup the roots as they are filled, so we do not create two widgets for the same item
+		TSet<FTedsRowHandle> SeenRoots;
+		SeenRoots.Reserve(Rows.Num());
 		for(const RowHandle RowHandle : Rows)
 		{
 			FTedsRowHandle TedsRowHandle{ .RowHandle = RowHandle };
-			TopLevelRows.Add(TedsRowHandle);
+			bool bAlreadySeen = false;
+			SeenRoots.Add(TedsRowHandle, &bAlreadySeen);
+			if (!bAlreadySeen)
+			{
+				TopLevelRows.Add(TedsRowHandle);
+			}
 		}
 
 		if(ICoreProvider* DataStorage = Model->GetDataStorageInterface())

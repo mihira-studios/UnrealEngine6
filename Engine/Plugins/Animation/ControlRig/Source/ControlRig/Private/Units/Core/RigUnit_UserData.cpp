@@ -5,6 +5,7 @@
 #include "RigVMCore/RigVMMemoryStorage.h"
 #include "Units/RigUnitContext.h"
 #include "Units/Execution/RigUnit_PrepareForExecution.h"
+#include "RigVMPropertyUtils.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(RigUnit_UserData)
 #define LOCTEXT_NAMESPACE "RigUnit_UserData"
@@ -149,29 +150,30 @@ void FRigDispatch_GetUserData::Execute(FRigVMExtendedExecuteContext& InContext, 
 		FString ErrorMessage;
 		if(const UNameSpacedUserData::FUserData* UserData = UserDataObject->GetUserData(Path, &ErrorMessage))
 		{
-			if(UserData->GetProperty())
+			if(const FProperty* UserDataProperty = UserData->GetProperty())
 			{
 #if WITH_EDITOR
-				const FString CPPType = RigVMTypeUtils::GetCPPTypeFromProperty(PropertyResult);
 				const FRigVMRegistry& Registry = FRigVMRegistry::Get();
-				const TRigVMTypeIndex ResultTypeIndex = Registry.GetTypeIndexFromCPPType(CPPType);
+				FName ResultTypeName, UserDataTypeName;
+				UObject* ResultTypeObject = nullptr, *UserDataTypeObject = nullptr;
+				// resolve by type name and object rather than by CPP type string: user defined structs are
+				// registered under a generated unique name, which the property's own CPP type does not match.
+				RigVMPropertyUtils::GetTypeFromProperty(PropertyResult, ResultTypeName, ResultTypeObject);
+				RigVMPropertyUtils::GetTypeFromProperty(UserDataProperty, UserDataTypeName, UserDataTypeObject);
 
-				// Object type will be null for non-uobjects. We deal with this in PostProcessCPPType
-				UObject* CPPObjectType = RigVMTypeUtils::GetCPPTypeObjectFromProperty(UserData->GetProperty());
-				const FString UserDataCPPType = RigVMTypeUtils::PostProcessCPPType(UserData->GetCPPType().ToString(), CPPObjectType);
-				const TRigVMTypeIndex UserDataTypeIndex = Registry.GetTypeIndexFromCPPType(UserDataCPPType);
-
-				if(Registry.CanMatchTypes(ResultTypeIndex, UserDataTypeIndex, true))
+				if(Registry.CanMatchTypes(Registry.GetTypeIndex(ResultTypeName, ResultTypeObject), Registry.GetTypeIndex(UserDataTypeName, UserDataTypeObject), true))
 #endif
 				{
-					URigVMMemoryStorage::CopyProperty(PropertyResult, Result, UserData->GetProperty(), UserData->GetMemory());
-					bFound = true;
-					return;
+					bFound = URigVMMemoryStorage::CopyProperty(PropertyResult, Result, UserDataProperty, UserData->GetMemory());
+					if(bFound)
+					{
+						return;
+					}
 				}
 
 #if WITH_EDITOR
 				static constexpr TCHAR Format[] = TEXT("User data of type '%s' not compatible with pin of type '%s'.");
-				ControlRigContext.Logf(EMessageSeverity::Info, Format, *UserData->GetCPPType().ToString(), *CPPType);
+				ControlRigContext.Logf(EMessageSeverity::Info, Format, *UserData->GetCPPType().ToString(), *RigVMTypeUtils::GetCPPTypeFromProperty(PropertyResult));
 #endif
 			}
 		}

@@ -1116,8 +1116,11 @@ void FMediaTextureResource::ConvertSample(FRHICommandListImmediate& RHICmdList, 
 			const ETextureCreateFlags InputCreateFlags = SrgbTexture ? TexCreate_SRGB : TexCreate_None;
 			const FIntPoint SampleDim = Sample->GetDim();
 
+			// Explicitly catch a removed sRGB flag, which the (flags & InputCreateFlags) subset check in the if below misses.
+			const bool bInputSrgbMismatch = InputTarget.IsValid() && (EnumHasAnyFlags(InputTarget->GetFlags(), TexCreate_SRGB) != SrgbTexture);
+
 			// create a new temp input render target if necessary
-			if (!InputTarget.IsValid() || (InputTarget->GetSizeXY() != SampleDim) || (InputTarget->GetFormat() != InputPixelFormat) || ((InputTarget->GetFlags() & InputCreateFlags) != InputCreateFlags) || (InputTarget->GetNumMips() != SampleNumMips))
+			if (!InputTarget.IsValid() || (InputTarget->GetSizeXY() != SampleDim) || (InputTarget->GetFormat() != InputPixelFormat) || ((InputTarget->GetFlags() & InputCreateFlags) != InputCreateFlags) || bInputSrgbMismatch || (InputTarget->GetNumMips() != SampleNumMips))
 			{
 				const FRHITextureCreateDesc Desc =
 					FRHITextureCreateDesc::Create2D(TEXT("FMediaTextureResource"), SampleDim, InputPixelFormat)
@@ -1717,7 +1720,10 @@ void FMediaTextureResource::CreateIntermediateRenderTarget(FRHICommandListImmedi
 		OutputCreateFlags |= ETextureCreateFlags::RenderTargetable;
 	}
 
-	if ((InClearColor != CurrentClearColor) || !IntermediateTarget.IsValid() || (IntermediateTarget->GetSizeXY() != InDim) || (IntermediateTarget->GetFormat() != InPixelFormat) || ((IntermediateTarget->GetFlags() & OutputCreateFlags) != OutputCreateFlags) || CurrentNumMips != InNumMips)
+	// Explicitly catch a removed sRGB flag, which the (flags & OutputCreateFlags) subset check in the if below misses.
+	const bool bSrgbFlagMismatch = IntermediateTarget.IsValid() && (EnumHasAnyFlags(IntermediateTarget->GetFlags(), TexCreate_SRGB) != bInSRGB);
+
+	if ((InClearColor != CurrentClearColor) || !IntermediateTarget.IsValid() || (IntermediateTarget->GetSizeXY() != InDim) || (IntermediateTarget->GetFormat() != InPixelFormat) || ((IntermediateTarget->GetFlags() & OutputCreateFlags) != OutputCreateFlags) || bSrgbFlagMismatch || CurrentNumMips != InNumMips)
 	{
 		MipGenerationCache.SafeRelease();
 

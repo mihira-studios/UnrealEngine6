@@ -207,18 +207,7 @@ namespace UE::MovieScene
 	// expected on bone[0]. No-op when the destination keeps the root in world space.
 	static FTransform ConvertRootAttributeToComponentSpace(const FTransform& InAttributeValue, const FMovieSceneMixerRootMotionComponentData& InRootMotionData)
 	{
-		if (!InRootMotionData.bComponentSpaceRoot)
-		{
-			return InAttributeValue;
-		}
-
-		FTransform Result = InAttributeValue * InRootMotionData.ActorTransform.Inverse();
-		TOptional<FQuat> InverseMeshToActorRotation = InRootMotionData.GetInverseMeshToActorRotation();
-		if (InverseMeshToActorRotation.IsSet())
-		{
-			Result.SetTranslation(InverseMeshToActorRotation.GetValue().Inverse() * Result.GetTranslation());
-		}
-		return Result;
+		return InRootMotionData.ConvertWorldSpaceRootToComponentSpace(InAttributeValue);
 	}
 
 } // namespace UE::MovieScene
@@ -229,6 +218,22 @@ TOptional<FQuat> FMovieSceneMixerRootMotionComponentData::GetInverseMeshToActorR
 {
 	UE::TReadScopeLock ScopeLock(RootMotionLock);
 	return InverseMeshToActorRotation;
+}
+
+FTransform FMovieSceneMixerRootMotionComponentData::ConvertWorldSpaceRootToComponentSpace(const FTransform& InWorldSpaceRoot) const
+{
+	if (!bComponentSpaceRoot)
+	{
+		return InWorldSpaceRoot;
+	}
+
+	FTransform Result = InWorldSpaceRoot * ActorTransform.Inverse();
+	const TOptional<FQuat> InverseMeshRotation = GetInverseMeshToActorRotation();
+	if (InverseMeshRotation.IsSet())
+	{
+		Result.SetTranslation(InverseMeshRotation.GetValue().Inverse() * Result.GetTranslation());
+	}
+	return Result;
 }
 
 void FMovieSceneMixerRootMotionComponentData::Initialize()
@@ -289,6 +294,27 @@ void FMovieSceneMixerRootMotionComponentData::Initialize()
 		|| (RootDestination == EMovieSceneRootMotionDestination::Component && RootComponent != Target);
 }
 
+void FMovieSceneMixerRootMotionComponentData::UpdateActorTransformBaseline()
+{
+	// Only destinations that drive a scene component (Actor, Component) can re-apply root motion
+	// on top of a manual key. Target is null for RootBone/Discard/Attribute, where nothing moves a
+	// component and there is no baseline to re-base.
+	USceneComponent* TargetComponent = Target.Get();
+	if (!TargetComponent)
+	{
+		return;
+	}
+
+	// AppliedRootMotionOffset maps from ActorTransform space to the transform applied to the target,
+	// so inverting it and applying to the target's current transform recovers the baseline in
+	// ActorTransform space. This holds whether the target is the root component or an offset
+	// skeletal mesh component, since that offset is already baked into AppliedRootMotionOffset.
+	// bActorTransformSet keeps this baseline until the next evaluation cycle recaptures it.
+	const FTransform CurrentTransform = TargetComponent->GetRelativeTransform();
+	ActorTransform = AppliedRootMotionOffset.Inverse() * CurrentTransform;
+	bActorTransformSet = true;
+}
+
 FAnimNextConvertRootMotionToWorldSpaceTask::FAnimNextConvertRootMotionToWorldSpaceTask(const TSharedPtr<FMovieSceneMixerRootMotionComponentData>& InRootMotionData, const FTransform& InTransformOrigin, const FTransform& InRootTransform, const FVector& InRootOffsetOrigin, ESpaceConversions InConversions)
 	: WeakRootMotionData(InRootMotionData)
 	, RootTransform(InRootTransform)
@@ -312,6 +338,10 @@ void FAnimNextConvertRootMotionToWorldSpaceTask::Execute(UE::UAF::FEvaluationVM&
 	if (CaptureAnimSpaceRoot)
 	{
 		*CaptureAnimSpaceRoot = FTransform::Identity;
+	}
+	if (CaptureAnimSpaceAccumulated)
+	{
+		*CaptureAnimSpaceAccumulated = FTransform::Identity;
 	}
 
 	if (VM.GetActiveNamedSet())
@@ -370,6 +400,10 @@ void FAnimNextConvertRootMotionToWorldSpaceTask::Execute(UE::UAF::FEvaluationVM&
 	{
 		*CaptureAnimSpaceRoot = RelativeTransform;
 	}
+	if (CaptureAnimSpaceAccumulated)
+	{
+		*CaptureAnimSpaceAccumulated = AnimSpaceAccumulatedTransform;
+	}
 
 	if (RootMotionData && EnumHasAnyFlags(Conversions, ESpaceConversions::ComponentToActorRotation))
 	{
@@ -391,8 +425,20 @@ void FAnimNextConvertRootMotionToWorldSpaceTask::Execute(UE::UAF::FEvaluationVM&
 
 	if (EnumHasAnyFlags(Conversions, ESpaceConversions::WorldSpaceComponentTransformCompensation) && RootMotionData)
 	{
-		RelativeTransform = RootMotionData->ComponentToActorTransform * RelativeTransform;
+		if (RootMotionData->bComponentSpaceRoot)
+		{
+			// Cancel out the mesh's offset from the actor root so the root motion lands at the
+			// authored transform regardless of how the mesh sits within the actor.
+			RelativeTransform = RelativeTransform * RootMotionData->ActorTransform.Inverse()
+				* RootMotionData->ComponentToActorTransform * RootMotionData->ActorTransform;
+		}
+		else
+		{
+			RelativeTransform = RootMotionData->ComponentToActorTransform * RelativeTransform;
+		}
 	}
+
+	RelativeTransform.NormalizeRotation();
 
 	RootMotionAttribute->Value = RelativeTransform;
 }

@@ -112,16 +112,11 @@ namespace PVGrafter
 		auto BudNumberAttribute = PV::FPointBudNumberAttribute::GetAttribute(OutCollection);
 		auto BranchPointsAttribute = PV::FBranchPointsAttribute::GetAttribute(OutCollection);
 		auto PointLengthFromRootAttribute = PV::FPointLengthFromRootAttribute::GetAttribute(OutCollection);
-		if (!ensure(PV::ValidateAttributeCollection(
+		if (!PV::ValidateAttributeCollection(
 			BudNumberAttribute,
 			BranchPointsAttribute,
 			PointLengthFromRootAttribute
-		)))
-		{
-			return;
-		}
-
-		if (!ensure(BudNumberAttribute.Num() > 0))
+		))
 		{
 			return;
 		}
@@ -389,6 +384,11 @@ void FPVGrafter::SetGraft(FManagedArrayCollection& OutCollection,
 	PV::Facades::FPointFacade PointFacadeSourceGraft(SourceGraftCollection);
 	const PV::Facades::FBranchFacade BranchFacadeSourceGraft(SourceGraftCollection);
 
+	if (BranchFacadeSourceGraft.GetElementCount() == 0) // Source graft contains no branches, we are done.
+	{
+		return;
+	}
+
 	int32 SourceGraftTrunkBranchIndex = INDEX_NONE;
 	for (int32 i = 0; i < BranchFacadeSourceGraft.GetElementCount(); ++i)
 	{
@@ -398,10 +398,18 @@ void FPVGrafter::SetGraft(FManagedArrayCollection& OutCollection,
 			break;
 		}
 	}
-	check(SourceGraftTrunkBranchIndex != INDEX_NONE)
+	
+	if (!ensureMsgf(SourceGraftTrunkBranchIndex != INDEX_NONE, TEXT("Source graft contains no trunk branch")))
+	{
+		return;
+	}
 
 	const TArray<int32>& SourceGraftTrunkPoints = BranchFacadeSourceGraft.GetPoints(SourceGraftTrunkBranchIndex);
-	check(SourceGraftTrunkPoints.Num() > 0);
+	if (!ensureMsgf(SourceGraftTrunkPoints.Num() > 0, TEXT("Source graft trunk branch contains no points")))
+	{
+		return;
+	}
+
 	const int32 SourceGraftTrunkRootPointIndex = SourceGraftTrunkPoints[0];
 
 	// Compute graft trunk length

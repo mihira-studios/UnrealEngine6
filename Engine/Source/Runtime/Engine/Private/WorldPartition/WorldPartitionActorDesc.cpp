@@ -131,8 +131,48 @@ void FWorldPartitionActorDesc::Init(const AActor* InActor)
 	
 	if (!bIsDefaultActorDesc)
 	{
+		const AActor* AttachParentActor = InActor->GetAttachParentActor();
+		if (AttachParentActor)
+		{
+			while (AttachParentActor->GetParentActor())
+			{
+				AttachParentActor = AttachParentActor->GetParentActor();
+			}
+			ParentActor = AttachParentActor->GetActorGuid();
+		}
+
 		ActorTransform = InActor->GetActorTransform();
-		ActorTransformRelative = InActor->GetRootComponent() ? InActor->GetRootComponent()->GetRelativeTransform() : ActorTransform;
+
+		const USceneComponent* RootComponent = InActor->GetRootComponent();
+
+		// Set ActorTransformRelative so that ActorTransformRelative * ParentTransform == ActorTransform, where
+		//    ParentTransform = (AttachParentActor != nullptr) ? AttachParentActor->GetActorTransform() : FTransform::Identity.
+		// We can use RootComponent->GetRelativeTransform() as an optimization if and only if:
+		// - there is a root component, AND
+		//  - there is no attach parent (ParentTransform is identity), OR
+		//   - none of the absolute loc/rot/scale flags are set (otherwise those channels hold world-space values), AND
+		//   - the root is attached to AttachParentActor's root component itself - not a sub-component, and without child-actor hops, AND
+		//   - the attach socket is NAME_None (a socket would fold its offset into GetRelativeTransform()'s frame).
+		// Otherwise GetRelativeTransform() is in a different frame than ParentTransform, so derive it from world transforms.
+		const bool bRelativeTransformInParentFrame =
+			RootComponent &&
+				(!AttachParentActor ||
+					(!RootComponent->IsUsingAbsoluteLocation() &&
+					 !RootComponent->IsUsingAbsoluteRotation() &&
+					 !RootComponent->IsUsingAbsoluteScale() &&
+					  RootComponent->GetAttachParent() == AttachParentActor->GetRootComponent() &&
+					  RootComponent->GetAttachSocketName() == NAME_None)
+				);
+		if (bRelativeTransformInParentFrame)
+		{
+			ActorTransformRelative = AttachParentActor ? RootComponent->GetRelativeTransform() : ActorTransform;
+		}
+		else
+		{
+			// GetRelativeTransform() is not in ParentActor's frame here (absolute channels, a non-default socket, or
+			// attachment to a non-root / child-actor component), so derive the relative transform from world transforms.
+			ActorTransformRelative = AttachParentActor ? ActorTransform.GetRelativeTransform(AttachParentActor->GetActorTransform()) : ActorTransform;
+		}
 
 		InActor->GetStreamingBounds(RuntimeBounds, EditorBounds);
 		FixupStreamingBounds();
@@ -194,16 +234,6 @@ void FWorldPartitionActorDesc::Init(const AActor* InActor)
 	{
 		FolderPath = InActor->GetFolderPath();
 		FolderGuid = InActor->GetFolderGuid();
-
-		const AActor* AttachParentActor = InActor->GetAttachParentActor();
-		if (AttachParentActor)
-		{
-			while (AttachParentActor->GetParentActor())
-			{
-				AttachParentActor = AttachParentActor->GetParentActor();
-			}
-			ParentActor = AttachParentActor->GetActorGuid();
-		}
 
 		const ActorsReferencesUtils::FGetActorReferencesParams Params = ActorsReferencesUtils::FGetActorReferencesParams(const_cast<AActor*>(InActor));
 		TArray<ActorsReferencesUtils::FActorReference> ActorReferences = ActorsReferencesUtils::GetActorReferences(Params);
@@ -425,6 +455,7 @@ bool FWorldPartitionActorDesc::ShouldResave(const FWorldPartitionActorDesc* Othe
 		EditorBoundsRelative.IsValid() != Other->EditorBoundsRelative.IsValid() ||
 		HLODLayer != Other->HLODLayer ||
 		ParentActor != Other->ParentActor ||
+		!ActorTransformRelative.Equals(Other->ActorTransformRelative, 0.1f) ||
 		ContentBundleGuid != Other->ContentBundleGuid ||
 		!CompareUnsortedArrays(DataLayers, Other->DataLayers) ||
 		!CompareUnsortedArrays(References, Other->References) ||

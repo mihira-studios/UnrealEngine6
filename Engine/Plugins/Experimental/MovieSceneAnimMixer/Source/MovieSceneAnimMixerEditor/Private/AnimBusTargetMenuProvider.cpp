@@ -11,6 +11,8 @@
 #include "MovieSceneMixedAnimationTarget.h"
 #include "MovieSceneSequence.h"
 #include "Systems/MovieSceneAnimMixerSystem.h"
+#include "Layout/WidgetPath.h"
+#include "Widgets/SWindow.h"
 #include "Widgets/Input/SEditableTextBox.h"
 
 #define LOCTEXT_NAMESPACE "AnimBusTargetMenuProvider"
@@ -49,13 +51,17 @@ void FAnimBusTargetMenuProvider::PopulateBusTargetSubmenu(
 	TSharedPtr<ISequencer> Sequencer,
 	UMovieSceneAnimationMixerTrack* Track)
 {
-	TArray<UMovieSceneAnimationMixerTrack*> TracksForObject = Sequencer
-		? AnimMixerEditorBusUtils::GatherMixerTracksForSameObject(Track, *Sequencer)
-		: TArray<UMovieSceneAnimationMixerTrack*>();
+	// Buses are scoped per bound object, so list only those referenced by this
+	// character's tracks. Resolve from the track, or from the bound object when
+	// there is no track yet.
+	TArray<UMovieSceneAnimationMixerTrack*> TracksForObject;
+	if (Sequencer)
+	{
+		TracksForObject = Track
+			? AnimMixerEditorBusUtils::GatherMixerTracksForSameObject(Track, *Sequencer)
+			: AnimMixerEditorBusUtils::GatherMixerTracksForBoundObject(BoundObject, *Sequencer);
+	}
 
-	// List buses referenced by this character. Buses are scoped per bound object,
-	// so only surface buses this character's own tracks reference - buses on other
-	// characters are unreachable from here.
 	TArray<FName> KnownBuses = AnimMixerEditorBusUtils::GatherBusNamesFromTracks(TracksForObject);
 
 	for (const FName& BusName : KnownBuses)
@@ -91,6 +97,33 @@ void FAnimBusTargetMenuProvider::PopulateBusTargetSubmenu(
 				FSlateApplication::Get().DismissAllMenus();
 			}
 		});
+
+	// Focus the text box and claim the window's focus-on-activate widget, so a
+	// co-hosted asset picker (in the add-track menu) can't reclaim keyboard focus
+	// and divert typing to its search box.
+	TextBox->RegisterActiveTimer(0.0f, FWidgetActiveTimerDelegate::CreateLambda(
+		[WeakTextBox = TWeakPtr<SEditableTextBox>(TextBox)](double, float) -> EActiveTimerReturnType
+		{
+			TSharedPtr<SEditableTextBox> Box = WeakTextBox.Pin();
+			if (!Box.IsValid())
+			{
+				return EActiveTimerReturnType::Stop;
+			}
+
+			FWidgetPath WidgetToFocusPath;
+			if (FSlateApplication::Get().GeneratePathToWidgetUnchecked(Box.ToSharedRef(), WidgetToFocusPath) && WidgetToFocusPath.IsValid())
+			{
+				FSlateApplication::Get().SetKeyboardFocus(WidgetToFocusPath, EFocusCause::SetDirectly);
+				if (TSharedPtr<SWindow> Window = WidgetToFocusPath.GetWindow())
+				{
+					Window->SetWidgetToFocusOnActivate(Box);
+				}
+				return EActiveTimerReturnType::Stop;
+			}
+
+			// Not in a window yet; retry next tick.
+			return EActiveTimerReturnType::Continue;
+		}));
 
 	MenuBuilder.AddWidget(
 		SNew(SHorizontalBox)

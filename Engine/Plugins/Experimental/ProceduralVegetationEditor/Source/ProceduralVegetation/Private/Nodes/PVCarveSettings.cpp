@@ -7,8 +7,36 @@
 #include "GeometryCollection/ManagedArrayCollection.h"
 #include "Helpers/PCGSettingsHelpers.h"
 #include "PVCommon.h"
+#include "Facades/PVBranchFacade.h"
+#include "Facades/PVPointFacade.h"
+#include "Helpers/PVDiagnosticHelper.h"
+#include "ProceduralVegetationModule.h"
 
 #define LOCTEXT_NAMESPACE "PVCarveSettings"
+
+namespace
+{
+	// Formats a single branch's source-bud diagnostic for logging. Only called on the failure path,
+	// after Carve reports a branch whose branchSourceBudNumber either matched none of its own points,
+	// or matched a point that is not the branch's first.
+	FString DescribeCarveBranch(const FManagedArrayCollection& InCollection, const int32 BranchIndex)
+	{
+		const PV::Facades::FBranchFacade BranchFacade(InCollection);
+		const PV::Facades::FPointFacade PointFacade(InCollection);
+
+		const TArray<int32>& BranchPoints = BranchFacade.GetPoints(BranchIndex);
+
+		FString PointBudNumbers;
+		for (const int32 PointIndex : BranchPoints)
+		{
+			PointBudNumbers += FString::Printf(TEXT("%d "), PointFacade.GetBudNumber(PointIndex));
+		}
+
+		return FString::Printf(
+			TEXT("branch %d: branchSourceBudNumber=%d vs its %d point bud numbers [ %s]"),
+			BranchIndex, BranchFacade.GetBranchSourceBudNumber(BranchIndex), BranchPoints.Num(), *PointBudNumbers);
+	}
+}
 
 #if WITH_EDITOR
 FLinearColor UPVCarveSettings::GetNodeTitleColor() const
@@ -73,7 +101,21 @@ bool FPVCarveElement::ExecuteInternal(FPCGContext* InContext) const
 			UPVGrowthData* OutManagedArrayCollectionData = FPCGContext::NewObject_AnyThread<UPVGrowthData>(InContext);
 
 			auto [CarveBasis, Carve] = InputSettings->CarveSettings;
-			FPVCarve::ApplyCarve(OutCollection, SourceCollection, CarveBasis, Carve);
+
+			// Carve reports the first branch (if any) whose branchSourceBudNumber either matched none of its
+			// own points, or matched a point that is not the branch's first. The diagnostic below only pays for
+			// the offending-branch formatting and node-chain walk on that rare path, leaving the common case
+			// free of extra work.
+			int32 InvalidBranchIndex = INDEX_NONE;
+			FPVCarve::ApplyCarve(OutCollection, SourceCollection, CarveBasis, Carve, &InvalidBranchIndex);
+
+			if (InvalidBranchIndex != INDEX_NONE)
+			{
+				UE_LOG(LogProceduralVegetation, Error,
+					TEXT("Carve hit a branch with a mismatched source bud number (see ensure above). %s | CarveBasis=%d | upstream nodes: %s"),
+					*DescribeCarveBranch(SourceCollection, InvalidBranchIndex), static_cast<int32>(CarveBasis),
+					*PV::Diagnostic::GetUpstreamNodeChain(InContext->Node));
+			}
 
 			OutManagedArrayCollectionData->Initialize(MoveTemp(OutCollection));
 			InContext->OutputData.TaggedData.Emplace(OutManagedArrayCollectionData);

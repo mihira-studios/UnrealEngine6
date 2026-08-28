@@ -30,6 +30,12 @@ size_t stbds_rehash_items;
 // int *prev_allocs[65536];
 // int num_prev;
 
+ptrdiff_t stbds_arrcheckcount(ptrdiff_t count)
+{
+	STB_COMMON_ASSERTF(count >= 0, "negative array length or capacity (%lld)", (long long)count);
+	return count;
+}
+
 void* stbds_arrinlinef(size_t* buf, size_t elemsize, size_t elemcount)
 {
 	stbds_array_header* h = (stbds_array_header*)buf;
@@ -52,6 +58,7 @@ void* stbds_arrinline_suballocf(void* a, size_t min_capacity)
 	}
 
 	stbds_array_header* h = stbds_header(a);
+	STB_COMMON_ASSERT(h->length >= 0 && h->capacity >= h->length);
 
 	// Get the end of the existing array and buffer from the capacity -- used_end is rounded upward to word size
 	char* used_end = (char*)a + ((h->elemsize * h->length + sizeof(size_t) - 1) & ~(sizeof(size_t) - 1));
@@ -84,8 +91,15 @@ void* stbds_arrgrowf(void* a, size_t elemsize, size_t addlen, size_t min_cap)
 {
 	stbds_array_header temp = {0};	// force debugging
 	void* b;
-	size_t min_len = stbds_arrlen(a) + addlen;
+	size_t min_len;
 	(void)sizeof(temp);
+
+	// Last chance to catch a length that underflowed upstream: every array allocation funnels through here, and
+	// without this the request reaches the allocator and surfaces as a multi-exabyte out-of-memory report.
+	STB_COMMON_ASSERTF((ptrdiff_t)addlen >= 0 && (ptrdiff_t)min_cap >= 0,
+					   "invalid array growth request (addlen=%lld, min_cap=%lld)", (long long)addlen, (long long)min_cap);
+
+	min_len = stbds_arrlen(a) + addlen;
 
 	// compute the minimum capacity needed
 	if (min_len > min_cap)

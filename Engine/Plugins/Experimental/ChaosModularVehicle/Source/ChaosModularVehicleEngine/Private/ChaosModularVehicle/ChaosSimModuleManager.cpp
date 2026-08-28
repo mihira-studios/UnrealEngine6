@@ -379,6 +379,14 @@ void FSimModuleOutputRecord::Clear()
 
 void FChaosSimModuleManager::ParallelUpdateVehicles()
 {
+	if (AsyncCallback == nullptr || AsyncCallback->GetSolver() == nullptr)
+	{
+		UE_LOG(LogModularVehicleSim, Warning,
+			TEXT("ParallelUpdateVehicles: skipping update because %s is null"),
+			(AsyncCallback == nullptr) ? TEXT("AsyncCallback") : TEXT("AsyncCallback->GetSolver()"));
+		return;
+	}
+
 	// Friendly reminder: Results time is the time at the END of an async step
 	const double ResultsTime = AsyncCallback->GetSolver()->GetPhysicsResultsTime_External();
 	const double AsyncDt = AsyncCallback->GetSolver()->GetAsyncDeltaTime();
@@ -399,6 +407,10 @@ void FChaosSimModuleManager::ParallelUpdateVehicles()
 			// We process all events we find to never miss one
 			for (int32 VehicleIdx = 0; VehicleIdx < NextAsyncOutput->VehicleOutputs.Num(); ++VehicleIdx)
 			{
+			    if (NextAsyncOutput->VehicleOutputs[VehicleIdx] == nullptr)
+			    {
+			        continue;
+			    }
 				TArray<Chaos::FCreatedModule>& NewlyCreatedModuleGuids = NextAsyncOutput->VehicleOutputs[VehicleIdx]->VehicleSimOutput.NewlyCreatedModuleGuids;
 				if (NewlyCreatedModuleGuids.Num() > 0 && VehicleIdx < CombinedNewlyCreatedModuleGuids.Num())
 				{

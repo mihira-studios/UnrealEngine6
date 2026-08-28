@@ -692,6 +692,17 @@ const UObject* FPCGSelectionKey::GetObjectFromPath() const
 
 FArchive& operator<<(FArchive& Ar, FPCGSelectionKey& Key)
 {
+	// The JSON object-graph stringify archive (used for text/JSON level diffing) runs with a
+	// null custom property list to suppress reflected-property serialization. Tagged-property
+	// serialization asserts in that mode (see UStruct::SerializeVersionedTaggedProperties).
+	// This archive only emits text and never round-trips through the linker, so returning early
+	// here does not affect the binary on-disk format or the export SerialSize.
+	// If we change the storage of these (in an property-backed array) then we could just use normal property-based serialization
+	if (Ar.ArUseCustomPropertyList)
+	{
+		return Ar;
+	}
+
 	// Serialize the normal UPROPERTY data
 	if (Ar.IsLoading() || Ar.IsSaving())
 	{

@@ -27,6 +27,12 @@
 const FName FSequencerEditTool_Movement::Identifier = "Movement";
 
 
+UE::Sequencer::STrackAreaView& FSequencerEditTool_Movement::GetEventTrackArea(SWidget& OwnerWidget)
+{
+	return static_cast<UE::Sequencer::STrackAreaView&>(OwnerWidget);
+}
+
+
 FSequencerEditTool_Movement::FSequencerEditTool_Movement(FSequencer& InSequencer, UE::Sequencer::STrackAreaView& InTrackArea)
 	: FSequencerEditTool(InSequencer)
 	, TrackArea(InTrackArea)
@@ -47,7 +53,9 @@ FReply FSequencerEditTool_Movement::OnMouseButtonDown(SWidget& OwnerWidget, cons
 
 	if (MouseEvent.GetEffectingButton() == EKeys::LeftMouseButton || MouseEvent.GetEffectingButton() == EKeys::MiddleMouseButton)
 	{
-		const FVirtualTrackArea VirtualTrackArea = SequencerWidget->GetVirtualTrackArea(&TrackArea);
+		WeakDragTrackArea = StaticCastSharedRef<STrackAreaView>(OwnerWidget.AsShared());
+
+		const FVirtualTrackArea VirtualTrackArea = SequencerWidget->GetVirtualTrackArea(&GetEventTrackArea(OwnerWidget));
 
 		DelayedDrag = FDelayedDrag_Hotspot(VirtualTrackArea.CachedTrackAreaGeometry().AbsoluteToLocal(MouseEvent.GetScreenSpacePosition()), MouseEvent.GetEffectingButton(), Hotspot);
 
@@ -88,7 +96,7 @@ FReply FSequencerEditTool_Movement::OnMouseMove(SWidget& OwnerWidget, const FGeo
 	if (DelayedDrag.IsSet())
 	{
 		TSharedRef<SSequencer> SequencerWidget = Sequencer.GetUnderlyingSequencerWidget();
-		const FVirtualTrackArea VirtualTrackArea = SequencerWidget->GetVirtualTrackArea(&TrackArea);
+		const FVirtualTrackArea VirtualTrackArea = SequencerWidget->GetVirtualTrackArea(&GetEventTrackArea(OwnerWidget));
 
 		FReply Reply = FReply::Handled();
 
@@ -311,7 +319,7 @@ FReply FSequencerEditTool_Movement::OnMouseButtonUp(SWidget& OwnerWidget, const 
 	{
 		TSharedRef<SSequencer> SequencerWidget = Sequencer.GetUnderlyingSequencerWidget();
 
-		DragOperation->OnEndDrag(MouseEvent, MyGeometry.AbsoluteToLocal(MouseEvent.GetScreenSpacePosition()), SequencerWidget->GetVirtualTrackArea(&TrackArea));
+		DragOperation->OnEndDrag(MouseEvent, MyGeometry.AbsoluteToLocal(MouseEvent.GetScreenSpacePosition()), SequencerWidget->GetVirtualTrackArea(&GetEventTrackArea(OwnerWidget)));
 		DragOperation = nullptr;
 
 		const bool bIsDuplicateEvent =
@@ -392,13 +400,25 @@ int32 FSequencerEditTool_Movement::OnPaint(const FGeometry& AllottedGeometry, co
 {
 	using namespace UE::Sequencer;
 
+	// This tool is shared between the main and pinned track areas, so OnPaint is invoked for both.
+	// The vertical position lines are timeline references and are drawn in both areas; the drop
+	// preview, cursor and the time/offset labels are drawn only in the area the drag is happening in
+	// to avoid duplicating them. SWidget::Paint sets GetPaintSpaceGeometry() before calling OnPaint,
+	// so the currently-painting area is the drag area when its origin matches. Mirrors
+	// FSequencerEditTool_Selection::OnPaint.
+	const TSharedPtr<STrackAreaView> DragTrackArea = WeakDragTrackArea.Pin();
+	const STrackAreaView& OwnerTrackArea = DragTrackArea.IsValid() ? *DragTrackArea : TrackArea;
+	const FVector2D PaintOrigin = AllottedGeometry.GetAccumulatedLayoutTransform().GetTranslation();
+	const FVector2D OwnerOrigin = OwnerTrackArea.GetPaintSpaceGeometry().GetAccumulatedLayoutTransform().GetTranslation();
+	const bool bIsOwnerArea = PaintOrigin.Equals(OwnerOrigin);
+
 	// Let the drag operation paint first (for preview indicators)
-	if (DragOperation.IsValid())
+	if (bIsOwnerArea && DragOperation.IsValid())
 	{
 		LayerId = DragOperation->OnPaint(AllottedGeometry, MyCullingRect, OutDrawElements, LayerId);
 	}
 
-	if (CursorDecorator)
+	if (bIsOwnerArea && CursorDecorator)
 	{
 		FSlateDrawElement::MakeBox(
 			OutDrawElements,
@@ -434,14 +454,16 @@ int32 FSequencerEditTool_Movement::OnPaint(const FGeometry& AllottedGeometry, co
 				const FVector2D OldPos = FVector2D(VirtualTrackArea.FrameToPixel(OriginalHotspotTime), InitialY);
 				const FVector2D NewPos = FVector2D(VirtualTrackArea.FrameToPixel(CurrentTime), InitialY);
 
+				// Span the height of the track area currently being painted so the lines fill both the
+				// main and pinned areas, not just the area the drag started in.
 				TArray<FVector2D> LinePoints;
 				{
 					LinePoints.AddUninitialized(2);
 					LinePoints[0] = FVector2D(0.0f, 0.0f);
-					LinePoints[1] = FVector2D(0.0f, VirtualTrackArea.GetPhysicalSize().Y);
+					LinePoints[1] = FVector2D(0.0f, AllottedGeometry.GetLocalSize().Y);
 				}
 
-				// draw old position vertical
+				// draw old position vertical (drawn in both track areas)
 				FSlateDrawElement::MakeLines(
 					OutDrawElements,
 					LayerId + 1,
@@ -452,7 +474,7 @@ int32 FSequencerEditTool_Movement::OnPaint(const FGeometry& AllottedGeometry, co
 					false
 				);
 
-				// draw new position vertical
+				// draw new position vertical (drawn in both track areas)
 				FSlateDrawElement::MakeLines(
 					OutDrawElements,
 					LayerId + 1,
@@ -463,54 +485,59 @@ int32 FSequencerEditTool_Movement::OnPaint(const FGeometry& AllottedGeometry, co
 					false
 				);
 
-				// draw time string
-				const FString TimeString = TimeToString(CurrentTime, false);
-				const FVector2D TimeStringSize = FontMeasureService->Measure(TimeString, SmallLayoutFont);
-				const FVector2D TimePos = FVector2D(NewPos.X - MousePadding - TimeStringSize.X, NewPos.Y - 0.5f * TimeStringSize.Y);
+				// The time and offset readouts follow the cursor, so draw them only in the area the
+				// drag is happening in rather than duplicating them across both track areas.
+				if (bIsOwnerArea)
+				{
+					// draw time string
+					const FString TimeString = TimeToString(CurrentTime, false);
+					const FVector2D TimeStringSize = FontMeasureService->Measure(TimeString, SmallLayoutFont);
+					const FVector2D TimePos = FVector2D(NewPos.X - MousePadding - TimeStringSize.X, NewPos.Y - 0.5f * TimeStringSize.Y);
 
-				FSlateDrawElement::MakeBox( 
-					OutDrawElements,
-					LayerId + 2, 
-					AllottedGeometry.ToPaintGeometry(TimeStringSize + 2.0f * BoxPadding, FSlateLayoutTransform(TimePos - BoxPadding)),
-					FAppStyle::GetBrush("WhiteBrush"),
-					ESlateDrawEffect::None, 
-					FLinearColor::Black.CopyWithNewOpacity(0.5f)
-				);
+					FSlateDrawElement::MakeBox(
+						OutDrawElements,
+						LayerId + 2,
+						AllottedGeometry.ToPaintGeometry(TimeStringSize + 2.0f * BoxPadding, FSlateLayoutTransform(TimePos - BoxPadding)),
+						FAppStyle::GetBrush("WhiteBrush"),
+						ESlateDrawEffect::None,
+						FLinearColor::Black.CopyWithNewOpacity(0.5f)
+					);
 
-				FSlateDrawElement::MakeText(
-					OutDrawElements,
-					LayerId + 3,
-					AllottedGeometry.ToPaintGeometry(TimeStringSize, FSlateLayoutTransform(TimePos)),
-					TimeString,
-					SmallLayoutFont,
-					ESlateDrawEffect::None,
-					DrawColor
-				);
+					FSlateDrawElement::MakeText(
+						OutDrawElements,
+						LayerId + 3,
+						AllottedGeometry.ToPaintGeometry(TimeStringSize, FSlateLayoutTransform(TimePos)),
+						TimeString,
+						SmallLayoutFont,
+						ESlateDrawEffect::None,
+						DrawColor
+					);
 
-				// draw offset string
-				FFrameTime OffsetTime = GetHotspotOffsetTime(CurrentTime);
-				const FString OffsetString = TimeToString(OffsetTime, true);
-				const FVector2D OffsetStringSize = FontMeasureService->Measure(OffsetString, SmallLayoutFont);
-				const FVector2D OffsetPos = FVector2D(NewPos.X + MousePadding, NewPos.Y - 0.5f * OffsetStringSize.Y);
+					// draw offset string
+					FFrameTime OffsetTime = GetHotspotOffsetTime(CurrentTime);
+					const FString OffsetString = TimeToString(OffsetTime, true);
+					const FVector2D OffsetStringSize = FontMeasureService->Measure(OffsetString, SmallLayoutFont);
+					const FVector2D OffsetPos = FVector2D(NewPos.X + MousePadding, NewPos.Y - 0.5f * OffsetStringSize.Y);
 
-				FSlateDrawElement::MakeBox( 
-					OutDrawElements,
-					LayerId + 2, 
-					AllottedGeometry.ToPaintGeometry(OffsetStringSize + 2.0f * BoxPadding, FSlateLayoutTransform(OffsetPos - BoxPadding)),
-					FAppStyle::GetBrush("WhiteBrush"),
-					ESlateDrawEffect::None, 
-					FLinearColor::Black.CopyWithNewOpacity(0.5f)
-				);
+					FSlateDrawElement::MakeBox(
+						OutDrawElements,
+						LayerId + 2,
+						AllottedGeometry.ToPaintGeometry(OffsetStringSize + 2.0f * BoxPadding, FSlateLayoutTransform(OffsetPos - BoxPadding)),
+						FAppStyle::GetBrush("WhiteBrush"),
+						ESlateDrawEffect::None,
+						FLinearColor::Black.CopyWithNewOpacity(0.5f)
+					);
 
-				FSlateDrawElement::MakeText(
-					OutDrawElements,
-					LayerId + 3,
-					AllottedGeometry.ToPaintGeometry(TimeStringSize, FSlateLayoutTransform(OffsetPos)),
-					OffsetString,
-					SmallLayoutFont,
-					ESlateDrawEffect::None,
-					DrawColor
-				);
+					FSlateDrawElement::MakeText(
+						OutDrawElements,
+						LayerId + 3,
+						AllottedGeometry.ToPaintGeometry(TimeStringSize, FSlateLayoutTransform(OffsetPos)),
+						OffsetString,
+						SmallLayoutFont,
+						ESlateDrawEffect::None,
+						DrawColor
+					);
+				}
 			}
 		}
 	}

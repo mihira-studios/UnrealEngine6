@@ -92,6 +92,11 @@ FMassArchetypeSharedFragmentValues FMassArchetypeSharedFragmentValues::CreateCom
 	NewSharedValues.ConstSharedFragments.RemoveAllSwap(RemovePredicate);
 	NewSharedValues.StoredElementsBitSet = NewSharedElementComposition;
 
+	// The direct array manipulation above bypasses the class API, so bSorted and the hash cache still
+	// describe Original: Sort() would no-op on the swap-scrambled order and chunks keyed with a stale
+	// hash break the per-archetype requirement index mapping used to bind shared fragment views.
+	NewSharedValues.DirtyHashCache();
+
 	NewSharedValues.Sort();
 	return NewSharedValues;
 }

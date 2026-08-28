@@ -1026,6 +1026,11 @@ void FIKRigEditorController::ShowDetailsForBoneSettings(const TArray<TSharedPtr<
 		auto MemoryProvider = [Asset, SolverIndex, BoneName]() -> uint8*
 			{
 				const UIKRigController* Controller = UIKRigController::GetController(Asset);
+				if (!Controller)
+				{
+					return nullptr;
+				}
+
 				if (FIKRigSolverBase* Solver = Controller->GetSolverAtIndex(SolverIndex))
 				{
 					return reinterpret_cast<uint8*>(Solver->GetBoneSettings(BoneName));
@@ -1035,7 +1040,16 @@ void FIKRigEditorController::ShowDetailsForBoneSettings(const TArray<TSharedPtr<
 			};
 
 		FInstancedStruct* InstancedStruct = AssetController->GetSolverStructAtIndex(SolverIndex);
+		if (!InstancedStruct)
+		{
+			continue;
+		}
+
 		const FIKRigSolverBase* Solver = InstancedStruct->GetPtr<FIKRigSolverBase>();
+		if (!Solver)
+		{
+			continue;
+		}
 
 		FIKRigStructToView StructToView;
 		StructToView.Type = Solver->GetBoneSettingsType();
@@ -1108,6 +1122,11 @@ void FIKRigEditorController::ShowDetailsForGoalSettings(const TArray<TSharedPtr<
 		auto MemoryProvider = [Asset, SolverIndex, GoalName]() -> uint8*
 			{
 				const UIKRigController* Controller = UIKRigController::GetController(Asset);
+				if (!Controller)
+				{
+					return nullptr;
+				}
+
 				if (FIKRigSolverBase* Solver = Controller->GetSolverAtIndex(SolverIndex))
 				{
 					return reinterpret_cast<uint8*>(Solver->GetGoalSettings(GoalName));
@@ -1117,7 +1136,16 @@ void FIKRigEditorController::ShowDetailsForGoalSettings(const TArray<TSharedPtr<
 			};
 
 		FInstancedStruct* InstancedStruct = AssetController->GetSolverStructAtIndex(SolverIndex);
+		if (!InstancedStruct)
+		{
+			continue;
+		}
+
 		const FIKRigSolverBase* Solver = InstancedStruct->GetPtr<FIKRigSolverBase>();
+		if (!Solver)
+		{
+			continue;
+		}
 
 		FIKRigStructToView StructToView;
 		StructToView.Type = Solver->GetGoalSettingsType();
@@ -1200,6 +1228,11 @@ void FIKRigEditorController::ShowDetailsForSolvers(const TArray<int32>& InSolver
 		auto MemoryProvider = [Asset, SolverIndex]() -> uint8*
 			{
 				const UIKRigController* Controller = UIKRigController::GetController(Asset);
+				if (!Controller)
+				{
+					return nullptr;
+				}
+
 				if (FIKRigSolverBase* Solver = Controller->GetSolverAtIndex(SolverIndex))
 				{
 					return reinterpret_cast<uint8*>(Solver->GetSolverSettings());
@@ -1209,7 +1242,16 @@ void FIKRigEditorController::ShowDetailsForSolvers(const TArray<int32>& InSolver
 			};
 
 		FInstancedStruct* InstancedStruct = AssetController->GetSolverStructAtIndex(SolverIndex);
+		if (!InstancedStruct)
+		{
+			continue;
+		}
+
 		const FIKRigSolverBase* Solver = InstancedStruct->GetPtr<FIKRigSolverBase>();
+		if (!Solver)
+		{
+			continue;
+		}
 
 		FIKRigStructToView StructToView;
 		StructToView.Type = Solver->GetSolverSettingsType();

@@ -7,6 +7,7 @@
 #include "MetaHumanCharacterIdentity.h"
 #include "Async/Async.h"
 #include "HAL/IConsoleManager.h"
+#include "Containers/BackgroundableTicker.h"
 
 static TAutoConsoleVariable<bool> CVarMeshImportShowIterations(
 	TEXT("mh.Character.FromCustomMeshImportShowIterations"),
@@ -82,9 +83,11 @@ void FMeshImportTaskRunner::StartConform(const TSharedRef<FMetaHumanCharacterBod
     [WeakTaskRunnerPtr]()
     {
     	// Cleanup on game thread
-    	Async(EAsyncExecution::TaskGraphMainTick, [WeakTaskRunnerPtr]()
+		FTSBackgroundableTicker::GetCoreTicker().AddTicker(TEXT("StartConformCompletion"), 0.0f, [WeakTaskRunnerPtr](float)
 		{
 			OnProcessComplete(WeakTaskRunnerPtr);
+
+			return false;
 		});
     });
 
@@ -132,9 +135,11 @@ void FMeshImportTaskRunner::StartAlignToTargetMesh(const TSharedRef<FMetaHumanCh
 	},
 	[WeakTaskRunnerPtr]()
 	{
-		Async(EAsyncExecution::TaskGraphMainTick, [WeakTaskRunnerPtr]()
+		FTSBackgroundableTicker::GetCoreTicker().AddTicker(TEXT("StartAlignToMeshCompletion"), 0.0f, [WeakTaskRunnerPtr](float)
 		{
 			OnProcessComplete(WeakTaskRunnerPtr);
+
+			return false;
 		});
 	});
 }
@@ -186,9 +191,11 @@ void FMeshImportTaskRunner::StartRefineVertices(const TSharedRef<FMetaHumanChara
     [WeakTaskRunnerPtr]()
     {
     	// Cleanup on game thread
-    	Async(EAsyncExecution::TaskGraphMainTick, [WeakTaskRunnerPtr]()
+		FTSBackgroundableTicker::GetCoreTicker().AddTicker(TEXT("StartRefineVerticesCompletion"), 0.0f, [WeakTaskRunnerPtr](float)
 		{
     		OnProcessComplete(WeakTaskRunnerPtr);
+
+			return false;
 		});
     });
 
@@ -253,7 +260,7 @@ bool FMeshImportTaskRunner::OnIterationUpdate(const FMetaHumanRigEvaluatedState&
 	}
 
 	TWeakPtr<FMeshImportTaskRunner> WeakTaskRunnerPtr = AsWeak();
-	Async(EAsyncExecution::TaskGraphMainTick, [WeakTaskRunnerPtr]()
+	FTSBackgroundableTicker::GetCoreTicker().AddTicker(TEXT("OnIterationUpdateCompletion"), 0.0f, [WeakTaskRunnerPtr](float)
 	{
 		if (TSharedPtr<FMeshImportTaskRunner> ThisTaskRunner = WeakTaskRunnerPtr.Pin())
 		{
@@ -262,6 +269,8 @@ bool FMeshImportTaskRunner::OnIterationUpdate(const FMetaHumanRigEvaluatedState&
 			float Percentage = ThisTaskRunner->IterationCount / TotalIterations;
 			ThisTaskRunner->MeshImportIterationDelegate.ExecuteIfBound(Percentage, ThisTaskRunner->IterationBodyVerticesAndNormals, ThisTaskRunner->IterationFaceVerticesAndNormals, ThisTaskRunner->IterationLocalJointPositions, ThisTaskRunner->IterationLocalJointRotations, ThisTaskRunner->IterationSolveMessage);
 		}
+
+		return false;
 	});
 	return true;
 }

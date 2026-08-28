@@ -40,6 +40,31 @@ enum EVelocityPassMode
 	Velocity_StereoMotionVectors,
 };
 
+// Group Velocity Rendering accessors, types, etc.
+struct FVelocityRendering
+{
+	/** Returns the texture format for the velocity buffer. */
+	static EPixelFormat GetFormat(EShaderPlatform ShaderPlatform);
+
+	/** Returns the texture create flags for the velocity buffer. */
+	static ETextureCreateFlags GetCreateFlags(EShaderPlatform ShaderPlatform);
+
+	/** Returns the render target description for the velocity buffer. */
+	static FRDGTextureDesc GetRenderTargetDesc(EShaderPlatform ShaderPlatform, FIntPoint Extent, const bool bRequireMultiView = false);
+
+	/** Returns true if a velocity pass is supported. */
+	static bool IsVelocityPassSupported(EShaderPlatform ShaderPlatform);
+
+	/** Returns true if the velocity can be output during depth pass. */
+	static bool DepthPassCanOutputVelocity(ERHIFeatureLevel::Type FeatureLevel);
+
+	/** Returns true if the velocity can be output in the BasePass. */
+	static bool BasePassCanOutputVelocity(EShaderPlatform ShaderPlatform);
+
+	/** Returns true if the velocity pass is using parallel dispatch. */
+	static bool IsParallelVelocity(EShaderPlatform ShaderPlatform);
+};
+
 class FVelocityVS : public FMeshMaterialShader
 {
 public:
@@ -69,8 +94,10 @@ public:
 	static void ModifyCompilationEnvironment(const FMaterialShaderPermutationParameters& Parameters, FShaderCompilerEnvironment& OutEnvironment)
 	{
 		FMaterialShader::ModifyCompilationEnvironment(Parameters, OutEnvironment);
-		OutEnvironment.SetRenderTargetOutputFormat(0, PF_A16B16G16R16);
-		OutEnvironment.SetRenderTargetOutputFormat(1, PF_A16B16G16R16);
+
+		const EPixelFormat VelocityFormat = FVelocityRendering::GetFormat(Parameters.Platform);
+		OutEnvironment.SetRenderTargetOutputFormat(0, VelocityFormat);
+		OutEnvironment.SetRenderTargetOutputFormat(1, VelocityFormat);
 
 		// We support velocity on thin translucent only with masking, and only if the material is only made of thin translucent shading model.
 		OutEnvironment.SetDefine(TEXT("VELOCITY_THIN_TRANSLUCENT_MODE"), Parameters.MaterialParameters.ShadingModels.HasOnlyShadingModel(MSM_ThinTranslucent));
@@ -120,31 +147,6 @@ struct FTranslucencyVelocityContext
 
 	/** Holds the original scene depth with stencil bits. Translucency depth is not included. */
 	FRDGTextureRef OriginalSceneDepthForStencil = nullptr;
-};
-
-// Group Velocity Rendering accessors, types, etc.
-struct FVelocityRendering
-{
-	/** Returns the texture format for the velocity buffer. */
-	static EPixelFormat GetFormat(EShaderPlatform ShaderPlatform);
-
-	/** Returns the texture create flags for the velocity buffer. */
-	static ETextureCreateFlags GetCreateFlags(EShaderPlatform ShaderPlatform);
-	
-	/** Returns the render target description for the velocity buffer. */
-	static FRDGTextureDesc GetRenderTargetDesc(EShaderPlatform ShaderPlatform, FIntPoint Extent, const bool bRequireMultiView = false);
-
-	/** Returns true if a velocity pass is supported. */
-	static bool IsVelocityPassSupported(EShaderPlatform ShaderPlatform);
-
-	/** Returns true if the velocity can be output during depth pass. */
-	static bool DepthPassCanOutputVelocity(ERHIFeatureLevel::Type FeatureLevel);
-
-	/** Returns true if the velocity can be output in the BasePass. */
-	static bool BasePassCanOutputVelocity(EShaderPlatform ShaderPlatform);
-
-	/** Returns true if the velocity pass is using parallel dispatch. */
-	static bool IsParallelVelocity(EShaderPlatform ShaderPlatform);
 };
 
 /**

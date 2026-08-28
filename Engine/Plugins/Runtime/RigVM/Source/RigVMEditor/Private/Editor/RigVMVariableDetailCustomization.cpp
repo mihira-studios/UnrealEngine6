@@ -1080,14 +1080,16 @@ void FRigVMVariableDetailCustomization::OnMetaKeyValueChanged(const FText& NewMi
 		return;
 	}
 
-	checkf(false, TEXT("Not implemented yet"));
-	// if (CachedVariableName != NAME_None)
-	// {
-	// 	if ((CommitInfo == ETextCommit::OnEnter) || (CommitInfo == ETextCommit::OnUserMovedFocus))
-	// 	{
-	// 		FBlueprintEditorUtils::SetBlueprintVariableMetaData(Blueprint.Get(), CachedVariableName, nullptr, Key, NewMinValue.ToString());
-	// 	}
-	// }
+	if (CachedVariableName != NAME_None)
+	{
+		if ((CommitInfo == ETextCommit::OnEnter) || (CommitInfo == ETextCommit::OnUserMovedFocus))
+		{
+			if (BlueprintPtr->IsBlueprintAsset())
+			{
+				FBlueprintEditorUtils::SetBlueprintVariableMetaData(Cast<UBlueprint>(Blueprint.Get()), CachedVariableName, nullptr, Key, NewMinValue.ToString());
+			}
+		}
+	}
 }
 
 EVisibility FRigVMVariableDetailCustomization::RangeVisibility() const

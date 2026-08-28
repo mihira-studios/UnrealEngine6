@@ -61,6 +61,12 @@ struct FOffsetDragState
 	// Snapshot the current offset channel values at a given time
 	void SnapshotFromDecoration(UMovieSceneRootMotionSettingsDecoration* Decoration, FFrameTime Time);
 
+	// Accumulate a world-space gizmo delta into the running offset, undoing what the evaluator
+	// applies to the offset on its way to world space: the mesh component transform, scale
+	// included, in animation space only, then the accumulated/initial-root rotation the offset
+	// is keyed relative to. Rotation is authored in world axes for both spaces.
+	void AccumulateWorldDelta(const FVector& WorldDrag, const FRotator& WorldRot, const FTransform& ComponentTransform, const FQuat& AccumulatedRotation, bool bWorldSpace);
+
 	FVector GetCurrentLocationOffset() const { return DragStartLocationOffset + AccumulatedLocalDrag; }
 	FRotator GetCurrentRotationOffset() const { return DragStartRotationOffset + AccumulatedLocalRot; }
 };
@@ -132,6 +138,11 @@ public:
 		FFrameNumber KeyTime,
 		const bool bShouldAutoKey);
 
+	// Rotation of the accumulated/initial-root transform the section's offset is keyed
+	// relative to, from the last cached pose evaluation. Identity if the section has no
+	// cached pose. Used to map a world drag to the offset.
+	FQuat GetCachedAnimSpaceAccumulatedRotation(UMovieSceneSection* Section) const;
+
 private:
 	bool IsSomethingSelected() const;
 	bool IsTrailKeySelected() const;
@@ -163,6 +174,7 @@ private:
 		TArray<FTransform> WorldBoneTransforms;
 		TArray<int32> ParentBoneIndices;
 		FVector RootBoneLocation = FVector::ZeroVector;
+		FTransform AnimSpaceAccumulatedTransform = FTransform::Identity;
 	};
 
 	// Evaluate or retrieve the cached skeleton pose for a section

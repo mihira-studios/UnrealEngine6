@@ -284,6 +284,13 @@ void FAnimationMixerLayerModel::RefreshLayout(bool bChildrenNeedLayout)
 
 		const int32 NumRows = PopulatedRows.CountSetBits();
 
+		// A change in row count requires a full relayout of the child models.
+		if (PreviousLayoutNumRows.IsSet() && PreviousLayoutNumRows.GetValue() != NumRows)
+		{
+			bChildrenNeedLayout = true;
+		}
+		PreviousLayoutNumRows = NumRows;
+
 		FViewModelChildren OutlinerChildren = GetChildList(EViewModelListType::Outliner);
 		FViewModelChildren SectionChildren = GetChildrenForList(&SectionList);
 		FViewModelChildren TopLevelChannelChildren = GetTopLevelChannels();
@@ -294,6 +301,7 @@ void FAnimationMixerLayerModel::RefreshLayout(bool bChildrenNeedLayout)
 			OutlinerChildren.Empty();
 			SectionChildren.Empty();
 			TopLevelChannelChildren.Empty();
+			PreviousLayoutNumSections = 0;
 			return;
 		}
 		else if (NumRows == 1)
@@ -361,6 +369,9 @@ void FAnimationMixerLayerModel::RefreshLayout(bool bChildrenNeedLayout)
 					TrackRowModel->RefreshLayout(bRowNeedsLayout);
 				}
 			}
+
+			// Keep the section count current for the single-row layout's change check.
+			PreviousLayoutNumSections = ChildTrack->GetAllSections().Num();
 		}
 
 		// Sync child track decorations (e.g., root motion settings) AND the layer's own

@@ -94,10 +94,11 @@ FAssetData FAssetLocatorEditor::GetAsset(TWeakPtr<IFragmentEditorHandle> InWeakH
 	if (TSharedPtr<IFragmentEditorHandle> Handle = InWeakHandle.Pin())
 	{
 		const FUniversalObjectLocatorFragment& Fragment = Handle->GetFragment();
-		ensure(Fragment.GetFragmentTypeHandle() == FAssetLocatorFragment::FragmentType);
-		const FAssetLocatorFragment* Payload = Fragment.GetPayloadAs(FAssetLocatorFragment::FragmentType);
-		const IAssetRegistry& AssetRegistry = FModuleManager::Get().LoadModuleChecked<FAssetRegistryModule>("AssetRegistry").Get();
-		return AssetRegistry.GetAssetByObjectPath(FSoftObjectPath(Payload->Path));
+		if(const FAssetLocatorFragment* Payload = Fragment.GetPayloadAs(FAssetLocatorFragment::FragmentType))
+		{
+			const IAssetRegistry& AssetRegistry = FModuleManager::Get().LoadModuleChecked<FAssetRegistryModule>("AssetRegistry").Get();
+			return AssetRegistry.GetAssetByObjectPath(FSoftObjectPath(Payload->Path));
+		}
 	}
 
 	return FAssetData();

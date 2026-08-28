@@ -604,6 +604,13 @@ FText FTrackModel::GetLabelToolTipText() const
 
 TSharedPtr<SWidget> FTrackModel::CreateOutlinerViewForColumn(const FCreateOutlinerViewParams& InParams, const FName& InColumnName)
 {
+	// Tracks whose type has no registered track editor have a null TrackEditor; fall back to the
+	// outliner's generic column generators rather than showing no widget at all.
+	if (!TrackEditor)
+	{
+		return FEvaluableOutlinerItemModel::CreateOutlinerViewForColumn(InParams, InColumnName);
+	}
+
 	FBuildColumnWidgetParams Params(SharedThis(this), InParams);
 	return TrackEditor->BuildOutlinerColumnWidget(Params, InColumnName);
 }
@@ -611,14 +618,14 @@ TSharedPtr<SWidget> FTrackModel::CreateOutlinerViewForColumn(const FCreateOutlin
 bool FTrackModel::IsResizable() const
 {
 	UMovieSceneTrack* Track = GetTrack();
-	return Track && TrackEditor->IsResizable(Track);
+	return Track && TrackEditor && TrackEditor->IsResizable(Track);
 }
 
 void FTrackModel::Resize(float NewSize)
 {
 	UMovieSceneTrack* Track = GetTrack();
 
-	if (Track && TrackEditor->IsResizable(Track))
+	if (Track && TrackEditor && TrackEditor->IsResizable(Track))
 	{
 		TrackEditor->Resize(NewSize, Track);
 	}

@@ -205,8 +205,10 @@ void PV::ParametricDistributionHelper::ComputeAttachmentPoints(
 		AverageBranchLength = AverageBranchLength + BranchLength;
 	}
 
-	check(MaxBranchLength > KINDA_SMALL_NUMBER);
-	if (MaxBranchLength < KINDA_SMALL_NUMBER)
+	// Degenerate input (no branches, or all branches single-point / zero-length):
+	// nothing to distribute onto, and dividing by BranchIndicesToBranchLengths.Num()
+	// below would be unsafe. Bail out gracefully.
+	if (MaxBranchLength <= KINDA_SMALL_NUMBER)
 	{
 		return;
 	}

@@ -281,7 +281,7 @@ TArray<UActorComponent*> ACompiledSection::GetHLODRelevantComponents() const
 	HLODRelevantComponents.Reserve(MeshComponents.Num());
 	for (UMeshPartitionStaticMeshComponent* MeshComponent : MeshComponents)
 	{
-		UStaticMesh* StaticMesh = MeshComponent->GetStaticMesh();
+		UStaticMesh* StaticMesh = MeshComponent ? MeshComponent->GetStaticMesh().Get() : nullptr;
 		if (StaticMesh && !StaticMesh->GetBoundingBox().GetExtent().Equals(FVector::ZeroVector))
 		{
 			HLODRelevantComponents.Add(MeshComponent);
@@ -300,7 +300,10 @@ TArray<TObjectPtr<UStaticMesh>> ACompiledSection::GetStaticMeshes() const
 
 	for (int32 Index = 0; Index < MeshComponents.Num(); ++Index)
 	{
-		StaticMeshes[Index] = MeshComponents[Index]->GetStaticMesh();
+		if (MeshComponents[Index] != nullptr)
+		{
+			StaticMeshes[Index] = MeshComponents[Index]->GetStaticMesh();
+		}
 	}
 
 	return StaticMeshes;
@@ -428,7 +431,10 @@ void ACompiledSection::SetRuntimeVirtualTextures(const TArray<TObjectPtr<URuntim
 {
 	for (UStaticMeshComponent* MeshComponent : MeshComponents)
 	{
-		MeshComponent->RuntimeVirtualTextures = InRVTs;
+		if (MeshComponent != nullptr)
+		{
+			MeshComponent->RuntimeVirtualTextures = InRVTs;
+		}
 	}
 
 	for (UStaticMeshComponent* VirtualTextureFallbackMeshComponent : VirtualTextureFallbackMeshComponents)

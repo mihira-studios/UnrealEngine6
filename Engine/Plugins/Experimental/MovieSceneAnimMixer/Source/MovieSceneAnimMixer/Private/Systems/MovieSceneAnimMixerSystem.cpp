@@ -28,6 +28,7 @@
 #include "EvaluationVM/Tasks/BlendKeyframes.h"
 #include "EvaluationVM/Tasks/ApplyAdditiveKeyframe.h"
 #include "EvaluationVM/Tasks/NormalizeRotations.h"
+#include "EvaluationVM/Tasks/PushReferenceKeyframe.h"
 #include "EvaluationVM/EvaluationVM.h"
 #include "EvaluationVM/KeyframeState.h"
 #include "EvaluationVM/EvaluationProgram.h"
@@ -84,11 +85,14 @@ struct FProgramBuildFilter
 	// When set, the conversion task writes the pre-conversion animation-space root here
 	TSharedPtr<FTransform> CaptureAnimSpaceRoot;
 
-	// When true, the first layer's inter-layer blend is skipped. The program
-	// produces a self-contained keyframe without consuming a base from the
-	// stack. Used for bus-target mixers whose programs are embedded inside
-	// a consuming mixer's entry evaluation.
-	bool bSkipFirstInterLayerBlend = false;
+	// When set, the conversion task writes the accumulated/initial-root transform here
+	TSharedPtr<FTransform> CaptureAnimSpaceAccumulated;
+
+	// When true, the program pushes its own reference (bind) base before the
+	// first layer, so it resolves to a self-contained pose without consuming a
+	// base from the stack. Used for bus-target mixers whose programs run inline
+	// inside a consuming mixer's VM.
+	bool bPushImplicitReferenceBase = false;
 };
 
 // Context needed for building evaluation programs.
@@ -444,6 +448,10 @@ static TSharedPtr<UE::UAF::FEvaluationProgram> BuildProgramFromEntries(
 			{
 				SpaceTask->CaptureAnimSpaceRoot = Filter.CaptureAnimSpaceRoot;
 			}
+			if (Filter.CaptureAnimSpaceAccumulated && SpaceTask.IsSet())
+			{
+				SpaceTask->CaptureAnimSpaceAccumulated = Filter.CaptureAnimSpaceAccumulated;
+			}
 
 			if (SpaceTask.IsSet())
 			{
@@ -535,6 +543,13 @@ static TSharedPtr<UE::UAF::FEvaluationProgram> BuildProgramFromEntries(
 	}
 
 	TSharedPtr<UE::UAF::FEvaluationProgram> Program = MakeShared<UE::UAF::FEvaluationProgram>();
+
+	// Self-contained programs (bus targets) run with no base on the stack, so push
+	// a reference pose for the first layer to blend against.
+	if (Filter.bPushImplicitReferenceBase)
+	{
+		Program->AppendTask(FAnimNextPushReferenceKeyframeTask::MakeFromSkeleton());
+	}
 
 	const int32 NumEntries = FinalEntries.Num();
 
@@ -644,6 +659,10 @@ static TSharedPtr<UE::UAF::FEvaluationProgram> BuildProgramFromEntries(
 				{
 					SpaceTask->CaptureAnimSpaceRoot = Filter.CaptureAnimSpaceRoot;
 				}
+				if (Filter.CaptureAnimSpaceAccumulated)
+				{
+					SpaceTask->CaptureAnimSpaceAccumulated = Filter.CaptureAnimSpaceAccumulated;
+				}
 				Program->AppendTask(MoveTemp(SpaceTask.GetValue()));
 			}
 		}
@@ -663,7 +682,6 @@ static TSharedPtr<UE::UAF::FEvaluationProgram> BuildProgramFromEntries(
 	};
 
 	// Main evaluation loop- two-level: intra-layer, then inter-layer blend.
-	bool bFirstLayer = true;
 	for (int32 Index = 0; Index < NumEntries; )
 	{
 		const TSharedPtr<FMovieSceneAnimMixerEntry>& PeekEntry = FinalEntries[Index];
@@ -816,46 +834,40 @@ static TSharedPtr<UE::UAF::FEvaluationProgram> BuildProgramFromEntries(
 		}
 
 		// ---- Level 2: Inter-layer blend ----
-		// Blend this layer's result with what's below on the stack.
-		// For bus-target programs, skip the first layer's blend since the
-		// program will be executed inline inside a consuming mixer that
-		// handles the blend with its own base keyframe.
-		const bool bSkipBlend = bFirstLayer && Filter.bSkipFirstInterLayerBlend;
-		bFirstLayer = false;
+		// Blend this layer's result with the base below it on the stack. The base
+		// is the consuming pose for normal mixers, or the reference pose pushed at
+		// the head of the program for self-contained (bus) programs.
 
-		if (!bSkipBlend)
+		// Apply decoration-provided layer weight (e.g. from a Layer Weight decoration)
+		if (Layer.IsValid() && Context.DecorationLayerWeightMap)
 		{
-			// Apply decoration-provided layer weight (e.g. from a Layer Weight decoration)
-			if (Layer.IsValid() && Context.DecorationLayerWeightMap)
+			if (const double* DecWeight = Context.DecorationLayerWeightMap->Find(Layer))
 			{
-				if (const double* DecWeight = Context.DecorationLayerWeightMap->Find(Layer))
+				LayerWeight *= *DecWeight;
+			}
+		}
+
+		TSharedPtr<FAnimNextEvaluationTask> LayerBlendTask;
+		if (Layer.IsValid() && Context.LayerBlendTaskMap)
+		{
+			if (const FLayerBlendTaskBuilder* Builder = Context.LayerBlendTaskMap->Find(Layer))
+			{
+				if (Builder->IsValid())
 				{
-					LayerWeight *= *DecWeight;
+					LayerBlendTask = Builder->Build(LayerWeight);
+					NotifyLayer.MaskMaxBoneWeight = Builder->MaskMaxBoneWeight;
 				}
 			}
+		}
 
-			TSharedPtr<FAnimNextEvaluationTask> LayerBlendTask;
-			if (Layer.IsValid() && Context.LayerBlendTaskMap)
-			{
-				if (const FLayerBlendTaskBuilder* Builder = Context.LayerBlendTaskMap->Find(Layer))
-				{
-					if (Builder->IsValid())
-					{
-						LayerBlendTask = Builder->Build(LayerWeight);
-						NotifyLayer.MaskMaxBoneWeight = Builder->MaskMaxBoneWeight;
-					}
-				}
-			}
-
-			if (LayerBlendTask)
-			{
-				Program->AppendTaskPtr(LayerBlendTask);
-				Program->AppendTask(FAnimNextNormalizeKeyframeRotationsTask());
-			}
-			else
-			{
-				Program->AppendTask(FAnimNextBlendTwoKeyframesPreserveRootMotionTask::Make(LayerWeight));
-			}
+		if (LayerBlendTask)
+		{
+			Program->AppendTaskPtr(LayerBlendTask);
+			Program->AppendTask(FAnimNextNormalizeKeyframeRotationsTask());
+		}
+		else
+		{
+			Program->AppendTask(FAnimNextBlendTwoKeyframesPreserveRootMotionTask::Make(LayerWeight));
 		}
 
 		if (OutNotifyBatches)
@@ -1077,22 +1089,14 @@ namespace UE::MovieScene
 		{
 			MixerSystem->ClearBusStorage();
 
-			// Identify objects with bus targets and mark dirty caches
+			// Identify objects with bus targets. Their topology caches are marked
+			// dirty by the mixer system as bus-target mixers change.
 			TSet<FObjectKey> ObjectsWithBusTargets;
 			for (const auto& MixerPair : *Mixers)
 			{
 				if (MixerPair.Key.Target.GetPtr<FMovieSceneAnimBusTarget>())
 				{
-					FObjectKey ObjKey = MixerPair.Key.BoundObjectKey;
-					ObjectsWithBusTargets.Add(ObjKey);
-
-					if (TSharedPtr<FMovieSceneAnimMixer> Mixer = MixerPair.Value)
-					{
-						if (Mixer->bNeedsResort)
-						{
-							MixerSystem->GetOrCreateBusTopology(ObjKey).bDirty = true;
-						}
-					}
+					ObjectsWithBusTargets.Add(MixerPair.Key.BoundObjectKey);
 				}
 			}
 
@@ -1148,7 +1152,7 @@ namespace UE::MovieScene
 					BuildContext.DecorationLayerWeightMap = DecorationLayerWeights.Find(ObjKey);
 
 					FProgramBuildFilter BuildFilter;
-					BuildFilter.bSkipFirstInterLayerBlend = true;
+					BuildFilter.bPushImplicitReferenceBase = true;
 
 					// Notify batches stay on the bus mixer; consuming mixers fold them in below.
 					Mixer->PendingNotifyBatches.Reset();
@@ -1272,6 +1276,7 @@ namespace UE::MovieScene
 				BuildFilter.MaxPriority = BakeTarget->Filter.MaxPriority;
 				BuildFilter.bSkipRootMotionConversion = BakeTarget->Filter.bSkipRootMotionConversion;
 				BuildFilter.CaptureAnimSpaceRoot = BakeTarget->Filter.CaptureAnimSpaceRoot;
+				BuildFilter.CaptureAnimSpaceAccumulated = BakeTarget->Filter.CaptureAnimSpaceAccumulated;
 			}
 
 			// Build program from entries. Gap entries (null EvalTask) are naturally
@@ -1663,6 +1668,27 @@ TSharedPtr<FMovieSceneMixerRootMotionComponentData> UMovieSceneAnimMixerSystem::
 		}
 	}
 	return nullptr;
+}
+
+void UMovieSceneAnimMixerSystem::UpdateRootMotionOffset(UObject* InObject)
+{
+	TSharedPtr<FMovieSceneMixerRootMotionComponentData> RootMotion = FindRootMotion(FObjectKey(InObject));
+	if (!RootMotion)
+	{
+		// FindRootMotion is keyed by component, so resolve an actor down to its root component.
+		if (const AActor* Actor = Cast<AActor>(InObject))
+		{
+			if (USceneComponent* RootComponent = Actor->GetRootComponent())
+			{
+				RootMotion = FindRootMotion(FObjectKey(RootComponent));
+			}
+		}
+	}
+
+	if (RootMotion)
+	{
+		RootMotion->UpdateActorTransformBaseline();
+	}
 }
 
 TSharedPtr<FMovieSceneAnimMixer> UMovieSceneAnimMixerSystem::FindMixer(const FMovieSceneAnimMixerKey& InKey) const
@@ -2113,7 +2139,12 @@ void UMovieSceneAnimMixerSystem::OnRun(FSystemTaskPrerequisites& InPrerequisites
 		// Step 4 - Update mixer entities, and remove stale ones. 
 		for (auto It = Mixers.CreateIterator(); It; ++It)
 		{
+			const FMovieSceneAnimMixerKey& MixerKey = It.Key();
 			TSharedPtr<FMovieSceneAnimMixer> Mixer = It.Value();
+
+			// A bus-target mixer contributes to the per-object bus evaluation order,
+			// so adding, resorting, or removing one must rebuild that order.
+			const bool bIsBusTarget = MixerKey.Target.GetPtr<FMovieSceneAnimBusTarget>() != nullptr;
 
 			if (Mixer->bNeedsResort)
 			{
@@ -2130,11 +2161,21 @@ void UMovieSceneAnimMixerSystem::OnRun(FSystemTaskPrerequisites& InPrerequisites
 
 				Algo::Sort(Mixer->WeakEntries, SortPredicate);
 				Mixer->bNeedsResort = false;
+
+				if (bIsBusTarget)
+				{
+					GetOrCreateBusTopology(MixerKey.BoundObjectKey).bDirty = true;
+				}
 			}
 
 			if (Mixer->WeakEntries.IsEmpty())
 			{
 				Mixer->EvaluationProgram = nullptr;
+
+				if (bIsBusTarget)
+				{
+					GetOrCreateBusTopology(MixerKey.BoundObjectKey).bDirty = true;
+				}
 
 				if (Mixer->MixerEntityID)
 				{

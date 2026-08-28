@@ -341,6 +341,180 @@ namespace ChaosTest {
 
 	}
 
+	/**
+	 * Suspension constraint test where some constraints connect a particle to itself,
+	 * i.e. both the vehicle and ground particle on the constraint are the same handle.
+	 * Reproduces the self-referencing edge condition (UE-383666) that corrupts
+	 * FPBDIslandConstraint::NodeArrayIndices in FPBDIslandManager::UnbindEdgeFromNodes.
+	 *
+	 * @param bSelfReferencingFirst Whether the self-referencing constraints are added to the
+	 * constraint container before (true) or after (false) the cross-particle constraint.
+	 */
+	template<typename TEvolution>
+	void SuspensionConstraintSelfConnectedParticle(bool bSelfReferencingFirst)
+	{
+		FParticleUniqueIndicesMultithreaded UniqueIndices;
+		FPBDRigidsSOAs Particles(UniqueIndices);
+		THandleArray<FChaosPhysicsMaterial> PhysicalMaterials;
+		TEvolution Evolution(Particles, PhysicalMaterials);
+		InitEvolutionSettings(Evolution);
+
+		// disable gravity
+		Evolution.GetGravityForces().SetAcceleration(FVec3(0, 0, 0), 0);
+
+		FPBDSuspensionSettings SuspensionSettings;
+		SuspensionSettings.Enabled = true;
+		SuspensionSettings.MinLength = 2.0f;
+		SuspensionSettings.MaxLength = 5.0f;
+		SuspensionSettings.HardstopStiffness = 1.0f;
+		SuspensionSettings.SpringStiffness = 50.0f;
+		SuspensionSettings.SpringDamping = 0.5f;
+		SuspensionSettings.Axis = FVec3(0.0f, 0.0f, 1.0f);
+		SuspensionSettings.Normal = FVec3(0.0f, 0.0f, 1.0f);
+		SuspensionSettings.Target = FVec3(0, 0, 9);
+
+		const int32 NumParticles = 3;
+		TArray<FPBDRigidParticleHandle*> DynamicParticles = Evolution.CreateDynamicParticles(NumParticles);
+
+		for (int32 ParticleIndex = 0; ParticleIndex < NumParticles; ++ParticleIndex)
+		{
+			FPBDRigidParticleHandle* Particle = DynamicParticles[ParticleIndex];
+			Particle->SetX(FVec3(ParticleIndex * 100.0f, 0, 10));
+			Particle->I() = TVec3<FRealSingle>(100.0f);
+			Particle->InvI() = TVec3<FRealSingle>(1.0f / 100.0f);
+			Evolution.EnableParticle(Particle);
+		}
+
+		FPBDSuspensionConstraints SuspensionConstraints;
+		int32 ConstraintIndex = 0;
+
+		// Every particle also gets a second suspension constraint connecting it to itself,
+		// so the constraint's vehicle and ground particle resolve to the same handle.
+		auto AddSelfReferencingConstraints = [&SuspensionConstraints, &ConstraintIndex, &DynamicParticles, &SuspensionSettings, NumParticles]()
+		{
+			for (int32 ParticleIndex = 0; ParticleIndex < NumParticles; ++ParticleIndex)
+			{
+				SuspensionConstraints.AddConstraint(DynamicParticles[ParticleIndex], FVec3(0), SuspensionSettings);
+				SuspensionConstraints.SetGroundParticle(ConstraintIndex++, DynamicParticles[ParticleIndex]);
+			}
+		};
+
+		// Two distinct particles connected to each other through a suspension constraint.
+		auto AddCrossParticleConstraint = [&SuspensionConstraints, &ConstraintIndex, &DynamicParticles, &SuspensionSettings]()
+		{
+			SuspensionConstraints.AddConstraint(DynamicParticles[0], FVec3(0), SuspensionSettings);
+			SuspensionConstraints.SetGroundParticle(ConstraintIndex++, DynamicParticles[1]);
+		};
+
+		if (bSelfReferencingFirst)
+		{
+			AddSelfReferencingConstraints();
+			AddCrossParticleConstraint();
+		}
+		else
+		{
+			AddCrossParticleConstraint();
+			AddSelfReferencingConstraints();
+		}
+
+		Evolution.AddConstraintContainer(SuspensionConstraints);
+
+		for (int32 TimeIndex = 0; TimeIndex < 10; ++TimeIndex)
+		{
+			Evolution.AdvanceOneTimeStep(0.1);
+			Evolution.EndFrame(0.1);
+		}
+
+		EXPECT_EQ(SuspensionConstraints.NumConstraints(), NumParticles + 1);
+	}
+
+	/**
+	 * Joint constraint test where some constraints connect a particle to itself,
+	 * i.e. both ends of the constraint are the same particle handle. Reproduces the
+	 * self-referencing edge condition (UE-383666) that corrupts FPBDIslandConstraint::
+	 * NodeArrayIndices in FPBDIslandManager::UnbindEdgeFromNodes.
+	 *
+	 * Unlike suspension constraints, joints have no "ground particle changed" path that
+	 * removes and re-adds a graph edge on its own, so the edge is instead removed by
+	 * disabling the self-referencing joints after they have been added to the graph.
+	 *
+	 * @param bSelfReferencingFirst Whether the self-referencing joints are added to the
+	 * constraint container before (true) or after (false) the cross-particle joint.
+	 */
+	template<typename TEvolution>
+	void JointConstraintSelfConnectedParticle(bool bSelfReferencingFirst)
+	{
+		FParticleUniqueIndicesMultithreaded UniqueIndices;
+		FPBDRigidsSOAs Particles(UniqueIndices);
+		THandleArray<FChaosPhysicsMaterial> PhysicalMaterials;
+		TEvolution Evolution(Particles, PhysicalMaterials);
+		InitEvolutionSettings(Evolution);
+
+		// disable gravity
+		Evolution.GetGravityForces().SetAcceleration(FVec3(0, 0, 0), 0);
+
+		const int32 NumParticles = 3;
+		TArray<FPBDRigidParticleHandle*> DynamicParticles = Evolution.CreateDynamicParticles(NumParticles);
+
+		for (int32 ParticleIndex = 0; ParticleIndex < NumParticles; ++ParticleIndex)
+		{
+			FPBDRigidParticleHandle* Particle = DynamicParticles[ParticleIndex];
+			Particle->SetX(FVec3(ParticleIndex * 100.0f, 0, 0));
+			Evolution.EnableParticle(Particle);
+		}
+
+		FPBDJointConstraints JointConstraints;
+		TArray<int32> SelfConstraintIndices;
+
+		// Every particle also gets a joint connecting it to itself, so the constraint's
+		// two particles resolve to the same handle.
+		auto AddSelfReferencingJoints = [&JointConstraints, &SelfConstraintIndices, &DynamicParticles, NumParticles]()
+		{
+			for (int32 ParticleIndex = 0; ParticleIndex < NumParticles; ++ParticleIndex)
+			{
+				TVec2<TGeometryParticleHandle<FReal, 3>*> SelfJoint = { DynamicParticles[ParticleIndex], DynamicParticles[ParticleIndex] };
+				JointConstraints.AddConstraint(SelfJoint, FRigidTransform3(FVec3(0), FRotation3::FromIdentity()));
+				SelfConstraintIndices.Add(JointConstraints.NumConstraints() - 1);
+			}
+		};
+
+		// Two distinct particles connected to each other through a joint constraint.
+		auto AddCrossParticleJoint = [&JointConstraints, &DynamicParticles]()
+		{
+			TVec2<TGeometryParticleHandle<FReal, 3>*> CrossParticleJoint = { DynamicParticles[0], DynamicParticles[1] };
+			JointConstraints.AddConstraint(CrossParticleJoint, FRigidTransform3(FVec3(0), FRotation3::FromIdentity()));
+		};
+
+		if (bSelfReferencingFirst)
+		{
+			AddSelfReferencingJoints();
+			AddCrossParticleJoint();
+		}
+		else
+		{
+			AddCrossParticleJoint();
+			AddSelfReferencingJoints();
+		}
+
+		Evolution.AddConstraintContainer(JointConstraints);
+
+		// First step adds every constraint, including the self-referencing ones, to the island graph.
+		Evolution.AdvanceOneTimeStep(0.1);
+		Evolution.EndFrame(0.1);
+
+		// Disabling the self-referencing joints makes them fall out of the graph on the next
+		// step, exercising UnbindEdgeFromNodes on a self-referencing edge.
+		for (int32 ConstraintIndex : SelfConstraintIndices)
+		{
+			JointConstraints.SetConstraintEnabled(ConstraintIndex, false);
+		}
+
+		Evolution.AdvanceOneTimeStep(0.1);
+		Evolution.EndFrame(0.1);
+
+		EXPECT_EQ(JointConstraints.NumConstraints(), NumParticles + 1);
+	}
+
 	GTEST_TEST(AllEvolutions, Constraints)
 	{
 		ChaosTest::Position<FPBDRigidsEvolutionGBF, false>();
@@ -352,5 +526,36 @@ namespace ChaosTest {
 
 		SUCCEED();
 	}
+
+	// Parameter selects whether the self-referencing constraints are added to the constraint
+	// container before (true) or after (false) the cross-particle constraint, so the
+	// IslandManager fix for self-referencing edges is validated under both construction orders.
+	class SelfConnectedSuspensionConstraintsTest : public ::testing::TestWithParam<bool>
+	{
+	};
+
+	TEST_P(SelfConnectedSuspensionConstraintsTest, SelfConnectedSuspensionConstraints)
+	{
+		const bool bSelfReferencingFirst = GetParam();
+		ChaosTest::SuspensionConstraintSelfConnectedParticle<FPBDRigidsEvolutionGBF>(bSelfReferencingFirst);
+
+		SUCCEED();
+	}
+
+	INSTANTIATE_TEST_SUITE_P(AllEvolutions, SelfConnectedSuspensionConstraintsTest, ::testing::Bool());
+
+	class SelfConnectedJointConstraintsTest : public ::testing::TestWithParam<bool>
+	{
+	};
+
+	TEST_P(SelfConnectedJointConstraintsTest, SelfConnectedJointConstraints)
+	{
+		const bool bSelfReferencingFirst = GetParam();
+		ChaosTest::JointConstraintSelfConnectedParticle<FPBDRigidsEvolutionGBF>(bSelfReferencingFirst);
+
+		SUCCEED();
+	}
+
+	INSTANTIATE_TEST_SUITE_P(AllEvolutions, SelfConnectedJointConstraintsTest, ::testing::Bool());
 
 }

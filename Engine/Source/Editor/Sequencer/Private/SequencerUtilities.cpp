@@ -118,6 +118,38 @@ void FMovieScenePasteSectionsParams::AddTarget(
 	}
 }
 
+/**
+ * Move a pasted section's custom time-warp getter onto the owning sequence.
+ *
+ * Text import duplicates the getter onto the section itself, because sections are built under a transient
+ * package and have no sequence outer until they are re-parented onto their destination. Compiled sub-sequence
+ * data stores the getter in FMovieSceneSubSequenceData::OuterToInnerTransform and imports it across packages,
+ * which needs an RF_Public outer chain, so the getter has to end up on the sequence like a freshly authored one.
+ * UMovieSceneTimeWarpSection::PostLoad repairs this on load; doing it here keeps the saved asset correct.
+ *
+ * Must only be called once the section has reached its final outer. Idempotent.
+ */
+static void ConformPastedTimeWarpGetterOuter(UMovieSceneSection* Section)
+{
+	FMovieSceneTimeWarpVariant* Variant = Section ? Section->GetTimeWarp() : nullptr;
+	if (!Variant || Variant->GetType() != EMovieSceneTimeWarpType::Custom)
+	{
+		return;
+	}
+
+	UMovieSceneTimeWarpGetter* Getter = Variant->AsCustom();
+	UObject* GetterOuter = Getter ? Getter->GetOuter() : nullptr;
+	if (!GetterOuter || GetterOuter->HasAnyFlags(RF_Public))
+	{
+		return;
+	}
+
+	if (UMovieSceneSequence* Sequence = Section->GetTypedOuter<UMovieSceneSequence>())
+	{
+		Getter->Rename(nullptr, Sequence, REN_DontCreateRedirectors | REN_AllowPackageLinkerMismatch);
+	}
+}
+
 static void ResetCopiedTracksFlags(UMovieSceneTrack* Track)
 {
 	Track->ClearFlags(RF_Transient);
@@ -2308,6 +2340,14 @@ bool FSequencerUtilities::PasteTracks(const FString& TextToImport, FMovieScenePa
 		}
 	}
 	
+	for (UMovieSceneTrack* PastedTrack : OutTracks)
+	{
+		for (UMovieSceneSection* Section : PastedTrack->GetAllSections())
+		{
+			ConformPastedTimeWarpGetterOuter(Section);
+		}
+	}
+
 	if (NumRootOrCameraCutTracksPasted < NumRootOrCameraCutTracks)
 	{
 		FNotificationInfo Info(LOCTEXT("PasteTracks_NoTracks", "Can't paste track. Root track could not be pasted"));
@@ -2756,6 +2796,11 @@ bool FSequencerUtilities::PasteSections(const FString& TextToImport, FMovieScene
 		{
 			ImportedSections.Remove(OutSection);
 		}
+	}
+
+	for (UMovieSceneSection* Section : OutSections)
+	{
+		ConformPastedTimeWarpGetterOuter(Section);
 	}
 
 	for (int32 SectionIndex = 0; SectionIndex < ImportedSections.Num(); ++SectionIndex)

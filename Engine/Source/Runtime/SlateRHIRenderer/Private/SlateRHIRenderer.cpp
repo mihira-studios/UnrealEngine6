@@ -1309,10 +1309,13 @@ void FSlateRHIRenderer::PresentWindow_RenderThread(FRHICommandListImmediate& RHI
 
 	if (DrawPassOutputs.ViewportInfo.IsViewportRHI())
 	{
-		DrawPassOutputs.ViewportInfo.GetViewportRHI()->SetPresentLatencyCallbacks(
-			[CurrentFrameCounter = GFrameCounterRenderThread]() { UEngine::SetPresentLatencyMarkerStart(CurrentFrameCounter); },
-			[CurrentFrameCounter = GFrameCounterRenderThread]() { UEngine::SetPresentLatencyMarkerEnd  (CurrentFrameCounter); }
-		);
+		RHICmdList.EnqueueLambda([CurrentFrameCounter = GFrameCounterRenderThread, ViewportRHI = DrawPassOutputs.ViewportInfo.GetViewportRHI()](FRHICommandListImmediate& InRHICmdList)
+		{
+			ViewportRHI->SetPresentLatencyCallbacks(
+				[CurrentFrameCounter]() { UEngine::SetPresentLatencyMarkerStart(CurrentFrameCounter); },
+				[CurrentFrameCounter]() { UEngine::SetPresentLatencyMarkerEnd(CurrentFrameCounter); }
+			);
+		});
 
 		RHICmdList.EndDrawingViewport(DrawPassOutputs.ViewportInfo.GetViewportRHI(), FRHIPresentArgs(/*.FrameCounter*/ GFrameCounterRenderThread, /*.bPresent*/ DrawPassInputs.bPresent, /*.bLockToVsync*/ DrawPassInputs.bLockToVsync));
 	}

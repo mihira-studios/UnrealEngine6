@@ -285,13 +285,8 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 bool SupportsNoOverwriteBuffers()
 {
-	static const TConsoleVariableData<int32>* const CVarGTSyncType =
-		IConsoleManager::Get().FindTConsoleVariableDataInt(TEXT("r.GTSyncType"));
-
-	// We can only rely on the low-latency syncing approaches to respect NumSafeFrames properly.
-	const int32 SyncType = CVarGTSyncType->GetValueOnRenderThread();
-
-	return GRHIGlobals.SupportsMapWriteNoOverwrite && (SyncType == 1 || SyncType == 2);
+	// Disabling SupportsNoOverwriteBuffers() that has caused motion blur issues due to incorrect buffer recyling (UE-389459).
+	return false;
 }
 
 TGlobalResource<FBoneBufferPool> GBoneBufferPool;

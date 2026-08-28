@@ -29,6 +29,7 @@
 #include "Framework/Application/SlateApplication.h"
 #include "DesktopPlatformModule.h"
 #include "Developer/FileUtilities/Public/FileUtilities/ZipArchiveWriter.h"
+#include "HAL/IConsoleManager.h"
 #include "HAL/PlatformFileManager.h"
 #include "Misc/ScopeExit.h"
 #include "DNAUtils.h"
@@ -63,6 +64,15 @@ namespace UE::MetaHuman::DNAExportInternal
 
 namespace UE::MetaHuman
 {
+	// Hex RGB tint ("RRGGBB") applied to exported eyelashes color maps. The grayscale strand coverage is
+	// written into the alpha channel, so this only controls the RGB tint underneath. Default is a dark
+	// brown-black that approximates natural eyelash color. Exposed so power users can override the tint.
+	static FAutoConsoleVariable CVarEyelashesExportTint(
+		TEXT("mh.Character.DCCExport.EyelashesTint"),
+		TEXT("1A120F"),
+		TEXT("Hex RGB tint (\"RRGGBB\") applied to exported eyelashes color maps. The grayscale strand data is stored in the alpha channel; this only sets the RGB tint underneath. Default \"1A120F\" (dark brown-black)."),
+		ECVF_Default);
+
 	static bool ExportCommonSourceAssets(const FString& DCCRootPath, TSharedPtr<FZipArchiveWriter> InArchiveWriter, const FString& OutputFolder, const FString& InMasksFolder, TArray<FString>& OutMaskFiles)
 	{
 		bool bResult = true;
@@ -792,7 +802,7 @@ namespace UE::MetaHuman
 
 		return true;
 	}
-	
+
 	static bool ExportUnmodifiedTextures(TNotNull<const UMetaHumanCharacter*> InMetaHumanCharacter, TSharedPtr<FZipArchiveWriter> ArchiveWriter, const FString& MapsFolder, const FString& DCCRootPath, const FString& OutputFolder, TArray<FPendingImageWrite>& OutPendingWrites, FMetaHumanExportDCCManifest& OutManifest)
 	{
 		auto AddSourceTextureToArchive = [&OutPendingWrites, &OutputFolder, &OutManifest](const FString& TextureTypeName, UTexture2D* Texture, const FString& InManifestFileName) -> bool
@@ -800,6 +810,23 @@ namespace UE::MetaHuman
 				FImage TextureImage;
 				if (Texture && FImageUtils::GetTexture2DSourceImage(Texture, TextureImage))
 				{
+					// Change the format so the image is exported with RGB information
+					TextureImage.ChangeFormat(ERawImageFormat::BGRA8, TextureImage.GammaSpace);
+
+					// Now edit the alpha channel:
+					TArrayView64<FColor> Pixels = TextureImage.AsBGRA8();
+
+					// The alpha component is ignored here since alpha is overwritten with the grayscale coverage below.
+					const FColor Tint = FColor::FromHex(CVarEyelashesExportTint->GetString());
+
+					for (FColor& Pixel : Pixels)
+					{
+						Pixel.A = Pixel.R; // grayscale into alpha
+						Pixel.R = Tint.R;
+						Pixel.G = Tint.G;
+						Pixel.B = Tint.B;
+					}
+
 					FPendingImageWrite Pending;
 					Pending.Image = MoveTemp(TextureImage);
 					Pending.ImageName = TextureTypeName;
@@ -817,9 +844,11 @@ namespace UE::MetaHuman
 				return false;
 			};
 
+		bool bResult = true;
+
 		// Eyes, TODO: use texture graph to get the actively selected eye textures instead of the default textures
 		const FString EyesNormalTexturePath = DCCRootPath / TEXT("Defaults/Maps/Eyes_Normal.png");
-		bool bResult = true;
+
 		if (FPaths::FileExists(EyesNormalTexturePath))
 		{
 			// WriteToArchive writes immediately, so the manifest entry can be recorded as soon as the call succeeds.

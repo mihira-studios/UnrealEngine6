@@ -98,6 +98,12 @@ struct FPCGGraphTask
 	FPCGTaskId GetGraphExecutionTaskId() const;
 	bool CanExecuteOnlyOnMainThread() const;
 
+	/** Whether this task marshals data across hi-gen grids. */
+	bool IsGridLinkage() const;
+
+	/** Whether this task dispatches a compute graph. */
+	bool IsComputeGraphElement() const;
+
 	UPROPERTY()
 	TArray<FPCGGraphTaskInput> Inputs;
 

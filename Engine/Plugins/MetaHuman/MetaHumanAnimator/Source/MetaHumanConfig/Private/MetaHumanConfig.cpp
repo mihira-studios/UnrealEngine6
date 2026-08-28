@@ -856,9 +856,19 @@ TArray<uint8> UMetaHumanConfig::GetPredictiveTrainingData() const
 
 void UMetaHumanConfig::Serialize(FArchive& Ar)
 {
+	// Bump InternalVersion *before* Super::Serialize so the upgraded value is the one
+	// that gets written to disk as a tagged property. The bump cannot be done later in this
+	// method because Super::Serialize() will already have serialized InternalVersion by then.
+	if (Ar.IsSaving() && !Ar.IsObjectReferenceCollector() && !Ar.IsTransacting() && (InternalVersion & BulkDataMask) == 0)
+	{
+		InternalVersion = (InternalVersion | BulkDataMask);
+	}
+
 	Super::Serialize(Ar);
 
-	if ((InternalVersion & BulkDataMask) == 0) // Back compatibility case where data is stored in FEditorBulkData - need to move it to FByteBulkData
+	// Only enter the back-compat path on load. On save we always take the modern
+	// FByteBulkData branches below. 
+	if (Ar.IsLoading() && (InternalVersion & BulkDataMask) == 0) // Back compatibility case where data is stored in FEditorBulkData - need to move it to FByteBulkData
 	{
 		UE::Serialization::FEditorBulkData SolverTemplateDataCipherText_DEPRECATED;
 		UE::Serialization::FEditorBulkData SolverConfigDataCipherText_DEPRECATED;
@@ -905,11 +915,9 @@ void UMetaHumanConfig::Serialize(FArchive& Ar)
             SolverHierarchicalDefinitionsPlusChinCompressCipherText = {};
         }
 
-		// GUARD: don't mutate InternalVersion during harvesting  
-		if (Ar.IsSaving() && !Ar.IsObjectReferenceCollector())
-		{
-			InternalVersion = (InternalVersion | BulkDataMask);
-		}
+		// InternalVersion is bumped above, before Super::Serialize(), so the new value is the one
+		// written to disk as a tagged property. It cannot be done here because Super::Serialize()
+		// has already serialized InternalVersion by this point.
 	}
 	else if ((InternalVersion & ~BulkDataMask) == 1 || (InternalVersion & ~BulkDataMask) == 2)
 	{

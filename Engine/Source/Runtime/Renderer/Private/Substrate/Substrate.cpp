@@ -563,8 +563,8 @@ void InitialiseSubstrateFrameSceneData(FRDGBuilder& GraphBuilder, FScene& Scene,
 		}
 
 		// If this happens, it means there is probably a shader compilation mismatch issue (the compiler has not correctly accounted for the byte per pixel limitation for the platform).
-		check(CurrentMaxBytesPerPixel <= PlatformSettingsBytesPerPixel);
-		check(CurrentMaxClosurePerPixel <= PlatformSettingsClosurePerPixel);
+		checkf(CurrentMaxBytesPerPixel   <= PlatformSettingsBytesPerPixel,   TEXT("CurrentMaxBytesPerPixel (%d) exceeds PlatformSettingsBytesPerPixel (%d)"), CurrentMaxBytesPerPixel, PlatformSettingsBytesPerPixel);
+		checkf(CurrentMaxClosurePerPixel <= PlatformSettingsClosurePerPixel, TEXT("CurrentMaxClosurePerPixel (%d) exceeds PlatformSettingsClosurePerPixel (%d)"), CurrentMaxClosurePerPixel, PlatformSettingsClosurePerPixel);
 
 		const uint32 RoundToValue = 4u;
 		CurrentMaxBytesPerPixel = FMath::Clamp(CurrentMaxBytesPerPixel, 4u * SUBSTRATE_BASE_PASS_MRT_OUTPUT_COUNT, PlatformSettingsBytesPerPixel);

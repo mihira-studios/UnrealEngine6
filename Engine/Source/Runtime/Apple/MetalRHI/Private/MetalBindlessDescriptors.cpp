@@ -12,19 +12,19 @@
 #include "MetalCommandEncoder.h"
 #include "MetalDynamicRHI.h"
 
-int32 GBindlessResourceDescriptorHeapSize = 1 << 23; // 8MB
-static FAutoConsoleVariableRef CVarBindlessResourceDescriptorHeapSize(
-	TEXT("Metal.Bindless.ResourceDescriptorHeapSize"),
-	GBindlessResourceDescriptorHeapSize,
-	TEXT("Bindless resource descriptor heap size"),
+int32 GBindlessResourceDescriptorHeapCount = 768 * 1024;
+static FAutoConsoleVariableRef CVarBindlessResourceDescriptorHeapCount(
+	TEXT("Metal.Bindless.ResourceDescriptorHeapCount"),
+	GBindlessResourceDescriptorHeapCount,
+	TEXT("Number of elements in bindless resource descriptor heap"),
 	ECVF_ReadOnly
 );
 
-int32 GBindlessSamplerDescriptorHeapSize = 1 << 16; // 64k
-static FAutoConsoleVariableRef CVarBindlessSamplerDescriptorHeapSize(
-	TEXT("Metal.Bindless.SamplerDescriptorHeapSize"),
-	GBindlessSamplerDescriptorHeapSize,
-	TEXT("Bindless sampler descriptor heap size"),
+int32 GBindlessSamplerDescriptorHeapCount = 4 * 1024;
+static FAutoConsoleVariableRef CVarBindlessSamplerDescriptorHeapCount(
+	TEXT("Metal.Bindless.SamplerDescriptorHeapCount"),
+	GBindlessSamplerDescriptorHeapCount,
+	TEXT("Number of elements in bindless sampler descriptor heap"),
 	ECVF_ReadOnly
 );
 
@@ -139,7 +139,17 @@ void FMetalDescriptorHeap::Init(FRHICommandListBase& RHICmdList, int32 HeapSize)
 
 FRHIDescriptorHandle FMetalDescriptorHeap::AllocateDescriptor(ERHIDescriptorType DescriptorType)
 {
-	return Manager->Allocate(DescriptorType);
+	FRHIDescriptorHandle Handle = Manager->Allocate(DescriptorType);
+
+	// Allocation fails silently when the heap is full; without this the invalid handle only surfaces
+	// as an assert on the first descriptor update, far from the cause.
+	const bool bIsSamplerHeap = (TypeMask == ERHIDescriptorTypeMask::Sampler);
+	checkf(Handle.IsValid(), TEXT("Metal bindless %s descriptor heap exhausted (capacity %u). Increase Metal.Bindless.%s."),
+		bIsSamplerHeap ? TEXT("sampler") : TEXT("resource"),
+		Manager->GetCapacity(),
+		bIsSamplerHeap ? TEXT("SamplerDescriptorHeapCount") : TEXT("ResourceDescriptorHeapCount"));
+
+	return Handle;
 }
 
 FRHIDescriptorHandle FMetalDescriptorHeap::AllocateDescriptor(ERHIDescriptorType DescriptorType, IRDescriptorTableEntry DescriptorData)
@@ -192,8 +202,8 @@ void FMetalBindlessDescriptorManager::Init()
 {
 	FRHICommandListImmediate& RHICmdList = FRHICommandListImmediate::Get();
 	
-	StandardResources.Init(RHICmdList, GBindlessResourceDescriptorHeapSize);
-	SamplerResources.Init(RHICmdList, GBindlessSamplerDescriptorHeapSize);
+	StandardResources.Init(RHICmdList, GBindlessResourceDescriptorHeapCount * sizeof(IRDescriptorTableEntry));
+	SamplerResources.Init(RHICmdList, GBindlessSamplerDescriptorHeapCount * sizeof(IRDescriptorTableEntry));
 
 	// Add the types to the global groups
 	GRHIGlobals.DescriptorTypeGroups.Emplace(StandardResources.GetTypeMask());
