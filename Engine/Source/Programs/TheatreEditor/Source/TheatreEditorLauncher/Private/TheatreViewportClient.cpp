@@ -19,6 +19,8 @@
 #include "Tools/DefaultEdMode.h"
 #include "UObject/UnrealType.h"
 #include "UObject/UObjectGlobals.h"
+#include "SceneView.h"
+#include "UnrealWidget.h"
 #include "UnrealWidgetFwd.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogTheatreViewport, Log, All);
@@ -140,6 +142,61 @@ void FTheatreViewportClient::ProcessClick(FSceneView& View, HHitProxy* HitProxy,
 		}
 	}
 
+	// A click that landed on the transform gizmo, not on geometry: find out what is UNDERNEATH the
+	// gizmo and process the click against that instead. Ported from
+	// FLevelEditorViewportClient::ProcessClick (LevelEditorViewport.cpp) - without it, ctrl+click
+	// multi-select cannot work at all. Ctrl+LMB arms a widget axis by design
+	// (FMouseDeltaTracker::DetermineCurrentAxis: "Ctrl + LEFT/RIGHT mouse button acts the same as
+	// dragging the most appropriate widget handle"), and HWidgetAxis is registered at HPP_UI - the
+	// highest hit-proxy priority - so with ctrl held the gizmo wins the hit test over the actor the
+	// user is pointing at. The click then resolved to no actor and the branch below kept the
+	// selection unchanged, which is exactly the reported "ctrl+click does nothing".
+	//
+	// Re-rendering the hit-proxy pass with ModeWidgets off is the engine's own remedy. The show flag
+	// must be cleared on BOTH this client and the view family (the family's copy is what the pass
+	// actually reads), and the widget's dragging state must be cleared too or it re-emits its proxy.
+	// Both hit-proxy invalidations are required: the first discards the map containing the gizmo, the
+	// second discards the gizmo-less map so any later hit test sees the normal scene again.
+	//
+	// The recursion terminates on the IsA check below: the re-read cannot be a widget axis, because
+	// the pass that produced it had widgets disabled.
+	if (Viewport && HitProxy && HitProxy->IsA(HWidgetAxis::StaticGetType()))
+	{
+		const bool bClientModeWidgets = EngineShowFlags.ModeWidgets;
+		FSceneViewFamily* ViewFamily = const_cast<FSceneViewFamily*>(View.Family);
+		const bool bFamilyModeWidgets = ViewFamily->EngineShowFlags.ModeWidgets;
+		const bool bWasWidgetDragging = Widget && Widget->IsDragging();
+
+		EngineShowFlags.SetModeWidgets(false);
+		ViewFamily->EngineShowFlags.SetModeWidgets(false);
+		if (Widget)
+		{
+			Widget->SetDragging(false);
+		}
+
+		Viewport->InvalidateHitProxy();
+		HHitProxy* ProxyUnderGizmo = Viewport->GetHitProxy(HitX, HitY);
+
+		const bool bRecurse = ProxyUnderGizmo && !ProxyUnderGizmo->IsA(HWidgetAxis::StaticGetType());
+		if (bRecurse)
+		{
+			ProcessClick(View, ProxyUnderGizmo, Key, Event, HitX, HitY);
+		}
+
+		EngineShowFlags.SetModeWidgets(bClientModeWidgets);
+		ViewFamily->EngineShowFlags.SetModeWidgets(bFamilyModeWidgets);
+		if (Widget)
+		{
+			Widget->SetDragging(bWasWidgetDragging);
+		}
+		Viewport->InvalidateHitProxy();
+
+		UE_LOG(LogTheatreViewport, Display,
+			TEXT("[click-select] gizmo hit -> re-read without widgets: %s"),
+			bRecurse ? TEXT("processed the proxy underneath") : TEXT("nothing underneath"));
+		return;
+	}
+
 	// Resolve the hit actor + the specific primitive component under the cursor. USD-generated
 	// geometry renders with HActor hit proxies in the editor hit-proxy pass (triggered by
 	// FEditorViewportClient::ProcessClickInViewport -> Viewport->GetHitProxy).
@@ -152,17 +209,22 @@ void FTheatreViewportClient::ProcessClick(FSceneView& View, HHitProxy* HitProxy,
 		HitComponent = const_cast<UPrimitiveComponent*>(ActorProxy->PrimComponent.Get());
 	}
 
+	// Ctrl toggles, Shift adds without ever removing - the same split
+	// UE::Editor::ViewportSelectionUtilities::ClickActor uses. Either one means "do not replace the
+	// existing selection".
 	const bool bCtrl = IsCtrlPressed();
+	const bool bShift = IsShiftPressed();
+	const bool bAdditive = bCtrl || bShift;
 
 	const FScopedTransaction Transaction(LOCTEXT("ClickSelect", "Clicking on Object"));
 
 	if (!HitActor)
 	{
-		// Clicked empty space: clear selection unless the additive modifier is held (matches the
+		// Clicked empty space: clear selection unless an additive modifier is held (matches the
 		// level editor). We drive GEditor's actor + component selections directly rather than
 		// GEditor->SelectNone(), which would also clear unrelated selection sets (brushes/UI) -
 		// same reasoning the Theatre plugin's outliner uses.
-		if (!bCtrl)
+		if (!bAdditive)
 		{
 			if (USelection* SelectedComponents = GEditor->GetSelectedComponents())
 			{
@@ -174,8 +236,11 @@ void FTheatreViewportClient::ProcessClick(FSceneView& View, HHitProxy* HitProxy,
 			}
 			GEditor->NoteSelectionChange();
 		}
-		UE_LOG(LogTheatreViewport, Verbose, TEXT("[click-select] empty click (ctrl=%d) -> %s"),
-			bCtrl ? 1 : 0, bCtrl ? TEXT("kept selection") : TEXT("cleared selection"));
+		// Display, not Verbose: this branch is the one that silently changes nothing when a modifier
+		// is held, so at Verbose a lost click and a deliberately kept selection were indistinguishable
+		// in a default log.
+		UE_LOG(LogTheatreViewport, Display, TEXT("[click-select] empty click (ctrl=%d shift=%d) -> %s"),
+			bCtrl ? 1 : 0, bShift ? 1 : 0, bAdditive ? TEXT("kept selection") : TEXT("cleared selection"));
 		return;
 	}
 
@@ -184,7 +249,7 @@ void FTheatreViewportClient::ProcessClick(FSceneView& View, HHitProxy* HitProxy,
 	// Non-additive click: replace the whole selection. Deselect components first, then actors,
 	// so the plugin's viewport->outliner mapping (which reads the selected components) rebuilds
 	// cleanly from the fresh selection below.
-	if (!bCtrl)
+	if (!bAdditive)
 	{
 		if (USelection* SelectedComponents = GEditor->GetSelectedComponents())
 		{
@@ -196,7 +261,9 @@ void FTheatreViewportClient::ProcessClick(FSceneView& View, HHitProxy* HitProxy,
 		}
 	}
 
-	// Ctrl toggles the clicked actor; a plain click always selects it.
+	// Ctrl toggles the clicked actor. Shift and a plain click always select it - Shift adds to the
+	// selection but never removes from it, so a shift-click on an already-selected prim is a no-op
+	// rather than a deselect.
 	const bool bSelect = bCtrl ? !bWasSelected : true;
 
 	// SelectActor must precede SelectComponent (a component can only be selected once its owning
@@ -225,11 +292,12 @@ void FTheatreViewportClient::ProcessClick(FSceneView& View, HHitProxy* HitProxy,
 	GEditor->NoteSelectionChange();
 
 	UE_LOG(LogTheatreViewport, Display,
-		TEXT("[click-select] %s actor '%s' (component '%s', ctrl=%d) -> IsSelectedInEditor=%d selectedActorCount=%d"),
+		TEXT("[click-select] %s actor '%s' (component '%s', ctrl=%d shift=%d) -> IsSelectedInEditor=%d selectedActorCount=%d"),
 		bSelect ? TEXT("selected") : TEXT("deselected"),
 		*HitActor->GetName(),
 		HitComponent ? *HitComponent->GetName() : TEXT("<none>"),
 		bCtrl ? 1 : 0,
+		bShift ? 1 : 0,
 		HitActor->IsSelected() ? 1 : 0,
 		GEditor->GetSelectedActorCount());
 }

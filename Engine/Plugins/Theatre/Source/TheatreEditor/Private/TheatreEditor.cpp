@@ -1,4 +1,4 @@
-﻿// Copyright Epic Games, Inc. All Rights Reserved.
+// Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "TheatreEditor.h"
 
@@ -803,6 +803,56 @@ bool FTheatreEditorModule::TryMountOutlinerOverlay(float /*DeltaTime*/)
 					UE_LOG(LogTemp, Display, TEXT("[duplicate] Ctrl+D ignored: nothing selected."));
 				}
 			}
+		}));
+
+	// Escape -> clear the selection. The Level Editor binds this on
+	// FLevelEditorCommands::SelectNone, and this shell never loads the Level Editor's command list, so
+	// Escape did nothing here and there was no way to end up with nothing selected.
+	//
+	// On the chip dock rather than a panel command list so it fires whether the last click landed in the
+	// viewport or the Outliner. Handled during BUBBLE routing, so a focused text field (Asset Library
+	// search, agent chat pill) still consumes Escape first.
+	//
+	// Deselects the actor + component sets directly instead of calling GEditor->SelectNone(), which
+	// would also clear unrelated selection sets (brushes/UI) - the same reasoning
+	// FTheatreViewportClient::ProcessClick and this panel's own outliner deselect paths use. Components
+	// go first so the viewport->outliner prim mapping (which reads the selected components) unwinds
+	// cleanly, and a single NoteSelectionChange() at the end drives
+	// USelection::SelectionChangedEvent - which is what clears the Outliner, whose ViewportSync path
+	// already treats an empty editor selection as "clear the prim selection".
+	ViewportService->RegisterGlobalShortcut(
+		FName("TheatreDeselectAll"), FName("Escape"), /*bCtrl*/ false, /*bShift*/ false, /*bAlt*/ false,
+		FSimpleDelegate::CreateLambda([]()
+		{
+			if (!GEditor)
+			{
+				return;
+			}
+
+			USelection* SelectedActors = GEditor->GetSelectedActors();
+			USelection* SelectedComponents = GEditor->GetSelectedComponents();
+
+			const int32 NumActors = SelectedActors ? SelectedActors->Num() : 0;
+			const int32 NumComponents = SelectedComponents ? SelectedComponents->Num() : 0;
+			if (NumActors == 0 && NumComponents == 0)
+			{
+				UE_LOG(LogTemp, Display, TEXT("[deselect] Escape ignored: nothing selected."));
+				return;
+			}
+
+			const FScopedTransaction Transaction(LOCTEXT("TheatreDeselectAll", "Deselect All"));
+			if (SelectedComponents)
+			{
+				SelectedComponents->DeselectAll(UActorComponent::StaticClass());
+			}
+			if (SelectedActors)
+			{
+				SelectedActors->DeselectAll(AActor::StaticClass());
+			}
+			GEditor->NoteSelectionChange();
+
+			UE_LOG(LogTemp, Display, TEXT("[deselect] Escape -> cleared selection (%d actor(s), %d component(s))"),
+				NumActors, NumComponents);
 		}));
 
 	// --- Set/Shot mode switch: always-on top-RIGHT viewport overlay ---------------------------------
