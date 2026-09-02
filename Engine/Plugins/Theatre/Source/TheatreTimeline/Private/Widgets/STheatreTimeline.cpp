@@ -70,12 +70,12 @@ FReply STheatreTimeline::FilterActors()
 	return FReply::Handled();
 }
 
-FReply STheatreTimeline::OnSceneButtonClicked()
+void STheatreTimeline::ExitToSceneView()
 {
 	//Unload current shot
 	UTheatreTimeline* TSS = GEditor->GetEditorSubsystem<UTheatreTimeline>();
 	if (!TSS)
-		return FReply::Handled();
+		return; //FReply::Handled();
 
 	// Resolve the loaded stage actor up front: needed for the ExitShot
 	// dispatch and for the EnterSceneMode call below.
@@ -118,6 +118,12 @@ FReply STheatreTimeline::OnSceneButtonClicked()
 
 	bIsInShotMode = false;
 	BuildWidget();
+}
+
+FReply STheatreTimeline::OnSceneButtonClicked()
+{
+	UE_LOG(LogTemp, Warning, TEXT("[DEBUG] OnSceneButtonClicked: ENTER"));
+	ExitToSceneView();
 	return FReply::Handled();
 }
 
