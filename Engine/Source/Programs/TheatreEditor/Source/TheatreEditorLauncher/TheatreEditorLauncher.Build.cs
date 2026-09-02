@@ -69,6 +69,13 @@ public class TheatreEditorLauncher : ModuleRules
 				"ToolWidgets",
 				"TypedElementRuntime",
 				"UnrealEd",
+				// UViewportClickBehavior + FButtonBinding: the viewport client registers its own click
+				// behavior so ctrl+click can out-prioritize the ITF gizmo's ctrl-drag indirect
+				// manipulation on the press.
+				"EditorInteractiveToolsFramework",
+				// UInputRouter / UInputBehaviorSet / ULocalInputBehaviorSource - how that behavior is
+				// published to the mode manager's input router.
+				"InteractiveToolsFramework",
 			}
 		);
 

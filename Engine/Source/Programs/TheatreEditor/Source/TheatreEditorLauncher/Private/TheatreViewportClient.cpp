@@ -8,7 +8,10 @@
 #include "Components/SceneComponent.h"
 #include "Editor.h"
 #include "Editor/EditorEngine.h"
+#include "AssetEditorModeManager.h"
 #include "EditorModeManager.h"
+#include "InputBehaviorSet.h"
+#include "InputRouter.h"
 #include "EngineUtils.h"
 #include "Framework/Application/SlateApplication.h"
 #include "GameFramework/Actor.h"
@@ -17,10 +20,10 @@
 #include "ScopedTransaction.h"
 #include "Selection.h"
 #include "Tools/DefaultEdMode.h"
+#include "Tools/EdModeInteractiveToolsContext.h"
 #include "UObject/UnrealType.h"
 #include "UObject/UObjectGlobals.h"
 #include "SceneView.h"
-#include "UnrealWidget.h"
 #include "UnrealWidgetFwd.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogTheatreViewport, Log, All);
@@ -29,6 +32,48 @@ DEFINE_LOG_CATEGORY_STATIC(LogTheatreViewport, Log, All);
 
 namespace
 {
+	/**
+	 * Mode manager for the shell that reports the EDITOR's selection rather than the private
+	 * standalone USelections FAssetEditorModeManager builds for itself in its constructor and which
+	 * nothing here populates.
+	 *
+	 * The gizmo reads the selection through the MODE MANAGER, not through GEditor:
+	 * FLegacyEdModeWidgetHelper::ShouldDrawWidget() walks GetSelectedActors()/GetSelectedComponents(),
+	 * and FEditorModeTools::GetShowWidget() ANDs that in - which is in turn what
+	 * UEditorTransformGizmoSource::CanInteract() gates on. With the stock asset-editor manager those
+	 * sets are always empty here, so the gizmo can never decide it has anything to draw.
+	 *
+	 * Overriding the two accessors is how the Level Editor's mode tools already behaves - it hands back
+	 * GEditor's selection objects directly. That also removes the need to keep a second, hand-synced
+	 * copy of the selection in step from Tick.
+	 */
+	class FTheatreEditorModeManager : public FAssetEditorModeManager
+	{
+	public:
+		virtual USelection* GetSelectedActors() const override
+		{
+			return GEditor ? GEditor->GetSelectedActors() : FAssetEditorModeManager::GetSelectedActors();
+		}
+
+		virtual USelection* GetSelectedComponents() const override
+		{
+			return GEditor ? GEditor->GetSelectedComponents() : FAssetEditorModeManager::GetSelectedComponents();
+		}
+	};
+
+	/**
+	 * One mode manager for the whole shell, shared by every viewport client (the main view and the
+	 * camera PIP inset) - the same arrangement the Level Editor uses via GLevelEditorModeTools().
+	 * Function-local static because FEditorViewportClient takes the manager by raw pointer and calls
+	 * AsShared() on it, so the instance must outlive every client. Created on first use, which is after
+	 * GEngineLoop.Init() (FEditorModeTools' constructor needs GEditor).
+	 */
+	FEditorModeTools* GetTheatreModeTools()
+	{
+		static TSharedRef<FTheatreEditorModeManager> Instance = MakeShared<FTheatreEditorModeManager>();
+		return &Instance.Get();
+	}
+
 	// Calls AUsdStageActor::GetGeneratedComponent(PrimPath) via reflection so this
 	// launcher never links the USD plugin. Signature (from USDStageActor.h):
 	//   USceneComponent* GetGeneratedComponent(const FString& PrimPath) const;
@@ -58,9 +103,11 @@ namespace
 }
 
 FTheatreViewportClient::FTheatreViewportClient(const TSharedRef<SEditorViewport>& InEditorViewportWidget)
-	// InModeTools == nullptr -> the base ctor allocates an FAssetEditorModeManager.
+	// Supply the shell's own mode manager rather than letting the base allocate a stock
+	// FAssetEditorModeManager, whose private selection sets nothing populates - see
+	// FTheatreEditorModeManager above.
 	// InPreviewScene == nullptr -> GetWorld() resolves to the editor world (see header).
-	: FEditorViewportClient(/*InModeTools*/ nullptr, /*InPreviewScene*/ nullptr, InEditorViewportWidget)
+	: FEditorViewportClient(GetTheatreModeTools(), /*InPreviewScene*/ nullptr, InEditorViewportWidget)
 {
 	// Continuous redraw so the scene keeps rendering (Lumen needs several frames to
 	// converge and the window is not driven by a game loop).
@@ -99,22 +146,153 @@ FTheatreViewportClient::FTheatreViewportClient(const TSharedRef<SEditorViewport>
 	// --- Make the transform gizmo work in this standalone shell -------------------------
 	//
 	// ROOT CAUSE of "W then drag moves the camera, not the prim": the mode manager's default
-	// mode (EM_Default) draws its widget through FLevelEditorSelectModeWidgetHelper, whose
+	// mode (EM_Default) reports through FLevelEditorSelectModeWidgetHelper, whose
 	// ShouldDrawWidget() returns GCurrentLevelEditingViewportClient->GetElementsToManipulate()
 	// > 0. We never create a level-editor viewport, so that global is null -> ShouldDrawWidget
-	// is false -> ModeTools->GetShowWidget() is false -> the widget (and its HWidgetAxis hit
-	// proxies) never draws -> a drag never latches a widget axis and falls through to the
-	// camera. EM_AssetDefault (the mode asset editors use to show gizmos without a level
-	// editor) draws through FAssetEdModeWidgetHelper, whose ShouldDrawWidget() is unconditional
-	// and needs no level-editor client. Switch the default mode to it; the mode manager
-	// auto-activates the default mode on its first Tick. Default to the translate gizmo so a
-	// freshly selected prim shows a widget without the user first pressing W.
+	// is false -> ModeTools->GetShowWidget() is false -> UEditorTransformGizmoSource::CanInteract()
+	// is false -> no gizmo, and the drag falls through to the camera. EM_AssetDefault (the mode
+	// asset editors use to show gizmos without a level editor) reports through
+	// FAssetEdModeWidgetHelper, whose ShouldDrawWidget() needs no level-editor client. Switch the
+	// default mode to it; the mode manager auto-activates the default mode on its first Tick.
+	// Default to translate so a freshly selected prim shows a gizmo without the user pressing W.
 	if (FEditorModeTools* MT = GetModeTools())
 	{
 		MT->SetDefaultMode(FAssetEdModes::EM_AssetDefault);
 		MT->SetWidgetMode(UE::Widget::WM_Translate);
 		UE_LOG(LogTheatreViewport, Display,
 			TEXT("[gizmo] default mode set to EM_AssetDefault, widget mode = Translate (was EM_Default/FLevelEditorSelectModeWidgetHelper -> no widget without a level-editor client)"));
+	}
+
+	RegisterCtrlClickBehavior();
+}
+
+FTheatreViewportClient::~FTheatreViewportClient()
+{
+	UnregisterCtrlClickBehavior();
+}
+
+void FTheatreViewportClient::RegisterCtrlClickBehavior()
+{
+	FEditorModeTools* MT = GetModeTools();
+	UModeManagerInteractiveToolsContext* Context = MT ? MT->GetInteractiveToolsContext() : nullptr;
+	UInputRouter* Router = Context ? Context->InputRouter : nullptr;
+	if (!Router)
+	{
+		UE_LOG(LogTheatreViewport, Warning,
+			TEXT("[click-select] no ITF input router on the mode manager - ctrl+click will be eaten by the gizmo's indirect-drag behavior"));
+		return;
+	}
+
+	CtrlClickBehavior.Reset(NewObject<UViewportClickBehavior>());
+	CtrlClickBehavior->Initialize(this);
+
+	// Ctrl is required to START so a plain LMB press is left entirely alone (it must keep falling
+	// through to FEditorViewportClient's own tracking, which is what drives camera navigation and
+	// the existing non-modified click-select here). It is NOT required to CONTINUE, so letting go
+	// of ctrl before the mouse button does not abandon the click mid-gesture.
+	//
+	// Two bindings down at press time means binding complexity 2, which prices this behavior at
+	// CLICK_PRIORITY - 2 steps = 94, against the gizmo's pending indirect drag at
+	// DRAG_PRIORITY - 2 steps = 97 (lower value wins). That is the whole fix: 94 beats 97 on the
+	// press, and the drag re-prices itself to DRAG_CONFIRMED_PRIORITY - 2 steps = 88 after 2px of
+	// travel, at which point it outranks us and steals. Do not hand-set a priority here - these
+	// numbers come out of the shared convention in FInputCapturePriority and must stay derived.
+	using namespace UE::Editor::ViewportInteractions;
+	CtrlClickBehavior->SetBindings({
+		FButtonBinding(EKeys::LeftMouseButton),
+		FButtonBinding(EKeys::LeftControl).RequiredToContinue(false)
+	});
+
+	// Required for the steal above: the router only re-runs arbitration mid-capture when the
+	// behavior currently holding capture permits it (UInputRouter::HandleCapturedMouseInput).
+	CtrlClickBehavior->SetAllowsCaptureStealing(true);
+
+	CtrlClickBehaviorSet.Reset(NewObject<UInputBehaviorSet>());
+	CtrlClickBehaviorSet->Add(CtrlClickBehavior.Get(), this, TEXT("TheatreCtrlClick"));
+
+	CtrlClickBehaviorSource.Reset(NewObject<ULocalInputBehaviorSource>());
+	CtrlClickBehaviorSource->GetInputBehaviorsFunc = [Set = CtrlClickBehaviorSet.Get()]() { return Set; };
+
+	Router->RegisterSource(CtrlClickBehaviorSource.Get());
+
+	UE_LOG(LogTheatreViewport, Display,
+		TEXT("[click-select] ctrl+click behavior registered with the ITF input router (competes with the gizmo's indirect ctrl-drag)"));
+}
+
+void FTheatreViewportClient::UnregisterCtrlClickBehavior()
+{
+	if (CtrlClickBehaviorSource)
+	{
+		FEditorModeTools* MT = GetModeTools();
+		UModeManagerInteractiveToolsContext* Context = MT ? MT->GetInteractiveToolsContext() : nullptr;
+		if (UInputRouter* Router = Context ? Context->InputRouter : nullptr)
+		{
+			Router->DeregisterSource(CtrlClickBehaviorSource.Get());
+		}
+	}
+
+	CtrlClickBehaviorSource.Reset();
+	CtrlClickBehaviorSet.Reset();
+	CtrlClickBehavior.Reset();
+}
+
+FInputRayHit FTheatreViewportClient::IsHitByClick(const FInputDeviceRay& InPressPos)
+{
+	static const FInputRayHit NoHit;
+	static const FInputRayHit Hit(0.0);
+
+	// The mode manager (and therefore the router) is shared with the camera PIP inset's client, so
+	// both register a behavior. Only the one the input is actually going to may answer.
+	if (FEditorModeTools* MT = GetModeTools())
+	{
+		FEditorViewportClient* Focused = MT->GetFocusedViewportClient();
+		if (Focused && Focused != this)
+		{
+			return NoHit;
+		}
+	}
+
+	return Hit;
+}
+
+void FTheatreViewportClient::OnStateUpdated(const FInputDeviceState& InInputDeviceState)
+{
+	auto Cache = [this](const FDeviceButtonState& ButtonState) -> bool
+	{
+		if (ButtonState.bDoubleClicked || ButtonState.bPressed || ButtonState.bReleased)
+		{
+			CtrlClickButton = ButtonState.Button;
+			CtrlClickEvent = ButtonState.bDoubleClicked ? IE_DoubleClick
+				: (ButtonState.bPressed ? IE_Pressed : IE_Released);
+			return true;
+		}
+		return false;
+	};
+
+	Cache(InInputDeviceState.Mouse.Left) || Cache(InInputDeviceState.Mouse.Right) || Cache(InInputDeviceState.Mouse.Middle);
+}
+
+void FTheatreViewportClient::OnClickUp(const FInputDeviceRay& InClickPos)
+{
+	if (!Viewport)
+	{
+		return;
+	}
+
+	const int32 ClickX = static_cast<int32>(InClickPos.ScreenPosition.X);
+	const int32 ClickY = static_cast<int32>(InClickPos.ScreenPosition.Y);
+
+	TRefCountPtr<HHitProxy> HitProxy = Viewport->GetHitProxy(ClickX, ClickY);
+
+	FSceneViewFamilyContext ViewFamily(FSceneViewFamily::ConstructionValues(
+		Viewport,
+		GetScene(),
+		EngineShowFlags)
+		.SetRealtimeUpdate(IsRealtime()));
+
+	if (FSceneView* View = CalcSceneView(&ViewFamily))
+	{
+		ProcessClick(*View, HitProxy.GetReference(), CtrlClickButton, CtrlClickEvent, ClickX, ClickY);
 	}
 }
 
@@ -140,61 +318,6 @@ void FTheatreViewportClient::ProcessClick(FSceneView& View, HHitProxy* HitProxy,
 			const bool bFocused = FSlateApplication::Get().SetKeyboardFocus(ViewportWidget, EFocusCause::Mouse);
 			UE_LOG(LogTheatreViewport, Verbose, TEXT("[click-select] SetKeyboardFocus(viewport) -> %d"), bFocused ? 1 : 0);
 		}
-	}
-
-	// A click that landed on the transform gizmo, not on geometry: find out what is UNDERNEATH the
-	// gizmo and process the click against that instead. Ported from
-	// FLevelEditorViewportClient::ProcessClick (LevelEditorViewport.cpp) - without it, ctrl+click
-	// multi-select cannot work at all. Ctrl+LMB arms a widget axis by design
-	// (FMouseDeltaTracker::DetermineCurrentAxis: "Ctrl + LEFT/RIGHT mouse button acts the same as
-	// dragging the most appropriate widget handle"), and HWidgetAxis is registered at HPP_UI - the
-	// highest hit-proxy priority - so with ctrl held the gizmo wins the hit test over the actor the
-	// user is pointing at. The click then resolved to no actor and the branch below kept the
-	// selection unchanged, which is exactly the reported "ctrl+click does nothing".
-	//
-	// Re-rendering the hit-proxy pass with ModeWidgets off is the engine's own remedy. The show flag
-	// must be cleared on BOTH this client and the view family (the family's copy is what the pass
-	// actually reads), and the widget's dragging state must be cleared too or it re-emits its proxy.
-	// Both hit-proxy invalidations are required: the first discards the map containing the gizmo, the
-	// second discards the gizmo-less map so any later hit test sees the normal scene again.
-	//
-	// The recursion terminates on the IsA check below: the re-read cannot be a widget axis, because
-	// the pass that produced it had widgets disabled.
-	if (Viewport && HitProxy && HitProxy->IsA(HWidgetAxis::StaticGetType()))
-	{
-		const bool bClientModeWidgets = EngineShowFlags.ModeWidgets;
-		FSceneViewFamily* ViewFamily = const_cast<FSceneViewFamily*>(View.Family);
-		const bool bFamilyModeWidgets = ViewFamily->EngineShowFlags.ModeWidgets;
-		const bool bWasWidgetDragging = Widget && Widget->IsDragging();
-
-		EngineShowFlags.SetModeWidgets(false);
-		ViewFamily->EngineShowFlags.SetModeWidgets(false);
-		if (Widget)
-		{
-			Widget->SetDragging(false);
-		}
-
-		Viewport->InvalidateHitProxy();
-		HHitProxy* ProxyUnderGizmo = Viewport->GetHitProxy(HitX, HitY);
-
-		const bool bRecurse = ProxyUnderGizmo && !ProxyUnderGizmo->IsA(HWidgetAxis::StaticGetType());
-		if (bRecurse)
-		{
-			ProcessClick(View, ProxyUnderGizmo, Key, Event, HitX, HitY);
-		}
-
-		EngineShowFlags.SetModeWidgets(bClientModeWidgets);
-		ViewFamily->EngineShowFlags.SetModeWidgets(bFamilyModeWidgets);
-		if (Widget)
-		{
-			Widget->SetDragging(bWasWidgetDragging);
-		}
-		Viewport->InvalidateHitProxy();
-
-		UE_LOG(LogTheatreViewport, Display,
-			TEXT("[click-select] gizmo hit -> re-read without widgets: %s"),
-			bRecurse ? TEXT("processed the proxy underneath") : TEXT("nothing underneath"));
-		return;
 	}
 
 	// Resolve the hit actor + the specific primitive component under the cursor. USD-generated
@@ -484,133 +607,52 @@ void FTheatreViewportClient::Tick(float DeltaSeconds)
 	// Self-healing safeguard for an intermittent mouse-up loss: dragging a gizmo, releasing the
 	// mouse, and the write-back not firing until some unrelated window interaction (e.g. moving
 	// the window) forces it through. Confirmed via diagnostics that this is NOT a game-thread
-	// stall - the tracking-stop event itself is what goes missing, somewhere between the OS and
-	// Slate's mouse-capture handling. Rather than chase that race further, detect the resulting
-	// state mismatch directly every tick: if we still think a drag is in progress but the left
-	// mouse button is not actually held anymore, the stop event was lost - finalize immediately
-	// instead of waiting for an event that may never arrive.
-	if (bIsManipulating && Viewport && !Viewport->KeyState(EKeys::LeftMouseButton))
+	// stall - the release event itself goes missing, somewhere between the OS and Slate's
+	// mouse-capture handling. Rather than chase that race further, detect the resulting state
+	// mismatch every tick: still marked as dragging while NO mouse button is held means the end
+	// event was lost, so finalize now instead of waiting for one that may never arrive.
+	//
+	// All three buttons must be tested, not just the left: the gizmo's indirect manipulation drags
+	// on ctrl+RMB (Y) and ctrl+MMB (Z) as well, and testing only the left button would fire this on
+	// the first frame of those drags - closing the transaction and writing the stage every frame.
+	if (bIsManipulating && Viewport
+		&& !Viewport->KeyState(EKeys::LeftMouseButton)
+		&& !Viewport->KeyState(EKeys::RightMouseButton)
+		&& !Viewport->KeyState(EKeys::MiddleMouseButton))
 	{
 		UE_LOG(LogTheatreViewport, Warning,
-			TEXT("[gizmo] mouse-up appears to have been missed (button no longer held while still marked as manipulating) - force-finalizing drag"));
+			TEXT("[gizmo] mouse-up appears to have been missed (no button held while still marked as manipulating) - force-finalizing drag"));
 		EndGizmoManipulationAndWriteBack();
 	}
 
-	// Gate the transform gizmo on the selection. EM_AssetDefault's widget helper reports
-	// ShouldDrawWidget() unconditionally (it is meant for single-asset editors), so without
-	// this the gizmo would hover at the origin with nothing selected. ShowWidget() drives the
-	// client-side bShowWidget that gates both the visible draw and the hit-proxy pass, so this
-	// also stops empty-space drags from grabbing a phantom gizmo.
+	// Gate the gizmo on the selection. EM_AssetDefault's widget helper reports ShouldDrawWidget()
+	// unconditionally (it is meant for single-asset editors), so without this the gizmo would hover
+	// at the origin with nothing selected.
 	{
 		TArray<USceneComponent*> Targets;
 		GatherTransformTargets(Targets);
+		// UEditorTransformGizmoSource::GetVisible() tests ViewportClient->GetShowWidget() before
+		// anything else, so the gizmo is invisible without this.
 		ShowWidget(Targets.Num() > 0);
 
-		// Mirror the editor selection into the mode manager's own selection sets, and keep a
-		// widget mode asserted. Two facts make both mandatory (correcting the earlier comment
-		// that EM_AssetDefault "reports ShouldDrawWidget() unconditionally" — it does not):
-		//  1. EM_AssetDefault's FLegacyEdModeWidgetHelper::ShouldDrawWidget reads the MODE
-		//     MANAGER's GetSelectedActors()/GetSelectedComponents() (LegacyEdModeWidgetHelpers
-		//     .cpp:410-446). Our FAssetEditorModeManager owns private standalone USelections
-		//     (AssetEditorModeManager.cpp:16-21) that nothing else populates — real asset
-		//     editors feed them; this shell must do the same or GetShowWidget() stays false.
-		//  2. The ctor's SetWidgetMode(WM_Translate) is reset to WM_None when the default
-		//     mode (re)activates after construction; re-assert whenever there is something
-		//     to manipulate but no mode. The W/E/R chips still override freely.
-		if (FEditorModeTools* MirrorMT = GetModeTools())
+		if (FEditorModeTools* ModeToolsPtr = GetModeTools())
 		{
-			USelection* MirrorActors = MirrorMT->GetSelectedActors();
-			USelection* MirrorComps = MirrorMT->GetSelectedComponents();
-			USelection* EdActors = GEditor ? GEditor->GetSelectedActors() : nullptr;
-			USelection* EdComps = GEditor ? GEditor->GetSelectedComponents() : nullptr;
-			if (MirrorActors && MirrorComps && EdActors && EdComps && MirrorActors != EdActors)
-			{
-				auto SelectionSig = [](USelection* Sel) -> uint64
-				{
-					uint64 Sig = static_cast<uint64>(Sel->Num()) << 32;
-					for (int32 Index = 0; Index < Sel->Num(); ++Index)
-					{
-						Sig += GetTypeHash(Sel->GetSelectedObject(Index));
-					}
-					return Sig;
-				};
-				if (SelectionSig(EdActors) != SelectionSig(MirrorActors)
-					|| SelectionSig(EdComps) != SelectionSig(MirrorComps))
-				{
-					// Batched + bNotify=false: the mirror must not rebroadcast selection
-					// events (the plugin's outliner listens to the static USelection events
-					// and would see a phantom change).
-					MirrorActors->BeginBatchSelectOperation();
-					MirrorComps->BeginBatchSelectOperation();
-					MirrorActors->DeselectAll();
-					MirrorComps->DeselectAll();
-					for (int32 Index = 0; Index < EdActors->Num(); ++Index)
-					{
-						if (UObject* Obj = EdActors->GetSelectedObject(Index))
-						{
-							MirrorActors->Select(Obj);
-						}
-					}
-					for (int32 Index = 0; Index < EdComps->Num(); ++Index)
-					{
-						if (UObject* Obj = EdComps->GetSelectedObject(Index))
-						{
-							MirrorComps->Select(Obj);
-						}
-					}
-					MirrorComps->EndBatchSelectOperation(/*bNotify*/ false);
-					MirrorActors->EndBatchSelectOperation(/*bNotify*/ false);
-				}
+			// The gizmo also gates on FEditorModeTools::GetShowWidget(), which ANDs in the active mode's
+			// ShouldDrawWidget(). That only inspects selected COMPONENTS via
+			// FSelectedEditableComponentIterator - which skips USD-generated components - and otherwise
+			// falls back to this cached flag (LegacyEdModeWidgetHelpers.cpp:433-437). Nothing in the engine
+			// refreshes the cache from selection events; the only other caller anywhere is FBlueprintEditor,
+			// so a host using FAssetEditorModeManager has to maintain it itself. Without this line
+			// GetShowWidget() stays false and no gizmo is ever drawn. Targets is exactly the right
+			// predicate: GatherTransformTargets yields the scene components the gizmo would manipulate.
+			ModeToolsPtr->SetSelectionHasSceneComponent(Targets.Num() > 0);
 
-				// The widget helper's actor-only branch reads a CACHED flag
-				// (FEditorModeTools::SelectionHasSceneComponent, LegacyEdModeWidgetHelpers
-				// .cpp:436) that is normally refreshed by selection EVENTS — which the batch
-				// above deliberately suppresses. Set the cache directly from the authoritative
-				// editor selection instead: without this, native actors (sky, fog, plain
-				// StaticMeshActors — anything selected as an actor with no component
-				// selection) never draw a gizmo.
-				bool bHasSceneComponent = false;
-				for (int32 Index = 0; Index < EdComps->Num() && !bHasSceneComponent; ++Index)
-				{
-					bHasSceneComponent = Cast<USceneComponent>(EdComps->GetSelectedObject(Index)) != nullptr;
-				}
-				for (int32 Index = 0; Index < EdActors->Num() && !bHasSceneComponent; ++Index)
-				{
-					const AActor* Actor = Cast<AActor>(EdActors->GetSelectedObject(Index));
-					bHasSceneComponent = Actor && Actor->GetRootComponent();
-				}
-				MirrorMT->SetSelectionHasSceneComponent(bHasSceneComponent);
-			}
-
-			if (Targets.Num() > 0 && MirrorMT->GetWidgetMode() == UE::Widget::WM_None)
+			// The ctor's SetWidgetMode(WM_Translate) is reset to WM_None when the default mode (re)activates
+			// after construction; re-assert whenever there is something to manipulate but no mode. The W/E/R
+			// chips still override freely.
+			if (Targets.Num() > 0 && ModeToolsPtr->GetWidgetMode() == UE::Widget::WM_None)
 			{
-				MirrorMT->SetWidgetMode(UE::Widget::WM_Translate);
-			}
-		}
-
-		// TEMP [gizmo-diag] — REMOVE after the missing-gizmo hunt. Logs the full widget
-		// draw-gate state whenever any component of it changes, so the log pinpoints which
-		// condition is false at selection time.
-		{
-			FEditorModeTools* MT = GetModeTools();
-			const bool bModeToolsShow = MT ? MT->GetShowWidget() : false;
-			const bool bAssetDefaultActive = MT && MT->IsModeActive(FAssetEdModes::EM_AssetDefault);
-			const int32 SelActors = GEditor ? GEditor->GetSelectedActorCount() : -1;
-			const int32 SelComps = GEditor ? GEditor->GetSelectedComponentCount() : -1;
-			static FString LastGizmoDiag;
-			const FString Diag = FString::Printf(
-				TEXT("targets=%d clientShowWidget=%d modeToolsShowWidget=%d assetDefaultActive=%d clientWidgetMode=%d modeToolsWidgetMode=%d selActors=%d selComps=%d"),
-				Targets.Num(),
-				bShowWidget ? 1 : 0,
-				bModeToolsShow ? 1 : 0,
-				bAssetDefaultActive ? 1 : 0,
-				static_cast<int32>(GetWidgetMode()),
-				MT ? static_cast<int32>(MT->GetWidgetMode()) : -1,
-				SelActors, SelComps);
-			if (!Diag.Equals(LastGizmoDiag))
-			{
-				LastGizmoDiag = Diag;
-				UE_LOG(LogTheatreViewport, Display, TEXT("[gizmo-diag] %s"), *Diag);
+				ModeToolsPtr->SetWidgetMode(UE::Widget::WM_Translate);
 			}
 		}
 	}
@@ -784,19 +826,36 @@ void FTheatreViewportClient::BeginGizmoManipulation()
 	UE_LOG(LogTheatreViewport, Verbose, TEXT("[gizmo] manipulation started (widgetMode=%d)"), (int32)GetWidgetMode());
 }
 
-void FTheatreViewportClient::TrackingStarted(const FInputEventState& InInputState, bool bIsDraggingWidget, bool bNudge)
+bool FTheatreViewportClient::BeginTransform(const FGizmoState& InState)
 {
-	if (bIsDraggingWidget && GetWidgetMode() != UE::Widget::WM_None && !bIsManipulating)
+	TArray<USceneComponent*> Targets;
+	GatherTransformTargets(Targets);
+	if (Targets.Num() == 0)
 	{
-		TArray<USceneComponent*> Targets;
-		GatherTransformTargets(Targets);
-		if (Targets.Num() > 0)
-		{
-			BeginGizmoManipulation();
-		}
+		return false;
 	}
 
-	FEditorViewportClient::TrackingStarted(InInputState, bIsDraggingWidget, bNudge);
+	BeginGizmoManipulation();
+	return true;
+}
+
+bool FTheatreViewportClient::EndTransform(const FGizmoState& InState)
+{
+	if (!bIsManipulating)
+	{
+		return false;
+	}
+
+	EndGizmoManipulationAndWriteBack();
+	return true;
+}
+
+bool FTheatreViewportClient::OnTransformCanceled(const FGizmoState& InState)
+{
+	// The gizmo's own transaction is rolled back by UEditorGizmoStateTarget::CancelUpdate; ours still
+	// has to be closed. Write-back is harmless here - the components are back at their start values,
+	// so the stage is told what it already had.
+	return EndTransform(InState);
 }
 
 bool FTheatreViewportClient::InputWidgetDelta(FViewport* InViewport, EAxisList::Type CurrentAxis, FVector& Drag, FRotator& Rot, FVector& Scale)
@@ -829,14 +888,9 @@ bool FTheatreViewportClient::InputWidgetDelta(FViewport* InViewport, EAxisList::
 		return true;
 	}
 
-	// Lazily open the transaction / reset per-drag state here rather than relying solely on
-	// TrackingStarted's bIsDraggingWidget flag: that flag has proven unreliable (confirmed false
-	// across repeated real widget-axis drags via [theatre-diag] logging), so BeginGizmoManipulation
-	// was frequently never called and the drag-end USD write-back never armed. Reaching this point -
-	// CurrentAxis != None, a valid target, and a non-zero delta - is itself a reliable signal that
-	// this IS a real widget-axis drag (ordinary camera drags never get this far), so it is safe to
-	// begin manipulation here. BeginGizmoManipulation() is idempotent (guarded on !bIsManipulating),
-	// so this is harmless if TrackingStarted's gate also happened to fire correctly.
+	// BeginTransform normally opens the transaction before the first delta arrives. Reaching here
+	// with a live axis, a target and a non-zero delta is itself proof of a real drag, so open it
+	// lazily if that did not happen (idempotent - guarded on !bIsManipulating).
 	if (!bIsManipulating)
 	{
 		BeginGizmoManipulation();
@@ -944,12 +998,6 @@ void FTheatreViewportClient::EndGizmoManipulationAndWriteBack()
 		bDragChangedScale = false;
 		DraggedComponents.Reset();
 	}
-}
-
-void FTheatreViewportClient::TrackingStopped()
-{
-	EndGizmoManipulationAndWriteBack();
-	FEditorViewportClient::TrackingStopped();
 }
 
 UWorld* FTheatreViewportClient::GetWorld() const
