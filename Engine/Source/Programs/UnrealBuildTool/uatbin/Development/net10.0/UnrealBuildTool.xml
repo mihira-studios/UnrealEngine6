@@ -16829,7 +16829,7 @@
             <param name="Architectures"></param>
             <param name="inPluginExtraData"></param>
         </member>
-        <member name="M:UnrealBuildTool.IAndroidDeploy.PrepForUATPackageOrDeploy(EpicGames.Core.FileReference,System.String,EpicGames.Core.DirectoryReference,System.String,System.String,System.Boolean,System.String,UnrealBuildTool.UnrealTargetConfiguration,System.Boolean,System.Boolean,System.Boolean)">
+        <member name="M:UnrealBuildTool.IAndroidDeploy.PrepForUATPackageOrDeploy(EpicGames.Core.FileReference,System.String,EpicGames.Core.DirectoryReference,System.String,System.String,System.Boolean,System.String,UnrealBuildTool.UnrealTargetConfiguration,System.Boolean,System.Boolean,System.Boolean,System.Boolean)">
             <summary>
             
             </summary>
@@ -16842,6 +16842,7 @@
             <param name="CookFlavor"></param>
             <param name="Configuration"></param>
             <param name="bIsDataDeploy"></param>
+            <param name="bDisallowExternalFilesDir"></param>
             <param name="bSkipGradleBuild"></param>
             <param name="bIsArchive"></param>
             <returns></returns>
@@ -17336,6 +17337,11 @@
             It contains most of the functionality that used to exist as "Legacy Xcode".
             </summary>
         </member>
+        <member name="M:UnrealBuildTool.ApplePlatformSDK.GetPlatformDeveloperDirectory(System.String)">
+            <summary>
+            Gets the Developer directory for an Xcode platform
+            </summary>
+        </member>
         <member name="M:UnrealBuildTool.ApplePlatformSDK.VersionToIntRegex">
             <remarks>
             Pattern:<br/>
@@ -17511,6 +17517,16 @@
         <member name="F:UnrealBuildTool.AppleToolChainSettings.TargetOSName">
             <summary>
             A portion of the target "tuple"
+            </summary>
+        </member>
+        <member name="F:UnrealBuildTool.AppleToolChainSettings.DeviceOSPrefix">
+            <summary>
+            SDK name for the device platform (like "iPhoneOS"), used to locate the Xcode platform directory
+            </summary>
+        </member>
+        <member name="P:UnrealBuildTool.AppleToolChainSettings.PlatformDeveloperDir">
+            <summary>
+            Developer directory for the device platform
             </summary>
         </member>
         <member name="F:UnrealBuildTool.AppleToolChainSettings.SDKVersion">

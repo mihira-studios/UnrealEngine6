@@ -15566,6 +15566,11 @@
             Helper class to read/write parsed headers
             </summary>
         </member>
+        <member name="F:EpicGames.UHT.Utils.UhtInputCache.CacheFilename">
+            <summary>
+            The filename of UHT input cache files.
+            </summary>
+        </member>
         <member name="M:EpicGames.UHT.Utils.UhtInputCache.TryGetFile(System.String,EpicGames.UHT.Utils.UhtInputCacheEntry@)">
             <summary>
             Try to get a cached entry from the cache

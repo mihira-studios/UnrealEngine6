@@ -515,6 +515,7 @@ TArray<FString> UTheatreStatics::GetCategoriesForType(const FString& AssetType)
 {
 	TArray<FPythonArg> Args;
 	Args.Add(FPythonArg::From(AssetType));
+	Args.Add(FPythonArg::From(FPlatformMisc::GetEnvironmentVariable(TEXT("MVL_PROJECT"))));
 
 	FString ResultJson = TheatreExecutePythonCmd(TEXT("fetch_categories_for_type"), Args, TMap<FString, FPythonArg>());
 	

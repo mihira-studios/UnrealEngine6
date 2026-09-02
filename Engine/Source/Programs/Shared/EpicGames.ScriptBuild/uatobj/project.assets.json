@@ -1871,21 +1871,6 @@
           "bin/placeholder/EpicGames.Perforce.dll": {}
         }
       },
-      "EpicGames.ProjectStore/1.0.0": {
-        "type": "project",
-        "framework": ".NETCoreApp,Version=v10.0",
-        "dependencies": {
-          "EpicGames.Build": "1.0.0",
-          "EpicGames.Core": "1.0.0",
-          "EpicGames.Horde": "1.0.0"
-        },
-        "compile": {
-          "bin/placeholder/EpicGames.ProjectStore.dll": {}
-        },
-        "runtime": {
-          "bin/placeholder/EpicGames.ProjectStore.dll": {}
-        }
-      },
       "EpicGames.Serialization/1.0.0": {
         "type": "project",
         "framework": ".NETCoreApp,Version=v10.0",
@@ -5232,11 +5217,6 @@
       "path": "../EpicGames.Perforce/EpicGames.Perforce.csproj",
       "msbuildProject": "../EpicGames.Perforce/EpicGames.Perforce.csproj"
     },
-    "EpicGames.ProjectStore/1.0.0": {
-      "type": "project",
-      "path": "../EpicGames.ProjectStore/EpicGames.ProjectStore.csproj",
-      "msbuildProject": "../EpicGames.ProjectStore/EpicGames.ProjectStore.csproj"
-    },
     "EpicGames.Serialization/1.0.0": {
       "type": "project",
       "path": "../EpicGames.Serialization/EpicGames.Serialization.csproj",
@@ -5363,20 +5343,6 @@
       "BuildGraph.Automation >= 1.0.0",
       "CookedEditor.Automation >= 1.0.0",
       "CrowdinLocalization.Automation >= 1.0.0",
-      "EpicGames.Analytics.Telemetry >= 1.0.0",
-      "EpicGames.Build >= 1.0.0",
-      "EpicGames.BuildGraph >= 1.0.0",
-      "EpicGames.Core >= 1.0.0",
-      "EpicGames.Horde >= 1.0.0",
-      "EpicGames.IoHash >= 1.0.0",
-      "EpicGames.LogMatchers >= 1.0.0",
-      "EpicGames.MsBuild >= 1.0.0",
-      "EpicGames.OIDC >= 1.0.0",
-      "EpicGames.Oodle >= 1.0.0",
-      "EpicGames.Perforce >= 1.0.0",
-      "EpicGames.ProjectStore >= 1.0.0",
-      "EpicGames.Serialization >= 1.0.0",
-      "EpicGames.UBA >= 1.0.0",
       "EpicGames.UHT >= 1.0.0",
       "Gauntlet.Automation >= 1.0.0",
       "ICVFX.Automation >= 1.0.0",
@@ -5538,62 +5504,6 @@
             },
             "C:\\dev\\UnrealEngine\\Engine\\Source\\Programs\\AutomationTool\\XLocLocalization\\XLocLocalization.Automation.csproj": {
               "projectPath": "C:\\dev\\UnrealEngine\\Engine\\Source\\Programs\\AutomationTool\\XLocLocalization\\XLocLocalization.Automation.csproj",
-              "privateAssets": "all"
-            },
-            "C:\\dev\\UnrealEngine\\Engine\\Source\\Programs\\Shared\\EpicGames.Analytics.Telemetry\\EpicGames.Analytics.Telemetry.csproj": {
-              "projectPath": "C:\\dev\\UnrealEngine\\Engine\\Source\\Programs\\Shared\\EpicGames.Analytics.Telemetry\\EpicGames.Analytics.Telemetry.csproj",
-              "privateAssets": "all"
-            },
-            "C:\\dev\\UnrealEngine\\Engine\\Source\\Programs\\Shared\\EpicGames.BuildGraph\\EpicGames.BuildGraph.csproj": {
-              "projectPath": "C:\\dev\\UnrealEngine\\Engine\\Source\\Programs\\Shared\\EpicGames.BuildGraph\\EpicGames.BuildGraph.csproj",
-              "privateAssets": "all"
-            },
-            "C:\\dev\\UnrealEngine\\Engine\\Source\\Programs\\Shared\\EpicGames.Build\\EpicGames.Build.csproj": {
-              "projectPath": "C:\\dev\\UnrealEngine\\Engine\\Source\\Programs\\Shared\\EpicGames.Build\\EpicGames.Build.csproj",
-              "privateAssets": "all"
-            },
-            "C:\\dev\\UnrealEngine\\Engine\\Source\\Programs\\Shared\\EpicGames.Core\\EpicGames.Core.csproj": {
-              "projectPath": "C:\\dev\\UnrealEngine\\Engine\\Source\\Programs\\Shared\\EpicGames.Core\\EpicGames.Core.csproj",
-              "privateAssets": "all"
-            },
-            "C:\\dev\\UnrealEngine\\Engine\\Source\\Programs\\Shared\\EpicGames.Horde\\EpicGames.Horde.csproj": {
-              "projectPath": "C:\\dev\\UnrealEngine\\Engine\\Source\\Programs\\Shared\\EpicGames.Horde\\EpicGames.Horde.csproj",
-              "privateAssets": "all"
-            },
-            "C:\\dev\\UnrealEngine\\Engine\\Source\\Programs\\Shared\\EpicGames.IoHash\\EpicGames.IoHash.csproj": {
-              "projectPath": "C:\\dev\\UnrealEngine\\Engine\\Source\\Programs\\Shared\\EpicGames.IoHash\\EpicGames.IoHash.csproj",
-              "privateAssets": "all"
-            },
-            "C:\\dev\\UnrealEngine\\Engine\\Source\\Programs\\Shared\\EpicGames.LogMatchers\\EpicGames.LogMatchers.csproj": {
-              "projectPath": "C:\\dev\\UnrealEngine\\Engine\\Source\\Programs\\Shared\\EpicGames.LogMatchers\\EpicGames.LogMatchers.csproj",
-              "privateAssets": "all"
-            },
-            "C:\\dev\\UnrealEngine\\Engine\\Source\\Programs\\Shared\\EpicGames.MsBuild\\EpicGames.MsBuild.csproj": {
-              "projectPath": "C:\\dev\\UnrealEngine\\Engine\\Source\\Programs\\Shared\\EpicGames.MsBuild\\EpicGames.MsBuild.csproj",
-              "privateAssets": "all"
-            },
-            "C:\\dev\\UnrealEngine\\Engine\\Source\\Programs\\Shared\\EpicGames.OIDC\\EpicGames.OIDC.csproj": {
-              "projectPath": "C:\\dev\\UnrealEngine\\Engine\\Source\\Programs\\Shared\\EpicGames.OIDC\\EpicGames.OIDC.csproj",
-              "privateAssets": "all"
-            },
-            "C:\\dev\\UnrealEngine\\Engine\\Source\\Programs\\Shared\\EpicGames.Oodle\\EpicGames.Oodle.csproj": {
-              "projectPath": "C:\\dev\\UnrealEngine\\Engine\\Source\\Programs\\Shared\\EpicGames.Oodle\\EpicGames.Oodle.csproj",
-              "privateAssets": "all"
-            },
-            "C:\\dev\\UnrealEngine\\Engine\\Source\\Programs\\Shared\\EpicGames.Perforce\\EpicGames.Perforce.csproj": {
-              "projectPath": "C:\\dev\\UnrealEngine\\Engine\\Source\\Programs\\Shared\\EpicGames.Perforce\\EpicGames.Perforce.csproj",
-              "privateAssets": "all"
-            },
-            "C:\\dev\\UnrealEngine\\Engine\\Source\\Programs\\Shared\\EpicGames.ProjectStore\\EpicGames.ProjectStore.csproj": {
-              "projectPath": "C:\\dev\\UnrealEngine\\Engine\\Source\\Programs\\Shared\\EpicGames.ProjectStore\\EpicGames.ProjectStore.csproj",
-              "privateAssets": "all"
-            },
-            "C:\\dev\\UnrealEngine\\Engine\\Source\\Programs\\Shared\\EpicGames.Serialization\\EpicGames.Serialization.csproj": {
-              "projectPath": "C:\\dev\\UnrealEngine\\Engine\\Source\\Programs\\Shared\\EpicGames.Serialization\\EpicGames.Serialization.csproj",
-              "privateAssets": "all"
-            },
-            "C:\\dev\\UnrealEngine\\Engine\\Source\\Programs\\Shared\\EpicGames.UBA\\EpicGames.UBA.csproj": {
-              "projectPath": "C:\\dev\\UnrealEngine\\Engine\\Source\\Programs\\Shared\\EpicGames.UBA\\EpicGames.UBA.csproj",
               "privateAssets": "all"
             },
             "C:\\dev\\UnrealEngine\\Engine\\Source\\Programs\\Shared\\EpicGames.UHT\\EpicGames.UHT.csproj": {
