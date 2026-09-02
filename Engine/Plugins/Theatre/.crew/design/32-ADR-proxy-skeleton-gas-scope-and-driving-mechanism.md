@@ -364,3 +364,350 @@ Note the mitigating fact fairly: `Mover.uplugin`'s own `Plugins` array is `Netwo
 11. [ ] **Open items 1–9 acknowledged as unresolved**, in particular that items 4, 5 and 6 are measurements and audits that must precede implementation, and item 8 is infrastructure drift.
 
 > **Ratification record:** _pending._
+
+---
+
+# Amendment A1 — Lead rulings on D3, D8 and D9 (2026-09-02)
+
+**Status: LEAD-RATIFIED on the three decisions below.** One new open item (A1.5, mark persistence) is
+raised by these rulings and is *not* ratified. Body checklist items 1, 7 and 8 are hereby closed;
+item 8's four sub-answers are all supplied. Body open item 4 is closed on the production side.
+
+This amendment supersedes the body's D3 recommendation, D8's enum shape, and D9's proposal status.
+
+---
+
+## A1.1 — D3 RULED: a sibling **code + content** plugin, not the content-only plugin recommended
+
+The lead ruled option **(b)**, with one change to the recommendation: the sibling plugin carries a
+**C++ module**, where the ADR body recommended "no modules".
+
+**The change is an improvement, and the reason is worth recording.** The body's own "honest cost"
+paragraph for a content-only sibling was that `SK_UEFN_Mannequin` becomes a cross-plugin reference,
+forcing soft-reference discipline and creating a new validation gap (D7's hard null-mesh check). A
+module **dissolves that cost**: the code that touches the mannequin lives on the same side of the
+boundary as the asset, so `Theatre` never holds a reference — soft or otherwise — into a plugin that
+may be disabled. The optionality and cook-cost argument that selected (b) is unaffected; the git-size
+argument was already retracted in the body and is not revived here.
+
+### The seam — this, not the plugin boundary, is the load-bearing part of the ruling
+
+Dependency direction is **new plugin to `Theatre`, never the reverse.**
+
+| Stays in `Theatre` | Moves to the new plugin |
+|---|---|
+| All persisted take-data `USTRUCT`s | Proxy actor class, AnimBP, motion-matching content |
+| `Blocking/` nav solve (25 files, shipped) | Gait/speed solver, rehearsal driver |
+| The USD bake and layer authoring | Bone-map utility, FK transfer, two-bone IK |
+| Shot/prim lifecycle hooks | The ~2.73 GB `PSD_*` payload |
+
+### `ATheatreActor` — deprecation approved, with the mechanism corrected
+
+The lead ruled `ATheatreActor` may be deprecated in favour of a better-designed replacement. **The
+body's characterisation of it as "the general per-prim actor" is correct; the lead's "not being used
+for anything really" is correct in effect but not in mechanism, and the difference is the refactor
+cost.** Verified 2026-09-02:
+
+- It **is** spawned on every shot load. `UTheatreTimeline::UpdateShotActors()`
+  (`TheatreTimeline.cpp:403`) is called from `LoadShot` at `:769`, and spawns one `ATheatreActor` per
+  `CurrentShot->ShotPrims` entry via `AddActor` (`:372`).
+- Nothing **drives** it. `OnProduceInput` hard-codes `ControlRotation`, `SuggestedMovementMode` and
+  `bOrientRotationToMovement` (body verification 6); `PlayerInputState` is never read; the Mover FSM
+  registration is commented out (body verification 5). It is an inert placeholder with components.
+- Nothing **persists** through it. `ShotActors` is `UPROPERTY(Transient)` (`TheatreShots.h:126`),
+  rebuilt on load by design.
+
+**Consequence for planning:** deprecation touches six call sites — `UpdateShotActors`, `AddActor`,
+`GetActorForPrim`, `UTheatreShots::AddTheatreActor`, `ShotActors`, and the `Simulator` spawn at
+`TheatreWaypointTake.cpp:156`. It is a refactor, not a delete. **Retain the lifecycle hook** — "spawn
+one actor per shot prim on shot load, keyed by prim path" is the correct shape and the replacement
+should inherit it. Deleting the hook along with the class is the failure mode to avoid.
+
+### `ATheatreWaypoint` is the predecessor of the mark actor — inherit the shape, not the defect
+
+`FTheatreWaypointSection` holds `TArray<TSoftObjectPtr<ATheatreWaypoint>>` (`TheatreSection.h:110`),
+and the actors are spawned into the viewport world from a viewport trace
+(`TheatreWaypointTake.cpp:139`). **Nothing writes them anywhere durable.** Theatre's own comment at
+`TheatreShots.h:114-118` states the reason this cannot work — "we always open a usd stage and not a
+ulevel" — so there is no `ULevel` for those actors to be saved into, and the soft pointers cannot
+resolve in a later session. See A1.5.
+
+---
+
+## A1.2 — D8 RULED: gait is **derived from the solve**, not authored on the mark
+
+The lead ruled that gait is computed — required speed from path length and the time available to
+reach the mark — with an explicit per-mark override for the case where a specific animation is
+wanted. This **replaces** the body's D8 enum-as-authored-intent design.
+
+**This ruling cuts a dependency that was believed to block ADR 35 D7.** D7's hybrid predictor needs a
+time-parameterised trajectory; a derived speed profile *is* that input. D7 is no longer waiting on an
+authored `ETheatreMarkGait` to exist.
+
+Three constraints ride with the ruling. Each was raised as a defect in the naive form and each is
+part of what was ratified.
+
+**1. Derived and authored axes are separate fields.** The body's `ETheatreMarkGait { Walk, Run,
+Sprint, Crouch }` mixes an axis the solver produces (locomotion speed) with an axis only a director
+can declare (stance). One enum means solver and director both write the same field and the result is
+last-writer-wins with no principled resolution. Ratified shape:
+
+- `Speed` — **derived**, continuous, a solve result. Not authored.
+- `Stance` — **authored**. See the v1 scope note below.
+- An explicit gait/animation **override** — authored, optional, wins over the derived value when set.
+
+**2. Peak speed, not mean speed.** Path length divided by duration is the *mean*. A character starting
+at rest and stopping on the mark must exceed the mean mid-move, so selecting against the mean
+systematically under-selects: motion matching receives a trajectory the selected gait cannot produce
+and blends to something plausible-looking that arrives late. **The speed profile is trapezoidal
+(accelerate, cruise, decelerate) and peak speed is derived from it.** On brief 21 A7's 10-15 s
+envelope with 1500-2500 cm moves the ramps are a material fraction of the distance, not a rounding
+error.
+
+**3. Infeasibility is a reported verdict, never a clamp.** When the required peak speed exceeds what
+any gait can produce, clamping to the fastest gait makes the character arrive late and shifts the
+timing of *every downstream mark* — silently, and cascading. Brief 21 A6 and ADR 33 D9 already ruled
+the correct behaviour for marks that cannot be satisfied: **report, never fudge.** The solver returns
+a feasibility verdict and a deficit alongside the profile, and infeasibility takes the same reporting
+path an unreachable mark does.
+
+### Ordering constraint that falls out of the ruling
+
+The gait solve consumes the **post-comfort-margin** path length, not the raw path. ADR 35 D2 costs
++0.5% on open paths and +10.2% on cluttered ones — enough to move a marginal Walk into needing Run.
+The solve therefore runs **after** ADR 35 D4, D2 and D9, which is consistent with D9's "duration
+becomes a required solve argument."
+
+This makes gait a **solve result with an authored override**, not a mark property. That is a cleaner
+design than the body's and it is what is ratified.
+
+### v1 scope: crouch is deferred
+
+**`Crouch` is out of scope for v1** — lead ruling. The `Stance` field is still introduced in v1 with a
+single `Normal` value and a defaulted `UENUM`, specifically so that adding `Crouch` later is additive
+with a safe default and does not break deserialization of takes authored in v1. **Recorded as
+deferred work, not dropped.** Do not implement crouch locomotion, crouch stance selection, or
+crouch-aware agent-height variation in v1.
+
+### Acceptance radius — unchanged
+
+The body's second D8 addition (a per-mark acceptance radius with a documented default) is ratified as
+written. It is unaffected by the gait ruling.
+
+---
+
+## A1.3 — D9 RULED: delta-from-rest adopted, all four sub-answers supplied
+
+The lead ratified D9. Checklist item 8's four required answers:
+
+**(a) Adopt delta-from-rest: YES.**
+
+The lead independently described the required mechanism as "a parent constraint with offset, to
+accurately match anim transfers, something similar to what an artist can do in Maya." **That is the
+same operation as D9's formula** — the offset is captured once at bind time and held constant. Two
+independent derivations converging on one mechanism is recorded here as corroboration, not as
+decoration: it means the formula is not an engineer's abstraction of what an artist wanted.
+
+**The Maya discipline that goes with it is part of the ruling.** Orient-constrain down the chain;
+parent-constrain at the **root only**. A per-joint world-space parent constraint yields correct world
+positions but cannot satisfy parent and child simultaneously when bone lengths differ — a correct hand
+on a broken elbow. ADR 28 D2 already restricts translation to the root; ADR 29's two-bone analytic IK
+is the correction for the residual. **The joint-mapping utility must not expose per-joint translation
+constraints**, because they will be used and the chain will break in exactly the way it does in Maya.
+
+**(b) Multiplication convention and order — PINNED, and pinned by a test rather than by prose.**
+
+The formula in D9 is stated in **column-vector / post-multiplying convention, rightmost factor applied
+first**:
+
+    R_char(t) = R_char_rest * ( inverse(R_proxy_rest) * R_proxy(t) )
+
+Read right to left: take the proxy joint's current local rotation, express it as a deviation from the
+proxy joint's own rest by pre-composing the inverse rest, then re-seat that deviation in the
+production joint's rest frame.
+
+**Prose alone is not the pin, because the reversal risk is real on both sides.** UE's `FTransform`
+and `FQuat` `operator*` compose in the opposite order to the mathematical convention above — the
+well-known UE reversal — and within USD itself `GfMatrix4d` is row-vector (left operand applied first)
+while `GfQuat` composition follows the standard Hamilton convention (right operand applied first). An
+implementer who assumes any one of these carries to the others will produce code that compiles and
+animates.
+
+**Therefore the ratified enforcement mechanism is a unit test, required before any transfer code
+lands:** construct an intentionally asymmetric case — a rest rotation of 90 degrees about X and a
+current rotation of 90 degrees about Y, where the two multiplication orders give visibly divergent
+results — and assert the hand-computed expected output. The test, not the comment, is what pins the
+order.
+
+**This matters more because both skeletons are A-pose (see (d)), not less.** With similar rest poses
+the deviation term is small, so a wrong order produces subtly wrong animation rather than an obvious
+explosion. That is the silently-wrong-output shape the ADR flagged, and small deviations are exactly
+the regime where eyeballing it fails.
+
+**(c) Local-vs-world capture contradiction — fix at capture, with `RTS_ParentBoneSpace`.**
+
+Confirmed in shipped code: `TheatreWaypointTake.cpp:257` calls
+`Simulator->GetSkeletalMesh()->GetBoneTransform(BoneName)`, and that overload defaults to `RTS_World`
+(`SkinnedMeshComponent.h:1516`). `UsdSkelAnimation`'s `rotations` array is parallel-indexed **local**
+joint data. Writing one into the other stores a fully-composed pose as if it were local: grossly
+wrong animation, no error raised anywhere in the chain.
+
+**Ruled: capture in `RTS_ParentBoneSpace` (`SceneComponent.h:51`), not convert at the boundary.** The
+transfer math is local-to-local, so converting at capture means exactly one place in the codebase
+performs the conversion, rather than every consumer of the captured data having to know what space it
+is in.
+
+**Consequence to carry:** ADR 28 D3 step 1 assumed the shipped capture was world-space and therefore
+needed no new position field. That assumption no longer holds once capture moves to parent-bone space.
+D3 step 1 must record contact-joint world locations explicitly, or derive them from the component
+transform. The body's "one incidental simplification to hand back" is **withdrawn**.
+
+**(d) `rest_pose` in the bone-map schema — YES, and open item 4 is closed on the production side.**
+
+The lead confirmed **all characters in the production pipeline are A-pose**, and (2026-09-02, second
+confirmation) **`UEFN_Mannequin` is A-pose**. Body open item 4 is therefore **fully closed** — both
+sides of the pairing are known and they match.
+
+**Consequence: delta-from-rest is exact for this pairing**, and `rest_pose` is cheap insurance rather
+than a load-bearing correction. This is the good case. It also **raises** the priority of the (b)
+unit test rather than lowering it: with matching rest poses the deviation term is small, so a wrong
+multiplication order yields subtly wrong animation instead of an obvious explosion. Do not let
+"both A-pose" be read as "the transfer is simple, skip the test."
+
+`rest_pose: "a_pose" | "t_pose"` is added to the bone-map JSON schema regardless, so that a future
+production character authored T-pose is **detected** rather than silently absorbing the ~45 degree
+shoulder difference as deviation-from-rest. No version-gated correction term is built in v1.
+
+---
+
+## A1.4 — Checklist and open-item effects
+
+**Closed by this amendment:** body checklist items 1 (D3), 7 (D8, as amended by A1.2), 8 (D9, all four
+sub-answers). Body open item 1 (placement) is resolved. Body open item 3 (`ProxySkeletalMesh` default)
+is unblocked — the mount is the new plugin's. Body open item 4 is **fully closed**: production
+characters and `UEFN_Mannequin` are both A-pose (lead-confirmed 2026-09-02).
+
+**Unaffected and still open:** body open items 2, 5, 6, 7, 8, 9. In particular the Blueprint
+dependency audit (items 5-6) still precedes implementation, and no `Config/` directory exists yet
+(item 7).
+
+---
+
+## A1.5 — RULED: marks persist on the take struct in `UTheatreShots` (option (b)), with the provenance gap accepted explicitly
+
+**Lead ruling 2026-09-02: option (b), stated as "as of now, I'll take 2."** Recorded as a
+**revisitable** decision with named migration triggers (A1.5.4), not as settled forever.
+
+### Two corrections to this section's own earlier framing, recorded rather than deleted
+
+**1. Option (c)'s reasoning overstated its reach, and option (b) was mischaracterised as a result.**
+The "there is no `ULevel`" argument is true for **actors** and does not extend to take data.
+`UTheatreShots` is a `UPrimaryDataAsset` (`TheatreShots.h:29`) and takes are `EditInlineNew,
+DefaultToInstanced` `UObject` subobjects of it, so sections **do** persist. The real `ATheatreWaypoint`
+defect is narrower than first written: the `FTheatreWaypointSection` persists correctly; it is the
+`TSoftObjectPtr<ATheatreWaypoint>` **target** that cannot survive the session. Option (b) is a
+working, shipped persistence mechanism — that is why it was ruled.
+
+**2. The USD-backed-take story is aspirational, which is what made (a) expensive.** `WriteToUsd` is
+declared on the base (`TheatreTakeBase.h:168`), overridden exactly once
+(`TheatreWaypointTake.cpp:458`), and **called from nowhere** — zero call sites. There is no
+`ReadFromUsd` anywhere. And the single implementation writes `Transforms` and `BoneTransforms`, the
+baked **output**; it never writes the `Waypoints` array, the authoring **input**. So (a) meant
+building a read/write pair from scratch, not reusing an existing path. **(b) is free; (a) was real
+build time.** That asymmetry, weighed against the accepted gap below, is the ruling's basis.
+
+### A1.5.1 — THE ACCEPTED GAP, stated so it is never implicit
+
+**Marks and the animation they produce have no version relationship.** The bake writes to
+`lay/layout/{ver}/`; the marks live in a `.uasset`. Re-version the layout layer, rebuild the shot
+asset, or edit the USD by hand, and the marks silently describe a scene that no longer exists — no
+error, no drift detection, provenance and output in different files with different lifecycles.
+
+**This is the same failure shape as ADR 34's** (geometry present and lying, every count reading
+success) and it is **knowingly accepted here for velocity.** It is not a defect to be rediscovered
+later and it is not to be re-litigated without new information; see A1.5.4 for what counts as new.
+
+### A1.5.2 — REQUIRED MITIGATION: make the drift detectable, since it is not prevented
+
+Accepting a silent-failure gap without instrumenting it is not what was ruled. **The mark set carries
+a stamp of the layout-layer version it was authored/solved against.** On load, a mismatch between the
+stamp and the current layout version **warns loudly**; it does not silently proceed and does not
+auto-relocate anything (brief 21 A6 and ADR 33 D9 — infeasible/stale marks are *reported*, never
+fudged).
+
+Cost is one string field. This is the direct parallel of A1.3(d)'s `rest_pose`: add the field so a
+mismatch is **detected** rather than absorbed. **This mitigation is part of the ruling, not optional
+polish.**
+
+### A1.5.3 — WHERE THE STRUCT LIVES: `Theatre`, not the animation plugin
+
+**`FTheatreMarkSection` and every persisted mark type are defined in `Theatre`, alongside the other
+take/section `USTRUCT`s.** This preserves A1.1's seam exactly as ratified — *schema stays, execution
+moves* — and it is what makes (b) safe:
+
+- Show data never references a **disableable module**. A host with the animation plugin off still
+  loads its shot assets; the marks deserialize normally and simply nothing spawns to visualise them.
+- The inversion the seam forbids (plugin-defined struct instanced into `Theatre`-owned data) **does
+  not occur**, because the struct is not plugin-defined.
+- Dependency direction is unchanged: the gait solver and mark actors live in the plugin and read/write
+  a `Theatre` struct. Plugin to `Theatre`, never the reverse.
+
+**The mark ACTOR still belongs to the plugin** — that part of the lead's earlier ruling stands
+untouched. Runtime representation in the plugin; persisted schema in `Theatre`.
+
+### A1.5.4 — KEEP THE MIGRATION TO (a) CHEAP: four binding constraints on the schema
+
+The ruling is explicitly "as of now." These constraints exist so that moving to USD later is a
+serializer swap rather than a redesign, and they are **binding on the v1 schema**:
+
+1. **Value data only — no object references of any kind.** No `TObjectPtr`, no `TSoftObjectPtr`, no
+   actor handles. This is the precise defect that broke `FTheatreWaypointSection`
+   (`TheatreSection.h:110`), and the codebase has already written down the lesson:
+   *"Bind the take to the PrimPath, instead of the Actor (as the actor is transient)"*
+   (`TheatreTakeBase.h:51`). Anything a mark must point at is referenced **by USD prim path string**.
+2. **Marks hold INTENT ONLY; solve results live elsewhere.** Location, time, facing, action id,
+   acceptance radius, stance, and the optional gait/animation override are mark data. The solved path,
+   derived speed profile, feasibility verdict and deficit (A1.2) are **not** — they are outputs of a
+   re-runnable solve and must not accumulate on the mark. Letting results settle onto the mark makes
+   the migration a redesign and makes the A1.5.1 gap materially worse, because stale *results* are far
+   harder to spot than stale inputs.
+3. **Every field must be expressible as a USD attribute** — scalars, strings, vectors, tokens. No UE
+   type that has no clean USD counterpart. If a field cannot be written as a `theatre:`-namespaced
+   attribute, it does not belong in the persisted mark.
+4. **The struct carries a schema version integer** from the first commit, so a later USD-backed reader
+   can migrate v1 assets instead of guessing.
+
+### Migration triggers — revisit A1.5 when any of these fires
+
+- A layout re-version silently invalidates a mark set in real use (i.e. A1.5.2's warning actually
+  fires in anger).
+- Anything outside UE needs to read marks — Maya, Houdini, or a `theatre_py` handler.
+- Marks need to survive a shot `.uasset` being rebuilt or regenerated.
+
+### Options as ruled
+
+- **(a) USD prims in a dedicated blocking layer** — the standing recommendation on provenance grounds;
+  **deferred, not rejected.** Costs the `ReadFromUsd`/`WriteToUsd` pair, which does not exist today.
+- **(b) `TInstancedStruct` section on a `Theatre`-owned take** — **RULED.** Free today; carries the
+  A1.5.1 gap, mitigated by A1.5.2, constrained by A1.5.3 and A1.5.4.
+- **(c) Actors only** — **REJECTED.** `TSoftObjectPtr` targets do not survive the session.
+
+**`FTheatreMarkSection` is now unblocked to write**, subject to A1.5.2's stamp, A1.5.3's placement,
+and A1.5.4's four constraints.
+
+---
+
+> **Ratification record — Amendment A1:** A1.1, A1.2, A1.3, A1.4 and A1.5 **all RATIFIED by the lead
+> 2026-09-02. Amendment A1 is fully ratified; no open items remain in it.**
+>
+> A1.5 was ruled option **(b)** — marks on the take struct — stated as *"as of now, I'll take 2"* and
+> therefore recorded as **revisitable**, with the provenance gap **explicitly accepted** (A1.5.1), a
+> **required** drift-detection stamp (A1.5.2), the struct placed in `Theatre` (A1.5.3), and four
+> binding schema constraints that keep a later migration to (a) a serializer swap rather than a
+> redesign (A1.5.4). The standing recommendation for (a) is **deferred, not withdrawn**; its migration
+> triggers are named.
+>
+> **Body open items 1, 3 and 4 are closed** by this amendment. Body open items 2, 5, 6, 7, 8 and 9
+> remain open and are unaffected.
+>
+> Nothing in this amendment has been compiled or run; the lead owns all builds and visual QA.
