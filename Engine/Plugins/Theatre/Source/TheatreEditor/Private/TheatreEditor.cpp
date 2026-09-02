@@ -1693,6 +1693,8 @@ TSharedRef<SWidget> FTheatreEditorModule::BuildModeSwitch()
 	{
 		if (bShotDesign)
 		{
+			UE_LOG(LogTemp, Warning, TEXT("[DEBUG] SwitchMode: SHOT"));
+			
 			// Sublayer the scene_clips on the loaded stage
 			AUsdStageActor* StageActor = nullptr;
 			for (TActorIterator<AUsdStageActor> It(GEditor->GetEditorWorldContext().World()); It; ++It)
@@ -1728,7 +1730,8 @@ TSharedRef<SWidget> FTheatreEditorModule::BuildModeSwitch()
 			UTheatreStatics::SetShotDesignModeFlag(true);
 			SetAssetLibraryChipVisible(false);
 			SetTimelinePanelVisible(true);
-
+			
+			
 			// Possess cam_<scope> the moment Shot Design is entered, not only after
 			// the user later opens and exits a shot via the Timeline's own Scene
 			// button. MUST run after SetTimelinePanelVisible above: STheatreTimeline's
@@ -1744,6 +1747,13 @@ TSharedRef<SWidget> FTheatreEditorModule::BuildModeSwitch()
 		}
 		else
 		{
+			UE_LOG(LogTemp, Warning, TEXT("[DEBUG] SwitchMode: SET"));
+			
+			if (TSharedPtr<STheatreTimeline> Timeline = StaticCastSharedPtr<STheatreTimeline>(TimelinePanelWidget))
+			{
+				Timeline->ExitToSceneView();
+			}
+			
 			// Remove the sublayer the scene_clips on the loaded stage
 			AUsdStageActor* StageActor = nullptr;
 			for (TActorIterator<AUsdStageActor> It(GEditor->GetEditorWorldContext().World()); It; ++It)
@@ -1771,10 +1781,10 @@ TSharedRef<SWidget> FTheatreEditorModule::BuildModeSwitch()
 			// Mirror EnterSceneMode above: release the viewport lock and unregister
 			// the per-frame delegate now that Shot Design (and scene_clips
 			// composition) is going away entirely, not just leaving it dangling.
-			if (UTheatreTimeline* TSS = GEditor->GetEditorSubsystem<UTheatreTimeline>())
-			{
-				TSS->ExitSceneMode();
-			}
+			// if (UTheatreTimeline* TSS = GEditor->GetEditorSubsystem<UTheatreTimeline>())
+			// {
+			//		TSS->ExitSceneMode();
+			//	}
 
 			// Set Design surface: remove the Timeline bottom strip, then restore the Asset Library in
 			// its place (same ordering rule - never two full-span bottom panels at once).
@@ -1782,6 +1792,7 @@ TSharedRef<SWidget> FTheatreEditorModule::BuildModeSwitch()
 			UTheatreStatics::SetShotDesignModeFlag(false);
 			SetTimelinePanelVisible(false);
 			SetAssetLibraryChipVisible(true);
+			
 		}
 	});
 }
