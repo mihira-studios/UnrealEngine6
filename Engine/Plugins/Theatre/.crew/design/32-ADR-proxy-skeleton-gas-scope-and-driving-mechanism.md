@@ -423,6 +423,76 @@ cost.** Verified 2026-09-02:
 one actor per shot prim on shot load, keyed by prim path" is the correct shape and the replacement
 should inherit it. Deleting the hook along with the class is the failure mode to avoid.
 
+### A1.1(ii) — REVISION 2026-09-02: the payload is FETCHED, not committed. Submodule, mirroring `TheatreBranding`.
+
+**Lead ruling, same day, revising the paragraph above:** the plugin's **code** is committed at
+`Engine/Plugins/TheatreProxyAnimation/`; its **`Content/`** is **not**. The 2.7 GB is carried by a new
+git submodule under `External/` and copied into place at setup time, exactly as studio branding
+already is.
+
+**What forced the revision.** A1.1 as first written put the payload in the engine fork, and the body's
+D3 treated git cost as settled because options (a) and (b) are identical. Both are — and both are
+**permanent**. Git history does not shrink; removing 2.7 GB later means rewriting history on an engine
+fork. D3 never named that, and it is the sharpest property of the choice.
+
+**Three verified facts that made the fetch option correct rather than merely attractive** (2026-09-02):
+
+1. **`External/TheatreBranding` is ALREADY a git submodule** — `.gitmodules` declares
+   `url = https://github.com/mihira-studios/TheatreBranding.git`, and its `.git` is a gitdir pointer.
+   **Body D3's rejection of out-of-tree-via-submodule on "adds submodule management overhead" is
+   therefore VOID — that overhead is already paid in this repo.** Strike the argument.
+2. **The pattern is proven end to end.** TheatreBranding is 4.3 MB, mirrors the `Engine/` tree, and
+   `tools/apply_branding.ps1` does `Copy-Item -Recurse -Force` into the engine root at setup time.
+   Studio-owned repo, studio-owned script, engine files untouched. `apply_proxy_anim.ps1` is that
+   script with the paths swapped.
+3. **The payload is `Characters/UEFN_Mannequin/` = 2.7 GB**, measured, out of 5.5 GB of GAS content at
+   `C:/Unreal Projects/GameAnimationSample` (outside the engine fork). The remainder — Echo 1.1 GB,
+   Paragon 751 MB, UE5_Mannequins 350 MB, MetaHumans 301 MB — is already excluded by D2's rejection of
+   the non-UEFN skeletons.
+
+**Do NOT put it in `TheatreBranding` itself.** That repo is splash/icons/Slate chrome with a different
+owner and a different update cadence; overloading it drags 2.7 GB of history behind every branding
+tweak. Sibling submodule: `External/TheatreProxyAnim`.
+
+**A `V:`-hosted content store was considered and REJECTED as the source of truth.** Two reasons, the
+second decisive: it has **no version pinning** — refresh the library on `V:` and every dev's next setup
+silently changes proxy behaviour with no commit, no diff, nothing to bisect, where a submodule pins a
+SHA in the parent repo for free; and **this studio has already lost a drive letter mid-project** (`J:`
+went unmounted 2026-08-17, invalidating two project anchors). `V:` is acceptable as a *cache* in front
+of the submodule. It is not acceptable as the origin.
+
+**Two requirements, neither to be assumed:**
+
+- **A missing payload must fail the build LOUDLY.** "It gets cooked in because the plugin is part of
+  the engine" holds only if the build machine runs the fetch. A clean CI checkout that skips it must
+  produce a hard cook error, not a silently empty plugin. A1.1's code-and-content-in-one-plugin
+  decision is what permits hard references and therefore a loud failure — **verify it once,
+  deliberately, by building with `Content/` absent.**
+- **Gitignore `Engine/Plugins/TheatreProxyAnimation/Content/`.** Otherwise every dev carries 2.7 GB of
+  untracked files in `git status` and someone eventually commits it — arriving at the outcome this
+  revision exists to prevent, by accident.
+
+### A1.1(iii) — `Setup.bat` is Epic-owned; the studio block moved out. DONE 2026-09-02.
+
+The studio setup steps were inlined in `Setup.bat` (branding apply + Theatre's Python deps). **The lead
+reported that the TheatreBranding invocation had gone missing at some point with no explanation.** That
+is the expected symptom: `Setup.bat` is an Epic-owned file, an upstream merge can conflict on it or take
+Epic's side, and the studio block then vanishes with **no build error** — branding simply stops applying.
+It is the same class of problem that put the plugin allowlist in `EnablePlugins` in `Target.cs`
+specifically because that is resync-proof.
+
+**Executed:** the studio block now lives in a new studio-owned `Theatre_Setup.bat` at the fork root
+(a filename Epic ships nothing by), and `Setup.bat` retains one guarded line:
+`if exist "%~dp0Theatre_Setup.bat" call "%~dp0Theatre_Setup.bat" %*` plus an errorlevel check. A future
+resync costs one obvious line instead of sixty silent ones, and `Theatre_Setup.bat` runs standalone.
+
+Two correctness notes from the move: the original block's `goto :error` targeted a label in
+`Setup.bat`, so the fork was given its own error path and a real `exit /b` code that `Setup.bat` checks;
+and `-Version "UE5.6"` is a **dead parameter** (`apply_branding.ps1` declares `$Version` and never reads
+it) carrying a stale value on a 5.8 fork — carried verbatim to keep the move behaviour-identical, and
+flagged in-file for deletion. Step 2 of `Theatre_Setup.bat` is a commented placeholder for
+`apply_proxy_anim.ps1`, not yet wired because the submodule does not exist.
+
 ### `ATheatreWaypoint` is the predecessor of the mark actor — inherit the shape, not the defect
 
 `FTheatreWaypointSection` holds `TArray<TSoftObjectPtr<ATheatreWaypoint>>` (`TheatreSection.h:110`),

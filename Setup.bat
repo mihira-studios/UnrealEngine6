@@ -35,64 +35,21 @@ if not exist .\Engine\Binaries\Win64\UnrealVersionSelector-Win64-Shipping.exe go
 .\Engine\Binaries\Win64\UnrealVersionSelector-Win64-Shipping.exe /register
 :no_unreal_version_selector
 
-setlocal EnableExtensions
-
-REM --- Resolve important paths (Setup.bat lives at UE root) ---
-set "UE_ROOT=%~dp0"
-REM Trim trailing backslash if present
-if "%UE_ROOT:~-1%"=="\" set "UE_ROOT=%UE_ROOT:~0,-1%"
-
-REM Path to the branding repo (as submodule) and script
-set "BRANDING_DIR=%UE_ROOT%\External\TheatreBranding"
-set "APPLY_SCRIPT=%BRANDING_DIR%\tools\apply_branding.ps1"
-
-if not exist "%APPLY_SCRIPT%" (
-  echo [Branding] ERROR: Script not found: "%APPLY_SCRIPT%"
-  exit /b 1
-)
-
-REM --- Prefer pwsh (PS7) if available; else fall back to Windows PowerShell ---
-where /q pwsh
-if %errorlevel%==0 (
-  set "PS_EXEC=pwsh -NoLogo -NoProfile -ExecutionPolicy Bypass"
-) else (
-  set "PS_EXEC=powershell -NoLogo -NoProfile -ExecutionPolicy Bypass"
-)
-
-REM --- Run the script ---
-echo [Branding] Applying studio branding from "%BRANDING_DIR%" to "%UE_ROOT%"...
-%PS_EXEC% -File "%APPLY_SCRIPT%" ^
-  -EngineRoot "%UE_ROOT%" ^
-  -BrandingRoot "%BRANDING_DIR%" ^
-  -Version "UE5.6"
-
-if errorlevel 1 (
-  echo [Branding] ERROR: Branding apply script failed.
-  goto :error
-)
-
-echo [Branding] Done.
-
-REM --- Install Python dependencies: pandas, numpy, requests ---
-set "PLUGIN_ROOT=%UE_ROOT%\Engine\Plugins\Theatre"
-set "PLUGIN_PY_SITE=%PLUGIN_ROOT%\Content\Python\Lib\site-packages"
-set "UE_PYTHON_EXE=%UE_ROOT%\Engine\Binaries\ThirdParty\Python3\Win64\python.exe"
-
-if not exist "%PLUGIN_PY_SITE%" (
-	echo [Python] Creating Python site-packages directory: "%PLUGIN_PY_SITE%"
-	mkdir "%PLUGIN_PY_SITE%"
-)
-
-echo [Python] Installing pandas + requests into "%PLUGIN_PY_SITE%"
-"%UE_PYTHON_EXE%" -m pip install --upgrade --target "%PLUGIN_PY_SITE%" pandas requests anthropic mcp fastapi uvicorn[standard] httpx pydantic python-dotenv pytest pytest-asyncio respx
-
-if errorlevel 1 (
-	echo [Python] error: Failed to install pandas/requests for Theatre.
-	goto :error
-)
-
-echo [Python] Python packages installed successfully
-endlocal
+rem ---------------------------------------------------------------------------
+rem STUDIO HOOK - keep this to ONE line.
+rem
+rem Everything studio-specific (TheatreBranding apply, the proxy-animation
+rem payload fetch, Theatre's Python deps) lives in Theatre_Setup.bat, NOT here.
+rem This file is Epic-owned: an upstream merge can conflict on it or silently
+rem take Epic's side, and when that happens any studio logic living here
+rem disappears with no build error. That has already happened once in this fork.
+rem
+rem Losing this single line costs one line and is obvious. Losing sixty lines of
+rem inlined setup is not. If it does go missing, Theatre_Setup.bat still runs
+rem standalone - just execute it directly.
+rem ---------------------------------------------------------------------------
+if exist "%~dp0Theatre_Setup.bat" call "%~dp0Theatre_Setup.bat" %*
+if %ERRORLEVEL% NEQ 0 goto error
 
 rem Done!
 goto :end

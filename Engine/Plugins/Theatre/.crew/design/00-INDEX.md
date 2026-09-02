@@ -35,8 +35,22 @@ The active initiative. Read in this order: **21** (scope) → **22** (spine) →
 | 34 | ADR — nav geometry source: provenance gate + render-geo substitution | **LIVE, pending ratification.** Built and measured 2026-08-27. Amends the gather's contract (ADR 30 D2/D3/D4, ADR 33 D1) and supersedes nothing. **The defect it fixes is the sharpest silently-wrong-output case this initiative has hit** — env collision authored as placeholder planes, so Recast built walkable floor through a cliff with every count reading success; ADR 30 D4 does not cover it because the collision is present and lying, not missing. D2 (USD provenance gate) makes the stage the sole authority on scene membership; D4 makes nav baking **permanently editor-only**. **Checklist item 8 is a conflict with an approved brief-21 constraint and needs a ruling before acceptance.** |
 | 35 | ADR — path generation: comfort margin + waypoint hygiene | **LIVE, pending ratification.** Written 2026-08-27 and the **first ADR in this family built on measured data rather than reasoning**. Implements brief 21 A8. Key results: every waypoint sits at **0.0 cm** boundary clearance (structural, not bad luck); the two A8 defects do NOT co-occur (long paths are straight, cluttered paths hug); a comfortable 60 cm costs **0.5% on open paths and ~10% on cluttered ones**. **Curve fitting is DEFERRED (D1)** — motion matching does the smoothing and the shipped follower punishes dense sampling. **D7 is the one-way door**: a custom `IPoseSearchTrajectoryPredictorInterface`, which is `Experimental` in 5.8. Retires three candidate approaches from the working notes, including "push away from the nearest edge," whose normal is degenerate at every waypoint. |
 
+| 36 | Build worklist — procedural blocking Parts 0–3 | **LIVE.** The execution plan, created 2026-09-02 from the lead's three-part split (GAS migration → animate on path → USD transfer) and restructured on three findings: the payload commit was ordered before the audit that sizes it; **the D4 polyline spike (zero production mileage engine-wide) was buried in Part 2 and is now Part 0a**, testable today with no GAS content; and the `RTS_ParentBoneSpace` capture fix belonged to Part 2, not Part 3. Carries D4's six hard requirements and the warning that **skipping the `UWalkingMode` swap makes the spike return a false negative on its own question.** A worklist, not a design record — ADRs win on conflict. |
+
 ### Load-bearing state, 2026-09-02
 
+- **The 2.7 GB payload NEVER ENTERS THE ENGINE FORK'S GIT HISTORY — A1.1(ii), revised 2026-09-02.**
+  Code is committed at `Engine/Plugins/TheatreProxyAnimation/`; `Content/` comes from a new
+  `External/TheatreProxyAnim` submodule, copied in at setup, mirroring `TheatreBranding`. **Body D3's
+  "submodules add overhead" rejection is VOID — `TheatreBranding` is already a submodule, the overhead
+  is paid.** A `V:`-hosted store was rejected as source of truth: no version pinning, and `J:` already
+  went unmounted on this project. Payload measured: `Characters/UEFN_Mannequin/` = 2.7 GB of GAS's
+  5.5 GB at `C:/Unreal Projects/GameAnimationSample`.
+- **`Setup.bat` is Epic-owned and the studio block has already vanished from it once.** Fixed
+  2026-09-02 (A1.1(iii)): studio steps moved to a new `Theatre_Setup.bat` at the fork root; `Setup.bat`
+  keeps one guarded `call` + errorlevel check. Same reasoning that put the plugin allowlist in
+  `EnablePlugins`. **Seven plugins are verified missing from `TheatreEditor.Target.cs:45`** — the five
+  open items 5–6 named, plus `RigLogic` and `HairStrands`, which they did not.
 - **THE ANIMATION HALF IS NOW UNBLOCKED ON DECISIONS AND STILL AT ZERO LINES OF CODE.** ADR 32
   Amendment A1 (2026-09-02) ratified D3, D8 and D9 — the three decisions that were gating everything
   downstream of the nav solve. A `grep` over `Source/` for `retarget|proxy|rehears|bonemap|gait` still
