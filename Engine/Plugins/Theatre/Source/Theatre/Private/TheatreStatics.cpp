@@ -27,6 +27,7 @@
 #include "Engine/Blueprint.h"
 #include "Editor.h"
 #include "ScopedTransaction.h"
+#include "Misc/ITransaction.h"
 #include "Engine/World.h"
 #include "CineCameraActor.h"
 #include "CineCameraComponent.h"
@@ -821,8 +822,7 @@ void UTheatreStatics::EnterShotDesign(const FString& StagePath)
 	TArray<FPythonArg> Args;
 	Args.Add(FPythonArg::From(StagePath));
 	
-	// Trying something similar to the add asset; assumption here is that the same multi-line compostions are
-	// happening here, similar to the add asset.
+	// Guard only: dispatching a layer-stack mutation is meaningless with no stage actor loaded.
 	AUsdStageActor* Stage = nullptr;
 	for (TActorIterator<AUsdStageActor> It(GEditor->GetEditorWorldContext().World()); It; ++It)
 	{
@@ -832,19 +832,32 @@ void UTheatreStatics::EnterShotDesign(const FString& StagePath)
 	
 	if (!Stage) return;
 	
-	// MEASUREMENT (Theatre.Recompose.LogTimings) — timer outlives the transaction on purpose;
-	// the asset rebuild runs in the transaction's destructor. See TheatreRecomposeMetrics.h.
+	// NO TRANSACTION — deliberate, and the opposite of the BUILD-COALESCE treatment AddAssetToStage
+	// gets. This rewrites the scene root's subLayerPaths, and UUsdTransactor cannot represent a
+	// layer-stack change: USD reports it as a pseudo-root info change on the `subLayers` /
+	// `subLayerOffsets` fields, whose VtValues are std::vector<std::string> / SdfLayerOffsetVector.
+	// UsdToUnreal::ConvertValue has no case for either and returns false (USDValueConversion.cpp),
+	// and USDTransactor.cpp:234 drops that failure silently, recording an EMPTY value. Undo then
+	// feeds the empty value to ApplyStageMetadataChange, which takes the IsEmpty() branch and calls
+	// Stage.ClearMetadata("subLayers") (USDTransactor.cpp:673) — emptying the scene root's sublayer
+	// list, i.e. dropping the master out of the composition entirely. The composition-induced
+	// resync on /world is likewise replayed as a literal prim add/remove against the edit target
+	// (ApplyPrimChange -> RemoveAllLocalPrimSpecs, USDTransactor.cpp:330), deleting the scope
+	// hierarchy from the scene root. Both are unrecoverable in-session and autosave persists them.
+	//
+	// Nulling GUndo makes FUsdTransactorImpl::Update early-return (USDTransactor.cpp:933), so the
+	// change is never recorded and there is nothing to replay. The guard is explicit rather than
+	// relying on the absence of FScopedTransaction here, so an ambient transaction further up the
+	// call stack cannot re-arm it.
+	//
+	// Nothing is lost by not coalescing: this authors ONE subLayerPaths assignment, so there is a
+	// single notice, and it drains through the !GUndo branch of AUsdStageActor::OnUsdObjectsChanged
+	// during the dispatch instead of at PreTransactionFinalized. That also collapses authoring and
+	// rebuild into one window, so the timer reports a total with no authoring/drain split.
 	FTheatreScopedRecomposeTimer RecomposeTimer(TEXT("EnterShotDesign"), StagePath);
-	{
-		FScopedTransaction Transaction(NSLOCTEXT("Theatre", "TheatreEnterShotDesign", "Enter Shot Design"));
-		if (AUsdStageActor* MutableStage = const_cast<AUsdStageActor*>(Stage))
-		{
-			MutableStage->Modify();
-		}
+	TGuardValue<ITransaction*> SuppressTransaction{GUndo, nullptr};
 
-		TheatreExecutePythonCmd(TEXT("enter_shot_design"), Args, TMap<FString, FPythonArg>());
-		RecomposeTimer.MarkAuthoringDone();
-	}	// transaction destructs here -> PreTransactionFinalized -> HandleAccumulatedNotices
+	TheatreExecutePythonCmd(TEXT("enter_shot_design"), Args, TMap<FString, FPythonArg>());
 }
 
 void UTheatreStatics::ExitShotDesign(const FString& StagePath)
@@ -852,8 +865,7 @@ void UTheatreStatics::ExitShotDesign(const FString& StagePath)
 	TArray<FPythonArg> Args;
 	Args.Add(FPythonArg::From(StagePath));
 	
-	// Trying something similar to the add asset; assumption here is that the same multi-line compostions are
-	// happening here, similar to the add asset.
+	// Guard only: dispatching a layer-stack mutation is meaningless with no stage actor loaded.
 	AUsdStageActor* Stage = nullptr;
 	for (TActorIterator<AUsdStageActor> It(GEditor->GetEditorWorldContext().World()); It; ++It)
 	{
@@ -863,18 +875,11 @@ void UTheatreStatics::ExitShotDesign(const FString& StagePath)
 	
 	if (!Stage) return;
 	
-	// MEASUREMENT (Theatre.Recompose.LogTimings) — see EnterShotDesign / TheatreRecomposeMetrics.h.
+	// NO TRANSACTION — same layer-stack reasoning as EnterShotDesign; see the comment there.
 	FTheatreScopedRecomposeTimer RecomposeTimer(TEXT("ExitShotDesign"), StagePath);
-	{
-		FScopedTransaction Transaction(NSLOCTEXT("Theatre", "TheatreExitShotDesign", "Exit Shot Design"));
-		if (AUsdStageActor* MutableStage = const_cast<AUsdStageActor*>(Stage))
-		{
-			MutableStage->Modify();
-		}
+	TGuardValue<ITransaction*> SuppressTransaction{GUndo, nullptr};
 
-		TheatreExecutePythonCmd(TEXT("exit_shot_design"), Args, TMap<FString, FPythonArg>());
-		RecomposeTimer.MarkAuthoringDone();
-	}	// transaction destructs here -> PreTransactionFinalized -> HandleAccumulatedNotices
+	TheatreExecutePythonCmd(TEXT("exit_shot_design"), Args, TMap<FString, FPythonArg>());
 }
 
 namespace
@@ -913,8 +918,7 @@ void UTheatreStatics::EnterShot(const FString& StagePath, const FString& ShotNam
 	Args.Add(FPythonArg::From(StagePath));
 	Args.Add(FPythonArg::From(ShotName));
 	
-	// Trying something similar to the add asset; assumption here is that the same multi-line compostions are
-	// happening here, similar to the add asset.
+	// Guard only: dispatching a layer-stack mutation is meaningless with no stage actor loaded.
 	AUsdStageActor* Stage = nullptr;
 	for (TActorIterator<AUsdStageActor> It(GEditor->GetEditorWorldContext().World()); It; ++It)
 	{
@@ -924,19 +928,11 @@ void UTheatreStatics::EnterShot(const FString& StagePath, const FString& ShotNam
 	
 	if (!Stage) return;
 	
-	// MEASUREMENT (Theatre.Recompose.LogTimings) — same layer-stack-insert shape as
-	// EnterShotDesign, so it belongs on the same instrument. See TheatreRecomposeMetrics.h.
+	// NO TRANSACTION — same layer-stack-insert shape as EnterShotDesign; see the comment there.
 	FTheatreScopedRecomposeTimer RecomposeTimer(TEXT("EnterShot"), ShotName);
-	{
-		FScopedTransaction Transaction(NSLOCTEXT("Theatre", "TheatreEnterShot", "Enter Shot"));
-		if (AUsdStageActor* MutableStage = const_cast<AUsdStageActor*>(Stage))
-		{
-			MutableStage->Modify();
-		}
+	TGuardValue<ITransaction*> SuppressTransaction{GUndo, nullptr};
 
-		TheatreExecutePythonCmd(TEXT("enter_shot"), Args, TMap<FString, FPythonArg>());
-		RecomposeTimer.MarkAuthoringDone();
-	}	// transaction destructs here -> PreTransactionFinalized -> HandleAccumulatedNotices
+	TheatreExecutePythonCmd(TEXT("enter_shot"), Args, TMap<FString, FPythonArg>());
 }
 
 void UTheatreStatics::ExitShot(const FString& StagePath, const FString& ShotName, float MasterStart, float ShotStart, float ShotEnd, const FString& ShotCam)
@@ -949,8 +945,7 @@ void UTheatreStatics::ExitShot(const FString& StagePath, const FString& ShotName
 	Args.Add(FPythonArg::From(ShotEnd));
 	Args.Add(FPythonArg::From(ShotCam));
 	
-	// Trying something similar to the add asset; assumption here is that the same multi-line compostions are
-	// happening here, similar to the add asset.
+	// Guard only: dispatching a layer-stack mutation is meaningless with no stage actor loaded.
 	AUsdStageActor* Stage = nullptr;
 	for (TActorIterator<AUsdStageActor> It(GEditor->GetEditorWorldContext().World()); It; ++It)
 	{
@@ -960,18 +955,11 @@ void UTheatreStatics::ExitShot(const FString& StagePath, const FString& ShotName
 	
 	if (!Stage) return;
 	
-	// MEASUREMENT (Theatre.Recompose.LogTimings) — see EnterShot / TheatreRecomposeMetrics.h.
+	// NO TRANSACTION — same layer-stack reasoning as EnterShotDesign; see the comment there.
 	FTheatreScopedRecomposeTimer RecomposeTimer(TEXT("ExitShot"), ShotName);
-	{
-		FScopedTransaction Transaction(NSLOCTEXT("Theatre", "TheatreExitShot", "Exit Shot"));
-		if (AUsdStageActor* MutableStage = const_cast<AUsdStageActor*>(Stage))
-		{
-			MutableStage->Modify();
-		}
+	TGuardValue<ITransaction*> SuppressTransaction{GUndo, nullptr};
 
-		TheatreExecutePythonCmd(TEXT("exit_shot"), Args, TMap<FString, FPythonArg>());
-		RecomposeTimer.MarkAuthoringDone();
-	}	// transaction destructs here -> PreTransactionFinalized -> HandleAccumulatedNotices
+	TheatreExecutePythonCmd(TEXT("exit_shot"), Args, TMap<FString, FPythonArg>());
 }
 
 FString UTheatreStatics::UpdateMasterClips(const UTheatreScene* Scene)
