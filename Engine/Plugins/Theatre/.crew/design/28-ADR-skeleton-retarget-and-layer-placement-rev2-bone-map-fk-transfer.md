@@ -406,12 +406,29 @@ this as a gap requiring a designed mitigation, shipping nothing here was never a
 
 ---
 
-## Amendment (ADR 32, 2026-08-24) — PROPOSED, awaiting lead ratification
+## Amendment (ADR 32, 2026-08-24) — ✅ **RATIFIED 2026-09-02 by ADR 32 Amendment A1.3**
 
-**This entire section is a proposal, not a decision.** Nothing below is settled and no implementation
-should proceed against it. **The body of this ADR above is unchanged pending sign-off** — D1, D2 and
-D3 are not edited here; this section only records what ADR 32 D9 proposes to change and why. This ADR
-is itself still `Proposed`, so a proposal against a proposal: both need the same signature.
+> **STATUS CHANGE, 2026-09-02.** This section was written as a proposal. **The lead has now ratified
+> it**, together with all four sub-answers its D9 required. The ratifying text — including the pinned
+> multiplication convention, the `RTS_ParentBoneSpace` capture ruling, the `rest_pose` schema
+> addition, and the Maya constraint discipline (orient-constrain down the chain, parent-constrain at
+> the root only) — is **`32-ADR-...-driving-mechanism.md` § Amendment A1.3**. Read A1.3 alongside this
+> section; where they differ, **A1.3 wins.**
+>
+> Two changes A1.3 makes to what is written below:
+> 1. **D1 IS now amended.** The bare local-rotation copy is replaced by delta-from-rest. The
+>    "body unchanged pending sign-off" caveat below no longer applies to D1.
+> 2. **The "incidental simplification" offered to D3 step 1 is WITHDRAWN.** It rested on the shipped
+>    capture being world-space; A1.3 (c) moves capture to `RTS_ParentBoneSpace`, so D3 step 1 must
+>    record contact-joint world locations explicitly or derive them from the component transform.
+>
+> Everything else in this section stands as ratified text. **Nothing here has been compiled or run.**
+
+**Original proposal preamble, retained for the record:** *This entire section is a proposal, not a
+decision. Nothing below is settled and no implementation should proceed against it. The body of this
+ADR above is unchanged pending sign-off — D1, D2 and D3 are not edited here; this section only records
+what ADR 32 D9 proposes to change and why. This ADR is itself still `Proposed`, so a proposal against
+a proposal: both need the same signature.*
 
 Source: `32-ADR-proxy-skeleton-gas-scope-and-driving-mechanism.md`, D1 and D9.
 
