@@ -4,6 +4,7 @@
 #include "HAL/IConsoleManager.h"
 #include "TheatreRecomposeHarness.h"	// measurement-only console commands
 #include "Blocking/TheatreNavHarness.h"	// spike: procedural blocking nav solve
+#include "Blocking/TheatreNavDrive.h"	// spike Part 0a: ADR 32 D4 polyline drive
 #include "TheatreStatics.h"
 #include "IPythonScriptPlugin.h"
 #include "Interfaces/IPluginManager.h"
@@ -94,6 +95,31 @@ void FTheatreModule::StartupModule()
 				"Requires the Theatre.Nav.Agent* CVars to be set first - they have no usable defaults "
 				"by design."),
 			FConsoleCommandWithArgsDelegate::CreateStatic(&TheatreNavHarness::RunNavProbe)
+		)
+	);
+
+	// --- SPIKE Part 0a: does RequestMove actually drive a polyline FNavigationPath? -------
+	// ADR 32 D4 chose that mechanism and states it has ZERO production mileage engine-wide.
+	// Settle it before the 2.7GB proxy-animation payload lands and before Part 2 is built on
+	// top of it. Consumes the path Theatre.NavProbe just solved rather than re-solving, so a
+	// movement failure cannot be confused with a different path.
+	NavDriveConsoleCmd = MakeShareable(
+		new FAutoConsoleCommand(
+			TEXT("Theatre.NavDrive"),
+			TEXT("Spike. Drive a bare ATheatreActor along the path Theatre.NavProbe last solved, via "
+				"UTheatrePathFollowingComponent and a bare polyline FNavigationPath. "
+				"Usage: Theatre.NavDrive [AcceptanceRadiusCm]. "
+				"Run Theatre.NavProbe first - this command does not solve its own path. "
+				"Logs status transitions and dumps the traversed positions to OBJ."),
+			FConsoleCommandWithArgsDelegate::CreateStatic(&TheatreNavDrive::RunNavDrive)
+		)
+	);
+
+	NavDriveAbortConsoleCmd = MakeShareable(
+		new FAutoConsoleCommand(
+			TEXT("Theatre.NavDrive.Abort"),
+			TEXT("Cancels an in-flight Theatre.NavDrive and removes its tick instrument. Safe when idle."),
+			FConsoleCommandDelegate::CreateStatic(&TheatreNavDrive::AbortActiveDrive)
 		)
 	);
 

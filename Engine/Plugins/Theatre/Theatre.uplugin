@@ -81,6 +81,10 @@
 			"Enabled": true
 		},
 		{
+			"Name": "PoseSearch",
+			"Enabled": true
+		},
+		{
 			"Name": "Mover",
 			"Enabled": true
 		},

@@ -4,6 +4,7 @@
 #include "Blocking/TheatreNavHarness.h"
 
 #include "Blocking/TheatreNavDetour.h"
+#include "Blocking/TheatreNavDrive.h"
 #include "Blocking/TheatreNavGeometry.h"
 #include "Blocking/TheatreNavMeshHandle.h"
 #include "Blocking/TheatreNavObjDump.h"
@@ -406,6 +407,13 @@ namespace TheatreNavHarness
 				UE_LOG(LogTheatreNav, Log, TEXT("    [%d] %s"),
 					WaypointIndex, *Path.WaypointsUE[WaypointIndex].ToString());
 			}
+
+			// Hand the solved path to the Part 0a drive spike (ADR 32 D4). Stashing rather than having
+			// Theatre.NavDrive re-solve is deliberate: a drive that solved its own path could diverge
+			// from this one on any CVar, and a movement failure would then be ambiguous between "the
+			// path is different" and "the driving is broken" — which is the one thing the spike exists
+			// to answer unambiguously. Costs nothing when NavDrive is never run.
+			TheatreNavDrive::StashSolvedPath(Path, Start, End);
 		}
 
 		if (CVarDumpObj.GetValueOnGameThread() != 0)

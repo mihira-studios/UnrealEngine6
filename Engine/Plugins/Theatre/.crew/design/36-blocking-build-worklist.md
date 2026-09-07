@@ -35,7 +35,7 @@ and **marks were not in the split at all** — deliberately deferred to Part 2's
 
 | # | Item | Owner | State |
 |---|---|---|---|
-| 0a | **Polyline drive spike.** Console command: solve a path (existing pipeline), build a bare `FNavigationPath`, drive an actor via `RequestMove`. Kills or confirms D4. | agent writes / lead builds | not started |
+| 0a | **Polyline drive spike.** `Theatre.NavDrive`. | agent writes / lead builds | ✅ **COMPLETE 2026-09-03 — result below. Blocks Part 2 pending a lead decision.** |
 | 0b | **Asset dependency audit** on `Characters/UEFN_Mannequin/` — which of the 7 missing plugins and which `PSD_*` tiers are actually reachable. | lead (editor reference viewer) | not started |
 
 **0a must honour all six of D4's hard requirements** — each is a silent-failure mode, not a style
@@ -64,7 +64,96 @@ that no navmesh debug-render path is confirmed working in `Theatre.exe`. Log `EP
 transitions, the `OnRequestFinished` result, and per-tick actor location; dump the traversed positions
 alongside the existing gather/navmesh/path OBJ triple in `Saved/TheatreNav/`.
 
-**Exit criteria.** D4 proven or refuted with evidence; a byte count for what Part 1 actually commits.
+### 0a as written (2026-09-02) — files and shape
+
+| File | Change |
+|---|---|
+| `Private/Blocking/TheatreNavDrive.{h,cpp}` | **NEW.** The spike. |
+| `Private/Blocking/TheatreNavHarness.cpp` | +1 include, +1 `StashSolvedPath` call in `RunNavProbe`'s success branch. |
+| `Private/Theatre.cpp`, `Public/Theatre.h` | Registers `Theatre.NavDrive` and `Theatre.NavDrive.Abort`. |
+| `Private/Components/TheatreMoverComponent.cpp` | **`UNavWalkingMode` → `UWalkingMode`** (D4 req 6). |
+
+**Two commands, not one, deliberately.** `Theatre.NavProbe` stashes its solved path; `Theatre.NavDrive`
+consumes exactly that. A NavDrive that re-solved could diverge from the probe on any CVar, and a
+movement failure would then be ambiguous between "the path is different" and "the driving is broken" —
+the one thing this spike must answer unambiguously.
+
+**Agent params are read from the solve's CVars, not the actor's constructor.** `ATheatreActor`
+hard-codes `AgentRadius=50 / AgentHeight=50 / AgentStepHeight=20` (`TheatreActor.cpp:32-34`), and
+`AgentHeight=50` is wrong by ~3x for a biped (ADR 32 D6). Driving a differently-sized agent than the
+corridor was eroded for would produce clipping or a refusal that then gets blamed on D4. Overridden in
+the spike; the real fix is D6's delete-the-literals.
+
+**The command prints a one-line D4 VERDICT** — `NOT DRIVEN` / `PARTIAL` / `DRIVEN` — and on `NOT DRIVEN`
+it names the two known non-D4 causes of that exact symptom so the result is not misread.
+
+### 0a RESULT (2026-09-03, four build cycles) — the Mover simulation does not run here
+
+Every run: `status=Moving`, then `EPathFollowingResult::Blocked` after ~4.4s, **0.00cm travelled**,
+268 identical position samples.
+
+| Link | Verified state |
+|---|---|
+| Nav path solve | ✅ 2 waypoints, 541cm, snap 3.7/0.0cm |
+| Polyline `FNavigationPath` | ✅ built, `IsValid=true`, `Base=nullptr` |
+| `UTheatrePathFollowingComponent` | ✅ **registered, TICKING, accepted the request, ran its FSM, block-detected correctly** |
+| Liaison registration + `BeginPlay` | ✅ `owner=NavDriveProbe_0 outer=Mover registered=1 foundMoverComp=Mover netMode=0` |
+| **Mover simulation stepping** | ❌ **NEVER** — `OnPreSimulationTick` never fires |
+| `OnProduceInput` | ❌ never called |
+
+**Finding: `UMoverStandaloneLiaisonComponent`'s simulation does not step in a non-PIE editor world**,
+despite clean registration, clean `BeginPlay` and all init preconditions holding. **ADR 24 ("in-world
+simulator, no PIE") and ADR 32 D4 both assumed it would.**
+
+**Do not overstate it.** `UTheatrePathFollowingComponent` *worked* — ticked, accepted a bare polyline,
+drove its FSM, returned a correct verdict. **D4's actual mechanism is UNTESTED, not refuted.** Only
+Mover's viability here is refuted. That distinction is what makes A′ possible.
+
+#### Four hypotheses eliminated — each cost a build, do not re-run
+
+All were static engine-source reads. This is precisely the failure mode the project already documented
+("instrument before hypothesising"), repeated four times.
+
+1. `UNavWalkingMode` → `UWalkingMode` — applied, no change. **Keep it** (D4 req 6 is still correct).
+2. `bTickInEditor` unset — `ExecuteTickHelper` (`Actor.h:4886`) ORs in
+   `MyOwner->ShouldTickIfViewportsOnly()`, which `ATheatreActor` overrides to true
+   (`TheatreActor.h:66`). Gate was always open. Same reason the liaison's hard-coded
+   `/*bTickInEditor=*/ false` at `MoverStandaloneLiaison.cpp:528/555/583` is satisfied anyway.
+3. Liaison Outered to the Mover component — `OwnerPrivate = GetTypedOuter<AActor>()`
+   (`ActorComponent.cpp:545`) walks the chain. Census confirms it is reachable from the actor.
+4. `BeginPlay` not dispatched in a non-PIE world — `DispatchBeginPlay` has no world-type gate
+   (`Actor.cpp:4749`); the spike calls it and the probe confirms it ran.
+
+#### LEAD RULING 2026-09-03: **A′**. A and C stay live as fallbacks.
+
+**A′ — CHOSEN.** Keep `UTheatrePathFollowingComponent`; replace only the Mover consumption with a
+minimal Theatre `INavMovementInterface` component that applies motion directly. Preserves ADR 32 D4's
+ratified mechanism (polyline `FNavigationPath` through `RequestMove`) and keeps the one component in
+the chain proven to work in an editor world.
+
+> **A′ RESTS ON ONE UNPROBED LINK — confirm it before writing anything.** Does PathFollowing actually
+> reach `UNavMoverComponent` (`RequestPathMove` / `RequestDirectMove`)? Every probe placed so far sits
+> *downstream* of the Mover break, so this was never observed. A cheap probe on that call is the
+> precondition for the entire option. **This is step 1 of A′, not an afterthought.**
+
+**Fallbacks are retained deliberately, each with the trigger that makes it correct.** A′ was chosen on
+an unverified premise; recording only the winner would leave the next reader with nothing when that
+premise fails, and the four eliminated hypotheses above show what rediscovery costs here.
+
+| Option | Trigger that makes it the right call |
+|---|---|
+| ~~**A**~~ — ~~drop PathFollowing too; interpolate along the polyline from the A1.2 derived speed profile~~ | **RETIRED 2026-09-03 (late) BY MEASUREMENT — do not fall back to it.** GAS AnimBPs *do* evaluate in a non-PIE editor world (`bUpdateAnimationInEditor`), but **sustained transform displacement never engages a walk cycle** — the pose settles to idle while the actor is still moving. Velocity is *published by the movement simulation*, never derived from observed transform deltas, so a transform-only driver yields a character **sliding along the path in idle**. Its stated upside ("loses only physics and ground conforming, which blocking arguably does not need") was wrong: it also loses the movement state the AnimBP reads. **What survives:** the 60 Hz editor ticker is still proven and is the right fallback *tick source*. What does not survive is "just write the transform." See brief **37** D2 and D9. |
+| **C** — fork the liaison to force its three custom tick functions to run | **Something later in the animation half genuinely needs Mover** — physics response, ground conforming, or GAS movement modes driving motion matching in a way a direct driver cannot reproduce. Precedent exists (the `!IsPreviewWorld()` fork D10 calls load-bearing) but it is unbounded engine-resync debt. **Do not enter speculatively.** |
+| **B** — accept PIE | **Never.** Rejected, not deferred: contradicts ADR 24 outright, and Theatre opens a USD stage with no ULevel. |
+
+#### Spike assets — reusable under any option, none obsolete
+
+`Theatre.NavDrive` / `Theatre.NavDrive.Abort`; path stashed from `Theatre.NavProbe` rather than
+re-solved; `D4 VERDICT` partition table; traced-vs-planned OBJ dump; probes `[OnProduceInput]`,
+`[PreSimTick]`, `[Liaison::BeginPlay]`, component census; `Theatre.Nav.DriveChainTrace` (defaults to 1
+while this is open). The verdict logic and instrumentation apply to any driving mechanism.
+
+**Exit criteria — MET.** D4 answered with evidence. The byte count for Part 1 still needs 0b.
 
 ---
 

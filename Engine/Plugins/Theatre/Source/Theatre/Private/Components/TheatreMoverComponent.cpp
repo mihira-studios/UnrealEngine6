@@ -6,7 +6,7 @@
 
 #include "MovementModeStateMachine.h"
 #include "Components/TheatreMoverLiaisonComponent.h"
-#include "DefaultMovementSet/Modes/NavWalkingMode.h"
+#include "DefaultMovementSet/Modes/WalkingMode.h"
 #include "DefaultMovementSet/Settings/CommonLegacyMovementSettings.h"
 #include "MoveLibrary/RollbackBlackboard.h"
 #include "Engine/World.h"
@@ -16,8 +16,25 @@ UTheatreMoverComponent::UTheatreMoverComponent()
 {
 	BackendClass = UTheatreMoverLiaisonComponent::StaticClass();
 
-	UBaseMovementMode* NavWalkingMode = MovementModes.Add(DefaultModeNames::Walking, CreateDefaultSubobject<UNavWalkingMode>(TEXT("NavWalkingMode")));;
-	NavWalkingMode->SharedSettingsClasses.Add(UCommonLegacyMovementSettings::StaticClass());
+	// Editor-world tick gate — see the long note in TheatreMoverLiaisonComponent.cpp. The simulation
+	// itself lives in the liaison, but this component's own tick services queries and state that the
+	// sim and its consumers read, and it is subject to the same bTickInEditor gate
+	// (ActorComponent.cpp:1699). Set here for the same reason and recorded together so the two do not
+	// drift apart.
+	//
+	// bTickInEditor lives on UActorComponent (ActorComponent.h:294), not on PrimaryComponentTick.
+	bTickInEditor = true;
+
+	// UWalkingMode, NOT UNavWalkingMode. ADR 32 D4's sixth hard requirement, carried forward from
+	// ADR 30 open item 1, and it is a SILENT failure if you get it wrong:
+	// UNavWalkingMode::GetNavData() calls World->GetNavigationSystem(). Theatre never has a
+	// navigation system — the whole design drives Recast/Detour directly and there will never be an
+	// ANavMeshBoundsVolume in a Theatre level (ADR 30/33) — so GetNavData() returns null, the
+	// BehaviorOffNavMesh default sets MoveRecord.SetDeltaSeconds(0.0f), and the character stands
+	// still forever with no error, no warning and no log line. It reads exactly like "path following
+	// does not work", which is why this swap has to land before anyone interprets a drive result.
+	UBaseMovementMode* WalkingMode = MovementModes.Add(DefaultModeNames::Walking, CreateDefaultSubobject<UWalkingMode>(TEXT("WalkingMode")));
+	WalkingMode->SharedSettingsClasses.Add(UCommonLegacyMovementSettings::StaticClass());
 	
 	StartingMovementMode = DefaultModeNames::Walking;
 }

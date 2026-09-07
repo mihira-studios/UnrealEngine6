@@ -23,8 +23,8 @@
 #include "Actors/TheatreWaypoint.h"
 #include "Components/BoxComponent.h"
 #include "Components/TheatrePathFollowingComponent.h"
-#include "DefaultMovementSet/NavMoverComponent.h"
 #include "Editor/ObjectPositioning.h"
+#include "GameFramework/NavMovementInterface.h"
 #include "NavFilters/NavigationQueryFilter.h"
 #include "Slate/SceneViewport.h"
 #include "Systems/TheatreTimeline.h"
@@ -181,20 +181,23 @@ void FWaypointCaptureWorker::OnMouseButtonDown(const FPointerEvent& PointerEvent
 					FPathFindingQuery Query;
 					UNavigationSystemV1* NavSys = FNavigationSystem::GetCurrent<UNavigationSystemV1>(Simulator->GetWorld());
 					INavMovementInterface* NavMovementInterface = Simulator->FindComponentByInterface<INavMovementInterface>();
-					if (UMoverComponent* Mover = Simulator->GetComponentByClass<UMoverComponent>())
+					// The UMoverComponent init that used to sit here is GONE with Stage C5 (doc 40,
+					// 2026-09-07). ATheatreActor no longer owns a Mover: the drive chain is
+					// PathFollowing -> UTheatreNavDriverComponent -> transform. The lookup would now
+					// simply return null and skip, which is worse than absent — it reads as though the
+					// Mover still matters here.
+					// Stage C1 (doc 40): the INavMovementInterface implementer on ATheatreActor is
+					// UTheatreNavDriverComponent now, not UNavMoverComponent. Resolved through the
+					// interface rather than by concrete class, deliberately — a stale
+					// Cast<UNavMoverComponent> here would simply return null, skip the branch, log
+					// nothing, and leave the driver uninitialised on the SHIPPED rehearsal path while
+					// the spike harness kept working. That is a silent production regression, and it
+					// is exactly the class of failure this whole switch is trying not to repeat.
+					if (UActorComponent* NavMovementComp = Cast<UActorComponent>(NavMovementInterface))
 					{
-						Mover->SetUpdatedComponent(Simulator->GetRootComponent());
-						
-						if (!Mover->HasBeenInitialized())
+						if (!NavMovementComp->HasBeenInitialized())
 						{
-							Mover->InitializeComponent();
-						}
-					}
-					if (UNavMoverComponent* NavMover = Cast<UNavMoverComponent>(NavMovementInterface))
-					{
-						if (!NavMover->HasBeenInitialized())
-						{
-							NavMover->InitializeComponent();
+							NavMovementComp->InitializeComponent();
 						}
 					}
 					if (!Simulator->HasActorBegunPlay())

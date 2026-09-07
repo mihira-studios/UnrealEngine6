@@ -1,16 +1,14 @@
-﻿// Fill out your copyright notice in the Description page of Project Settings.
+// Fill out your copyright notice in the Description page of Project Settings.
 
 #pragma once
 
 #include "CoreMinimal.h"
-#include "MoverSimulationTypes.h"
 #include "GameFramework/Actor.h"
 #include "AI/Navigation/NavAgentInterface.h"
 #include "TheatreActor.generated.h"
 
 class UBoxComponent;
-class UTheatreMoverComponent;
-class UNavMoverComponent;
+class UTheatreNavDriverComponent;
 class UPathFollowingComponent;
 class USkeletalMeshComponent;
 class USkeletalMesh;
@@ -22,19 +20,19 @@ USTRUCT(BlueprintType)
 struct FPlayerInputState
 {
 	GENERATED_BODY()
-	
+
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Movement")
 	bool bWantsToSprint = false;
-	
+
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Movement")
 	bool bWantsToWalk = false;
-	
+
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Movement")
 	bool bWantsToStrafe = false;
-	
+
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Movement")
 	bool bWantsToAim = false;
-	
+
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Movement")
 	bool bWantsToCrouch = false;
 };
@@ -45,10 +43,17 @@ struct FPlayerInputState
  *This is primarily used in shot design mode to simulate movement and animations and then record data into shot sections
  *
  *INavAgentInterface - Allows this actor to be treated as a Nav Agent by the navigation system.
- *IMoverInputProducerInterface - Required by the Mover component to receive movement input
+ *
+ *MOVER IS GONE (Stage C5, doc 40, 2026-09-07). The drive chain is now
+ *    PathFollowing -> UTheatreNavDriverComponent -> transform
+ *with no Mover simulation, no UNavMoverComponent, and no IMoverInputProducerInterface. Probe P1 came
+ *back DRIVEN (143 RequestDirectMove calls, request finished Success), which retired the option-C
+ *fallback that was the only reason to keep the Mover subobject alive through Phase 1. The foley call
+ *sites went with it, deliberately and not ported — the architect confirmed on 2026-09-04 that nothing
+ *consumes the foley path on this actor.
  */
 UCLASS(Blueprintable, BlueprintType)
-class THEATRE_API ATheatreActor : public AActor, public INavAgentInterface, public IMoverInputProducerInterface
+class THEATRE_API ATheatreActor : public AActor, public INavAgentInterface
 {
 	GENERATED_BODY()
 
@@ -76,63 +81,51 @@ protected:
 		EndPlay(EEndPlayReason::Type::EndPlayInEditor);
 	}
 
-	//IMoverInputProducerInterface
-	virtual void ProduceInput_Implementation(int32 SimTimeMs, FMoverInputCmdContext& InputCmdResult) override;
-	void OnProduceInput(float DeltaMs, FMoverInputCmdContext& OutInputCmd);
-	
 public:
 	// Called every frame
 	virtual void Tick(float DeltaTime) override;
-	
+
 	void SetLinkedPrim(FString InPrimPath) { LinkedPrim = InPrimPath; }
-	
+
 	FString GetLinkedPrim() const { return LinkedPrim; }
-	
+
 	void SetIsCamera(bool InIsCamera) { bIsCamera = InIsCamera; }
-	
+
 	bool IsCamera() const { return bIsCamera; }
-	
+
 	UBoxComponent* GetCollider() const { return Collider; }
 	USkeletalMeshComponent* GetSkeletalMesh() const { return SkelComp; }
-	
+	UTheatreNavDriverComponent* GetNavDriver() const { return NavDriver; }
+
 	//Call function to make this Actor suitable for simulating a character in the stage. This adds character skeletal mesh and adds support for playing animations
 	void MakeCharacter(USkeletalMesh* Mesh);
 
-protected:
-	
-	UFUNCTION()
-	void OnMovementModeChanged(const FName& PreviousMovementModeName, const FName& NewMovementModeName);
-	
-	UFUNCTION()
-	void OnPreSimulationTick(const FMoverTimeStep& TimeStep, const FMoverInputCmdContext& InputCmd);
-
 public:
-	
+
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Movement")
 	FPlayerInputState PlayerInputState;
-	
+
 protected:
 
-	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = Mover, meta = (AllowPrivateAccess = "true"))
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = Theatre, meta = (AllowPrivateAccess = "true"))
 	USkeletalMeshComponent* SkelComp = nullptr;
-	
-	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = Mover, meta = (AllowPrivateAccess = "true"))
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = Theatre, meta = (AllowPrivateAccess = "true"))
 	UBoxComponent* Collider;
-	
-	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = Mover, meta = (AllowPrivateAccess = "true"))
-	TObjectPtr<UTheatreMoverComponent> Mover;
 
-	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = Mover, meta = (AllowPrivateAccess = "true"))
-	TObjectPtr<UNavMoverComponent> NavMover;
+	// THE actor's INavMovementInterface implementer, and the only one it may have.
+	// UTheatrePathFollowingComponent resolves the interface via FindComponentByInterface,
+	// first-match-wins by component order, so a second implementer silently steals the binding and
+	// the symptom is "the driver was never reached". Replaced UNavMoverComponent in Stage C1.
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = Navigation, meta = (AllowPrivateAccess = "true"))
+	TObjectPtr<UTheatreNavDriverComponent> NavDriver;
 
-	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = Mover, meta = (AllowPrivateAccess = "true"))
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = Navigation, meta = (AllowPrivateAccess = "true"))
 	TObjectPtr<UPathFollowingComponent> PathFollowingComponent;
-	
+
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = Theatre, meta = (AllowPrivateAccess = "true"))
 	bool bIsCamera = false;
 
-	FVector LastAffirmativeMoveInput = FVector::ZeroVector;
-	
 private:
 	/* Prim Path to the USD Prim this actor "represents" */
 	FString LinkedPrim;

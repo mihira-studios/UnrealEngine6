@@ -401,7 +401,41 @@ Dependency direction is **new plugin to `Theatre`, never the reverse.**
 | The USD bake and layer authoring | Bone-map utility, FK transfer, two-bone IK |
 | Shot/prim lifecycle hooks | The ~2.73 GB `PSD_*` payload |
 
-### `ATheatreActor` — deprecation approved, with the mechanism corrected
+### `ATheatreActor` — ⚠ DEPRECATION **REVERSED** 2026-09-04. THE CLASS IS UN-RETIRED.
+
+> **LEAD RULING 2026-09-04 — `ATheatreActor` is UN-RETIRED and is the procedural-blocking proxy host.**
+> This **reverses** the approval recorded in the section below, which is retained for its verification
+> record (the six call sites, the spawn path, the transient-`ShotActors` finding) — all of that is still
+> accurate and still useful. What is void is the *disposition*.
+>
+> **Why:** brief 37 D7 chose an `APawn` proxy on one argument — that gameplay AnimBPs enter through
+> `TryGetPawnOwner()`, which returns null on a plain `AActor`. That argument collapsed on 2026-09-04:
+> the call site was counted at **exactly one** in `SandboxCharacter_Mover_ABP` (no `_ReturnValue_1`/`_2`
+> compiler locals), **`GetOwningActor` is already called in the same asset**, and the ABP is already
+> being edited for its enable gate — so it is a one-node swap on a trip already being taken. With the
+> only pawn requirement removed, a greenfield `APawn` bought nothing and cost a new class plus the
+> silent `bUpdateNavAgentWithOwnersCollision` regression (an `APawn` overwrites agent radius/height from
+> its collision cylinder).
+>
+> **What this means concretely:**
+> - **Do not delete or replace the class.** The six-call-site refactor below is **cancelled**, not
+>   deferred. `UpdateShotActors`, `AddActor`, `GetActorForPrim`, `UTheatreShots::AddTheatreActor`,
+>   `ShotActors` and the `TheatreWaypointTake.cpp` `Simulator` spawn all stay.
+> - **The per-shot-prim spawn hook is no longer a thing to "retain through a refactor"** — it simply
+>   keeps working, on the class that already owns it.
+> - **What IS removed from `ATheatreActor` is the Mover coupling, not the actor**: the `Mover` +
+>   `NavMover` subobjects and agent props, both delegate bindings, `ProduceInput_Implementation` /
+>   `OnProduceInput` / `FMoverInputCmdContext`, `IMoverInputProducerInterface` on the class declaration,
+>   the simulation-tick probes, and the dead foley velocity calls. Net negative line count.
+> - **`GetNavAgentLocation()` must be repointed at the collider** — both its current paths run through
+>   the Mover being removed, and it would otherwise return `InvalidLocation` unconditionally, which is
+>   observationally identical to correct block detection.
+> - **`GetNavAgentPropertiesRef()` needs no change** — it already resolves via
+>   `FindComponentByInterface<INavMovementInterface>()`.
+>
+> Build order and the full rationale: `.crew/design/40-plan-animation-half-build-order.md` §1.
+
+### ~~`ATheatreActor` — deprecation approved, with the mechanism corrected~~ (disposition VOID; verification retained)
 
 The lead ruled `ATheatreActor` may be deprecated in favour of a better-designed replacement. **The
 body's characterisation of it as "the general per-prim actor" is correct; the lead's "not being used

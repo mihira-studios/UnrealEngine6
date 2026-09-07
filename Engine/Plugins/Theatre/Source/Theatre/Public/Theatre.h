@@ -54,4 +54,8 @@ private:
 	// Spike driver for the procedural-blocking nav solve; implemented in
 	// Private/Blocking/TheatreNavHarness.cpp. Gather-and-dump only at this stage.
 	TSharedPtr<class FAutoConsoleCommand> NavProbeConsoleCmd;
+
+	// Part 0a of the blocking worklist: the ADR 32 D4 polyline-drive spike.
+	TSharedPtr<class FAutoConsoleCommand> NavDriveConsoleCmd;
+	TSharedPtr<class FAutoConsoleCommand> NavDriveAbortConsoleCmd;
 };

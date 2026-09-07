@@ -1,4 +1,4 @@
-// Copyright Epic Games, Inc. All Rights Reserved.
+﻿// Copyright Epic Games, Inc. All Rights Reserved.
 
 using UnrealBuildTool;
 using UnrealBuildTool.Rules;
@@ -65,6 +65,13 @@ public class Theatre : ModuleRules
 				"MotionWarping",
 				"Navmesh",
 				"PhysicsCore",
+				// Stage C2. The IPoseSearchTrajectoryPredictorInterface header lives in the
+				// PoseSearch plugin's runtime module; the FTransformTrajectory types it operates on
+				// moved to Engine in 5.7 (Animation/TrajectoryTypes.h). BOTH are needed — doc 40 C2
+				// said "Engine, not PoseSearch", which is right about the types and wrong about the
+				// interface. Already in TheatreEditor.Target.cs's EnablePlugins list, so the plugin
+				// is available to this target.
+				"PoseSearch",
 				// Nav gather's render-geometry substitution reads UStaticMesh::GetMeshDescription, the
 				// editor-side SOURCE geometry. Needed because LODResources on a Nanite asset holds only
 				// the generated coarse fallback, and complex collision is built from that same fallback —

@@ -1,0 +1,764 @@
+﻿// Copyright 2026 Mihira Visual Labs
+
+#include "Components/TheatreNavDriverComponent.h"
+
+#include "AI/Navigation/PathFollowingAgentInterface.h"
+#include "Animation/TheatreTrajectoryPredictor.h"
+#include "CollisionQueryParams.h"
+#include "Components/SceneComponent.h"
+#include "Engine/HitResult.h"
+#include "Engine/World.h"
+#include "GameFramework/Actor.h"
+#include "HAL/IConsoleManager.h"
+#include "MoveLibrary/MovementUtils.h"
+#include "Navigation/PathFollowingComponent.h"
+
+DEFINE_LOG_CATEGORY_STATIC(LogTheatreNavDriver, Log, All);
+
+// Defaults ON while Phase 2 is open. The 0a spike already lost a round trip to a probe that
+// defaulted off and produced an ambiguous silent run; do not repeat it.
+static TAutoConsoleVariable<int32> CVarNavDriverTrace(
+	TEXT("Theatre.Nav.DriverTrace"), 1,
+	TEXT("Log every INavMovementInterface call UTheatreNavDriverComponent receives from PathFollowing, "
+		 "throttled to ~1Hz for the per-frame ones. 1 = on (default while Stage C is open), 0 = off."),
+	ECVF_Default);
+
+// Overrides MaxSpeedCmS so a drive can be re-speeded from the console without a rebuild.
+// -1 means "use the property". Also re-derives the braking distance, since that is v^2/2a.
+static TAutoConsoleVariable<float> CVarNavDriverSpeedCmS(
+	TEXT("Theatre.Nav.DriverSpeedCmS"), -1.0f,
+	TEXT("Cruise speed in cm/s for UTheatreNavDriverComponent. -1 = use the component's MaxSpeedCmS "
+		 "property. This is the profile's CRUISE speed, not a constant — acceleration and the "
+		 "approach ramp are applied on top of it."),
+	ECVF_Default);
+
+// Acceleration and deceleration, console-overridable so the profile can be dialled WITHOUT A
+// BUILD. This is not a convenience: builds are the scarce resource on this work (four went to the
+// 0a spike alone), and the right deceleration is an open question that wants several attempts.
+// Deceleration in particular sets the braking distance as v^2/2a, so watch brakeDist in the
+// RequestPathMove trace move as you change it.
+//
+// -1 = use the component property.
+static TAutoConsoleVariable<float> CVarNavDriverAccelCmS2(
+	TEXT("Theatre.Nav.DriverAccelCmS2"), -1.0f,
+	TEXT("Acceleration in cm/s^2 for UTheatreNavDriverComponent. -1 = use AccelerationCmS2. "
+		 "Mover's own walking default is 4000."),
+	ECVF_Default);
+
+static TAutoConsoleVariable<float> CVarNavDriverDecelCmS2(
+	TEXT("Theatre.Nav.DriverDecelCmS2"), -1.0f,
+	TEXT("Deceleration in cm/s^2 for UTheatreNavDriverComponent. -1 = use DecelerationCmS2. "
+		 "Mover's own walking default is 4000, which at a 200cm/s cruise gives a 5cm braking "
+		 "distance — a ~25ms stop. Lower it for a visible cinematic decel: the braking distance is "
+		 "v^2/2a, so ~267 gives roughly 75cm."),
+	ECVF_Default);
+
+// Ground probe window. Both default to -1 = derive from the agent, so a correctly configured
+// agent needs no tuning and a misconfigured one fails the same way the nav solve does.
+static TAutoConsoleVariable<float> CVarGroundProbeUpCm(
+	TEXT("Theatre.Nav.GroundProbeUpCm"), -1.0f,
+	TEXT("How far ABOVE the feet the driver's ground trace starts, in cm. -1 = use the agent's "
+		 "step height. Raising it lets the agent climb onto surfaces above its step height."),
+	ECVF_Default);
+
+static TAutoConsoleVariable<float> CVarGroundProbeDownCm(
+	TEXT("Theatre.Nav.GroundProbeDownCm"), -1.0f,
+	TEXT("How far BELOW the feet the driver's ground trace reaches, in cm. -1 = use the agent's "
+		 "height. Beyond this the trace misses and the driver holds its current Z."),
+	ECVF_Default);
+
+// Downward corrections are rate-limited; upward ones are not. A straight-down trace can only
+// ever find the surface directly beneath the feet, so an upward correction means "you are below
+// the floor" and should be fixed at once — that is also how step-up works. A downward one means
+// the floor fell away, and snapping to it instantly is a teleport off every ledge.
+static TAutoConsoleVariable<float> CVarGroundSnapDownRateCmS(
+	TEXT("Theatre.Nav.GroundSnapDownRateCmS"), 900.0f,
+	TEXT("Maximum downward ground correction per second, in cm/s. Stops the agent teleporting to "
+		 "the bottom of every ledge. Upward corrections are deliberately unclamped."),
+	ECVF_Default);
+
+UTheatreNavDriverComponent::UTheatreNavDriverComponent()
+{
+	PrimaryComponentTick.bCanEverTick = true;
+	PrimaryComponentTick.bStartWithTickEnabled = true;
+
+	// Same editor-tick gate as UTheatrePathFollowingComponent. Without it nothing in this
+	// component runs in a non-PIE editor world and the actor stands still with a perfectly
+	// healthy-looking PathFollowing status upstream.
+	// bTickInEditor lives on UActorComponent (ActorComponent.h:294), not on PrimaryComponentTick.
+	bTickInEditor = true;
+
+	bWantsInitializeComponent = true;
+
+	// FORCED FALSE, and it must stay false. See the header note: true (the engine default)
+	// lets UpdateNavAgent overwrite AgentRadius/AgentHeight from the owner's collision
+	// cylinder, discarding the values the navmesh corridor was actually eroded for.
+	NavMovementProperties.bUpdateNavAgentWithOwnersCollision = false;
+
+	// TRUE as of lead ruling A1 (2026-09-07). This selects which of FollowPathSegment's two
+	// branches runs, and they are not equivalent:
+	//   true  -> RequestPathMove, unit direction PRE-SCALED by SpeedPct against the remaining
+	//            braking distance (PathFollowingComponent.cpp:1131-1149). The engine computes the
+	//            approach ramp for us.
+	//   false -> RequestDirectMove, raw (Target-Current)/dt with NO scaling (:1151-1160). This is
+	//            what Phase 1 ran: 143 direct-move calls, 0 path-move, and a constant speed.
+	//
+	// The ramp is not cosmetic — it is what makes lead ruling A5's exact marks reachable. With the
+	// agent-radius term gone the reach ball is the requested radius (5cm); a constant cruise speed
+	// steps over it and termination falls through to HasReachedCurrentTarget's SegmentDot < 0
+	// overshoot test (:1295-1300), which stops the actor PAST the mark. A5 and constant speed are
+	// mutually exclusive.
+	//
+	// CONSEQUENCE TO KNOW: UPathFollowingComponent::ShouldStopMovementOnPathFinished returns FALSE
+	// while this is true (:623-626), so the engine will NOT call StopMovementImmediately when a
+	// path completes. Stopping is this component's job now — see ApplyPlanarMotion.
+	NavMovementProperties.bUseAccelerationForPaths = true;
+
+	NavAgentProps.bCanWalk = true;
+	NavAgentProps.bCanJump = false;
+	NavAgentProps.bCanSwim = false;
+	NavAgentProps.bCanFly = false;
+}
+
+void UTheatreNavDriverComponent::BeginPlay()
+{
+	Super::BeginPlay();
+
+	AActor* Owner = GetOwner();
+	if (!Owner)
+	{
+		return;
+	}
+
+	if (!UpdatedComponent.IsValid())
+	{
+		UpdatedComponent = Owner->GetRootComponent();
+	}
+
+	// UPathFollowingComponent::UpdatePathSegment bails outright when GetUpdatedObject()
+	// returns null (PathFollowingComponent.cpp:1395) — silently, with the move still in
+	// Moving status. Worth its own line: it is a distinct failure from "never reached".
+	if (!UpdatedComponent.IsValid())
+	{
+		UE_LOG(LogTheatreNavDriver, Error,
+			TEXT("[NavDriver] No updated component. GetUpdatedObject() will return null and "
+				 "UPathFollowingComponent::UpdatePathSegment will bail every tick without moving anything."));
+	}
+
+	// THE FALSE-NEGATIVE GUARD. UpdateMovementComponent resolves the driver via
+	// FindComponentByInterface, which returns the FIRST match in component order. If any other
+	// component on this actor also implements INavMovementInterface and was constructed
+	// earlier, the path follower binds to that one and this component never hears a thing —
+	// observationally identical to "PathFollowing does not reach the interface at all".
+	if (Owner->FindComponentByInterface<INavMovementInterface>() != static_cast<const INavMovementInterface*>(this))
+	{
+		UE_LOG(LogTheatreNavDriver, Error,
+			TEXT("[NavDriver] ANOTHER component wins the INavMovementInterface lookup on %s. "
+				 "PathFollowing will bind to it, not to this driver, and a 'never reached' result "
+				 "would be an artefact of component order — NOT evidence about the mechanism."),
+			*Owner->GetName());
+	}
+
+	// Deterministic ordering: PathFollowing ticks, calls Request*, then this component
+	// consumes it in the SAME frame. Without the prerequisite the order is arbitrary and a
+	// one-frame lag shows up as jitter that is easy to misread as a movement defect.
+	if (UPathFollowingComponent* PathFollow = Owner->FindComponentByClass<UPathFollowingComponent>())
+	{
+		AddTickPrerequisiteComponent(PathFollow);
+	}
+}
+
+void UTheatreNavDriverComponent::SetUpdatedComponent(USceneComponent* InUpdatedComponent)
+{
+	UpdatedComponent = InUpdatedComponent;
+}
+
+void UTheatreNavDriverComponent::TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction)
+{
+	Super::TickComponent(DeltaTime, TickType, ThisTickFunction);
+
+	const bool bWasSettling = bNeedsInitialGroundSettle;
+	const FVector StartLocation = UpdatedComponent.IsValid() ? UpdatedComponent->GetComponentLocation() : FVector::ZeroVector;
+
+	ApplyPlanarMotion(DeltaTime);
+
+	// Order matters and is not arbitrary: orientation reads CurrentPlanarVelocity, which
+	// ApplyPlanarMotion has just written, and ResolveGround only touches Z so it cannot disturb
+	// either. Rotating before the motion would face the agent along last frame's velocity.
+	UpdateOrientation(DeltaTime);
+
+	if (bResolveGround)
+	{
+		ResolveGround(DeltaTime);
+	}
+
+	// Velocity is measured, not intended. Reporting the requested motion would hide exactly the
+	// failure this driver is most likely to have — asking for movement that does not happen.
+	//
+	// The settle frame is excluded on purpose: it can legitimately move the agent by most of its
+	// own height in one tick to correct a bad spawn, and dividing that by DeltaTime reports a
+	// velocity in the thousands of cm/s that means nothing about how the character is moving.
+	if (UpdatedComponent.IsValid() && DeltaTime > 0.0f && !bWasSettling)
+	{
+		CurrentVelocity = (UpdatedComponent->GetComponentLocation() - StartLocation) / DeltaTime;
+	}
+	else
+	{
+		CurrentVelocity = FVector::ZeroVector;
+	}
+}
+
+float UTheatreNavDriverComponent::GetMaxSpeedForNavMovement() const
+{
+	// Feeds UPathFollowingComponent::UpdateDecelerationData, which derives the braking distance
+	// straight from this value (PathFollowingComponent.cpp:1649-1657). It must track the speed
+	// actually used in ApplyPlanarMotion or the agent decelerates over the wrong distance.
+	// TODO(A1): becomes the profile's cruise speed.
+	const float CVarSpeed = CVarNavDriverSpeedCmS.GetValueOnGameThread();
+	return CVarSpeed > 0.0f ? CVarSpeed : MaxSpeedCmS;
+}
+
+float UTheatreNavDriverComponent::GetPathFollowingBrakingDistance(float MaxSpeed) const
+{
+	// v^2 / 2a. DERIVED, never chosen — ADR 33 D12's standing precedent for tolerances, and it
+	// applies just as well to a distance that is a pure consequence of two other numbers.
+	//
+	// Guarded rather than clamped: a zero or negative deceleration has no physical stopping
+	// distance, and inventing one would hide a misconfigured profile behind plausible motion. Fall
+	// back to the interface default and let it be visibly wrong instead.
+	const float Decel = GetEffectiveDecelerationCmS2();
+	if (Decel <= 0.0f)
+	{
+		// NOT Super:: — this component's Super is UActorComponent, which knows nothing about path
+		// following. The default lives on the interface and has to be named explicitly.
+		return INavMovementInterface::GetPathFollowingBrakingDistance(MaxSpeed);
+	}
+
+	return (MaxSpeed * MaxSpeed) / (2.0f * Decel);
+}
+
+float UTheatreNavDriverComponent::GetEffectiveAccelerationCmS2() const
+{
+	const float CVarValue = CVarNavDriverAccelCmS2.GetValueOnGameThread();
+	return CVarValue > 0.0f ? CVarValue : AccelerationCmS2;
+}
+
+float UTheatreNavDriverComponent::GetEffectiveDecelerationCmS2() const
+{
+	const float CVarValue = CVarNavDriverDecelCmS2.GetValueOnGameThread();
+	return CVarValue > 0.0f ? CVarValue : DecelerationCmS2;
+}
+
+void UTheatreNavDriverComponent::ApplyPlanarMotion(float DeltaTime)
+{
+	// Motion is consumed, not latched. A request is good for the frame it arrived in and the one
+	// after (tick order is pinned by the prerequisite added in BeginPlay; the +1 covers the case
+	// where that component was not found). Once it goes stale the agent stops, so "PathFollowing
+	// stopped asking" reads as a halt rather than as a runaway that drifts on after the path ends.
+	if (DeltaTime <= 0.0f || !UpdatedComponent.IsValid())
+	{
+		return;
+	}
+
+	// Motion is consumed, not latched. A request is good for the frame it arrived in and the one
+	// after (tick order is pinned by the prerequisite added in BeginPlay; the +1 covers the case
+	// where that component was not found).
+	const uint64 Now = GFrameCounter;
+	const bool bRequestIsFresh = bHasEverBeenDriven && (Now >= LastRequestFrame) && ((Now - LastRequestFrame) <= 1);
+
+	// A HARD STOP, AND A5 IS WHY IT IS NOT A COAST.
+	//
+	// With bUseAccelerationForPaths true the engine stops calling StopMovementImmediately on path
+	// completion (ShouldStopMovementOnPathFinished, PathFollowingComponent.cpp:623-626), so the
+	// only signal that the move ended is requests going stale. Decaying the carried velocity under
+	// deceleration would be the physical answer and it is the WRONG one here: it costs a further
+	// v^2/2a of travel PAST the mark, which at the Phase-1 numbers is the entire 5cm tolerance A5
+	// just bought. The approach ramp has already brought the speed near zero by the time the mark
+	// is reached, so there is nothing to decay gracefully.
+	if (!bRequestIsFresh)
+	{
+		CurrentPlanarVelocity = FVector::ZeroVector;
+		return;
+	}
+
+	// HORIZONTAL ONLY, and this is the fix for the 2026-09-07 run's 63cm climb.
+	//
+	// PendingMoveDirection's Z is the gap between the FEET and the target's height. Applying that to
+	// the component ORIGIN — which sits half the agent's height above the feet — never closes the
+	// gap, it just ascends: a constant dir Z of +0.13 and a 63cm rise over 487cm of travel on a path
+	// whose endpoints differ by 1.4cm. Height belongs to ResolveGround and to nothing else.
+	const FVector PlanarDirection = FVector(PendingMoveDirection.X, PendingMoveDirection.Y, 0.0).GetSafeNormal();
+	if (PlanarDirection.IsNearlyZero())
+	{
+		CurrentPlanarVelocity = FVector::ZeroVector;
+		return;
+	}
+
+	// THE SPEED PROFILE (lead ruling A1). Mover's own integrator, no simulation.
+	//
+	// UMovementUtils is "a collection of stateless static BP-accessible functions" by its own
+	// header, and ComputeVelocity (MovementUtils.cpp:35) is the function UWalkingMode drives via
+	// UGroundMovementUtils::ComputeControlledGroundMove (WalkingMode.cpp:117). Calling it directly
+	// costs no component, no liaison, no mode FSM and no tick registration — which is the whole
+	// reason A1 did not need the Mover simulation back. The Mover never predicted speed; it
+	// integrated it from a settings asset, every step, with this.
+	//
+	// PendingThrottle is where the two halves meet: on the RequestPathMove branch PathFollowing has
+	// ALREADY scaled its unit direction by SpeedPct against the remaining braking distance, so
+	// DesiredSpeed inside ComputeVelocity works out to MaxSpeed * throttle
+	// (the DirectionalIntent branch, MovementUtils.cpp:65-69). PathFollowing owns the ramp shape,
+	// Mover's integrator owns the feel, this component owns neither.
+	//
+	// On the RequestDirectMove fallback branch the throttle is pinned at 1, so there is no approach
+	// ramp — expected, and the reason A1 selected the acceleration branch.
+	FComputeVelocityParams VelocityParams;
+	VelocityParams.DeltaSeconds = DeltaTime;
+	VelocityParams.InitialVelocity = CurrentPlanarVelocity;
+	VelocityParams.MoveDirectionIntent = PlanarDirection * FMath::Clamp(PendingThrottle, 0.0f, 1.0f);
+	VelocityParams.MoveInput = VelocityParams.MoveDirectionIntent;
+	VelocityParams.MoveInputType = EMoveInputType::DirectionalIntent;
+	VelocityParams.MaxSpeed = GetMaxSpeedForNavMovement();
+	VelocityParams.Acceleration = GetEffectiveAccelerationCmS2();
+	VelocityParams.Deceleration = GetEffectiveDecelerationCmS2();
+	VelocityParams.Friction = GroundFriction;
+	VelocityParams.bUseAccelerationForVelocityMove = true;
+
+	CurrentPlanarVelocity = UMovementUtils::ComputeVelocity(VelocityParams);
+
+	// Re-flattened after the integrator. ComputeVelocity has no reason to introduce Z here, but
+	// letting any through would reintroduce the exact class of bug the split exists to kill, and a
+	// silent 0.01 leak is far more expensive to find than this line is to keep.
+	CurrentPlanarVelocity.Z = 0.0;
+
+	// Unswept on purpose. A swept move can be blocked by world geometry, and a blocked agent is
+	// hard to tell in the log from one that was never asked to move. The navmesh corridor is the
+	// collision authority in v1 — Recast already guaranteed the agent fits everywhere it is sent.
+	UpdatedComponent->AddWorldOffset(CurrentPlanarVelocity * DeltaTime, /*bSweep=*/false);
+}
+
+void UTheatreNavDriverComponent::ResolveGround(float DeltaTime)
+{
+	UWorld* World = GetWorld();
+	if (!UpdatedComponent.IsValid() || !World)
+	{
+		return;
+	}
+
+	const FVector Feet = GetFeetLocation();
+	if (!FNavigationSystem::IsValidLocation(Feet))
+	{
+		return;
+	}
+
+	const float AgentHeight = FMath::Max(NavAgentProps.AgentHeight, 50.0f);
+	const float StepHeight = FMath::Max(NavAgentProps.AgentStepHeight, 10.0f);
+
+	const float CVarUp = CVarGroundProbeUpCm.GetValueOnGameThread();
+	const float CVarDown = CVarGroundProbeDownCm.GetValueOnGameThread();
+
+	float UpCm = CVarUp > 0.0f ? CVarUp : StepHeight;
+	float DownCm = CVarDown > 0.0f ? CVarDown : AgentHeight;
+
+	// The settle pass widens the window in BOTH directions and skips the descent rate limit, so a
+	// caller that placed the actor badly is corrected in one frame. A step-height-sized window
+	// starts BELOW the surface when the feet are buried and misses the ground entirely — which is
+	// exactly what the 2026-09-07 spawn bug would have produced.
+	const bool bSettling = bNeedsInitialGroundSettle;
+	if (bSettling)
+	{
+		UpCm = FMath::Max(UpCm, AgentHeight * 2.0f);
+		DownCm = FMath::Max(DownCm, AgentHeight * 2.0f);
+	}
+
+	FCollisionObjectQueryParams ObjectParams;
+	ObjectParams.AddObjectTypesToQuery(ECC_WorldStatic);
+	ObjectParams.AddObjectTypesToQuery(ECC_WorldDynamic);
+
+	FCollisionQueryParams QueryParams;
+	// Complex collision, deliberately. USD-imported environment meshes carry per-poly collision and
+	// several in the probe scene were flagged by the nav gather as having no usable simple
+	// representation at all; a simple-collision trace would miss the terrain and the agent would
+	// silently stop tracking the surface.
+	QueryParams.bTraceComplex = true;
+	QueryParams.AddIgnoredActor(GetOwner());
+
+	FHitResult Hit;
+	const bool bHit = World->LineTraceSingleByObjectType(
+		Hit,
+		Feet + FVector(0.0, 0.0, UpCm),
+		Feet - FVector(0.0, 0.0, DownCm),
+		ObjectParams,
+		QueryParams);
+
+	bNeedsInitialGroundSettle = false;
+
+	if (!bHit)
+	{
+		const bool bFirstMiss = (GroundMissCount == 0);
+		bHasGround = false;
+		++GroundMissCount;
+
+		// The first miss is logged unconditionally and at Warning. It is the single most
+		// informative line this component can emit: it means the world under the agent has no
+		// queryable collision, so the driver is holding its Z and every subsequent height is
+		// whatever the caller happened to spawn it at. That failure is otherwise invisible on flat
+		// ground and only shows up as an actor sinking into a hill three shots later.
+		if (bFirstMiss)
+		{
+			UE_LOG(LogTheatreNavDriver, Warning,
+				TEXT("[NavDriver] GROUND QUERY MISSED at feet=%s (probe +%.0f/-%.0f cm). No collision "
+					 "beneath the agent — holding Z. If this repeats, the environment has no queryable "
+					 "collision and height is whatever the spawn set, not the surface."),
+				*Feet.ToCompactString(), UpCm, DownCm);
+		}
+		return;
+	}
+
+	const bool bFirstHit = (GroundHitCount == 0);
+	bHasGround = true;
+	++GroundHitCount;
+	CurrentGroundLocation = Hit.ImpactPoint;
+	CurrentGroundNormal = Hit.ImpactNormal;
+
+	double Correction = Hit.ImpactPoint.Z - Feet.Z;
+
+	// Downward only. See the CVar note: upward is "you are below the floor" and is fixed at once.
+	if (Correction < 0.0 && !bSettling)
+	{
+		const double MaxDropThisFrame = static_cast<double>(CVarGroundSnapDownRateCmS.GetValueOnGameThread()) * DeltaTime;
+		Correction = FMath::Max(Correction, -MaxDropThisFrame);
+	}
+
+	if (!FMath::IsNearlyZero(Correction))
+	{
+		UpdatedComponent->AddWorldOffset(FVector(0.0, 0.0, Correction), /*bSweep=*/false);
+	}
+
+	// The first hit is logged unconditionally too, with the correction it had to apply. A large
+	// first correction is the signature of a caller placing the actor at the wrong height — which
+	// is precisely how the 2026-09-07 harness spawn bug presented, and it took a full run and a
+	// hand-computed feet-vs-origin comparison to spot. One line now instead.
+	if (bFirstHit)
+	{
+		UE_LOG(LogTheatreNavDriver, Log,
+			TEXT("[NavDriver] Ground acquired. feet=%s  ground=%s  normal=%s  first correction=%+.1fcm%s"),
+			*Feet.ToCompactString(), *CurrentGroundLocation.ToCompactString(), *CurrentGroundNormal.ToCompactString(),
+			Correction,
+			FMath::Abs(Correction) > 10.0 ? TEXT("  <-- LARGE: the caller spawned this actor at the wrong height") : TEXT(""));
+	}
+}
+
+void UTheatreNavDriverComponent::UpdateOrientation(float DeltaTime)
+{
+	if (!bOrientRotationToMovement || DeltaTime <= 0.0f || !UpdatedComponent.IsValid()
+		|| CurrentPlanarVelocity.IsNearlyZero())
+	{
+		CurrentAngularVelocityDegrees = FVector::ZeroVector;
+		return;
+	}
+
+	const FRotator CurrentRotation = UpdatedComponent->GetComponentRotation();
+
+	// YAW ONLY, AND EXPLICITLY SO.
+	//
+	// CurrentPlanarVelocity is already flattened, so ToOrientationRotator gives zero pitch and
+	// roll anyway — but pinning them here is load-bearing rather than defensive. GetFeetLocation
+	// derives feet from UpdatedComponent->Bounds.BoxExtent.Z, and a box rotated in pitch or roll
+	// grows its axis-aligned Z extent. That would move the feet WITHOUT the actor moving, which
+	// would feed a phantom correction into the ground query and a phantom offset into every reach
+	// test. Constraining rotation to yaw keeps the feet formula honest by construction.
+	FRotator DesiredRotation = CurrentPlanarVelocity.GetSafeNormal().ToOrientationRotator();
+	DesiredRotation.Pitch = 0.0f;
+	DesiredRotation.Roll = 0.0f;
+
+	// Mover's own turn limiter, with Mover's own default rate (FGroundMoveParams::TurningRate =
+	// 500, GroundMovementUtils.h). Same argument as A1's reuse of ComputeVelocity: the GAS turn
+	// animations were authored against these numbers, so matching them is free fidelity.
+	// WorldToGravity is identity — Theatre's proxy is Z-up only, and ADR 32's world axis work
+	// established there is no other case to serve here.
+	const FRotator AngularVelocity = UMovementUtils::ComputeAngularVelocity(
+		CurrentRotation, DesiredRotation, FQuat::Identity, DeltaTime, TurningRateDegS);
+
+	if (AngularVelocity.IsNearlyZero())
+	{
+		CurrentAngularVelocityDegrees = FVector::ZeroVector;
+		return;
+	}
+
+	FRotator NewRotation = CurrentRotation + AngularVelocity * DeltaTime;
+	NewRotation.Pitch = 0.0f;
+	NewRotation.Roll = 0.0f;
+	UpdatedComponent->SetWorldRotation(NewRotation);
+
+	// PUBLISHED FROM WHAT WE ACTUALLY DID, AND VIA THE ENGINE'S OWN CONVERSION. Both halves of
+	// that matter.
+	//
+	// Convention first: an FRotator's Euler() is (Roll, Pitch, Yaw), but the engine's angular
+	// velocity convention is a ROTATION VECTOR — axis * angle — as
+	// UMovementUtils::ComputeAngularVelocityDegrees shows by construction
+	// (MovementUtils.cpp:615-617: Diff.ToRotationVector() scaled to degrees). For a pure yaw turn
+	// the two agree in the Z slot and diverge everywhere else, so hand-converting would have been
+	// plausible-looking and wrong the moment anything but yaw appeared. Let the engine convert.
+	//
+	// And measured, not intended: derived from CurrentRotation -> NewRotation, the rotation that
+	// was actually applied, with the turn limit passed as -1 so it is NOT clamped a second time.
+	// ComputeAngularVelocity clamps per Euler component while ComputeAngularVelocityDegrees clamps
+	// vector magnitude; re-clamping here would report a value the actor never turned at. Same
+	// principle as CurrentVelocity being measured from displacement.
+	CurrentAngularVelocityDegrees = UMovementUtils::ComputeAngularVelocityDegrees(
+		CurrentRotation, NewRotation, DeltaTime, /*TurningRateLimit=*/ -1.0f);
+}
+
+FQuat UTheatreNavDriverComponent::GetFacingQuat() const
+{
+	return UpdatedComponent.IsValid() ? UpdatedComponent->GetComponentQuat() : FQuat::Identity;
+}
+
+UTheatreTrajectoryPredictor* UTheatreNavDriverComponent::GetTrajectoryPredictor()
+{
+	// Created on first request rather than in BeginPlay or the constructor. One creation site, no
+	// ordering dependency: the ABP may ask for this before or after the actor begins play
+	// depending on how the payload's graph is wired, and a null return there would present as
+	// "motion matching produces no trajectory" with nothing in the log to say why.
+	if (!TrajectoryPredictor)
+	{
+		TrajectoryPredictor = NewObject<UTheatreTrajectoryPredictor>(this, TEXT("TrajectoryPredictor"));
+		TrajectoryPredictor->Setup(this);
+	}
+
+	return TrajectoryPredictor;
+}
+
+void UTheatreNavDriverComponent::RequestDirectMove(const FVector& MoveVelocity, bool bForceMaxSpeed)
+{
+	// MAGNITUDE DISCARDED HERE, DELIBERATELY, and so is Z. See the header. MoveVelocity is
+	// (CurrentTarget - FeetLocation)/DeltaTime: its magnitude is unbounded and its Z is a
+	// feet-relative height error that must not be consumed as motion.
+	PendingMoveDirection = MoveVelocity.GetSafeNormal();
+	PendingThrottle = 1.0f;
+	LastRequestFrame = GFrameCounter;
+
+	const bool bFirst = !bHasEverBeenDriven;
+	bHasEverBeenDriven = true;
+	++DirectMoveCallCount;
+
+	// The first call is THE P1 answer and is logged unconditionally, outside the throttle and
+	// outside the CVar — losing it to either would waste the build.
+	if (bFirst)
+	{
+		UE_LOG(LogTheatreNavDriver, Log,
+			TEXT("[NavDriver] *** P1 ANSWERED: PathFollowing REACHED the driver. *** "
+				 "First RequestDirectMove: raw=%s (|v|=%.1f, discarded), dir=%s"),
+			*MoveVelocity.ToCompactString(), MoveVelocity.Size(), *PendingMoveDirection.ToCompactString());
+		return;
+	}
+
+	if (CVarNavDriverTrace.GetValueOnGameThread() != 0)
+	{
+		static double LastLogSeconds = 0.0;
+		const double NowSeconds = FPlatformTime::Seconds();
+		if (NowSeconds - LastLogSeconds >= 1.0)
+		{
+			LastLogSeconds = NowSeconds;
+
+			// Both directions are printed. Printing only the raw 3D direction is what made the
+			// 63cm climb easy to miss: dir Z sat at a constant +0.13 all run and read as noise.
+			const FVector PlanarDirection = FVector(PendingMoveDirection.X, PendingMoveDirection.Y, 0.0).GetSafeNormal();
+			UE_LOG(LogTheatreNavDriver, Log,
+				TEXT("[NavDriver] RequestDirectMove #%d  raw=%s (|v|=%.1f, discarded)  dir=%s  planar=%s  "
+					 "forceMax=%d  feet=%s  ground=%s"),
+				DirectMoveCallCount, *MoveVelocity.ToCompactString(), MoveVelocity.Size(),
+				*PendingMoveDirection.ToCompactString(), *PlanarDirection.ToCompactString(),
+				bForceMaxSpeed ? 1 : 0,
+				*GetFeetLocation().ToCompactString(),
+				bHasGround ? *CurrentGroundLocation.ToCompactString() : TEXT("NONE"));
+		}
+	}
+}
+
+void UTheatreNavDriverComponent::RequestPathMove(const FVector& MoveInput)
+{
+	// Only reachable if bUseAccelerationForPaths is flipped true. Implemented rather than left
+	// empty so that flipping it is a behaviour change, not a silent dead end. Here the magnitude
+	// IS meaningful — FollowPathSegment scales the unit input down by SpeedPct while decelerating
+	// (PathFollowingComponent.cpp:1143) — so it is kept as a throttle.
+	PendingMoveDirection = MoveInput.GetSafeNormal();
+	PendingThrottle = FMath::Clamp(static_cast<float>(MoveInput.Size()), 0.0f, 1.0f);
+	LastRequestFrame = GFrameCounter;
+
+	const bool bFirst = !bHasEverBeenDriven;
+	bHasEverBeenDriven = true;
+	++PathMoveCallCount;
+
+	if (bFirst)
+	{
+		UE_LOG(LogTheatreNavDriver, Log,
+			TEXT("[NavDriver] *** DRIVEN via RequestPathMove (acceleration branch, ruling A1). *** "
+				 "First call: input=%s, throttle=%.2f"),
+			*MoveInput.ToCompactString(), PendingThrottle);
+		return;
+	}
+
+	// This is the hot path as of A1, so it carries the trace.
+	//
+	// THE RATE LIMIT USED TO EAT THE ONLY FRAMES THAT MATTER. PathFollowing only scales the throttle
+	// below 1.0 inside the braking distance (PathFollowingComponent.cpp:1136-1146), and that window
+	// is v^2/2a — at a 200cm/s cruise and Mover's 4000cm/s^2 default it is FIVE CENTIMETRES, about
+	// 1.5 frames, roughly 25ms out of a 2.4s run. A 1Hz trace has essentially no chance of sampling
+	// it, so the 2026-09-07 run reported "throttle stuck at 1.00" and that was an artefact of the
+	// instrument, not a finding about the ramp.
+	//
+	// So: ANY frame where the throttle is off full is logged unconditionally, outside the rate
+	// limit. Those frames are the deceleration, they are few by construction, and they are the
+	// entire evidence for whether the ramp engages. Speed lagging throttle is CORRECT — that is the
+	// accel/friction integration, not a fault.
+	const bool bThrottleIsRamping = PendingThrottle < 0.999f;
+
+	if (CVarNavDriverTrace.GetValueOnGameThread() != 0)
+	{
+		static double LastLogSeconds = 0.0;
+		const double NowSeconds = FPlatformTime::Seconds();
+		if (bThrottleIsRamping || NowSeconds - LastLogSeconds >= 1.0)
+		{
+			LastLogSeconds = NowSeconds;
+			UE_LOG(LogTheatreNavDriver, Log,
+				TEXT("[NavDriver] RequestPathMove #%d  throttle=%.3f%s  speed=%.1f/%.1f cm/s  "
+					 "brakeDist=%.1fcm  accel=%.0f  decel=%.0f  feet=%s"),
+				PathMoveCallCount, PendingThrottle,
+				bThrottleIsRamping ? TEXT(" <-- RAMPING") : TEXT(""),
+				CurrentPlanarVelocity.Size(), GetMaxSpeedForNavMovement(),
+				GetPathFollowingBrakingDistance(GetMaxSpeedForNavMovement()),
+				GetEffectiveAccelerationCmS2(), GetEffectiveDecelerationCmS2(),
+				*GetFeetLocation().ToCompactString());
+		}
+	}
+}
+
+void UTheatreNavDriverComponent::StopMovementImmediately()
+{
+	PendingMoveDirection = FVector::ZeroVector;
+	PendingThrottle = 0.0f;
+	CurrentVelocity = FVector::ZeroVector;
+
+	// The carried profile state has to go too, or the next move resumes at the old cruise speed
+	// with no acceleration ramp — which would look like a teleport out of a standing start.
+	CurrentPlanarVelocity = FVector::ZeroVector;
+	CurrentAngularVelocityDegrees = FVector::ZeroVector;
+
+	UE_LOG(LogTheatreNavDriver, Log, TEXT("[NavDriver] StopMovementImmediately at feet=%s"),
+		*GetFeetLocation().ToCompactString());
+
+	// Mirrors UNavMoverComponent, which overrides this specifically to also abort the active
+	// path request (NavMoverComponent.h:126). Without it a stop leaves PathFollowing believing
+	// it is still moving.
+	StopActiveMovement();
+}
+
+void UTheatreNavDriverComponent::ResetMoveState()
+{
+	MovementState = NavAgentProps;
+}
+
+void UTheatreNavDriverComponent::SetPathFollowingAgent(IPathFollowingAgentInterface* InPathFollowingAgent)
+{
+	PathFollowingAgent = InPathFollowingAgent;
+
+	// Unconditional, and earlier than any Request* call. UPathFollowingComponent::SetMovementComponent
+	// calls this the moment it resolves the interface (PathFollowingComponent.cpp:706), so this line
+	// separates "PathFollowing never found the driver" from "PathFollowing found it but never drove
+	// it" — two failures that look identical if you only watch for movement.
+	UE_LOG(LogTheatreNavDriver, Log, TEXT("[NavDriver] SetPathFollowingAgent(%s) — PathFollowing has BOUND to this driver."),
+		InPathFollowingAgent ? TEXT("valid") : TEXT("null"));
+}
+
+IPathFollowingAgentInterface* UTheatreNavDriverComponent::GetPathFollowingAgent()
+{
+	return PathFollowingAgent.Get();
+}
+
+const IPathFollowingAgentInterface* UTheatreNavDriverComponent::GetPathFollowingAgent() const
+{
+	return PathFollowingAgent.Get();
+}
+
+FVector UTheatreNavDriverComponent::GetLocation() const
+{
+	return UpdatedComponent.IsValid() ? UpdatedComponent->GetComponentLocation() : FVector(FLT_MAX);
+}
+
+FVector UTheatreNavDriverComponent::GetFeetLocation() const
+{
+	if (!UpdatedComponent.IsValid())
+	{
+		return FNavigationSystem::InvalidLocation;
+	}
+
+	// Same formula as ATheatreActor::GetNavAgentLocation, and as UNavMoverComponent::GetFeetLocation
+	// before it (NavMoverComponent.cpp:137-148). All of them MUST agree: PathFollowing reads feet
+	// from here for target/goal tests and block sampling, while the nav system reads the actor's. A
+	// divergence shows up as an agent that never reaches a goal it is standing on.
+	return UpdatedComponent->GetComponentLocation() - FVector(0.0, 0.0, UpdatedComponent->Bounds.BoxExtent.Z);
+}
+
+FBasedPosition UTheatreNavDriverComponent::GetFeetLocationBased() const
+{
+	// No dynamic movement bases in v1 — the proxy walks on static navmesh. Absolute position
+	// with a null base is the correct answer here, not a stub.
+	FBasedPosition BasedPosition;
+	BasedPosition.Set(nullptr, GetFeetLocation());
+	return BasedPosition;
+}
+
+FVector UTheatreNavDriverComponent::GetForwardVector() const
+{
+	return UpdatedComponent.IsValid() ? UpdatedComponent->GetForwardVector() : FVector::ForwardVector;
+}
+
+void UTheatreNavDriverComponent::GetSimpleCollisionCylinder(float& CollisionRadius, float& CollisionHalfHeight) const
+{
+	// NOTE: this feeds the acceptance test via HasReachedInternal's
+	// Max(RadiusThreshold, GoalRadius + AgentRadius * 1.1). On the 2026-09-07 run the box collider
+	// yielded ~48cm here, which swallowed the requested 5cm acceptance radius whole. Open lead
+	// decision — see ATheatreActor::GetMoveGoalReachTest.
+	if (const AActor* Owner = GetOwner())
+	{
+		Owner->GetSimpleCollisionCylinder(CollisionRadius, CollisionHalfHeight);
+		return;
+	}
+
+	CollisionRadius = 0.0f;
+	CollisionHalfHeight = 0.0f;
+}
+
+FVector UTheatreNavDriverComponent::GetSimpleCollisionCylinderExtent() const
+{
+	const AActor* Owner = GetOwner();
+	return Owner ? Owner->GetSimpleCollisionCylinderExtent() : FVector::ZeroVector;
+}
+
+TObjectPtr<UObject> UTheatreNavDriverComponent::GetUpdatedObject() const
+{
+	return TObjectPtr<UObject>(UpdatedComponent.Get());
+}
+
+void UTheatreNavDriverComponent::UpdateNavAgent(const UObject& ObjectToUpdateFrom)
+{
+	// Intentionally a no-op while bUpdateNavAgentWithOwnersCollision is false, which the
+	// constructor forces. Deriving the agent from the owner's collision cylinder would overwrite
+	// the radius/height the navmesh was built with, and the mismatch presents as wall-clipping or
+	// an unexplained path refusal — attributed to the nav solve, not to this line. If this ever
+	// needs to do work, the agent CVars must be re-applied after it.
+	if (!NavMovementProperties.bUpdateNavAgentWithOwnersCollision)
+	{
+		return;
+	}
+
+	float BoundRadius = 0.0f;
+	float BoundHalfHeight = 0.0f;
+	if (const AActor* ActorToUpdateFrom = Cast<AActor>(&ObjectToUpdateFrom))
+	{
+		ActorToUpdateFrom->GetSimpleCollisionCylinder(BoundRadius, BoundHalfHeight);
+		NavAgentProps.AgentRadius = BoundRadius;
+		NavAgentProps.AgentHeight = BoundHalfHeight * 2.0f;
+	}
+}
