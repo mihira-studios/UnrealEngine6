@@ -209,6 +209,16 @@ private:
 	void MountAutoSaveToastOverlay();
 
 	/**
+	 * Mount the STheatreToast host as a viewport overlay (shell only). Session-lived.
+	 *
+	 * The toasts themselves are raised from wherever the work happens (the camera/VCam takes' recording
+	 * countdown, the camera console's refusals) through STheatreToast's static API, which has no panel
+	 * of its own - so the container they stack into is mounted here, with the rest of the shell's
+	 * viewport chrome, rather than improvised on first use.
+	 */
+	void MountToastOverlay();
+
+	/**
 	 * True while the layer an autosave would write has unsaved edits. Refreshed by TickAutoSave and
 	 * read by the toolbar's Save button, which shows a dot while it is set - so the badge costs no USD
 	 * work of its own, and the badge and the scheduler can never disagree about what "dirty" means.
@@ -247,6 +257,9 @@ private:
 
 	/** Autosave countdown card, mounted over the viewport for the session; hidden when idle. */
 	TSharedPtr<SWidget> AutoSaveToastOverlayWidget;
+
+	/** Toast host; see MountToastOverlay. Lives for the session, both modes. */
+	TSharedPtr<SWidget> ToastOverlayWidget;
 
 	/**
 	 * Plugin-side chip factory (builds chip buttons from the studio STheatreIconButton), registered

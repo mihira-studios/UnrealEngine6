@@ -3,6 +3,7 @@
 #include "Widgets/STheatreToast.h"
 
 #include "FTheatreAppStyle.h"
+#include "ITheatreViewportService.h"
 #include "LevelEditor.h"
 #include "SLevelViewport.h"
 #include "Modules/ModuleManager.h"
@@ -11,6 +12,10 @@
 
 static TSharedPtr<SVerticalBox>  ToastContainer;
 static TWeakPtr<STheatreToast>   ActiveToast;
+
+// Whether some host has taken the container and put it on screen. Set by GetOrCreateContainer (the
+// shell route) and by the Level Editor fallback, so neither runs on top of the other.
+static bool                      bHostMounted = false;
 
 void STheatreToast::Construct(const FArguments& InArgs)
 {
@@ -36,6 +41,55 @@ void STheatreToast::Construct(const FArguments& InArgs)
 	];
 }
 
+TSharedRef<SWidget> STheatreToast::GetOrCreateContainer()
+{
+	if (!ToastContainer.IsValid())
+	{
+		// Nothing in a toast is clickable, and the container spans the full width of whatever hosts
+		// it, so it must never intercept a mouse event meant for viewport navigation.
+		ToastContainer = SNew(SVerticalBox).Visibility(EVisibility::HitTestInvisible);
+	}
+
+	// The caller mounts what it is handed, so the Level Editor fallback must not also run.
+	bHostMounted = true;
+	return ToastContainer.ToSharedRef();
+}
+
+bool STheatreToast::EnsureHostMounted()
+{
+	if (bHostMounted)
+		return true;
+
+	// In Theatre.exe the host is mounted by FTheatreEditorModule::MountToastOverlay, onto the chip
+	// dock's overlay bus. If that has not run there is nothing to improvise onto - the Level Editor
+	// path below would force-load a module the shell never uses and still find no viewport, since the
+	// shell never creates an SLevelEditor.
+	if (GetTheatreViewportService())
+		return false;
+
+	// Stock editor: the plugin is loaded inside the normal UE editor, so the Level Editor viewport is
+	// the host, and it owns the placement the shell's wrapper owns on the other route.
+	FLevelEditorModule& LevelEditorModule = FModuleManager::LoadModuleChecked<FLevelEditorModule>("LevelEditor");
+	TSharedPtr<SLevelViewport> Viewport = LevelEditorModule.GetFirstActiveLevelViewport();
+	if (!Viewport.IsValid())
+		return false;
+
+	Viewport->AddOverlayWidget(
+		SNew(SVerticalBox)
+		+ SVerticalBox::Slot()
+		.FillHeight(1.f)
+		[ SNew(SSpacer) ]
+		+ SVerticalBox::Slot()
+		.AutoHeight()
+		.HAlign(HAlign_Center)
+		.Padding(0.f, 0.f, 0.f, 80.f)
+		[
+			GetOrCreateContainer()
+		]
+	);
+	return true;
+}
+
 void STheatreToast::Show(const FText& Message, float Duration, int32 FontSize)
 {
 	// If a toast is already on screen, update its message and restart — no stacking
@@ -46,29 +100,8 @@ void STheatreToast::Show(const FText& Message, float Duration, int32 FontSize)
 		return;
 	}
 
-	if (!ToastContainer.IsValid())
-	{
-		FLevelEditorModule& LevelEditorModule = FModuleManager::LoadModuleChecked<FLevelEditorModule>("LevelEditor");
-		TSharedPtr<SLevelViewport> Viewport = LevelEditorModule.GetFirstActiveLevelViewport();
-		if (!Viewport.IsValid())
-			return;
-
-		ToastContainer = SNew(SVerticalBox);
-
-		Viewport->AddOverlayWidget(
-			SNew(SVerticalBox)
-			+ SVerticalBox::Slot()
-			.FillHeight(1.f)
-			[ SNew(SSpacer) ]
-			+ SVerticalBox::Slot()
-			.AutoHeight()
-			.HAlign(HAlign_Center)
-			.Padding(0.f, 0.f, 0.f, 80.f)
-			[
-				ToastContainer.ToSharedRef()
-			]
-		);
-	}
+	if (!EnsureHostMounted())
+		return;
 
 	TSharedRef<STheatreToast> NewToast = SNew(STheatreToast).Message(Message).Duration(Duration).FontSize(FontSize);
 	ActiveToast = NewToast;
@@ -91,6 +124,13 @@ void STheatreToast::UpdateMessage(const FText& NewMessage)
 {
 	if (TSharedPtr<STheatreToast> Existing = ActiveToast.Pin())
 		Existing->SetMessageText(NewMessage);
+}
+
+void STheatreToast::Shutdown()
+{
+	ToastContainer.Reset();
+	ActiveToast.Reset();
+	bHostMounted = false;
 }
 
 void STheatreToast::SetMessageText(const FText& NewMessage)

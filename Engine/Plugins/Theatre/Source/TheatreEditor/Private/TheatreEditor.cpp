@@ -24,6 +24,7 @@
 #include "Widgets/Docking/SDockTab.h"
 #include "Core/TheatreTabFactory.h"
 #include "Widgets/STheatreAutoSaveToast.h"
+#include "Widgets/STheatreToast.h"
 #include "SlateWidgetRegistry.h"
 #include "Containers/Ticker.h"
 
@@ -474,6 +475,51 @@ void FTheatreEditorModule::MountAutoSaveToastOverlay()
 	UE_LOG(LogTemp, Display, TEXT("[autosave] mounted the countdown card (bottom-right, drawer-anchored) into shell"));
 }
 
+void FTheatreEditorModule::MountToastOverlay()
+{
+	ITheatreViewportService* ViewportService = GetTheatreViewportService();
+	if (!ViewportService)
+	{
+		// No shell (e.g. loaded inside the stock editor). STheatreToast falls back to the Level Editor
+		// viewport there, so the toasts still appear - just on that host's own terms.
+		return;
+	}
+
+	// Bottom-CENTRE. The bottom-left media row and the bottom-right autosave card leave the middle
+	// free, and a recording countdown is the one notification that should sit where the eye already is.
+	//
+	// Mounted ONCE for the session, like the autosave card - a host that came and went with each toast
+	// would re-enter the overlay stack at a different Z every time.
+	ToastOverlayWidget = SNew(SBox)
+		// SelfHitTestInvisible: this box FILLS the viewport, so anything else would have its empty area
+		// swallow clicks meant for viewport navigation. The container inside is HitTestInvisible in
+		// turn (STheatreToast::GetOrCreateContainer) - nothing in a toast is clickable, so unlike the
+		// autosave card there is no interactive island to keep hit-testable, and no cursor to answer.
+		.Visibility(EVisibility::SelfHitTestInvisible)
+		.HAlign(HAlign_Center)
+		.VAlign(VAlign_Bottom)
+		.Padding_Lambda([]() -> FMargin
+		{
+			// Edge-based rather than keyed on a drawer Id, exactly as the autosave card does it: the
+			// countdown clears the Timeline drawer in Shot Design and settles onto its tab when it
+			// closes, with no invalidation of our own. Re-queried every layout pass.
+			const float Gap = GetChromeGap();
+			float BottomExtent = 0.f;
+			if (ITheatreViewportService* VS = GetTheatreViewportService())
+			{
+				BottomExtent = VS->GetDockEdgeChromeExtent(ETheatreDockEdge::Bottom);
+			}
+
+			return FMargin(0.f, 0.f, 0.f, BottomExtent + Gap);
+		})
+		[
+			STheatreToast::GetOrCreateContainer()
+		];
+
+	ViewportService->AddViewportOverlay(ToastOverlayWidget.ToSharedRef());
+	UE_LOG(LogTemp, Display, TEXT("[toast] mounted the toast host (bottom-centre, drawer-anchored) into shell"));
+}
+
 AUsdStageActor* FTheatreEditorModule::ResolveStageActorForAutoSave()
 {
 	if (AUsdStageActor* Cached = CachedAutoSaveStageActor.Get())
@@ -744,6 +790,10 @@ bool FTheatreEditorModule::TryMountOutlinerOverlay(float /*DeltaTime*/)
 	InstallTheatreFeedbackContext();
 	DisableEnginePackageAutoSave();
 	MountAutoSaveToastOverlay();
+
+	// Toast host LAST of the viewport overlays: AddViewportOverlay appends, so mounting it here is what
+	// puts a recording countdown above the media row and the autosave card rather than behind them.
+	MountToastOverlay();
 
 	// Ctrl+D on the chip dock, so it fires whether the last click was in the Outliner or the viewport.
 	// Routed through the store's RequestDuplicate (the MVVM structural-edit path), reading the store's
@@ -1595,6 +1645,11 @@ void FTheatreEditorModule::ShutdownModule()
 			{
 				ViewportService->RemoveViewportOverlay(AutoSaveToastOverlayWidget.ToSharedRef());
 			}
+			// Same for the toast host.
+			if (ToastOverlayWidget.IsValid())
+			{
+				ViewportService->RemoveViewportOverlay(ToastOverlayWidget.ToSharedRef());
+			}
 			// Same for the agent chat pill: session-lived in both modes, so nothing else ever pulls it.
 			if (AgentChatOverlayWidget.IsValid())
 			{
@@ -1608,6 +1663,10 @@ void FTheatreEditorModule::ShutdownModule()
 		MediaPanelOverlayWidget.Reset();
 		ViewportToolbarOverlayWidget.Reset();
 		AutoSaveToastOverlayWidget.Reset();
+		ToastOverlayWidget.Reset();
+		// Drops STheatreToast's shared container too, so a toast raised after this cannot stack into a
+		// container that is no longer on screen.
+		STheatreToast::Shutdown();
 		AgentChatOverlayWidget.Reset();
 		ViewportAgentChat.Reset();
 		bTimelinePanelRegistered = false;
