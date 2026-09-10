@@ -79,6 +79,66 @@ public class TheatreEditorTarget : TargetRules
 			"LiveLinkControlRig",
 		});
 
+		// --------------------------------------------------------------------
+		// TheatreLocomotion's dependency set, declared HERE rather than left to
+		// the payload's own descriptor.
+		//
+		// The GAS-derived locomotion content is deployed by Theatre_Tools\
+		// apply_locomotion.ps1 from \\nas01\devs\deployments\TheatreLocomotion,
+		// and its TheatreLocomotion.uplugin declares these as dependencies. UBT
+		// would resolve them transitively from that descriptor, so this block is
+		// deliberately redundant — for two reasons:
+		//
+		//   1. WITHOUT IT, A FILE ON A NETWORK SHARE DECIDES WHAT THE ENGINE
+		//      COMPILES. The payload is content, owned and re-cut by whoever
+		//      drops a new version; the engine's module set is not theirs to
+		//      change. Listed here, the module set is reviewable in git and
+		//      changes only by commit.
+		//   2. It survives an engine-plugin gating change. If
+		//      bAllowEnginePluginsEnabledByDefault above is ever flipped to
+		//      false, TheatreLocomotion (EnabledByDefault:true) stops being
+		//      enabled and the content silently never mounts — no build error,
+		//      the ABP just goes inert. Explicit entries do not have that failure
+		//      mode. Same lesson as the ProgramAllowList episode: compiled and
+		//      loaded is not the same as mounted.
+		//
+		// The fifteen dependencies all exist in this fork and ALL are
+		// EnabledByDefault:false, so none of them would arrive on their own.
+		// MotionWarping is the sixteenth and is already listed above, so it is
+		// not repeated here.
+		//
+		// TheatreLocomotion ITSELF is listed too, and that has a deliberate
+		// consequence: UBT hard-errors ("Unable to find plugin") when the payload
+		// is not on disk, so this target no longer builds without a deployed
+		// payload. That is the intended trade — Setup.bat deploys it before any
+		// build, \\nas01\devs is reachable for every dev and build agent, and a
+		// loud UBT error beats the alternative failure, which is an editor that
+		// launches fine and mounts no locomotion content at all. If a workflow
+		// ever needs to build the engine without the payload, drop this one entry
+		// (not the fifteen) and it reverts to mounting-when-present.
+		//
+		// ⚠ These are Experimental/UAF plugins that have never compiled in this
+		// fork. The first build after this change is the one that finds out.
+		EnablePlugins.AddRange(new string[]
+		{
+			"TheatreLocomotion",            // the payload's own content plugin
+			"AnimDatabase",
+			"MotionTrajectory",
+			"GameplayStateTree",
+			"StateTreeToolset",
+			"UAFStateTree",
+			"AnimationLocomotionLibrary",
+			"AnimationLayering",
+			"EvaluationNotifies",
+			"Locomotor",
+			"TrajectoryTools",
+			"UAFChooser",
+			"UAFPoseSearch",
+			"UAFWarping",
+			"GameplayTagsToolset",
+			"CurveExpression",
+		});
+
 		// Lumen / RTGI and the rest of the deferred renderer are part of the core
 		// engine (not a plugin), so no additional renderer plugin is required for v1.
 

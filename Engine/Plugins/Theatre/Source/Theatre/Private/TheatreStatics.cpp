@@ -58,8 +58,52 @@ FString UTheatreStatics::TheatreExecutePythonCmd(const FString& PythonCmd, const
 }
 
 
+bool UTheatreStatics::IsValidBlockoutTag(const FString& Tag)
+{
+	// USD identifier rule, applied by hand rather than by regex: this runs on a drag-start /
+	// drop path, and FRegexMatcher would be both heavier and less obvious than a range test.
+	//
+	// EXPLICIT ASCII RANGES, NOT FChar::IsAlpha/IsAlnum. Those forward to iswalpha/iswalnum for
+	// WIDECHAR and are LOCALE-DEPENDENT: they accept accented and non-Latin letters, which USD's
+	// SdfPath identifier grammar does not. Letting an accented or CJK tag through would author a
+	// prim name USD rejects - precisely the silent failure this check exists to prevent.
+	auto IsAsciiAlpha = [](TCHAR Ch)
+	{
+		return (Ch >= TEXT('A') && Ch <= TEXT('Z')) || (Ch >= TEXT('a') && Ch <= TEXT('z'));
+	};
+	auto IsAsciiDigit = [](TCHAR Ch) { return Ch >= TEXT('0') && Ch <= TEXT('9'); };
+
+	if (Tag.IsEmpty())
+	{
+		return false;
+	}
+	if (!(IsAsciiAlpha(Tag[0]) || Tag[0] == TEXT('_')))
+	{
+		return false;
+	}
+	for (const TCHAR Ch : Tag)
+	{
+		if (!(IsAsciiAlpha(Ch) || IsAsciiDigit(Ch) || Ch == TEXT('_')))
+		{
+			return false;
+		}
+	}
+	return true;
+}
+
+FString UTheatreStatics::ResolveBlockoutRootPath(const FTheatreBlockoutPlacement& Blockout)
+{
+	// A caller-supplied value wins; otherwise the project setting. See the header for why this
+	// resolution is C++-side and must never be re-derived from PROJECTS_ROOT_DIR in Python.
+	if (!Blockout.RootPath.IsEmpty())
+	{
+		return Blockout.RootPath;
+	}
+	return GetDefault<UTheatreStageSettings>()->RootPath.Path;
+}
+
 void UTheatreStatics::AddAssetToStage(const AUsdStageActor* Stage, const FString& AssetType, const FString& AssetCategory, const FString& AssetName,
-	FVector Location)
+	FVector Location, const FTheatreBlockoutPlacement& Blockout)
 {
 	// Return if the stage isn't valid
 	if (!Stage)
@@ -76,6 +120,29 @@ void UTheatreStatics::AddAssetToStage(const AUsdStageActor* Stage, const FString
 		return;
 	}
 
+	// INVARIANT, not a UI concern: a blockout prim is named <Tag>_N at birth and is never renamed,
+	// so an empty tag has no name to be born with. Refuse rather than author something that would
+	// need the rename this design exists to remove. The USER-VISIBLE refusal lives at the drop site
+	// (FAssetLibraryDataDragDropOp::OnDrop) - this is the backstop for every other caller
+	// (AddUSDStage, the agent bridge, tests), which is why it only logs.
+	if (Blockout.bIsBlockout && Blockout.Tag.IsEmpty())
+	{
+		UE_LOG(LogTemp, Error, TEXT("AddAssetToStage: refusing blockout placement of '%s' - the blockout tag is empty."), *AssetName);
+		return;
+	}
+
+	// SAME ONE-WAY DOOR, SAME REFUSAL. The tag becomes the prim name, and USD prim names must be
+	// [A-Za-z_][A-Za-z0-9_]* - "My Pillar!" and "2x4" are not legal names. Trimming whitespace at
+	// capture time (STheatreAssetLibrary::GetCurrentBlockoutTag) does not make a tag an identifier.
+	// Refused, never sanitised: a rewritten tag would be permanent, invisible, and unattributable.
+	if (Blockout.bIsBlockout && !IsValidBlockoutTag(Blockout.Tag))
+	{
+		UE_LOG(LogTemp, Error,
+			TEXT("AddAssetToStage: refusing blockout placement of '%s' - the blockout tag '%s' is not a valid USD prim name (letters, digits and underscore only; cannot start with a digit)."),
+			*AssetName, *Blockout.Tag);
+		return;
+	}
+
 	// Convert the given arguments to arguments
 	TArray<FPythonArg> Args;
 	Args.Add(FPythonArg::From(StagePath));
@@ -83,6 +150,38 @@ void UTheatreStatics::AddAssetToStage(const AUsdStageActor* Stage, const FString
 	Args.Add(FPythonArg::From(AssetCategory));
 	Args.Add(FPythonArg::From(AssetName));
 	Args.Add(FPythonArg::From(Location));
+
+	// The ONE place that knows the blockout kwarg key spellings. Empty for a catalog asset, so the
+	// existing add_asset path is byte-identical to what it was.
+	TMap<FString, FPythonArg> KeyArgs;
+	if (Blockout.bIsBlockout)
+	{
+		// The project root crosses the boundary EXPLICITLY. The Python handlers must not read
+		// PROJECTS_ROOT_DIR or derive it from get_context() - that env var points at the network
+		// published-asset store, and blockout copies would silently land on the network drive.
+		// Resolved in ResolveBlockoutRootPath so this backstop and the drop site's user-facing
+		// refusal read the setting through one shared path. A caller-supplied value wins.
+		const FString ProjRoot = ResolveBlockoutRootPath(Blockout);
+
+		// FATAL, NOT A WARNING - and this used to fall through and dispatch anyway. The Python side
+		// raises on an empty root, so the only thing the old warn-and-continue bought the user was a
+		// traceback in the Output Log with no notification and nothing placed. Same class of defect
+		// as an empty tag, so it gets the same treatment: refuse here. The USER-VISIBLE refusal
+		// lives at the drop site (FAssetLibraryDataDragDropOp::OnDrop).
+		if (ProjRoot.IsEmpty())
+		{
+			UE_LOG(LogTemp, Error,
+				TEXT("AddAssetToStage: refusing blockout placement of '%s' - no project root (Project Settings -> Theatre Stage Settings -> RootPath is unset). The Python handler has nowhere to copy the kit item to."),
+				*AssetName);
+			return;
+		}
+
+		// name_base yields prim names <tag>_1, <tag>_2, ... on the Python side.
+		KeyArgs.Add(TEXT("name_base"), FPythonArg::From(FString::Printf(TEXT("%s_"), *Blockout.Tag)));
+		KeyArgs.Add(TEXT("blockout_tag"), FPythonArg::From(Blockout.Tag));
+		KeyArgs.Add(TEXT("kit_source_dir"), FPythonArg::From(Blockout.KitSourceDir));
+		KeyArgs.Add(TEXT("proj_root"), FPythonArg::From(ProjRoot));
+	}
 
 	// BUILD-COALESCE: the Python add_asset handler authors the asset across several independent,
 	// un-transacted USD ops. With no active UE transaction GUndo is null, so AUsdStageActor's notice
@@ -115,7 +214,7 @@ void UTheatreStatics::AddAssetToStage(const AUsdStageActor* Stage, const FString
 		}
 
 		// Execute the python command
-		TheatreExecutePythonCmd(TEXT("add_asset"), Args, TMap<FString, FPythonArg>());
+		TheatreExecutePythonCmd(TEXT("add_asset"), Args, KeyArgs);
 		RecomposeTimer.MarkAuthoringDone();
 	}	// transaction destructs here -> PreTransactionFinalized -> HandleAccumulatedNotices
 }
@@ -485,7 +584,10 @@ TArray<FString> UTheatreStatics::ListPrimsOnStage(const FString& StagePath, cons
 	Args.Add(FPythonArg::From(StagePath));
 
 	TMap<FString, FPythonArg> KwArgs;
-	KwArgs.Add(TEXT("path_prefix"), FPythonArg::From(PathPrefix));
+	// An empty prefix must fall through to the Python default of "/" — list_prims maps "/" to
+	// the pseudo-root but treats any other value (including "") as a literal GetPrimAtPath lookup.
+	if (!PathPrefix.IsEmpty())
+		KwArgs.Add(TEXT("path_prefix"), FPythonArg::From(PathPrefix));
 	if (!TypeName.IsEmpty())
 		KwArgs.Add(TEXT("type_name"), FPythonArg::From(TypeName));
 
@@ -1046,12 +1148,24 @@ FString UTheatreStatics::TheatreExecutePythonCmd_Internal(const FString& PythonC
 	Payload->SetStringField(TEXT("cmd"), *PythonCmd);
 	Payload->SetArrayField(TEXT("args"), Args);
 	
-	TSharedRef<FJsonObject> KwargsObject = MakeShared<FJsonObject>();
-	for (const auto& Pair : KeyArgs)
+	// theatre_dispatch reads payload["kwargs"] (theatre_dispatch.py) and splats it into the
+	// handler. The object below was previously built and then DROPPED -- never attached to
+	// Payload -- so every kwarg the plugin has ever passed was silently discarded and every
+	// handler ran on its declared defaults. Attaching it is the fix.
+	//
+	// The Num() > 0 guard is deliberate: callers that pass no kwargs keep emitting a payload
+	// with no "kwargs" member at all, byte-identical to the pre-fix wire format. That bounds
+	// the behaviour change to exactly the call sites that actually populate KeyArgs.
+	if (KeyArgs.Num() > 0)
 	{
-		KwargsObject->SetField(Pair.Key, Pair.Value);
+		TSharedRef<FJsonObject> KwargsObject = MakeShared<FJsonObject>();
+		for (const auto& Pair : KeyArgs)
+		{
+			KwargsObject->SetField(Pair.Key, Pair.Value);
+		}
+		Payload->SetObjectField(TEXT("kwargs"), KwargsObject);
 	}
-	
+
 	FString JsonStr;
 	{
 		TSharedRef<TJsonWriter<TCHAR, TCondensedJsonPrintPolicy<TCHAR>>> Writer = 

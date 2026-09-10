@@ -75,20 +75,53 @@ if errorlevel 1 (
 echo [Branding] Done.
 
 REM ============================================================================
-REM STEP 2 — Proxy animation payload (External/TheatreProxyAnim submodule)
+REM STEP 2 — Locomotion payload (version-pinned, from the studio share)
 REM
-REM Not wired yet: the submodule does not exist. When it lands (ADR 32 A1.1, the
-REM 2.7 GB UEFN_Mannequin subset kept OUT of the engine fork's git history), it
-REM mirrors STEP 1 exactly:
+REM The GAS-derived locomotion content: UEFN_Mannequin meshes, animation
+REM sequences, the forked locomotion ABP and its chooser tables. Kept OUT of the
+REM engine fork's git history per ADR 32 A1.1(ii).
 REM
-REM   set "PROXYANIM_DIR=%UE_ROOT%\External\TheatreProxyAnim"
-REM   set "PROXYANIM_SCRIPT=%PROXYANIM_DIR%\tools\apply_proxy_anim.ps1"
-REM   ... same not-found guard, same %PS_EXEC% invocation, same errorlevel check.
+REM NOT A SUBMODULE. Measured 2026-09-08 on the real artefact, the payload is
+REM 4486 MB / 4.381 GiB logical across 3055 files — earlier "172 MB" and
+REM "2902 MB" figures were both wrong (du under-reports against the compressing
+REM NAS), and the plain-submodule + Git-LFS design they justified would have put
+REM 4.5 GB of opaque binaries into every clone of this fork, forever. So the
+REM payload lives in immutable version directories on
+REM \\nas01\devs\deployments\TheatreLocomotion, and git carries only
+REM Theatre_Tools\{apply_locomotion.ps1, locomotion.version}. The .uplugin
+REM travels with the payload and is parse-checked after the mirror, because a
+REM descriptor UE cannot read means the plugin never mounts — silently.
+REM Nothing binary enters git.
 REM
-REM The copy target (Engine/Plugins/TheatreProxyAnimation/Content/) must be
-REM gitignored, or every dev ends up with 2.7 GB of untracked files in git status
-REM and someone eventually commits it — the exact outcome the submodule avoids.
+REM Runs on EVERY setup, not once: /MIR makes a no-op cost seconds, and the
+REM deployed .locomotion-version stamp is what makes a stale payload detectable
+REM instead of silent.
+REM
+REM THE COPY TARGET MUST BE GITIGNORED. Engine/Plugins/TheatreLocomotion/ is
+REM written by this step, so without a .gitignore entry every dev carries the
+REM whole 4.5 GB as untracked files in the ENGINE fork's git status, and someone
+REM eventually commits it — the exact outcome this arrangement exists to prevent.
 REM ============================================================================
+
+set "LOCOMOTION_SCRIPT=%UE_ROOT%\Theatre_Tools\apply_locomotion.ps1"
+
+if not exist "%LOCOMOTION_SCRIPT%" (
+  echo [Locomotion] ERROR: Script not found: "%LOCOMOTION_SCRIPT%"
+  echo [Locomotion]        This is part of the fork, not a submodule — an incomplete
+  echo [Locomotion]        checkout is the likely cause. Verify Theatre_Tools\ exists.
+  goto :error
+)
+
+echo [Locomotion] Deploying the pinned locomotion payload into "%UE_ROOT%"...
+%PS_EXEC% -File "%LOCOMOTION_SCRIPT%" ^
+  -EngineRoot "%UE_ROOT%"
+
+if errorlevel 1 (
+  echo [Locomotion] ERROR: Locomotion apply script failed.
+  goto :error
+)
+
+echo [Locomotion] Done.
 
 REM ============================================================================
 REM STEP 3 — Python dependencies into the Theatre plugin's bundled site-packages

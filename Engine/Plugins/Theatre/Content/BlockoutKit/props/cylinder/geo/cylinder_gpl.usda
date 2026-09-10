@@ -1,0 +1,14 @@
+#usda 1.0
+(
+    defaultPrim = "cylinder"
+    upAxis = "Y"
+    metersPerUnit = 1
+)
+
+def Xform "cylinder"
+{
+    def Mesh "cylinder"(
+        payload = @cylinder_geo.usd@</cylinder>
+    )
+    {}
+}

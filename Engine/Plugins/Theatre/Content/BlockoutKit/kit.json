@@ -1,0 +1,61 @@
+{
+  "kitVersion": "1.0.0",
+  "items": [
+    {
+      "name": "cube",
+      "type": "props",
+      "displayName": "Cube",
+      "usda": "props/cube/cube.usda",
+      "thumbnail": "props/cube/cube.png"
+    },
+    {
+      "name": "cylinder",
+      "type": "props",
+      "displayName": "Cylinder",
+      "usda": "props/cylinder/cylinder.usda",
+      "thumbnail": "props/cylinder/cylinder.png"
+    },
+    {
+      "name": "sphere",
+      "type": "props",
+      "displayName": "Sphere",
+      "usda": "props/sphere/sphere.usda",
+      "thumbnail": "props/sphere/sphere.png"
+    },
+    {
+      "name": "cone",
+      "type": "props",
+      "displayName": "Cone",
+      "usda": "props/cone/cone.usda",
+      "thumbnail": "props/cone/cone.png"
+    },
+    {
+      "name": "slab",
+      "type": "props",
+      "displayName": "Slab",
+      "usda": "props/slab/slab.usda",
+      "thumbnail": "props/slab/slab.png"
+    },
+    {
+      "name": "plane",
+      "type": "props",
+      "displayName": "Plane",
+      "usda": "props/plane/plane.usda",
+      "thumbnail": "props/plane/plane.png"
+    },
+    {
+      "name": "torus",
+      "type": "props",
+      "displayName": "Torus",
+      "usda": "props/torus/torus.usda",
+      "thumbnail": "props/torus/torus.png"
+    },
+    {
+      "name": "hemisphere",
+      "type": "props",
+      "displayName": "Hemisphere",
+      "usda": "props/hemisphere/hemisphere.usda",
+      "thumbnail": "props/hemisphere/hemisphere.png"
+    }
+  ]
+}

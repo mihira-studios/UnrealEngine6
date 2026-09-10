@@ -60,6 +60,7 @@ public class TheatreAssetLibrary : ModuleRules
 				"Json",
 				"JsonUtilities",
 				"Theatre",
+				"Projects",            // IPluginManager (BlockoutKit content-dir resolution)
 				"HTTP",
 				"TheatreSlateStyle",
 				"StatusBar",

@@ -1,0 +1,9 @@
+#usda 1.0
+(
+    subLayers = [
+        @../geo/hemisphere_gpl.usda@,
+        @../mat/hemisphere_mat.usda@
+    ]
+    upAxis = "Y"
+    metersPerUnit = 1
+)

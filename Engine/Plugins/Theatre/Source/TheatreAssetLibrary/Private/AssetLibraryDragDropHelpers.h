@@ -6,6 +6,7 @@
 
 #include "Containers/ArrayView.h"
 #include "TheatreAssetDefinition.h"
+#include "TheatreStatics.h"
 #include "DragAndDrop/AssetDragDropOp.h"
 #include <USDStageActor.h>
 
@@ -18,12 +19,22 @@ class FAssetLibraryDataDragDropOp : public FAssetDragDropOp
 public:
 	DRAG_DROP_OPERATOR_TYPE(FAssetLibraryDataDragDropOp, FAssetDragDropOp)
 
-	static TSharedRef<FAssetLibraryDataDragDropOp> New(TArrayView<TSharedPtr<FTheatreAsset>> InDraggedItems);
+	static TSharedRef<FAssetLibraryDataDragDropOp> New(TArrayView<TSharedPtr<FTheatreAsset>> InDraggedItems,
+		const FTheatreBlockoutPlacement& InBlockout);
 
 	const TArray<TSharedPtr<FTheatreAsset>>& GetDraggedItems() const
 	{
 		return DraggedItems;
 	}
+
+	/**
+	 * Blockout placement for DraggedItems[0], resolved at DRAG START and carried unchanged to the
+	 * drop. Captured up front on purpose: the alternative - asking for the tag when the asset lands
+	 * - means raising a dialog while the drag still owns mouse capture, which is the exact shape of
+	 * the Win32/Slate stuck-mouse-capture bug this plugin has already paid for once. A panel-side
+	 * text field raises nothing during the drag at all.
+	 */
+	FTheatreBlockoutPlacement BlockoutForDrop;
 
 private:
 	void Init(TArrayView<TSharedPtr<FTheatreAsset>> InDraggedItems);
@@ -44,7 +55,11 @@ namespace AssetLibraryDragDropHelpers
 {
 	/**
 	 * Called to provide drag and drop handling when starting a drag event.
+	 * @param InItems   The dragged rows. Only InItems[0] is placed on drop (pre-existing).
+	 * @param InBlockout Placement info for InItems[0], captured now because the drop must not raise
+	 *                   any UI of its own. Default-construct it for an ordinary catalog drag.
 	 * @return A drag operation, or null if no drag can be performed.
 	 */
-	TSharedPtr<FDragDropOperation> CreateDragOperation(TArrayView< TSharedPtr<FTheatreAsset>> InItems);
+	TSharedPtr<FDragDropOperation> CreateDragOperation(TArrayView< TSharedPtr<FTheatreAsset>> InItems,
+		const FTheatreBlockoutPlacement& InBlockout = FTheatreBlockoutPlacement());
 }

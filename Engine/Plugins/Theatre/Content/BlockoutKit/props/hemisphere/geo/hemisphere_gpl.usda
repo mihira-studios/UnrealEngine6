@@ -1,0 +1,14 @@
+#usda 1.0
+(
+    defaultPrim = "hemisphere"
+    upAxis = "Y"
+    metersPerUnit = 1
+)
+
+def Xform "hemisphere"
+{
+    def Mesh "hemisphere"(
+        payload = @hemisphere_geo.usd@</hemisphere>
+    )
+    {}
+}

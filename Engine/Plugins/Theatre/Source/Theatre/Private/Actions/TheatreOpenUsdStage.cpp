@@ -47,7 +47,7 @@ bool FTheatreOpenUsdStage::Execute()
 		{
 			return false;
 		}
-		UsdStageActor->SetRenderContext("mtlx");
+		//UsdStageActor->SetRenderContext("mtlx");
 		UsdStageActor->SetMaterialPurpose("full");
 		UsdStageActor->SetPurposesToLoad(1);
 	}

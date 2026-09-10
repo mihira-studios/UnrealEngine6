@@ -14,7 +14,11 @@
 #include "FTheatreAppStyle.h"
 #include "ITheatreViewportService.h"
 #include "Widgets/Input/SSearchBox.h"
+#include "Widgets/Input/SEditableTextBox.h"
 #include <TheatreAssetLibrarySubsystem.h>
+// Explicit rather than leaning on TheatreAssetLibrarySubsystem.h's include: this file names
+// FTheatreBlockoutKit::CategoryName() directly, in the chip filter and in DefaultCategoryForScope.
+#include "TheatreBlockoutKit.h"
 #include <Widgets/Views/STileView.h>
 #include "AssetLibraryDragDropHelpers.h"
 #include <ImageUtils.h>
@@ -56,6 +60,28 @@ namespace
 	constexpr float RightControlCornerRadius = 6.f;
 	constexpr float RightControlIconSize = 14.f;
 	const FMargin RightControlPadding(10.f, 4.f);
+
+	/**
+	 * Blockout tag field width. Fixed rather than a fraction of the header like the search box
+	 * beside it: the two share one right-hand cluster, and a second proportional box would keep
+	 * squeezing the search field as the panel narrows.
+	 */
+	constexpr float BlockoutTagBoxWidth = 150.f;
+
+	/**
+	 * Chrome for the blockout tag field, matched to the "Theatre.SearchBox" text-box style so the
+	 * two controls read as one cluster. Built here rather than registered in FTheatreAppStyle
+	 * because SEditableTextBox::FArguments::Style takes a raw pointer and this is the only consumer;
+	 * a function-local static gives it a stable address for the widget's lifetime.
+	 */
+	const FEditableTextBoxStyle& GetBlockoutTagBoxStyle()
+	{
+		static const FEditableTextBoxStyle Style = FTheatreAppStyle::MakeRoundedInputStyle(
+			FTheatreAppStyle::Get().GetColor("Theatre.Colours.InputDefault"),
+			8.f,
+			FMargin(8.f, 4.f));
+		return Style;
+	}
 }
 
 /*
@@ -144,7 +170,12 @@ void STheatreAssetLibrary::Construct(const FArguments& Args)
 							.SegmentWidth(140.f)
 							.Height(32.f)
 							.LeftLabel(LOCTEXT("ProjectAssetsSectionTitle", "Project Assets"))
-							.RightLabel(LOCTEXT("GlobalAssetsSectionTitle", "Global Assets"))
+							// Was "Global Assets", which selected an asset list that was never
+							// populated; global assets have since been dropped as a concept. The
+							// right segment now selects the plugin-local Blockout Primitives kit,
+							// which used to appear as a "dprims" chip among the catalog's own
+							// categories.
+							.RightLabel(LOCTEXT("BlockoutPrimsSectionTitle", "Blockout Prims"))
 							.bRightActive(false)
 							.OnSwitched_Lambda([this](bool bRightActive)
 							{
@@ -177,6 +208,48 @@ void STheatreAssetLibrary::Construct(const FArguments& Args)
 								.Style(&FTheatreAppStyle::Get().GetWidgetStyle<FSearchBoxStyle>("Theatre.SearchBox"))
 								.HintText(LOCTEXT("SearchBarHintText", "Search"))
 								.OnTextCommitted(this, &STheatreAssetLibrary::OnSearchKeywordCommitted)
+							]
+						]
+						// Blockout tag field, plus its LEADING gap, as ONE slot so a single visibility
+						// binding takes the padding with it. Collapsing the field alone would leave
+						// its spacer behind as a floating gap in the project scope. The gap that
+						// separates this group from the refresh button is the standalone spacer
+						// AFTER it, which must stay outside the group so the project scope keeps
+						// exactly the search-to-refresh gap it had before.
+						//
+						// Read once per drag START (see OnDraggingAssetItem) and carried on the drag
+						// operation to the drop, so nothing has to be asked for while the drag owns
+						// mouse capture.
+						+ SHorizontalBox::Slot()
+						.AutoWidth()
+						.VAlign(VAlign_Center)
+						[
+							SNew(SHorizontalBox)
+							// Only meaningful for the blockout kit: it names placed primitives, and
+							// nothing on the published-catalog side of the switch reads it.
+							.Visibility_Lambda([this]()
+							{
+								return bIsViewingProjectLibrary ? EVisibility::Collapsed : EVisibility::Visible;
+							})
+							+ SHorizontalBox::Slot()
+							.AutoWidth()
+							[
+								SNew(SSpacer)
+								.Size(10.f)
+							]
+							+ SHorizontalBox::Slot()
+							.AutoWidth()
+							.VAlign(VAlign_Center)
+							[
+								SNew(SBox)
+								.WidthOverride(BlockoutTagBoxWidth)
+								[
+									SAssignNew(BlockoutTagBox, SEditableTextBox)
+									.Style(&GetBlockoutTagBoxStyle())
+									.HintText(LOCTEXT("BlockoutTagHintText", "Blockout tag"))
+									.ToolTipText(LOCTEXT("BlockoutTagToolTip",
+										"Names blockout primitives dropped into the viewport: <tag>_1, <tag>_2, ...\nThe name is fixed at placement and is never changed afterwards, so this must be set before dropping a blockout primitive."))
+								]
 							]
 						]
 						+ SHorizontalBox::Slot()
@@ -226,8 +299,8 @@ void STheatreAssetLibrary::Construct(const FArguments& Args)
 	//Build the category menu using the assets list
 	BuildCategoryMenu();
 
-	//Open the first category for viewing
-	SetViewCategory(Categories.IsEmpty() ? FText::GetEmpty() : Categories[0], true);
+	//Open the landing category for the starting scope (project)
+	SetViewCategory(DefaultCategoryForScope(true), true);
 }
 
 FReply STheatreAssetLibrary::OnHideClicked()
@@ -289,6 +362,16 @@ void STheatreAssetLibrary::BuildCategoryMenu()
 		CategoriesPanel->ClearChildren();
 	}
 
+	// The blockout scope has exactly one category and therefore nothing to choose between, so it
+	// gets no chip row at all - a lone "dprims" chip sitting under a switch already labelled
+	// "Blockout Prims" would be a second control for a decision that has already been made.
+	// DefaultCategoryForScope supplies the category instead; see its comment for why an empty
+	// CurrentCategory here would render blank tiles rather than raise anything.
+	if (!bIsViewingProjectLibrary)
+	{
+		return;
+	}
+
 	UTheatreAssetLibrarySubsystem* SS = GEditor->GetEditorSubsystem<UTheatreAssetLibrarySubsystem>();
 
 	//Get categories from the Subsystem
@@ -298,6 +381,17 @@ void STheatreAssetLibrary::BuildCategoryMenu()
 	//Build the Categories list
 	for (const FString Cat : Cats)
 	{
+		// The kit's synthetic category is reachable only through the header switch now, so it must
+		// not also appear as a chip beside the catalog's real categories. Filtered HERE rather than
+		// by dropping the merge in UTheatreAssetLibrarySubsystem::GetAssetCategories(): that merge
+		// is the kit's structural independence from catalog and network state (it is what makes the
+		// kit appear with the catalog service down and T: unmounted), and GetAssetsForCategory
+		// still needs the same key to resolve the rows.
+		if (Cat == FTheatreBlockoutKit::CategoryName())
+		{
+			continue;
+		}
+
 		Categories.Add(FText::FromString(Cat));
 
 		// Appended even when there is no panel to host it, so CategoryChips stays index-aligned with
@@ -332,6 +426,24 @@ void STheatreAssetLibrary::BuildCategoryMenu()
 
 		CategoryChips.Add(Chip);
 	}
+}
+
+FText STheatreAssetLibrary::DefaultCategoryForScope(bool bIsProjectScope) const
+{
+	if (!bIsProjectScope)
+	{
+		// One category, no chips, so there is nothing to preserve and nothing to fall back to.
+		return FText::FromString(FTheatreBlockoutKit::CategoryName());
+	}
+
+	// Keep whatever the user already had selected if the rebuilt list still offers it - a catalog
+	// refresh should not silently throw them back to the first category.
+	if (Categories.ContainsByPredicate([this](const FText& ThisCat) { return ThisCat.EqualTo(CurrentCategory); }))
+	{
+		return CurrentCategory;
+	}
+
+	return Categories.IsEmpty() ? FText::GetEmpty() : Categories[0];
 }
 
 void STheatreAssetLibrary::SetViewCategory(const FText& Category, bool bIsProjectLibrary)
@@ -381,20 +493,49 @@ void STheatreAssetLibrary::SetViewCategory(const FText& Category, bool bIsProjec
 				Ast->Tags = Asset.Tags;
 				Ast->Type = Asset.Type;
 				
-				FString USDAssetPath = UTheatreStatics::GetAssetPath(CurrentCategory.ToString(), Asset.Type, Asset.DisplayName);
-				FString DirectoryPath, Temp;
-				USDAssetPath.Split("/", &DirectoryPath, &Temp, ESearchCase::IgnoreCase, ESearchDir::FromEnd);
-				UTexture2D* Texture = FImageUtils::ImportFileAsTexture2D(DirectoryPath / Asset.DisplayName + ".png");
-				if (Texture)
+				// W11 - THUMBNAIL CARRY-THROUGH. A source row that already carries its own texture
+				// keeps it, and the GetAssetPath + ImportFileAsTexture2D lookup below is skipped
+				// entirely.
+				//
+				// Load-bearing for the blockout kit: its rows are synthetic and have no path under
+				// the T: drive at all, so GetAssetPath would return nothing and every kit tile would
+				// render the fallback - five identical grey squares you have to read the label of.
+				//
+				// In practice this branch is kit-only TODAY: catalog rows arrive from
+				// GetAssetsForCategory with AssetPreview null every time (FTheatreAsset::AssetPreview
+				// has no UPROPERTY, so FJsonObjectConverter never fills it, and the rows are fresh
+				// copies out of ProjectAssetList). So this does NOT currently save the catalog a PNG
+				// re-import - it only would if some future provider started handing rows over with
+				// their texture already resolved. Stated plainly so nobody credits it with a saving
+				// it is not making.
+				//
+				// OWNERSHIP: no AddToRoot() on this branch, on purpose. A carried texture is owned by
+				// whoever produced it - for kit rows that is the subsystem's KitThumbnails UPROPERTY
+				// (never rooted), and rooting it here would hand ClearTextureResources() a
+				// RemoveFromRoot() that unroots a texture this widget does not own. Catalog rows
+				// that fall through to the import below keep the existing rooting discipline
+				// unchanged.
+				if (Asset.AssetPreview)
 				{
-					//Adding texture to root so it doesn't get garbage collected
-					Texture->AddToRoot();
+					Ast->AssetPreview = Asset.AssetPreview;
 				}
 				else
 				{
-					Texture = SS->GetFallbackThumbnailTexture();
+					FString USDAssetPath = UTheatreStatics::GetAssetPath(CurrentCategory.ToString(), Asset.Type, Asset.DisplayName);
+					FString DirectoryPath, Temp;
+					USDAssetPath.Split("/", &DirectoryPath, &Temp, ESearchCase::IgnoreCase, ESearchDir::FromEnd);
+					UTexture2D* Texture = FImageUtils::ImportFileAsTexture2D(DirectoryPath / Asset.DisplayName + ".png");
+					if (Texture)
+					{
+						//Adding texture to root so it doesn't get garbage collected
+						Texture->AddToRoot();
+					}
+					else
+					{
+						Texture = SS->GetFallbackThumbnailTexture();
+					}
+					Ast->AssetPreview = Texture;
 				}
-				Ast->AssetPreview = Texture;
 
 				CurrentAssets.Add(Ast);
 			}
@@ -423,15 +564,13 @@ FReply STheatreAssetLibrary::OnClickedAssetScopeButton(bool bIsProjectScope)
 	
 	bIsViewingProjectLibrary = bIsProjectScope;
 
-	//Build current scope assets category list
+	// Build the new scope's chip row FIRST - in the project scope DefaultCategoryForScope reads
+	// Categories to decide whether the previously selected category still exists, so it has to run
+	// against the rebuilt list, not the outgoing one. (In the blockout scope this clears the row and
+	// adds nothing.)
 	BuildCategoryMenu();
-	
-	//If we were currently looking at a category available in the new list, set that category as the viewing category. Else open first category
-	SetViewCategory(Categories.IsEmpty() ? FText::GetEmpty() : Categories.ContainsByPredicate([this](const FText& ThisCat)
-		{
-			return ThisCat.EqualTo(CurrentCategory);
-		}
-	) ? CurrentCategory : Categories[0], bIsViewingProjectLibrary);
+
+	SetViewCategory(DefaultCategoryForScope(bIsViewingProjectLibrary), bIsViewingProjectLibrary);
 
 	return FReply::Handled();
 }
@@ -454,12 +593,8 @@ void STheatreAssetLibrary::OnAssetListUpdated()
 
 	BuildCategoryMenu();
 
-	//Set view to current category if possible. If not, set to first category
-	SetViewCategory(Categories.IsEmpty() ? FText::GetEmpty() : Categories.ContainsByPredicate([this](const FText& ThisCat)
-			{
-				return ThisCat.EqualTo(CurrentCategory);
-			}
-			)? CurrentCategory : Categories[0], bIsViewingProjectLibrary);
+	//Set view to current category if possible. If not, set to the scope's landing category
+	SetViewCategory(DefaultCategoryForScope(bIsViewingProjectLibrary), bIsViewingProjectLibrary);
 }
 
 void STheatreAssetLibrary::AssetSelectionChanged(TSharedPtr<FTheatreAsset> Asset, ESelectInfo::Type SelectionType)
@@ -521,6 +656,18 @@ TSharedPtr<SWidget> STheatreAssetLibrary::CreateContextMenuWidget()
 	return SNullWidget::NullWidget;
 }
 
+FString STheatreAssetLibrary::GetCurrentBlockoutTag() const
+{
+	if (!BlockoutTagBox.IsValid())
+	{
+		return FString();
+	}
+
+	FString BlkOutTag = BlockoutTagBox->GetText().ToString();
+	BlkOutTag.TrimStartAndEndInline();
+	return BlkOutTag;
+}
+
 FReply STheatreAssetLibrary::OnDraggingAssetItem(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent)
 {
 	//Create drag operation
@@ -528,7 +675,35 @@ FReply STheatreAssetLibrary::OnDraggingAssetItem(const FGeometry& MyGeometry, co
 	{
 		TArray<TSharedPtr<FTheatreAsset>> SelectedItems = AssetTileView->GetSelectedItems();
 
-		if (TSharedPtr<FDragDropOperation> DragDropOp = AssetLibraryDragDropHelpers::CreateDragOperation(SelectedItems))
+		// THE TAG IS CAPTURED HERE, AT DRAG START - not at the drop. The drop must not raise any UI
+		// of its own: a dialog opened while the drag still owns mouse capture is the exact shape of
+		// the known Win32/Slate stuck-mouse-capture bug. Reading a panel-side field costs nothing and
+		// raises nothing.
+		//
+		// Resolved for SelectedItems[0] only, matching FAssetLibraryDataDragDropOp::OnDrop, which has
+		// always placed only the first item of a multi-select drag (pre-existing, out of scope). A
+		// mixed selection whose first item is a catalog asset therefore drags as a catalog asset.
+		FTheatreBlockoutPlacement Blockout;
+		if (SelectedItems.Num() > 0 && SelectedItems[0].IsValid())
+		{
+			if (UTheatreAssetLibrarySubsystem* SS = GEditor->GetEditorSubsystem<UTheatreAssetLibrarySubsystem>())
+			{
+				const TSharedPtr<FTheatreAsset>& Item = SelectedItems[0];
+
+				// DisplayName, not Name: DisplayName carries the kit item's identifier, the same
+				// value OnDrop passes to AddAssetToStage as AssetName. Name is the human label.
+				if (SS->IsBlockoutKitAsset(Item->Type, Item->Category, Item->DisplayName))
+				{
+					Blockout.bIsBlockout = true;
+					Blockout.Tag = GetCurrentBlockoutTag();
+					Blockout.KitSourceDir = SS->GetBlockoutKitItemSourceDir(Item->DisplayName);
+					// Blockout.RootPath is left empty: AddAssetToStage resolves it from the Theatre
+					// Stage Settings so the setting is read in exactly one place.
+				}
+			}
+		}
+
+		if (TSharedPtr<FDragDropOperation> DragDropOp = AssetLibraryDragDropHelpers::CreateDragOperation(SelectedItems, Blockout))
 		{
 			return FReply::Handled().BeginDragDrop(DragDropOp.ToSharedRef());
 		}

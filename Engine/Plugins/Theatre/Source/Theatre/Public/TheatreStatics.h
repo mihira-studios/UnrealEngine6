@@ -202,7 +202,45 @@ struct FTimeSampled
 class UTheatreScene;
 
 /**
- * 
+ * Everything the blockout-primitives placement path needs to carry across the dispatch boundary,
+ * as one typed value instead of a raw TMap<FString, FPythonArg> assembled at each call site - so
+ * exactly ONE place (UTheatreStatics::AddAssetToStage) knows the kwarg key spellings.
+ *
+ * A POD, not a USTRUCT: this module already passes plain structs around, nothing here is reflected,
+ * Blueprint-exposed or serialized.
+ *
+ * THE TAG IS CAPTURED AT PLACEMENT AND PRIMS ARE NEVER RENAMED. A blockout prim is born as
+ * <Tag>_N and keeps that name for life, which is why an empty Tag must refuse the placement
+ * outright (there would otherwise be an untagged prim needing a rename later, and rename is exactly
+ * the operation this design removes). The capture happens at DRAG START in the Asset Library panel,
+ * never in a dialog raised from the drop - see FAssetLibraryDataDragDropOp::OnDrop.
+ */
+struct FTheatreBlockoutPlacement
+{
+	/** False for every ordinary catalog asset; the whole struct is then ignored. */
+	bool bIsBlockout = false;
+
+	/** Prim-name stem. MUST be non-empty when bIsBlockout - AddAssetToStage refuses otherwise. */
+	FString Tag;
+
+	/** Absolute directory holding the kit item's .usda, resolved from the plugin content dir. */
+	FString KitSourceDir;
+
+	/**
+	 * Project root the Python side writes the blockout copy into.
+	 *
+	 * CROSSES THE BOUNDARY EXPLICITLY, C++ -> Python, ALWAYS. Left empty by callers and resolved in
+	 * AddAssetToStage from GetDefault<UTheatreStageSettings>()->RootPath.Path (the same read
+	 * UpdateMasterClips does). The Python handlers must NOT read PROJECTS_ROOT_DIR or derive this
+	 * from get_context(): that env var points at the network published-asset store, and reading it
+	 * would silently send blockout copies to the network drive. A non-empty value here is honoured
+	 * as an explicit override.
+	 */
+	FString RootPath;
+};
+
+/**
+ *
  */
 UCLASS()
 class THEATRE_API UTheatreStatics : public UBlueprintFunctionLibrary
@@ -212,8 +250,42 @@ public:
 	/** Generic function to call a python command with the given positional and keyword arguments */
 	static FString TheatreExecutePythonCmd(const FString& PythonCmd, const TArray<FPythonArg>& Args, const TMap<FString, FPythonArg>& KeyArgs);
 
-	/** Function to add a given asset to a stage */
-	static void AddAssetToStage(const AUsdStageActor* Stage, const FString& AssetType, const FString& AssetCategory, const FString& AssetName, FVector Location);
+	/**
+	 * Function to add a given asset to a stage.
+	 *
+	 * Blockout is DEFAULTED so every existing catalog call site compiles and behaves untouched; a
+	 * default-constructed placement has bIsBlockout == false and contributes no kwargs at all.
+	 */
+	static void AddAssetToStage(const AUsdStageActor* Stage, const FString& AssetType, const FString& AssetCategory, const FString& AssetName, FVector Location,
+		const FTheatreBlockoutPlacement& Blockout = FTheatreBlockoutPlacement());
+
+	/**
+	 * Is Tag legal as the stem of a USD prim name?
+	 *
+	 * A blockout prim is born as <Tag>_N and is NEVER renamed, so the tag is a ONE-WAY DOOR on
+	 * every drop: an illegal tag would author an illegal prim name that nothing in this design can
+	 * later repair. USD requires prim names to match [A-Za-z_][A-Za-z0-9_]* (see
+	 * SdfPath::IsValidIdentifier), and "<Tag>_N" is legal exactly when Tag itself is - appending
+	 * "_N" can only add legal characters, never fix an illegal leading one.
+	 *
+	 * Returns false for an empty tag too, so a single call covers both refusals. Callers that want
+	 * to distinguish "empty" from "malformed" for messaging purposes should test IsEmpty() first.
+	 *
+	 * DELIBERATELY A PREDICATE, NOT A SANITISER. The tag must be REFUSED, never silently rewritten:
+	 * a rewrite would be baked into a permanent prim name that the user never saw and cannot undo.
+	 */
+	static bool IsValidBlockoutTag(const FString& Tag);
+
+	/**
+	 * Resolve the project root a blockout copy is written into: the caller-supplied override if it
+	 * is non-empty, otherwise Theatre Stage Settings -> RootPath.
+	 *
+	 * THE ONE PLACE THE SETTING IS READ for the blockout path, so AddAssetToStage's backstop and the
+	 * drop site's user-facing refusal can never disagree about what "no root configured" means.
+	 * Returns empty when neither source supplies one - which is fatal, not a warning: the Python
+	 * handler has nowhere to copy the kit item to and raises.
+	 */
+	static FString ResolveBlockoutRootPath(const FTheatreBlockoutPlacement& Blockout);
 
 	/** Function to add a camera to a stage */
 	static void AddCameraToStage(const AUsdStageActor* Stage, FVector Location, FRotator Rotation);

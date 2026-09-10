@@ -1,0 +1,19 @@
+#usda 1.0
+(
+    defaultPrim = "cube"
+    upAxis = "Y"
+    metersPerUnit = 1
+)
+
+def Xform "cube" (
+    kind = "component"
+    variants = {string prpType = "base"}
+    variantSets = ["prpType"]
+)
+{
+    variantSet "prpType" = {
+        "base" (
+            payload = @luk/cube_luk.usda@</cube>
+        ) {}
+    }
+}

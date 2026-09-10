@@ -1,0 +1,19 @@
+#usda 1.0
+(
+    defaultPrim = "sphere"
+    upAxis = "Y"
+    metersPerUnit = 1
+)
+
+def Xform "sphere" (
+    kind = "component"
+    variants = {string prpType = "base"}
+    variantSets = ["prpType"]
+)
+{
+    variantSet "prpType" = {
+        "base" (
+            payload = @luk/sphere_luk.usda@</sphere>
+        ) {}
+    }
+}

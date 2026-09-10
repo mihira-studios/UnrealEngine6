@@ -45,6 +45,8 @@ All USD manipulation goes through a single dispatch path:
 1. **C++ side** — `UTheatreStatics::TheatreExecutePythonCmd()` (`Source/Theatre/Public/TheatreStatics.h`) serializes a command + args to JSON, base64-encodes it, and calls the Python plugin.
 2. **Python side** — `theatre_dispatch(b64_str)` in `Content/Python/scripts/theatre_dispatch.py` decodes and routes to a registered handler.
 
+**Kwargs wiring fix.** `TheatreExecutePythonCmd` builds a `kwargs` JSON object from its `KeyArgs` map but, until this session, never attached it to the outgoing payload — every kwarg passed by the plugin's own C++ call sites was silently dropped and every handler ran on its declared defaults regardless of what C++ asked for. Now fixed: the object is attached whenever `KeyArgs` is non-empty; a call with no kwargs still emits a payload with no `"kwargs"` member at all, byte-identical to the old wire format. `TheatreAgentBridge` was never affected by this bug — it builds its own `{"cmd","args","kwargs"}` payload independently and forwards it verbatim.
+
 ### Adding a new command (auto-discovery — no manual registry)
 
 Handlers are discovered automatically by `theatre_dispatch._build_index()`, which appends the `THEATRE_PY_API` environment variable to `sys.path` and walks the lib subpackages in `_LIBS = ("primlib", "animlib", "assetlib", "stagelib", "querylib")` inside the **external `theatre_py` repo** (see "Python Scripts" below — the libs do not live in this plugin). There is **no** `_REGISTRY` and no thin wrappers — that older pattern is gone.
@@ -84,6 +86,9 @@ C++ types are serialized to JSON with a `__type__` discriminator that Python's `
 | Lens / focal / aperture | mm |
 | AABBs | `{"min": [x,y,z], "max": [x,y,z]}` UE cm |
 | Yaw / pitch | degrees, UE convention (yaw=0 looks +X, pitch+ looks up) |
+| Scale | `[sx, sy, sz]`, dimensionless, indexed in the **UE basis** (x fwd, y right, z up) |
+
+Scale is **dimensionless but NOT basis-invariant** — a per-axis triple is indexed by axis and must be permuted like any other axis-indexed quantity, the same as a position or direction. On a Y-up stage, UE `(x,y,z)` maps to USD `(x,z,y)`. This was a latent bug: `set_prim_transform` / `get_prim_transform` passed scale straight through with no permutation, on the reasoning that "scale is dimensionless — pass it through," which is true and irrelevant, because the permutation is not a unit change. A pillar authored `[0.4, 0.4, 3.0]` came out lying on its side, at the right volume, with no error anywhere — latent only because nothing exercised non-uniform scale until the blockout sweep. Fixed per ADR 45 (`.crew/design/45-ADR-ue-basis-scale-on-the-agent-surface.md`).
 
 All conversions live in `theatre_py/python/utils/usd_conversion_utils.py`:
 
@@ -95,6 +100,7 @@ All conversions live in `theatre_py/python/utils/usd_conversion_utils.py`:
 | `ue_rot_to_usd_world` / `usd_world_rot_to_ue` | Non-camera orientations (handedness flip only) |
 | `usd_aabb_to_ue` | Axis-aligned bounds |
 | `usd_length_to_ue_cm`, `ue_mm_to_usd_length`, `usd_length_to_ue_mm` | Scalar lengths |
+| `ue_scale_to_usd` / `usd_scale_to_ue` | Scale triples — basis permutation only, no unit scaling, no sign handling |
 
 When writing a new handler that takes or returns spatial data, **convert at the boundary**: decode UE inputs into USD-native at the top of the function, do all USD work in USD-native, encode USD outputs back to UE just before returning. Camera-aware paths (`set_prim_transform`, `get_prim_transform`) branch on `prim.IsA(UsdGeom.Camera)` to pick the right rotation conversion.
 
@@ -156,6 +162,56 @@ The SkelAnimation leaf prim is uniformly named **`Animation`** in every shot, so
 `add_asset` caches the detected SkelRoot suffix as a `custom string theatre:skelRootSuffix` attribute on the slot prim (via `primlib.set_custom_string_attr`, key constant `SKEL_ROOT_SUFFIX_KEY` in `animlib.load_skel_anim_to_layer`). `load_skel_anim_to_layer` reads it back to resolve the leaf; if absent it falls back to a digit-stripping naming convention (`<slot>/<asset_code>/root/Animation`).
 
 **Manifest filtering is mandatory.** `Usd.ClipsAPI.GenerateClipManifestFromLayers` declares *every* authored attr on the clip prims, including static `joints`/`scales` baked into the flattened clip. Both `add_shot_clip` and `update_master_clips` run `stagelib._manifest_utils.filter_manifest_to_animated` (drops attrs with no time samples) then `normalize_manifest` (typeless `def` specs) before export — otherwise `joints`/`scales` resolve from clips and shadow master's static binding.
+
+## Blockout Kit & Tag-Resolve Sweep
+
+Placeholder ("blockout") primitives let layout start before final assets exist, tagged so a later
+pass can swap each placeholder for the real published asset.
+
+### Kit content — `Content/BlockoutKit/`
+
+`kit.json` is the single source of truth: `{kitVersion, items: [{name, type, displayName, usda,
+thumbnail}]}`, paths relative to the kit root. **No bounds field** — an item's size is read off its
+*copied* dprim's authored `extent`, not off the kit. v1 ships **`props` and `characters` only** — no
+`foliage`, no `environments`.
+
+Kit items are **`def Xform` wrappers with a `geo` child** (e.g. `def Xform "cube" { def Cube "geo"
+{...} }`), never a bare gprim at the payload target. A bare gprim there composes to an **invisible**
+prim: the placement slot's local `def Xform` beats the payload's own type in the type-resolution
+order. Keep the Xform-wrapper shape — do not "simplify" a kit item flat.
+
+### The `dprims` asset category
+
+A placeholder copy is not a finished asset. It lives at
+`{RootPath}/{proj}/publish/{asset_type}/dprims/{name}/{name}.usda`, where `RootPath` is
+`UTheatreStageSettings::RootPath` (the project's **local** tree) — **not** `PROJECTS_ROOT_DIR`
+(`T:`, the managed network publish store for finished assets, which this feature never reads).
+`ensure_dprim` refuses to write if the local root resolves to the same location as `T:` (checked by
+file identity, not string comparison — a `subst`'d or mapped drive can alias the two).
+
+The payload ref authored for a placed dprim is **relative** (same-volume copy under `RootPath`); the
+ref a sweep authors when swapping to a published asset is **absolute** (`T:`, a different volume).
+Never derive that choice from whether the two volumes happen to match at runtime — pass it literally.
+
+### New handlers
+
+| Handler | Purpose |
+|---|---|
+| `assetlib.ensure_dprim` | Copy-on-first-use of a kit item's directory into the project's local dprim tree. Never overwrites an existing copy — an already-placed dprim intentionally drifts from a newer kit. Verifies the `theatre:kitVersion` stamp and that every composition dependency resolving *inside* the copied directory actually opens (catches a half-copied/half-synced directory before it becomes an unresolvable payload). |
+| `assetlib.get_asset_path` | Gained `base_root="T:"` (default unchanged, so every existing caller is byte-identical). Pass a local project root to address the dprim tree instead of the published store. |
+| `primlib.set_prim_transform_on_layer` | Layer-explicit TRS write — authors into a named layer rather than the stage's ambient edit target. Used by the sweep, which must pin every write to master regardless of what the user currently has open. |
+| `stagelib.unbind_skel_topology_from_master` | Removes a prior master-side skel binding (`Animation` prim + `skel:animationSource`). Idempotent. Must run before re-binding a slot to a *different* asset — re-binding alone leaves stale `scales` from the outgoing skeleton next to the incoming one's `joints`, and an orphaned `Animation` prim at the old skel-root suffix; neither errors. |
+| `querylib.list_blockout_tags` | Read-only census of `theatre:blockoutTag` / `theatre:blockoutState` under `/world/{scope}`, with typo near-miss detection (case collision, one-substitution, string similarity) and an `untagged_dprims` list for prims hand-authored under a `dprims` payload path without ever being tagged. |
+| `querylib.plan_blockout_sweep` | Read-only. Evaluates a `{tag: {asset_type, asset_category, asset_name, scale_policy}}` mapping against the tagged prims on a stage and returns a plan plus a `plan_token`. |
+| `stagelib.apply_blockout_sweep` | The **only** writing call in the sweep. Re-points each planned prim's payload at its published asset, refreshes the master-side skel binding, optionally authors the planned scale, and marks the prim resolved. See "Mutation classification" note in `.crew/design/41-brief-theatre-mcp-cpp-server.md` — this is the mutating half of the pair. |
+
+Non-dispatchable (underscore-prefixed, not part of the tool surface): `primlib/_payload_authoring.py`,
+`primlib/_skel_authoring.py`, `primlib/_xform_authoring.py`, `utils/extent_utils.py`.
+
+Design record: `.crew/design/42-brief-blockout-primitives-and-tag-resolve.md` (brief) →
+`.crew/design/43-architecture-blockout-primitives-and-tag-resolve.md` (architecture) →
+`.crew/design/44-ADR-dprim-copy-on-first-use-relative-payload.md` and
+`.crew/design/45-ADR-ue-basis-scale-on-the-agent-surface.md` (the two one-way doors).
 
 ## Python Scripts — plugin vs. external `theatre_py` repo
 
