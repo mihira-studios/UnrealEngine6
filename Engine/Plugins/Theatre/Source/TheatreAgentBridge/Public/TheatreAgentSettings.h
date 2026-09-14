@@ -10,7 +10,9 @@
  * Project-level settings for the Theatre autonomous agent stack.
  *
  * - ChatBackendUrl: where the in-editor chat panel posts user prompts.
- *   Defaults to the local agent host that lives in Tools/AgentHost.
+ *   Defaults to a localhost agent host. (Tools/AgentHost is deprecated as of
+ *   2026-09-10 and must not be revived; the bridge no longer reads anything
+ *   from it, including its token.)
  *
  * - ToolBridgePort: TCP port the in-editor TheatreAgentBridge HTTP server
  *   binds to (localhost only). The agent host POSTs tool calls here.

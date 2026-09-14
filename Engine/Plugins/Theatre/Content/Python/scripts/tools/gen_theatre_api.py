@@ -428,19 +428,51 @@ def generate(output_dir: str | None = None) -> dict:
 
 
 def is_stale() -> bool:
-    """True iff any lib module mtime is newer than EITHER artifact (or one is missing)."""
+    """True iff any lib module mtime is newer than EITHER artifact (or one is missing).
+
+    FIXED 2026-09-11. This function was hard-wired to False and had been since
+    the handler libs moved out of the plugin into the external `theatre_py`
+    repo. It resolved each lib as `{scripts}/{lib}` -- the OLD in-plugin
+    location -- so all five `lib_dir.exists()` checks failed, every iteration
+    hit `continue`, the loop never compared a single mtime, and the only path
+    to True left was an artifact being absent entirely.
+
+    The visible cost: `theatre_dispatch` calls this on import to keep
+    `theatre_api.pyi` and `theatre_tools.json` current, so the tool spec the
+    MCP server and every agent read silently stopped tracking the handler
+    surface. It was found five weeks stale (88 tools against 94 real handlers,
+    missing the entire blockout surface) and needed three manual regenerations
+    in one day before anyone looked here.
+
+    Now resolves the libs the same way `_iter_dispatchable_modules` does --
+    through THEATRE_PY_API -- so the two cannot disagree about where the
+    handlers live. Walks recursively: a lib's subpackages count too.
+    """
     base = Path(__file__).resolve().parent.parent
     artifacts = [base / "theatre_api.pyi", base / "theatre_tools.json"]
     if any(not a.exists() for a in artifacts):
         return True
     oldest_mtime = min(a.stat().st_mtime for a in artifacts)
 
+    # Same root the generator imports from, not the plugin tree.
+    libs_root = Path(ttr_py_api_loc) / "theatre_py" / "python"
+    seen_any = False
     for lib in _LIBS:
-        lib_dir = base / lib
-        if not lib_dir.exists():
+        lib_dir = libs_root / lib
+        if not lib_dir.is_dir():
             continue
-        for f in lib_dir.iterdir():
-            if f.suffix == ".py" and not f.name.startswith("_"):
-                if f.stat().st_mtime > oldest_mtime:
-                    return True
+        seen_any = True
+        for f in lib_dir.rglob("*.py"):
+            if f.name.startswith("_"):
+                continue
+            if f.stat().st_mtime > oldest_mtime:
+                return True
+
+    if not seen_any:
+        # THEATRE_PY_API is wrong or unset: we cannot tell whether the
+        # artifacts are current. Say so loudly rather than reporting "fresh",
+        # which is the failure mode this function just spent five weeks in.
+        print(f"gen_theatre_api.is_stale: no handler libs found under "
+              f"{libs_root} -- THEATRE_PY_API is unset or wrong, so staleness "
+              f"cannot be determined. Artifacts are NOT being checked.")
     return False

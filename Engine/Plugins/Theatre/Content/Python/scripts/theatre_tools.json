@@ -149,7 +149,7 @@
     },
     {
       "name": "create_camera_anim_take",
-      "description": "Write a take whose entire content is one sublayer entry pointing at\n`anim_file_path`, then activate it on the layout.\n\nThe take is a pure stub \u2014 no prim specs, no payload, no reference, and no\ncopied opinions. That is load-bearing, not minimalism:\n\n`add_camera` authors `xformOp:translate` / `xformOp:orient` as **defaults**\ninto the stage's edit target, which in shot context is `edits.usda` \u2014 a\nmember of the layout's root LayerStack. Under LIVRPS, direct opinions\nanywhere in the root LayerStack outrank the contents of any payload or\nreference arc introduced by a layer in that stack, so a payloaded camera can\nnever override `edits.usda`; it just sits still, silently. Sublayers instead\nsplice **transitively** into the parent LayerStack \u2014 the composed order\nbecomes `lay, take, anim_file, edits` \u2014 which puts `anim_file` stronger than\n`edits.usda` at full direct-opinion strength. Its timeSamples then win,\nbecause value resolution takes the strongest spec holding *any* value and\nnever falls through from a strong default to a weak timeSample.\n\nBecause composition does all the work, transform and camera intrinsics\n(focalLength, focusDistance, fStop, apertures, clippingRange, \u2026) resolve\nthrough automatically. Nothing here enumerates attributes.\n\nArgs:\n    layout_layer_path: Shot's layout (`lay`) layer .usda, i.e.\n                       `{shot_root}/lay/layout/{ver}/{seq}_{shot}_lay_{ver}.usda`.\n    prim_path:         Prim the animation lands on, e.g.\n                       \"/world/sq01/cameras/camera1\". Must be an absolute\n                       prim path and must exist verbatim in the source \u2014\n                       sublayers do not remap paths.\n    anim_file_path:    DCC-exported animation layer. Sublayered in place; it\n                       is never copied into the take directory.\n    prefix:            Take-family name, e.g. \"dcc\". Also the version-folder\n                       prefix, matching save_animation's \"vcam\"/\"controller\".\n\nReturns:\n    Absolute path to the created take .usda.",
+      "description": "Write a take whose entire content is one sublayer entry pointing at\n`anim_file_path`, then activate it on the layout.\n\nThe take is a pure stub \u2014 no prim specs, no payload, no reference, and no\ncopied opinions. That is load-bearing, not minimalism:\n\n`add_camera` authors `xformOp:translate` / `xformOp:orient` as **defaults**\ninto the stage's edit target, which in shot context is `edits.usda` \u2014 a\nmember of the layout's root LayerStack. Under LIVRPS, direct opinions\nanywhere in the root LayerStack outrank the contents of any payload or\nreference arc introduced by a layer in that stack, so a payloaded camera can\nnever override `edits.usda`; it just sits still, silently. Sublayers instead\nsplice **transitively** into the parent LayerStack \u2014 the composed order\nbecomes `lay, take, anim_file, edits` \u2014 which puts `anim_file` stronger than\n`edits.usda` at full direct-opinion strength. Its timeSamples then win,\nbecause value resolution takes the strongest spec holding *any* value and\nnever falls through from a strong default to a weak timeSample.\n\nBecause composition does all the work, transform and camera intrinsics\n(focalLength, focusDistance, fStop, apertures, clippingRange, \u2026) resolve\nthrough automatically. Nothing here enumerates attributes.\n\nArgs:\n    layout_layer_path: Shot's layout (`lay`) layer .usda, in the shape\n                       `utils/shot_layout_shape.py` owns -- spelled by\n                       `layout_path_shape()`, and read back apart by its\n                       inverse `_layout_path_parts` below.\n    prim_path:         Prim the animation lands on, e.g.\n                       \"/world/sq01/cameras/camera1\". Must be an absolute\n                       prim path and must exist verbatim in the source \u2014\n                       sublayers do not remap paths.\n    anim_file_path:    DCC-exported animation layer. Sublayered in place; it\n                       is never copied into the take directory.\n    prefix:            Take-family name, e.g. \"dcc\". Also the version-folder\n                       prefix, matching save_animation's \"vcam\"/\"controller\".\n\nReturns:\n    Absolute path to the created take .usda.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -178,7 +178,7 @@
     },
     {
       "name": "deactivate_take",
-      "description": "",
+      "description": "Deactivate an anim take by removing its layer from the layout's sublayers.\n\nEdits `layout_layer_path`'s subLayerPaths at the Sdf level and re-flattens\nthe stage for clips. The take FILE is left on disk untouched -- this\ndeactivates, it does not delete.\n\nArgs:\n    layout_layer_path: The layout layer whose sublayer list is edited.\n    take_file_path: The take layer to remove from that list.\n\nReturns:\n    None.\n\nRaises:\n    RuntimeError: `layout_layer_path` cannot be opened.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -261,7 +261,7 @@
     },
     {
       "name": "import_camera_take",
-      "description": "Args:\n    layout_layer_path: Target shot's layout (`lay`) layer .usda, e.g.\n                       .../sequences/{seq}/{shot}/lay/layout/{ver}/\n                       {seq}_{shot}_lay_{ver}.usda.\n    prim_path:         EXISTING Theatre camera prim path receiving the\n                       animation. Forwarded verbatim to\n                       import_camera_animation.\n    source_file_path:  External USD file containing the DCC camera\n                       export. Forwarded verbatim to\n                       import_camera_animation.\n    shot_start:        Target shot's LOCAL frame range start, as a raw\n                       USD frame number (matches import_camera_animation's\n                       own shot_start contract -- the C++ call site casts\n                       this straight from FFrameNumber.Value, the same\n                       raw-frame-number convention already used\n                       elsewhere at this boundary, e.g. FTheatreShot's\n                       \"shot_start\" JSON field).\n    prefix:            Take-family/version-folder prefix. Forwarded\n                       verbatim to import_camera_animation. Default\n                       \"import\".\n\nReturns:\n    Absolute path to the created take .usda (import_camera_animation's\n    own return value).\n\nRaises:\n    RuntimeError: layout_layer_path does not sit at the documented\n                 sequences/{seq}/{shot}/lay/layout/{ver}/... depth, so\n                 the derived stage_path does not exist on disk (fails\n                 here, loudly, rather than handing a bad stage_path down\n                 to import_camera_animation for a less clear failure);\n                 source_file_path contains zero camera prims; or\n                 source_file_path contains more than one camera prim\n                 (explicit selection is required and no picker UI exists\n                 yet -- see the multi-camera RuntimeError below). Also\n                 propagates any RuntimeError import_camera_animation\n                 itself raises (bad target prim_path, bad source prim,\n                 non-identity scale on the source xform, source authors\n                 nothing promotable, etc.).",
+      "description": "Args:\n    layout_layer_path: Target shot's layout (`lay`) layer .usda, under\n                       .../sequences/{seq}/{shot}/ and in the shape\n                       `utils/shot_layout_shape.py` owns (spelled by\n                       `layout_path_shape()`).\n    prim_path:         EXISTING Theatre camera prim path receiving the\n                       animation. Forwarded verbatim to\n                       import_camera_animation.\n    source_file_path:  External USD file containing the DCC camera\n                       export. Forwarded verbatim to\n                       import_camera_animation.\n    shot_start:        Target shot's LOCAL frame range start, as a raw\n                       USD frame number (matches import_camera_animation's\n                       own shot_start contract -- the C++ call site casts\n                       this straight from FFrameNumber.Value, the same\n                       raw-frame-number convention already used\n                       elsewhere at this boundary, e.g. FTheatreShot's\n                       \"shot_start\" JSON field).\n    prefix:            Take-family/version-folder prefix. Forwarded\n                       verbatim to import_camera_animation. Default\n                       \"import\".\n\nReturns:\n    Absolute path to the created take .usda (import_camera_animation's\n    own return value).\n\nRaises:\n    RuntimeError: layout_layer_path does not sit at the depth the shared\n                 layout shape documents (`utils/shot_layout_shape.py`), so\n                 the derived stage_path does not exist on disk (fails\n                 here, loudly, rather than handing a bad stage_path down\n                 to import_camera_animation for a less clear failure);\n                 source_file_path contains zero camera prims; or\n                 source_file_path contains more than one camera prim\n                 (explicit selection is required and no picker UI exists\n                 yet -- see the multi-camera RuntimeError below). Also\n                 propagates any RuntimeError import_camera_animation\n                 itself raises (bad target prim_path, bad source prim,\n                 non-identity scale on the source xform, source authors\n                 nothing promotable, etc.).",
       "parameters": {
         "type": "object",
         "properties": {
@@ -460,6 +460,86 @@
       "x-lib": "animlib"
     },
     {
+      "name": "author_kit_item",
+      "description": "Author a new kit item directory and register it in `kit.json`.\n\nArgs:\n    kit_root:     Absolute path to the kit root (the directory holding\n                  `kit.json`), e.g. `.../Content/BlockoutKit`.\n    item_name:    Kit item name; also the directory name, layer stem, and\n                  USD prim name (e.g. 'arch'). Must match\n                  ^[a-z][a-z0-9_]*$.\n    item_type:    Kit item type segment (e.g. 'props'). Must match\n                  ^[a-z][a-z0-9_]*$ -- it is joined straight onto\n                  kit_root and the result reaches shutil.rmtree.\n    crate_path:   Absolute path to the lead-exported binary crate. Its\n                  layer must open and its defaultPrim must be named\n                  `item_name` -- this function authors NO geometry, it\n                  only wraps this crate.\n    color_rgb:    [r, g, b] linear color for this item's material\n                  (kit items keep their own per-item color; unlike the\n                  previz material, nothing pins this to grey).\n    display_name: Human-readable name for kit.json. Defaults to\n                  `item_name.title()`.\n    overwrite:    Added parameter (not in the illustrative brief\n                  signature) -- REQUIRED by the same brief's own next\n                  sentence (\"refuse to overwrite ... unless an explicit\n                  overwrite=True-style opt-in is passed\"). Without it\n                  there is no way to satisfy that requirement at all.\n                  False refuses with a message naming what already\n                  exists; nothing is written in that case.\n\nReturns:\n    {\"item_dir\", \"interface\", \"layers\": [...], \"crate\", \"thumbnail\",\n     \"thumbnail_written\": False, \"composed_bound\": {...}}\n    `thumbnail` is where a PNG belongs, not a file that exists -- this\n    handler authors none and no longer registers the path in kit.json.\n\nRaises:\n    ValueError: item_name or item_type is not ^[a-z][a-z0-9_]*$.\n        Nothing is written.\n    PathEscapeError: the resolved item directory does not lie inside\n        kit_root. Nothing is written or deleted.\n    FileExistsError: the item directory already exists and overwrite\n        is not True. Nothing is written.\n    FileNotFoundError / ValueError / RuntimeError: crate_path does not\n        exist, will not open, or its defaultPrim does not match\n        item_name (see stagelib._wrapper_layers.verify_crate_root).\n    WrappedAssetCompositionError: the layers were written but do not\n        compose (an internal ref does not resolve, or the composed item\n        has an empty bound). kit.json is NOT updated in that case.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "kit_root": {
+            "type": "string"
+          },
+          "item_name": {
+            "type": "string"
+          },
+          "item_type": {
+            "type": "string"
+          },
+          "crate_path": {
+            "type": "string"
+          },
+          "color_rgb": {
+            "type": "array"
+          },
+          "display_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "overwrite": {
+            "type": "boolean",
+            "default": false
+          }
+        },
+        "required": [
+          "kit_root",
+          "item_name",
+          "item_type",
+          "crate_path",
+          "color_rgb"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "assetlib"
+    },
+    {
+      "name": "ensure_dprim",
+      "description": "Ensure a blockout dprim exists in the project's local tree; copy it once.\n\nArgs:\n    proj_name:      Project code, e.g. 'bb3'.\n    asset_type:     Kit item type segment, e.g. 'props'.\n    asset_name:     Kit item name / layer stem, e.g. 'cube'.\n    proj_root:      Absolute LOCAL project root (UTheatreStageSettings::\n                    RootPath). Required and explicit -- never derived from\n                    get_context().\n    kit_source_dir: Absolute path to the kit item's DIRECTORY inside the UE\n                    plugin. Supplied by the C++ caller. When omitted, falls\n                    back to `${THEATRE_BLOCKOUT_KIT_DIR}/{asset_type}/\n                    {asset_name}`. The kwarg wins when both are present.\n\nReturns:\n    {\"path\": str, \"copied\": bool, \"kit_version\": str}\n\n    `kit_version` is always read back off the FINAL file on disk, never\n    taken from the shipped kit.json -- on the skip path and on the\n    lost-the-race path the file's own stamp is the only truthful answer.\n\nRaises:\n    DprimRootCollisionError: the dprim root resolves to the managed publish\n        store. Nothing is written.\n    RuntimeError / OSError: the kit item or the kit manifest could not be\n        read, the staged copy could not be renamed into place (see\n        _publish_tmp_dir), or the resulting dprim failed verification. Loud\n        is deliberate -- an unverified dprim becomes an unresolvable payload\n        that add_payload would report as success.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "proj_name": {
+            "type": "string"
+          },
+          "asset_type": {
+            "type": "string"
+          },
+          "asset_name": {
+            "type": "string"
+          },
+          "proj_root": {
+            "type": "string"
+          },
+          "kit_source_dir": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "proj_name",
+          "asset_type",
+          "asset_name",
+          "proj_root"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "assetlib"
+    },
+    {
       "name": "fetch_asset_categories",
       "description": "Docstring for fetch_asset_categories\n\n:param proj_code: The project code to fetch categories for. Falls back to\n    the MVL_PROJECT env var (context.proj) when not given.\n:return: The project data as a dictionary.\n:rtype: dict",
       "parameters": {
@@ -619,7 +699,7 @@
     },
     {
       "name": "get_asset_path",
-      "description": "Construct the asset path based on category, type, and name",
+      "description": "Construct the asset path based on category, type, and name\n\nArgs:\n    proj_name:      Project code, e.g. 'bb3'.\n    asset_category: Category segment, e.g. 'characters' (or 'dprims' for\n                    blockout placeholders).\n    asset_type:     Type segment, e.g. 'props'.\n    asset_name:     Asset code; also the layer stem.\n    base_root:      Root the '{proj}/publish/...' tail hangs off. Defaults\n                    to 'T:' -- the studio's managed network publish store --\n                    so every pre-existing caller is byte-identical. Pass a\n                    LOCAL project root (UTheatreStageSettings::RootPath) to\n                    address a per-project tree instead; that is what\n                    ensure_dprim does for blockout placeholders, which are\n                    not finished assets and never live on T:.\n\nNOTE the parameter order is (category, type) while the PATH order is\n(type, category). That inversion is long-standing and load-bearing for\nevery existing caller -- do not \"fix\" it.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -634,6 +714,10 @@
           },
           "asset_name": {
             "type": "string"
+          },
+          "base_root": {
+            "type": "string",
+            "default": "T:"
           }
         },
         "required": [
@@ -648,7 +732,7 @@
     },
     {
       "name": "get_type_for_asset",
-      "description": "",
+      "description": "Map a full asset-type name to its three-letter stage scope code.\n\nprops -> 'prp', environments -> 'env', characters -> 'chr',\nfoliage -> 'fol'. These are the scope directory names under\n`/world/{scope}/` in Theatre's stage convention.\n\nArgs:\n    asset_type: Full asset type name, lower-case.\n\nReturns:\n    str -- the three-letter code, or **'misc'** for any unrecognised\n    input. It does NOT raise on an unknown type, so a typo silently\n    becomes 'misc' rather than an error.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -664,8 +748,120 @@
       "x-lib": "assetlib"
     },
     {
+      "name": "publish_assembly",
+      "description": "Publish a previz assembly around `crate_path`.\n\nArgs:\n    proj_root:  The project's LOCAL tree (UTheatreStageSettings::\n                RootPath). REQUIRED, absolute. Never PROJECTS_ROOT_DIR,\n                never 'T:', never get_context().\n    proj_name:  Project code, e.g. 'bb3'. Must match\n                ^[a-z][a-z0-9_]*$ -- it is a path segment.\n    asset_type: 'props' or 'foliage'.\n    asset_name: Assembly name; also the directory name, layer stem and\n                root prim name. Must match ^[a-z][a-z0-9_]*$, the SAME\n                compiled pattern stagelib.create_assembly_draft enforces\n                (utils.path_safety.LOWER_SNAKE_NAME).\n    crate_path: Absolute path to the flattened binary crate. Its layer\n                must open and its defaultPrim must be named asset_name.\n    recipe:     Free-form dict describing how the assembly was built.\n                May carry a 'kit_version' key (see module docstring);\n                optionally stamped as customData on the interface root\n                (see _maybe_stamp_recipe) if it is easy and lossless --\n                whether that stamp is required at all is unruled.\n    overwrite_token: Accepted but NOT honoured -- see\n                AssemblyOverwriteBlockedError. Kept in the signature so\n                it can be frozen for downstream skills without a later\n                breaking change.\n\nReturns:\n    {\"interface_path\": str, \"layers\": [str, ...], \"overwrote\": bool,\n     \"recipe_stamped\": bool, \"composed_bound\": {\"bound_min\", \"bound_max\"}}\n    `overwrote` is always False today -- a True path does not exist yet.\n    `recipe_stamped` is False when no recipe was given OR when the recipe\n    was not Sdf-authorable (see _maybe_stamp_recipe); it is reported\n    because a failed provenance stamp was previously invisible.\n\nRaises:\n    ValueError: bad asset_type, missing required args, an illegal\n        proj_name/asset_name, or crate_path's root prim does not match\n        asset_name.\n    PathEscapeError: the resolved assembly root does not lie inside\n        proj_root. Nothing is written.\n    DprimRootCollisionError: proj_root resolves to the same location as\n        the managed publish store ('T:'). Nothing is written.\n    AssemblyOverwriteBlockedError: the target v000 assembly already\n        exists, OR the target directory holds a PARTIAL previz publish\n        from an earlier failed run. Nothing is written.\n    WrappedAssetCompositionError: the layers were written but do not\n        compose -- an internal ref does not resolve, or the composed root\n        prim has an empty bound. The tree is LEFT ON DISK for inspection\n        and the next call refuses it as a partial publish.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "proj_root": {
+            "type": "string"
+          },
+          "proj_name": {
+            "type": "string"
+          },
+          "asset_type": {
+            "type": "string"
+          },
+          "asset_name": {
+            "type": "string"
+          },
+          "crate_path": {
+            "type": "string"
+          },
+          "recipe": {
+            "type": "object"
+          },
+          "overwrite_token": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "proj_root",
+          "proj_name",
+          "asset_type",
+          "asset_name",
+          "crate_path",
+          "recipe"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "assetlib"
+    },
+    {
+      "name": "add_assembly_part",
+      "description": "Place one kit primitive into an assembly draft at a stated SIZE in UE cm.\n\nArgs:\n    draft_layer:    The draft layer from stagelib.create_assembly_draft.\n    asset_name:     The assembly name; the draft's root prim is\n                    /{asset_name} and the part lands beneath it.\n    kit_item:       Blockout kit item name, e.g. 'cube', 'slab', 'arch'.\n    size_cm:        [x, y, z] DIMENSION in UE cm -- how big the part should\n                    BE. Not a scale factor.\n    location_cm:    [x, y, z] UE cm, in the assembly's own space.\n    rotate:         Optional Gf.Quatf in UE WORLD convention. Passed\n                    straight to apply_trs_on_layer with is_camera=False.\n    part_name:      Optional explicit prim name; otherwise\n                    '{kit_item}_{NNN}' with the lowest free ordinal.\n    proj_root:      The resolved UTheatreStageSettings::RootPath. Required\n                    -- it is where the part's dprim copy lands.\n    proj_name:      Project code, e.g. 'bb3'. Required.\n    kit_source_dir: Absolute path to the kit item's directory. None falls\n                    back to $THEATRE_BLOCKOUT_KIT_DIR/{type}/{item}.\n    kit_item_type:  TYPE segment for the kit item and its dprim copy.\n                    Defaults to 'props' because that is the type of every\n                    kit item EXCEPT 'manny'. The shipped kit.json carries\n                    14 items: 13 of type 'props', plus 'manny' of type\n                    'characters'. PASS kit_item_type='characters' FOR\n                    MANNY -- leaving the default looks up a prop named\n                    'manny', which does not exist. NOT part of the design's\n                    stated signature -- see the note below.\n\nReturns:\n    {\"prim_path\": str,\n     \"solved_scale_ue\": [sx, sy, sz],      # UE basis, dimensionless\n     \"source_extent_cm\": {\"min\":[...], \"max\":[...], \"size\":[...]},\n     \"notes\": [str, ...]}\n\nRaises:\n    ValueError:   flat axis given a thickness, illegal/duplicate part name,\n                  part limit reached, missing proj_root/proj_name.\n    RuntimeError: the draft root prim is absent, or the dprim cannot be\n                  measured.\n    PayloadRefError: the payload was not authored as demanded.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "draft_layer": {
+            "type": "string"
+          },
+          "asset_name": {
+            "type": "string"
+          },
+          "kit_item": {
+            "type": "string"
+          },
+          "size_cm": {
+            "type": "array"
+          },
+          "location_cm": {
+            "type": "array"
+          },
+          "rotate": {
+            "default": null
+          },
+          "part_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "proj_root": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "proj_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "kit_source_dir": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "kit_item_type": {
+            "type": "string",
+            "default": "props"
+          }
+        },
+        "required": [
+          "draft_layer",
+          "asset_name",
+          "kit_item",
+          "size_cm",
+          "location_cm"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "primlib"
+    },
+    {
       "name": "add_asset",
-      "description": "Orchestrator: resolve type/path, generate unique prim name, define prim,\nadd payload, set translate. Does NOT save \u2014 the save prompt persists the\ntarget layer later.\n\nargs:\n    stage_path (str): On-disk path to the Sequence/Shot USD file\n    asset_type (str): Type of the asset (e.g., 'props', 'environments', 'characters')\n    asset_category (str): Category of the asset (e.g., 'furniture', 'nature', 'humans')\n    asset_name (str): Name of the asset (e.g., 'chair_01')\n    location (list): [x, y, z] location to place the asset at",
+      "description": "Orchestrator: resolve type/path, generate unique prim name, define prim,\nadd payload, set translate. Does NOT save \u2014 the save prompt persists the\ntarget layer later.\n\nTwo placement paths share this one entry point, and they differ ONLY in\nwhere the payload comes from and what bookkeeping rides along:\n\n  * CATALOG (default) \u2014 the published asset on T:. The payload ref is\n    absolute, because T: and the project drive are different volumes.\n  * BLOCKOUT (`blockout_tag` given, `asset_category` in\n    BLOCKOUT_CATEGORIES) \u2014 a placeholder living in the project's own tree\n    under `proj_root`, so its payload ref is RELATIVE and the master layer\n    stays portable. Three `theatre:blockout*` attributes make the prim\n    findable by the later resolve sweep. Two sub-cases:\n      - 'dprims': one kit primitive, COPIED here on first use by\n        ensure_dprim.\n      - 'previz': an agent-emitted assembly, ALREADY published by its\n        emitter. No copy step; the path is resolved with an explicit\n        base_root and its existence is checked before authoring.\n\nargs:\n    stage_path (str): On-disk path to the Sequence/Shot USD file\n    asset_type (str): Type of the asset (e.g., 'props', 'environments', 'characters')\n    asset_category (str): Category of the asset (e.g., 'furniture', 'nature', 'humans').\n        Any member of BLOCKOUT_CATEGORIES ('dprims', 'previz') marks a\n        blockout placement and REQUIRES blockout_tag; conversely a\n        blockout_tag is rejected for any other category.\n    asset_name (str): Name of the asset (e.g., 'chair_01')\n    location (list): [x, y, z] UE cm location to place the asset at\n    name_base (str): Base handed to gen_unique_asset_name instead of\n        asset_name. Blockout placement passes '<tag>_' so a run of\n        placements reads pillar_1, pillar_2, ... rather than cube1, cube2.\n        When blockout_tag is set and name_base is omitted, it defaults to\n        f\"{blockout_tag}_\" -- this makes the <tag>_<N> naming invariant\n        STRUCTURAL rather than dependent on the caller remembering to\n        pass it. The C++ drag-drop path already passes it explicitly and\n        is unaffected; an explicitly-supplied name_base always wins.\n    blockout_tag (str): Free-form blockout tag. ITS PRESENCE IS THE\n        BLOCKOUT FLAG \u2014 there is no separate boolean, because two fields\n        that can disagree is a bug generator.\n    kit_source_dir (str): Absolute path to the kit item's directory,\n        passed by the C++ caller. None falls back to\n        $THEATRE_BLOCKOUT_KIT_DIR/{asset_type}/{asset_name}. Used by the\n        'dprims' path ONLY -- a 'previz' assembly has no kit source and\n        never reads this or the env var behind it.\n    proj_root (str): The resolved UTheatreStageSettings::RootPath.\n        REQUIRED for a blockout placement, and passed explicitly \u2014\n        never taken from get_context() or PROJECTS_ROOT_DIR, which point\n        at the network published-asset store. For 'previz' it is also the\n        base_root handed to get_asset_path, so an absent or wrong value\n        is what would aim the assembly's payload at T:.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -683,6 +879,34 @@
           },
           "location": {
             "type": "array"
+          },
+          "name_base": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "blockout_tag": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "kit_source_dir": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "proj_root": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
           }
         },
         "required": [
@@ -698,7 +922,7 @@
     },
     {
       "name": "add_camera",
-      "description": "Create a camera prim on the stage and author intrinsics + transform to\nthe stage's current edit target (master in non-shot, the shot's edits layer in the shot context).\n\nArgs:\n    stage_path:               Stage root .usda.\n    location:                 [x,y,z] UE world-space cm.\n    rotation:                 Gf.Quatf \u2014 UE camera orientation.\n    focal_mm:                 Focal length in mm (default 35).\n    horizontal_aperture_mm:   Sensor width in mm (default 36).\n    vertical_aperture_mm:     Sensor height in mm (default 24).\n    f_stop:                   Aperture f-number; skipped when None.\n    focus_distance_cm:        Focus plane distance in UE cm; skipped when None.\n    clipping_near_cm:         Near clipping plane in UE cm; skipped when None.\n    clipping_far_cm:          Far clipping plane in UE cm; skipped when None.\n    projection:               \"perspective\" or \"orthographic\" (default perspective).",
+      "description": "Create a camera prim on the stage and author intrinsics + transform to\nthe stage's current edit target (master in non-shot, the shot's edits layer in the shot context).\n\nArgs:\n    stage_path:               Stage root .usda.\n    cam_name:                 Name of the camera prim to create (will be made unique if needed).\n    location:                 [x,y,z] UE world-space cm.\n    rotation:                 Gf.Quatf \u2014 UE camera orientation.\n    focal_mm:                 Focal length in mm (default 35).\n    horizontal_aperture_mm:   Sensor width in mm (default 36).\n    vertical_aperture_mm:     Sensor height in mm (default 24).\n    f_stop:                   Aperture f-number; skipped when None.\n    focus_distance_cm:        Focus plane distance in UE cm; skipped when None.\n    clipping_near_cm:         Near clipping plane in UE cm; skipped when None.\n    clipping_far_cm:          Far clipping plane in UE cm; skipped when None.\n    projection:               \"perspective\" or \"orthographic\" (default perspective).",
       "parameters": {
         "type": "object",
         "properties": {
@@ -710,6 +934,13 @@
           },
           "rotation": {
             "$ref": "#/$defs/Quatf"
+          },
+          "cam_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
           },
           "focal_mm": {
             "type": [
@@ -878,7 +1109,7 @@
     },
     {
       "name": "build_prim_hierarchy_over",
-      "description": "Ensure PrimSpecs exist at every level of prim_path, created as SpecifierOver.\nExisting specs (def or over) are left alone.\n\nUsed by take / override layers that only strengthen opinions on prims\ndefined elsewhere.\n\nReturns the leaf prim_path.",
+      "description": "Ensure PrimSpecs exist at every level of prim_path, created as SpecifierOver.\nExisting specs (def or over) are left alone.\n\nUsed by take / override layers that only strengthen opinions on prims\ndefined elsewhere.\n\nSAVES the layer before returning -- see the module docstring. This is the\ndocumented exception to the no-save contract the rest of the authoring\natomics follow, and callers inherit the disk write.\n\nReturns the leaf prim_path.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -995,7 +1226,7 @@
     },
     {
       "name": "get_prim_transform",
-      "description": "Read local-space xform ops from a prim and return them in UE coords.\nDoes not compose parents.\n\nHandles both decomposed ops (xformOp:translate / xformOp:orient /\nxformOp:scale) and a single xformOp:transform matrix4d, which is\nfactored into T/R/S via Gf.Transform. If both forms are present,\ndecomposed ops win per-field; the matrix only fills slots the TRS\nops did not provide.\n\nReturns:\n    {\"translate\": [x,y,z] UE cm | None,\n     \"rotate\":    {\"w\",\"x\",\"y\",\"z\"} UE quaternion | None,\n     \"scale\":     [x,y,z] | None}\n\nCamera rotations use the UE camera convention (+X fwd, +Z up).\nNon-camera rotations use UE world convention.",
+      "description": "Read local-space xform ops from a prim and return them in UE coords.\nDoes not compose parents.\n\nHandles both decomposed ops (xformOp:translate / xformOp:orient /\nxformOp:scale) and a single xformOp:transform matrix4d, which is\nfactored into T/R/S via Gf.Transform. If both forms are present,\ndecomposed ops win per-field; the matrix only fills slots the TRS\nops did not provide.\n\nReturns:\n    {\"translate\": [x,y,z] UE cm | None,\n     \"rotate\":    {\"w\",\"x\",\"y\",\"z\"} UE quaternion | None,\n     \"scale\":     [sx,sy,sz] UE basis | None}\n\nCamera rotations use the UE camera convention (+X fwd, +Z up).\nNon-camera rotations use UE world convention.\n\nScale is returned in the UE basis (usd_scale_to_ue). It is dimensionless\nbut still axis-indexed, so it carries the same basis permutation as a\nlocation: on a Y-up stage USD (sx, sy, sz) reads back as UE\n[sx, sz, sy]. See ADR-45 and set_prim_transform's `scale` note -- these\ntwo atomics MUST be converted together, because their two mirror-image\npassthroughs cancelled on a get->set round trip and hid the defect.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -1016,6 +1247,43 @@
         "required": [
           "stage_path",
           "prim_path"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "primlib"
+    },
+    {
+      "name": "place_assembly_draft",
+      "description": "Payload an assembly draft onto a stage as a tagged, `draft`-state prim.\n\nArgs:\n    stage_path:   On-disk path to the Sequence/Shot USD file.\n    draft_layer:  The draft layer from stagelib.create_assembly_draft.\n    asset_name:   The assembly name; also the draft's root prim, which is\n                  the payload target (`/{asset_name}`).\n    blockout_tag: The blockout tag. EXACTLY ONE is authored. Must be a\n                  legal USD prim-name component, because the placed prim\n                  is named `<tag>_<N>`.\n    location_cm:  [x, y, z] UE cm.\n    asset_type:   Which scope folder the prim lands in, via\n                  get_type_for_asset ('props' -> prp, 'foliage' -> fol).\n                  NOT part of the design's stated signature -- see the\n                  note below. Defaults to 'props'.\n\nReturns:\n    {\"prim_path\": str, \"master_layer\": str, \"payload_target\": str,\n     \"blockout_tag\": str, \"blockout_state\": \"draft\",\n     \"blockout_size\": str}\n\nRaises:\n    ValueError:      illegal tag, missing draft layer, or a draft layer on\n                     a different volume from the master layer.\n    RuntimeError:    no master layer in the stage's layer stack, or the\n                     draft cannot be measured.\n    PayloadRefError: the payload was not authored as demanded.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "draft_layer": {
+            "type": "string"
+          },
+          "asset_name": {
+            "type": "string"
+          },
+          "blockout_tag": {
+            "type": "string"
+          },
+          "location_cm": {
+            "type": "array"
+          },
+          "asset_type": {
+            "type": "string",
+            "default": "props"
+          }
+        },
+        "required": [
+          "stage_path",
+          "draft_layer",
+          "asset_name",
+          "blockout_tag",
+          "location_cm"
         ],
         "additionalProperties": false
       },
@@ -1294,7 +1562,7 @@
     },
     {
       "name": "set_prim_transform",
-      "description": "Set TRS on prim_path in UE coordinates. Any None arg is skipped.\n\nIf the prim's active xformOpOrder is a single combined xformOp:transform\nmatrix (e.g. authored by UE's component write-back), that matrix is\ndecomposed, overlaid with whichever of translate/rotate/scale were\npassed (components left as None keep their current decomposed value),\nand re-set as a matrix. This avoids authoring a separate translate/\norient/scale op that xformOpOrder would never reference and USD would\ntherefore silently ignore.\n\nOtherwise, existing ops of the same type are updated; missing ops are\nadded and xformOpOrder is re-set to standard TRS so partial-op prims\ncompose correctly.\n\nArgs:\n    translate: [x, y, z] UE world cm.\n    rotate:    Gf.Quatf in UE conventions. If the prim is a\n               UsdGeomCamera, the +X-fwd / +Z-up camera axes are\n               remapped to USD's -Z-fwd / +Y-up. Otherwise only the\n               world-space handedness flip is applied.\n    scale:     [sx, sy, sz]. Scale is dimensionless \u2014 passed through.",
+      "description": "Set TRS on prim_path in UE coordinates. Any None arg is skipped.\n\nIf the prim's active xformOpOrder is a single combined xformOp:transform\nmatrix (e.g. authored by UE's component write-back), that matrix is\ndecomposed, overlaid with whichever of translate/rotate/scale were\npassed (components left as None keep their current decomposed value),\nand re-set as a matrix. This avoids authoring a separate translate/\norient/scale op that xformOpOrder would never reference and USD would\ntherefore silently ignore.\n\nOtherwise, existing ops of the same type are updated; missing ops are\nadded and xformOpOrder is re-set to standard TRS so partial-op prims\ncompose correctly.\n\nWrites into the stage's CURRENT edit target. To target a specific layer\ninstead, use set_prim_transform_on_layer. Both share one implementation\n(primlib._xform_authoring.apply_trs_on_layer).\n\nArgs:\n    translate: [x, y, z] UE world cm.\n    rotate:    Gf.Quatf in UE conventions. If the prim is a\n               UsdGeomCamera, the +X-fwd / +Z-up camera axes are\n               remapped to USD's -Z-fwd / +Y-up. Otherwise only the\n               world-space handedness flip is applied.\n    scale:     [sx, sy, sz] in the UE basis, converted to the USD basis\n               by ue_scale_to_usd.\n\n               Scale is dimensionless, and that is exactly why this\n               looked like it needed no conversion for the life of this\n               function -- but dimensionless only exempts a quantity\n               from the metersPerUnit division, NOT from the basis\n               permutation. A per-axis scale triple is INDEXED BY AXIS,\n               so it remaps with the axes like a location or a direction\n               does: on a Y-up stage, UE [sx, sy, sz] is USD\n               (sx, sz, sy). Concretely, a 3x-tall pillar authored as\n               [0.4, 0.4, 3.0] (3x along UE +Z = up) must reach USD as\n               (0.4, 3.0, 0.4) -- passing it straight through stretches\n               it 3x along USD +Z, which is UE's +Y depth axis, and the\n               pillar lies on its side at exactly the right size with no\n               error raised anywhere. Uniform scales are invariant under\n               the permutation, which is why only non-uniform scale\n               exposes it. See ADR-45.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -1332,6 +1600,106 @@
         },
         "required": [
           "stage_path",
+          "prim_path"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "primlib"
+    },
+    {
+      "name": "set_prim_transform_on_layer",
+      "description": "Layer-explicit counterpart to set_prim_transform: identical semantics and\nidentical conversions, but the opinion is authored into `layer_path`\nrather than into whatever the stage's current edit target happens to be.\n\nExists for the blockout sweep, which places many prims and must pin each\ntransform to a chosen layer instead of depending on ambient edit-target\nstate. Ordinary placement should keep using set_prim_transform.\n\nNOT a replacement for set_static_xform_on_layer: that one deliberately\nauthors a forced single time sample for clip-resident layers. This one\nauthors plain default-time opinions.\n\nDoes NOT save -- same contract as set_prim_transform / add_asset; the\nsave prompt persists the layer.\n\nArgs:\n    layer_path: Layer to author into. Must be in the stage's layer stack;\n                raises otherwise, because an edit target on an unrelated\n                layer would author opinions that never compose.\n    stage_path: On-disk path to the stage. Supplies the composed read of\n                the prim's current xform ops plus the up-axis /\n                metersPerUnit used for UE->USD conversion.\n    prim_path:  Prim path on the stage.\n    translate:  [x, y, z] UE world cm.\n    rotate:     Gf.Quatf in UE conventions (camera convention if the prim\n                IsA UsdGeomCamera, world convention otherwise).\n    scale:      [sx, sy, sz] in the UE basis -- permuted into the USD\n                basis by ue_scale_to_usd. See ADR-45.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "layer_path": {
+            "type": "string"
+          },
+          "stage_path": {
+            "type": "string"
+          },
+          "prim_path": {
+            "type": "string"
+          },
+          "translate": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "default": null
+          },
+          "rotate": {
+            "oneOf": [
+              {
+                "$ref": "#/$defs/Quatf"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "scale": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "layer_path",
+          "stage_path",
+          "prim_path"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "primlib"
+    },
+    {
+      "name": "set_shot_instance_transform",
+      "description": "Author a per-shot transform override on ONE prim, in ONE shot's edits layer.\n\nThe instance-scoped counterpart to editing an asset: the opinion lands in\nthe shot's `..._lay_{ver}_edits.usda` and nowhere else, so the published\nasset and every other shot referencing it are untouched. See the module\ndocstring for why `edits` and not `lay`.\n\nSAVES as a side effect of building the `over` chain -- see the module\ndocstring. The transform opinion itself is authored in memory; the save\nprompt (or an\nexplicit `stagelib.save_root_layer`) persists it.\n\nEvery value on this boundary is in UE conventions and is passed through\nUNCONVERTED -- `set_prim_transform_on_layer` owns all of it, including\nADR-45's scale basis permutation.\n\nArgs:\n    stage_path:   On-disk path to the SCENE ROOT\n                  (`.../sequences/{seq}/{seq}_scene.usda`) with `shot`\n                  already entered, so the shot's lay+edits are composed.\n                  NOT the shot root -- `shot_layer_paths` derives `{seq}`\n                  from the parent directory's name, which for a shot root\n                  would be the shot name.\n    shot:         Shot identifier, e.g. 'sh001'.\n    prim_path:    The placement to move, e.g.\n                  '/world/sq01/prp/brownstone_1'. Must already exist on\n                  the composed stage.\n    translate_cm: [x, y, z] UE world cm, Z-up, left-handed.\n    rotate:       Gf.Quatf in UE conventions (camera convention when the\n                  prim IsA UsdGeom.Camera, world convention otherwise --\n                  the atomic branches on that, not this handler).\n    scale:        [sx, sy, sz] indexed in the UE basis (x fwd, y right,\n                  z up). Dimensionless but NOT basis-invariant: on a Y-up\n                  stage UE (x,y,z) maps to USD (x,z,y). ADR-45.\n\nReturns:\n    True. There is no False return -- every failure raises.\n\nRaises:\n    ValueError: all three of translate_cm/rotate/scale are None; the\n                resolved target is a master layer; or the resolved target\n                lies in an asset publish tree.\n    RuntimeError: the shot has no layout version; the lay/edits layers are\n                missing on disk; no prim at prim_path on the composed\n                stage; or the edits layer is not in the stage's layer\n                stack (the shot has not been entered).\n    ShotInstanceOverriddenError: P1 -- the authored opinion is overridden\n                by a stronger layer. Rolled back before raising.\n    AssetTreeWriteError: P2 -- an asset publish layer was modified.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "shot": {
+            "type": "string"
+          },
+          "prim_path": {
+            "type": "string"
+          },
+          "translate_cm": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "default": null
+          },
+          "rotate": {
+            "oneOf": [
+              {
+                "$ref": "#/$defs/Quatf"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "scale": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "stage_path",
+          "shot",
           "prim_path"
         ],
         "additionalProperties": false
@@ -1626,7 +1994,7 @@
     },
     {
       "name": "find_prims_by_name",
-      "description": "",
+      "description": "Find prims whose LEAF NAME matches a glob. Read-only.\n\nMatching is `fnmatch` against the prim's own name only -- never against\nits full path -- so a pattern containing '/' matches nothing.\n\nArgs:\n    stage_path: Stage to open.\n    name_glob: Glob such as 'cube_*' or '*_lay'.\n\nReturns:\n    list[str] -- absolute prim paths, empty if nothing matches.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -1696,12 +2064,18 @@
     },
     {
       "name": "get_current_usd_stage",
-      "x-lib": "querylib",
-      "x-error": "import failed: No module named 'unreal'"
+      "description": "Used to get the path of the current USD stage loaded in the Scene.\nAlways use this to query the path of the currently loaded stage.\n\nReturns:\n    Path of the stage if it finds something loaded.\n\nRaises:\n    ValueError if no stage found in the session.",
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "x-lib": "querylib"
     },
     {
       "name": "get_distance_between",
-      "description": "",
+      "description": "Euclidean distance between two prims' WORLD-SPACE ORIGINS, in UE cm.\n\nThe measurement basis is the prim ORIGIN -- not a centroid, not a bounds\ncentre. For a prim whose geometry is modelled off its own origin the number\nis therefore not the distance between what you see. Use\n`get_bounds_centroid` on both prims and subtract if you want centre-to-centre.\n\nAncestors ARE composed: the transform comes from\n`UsdGeom.XformCache.GetLocalToWorldTransform`, so the result is true\nworld space regardless of what any parent authors. This is the one place on\nthe query surface where that is true -- `get_prim_transform` and\n`get_scene_snapshot` are both local-space and compose nothing.\n\nWorks on EXTENT-LESS prims, cameras included: it reads the transform, never\nthe extent, so it does not return None the way `get_prim_bounds` does on a\ncamera.\n\nArgs:\n    stage_path: Stage to open.\n    prim_a: First prim path.\n    prim_b: Second prim path.\n    time_code: Sample at this time; None means the default time code.\n\nReturns:\n    float -- distance in UE centimetres.\n\nRaises:\n    RuntimeError: either prim path does not resolve on the stage.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -1802,7 +2176,35 @@
     },
     {
       "name": "get_prim_basis_vectors",
-      "description": "World-space basis vectors for the prim, returned in UE coords.\n\nReturns:\n    {\"forward\": [x,y,z], \"right\": [x,y,z], \"up\": [x,y,z]} (unit vectors)\n\nConvention on the agent surface \u2014 split between two domains so each\nmatches the convention actually used by its source:\n\n    - UsdGeomCamera:    forward=+X, right=+Y, up=+Z (UE camera local\n                        frame). Engineering convention; matches the quat\n                        that add_camera / set_prim_transform consume.\n\n    - All other prims:  forward=+Y, right=-X, up=+Z (Maya rig convention).\n                        Theatre content originates from Maya, where rigs\n                        are authored facing local +Y. With Z up and head\n                        up +Z, the rig's right hand falls along local -X,\n                        preserving the cross-product invariant\n                        forward x right = up.\n\nThe basis reflects the prim's *world-composed* authored rotation. If a\nMaya-rigged asset arrives with a non-Maya local convention (e.g. baked\n180\u00b0 offset at the asset root) this tool reports faithfully; in that\ncase the asset itself needs a fix, not the tool.\n\nBoth branches preserve forward x right = up under standard\n(positive-scale, no shear) world transforms. See\n`project_get_prim_basis_vectors_known_issue.md` for the non-uniform-scale\ncaveat that was deliberately left unfixed.",
+      "description": "World-space basis vectors for the prim, returned in UE coords.\n\nReturns:\n    {\"forward\": [x,y,z], \"right\": [x,y,z], \"up\": [x,y,z]} (unit vectors)\n\nConvention on the agent surface \u2014 split between two domains so each\nmatches the convention actually used by its source:\n\n    - UsdGeomCamera:    forward=+X, right=+Y, up=+Z (UE camera local\n                        frame). Engineering convention; matches the quat\n                        that add_camera / set_prim_transform consume.\n\n    - All other prims:  forward=+Y, right=-X, up=+Z (Maya rig convention).\n                        Theatre content originates from Maya, where rigs\n                        are authored facing local +Y. With Z up and head\n                        up +Z, the rig's right hand falls along local -X,\n                        preserving the cross-product invariant\n                        forward x right = up.\n\nThe basis reflects the prim's *world-composed* authored rotation. If a\nMaya-rigged asset arrives with a non-Maya local convention (e.g. baked\n180\u00b0 offset at the asset root) this tool reports faithfully; in that\ncase the asset itself needs a fix, not the tool.\n\nBoth branches preserve forward x right = up, and the returned vectors are\northonormal by construction.\n\nNON-UNIFORM SCALE IS FIXED as of 2026-09-12. The world matrix is\northonormalized before the rotation is extracted, so a non-uniformly scaled\nprim now reports its true basis; previously it reported one rotated by\nroughly the prim's own rotation. This supersedes the\n`project_get_prim_basis_vectors_known_issue.md` caveat for the\nnon-uniform-scale case.\n\nResidual limit, stated honestly: under genuine SHEAR (a transform whose\naxes are not mutually perpendicular) no rotation exists to report, so\nGram-Schmidt returns a best-effort orthonormal frame biased toward the\nfirst axis rather than an exact answer. A NEGATIVE determinant (mirrored\ntransform) is likewise not representable as a rotation and is not detected\nhere.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "prim_path": {
+            "type": "string"
+          },
+          "time_code": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "stage_path",
+          "prim_path"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "querylib"
+    },
+    {
+      "name": "get_prim_world_transform",
+      "description": "WORLD-SPACE transform of a prim, with all ancestors composed, in UE coords.\n\nThis is the world-space counterpart to `primlib.get_prim_transform`, which\nis local-space and composes nothing. Works on extent-less prims (cameras\nincluded) because it reads the transform, never the extent -- unlike\n`get_prim_bounds`, which returns None for a camera.\n\nArgs:\n    stage_path: Stage to open.\n    prim_path: Prim whose world transform is wanted.\n    time_code: Sample at this time; None means the default time code.\n\nReturns:\n    {\n      \"translate\": [x, y, z],            UE cm, Z-up, left-handed, world\n      \"rotate\":    {\"w\",\"x\",\"y\",\"z\"},    UE-convention quaternion (floats)\n      \"scale\":     [sx, sy, sz],         dimensionless, indexed in the UE\n                                         basis (x fwd, y right, z up)\n      \"forward\":   [x, y, z],            unit vector, UE basis\n      \"right\":     [x, y, z],            unit vector, UE basis\n      \"up\":        [x, y, z],            unit vector, UE basis\n      \"decomposition\": {\n          \"exact\":    bool,              TRS reproduces the world matrix\n          \"shear\":    float,             max |cos| between the world images\n                                         of the local axes; 0.0 == clean\n          \"mirrored\": bool,              negative determinant\n          \"note\":     str | None,        set whenever exact is False or\n                                         mirrored is True\n      },\n    }\n\nUnlike `get_prim_transform`, no field is ever None: a world transform always\nresolves (to identity if nothing anywhere authored an op), so there is no\n\"this op was not authored\" state to report.\n\nCONVENTIONS\n\n- translate: UE centimetres, converted by `usd_loc_to_ue` (handles both the\n  stage up-axis remap and metersPerUnit).\n- rotate: converted by `usd_cam_rot_to_ue` when the prim `IsA`\n  UsdGeom.Camera (UE camera convention, +X forward / +Z up), and by\n  `usd_world_rot_to_ue` otherwise (UE world convention). Same branch, same\n  two converters, as `get_prim_transform` and `get_prim_basis_vectors`.\n- scale: converted by `usd_scale_to_ue`. Scale is dimensionless but it is\n  NOT basis-invariant -- a per-axis triple is indexed by axis, so on a Y-up\n  stage USD (sx, sy, sz) reads back as UE [sx, sz, sy]. Passing it through\n  unpermuted is the ADR-45 defect that made a pillar authored\n  [0.4, 0.4, 3.0] lie on its side at the correct volume with nothing\n  raising anywhere.\n- forward / right / up: the prim's local frame rotated by the returned\n  `rotate`, following `get_prim_basis_vectors`' split convention exactly --\n  a UsdGeom.Camera uses forward=+X, right=+Y, up=+Z (UE camera frame);\n  every other prim uses forward=+Y, right=-X, up=+Z (Maya rig convention,\n  because Theatre content originates from Maya). They are returned because\n  agents misread raw quaternion components; they are derived FROM the\n  returned quaternion, so the two can never disagree.\n\nTHE DECOMPOSITION IS NOT ALWAYS HONEST -- READ `decomposition`\n\nA composed world matrix is a general linear map. It is only expressible as\ntranslate*rotate*scale when the world images of the prim's three local axes\nstay mutually perpendicular. A non-uniformly-scaled ancestor above a\nrotated descendant breaks that: the matrix acquires shear, and every\navailable factorization returns a different plausible-looking TRS (measured\non one such matrix: `Gf.Transform` reports a 45-degree rotation with scale\n(1, 3, 1); `Gf.Matrix4d.ExtractRotation` reports no rotation at all; the\nrow lengths say the scale is (1, 2.236, 2.236)).\n\nThis handler's author chose to REPORT rather than REFUSE, because refusing\nwould make the tool useless on exactly the content that motivated it\n(blockout assemblies routinely carry non-uniform scale from\n`add_assembly_part`, and their parts are routinely rotated). So:\n\n- `decomposition.shear` is measured from the matrix directly, independently\n  of any factorization, and is therefore trustworthy on its own.\n- `decomposition.exact` is False whenever the returned TRS, recomposed as\n  S*R*T, does not reproduce the matrix it was taken from. When it is False\n  the `translate` field is STILL exact (translation is unaffected by shear)\n  but `rotate`, `scale`, `forward`, `right` and `up` are an approximation\n  of a matrix that has no exact TRS form. Do not report them as the prim's\n  orientation without saying so.\n- `decomposition.mirrored` is True when the world matrix has negative\n  determinant. The TRS may still be exact in that case, but which axis\n  carries the flip is not recoverable -- the factorizer distributes the\n  sign arbitrarily (a pure (-1, 2, 3) scale comes back as scale\n  (-1, -2, -3) plus a 180-degree rotation).\n\nA degenerate transform -- any world axis collapsed to zero length by a zero\nscale somewhere in the chain -- RAISES. There is no direction left to\nreport for that axis, so any rotation returned would be invented.\n\nKNOWN LIMITATION (inherited, deliberately not fixed here): for a camera\nprim, `usd_scale_to_ue` applies the world-basis permutation rather than the\ncamera-local one, so NON-UNIFORM scale on a camera is reported in the wrong\naxis order. See the KNOWN LIMITATION paragraph on `ue_scale_to_usd` in\nutils/usd_conversion_utils.py. Uniform scale is invariant under any\npermutation and is unaffected.\n\nDIVERGENCE FROM `get_prim_basis_vectors`: that handler substitutes a\nskeleton anchor joint's transform for a skinned character, because a\nskinned character's Xform is identity and the pose lives in the skeleton.\nThis handler does NOT -- it reports the prim's own composed Xform, so that\nits translate, rotate and scale all describe the same matrix. For a skinned\ncharacter the two handlers will therefore report different orientations:\nthis one answers \"where is the character placed\", `get_prim_basis_vectors`\nanswers \"which way is the character posed\".\n\nRaises:\n    RuntimeError: no prim at `prim_path`; the prim is not UsdGeom.Xformable\n        (a Scope or a Material has no transform of its own, and silently\n        returning its parent's would be wrong); or the composed transform\n        is degenerate.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -1851,7 +2253,7 @@
     },
     {
       "name": "get_stage_bounds",
-      "description": "",
+      "description": "World-space AABB of the ENTIRE stage, in UE cm.\n\nComputed over the pseudo-root with purposes [\"default\", \"proxy\"] and\n`useExtentsHint=True`, so it reflects authored extent hints rather than\nre-deriving bounds from points.\n\nThis is the call that measures an unplaced kit item: a kit item's own\n`.usda` IS a stage, and every other bounds tool needs a prim on an\nalready-open stage.\n\nArgs:\n    stage_path: Stage to open.\n    time_code: Sample at this time; None means the default time code.\n\nReturns:\n    {\"min\": [x, y, z], \"max\": [x, y, z]} in UE cm, or **None** when the\n    stage bound is empty (no renderable geometry, or an unresolved\n    payload). `None` is a real answer here, not an error -- and an\n    unresolved payload is its most common cause.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -1875,7 +2277,7 @@
     },
     {
       "name": "is_facing",
-      "description": "",
+      "description": "Is `from_prim` pointing at `to_prim`, within a tolerance in degrees?\n\nWorks for **cameras, characters and props alike**. The forward axis is\nresolved per-prim by `get_prim_basis_vectors`, which is the single source\nof convention truth on this surface:\n\n    - `UsdGeomCamera`  -> UE camera frame, forward +X.\n    - every other prim -> Maya rig convention, forward local +Y.\n\nBoth prims are located **skel-aware**: if a prim has a skeleton its body\nanchor joint supplies the world position, because a skinned character's\nown Xform is identity and would otherwise place it at the stage origin\nregardless of how it is posed.\n\nThe comparison runs in UE space: forward comes back from\n`get_prim_basis_vectors` in UE coords and both positions are converted with\n`usd_loc_to_ue`. The result is a pure angle, so the space only has to be\nconsistent -- which it now is.\n\nThe target point is `to_prim`'s ORIGIN (or its skel anchor), not its bounds\ncentre. For a long or off-origin mass those differ; use\n`get_bounds_centroid` if you need the visual centre.\n\nArgs:\n    stage_path: Stage to open.\n    from_prim: The prim doing the looking.\n    to_prim: The prim being looked at.\n    tolerance_deg: Half-angle tolerance in degrees. Default 30.0.\n    time_code: Sample at this time; None means the default time code.\n\nReturns:\n    bool -- True when the angle between `from_prim`'s forward axis and the\n    direction to `to_prim` is <= `tolerance_deg`.\n\nRaises:\n    RuntimeError: either prim path does not resolve, or the two prims\n        occupy the same point (no direction is defined).",
       "parameters": {
         "type": "object",
         "properties": {
@@ -1904,6 +2306,23 @@
           "stage_path",
           "from_prim",
           "to_prim"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "querylib"
+    },
+    {
+      "name": "list_blockout_tags",
+      "description": "Survey every blockout placeholder prim under /world/{scope} on the\nCOMPOSED stage and report per-tag counts/states plus typo near-misses.\n\nRead-only: opens the stage via get_stage (never for write) and authors\nnothing.\n\nArgs:\n    stage_path: On-disk path to the Sequence/Shot USD file.\n\nReturns:\n    {\n      \"tags\": [{\"tag\": str, \"count\": int,\n                \"states\": {\"placeholder\": int, \"draft\": int,\n                           \"resolved\": int},\n                \"prim_paths\": [str, ...]}, ...],   # sorted by tag\n      \"near_misses\": [{\"a\": str, \"b\": str, \"reason\": str}, ...],\n      \"untagged_dprims\": [str, ...],\n    }\n\n    `tags` is sorted by tag; each entry's `prim_paths` is sorted;\n    `states` always carries both keys, zero-filled where absent.\n\n    `near_misses` runs three independent rules over the DISTINCT tag\n    set -- case/normalisation collision, one-substitution (equal\n    length, exactly one differing character), and\n    difflib.SequenceMatcher similarity >= 0.75 -- reporting each\n    unordered pair once with the highest-priority reason (case >\n    one-substitution > similarity). Pairs are sorted deterministically.\n\n    `untagged_dprims` lists prims that carry NO theatre:blockoutTag but\n    whose authored payload asset path contains a blockout-placeholder\n    category segment -- \"/dprims/\" OR \"/previz/\" -- i.e. a prim\n    hand-edited in a DCC that landed under a placeholder path without\n    ever being tagged, which would otherwise be an invisible orphan in\n    every listing above. (The KEY keeps its `untagged_dprims` spelling:\n    it is part of the published return contract. It now covers both\n    placeholder categories despite the name.)\n\n    DRAFT PRUNING. A prim whose theatre:blockoutState is \"draft\" is an\n    assembly awaiting approval. It IS reported in `tags` like any other\n    tagged prim, but its SUBTREE is pruned: the ~40 kit primitives inside\n    an assembly are internal parts, not independent placements, and every\n    one of them carries a placeholder payload path. Without the prune each\n    would be reported as a rogue `untagged_dprims` entry.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "stage_path"
         ],
         "additionalProperties": false
       },
@@ -1972,6 +2391,27 @@
       "x-lib": "querylib"
     },
     {
+      "name": "plan_blockout_sweep",
+      "description": "Plan the tag-resolve sweep for `stage_path`: which placeholder prims\nwould be re-pointed at which published assets, at what scale, and which\nones this tool refuses to touch.\n\nRead-only. Authors nothing, saves nothing, opens nothing for write.\n\nArgs:\n    stage_path: On-disk path to the Sequence/Shot USD file.\n    mapping:    `{tag: {\"asset_type\", \"asset_category\", \"asset_name\",\n                \"scale_policy\"}}`. `scale_policy` is one of\n                'fit-to-volume' or 'uniform-or-none'. Every key is\n                required; a malformed mapping raises rather than\n                silently skipping a tag.\n\nReturns:\n    {\n      \"plan\": [ <entry>, ... ],       # sorted by prim_path\n      \"plan_token\": \"<sha256 hex>\",\n      \"flagged\": [ {\"prim_path\",\"tag\",\"reason\",\"detail\"}, ... ],\n      \"warnings\": [ str, ... ],\n      \"mapping\": <canonicalised mapping>,\n      \"master_layer\": \"<identifier>\",\n    }\n\n    Each `plan` entry, ALL LENGTHS IN UE cm AND ALL TRIPLES IN THE UE\n    BASIS:\n\n      prim_path, tag, asset_type, asset_category, asset_name,\n      scale_policy, target_asset_path, target_prim_path,\n      blockout_size_cm      -- the placeholder's UNSCALED size\n      current_scale         -- decomposed local scale, UE basis\n      uniform_scale         -- the single factor derived from it\n      nonuniformity_ratio   -- max(s)/min(s) - 1\n      target_extent_cm      -- {\"min\",\"max\",\"size\"} of the target asset\n      planned_scale         -- UE basis; what apply would author\n      write_scale           -- False means apply must NOT touch the scale\n      cached_skel_root_suffix\n      flags, notes\n\n    `mapping` is echoed back because `apply_blockout_sweep` needs it to\n    recompute `plan_token` and is not given the caller's original dict.\n\nWHY A PRIM IS FLAGGED (flagged => NO action is planned for it):\n    missing_blockout_size      -- theatre:blockoutSize absent/unparseable\n    multi_primitive            -- the tag is on an assembled composition\n    no_payload_on_master       -- nothing to swap\n    non_uniform_scale          -- ratio >= SCALE_NONUNIFORM_FLAG\n    degenerate_scale           -- a zero/negative decomposed axis\n    target_unreadable          -- the published asset will not measure\n    xform_authority_not_master -- see _xform_write_is_safe\n\nRaises:\n    ValueError on a malformed `mapping`.\n    RuntimeError if the stage has no master layer (find_master_layer).",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "mapping": {
+            "type": "object"
+          }
+        },
+        "required": [
+          "stage_path",
+          "mapping"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "querylib"
+    },
+    {
       "name": "refresh_scene_snapshot",
       "description": "Rebuild and re-persist the scene snapshot for stage_path, bypassing\nboth the in-memory and on-disk caches. Use after stage mutations the\ncache hasn't yet picked up, or when you want to force a fresh read.",
       "parameters": {
@@ -1983,6 +2423,47 @@
         },
         "required": [
           "stage_path"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "querylib"
+    },
+    {
+      "name": "report_asset_back_references",
+      "description": "Survey every layer FILE under `{proj_root}/{proj}/publish/` for a\n`references` or `payload` composition arc (in any of `explicitItems`,\n`prependedItems`, `appendedItems`, including specs authored inside a\n`VariantSpec`) that resolves to the given asset, and report the result\ngrouped by the shot (or master, or an unclassified bucket) whose layer\ncarries the arc.\n\nRead-only: opens layers via `Sdf.Layer.FindOrOpen` only, appends\nnothing, saves nothing.\n\nAddressing the asset -- exactly one of:\n  - `asset_path`: a published (or dprim/previz) asset path, used\n    directly; OR\n  - `asset_type` + `asset_category` + `asset_name` (with `proj` and\n    `base_root`), resolved via `assetlib.get_asset_path` -- called with\n    ALL keyword arguments, since that function's positional parameter\n    order (category, type) is inverted from the path order it emits\n    (type, category); see its own docstring. `base_root` defaults to\n    `\"T:\"` (the published store) but is meaningless when `asset_path`\n    is supplied directly.\n\nArgs:\n    proj_root: Local project root (e.g. UTheatreStageSettings::RootPath).\n        The walk is confined to `{proj_root}/{proj}/publish/` -- never\n        the whole drive, and never `T:` even when the asset itself is\n        addressed there; the shot layers that could reference it live in\n        the LOCAL tree.\n    proj: Project code, e.g. 'bb3'.\n    asset_path: Direct asset path (published, dprim, or previz). Takes\n        precedence over asset_type/asset_category/asset_name when given.\n    asset_type: Type segment (e.g. 'props'), required if asset_path is\n        omitted.\n    asset_category: Category segment (e.g. 'previz', 'dprims',\n        'characters'), required if asset_path is omitted.\n    asset_name: Asset code, required if asset_path is omitted.\n    base_root: Root handed to get_asset_path when resolving asset_path\n        from the type/category/name form. Defaults to 'T:'. Ignored\n        when asset_path is supplied directly.\n\nReturns:\n    {\n      \"asset_path\": \"<normalised, forward-slash asset path>\",\n      \"by_shot\": {\n          \"<seq>/<shot>\" | \"<seq>/master\" | \"unclassified:<stem>\": {\n              \"layers\": [\"<layer identifier>\", ...],   # sorted, deduped\n              \"prims\": [\"/world/...\", ...],             # sorted, deduped\n              \"count\": int,                             # len(prims)\n          }, ...\n      },\n      \"prims\": [...],        # flat; concatenation of every group's\n                              # prims, len() == \"count\" by construction\n      \"count\": int,          # sum of every group's \"count\"\n      \"layers_scanned\": int, # layer files actually opened/attempted\n      \"unreadable_layers\": [{\"path\": str, \"reason\": str}, ...],\n      \"session_layers\": [{\"path\": str, \"dirty\": bool}, ...],\n      \"may_undercount\": bool,\n    }\n\nSESSION LAYERS -- why this report can be WRONG, and in the dangerous\ndirection.\n\nThis scans layer FILES, but `Sdf.Layer.FindOrOpen` does not always read the\nfile: if a layer is already open in this process it serves the in-memory\ncopy. Since `stagelib.create_or_open_layer` pins layers for the life of the\nprocess (the M3 fix), that is common rather than exotic.\n\nThe case that matters, per lead ruling 2026-09-11: **Theatre and a DCC with\nthe same file open on the same machine.** The DCC writes a new reference to\ndisk, Theatre's pinned layer predates it, and this report never sees it.\nStudio convention is that a sequence is only ever open on ONE artist's\nmachine, so cross-machine divergence is explicitly OUT OF SCOPE and is not\ndefended against here.\n\nUnder-counting is the dangerous direction. This report fills in the\nsentence before a `v000` overwrite (\"this changes N prims in ...\"), and a\nnumber that is too LOW is the one that gets a yes. So every layer served\nfrom memory is listed in `session_layers`, and `may_undercount` is True\nwhenever that list is non-empty.\n\nThe report deliberately does NOT reload. `Reload(force=True)` discards\nunsaved in-memory edits, and a read-only query must never be able to\ndestroy an artist's work. The caller decides:\n\n  * `dirty: False` -- Theatre holds no unsaved edits in that layer, so\n    `utils.layer_registry.reload_pinned(path)` is safe and a re-run gives\n    an accurate count;\n  * `dirty: True` -- Theatre AND the DCC have both changed it. A genuine\n    conflict for a human to resolve; reloading would throw Theatre's edits\n    away.\n\nGROUPING. The group key is derived from the REFERRING layer's own path,\nnot from the prim path: the `{shot}` directory segment under\n`.../publish/sequences/{seq}/` (reported as \"{seq}/{shot}\", not the bare\nshot name -- two different sequences can legitimately share a shot name\nlike \"shot_010\", and merging them into one bucket would be exactly the\n\"worse than unclassified\" failure this handler exists to avoid), \"master\"\nsimilarly qualified as \"{seq}/master\" for the same reason, and a clearly\nlabelled `\"unclassified:<layer-stem>\"` fallback for anything else. An\nunrecognised layer is NEVER folded into a real shot bucket.\n\nOWN-ASSET EXCLUSION. Any layer file living under the asset's own publish\ndirectory (the directory containing `asset_path` -- i.e. every sibling\nlayer of a multi-layer previz assembly, or the single file of a dprim) is\nskipped entirely: an asset's internal composition (interface -> base ->\nluk/gpl -> crate) is not a \"back reference\" and counting it would inflate\nevery report by the asset's own fixed internal arc count.\n\nPATH COMPARISON. Every authored `assetPath` is resolved against the\nAUTHORING layer's own directory when relative, taken as-is when\nabsolute, normalised (`\\` -> `/`, `os.path.normpath`, `os.path.normcase`\n-- the last of which folds case on Windows), and promoted to\n`os.path.realpath` when the resolved file actually exists on disk (so a\nsubst'd/mapped drive that aliases two spellings of the same file still\ncompares equal). When the file does not exist, the normalised STRING\ncomparison is the fallback -- unavoidable for a reference to an asset\nthat has not been published yet, or is offline (e.g. `T:` disconnected).",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "proj_root": {
+            "type": "string"
+          },
+          "proj": {
+            "type": "string"
+          },
+          "asset_path": {
+            "type": "string",
+            "default": null
+          },
+          "asset_type": {
+            "type": "string",
+            "default": null
+          },
+          "asset_category": {
+            "type": "string",
+            "default": null
+          },
+          "asset_name": {
+            "type": "string",
+            "default": null
+          },
+          "base_root": {
+            "type": "string",
+            "default": "T:"
+          }
+        },
+        "required": [
+          "proj_root",
+          "proj"
         ],
         "additionalProperties": false
       },
@@ -2080,6 +2561,31 @@
       "x-lib": "stagelib"
     },
     {
+      "name": "apply_blockout_sweep",
+      "description": "Execute a plan produced by `querylib.plan_blockout_sweep`: re-point each\nplanned placeholder prim's payload at its published asset, refresh the\nmaster-side skel binding, optionally author the planned uniform scale,\nand mark the prim resolved.\n\nArgs:\n    stage_path: On-disk path to the Sequence/Shot USD file. Must be the\n                stage the plan was made against.\n    plan:       The WHOLE dict returned by `plan_blockout_sweep` -- not\n                just its \"plan\" list. The `mapping` it carries is needed\n                to recompute `plan_token`, and reconstructing a mapping\n                from the entries alone would silently lose any tag that\n                was flagged rather than planned.\n    plan_token: The token from that same call. Recomputed here against\n                the stage as it stands now (precondition P2).\n\nReturns:\n    {\"actions\": int,               # entries actually written\n     \"applied\": [ {...}, ... ],    # one record per written entry\n     \"master_layer\": \"<path>\",\n     \"warnings\": [str, ...]}\n\nRaises:\n    SweepRefused -- a precondition failed and NOTHING was authored.\n    ValueError   -- the plan is structurally malformed.\n\nA NOTE ON `plan_token`. It is a plan-FRESHNESS guard, not consent. It\nstops this call from applying a plan whose stage has moved; it does not\nand cannot stop a caller from planning and applying back to back. See\n`plan_blockout_sweep`'s module docstring.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "plan": {
+            "type": "object"
+          },
+          "plan_token": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "stage_path",
+          "plan",
+          "plan_token"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "stagelib"
+    },
+    {
       "name": "bind_skel_topology_to_master",
       "description": "On master_path, author the static UsdSkel binding for the rig at\nskel_root_path:\n\n    <skel_root>           rel skel:animationSource = </\u2026/Animation>\n    <skel_root>/Animation def SkelAnimation \"Animation\" { joints, [scales] }\n\n`joints` is sourced from the asset's Skeleton prim (canonical joint\ntopology). `scales` is sourced from a SkelAnimation prim's rest opinion\nif one is present in the asset (some rigs ship one for bind-pose).\nPer-frame rotations/translations are NOT authored here \u2014 those flow via\nthe per-shot lay payload + value-clip resolution.\n\nIdempotent: re-running overwrites joints/scales with the asset's\ncurrent values and re-asserts the rel target.\n\nArgs:\n    master_path:          Absolute path to <seq>_master.usda.\n    skel_root_path:       Composed SkelRoot prim path on the master\n                          stage, e.g. '/world/sq01/chr/baahu1/baahu/root'.\n    asset_usda_path:      The asset's rig USDA. Joint topology is\n                          copied from its Skeleton prim.\n    asset_payload_target: The payload target prim inside the asset\n                          (usually the asset's defaultPrim, e.g.\n                          '/baahu'). Scopes the joint lookup.\n\n# FALLBACK (not implemented): if a rig has no Skeleton-typed prim\n# (e.g. a DCC export only ships a SkelAnimation), this raises. As a\n# safety net we already check SkelAnimation as a secondary joints\n# source; if even that's missing we surface the error so the offending\n# asset is obvious rather than silently authoring an empty binding.",
       "parameters": {
@@ -2109,6 +2615,43 @@
       "x-lib": "stagelib"
     },
     {
+      "name": "create_assembly_draft",
+      "description": "Create (or re-open) the draft layer for a previz assembly.\n\nArgs:\n    proj_root:   The resolved UTheatreStageSettings::RootPath -- the\n                 project's LOCAL tree. REQUIRED and passed explicitly;\n                 never PROJECTS_ROOT_DIR, never 'T:', never get_context().\n    proj_name:   Project code, e.g. 'bb3'.\n    asset_type:  'props' or 'foliage' (the TYPE segment of the path).\n    asset_name:  Assembly name; also the directory name, the layer stem and\n                 the root prim name. Must match ^[a-z][a-z0-9_]*$.\n    ruler:       REQUIRED reference measurement, see _validate_ruler:\n                 {\"kind\": \"queried\"|\"prior\", \"source\": str,\n                  \"measured_cm\": float > 0, \"derivation\": str}.\n    kit_version: The blockout kit version the assembly is being authored\n                 against, recorded on the layer so a later reader can tell\n                 which kit geometry the sizing was solved for.\n\nReturns:\n    {\"draft_layer\": str, \"root_prim\": str, \"ruler\": dict,\n     \"kit_version\": str}\n\nRaises:\n    RulerRequiredError: ruler absent or malformed.\n    ValueError:         proj_root/proj_name empty, illegal asset_name, or\n                        an existing draft layer belonging to another\n                        assembly.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "proj_root": {
+            "type": "string"
+          },
+          "proj_name": {
+            "type": "string"
+          },
+          "asset_type": {
+            "type": "string"
+          },
+          "asset_name": {
+            "type": "string"
+          },
+          "ruler": {
+            "type": "object"
+          },
+          "kit_version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "proj_root",
+          "proj_name",
+          "asset_type",
+          "asset_name",
+          "ruler",
+          "kit_version"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "stagelib"
+    },
+    {
       "name": "create_clip_layer",
       "description": "Create the empty clip layer and manifest files if none exists for the given stage and \nadd it as a sublayer to the stage. If the clip layer already exists, return the path to it.\n\nLayout per scene:\n    .../sequences/{seq}/{seq}_scene.usda\n    .../sequences/{seq}/{seq}_scene_clips.usda\n    .../sequences/{seq}/{seq}_scene_manifest.usda\n\nArgs:\n    stage_path: Path to the stage for which to create the clip layer.\n\nReturns:\n    The path to the clip layer.",
       "parameters": {
@@ -2127,7 +2670,7 @@
     },
     {
       "name": "create_or_open_layer",
-      "description": "Idempotent layer creation. Returns the absolute layer_path.",
+      "description": "Idempotent layer creation. Returns the absolute layer_path.\n\nThe returned value is a path, not a layer, because this is a dispatchable\nhandler and only JSON-serialisable values cross the theatre_dispatch\nboundary. That is also what made M3 possible: this function used to be the\nsole holder of a strong reference to the layer it had just opened, and\ndropped it on return. `Sdf`'s registry is WEAK, so the layer died\nimmediately, and the no-save authoring atomics that normally follow\n(`define_prim`, `set_custom_string_attr`, `add_sublayer`, ...) each\nre-read the file from disk, authored in memory, and dropped it again --\nlosing every edit in the chain with no error anywhere.\n\nThe layer is now PINNED (see utils.layer_registry). Every subsequent\n`Sdf.Layer.FindOrOpen(layer_path)` in this process returns the same live\nobject, so chained edits accumulate on one layer and a single `Save()`\npersists all of them. The cost is that the layer lives for the life of the\nprocess and will not pick up an external rewrite of the file; call\n`layer_registry.reload_pinned(layer_path)` when that matters.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -2372,6 +2915,42 @@
       "x-lib": "stagelib"
     },
     {
+      "name": "flatten_assembly",
+      "description": "Flatten an assembly draft into the binary crate `publish_assembly` wraps.\n\nArgs:\n    proj_root:      The resolved UTheatreStageSettings::RootPath -- the\n                    project's LOCAL tree. REQUIRED and absolute; never\n                    PROJECTS_ROOT_DIR, never 'T:', never get_context().\n    proj_name:      Project code, e.g. 'bb3'.\n    asset_type:     'props' or 'foliage' (utils.path_safety.\n                    PREVIZ_ASSET_TYPES -- the same frozenset\n                    create_assembly_draft and publish_assembly gate on).\n    asset_name:     The assembly name; the draft's root prim is\n                    /{asset_name} and the crate's defaultPrim must be it.\n    out_crate_path: Optional explicit output path. Defaults to\n                    `{root_dir}/draft/{asset}_base_geo_v000.usd` -- see the\n                    module docstring for why this is NOT\n                    `previz_assembly_paths(...)[\"crate\"]`.\n\nReturns:\n    {\"crate_path\": str, \"root_prim\": str, \"draft_layer\": str,\n     \"part_count\": int, \"parts\": {name: {\"geometry_prims\": [...],\n                                         \"size_ue_cm\": [...]}},\n     \"strip\": {...}, \"format\": {\"format_id\", \"underlying_format\", \"magic\"}}\n\nRaises:\n    ValueError:            missing/illegal proj_root, proj_name,\n                           asset_type or asset_name.\n    PathEscapeError:       the resolved crate path is not inside proj_root.\n    FileNotFoundError:     no draft layer at the derived path.\n    AssemblyFlattenError:  the draft has no parts, a part resolved to no\n                           usable geometry, the flattened layer violates\n                           D20, or the written file is not a crate. In\n                           every case except the last, NOTHING is written.\n    MaterialStripError:    the material/kind strip did not reach its\n                           post-condition (see\n                           stagelib._assembly_strip).",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "proj_root": {
+            "type": "string"
+          },
+          "proj_name": {
+            "type": "string"
+          },
+          "asset_type": {
+            "type": "string"
+          },
+          "asset_name": {
+            "type": "string"
+          },
+          "out_crate_path": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "proj_root",
+          "proj_name",
+          "asset_type",
+          "asset_name"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "stagelib"
+    },
+    {
       "name": "flatten_stage_for_clip",
       "description": "Flatten the given USD Stage and save the flattened layer to disk.\nAssumes that the stage points to {shot_dir}/lay/layout/vXXX/{layout_file}.usda",
       "parameters": {
@@ -2568,6 +3147,27 @@
         },
         "required": [
           "geo_layer_path"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "stagelib"
+    },
+    {
+      "name": "unbind_skel_topology_from_master",
+      "description": "Remove the static SkelAnimation binding authored under `skel_root_path` on\n`master_path`: delete the `Animation` prim spec subtree, clear the\n`skel:animationSource` relationship, and prune the now-empty `over`\nancestors back up to (but NOT including) the slot prim that owns the\npayload.\n\nLeaf resolution:\n  * `f\"{skel_root_path}/Animation\"` when that spec exists -- the caller\n    knew the suffix.\n  * otherwise `skel_root_path` is treated as the SLOT prim and its\n    subtree is searched for prim specs named `Animation`. Exactly one\n    match is unbound; MORE THAN ONE RAISES rather than guessing which\n    character's binding the caller meant.\n\nIdempotent: returns False (not an error) when there is nothing to remove,\nso an unconditional call before a re-bind is always safe.\n\nALSO clears the `theatre:skelRootSuffix` bookkeeping attribute from the\nslot prim (the nearest ancestor-or-self of `skel_root_path` that carries\nthe payload) -- see `_clear_cached_skel_suffix`. A re-binding caller\nrewrites that attribute immediately afterwards, so it is a no-op there;\nit matters for a STANDALONE unbind, which would otherwise leave\n`animlib.load_skel_anim_to_layer` holding a confident pointer at a leaf\nthat no longer exists.\n\nOnly the removal path clears it. When this returns False nothing was\nremoved and nothing is mutated -- an unbind that found no binding did not\ninvalidate anyone's cache, so it does not get to destroy one.\n\nArgs:\n    master_path:    Absolute path to <seq>_master.usda.\n    skel_root_path: The SkelRoot prim path the binding was authored under,\n                    e.g. '/world/sq01/chr/baahu1/baahu/root'. May instead\n                    be the slot prim path (e.g. '/world/sq01/chr/baahu1')\n                    when the suffix is unknown -- see leaf resolution.\n\nReturns:\n    True if a binding was removed, False if there was nothing to remove.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "master_path": {
+            "type": "string"
+          },
+          "skel_root_path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "master_path",
+          "skel_root_path"
         ],
         "additionalProperties": false
       },

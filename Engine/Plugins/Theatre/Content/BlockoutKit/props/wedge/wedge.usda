@@ -1,0 +1,19 @@
+#usda 1.0
+(
+    defaultPrim = "wedge"
+    upAxis = "Y"
+    metersPerUnit = 1
+)
+
+def Xform "wedge" (
+    kind = "component"
+    variants = {string prpType = "base"}
+    variantSets = ["prpType"]
+)
+{
+    variantSet "prpType" = {
+        "base" (
+            payload = @luk/wedge_luk.usda@</wedge>
+        ) {}
+    }
+}

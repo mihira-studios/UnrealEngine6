@@ -17,6 +17,10 @@
 #include "Interfaces/IPluginManager.h"
 #include "Misc/Base64.h"
 #include "Misc/FileHelper.h"
+#include "Misc/Guid.h"
+#include "Misc/Paths.h"
+#include "HAL/FileManager.h"
+#include "HAL/PlatformProcess.h"
 #include "Modules/ModuleManager.h"
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
@@ -112,20 +116,33 @@ namespace
 		return false;
 	}
 
-	// Shared-secret contract with Tools/AgentHost: single-line UTF-8 file next
-	// to the agent host, deliberately NOT a Config/*.ini value so the secret
-	// can never end up in a committable file. Re-read per request so the host
-	// can create/rotate the token without an editor restart. Missing or empty
+	// Per-user location for the bridge secret. Deliberately NOT under the
+	// plugin (the old path was Tools/AgentHost/, which is deprecated and will
+	// be deleted) and deliberately NOT a Config/*.ini value, so the secret can
+	// never land in a committable file. UserSettingsDir() is LocalAppData on
+	// Windows, whose default ACL is already user-only, so the file inherits the
+	// access control this secret needs without setting any itself.
+	FString BridgeTokenPath()
+	{
+		const FString Base = FPlatformProcess::UserSettingsDir();
+		if (Base.IsEmpty())
+		{
+			return FString();
+		}
+		return FString(Base) / TEXT("Theatre") / TEXT(".bridge_token");
+	}
+
+	// Re-read per request so the token can be rotated (or provisioned by a
+	// later editor instance) without restarting this one. Missing or empty
 	// file -> empty string -> callers reject everything (fail-closed).
 	FString LoadBridgeToken()
 	{
-		const TSharedPtr<IPlugin> Plugin = IPluginManager::Get().FindPlugin(TEXT("Theatre"));
-		if (!Plugin.IsValid())
+		const FString TokenPath = BridgeTokenPath();
+		if (TokenPath.IsEmpty())
 		{
 			return FString();
 		}
 
-		const FString TokenPath = Plugin->GetBaseDir() / TEXT("Tools") / TEXT("AgentHost") / TEXT(".theatre_bridge_token");
 		FString Token;
 		if (!FFileHelper::LoadFileToString(Token, *TokenPath))
 		{
@@ -133,6 +150,91 @@ namespace
 		}
 		Token.TrimStartAndEndInline();
 		return Token;
+	}
+
+	// Provisioning gate: has the current Windows user got a remembered MVL
+	// launcher login on this machine?
+	//
+	// The mvl_launcher persists its refresh token into its own secrets file
+	// under the APPDATA tree (MihiraLauncher/secrets.dat) ONLY when
+	// "Remember me" was ticked, and deletes the entry on
+	// logout (see mvl_launcher SessionStore.save/clear). So a non-empty
+	// secrets.dat is already equivalent to "a remembered login exists" -- the
+	// separate QSettings `auth/remember` flag is redundant here and would cost
+	// a raw HKCU read behind PLATFORM_WINDOWS guards.
+	//
+	// This is NOT an authentication check and must not be mistaken for one. It
+	// decides only whether to mint a local secret, i.e. whether to arm an
+	// RCE-capable loopback endpoint on a machine where nobody has signed in.
+	// Anyone who could forge this condition is already running as this user and
+	// could simply read the token file. Actual API authorization stays where it
+	// belongs, in assetlib._auth, which resolves and refreshes the real Cognito
+	// IdToken at call time.
+	//
+	// The path mirrors assetlib._auth._secrets_path() deliberately -- both read
+	// the APPDATA environment variable. Keep the two in sync.
+	bool LauncherCredentialPresent()
+	{
+		const FString AppData = FPlatformMisc::GetEnvironmentVariable(TEXT("APPDATA"));
+		if (AppData.IsEmpty())
+		{
+			return false;
+		}
+
+		const FString SecretsPath = AppData / TEXT("MihiraLauncher") / TEXT("secrets.dat");
+		const int64 Size = IFileManager::Get().FileSize(*SecretsPath);
+		return Size > 0;
+	}
+
+	// Mint the shared secret on first use, gated on the launcher login above.
+	// Never overwrites an existing token: a second editor instance, or a client
+	// already holding the value, must keep working.
+	//
+	// Entropy: two v4 GUIDs (CoCreateGuid on Windows, i.e. OS-provided) hex-
+	// formatted to 64 characters. Stated plainly rather than claimed as a
+	// CSPRNG, because the threat model does not need one -- the endpoint is
+	// loopback-only and the file is user-ACLed, so any attacker positioned to
+	// guess the token can read it instead. Unguessability matters only against
+	// a non-local or different-user caller, and both are already refused.
+	void EnsureBridgeToken()
+	{
+		const FString TokenPath = BridgeTokenPath();
+		if (TokenPath.IsEmpty())
+		{
+			UE_LOG(LogTheatreAgentBridge, Warning,
+				TEXT("Cannot resolve a user settings directory; bridge token not provisioned. /exec stays closed."));
+			return;
+		}
+
+		if (IFileManager::Get().FileSize(*TokenPath) > 0)
+		{
+			return;
+		}
+
+		if (!LauncherCredentialPresent())
+		{
+			UE_LOG(LogTheatreAgentBridge, Log,
+				TEXT("No remembered MVL launcher login found; bridge token not provisioned and /exec stays closed. ")
+				TEXT("Sign in via the Mihira Launcher with \"Remember me\" ticked, then restart the editor."));
+			return;
+		}
+
+		// Explicit rather than relying on the file writer to make the tree:
+		// the Theatre/ subdirectory will not exist on a fresh machine.
+		IFileManager::Get().MakeDirectory(*FPaths::GetPath(TokenPath), /*Tree=*/true);
+
+		const FString Token = FGuid::NewGuid().ToString(EGuidFormats::Digits)
+			+ FGuid::NewGuid().ToString(EGuidFormats::Digits);
+
+		if (!FFileHelper::SaveStringToFile(Token, *TokenPath,
+				FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM))
+		{
+			UE_LOG(LogTheatreAgentBridge, Error,
+				TEXT("Failed to write bridge token to %s; /exec stays closed."), *TokenPath);
+			return;
+		}
+
+		UE_LOG(LogTheatreAgentBridge, Log, TEXT("Provisioned a new bridge token at %s"), *TokenPath);
 	}
 
 	// Token comparison must not early-out on the first mismatched byte —
@@ -177,6 +279,11 @@ void FTheatreAgentBridgeModule::ShutdownModule()
 
 void FTheatreAgentBridgeModule::StartHttpServer()
 {
+	// Before anything can be served: mint the shared secret if this user has a
+	// remembered launcher login and no token exists yet. Runs ahead of
+	// BindRoute so a client that starts with the editor finds the token ready.
+	EnsureBridgeToken();
+
 	const UTheatreAgentSettings* Settings = GetDefault<UTheatreAgentSettings>();
 	BoundPort = static_cast<uint32>(FMath::Clamp(Settings->ToolBridgePort, 1024, 65535));
 
@@ -207,7 +314,8 @@ void FTheatreAgentBridgeModule::StartHttpServer()
 				// Fail-closed: without a provisioned token file nothing may
 				// execute — an open fallback would be the original RCE.
 				UE_LOG(LogTheatreAgentBridge, Warning,
-					TEXT("/exec rejected: bridge token file missing or empty (Tools/AgentHost/.theatre_bridge_token)."));
+					TEXT("/exec rejected: bridge token file missing or empty (%s). Sign in via the Mihira ")
+					TEXT("Launcher with \"Remember me\" ticked, then restart the editor."), *BridgeTokenPath());
 				OnComplete(MakeJsonResponse(EHttpServerResponseCodes::Denied, TEXT("{\"error\":\"unauthorized\"}")));
 				return true;
 			}

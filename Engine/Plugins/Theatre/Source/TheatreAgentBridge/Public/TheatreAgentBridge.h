@@ -18,7 +18,9 @@ class IHttpRouter;
  *   POST /exec    -> {"cmd":"...", "args":[...], "kwargs":{...}}
  *                    forwards to theatre_dispatch and returns its JSON result.
  *                    Requires the X-Theatre-Bridge-Token header to match the
- *                    single-line token file Tools/AgentHost/.theatre_bridge_token
+ *                    single-line token file <UserSettingsDir>/Theatre/.bridge_token,
+ *                    minted automatically on startup when the current user has a
+ *                    remembered MVL launcher login (see EnsureBridgeToken)
  *                    (401 otherwise; all calls rejected if the file is absent).
  *   GET  /healthz -> liveness probe ({"ok": true}).
  *

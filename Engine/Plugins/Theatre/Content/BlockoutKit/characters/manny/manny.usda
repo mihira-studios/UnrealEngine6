@@ -1,0 +1,19 @@
+#usda 1.0
+(
+    defaultPrim = "manny"
+    upAxis = "Y"
+    metersPerUnit = 1
+)
+
+def Xform "manny" (
+    kind = "component"
+    variants = {string charType = "base"}
+    variantSets = ["charType"]
+)
+{
+    variantSet "charType" = {
+        "base" (
+            payload = @luk/manny_luk.usda@</manny>
+        ) {}
+    }
+}

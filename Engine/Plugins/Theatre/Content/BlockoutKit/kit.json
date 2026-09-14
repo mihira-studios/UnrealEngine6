@@ -1,5 +1,5 @@
 {
-  "kitVersion": "1.0.0",
+  "kitVersion": "1.2.0",
   "items": [
     {
       "name": "cube",
@@ -56,6 +56,48 @@
       "displayName": "Hemisphere",
       "usda": "props/hemisphere/hemisphere.usda",
       "thumbnail": "props/hemisphere/hemisphere.png"
+    },
+    {
+      "name": "frame",
+      "type": "props",
+      "displayName": "Frame",
+      "usda": "props/frame/frame.usda",
+      "thumbnail": "props/frame/frame.png"
+    },
+    {
+      "name": "wedge",
+      "type": "props",
+      "displayName": "Wedge",
+      "usda": "props/wedge/wedge.usda",
+      "thumbnail": "props/wedge/wedge.png"
+    },
+    {
+      "name": "arch",
+      "type": "props",
+      "displayName": "Arch",
+      "usda": "props/arch/arch.usda",
+      "thumbnail": "props/arch/arch.png"
+    },
+    {
+      "name": "tube",
+      "type": "props",
+      "displayName": "Tube",
+      "usda": "props/tube/tube.usda",
+      "thumbnail": "props/tube/tube.png"
+    },
+    {
+      "name": "frustumrect",
+      "type": "props",
+      "displayName": "Frustum",
+      "usda": "props/frustumrect/frustumrect.usda",
+      "thumbnail": "props/frustumrect/frustumrect.png"
+    },
+    {
+      "name": "manny",
+      "type": "characters",
+      "displayName": "Manny",
+      "usda": "characters/manny/manny.usda",
+      "thumbnail": "characters/manny/manny.png"
     }
   ]
 }

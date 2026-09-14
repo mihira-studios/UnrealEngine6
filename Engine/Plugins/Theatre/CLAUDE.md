@@ -57,7 +57,9 @@ Handlers are discovered automatically by `theatre_dispatch._build_index()`, whic
 
 `_build_index()` is filesystem-only (`pkgutil.iter_modules`) — it does **not** execute module bodies. Module bodies are imported lazily on first dispatch. All `pxr` imports must still be lazy (inside the handler body), not at module level.
 
-**Generated artifacts.** On import, `theatre_dispatch` calls `scripts.tools.gen_theatre_api` to regenerate `theatre_api.pyi` (IDE stub) and `theatre_tools.json` (OpenAI function-calling tool spec for the agent's `bind_tools()`) whenever a lib module is newer than the artifacts. Both are committed to git, so a changed tool surface shows up as a diff — re-run `generate()` if needed.
+**Generated artifacts.** On import, `theatre_dispatch` calls `scripts.tools.gen_theatre_api` to regenerate `theatre_api.pyi` (IDE stub) and `theatre_tools.json` (OpenAI function-calling tool spec for the agent's `bind_tools()`) whenever a lib module is newer than the artifacts. `theatre_tools.json` is committed to git; **`theatre_api.pyi` is NOT tracked in git** — do not assume a changed tool surface shows up as a diff on the `.pyi`.
+
+**The auto-regeneration cannot be relied on to keep `theatre_tools.json` current.** The committed file was found **five weeks stale** on 2026-09-11 (dated 2026-08-06, 88 tools, containing none of the blockout surface) despite five weeks of `theatre_py` work landing in between; regenerating brought it to **94 tools**, adding `ensure_dprim`, `list_blockout_tags`, `plan_blockout_sweep`, `apply_blockout_sweep`, `set_prim_transform_on_layer` and `unbind_skel_topology_from_master`. Treat the committed spec as possibly stale and re-run `generate()` deliberately rather than trusting the mtime check to have caught it.
 
 ### Type encoding (`TheatreStatics.h` — `TheatreJson::Val` overloads)
 
@@ -175,8 +177,18 @@ thumbnail}]}`, paths relative to the kit root. **No bounds field** — an item's
 *copied* dprim's authored `extent`, not off the kit. v1 ships **`props` and `characters` only** — no
 `foliage`, no `environments`.
 
-Kit items are **`def Xform` wrappers with a `geo` child** (e.g. `def Xform "cube" { def Cube "geo"
-{...} }`), never a bare gprim at the payload target. A bare gprim there composes to an **invisible**
+Kit items are **`def Xform` wrappers with a same-named `Mesh` child that payloads the geo crate**
+(verified at `Content/BlockoutKit/props/cube/geo/cube_gpl.usda:8-14`:
+```
+def Xform "cube"
+{
+    def Mesh "cube"(
+        payload = @cube_geo.usd@</cube>
+    )
+    {}
+}
+```
+), never a bare gprim at the payload target. A bare gprim there composes to an **invisible**
 prim: the placement slot's local `def Xform` beats the payload's own type in the type-resolution
 order. Keep the Xform-wrapper shape — do not "simplify" a kit item flat.
 
@@ -193,6 +205,38 @@ The payload ref authored for a placed dprim is **relative** (same-volume copy un
 ref a sweep authors when swapping to a published asset is **absolute** (`T:`, a different volume).
 Never derive that choice from whether the two volumes happen to match at runtime — pass it literally.
 
+### The `previz` asset category
+
+An **agent-emitted previz assembly** publishes to
+`{RootPath}/{proj}/publish/{props|foliage}/previz/{asset}/`, where `RootPath` is
+`UTheatreStageSettings::RootPath` (the project's local tree) — never `PROJECTS_ROOT_DIR` (`T:`).
+
+`previz` occupies the **CATEGORY** slot exactly as `dprims` does, so **`get_asset_path` is
+unchanged** — call it with `asset_type="props"` (or `"foliage"`) and `asset_category="previz"`.
+
+Asset type is restricted to **`props` or `foliage`** only —
+`utils.path_safety.PREVIZ_ASSET_TYPES` / `assert_previz_asset_type`.
+
+`previz` routes **past `ensure_dprim` entirely** — an assembly is already published by its emitter
+before it is ever placed, so there is no copy-on-first-use step.
+
+**`dprims` and `previz` carry OPPOSITE policies, and this is the point of the split.** `dprims` = a
+copied kit primitive that intentionally **freezes**, drifting from a newer kit (ADR 44). `previz` =
+**overwrite-in-place**, and that overwrite propagates to every placed instance — correct for a
+placeholder assembly, since the whole reason to overwrite one is that a human asked to change the
+assembly, not one placement of it.
+
+`add_asset`'s blockout guard was **widened, not weakened**: a `theatre:blockoutTag` is valid for
+`asset_category` in `{"dprims", "previz"}`. It still raises for any other category, because tagging a
+real catalog asset would enter it into a sweep that tries to replace a finished asset.
+
+Published assemblies use the **full studio layout with a `v000` version segment**
+(`geo/base/v000/...`, `luk/base/v000/...`, `mat/base/v000/...`); **kit items and copied dprims stay
+FLAT** — no `{variant}/{ver}` segments.
+
+Design record: `.crew/design/46-brief-set-design-previz-agent-skills.md` →
+`47-architecture-set-design-previz-agent-skills.md` → ADRs `48`, `49`, `50`.
+
 ### New handlers
 
 | Handler | Purpose |
@@ -204,14 +248,41 @@ Never derive that choice from whether the two volumes happen to match at runtime
 | `querylib.list_blockout_tags` | Read-only census of `theatre:blockoutTag` / `theatre:blockoutState` under `/world/{scope}`, with typo near-miss detection (case collision, one-substitution, string similarity) and an `untagged_dprims` list for prims hand-authored under a `dprims` payload path without ever being tagged. |
 | `querylib.plan_blockout_sweep` | Read-only. Evaluates a `{tag: {asset_type, asset_category, asset_name, scale_policy}}` mapping against the tagged prims on a stage and returns a plan plus a `plan_token`. |
 | `stagelib.apply_blockout_sweep` | The **only** writing call in the sweep. Re-points each planned prim's payload at its published asset, refreshes the master-side skel binding, optionally authors the planned scale, and marks the prim resolved. See "Mutation classification" note in `.crew/design/41-brief-theatre-mcp-cpp-server.md` — this is the mutating half of the pair. |
+| `stagelib.create_assembly_draft` | Creates (or reopens) the draft layer an agent authors a previz assembly into, under `.../previz/{asset}/draft/{asset}_draft.usda`. **Requires a `ruler`** (a queried on-stage measurement or a named real-world prior, with its arithmetic) — refuses to author without one, so an assembly is never sized off nothing. |
+| `primlib.add_assembly_part` | Places one blockout kit primitive into an assembly draft, sized by a **cm dimension (`size_cm`), never a scale factor** — the handler measures the copied dprim's own authored extent and solves the scale itself, with a degenerate-axis rule for kit items flat on one axis (e.g. `plane`). |
+| `primlib.place_assembly_draft` | Payloads an assembly draft onto a stage as a tagged placeholder in `blockoutState="draft"`, for lead review before publish. Pruned from `list_blockout_tags`' census and excluded from `plan_blockout_sweep`'s sweepable states, so an unapproved draft can never be swept. |
+| `stagelib.flatten_assembly` | Flattens an approved draft into the binary crate `publish_assembly` wraps (`Usd.Stage.Flatten()`), strips the baked per-part materials and nested `kind`, and asserts every part resolved to real, non-degenerate geometry before writing — `Flatten()` on an unresolved payload otherwise produces a valid, empty, publishable layer with nothing raising anywhere. |
+| `assetlib.publish_assembly` | Publishes the flattened crate around the four-layer wrapper shape (interface → `_base` → `_luk` → `{_gpl,_mat}`) at `v000` under `previz`. Refuses to regenerate an existing `v000` publish pending a lead ruling on back-reference/safe-replace mechanics. |
+| `assetlib.author_kit_item` | Wraps a lead-supplied crate into a new flat kit item under `Content/BlockoutKit/` and registers it in `kit.json`. The single most dangerous tool in this design — it is the only handler that writes into git-tracked engine content, and it `rmtree`s an existing item directory when `overwrite=True`. |
+| `primlib.set_shot_instance_transform` | Instance-scoped "move/resize one placement in one shot" — the per-placement counterpart to editing the published asset itself. See below for which layer it writes to. |
+| `querylib.report_asset_back_references` | Read-only census of every prim/layer under a project's local `publish/` tree that references a given asset (by `references` or `payload` arc), grouped by shot. The content of the HITL prompt before a `v000` overwrite ("this changes N prims in shot_010, M in shot_040"). See below for its under-counting caveat. |
+
+**`set_shot_instance_transform` writes to `..._lay_{ver}_edits.usda`, not `..._lay_{ver}.usda`.**
+Lead, 2026-09-11, verbatim: *"ratified, dragging assets around and editing their transforms goes into
+edits"*. Reason: `edits` is a SUBLAYER of `lay` (`create_shot.py:63` does `add_sublayer(lay_path,
+edits_path, index=0)`), so `lay` is strictly STRONGER, and `enter_shot.py:80` points the stage's edit
+target at `edits` — writing to `lay` would silently outrank every artist viewport drag, with no error
+and no log.
+
+**`report_asset_back_references` returns `session_layers: [{path, dirty}]` and `may_undercount:
+bool`,** flagging layers served from memory rather than read from disk. It deliberately does **not**
+reload, because `Reload(force=True)` would discard an artist's unsaved edits. A written pipeline rule
+backs this: a sequence is only ever open on ONE artist's machine, so cross-machine divergence is out
+of scope; Theatre-plus-a-DCC on one machine is the real case.
 
 Non-dispatchable (underscore-prefixed, not part of the tool surface): `primlib/_payload_authoring.py`,
-`primlib/_skel_authoring.py`, `primlib/_xform_authoring.py`, `utils/extent_utils.py`.
+`primlib/_skel_authoring.py`, `primlib/_xform_authoring.py`, `utils/extent_utils.py`,
+`stagelib/_assembly_strip.py`, `stagelib/_wrapper_layers.py`, `stagelib/_shot_layer_paths.py`,
+`utils/layer_registry.py`.
 
 Design record: `.crew/design/42-brief-blockout-primitives-and-tag-resolve.md` (brief) →
 `.crew/design/43-architecture-blockout-primitives-and-tag-resolve.md` (architecture) →
 `.crew/design/44-ADR-dprim-copy-on-first-use-relative-payload.md` and
-`.crew/design/45-ADR-ue-basis-scale-on-the-agent-surface.md` (the two one-way doors).
+`.crew/design/45-ADR-ue-basis-scale-on-the-agent-surface.md` (the two one-way doors). The previz
+assembly pipeline above continues the same track: `.crew/design/46-brief-set-design-previz-agent-skills.md`
+(brief) → `.crew/design/47-architecture-set-design-previz-agent-skills.md` (architecture, **unreviewed —
+verify its claims against source before relying on them**) → ADRs `48`, `49`, `50` (all PROPOSED, awaiting
+ratification as of 2026-09-12).
 
 ## Python Scripts — plugin vs. external `theatre_py` repo
 
@@ -249,3 +320,6 @@ Third-party Python packages (requests, numpy, dateutil, etc.) are bundled in `Co
 - **Asset library** queries go through HTTP to an external catalog service; see `fetch_from_api.py`. The asset path root is `T:` (network drive).
 - **`TheatreUsdOutlinerViewModels`** is the only module with `bUseRTTI = true` in its Build.cs — required because its `Private/` sync layer calls the raw `pxr::` OpenUSD C++ API (which relies on `dynamic_cast`/`typeid`), NOT by any UI framework. Keep pxr includes confined to that module's `Private/`; its `Public/` headers compile against `Core` alone, so no other module inherits the RTTI requirement.
 - **Outliner panels never touch USD directly** — with one known exception: `STheatreOutliner`'s legacy toolbar bridge (`GetSelectedPrims`/`SetSelectedPrims`, UE wrapper reads only, no pxr, no notices) still serves the module-level duplicate/delete path; converging it onto the store's `Request*` ops is ticketed. All stage sync flows USD notices → `TheatreUsdOutlinerViewModels`' single collector/drain → reconciled batches on one store-level delegate. Panels read `FNodeSnapshot` by node ID via a `FTheatreVmBinding`; session-state edits (visibility, payload) go through `Store->SetVisibility/SetPayloadLoaded` (direct C++ in the sync layer), structural edits (add/delete/duplicate/rename) through `Store->Request*` → `theatre_dispatch` Python atomics, notice-confirmed (never optimistic). Do not add stage reads, USD listeners, or locks to panel widgets.
+- **`Sdf`'s layer registry holds only WEAK references** — Theatre's deliberately no-save authoring atomics (`define_prim`, `set_custom_string_attr`, `add_sublayer`, ...) each open a layer, author in memory, and drop the reference, so chaining them lost **every** edit silently, with no exception anywhere (`theatre_py`'s "M3" bug). `stagelib.create_or_open_layer` now **pins** layers for the life of the process (`theatre_py/python/utils/layer_registry.py`): once pinned, every later `Sdf.Layer.FindOrOpen(path)` in that process returns **the same live object**, so chained no-save atomics accumulate on one layer and a single `Save()` persists all of them. **The cost, stated plainly:** a pinned layer will **not** pick up a change made to the file by another process — `layer_registry.reload_pinned` is the supported escape hatch. This is a deliberate trade of visible, recoverable staleness against silent total edit loss.
+- **`primlib.build_prim_hierarchy_over` SAVES the layer.** It is the documented exception to the house no-save contract (ratified by the lead 2026-09-11 — *"leave it. we need this; probably mark the documentation in a better way."*), not an oversight. Per its own module docstring, **nine handlers compose it and inherit the disk write**: `animlib.create_anim_take`, `animlib.import_camera_animation`, `animlib.load_skel_anim_to_layer`, `animlib.save_animation`, `animlib._bake_active_camera_to_clip`, `primlib.set_camera_intrinsics_on_layer`, `primlib.set_shot_instance_transform`, `stagelib.bind_skel_topology_to_master`, `stagelib._manifest_utils`. Anyone writing a new no-save atomic must not reach for it to build an `over` chain — author the specs directly, or accept and document the save.
+  **Caveat found verifying this claim (2026-09-12): `primlib/set_shot_instance_transform.py`'s own body contradicts its inclusion in that list.** An in-code comment there states the handler deliberately does **not** call `build_prim_hierarchy_over` — calling it "would be harmful" and would "silently break this handler's documented does-NOT-save contract" (filed there as "finding F-1") — and the atomic it calls instead (`set_prim_transform_on_layer`) is itself documented as not saving. So, as shipped, `set_shot_instance_transform` does not appear to save via this path at all, which directly contradicts both `build_prim_hierarchy_over`'s own docstring listing it as a composer and this same file's own top-of-file docstring (dated the same day, 2026-09-11, claiming the opposite). This is an unresolved internal inconsistency inside `theatre_py`, not something this documentation pass could adjudicate or fix — flag it to whoever owns that repo before relying on `set_shot_instance_transform`'s save behavior either way.
