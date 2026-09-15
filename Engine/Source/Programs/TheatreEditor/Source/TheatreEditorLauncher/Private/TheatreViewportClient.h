@@ -3,7 +3,10 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Behaviors/ViewportClickBehavior.h"
 #include "EditorViewportClient.h"
+#include "InputBehaviorSet.h"
+#include "UObject/StrongObjectPtr.h"
 #include "UObject/WeakObjectPtr.h"
 
 class AActor;
@@ -22,10 +25,11 @@ class SEditorViewport;
  * FPreviewScene / FAdvancedPreviewScene would create an EditorPreview world and
  * silently disable Lumen tracking, which is exactly what we avoid here.
  */
-class FTheatreViewportClient : public FEditorViewportClient
+class FTheatreViewportClient : public FEditorViewportClient, public IViewportClickBehaviorTarget
 {
 public:
 	explicit FTheatreViewportClient(const TSharedRef<SEditorViewport>& InEditorViewportWidget);
+	virtual ~FTheatreViewportClient() override;
 
 	/**
 	 * Request that the camera frame a USD prim once the stage actor has finished
@@ -82,36 +86,68 @@ public:
 
 	// --- Transform gizmo (translate / rotate / scale) -----------------------------
 	//
-	// The transform widget is drawn by the active editor mode's widget helper. The default
-	// mode (EM_Default) uses FLevelEditorSelectModeWidgetHelper, whose ShouldDrawWidget()
-	// depends on the GLOBAL GCurrentLevelEditingViewportClient (a level-editor viewport we
-	// never create) - so in this standalone shell it returns false and NO widget (and no
-	// HWidgetAxis hit proxy) is ever drawn, which is why a drag fell through to the camera.
-	// The ctor switches the mode manager's default mode to EM_AssetDefault (whose helper
-	// FAssetEdModeWidgetHelper::ShouldDrawWidget() is unconditional and needs no LE client),
-	// so the widget draws and is hit-testable. These overrides then place the widget on the
-	// selection and apply the drag delta to the selected prim (which the base class routes to
-	// the mode, which does NOT move actors - actor movement is FLevelEditorViewportClient's job).
+	// The gizmo is UE 5.8's ITF gizmo (UEditorTRSGizmo). It does not move anything itself: it
+	// drives a UEditorTransformProxy, which reads its position from GetWidgetLocation() and applies
+	// every delta through InputWidgetDelta() on the focused viewport client. Both overrides below
+	// are therefore on the gizmo's live path, not leftovers from the legacy widget.
+	//
+	// The gizmo only appears once the mode manager reports a selection - see FTheatreEditorModeManager
+	// and the widget gating in Tick().
 
-	/** Draw the widget at the centroid of GEditor's current selection (not the mode pivot). */
+	/** Place the gizmo at the centroid of GEditor's current selection (not the mode pivot). */
 	virtual FVector GetWidgetLocation() const override;
 
 	/**
-	 * Apply a widget-axis drag to the selected prim(s). The base forwards to the active mode
-	 * (which does nothing for actors); we move the selected actors' root components (or, if no
-	 * actor is selected, the selected scene components) in world space. USD write-back is
-	 * deferred to TrackingStopped so the stage is written once per drag, not once per frame.
+	 * Apply an axis delta to the selected prim(s). The base forwards to the active mode (which does
+	 * nothing for actors); we move the selected actors' root components (or, if only components are
+	 * selected, those components) in world space. USD write-back is deferred to EndTransform so the
+	 * stage is written once per drag, not once per frame.
 	 */
 	virtual bool InputWidgetDelta(FViewport* InViewport, EAxisList::Type CurrentAxis, FVector& Drag, FRotator& Rot, FVector& Scale) override;
 
-	/** Open an undo transaction when a widget-axis drag begins. */
-	virtual void TrackingStarted(const struct FInputEventState& InInputState, bool bIsDraggingWidget, bool bNudge) override;
-
-	/** Close the transaction and push the final transform to the USD stage (write-back). */
-	virtual void TrackingStopped() override;
+	/**
+	 * Drag lifecycle. UEditorGizmoStateTarget::BeginUpdate/EndUpdate/CancelUpdate call these through
+	 * FEditorModeTools::BeginTransform/EndTransform/OnTransformCanceled. This is the ITF replacement
+	 * for TrackingStarted/TrackingStopped, which only ever fire from FMouseDeltaTracker and so never
+	 * run while the ITF gizmo owns the drag.
+	 */
+	virtual bool BeginTransform(const FGizmoState& InState) override;
+	virtual bool EndTransform(const FGizmoState& InState) override;
+	virtual bool OnTransformCanceled(const FGizmoState& InState) override;
 	//~ End FEditorViewportClient interface
 
+	// --- Ctrl+click select vs ctrl+drag manipulate (5.8 ITF gizmo) -----------------
+	//
+	// The ITF gizmo binds ctrl + LMB/RMB/MMB to "indirect manipulation" (drag an axis without
+	// grabbing its handle) via a UViewportClickDragBehavior, which takes mouse capture on the
+	// PRESS. Once it holds capture FEditorModeTools::InputKey reports the event handled and
+	// FEditorViewportClient::Internal_InputKey returns before StartTrackingDueToInput, so the
+	// release is never classified as a click and ProcessClick never runs.
+	//
+	// The engine resolves this by competition, not by disabling anything: the level editor also
+	// registers a UViewportClickBehavior for the same chord, and the two are ordered by capture
+	// priority. Pending (pre-threshold) indirect drag sits at DRAG_PRIORITY, one binding step
+	// BELOW click; once the cursor passes the behavior's 2px drag threshold the drag re-prices
+	// itself at DRAG_CONFIRMED_PRIORITY, one step ABOVE click, and steals the capture. Press and
+	// release without moving therefore selects; press and drag manipulates.
+	//
+	// That competing behavior is registered by SLevelEditor, which this shell is not, so we
+	// register our own. This client is its target: OnClickUp routes back into ProcessClick above.
+	//
+	// Scoped to ctrl+LMB only, so plain clicks and camera navigation stay on the base client's own
+	// FMouseDeltaTracker path, untouched.
+	//~ Begin IViewportClickBehaviorTarget
+	virtual FInputRayHit IsHitByClick(const FInputDeviceRay& InPressPos) override;
+	virtual void OnClickDown(const FInputDeviceRay& InClickPos) override {}
+	virtual void OnClickUp(const FInputDeviceRay& InClickPos) override;
+	virtual void OnStateUpdated(const FInputDeviceState& InInputDeviceState) override;
+	//~ End IViewportClickBehaviorTarget
+
 private:
+	/** Create the ctrl+click behavior and register it with the mode manager's ITF input router. */
+	void RegisterCtrlClickBehavior();
+	/** Take it back off the router (destructor). */
+	void UnregisterCtrlClickBehavior();
 	/** Copy InActor's current camera view onto this viewport's view transform. */
 	void DriveViewFromPilotedActor(float DeltaSeconds);
 
@@ -130,10 +166,22 @@ private:
 	 */
 	void GatherTransformTargets(TArray<class USceneComponent*>& OutTargets) const;
 
-	/** Open the undo transaction + reset per-drag state (called from TrackingStarted). */
+	/** Open the undo transaction + reset per-drag state (called from BeginTransform). */
 	void BeginGizmoManipulation();
 	/** Push the moved transforms to USD (OnObjectPropertyChanged) + close the transaction. */
 	void EndGizmoManipulationAndWriteBack();
+
+	/**
+	 * Ctrl+click behavior and the one-behavior set/source that publishes it to the input router.
+	 * Strong pointers: nothing else in the graph references them, and this client is not a UObject.
+	 */
+	TStrongObjectPtr<UViewportClickBehavior> CtrlClickBehavior;
+	TStrongObjectPtr<UInputBehaviorSet> CtrlClickBehaviorSet;
+	TStrongObjectPtr<ULocalInputBehaviorSource> CtrlClickBehaviorSource;
+
+	/** Button + event of the last state change seen by the click behavior, replayed into ProcessClick. */
+	FKey CtrlClickButton = EKeys::LeftMouseButton;
+	EInputEvent CtrlClickEvent = IE_Released;
 
 	TWeakObjectPtr<AActor> PendingFocusStageActor;
 	FString PendingFocusPrimPath;
@@ -154,7 +202,7 @@ private:
 	float SavedViewFOV = 0.0f;
 
 	// --- Gizmo drag state (one entry per drag) ---
-	/** True between TrackingStarted/TrackingStopped for an active widget-axis drag. */
+	/** True between BeginTransform/EndTransform for an active gizmo drag. */
 	bool bIsManipulating = false;
 	/** Which transform channels changed during the current drag (drives which USD property we write). */
 	bool bDragChangedLocation = false;

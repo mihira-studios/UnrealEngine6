@@ -377,7 +377,7 @@ void STheatreTimeline::BuildWidget()
 						.Width(32.f)
 						.Height(32.f)
 						.bFlat(true)
-						.Icon(FAppStyle::GetBrush("Icons.Save"))
+						.Icon(FTheatreAppStyle::Get().GetBrush("Theatre.Icons.Save"))
 						.OnClicked(this, &STheatreTimeline::OnSaveButtonClicked)
 					]
 					// Collapses the Timeline drawer. The header renders this only because the delegate
@@ -540,7 +540,7 @@ void STheatreTimeline::BuildWidget()
 						.Width(32.f)
 						.Height(32.f)
 						.bFlat(true)
-						.Icon(FAppStyle::GetBrush("Icons.Save"))
+						.Icon(FTheatreAppStyle::Get().GetBrush("Theatre.Icons.Save"))
 						.OnClicked(this, &STheatreTimeline::OnSaveButtonClicked)
 					]
 					// Collapses the Timeline drawer. The header renders this only because the delegate

@@ -1,4 +1,4 @@
-﻿// Copyright Epic Games, Inc. All Rights Reserved.
+// Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "TheatreEditor.h"
 
@@ -24,6 +24,7 @@
 #include "Widgets/Docking/SDockTab.h"
 #include "Core/TheatreTabFactory.h"
 #include "Widgets/STheatreAutoSaveToast.h"
+#include "Widgets/STheatreToast.h"
 #include "SlateWidgetRegistry.h"
 #include "Containers/Ticker.h"
 
@@ -474,6 +475,51 @@ void FTheatreEditorModule::MountAutoSaveToastOverlay()
 	UE_LOG(LogTemp, Display, TEXT("[autosave] mounted the countdown card (bottom-right, drawer-anchored) into shell"));
 }
 
+void FTheatreEditorModule::MountToastOverlay()
+{
+	ITheatreViewportService* ViewportService = GetTheatreViewportService();
+	if (!ViewportService)
+	{
+		// No shell (e.g. loaded inside the stock editor). STheatreToast falls back to the Level Editor
+		// viewport there, so the toasts still appear - just on that host's own terms.
+		return;
+	}
+
+	// Bottom-CENTRE. The bottom-left media row and the bottom-right autosave card leave the middle
+	// free, and a recording countdown is the one notification that should sit where the eye already is.
+	//
+	// Mounted ONCE for the session, like the autosave card - a host that came and went with each toast
+	// would re-enter the overlay stack at a different Z every time.
+	ToastOverlayWidget = SNew(SBox)
+		// SelfHitTestInvisible: this box FILLS the viewport, so anything else would have its empty area
+		// swallow clicks meant for viewport navigation. The container inside is HitTestInvisible in
+		// turn (STheatreToast::GetOrCreateContainer) - nothing in a toast is clickable, so unlike the
+		// autosave card there is no interactive island to keep hit-testable, and no cursor to answer.
+		.Visibility(EVisibility::SelfHitTestInvisible)
+		.HAlign(HAlign_Center)
+		.VAlign(VAlign_Bottom)
+		.Padding_Lambda([]() -> FMargin
+		{
+			// Edge-based rather than keyed on a drawer Id, exactly as the autosave card does it: the
+			// countdown clears the Timeline drawer in Shot Design and settles onto its tab when it
+			// closes, with no invalidation of our own. Re-queried every layout pass.
+			const float Gap = GetChromeGap();
+			float BottomExtent = 0.f;
+			if (ITheatreViewportService* VS = GetTheatreViewportService())
+			{
+				BottomExtent = VS->GetDockEdgeChromeExtent(ETheatreDockEdge::Bottom);
+			}
+
+			return FMargin(0.f, 0.f, 0.f, BottomExtent + Gap);
+		})
+		[
+			STheatreToast::GetOrCreateContainer()
+		];
+
+	ViewportService->AddViewportOverlay(ToastOverlayWidget.ToSharedRef());
+	UE_LOG(LogTemp, Display, TEXT("[toast] mounted the toast host (bottom-centre, drawer-anchored) into shell"));
+}
+
 AUsdStageActor* FTheatreEditorModule::ResolveStageActorForAutoSave()
 {
 	if (AUsdStageActor* Cached = CachedAutoSaveStageActor.Get())
@@ -745,6 +791,10 @@ bool FTheatreEditorModule::TryMountOutlinerOverlay(float /*DeltaTime*/)
 	DisableEnginePackageAutoSave();
 	MountAutoSaveToastOverlay();
 
+	// Toast host LAST of the viewport overlays: AddViewportOverlay appends, so mounting it here is what
+	// puts a recording countdown above the media row and the autosave card rather than behind them.
+	MountToastOverlay();
+
 	// Ctrl+D on the chip dock, so it fires whether the last click was in the Outliner or the viewport.
 	// Routed through the store's RequestDuplicate (the MVVM structural-edit path), reading the store's
 	// selection - which BOTH panels feed, so one registration covers both.
@@ -803,6 +853,56 @@ bool FTheatreEditorModule::TryMountOutlinerOverlay(float /*DeltaTime*/)
 					UE_LOG(LogTemp, Display, TEXT("[duplicate] Ctrl+D ignored: nothing selected."));
 				}
 			}
+		}));
+
+	// Escape -> clear the selection. The Level Editor binds this on
+	// FLevelEditorCommands::SelectNone, and this shell never loads the Level Editor's command list, so
+	// Escape did nothing here and there was no way to end up with nothing selected.
+	//
+	// On the chip dock rather than a panel command list so it fires whether the last click landed in the
+	// viewport or the Outliner. Handled during BUBBLE routing, so a focused text field (Asset Library
+	// search, agent chat pill) still consumes Escape first.
+	//
+	// Deselects the actor + component sets directly instead of calling GEditor->SelectNone(), which
+	// would also clear unrelated selection sets (brushes/UI) - the same reasoning
+	// FTheatreViewportClient::ProcessClick and this panel's own outliner deselect paths use. Components
+	// go first so the viewport->outliner prim mapping (which reads the selected components) unwinds
+	// cleanly, and a single NoteSelectionChange() at the end drives
+	// USelection::SelectionChangedEvent - which is what clears the Outliner, whose ViewportSync path
+	// already treats an empty editor selection as "clear the prim selection".
+	ViewportService->RegisterGlobalShortcut(
+		FName("TheatreDeselectAll"), FName("Escape"), /*bCtrl*/ false, /*bShift*/ false, /*bAlt*/ false,
+		FSimpleDelegate::CreateLambda([]()
+		{
+			if (!GEditor)
+			{
+				return;
+			}
+
+			USelection* SelectedActors = GEditor->GetSelectedActors();
+			USelection* SelectedComponents = GEditor->GetSelectedComponents();
+
+			const int32 NumActors = SelectedActors ? SelectedActors->Num() : 0;
+			const int32 NumComponents = SelectedComponents ? SelectedComponents->Num() : 0;
+			if (NumActors == 0 && NumComponents == 0)
+			{
+				UE_LOG(LogTemp, Display, TEXT("[deselect] Escape ignored: nothing selected."));
+				return;
+			}
+
+			const FScopedTransaction Transaction(LOCTEXT("TheatreDeselectAll", "Deselect All"));
+			if (SelectedComponents)
+			{
+				SelectedComponents->DeselectAll(UActorComponent::StaticClass());
+			}
+			if (SelectedActors)
+			{
+				SelectedActors->DeselectAll(AActor::StaticClass());
+			}
+			GEditor->NoteSelectionChange();
+
+			UE_LOG(LogTemp, Display, TEXT("[deselect] Escape -> cleared selection (%d actor(s), %d component(s))"),
+				NumActors, NumComponents);
 		}));
 
 	// --- Set/Shot mode switch: always-on top-RIGHT viewport overlay ---------------------------------
@@ -1545,6 +1645,11 @@ void FTheatreEditorModule::ShutdownModule()
 			{
 				ViewportService->RemoveViewportOverlay(AutoSaveToastOverlayWidget.ToSharedRef());
 			}
+			// Same for the toast host.
+			if (ToastOverlayWidget.IsValid())
+			{
+				ViewportService->RemoveViewportOverlay(ToastOverlayWidget.ToSharedRef());
+			}
 			// Same for the agent chat pill: session-lived in both modes, so nothing else ever pulls it.
 			if (AgentChatOverlayWidget.IsValid())
 			{
@@ -1558,6 +1663,10 @@ void FTheatreEditorModule::ShutdownModule()
 		MediaPanelOverlayWidget.Reset();
 		ViewportToolbarOverlayWidget.Reset();
 		AutoSaveToastOverlayWidget.Reset();
+		ToastOverlayWidget.Reset();
+		// Drops STheatreToast's shared container too, so a toast raised after this cannot stack into a
+		// container that is no longer on screen.
+		STheatreToast::Shutdown();
 		AgentChatOverlayWidget.Reset();
 		ViewportAgentChat.Reset();
 		bTimelinePanelRegistered = false;
