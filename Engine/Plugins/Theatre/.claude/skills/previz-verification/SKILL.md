@@ -136,11 +136,16 @@ and `get_current_usd_stage` for the `stage_path` every one of these calls requir
 returns a distance in UE cm. Verified against source on 2026-09-12, so you may state these
 three things rather than hedging them:
 
-- It measures between the two prims' **world-space origins** — not centroids, not bounds
-  centres. For a mass modelled off its own origin that is not the distance between what you
-  see. When you need centre-to-centre, take `get_bounds_centroid` on both and subtract, and
-  **say which of the two you used** — they are different numbers and the difference is not
-  always small.
+- It measures between the two prims' **world-space body points**. For a prim with a skeleton
+  that is the **body anchor joint (pelvis/hips)**; for everything else it is the prim
+  **origin** — not a centroid, not a bounds centre. For a mass modelled off its own origin
+  that is not the distance between what you see. When you need centre-to-centre, take
+  `get_bounds_centroid` on both and subtract, and **say which of the two you used** — they are
+  different numbers and the difference is not always small.
+- **It is skel-aware** (since 2026-09-14). A posed character's own Xform is identity — the pose
+  lives in the skeleton — so measuring off the Xform would put every character at the stage
+  origin. It no longer does. If you are reading an older description that says it measures
+  "origins" without qualification, that description predates this fix.
 - **It composes ancestors.** It is the one place on the query surface that resolves true world
   space; `get_prim_transform` and `get_scene_snapshot` are both local-space and compose
   nothing. That makes it *more* trustworthy than hand-arithmetic on a camera point, not less.

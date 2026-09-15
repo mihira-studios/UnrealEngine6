@@ -2063,6 +2063,23 @@
       "x-lib": "querylib"
     },
     {
+      "name": "get_composition_errors",
+      "description": "Return the stage's composition errors \u2014 unresolved sublayers, payloads or\nreferences that failed to load.\n\nRead-only. An empty list means the stage composed cleanly. Entries do not\nmean the stage is unusable; they describe what is missing from it, which is\nusually an unreachable asset root rather than a broken scene.\n\nArgs:\n    stage_path: Absolute path to the .usda/.usd root stage file.\n\nReturns:\n    List of {\"message\": str, \"node\": str}. \"node\" is USD's reported site for\n    the error and is \"\" when USD does not supply one.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "stage_path"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "querylib"
+    },
+    {
       "name": "get_current_usd_stage",
       "description": "Used to get the path of the current USD stage loaded in the Scene.\nAlways use this to query the path of the currently loaded stage.\n\nReturns:\n    Path of the stage if it finds something loaded.\n\nRaises:\n    ValueError if no stage found in the session.",
       "parameters": {
@@ -2075,7 +2092,7 @@
     },
     {
       "name": "get_distance_between",
-      "description": "Euclidean distance between two prims' WORLD-SPACE ORIGINS, in UE cm.\n\nThe measurement basis is the prim ORIGIN -- not a centroid, not a bounds\ncentre. For a prim whose geometry is modelled off its own origin the number\nis therefore not the distance between what you see. Use\n`get_bounds_centroid` on both prims and subtract if you want centre-to-centre.\n\nAncestors ARE composed: the transform comes from\n`UsdGeom.XformCache.GetLocalToWorldTransform`, so the result is true\nworld space regardless of what any parent authors. This is the one place on\nthe query surface where that is true -- `get_prim_transform` and\n`get_scene_snapshot` are both local-space and compose nothing.\n\nWorks on EXTENT-LESS prims, cameras included: it reads the transform, never\nthe extent, so it does not return None the way `get_prim_bounds` does on a\ncamera.\n\nArgs:\n    stage_path: Stage to open.\n    prim_a: First prim path.\n    prim_b: Second prim path.\n    time_code: Sample at this time; None means the default time code.\n\nReturns:\n    float -- distance in UE centimetres.\n\nRaises:\n    RuntimeError: either prim path does not resolve on the stage.",
+      "description": "Euclidean distance between two prims' world-space BODY POINTS, in UE cm.\n\nThe measurement point per prim, in order:\n\n  - **Skinned prim (has a skeleton):** the body anchor joint (pelvis/hips).\n    A character's own Xform is identity -- the pose lives in the skeleton --\n    so using the Xform would measure every posed character at the STAGE\n    ORIGIN, silently. Fixed 2026-09-14; before that this function did\n    exactly that.\n  - **Everything else:** the prim ORIGIN -- not a centroid, not a bounds\n    centre. For a mass modelled off its own origin that is not the distance\n    between what you see; use `get_bounds_centroid` on both and subtract if\n    you want centre-to-centre, and say which you used.\n\nBoth come from `utils.skel_bounds.anchor_or_xform_transform`, the single\nhome for that rule, shared with `get_prim_basis_vectors` and `is_facing`.\n\nAncestors ARE composed, so the result is true world space regardless of what\nany parent authors. This is the one place on the query surface where that is\ntrue -- `get_prim_transform` and `get_scene_snapshot` are both local-space\nand compose nothing.\n\nWorks on EXTENT-LESS prims, cameras included: it reads the transform, never\nthe extent, so it does not return None the way `get_prim_bounds` does on a\ncamera.\n\nArgs:\n    stage_path: Stage to open.\n    prim_a: First prim path.\n    prim_b: Second prim path.\n    time_code: Sample at this time; None means the default time code.\n\nReturns:\n    float -- distance in UE centimetres.\n\nRaises:\n    RuntimeError: either prim path does not resolve on the stage.",
       "parameters": {
         "type": "object",
         "properties": {

@@ -2502,34 +2502,44 @@ FString FTheatreEditorModule::OpenFile() const
 
 	if (!PlatformFile.FileExists(*SeqSceneFile))
 	{
-		TArray<FString> EnvOptions = UTheatreStatics::GetCategoriesForType("environments");
-		TArray<FString> CharOptions = UTheatreStatics::GetAssetsForType("characters");
-		TSharedRef<SWindow> DialogWindow = SNew(SWindow)
-		  .Title(FText::FromString(TEXT("Create New Stage")))
-		  .SizingRule(ESizingRule::Autosized)
-		  .SupportsMaximize(false)
-		  .SupportsMinimize(false)
-		  .IsTopmostWindow(true);
+		TArray<FString> EnvOptions = UTheatreStatics::GetCategoriesForType("environments");		
+		if (!EnvOptions.IsEmpty())
+		{
+			TArray<FString> CharOptions = UTheatreStatics::GetAssetsForType("characters");
+			TSharedRef<SWindow> DialogWindow = SNew(SWindow)
+			 .Title(FText::FromString(TEXT("Create New Stage")))
+			 .SizingRule(ESizingRule::Autosized)
+			 .SupportsMaximize(false)
+			 .SupportsMinimize(false)
+			 .IsTopmostWindow(true);
 
-		TSharedRef<STheatreNewStageDialog> DialogContent =
-			SNew(STheatreNewStageDialog)
-			.MasterFilePath(SeqSceneFile)
-			.ParentWindow(TWeakPtr<SWindow>(DialogWindow))
-			.EnvOptions(EnvOptions)
-			.CharOptions(CharOptions);
+			TSharedRef<STheatreNewStageDialog> DialogContent =
+				SNew(STheatreNewStageDialog)
+				.MasterFilePath(SeqSceneFile)
+				.ParentWindow(TWeakPtr<SWindow>(DialogWindow))
+				.EnvOptions(EnvOptions)
+				.CharOptions(CharOptions);
 
-		DialogWindow->SetContent(DialogContent);
+			DialogWindow->SetContent(DialogContent);
 
-		FSlateApplication::Get().AddModalWindow(
-			DialogWindow, FGlobalTabmanager::Get()->GetRootWindow());
+			FSlateApplication::Get().AddModalWindow(
+				DialogWindow, FGlobalTabmanager::Get()->GetRootWindow());
 
-		if (!DialogContent->WasConfirmed())
-			return TEXT("");
-
-		UTheatreStatics::CreateSceneStage(
-			SeqSceneFile,
-			DialogContent->GetSelectedEnvironment(),
-			DialogContent->GetSelectedCharacters());
+			if (DialogContent->WasConfirmed())
+			{
+				UTheatreStatics::CreateSceneStage(SeqSceneFile,
+					DialogContent->GetSelectedEnvironment(),
+					DialogContent->GetSelectedCharacters());
+			}
+			else
+			{
+				UTheatreStatics::CreateSceneStage(SeqSceneFile);
+			}
+		}
+		else
+		{
+			UTheatreStatics::CreateSceneStage(SeqSceneFile);
+		}
 
 		// CreateStage already calls OpenStage internally; instead set the edit layer
 		TArray<FPythonArg> DupPosArgs;
