@@ -1191,7 +1191,7 @@
     },
     {
       "name": "get_prim_bounds",
-      "description": "Returns world-space AABB for the prim in UE conventions (cm, Z-up).\n\nReturns:\n    {\"min\": [x,y,z], \"max\": [x,y,z]} or None if the bbox is empty/invalid.",
+      "description": "World-space AABB in UE conventions (cm, Z-up), for one prim or a batch.\n\nPass EITHER `prim_path` (one prim) OR `prim_paths` (many). Exactly one.\n\nWHY A BATCH MODE EXISTS\n    A `UsdGeom.BBoxCache` is built per call, so measuring 30 prims one at a time\n    built 30 caches and paid 30 round-trips through /exec. The batch builds ONE\n    cache and reuses it, which is both faster and the difference between an agent\n    spending 30 tool calls on measurement or 1. Observed 2026-09-16: a layout agent\n    burned most of its iteration budget measuring before it could do any work.\n\nArgs:\n    stage_path:     Stage to open.\n    prim_path:      A single prim path.\n    prim_paths:     Several prim paths. Order is preserved in the result.\n    time_code:      Sample at this time; None means the default time code.\n    purpose_tokens: Purposes to include in the bound.\n\nReturns:\n    With `prim_path`:  {\"min\": [x,y,z], \"max\": [x,y,z]}, or **None** when the\n                       bbox is empty or invalid. UNCHANGED from before this\n                       function grew a batch mode -- every existing caller and\n                       every skill that documents this shape still holds.\n\n    With `prim_paths`: {prim_path: {\"min\", \"max\"} | None, ...}, keyed by the path\n                       you passed so a result can never be mis-associated with\n                       the wrong prim.\n\nRaises:\n    ValueError:   neither or both of prim_path / prim_paths given.\n    RuntimeError: a path does not resolve on the stage.\n\nA NOTE ON None VERSUS RAISING\n    An absent prim RAISES, in both modes, naming the path. It does not come back\n    as None. `None` means \"the bbox is empty\" -- which on this pipeline is\n    overwhelmingly an unresolved payload, a specific and actionable finding that\n    previz-verification teaches agents to read as such. Returning None for a\n    typo'd path would make those two indistinguishable and corrupt the signal.\n    One bad path failing a batch of 30 is the correct trade.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -1199,7 +1199,21 @@
             "type": "string"
           },
           "prim_path": {
-            "type": "string"
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "prim_paths": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "default": null
           },
           "time_code": {
             "type": [
@@ -1217,8 +1231,7 @@
           }
         },
         "required": [
-          "stage_path",
-          "prim_path"
+          "stage_path"
         ],
         "additionalProperties": false
       },
