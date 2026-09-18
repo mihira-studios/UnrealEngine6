@@ -317,7 +317,36 @@ Third-party Python packages (requests, numpy, dateutil, etc.) are bundled in `Co
 ## Key Patterns
 
 - **USD layer operations** are always done at the SdfLayer level (not via the stage API) when modifying sublayer lists — see `remove_sublayer.py` for the pattern.
-- **Asset library** queries go through HTTP to an external catalog service; see `fetch_from_api.py`. The asset path root is `T:` (network drive).
+- **Asset library** queries go through HTTP to the **imaginarium generic CRUD API**
+  (`https://v5djr21csh.execute-api.us-east-1.amazonaws.com/beta`, env-overridable via
+  `MVL_IMAGINARIUM_RECORDS_API`) — migrated 2026-09-17 off the retired `theatre-api-dev`
+  (`hvsklzerl7.../dev/api/v1`), whose resource-per-entity routes (`/projects`, `/asset-types`,
+  `/assets`) do not exist on imaginarium. Everything is addressed through one `/records` route
+  plus a `table` param, against a fixed server-side entity allowlist. The client is
+  `assetlib/_records.py` (non-dispatchable); `fetch_from_api.py` remains only as a generic
+  escape hatch and **does not page**. The asset path root is still `T:` (network drive) and
+  `get_asset_path` is unchanged.
+  Four things that bite:
+  - **Everything is paged and there is no total.** `count` is just the page length, and the
+    server clamps `limit` to its own `MAX_LIMIT` *silently* — a caller who asks for 1000 and
+    gets 200 cannot tell "that's all of them" from "that's all you're getting". `_records`
+    derives the page size from the first response and pages until a short page; the old 200-row
+    ceiling would otherwise have dropped 306 of 506 assets with no error anywhere.
+  - **The API is deployed with NO authorizer** ("by request" — see the note in the lambda's
+    `index.py`). What guards the DB is structural: a fixed table allowlist, per-table
+    read/write column allowlists, forced `asset_type_id` scoping, parameterised values, and
+    `users` (plaintext BYOK keys) not exposed at all. That covers injection and secrets; it does
+    **not** cover confidentiality or integrity — anyone can read every project/asset and POST/PUT
+    to them. `_records` still attaches the launcher's Cognito IdToken when one can be minted, so
+    attaching an authorizer is a no-op on Theatre's side.
+  - **Asset types are global; asset categories are PER-PROJECT by design.** ~97 category rows
+    resolve to ~30 distinct names because each project owns its own copy (16 projects each own a
+    `hero`). Every category read must be scoped by `project_id` or the caller gets `hero` sixteen
+    times — that scoping, not name-deduplication, is the fix.
+  - **`table=assets` returns 500** on beta: its `read` list names `user_prompt` /
+    `locked_*_version`, which live in the `user_prompts` / `locked_concepts` /
+    `locked_perspectives` TABLES, not on `assets`. A POST through it inserts the row and *then*
+    500s on the read-back. Use the `assets_core` alias instead, which reads only real columns.
 - **`TheatreUsdOutlinerViewModels`** is the only module with `bUseRTTI = true` in its Build.cs — required because its `Private/` sync layer calls the raw `pxr::` OpenUSD C++ API (which relies on `dynamic_cast`/`typeid`), NOT by any UI framework. Keep pxr includes confined to that module's `Private/`; its `Public/` headers compile against `Core` alone, so no other module inherits the RTTI requirement.
 - **Outliner panels never touch USD directly** — with one known exception: `STheatreOutliner`'s legacy toolbar bridge (`GetSelectedPrims`/`SetSelectedPrims`, UE wrapper reads only, no pxr, no notices) still serves the module-level duplicate/delete path; converging it onto the store's `Request*` ops is ticketed. All stage sync flows USD notices → `TheatreUsdOutlinerViewModels`' single collector/drain → reconciled batches on one store-level delegate. Panels read `FNodeSnapshot` by node ID via a `FTheatreVmBinding`; session-state edits (visibility, payload) go through `Store->SetVisibility/SetPayloadLoaded` (direct C++ in the sync layer), structural edits (add/delete/duplicate/rename) through `Store->Request*` → `theatre_dispatch` Python atomics, notice-confirmed (never optimistic). Do not add stage reads, USD listeners, or locks to panel widgets.
 - **`Sdf`'s layer registry holds only WEAK references** — Theatre's deliberately no-save authoring atomics (`define_prim`, `set_custom_string_attr`, `add_sublayer`, ...) each open a layer, author in memory, and drop the reference, so chaining them lost **every** edit silently, with no exception anywhere (`theatre_py`'s "M3" bug). `stagelib.create_or_open_layer` now **pins** layers for the life of the process (`theatre_py/python/utils/layer_registry.py`): once pinned, every later `Sdf.Layer.FindOrOpen(path)` in that process returns **the same live object**, so chained no-save atomics accumulate on one layer and a single `Save()` persists all of them. **The cost, stated plainly:** a pinned layer will **not** pick up a change made to the file by another process — `layer_registry.reload_pinned` is the supported escape hatch. This is a deliberate trade of visible, recoverable staleness against silent total edit loss.

@@ -603,7 +603,7 @@
     },
     {
       "name": "fetch_categories_for_type",
-      "description": "Return sorted category names for the given asset type (e.g. 'environments', 'characters').\n\nproj_code falls back to the MVL_PROJECT env var (context.proj) when not given.",
+      "description": "Return sorted category names for the given asset type (e.g. 'environments', 'characters').\n\nproj_code falls back to the MVL_PROJECT env var (context.proj) when not given.\n\nCategories are per-project BY DESIGN upstream: the table holds ~97 rows that\nresolve to ~30 distinct names because each project carries its own copy\n(16 projects each own a 'hero'). Scoping to the project is therefore what\nmakes this list meaningful \u2014 without it the caller gets 'hero' sixteen times.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -627,17 +627,17 @@
     },
     {
       "name": "fetch_from_api",
-      "description": "Fetch data from the theatre REST API.\n\nThe endpoint is a Cognito-authorized API Gateway, so every request carries an\n``Authorization`` IdToken (raw JWT, no ``Bearer`` prefix) obtained from the\nmvl_launcher's remembered login via :mod:`assetlib._auth`. On a 401/403 the\ntoken is refreshed once and the request retried.\n\nArgs:\n    endpoint_url: Base URL of the API (``target`` is appended as a path segment).\n    target: Resource path segment (e.g. ``\"projects\"``, ``\"assets\"``).\n    headers: Optional HTTP headers. A caller-supplied ``Authorization`` is\n        respected; otherwise one is injected automatically.\n    params: Optional query parameters.\n    method: HTTP method (GET, POST, etc.)\n    data: Optional request body for POST/PUT requests.\n\nReturns:\n    Parsed JSON response from the API.\n\nRaises:\n    _auth.AuthError: If no valid token can be obtained (sign in via the launcher).\n    requests.exceptions.RequestException: If the API request fails.\n    json.JSONDecodeError: If the response is not valid JSON.",
+      "description": "Fetch data from the imaginarium REST API.\n\nRetargeted 2026-09-17 off the retired theatre-api (``hvsklzerl7\u2026/dev/api/v1``),\nwhose resource-per-entity routes (``/projects``, ``/asset-types``, ``/assets``)\ndo not exist on imaginarium. The current target is the generic CRUD API, which\naddresses every entity through one ``/records`` route plus a ``table`` param::\n\n    fetch_from_api(params={\"table\": \"projects\"})\n    fetch_from_api(params={\"table\": \"asset_categories\", \"assetTypeId\": \"<uuid>\"})\n\nThis stays a thin, general-purpose escape hatch with its original signature, so\nthe agent tool surface is unchanged. **The assetlib handlers do not use it** \u2014\nthey go through :mod:`assetlib._records`, which adds the paging this does not do.\nPrefer that for anything that can return more than one page: the API silently\nclamps ``limit`` to its own ceiling, so a single call here can return a partial\nresult set that looks exactly like a complete one.\n\nAuth is best-effort: the endpoint currently has no authorizer, so an\n``Authorization`` header is attached only when the launcher's remembered login\ncan mint one, and its absence is not an error. On a 401/403 the token is\nrefreshed once and the request retried.\n\nArgs:\n    endpoint_url: Base URL of the API (``target`` is appended as a path segment).\n    target: Resource path segment \u2014 ``\"records\"`` for every entity on this API.\n    headers: Optional HTTP headers. A caller-supplied ``Authorization`` is\n        respected; otherwise one is injected automatically when available.\n    params: Query parameters. Must include ``table`` for this API.\n    method: HTTP method (GET, POST, etc.)\n    data: Optional request body for POST/PUT requests.\n\nReturns:\n    Parsed JSON response from the API \u2014 ``{\"table\", \"count\", \"items\"}`` for a\n    list, ``{\"table\", \"item\"}`` for a single record.\n\nRaises:\n    requests.exceptions.RequestException: If the API request fails.\n    json.JSONDecodeError: If the response is not valid JSON.",
       "parameters": {
         "type": "object",
         "properties": {
           "endpoint_url": {
             "type": "string",
-            "default": "https://hvsklzerl7.execute-api.us-east-1.amazonaws.com/dev/api/v1"
+            "default": "https://v5djr21csh.execute-api.us-east-1.amazonaws.com/beta"
           },
           "target": {
             "type": "string",
-            "default": "project"
+            "default": "records"
           },
           "headers": {
             "nullable": true,
@@ -680,7 +680,7 @@
     },
     {
       "name": "fetch_types",
-      "description": "Docstring for fetch_types\n\n:param proj_code: The project code to fetch types for. Falls back to the\n    MVL_PROJECT env var (context.proj) when not given.\n:return: The project data as a dictionary.\n:rtype: dict",
+      "description": "Docstring for fetch_types\n\n:param proj_code: Accepted for signature compatibility; asset types are\n    currently GLOBAL (six rows shared by every project), and the records API\n    exposes no projectId filter on them, so this is not used to scope the\n    query. Kept so callers and the tool spec are unchanged, and so scoping\n    can be added here alone if types ever become per-project.\n:return: The project data as a dictionary.\n:rtype: dict",
       "parameters": {
         "type": "object",
         "properties": {
