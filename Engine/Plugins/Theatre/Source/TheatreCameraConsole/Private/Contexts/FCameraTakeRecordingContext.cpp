@@ -12,22 +12,14 @@
 
 namespace CameraTakeRecordingContext
 {
-	// Mirrors FCameraLiveOperationContext's own private GearSpeeds table (Doc 14 §4.3) -- duplicated
-	// here (not shared) since that table is a private static constexpr member of a different class.
-	// Judgment call, recorded in .crew/RUN-STATE-camera-console-take-mode.md: reading State->GearIndex
-	// keeps take-mode's stick feel identical to the live rig's, per Doc 20 §4.2's explicit "same stick
-	// feel before and during a take" intent. Two-way door -- wrong feel is immediately
-	// visible/retunable at the physical-gamepad checkpoint, not silently-wrong data.
+	// Duplicated (not shared) from FCameraLiveOperationContext.cpp's own anonymous namespace, same
+	// values -- this class's own established convention (see its header comment): "wrong feel is
+	// immediately visible/retunable at the physical-gamepad checkpoint, not silently-wrong data".
 	constexpr int32 NumGears = 5;
 	constexpr float GearSpeeds[NumGears] = { 0.25f, 1.f, 3.f, 8.f, 20.f };
-
-	// Optical/roll rates -- also duplicated from FCameraLiveOperationContext.cpp's own anonymous
-	// namespace, same values, same "not specified by any design doc, wrong-feel is
-	// immediately-visible/retunable, no over-engineering-guard halt applies" reasoning that file's own
-	// comment already states for this class of constant.
 	constexpr float FocalRateMmPerSec = 25.f;
-	constexpr float FocusDistanceRateCmPerSec = 50.f;
 	constexpr float RollRateDegPerSec = 45.f;
+	constexpr float PanTiltRateDegPerSec = 60.f;
 
 	EPhysicalChannel* AnalogChannelForKey(const FKey& Key)
 	{
@@ -48,9 +40,8 @@ namespace CameraTakeRecordingContext
 	}
 }
 
-FCameraTakeRecordingContext::FCameraTakeRecordingContext(AActor* InActor, TSharedRef<FCameraConsoleState> InState, const FTakeControlLockState& InLockState)
+FCameraTakeRecordingContext::FCameraTakeRecordingContext(AActor* InActor, TSharedRef<FCameraConsoleState> InState)
 	: ITheatreCameraInputContext(InActor, InState)
-	, LockState(InLockState)
 {
 }
 
@@ -59,48 +50,62 @@ UCineCameraComponent* FCameraTakeRecordingContext::GetCineCameraComponent() cons
 	return Actor.IsValid() ? Actor->GetComponentByClass<UCineCameraComponent>() : nullptr;
 }
 
-float FCameraTakeRecordingContext::GetActionValue(const FTakeControlMapping& Mapping, ETakeChannelAction Action) const
+void FCameraTakeRecordingContext::ApplyMotion(float DeltaTime)
 {
-	// LB/RB are deliberately excluded -- they are digital buttons with no analog value to accumulate
-	// (ApplyPedestalDrive applies them directly from bLBHeld/bRBHeld every Tick() instead); the
-	// arbitration algorithm never reassigns them away from Pedestal for any lock state, so they never
-	// need to participate here.
-	float Sum = 0.f;
-	if (Mapping.LS_X == Action) Sum += ChannelAccum[static_cast<uint8>(EPhysicalChannel::LS_X)];
-	if (Mapping.LS_Y == Action) Sum += ChannelAccum[static_cast<uint8>(EPhysicalChannel::LS_Y)];
-	if (Mapping.RS_X == Action) Sum += ChannelAccum[static_cast<uint8>(EPhysicalChannel::RS_X)];
-	if (Mapping.RS_Y == Action) Sum += ChannelAccum[static_cast<uint8>(EPhysicalChannel::RS_Y)];
-	if (Mapping.LT == Action) Sum += ChannelAccum[static_cast<uint8>(EPhysicalChannel::LT)];
-	if (Mapping.RT == Action) Sum += ChannelAccum[static_cast<uint8>(EPhysicalChannel::RT)];
-	return Sum;
-}
+	// Exactly mirrors FCameraLiveOperationContext::ApplyMovementAndRotation's console-wiring branch --
+	// see that function's comments for the full rationale. Kept here as a duplicate on purpose (this
+	// class's own convention), not shared, so a future change to one doesn't silently retune the
+	// other without a deliberate edit to both.
+	const FName ShotType = State->SelectedShotType;
 
-void FCameraTakeRecordingContext::ApplyMotion(const FTakeControlMapping& Mapping, float DeltaTime)
-{
-	const float DollyValue = GetActionValue(Mapping, ETakeChannelAction::Dolly);
-	const float TruckValue = GetActionValue(Mapping, ETakeChannelAction::Truck);
-	const float PitchValue = GetActionValue(Mapping, ETakeChannelAction::Pitch);
-	const float YawValue = GetActionValue(Mapping, ETakeChannelAction::Yaw);
-	const float RollValue = GetActionValue(Mapping, ETakeChannelAction::Roll);
+	float DollyValue = GetChannelValue(EPhysicalChannel::LS_Y);
+	float TruckValue = GetChannelValue(EPhysicalChannel::LS_X);
+	float PedestalValue = GetChannelValue(EPhysicalChannel::RT) - GetChannelValue(EPhysicalChannel::LT);
+
+	float PanValue, TiltValue;
+	if (ShotType == TEXT("Zolly"))
+	{
+		PanValue = 0.f;
+		TiltValue = 0.f;
+	}
+	else
+	{
+		const float RotRate = CameraTakeRecordingContext::PanTiltRateDegPerSec
+			* CameraTakeRecordingContext::GearSpeeds[FMath::Clamp(State->RotationGearIndex, 0, CameraTakeRecordingContext::NumGears - 1)]
+			* DeltaTime;
+		PanValue = GetChannelValue(EPhysicalChannel::RS_X) * RotRate;
+		TiltValue = GetChannelValue(EPhysicalChannel::RS_Y) * RotRate;
+	}
+
+	// Roll: Free Operate only, via LB (left) / RB (right) held -- see ApplyOptics for Zolly's LB/RB
+	// (zoom) and Dolly In/Out's (disabled).
+	float RollValue = (ShotType == TEXT("Free")) ? ((bRBHeld ? 1.f : 0.f) - (bLBHeld ? 1.f : 0.f)) : 0.f;
+
+	// Manual per-binding locks (Shot sheet's lock icons) apply during recording too -- "same stick
+	// feel before and during a take" means a lock set live must still be a lock while rolling.
+	if (State->LockedBindings.Contains(TEXT("LStickY"))) { DollyValue = 0.f; }
+	if (State->LockedBindings.Contains(TEXT("LStickX"))) { TruckValue = 0.f; }
+	if (State->LockedBindings.Contains(TEXT("RStickY"))) { TiltValue = 0.f; }
+	if (State->LockedBindings.Contains(TEXT("RStickX"))) { PanValue = 0.f; }
+	if (State->LockedBindings.Contains(TEXT("LTRT"))) { PedestalValue = 0.f; }
+	if (State->LockedBindings.Contains(TEXT("LBRB"))) { RollValue = 0.f; }
+
+	FRotator Rot = Actor->GetActorRotation();
+	Rot.Yaw += PanValue;
+	Rot.Pitch += TiltValue;
+	Rot.Roll += RollValue * CameraTakeRecordingContext::RollRateDegPerSec * DeltaTime;
+	Actor->SetActorRotation(Rot);
 
 	const float Speed = CameraTakeRecordingContext::GearSpeeds[FMath::Clamp(State->GearIndex, 0, CameraTakeRecordingContext::NumGears - 1)] * 100.f;
 	Actor->AddActorLocalOffset(FVector(DollyValue, TruckValue, 0.f) * DeltaTime * Speed);
 
-	// Pitch/Yaw: raw per-frame analog value added directly, no DeltaTime scaling -- deliberately
-	// matching FCameraLiveOperationContext::ApplyMovementAndRotation's Pan/Tilt treatment verbatim
-	// (Doc 20 §4.2: "same stick feel before and during a take"). Roll keeps its own rate*DeltaTime
-	// treatment, also matching the live rig's Roll exactly. Unconditional, like the root -- when a
-	// rotation drive is Held/AimLocked, no channel ever resolves to Pitch/Yaw/Roll (see
-	// FTakeControlArbitration's algorithm), so these are always zero in that case and this is a
-	// harmless no-op write, not a special case to guard.
-	FRotator Rot = Actor->GetActorRotation();
-	Rot.Pitch += PitchValue;
-	Rot.Yaw += YawValue;
-	Rot.Roll += RollValue * CameraTakeRecordingContext::RollRateDegPerSec * DeltaTime;
-	Actor->SetActorRotation(Rot);
+	if (FMath::Abs(PedestalValue) > KINDA_SMALL_NUMBER)
+	{
+		Actor->AddActorWorldOffset(FVector(0.f, 0.f, PedestalValue) * DeltaTime * Speed);
+	}
 }
 
-void FCameraTakeRecordingContext::ApplyOptics(const FTakeControlMapping& Mapping, float DeltaTime)
+void FCameraTakeRecordingContext::ApplyOptics(float DeltaTime)
 {
 	UCineCameraComponent* CineCamera = GetCineCameraComponent();
 	if (!CineCamera)
@@ -108,69 +113,23 @@ void FCameraTakeRecordingContext::ApplyOptics(const FTakeControlMapping& Mapping
 		return;
 	}
 
-	// True -> Tracking this frame; False -> Manual. Set unconditionally every frame -- no
-	// ECameraFocusMethod::Disabled state is used anywhere in this codebase (Doc 20 §5 / the existing
-	// "touch it, you own it" precedent in FCameraLiveOperationContext.cpp).
-	CineCamera->FocusSettings.FocusMethod = Mapping.bAutofocusActive ? ECameraFocusMethod::Tracking : ECameraFocusMethod::Manual;
-
-	if (Mapping.bAutofocusActive)
+	// Exactly mirrors FCameraLiveOperationContext::ApplyOpticalChannels's console-wiring branch:
+	// Free Operate's LB/RB drive Roll instead (ApplyMotion above) -- no zoom here. Dolly In/Out's
+	// LB/RB are disabled entirely -- no zoom. Only Zolly zooms, at the standard rate, subject to the
+	// same "LBRB" manual lock ApplyMotion checks for Roll.
+	if (State->SelectedShotType != TEXT("Zolly"))
 	{
-		// Mirror the already-resolved tracking target from the prior Pick-Target flow -- read, don't
-		// rewrite, LookatTrackingSettings itself (Doc 20 §0.4/§5).
-		if (ACineCameraActor* CineCameraActor = Cast<ACineCameraActor>(Actor.Get()))
-		{
-			CineCamera->FocusSettings.TrackingFocusSettings.ActorToTrack = CineCameraActor->LookatTrackingSettings.ActorToTrack;
-			CineCamera->FocusSettings.TrackingFocusSettings.RelativeOffset = CineCameraActor->LookatTrackingSettings.RelativeOffset;
-		}
-		// FocusDistance/FocalLength are never mapped to a channel while autofocus is active
-		// (bAutofocusActive is true only when NumFocusActive==0) -- nothing else to apply this frame.
 		return;
 	}
 
-	// Manual: only write a channel's value if the resolved mapping actually dedicates a channel to it
-	// this configuration -- otherwise hold-last-value (never write), per Doc 20 §5.
-	const bool bFocusDistanceMapped = Mapping.RS_Y == ETakeChannelAction::FocusDistance;
-	const bool bFocalLengthMapped = Mapping.RS_Y == ETakeChannelAction::FocalLength
-		|| Mapping.LT == ETakeChannelAction::FocalLength
-		|| Mapping.RT == ETakeChannelAction::FocalLength;
-
-	if (bFocusDistanceMapped)
+	const float FocalValue = State->LockedBindings.Contains(TEXT("LBRB")) ? 0.f : (bRBHeld ? 1.f : 0.f) - (bLBHeld ? 1.f : 0.f);
+	if (FMath::Abs(FocalValue) > KINDA_SMALL_NUMBER)
 	{
-		const float FocusDistanceValue = GetActionValue(Mapping, ETakeChannelAction::FocusDistance);
-		CineCamera->FocusSettings.ManualFocusDistance = FMath::Max(0.f,
-			CineCamera->FocusSettings.ManualFocusDistance + FocusDistanceValue * CameraTakeRecordingContext::FocusDistanceRateCmPerSec * DeltaTime);
-	}
-
-	if (bFocalLengthMapped)
-	{
-		const float FocalLengthValue = GetActionValue(Mapping, ETakeChannelAction::FocalLength);
 		const float MinFocal = CineCamera->LensSettings.MinFocalLength > 0.f ? CineCamera->LensSettings.MinFocalLength : 4.f;
 		const float MaxFocal = CineCamera->LensSettings.MaxFocalLength > 0.f ? CineCamera->LensSettings.MaxFocalLength : 1000.f;
-		const float NewFocal = FMath::Clamp(CineCamera->CurrentFocalLength + FocalLengthValue * CameraTakeRecordingContext::FocalRateMmPerSec * DeltaTime, MinFocal, MaxFocal);
+		const float NewFocal = FMath::Clamp(CineCamera->CurrentFocalLength + FocalValue * CameraTakeRecordingContext::FocalRateMmPerSec * State->ZoomSpeedMultiplier * DeltaTime, MinFocal, MaxFocal);
 		CineCamera->SetCurrentFocalLength(NewFocal);
 	}
-}
-
-void FCameraTakeRecordingContext::ApplyPedestalDrive(float DeltaTime)
-{
-	// Continuous while held, mirroring FCameraLiveOperationContext::GetPedestalValue()'s
-	// RT-increases/LT-decreases complementary-pair convention (RB here plays RT's role, LB plays
-	// LT's): if both are held simultaneously they cancel rather than double up or fight.
-	const float PedestalDrive = (bRBHeld ? 1.f : 0.f) - (bLBHeld ? 1.f : 0.f);
-	if (FMath::Abs(PedestalDrive) <= KINDA_SMALL_NUMBER)
-	{
-		return;
-	}
-
-	if (!Actor.IsValid())
-	{
-		return;
-	}
-
-	// Same Speed resolution as ApplyMotion() -- reuses GearSpeeds/State->GearIndex, no separate rate
-	// constant.
-	const float Speed = CameraTakeRecordingContext::GearSpeeds[FMath::Clamp(State->GearIndex, 0, CameraTakeRecordingContext::NumGears - 1)] * 100.f;
-	Actor->AddActorWorldOffset(FVector(0.f, 0.f, PedestalDrive) * DeltaTime * Speed);
 }
 
 void FCameraTakeRecordingContext::Tick(const float DeltaTime, FSlateApplication& SlateApp, TSharedRef<ICursor> Cursor)
@@ -191,10 +150,8 @@ void FCameraTakeRecordingContext::Tick(const float DeltaTime, FSlateApplication&
 
 	if (Actor.IsValid())
 	{
-		const FTakeControlMapping Mapping = ResolveTakeControlMapping(LockState);
-		ApplyMotion(Mapping, DeltaTime);
-		ApplyOptics(Mapping, DeltaTime);
-		ApplyPedestalDrive(DeltaTime);
+		ApplyMotion(DeltaTime);
+		ApplyOptics(DeltaTime);
 	}
 
 	for (float& Value : ChannelAccum)
@@ -207,19 +164,43 @@ bool FCameraTakeRecordingContext::HandleKeyDownEvent(FSlateApplication& SlateApp
 {
 	const FKey Key = InKeyEvent.GetKey();
 
-	// LB/RB: digital Pedestal-equivalent drive, continuous while held -- see header comment on
-	// ApplyPedestalDrive. RB = increase/up, LB = decrease/down, mirroring the live rig's existing
-	// RT-increases/LT-decreases Pedestal convention (Doc 20 §4.1). Release is handled in
-	// HandleKeyUpEvent below.
+	// LB/RB: same per-shot-type held state FCameraLiveOperationContext tracks -- interpreted in
+	// ApplyMotion (Roll, Free Operate) / ApplyOptics (zoom, Zolly); no effect at all for Dolly In/Out.
+	// Release is handled in HandleKeyUpEvent below.
 	if (Key == EKeys::Gamepad_LeftShoulder) { bLBHeld = true; return true; }
 	if (Key == EKeys::Gamepad_RightShoulder) { bRBHeld = true; return true; }
+
+	// D-Pad: same movement/rotation speed dials as FCameraLiveOperationContext (State->GearIndex/
+	// RotationGearIndex are shared, not per-context, precisely so this take feels the same as
+	// whatever speed was already dialled in live).
+	if (!InKeyEvent.IsRepeat())
+	{
+		if (Key == EKeys::Gamepad_DPad_Up)
+		{
+			State->RotationGearIndex = FMath::Clamp(State->RotationGearIndex + 1, 0, CameraTakeRecordingContext::NumGears - 1);
+			return true;
+		}
+		if (Key == EKeys::Gamepad_DPad_Down)
+		{
+			State->RotationGearIndex = FMath::Clamp(State->RotationGearIndex - 1, 0, CameraTakeRecordingContext::NumGears - 1);
+			return true;
+		}
+		if (Key == EKeys::Gamepad_DPad_Right)
+		{
+			State->GearIndex = FMath::Clamp(State->GearIndex + 1, 0, CameraTakeRecordingContext::NumGears - 1);
+			return true;
+		}
+		if (Key == EKeys::Gamepad_DPad_Left)
+		{
+			State->GearIndex = FMath::Clamp(State->GearIndex - 1, 0, CameraTakeRecordingContext::NumGears - 1);
+			return true;
+		}
+	}
 
 	// Claimed-and-swallowed no-ops (Doc 20 §1 claim table): would otherwise silently mutate the
 	// root's persistent toggle/assignment state while the take is armed, only to surface confusingly
 	// once the take ends and the root becomes authoritative again.
-	if (Key == EKeys::Gamepad_DPad_Up || Key == EKeys::Gamepad_DPad_Down
-		|| Key == EKeys::Gamepad_DPad_Left || Key == EKeys::Gamepad_DPad_Right
-		|| Key == EKeys::Gamepad_FaceButton_Left || Key == EKeys::Gamepad_FaceButton_Top
+	if (Key == EKeys::Gamepad_FaceButton_Left || Key == EKeys::Gamepad_FaceButton_Top
 		|| Key == EKeys::Gamepad_Special_Right || Key == EKeys::Gamepad_Special_Left
 		|| Key == EKeys::Gamepad_LeftThumbstick || Key == EKeys::Gamepad_RightThumbstick)
 	{
@@ -236,13 +217,13 @@ bool FCameraTakeRecordingContext::HandleKeyUpEvent(FSlateApplication& SlateApp, 
 {
 	const FKey Key = InKeyEvent.GetKey();
 
-	// LB/RB release -- clears the hold-drive started in HandleKeyDownEvent above. Mirrors
-	// FCameraLiveOperationContext::HandleKeyUpEvent's bFocusNear/bFocusFar release handling exactly.
+	// LB/RB release -- clears the hold state started in HandleKeyDownEvent above. Mirrors
+	// FCameraLiveOperationContext::HandleKeyUpEvent's own LB/RB release handling exactly.
 	if (Key == EKeys::Gamepad_LeftShoulder) { bLBHeld = false; return true; }
 	if (Key == EKeys::Gamepad_RightShoulder) { bRBHeld = false; return true; }
 
-	// No other key claimed by HandleKeyDownEvent needs release-side handling (see the header's
-	// comment on this override) -- everything else falls through to the base class default.
+	// No other key claimed by HandleKeyDownEvent needs release-side handling -- everything else
+	// falls through to the base class default.
 	return false;
 }
 

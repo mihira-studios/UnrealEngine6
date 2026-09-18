@@ -296,6 +296,22 @@ private:
 	bool bTimelinePanelRegistered = false;
 
 	/**
+	 * Camera Console viewfinder redesign: hides the Outliner, whichever of Timeline/Asset Library is
+	 * currently registered, and the Media Panel overlay while the Camera Console's full-viewport
+	 * overlay is open (FTheatreCameraConsoleModule::IsConsoleOverlayOpen), restoring each to its
+	 * exact prior open/closed state on close. Polled (TickConsoleVisibilityCoordination) rather than
+	 * delegate-driven for the same reason WatchForConsoleClose polls in TheatreCameraConsoleModule:
+	 * there is no open/closed CHANGE delegate for the blocking-overlay slot.
+	 */
+	bool bConsoleHideActive = false; // edge-detects IsConsoleOverlayOpen() so the snapshot/restore below only fires once per transition
+	bool bOutlinerWasOpenBeforeConsole = false;
+	bool bBottomDockWasOpenBeforeConsole = false; // whichever of "TheatreTimeline"/"TheatreAssetLibrary" applies, per bTimelinePanelRegistered
+	bool TickConsoleVisibilityCoordination(float DeltaTime);
+	/** Removed explicitly in ShutdownModule -- CreateRaw binds a raw `this`, and this ticker runs for
+	 *  the whole session (never self-unregisters), unlike TryMountOutlinerOverlay. */
+	FTSTicker::FDelegateHandle ConsoleVisibilityTickerHandle;
+
+	/**
 	 * True while the Set/Shot switch is on SHOT DESIGN. Set by BuildModeSwitch's OnSwitched, which is the
 	 * single place the mode changes.
 	 *

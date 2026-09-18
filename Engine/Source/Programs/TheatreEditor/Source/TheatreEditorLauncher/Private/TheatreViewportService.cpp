@@ -120,6 +120,31 @@ void FTheatreViewportService::SetDockBlockingOverlay(const TSharedPtr<SWidget>& 
 	}
 }
 
+TSharedPtr<SWidget> FTheatreViewportService::GetDockBlockingOverlay() const
+{
+	if (TSharedPtr<STheatreChipDock> Pinned = ChipDock.Pin())
+	{
+		return Pinned->GetBlockingOverlay();
+	}
+	return nullptr;
+}
+
+void FTheatreViewportService::AddTopmostOverlay(const TSharedRef<SWidget>& InWidget)
+{
+	if (TSharedPtr<STheatreChipDock> Pinned = ChipDock.Pin())
+	{
+		Pinned->AddTopmostOverlay(InWidget);
+	}
+}
+
+void FTheatreViewportService::RemoveTopmostOverlay(const TSharedRef<SWidget>& InWidget)
+{
+	if (TSharedPtr<STheatreChipDock> Pinned = ChipDock.Pin())
+	{
+		Pinned->RemoveTopmostOverlay(InWidget);
+	}
+}
+
 void FTheatreViewportService::RegisterActionChip(FName Id, const FText& Label, const FSlateBrush* Icon, ETheatreDockEdge ChipEdge,
 	int32 ChipOrder, float ChipWidth, float ChipHeight, FSimpleDelegate OnClicked)
 {

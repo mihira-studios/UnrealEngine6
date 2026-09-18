@@ -9,6 +9,7 @@
 #include "Widgets/SCompoundWidget.h"
 
 class SBox;
+class SOverlay;
 
 /**
  * REUSABLE EDGE-DOCKED CHIP FRAMEWORK.
@@ -93,6 +94,23 @@ public:
 	 * mid-load and re-enter work that is already running.
 	 */
 	void SetBlockingOverlay(const TSharedPtr<SWidget>& InWidget);
+
+	/** Whatever is currently mounted via SetBlockingOverlay, or null if nothing is. Lets a caller that
+	 *  is about to take over the slot (e.g. the slow-task progress scrim) snapshot and later restore
+	 *  whoever it displaced, instead of unconditionally clearing to null and evicting them for good -
+	 *  see FTheatreFeedbackContext for the collision this was added to fix. */
+	TSharedPtr<SWidget> GetBlockingOverlay() const { return BlockingOverlay; }
+
+	/**
+	 * Add/remove a widget in the ABSOLUTE topmost layer -- above even the blocking overlay. Unlike
+	 * SetBlockingOverlay this is a plain multi-child container (an SOverlay), not a single slot: any
+	 * number of callers can each add their own widget (e.g. STheatreToast, which needs to stay
+	 * visible over the Camera Console's full-viewport blocking overlay). The host itself is built
+	 * once and is SelfHitTestInvisible when empty, so it never swallows clicks meant for whatever is
+	 * mounted below it.
+	 */
+	void AddTopmostOverlay(const TSharedRef<SWidget>& InWidget);
+	void RemoveTopmostOverlay(const TSharedRef<SWidget>& InWidget);
 
 	/** "Maximize"/restore a displacing panel (a larger slice) - used to prove collision-proofing. */
 	void SetPanelExpanded(FName Id, bool bExpanded);
@@ -212,6 +230,11 @@ private:
 	TSharedPtr<SBox> RootHost; // holds the (re)built layout so we can swap it in place
 	/** Topmost blocking overlay, if any. Held so RebuildLayout can re-add it - see SetBlockingOverlay. */
 	TSharedPtr<SWidget> BlockingOverlay;
+
+	/** Persistent, always-on-top multi-child host - see AddTopmostOverlay. Built lazily on first use
+	 *  and re-added as the LAST slot of Root on every RebuildLayout (after BlockingOverlay), same as
+	 *  BlockingOverlay itself has to be. */
+	TSharedPtr<SOverlay> TopmostOverlayHost;
 
 	FSlateBrush TransparentStripBrush; // fully transparent edge strip (chips float on the viewport)
 	FSlateBrush PanelStripBrush;       // opaque rounded strip card for wrapped displacing panels

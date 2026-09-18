@@ -5,6 +5,7 @@
 
 #include "FileHelpers.h"
 #include "Actors/TheatreActor.h"
+#include "TimelineObjects/TheatreCameraTake.h"
 #include "TimelineObjects/TheatreScene.h"
 #include "TimelineObjects/TheatreShots.h"
 #include "Subsystems/EditorActorSubsystem.h"
@@ -82,11 +83,22 @@ void UTheatreTimeline::Tick(float DeltaTime)
 			break;
 		}
 		
-		if (CurrentUsdStage)
+		// BUG FIX: a Camera Console "Controller" recording calls Play() purely to get a running frame
+		// clock (FCameraCaptureWorker samples the actor's transform on every OnTheatreTimeChanged tick)
+		// -- it has nothing to do with scrubbing/previewing the stage. CurrentUsdStage->SetTime() below
+		// is a hard re-evaluation of every time-sampled attribute on the stage, including the very
+		// camera prim being recorded if it carries ANY baked pose data (a default/idle pose, or a
+		// previously-recorded take) -- so every frame it was snapping the camera back to that baked
+		// pose immediately after (or before) the gamepad's own Tick moved it, fighting for control of
+		// the same transform every frame: "can't move the camera, screen shakes violently" while
+		// recording. Skip the USD-side time sync entirely while a controller take is actively
+		// capturing; the in-memory frame clock (CurrentFrame/OnTheatreTimeChanged) still advances
+		// normally, which is all the recorder actually needs.
+		if (CurrentUsdStage && !UTheatreCameraTake::bIsRecording())
 		{
 			CurrentUsdStage->SetTime(CurrentFrame.Value);
 		}
-		
+
 		// Dispatch playback evaluations for baked actors
 		DispatchEvaluations(CurrentFrame);
 	}

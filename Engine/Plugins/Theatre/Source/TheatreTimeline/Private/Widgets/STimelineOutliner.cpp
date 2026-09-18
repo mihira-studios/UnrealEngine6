@@ -35,6 +35,11 @@ void STimelineOutliner::Construct(FArguments Args, const TSharedPtr<STimelineTra
 {
 	TrackArea = InTrackArea;
 
+	// Polls FTheatreCameraConsoleModule for the console-filter row (see ConsoleFilterPrimPath's own
+	// comment) -- there's no open/close CHANGE delegate on it, same reasoning as that module's own
+	// WatchForConsoleClose ticker.
+	SetCanTick(true);
+
 	// Flat-list VM consumer (ADR-06 §C): bind directly to the shared store, no tree binder.
 	Store = FTheatreUsdOutlinerViewModelsModule::Get().GetStageVm();
 	Binding = Store->CreateBinding(TEXT("TimelineOutliner"));
@@ -73,6 +78,25 @@ void STimelineOutliner::Construct(FArguments Args, const TSharedPtr<STimelineTra
 	}
 }
 
+void STimelineOutliner::Tick(const FGeometry& AllottedGeometry, const double InCurrentTime, const float InDeltaTime)
+{
+	SCompoundWidget::Tick(AllottedGeometry, InCurrentTime, InDeltaTime);
+
+	const FString CurrentConsolePrim = FTheatreCameraConsoleModule::Get().IsConsoleOverlayOpen()
+		? FTheatreCameraConsoleModule::Get().GetOpenConsoleCameraPrimPath()
+		: FString();
+
+	if (CurrentConsolePrim != ConsoleFilterPrimPath)
+	{
+		ConsoleFilterPrimPath = CurrentConsolePrim;
+		BuildPrimList();
+		if (Prim_List.IsValid())
+		{
+			Prim_List->RequestListRefresh();
+		}
+	}
+}
+
 STimelineOutliner::~STimelineOutliner()
 {
 	if (Shot.IsValid())
@@ -90,6 +114,21 @@ STimelineOutliner::~STimelineOutliner()
 
 TSharedRef<ITableRow> STimelineOutliner::OnGenerateRow(FName Prim, const TSharedRef<STableViewBase>& OwnerTable)
 {
+	const FString PrimStr = Prim.ToString();
+
+	// While the Camera Console is open and bound to THIS prim, the row is plain (no inline
+	// SExpandableArea, no click-to-open-anything of its own) -- picking/deleting a take for this
+	// camera now happens via STheatreTimeline's own header "Take" breadcrumb dropdown instead
+	// (STheatreTimeline::MakeTakesSheetContent, which calls this class's own CreateTakeRowWidgets).
+	if (!ConsoleFilterPrimPath.IsEmpty() && ConsoleFilterPrimPath == PrimStr)
+	{
+		return SNew(STableRow<FName>, OwnerTable)
+			.Style(&FTheatreAppStyle::Get().GetWidgetStyle<FTableRowStyle>("Theatre.TableRow"))
+			[
+				CreatePrimRowWidget(PrimStr)
+			];
+	}
+
 	//Generate Row for Prim. Each prim has a header row and nested take rows
 	TSharedRef<STableRow<FName>> Row =
 		SNew(STableRow<FName>, OwnerTable)
@@ -98,15 +137,15 @@ TSharedRef<ITableRow> STimelineOutliner::OnGenerateRow(FName Prim, const TShared
 			SNew(SExpandableArea)
 			.HeaderContent()
 			[
-				CreatePrimRowWidget(Prim.ToString())
+				CreatePrimRowWidget(PrimStr)
 			]
 			.BodyContent()
 			[
-				CreateTakeRowWidgets(Prim.ToString())
+				CreateTakeRowWidgets(PrimStr)
 			]
 		]
 		;
-	
+
 	return Row;
 }
 
@@ -260,6 +299,22 @@ FReply STimelineOutliner::MakeCameraActive(FString Prim) const
 
 FReply STimelineOutliner::OnOpenCameraConsole(FString Prim) const
 {
+	// BUG FIX: recording from inside the console requires UTheatreTimeline::GetCurrentShot() to be
+	// non-null (FTheatreCameraConsoleModule::StartOrStopRecording checks it), but CurrentShot is only
+	// ever set by the normal "load a shot" flow (UTheatreTimeline::OnShotLoad) -- opening the console
+	// from a camera row here never went through that, so GetCurrentShot() could still be null (or
+	// stale, pointing at a DIFFERENT shot) even though this outliner is plainly showing the shot the
+	// camera belongs to. Set it explicitly, from the same Shot this row already has a reference to,
+	// so recording (and anything else gated on GetCurrentShot()) works no matter how the console was
+	// reached.
+	if (UTheatreShots* CurrentShot = Shot.Get())
+	{
+		if (UTheatreTimeline* TSS = GEditor ? GEditor->GetEditorSubsystem<UTheatreTimeline>() : nullptr)
+		{
+			TSS->SetCurrentShot(CurrentShot);
+		}
+	}
+
 	// Path string only, straight through to the one public entry point - this row never reaches
 	// into camera-console internals or touches USD directly (CLAUDE.md's outliner rule).
 	FTheatreCameraConsoleModule::Get().OpenConsoleForCamera(Prim);
@@ -295,7 +350,14 @@ TSharedRef<SWidget> STimelineOutliner::CreatePrimRowWidget(const FString& Prim)
 
 	TSharedRef<SHorizontalBox> Trailing = SNew(SHorizontalBox);
 
-	if (Snapshot->bIsCamera)
+	// Visibility toggle + "Open Camera Console" both drop off THIS camera's row while its console
+	// is the one currently open (ConsoleFilterPrimPath == Prim): you're already looking through
+	// that camera and already inside its console, so both buttons would be redundant -- only Add
+	// Take (below) still makes sense. Every other camera's row still gets both as normal, but
+	// BuildPrimList() has already hidden every row except this one for the duration anyway.
+	const bool bIsConsoleFilteredRow = !ConsoleFilterPrimPath.IsEmpty() && ConsoleFilterPrimPath == Prim;
+
+	if (Snapshot->bIsCamera && !bIsConsoleFilteredRow)
 	{
 		Trailing->AddSlot()
 		.AutoWidth()
@@ -439,6 +501,14 @@ void STimelineOutliner::BuildPrimList()
 		}
 
 		if (PrimFilter == EPrimFiltersType::Actor && Snapshot->bIsCamera)
+		{
+			continue;
+		}
+
+		// Camera Console open: only ITS camera's row stays -- see ConsoleFilterPrimPath's comment.
+		// Takes priority over PrimFilter (Actor/Camera) above, same as it takes priority visually:
+		// the console is a modal-ish, single-camera-focused state.
+		if (!ConsoleFilterPrimPath.IsEmpty() && PrimPath != ConsoleFilterPrimPath)
 		{
 			continue;
 		}

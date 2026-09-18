@@ -9,15 +9,7 @@
 #include "CineCameraComponent.h"
 #include "ITheatreViewportService.h"
 #include "TheatreStatics.h"
-#include "USDClassesModule.h"
-#include "USDStageActor.h"
-#include "USDStageModule.h"
-#include "Editor.h"
-#include "Modules/ModuleManager.h"
-#include "Systems/TheatreTimeline.h"
 #include "TimelineObjects/TheatreCameraTake.h"
-#include "TimelineObjects/TheatreShots.h"
-#include "Widgets/STheatreToast.h"
 
 namespace
 {
@@ -30,6 +22,14 @@ namespace
 	constexpr float FocusChannelRateCmPerSec = 50.f;   // matches the existing digital near/far rate
 	constexpr float SensorShiftRateMmPerSec = 5.f;
 	constexpr float RollRateDegPerSec = 45.f;          // matches the old DPad-roll rate (LayoutB)
+
+	// New console wiring only: Pan/Tilt get the SAME kind of DeltaTime + rate scaling Dolly/Truck/
+	// Pedestal already had (via GetSpeedMultiplier) and Roll already had (RollRateDegPerSec) -- the
+	// old wiring's raw per-frame stick-value addition (no DeltaTime, no rate) is frame-rate-dependent
+	// and reads as "rushed"/twitchy next to the smoothly-scaled translation axes; this base rate is
+	// then multiplied by GetRotationSpeedMultiplier() (D-Pad Up/Down) the same way translation is by
+	// GetSpeedMultiplier() (D-Pad Left/Right / the old gear system).
+	constexpr float PanTiltRateDegPerSec = 60.f;
 
 	EPhysicalChannel* ChannelForAnalogKey(const FKey& Key)
 	{
@@ -101,7 +101,15 @@ void FCameraLiveOperationContext::OnActivated()
 	if (HudOverlay.IsValid())
 	{
 		HudOverlay->SetState(State);
-		if (ITheatreViewportService* ViewportService = GetTheatreViewportService())
+
+		// While the Camera Console's full-viewport overlay is open, its own frame layer
+		// (SCameraFinderFrame) fully replaces this legacy HUD's guides/tracking-line drawing for
+		// whichever camera the console is pointed at -- mounting both would double-draw. The console
+		// also explicitly removes this overlay once, in OpenConsoleForCamera, for the common case
+		// where the camera was already selected (HUD already mounted) before the console opened; this
+		// guard covers the other direction (selection changes while the console is already open).
+		if (ITheatreViewportService* ViewportService = GetTheatreViewportService();
+			ViewportService && !FTheatreCameraConsoleModule::Get().IsConsoleOverlayOpen())
 		{
 			ViewportService->AddViewportOverlay(HudOverlay.ToSharedRef());
 		}
@@ -288,11 +296,72 @@ void FCameraLiveOperationContext::Tick(const float DeltaTime, FSlateApplication&
 	}
 }
 
+bool FCameraLiveOperationContext::IsConsoleWiringActive() const
+{
+	return FTheatreCameraConsoleModule::Get().IsConsoleOverlayOpen();
+}
+
 void FCameraLiveOperationContext::ApplyMovementAndRotation(float DeltaTime)
 {
-	float PanValue = GetParamValue(ELogicalParam::Pan);
-	float TiltValue = GetParamValue(ELogicalParam::Tilt);
-	float RollValue = GetParamValue(ELogicalParam::Roll);
+	const bool bConsoleWiring = IsConsoleWiringActive();
+
+	float PanValue, TiltValue, RollValue, DollyValue, TruckValue, PedestalValue;
+
+	if (bConsoleWiring)
+	{
+		// New, FIXED wiring while the console is open (per explicit user request: the old dynamic
+		// Assignment/hold-toggle rebind system -- D-pad and LB/RB channel reassignment, the
+		// Special_Right gear-chord -- is bypassed entirely here, not just overridden after the fact,
+		// so a stick always drives the same thing regardless of whatever hold-toggle state was left
+		// over from outside the console). L-stick (Dolly/Truck) and LT/RT (Pedestal) are the same for
+		// every shot type -- per explicit user direction, NONE of the three presets lock Truck any
+		// more. R-stick (Pan/Tilt) gets the same DeltaTime + rate scaling translation already had
+		// (GetRotationSpeedMultiplier, D-Pad Up/Down), instead of the old raw per-frame addition,
+		// which read as "rushed" next to the smoothly-scaled translation axes -- except in Zolly,
+		// where the operator asked for R-stick disabled entirely.
+		const FName ShotType = State->SelectedShotType;
+
+		DollyValue = GetChannelValue(EPhysicalChannel::LS_Y);
+		TruckValue = GetChannelValue(EPhysicalChannel::LS_X);
+		PedestalValue = GetChannelValue(EPhysicalChannel::RT) - GetChannelValue(EPhysicalChannel::LT);
+
+		if (ShotType == TEXT("Zolly"))
+		{
+			PanValue = 0.f;
+			TiltValue = 0.f;
+		}
+		else
+		{
+			const float RotRate = PanTiltRateDegPerSec * GetRotationSpeedMultiplier() * DeltaTime;
+			PanValue = GetChannelValue(EPhysicalChannel::RS_X) * RotRate;
+			TiltValue = GetChannelValue(EPhysicalChannel::RS_Y) * RotRate;
+		}
+
+		// Roll: Free Operate only, via LB (left) / RB (right) held -- replaces their old gear-step/
+		// hold-toggle role, and the design mockup's now-removed "R-Stick Click" binding. Disabled
+		// (no effect) for Dolly In/Out and Zolly, where LB/RB do other things (see ApplyOpticalChannels).
+		RollValue = (ShotType == TEXT("Free")) ? ((bRBHeld ? 1.f : 0.f) - (bLBHeld ? 1.f : 0.f)) : 0.f;
+
+		// Manual per-binding locks (Shot sheet's lock icons, State->LockedBindings) apply ON TOP of
+		// the shot type -- the operator can freeze any enabled axis regardless of preset. Keyed the
+		// same as FShotBindingRow::BindingId in CameraShotTypeBindings.h.
+		if (State->LockedBindings.Contains(TEXT("LStickY"))) { DollyValue = 0.f; }
+		if (State->LockedBindings.Contains(TEXT("LStickX"))) { TruckValue = 0.f; }
+		if (State->LockedBindings.Contains(TEXT("RStickY"))) { TiltValue = 0.f; }
+		if (State->LockedBindings.Contains(TEXT("RStickX"))) { PanValue = 0.f; }
+		if (State->LockedBindings.Contains(TEXT("LTRT"))) { PedestalValue = 0.f; }
+		if (State->LockedBindings.Contains(TEXT("LBRB"))) { RollValue = 0.f; }
+	}
+	else
+	{
+		// Old wiring -- unchanged, for plain scene-camera operation (console closed).
+		PanValue = GetParamValue(ELogicalParam::Pan);
+		TiltValue = GetParamValue(ELogicalParam::Tilt);
+		RollValue = GetParamValue(ELogicalParam::Roll);
+		DollyValue = GetParamValue(ELogicalParam::Dolly);
+		TruckValue = GetParamValue(ELogicalParam::Truck);
+		PedestalValue = GetPedestalValue();
+	}
 
 	OverrideTrackingOnTouchIfNeeded(PanValue, TiltValue, RollValue);
 
@@ -318,10 +387,6 @@ void FCameraLiveOperationContext::ApplyMovementAndRotation(float DeltaTime)
 	Rot.Roll += RollValue * RollRateDegPerSec * DeltaTime;
 	Actor->SetActorRotation(Rot);
 
-	const float DollyValue = GetParamValue(ELogicalParam::Dolly);
-	const float TruckValue = GetParamValue(ELogicalParam::Truck);
-	const float PedestalValue = GetPedestalValue();
-
 	const float Speed = GetSpeedMultiplier() * 100.f; // translation-only, per Doc 14 §2 item 3
 
 	if (bHorizontalMovement)
@@ -346,7 +411,19 @@ void FCameraLiveOperationContext::OverrideTrackingOnTouchIfNeeded(float PanValue
 {
 	// Doc 15 §2: the instant any nonzero analog value lands on a channel currently driving
 	// Pan/Tilt/Roll, disable live look-at tracking (and, if focus-tracking was engaged, hand focus
-	// back to Manual) -- mirrors the existing "touch focus, own focus" precedent verbatim.
+	// back to Manual) -- mirrors the existing "touch focus, own focus" precedent.
+	//
+	// BUG FIX: that precedent assumed tracking was always a passive, un-anchored default the operator
+	// hadn't deliberately chosen -- it did not account for the Focus sheet's explicit Focus
+	// Lock/Look Lock toggles (State->bFocusLocked/bLookLocked, set by
+	// SCameraSheetFocus::ApplyFocusLock/ApplyLookLock). With BOTH locks on, the operator has
+	// deliberately chosen "keep tracking the target WHILE I also pan/tilt/roll the camera" -- e.g.
+	// tracking focus and framing on a subject while nudging composition with the stick. Unconditionally
+	// clearing tracking on the very next R-stick/LB-RB touch (i.e. any input but the L-stick, since
+	// those are the only two console-wiring inputs that ever reach Pan/Tilt/Roll -- see
+	// ApplyMovementAndRotation) silently undid the lock the instant it was used for its own purpose.
+	// Each lock now only protects its own half: Look Lock keeps the look-at rotation alive through a
+	// touch, Focus Lock keeps focus-tracking alive through one, independently of each other.
 	const bool bTouched = FMath::Abs(PanValue) > KINDA_SMALL_NUMBER
 		|| FMath::Abs(TiltValue) > KINDA_SMALL_NUMBER
 		|| FMath::Abs(RollValue) > KINDA_SMALL_NUMBER;
@@ -356,19 +433,26 @@ void FCameraLiveOperationContext::OverrideTrackingOnTouchIfNeeded(float PanValue
 		return;
 	}
 
-	if (ACineCameraActor* CineCameraActor = Cast<ACineCameraActor>(Actor.Get()))
+	if (!State->bLookLocked)
 	{
-		CineCameraActor->LookatTrackingSettings.bEnableLookAtTracking = false;
-	}
-	if (UCineCameraComponent* CineCamera = GetCineCameraComponent())
-	{
-		if (CineCamera->FocusSettings.FocusMethod == ECameraFocusMethod::Tracking)
+		if (ACineCameraActor* CineCameraActor = Cast<ACineCameraActor>(Actor.Get()))
 		{
-			CineCamera->FocusSettings.FocusMethod = ECameraFocusMethod::Manual;
+			CineCameraActor->LookatTrackingSettings.bEnableLookAtTracking = false;
+		}
+		State->bEnableLookAtTracking = false;
+		State->TrackingTargetDescription.Empty();
+	}
+
+	if (!State->bFocusLocked)
+	{
+		if (UCineCameraComponent* CineCamera = GetCineCameraComponent())
+		{
+			if (CineCamera->FocusSettings.FocusMethod == ECameraFocusMethod::Tracking)
+			{
+				CineCamera->FocusSettings.FocusMethod = ECameraFocusMethod::Manual;
+			}
 		}
 	}
-	State->bEnableLookAtTracking = false;
-	State->TrackingTargetDescription.Empty();
 }
 
 void FCameraLiveOperationContext::ApplyOpticalChannels(float DeltaTime)
@@ -379,16 +463,45 @@ void FCameraLiveOperationContext::ApplyOpticalChannels(float DeltaTime)
 		return;
 	}
 
-	const float FocalValue = GetParamValue(ELogicalParam::Focal);
+	const bool bConsoleWiring = IsConsoleWiringActive();
+
+	float FocalValue;
+	if (bConsoleWiring)
+	{
+		const FName ShotType = State->SelectedShotType;
+		if (ShotType == TEXT("Zolly"))
+		{
+			// Standard-speed direct zoom via LB (out) / RB (in) -- no automatic dolly coupling; the
+			// operator drives zoom and dolly independently, same rate as Free Operate's zoom used to be.
+			// Manual lock (Shot sheet's "LBRB" lock icon) suppresses this the same as it suppresses
+			// Free Operate's Roll for the same physical control -- see ApplyMovementAndRotation.
+			FocalValue = State->LockedBindings.Contains(TEXT("LBRB")) ? 0.f : (bRBHeld ? 1.f : 0.f) - (bLBHeld ? 1.f : 0.f);
+		}
+		else
+		{
+			// Free Operate: LB/RB now drive Roll instead (see ApplyMovementAndRotation) -- no zoom.
+			// Dolly In/Out: LB/RB disabled entirely -- no zoom.
+			FocalValue = 0.f;
+		}
+	}
+	else
+	{
+		// Old wiring -- unchanged, for plain scene-camera operation (console closed).
+		FocalValue = GetParamValue(ELogicalParam::Focal);
+	}
+
 	if (FMath::Abs(FocalValue) > KINDA_SMALL_NUMBER)
 	{
 		const float MinFocal = CineCamera->LensSettings.MinFocalLength > 0.f ? CineCamera->LensSettings.MinFocalLength : 4.f;
 		const float MaxFocal = CineCamera->LensSettings.MaxFocalLength > 0.f ? CineCamera->LensSettings.MaxFocalLength : 1000.f;
-		const float NewFocal = FMath::Clamp(CineCamera->CurrentFocalLength + FocalValue * FocalRateMmPerSec * DeltaTime, MinFocal, MaxFocal);
+		const float NewFocal = FMath::Clamp(CineCamera->CurrentFocalLength + FocalValue * FocalRateMmPerSec * State->ZoomSpeedMultiplier * DeltaTime, MinFocal, MaxFocal);
 		CineCamera->SetCurrentFocalLength(NewFocal);
 	}
 
-	const float FocusValue = GetParamValue(ELogicalParam::Focus);
+	// Focus (stick-driven), SensorShiftH/V: old-wiring-only. The new console wiring claims all 6
+	// physical channels for movement/zoom, leaving none spare for these -- Focus stays reachable via
+	// the always-on X/Y near/far buttons (ApplyFocusNearFar) regardless of console state.
+	const float FocusValue = bConsoleWiring ? 0.f : GetParamValue(ELogicalParam::Focus);
 	if (FMath::Abs(FocusValue) > KINDA_SMALL_NUMBER)
 	{
 		CineCamera->FocusSettings.FocusMethod = ECameraFocusMethod::Manual; // touch it, you own it
@@ -398,13 +511,13 @@ void FCameraLiveOperationContext::ApplyOpticalChannels(float DeltaTime)
 		FocusDebugTimer = 2.f;
 	}
 
-	const float SensorHValue = GetParamValue(ELogicalParam::SensorShiftH);
+	const float SensorHValue = bConsoleWiring ? 0.f : GetParamValue(ELogicalParam::SensorShiftH);
 	if (FMath::Abs(SensorHValue) > KINDA_SMALL_NUMBER)
 	{
 		CineCamera->Filmback.SensorHorizontalOffset += SensorHValue * SensorShiftRateMmPerSec * DeltaTime;
 	}
 
-	const float SensorVValue = GetParamValue(ELogicalParam::SensorShiftV);
+	const float SensorVValue = bConsoleWiring ? 0.f : GetParamValue(ELogicalParam::SensorShiftV);
 	if (FMath::Abs(SensorVValue) > KINDA_SMALL_NUMBER)
 	{
 		CineCamera->Filmback.SensorVerticalOffset += SensorVValue * SensorShiftRateMmPerSec * DeltaTime;
@@ -505,10 +618,18 @@ bool FCameraLiveOperationContext::HandleKeyDownEvent(FSlateApplication& SlateApp
 		return true;
 	}
 
-	// LB/RB: gear-step when Special_Right is held, hold-toggle otherwise (Doc 14 §2.2/§4.2).
+	// LB/RB: while the console is open, these are held buttons whose EFFECT is entirely per-shot-type
+	// (Free = Roll, Dolly In/Out = disabled, Zolly = zoom -- see ApplyMovementAndRotation/
+	// ApplyOpticalChannels); their old gear-step/hold-toggle role is bypassed entirely along with the
+	// rest of that system. Outside the console, unchanged: gear-step when Special_Right is held,
+	// hold-toggle otherwise (Doc 14 §2.2/§4.2).
 	if (Key == EKeys::Gamepad_LeftShoulder && !InKeyEvent.IsRepeat())
 	{
-		if (bSpecialRightDown)
+		if (IsConsoleWiringActive())
+		{
+			bLBHeld = true;
+		}
+		else if (bSpecialRightDown)
 		{
 			StepGear(-1);
 		}
@@ -523,7 +644,11 @@ bool FCameraLiveOperationContext::HandleKeyDownEvent(FSlateApplication& SlateApp
 	}
 	if (Key == EKeys::Gamepad_RightShoulder && !InKeyEvent.IsRepeat())
 	{
-		if (bSpecialRightDown)
+		if (IsConsoleWiringActive())
+		{
+			bRBHeld = true;
+		}
+		else if (bSpecialRightDown)
 		{
 			StepGear(1);
 		}
@@ -537,8 +662,23 @@ bool FCameraLiveOperationContext::HandleKeyDownEvent(FSlateApplication& SlateApp
 		return true;
 	}
 
-	// DPad hold-toggles (Doc 14 §4.2) -- persistent toggle, not momentary.
-	if (TOptional<EPhysicalChannel> Channel = HoldToggleChannelForKey(Key))
+	// DPad: two entirely different jobs depending on wiring. Console open -- Up/Down step the NEW
+	// rotation-speed dial (R-stick rate), Left/Right step the existing movement gear (Dolly/Truck/
+	// Pedestal rate, same StepGear the old LB/RB-plus-Special_Right chord used) -- both per explicit
+	// user request, replacing the D-pad's old channel-hold-toggle role while the console is open
+	// (that system has no spare channel to reassign in the new fixed mapping anyway). Console closed
+	// -- unchanged old-wiring hold-toggles (Doc 14 §4.2).
+	if (IsConsoleWiringActive())
+	{
+		if (!InKeyEvent.IsRepeat())
+		{
+			if (Key == EKeys::Gamepad_DPad_Up) { StepRotationGear(1); return true; }
+			if (Key == EKeys::Gamepad_DPad_Down) { StepRotationGear(-1); return true; }
+			if (Key == EKeys::Gamepad_DPad_Right) { StepGear(1); return true; }
+			if (Key == EKeys::Gamepad_DPad_Left) { StepGear(-1); return true; }
+		}
+	}
+	else if (TOptional<EPhysicalChannel> Channel = HoldToggleChannelForKey(Key))
 	{
 		if (!InKeyEvent.IsRepeat())
 		{
@@ -549,56 +689,13 @@ bool FCameraLiveOperationContext::HandleKeyDownEvent(FSlateApplication& SlateApp
 		return true;
 	}
 
-	// Record start / cancel-or-stop (A/B) -- guarded (Doc 20 §2.1): stale Actor and a failed
-	// GetSourcePrimPath resolution now surface a toast instead of dereferencing a possibly-invalid
-	// actor / feeding an empty prim path into Shot->AddPrimToShot. Every branch still returns true --
-	// this key is always consumed, matching the pre-fix behavior exactly.
+	// Record start/stop (A) -- delegates to FTheatreCameraConsoleModule::StartOrStopRecording, the
+	// ONE shared implementation the console's own UI Record button now also calls (previously this
+	// logic lived inline here ONLY, so clicking that button silently armed an overlay without ever
+	// actually starting anything -- per explicit user request, either trigger must work on its own).
 	if (Key == EKeys::Gamepad_FaceButton_Bottom)
 	{
-		if (UTheatreCameraTake::bIsRecording())
-		{
-			UTheatreCameraTake::StopRecording(true);
-		}
-		else if (!Actor.IsValid())
-		{
-			STheatreToast::Show(FText::FromString(TEXT("No camera actor selected -- cannot start recording.")));
-		}
-		else if (UTheatreTimeline* TSS = GEditor->GetEditorSubsystem<UTheatreTimeline>())
-		{
-			if (UTheatreShots* Shot = TSS->GetCurrentShot())
-			{
-				IUsdStageModule& UsdStageModule = FModuleManager::GetModuleChecked<IUsdStageModule>(TEXT("USDStage"));
-				AUsdStageActor& UsdStageActor = UsdStageModule.GetUsdStageActor(IUsdClassesModule::GetCurrentWorld());
-				const FString CameraPrim = UsdStageActor.GetSourcePrimPath(Actor.Get());
-				if (CameraPrim.IsEmpty())
-				{
-					STheatreToast::Show(FText::FromString(TEXT("Could not resolve this camera to a USD prim -- cannot start recording.")));
-				}
-				else
-				{
-					Shot->AddPrimToShot(CameraPrim);
-
-					UTheatreCameraTake* CamTake = Cast<UTheatreCameraTake>(Shot->GetActiveTakeForPrim(CameraPrim));
-					if (CamTake && !CamTake->IsTakeEmpty())
-					{
-						// A take with recorded sections already exists -- do not overwrite it.
-						STheatreToast::Show(FText::FromString("A recorded take already exists for this camera."));
-					}
-					else
-					{
-						if (!CamTake)
-						{
-							Shot->AddTakeForPrim(CameraPrim, UTheatreCameraTake::StaticClass(), true);
-							CamTake = Cast<UTheatreCameraTake>(Shot->GetActiveTakeForPrim(CameraPrim));
-						}
-						if (CamTake)
-						{
-							CamTake->AddSection();
-						}
-					}
-				}
-			}
-		}
+		FTheatreCameraConsoleModule::Get().StartOrStopRecording(Actor.Get());
 		return true;
 	}
 	else if (Key == EKeys::Gamepad_FaceButton_Right)
@@ -633,6 +730,11 @@ bool FCameraLiveOperationContext::HandleKeyUpEvent(FSlateApplication& SlateApp, 
 	if (Key == EKeys::Gamepad_FaceButton_Left) { bFocusNear = false; return true; }
 	if (Key == EKeys::Gamepad_FaceButton_Top) { bFocusFar = false; return true; }
 	if (Key == EKeys::Gamepad_Special_Right) { bSpecialRightDown = false; return true; }
+
+	// LB/RB release: only meaningful (bLBHeld/bRBHeld) while the console's new wiring is active, but
+	// unconditionally safe to clear -- these bools are never read outside that wiring.
+	if (Key == EKeys::Gamepad_LeftShoulder) { bLBHeld = false; return true; }
+	if (Key == EKeys::Gamepad_RightShoulder) { bRBHeld = false; return true; }
 
 	return false;
 }

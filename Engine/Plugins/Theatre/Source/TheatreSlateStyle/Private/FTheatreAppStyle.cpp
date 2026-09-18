@@ -453,6 +453,42 @@ void FTheatreAppStyle::Initialize()
 		new FSlateVectorImageBrush(StyleSet->RootToContentDir(TEXT("icons/close"), TEXT(".svg")), Icon16x16)
 	);
 
+	// Camera Console viewfinder redesign -- left-pill icons, paths lifted straight from the Claude
+	// Design source's own icon() helper (24-unit viewBox, stroke-width 1.6, round caps/joins) so they
+	// match the mockup exactly rather than approximating with an unrelated existing icon.
+	StyleSet->Set(
+		"Theatre.Icons.GuidesGrid",
+		new FSlateVectorImageBrush(StyleSet->RootToContentDir(TEXT("icons/grid-3x3"), TEXT(".svg")), Icon20x20)
+	);
+	StyleSet->Set(
+		"Theatre.Icons.SafeAreaAction",
+		new FSlateVectorImageBrush(StyleSet->RootToContentDir(TEXT("icons/safe-area-action"), TEXT(".svg")), Icon20x20)
+	);
+	StyleSet->Set(
+		"Theatre.Icons.SafeAreaTitle",
+		new FSlateVectorImageBrush(StyleSet->RootToContentDir(TEXT("icons/safe-area-title"), TEXT(".svg")), Icon20x20)
+	);
+	StyleSet->Set(
+		"Theatre.Icons.Letterbox",
+		new FSlateVectorImageBrush(StyleSet->RootToContentDir(TEXT("icons/letterbox"), TEXT(".svg")), Icon20x20)
+	);
+	StyleSet->Set(
+		"Theatre.Icons.FinderHud",
+		new FSlateVectorImageBrush(StyleSet->RootToContentDir(TEXT("icons/finder-hud"), TEXT(".svg")), Icon20x20)
+	);
+
+	// Collapse/expand toggles for the left (Format & overlays) and right (Lens, motion & shot)
+	// control-stack panels -- same "lift the path straight from the design" reasoning as the icons
+	// just above.
+	StyleSet->Set(
+		"Theatre.Icons.FormatToggle",
+		new FSlateVectorImageBrush(StyleSet->RootToContentDir(TEXT("icons/format-toggle"), TEXT(".svg")), Icon20x20)
+	);
+	StyleSet->Set(
+		"Theatre.Icons.LensToggle",
+		new FSlateVectorImageBrush(StyleSet->RootToContentDir(TEXT("icons/lens-toggle"), TEXT(".svg")), Icon20x20)
+	);
+
 	StyleSet->Set(
 		"Theatre.Icons.Scene",
 		new FSlateVectorImageBrush(StyleSet->RootToContentDir(TEXT("icons/layers"), TEXT(".svg")), Icon16x16)

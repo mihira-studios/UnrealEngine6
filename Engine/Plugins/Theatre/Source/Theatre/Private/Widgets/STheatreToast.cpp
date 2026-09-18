@@ -3,6 +3,7 @@
 #include "Widgets/STheatreToast.h"
 
 #include "FTheatreAppStyle.h"
+#include "ITheatreViewportService.h"
 #include "LevelEditor.h"
 #include "SLevelViewport.h"
 #include "Modules/ModuleManager.h"
@@ -48,15 +49,9 @@ void STheatreToast::Show(const FText& Message, float Duration, int32 FontSize)
 
 	if (!ToastContainer.IsValid())
 	{
-		FLevelEditorModule& LevelEditorModule = FModuleManager::LoadModuleChecked<FLevelEditorModule>("LevelEditor");
-		TSharedPtr<SLevelViewport> Viewport = LevelEditorModule.GetFirstActiveLevelViewport();
-		if (!Viewport.IsValid())
-			return;
-
 		ToastContainer = SNew(SVerticalBox);
 
-		Viewport->AddOverlayWidget(
-			SNew(SVerticalBox)
+		TSharedRef<SWidget> Host = SNew(SVerticalBox)
 			+ SVerticalBox::Slot()
 			.FillHeight(1.f)
 			[ SNew(SSpacer) ]
@@ -66,8 +61,29 @@ void STheatreToast::Show(const FText& Message, float Duration, int32 FontSize)
 			.Padding(0.f, 0.f, 0.f, 80.f)
 			[
 				ToastContainer.ToSharedRef()
-			]
-		);
+			];
+
+		// BUG FIX: this used to mount on the stock Level Editor viewport's own overlay -- several
+		// Slate layers BELOW the chip dock's SetDockBlockingOverlay slot. A toast fired while the
+		// Camera Console (or the slow-task scrim) owns that slot rendered, but invisibly, entirely
+		// hidden behind it -- e.g. the recording countdown never appeared while the console was open.
+		// AddTopmostOverlay sits above even the blocking overlay, so this now actually shows.
+		if (ITheatreViewportService* ViewportService = GetTheatreViewportService())
+		{
+			ViewportService->AddTopmostOverlay(Host);
+		}
+		else
+		{
+			// Outside Theatre.exe (no chip-dock bus) -- fall back to the stock viewport overlay.
+			FLevelEditorModule& LevelEditorModule = FModuleManager::LoadModuleChecked<FLevelEditorModule>("LevelEditor");
+			TSharedPtr<SLevelViewport> Viewport = LevelEditorModule.GetFirstActiveLevelViewport();
+			if (!Viewport.IsValid())
+			{
+				ToastContainer.Reset();
+				return;
+			}
+			Viewport->AddOverlayWidget(Host);
+		}
 	}
 
 	TSharedRef<STheatreToast> NewToast = SNew(STheatreToast).Message(Message).Duration(Duration).FontSize(FontSize);
