@@ -395,6 +395,15 @@ public:
 	/* Cycle editor selection through all USD camera actors in the scene. bForward=true selects next, false selects previous. */
 	static void CycleCamera(bool bForward);
 
+	/**
+	 * Directly sets the stock editor's "preview selected cameras" picture-in-picture feature
+	 * (ULevelEditorViewportSettings::bPreviewSelectedCameras) on or off. This is a single GLOBAL
+	 * flag -- the engine has no per-camera suppress -- so callers that need to force it off for a
+	 * specific reason (entering the Camera Console, explicitly piloting a camera from the Shot
+	 * Timeline) should snapshot the previous value themselves if they intend to restore it later.
+	 */
+	static void SetCameraPreviewEnabled(bool bEnabled);
+
 	/* Function to refresh a given USD Stage Actor */
 	static void RefreshStage(AUsdStageActor* Stage);
 	
