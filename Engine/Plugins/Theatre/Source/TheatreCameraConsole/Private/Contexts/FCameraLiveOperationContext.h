@@ -72,6 +72,21 @@ private:
 	void ApplyOpticalChannels(float DeltaTime);
 	void ApplyFocusNearFar(float DeltaTime);
 
+	/** True whenever the Camera Console is open at all (any shot type, including "Free"). Gates the
+	 *  choice between the two ENTIRE wiring schemes: the old dynamic 10-param/6-channel rebind +
+	 *  hold-toggle system (Assignment-driven, GetParamValue) used outside the console, vs. a simple,
+	 *  FIXED direct channel->param mapping used while it's open (LS_Y=Dolly, LS_X=Truck, RS_Y=Tilt,
+	 *  RS_X=Pan, LT/RT=Pedestal, LB/RB repurposed per shot type -- roll/disabled/zoom) -- per explicit
+	 *  user request, the hold-toggle/gear-chord system felt "buggy" once gamepad input actually
+	 *  started reaching the console (see FTheatreCameraConsoleModule::OpenConsoleForCamera's
+	 *  selection fix), because reassigning which stick drives what is exactly the kind of surprise a
+	 *  shot-type preset is supposed to prevent. Plain scene-camera operation (console closed) is
+	 *  completely untouched. Each of ApplyMovementAndRotation/ApplyOpticalChannels/HandleKeyDownEvent
+	 *  reads State->SelectedShotType directly (not a shared helper) once this gate is true, since the
+	 *  per-type differences no longer reduce to one shared "is it non-Free" boolean the way the
+	 *  earlier Truck-rail-lock/Focal-lock design did. */
+	bool IsConsoleWiringActive() const;
+
 	// Manual-override-on-touch (Doc 15 §2): the instant a nonzero value lands on a channel
 	// currently driving Pan/Tilt/Roll, disable live look-at tracking and hand control back to the
 	// manual stick path -- mirrors the existing "touch focus, own focus" precedent verbatim.
@@ -79,6 +94,15 @@ private:
 
 	float GetSpeedMultiplier() const { return GearSpeeds[FMath::Clamp(State->GearIndex, 0, NumGears - 1)]; }
 	void StepGear(int32 Delta);
+
+	/** Console-wiring-only rotation-speed dial (D-Pad Up/Down), independent of the movement gear
+	 *  above (D-Pad Left/Right, reuses StepGear/State->GearIndex directly -- the same "how fast"
+	 *  concept already existed for translation, so Pan/Tilt gets its own instance of it rather than a
+	 *  differently-shaped mechanism). Reuses the SAME GearSpeeds table for consistency. Backed by
+	 *  State->RotationGearIndex (shared, not a private member here) so FCameraTakeRecordingContext
+	 *  reads/drives the identical dial -- "same stick feel before and during a take". */
+	float GetRotationSpeedMultiplier() const { return GearSpeeds[FMath::Clamp(State->RotationGearIndex, 0, NumGears - 1)]; }
+	void StepRotationGear(int32 Delta) { State->RotationGearIndex = FMath::Clamp(State->RotationGearIndex + Delta, 0, NumGears - 1); }
 
 	UCineCameraComponent* GetCineCameraComponent() const;
 
@@ -94,6 +118,14 @@ private:
 	float FocusDebugTimer = 0.f;       // counts down after focus buttons released to hide debug plane
 
 	bool bSpecialRightDown = false;    // Gamepad_Special_Right currently held -- gear-chord modifier
+										// (old-wiring only; unreachable while the console is open)
+
+	// New console-wiring-only state: LB/RB held. Interpretation is entirely per-shot-type (see
+	// ApplyMovementAndRotation for Roll, ApplyOpticalChannels for zoom) -- Free: RB/LB = roll
+	// right/left; Dolly In/Out: unused (disabled); Zolly: RB/LB = zoom in/out. Harmless booleans
+	// outside the console (never read there).
+	bool bLBHeld = false;
+	bool bRBHeld = false;
 
 	// Per-channel raw analog accumulator, zeroed at the end of every Tick() (mirrors the old
 	// MovementInput/CameraInput accumulate-then-zero shape, generalized to all 6 channels).

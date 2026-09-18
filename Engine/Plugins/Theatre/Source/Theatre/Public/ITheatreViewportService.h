@@ -220,6 +220,24 @@ public:
 	/** Remove a previously added overlay widget. */
 	virtual void RemoveViewportOverlay(const TSharedRef<SWidget>& InWidget) = 0;
 
+	/**
+	 * Add a widget to the ABSOLUTE topmost layer -- above even SetDockBlockingOverlay's slot.
+	 * For transient, always-visible notifications (STheatreToast) that must never be hidden behind
+	 * whatever currently owns the blocking-overlay slot (e.g. the Camera Console viewfinder, which
+	 * covers the whole dock while open). Unlike SetDockBlockingOverlay this is NOT a single slot --
+	 * multiple callers can each add their own widget, and none of them swallows input (the toast
+	 * host itself is SelfHitTestInvisible), unlike the blocking overlay.
+	 *
+	 * BUG FIX: STheatreToast used to mount on the stock Level Editor viewport's own overlay, several
+	 * Slate layers BELOW the chip dock's blocking-overlay slot. A toast fired while the Camera
+	 * Console was open (e.g. its recording countdown) was therefore rendered, just invisibly, behind
+	 * the console's full-viewport overlay -- it silently never appeared.
+	 */
+	virtual void AddTopmostOverlay(const TSharedRef<SWidget>& InWidget) = 0;
+
+	/** Remove a previously added topmost overlay widget. */
+	virtual void RemoveTopmostOverlay(const TSharedRef<SWidget>& InWidget) = 0;
+
 	// --- Chip-dock panels (edge-docked chips + collision-proof panels) -----------
 	//
 	// The launcher hosts a reusable chip-dock around the viewport: a thin reserved strip on each
@@ -295,6 +313,17 @@ public:
 	 * already running. No-op if no chip-dock is present.
 	 */
 	virtual void SetDockBlockingOverlay(const TSharedPtr<SWidget>& InWidget) = 0;
+
+	/**
+	 * Whatever is currently mounted via SetDockBlockingOverlay, or null if the slot is empty. This is a
+	 * SINGLE slot - last write wins - so two independent features that both want it (the Camera Console
+	 * viewfinder and the Theatre slow-task progress scrim, which fires on USD stage loads/resyncs, e.g.
+	 * activating/deactivating a take) can collide: whichever mounts second silently evicts the other,
+	 * and clearing back to null forgets whoever was there before. A caller that is about to take the
+	 * slot over (like the progress scrim) should snapshot this first and restore it afterward instead
+	 * of clearing to null, so it doesn't permanently evict something else that happened to be showing.
+	 */
+	virtual TSharedPtr<SWidget> GetDockBlockingOverlay() const = 0;
 
 	/**
 	 * Register a momentary ACTION chip on an edge strip that fires OnClicked when pressed (no

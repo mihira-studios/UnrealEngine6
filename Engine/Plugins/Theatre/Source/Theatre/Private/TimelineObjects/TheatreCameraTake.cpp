@@ -180,6 +180,22 @@ FCameraCaptureWorker::~FCameraCaptureWorker()
 			{
 				Take->SetTakeFilePath(TakePath);
 				Take->GetParentShot()->SaveShot();
+
+				// BUG FIX: UTheatreShots::AddTakeForPrim activates a brand-new take the instant it's
+				// created (ActivateTakeForPrim), while its TakeFilePath is still empty --
+				// UTheatreCameraTake::SetTakeActiveState correctly no-ops the actual
+				// UTheatreStatics::ActivateTake USD dispatch in that case, since there's nothing to
+				// activate yet. SetTakeFilePath above is a plain setter with no side effect, so nothing
+				// ever re-ran that dispatch once a real file existed: IsTakeActive() read true, but the
+				// take's sublayer was never inserted into the shot's active composition, so nothing
+				// recorded ever actually showed up on scrub/playback/take-switch. Re-running
+				// SetTakeActiveState now (with the real path in place) is what actually calls
+				// ActivateTake. Guarded on IsTakeActive() so this can't steal activation back if the
+				// take was somehow deactivated while this recording was in flight.
+				if (Take->IsTakeActive())
+				{
+					Take->SetTakeActiveState(true);
+				}
 			}
 		}
 	}

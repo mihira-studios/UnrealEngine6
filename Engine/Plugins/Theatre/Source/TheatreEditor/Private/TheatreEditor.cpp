@@ -76,6 +76,7 @@
 #include "ITheatreViewportService.h"
 #include "ITheatreChipFactory.h"
 #include "TheatreChipFactory.h"
+#include "TheatreCameraConsoleModule.h"
 #include "Features/IModularFeatures.h"
 #include "Widgets/Layout/SBox.h"
 #include "Widgets/SBoxPanel.h"
@@ -348,6 +349,12 @@ void FTheatreEditorModule::StartupModule()
 	// bus (and, outside Theatre.exe, the bus never appears - then we give up).
 	FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateRaw(
 		this, &FTheatreEditorModule::TryMountOutlinerOverlay), 0.1f);
+
+	// Camera Console viewfinder redesign: hide the Outliner/Timeline-or-AssetLibrary/Media-Panel
+	// while the console's full-viewport overlay is open, restoring each on close. See
+	// TickConsoleVisibilityCoordination's own comment for why this polls rather than subscribes.
+	ConsoleVisibilityTickerHandle = FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateRaw(
+		this, &FTheatreEditorModule::TickConsoleVisibilityCoordination), 0.1f);
 
 	// Theatre's autosave. Ticked coarsely rather than run off a fixed-interval timer so a change to
 	// the interval in Project Settings takes effect without a restart, and so the elapsed clock can be
@@ -912,7 +919,19 @@ bool FTheatreEditorModule::TryMountOutlinerOverlay(float /*DeltaTime*/)
 	// interactive - empty regions pass the mouse through to viewport nav.
 	{
 		ModeSwitchOverlayWidget = SNew(SBox)
-			.Visibility(EVisibility::SelfHitTestInvisible)
+			// Collapsed while the Camera Console's full-viewport overlay is open (Viewfinder
+			// redesign): the Set Design/Shot Design tab button has no meaning while the console has
+			// taken over the whole screen, and it would otherwise float uselessly beneath the
+			// console's blocking overlay. Pure derived attribute -- re-evaluated every layout pass,
+			// so it comes back on its own the instant the console closes; no snapshot/restore needed
+			// (unlike the dock-panel coordination in TickConsoleVisibilityCoordination), since this
+			// is a visibility toggle with no independent open/closed state of its own.
+			.Visibility_Lambda([]()
+			{
+				return FTheatreCameraConsoleModule::Get().IsConsoleOverlayOpen()
+					? EVisibility::Collapsed
+					: EVisibility::SelfHitTestInvisible;
+			})
 			.HAlign(HAlign_Right)
 			.VAlign(VAlign_Top)
 			// Ordinary arrow cursor: this is a CHILD of the viewport widget, so without an explicit
@@ -941,7 +960,14 @@ bool FTheatreEditorModule::TryMountOutlinerOverlay(float /*DeltaTime*/)
 	// side still passes the mouse through to viewport navigation.
 	{
 		ViewportToolbarOverlayWidget = SNew(SBox)
-			.Visibility(EVisibility::SelfHitTestInvisible)
+			// Collapsed while the Camera Console's full-viewport overlay is open -- same reasoning
+			// and same pure-derived-attribute idiom as ModeSwitchOverlayWidget's Visibility above.
+			.Visibility_Lambda([]()
+			{
+				return FTheatreCameraConsoleModule::Get().IsConsoleOverlayOpen()
+					? EVisibility::Collapsed
+					: EVisibility::SelfHitTestInvisible;
+			})
 			.HAlign(HAlign_Center)
 			.VAlign(VAlign_Top)
 			// Ordinary arrow cursor: this is a CHILD of the viewport widget, so without an explicit
@@ -967,6 +993,57 @@ bool FTheatreEditorModule::TryMountOutlinerOverlay(float /*DeltaTime*/)
 	bOutlinerOverlayMounted = true;
 	UE_LOG(LogTemp, Log, TEXT("Theatre: registered Outliner + Asset Library chip-dock panels via bus."));
 	return false; // done - unregister ticker
+}
+
+bool FTheatreEditorModule::TickConsoleVisibilityCoordination(float /*DeltaTime*/)
+{
+	// Camera Console viewfinder redesign: while the console's full-viewport overlay
+	// (SetDockBlockingOverlay) is open, the Outliner, whichever of Timeline/Asset Library is
+	// currently registered, and the Media Panel overlay should all be out of the way -- the console
+	// covers the whole viewport anyway, and its own bottom timeline bar (later phase) replaces the
+	// Media Panel's function while it's open. Restoring must return each dock panel to EXACTLY the
+	// state it was in before the console opened (not unconditionally re-open), since the user may
+	// have already had the Outliner (or the bottom panel) closed.
+	//
+	// Polls FTheatreCameraConsoleModule::IsConsoleOverlayOpen() rather than subscribing to a
+	// delegate for the same reason WatchForConsoleClose (TheatreCameraConsoleModule.cpp) polls its
+	// own overlay state: there is no open/closed CHANGE delegate for the blocking-overlay slot.
+	// Runs for the whole session (see ConsoleVisibilityTickerHandle's cleanup in ShutdownModule).
+	ITheatreViewportService* ViewportService = GetTheatreViewportService();
+	if (!ViewportService)
+	{
+		return true; // no bus yet (or shutting down) -- nothing to coordinate this tick
+	}
+
+	const bool bConsoleOpenNow = FTheatreCameraConsoleModule::Get().IsConsoleOverlayOpen();
+
+	if (bConsoleOpenNow && !bConsoleHideActive)
+	{
+		// false -> true transition: snapshot, then force both panels closed.
+		bOutlinerWasOpenBeforeConsole = ViewportService->IsDockPanelOpen(FName("TheatreOutliner"));
+		const FName BottomDockId = bTimelinePanelRegistered ? FName("TheatreTimeline") : FName("TheatreAssetLibrary");
+		bBottomDockWasOpenBeforeConsole = ViewportService->IsDockPanelOpen(BottomDockId);
+
+		ViewportService->SetDockPanelOpen(FName("TheatreOutliner"), false);
+		ViewportService->SetDockPanelOpen(BottomDockId, false);
+
+		bConsoleHideActive = true;
+	}
+	else if (!bConsoleOpenNow && bConsoleHideActive)
+	{
+		// true -> false transition: restore each panel to its snapshotted value, not unconditionally.
+		ViewportService->SetDockPanelOpen(FName("TheatreOutliner"), bOutlinerWasOpenBeforeConsole);
+		const FName BottomDockId = bTimelinePanelRegistered ? FName("TheatreTimeline") : FName("TheatreAssetLibrary");
+		ViewportService->SetDockPanelOpen(BottomDockId, bBottomDockWasOpenBeforeConsole);
+
+		bConsoleHideActive = false;
+	}
+
+	// STimelineOutliner / TheatreUsdStageTreeView need no separate handling: both are child widgets
+	// of the "TheatreTimeline" / "TheatreOutliner" dock panels respectively, so closing those panels
+	// above already takes both outliners off-screen.
+
+	return true; // keep polling for the whole session
 }
 
 void FTheatreEditorModule::InstallTheatreFeedbackContext()
@@ -1121,7 +1198,19 @@ void FTheatreEditorModule::MountMediaPanelOverlay()
 		// SelfHitTestInvisible: this box FILLS the viewport, so without it the empty area around the
 		// controls would swallow clicks meant for viewport navigation. The children keep normal
 		// hit-testing, so the controls themselves still receive input.
-		.Visibility(EVisibility::SelfHitTestInvisible)
+		//
+		// Collapsed while the Camera Console's full-viewport overlay is open (Viewfinder redesign):
+		// the console's own bottom timeline bar replaces this panel's function while it's up, and it
+		// would otherwise float uselessly beneath the console's blocking overlay. Pure derived
+		// attribute -- no snapshot/restore needed here, unlike the dock-panel coordination in
+		// TickConsoleVisibilityCoordination, since this is a visibility toggle, not an open/close
+		// state that could be independently changed while collapsed.
+		.Visibility_Lambda([]()
+		{
+			return FTheatreCameraConsoleModule::Get().IsConsoleOverlayOpen()
+				? EVisibility::Collapsed
+				: EVisibility::SelfHitTestInvisible;
+		})
 		// Ordinary arrow cursor - see STheatreViewportToolbar for why overlay chrome must answer the
 		// cursor query itself rather than letting the viewport's gizmo cursor leak through.
 		.Cursor(EMouseCursor::Default)
@@ -1273,7 +1362,19 @@ void FTheatreEditorModule::MountAgentChatOverlay()
 		// hit-testing.
 		.Visibility_Lambda([this]()
 		{
-			return bIsShotDesignMode ? EVisibility::Collapsed : EVisibility::SelfHitTestInvisible;
+			if (bIsShotDesignMode)
+			{
+				return EVisibility::Collapsed;
+			}
+			// Set Design only (this branch is only reached when NOT in Shot Design): also collapse
+			// while the Camera Console's full-viewport overlay is open, same reasoning and same
+			// pure-derived-attribute idiom as ModeSwitchOverlayWidget/ViewportToolbarOverlayWidget's
+			// console-open gate. In Shot Design this button is already collapsed regardless of
+			// console state (branch above), so this naturally only ever changes anything in Set
+			// Design, exactly as intended.
+			return FTheatreCameraConsoleModule::Get().IsConsoleOverlayOpen()
+				? EVisibility::Collapsed
+				: EVisibility::SelfHitTestInvisible;
 		})
 		// Ordinary arrow cursor - see STheatreViewportToolbar for why overlay chrome must answer the
 		// cursor query itself rather than letting the viewport's gizmo cursor leak through.
@@ -1573,6 +1674,14 @@ void FTheatreEditorModule::ShutdownModule()
 	{
 		FTSTicker::GetCoreTicker().RemoveTicker(AutoSaveTickerHandle);
 		AutoSaveTickerHandle.Reset();
+	}
+
+	// Same reasoning as AutoSaveTickerHandle above -- TickConsoleVisibilityCoordination never
+	// retires itself either.
+	if (ConsoleVisibilityTickerHandle.IsValid())
+	{
+		FTSTicker::GetCoreTicker().RemoveTicker(ConsoleVisibilityTickerHandle);
+		ConsoleVisibilityTickerHandle.Reset();
 	}
 
 	// Drop the "Cmd" console executor if WE registered it (see StartupModule). Unregister before the

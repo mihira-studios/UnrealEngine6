@@ -35,7 +35,9 @@ public:
 	
 	void Construct(FArguments Args, const TSharedPtr<STimelineTrackArea>& TrackArea);
 	virtual ~ STimelineOutliner() override;
-	
+
+	virtual void Tick(const FGeometry& AllottedGeometry, const double InCurrentTime, const float InDeltaTime) override;
+
 	TSharedRef<ITableRow> OnGenerateRow(FName Prim, const TSharedRef<STableViewBase>& OwnerTable);
 	TSharedRef<ITableRow> OnGenerateTakeRow(TObjectPtr<UTheatreTakeBase> Take, const TSharedRef<STableViewBase>& OwnerTable);
 
@@ -46,8 +48,11 @@ public:
 	FReply OnOpenCameraConsole(FString Prim) const;
 	const FSlateBrush* GetActiveIcon(FString Prim) const;
 	TSharedRef<SWidget> CreatePrimRowWidget(const FString& Prim);
+	/** Public so STheatreTimeline's header "Take" breadcrumb dropdown can reuse it directly for the
+	 *  console-filtered camera's takes list (select/activate + delete per row, both already built
+	 *  into SOutlinerTakeRow) -- this class does not itself put it behind any popup any more. */
 	TSharedRef<SWidget> CreateTakeRowWidgets(const FString& Prim);
-	
+
 	void BuildPrimList();
 	void SetFilter(EPrimFiltersType PrimFilter);
 	EPrimFiltersType GetFilter() const { return PrimFilter; }
@@ -77,6 +82,19 @@ protected:
 	TMap<FName, TSharedPtr<SListView<TObjectPtr<UTheatreTakeBase>>>> Take_Lists;
 
 	EPrimFiltersType PrimFilter = EPrimFiltersType::None;
+
+	/**
+	 * Non-empty while the Camera Console is open: the prim path FTheatreCameraConsoleModule::
+	 * GetOpenConsoleCameraPrimPath() reports, which BuildPrimList() then uses to show ONLY that one
+	 * camera's row (everything else -- other cameras, all characters/props -- is hidden for the
+	 * duration). Kept in sync by Tick() polling the module every frame (there is no open/close
+	 * CHANGE delegate on it, same reasoning as FTheatreCameraConsoleModule's own
+	 * WatchForConsoleClose ticker) -- cheap (a string compare) since it only acts when the value
+	 * actually changes. Empty again the instant the console closes, which is what un-filters the
+	 * list and restores the normal per-row buttons/inline-expand behavior with no separate
+	 * "restore" step needed.
+	 */
+	FString ConsoleFilterPrimPath;
 
 	// --- VM store consumption (migration step 7, ADR-06 §C) ---
 	// Store reads replace direct GetPrimAtPath/IsCameraPrim stage reads; Binding is this panel's
