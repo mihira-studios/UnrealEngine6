@@ -211,6 +211,13 @@ private:
 	 *  frustums/volume wireframes/other editor gizmos cluttering the view. */
 	bool bSavedGameViewBeforeConsole = false;
 
+	/** Snapshot of ULevelEditorViewportSettings::bPreviewSelectedCameras, taken/restored on the same
+	 *  bConsoleDrivingPilot transition as the two above -- per explicit user request, the stock
+	 *  "camera preview" picture-in-picture must never show while the console (which has its own
+	 *  dedicated viewfinder) is open. Forced off on entry, restored to whatever the user actually had
+	 *  it set to on exit -- not unconditionally back on. */
+	bool bSavedCameraPreviewBeforeConsole = true;
+
 	/** Owned by BeginConsolePilot (Add) / removed explicitly in ShutdownModule -- CreateRaw binds a
 	 *  raw `this`, so a ticker outliving module teardown would dangle. WatchForConsoleClose itself
 	 *  also self-unregisters (returns false) once it restores, but that leaves this handle stale

@@ -22,6 +22,8 @@
 #include "Containers/Ticker.h"
 #include "Editor.h"
 #include "Modules/ModuleManager.h"
+#include "Settings/LevelEditorViewportSettings.h"
+#include "TheatreStatics.h"
 
 #define LOCTEXT_NAMESPACE "TheatreCameraConsole"
 
@@ -559,6 +561,11 @@ void FTheatreCameraConsoleModule::BeginConsolePilot(AActor* CameraActor)
 		bSavedGameViewBeforeConsole = ViewportService->IsInGameView();
 		ViewportService->SetGameView(true);
 
+		// Same snapshot-then-force idiom, for the stock "camera preview" PIP: it has no business
+		// showing while the console owns a dedicated viewfinder for this exact camera.
+		bSavedCameraPreviewBeforeConsole = GetDefault<ULevelEditorViewportSettings>()->bPreviewSelectedCameras;
+		UTheatreStatics::SetCameraPreviewEnabled(false);
+
 		ConsoleCloseWatchHandle = FTSTicker::GetCoreTicker().AddTicker(
 			FTickerDelegate::CreateRaw(this, &FTheatreCameraConsoleModule::WatchForConsoleClose));
 	}
@@ -620,8 +627,12 @@ void FTheatreCameraConsoleModule::RestoreConsolePilot()
 		ViewportService->SetGameView(bSavedGameViewBeforeConsole);
 	}
 
+	// Same restore-not-reset idiom as Game View above.
+	UTheatreStatics::SetCameraPreviewEnabled(bSavedCameraPreviewBeforeConsole);
+
 	SavedPilotActorBeforeConsole.Reset();
 	bSavedGameViewBeforeConsole = false;
+	bSavedCameraPreviewBeforeConsole = true;
 	bConsoleDrivingPilot = false;
 }
 

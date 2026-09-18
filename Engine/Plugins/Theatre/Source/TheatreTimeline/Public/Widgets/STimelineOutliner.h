@@ -45,6 +45,18 @@ public:
 	void CreateTakeOfType(FString Prim, TSubclassOf<UTheatreTakeBase> TakeType, bool bIsCamera = false);
 
 	FReply MakeCameraActive(FString Prim) const;
+
+	/**
+	 * Per explicit user request, ties the shot's "active camera" state to REAL scene visibility: the
+	 * active camera's prim is made visible and every OTHER camera prim registered in this shot
+	 * (Shot->ShotPrims) is made invisible, via Store->SetVisibility -- the Scene Outliner's own eye
+	 * icon reads the exact same store snapshot, so it picks this up automatically with no separate
+	 * icon-sync plumbing. Called both from MakeCameraActive (an explicit click) and once from
+	 * Construct() (so the invariant is (re)applied whenever this outliner is rebuilt for a freshly
+	 * loaded/switched shot, or when entering Shot Design mode). No-ops if the shot has no active
+	 * camera set yet, or if ResolvedPrimIds/Store aren't ready.
+	 */
+	void EnforceActiveCameraVisibility() const;
 	FReply OnOpenCameraConsole(FString Prim) const;
 	const FSlateBrush* GetActiveIcon(FString Prim) const;
 	TSharedRef<SWidget> CreatePrimRowWidget(const FString& Prim);

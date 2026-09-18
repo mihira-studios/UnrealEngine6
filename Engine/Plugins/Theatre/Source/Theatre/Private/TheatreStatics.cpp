@@ -32,6 +32,7 @@
 #include "CineCameraComponent.h"
 #include "Selection.h"
 #include "LevelEditorViewport.h"
+#include "Settings/LevelEditorViewportSettings.h"
 #include "TheatreStageSettings.h"
 #include "TimelineObjects/TheatreScene.h"
 #include "TimelineObjects/TheatreShots.h"
@@ -802,6 +803,14 @@ void UTheatreStatics::CycleCamera(bool bForward)
 
 	GEditor->SelectNone(false, true);
 	GEditor->SelectActor(CameraActors[NextIndex], true, true);
+}
+
+void UTheatreStatics::SetCameraPreviewEnabled(bool bEnabled)
+{
+	if (ULevelEditorViewportSettings* Settings = GetMutableDefault<ULevelEditorViewportSettings>())
+	{
+		Settings->bPreviewSelectedCameras = bEnabled;
+	}
 }
 
 void UTheatreStatics::RefreshStage(AUsdStageActor* Stage)

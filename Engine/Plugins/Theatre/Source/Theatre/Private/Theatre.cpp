@@ -34,6 +34,14 @@
 
 void FTheatreModule::StartupModule()
 {
+	// BUG FIX (explicit user request): the stock editor's "camera preview" picture-in-picture
+	// (ULevelEditorViewportSettings::bPreviewSelectedCameras) that pops up whenever a camera actor
+	// is selected was confusing in Theatre's own custom UI -- the user asked to disable it outright,
+	// not just suppress it in specific situations. Forced off unconditionally on every startup
+	// (rather than relying on whatever value happens to be saved in the user's editor config), so it
+	// never appears regardless of what gets selected.
+	UTheatreStatics::SetCameraPreviewEnabled(false);
+
 	TheatreExecutePythonConsoleCmd = MakeShareable(
 		new FAutoConsoleCommand(
 			TEXT("Theatre.TheatreExecutePythonCmd"),

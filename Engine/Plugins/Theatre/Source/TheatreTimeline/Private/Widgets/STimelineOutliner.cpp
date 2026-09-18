@@ -4,8 +4,11 @@
 
 #include "Widgets/STimelineOutliner.h"
 
+#include "Camera/CameraActor.h"
 #include "FTheatreAppStyle.h"
+#include "ITheatreViewportService.h"
 #include "TheatreCameraConsoleModule.h"
+#include "TheatreStatics.h"
 #include "Systems/TheatreTimeline.h"
 #include "TimelineObjects/TheatreAnimTake.h"
 #include "TimelineObjects/TheatreCameraTake.h"
@@ -56,6 +59,7 @@ void STimelineOutliner::Construct(FArguments Args, const TSharedPtr<STimelineTra
 	}
 	
 	BuildPrimList();
+	EnforceActiveCameraVisibility();
 	Prim_List = SNew(SListView<FName>)
 		.ListItemsSource(&Prims)
 		.SelectionMode(ESelectionMode::Multi)
@@ -289,12 +293,68 @@ void STimelineOutliner::CreateTakeOfType(FString Prim, TSubclassOf<UTheatreTakeB
 
 FReply STimelineOutliner::MakeCameraActive(FString Prim) const
 {
-	if (Shot.Get())
+	if (UTheatreShots* CurrentShot = Shot.Get())
 	{
-		Shot->SetActiveCameraActor(Prim);
+		CurrentShot->SetActiveCameraActor(Prim);
+
+		// Per explicit user request: making a camera the shot's active one should also point the
+		// editor viewport through it, not just flip an internal bookkeeping field with no visible
+		// effect. Only pilots if the state actually changed to Prim -- SetActiveCameraActor silently
+		// no-ops for a camera prim with no takes yet (a separate, known issue), and re-piloting the
+		// SAME already-active camera on every click would be a pointless re-snap. Deliberately does
+		// NOT force Game View (unlike the Camera Console's own pilot lock) -- just repoints the view.
+		if (CurrentShot->GetActiveCamera() == Prim)
+		{
+			// Per explicit user request: tie real scene visibility to "active camera" -- the outliner's
+			// eye icon for this camera and for every OTHER camera in the shot updates automatically as
+			// a result, since both it and this method read/write the SAME store snapshot.
+			EnforceActiveCameraVisibility();
+
+			if (ITheatreViewportService* ViewportService = GetTheatreViewportService())
+			{
+				if (AActor* CameraActor = CurrentShot->GetActiveCameraActor())
+				{
+					ViewportService->SetPilotActor(CameraActor);
+
+					// Per explicit user request: this switch should also kill any active stock
+					// "camera preview" PIP -- redundant with the pilot lock above (a camera being
+					// piloted is already excluded from that preview), but forced explicitly anyway
+					// so nothing lingers regardless of engine-internal exclusion behavior.
+					UTheatreStatics::SetCameraPreviewEnabled(false);
+				}
+			}
+		}
 	}
-	
+
 	return FReply::Handled();
+}
+
+void STimelineOutliner::EnforceActiveCameraVisibility() const
+{
+	UTheatreShots* CurrentShot = Shot.Get();
+	if (!CurrentShot || !Store.IsValid())
+	{
+		return;
+	}
+
+	const FString& ActiveCameraPrim = CurrentShot->GetActiveCamera();
+	if (ActiveCameraPrim.IsEmpty())
+	{
+		return; // nothing chosen yet for this shot -- leave whatever visibility state already exists
+	}
+
+	for (const FString& PrimPath : CurrentShot->ShotPrims)
+	{
+		if (!UTheatreStatics::IsCameraPrim(PrimPath, CurrentShot->GetUsdStageActor()))
+		{
+			continue; // only cameras participate in this invariant -- characters/props/etc. untouched
+		}
+
+		if (const TheatreVm::FNodeId* NodeId = ResolvedPrimIds.Find(FName(PrimPath)))
+		{
+			Store->SetVisibility(*NodeId, PrimPath == ActiveCameraPrim);
+		}
+	}
 }
 
 FReply STimelineOutliner::OnOpenCameraConsole(FString Prim) const
