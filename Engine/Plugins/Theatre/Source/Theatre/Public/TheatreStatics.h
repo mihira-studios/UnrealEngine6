@@ -11,7 +11,9 @@
 
 
 class AUsdStageActor;
+class UCineCameraComponent;
 struct FTheatreAssetDefinition;
+struct FTransformInfo;
 
 
 namespace UE
@@ -148,6 +150,29 @@ namespace TheatreJson
 		for (FFrameNumber& Key : Keys)
 		{
 			Obj->SetField(LexToString(Key.Value), Val(TimeSamples[Key]));
+		}
+		return MakeShared<FJsonValueObject>(Obj);
+	}
+
+	// String-keyed Map -> Python dict with STRING keys. Used for
+	// {usd_attr_name: {frame: value}} intrinsic bundles; nests with the
+	// TMap<int32, T> overload above, so TMap<FString, TMap<int32, float>>
+	// serializes with no extra work.
+	//
+	// theatre_dispatch._decode (theatre_dispatch.py:105) passes a plain dict
+	// through key-for-key without converting keys, which is why every Python
+	// handler already does int(tc) on its time-sample keys -- the same applies
+	// to the inner maps here. Nothing on the Python side needs to change.
+	template<typename T>
+	inline TSharedPtr<FJsonValue> Val(const TMap<FString, T>& Map)
+	{
+		TSharedPtr<FJsonObject> Obj = MakeShared<FJsonObject>();
+		TArray<FString> Keys;
+		Map.GetKeys(Keys);
+		Keys.Sort();   // deterministic payload -> diffable, cache-friendly
+		for (const FString& Key : Keys)
+		{
+			Obj->SetField(Key, Val(Map[Key]));
 		}
 		return MakeShared<FJsonValueObject>(Obj);
 	}
@@ -333,8 +358,39 @@ public:
 	/* Function to remove the specific payload from the active layer on the given prim */
 	static void RemovePayloadFromLayer(const FString& LayerPath, const FString& PrimPath, const FString& AnimPath);
 	
-	/* Save out a VCam animation for a particular prim. Returns the path to the created take .usda. */
-	static FString SaveAnimationForPrim(const FString& StagePath, const FString& LayerPath, const FString& PrimPath, const TMap<int32, FVector> LocKeys, const TMap<int32, FQuat> OrientKeys, const TMap<int32, float> FocusKeys, const FString TakeType=FString("anim"));
+	/* Save out an animation for a particular prim. Works for a UsdGeomCamera OR a
+	   plain Xformable: the Python side detects which from the stage (prim.IsA on
+	   the composed prim, the same predicate IsCameraPrim uses here) and picks the
+	   matching rotation convention, so nothing on this side declares it.
+
+	   FocusKeys and IntrinsicKeys are CAMERA-ONLY -- pass them empty for a
+	   non-camera prim; a non-empty map on a non-camera prim raises in Python
+	   rather than authoring UsdGeomCamera attributes nothing would read.
+
+	   IntrinsicKeys is {usd attr name -> {frame -> UE-unit value}}; build it with
+	   BuildCameraIntrinsicTracks so exactly one place knows the attr spellings.
+	   Python drops any track that does not actually vary, because a flat track
+	   inside a value clip shadows master's static value for the life of the take.
+
+	   Returns the path to the created take .usda. */
+	static FString SaveAnimationForPrim(const FString& StagePath, const FString& LayerPath, const FString& PrimPath,
+		const TMap<int32, FVector> LocKeys, const TMap<int32, FQuat> OrientKeys,
+		const TMap<int32, float> FocusKeys = TMap<int32, float>(),
+		const FString TakeType = FString("anim"),
+		const TMap<FString, TMap<int32, float>>& IntrinsicKeys = TMap<FString, TMap<int32, float>>());
+
+	/* Sample every animatable cine intrinsic Theatre captures into Info. Null-safe:
+	   a null Cine leaves the fields at their zero defaults, which Python then
+	   discards as a constant track. Shared by the VCam and controller capture
+	   workers so the two can never drift apart. */
+	static void CaptureCineIntrinsics(FTransformInfo& Info, const UCineCameraComponent* Cine);
+
+	/* Transpose per-frame FTransformInfo into the per-attribute track bundle
+	   save_animation expects. THE ONLY PLACE that knows the USD attribute
+	   spellings -- same principle as FBlockoutPlacement and the kwarg keys.
+	   Emits every track; Python drops the ones that do not actually vary. */
+	static TMap<FString, TMap<int32, float>> BuildCameraIntrinsicTracks(
+		const TMap<FFrameNumber, FTransformInfo>& Recorded, const TArray<FFrameNumber>& Keys);
 
 	/* Remove a sublayer associated with a prim from the parent layer */
 	static void RemovePrimLayerFromParentLayer(const FString& ParentLayerPath, const FString& PrimPath);

@@ -7,8 +7,6 @@
 #include "TheatreSection.generated.h"
 
 
-class ATheatreWaypoint;
-
 /**
  *  
  */
@@ -77,6 +75,45 @@ struct FTransformInfo
 	UPROPERTY(EditAnywhere, Category="Section")
 	float FocusDistance = 0.f;
 
+	/* Remaining cine intrinsics captured per frame alongside the transform, in
+	   UE units (mm for lens and sensor dimensions, f-number for Aperture).
+	   Populated by UTheatreStatics::CaptureCineIntrinsics, transposed into USD
+	   attribute tracks by UTheatreStatics::BuildCameraIntrinsicTracks.
+
+	   WHY THESE EXIST. TheatreCameraConsole drives CurrentFocalLength and
+	   Filmback.SensorHorizontal/VerticalOffset per tick on the live actor
+	   (FCameraLiveOperationContext.cpp:388,404,410), but FTransformInfo carried
+	   only Location/Rotation/FocusDistance -- so an operator's zoom or lens
+	   shift during a take was captured nowhere, written nowhere, and raised
+	   nothing. The take played back the move at whatever focal length the
+	   camera happened to hold when the take was loaded.
+
+	   All default to 0: with no UCineCameraComponent present nothing is
+	   captured, the resulting track is constant, and save_animation discards it
+	   rather than authoring a flat track that would shadow master's static
+	   value inside the value clip for the life of the take.
+
+	   Additive UPROPERTYs with defaults -- shot data saved before this change
+	   deserializes with these zeroed, which reads identically to "not
+	   captured". */
+	UPROPERTY(EditAnywhere, Category="Section")
+	float FocalLength = 0.f;
+
+	UPROPERTY(EditAnywhere, Category="Section")
+	float Aperture = 0.f;
+
+	UPROPERTY(EditAnywhere, Category="Section")
+	float SensorWidth = 0.f;
+
+	UPROPERTY(EditAnywhere, Category="Section")
+	float SensorHeight = 0.f;
+
+	UPROPERTY(EditAnywhere, Category="Section")
+	float SensorHorizontalOffset = 0.f;
+
+	UPROPERTY(EditAnywhere, Category="Section")
+	float SensorVerticalOffset = 0.f;
+
 };
 
 
@@ -101,13 +138,38 @@ struct FBoneTransformMap
 };
 
 
+/**
+ * One authored waypoint on a waypoint take's path.
+ *
+ * Value data only: the path is rebuilt from these, never from actors in the level. Waypoint
+ * handles are transient editing actors spawned from this array, so nothing here may reference one.
+ */
+USTRUCT(BlueprintType)
+struct FTheatreWaypoint
+{
+	GENERATED_BODY()
+
+	/* World position, UE cm. */
+	UPROPERTY(EditAnywhere, Category="Section|Waypoints")
+	FVector Location = FVector::ZeroVector;
+
+	/* Seconds spent travelling to the next waypoint. Ignored on the last waypoint. */
+	UPROPERTY(EditAnywhere, Category="Section|Waypoints")
+	float TravelTimeToNext = 1.f;
+
+	/* Seconds held at this waypoint once it is reached. */
+	UPROPERTY(EditAnywhere, Category="Section|Waypoints")
+	float WaitTime = 0.f;
+};
+
+
 USTRUCT(BlueprintType)
 struct FTheatreWaypointSection : public FTheatreTransformSectionBase
 {
 	GENERATED_BODY()
 	
 	UPROPERTY(EditAnywhere, Category="Section|Waypoints")
-	TArray<TSoftObjectPtr<ATheatreWaypoint>> Waypoints;
+	TArray<FTheatreWaypoint> Waypoints;
 	
 	UPROPERTY(EditAnywhere, Category="Section|Waypoints")
 	TMap<FFrameNumber, FBoneTransformMap> BoneTransforms;

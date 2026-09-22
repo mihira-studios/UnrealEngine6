@@ -52,6 +52,11 @@
 			"LoadingPhase": "PostEngineInit"
 		},
 		{
+			"Name": "TheatreWaypointEditor",
+			"Type": "Editor",
+			"LoadingPhase": "PostEngineInit"
+		},
+		{
 			"Name": "TheatreSlateStyle",
 			"Type": "Editor",
 			"LoadingPhase": "Default"

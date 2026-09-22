@@ -174,7 +174,8 @@ FCameraCaptureWorker::~FCameraCaptureWorker()
 			const FString LayoutLayerPath = Take->GetParentShot()->GetShotLayoutLayerPath();
 			const FString TakePath = UTheatreStatics::SaveAnimationForPrim(
 				Stage.GetRootLayer().GetRealPath(), LayoutLayerPath, Take->GetParentPrimPath(),
-				LocationKeys, RotationKeys, FocusKeys, FString("controller"));
+				LocationKeys, RotationKeys, FocusKeys, FString("controller"),
+				UTheatreStatics::BuildCameraIntrinsicTracks(RecordedData, Keys));
 
 			if (!TakePath.IsEmpty())
 			{
@@ -201,8 +202,10 @@ void FCameraCaptureWorker::TimelineTick(FFrameNumber PreviousFrame, FFrameNumber
 		FTransformInfo Info;
 		Info.Location = CameraActor->GetActorLocation();
 		Info.Rotation = CameraActor->GetActorRotation();
-		if (const UCineCameraComponent* Cine = CameraActor->FindComponentByClass<UCineCameraComponent>())
-			Info.FocusDistance = Cine->CurrentFocusDistance;
+		// Null-safe, and shared with FVCamCaptureWorker so the controller and
+		// VCam capture paths cannot drift apart on which intrinsics they record.
+		UTheatreStatics::CaptureCineIntrinsics(
+			Info, CameraActor->FindComponentByClass<UCineCameraComponent>());
 		RecordedData.Add(CurrentFrame, Info);
 	}
 }
