@@ -100,6 +100,56 @@ namespace TheatreNavQuery
 	 *  @return                  true only for a COMPLETE path. A Detour partial result is a failure
 	 *                           here, not a success — see the .cpp.
 	 */
+	/**
+	 *  Is this point on the navmesh, and where exactly?
+	 *
+	 *  The same findNearestPoly + zero-ref check FindPath's mark snapping uses, exposed so a
+	 *  post-process can test a point it INVENTED — a pushed waypoint, a formation offset — without
+	 *  re-implementing the trap. findNearestPoly returns DT_SUCCESS with a ZERO polyRef when it finds
+	 *  nothing, and a bare dtStatusSucceed() check passes that straight through.
+	 */
+	THEATRE_API bool SnapPointToNavMesh(
+		const FTheatreNavMeshHandle& InHandle,
+		const FVector& InPointUE,
+		double InSnapExtentXYCm,
+		double InSnapExtentZCm,
+		FVector& OutSnappedUE);
+
+	/**
+	 *  Does a straight move from A to B stay on the navmesh? dtNavMeshQuery::raycast.
+	 *
+	 *  ADR 35 D5's primitive. EVERY geometric edit a post-process makes must pass this before it is
+	 *  emitted: moving a waypoint moves the LINE either side of it, and a waypoint that is itself on
+	 *  the mesh can still have pulled its segment through a wall. Two valid endpoints do not imply a
+	 *  valid segment, and that is the entire failure class this exists to exclude.
+	 */
+	THEATRE_API bool IsSegmentWalkable(
+		const FTheatreNavMeshHandle& InHandle,
+		const FVector& InFromUE,
+		const FVector& InToUE,
+		double InSnapExtentXYCm,
+		double InSnapExtentZCm);
+
+	/**
+	 *  Distance from a point to the nearest navmesh boundary, in UE cm. dtNavMeshQuery::findDistanceToWall.
+	 *
+	 *  ADR 35 D2/D3's primitive, and read the units carefully: the navmesh boundary is ALREADY inset
+	 *  from the true obstacle by the erosion, ceil(AgentRadius/CellSize)*CellSize — 40cm at radius 34
+	 *  and cell 10. So a clearance of C here means the capsule passes C + 40cm from the obstacle
+	 *  SURFACE. D3's comfort margin is expressed in that same post-erosion quantity, which is why it
+	 *  is directly interpretable as "how far from the rock does the character walk".
+	 *
+	 *  @return false when the point is not on the navmesh at all — which is NOT clearance zero, and
+	 *          must not be collapsed into it by the caller.
+	 */
+	THEATRE_API bool GetBoundaryClearanceCm(
+		const FTheatreNavMeshHandle& InHandle,
+		const FVector& InPointUE,
+		double InSnapExtentXYCm,
+		double InSnapExtentZCm,
+		double InMaxRadiusCm,
+		double& OutClearanceCm);
+
 	THEATRE_API bool FindPath(
 		const FTheatreNavMeshHandle& InHandle,
 		const FVector& InStartUE,

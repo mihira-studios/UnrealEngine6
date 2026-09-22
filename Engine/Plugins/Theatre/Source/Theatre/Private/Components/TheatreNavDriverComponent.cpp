@@ -382,6 +382,24 @@ void UTheatreNavDriverComponent::ResolveGround(float DeltaTime)
 	QueryParams.bTraceComplex = true;
 	QueryParams.AddIgnoredActor(GetOwner());
 
+	// Characters and sibling agents are not ground. See GroundIgnoredActors' declaration for the
+	// measured failure this closes; without it the settle pass puts an agent on a character's head
+	// and a convergence corner puts one agent on another's.
+	for (const TWeakObjectPtr<AActor>& Ignored : GroundIgnoredActors)
+	{
+		if (AActor* Actor = Ignored.Get())
+		{
+			QueryParams.AddIgnoredActor(Actor);
+		}
+	}
+	for (const TWeakObjectPtr<UPrimitiveComponent>& Ignored : GroundIgnoredComponents)
+	{
+		if (UPrimitiveComponent* Component = Ignored.Get())
+		{
+			QueryParams.AddIgnoredComponent(Component);
+		}
+	}
+
 	FHitResult Hit;
 	const bool bHit = World->LineTraceSingleByObjectType(
 		Hit,

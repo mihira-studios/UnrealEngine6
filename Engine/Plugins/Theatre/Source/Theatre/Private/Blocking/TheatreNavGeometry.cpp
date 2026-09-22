@@ -941,7 +941,28 @@ namespace TheatreNavGeometry
 				if (Component->IsA<USkeletalMeshComponent>() && !InParams.bIncludeSkeletalMeshes)
 				{
 					AddGap(OutReport, PrimPath, ComponentName,
-						ETheatreNavGatherSkipReason::NoCollisionData, BoundsExtent);
+						ETheatreNavGatherSkipReason::ExcludedAsCharacter, BoundsExtent);
+					continue;
+				}
+
+				// The same decision, keyed on PROVENANCE rather than on class — and this is the half
+				// that actually catches a blockout character.
+				//
+				// The check above tests for USkeletalMeshComponent. A kit character payloads geometry
+				// that imports as a STATIC mesh (bb3 sq02: /world/sq02/chr/heroN_1/manny/manny_geo),
+				// so it passes that test, reaches the area policy, is correctly classified Chr, and is
+				// correctly found NOT walkable — which means NULL AREA, which BLOCKS. Three characters
+				// standing abreast then contributed 8442 of 8442 blocking triangles and every one of
+				// their own start marks refused to snap, 56cm inside its own footprint. Nothing errored:
+				// the solve reported three infeasible marks, which reads as bad mark placement.
+				//
+				// A walker must never be an obstacle to itself, and "it is a character" is a fact about
+				// the prim path, not about which component class the importer happened to produce.
+				if (!InParams.bIncludeCharacters
+					&& TheatreNavAreas::CategoryFromPrimPath(PrimPath) == ETheatreNavCategory::Chr)
+				{
+					AddGap(OutReport, PrimPath, ComponentName,
+						ETheatreNavGatherSkipReason::ExcludedAsCharacter, BoundsExtent);
 					continue;
 				}
 

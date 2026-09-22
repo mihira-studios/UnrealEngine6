@@ -239,6 +239,31 @@ public:
 	bool HasGround() const { return bHasGround; }
 
 	/** Ground query tallies. A high miss count means the world has no collision to stand on. */
+	/** Actors and components the ground trace must not treat as ground.
+	 *
+	 *  A CHARACTER IS NOT GROUND, and the ground query had no way of knowing that. Measured on bb3
+	 *  sq02 2026-09-21: three proxies spawned on their own characters' marks, the settle pass traced
+	 *  down from feet + 2*AgentHeight, hit the top of each Manny's head at Z=180.05 — the mesh is
+	 *  180.54cm tall standing on a road at Z=-0.50 — and reported a +180.6cm "correction". All three
+	 *  began the run standing on the characters they were supposed to be standing IN.
+	 *
+	 *  The same hole let one proxy climb another: at the convergence corner characters 1 and 2 closed
+	 *  to 26cm, inside the 34cm collider half-extent, and character 2's trace found character 1's
+	 *  collider top at Z=179.5 and stepped onto it. It then walked the remaining 12m at head height,
+	 *  because from 179.5 the downward probe (AgentHeight = 180cm) no longer reaches a road at -0.5
+	 *  and the driver correctly holds Z when it misses.
+	 *
+	 *  AddIgnoredActor(GetOwner()) covered only the agent itself. This is the same rule the nav bake
+	 *  already applies via FGatherParams::bIncludeCharacters, carried to the PHYSICS probe, which is
+	 *  a separate code path that never got it. Populated by the caller, because the caller is what
+	 *  knows which components are characters — the driver has no USD access and should not grow any. */
+	TArray<TWeakObjectPtr<AActor>> GroundIgnoredActors;
+
+	/** Components excluded from the ground trace. USD prims become components on the shared
+	 *  AUsdStageActor, so a character cannot be excluded by actor — ignoring the stage actor would
+	 *  ignore the road as well. */
+	TArray<TWeakObjectPtr<class UPrimitiveComponent>> GroundIgnoredComponents;
+
 	int32 GetGroundHitCount() const { return GroundHitCount; }
 	int32 GetGroundMissCount() const { return GroundMissCount; }
 

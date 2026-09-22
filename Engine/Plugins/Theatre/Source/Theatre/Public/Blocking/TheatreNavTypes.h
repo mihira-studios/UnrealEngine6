@@ -92,6 +92,18 @@ enum class ETheatreNavGatherSkipReason : uint8
 	 *  detection is not optional even where the substitution is declined. */
 	RenderGeometryFallback,
 
+	/** A character. Excluded from the gather entirely rather than rasterised as an obstacle.
+	 *
+	 *  DISTINCT FROM NoCollisionData ON PURPOSE. A character has perfectly good collision; reporting
+	 *  it as missing sends a reader to re-cook a mesh that is fine, which is exactly the mistake
+	 *  AllTrianglesCulled exists to stop being repeated.
+	 *
+	 *  The case, measured on bb3 sq02 2026-09-21: three placeholder Mannys under /chr/ contributed
+	 *  8442 of the bake's 8442 blocking triangles, and each character's own start mark then refused
+	 *  to snap 56cm inside its own footprint. FGatherParams::bIncludeSkeletalMeshes carried the right
+	 *  intent but tests component CLASS, and a blockout character imports as a STATIC mesh. */
+	ExcludedAsCharacter,
+
 	/** Collision does not represent the object AND render geometry could not be substituted — either
 	 *  the category is excluded from the fallback (fol/, see GatherParams) or no render LOD was usable.
 	 *
