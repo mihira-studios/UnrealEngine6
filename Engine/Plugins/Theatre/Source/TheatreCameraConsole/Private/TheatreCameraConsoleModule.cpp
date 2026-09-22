@@ -18,9 +18,11 @@
 #include "USDClassesModule.h"
 #include "USDStageActor.h"
 #include "USDStageModule.h"
+#include "CameraConsoleCameraAccess.h"
 #include "CineCameraComponent.h"
 #include "Containers/Ticker.h"
 #include "Editor.h"
+#include "HAL/IConsoleManager.h"
 #include "Modules/ModuleManager.h"
 #include "Settings/LevelEditorViewportSettings.h"
 #include "TheatreStatics.h"
@@ -544,6 +546,21 @@ void FTheatreCameraConsoleModule::BeginConsolePilot(AActor* CameraActor)
 		ViewportService->GetPilotActor() ? *ViewportService->GetPilotActor()->GetName() : TEXT("<none>"),
 		bConsoleDrivingPilot ? TEXT("true") : TEXT("false"));
 
+	// Per explicit user report: adding a take and immediately opening the Camera Console for it
+	// still showed 0 Focus Distance -- BeginConsolePilot never re-ran
+	// UTheatreShots::FixUpDegenerateCameraFocusDistances, so opening the console was a THIRD entry
+	// point (besides shot load and STimelineOutliner::ActivateCameraForShot) that could show a
+	// camera before it had ever been swept. Unconditional (not gated on bConsoleDrivingPilot), so
+	// retargeting the console to a different camera while already open is covered too, same as the
+	// outliner's own camera-switch fix.
+	if (UTheatreTimeline* Timeline = GEditor ? GEditor->GetEditorSubsystem<UTheatreTimeline>() : nullptr)
+	{
+		if (UTheatreShots* Shot = Timeline->GetCurrentShot())
+		{
+			Shot->FixUpDegenerateCameraFocusDistances();
+		}
+	}
+
 	if (!bConsoleDrivingPilot)
 	{
 		// First engagement since the last restore -- snapshot whatever was piloted before the console
@@ -565,6 +582,25 @@ void FTheatreCameraConsoleModule::BeginConsolePilot(AActor* CameraActor)
 		// showing while the console owns a dedicated viewfinder for this exact camera.
 		bSavedCameraPreviewBeforeConsole = GetDefault<ULevelEditorViewportSettings>()->bPreviewSelectedCameras;
 		UTheatreStatics::SetCameraPreviewEnabled(false);
+
+		// Same snapshot-then-force idiom, for the renderer's own DOF blur-kernel radius clamp: per
+		// explicit user request ("can't see the effect" on FStop), floor
+		// r.DOF.Kernel.MaxForegroundRadius/MaxBackgroundRadius to a console-usable minimum -- see this
+		// header's own comment on the two Saved*RadiusBeforeConsole fields for why this otherwise
+		// silently caps the optically-correct, FStop-driven blur to near-nothing at anything below
+		// Epic Post Process scalability. Raised from an initial 0.05 floor to 0.15 per explicit user
+		// follow-up report that the far-plane blur still wasn't prominent enough even after FStop was
+		// confirmed wired correctly -- this cvar was the remaining bottleneck, not the wiring.
+		if (IConsoleVariable* MaxForegroundRadiusCVar = IConsoleManager::Get().FindConsoleVariable(TEXT("r.DOF.Kernel.MaxForegroundRadius")))
+		{
+			SavedMaxForegroundRadiusBeforeConsole = MaxForegroundRadiusCVar->GetFloat();
+			MaxForegroundRadiusCVar->Set(FMath::Max(SavedMaxForegroundRadiusBeforeConsole, 0.15f), ECVF_SetByCode);
+		}
+		if (IConsoleVariable* MaxBackgroundRadiusCVar = IConsoleManager::Get().FindConsoleVariable(TEXT("r.DOF.Kernel.MaxBackgroundRadius")))
+		{
+			SavedMaxBackgroundRadiusBeforeConsole = MaxBackgroundRadiusCVar->GetFloat();
+			MaxBackgroundRadiusCVar->Set(FMath::Max(SavedMaxBackgroundRadiusBeforeConsole, 0.15f), ECVF_SetByCode);
+		}
 
 		ConsoleCloseWatchHandle = FTSTicker::GetCoreTicker().AddTicker(
 			FTickerDelegate::CreateRaw(this, &FTheatreCameraConsoleModule::WatchForConsoleClose));
@@ -613,6 +649,27 @@ void FTheatreCameraConsoleModule::RestoreConsolePilot()
 {
 	if (ITheatreViewportService* ViewportService = GetTheatreViewportService())
 	{
+		// Per explicit user request: the DOF preview and the focus/aperture debug visualizations
+		// only make sense while the console is actually pointed at a camera -- auto-disable them
+		// here, the one-shot "console has genuinely finished closing" point (already correctly
+		// deferred while a take is recording, same as the pilot restore below). GetPilotActor() is
+		// still the CONSOLE's camera at this point, captured before it's switched back below.
+		if (AActor* ConsoleCameraActor = ViewportService->GetPilotActor())
+		{
+			TSharedRef<FCameraConsoleState> ConsoleState = GetOrCreateState(ConsoleCameraActor);
+			ConsoleState->bDebugFocusPlaneEnabled = false;
+			ConsoleState->bDebugAperturePlaneEnabled = false;
+
+			if (ACineCameraActor* CineActor = Cast<ACineCameraActor>(ConsoleCameraActor))
+			{
+				if (UCineCameraComponent* CineComp = CineActor->GetCineCameraComponent())
+				{
+					CineComp->FocusSettings.bDrawDebugFocusPlane = false;
+				}
+			}
+		}
+		DisableDepthOfFieldPreviewVolume();
+
 		if (AActor* PreviousPilot = SavedPilotActorBeforeConsole.Get())
 		{
 			ViewportService->SetPilotActor(PreviousPilot);
@@ -630,9 +687,20 @@ void FTheatreCameraConsoleModule::RestoreConsolePilot()
 	// Same restore-not-reset idiom as Game View above.
 	UTheatreStatics::SetCameraPreviewEnabled(bSavedCameraPreviewBeforeConsole);
 
+	if (IConsoleVariable* MaxForegroundRadiusCVar = IConsoleManager::Get().FindConsoleVariable(TEXT("r.DOF.Kernel.MaxForegroundRadius")))
+	{
+		MaxForegroundRadiusCVar->Set(SavedMaxForegroundRadiusBeforeConsole, ECVF_SetByCode);
+	}
+	if (IConsoleVariable* MaxBackgroundRadiusCVar = IConsoleManager::Get().FindConsoleVariable(TEXT("r.DOF.Kernel.MaxBackgroundRadius")))
+	{
+		MaxBackgroundRadiusCVar->Set(SavedMaxBackgroundRadiusBeforeConsole, ECVF_SetByCode);
+	}
+
 	SavedPilotActorBeforeConsole.Reset();
 	bSavedGameViewBeforeConsole = false;
 	bSavedCameraPreviewBeforeConsole = true;
+	SavedMaxForegroundRadiusBeforeConsole = 0.f;
+	SavedMaxBackgroundRadiusBeforeConsole = 0.f;
 	bConsoleDrivingPilot = false;
 }
 

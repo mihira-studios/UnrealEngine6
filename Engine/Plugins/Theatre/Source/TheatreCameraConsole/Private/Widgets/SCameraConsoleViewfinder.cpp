@@ -19,6 +19,9 @@
 
 #include "CineCameraActor.h"
 #include "CineCameraComponent.h"
+#include "Editor.h"
+#include "Systems/TheatreTimeline.h"
+#include "TheatreStatics.h"
 #include "TimelineObjects/TheatreCameraTake.h"
 
 #define LOCTEXT_NAMESPACE "SCameraConsoleViewfinder"
@@ -58,8 +61,12 @@ void SCameraConsoleViewfinder::Construct(const FArguments& InArgs)
 			.SelectedDeliveryAspects_Lambda([this]() { return State.IsValid() ? State->SelectedDeliveryAspects : TArray<EDeliveryAspectPreset>(); })
 			.ActiveDeliveryAspectIndex_Lambda([this]() { return State.IsValid() ? State->ActiveDeliveryAspectIndex : INDEX_NONE; })
 			.GuideOpacityPercent_Lambda([this]() { return State.IsValid() ? State->OverlayLookOpacity : 62.f; })
-			.GuideWeightPx_Lambda([this]() { return State.IsValid() ? State->OverlayLookWeight : 1.f; })
+			.GuideWeightPx_Lambda([this]() { return State.IsValid() ? State->OverlayLookWeight : 3.f; })
 			.GuideColorOverride_Lambda([this]() { return State.IsValid() ? State->OverlayLookColor : FLinearColor(0.925f, 0.941f, 0.961f, 1.f); })
+			.AspectRatioOpacityPercent_Lambda([this]() { return State.IsValid() ? State->AspectRatioOpacity : 100.f; })
+			.AspectRatioWeightPx_Lambda([this]() { return State.IsValid() ? State->AspectRatioWeight : 3.f; })
+			.AspectRatioColorOverride_Lambda([this]() { return State.IsValid() ? State->AspectRatioColor : FLinearColor(0.68f, 0.42f, 1.f, 1.f); })
+			.bAspectRatioFill_Lambda([this]() { return State.IsValid() && State->bAspectRatioFill; })
 		]
 		// Finder HUD readout (Phase 5): SENS/HFOV/DOF/FOCUS/SHOT, live off the bound camera and
 		// State->SelectedShotType (GetFinderHudReadoutText/CameraFinderGeometry's HFOV/DOF math).
@@ -93,6 +100,27 @@ void SCameraConsoleViewfinder::Construct(const FArguments& InArgs)
 			.Font(FTheatreAppStyle::Get().GetFontStyle("Theatre.Font.Small"))
 			.ColorAndOpacity(FLinearColor(1.f, 1.f, 1.f, 0.25f))
 		]
+		// Look Lock debug readout (per explicit user request, "make an overlay custom debug", then
+		// repositioned top-left below the dev-only prim-path readout above) -- see
+		// GetLookLockDebugReadoutText's own comment for why the engine's own
+		// bDrawDebugLookAtTrackingPosition box can't be trusted as a diagnostic when viewed through
+		// the very camera it's describing.
+		+ SOverlay::Slot()
+		.HAlign(HAlign_Left)
+		.VAlign(VAlign_Top)
+		.Padding(8.f, 54.f, 0.f, 0.f)
+		[
+			SNew(SBorder)
+			.Visibility_Lambda([this]() { return GetLookLockDebugVisibility(); })
+			.BorderImage(FTheatreAppStyle::Get().GetBrush("Theatre.Overlay.Panel.Background"))
+			.Padding(FMargin(8.f, 4.f))
+			[
+				SNew(STextBlock)
+				.Text_Lambda([this]() { return GetLookLockDebugReadoutText(); })
+				.Font(FTheatreAppStyle::Get().GetFontStyle("Theatre.Font.Small"))
+				.ColorAndOpacity(FSlateColor(FLinearColor(0.95f, 0.85f, 0.3f))) // matches the engine debug box's own yellow
+			]
+		]
 		// Bottom timeline bar (Phase 4): the true bottom-most element, matching the design's own
 		// vf-bottom-stack ordering (sheet/scrub row, then the pill rows, then the timeline bar last,
 		// closest to the screen edge).
@@ -102,6 +130,7 @@ void SCameraConsoleViewfinder::Construct(const FArguments& InArgs)
 		.Padding(FMargin(16.f, 0.f, 16.f, 16.f))
 		[
 			SAssignNew(TimelineBar, SCameraConsoleTimelineBar)
+			.Visibility(this, &SCameraConsoleViewfinder::GetTimelineBarVisibility)
 			.OnRecordClicked(this, &SCameraConsoleViewfinder::OnRecordClicked)
 			.bIsRecording(this, &SCameraConsoleViewfinder::IsRecordingNow)
 			.CameraPrimPath_Lambda([this]() { return CameraPrimPath; })
@@ -120,19 +149,30 @@ void SCameraConsoleViewfinder::Construct(const FArguments& InArgs)
 			SAssignNew(ControlStack, SCameraConsoleControlStack, MakeShared<FCameraConsoleState>())
 			.OnOpenSheetRequested(this, &SCameraConsoleViewfinder::OnOpenSheetRequested)
 			.OnOpenScrubRequested(this, &SCameraConsoleViewfinder::OnOpenLensScrubRequested)
+			.OnFormatPillCollapsed(this, &SCameraConsoleViewfinder::OnFormatPillCollapsed)
+			.OnLensPillCollapsed(this, &SCameraConsoleViewfinder::OnLensPillCollapsed)
 		]
 		// Sheet host (Phase 3): sits directly above whichever pill opened it (left pill for Body &
 		// Sensor/Delivery Aspect/Guides, right pill for Focus/Direction/Shot/Advanced -- see
 		// IsLeftSheet), matching that pill's own width, per explicit user request. The slot itself is
 		// HAlign_Fill so the wrapping SheetHostBox can be pinned left or right within it -- SBox's
 		// HAlign is an imperative setter (SetHAlign), not an attribute, so OnOpenSheetRequested flips
-		// it there rather than here. WidthOverride IS an attribute, so that half is reactive.
+		// it there rather than here. The width match itself is done by SCameraConsoleSheetHost's OWN
+		// DesiredWidth attribute (its top-level SBox's WidthOverride), NOT by a WidthOverride on this
+		// wrapping SheetHostBox -- SheetHostBox's ChildSlot alignment is Left/Right (non-Fill), and
+		// AlignChild for a non-Fill child always sizes off the CHILD's own GetDesiredSize(), never off
+		// this box's WidthOverride; a WidthOverride here would be silently inert. Putting it one level
+		// down, on the widget that actually reports the desired size AlignChild reads, is what makes it
+		// real.
 		// The Lens-pill scrub bar (Phase 3b) mounts in the SAME bottom slot -- matching the design's
 		// own `scrub`/`sheet` overlay, which occupy the same spot in its bottom-stack column -- so
 		// both widgets collapse to zero size when closed and only one is ever visible at a time
 		// (enforced by OnOpenSheetRequested/OnOpenLensScrubRequested closing the other). It's always
 		// right-pinned (fixed HAlign_Right, no flipping needed) since its fields only open from the
-		// right pill.
+		// right pill. Width-matching is wired the SAME way as the sheet host above (SCameraLensScrubBar's
+		// own DesiredWidth attribute, not this wrapping SBox's WidthOverride) -- that widget used to
+		// additionally hardcode WidthOverride(400.f) on its own top-level SBox regardless of what this
+		// wrapper did, which was the more direct of the two reasons it never matched the pill.
 		+ SOverlay::Slot()
 		.HAlign(HAlign_Fill)
 		.VAlign(VAlign_Bottom)
@@ -140,9 +180,9 @@ void SCameraConsoleViewfinder::Construct(const FArguments& InArgs)
 		[
 			SAssignNew(SheetHostBox, SBox)
 			.HAlign(HAlign_Left)
-			.WidthOverride(TAttribute<FOptionalSize>::CreateSP(this, &SCameraConsoleViewfinder::GetSheetHostWidth))
 			[
 				SAssignNew(SheetHost, SCameraConsoleSheetHost, MakeShared<FCameraConsoleState>())
+				.DesiredWidth(TAttribute<FOptionalSize>::CreateSP(this, &SCameraConsoleViewfinder::GetSheetHostWidth))
 			]
 		]
 		+ SOverlay::Slot()
@@ -152,9 +192,9 @@ void SCameraConsoleViewfinder::Construct(const FArguments& InArgs)
 		[
 			SNew(SBox)
 			.HAlign(HAlign_Right)
-			.WidthOverride(TAttribute<FOptionalSize>::CreateSP(this, &SCameraConsoleViewfinder::GetLensScrubBarWidth))
 			[
 				SAssignNew(LensScrubBar, SCameraLensScrubBar, MakeShared<FCameraConsoleState>())
+				.DesiredWidth(TAttribute<FOptionalSize>::CreateSP(this, &SCameraConsoleViewfinder::GetLensScrubBarWidth))
 			]
 		]
 		+ SOverlay::Slot()
@@ -166,7 +206,10 @@ void SCameraConsoleViewfinder::Construct(const FArguments& InArgs)
 			.bFlat(false)
 			.Width(34.f)
 			.Height(34.f)
-			.CornerRadius(17.f)
+			// Per explicit user request: rounded rectangle, not the circle a radius equal to half the
+			// button's own size (17) would draw here -- matches every other icon button in the camera
+			// console.
+			.CornerRadius(10.f)
 			.Icon(FTheatreAppStyle::Get().GetBrush("Theatre.Icons.Close"))
 			.OnClicked(this, &SCameraConsoleViewfinder::OnExitClicked)
 		]
@@ -203,6 +246,16 @@ void SCameraConsoleViewfinder::SetCamera(AActor* InCameraActor, const FString& I
 	{
 		LensScrubBar->SetState(State.ToSharedRef());
 	}
+
+	// Per explicit user request ("hide as in remove it - it should not appear at all"): the timeline
+	// bar is only PRESENT at all when entered from Shot Design with a shot loaded -- Set Design and
+	// Shot Design with no shot loaded both remove it entirely (GetTimelineBarVisibility -> Collapsed),
+	// not just collapse its ruler/TAKES rows. Computed once here (SetCamera is the "console is
+	// opening for this camera" moment for this build-once-reused panel), not a live binding -- if the
+	// bar IS shown, the operator's own Hide/Show toggle on it still works normally afterward.
+	const bool bShotLoaded = GEditor && GEditor->GetEditorSubsystem<UTheatreTimeline>()
+		&& GEditor->GetEditorSubsystem<UTheatreTimeline>()->GetCurrentShot() != nullptr;
+	bTimelineBarShown = UTheatreStatics::IsShotDesignMode() && bShotLoaded;
 }
 
 void SCameraConsoleViewfinder::OnOpenSheetRequested(EConsoleSheet Sheet)
@@ -249,6 +302,30 @@ void SCameraConsoleViewfinder::OnOpenLensScrubRequested(EConsoleLensField Field)
 	if (LensScrubBar.IsValid())
 	{
 		LensScrubBar->ToggleField(Field);
+	}
+}
+
+void SCameraConsoleViewfinder::OnFormatPillCollapsed()
+{
+	// Only the 3 sheets this pill's own chips open (BodySensor/DeliveryAspect/Guides -- see
+	// IsLeftSheet) are affected; a right-pill sheet stays open since its own pill is untouched.
+	if (SheetHost.IsValid() && IsLeftSheet(SheetHost->GetActiveSheet()))
+	{
+		SheetHost->CloseSheet();
+	}
+}
+
+void SCameraConsoleViewfinder::OnLensPillCollapsed()
+{
+	// The right pill owns both the 4 Mode/Direction/Shot/Advanced sheets AND the Lens pill's own
+	// Focal/Stop/Focus scrub fields -- collapsing it must close whichever of the two is open.
+	if (SheetHost.IsValid() && SheetHost->GetActiveSheet() != EConsoleSheet::None && !IsLeftSheet(SheetHost->GetActiveSheet()))
+	{
+		SheetHost->CloseSheet();
+	}
+	if (LensScrubBar.IsValid())
+	{
+		LensScrubBar->CloseField();
 	}
 }
 
@@ -308,7 +385,10 @@ FText SCameraConsoleViewfinder::GetFinderHudReadoutText() const
 	const float SensorHeightMm = Cine->Filmback.SensorHeight;
 	const float FocalLengthMm = Cine->CurrentFocalLength;
 	const float Aperture = Cine->CurrentAperture;
-	const float FocusDistanceCm = Cine->CurrentFocusDistance;
+	// NOT Cine->CurrentFocusDistance -- see FCameraCaptureWorker::TimelineTick's comment
+	// (TheatreCameraTake.cpp) for why: it's only computed inside UpdateCameraLens(), which never runs
+	// for a console-piloted (not view-targeted) camera, so it reads stale/0 regardless of the dial.
+	const float FocusDistanceCm = Cine->FocusSettings.ManualFocusDistance;
 
 	const float HFOVDegrees = CameraFinderGeometry::ComputeHFOVDegrees(SensorWidthMm, FocalLengthMm);
 
@@ -339,6 +419,36 @@ FText SCameraConsoleViewfinder::GetFinderHudReadoutText() const
 		ShotTypeName.IsEmpty() ? TEXT("—") : *ShotTypeName.ToString()));
 }
 
+EVisibility SCameraConsoleViewfinder::GetLookLockDebugVisibility() const
+{
+	const bool bShow = State.IsValid() && State->bDebugLookAtPointEnabled
+		&& State->bLookLocked && State->TrackingTargetActor.IsValid();
+	return bShow ? EVisibility::Visible : EVisibility::Collapsed;
+}
+
+FText SCameraConsoleViewfinder::GetLookLockDebugReadoutText() const
+{
+	if (!State.IsValid() || !State->bLookLocked || !State->TrackingTargetActor.IsValid())
+	{
+		return FText::GetEmpty();
+	}
+	const ACineCameraActor* CineActor = Cast<ACineCameraActor>(CameraActor.Get());
+	const UCineCameraComponent* Cine = GetCineCameraComponent();
+	if (!CineActor || !Cine)
+	{
+		return FText::GetEmpty();
+	}
+
+	// Same BaseTransform.TransformPosition(RelativeOffset) GetLookatLocation() computes internally
+	// (that method is protected) -- the exact world point Look Lock is currently aiming at.
+	const FVector LookAtWorldPoint = State->TrackingTargetActor->GetActorTransform().TransformPosition(CineActor->LookatTrackingSettings.RelativeOffset);
+	const float DistanceM = FVector::Dist(CameraActor->GetActorLocation(), LookAtWorldPoint) / 100.f;
+
+	return FText::FromString(FString::Printf(
+		TEXT("LOOK LOCK DEBUG\nOffset  R:%+.0fcm  U:%+.0fcm\nDist %.1fm   Focal %.0fmm"),
+		State->LookLockOffsetRightCm, State->LookLockOffsetUpCm, DistanceM, Cine->CurrentFocalLength));
+}
+
 bool SCameraConsoleViewfinder::IsRecordingNow() const
 {
 	// Includes the 5-second pre-recording countdown (UTheatreCameraTake::AddSection), not just
@@ -350,25 +460,47 @@ bool SCameraConsoleViewfinder::IsRecordingNow() const
 
 float SCameraConsoleViewfinder::GetControlStackBottomClearance() const
 {
-	// Three tiers, not two -- the timeline bar's height can shrink from EITHER of its two independent
-	// collapse controls: the header's overall Hide (IsExpanded, hides the ruler+TAKES section
-	// entirely) and the camera row's own chevron (IsTakeRowVisible, hides just the Take sub-row while
-	// leaving the ruler/camera row showing). Missing the second one left these pills floating at the
-	// fully-expanded position after collapsing just the Take row.
-	if (!TimelineBar.IsValid() || !TimelineBar->IsExpanded())
+	// The bar can now be entirely ABSENT (bTimelineBarShown -- Set Design, or Shot Design with no
+	// shot loaded), not just collapsed to its header -- in that case the pills have nothing to clear
+	// at all and should sit at the very bottom.
+	if (!bTimelineBarShown || !TimelineBar.IsValid())
+	{
+		return 0.f;
+	}
+
+	// Two tiers now, not three -- the camera row's own chevron (which used to independently hide a
+	// separate Take sub-row) is gone, per explicit user request: the camera row and Take row are one
+	// merged, always-one-line row now (SCameraConsoleTimelineBar::MakeTakesSection), so only the
+	// header's overall Hide (IsExpanded, hides the ruler+TAKES section entirely) still changes this
+	// bar's height.
+	if (!TimelineBar->IsExpanded())
 	{
 		return 64.f; // header only (~40px) + margin + gap
 	}
-	return TimelineBar->IsTakeRowVisible()
-		? 150.f  // header + ruler + camera row + take row (~120px)
-		: 128.f; // header + ruler + camera row, no take row (~20px shorter)
+	return 128.f; // header + ruler + the merged camera/take row (~90px)
 }
 
 float SCameraConsoleViewfinder::GetSheetBottomClearance() const
 {
-	// Same fixed ~132px offset above the control stack's own clearance in both states (its own
-	// ~56px record-button height plus a gap) -- see GetControlStackBottomClearance.
-	return GetControlStackBottomClearance() + 132.f;
+	// Per explicit user request ("the gap between the menu and the sheet should be lesser"): sit a
+	// small, fixed gap directly above the pill's OWN measured height, rather than a flat guessed
+	// constant -- the old 132px baked in room for a Record button this pill hasn't owned since it
+	// moved to the timeline bar (see SCameraConsoleControlStack::Construct's own comment), so it was
+	// leaving a much bigger gap than anything currently in this pill actually needs.
+	//
+	// Whichever floater is actually open right now owns the gap: a left-pill sheet measures the left
+	// pill, everything else (a right-pill sheet, or the Lens-pill scrub bar, which is always
+	// right-pinned) measures the right pill. The other pill's height is irrelevant since whichever
+	// floater ISN'T open collapses to zero size and this margin is never seen on it.
+	if (!ControlStack.IsValid())
+	{
+		return GetControlStackBottomClearance();
+	}
+
+	const bool bUseLeftPill = SheetHost.IsValid() && IsLeftSheet(SheetHost->GetActiveSheet());
+	const float PillHeight = bUseLeftPill ? ControlStack->GetLeftPillHeight() : ControlStack->GetRightPillHeight();
+	constexpr float FloaterToPillGap = 10.f;
+	return GetControlStackBottomClearance() + PillHeight + FloaterToPillGap;
 }
 
 #undef LOCTEXT_NAMESPACE

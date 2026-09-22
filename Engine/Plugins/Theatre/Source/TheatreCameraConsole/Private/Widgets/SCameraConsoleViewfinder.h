@@ -91,6 +91,20 @@ private:
 	 *  (FCameraConsoleState::bFinderHudEnabled) -- that toggle previously had no reader at all. */
 	EVisibility GetFinderHudVisibility() const;
 
+	/** Per explicit user request ("can you make an overlay custom debug"): a plain numeric readout
+	 *  of Look Lock's actual live state -- the offset sliders' cm values, the world-space distance
+	 *  to the aim point, and current focal length -- as a SCREEN-SPACE Slate overlay rather than a
+	 *  3D world-space debug draw. The engine's own bDrawDebugLookAtTrackingPosition box
+	 *  (Advanced Settings' "Look-at point" toggle) is drawn AT the aim point, which is exactly where
+	 *  the piloted camera is looking -- dead-center in its own frame, likely buried in the subject's
+	 *  own mesh, so it proves nothing when viewed through the very camera it's diagnosing. This text
+	 *  proves the same numbers directly, independent of camera angle, distance, or occlusion. */
+	FText GetLookLockDebugReadoutText() const;
+	/** Gated on the SAME Advanced Settings toggle (bDebugLookAtPointEnabled) as the 3D box, plus
+	 *  Look Lock actually being on with a valid target -- there's nothing meaningful to print
+	 *  otherwise. */
+	EVisibility GetLookLockDebugVisibility() const;
+
 	/** How far off the bottom edge the control-stack pills (and, offset further, the sheet host/lens
 	 *  scrub bar) sit -- large enough to clear the timeline bar's CURRENT height, which changes when
 	 *  its own Hide button collapses it down to just its header. Re-evaluated every layout pass via
@@ -111,13 +125,16 @@ private:
 	 *  floating bottom-centre. */
 	static bool IsLeftSheet(EConsoleSheet Sheet);
 
-	/** SheetHostBox's WidthOverride -- matches the currently-open sheet's own side (left/right pill).
-	 *  Reactive (bound via TAttribute), unlike the HAlign flip below which SBox only exposes as an
-	 *  imperative setter. FOptionalSize (not a plain float) since that's SBox::WidthOverride's exact
-	 *  attribute value type. */
+	/** SheetHost's own DesiredWidth attribute -- matches the currently-open sheet's own side (left/
+	 *  right pill). Bound onto SheetHost itself, NOT onto the wrapping SheetHostBox -- see that box's
+	 *  own construction comment for why a WidthOverride placed there is inert. Reactive (bound via
+	 *  TAttribute), unlike the HAlign flip below which SBox only exposes as an imperative setter.
+	 *  FOptionalSize (not a plain float) since that's SBox::WidthOverride's exact attribute value
+	 *  type. */
 	FOptionalSize GetSheetHostWidth() const;
-	/** LensScrubBar's WidthOverride -- always the right pill's width, since the Lens-pill fields
-	 *  (Focal/Stop/Focus) only ever open from the right pill. */
+	/** LensScrubBar's own DesiredWidth attribute -- always the right pill's width, since the
+	 *  Lens-pill fields (Focal/Stop/Focus) only ever open from the right pill. Bound onto
+	 *  LensScrubBar itself, not the wrapping SBox -- see GetSheetHostWidth's comment for why. */
 	FOptionalSize GetLensScrubBarWidth() const;
 
 	TWeakObjectPtr<AActor> CameraActor;
@@ -129,6 +146,13 @@ private:
 	 *  vice versa (OnOpenSheetRequested), since both are mounted in the same bottom slot. */
 	void OnOpenLensScrubRequested(EConsoleLensField Field);
 
+	/** Wired to SCameraConsoleControlStack's OnFormatPillCollapsed/OnLensPillCollapsed -- a collapsed
+	 *  pill hides the chips that would otherwise let the operator re-tap a sheet/field opener to
+	 *  close it, so the floating sheet host / lens scrub bar that pill opened must close itself
+	 *  instead of being left stranded on screen with no visible way to dismiss it. */
+	void OnFormatPillCollapsed();
+	void OnLensPillCollapsed();
+
 	TSharedPtr<SCameraFinderFrame> FinderFrame;
 	TSharedPtr<SCameraConsoleControlStack> ControlStack;
 	TSharedPtr<SCameraConsoleSheetHost> SheetHost;
@@ -137,4 +161,15 @@ private:
 	TSharedPtr<SBox> SheetHostBox;
 	TSharedPtr<SCameraLensScrubBar> LensScrubBar;
 	TSharedPtr<SCameraConsoleTimelineBar> TimelineBar;
+
+	/** Per explicit user request ("hide as in remove it - it should not appear at all"): whether the
+	 *  WHOLE timeline bar widget is present at all, not just whether its ruler/TAKES rows are
+	 *  expanded (SCameraConsoleTimelineBar::IsExpanded/SetExpanded, a separate, narrower concern that
+	 *  only matters once the bar is already shown). Set once in SetCamera, the "console is opening
+	 *  for this camera" moment: Set Design -> false. Shot Design, no shot loaded -> false. Shot
+	 *  Design, shot loaded -> true. Collapsed (not just invisible) via EVisibility::Collapsed, so it
+	 *  takes no layout space when absent. */
+	bool bTimelineBarShown = false;
+
+	EVisibility GetTimelineBarVisibility() const { return bTimelineBarShown ? EVisibility::Visible : EVisibility::Collapsed; }
 };

@@ -775,6 +775,14 @@ UTheatreShots* UTheatreTimeline::LoadShot(const FName& ShotName)
 			// characters get synced into the shot live, not just on next shot-open.
 			EnsureBoundToStage(CurrentUsdStage);
 
+			// Per explicit user request: default every camera's Focus Method/Distance to something
+			// editable (Manual, 250m) unless USD already has a prior save -- called here, not from
+			// OnShotLoad, since by this point SyncMissingPrimsToShot has already run and this shot's
+			// camera actors are guaranteed to exist (same point STimelineOutliner's own OnShotLoaded-
+			// broadcast camera-pilot logic already relies on being safe). Runs before the broadcast so
+			// any listener that pilots/reads a camera off this event sees the corrected value already.
+			CurrentShot->FixUpDegenerateCameraFocusDistances();
+
 			OnShotLoaded.Broadcast(Shot);
 			if (CurrentUsdStage)
 			{

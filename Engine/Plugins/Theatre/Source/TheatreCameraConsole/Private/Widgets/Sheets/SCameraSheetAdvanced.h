@@ -6,10 +6,12 @@
 // (opacity/weight/colour for the guide lines). The design spec also had Scale/Rotation rows here;
 // removed by request (along with their FCameraConsoleState fields) rather than kept as dead UI.
 //
-// SCOPE NOTE: axis limits are NOT enforced anywhere yet -- like the Shot sheet's key bindings, they
-// exist only as UI + state (FCameraConsoleState::AxisLimits) pending the real gamepad-rewiring pass
-// (same decision already made for the Shot sheet). Overlay-look Opacity/Weight/Colour ARE wired
-// live into SCameraFinderFrame's guide drawing (see SCameraConsoleViewfinder's attribute bindings).
+// Axis limits (FCameraConsoleState::AxisLimits) ARE enforced -- see FCameraLiveOperationContext::
+// ClampToAxisLimits / FCameraTakeRecordingContext's own copy -- toggled by this sheet's lock icons,
+// same idea as the guide overlay's Opacity/Weight/Colour, which are wired live into
+// SCameraFinderFrame's guide drawing (see SCameraConsoleViewfinder's attribute bindings). The
+// Aspect Ratio Outlines section mirrors Overlay Look's Opacity/Weight/Colour scoped to the delivery-
+// aspect boxes instead (also wired into SCameraFinderFrame).
 
 #include "CoreMinimal.h"
 #include "Widgets/SCompoundWidget.h"
@@ -24,16 +26,6 @@ public:
 	void Construct(const FArguments& InArgs, TSharedRef<FCameraConsoleState> InState);
 
 private:
-	/** Movement/rotation speed rows -- expose the SAME GearIndex/RotationGearIndex dials the D-Pad
-	 *  already steps (see FCameraConsoleState's comments), as the real GearSpeeds multiplier value
-	 *  rather than a bare 0-4 index, so the reading here always matches what "Room"/"Wide"/etc. on the
-	 *  D-Pad actually means. Dragging snaps to the nearest of the 5 fixed gear values (GetGearSpeedValue/
-	 *  SetGearSpeedValue) rather than introducing a second, independent continuous speed concept that
-	 *  could drift out of sync with the D-Pad's discrete one. */
-	TSharedRef<SWidget> MakeGearSpeedRow(const FText& Label, int32 FCameraConsoleState::* GearField);
-	float GetGearSpeedValue(int32 FCameraConsoleState::* GearField) const;
-	void SetGearSpeedValue(int32 FCameraConsoleState::* GearField, float RawValue);
-
 	TSharedRef<SWidget> MakeAxisLimitRow(ELogicalParam Param, const FText& Label, float Min, float Max, float Step, const FText& Suffix);
 
 	float GetAxisMagnitude(ELogicalParam Param) const;
@@ -41,8 +33,10 @@ private:
 	bool GetAxisEnabled(ELogicalParam Param) const;
 	FReply OnAxisEnabledToggled(ELogicalParam Param);
 
-	TSharedRef<SWidget> MakeColorSwatch(const FLinearColor& Color, const FText& Name);
-	FReply OnColorSwatchClicked(FLinearColor Color);
+	/** ColorField picks which State colour this swatch row writes to -- reused for both the guide
+	 *  overlay's "Line colour" row and the aspect-ratio outlines' own. */
+	TSharedRef<SWidget> MakeColorSwatch(const FLinearColor& Color, const FText& Name, FLinearColor FCameraConsoleState::* ColorField);
+	FReply OnColorSwatchClicked(FLinearColor Color, FLinearColor FCameraConsoleState::* ColorField);
 
 	TSharedPtr<FCameraConsoleState> State;
 };

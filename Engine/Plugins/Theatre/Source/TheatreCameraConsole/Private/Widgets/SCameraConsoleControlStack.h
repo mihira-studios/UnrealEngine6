@@ -33,6 +33,13 @@ public:
 	SLATE_BEGIN_ARGS(SCameraConsoleControlStack) {}
 		SLATE_EVENT(FOnOpenConsoleSheetRequested, OnOpenSheetRequested)
 		SLATE_EVENT(FOnOpenLensScrubRequested, OnOpenScrubRequested)
+		/** Fired when the left (Format & overlays) / right (Lens, motion & shot) pill is collapsed
+		 *  via its own leading/trailing toggle button -- lets SCameraConsoleViewfinder close whatever
+		 *  floating sheet/scrub field that pill opened, since a collapsed pill's chips (the only way
+		 *  to CLOSE a sheet by re-tapping its opener) are no longer on screen to do it. Not fired on
+		 *  expand -- a sheet can only ever be opened while its pill is already expanded. */
+		SLATE_EVENT(FSimpleDelegate, OnFormatPillCollapsed)
+		SLATE_EVENT(FSimpleDelegate, OnLensPillCollapsed)
 	SLATE_END_ARGS()
 
 	void Construct(const FArguments& InArgs, TSharedRef<FCameraConsoleState> InState);
@@ -53,20 +60,36 @@ public:
 	float GetLeftPillWidth() const { return LeftPillWidget.IsValid() ? LeftPillWidget->GetCachedGeometry().GetLocalSize().X : 0.f; }
 	float GetRightPillWidth() const { return RightPillWidget.IsValid() ? RightPillWidget->GetCachedGeometry().GetLocalSize().X : 0.f; }
 
+	/** Live on-screen height of the left/right pill -- same CachedGeometry read as the width getters
+	 *  above, used by SCameraConsoleViewfinder::GetSheetBottomClearance so the floating sheet/scrub
+	 *  bar sits a small, fixed gap above the pill's ACTUAL height rather than a guessed constant. */
+	float GetLeftPillHeight() const { return LeftPillWidget.IsValid() ? LeftPillWidget->GetCachedGeometry().GetLocalSize().Y : 0.f; }
+	float GetRightPillHeight() const { return RightPillWidget.IsValid() ? RightPillWidget->GetCachedGeometry().GetLocalSize().Y : 0.f; }
+
 private:
 	TSharedRef<SWidget> MakeLeftPill();
 	TSharedRef<SWidget> MakeRightPill();
 	FText GetBodySensorChipText() const;
 	FText GetAspectChipText() const;
 	FText GetShotChipText() const;
+	/** Per explicit user request: "Mode: M" / "Mode: T" reflecting State->FocusMode, replacing the
+	 *  static "Mode" label the chip used to show unconditionally. */
+	FText GetModeChipText() const;
 
 	TSharedPtr<FCameraConsoleState> State;
 	FOnOpenConsoleSheetRequested OnOpenSheetRequested;
 	FOnOpenLensScrubRequested OnOpenScrubRequested;
+	FSimpleDelegate OnFormatPillCollapsed;
+	FSimpleDelegate OnLensPillCollapsed;
 
 	TSharedPtr<STheatreIconToggleButton> ActionSafeToggle;
 	TSharedPtr<STheatreIconToggleButton> TitleSafeToggle;
 	TSharedPtr<STheatreIconToggleButton> LetterboxToggle;
+	/** Per explicit user request: sits next to LetterboxToggle. Unlike Letterbox (which drives the
+	 *  REAL UCineCameraComponent::bConstrainAspectRatio), this only flips FCameraConsoleState::
+	 *  bAspectRatioFill, a plain generic MakeToggle -- SCameraFinderFrame reads it live to draw a
+	 *  translucent fill over the area outside the ACTIVE delivery-aspect outline. */
+	TSharedPtr<STheatreIconToggleButton> AspectFillToggle;
 	TSharedPtr<STheatreIconToggleButton> FinderHudToggle;
 
 	TSharedPtr<SCameraLensPill> LensPill;

@@ -49,12 +49,14 @@ public:
 	 *  sized for the (possibly no-longer-current) expanded height. */
 	bool IsExpanded() const { return bExpanded; }
 
-	/** Whether the Take sub-row (name + clip bar) is CURRENTLY drawn -- i.e. GetTakeRowVisibility()'s
-	 *  real result (bTakeRowExpanded AND an active take exists), not just the raw toggle bool. The
-	 *  camera row's own chevron (OnToggleTakeRowClicked) changes this independently of the header's
-	 *  overall Hide (bExpanded/IsExpanded), so SCameraConsoleViewfinder needs both to know this bar's
-	 *  actual current height. */
-	bool IsTakeRowVisible() const { return GetTakeRowVisibility() == EVisibility::Visible; }
+	/** Per explicit user request: sets the ruler/TAKES rows' shown/hidden state -- called from
+	 *  SCameraConsoleViewfinder::SetCamera (the "console is (re)opening for this camera" moment, per
+	 *  this class's own "build once, SetCamera on reopen" header comment) with a value computed from
+	 *  how the console was entered: Set Design -> hidden; Shot Design with no shot loaded -> hidden;
+	 *  Shot Design with a shot loaded -> shown. A one-shot reset of the initial state each time the
+	 *  console opens, not a live binding -- the operator's own Hide/Show toggle still works normally
+	 *  afterward for the rest of that session. */
+	void SetExpanded(bool bInExpanded) { bExpanded = bInExpanded; }
 
 private:
 	static UTheatreTimeline* GetTimeline();
@@ -80,27 +82,37 @@ private:
 	FReply OnTakeBreadcrumbClicked();
 	FReply OnTakeRowSelected(TWeakObjectPtr<UTheatreTakeBase> Take);
 
+	/** Per explicit user request: Add Take/Delete Take, directly inside the take-sheet dropdown
+	 *  rather than only on the real Shot Timeline panel's own outliner row. Add always creates a
+	 *  Controller take (UTheatreCameraTake) -- the only take type this console actually operates
+	 *  (gamepad-driven live recording), unlike the outliner's own Add Take, which offers a type
+	 *  picker (Controller/VCam/Animation) since it isn't scoped to one operating mode. Both close and
+	 *  reopen TakeSheetAnchor afterward (RefreshTakeSheet) to force MakeTakeSheetContent to rebuild
+	 *  against the shot's now-changed take list -- the dropdown has no list-view binding to refresh
+	 *  in place, since it's plain Slate rebuilt fresh each time the anchor opens. */
+	FReply OnAddTakeClicked();
+	FReply OnDeleteTakeClicked(TWeakObjectPtr<UTheatreTakeBase> Take);
+	void RefreshTakeSheet();
+
 	FReply OnRewindClicked();
 	FReply OnPlayPauseClicked();
 	FReply OnStopClicked();
 	FReply OnToggleExpandedClicked();
 	FReply OnSaveClicked();
-	/** The camera row's own dropdown chevron -- independent of the header's overall Hide, this just
-	 *  hides the Take sub-row (name + clip bar) below it, leaving the ruler and the camera row
-	 *  itself in place. */
-	FReply OnToggleTakeRowClicked();
 
 	const FSlateBrush* GetPlayPauseIcon() const;
-	const FSlateBrush* GetTakeRowToggleIcon() const;
 	const FSlateBrush* GetExpandCollapseIcon() const;
 
 	FText GetShotNameText() const;
 	FText GetTakeBreadcrumbText() const;
 	FText GetCameraDisplayNameText() const;
+	/** "[camera name]/[take name]" -- the camera row's own label in MakeTakesSection, per explicit
+	 *  user request. Distinct from the header's own "sh001 / Take01" shot/take breadcrumb pill above
+	 *  it (GetShotNameText/GetTakeBreadcrumbText) -- this one pairs the camera with its take instead. */
+	FText GetCameraTakeLabelText() const;
 	FText GetTimecodeText() const;
 
 	EVisibility GetExpandedContentVisibility() const;
-	EVisibility GetTakeRowVisibility() const;
 
 	/** Disables every transport control (and dims the ruler/TAKES row) while a take is actively
 	 *  being recorded (UTheatreCameraTake::bIsRecording()) -- FCameraCaptureWorker drives this SAME
@@ -112,7 +124,6 @@ private:
 	TSharedPtr<SBox> OuterBox;
 	TSharedPtr<SMenuAnchor> TakeSheetAnchor;
 	bool bExpanded = true;
-	bool bTakeRowExpanded = true;
 
 	FOnClicked OnRecordClicked;
 	TAttribute<bool> bIsRecording;

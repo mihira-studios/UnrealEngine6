@@ -3,9 +3,11 @@
 #include "Widgets/SCameraConsoleControlStack.h"
 
 #include "CameraFinderGeometry.h"
+#include "CameraSensorDB.h"
 #include "CameraShotTypeBindings.h"
 #include "FTheatreAppStyle.h"
 #include "Styling/AppStyle.h"
+#include "TheatreCameraConsoleModule.h"
 #include "Widgets/SCameraLensPill.h"
 #include "Widgets/STheatreIconButton.h"
 #include "Widgets/STheatreIconToggleButton.h"
@@ -19,17 +21,38 @@
 #include "CineCameraActor.h"
 #include "CineCameraComponent.h"
 
+#include "Framework/Application/SlateApplication.h"
+#include "Fonts/FontMeasure.h"
+
 #define LOCTEXT_NAMESPACE "SCameraConsoleControlStack"
 
 namespace
 {
+	// Per explicit user request: every button in the camera console reads as a rounded RECTANGLE,
+	// not an oval/pill/circle -- both because that's the intended look, and because a button's
+	// hover/pressed glow is drawn following this same corner radius (FTheatreAppStyle::Make*ButtonStyle
+	// bakes it into the Hovered/Pressed brushes too), so a stadium-shaped button glows as a stadium.
+	// Shared here so every icon button/toggle/chip built in this file agrees on one value.
+	constexpr float ButtonCornerRadius = 8.f;
+
 	// STheatreIconButton's Label is a construction-time-only SLATE_ARGUMENT (no _Lambda/_Attribute
 	// setter exists for it), so it can't show live, changing text like "Body & Sensor" chip's current
 	// selection or the Aspect chip's active preset. This is the smallest widget that CAN: same glass-
 	// chip look (rounded, low-opacity fill) via a raw SButton+SBorder+STextBlock instead.
-	TSharedRef<SWidget> MakeReactiveChipButton(TAttribute<FText> TextAttr, FOnClicked OnClicked)
+	//
+	// FixedWidth (per explicit user request): pins the chip -- and therefore the whole pill, and the
+	// floating sheet/scrub bar pinned to that pill's width -- to a width that never moves as the
+	// selection changes. Without it each chip auto-sized to its OWN current text, so e.g. picking
+	// "Zolly" (short) after "Dolly In / Out" (long) visibly shrank the entire pill and dragged the
+	// open sheet's width down with it. A plain MinDesiredWidth would only be a FLOOR -- the chip
+	// would still grow past it for a label wider than whatever it was measured against -- so this is
+	// a real WidthOverride instead; Ellipsis is what makes that safe, truncating any future
+	// catalog/preset entry that's wider than Get*ChipMinWidth's measurement rather than growing the
+	// chip to fit it. 0.f (the default) means "no override" -- MakeSheetButton's own callers (Mode/
+	// Direction) pass a fixed literal label that never changes, so they don't need this at all.
+	TSharedRef<SWidget> MakeReactiveChipButton(TAttribute<FText> TextAttr, FOnClicked OnClicked, float FixedWidth = 0.f)
 	{
-		static const FSlateBrush ChipBrush = FTheatreAppStyle::MakeRoundedBrush(FLinearColor(1.f, 1.f, 1.f, 0.06f), 15.f);
+		static const FSlateBrush ChipBrush = FTheatreAppStyle::MakeRoundedBrush(FLinearColor(1.f, 1.f, 1.f, 0.06f), ButtonCornerRadius);
 		return SNew(SButton)
 			.ButtonStyle(FAppStyle::Get(), "NoBorder")
 			.ContentPadding(0.f)
@@ -38,6 +61,7 @@ namespace
 			[
 				SNew(SBox)
 				.HeightOverride(32.f)
+				.WidthOverride(FixedWidth > 0.f ? FOptionalSize(FixedWidth) : FOptionalSize())
 				.VAlign(VAlign_Fill)
 				[
 					SNew(SBorder)
@@ -48,9 +72,90 @@ namespace
 						SNew(STextBlock)
 						.Text(TextAttr)
 						.Font(FTheatreAppStyle::Get().GetFontStyle("Theatre.Font.Label"))
+						.OverflowPolicy(ETextOverflowPolicy::Ellipsis)
 					]
 				]
 			];
+	}
+
+	float MeasureTextWidth(const FText& Text, const FSlateFontInfo& Font)
+	{
+		return FSlateApplication::Get().GetRenderer()->GetFontMeasureService()->Measure(Text, Font).X;
+	}
+
+	// Same 11.f-each-side padding MakeReactiveChipButton's own SBorder uses -- the measured text
+	// width alone would undershoot the button's actual rendered width by exactly this much.
+	constexpr float ChipHorizontalPadding = 22.f;
+
+	// Widest label FCameraSensorDB actually contains today, measured once against the real catalog
+	// data rather than guessed (a hand-picked constant would silently go stale the moment a longer
+	// sensor mode name is added to CameraSensorDB.json).
+	float GetBodySensorChipMinWidth()
+	{
+		static const float Width = []
+		{
+			const FSlateFontInfo Font = FTheatreAppStyle::Get().GetFontStyle("Theatre.Font.Label");
+			float MaxTextWidth = MeasureTextWidth(FText::FromString(TEXT("Body & Sensor")), Font);
+			for (const FCameraBodyEntry& Body : FTheatreCameraConsoleModule::Get().GetSensorCatalog())
+			{
+				for (const FCameraModeEntry& Mode : Body.Modes)
+				{
+					MaxTextWidth = FMath::Max(MaxTextWidth, MeasureTextWidth(FText::FromString(Mode.Name), Font));
+				}
+			}
+			return MaxTextWidth + ChipHorizontalPadding;
+		}();
+		return Width;
+	}
+
+	// Worst case is "<label> +6" -- 7 delivery-aspect presets total, one active, up to 6 "extra".
+	float GetAspectChipMinWidth()
+	{
+		static const float Width = []
+		{
+			const FSlateFontInfo Font = FTheatreAppStyle::Get().GetFontStyle("Theatre.Font.Label");
+			float MaxTextWidth = MeasureTextWidth(FText::FromString(TEXT("Aspect: None")), Font);
+			for (const EDeliveryAspectPreset Preset : CameraFinderGeometry::GetAllDeliveryAspectPresets())
+			{
+				const FString PlusSix = CameraFinderGeometry::GetDeliveryAspectLabel(Preset).ToString() + TEXT(" +6");
+				MaxTextWidth = FMath::Max(MaxTextWidth, MeasureTextWidth(FText::FromString(PlusSix), Font));
+			}
+			return MaxTextWidth + ChipHorizontalPadding;
+		}();
+		return Width;
+	}
+
+	// Widest of the fixed shot-type presets (currently "Dolly In / Out").
+	float GetShotChipMinWidth()
+	{
+		static const float Width = []
+		{
+			const FSlateFontInfo Font = FTheatreAppStyle::Get().GetFontStyle("Theatre.Font.Label");
+			float MaxTextWidth = MeasureTextWidth(FText::FromString(TEXT("Shot")), Font);
+			for (const FShotTypeDefinition& Shot : GetShotTypeDefinitions())
+			{
+				MaxTextWidth = FMath::Max(MaxTextWidth, MeasureTextWidth(Shot.DisplayName, Font));
+			}
+			return MaxTextWidth + ChipHorizontalPadding;
+		}();
+		return Width;
+	}
+
+	// "Mode: M" / "Mode: T" are the same length, so this is really just consistent with the other
+	// reactive chips' own fixed-width treatment rather than a real jitter risk. Per explicit user
+	// request, a bit wider than the bare measured text -- extra breathing room on top of the shared
+	// ChipHorizontalPadding every other chip uses.
+	float GetModeChipMinWidth()
+	{
+		static const float Width = []
+		{
+			const FSlateFontInfo Font = FTheatreAppStyle::Get().GetFontStyle("Theatre.Font.Label");
+			const float ManualWidth = MeasureTextWidth(FText::FromString(TEXT("Mode: M")), Font);
+			const float TrackingWidth = MeasureTextWidth(FText::FromString(TEXT("Mode: T")), Font);
+			constexpr float ExtraWidth = 16.f;
+			return FMath::Max(ManualWidth, TrackingWidth) + ChipHorizontalPadding + ExtraWidth;
+		}();
+		return Width;
 	}
 
 	TSharedRef<SWidget> MakeDivider()
@@ -63,15 +168,15 @@ namespace
 
 	// Theatre.Overlay.Panel.Background's corner radius (12px) is tuned for the panel's normal,
 	// wide, many-chip size -- reads as a nice rounded rect there. Collapsed down to just the
-	// leading/trailing toggle button, that SAME fixed 12px radius is far smaller than half the
-	// panel's now-tiny height, so the button's own (correctly circular) corners poke out past the
-	// panel's visibly-squarer ones -- the "messed up" corner look. A large radius here (clamped to
-	// half the panel's actual, small, collapsed size) forces a clean circle/stadium instead, same
-	// fill colour as the shared panel brush so it doesn't visually jump.
+	// leading/trailing toggle button, that fixed 12px radius no longer matches the button's OWN
+	// (ButtonCornerRadius) corners closely enough at the panel's now-tiny collapsed size, so the two
+	// visibly disagree -- the "messed up" corner look. Matching the SAME ButtonCornerRadius here
+	// keeps the panel's edge flush with the button it's hugging, same fill colour as the shared
+	// panel brush so it doesn't visually jump.
 	const FSlateBrush& GetCollapsedPanelBrush()
 	{
 		static const FSlateBrush Brush = FTheatreAppStyle::MakeRoundedBrush(
-			FLinearColor(FColor::FromHex(TEXT("#101119"))).CopyWithNewOpacity(0.96f), 100.f);
+			FLinearColor(FColor::FromHex(TEXT("#101119"))).CopyWithNewOpacity(0.96f), ButtonCornerRadius);
 		return Brush;
 	}
 }
@@ -81,6 +186,8 @@ void SCameraConsoleControlStack::Construct(const FArguments& InArgs, TSharedRef<
 	State = InState;
 	OnOpenSheetRequested = InArgs._OnOpenSheetRequested;
 	OnOpenScrubRequested = InArgs._OnOpenScrubRequested;
+	OnFormatPillCollapsed = InArgs._OnFormatPillCollapsed;
+	OnLensPillCollapsed = InArgs._OnLensPillCollapsed;
 
 	// No centre Record button any more -- the timeline bar's own (SCameraConsoleTimelineBar::
 	// MakeRecordButton, right next to Stop) is now the ONLY record control, matching the design's
@@ -118,6 +225,7 @@ void SCameraConsoleControlStack::SetState(TSharedRef<FCameraConsoleState> InStat
 	if (ActionSafeToggle.IsValid()) ActionSafeToggle->SetToggled(State->bActionSafe, /*bBroadcast*/ false);
 	if (TitleSafeToggle.IsValid()) TitleSafeToggle->SetToggled(State->bTitleSafe, /*bBroadcast*/ false);
 	if (LetterboxToggle.IsValid()) LetterboxToggle->SetToggled(State->bLetterbox, /*bBroadcast*/ false);
+	if (AspectFillToggle.IsValid()) AspectFillToggle->SetToggled(State->bAspectRatioFill, /*bBroadcast*/ false);
 	if (FinderHudToggle.IsValid()) FinderHudToggle->SetToggled(State->bFinderHudEnabled, /*bBroadcast*/ false);
 	if (LensPill.IsValid()) LensPill->SetState(State.ToSharedRef());
 }
@@ -136,6 +244,7 @@ TSharedRef<SWidget> SCameraConsoleControlStack::MakeLeftPill()
 			.bFlat(true)
 			.Width(32.f)
 			.Height(32.f)
+			.CornerRadius(ButtonCornerRadius)
 			.Icon(Icon)
 			.bIsToggled(State.IsValid() ? State.Get()->*Field : false)
 			.OnToggled_Lambda([this, Field](bool bNewValue)
@@ -165,8 +274,17 @@ TSharedRef<SWidget> SCameraConsoleControlStack::MakeLeftPill()
 				.bFlat(true)
 				.Width(32.f)
 				.Height(32.f)
+				.CornerRadius(ButtonCornerRadius)
 				.Icon(FTheatreAppStyle::Get().GetBrush("Theatre.Icons.FormatToggle"))
-				.OnClicked_Lambda([this]() { bFormatExpanded = !bFormatExpanded; return FReply::Handled(); })
+				.OnClicked_Lambda([this]()
+				{
+					bFormatExpanded = !bFormatExpanded;
+					if (!bFormatExpanded)
+					{
+						OnFormatPillCollapsed.ExecuteIfBound();
+					}
+					return FReply::Handled();
+				})
 			]
 			+ SHorizontalBox::Slot().AutoWidth()
 			[
@@ -179,13 +297,15 @@ TSharedRef<SWidget> SCameraConsoleControlStack::MakeLeftPill()
 					[
 						MakeReactiveChipButton(
 							TAttribute<FText>::CreateSP(this, &SCameraConsoleControlStack::GetBodySensorChipText),
-							FOnClicked::CreateLambda([this]() { OnOpenSheetRequested.ExecuteIfBound(EConsoleSheet::BodySensor); return FReply::Handled(); }))
+							FOnClicked::CreateLambda([this]() { OnOpenSheetRequested.ExecuteIfBound(EConsoleSheet::BodySensor); return FReply::Handled(); }),
+							GetBodySensorChipMinWidth())
 					]
 					+ SHorizontalBox::Slot().AutoWidth().Padding(2.f)
 					[
 						MakeReactiveChipButton(
 							TAttribute<FText>::CreateSP(this, &SCameraConsoleControlStack::GetAspectChipText),
-							FOnClicked::CreateLambda([this]() { OnOpenSheetRequested.ExecuteIfBound(EConsoleSheet::DeliveryAspect); return FReply::Handled(); }))
+							FOnClicked::CreateLambda([this]() { OnOpenSheetRequested.ExecuteIfBound(EConsoleSheet::DeliveryAspect); return FReply::Handled(); }),
+							GetAspectChipMinWidth())
 					]
 					+ SHorizontalBox::Slot().AutoWidth().Padding(2.f)
 					[
@@ -195,6 +315,7 @@ TSharedRef<SWidget> SCameraConsoleControlStack::MakeLeftPill()
 						.bFlat(true)
 						.Width(32.f)
 						.Height(32.f)
+						.CornerRadius(ButtonCornerRadius)
 						.Icon(FTheatreAppStyle::Get().GetBrush("Theatre.Icons.GuidesGrid"))
 						.OnClicked_Lambda([this]() { OnOpenSheetRequested.ExecuteIfBound(EConsoleSheet::Guides); return FReply::Handled(); })
 					]
@@ -210,6 +331,7 @@ TSharedRef<SWidget> SCameraConsoleControlStack::MakeLeftPill()
 						.bFlat(true)
 						.Width(32.f)
 						.Height(32.f)
+						.CornerRadius(ButtonCornerRadius)
 						.Icon(FTheatreAppStyle::Get().GetBrush("Theatre.Icons.Letterbox"))
 						.bIsToggled(State.IsValid() ? State->bLetterbox : false)
 						.OnToggled_Lambda([this](bool bNewValue)
@@ -238,6 +360,12 @@ TSharedRef<SWidget> SCameraConsoleControlStack::MakeLeftPill()
 							}
 						})
 					]
+					// Per explicit user request: sits next to Letterbox -- a Slate-drawn translucent
+					// fill over the area outside the ACTIVE delivery-aspect outline (SCameraFinderFrame),
+					// as opposed to Letterbox's real camera-constraint crop. Plain generic MakeToggle
+					// (no real camera property to drive, unlike Letterbox). Reuses the closest existing
+					// icon (Layers) -- no dedicated asset for this yet.
+					+ SHorizontalBox::Slot().AutoWidth().Padding(2.f)[ MakeToggle(AspectFillToggle, FTheatreAppStyle::Get().GetBrush("Theatre.Icons.Layers"), &FCameraConsoleState::bAspectRatioFill) ]
 					+ SHorizontalBox::Slot().AutoWidth().Padding(2.f)[ MakeToggle(FinderHudToggle, FTheatreAppStyle::Get().GetBrush("Theatre.Icons.FinderHud"), &FCameraConsoleState::bFinderHudEnabled) ]
 				]
 			]
@@ -279,14 +407,21 @@ TSharedRef<SWidget> SCameraConsoleControlStack::MakeRightPill()
 						.OnOpenScrubRequested(OnOpenScrubRequested)
 					]
 					+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(4.f, 0.f)[ MakeDivider() ]
-					+ SHorizontalBox::Slot().AutoWidth().Padding(2.f)[ MakeSheetButton(LOCTEXT("Mode", "Mode"), EConsoleSheet::Focus) ]
+					+ SHorizontalBox::Slot().AutoWidth().Padding(2.f)
+					[
+						MakeReactiveChipButton(
+							TAttribute<FText>::CreateSP(this, &SCameraConsoleControlStack::GetModeChipText),
+							FOnClicked::CreateLambda([this]() { OnOpenSheetRequested.ExecuteIfBound(EConsoleSheet::Focus); return FReply::Handled(); }),
+							GetModeChipMinWidth())
+					]
 					+ SHorizontalBox::Slot().AutoWidth().Padding(2.f)[ MakeSheetButton(LOCTEXT("Direction", "Direction"), EConsoleSheet::Direction) ]
 					+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(4.f, 0.f)[ MakeDivider() ]
 					+ SHorizontalBox::Slot().AutoWidth().Padding(2.f)
 					[
 						MakeReactiveChipButton(
 							TAttribute<FText>::CreateSP(this, &SCameraConsoleControlStack::GetShotChipText),
-							FOnClicked::CreateLambda([this]() { OnOpenSheetRequested.ExecuteIfBound(EConsoleSheet::Shot); return FReply::Handled(); }))
+							FOnClicked::CreateLambda([this]() { OnOpenSheetRequested.ExecuteIfBound(EConsoleSheet::Shot); return FReply::Handled(); }),
+							GetShotChipMinWidth())
 					]
 					+ SHorizontalBox::Slot().AutoWidth().Padding(2.f)
 					[
@@ -294,6 +429,7 @@ TSharedRef<SWidget> SCameraConsoleControlStack::MakeRightPill()
 						.bFlat(true)
 						.Width(32.f)
 						.Height(32.f)
+						.CornerRadius(ButtonCornerRadius)
 						.IconSize(15.f)
 						.Icon(FTheatreAppStyle::Get().GetBrush("Theatre.Icons.Settings"))
 						.OnClicked_Lambda([this]() { OnOpenSheetRequested.ExecuteIfBound(EConsoleSheet::Advanced); return FReply::Handled(); })
@@ -307,8 +443,17 @@ TSharedRef<SWidget> SCameraConsoleControlStack::MakeRightPill()
 				.bFlat(true)
 				.Width(32.f)
 				.Height(32.f)
+				.CornerRadius(ButtonCornerRadius)
 				.Icon(FTheatreAppStyle::Get().GetBrush("Theatre.Icons.LensToggle"))
-				.OnClicked_Lambda([this]() { bLensExpanded = !bLensExpanded; return FReply::Handled(); })
+				.OnClicked_Lambda([this]()
+				{
+					bLensExpanded = !bLensExpanded;
+					if (!bLensExpanded)
+					{
+						OnLensPillCollapsed.ExecuteIfBound();
+					}
+					return FReply::Handled();
+				})
 			]
 		];
 }
@@ -351,6 +496,12 @@ FText SCameraConsoleControlStack::GetShotChipText() const
 		}
 	}
 	return LOCTEXT("ShotChipDefault", "Shot");
+}
+
+FText SCameraConsoleControlStack::GetModeChipText() const
+{
+	const bool bTracking = State.IsValid() && State->FocusMode == EConsoleFocusMode::Tracking;
+	return bTracking ? LOCTEXT("ModeChipTracking", "Mode: T") : LOCTEXT("ModeChipManual", "Mode: M");
 }
 
 #undef LOCTEXT_NAMESPACE

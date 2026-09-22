@@ -218,6 +218,17 @@ private:
 	 *  it set to on exit -- not unconditionally back on. */
 	bool bSavedCameraPreviewBeforeConsole = true;
 
+	/** Snapshot of r.DOF.Kernel.MaxForegroundRadius / MaxBackgroundRadius, taken/restored on the same
+	 *  bConsoleDrivingPilot transition as the three above. These are screen-space FRACTIONS (not
+	 *  pixels) that hard-clamp the renderer's own blur kernel regardless of FStop -- and
+	 *  BaseScalability.ini sets them as low as 0.006 (Medium Post Process quality), which makes
+	 *  FStop's own optically-correct blur read as doing almost nothing even when it's wired
+	 *  correctly. Per explicit user request ("can't see the effect"): floor both to a console-usable
+	 *  minimum while the console is open, restoring whatever scalability had them at on close -- same
+	 *  snapshot-then-force idiom as Game View/camera preview above, not a permanent scalability change. */
+	float SavedMaxForegroundRadiusBeforeConsole = 0.f;
+	float SavedMaxBackgroundRadiusBeforeConsole = 0.f;
+
 	/** Owned by BeginConsolePilot (Add) / removed explicitly in ShutdownModule -- CreateRaw binds a
 	 *  raw `this`, so a ticker outliving module teardown would dangle. WatchForConsoleClose itself
 	 *  also self-unregisters (returns false) once it restores, but that leaves this handle stale

@@ -2,6 +2,7 @@
 
 #include "Contexts/FCameraTakeRecordingContext.h"
 
+#include "CameraConsoleCameraAccess.h"
 #include "CameraConsoleState.h"
 #include "TheatreCameraConsoleModule.h"
 
@@ -15,11 +16,9 @@ namespace CameraTakeRecordingContext
 	// Duplicated (not shared) from FCameraLiveOperationContext.cpp's own anonymous namespace, same
 	// values -- this class's own established convention (see its header comment): "wrong feel is
 	// immediately visible/retunable at the physical-gamepad checkpoint, not silently-wrong data".
-	constexpr int32 NumGears = 5;
-	constexpr float GearSpeeds[NumGears] = { 0.25f, 1.f, 3.f, 8.f, 20.f };
-	constexpr float FocalRateMmPerSec = 25.f;
 	constexpr float RollRateDegPerSec = 45.f;
 	constexpr float PanTiltRateDegPerSec = 60.f;
+	constexpr float MovementSpeedBaseCmPerSec = 200.f; // MovementSpeedMultiplier scales against this
 
 	EPhysicalChannel* AnalogChannelForKey(const FKey& Key)
 	{
@@ -43,6 +42,13 @@ namespace CameraTakeRecordingContext
 FCameraTakeRecordingContext::FCameraTakeRecordingContext(AActor* InActor, TSharedRef<FCameraConsoleState> InState)
 	: ITheatreCameraInputContext(InActor, InState)
 {
+	// Axis-limit anchor (see ClampToAxisLimits) -- wherever the camera is the instant this take's
+	// recording arms, not carried over from whatever the live-operation context's own anchor was.
+	if (Actor.IsValid())
+	{
+		BaseLocation = Actor->GetActorLocation();
+		BaseRotation = Actor->GetActorRotation();
+	}
 }
 
 UCineCameraComponent* FCameraTakeRecordingContext::GetCineCameraComponent() const
@@ -70,9 +76,7 @@ void FCameraTakeRecordingContext::ApplyMotion(float DeltaTime)
 	}
 	else
 	{
-		const float RotRate = CameraTakeRecordingContext::PanTiltRateDegPerSec
-			* CameraTakeRecordingContext::GearSpeeds[FMath::Clamp(State->RotationGearIndex, 0, CameraTakeRecordingContext::NumGears - 1)]
-			* DeltaTime;
+		const float RotRate = CameraTakeRecordingContext::PanTiltRateDegPerSec * State->RotationSpeedMultiplier * DeltaTime;
 		PanValue = GetChannelValue(EPhysicalChannel::RS_X) * RotRate;
 		TiltValue = GetChannelValue(EPhysicalChannel::RS_Y) * RotRate;
 	}
@@ -90,46 +94,151 @@ void FCameraTakeRecordingContext::ApplyMotion(float DeltaTime)
 	if (State->LockedBindings.Contains(TEXT("LTRT"))) { PedestalValue = 0.f; }
 	if (State->LockedBindings.Contains(TEXT("LBRB"))) { RollValue = 0.f; }
 
+	// Per explicit user request: mirrors FCameraLiveOperationContext::ApplyMovementAndRotation's own
+	// Look Lock override exactly (this class's own "duplicate, never share" convention) -- "same
+	// stick feel before and during a take" must include what tracking overrides too, or a recorded
+	// take would behave differently from what the operator saw live while framing it.
+	const bool bLookLockOverride = State->bLookLocked;
+	if (bLookLockOverride && ShotType != TEXT("Zolly"))
+	{
+		PanValue = 0.f;
+		TiltValue = 0.f;
+		RollValue = 0.f;
+	}
+	// Per explicit user request ("Zolly is perfectly made when in tracking, use the same when
+	// manual"): unconditional now, mirroring FCameraLiveOperationContext::ApplyMovementAndRotation.
+	const bool bZolly = (ShotType == TEXT("Zolly"));
+	if (bZolly)
+	{
+		TruckValue = 0.f;
+	}
+
 	FRotator Rot = Actor->GetActorRotation();
 	Rot.Yaw += PanValue;
 	Rot.Pitch += TiltValue;
 	Rot.Roll += RollValue * CameraTakeRecordingContext::RollRateDegPerSec * DeltaTime;
-	Actor->SetActorRotation(Rot);
 
-	const float Speed = CameraTakeRecordingContext::GearSpeeds[FMath::Clamp(State->GearIndex, 0, CameraTakeRecordingContext::NumGears - 1)] * 100.f;
-	Actor->AddActorLocalOffset(FVector(DollyValue, TruckValue, 0.f) * DeltaTime * Speed);
+	const float Speed = CameraTakeRecordingContext::MovementSpeedBaseCmPerSec * State->MovementSpeedMultiplier;
+	const FVector OldActorLocation = Actor->GetActorLocation();
+	FVector NewLocation = OldActorLocation;
+	NewLocation += Rot.RotateVector(FVector(DollyValue, TruckValue, 0.f)) * DeltaTime * Speed;
 
 	if (FMath::Abs(PedestalValue) > KINDA_SMALL_NUMBER)
 	{
-		Actor->AddActorWorldOffset(FVector(0.f, 0.f, PedestalValue) * DeltaTime * Speed);
+		NewLocation += FVector(0.f, 0.f, PedestalValue) * DeltaTime * Speed;
+	}
+
+	ClampToAxisLimits(Rot, NewLocation);
+
+	Actor->SetActorRotation(Rot);
+	Actor->SetActorLocation(NewLocation);
+
+	// Zolly dolly-zoom -- mirrors FCameraLiveOperationContext::ApplyMovementAndRotation's own block
+	// exactly (see there for the full rationale/formula, including the Manual Focus Distance
+	// fallback when no locked target is available). Always active for Zolly now.
+	if (bZolly)
+	{
+		if (UCineCameraComponent* CineCamera = GetCineCameraComponent())
+		{
+			float OldDistance = 0.f, NewDistance = 0.f;
+			bool bHaveDistance = false;
+
+			if (State->bLookLocked && State->TrackingTargetActor.IsValid())
+			{
+				if (ACineCameraActor* CineActor = Cast<ACineCameraActor>(Actor.Get()))
+				{
+					const FVector LookAtWorldPoint = State->TrackingTargetActor->GetActorTransform().TransformPosition(CineActor->LookatTrackingSettings.RelativeOffset);
+					OldDistance = FVector::Dist(OldActorLocation, LookAtWorldPoint);
+					NewDistance = FVector::Dist(NewLocation, LookAtWorldPoint);
+					bHaveDistance = true;
+				}
+			}
+
+			if (!bHaveDistance)
+			{
+				OldDistance = CineCamera->FocusSettings.ManualFocusDistance;
+				const float DollyDistanceMovedCm = DollyValue * DeltaTime * Speed;
+				NewDistance = FMath::Max(OldDistance - DollyDistanceMovedCm, 1.f);
+				CineCamera->FocusSettings.ManualFocusDistance = NewDistance;
+			}
+
+			if (OldDistance > KINDA_SMALL_NUMBER)
+			{
+				const float MinFocal = CineCamera->LensSettings.MinFocalLength > 0.f ? CineCamera->LensSettings.MinFocalLength : 4.f;
+				const float MaxFocal = CineCamera->LensSettings.MaxFocalLength > 0.f ? CineCamera->LensSettings.MaxFocalLength : 1000.f;
+				const float NewFocal = FMath::Clamp(CineCamera->CurrentFocalLength * (NewDistance / OldDistance), MinFocal, MaxFocal);
+				CineCamera->SetCurrentFocalLength(NewFocal);
+			}
+		}
 	}
 }
 
-void FCameraTakeRecordingContext::ApplyOptics(float DeltaTime)
+void FCameraTakeRecordingContext::ClampToAxisLimits(FRotator& Rot, FVector& NewLocation) const
 {
-	UCineCameraComponent* CineCamera = GetCineCameraComponent();
-	if (!CineCamera)
+	// Exact duplicate of FCameraLiveOperationContext::ClampToAxisLimits -- see that function's
+	// comment for the full rationale (orthonormal-basis decompose/reclamp/recombine for Dolly/
+	// Truck/Pedestal, wrap-safe FindDeltaAngleDegrees for Pan/Tilt/Roll). Anchored to THIS take's
+	// own BaseLocation/BaseRotation, not the live context's.
+	if (const FConsoleAxisLimit* PanLimit = State->AxisLimits.Find(ELogicalParam::Pan); PanLimit && PanLimit->bEnabled)
+	{
+		const float Delta = FMath::Clamp(FMath::FindDeltaAngleDegrees(BaseRotation.Yaw, Rot.Yaw), PanLimit->Min, PanLimit->Max);
+		Rot.Yaw = BaseRotation.Yaw + Delta;
+	}
+	if (const FConsoleAxisLimit* TiltLimit = State->AxisLimits.Find(ELogicalParam::Tilt); TiltLimit && TiltLimit->bEnabled)
+	{
+		const float Delta = FMath::Clamp(FMath::FindDeltaAngleDegrees(BaseRotation.Pitch, Rot.Pitch), TiltLimit->Min, TiltLimit->Max);
+		Rot.Pitch = BaseRotation.Pitch + Delta;
+	}
+	if (const FConsoleAxisLimit* RollLimit = State->AxisLimits.Find(ELogicalParam::Roll); RollLimit && RollLimit->bEnabled)
+	{
+		const float Delta = FMath::Clamp(FMath::FindDeltaAngleDegrees(BaseRotation.Roll, Rot.Roll), RollLimit->Min, RollLimit->Max);
+		Rot.Roll = BaseRotation.Roll + Delta;
+	}
+
+	const FConsoleAxisLimit* DollyLimit = State->AxisLimits.Find(ELogicalParam::Dolly);
+	const FConsoleAxisLimit* TruckLimit = State->AxisLimits.Find(ELogicalParam::Truck);
+	const FConsoleAxisLimit* PedestalLimit = State->AxisLimits.Find(ELogicalParam::Pedestal);
+	const bool bDollyOn = DollyLimit && DollyLimit->bEnabled;
+	const bool bTruckOn = TruckLimit && TruckLimit->bEnabled;
+	const bool bPedestalOn = PedestalLimit && PedestalLimit->bEnabled;
+	if (bDollyOn || bTruckOn || bPedestalOn)
+	{
+		const FRotator BaseYawOnly(0.f, BaseRotation.Yaw, 0.f);
+		const FVector BaseForward = BaseYawOnly.RotateVector(FVector::ForwardVector);
+		const FVector BaseRight = BaseYawOnly.RotateVector(FVector::RightVector);
+
+		const FVector Displacement = NewLocation - BaseLocation;
+		float DollyComp = FVector::DotProduct(Displacement, BaseForward);
+		float TruckComp = FVector::DotProduct(Displacement, BaseRight);
+		float PedestalComp = Displacement.Z;
+
+		if (bDollyOn) { DollyComp = FMath::Clamp(DollyComp, DollyLimit->Min * 100.f, DollyLimit->Max * 100.f); }
+		if (bTruckOn) { TruckComp = FMath::Clamp(TruckComp, TruckLimit->Min * 100.f, TruckLimit->Max * 100.f); }
+		if (bPedestalOn) { PedestalComp = FMath::Clamp(PedestalComp, PedestalLimit->Min * 100.f, PedestalLimit->Max * 100.f); }
+
+		NewLocation = BaseLocation + BaseForward * DollyComp + BaseRight * TruckComp + FVector(0.f, 0.f, PedestalComp);
+	}
+}
+
+void FCameraTakeRecordingContext::ApplyLookLockOffset()
+{
+	if (!State->bLookLocked || !State->TrackingTargetActor.IsValid())
+	{
+		return;
+	}
+	ACineCameraActor* CineActor = Cast<ACineCameraActor>(Actor.Get());
+	if (!CineActor)
 	{
 		return;
 	}
 
-	// Exactly mirrors FCameraLiveOperationContext::ApplyOpticalChannels's console-wiring branch:
-	// Free Operate's LB/RB drive Roll instead (ApplyMotion above) -- no zoom here. Dolly In/Out's
-	// LB/RB are disabled entirely -- no zoom. Only Zolly zooms, at the standard rate, subject to the
-	// same "LBRB" manual lock ApplyMotion checks for Roll.
-	if (State->SelectedShotType != TEXT("Zolly"))
-	{
-		return;
-	}
-
-	const float FocalValue = State->LockedBindings.Contains(TEXT("LBRB")) ? 0.f : (bRBHeld ? 1.f : 0.f) - (bLBHeld ? 1.f : 0.f);
-	if (FMath::Abs(FocalValue) > KINDA_SMALL_NUMBER)
-	{
-		const float MinFocal = CineCamera->LensSettings.MinFocalLength > 0.f ? CineCamera->LensSettings.MinFocalLength : 4.f;
-		const float MaxFocal = CineCamera->LensSettings.MaxFocalLength > 0.f ? CineCamera->LensSettings.MaxFocalLength : 1000.f;
-		const float NewFocal = FMath::Clamp(CineCamera->CurrentFocalLength + FocalValue * CameraTakeRecordingContext::FocalRateMmPerSec * State->ZoomSpeedMultiplier * DeltaTime, MinFocal, MaxFocal);
-		CineCamera->SetCurrentFocalLength(NewFocal);
-	}
+	AActor* Target = State->TrackingTargetActor.Get();
+	FVector Origin, BoxExtent;
+	Target->GetActorBounds(/*bOnlyCollidingComponents*/ false, Origin, BoxExtent);
+	const FVector BBoxCentreLocal = Target->GetActorTransform().InverseTransformPosition(Origin);
+	const FVector OperatorOffsetLocal(0.f, State->LookLockOffsetRightCm, State->LookLockOffsetUpCm);
+	CineActor->LookatTrackingSettings.RelativeOffset = BBoxCentreLocal + OperatorOffsetLocal;
+	CineActor->LookatTrackingSettings.bDrawDebugLookAtTrackingPosition = State->bDebugLookAtPointEnabled;
 }
 
 void FCameraTakeRecordingContext::Tick(const float DeltaTime, FSlateApplication& SlateApp, TSharedRef<ICursor> Cursor)
@@ -150,8 +259,20 @@ void FCameraTakeRecordingContext::Tick(const float DeltaTime, FSlateApplication&
 
 	if (Actor.IsValid())
 	{
+		ApplyLookLockOffset();
 		ApplyMotion(DeltaTime);
-		ApplyOptics(DeltaTime);
+
+		// Same DOF forwarding + optional debug visualization as FCameraLiveOperationContext::Tick --
+		// keeps working through a take, not just live operation (SyncDepthOfFieldPreviewVolume is
+		// idempotent/shared, so both contexts calling it every frame is harmless).
+		if (UCineCameraComponent* CineCamera = GetCineCameraComponent())
+		{
+			SyncDepthOfFieldPreviewVolume(CineCamera);
+			if (State->bDebugAperturePlaneEnabled)
+			{
+				DrawDepthOfFieldRangeDebugPlanes(CineCamera);
+			}
+		}
 	}
 
 	for (float& Value : ChannelAccum)
@@ -170,29 +291,39 @@ bool FCameraTakeRecordingContext::HandleKeyDownEvent(FSlateApplication& SlateApp
 	if (Key == EKeys::Gamepad_LeftShoulder) { bLBHeld = true; return true; }
 	if (Key == EKeys::Gamepad_RightShoulder) { bRBHeld = true; return true; }
 
-	// D-Pad: same movement/rotation speed dials as FCameraLiveOperationContext (State->GearIndex/
-	// RotationGearIndex are shared, not per-context, precisely so this take feels the same as
-	// whatever speed was already dialled in live).
+	// D-Pad: same movement/rotation speed dials as FCameraLiveOperationContext (State->
+	// MovementSpeedMultiplier/RotationSpeedMultiplier are shared, not per-context, precisely so this
+	// take feels the same as whatever speed was already dialled in live).
 	if (!InKeyEvent.IsRepeat())
 	{
+		// Per explicit user request: mirrors FCameraLiveOperationContext::HandleKeyDownEvent's own
+		// rotation-dial exemption -- no-op (still consumed) for Free/Dolly In-Out while Look Lock is
+		// on; Zolly is exempt (its R-Stick is unconditionally disabled by the preset either way).
+		const bool bRotationDialOverridden = State->bLookLocked && State->SelectedShotType != TEXT("Zolly");
 		if (Key == EKeys::Gamepad_DPad_Up)
 		{
-			State->RotationGearIndex = FMath::Clamp(State->RotationGearIndex + 1, 0, CameraTakeRecordingContext::NumGears - 1);
+			if (!bRotationDialOverridden)
+			{
+				State->RotationSpeedMultiplier = FMath::Clamp(State->RotationSpeedMultiplier + 0.25f, 0.2f, 5.f);
+			}
 			return true;
 		}
 		if (Key == EKeys::Gamepad_DPad_Down)
 		{
-			State->RotationGearIndex = FMath::Clamp(State->RotationGearIndex - 1, 0, CameraTakeRecordingContext::NumGears - 1);
+			if (!bRotationDialOverridden)
+			{
+				State->RotationSpeedMultiplier = FMath::Clamp(State->RotationSpeedMultiplier - 0.25f, 0.2f, 5.f);
+			}
 			return true;
 		}
 		if (Key == EKeys::Gamepad_DPad_Right)
 		{
-			State->GearIndex = FMath::Clamp(State->GearIndex + 1, 0, CameraTakeRecordingContext::NumGears - 1);
+			State->MovementSpeedMultiplier = FMath::Clamp(State->MovementSpeedMultiplier + 0.25f, 0.2f, 5.f);
 			return true;
 		}
 		if (Key == EKeys::Gamepad_DPad_Left)
 		{
-			State->GearIndex = FMath::Clamp(State->GearIndex - 1, 0, CameraTakeRecordingContext::NumGears - 1);
+			State->MovementSpeedMultiplier = FMath::Clamp(State->MovementSpeedMultiplier - 0.25f, 0.2f, 5.f);
 			return true;
 		}
 	}

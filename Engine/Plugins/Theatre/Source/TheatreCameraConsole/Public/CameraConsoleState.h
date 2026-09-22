@@ -94,24 +94,30 @@ struct FCameraConsoleState
 	 *  invariant: a held param has ZERO entries left in Assignment, always). */
 	TSet<ELogicalParam> HeldParams;
 
-	/** Default "Room" (index 1 of the unchanged 5-step GearSpeeds/GearNames table). Movement speed
-	 *  (Dolly/Truck/Pedestal) while the Camera Console's new fixed wiring is active -- D-Pad
-	 *  Left/Right steps this (FCameraLiveOperationContext::StepGear). Shared here (not a private
-	 *  member of one context) specifically so FCameraTakeRecordingContext reads/drives the SAME
-	 *  speed the operator already dialled in live, instead of silently resetting to a default the
-	 *  instant a take starts recording ("same stick feel before and during a take"). */
-	int32 GearIndex = 1;
+	/** Movement speed (Dolly/Truck/Pedestal) multiplier against FCameraLiveOperationContext's fixed
+	 *  200cm/s base -- per explicit user request, a capped-at-5x multiplier (like ZoomSpeedMultiplier
+	 *  below) rather than a raw value, clamped to [0.2, 5] and floored so it can never reach zero/
+	 *  negative. D-Pad Left/Right steps it by +-0.25 (FCameraLiveOperationContext::
+	 *  StepMovementSpeed). Shared here (not a private member of one context) specifically so
+	 *  FCameraTakeRecordingContext reads/drives the SAME speed the operator already dialled in live,
+	 *  instead of silently resetting to a default the instant a take starts recording ("same stick
+	 *  feel before and during a take"). */
+	float MovementSpeedMultiplier = 1.f;
 
-	/** Rotation speed (Pan/Tilt) counterpart to GearIndex above -- D-Pad Up/Down steps this
-	 *  (FCameraLiveOperationContext::StepRotationGear). Same sharing rationale: recording must feel
-	 *  identical to live operation, including whichever rotation-speed gear was last dialled in. */
-	int32 RotationGearIndex = 1;
+	/** Rotation speed (Pan/Tilt) multiplier against the fixed 60deg/sec base rate -- per explicit
+	 *  user request, replaces the old 5-step GearIndex/GearSpeeds scheme (whose fine-grained +-0.05
+	 *  stepper clicks were getting silently swallowed by the snap-to-nearest-of-5 logic, which is
+	 *  why the sheet's own +/- buttons looked disconnected) with a plain continuous multiplier,
+	 *  same shape as MovementSpeedMultiplier/ZoomSpeedMultiplier, capped at 5x. D-Pad Up/Down steps
+	 *  it by +-0.25 (FCameraLiveOperationContext::StepRotationSpeed). Same sharing rationale as
+	 *  MovementSpeedMultiplier above. */
+	float RotationSpeedMultiplier = 1.f;
 
 	/** Zoom speed (Zolly's LB/RB focal-length rate), exposed as a continuous multiplier in the
-	 *  Advanced Settings sheet -- unlike GearIndex/RotationGearIndex above there is no D-Pad dial for
-	 *  this (LB/RB are already spoken for), so it's a plain float rather than an index into
-	 *  GearSpeeds. Shared for the same "same feel live and while recording" reason as the two gear
-	 *  indices; read by both FCameraLiveOperationContext::ApplyOpticalChannels and
+	 *  Advanced Settings sheet, same shape as MovementSpeedMultiplier/RotationSpeedMultiplier above
+	 *  -- unlike those two there is no D-Pad dial for this one (LB/RB are already spoken for).
+	 *  Shared for the same "same feel live and while recording" reason as the two speed
+	 *  multipliers; read by both FCameraLiveOperationContext::ApplyOpticalChannels and
 	 *  FCameraTakeRecordingContext::ApplyOptics. */
 	float ZoomSpeedMultiplier = 1.f;
 
@@ -175,6 +181,24 @@ struct FCameraConsoleState
 	bool bFocusLocked = false;
 	bool bLookLocked = false;
 
+	/** Per explicit user request: whether Look Lock EASES its rotation onto a newly (re)selected
+	 *  target (ACineCameraActor::LookatTrackingSettings.LookAtTrackingInterpSpeed set to a finite
+	 *  value) or SNAPS instantly (InterpSpeed left at the engine's own 0.f default, today's only
+	 *  behavior) -- see SCameraSheetFocus::ApplyLookLock. Default true (eased) per the request's own
+	 *  "ease in and out as default". A standing operator preference, not per-target state -- survives
+	 *  Disable Tracking, unlike the offset fields below. */
+	bool bSmoothTargetTransition = true;
+
+	/** Per explicit user request: nudges Look Lock's aim point off the tracked target's bounding-box
+	 *  centre (the default it's aimed at otherwise) -- Right/Up in the TARGET's own local space, cm,
+	 *  added on top of the bbox-centre offset SCameraSheetFocus::ApplyLookLock/RecomputeLookAtOffset
+	 *  already computes (Forward/Backward was removed per explicit user request -- Up/Down and
+	 *  Left/Right cover the common reframing cases). Reset to zero by Disable Tracking (per-target
+	 *  framing choice, not a standing preference like bSmoothTargetTransition above). Only meaningful
+	 *  (and only shown) while bLookLocked is true and a target is selected. */
+	float LookLockOffsetRightCm = 0.f;
+	float LookLockOffsetUpCm = 0.f;
+
 	// --- Shot type (Viewfinder redesign decision: UI + state only, no gamepad rewiring yet).
 	// See CameraShotTypeBindings.h's GetShotTypeDefinitions() for the Id set this must match. ---
 	FName SelectedShotType = TEXT("Free");
@@ -192,8 +216,46 @@ struct FCameraConsoleState
 	// live into SCameraFinderFrame's guide drawing.
 	TMap<ELogicalParam, FConsoleAxisLimit> AxisLimits;
 	float OverlayLookOpacity = 62.f;   // percent, matches the design's default
-	float OverlayLookWeight = 1.f;     // px
+	float OverlayLookWeight = 3.f;     // px, capped at 4 (SCameraSheetAdvanced's Line weight row)
 	FLinearColor OverlayLookColor = FLinearColor(0.6f, 0.62f, 0.68f); // Bone white default
+
+	/** Per explicit user request: same Opacity/Weight/Colour idea as OverlayLook* above, but for the
+	 *  delivery-aspect outlines (SCameraFinderFrame) instead of the composition guides. */
+	float AspectRatioOpacity = 100.f;  // percent
+	float AspectRatioWeight = 3.f;     // px, capped at 4 (SCameraSheetAdvanced's Line weight row)
+	FLinearColor AspectRatioColor = FLinearColor(0.68f, 0.42f, 1.f, 1.f); // vivid violet default
+
+	/** Per explicit user request: translucent fill over the area OUTSIDE the active delivery-aspect
+	 *  outline (SCameraFinderFrame), toggled by a button next to the Letterbox toggle
+	 *  (SCameraConsoleControlStack). Deliberately Slate-drawn, not the real camera constraint
+	 *  Letterbox drives (UCineCameraComponent::bConstrainAspectRatio) -- this previews what a
+	 *  SELECTED delivery aspect would crop away without touching the actual render, and works even
+	 *  when no delivery aspect matches the sensor's own aspect ratio. */
+	bool bAspectRatioFill = false;
+
+	/** Per explicit user request: Advanced Settings toggle that pins UCineCameraComponent::
+	 *  FocusSettings.bDrawDebugFocusPlane persistently on, in place of the existing 2-second-after-
+	 *  touch auto-hide (FCameraLiveOperationContext::ApplyFocusNearFar). The plane is a stock engine
+	 *  mesh that already tracks FocusSettings.ManualFocusDistance live every tick, so it moves with
+	 *  the Lens pill's Focus dial (or the gamepad's X/Y near/far buttons) automatically once this
+	 *  keeps it visible -- no separate "move the plane" logic needed. */
+	bool bDebugFocusPlaneEnabled = false;
+
+	/** Per explicit user request: Advanced Settings toggle for a near/far depth-of-field range
+	 *  debug visualization (CameraConsoleCameraAccess.h's DrawDepthOfFieldRangeDebugPlanes) -- there
+	 *  is no stock engine equivalent to bDrawDebugFocusPlane for the aperture/DOF range, so this is
+	 *  a custom immediate-mode draw, symmetric about Focus Distance and scaled by FStop via the
+	 *  paraxial depth-of-field approximation, redrawn every tick while enabled. */
+	bool bDebugAperturePlaneEnabled = false;
+
+	/** Per explicit user request: Advanced Settings toggle for a debug visualization of Look Lock's
+	 *  actual aim point (ACineCameraActor::LookatTrackingSettings.bDrawDebugLookAtTrackingPosition,
+	 *  a stock engine solid-box draw at GetLookatLocation()) -- added specifically to give an
+	 *  unambiguous, visible ground truth for whether the target-offset sliders are actually moving
+	 *  the aim point, independent of whatever else might make a real change hard to perceive (camera
+	 *  distance, target actor scale, interpolation easing). Applied every tick alongside the offset
+	 *  itself (FCameraLiveOperationContext/FCameraTakeRecordingContext::ApplyLookLockOffset). */
+	bool bDebugLookAtPointEnabled = false;
 
 	FCameraConsoleState()
 	{
@@ -207,10 +269,14 @@ struct FCameraConsoleState
 		Assignment.Add(EPhysicalChannel::LT, ELogicalParam::Pedestal);
 		Assignment.Add(EPhysicalChannel::RT, ELogicalParam::Pedestal);
 
-		// Advanced Settings' axis-limit defaults (Viewfinder redesign design spec): Pan/Tilt enabled
-		// by default, the rest present but off. Ranges match the design's DIRS/AXIS_LIMITS tables.
-		AxisLimits.Add(ELogicalParam::Pan, FConsoleAxisLimit{ true, -120.f, 120.f });
-		AxisLimits.Add(ELogicalParam::Tilt, FConsoleAxisLimit{ true, -45.f, 45.f });
+		// Advanced Settings' axis-limit defaults. Ranges match the design's DIRS/AXIS_LIMITS tables.
+		// All six start OFF: the design spec had Pan/Tilt enabled by default, but that predates
+		// these limits actually being enforced (they were UI + state only -- see ClampToAxisLimits'
+		// comment) and now that a lock genuinely clamps movement, defaulting two of them "on" would
+		// silently contradict this session's own "keep free operate by default" direction the
+		// moment this ships. Still a one-line flip back if pre-locked Pan/Tilt is actually wanted.
+		AxisLimits.Add(ELogicalParam::Pan, FConsoleAxisLimit{ false, -120.f, 120.f });
+		AxisLimits.Add(ELogicalParam::Tilt, FConsoleAxisLimit{ false, -45.f, 45.f });
 		AxisLimits.Add(ELogicalParam::Roll, FConsoleAxisLimit{ false, -12.f, 12.f });
 		AxisLimits.Add(ELogicalParam::Dolly, FConsoleAxisLimit{ false, -12.f, 12.f });
 		AxisLimits.Add(ELogicalParam::Truck, FConsoleAxisLimit{ false, -8.f, 8.f });

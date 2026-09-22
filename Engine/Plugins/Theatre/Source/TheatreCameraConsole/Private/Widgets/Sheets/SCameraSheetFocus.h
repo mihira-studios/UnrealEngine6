@@ -59,6 +59,25 @@ private:
 	void ApplyFocusLock(bool bEnabled);
 	void ApplyLookLock(bool bEnabled);
 
+	/** Recomputes Cine->LookatTrackingSettings.RelativeOffset from the tracked target's bounding-box
+	 *  centre PLUS the 3 operator-adjustable offset sliders (State->LookLockOffsetForward/Right/UpCm),
+	 *  all in the target's own local space. Called from ApplyLookLock(true) (target change/re-lock)
+	 *  and directly from each offset slider's OnValueChanged while already locked -- a no-op if Look
+	 *  Lock isn't currently on or there's no valid target. */
+	void RecomputeLookAtOffset();
+	/** Offset slider handler shared by the 3 rows below -- writes NewValueMetres*100 into *Field, then
+	 *  recomputes the live offset immediately. */
+	void OnLookLockOffsetChanged(float NewValueMetres, float FCameraConsoleState::* Field);
+	/** Smooth Transition toggle -- flips State->bSmoothTargetTransition and, if Look Lock is already
+	 *  on, re-pushes the new LookAtTrackingInterpSpeed to the live camera immediately rather than
+	 *  waiting for the next lock/target change to pick it up. */
+	void OnSmoothTransitionToggled(bool bNewValue);
+	/** Visible only while a bounding-box-centre look-at point actually exists to offset from --
+	 *  Tracking mode, a valid target, and Look Lock all on. Gates the 3 offset-slider rows. */
+	bool CanShowLookLockOffsets() const;
+	/** Resets all 3 offset sliders to zero and recomputes immediately -- per explicit user request. */
+	FReply OnRevertLookLockOffsetClicked();
+
 	TSharedPtr<FCameraConsoleState> State;
 	TArray<TWeakObjectPtr<AActor>> TargetActors;
 	TSharedPtr<SListView<TWeakObjectPtr<AActor>>> TargetListView;

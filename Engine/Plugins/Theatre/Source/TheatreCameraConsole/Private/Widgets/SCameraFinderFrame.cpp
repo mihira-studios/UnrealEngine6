@@ -5,6 +5,7 @@
 #include "CameraFinderGeometry.h"
 #include "FTheatreAppStyle.h"
 #include "Rendering/DrawElements.h"
+#include "Styling/AppStyle.h"
 
 namespace
 {
@@ -36,6 +37,26 @@ namespace
 			FVector2D(Box.Min.X, Box.Min.Y)
 		};
 		FSlateDrawElement::MakeLines(OutDrawElements, LayerId, Geometry.ToPaintGeometry(), Points, ESlateDrawEffect::None, Color, true, Thickness);
+	}
+
+	// Solid translucent fill -- used only by the Aspect Ratio Fill preview (OnPaint below), nothing
+	// else in this file draws a filled area. Degenerate (zero/negative-size) boxes are skipped
+	// rather than asserting, since the bar rects OnPaint computes are often legitimately empty
+	// (e.g. no horizontal bars at all when the active aspect matches the sensor's own width).
+	void DrawFilledBox(FSlateWindowElementList& OutDrawElements, int32 LayerId, const FGeometry& Geometry,
+		const FBox2D& Box, const FLinearColor& Color)
+	{
+		const FVector2D Size = Box.GetSize();
+		if (Size.X <= 0.f || Size.Y <= 0.f)
+		{
+			return;
+		}
+		FSlateDrawElement::MakeBox(
+			OutDrawElements, LayerId,
+			Geometry.ToPaintGeometry(Size, FSlateLayoutTransform(Box.Min)),
+			FAppStyle::Get().GetBrush("WhiteBrush"),
+			ESlateDrawEffect::None,
+			Color);
 	}
 
 	// Slate's MakeLines has no native dash pattern -- "dashed" here means drawing a series of short
@@ -98,6 +119,10 @@ void SCameraFinderFrame::Construct(const FArguments& InArgs)
 	GuideOpacityPercent = InArgs._GuideOpacityPercent;
 	GuideWeightPx = InArgs._GuideWeightPx;
 	GuideColorOverride = InArgs._GuideColorOverride;
+	AspectRatioOpacityPercent = InArgs._AspectRatioOpacityPercent;
+	AspectRatioWeightPx = InArgs._AspectRatioWeightPx;
+	AspectRatioColorOverride = InArgs._AspectRatioColorOverride;
+	bAspectRatioFill = InArgs._bAspectRatioFill;
 
 	SetCanTick(false);
 }
@@ -199,17 +224,43 @@ int32 SCameraFinderFrame::OnPaint(const FPaintArgs& Args, const FGeometry& Allot
 	{
 		const TArray<EDeliveryAspectPreset> Aspects = SelectedDeliveryAspects.Get(TArray<EDeliveryAspectPreset>());
 		const int32 ActiveIndex = ActiveDeliveryAspectIndex.Get(INDEX_NONE);
-		// Bumped brighter/more saturated than the design's literal #e8b382/#a78bfa -- next to the
-		// now much brighter guide/safe-area/sensor-frame lines (this session's earlier contrast
-		// pass), the original softer tones read as washed out by comparison.
-		const FLinearColor ActiveColor = FLinearColor(1.f, 0.62f, 0.1f, 1.f);   // vivid amber/orange, full opacity
-		const FLinearColor InactiveColor = FLinearColor(0.68f, 0.42f, 1.f, 1.f); // vivid violet, full opacity
+		// Active keeps its own fixed, bumped-brighter-than-design amber tint regardless of the
+		// Advanced Settings colour below -- it's a functional "this is the one currently framing"
+		// signal, not a look preference. Inactive's colour/opacity ARE the Advanced Settings sheet's
+		// Aspect Ratio Outlines controls (Opacity/Weight/Colour), same idea as the guide controls
+		// above but scoped to these outlines instead -- defaults (100%, 1px, vivid violet) match the
+		// pre-Phase-3b hardcoded look exactly.
+		const FLinearColor ActiveColor = FLinearColor(1.f, 0.62f, 0.1f, 1.f); // vivid amber/orange, full opacity
+		const FLinearColor AspectBaseColor = AspectRatioColorOverride.Get(FLinearColor(0.68f, 0.42f, 1.f, 1.f));
+		const float AspectOpacity = FMath::Clamp(AspectRatioOpacityPercent.Get(100.f) / 100.f, 0.f, 1.f);
+		const FLinearColor InactiveColor = AspectBaseColor.CopyWithNewOpacity(AspectOpacity);
+		const float ResolvedAspectThickness = AspectRatioWeightPx.Get(1.f);
+		TOptional<FBox2D> ActiveAspectBox;
 		for (int32 Index = 0; Index < Aspects.Num(); ++Index)
 		{
 			const float AspectRatio = CameraFinderGeometry::GetDeliveryAspectRatio(Aspects[Index]);
 			const FBox2D AspectBox = CameraFinderGeometry::FitAspectBoxInside(SensorBox, AspectRatio, 1.f);
 			const bool bActive = Index == ActiveIndex;
-			DrawBoxOutline(OutDrawElements, LayerId, AllottedGeometry, AspectBox, bActive ? ActiveColor : InactiveColor, bActive ? 2.f : 1.f);
+			DrawBoxOutline(OutDrawElements, LayerId, AllottedGeometry, AspectBox, bActive ? ActiveColor : InactiveColor, bActive ? ResolvedAspectThickness + 1.f : ResolvedAspectThickness);
+			if (bActive)
+			{
+				ActiveAspectBox = AspectBox;
+			}
+		}
+
+		// --- Aspect Ratio Fill (SCameraConsoleControlStack's toggle next to Letterbox) ---------------
+		// Translucent PREVIEW mask over the area outside the active box, inside the sensor frame only
+		// -- distinct from Letterbox, which crops the REAL render via the camera's own
+		// bConstrainAspectRatio. Four candidate bars (top/bottom/left/right); DrawFilledBox silently
+		// skips whichever pair is degenerate (zero size) for the axis the active box already fills.
+		if (bAspectRatioFill.Get(false) && ActiveAspectBox.IsSet())
+		{
+			const FBox2D& ActiveBox = ActiveAspectBox.GetValue();
+			const FLinearColor FillColor(0.f, 0.f, 0.f, 0.6f);
+			DrawFilledBox(OutDrawElements, LayerId, AllottedGeometry, FBox2D(SensorBox.Min, FVector2D(SensorBox.Max.X, ActiveBox.Min.Y)), FillColor); // top
+			DrawFilledBox(OutDrawElements, LayerId, AllottedGeometry, FBox2D(FVector2D(SensorBox.Min.X, ActiveBox.Max.Y), SensorBox.Max), FillColor); // bottom
+			DrawFilledBox(OutDrawElements, LayerId, AllottedGeometry, FBox2D(FVector2D(SensorBox.Min.X, ActiveBox.Min.Y), FVector2D(ActiveBox.Min.X, ActiveBox.Max.Y)), FillColor); // left
+			DrawFilledBox(OutDrawElements, LayerId, AllottedGeometry, FBox2D(FVector2D(ActiveBox.Max.X, ActiveBox.Min.Y), FVector2D(SensorBox.Max.X, ActiveBox.Max.Y)), FillColor); // right
 		}
 	}
 

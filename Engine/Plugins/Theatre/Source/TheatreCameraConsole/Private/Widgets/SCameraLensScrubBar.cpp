@@ -24,12 +24,13 @@ namespace
 void SCameraLensScrubBar::Construct(const FArguments& InArgs, TSharedRef<FCameraConsoleState> InState)
 {
 	State = InState;
+	DesiredWidth = InArgs._DesiredWidth;
 
 	ChildSlot
 	[
 		SNew(SBox)
 		.Visibility_Lambda([this]() { return GetBarVisibility(); })
-		.WidthOverride(400.f)
+		.WidthOverride(DesiredWidth)
 		.HeightOverride(58.f)
 		[
 			SNew(SBorder)
@@ -273,7 +274,20 @@ void SCameraLensScrubBar::CommitValue(float NewValue)
 {
 	float Min, Max;
 	GetRange(Min, Max);
-	NewValue = FMath::Clamp(NewValue, Min, Max);
+
+	if (ActiveField == EConsoleLensField::Focus)
+	{
+		// Per explicit user request: Focus Distance has no real-world upper limit (a lens can rack
+		// focus out to any distance, unlike Focal/Aperture which ARE hard-bounded by the lens's own
+		// LensSettings). TheatreLensFocusMaxMetres only sizes the ruler's drag sensitivity
+		// (DragPxPerFullRange in GetRange) from here on, not a ceiling on the committed value -- only
+		// the lower bound (can't focus at or behind the camera) still applies.
+		NewValue = FMath::Max(NewValue, Min);
+	}
+	else
+	{
+		NewValue = FMath::Clamp(NewValue, Min, Max);
+	}
 
 	const float Step = GetStepSize();
 	NewValue = (Step < 1.f) ? (FMath::RoundToFloat(NewValue * 10.f) / 10.f) : FMath::RoundToFloat(NewValue);

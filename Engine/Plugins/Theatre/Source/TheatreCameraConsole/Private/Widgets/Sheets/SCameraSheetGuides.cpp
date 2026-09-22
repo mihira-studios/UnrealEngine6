@@ -19,6 +19,10 @@ void SCameraSheetGuides::Construct(const FArguments& InArgs, TSharedRef<FCameraC
 			.bFlat(true)
 			.Width(0.f)
 			.Height(36.f)
+			// Per explicit user request: rounded rectangle, not an oval pill -- with no override this
+			// auto-width, label-only toggle's default CornerRadius (20, clamped to half the 36px
+			// height = 18) draws a full stadium.
+			.CornerRadius(8.f)
 			.Label(Label)
 			.bIsToggled(State.IsValid() ? State.Get()->*Field : false)
 			.OnToggled_Lambda([this, Field](bool bNewValue)

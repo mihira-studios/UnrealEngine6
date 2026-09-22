@@ -302,6 +302,47 @@ public:
 	 */
 	void ExitSceneMode();
 
+	/**
+	 * Per explicit user request: remember a manually-dialed Focus Distance for a camera "for the
+	 * current session, no need to save it to USD" -- a lightweight, in-memory, session-scoped
+	 * override, distinct from (and NOT a replacement for) actually persisting to USD, which stays
+	 * disabled pending the "which layer wins" investigation (CameraConsoleCameraAccess.h's
+	 * CommitLensIntrinsicsToUsd). Lives here, on the session-lived UEditorSubsystem, rather than on
+	 * UTheatreShots (per-shot, recreated per shot) or FCameraConsoleState (TheatreCameraConsole
+	 * module, which Theatre/TheatreTimeline cannot depend on) -- this is the one place both
+	 * UTheatreShots::FixUpDegenerateCameraFocusDistances (Theatre) and the Lens pill/scrub bar
+	 * (TheatreCameraConsole, which already depends on Theatre) can both reach. Keyed by camera USD
+	 * prim path, value in cm (matching UCineCameraComponent::FocusSettings.ManualFocusDistance's own
+	 * units) so no conversion is needed at either end.
+	 */
+	TMap<FString, float> ManualFocusDistanceOverridesCm;
+
+public:
+	/** Records NewValueCm as the remembered override for CameraPrimPath -- called from the Lens
+	 *  pill/scrub bar whenever the operator manually dials Focus Distance (SetLensFocusDistanceMetres,
+	 *  CameraConsoleCameraAccess.h). See ManualFocusDistanceOverridesCm's own comment for why this
+	 *  exists and where it lives. */
+	void RememberManualFocusDistance(const FString& CameraPrimPath, float NewValueCm)
+	{
+		if (!CameraPrimPath.IsEmpty())
+		{
+			ManualFocusDistanceOverridesCm.Add(CameraPrimPath, NewValueCm);
+		}
+	}
+
+	/** Returns the remembered override for CameraPrimPath, or an unset TOptional if the operator has
+	 *  never manually dialed this camera's Focus Distance this session. Called from
+	 *  UTheatreShots::FixUpDegenerateCameraFocusDistances in place of the flat 250m default whenever
+	 *  a remembered value exists. */
+	TOptional<float> GetRememberedManualFocusDistance(const FString& CameraPrimPath) const
+	{
+		if (const float* Found = ManualFocusDistanceOverridesCm.Find(CameraPrimPath))
+		{
+			return *Found;
+		}
+		return TOptional<float>();
+	}
+
 private:
 	/**
 	 * Per-Frame handler: cam_<scope>'s transform/intrinsics update themselves

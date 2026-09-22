@@ -6,6 +6,7 @@
 #include "Widgets/SCameraScrubStrip.h"
 #include "Widgets/STheatreIconButton.h"
 #include "Widgets/SBoxPanel.h"
+#include "Widgets/Text/STextBlock.h"
 
 #define LOCTEXT_NAMESPACE "SCameraSheetDirection"
 
@@ -102,23 +103,47 @@ float SCameraSheetDirection::GetAxisLimitMax(ELogicalParam Param, float DefaultR
 
 TSharedRef<SWidget> SCameraSheetDirection::MakeRow(TSharedRef<SWidget> ScrubStrip, int32 Axis, bool bIsRotation)
 {
-	return SNew(SHorizontalBox)
-		+ SHorizontalBox::Slot().FillWidth(1.f)
+	// Per explicit user request: Pan/Tilt/Roll (bIsRotation -- MakeRotRow's 3 callers, never
+	// MakeLocRow's Dolly/Truck/Pedestal) disable and show "These are now overridden by tracking."
+	// while Look Lock is on -- the native LookatTrackingSettings tick recomputes these same 3 axes
+	// every frame regardless of anything dialled in here, so manual edits would be silently
+	// overwritten a frame later (see FCameraLiveOperationContext::ApplyMovementAndRotation's own
+	// analogous fix for the gamepad side of this). Driven by bLookLocked alone, live via _Lambda.
+	const bool bCanBeOverridden = bIsRotation;
+
+	return SNew(SVerticalBox)
+		+ SVerticalBox::Slot().AutoHeight()
 		[
-			ScrubStrip
+			SNew(SHorizontalBox)
+			.IsEnabled_Lambda([this, bCanBeOverridden]() { return !bCanBeOverridden || !State->bLookLocked; })
+			+ SHorizontalBox::Slot().FillWidth(1.f)
+			[
+				ScrubStrip
+			]
+			+ SHorizontalBox::Slot().AutoWidth().Padding(4.f, 0.f, 0.f, 0.f)
+			[
+				SNew(STheatreIconButton)
+				.bFlat(true)
+				.Width(24.f)
+				.Height(24.f)
+				.CornerRadius(8.f)
+				.Icon(FTheatreAppStyle::Get().GetBrush("Theatre.Icons.Undo"))
+				.OnClicked_Lambda([this, Axis, bIsRotation]()
+				{
+					return bIsRotation ? OnRevertRotation(Axis) : OnRevertLocation(Axis);
+				})
+			]
 		]
-		+ SHorizontalBox::Slot().AutoWidth().Padding(4.f, 0.f, 0.f, 0.f)
+		+ SVerticalBox::Slot().AutoHeight()
 		[
-			SNew(STheatreIconButton)
-			.bFlat(true)
-			.Width(24.f)
-			.Height(24.f)
-			.CornerRadius(8.f)
-			.Icon(FTheatreAppStyle::Get().GetBrush("Theatre.Icons.Undo"))
-			.OnClicked_Lambda([this, Axis, bIsRotation]()
+			SNew(STextBlock)
+			.Visibility_Lambda([this, bCanBeOverridden]()
 			{
-				return bIsRotation ? OnRevertRotation(Axis) : OnRevertLocation(Axis);
+				return (bCanBeOverridden && State.IsValid() && State->bLookLocked) ? EVisibility::Visible : EVisibility::Collapsed;
 			})
+			.Text(LOCTEXT("DirectionOverrideNote", "These are now overridden by tracking."))
+			.Font(FTheatreAppStyle::Get().GetFontStyle("Theatre.Font.Small"))
+			.ColorAndOpacity(FSlateColor(FTheatreAppStyle::Get().GetColor("Theatre.Colours.TextMuted")))
 		];
 }
 

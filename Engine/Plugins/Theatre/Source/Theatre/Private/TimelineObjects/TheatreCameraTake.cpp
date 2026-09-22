@@ -218,7 +218,20 @@ void FCameraCaptureWorker::TimelineTick(FFrameNumber PreviousFrame, FFrameNumber
 		Info.Location = CameraActor->GetActorLocation();
 		Info.Rotation = CameraActor->GetActorRotation();
 		if (const UCineCameraComponent* Cine = CameraActor->FindComponentByClass<UCineCameraComponent>())
-			Info.FocusDistance = Cine->CurrentFocusDistance;
+		{
+			// NOT CurrentFocusDistance -- that field is documented "Read-only. Control this value via
+			// FocusSettings" and is only ever computed inside UpdateCameraLens(), which only runs when
+			// something calls GetCameraView() on this component. The console's pilot mechanism never
+			// does (it only sets location/rotation/FOV directly -- the same gap that required the DOF
+			// PostProcessVolume workaround elsewhere in this plugin), so CurrentFocusDistance sits
+			// stale at 0 for the camera's ENTIRE time under console control, regardless of what the
+			// operator actually dials. Every take ever recorded through this path was baking
+			// FocusDistance=0 into every frame -- a persistent, time-sampled, strongly-composed
+			// focusDistance=0 USD opinion that then fights any later attempt to set a real value,
+			// exactly matching the "something keeps resetting focus distance to 0" reports. Record the
+			// value the operator is actually editing instead.
+			Info.FocusDistance = Cine->FocusSettings.ManualFocusDistance;
+		}
 		RecordedData.Add(CurrentFrame, Info);
 	}
 }

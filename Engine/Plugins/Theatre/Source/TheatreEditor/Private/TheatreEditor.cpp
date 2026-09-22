@@ -523,7 +523,13 @@ void FTheatreEditorModule::MountToastOverlay()
 			STheatreToast::GetOrCreateContainer()
 		];
 
-	ViewportService->AddViewportOverlay(ToastOverlayWidget.ToSharedRef());
+	// AddTopmostOverlay, NOT AddViewportOverlay -- per explicit user report ("recording countdown
+	// notification appears behind all UI"), a plain AddViewportOverlay mount sits several Slate
+	// layers below the chip dock's blocking-overlay slot, so a toast fired while the Camera Console
+	// is open (its full-viewport takeover uses SetDockBlockingOverlay) renders invisibly behind it.
+	// ITheatreViewportService::AddTopmostOverlay's own header comment already documents this exact
+	// bug and was added specifically to fix it -- this call site just never got switched over to it.
+	ViewportService->AddTopmostOverlay(ToastOverlayWidget.ToSharedRef());
 	UE_LOG(LogTemp, Display, TEXT("[toast] mounted the toast host (bottom-centre, drawer-anchored) into shell"));
 }
 
@@ -1754,10 +1760,11 @@ void FTheatreEditorModule::ShutdownModule()
 			{
 				ViewportService->RemoveViewportOverlay(AutoSaveToastOverlayWidget.ToSharedRef());
 			}
-			// Same for the toast host.
+			// Same for the toast host -- mounted via AddTopmostOverlay above, so removed via its
+			// matching RemoveTopmostOverlay, not RemoveViewportOverlay.
 			if (ToastOverlayWidget.IsValid())
 			{
-				ViewportService->RemoveViewportOverlay(ToastOverlayWidget.ToSharedRef());
+				ViewportService->RemoveTopmostOverlay(ToastOverlayWidget.ToSharedRef());
 			}
 			// Same for the agent chat pill: session-lived in both modes, so nothing else ever pulls it.
 			if (AgentChatOverlayWidget.IsValid())

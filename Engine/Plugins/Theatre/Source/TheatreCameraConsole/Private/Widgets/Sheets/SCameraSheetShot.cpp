@@ -145,11 +145,38 @@ TSharedRef<SWidget> SCameraSheetShot::BuildBindingTable() const
 
 			static const FSlateBrush RowBrush = FTheatreAppStyle::MakeRoundedBrush(FLinearColor::White, 8.f);
 			const FName BindingId = Row.BindingId;
+
+			// Per explicit user request: driven by State->bLookLocked ALONE (not by which target is
+			// selected, nor by Focus Lock) -- and read LIVE via _Lambda rather than baked in at this
+			// build pass, because this whole table is only rebuilt on a shot-card click or a lock-icon
+			// toggle. Look Lock is flipped from the Focus sheet -- a DIFFERENT, persistently-mounted
+			// sheet widget in the same switcher -- so a value baked in here would go stale if the user
+			// opens Shot, leaves, toggles Look Lock there, then reopens Shot without touching this
+			// table in between. A row with no override text is never affected (bHasOverrideNote/
+			// Action false), so its rendering below is byte-for-byte the pre-existing static behavior.
+			const bool bHasOverrideNote = !Row.LookLockOverrideNote.IsEmpty();
+			const bool bHasOverrideAction = !Row.LookLockOverrideAction.IsEmpty();
+			const FText OverrideNote = Row.LookLockOverrideNote;
+			const FText OverrideAction = Row.LookLockOverrideAction;
+			// Per explicit user request: "Not used for this shot" (small, right-side text -- never
+			// duplicated into the Action column, see the Row lambda in CameraShotTypeBindings.h).
+			const FText BaseAxisTagText = bLocked
+				? LOCTEXT("RowLocked", "locked")
+				: (Row.bDisabled ? LOCTEXT("RowNotUsed", "Not used for this shot") : FText::FromString(Row.AxisTag));
+			const FText BaseActionText = Row.Action;
+			const FString InputNameStr = Row.InputName;
+
 			Rows->AddSlot().AutoHeight().Padding(0.f, 1.5f)
 			[
 				SNew(SBorder)
 				.BorderImage(&RowBrush)
-				.BorderBackgroundColor(RowColor)
+				.BorderBackgroundColor_Lambda([this, bHasOverrideNote, RowColor]() -> FSlateColor
+				{
+					// Same dim tint a manually-Locked row already uses -- both mean "this input
+					// currently does nothing", just for a different reason.
+					const bool bOverriddenNow = bHasOverrideNote && State.IsValid() && State->bLookLocked;
+					return bOverriddenNow ? FSlateColor(FLinearColor(1.f, 1.f, 1.f, 0.02f)) : FSlateColor(RowColor);
+				})
 				.Padding(FMargin(10.f, 6.f))
 				[
 					SNew(SHorizontalBox)
@@ -177,22 +204,36 @@ TSharedRef<SWidget> SCameraSheetShot::BuildBindingTable() const
 						SNew(SBox).MinDesiredWidth(90.f)
 						[
 							SNew(STextBlock)
-							.Text(FText::FromString(Row.InputName))
+							.Text(FText::FromString(InputNameStr))
 							.Font(FTheatreAppStyle::Get().GetFontStyle("Theatre.Font.Small"))
-							.ColorAndOpacity(FSlateColor(TextColor))
+							.ColorAndOpacity_Lambda([this, bHasOverrideNote, TextColor]() -> FSlateColor
+							{
+								const bool bOverriddenNow = bHasOverrideNote && State.IsValid() && State->bLookLocked;
+								return bOverriddenNow ? FSlateColor(FTheatreAppStyle::Get().GetColor("Theatre.Colours.TextMuted")) : FSlateColor(TextColor);
+							})
 						]
 					]
 					+ SHorizontalBox::Slot().FillWidth(1.f)
 					[
 						SNew(STextBlock)
-						.Text(Row.Action)
+						.Text_Lambda([this, bHasOverrideAction, OverrideAction, BaseActionText]()
+						{
+							return (bHasOverrideAction && State.IsValid() && State->bLookLocked) ? OverrideAction : BaseActionText;
+						})
 						.Font(FTheatreAppStyle::Get().GetFontStyle("Theatre.Font.Label"))
-						.ColorAndOpacity(FSlateColor(TextColor))
+						.ColorAndOpacity_Lambda([this, bHasOverrideNote, TextColor]() -> FSlateColor
+						{
+							const bool bOverriddenNow = bHasOverrideNote && State.IsValid() && State->bLookLocked;
+							return bOverriddenNow ? FSlateColor(FTheatreAppStyle::Get().GetColor("Theatre.Colours.TextMuted")) : FSlateColor(TextColor);
+						})
 					]
 					+ SHorizontalBox::Slot().AutoWidth()
 					[
 						SNew(STextBlock)
-						.Text(FText::FromString(bLocked ? TEXT("locked") : (Row.bDisabled ? TEXT("disabled") : Row.AxisTag)))
+						.Text_Lambda([this, bHasOverrideNote, OverrideNote, BaseAxisTagText]()
+						{
+							return (bHasOverrideNote && State.IsValid() && State->bLookLocked) ? OverrideNote : BaseAxisTagText;
+						})
 						.Font(FTheatreAppStyle::Get().GetFontStyle("Theatre.Font.Small"))
 						.ColorAndOpacity(FSlateColor(FTheatreAppStyle::Get().GetColor("Theatre.Colours.TextMuted")))
 					]

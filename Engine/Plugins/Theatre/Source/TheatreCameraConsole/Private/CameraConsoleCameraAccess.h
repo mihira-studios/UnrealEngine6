@@ -11,8 +11,15 @@
 #include "CineCameraActor.h"
 #include "CineCameraComponent.h"
 #include "Camera/CameraActor.h"
+#include "DrawDebugHelpers.h"
+#include "Engine/PostProcessVolume.h"
+#include "Engine/World.h"
 #include "EngineUtils.h"
+#include "Editor.h"
 #include "Modules/ModuleManager.h"
+#include "Systems/TheatreTimeline.h"
+#include "TheatreUsdOutlinerViewModels.h"
+#include "TheatreUsdStageVm.h"
 #include "USDClassesModule.h"
 #include "USDStageActor.h"
 #include "USDStageModule.h"
@@ -95,7 +102,18 @@ inline bool IsCharacterPrimPath(const FString& PrimPath)
  *  scope check (IsCharacterPrimPath) -- props/environment/etc. are excluded even though they're
  *  otherwise trackable. The planned real version of this is a "subject" USD tag an artist can put on
  *  ANY prim (character, prop, or otherwise) to mark it as a valid camera target, replacing this
- *  scope check with a tag query -- not implemented yet, this is the interim proxy for it. */
+ *  scope check with a tag query -- not implemented yet, this is the interim proxy for it.
+ *
+ *  ASSET-ROOT ONLY (per explicit user request): a character's USD hierarchy is
+ *  .../chr/{slot}/{asset_code}/... (see the Theatre plugin's own CLAUDE.md, "Sequence Layer Layout &
+ *  Skel Binding") -- {slot} is a bare Xform that only carries the placement transform, with the
+ *  actual skeletal mesh living on {asset_code} (and below). Both prims spawn their own actor here,
+ *  so without a filter the target list offered BOTH the meshless slot AND the real asset root for
+ *  the same character. Rather than assume that exact path shape (fragile if the hierarchy ever
+ *  changes), this filters geometrically: an actor with no rendered geometry reports a zero-extent
+ *  bounding box (AActor::GetActorBounds sums only PrimitiveComponents' bounds, and a bare Xform/
+ *  SceneComponent contributes none), so it can never be a meaningful bounding-box tracking subject
+ *  anyway -- see SCameraSheetFocus::ApplyLookLock, which now aims at exactly this box's centre. */
 inline TArray<TWeakObjectPtr<AActor>> GetTrackableActorsInScene(AActor* ExcludeActor)
 {
 	TArray<TWeakObjectPtr<AActor>> Result;
@@ -116,6 +134,14 @@ inline TArray<TWeakObjectPtr<AActor>> GetTrackableActorsInScene(AActor* ExcludeA
 		{
 			continue;
 		}
+
+		FVector Origin, BoxExtent;
+		Actor->GetActorBounds(/*bOnlyCollidingComponents*/ false, Origin, BoxExtent);
+		if (BoxExtent.IsNearlyZero())
+		{
+			continue;
+		}
+
 		Result.Add(Actor);
 	}
 	return Result;
@@ -258,6 +284,302 @@ inline void SetLensFocusDistanceMetres(const FCameraConsoleState& State, float N
 		// FCameraLiveOperationContext::ApplyOpticalChannels' gamepad Focus channel) so the scrub is
 		// guaranteed to actually take effect.
 		Cine->FocusSettings.FocusMethod = ECameraFocusMethod::Manual;
-		Cine->FocusSettings.ManualFocusDistance = FMath::Max(NewValue, 0.f) * TheatreLensMetresToCm;
+		const float NewValueCm = FMath::Max(NewValue, 0.f) * TheatreLensMetresToCm;
+		Cine->FocusSettings.ManualFocusDistance = NewValueCm;
+
+		// Per explicit user request: remember this manual dial for the rest of the session (no USD
+		// save) -- UTheatreShots::FixUpDegenerateCameraFocusDistances restores it in place of the
+		// flat 250m default the next time it sweeps this camera (shot load, camera switch), instead
+		// of silently flattening a deliberate manual edit back to 250m.
+		if (UTheatreTimeline* Timeline = GEditor ? GEditor->GetEditorSubsystem<UTheatreTimeline>() : nullptr)
+		{
+			if (AActor* Camera = State.CameraActor.Get())
+			{
+				Timeline->RememberManualFocusDistance(ResolvePrimPathForActor(Camera), NewValueCm);
+			}
+		}
 	}
+}
+
+/**
+ * Persists FStop/Focal Length/Focus Distance from the live UCineCameraComponent back to USD, via the
+ * SAME VM store dispatch (FTheatreUsdStageVm::RequestSetCameraIntrinsics -> Python
+ * primlib.set_camera_intrinsics) the older SCameraConsolePanel's "Commit Pose" button used. Per
+ * explicit user report ("why aren't lens/blur/aperture changes getting saved"): SetLensFocalLength/
+ * SetLensAperture/SetLensFocusDistanceMetres above only ever write the transient live UE component --
+ * none of them, nor anything in the redesigned Lens pill/scrub bar, ever called this, so every value
+ * reverted on the next stage resync, scene reload, or editor restart, with nothing to indicate why.
+ *
+ * CURRENTLY UNUSED, on its second revert. First tried wired into every Lens pill/scrub bar drag-
+ * release/stepper click: reverted because this dispatch's own write triggers an immediate USD Stage
+ * Actor resync that re-runs the USD->UE camera translator, which re-applies whatever is ACTUALLY
+ * composed in USD -- and something still authors a stronger focusDistance=0 opinion somewhere in the
+ * layer stack (the still-unresolved "which layer" question from an earlier investigation), so the
+ * resync stomped the just-committed value in the same interaction. Second try wired it into the
+ * console's explicit Save button instead (SCameraConsoleTimelineBar::OnSaveClicked), on the theory
+ * that firing only after the operator is done adjusting -- not mid-interaction -- would avoid that
+ * failure mode. Also reverted: per explicit user report, clicking Save was STILL visibly resetting
+ * focus distance to 0 on the live scene ("nothing should change on scene"), meaning the same stronger-
+ * layer opinion wins regardless of when this fires, not just when it fires mid-drag. Do not re-wire
+ * this anywhere until the "which layer actually authors focusDistance=0" question is answered and this
+ * write is confirmed to target the winning layer -- until then it will keep reverting the camera on
+ * whatever action calls it, no matter how that call is scheduled.
+ *
+ * Focus Method (Manual/Tracking) is NOT covered here and has no USD equivalent to persist to at all
+ * -- it's a UCineCameraComponent-only concept with no matching USD camera schema attribute, unlike
+ * FStop/Focal Length/Focus Distance, which are real, already-supported USD camera intrinsics.
+ */
+inline void CommitLensIntrinsicsToUsd(UCineCameraComponent* Cine, AActor* Camera)
+{
+	if (!Cine || !Camera)
+	{
+		return;
+	}
+
+	const FString PrimPath = ResolvePrimPathForActor(Camera);
+	if (PrimPath.IsEmpty())
+	{
+		return;
+	}
+
+	TSharedRef<FTheatreUsdStageVm> Store = FTheatreUsdOutlinerViewModelsModule::Get().GetStageVm();
+	const TheatreVm::FNodeId NodeId = Store->ResolveByPath(PrimPath);
+	if (NodeId == TheatreVm::InvalidNodeId)
+	{
+		return;
+	}
+
+	TMap<FString, float> Intrinsics;
+	Intrinsics.Add(TEXT("focal_mm"), Cine->CurrentFocalLength);
+	Intrinsics.Add(TEXT("f_stop"), Cine->CurrentAperture);
+	Intrinsics.Add(TEXT("focus_distance_cm"), Cine->FocusSettings.ManualFocusDistance);
+	Store->RequestSetCameraIntrinsics(NodeId, Intrinsics);
+}
+
+/** Overload for callers that only have the camera actor (e.g. resolved from a prim path), not an
+ *  FCameraConsoleState -- SCameraConsoleTimelineBar's Save button is not itself state-bound. */
+inline void CommitLensIntrinsicsToUsd(AActor* CameraActor)
+{
+	UCineCameraComponent* Cine = nullptr;
+	if (ACineCameraActor* CineActor = Cast<ACineCameraActor>(CameraActor))
+	{
+		Cine = CineActor->GetCineCameraComponent();
+	}
+	CommitLensIntrinsicsToUsd(Cine, CameraActor);
+}
+
+/** Overload for callers that already hold an FCameraConsoleState (e.g. the Lens pill/scrub bar, if
+ *  ever re-wired to commit on an explicit action rather than per-interaction). */
+inline void CommitLensIntrinsicsToUsd(const FCameraConsoleState& State)
+{
+	CommitLensIntrinsicsToUsd(GetCineCameraComponent(State), State.CameraActor.Get());
+}
+
+// ============================================================
+// Depth-of-field forwarding + debug visualization (per explicit user request: FStop had no visible
+// effect, and a debug toggle each for the focus plane and the aperture's actual DOF range).
+// ============================================================
+
+/**
+ * FStop (CurrentAperture) writes correctly onto the live UCineCameraComponent (SetLensAperture
+ * above), but UCineCameraComponent only ever bakes it into a view's PostProcessSettings from
+ * inside UpdateCameraLens, which itself only runs when something calls GetCameraView on this
+ * component -- i.e. when it is resolved as the actual view target with its full FMinimalViewInfo
+ * applied. ITheatreViewportService::SetPilotActor's own doc comment scopes itself to "location/
+ * rotation/FOV" only, not post-process, so the piloted editor viewport never picks up DOF this
+ * way. A Post Process Volume is a simpler, plugin-only-code fix: PPVs apply to ANY view rendering
+ * that world (editor viewport included) independently of "view target" resolution, which is exactly
+ * the missing link. Spawns ONE shared, transient, unbound PPV (a plain title so it's identifiable
+ * in the Outliner if ever inspected), reused across cameras/sessions within a World, destroyed and
+ * respawned only if the World changes (PIE/map load) -- not per-camera, since only one camera is
+ * ever actively operated through this console at a time.
+ */
+
+/**
+ * Shared by SyncDepthOfFieldPreviewVolume (ties the Blur dial's background falloff distance to this
+ * so it actually ramps up around the far plane instead of a fixed, scene-scale-agnostic distance)
+ * and DrawDepthOfFieldRangeDebugPlanes (draws it) -- the two must never compute Near/Far
+ * independently, or the debug planes and the actual blur falloff would silently drift apart. Uses
+ * the symmetric paraxial depth-of-field approximation (total DoF = 2*N*c*s²/f², split evenly around
+ * Focus Distance) rather than the textbook asymmetric hyperfocal formula -- see
+ * DrawDepthOfFieldRangeDebugPlanes's own comment (still below) for why.
+ */
+inline void ComputeSymmetricDepthOfFieldRangeMm(const UCineCameraComponent* CineCamera, float& OutNearMm, float& OutFarMm)
+{
+	OutNearMm = 0.f;
+	OutFarMm = 0.f;
+	if (!CineCamera)
+	{
+		return;
+	}
+
+	const float FocalLengthMm = CineCamera->CurrentFocalLength;
+	const float FStop = CineCamera->CurrentAperture;
+	const float FocusDistanceMm = CineCamera->FocusSettings.ManualFocusDistance * 10.f; // cm -> mm
+	if (FocalLengthMm <= 0.f || FStop <= 0.f || FocusDistanceMm <= 0.f)
+	{
+		return;
+	}
+
+	const float SensorWidthMm = CineCamera->Filmback.SensorWidth;
+	const float CircleOfConfusionMm = SensorWidthMm > 0.f ? SensorWidthMm / 1500.f : 0.03f;
+
+	const float TotalDepthOfFieldMm = 2.f * FStop * CircleOfConfusionMm * FocusDistanceMm * FocusDistanceMm / (FocalLengthMm * FocalLengthMm);
+	const float HalfDepthOfFieldMm = TotalDepthOfFieldMm * 0.5f;
+
+	// Near can't reach the camera itself (or go negative/behind it) -- floor it just short of the
+	// focus distance rather than at the lens, since this is a visualization of the acceptable-focus
+	// RANGE, not a hard optical limit.
+	OutNearMm = FMath::Clamp(FocusDistanceMm - HalfDepthOfFieldMm, 1.f, FocusDistanceMm);
+	OutFarMm = FocusDistanceMm + HalfDepthOfFieldMm; // uncapped -- grows without limit as FStop rises
+}
+
+/** Function-local static, guaranteed one shared instance across every TU that includes this header
+ *  (inline function statics are merged, not duplicated) -- the single access point both
+ *  SyncDepthOfFieldPreviewVolume and DisableDepthOfFieldPreviewVolume below read/write, since a
+ *  function-local static can't otherwise be shared between two different inline functions. */
+inline TWeakObjectPtr<APostProcessVolume>& GetDepthOfFieldPreviewVolumeRef()
+{
+	static TWeakObjectPtr<APostProcessVolume> PreviewVolume;
+	return PreviewVolume;
+}
+
+inline void SyncDepthOfFieldPreviewVolume(UCineCameraComponent* CineCamera)
+{
+	if (!CineCamera)
+	{
+		return;
+	}
+	UWorld* World = CineCamera->GetWorld();
+	if (!World)
+	{
+		return;
+	}
+
+	// Per explicit user request: the "snap Focus Distance to 250m when it reads <=0" correction that
+	// used to live here is GONE -- it fired every tick the console is open, which meant scrubbing the
+	// timeline (each scrub re-triggers the USD->UE camera translator, which re-applies whatever
+	// focusDistance is actually composed in USD for that frame) got visibly overwritten to 250 on the
+	// very next tick, making it look like scrubbing itself was changing the value. The ONLY place this
+	// default is now applied is once, at shot load (UTheatreShots::FixUpDegenerateCameraFocusDistances,
+	// Theatre module) -- never during live/recording Tick. This function does not touch
+	// ManualFocusDistance at all any more; it only forwards whatever the live component currently
+	// holds into the DOF preview volume below.
+	TWeakObjectPtr<APostProcessVolume>& PreviewVolume = GetDepthOfFieldPreviewVolumeRef();
+	APostProcessVolume* Volume = PreviewVolume.Get();
+	if (!Volume || Volume->GetWorld() != World)
+	{
+		FActorSpawnParameters SpawnParams;
+		SpawnParams.ObjectFlags |= RF_Transient;
+		Volume = World->SpawnActor<APostProcessVolume>(SpawnParams);
+		if (!Volume)
+		{
+			return;
+		}
+		Volume->bUnbound = true;
+		Volume->BlendWeight = 1.f;
+#if WITH_EDITOR
+		Volume->SetActorLabel(TEXT("Theatre Camera Console DOF Preview (transient)"));
+#endif
+		PreviewVolume = Volume;
+	}
+
+	// Re-affirmed every call, not just at creation -- DisableDepthOfFieldPreviewVolume (per explicit
+	// user request: exiting the console auto-disables this) turns bEnabled off on the SAME reused
+	// volume, so a later console session on any camera must turn it back on here, not only on a
+	// freshly spawned one.
+	Volume->bEnabled = true;
+
+	FPostProcessSettings& Settings = Volume->Settings;
+	// This engine version has no DepthOfFieldMethod override any more (DepthOfFieldMethod_DEPRECATED)
+	// -- DepthOfFieldEnabled is the current equivalent "is DOF on at all" switch.
+	Settings.bOverride_DepthOfFieldEnabled = true;
+	Settings.DepthOfFieldEnabled = true;
+	Settings.bOverride_DepthOfFieldFstop = true;
+	Settings.DepthOfFieldFstop = CineCamera->CurrentAperture;
+	Settings.bOverride_DepthOfFieldFocalDistance = true;
+	Settings.DepthOfFieldFocalDistance = CineCamera->FocusSettings.ManualFocusDistance;
+
+	// DiaphragmDOFUtils.cpp's ComputeFocalLengthFromFov reconstructs an effective focal length from
+	// the view's FOV using THIS field (f = 0.5*d/tan(FOV/2)) rather than CurrentFocalLength directly
+	// -- and it defaults to a hardcoded 24.576mm APS-C reference (Scene.cpp) when left un-overridden,
+	// which is what this was doing until now. Since blur radius scales with focal length squared, a
+	// camera with a wider real sensor (Super 35, full frame, ...) was silently reading as noticeably
+	// LESS blurry than it physically should. Override with the camera's own Filmback.SensorWidth so
+	// the reconstructed focal length -- and therefore the blur -- matches this camera's real optics.
+	Settings.bOverride_DepthOfFieldSensorWidth = true;
+	Settings.DepthOfFieldSensorWidth = CineCamera->Filmback.SensorWidth;
+
+	// Per explicit user request, the Lens pill's Blur dial (an artist-facing extra blur strength on
+	// top of FStop's own optically-derived blur, via the engine's "cinematic depth blur" pair,
+	// DepthOfFieldDepthBlurRadius/Amount) has been REMOVED entirely -- it only ever drove
+	// Unreal-specific post-process fields with no equivalent in any other renderer or DCC, unlike
+	// every other value this function overrides (FStop, Focal Distance, Sensor Width), which are all
+	// real, physically-meaningful, USD-portable camera properties that already produce correct DOF on
+	// their own. DepthOfFieldDepthBlurRadius/Amount are deliberately left un-overridden (at the
+	// engine's own defaults) rather than forced to some "off" value, so nothing here reaches into
+	// that pair at all any more.
+}
+
+/** Per explicit user request: exiting the Camera Console should auto-disable the DOF preview --
+ *  called from FTheatreCameraConsoleModule::RestoreConsolePilot (the one-shot "console has
+ *  genuinely finished closing" point, already correctly deferred while a take is recording). Just
+ *  disables the shared volume rather than destroying it -- SyncDepthOfFieldPreviewVolume re-enables
+ *  it on the next console session, on the same reused actor. */
+inline void DisableDepthOfFieldPreviewVolume()
+{
+	if (APostProcessVolume* Volume = GetDepthOfFieldPreviewVolumeRef().Get())
+	{
+		Volume->bEnabled = false;
+	}
+}
+
+/**
+ * Near/far acceptable-focus-range debug visualization for the Advanced Settings sheet's aperture
+ * debug toggle -- no stock engine equivalent to FocusSettings.bDrawDebugFocusPlane exists for this,
+ * so it's drawn here rather than via an actual mesh component. Re-drawn every tick while enabled
+ * (immediate-mode debug draw, one frame's worth each call) so it live-tracks focal length/aperture/
+ * focus distance same as the real DOF blur does.
+ *
+ * Deliberately NOT the textbook asymmetric hyperfocal-distance formula (Near/Far derived from H,
+ * with Far diverging to infinity once focus distance reaches H) -- per explicit user request, that
+ * produces a far edge that either isn't there at all or has to be artificially capped/anchored to
+ * stay drawable, and capping it (an earlier version of this function did, twice) breaks the one
+ * property that actually matters here: Focus Distance is the CENTRE the two planes expand from, and
+ * the gap between them must grow monotonically and unboundedly with FStop, never plateau. Uses the
+ * simpler symmetric paraxial depth-of-field approximation instead -- standard for small-to-moderate
+ * defocus, total DoF = 2*N*c*s²/f² (N=FStop, c=circle of confusion, s=focus distance, f=focal
+ * length), split evenly around the focus distance. Always finite, always symmetric about Focus
+ * Distance, and strictly increasing in FStop with no cap of any kind.
+ */
+inline void DrawDepthOfFieldRangeDebugPlanes(UCineCameraComponent* CineCamera)
+{
+	if (!CineCamera)
+	{
+		return;
+	}
+	UWorld* World = CineCamera->GetWorld();
+	if (!World)
+	{
+		return;
+	}
+
+	float NearMm, FarMm;
+	ComputeSymmetricDepthOfFieldRangeMm(CineCamera, NearMm, FarMm);
+	if (NearMm <= 0.f || FarMm <= 0.f)
+	{
+		return;
+	}
+
+	const FVector CameraLocation = CineCamera->GetComponentLocation();
+	const FVector Forward = CineCamera->GetComponentRotation().Vector();
+	constexpr float PlaneHalfSizeCm = 150.f;
+	constexpr FColor NearPlaneColor(0, 200, 255, 90);  // translucent cyan
+	constexpr FColor FarPlaneColor(255, 140, 0, 90);   // translucent orange
+
+	const FVector NearLocation = CameraLocation + Forward * (NearMm / 10.f);
+	DrawDebugSolidPlane(World, FPlane(NearLocation, Forward), NearLocation, PlaneHalfSizeCm, NearPlaneColor, false);
+
+	const FVector FarLocation = CameraLocation + Forward * (FarMm / 10.f);
+	DrawDebugSolidPlane(World, FPlane(FarLocation, Forward), FarLocation, PlaneHalfSizeCm, FarPlaneColor, false);
 }

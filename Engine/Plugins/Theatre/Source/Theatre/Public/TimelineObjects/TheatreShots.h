@@ -105,6 +105,23 @@ public:
 	void SetActiveCameraActor(const FString& CameraPrim);
 	const FString& GetActiveCamera() const;
 	ACameraActor* GetActiveCameraActor() const;
+
+	/** Per explicit user request: on shot load, every camera with NO TAKE AT ALL for this shot
+	 *  (FindTakesForCamera empty/null) gets Focus Method defaulted to Manual and Focus Distance to a
+	 *  sane in-focus value (250m). Gated on Theatre's own take bookkeeping, not on USD's focusDistance
+	 *  attribute being unauthored (an earlier version checked HasAuthoredValue() instead, and was
+	 *  unreliable: deleting a Controller/VCam take only DEACTIVATES its USD sublayer -- RemoveTake ->
+	 *  RemoveAnimationPayload -> UTheatreStatics::DeactivateTake -- it does not evict it, so a deleted
+	 *  take's baked focusDistance data could remain composed/authored even with zero takes left,
+	 *  leaving the camera stuck blurry with no way for HasAuthoredValue() to ever see "no data" again).
+	 *  Focus Method itself has no USD-native persistence at all (Tracking/Manual is a
+	 *  UCineCameraComponent-only concept, no matching USD Camera schema attribute), so it's defaulted
+	 *  alongside Focus Distance under the same "no take" condition rather than checked independently.
+	 *  Public and called explicitly from UTheatreTimeline::LoadShot, AFTER SyncMissingPrimsToShot/
+	 *  EnsureBoundToStage -- NOT from inside OnShotLoad itself, which runs too early in the load
+	 *  sequence (before this shot's camera actors are guaranteed to exist post-resync) and caused
+	 *  instability when this lived there previously. */
+	void FixUpDegenerateCameraFocusDistances();
 	
 	/*UFUNCTION()
 	void OnTimeChanged(FFrameNumber PrevFrame, FFrameNumber NewFrame);*/

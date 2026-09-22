@@ -70,6 +70,19 @@ public:
 		SLATE_ATTRIBUTE(float, GuideOpacityPercent)
 		SLATE_ATTRIBUTE(float, GuideWeightPx)
 		SLATE_ATTRIBUTE(FLinearColor, GuideColorOverride)
+		/** Per explicit user request: the same Opacity/Weight/Colour idea as the guide controls
+		 *  above, but scoped to the delivery-aspect outlines instead. Applied to the INACTIVE
+		 *  outlines' colour/opacity and to both active/inactive outlines' base weight (the active
+		 *  one keeps its own +1px bump over this weight, and its own fixed amber tint, so it still
+		 *  reads as "the one currently framing" regardless of what colour is picked here). */
+		SLATE_ATTRIBUTE(float, AspectRatioOpacityPercent)
+		SLATE_ATTRIBUTE(float, AspectRatioWeightPx)
+		SLATE_ATTRIBUTE(FLinearColor, AspectRatioColorOverride)
+		/** Per explicit user request: translucent fill over the area OUTSIDE the ACTIVE delivery-
+		 *  aspect outline (toggled by SCameraConsoleControlStack's button next to Letterbox) --
+		 *  a PREVIEW mask, independent of Letterbox's real camera-constraint crop. No-ops if there
+		 *  is no active delivery aspect selected. */
+		SLATE_ATTRIBUTE(bool, bAspectRatioFill)
 	SLATE_END_ARGS()
 
 	void Construct(const FArguments& InArgs);
@@ -91,4 +104,8 @@ private:
 	TAttribute<float> GuideOpacityPercent;
 	TAttribute<float> GuideWeightPx;
 	TAttribute<FLinearColor> GuideColorOverride;
+	TAttribute<float> AspectRatioOpacityPercent;
+	TAttribute<float> AspectRatioWeightPx;
+	TAttribute<FLinearColor> AspectRatioColorOverride;
+	TAttribute<bool> bAspectRatioFill;
 };

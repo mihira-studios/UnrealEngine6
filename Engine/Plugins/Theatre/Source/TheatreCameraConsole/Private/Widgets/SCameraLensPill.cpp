@@ -21,7 +21,9 @@ namespace
 	// can't show a live, changing value.
 	TSharedRef<SWidget> MakeLensChip(const FText& KeyLabel, TAttribute<FText> ValueText, FOnClicked OnClicked, TAttribute<bool> IsEnabledAttr = TAttribute<bool>(true))
 	{
-		static const FSlateBrush ChipBrush = FTheatreAppStyle::MakeRoundedBrush(FLinearColor(1.f, 1.f, 1.f, 0.06f), 15.f);
+		// Per explicit user request: rounded rectangle, not an oval pill -- 15px on a 32px-tall chip
+		// draws nearly a full stadium; matches SCameraConsoleControlStack's own MakeReactiveChipButton.
+		static const FSlateBrush ChipBrush = FTheatreAppStyle::MakeRoundedBrush(FLinearColor(1.f, 1.f, 1.f, 0.06f), 8.f);
 		return SNew(SButton)
 			.ButtonStyle(FAppStyle::Get(), "NoBorder")
 			.ContentPadding(0.f)

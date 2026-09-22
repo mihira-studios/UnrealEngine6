@@ -4,6 +4,7 @@
 #include "TimelineObjects/TheatreShots.h"
 
 #include "CineCameraActor.h"
+#include "CineCameraComponent.h"
 #include "USDStageActor.h"
 #include "EngineUtils.h"
 #include "Actors/TheatreActor.h"
@@ -18,6 +19,7 @@
 #include "HAL/FileManager.h"
 #include "UObject/SavePackage.h"
 #include "Editor.h"
+#include "Systems/TheatreTimeline.h"
 #include "TheatreStageSettings.h"
 #include "TheatreStatics.h"
 #include "USDStageModule.h"
@@ -72,6 +74,85 @@ void UTheatreShots::OnShotLoad()
 
 void UTheatreShots::OnShotUnload()
 {
+}
+
+void UTheatreShots::FixUpDegenerateCameraFocusDistances()
+{
+	// See this method's declaration comment (TheatreShots.h) for the full reasoning and for why this
+	// is called from UTheatreTimeline::LoadShot rather than from OnShotLoad -- calling it from inside
+	// OnShotLoad (an earlier version of this fix did) ran too early, before this shot's camera actors
+	// were guaranteed to exist post-resync, and caused instability.
+	//
+	// Per explicit user request, the gate is "does this camera have NO RECORDED TAKE" (Theatre's own
+	// CameraTakesMap bookkeeping via FindTakesForCamera, checking each take's own TakeFilePath), not
+	// "is USD's focusDistance attribute unauthored" (an earlier version checked HasAuthoredValue()
+	// instead). The two are NOT equivalent, and the USD check was unreliable: deleting a Controller/
+	// VCam take only DEACTIVATES its USD sublayer (RemoveTake -> RemoveAnimationPayload ->
+	// UTheatreStatics::DeactivateTake) -- it does not evict it (see RemoveTake's own investigation
+	// notes) -- so a deleted take's baked focusDistance data (every frame recorded as 0, per the
+	// CurrentFocusDistance capture bug fixed separately) can remain composed/authored even after the
+	// take is gone from Theatre's own take list. Checking the take list directly sidesteps that USD
+	// composition uncertainty entirely.
+	//
+	// "Has a take" alone is NOT enough, though: AddTakeForPrim creates the take object immediately,
+	// with an empty TakeFilePath, well before any actual recording happens -- per explicit user
+	// report, opening the Camera Console right after adding a fresh take still showed 0, because
+	// merely having a take OBJECT (Takes->Num() > 0) was enough to skip this default even though it
+	// had no real USD data yet. Only a take with a non-empty TakeFilePath (i.e. it has actually been
+	// recorded at least once) should block the default.
+	if (!UsdStageActor)
+	{
+		return;
+	}
+
+	for (const FString& PrimPath : ShotPrims)
+	{
+		if (!UTheatreStatics::IsCameraPrim(PrimPath, UsdStageActor))
+		{
+			continue;
+		}
+
+		const TArray<TObjectPtr<UTheatreTakeBase>>* Takes = FindTakesForCamera(PrimPath);
+		bool bHasRecordedTake = false;
+		if (Takes)
+		{
+			for (const TObjectPtr<UTheatreTakeBase>& Take : *Takes)
+			{
+				if (Take && !Take->GetTakeFilePath().IsEmpty())
+				{
+					bHasRecordedTake = true;
+					break;
+				}
+			}
+		}
+		if (bHasRecordedTake)
+		{
+			continue;
+		}
+
+		USceneComponent* GenComp = UsdStageActor->GetGeneratedComponent(PrimPath);
+		ACineCameraActor* CineActor = GenComp ? Cast<ACineCameraActor>(GenComp->GetOwner()) : nullptr;
+		UCineCameraComponent* CineComp = CineActor ? CineActor->GetCineCameraComponent() : nullptr;
+		if (CineComp)
+		{
+			// Per explicit user request: a manually-dialed Focus Distance is remembered for the
+			// current session (UTheatreTimeline::ManualFocusDistanceOverridesCm), no USD save
+			// required -- if the operator has already touched this camera this session, restore
+			// THAT value instead of flattening it back to the 250m default every time this sweep
+			// re-runs (shot load, camera switch).
+			float ManualFocusDistanceCm = 250.f * 100.f; // 250m, in cm -- fallback if never touched
+			if (UTheatreTimeline* Timeline = GEditor ? GEditor->GetEditorSubsystem<UTheatreTimeline>() : nullptr)
+			{
+				if (const TOptional<float> Remembered = Timeline->GetRememberedManualFocusDistance(PrimPath); Remembered.IsSet())
+				{
+					ManualFocusDistanceCm = Remembered.GetValue();
+				}
+			}
+
+			CineComp->FocusSettings.FocusMethod = ECameraFocusMethod::Manual;
+			CineComp->FocusSettings.ManualFocusDistance = ManualFocusDistanceCm;
+		}
+	}
 }
 
 void UTheatreShots::AddPrimToShot(const FString& PrimPath)
@@ -204,35 +285,20 @@ void UTheatreShots::SetActiveCameraActor(const FString& CameraPrim)
 {
 	//If already the active camera, do nothing
 	if (ActiveCamera == CameraPrim) return;
-	
-	//Check if camera is in shot
-	bool bCameraInShot = false;
-	for (UTheatreTakeBase* Take : ActorTakes)
+
+	// BUG FIX: this used to require CameraPrim to already have a recorded Take (a loop over
+	// ActorTakes/CameraTakes), so a camera with no take yet could never become active no matter
+	// how many times it was clicked/selected. ShotPrims is the shot's actual prim membership list
+	// (populated independently of whether any Take object exists for a prim -- see BuildTakesMap,
+	// which seeds ActorTakesMap/CameraTakesMap with an empty array per ShotPrims entry before any
+	// Take is ever added) and is what EnforceActiveCameraVisibility/CreatePrimRowWidget already
+	// treat as the authoritative "is this camera part of this shot" check.
+	if (!ShotPrims.Contains(CameraPrim))
 	{
-		if (Take->GetParentPrimPath() == CameraPrim)
-		{
-			bCameraInShot = true;
-			break;
-		}
+		return;
 	}
-	
-	if (!bCameraInShot)
-	{
-		for (UTheatreTakeBase* Take : CameraTakes)
-		{
-			if (Take->GetParentPrimPath() == CameraPrim)
-			{
-				bCameraInShot = true;
-				break;
-			}
-		}
-	}
-	
-	//If camera is in shot, set as active camera
-	if (bCameraInShot)
-	{
-		ActiveCamera = CameraPrim;
-	}
+
+	ActiveCamera = CameraPrim;
 }
 
 const FString& UTheatreShots::GetActiveCamera() const

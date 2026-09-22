@@ -13,11 +13,29 @@
 #include "Widgets/Input/SButton.h"
 #include "Widgets/Layout/SBorder.h"
 #include "Widgets/Layout/SBox.h"
+#include "Widgets/SCameraScrubStrip.h"
 #include "Widgets/STheatreIconButton.h"
+#include "Widgets/STheatreIconToggleButton.h"
 #include "Widgets/STheatreOutlineRow.h"
 #include "Widgets/Text/STextBlock.h"
 #include "Widgets/Views/SListView.h"
 #include "Widgets/Views/STableRow.h"
+
+namespace
+{
+	// v1 default for Look Lock's eased target-transition (State->bSmoothTargetTransition) --
+	// FMath::RInterpTo (ACineCameraActor::Tick) converges roughly within a few tenths of a second at
+	// this speed; snap (0.f, the engine's own default) is what "off" restores. Named/isolated so it's
+	// the one place to retune, per the request's own "later we should be able to attach different
+	// interpolation" -- this is an ease-OUT curve (RInterpTo), not a symmetric ease-in-out, which
+	// would need custom per-tick blending instead of this engine-native knob.
+	constexpr float SmoothLookAtInterpSpeed = 5.f;
+
+	// Local-space offset range/step for the 2 Look Lock offset sliders (metres) -- per explicit user
+	// request, capped to +-1000m.
+	constexpr float LookLockOffsetRangeMetres = 1000.f;
+	constexpr float LookLockOffsetStepMetres = 0.1f;
+}
 
 #define LOCTEXT_NAMESPACE "SCameraSheetFocus"
 
@@ -73,23 +91,54 @@ void SCameraSheetFocus::Construct(const FArguments& InArgs, TSharedRef<FCameraCo
 				.OnSelectionChanged(this, &SCameraSheetFocus::OnTargetSelected)
 			]
 		]
+		// Stacked, not side-by-side: a long target name (GetAimReadoutText) and the "Disable Tracking"
+		// button used to share one FillWidth+AutoWidth row, which put the button's own fit at the
+		// mercy of however much width the text's Fill slot left it -- looked fine with a short status
+		// like "No target selected", but still visibly ran the button past the sheet's own right edge
+		// (per explicit user report with a screenshot). Putting the button on its own line removes the
+		// competition entirely: it's the ONLY thing on its row, sized to its own content, the same
+		// guaranteed-to-fit AutoWidth situation every other icon button in this sheet is already in.
+		+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 0.f, 0.f, 4.f)
+		[
+			SNew(STextBlock)
+			.Text_Lambda([this]() { return GetAimReadoutText(); })
+			.Font(FTheatreAppStyle::Get().GetFontStyle("Theatre.Font.Small"))
+			.ColorAndOpacity(FSlateColor(FTheatreAppStyle::Get().GetColor("Theatre.Colours.TextSecondary")))
+			.OverflowPolicy(ETextOverflowPolicy::Ellipsis)
+		]
 		+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 0.f, 0.f, 11.f)
 		[
+			// Per explicit user request: fills the sheet's full width -- was AutoWidth (sized to its
+			// own label), now the row's sole FillWidth slot. STheatreIconButton's own outer SBox has
+			// no WidthOverride when auto-sized (Width unset), so its ChildSlot's default Fill
+			// alignment just stretches to whatever width the Fill slot hands it.
 			SNew(SHorizontalBox)
-			+ SHorizontalBox::Slot().FillWidth(1.f).VAlign(VAlign_Center)
-			[
-				SNew(STextBlock)
-				.Text_Lambda([this]() { return GetAimReadoutText(); })
-				.Font(FTheatreAppStyle::Get().GetFontStyle("Theatre.Font.Small"))
-				.ColorAndOpacity(FSlateColor(FTheatreAppStyle::Get().GetColor("Theatre.Colours.TextSecondary")))
-			]
-			+ SHorizontalBox::Slot().AutoWidth()
+			+ SHorizontalBox::Slot().FillWidth(1.f)
 			[
 				SNew(STheatreIconButton)
 				.bFlat(true)
+				// Per explicit user request: rounded rectangle, not an oval pill -- this button
+				// auto-sizes both axes, and its label text makes it far wider than tall, so the
+				// unset default CornerRadius (20, clamped to half the auto HEIGHT) draws a stadium.
+				.CornerRadius(8.f)
 				.Label(LOCTEXT("DisableTracking", "Disable Tracking"))
 				.OnClicked(this, &SCameraSheetFocus::OnDisableTrackingClicked)
 			]
+		]
+		// Smooth Transition -- per explicit user request, defaults ON (eased); OFF snaps instantly,
+		// today's only behavior. Gated the same as the lock cards below (Tracking mode only) since
+		// it only ever matters once Look Lock can actually be used.
+		+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 0.f, 0.f, 11.f)
+		[
+			SNew(STheatreIconToggleButton)
+			.bFlat(true)
+			.Width(0.f)
+			.Height(32.f)
+			.CornerRadius(8.f)
+			.Label(LOCTEXT("SmoothTransition", "Smooth Transition"))
+			.bIsToggled(State->bSmoothTargetTransition)
+			.OnToggled(this, &SCameraSheetFocus::OnSmoothTransitionToggled)
+			.IsEnabled_Lambda([this]() { return IsTrackingMode(); })
 		]
 		+ SVerticalBox::Slot().AutoHeight()
 		[
@@ -109,6 +158,62 @@ void SCameraSheetFocus::Construct(const FArguments& InArgs, TSharedRef<FCameraCo
 					LOCTEXT("LookLockOn", "aim held on target"),
 					LOCTEXT("LookLockOff", "aim is free"),
 					&FCameraConsoleState::bLookLocked)
+			]
+		]
+		// Look Lock offset sliders -- per explicit user request, appear ONLY while tracking+target+
+		// Look Lock are all true, right below the lock cards; Collapsed otherwise contributes zero
+		// height, so the sheet only grows upward (VAlign_Bottom overlay slot, SCameraConsoleViewfinder)
+		// when the condition is actually met, and shrinks back the instant it isn't.
+		+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 11.f, 0.f, 0.f)
+		[
+			SNew(SVerticalBox)
+			.Visibility_Lambda([this]() { return CanShowLookLockOffsets() ? EVisibility::Visible : EVisibility::Collapsed; })
+			+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 0.f, 0.f, 4.f)
+			[
+				SNew(SHorizontalBox)
+				+ SHorizontalBox::Slot().FillWidth(1.f).VAlign(VAlign_Center)
+				[
+					SNew(STextBlock)
+					.Text(LOCTEXT("LookLockOffsetLabel", "TARGET OFFSET"))
+					.Font(FTheatreAppStyle::Get().GetFontStyle("Theatre.Font.Small"))
+					.ColorAndOpacity(FSlateColor(FTheatreAppStyle::Get().GetColor("Theatre.Colours.TextMuted")))
+				]
+				+ SHorizontalBox::Slot().AutoWidth()
+				[
+					// Per explicit user request: reverts all 3 offsets to zero (re-centring on the
+					// bbox centre) without having to drag each slider back individually.
+					SNew(STheatreIconButton)
+					.bFlat(true)
+					.Width(22.f)
+					.Height(22.f)
+					.IconSize(13.f)
+					.CornerRadius(6.f)
+					.IconColor(FSlateColor(FTheatreAppStyle::Get().GetColor("Theatre.Colours.TextSecondary")))
+					.Icon(FTheatreAppStyle::Get().GetBrush("Theatre.Icons.Undo"))
+					.OnClicked(this, &SCameraSheetFocus::OnRevertLookLockOffsetClicked)
+				]
+			]
+			+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 1.f)
+			[
+				SNew(SCameraScrubStrip)
+				.Label(LOCTEXT("OffsetUpDown", "Up / Down"))
+				.Suffix(LOCTEXT("MetreSuffix", " m"))
+				.MinValue(-LookLockOffsetRangeMetres)
+				.MaxValue(LookLockOffsetRangeMetres)
+				.StepSize(LookLockOffsetStepMetres)
+				.Value_Lambda([this]() { return State->LookLockOffsetUpCm / 100.f; })
+				.OnValueChanged_Lambda([this](float V) { OnLookLockOffsetChanged(V, &FCameraConsoleState::LookLockOffsetUpCm); })
+			]
+			+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 1.f)
+			[
+				SNew(SCameraScrubStrip)
+				.Label(LOCTEXT("OffsetLeftRight", "Left / Right"))
+				.Suffix(LOCTEXT("MetreSuffix", " m"))
+				.MinValue(-LookLockOffsetRangeMetres)
+				.MaxValue(LookLockOffsetRangeMetres)
+				.StepSize(LookLockOffsetStepMetres)
+				.Value_Lambda([this]() { return State->LookLockOffsetRightCm / 100.f; })
+				.OnValueChanged_Lambda([this](float V) { OnLookLockOffsetChanged(V, &FCameraConsoleState::LookLockOffsetRightCm); })
 			]
 		]
 	];
@@ -183,6 +288,10 @@ FReply SCameraSheetFocus::OnDisableTrackingClicked()
 		State->TrackingTargetDescription.Empty();
 		State->bFocusLocked = false;
 		State->bLookLocked = false;
+		// Per-target framing choice, not a standing preference like bSmoothTargetTransition (left
+		// untouched) -- a fresh target should start centred, not still nudged by the last one's offset.
+		State->LookLockOffsetRightCm = 0.f;
+		State->LookLockOffsetUpCm = 0.f;
 	}
 	ApplyFocusLock(false);
 	ApplyLookLock(false);
@@ -242,6 +351,14 @@ void SCameraSheetFocus::ApplyLookLock(bool bEnabled)
 	{
 		Cine->LookatTrackingSettings.bEnableLookAtTracking = true;
 		Cine->LookatTrackingSettings.ActorToTrack = State->TrackingTargetActor.Get();
+
+		// Per explicit user request: eases the rotation onto a (re)selected target instead of always
+		// snapping -- see SmoothLookAtInterpSpeed's own comment and CameraConsoleState.h's
+		// bSmoothTargetTransition field comment for why 0.f (the engine's own default) is a snap.
+		Cine->LookatTrackingSettings.LookAtTrackingInterpSpeed = State->bSmoothTargetTransition ? SmoothLookAtInterpSpeed : 0.f;
+
+		RecomputeLookAtOffset();
+
 		State->bEnableLookAtTracking = true;
 	}
 	else
@@ -249,6 +366,83 @@ void SCameraSheetFocus::ApplyLookLock(bool bEnabled)
 		Cine->LookatTrackingSettings.bEnableLookAtTracking = false;
 		State->bEnableLookAtTracking = false;
 	}
+}
+
+void SCameraSheetFocus::RecomputeLookAtOffset()
+{
+	if (!State.IsValid() || !State->bLookLocked || !State->TrackingTargetActor.IsValid())
+	{
+		return;
+	}
+	ACineCameraActor* Cine = Cast<ACineCameraActor>(State->CameraActor.Get());
+	if (!Cine)
+	{
+		return;
+	}
+
+	// Per explicit user request: aim at the target's bounding-box CENTER, not its pivot -- a
+	// character's pivot usually sits at its feet, so tracking it straight would tilt the frame down
+	// at the ground instead of covering the subject -- PLUS the 2 operator-adjustable offset sliders
+	// (State->LookLockOffsetRight/UpCm; Forward/Backward was removed per explicit user request), both
+	// added in the SAME local space. FinalLookat is computed every tick as
+	// BaseTransform.TransformPosition(RelativeOffset) (see ACineCameraActor::TickActor), i.e.
+	// RelativeOffset is a LOCAL-space point on the target, not a world offset -- converting the
+	// bbox's world-space Origin into the target's local space here means the WHOLE aim point (bbox
+	// centre + operator offset) rides along with the target's own translation/rotation every tick
+	// afterward, same as the engine's own tracking does for the pivot case, just re-centred on the
+	// subject (and nudged from there) instead of its feet.
+	AActor* Target = State->TrackingTargetActor.Get();
+	FVector Origin, BoxExtent;
+	Target->GetActorBounds(/*bOnlyCollidingComponents*/ false, Origin, BoxExtent);
+	const FVector BBoxCentreLocal = Target->GetActorTransform().InverseTransformPosition(Origin);
+	const FVector OperatorOffsetLocal(0.f, State->LookLockOffsetRightCm, State->LookLockOffsetUpCm);
+	Cine->LookatTrackingSettings.RelativeOffset = BBoxCentreLocal + OperatorOffsetLocal;
+}
+
+void SCameraSheetFocus::OnLookLockOffsetChanged(float NewValueMetres, float FCameraConsoleState::* Field)
+{
+	if (!State.IsValid())
+	{
+		return;
+	}
+	State.Get()->*Field = NewValueMetres * 100.f;
+	RecomputeLookAtOffset();
+}
+
+void SCameraSheetFocus::OnSmoothTransitionToggled(bool bNewValue)
+{
+	if (!State.IsValid())
+	{
+		return;
+	}
+	State->bSmoothTargetTransition = bNewValue;
+
+	// Live re-push -- otherwise the new setting would only take effect the next time Look Lock is
+	// (re)enabled or the target changes, not immediately, which reads as the toggle having no effect
+	// if Look Lock already happens to be on right now.
+	if (State->bLookLocked)
+	{
+		if (ACineCameraActor* Cine = Cast<ACineCameraActor>(State->CameraActor.Get()))
+		{
+			Cine->LookatTrackingSettings.LookAtTrackingInterpSpeed = bNewValue ? SmoothLookAtInterpSpeed : 0.f;
+		}
+	}
+}
+
+FReply SCameraSheetFocus::OnRevertLookLockOffsetClicked()
+{
+	if (State.IsValid())
+	{
+		State->LookLockOffsetRightCm = 0.f;
+		State->LookLockOffsetUpCm = 0.f;
+		RecomputeLookAtOffset();
+	}
+	return FReply::Handled();
+}
+
+bool SCameraSheetFocus::CanShowLookLockOffsets() const
+{
+	return CanUseLocks() && State.IsValid() && State->bLookLocked;
 }
 
 bool SCameraSheetFocus::IsTrackingMode() const

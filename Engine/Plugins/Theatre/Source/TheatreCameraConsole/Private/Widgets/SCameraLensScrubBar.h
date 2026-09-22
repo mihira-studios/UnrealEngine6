@@ -28,11 +28,20 @@
 #include "Widgets/SCompoundWidget.h"
 #include "CameraConsoleState.h"
 #include "Widgets/EConsoleLensField.h"
+#include "Types/SlateStructs.h"
 
 class SCameraLensScrubBar : public SCompoundWidget
 {
 public:
 	SLATE_BEGIN_ARGS(SCameraLensScrubBar) {}
+		/** The bar's own desired width -- bound by SCameraConsoleViewfinder to the right pill's own
+		 *  on-screen width (the Lens-pill fields this bar edits only ever open from the right pill).
+		 *  Applied via WidthOverride on this widget's OWN top-level SBox (see Construct), the same fix
+		 *  SCameraConsoleSheetHost needed -- a WidthOverride on the SBox that WRAPS this widget in
+		 *  SCameraConsoleViewfinder is inert (see that box's own construction comment), and this
+		 *  widget used to hardcode a fixed 400.f here regardless, which is the second, more direct
+		 *  reason it never matched the pill. */
+		SLATE_ATTRIBUTE(FOptionalSize, DesiredWidth)
 	SLATE_END_ARGS()
 
 	void Construct(const FArguments& InArgs, TSharedRef<FCameraConsoleState> InState);
@@ -70,6 +79,7 @@ private:
 	EVisibility GetBarVisibility() const;
 
 	TSharedPtr<FCameraConsoleState> State;
+	TAttribute<FOptionalSize> DesiredWidth;
 	EConsoleLensField ActiveField = EConsoleLensField::None;
 
 	/** Raw, unclamped drag accumulation feeding SCameraScrubRuler's tick phase -- see that class'

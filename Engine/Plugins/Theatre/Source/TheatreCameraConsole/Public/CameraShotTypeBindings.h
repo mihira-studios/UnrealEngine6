@@ -41,7 +41,40 @@ struct FShotBindingRow
 	 *  UP/DOWN regardless of which preset is showing, so a lock set on one preset is still in effect
 	 *  after switching to another. */
 	FName BindingId;
+
+	/** Per explicit user request: non-empty means this row DIMS/DISABLES with this text as its
+	 *  AxisTag whenever FCameraConsoleState::bLookLocked is true -- Look Lock's native per-frame
+	 *  tracking is driving this axis instead, so manual input on it is a dead no-op (see
+	 *  FCameraLiveOperationContext::ApplyMovementAndRotation), and the row must say so rather than
+	 *  silently doing nothing. Live (SCameraSheetShot::BuildBindingTable reads bLookLocked via a
+	 *  _Lambda, not baked in here), driven purely by the lock -- NOT by which target is selected or
+	 *  by Focus Lock, both of which stay unaffected. Empty => this row is never affected by Look Lock. */
+	FText LookLockOverrideNote;
+
+	/** Per explicit user request: non-empty means this row's Action text becomes this while
+	 *  bLookLocked is true, WITHOUT dimming/disabling the row -- e.g. Zolly's L-Stick UP/DOWN gains a
+	 *  second job (the dolly-zoom equation) instead of losing its first. A row is either
+	 *  disabled-with-a-note (LookLockOverrideNote) or given-a-different-job (this), never both. */
+	FText LookLockOverrideAction;
 };
+
+/** Sets Rows[i].LookLockOverrideNote (and, if given, LookLockOverrideAction) on the row matching Id --
+ *  by BindingId rather than a fragile array index, since GetShotTypeDefinitions' own row order isn't
+ *  meant to be load-bearing for callers. No-op (silently) if Id isn't found -- callers pass literal
+ *  BindingIds already used two lines above when authoring the same row, so a mismatch here is a typo
+ *  worth catching in review, not something to assert over. */
+inline void SetLookLockOverride(TArray<FShotBindingRow>& Rows, FName Id, const FText& Note, const FText& Action = FText())
+{
+	for (FShotBindingRow& Row : Rows)
+	{
+		if (Row.BindingId == Id)
+		{
+			Row.LookLockOverrideNote = Note;
+			Row.LookLockOverrideAction = Action;
+			return;
+		}
+	}
+}
 
 /** One selectable entry in the Shot sheet's 3-card list. */
 struct FShotTypeDefinition
@@ -65,8 +98,13 @@ inline const TArray<FShotTypeDefinition>& GetShotTypeDefinitions()
 		{
 			FShotBindingRow R;
 			R.InputName = Input;
-			R.Action = Action;
-			R.AxisTag = bDisabled ? TEXT("disabled") : Axis;
+			// Per explicit user request: a disabled row never writes anything next to the key --
+			// "Not used for this shot" belongs ONLY on the right (SCameraSheetShot::BuildBindingTable),
+			// never duplicated into the Action column too. Callers below no longer need to (and
+			// shouldn't) pass that text as Action for a disabled row; this is the single point of
+			// truth so it can't drift back.
+			R.Action = bDisabled ? FText::GetEmpty() : Action;
+			R.AxisTag = Axis;
 			R.bDisabled = bDisabled;
 			R.bChangedByPreset = bChanged;
 			R.BindingId = BindingId;
@@ -77,10 +115,21 @@ inline const TArray<FShotTypeDefinition>& GetShotTypeDefinitions()
 		// Left/Right steps movement speed (the existing Dolly/Truck/Pedestal gear), regardless of
 		// shot type or the old-wiring D-pad hold-toggle system they replace while the console is open.
 		// Not lockable (NAME_None) -- utility dials, not camera axes.
-		auto SpeedRows = [&Row]() -> TArray<FShotBindingRow>
+		//
+		// bRotationDialOverridden (per explicit user request): Free/Dolly In-Out pass true so the
+		// D-Pad UP/DOWN row ALSO shows "overridden by tracking" under Look Lock -- rotation speed only
+		// ever affected R-Stick's rate, which Look Lock already zeroes, so the dial itself is moot.
+		// Zolly passes false: its R-Stick is unconditionally disabled by the PRESET regardless of
+		// tracking, so the dial is already moot there with or without Look Lock -- no NEW note needed.
+		auto SpeedRows = [&Row](bool bRotationDialOverridden) -> TArray<FShotBindingRow>
 		{
+			FShotBindingRow RotSpeedRow = Row(TEXT("D-Pad UP/DOWN"), NSLOCTEXT("CameraShotTypeBindings", "BindRotSpeed", "Rotation speed +/-"), TEXT("R-Speed"), NAME_None, false, false);
+			if (bRotationDialOverridden)
+			{
+				RotSpeedRow.LookLockOverrideNote = NSLOCTEXT("CameraShotTypeBindings", "OverrideTracking", "These are now overridden by tracking.");
+			}
 			return {
-				Row(TEXT("D-Pad UP/DOWN"), NSLOCTEXT("CameraShotTypeBindings", "BindRotSpeed", "Rotation speed +/-"), TEXT("R-Speed"), NAME_None, false, false),
+				RotSpeedRow,
 				Row(TEXT("D-Pad LEFT/RIGHT"), NSLOCTEXT("CameraShotTypeBindings", "BindMoveSpeed", "Movement speed +/-"), TEXT("M-Speed"), NAME_None, false, false),
 			};
 		};
@@ -100,7 +149,13 @@ inline const TArray<FShotTypeDefinition>& GetShotTypeDefinitions()
 			Row(TEXT("LT / RT"), NSLOCTEXT("CameraShotTypeBindings", "BindPedestal", "Pedestal down / up"), TEXT("Z+/-"), TEXT("LTRT"), false, false),
 			Row(TEXT("A"), NSLOCTEXT("CameraShotTypeBindings", "BindRecord", "Start / stop record"), TEXT("REC"), NAME_None, false, false),
 		};
-		Free.Bindings.Append(SpeedRows());
+		Free.Bindings.Append(SpeedRows(/*bRotationDialOverridden*/ true));
+		{
+			const FText OverrideNote = NSLOCTEXT("CameraShotTypeBindings", "OverrideTracking", "These are now overridden by tracking.");
+			SetLookLockOverride(Free.Bindings, TEXT("RStickY"), OverrideNote);
+			SetLookLockOverride(Free.Bindings, TEXT("RStickX"), OverrideNote);
+			SetLookLockOverride(Free.Bindings, TEXT("LBRB"), OverrideNote);
+		}
 		Out.Add(Free);
 
 		FShotTypeDefinition DollyInOut;
@@ -112,27 +167,44 @@ inline const TArray<FShotTypeDefinition>& GetShotTypeDefinitions()
 			Row(TEXT("L-Stick LEFT/RIGHT"), NSLOCTEXT("CameraShotTypeBindings", "BindTruck", "Truck left / right"), TEXT("X+/-"), TEXT("LStickX"), false, false),
 			Row(TEXT("R-Stick UP/DOWN"), NSLOCTEXT("CameraShotTypeBindings", "BindTilt", "Tilt up / down"), TEXT("Rot X"), TEXT("RStickY"), false, false),
 			Row(TEXT("R-Stick LEFT/RIGHT"), NSLOCTEXT("CameraShotTypeBindings", "BindPan", "Pan left / right"), TEXT("Rot Z"), TEXT("RStickX"), false, false),
-			Row(TEXT("LB / RB"), NSLOCTEXT("CameraShotTypeBindings", "BindDisabled", "Not used for this shot"), TEXT(""), NAME_None, true, true),
+			Row(TEXT("LB / RB"), FText::GetEmpty(), TEXT(""), NAME_None, true, true),
 			Row(TEXT("LT / RT"), NSLOCTEXT("CameraShotTypeBindings", "BindPedestal", "Pedestal down / up"), TEXT("Z+/-"), TEXT("LTRT"), false, false),
 			Row(TEXT("A"), NSLOCTEXT("CameraShotTypeBindings", "BindRecord", "Start / stop record"), TEXT("REC"), NAME_None, false, false),
 		};
-		DollyInOut.Bindings.Append(SpeedRows());
+		DollyInOut.Bindings.Append(SpeedRows(/*bRotationDialOverridden*/ true));
+		{
+			// Its own LB/RB row is ALREADY statically disabled by this preset (bDisabled=true, its own
+			// "Not used for this shot" note) -- a tracking override there would be redundant, so only
+			// the two rows this preset itself leaves live (R-Stick Tilt/Pan) need one.
+			const FText OverrideNote = NSLOCTEXT("CameraShotTypeBindings", "OverrideTracking", "These are now overridden by tracking.");
+			SetLookLockOverride(DollyInOut.Bindings, TEXT("RStickY"), OverrideNote);
+			SetLookLockOverride(DollyInOut.Bindings, TEXT("RStickX"), OverrideNote);
+		}
 		Out.Add(DollyInOut);
 
+		// Per explicit user request ("Zolly is perfectly made when in tracking, use the same when
+		// manual"): the dolly-zoom coupling is now Zolly's PERMANENT identity, not something that
+		// only turns on under tracking+Look Lock -- L-Stick UP/DOWN always drives Dolly AND focal
+		// length together (FCameraLiveOperationContext::ApplyMovementAndRotation falls back to the
+		// camera's own Manual Focus Distance as the reference when no tracked target is locked), and
+		// Truck/LB-RB are always "not used for this shot", not conditionally. Baked into the base
+		// preset here (bDisabled, like Dolly In/Out's own LB/RB above) rather than via
+		// SetLookLockOverride, since there is no longer a lock-dependent "before/after" for these 3
+		// rows to model.
 		FShotTypeDefinition Zolly;
 		Zolly.Id = TEXT("Zolly");
 		Zolly.DisplayName = NSLOCTEXT("CameraShotTypeBindings", "ShotZolly", "Zolly");
-		Zolly.Description = NSLOCTEXT("CameraShotTypeBindings", "ShotZollyDesc", "Dolly + Truck as usual, R-stick disabled, LB/RB zoom.");
+		Zolly.Description = NSLOCTEXT("CameraShotTypeBindings", "ShotZollyDesc", "L-Stick UP/DOWN pushes and zooms together (dolly-zoom); Truck/LB-RB unused.");
 		Zolly.Bindings = {
-			Row(TEXT("L-Stick UP/DOWN"), NSLOCTEXT("CameraShotTypeBindings", "BindDolly", "Dolly forward / back"), TEXT("Y+/-"), TEXT("LStickY"), false, false),
-			Row(TEXT("L-Stick LEFT/RIGHT"), NSLOCTEXT("CameraShotTypeBindings", "BindTruck", "Truck left / right"), TEXT("X+/-"), TEXT("LStickX"), false, false),
-			Row(TEXT("R-Stick UP/DOWN"), NSLOCTEXT("CameraShotTypeBindings", "BindDisabled", "Not used for this shot"), TEXT(""), NAME_None, true, true),
-			Row(TEXT("R-Stick LEFT/RIGHT"), NSLOCTEXT("CameraShotTypeBindings", "BindDisabled", "Not used for this shot"), TEXT(""), NAME_None, true, true),
-			Row(TEXT("LB / RB"), NSLOCTEXT("CameraShotTypeBindings", "BindZollyZoom", "Zoom out / in"), TEXT("Focal"), TEXT("LBRB"), false, true),
+			Row(TEXT("L-Stick UP/DOWN"), NSLOCTEXT("CameraShotTypeBindings", "BindZollyDollyZoom", "Push + zoom together (dolly-zoom)"), TEXT("Y+/-"), TEXT("LStickY"), false, true),
+			Row(TEXT("L-Stick LEFT/RIGHT"), FText::GetEmpty(), TEXT(""), NAME_None, true, true),
+			Row(TEXT("R-Stick UP/DOWN"), FText::GetEmpty(), TEXT(""), NAME_None, true, true),
+			Row(TEXT("R-Stick LEFT/RIGHT"), FText::GetEmpty(), TEXT(""), NAME_None, true, true),
+			Row(TEXT("LB / RB"), FText::GetEmpty(), TEXT(""), NAME_None, true, true),
 			Row(TEXT("LT / RT"), NSLOCTEXT("CameraShotTypeBindings", "BindPedestal", "Pedestal down / up"), TEXT("Z+/-"), TEXT("LTRT"), false, false),
 			Row(TEXT("A"), NSLOCTEXT("CameraShotTypeBindings", "BindRecord", "Start / stop record"), TEXT("REC"), NAME_None, false, false),
 		};
-		Zolly.Bindings.Append(SpeedRows());
+		Zolly.Bindings.Append(SpeedRows(/*bRotationDialOverridden*/ false));
 		Out.Add(Zolly);
 
 		return Out;

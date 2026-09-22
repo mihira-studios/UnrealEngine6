@@ -17,10 +17,11 @@
 // never actually delivered.
 //
 // Duplicates (never shares) FCameraLiveOperationContext's ChannelAccum/bLBHeld/bRBHeld/rate-constant
-// shape, matching this class's own established convention (its GearSpeeds/FocalRateMmPerSec/
-// RollRateDegPerSec were already independently duplicated, not shared, before this rewrite).
-// State->GearIndex/RotationGearIndex/LockedBindings ARE shared (they live on FCameraConsoleState,
-// not on either context) so a dial or lock set live carries over into the recording exactly.
+// shape, matching this class's own established convention (its FocalRateMmPerSec/RollRateDegPerSec
+// were already independently duplicated, not shared, before this rewrite).
+// State->MovementSpeedMultiplier/RotationSpeedMultiplier/LockedBindings ARE shared (they live on
+// FCameraConsoleState, not on either context) so a dial or lock set live carries over into the
+// recording exactly.
 
 #pragma once
 
@@ -51,13 +52,25 @@ private:
 	 *  In/Out), or are read by ApplyOptics for zoom (Zolly). Manual per-binding locks
 	 *  (State->LockedBindings) apply here too. */
 	void ApplyMotion(float DeltaTime);
-	/** Same fixed per-shot-type Focal handling as FCameraLiveOperationContext::ApplyOpticalChannels
-	 *  (Zolly only: standard-speed direct zoom via LB/RB, subject to the "LBRB" manual lock). */
-	void ApplyOptics(float DeltaTime);
+	/** Mirrors FCameraLiveOperationContext::ApplyLookLockOffset exactly (same duplicate-not-share
+	 *  convention as everything else in this class) -- "same stick feel before and during a take"
+	 *  must include the Look Lock offset staying live during a recording too. */
+	void ApplyLookLockOffset();
+
+	/** Mirrors FCameraLiveOperationContext::ClampToAxisLimits exactly (same duplicate-not-share
+	 *  convention as everything else in this class) -- anchored to THIS take's own BaseLocation/
+	 *  BaseRotation (captured in the constructor, i.e. wherever the camera was the instant recording
+	 *  armed), not whatever the live-operation context's anchor was. Each take gets its own travel
+	 *  range from its own start mark, which is the more useful shape for a repeatable move. */
+	void ClampToAxisLimits(FRotator& Rot, FVector& NewLocation) const;
 
 	// Per-channel raw analog accumulator, zeroed at the end of every Tick() -- mirrors, never shares,
 	// FCameraLiveOperationContext's ChannelAccum[6] of the same shape (indexed by EPhysicalChannel).
 	float ChannelAccum[6] = { 0.f, 0.f, 0.f, 0.f, 0.f, 0.f };
+
+	// Axis-limit anchor, captured once in the constructor -- see ClampToAxisLimits above.
+	FVector BaseLocation = FVector::ZeroVector;
+	FRotator BaseRotation = FRotator::ZeroRotator;
 
 	// LB/RB held -- same per-shot-type interpretation as FCameraLiveOperationContext's bLBHeld/
 	// bRBHeld (Roll for Free, unused for Dolly In/Out, zoom for Zolly).
