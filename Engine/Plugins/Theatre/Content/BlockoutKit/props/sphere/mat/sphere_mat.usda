@@ -26,7 +26,7 @@ def Scope "sphere" (
                 def Shader "Standard_Surface1"
                 {
                     uniform token info:id = "ND_standard_surface_surfaceshader"
-                    color3f inputs:base_color = (0.2, 0.75, 0.3)
+                    color3f inputs:base_color = (0.18, 0.18, 0.18)
                     token outputs:out
                 }
             }
@@ -34,7 +34,7 @@ def Scope "sphere" (
             def Shader "Preview"
             {
                 uniform token info:id = "UsdPreviewSurface"
-                color3f inputs:diffuseColor = (0.2, 0.75, 0.3)
+                color3f inputs:diffuseColor = (0.18, 0.18, 0.18)
                 float   inputs:roughness    = 0.8
                 float   inputs:metallic     = 0
                 token   outputs:surface

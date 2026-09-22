@@ -8,6 +8,9 @@
 #include "Data/FoleyDataBank.h"
 #include "TheatreStageSettings.generated.h"
 
+class ATheatreCharacterProxy;
+class USkeletalMesh;
+
 /**
  * 
  */
@@ -55,7 +58,44 @@ public:
 
 	UPROPERTY(EditAnywhere, Config, Category = Simulation)
 	TSubclassOf<UAnimInstance> SimulationAnimBlueprintClass;
-	
+
+	/**
+	 * The pawn class the nav drive spawns for each character.
+	 *
+	 * MUST be a BLUEPRINT child of ATheatreCharacterProxy for the locomotion ABP to do anything.
+	 * SandboxCharacter_Mover_ABP reads S_CharacterPropertiesForAnimation through
+	 * BPI_SandboxCharacter_Pawn, which is a Blueprint interface - C++ cannot implement one. The
+	 * result of that read sets HasMover, and HasMover gates BOTH of the ABP's update events, so
+	 * a proxy that does not implement the interface animates NOTHING, silently, in its reference
+	 * pose with no error anywhere.
+	 *
+	 * Unset falls back to the bare C++ ATheatreCharacterProxy - correct for a nav measurement
+	 * run, useless for animation. That fallback is deliberate: every formation result measured
+	 * to date was produced without a mesh, and it has to stay reproducible.
+	 */
+	UPROPERTY(EditAnywhere, Config, Category = Simulation)
+	TSubclassOf<ATheatreCharacterProxy> SimulationProxyClass;
+
+	/**
+	 * Skeletal mesh worn by a nav-drive proxy, so a blocking run can be watched rather than read
+	 * off a log and an OBJ dump.
+	 *
+	 * SOFT, and deliberately: the Theatre module must load in a shell with no locomotion content
+	 * mounted at all. A hard reference here would make every proxy drag a mannequin and its skeleton
+	 * into memory on module load, and would hard-fail the load outright when the content plugin is
+	 * absent - which it is, on any machine that has not taken the TheatreLocomotion payload.
+	 *
+	 * UNSET IS A SUPPORTED STATE AND MEANS "no mesh": the proxy stays a bare collider and the drive
+	 * behaves exactly as it did before this existed. Every measured formation result to date was
+	 * produced that way, and that must remain reproducible.
+	 *
+	 * NOTE that SimulationAnimBlueprintClass above is ALSO unset in every shipped ini. A mesh with no
+	 * anim class renders in its reference pose - it slides along the path in a T-pose. That is not a
+	 * bug in this setting; it is the other one not being filled in.
+	 */
+	UPROPERTY(EditAnywhere, Config, Category = Simulation)
+	TSoftObjectPtr<USkeletalMesh> SimulationSkeletalMesh;
+
 	UPROPERTY(EditAnywhere, Config, Category = Audio)
 	TSoftObjectPtr<UFoleyDataBank> DefaultFoleyDataBank;
 	

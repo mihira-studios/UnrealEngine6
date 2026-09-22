@@ -1,4 +1,4 @@
-// Copyright Epic Games, Inc. All Rights Reserved.
+﻿// Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "Theatre.h"
 #include "HAL/IConsoleManager.h"
@@ -192,6 +192,16 @@ void FTheatreModule::StartupModule()
 			TEXT("Move a nav mark relative to where it is. "
 				"Usage: Theatre.NavMarkNudge <characterIndex> <start|goal> <dx> <dy> <dz>."),
 			FConsoleCommandWithArgsDelegate::CreateStatic(&TheatreNavGroup::RunNavMarkNudge)
+		)
+	);
+
+	NavMarkActionConsoleCmd = MakeShareable(
+		new FAutoConsoleCommand(
+			TEXT("Theatre.NavMarkAction"),
+			TEXT("Author what a character does on arrival at a nav mark - a hold, a turn, or both. "
+				"Usage: Theatre.NavMarkAction <characterIndex> <start|goal|viaN> <holdSeconds> "
+				"[travel | arrow <yawDeg> | rel <deltaDeg>] [turnfirst]."),
+			FConsoleCommandWithArgsDelegate::CreateStatic(&TheatreNavGroup::RunNavMarkAction)
 		)
 	);
 

@@ -28,6 +28,9 @@
 
 #include "CoreMinimal.h"
 #include "GameFramework/Actor.h"
+
+#include "Blocking/TheatreNavAction.h"
+
 #include "TheatreNavMark.generated.h"
 
 class UBillboardComponent;
@@ -42,7 +45,16 @@ enum class ETheatreNavMarkRole : uint8
 
 	/** Where the character must finish. A mark is a mark — the solve reports it as infeasible
 	 *  rather than relocating it (ADR 33 A6), so place it on walkable ground. */
-	Goal UMETA(DisplayName = "Goal")
+	Goal UMETA(DisplayName = "Goal"),
+
+	/** An intermediate mark the route must pass THROUGH, in SequenceIndex order.
+	 *
+	 *  A via mark is a routing constraint, not an annotation. The solve runs leg by leg — start to
+	 *  via 0, via 0 to via 1, ... to goal — and concatenates. It deliberately does not attach the
+	 *  director's instruction to whichever waypoint the solver happened to invent nearest the mark:
+	 *  that reads correctly on a straight run and puts the turn metres away from where it was placed
+	 *  the moment the corridor bends, which is the only case a via mark is placed in. */
+	Via UMETA(DisplayName = "Via")
 };
 
 
@@ -60,9 +72,25 @@ public:
 		meta = (ClampMin = "0", UIMin = "0"))
 	int32 CharacterIndex = 0;
 
-	/** Start or Goal. Exactly one of each is required per CharacterIndex. */
+	/** Start, Goal or Via. Exactly one Start and one Goal are required per CharacterIndex; Via marks
+	 *  are optional and may repeat. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Theatre|Nav")
 	ETheatreNavMarkRole MarkRole = ETheatreNavMarkRole::Start;
+
+	/** Order among the Via marks of one character. Ignored for Start and Goal.
+	 *
+	 *  EXPLICIT, for the same reason CharacterIndex is: ordering via marks by distance along the
+	 *  start-to-goal line reads correctly on a straight corridor and orders them backwards on a route
+	 *  that doubles back — which is the route this feature was asked for. Ties are an error and are
+	 *  reported rather than broken arbitrarily. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Theatre|Nav",
+		meta = (ClampMin = "0", UIMin = "0", EditCondition = "MarkRole == ETheatreNavMarkRole::Via"))
+	int32 SequenceIndex = 0;
+
+	/** What the character does on arrival here — hold, turn, or both. Default is a no-op, so a mark
+	 *  behaves exactly as it did before this existed. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Theatre|Nav", meta = (ShowOnlyInnerProperties))
+	FTheatreNavAction Action;
 
 	/** Unticked marks are ignored by Theatre.NavGroupFromWorld.
 	 *

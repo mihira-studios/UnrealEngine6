@@ -1,4 +1,4 @@
-// Copyright Epic Games, Inc. All Rights Reserved.
+﻿// Copyright Epic Games, Inc. All Rights Reserved.
 
 #pragma once
 
@@ -69,6 +69,7 @@ private:
 	TSharedPtr<class FAutoConsoleCommand> NavMarkAddConsoleCmd;
 	TSharedPtr<class FAutoConsoleCommand> NavMarkFromPrimConsoleCmd;
 	TSharedPtr<class FAutoConsoleCommand> NavMarkNudgeConsoleCmd;
+	TSharedPtr<class FAutoConsoleCommand> NavMarkActionConsoleCmd;
 	TSharedPtr<class FAutoConsoleCommand> NavMarkListConsoleCmd;
 	TSharedPtr<class FAutoConsoleCommand> NavMarkClearConsoleCmd;
 	TSharedPtr<class FAutoConsoleCommand> NavGroupDriveConsoleCmd;

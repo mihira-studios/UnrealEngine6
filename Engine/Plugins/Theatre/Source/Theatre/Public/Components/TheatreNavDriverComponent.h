@@ -64,6 +64,8 @@
 // =====================================================================================
 
 #include "CoreMinimal.h"
+
+#include "Blocking/TheatreNavAction.h"
 #include "Components/ActorComponent.h"
 #include "AI/Navigation/NavigationTypes.h"
 #include "GameFramework/NavMovementInterface.h"
@@ -85,6 +87,15 @@ class UTheatreTrajectoryPredictor;
  * was never reached", i.e. a false negative on the question this component exists to
  * answer. Do not add a second one.
  */
+/** Phases of an authored standing action. A pure hold never enters Turn; a pure turn never enters Hold. */
+UENUM()
+enum class ETheatreStandingPhase : uint8
+{
+	None,
+	Hold,
+	Turn
+};
+
 UCLASS(ClassGroup = (Navigation), meta = (BlueprintSpawnableComponent))
 class THEATRE_API UTheatreNavDriverComponent : public UActorComponent, public INavMovementInterface
 {
@@ -148,6 +159,24 @@ public:
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Theatre|Nav Movement", meta = (ForceUnits = "deg/s"))
 	float TurningRateDegS = 500.0f;
+
+	/**
+	 * Yaw rate for an AUTHORED STANDING TURN, which is a different number from TurningRateDegS and
+	 * must stay one.
+	 *
+	 * TurningRateDegS is Mover's 500 deg/s - a 180 degree turn in 0.36s. That is correct for yaw
+	 * chasing a velocity vector, where the turn is a correction nobody is meant to read. It is
+	 * completely wrong for a turn the director ASKED for and the camera is pointed at: the actor
+	 * would finish rotating a second before the animation did, and the mesh would spend the
+	 * remainder shuffling its feet on a body that had already stopped turning.
+	 *
+	 * C++ IS THE AUTHORITY ON DURATION AND THE ABP MATCHES IT, not the other way round. The driver
+	 * publishes GetStandingTurnDurationSeconds() and the animation graph scales its play rate to fit.
+	 * Deriving the rate from the AnimSequence instead would put the asset on the critical path of a
+	 * component that must work with no mesh attached at all, and would give two owners to one number.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Theatre|Nav Movement", meta = (ForceUnits = "deg/s", ClampMin = "1.0"))
+	float StandingTurnRateDegS = 120.0f;
 
 	/**
 	 * Whether the driver resolves its own height against world geometry each tick.
@@ -284,6 +313,84 @@ public:
 	/** Angular velocity in degrees/sec as (Roll, Pitch, Yaw), per FRotator::Euler(). */
 	FVector GetAngularVelocityDegrees() const { return CurrentAngularVelocityDegrees; }
 
+	// ---- Authored standing actions (hold / turn in place). ------------------------------------
+
+	/**
+	 * Begin an authored hold-and-or-turn. Planar motion is suppressed until it completes.
+	 *
+	 * @param InAction           The authored instruction, straight off the mark.
+	 * @param InTravelDirection  The direction the character arrived travelling, used to resolve a
+	 *                           RelativeDelta turn. Ignored for the other facing modes.
+	 *
+	 * THE PATH FOLLOWER NEEDS NO TELLING. UPathFollowingComponent advances on the agent's POSITION
+	 * relative to the current segment, so an agent that does not move does not advance, and the hold
+	 * costs no cooperation from it. Its BLOCK DETECTION is the exception and is handled - see the
+	 * .cpp. An agent that stands still for three seconds is precisely what that feature exists to
+	 * abort, and it would abort the move mid-path with a Blocked result that reads as a nav failure.
+	 */
+	void BeginStandingAction(const FTheatreNavAction& InAction, const FVector& InTravelDirection);
+
+	/** True while a hold or an authored turn is in progress. Motion is suppressed throughout. */
+	bool IsPerformingStandingAction() const { return StandingPhase != ETheatreStandingPhase::None; }
+
+	/**
+	 * Cap the cruise speed for the approach to an authored mark. Negative clears it.
+	 *
+	 * A CAP, NOT A COMMAND, and that distinction is what makes it safe. PathFollowing still owns the
+	 * direction and its own throttle; this only lowers the ceiling ComputeVelocity integrates
+	 * towards, so nothing here can move the agent somewhere the follower did not send it.
+	 *
+	 * WHY THE CALLER SHAPES THE RAMP AND NOT THIS COMPONENT. PathFollowing brakes for the END of a
+	 * path, not for a waypoint in the middle of one, so a via mark arrives at full cruise with
+	 * throttle pinned at 1. Only the caller knows which waypoints are authored - this component has
+	 * never been told what a mark is, and giving it that knowledge would put the whole authored-action
+	 * concept inside a component whose job is to integrate a speed.
+	 */
+	void SetApproachSpeedLimitCmS(float InLimitCmS) { ApproachSpeedLimitCmS = InLimitCmS; }
+	void ClearApproachSpeedLimit() { ApproachSpeedLimitCmS = -1.0f; }
+
+	// ---- Reads for the animation graph. --------------------------------------------------------
+	//
+	// PUBLISHED AS PLAIN VALUES, WRITTEN ON THE GAME THREAD, READ ON THE ANIMATION WORKER. Marked
+	// BlueprintThreadSafe so they are legal inside a thread-safe update - which is mandatory here,
+	// not optional: an ABP that reads these from the game thread only would serialise the anim
+	// update behind the driver tick for every character in the group.
+	//
+	// The honesty about what that guarantees: each of these is an independent scalar or bool, so the
+	// worst a concurrent read can see is one value from this frame next to one from the last. There
+	// is no pointer, no container and no invariant spanning two of them, so there is nothing to tear
+	// into an invalid state. Do NOT extend this set with anything that has to agree with anything
+	// else in it without giving the pair a snapshot and a seqlock.
+
+	/** Horizontal speed in cm/s. The walk blendspace's only real input. */
+	UFUNCTION(BlueprintPure, Category = "Theatre|Animation", meta = (BlueprintThreadSafe))
+	float GetGroundSpeedCmS() const { return GroundSpeedCmS; }
+
+	/** Signed yaw rate in deg/s. Positive is a right turn. Drives lean and turn-in-walk blending. */
+	UFUNCTION(BlueprintPure, Category = "Theatre|Animation", meta = (BlueprintThreadSafe))
+	float GetYawRateDegS() const { return static_cast<float>(CurrentAngularVelocityDegrees.Z); }
+
+	/** True while an authored turn is actually rotating the actor. False during a pure hold. */
+	UFUNCTION(BlueprintPure, Category = "Theatre|Animation", meta = (BlueprintThreadSafe))
+	bool IsStandingTurn() const { return StandingPhase == ETheatreStandingPhase::Turn; }
+
+	/** True while standing still on an authored hold, with no turn in progress. */
+	UFUNCTION(BlueprintPure, Category = "Theatre|Animation", meta = (BlueprintThreadSafe))
+	bool IsHolding() const { return StandingPhase == ETheatreStandingPhase::Hold; }
+
+	/** SIGNED total rotation of the current authored turn, in degrees. Positive is a right turn.
+	 *
+	 *  The ABP picks its bucket from the magnitude (45 / 90 / 135 / 180) and its direction from the
+	 *  sign, then scales play rate by GetStandingTurnDurationSeconds() so the animation and the actor
+	 *  finish together. The residual between the bucket and the true angle is what the play-rate
+	 *  scale absorbs - that is the whole reason this is published as a float and not a bucket. */
+	UFUNCTION(BlueprintPure, Category = "Theatre|Animation", meta = (BlueprintThreadSafe))
+	float GetStandingTurnAngleDeg() const { return StandingTurnTotalDeg; }
+
+	/** How long the current authored turn will take, in seconds. The ABP's play-rate divisor. */
+	UFUNCTION(BlueprintPure, Category = "Theatre|Animation", meta = (BlueprintThreadSafe))
+	float GetStandingTurnDurationSeconds() const { return StandingTurnDurationSec; }
+
 	/**
 	 * The trajectory predictor for this agent, created on first request.
 	 *
@@ -349,6 +456,37 @@ private:
 
 	/** (Roll, Pitch, Yaw) deg/s, published for the predictor. Yaw-only in practice. */
 	FVector CurrentAngularVelocityDegrees = FVector::ZeroVector;
+
+	/** Cached horizontal speed, so the animation read is a load and not a square root per call. */
+	float GroundSpeedCmS = 0.0f;
+
+	/** Cruise ceiling for an authored-mark approach. Negative means no cap. */
+	float ApproachSpeedLimitCmS = -1.0f;
+
+	/** Advance the authored hold/turn. Returns true if it consumed the frame's motion. */
+	bool TickStandingAction(float DeltaTime);
+
+	/** Restore the path follower's block detection after a hold. Idempotent. */
+	void RestoreBlockDetection();
+
+	FTheatreNavAction StandingAction;
+	ETheatreStandingPhase StandingPhase = ETheatreStandingPhase::None;
+
+	/** Remaining seconds of the current phase. Hold only; the turn is driven by angle. */
+	float StandingHoldRemainingSec = 0.0f;
+
+	/** Absolute world yaw the authored turn is rotating toward. */
+	float StandingTargetYawDeg = 0.0f;
+
+	/** SIGNED total of the current turn, and how long it is budgeted. Published to the ABP. */
+	float StandingTurnTotalDeg = 0.0f;
+	float StandingTurnDurationSec = 0.0f;
+
+	/** True when the hold still owes a turn, i.e. bTurnBeforeHold was false. */
+	bool bStandingTurnPending = false;
+
+	/** True once this component switched block detection off, so it is only restored if we took it. */
+	bool bSuppressedBlockDetection = false;
 
 	UPROPERTY()
 	TObjectPtr<UTheatreTrajectoryPredictor> TrajectoryPredictor;

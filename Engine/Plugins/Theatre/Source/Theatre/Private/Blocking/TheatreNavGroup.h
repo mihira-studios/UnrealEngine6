@@ -82,6 +82,12 @@ namespace TheatreNavGroup
 	/** Theatre.NavMarkNudge <characterIndex> <start|goal> <dx> <dy> <dz> — relative move. */
 	void RunNavMarkNudge(const TArray<FString>& Args);
 
+	/** Theatre.NavMarkAction <characterIndex> <start|goal|viaN> <holdSeconds>
+	 *  [travel | arrow <yawDeg> | rel <deltaDeg>] [turnfirst] - author what the character
+	 *  does on arrival. The only way to set a hold or a turn in a shell with no details
+	 *  panel, and therefore the only way an unattended -ExecCmds run can author one. */
+	void RunNavMarkAction(const TArray<FString>& Args);
+
 	/** Theatre.NavMarkList — log every mark as a replayable NavMarkAdd line. */
 	void RunNavMarkList(const TArray<FString>& Args);
 

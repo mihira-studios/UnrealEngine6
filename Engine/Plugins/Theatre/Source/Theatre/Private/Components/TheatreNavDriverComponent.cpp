@@ -180,12 +180,32 @@ void UTheatreNavDriverComponent::TickComponent(float DeltaTime, ELevelTick TickT
 	const bool bWasSettling = bNeedsInitialGroundSettle;
 	const FVector StartLocation = UpdatedComponent.IsValid() ? UpdatedComponent->GetComponentLocation() : FVector::ZeroVector;
 
-	ApplyPlanarMotion(DeltaTime);
+	// AN AUTHORED HOLD OR TURN OWNS THE FRAME, AND OWNS IT BEFORE ANYTHING ELSE RUNS.
+	//
+	// It takes the whole planar step, not a scale on it: a hold that merely damped the speed would
+	// still creep off the mark the director placed, and the mark is the contract this is measured
+	// against (5.0cm acceptance). It also takes yaw, because UpdateOrientation turns toward the
+	// direction of TRAVEL and during a standing turn there is none - left to run it would spin the
+	// actor back to face a velocity of zero, which is whatever ToOrientationRotator does with a zero
+	// vector, and fight the authored target every frame.
+	//
+	// ResolveGround still runs. Z is not the standing action's business and a character holding for
+	// three seconds on a slope must still sit on it.
+	const bool bStandingActionOwnsFrame = TickStandingAction(DeltaTime);
 
-	// Order matters and is not arbitrary: orientation reads CurrentPlanarVelocity, which
-	// ApplyPlanarMotion has just written, and ResolveGround only touches Z so it cannot disturb
-	// either. Rotating before the motion would face the agent along last frame's velocity.
-	UpdateOrientation(DeltaTime);
+	if (!bStandingActionOwnsFrame)
+	{
+		ApplyPlanarMotion(DeltaTime);
+
+		// Order matters and is not arbitrary: orientation reads CurrentPlanarVelocity, which
+		// ApplyPlanarMotion has just written, and ResolveGround only touches Z so it cannot disturb
+		// either. Rotating before the motion would face the agent along last frame's velocity.
+		UpdateOrientation(DeltaTime);
+	}
+
+	// Published for the animation graph. Cached rather than computed per call because a blendspace
+	// and its transitions read it several times in one update, and Size2D is a square root.
+	GroundSpeedCmS = static_cast<float>(CurrentPlanarVelocity.Size2D());
 
 	if (bResolveGround)
 	{
@@ -317,7 +337,22 @@ void UTheatreNavDriverComponent::ApplyPlanarMotion(float DeltaTime)
 	VelocityParams.MoveDirectionIntent = PlanarDirection * FMath::Clamp(PendingThrottle, 0.0f, 1.0f);
 	VelocityParams.MoveInput = VelocityParams.MoveDirectionIntent;
 	VelocityParams.MoveInputType = EMoveInputType::DirectionalIntent;
+	// THE APPROACH CAP LOWERS THE CEILING, NEVER RAISES IT.
+	//
+	// The caller drops this as it closes on an authored mark, so the agent arrives ON the mark at
+	// walking-out speed instead of crossing a trigger radius at full cruise and having its velocity
+	// zeroed in a single frame. Measured 2026-09-22 before this existed: a stop from 188cm/s in one
+	// tick, 23cm short of the mark the director placed.
+	//
+	// Deceleration stays at its own (aggressive) value on purpose. The integrator only has to TRACK
+	// the cap, and the cap itself is the smooth curve - so the ramp a viewer sees is the caller's
+	// shape, while the integrator keeps the tight authority over speed that A5's 5cm mark tolerance
+	// depends on. Softening the integrator instead would slacken every stop in the system to fix one.
 	VelocityParams.MaxSpeed = GetMaxSpeedForNavMovement();
+	if (ApproachSpeedLimitCmS >= 0.0f)
+	{
+		VelocityParams.MaxSpeed = FMath::Min(VelocityParams.MaxSpeed, ApproachSpeedLimitCmS);
+	}
 	VelocityParams.Acceleration = GetEffectiveAccelerationCmS2();
 	VelocityParams.Deceleration = GetEffectiveDecelerationCmS2();
 	VelocityParams.Friction = GroundFriction;
@@ -492,18 +527,35 @@ void UTheatreNavDriverComponent::UpdateOrientation(float DeltaTime)
 	// Mover's own turn limiter, with Mover's own default rate (FGroundMoveParams::TurningRate =
 	// 500, GroundMovementUtils.h). Same argument as A1's reuse of ComputeVelocity: the GAS turn
 	// animations were authored against these numbers, so matching them is free fidelity.
-	// WorldToGravity is identity — Theatre's proxy is Z-up only, and ADR 32's world axis work
-	// established there is no other case to serve here.
-	const FRotator AngularVelocity = UMovementUtils::ComputeAngularVelocity(
-		CurrentRotation, DesiredRotation, FQuat::Identity, DeltaTime, TurningRateDegS);
+	//
+	// ComputeAngularVelocityDegrees, NOT the FRotator ComputeAngularVelocity, WHICH IS DEPRECATED
+	// (UE_DEPRECATED(5.7), "Rotator is no longer used for angular velocity" - MovementUtils.h:283)
+	// and is a hard compile error next release, not a warning. The WorldToGravity argument is gone
+	// with it, which costs nothing: this call passed FQuat::Identity because Theatre's proxy is
+	// Z-up only, per ADR 32's world axis work.
+	//
+	// THE SWAP IS BEHAVIOUR-PRESERVING HERE, AND ONLY HERE, FOR A REASON WORTH WRITING DOWN. The two
+	// functions clamp differently - the deprecated one per Euler COMPONENT, this one on vector
+	// MAGNITUDE - and that distinction was already load-bearing enough to be documented at the
+	// publish call below. It does not bite in this function because the rotation is yaw-only by
+	// construction: DesiredRotation has pitch and roll pinned to zero above, and NewRotation has
+	// them pinned again below. With exactly one non-zero component, per-component and magnitude
+	// clamping are the same clamp. Anything that ever lets pitch or roll through here changes that,
+	// and the turn limit would then behave differently than it did before this edit.
+	const FVector AngularVelocityDegrees = UMovementUtils::ComputeAngularVelocityDegrees(
+		CurrentRotation, DesiredRotation, DeltaTime, TurningRateDegS);
 
-	if (AngularVelocity.IsNearlyZero())
+	if (AngularVelocityDegrees.IsNearlyZero())
 	{
 		CurrentAngularVelocityDegrees = FVector::ZeroVector;
 		return;
 	}
 
-	FRotator NewRotation = CurrentRotation + AngularVelocity * DeltaTime;
+	// Z is the yaw term of a ROTATION VECTOR (axis * angle), which is the convention this whole
+	// component publishes in - see the note at the publish call below, and GetYawRateDegS which
+	// reads the same slot. For a yaw-only rotation that term is the yaw rate in deg/s directly.
+	FRotator NewRotation = CurrentRotation;
+	NewRotation.Yaw += AngularVelocityDegrees.Z * DeltaTime;
 	NewRotation.Pitch = 0.0f;
 	NewRotation.Roll = 0.0f;
 	UpdatedComponent->SetWorldRotation(NewRotation);
@@ -779,4 +831,261 @@ void UTheatreNavDriverComponent::UpdateNavAgent(const UObject& ObjectToUpdateFro
 		NavAgentProps.AgentRadius = BoundRadius;
 		NavAgentProps.AgentHeight = BoundHalfHeight * 2.0f;
 	}
+}
+
+// =====================================================================================
+// Authored standing actions.
+//
+// WHY THE PATH FOLLOWER IS NOT TOLD ANYTHING. UPathFollowingComponent advances its segment on the
+// agent's POSITION, so an agent that does not move does not advance and the hold needs no
+// cooperation from it. That is the whole reason this lives in the driver rather than in a custom
+// follower: suppressing motion IS the pause.
+//
+// THE ONE EXCEPTION IS BLOCK DETECTION, AND IT WOULD HAVE BITTEN SILENTLY. UPathFollowingComponent
+// enables it by default and samples every BlockDetectionInterval; an agent that has not moved far
+// enough across the sample window is declared blocked and the move is ABORTED with
+// EPathFollowingResult::Blocked. A three-second authored hold is a textbook trigger. The failure
+// would have surfaced as "the drive aborts partway on some characters" - a nav-looking symptom,
+// three layers from its cause.
+// =====================================================================================
+
+void UTheatreNavDriverComponent::BeginStandingAction(
+	const FTheatreNavAction& InAction, const FVector& InTravelDirection)
+{
+	if (!UpdatedComponent.IsValid())
+	{
+		return;
+	}
+
+	StandingAction = InAction;
+	StandingHoldRemainingSec = FMath::Max(0.0f, InAction.HoldSeconds);
+	StandingTurnTotalDeg = 0.0f;
+	StandingTurnDurationSec = 0.0f;
+	bStandingTurnPending = false;
+
+	const float CurrentYawDeg = static_cast<float>(UpdatedComponent->GetComponentRotation().Yaw);
+
+	// Resolve the target yaw. KeepTravelDirection resolves to no turn at all rather than to the
+	// current yaw, so that a hold authored on its own does not publish a zero-length turn the
+	// animation graph would still have to branch on.
+	bool bWantsTurn = false;
+	float TargetYawDeg = CurrentYawDeg;
+
+	switch (InAction.Facing)
+	{
+	case ETheatreNavFacing::UseMarkArrow:
+		TargetYawDeg = InAction.FacingYawDeg;
+		bWantsTurn = true;
+		break;
+
+	case ETheatreNavFacing::RelativeDelta:
+	{
+		// Relative to the direction of TRAVEL, not to the actor's current yaw. Those differ by
+		// whatever the rate limiter has not caught up on yet, and a director who says "turn 90 left
+		// at this mark" means 90 degrees off the way the character was walking - not 90 degrees off
+		// a facing that happened to still be mid-correction when it arrived.
+		const FVector Direction = InTravelDirection.GetSafeNormal2D();
+		const float BaseYawDeg = Direction.IsNearlyZero()
+			? CurrentYawDeg
+			: static_cast<float>(Direction.ToOrientationRotator().Yaw);
+
+		TargetYawDeg = BaseYawDeg + InAction.TurnDeltaDeg;
+		bWantsTurn = true;
+		break;
+	}
+
+	case ETheatreNavFacing::KeepTravelDirection:
+	default:
+		break;
+	}
+
+	if (bWantsTurn)
+	{
+		// SIGNED and wrapped to (-180, 180]. FindDeltaAngleDegrees does the wrap; doing it by hand
+		// is how a 350 degree spin gets authored by accident in place of a 10 degree correction.
+		StandingTurnTotalDeg = FMath::FindDeltaAngleDegrees(CurrentYawDeg, TargetYawDeg);
+		StandingTargetYawDeg = TargetYawDeg;
+
+		// Below a degree there is nothing to watch and the animation would be a pop. Treat it as no
+		// turn rather than as a very short one.
+		//
+		// AND SAY SO. Measured 2026-09-22: an authored `arrow 180` on a character that arrived facing
+		// 178.8 degrees was discarded here, and because the trace log sits at the BOTTOM of this
+		// function the whole action vanished without a single line - while the drive still reported
+		// "goal action complete". An authored instruction silently doing nothing, with a log that
+		// reads like it worked, is the exact failure mode the rest of this feature is built to refuse.
+		if (FMath::Abs(StandingTurnTotalDeg) < 1.0f)
+		{
+			UE_LOG(LogTheatreNavDriver, Log,
+				TEXT("[NavDriver] authored turn DISCARDED: %.2fdeg is below the 1.0deg floor (already "
+					 "facing %.1fdeg, wanted %.1fdeg). The hold, if any, still runs."),
+				StandingTurnTotalDeg, CurrentYawDeg, TargetYawDeg);
+
+			bWantsTurn = false;
+			StandingTurnTotalDeg = 0.0f;
+		}
+		else
+		{
+			StandingTurnDurationSec =
+				FMath::Abs(StandingTurnTotalDeg) / FMath::Max(1.0f, StandingTurnRateDegS);
+		}
+	}
+
+	if (!bWantsTurn && StandingHoldRemainingSec <= 0.0f)
+	{
+		StandingPhase = ETheatreStandingPhase::None;
+		return;
+	}
+
+	// Ordering. Both read completely differently on camera and neither is more correct, so it is the
+	// author's call and not a house rule - see FTheatreNavAction::bTurnBeforeHold.
+	if (bWantsTurn && (InAction.bTurnBeforeHold || StandingHoldRemainingSec <= 0.0f))
+	{
+		StandingPhase = ETheatreStandingPhase::Turn;
+	}
+	else
+	{
+		StandingPhase = ETheatreStandingPhase::Hold;
+		bStandingTurnPending = bWantsTurn;
+	}
+
+	// Stop dead. Carrying velocity into a hold would drift the character off the mark for as long as
+	// the ramp took to bleed out, which is exactly the error the mark acceptance measures.
+	//
+	// By the time this runs the approach cap has already brought the speed near zero, so this is now
+	// a rounding-off rather than the hard stop it used to be. It stays because the cap is advisory -
+	// a mark reached from a standing start, or one the ramp had no room to act on, must still not
+	// carry velocity into the hold.
+	ClearApproachSpeedLimit();
+	CurrentPlanarVelocity = FVector::ZeroVector;
+	PendingMoveDirection = FVector::ZeroVector;
+	PendingThrottle = 0.0f;
+
+	if (!bSuppressedBlockDetection)
+	{
+		if (const AActor* Owner = GetOwner())
+		{
+			if (UPathFollowingComponent* PathFollow = Owner->FindComponentByClass<UPathFollowingComponent>())
+			{
+				PathFollow->SetBlockDetectionState(false);
+				bSuppressedBlockDetection = true;
+			}
+		}
+	}
+
+	if (CVarNavDriverTrace.GetValueOnGameThread() != 0)
+	{
+		UE_LOG(LogTheatreNavDriver, Log,
+			TEXT("[NavDriver] STANDING ACTION begin  hold=%.2fs  turn=%+.1fdeg over %.2fs  order=%s"),
+			StandingHoldRemainingSec, StandingTurnTotalDeg, StandingTurnDurationSec,
+			InAction.bTurnBeforeHold ? TEXT("turn-then-hold") : TEXT("hold-then-turn"));
+	}
+}
+
+bool UTheatreNavDriverComponent::TickStandingAction(float DeltaTime)
+{
+	if (StandingPhase == ETheatreStandingPhase::None)
+	{
+		return false;
+	}
+
+	if (!UpdatedComponent.IsValid() || DeltaTime <= 0.0f)
+	{
+		return true;
+	}
+
+	// The agent is standing on its mark, by definition, for every phase of this.
+	CurrentPlanarVelocity = FVector::ZeroVector;
+	PendingMoveDirection = FVector::ZeroVector;
+	PendingThrottle = 0.0f;
+	CurrentAngularVelocityDegrees = FVector::ZeroVector;
+
+	if (StandingPhase == ETheatreStandingPhase::Hold)
+	{
+		StandingHoldRemainingSec -= DeltaTime;
+		if (StandingHoldRemainingSec > 0.0f)
+		{
+			return true;
+		}
+
+		StandingHoldRemainingSec = 0.0f;
+		StandingPhase = bStandingTurnPending
+			? ETheatreStandingPhase::Turn
+			: ETheatreStandingPhase::None;
+		bStandingTurnPending = false;
+
+		if (StandingPhase == ETheatreStandingPhase::None)
+		{
+			RestoreBlockDetection();
+		}
+		return true;
+	}
+
+	// ---- Turn -------------------------------------------------------------------------------
+	const FRotator CurrentRotation = UpdatedComponent->GetComponentRotation();
+	const float RemainingDeg = FMath::FindDeltaAngleDegrees(
+		static_cast<float>(CurrentRotation.Yaw), StandingTargetYawDeg);
+
+	const float StepDeg = StandingTurnRateDegS * DeltaTime;
+
+	if (FMath::Abs(RemainingDeg) <= StepDeg)
+	{
+		// LAND EXACTLY ON THE AUTHORED YAW. Stepping by the rate and stopping "close enough" leaves a
+		// residual of up to one frame of rotation, and the next path segment then starts from a
+		// facing nobody authored. Snap the last fraction of a degree.
+		FRotator Final = CurrentRotation;
+		Final.Yaw = StandingTargetYawDeg;
+		Final.Pitch = 0.0f;
+		Final.Roll = 0.0f;
+		UpdatedComponent->SetWorldRotation(Final);
+
+		CurrentAngularVelocityDegrees = FVector(0.0, 0.0, RemainingDeg / DeltaTime);
+
+		// Any hold budget still unspent belongs AFTER the turn - that is the turn-then-hold ordering,
+		// and it is the only way budget can survive to this point. In the hold-then-turn ordering the
+		// hold already ran itself down to zero before the turn started, so this reads false there
+		// without needing to consult bTurnBeforeHold a second time.
+		bStandingTurnPending = false;
+
+		if (StandingHoldRemainingSec > 0.0f)
+		{
+			StandingPhase = ETheatreStandingPhase::Hold;
+		}
+		else
+		{
+			StandingPhase = ETheatreStandingPhase::None;
+			RestoreBlockDetection();
+		}
+		return true;
+	}
+
+	const float SignedStep = FMath::Sign(RemainingDeg) * StepDeg;
+
+	FRotator NewRotation = CurrentRotation;
+	NewRotation.Yaw += SignedStep;
+	NewRotation.Pitch = 0.0f;
+	NewRotation.Roll = 0.0f;
+	UpdatedComponent->SetWorldRotation(NewRotation);
+
+	// Published from what we actually did, same rule as UpdateOrientation.
+	CurrentAngularVelocityDegrees = FVector(0.0, 0.0, SignedStep / DeltaTime);
+	return true;
+}
+
+void UTheatreNavDriverComponent::RestoreBlockDetection()
+{
+	if (!bSuppressedBlockDetection)
+	{
+		return;
+	}
+
+	if (const AActor* Owner = GetOwner())
+	{
+		if (UPathFollowingComponent* PathFollow = Owner->FindComponentByClass<UPathFollowingComponent>())
+		{
+			PathFollow->SetBlockDetectionState(true);
+		}
+	}
+
+	bSuppressedBlockDetection = false;
 }

@@ -1,4 +1,4 @@
-// Copyright 2026 Mihira Visual Labs
+﻿// Copyright 2026 Mihira Visual Labs
 
 #include "Blocking/TheatreNavGroup.h"
 
@@ -12,7 +12,9 @@
 #include "Blocking/TheatreNavRecast.h"
 #include "Blocking/TheatreNavTypes.h"
 
-#include "Actors/TheatreActor.h"
+#include "Actors/TheatreCharacterProxy.h"
+#include "Engine/SkeletalMesh.h"
+#include "TheatreStageSettings.h"
 #include "Actors/TheatreNavMark.h"
 #include "Components/TheatreNavDriverComponent.h"
 #include "Components/TheatrePathFollowingComponent.h"
@@ -60,8 +62,30 @@ namespace TheatreNavGroup
 			FVector StartUE = FVector::ZeroVector;
 			FVector GoalUE = FVector::ZeroVector;
 
+			/** Ordered intermediate marks the route must pass THROUGH. Empty is the common case. */
+			TArray<FVector> ViaUE;
+
+			/** One action per NODE, in route order: [0] start, [1 .. N] via, [N + 1] goal.
+			 *
+			 *  Always ViaUE.Num() + 2 entries, even when every one of them is a no-op, so an index into
+			 *  this array means the same thing whether or not the character has via marks. The
+			 *  alternative - a sparse map keyed by node - reads tidier and puts a lookup on the one
+			 *  path where a miss is indistinguishable from an authored no-op. */
+			TArray<FTheatreNavAction> NodeActions;
+
 			TheatreNavQuery::FTheatreNavPath Path;
 			bool bSolved = false;
+
+			/** Every node in route order, which is what the leg solve iterates. */
+			TArray<FVector> NodesInOrder() const
+			{
+				TArray<FVector> Nodes;
+				Nodes.Reserve(ViaUE.Num() + 2);
+				Nodes.Add(StartUE);
+				Nodes.Append(ViaUE);
+				Nodes.Add(GoalUE);
+				return Nodes;
+			}
 		};
 
 		/** The roster. Process-lifetime by design: the add/solve split exists so the marks stay visible
@@ -276,7 +300,10 @@ namespace TheatreNavGroup
 					TEXT("  CONVERGENCE: %d shared waypoint(s); tightest %.1fcm near %s.\n")
 					TEXT("  This is the single-file defect in the SOLVE — before any driving, animation ")
 					TEXT("or motion matching. It is what ADR 35 D2 and the formation offset exist to ")
-					TEXT("fix, and neither is built in this binary."),
+					TEXT("fix. BOTH ARE BUILT as of 2026-09-21, so if you are seeing this the formation ")
+					TEXT("pass did not RUN: either Theatre.Nav.Group.Formation is 0, fewer than two ")
+					TEXT("characters solved, or it was skipped because a character carries authored Via ")
+					TEXT("marks. One of the lines above this one says which."),
 					TotalShared, Tightest, *TightestAt.ToCompactString());
 			}
 			else
@@ -565,8 +592,27 @@ namespace TheatreNavGroup
 		//     placement is reproducible without saving a level.
 		// ---------------------------------------------------------------------------------------
 
-		static bool ParseRole(const FString& InText, ETheatreNavMarkRole& OutRole)
+		/**
+		 *  Parse a role token, including the VIA form that carries its own sequence number.
+		 *
+		 *  "via" / "v" is sequence 0; "via2" / "v2" is sequence 2. The number is part of the TOKEN
+		 *  rather than a sixth argument because Theatre.exe has no Place Actors panel - the console is
+		 *  how marks get placed there at all - and every existing NavMark command is five arguments.
+		 *  Adding an argument that is meaningful for exactly one role value is how a command line grows
+		 *  a shape nobody can remember.
+		 *
+		 *  SEQUENCE IS EXPLICIT EVEN THOUGH TYPING IT IS A NUISANCE. Defaulting every via to 0 and
+		 *  ordering by placement time would be friendlier right up to the first re-run, where the marks
+		 *  are recreated from a NavMarkList dump in whatever order it printed, and a route silently
+		 *  reorders itself between two runs that were supposed to be the same measurement.
+		 */
+		static bool ParseRole(const FString& InText, ETheatreNavMarkRole& OutRole, int32* OutSequence = nullptr)
 		{
+			if (OutSequence)
+			{
+				*OutSequence = 0;
+			}
+
 			if (InText.Equals(TEXT("start"), ESearchCase::IgnoreCase)
 				|| InText.Equals(TEXT("s"), ESearchCase::IgnoreCase))
 			{
@@ -580,20 +626,66 @@ namespace TheatreNavGroup
 				OutRole = ETheatreNavMarkRole::Goal;
 				return true;
 			}
-			return false;
+
+			FString Remainder;
+			if (InText.StartsWith(TEXT("via"), ESearchCase::IgnoreCase))
+			{
+				Remainder = InText.Mid(3);
+			}
+			else if (InText.StartsWith(TEXT("v"), ESearchCase::IgnoreCase))
+			{
+				Remainder = InText.Mid(1);
+			}
+			else
+			{
+				return false;
+			}
+
+			// An empty remainder is sequence 0; anything else must be a whole number and nothing else.
+			// Accepting "via-ish" junk here would place a mark at sequence 0 that the author believed
+			// was somewhere else in the route.
+			if (!Remainder.IsEmpty() && !Remainder.IsNumeric())
+			{
+				return false;
+			}
+
+			OutRole = ETheatreNavMarkRole::Via;
+			if (OutSequence && !Remainder.IsEmpty())
+			{
+				*OutSequence = FCString::Atoi(*Remainder);
+			}
+			return true;
 		}
 
 		static const TCHAR* RoleToString(ETheatreNavMarkRole InRole)
 		{
-			return InRole == ETheatreNavMarkRole::Start ? TEXT("start") : TEXT("goal");
+			switch (InRole)
+			{
+			case ETheatreNavMarkRole::Start: return TEXT("start");
+			case ETheatreNavMarkRole::Goal:  return TEXT("goal");
+			case ETheatreNavMarkRole::Via:   return TEXT("via");
+			default:                         return TEXT("?");
+			}
 		}
 
-		static ATheatreNavMark* FindMark(UWorld* InWorld, int32 InIndex, ETheatreNavMarkRole InRole)
+		static ATheatreNavMark* FindMark(
+			UWorld* InWorld, int32 InIndex, ETheatreNavMarkRole InRole, int32 InSequence = 0)
 		{
 			for (TActorIterator<ATheatreNavMark> It(InWorld); It; ++It)
 			{
 				ATheatreNavMark* Mark = *It;
-				if (Mark && Mark->CharacterIndex == InIndex && Mark->MarkRole == InRole)
+				if (!Mark)
+				{
+					continue;
+				}
+
+				// A character has ONE start and ONE goal, so those match on role alone. Via marks are
+				// identified by role AND sequence - without that, create-or-replace would treat every
+				// via of one character as the same mark and each new one would move the previous.
+				const bool bSequenceMatches =
+					InRole != ETheatreNavMarkRole::Via || Mark->SequenceIndex == InSequence;
+
+				if (Mark->CharacterIndex == InIndex && Mark->MarkRole == InRole && bSequenceMatches)
 				{
 					return Mark;
 				}
@@ -604,11 +696,11 @@ namespace TheatreNavGroup
 		/** Creates the mark if absent, moves it if present. Returns null only on a spawn failure. */
 		static ATheatreNavMark* PlaceMark(
 			UWorld* InWorld, int32 InIndex, ETheatreNavMarkRole InRole, const FVector& InLocation,
-			bool& bOutCreated)
+			bool& bOutCreated, int32 InSequence = 0)
 		{
 			bOutCreated = false;
 
-			if (ATheatreNavMark* Existing = FindMark(InWorld, InIndex, InRole))
+			if (ATheatreNavMark* Existing = FindMark(InWorld, InIndex, InRole, InSequence))
 			{
 				Existing->SetActorLocation(InLocation);
 				return Existing;
@@ -627,9 +719,16 @@ namespace TheatreNavGroup
 
 			Mark->CharacterIndex = InIndex;
 			Mark->MarkRole = InRole;
+			Mark->SequenceIndex = InSequence;
 
 #if WITH_EDITOR
-			Mark->SetActorLabel(FString::Printf(TEXT("NavMark_%d_%s"), InIndex, RoleToString(InRole)));
+			// The sequence is IN THE LABEL for via marks. In a shell with no outliner the label is the
+			// only place the route order is visible without opening a details panel, and "two vias at
+			// the same sequence" is a refusal at solve time - being able to read it off the viewport
+			// is the difference between a five-second fix and a re-run.
+			Mark->SetActorLabel(InRole == ETheatreNavMarkRole::Via
+				? FString::Printf(TEXT("NavMark_%d_via%d"), InIndex, InSequence)
+				: FString::Printf(TEXT("NavMark_%d_%s"), InIndex, RoleToString(InRole)));
 #endif
 
 			bOutCreated = true;
@@ -643,9 +742,10 @@ namespace TheatreNavGroup
 		using namespace Private;
 
 		ETheatreNavMarkRole Role = ETheatreNavMarkRole::Start;
+		int32 Sequence = 0;
 		FVector Location = FVector::ZeroVector;
 
-		if (!Args.IsValidIndex(1) || !ParseRole(Args[1], Role) || !ParseVector(Args, 2, Location))
+		if (!Args.IsValidIndex(1) || !ParseRole(Args[1], Role, &Sequence) || !ParseVector(Args, 2, Location))
 		{
 			UE_LOG(LogTheatreNavGroup, Error,
 				TEXT("Usage: Theatre.NavMarkAdd <characterIndex> <start|goal> <x> <y> <z>\n")
@@ -669,7 +769,7 @@ namespace TheatreNavGroup
 		}
 
 		bool bCreated = false;
-		ATheatreNavMark* Mark = PlaceMark(World, Index, Role, Location, bCreated);
+		ATheatreNavMark* Mark = PlaceMark(World, Index, Role, Location, bCreated, Sequence);
 		if (!Mark)
 		{
 			UE_LOG(LogTheatreNavGroup, Error, TEXT("Theatre.NavMarkAdd: failed to spawn the mark actor."));
@@ -688,8 +788,9 @@ namespace TheatreNavGroup
 		using namespace Private;
 
 		ETheatreNavMarkRole Role = ETheatreNavMarkRole::Start;
+		int32 Sequence = 0;
 
-		if (!Args.IsValidIndex(2) || !ParseRole(Args[1], Role))
+		if (!Args.IsValidIndex(2) || !ParseRole(Args[1], Role, &Sequence))
 		{
 			UE_LOG(LogTheatreNavGroup, Error,
 				TEXT("Usage: Theatre.NavMarkFromPrim <characterIndex> <start|goal> <primPath> [dx] [dy] [dz]\n")
@@ -743,7 +844,7 @@ namespace TheatreNavGroup
 		const int32 Index = FCString::Atoi(*Args[0]);
 
 		bool bCreated = false;
-		ATheatreNavMark* Mark = PlaceMark(World, Index, Role, Location, bCreated);
+		ATheatreNavMark* Mark = PlaceMark(World, Index, Role, Location, bCreated, Sequence);
 		if (!Mark)
 		{
 			UE_LOG(LogTheatreNavGroup, Error, TEXT("Theatre.NavMarkFromPrim: failed to spawn the mark actor."));
@@ -762,9 +863,10 @@ namespace TheatreNavGroup
 		using namespace Private;
 
 		ETheatreNavMarkRole Role = ETheatreNavMarkRole::Start;
+		int32 Sequence = 0;
 		FVector Delta = FVector::ZeroVector;
 
-		if (!Args.IsValidIndex(1) || !ParseRole(Args[1], Role) || !ParseVector(Args, 2, Delta))
+		if (!Args.IsValidIndex(1) || !ParseRole(Args[1], Role, &Sequence) || !ParseVector(Args, 2, Delta))
 		{
 			UE_LOG(LogTheatreNavGroup, Error,
 				TEXT("Usage: Theatre.NavMarkNudge <characterIndex> <start|goal> <dx> <dy> <dz>\n")
@@ -781,7 +883,7 @@ namespace TheatreNavGroup
 		}
 
 		const int32 Index = FCString::Atoi(*Args[0]);
-		ATheatreNavMark* Mark = FindMark(World, Index, Role);
+		ATheatreNavMark* Mark = FindMark(World, Index, Role, Sequence);
 		if (!Mark)
 		{
 			UE_LOG(LogTheatreNavGroup, Error,
@@ -795,6 +897,137 @@ namespace TheatreNavGroup
 		UE_LOG(LogTheatreNavGroup, Log,
 			TEXT("Theatre.NavMarkNudge: character %d %s  %s -> %s"),
 			Index, RoleToString(Role), *Was.ToCompactString(), *Mark->GetActorLocation().ToCompactString());
+	}
+
+
+	void RunNavMarkAction(const TArray<FString>& Args)
+	{
+		using namespace Private;
+
+		if (Args.Num() < 3)
+		{
+			UE_LOG(LogTheatreNavGroup, Error,
+				TEXT("Usage: Theatre.NavMarkAction <characterIndex> <start|goal|viaN> <holdSeconds> ")
+				TEXT("[travel | arrow <yawDeg> | rel <deltaDeg>] [turnfirst]\n")
+				TEXT("  Authors what the character DOES on arrival at that mark.\n")
+				TEXT("  travel  - no turn; yaw keeps tracking the direction of travel (the default).\n")
+				TEXT("  arrow   - turn to an absolute world yaw, and point the mark's arrow at it too, ")
+				TEXT("so the viewport shows what was authored.\n")
+				TEXT("  rel     - turn this many signed degrees off the direction of travel INTO the ")
+				TEXT("mark. Positive is a right turn.\n")
+				TEXT("  turnfirst - turn and then hold, instead of hold and then turn.\n")
+				TEXT("  Examples: Theatre.NavMarkAction 0 via0 2.5 rel -90\n")
+				TEXT("            Theatre.NavMarkAction 1 goal 0 arrow 135 turnfirst"));
+			return;
+		}
+
+		UWorld* World = GetEditorWorld();
+		if (!World)
+		{
+			UE_LOG(LogTheatreNavGroup, Error, TEXT("Theatre.NavMarkAction: no editor world."));
+			return;
+		}
+
+		const int32 Index = FCString::Atoi(*Args[0]);
+
+		ETheatreNavMarkRole Role = ETheatreNavMarkRole::Start;
+		int32 Sequence = 0;
+		if (!ParseRole(Args[1], Role, &Sequence))
+		{
+			UE_LOG(LogTheatreNavGroup, Error,
+				TEXT("Theatre.NavMarkAction: '%s' is not a role. Use start, goal, or via / viaN."),
+				*Args[1]);
+			return;
+		}
+
+		ATheatreNavMark* Mark = FindMark(World, Index, Role, Sequence);
+		if (!Mark)
+		{
+			UE_LOG(LogTheatreNavGroup, Error,
+				TEXT("Theatre.NavMarkAction: no %s mark for character %d. Place it first with ")
+				TEXT("Theatre.NavMarkAdd."),
+				RoleToString(Role), Index);
+			return;
+		}
+
+		FTheatreNavAction Action;
+		Action.HoldSeconds = FMath::Max(0.0f, FCString::Atof(*Args[2]));
+
+		// FACING IS OPTIONAL AND DEFAULTS TO NO TURN, so the two-argument form is a pure pause.
+		if (Args.IsValidIndex(3))
+		{
+			const FString& Mode = Args[3];
+
+			if (Mode.Equals(TEXT("travel"), ESearchCase::IgnoreCase))
+			{
+				Action.Facing = ETheatreNavFacing::KeepTravelDirection;
+			}
+			else if (Mode.Equals(TEXT("arrow"), ESearchCase::IgnoreCase))
+			{
+				if (!Args.IsValidIndex(4))
+				{
+					UE_LOG(LogTheatreNavGroup, Error,
+						TEXT("Theatre.NavMarkAction: 'arrow' needs a yaw in degrees."));
+					return;
+				}
+
+				Action.Facing = ETheatreNavFacing::UseMarkArrow;
+
+				// ROTATE THE MARK ACTOR TOO, not just the action.
+				//
+				// The roster resolves UseMarkArrow from the mark's own yaw, so setting the action
+				// without setting the actor would author a turn to whatever the mark happened to be
+				// pointing at - which, for a console-placed mark, is world +X. Worse, the arrow in the
+				// viewport would then disagree with the behaviour, and the arrow is the thing a
+				// director reads. One authority: the actor's yaw.
+				FRotator MarkRotation = Mark->GetActorRotation();
+				MarkRotation.Yaw = FCString::Atof(*Args[4]);
+				MarkRotation.Pitch = 0.0f;
+				MarkRotation.Roll = 0.0f;
+				Mark->SetActorRotation(MarkRotation);
+			}
+			else if (Mode.Equals(TEXT("rel"), ESearchCase::IgnoreCase))
+			{
+				if (!Args.IsValidIndex(4))
+				{
+					UE_LOG(LogTheatreNavGroup, Error,
+						TEXT("Theatre.NavMarkAction: 'rel' needs a signed delta in degrees."));
+					return;
+				}
+
+				Action.Facing = ETheatreNavFacing::RelativeDelta;
+				Action.TurnDeltaDeg = FMath::Clamp(FCString::Atof(*Args[4]), -180.0f, 180.0f);
+			}
+			else
+			{
+				UE_LOG(LogTheatreNavGroup, Error,
+					TEXT("Theatre.NavMarkAction: '%s' is not a facing mode. Use travel, arrow or rel."),
+					*Mode);
+				return;
+			}
+		}
+
+		for (int32 Arg = 4; Arg < Args.Num(); ++Arg)
+		{
+			if (Args[Arg].Equals(TEXT("turnfirst"), ESearchCase::IgnoreCase))
+			{
+				Action.bTurnBeforeHold = true;
+			}
+		}
+
+		Mark->Action = Action;
+
+		UE_LOG(LogTheatreNavGroup, Log,
+			TEXT("Theatre.NavMarkAction: character %d %s%s - hold %.2fs, %s, %s"),
+			Index, RoleToString(Role),
+			Role == ETheatreNavMarkRole::Via ? *FString::Printf(TEXT(" #%d"), Sequence) : TEXT(""),
+			Action.HoldSeconds,
+			Action.Facing == ETheatreNavFacing::UseMarkArrow
+				? *FString::Printf(TEXT("face %.1fdeg"), static_cast<float>(Mark->GetActorRotation().Yaw))
+				: (Action.Facing == ETheatreNavFacing::RelativeDelta
+					? *FString::Printf(TEXT("turn %+.1fdeg"), Action.TurnDeltaDeg)
+					: TEXT("no turn")),
+			Action.bTurnBeforeHold ? TEXT("turn then hold") : TEXT("hold then turn"));
 	}
 
 
@@ -832,7 +1065,11 @@ namespace TheatreNavGroup
 			{
 				return A.CharacterIndex < B.CharacterIndex;
 			}
-			return A.MarkRole < B.MarkRole;
+			if (A.MarkRole != B.MarkRole)
+			{
+				return A.MarkRole < B.MarkRole;
+			}
+			return A.SequenceIndex < B.SequenceIndex;
 		});
 
 		// Echoed as commands, not as a table. These actors are transient and die with the process; a
@@ -842,14 +1079,73 @@ namespace TheatreNavGroup
 			TEXT("Theatre.NavMarkList: %d mark(s). Copy the lines below to replay this placement:"),
 			Marks.Num());
 
+		int32 MarksWithActions = 0;
+
 		for (const ATheatreNavMark* Mark : Marks)
 		{
 			const FVector Location = Mark->GetActorLocation();
+
+			// THE SEQUENCE IS PART OF THE ROLE TOKEN IN A REPLAY LINE. Emitting a bare "via" would
+			// replay every via mark at sequence 0, which is a route silently reordering itself between
+			// two runs that were supposed to be the same measurement - the exact failure the explicit
+			// SequenceIndex exists to prevent, reintroduced by the tool that exists to preserve it.
+			const FString RoleToken = Mark->MarkRole == ETheatreNavMarkRole::Via
+				? FString::Printf(TEXT("via%d"), Mark->SequenceIndex)
+				: FString(RoleToString(Mark->MarkRole));
+
 			UE_LOG(LogTheatreNavGroup, Log,
 				TEXT("  Theatre.NavMarkAdd %d %s %.2f %.2f %.2f%s"),
-				Mark->CharacterIndex, RoleToString(Mark->MarkRole),
+				Mark->CharacterIndex, *RoleToken,
 				Location.X, Location.Y, Location.Z,
 				Mark->bEnabled ? TEXT("") : TEXT("      (DISABLED - ignored by NavGroupFromWorld)"));
+
+			if (!Mark->Action.IsNoOp())
+			{
+				++MarksWithActions;
+			}
+		}
+
+		// THE ACTIONS REPLAY TOO, as NavMarkAction lines after the placements.
+		//
+		// Ordered after, not interleaved, because NavMarkAction requires the mark to exist. A replay
+		// that restored positions but silently dropped the holds and turns would hand back a placement
+		// that looks identical and behaves differently - a character walking straight through a mark it
+		// was told to stand on - which is the whole failure this command exists to prevent.
+		if (MarksWithActions > 0)
+		{
+			UE_LOG(LogTheatreNavGroup, Log,
+				TEXT("  --- and the authored actions on %d mark(s): ---"), MarksWithActions);
+
+			for (const ATheatreNavMark* Mark : Marks)
+			{
+				if (Mark->Action.IsNoOp())
+				{
+					continue;
+				}
+
+				const FString RoleToken = Mark->MarkRole == ETheatreNavMarkRole::Via
+					? FString::Printf(TEXT("via%d"), Mark->SequenceIndex)
+					: FString(RoleToString(Mark->MarkRole));
+
+				FString Facing;
+				switch (Mark->Action.Facing)
+				{
+				case ETheatreNavFacing::UseMarkArrow:
+					Facing = FString::Printf(TEXT(" arrow %.2f"), Mark->GetActorRotation().Yaw);
+					break;
+				case ETheatreNavFacing::RelativeDelta:
+					Facing = FString::Printf(TEXT(" rel %.2f"), Mark->Action.TurnDeltaDeg);
+					break;
+				default:
+					Facing = TEXT(" travel");
+					break;
+				}
+
+				UE_LOG(LogTheatreNavGroup, Log,
+					TEXT("  Theatre.NavMarkAction %d %s %.2f%s%s"),
+					Mark->CharacterIndex, *RoleToken, Mark->Action.HoldSeconds, *Facing,
+					Mark->Action.bTurnBeforeHold ? TEXT(" turnfirst") : TEXT(""));
+			}
 		}
 	}
 
@@ -912,7 +1208,7 @@ namespace TheatreNavGroup
 
 		struct FGroupDriveAgent
 		{
-			TWeakObjectPtr<ATheatreActor> Actor;
+			TWeakObjectPtr<ATheatreCharacterProxy> Actor;
 			TWeakObjectPtr<UTheatrePathFollowingComponent> PathFollow;
 			FNavPathSharedPtr Path;
 			FDelegateHandle FinishedHandle;
@@ -923,6 +1219,15 @@ namespace TheatreNavGroup
 			 *  zero cross-track for a group that has not started moving — indistinguishable from a
 			 *  group in perfect single file. */
 			TArray<FVector> Planned;
+
+			/** Parallel to Planned. Copied at drive time so a re-solve mid-drive cannot move them. */
+			TArray<FTheatreNavAction> PlannedActions;
+
+			/** Next waypoint whose action has not yet fired. Only ever moves forward. */
+			int32 NextActionIndex = 0;
+
+			/** Set when the follower reports done but the goal mark still owes a hold or a turn. */
+			bool bAwaitingGoalAction = false;
 
 			TArray<FVector> Trace;
 			FVector GoalUE = FVector::ZeroVector;
@@ -978,13 +1283,199 @@ namespace TheatreNavGroup
 
 		static void FinishGroupDrive(const TCHAR* InWhy);
 
+		/**
+		 *  Fire an authored hold/turn when the character reaches the waypoint carrying it, and hold the
+		 *  drive open while one is running.
+		 *
+		 *  TRIGGER RADIUS IS DERIVED FROM SPEED, NOT CHOSEN. At 200 cm/s a 60Hz tick advances 3.3cm, so
+		 *  a radius at the 5cm mark acceptance would be a coin flip on whether any given tick lands
+		 *  inside it - and a missed trigger is a silently skipped instruction, not a visible error. Two
+		 *  ticks of travel is the smallest radius that cannot be stepped over. The cost is that the
+		 *  character stops up to that far short of the mark, which is why it is a floor of one tick's
+		 *  travel and not a fixed number someone would later have to tune per shot.
+		 *
+		 *  ONE-SHOT AND FORWARD-ONLY. NextActionIndex never goes backwards, so a character that
+		 *  re-enters a trigger radius while turning does not re-fire the turn it is already performing.
+		 */
+		static TAutoConsoleVariable<float> CVarMarkApproachDecelCmS2(
+			TEXT("Theatre.Nav.Group.MarkApproachDecelCmS2"), 400.0f,
+			TEXT("Deceleration, cm/s^2, used to SHAPE the approach to an authored mark - not the "
+				 "integrator's own DecelerationCmS2, which at 4000 gives a 5cm/25ms stop. 400 is "
+				 "about half a second and 50cm from a 200cm/s walk. Lower is gentler and starts the "
+				 "slow-down further out."),
+			ECVF_Default);
+
+		static void PumpAuthoredActions(FGroupDriveAgent& InOutAgent)
+		{
+			ATheatreCharacterProxy* Actor = InOutAgent.Actor.Get();
+			if (!Actor || InOutAgent.bFinished)
+			{
+				return;
+			}
+
+			UTheatreNavDriverComponent* Driver = Actor->GetNavDriver();
+			if (!Driver)
+			{
+				return;
+			}
+
+			// A character mid-hold or mid-turn is not available for anything else, and the drive is not
+			// over while one is running - see the goal case below.
+			if (Driver->IsPerformingStandingAction())
+			{
+				return;
+			}
+
+			if (InOutAgent.bAwaitingGoalAction)
+			{
+				InOutAgent.bAwaitingGoalAction = false;
+				InOutAgent.bFinished = true;
+				UE_LOG(LogTheatreNavGroup, Log,
+					TEXT("  [%d] goal action complete."), InOutAgent.Index);
+				return;
+			}
+
+			if (InOutAgent.PlannedActions.Num() != InOutAgent.Planned.Num())
+			{
+				return;
+			}
+
+			// Skip past everything with nothing to do, and past the goal - the goal's action is fired
+			// from the finish path, not from proximity, because the follower owns arrival there.
+			while (InOutAgent.NextActionIndex < InOutAgent.PlannedActions.Num() - 1
+				&& InOutAgent.PlannedActions[InOutAgent.NextActionIndex].IsNoOp())
+			{
+				++InOutAgent.NextActionIndex;
+			}
+
+			if (InOutAgent.NextActionIndex >= InOutAgent.PlannedActions.Num() - 1)
+			{
+				// Nothing authored left on this route. Release the cap so a character that has just
+				// finished its last via mark walks the remainder at full speed instead of inheriting
+				// whatever ceiling the approach left behind.
+				Driver->ClearApproachSpeedLimit();
+				return;
+			}
+
+			// ---- BRAKE INTO THE MARK, DO NOT TRIGGER NEAR IT ----------------------------------
+			//
+			// The first version fired the action the moment the character crossed a 25cm trigger
+			// radius and zeroed its velocity on the spot. Measured 2026-09-22: it stopped 23cm short
+			// of the mark, from 188cm/s, in ONE FRAME. Two separate problems with one cause - a goal
+			// mark is honoured to 5.0cm while a via mark, the same authoring gesture, was honoured to
+			// 23cm; and a walk-to-dead-stop in a single tick reads as a bug on camera no matter how
+			// correct every number in the log is.
+			//
+			// THE DECELERATION HERE IS NOT DecelerationCmS2, AND THAT IS THE POINT. At the shipped
+			// 4000 cm/s2 the physical braking distance from 200cm/s is 200^2/8000 = FIVE CENTIMETRES
+			// - a 25ms stop, which is the same snap wearing a ramp's clothing. This number is chosen
+			// for how the stop READS, not for what the integrator can achieve: 400 cm/s2 gives a 50cm
+			// approach over about half a second, which is roughly how a person stops walking.
+			const double ApproachDecelCmS2 = FMath::Max(1.0,
+				static_cast<double>(CVarMarkApproachDecelCmS2.GetValueOnGameThread()));
+
+			// Arrive to the same tolerance a goal mark is held to. One contract for both.
+			const double ArrivalCm = 5.0;
+
+			const FVector& Target = InOutAgent.Planned[InOutAgent.NextActionIndex];
+			const double DistCm = FVector::Dist2D(Actor->GetActorLocation(), Target);
+			const double SpeedCmS = Driver->GetGroundSpeedCmS();
+
+			const double BrakeFromCm = (SpeedCmS * SpeedCmS) / (2.0 * ApproachDecelCmS2) + ArrivalCm;
+
+			if (DistCm > BrakeFromCm)
+			{
+				// Still cruising. Release any cap from a previous mark so the character gets back to
+				// full speed between authored waypoints rather than crawling the rest of the route.
+				Driver->ClearApproachSpeedLimit();
+				return;
+			}
+
+			// v = sqrt(2 a s) - the speed that still brings the character to rest exactly on the mark.
+			Driver->SetApproachSpeedLimitCmS(static_cast<float>(
+				FMath::Sqrt(2.0 * ApproachDecelCmS2 * FMath::Max(0.0, DistCm - ArrivalCm))));
+
+			// FIRE ON ARRIVAL, WITH A STALL ESCAPE. Distance alone would hang the whole drive to its
+			// 60s timeout if the ramp ever settled a few millimetres outside the tolerance - the
+			// character would stand still, under a cap of zero, waiting to get closer. So: arrived, OR
+			// stopped and close enough that nothing further is going to happen.
+			const bool bArrived = DistCm <= ArrivalCm;
+			const bool bStalledShort = SpeedCmS < 5.0 && DistCm < 30.0;
+
+			if (!bArrived && !bStalledShort)
+			{
+				return;
+			}
+
+			if (bStalledShort && !bArrived)
+			{
+				UE_LOG(LogTheatreNavGroup, Warning,
+					TEXT("  [%d] authored waypoint %d reached by STALL, not arrival: stopped %.1fcm "
+						 "short at %.1fcm/s. The approach ramp undershot - raise "
+						 "Theatre.Nav.Group.MarkApproachDecelCmS2 if this is more than a centimetre."),
+					InOutAgent.Index, InOutAgent.NextActionIndex, DistCm, SpeedCmS);
+			}
+
+			// Direction of travel INTO the waypoint, which is what a RelativeDelta turn is measured
+			// from. Taken from the planned polyline rather than from the character's velocity: the
+			// velocity is already decaying into the corner and would bias the angle by however much
+			// the brake ramp had bled off.
+			// WALK BACK TO THE FIRST SEGMENT WITH REAL LENGTH.
+			//
+			// Taking Planned[i] - Planned[i-1] blind is what produced the -48.2 degree turn where -90
+			// was authored: the preceding waypoint was 0.0014cm away, which GetSafeNormal2D happily
+			// normalises into a direction made entirely of floating-point noise. Fix 1 removes that
+			// duplicate at the source; this is the independent guard, because a degenerate segment
+			// arriving from anywhere else - a future post-process, a formation rebuild, a mark dropped
+			// on top of a waypoint - would silently produce a wrong ANGLE rather than a visible error,
+			// and a wrong angle is not distinguishable from a bad authoring decision after the fact.
+			const double UsableSegmentCm = 1.0;
+
+			FVector TravelDirection = FVector::ZeroVector;
+			for (int32 Back = InOutAgent.NextActionIndex - 1; Back >= 0; --Back)
+			{
+				if (FVector::Dist2D(Target, InOutAgent.Planned[Back]) >= UsableSegmentCm)
+				{
+					TravelDirection = (Target - InOutAgent.Planned[Back]).GetSafeNormal2D();
+					break;
+				}
+			}
+
+			// Nothing behind it with length - the mark is the start of the route. Look FORWARD instead:
+			// a character standing on its first mark is about to travel along the first segment, and
+			// that is the direction a relative turn is authored against.
+			if (TravelDirection.IsNearlyZero())
+			{
+				for (int32 Fwd = InOutAgent.NextActionIndex + 1; Fwd < InOutAgent.Planned.Num(); ++Fwd)
+				{
+					if (FVector::Dist2D(InOutAgent.Planned[Fwd], Target) >= UsableSegmentCm)
+					{
+						TravelDirection = (InOutAgent.Planned[Fwd] - Target).GetSafeNormal2D();
+						break;
+					}
+				}
+			}
+
+			const FTheatreNavAction Action = InOutAgent.PlannedActions[InOutAgent.NextActionIndex];
+			++InOutAgent.NextActionIndex;
+
+			UE_LOG(LogTheatreNavGroup, Log,
+				TEXT("  [%d] reached authored waypoint %d (%.1fcm from the mark, at %.1fcm/s) - "
+					 "hold %.2fs%s"),
+				InOutAgent.Index, InOutAgent.NextActionIndex - 1, DistCm, SpeedCmS,
+				Action.HoldSeconds,
+				Action.Facing == ETheatreNavFacing::KeepTravelDirection ? TEXT("") : TEXT(", then turning"));
+
+			Driver->BeginStandingAction(Action, TravelDirection);
+		}
+
 		/** Logs one formation sample: where each character is, and the group's cross/along split. */
 		static void LogFormationSample(double InElapsedSeconds)
 		{
 			TArray<FVector> Positions;
 			for (const FGroupDriveAgent& Agent : GDriveAgents)
 			{
-				if (const ATheatreActor* Actor = Agent.Actor.Get())
+				if (const ATheatreCharacterProxy* Actor = Agent.Actor.Get())
 				{
 					Positions.Add(Actor->GetActorLocation());
 				}
@@ -1076,7 +1567,7 @@ namespace TheatreNavGroup
 			// the failure a formation change could introduce.
 			for (const FGroupDriveAgent& Agent : GDriveAgents)
 			{
-				const ATheatreActor* Actor = Agent.Actor.Get();
+				const ATheatreCharacterProxy* Actor = Agent.Actor.Get();
 				if (!Actor)
 				{
 					UE_LOG(LogTheatreNavGroup, Warning,
@@ -1208,7 +1699,7 @@ namespace TheatreNavGroup
 		// invisible until it shows up as a nonsense formation number.
 		for (FGroupDriveAgent& Old : GDriveAgents)
 		{
-			if (ATheatreActor* Actor = Old.Actor.Get())
+			if (ATheatreCharacterProxy* Actor = Old.Actor.Get())
 			{
 				World->DestroyActor(Actor);
 			}
@@ -1259,7 +1750,7 @@ namespace TheatreNavGroup
 			const FVector StartUE = Member.Path.WaypointsUE[0];
 
 			// SPAWN HEIGHT. StartUE is a path waypoint, which sits on the navmesh at FEET height, and
-			// ATheatreActor's root is its collider. Spawning at StartUE would bury the feet
+			// ATheatreCharacterProxy's root is its collider. Spawning at StartUE would bury the feet
 			// AgentHeight/2 below the walkable surface and the driver would spend the run climbing out.
 			// Same lift, same reason, as TheatreNavDrive.
 			const FVector SpawnLocation = StartUE + FVector(0.0, 0.0, AgentHeightCm * 0.5);
@@ -1267,13 +1758,46 @@ namespace TheatreNavGroup
 			FActorSpawnParameters SpawnParams;
 			SpawnParams.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
 
-			ATheatreActor* Actor = World->SpawnActor<ATheatreActor>(
-				ATheatreActor::StaticClass(), SpawnLocation, FRotator::ZeroRotator, SpawnParams);
+			// SPAWN FACING THE FIRST SEGMENT, NOT WORLD +X.
+			//
+			// FRotator::ZeroRotator was a live artifact, not a neutral default: a character whose route
+			// heads south began every run facing east and was whipped round by the 500 deg/s orientation
+			// limiter inside the first third of a second WHILE ALREADY TRANSLATING. That is a pivot on
+			// the move - the loudest thing a previz character can do - and it happened on every drive,
+			// on every character whose path did not happen to start heading +X.
+			FRotator SpawnRotation = FRotator::ZeroRotator;
+			if (Member.Path.WaypointsUE.Num() >= 2)
+			{
+				const FVector FirstSegment =
+					(Member.Path.WaypointsUE[1] - Member.Path.WaypointsUE[0]).GetSafeNormal2D();
+				if (!FirstSegment.IsNearlyZero())
+				{
+					SpawnRotation = FirstSegment.ToOrientationRotator();
+					SpawnRotation.Pitch = 0.0f;
+					SpawnRotation.Roll = 0.0f;
+				}
+			}
+
+			// THE CONFIGURED BLUEPRINT, NOT THE C++ CLASS, WHENEVER ONE IS SET.
+			//
+			// Only a Blueprint child can implement BPI_SandboxCharacter_Pawn, and without that interface
+			// the locomotion ABP's HasMover gate is false and NOTHING animates - silently, in the
+			// reference pose, with no error anywhere. Spawning the bare C++ class is the right answer for
+			// a nav measurement run and the wrong one for anything with a mesh on it, so the fallback is
+			// kept and said out loud when a mesh is also configured.
+			UClass* ProxyClass = UTheatreStageSettings::Get().SimulationProxyClass.Get();
+			if (!ProxyClass)
+			{
+				ProxyClass = ATheatreCharacterProxy::StaticClass();
+			}
+
+			ATheatreCharacterProxy* Actor = World->SpawnActor<ATheatreCharacterProxy>(
+				ProxyClass, SpawnLocation, SpawnRotation, SpawnParams);
 
 			if (!Actor)
 			{
 				UE_LOG(LogTheatreNavGroup, Error,
-					TEXT("  [%d] failed to spawn ATheatreActor — skipped."), Index);
+					TEXT("  [%d] failed to spawn ATheatreCharacterProxy — skipped."), Index);
 				continue;
 			}
 
@@ -1281,12 +1805,44 @@ namespace TheatreNavGroup
 			Actor->SetActorLabel(FString::Printf(TEXT("NavGroupProxy_%d"), Index));
 #endif
 
+			// A MESH IS OPTIONAL AND ITS ABSENCE IS NOT AN ERROR.
+			//
+			// Every formation result measured to date was produced by a bare collider, and that has to
+			// stay reproducible on a machine with no locomotion content mounted. So: load if a mesh is
+			// configured, carry on silently if not. The one thing worth saying out loud is the
+			// half-configured case - a mesh with no anim class renders in its reference pose and slides
+			// along the path in a T-pose, which reads as a broken AnimBP rather than as an empty ini.
+			if (USkeletalMesh* SimMesh = UTheatreStageSettings::Get().SimulationSkeletalMesh.LoadSynchronous())
+			{
+				Actor->MakeCharacter(SimMesh);
+
+				if (!UTheatreStageSettings::Get().SimulationProxyClass)
+				{
+					UE_LOG(LogTheatreNavGroup, Warning,
+						TEXT("  [%d] a mesh is configured but SimulationProxyClass is NOT, so this "
+							 "proxy is the bare C++ ATheatreCharacterProxy. It does not implement "
+							 "BPI_SandboxCharacter_Pawn, so the locomotion ABP's HasMover gate stays "
+							 "false and NOTHING will animate - the mesh slides along the path in its "
+							 "reference pose. Point SimulationProxyClass at a Blueprint child."),
+						Index);
+				}
+
+				if (!UTheatreStageSettings::Get().SimulationAnimBlueprintClass)
+				{
+					UE_LOG(LogTheatreNavGroup, Warning,
+						TEXT("  [%d] SimulationSkeletalMesh is set but SimulationAnimBlueprintClass is "
+							 "NOT. The proxy will slide along the path in its reference pose. Set it in "
+							 "Project Settings -> Theatre -> Stage Settings (Simulation)."),
+						Index);
+				}
+			}
+
 			UTheatreNavDriverComponent* NavDriver = Actor->GetComponentByClass<UTheatreNavDriverComponent>();
 			if (!NavDriver)
 			{
 				World->DestroyActor(Actor);
 				UE_LOG(LogTheatreNavGroup, Error,
-					TEXT("  [%d] ATheatreActor has no UTheatreNavDriverComponent — nothing implements ")
+					TEXT("  [%d] ATheatreCharacterProxy has no UTheatreNavDriverComponent — nothing implements ")
 					TEXT("INavMovementInterface, so PathFollowing has nothing to bind to. Skipped."),
 					Index);
 				continue;
@@ -1333,7 +1889,7 @@ namespace TheatreNavGroup
 			{
 				World->DestroyActor(Actor);
 				UE_LOG(LogTheatreNavGroup, Error,
-					TEXT("  [%d] ATheatreActor has no UTheatrePathFollowingComponent — skipped."), Index);
+					TEXT("  [%d] ATheatreCharacterProxy has no UTheatrePathFollowingComponent — skipped."), Index);
 				continue;
 			}
 
@@ -1371,6 +1927,23 @@ namespace TheatreNavGroup
 			Driven.GoalUE = Member.GoalUE;
 			Driven.Index = Index;
 			Driven.Planned = Member.Path.WaypointsUE;
+
+			// COPIED, NOT REFERENCED, AND CHECKED. The roster stays editable during a drive - a
+			// re-solve mid-run would otherwise swap the actions out from under a character that is
+			// standing on a mark performing one. The alignment check is the cheap half of the F6
+			// lesson: if the arrays ever drift, say so once here rather than fire the wrong
+			// instruction at the wrong waypoint for the rest of the run.
+			if (Member.Path.AreActionsAligned())
+			{
+				Driven.PlannedActions = Member.Path.WaypointActions;
+			}
+			else
+			{
+				UE_LOG(LogTheatreNavGroup, Error,
+					TEXT("  [%d] path has %d waypoint(s) but %d action(s) - authored holds and turns are "
+						 "DISABLED for this character. This is a solver bug, not a mark problem."),
+					Index, Member.Path.WaypointsUE.Num(), Member.Path.WaypointActions.Num());
+			}
 			Driven.Trace.Add(Actor->GetActorLocation());
 
 			const int32 Slot = GDriveAgents.Add(MoveTemp(Driven));
@@ -1380,7 +1953,42 @@ namespace TheatreNavGroup
 				{
 					if (GDriveAgents.IsValidIndex(Slot))
 					{
-						GDriveAgents[Slot].bFinished = true;
+						// THE GOAL ACTION RUNS AFTER THE FOLLOWER IS DONE, NOT ON PROXIMITY.
+						//
+						// Arrival at the goal belongs to the follower and is measured against the 5.0cm
+						// acceptance; triggering on proximity instead would stop the character short of
+						// the mark and turn a mark-accuracy number into a trigger-radius number. So the
+						// drive stays open one beat longer: begin the action here, and let the pump
+						// close the character out when the driver reports it done.
+						FGroupDriveAgent& Finished = GDriveAgents[Slot];
+
+						const int32 GoalIndex = Finished.PlannedActions.Num() - 1;
+						const bool bGoalHasAction =
+							Finished.PlannedActions.Num() == Finished.Planned.Num()
+							&& Finished.PlannedActions.IsValidIndex(GoalIndex)
+							&& !Finished.PlannedActions[GoalIndex].IsNoOp();
+
+						if (bGoalHasAction)
+						{
+							if (ATheatreCharacterProxy* GoalActor = Finished.Actor.Get())
+							{
+								if (UTheatreNavDriverComponent* GoalDriver = GoalActor->GetNavDriver())
+								{
+									FVector Approach = FVector::ZeroVector;
+									if (Finished.Planned.Num() >= 2)
+									{
+										Approach = (Finished.Planned.Last()
+											- Finished.Planned[Finished.Planned.Num() - 2]).GetSafeNormal2D();
+									}
+
+									GoalDriver->BeginStandingAction(
+										Finished.PlannedActions[GoalIndex], Approach);
+									Finished.bAwaitingGoalAction = true;
+								}
+							}
+						}
+
+						GDriveAgents[Slot].bFinished = !Finished.bAwaitingGoalAction;
 						UE_LOG(LogTheatreNavGroup, Log,
 							TEXT("  [%d] OnRequestFinished (flags 0x%08X)"),
 							GDriveAgents[Slot].Index, static_cast<uint32>(Result.Flags));
@@ -1466,7 +2074,7 @@ namespace TheatreNavGroup
 
 			for (FGroupDriveAgent& Agent : GDriveAgents)
 			{
-				ATheatreActor* Actor = Agent.Actor.Get();
+				ATheatreCharacterProxy* Actor = Agent.Actor.Get();
 				UTheatreNavDriverComponent* Driver =
 					Actor ? Actor->GetComponentByClass<UTheatreNavDriverComponent>() : nullptr;
 
@@ -1531,10 +2139,13 @@ namespace TheatreNavGroup
 				bool bAllFinished = true;
 				for (FGroupDriveAgent& Agent : GDriveAgents)
 				{
-					if (const ATheatreActor* Actor = Agent.Actor.Get())
+					if (const ATheatreCharacterProxy* Actor = Agent.Actor.Get())
 					{
 						Agent.Trace.Add(Actor->GetActorLocation());
 					}
+
+					Private::PumpAuthoredActions(Agent);
+
 					if (!Agent.bFinished)
 					{
 						bAllFinished = false;
@@ -1893,15 +2504,45 @@ namespace TheatreNavGroup
 			double InMinTurnDeg,
 			double InSnapXYCm,
 			double InSnapZCm,
-			int32& OutKeptBecauseUnsafe)
+			int32& OutKeptBecauseUnsafe,
+			TArray<FTheatreNavAction>* InOutActions = nullptr,
+			int32* OutKeptBecauseAuthored = nullptr)
 		{
 			OutKeptBecauseUnsafe = 0;
 			int32 Dropped = 0;
+
+			if (OutKeptBecauseAuthored)
+			{
+				*OutKeptBecauseAuthored = 0;
+			}
+
+			// The actions ride along so a drop cannot shift them out of alignment with the points. If
+			// the caller hands over an array of the wrong length, drop it rather than corrupt it: a
+			// path whose hygiene ran is strictly better than one whose instructions moved to the wrong
+			// waypoints, and the caller's own alignment check will say so.
+			const bool bCarryActions = InOutActions && InOutActions->Num() == InOutPoints.Num();
 
 			// Backwards, so an index stays valid after a removal. Endpoints are MARKS and are never
 			// candidates — hence the 1 .. Num()-2 range.
 			for (int32 Index = InOutPoints.Num() - 2; Index >= 1; --Index)
 			{
+				// AN AUTHORED WAYPOINT IS NOT A HYGIENE CANDIDATE, WHATEVER ITS GEOMETRY.
+				//
+				// A via mark sitting 20cm from a solver waypoint is a near-duplicate by every test in
+				// this function, and dropping it destroys a director's instruction with nothing raised
+				// anywhere: the path still solves, still validates, still drives, and simply does not
+				// pause or turn where it was told to. Endpoints were already immune because the loop
+				// range excludes them; this extends the same protection to the marks in between, which
+				// are marks for exactly the same reason.
+				if (bCarryActions && (*InOutActions)[Index].bAuthored)
+				{
+					if (OutKeptBecauseAuthored)
+					{
+						++(*OutKeptBecauseAuthored);
+					}
+					continue;
+				}
+
 				const FVector& Prev = InOutPoints[Index - 1];
 				const FVector& Here = InOutPoints[Index];
 				const FVector& Next = InOutPoints[Index + 1];
@@ -1971,6 +2612,10 @@ namespace TheatreNavGroup
 					&& TheatreNavQuery::IsSegmentWalkable(InHandle, Prev, Next, InSnapXYCm, InSnapZCm))
 				{
 					InOutPoints.RemoveAt(Index);
+					if (bCarryActions)
+					{
+						InOutActions->RemoveAt(Index);
+					}
 					++Dropped;
 				}
 				else
@@ -2132,6 +2777,48 @@ namespace TheatreNavGroup
 			double InComfortMarginCm,
 			double InMinSeparationCm)
 		{
+			// ---- FORMATION AND AUTHORED VIA MARKS ARE TWO AUTHORITIES OVER ONE POLYLINE ------------
+			//
+			// This pass throws away each character's solved route and rebuilds it from stations on a
+			// CENTROID reference. That is exactly the right thing to do to three characters walking the
+			// same corridor abreast, and exactly the wrong thing to do to a character whose director
+			// placed a mark and said "go through HERE" - the rebuilt path does not pass through the
+			// mark, the authored waypoint is gone, and the hold and turn attached to it go with it.
+			//
+			// There is a real design answer (pin the authored nodes as fixed stations and let the band
+			// collapse to zero width through them) and it is NOT being guessed at here: it changes what
+			// the reference route means, and the 74% cross-track result was measured without it.
+			//
+			// So: REFUSE, LOUDLY, AND LEAVE THE SOLVED ROUTES ALONE. A run that silently drops a
+			// director's marks while reporting a healthy formation number is the single worst outcome
+			// this file can produce, and it is the one this project has already paid for six times over
+			// in a different disguise - a metric that reads clean while the thing itself is broken.
+			{
+				int32 WithAuthoredVias = 0;
+				for (const FGroupAgent& Agent : InOutAgents)
+				{
+					if (Agent.bSolved && Agent.ViaUE.Num() > 0)
+					{
+						++WithAuthoredVias;
+					}
+				}
+
+				if (WithAuthoredVias > 0)
+				{
+					UE_LOG(LogTheatreNavGroup, Warning,
+						TEXT("--- FORMATION SKIPPED: %d character(s) carry authored Via marks ---\n")
+						TEXT("  The formation pass rebuilds every route from stations on a CENTROID "
+							 "reference, which does not pass through an authored Via mark. Running it "
+							 "would delete the marks and the holds and turns attached to them, and "
+							 "report a healthy cross-track number while doing it.\n")
+						TEXT("  The solved per-character routes are kept AS SOLVED and will be driven. "
+							 "To measure formation instead, remove the Via marks or set "
+							 "Theatre.Nav.Group.Formation 0 to make the choice explicit."),
+						WithAuthoredVias);
+					return false;
+				}
+			}
+
 			TArray<int32> Solved;
 			for (int32 Index = 0; Index < InOutAgents.Num(); ++Index)
 			{
@@ -2317,52 +3004,117 @@ namespace TheatreNavGroup
 				Slots[I].GoalAlong = FromGoal | T1;
 			}
 
-			// ---- INVERTING FORMATION: detect it, name it, and do not pretend otherwise -------------
+			// ---- INVERTING FORMATION: measured PAIRWISE, because a sign test cannot do it ----------
 			//
-			// If a character's slot changes SIGN between the start frame and the goal frame, it is being
-			// asked to finish on the opposite side of the group from where it started. The lerp then
-			// takes its offset through ZERO somewhere in the middle, and when several characters invert
-			// they all reach zero at roughly the same station — which puts the whole group back on the
-			// reference line at exactly the place the formation was supposed to help.
+			// THE OLD TEST WAS StartCross * GoalCross < 0 ON ONE CHARACTER, AND IT WAS WRONG TWICE OVER.
 			//
-			// Measured 2026-09-21 on bb3 sq02, and it cost a run to find: the route is a U-turn around
-			// the divider, so path-local "left" on the way out is path-local "right" on the way back.
-			// Goal marks placed in the same WORLD order as the starts therefore reverse their PATH
-			// order, and all three slots crossed zero at u ~ 0.48. Cross-track collapsed to 9.6cm and it
-			// read exactly like a solver bug.
+			// It fired on noise. Measured on bb3 sq02 across thirteen consecutive runs: the middle
+			// character sits near the group centreline, its slot reads -15cm at the start and +7cm at the
+			// goal, and a 22cm wobble on a 320cm-wide group was reported as an inverting formation every
+			// single time.
 			//
-			// This is a MARK-PLACEMENT condition, not something the solver may quietly fix. Swapping the
-			// characters' goals would put a character on a mark the director did not give them. So:
-			// report it, loudly, and carry on doing what was asked. Per this family's standing rule a
-			// count is only diagnostic next to its complement, so the un-inverted characters are named
-			// too.
+			// And it could not have been fixed with a magnitude threshold, because the quantity was wrong.
+			// StartCross is measured against N0 and GoalCross against N1 - two DIFFERENT frames. On a route
+			// that doubles back N1 is approximately -N0, so a character holding the same world side AND the
+			// same path-local lane the whole way reads as inverted purely because the frame rotated 180
+			// degrees underneath it. The test could not distinguish "the director asked for a crossing"
+			// from "the measurement frame turned around".
+			//
+			// WHAT ACTUALLY MATTERS IS WHETHER A PAIR SWAPS ORDER. That is the quantity the interpenetration
+			// work consumes (which pair, and at what arc), and it is frame-independent by construction: a
+			// global sign flip of every GoalCross reverses EVERY pair at once, so "all pairs swapped" IS the
+			// frame artifact and is reported as such rather than as a defect. Anything in between is a
+			// genuine partial inversion and gets named.
+			//
+			// On the bb3 case above this fires zero times with no threshold anywhere: char 0 and 2 sit at
+			// roughly +/-160cm, so every pairwise difference keeps its sign and no pair swaps.
+			//
+			// AND IT NO LONGER TELLS ANYONE TO REVERSE THE GOAL ASSIGNMENT. Lead ruling 2026-09-22:
+			// directors place backtracking marks deliberately and those marks are actors in the scene. The
+			// old advice told an operator to send a character to a mark the director did not give them -
+			// which the comment four lines above it already said the solver may never do.
 			{
-				int32 Inverted = 0;
-				for (int32 I = 0; I < Solved.Num(); ++I)
+				const int32 Count = Solved.Num();
+				int32 SwappedPairs = 0;
+				int32 TotalPairs = 0;
+
+				struct FSwap
 				{
-					if (Slots[I].StartCross * Slots[I].GoalCross < 0.0)
+					int32 A = 0;
+					int32 B = 0;
+					double StartGapCm = 0.0;
+					double GoalGapCm = 0.0;
+					double CrossU = 0.0;
+				};
+				TArray<FSwap> Swaps;
+
+				for (int32 I = 0; I < Count; ++I)
+				{
+					for (int32 J = I + 1; J < Count; ++J)
 					{
-						++Inverted;
-						UE_LOG(LogTheatreNavGroup, Warning,
-							TEXT("  character %d INVERTS: slot %+.0fcm at the start, %+.0fcm at the goal "
-								 "— it crosses the group at u=%.2f."),
-							Solved[I], Slots[I].StartCross, Slots[I].GoalCross,
-							Slots[I].StartCross / (Slots[I].StartCross - Slots[I].GoalCross));
+						++TotalPairs;
+
+						// The pair's RELATIVE lateral offset, at each end. Its sign is which of the two is
+						// to the left of the other - a property of the pair, not of the frame.
+						const double StartGap = Slots[I].StartCross - Slots[J].StartCross;
+						const double GoalGap = Slots[I].GoalCross - Slots[J].GoalCross;
+
+						if (StartGap * GoalGap >= 0.0)
+						{
+							continue;
+						}
+
+						++SwappedPairs;
+
+						FSwap& Swap = Swaps.AddDefaulted_GetRef();
+						Swap.A = Solved[I];
+						Swap.B = Solved[J];
+						Swap.StartGapCm = StartGap;
+						Swap.GoalGapCm = GoalGap;
+
+						// Where the gap passes through zero, i.e. where the two are at the SAME lateral
+						// offset and therefore occupy the same place. This is the crossing window the
+						// timed-yield fix needs, and it is already computed here.
+						Swap.CrossU = StartGap / (StartGap - GoalGap);
 					}
 				}
 
-				if (Inverted > 0)
+				if (SwappedPairs == 0)
+				{
+					UE_LOG(LogTheatreNavGroup, Log,
+						TEXT("  formation order: preserved - no pair of characters swaps sides between the ")
+						TEXT("start marks and the goal marks."));
+				}
+				else if (SwappedPairs == TotalPairs && TotalPairs > 1)
+				{
+					// EVERY pair swapping is a rigid mirror, which is what a rotating measurement frame
+					// produces and what a doubling-back route produces. The group holds its shape; only
+					// the frame it is described in turned around.
+					UE_LOG(LogTheatreNavGroup, Log,
+						TEXT("  formation order: MIRRORED - all %d pairs swap, which is a rigid flip rather ")
+						TEXT("than characters crossing each other. Expected on a route that doubles back: ")
+						TEXT("path-local left on the way out is path-local right on the way home. The group ")
+						TEXT("keeps its shape and nothing needs fixing."),
+						TotalPairs);
+				}
+				else
 				{
 					UE_LOG(LogTheatreNavGroup, Warning,
-						TEXT("  FORMATION INVERTS: %d of %d characters finish on the opposite side of the "
-							 "group from where they started, so the group MUST cross itself and the "
-							 "cross-track measurement WILL collapse near the crossing. That is the marks "
-							 "asking for it, not the solver failing.\n")
-						TEXT("  Most often this means a route that doubles back: path-local left on the "
-							 "way out is path-local right on the way home, so goal marks placed in the "
-							 "same WORLD order as the start marks reverse their PATH order. Reverse the "
-							 "goal assignment to hold formation through the turn."),
-						Inverted, Solved.Num());
+						TEXT("  FORMATION CROSSES ITSELF: %d of %d pairs swap sides. These characters pass ")
+						TEXT("through the same lateral offset and the cross-track measurement WILL collapse ")
+						TEXT("near each crossing. That is the marks asking for it, not the solver failing - ")
+						TEXT("inverting marks are authored deliberately. What it does NOT yet buy is ")
+						TEXT("separation THROUGH the crossing: band allocation places characters in order, ")
+						TEXT("and an inverting pair has no stable order to preserve."),
+						SwappedPairs, TotalPairs);
+
+					for (const FSwap& Swap : Swaps)
+					{
+						UE_LOG(LogTheatreNavGroup, Warning,
+							TEXT("    characters %d and %d cross at u=%.2f (gap %+.0fcm at the start, ")
+							TEXT("%+.0fcm at the goal)."),
+							Swap.A, Swap.B, Swap.CrossU, Swap.StartGapCm, Swap.GoalGapCm);
+					}
 				}
 			}
 
@@ -3015,7 +3767,26 @@ namespace TheatreNavGroup
 
 			for (int32 I = 0; I < Solved.Num(); ++I)
 			{
-				InOutAgents[Solved[I]].Path.WaypointsUE = Built[I];
+				TheatreNavQuery::FTheatreNavPath& AgentPath = InOutAgents[Solved[I]].Path;
+
+				// THE ENDPOINT ACTIONS MUST BE RE-ATTACHED, BECAUSE THE POLYLINE WAS REPLACED.
+				//
+				// Built[I] is a different array of a different length from the route that was solved, so
+				// every index into the old action array now means a different waypoint. Re-derive rather
+				// than carry: the start and goal are the only authored nodes that can reach here (the via
+				// case returned above), and they are by definition the first and last waypoints.
+				const FTheatreNavAction StartAction = AgentPath.ActionAt(0);
+				const FTheatreNavAction GoalAction = AgentPath.ActionAt(AgentPath.WaypointsUE.Num() - 1);
+
+				AgentPath.WaypointsUE = Built[I];
+				AgentPath.WaypointActions.Reset();
+				AgentPath.SyncActionsToWaypoints();
+
+				if (AgentPath.WaypointActions.Num() >= 2)
+				{
+					AgentPath.WaypointActions[0] = StartAction;
+					AgentPath.WaypointActions.Last() = GoalAction;
+				}
 			}
 
 			// The per-character waypoint listing in RunNavGroupSolve prints BEFORE this pass runs, so
@@ -3207,6 +3978,159 @@ namespace TheatreNavGroup
 	}
 
 
+	namespace Private
+	{
+		/**
+		 *  Solve one character's whole route, LEG BY LEG through its via marks, and stitch the legs
+		 *  into a single path carrying the authored actions at the node boundaries.
+		 *
+		 *  WHY LEGS AND NOT AN ANNOTATED START-TO-GOAL SOLVE. A via mark is a routing constraint: the
+		 *  director placed it to say "go through here". Solving start to goal and then attaching the
+		 *  instruction to whichever emitted waypoint landed nearest the mark produces the right answer
+		 *  on a straight corridor and the wrong one everywhere else - the string-pull takes the taut
+		 *  line, which is not the line through the mark, and the turn then happens metres from where
+		 *  it was authored with nothing reporting a discrepancy.
+		 *
+		 *  THE JUNCTION WAYPOINT IS SHARED, NOT DUPLICATED. Leg N ends on the same snapped point leg
+		 *  N+1 begins on, so the leading waypoint of every leg after the first is dropped. Keeping it
+		 *  would emit a zero-length segment, and UTheatrePathFollowingComponent advances exactly one
+		 *  segment per update (ADR 35 V3) - so a duplicate pair costs a whole update doing nothing and
+		 *  reads as a stutter at precisely the mark the director is watching.
+		 *
+		 *  EVERY NODE IS MARKED bAuthored, INCLUDING ONES WHOSE ACTION IS A NO-OP. The flag does two
+		 *  jobs and only one of them is about the action: it also pins the waypoint against the D4
+		 *  hygiene merge and against the formation offset. A via mark with no hold and no turn still
+		 *  means "the route goes through here", and a merge pass that drops it has changed the route
+		 *  the director authored.
+		 */
+		static bool SolveAgentRoute(
+			const FTheatreNavMeshHandle& InHandle,
+			const FVector& InStartUE,
+			const TArray<FVector>& InViaUE,
+			const FVector& InGoalUE,
+			const TArray<FTheatreNavAction>& InNodeActions,
+			double InSnapXY,
+			double InSnapZ,
+			TheatreNavQuery::FTheatreNavPath& OutPath,
+			FTheatreBakeReport& OutReport)
+		{
+			OutPath = TheatreNavQuery::FTheatreNavPath();
+
+			TArray<FVector> Nodes;
+			Nodes.Reserve(InViaUE.Num() + 2);
+			Nodes.Add(InStartUE);
+			Nodes.Append(InViaUE);
+			Nodes.Add(InGoalUE);
+
+			// Where each node ended up in the stitched waypoint list, so the actions attach by VALUE
+			// to a known index rather than by a search for the nearest point afterwards.
+			TArray<int32> NodeWaypointIndex;
+			NodeWaypointIndex.SetNum(Nodes.Num());
+
+			for (int32 Leg = 0; Leg + 1 < Nodes.Num(); ++Leg)
+			{
+				TheatreNavQuery::FTheatreNavPath LegPath;
+				FTheatreBakeReport LegReport = OutReport;
+
+				if (!TheatreNavQuery::FindPath(
+						InHandle, Nodes[Leg], Nodes[Leg + 1], InSnapXY, InSnapZ, LegPath, LegReport))
+				{
+					// NAME THE LEG. "infeasible" on a five-node route is not actionable; the director
+					// needs to know WHICH mark to move, and the leg index is the only thing that says so.
+					OutReport = LegReport;
+					OutReport.Message = FString::Printf(
+						TEXT("%s  (leg %d of %d: %s -> %s)"),
+						*LegReport.Message, Leg + 1, Nodes.Num() - 1,
+						Leg == 0 ? TEXT("start") : TEXT("via"),
+						Leg + 2 == Nodes.Num() ? TEXT("goal") : TEXT("via"));
+					return false;
+				}
+
+				// Snap distances are reported for the ROUTE, so keep the start's from the first leg and
+				// the goal's from the last. A via mark's own snap is not currently surfaced; it is
+				// covered by the leg's own failure path, which refuses rather than relocates.
+				if (Leg == 0)
+				{
+					OutPath.SnapDistanceCm[0] = LegPath.SnapDistanceCm[0];
+					NodeWaypointIndex[0] = 0;
+				}
+				if (Leg + 2 == Nodes.Num())
+				{
+					OutPath.SnapDistanceCm[1] = LegPath.SnapDistanceCm[1];
+				}
+
+				OutPath.TotalCost += LegPath.TotalCost;
+				OutPath.CorridorPolyCount += LegPath.CorridorPolyCount;
+
+				// Drop the leading waypoint on every leg after the first - it is the junction the
+				// previous leg already ended on.
+				//
+				// AND DEDUPE AGAINST THE PREVIOUS POINT, which dropping the leading waypoint does NOT
+				// cover. Measured 2026-09-22 on bb3 sq02: a via mark placed on an existing corner made
+				// Detour string-pull leg 1 to FIVE waypoints whose last two were the corner and the
+				// snapped mark, 0.0014cm apart - both inside one leg, so neither is a junction.
+				//
+				// The consequences were not cosmetic. A 0.0014cm segment is still above
+				// GetSafeNormal2D's tolerance, so the RelativeDelta turn, which measures its angle off
+				// the segment INTO the mark, normalised floating-point noise into a direction and
+				// turned -48.2 degrees where -90 was authored. A zero-length segment also costs
+				// UTheatrePathFollowingComponent a whole update doing nothing (ADR 35 V3), at exactly
+				// the mark the director is watching.
+				//
+				// REPLACE RATHER THAN SKIP. The later point is the authored one - the mark, not the
+				// corner Detour invented near it - so the survivor has to be the new position, and the
+				// index has to stay the last emitted so NodeWaypointIndex still addresses the mark.
+				//
+				// 1cm, because that is already far below anything the follower can act on: hygiene's
+				// own near-duplicate threshold is 30-50cm, so this can only ever catch the degenerate
+				// case and never a waypoint someone meant to keep.
+				const double CoincidentCm = 1.0;
+				const int32 FirstToCopy = (Leg == 0) ? 0 : 1;
+
+				for (int32 W = FirstToCopy; W < LegPath.WaypointsUE.Num(); ++W)
+				{
+					const FVector& Point = LegPath.WaypointsUE[W];
+
+					if (OutPath.WaypointsUE.Num() > 0
+						&& FVector::Dist2D(OutPath.WaypointsUE.Last(), Point) < CoincidentCm)
+					{
+						OutPath.WaypointsUE.Last() = Point;
+						continue;
+					}
+
+					OutPath.AddWaypoint(Point);
+				}
+
+				NodeWaypointIndex[Leg + 1] = OutPath.WaypointsUE.Num() - 1;
+			}
+
+			if (!OutPath.IsValid())
+			{
+				return false;
+			}
+
+			OutPath.SyncActionsToWaypoints();
+
+			// Attach by index recorded during the stitch. Never by proximity search.
+			for (int32 Node = 0; Node < Nodes.Num(); ++Node)
+			{
+				const int32 WaypointIndex = NodeWaypointIndex[Node];
+				if (!OutPath.WaypointActions.IsValidIndex(WaypointIndex))
+				{
+					continue;
+				}
+
+				FTheatreNavAction Action = InNodeActions.IsValidIndex(Node)
+					? InNodeActions[Node]
+					: FTheatreNavAction();
+				Action.bAuthored = true;
+				OutPath.WaypointActions[WaypointIndex] = Action;
+			}
+
+			return true;
+		}
+	}
+
 	void RunNavGroupFromWorld(const TArray<FString>& Args)
 	{
 		using namespace Private;
@@ -3227,6 +4151,9 @@ namespace TheatreNavGroup
 			const ATheatreNavMark* Goal = nullptr;
 			int32 StartCount = 0;
 			int32 GoalCount = 0;
+
+			/** Unsorted as gathered; ordered by SequenceIndex once the whole world has been scanned. */
+			TArray<const ATheatreNavMark*> Vias;
 		};
 
 		TMap<int32, FPair> Pairs;
@@ -3249,15 +4176,24 @@ namespace TheatreNavGroup
 			}
 
 			FPair& Pair = Pairs.FindOrAdd(Mark->CharacterIndex);
-			if (Mark->MarkRole == ETheatreNavMarkRole::Start)
+			switch (Mark->MarkRole)
 			{
+			case ETheatreNavMarkRole::Start:
 				++Pair.StartCount;
 				Pair.Start = Mark;
-			}
-			else
-			{
+				break;
+
+			case ETheatreNavMarkRole::Goal:
 				++Pair.GoalCount;
 				Pair.Goal = Mark;
+				break;
+
+			case ETheatreNavMarkRole::Via:
+				Pair.Vias.Add(Mark);
+				break;
+
+			default:
+				break;
 			}
 		}
 
@@ -3291,6 +4227,28 @@ namespace TheatreNavGroup
 					Index, Pair.StartCount, Pair.GoalCount);
 				bValid = false;
 			}
+
+			// A DUPLICATE SequenceIndex IS AN ERROR, NOT A TIE TO BREAK.
+			//
+			// Two via marks claiming the same position in the route have no defined order, and every
+			// way of picking one silently - actor iteration order, pointer address, placement time -
+			// is stable within a session and different between sessions. A run that reorders a
+			// director's route on a restart, with no message, is the worst outcome on offer here;
+			// refusing costs one line of typing to fix.
+			TSet<int32> SeenSequence;
+			for (const ATheatreNavMark* Via : Pair.Vias)
+			{
+				bool bAlready = false;
+				SeenSequence.Add(Via->SequenceIndex, &bAlready);
+				if (bAlready)
+				{
+					UE_LOG(LogTheatreNavGroup, Error,
+						TEXT("  character %d: two or more Via marks share SequenceIndex %d. Via order ")
+						TEXT("must be unambiguous - renumber them."),
+						Index, Via->SequenceIndex);
+					bValid = false;
+				}
+			}
 		}
 
 		if (!bValid)
@@ -3300,21 +4258,83 @@ namespace TheatreNavGroup
 			return;
 		}
 
+		// RESOLVE THE ARROW TO AN ABSOLUTE YAW HERE, AND NOWHERE LATER.
+		//
+		// The path layer must never reach back into an actor to ask what it meant. By the time a path
+		// exists the mark may have been dragged, disabled or deleted, and a solve that re-reads the
+		// world cannot be replayed from its own log - which is the property every measurement in this
+		// harness has been bought with. The arrow component is attached to the root unrotated, so the
+		// direction a director reads off it is the ACTOR's yaw.
+		auto ResolveAction = [](const ATheatreNavMark* InMark)
+		{
+			FTheatreNavAction Action = InMark->Action;
+			Action.FacingYawDeg = static_cast<float>(InMark->GetActorRotation().Yaw);
+			Action.bAuthored = true;
+			return Action;
+		};
+
 		GRoster.Reset();
 		for (const int32 Index : Indices)
 		{
-			const FPair& Pair = Pairs[Index];
+			FPair& Pair = Pairs[Index];
+
+			Pair.Vias.Sort([](const ATheatreNavMark& A, const ATheatreNavMark& B)
+			{
+				return A.SequenceIndex < B.SequenceIndex;
+			});
 
 			FGroupAgent Agent;
 			Agent.StartUE = Pair.Start->GetActorLocation();
 			Agent.GoalUE = Pair.Goal->GetActorLocation();
+
+			Agent.NodeActions.Reserve(Pair.Vias.Num() + 2);
+			Agent.NodeActions.Add(ResolveAction(Pair.Start));
+			for (const ATheatreNavMark* Via : Pair.Vias)
+			{
+				Agent.ViaUE.Add(Via->GetActorLocation());
+				Agent.NodeActions.Add(ResolveAction(Via));
+			}
+			Agent.NodeActions.Add(ResolveAction(Pair.Goal));
+
 			GRoster.Add(Agent);
 
 			UE_LOG(LogTheatreNavGroup, Log,
-				TEXT("  character %d (mark index %d): start=%s  goal=%s  (%.0fcm apart)"),
+				TEXT("  character %d (mark index %d): start=%s  goal=%s  (%.0fcm apart)  via=%d"),
 				GRoster.Num() - 1, Index,
 				*Agent.StartUE.ToCompactString(), *Agent.GoalUE.ToCompactString(),
-				FVector::Dist(Agent.StartUE, Agent.GoalUE));
+				FVector::Dist(Agent.StartUE, Agent.GoalUE), Agent.ViaUE.Num());
+
+			for (int32 Node = 0; Node < Agent.NodeActions.Num(); ++Node)
+			{
+				const FTheatreNavAction& Action = Agent.NodeActions[Node];
+				if (Action.IsNoOp())
+				{
+					continue;
+				}
+
+				const TCHAR* NodeName =
+					Node == 0 ? TEXT("start")
+					: (Node == Agent.NodeActions.Num() - 1 ? TEXT("goal") : TEXT("via"));
+
+				FString Facing;
+				switch (Action.Facing)
+				{
+				case ETheatreNavFacing::UseMarkArrow:
+					Facing = FString::Printf(TEXT("mark arrow %.1fdeg"), Action.FacingYawDeg);
+					break;
+				case ETheatreNavFacing::RelativeDelta:
+					Facing = FString::Printf(TEXT("%+.1fdeg from travel"), Action.TurnDeltaDeg);
+					break;
+				default:
+					Facing = TEXT("travel direction (no turn)");
+					break;
+				}
+
+				UE_LOG(LogTheatreNavGroup, Log,
+					TEXT("      %s node %d: hold %.2fs, facing %s, %s"),
+					NodeName, Node, Action.HoldSeconds, *Facing,
+					Action.bTurnBeforeHold ? TEXT("turn then hold") : TEXT("hold then turn"));
+			}
 		}
 
 		UE_LOG(LogTheatreNavGroup, Log,
@@ -3555,8 +4575,9 @@ namespace TheatreNavGroup
 			Member.Path = TheatreNavQuery::FTheatreNavPath();
 
 			FTheatreBakeReport QueryReport = Report;
-			Member.bSolved = TheatreNavQuery::FindPath(
-				NavHandle, Member.StartUE, Member.GoalUE, SnapXY, SnapZ, Member.Path, QueryReport);
+			Member.bSolved = Private::SolveAgentRoute(
+				NavHandle, Member.StartUE, Member.ViaUE, Member.GoalUE, Member.NodeActions,
+				SnapXY, SnapZ, Member.Path, QueryReport);
 
 			if (!Member.bSolved)
 			{
