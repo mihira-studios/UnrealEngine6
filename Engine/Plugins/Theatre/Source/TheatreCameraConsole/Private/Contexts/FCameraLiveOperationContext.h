@@ -56,7 +56,27 @@ public:
 
 private:
 	// --- Per-frame routing helpers ---
-	float GetChannelValue(EPhysicalChannel Channel) const { return ChannelAccum[static_cast<uint8>(Channel)]; }
+	/** Per explicit user request: joystick dead zone (Advanced Settings sheet, State->
+	 *  LeftStickDeadZone/RightStickDeadZone) -- applied here, at the single read point every other
+	 *  method in this class already goes through, rather than in HandleAnalogInputEvent, so it
+	 *  covers every consumer uniformly regardless of how many raw events accumulated into
+	 *  ChannelAccum this frame. LT/RT (triggers) pass through untouched -- see
+	 *  CameraConsoleState.h's ApplyStickDeadZone comment for why. */
+	float GetChannelValue(EPhysicalChannel Channel) const
+	{
+		const float Raw = ChannelAccum[static_cast<uint8>(Channel)];
+		switch (Channel)
+		{
+		case EPhysicalChannel::LS_X:
+		case EPhysicalChannel::LS_Y:
+			return ApplyStickDeadZone(Raw, State->LeftStickDeadZone);
+		case EPhysicalChannel::RS_X:
+		case EPhysicalChannel::RS_Y:
+			return ApplyStickDeadZone(Raw, State->RightStickDeadZone);
+		default:
+			return Raw;
+		}
+	}
 
 	void ApplyMovementAndRotation(float DeltaTime);
 	void ApplyFocusNearFar(float DeltaTime);
@@ -70,6 +90,33 @@ private:
 	 *  point correct as an ANIMATING target's bounding box changes shape frame to frame, not just
 	 *  when the operator touches a slider. No-op if Look Lock is off or the target is invalid. */
 	void ApplyLookLockOffset();
+
+	/** Per explicit user request ("Aperture is not working when doing a focus lock on a character"):
+	 *  the console's pilot mechanism never calls GetCameraView(), so
+	 *  UCineCameraComponent::UpdateCameraLens() -- where the ENGINE would normally recompute focus
+	 *  distance from FocusSettings.TrackingFocusSettings.ActorToTrack every frame -- never runs (the
+	 *  same gap TheatreCameraTake.cpp's own FCameraCaptureWorker::TimelineTick comment documents for
+	 *  CurrentFocusDistance). ApplyFocusLock correctly sets FocusMethod=Tracking, but nothing was
+	 *  ever updating ManualFocusDistance to match it -- and ManualFocusDistance is exactly what
+	 *  SyncDepthOfFieldPreviewVolume/the DOF blur/the Advanced Settings debug planes all read (the
+	 *  one focus-distance field that DOES work correctly in Manual mode, since the Lens pill's Focus
+	 *  dial writes it directly), so the aperture blur was computing off a stale, frozen distance for
+	 *  as long as Focus Lock was on. This recomputes it every tick instead, measured to the target's
+	 *  bounding-box CENTRE (not its pivot -- same reasoning as Look Lock's own aim point). Guarded on
+	 *  FocusMethod still being Tracking (not just State->bFocusLocked) and called BEFORE
+	 *  ApplyFocusNearFar, so a manual X/Y focus-distance touch this same frame still wins and
+	 *  correctly falls back to Manual, matching the existing "touch focus, own focus" precedent. */
+	void ApplyFocusLockDistance();
+
+	/** Per explicit user request: an independent camera-shake layer (CameraShakePresets.h --
+	 *  handheld, etc.). SETS (never adds to) the bound camera's UCineCameraComponent RELATIVE
+	 *  transform every tick from FMath::PerlinNoise1D, rather than adding an offset to the ACTOR's
+	 *  world transform ApplyMovementAndRotation/Look Lock/Zolly all drive -- the component's local
+	 *  transform is untouched by every other system in this plugin, so this can never accumulate/
+	 *  drift regardless of tick order, and never fights any of the other three systems. Zeroes the
+	 *  component's relative transform (idempotently) when shake is disabled, rather than leaving a
+	 *  stale offset stuck on the camera. */
+	void ApplyCameraShake(float DeltaTime);
 
 	/**
 	 * Per explicit user request: State->AxisLimits (Advanced Settings sheet's per-axis lock icons +
@@ -135,6 +182,18 @@ private:
 	// regardless of how far pan/dolly/etc. have since carried it.
 	FVector BaseLocation = FVector::ZeroVector;
 	FRotator BaseRotation = FRotator::ZeroRotator;
+
+	// Steadily-incrementing input to FMath::PerlinNoise1D for ApplyCameraShake -- only advances while
+	// shake is enabled; where it pauses/resumes doesn't matter since Perlin noise has no
+	// discontinuity at any input value.
+	float ShakeTimeAccumulator = 0.f;
+
+	// Damped stick readings for ApplyMovementAndRotation's bSmoothTranslation/bSmoothRotation --
+	// X/Y/Z repurposed as a plain 3-float bag (Dolly/Truck/Pedestal; Pan/Tilt/Roll respectively), not
+	// a spatial vector. Kept in sync with the raw input even while smoothing is off, so enabling it
+	// doesn't snap from a stale value.
+	FVector SmoothedStickTranslation = FVector::ZeroVector;
+	FVector SmoothedStickRotation = FVector::ZeroVector;
 
 	// HUD overlay -- module-owned singleton (Doc 17 §1.1's "created once and reused"); this context
 	// just mounts/unmounts it and points it at its own State on activation.

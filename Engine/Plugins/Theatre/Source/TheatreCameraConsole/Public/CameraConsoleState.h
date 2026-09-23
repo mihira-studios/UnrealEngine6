@@ -60,6 +60,23 @@ enum class EPhysicalChannel : uint8
 	RT
 };
 
+/** Radial-style dead zone for a single gamepad stick axis already read in isolation (-1..1) --
+ *  rescales what survives the threshold back out to +-1, so full deflection still reads as exactly
+ *  +-1 instead of jumping straight from 0 to (1-DeadZone) the instant the stick clears the
+ *  threshold. Shared here (not duplicated per context) since it's pure, stateless arithmetic, not
+ *  per-context input-processing behavior -- the same category as calling FMath::FInterpTo
+ *  directly, not the kind of logic FCameraLiveOperationContext/FCameraTakeRecordingContext's own
+ *  "duplicate never share" convention is about. */
+inline float ApplyStickDeadZone(float RawValue, float DeadZone)
+{
+	const float AbsValue = FMath::Abs(RawValue);
+	if (AbsValue <= DeadZone)
+	{
+		return 0.f;
+	}
+	return FMath::Sign(RawValue) * (AbsValue - DeadZone) / (1.f - DeadZone);
+}
+
 /**
  * The ten logical camera-control parameters contending for the six physical channels above.
  * Declaration order here is NOT the priority order — see the fixed priority array documented at
@@ -102,7 +119,7 @@ struct FCameraConsoleState
 	 *  FCameraTakeRecordingContext reads/drives the SAME speed the operator already dialled in live,
 	 *  instead of silently resetting to a default the instant a take starts recording ("same stick
 	 *  feel before and during a take"). */
-	float MovementSpeedMultiplier = 1.f;
+	float MovementSpeedMultiplier = 2.f;
 
 	/** Rotation speed (Pan/Tilt) multiplier against the fixed 60deg/sec base rate -- per explicit
 	 *  user request, replaces the old 5-step GearIndex/GearSpeeds scheme (whose fine-grained +-0.05
@@ -111,7 +128,7 @@ struct FCameraConsoleState
 	 *  same shape as MovementSpeedMultiplier/ZoomSpeedMultiplier, capped at 5x. D-Pad Up/Down steps
 	 *  it by +-0.25 (FCameraLiveOperationContext::StepRotationSpeed). Same sharing rationale as
 	 *  MovementSpeedMultiplier above. */
-	float RotationSpeedMultiplier = 1.f;
+	float RotationSpeedMultiplier = 0.5f;
 
 	/** Zoom speed (Zolly's LB/RB focal-length rate), exposed as a continuous multiplier in the
 	 *  Advanced Settings sheet, same shape as MovementSpeedMultiplier/RotationSpeedMultiplier above
@@ -120,6 +137,38 @@ struct FCameraConsoleState
 	 *  multipliers; read by both FCameraLiveOperationContext::ApplyOpticalChannels and
 	 *  FCameraTakeRecordingContext::ApplyOptics. */
 	float ZoomSpeedMultiplier = 1.f;
+
+	/** Per explicit user request: "lazy" dampening of the RAW gamepad stick input itself, applied
+	 *  UNCONDITIONALLY regardless of Manual/Tracking mode or shot type -- a global config, distinct
+	 *  from bSmoothTargetTransition below (which only eases Look Lock's OWN rotation when a NEW
+	 *  target is (re)selected). bSmoothTranslation damps L-Stick/LT-RT (Dolly/Truck/Pedestal);
+	 *  bSmoothRotation damps R-Stick/LB-RB (Pan/Tilt/Roll) -- see
+	 *  FCameraLiveOperationContext::ApplyMovementAndRotation's own comment for the exact mechanism
+	 *  (FMath::FInterpTo on the RAW -1..1 stick reading, before rate-scaling, so it behaves
+	 *  consistently across framerates). Both default off, matching today's existing (instant,
+	 *  undamped) feel. */
+	bool bSmoothTranslation = false;
+	bool bSmoothRotation = false;
+
+	/** Dampening sensitivity (FMath::FInterpTo's InterpSpeed) for bSmoothTranslation/bSmoothRotation
+	 *  above, exposed as separate per-axis-group sliders (Shot Type sheet, below the Shake table) so
+	 *  translation and rotation can be tuned to feel differently lazy. Higher = snappier/less lag,
+	 *  lower = heavier/more lag; 6.f matches the original single shared constant this replaces. */
+	float TranslationDampingSpeed = 6.f;
+	float RotationDampingSpeed = 6.f;
+
+	/** Per explicit user request: joystick dead zone, exposed in the Advanced Settings sheet.
+	 *  Radial fraction of a stick's -1..1 travel (from centre) that reads as exactly zero, rescaling
+	 *  the remainder so the stick still reaches +-1 at full deflection instead of jumping straight
+	 *  from 0 to (1-DeadZone) the instant it clears the threshold -- see
+	 *  FCameraLiveOperationContext::GetChannelValue's own comment for the exact formula. Separate
+	 *  values for left (Dolly/Truck) and right (Pan/Tilt) stick since worn/drifting sticks and
+	 *  desired precision often differ between the two. 0.15 matches a typical stock gamepad's own
+	 *  built-in deadzone, so this defaults to visually "no different" from today. LT/RT (triggers)
+	 *  are deliberately excluded -- they rest at a natural, unambiguous zero with no centre-drift
+	 *  to compensate for. */
+	float LeftStickDeadZone = 0.15f;
+	float RightStickDeadZone = 0.15f;
 
 	/** Mirror of ACineCameraActor::LookatTrackingSettings.bEnableLookAtTracking, kept here so the
 	 *  HUD can read tracking state every frame without reaching into the actor. */
@@ -180,6 +229,35 @@ struct FCameraConsoleState
 	EConsoleFocusMode FocusMode = EConsoleFocusMode::Manual;
 	bool bFocusLocked = false;
 	bool bLookLocked = false;
+
+	/** Per explicit user request: an independent position-tracking layer, alongside Focus Lock/Look
+	 *  Lock -- while on (and a target is selected), the camera keeps pace with the tracked target's
+	 *  own movement by maintaining a world-space offset (camera minus target) captured the instant
+	 *  Follow (re)acquires a valid anchor. Dolly/Truck/Pedestal are NOT taken over -- per an explicit
+	 *  follow-up request ("we still might want to move ... while following ... it should be the
+	 *  offset of that noted point"), the operator's stick still moves the camera exactly as it would
+	 *  with Follow off, but that movement is folded INTO the maintained offset rather than applied as
+	 *  a one-off world displacement, so reframing persists as the target keeps moving (see
+	 *  FCameraLiveOperationContext::ApplyMovementAndRotation's Follow block for the exact mechanism).
+	 *  Independent of Look Lock: Follow alone only affects translation, leaving Pan/Tilt/Roll/Zoom on
+	 *  the operator's stick per the selected shot type (shake and stick smoothing are unaffected
+	 *  either way); enabling Look Lock alongside it additionally hands rotation to native tracking
+	 *  too, via its own existing, unrelated bLookLocked gate -- Follow does not touch rotation itself. */
+	bool bFollowEnabled = false;
+
+	/** Follow's own anchor state -- SHARED here (unlike most of this context's per-tick machinery,
+	 *  which the "duplicate, never share" convention keeps as private members on each
+	 *  ITheatreCameraInputContext) specifically so the Direction floating sheet (SCameraSheetDirection,
+	 *  a UI-only, one-shot SetActorLocation editor with no context of its own) can fold its own
+	 *  Dolly/Truck/Pedestal edits into the SAME offset the gamepad path maintains -- otherwise the
+	 *  very next Tick's Follow recompute (NewLocation = target location + FollowOffset) would silently
+	 *  snap straight back over whatever the Direction sheet had just set, since a private, per-context
+	 *  FollowOffset would know nothing about that edit. See FCameraLiveOperationContext::
+	 *  ApplyMovementAndRotation's Follow block and SCameraSheetDirection::OnLocationChanged for the
+	 *  two writers. */
+	FVector FollowOffset = FVector::ZeroVector;
+	bool bFollowAnchorValid = false;
+	TWeakObjectPtr<AActor> FollowAnchorTarget;
 
 	/** Per explicit user request: whether Look Lock EASES its rotation onto a newly (re)selected
 	 *  target (ACineCameraActor::LookatTrackingSettings.LookAtTrackingInterpSpeed set to a finite
@@ -256,6 +334,18 @@ struct FCameraConsoleState
 	 *  distance, target actor scale, interpolation easing). Applied every tick alongside the offset
 	 *  itself (FCameraLiveOperationContext/FCameraTakeRecordingContext::ApplyLookLockOffset). */
 	bool bDebugLookAtPointEnabled = false;
+
+	/** Per explicit user request: an independent camera-shake layer (handheld, etc. --
+	 *  CameraShakePresets.h) applied ON TOP of manual input/Look Lock/Zolly, never fighting any of
+	 *  them -- see FCameraLiveOperationContext::ApplyCameraShake's own comment for why it's safe to
+	 *  layer (sets the camera COMPONENT's local transform directly from Perlin noise each tick,
+	 *  never adds to the ACTOR's world transform those other systems drive). */
+	bool bCameraShakeEnabled = false;
+	FName SelectedCameraShakePresetId = TEXT("HandheldSubtle");
+	/** Percent, 0-200, uniformly scales the selected preset's per-axis amplitudes -- same shape as
+	 *  MovementSpeedMultiplier/RotationSpeedMultiplier/ZoomSpeedMultiplier above, just percent-scaled
+	 *  for this UI instead of a bare multiplier. */
+	float CameraShakeIntensity = 100.f;
 
 	FCameraConsoleState()
 	{

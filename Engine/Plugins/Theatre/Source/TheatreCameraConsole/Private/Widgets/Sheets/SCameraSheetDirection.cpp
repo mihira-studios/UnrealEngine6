@@ -202,7 +202,21 @@ void SCameraSheetDirection::OnLocationChanged(float NewValue, int32 Axis)
 		Direction = (Axis == 0) ? YawOnly.GetForwardVector() : YawOnly.GetRightVector();
 	}
 
-	Actor->SetActorLocation(Actor->GetActorLocation() + Direction * (DeltaMetres * MetresToCm));
+	const FVector WorldDelta = Direction * (DeltaMetres * MetresToCm);
+
+	// Per explicit user report ("Dolly/Truck/Pedestal in direction floating sheet doesn't work when
+	// following is enabled"): while Follow is on, FCameraLiveOperationContext::ApplyMovementAndRotation
+	// (or FCameraTakeRecordingContext::ApplyMotion during a take) recomputes the actor's location
+	// EVERY tick from State->FollowOffset -- a plain SetActorLocation here, with no knowledge of that
+	// offset, would just get silently overwritten the very next tick. Folding this same delta into
+	// State->FollowOffset (the shared anchor both that per-tick recompute AND this sheet write into --
+	// see CameraConsoleState.h's own comment) makes the edit stick instead.
+	if (State.IsValid() && State->bFollowEnabled && State->TrackingTargetActor.IsValid())
+	{
+		State->FollowOffset += WorldDelta;
+	}
+
+	Actor->SetActorLocation(Actor->GetActorLocation() + WorldDelta);
 }
 
 FReply SCameraSheetDirection::OnRevertRotation(int32 Axis)

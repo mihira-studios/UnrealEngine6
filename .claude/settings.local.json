@@ -88,7 +88,8 @@
       "Bash(Engine/Build/BatchFiles/Build.bat UnrealEditor Win64 Development -Project=\"C:/dev/Test/UnrealEngine/Engine/Source/Programs/TheatreEditor/TheatreEditor.uproject\" -Plugin=\"C:/dev/Test/UnrealEngine/Engine/Plugins/Theatre/Theatre.uplugin\" > /tmp/build.log 2>&1; grep -n \"error\" /tmp/build.log | head -60)",
       "Bash(Engine/Build/BatchFiles/Build.bat UnrealEditor Win64 Development -Project=\"C:/dev/Test/UnrealEngine/Engine/Source/Programs/TheatreEditor/TheatreEditor.uproject\" -Plugin=\"C:/dev/Test/UnrealEngine/Engine/Plugins/Theatre/Theatre.uplugin\" > /tmp/build3.log 2>&1; tail -60 /tmp/build3.log)",
       "Bash(Engine/Build/BatchFiles/Build.bat UnrealEditor Win64 Development -Project=\"C:/dev/Test/UnrealEngine/Engine/Source/Programs/TheatreEditor/TheatreEditor.uproject\" -Plugin=\"C:/dev/Test/UnrealEngine/Engine/Plugins/Theatre/Theatre.uplugin\" > /tmp/build4.log 2>&1; tail -40 /tmp/build4.log)",
-      "PowerShell(Tee-Object *)"
+      "PowerShell(Tee-Object *)",
+      "PowerShell(& \"C:\\\\dev\\\\Test\\\\UnrealEngine\\\\Engine\\\\Build\\\\BatchFiles\\\\Build.bat\" UnrealEditor Win64 Development -Project=\"C:\\\\dev\\\\Test\\\\bb3\\\\bb3.uproject\" -Plugin=\"C:\\\\dev\\\\Test\\\\UnrealEngine\\\\Engine\\\\Plugins\\\\Theatre\\\\Theatre.uplugin\")"
     ]
   }
 }

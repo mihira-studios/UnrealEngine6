@@ -114,6 +114,34 @@ void SCameraSheetAdvanced::Construct(const FArguments& InArgs, TSharedRef<FCamer
 
 		+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 8.f)[ SNew(SSeparator) ]
 
+		// Per explicit user request: joystick dead zone -- a radial fraction of each stick's centre
+		// travel that reads as exactly zero (compensating for worn/drifting sticks), rescaled so full
+		// deflection still reaches +-1 -- see CameraConsoleState.h's ApplyStickDeadZone comment for
+		// the exact formula and FCameraLiveOperationContext::GetChannelValue for where it's applied.
+		// Capped at 50% in the UI (not just clamped in the setter) -- beyond that the stick would be
+		// unusably dead over most of its travel.
+		+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 0.f, 0.f, 5.f)[ Section(LOCTEXT("ControllerSection", "CONTROLLER · JOYSTICK DEAD ZONE")) ]
+		+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 1.f)
+		[
+			SNew(SCameraScrubStrip)
+			.Label(LOCTEXT("LeftStickDeadZone", "Left stick dead zone"))
+			.MinValue(0.f).MaxValue(50.f).StepSize(1.f)
+			.Suffix(LOCTEXT("PercentSuffix", "%"))
+			.Value_Lambda([this]() { return State.IsValid() ? State->LeftStickDeadZone * 100.f : 15.f; })
+			.OnValueChanged_Lambda([this](float V) { if (State.IsValid()) State->LeftStickDeadZone = FMath::Clamp(V, 0.f, 50.f) / 100.f; })
+		]
+		+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 1.f)
+		[
+			SNew(SCameraScrubStrip)
+			.Label(LOCTEXT("RightStickDeadZone", "Right stick dead zone"))
+			.MinValue(0.f).MaxValue(50.f).StepSize(1.f)
+			.Suffix(LOCTEXT("PercentSuffix", "%"))
+			.Value_Lambda([this]() { return State.IsValid() ? State->RightStickDeadZone * 100.f : 15.f; })
+			.OnValueChanged_Lambda([this](float V) { if (State.IsValid()) State->RightStickDeadZone = FMath::Clamp(V, 0.f, 50.f) / 100.f; })
+		]
+
+		+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 8.f)[ SNew(SSeparator) ]
+
 		+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 0.f, 0.f, 5.f)[ Section(LOCTEXT("AxisLimitsSection", "AXIS LIMITS · CLAMP TRAVEL PER AXIS")) ]
 		+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 1.f)[ MakeAxisLimitRow(ELogicalParam::Pan, LOCTEXT("PanRange", "Pan range"), 5.f, 180.f, 5.f, LOCTEXT("DegSuffix", "°")) ]
 		+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 1.f)[ MakeAxisLimitRow(ELogicalParam::Tilt, LOCTEXT("TiltRange", "Tilt range"), 5.f, 90.f, 5.f, LOCTEXT("DegSuffix", "°")) ]

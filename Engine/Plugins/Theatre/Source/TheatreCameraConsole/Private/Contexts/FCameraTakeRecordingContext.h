@@ -44,7 +44,23 @@ public:
 
 private:
 	UCineCameraComponent* GetCineCameraComponent() const;
-	float GetChannelValue(EPhysicalChannel Channel) const { return ChannelAccum[static_cast<uint8>(Channel)]; }
+	/** Mirrors FCameraLiveOperationContext::GetChannelValue exactly (same duplicate-not-share
+	 *  convention) -- joystick dead zone must apply the same during a recording as live. */
+	float GetChannelValue(EPhysicalChannel Channel) const
+	{
+		const float Raw = ChannelAccum[static_cast<uint8>(Channel)];
+		switch (Channel)
+		{
+		case EPhysicalChannel::LS_X:
+		case EPhysicalChannel::LS_Y:
+			return ApplyStickDeadZone(Raw, State->LeftStickDeadZone);
+		case EPhysicalChannel::RS_X:
+		case EPhysicalChannel::RS_Y:
+			return ApplyStickDeadZone(Raw, State->RightStickDeadZone);
+		default:
+			return Raw;
+		}
+	}
 
 	/** Same fixed per-shot-type mapping as FCameraLiveOperationContext::ApplyMovementAndRotation --
 	 *  L-stick/triggers identical across every shot type (no Truck lock, per explicit user
@@ -56,6 +72,13 @@ private:
 	 *  convention as everything else in this class) -- "same stick feel before and during a take"
 	 *  must include the Look Lock offset staying live during a recording too. */
 	void ApplyLookLockOffset();
+	/** Mirrors FCameraLiveOperationContext::ApplyFocusLockDistance exactly (same duplicate-not-share
+	 *  convention) -- the aperture/DOF-blur fix must apply during a recording too, not just live. */
+	void ApplyFocusLockDistance();
+	/** Mirrors FCameraLiveOperationContext::ApplyCameraShake exactly (same duplicate-not-share
+	 *  convention) -- shake stays active during a recording too, same reasoning as
+	 *  ApplyLookLockOffset above. */
+	void ApplyCameraShake(float DeltaTime);
 
 	/** Mirrors FCameraLiveOperationContext::ClampToAxisLimits exactly (same duplicate-not-share
 	 *  convention as everything else in this class) -- anchored to THIS take's own BaseLocation/
@@ -71,6 +94,13 @@ private:
 	// Axis-limit anchor, captured once in the constructor -- see ClampToAxisLimits above.
 	FVector BaseLocation = FVector::ZeroVector;
 	FRotator BaseRotation = FRotator::ZeroRotator;
+
+	// Mirrors FCameraLiveOperationContext::ShakeTimeAccumulator exactly.
+	float ShakeTimeAccumulator = 0.f;
+
+	// Mirrors FCameraLiveOperationContext::SmoothedStickTranslation/SmoothedStickRotation exactly.
+	FVector SmoothedStickTranslation = FVector::ZeroVector;
+	FVector SmoothedStickRotation = FVector::ZeroVector;
 
 	// LB/RB held -- same per-shot-type interpretation as FCameraLiveOperationContext's bLBHeld/
 	// bRBHeld (Roll for Free, unused for Dolly In/Out, zoom for Zolly).

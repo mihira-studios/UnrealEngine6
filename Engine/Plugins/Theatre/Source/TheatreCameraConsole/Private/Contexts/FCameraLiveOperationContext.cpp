@@ -6,6 +6,7 @@
 #include "Widgets/SCameraHudOverlay.h"
 
 #include "CameraConsoleCameraAccess.h"
+#include "CameraShakePresets.h"
 #include "CineCameraActor.h"
 #include "CineCameraComponent.h"
 #include "ITheatreViewportService.h"
@@ -141,7 +142,11 @@ void FCameraLiveOperationContext::Tick(const float DeltaTime, FSlateApplication&
 	{
 		ApplyLookLockOffset();
 		ApplyMovementAndRotation(DeltaTime);
+		ApplyFocusLockDistance();
 		ApplyFocusNearFar(DeltaTime);
+		// Last, so it's visibly "on top" of everything else -- though order doesn't actually matter
+		// here (see this method's own header comment): it never reads back what it wrote last frame.
+		ApplyCameraShake(DeltaTime);
 
 		// Per explicit user request: FStop otherwise has no visible effect (see
 		// SyncDepthOfFieldPreviewVolume's own comment for why), and an optional near/far DOF-range
@@ -188,6 +193,74 @@ void FCameraLiveOperationContext::ApplyLookLockOffset()
 	CineActor->LookatTrackingSettings.bDrawDebugLookAtTrackingPosition = State->bDebugLookAtPointEnabled;
 }
 
+void FCameraLiveOperationContext::ApplyFocusLockDistance()
+{
+	if (!State->bFocusLocked || !State->TrackingTargetActor.IsValid())
+	{
+		return;
+	}
+	UCineCameraComponent* CineCamera = GetCineCameraComponent();
+	if (!CineCamera || CineCamera->FocusSettings.FocusMethod != ECameraFocusMethod::Tracking)
+	{
+		return;
+	}
+
+	AActor* Target = State->TrackingTargetActor.Get();
+	FVector Origin, BoxExtent;
+	Target->GetActorBounds(/*bOnlyCollidingComponents*/ false, Origin, BoxExtent);
+	CineCamera->FocusSettings.ManualFocusDistance = FVector::Dist(Actor->GetActorLocation(), Origin);
+}
+
+void FCameraLiveOperationContext::ApplyCameraShake(float DeltaTime)
+{
+	UCineCameraComponent* CineCamera = GetCineCameraComponent();
+	if (!CineCamera)
+	{
+		return;
+	}
+
+	if (!State->bCameraShakeEnabled)
+	{
+		// Idempotent zero -- cheap to call every frame while disabled, and guarantees no offset is
+		// ever left stuck on the camera from the last time shake was on.
+		CineCamera->SetRelativeLocation(FVector::ZeroVector);
+		CineCamera->SetRelativeRotation(FRotator::ZeroRotator);
+		return;
+	}
+
+	const FCameraShakePresetDefinition* Preset = nullptr;
+	for (const FCameraShakePresetDefinition& Candidate : GetCameraShakePresetDefinitions())
+	{
+		if (Candidate.Id == State->SelectedCameraShakePresetId)
+		{
+			Preset = &Candidate;
+			break;
+		}
+	}
+	if (!Preset)
+	{
+		return;
+	}
+
+	ShakeTimeAccumulator += DeltaTime;
+	const float Intensity = State->CameraShakeIntensity / 100.f;
+
+	// Distinct phase constants per axis so all 6 don't move in lockstep -- FMath::PerlinNoise1D
+	// itself has no notion of "phase", it's just sampled at 6 different, arbitrarily-offset points
+	// along the same steadily-incrementing time input.
+	const FRotator RotOffset(
+		FMath::PerlinNoise1D(ShakeTimeAccumulator * Preset->PitchFrequencyHz + 11.3f) * Preset->PitchAmplitudeDeg * Intensity,
+		FMath::PerlinNoise1D(ShakeTimeAccumulator * Preset->YawFrequencyHz + 47.9f) * Preset->YawAmplitudeDeg * Intensity,
+		FMath::PerlinNoise1D(ShakeTimeAccumulator * Preset->RollFrequencyHz + 91.1f) * Preset->RollAmplitudeDeg * Intensity);
+	const FVector LocOffset(
+		FMath::PerlinNoise1D(ShakeTimeAccumulator * Preset->ForwardFrequencyHz + 3.7f) * Preset->ForwardAmplitudeCm * Intensity,
+		FMath::PerlinNoise1D(ShakeTimeAccumulator * Preset->RightFrequencyHz + 61.3f) * Preset->RightAmplitudeCm * Intensity,
+		FMath::PerlinNoise1D(ShakeTimeAccumulator * Preset->UpFrequencyHz + 29.1f) * Preset->UpAmplitudeCm * Intensity);
+
+	CineCamera->SetRelativeRotation(RotOffset);
+	CineCamera->SetRelativeLocation(LocOffset);
+}
+
 bool FCameraLiveOperationContext::IsConsoleWiringActive() const
 {
 	return FTheatreCameraConsoleModule::Get().IsConsoleOverlayOpen();
@@ -207,11 +280,57 @@ void FCameraLiveOperationContext::ApplyMovementAndRotation(float DeltaTime)
 	// translation axes -- except in Zolly, where the operator asked for R-stick disabled entirely.
 	const FName ShotType = bConsoleWiring ? State->SelectedShotType : FName(TEXT("Free"));
 
+	float RawDolly = GetChannelValue(EPhysicalChannel::LS_Y);
+	float RawTruck = GetChannelValue(EPhysicalChannel::LS_X);
+	float RawPedestal = GetChannelValue(EPhysicalChannel::RT) - GetChannelValue(EPhysicalChannel::LT);
+	float RawPanStick = GetChannelValue(EPhysicalChannel::RS_X);
+	float RawTiltStick = GetChannelValue(EPhysicalChannel::RS_Y);
+	float RawRollStick = (bRBHeld ? 1.f : 0.f) - (bLBHeld ? 1.f : 0.f);
+
+	// Per explicit user request ("lazy dampening movement of the controller regardless you are in
+	// track or manual - its a global config"): eases the RAW -1..1 stick reading itself, BEFORE any
+	// rate-scaling below, via FMath::FInterpTo -- damping an already-DeltaTime-scaled per-frame
+	// delta instead would behave inconsistently across framerates. Deliberately independent of
+	// Manual/Tracking mode and shot type: State->bSmoothTranslation/bSmoothRotation are the ONLY
+	// gates, unlike bSmoothTargetTransition (which only eases Look Lock's OWN rotation on a target
+	// change). While a toggle is off, its accumulator is kept in sync with the raw input rather than
+	// left stale, so turning it on doesn't snap from wherever it last was. Damping sensitivity is a
+	// per-axis-group slider now (State->TranslationDampingSpeed/RotationDampingSpeed, Shot Type
+	// sheet), not a shared fixed constant.
+	if (State->bSmoothTranslation)
+	{
+		const float Speed = State->TranslationDampingSpeed;
+		SmoothedStickTranslation.X = FMath::FInterpTo(SmoothedStickTranslation.X, RawDolly, DeltaTime, Speed);
+		SmoothedStickTranslation.Y = FMath::FInterpTo(SmoothedStickTranslation.Y, RawTruck, DeltaTime, Speed);
+		SmoothedStickTranslation.Z = FMath::FInterpTo(SmoothedStickTranslation.Z, RawPedestal, DeltaTime, Speed);
+		RawDolly = SmoothedStickTranslation.X;
+		RawTruck = SmoothedStickTranslation.Y;
+		RawPedestal = SmoothedStickTranslation.Z;
+	}
+	else
+	{
+		SmoothedStickTranslation = FVector(RawDolly, RawTruck, RawPedestal);
+	}
+	if (State->bSmoothRotation)
+	{
+		const float Speed = State->RotationDampingSpeed;
+		SmoothedStickRotation.X = FMath::FInterpTo(SmoothedStickRotation.X, RawPanStick, DeltaTime, Speed);
+		SmoothedStickRotation.Y = FMath::FInterpTo(SmoothedStickRotation.Y, RawTiltStick, DeltaTime, Speed);
+		SmoothedStickRotation.Z = FMath::FInterpTo(SmoothedStickRotation.Z, RawRollStick, DeltaTime, Speed);
+		RawPanStick = SmoothedStickRotation.X;
+		RawTiltStick = SmoothedStickRotation.Y;
+		RawRollStick = SmoothedStickRotation.Z;
+	}
+	else
+	{
+		SmoothedStickRotation = FVector(RawPanStick, RawTiltStick, RawRollStick);
+	}
+
 	float PanValue, TiltValue, RollValue, DollyValue, TruckValue, PedestalValue;
 
-	DollyValue = GetChannelValue(EPhysicalChannel::LS_Y);
-	TruckValue = GetChannelValue(EPhysicalChannel::LS_X);
-	PedestalValue = GetChannelValue(EPhysicalChannel::RT) - GetChannelValue(EPhysicalChannel::LT);
+	DollyValue = RawDolly;
+	TruckValue = RawTruck;
+	PedestalValue = RawPedestal;
 
 	if (ShotType == TEXT("Zolly"))
 	{
@@ -221,14 +340,15 @@ void FCameraLiveOperationContext::ApplyMovementAndRotation(float DeltaTime)
 	else
 	{
 		const float RotRate = PanTiltRateDegPerSec * State->RotationSpeedMultiplier * DeltaTime;
-		PanValue = GetChannelValue(EPhysicalChannel::RS_X) * RotRate;
-		TiltValue = GetChannelValue(EPhysicalChannel::RS_Y) * RotRate;
+		PanValue = RawPanStick * RotRate;
+		TiltValue = RawTiltStick * RotRate;
 	}
 
 	// Roll: Free Operate only, via LB (left) / RB (right) held -- replaces their old gear-step/
 	// hold-toggle role, and the design mockup's now-removed "R-Stick Click" binding. Disabled
-	// (no effect) for Dolly In/Out and Zolly, where LB/RB do other things (see ApplyOpticalChannels).
-	RollValue = (ShotType == TEXT("Free")) ? ((bRBHeld ? 1.f : 0.f) - (bLBHeld ? 1.f : 0.f)) : 0.f;
+	// (no effect) for Dolly In/Out (LB/RB unused there) and Zolly (LB/RB unused there too now --
+	// see the Zolly dolly-zoom block near the end of this function).
+	RollValue = (ShotType == TEXT("Free")) ? RawRollStick : 0.f;
 
 	// Manual per-binding locks (Shot sheet's lock icons, State->LockedBindings) only apply during a
 	// REAL console session -- outside it there is no shot/sheet behind this camera to have authored
@@ -243,6 +363,16 @@ void FCameraLiveOperationContext::ApplyMovementAndRotation(float DeltaTime)
 		if (State->LockedBindings.Contains(TEXT("LTRT"))) { PedestalValue = 0.f; }
 		if (State->LockedBindings.Contains(TEXT("LBRB"))) { RollValue = 0.f; }
 	}
+
+	// Per explicit user request: Follow (an independent position-tracking layer alongside the two
+	// locks -- CameraConsoleState.h's bFollowEnabled comment) keeps the camera at the SAME relative
+	// offset from the tracked target as the target itself moves. Dolly/Truck/Pedestal stay fully live
+	// while it's on, though -- per explicit user follow-up ("we still might want to move ... while
+	// following ... it should be the offset of that noted point"), pushing/trucking/pedestalling
+	// reframes that noted offset itself instead of being locked out. See the NewLocation override
+	// further down (after ClampToAxisLimits) for the actual mechanism -- this flag is only computed
+	// here for that block, and for the Zolly dolly-zoom block below, to use.
+	const bool bFollowActive = State->bFollowEnabled && State->TrackingTargetActor.IsValid();
 
 	// Per explicit user request: while Look Lock is on, ACineCameraActor::Tick's own native
 	// LookatTrackingSettings recomputation already overwrites Pan/Tilt every frame regardless of
@@ -318,6 +448,44 @@ void FCameraLiveOperationContext::ApplyMovementAndRotation(float DeltaTime)
 
 	ClampToAxisLimits(Rot, NewLocation);
 
+	// Follow (per explicit user request, refined after a follow-up: "we still might want to move ...
+	// while following ... it should be the offset of that noted point"): keeps the camera at
+	// State->FollowOffset (camera minus target, world-space) away from the tracked target's CURRENT
+	// location, rather than a fixed world position -- but Dolly/Truck/Pedestal are NOT zeroed for
+	// this (see above), so this tick's stick-driven displacement (NewLocation minus OldActorLocation,
+	// from the movement math above) is folded INTO FollowOffset instead of being discarded. Net
+	// effect: the operator can still push in/truck/pedestal to reframe exactly as if Follow were off,
+	// while the target's own movement is folded in on top rather than instead of that input. The
+	// anchor is (re)captured -- not folded into -- the very first tick it becomes valid (Follow just
+	// turned on, or the target changed while already on), so enabling Follow mid-session preserves
+	// whatever framing the operator already had rather than jumping. Runs BEFORE the Zolly dolly-zoom
+	// block below on purpose: with a locked target (bHaveDistance there), that block measures
+	// OldActorLocation vs NewLocation, so it needs to see Follow's own final position for this tick to
+	// correctly react to whatever distance change Follow's own tracking (plus any operator reframing)
+	// produces. The offset itself lives on State, not a private member here (per explicit user
+	// report: "Dolly/Truck/Pedestal in direction floating sheet doesn't work when following is
+	// enabled") -- SCameraSheetDirection::OnLocationChanged is a second writer into the SAME offset,
+	// so a Direction-sheet edit doesn't get silently overwritten by this Tick's own recompute.
+	if (bFollowActive)
+	{
+		const FVector TargetLocation = State->TrackingTargetActor->GetActorLocation();
+		if (!State->bFollowAnchorValid || State->FollowAnchorTarget != State->TrackingTargetActor)
+		{
+			State->FollowOffset = OldActorLocation - TargetLocation;
+			State->bFollowAnchorValid = true;
+			State->FollowAnchorTarget = State->TrackingTargetActor;
+		}
+		else
+		{
+			State->FollowOffset += NewLocation - OldActorLocation;
+			NewLocation = TargetLocation + State->FollowOffset;
+		}
+	}
+	else
+	{
+		State->bFollowAnchorValid = false;
+	}
+
 	Actor->SetActorRotation(Rot);
 	Actor->SetActorLocation(NewLocation);
 
@@ -349,6 +517,17 @@ void FCameraLiveOperationContext::ApplyMovementAndRotation(float DeltaTime)
 					NewDistance = FVector::Dist(NewLocation, LookAtWorldPoint);
 					bHaveDistance = true;
 				}
+			}
+			else if (bFollowActive)
+			{
+				// Per explicit user request: Follow gives Zolly a real target-relative distance to
+				// react to even without Look Lock also being on -- measured to the target's plain
+				// actor location (Look Lock's own look-at point needs LookatTrackingSettings, which is
+				// only meaningfully configured while Look Lock itself is engaged).
+				const FVector TargetLocation = State->TrackingTargetActor->GetActorLocation();
+				OldDistance = FVector::Dist(OldActorLocation, TargetLocation);
+				NewDistance = FVector::Dist(NewLocation, TargetLocation);
+				bHaveDistance = true;
 			}
 
 			if (!bHaveDistance)

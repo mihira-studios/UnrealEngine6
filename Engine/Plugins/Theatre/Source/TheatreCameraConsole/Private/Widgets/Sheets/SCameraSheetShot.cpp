@@ -2,11 +2,14 @@
 
 #include "Widgets/Sheets/SCameraSheetShot.h"
 
+#include "CameraShakePresets.h"
 #include "CameraShotTypeBindings.h"
 #include "FTheatreAppStyle.h"
 #include "Styling/AppStyle.h"
 
+#include "Widgets/SCameraScrubStrip.h"
 #include "Widgets/STheatreIconButton.h"
+#include "Widgets/STheatreIconToggleButton.h"
 
 #include "Widgets/SBoxPanel.h"
 #include "Widgets/Input/SButton.h"
@@ -45,6 +48,145 @@ void SCameraSheetShot::Construct(const FArguments& InArgs, TSharedRef<FCameraCon
 			SAssignNew(BindingTableHost, SBox)
 			[
 				BuildBindingTable()
+			]
+		]
+		// Camera Shake -- per explicit user request, lives here (below the key-bindings table),
+		// deliberately INDEPENDENT of which shot type/preset is selected above it: a stylistic layer
+		// on top of whatever else the camera is doing, not a shot-type-specific behavior. See
+		// FCameraLiveOperationContext::ApplyCameraShake for the actual application.
+		+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 11.f, 0.f, 0.f)
+		[
+			SNew(SVerticalBox)
+			+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 0.f, 0.f, 4.f)
+			[
+				SNew(STextBlock)
+				.Text(LOCTEXT("CameraShakeLabel", "CAMERA SHAKE"))
+				.Font(FTheatreAppStyle::Get().GetFontStyle("Theatre.Font.Small"))
+				.ColorAndOpacity(FSlateColor(FTheatreAppStyle::Get().GetColor("Theatre.Colours.TextMuted")))
+			]
+			+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 0.f, 0.f, 6.f)
+			[
+				SNew(STheatreIconToggleButton)
+				.bFlat(true)
+				.Width(0.f)
+				.Height(32.f)
+				.CornerRadius(8.f)
+				.Label(LOCTEXT("ShakeEnabled", "Shake"))
+				.bIsToggled(State->bCameraShakeEnabled)
+				.OnToggled(this, &SCameraSheetShot::OnShakeEnabledToggled)
+			]
+			+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 0.f, 0.f, 6.f)
+			[
+				SNew(SHorizontalBox)
+				.IsEnabled_Lambda([this]() { return State->bCameraShakeEnabled; })
+				+ SHorizontalBox::Slot().AutoWidth().Padding(0.f, 0.f, 2.f, 0.f)[ MakeShakePresetChip(LOCTEXT("ShakeHandheldSubtle", "Handheld – Subtle"), TEXT("HandheldSubtle")) ]
+				+ SHorizontalBox::Slot().AutoWidth().Padding(0.f, 0.f, 2.f, 0.f)[ MakeShakePresetChip(LOCTEXT("ShakeHandheldHeavy", "Handheld – Heavy"), TEXT("HandheldHeavy")) ]
+				+ SHorizontalBox::Slot().AutoWidth().Padding(0.f, 0.f, 2.f, 0.f)[ MakeShakePresetChip(LOCTEXT("ShakeSteadicam", "Steadicam"), TEXT("Steadicam")) ]
+				+ SHorizontalBox::Slot().AutoWidth()[ MakeShakePresetChip(LOCTEXT("ShakeDroneJitter", "Drone / Gimbal"), TEXT("DroneJitter")) ]
+			]
+			+ SVerticalBox::Slot().AutoHeight()
+			[
+				SNew(SCameraScrubStrip)
+				.Label(LOCTEXT("ShakeIntensity", "Intensity"))
+				.Suffix(LOCTEXT("PercentSuffix", "%"))
+				.MinValue(0.f)
+				.MaxValue(200.f)
+				.StepSize(5.f)
+				.Value_Lambda([this]() { return State->CameraShakeIntensity; })
+				.OnValueChanged_Lambda([this](float V) { State->CameraShakeIntensity = V; })
+				.IsEnabled_Lambda([this]() { return State->bCameraShakeEnabled; })
+			]
+		]
+		// Smooth Input -- per explicit user request: "lazy" dampening of the RAW gamepad stick,
+		// unconditional of Manual/Tracking mode or shot type -- a global config, moved here (below
+		// Shake) from the Advanced Settings sheet. Each axis group gets its own enable toggle plus a
+		// damping-sensitivity slider (State->TranslationDampingSpeed/RotationDampingSpeed --
+		// FMath::FInterpTo's InterpSpeed; higher = snappier/less lag, lower = heavier/more lag) --
+		// see FCameraLiveOperationContext::ApplyMovementAndRotation for the actual application.
+		+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 11.f, 0.f, 0.f)
+		[
+			SNew(SVerticalBox)
+			+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 0.f, 0.f, 4.f)
+			[
+				SNew(STextBlock)
+				.Text(LOCTEXT("SmoothInputLabel", "SMOOTH INPUT"))
+				.Font(FTheatreAppStyle::Get().GetFontStyle("Theatre.Font.Small"))
+				.ColorAndOpacity(FSlateColor(FTheatreAppStyle::Get().GetColor("Theatre.Colours.TextMuted")))
+			]
+			+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 0.f, 0.f, 6.f)
+			[
+				SNew(SHorizontalBox)
+				+ SHorizontalBox::Slot().AutoWidth().Padding(0.f, 0.f, 6.f, 0.f)
+				[
+					SNew(STheatreIconToggleButton)
+					.bFlat(true)
+					.Width(0.f)
+					.Height(32.f)
+					.CornerRadius(8.f)
+					.Label(LOCTEXT("SmoothTranslation", "Smooth Translation"))
+					.bIsToggled(State->bSmoothTranslation)
+					.OnToggled_Lambda([this](bool bNewValue) { State->bSmoothTranslation = bNewValue; })
+				]
+				+ SHorizontalBox::Slot().FillWidth(1.f).VAlign(VAlign_Center).Padding(0.f, 0.f, 4.f, 0.f)
+				[
+					SNew(SCameraScrubStrip)
+					.Label(LOCTEXT("TranslationDamping", "Translation damping"))
+					.MinValue(1.f).MaxValue(20.f).StepSize(0.5f)
+					.Value_Lambda([this]() { return State->TranslationDampingSpeed; })
+					.OnValueChanged_Lambda([this](float V) { State->TranslationDampingSpeed = V; })
+					.IsEnabled_Lambda([this]() { return State->bSmoothTranslation; })
+				]
+				+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)
+				[
+					// Per explicit user request: reverts just this axis group's damping-sensitivity
+					// slider to its 6.f default -- same idiom as SCameraSheetFocus's Look Lock offset
+					// revert button.
+					SNew(STheatreIconButton)
+					.bFlat(true)
+					.Width(22.f)
+					.Height(22.f)
+					.IconSize(13.f)
+					.CornerRadius(6.f)
+					.IconColor(FSlateColor(FTheatreAppStyle::Get().GetColor("Theatre.Colours.TextSecondary")))
+					.Icon(FTheatreAppStyle::Get().GetBrush("Theatre.Icons.Undo"))
+					.OnClicked(this, &SCameraSheetShot::OnRevertTranslationDampingClicked)
+				]
+			]
+			+ SVerticalBox::Slot().AutoHeight()
+			[
+				SNew(SHorizontalBox)
+				+ SHorizontalBox::Slot().AutoWidth().Padding(0.f, 0.f, 6.f, 0.f)
+				[
+					SNew(STheatreIconToggleButton)
+					.bFlat(true)
+					.Width(0.f)
+					.Height(32.f)
+					.CornerRadius(8.f)
+					.Label(LOCTEXT("SmoothRotation", "Smooth Rotation"))
+					.bIsToggled(State->bSmoothRotation)
+					.OnToggled_Lambda([this](bool bNewValue) { State->bSmoothRotation = bNewValue; })
+				]
+				+ SHorizontalBox::Slot().FillWidth(1.f).VAlign(VAlign_Center).Padding(0.f, 0.f, 4.f, 0.f)
+				[
+					SNew(SCameraScrubStrip)
+					.Label(LOCTEXT("RotationDamping", "Rotation damping"))
+					.MinValue(1.f).MaxValue(20.f).StepSize(0.5f)
+					.Value_Lambda([this]() { return State->RotationDampingSpeed; })
+					.OnValueChanged_Lambda([this](float V) { State->RotationDampingSpeed = V; })
+					.IsEnabled_Lambda([this]() { return State->bSmoothRotation; })
+				]
+				+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)
+				[
+					SNew(STheatreIconButton)
+					.bFlat(true)
+					.Width(22.f)
+					.Height(22.f)
+					.IconSize(13.f)
+					.CornerRadius(6.f)
+					.IconColor(FSlateColor(FTheatreAppStyle::Get().GetColor("Theatre.Colours.TextSecondary")))
+					.Icon(FTheatreAppStyle::Get().GetBrush("Theatre.Icons.Undo"))
+					.OnClicked(this, &SCameraSheetShot::OnRevertRotationDampingClicked)
+				]
 			]
 		]
 	];
@@ -261,6 +403,71 @@ FReply SCameraSheetShot::OnToggleBindingLock(FName BindingId) const
 	if (BindingTableHost.IsValid())
 	{
 		BindingTableHost->SetContent(BuildBindingTable());
+	}
+	return FReply::Handled();
+}
+
+TSharedRef<SWidget> SCameraSheetShot::MakeShakePresetChip(const FText& Label, FName PresetId)
+{
+	static const FSlateBrush ChipBrush = FTheatreAppStyle::MakeRoundedBrush(FLinearColor::White, 8.f);
+
+	return SNew(SButton)
+		.ButtonStyle(FAppStyle::Get(), "NoBorder")
+		.ContentPadding(0.f)
+		.Cursor(EMouseCursor::Default)
+		.OnClicked(this, &SCameraSheetShot::OnShakePresetClicked, PresetId)
+		[
+			SNew(SBorder)
+			.BorderImage(&ChipBrush)
+			.BorderBackgroundColor_Lambda([this, PresetId]() { return GetShakePresetTint(PresetId); })
+			.Padding(FMargin(10.f, 6.f))
+			[
+				SNew(STextBlock)
+				.Text(Label)
+				.Font(FTheatreAppStyle::Get().GetFontStyle("Theatre.Font.Small"))
+			]
+		];
+}
+
+FReply SCameraSheetShot::OnShakePresetClicked(FName PresetId)
+{
+	if (State.IsValid())
+	{
+		State->SelectedCameraShakePresetId = PresetId;
+	}
+	return FReply::Handled();
+}
+
+FSlateColor SCameraSheetShot::GetShakePresetTint(FName PresetId) const
+{
+	const bool bActive = State.IsValid() && State->SelectedCameraShakePresetId == PresetId;
+	return bActive
+		? FSlateColor(FLinearColor(0.91f, 0.7f, 0.51f, 0.3f)) // amber, matches the lock cards' own active tint
+		: FSlateColor(FLinearColor(1.f, 1.f, 1.f, 0.05f));
+}
+
+void SCameraSheetShot::OnShakeEnabledToggled(bool bNewValue)
+{
+	if (State.IsValid())
+	{
+		State->bCameraShakeEnabled = bNewValue;
+	}
+}
+
+FReply SCameraSheetShot::OnRevertTranslationDampingClicked()
+{
+	if (State.IsValid())
+	{
+		State->TranslationDampingSpeed = 6.f;
+	}
+	return FReply::Handled();
+}
+
+FReply SCameraSheetShot::OnRevertRotationDampingClicked()
+{
+	if (State.IsValid())
+	{
+		State->RotationDampingSpeed = 6.f;
 	}
 	return FReply::Handled();
 }

@@ -30,6 +30,25 @@ private:
 	 *  (Record, the two speed dials), since those don't get a lock icon in the first place. */
 	FReply OnToggleBindingLock(FName BindingId) const;
 
+	// --- Camera Shake (per explicit user request, moved here from the Mode sheet -- "under shot
+	// type", below the key-bindings table) -- deliberately INDEPENDENT of which shot type/preset is
+	// selected above it: a stylistic layer applied on top of whatever else the camera is doing, not
+	// a shot-type-specific behavior. See FCameraLiveOperationContext::ApplyCameraShake for the
+	// actual application. ---
+	TSharedRef<SWidget> MakeShakePresetChip(const FText& Label, FName PresetId);
+	FReply OnShakePresetClicked(FName PresetId);
+	FSlateColor GetShakePresetTint(FName PresetId) const;
+	void OnShakeEnabledToggled(bool bNewValue);
+
+	// --- Smooth Input (per explicit user request, moved here from Advanced Settings -- below Shake)
+	// -- global gamepad-stick dampening, independent of shot type/Manual-Tracking. Each axis group's
+	// revert button resets ONLY its own damping-sensitivity slider back to the 6.f default (matches
+	// FCameraConsoleState::TranslationDampingSpeed/RotationDampingSpeed's own default), not the
+	// enable toggle -- same "revert the dial, not the on/off" precedent as the Look Lock offset
+	// revert button in SCameraSheetFocus. ---
+	FReply OnRevertTranslationDampingClicked();
+	FReply OnRevertRotationDampingClicked();
+
 	TSharedPtr<FCameraConsoleState> State;
 	/** Swapped via SetContent() when a different shot card is clicked, rather than rebuilding this
 	 *  whole sheet -- see OnShotCardClicked. */

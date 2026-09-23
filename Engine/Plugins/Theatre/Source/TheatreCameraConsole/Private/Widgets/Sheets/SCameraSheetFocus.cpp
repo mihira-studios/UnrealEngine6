@@ -32,8 +32,8 @@ namespace
 	constexpr float SmoothLookAtInterpSpeed = 5.f;
 
 	// Local-space offset range/step for the 2 Look Lock offset sliders (metres) -- per explicit user
-	// request, capped to +-1000m.
-	constexpr float LookLockOffsetRangeMetres = 1000.f;
+	// request, capped to +-5000m.
+	constexpr float LookLockOffsetRangeMetres = 5000.f;
 	constexpr float LookLockOffsetStepMetres = 0.1f;
 }
 
@@ -125,22 +125,7 @@ void SCameraSheetFocus::Construct(const FArguments& InArgs, TSharedRef<FCameraCo
 				.OnClicked(this, &SCameraSheetFocus::OnDisableTrackingClicked)
 			]
 		]
-		// Smooth Transition -- per explicit user request, defaults ON (eased); OFF snaps instantly,
-		// today's only behavior. Gated the same as the lock cards below (Tracking mode only) since
-		// it only ever matters once Look Lock can actually be used.
-		+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 0.f, 0.f, 11.f)
-		[
-			SNew(STheatreIconToggleButton)
-			.bFlat(true)
-			.Width(0.f)
-			.Height(32.f)
-			.CornerRadius(8.f)
-			.Label(LOCTEXT("SmoothTransition", "Smooth Transition"))
-			.bIsToggled(State->bSmoothTargetTransition)
-			.OnToggled(this, &SCameraSheetFocus::OnSmoothTransitionToggled)
-			.IsEnabled_Lambda([this]() { return IsTrackingMode(); })
-		]
-		+ SVerticalBox::Slot().AutoHeight()
+		+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 11.f, 0.f, 0.f)
 		[
 			SNew(SHorizontalBox)
 			+ SHorizontalBox::Slot().FillWidth(1.f).Padding(0.f, 0.f, 3.f, 0.f)
@@ -151,13 +136,24 @@ void SCameraSheetFocus::Construct(const FArguments& InArgs, TSharedRef<FCameraCo
 					LOCTEXT("FocusLockOff", "focus follows the pull"),
 					&FCameraConsoleState::bFocusLocked)
 			]
-			+ SHorizontalBox::Slot().FillWidth(1.f)
+			+ SHorizontalBox::Slot().FillWidth(1.f).Padding(0.f, 0.f, 3.f, 0.f)
 			[
 				MakeLockCard(
 					LOCTEXT("LookLock", "Look Lock"),
 					LOCTEXT("LookLockOn", "aim held on target"),
 					LOCTEXT("LookLockOff", "aim is free"),
 					&FCameraConsoleState::bLookLocked)
+			]
+			// Follow -- per explicit user request, inline with Focus Lock/Look Lock rather than its
+			// own row below. See CameraConsoleState.h's bFollowEnabled comment for exactly what it
+			// does and how it interacts with Look Lock.
+			+ SHorizontalBox::Slot().FillWidth(1.f)
+			[
+				MakeLockCard(
+					LOCTEXT("Follow", "Follow"),
+					LOCTEXT("FollowOn", "camera keeps pace with target"),
+					LOCTEXT("FollowOff", "camera position is free"),
+					&FCameraConsoleState::bFollowEnabled)
 			]
 		]
 		// Look Lock offset sliders -- per explicit user request, appear ONLY while tracking+target+
@@ -288,6 +284,7 @@ FReply SCameraSheetFocus::OnDisableTrackingClicked()
 		State->TrackingTargetDescription.Empty();
 		State->bFocusLocked = false;
 		State->bLookLocked = false;
+		State->bFollowEnabled = false;
 		// Per-target framing choice, not a standing preference like bSmoothTargetTransition (left
 		// untouched) -- a fresh target should start centred, not still nudged by the last one's offset.
 		State->LookLockOffsetRightCm = 0.f;
@@ -407,26 +404,6 @@ void SCameraSheetFocus::OnLookLockOffsetChanged(float NewValueMetres, float FCam
 	}
 	State.Get()->*Field = NewValueMetres * 100.f;
 	RecomputeLookAtOffset();
-}
-
-void SCameraSheetFocus::OnSmoothTransitionToggled(bool bNewValue)
-{
-	if (!State.IsValid())
-	{
-		return;
-	}
-	State->bSmoothTargetTransition = bNewValue;
-
-	// Live re-push -- otherwise the new setting would only take effect the next time Look Lock is
-	// (re)enabled or the target changes, not immediately, which reads as the toggle having no effect
-	// if Look Lock already happens to be on right now.
-	if (State->bLookLocked)
-	{
-		if (ACineCameraActor* Cine = Cast<ACineCameraActor>(State->CameraActor.Get()))
-		{
-			Cine->LookatTrackingSettings.LookAtTrackingInterpSpeed = bNewValue ? SmoothLookAtInterpSpeed : 0.f;
-		}
-	}
 }
 
 FReply SCameraSheetFocus::OnRevertLookLockOffsetClicked()

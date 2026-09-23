@@ -68,10 +68,6 @@ private:
 	/** Offset slider handler shared by the 3 rows below -- writes NewValueMetres*100 into *Field, then
 	 *  recomputes the live offset immediately. */
 	void OnLookLockOffsetChanged(float NewValueMetres, float FCameraConsoleState::* Field);
-	/** Smooth Transition toggle -- flips State->bSmoothTargetTransition and, if Look Lock is already
-	 *  on, re-pushes the new LookAtTrackingInterpSpeed to the live camera immediately rather than
-	 *  waiting for the next lock/target change to pick it up. */
-	void OnSmoothTransitionToggled(bool bNewValue);
 	/** Visible only while a bounding-box-centre look-at point actually exists to offset from --
 	 *  Tracking mode, a valid target, and Look Lock all on. Gates the 3 offset-slider rows. */
 	bool CanShowLookLockOffsets() const;
