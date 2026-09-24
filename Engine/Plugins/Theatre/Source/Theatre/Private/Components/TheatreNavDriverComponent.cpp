@@ -171,6 +171,18 @@ void UTheatreNavDriverComponent::BeginPlay()
 void UTheatreNavDriverComponent::SetUpdatedComponent(USceneComponent* InUpdatedComponent)
 {
 	UpdatedComponent = InUpdatedComponent;
+
+	// Seed the published facing intent from wherever the component actually is. Leaving it at
+	// ZeroRotator would publish "+X" - a real facing, not an absent one - to the animation layer for
+	// every frame between spawn and the first move request. On a proxy spawned facing its first path
+	// segment that is a visible lie for the whole of the authored start hold.
+	if (UpdatedComponent.IsValid())
+	{
+		FRotator Seed = UpdatedComponent->GetComponentRotation();
+		Seed.Pitch = 0.0f;
+		Seed.Roll = 0.0f;
+		CurrentOrientationIntent = Seed;
+	}
 }
 
 void UTheatreNavDriverComponent::TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction)
@@ -191,7 +203,14 @@ void UTheatreNavDriverComponent::TickComponent(float DeltaTime, ELevelTick TickT
 	//
 	// ResolveGround still runs. Z is not the standing action's business and a character holding for
 	// three seconds on a slope must still sit on it.
-	const bool bStandingActionOwnsFrame = TickStandingAction(DeltaTime);
+	//
+	// EXCEPT FOR THE LAST FEW CENTIMETRES ONTO THE MARK. A standing action that begins while the
+	// character is still gliding in (the goal's action fires on the follower's reach test, ~4cm out
+	// at ~58cm/s) waits for the glide to finish - see TickSettleToStop. Short-circuit order is the
+	// mechanism: the hold's timer does not start until the character is actually standing on the mark.
+	bSettledThisFrame = false;
+	const bool bStandingActionOwnsFrame =
+		(IsPerformingStandingAction() && TickSettleToStop(DeltaTime)) || TickStandingAction(DeltaTime);
 
 	if (!bStandingActionOwnsFrame)
 	{
@@ -200,7 +219,13 @@ void UTheatreNavDriverComponent::TickComponent(float DeltaTime, ELevelTick TickT
 		// Order matters and is not arbitrary: orientation reads CurrentPlanarVelocity, which
 		// ApplyPlanarMotion has just written, and ResolveGround only touches Z so it cannot disturb
 		// either. Rotating before the motion would face the agent along last frame's velocity.
-		UpdateOrientation(DeltaTime);
+		//
+		// Not while settling: the glide aims at the mark, which can sit a few cm to the side of the
+		// travel line, and turning toward it would swing the body in the last frames of a stop.
+		if (!bSettledThisFrame)
+		{
+			UpdateOrientation(DeltaTime);
+		}
 	}
 
 	// Published for the animation graph. Cached rather than computed per call because a blendspace
@@ -295,9 +320,18 @@ void UTheatreNavDriverComponent::ApplyPlanarMotion(float DeltaTime)
 	// v^2/2a of travel PAST the mark, which at the Phase-1 numbers is the entire 5cm tolerance A5
 	// just bought. The approach ramp has already brought the speed near zero by the time the mark
 	// is reached, so there is nothing to decay gracefully.
+	//
+	// AMENDED 2026-09-23: the hard stop is now the fallback, not the rule. With the locomotion ABP
+	// live, the follower's 5cm reach test ends the move while the approach ramp is still at ~58cm/s
+	// (trace: 3.33 -> 0.97 cm/tick, then 0.00), and a one-frame stop from there reads as a warp on
+	// the final step. The glide continues the SAME ramp TOWARD the mark and ends on it, so the A5
+	// objection above (travel PAST the mark) does not apply - it lands closer, not further.
 	if (!bRequestIsFresh)
 	{
-		CurrentPlanarVelocity = FVector::ZeroVector;
+		if (!TickSettleToStop(DeltaTime))
+		{
+			CurrentPlanarVelocity = FVector::ZeroVector;
+		}
 		return;
 	}
 
@@ -523,6 +557,10 @@ void UTheatreNavDriverComponent::UpdateOrientation(float DeltaTime)
 	FRotator DesiredRotation = CurrentPlanarVelocity.GetSafeNormal().ToOrientationRotator();
 	DesiredRotation.Pitch = 0.0f;
 	DesiredRotation.Roll = 0.0f;
+
+	// Published for the animation layer. Taken from the DESIRED rotation, not the current one - the
+	// gap between the two is exactly what a turn looks like, and collapsing them would hide it.
+	CurrentOrientationIntent = DesiredRotation;
 
 	// Mover's own turn limiter, with Mover's own default rate (FGroundMoveParams::TurningRate =
 	// 500, GroundMovementUtils.h). Same argument as A1's reuse of ComputeVelocity: the GAS turn
@@ -956,8 +994,16 @@ void UTheatreNavDriverComponent::BeginStandingAction(
 	// a rounding-off rather than the hard stop it used to be. It stays because the cap is advisory -
 	// a mark reached from a standing start, or one the ramp had no room to act on, must still not
 	// carry velocity into the hold.
+	//
+	// UNLESS THE CHARACTER IS STILL GLIDING ONTO THE MARK. Then velocity and the stop point are kept
+	// and TickSettleToStop finishes the ramp before the action's own timer starts - stopping dead here
+	// is exactly the one-frame stop from ~58cm/s that read as a warp at the goal.
 	ClearApproachSpeedLimit();
-	CurrentPlanarVelocity = FVector::ZeroVector;
+	if (!IsWithinSettleRange())
+	{
+		ClearApproachStop();
+		CurrentPlanarVelocity = FVector::ZeroVector;
+	}
 	PendingMoveDirection = FVector::ZeroVector;
 	PendingThrottle = 0.0f;
 
@@ -1026,6 +1072,11 @@ bool UTheatreNavDriverComponent::TickStandingAction(float DeltaTime)
 	const float RemainingDeg = FMath::FindDeltaAngleDegrees(
 		static_cast<float>(CurrentRotation.Yaw), StandingTargetYawDeg);
 
+	// During an authored turn the intent is the AUTHORED yaw, not the direction of travel - there is
+	// no direction of travel. This is the case that makes GetOrientationIntent worth publishing at
+	// all: velocity is zero here and facing is changing fast.
+	CurrentOrientationIntent = FRotator(0.0f, StandingTargetYawDeg, 0.0f);
+
 	const float StepDeg = StandingTurnRateDegS * DeltaTime;
 
 	if (FMath::Abs(RemainingDeg) <= StepDeg)
@@ -1088,4 +1139,106 @@ void UTheatreNavDriverComponent::RestoreBlockDetection()
 	}
 
 	bSuppressedBlockDetection = false;
+}
+
+FVector UTheatreNavDriverComponent::GetInputAcceleration() const
+{
+	// Intent, not outcome - see the header note. PendingMoveDirection is a unit vector whose
+	// magnitude was already discarded on arrival, so the scale has to come from the effective
+	// acceleration rather than from the request.
+	//
+	// ZERO WHENEVER THE DRIVER WILL NOT ACT ON THE REQUEST, which is the same two cases
+	// ApplyPlanarMotion refuses it in. PendingMoveDirection is not cleared by either: PathFollowing
+	// keeps calling RequestPathMove through a hold (the path is still active - it has to be, the
+	// character resumes it), and after the path ends the last request simply goes stale. Reporting
+	// intent in either state told the ABP "wants to walk" while velocity was zero, and it played a
+	// walk cycle on the spot. Measured 2026-09-23: agent [0] walked in place through its 2s start hold.
+	if (IsPerformingStandingAction())
+	{
+		return FVector::ZeroVector;
+	}
+
+	const uint64 Now = GFrameCounter;
+	const bool bRequestIsFresh = bHasEverBeenDriven && (Now >= LastRequestFrame) && ((Now - LastRequestFrame) <= 1);
+	if (!bRequestIsFresh)
+	{
+		return FVector::ZeroVector;
+	}
+
+	const FVector Planar = FVector(PendingMoveDirection.X, PendingMoveDirection.Y, 0.0).GetSafeNormal();
+	if (Planar.IsNearlyZero())
+	{
+		return FVector::ZeroVector;
+	}
+
+	return Planar * GetEffectiveAccelerationCmS2() * FMath::Clamp(PendingThrottle, 0.0f, 1.0f);
+}
+
+float UTheatreNavDriverComponent::ComputeApproachSpeedCap(double InDistCm, float InDecelCmS2, float InArrivalCm, float InFloorCmS)
+{
+	// v = sqrt(2 a s): the speed that still brings the character to rest exactly InArrivalCm short
+	// of the point. Shared by the group drive (which applies it) and the trajectory predictor (which
+	// forecasts it) - two copies of this formula drifting apart is precisely the mismatch that made
+	// the stop slide.
+	const double Decel = FMath::Max(1.0, static_cast<double>(InDecelCmS2));
+	const double Room = FMath::Max(0.0, InDistCm - static_cast<double>(InArrivalCm));
+	return FMath::Max(InFloorCmS, static_cast<float>(FMath::Sqrt(2.0 * Decel * Room)));
+}
+
+namespace TheatreNavDriverPrivate
+{
+	// How far from the rest point the glide will still act. Deliberately small: it exists to finish
+	// the last few cm the follower's 5cm reach test leaves on the table, NOT to steer. A request that
+	// goes stale mid-path (an aborted move, a lost path) must stop dead where it is, not slide toward
+	// a mark metres away through whatever lies between - the navmesh corridor is only the collision
+	// authority while the follower is steering.
+	static constexpr double SettleRangeCm = 15.0;
+
+	// Close enough to call it on the mark. Below a millimetre the ramp's speed is ~3cm/s and the
+	// remaining travel is invisible.
+	static constexpr double SettleDoneCm = 0.1;
+}
+
+bool UTheatreNavDriverComponent::IsWithinSettleRange() const
+{
+	if (!bHasApproachStop || !UpdatedComponent.IsValid() || CurrentPlanarVelocity.IsNearlyZero())
+	{
+		return false;
+	}
+
+	const double DistCm = FVector::Dist2D(UpdatedComponent->GetComponentLocation(), ApproachStopPoint);
+	return DistCm <= TheatreNavDriverPrivate::SettleRangeCm;
+}
+
+bool UTheatreNavDriverComponent::TickSettleToStop(float DeltaTime)
+{
+	if (DeltaTime <= 0.0f || !IsWithinSettleRange())
+	{
+		return false;
+	}
+
+	const FVector Here = UpdatedComponent->GetComponentLocation();
+	const FVector ToStop = FVector(ApproachStopPoint.X - Here.X, ApproachStopPoint.Y - Here.Y, 0.0);
+	const double DistCm = ToStop.Size();
+
+	if (DistCm <= TheatreNavDriverPrivate::SettleDoneCm)
+	{
+		CurrentPlanarVelocity = FVector::ZeroVector;
+		ClearApproachStop();
+		return false;
+	}
+
+	// The SAME ramp the approach used, continued to zero at the point itself (arrival 0, no floor),
+	// and never faster than the character is already going - the glide only ever decelerates.
+	// Clamped to the remaining distance so the last step lands on the mark instead of past it.
+	const double RampCmS = ComputeApproachSpeedCap(DistCm, ApproachStopDecelCmS2, 0.0f, 0.0f);
+	const double SpeedCmS = FMath::Min(static_cast<double>(CurrentPlanarVelocity.Size2D()), RampCmS);
+	const double StepCm = FMath::Min(SpeedCmS * DeltaTime, DistCm);
+
+	const FVector Direction = ToStop / DistCm;
+	CurrentPlanarVelocity = Direction * SpeedCmS;
+	UpdatedComponent->AddWorldOffset(Direction * StepCm, /*bSweep=*/false);
+
+	bSettledThisFrame = true;
+	return true;
 }

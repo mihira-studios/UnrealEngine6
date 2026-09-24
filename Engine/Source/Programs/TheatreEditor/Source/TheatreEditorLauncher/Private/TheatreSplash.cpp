@@ -87,11 +87,9 @@ namespace TheatreSplashInternal
 	static constexpr float SplashScale = 0.75f;
 
 	/**
-	 * Shown as the version line. Three candidate sources disagree - Theatre.uplugin's VersionName is "1.0",
-	 * the branch is Theatre-3.2.0, and the reverted engine-hook commit displayed "2.3.0" - so this is a
-	 * deliberate single point of truth rather than a guess spread across the codebase. Update on release.
+	 * This is a deliberate single point of truth rather than a guess spread across the codebase. Update on release.
 	 */
-	static const TCHAR* const TheatreVersionString = TEXT("3.2.0");
+	static const TCHAR* const TheatreVersionString = TEXT("3.3.0");
 
 	/** Owned by the game thread. */
 	static HANDLE Thread = nullptr;

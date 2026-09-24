@@ -88,10 +88,12 @@ void ATheatreCharacterProxy::MakeCharacter(USkeletalMesh* Mesh)
 	SkelComp->SetSkeletalMesh(Mesh);
 	SkelComp->AttachToComponent(RootComponent, FAttachmentTransformRules(EAttachmentRule::SnapToTarget, true));
 
-	// The -90 degree yaw is the mesh's own authoring convention, NOT a facing correction. Read the
-	// trajectory predictor's note before touching it: facing is taken from the ACTOR, never from this
-	// component, precisely so this offset cannot leak into it.
+	// The -90 degree yaw is the mesh's own authoring convention, NOT a facing correction. The
+	// trajectory predictor READS it back (GetMeshFrameOffset) and applies it to every facing it
+	// reports, because pose search compares facings in the mesh's frame. Change it here and the
+	// predictor follows; do not "compensate" for it anywhere else.
 	SkelComp->SetRelativeRotation(FRotator(0.0f, -90.0f, 0.0f));
+	SeatMeshOnFeet();
 	SkelComp->SetAnimInstanceClass(UTheatreStageSettings::Get().SimulationAnimBlueprintClass);
 
 	// AUTHORITATIVE call site for the editor-animation flag. It must be here, not in BeginPlay:
@@ -105,6 +107,33 @@ void ATheatreCharacterProxy::MakeCharacter(USkeletalMesh* Mesh)
 	// Without this, nothing animates in a non-PIE editor world and the failure presents as "the AnimBP
 	// is broken" rather than "the flag was never applied".
 	SkelComp->SetUpdateAnimationInEditor(true);
+}
+
+void ATheatreCharacterProxy::SetAgentExtent(float RadiusCm, float HalfHeightCm)
+{
+	if (!Collider)
+	{
+		return;
+	}
+
+	Collider->SetBoxExtent(FVector(RadiusCm, RadiusCm, HalfHeightCm));
+	SeatMeshOnFeet();
+}
+
+void ATheatreCharacterProxy::SeatMeshOnFeet()
+{
+	// ORDER-INDEPENDENT ON PURPOSE. The formation spawn calls MakeCharacter BEFORE it sizes the
+	// collider, so a one-shot offset in MakeCharacter would bake in UBoxComponent's default 32cm
+	// extent. Both entry points call this, whichever runs last wins, and the result is the same.
+	//
+	// Unscaled extent: the relative location is expressed in the collider's own space, which already
+	// carries its scale.
+	if (!SkelComp || !Collider)
+	{
+		return;
+	}
+
+	SkelComp->SetRelativeLocation(FVector(0.0, 0.0, -Collider->GetUnscaledBoxExtent().Z));
 }
 
 const FNavAgentProperties& ATheatreCharacterProxy::GetNavAgentPropertiesRef() const

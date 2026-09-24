@@ -1,4 +1,4 @@
-// Copyright 2026 Mihira Visual Labs
+﻿// Copyright 2026 Mihira Visual Labs
 
 #pragma once
 
@@ -240,9 +240,11 @@ public:
 	virtual float GetPathFollowingBrakingDistance(float MaxSpeed) const override;
 
 	/** Acceleration actually in use: the CVar override if set, else AccelerationCmS2. */
+	UFUNCTION(BlueprintPure, Category = "Theatre|Animation", meta = (BlueprintThreadSafe))
 	float GetEffectiveAccelerationCmS2() const;
 
 	/** Deceleration actually in use: the CVar override if set, else DecelerationCmS2. */
+	UFUNCTION(BlueprintPure, Category = "Theatre|Animation", meta = (BlueprintThreadSafe))
 	float GetEffectiveDecelerationCmS2() const;
 
 	// Phase 1 has no movement-mode state machine. These are honest constants, not stubs to
@@ -259,13 +261,48 @@ public:
 	// ---- Ground state. Pre-paid Stage C3 publish fields (S_CharacterPropertiesForAnimation). ----
 
 	/** World-space point the feet are resting on. Only meaningful while HasGround() is true. */
+	UFUNCTION(BlueprintPure, Category = "Theatre|Animation", meta = (BlueprintThreadSafe))
 	FVector GetGroundLocation() const { return CurrentGroundLocation; }
 
 	/** Surface normal under the feet. Defaults to world up when there is no ground. */
+	UFUNCTION(BlueprintPure, Category = "Theatre|Animation", meta = (BlueprintThreadSafe))
 	FVector GetGroundNormal() const { return CurrentGroundNormal; }
 
 	/** False when the last ground query found nothing beneath the agent. */
+	UFUNCTION(BlueprintPure, Category = "Theatre|Animation", meta = (BlueprintThreadSafe))
 	bool HasGround() const { return bHasGround; }
+
+	/**
+	 * Acceleration the driver is ASKING FOR this frame, cm/s^2, as a world vector.
+	 *
+	 * Direction of travel scaled by the effective acceleration - not a measured value. The animation
+	 * layer wants intent here, not outcome: the measured figure is already available as the frame
+	 * difference of GetPlanarVelocity, and feeding that back in would describe what the character has
+	 * already done rather than what it is about to do.
+	 *
+	 * Zero while a request is stale or an authored hold is running, which is correct: a character
+	 * standing on its mark is not accelerating anywhere.
+	 */
+	UFUNCTION(BlueprintPure, Category = "Theatre|Animation", meta = (BlueprintThreadSafe))
+	FVector GetInputAcceleration() const;
+
+	/**
+	 * The rotation the driver wants to be FACING, world space. Yaw only; pitch and roll are always
+	 * zero, for the same reason UpdateOrientation pins them - a box collider rotated in pitch or roll
+	 * grows its axis-aligned Z extent, which would move the feet without the actor moving.
+	 *
+	 * Distinct from velocity, and the distinction is the whole point: during an authored standing turn
+	 * the velocity is zero while the intent swings through up to 180 degrees, and during a walked
+	 * corner the intent leads the facing by whatever the turn-rate limiter has not caught up on. An
+	 * animation layer given only velocity cannot tell a standing turn from standing still.
+	 *
+	 * A ROTATOR, NOT A DIRECTION VECTOR, because S_CharacterPropertiesForAnimation's OrientationIntent
+	 * pin is a rotator. Both write sites below already hold a rotator, so publishing a vector meant
+	 * destroying it here and asking Blueprint to rebuild it - a conversion with nothing to gain and a
+	 * wrong-node-choice to lose. If a direction is ever wanted, FRotator::Vector() is one call.
+	 */
+	UFUNCTION(BlueprintPure, Category = "Theatre|Animation", meta = (BlueprintThreadSafe))
+	FRotator GetOrientationIntent() const { return CurrentOrientationIntent; }
 
 	/** Ground query tallies. A high miss count means the world has no collision to stand on. */
 	/** Actors and components the ground trace must not treat as ground.
@@ -305,6 +342,7 @@ public:
 	 * includes vertical ground correction. The predictor must seed its integration with the planar
 	 * value or a ground snap becomes predicted forward motion.
 	 */
+	UFUNCTION(BlueprintPure, Category = "Theatre|Animation", meta = (BlueprintThreadSafe))
 	FVector GetPlanarVelocity() const { return CurrentPlanarVelocity; }
 
 	/** The actor's current facing. Root component, never the skeletal mesh — see the predictor. */
@@ -348,6 +386,47 @@ public:
 	 */
 	void SetApproachSpeedLimitCmS(float InLimitCmS) { ApproachSpeedLimitCmS = InLimitCmS; }
 	void ClearApproachSpeedLimit() { ApproachSpeedLimitCmS = -1.0f; }
+
+	/**
+	 * Where the character will next come to REST, and the ramp it will take to get there.
+	 *
+	 * The caller (the group drive) already shapes the approach through SetApproachSpeedLimitCmS. This
+	 * publishes the same intent as DATA so the trajectory predictor can reproduce the ramp instead of
+	 * predicting full cruise into a mark and a stop from nowhere. Without it motion matching sees
+	 * "walking, walking, walking, stopped" and plays the stop after the capsule has already halted —
+	 * a slide into the mark. Both sides compute the speed with ComputeApproachSpeedCap, so the ramp
+	 * shape has one owner.
+	 *
+	 * Set only when there IS a stop ahead (an authored mark with an action, or the goal). Cleared by
+	 * BeginStandingAction; the caller sets the next one when the action ends.
+	 */
+	void SetApproachStop(const FVector& InStopPoint, float InDecelCmS2, float InArrivalCm, float InFloorCmS)
+	{
+		ApproachStopPoint = InStopPoint;
+		ApproachStopDecelCmS2 = InDecelCmS2;
+		ApproachStopArrivalCm = InArrivalCm;
+		ApproachStopFloorCmS = InFloorCmS;
+		bHasApproachStop = true;
+	}
+	void ClearApproachStop() { bHasApproachStop = false; }
+
+	bool HasApproachStop() const { return bHasApproachStop; }
+
+	/** True while gliding the last few cm onto the rest point after the follower stopped steering. */
+	bool IsSettlingOntoMark() const { return IsWithinSettleRange(); }
+	const FVector& GetApproachStopPoint() const { return ApproachStopPoint; }
+
+	/** The approach ceiling at InDistCm (2D) from the current stop: v = sqrt(2 a (s - arrival)), floored. */
+	float GetApproachStopSpeedCap(double InDistCm) const
+	{
+		return ComputeApproachSpeedCap(InDistCm, ApproachStopDecelCmS2, ApproachStopArrivalCm, ApproachStopFloorCmS);
+	}
+
+	/** v = sqrt(2 a max(0, s - arrival)), never below InFloorCmS. The one definition of the ramp. */
+	static float ComputeApproachSpeedCap(double InDistCm, float InDecelCmS2, float InArrivalCm, float InFloorCmS);
+
+	/** Absolute world yaw the current authored turn is rotating toward. Meaningful only while turning. */
+	float GetStandingTargetYawDeg() const { return StandingTargetYawDeg; }
 
 	// ---- Reads for the animation graph. --------------------------------------------------------
 	//
@@ -460,11 +539,38 @@ private:
 	/** Cached horizontal speed, so the animation read is a load and not a square root per call. */
 	float GroundSpeedCmS = 0.0f;
 
+	/** Facing the driver is steering toward. Written by UpdateOrientation and by the standing turn,
+	 *  which are the only two things in this component with an opinion about facing.
+	 *
+	 *  SEEDED FROM THE ACTOR IN BeginPlay rather than left at ZeroRotator. A zero rotator is not
+	 *  "no opinion" - it is a real facing, +X - so an unseeded value is a lie told to the animation
+	 *  layer for every frame before the first move request arrives. */
+	FRotator CurrentOrientationIntent = FRotator::ZeroRotator;
+
 	/** Cruise ceiling for an authored-mark approach. Negative means no cap. */
 	float ApproachSpeedLimitCmS = -1.0f;
 
+	/** The next rest point and its ramp. See SetApproachStop. */
+	FVector ApproachStopPoint = FVector::ZeroVector;
+	float ApproachStopDecelCmS2 = 0.0f;
+	float ApproachStopArrivalCm = 0.0f;
+	float ApproachStopFloorCmS = 0.0f;
+	bool bHasApproachStop = false;
+
 	/** Advance the authored hold/turn. Returns true if it consumed the frame's motion. */
 	bool TickStandingAction(float DeltaTime);
+
+	/**
+	 * Finish the approach ramp onto the rest point after the follower has stopped steering.
+	 * Returns true if it moved the character this frame. Acts only within a few cm of the point.
+	 */
+	bool TickSettleToStop(float DeltaTime);
+
+	/** Moving, with a rest point set, and close enough to it for TickSettleToStop to act. */
+	bool IsWithinSettleRange() const;
+
+	/** Set by TickSettleToStop; suppresses UpdateOrientation for the frame. */
+	bool bSettledThisFrame = false;
 
 	/** Restore the path follower's block detection after a hold. Idempotent. */
 	void RestoreBlockDetection();

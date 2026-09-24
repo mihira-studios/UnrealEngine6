@@ -576,10 +576,7 @@ namespace TheatreNavDrive
 		NavDriver->NavAgentProps.AgentHeight = AgentHeightCm;
 		NavDriver->NavAgentProps.AgentStepHeight = (AgentMaxClimbCm >= 0.0f) ? AgentMaxClimbCm : 35.0f;
 
-		if (UBoxComponent* Collider = Actor->GetCollider())
-		{
-			Collider->SetBoxExtent(FVector(AgentRadiusCm, AgentRadiusCm, AgentHeightCm * 0.5f));
-		}
+		Actor->SetAgentExtent(AgentRadiusCm, AgentHeightCm * 0.5f);
 
 		// ---- Initialise the driver, then BeginPlay ---------------------------------------------
 		//

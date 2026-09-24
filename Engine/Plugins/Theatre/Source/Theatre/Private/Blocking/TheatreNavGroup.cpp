@@ -119,6 +119,15 @@ namespace TheatreNavGroup
 			return InFallback;
 		}
 
+		static FString ReadStringCVar(const TCHAR* InName)
+		{
+			if (IConsoleVariable* Var = IConsoleManager::Get().FindConsoleVariable(InName))
+			{
+				return Var->GetString();
+			}
+			return FString();
+		}
+
 		/** Mirrors TheatreNavHarness's resolver. Duplicated rather than exported because the typed CVar
 		 *  objects it reads are file-local to the harness, and widening their visibility to share twelve
 		 *  lines would make every one of them part of a module contract for no gain. */
@@ -1348,12 +1357,49 @@ namespace TheatreNavGroup
 				++InOutAgent.NextActionIndex;
 			}
 
+			// Read once, shared by the via-mark and goal approaches below. See the CVar for why this is
+			// NOT the integrator's DecelerationCmS2.
+			const double ApproachDecelCmS2 = FMath::Max(1.0,
+				static_cast<double>(CVarMarkApproachDecelCmS2.GetValueOnGameThread()));
+
 			if (InOutAgent.NextActionIndex >= InOutAgent.PlannedActions.Num() - 1)
 			{
-				// Nothing authored left on this route. Release the cap so a character that has just
-				// finished its last via mark walks the remainder at full speed instead of inheriting
-				// whatever ceiling the approach left behind.
-				Driver->ClearApproachSpeedLimit();
+				// Nothing authored left on this route - the next rest point is the GOAL.
+				//
+				// THE GOAL GETS THE SAME RAMP AS A VIA MARK. It used not to, on the reasoning that the
+				// follower owns arrival there - it does own DETECTING arrival, but its own braking is
+				// v^2/2a at the integrator's 4000 cm/s2, which is a 5cm stop. Measured 2026-09-23 with
+				// the locomotion ABP live: every character walked into its goal at ~180 cm/s and
+				// stopped in one frame, and the stop animation played after the capsule had halted -
+				// the "slide/jump to the end point". The marks were accurate (1.4 / 1.6 / 3.2cm), which
+				// is why the nav numbers never showed it.
+				//
+				// Arrival 0 with a 10 cm/s floor, NOT the via mark's 5cm: the follower decides when
+				// the goal is reached, so this must never be able to park the character outside the
+				// follower's reach test under a cap of zero. The floor is a stop from walking pace in
+				// one frame at the integrator's decel - invisible.
+				if (InOutAgent.Planned.IsEmpty())
+				{
+					Driver->ClearApproachSpeedLimit();
+					Driver->ClearApproachStop();
+					return;
+				}
+
+				const double GoalCrawlCmS = 10.0;
+				const FVector& Goal = InOutAgent.Planned.Last();
+				Driver->SetApproachStop(Goal, static_cast<float>(ApproachDecelCmS2), 0.0f, static_cast<float>(GoalCrawlCmS));
+
+				const double GoalDistCm = FVector::Dist2D(Actor->GetActorLocation(), Goal);
+				const double GoalSpeedCmS = Driver->GetGroundSpeedCmS();
+				if (GoalDistCm > (GoalSpeedCmS * GoalSpeedCmS) / (2.0 * ApproachDecelCmS2))
+				{
+					// Cruising, or just released from a via mark: full speed until the ramp starts.
+					Driver->ClearApproachSpeedLimit();
+				}
+				else
+				{
+					Driver->SetApproachSpeedLimitCmS(Driver->GetApproachStopSpeedCap(GoalDistCm));
+				}
 				return;
 			}
 
@@ -1371,15 +1417,17 @@ namespace TheatreNavGroup
 			// - a 25ms stop, which is the same snap wearing a ramp's clothing. This number is chosen
 			// for how the stop READS, not for what the integrator can achieve: 400 cm/s2 gives a 50cm
 			// approach over about half a second, which is roughly how a person stops walking.
-			const double ApproachDecelCmS2 = FMath::Max(1.0,
-				static_cast<double>(CVarMarkApproachDecelCmS2.GetValueOnGameThread()));
-
 			// Arrive to the same tolerance a goal mark is held to. One contract for both.
 			const double ArrivalCm = 5.0;
 
 			const FVector& Target = InOutAgent.Planned[InOutAgent.NextActionIndex];
 			const double DistCm = FVector::Dist2D(Actor->GetActorLocation(), Target);
 			const double SpeedCmS = Driver->GetGroundSpeedCmS();
+
+			// Published EVERY frame, not only inside the brake window: the trajectory predictor looks
+			// ~1.5s ahead (~3m at walking pace), far past where the cap switches on, and has to see the
+			// stop coming to forecast it. No floor - the stall escape below handles a ramp that parks.
+			Driver->SetApproachStop(Target, static_cast<float>(ApproachDecelCmS2), static_cast<float>(ArrivalCm), 0.0f);
 
 			const double BrakeFromCm = (SpeedCmS * SpeedCmS) / (2.0 * ApproachDecelCmS2) + ArrivalCm;
 
@@ -1392,8 +1440,7 @@ namespace TheatreNavGroup
 			}
 
 			// v = sqrt(2 a s) - the speed that still brings the character to rest exactly on the mark.
-			Driver->SetApproachSpeedLimitCmS(static_cast<float>(
-				FMath::Sqrt(2.0 * ApproachDecelCmS2 * FMath::Max(0.0, DistCm - ArrivalCm))));
+			Driver->SetApproachSpeedLimitCmS(Driver->GetApproachStopSpeedCap(DistCm));
 
 			// FIRE ON ARRIVAL, WITH A STALL ESCAPE. Distance alone would hang the whole drive to its
 			// 60s timeout if the ramp ever settled a few millimetres outside the tolerance - the
@@ -1729,7 +1776,31 @@ namespace TheatreNavGroup
 			}
 		}
 
-		const bool bPaceToSlowest = ReadIntCVar(TEXT("Theatre.Nav.Group.PaceToSlowest"), 1) != 0;
+		// PER-CHARACTER CRUISE SPEEDS, index-ordered as the [n] in this log. When given, they are the
+		// speeds - arrive-together pacing is OFF for the run, because pacing derives every speed from
+		// path length and would silently rescale the ones asked for. An entry that is missing or <= 0
+		// leaves that character at the component default.
+		TArray<float> AgentSpeedsCmS;
+		{
+			TArray<FString> Tokens;
+			ReadStringCVar(TEXT("Theatre.Nav.Group.AgentSpeedsCmS")).ParseIntoArray(Tokens, TEXT(","), /*bCullEmpty=*/false);
+			for (FString& Token : Tokens)
+			{
+				Token.TrimStartAndEndInline();
+				AgentSpeedsCmS.Add(Token.IsEmpty() ? -1.0f : FCString::Atof(*Token));
+			}
+		}
+		const bool bExplicitSpeeds = !AgentSpeedsCmS.IsEmpty();
+
+		const bool bPaceToSlowest = !bExplicitSpeeds && ReadIntCVar(TEXT("Theatre.Nav.Group.PaceToSlowest"), 1) != 0;
+
+		if (bExplicitSpeeds && ReadFloatCVar(TEXT("Theatre.Nav.DriverSpeedCmS"), -1.0) > 0.0)
+		{
+			UE_LOG(LogTheatreNavGroup, Warning,
+				TEXT("  Theatre.Nav.Group.AgentSpeedsCmS is set, but Theatre.Nav.DriverSpeedCmS is too, and it "
+					 "overrides EVERY driver's speed. All characters will walk at DriverSpeedCmS. Set it "
+					 "to -1 to use the per-character speeds."));
+		}
 
 		const bool bPrevAllowScript = GAllowActorScriptExecutionInEditor;
 		GAllowActorScriptExecutionInEditor = true;
@@ -1855,7 +1926,19 @@ namespace TheatreNavGroup
 			NavDriver->NavAgentProps.AgentHeight = AgentHeightCm;
 			NavDriver->NavAgentProps.AgentStepHeight = (AgentMaxClimbCm >= 0.0f) ? AgentMaxClimbCm : 35.0f;
 
-			if (bPaceToSlowest && LongestPathCm > UE_KINDA_SMALL_NUMBER)
+			if (bExplicitSpeeds)
+			{
+				if (AgentSpeedsCmS.IsValidIndex(Index) && AgentSpeedsCmS[Index] > 0.0f)
+				{
+					NavDriver->MaxSpeedCmS = AgentSpeedsCmS[Index];
+				}
+				UE_LOG(LogTheatreNavGroup, Log,
+					TEXT("  [%d] speed: %.0f cm/s (%s; arrive-together pacing OFF)"),
+					Index, NavDriver->MaxSpeedCmS,
+					(AgentSpeedsCmS.IsValidIndex(Index) && AgentSpeedsCmS[Index] > 0.0f)
+						? TEXT("Theatre.Nav.Group.AgentSpeedsCmS") : TEXT("no entry - component default"));
+			}
+			else if (bPaceToSlowest && LongestPathCm > UE_KINDA_SMALL_NUMBER)
 			{
 				// Floor the ratio: a character with a very short path should still walk, not creep.
 				// A group whose paths differ by more than 4x is not a formation anyway, and clamping
@@ -1872,10 +1955,7 @@ namespace TheatreNavGroup
 					NavDriver->MaxSpeedCmS, BaseSpeed);
 			}
 
-			if (UBoxComponent* Collider = Actor->GetCollider())
-			{
-				Collider->SetBoxExtent(FVector(AgentRadiusCm, AgentRadiusCm, AgentHeightCm * 0.5f));
-			}
+			Actor->SetAgentExtent(AgentRadiusCm, AgentHeightCm * 0.5f);
 
 			if (!Actor->HasActorBegunPlay())
 			{
@@ -2146,7 +2226,12 @@ namespace TheatreNavGroup
 
 					Private::PumpAuthoredActions(Agent);
 
-					if (!Agent.bFinished)
+					// Still gliding the last few cm onto its mark counts as NOT finished: the MARK line
+					// below measures where each character ended up, and measuring mid-glide reported the
+					// last finisher ~4cm out when it was about to land on the mark.
+					const UTheatreNavDriverComponent* AgentDriver =
+						Agent.Actor.IsValid() ? Agent.Actor->GetNavDriver() : nullptr;
+					if (!Agent.bFinished || (AgentDriver && AgentDriver->IsSettlingOntoMark()))
 					{
 						bAllFinished = false;
 					}
@@ -2241,6 +2326,14 @@ namespace TheatreNavGroup
 			TEXT("Scale each character's speed by its path length so the group ARRIVES TOGETHER. "
 				 "ADR 35 D7's speed-profile term, in the form a proxy drive needs it. 0 reproduces the "
 				 "shared-speed behaviour for comparison."),
+			ECVF_Default);
+
+		static TAutoConsoleVariable<FString> CVarAgentSpeedsCmS(
+			TEXT("Theatre.Nav.Group.AgentSpeedsCmS"), TEXT(""),
+			TEXT("Per-character cruise speeds in cm/s, comma-separated, in roster order (the [n] in the "
+				 "drive log), e.g. \"110,140,170\". Empty (default) = normal behaviour. When set, "
+				 "arrive-together pacing is OFF for the run. Read at drive start - no rebuild needed. "
+				 "Theatre.Nav.DriverSpeedCmS, if > 0, overrides this for everyone."),
 			ECVF_Default);
 
 		static TAutoConsoleVariable<int32> CVarDrawPaths(

@@ -60,13 +60,27 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Theatre")
 	void MakeCharacter(USkeletalMesh* Mesh);
 
-	UFUNCTION(BlueprintPure, Category = "Theatre")
+	// BlueprintThreadSafe ON BOTH, because the consumer is a thread-safe function.
+	//
+	// The Blueprint child implements Get_PropertiesForAnimation, which the locomotion ABP may call
+	// from BlueprintThreadSafeUpdateAnimation. A Blueprint function marked Thread Safe admits only
+	// thread-safe-callable nodes, so an accessor without this meta is a compile error inside it - and
+	// the workaround someone would reach for (caching the component in a variable set at BeginPlay)
+	// reintroduces an initialisation order that only holds while GAllowActorScriptExecutionInEditor
+	// is true. Both of these read a default subobject that exists from construction, so there is
+	// nothing to race on.
+	UFUNCTION(BlueprintPure, Category = "Theatre", meta = (BlueprintThreadSafe))
 	UTheatreNavDriverComponent* GetNavDriver() const { return NavDriver; }
 
-	UFUNCTION(BlueprintPure, Category = "Theatre")
+	UFUNCTION(BlueprintPure, Category = "Theatre", meta = (BlueprintThreadSafe))
 	USkeletalMeshComponent* GetSkeletalMesh() const { return SkelComp; }
 
 	UBoxComponent* GetCollider() const { return Collider; }
+
+	/** Sizes the collider AND re-seats the mesh on its base. Use this, not Collider->SetBoxExtent:
+	 *  the collider's origin is its CENTRE, the mesh's is its FEET, so the mesh must sit at
+	 *  -HalfHeight. Sizing the box alone leaves the mesh floating by exactly the half-height. */
+	void SetAgentExtent(float RadiusCm, float HalfHeightCm);
 
 	void SetLinkedPrim(FString InPrimPath) { LinkedPrim = InPrimPath; }
 	FString GetLinkedPrim() const { return LinkedPrim; }
@@ -101,6 +115,10 @@ protected:
 	TObjectPtr<UPathFollowingComponent> PathFollowingComponent;
 
 private:
+	/** Puts the mesh origin (its feet) on the collider's base — the same point GetNavAgentLocation
+	 *  and UTheatreNavDriverComponent::GetFeetLocation report. */
+	void SeatMeshOnFeet();
+
 	/** Prim path of the USD prim this proxy stands in for. */
 	FString LinkedPrim;
 };

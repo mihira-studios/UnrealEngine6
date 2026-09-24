@@ -3,6 +3,7 @@
 #include "Animation/TheatreTrajectoryPredictor.h"
 
 #include "Animation/TrajectoryTypes.h"
+#include "Components/SkeletalMeshComponent.h"
 #include "Components/TheatreNavDriverComponent.h"
 #include "Engine/World.h"
 #include "GameFramework/Actor.h"
@@ -13,6 +14,39 @@ DEFINE_LOG_CATEGORY_STATIC(LogTheatreTrajectory, Log, All);
 
 namespace TheatreTrajectoryPredictorPrivate
 {
+	/**
+	 * Root frame -> MESH frame, the frame motion matching actually reasons in.
+	 *
+	 * Everything this predictor integrates lives in ROOT space (the collider: centre origin, +X
+	 * facing). Pose search does not: its database is authored in the mesh's frame, and the engine
+	 * predictors say so on the way out — facing is the mesh component's WORLD rotation, relative
+	 * rig yaw included (PoseSearchTrajectoryLibrary.cpp:113-120, MoverPoseSearchTrajectoryPredictor.cpp:142),
+	 * and position is the mesh component's location (the same files, one line above each).
+	 *
+	 * Omitting the -90 rig yaw put every character 90 degrees off its travel direction, walking
+	 * correctly along the path while facing sideways — motion matching rotating the body so the
+	 * root bone lines up with a trajectory that was a quarter-turn wrong. Omitting the Z offset
+	 * puts our prediction AgentHeight/2 above the pose history, which is recorded off the mesh.
+	 *
+	 * Applied ONCE, at the output, to every sample this class writes. Never inside the integration.
+	 * No mesh (a bare nav-measurement proxy) means identity: there is no rig to align to.
+	 */
+	static void GetMeshFrameOffset(const UTheatreNavDriverComponent& InDriver, double& OutZ, FQuat& OutRigRotation)
+	{
+		OutZ = 0.0;
+		OutRigRotation = FQuat::Identity;
+
+		const AActor* Owner = InDriver.GetOwner();
+		const USkeletalMeshComponent* Mesh = Owner ? Owner->FindComponentByClass<USkeletalMeshComponent>() : nullptr;
+		if (!Mesh)
+		{
+			return;
+		}
+
+		OutZ = Mesh->GetComponentLocation().Z - InDriver.GetLocation().Z;
+		OutRigRotation = Mesh->GetRelativeRotation().Quaternion();
+	}
+
 	/**
 	 * The remaining polyline the agent still has to walk, in ROOT space.
 	 *
@@ -110,16 +144,20 @@ void UTheatreTrajectoryPredictor::GetCurrentState(FVector& OutPosition, FQuat& O
 		return;
 	}
 
-	// Root, NOT feet, and NOT the skeletal mesh.
+	// MESH frame, not root — see GetMeshFrameOffset.
 	//
-	// Root because that is the frame the predicted samples are built in (see BuildRemainingPolyline).
-	// Not the mesh because ATheatreActor::MakeCharacter attaches SkelComp with a -90 degree yaw
-	// (TheatreActor.cpp), so mesh rotation carries a rig-alignment offset that has nothing to do
-	// with which way the character is travelling. Doc 40's closed-questions table records DR-4 as
-	// VOID precisely because GVarPoseSearchTrajectoryFacingFromMesh is Cast<ACharacter>-gated and
-	// unreachable on our route — facing is Theatre's to define, and this is where it is defined.
-	OutPosition = NavDriver->GetLocation();
-	OutFacing = NavDriver->GetFacingQuat();
+	// This used to deliberately report the root's facing, on the reasoning that the mesh's -90 yaw
+	// "has nothing to do with which way the character is travelling". True, and irrelevant: the
+	// consumer is pose search, which compares facings in the mesh's frame. Doc 40's DR-4 VOID
+	// (GVarPoseSearchTrajectoryFacingFromMesh is Cast<ACharacter>-gated) was right that facing is
+	// Theatre's to define; it was wrong about which frame to define it in. Measured 2026-09-23:
+	// every character walked its path facing 90 degrees sideways.
+	double MeshZ = 0.0;
+	FQuat RigRotation = FQuat::Identity;
+	TheatreTrajectoryPredictorPrivate::GetMeshFrameOffset(*NavDriver, MeshZ, RigRotation);
+
+	OutPosition = NavDriver->GetLocation() + FVector(0.0, 0.0, MeshZ);
+	OutFacing = NavDriver->GetFacingQuat() * RigRotation;
 	OutVelocity = NavDriver->GetVelocityForNavMovement();
 }
 
@@ -158,6 +196,51 @@ void UTheatreTrajectoryPredictor::Predict(FTransformTrajectory& InOutTrajectory,
 		return;
 	}
 
+	// Root -> mesh frame, applied to every sample written below. See GetMeshFrameOffset.
+	double MeshZ = 0.0;
+	FQuat RigRotation = FQuat::Identity;
+	if (Driver.IsValid())
+	{
+		TheatreTrajectoryPredictorPrivate::GetMeshFrameOffset(*Driver, MeshZ, RigRotation);
+	}
+	const FVector MeshLift(0.0, 0.0, MeshZ);
+
+	// AN AUTHORED HOLD OR TURN: STAND HERE, AND TURN IF TURNING.
+	//
+	// The path is still valid through a hold (the character resumes it), so without this branch
+	// IntegrateAlongPath forecast a walk the character was not going to take, and motion matching
+	// played a walk cycle on the spot for the whole hold. Measured 2026-09-23 on agent [0]'s 2s start
+	// hold. What happens after the hold is not forecast - the hold's remaining time is usually longer
+	// than the horizon, and a stationary forecast reads correctly as "standing" either way.
+	//
+	// A turn is forecast as the driver will perform it: constant rate toward the authored yaw.
+	// Handing motion matching the actual rotation is what lets it pick a turn-in-place.
+	if (Driver.IsValid() && Driver->IsPerformingStandingAction())
+	{
+		const FVector HoldPosition = Driver->GetLocation();
+		const FQuat StartFacing = Driver->GetFacingQuat();
+		const bool bTurning = Driver->IsStandingTurn();
+		const float StartYawDeg = static_cast<float>(StartFacing.Rotator().Yaw);
+		const float RemainingDeg = bTurning
+			? FMath::FindDeltaAngleDegrees(StartYawDeg, Driver->GetStandingTargetYawDeg())
+			: 0.0f;
+		const float RateDegS = FMath::Max(1.0f, Driver->StandingTurnRateDegS);
+		const float BaseTime = InOutTrajectory.Samples[NumHistorySamples].TimeInSeconds;
+
+		for (int32 Index = 0; Index < NumPredictionSamples; ++Index)
+		{
+			const float Ahead = SecondsPerPredictionSample * static_cast<float>(Index + 1);
+			const float TurnedDeg = FMath::Sign(RemainingDeg) * FMath::Min(FMath::Abs(RemainingDeg), RateDegS * Ahead);
+			const FQuat Facing = FRotator(0.0f, StartYawDeg + TurnedDeg, 0.0f).Quaternion();
+
+			FTransformTrajectorySample& Sample = InOutTrajectory.Samples[NumHistorySamples + 1 + Index];
+			Sample.Position = HoldPosition + MeshLift;
+			Sample.Facing = Facing * RigRotation;
+			Sample.TimeInSeconds = BaseTime + Ahead;
+		}
+		return;
+	}
+
 	TArray<FTransformTrajectorySample> Predicted;
 	if (!IntegrateAlongPath(NumPredictionSamples, SecondsPerPredictionSample, Predicted))
 	{
@@ -174,8 +257,8 @@ void UTheatreTrajectoryPredictor::Predict(FTransformTrajectory& InOutTrajectory,
 		for (int32 Index = 0; Index < NumPredictionSamples; ++Index)
 		{
 			FTransformTrajectorySample& Sample = InOutTrajectory.Samples[NumHistorySamples + 1 + Index];
-			Sample.Position = HoldPosition;
-			Sample.Facing = HoldFacing;
+			Sample.Position = HoldPosition + MeshLift;
+			Sample.Facing = HoldFacing * RigRotation;
 			Sample.TimeInSeconds = BaseTime + SecondsPerPredictionSample * static_cast<float>(Index + 1);
 		}
 		return;
@@ -189,8 +272,8 @@ void UTheatreTrajectoryPredictor::Predict(FTransformTrajectory& InOutTrajectory,
 	for (int32 Index = 0; Index < NumPredictionSamples; ++Index)
 	{
 		FTransformTrajectorySample& Sample = InOutTrajectory.Samples[NumHistorySamples + 1 + Index];
-		Sample.Position = Predicted[Index].Position;
-		Sample.Facing = Predicted[Index].Facing;
+		Sample.Position = Predicted[Index].Position + MeshLift;
+		Sample.Facing = Predicted[Index].Facing * RigRotation;
 		Sample.TimeInSeconds = BaseTime + SecondsPerPredictionSample * static_cast<float>(Index + 1);
 	}
 }
@@ -225,6 +308,15 @@ bool UTheatreTrajectoryPredictor::IntegrateAlongPath(int32 NumPredictionSamples,
 	FQuat SimFacing = NavDriver->GetFacingQuat();
 	int32 TargetIndex = 1;
 
+	// The next point the character comes to rest at, if the drive has published one. The forecast
+	// stops THERE, not at the path end: a via mark with a hold is a stop in the middle of the path.
+	const bool bHasStop = NavDriver->HasApproachStop();
+	const FVector StopPoint = bHasStop ? NavDriver->GetApproachStopPoint() : FVector::ZeroVector;
+	// One sub-step of travel at walking pace. The ramp brings speed to ~0 at the point, so without a
+	// tolerance the forecast creeps toward it for the whole horizon instead of arriving.
+	const double StopReachedCm = 2.0;
+	bool bReachedStop = false;
+
 	OutSamples.Reset(NumPredictionSamples);
 
 	double ElapsedSeconds = 0.0;
@@ -235,7 +327,7 @@ bool UTheatreTrajectoryPredictor::IntegrateAlongPath(int32 NumPredictionSamples,
 	// the animation path and a runaway here would be a frame-rate cliff rather than a visible bug.
 	const int32 MaxSubSteps = FMath::CeilToInt((NumPredictionSamples * SecondsPerPredictionSample) / SubStepSeconds) + 2;
 
-	for (int32 Step = 0; Step < MaxSubSteps && OutSamples.Num() < NumPredictionSamples; ++Step)
+	for (int32 Step = 0; Step < MaxSubSteps && OutSamples.Num() < NumPredictionSamples && !bReachedStop; ++Step)
 	{
 		// Advance the target vertex once we are effectively on top of it. Tolerance is one
 		// sub-step of travel, so a fast agent cannot orbit a vertex it has functionally reached.
@@ -267,7 +359,17 @@ bool UTheatreTrajectoryPredictor::IntegrateAlongPath(int32 NumPredictionSamples,
 		VelocityParams.MoveDirectionIntent = PlanarDirection * Throttle;
 		VelocityParams.MoveInput = VelocityParams.MoveDirectionIntent;
 		VelocityParams.MoveInputType = EMoveInputType::DirectionalIntent;
-		VelocityParams.MaxSpeed = MaxSpeed;
+		// THE APPROACH RAMP, forecast exactly as the group drive will apply it (same function, same
+		// numbers). Without it the forecast is full cruise into a mark followed by a stop from
+		// nowhere, and motion matching plays the stop after the capsule has already halted.
+		float StepMaxSpeed = MaxSpeed;
+		if (bHasStop)
+		{
+			const double StopDistCm = FVector::Dist2D(SimPosition, StopPoint);
+			StepMaxSpeed = FMath::Min(StepMaxSpeed, NavDriver->GetApproachStopSpeedCap(StopDistCm));
+		}
+
+		VelocityParams.MaxSpeed = StepMaxSpeed;
 		VelocityParams.Acceleration = NavDriver->GetEffectiveAccelerationCmS2();
 		VelocityParams.Deceleration = NavDriver->GetEffectiveDecelerationCmS2();
 		VelocityParams.Friction = NavDriver->GroundFriction;
@@ -308,6 +410,13 @@ bool UTheatreTrajectoryPredictor::IntegrateAlongPath(int32 NumPredictionSamples,
 			? FMath::Clamp(AlongSegment2D / SegmentLength2D, 0.0, 1.0)
 			: 1.0;
 		SimPosition.Z = FMath::Lerp(SegmentStart.Z, SegmentEnd.Z, SegmentAlpha);
+
+		// Arrived at the rest point: stand there for the rest of the horizon (the pad below).
+		if (bHasStop && FVector::Dist2D(SimPosition, StopPoint) <= StopReachedCm)
+		{
+			SimVelocity = FVector::ZeroVector;
+			bReachedStop = true;
+		}
 
 		// Facing follows travel (bOrientRotationToMovement, as the engine predictor assumes at
 		// MoverPoseSearchTrajectoryPredictor.cpp:136). Held through near-zero speed so a
