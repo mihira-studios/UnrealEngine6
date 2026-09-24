@@ -5,6 +5,7 @@
 
 #include "Components/StaticMeshComponent.h"
 #include "Engine/StaticMesh.h"
+#include "TheatreWaypointLog.h"
 #include "TimelineObjects/TheatreWaypointTake.h"
 #include "UObject/ConstructorHelpers.h"
 
@@ -54,13 +55,16 @@ void ATheatreWaypointHandle::CommitLocation(bool bFinished)
 		return;
 	}
 
-	// Runs on every mouse-move of a drag, so this must stay off the save path; SetWaypointLocation
-	// only rebuilds the curve. The shot is written once the drag settles.
 	Take->SetWaypointLocation(SectionIndex, WaypointIndex, GetActorLocation());
 
 	if (bFinished)
 	{
-		Take->SaveWaypoints();
+		UE_LOG(LogTheatreWaypoint, Verbose, TEXT("[%s] Waypoint %d dragged to %s"),
+			*Take->GetParentPrimPath(), WaypointIndex, *GetActorLocation().ToCompactString());
+
+		// Dirty only. Writing the package here put a save dialog and a stall on every single
+		// waypoint nudge; the subsystem flushes once when editing ends.
+		Take->MarkWaypointsDirty();
 	}
 }
 

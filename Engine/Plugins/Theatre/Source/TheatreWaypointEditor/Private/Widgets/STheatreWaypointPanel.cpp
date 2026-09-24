@@ -23,6 +23,8 @@ namespace
 	constexpr float RowHeight = 28.f;
 	constexpr float TimeBoxWidth = 62.f;
 	constexpr float MaxRowAreaHeight = 260.f;
+	constexpr float OffsetLabelWidth = 40.f;
+	constexpr float OffsetBoxWidth = 66.f;
 }
 
 void STheatreWaypointPanel::Construct(const FArguments& InArgs)
@@ -62,6 +64,67 @@ void STheatreWaypointPanel::Construct(const FArguments& InArgs)
 				.Label(LOCTEXT("AddWaypoints", "Add Waypoints"))
 				.Icon(FTheatreAppStyle::Get().GetBrush("Theatre.Icons.Cursor"))
 				.OnToggled(this, &STheatreWaypointPanel::OnPlacementToggled)
+			]
+
+			+ SVerticalBox::Slot()
+			.AutoHeight()
+			.Padding(0.f, 0.f, 0.f, 6.f)
+			[
+				SAssignNew(AutoOrientButton, STheatreIconToggleButton)
+				.Width(PanelWidth - 24.f)
+				.Height(32.f)
+				.CornerRadius(6.f)
+				.Label(LOCTEXT("AutoOrient", "Face Path"))
+				.Icon(FTheatreAppStyle::Get().GetBrush("Theatre.Icons.Rotate"))
+				.OnToggled(this, &STheatreWaypointPanel::OnAutoOrientToggled)
+			]
+
+			// Per-axis correction for an asset modelled off +X forward / +Z up. Meaningless while
+			// the prim is not being faced along the path at all, so the whole row greys out with it.
+			+ SVerticalBox::Slot()
+			.AutoHeight()
+			.Padding(0.f, 0.f, 0.f, 8.f)
+			[
+				SNew(SBox)
+				.IsEnabled(this, &STheatreWaypointPanel::IsAutoOrientEnabled)
+				[
+					SNew(SHorizontalBox)
+
+					+ SHorizontalBox::Slot()
+					.AutoWidth()
+					.VAlign(VAlign_Center)
+					.Padding(0.f, 0.f, 6.f, 0.f)
+					[
+						SNew(SBox)
+						.WidthOverride(OffsetLabelWidth)
+						[
+							SNew(STextBlock)
+							.Text(LOCTEXT("RotationOffset", "Offset"))
+							.Font(FTheatreAppStyle::Get().GetFontStyle("Theatre.Font.Small"))
+							.ColorAndOpacity(FTheatreAppStyle::Get().GetColor("Theatre.Colours.TextSecondary"))
+						]
+					]
+
+					+ SHorizontalBox::Slot()
+					.AutoWidth()
+					.Padding(0.f, 0.f, 6.f, 0.f)
+					[
+						BuildOffsetBox(EAxis::Y)
+					]
+
+					+ SHorizontalBox::Slot()
+					.AutoWidth()
+					.Padding(0.f, 0.f, 6.f, 0.f)
+					[
+						BuildOffsetBox(EAxis::Z)
+					]
+
+					+ SHorizontalBox::Slot()
+					.AutoWidth()
+					[
+						BuildOffsetBox(EAxis::X)
+					]
+				]
 			]
 
 			+ SVerticalBox::Slot()
@@ -127,6 +190,10 @@ UTheatreWaypointTake* STheatreWaypointPanel::GetTake() const
 
 void STheatreWaypointPanel::RebuildRows()
 {
+	// Runs on every edit-target change, which is also when the section whose path-facing state the
+	// toggle shows can have swapped underneath it.
+	SyncAutoOrientButton();
+
 	if (!RowContainer.IsValid())
 	{
 		return;
@@ -163,6 +230,82 @@ void STheatreWaypointPanel::RebuildRows()
 			BuildRow(i)
 		];
 	}
+}
+
+bool STheatreWaypointPanel::IsAutoOrientEnabled() const
+{
+	UTheatreWaypointEditorSubsystem* Editor = GetEditor();
+	UTheatreWaypointTake* Take = GetTake();
+
+	bool bAutoOrient = false;
+	FRotator Offset = FRotator::ZeroRotator;
+	return Editor && Take
+		&& Take->GetSectionOrientation(Editor->GetActiveSectionIndex(), bAutoOrient, Offset)
+		&& bAutoOrient;
+}
+
+TSharedRef<SWidget> STheatreWaypointPanel::BuildOffsetBox(EAxis::Type Axis)
+{
+	// Read back through the take on every paint, like the timing boxes, so a value edited here and
+	// one changed elsewhere always agree.
+	auto ReadOffset = [this]() -> TOptional<FRotator>
+	{
+		UTheatreWaypointEditorSubsystem* Editor = GetEditor();
+		UTheatreWaypointTake* Take = GetTake();
+
+		bool bAutoOrient = false;
+		FRotator Offset = FRotator::ZeroRotator;
+		return (Editor && Take
+			&& Take->GetSectionOrientation(Editor->GetActiveSectionIndex(), bAutoOrient, Offset))
+			? TOptional<FRotator>(Offset)
+			: TOptional<FRotator>();
+	};
+
+	const FText ToolTip = (Axis == EAxis::Y)
+		? LOCTEXT("OffsetPitch", "Pitch offset, degrees")
+		: (Axis == EAxis::Z
+			? LOCTEXT("OffsetYaw", "Yaw offset, degrees")
+			: LOCTEXT("OffsetRoll", "Roll offset, degrees"));
+
+	return SNew(STheatreNumericBox<float>)
+		.Width(OffsetBoxWidth)
+		.Height(RowHeight)
+		.ToolTipText(ToolTip)
+		.Value_Lambda([Axis, ReadOffset]() -> TOptional<float>
+		{
+			const TOptional<FRotator> Offset = ReadOffset();
+			if (!Offset.IsSet())
+			{
+				return TOptional<float>();
+			}
+
+			switch (Axis)
+			{
+			case EAxis::Y: return Offset->Pitch;
+			case EAxis::Z: return Offset->Yaw;
+			default:       return Offset->Roll;
+			}
+		})
+		.OnValueChanged_Lambda([this, Axis, ReadOffset](float NewValue)
+		{
+			UTheatreWaypointEditorSubsystem* Editor = GetEditor();
+			UTheatreWaypointTake* Take = GetTake();
+
+			TOptional<FRotator> Offset = ReadOffset();
+			if (!Take || !Offset.IsSet())
+			{
+				return;
+			}
+
+			switch (Axis)
+			{
+			case EAxis::Y: Offset->Pitch = NewValue; break;
+			case EAxis::Z: Offset->Yaw = NewValue; break;
+			default:       Offset->Roll = NewValue; break;
+			}
+
+			Take->SetSectionRotationOffset(Editor->GetActiveSectionIndex(), *Offset);
+		});
 }
 
 TSharedRef<SWidget> STheatreWaypointPanel::BuildRow(int32 WaypointIndex)
@@ -308,6 +451,35 @@ void STheatreWaypointPanel::OnPlacementToggled(bool bIsToggled)
 	{
 		Editor->SetPlacementArmed(bIsToggled);
 	}
+}
+
+void STheatreWaypointPanel::OnAutoOrientToggled(bool bIsToggled)
+{
+	UTheatreWaypointEditorSubsystem* Editor = GetEditor();
+	if (UTheatreWaypointTake* Take = GetTake())
+	{
+		Take->SetSectionAutoOrient(Editor->GetActiveSectionIndex(), bIsToggled);
+	}
+}
+
+void STheatreWaypointPanel::SyncAutoOrientButton()
+{
+	if (!AutoOrientButton.IsValid())
+	{
+		return;
+	}
+
+	UTheatreWaypointEditorSubsystem* Editor = GetEditor();
+	UTheatreWaypointTake* Take = GetTake();
+
+	bool bAutoOrient = false;
+	FRotator RotationOffset = FRotator::ZeroRotator;
+	if (Editor && Take)
+	{
+		Take->GetSectionOrientation(Editor->GetActiveSectionIndex(), bAutoOrient, RotationOffset);
+	}
+
+	AutoOrientButton->SetToggled(bAutoOrient, false);
 }
 
 FReply STheatreWaypointPanel::OnDeleteWaypoint(int32 WaypointIndex)

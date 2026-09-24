@@ -133,6 +133,58 @@ FVector FTheatreWaypointCurve::SampleByDistance(const FSegment& Segment, float A
 	return FMath::Lerp(Segment.Samples[Low], Segment.Samples[High], Fraction);
 }
 
+FVector FTheatreWaypointCurve::DirectionInSegment(const FSegment& Segment, float Alpha)
+{
+	// Central difference on the arc-length parameterisation. Differencing the raw sample array
+	// instead would step the direction once per sample; this stays continuous because
+	// SampleByDistance interpolates between them.
+	constexpr float Delta = 0.5f / SamplesPerSegment;
+
+	const FVector Ahead = SampleByDistance(Segment, FMath::Clamp(Alpha + Delta, 0.f, 1.f));
+	const FVector Behind = SampleByDistance(Segment, FMath::Clamp(Alpha - Delta, 0.f, 1.f));
+
+	return (Ahead - Behind).GetSafeNormal();
+}
+
+float FTheatreWaypointCurve::GetWaypointTime(int32 Index) const
+{
+	// Segment i is the travel that leaves waypoint i, so its start time is the moment the prim
+	// departs. Past the last segment there is no departure and the path is simply over.
+	return Segments.IsValidIndex(Index) ? Segments[Index].StartTime : Duration;
+}
+
+FVector FTheatreWaypointCurve::EvaluateDirection(float TimeSeconds) const
+{
+	if (Segments.Num() == 0)
+	{
+		return FVector::ZeroVector;
+	}
+
+	const float Time = FMath::Clamp(TimeSeconds, 0.f, Duration);
+
+	for (int32 i = 0; i < Segments.Num(); ++i)
+	{
+		const FSegment& Segment = Segments[i];
+
+		// Held at the waypoint this segment leaves from: face the direction it is about to travel.
+		// The spline is C1 at its knots, so that is also the direction it arrived with and the prim
+		// does not turn on the spot during a wait.
+		if (Time < Segment.StartTime)
+		{
+			return DirectionInSegment(Segment, 0.f);
+		}
+		if (Time <= Segment.StartTime + Segment.TravelTime)
+		{
+			const float Alpha = Segment.TravelTime > UE_KINDA_SMALL_NUMBER
+				? (Time - Segment.StartTime) / Segment.TravelTime
+				: 1.f;
+			return DirectionInSegment(Segment, Alpha);
+		}
+	}
+
+	return DirectionInSegment(Segments.Last(), 1.f);
+}
+
 FVector FTheatreWaypointCurve::Evaluate(float TimeSeconds) const
 {
 	if (Waypoints.Num() == 0)

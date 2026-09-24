@@ -34,15 +34,26 @@ private:
 	/** One row: index, travel time to the next waypoint, wait time, delete. */
 	TSharedRef<SWidget> BuildRow(int32 WaypointIndex);
 
+	/** One degrees box for a single rotator axis - EAxis::Y pitch, EAxis::Z yaw, EAxis::X roll. */
+	TSharedRef<SWidget> BuildOffsetBox(EAxis::Type Axis);
+
+	/** The offset row only means anything while the section is facing the prim along the path. */
+	bool IsAutoOrientEnabled() const;
+
 	UTheatreWaypointEditorSubsystem* GetEditor() const;
 	UTheatreWaypointTake* GetTake() const;
 
 	FText GetSummaryText() const;
 
 	void OnPlacementToggled(bool bIsToggled);
+	void OnAutoOrientToggled(bool bIsToggled);
 	FReply OnDeleteWaypoint(int32 WaypointIndex);
+
+	/** Push the edited section's path-facing state onto the toggle, which does not own it. */
+	void SyncAutoOrientButton();
 
 	TSharedPtr<SVerticalBox> RowContainer;
 	TSharedPtr<class STheatreIconToggleButton> PlacementButton;
+	TSharedPtr<class STheatreIconToggleButton> AutoOrientButton;
 	FDelegateHandle EditTargetChangedHandle;
 };

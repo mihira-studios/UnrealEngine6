@@ -36,6 +36,23 @@ public:
 	/** Position at TimeSeconds from the start of the path, clamped to both ends. */
 	FVector Evaluate(float TimeSeconds) const;
 
+	/**
+	 * Unit direction of travel at TimeSeconds, clamped to both ends.
+	 *
+	 * Zero when the path is too short or too degenerate to have one - a single waypoint, or two
+	 * placed on top of each other. Callers keep whatever orientation they already had.
+	 */
+	FVector EvaluateDirection(float TimeSeconds) const;
+
+	/**
+	 * Path time at which the prim LEAVES waypoint Index - its arrival time for the last one, which
+	 * it never leaves.
+	 *
+	 * Departure rather than arrival so a preview at a waypoint faces the way the prim will face as
+	 * it sets off, which is also the direction it arrived with: the spline is C1 at its knots.
+	 */
+	float GetWaypointTime(int32 Index) const;
+
 	/** Densely sampled points along the whole path, for drawing. Empty below 2 waypoints. */
 	const TArray<FVector>& GetPolyline() const { return Polyline; }
 
@@ -60,6 +77,9 @@ private:
 
 	/** Point at Alpha (0..1) of a segment's arc length, so speed stays constant along it. */
 	static FVector SampleByDistance(const FSegment& Segment, float Alpha);
+
+	/** Unit direction along a segment at Alpha (0..1) of its arc length. */
+	static FVector DirectionInSegment(const FSegment& Segment, float Alpha);
 
 	TArray<FTheatreWaypoint> Waypoints;
 	TArray<FSegment> Segments;

@@ -6,6 +6,7 @@
 #include "EditorSubsystem.h"
 #include "TheatreWaypointEditorSubsystem.generated.h"
 
+class ATheatreWaypointGhost;
 class ATheatreWaypointHandle;
 class UTheatreWaypointPathComponent;
 class UTheatreWaypointTake;
@@ -61,6 +62,20 @@ private:
 	 * (FTheatreViewportClient::EndGizmoManipulationAndWriteBack), so that is what this listens for.
 	 */
 	void HandleObjectPropertyChanged(UObject* Object, struct FPropertyChangedEvent& Event);
+
+	/** End the session when the shot that owns the edited take is no longer the one loaded. */
+	void HandleShotLoaded(class UTheatreShots* Shot);
+
+	/** Show the ghost when exactly one waypoint handle is selected, hide it otherwise. */
+	void HandleEditorSelectionChanged(UObject* SelectionObject);
+
+	/** Spawn the ghost on Handle, posed from the driven prim. Destroys any previous one. */
+	void ShowGhostFor(ATheatreWaypointHandle* Handle);
+
+	/** Re-pose the live ghost. Cheap and safe with no ghost up, so anything that can change where a
+	 *  waypoint points - a drag, the Face Path toggle, an offset edit - can just call it. */
+	void UpdateGhostPose();
+	void DestroyGhost();
 	void HandleWaypointsChanged();
 
 	void BeginEditing(UTheatreWaypointTake* Take, int32 SectionIndex);
@@ -89,6 +104,9 @@ private:
 	TObjectPtr<AActor> PreviewActor;
 
 	UPROPERTY(Transient)
+	TObjectPtr<ATheatreWaypointGhost> Ghost;
+
+	UPROPERTY(Transient)
 	TObjectPtr<UTheatreWaypointPathComponent> PathComponent;
 
 	TSharedPtr<FTheatreWaypointPlacementInput> PlacementInput;
@@ -96,7 +114,10 @@ private:
 
 	FDelegateHandle SelectionChangedHandle;
 	FDelegateHandle ObjectPropertyChangedHandle;
+	FDelegateHandle EditorSelectionChangedHandle;
 	FDelegateHandle WaypointsChangedHandle;
+	FDelegateHandle TakeRemovedHandle;
+	FDelegateHandle ShotLoadedHandle;
 
 	bool bPlacementArmed = false;
 };

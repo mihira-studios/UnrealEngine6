@@ -16,17 +16,28 @@
 #include "USDClassesModule.h"
 #include "USDStageActor.h"
 #include "USDStageModule.h"
+#include "Misc/Paths.h"
 #include "Modules/ModuleManager.h"
 #include "Systems/TheatreTimeline.h"
 #include "TheatreStatics.h"
+#include "TheatreWaypointLog.h"
 #include "UsdWrappers/SdfLayer.h"
 #include "UsdWrappers/UsdStage.h"
 #include "Widgets/SViewportStatusMessage.h"
 #include "GameFramework/Actor.h"
 #include "Containers/Ticker.h"
 
+DEFINE_LOG_CATEGORY(LogTheatreWaypoint);
+
 namespace
 {
+	/** Prim path every waypoint log line leads with - a shot runs several of these takes at once. */
+	FString LogPrim(const UTheatreWaypointTake* Take)
+	{
+		const FString Prim = Take ? Take->GetParentPrimPath() : FString();
+		return Prim.IsEmpty() ? FString(TEXT("<unbound prim>")) : Prim;
+	}
+
 	/** Frame rate authored seconds are converted against; falls back to the timeline's own default. */
 	float GetTimelineFrameRate()
 	{
@@ -209,7 +220,7 @@ int32 UTheatreWaypointTake::InsertWaypoint(int32 SectionIndex, int32 WaypointInd
 	Section.Waypoints.Insert(Waypoint, Index);
 
 	RefreshSectionTiming(SectionIndex);
-	SaveWaypoints();
+	MarkWaypointsDirty();
 	return Index;
 }
 
@@ -229,7 +240,7 @@ void UTheatreWaypointTake::RemoveWaypoint(int32 SectionIndex, int32 WaypointInde
 
 	Section.Waypoints.RemoveAt(WaypointIndex);
 	RefreshSectionTiming(SectionIndex);
-	SaveWaypoints();
+	MarkWaypointsDirty();
 }
 
 void UTheatreWaypointTake::SetWaypointLocation(int32 SectionIndex, int32 WaypointIndex, const FVector& Location)
@@ -281,7 +292,148 @@ void UTheatreWaypointTake::SetWaypointTiming(int32 SectionIndex, int32 WaypointI
 	}
 
 	RefreshSectionTiming(SectionIndex);
-	SaveWaypoints();
+	MarkWaypointsDirty();
+}
+
+void UTheatreWaypointTake::SetSectionAutoOrient(int32 SectionIndex, bool bAutoOrient)
+{
+	if (!Sections.IsValidIndex(SectionIndex))
+		return;
+
+	FTheatreWaypointSection& Section = *Sections[SectionIndex].GetMutablePtr();
+	if (Section.bAutoOrient == bAutoOrient)
+		return;
+
+	if (GetParentShot())
+	{
+		GetParentShot()->Modify();
+	}
+
+	Section.bAutoOrient = bAutoOrient;
+
+	UE_LOG(LogTheatreWaypoint, Display, TEXT("[%s] Section %d auto-orient %s (offset P=%.1f Y=%.1f R=%.1f)"),
+		*LogPrim(this), SectionIndex, bAutoOrient ? TEXT("ON") : TEXT("OFF"),
+		Section.RotationOffset.Pitch, Section.RotationOffset.Yaw, Section.RotationOffset.Roll);
+
+	// The path is unchanged, so no curve rebuild and no resize - only what reads the curve differs.
+	MarkWaypointsDirty();
+	OnWaypointsChanged.Broadcast();
+}
+
+void UTheatreWaypointTake::SetSectionRotationOffset(int32 SectionIndex, const FRotator& RotationOffset)
+{
+	if (!Sections.IsValidIndex(SectionIndex))
+		return;
+
+	FTheatreWaypointSection& Section = *Sections[SectionIndex].GetMutablePtr();
+	if (Section.RotationOffset.Equals(RotationOffset))
+		return;
+
+	if (GetParentShot())
+	{
+		GetParentShot()->Modify();
+	}
+
+	Section.RotationOffset = RotationOffset;
+
+	UE_LOG(LogTheatreWaypoint, Display, TEXT("[%s] Section %d rotation offset -> P=%.1f Y=%.1f R=%.1f"),
+		*LogPrim(this), SectionIndex, RotationOffset.Pitch, RotationOffset.Yaw, RotationOffset.Roll);
+
+	MarkWaypointsDirty();
+	OnWaypointsChanged.Broadcast();
+}
+
+void UTheatreWaypointTake::MarkWaypointsDirty()
+{
+	// Every authored change funnels through here, so this is also where the bake becomes stale.
+	const bool bWasClean = !bWaypointsDirtySinceBake;
+	bWaypointsDirtySinceBake = true;
+
+	// The transition is the interesting event; every edit after it is noise until the next bake.
+	if (bWasClean)
+	{
+		UE_LOG(LogTheatreWaypoint, Display,
+			TEXT("[%s] Path DIRTY - recapture window reopened, the next play will re-record"), *LogPrim(this));
+	}
+	else
+	{
+		UE_LOG(LogTheatreWaypoint, Verbose, TEXT("[%s] Path edited (already dirty)"), *LogPrim(this));
+	}
+
+	if (UTheatreShots* Shot = GetParentShot())
+	{
+		Shot->Modify();
+		Shot->MarkPackageDirty();
+	}
+}
+
+bool UTheatreWaypointTake::NeedsRecapture() const
+{
+	// An empty take path covers a take never baked and one whose bake was evicted; the flag covers
+	// edits made since the last one.
+	return bWaypointsDirtySinceBake || GetTakeFilePath().IsEmpty();
+}
+
+void UTheatreWaypointTake::RecordAuthoredTake(const FString& TakePath)
+{
+	SetTakeFilePath(TakePath);
+	AuthoredTakePaths.AddUnique(TakePath);
+}
+
+void UTheatreWaypointTake::MarkWaypointsBaked()
+{
+	bWaypointsDirtySinceBake = false;
+
+	UE_LOG(LogTheatreWaypoint, Display,
+		TEXT("[%s] Recapture window CLOSED - the prim now plays from the bake"), *LogPrim(this));
+}
+
+bool UTheatreWaypointTake::IsCaptureComplete(TFunctionRef<bool(FFrameNumber)> WasRecorded) const
+{
+	const float FrameRate = GetTimelineFrameRate();
+	bool bFoundPath = false;
+
+	for (int32 i = 0; i < Sections.Num(); ++i)
+	{
+		const FTheatreWaypointSection& Section = Sections[i].Get();
+		if (Section.Waypoints.Num() == 0)
+		{
+			continue;
+		}
+
+		const FTheatreWaypointCurve* Curve = GetCurve(i);
+		if (!Curve || !Curve->IsValid())
+		{
+			continue;
+		}
+
+		bFoundPath = true;
+
+		// A section spans the whole shot, but only its authored duration carries motion - the curve
+		// clamps past its end and USD holds the last sample, so reaching the final waypoint is a
+		// complete recording even when playback stopped there rather than running out the shot.
+		const FFrameNumber PathEnd = FMath::Min(
+			Section.StartFrame + FFrameNumber(FMath::CeilToInt(Curve->GetDuration() * FrameRate)),
+			Section.EndFrame);
+
+		// UTheatreTimeline::Tick increments before it broadcasts, so a play starting at StartFrame
+		// never emits that frame. It is not required, and requiring it would fail every pass.
+		for (FFrameNumber Frame = Section.StartFrame + FFrameNumber(1); Frame <= PathEnd; ++Frame)
+		{
+			if (!WasRecorded(Frame))
+			{
+				// Names the first hole, which is the whole diagnosis: stopped early, resumed from
+				// the middle, or skipped ahead all show up as a specific missing frame.
+				UE_LOG(LogTheatreWaypoint, Display,
+					TEXT("[%s] Capture INCOMPLETE - section %d needs frames %d..%d, no sample at %d; take stays dirty"),
+					*LogPrim(this), i, (Section.StartFrame + FFrameNumber(1)).Value, PathEnd.Value, Frame.Value);
+				return false;
+			}
+		}
+	}
+
+	// Nothing authored anywhere: there is no path to have finished recording.
+	return bFoundPath;
 }
 
 void UTheatreWaypointTake::SaveWaypoints()
@@ -327,6 +479,64 @@ FVector UTheatreWaypointTake::SampleCurveAtFrame(int32 SectionIndex, FFrameNumbe
 	const float Seconds = (Frame - Section.StartFrame).Value / GetTimelineFrameRate();
 
 	return Curve->Evaluate(Seconds);
+}
+
+bool UTheatreWaypointTake::GetSectionOrientation(int32 SectionIndex, bool& bOutAutoOrient, FRotator& OutRotationOffset) const
+{
+	if (!Sections.IsValidIndex(SectionIndex))
+		return false;
+
+	const FTheatreWaypointSection& Section = Sections[SectionIndex].Get();
+	bOutAutoOrient = Section.bAutoOrient;
+	OutRotationOffset = Section.RotationOffset;
+	return true;
+}
+
+bool UTheatreWaypointTake::ComposePathRotation(int32 SectionIndex, float Seconds, FRotator& OutRotation) const
+{
+	if (!Sections.IsValidIndex(SectionIndex))
+		return false;
+
+	const FTheatreWaypointSection& Section = Sections[SectionIndex].Get();
+	if (!Section.bAutoOrient)
+		return false;
+
+	const FTheatreWaypointCurve* Curve = GetCurve(SectionIndex);
+	if (!Curve || !Curve->IsValid())
+		return false;
+
+	// Zero on a path with nothing to face along - a lone waypoint, or two in the same place. Holding
+	// the prim's current orientation is the only honest answer there.
+	const FVector Direction = Curve->EvaluateDirection(Seconds);
+	if (Direction.IsNearlyZero())
+		return false;
+
+	// Composed in the prim's OWN axes (path * offset), not added component-wise to the path rotator.
+	// The offset describes how the asset is modelled relative to +X forward / +Z up, so it has to
+	// turn with the prim; adding to Yaw would apply a world-space spin that goes wrong the moment
+	// the path pitches.
+	OutRotation = FRotator(Direction.Rotation().Quaternion() * Section.RotationOffset.Quaternion());
+	return true;
+}
+
+bool UTheatreWaypointTake::SampleRotationAtFrame(int32 SectionIndex, FFrameNumber Frame, FRotator& OutRotation) const
+{
+	if (!Sections.IsValidIndex(SectionIndex))
+		return false;
+
+	const FTheatreWaypointSection& Section = Sections[SectionIndex].Get();
+	const float Seconds = (Frame - Section.StartFrame).Value / GetTimelineFrameRate();
+
+	return ComposePathRotation(SectionIndex, Seconds, OutRotation);
+}
+
+bool UTheatreWaypointTake::SampleRotationAtWaypoint(int32 SectionIndex, int32 WaypointIndex, FRotator& OutRotation) const
+{
+	const FTheatreWaypointCurve* Curve = GetCurve(SectionIndex);
+	if (!Curve || !Curve->IsValid())
+		return false;
+
+	return ComposePathRotation(SectionIndex, Curve->GetWaypointTime(WaypointIndex), OutRotation);
 }
 
 void UTheatreWaypointTake::ApplyShotSpan(FTheatreWaypointSection& Section) const
@@ -379,6 +589,13 @@ AActor* UTheatreWaypointTake::ResolveTargetActor() const
 
 void UTheatreWaypointTake::Evaluate(FFrameNumber CurrentFrame) const
 {
+	// Outside the recapture window the baked take drives the prim, exactly like every other take
+	// type. Driving it from the curve here as well would put two authorities on one prim, and which
+	// one you saw would come down to whether the frame arrived from playback or from a scrub - the
+	// two dispatch the stage and the takes in opposite orders.
+	if (!NeedsRecapture())
+		return;
+
 	AActor* Actor = ResolveTargetActor();
 	if (!Actor)
 		return;
@@ -403,10 +620,17 @@ void UTheatreWaypointTake::Evaluate(FFrameNumber CurrentFrame) const
 			continue;
 		}
 
-		// Location only - rotation is left to whatever else authored it.
 		const float Seconds = (CurrentFrame - Section.StartFrame).Value / FrameRate;
 
 		Actor->SetActorLocation(Curve->Evaluate(Seconds));
+
+		// Rotation is driven only where the section opts in. Everywhere else it is still left to
+		// whatever composed it, which is what every shot authored before auto-orient existed relies on.
+		FRotator PathRotation;
+		if (SampleRotationAtFrame(i, CurrentFrame, PathRotation))
+		{
+			Actor->SetActorRotation(PathRotation);
+		}
 	}
 }
 
@@ -415,8 +639,8 @@ void UTheatreWaypointTake::Evaluate(FFrameNumber CurrentFrame) const
  *
  * Samples the CURVE rather than reading the actor back: UTheatreTimeline::Tick broadcasts
  * OnTheatreTimeChanged before it calls DispatchEvaluations, so an actor read here would return the
- * previous frame's position. Rotation is not driven by this take, so it is captured from the actor
- * as-is.
+ * previous frame's position. Rotation comes from the curve too on an auto-orienting section, and
+ * from the actor as-is on one that is not.
  */
 class FWaypointCaptureWorker
 {
@@ -452,6 +676,8 @@ FWaypointCaptureWorker::FWaypointCaptureWorker(UTheatreWaypointTake* InTake)
 	TimeChangedHandle = Timeline->OnTheatreTimeChanged.AddRaw(this, &FWaypointCaptureWorker::TimelineTick);
 	SViewportStatusMessage::CreateStatusMessageWidget(this, FText::FromString("Recording waypoint motion"));
 	bValid = true;
+
+	UE_LOG(LogTheatreWaypoint, Display, TEXT("[%s] Capture STARTED"), *LogPrim(Take));
 }
 
 FWaypointCaptureWorker::~FWaypointCaptureWorker()
@@ -466,6 +692,11 @@ FWaypointCaptureWorker::~FWaypointCaptureWorker()
 	if (bValid && RecordedData.Num() > 0)
 	{
 		WriteOut();
+	}
+	else if (bValid)
+	{
+		UE_LOG(LogTheatreWaypoint, Display,
+			TEXT("[%s] Capture STOPPED with no samples - nothing written, the take stays dirty"), *LogPrim(Take));
 	}
 }
 
@@ -484,9 +715,16 @@ void FWaypointCaptureWorker::TimelineTick(FFrameNumber PreviousFrame, FFrameNumb
 
 	FTransformInfo Info;
 	Info.Location = Take->SampleCurveAtFrame(SectionIndex, CurrentFrame);
-	if (const AActor* Actor = Take->ResolveTargetActor())
+
+	// Path rotation comes from the curve for the same reason Location does: the recording must not
+	// depend on whether Evaluate happened to run first this frame. Falls back to the prim's own
+	// orientation on a section that does not auto-orient.
+	if (!Take->SampleRotationAtFrame(SectionIndex, CurrentFrame, Info.Rotation))
 	{
-		Info.Rotation = Actor->GetActorRotation();
+		if (const AActor* Actor = Take->ResolveTargetActor())
+		{
+			Info.Rotation = Actor->GetActorRotation();
+		}
 	}
 
 	RecordedData.Add(CurrentFrame, Info);
@@ -503,6 +741,11 @@ void FWaypointCaptureWorker::WriteOut()
 	TArray<FFrameNumber> Keys;
 	RecordedData.GetKeys(Keys);
 	Keys.Sort();
+
+	UE_LOG(LogTheatreWaypoint, Display, TEXT("[%s] Capture STOPPED - %d frame(s) recorded, %d..%d"),
+		*LogPrim(Take), Keys.Num(),
+		Keys.Num() > 0 ? Keys[0].Value : 0,
+		Keys.Num() > 0 ? Keys.Last().Value : 0);
 
 	// Mirror each sample onto the section that owns its frame, so the take carries its own record
 	// of what was played independently of what USD ends up holding.
@@ -529,8 +772,9 @@ void FWaypointCaptureWorker::WriteOut()
 	// supplying values past the new path's last frame.
 	Take->RemoveAnimationPayload();
 
-	// Rotation is captured but never driven by this take - the prim keeps whatever orientation
-	// composes from master. save_animation picks the rotation convention itself from the prim type.
+	// On an auto-orienting section the rotation track varies and is authored; otherwise it is the
+	// prim's own constant orientation, which Python drops so master's value keeps composing through.
+	// save_animation picks the rotation convention itself from the prim type.
 	TMap<int32, FVector> LocationKeys;
 	TMap<int32, FQuat> RotationKeys;
 	for (const FFrameNumber& Key : Keys)
@@ -558,8 +802,25 @@ void FWaypointCaptureWorker::WriteOut()
 
 	if (!TakePath.IsEmpty())
 	{
-		Take->SetTakeFilePath(TakePath);
+		Take->RecordAuthoredTake(TakePath);
+
+		// An interrupted pass still writes what it captured - a partial bake beats none - but it
+		// leaves the take dirty, so the next play records again instead of leaving the rest of the
+		// path unbaked forever. Closing the window before SaveShot puts the cleared flag in the
+		// same save.
+		UE_LOG(LogTheatreWaypoint, Display, TEXT("[%s] Bake WRITTEN -> %s"), *LogPrim(Take), *TakePath);
+
+		if (Take->IsCaptureComplete([this](FFrameNumber Frame) { return RecordedData.Contains(Frame); }))
+		{
+			Take->MarkWaypointsBaked();
+		}
+
 		Shot->SaveShot();
+	}
+	else
+	{
+		UE_LOG(LogTheatreWaypoint, Warning,
+			TEXT("[%s] save_animation returned no take path - nothing reached USD, take stays dirty"), *LogPrim(Take));
 	}
 
 	Shot->OnTakesMapUpdated.Broadcast();
@@ -583,6 +844,12 @@ void UTheatreWaypointTake::SetTakeActiveState(bool bNewActive)
 {
 	Super::SetTakeActiveState(bNewActive);
 
+	// Activation, not timeline selection, is what decides whether this take is consulted at all.
+	UE_LOG(LogTheatreWaypoint, Display, TEXT("[%s] Take %s"), *LogPrim(this),
+		bNewActive
+			? TEXT("ACTIVATED - drives this prim on play, records while dirty")
+			: TEXT("DEACTIVATED - prim plays from USD only; no evaluation, no recording"));
+
 	UTheatreTimeline* Timeline = GEditor ? GEditor->GetEditorSubsystem<UTheatreTimeline>() : nullptr;
 	if (!Timeline)
 	{
@@ -604,11 +871,65 @@ void UTheatreWaypointTake::SetTakeActiveState(bool bNewActive)
 	}
 }
 
+void UTheatreWaypointTake::OnRemovedFromShot()
+{
+	Super::OnRemovedFromShot();
+
+	UE_LOG(LogTheatreWaypoint, Display,
+		TEXT("[%s] Take REMOVED from shot - deactivated, no longer records, editing torn down"),
+		*LogPrim(this));
+
+	OnTakeRemoved.Broadcast();
+}
+
 void UTheatreWaypointTake::HandlePlaybackStateChanged(ETheatrePlaybackState OldState, ETheatrePlaybackState NewState)
 {
 	if (NewState == ETheatrePlaybackState::Playing)
 	{
-		if (!IsTakeEmpty() && !WaypointCaptureWorker.IsValid())
+		// A take belongs to one shot, but this broadcast is global - it arrives wherever the user
+		// is. Recording from another shot would resolve the layout layer from whatever is composed
+		// right now (GetShotLayoutLayerPath reads the live stage), writing this take's animation
+		// into a shot that does not even list the prim. Only the Playing branch is gated: a stop
+		// must always be allowed through so a worker started in the right shot still finalizes.
+		const UTheatreTimeline* Timeline = GEditor ? GEditor->GetEditorSubsystem<UTheatreTimeline>() : nullptr;
+		if (!Timeline || Timeline->GetCurrentShot() != GetParentShot())
+		{
+			UE_LOG(LogTheatreWaypoint, Verbose,
+				TEXT("[%s] PLAY ignored - this take's shot is not the one loaded"), *LogPrim(this));
+			return;
+		}
+
+		const bool bEmpty = IsTakeEmpty();
+		const bool bRecapture = NeedsRecapture();
+		const FString BakedTake = GetTakeFilePath();
+
+		int32 WaypointCount = 0;
+		int32 AutoOrientSections = 0;
+		for (int32 i = 0; i < Sections.Num(); ++i)
+		{
+			const FTheatreWaypointSection& Section = Sections[i].Get();
+			WaypointCount += Section.Waypoints.Num();
+			AutoOrientSections += Section.bAutoOrient ? 1 : 0;
+		}
+
+		const TCHAR* Mode = bEmpty
+			? TEXT("IDLE - nothing authored, the prim is left alone")
+			: (bRecapture
+				? TEXT("RECORDING - the curve drives the prim and is captured to USD")
+				: TEXT("BAKE - USD drives the prim, Evaluate stands down"));
+
+		// The one line that answers "what is about to happen and why", printed per take per play.
+		UE_LOG(LogTheatreWaypoint, Display,
+			TEXT("[%s] PLAY -> %s | dirtySinceBake=%s bakedTake=%s => needsRecapture=%s | %d waypoint(s) over %d section(s), %d auto-orienting"),
+			*LogPrim(this), Mode,
+			bWaypointsDirtySinceBake ? TEXT("yes") : TEXT("no"),
+			BakedTake.IsEmpty() ? TEXT("<none>") : *FPaths::GetCleanFilename(BakedTake),
+			bRecapture ? TEXT("yes") : TEXT("no"),
+			WaypointCount, Sections.Num(), AutoOrientSections);
+
+		// Recording only where there is something new to record. A path already baked and untouched
+		// since would otherwise re-record and re-author an identical take on every play.
+		if (!bEmpty && bRecapture && !WaypointCaptureWorker.IsValid())
 		{
 			WaypointCaptureWorker = MakeShared<FWaypointCaptureWorker>(this);
 		}
@@ -643,11 +964,35 @@ void UTheatreWaypointTake::HandlePlaybackStateChanged(ETheatrePlaybackState OldS
 void UTheatreWaypointTake::RemoveAnimationPayload()
 {
 	UTheatreShots* Shot = GetParentShot();
-	const FString TakeToEvict = GetTakeFilePath();
-	if (!Shot || TakeToEvict.IsEmpty())
+	if (!Shot)
 	{
 		return;
 	}
+
+	// Every file this take has authored, not just the last one. One missed eviction otherwise
+	// strands a take file in the layout layer permanently, still supplying values with no take
+	// claiming it - which is how a deleted take's animation survives its take.
+	TArray<FString> ToEvict = AuthoredTakePaths;
+	ToEvict.AddUnique(GetTakeFilePath());
+
+	for (const FString& TakeToEvict : ToEvict)
+	{
+		if (TakeToEvict.IsEmpty())
+		{
+			continue;
+		}
+
+		EvictTakeSublayer(Shot, TakeToEvict);
+	}
+
+	AuthoredTakePaths.Reset();
+}
+
+void UTheatreWaypointTake::EvictTakeSublayer(UTheatreShots* Shot, const FString& TakeToEvict)
+{
+	UE_LOG(LogTheatreWaypoint, Display, TEXT("[%s] Evicting take sublayer %s from %s"),
+		*LogPrim(this), *FPaths::GetCleanFilename(TakeToEvict),
+		*FPaths::GetCleanFilename(Shot->GetShotLayoutLayerPath()));
 
 	// NOT UTheatreStatics::UnloadAnimationFromLayer: for a non-camera prim that branch dispatches
 	// unload_skel_anim_from_layer, which removes a skel payload and does nothing at all to an xform

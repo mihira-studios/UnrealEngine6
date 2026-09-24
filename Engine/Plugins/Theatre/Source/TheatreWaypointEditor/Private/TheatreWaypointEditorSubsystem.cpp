@@ -3,8 +3,11 @@
 #include "TheatreWaypointEditorSubsystem.h"
 
 #include "Editor.h"
+#include "Selection.h"
 #include "ITheatreViewportService.h"
+#include "TheatreWaypointGhost.h"
 #include "TheatreWaypointHandle.h"
+#include "TheatreWaypointLog.h"
 #include "Animation/TheatreWaypointCurve.h"
 #include "TheatreWaypointPathComponent.h"
 #include "Input/TheatreInputSubsystem.h"
@@ -27,8 +30,7 @@
 
 namespace
 {
-	/** Clears the top-right gutter plus the Set/Shot mode switch already mounted there. */
-	constexpr float PanelTopPadding = 64.f;
+	/** Gutter between the card and the window edge it hugs. */
 	constexpr float PanelSidePadding = 12.f;
 }
 
@@ -195,8 +197,162 @@ void UTheatreWaypointEditorSubsystem::Initialize(FSubsystemCollectionBase& Colle
 			this, &UTheatreWaypointEditorSubsystem::HandleSectionSelectionChanged);
 	}
 
+	// Loading a different shot leaves this pointed at a take belonging to the one just left.
+	if (UTheatreTimeline* Timeline = GEditor ? GEditor->GetEditorSubsystem<UTheatreTimeline>() : nullptr)
+	{
+		ShotLoadedHandle = Timeline->OnShotLoaded.AddUObject(
+			this, &UTheatreWaypointEditorSubsystem::HandleShotLoaded);
+	}
+
 	ObjectPropertyChangedHandle = FCoreUObjectDelegates::OnObjectPropertyChanged.AddUObject(
 		this, &UTheatreWaypointEditorSubsystem::HandleObjectPropertyChanged);
+
+	// Host-agnostic selection bus - fires in the stock editor and the standalone shell alike,
+	// unlike FLevelEditorModule::OnActorSelectionChanged.
+	EditorSelectionChangedHandle = USelection::SelectionChangedEvent.AddUObject(
+		this, &UTheatreWaypointEditorSubsystem::HandleEditorSelectionChanged);
+}
+
+void UTheatreWaypointEditorSubsystem::HandleEditorSelectionChanged(UObject* SelectionObject)
+{
+	if (Handles.Num() == 0)
+	{
+		DestroyGhost();
+		return;
+	}
+
+	// The event is shared by the actor, component and object selection sets; only the actor set
+	// can change which handle is selected.
+	if (!Cast<USelection>(SelectionObject))
+	{
+		return;
+	}
+
+	// Exactly one handle, or nothing: ghosting several at once is the clutter this deliberately
+	// avoids, and ghosting "the first of many" would be arbitrary.
+	ATheatreWaypointHandle* Single = nullptr;
+	int32 SelectedHandles = 0;
+	for (ATheatreWaypointHandle* Handle : Handles)
+	{
+		if (IsValid(Handle) && Handle->IsSelected())
+		{
+			Single = Handle;
+			++SelectedHandles;
+		}
+	}
+
+	if (SelectedHandles == 1)
+	{
+		ShowGhostFor(Single);
+	}
+	else
+	{
+		DestroyGhost();
+	}
+}
+
+void UTheatreWaypointEditorSubsystem::ShowGhostFor(ATheatreWaypointHandle* Handle)
+{
+	DestroyGhost();
+
+	UTheatreWaypointTake* Take = ActiveTake.Get();
+	UWorld* World = GetEditorWorld();
+	if (!Handle || !Take || !World)
+	{
+		return;
+	}
+
+	// The ghost mirrors whatever the take actually drives, so a collapsed-prim resolution shows the
+	// same object playback would move rather than a different one.
+	AActor* Source = Take->ResolveTargetActor();
+	if (!Source)
+	{
+		return;
+	}
+
+	FActorSpawnParameters SpawnParams;
+	SpawnParams.ObjectFlags |= RF_Transient;
+	SpawnParams.bHideFromSceneOutliner = true;
+	SpawnParams.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+
+	Ghost = World->SpawnActor<ATheatreWaypointGhost>(
+		ATheatreWaypointGhost::StaticClass(), FTransform::Identity, SpawnParams);
+	if (!Ghost)
+	{
+		return;
+	}
+
+	if (!Ghost->BuildFrom(Source))
+	{
+		// Nothing renderable on the driven prim - an empty actor would just sit in the level.
+		UE_LOG(LogTheatreWaypoint, Verbose, TEXT("Ghost skipped - '%s' has no mesh to mirror"),
+			*Source->GetName());
+		DestroyGhost();
+		return;
+	}
+
+	UE_LOG(LogTheatreWaypoint, Verbose, TEXT("Ghost shown on waypoint %d, mirroring '%s'"),
+		Handle->GetWaypointIndex(), *Source->GetName());
+
+	Ghost->AttachToActor(Handle, FAttachmentTransformRules::KeepRelativeTransform);
+
+	UpdateGhostPose();
+}
+
+void UTheatreWaypointEditorSubsystem::UpdateGhostPose()
+{
+	UTheatreWaypointTake* Take = ActiveTake.Get();
+	if (!IsValid(Ghost) || !Take)
+	{
+		return;
+	}
+
+	// The handle the ghost rides is the one it is attached to - no second copy of that pointer to
+	// fall out of step with the attachment.
+	const ATheatreWaypointHandle* Handle = Cast<ATheatreWaypointHandle>(Ghost->GetAttachParentActor());
+	if (!Handle)
+	{
+		return;
+	}
+
+	AActor* Source = Take->ResolveTargetActor();
+	if (!Source)
+	{
+		return;
+	}
+
+	// Position comes from the handle by attachment. Rotation is what this waypoint will actually be
+	// played at when the section faces the prim along the path - offset included, resolved by the
+	// take so the preview cannot drift from what the capture records. Falls back to the prim's live
+	// orientation when the section does not drive rotation at all.
+	FRotator PathRotation;
+	if (!Take->SampleRotationAtWaypoint(ActiveSectionIndex, Handle->GetWaypointIndex(), PathRotation))
+	{
+		PathRotation = Source->GetActorRotation();
+	}
+
+	Ghost->SetGhostPose(PathRotation, Source->GetActorScale3D());
+}
+
+void UTheatreWaypointEditorSubsystem::DestroyGhost()
+{
+	if (IsValid(Ghost))
+	{
+		Ghost->Destroy();
+	}
+	Ghost = nullptr;
+}
+
+void UTheatreWaypointEditorSubsystem::HandleShotLoaded(UTheatreShots* Shot)
+{
+	UTheatreWaypointTake* Take = ActiveTake.Get();
+	if (Take && Take->GetParentShot() != Shot)
+	{
+		UE_LOG(LogTheatreWaypoint, Display,
+			TEXT("[%s] Shot changed - ending the waypoint editing session"), *Take->GetParentPrimPath());
+
+		EndEditing();
+	}
 }
 
 void UTheatreWaypointEditorSubsystem::HandleObjectPropertyChanged(UObject* Object, FPropertyChangedEvent& Event)
@@ -227,9 +383,11 @@ void UTheatreWaypointEditorSubsystem::Deinitialize()
 	if (UTheatreTimeline* Timeline = GEditor ? GEditor->GetEditorSubsystem<UTheatreTimeline>() : nullptr)
 	{
 		Timeline->OnSectionSelectionChanged.Remove(SelectionChangedHandle);
+		Timeline->OnShotLoaded.Remove(ShotLoadedHandle);
 	}
 
 	FCoreUObjectDelegates::OnObjectPropertyChanged.Remove(ObjectPropertyChangedHandle);
+	USelection::SelectionChangedEvent.Remove(EditorSelectionChangedHandle);
 
 	Super::Deinitialize();
 }
@@ -285,6 +443,16 @@ void UTheatreWaypointEditorSubsystem::BeginEditing(UTheatreWaypointTake* Take, i
 	ActiveTake = Take;
 	ActiveSectionIndex = SectionIndex;
 
+	UE_LOG(LogTheatreWaypoint, Display, TEXT("[%s] EDIT BEGIN - section %d, %d waypoint(s)"),
+		*Take->GetParentPrimPath(), SectionIndex,
+		Take->GetWaypoints(SectionIndex) ? Take->GetWaypoints(SectionIndex)->Num() : 0);
+
+	// Deleting a take leaves this subsystem holding a take that is no longer in the shot: ActiveTake
+	// is a weak pointer and the object is only unreferenced, not destroyed, so the panel and handles
+	// would otherwise stay up and keep editing something that no longer exists.
+	TakeRemovedHandle = Take->OnTakeRemoved.AddUObject(
+		this, &UTheatreWaypointEditorSubsystem::EndEditing);
+
 	WaypointsChangedHandle = Take->OnWaypointsChanged.AddUObject(
 		this, &UTheatreWaypointEditorSubsystem::HandleWaypointsChanged);
 
@@ -297,6 +465,16 @@ void UTheatreWaypointEditorSubsystem::BeginEditing(UTheatreWaypointTake* Take, i
 
 void UTheatreWaypointEditorSubsystem::EndEditing()
 {
+	// Authoring only marks the shot dirty, so this is where the session's waypoint edits are
+	// actually written - once, instead of once per placement and per drag.
+	if (UTheatreWaypointTake* Take = ActiveTake.Get())
+	{
+		UE_LOG(LogTheatreWaypoint, Display, TEXT("[%s] EDIT END - writing the shot, needsRecapture=%s"),
+			*Take->GetParentPrimPath(), Take->NeedsRecapture() ? TEXT("yes") : TEXT("no"));
+
+		Take->SaveWaypoints();
+	}
+
 	SetPlacementArmed(false);
 	UnmountPanel();
 	DestroyHandles();
@@ -315,8 +493,10 @@ void UTheatreWaypointEditorSubsystem::EndEditing()
 	if (UTheatreWaypointTake* Take = ActiveTake.Get())
 	{
 		Take->OnWaypointsChanged.Remove(WaypointsChangedHandle);
+		Take->OnTakeRemoved.Remove(TakeRemovedHandle);
 	}
 	WaypointsChangedHandle.Reset();
+	TakeRemovedHandle.Reset();
 
 	const bool bWasEditing = ActiveTake.IsValid();
 	ActiveTake = nullptr;
@@ -346,6 +526,10 @@ void UTheatreWaypointEditorSubsystem::HandleWaypointsChanged()
 	}
 
 	RefreshPreview();
+
+	// The path shape, the Face Path toggle and the rotation offset all reach here, and all three
+	// change where the ghost should point.
+	UpdateGhostPose();
 }
 
 void UTheatreWaypointEditorSubsystem::RefreshPreview()
@@ -430,6 +614,8 @@ void UTheatreWaypointEditorSubsystem::RebuildHandles()
 
 void UTheatreWaypointEditorSubsystem::DestroyHandles()
 {
+	DestroyGhost();
+
 	for (ATheatreWaypointHandle* Handle : Handles)
 	{
 		if (IsValid(Handle))
@@ -448,6 +634,8 @@ void UTheatreWaypointEditorSubsystem::SetPlacementArmed(bool bArmed)
 	}
 
 	bPlacementArmed = bArmed;
+
+	UE_LOG(LogTheatreWaypoint, Verbose, TEXT("Placement %s"), bArmed ? TEXT("ARMED") : TEXT("disarmed"));
 
 	UTheatreInputSubsystem* InputSubsystem = GEditor
 		? GEditor->GetEditorSubsystem<UTheatreInputSubsystem>()
@@ -475,7 +663,10 @@ void UTheatreWaypointEditorSubsystem::PlaceWaypointAt(const FVector& WorldLocati
 {
 	if (UTheatreWaypointTake* Take = ActiveTake.Get())
 	{
-		Take->AddWaypoint(ActiveSectionIndex, WorldLocation);
+		const int32 Index = Take->AddWaypoint(ActiveSectionIndex, WorldLocation);
+
+		UE_LOG(LogTheatreWaypoint, Display, TEXT("[%s] Waypoint PLACED at index %d, %s"),
+			*Take->GetParentPrimPath(), Index, *WorldLocation.ToCompactString());
 	}
 }
 
@@ -483,6 +674,9 @@ void UTheatreWaypointEditorSubsystem::RemoveWaypointAt(int32 WaypointIndex)
 {
 	if (UTheatreWaypointTake* Take = ActiveTake.Get())
 	{
+		UE_LOG(LogTheatreWaypoint, Display, TEXT("[%s] Waypoint REMOVED at index %d"),
+			*Take->GetParentPrimPath(), WaypointIndex);
+
 		Take->RemoveWaypoint(ActiveSectionIndex, WaypointIndex);
 	}
 }
@@ -495,14 +689,27 @@ void UTheatreWaypointEditorSubsystem::MountPanel()
 		return;
 	}
 
-	// Fills the viewport and is SelfHitTestInvisible so only the card itself takes the mouse; the
-	// top padding clears the mode switch already occupying the top-right corner.
+	// Fills the viewport and is SelfHitTestInvisible so only the card itself takes the mouse.
 	PanelOverlay = SNew(SBox)
 		.Visibility(EVisibility::SelfHitTestInvisible)
 		.HAlign(HAlign_Right)
-		.VAlign(VAlign_Top)
+		.VAlign(VAlign_Bottom)
 		.Cursor(EMouseCursor::Default)
-		.Padding(FMargin(0.f, PanelTopPadding, PanelSidePadding, 0.f))
+		.Padding_Lambda([]()
+		{
+			// Rides one chrome gap above whatever the bottom edge currently holds - the Timeline in
+			// Shot Design, the Asset Library in Set Design, or a collapsed drawer tab - so the card
+			// clears it without this module encoding which panel is down there. Read every layout
+			// pass, never cached: the extent changes as that panel opens and closes.
+			float BottomClearance = PanelSidePadding;
+			if (const ITheatreViewportService* ViewportService = GetTheatreViewportService())
+			{
+				BottomClearance = ViewportService->GetDockEdgeChromeExtent(ETheatreDockEdge::Bottom)
+					+ ViewportService->GetDockChromeGap();
+			}
+
+			return FMargin(0.f, 0.f, PanelSidePadding, BottomClearance);
+		})
 		[
 			SNew(STheatreWaypointPanel)
 		];

@@ -173,7 +173,17 @@ struct FTheatreWaypointSection : public FTheatreTransformSectionBase
 	
 	UPROPERTY(EditAnywhere, Category="Section|Waypoints")
 	TMap<FFrameNumber, FBoneTransformMap> BoneTransforms;
-	
+
+	/* Face the prim along the path as it travels. Off by default: the take otherwise starts
+	 * overriding the orientation that composes from master on shots already authored. */
+	UPROPERTY(EditAnywhere, Category="Section|Waypoints")
+	bool bAutoOrient = false;
+
+	/* Correction applied in the prim's own axes on top of the path-facing rotation, for assets whose
+	 * forward is not +X or whose up is not +Z. */
+	UPROPERTY(EditAnywhere, Category="Section|Waypoints")
+	FRotator RotationOffset = FRotator::ZeroRotator;
+
 	virtual FLinearColor GetSectionColour() const override { return FColor::FromHex("#2AA5CD"); }
 	
 };
