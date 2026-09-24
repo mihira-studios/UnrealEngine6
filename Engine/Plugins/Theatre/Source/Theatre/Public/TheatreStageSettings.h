@@ -56,6 +56,14 @@ public:
 	UPROPERTY(EditAnywhere, Config, Category = AutoSave, meta = (DisplayName = "Warning in Seconds", ClampMin = "0", UIMax = "30"))
 	int32 AutoSaveWarningSeconds = 10;
 
+	/**
+	 * TRANSITIONAL OVERRIDE - prefer leaving this unset. The anim class belongs on the
+	 * SimulationProxyClass Blueprint's SkelComp: the locomotion ABP only works with the interface
+	 * that Blueprint implements, so the two travel together. Set, it replaces the Blueprint's anim
+	 * class on every proxy the nav drive dresses. It also makes this settings CDO hard-load the ABP's
+	 * whole reference graph at config load, which is how the unmounted-plugin crash of 2026-09-22
+	 * surfaced first here rather than at spawn.
+	 */
 	UPROPERTY(EditAnywhere, Config, Category = Simulation)
 	TSubclassOf<UAnimInstance> SimulationAnimBlueprintClass;
 
@@ -77,21 +85,20 @@ public:
 	TSubclassOf<ATheatreCharacterProxy> SimulationProxyClass;
 
 	/**
-	 * Skeletal mesh worn by a nav-drive proxy, so a blocking run can be watched rather than read
-	 * off a log and an OBJ dump.
+	 * OVERRIDE for the skeletal mesh worn by a nav-drive proxy. The DEFAULT mesh is whatever the
+	 * SimulationProxyClass Blueprint sets on its SkelComp; this, if set, replaces it on every proxy.
 	 *
 	 * SOFT, and deliberately: the Theatre module must load in a shell with no locomotion content
 	 * mounted at all. A hard reference here would make every proxy drag a mannequin and its skeleton
 	 * into memory on module load, and would hard-fail the load outright when the content plugin is
 	 * absent - which it is, on any machine that has not taken the TheatreLocomotion payload.
 	 *
-	 * UNSET IS A SUPPORTED STATE AND MEANS "no mesh": the proxy stays a bare collider and the drive
-	 * behaves exactly as it did before this existed. Every measured formation result to date was
-	 * produced that way, and that must remain reproducible.
+	 * UNSET MEANS "use the Blueprint's mesh", NOT "no mesh". For a bare collider (the state every
+	 * measured formation result was produced in, which must stay reproducible), unset
+	 * SimulationProxyClass instead: the bare C++ proxy's SkelComp has no asset.
 	 *
-	 * NOTE that SimulationAnimBlueprintClass above is ALSO unset in every shipped ini. A mesh with no
-	 * anim class renders in its reference pose - it slides along the path in a T-pose. That is not a
-	 * bug in this setting; it is the other one not being filled in.
+	 * The drive logs what each proxy actually spawned with (class, mesh, anim) and warns on a mesh
+	 * with no anim class - which renders in its reference pose and slides along the path.
 	 */
 	UPROPERTY(EditAnywhere, Config, Category = Simulation)
 	TSoftObjectPtr<USkeletalMesh> SimulationSkeletalMesh;

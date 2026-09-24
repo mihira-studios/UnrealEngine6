@@ -68,12 +68,23 @@ namespace TheatreTrajectoryPredictorPrivate
 		}
 
 		const UPathFollowingComponent* PathFollow = Owner->FindComponentByClass<UPathFollowingComponent>();
-		if (!PathFollow || !PathFollow->HasValidPath())
+		if (!PathFollow)
 		{
 			return false;
 		}
 
+		// COPY THE SHARED POINTER FIRST, THEN TEST THE COPY. HasValidPath() followed by GetPath() is a
+		// check-then-use across two reads of a member the game thread resets when a move ends or
+		// restarts; this runs on an animation worker, and the old order could dereference a null
+		// Path. The mesh-after-driver prerequisite (ATheatreCharacterProxy::PostInitializeComponents)
+		// sequences PathFollowing's own tick, so this is the belt to that brace - a caller that
+		// resets the path from elsewhere must not be able to crash the anim thread.
 		const FNavPathSharedPtr Path = PathFollow->GetPath();
+		if (!Path.IsValid() || !Path->IsValid())
+		{
+			return false;
+		}
+
 		const TArray<FNavPathPoint>& PathPoints = Path->GetPathPoints();
 		if (PathPoints.Num() < 2)
 		{

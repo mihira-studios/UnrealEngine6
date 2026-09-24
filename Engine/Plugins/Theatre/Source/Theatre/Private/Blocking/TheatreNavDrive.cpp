@@ -6,6 +6,7 @@
 #include "Blocking/TheatreNavTypes.h"
 
 #include "Actors/TheatreCharacterProxy.h"
+#include "Engine/SkeletalMesh.h"
 #include "TheatreStageSettings.h"
 #include "Components/TheatreNavDriverComponent.h"
 #include "Components/TheatrePathFollowingComponent.h"
@@ -577,6 +578,12 @@ namespace TheatreNavDrive
 		NavDriver->NavAgentProps.AgentStepHeight = (AgentMaxClimbCm >= 0.0f) ? AgentMaxClimbCm : 35.0f;
 
 		Actor->SetAgentExtent(AgentRadiusCm, AgentHeightCm * 0.5f);
+
+		// Same as the group drive, and required for the same reason: MakeCharacter re-initialises the
+		// anim instance on the finished pawn (see ATheatreCharacterProxy::MakeCharacter). Before
+		// DispatchBeginPlay and inside the script-execution window, as there. Null keeps the
+		// Blueprint's mesh.
+		Actor->MakeCharacter(UTheatreStageSettings::Get().SimulationSkeletalMesh.LoadSynchronous());
 
 		// ---- Initialise the driver, then BeginPlay ---------------------------------------------
 		//

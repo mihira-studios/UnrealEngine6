@@ -449,6 +449,22 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Theatre|Animation", meta = (BlueprintThreadSafe))
 	float GetYawRateDegS() const { return static_cast<float>(CurrentAngularVelocityDegrees.Z); }
 
+	/**
+	 * Gait as E_Gait's index: 0 Walk, 1 Run, 2 Sprint. Convert with Byte-to-E_Gait in the Blueprint;
+	 * C++ cannot name a Blueprint enum.
+	 *
+	 * FROM THE CRUISE SPEED, NEVER THE LIVE ONE. Live speed passes through every band on every start
+	 * and every approach ramp, so a runner would drop to Walk for its own stop and play a walk-stop
+	 * out of a run - the ABP picks its stop out of the gait's database. The cruise speed is what the
+	 * character is TRYING to do, and is constant for the whole move. Bands are
+	 * Theatre.Nav.Gait.RunFromCmS / SprintFromCmS.
+	 *
+	 * A single scalar derived from two others that only change between moves, so it stays inside
+	 * this block's no-invariant rule.
+	 */
+	UFUNCTION(BlueprintPure, Category = "Theatre|Animation", meta = (BlueprintThreadSafe))
+	uint8 GetGaitIndex() const;
+
 	/** True while an authored turn is actually rotating the actor. False during a pure hold. */
 	UFUNCTION(BlueprintPure, Category = "Theatre|Animation", meta = (BlueprintThreadSafe))
 	bool IsStandingTurn() const { return StandingPhase == ETheatreStandingPhase::Turn; }

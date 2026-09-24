@@ -25,6 +25,19 @@ static TAutoConsoleVariable<int32> CVarNavDriverTrace(
 
 // Overrides MaxSpeedCmS so a drive can be re-speeded from the console without a rebuild.
 // -1 means "use the property". Also re-derives the braking distance, since that is v^2/2a.
+// Gait bands for GetGaitIndex, on the CRUISE speed. UNCALIBRATED defaults: set between the sample's
+// walk and run clips by eye, not measured against the database's authored speeds - tune them against
+// visible foot slide, and move them onto the character profile once one exists.
+static TAutoConsoleVariable<float> CVarGaitRunFromCmS(
+	TEXT("Theatre.Nav.Gait.RunFromCmS"), 250.0f,
+	TEXT("Cruise speed (cm/s) at or above which a nav-driven character reports Run instead of Walk to "
+		 "the locomotion ABP. Read at animation time; no rebuild or re-drive needed."));
+
+static TAutoConsoleVariable<float> CVarGaitSprintFromCmS(
+	TEXT("Theatre.Nav.Gait.SprintFromCmS"), 600.0f,
+	TEXT("Cruise speed (cm/s) at or above which a nav-driven character reports Sprint. Read at "
+		 "animation time; no rebuild or re-drive needed."));
+
 static TAutoConsoleVariable<float> CVarNavDriverSpeedCmS(
 	TEXT("Theatre.Nav.DriverSpeedCmS"), -1.0f,
 	TEXT("Cruise speed in cm/s for UTheatreNavDriverComponent. -1 = use the component's MaxSpeedCmS "
@@ -259,7 +272,14 @@ float UTheatreNavDriverComponent::GetMaxSpeedForNavMovement() const
 	// straight from this value (PathFollowingComponent.cpp:1649-1657). It must track the speed
 	// actually used in ApplyPlanarMotion or the agent decelerates over the wrong distance.
 	// TODO(A1): becomes the profile's cruise speed.
-	const float CVarSpeed = CVarNavDriverSpeedCmS.GetValueOnGameThread();
+	//
+	// ANY-THREAD, NOT GAME-THREAD - and the same for the acceleration and deceleration getters below.
+	// The trajectory predictor calls all three from BlueprintThreadSafeUpdateAnimation on an animation
+	// worker (FParallelAnimationEvaluationTask), and GetInputAcceleration is a thread-safe BP getter.
+	// GetValueOnGameThread there tripped IConsoleManager.h:1915's GetShadowIndex ensure the first time
+	// GASP's DDCVar.ThreadSafeAnimationUpdate.Enable was actually defined (2026-09-24) - an ensure that
+	// fires once and then stays silent, so it is not evidence the later calls were fine.
+	const float CVarSpeed = CVarNavDriverSpeedCmS.GetValueOnAnyThread();
 	return CVarSpeed > 0.0f ? CVarSpeed : MaxSpeedCmS;
 }
 
@@ -282,15 +302,31 @@ float UTheatreNavDriverComponent::GetPathFollowingBrakingDistance(float MaxSpeed
 	return (MaxSpeed * MaxSpeed) / (2.0f * Decel);
 }
 
+uint8 UTheatreNavDriverComponent::GetGaitIndex() const
+{
+	// Any-thread CVar reads: the caller is the locomotion ABP's thread-safe update. See
+	// GetMaxSpeedForNavMovement for the ensure the game-thread accessor trips there.
+	const float CruiseCmS = GetMaxSpeedForNavMovement();
+	if (CruiseCmS >= CVarGaitSprintFromCmS.GetValueOnAnyThread())
+	{
+		return 2;
+	}
+	if (CruiseCmS >= CVarGaitRunFromCmS.GetValueOnAnyThread())
+	{
+		return 1;
+	}
+	return 0;
+}
+
 float UTheatreNavDriverComponent::GetEffectiveAccelerationCmS2() const
 {
-	const float CVarValue = CVarNavDriverAccelCmS2.GetValueOnGameThread();
+	const float CVarValue = CVarNavDriverAccelCmS2.GetValueOnAnyThread();
 	return CVarValue > 0.0f ? CVarValue : AccelerationCmS2;
 }
 
 float UTheatreNavDriverComponent::GetEffectiveDecelerationCmS2() const
 {
-	const float CVarValue = CVarNavDriverDecelCmS2.GetValueOnGameThread();
+	const float CVarValue = CVarNavDriverDecelCmS2.GetValueOnAnyThread();
 	return CVarValue > 0.0f ? CVarValue : DecelerationCmS2;
 }
 
@@ -1231,8 +1267,19 @@ bool UTheatreNavDriverComponent::TickSettleToStop(float DeltaTime)
 	// The SAME ramp the approach used, continued to zero at the point itself (arrival 0, no floor),
 	// and never faster than the character is already going - the glide only ever decelerates.
 	// Clamped to the remaining distance so the last step lands on the mark instead of past it.
+	//
+	// ENTERING BELOW THE RAMP STILL DECELERATES. min(current, ramp) alone holds the entry speed
+	// until the ramp comes down to meet it: measured 2026-09-24, agent [2] at 350 cm/s reached the
+	// glide at 21.6 cm/s 4.7cm out (PathFollowing's own braking had pulled it under the ramp), held
+	// 0.36 cm/tick flat for 12 ticks, then stopped in the last 0.6cm - a crawl-then-stop. So brake
+	// this tick at a = v^2/2d, the constant deceleration that lands exactly on the point from the
+	// current speed. On the ramp that IS the ramp's decel; below it, it is gentler, never flat.
+	// (Evaluating sqrt(2ad) with that a just returns v - the braking has to be applied over dt.)
+	const double EntryCmS = CurrentPlanarVelocity.Size2D();
+	const double LandingDecelCmS2 = (EntryCmS * EntryCmS) / (2.0 * DistCm);
+	const double BrakedCmS = FMath::Max(0.0, EntryCmS - LandingDecelCmS2 * DeltaTime);
 	const double RampCmS = ComputeApproachSpeedCap(DistCm, ApproachStopDecelCmS2, 0.0f, 0.0f);
-	const double SpeedCmS = FMath::Min(static_cast<double>(CurrentPlanarVelocity.Size2D()), RampCmS);
+	const double SpeedCmS = FMath::Min(BrakedCmS, RampCmS);
 	const double StepCm = FMath::Min(SpeedCmS * DeltaTime, DistCm);
 
 	const FVector Direction = ToStop / DistCm;

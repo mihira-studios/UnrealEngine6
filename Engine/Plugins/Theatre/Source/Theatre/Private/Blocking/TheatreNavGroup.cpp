@@ -14,6 +14,7 @@
 
 #include "Actors/TheatreCharacterProxy.h"
 #include "Engine/SkeletalMesh.h"
+#include "Components/SkeletalMeshComponent.h"
 #include "TheatreStageSettings.h"
 #include "Actors/TheatreNavMark.h"
 #include "Components/TheatreNavDriverComponent.h"
@@ -1389,17 +1390,17 @@ namespace TheatreNavGroup
 				const FVector& Goal = InOutAgent.Planned.Last();
 				Driver->SetApproachStop(Goal, static_cast<float>(ApproachDecelCmS2), 0.0f, static_cast<float>(GoalCrawlCmS));
 
+				// ALWAYS APPLIED, NEVER GATED ON THE CURRENT SPEED. The cap is a ceiling that grows with
+				// sqrt(distance), so far from the goal it sits above cruise and costs nothing - the min
+				// in ApplyPlanarMotion decides when it binds. It used to be switched on only once
+				// distance fell inside the CURRENT speed's v^2/2a, and that gate chattered: measured
+				// 2026-09-23 at 350 cm/s, PathFollowing's own throttle (brakeDist 15.3cm, outside the
+				// 5cm reach ball above ~200 cm/s) pulled speed under the cap, v^2/2a dropped below the
+				// distance, the cap switched off, the integrator accelerated, the cap switched back on:
+				// 112 / 95 / 149 / 62 / 100 / 35 / 63 cm/s on consecutive ticks into the goal. The
+				// trajectory predictor already applies it unconditionally; this now matches it.
 				const double GoalDistCm = FVector::Dist2D(Actor->GetActorLocation(), Goal);
-				const double GoalSpeedCmS = Driver->GetGroundSpeedCmS();
-				if (GoalDistCm > (GoalSpeedCmS * GoalSpeedCmS) / (2.0 * ApproachDecelCmS2))
-				{
-					// Cruising, or just released from a via mark: full speed until the ramp starts.
-					Driver->ClearApproachSpeedLimit();
-				}
-				else
-				{
-					Driver->SetApproachSpeedLimitCmS(Driver->GetApproachStopSpeedCap(GoalDistCm));
-				}
+				Driver->SetApproachSpeedLimitCmS(Driver->GetApproachStopSpeedCap(GoalDistCm));
 				return;
 			}
 
@@ -1429,17 +1430,12 @@ namespace TheatreNavGroup
 			// stop coming to forecast it. No floor - the stall escape below handles a ramp that parks.
 			Driver->SetApproachStop(Target, static_cast<float>(ApproachDecelCmS2), static_cast<float>(ArrivalCm), 0.0f);
 
-			const double BrakeFromCm = (SpeedCmS * SpeedCmS) / (2.0 * ApproachDecelCmS2) + ArrivalCm;
-
-			if (DistCm > BrakeFromCm)
-			{
-				// Still cruising. Release any cap from a previous mark so the character gets back to
-				// full speed between authored waypoints rather than crawling the rest of the route.
-				Driver->ClearApproachSpeedLimit();
-				return;
-			}
-
 			// v = sqrt(2 a s) - the speed that still brings the character to rest exactly on the mark.
+			//
+			// Applied every frame, not only once inside the current speed's brake distance - see the
+			// goal case above for the chatter that gate produced. Leaving a mark needs no explicit
+			// release either: the cap is measured to the NEXT mark, which is far away and so above
+			// cruise, and the character gets back to full speed on its own.
 			Driver->SetApproachSpeedLimitCmS(Driver->GetApproachStopSpeedCap(DistCm));
 
 			// FIRE ON ARRIVAL, WITH A STALL ESCAPE. Distance alone would hang the whole drive to its
@@ -1879,31 +1875,44 @@ namespace TheatreNavGroup
 			// A MESH IS OPTIONAL AND ITS ABSENCE IS NOT AN ERROR.
 			//
 			// Every formation result measured to date was produced by a bare collider, and that has to
-			// stay reproducible on a machine with no locomotion content mounted. So: load if a mesh is
-			// configured, carry on silently if not. The one thing worth saying out loud is the
-			// half-configured case - a mesh with no anim class renders in its reference pose and slides
-			// along the path in a T-pose, which reads as a broken AnimBP rather than as an empty ini.
-			if (USkeletalMesh* SimMesh = UTheatreStageSettings::Get().SimulationSkeletalMesh.LoadSynchronous())
-			{
-				Actor->MakeCharacter(SimMesh);
+			// stay reproducible on a machine with no locomotion content mounted. The mesh now normally
+			// comes from the Blueprint child's own SkelComp; SimulationSkeletalMesh is an OVERRIDE on
+			// top of it, applied only if set.
+			//
+			// ALWAYS called, override or not: MakeCharacter is also what (re)initialises the anim
+			// instance on the finished pawn - see the note there. Null keeps the Blueprint's mesh.
+			Actor->MakeCharacter(UTheatreStageSettings::Get().SimulationSkeletalMesh.LoadSynchronous());
 
-				if (!UTheatreStageSettings::Get().SimulationProxyClass)
+			// REPORT WHAT SPAWNED, NOT WHAT WAS CONFIGURED. The mesh and ABP can now come from either the
+			// Blueprint or the settings, so a config check can be wrong in both directions. The failure
+			// modes are both silent in the viewport - a mesh sliding in its reference pose - so they are
+			// said out loud here, and the positive line makes "which class actually spawned" answerable
+			// from the log alone.
+			{
+				// Non-const: USkeletalMeshComponent::GetAnimClass() is not const-qualified.
+				USkeletalMeshComponent* Skel = Actor->GetSkeletalMesh();
+				const USkeletalMesh* SpawnedMesh = Skel ? Skel->GetSkeletalMeshAsset() : nullptr;
+				const UClass* SpawnedAnim = Skel ? Skel->GetAnimClass() : nullptr;
+
+				UE_LOG(LogTheatreNavGroup, Log,
+					TEXT("  [%d] spawned %s  mesh=%s  anim=%s"),
+					Index, *GetNameSafe(Actor->GetClass()), *GetNameSafe(SpawnedMesh), *GetNameSafe(SpawnedAnim));
+
+				if (SpawnedMesh && Actor->GetClass()->IsNative())
 				{
 					UE_LOG(LogTheatreNavGroup, Warning,
-						TEXT("  [%d] a mesh is configured but SimulationProxyClass is NOT, so this "
-							 "proxy is the bare C++ ATheatreCharacterProxy. It does not implement "
-							 "BPI_SandboxCharacter_Pawn, so the locomotion ABP's HasMover gate stays "
-							 "false and NOTHING will animate - the mesh slides along the path in its "
+						TEXT("  [%d] this proxy has a mesh but is the bare C++ ATheatreCharacterProxy. It does "
+							 "not implement BPI_SandboxCharacter_Pawn, so the locomotion ABP's HasMover gate "
+							 "stays false and NOTHING will animate - the mesh slides along the path in its "
 							 "reference pose. Point SimulationProxyClass at a Blueprint child."),
 						Index);
 				}
 
-				if (!UTheatreStageSettings::Get().SimulationAnimBlueprintClass)
+				if (SpawnedMesh && !SpawnedAnim)
 				{
 					UE_LOG(LogTheatreNavGroup, Warning,
-						TEXT("  [%d] SimulationSkeletalMesh is set but SimulationAnimBlueprintClass is "
-							 "NOT. The proxy will slide along the path in its reference pose. Set it in "
-							 "Project Settings -> Theatre -> Stage Settings (Simulation)."),
+						TEXT("  [%d] this proxy has a mesh but no anim class, so it will slide along the path "
+							 "in its reference pose. Set the anim class on the Blueprint child's SkelComp."),
 						Index);
 				}
 			}

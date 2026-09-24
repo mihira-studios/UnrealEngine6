@@ -43,6 +43,7 @@
 #include "TheatreCharacterProxy.generated.h"
 
 class UBoxComponent;
+class UMotionWarpingComponent;
 class UPathFollowingComponent;
 class USkeletalMesh;
 class USkeletalMeshComponent;
@@ -56,7 +57,15 @@ class THEATRE_API ATheatreCharacterProxy : public APawn
 public:
 	ATheatreCharacterProxy();
 
-	/** Adds the skeletal mesh and anim instance. Same contract as ATheatreActor::MakeCharacter. */
+	/**
+	 * Dresses the proxy in Mesh, OVERRIDING the Blueprint's default. The mesh component itself is a
+	 * default subobject and always exists; this no longer creates anything.
+	 *
+	 * Null Mesh keeps whatever the Blueprint child set on SkelComp. The anim class is replaced only
+	 * if UTheatreStageSettings::SimulationAnimBlueprintClass is set - otherwise the Blueprint's
+	 * stays. Same call shape as ATheatreActor::MakeCharacter, so per-character meshes (a USD
+	 * character's own skeletal mesh, as TheatreWaypointTake passes) still go through here.
+	 */
 	UFUNCTION(BlueprintCallable, Category = "Theatre")
 	void MakeCharacter(USkeletalMesh* Mesh);
 
@@ -86,7 +95,14 @@ public:
 	FString GetLinkedPrim() const { return LinkedPrim; }
 
 protected:
-	virtual void BeginPlay() override;
+	/**
+	 * AUTHORITATIVE site for SetUpdateAnimationInEditor. NOT BeginPlay: a spawn into a world that has
+	 * not begun play (Theatre's editor world) may never receive BeginPlay, and without the flag
+	 * nothing animates in a non-PIE world - silently, presenting as a broken AnimBP. By this point
+	 * every component is registered, which the setter requires (SkeletalMeshComponent.cpp:5434 - a
+	 * silent no-op on an unregistered component).
+	 */
+	virtual void PostInitializeComponents() override;
 
 #if WITH_EDITOR
 	/** Tick in a non-PIE editor world. This covers the actor's COMPONENTS too, so bTickInEditor is
@@ -101,8 +117,22 @@ protected:
 	virtual void GetMoveGoalReachTest(const AActor* MovingActor, const FVector& MoveOffset,
 		FVector& GoalOffset, float& GoalRadius, float& GoalHalfHeight) const override;
 
+	/**
+	 * A DEFAULT SUBOBJECT, so it exists from construction and never goes null - the ACharacter::Mesh
+	 * pattern. The Blueprint child sets the asset and anim class on this inherited component; C++
+	 * owns its existence because C++ depends on it (SeatMeshOnFeet, the thread-safe GetSkeletalMesh,
+	 * the trajectory predictor's mesh-frame offset). "Has no mesh" now means SkelComp has no ASSET,
+	 * not that SkelComp is null.
+	 *
+	 * The -90 yaw and the feet seat are set here in C++; a Blueprint that edits the component's
+	 * transform overrides the yaw, and the predictor follows whatever it finds (GetMeshFrameOffset).
+	 */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = Theatre, meta = (AllowPrivateAccess = "true"))
-	TObjectPtr<USkeletalMeshComponent> SkelComp = nullptr;
+	TObjectPtr<USkeletalMeshComponent> SkelComp;
+
+	/** The locomotion ABP's traversal/stop warping target. Default subobject for the same reason. */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = Theatre, meta = (AllowPrivateAccess = "true"))
+	TObjectPtr<UMotionWarpingComponent> MotionWarping;
 
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = Theatre, meta = (AllowPrivateAccess = "true"))
 	TObjectPtr<UBoxComponent> Collider;

@@ -161,3 +161,35 @@ over-stride fast) — that bound is the useful result.
    `TActorIterator<ATheatreActor>` is blind to the proxy.
 6. Carried: cross-track profile lies on doubling-back routes; interpenetration on inverting formations.
 7. Correct yesterday's checkpoint §4/§5 (bad-asset diagnosis) if it is going to be re-read.
+
+---
+
+## 11. ADDENDUM 2026-09-24 — §5–§7 WERE built and run (DLL 19:18, run 19:25); log-verified
+
+The "UNBUILT" status above was stale when written. Run: speeds `100,130,350`, [0] start `2.0 arrow 113
+turnfirst`, [1] goal `0 arrow 180`, [2] goal `3.0`. From the log + trace OBJs (not visual):
+
+- **§6 settle glide WORKS.** MARK 0.0cm ×3 (was 3.3/3.6/4.8). [0]/[1] per-tick: 1.67 … 0.51 0.38 0.25 | 0.00 —
+  a clean ramp to rest. Drive END 38.89s, no STALL, no timeout.
+- **§7 WORKS.** Per-char `speed:` lines, pacing OFF.
+- **§5 start hold:** [0] held on the mark 2.86s (0.86s turn +102.7° + 2.0s hold). Walk-in-place is visual-only — unconfirmed.
+- **NEW BUG, FIXED (unbuilt): ramp chatter above ~200 cm/s.** [2] at 350 into its goal: 112/95/**149**/62/100/35/63 cm/s
+  on consecutive ticks. 95.5 + 0.802×4000/60 = 149.0 exactly ⇒ on alternate ticks the approach cap was OFF. Cause:
+  `TheatreNavGroup.cpp` switched the cap on only when dist < CURRENT speed's v²/2a; PathFollowing's throttle
+  (brakeDist 15.3cm > 5cm reach ball) pulled speed under the cap → gate flipped → bang-bang. Fix: cap applied every
+  frame on both goal and via branches (it's a sqrt ceiling, above cruise when far). The predictor already did this.
+  **Left alone, deliberately:** at >200 cm/s the live speed is cap × PathFollowing throttle in the last v²/8000 cm —
+  a steeper tail than the pure ramp. The predictor models the same product, so they agree; cosmetic only.
+- **NEW FINDING, NOT FIXED: 5 GASP DataDrivenCVars are undefined in Theatre.** Every ABP tick warns
+  `Failed to find console variable` for `DDCVar.FootPlacementMode`, `DDCVar.LocomotionSetupMover`,
+  `DDCVar.ThreadSafeAnimationUpdate.Enable`, `DDCvar.MMDatabaseLOD`, `DDCvar.OffsetRootBone.TranslationRadius`.
+  They're `[/Script/Engine.DataDrivenConsoleVariableSettings] +CVarsArray=` entries in the GASP PROJECT's
+  DefaultEngine.ini; the payload is content-only, so they never came across and all read 0/false. ThreadSafe=false
+  contradicts DR-2; OffsetRootBone radius 0 plausibly affects foot slide. **Needs the sample's real values** — do not guess.
+  Full list of 24 DDCVar names across the payload was extracted from name tables (most are sandbox/debug-only).
+- **DDCVar — RESOLVED (untested) 2026-09-24.** Lead supplied `C:\Unreal Projects\GameAnimationSample\Config\DefaultEngine.ini`;
+  all 27 `+CVarsArray` entries copied verbatim into `Engine/Source/Programs/TheatreEditor/Config/DefaultEngine.ini`.
+  Correction: GASP's `OffsetRootBone.TranslationRadius` IS 0 — the foot-slide hypothesis above was wrong. Real deltas vs
+  the 0/false Theatre was reading: `ThreadSafeAnimationUpdate.Enable=True`, `LocomotionSetupMover=1`, `FootPlacementMode=1`.
+  Verify: zero `Failed to find console variable` lines in the next log. If they persist, the settings CDO isn't being
+  created in Theatre.exe (it skips EditorInit) — check that before anything else.
