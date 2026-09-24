@@ -25,18 +25,64 @@ static TAutoConsoleVariable<int32> CVarNavDriverTrace(
 
 // Overrides MaxSpeedCmS so a drive can be re-speeded from the console without a rebuild.
 // -1 means "use the property". Also re-derives the braking distance, since that is v^2/2a.
-// Gait bands for GetGaitIndex, on the CRUISE speed. UNCALIBRATED defaults: set between the sample's
-// walk and run clips by eye, not measured against the database's authored speeds - tune them against
-// visible foot slide, and move them onto the character profile once one exists.
+// ---- THE MEASURED GAIT PROFILE ------------------------------------------------------------------
+//
+// MEASURED 2026-09-24, not chosen: Content/Python/scripts/tools/measure_gait_profile.py sampled the root
+// motion of the payload's 30 forward Walk/Run/Sprint loop/start/stop clips (Saved/TheatreGaitProfile.json,
+// brief .crew/design/51 addendum). Re-measure and replace this table whenever the payload is re-cut.
+//
+//   LoopCmS        - the speed the gait's loop was authored at. Band edges are the midpoints between them.
+//   StartAccelCmS2 - effective acceleration of the start clips to 90% of loop speed (v^2 / 2d).
+//   StopDecelCmS2  - effective deceleration of the stop clips (v0^2 / 2d). THE number the approach ramp must
+//                    use: the shipped flat 400 was ~5x too hard for a walk stop (73) and too soft for a
+//                    sprint stop (503), so the stop animation and the capsule could never finish together.
+namespace TheatreGaitProfile
+{
+	struct FRow { float LoopCmS; float StartAccelCmS2; float StopDecelCmS2; };
+
+	static constexpr FRow GRows[2][3] =
+	{
+		{ { 200.0f, 548.5f,  73.2f }, { 500.0f, 701.5f, 297.5f }, { 700.0f, 456.6f, 502.8f } }, // Neutral
+		{ { 165.0f, 398.7f,  56.4f }, { 375.0f, 694.3f, 175.3f }, { 585.0f, 548.3f, 288.2f } }, // Relaxed
+	};
+}
+
+static TAutoConsoleVariable<int32> CVarGaitStyle(
+	TEXT("Theatre.Nav.Gait.Style"), 0,
+	TEXT("Which measured gait profile row set to use: 0 = Neutral, 1 = Relaxed. Must match the pose-search "
+		 "databases the locomotion ABP actually selects (the bake spike logs CurrentSelectedDatabase)."));
+
+// Band edges. -1 (default) = derive from the measured profile: the midpoint between adjacent loop speeds.
 static TAutoConsoleVariable<float> CVarGaitRunFromCmS(
-	TEXT("Theatre.Nav.Gait.RunFromCmS"), 250.0f,
-	TEXT("Cruise speed (cm/s) at or above which a nav-driven character reports Run instead of Walk to "
-		 "the locomotion ABP. Read at animation time; no rebuild or re-drive needed."));
+	TEXT("Theatre.Nav.Gait.RunFromCmS"), -1.0f,
+	TEXT("Cruise speed (cm/s) at or above which a character reports Run instead of Walk. -1 = midpoint of the "
+		 "measured Walk and Run loop speeds (Neutral: 350). Read at animation time."));
 
 static TAutoConsoleVariable<float> CVarGaitSprintFromCmS(
-	TEXT("Theatre.Nav.Gait.SprintFromCmS"), 600.0f,
-	TEXT("Cruise speed (cm/s) at or above which a nav-driven character reports Sprint. Read at "
-		 "animation time; no rebuild or re-drive needed."));
+	TEXT("Theatre.Nav.Gait.SprintFromCmS"), -1.0f,
+	TEXT("Cruise speed (cm/s) at or above which a character reports Sprint. -1 = midpoint of the measured "
+		 "Run and Sprint loop speeds (Neutral: 600). Read at animation time."));
+
+// ---- CORNER SPEED LIMIT ---------------------------------------------------------------------------
+// The curve is POLICY, not measurement: a sharp corner is taken at the speed a person would take it,
+// braking into it at the gait's measured stop deceleration and accelerating out at its measured start
+// acceleration. Points (turn angle deg -> cm/s at the corner), linearly interpolated, scaled by SpeedScale:
+//   < MinAngleDeg: no limit.  45 -> 500 (a run).  90 -> 250 (between walk and run).  180 -> 120.
+// A 60 degree corner therefore allows ~420: a 650 sprinter slows to a fast run, a 450 runner barely
+// notices, a walker never does.
+static TAutoConsoleVariable<int32> CVarCornerEnable(
+	TEXT("Theatre.Nav.Corner.Enable"), 1,
+	TEXT("1 = slow down into sharp path corners (braking at the gait's measured stop deceleration). 0 = off: "
+		 "corners are taken at full speed with an instant direction change."));
+
+static TAutoConsoleVariable<float> CVarCornerMinAngleDeg(
+	TEXT("Theatre.Nav.Corner.MinAngleDeg"), 20.0f,
+	TEXT("Corners turning less than this (degrees) impose no speed limit."));
+
+static TAutoConsoleVariable<float> CVarCornerSpeedScale(
+	TEXT("Theatre.Nav.Corner.SpeedScale"), 1.0f,
+	TEXT("Multiplier on the corner speed curve (45deg->500, 90deg->250, 180deg->120 cm/s). Higher = takes "
+		 "corners faster."));
 
 static TAutoConsoleVariable<float> CVarNavDriverSpeedCmS(
 	TEXT("Theatre.Nav.DriverSpeedCmS"), -1.0f,
@@ -302,26 +348,55 @@ float UTheatreNavDriverComponent::GetPathFollowingBrakingDistance(float MaxSpeed
 	return (MaxSpeed * MaxSpeed) / (2.0f * Decel);
 }
 
+namespace TheatreGaitProfile
+{
+	static int32 StyleIndex()
+	{
+		return FMath::Clamp(CVarGaitStyle.GetValueOnAnyThread(), 0, 1);
+	}
+}
+
 uint8 UTheatreNavDriverComponent::GetGaitIndex() const
 {
 	// Any-thread CVar reads: the caller is the locomotion ABP's thread-safe update. See
 	// GetMaxSpeedForNavMovement for the ensure the game-thread accessor trips there.
+	const TheatreGaitProfile::FRow* Rows = TheatreGaitProfile::GRows[TheatreGaitProfile::StyleIndex()];
+	const float RunFromOverride = CVarGaitRunFromCmS.GetValueOnAnyThread();
+	const float SprintFromOverride = CVarGaitSprintFromCmS.GetValueOnAnyThread();
+	const float RunFrom = RunFromOverride > 0.0f ? RunFromOverride : 0.5f * (Rows[0].LoopCmS + Rows[1].LoopCmS);
+	const float SprintFrom = SprintFromOverride > 0.0f ? SprintFromOverride : 0.5f * (Rows[1].LoopCmS + Rows[2].LoopCmS);
+
 	const float CruiseCmS = GetMaxSpeedForNavMovement();
-	if (CruiseCmS >= CVarGaitSprintFromCmS.GetValueOnAnyThread())
+	if (CruiseCmS >= SprintFrom)
 	{
 		return 2;
 	}
-	if (CruiseCmS >= CVarGaitRunFromCmS.GetValueOnAnyThread())
+	if (CruiseCmS >= RunFrom)
 	{
 		return 1;
 	}
 	return 0;
 }
 
+float UTheatreNavDriverComponent::GetGaitStartAccelCmS2() const
+{
+	return TheatreGaitProfile::GRows[TheatreGaitProfile::StyleIndex()][GetGaitIndex()].StartAccelCmS2;
+}
+
+float UTheatreNavDriverComponent::GetGaitStopDecelCmS2() const
+{
+	return TheatreGaitProfile::GRows[TheatreGaitProfile::StyleIndex()][GetGaitIndex()].StopDecelCmS2;
+}
+
 float UTheatreNavDriverComponent::GetEffectiveAccelerationCmS2() const
 {
+	// Precedence: the CVar (a deliberate override), then the measured gait profile, then the property.
 	const float CVarValue = CVarNavDriverAccelCmS2.GetValueOnAnyThread();
-	return CVarValue > 0.0f ? CVarValue : AccelerationCmS2;
+	if (CVarValue > 0.0f)
+	{
+		return CVarValue;
+	}
+	return bUseMeasuredGaitProfile ? GetGaitStartAccelCmS2() : AccelerationCmS2;
 }
 
 float UTheatreNavDriverComponent::GetEffectiveDecelerationCmS2() const
@@ -423,9 +498,44 @@ void UTheatreNavDriverComponent::ApplyPlanarMotion(float DeltaTime)
 	{
 		VelocityParams.MaxSpeed = FMath::Min(VelocityParams.MaxSpeed, ApproachSpeedLimitCmS);
 	}
+
+	// THE CORNER SPEED LIMIT, from the path still to walk: current position, then every path vertex from
+	// the one being walked toward. Same function and same inputs as the trajectory predictor's forecast.
+	if (const UPathFollowingComponent* PathFollow = GetOwner() ? GetOwner()->FindComponentByClass<UPathFollowingComponent>() : nullptr)
+	{
+		const FNavPathSharedPtr Path = PathFollow->GetPath();
+		if (Path.IsValid() && Path->IsValid())
+		{
+			const TArray<FNavPathPoint>& Points = Path->GetPathPoints();
+			TArray<FVector, TInlineAllocator<16>> Ahead;
+			Ahead.Add(GetFeetLocation());
+			for (int32 i = static_cast<int32>(PathFollow->GetNextPathIndex()); i < Points.Num(); ++i)
+			{
+				Ahead.Add(Points[i].Location);
+			}
+
+			const FCornerCap Corner = ComputeCornerSpeedCap(Ahead, GetGaitStopDecelCmS2());
+			if (Corner.CapCmS < VelocityParams.MaxSpeed)
+			{
+				VelocityParams.MaxSpeed = Corner.CapCmS;
+
+				// Once per corner, when it first binds: which corner, how sharp, and what it allows.
+				if (!Corner.Corner.Equals(LastLoggedCorner, 1.0))
+				{
+					LastLoggedCorner = Corner.Corner;
+					UE_LOG(LogTheatreNavDriver, Log,
+						TEXT("[NavDriver] %s corner %.0fdeg in %.0fcm: braking to %.0f cm/s at it (cruise %.0f, gait decel %.0f)"),
+						*GetNameSafe(GetOwner()), Corner.AngleDeg, Corner.DistCm, Corner.CornerSpeedCmS,
+						GetMaxSpeedForNavMovement(), GetGaitStopDecelCmS2());
+				}
+			}
+		}
+	}
+
 	VelocityParams.Acceleration = GetEffectiveAccelerationCmS2();
 	VelocityParams.Deceleration = GetEffectiveDecelerationCmS2();
 	VelocityParams.Friction = GroundFriction;
+	VelocityParams.TurningBoost = TurningBoost; // see the header: zero here is the orbit bug
 	VelocityParams.bUseAccelerationForVelocityMove = true;
 
 	CurrentPlanarVelocity = UMovementUtils::ComputeVelocity(VelocityParams);
@@ -1208,6 +1318,87 @@ FVector UTheatreNavDriverComponent::GetInputAcceleration() const
 	}
 
 	return Planar * GetEffectiveAccelerationCmS2() * FMath::Clamp(PendingThrottle, 0.0f, 1.0f);
+}
+
+UTheatreNavDriverComponent::FCornerCap UTheatreNavDriverComponent::ComputeCornerSpeedCap(
+	TConstArrayView<FVector> PolylineAhead, float InDecelCmS2)
+{
+	FCornerCap Result;
+	if (CVarCornerEnable.GetValueOnAnyThread() == 0 || PolylineAhead.Num() < 3)
+	{
+		return Result;
+	}
+
+	const float MinAngleDeg = CVarCornerMinAngleDeg.GetValueOnAnyThread();
+	const float Scale = FMath::Max(0.01f, CVarCornerSpeedScale.GetValueOnAnyThread());
+	const double Decel = FMath::Max(1.0, static_cast<double>(InDecelCmS2));
+
+	// Far enough to brake from any gait: v^2/2a from a 1000 cm/s ceiling at the gentlest measured stop
+	// (~56) would be ~90m, which nothing needs; 30m covers a sprint (700^2/2/503 = 4.9m) with room.
+	static constexpr double LookaheadCm = 3000.0;
+
+	// DEDUPLICATE FIRST. Detour can emit waypoints 0.0014cm apart (2026-09-22), and the angle between two
+	// near-coincident segments is floating-point noise - the same trap the via-mark turn fell into.
+	TArray<FVector, TInlineAllocator<16>> P;
+	P.Add(PolylineAhead[0]);
+	for (int32 i = 1; i < PolylineAhead.Num(); ++i)
+	{
+		if (FVector::Dist2D(PolylineAhead[i], P.Last()) >= 1.0)
+		{
+			P.Add(PolylineAhead[i]);
+		}
+	}
+
+	double Along = 0.0;
+	for (int32 i = 1; i + 1 < P.Num(); ++i)
+	{
+		Along += FVector::Dist2D(P[i - 1], P[i]);
+		if (Along > LookaheadCm)
+		{
+			break;
+		}
+
+		const FVector In = FVector(P[i] - P[i - 1]).GetSafeNormal2D();
+		const FVector Out = FVector(P[i + 1] - P[i]).GetSafeNormal2D();
+		if (In.IsNearlyZero() || Out.IsNearlyZero())
+		{
+			continue;
+		}
+		const float AngleDeg = FMath::RadiansToDegrees(FMath::Acos(FMath::Clamp(static_cast<float>(FVector::DotProduct(In, Out)), -1.0f, 1.0f)));
+		if (AngleDeg < MinAngleDeg)
+		{
+			continue;
+		}
+
+		// The policy curve (see the CVar block). Below 45 it blends from "no limit" at MinAngleDeg to 500,
+		// so a corner just over the threshold is not a sudden brake.
+		float CornerSpeed;
+		if (AngleDeg <= 45.0f)
+		{
+			const float T = FMath::Clamp((AngleDeg - MinAngleDeg) / FMath::Max(1.0f, 45.0f - MinAngleDeg), 0.0f, 1.0f);
+			CornerSpeed = FMath::Lerp(1000.0f, 500.0f, T);
+		}
+		else if (AngleDeg <= 90.0f)
+		{
+			CornerSpeed = FMath::Lerp(500.0f, 250.0f, (AngleDeg - 45.0f) / 45.0f);
+		}
+		else
+		{
+			CornerSpeed = FMath::Lerp(250.0f, 120.0f, FMath::Clamp((AngleDeg - 90.0f) / 90.0f, 0.0f, 1.0f));
+		}
+		CornerSpeed *= Scale;
+
+		const float Allowed = static_cast<float>(FMath::Sqrt(FMath::Square(static_cast<double>(CornerSpeed)) + 2.0 * Decel * Along));
+		if (Allowed < Result.CapCmS)
+		{
+			Result.CapCmS = Allowed;
+			Result.Corner = P[i];
+			Result.AngleDeg = AngleDeg;
+			Result.DistCm = static_cast<float>(Along);
+			Result.CornerSpeedCmS = CornerSpeed;
+		}
+	}
+	return Result;
 }
 
 float UTheatreNavDriverComponent::ComputeApproachSpeedCap(double InDistCm, float InDecelCmS2, float InArrivalCm, float InFloorCmS)

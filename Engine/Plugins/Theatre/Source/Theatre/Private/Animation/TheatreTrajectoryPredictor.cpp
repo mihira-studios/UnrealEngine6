@@ -380,10 +380,25 @@ bool UTheatreTrajectoryPredictor::IntegrateAlongPath(int32 NumPredictionSamples,
 			StepMaxSpeed = FMath::Min(StepMaxSpeed, NavDriver->GetApproachStopSpeedCap(StopDistCm));
 		}
 
+		// THE CORNER SPEED LIMIT, forecast with the same function ApplyPlanarMotion applies, on the
+		// forecast's own position and the vertices it has not yet reached. Without it motion matching
+		// is told the sprinter takes the corner flat out, then watches it brake.
+		{
+			TArray<FVector, TInlineAllocator<16>> Ahead;
+			Ahead.Add(SimPosition);
+			for (int32 i = TargetIndex; i < Polyline.Num(); ++i)
+			{
+				Ahead.Add(Polyline[i]);
+			}
+			StepMaxSpeed = FMath::Min(StepMaxSpeed,
+				UTheatreNavDriverComponent::ComputeCornerSpeedCap(Ahead, NavDriver->GetGaitStopDecelCmS2()).CapCmS);
+		}
+
 		VelocityParams.MaxSpeed = StepMaxSpeed;
 		VelocityParams.Acceleration = NavDriver->GetEffectiveAccelerationCmS2();
 		VelocityParams.Deceleration = NavDriver->GetEffectiveDecelerationCmS2();
 		VelocityParams.Friction = NavDriver->GroundFriction;
+		VelocityParams.TurningBoost = NavDriver->TurningBoost; // must match ApplyPlanarMotion exactly
 		VelocityParams.bUseAccelerationForVelocityMove = true;
 
 		SimVelocity = UMovementUtils::ComputeVelocity(VelocityParams);

@@ -142,6 +142,29 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Theatre|Nav Movement")
 	float GroundFriction = 8.0f;
 
+	/**
+	 * How fast the velocity's DIRECTION follows the path, independent of Acceleration. Mover's own
+	 * walking mode ships 8 (GroundMovementUtils.h:57); FComputeVelocityParams defaults it to ZERO
+	 * (MovementUtils.h:73), and this driver used to pass that zero through.
+	 *
+	 * At zero the integrator's turn step is dead (TimeScale = dt * 0) and the ONLY turning authority
+	 * is sideways acceleration, so the turning radius is v^2 / Acceleration. Measured 2026-09-24 at
+	 * Theatre.Nav.DriverAccelCmS2 400: a 650 cm/s character overshot every corner (r = 10.5m) and then
+	 * ORBITED its goal for 11 laps at 1.4-3.0m until the 60s timeout - under the approach ramp
+	 * v = sqrt(2*400*d) the turning radius is 2d, always larger than the distance it is trying to
+	 * close. The shipped 4000 cm/s2 hid it (r = 0.2d). The trajectory predictor passes the same value.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Theatre|Nav Movement")
+	float TurningBoost = 8.0f;
+
+	/**
+	 * Take start acceleration from the MEASURED gait profile instead of AccelerationCmS2. On by default
+	 * since 2026-09-24. Theatre.Nav.DriverAccelCmS2 > 0 still overrides both. Off restores the old
+	 * flat AccelerationCmS2 (4000: a 50ms start, which no start animation can match).
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Theatre|Nav Movement")
+	bool bUseMeasuredGaitProfile = true;
+
 	// ---- Orientation. REQUIRED FOR C2, not a nicety. ------------------------------------------
 	//
 	// Nothing else in the chain turns the actor. The driver only ever called AddWorldOffset, so
@@ -425,6 +448,34 @@ public:
 	/** v = sqrt(2 a max(0, s - arrival)), never below InFloorCmS. The one definition of the ramp. */
 	static float ComputeApproachSpeedCap(double InDistCm, float InDecelCmS2, float InArrivalCm, float InFloorCmS);
 
+	/** What ComputeCornerSpeedCap found: the binding corner, if any. */
+	struct FCornerCap
+	{
+		/** cm/s. FLT_MAX when no corner ahead binds. */
+		float CapCmS = TNumericLimits<float>::Max();
+		FVector Corner = FVector::ZeroVector;
+		float AngleDeg = 0.0f;
+		float DistCm = 0.0f;
+		/** The speed the curve allows AT the corner, before the braking allowance. */
+		float CornerSpeedCmS = 0.0f;
+	};
+
+	/**
+	 * THE CORNER SPEED LIMIT - one definition, used by ApplyPlanarMotion AND the trajectory predictor.
+	 *
+	 * PolylineAhead[0] is the current position; the rest is the path still to walk. For every corner
+	 * within reach, the speed allowed NOW is sqrt(vc^2 + 2*Decel*s): vc is what the corner curve allows
+	 * for that turn angle (Theatre.Nav.Corner.*), s the distance along the path to it, Decel the gait's
+	 * measured stop deceleration. The minimum over corners is the cap. Leaving a corner needs no code:
+	 * once it is behind, it is not in the polyline and the gait's start acceleration takes over.
+	 *
+	 * Why it exists: TurningBoost (the orbit fix) makes the velocity direction follow the path
+	 * instantly, so without this a 650 cm/s sprinter turned 55-61 degrees in one 4cm step at full speed
+	 * (measured 2026-09-24) - body facing lagged the velocity and motion matching had no clip for it.
+	 * Any-thread: the predictor runs on the animation worker.
+	 */
+	static FCornerCap ComputeCornerSpeedCap(TConstArrayView<FVector> PolylineAhead, float InDecelCmS2);
+
 	/** Absolute world yaw the current authored turn is rotating toward. Meaningful only while turning. */
 	float GetStandingTargetYawDeg() const { return StandingTargetYawDeg; }
 
@@ -464,6 +515,14 @@ public:
 	 */
 	UFUNCTION(BlueprintPure, Category = "Theatre|Animation", meta = (BlueprintThreadSafe))
 	uint8 GetGaitIndex() const;
+
+	/** The measured start acceleration of this character's gait (cm/s^2). Any-thread. See the gait
+	 *  profile table in the .cpp for where the numbers come from. */
+	float GetGaitStartAccelCmS2() const;
+
+	/** The measured stop deceleration of this character's gait (cm/s^2) - what the approach ramp into a
+	 *  stop mark uses unless Theatre.Nav.Group.MarkApproachDecelCmS2 overrides it. Any-thread. */
+	float GetGaitStopDecelCmS2() const;
 
 	/** True while an authored turn is actually rotating the actor. False during a pure hold. */
 	UFUNCTION(BlueprintPure, Category = "Theatre|Animation", meta = (BlueprintThreadSafe))
@@ -565,6 +624,9 @@ private:
 
 	/** Cruise ceiling for an authored-mark approach. Negative means no cap. */
 	float ApproachSpeedLimitCmS = -1.0f;
+
+	/** The corner the corner cap last logged, so each corner is reported once, not every frame. */
+	FVector LastLoggedCorner = FVector(TNumericLimits<double>::Max());
 
 	/** The next rest point and its ramp. See SetApproachStop. */
 	FVector ApproachStopPoint = FVector::ZeroVector;

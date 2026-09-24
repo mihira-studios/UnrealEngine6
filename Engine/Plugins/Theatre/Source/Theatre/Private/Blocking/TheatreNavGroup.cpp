@@ -1308,11 +1308,12 @@ namespace TheatreNavGroup
 		 *  re-enters a trigger radius while turning does not re-fire the turn it is already performing.
 		 */
 		static TAutoConsoleVariable<float> CVarMarkApproachDecelCmS2(
-			TEXT("Theatre.Nav.Group.MarkApproachDecelCmS2"), 400.0f,
+			TEXT("Theatre.Nav.Group.MarkApproachDecelCmS2"), -1.0f,
 			TEXT("Deceleration, cm/s^2, used to SHAPE the approach to an authored mark - not the "
-				 "integrator's own DecelerationCmS2, which at 4000 gives a 5cm/25ms stop. 400 is "
-				 "about half a second and 50cm from a 200cm/s walk. Lower is gentler and starts the "
-				 "slow-down further out."),
+				 "integrator's own DecelerationCmS2, which at 4000 gives a 5cm/25ms stop. -1 (default) = "
+				 "the character's MEASURED gait stop deceleration (Neutral walk/run/sprint ~73/298/503), so "
+				 "the capsule and the stop animation finish together. > 0 forces one value for every gait "
+				 "(the old default was a flat 400)."),
 			ECVF_Default);
 
 		static void PumpAuthoredActions(FGroupDriveAgent& InOutAgent)
@@ -1360,8 +1361,9 @@ namespace TheatreNavGroup
 
 			// Read once, shared by the via-mark and goal approaches below. See the CVar for why this is
 			// NOT the integrator's DecelerationCmS2.
-			const double ApproachDecelCmS2 = FMath::Max(1.0,
-				static_cast<double>(CVarMarkApproachDecelCmS2.GetValueOnGameThread()));
+			const float ApproachDecelOverride = CVarMarkApproachDecelCmS2.GetValueOnGameThread();
+			const double ApproachDecelCmS2 = FMath::Max(1.0, static_cast<double>(
+				ApproachDecelOverride > 0.0f ? ApproachDecelOverride : Driver->GetGaitStopDecelCmS2()));
 
 			if (InOutAgent.NextActionIndex >= InOutAgent.PlannedActions.Num() - 1)
 			{
@@ -1965,6 +1967,21 @@ namespace TheatreNavGroup
 			}
 
 			Actor->SetAgentExtent(AgentRadiusCm, AgentHeightCm * 0.5f);
+
+			// What the measured gait profile resolved to for this character - the three numbers that decide
+			// whether its start and stop animations can line up with the capsule.
+			{
+				static const TCHAR* GaitNames[] = { TEXT("Walk"), TEXT("Run"), TEXT("Sprint") };
+				const IConsoleVariable* StyleVar = IConsoleManager::Get().FindConsoleVariable(TEXT("Theatre.Nav.Gait.Style"));
+				const float DecelOverride = CVarMarkApproachDecelCmS2.GetValueOnGameThread();
+				UE_LOG(LogTheatreNavGroup, Log,
+					TEXT("  [%d] gait: %s at %.0f cm/s  start accel %.0f  stop decel %.0f cm/s^2 (%s profile%s)"),
+					Index, GaitNames[FMath::Min<int32>(NavDriver->GetGaitIndex(), 2)], NavDriver->GetMaxSpeedForNavMovement(),
+					NavDriver->GetEffectiveAccelerationCmS2(),
+					DecelOverride > 0.0f ? DecelOverride : NavDriver->GetGaitStopDecelCmS2(),
+					(StyleVar && StyleVar->GetInt() == 1) ? TEXT("Relaxed") : TEXT("Neutral"),
+					DecelOverride > 0.0f ? TEXT(", decel OVERRIDDEN") : TEXT(""));
+			}
 
 			if (!Actor->HasActorBegunPlay())
 			{

@@ -107,3 +107,27 @@ reaches USD. And the authoring language is wrong for a director: they set cm/s, 
 2. Hand to **orchestrator → architect** for the design (USD mark schema — D2's one-way door; time-driven gait
    solver; bake pipeline; panel + ghost UX; TheatreAnimTake hand-off). Disciplines: **Unreal** (take, panel,
    solver, bake), **Python / USD** (schema, dispatch atomics, SkelAnimation write).
+
+## Addendum 2026-09-24 — spike results so far
+- **Spike 3 (skeleton): CLOSED.** Stage Manny = 161-joint SK_Mannequin; proxy moved from SKM_UEFN_Mannequin (87) to
+  **SKM_Manny** — lead-verified to animate under the locomotion ABP in Theatre. Joint ORDER / rest-pose identity vs the USD
+  `restTransforms` still to check in the baker.
+- **Spike 1 (gait profile): MEASURED** from 30 forward loop/start/stop clips — `Saved/TheatreGaitProfile.json`.
+
+  | style.gait | loop cm/s | start → 90% | stop | stop decel cm/s² |
+  |---|---|---|---|---|
+  | Neutral.Walk | 200 | 0.3s / 30cm | 273cm / 1.4s | ~73 |
+  | Neutral.Run | 500 | 0.6s / 144cm | 420cm / 1.0s | ~298 |
+  | Neutral.Sprint | 700 | 1.1s / 435cm | 487cm / 0.9s | ~503 |
+  | Relaxed.Walk | 165 | 0.3s / 28cm | 242cm / 1.6s | ~56 |
+  | Relaxed.Run | 375 | 0.5s / 82cm | 401cm / 1.3s | ~175 |
+  | Relaxed.Sprint | 585 | 0.8s / 253cm | 594cm / 1.4s | ~288 |
+
+  Consequence: the shipped single approach decel (400 cm/s²) is ~5× too hard for a walk stop and too soft for a sprint stop.
+  The solver's decel must be per gait. OPEN: which style (Neutral vs Relaxed) the ABP's chooser actually runs.
+- **NEW SOLVER REQUIREMENT — corner speed limits.** Found 2026-09-24 (orbit bug): turning authority is now instant
+  (`TurningBoost` 8 ⇒ direction snaps each tick at 60 Hz), so corners are taken at full speed with no radius. Realistic
+  cornering must come from the solver capping speed into a corner, v ≤ √(a_lat · r), per gait — not from the integrator.
+- **Spike 2 (fixed-step bake): mechanically PROVEN, animation NOT yet.** 26× realtime; root and bones bit-identical
+  across two seeded runs — but the ABP produced a standing pose while the capsule slid 6m (foot range 0.7cm). Determinism is
+  therefore unproven for locomotion. Probe added (ABP decision vars by reflection); next run answers why.
