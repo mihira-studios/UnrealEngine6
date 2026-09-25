@@ -111,3 +111,4 @@ Lead merged into the branch; new session. Plan: **clean** RecordSpike, log windo
   proxies amplified it (extra draws). Rounding itself is fine. Earlier "chaotic amplification" mechanism = WRONG.
 - **2026-09-25 lead: "do nothing" on Chooser randomness (D14); bake spikes CLOSED; next = GenAnimTake ideation (UI on waypoint-take lines, doc 52).**
 - **2026-09-25 UX ideation round 2 converged (D15 in doc 51, mock https://claude.ai/artifact/EF6Yqt9fnwAnRQsL4SwoXM). Next: orchestrator → architect on docs 51 + 52.**
+- **2026-09-25: doc 53 reviewed; lead accepted all Claude recommendations (doc 51 D16). Phase 2 = root-motion read-back test + shot-uasset feasibility read + 72 Hz spike re-validation; gate after.**

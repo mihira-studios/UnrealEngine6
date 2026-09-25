@@ -32,10 +32,12 @@
 // Throwaway. Delete once the brief's architecture has consumed the answer.
 // =====================================================================================
 
+#include "Actors/TheatreActor.h"
 #include "Actors/TheatreCharacterProxy.h"
 #include "Animation/AnimInstance.h"
 #include "Blocking/TheatreNavAreas.h"
 #include "Blocking/TheatreNavCornerRounding.h"
+#include "Blocking/TheatreGenAnimRecordHooks.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Components/TheatreNavDriverComponent.h"
 #include "Components/TheatrePathFollowingComponent.h"
@@ -249,9 +251,16 @@ namespace TheatreGenAnimBakeSpike
 		{
 			TInlineComponentArray<UPrimitiveComponent*> Components;
 			(*ActorIt)->GetComponents(Components);
+			// A character's Theatre stand-in (ATheatreActor, linked to a /chr/ prim) is not USD-generated, so the
+			// source-prim test below misses it - and its Collider box sits exactly on the slot a bake spawns on,
+			// which put the proxy's first ground hit 84cm up on the stand-in's lid (2026-09-25 read-back run).
+			const ATheatreActor* TheatreActor = Cast<ATheatreActor>(*ActorIt);
+			const bool bCharacterStandIn = TheatreActor
+				&& TheatreNavAreas::CategoryFromPrimPath(TheatreActor->GetLinkedPrim()) == ETheatreNavCategory::Chr;
 			for (UPrimitiveComponent* Component : Components)
 			{
-				if (Component && TheatreNavAreas::CategoryFromPrimPath(StageActor->GetSourcePrimPath(Component)) == ETheatreNavCategory::Chr)
+				if (Component && (bCharacterStandIn
+					|| TheatreNavAreas::CategoryFromPrimPath(StageActor->GetSourcePrimPath(Component)) == ETheatreNavCategory::Chr))
 				{
 					Out.Add(Component);
 				}
@@ -270,7 +279,7 @@ namespace TheatreGenAnimBakeSpike
 	 */
 	static ATheatreCharacterProxy* SpawnProxy(UWorld* World, TConstArrayView<FVector> Points,
 		float SpeedCmS, const TCHAR* Label, const TArray<TWeakObjectPtr<UPrimitiveComponent>>& CharacterComponents,
-		bool bManualTick)
+		bool bManualTick, const TOptional<float>& SpawnYawDeg = TOptional<float>())
 	{
 		check(Points.Num() >= 2);
 		const FVector& StartFeet = Points[0];
@@ -289,8 +298,11 @@ namespace TheatreGenAnimBakeSpike
 		FActorSpawnParameters SpawnParams;
 		SpawnParams.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
 
+		// SpawnYawDeg is set only by the hooked (read-back) recorder, which must start on the character's own
+		// measured facing; unset keeps the first-leg facing every existing spike uses.
+		const FRotator SpawnRotation = SpawnYawDeg.IsSet() ? FRotator(0.0, SpawnYawDeg.GetValue(), 0.0) : Dir.Rotation();
 		ATheatreCharacterProxy* Actor = World->SpawnActor<ATheatreCharacterProxy>(ProxyClass,
-			StartFeet + FVector(0.0, 0.0, AgentHeightCm * 0.5), Dir.Rotation(), SpawnParams);
+			StartFeet + FVector(0.0, 0.0, AgentHeightCm * 0.5), SpawnRotation, SpawnParams);
 		if (!Actor)
 		{
 			UE_LOG(LogTheatreBakeSpike, Error, TEXT("[%s] spawn failed."), Label);
@@ -713,6 +725,11 @@ namespace TheatreGenAnimBakeSpike
 		TWeakObjectPtr<ATheatreCharacterProxy> Actor;
 		FRunResult Results[2];
 		int32 OffDtFrames[2] = { 0, 0 };
+		/** Run A's spawn is deferred to the first core tick after the command: the command runs AFTER that frame's
+		 *  world tick, and a proxy spawned there is first simulated with the PRE-switch delta (measured 1/60 at a
+		 *  72 Hz record) - run B, spawned from the core ticker, never was, so A and B started from different states
+		 *  (2026-09-25: 7.5cm root divergence at 72 Hz; 60 Hz only passed because 1/60 IS its fixed step). */
+		bool bPendingSpawn = false;
 		float MinDelta[2] = { TNumericLimits<float>::Max(), TNumericLimits<float>::Max() };
 		float MaxDelta[2] = { 0.0f, 0.0f };
 		double RunWallStart = 0.0;
@@ -724,6 +741,14 @@ namespace TheatreGenAnimBakeSpike
 
 		FDelegateHandle PostTickHandle;
 		FTSTicker::FDelegateHandle TickerHandle;
+
+		// Hooked single-run recorder only (StartHookedPathRecord). Defaults reproduce RecordSpike /
+		// RecordPathSpike exactly: two runs, first-leg facing, no hooks.
+		int32 NumRuns = 2;
+		TOptional<float> SpawnYawDeg;
+		TFunction<void(ATheatreCharacterProxy*)> OnSpawned;
+		TFunction<void(ATheatreCharacterProxy*, int32)> OnSample;
+		TFunction<void(bool, int32, int32)> OnComplete;
 	};
 	static FRecordState GRecord;
 
@@ -753,6 +778,18 @@ namespace TheatreGenAnimBakeSpike
 
 		UE_LOG(LogTheatreBakeSpike, Log, TEXT("  RecordSpike finished: %s (fixed time step restored to %d, %.4fs)"),
 			Why, GRecord.bPrevUseFixedTimeStep ? 1 : 0, GRecord.PrevFixedDeltaTime);
+
+		// Hooked single run: no A/B comparison exists, the caller owns the result. Moved out first so the
+		// hook may start anything it likes without seeing its own closure in GRecord.
+		if (GRecord.OnComplete)
+		{
+			TFunction<void(bool, int32, int32)> Hook = MoveTemp(GRecord.OnComplete);
+			GRecord.OnComplete = nullptr;
+			GRecord.OnSample = nullptr;
+			GRecord.OnSpawned = nullptr;
+			Hook(bReport, GRecord.OffDtFrames[0], GRecord.Results[0].Root.Num());
+			return;
+		}
 
 		if (!bReport)
 		{
@@ -815,11 +852,15 @@ namespace TheatreGenAnimBakeSpike
 		const TArray<FVector> Points = GRecord.Driven.Num() >= 2 ? GRecord.Driven : TArray<FVector>{ GRecord.Start, GRecord.Goal };
 		const float FirstLegSpeed = GRecord.LegSpeeds.Num() >= 2 ? GRecord.LegSpeeds[1] : GRecord.Speed;
 		ATheatreCharacterProxy* Actor = SpawnProxy(World, Points, FirstLegSpeed, Label,
-			GRecord.CharacterComponents, /*bManualTick=*/false);
+			GRecord.CharacterComponents, /*bManualTick=*/false, GRecord.SpawnYawDeg);
 		GAllowActorScriptExecutionInEditor = bPrevAllowScript;
 		if (!Actor)
 		{
 			return false;
+		}
+		if (GRecord.OnSpawned)
+		{
+			GRecord.OnSpawned(Actor);
 		}
 
 		GRecord.Actor = Actor;
@@ -849,7 +890,7 @@ namespace TheatreGenAnimBakeSpike
 
 	static void OnRecordPostActorTick(UWorld* World, ELevelTick /*TickType*/, float DeltaSeconds)
 	{
-		if (!GRecord.bActive || GRecord.bRunDone || World != GRecord.World.Get())
+		if (!GRecord.bActive || GRecord.bRunDone || GRecord.bPendingSpawn || World != GRecord.World.Get())
 		{
 			return;
 		}
@@ -870,13 +911,21 @@ namespace TheatreGenAnimBakeSpike
 		GRecord.MaxDelta[R] = FMath::Max(GRecord.MaxDelta[R], DeltaSeconds);
 		if (!FMath::IsNearlyEqual(DeltaSeconds, GRecord.Dt, 1e-6f))
 		{
+			// Strict: the simulation already advanced with this delta, so it cannot be discarded - only counted.
 			++GRecord.OffDtFrames[R];
+			UE_LOG(LogTheatreBakeSpike, Warning, TEXT("  [%s] OFF-DT frame at step %d: delta %.6fs != fixed %.6fs"),
+				R == 0 ? TEXT("A") : TEXT("B"), Step, DeltaSeconds, GRecord.Dt);
 		}
 
 		Result.Root.Add(Driver->GetFeetLocation());
 		for (int32 B = 0; B < GNumBones; ++B)
 		{
 			Result.Bones[B].Add(Skel->GetSocketTransform(FName(GSampledBones[B]), RTS_Component).GetLocation());
+		}
+		if (GRecord.OnSample)
+		{
+			// Same instant as the recorder's own reads: after every tick group, before this frame's approach update.
+			GRecord.OnSample(Actor, Step);
 		}
 
 		if (R == 0 && (Step % FMath::Max(1, FMath::RoundToInt(1.0f / GRecord.Dt))) == 0)
@@ -946,6 +995,16 @@ namespace TheatreGenAnimBakeSpike
 			FinishRecord(TEXT("timeout"), false);
 			return false;
 		}
+		if (GRecord.bPendingSpawn)
+		{
+			GRecord.bPendingSpawn = false;
+			if (!SpawnRecordRun())
+			{
+				FinishRecord(TEXT("run A spawn failed"), false);
+				return false;
+			}
+			return true;
+		}
 		if (!GRecord.bRunDone)
 		{
 			return true;
@@ -966,7 +1025,7 @@ namespace TheatreGenAnimBakeSpike
 			FinishRecord(TEXT("proxy lost mid-run"), false);
 			return false;
 		}
-		if (GRecord.RunIndex == 0)
+		if (GRecord.RunIndex + 1 < GRecord.NumRuns)
 		{
 			GRecord.RunIndex = 1;
 			if (!SpawnRecordRun())
@@ -1040,11 +1099,9 @@ namespace TheatreGenAnimBakeSpike
 
 		GRecord.bActive = true;
 		GRecord.RunIndex = 0;
-		if (!SpawnRecordRun())
-		{
-			FinishRecord(TEXT("run A spawn failed"), false);
-			return;
-		}
+		// Spawn deferred to the first core tick (see FRecordState::bPendingSpawn): the fixed step set above only
+		// takes effect from the NEXT frame's delta.
+		GRecord.bPendingSpawn = true;
 		GRecord.PostTickHandle = FWorldDelegates::OnWorldPostActorTick.AddStatic(&OnRecordPostActorTick);
 		GRecord.TickerHandle = FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateStatic(&OnRecordCoreTick));
 	}
@@ -1148,13 +1205,112 @@ namespace TheatreGenAnimBakeSpike
 
 		GRecord.bActive = true;
 		GRecord.RunIndex = 0;
-		if (!SpawnRecordRun())
-		{
-			FinishRecord(TEXT("run A spawn failed"), false);
-			return;
-		}
+		// Spawn deferred to the first core tick (see FRecordState::bPendingSpawn): the fixed step set above only
+		// takes effect from the NEXT frame's delta.
+		GRecord.bPendingSpawn = true;
 		GRecord.PostTickHandle = FWorldDelegates::OnWorldPostActorTick.AddStatic(&OnRecordPostActorTick);
 		GRecord.TickerHandle = FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateStatic(&OnRecordCoreTick));
+	}
+
+	bool IsRecordActive()
+	{
+		return GRecord.bActive;
+	}
+
+	/**
+	 * RecordPath's setup, one run, with hooks. Deliberately a copy of RecordPath's body rather than a refactor
+	 * of it: RecordPathSpike carries the lead's 72 Hz run and must not change by a byte. Any drift between the
+	 * two is visible side by side here.
+	 */
+	bool StartHookedPathRecord(FHookedPathRecordParams&& Params)
+	{
+		if (GRecord.bActive)
+		{
+			UE_LOG(LogTheatreBakeSpike, Warning, TEXT("A record spike is already running - Theatre.GenAnim.RecordSpike.Abort stops it."));
+			return false;
+		}
+		UWorld* World = GEditor ? GEditor->GetEditorWorldContext().World() : nullptr;
+		if (!World)
+		{
+			UE_LOG(LogTheatreBakeSpike, Error, TEXT("No editor world."));
+			return false;
+		}
+		if (Params.Authored.Num() < 2 || Params.LegSpeeds.Num() != Params.Authored.Num() || Params.NumSteps < 1 || !Params.OnComplete)
+		{
+			UE_LOG(LogTheatreBakeSpike, Error, TEXT("StartHookedPathRecord: malformed params (%d points, %d speeds, %d steps, completion hook %s)."),
+				Params.Authored.Num(), Params.LegSpeeds.Num(), Params.NumSteps, Params.OnComplete ? TEXT("set") : TEXT("MISSING"));
+			return false;
+		}
+
+		const float SpeedOverride = ReadCVar(TEXT("Theatre.Nav.DriverSpeedCmS"), -1.0f);
+		if (SpeedOverride > 0.0f)
+		{
+			UE_LOG(LogTheatreBakeSpike, Warning,
+				TEXT("  Theatre.Nav.DriverSpeedCmS = %.0f OVERRIDES every per-leg speed - set it to -1 for this spike."), SpeedOverride);
+		}
+
+		TArray<FVector> Driven = Params.Authored;
+		TArray<int32> Source;
+		TArray<FString> RoundLog;
+		TheatreNavCornerRounding::RoundCorners(Driven, /*InOutActions=*/nullptr, /*MaxRadiiCm=*/TConstArrayView<float>(),
+			Params.LegSpeeds[1], TheatreNavCornerRounding::ReadSettings(), RoundLog, Params.LegSpeeds, &Source);
+
+		FTSTicker::GetCoreTicker().RemoveTicker(GRecord.TickerHandle);
+		GRecord = FRecordState();
+		GRecord.World = World;
+		GRecord.Start = Params.Authored[0];
+		GRecord.Goal = Params.Authored.Last();
+		GRecord.Speed = Params.LegSpeeds[1];
+		GRecord.Driven = MoveTemp(Driven);
+		GRecord.DrivenSource = MoveTemp(Source);
+		GRecord.LegSpeeds = Params.LegSpeeds;
+		GRecord.CsvPrefix = Params.CsvPrefix;
+		for (int32 I = 1; I < GRecord.Driven.Num(); ++I)
+		{
+			GRecord.PathLengthCm += FVector::Dist2D(GRecord.Driven[I - 1], GRecord.Driven[I]);
+		}
+		GRecord.Dt = 1.0f / FMath::Max(1.0f, Params.Hz);
+		GRecord.NumSteps = Params.NumSteps;
+		GRecord.TimeoutSeconds = Params.TimeoutSeconds;
+		GRecord.StartWall = FPlatformTime::Seconds();
+		GRecord.CharacterComponents = GatherCharacterComponents(World);
+		GRecord.NumRuns = 1;
+		GRecord.SpawnYawDeg = Params.SpawnYawDeg;
+		GRecord.OnSpawned = MoveTemp(Params.OnSpawned);
+		GRecord.OnSample = MoveTemp(Params.OnSample);
+		GRecord.OnComplete = MoveTemp(Params.OnComplete);
+
+		GRecord.bPrevUseFixedTimeStep = FApp::UseFixedTimeStep();
+		GRecord.PrevFixedDeltaTime = FApp::GetFixedDeltaTime();
+		FApp::SetFixedDeltaTime(GRecord.Dt);
+		FApp::SetUseFixedTimeStep(true);
+
+		UE_LOG(LogTheatreBakeSpike, Log,
+			TEXT("=== HookedPathRecord BEGIN %d authored points -> %d driven, %.0fcm path, %d world frames @ fixed %.6fs (%.2fs sim), spawn yaw %s; "
+				 "FApp fixed step now %d (was %d, %.4fs) ==="),
+			Params.Authored.Num(), GRecord.Driven.Num(), GRecord.PathLengthCm, GRecord.NumSteps, GRecord.Dt, GRecord.NumSteps * GRecord.Dt,
+			GRecord.SpawnYawDeg.IsSet() ? *FString::Printf(TEXT("%.3f deg"), GRecord.SpawnYawDeg.GetValue()) : TEXT("first leg"),
+			FApp::UseFixedTimeStep() ? 1 : 0, GRecord.bPrevUseFixedTimeStep ? 1 : 0, GRecord.PrevFixedDeltaTime);
+		for (int32 I = 1; I < Params.Authored.Num(); ++I)
+		{
+			UE_LOG(LogTheatreBakeSpike, Log, TEXT("  leg into %d: %.0fcm at %.0f cm/s"),
+				I, FVector::Dist2D(Params.Authored[I - 1], Params.Authored[I]), Params.LegSpeeds[I]);
+		}
+		for (const FString& Line : RoundLog)
+		{
+			UE_LOG(LogTheatreBakeSpike, Log, TEXT("  %s"), *Line);
+		}
+		UE_LOG(LogTheatreBakeSpike, Log, TEXT("  ground trace ignores %d stage character component(s)."),
+			GRecord.CharacterComponents.Num());
+
+		GRecord.bActive = true;
+		GRecord.RunIndex = 0;
+		// Spawn deferred to the first core tick (see FRecordState::bPendingSpawn): the fixed step set above only
+		// takes effect from the NEXT frame's delta.
+		GRecord.bPendingSpawn = true;
+		GRecord.PostTickHandle = FWorldDelegates::OnWorldPostActorTick.AddStatic(&OnRecordPostActorTick);
+		GRecord.TickerHandle = FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateStatic(&OnRecordCoreTick));
+		return true;
 	}
 
 	static FAutoConsoleCommand GRecordPathSpikeCmd(

@@ -396,6 +396,36 @@ float UTheatreNavDriverComponent::GetGaitStopDecelCmS2() const
 	return TheatreGaitProfile::GRows[TheatreGaitProfile::StyleIndex()][GetGaitIndex()].StopDecelCmS2;
 }
 
+UTheatreNavDriverComponent::FGaitProfileRow UTheatreNavDriverComponent::GetMeasuredGaitRow(
+	int32 InGaitIndex, int32 InStyleIndex)
+{
+	const int32 Style = FMath::Clamp(InStyleIndex, 0, 1);
+	const int32 Gait = FMath::Clamp(InGaitIndex, 0, 2);
+	const TheatreGaitProfile::FRow& Row = TheatreGaitProfile::GRows[Style][Gait];
+	FGaitProfileRow Out;
+	Out.NominalCruiseCmS = Row.LoopCmS;
+	Out.StartAccelCmS2 = Row.StartAccelCmS2;
+	Out.StopDecelCmS2 = Row.StopDecelCmS2;
+	return Out;
+}
+
+void UTheatreNavDriverComponent::GetGaitBandEdgesCmS(
+	int32 InStyleIndex, double& OutRunFromCmS, double& OutSprintFromCmS)
+{
+	// Mirrors GetGaitIndex's own resolution exactly - same CVars, same midpoint fallback - so a static
+	// caller and a live driver never classify the same cruise speed into two different gaits.
+	const TheatreGaitProfile::FRow* Rows = TheatreGaitProfile::GRows[FMath::Clamp(InStyleIndex, 0, 1)];
+	const float RunFromOverride = CVarGaitRunFromCmS.GetValueOnAnyThread();
+	const float SprintFromOverride = CVarGaitSprintFromCmS.GetValueOnAnyThread();
+	OutRunFromCmS = RunFromOverride > 0.0f ? RunFromOverride : 0.5 * (Rows[0].LoopCmS + Rows[1].LoopCmS);
+	OutSprintFromCmS = SprintFromOverride > 0.0f ? SprintFromOverride : 0.5 * (Rows[1].LoopCmS + Rows[2].LoopCmS);
+}
+
+int32 UTheatreNavDriverComponent::GetGaitStyleIndex()
+{
+	return TheatreGaitProfile::StyleIndex();
+}
+
 float UTheatreNavDriverComponent::GetEffectiveAccelerationCmS2() const
 {
 	// Precedence: the CVar (a deliberate override), then the measured gait profile, then the property.
@@ -687,6 +717,14 @@ void UTheatreNavDriverComponent::ResolveGround(float DeltaTime)
 			*Feet.ToCompactString(), *CurrentGroundLocation.ToCompactString(), *CurrentGroundNormal.ToCompactString(),
 			Correction,
 			FMath::Abs(Correction) > 10.0 ? TEXT("  <-- LARGE: the caller spawned this actor at the wrong height") : TEXT(""));
+		if (FMath::Abs(Correction) > 10.0)
+		{
+			// A large first correction is not always a bad spawn: the trace may have hit something standing on
+			// the spot (another character, a prop). Name it so the two cases are told apart from one log line.
+			UE_LOG(LogTheatreNavDriver, Warning, TEXT("[NavDriver]   first ground hit was actor %s, component %s (%s)"),
+				*GetNameSafe(Hit.GetActor()), *GetNameSafe(Hit.GetComponent()),
+				Hit.GetComponent() ? *Hit.GetComponent()->GetClass()->GetName() : TEXT("none"));
+		}
 	}
 }
 

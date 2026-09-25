@@ -533,6 +533,36 @@ public:
 	 *  stop mark uses unless Theatre.Nav.Group.MarkApproachDecelCmS2 overrides it. Any-thread. */
 	float GetGaitStopDecelCmS2() const;
 
+	// ---- STATIC access to the measured gait table, for code with no driver INSTANCE. -----------
+	//
+	// TheatreGenAnimSolver (Phase D, doc 53) solves a take's timing schedule offline, against marks
+	// and a gait profile alone - there is no actor, no proxy, nothing to call GetGaitStartAccelCmS2 ON.
+	// The alternative was a second copy of TheatreGaitProfile::GRows in the solver, which is exactly the
+	// class of defect this codebase has already paid for once (the F6/M3 postmortems): a measured table
+	// re-cut in one file and silently not the other. These statics read the SAME file-scope table the
+	// instance methods above already use, so there is exactly one copy, however many callers there are.
+
+	/** One row of the measured table: TheatreGaitProfile::GRows[StyleIndex][GaitIndex]. */
+	struct FGaitProfileRow
+	{
+		/** The speed the gait's LOOP was authored at (cm/s). Not a min or a max - the nominal cruise. */
+		double NominalCruiseCmS = 0.0;
+		double StartAccelCmS2 = 0.0;
+		double StopDecelCmS2 = 0.0;
+	};
+
+	/** GaitIndex: 0 Walk, 1 Run, 2 Sprint (as GetGaitIndex returns). StyleIndex: 0 Neutral, 1 Relaxed
+	 *  (Theatre.Nav.Gait.Style). Both clamped, so an out-of-range caller gets Walk/Neutral rather than
+	 *  reading off the end of the table. */
+	static FGaitProfileRow GetMeasuredGaitRow(int32 InGaitIndex, int32 InStyleIndex);
+
+	/** Theatre.Nav.Gait.RunFromCmS / SprintFromCmS resolved exactly as GetGaitIndex resolves them
+	 *  (CVar override if positive, else the midpoint of the adjacent measured loop speeds). */
+	static void GetGaitBandEdgesCmS(int32 InStyleIndex, double& OutRunFromCmS, double& OutSprintFromCmS);
+
+	/** Theatre.Nav.Gait.Style, clamped to a valid row index. Any-thread. */
+	static int32 GetGaitStyleIndex();
+
 	/** True while an authored turn is actually rotating the actor. False during a pure hold. */
 	UFUNCTION(BlueprintPure, Category = "Theatre|Animation", meta = (BlueprintThreadSafe))
 	bool IsStandingTurn() const { return StandingPhase == ETheatreStandingPhase::Turn; }
