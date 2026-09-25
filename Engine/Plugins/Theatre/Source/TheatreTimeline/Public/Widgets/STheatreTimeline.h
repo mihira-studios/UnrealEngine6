@@ -8,6 +8,7 @@
 
 class UTheatreShots;
 class STimelineOutliner;
+class SMenuAnchor;
 
 
 /*
@@ -29,6 +30,7 @@ public:
 	SLATE_END_ARGS()
 	
 	void Construct(const FArguments& InArgs);
+	void ExitToSceneView();
 	
 protected:
 	
@@ -56,8 +58,28 @@ protected:
 	 * TheatreTimeline, so the reverse would be circular).
 	 */
 	FReply OnHideClicked();
-	
+
 	TSharedRef<SWidget> MakePlaybackControlsWidget();
+
+	/** Icon for the header's own Play/Pause button (leftmost, next to the "Timeline" label) --
+	 *  shown only while the Camera Console is open, since the standalone Media Panel overlay is
+	 *  hidden for that duration (FTheatreEditorModule's own console-open panel coordination) and
+	 *  would otherwise leave no way to control playback from here. Shares
+	 *  TheatreTimelineTransportHelpers (Theatre module) with STheatreMediaPanel rather than
+	 *  re-deriving the icon choice a third time. */
+	const FSlateBrush* GetHeaderPlayPauseIcon() const;
+
+	/** The active take's name for whichever camera the Camera Console is currently bound to (e.g.
+	 *  "Take01"), or a placeholder if none is active -- shown as a third breadcrumb segment after
+	 *  "Shots / sh001", clickable to open MakeTakesSheetContent. Empty features (no console open,
+	 *  no active take) are handled by GetActiveTakeLabel/the segment's own Visibility, not by the
+	 *  breadcrumb hiding partially. */
+	FText GetActiveTakeLabel() const;
+	FReply OnTakeBreadcrumbClicked();
+	/** Popup content for TakeBreadcrumbAnchor -- reuses STimelineOutliner::CreateTakeRowWidgets
+	 *  directly (select/activate + delete per take already built into SOutlinerTakeRow) rather than
+	 *  re-deriving the take list here. */
+	TSharedRef<SWidget> MakeTakesSheetContent();
 
 	FSlateColor GetActorFilterBackgroundColour() const;
 	FSlateColor GetCameraFilterBackgroundColour() const;
@@ -73,5 +95,8 @@ protected:
 	bool bIsInShotMode = false;
 	TSharedPtr<STimelineOutliner> Outliner;
 	FString CurrentPrim;
+
+	/** Owned by the header's Take breadcrumb (MakeTakesSheetContent/OnTakeBreadcrumbClicked). */
+	TSharedPtr<SMenuAnchor> TakeBreadcrumbAnchor;
 
 };

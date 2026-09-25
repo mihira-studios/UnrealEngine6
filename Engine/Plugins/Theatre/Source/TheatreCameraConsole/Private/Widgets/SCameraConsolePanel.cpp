@@ -1,5 +1,9 @@
 // Copyright Mihira Visual Labs Pvt Ltd.
 
+// DISABLED (Camera Console viewfinder redesign) -- see the matching #if 0 banner comment in
+// SCameraConsolePanel.h. Kept for revert; not part of the current build.
+#if 0
+
 #include "Widgets/SCameraConsolePanel.h"
 
 #include "CameraSensorDB.h"
@@ -1431,3 +1435,5 @@ bool SCameraConsolePanel::CanEnableAspectMattes() const
 }
 
 #undef LOCTEXT_NAMESPACE
+
+#endif // 0 -- SCameraConsolePanel disabled, see banner comment at top of file

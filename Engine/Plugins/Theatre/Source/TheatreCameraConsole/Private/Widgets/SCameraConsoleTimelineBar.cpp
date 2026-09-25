@@ -1,0 +1,820 @@
+// Copyright Mihira Visual Labs Pvt Ltd.
+
+#include "Widgets/SCameraConsoleTimelineBar.h"
+
+#include "Editor.h"
+#include "FTheatreAppStyle.h"
+#include "Styling/AppStyle.h"
+#include "Systems/TheatreTimeline.h"
+#include "Systems/TheatreTimelineTransportHelpers.h"
+#include "TimelineObjects/TheatreCameraTake.h"
+#include "TimelineObjects/TheatreSection.h"
+#include "TimelineObjects/TheatreShots.h"
+#include "TimelineObjects/TheatreTakeBase.h"
+#include "Widgets/SCameraConsoleTakeClipLane.h"
+#include "Widgets/SCameraTimelineScrubLane.h"
+#include "Widgets/STheatreHeader.h"
+#include "Widgets/STheatreIconButton.h"
+#include "Widgets/STheatreOutlineRow.h"
+#include "Widgets/STheatreSubHeaderStrip.h"
+
+#include "Widgets/SBoxPanel.h"
+#include "Widgets/Images/SImage.h"
+#include "Widgets/Input/SButton.h"
+#include "Widgets/Input/SMenuAnchor.h"
+#include "Widgets/Layout/SBorder.h"
+#include "Widgets/Layout/SBox.h"
+#include "Widgets/Layout/SScrollBox.h"
+#include "Widgets/Text/STextBlock.h"
+
+#define LOCTEXT_NAMESPACE "SCameraConsoleTimelineBar"
+
+void SCameraConsoleTimelineBar::Construct(const FArguments& InArgs)
+{
+	OnRecordClicked = InArgs._OnRecordClicked;
+	bIsRecording = InArgs._bIsRecording;
+	CameraPrimPath = InArgs._CameraPrimPath;
+
+	ChildSlot
+	[
+		SAssignNew(OuterBox, SBox)
+		.HAlign(HAlign_Fill)
+		[
+			SNew(SBorder)
+			// Same opaque near-black fill every other Theatre panel uses (STheatreHeader draws it
+			// internally for its own row too) -- the real Shot Timeline panel this bar is matching
+			// is a solid panel, not a translucent glass pill like the control-stack pills below it.
+			.BorderImage(FTheatreAppStyle::Get().GetBrush("Theatre.Panels.Background"))
+			.Padding(FMargin(0.f, 0.f, 0.f, 6.f))
+			[
+				SNew(SVerticalBox)
+				+ SVerticalBox::Slot()
+				.AutoHeight()
+				[
+					SNew(STheatreHeader)
+					.Icon(FTheatreAppStyle::Get().GetBrush("Theatre.Icons.Timeline"))
+					.IconColor(FSlateColor(FTheatreAppStyle::Get().GetColor("Theatre.Colours.Accent")))
+					.Title(FText::FromString(TEXT("Timeline")))
+					.LeftExtra()
+					[
+						SNew(SHorizontalBox)
+						// Transport cluster -- Rewind + Play/Pause + Stop + Record, matching the
+						// reference header exactly, with Record inserted right after Stop (the same
+						// action the control stack's old big Record button used to perform, now
+						// removed from there).
+						+ SHorizontalBox::Slot()
+						.AutoWidth()
+						.Padding(0.f, 0.f, 12.f, 0.f)
+						[
+							SNew(SHorizontalBox)
+							+ SHorizontalBox::Slot().AutoWidth().Padding(0.f, 0.f, 4.f, 0.f)
+							[
+								SNew(STheatreIconButton)
+								.bFlat(true)
+								.Width(24.f)
+								.Height(24.f)
+								.IconSize(13.f)
+								.CornerRadius(8.f)
+								.IsEnabled_Lambda([this]() { return CanInteractWithTransport(); })
+								.Icon(FTheatreAppStyle::Get().GetBrush("Theatre.Icons.Rewind"))
+								.OnClicked(this, &SCameraConsoleTimelineBar::OnRewindClicked)
+							]
+							+ SHorizontalBox::Slot().AutoWidth().Padding(0.f, 0.f, 4.f, 0.f)
+							[
+								SNew(STheatreIconButton)
+								.bFlat(true)
+								.Width(24.f)
+								.Height(24.f)
+								.IconSize(13.f)
+								.CornerRadius(8.f)
+								.IsEnabled_Lambda([this]() { return CanInteractWithTransport(); })
+								.Icon_Lambda([this]() { return GetPlayPauseIcon(); })
+								.OnClicked(this, &SCameraConsoleTimelineBar::OnPlayPauseClicked)
+							]
+							+ SHorizontalBox::Slot().AutoWidth().Padding(0.f, 0.f, 4.f, 0.f)
+							[
+								SNew(STheatreIconButton)
+								.bFlat(true)
+								.Width(24.f)
+								.Height(24.f)
+								.IconSize(12.f)
+								.CornerRadius(8.f)
+								.IsEnabled_Lambda([this]() { return CanInteractWithTransport(); })
+								.Icon(FTheatreAppStyle::Get().GetBrush("Theatre.Icons.Stop"))
+								.OnClicked(this, &SCameraConsoleTimelineBar::OnStopClicked)
+							]
+							+ SHorizontalBox::Slot().AutoWidth()
+							[
+								MakeRecordButton()
+							]
+						]
+						+ SHorizontalBox::Slot()
+						.AutoWidth()
+						.VAlign(VAlign_Center)
+						[
+							MakeShotPill()
+						]
+						+ SHorizontalBox::Slot()
+						.AutoWidth()
+						.Padding(6.f, 0.f)
+						.VAlign(VAlign_Center)
+						[
+							SNew(STextBlock)
+							.Text(FText::FromString(TEXT("/")))
+							.Font(FTheatreAppStyle::Get().GetFontStyle("Theatre.Font.Label"))
+							.ColorAndOpacity(FSlateColor(FTheatreAppStyle::Get().GetColor("Theatre.Colours.TextMuted")))
+						]
+						+ SHorizontalBox::Slot()
+						.AutoWidth()
+						.VAlign(VAlign_Center)
+						[
+							MakeTakeBreadcrumbSegment()
+						]
+					]
+					.RightContent()
+					[
+						SNew(SHorizontalBox)
+						+ SHorizontalBox::Slot()
+						.AutoWidth()
+						.VAlign(VAlign_Center)
+						.Padding(0.f, 0.f, 8.f, 0.f)
+						[
+							MakeTimecodeReadout()
+						]
+						+ SHorizontalBox::Slot()
+						.AutoWidth()
+						.VAlign(VAlign_Center)
+						.Padding(0.f, 0.f, 8.f, 0.f)
+						[
+							// Same Save affordance the real STheatreTimeline header's RightContent
+							// carries -- persists the whole scene, not just this camera's take.
+							SNew(STheatreIconButton)
+							.bFlat(true)
+							.Width(24.f)
+							.Height(24.f)
+							.IconSize(14.f)
+							.CornerRadius(6.f)
+							.Icon(FAppStyle::GetBrush("Icons.Save"))
+							.OnClicked(this, &SCameraConsoleTimelineBar::OnSaveClicked)
+						]
+						+ SHorizontalBox::Slot()
+						.AutoWidth()
+						.VAlign(VAlign_Center)
+						[
+							// Local expand/collapse for THIS bar's own ruler/TAKES rows -- a bespoke
+							// reactive toggle, NOT STheatreHeader's own built-in Hide (its
+							// HideLabel/HideIcon are fixed at construction, so it could never flip to
+							// "Show" once clicked -- see MakeHideShowToggle's header comment).
+							MakeHideShowToggle()
+						]
+					]
+				]
+				+ SVerticalBox::Slot()
+				.AutoHeight()
+				[
+					SNew(SBox)
+					.Visibility_Lambda([this]() { return GetExpandedContentVisibility(); })
+					.IsEnabled_Lambda([this]() { return CanInteractWithTransport(); })
+					[
+						MakeTakesSection()
+					]
+				]
+			]
+		]
+	];
+}
+
+TSharedRef<SWidget> SCameraConsoleTimelineBar::MakeShotPill()
+{
+	// Deliberately NOT STheatreBreadcrumb -- that widget always draws a leading back-chevron +
+	// parent label, which the reference header doesn't have; this is just its "current pill" half.
+	return SNew(SBorder)
+		.BorderImage(FTheatreAppStyle::Get().GetBrush("Theatre.Breadcrumb.CurrentPill"))
+		.Padding(FMargin(10.f, 4.f))
+		[
+			SNew(SHorizontalBox)
+			+ SHorizontalBox::Slot()
+			.AutoWidth()
+			.VAlign(VAlign_Center)
+			.Padding(0.f, 0.f, 6.f, 0.f)
+			[
+				SNew(SImage)
+				.Image(FTheatreAppStyle::Get().GetBrush("Theatre.Icons.Filmstrip"))
+				.ColorAndOpacity(FSlateColor(FTheatreAppStyle::Get().GetColor("Theatre.Colours.TextPrimary")))
+				.DesiredSizeOverride(FVector2D(14.f, 14.f))
+			]
+			+ SHorizontalBox::Slot()
+			.AutoWidth()
+			.VAlign(VAlign_Center)
+			[
+				SNew(STextBlock)
+				.Text_Lambda([this]() { return GetShotNameText(); })
+				.Font(FTheatreAppStyle::Get().GetFontStyle("Theatre.Font.Label"))
+				.ColorAndOpacity(FSlateColor(FTheatreAppStyle::Get().GetColor("Theatre.Colours.TextPrimary")))
+			]
+		];
+}
+
+TSharedRef<SWidget> SCameraConsoleTimelineBar::MakeTimecodeReadout()
+{
+	// Reuses the ruler's own playhead-chip brush/colour tokens -- same dark rounded pill, just
+	// stationary in the header instead of riding the playhead.
+	return SNew(SBorder)
+		.BorderImage(FTheatreAppStyle::Get().GetBrush("Theatre.Timeline.PlayheadChip"))
+		.BorderBackgroundColor(FSlateColor(FTheatreAppStyle::Get().GetColor("Theatre.Colours.PlayheadChip")))
+		.Padding(FMargin(10.f, 4.f))
+		[
+			SNew(STextBlock)
+			.Text_Lambda([this]() { return GetTimecodeText(); })
+			.Font(FTheatreAppStyle::Get().GetFontStyle("Theatre.Font.Label"))
+			.ColorAndOpacity(FSlateColor(FTheatreAppStyle::Get().GetColor("Theatre.Colours.TextPrimary")))
+		];
+}
+
+TSharedRef<SWidget> SCameraConsoleTimelineBar::MakeHideShowToggle()
+{
+	return SNew(SButton)
+		.ButtonStyle(FAppStyle::Get(), "NoBorder")
+		.ContentPadding(FMargin(4.f, 4.f))
+		.Cursor(EMouseCursor::Default)
+		.OnClicked(this, &SCameraConsoleTimelineBar::OnToggleExpandedClicked)
+		[
+			SNew(SHorizontalBox)
+			+ SHorizontalBox::Slot()
+			.AutoWidth()
+			.VAlign(VAlign_Center)
+			.Padding(0.f, 0.f, 4.f, 0.f)
+			[
+				SNew(SImage)
+				.Image_Lambda([this]() { return GetExpandCollapseIcon(); })
+				.ColorAndOpacity(FSlateColor(FTheatreAppStyle::Get().GetColor("Theatre.Colours.TextSecondary")))
+				.DesiredSizeOverride(FVector2D(12.f, 12.f))
+			]
+			+ SHorizontalBox::Slot()
+			.AutoWidth()
+			.VAlign(VAlign_Center)
+			[
+				SNew(STextBlock)
+				.Text_Lambda([this]() { return bExpanded ? LOCTEXT("HideLabel", "Hide") : LOCTEXT("ShowLabel", "Show"); })
+				.Font(FTheatreAppStyle::Get().GetFontStyle("Theatre.Font.Label"))
+				.ColorAndOpacity(FSlateColor(FTheatreAppStyle::Get().GetColor("Theatre.Colours.TextSecondary")))
+			]
+		];
+}
+
+TSharedRef<SWidget> SCameraConsoleTimelineBar::MakeTakeBreadcrumbSegment()
+{
+	return SAssignNew(TakeSheetAnchor, SMenuAnchor)
+		// Floats centred ABOVE the breadcrumb and grows upward as more take rows are added, rather
+		// than dropping down over the ruler/TAKES rows below the header.
+		.Placement(MenuPlacement_CenteredAboveAnchor)
+		.OnGetMenuContent(this, &SCameraConsoleTimelineBar::MakeTakeSheetContent)
+		[
+			SNew(SButton)
+			.ButtonStyle(FAppStyle::Get(), "NoBorder")
+			.ContentPadding(0.f)
+			.Cursor(EMouseCursor::Default)
+			.OnClicked(this, &SCameraConsoleTimelineBar::OnTakeBreadcrumbClicked)
+			[
+				SNew(SHorizontalBox)
+				+ SHorizontalBox::Slot()
+				.AutoWidth()
+				.VAlign(VAlign_Center)
+				.Padding(0.f, 0.f, 4.f, 0.f)
+				[
+					SNew(STextBlock)
+					.Text_Lambda([this]() { return GetTakeBreadcrumbText(); })
+					.Font(FTheatreAppStyle::Get().GetFontStyle("Theatre.Font.Label"))
+					.ColorAndOpacity(FSlateColor(FTheatreAppStyle::Get().GetColor("Theatre.Colours.Accent")))
+				]
+				+ SHorizontalBox::Slot()
+				.AutoWidth()
+				.VAlign(VAlign_Center)
+				[
+					SNew(SImage)
+					.Image(FTheatreAppStyle::Get().GetBrush("Theatre.Icons.ChevronDown"))
+					.ColorAndOpacity(FSlateColor(FTheatreAppStyle::Get().GetColor("Theatre.Colours.Accent")))
+					.DesiredSizeOverride(FVector2D(10.f, 10.f))
+				]
+			]
+		];
+}
+
+TSharedRef<SWidget> SCameraConsoleTimelineBar::MakeTakeSheetContent()
+{
+	UTheatreShots* Shot = GetShot();
+	const FString Prim = CameraPrimPath.Get(FString());
+	// FindTakesForPrim, not GetTakesForCamera -- same lookup STimelineOutliner::CreateTakeRowWidgets
+	// (the real, already-working take dropdown) uses, rather than a second, independently-written
+	// path to the same data that could silently diverge from it.
+	const TArray<TObjectPtr<UTheatreTakeBase>>* FoundTakes = Shot ? Shot->FindTakesForPrim(Prim) : nullptr;
+	const TArray<TObjectPtr<UTheatreTakeBase>> Takes = FoundTakes ? *FoundTakes : TArray<TObjectPtr<UTheatreTakeBase>>();
+
+	TSharedRef<SVerticalBox> Rows = SNew(SVerticalBox);
+
+	if (Takes.Num() == 0)
+	{
+		Rows->AddSlot()
+		.AutoHeight()
+		.Padding(10.f)
+		[
+			SNew(STextBlock)
+			.Text(LOCTEXT("NoTakesYet", "No takes yet -- use Add Take on the camera row below"))
+			.Font(FTheatreAppStyle::Get().GetFontStyle("Theatre.Font.Body"))
+			.ColorAndOpacity(FSlateColor(FTheatreAppStyle::Get().GetColor("Theatre.Colours.TextSecondary")))
+		];
+	}
+	else
+	{
+		for (const TObjectPtr<UTheatreTakeBase>& TakeEntry : Takes)
+		{
+			UTheatreTakeBase* Take = TakeEntry.Get();
+			if (!Take)
+			{
+				continue;
+			}
+
+			// Union of every section this take has, same as SCameraConsoleTakeClipLane -- a fresh,
+			// not-yet-recorded take has none, so its range/duration line is blank rather than "0-0".
+			bool bFoundSection = false;
+			FFrameNumber RangeStart, RangeEnd;
+			float DurationSeconds = 0.f;
+			Take->ForEachSection([&bFoundSection, &RangeStart, &RangeEnd, &DurationSeconds](const FTheatreSectionBase& Section)
+			{
+				if (!bFoundSection)
+				{
+					RangeStart = Section.StartFrame;
+					RangeEnd = Section.EndFrame;
+					bFoundSection = true;
+				}
+				else
+				{
+					RangeStart = FFrameNumber(FMath::Min(RangeStart.Value, Section.StartFrame.Value));
+					RangeEnd = FFrameNumber(FMath::Max(RangeEnd.Value, Section.EndFrame.Value));
+				}
+				DurationSeconds += Section.SectionLength;
+			});
+
+			const bool bIsActive = Take->IsTakeActive();
+			const FName TakeName = Take->GetTakeName();
+			const FText NameText = TakeName.IsNone() ? LOCTEXT("UnnamedTake", "Take") : FText::FromName(TakeName);
+			const FText RangeText = bFoundSection
+				? FText::FromString(FString::Printf(TEXT("%d–%d · %.1f s"), RangeStart.Value, RangeEnd.Value, DurationSeconds))
+				: LOCTEXT("TakeNotRecordedYet", "not recorded yet");
+
+			Rows->AddSlot()
+			.AutoHeight()
+			.Padding(0.f, 1.f)
+			[
+				SNew(SButton)
+				.ButtonStyle(FAppStyle::Get(), "NoBorder")
+				.ContentPadding(FMargin(10.f, 6.f))
+				.HAlign(HAlign_Fill)
+				.Cursor(EMouseCursor::Default)
+				.OnClicked(this, &SCameraConsoleTimelineBar::OnTakeRowSelected, TWeakObjectPtr<UTheatreTakeBase>(Take))
+				[
+					SNew(SBorder)
+					.BorderImage(FTheatreAppStyle::Get().GetBrush(bIsActive ? "Theatre.Overlay.Panel.Background" : "Theatre.Section.Background"))
+					.BorderBackgroundColor(bIsActive
+						? FSlateColor(FTheatreAppStyle::Blend(FTheatreAppStyle::Get().GetColor("Theatre.Colours.SectionFill"), FTheatreAppStyle::Get().GetColor("Theatre.Colours.Accent"), 0.35f))
+						: FSlateColor(FTheatreAppStyle::Get().GetColor("Theatre.Colours.SectionFill")))
+					.Padding(FMargin(8.f, 6.f))
+					[
+						SNew(SHorizontalBox)
+						+ SHorizontalBox::Slot()
+						.AutoWidth()
+						.VAlign(VAlign_Center)
+						.Padding(0.f, 0.f, 8.f, 0.f)
+						[
+							SNew(SImage)
+							.Image(Take->GetIcon())
+							.ColorAndOpacity(Take->GetIconColor())
+							.DesiredSizeOverride(FVector2D(16.f, 16.f))
+						]
+						+ SHorizontalBox::Slot()
+						.FillWidth(1.f)
+						.VAlign(VAlign_Center)
+						[
+							SNew(SVerticalBox)
+							+ SVerticalBox::Slot().AutoHeight()
+							[
+								SNew(STextBlock)
+								.Text(NameText)
+								.Font(FTheatreAppStyle::Get().GetFontStyle("Theatre.Font.Label"))
+								.ColorAndOpacity(FSlateColor(FTheatreAppStyle::Get().GetColor("Theatre.Colours.TextPrimary")))
+							]
+							+ SVerticalBox::Slot().AutoHeight()
+							[
+								SNew(STextBlock)
+								.Text(RangeText)
+								.Font(FTheatreAppStyle::Get().GetFontStyle("Theatre.Font.Small"))
+								.ColorAndOpacity(FSlateColor(FTheatreAppStyle::Get().GetColor("Theatre.Colours.TextMuted")))
+							]
+						]
+						+ SHorizontalBox::Slot()
+						.AutoWidth()
+						.VAlign(VAlign_Center)
+						.Padding(6.f, 0.f, 0.f, 0.f)
+						[
+							SNew(STheatreIconButton) // Delete take -- nested inside the row's own
+							// activate-on-click SButton above; Slate consumes the click on the inner
+							// widget before it bubbles to the outer one, same pattern already relied on
+							// elsewhere (e.g. SOutlinerTakeRow's own delete button sits inside its row).
+							.bFlat(true)
+							.Width(22.f)
+							.Height(22.f)
+							.IconSize(13.f)
+							.CornerRadius(6.f)
+							.IconColor(FSlateColor(FTheatreAppStyle::Get().GetColor("Theatre.Colours.TextSecondary")))
+							.Icon(FTheatreAppStyle::Get().GetBrush("Theatre.Icons.Delete"))
+							.OnClicked(this, &SCameraConsoleTimelineBar::OnDeleteTakeClicked, TWeakObjectPtr<UTheatreTakeBase>(Take))
+						]
+					]
+				]
+			];
+		}
+	}
+
+	return SNew(SBorder)
+		.BorderImage(FTheatreAppStyle::Get().GetBrush("Theatre.Overlay.Panel.Background"))
+		.Padding(FMargin(10.f))
+		[
+			SNew(SBox)
+			.MinDesiredWidth(320.f)
+			.MaxDesiredHeight(320.f)
+			[
+				SNew(SVerticalBox)
+				+ SVerticalBox::Slot()
+				.AutoHeight()
+				.Padding(4.f, 0.f, 4.f, 8.f)
+				[
+					SNew(SHorizontalBox)
+					+ SHorizontalBox::Slot()
+					.FillWidth(1.f)
+					.VAlign(VAlign_Center)
+					[
+						SNew(STextBlock)
+						.Text(FText::FromString(FString::Printf(TEXT("TAKES · %s %s · %d take%s"),
+							*GetShotNameText().ToString(), *GetCameraDisplayNameText().ToString(), Takes.Num(), Takes.Num() == 1 ? TEXT("") : TEXT("s"))))
+						.Font(FTheatreAppStyle::Get().GetFontStyle("Theatre.Font.Small"))
+						.ColorAndOpacity(FSlateColor(FTheatreAppStyle::Get().GetColor("Theatre.Colours.TextSecondary")))
+					]
+					+ SHorizontalBox::Slot()
+					.AutoWidth()
+					.VAlign(VAlign_Center)
+					[
+						SNew(STheatreIconButton) // Add Take -- always a Controller take, see this
+						// class's header comment on OnAddTakeClicked for why no type picker here.
+						.bFlat(true)
+						.Width(22.f)
+						.Height(22.f)
+						.IconSize(13.f)
+						.CornerRadius(6.f)
+						.IconColor(FSlateColor(FTheatreAppStyle::Get().GetColor("Theatre.Colours.Accent")))
+						.Icon(FTheatreAppStyle::Get().GetBrush("Theatre.Icons.Plus"))
+						.OnClicked(this, &SCameraConsoleTimelineBar::OnAddTakeClicked)
+					]
+				]
+				+ SVerticalBox::Slot()
+				.AutoHeight()
+				[
+					SNew(SScrollBox)
+					+ SScrollBox::Slot()
+					[
+						Rows
+					]
+				]
+			]
+		];
+}
+
+FReply SCameraConsoleTimelineBar::OnTakeBreadcrumbClicked()
+{
+	if (TakeSheetAnchor.IsValid())
+	{
+		TakeSheetAnchor->SetIsOpen(!TakeSheetAnchor->IsOpen());
+	}
+	return FReply::Handled();
+}
+
+FReply SCameraConsoleTimelineBar::OnTakeRowSelected(TWeakObjectPtr<UTheatreTakeBase> Take)
+{
+	// Close FIRST, activate second: UTheatreShots::ActivateTakeForPrim (via
+	// UTheatreCameraTake::SetTakeActiveState) can dispatch into Python to (de)activate the take's USD
+	// sublayer, which may resync the stage -- closing the popup before that runs means this widget
+	// isn't left trying to update a menu anchor's state mid- or post-resync.
+	if (TakeSheetAnchor.IsValid())
+	{
+		TakeSheetAnchor->SetIsOpen(false);
+	}
+
+	const FString Prim = CameraPrimPath.Get(FString());
+	if (UTheatreShots* Shot = GetShot())
+	{
+		if (UTheatreTakeBase* TakeObj = Take.Get())
+		{
+			Shot->ActivateTakeForPrim(TakeObj, Prim);
+		}
+	}
+	return FReply::Handled();
+}
+
+FReply SCameraConsoleTimelineBar::OnAddTakeClicked()
+{
+	const FString Prim = CameraPrimPath.Get(FString());
+	if (UTheatreShots* Shot = GetShot())
+	{
+		if (!Prim.IsEmpty())
+		{
+			// bIsCamera=true, UTheatreCameraTake -- always a Controller take, matching what this
+			// console actually operates (see this class's header comment on OnAddTakeClicked).
+			Shot->AddTakeForPrim(Prim, UTheatreCameraTake::StaticClass(), true);
+		}
+	}
+	RefreshTakeSheet();
+	return FReply::Handled();
+}
+
+FReply SCameraConsoleTimelineBar::OnDeleteTakeClicked(TWeakObjectPtr<UTheatreTakeBase> Take)
+{
+	if (UTheatreTakeBase* TakeObj = Take.Get())
+	{
+		if (UTheatreShots* Shot = TakeObj->GetParentShot())
+		{
+			Shot->RemoveTake(TakeObj);
+		}
+	}
+	RefreshTakeSheet();
+	return FReply::Handled();
+}
+
+void SCameraConsoleTimelineBar::RefreshTakeSheet()
+{
+	// The dropdown is plain Slate rebuilt fresh by MakeTakeSheetContent every time the anchor opens
+	// (no SListView binding to refresh in place) -- closing and immediately reopening forces exactly
+	// that rebuild against the shot's now-changed take list, so Add/Delete show up without the
+	// operator having to close and reopen the menu themselves.
+	if (TakeSheetAnchor.IsValid() && TakeSheetAnchor->IsOpen())
+	{
+		TakeSheetAnchor->SetIsOpen(false);
+		TakeSheetAnchor->SetIsOpen(true);
+	}
+}
+
+TSharedRef<SWidget> SCameraConsoleTimelineBar::MakeTakesSection()
+{
+	return SNew(SVerticalBox)
+		// Label + ruler share one band, matching the real panel's "TAKES" sub-header strip beside
+		// its numbered ruler.
+		+ SVerticalBox::Slot()
+		.AutoHeight()
+		[
+			SNew(SBorder)
+			.Padding(0.f)
+			.BorderImage(FTheatreAppStyle::Get().GetBrush("Theatre.Timeline.RulerBand"))
+			[
+				SNew(SHorizontalBox)
+				+ SHorizontalBox::Slot()
+				.FillWidth(0.3f)
+				[
+					SNew(STheatreSubHeaderStrip)
+					.Title(FText::FromString(TEXT("TAKES")))
+					.VerticalPadding(0.f)
+				]
+				+ SHorizontalBox::Slot()
+				.FillWidth(0.7f)
+				.VAlign(VAlign_Fill)
+				[
+					SNew(SBox)
+					.HeightOverride(24.f)
+					[
+						SNew(SCameraTimelineScrubLane)
+					]
+				]
+			]
+		]
+		// Camera + Take, ONE compact row (per explicit user request -- were two stacked rows, with a
+		// chevron on the camera row to show/hide the take row below it; merged into one line, chevron
+		// removed since there's nothing left to expand/collapse). No trailing affordances of the
+		// camera row's own (visibility/open-console/Add Take buttons all dropped, unlike the real
+		// outliner's row for a non-console-filtered camera) -- new takes for this camera are created
+		// elsewhere (the real Timeline panel's own Add Take). The take's own name isn't repeated here
+		// any more -- it's already shown in this bar's own header breadcrumb pill ("sh001 / Take01"),
+		// so the clip bar alone (rather than a redundant label) is what fills the space the chevron +
+		// second row used to occupy. Clip bar only shows once there's an active take to draw; empty
+		// otherwise, matching the pre-merge row's own guard.
+		+ SVerticalBox::Slot()
+		.AutoHeight()
+		[
+			SNew(SHorizontalBox)
+			+ SHorizontalBox::Slot()
+			.FillWidth(0.3f)
+			[
+				SNew(SBox)
+				.Padding(FMargin(4.f, 0.f, 4.f, 0.f))
+				[
+					SNew(STheatreOutlineRow)
+					.Label_Lambda([this]() { return GetCameraTakeLabelText(); })
+				]
+			]
+			+ SHorizontalBox::Slot()
+			.FillWidth(0.7f)
+			.VAlign(VAlign_Center)
+			[
+				SNew(SBox)
+				.HeightOverride(24.f)
+				.Visibility_Lambda([this]() { return GetActiveTake() ? EVisibility::Visible : EVisibility::Collapsed; })
+				[
+					SNew(SCameraConsoleTakeClipLane)
+					.Take_Lambda([this]() -> TWeakObjectPtr<UTheatreTakeBase> { return GetActiveTake(); })
+				]
+			]
+		];
+}
+
+TSharedRef<SWidget> SCameraConsoleTimelineBar::MakeRecordButton()
+{
+	// Reference header draws Record as a fully round button (unlike Rewind/Play/Stop's softer
+	// rounded-square corners) with a solid red glyph -- a circle at rest, a small square while
+	// recording -- so this reuses STheatreIconButton like its neighbours instead of the old bespoke
+	// SButton/SOverlay/ring composition, just with CornerRadius set to a full circle.
+	static const FSlateBrush IdleMarkBrush = FTheatreAppStyle::MakeRoundedBrush(FLinearColor::White, 7.f);
+	static const FSlateBrush RecordingMarkBrush = FTheatreAppStyle::MakeRoundedBrush(FLinearColor::White, 2.f);
+	const TAttribute<bool> IsRecordingAttr = bIsRecording;
+
+	return SNew(STheatreIconButton)
+		.bFlat(true)
+		.Width(24.f)
+		.Height(24.f)
+		.IconSize(14.f)
+		.CornerRadius(12.f)
+		.IconColor(FSlateColor(FTheatreAppStyle::Get().GetColor("Theatre.Colours.Destructive")))
+		.Icon_Lambda([IsRecordingAttr]() -> const FSlateBrush*
+		{
+			return IsRecordingAttr.Get(false) ? &RecordingMarkBrush : &IdleMarkBrush;
+		})
+		.OnClicked(OnRecordClicked);
+}
+
+UTheatreTimeline* SCameraConsoleTimelineBar::GetTimeline()
+{
+	return GEditor ? GEditor->GetEditorSubsystem<UTheatreTimeline>() : nullptr;
+}
+
+UTheatreShots* SCameraConsoleTimelineBar::GetShot() const
+{
+	UTheatreTimeline* Timeline = GetTimeline();
+	return Timeline ? Timeline->GetCurrentShot() : nullptr;
+}
+
+UTheatreTakeBase* SCameraConsoleTimelineBar::GetActiveTake() const
+{
+	UTheatreShots* Shot = GetShot();
+	const FString Prim = CameraPrimPath.Get(FString());
+	if (!Shot || Prim.IsEmpty())
+	{
+		return nullptr;
+	}
+	return Shot->GetActiveTakeForPrim(Prim).Get();
+}
+
+FReply SCameraConsoleTimelineBar::OnRewindClicked()
+{
+	if (UTheatreTimeline* Timeline = GetTimeline())
+	{
+		Timeline->Rewind();
+	}
+	return FReply::Handled();
+}
+
+FReply SCameraConsoleTimelineBar::OnPlayPauseClicked()
+{
+	if (UTheatreTimeline* Timeline = GetTimeline())
+	{
+		if (Timeline->GetCurrentPlaybackState() == ETheatrePlaybackState::Playing)
+		{
+			Timeline->Pause();
+		}
+		else
+		{
+			Timeline->Play();
+		}
+	}
+	return FReply::Handled();
+}
+
+FReply SCameraConsoleTimelineBar::OnStopClicked()
+{
+	if (UTheatreTimeline* Timeline = GetTimeline())
+	{
+		Timeline->Stop();
+	}
+	return FReply::Handled();
+}
+
+FReply SCameraConsoleTimelineBar::OnToggleExpandedClicked()
+{
+	bExpanded = !bExpanded;
+	return FReply::Handled();
+}
+
+FReply SCameraConsoleTimelineBar::OnSaveClicked()
+{
+	// Same action the real STheatreTimeline header's Save button performs -- saves the whole scene,
+	// not just this camera's shot/take (UTheatreShots::SaveShot already runs on every take add/
+	// activate/remove, so this is for the rest of the scene's state).
+	//
+	// Per explicit user report ("hitting save makes focus distance zero, nothing should change on
+	// scene"): this used to ALSO call CommitLensIntrinsicsToUsd to persist Focal/Aperture/Focus
+	// Distance here. Reverted -- that dispatch's own USD write triggers an immediate Stage Actor
+	// resync that re-applies whatever is ACTUALLY composed in USD, and since something still authors
+	// a stronger focusDistance=0 opinion somewhere in the layer stack (still-unresolved "which layer"
+	// question), the resync was visibly reverting the camera's focus distance to 0 the instant Save
+	// was clicked -- a live, scene-visible side effect Save must never have. Do not re-add this call
+	// until that layer question is answered and the write is confirmed to target the winning layer.
+	if (UTheatreTimeline* Timeline = GetTimeline())
+	{
+		Timeline->SaveScene();
+	}
+
+	return FReply::Handled();
+}
+
+const FSlateBrush* SCameraConsoleTimelineBar::GetPlayPauseIcon() const
+{
+	return TheatreTimelineTransportHelpers::GetPlayPauseIcon(GetTimeline());
+}
+
+FText SCameraConsoleTimelineBar::GetShotNameText() const
+{
+	const UTheatreShots* Shot = GetShot();
+	return Shot ? FText::FromName(Shot->ShotName) : LOCTEXT("NoShot", "No Shot");
+}
+
+FText SCameraConsoleTimelineBar::GetTakeBreadcrumbText() const
+{
+	const UTheatreTakeBase* Take = GetActiveTake();
+	if (!Take)
+	{
+		return LOCTEXT("NoTake", "No Take");
+	}
+	// UTheatreTakeBase::SetTakeName is never called anywhere in this codebase, so a take's Name is
+	// almost always NAME_None -- and FText::FromName(NAME_None) renders as the literal string "None",
+	// not empty, which read as a confusing bug. The real Shot Timeline panel's own take row
+	// (SOutlinerTakeRow) sidesteps this entirely by hardcoding the literal label "Take" instead of
+	// reading GetTakeName() at all; fall back to that same word here so this reads the same as what
+	// the operator already sees in Shot Design.
+	const FName TakeName = Take->GetTakeName();
+	return TakeName.IsNone() ? LOCTEXT("UnnamedTake", "Take") : FText::FromName(TakeName);
+}
+
+FText SCameraConsoleTimelineBar::GetCameraDisplayNameText() const
+{
+	const FString Prim = CameraPrimPath.Get(FString());
+	if (Prim.IsEmpty())
+	{
+		return LOCTEXT("NoCamera", "Camera");
+	}
+	int32 SlashIndex = INDEX_NONE;
+	if (Prim.FindLastChar(TEXT('/'), SlashIndex))
+	{
+		return FText::FromString(Prim.Mid(SlashIndex + 1));
+	}
+	return FText::FromString(Prim);
+}
+
+FText SCameraConsoleTimelineBar::GetCameraTakeLabelText() const
+{
+	return FText::FromString(FString::Printf(TEXT("%s/%s"),
+		*GetCameraDisplayNameText().ToString(), *GetTakeBreadcrumbText().ToString()));
+}
+
+FText SCameraConsoleTimelineBar::GetTimecodeText() const
+{
+	const UTheatreTimeline* Timeline = GetTimeline();
+	if (!Timeline)
+	{
+		return FText::FromString(TEXT("00:00:00:00"));
+	}
+	return TheatreTimelineTransportHelpers::FormatTimecode(Timeline->GetCurrentFrame().Value, Timeline->GetTargetFrameRate());
+}
+
+EVisibility SCameraConsoleTimelineBar::GetExpandedContentVisibility() const
+{
+	return bExpanded ? EVisibility::Visible : EVisibility::Collapsed;
+}
+
+const FSlateBrush* SCameraConsoleTimelineBar::GetExpandCollapseIcon() const
+{
+	return FTheatreAppStyle::Get().GetBrush(bExpanded ? "Theatre.Icons.ChevronDown" : "Theatre.Icons.ChevronUp");
+}
+
+bool SCameraConsoleTimelineBar::CanInteractWithTransport() const
+{
+	// Also locked during the 5-second pre-recording countdown (UTheatreCameraTake::AddSection), not
+	// just once actually recording -- fiddling with transport while a take is about to start is just
+	// as disruptive as doing it mid-take.
+	return !UTheatreCameraTake::bIsRecording() && !UTheatreCameraTake::bIsCountingDown();
+}
+
+#undef LOCTEXT_NAMESPACE

@@ -11,8 +11,13 @@
 #include "Framework/Commands/UICommandList.h"
 #include "Framework/Commands/GenericCommands.h"
 #include "EditorViewportCommands.h"
+#include "Editor.h"
 #include "ITheatreViewportService.h"
 #include "ScopedTransaction.h"
+#include "Systems/TheatreTimeline.h"
+#include "TheatreStatics.h"
+#include "TimelineObjects/TheatreShots.h"
+#include "Widgets/STimelineOutliner.h"
 #include "Styling/AppStyle.h"
 #include "Widgets/Images/SImage.h"
 #include "Widgets/Input/SButton.h"
@@ -550,6 +555,34 @@ private:
 						{
 							if (const TheatreVm::FNodeSnapshot* Snapshot = Store->FindNode(RowItem->Id))
 							{
+								// A camera belonging to the currently loaded shot is not an
+								// independently-toggleable prim: the Shot Timeline's own eye icon
+								// already ties its visibility to the shot's single "active camera"
+								// invariant (STimelineOutliner::ActivateCameraForShot). Route through
+								// the SAME write here instead of the raw flip below, otherwise this
+								// icon (driven by real bComputedVisible) and the Timeline's eye icon
+								// (driven by Shot->GetActiveCamera() == Prim) diverge the moment
+								// either one writes without the other.
+								if (Snapshot->bIsCamera)
+								{
+									UTheatreTimeline* TSS = GEditor ? GEditor->GetEditorSubsystem<UTheatreTimeline>() : nullptr;
+									UTheatreShots* CurrentShot = TSS ? TSS->GetCurrentShot() : nullptr;
+									if (CurrentShot && CurrentShot->ShotPrims.Contains(Snapshot->Path))
+									{
+										STimelineOutliner::ActivateCameraForShot(CurrentShot, Snapshot->Path);
+										return FReply::Handled();
+									}
+
+									// Shot Design but no shot loaded yet (or this camera isn't in it):
+									// nothing to make it "the active camera" OF, so just show what it
+									// sees, wherever the timeline scrub already has the stage's time.
+									if (!CurrentShot && UTheatreStatics::IsShotDesignMode())
+									{
+										STimelineOutliner::PilotCameraByPrimPath(Snapshot->Path);
+										return FReply::Handled();
+									}
+								}
+
 								// Read out BEFORE the transaction opens: SetVisibility rewrites snapshots
 								// and broadcasts synchronously, so Snapshot must not be read across it.
 								const FName PrimName = Snapshot->Name;
@@ -663,6 +696,17 @@ private:
 	// panels never touch USD directly" rule.
 	FReply OnOpenCameraConsole(FString PrimPath) const
 	{
+		// Per explicit user request: opening a camera's console from this outliner is also a
+		// declaration that THIS is the camera being worked on -- same activate/visibility/select/
+		// pilot treatment this row's own eye icon gives a shot camera (BuildVisibilityWidget,
+		// above), applied here too before the console opens.
+		UTheatreTimeline* TSS = GEditor ? GEditor->GetEditorSubsystem<UTheatreTimeline>() : nullptr;
+		UTheatreShots* CurrentShot = TSS ? TSS->GetCurrentShot() : nullptr;
+		if (CurrentShot && CurrentShot->ShotPrims.Contains(PrimPath))
+		{
+			STimelineOutliner::ActivateCameraForShot(CurrentShot, PrimPath);
+		}
+
 		FTheatreCameraConsoleModule::Get().OpenConsoleForCamera(PrimPath);
 		return FReply::Handled();
 	}

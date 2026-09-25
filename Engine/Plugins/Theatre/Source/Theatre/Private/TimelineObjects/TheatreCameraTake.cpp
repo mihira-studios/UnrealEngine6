@@ -34,6 +34,12 @@ public:
 	/** True once the worker found its camera and started capturing; checked by AddSection. */
 	bool IsValid() const { return bValid; }
 
+	/** Per explicit user request ("I want the timeline to play the animations when I hit
+	 *  recording"): lets UTheatreTimeline::Tick shield THIS specific actor from its own stage
+	 *  resync (see that function's own comment) while still letting SetTime() run during
+	 *  recording, instead of skipping it -- and freezing every other USD-driven actor -- entirely. */
+	AActor* GetCameraActor() const { return CameraActor; }
+
 	void FinishWorking(bool bWasAccepted);
 
 protected:
@@ -181,6 +187,22 @@ FCameraCaptureWorker::~FCameraCaptureWorker()
 			{
 				Take->SetTakeFilePath(TakePath);
 				Take->GetParentShot()->SaveShot();
+
+				// BUG FIX: UTheatreShots::AddTakeForPrim activates a brand-new take the instant it's
+				// created (ActivateTakeForPrim), while its TakeFilePath is still empty --
+				// UTheatreCameraTake::SetTakeActiveState correctly no-ops the actual
+				// UTheatreStatics::ActivateTake USD dispatch in that case, since there's nothing to
+				// activate yet. SetTakeFilePath above is a plain setter with no side effect, so nothing
+				// ever re-ran that dispatch once a real file existed: IsTakeActive() read true, but the
+				// take's sublayer was never inserted into the shot's active composition, so nothing
+				// recorded ever actually showed up on scrub/playback/take-switch. Re-running
+				// SetTakeActiveState now (with the real path in place) is what actually calls
+				// ActivateTake. Guarded on IsTakeActive() so this can't steal activation back if the
+				// take was somehow deactivated while this recording was in flight.
+				if (Take->IsTakeActive())
+				{
+					Take->SetTakeActiveState(true);
+				}
 			}
 		}
 	}
@@ -200,12 +222,33 @@ void FCameraCaptureWorker::TimelineTick(FFrameNumber PreviousFrame, FFrameNumber
 	{
 		//Record
 		FTransformInfo Info;
-		Info.Location = CameraActor->GetActorLocation();
-		Info.Rotation = CameraActor->GetActorRotation();
-		// Null-safe, and shared with FVCamCaptureWorker so the controller and
-		// VCam capture paths cannot drift apart on which intrinsics they record.
-		UTheatreStatics::CaptureCineIntrinsics(
-			Info, CameraActor->FindComponentByClass<UCineCameraComponent>());
+		const UCineCameraComponent* Cine = CameraActor->FindComponentByClass<UCineCameraComponent>();
+
+		// Per explicit user report ("camera shake movement is not recorded while recording"):
+		// FCameraLiveOperationContext::ApplyCameraShake SETS the CineCameraComponent's own RELATIVE
+		// transform, never the actor's -- GetActorLocation()/GetActorRotation() reads only the ROOT,
+		// so shake was silently dropped from every take ever recorded regardless of whether it was on.
+		// GetComponentLocation()/GetComponentRotation() compose the actor's root transform WITH the
+		// component's relative offset (parent * child) -- identical to the root's own transform
+		// whenever that offset is zero/identity (shake off, or no CineCameraComponent found), so this
+		// is a strict superset of the previous behavior, not a change for anyone not using shake.
+		Info.Location = Cine ? Cine->GetComponentLocation() : CameraActor->GetActorLocation();
+		Info.Rotation = Cine ? Cine->GetComponentRotation() : CameraActor->GetActorRotation();
+		if (Cine)
+		{
+			// NOT CurrentFocusDistance -- that field is documented "Read-only. Control this value via
+			// FocusSettings" and is only ever computed inside UpdateCameraLens(), which only runs when
+			// something calls GetCameraView() on this component. The console's pilot mechanism never
+			// does (it only sets location/rotation/FOV directly -- the same gap that required the DOF
+			// PostProcessVolume workaround elsewhere in this plugin), so CurrentFocusDistance sits
+			// stale at 0 for the camera's ENTIRE time under console control, regardless of what the
+			// operator actually dials. Every take ever recorded through this path was baking
+			// FocusDistance=0 into every frame -- a persistent, time-sampled, strongly-composed
+			// focusDistance=0 USD opinion that then fights any later attempt to set a real value,
+			// exactly matching the "something keeps resetting focus distance to 0" reports. Record the
+			// value the operator is actually editing instead.
+			Info.FocusDistance = Cine->FocusSettings.ManualFocusDistance;
+		}
 		RecordedData.Add(CurrentFrame, Info);
 	}
 }
@@ -421,6 +464,11 @@ void UTheatreCameraTake::SetTakeActiveState(bool bNewActive)
 bool UTheatreCameraTake::bIsRecording()
 {
 	return CameraCaptureWorker.IsValid();
+}
+
+AActor* UTheatreCameraTake::GetRecordingCameraActor()
+{
+	return CameraCaptureWorker.IsValid() ? CameraCaptureWorker->GetCameraActor() : nullptr;
 }
 
 void UTheatreCameraTake::StopRecording(bool bWasAccepted)

@@ -5,8 +5,21 @@
 // The unified, always-resident root camera input context. Replaces the deleted
 // FCameraInputHandlerBase + FCameraInputHandler_LayoutB/_LayoutC (Task A). Ports their
 // movement/rotation/recording/focus-near-far/axis-lock/horizontal-lock/recentre logic verbatim
-// (Doc 19 §1.2), and adds the dynamic 10-logical-param / 6-physical-channel rebind system
-// (Doc 14 §4) plus manual-override-on-touch for native look-at tracking (Doc 15 §2).
+// (Doc 19 §1.2), plus manual-override-on-touch for native look-at tracking (Doc 15 §2).
+//
+// Per explicit user request: the dynamic 10-logical-param / 6-physical-channel rebind system
+// (Doc 14 §4) that used to drive plain scene-camera operation whenever the console was closed is
+// REMOVED, not just bypassed -- it let a stray LB/RB press silently steal LS_X off Truck onto
+// Roll, and because FCameraConsoleState is looked up and reused per actor
+// (FTheatreCameraConsoleModule::GetOrCreateState), that reassignment then persisted across every
+// future selection of that camera. The same FIXED, non-reassignable "Free" shot-type wiring the
+// console already used for its own Free preset is now what drives the camera OUTSIDE the console
+// too (IsConsoleWiringActive() false), unconditionally -- left stick is always dolly/truck, right
+// stick always pan/tilt, no gesture can ever reassign it. Console-open behavior (any shot type,
+// including a REAL Free) is untouched: this only replaces what used to run outside it.
+// FCameraConsoleState::Assignment/HeldParams still exist and are still read (SCameraHudOverlay's
+// display), just never mutated by this context any more -- they sit at their construction-time
+// default, which already matches this fixed mapping exactly.
 
 #include "CoreMinimal.h"
 #include "TheatreCameraContextStack.h"
@@ -42,50 +55,127 @@ public:
 	FTheatreCameraContextStack& GetContextStack() { return ContextStack; }
 
 private:
-	// --- Priority order for the rebind algorithm (Doc 14 §4.3), fixed, lowest index = claimed
-	// first when a channel frees up. ---
-	static const TArray<ELogicalParam>& GetPriorityOrder();
-
-	// --- The rebind algorithm (task-prompt-corrected version of Doc 14 §4.5) ---
-	// Rising edge (button pressed): try to hold whatever Channel currently drives, vacating EVERY
-	// channel mapped to that param (not just Channel) -- the correction that matters for the
-	// default LT/RT-both-Pedestal pairing.
-	void OnHoldToggleOn(EPhysicalChannel Channel);
-	// Falling edge (button released): un-hold whatever THIS button's press actually held, per
-	// HeldParamByToggleChannel -- NOT whatever Channel is currently assigned to (it may have been
-	// reassigned to something else entirely in the meantime).
-	void OnHoldToggleOff(EPhysicalChannel Channel);
-
-	// Highest-priority param not currently Held and not currently occupying any channel. Unset if
-	// none remain.
-	TOptional<ELogicalParam> FindHighestPriorityEligibleParam() const;
-
 	// --- Per-frame routing helpers ---
-	float GetChannelValue(EPhysicalChannel Channel) const { return ChannelAccum[static_cast<uint8>(Channel)]; }
-	// Sum of raw analog across every channel currently assigned to Param this frame (0 if none /
-	// held). Pedestal-only exception (complementary trigger pairing) is handled by the caller,
-	// not here.
-	float GetParamValue(ELogicalParam Param) const;
-	float GetPedestalValue() const;
+	/** Per explicit user request: joystick dead zone (Advanced Settings sheet, State->
+	 *  LeftStickDeadZone/RightStickDeadZone) -- applied here, at the single read point every other
+	 *  method in this class already goes through, rather than in HandleAnalogInputEvent, so it
+	 *  covers every consumer uniformly regardless of how many raw events accumulated into
+	 *  ChannelAccum this frame. LT/RT (triggers) pass through untouched -- see
+	 *  CameraConsoleState.h's ApplyStickDeadZone comment for why. */
+	float GetChannelValue(EPhysicalChannel Channel) const
+	{
+		const float Raw = ChannelAccum[static_cast<uint8>(Channel)];
+		switch (Channel)
+		{
+		case EPhysicalChannel::LS_X:
+		case EPhysicalChannel::LS_Y:
+			return ApplyStickDeadZone(Raw, State->LeftStickDeadZone);
+		case EPhysicalChannel::RS_X:
+		case EPhysicalChannel::RS_Y:
+			return ApplyStickDeadZone(Raw, State->RightStickDeadZone);
+		default:
+			return Raw;
+		}
+	}
 
 	void ApplyMovementAndRotation(float DeltaTime);
-	void ApplyOpticalChannels(float DeltaTime);
 	void ApplyFocusNearFar(float DeltaTime);
+
+	/** Per explicit user request (offset sliders "not updating the look lock position"): recomputes
+	 *  Cine->LookatTrackingSettings.RelativeOffset EVERY TICK from the tracked target's LIVE
+	 *  bounding-box centre plus the 3 operator offset sliders (State->LookLockOffsetForward/Right/
+	 *  UpCm), instead of relying solely on SCameraSheetFocus's one-shot write when a slider changes.
+	 *  Two reasons this belongs here, not just there: it removes any dependency on exactly when a
+	 *  Slate callback's write reaches the live actor relative to this Tick, and it keeps the aim
+	 *  point correct as an ANIMATING target's bounding box changes shape frame to frame, not just
+	 *  when the operator touches a slider. No-op if Look Lock is off or the target is invalid. */
+	void ApplyLookLockOffset();
+
+	/** Per explicit user request ("Aperture is not working when doing a focus lock on a character"):
+	 *  the console's pilot mechanism never calls GetCameraView(), so
+	 *  UCineCameraComponent::UpdateCameraLens() -- where the ENGINE would normally recompute focus
+	 *  distance from FocusSettings.TrackingFocusSettings.ActorToTrack every frame -- never runs (the
+	 *  same gap TheatreCameraTake.cpp's own FCameraCaptureWorker::TimelineTick comment documents for
+	 *  CurrentFocusDistance). ApplyFocusLock correctly sets FocusMethod=Tracking, but nothing was
+	 *  ever updating ManualFocusDistance to match it -- and ManualFocusDistance is exactly what
+	 *  SyncDepthOfFieldPreviewVolume/the DOF blur/the Advanced Settings debug planes all read (the
+	 *  one focus-distance field that DOES work correctly in Manual mode, since the Lens pill's Focus
+	 *  dial writes it directly), so the aperture blur was computing off a stale, frozen distance for
+	 *  as long as Focus Lock was on. This recomputes it every tick instead, measured to the target's
+	 *  bounding-box CENTRE (not its pivot -- same reasoning as Look Lock's own aim point). Guarded on
+	 *  FocusMethod still being Tracking (not just State->bFocusLocked) and called BEFORE
+	 *  ApplyFocusNearFar, so a manual X/Y focus-distance touch this same frame still wins and
+	 *  correctly falls back to Manual, matching the existing "touch focus, own focus" precedent.
+	 *  Per a later explicit user request, takes DeltaTime now: while State->bSmoothFocus is on, a
+	 *  switch to a different tracked target racks focus (a critically damped S-curve spring on the
+	 *  offset from the new target's live distance -- see State->FocusRackOffset) instead of snapping. */
+	void ApplyFocusLockDistance(float DeltaTime);
+
+	/** Per explicit user request: an independent camera-shake layer (CameraShakePresets.h --
+	 *  handheld, etc.). SETS (never adds to) the bound camera's UCineCameraComponent RELATIVE
+	 *  transform every tick from FMath::PerlinNoise1D, rather than adding an offset to the ACTOR's
+	 *  world transform ApplyMovementAndRotation/Look Lock/Zolly all drive -- the component's local
+	 *  transform is untouched by every other system in this plugin, so this can never accumulate/
+	 *  drift regardless of tick order, and never fights any of the other three systems. Zeroes the
+	 *  component's relative transform (idempotently) when shake is disabled, rather than leaving a
+	 *  stale offset stuck on the camera. */
+	void ApplyCameraShake(float DeltaTime);
+
+	/**
+	 * Per explicit user request: State->AxisLimits (Advanced Settings sheet's per-axis lock icons +
+	 * ranges) now actually clamps movement instead of being UI-only state. Anchored to BaseLocation/
+	 * BaseRotation -- the actor's transform captured once, when this context activates (constructor)
+	 * -- so an enabled axis limit means "how far this can travel/rotate FROM WHERE OPERATION STARTED
+	 * this session", the same shape a physical dolly/pan-tilt rig with a fixed range has. Pan/Tilt/
+	 * Roll clamp the rotation delta via FindDeltaAngleDegrees (wrap-safe). Dolly/Truck/Pedestal
+	 * clamp by decomposing NewLocation's displacement from BaseLocation onto the BASE yaw's
+	 * forward/right plus world-up -- an orthonormal basis, so the decompose+reclamp+recombine is
+	 * exact regardless of how much panning happened along the way, not an approximation. Axis-limit
+	 * ranges are authored in degrees (Pan/Tilt/Roll) or METRES (Dolly/Truck/Pedestal, hence the
+	 * *100 -> cm here) to match the Advanced Settings sheet's own units.
+	 */
+	void ClampToAxisLimits(FRotator& Rot, FVector& NewLocation) const;
+
+	/** True whenever the Camera Console is open at all (any shot type, including "Free"). Chooses
+	 *  which ShotType the FIXED direct channel->param mapping (LS_Y=Dolly, LS_X=Truck, RS_Y=Tilt,
+	 *  RS_X=Pan, LT/RT=Pedestal, LB/RB repurposed per shot type -- roll/disabled/zoom) reads: the
+	 *  console's own State->SelectedShotType while it's open, or a hardcoded "Free" while it's
+	 *  closed (see the class comment up top) -- the mapping itself is identical either way and
+	 *  unconditional; this only picks which ShotType name feeds it. Each of
+	 *  ApplyMovementAndRotation/ApplyOpticalChannels/HandleKeyDownEvent reads State->SelectedShotType
+	 *  directly (not a shared helper) once console-open, since the per-type differences no longer
+	 *  reduce to one shared "is it non-Free" boolean the way the earlier Truck-rail-lock/Focal-lock
+	 *  design did. */
+	bool IsConsoleWiringActive() const;
+
+	/** Per explicit user report ("recording with Follow enabled plays back jittery, Look Lock
+	 *  plays back fine"): true while a REAL recorded take is actively driving this camera's
+	 *  transform via UTheatreTimeline's stage playback (Playing, not recording, and this camera has
+	 *  an active take with a non-empty TakeFilePath) -- i.e. exactly when Follow's own live
+	 *  re-computation would otherwise fight the baked/recorded curve for control of the same
+	 *  transform every tick. Look Lock's native re-aim doesn't need this guard: it always converges
+	 *  to the SAME live-target-derived rotation the recording itself was a sample of, so fighting is
+	 *  a no-op. Follow's FollowOffset is anchored to wherever THIS review session (re)selected the
+	 *  camera, which is generally a DIFFERENT anchor than the original recording used -- so its live
+	 *  curve and the recorded curve are two genuinely different (if each individually smooth)
+	 *  trajectories, and alternating between them frame to frame is what reads as jitter. */
+	bool IsCameraTakeCurrentlyPlayingBack() const;
 
 	// Manual-override-on-touch (Doc 15 §2): the instant a nonzero value lands on a channel
 	// currently driving Pan/Tilt/Roll, disable live look-at tracking and hand control back to the
 	// manual stick path -- mirrors the existing "touch focus, own focus" precedent verbatim.
 	void OverrideTrackingOnTouchIfNeeded(float PanValue, float TiltValue, float RollValue);
 
-	float GetSpeedMultiplier() const { return GearSpeeds[FMath::Clamp(State->GearIndex, 0, NumGears - 1)]; }
-	void StepGear(int32 Delta);
+	/** Movement speed dial (D-Pad Left/Right): +-0.25x per press, clamped to [0.2, 5] -- per explicit
+	 *  user request, a capped-at-5x multiplier against the fixed 200cm/s base (see
+	 *  CameraConsoleState.h's field comment). */
+	void StepMovementSpeed(int32 Delta) const { State->MovementSpeedMultiplier = FMath::Clamp(State->MovementSpeedMultiplier + Delta * 0.25f, 0.2f, 5.f); }
+
+	/** Rotation speed dial (D-Pad Up/Down): +-0.25x per press, clamped to [0.2, 5] -- same shape as
+	 *  StepMovementSpeed above, against the fixed 60deg/sec Pan/Tilt base rate. */
+	void StepRotationSpeed(int32 Delta) const { State->RotationSpeedMultiplier = FMath::Clamp(State->RotationSpeedMultiplier + Delta * 0.25f, 0.2f, 5.f); }
 
 	UCineCameraComponent* GetCineCameraComponent() const;
-
-	// --- Ported verbatim from FCameraInputHandlerBase / FCameraInputHandler_LayoutB ---
-	static constexpr int32 NumGears = 5;
-	static constexpr float GearSpeeds[NumGears] = { 0.25f, 1.f, 3.f, 8.f, 20.f };
-	static constexpr const TCHAR* GearNames[NumGears] = { TEXT("Close-up"), TEXT("Room"), TEXT("Set"), TEXT("Wide"), TEXT("Open") };
 
 	bool bAxisLocked = false;          // R3 toggle: Pan/Tilt snaps to dominant axis only
 	bool bHorizontalMovement = false;  // Share toggle: Dolly/Truck locked to world XY plane
@@ -93,19 +183,26 @@ private:
 	bool bFocusFar = false;            // Y held: increase focus distance
 	float FocusDebugTimer = 0.f;       // counts down after focus buttons released to hide debug plane
 
-	bool bSpecialRightDown = false;    // Gamepad_Special_Right currently held -- gear-chord modifier
+	// LB/RB held. Interpretation is entirely per-shot-type (see ApplyMovementAndRotation for Roll,
+	// ApplyOpticalChannels for zoom) -- Free: RB/LB = roll right/left; Dolly In/Out: unused
+	// (disabled); Zolly: RB/LB = zoom in/out.
+	bool bLBHeld = false;
+	bool bRBHeld = false;
 
 	// Per-channel raw analog accumulator, zeroed at the end of every Tick() (mirrors the old
 	// MovementInput/CameraInput accumulate-then-zero shape, generalized to all 6 channels).
 	float ChannelAccum[6] = { 0.f, 0.f, 0.f, 0.f, 0.f, 0.f };
 
-	// Persistent hold-toggle state per physical channel (press-to-hold-on / press-again-to-release,
-	// matching bAxisLocked's idiom -- NOT momentary).
-	bool bToggleOn[6] = { false, false, false, false, false, false };
+	// Anchor for ClampToAxisLimits above -- captured once in the constructor, never updated, so the
+	// operating range stays fixed to wherever the camera was at the start of this selection session
+	// regardless of how far pan/dolly/etc. have since carried it.
+	FVector BaseLocation = FVector::ZeroVector;
+	FRotator BaseRotation = FRotator::ZeroRotator;
 
-	// What OnHoldToggleOn(Channel) actually held, recorded at ON-time, so OnHoldToggleOff(Channel)
-	// un-holds the correct param even if Channel has since been reassigned to something else.
-	TMap<EPhysicalChannel, ELogicalParam> HeldParamByToggleChannel;
+	// Steadily-incrementing input to FMath::PerlinNoise1D for ApplyCameraShake -- only advances while
+	// shake is enabled; where it pauses/resumes doesn't matter since Perlin noise has no
+	// discontinuity at any input value.
+	float ShakeTimeAccumulator = 0.f;
 
 	// HUD overlay -- module-owned singleton (Doc 17 §1.1's "created once and reused"); this context
 	// just mounts/unmounts it and points it at its own State on activation.

@@ -7,9 +7,12 @@
 #include "FTheatreAppStyle.h"
 #include "ITheatreViewportService.h"
 #include "SSimpleButton.h"
+#include "TheatreCameraConsoleModule.h"
 #include "Systems/TheatreTimeline.h"
+#include "Systems/TheatreTimelineTransportHelpers.h"
 #include "TimelineObjects/TheatreScene.h"
 #include "TimelineObjects/TheatreShots.h"
+#include "TimelineObjects/TheatreTakeBase.h"
 #include "Widgets/STheatreHeader.h"
 #include "Widgets/STheatreSubHeaderStrip.h"
 #include "Widgets/STheatreBreadcrumb.h"
@@ -18,8 +21,12 @@
 #include "Widgets/STimelineOutliner.h"
 #include "Widgets/STimelineSceneOutliner.h"
 #include "Widgets/STimelineTrackArea.h"
+#include "Widgets/Input/SMenuAnchor.h"
 #include "Widgets/Input/SNumericEntryBox.h"
+#include "Widgets/Layout/SBorder.h"
+#include "Widgets/Layout/SBox.h"
 #include "Widgets/Layout/SSpacer.h"
+#include "Widgets/SNullWidget.h"
 #include "Widgets/SOverlay.h"
 #include "Editor.h"
 #include "EngineUtils.h"
@@ -70,12 +77,12 @@ FReply STheatreTimeline::FilterActors()
 	return FReply::Handled();
 }
 
-FReply STheatreTimeline::OnSceneButtonClicked()
+void STheatreTimeline::ExitToSceneView()
 {
 	//Unload current shot
 	UTheatreTimeline* TSS = GEditor->GetEditorSubsystem<UTheatreTimeline>();
 	if (!TSS)
-		return FReply::Handled();
+		return; //FReply::Handled();
 
 	// Resolve the loaded stage actor up front: needed for the ExitShot
 	// dispatch and for the EnterSceneMode call below.
@@ -118,6 +125,12 @@ FReply STheatreTimeline::OnSceneButtonClicked()
 
 	bIsInShotMode = false;
 	BuildWidget();
+}
+
+FReply STheatreTimeline::OnSceneButtonClicked()
+{
+	UE_LOG(LogTemp, Warning, TEXT("[DEBUG] OnSceneButtonClicked: ENTER"));
+	ExitToSceneView();
 	return FReply::Handled();
 }
 
@@ -184,6 +197,81 @@ FReply STheatreTimeline::OnHideClicked()
 	}
 
 	return FReply::Handled();
+}
+
+const FSlateBrush* STheatreTimeline::GetHeaderPlayPauseIcon() const
+{
+	return TheatreTimelineTransportHelpers::GetPlayPauseIcon(GEditor->GetEditorSubsystem<UTheatreTimeline>());
+}
+
+FText STheatreTimeline::GetActiveTakeLabel() const
+{
+	UTheatreTimeline* TSS = GEditor->GetEditorSubsystem<UTheatreTimeline>();
+	UTheatreShots* Shot = TSS ? TSS->GetCurrentShot() : nullptr;
+	const FString PrimPath = FTheatreCameraConsoleModule::Get().GetOpenConsoleCameraPrimPath();
+
+	if (Shot && !PrimPath.IsEmpty())
+	{
+		if (UTheatreTakeBase* ActiveTake = Shot->GetActiveTakeForPrim(PrimPath))
+		{
+			return FText::FromName(ActiveTake->GetTakeName());
+		}
+	}
+	return FText::FromString(TEXT("No Take"));
+}
+
+FReply STheatreTimeline::OnTakeBreadcrumbClicked()
+{
+	if (TakeBreadcrumbAnchor.IsValid())
+	{
+		TakeBreadcrumbAnchor->SetIsOpen(!TakeBreadcrumbAnchor->IsOpen());
+	}
+	return FReply::Handled();
+}
+
+TSharedRef<SWidget> STheatreTimeline::MakeTakesSheetContent()
+{
+	const FString PrimPath = FTheatreCameraConsoleModule::Get().GetOpenConsoleCameraPrimPath();
+	UTheatreTimeline* TSS = GEditor->GetEditorSubsystem<UTheatreTimeline>();
+	UTheatreShots* Shot = TSS ? TSS->GetCurrentShot() : nullptr;
+
+	if (!Outliner.IsValid() || !Shot || PrimPath.IsEmpty())
+	{
+		return SNullWidget::NullWidget;
+	}
+
+	// UTheatreShots::FindTakesForPrim (which CreateTakeRowWidgets feeds straight to the SListView's
+	// ListItemsSource) can return nullptr for a camera with no takes yet -- GetTakesForCamera
+	// returns a plain TArray BY VALUE instead, safe to check here without risking that. A brand
+	// new camera with zero takes is exactly the case this dropdown needs to explain rather than
+	// just show blank: nothing to select or delete yet.
+	const bool bHasTakes = Shot->GetTakesForCamera(PrimPath).Num() > 0;
+	const TSharedRef<SWidget> Content = bHasTakes
+		? Outliner->CreateTakeRowWidgets(PrimPath)
+		: TSharedRef<SWidget>(SNew(SBox)
+			.Padding(10.f)
+			.HAlign(HAlign_Center)
+			[
+				SNew(STextBlock)
+				.Text(FText::FromString(TEXT("No takes yet -- use Add Take on the camera bar")))
+				.AutoWrapText(true)
+				.Font(FTheatreAppStyle::Get().GetFontStyle("Theatre.Font.Small"))
+				.ColorAndOpacity(FSlateColor(FTheatreAppStyle::Get().GetColor("Theatre.Colours.TextMuted")))
+			]);
+
+	// Reuses STimelineOutliner::CreateTakeRowWidgets directly -- every take row (SOutlinerTakeRow)
+	// already supports select/activate and delete, nothing new needed here.
+	return SNew(SBorder)
+		.BorderImage(FAppStyle::GetBrush("Menu.Background"))
+		.Padding(6.f)
+		[
+			SNew(SBox)
+			.MinDesiredWidth(260.f)
+			.MaxDesiredHeight(320.f)
+			[
+				Content
+			]
+		];
 }
 
 TSharedRef<SWidget> STheatreTimeline::MakePlaybackControlsWidget()
@@ -289,6 +377,47 @@ void STheatreTimeline::BuildWidget()
 					.LeftExtra()
 					[
 						SNew(SHorizontalBox)
+						// Play/Pause + Stop, leftmost -- next to the "Timeline" label, shown only while
+						// the Camera Console is open: the standalone Media Panel overlay is hidden for
+						// that duration (FTheatreEditorModule's own console-open panel coordination), so
+						// this is otherwise the only way to control playback from here. Reuses the SAME
+						// button handlers the (currently unwired-in-header) OnPlayButtonClicked/
+						// OnStopButtonClicked already provide.
+						+ SHorizontalBox::Slot()
+						.AutoWidth()
+						.Padding(0.f, 0.f, 12.f, 0.f)
+						[
+							SNew(SBox)
+							.Visibility_Lambda([]()
+							{
+								return FTheatreCameraConsoleModule::Get().IsConsoleOverlayOpen() ? EVisibility::Visible : EVisibility::Collapsed;
+							})
+							[
+								SNew(SHorizontalBox)
+								+ SHorizontalBox::Slot().AutoWidth().Padding(0.f, 0.f, 2.f, 0.f)
+								[
+									SNew(STheatreIconButton)
+									.bFlat(true)
+									.Width(24.f)
+									.Height(24.f)
+									.IconSize(16.f)
+									.CornerRadius(6.f)
+									.Icon(this, &STheatreTimeline::GetHeaderPlayPauseIcon)
+									.OnClicked(this, &STheatreTimeline::OnPlayButtonClicked)
+								]
+								+ SHorizontalBox::Slot().AutoWidth()
+								[
+									SNew(STheatreIconButton)
+									.bFlat(true)
+									.Width(24.f)
+									.Height(24.f)
+									.IconSize(16.f)
+									.CornerRadius(6.f)
+									.Icon(FTheatreAppStyle::Get().GetBrush("Theatre.Icons.Stop"))
+									.OnClicked(this, &STheatreTimeline::OnStopButtonClicked)
+								]
+							]
+						]
 						+ SHorizontalBox::Slot()
 						.AutoWidth()
 						.VAlign(VAlign_Center)
@@ -303,68 +432,130 @@ void STheatreTimeline::BuildWidget()
 							})
 							.OnBackClicked(this, &STheatreTimeline::OnSceneButtonClicked)
 						]
+						// "/ Take01" breadcrumb segment -- the active take for whichever camera the
+						// Camera Console is bound to. Shown only while the console is open (mirrors the
+						// Actors/Camera cluster's own Visibility below, just inverted); clicking it opens
+						// the take list (MakeTakesSheetContent) instead of the row-click popup 1c
+						// originally had, which is dropped.
 						+ SHorizontalBox::Slot()
 						.AutoWidth()
-						.Padding(16.f, 0.f, 0.f, 0.f)
-						[
-							SNew(SBorder)
-							.BorderBackgroundColor(this, &STheatreTimeline::GetActorFilterBackgroundColour)
-							[
-								SNew(STheatreIconButton)
-								.bFlat(true)
-								.CornerRadius(6.f)
-								.Width(0.f)
-								.Height(0.f)
-								.Label(FText::FromString("Actors"))
-								.OnClicked(this, &STheatreTimeline::FilterActors)
-							]
-						]
-						+ SHorizontalBox::Slot()
-						.AutoWidth()
-						.Padding(5,0)
 						.VAlign(VAlign_Center)
 						[
-							SNew(STextBlock)
-							.Text(FText::FromString("|"))
-							.Font(FTheatreAppStyle::Get().GetFontStyle("Theatre.Font.Label"))
-							.ColorAndOpacity(FSlateColor(FTheatreAppStyle::Get().GetColor("Theatre.Colours.TextMuted")))
-						]
-						+ SHorizontalBox::Slot()
-						.AutoWidth()
-						[
-							SNew(SBorder)
-							.BorderBackgroundColor(this, &STheatreTimeline::GetCameraFilterBackgroundColour)
-							[
-								SNew(STheatreIconButton)
-								.bFlat(true)
-								.CornerRadius(6.f)
-								.Width(0.f)
-								.Height(0.f)
-								.Label(FText::FromString("Camera"))
-								.OnClicked(this, &STheatreTimeline::FilterCameras)
-							]
-						]
-						// Temporary button, for testing take rendering; remove once no longer needed.
-						+ SHorizontalBox::Slot()
-						.AutoWidth()
-						.Padding(16.f, 0.f, 0.f, 0.f)
-						.VAlign(VAlign_Center)
-						[
-							SNew(STheatreIconButton)
-							.bFlat(true)
-							.CornerRadius(6.f)
-							.Width(0.f)
-							.Height(0.f)
-							.Label(FText::FromString("Add Selected Prim"))
-							.OnClicked_Lambda([this]()
+							SNew(SBox)
+							.Visibility_Lambda([]()
 							{
-								UTheatreTimeline* TL = GEditor->GetEditorSubsystem<UTheatreTimeline>();
-								if (TL && !CurrentPrim.IsEmpty())
-								{
-									TL->AddPrimToCurrentShot(CurrentPrim);
-								}
-								return FReply::Handled();
+								return FTheatreCameraConsoleModule::Get().IsConsoleOverlayOpen() ? EVisibility::Visible : EVisibility::Collapsed;
 							})
+							[
+								SNew(SHorizontalBox)
+								+ SHorizontalBox::Slot().AutoWidth().Padding(6.f, 0.f).VAlign(VAlign_Center)
+								[
+									SNew(STextBlock)
+									.Text(FText::FromString("/"))
+									.Font(FTheatreAppStyle::Get().GetFontStyle("Theatre.Font.Label"))
+									.ColorAndOpacity(FSlateColor(FTheatreAppStyle::Get().GetColor("Theatre.Colours.TextMuted")))
+								]
+								+ SHorizontalBox::Slot().AutoWidth()
+								[
+									SAssignNew(TakeBreadcrumbAnchor, SMenuAnchor)
+									.Placement(MenuPlacement_BelowAnchor)
+									.OnGetMenuContent(this, &STheatreTimeline::MakeTakesSheetContent)
+									[
+										SNew(SButton)
+										.ButtonStyle(FAppStyle::Get(), "NoBorder")
+										.ContentPadding(0.f)
+										.Cursor(EMouseCursor::Default)
+										.OnClicked(this, &STheatreTimeline::OnTakeBreadcrumbClicked)
+										[
+											SNew(STextBlock)
+											.Text(this, &STheatreTimeline::GetActiveTakeLabel)
+											.Font(FTheatreAppStyle::Get().GetFontStyle("Theatre.Font.Label"))
+											.ColorAndOpacity(FSlateColor(FTheatreAppStyle::Get().GetColor("Theatre.Colours.Accent")))
+										]
+									]
+								]
+							]
+						]
+						// Actors/Camera filter + "Add Selected Prim" hide while the Camera Console is
+						// open: the outliner below is already filtered down to just that one camera
+						// (STimelineOutliner's own console poll), so these no longer apply. No rebuild
+						// needed for this -- plain per-frame Visibility, same as everywhere else in this
+						// codebase; STimelineOutliner's row filtering is the part that DOES need a poll,
+						// since which PRIMS show is data, not just visibility.
+						+ SHorizontalBox::Slot()
+						.AutoWidth()
+						[
+							SNew(SBox)
+							.Visibility_Lambda([]()
+							{
+								return FTheatreCameraConsoleModule::Get().IsConsoleOverlayOpen() ? EVisibility::Collapsed : EVisibility::Visible;
+							})
+							[
+								SNew(SHorizontalBox)
+								+ SHorizontalBox::Slot()
+								.AutoWidth()
+								.Padding(16.f, 0.f, 0.f, 0.f)
+								[
+									SNew(SBorder)
+									.BorderBackgroundColor(this, &STheatreTimeline::GetActorFilterBackgroundColour)
+									[
+										SNew(STheatreIconButton)
+										.bFlat(true)
+										.CornerRadius(6.f)
+										.Width(0.f)
+										.Height(0.f)
+										.Label(FText::FromString("Actors"))
+										.OnClicked(this, &STheatreTimeline::FilterActors)
+									]
+								]
+								+ SHorizontalBox::Slot()
+								.AutoWidth()
+								.Padding(5,0)
+								.VAlign(VAlign_Center)
+								[
+									SNew(STextBlock)
+									.Text(FText::FromString("|"))
+									.Font(FTheatreAppStyle::Get().GetFontStyle("Theatre.Font.Label"))
+									.ColorAndOpacity(FSlateColor(FTheatreAppStyle::Get().GetColor("Theatre.Colours.TextMuted")))
+								]
+								+ SHorizontalBox::Slot()
+								.AutoWidth()
+								[
+									SNew(SBorder)
+									.BorderBackgroundColor(this, &STheatreTimeline::GetCameraFilterBackgroundColour)
+									[
+										SNew(STheatreIconButton)
+										.bFlat(true)
+										.CornerRadius(6.f)
+										.Width(0.f)
+										.Height(0.f)
+										.Label(FText::FromString("Camera"))
+										.OnClicked(this, &STheatreTimeline::FilterCameras)
+									]
+								]
+								// Temporary button, for testing take rendering; remove once no longer needed.
+								+ SHorizontalBox::Slot()
+								.AutoWidth()
+								.Padding(16.f, 0.f, 0.f, 0.f)
+								.VAlign(VAlign_Center)
+								[
+									SNew(STheatreIconButton)
+									.bFlat(true)
+									.CornerRadius(6.f)
+									.Width(0.f)
+									.Height(0.f)
+									.Label(FText::FromString("Add Selected Prim"))
+									.OnClicked_Lambda([this]()
+									{
+										UTheatreTimeline* TL = GEditor->GetEditorSubsystem<UTheatreTimeline>();
+										if (TL && !CurrentPrim.IsEmpty())
+										{
+											TL->AddPrimToCurrentShot(CurrentPrim);
+										}
+										return FReply::Handled();
+									})
+								]
+							]
 						]
 					]
 					.CenterContent()
