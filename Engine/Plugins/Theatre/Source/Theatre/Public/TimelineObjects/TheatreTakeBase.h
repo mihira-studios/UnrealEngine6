@@ -153,6 +153,19 @@ public:
 	TObjectPtr<UTheatreShots> GetParentShot() const { return ParentShot; }
 	
 	virtual void SetTakeActiveState(bool bNewActive) { bIsTakeActive = bNewActive; }
+
+	/**
+	 * The take has been removed from its shot.
+	 *
+	 * Clears the active flag, because a take that is out of the shot's lists can never be
+	 * deactivated by anything afterwards - it would stay flagged live, and whatever keys off
+	 * IsTakeActive would keep treating it as such. The deactivation repeats the USD call the
+	 * removal already made (each type's RemoveAnimationPayload and its SetTakeActiveState(false)
+	 * dispatch the same thing with the same arguments), so this adds no new operation.
+	 *
+	 * Override to add per-type teardown; call Super.
+	 */
+	virtual void OnRemovedFromShot() { SetTakeActiveState(false); }
 	
 	bool IsTakeActive() const { return bIsTakeActive; }
   

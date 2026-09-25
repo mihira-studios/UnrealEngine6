@@ -7,8 +7,6 @@
 #include "TheatreSection.generated.h"
 
 
-class ATheatreWaypoint;
-
 /**
  *  
  */
@@ -140,17 +138,52 @@ struct FBoneTransformMap
 };
 
 
+/**
+ * One authored waypoint on a waypoint take's path.
+ *
+ * Value data only: the path is rebuilt from these, never from actors in the level. Waypoint
+ * handles are transient editing actors spawned from this array, so nothing here may reference one.
+ */
+USTRUCT(BlueprintType)
+struct FTheatreWaypoint
+{
+	GENERATED_BODY()
+
+	/* World position, UE cm. */
+	UPROPERTY(EditAnywhere, Category="Section|Waypoints")
+	FVector Location = FVector::ZeroVector;
+
+	/* Seconds spent travelling to the next waypoint. Ignored on the last waypoint. */
+	UPROPERTY(EditAnywhere, Category="Section|Waypoints")
+	float TravelTimeToNext = 1.f;
+
+	/* Seconds held at this waypoint once it is reached. */
+	UPROPERTY(EditAnywhere, Category="Section|Waypoints")
+	float WaitTime = 0.f;
+};
+
+
 USTRUCT(BlueprintType)
 struct FTheatreWaypointSection : public FTheatreTransformSectionBase
 {
 	GENERATED_BODY()
 	
 	UPROPERTY(EditAnywhere, Category="Section|Waypoints")
-	TArray<TSoftObjectPtr<ATheatreWaypoint>> Waypoints;
+	TArray<FTheatreWaypoint> Waypoints;
 	
 	UPROPERTY(EditAnywhere, Category="Section|Waypoints")
 	TMap<FFrameNumber, FBoneTransformMap> BoneTransforms;
-	
+
+	/* Face the prim along the path as it travels. Off by default: the take otherwise starts
+	 * overriding the orientation that composes from master on shots already authored. */
+	UPROPERTY(EditAnywhere, Category="Section|Waypoints")
+	bool bAutoOrient = false;
+
+	/* Correction applied in the prim's own axes on top of the path-facing rotation, for assets whose
+	 * forward is not +X or whose up is not +Z. */
+	UPROPERTY(EditAnywhere, Category="Section|Waypoints")
+	FRotator RotationOffset = FRotator::ZeroRotator;
+
 	virtual FLinearColor GetSectionColour() const override { return FColor::FromHex("#2AA5CD"); }
 	
 };
