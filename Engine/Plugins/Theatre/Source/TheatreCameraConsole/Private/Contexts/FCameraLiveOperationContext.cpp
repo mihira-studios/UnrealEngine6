@@ -10,8 +10,15 @@
 #include "CineCameraActor.h"
 #include "CineCameraComponent.h"
 #include "ITheatreViewportService.h"
+#include "Math/SpringMath.h"
 #include "TheatreStatics.h"
+#include "Systems/TheatreTimeline.h"
 #include "TimelineObjects/TheatreCameraTake.h"
+#include "TimelineObjects/TheatreShots.h"
+#include "TimelineObjects/TheatreTakeBase.h"
+#include "USDClassesModule.h"
+#include "USDStageActor.h"
+#include "USDStageModule.h"
 
 namespace
 {
@@ -20,7 +27,9 @@ namespace
 	// CameraInput.X/Y shape verbatim). New judgment call (recorded in .crew/RUN-STATE-taskB.md):
 	// two-way door, wrong-feel is immediately visible/retunable via the HUD and the stick itself,
 	// not silently-wrong data, so no over-engineering-guard halt applies.
-	constexpr float RollRateDegPerSec = 45.f;          // matches the old DPad-roll rate (LayoutB)
+	// Per explicit user request: same base rate as Pan/Tilt (PanTiltRateDegPerSec) now -- was 45,
+	// independently of that constant, before this change.
+	constexpr float RollRateDegPerSec = 30.f;
 
 	// New console wiring only: Pan/Tilt get the SAME kind of DeltaTime + rate scaling Dolly/Truck/
 	// Pedestal already had (via State->MovementSpeedMultiplier) and Roll already had
@@ -28,12 +37,22 @@ namespace
 	// rate) is frame-rate-dependent and reads as "rushed"/twitchy next to the smoothly-scaled
 	// translation axes; this base rate is then multiplied by State->RotationSpeedMultiplier (D-Pad
 	// Up/Down) the same way translation is scaled by State->MovementSpeedMultiplier (D-Pad
-	// Left/Right).
-	constexpr float PanTiltRateDegPerSec = 60.f;
+	// Left/Right). Per explicit user request, 30 deg/s at 1x (was 60).
+	constexpr float PanTiltRateDegPerSec = 30.f;
 
 	// Base speed MovementSpeedMultiplier scales against -- per explicit user request, the multiplier
-	// itself is capped at 5x (CameraConsoleState.h), so this is the effective speed at 1x.
-	constexpr float MovementSpeedBaseCmPerSec = 200.f;
+	// itself is capped at 5x (CameraConsoleState.h), so this is the effective speed at 1x. Per
+	// explicit user request, 500 cm/s at 1x (was 200).
+	constexpr float MovementSpeedBaseCmPerSec = 500.f;
+
+	// Per explicit user request: while Look Lock is on, R-Stick nudges State->LookLockOffsetUpCm/
+	// RightCm directly instead of Pan/Tilt -- same rate shape as MovementSpeedBaseCmPerSec above,
+	// and clamped to the exact +-5000m range SCameraSheetFocus's own offset sliders use (kept in
+	// sync manually -- that constant lives in that .cpp's own anonymous namespace, not reachable
+	// from here).
+	constexpr float TargetOffsetRateCmPerSec = 500.f;
+	constexpr float TargetOffsetRangeCm = 5000.f * 100.f;
+
 
 	EPhysicalChannel* ChannelForAnalogKey(const FKey& Key)
 	{
@@ -61,12 +80,68 @@ FCameraLiveOperationContext::FCameraLiveOperationContext(AActor* InActor, TShare
 	State->CameraActor = InActor;
 	HudOverlay = FTheatreCameraConsoleModule::Get().GetOrCreateHudOverlay();
 
+	// Per explicit user request: restore wherever the gamepad last left this camera THIS SESSION,
+	// before AUsdStageActor's own resync (triggered by the deselect this construction follows) gets
+	// a chance to snap it back to its authored USD default -- see State->bHasCachedManualPose's own
+	// comment (CameraConsoleState.h) for the full mechanism. Must run before the axis-limit anchor
+	// capture just below, so a restored pose (not the stale default) becomes ClampToAxisLimits'
+	// origin too.
+	if (Actor.IsValid() && State->bHasCachedManualPose)
+	{
+		Actor->SetActorLocation(State->CachedManualLocation);
+		Actor->SetActorRotation(State->CachedManualRotation);
+	}
+
 	// Axis-limit anchor (see ClampToAxisLimits) -- wherever the camera already is the moment
 	// operation starts, not some other origin.
 	if (Actor.IsValid())
 	{
 		BaseLocation = Actor->GetActorLocation();
 		BaseRotation = Actor->GetActorRotation();
+	}
+
+	// Per explicit user report ("target is forgotten" after closing and reopening the console on
+	// the SAME camera, even though the Focus sheet's own buttons/labels still show it as locked):
+	// FTheatreCameraConsoleModule::OpenConsoleForCamera deselects then reselects the camera on
+	// EVERY open (even re-opening on a camera that was already selected/piloted), which destroys
+	// the previous FCameraLiveOperationContext and constructs this fresh one -- but nothing here
+	// re-applied State->bFocusLocked/bLookLocked to the live actor's native tracking settings, so
+	// they sat at a fresh instance's off/Manual default while State (and therefore the console's
+	// own UI, which reads it directly) still said "locked". SCameraSheetFocus::Construct() already
+	// has this exact re-resolve-the-target-then-reapply-the-locks logic, but that sheet widget is
+	// built ONCE and reused via SCameraConsoleSheetHost's switcher -- Construct() never runs again
+	// on a later console open, so it can't be relied on here. Duplicated (not shared) rather than
+	// reaching into that widget's own private ApplyFocusLock/ApplyLookLock, matching this
+	// codebase's existing duplicate-not-share convention between unrelated classes.
+	if (Actor.IsValid() && !State->TrackingTargetPrimPath.IsEmpty())
+	{
+		if (AActor* Resolved = ResolveActorForPrimPathInWorld(Actor->GetWorld(), State->TrackingTargetPrimPath))
+		{
+			State->TrackingTargetActor = Resolved;
+		}
+	}
+	if (State->TrackingTargetActor.IsValid())
+	{
+		// Not while bFocusTouchOverride is set -- reopening the console must not undo a deliberate
+		// "touch focus, own focus" hand-back the operator already made (see that flag's own
+		// comment, CameraConsoleState.h). ApplyFocusLockDistance's own per-tick re-assert respects
+		// the same gate.
+		if (State->bFocusLocked && !State->bFocusTouchOverride)
+		{
+			if (UCineCameraComponent* CineCamera = GetCineCameraComponent())
+			{
+				// Hold current focus; ApplyFocusLockDistance racks from here (see DriveTrackingFocusAtDistance).
+				DriveTrackingFocusAtDistance(CineCamera, CineCamera->FocusSettings.ManualFocusDistance);
+			}
+		}
+		if (State->bLookLocked)
+		{
+			if (ACineCameraActor* CineActor = Cast<ACineCameraActor>(Actor.Get()))
+			{
+				CineActor->LookatTrackingSettings.bEnableLookAtTracking = true;
+				CineActor->LookatTrackingSettings.ActorToTrack = State->TrackingTargetActor.Get();
+			}
+		}
 	}
 
 	// The root context is never itself Push()ed onto a FTheatreCameraContextStack (it OWNS one, for
@@ -81,6 +156,19 @@ FCameraLiveOperationContext::FCameraLiveOperationContext(AActor* InActor, TShare
 
 FCameraLiveOperationContext::~FCameraLiveOperationContext()
 {
+	// Per explicit user request: snapshot wherever the gamepad left this camera before this context
+	// (and with it, the only thing holding that pose against USD every frame) goes away -- the
+	// constructor above re-applies this the next time this same camera is selected. See
+	// State->bHasCachedManualPose's own comment (CameraConsoleState.h) for why this is necessary at
+	// all. Nothing below this point touches the actor's transform, so capturing first vs. last makes
+	// no difference; done here for visibility, right next to what it exists to undo.
+	if (Actor.IsValid())
+	{
+		State->CachedManualLocation = Actor->GetActorLocation();
+		State->CachedManualRotation = Actor->GetActorRotation();
+		State->bHasCachedManualPose = true;
+	}
+
 	// Any transient overlay contexts (menu-nav / target-pick) still on top must be torn down with
 	// this root -- ContextStack::Clear() unregisters everything it holds.
 	ContextStack.Clear();
@@ -142,7 +230,7 @@ void FCameraLiveOperationContext::Tick(const float DeltaTime, FSlateApplication&
 	{
 		ApplyLookLockOffset();
 		ApplyMovementAndRotation(DeltaTime);
-		ApplyFocusLockDistance();
+		ApplyFocusLockDistance(DeltaTime);
 		ApplyFocusNearFar(DeltaTime);
 		// Last, so it's visibly "on top" of everything else -- though order doesn't actually matter
 		// here (see this method's own header comment): it never reads back what it wrote last frame.
@@ -157,7 +245,7 @@ void FCameraLiveOperationContext::Tick(const float DeltaTime, FSlateApplication&
 			SyncDepthOfFieldPreviewVolume(CineCamera);
 			if (State->bDebugAperturePlaneEnabled)
 			{
-				DrawDepthOfFieldRangeDebugPlanes(CineCamera);
+				DrawDepthOfFieldRangeDebugPlanes(CineCamera, State->bUseAsymmetricHyperfocalFormula);
 			}
 		}
 	}
@@ -191,24 +279,102 @@ void FCameraLiveOperationContext::ApplyLookLockOffset()
 	const FVector OperatorOffsetLocal(0.f, State->LookLockOffsetRightCm, State->LookLockOffsetUpCm);
 	CineActor->LookatTrackingSettings.RelativeOffset = BBoxCentreLocal + OperatorOffsetLocal;
 	CineActor->LookatTrackingSettings.bDrawDebugLookAtTrackingPosition = State->bDebugLookAtPointEnabled;
+
+	// Per explicit user request: re-asserted every tick (not just once from SCameraSheetFocus::
+	// ApplyLookLock) so dragging the new "Look Lock smoothing" slider while Look Lock is already
+	// engaged takes effect immediately, instead of only on the next re-lock/console reopen.
+	CineActor->LookatTrackingSettings.LookAtTrackingInterpSpeed = State->LookLockSmoothingSpeed;
 }
 
-void FCameraLiveOperationContext::ApplyFocusLockDistance()
+void FCameraLiveOperationContext::ApplyFocusLockDistance(float DeltaTime)
 {
-	if (!State->bFocusLocked || !State->TrackingTargetActor.IsValid())
-	{
-		return;
-	}
+	// Per explicit user report ("with target and focus lock on, when i move the scrub in the
+	// timeline ... the focus distance goes to zero"): scrubbing calls UTheatreTimeline::Tick's
+	// CurrentUsdStage->SetTime(), which re-evaluates the stage's own composed focusDistance opinion
+	// onto the live component -- and something in the layer stack keeps a stronger focusDistance=0
+	// opinion that wins (CommitLensIntrinsicsToUsd's own documented, still-unresolved finding).
+	// Previously this function bailed out unless FocusMethod was ALREADY Tracking -- exactly the
+	// property an external resync can (and does) reset out from under it. Now gated on
+	// State->bFocusTouchOverride instead (see its own comment) and UNCONDITIONALLY re-asserts
+	// Tracking below, so it self-heals every tick regardless of what a resync just did, while the
+	// "touch focus, own focus" precedent (ApplyFocusNearFar) still sticks via that flag.
 	UCineCameraComponent* CineCamera = GetCineCameraComponent();
-	if (!CineCamera || CineCamera->FocusSettings.FocusMethod != ECameraFocusMethod::Tracking)
+	if (!State->bFocusLocked || !State->TrackingTargetActor.IsValid() || State->bFocusTouchOverride || !CineCamera)
 	{
+		// Focus Lock isn't driving focus -- re-engaging must reseed the rack from wherever focus is then.
+		State->bFocusRackPrimed = false;
 		return;
 	}
 
 	AActor* Target = State->TrackingTargetActor.Get();
 	FVector Origin, BoxExtent;
 	Target->GetActorBounds(/*bOnlyCollidingComponents*/ false, Origin, BoxExtent);
-	CineCamera->FocusSettings.ManualFocusDistance = FVector::Dist(Actor->GetActorLocation(), Origin);
+
+	// Per explicit user report ("focus distance is wrong... debug plane doesn't appear at the
+	// target... target appears blur"): UCineCameraComponent::GetDesiredFocusDistance -- what the
+	// ENGINE's own debug focus plane calls, in-editor, completely independently of the
+	// ManualFocusDistance this function writes -- computes its OWN focus point as
+	// TrackedActor->GetActorTransform().TransformPosition(TrackingFocusSettings.RelativeOffset),
+	// which this function never set, so it defaulted to the target's raw PIVOT (often at its feet
+	// for a character) instead of its bounding-box centre. It then measures DEPTH along the
+	// camera's forward axis (FMath::PointDistToLine), not straight-line distance. Both mismatches
+	// -- wrong point AND wrong distance metric -- meant ManualFocusDistance (what actually drives
+	// the DOF blur via SyncDepthOfFieldPreviewVolume) never agreed with what the engine's own debug
+	// visualization showed. Fixed both here, mirroring RecomputeLookAtOffset's own bbox-centre
+	// local-space offset exactly, and the engine's own axis-projected-depth formula exactly, so
+	// this function's computed distance is now the SAME value the native path would compute.
+	// (The engine no longer tracks the actor itself at all -- see DriveTrackingFocusAtDistance below.)
+	const FVector CameraLocation = Actor->GetActorLocation();
+	const FVector CameraForward = Actor->GetActorForwardVector();
+	const bool bTargetBehindCamera = FVector::DotProduct(CameraForward, Origin - CameraLocation) < 0.f;
+	float TargetDistance;
+	if (bTargetBehindCamera)
+	{
+		TargetDistance = 0.f;
+	}
+	else
+	{
+		FVector OutClosestPoint;
+		FMath::PointDistToLine(Origin, CameraForward, CameraLocation, OutClosestPoint);
+		TargetDistance = (OutClosestPoint - CameraLocation).Size();
+	}
+
+	// Per explicit user request: switching to a different tracked target while Focus Lock is on used
+	// to snap ManualFocusDistance straight to the new target's distance -- visibly jarring. While
+	// State->bSmoothFocus is on, rack instead. See FocusRackOffset's own comment (CameraConsoleState.h)
+	// for why this springs an OFFSET from the live target distance rather than the distance itself.
+	if (!State->bFocusRackPrimed)
+	{
+		// (Re)engaging: seed from the component's current focus so re-locking racks from there too.
+		// A non-positive value is the USD-resync "focusDistance=0" artifact, not a real focus -- skip it.
+		const float CurrentDistance = CineCamera->FocusSettings.ManualFocusDistance;
+		State->FocusRackLastOutput = CurrentDistance > 0.f ? CurrentDistance : TargetDistance;
+		State->FocusRackOffset = State->FocusRackIntermediate = 0.f;
+		State->FocusRackOffsetVelocity = State->FocusRackIntermediateVelocity = 0.f;
+		State->FocusRackTarget = nullptr;
+		State->bFocusRackPrimed = true;
+	}
+	if (State->FocusRackTarget.Get() != Target)
+	{
+		// Target switch (or first engaged tick): re-express the offset against the NEW target so the
+		// output stays continuous. Shifting both spring stages by the same delta keeps a mid-rack
+		// retarget's in-flight velocity, rather than restarting from rest.
+		const float OffsetDelta = (State->FocusRackLastOutput - TargetDistance) - State->FocusRackOffset;
+		State->FocusRackOffset += OffsetDelta;
+		State->FocusRackIntermediate += OffsetDelta;
+		State->FocusRackTarget = Target;
+	}
+
+	// FocusDampingSpeed keeps its slider meaning (higher = snappier, 0 = snap). Per explicit user
+	// request ("much more smoother ... more slow and gradual"), smoothing time = 6 / speed: 2 -> ~3s rack.
+	const float SmoothingTime = State->bSmoothFocus && State->FocusDampingSpeed > 0.f ? 6.f / State->FocusDampingSpeed : 0.f;
+	SpringMath::CriticalDoubleSpringDamper(State->FocusRackOffset, State->FocusRackOffsetVelocity,
+		State->FocusRackIntermediate, State->FocusRackIntermediateVelocity, 0.f, SmoothingTime, DeltaTime);
+
+	State->FocusRackLastOutput = FMath::Max(0.f, TargetDistance + State->FocusRackOffset);
+	// Hands the ENGINE's own Tracking solve (what actually renders the DOF) the racked distance too,
+	// not the target actor -- otherwise it re-measures to the new target and snaps regardless.
+	DriveTrackingFocusAtDistance(CineCamera, State->FocusRackLastOutput);
 }
 
 void FCameraLiveOperationContext::ApplyCameraShake(float DeltaTime)
@@ -266,6 +432,43 @@ bool FCameraLiveOperationContext::IsConsoleWiringActive() const
 	return FTheatreCameraConsoleModule::Get().IsConsoleOverlayOpen();
 }
 
+bool FCameraLiveOperationContext::IsCameraTakeCurrentlyPlayingBack() const
+{
+	// We ARE the one driving this actor right now (via the recording overlay pushed on top of
+	// this same root context) -- never suppress Follow for the actor actively being captured.
+	if (UTheatreCameraTake::bIsRecording())
+	{
+		return false;
+	}
+
+	UTheatreTimeline* Timeline = GEditor ? GEditor->GetEditorSubsystem<UTheatreTimeline>() : nullptr;
+	if (!Timeline || Timeline->GetCurrentPlaybackState() != ETheatrePlaybackState::Playing)
+	{
+		return false;
+	}
+
+	UTheatreShots* Shot = Timeline->GetCurrentShot();
+	if (!Shot || !Actor.IsValid())
+	{
+		return false;
+	}
+
+	IUsdStageModule* UsdStageModule = FModuleManager::GetModulePtr<IUsdStageModule>(TEXT("USDStage"));
+	if (!UsdStageModule)
+	{
+		return false;
+	}
+	AUsdStageActor& UsdStageActor = UsdStageModule->GetUsdStageActor(IUsdClassesModule::GetCurrentWorld());
+	const FString CamPrim = UsdStageActor.GetSourcePrimPath(Actor.Get());
+	if (CamPrim.IsEmpty())
+	{
+		return false;
+	}
+
+	UTheatreTakeBase* ActiveTake = Shot->GetActiveTakeForPrim(CamPrim);
+	return ActiveTake && !ActiveTake->GetTakeFilePath().IsEmpty();
+}
+
 void FCameraLiveOperationContext::ApplyMovementAndRotation(float DeltaTime)
 {
 	const bool bConsoleWiring = IsConsoleWiringActive();
@@ -292,38 +495,41 @@ void FCameraLiveOperationContext::ApplyMovementAndRotation(float DeltaTime)
 	// rate-scaling below, via FMath::FInterpTo -- damping an already-DeltaTime-scaled per-frame
 	// delta instead would behave inconsistently across framerates. Deliberately independent of
 	// Manual/Tracking mode and shot type: State->bSmoothTranslation/bSmoothRotation are the ONLY
-	// gates, unlike bSmoothTargetTransition (which only eases Look Lock's OWN rotation on a target
-	// change). While a toggle is off, its accumulator is kept in sync with the raw input rather than
+	// gates (bSmoothRotation also gates Look Lock's own target-transition rotation ease -- see
+	// SCameraSheetFocus::ApplyLookLock). While a toggle is off, its accumulator is kept in sync with the raw input rather than
 	// left stale, so turning it on doesn't snap from wherever it last was. Damping sensitivity is a
 	// per-axis-group slider now (State->TranslationDampingSpeed/RotationDampingSpeed, Shot Type
-	// sheet), not a shared fixed constant.
+	// sheet), not a shared fixed constant. The accumulator itself lives on State, not a private
+	// member here (per explicit user report: recording while smoothing is on plays back jerky) --
+	// FCameraTakeRecordingContext reads/writes the SAME accumulator, so starting/stopping a
+	// recording mid-move doesn't reset it to zero and bake a ramp-up glitch into the take.
 	if (State->bSmoothTranslation)
 	{
 		const float Speed = State->TranslationDampingSpeed;
-		SmoothedStickTranslation.X = FMath::FInterpTo(SmoothedStickTranslation.X, RawDolly, DeltaTime, Speed);
-		SmoothedStickTranslation.Y = FMath::FInterpTo(SmoothedStickTranslation.Y, RawTruck, DeltaTime, Speed);
-		SmoothedStickTranslation.Z = FMath::FInterpTo(SmoothedStickTranslation.Z, RawPedestal, DeltaTime, Speed);
-		RawDolly = SmoothedStickTranslation.X;
-		RawTruck = SmoothedStickTranslation.Y;
-		RawPedestal = SmoothedStickTranslation.Z;
+		State->SmoothedStickTranslation.X = FMath::FInterpTo(State->SmoothedStickTranslation.X, RawDolly, DeltaTime, Speed);
+		State->SmoothedStickTranslation.Y = FMath::FInterpTo(State->SmoothedStickTranslation.Y, RawTruck, DeltaTime, Speed);
+		State->SmoothedStickTranslation.Z = FMath::FInterpTo(State->SmoothedStickTranslation.Z, RawPedestal, DeltaTime, Speed);
+		RawDolly = State->SmoothedStickTranslation.X;
+		RawTruck = State->SmoothedStickTranslation.Y;
+		RawPedestal = State->SmoothedStickTranslation.Z;
 	}
 	else
 	{
-		SmoothedStickTranslation = FVector(RawDolly, RawTruck, RawPedestal);
+		State->SmoothedStickTranslation = FVector(RawDolly, RawTruck, RawPedestal);
 	}
 	if (State->bSmoothRotation)
 	{
 		const float Speed = State->RotationDampingSpeed;
-		SmoothedStickRotation.X = FMath::FInterpTo(SmoothedStickRotation.X, RawPanStick, DeltaTime, Speed);
-		SmoothedStickRotation.Y = FMath::FInterpTo(SmoothedStickRotation.Y, RawTiltStick, DeltaTime, Speed);
-		SmoothedStickRotation.Z = FMath::FInterpTo(SmoothedStickRotation.Z, RawRollStick, DeltaTime, Speed);
-		RawPanStick = SmoothedStickRotation.X;
-		RawTiltStick = SmoothedStickRotation.Y;
-		RawRollStick = SmoothedStickRotation.Z;
+		State->SmoothedStickRotation.X = FMath::FInterpTo(State->SmoothedStickRotation.X, RawPanStick, DeltaTime, Speed);
+		State->SmoothedStickRotation.Y = FMath::FInterpTo(State->SmoothedStickRotation.Y, RawTiltStick, DeltaTime, Speed);
+		State->SmoothedStickRotation.Z = FMath::FInterpTo(State->SmoothedStickRotation.Z, RawRollStick, DeltaTime, Speed);
+		RawPanStick = State->SmoothedStickRotation.X;
+		RawTiltStick = State->SmoothedStickRotation.Y;
+		RawRollStick = State->SmoothedStickRotation.Z;
 	}
 	else
 	{
-		SmoothedStickRotation = FVector(RawPanStick, RawTiltStick, RawRollStick);
+		State->SmoothedStickRotation = FVector(RawPanStick, RawTiltStick, RawRollStick);
 	}
 
 	float PanValue, TiltValue, RollValue, DollyValue, TruckValue, PedestalValue;
@@ -372,13 +578,25 @@ void FCameraLiveOperationContext::ApplyMovementAndRotation(float DeltaTime)
 	// reframes that noted offset itself instead of being locked out. See the NewLocation override
 	// further down (after ClampToAxisLimits) for the actual mechanism -- this flag is only computed
 	// here for that block, and for the Zolly dolly-zoom block below, to use.
-	const bool bFollowActive = State->bFollowEnabled && State->TrackingTargetActor.IsValid();
+	// Per explicit user report ("recording with Follow enabled plays back jittery"): also false
+	// while a real recorded take is actively playing back on this camera -- see
+	// IsCameraTakeCurrentlyPlayingBack's own comment for the full rationale (Follow's live
+	// re-computation and the recorded curve are two genuinely different trajectories, unlike Look
+	// Lock's, so fighting for the same transform every tick shows up as jitter).
+	const bool bFollowActive = State->bFollowEnabled && State->TrackingTargetActor.IsValid() && !IsCameraTakeCurrentlyPlayingBack();
 
 	// Per explicit user request: while Look Lock is on, ACineCameraActor::Tick's own native
 	// LookatTrackingSettings recomputation already overwrites Pan/Tilt every frame regardless of
-	// anything below -- manual R-Stick/LB-RB input on those SAME axes was already a dead no-op, just
-	// a silent one. This makes it explicit. Zolly instead hands L-Stick UP/DOWN a genuinely different
-	// job (the dolly-zoom block near the end of this function) rather than losing input entirely.
+	// anything below -- manual R-Stick input on those SAME axes was already a dead no-op, just a
+	// silent one. Per a later explicit user report ("R-Stick is getting Disabled [when Look Lock is
+	// enabled]... enable it only when look lock is enabled else keep it as it is"): rather than just
+	// discarding that now-idle R-Stick input, it's repurposed here to nudge the Target Offset
+	// directly -- Up/Down (R-Stick Y) -> LookLockOffsetUpCm, Left/Right (R-Stick X) ->
+	// LookLockOffsetRightCm (SCameraSheetFocus's own TARGET OFFSET sliders read/write the SAME two
+	// fields, so a stick nudge and a slider drag are interchangeable). LB/RB (Roll) has no such
+	// repurposing and stays simply zeroed. Zolly instead hands L-Stick UP/DOWN a genuinely different
+	// job (the dolly-zoom block near the end of this function) rather than losing input entirely, so
+	// this whole block (Roll-zero AND the R-Stick repurposing) is skipped for it, same as before.
 	// Driven by bLookLocked ALONE -- not by which target is selected, nor by Focus Lock -- matching
 	// OverrideTrackingOnTouchIfNeeded's own existing bLookLocked-only gate right below.
 	const bool bLookLockOverride = State->bLookLocked;
@@ -387,6 +605,33 @@ void FCameraLiveOperationContext::ApplyMovementAndRotation(float DeltaTime)
 		PanValue = 0.f;
 		TiltValue = 0.f;
 		RollValue = 0.f;
+
+		// Read fresh via GetChannelValue (not the RawPanStick/RawTiltStick above, which may already
+		// carry bSmoothRotation's OWN easing) and damped instead by Smooth TRANSLATION per explicit
+		// user request -- this drives a spatial offset, not a rotation, so it uses
+		// TranslationDampingSpeed and its own accumulator (State->SmoothedTargetOffsetStick), fully
+		// independent of the rotation-smoothing pipeline.
+		float RawOffsetX = GetChannelValue(EPhysicalChannel::RS_X);
+		float RawOffsetY = GetChannelValue(EPhysicalChannel::RS_Y);
+		if (State->bSmoothTranslation)
+		{
+			const float OffsetSmoothSpeed = State->TranslationDampingSpeed;
+			State->SmoothedTargetOffsetStick.X = FMath::FInterpTo(State->SmoothedTargetOffsetStick.X, RawOffsetX, DeltaTime, OffsetSmoothSpeed);
+			State->SmoothedTargetOffsetStick.Y = FMath::FInterpTo(State->SmoothedTargetOffsetStick.Y, RawOffsetY, DeltaTime, OffsetSmoothSpeed);
+			RawOffsetX = State->SmoothedTargetOffsetStick.X;
+			RawOffsetY = State->SmoothedTargetOffsetStick.Y;
+		}
+		else
+		{
+			State->SmoothedTargetOffsetStick = FVector2D(RawOffsetX, RawOffsetY);
+		}
+
+		State->LookLockOffsetRightCm = FMath::Clamp(
+			State->LookLockOffsetRightCm + RawOffsetX * TargetOffsetRateCmPerSec * DeltaTime,
+			-TargetOffsetRangeCm, TargetOffsetRangeCm);
+		State->LookLockOffsetUpCm = FMath::Clamp(
+			State->LookLockOffsetUpCm + RawOffsetY * TargetOffsetRateCmPerSec * DeltaTime,
+			-TargetOffsetRangeCm, TargetOffsetRangeCm);
 	}
 	// Per explicit user request ("Zolly is perfectly made when in tracking, use the same when
 	// manual"): Zolly's dolly-zoom coupling is now this shot's PERMANENT identity, not conditional on
@@ -468,7 +713,16 @@ void FCameraLiveOperationContext::ApplyMovementAndRotation(float DeltaTime)
 	// so a Direction-sheet edit doesn't get silently overwritten by this Tick's own recompute.
 	if (bFollowActive)
 	{
-		const FVector TargetLocation = State->TrackingTargetActor->GetActorLocation();
+		// Per diagnosis (logged live values showed TargetLocation frozen at (0,0,0) every tick,
+		// exactly matching the "camera never moves" report): GetActorLocation() reads the target's
+		// ROOT actor transform, which for a USD-driven character stays fixed wherever it was spawned
+		// -- the actual animated motion lives on the skeletal mesh component, not the actor root.
+		// Look Lock never had this problem because ApplyLookLockOffset (above) already measures the
+		// target via GetActorBounds()'s world-space Origin instead of GetActorLocation() -- Follow
+		// now does the same, so it tracks the same live position Look Lock does.
+		FVector BoundsOrigin, BoundsExtent;
+		State->TrackingTargetActor->GetActorBounds(/*bOnlyCollidingComponents*/ false, BoundsOrigin, BoundsExtent);
+		const FVector TargetLocation = BoundsOrigin;
 		if (!State->bFollowAnchorValid || State->FollowAnchorTarget != State->TrackingTargetActor)
 		{
 			State->FollowOffset = OldActorLocation - TargetLocation;
@@ -478,7 +732,18 @@ void FCameraLiveOperationContext::ApplyMovementAndRotation(float DeltaTime)
 		else
 		{
 			State->FollowOffset += NewLocation - OldActorLocation;
-			NewLocation = TargetLocation + State->FollowOffset;
+			// Per explicit user report ("play appears jittery" with Follow on): the target's
+			// GetActorBounds() position only actually changes once per FIXED-STEP USD frame
+			// (UTheatreTimeline::Tick's SetTime() calls), not once per render tick -- snapping
+			// NewLocation straight to it every render tick meant the camera sat still, then jumped,
+			// in lockstep with the stage's own lower update rate. Look Lock never showed this because
+			// native ACineCameraActor::Tick already eases its rotation via RInterpTo; this eases the
+			// translation the same way, toward State->FollowSmoothingSpeed -- its own dedicated,
+			// operator-adjustable slider (SCameraSheetFocus, visible only while Follow is on) --
+			// unconditional (not gated on State->bSmoothTranslation), since this isn't the operator's
+			// stick-feel preference, it's smoothing out the target data's own update cadence.
+			const FVector DesiredFollowLocation = TargetLocation + State->FollowOffset;
+			NewLocation = FMath::VInterpTo(OldActorLocation, DesiredFollowLocation, DeltaTime, State->FollowSmoothingSpeed);
 		}
 	}
 	else
@@ -521,12 +786,13 @@ void FCameraLiveOperationContext::ApplyMovementAndRotation(float DeltaTime)
 			else if (bFollowActive)
 			{
 				// Per explicit user request: Follow gives Zolly a real target-relative distance to
-				// react to even without Look Lock also being on -- measured to the target's plain
-				// actor location (Look Lock's own look-at point needs LookatTrackingSettings, which is
-				// only meaningfully configured while Look Lock itself is engaged).
-				const FVector TargetLocation = State->TrackingTargetActor->GetActorLocation();
-				OldDistance = FVector::Dist(OldActorLocation, TargetLocation);
-				NewDistance = FVector::Dist(NewLocation, TargetLocation);
+				// react to even without Look Lock also being on -- measured to the target's live
+				// bounding-box origin (same fix/reasoning as the Follow block above), not
+				// GetActorLocation(), which stays frozen at spawn for a USD-driven character.
+				FVector BoundsOrigin, BoundsExtent;
+				State->TrackingTargetActor->GetActorBounds(/*bOnlyCollidingComponents*/ false, BoundsOrigin, BoundsExtent);
+				OldDistance = FVector::Dist(OldActorLocation, BoundsOrigin);
+				NewDistance = FVector::Dist(NewLocation, BoundsOrigin);
 				bHaveDistance = true;
 			}
 
@@ -656,13 +922,45 @@ void FCameraLiveOperationContext::ApplyFocusNearFar(float DeltaTime)
 	if (bFocusNear || bFocusFar)
 	{
 		CineCamera->FocusSettings.FocusMethod = ECameraFocusMethod::Manual;
-		const float FocusDelta = (bFocusFar ? 1.f : -1.f) * 50.f * DeltaTime;
-		CineCamera->FocusSettings.ManualFocusDistance = FMath::Max(0.f, CineCamera->FocusSettings.ManualFocusDistance + FocusDelta);
+		// "Touch focus, own focus": tells ApplyFocusLockDistance to stand down, even though it now
+		// unconditionally re-asserts Tracking every tick otherwise (see that function's own comment
+		// on State->bFocusTouchOverride). Only cleared by SCameraSheetFocus::ApplyFocusLock(true).
+		State->bFocusTouchOverride = true;
+		// Per explicit user request: 25 cm/s base rate at 1x (was a flat, unscaled 50), now scaled
+		// by State->FocusSpeedMultiplier -- the repurposed former "Zoom speed" slider (Advanced
+		// Settings), which had gone fully orphaned once Zolly's dolly-zoom became unconditional.
+		const float FocusDelta = (bFocusFar ? 1.f : -1.f) * 25.f * State->FocusSpeedMultiplier * DeltaTime;
+		// Floors at 1cm, not 0 -- see the self-heal block below, which treats an EXACT 0 as
+		// unambiguous proof of an external stomp (never something this rack could itself produce).
+		CineCamera->FocusSettings.ManualFocusDistance = FMath::Max(1.f, CineCamera->FocusSettings.ManualFocusDistance + FocusDelta);
 		FocusDebugTimer = 2.f;
 	}
 	else if (FocusDebugTimer > 0.f)
 	{
 		FocusDebugTimer = FMath::Max(0.f, FocusDebugTimer - DeltaTime);
+	}
+
+	// Per explicit user report ("mode is manual -- start at 250, timeline scrub moves it [to
+	// zero]"): the SAME root cause ApplyFocusLockDistance already self-heals against for Tracking
+	// mode (scrubbing calls UTheatreTimeline::Tick's CurrentUsdStage->SetTime(), which re-composes
+	// the layer stack's own focusDistance opinion onto the live component every time it fires) hits
+	// Manual mode too -- it just had no equivalent protection at all. Remember the last genuinely-
+	// positive value seen (the operator's own Lens-pill dial, or FixUpDegenerateCameraFocusDistances'
+	// own 250m/remembered default already having been applied), and snap straight back to it the
+	// instant the live value reads as exactly non-positive -- only an external stomp can produce
+	// that now that the X/Y rack above floors at 1cm, never 0.
+	if (CineCamera->FocusSettings.FocusMethod == ECameraFocusMethod::Manual)
+	{
+		if (CineCamera->FocusSettings.ManualFocusDistance > 0.f)
+		{
+			State->LastKnownGoodManualFocusDistanceCm = CineCamera->FocusSettings.ManualFocusDistance;
+		}
+		else
+		{
+			CineCamera->FocusSettings.ManualFocusDistance = State->LastKnownGoodManualFocusDistanceCm > 0.f
+				? State->LastKnownGoodManualFocusDistanceCm
+				: 250.f * 100.f; // 250m fallback, matches FixUpDegenerateCameraFocusDistances' own default
+		}
 	}
 
 	// Per explicit user request: Advanced Settings' persistent toggle wins outright; otherwise

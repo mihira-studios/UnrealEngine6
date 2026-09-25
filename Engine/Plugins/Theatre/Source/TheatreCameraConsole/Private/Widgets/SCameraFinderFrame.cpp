@@ -123,6 +123,7 @@ void SCameraFinderFrame::Construct(const FArguments& InArgs)
 	AspectRatioWeightPx = InArgs._AspectRatioWeightPx;
 	AspectRatioColorOverride = InArgs._AspectRatioColorOverride;
 	bAspectRatioFill = InArgs._bAspectRatioFill;
+	AspectRatioFillOpacityPercent = InArgs._AspectRatioFillOpacityPercent;
 
 	SetCanTick(false);
 }
@@ -256,7 +257,10 @@ int32 SCameraFinderFrame::OnPaint(const FPaintArgs& Args, const FGeometry& Allot
 		if (bAspectRatioFill.Get(false) && ActiveAspectBox.IsSet())
 		{
 			const FBox2D& ActiveBox = ActiveAspectBox.GetValue();
-			const FLinearColor FillColor(0.f, 0.f, 0.f, 0.6f);
+			// Per explicit user request: was a flat, hardcoded 0.6 alpha; now Advanced Settings'
+			// own opacity slider (default 45%, a bit more transparent than the old fixed 60%).
+			const float FillAlpha = FMath::Clamp(AspectRatioFillOpacityPercent.Get(45.f) / 100.f, 0.f, 1.f);
+			const FLinearColor FillColor(0.f, 0.f, 0.f, FillAlpha);
 			DrawFilledBox(OutDrawElements, LayerId, AllottedGeometry, FBox2D(SensorBox.Min, FVector2D(SensorBox.Max.X, ActiveBox.Min.Y)), FillColor); // top
 			DrawFilledBox(OutDrawElements, LayerId, AllottedGeometry, FBox2D(FVector2D(SensorBox.Min.X, ActiveBox.Max.Y), SensorBox.Max), FillColor); // bottom
 			DrawFilledBox(OutDrawElements, LayerId, AllottedGeometry, FBox2D(FVector2D(SensorBox.Min.X, ActiveBox.Min.Y), FVector2D(ActiveBox.Min.X, ActiveBox.Max.Y)), FillColor); // left

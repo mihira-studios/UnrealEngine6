@@ -20,7 +20,7 @@ public:
 	void Construct(const FArguments& InArgs, TSharedRef<FCameraConsoleState> InState);
 
 private:
-	TSharedRef<SWidget> MakeShotCard(const FName& ShotId, const FText& Name, const FText& Description);
+	TSharedRef<SWidget> MakeShotCard(const FName& ShotId, const FText& Name, const FText& Description, FName IconStyleKey);
 	FReply OnShotCardClicked(FName ShotId);
 	FSlateColor GetCardTint(FName ShotId) const;
 	TSharedRef<SWidget> BuildBindingTable() const;
@@ -48,6 +48,9 @@ private:
 	// revert button in SCameraSheetFocus. ---
 	FReply OnRevertTranslationDampingClicked();
 	FReply OnRevertRotationDampingClicked();
+	/** Same "revert the dial, not the on/off" shape as the two above, for Smooth Focus's own
+	 *  FocusDampingSpeed slider (added inline with its toggle per a later explicit user request). */
+	FReply OnRevertFocusDampingClicked();
 
 	TSharedPtr<FCameraConsoleState> State;
 	/** Swapped via SetContent() when a different shot card is clicked, rather than rebuilding this

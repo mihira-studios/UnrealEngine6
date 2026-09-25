@@ -12,6 +12,7 @@
 #include "Widgets/STheatreIconToggleButton.h"
 
 #include "Widgets/SBoxPanel.h"
+#include "Widgets/Images/SImage.h"
 #include "Widgets/Input/SButton.h"
 #include "Widgets/Layout/SBorder.h"
 #include "Widgets/Layout/SBox.h"
@@ -26,7 +27,7 @@ void SCameraSheetShot::Construct(const FArguments& InArgs, TSharedRef<FCameraCon
 	TSharedRef<SHorizontalBox> Cards = SNew(SHorizontalBox);
 	for (const FShotTypeDefinition& Shot : GetShotTypeDefinitions())
 	{
-		Cards->AddSlot().FillWidth(1.f).Padding(3.f, 0.f)[ MakeShotCard(Shot.Id, Shot.DisplayName, Shot.Description) ];
+		Cards->AddSlot().FillWidth(1.f).Padding(3.f, 0.f)[ MakeShotCard(Shot.Id, Shot.DisplayName, Shot.Description, Shot.IconStyleKey) ];
 	}
 
 	ChildSlot
@@ -78,7 +79,9 @@ void SCameraSheetShot::Construct(const FArguments& InArgs, TSharedRef<FCameraCon
 			+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 0.f, 0.f, 6.f)
 			[
 				SNew(SHorizontalBox)
-				.IsEnabled_Lambda([this]() { return State->bCameraShakeEnabled; })
+				// Per explicit user request: Collapsed (not just disabled) while Shake is off, so the
+				// presets/intensity only take up space once there's something for them to control.
+				.Visibility_Lambda([this]() { return State->bCameraShakeEnabled ? EVisibility::Visible : EVisibility::Collapsed; })
 				+ SHorizontalBox::Slot().AutoWidth().Padding(0.f, 0.f, 2.f, 0.f)[ MakeShakePresetChip(LOCTEXT("ShakeHandheldSubtle", "Handheld – Subtle"), TEXT("HandheldSubtle")) ]
 				+ SHorizontalBox::Slot().AutoWidth().Padding(0.f, 0.f, 2.f, 0.f)[ MakeShakePresetChip(LOCTEXT("ShakeHandheldHeavy", "Handheld – Heavy"), TEXT("HandheldHeavy")) ]
 				+ SHorizontalBox::Slot().AutoWidth().Padding(0.f, 0.f, 2.f, 0.f)[ MakeShakePresetChip(LOCTEXT("ShakeSteadicam", "Steadicam"), TEXT("Steadicam")) ]
@@ -94,7 +97,8 @@ void SCameraSheetShot::Construct(const FArguments& InArgs, TSharedRef<FCameraCon
 				.StepSize(5.f)
 				.Value_Lambda([this]() { return State->CameraShakeIntensity; })
 				.OnValueChanged_Lambda([this](float V) { State->CameraShakeIntensity = V; })
-				.IsEnabled_Lambda([this]() { return State->bCameraShakeEnabled; })
+				// Per explicit user request: Collapsed (not just disabled) while Shake is off.
+				.Visibility_Lambda([this]() { return State->bCameraShakeEnabled ? EVisibility::Visible : EVisibility::Collapsed; })
 			]
 		]
 		// Smooth Input -- per explicit user request: "lazy" dampening of the RAW gamepad stick,
@@ -113,10 +117,14 @@ void SCameraSheetShot::Construct(const FArguments& InArgs, TSharedRef<FCameraCon
 				.Font(FTheatreAppStyle::Get().GetFontStyle("Theatre.Font.Small"))
 				.ColorAndOpacity(FSlateColor(FTheatreAppStyle::Get().GetColor("Theatre.Colours.TextMuted")))
 			]
+			// Per explicit user request: the 3 enable toggles now sit in a single inline row (same
+			// idiom as the Focus/Look Lock/Follow row on the Mode sheet), with each axis group's own
+			// damping slider appearing BELOW this row -- Collapsed (not just disabled) unless that
+			// specific toggle is on, so only the sliders that are actually live take up space.
 			+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 0.f, 0.f, 6.f)
 			[
 				SNew(SHorizontalBox)
-				+ SHorizontalBox::Slot().AutoWidth().Padding(0.f, 0.f, 6.f, 0.f)
+				+ SHorizontalBox::Slot().FillWidth(1.f).Padding(0.f, 0.f, 3.f, 0.f)
 				[
 					SNew(STheatreIconToggleButton)
 					.bFlat(true)
@@ -127,6 +135,33 @@ void SCameraSheetShot::Construct(const FArguments& InArgs, TSharedRef<FCameraCon
 					.bIsToggled(State->bSmoothTranslation)
 					.OnToggled_Lambda([this](bool bNewValue) { State->bSmoothTranslation = bNewValue; })
 				]
+				+ SHorizontalBox::Slot().FillWidth(1.f).Padding(0.f, 0.f, 3.f, 0.f)
+				[
+					SNew(STheatreIconToggleButton)
+					.bFlat(true)
+					.Width(0.f)
+					.Height(32.f)
+					.CornerRadius(8.f)
+					.Label(LOCTEXT("SmoothRotation", "Smooth Rotation"))
+					.bIsToggled(State->bSmoothRotation)
+					.OnToggled_Lambda([this](bool bNewValue) { State->bSmoothRotation = bNewValue; })
+				]
+				+ SHorizontalBox::Slot().FillWidth(1.f)
+				[
+					SNew(STheatreIconToggleButton)
+					.bFlat(true)
+					.Width(0.f)
+					.Height(32.f)
+					.CornerRadius(8.f)
+					.Label(LOCTEXT("SmoothFocus", "Smooth Focus"))
+					.bIsToggled(State->bSmoothFocus)
+					.OnToggled_Lambda([this](bool bNewValue) { State->bSmoothFocus = bNewValue; })
+				]
+			]
+			+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 1.f)
+			[
+				SNew(SHorizontalBox)
+				.Visibility_Lambda([this]() { return State->bSmoothTranslation ? EVisibility::Visible : EVisibility::Collapsed; })
 				+ SHorizontalBox::Slot().FillWidth(1.f).VAlign(VAlign_Center).Padding(0.f, 0.f, 4.f, 0.f)
 				[
 					SNew(SCameraScrubStrip)
@@ -134,7 +169,6 @@ void SCameraSheetShot::Construct(const FArguments& InArgs, TSharedRef<FCameraCon
 					.MinValue(1.f).MaxValue(20.f).StepSize(0.5f)
 					.Value_Lambda([this]() { return State->TranslationDampingSpeed; })
 					.OnValueChanged_Lambda([this](float V) { State->TranslationDampingSpeed = V; })
-					.IsEnabled_Lambda([this]() { return State->bSmoothTranslation; })
 				]
 				+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)
 				[
@@ -152,20 +186,10 @@ void SCameraSheetShot::Construct(const FArguments& InArgs, TSharedRef<FCameraCon
 					.OnClicked(this, &SCameraSheetShot::OnRevertTranslationDampingClicked)
 				]
 			]
-			+ SVerticalBox::Slot().AutoHeight()
+			+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 1.f)
 			[
 				SNew(SHorizontalBox)
-				+ SHorizontalBox::Slot().AutoWidth().Padding(0.f, 0.f, 6.f, 0.f)
-				[
-					SNew(STheatreIconToggleButton)
-					.bFlat(true)
-					.Width(0.f)
-					.Height(32.f)
-					.CornerRadius(8.f)
-					.Label(LOCTEXT("SmoothRotation", "Smooth Rotation"))
-					.bIsToggled(State->bSmoothRotation)
-					.OnToggled_Lambda([this](bool bNewValue) { State->bSmoothRotation = bNewValue; })
-				]
+				.Visibility_Lambda([this]() { return State->bSmoothRotation ? EVisibility::Visible : EVisibility::Collapsed; })
 				+ SHorizontalBox::Slot().FillWidth(1.f).VAlign(VAlign_Center).Padding(0.f, 0.f, 4.f, 0.f)
 				[
 					SNew(SCameraScrubStrip)
@@ -173,7 +197,6 @@ void SCameraSheetShot::Construct(const FArguments& InArgs, TSharedRef<FCameraCon
 					.MinValue(1.f).MaxValue(20.f).StepSize(0.5f)
 					.Value_Lambda([this]() { return State->RotationDampingSpeed; })
 					.OnValueChanged_Lambda([this](float V) { State->RotationDampingSpeed = V; })
-					.IsEnabled_Lambda([this]() { return State->bSmoothRotation; })
 				]
 				+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)
 				[
@@ -188,11 +211,43 @@ void SCameraSheetShot::Construct(const FArguments& InArgs, TSharedRef<FCameraCon
 					.OnClicked(this, &SCameraSheetShot::OnRevertRotationDampingClicked)
 				]
 			]
+			// Per explicit user request: while Focus Lock is on (Tracking), switching to a different
+			// tracked target currently snaps focus straight to it -- this eases into it instead.
+			// Given its own inline damping-sensitivity slider + revert per a later explicit user
+			// request ("similar to dampening parameter given to smooth translation and smooth
+			// rotation, do the same for smooth focus") -- same row shape as those two above.
+			+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 1.f)
+			[
+				SNew(SHorizontalBox)
+				.Visibility_Lambda([this]() { return State->bSmoothFocus ? EVisibility::Visible : EVisibility::Collapsed; })
+				+ SHorizontalBox::Slot().FillWidth(1.f).VAlign(VAlign_Center).Padding(0.f, 0.f, 4.f, 0.f)
+				[
+					SNew(SCameraScrubStrip)
+					.Label(LOCTEXT("FocusDamping", "Focus damping"))
+					// Per explicit user request: reaches 0 (no damping at all -- speed 0 means a zero rack
+					// smoothing time, which snaps straight to target), unlike Translation/Rotation.
+					.MinValue(0.f).MaxValue(20.f).StepSize(0.5f)
+					.Value_Lambda([this]() { return State->FocusDampingSpeed; })
+					.OnValueChanged_Lambda([this](float V) { State->FocusDampingSpeed = V; })
+				]
+				+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)
+				[
+					SNew(STheatreIconButton)
+					.bFlat(true)
+					.Width(22.f)
+					.Height(22.f)
+					.IconSize(13.f)
+					.CornerRadius(6.f)
+					.IconColor(FSlateColor(FTheatreAppStyle::Get().GetColor("Theatre.Colours.TextSecondary")))
+					.Icon(FTheatreAppStyle::Get().GetBrush("Theatre.Icons.Undo"))
+					.OnClicked(this, &SCameraSheetShot::OnRevertFocusDampingClicked)
+				]
+			]
 		]
 	];
 }
 
-TSharedRef<SWidget> SCameraSheetShot::MakeShotCard(const FName& ShotId, const FText& Name, const FText& Description)
+TSharedRef<SWidget> SCameraSheetShot::MakeShotCard(const FName& ShotId, const FText& Name, const FText& Description, FName IconStyleKey)
 {
 	static const FSlateBrush CardBrush = FTheatreAppStyle::MakeRoundedBrush(FLinearColor::White, 12.f);
 
@@ -210,7 +265,19 @@ TSharedRef<SWidget> SCameraSheetShot::MakeShotCard(const FName& ShotId, const FT
 				SNew(SVerticalBox)
 				+ SVerticalBox::Slot().AutoHeight()
 				[
-					SNew(STextBlock).Text(Name).Font(FTheatreAppStyle::Get().GetFontStyle("Theatre.Font.Label"))
+					// Per explicit user request: this shot type's icon shown next to its name.
+					SNew(SHorizontalBox)
+					+ SHorizontalBox::Slot().AutoWidth().Padding(0.f, 0.f, 6.f, 0.f).VAlign(VAlign_Center)
+					[
+						SNew(SImage)
+						.Image(FTheatreAppStyle::Get().GetBrush(IconStyleKey))
+						.DesiredSizeOverride(FVector2D(16.f, 16.f))
+						.ColorAndOpacity(FSlateColor(FLinearColor::White))
+					]
+					+ SHorizontalBox::Slot().FillWidth(1.f).VAlign(VAlign_Center)
+					[
+						SNew(STextBlock).Text(Name).Font(FTheatreAppStyle::Get().GetFontStyle("Theatre.Font.Label"))
+					]
 				]
 				+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 3.f, 0.f, 0.f)
 				[
@@ -458,7 +525,7 @@ FReply SCameraSheetShot::OnRevertTranslationDampingClicked()
 {
 	if (State.IsValid())
 	{
-		State->TranslationDampingSpeed = 6.f;
+		State->TranslationDampingSpeed = 2.f;
 	}
 	return FReply::Handled();
 }
@@ -467,7 +534,16 @@ FReply SCameraSheetShot::OnRevertRotationDampingClicked()
 {
 	if (State.IsValid())
 	{
-		State->RotationDampingSpeed = 6.f;
+		State->RotationDampingSpeed = 2.f;
+	}
+	return FReply::Handled();
+}
+
+FReply SCameraSheetShot::OnRevertFocusDampingClicked()
+{
+	if (State.IsValid())
+	{
+		State->FocusDampingSpeed = 2.f;
 	}
 	return FReply::Handled();
 }

@@ -112,7 +112,7 @@ struct FCameraConsoleState
 	TSet<ELogicalParam> HeldParams;
 
 	/** Movement speed (Dolly/Truck/Pedestal) multiplier against FCameraLiveOperationContext's fixed
-	 *  200cm/s base -- per explicit user request, a capped-at-5x multiplier (like ZoomSpeedMultiplier
+	 *  500cm/s base -- per explicit user request, a capped-at-5x multiplier (like FocusSpeedMultiplier
 	 *  below) rather than a raw value, clamped to [0.2, 5] and floored so it can never reach zero/
 	 *  negative. D-Pad Left/Right steps it by +-0.25 (FCameraLiveOperationContext::
 	 *  StepMovementSpeed). Shared here (not a private member of one context) specifically so
@@ -121,41 +121,92 @@ struct FCameraConsoleState
 	 *  feel before and during a take"). */
 	float MovementSpeedMultiplier = 2.f;
 
-	/** Rotation speed (Pan/Tilt) multiplier against the fixed 60deg/sec base rate -- per explicit
+	/** Rotation speed (Pan/Tilt) multiplier against the fixed 30deg/sec base rate -- per explicit
 	 *  user request, replaces the old 5-step GearIndex/GearSpeeds scheme (whose fine-grained +-0.05
 	 *  stepper clicks were getting silently swallowed by the snap-to-nearest-of-5 logic, which is
 	 *  why the sheet's own +/- buttons looked disconnected) with a plain continuous multiplier,
-	 *  same shape as MovementSpeedMultiplier/ZoomSpeedMultiplier, capped at 5x. D-Pad Up/Down steps
+	 *  same shape as MovementSpeedMultiplier/FocusSpeedMultiplier, capped at 5x. D-Pad Up/Down steps
 	 *  it by +-0.25 (FCameraLiveOperationContext::StepRotationSpeed). Same sharing rationale as
 	 *  MovementSpeedMultiplier above. */
 	float RotationSpeedMultiplier = 0.5f;
 
-	/** Zoom speed (Zolly's LB/RB focal-length rate), exposed as a continuous multiplier in the
-	 *  Advanced Settings sheet, same shape as MovementSpeedMultiplier/RotationSpeedMultiplier above
-	 *  -- unlike those two there is no D-Pad dial for this one (LB/RB are already spoken for).
-	 *  Shared for the same "same feel live and while recording" reason as the two speed
-	 *  multipliers; read by both FCameraLiveOperationContext::ApplyOpticalChannels and
-	 *  FCameraTakeRecordingContext::ApplyOptics. */
-	float ZoomSpeedMultiplier = 1.f;
+	/** Per explicit user request: repurposes what was the Advanced Settings sheet's "Zoom speed"
+	 *  slider (ZoomSpeedMultiplier) -- that field had gone fully orphaned once Zolly's dolly-zoom
+	 *  became unconditional (its own readers, FCameraLiveOperationContext::ApplyOpticalChannels/
+	 *  FCameraTakeRecordingContext::ApplyOptics, were removed entirely at that point), so there was
+	 *  a dead slider sitting in the UI controlling nothing. Now scales the manual Focus rack's base
+	 *  rate (ApplyFocusNearFar's X/Y near/far buttons) instead -- same continuous-multiplier shape as
+	 *  MovementSpeedMultiplier/RotationSpeedMultiplier above, no D-Pad dial (X/Y are already spoken
+	 *  for). */
+	float FocusSpeedMultiplier = 1.f;
 
 	/** Per explicit user request: "lazy" dampening of the RAW gamepad stick input itself, applied
-	 *  UNCONDITIONALLY regardless of Manual/Tracking mode or shot type -- a global config, distinct
-	 *  from bSmoothTargetTransition below (which only eases Look Lock's OWN rotation when a NEW
-	 *  target is (re)selected). bSmoothTranslation damps L-Stick/LT-RT (Dolly/Truck/Pedestal);
-	 *  bSmoothRotation damps R-Stick/LB-RB (Pan/Tilt/Roll) -- see
-	 *  FCameraLiveOperationContext::ApplyMovementAndRotation's own comment for the exact mechanism
-	 *  (FMath::FInterpTo on the RAW -1..1 stick reading, before rate-scaling, so it behaves
-	 *  consistently across framerates). Both default off, matching today's existing (instant,
-	 *  undamped) feel. */
+	 *  UNCONDITIONALLY regardless of Manual/Tracking mode or shot type -- a global config.
+	 *  bSmoothTranslation damps L-Stick/LT-RT (Dolly/Truck/Pedestal); bSmoothRotation damps R-Stick/
+	 *  LB-RB (Pan/Tilt/Roll) -- see FCameraLiveOperationContext::ApplyMovementAndRotation's own
+	 *  comment for the exact mechanism (FMath::FInterpTo on the RAW -1..1 stick reading, before
+	 *  rate-scaling, so it behaves consistently across framerates). Both default off, matching
+	 *  today's existing (instant, undamped) feel. Per explicit user report ("smoothing gets enabled
+	 *  ... even when smooth translation and rotation not enabled"): bSmoothRotation ALSO now gates
+	 *  Look Lock's own target-transition rotation ease (SCameraSheetFocus::ApplyLookLock) -- that used
+	 *  to be a separate bSmoothTargetTransition flag, permanently true with no UI to disable it once
+	 *  its own toggle was removed, which is exactly what was still easing rotation with this toggle
+	 *  off. One "Smooth Rotation" concept now covers both. */
 	bool bSmoothTranslation = false;
 	bool bSmoothRotation = false;
 
 	/** Dampening sensitivity (FMath::FInterpTo's InterpSpeed) for bSmoothTranslation/bSmoothRotation
 	 *  above, exposed as separate per-axis-group sliders (Shot Type sheet, below the Shake table) so
 	 *  translation and rotation can be tuned to feel differently lazy. Higher = snappier/less lag,
-	 *  lower = heavier/more lag; 6.f matches the original single shared constant this replaces. */
-	float TranslationDampingSpeed = 6.f;
-	float RotationDampingSpeed = 6.f;
+	 *  lower = heavier/more lag; per explicit user request, both default to 2.f now. */
+	float TranslationDampingSpeed = 2.f;
+	float RotationDampingSpeed = 2.f;
+
+	/** Per explicit user report ("recording while smoothing is on, then playing it back, is
+	 *  completely jerking, not one smooth motion as it was recorded"): SHARED here -- unlike most of
+	 *  this context's per-tick machinery, which the "duplicate, never share" convention keeps as
+	 *  private members on each ITheatreCameraInputContext -- specifically so a hand-off between
+	 *  FCameraLiveOperationContext and FCameraTakeRecordingContext (recording starting or stopping)
+	 *  does not discard whatever value the OTHER context had already eased into. Before this fix,
+	 *  each context had its own private accumulator defaulting to zero, so hitting Record while
+	 *  already moving the stick made the newly-constructed recording context ramp up from a
+	 *  standing start -- a real discontinuity baked directly into the recorded keyframes, not just a
+	 *  live-feel glitch. Same shared-state fix shape as FollowOffset's own hand-off bug. */
+	FVector SmoothedStickTranslation = FVector::ZeroVector;
+	FVector SmoothedStickRotation = FVector::ZeroVector;
+
+	/** Per explicit user request: while Focus Lock is on (Tracking mode), switching to a different
+	 *  tracked target currently snaps ManualFocusDistance straight to the new target's distance --
+	 *  visibly jarring since it's an instant jump, not a rack. When on, FCameraLiveOperationContext::
+	 *  ApplyFocusLockDistance (and FCameraTakeRecordingContext's own mirror) eases toward the target's
+	 *  distance via a critically damped spring rack (see FocusRackOffset below) instead of assigning it directly. Off (snap) is today's existing
+	 *  behavior and stays the default. */
+	bool bSmoothFocus = false;
+
+	/** Dampening sensitivity for bSmoothFocus above (rack smoothing time = 6 / speed, so 2 -> ~3s; 0 = snap) -- per a later
+	 *  explicit user request, given its own slider inline with the toggle, same shape as
+	 *  TranslationDampingSpeed/RotationDampingSpeed above. Higher = snappier/less lag, lower =
+	 *  heavier/more lag; per explicit user request, defaults to 2.f, matching those two fields. */
+	float FocusDampingSpeed = 2.f;
+
+	/** Smooth Focus's rack state, SHARED here for the same live<->recording hand-off reason as
+	 *  SmoothedStickTranslation/Rotation above. Per explicit user request ("make it more smoother"):
+	 *  the rack no longer FInterpTo's ManualFocusDistance itself (an exponential that lurches on the
+	 *  first frame, then crawls, and lags a moving target forever). Instead, on a target switch the
+	 *  gap between the last-output focus distance and the NEW target's distance is captured as
+	 *  FocusRackOffset, which a critically damped DOUBLE spring (SpringMath::
+	 *  CriticalDoubleSpringDamper -- S-curve: eases in from rest, eases out with no overshoot) decays
+	 *  to zero; output = live target distance + offset, so a moving target is still tracked exactly
+	 *  underneath the rack. Kept here rather than read back off the component so a USD resync (a
+	 *  timeline scrub) clobbering ManualFocusDistance mid-rack can't restart it from zero.
+	 *  bFocusRackPrimed is cleared whenever Focus Lock isn't driving focus, so re-engaging reseeds. */
+	TWeakObjectPtr<AActor> FocusRackTarget;
+	float FocusRackOffset = 0.f;
+	float FocusRackOffsetVelocity = 0.f;
+	float FocusRackIntermediate = 0.f;
+	float FocusRackIntermediateVelocity = 0.f;
+	float FocusRackLastOutput = 0.f;
+	bool bFocusRackPrimed = false;
 
 	/** Per explicit user request: joystick dead zone, exposed in the Advanced Settings sheet.
 	 *  Radial fraction of a stick's -1..1 travel (from centre) that reads as exactly zero, rescaling
@@ -201,8 +252,15 @@ struct FCameraConsoleState
 	FString SelectedSensorModeName;
 
 	// --- Delivery aspects ---
-	TArray<EDeliveryAspectPreset> SelectedDeliveryAspects;
-	int32 ActiveDeliveryAspectIndex = INDEX_NONE; // index into SelectedDeliveryAspects, last-tapped
+	// Per explicit user request: no USD-authored delivery-aspect data exists for a camera to fall
+	// back to (this whole struct is plain in-memory UI state, never read from or written to USD --
+	// see FTheatreCameraConsoleModule::GetOrCreateState, which always default-constructs a fresh
+	// FCameraConsoleState with no stage lookup at all), so "if the data isn't found in USD" means
+	// simply: what a never-touched camera starts with. Defaults to 2.39:1 Anamorphic scope
+	// ("cinematic") selected and active, same shape as bLetterbox/bAspectRatioFill/bActionSafe/
+	// bTitleSafe below all defaulting on for the same reason.
+	TArray<EDeliveryAspectPreset> SelectedDeliveryAspects = { EDeliveryAspectPreset::Aspect_239x1 };
+	int32 ActiveDeliveryAspectIndex = 0; // index into SelectedDeliveryAspects, last-tapped
 
 	// --- Guides (independently stackable -- distinct from SCameraHudOverlay's own
 	// ECameraGuideGridMode/bGuideSafeAreas/bGuideAspectMattes, which stay untouched legacy state) ---
@@ -210,7 +268,10 @@ struct FCameraConsoleState
 	bool bGuidePhi = false;
 	bool bGuideCentralCross = false;
 	bool bGuideHorizonLevel = false;
-	bool bActionSafe = false;
+	// Per explicit user request: Action Safe defaults on, same "nothing in USD to fall back to, so
+	// this is what a fresh camera starts with" reasoning as SelectedDeliveryAspects/bAspectRatioFill
+	// above/below. Title Safe defaults OFF instead, per a later explicit user request.
+	bool bActionSafe = true;
 	bool bTitleSafe = false;
 	/** Mirrors (and, via the Letterbox button's OnToggled handler in SCameraConsoleControlStack,
 	 *  drives) the bound camera's own UCameraComponent::bConstrainAspectRatio -- NOT a Slate-drawn
@@ -229,6 +290,48 @@ struct FCameraConsoleState
 	EConsoleFocusMode FocusMode = EConsoleFocusMode::Manual;
 	bool bFocusLocked = false;
 	bool bLookLocked = false;
+
+	/** Per explicit user report ("with target and focus lock on, when i move the scrub in the
+	 *  timeline ... the focus distance goes to zero"): UTheatreTimeline::Tick's scrub-driven
+	 *  CurrentUsdStage->SetTime() re-evaluates the stage's own composed focusDistance opinion onto
+	 *  the live UCineCameraComponent every time it fires -- and per CommitLensIntrinsicsToUsd's own
+	 *  documented (still-unresolved) finding, something in the layer stack keeps a stronger
+	 *  focusDistance=0 opinion that wins that re-evaluation. FCameraLiveOperationContext::
+	 *  ApplyFocusLockDistance (and FCameraTakeRecordingContext's mirror) now UNCONDITIONALLY
+	 *  re-asserts FocusMethod=Tracking and recomputes ManualFocusDistance every tick while Focus
+	 *  Lock is on, self-healing against exactly that kind of external stomp -- gated on THIS flag,
+	 *  not on live FocusMethod itself, so the existing "touch focus, own focus" precedent (X/Y
+	 *  focus-distance buttons, ApplyFocusNearFar) still sticks: touching X/Y sets this true, and it
+	 *  is only cleared by SCameraSheetFocus::ApplyFocusLock(true) -- i.e. Focus Lock being
+	 *  (re)enabled, an explicit operator action -- never by a tick just running. */
+	bool bFocusTouchOverride = false;
+
+	/** Per explicit user report ("mode is manual -- start at 250, timeline scrub moves it"): the last
+	 *  genuinely-positive UCineCameraComponent::FocusSettings.ManualFocusDistance seen while in Manual
+	 *  mode (UE cm) -- FCameraLiveOperationContext::ApplyFocusNearFar (and FCameraTakeRecordingContext's
+	 *  mirror) snaps straight back to this the instant the live value reads as exactly non-positive,
+	 *  which only an external USD-resync stomp (a timeline scrub re-composing the layer stack's own
+	 *  focusDistance opinion) can now produce. 0 means "never captured yet" -- that self-heal then
+	 *  falls back to the 250m default FixUpDegenerateCameraFocusDistances itself uses. */
+	float LastKnownGoodManualFocusDistanceCm = 0.f;
+
+	/** Per explicit user request: a camera moved by the gamepad with no take recorded is never
+	 *  written to USD -- it only lives on the live actor's transform for as long as
+	 *  FCameraLiveOperationContext is resident for that camera. The instant this camera is
+	 *  deselected (eye icon switched to another camera, or the console closed and a different
+	 *  camera selected), that context is destroyed and AUsdStageActor's own resync snaps the actor
+	 *  straight back to its authored USD default, silently erasing the manual move. Session-only,
+	 *  in-memory cache of wherever the actor actually ended up, snapshotted in
+	 *  FCameraLiveOperationContext's destructor and re-applied in its constructor the next time this
+	 *  same camera (this same FCameraConsoleState, since GetOrCreateState is keyed per actor) becomes
+	 *  active again -- deliberately NOT written to USD (per explicit user request: "no complex usd
+	 *  saving or anything -- just remember till the session"), so it never survives past this editor
+	 *  session and a real recorded take is still the only way to make a pose permanent.
+	 *  bHasCachedManualPose false means "never captured yet" -- guards against stomping a fresh
+	 *  camera's real USD-authored default with a zeroed cache on its very first selection. */
+	bool bHasCachedManualPose = false;
+	FVector CachedManualLocation = FVector::ZeroVector;
+	FRotator CachedManualRotation = FRotator::ZeroRotator;
 
 	/** Per explicit user request: an independent position-tracking layer, alongside Focus Lock/Look
 	 *  Lock -- while on (and a target is selected), the camera keeps pace with the tracked target's
@@ -259,23 +362,44 @@ struct FCameraConsoleState
 	bool bFollowAnchorValid = false;
 	TWeakObjectPtr<AActor> FollowAnchorTarget;
 
-	/** Per explicit user request: whether Look Lock EASES its rotation onto a newly (re)selected
-	 *  target (ACineCameraActor::LookatTrackingSettings.LookAtTrackingInterpSpeed set to a finite
-	 *  value) or SNAPS instantly (InterpSpeed left at the engine's own 0.f default, today's only
-	 *  behavior) -- see SCameraSheetFocus::ApplyLookLock. Default true (eased) per the request's own
-	 *  "ease in and out as default". A standing operator preference, not per-target state -- survives
-	 *  Disable Tracking, unlike the offset fields below. */
-	bool bSmoothTargetTransition = true;
-
 	/** Per explicit user request: nudges Look Lock's aim point off the tracked target's bounding-box
 	 *  centre (the default it's aimed at otherwise) -- Right/Up in the TARGET's own local space, cm,
 	 *  added on top of the bbox-centre offset SCameraSheetFocus::ApplyLookLock/RecomputeLookAtOffset
 	 *  already computes (Forward/Backward was removed per explicit user request -- Up/Down and
 	 *  Left/Right cover the common reframing cases). Reset to zero by Disable Tracking (per-target
-	 *  framing choice, not a standing preference like bSmoothTargetTransition above). Only meaningful
+	 *  framing choice, not a standing preference like bSmoothRotation above). Only meaningful
 	 *  (and only shown) while bLookLocked is true and a target is selected. */
 	float LookLockOffsetRightCm = 0.f;
 	float LookLockOffsetUpCm = 0.f;
+
+	/** Per explicit user request: dedicated, operator-adjustable easing speeds for Follow and Look
+	 *  Lock, each surfaced as its own slider (SCameraSheetFocus) that only appears while its own
+	 *  feature is enabled -- FMath::VInterpTo's/FMath::RInterpTo's InterpSpeed, same "higher =
+	 *  snappier/less lag, lower = heavier/more lag" shape as TranslationDampingSpeed/
+	 *  RotationDampingSpeed above, but independent of them: these ease the TARGET-TRACKING motion
+	 *  itself (Follow's own catch-up to the target, Look Lock's own re-aim on a target change),
+	 *  not the operator's raw stick input. FollowSmoothingSpeed replaces the reused
+	 *  TranslationDampingSpeed the very first cut of Follow's jitter fix used; LookLockSmoothingSpeed
+	 *  replaces the old fixed SmoothLookAtInterpSpeed constant (5.f) that used to be gated on
+	 *  bSmoothRotation -- now user-tunable and gated on bLookLocked alone. */
+	float FollowSmoothingSpeed = 2.f;
+	float LookLockSmoothingSpeed = 5.f;
+
+	/** Per explicit user request: while Look Lock is on, R-Stick's Pan/Tilt job is already a dead
+	 *  no-op (native tracking owns rotation) -- repurposed here to nudge LookLockOffsetUpCm/RightCm
+	 *  directly instead (Up/Down = R-Stick Y, Left/Right = R-Stick X), rather than just discarding
+	 *  the input. An earlier cut of this gated it on bFocusLocked instead, which silently did
+	 *  nothing when only Look Lock was on (per explicit user report, "R-Stick is getting Disabled");
+	 *  now reuses the SAME bLookLockOverride condition that already zeroes Pan/Tilt/Roll (see
+	 *  FCameraLiveOperationContext::ApplyMovementAndRotation), so "R-Stick is otherwise idle" and
+	 *  "R-Stick drives the offset" are exactly the same condition, never out of sync. Damped by
+	 *  Smooth TRANSLATION (bSmoothTranslation/TranslationDampingSpeed), not Smooth Rotation, per
+	 *  explicit user request -- this drives a spatial offset, not a rotation -- so it needs its own
+	 *  accumulator, independent of SmoothedStickRotation above (which may be damped by a different
+	 *  speed/toggle). Lives on State, not a private per-context member, for the same reason
+	 *  SmoothedStickTranslation/Rotation do: FCameraTakeRecordingContext must pick up mid-ease, not
+	 *  restart from zero, if recording starts while the operator is mid-nudge. */
+	FVector2D SmoothedTargetOffsetStick = FVector2D::ZeroVector;
 
 	// --- Shot type (Viewfinder redesign decision: UI + state only, no gamepad rewiring yet).
 	// See CameraShotTypeBindings.h's GetShotTypeDefinitions() for the Id set this must match. ---
@@ -308,8 +432,18 @@ struct FCameraConsoleState
 	 *  (SCameraConsoleControlStack). Deliberately Slate-drawn, not the real camera constraint
 	 *  Letterbox drives (UCineCameraComponent::bConstrainAspectRatio) -- this previews what a
 	 *  SELECTED delivery aspect would crop away without touching the actual render, and works even
-	 *  when no delivery aspect matches the sensor's own aspect ratio. */
-	bool bAspectRatioFill = false;
+	 *  when no delivery aspect matches the sensor's own aspect ratio. Defaults on -- same "nothing in
+	 *  USD to fall back to" reasoning as SelectedDeliveryAspects/bActionSafe/bTitleSafe elsewhere in
+	 *  this struct; unlike bLetterbox (which mirrors a real UCameraComponent property that itself
+	 *  defaults true on a fresh camera), this flag has no live-camera equivalent to read that default
+	 *  FROM, so it's simply given the same true default directly. */
+	bool bAspectRatioFill = true;
+
+	/** Per explicit user request ("make the aspect ratio outer film a tat bit more transparent ...
+	 *  give a settings in advanced settings for the opacity"): percent, 0-100, replaces
+	 *  SCameraFinderFrame's own previously-hardcoded 60% fill alpha. 45% default is a bit more
+	 *  transparent than that old fixed value. */
+	float AspectRatioFillOpacity = 45.f;
 
 	/** Per explicit user request: Advanced Settings toggle that pins UCineCameraComponent::
 	 *  FocusSettings.bDrawDebugFocusPlane persistently on, in place of the existing 2-second-after-
@@ -325,6 +459,16 @@ struct FCameraConsoleState
 	 *  a custom immediate-mode draw, symmetric about Focus Distance and scaled by FStop via the
 	 *  paraxial depth-of-field approximation, redrawn every tick while enabled. */
 	bool bDebugAperturePlaneEnabled = false;
+
+	/** Per explicit user request: selects which formula ComputeDepthOfFieldRangeMm (and therefore
+	 *  DrawDepthOfFieldRangeDebugPlanes above) uses -- false is the SYMMETRIC paraxial
+	 *  approximation this console originally used; true (now the default) is the TEXTBOOK
+	 *  ASYMMETRIC hyperfocal-distance formula real lenses actually follow. Originally spec'd as a
+	 *  keyboard-triggered hidden overlay, but every key tried (`~`, 'R', F10, Pause/Break) got
+	 *  claimed by something above this plugin's own input handling before ever reaching it -- lives
+	 *  as a compact icon toggle (Theatre.Icons.Forte) in the Advanced Settings sheet's own DEBUG
+	 *  section instead (SCameraSheetAdvanced.cpp), inline with the other 3 debug toggles. */
+	bool bUseAsymmetricHyperfocalFormula = true;
 
 	/** Per explicit user request: Advanced Settings toggle for a debug visualization of Look Lock's
 	 *  actual aim point (ACineCameraActor::LookatTrackingSettings.bDrawDebugLookAtTrackingPosition,
@@ -343,7 +487,7 @@ struct FCameraConsoleState
 	bool bCameraShakeEnabled = false;
 	FName SelectedCameraShakePresetId = TEXT("HandheldSubtle");
 	/** Percent, 0-200, uniformly scales the selected preset's per-axis amplitudes -- same shape as
-	 *  MovementSpeedMultiplier/RotationSpeedMultiplier/ZoomSpeedMultiplier above, just percent-scaled
+	 *  MovementSpeedMultiplier/RotationSpeedMultiplier/FocusSpeedMultiplier above, just percent-scaled
 	 *  for this UI instead of a bare multiplier. */
 	float CameraShakeIntensity = 100.f;
 

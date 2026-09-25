@@ -561,6 +561,34 @@ void FTheatreCameraConsoleModule::BeginConsolePilot(AActor* CameraActor)
 		}
 	}
 
+	// Per explicit user report ("once we lock focus it shows tracking but when i exit and reenter
+	// the console that thing is set to 250"): FixUpDegenerateCameraFocusDistances' own gate is "does
+	// this camera have a RECORDED TAKE" (TheatreShots.cpp) -- Focus Lock is a live-only concept it
+	// has no way to know about, so it unconditionally flattens FocusMethod back to Manual and
+	// ManualFocusDistance back to 250m (or the remembered value) for a Focus-Locked camera the exact
+	// same way it would for a genuinely fresh, never-touched one. Immediately re-assert Focus Lock's
+	// own correct state for THIS camera right after the sweep -- same fields FCameraLiveOperationContext's
+	// constructor re-applies for the analogous "target forgotten on reopen" fix; this call site fires
+	// even earlier (BeginConsolePilot, before that context is even constructed), so the sweep's own
+	// stomp has to be undone here too, not just there.
+	{
+		TSharedRef<FCameraConsoleState> PilotState = GetOrCreateState(CameraActor);
+		// Not while bFocusTouchOverride is set -- must not undo a deliberate "touch focus, own
+		// focus" hand-back the operator already made (CameraConsoleState.h's own comment on that
+		// flag). ApplyFocusLockDistance's per-tick re-assert respects the same gate.
+		if (PilotState->bFocusLocked && !PilotState->bFocusTouchOverride && PilotState->TrackingTargetActor.IsValid())
+		{
+			if (ACineCameraActor* CineActor = Cast<ACineCameraActor>(CameraActor))
+			{
+				if (UCineCameraComponent* CineComp = CineActor->GetCineCameraComponent())
+				{
+					// Hold current focus; ApplyFocusLockDistance racks from here (see DriveTrackingFocusAtDistance).
+					DriveTrackingFocusAtDistance(CineComp, CineComp->FocusSettings.ManualFocusDistance);
+				}
+			}
+		}
+	}
+
 	if (!bConsoleDrivingPilot)
 	{
 		// First engagement since the last restore -- snapshot whatever was piloted before the console

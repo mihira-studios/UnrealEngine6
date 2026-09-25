@@ -4,6 +4,7 @@
 
 #include "Camera/CameraComponent.h"
 #include "Camera/CameraTypes.h"
+#include "CineCameraActor.h"
 #include "Components/PrimitiveComponent.h"
 #include "Components/SceneComponent.h"
 #include "Editor.h"
@@ -554,8 +555,32 @@ void FTheatreViewportClient::DriveViewFromPilotedActor(float DeltaSeconds)
 	UCameraComponent* CameraComponent = Actor->FindComponentByClass<UCameraComponent>();
 	if (CameraComponent)
 	{
+		// Per explicit user report ("camera shake has no effect when the target is locked"):
+		// UCameraComponent::GetCameraView (CameraComponent.cpp:438-446), when its owner is an
+		// ACineCameraActor with Look-At tracking active THIS frame, unconditionally calls
+		// SetWorldRotation(LastLookatTrackingRotation) on this exact component -- a native-engine
+		// side effect that resets the component's own RELATIVE rotation to identity, silently
+		// discarding whatever local rotation offset was on it. Theatre's camera shake
+		// (FCameraLiveOperationContext::ApplyCameraShake) sets exactly this relative rotation every
+		// tick, entirely independent of Look Lock -- so every frame Look Lock's native tracking
+		// fires, this one line erases shake's rotational contribution before it ever reaches
+		// DesiredView. (Shake's LOCATION offset is unaffected -- SetWorldRotation only touches
+		// rotation.) Snapshotting it here and recomposing it back on top below, in the SAME
+		// relative-then-parent order USceneComponent itself uses, restores shake regardless of
+		// Look Lock -- and is a no-op whenever this component's own relative rotation is genuinely
+		// identity (shake off), so nothing changes for a camera that isn't shaking.
+		const FQuat PreGetCameraViewRelativeRotation = CameraComponent->GetRelativeRotation().Quaternion();
+
 		FMinimalViewInfo DesiredView;
 		CameraComponent->GetCameraView(DeltaSeconds, DesiredView);
+
+		if (const ACineCameraActor* CineCam = Cast<ACineCameraActor>(Actor))
+		{
+			if (CineCam->LookatTrackingSettings.LastLookatTrackingRotationFrame == GFrameNumber)
+			{
+				DesiredView.Rotation = (PreGetCameraViewRelativeRotation * DesiredView.Rotation.Quaternion()).Rotator();
+			}
+		}
 
 		// Clamp the camera-derived FOV before it feeds the projection. DesiredView.FOV crosses in from
 		// external component state (a CineCamera's filmback/focal-length math, or a mis-authored USD

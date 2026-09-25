@@ -69,38 +69,92 @@ void UTheatreTimeline::Tick(float DeltaTime)
 	
 	const float FixedStep = (1.f / TargetFrameRate) / FMath::Max(PlayRate, KINDA_SMALL_NUMBER);
 	TrackedDeltaTime += DeltaTime;
-	
+
+	// Per explicit user report ("when Follow is enabled and I hit recording, nothing happens when
+	// I play the recording after... I want the timeline to play the animations when I hit
+	// recording"): re-evaluates the stage at TimeCode, but shields whichever actor is actively
+	// being recorded (if any) from having ITS OWN gamepad-driven pose stomped by this same call --
+	// shared by both call sites below (the per-fixed-step integer update inside the loop, and the
+	// post-loop fractional one) so the recording camera is protected identically either way, and
+	// everything ELSE (characters, other cameras) always animates normally regardless of recording.
+	auto RefreshStageTime = [this](float TimeCode)
+	{
+		if (!CurrentUsdStage)
+		{
+			return;
+		}
+		AActor* RecordingCameraActor = UTheatreCameraTake::GetRecordingCameraActor();
+		TOptional<FVector> CachedLocation;
+		TOptional<FRotator> CachedRotation;
+		if (RecordingCameraActor)
+		{
+			CachedLocation = RecordingCameraActor->GetActorLocation();
+			CachedRotation = RecordingCameraActor->GetActorRotation();
+		}
+
+		CurrentUsdStage->SetTime(TimeCode);
+
+		if (RecordingCameraActor && CachedLocation.IsSet())
+		{
+			RecordingCameraActor->SetActorLocation(CachedLocation.GetValue());
+			RecordingCameraActor->SetActorRotation(CachedRotation.GetValue());
+		}
+	};
+
 	// Fixed step advancement
 	while (TrackedDeltaTime >= FixedStep)
 	{
 		TrackedDeltaTime -= FixedStep;
 		FFrameNumber PreviousFrame = CurrentFrame;
 		++CurrentFrame;
+
+		// Per explicit user report ("the character animation is appearing a bit behind [the
+		// camera] ... very subtle ... however on preview it appears smooth"): the stage MUST land
+		// on THIS frame's value BEFORE OnTheatreTimeChanged broadcasts below -- FCameraCaptureWorker
+		// ::TimelineTick (bound to that delegate) samples the camera's CURRENT position/rotation for
+		// the take, and Follow's own live tracking (FCameraLiveOperationContext::
+		// ApplyMovementAndRotation) reads the target's CURRENT bounding box -- both need "current"
+		// to mean "as of THIS frame", not "as of whatever the PREVIOUS Tick() call last set" (which
+		// is what happened when this SetTime() call only existed after the whole loop, further
+		// down). Live preview never showed this: Follow re-reads the target's position every render
+		// tick and self-corrects continuously, so a transient one-frame-stale reference never
+		// accumulates into anything visible -- but baking that same staleness into a recorded take
+		// turns it into a fixed, deterministic one-frame lag that replays identically every time.
+		RefreshStageTime(CurrentFrame.Value);
+
 		OnTheatreTimeChanged.Broadcast(PreviousFrame, CurrentFrame);
 		if (CurrentFrame >= EndFrame)
 		{
 			Pause();
 			break;
 		}
-		
-		// BUG FIX: a Camera Console "Controller" recording calls Play() purely to get a running frame
-		// clock (FCameraCaptureWorker samples the actor's transform on every OnTheatreTimeChanged tick)
-		// -- it has nothing to do with scrubbing/previewing the stage. CurrentUsdStage->SetTime() below
-		// is a hard re-evaluation of every time-sampled attribute on the stage, including the very
-		// camera prim being recorded if it carries ANY baked pose data (a default/idle pose, or a
-		// previously-recorded take) -- so every frame it was snapping the camera back to that baked
-		// pose immediately after (or before) the gamepad's own Tick moved it, fighting for control of
-		// the same transform every frame: "can't move the camera, screen shakes violently" while
-		// recording. Skip the USD-side time sync entirely while a controller take is actively
-		// capturing; the in-memory frame clock (CurrentFrame/OnTheatreTimeChanged) still advances
-		// normally, which is all the recorder actually needs.
-		if (CurrentUsdStage && !UTheatreCameraTake::bIsRecording())
-		{
-			CurrentUsdStage->SetTime(CurrentFrame.Value);
-		}
 
 		// Dispatch playback evaluations for baked actors
 		DispatchEvaluations(CurrentFrame);
+	}
+
+	// Per explicit user report ("camera movement appears smooth but the animated character is
+	// jittering [when tracked by Follow/Look Lock]"): CurrentUsdStage->SetTime() used to be called
+	// only from INSIDE the while loop above, i.e. only on a whole-frame boundary at the fixed
+	// TargetFrameRate (24fps) -- so a USD-driven character's world position only actually changed
+	// 24 times a second no matter how fast the viewport rendered. That was invisible with a static
+	// camera (nothing to beat against), but Follow/Look Lock re-sample the target's live position
+	// every RENDER tick and track it continuously (Follow's own VInterpTo easing, Look Lock's native
+	// RInterpTo) -- two independently-updating rates (24fps stepped target vs. every-render-frame
+	// tracker) beating against each other reads as jitter, even though each one is individually
+	// smooth. Fix: re-evaluate the stage with a CONTINUOUSLY advancing, fractional time code every
+	// Tick (this function already runs once per render frame), not just on whole-frame boundaries --
+	// USD linearly interpolates a time-sampled attribute between its bracketing keys for any
+	// non-integer UsdTimeCode, so the character's position now advances smoothly at render rate
+	// instead of stepping at 24fps. CurrentFrame itself, and everything keyed off the discrete
+	// OnTheatreTimeChanged broadcast above (recording, DispatchEvaluations, the EndFrame/Pause
+	// check), is completely unaffected -- only the stage's OWN time-evaluation cadence changes.
+	// Skip if EndFrame just paused playback so the stage lands exactly on EndFrame's integer time
+	// with no fractional overshoot.
+	if (CurrentPlaybackState == ETheatrePlaybackState::Playing)
+	{
+		const float FractionalFrame = CurrentFrame.Value + (TrackedDeltaTime / FixedStep);
+		RefreshStageTime(FractionalFrame);
 	}
 }
 

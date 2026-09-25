@@ -476,6 +476,37 @@ void FTheatreAppStyle::Initialize()
 		"Theatre.Icons.FinderHud",
 		new FSlateVectorImageBrush(StyleSet->RootToContentDir(TEXT("icons/finder-hud"), TEXT(".svg")), Icon20x20)
 	);
+	// Per explicit user request: a compact icon for the Advanced Settings sheet's DOF-formula A/B
+	// toggle (was an overflowing text button) -- a stylized italic "f", doubling as both the
+	// musical "forte" dynamic mark and the photographic f-stop/aperture notation.
+	StyleSet->Set(
+		"Theatre.Icons.Forte",
+		new FSlateVectorImageBrush(StyleSet->RootToContentDir(TEXT("icons/forte"), TEXT(".svg")), Icon20x20)
+	);
+
+	// Per explicit user request: the Shot sheet's 3 shot-type cards (and the console's own "Shot"
+	// pill, which shows the selected one's icon in place of its label) each get their own icon.
+	// Free Operate reuses the existing "Move" 4-arrow glyph (Theatre.Icons.Move, registered above)
+	// verbatim -- searched the icon set first, per this codebase's own convention, and it already
+	// means exactly "unrestricted movement on every axis". Dolly In/Out and Zolly have no existing
+	// equivalent, so these two are new: a horizontal double-arrow (push/pull along one line) for
+	// Dolly In/Out, and a trapezoid (the forced-perspective shape a dolly-zoom produces) for Zolly.
+	StyleSet->Set(
+		"Theatre.Icons.ShotDollyInOut",
+		new FSlateVectorImageBrush(StyleSet->RootToContentDir(TEXT("icons/dolly-inout"), TEXT(".svg")), Icon20x20)
+	);
+	StyleSet->Set(
+		"Theatre.Icons.ShotZolly",
+		new FSlateVectorImageBrush(StyleSet->RootToContentDir(TEXT("icons/zolly"), TEXT(".svg")), Icon20x20)
+	);
+
+	// Per explicit user request: the console's "Direction" pill shows this instead of its text
+	// label, same idiom as the Shot pill's icon-in-place-of-text above. The SVG already existed
+	// (icons/axis-gizmo.svg) but had never been registered as a style-set brush until now.
+	StyleSet->Set(
+		"Theatre.Icons.AxisGizmo",
+		new FSlateVectorImageBrush(StyleSet->RootToContentDir(TEXT("icons/axis-gizmo"), TEXT(".svg")), Icon20x20)
+	);
 
 	// Collapse/expand toggles for the left (Format & overlays) and right (Lens, motion & shot)
 	// control-stack panels -- same "lift the path straight from the design" reasoning as the icons

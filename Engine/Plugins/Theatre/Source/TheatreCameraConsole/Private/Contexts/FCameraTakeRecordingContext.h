@@ -73,8 +73,13 @@ private:
 	 *  must include the Look Lock offset staying live during a recording too. */
 	void ApplyLookLockOffset();
 	/** Mirrors FCameraLiveOperationContext::ApplyFocusLockDistance exactly (same duplicate-not-share
-	 *  convention) -- the aperture/DOF-blur fix must apply during a recording too, not just live. */
-	void ApplyFocusLockDistance();
+	 *  convention) -- the aperture/DOF-blur fix must apply during a recording too, not just live;
+	 *  same for State->bSmoothFocus's rack-instead-of-snap easing on a target switch. */
+	void ApplyFocusLockDistance(float DeltaTime);
+	/** Mirrors the self-heal block inside FCameraLiveOperationContext::ApplyFocusNearFar exactly
+	 *  (same duplicate-not-share convention) -- Manual-mode focus distance needs the same
+	 *  protection against an external USD-resync stomp during a recording as it does live. */
+	void ApplyManualFocusSelfHeal();
 	/** Mirrors FCameraLiveOperationContext::ApplyCameraShake exactly (same duplicate-not-share
 	 *  convention) -- shake stays active during a recording too, same reasoning as
 	 *  ApplyLookLockOffset above. */
@@ -97,10 +102,6 @@ private:
 
 	// Mirrors FCameraLiveOperationContext::ShakeTimeAccumulator exactly.
 	float ShakeTimeAccumulator = 0.f;
-
-	// Mirrors FCameraLiveOperationContext::SmoothedStickTranslation/SmoothedStickRotation exactly.
-	FVector SmoothedStickTranslation = FVector::ZeroVector;
-	FVector SmoothedStickRotation = FVector::ZeroVector;
 
 	// LB/RB held -- same per-shot-type interpretation as FCameraLiveOperationContext's bLBHeld/
 	// bRBHeld (Roll for Free, unused for Dolly In/Out, zoom for Zolly).

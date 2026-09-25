@@ -75,7 +75,7 @@ void SCameraSheetAdvanced::Construct(const FArguments& InArgs, TSharedRef<FCamer
 	ChildSlot
 	[
 		SNew(SVerticalBox)
-		+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 0.f, 0.f, 5.f)[ Section(LOCTEXT("SpeedSection", "SPEED · MOVEMENT, ROTATION & ZOOM")) ]
+		+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 0.f, 0.f, 5.f)[ Section(LOCTEXT("SpeedSection", "SPEED · MOVEMENT, ROTATION & FOCUS")) ]
 		+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 1.f)
 		[
 			SNew(SCameraScrubStrip)
@@ -104,12 +104,15 @@ void SCameraSheetAdvanced::Construct(const FArguments& InArgs, TSharedRef<FCamer
 		]
 		+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 1.f)
 		[
+			// Per explicit user request: repurposes the old "Zoom speed" slider (dead since Zolly's
+			// dolly-zoom became unconditional, per its own field comment in CameraConsoleState.h) --
+			// now scales the manual Focus rack's base rate (ApplyFocusNearFar's X/Y buttons) instead.
 			SNew(SCameraScrubStrip)
-			.Label(LOCTEXT("ZoomSpeed", "Zoom speed"))
+			.Label(LOCTEXT("FocusSpeed", "Focus speed"))
 			.MinValue(0.25f).MaxValue(4.f).StepSize(0.25f)
 			.Suffix(LOCTEXT("MultiplierSuffix", "x"))
-			.Value_Lambda([this]() { return State.IsValid() ? State->ZoomSpeedMultiplier : 1.f; })
-			.OnValueChanged_Lambda([this](float V) { if (State.IsValid()) State->ZoomSpeedMultiplier = V; })
+			.Value_Lambda([this]() { return State.IsValid() ? State->FocusSpeedMultiplier : 1.f; })
+			.OnValueChanged_Lambda([this](float V) { if (State.IsValid()) State->FocusSpeedMultiplier = V; })
 		]
 
 		+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 8.f)[ SNew(SSeparator) ]
@@ -205,6 +208,19 @@ void SCameraSheetAdvanced::Construct(const FArguments& InArgs, TSharedRef<FCamer
 		[
 			MakeSwatchRow(&FCameraConsoleState::AspectRatioColor)
 		]
+		// Per explicit user request ("make the aspect ratio outer film a tat bit more transparent
+		// ... give a settings in advanced settings for the opacity"): the translucent fill OUTSIDE
+		// the active delivery-aspect outline (SCameraConsoleControlStack's toggle next to
+		// Letterbox) -- was a flat, hardcoded 60% alpha; now adjustable, default 45%.
+		+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 6.f, 0.f, 0.f)
+		[
+			SNew(SCameraScrubStrip)
+			.Label(LOCTEXT("AspectFillOpacity", "Fill opacity"))
+			.MinValue(0.f).MaxValue(100.f).StepSize(2.f)
+			.Suffix(LOCTEXT("PercentSuffix", "%"))
+			.Value_Lambda([this]() { return State.IsValid() ? State->AspectRatioFillOpacity : 45.f; })
+			.OnValueChanged_Lambda([this](float V) { if (State.IsValid()) State->AspectRatioFillOpacity = V; })
+		]
 
 		+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 8.f)[ SNew(SSeparator) ]
 
@@ -223,7 +239,35 @@ void SCameraSheetAdvanced::Construct(const FArguments& InArgs, TSharedRef<FCamer
 			// (ACineCameraActor::LookatTrackingSettings.bDrawDebugLookAtTrackingPosition, a stock
 			// engine draw) -- added to give unambiguous ground truth for whether the Focus sheet's
 			// target-offset sliders are moving anything, independent of camera distance/scale/easing.
-			+ SHorizontalBox::Slot().AutoWidth()[ MakeDebugToggle(LOCTEXT("DebugLookAtPoint", "Look-at point"), &FCameraConsoleState::bDebugLookAtPointEnabled) ]
+			+ SHorizontalBox::Slot().AutoWidth().Padding(0.f, 0.f, 4.f, 0.f)[ MakeDebugToggle(LOCTEXT("DebugLookAtPoint", "Look-at point"), &FCameraConsoleState::bDebugLookAtPointEnabled) ]
+			// Per explicit user request: a COMPACT icon toggle (was a text button wide enough to
+			// overflow the sheet) -- an A/B toggle between the symmetric paraxial approximation this
+			// console has always used for the aperture/DOF debug range and the textbook asymmetric
+			// hyperfocal formula real lenses actually follow (see CameraConsoleCameraAccess.h's
+			// ComputeDepthOfFieldRangeMm comment for both formulas). Originally spec'd as a keyboard-
+			// triggered hidden overlay, but every key tried (`~`, 'R', F10) got intercepted by
+			// something above this plugin's own input handling before ever reaching it -- a plain
+			// toggle here sidesteps that whole class of problem: a click on an already-open sheet has
+			// no input-arbitration ambiguity to get wrong. Meaning lives in the tooltip, not a label
+			// -- same square-icon shape as SCameraConsoleControlStack's Letterbox/Safe Area toggles.
+			+ SHorizontalBox::Slot().AutoWidth()
+			[
+				SNew(STheatreIconToggleButton)
+				.bFlat(true)
+				.Width(32.f)
+				.Height(32.f)
+				.CornerRadius(8.f)
+				.Icon(FTheatreAppStyle::Get().GetBrush("Theatre.Icons.Forte"))
+				.ToolTipText(LOCTEXT("DebugAsymmetricFormulaTooltip", "Real aperture formula (asymmetric)"))
+				.bIsToggled(State.IsValid() ? State->bUseAsymmetricHyperfocalFormula : false)
+				.OnToggled_Lambda([this](bool bNewValue)
+				{
+					if (State.IsValid())
+					{
+						State->bUseAsymmetricHyperfocalFormula = bNewValue;
+					}
+				})
+			]
 		]
 	];
 }

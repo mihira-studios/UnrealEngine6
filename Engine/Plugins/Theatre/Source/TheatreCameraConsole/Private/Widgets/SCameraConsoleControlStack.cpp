@@ -12,6 +12,8 @@
 #include "Widgets/STheatreIconButton.h"
 #include "Widgets/STheatreIconToggleButton.h"
 #include "Widgets/SBoxPanel.h"
+#include "Widgets/SOverlay.h"
+#include "Widgets/Images/SImage.h"
 #include "Widgets/Input/SButton.h"
 #include "Widgets/Layout/SBorder.h"
 #include "Widgets/Layout/SBox.h"
@@ -50,7 +52,12 @@ namespace
 	// catalog/preset entry that's wider than Get*ChipMinWidth's measurement rather than growing the
 	// chip to fit it. 0.f (the default) means "no override" -- MakeSheetButton's own callers (Mode/
 	// Direction) pass a fixed literal label that never changes, so they don't need this at all.
-	TSharedRef<SWidget> MakeReactiveChipButton(TAttribute<FText> TextAttr, FOnClicked OnClicked, float FixedWidth = 0.f)
+	// IconAttr per explicit user request: when it resolves to a non-null brush, the chip shows ONLY
+	// that icon (centred, no text) instead of TextAttr's label -- used by the "Shot" chip so the
+	// selected shot type's icon replaces its name entirely. Every other caller passes no IconAttr,
+	// so IconAttr.Get() is always nullptr for them and this is byte-identical to the old
+	// text-only behaviour.
+	TSharedRef<SWidget> MakeReactiveChipButton(TAttribute<FText> TextAttr, FOnClicked OnClicked, float FixedWidth = 0.f, TAttribute<const FSlateBrush*> IconAttr = nullptr)
 	{
 		static const FSlateBrush ChipBrush = FTheatreAppStyle::MakeRoundedBrush(FLinearColor(1.f, 1.f, 1.f, 0.06f), ButtonCornerRadius);
 		return SNew(SButton)
@@ -68,11 +75,25 @@ namespace
 					.BorderImage(&ChipBrush)
 					.Padding(FMargin(11.f, 0.f))
 					.VAlign(VAlign_Center)
+					.HAlign(HAlign_Center)
 					[
-						SNew(STextBlock)
-						.Text(TextAttr)
-						.Font(FTheatreAppStyle::Get().GetFontStyle("Theatre.Font.Label"))
-						.OverflowPolicy(ETextOverflowPolicy::Ellipsis)
+						SNew(SOverlay)
+						+ SOverlay::Slot().VAlign(VAlign_Center).HAlign(HAlign_Center)
+						[
+							SNew(SImage)
+							.Visibility_Lambda([IconAttr]() { return IconAttr.Get() ? EVisibility::Visible : EVisibility::Collapsed; })
+							.Image_Lambda([IconAttr]() -> const FSlateBrush* { return IconAttr.Get(); })
+							.DesiredSizeOverride(FVector2D(16.f, 16.f))
+							.ColorAndOpacity(FSlateColor(FLinearColor::White))
+						]
+						+ SOverlay::Slot().VAlign(VAlign_Center)
+						[
+							SNew(STextBlock)
+							.Visibility_Lambda([IconAttr]() { return IconAttr.Get() ? EVisibility::Collapsed : EVisibility::Visible; })
+							.Text(TextAttr)
+							.Font(FTheatreAppStyle::Get().GetFontStyle("Theatre.Font.Label"))
+							.OverflowPolicy(ETextOverflowPolicy::Ellipsis)
+						]
 					]
 				]
 			];
@@ -380,11 +401,13 @@ TSharedRef<SWidget> SCameraConsoleControlStack::MakeRightPill()
 	// logical groups, same idiom the design itself uses between its own chip clusters. The trailing
 	// toggle button (design's "Lens, motion & shot" collapse) mirrors MakeLeftPill's own leading
 	// toggle -- always visible, collapses everything else in this panel.
-	auto MakeSheetButton = [this](const FText& Label, EConsoleSheet Sheet)
+	auto MakeSheetButton = [this](const FText& Label, EConsoleSheet Sheet, const FSlateBrush* Icon = nullptr)
 	{
 		return MakeReactiveChipButton(
 			TAttribute<FText>(Label),
-			FOnClicked::CreateLambda([this, Sheet]() { OnOpenSheetRequested.ExecuteIfBound(Sheet); return FReply::Handled(); }));
+			FOnClicked::CreateLambda([this, Sheet]() { OnOpenSheetRequested.ExecuteIfBound(Sheet); return FReply::Handled(); }),
+			0.f,
+			TAttribute<const FSlateBrush*>(Icon));
 	};
 
 	return SNew(SBorder)
@@ -414,14 +437,17 @@ TSharedRef<SWidget> SCameraConsoleControlStack::MakeRightPill()
 							FOnClicked::CreateLambda([this]() { OnOpenSheetRequested.ExecuteIfBound(EConsoleSheet::Focus); return FReply::Handled(); }),
 							GetModeChipMinWidth())
 					]
-					+ SHorizontalBox::Slot().AutoWidth().Padding(2.f)[ MakeSheetButton(LOCTEXT("Direction", "Direction"), EConsoleSheet::Direction) ]
+					// Per explicit user request: icon replaces the "Direction" text label entirely, same
+				// idiom as the Shot chip's icon.
+				+ SHorizontalBox::Slot().AutoWidth().Padding(2.f)[ MakeSheetButton(LOCTEXT("Direction", "Direction"), EConsoleSheet::Direction, FTheatreAppStyle::Get().GetBrush("Theatre.Icons.AxisGizmo")) ]
 					+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(4.f, 0.f)[ MakeDivider() ]
 					+ SHorizontalBox::Slot().AutoWidth().Padding(2.f)
 					[
 						MakeReactiveChipButton(
 							TAttribute<FText>::CreateSP(this, &SCameraConsoleControlStack::GetShotChipText),
 							FOnClicked::CreateLambda([this]() { OnOpenSheetRequested.ExecuteIfBound(EConsoleSheet::Shot); return FReply::Handled(); }),
-							GetShotChipMinWidth())
+							GetShotChipMinWidth(),
+							TAttribute<const FSlateBrush*>::CreateSP(this, &SCameraConsoleControlStack::GetShotChipIcon))
 					]
 					+ SHorizontalBox::Slot().AutoWidth().Padding(2.f)
 					[
@@ -496,6 +522,19 @@ FText SCameraConsoleControlStack::GetShotChipText() const
 		}
 	}
 	return LOCTEXT("ShotChipDefault", "Shot");
+}
+
+const FSlateBrush* SCameraConsoleControlStack::GetShotChipIcon() const
+{
+	const FName SelectedId = State.IsValid() ? State->SelectedShotType : FName(TEXT("Free"));
+	for (const FShotTypeDefinition& Shot : GetShotTypeDefinitions())
+	{
+		if (Shot.Id == SelectedId && !Shot.IconStyleKey.IsNone())
+		{
+			return FTheatreAppStyle::Get().GetBrush(Shot.IconStyleKey);
+		}
+	}
+	return nullptr;
 }
 
 FText SCameraConsoleControlStack::GetModeChipText() const

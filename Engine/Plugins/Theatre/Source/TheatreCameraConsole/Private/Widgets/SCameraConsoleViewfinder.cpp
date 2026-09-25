@@ -67,6 +67,7 @@ void SCameraConsoleViewfinder::Construct(const FArguments& InArgs)
 			.AspectRatioWeightPx_Lambda([this]() { return State.IsValid() ? State->AspectRatioWeight : 3.f; })
 			.AspectRatioColorOverride_Lambda([this]() { return State.IsValid() ? State->AspectRatioColor : FLinearColor(0.68f, 0.42f, 1.f, 1.f); })
 			.bAspectRatioFill_Lambda([this]() { return State.IsValid() && State->bAspectRatioFill; })
+			.AspectRatioFillOpacityPercent_Lambda([this]() { return State.IsValid() ? State->AspectRatioFillOpacity : 45.f; })
 		]
 		// Finder HUD readout (Phase 5): SENS/HFOV/DOF/FOCUS/SHOT, live off the bound camera and
 		// State->SelectedShotType (GetFinderHudReadoutText/CameraFinderGeometry's HFOV/DOF math).

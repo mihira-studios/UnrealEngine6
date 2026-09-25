@@ -83,6 +83,10 @@ public:
 		 *  a PREVIEW mask, independent of Letterbox's real camera-constraint crop. No-ops if there
 		 *  is no active delivery aspect selected. */
 		SLATE_ATTRIBUTE(bool, bAspectRatioFill)
+		/** Per explicit user request ("make the aspect ratio outer film a tat bit more transparent
+		 *  ... give a settings in advanced settings for the opacity"): percent, 0-100, replaces the
+		 *  fill's own previously-hardcoded 60% alpha. Advanced Settings sheet. */
+		SLATE_ATTRIBUTE(float, AspectRatioFillOpacityPercent)
 	SLATE_END_ARGS()
 
 	void Construct(const FArguments& InArgs);
@@ -108,4 +112,5 @@ private:
 	TAttribute<float> AspectRatioWeightPx;
 	TAttribute<FLinearColor> AspectRatioColorOverride;
 	TAttribute<bool> bAspectRatioFill;
+	TAttribute<float> AspectRatioFillOpacityPercent;
 };

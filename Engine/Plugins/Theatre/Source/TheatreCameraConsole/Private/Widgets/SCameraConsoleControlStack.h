@@ -72,6 +72,11 @@ private:
 	FText GetBodySensorChipText() const;
 	FText GetAspectChipText() const;
 	FText GetShotChipText() const;
+	/** Per explicit user request: the selected shot type's icon (FShotTypeDefinition::IconStyleKey),
+	 *  shown in the Shot chip INSTEAD OF GetShotChipText's label. Never null in practice -- every
+	 *  registered shot type has an IconStyleKey -- but resolves to nullptr harmlessly (falls back to
+	 *  the text label) if a future entry ever forgets to set one. */
+	const FSlateBrush* GetShotChipIcon() const;
 	/** Per explicit user request: "Mode: M" / "Mode: T" reflecting State->FocusMode, replacing the
 	 *  static "Mode" label the chip used to show unconditionally. */
 	FText GetModeChipText() const;

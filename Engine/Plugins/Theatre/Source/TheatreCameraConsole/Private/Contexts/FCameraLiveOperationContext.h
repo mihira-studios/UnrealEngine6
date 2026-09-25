@@ -105,8 +105,11 @@ private:
 	 *  bounding-box CENTRE (not its pivot -- same reasoning as Look Lock's own aim point). Guarded on
 	 *  FocusMethod still being Tracking (not just State->bFocusLocked) and called BEFORE
 	 *  ApplyFocusNearFar, so a manual X/Y focus-distance touch this same frame still wins and
-	 *  correctly falls back to Manual, matching the existing "touch focus, own focus" precedent. */
-	void ApplyFocusLockDistance();
+	 *  correctly falls back to Manual, matching the existing "touch focus, own focus" precedent.
+	 *  Per a later explicit user request, takes DeltaTime now: while State->bSmoothFocus is on, a
+	 *  switch to a different tracked target racks focus (a critically damped S-curve spring on the
+	 *  offset from the new target's live distance -- see State->FocusRackOffset) instead of snapping. */
+	void ApplyFocusLockDistance(float DeltaTime);
 
 	/** Per explicit user request: an independent camera-shake layer (CameraShakePresets.h --
 	 *  handheld, etc.). SETS (never adds to) the bound camera's UCineCameraComponent RELATIVE
@@ -144,6 +147,19 @@ private:
 	 *  reduce to one shared "is it non-Free" boolean the way the earlier Truck-rail-lock/Focal-lock
 	 *  design did. */
 	bool IsConsoleWiringActive() const;
+
+	/** Per explicit user report ("recording with Follow enabled plays back jittery, Look Lock
+	 *  plays back fine"): true while a REAL recorded take is actively driving this camera's
+	 *  transform via UTheatreTimeline's stage playback (Playing, not recording, and this camera has
+	 *  an active take with a non-empty TakeFilePath) -- i.e. exactly when Follow's own live
+	 *  re-computation would otherwise fight the baked/recorded curve for control of the same
+	 *  transform every tick. Look Lock's native re-aim doesn't need this guard: it always converges
+	 *  to the SAME live-target-derived rotation the recording itself was a sample of, so fighting is
+	 *  a no-op. Follow's FollowOffset is anchored to wherever THIS review session (re)selected the
+	 *  camera, which is generally a DIFFERENT anchor than the original recording used -- so its live
+	 *  curve and the recorded curve are two genuinely different (if each individually smooth)
+	 *  trajectories, and alternating between them frame to frame is what reads as jitter. */
+	bool IsCameraTakeCurrentlyPlayingBack() const;
 
 	// Manual-override-on-touch (Doc 15 §2): the instant a nonzero value lands on a channel
 	// currently driving Pan/Tilt/Roll, disable live look-at tracking and hand control back to the
@@ -187,13 +203,6 @@ private:
 	// shake is enabled; where it pauses/resumes doesn't matter since Perlin noise has no
 	// discontinuity at any input value.
 	float ShakeTimeAccumulator = 0.f;
-
-	// Damped stick readings for ApplyMovementAndRotation's bSmoothTranslation/bSmoothRotation --
-	// X/Y/Z repurposed as a plain 3-float bag (Dolly/Truck/Pedestal; Pan/Tilt/Roll respectively), not
-	// a spatial vector. Kept in sync with the raw input even while smoothing is off, so enabling it
-	// doesn't snap from a stale value.
-	FVector SmoothedStickTranslation = FVector::ZeroVector;
-	FVector SmoothedStickRotation = FVector::ZeroVector;
 
 	// HUD overlay -- module-owned singleton (Doc 17 §1.1's "created once and reused"); this context
 	// just mounts/unmounts it and points it at its own State on activation.

@@ -23,18 +23,21 @@
 
 namespace
 {
-	// v1 default for Look Lock's eased target-transition (State->bSmoothTargetTransition) --
-	// FMath::RInterpTo (ACineCameraActor::Tick) converges roughly within a few tenths of a second at
-	// this speed; snap (0.f, the engine's own default) is what "off" restores. Named/isolated so it's
-	// the one place to retune, per the request's own "later we should be able to attach different
-	// interpolation" -- this is an ease-OUT curve (RInterpTo), not a symmetric ease-in-out, which
-	// would need custom per-tick blending instead of this engine-native knob.
-	constexpr float SmoothLookAtInterpSpeed = 5.f;
-
 	// Local-space offset range/step for the 2 Look Lock offset sliders (metres) -- per explicit user
 	// request, capped to +-5000m.
 	constexpr float LookLockOffsetRangeMetres = 5000.f;
 	constexpr float LookLockOffsetStepMetres = 0.1f;
+
+	// Range/step for the new Follow/Look Lock smoothing sliders -- same shape as the Controller
+	// Settings sheet's own Translation/Rotation/Focus damping sliders (SCameraSheetShot.cpp), for a
+	// consistent feel across every damping-speed control in the console. Per explicit user request,
+	// MinValue reaches all the way to 0 (not 1, unlike Translation/Rotation damping) -- both
+	// FMath::VInterpTo (Follow) and the native RInterpTo (Look Lock, ACineCameraActor::Tick) already
+	// treat an InterpSpeed of exactly 0 as "no easing at all, snap straight to target", so 0 here is
+	// a real, meaningful "off" rather than a clamped-away value.
+	constexpr float SmoothingSpeedMin = 0.f;
+	constexpr float SmoothingSpeedMax = 20.f;
+	constexpr float SmoothingSpeedStep = 0.5f;
 }
 
 #define LOCTEXT_NAMESPACE "SCameraSheetFocus"
@@ -156,10 +159,33 @@ void SCameraSheetFocus::Construct(const FArguments& InArgs, TSharedRef<FCameraCo
 					&FCameraConsoleState::bFollowEnabled)
 			]
 		]
+		// Follow/Look Lock smoothing -- per explicit user request, each its own dedicated,
+		// operator-adjustable easing-speed slider, visible ONLY while its own feature is enabled
+		// (independently of one another and of the Target Offset section below). Same range/step as
+		// the Shot Type sheet's own damping sliders for a consistent feel.
+		+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 11.f, 0.f, 0.f)
+		[
+			SNew(SCameraScrubStrip)
+			.Label(LOCTEXT("FollowSmoothing", "Follow smoothing"))
+			.MinValue(SmoothingSpeedMin).MaxValue(SmoothingSpeedMax).StepSize(SmoothingSpeedStep)
+			.Value_Lambda([this]() { return State->FollowSmoothingSpeed; })
+			.OnValueChanged_Lambda([this](float V) { State->FollowSmoothingSpeed = V; })
+			.Visibility_Lambda([this]() { return State->bFollowEnabled ? EVisibility::Visible : EVisibility::Collapsed; })
+		]
+		+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 1.f)
+		[
+			SNew(SCameraScrubStrip)
+			.Label(LOCTEXT("LookLockSmoothing", "Look Lock smoothing"))
+			.MinValue(SmoothingSpeedMin).MaxValue(SmoothingSpeedMax).StepSize(SmoothingSpeedStep)
+			.Value_Lambda([this]() { return State->LookLockSmoothingSpeed; })
+			.OnValueChanged_Lambda([this](float V) { State->LookLockSmoothingSpeed = V; })
+			.Visibility_Lambda([this]() { return State->bLookLocked ? EVisibility::Visible : EVisibility::Collapsed; })
+		]
 		// Look Lock offset sliders -- per explicit user request, appear ONLY while tracking+target+
-		// Look Lock are all true, right below the lock cards; Collapsed otherwise contributes zero
-		// height, so the sheet only grows upward (VAlign_Bottom overlay slot, SCameraConsoleViewfinder)
-		// when the condition is actually met, and shrinks back the instant it isn't.
+		// (Look Lock OR Focus Lock) are true, right below the lock cards; Collapsed otherwise
+		// contributes zero height, so the sheet only grows upward (VAlign_Bottom overlay slot,
+		// SCameraConsoleViewfinder) when the condition is actually met, and shrinks back the instant
+		// it isn't.
 		+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 11.f, 0.f, 0.f)
 		[
 			SNew(SVerticalBox)
@@ -192,7 +218,9 @@ void SCameraSheetFocus::Construct(const FArguments& InArgs, TSharedRef<FCameraCo
 			+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 1.f)
 			[
 				SNew(SCameraScrubStrip)
-				.Label(LOCTEXT("OffsetUpDown", "Up / Down"))
+				// Per explicit user request: names the R-Stick binding that drives this offset
+				// directly while Look Lock is on (see ApplyMovementAndRotation's own comment).
+				.Label(LOCTEXT("OffsetUpDown", "Up / Down (R-Stick Y)"))
 				.Suffix(LOCTEXT("MetreSuffix", " m"))
 				.MinValue(-LookLockOffsetRangeMetres)
 				.MaxValue(LookLockOffsetRangeMetres)
@@ -203,7 +231,9 @@ void SCameraSheetFocus::Construct(const FArguments& InArgs, TSharedRef<FCameraCo
 			+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 1.f)
 			[
 				SNew(SCameraScrubStrip)
-				.Label(LOCTEXT("OffsetLeftRight", "Left / Right"))
+				// Per explicit user request: names the R-Stick binding that drives this offset
+				// directly while Look Lock is on (see ApplyMovementAndRotation's own comment).
+				.Label(LOCTEXT("OffsetLeftRight", "Left / Right (R-Stick X)"))
 				.Suffix(LOCTEXT("MetreSuffix", " m"))
 				.MinValue(-LookLockOffsetRangeMetres)
 				.MaxValue(LookLockOffsetRangeMetres)
@@ -285,8 +315,8 @@ FReply SCameraSheetFocus::OnDisableTrackingClicked()
 		State->bFocusLocked = false;
 		State->bLookLocked = false;
 		State->bFollowEnabled = false;
-		// Per-target framing choice, not a standing preference like bSmoothTargetTransition (left
-		// untouched) -- a fresh target should start centred, not still nudged by the last one's offset.
+		// Per-target framing choice, not a standing preference like bSmoothRotation (left untouched)
+		// -- a fresh target should start centred, not still nudged by the last one's offset.
 		State->LookLockOffsetRightCm = 0.f;
 		State->LookLockOffsetUpCm = 0.f;
 	}
@@ -323,8 +353,27 @@ void SCameraSheetFocus::ApplyFocusLock(bool bEnabled)
 
 	if (bEnabled && State->TrackingTargetActor.IsValid())
 	{
-		Cine->FocusSettings.FocusMethod = ECameraFocusMethod::Tracking;
-		Cine->FocusSettings.TrackingFocusSettings.ActorToTrack = State->TrackingTargetActor.Get();
+		// Per explicit user report ("still snappy even with the smooth focus enabled"): handing the
+		// engine the target actor here (ActorToTrack) made its own Tracking solve -- what actually
+		// renders the DOF -- jump straight to the NEW target the instant it was selected, bypassing
+		// Smooth Focus's rack entirely. Hold the CURRENT focus instead; the per-tick
+		// ApplyFocusLockDistance then racks (or snaps, with Smooth Focus off) from here to the target.
+		// A non-positive ManualFocusDistance is the USD-resync "focusDistance=0" artifact -- fall back
+		// to the target's straight-line distance rather than flashing focus to the lens.
+		float HoldDistance = Cine->FocusSettings.ManualFocusDistance;
+		if (HoldDistance <= 0.f)
+		{
+			FVector Origin, BoxExtent;
+			State->TrackingTargetActor->GetActorBounds(/*bOnlyCollidingComponents*/ false, Origin, BoxExtent);
+			HoldDistance = FVector::Dist(Cine->GetComponentLocation(), Origin);
+		}
+		DriveTrackingFocusAtDistance(Cine, HoldDistance);
+
+		// Explicitly (re)enabling Focus Lock is the one deliberate operator action that clears a
+		// prior "touch focus, own focus" override (State->bFocusTouchOverride) -- see that field's
+		// own comment on CameraConsoleState.h. Without this, once X/Y had ever been touched, Focus
+		// Lock could never self-heal against a USD-resync stomp again for the rest of the session.
+		State->bFocusTouchOverride = false;
 	}
 	else
 	{
@@ -349,10 +398,11 @@ void SCameraSheetFocus::ApplyLookLock(bool bEnabled)
 		Cine->LookatTrackingSettings.bEnableLookAtTracking = true;
 		Cine->LookatTrackingSettings.ActorToTrack = State->TrackingTargetActor.Get();
 
-		// Per explicit user request: eases the rotation onto a (re)selected target instead of always
-		// snapping -- see SmoothLookAtInterpSpeed's own comment and CameraConsoleState.h's
-		// bSmoothTargetTransition field comment for why 0.f (the engine's own default) is a snap.
-		Cine->LookatTrackingSettings.LookAtTrackingInterpSpeed = State->bSmoothTargetTransition ? SmoothLookAtInterpSpeed : 0.f;
+		// Per explicit user request: now driven by its own dedicated, operator-adjustable slider
+		// (State->LookLockSmoothingSpeed, SCameraSheetFocus's own UI, visible only while Look Lock is
+		// on) rather than the old fixed SmoothLookAtInterpSpeed constant gated on bSmoothRotation --
+		// Look Lock's target-transition ease is no longer tied to the stick-smoothing toggle at all.
+		Cine->LookatTrackingSettings.LookAtTrackingInterpSpeed = State->LookLockSmoothingSpeed;
 
 		RecomputeLookAtOffset();
 
@@ -419,6 +469,10 @@ FReply SCameraSheetFocus::OnRevertLookLockOffsetClicked()
 
 bool SCameraSheetFocus::CanShowLookLockOffsets() const
 {
+	// Per explicit user request: R-Stick now drives these same offsets directly while Look Lock is
+	// on (ApplyMovementAndRotation's bLookLockOverride block) -- back to bLookLocked alone (an
+	// earlier cut of this gated on bFocusLocked instead, which is what the R-Stick mapping itself
+	// was mistakenly gated on too).
 	return CanUseLocks() && State.IsValid() && State->bLookLocked;
 }
 

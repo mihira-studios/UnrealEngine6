@@ -89,7 +89,11 @@
       "Bash(Engine/Build/BatchFiles/Build.bat UnrealEditor Win64 Development -Project=\"C:/dev/Test/UnrealEngine/Engine/Source/Programs/TheatreEditor/TheatreEditor.uproject\" -Plugin=\"C:/dev/Test/UnrealEngine/Engine/Plugins/Theatre/Theatre.uplugin\" > /tmp/build3.log 2>&1; tail -60 /tmp/build3.log)",
       "Bash(Engine/Build/BatchFiles/Build.bat UnrealEditor Win64 Development -Project=\"C:/dev/Test/UnrealEngine/Engine/Source/Programs/TheatreEditor/TheatreEditor.uproject\" -Plugin=\"C:/dev/Test/UnrealEngine/Engine/Plugins/Theatre/Theatre.uplugin\" > /tmp/build4.log 2>&1; tail -40 /tmp/build4.log)",
       "PowerShell(Tee-Object *)",
-      "PowerShell(& \"C:\\\\dev\\\\Test\\\\UnrealEngine\\\\Engine\\\\Build\\\\BatchFiles\\\\Build.bat\" UnrealEditor Win64 Development -Project=\"C:\\\\dev\\\\Test\\\\bb3\\\\bb3.uproject\" -Plugin=\"C:\\\\dev\\\\Test\\\\UnrealEngine\\\\Engine\\\\Plugins\\\\Theatre\\\\Theatre.uplugin\")"
+      "PowerShell(& \"C:\\\\dev\\\\Test\\\\UnrealEngine\\\\Engine\\\\Build\\\\BatchFiles\\\\Build.bat\" UnrealEditor Win64 Development -Project=\"C:\\\\dev\\\\Test\\\\bb3\\\\bb3.uproject\" -Plugin=\"C:\\\\dev\\\\Test\\\\UnrealEngine\\\\Engine\\\\Plugins\\\\Theatre\\\\Theatre.uplugin\")",
+      "PowerShell(Get-Process *)",
+      "PowerShell(& \"C:\\\\dev\\\\Test\\\\UnrealEngine\\\\Engine\\\\Build\\\\BatchFiles\\\\Build.bat\" TheatreEditor Win64 Development -Project=\"C:\\\\dev\\\\Test\\\\bb3\\\\bb3.uproject\")",
+      "Bash(powershell -NoProfile -Command \"Get-ChildItem -Path C:\\\\dev -Directory -Filter 'theatre_py' -Recurse -ErrorAction SilentlyContinue -Depth 3 | Select-Object FullName\" 2>&1 | head -20)",
+      "Bash(C:/dev/Test/UnrealEngine/Engine/Build/BatchFiles/Build.bat UnrealEditor *)"
     ]
   }
 }

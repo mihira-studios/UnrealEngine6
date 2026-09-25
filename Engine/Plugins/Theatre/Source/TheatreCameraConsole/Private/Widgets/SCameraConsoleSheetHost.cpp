@@ -132,7 +132,7 @@ FText SCameraConsoleSheetHost::GetTitle() const
 	// target offset sliders).
 	case EConsoleSheet::Focus:          return LOCTEXT("TitleFocus", "MODE");
 	case EConsoleSheet::Direction:      return LOCTEXT("TitleDirection", "CAMERA DIRECTION");
-	case EConsoleSheet::Shot:           return LOCTEXT("TitleShot", "SHOT TYPE");
+	case EConsoleSheet::Shot:           return LOCTEXT("TitleShot", "CONTROLLER SETTINGS");
 	case EConsoleSheet::Advanced:       return LOCTEXT("TitleAdvanced", "ADVANCED SETTINGS");
 	default:                            return FText::GetEmpty();
 	}

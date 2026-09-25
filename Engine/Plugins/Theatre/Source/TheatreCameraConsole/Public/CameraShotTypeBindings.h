@@ -83,6 +83,13 @@ struct FShotTypeDefinition
 	FText DisplayName;
 	FText Description;
 
+	/** Style-set key for this shot type's icon (e.g. "Theatre.Icons.Move") -- an FName, not a
+	 *  brush pointer, so this data-only header (CoreMinimal.h alone) never has to include Slate/
+	 *  FTheatreAppStyle; callers resolve it via FTheatreAppStyle::Get().GetBrush(IconStyleKey).
+	 *  Per explicit user request: shown next to the DisplayName on each of the Shot sheet's 3 cards,
+	 *  and in place of the DisplayName text entirely on the console's own "Shot" pill. */
+	FName IconStyleKey;
+
 	/** Full binding table for this shot type -- base rows plus this type's overrides already
 	 *  merged in, so the Shot sheet can just render Bindings verbatim per selected shot. */
 	TArray<FShotBindingRow> Bindings;
@@ -140,6 +147,7 @@ inline const TArray<FShotTypeDefinition>& GetShotTypeDefinitions()
 		Free.Id = TEXT("Free");
 		Free.DisplayName = NSLOCTEXT("CameraShotTypeBindings", "ShotFree", "Free Operate");
 		Free.Description = NSLOCTEXT("CameraShotTypeBindings", "ShotFreeDesc", "All axes free -- nothing is driven for you.");
+		Free.IconStyleKey = TEXT("Theatre.Icons.Move");
 		Free.Bindings = {
 			Row(TEXT("L-Stick UP/DOWN"), NSLOCTEXT("CameraShotTypeBindings", "BindDolly", "Dolly forward / back"), TEXT("Y+/-"), TEXT("LStickY"), false, false),
 			Row(TEXT("L-Stick LEFT/RIGHT"), NSLOCTEXT("CameraShotTypeBindings", "BindTruck", "Truck left / right"), TEXT("X+/-"), TEXT("LStickX"), false, false),
@@ -151,9 +159,16 @@ inline const TArray<FShotTypeDefinition>& GetShotTypeDefinitions()
 		};
 		Free.Bindings.Append(SpeedRows(/*bRotationDialOverridden*/ true));
 		{
+			// Per explicit user request: R-Stick is no longer just disabled while Look Lock is on --
+			// it's repurposed to nudge the Target Offset directly (FCameraLiveOperationContext::
+			// ApplyMovementAndRotation's bLookLockOverride block), so its two rows get a NEW action
+			// (LookLockOverrideAction) instead of the generic disable note; LB/RB (Roll) has no such
+			// repurposing and keeps the plain disable note.
 			const FText OverrideNote = NSLOCTEXT("CameraShotTypeBindings", "OverrideTracking", "These are now overridden by tracking.");
-			SetLookLockOverride(Free.Bindings, TEXT("RStickY"), OverrideNote);
-			SetLookLockOverride(Free.Bindings, TEXT("RStickX"), OverrideNote);
+			const FText TargetOffsetUpDown = NSLOCTEXT("CameraShotTypeBindings", "OverrideTargetOffsetUpDown", "Target Offset: Up / Down");
+			const FText TargetOffsetLeftRight = NSLOCTEXT("CameraShotTypeBindings", "OverrideTargetOffsetLeftRight", "Target Offset: Left / Right");
+			SetLookLockOverride(Free.Bindings, TEXT("RStickY"), FText::GetEmpty(), TargetOffsetUpDown);
+			SetLookLockOverride(Free.Bindings, TEXT("RStickX"), FText::GetEmpty(), TargetOffsetLeftRight);
 			SetLookLockOverride(Free.Bindings, TEXT("LBRB"), OverrideNote);
 		}
 		Out.Add(Free);
@@ -162,6 +177,7 @@ inline const TArray<FShotTypeDefinition>& GetShotTypeDefinitions()
 		DollyInOut.Id = TEXT("DollyInOut");
 		DollyInOut.DisplayName = NSLOCTEXT("CameraShotTypeBindings", "ShotDolly", "Dolly In / Out");
 		DollyInOut.Description = NSLOCTEXT("CameraShotTypeBindings", "ShotDollyDesc", "Same stick feel as Free Operate; LB/RB disabled.");
+		DollyInOut.IconStyleKey = TEXT("Theatre.Icons.ShotDollyInOut");
 		DollyInOut.Bindings = {
 			Row(TEXT("L-Stick UP/DOWN"), NSLOCTEXT("CameraShotTypeBindings", "BindDolly", "Dolly forward / back"), TEXT("Y+/-"), TEXT("LStickY"), false, false),
 			Row(TEXT("L-Stick LEFT/RIGHT"), NSLOCTEXT("CameraShotTypeBindings", "BindTruck", "Truck left / right"), TEXT("X+/-"), TEXT("LStickX"), false, false),
@@ -174,11 +190,13 @@ inline const TArray<FShotTypeDefinition>& GetShotTypeDefinitions()
 		DollyInOut.Bindings.Append(SpeedRows(/*bRotationDialOverridden*/ true));
 		{
 			// Its own LB/RB row is ALREADY statically disabled by this preset (bDisabled=true, its own
-			// "Not used for this shot" note) -- a tracking override there would be redundant, so only
-			// the two rows this preset itself leaves live (R-Stick Tilt/Pan) need one.
-			const FText OverrideNote = NSLOCTEXT("CameraShotTypeBindings", "OverrideTracking", "These are now overridden by tracking.");
-			SetLookLockOverride(DollyInOut.Bindings, TEXT("RStickY"), OverrideNote);
-			SetLookLockOverride(DollyInOut.Bindings, TEXT("RStickX"), OverrideNote);
+			// "Not used for this shot" note) -- nothing to override there. Per explicit user request,
+			// same Target Offset repurposing as Free Operate for the two rows this preset itself
+			// leaves live (R-Stick Tilt/Pan) -- see Free's own comment above for the full rationale.
+			const FText TargetOffsetUpDown = NSLOCTEXT("CameraShotTypeBindings", "OverrideTargetOffsetUpDown", "Target Offset: Up / Down");
+			const FText TargetOffsetLeftRight = NSLOCTEXT("CameraShotTypeBindings", "OverrideTargetOffsetLeftRight", "Target Offset: Left / Right");
+			SetLookLockOverride(DollyInOut.Bindings, TEXT("RStickY"), FText::GetEmpty(), TargetOffsetUpDown);
+			SetLookLockOverride(DollyInOut.Bindings, TEXT("RStickX"), FText::GetEmpty(), TargetOffsetLeftRight);
 		}
 		Out.Add(DollyInOut);
 
@@ -195,6 +213,7 @@ inline const TArray<FShotTypeDefinition>& GetShotTypeDefinitions()
 		Zolly.Id = TEXT("Zolly");
 		Zolly.DisplayName = NSLOCTEXT("CameraShotTypeBindings", "ShotZolly", "Zolly");
 		Zolly.Description = NSLOCTEXT("CameraShotTypeBindings", "ShotZollyDesc", "L-Stick UP/DOWN pushes and zooms together (dolly-zoom); Truck/LB-RB unused.");
+		Zolly.IconStyleKey = TEXT("Theatre.Icons.ShotZolly");
 		Zolly.Bindings = {
 			Row(TEXT("L-Stick UP/DOWN"), NSLOCTEXT("CameraShotTypeBindings", "BindZollyDollyZoom", "Push + zoom together (dolly-zoom)"), TEXT("Y+/-"), TEXT("LStickY"), false, true),
 			Row(TEXT("L-Stick LEFT/RIGHT"), FText::GetEmpty(), TEXT(""), NAME_None, true, true),

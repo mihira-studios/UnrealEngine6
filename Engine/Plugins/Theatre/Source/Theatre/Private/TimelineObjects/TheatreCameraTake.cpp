@@ -34,6 +34,12 @@ public:
 	/** True once the worker found its camera and started capturing; checked by AddSection. */
 	bool IsValid() const { return bValid; }
 
+	/** Per explicit user request ("I want the timeline to play the animations when I hit
+	 *  recording"): lets UTheatreTimeline::Tick shield THIS specific actor from its own stage
+	 *  resync (see that function's own comment) while still letting SetTime() run during
+	 *  recording, instead of skipping it -- and freezing every other USD-driven actor -- entirely. */
+	AActor* GetCameraActor() const { return CameraActor; }
+
 	void FinishWorking(bool bWasAccepted);
 
 protected:
@@ -215,9 +221,19 @@ void FCameraCaptureWorker::TimelineTick(FFrameNumber PreviousFrame, FFrameNumber
 	{
 		//Record
 		FTransformInfo Info;
-		Info.Location = CameraActor->GetActorLocation();
-		Info.Rotation = CameraActor->GetActorRotation();
-		if (const UCineCameraComponent* Cine = CameraActor->FindComponentByClass<UCineCameraComponent>())
+		const UCineCameraComponent* Cine = CameraActor->FindComponentByClass<UCineCameraComponent>();
+
+		// Per explicit user report ("camera shake movement is not recorded while recording"):
+		// FCameraLiveOperationContext::ApplyCameraShake SETS the CineCameraComponent's own RELATIVE
+		// transform, never the actor's -- GetActorLocation()/GetActorRotation() reads only the ROOT,
+		// so shake was silently dropped from every take ever recorded regardless of whether it was on.
+		// GetComponentLocation()/GetComponentRotation() compose the actor's root transform WITH the
+		// component's relative offset (parent * child) -- identical to the root's own transform
+		// whenever that offset is zero/identity (shake off, or no CineCameraComponent found), so this
+		// is a strict superset of the previous behavior, not a change for anyone not using shake.
+		Info.Location = Cine ? Cine->GetComponentLocation() : CameraActor->GetActorLocation();
+		Info.Rotation = Cine ? Cine->GetComponentRotation() : CameraActor->GetActorRotation();
+		if (Cine)
 		{
 			// NOT CurrentFocusDistance -- that field is documented "Read-only. Control this value via
 			// FocusSettings" and is only ever computed inside UpdateCameraLens(), which only runs when
@@ -447,6 +463,11 @@ void UTheatreCameraTake::SetTakeActiveState(bool bNewActive)
 bool UTheatreCameraTake::bIsRecording()
 {
 	return CameraCaptureWorker.IsValid();
+}
+
+AActor* UTheatreCameraTake::GetRecordingCameraActor()
+{
+	return CameraCaptureWorker.IsValid() ? CameraCaptureWorker->GetCameraActor() : nullptr;
 }
 
 void UTheatreCameraTake::StopRecording(bool bWasAccepted)

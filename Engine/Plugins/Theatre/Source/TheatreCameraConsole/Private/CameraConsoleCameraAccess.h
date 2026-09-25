@@ -267,6 +267,24 @@ inline bool IsLensFocusTracking(const FCameraConsoleState& State)
 	return Cine && Cine->FocusSettings.FocusMethod == ECameraFocusMethod::Tracking;
 }
 
+/** Per explicit user report ("still snappy even with the smooth focus enabled"): in Tracking mode,
+ *  whenever the viewport renders THROUGH the camera, UCineCameraComponent::UpdateCameraLens
+ *  ignores ManualFocusDistance and feeds the DOF post-process GetDesiredFocusDistance() instead --
+ *  measured straight to TrackingFocusSettings.ActorToTrack. With ActorToTrack = the target, a target
+ *  switch therefore SNAPPED on screen however carefully ApplyFocusLockDistance racked
+ *  ManualFocusDistance. So Focus Lock never hands the engine the actor itself: FocusMethod stays
+ *  Tracking (IsLensFocusTracking and friends still read it), but ActorToTrack is null and
+ *  RelativeOffset is a WORLD point on the camera's forward axis at DistanceCm -- which
+ *  GetDesiredFocusDistance resolves back to exactly DistanceCm (same axis-projected depth). Stateless,
+ *  so shared here like ApplyStickDeadZone rather than duplicated per context. */
+inline void DriveTrackingFocusAtDistance(UCineCameraComponent* Cine, float DistanceCm)
+{
+	Cine->FocusSettings.FocusMethod = ECameraFocusMethod::Tracking;
+	Cine->FocusSettings.TrackingFocusSettings.ActorToTrack = nullptr;
+	Cine->FocusSettings.TrackingFocusSettings.RelativeOffset = Cine->GetComponentLocation() + Cine->GetForwardVector() * FMath::Max(0.f, DistanceCm);
+	Cine->FocusSettings.ManualFocusDistance = DistanceCm;
+}
+
 inline float GetLensFocusDistanceMetres(const FCameraConsoleState& State)
 {
 	const UCineCameraComponent* Cine = GetCineCameraComponent(State);
@@ -399,12 +417,22 @@ inline void CommitLensIntrinsicsToUsd(const FCameraConsoleState& State)
  * Shared by SyncDepthOfFieldPreviewVolume (ties the Blur dial's background falloff distance to this
  * so it actually ramps up around the far plane instead of a fixed, scene-scale-agnostic distance)
  * and DrawDepthOfFieldRangeDebugPlanes (draws it) -- the two must never compute Near/Far
- * independently, or the debug planes and the actual blur falloff would silently drift apart. Uses
- * the symmetric paraxial depth-of-field approximation (total DoF = 2*N*c*s²/f², split evenly around
- * Focus Distance) rather than the textbook asymmetric hyperfocal formula -- see
- * DrawDepthOfFieldRangeDebugPlanes's own comment (still below) for why.
+ * independently, or the debug planes and the actual blur falloff would silently drift apart.
+ *
+ * bUseAsymmetricHyperfocalFormula (per explicit user request: a hidden debug menu, Pause/Break in the
+ * viewport, toggles this -- FCameraConsoleState::bUseAsymmetricHyperfocalFormula) picks which of two
+ * formulas to use:
+ *  - false (default, matches this function's pre-existing behavior): the SYMMETRIC paraxial
+ *    approximation (total DoF = 2*N*c*s²/f², split evenly around Focus Distance). Always finite,
+ *    always symmetric about Focus Distance, and simple to draw -- see
+ *    DrawDepthOfFieldRangeDebugPlanes's own (still-relevant) comment for why this was the default.
+ *  - true: the TEXTBOOK ASYMMETRIC hyperfocal-distance formula real lenses actually follow. Near is
+ *    always tighter than the symmetric split says, Far always looser, and Far diverges to genuine
+ *    infinity once Focus Distance reaches the hyperfocal distance H -- represented here as a very
+ *    large but finite distance (1000x Focus Distance) so it stays drawable, rather than a fabricated
+ *    finite edge.
  */
-inline void ComputeSymmetricDepthOfFieldRangeMm(const UCineCameraComponent* CineCamera, float& OutNearMm, float& OutFarMm)
+inline void ComputeDepthOfFieldRangeMm(const UCineCameraComponent* CineCamera, bool bUseAsymmetricHyperfocalFormula, float& OutNearMm, float& OutFarMm)
 {
 	OutNearMm = 0.f;
 	OutFarMm = 0.f;
@@ -423,6 +451,19 @@ inline void ComputeSymmetricDepthOfFieldRangeMm(const UCineCameraComponent* Cine
 
 	const float SensorWidthMm = CineCamera->Filmback.SensorWidth;
 	const float CircleOfConfusionMm = SensorWidthMm > 0.f ? SensorWidthMm / 1500.f : 0.03f;
+
+	if (bUseAsymmetricHyperfocalFormula)
+	{
+		// H = hyperfocal distance: focus here and everything from H/2 to infinity reads as
+		// acceptably sharp. Dn/Df bracket the acceptable range around Focus Distance (s); Df is
+		// genuinely infinite once s reaches H (stood in for above, in the caller-facing OutFarMm).
+		const float H = (FocalLengthMm * FocalLengthMm) / (FStop * CircleOfConfusionMm) + FocalLengthMm;
+		OutNearMm = FMath::Clamp((H * FocusDistanceMm) / (H + (FocusDistanceMm - FocalLengthMm)), 1.f, FocusDistanceMm);
+		OutFarMm = (FocusDistanceMm >= H)
+			? FocusDistanceMm * 1000.f
+			: (H * FocusDistanceMm) / (H - (FocusDistanceMm - FocalLengthMm));
+		return;
+	}
 
 	const float TotalDepthOfFieldMm = 2.f * FStop * CircleOfConfusionMm * FocusDistanceMm * FocusDistanceMm / (FocalLengthMm * FocalLengthMm);
 	const float HalfDepthOfFieldMm = TotalDepthOfFieldMm * 0.5f;
@@ -541,18 +582,12 @@ inline void DisableDepthOfFieldPreviewVolume()
  * (immediate-mode debug draw, one frame's worth each call) so it live-tracks focal length/aperture/
  * focus distance same as the real DOF blur does.
  *
- * Deliberately NOT the textbook asymmetric hyperfocal-distance formula (Near/Far derived from H,
- * with Far diverging to infinity once focus distance reaches H) -- per explicit user request, that
- * produces a far edge that either isn't there at all or has to be artificially capped/anchored to
- * stay drawable, and capping it (an earlier version of this function did, twice) breaks the one
- * property that actually matters here: Focus Distance is the CENTRE the two planes expand from, and
- * the gap between them must grow monotonically and unboundedly with FStop, never plateau. Uses the
- * simpler symmetric paraxial depth-of-field approximation instead -- standard for small-to-moderate
- * defocus, total DoF = 2*N*c*s²/f² (N=FStop, c=circle of confusion, s=focus distance, f=focal
- * length), split evenly around the focus distance. Always finite, always symmetric about Focus
- * Distance, and strictly increasing in FStop with no cap of any kind.
+ * bUseAsymmetricHyperfocalFormula selects which formula ComputeDepthOfFieldRangeMm uses -- see that
+ * function's own comment for the two formulas and the tradeoff between them (originally this was a
+ * fixed decision in favor of the symmetric approximation; per a later explicit user request it's now
+ * a live, hidden-menu (Pause/Break) toggle instead -- FCameraConsoleState::bUseAsymmetricHyperfocalFormula).
  */
-inline void DrawDepthOfFieldRangeDebugPlanes(UCineCameraComponent* CineCamera)
+inline void DrawDepthOfFieldRangeDebugPlanes(UCineCameraComponent* CineCamera, bool bUseAsymmetricHyperfocalFormula)
 {
 	if (!CineCamera)
 	{
@@ -565,7 +600,7 @@ inline void DrawDepthOfFieldRangeDebugPlanes(UCineCameraComponent* CineCamera)
 	}
 
 	float NearMm, FarMm;
-	ComputeSymmetricDepthOfFieldRangeMm(CineCamera, NearMm, FarMm);
+	ComputeDepthOfFieldRangeMm(CineCamera, bUseAsymmetricHyperfocalFormula, NearMm, FarMm);
 	if (NearMm <= 0.f || FarMm <= 0.f)
 	{
 		return;
