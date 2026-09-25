@@ -226,7 +226,19 @@ UCineCameraComponent* FCameraLiveOperationContext::GetCineCameraComponent() cons
 
 void FCameraLiveOperationContext::Tick(const float DeltaTime, FSlateApplication& SlateApp, TSharedRef<ICursor> Cursor)
 {
-	if (Actor.IsValid())
+	// Per explicit user request: FTheatreInputListener::Tick ticks EVERY registered processor, not just
+	// the top one -- so while FCameraTakeRecordingContext is on top, this root ALSO ran its full
+	// per-frame camera pass right before it (Follow's VInterpTo, the Smooth Focus rack spring, shake,
+	// axis-limit clamp), double-stepping all of it: recorded Follow came out tighter than rehearsed and
+	// the focus rack ran at twice its set speed. The recording context mirrors every one of these
+	// Apply* calls itself, so stand down entirely while it owns the camera. Other overlays (menu-nav,
+	// target-pick) don't drive the camera, so the root keeps ticking under those exactly as before.
+	// REVERT NOTE: if recording misbehaves, removing this early-out restores the previous behavior.
+	const TSharedPtr<ITheatreCameraInputContext> Overlay = ContextStack.Top();
+	const bool bRecordingContextOwnsCamera = Overlay.IsValid()
+		&& FCString::Strcmp(Overlay->GetDebugName(), TEXT("FCameraTakeRecordingContext")) == 0;
+
+	if (Actor.IsValid() && !bRecordingContextOwnsCamera)
 	{
 		ApplyLookLockOffset();
 		ApplyMovementAndRotation(DeltaTime);

@@ -93,6 +93,7 @@ void UTheatreTimeline::Tick(float DeltaTime)
 		}
 
 		CurrentUsdStage->SetTime(TimeCode);
+		LastEvaluatedTimeCode = TimeCode;
 
 		if (RecordingCameraActor && CachedLocation.IsSet())
 		{
@@ -120,6 +121,9 @@ void UTheatreTimeline::Tick(float DeltaTime)
 		// tick and self-corrects continuously, so a transient one-frame-stale reference never
 		// accumulates into anything visible -- but baking that same staleness into a recorded take
 		// turns it into a fixed, deterministic one-frame lag that replays identically every time.
+		// (FCameraCaptureWorker no longer samples on this broadcast -- it now samples once per render
+		// frame at OnEndFrame against GetLastEvaluatedTimeCode(); see FCameraCaptureWorker::SampleCamera.
+		// Other OnTheatreTimeChanged listeners, e.g. FVCamCaptureWorker, still rely on this ordering.)
 		RefreshStageTime(CurrentFrame.Value);
 
 		OnTheatreTimeChanged.Broadcast(PreviousFrame, CurrentFrame);
@@ -207,6 +211,7 @@ void UTheatreTimeline::SetCurrentTime(FFrameNumber InFrame)
 	DispatchEvaluations(CurrentFrame);
 	if (CurrentUsdStage)
 		CurrentUsdStage->SetTime(CurrentFrame.Value);
+	LastEvaluatedTimeCode = CurrentFrame.Value;
 }
 
 void UTheatreTimeline::SetStartFrame(FFrameNumber NewStartFrame)

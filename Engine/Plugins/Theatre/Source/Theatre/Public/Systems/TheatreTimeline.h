@@ -84,6 +84,13 @@ public:
 	/** Get the current frame */
 	UFUNCTION(BlueprintCallable, CallInEditor, Category = "TheatreTimeline|Control")
 	FFrameNumber GetCurrentFrame() const { return CurrentFrame; }
+
+	/** The (possibly fractional) time code this timeline last handed CurrentUsdStage->SetTime() --
+	 *  i.e. the time USD-driven actors are actually posed at right now. During playback this runs
+	 *  ahead of GetCurrentFrame() by the sub-frame remainder (see Tick's fractional refresh).
+	 *  FCameraCaptureWorker pairs each per-render-frame camera sample with it, so a take can be
+	 *  resampled onto whole frames exactly as the operator saw it. */
+	double GetLastEvaluatedTimeCode() const { return LastEvaluatedTimeCode; }
 	
 	/** Get the current time */
 	UFUNCTION(BlueprintCallable, CallInEditor, Category = "TheatreTimeline|Control")
@@ -143,6 +150,9 @@ protected:
 	
 	/* The Tracked Delta Time*/
 	float TrackedDeltaTime = 0.f;
+
+	/* See GetLastEvaluatedTimeCode() */
+	double LastEvaluatedTimeCode = 0.0;
 	
 	/* The Play Rate of the current thing */
 	float PlayRate = 1.0f;
