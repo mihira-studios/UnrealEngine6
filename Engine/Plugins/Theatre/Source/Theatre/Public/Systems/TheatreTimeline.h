@@ -129,6 +129,9 @@ public:
 	
 	FOnOutlinerPrimSelectionChanged PrimSelectionChanged;
 	
+	/* Fires whenever the set of selected sections changes */
+	FSimpleMulticastDelegate OnSectionSelectionChanged;
+	
 protected:
 	/* The Start Frame */
 	FFrameNumber StartFrame = 0;

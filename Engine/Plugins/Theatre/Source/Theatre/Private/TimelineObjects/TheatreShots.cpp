@@ -258,6 +258,9 @@ void UTheatreShots::RemoveTake(UTheatreTakeBase* Take)
 			ActivateTakeForPrim(Takes[0], Take->GetParentPrimPath());
 		}
 	}
+
+	// After the hand-off above, so a sibling still inherits activation from the take being removed.
+	Take->OnRemovedFromShot();
 }
 
 void UTheatreShots::SaveShot()

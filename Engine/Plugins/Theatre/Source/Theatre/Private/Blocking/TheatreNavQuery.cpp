@@ -245,6 +245,179 @@ namespace TheatreNavQuery
 	}
 
 
+	namespace
+	{
+		/** The filter every query in this file uses. Kept in one place so a post-process cannot
+		 *  accidentally test against a different walkability rule than the solve did. */
+		static void MakeFilter(dtQueryFilter& OutFilter)
+		{
+			OutFilter.setIncludeFlags(TheatreNavDetour::WalkablePolyFlag);
+		}
+
+		static void MakeExtents(double InXYCm, double InZCm, dtReal* OutExtents)
+		{
+			// Recast is Y-up: extents are (x, y=height, z). Same swizzle the solve uses.
+			OutExtents[0] = static_cast<dtReal>(InXYCm);
+			OutExtents[1] = static_cast<dtReal>(InZCm);
+			OutExtents[2] = static_cast<dtReal>(InXYCm);
+		}
+	}
+
+
+	bool SnapPointToNavMesh(
+		const FTheatreNavMeshHandle& InHandle,
+		const FVector& InPointUE,
+		double InSnapExtentXYCm,
+		double InSnapExtentZCm,
+		FVector& OutSnappedUE)
+	{
+		const dtNavMeshQuery* Query = InHandle.GetQuery();
+		if (!Query)
+		{
+			return false;
+		}
+
+		dtQueryFilter Filter;
+		MakeFilter(Filter);
+
+		dtReal Extents[3];
+		MakeExtents(InSnapExtentXYCm, InSnapExtentZCm, Extents);
+
+		dtReal PointRecast[3];
+		TheatreNav::UnrealToRecastFlat(InPointUE, PointRecast);
+
+		dtPolyRef Ref = 0;
+		dtReal Nearest[3] = { 0.0, 0.0, 0.0 };
+
+		const dtStatus Status = Query->findNearestPoly(PointRecast, Extents, &Filter, &Ref, Nearest);
+
+		// Ref checked SEPARATELY from the status: findNearestPoly returns DT_SUCCESS with a zero ref
+		// when the extent contains nothing.
+		if (dtStatusFailed(Status) || Ref == 0)
+		{
+			return false;
+		}
+
+		OutSnappedUE = TheatreNav::RecastFlatToUnreal(Nearest);
+		return true;
+	}
+
+
+	bool IsSegmentWalkable(
+		const FTheatreNavMeshHandle& InHandle,
+		const FVector& InFromUE,
+		const FVector& InToUE,
+		double InSnapExtentXYCm,
+		double InSnapExtentZCm)
+	{
+		const dtNavMeshQuery* Query = InHandle.GetQuery();
+		if (!Query)
+		{
+			return false;
+		}
+
+		dtQueryFilter Filter;
+		MakeFilter(Filter);
+
+		dtReal Extents[3];
+		MakeExtents(InSnapExtentXYCm, InSnapExtentZCm, Extents);
+
+		dtReal FromRecast[3];
+		dtReal ToRecast[3];
+		TheatreNav::UnrealToRecastFlat(InFromUE, FromRecast);
+		TheatreNav::UnrealToRecastFlat(InToUE, ToRecast);
+
+		dtPolyRef StartRef = 0;
+		dtReal StartNearest[3] = { 0.0, 0.0, 0.0 };
+		const dtStatus SnapStatus =
+			Query->findNearestPoly(FromRecast, Extents, &Filter, &StartRef, StartNearest);
+
+		if (dtStatusFailed(SnapStatus) || StartRef == 0)
+		{
+			return false;
+		}
+
+		dtReal T = 0.0;
+		dtReal HitNormal[3] = { 0.0, 0.0, 0.0 };
+		// 256, not 32. On overflow dtNavMeshQuery::raycast sets DT_BUFFER_TOO_SMALL, stops early and
+		// returns the last tmax — which is < 1.0 and therefore reads as a HIT. A perfectly valid long
+		// segment then reports as blocked, and every spurious block snaps a waypoint back onto the
+		// reference line, costing formation AND manufacturing a kink. The approach legs on bb3 sq02
+		// are ~1300cm over a 10cm cell grid, which chews through 32 polygons easily.
+		dtPolyRef Corridor[256];
+		int32 CorridorCount = 0;
+
+		const dtStatus Status = Query->raycast(
+			StartRef, StartNearest, ToRecast, &Filter,
+			&T, HitNormal, Corridor, &CorridorCount, UE_ARRAY_COUNT(Corridor));
+
+		if (dtStatusFailed(Status))
+		{
+			return false;
+		}
+
+		// dtNavMeshQuery::raycast reports t = FLT_MAX when the ray reached the end WITHOUT hitting a
+		// wall. Anything finite is a hit, and a hit means the straight move leaves the navmesh. This
+		// is the one place the sentinel matters: comparing t against 1.0 would read "no wall" as a
+		// hit at the far end and reject every valid segment.
+		return T >= 1.0;
+	}
+
+
+	bool GetBoundaryClearanceCm(
+		const FTheatreNavMeshHandle& InHandle,
+		const FVector& InPointUE,
+		double InSnapExtentXYCm,
+		double InSnapExtentZCm,
+		double InMaxRadiusCm,
+		double& OutClearanceCm)
+	{
+		OutClearanceCm = 0.0;
+
+		const dtNavMeshQuery* Query = InHandle.GetQuery();
+		if (!Query)
+		{
+			return false;
+		}
+
+		dtQueryFilter Filter;
+		MakeFilter(Filter);
+
+		dtReal Extents[3];
+		MakeExtents(InSnapExtentXYCm, InSnapExtentZCm, Extents);
+
+		dtReal PointRecast[3];
+		TheatreNav::UnrealToRecastFlat(InPointUE, PointRecast);
+
+		dtPolyRef Ref = 0;
+		dtReal Nearest[3] = { 0.0, 0.0, 0.0 };
+		const dtStatus SnapStatus = Query->findNearestPoly(PointRecast, Extents, &Filter, &Ref, Nearest);
+
+		if (dtStatusFailed(SnapStatus) || Ref == 0)
+		{
+			// NOT clearance zero. Off-mesh and hard-against-a-wall are different answers and the
+			// caller must be able to tell them apart — one is "reduce the push", the other is
+			// "this edit is invalid".
+			return false;
+		}
+
+		dtReal HitDist = 0.0;
+		dtReal HitPos[3] = { 0.0, 0.0, 0.0 };
+		dtReal HitNormal[3] = { 0.0, 0.0, 0.0 };
+
+		const dtStatus Status = Query->findDistanceToWall(
+			Ref, Nearest, static_cast<dtReal>(InMaxRadiusCm), &Filter, &HitDist, HitPos, HitNormal);
+
+		if (dtStatusFailed(Status))
+		{
+			return false;
+		}
+
+		OutClearanceCm = static_cast<double>(HitDist);
+		return true;
+	}
+
+
 	bool FindPath(
 		const FTheatreNavMeshHandle& InHandle,
 		const FVector& InStartUE,
