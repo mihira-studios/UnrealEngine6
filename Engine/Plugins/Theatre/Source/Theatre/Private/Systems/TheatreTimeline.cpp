@@ -405,6 +405,8 @@ void UTheatreTimeline::OnSectionSelected(const FStructView& Section)
 	{
 		SelectedSections.Add(Section);
 	}
+	
+	OnSectionSelectionChanged.Broadcast();
 }
 
 const TArray<FStructView>& UTheatreTimeline::GetSelectedSections() const
@@ -415,6 +417,11 @@ const TArray<FStructView>& UTheatreTimeline::GetSelectedSections() const
 void UTheatreTimeline::ClearSectionSelection()
 {
 	SelectedSections.Empty();
+
+	// Also reached from OnSectionSelected, which broadcasts again after it has rebuilt the set.
+	// The extra broadcast is harmless - listeners re-read the selection rather than diffing it -
+	// and skipping it here would leave an external deselect silent.
+	OnSectionSelectionChanged.Broadcast();
 }
 
 ATheatreActor* UTheatreTimeline::AddActor(const FString& PrimPath, const FVector& Location, const FRotator& Rotation, bool bIsCamera/* = false*/)

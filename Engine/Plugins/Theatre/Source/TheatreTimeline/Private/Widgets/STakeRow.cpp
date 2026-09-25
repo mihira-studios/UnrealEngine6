@@ -1,4 +1,4 @@
-// Copyright Mihira Visual Labs Pvt Ltd
+﻿// Copyright Mihira Visual Labs Pvt Ltd
 // Created by: Srinath Sourirajan
 // Created on: 21/01/2026
 
@@ -287,14 +287,26 @@ void SOutlinerShotsRow::Construct(FArguments Args, TSharedPtr<STimelineTrackArea
 		
 		WeakScene = TSS->GetScene();
 	}
-	
+
+	// A NULL SCENE IS A SUPPORTED STATE HERE, AND IT WAS NOT.
+	//
+	// LoadScene() above legitimately fails - launch without the MVL context and it bails at
+	// TheatreTimeline.cpp:434 with "Context hasn't been set properly. Please launch via mvlShell."
+	// WeakScene is then null, and the dereference below took the ENTIRE EDITOR down with an access
+	// violation reading 0x48, ~30s into startup, from inside a widget constructor. Observed
+	// 2026-09-22. A timeline panel that cannot name its scene should render saying so; it must not
+	// be able to kill the process that owns it.
+	const FText SceneLabel = WeakScene.IsValid()
+		? FText::FromString(WeakScene->GetSceneName().ToString())
+		: NSLOCTEXT("Theatre", "NoSceneLoaded", "(no scene loaded)");
+
 	ChildSlot
 	[
 		SNew(SBox)
 		.Padding(FMargin(20.f, 0.f, 0.f, 0.f))
 		[
 			SNew(STheatreOutlineRow)
-			.Label(FText::FromString(WeakScene->GetSceneName().ToString()))
+			.Label(SceneLabel)
 			.Trailing()
 			[
 				SNew(STheatreIconButton) // Add Shots Button
@@ -329,6 +341,13 @@ void SOutlinerShotsRow::RefreshRow()
 {
 	TakeRow->ClearAllSections();
 	
+	// Same guard, same reason - RefreshRow runs from Construct and again on every scene change,
+	// so it reaches a null WeakScene by exactly the route Construct does.
+	if (!WeakScene.IsValid())
+	{
+		return;
+	}
+
 	if (UTheatreTimeline* TSS = GEditor->GetEditorSubsystem<UTheatreTimeline>())
 	{
 		TArray<TObjectPtr<UTheatreShots>> Shots = WeakScene->GetShots();

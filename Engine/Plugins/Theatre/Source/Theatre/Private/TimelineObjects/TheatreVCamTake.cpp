@@ -104,8 +104,11 @@ void FVCamCaptureWorker::TimelineTick(FFrameNumber PrevFrame, FFrameNumber NextF
 {
 	if (VCamActor && CameraComponent)
 	{
-		// Focus distance lives on the cine component; captured alongside the
-		// transform so it can be authored as an animated focusDistance track.
+		// Focus distance, focal length, aperture and filmback all live on the
+		// cine component; captured alongside the transform so each can be
+		// authored as an animated intrinsic track. CaptureCineIntrinsics is
+		// null-safe and is shared with FCameraCaptureWorker so the two capture
+		// paths cannot drift.
 		const UCineCameraComponent* Cine = Cast<UCineCameraComponent>(CameraComponent);
 
 		// Record - handle condition where the first frame doesn't get recorded
@@ -120,6 +123,7 @@ void FVCamCaptureWorker::TimelineTick(FFrameNumber PrevFrame, FFrameNumber NextF
 			Info.Rotation = CameraComponent->GetComponentRotation();
 			if (Cine)
 				Info.FocusDistance = Cine->FocusSettings.ManualFocusDistance;
+			UTheatreStatics::CaptureCineIntrinsics(Info, Cine);
 			VCamTransforms.Add(PrevFrame, Info);
 		}
 
@@ -128,6 +132,7 @@ void FVCamCaptureWorker::TimelineTick(FFrameNumber PrevFrame, FFrameNumber NextF
 		Info.Rotation = CameraComponent->GetComponentRotation();
 		if (Cine)
 			Info.FocusDistance = Cine->FocusSettings.ManualFocusDistance;
+		UTheatreStatics::CaptureCineIntrinsics(Info, Cine);
 		VCamTransforms.Add(NextFrame, Info);
 	}
 }
@@ -178,7 +183,8 @@ void FVCamCaptureWorker::EndCapture(ETheatrePlaybackState OldState, ETheatrePlay
 			const FString LayoutLayerPath = Take->GetParentShot()->GetShotLayoutLayerPath();
 			const FString TakePath = UTheatreStatics::SaveAnimationForPrim(
 				Stage.GetRootLayer().GetRealPath(), LayoutLayerPath, Take->GetParentPrimPath(),
-				LocationKeys, RotationKeys, FocusKeys, FString("vcam"));
+				LocationKeys, RotationKeys, FocusKeys, FString("vcam"),
+				UTheatreStatics::BuildCameraIntrinsicTracks(VCamTransforms, Keys));
 
 			if (!TakePath.IsEmpty())
 			{

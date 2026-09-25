@@ -1,10 +1,11 @@
-// Copyright Epic Games, Inc. All Rights Reserved.
+﻿// Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "Theatre.h"
 #include "HAL/IConsoleManager.h"
 #include "TheatreRecomposeHarness.h"	// measurement-only console commands
 #include "Blocking/TheatreNavHarness.h"	// spike: procedural blocking nav solve
 #include "Blocking/TheatreNavDrive.h"	// spike Part 0a: ADR 32 D4 polyline drive
+#include "Blocking/TheatreNavGroup.h"	// formation baseline: ADR 35 D2 measurement
 #include "TheatreStatics.h"
 #include "IPythonScriptPlugin.h"
 #include "Interfaces/IPluginManager.h"
@@ -128,6 +129,160 @@ void FTheatreModule::StartupModule()
 			TEXT("Theatre.NavDrive.Abort"),
 			TEXT("Cancels an in-flight Theatre.NavDrive and removes its tick instrument. Safe when idle."),
 			FConsoleCommandDelegate::CreateStatic(&TheatreNavDrive::AbortActiveDrive)
+		)
+	);
+
+	// --- Formation baseline: do N characters' paths funnel through one corner? ------------
+	// The measurement that ADR 35 D2 and the formation offset will be judged against. Solve-side
+	// only and deliberately so - convergence is a property of the path, not of the driving, so it
+	// needs no actor, no AnimBP and no motion matching to observe. See Blocking/TheatreNavGroup.h
+	// for why this is one bake over N mark pairs rather than N runs of Theatre.NavProbe.
+	NavGroupAddConsoleCmd = MakeShareable(
+		new FAutoConsoleCommand(
+			TEXT("Theatre.NavGroupAdd"),
+			TEXT("Append one character to the formation roster. "
+				"Usage: Theatre.NavGroupAdd <sx> <sy> <sz> <gx> <gy> <gz>, UE world cm."),
+			FConsoleCommandWithArgsDelegate::CreateStatic(&TheatreNavGroup::RunNavGroupAdd)
+		)
+	);
+
+	NavGroupClearConsoleCmd = MakeShareable(
+		new FAutoConsoleCommand(
+			TEXT("Theatre.NavGroupClear"),
+			TEXT("Empty the formation roster."),
+			FConsoleCommandWithArgsDelegate::CreateStatic(&TheatreNavGroup::RunNavGroupClear)
+		)
+	);
+
+	NavGroupListConsoleCmd = MakeShareable(
+		new FAutoConsoleCommand(
+			TEXT("Theatre.NavGroupList"),
+			TEXT("Log the formation roster and its authored spread, without solving."),
+			FConsoleCommandWithArgsDelegate::CreateStatic(&TheatreNavGroup::RunNavGroupList)
+		)
+	);
+
+	NavGroupSolveConsoleCmd = MakeShareable(
+		new FAutoConsoleCommand(
+			TEXT("Theatre.NavGroupSolve"),
+			TEXT("Solve every rostered character over ONE navmesh baked across the union of their "
+				"marks, then report the shared-waypoint census and the spread-versus-arc-length "
+				"profile. Usage: Theatre.NavGroupSolve [ObjPath]. "
+				"Requires the Theatre.Nav.Agent* CVars, same as Theatre.NavProbe."),
+			FConsoleCommandWithArgsDelegate::CreateStatic(&TheatreNavGroup::RunNavGroupSolve)
+		)
+	);
+
+	// Mark authoring from the console. Theatre.exe has no Place Actors panel, so these ARE the
+	// authoring surface for nav marks - not a convenience alongside dragging.
+	NavMarkAddConsoleCmd = MakeShareable(
+		new FAutoConsoleCommand(
+			TEXT("Theatre.NavMarkAdd"),
+			TEXT("Create or move a nav mark actor. "
+				"Usage: Theatre.NavMarkAdd <characterIndex> <start|goal> <x> <y> <z>, UE world cm. "
+				"Re-running with new coordinates moves the existing mark rather than adding a second."),
+			FConsoleCommandWithArgsDelegate::CreateStatic(&TheatreNavGroup::RunNavMarkAdd)
+		)
+	);
+
+	NavMarkFromPrimConsoleCmd = MakeShareable(
+		new FAutoConsoleCommand(
+			TEXT("Theatre.NavMarkFromPrim"),
+			TEXT("Place a nav mark at a USD prim's generated component, plus an optional offset. "
+				"Usage: Theatre.NavMarkFromPrim <characterIndex> <start|goal> <primPath> [dx] [dy] [dz]."),
+			FConsoleCommandWithArgsDelegate::CreateStatic(&TheatreNavGroup::RunNavMarkFromPrim)
+		)
+	);
+
+	NavMarkNudgeConsoleCmd = MakeShareable(
+		new FAutoConsoleCommand(
+			TEXT("Theatre.NavMarkNudge"),
+			TEXT("Move a nav mark relative to where it is. "
+				"Usage: Theatre.NavMarkNudge <characterIndex> <start|goal> <dx> <dy> <dz>."),
+			FConsoleCommandWithArgsDelegate::CreateStatic(&TheatreNavGroup::RunNavMarkNudge)
+		)
+	);
+
+	NavMarkActionConsoleCmd = MakeShareable(
+		new FAutoConsoleCommand(
+			TEXT("Theatre.NavMarkAction"),
+			TEXT("Author what a character does on arrival at a nav mark - a hold, a turn, or both. "
+				"Usage: Theatre.NavMarkAction <characterIndex> <start|goal|viaN> <holdSeconds> "
+				"[travel | arrow <yawDeg> | rel <deltaDeg>] [turnfirst]."),
+			FConsoleCommandWithArgsDelegate::CreateStatic(&TheatreNavGroup::RunNavMarkAction)
+		)
+	);
+
+	NavMarkListConsoleCmd = MakeShareable(
+		new FAutoConsoleCommand(
+			TEXT("Theatre.NavMarkList"),
+			TEXT("Log every nav mark as a replayable Theatre.NavMarkAdd line. Mark actors are "
+				"transient and die with the process; this is how a placement is kept."),
+			FConsoleCommandWithArgsDelegate::CreateStatic(&TheatreNavGroup::RunNavMarkList)
+		)
+	);
+
+	NavMarkClearConsoleCmd = MakeShareable(
+		new FAutoConsoleCommand(
+			TEXT("Theatre.NavMarkClear"),
+			TEXT("Destroy every nav mark actor. Does not clear the solve roster."),
+			FConsoleCommandWithArgsDelegate::CreateStatic(&TheatreNavGroup::RunNavMarkClear)
+		)
+	);
+
+	NavDeferredConsoleCmd = MakeShareable(
+		new FAutoConsoleCommand(
+			TEXT("Theatre.NavDeferred"),
+			TEXT("Run a console command after a wall-clock delay. "
+				"Usage: Theatre.NavDeferred <DelaySeconds> <command and args...>. "
+				"Exists because -ExecCmds fires at engine init, before the USD stage has spawned its "
+				"actors - an unattended run without this reads an empty world."),
+			FConsoleCommandWithArgsDelegate::CreateStatic(&TheatreNavGroup::RunNavDeferred)
+		)
+	);
+
+	NavGroupClearDrawConsoleCmd = MakeShareable(
+		new FAutoConsoleCommand(
+			TEXT("Theatre.NavGroupClearDraw"),
+			TEXT("Remove the persistent debug lines Theatre.NavGroupSolve drew for the paths."),
+			FConsoleCommandWithArgsDelegate::CreateStatic(&TheatreNavGroup::RunNavGroupClearDraw)
+		)
+	);
+
+	NavGroupDriveConsoleCmd = MakeShareable(
+		new FAutoConsoleCommand(
+			TEXT("Theatre.NavGroupDrive"),
+			TEXT("Spawn one proxy per solved character and drive them ALL AT ONCE along the paths "
+				"Theatre.NavGroupSolve produced, logging the group's cross-track width over time. "
+				"Usage: Theatre.NavGroupDrive [AcceptanceRadiusCm]. Run Theatre.NavGroupSolve first."),
+			FConsoleCommandWithArgsDelegate::CreateStatic(&TheatreNavGroup::RunNavGroupDrive)
+		)
+	);
+
+	NavGroupDriveAbortConsoleCmd = MakeShareable(
+		new FAutoConsoleCommand(
+			TEXT("Theatre.NavGroupDrive.Abort"),
+			TEXT("Cancels an in-flight Theatre.NavGroupDrive and removes its tick instrument."),
+			FConsoleCommandDelegate::CreateStatic(&TheatreNavGroup::AbortGroupDrive)
+		)
+	);
+
+	NavGroupFromWorldConsoleCmd = MakeShareable(
+		new FAutoConsoleCommand(
+			TEXT("Theatre.NavGroupFromWorld"),
+			TEXT("Build the formation roster from ATheatreNavMark actors placed in the viewport. "
+				"Marks pair by CharacterIndex; each character needs exactly one Start and one Goal. "
+				"Refuses without changing the roster if any pair is malformed."),
+			FConsoleCommandWithArgsDelegate::CreateStatic(&TheatreNavGroup::RunNavGroupFromWorld)
+		)
+	);
+
+	NavGroupStashConsoleCmd = MakeShareable(
+		new FAutoConsoleCommand(
+			TEXT("Theatre.NavGroupStash"),
+			TEXT("Hand one solved character's path to Theatre.NavDrive, so each can be driven in turn. "
+				"Usage: Theatre.NavGroupStash <index>. Run Theatre.NavGroupSolve first."),
+			FConsoleCommandWithArgsDelegate::CreateStatic(&TheatreNavGroup::RunNavGroupStash)
 		)
 	);
 

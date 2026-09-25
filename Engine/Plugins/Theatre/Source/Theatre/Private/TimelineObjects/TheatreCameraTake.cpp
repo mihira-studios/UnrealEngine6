@@ -180,7 +180,8 @@ FCameraCaptureWorker::~FCameraCaptureWorker()
 			const FString LayoutLayerPath = Take->GetParentShot()->GetShotLayoutLayerPath();
 			const FString TakePath = UTheatreStatics::SaveAnimationForPrim(
 				Stage.GetRootLayer().GetRealPath(), LayoutLayerPath, Take->GetParentPrimPath(),
-				LocationKeys, RotationKeys, FocusKeys, FString("controller"));
+				LocationKeys, RotationKeys, FocusKeys, FString("controller"),
+				UTheatreStatics::BuildCameraIntrinsicTracks(RecordedData, Keys));
 
 			if (!TakePath.IsEmpty())
 			{
