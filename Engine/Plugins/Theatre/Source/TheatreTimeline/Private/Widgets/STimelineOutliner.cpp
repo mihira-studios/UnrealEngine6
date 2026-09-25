@@ -4,8 +4,14 @@
 
 #include "Widgets/STimelineOutliner.h"
 
+#include "Camera/CameraActor.h"
 #include "FTheatreAppStyle.h"
+#include "ITheatreViewportService.h"
 #include "TheatreCameraConsoleModule.h"
+#include "TheatreStatics.h"
+#include "USDClassesModule.h"
+#include "USDStageActor.h"
+#include "USDStageModule.h"
 #include "Systems/TheatreTimeline.h"
 #include "TimelineObjects/TheatreAnimTake.h"
 #include "TimelineObjects/TheatreCameraTake.h"
@@ -35,10 +41,16 @@ void STimelineOutliner::Construct(FArguments Args, const TSharedPtr<STimelineTra
 {
 	TrackArea = InTrackArea;
 
+	// Polls FTheatreCameraConsoleModule for the console-filter row (see ConsoleFilterPrimPath's own
+	// comment) -- there's no open/close CHANGE delegate on it, same reasoning as that module's own
+	// WatchForConsoleClose ticker.
+	SetCanTick(true);
+
 	// Flat-list VM consumer (ADR-06 §C): bind directly to the shared store, no tree binder.
 	Store = FTheatreUsdOutlinerViewModelsModule::Get().GetStageVm();
 	Binding = Store->CreateBinding(TEXT("TimelineOutliner"));
 	StoreBatchHandle = Binding->OnBatch().AddSP(SharedThis(this), &STimelineOutliner::HandleStoreBatch);
+	StoreSelectionHandle = Store->OnSelectionChanged().AddSP(SharedThis(this), &STimelineOutliner::HandleStoreSelectionChanged);
 
 	UTheatreTimeline* TSS = GEditor->GetEditorSubsystem<UTheatreTimeline>();
 	Shot = TSS ? TSS->GetCurrentShot() : nullptr;
@@ -51,10 +63,23 @@ void STimelineOutliner::Construct(FArguments Args, const TSharedPtr<STimelineTra
 	}
 	
 	BuildPrimList();
+
+	// Per explicit user request: whichever camera the shot already has recorded as its active one
+	// (Shot->GetActiveCamera(), e.g. from a previous session/save) becomes "the current camera"
+	// again the instant the shot loads -- full activation (visibility invariant + pilot + select),
+	// not just the visibility half EnforceActiveCameraVisibility alone gives. STheatreTimeline::
+	// OpenShot rebuilds this whole widget (a fresh Construct()) on every shot load, so this is the
+	// one place that needs to run, no separate shot-loaded delegate binding required. No-ops if the
+	// shot has no active camera set yet, same as EnforceActiveCameraVisibility already did.
+	if (Shot.IsValid() && !Shot->GetActiveCamera().IsEmpty())
+	{
+		ActivateCameraForShot(Shot.Get(), Shot->GetActiveCamera());
+	}
 	Prim_List = SNew(SListView<FName>)
 		.ListItemsSource(&Prims)
 		.SelectionMode(ESelectionMode::Multi)
 		.OnGenerateRow(this, &STimelineOutliner::OnGenerateRow)
+		.OnSelectionChanged(this, &STimelineOutliner::OnPrimListSelectionChanged)
 		.AllowOverscroll(EAllowOverscroll::Yes)
 		;
 	
@@ -73,6 +98,25 @@ void STimelineOutliner::Construct(FArguments Args, const TSharedPtr<STimelineTra
 	}
 }
 
+void STimelineOutliner::Tick(const FGeometry& AllottedGeometry, const double InCurrentTime, const float InDeltaTime)
+{
+	SCompoundWidget::Tick(AllottedGeometry, InCurrentTime, InDeltaTime);
+
+	const FString CurrentConsolePrim = FTheatreCameraConsoleModule::Get().IsConsoleOverlayOpen()
+		? FTheatreCameraConsoleModule::Get().GetOpenConsoleCameraPrimPath()
+		: FString();
+
+	if (CurrentConsolePrim != ConsoleFilterPrimPath)
+	{
+		ConsoleFilterPrimPath = CurrentConsolePrim;
+		BuildPrimList();
+		if (Prim_List.IsValid())
+		{
+			Prim_List->RequestListRefresh();
+		}
+	}
+}
+
 STimelineOutliner::~STimelineOutliner()
 {
 	if (Shot.IsValid())
@@ -86,10 +130,30 @@ STimelineOutliner::~STimelineOutliner()
 	{
 		Binding->OnBatch().Remove(StoreBatchHandle);
 	}
+
+	if (Store.IsValid())
+	{
+		Store->OnSelectionChanged().Remove(StoreSelectionHandle);
+	}
 }
 
 TSharedRef<ITableRow> STimelineOutliner::OnGenerateRow(FName Prim, const TSharedRef<STableViewBase>& OwnerTable)
 {
+	const FString PrimStr = Prim.ToString();
+
+	// While the Camera Console is open and bound to THIS prim, the row is plain (no inline
+	// SExpandableArea, no click-to-open-anything of its own) -- picking/deleting a take for this
+	// camera now happens via STheatreTimeline's own header "Take" breadcrumb dropdown instead
+	// (STheatreTimeline::MakeTakesSheetContent, which calls this class's own CreateTakeRowWidgets).
+	if (!ConsoleFilterPrimPath.IsEmpty() && ConsoleFilterPrimPath == PrimStr)
+	{
+		return SNew(STableRow<FName>, OwnerTable)
+			.Style(&FTheatreAppStyle::Get().GetWidgetStyle<FTableRowStyle>("Theatre.TableRow"))
+			[
+				CreatePrimRowWidget(PrimStr)
+			];
+	}
+
 	//Generate Row for Prim. Each prim has a header row and nested take rows
 	TSharedRef<STableRow<FName>> Row =
 		SNew(STableRow<FName>, OwnerTable)
@@ -98,15 +162,15 @@ TSharedRef<ITableRow> STimelineOutliner::OnGenerateRow(FName Prim, const TShared
 			SNew(SExpandableArea)
 			.HeaderContent()
 			[
-				CreatePrimRowWidget(Prim.ToString())
+				CreatePrimRowWidget(PrimStr)
 			]
 			.BodyContent()
 			[
-				CreateTakeRowWidgets(Prim.ToString())
+				CreateTakeRowWidgets(PrimStr)
 			]
 		]
 		;
-	
+
 	return Row;
 }
 
@@ -248,18 +312,288 @@ void STimelineOutliner::CreateTakeOfType(FString Prim, TSubclassOf<UTheatreTakeB
 	}
 }
 
+void STimelineOutliner::ActivateCameraAndPilot(const FString& Prim) const
+{
+	ActivateCameraForShot(Shot.Get(), Prim);
+}
+
 FReply STimelineOutliner::MakeCameraActive(FString Prim) const
 {
-	if (Shot.Get())
-	{
-		Shot->SetActiveCameraActor(Prim);
-	}
-	
+	ActivateCameraAndPilot(Prim);
 	return FReply::Handled();
+}
+
+void STimelineOutliner::ActivateCameraForShot(UTheatreShots* CurrentShot, const FString& Prim)
+{
+	if (!CurrentShot)
+	{
+		return;
+	}
+
+	CurrentShot->SetActiveCameraActor(Prim);
+
+	// Per explicit user request: making a camera the shot's active one should also point the
+	// editor viewport through it, not just flip an internal bookkeeping field with no visible
+	// effect. Only pilots if the state actually changed to Prim -- SetActiveCameraActor silently
+	// no-ops for a camera prim with no takes yet (a separate, known issue), and re-piloting the
+	// SAME already-active camera on every click would be a pointless re-snap. Deliberately does
+	// NOT force Game View (unlike the Camera Console's own pilot lock) -- just repoints the view.
+	if (CurrentShot->GetActiveCamera() != Prim)
+	{
+		return;
+	}
+
+	// Per explicit user request: tie real scene visibility to "active camera" -- the outliner's
+	// eye icon for this camera and for every OTHER camera in the shot updates automatically as
+	// a result, since both it and this method read/write the SAME store snapshot. Resolves via
+	// Store->ResolveByPath rather than an instance's cached ResolvedPrimIds -- this is a static
+	// entry point with no STimelineOutliner instance behind it.
+	const FString& ActiveCameraPrim = CurrentShot->GetActiveCamera();
+	if (const TSharedPtr<FTheatreUsdStageVm> VmStore = FTheatreUsdOutlinerViewModelsModule::Get().GetStageVm())
+	{
+		TheatreVm::FNodeId ActiveCameraNodeId = TheatreVm::InvalidNodeId;
+
+		for (const FString& PrimPath : CurrentShot->ShotPrims)
+		{
+			if (!UTheatreStatics::IsCameraPrim(PrimPath, CurrentShot->GetUsdStageActor()))
+			{
+				continue;
+			}
+
+			const TheatreVm::FNodeId NodeId = VmStore->ResolveByPath(PrimPath);
+			if (NodeId == TheatreVm::InvalidNodeId)
+			{
+				continue;
+			}
+
+			VmStore->SetVisibility(NodeId, PrimPath == ActiveCameraPrim);
+			if (PrimPath == ActiveCameraPrim)
+			{
+				ActiveCameraNodeId = NodeId;
+			}
+		}
+
+		// Activating a camera also selects it and drops every other selected node (including
+		// every other camera) -- a single-element SetSelection replaces the whole selection, so
+		// this is the same "select this, deselect everything else" the general outliner's tree
+		// and this panel's own Prim_List already give a plain row click. Guarded by "already the
+		// sole selection" rather than letting SetSelection's own equality check catch it: when
+		// this function was reached BECAUSE the user just selected this camera
+		// (HandleStoreSelectionChanged, below), we are still inside that SetSelection's own
+		// OnSelectionChanged broadcast, and the VM store hard-forbids (ensures + defers) a nested
+		// SetSelection call from inside a broadcast (ADR-03). Selection is applied to Sync's
+		// Selection array before the broadcast fires, so GetSelection() here already reflects it
+		// in that case, and this check skips the call instead of tripping that guard.
+		if (ActiveCameraNodeId != TheatreVm::InvalidNodeId)
+		{
+			const TArray<TheatreVm::FNodeId>& CurrentSelection = VmStore->GetSelection();
+			const bool bAlreadySoleSelection = CurrentSelection.Num() == 1 && CurrentSelection[0] == ActiveCameraNodeId;
+			if (!bAlreadySoleSelection)
+			{
+				VmStore->SetSelection(TArray<TheatreVm::FNodeId>{ActiveCameraNodeId}, ESelectionSource::Programmatic);
+			}
+		}
+	}
+
+	if (ITheatreViewportService* ViewportService = GetTheatreViewportService())
+	{
+		if (AActor* CameraActor = CurrentShot->GetActiveCameraActor())
+		{
+			// Per explicit user report: switching cameras (Timeline or outliner -- both route
+			// through this single shared entry point) could show a fresh 0 Focus Distance even on a
+			// shot already "fixed up" at load. Cause: UTheatreShots::FixUpDegenerateCameraFocusDistances
+			// only touches a camera whose UCineCameraComponent already exists at the moment it runs
+			// (once, at shot load) -- if this stage generates camera components lazily, a camera
+			// that wasn't active at load time may not have had a component yet, so the load-time
+			// sweep silently skipped it (GetGeneratedComponent returned null) and it was never
+			// defaulted; switching to it here generates its component for the first time, straight
+			// off USD, bypassing the load-time fix entirely. Re-run the same sweep right here, now
+			// that GetActiveCameraActor() above has already proven this camera's component exists,
+			// instead of at the one moment shot load happened to run.
+			CurrentShot->FixUpDegenerateCameraFocusDistances();
+
+			ViewportService->SetPilotActor(CameraActor);
+
+			// Per explicit user request: this switch should also kill any active stock
+			// "camera preview" PIP -- redundant with the pilot lock above (a camera being
+			// piloted is already excluded from that preview), but forced explicitly anyway
+			// so nothing lingers regardless of engine-internal exclusion behavior.
+			UTheatreStatics::SetCameraPreviewEnabled(false);
+		}
+	}
+}
+
+void STimelineOutliner::PilotCameraByPrimPath(const FString& Prim)
+{
+	if (const TSharedPtr<FTheatreUsdStageVm> VmStore = FTheatreUsdOutlinerViewModelsModule::Get().GetStageVm())
+	{
+		const TheatreVm::FNodeId NodeId = VmStore->ResolveByPath(Prim);
+		if (NodeId != TheatreVm::InvalidNodeId)
+		{
+			VmStore->SetVisibility(NodeId, true);
+		}
+	}
+
+	// No UTheatreShots here to ask (that's the whole reason this function exists), so the actor
+	// is resolved the same way UTheatreShots::GetActiveCameraActor() does when one IS loaded --
+	// straight off the stage module, matching the pattern every other no-Shot camera resolution
+	// in this plugin already uses (e.g. TheatreCameraTake.cpp).
+	IUsdStageModule& UsdStageModule = FModuleManager::GetModuleChecked<IUsdStageModule>(TEXT("USDStage"));
+	AUsdStageActor& UsdStageActor = UsdStageModule.GetUsdStageActor(IUsdClassesModule::GetCurrentWorld());
+	USceneComponent* CameraComponent = UsdStageActor.GetGeneratedComponent(Prim);
+	AActor* CameraActor = CameraComponent ? CameraComponent->GetOwner() : nullptr;
+	if (!CameraActor)
+	{
+		return;
+	}
+
+	if (ITheatreViewportService* ViewportService = GetTheatreViewportService())
+	{
+		ViewportService->SetPilotActor(CameraActor);
+		UTheatreStatics::SetCameraPreviewEnabled(false);
+	}
+}
+
+void STimelineOutliner::HandleStoreSelectionChanged(const TArray<TheatreVm::FNodeId>& Ids, ESelectionSource Source)
+{
+	// Shot Design only: in Set Design, selecting a camera anywhere (outliner tree or this list)
+	// stays exactly what it already was -- gizmo/Details selection only, no pilot, no visibility
+	// change. A single selected node that resolves to a camera prim already tracked by this shot
+	// is treated exactly like clicking that camera's eye icon.
+	if (!UTheatreStatics::IsShotDesignMode() || Ids.Num() != 1 || !Store.IsValid())
+	{
+		return;
+	}
+
+	const TheatreVm::FNodeSnapshot* Snapshot = Store->FindNode(Ids[0]);
+	if (!Snapshot || !Snapshot->bIsCamera)
+	{
+		return;
+	}
+
+	// Copied, not a reference into Snapshot: this is captured into a deferred callback below and
+	// must outlive the broadcast that produced Snapshot.
+	const FString PrimPath = Snapshot->Path;
+
+	// Deferred to the next tick rather than called inline in both branches below: this handler
+	// runs DURING the VM store's own OnSelectionChanged broadcast (bBroadcasting == true), and
+	// both ActivateCameraForShot and PilotCameraByPrimPath need to call Store->SetVisibility (and
+	// the former possibly Store->SetSelection too) -- both refuse to run inline and instead queue
+	// themselves for after the broadcast when called mid-broadcast (ADR-03 reentrancy rule, logged
+	// as an ensure each time). Calling either straight from here meant the visibility write landed
+	// only AFTER SetPilotActor had already run against the still-stale (pre-write) visibility
+	// state -- so the first click piloted a camera the scene still considered hidden and it
+	// silently fell back to a default view, and only a second, separate click (after the queued
+	// write had flushed) actually worked. One tick later bBroadcasting is false, so the whole
+	// activation applies synchronously and in the right order.
+	UTheatreShots* CurrentShot = Shot.Get();
+	if (CurrentShot && CurrentShot->ShotPrims.Contains(PrimPath))
+	{
+		TWeakObjectPtr<UTheatreShots> WeakShot = Shot;
+		if (GEditor)
+		{
+			GEditor->GetTimerManager()->SetTimerForNextTick(FTimerDelegate::CreateLambda(
+				[WeakShot, PrimPath]()
+				{
+					if (UTheatreShots* ResolvedShot = WeakShot.Get())
+					{
+						ActivateCameraForShot(ResolvedShot, PrimPath);
+					}
+				}));
+		}
+		return;
+	}
+
+	// No shot loaded (or this camera isn't tracked by it yet): nothing to make it "the active
+	// camera" OF and no sibling shot cameras to enforce the one-visible invariant against, so just
+	// show what this camera sees, wherever the timeline scrub already has the stage's time set.
+	if (!CurrentShot && GEditor)
+	{
+		GEditor->GetTimerManager()->SetTimerForNextTick(FTimerDelegate::CreateLambda(
+			[PrimPath]()
+			{
+				PilotCameraByPrimPath(PrimPath);
+			}));
+	}
+}
+
+void STimelineOutliner::OnPrimListSelectionChanged(FName Prim, ESelectInfo::Type SelectType)
+{
+	// Pushes this list's own row clicks into the shared VM selection channel (ADR-06 §D), the
+	// same channel the general outliner's tree already publishes to -- without this, selecting a
+	// row here never reached the store, so it could never drive HandleStoreSelectionChanged above,
+	// the general outliner's tree highlight, or the Details panel.
+	if (!Store.IsValid() || !Prim_List.IsValid())
+	{
+		return;
+	}
+
+	const TArray<FName> SelectedPrims = Prim_List->GetSelectedItems();
+
+	TArray<TheatreVm::FNodeId> Ids;
+	Ids.Reserve(SelectedPrims.Num());
+	for (const FName& SelectedPrim : SelectedPrims)
+	{
+		if (const TheatreVm::FNodeId* NodeId = ResolvedPrimIds.Find(SelectedPrim))
+		{
+			Ids.AddUnique(*NodeId);
+		}
+	}
+
+	Store->SetSelection(Ids, ESelectionSource::User);
+}
+
+void STimelineOutliner::EnforceActiveCameraVisibility() const
+{
+	UTheatreShots* CurrentShot = Shot.Get();
+	if (!CurrentShot || !Store.IsValid())
+	{
+		return;
+	}
+
+	const FString& ActiveCameraPrim = CurrentShot->GetActiveCamera();
+	if (ActiveCameraPrim.IsEmpty())
+	{
+		return; // nothing chosen yet for this shot -- leave whatever visibility state already exists
+	}
+
+	for (const FString& PrimPath : CurrentShot->ShotPrims)
+	{
+		if (!UTheatreStatics::IsCameraPrim(PrimPath, CurrentShot->GetUsdStageActor()))
+		{
+			continue; // only cameras participate in this invariant -- characters/props/etc. untouched
+		}
+
+		if (const TheatreVm::FNodeId* NodeId = ResolvedPrimIds.Find(FName(PrimPath)))
+		{
+			Store->SetVisibility(*NodeId, PrimPath == ActiveCameraPrim);
+		}
+	}
 }
 
 FReply STimelineOutliner::OnOpenCameraConsole(FString Prim) const
 {
+	// BUG FIX: recording from inside the console requires UTheatreTimeline::GetCurrentShot() to be
+	// non-null (FTheatreCameraConsoleModule::StartOrStopRecording checks it), but CurrentShot is only
+	// ever set by the normal "load a shot" flow (UTheatreTimeline::OnShotLoad) -- opening the console
+	// from a camera row here never went through that, so GetCurrentShot() could still be null (or
+	// stale, pointing at a DIFFERENT shot) even though this outliner is plainly showing the shot the
+	// camera belongs to. Set it explicitly, from the same Shot this row already has a reference to,
+	// so recording (and anything else gated on GetCurrentShot()) works no matter how the console was
+	// reached.
+	if (UTheatreShots* CurrentShot = Shot.Get())
+	{
+		if (UTheatreTimeline* TSS = GEditor ? GEditor->GetEditorSubsystem<UTheatreTimeline>() : nullptr)
+		{
+			TSS->SetCurrentShot(CurrentShot);
+		}
+	}
+
+	// Per explicit user request: opening a camera's console is also a declaration that THIS is
+	// the camera being worked on, so it gets the exact same activate/visibility/select/pilot
+	// treatment as clicking its eye icon, before the console itself opens.
+	ActivateCameraAndPilot(Prim);
+
 	// Path string only, straight through to the one public entry point - this row never reaches
 	// into camera-console internals or touches USD directly (CLAUDE.md's outliner rule).
 	FTheatreCameraConsoleModule::Get().OpenConsoleForCamera(Prim);
@@ -295,7 +629,14 @@ TSharedRef<SWidget> STimelineOutliner::CreatePrimRowWidget(const FString& Prim)
 
 	TSharedRef<SHorizontalBox> Trailing = SNew(SHorizontalBox);
 
-	if (Snapshot->bIsCamera)
+	// Visibility toggle + "Open Camera Console" both drop off THIS camera's row while its console
+	// is the one currently open (ConsoleFilterPrimPath == Prim): you're already looking through
+	// that camera and already inside its console, so both buttons would be redundant -- only Add
+	// Take (below) still makes sense. Every other camera's row still gets both as normal, but
+	// BuildPrimList() has already hidden every row except this one for the duration anyway.
+	const bool bIsConsoleFilteredRow = !ConsoleFilterPrimPath.IsEmpty() && ConsoleFilterPrimPath == Prim;
+
+	if (Snapshot->bIsCamera && !bIsConsoleFilteredRow)
 	{
 		Trailing->AddSlot()
 		.AutoWidth()
@@ -439,6 +780,14 @@ void STimelineOutliner::BuildPrimList()
 		}
 
 		if (PrimFilter == EPrimFiltersType::Actor && Snapshot->bIsCamera)
+		{
+			continue;
+		}
+
+		// Camera Console open: only ITS camera's row stays -- see ConsoleFilterPrimPath's comment.
+		// Takes priority over PrimFilter (Actor/Camera) above, same as it takes priority visually:
+		// the console is a modal-ish, single-camera-focused state.
+		if (!ConsoleFilterPrimPath.IsEmpty() && PrimPath != ConsoleFilterPrimPath)
 		{
 			continue;
 		}
