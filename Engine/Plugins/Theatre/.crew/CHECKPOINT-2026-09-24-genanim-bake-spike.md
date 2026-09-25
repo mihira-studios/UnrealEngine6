@@ -48,6 +48,10 @@ within a run.
 - No Test A needed first. If Test A ran this session, `Theatre.Nav.DriverAccelCmS2 0` first (its script sets 400).
 
 ## Open, in order
+**2026-09-25 lead rulings (doc 51 D11/D12):** #2 is DROPPED (reproducible rebakes are not a requirement; same-process
+determinism stays as a diagnostic). #1 becomes **one character** — rebakes are per-character only, so the simultaneous-N
+case does not exist in v1. Arrive-together pacing must stay OUT of the baker.
+
 1. **Harder path: corners + gait change + N characters** (one variant, one build): waypoint list, per-leg speeds, optional
    N simultaneous proxies. Include a sharp corner, because the TurningBoost snap (55° in one 4cm step, 18:20 run) is exactly
    the kind of degenerate input lesson 3 warns about. More characters also means more worker-thread overlap in the ABP's
@@ -67,3 +71,43 @@ within a run.
   a missing piece doesn't just look wrong, it breaks determinism.
 - Treat every motion discontinuity (instant stops, corner snaps, gait pops) as a determinism defect, not a cosmetic one.
 - Spike 1 (gait profile) and Spike 3 (Manny skeleton identity, SKM_Manny on the proxy) are DONE — see the run-review checkpoint.
+
+## 2026-09-25 — pending test (next session)
+Lead merged into the branch; new session. Plan: **clean** RecordSpike, log window on the second monitor, no interaction:
+`Theatre.GenAnim.RecordSpike 4109.77 229.93 -0.5 4662.1 464.4 -0.5 15 60 150`
+- Pass = off-dt 0, HasMover true, A/B 3D bone delta 0.0000cm (MOVING and STANDING). Diff the new CSV A vs B (3D, in-file)
+  and bone-z vs `recordspike-20260924-205027.csv` for the shared first 8s (post-merge regression, not a requirement — D12).
+- If it fails: first question is what the merge touched (NavDriver / NavGroup / proxy / DefaultEngine.ini DDCVars).
+- **Still open, lead's hypothesis:** the 20:36 11–67cm divergence was caused by dragging the log window. Claude disputes it
+  (off-dt 0 ⇒ identical sim dt; divergence began at exactly step 248 in two runs). Discriminator = drag during run A only,
+  leave B alone. Optional 15s second run in the same session. D12's rationale stays as written until tested.
+- **ORDER (lead, 2026-09-25): clean run → spike #1 (corners + gait change, ONE character) → then GenAnimTake implementation.**
+  Implementation still goes orchestrator → architect on doc 51 (D2 schema = one-way door).
+- **RESULT 09:06 (clean run, post-merge, fresh session) — PASS.** off-dt 0/900 both runs; HasMover true from t=0.02s;
+  in-file A/B 3D bone delta 0.0000cm (MOVING + STANDING), root ≤0.001 (CSV rounding). **vs 09-24 20:50 baseline: 0.0000cm
+  on every bone z over all 480 shared steps** — identical across processes AND across the merge. hand_r "pose varied 78.0"
+  (vs 47.3 yesterday) is NOT a regression: the 15s run captures an idle fidget at t≈9.5–11s (hand z to 102cm), deterministic.
+  Settle glide (#3) REPRODUCED: throttle pinned at 0.001 from frame ~392 to end, one RAMPING log line per frame — the
+  approach never declares done. csv: recordspike-20260925-090608.csv. Drag test (lead's hypothesis) still not run.
+- **09:19–09:31 Test A single-char (dummy char 1 parked, explicit speeds ⇒ pacing OFF):** see doc 51 addendum findings.
+  (a) hairpin around divider_11 split into 4×45° vertices ⇒ corner cap never bound at 450; (b) clean 90° L
+  (hero1_1 → via0 5454.6,347.6 → goal 5367.4,1343.8, navmesh-checked) = zero-radius pivot in all 3 runs (cap on/off, walk).
+  All marks 0.1cm. ⇒ Determinism spike on snap corners is DEFERRED: it would test input the solver must remove.
+  NEXT (proposed): corner-rounding prototype — look-ahead steering in UTheatrePathFollowingComponent (override
+  FollowPathSegment), CVar-gated; trajectory predictor must forecast the SAME rounded curve. Then visual retest, then spike.
+  RecordPathSpike half-written: SpawnProxy takes a polyline; RecordSpike unchanged in behaviour; UNBUILT.
+- **CORNER-ROUNDING PROTOTYPE WRITTEN, UNBUILT (2026-09-25, lead: "for v1, i'm ok with the prototype as described").**
+  New `Private/Blocking/TheatreNavCornerRounding.{h,cpp}` (CVars Theatre.Nav.Corner.Round=1, MinRadiusCm=50);
+  driver: `Theatre.Nav.Corner.LatAccelCmS2`=600 + curvature (circumradius, path vertices only i>=2) term in
+  ComputeCornerSpeedCap, FCornerCap.RadiusCm; group drive: solve computes per-agent CornerMaxRadiusCm (walkable,
+  IsSegmentWalkable) after formation; drive rounds DrivenPoints/DrivenActions before FNavigationPath (Planned/
+  PlannedActions use the rounded arrays). Debug-drawn solve paths stay UNROUNDED. Spike: `Theatre.GenAnim.RecordPathSpike
+  seconds hz x0 y0 z0 x1 y1 z1 s1 ...` (per-leg speed into point i, corners rounded, settle detection, CSV full 3D + leg/
+  speed/gait). Expected on the L: 450 → r≈338cm (passes ~140cm inside the via), 150 → r=50cm (~21cm).
+- Waypoint-take research for GenAnimTake UI: `.crew/design/52-research-waypoint-take-for-genanimtake.md` (sonnet agent).
+- **10:02–10:04 clean-world partition (restart, no Test A):** L walk→run MOVING 0.003 / STANDING 39.0cm; L run→walk MOVING
+  0.37 / STANDING 0.0; control straight MOVING 0.0000 / STANDING 61.9cm. ⇒ ROOT CAUSE = Chooser RandomizeColumn using global
+  CRT rand() (per-thread, unseeded on pool workers) for equal-cost ties + idle-break picks. See doc 51 addendum. Leftover
+  proxies amplified it (extra draws). Rounding itself is fine. Earlier "chaotic amplification" mechanism = WRONG.
+- **2026-09-25 lead: "do nothing" on Chooser randomness (D14); bake spikes CLOSED; next = GenAnimTake ideation (UI on waypoint-take lines, doc 52).**
+- **2026-09-25 UX ideation round 2 converged (D15 in doc 51, mock https://claude.ai/artifact/EF6Yqt9fnwAnRQsL4SwoXM). Next: orchestrator → architect on docs 51 + 52.**

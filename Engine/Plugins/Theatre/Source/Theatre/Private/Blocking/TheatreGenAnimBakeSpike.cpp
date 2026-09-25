@@ -35,6 +35,7 @@
 #include "Actors/TheatreCharacterProxy.h"
 #include "Animation/AnimInstance.h"
 #include "Blocking/TheatreNavAreas.h"
+#include "Blocking/TheatreNavCornerRounding.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Components/TheatreNavDriverComponent.h"
 #include "Components/TheatrePathFollowingComponent.h"
@@ -71,6 +72,12 @@ namespace TheatreGenAnimBakeSpike
 		bool bOk = false;
 		TArray<FVector> Root;                 // feet location per step
 		TArray<FVector> Bones[GNumBones];     // component-space bone locations per step
+		// Recorder only (empty for the hand-stepped bake): per step, the path index being walked toward,
+		// ground speed and gait - so a divergence in the CSV can be pinned to "at the corner" / "at the gait change".
+		TArray<int32> Leg;
+		TArray<float> SpeedCmS;
+		TArray<uint8> Gait;
+		int32 SettleStep = -1;                // first step of the settle window (speed < threshold for N frames)
 		double WallSeconds = 0.0;
 		FString AnimClass;
 		FString Mesh;
@@ -255,14 +262,19 @@ namespace TheatreGenAnimBakeSpike
 
 	/**
 	 * Spawn + configure one proxy exactly as Theatre.NavGroupDrive does (MakeCharacter, agent size,
-	 * BeginPlay, PathFollowing init) and hand it a two-point path. bManualTick disables every tick on it
-	 * BEFORE the move is requested, for the hand-stepped bake; the realtime recorder leaves them on so the
-	 * world ticks it like a live proxy. Returns null (and logs) on any failure; nothing is left spawned.
+	 * BeginPlay, PathFollowing init) and hand it the polyline Points (feet positions; [0] = start, Last =
+	 * goal, anything between = a PASS-THROUGH corner, exactly what an action-less via mark is to the group
+	 * drive: a path vertex with no approach). bManualTick disables every tick on it BEFORE the move is
+	 * requested, for the hand-stepped bake; the realtime recorder leaves them on so the world ticks it like a
+	 * live proxy. Returns null (and logs) on any failure; nothing is left spawned.
 	 */
-	static ATheatreCharacterProxy* SpawnProxy(UWorld* World, const FVector& StartFeet, const FVector& GoalFeet,
+	static ATheatreCharacterProxy* SpawnProxy(UWorld* World, TConstArrayView<FVector> Points,
 		float SpeedCmS, const TCHAR* Label, const TArray<TWeakObjectPtr<UPrimitiveComponent>>& CharacterComponents,
 		bool bManualTick)
 	{
+		check(Points.Num() >= 2);
+		const FVector& StartFeet = Points[0];
+		const FVector& GoalFeet = Points.Last();
 		const float AgentRadiusCm = ReadCVar(TEXT("Theatre.Nav.AgentRadiusCm"), 34.0f);
 		const float AgentHeightCm = ReadCVar(TEXT("Theatre.Nav.AgentHeightCm"), 180.0f);
 
@@ -272,7 +284,8 @@ namespace TheatreGenAnimBakeSpike
 			ProxyClass = ATheatreCharacterProxy::StaticClass();
 		}
 
-		const FVector Dir = (GoalFeet - StartFeet).GetSafeNormal2D();
+		// Face the FIRST leg, not the goal: on an L the goal is off to the side.
+		const FVector Dir = (Points[1] - StartFeet).GetSafeNormal2D();
 		FActorSpawnParameters SpawnParams;
 		SpawnParams.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
 
@@ -318,8 +331,7 @@ namespace TheatreGenAnimBakeSpike
 			Skel->SetComponentTickEnabled(false);
 		}
 
-		TArray<FVector> Points = { StartFeet, GoalFeet };
-		FNavPathSharedPtr Path = MakeShared<FNavigationPath, ESPMode::ThreadSafe>(Points, /*InBase=*/nullptr);
+		FNavPathSharedPtr Path = MakeShared<FNavigationPath, ESPMode::ThreadSafe>(TArray<FVector>(Points), /*InBase=*/nullptr);
 		FAIMoveRequest MoveRequest(GoalFeet);
 		MoveRequest.SetAcceptanceRadius(5.0f);
 		MoveRequest.SetUsePathfinding(false);
@@ -489,7 +501,7 @@ namespace TheatreGenAnimBakeSpike
 		return Box.IsValid ? Box.GetSize().Size() : 0.0;
 	}
 
-	static void Report(const FRunResult& A, const FRunResult& B, const FVector& Start, const FVector& Goal,
+	static void Report(const FRunResult& A, const FRunResult& B, double PathLengthCm,
 		int32 NumSteps, float Dt, const TCHAR* CsvPrefix);
 
 	static void Run(const TArray<FString>& Args)
@@ -542,11 +554,11 @@ namespace TheatreGenAnimBakeSpike
 			return;
 		}
 
-		Report(A, B, Start, Goal, NumSteps, Dt, TEXT("bakespike"));
+		Report(A, B, FVector::Dist2D(Start, Goal), NumSteps, Dt, TEXT("bakespike"));
 	}
 
 	/** A-vs-B summary, determinism split MOVING/STANDING, per-step CSV. Shared by both spikes. */
-	static void Report(const FRunResult& A, const FRunResult& B, const FVector& Start, const FVector& Goal,
+	static void Report(const FRunResult& A, const FRunResult& B, double PathLengthCm,
 		int32 NumSteps, float Dt, const TCHAR* CsvPrefix)
 	{
 		for (const FRunResult* R : { &A, &B })
@@ -555,7 +567,7 @@ namespace TheatreGenAnimBakeSpike
 			UE_LOG(LogTheatreBakeSpike, Log,
 				TEXT("  [%s] mesh=%s anim=%s  moved %.1fcm of %.1fcm  pose varied: pelvis %.1fcm foot_l %.1fcm hand_r %.1fcm  wall %.3fs for %.2fs sim (%.1fx realtime)"),
 				L, *R->Mesh, *R->AnimClass,
-				FVector::Dist2D(R->Root[0], R->Root.Last()), FVector::Dist2D(Start, Goal),
+				FVector::Dist2D(R->Root[0], R->Root.Last()), PathLengthCm,
 				PoseRange(R->Bones[0]), PoseRange(R->Bones[1]), PoseRange(R->Bones[3]),
 				R->WallSeconds, NumSteps * Dt, (NumSteps * Dt) / FMath::Max(1e-6, R->WallSeconds));
 		}
@@ -592,6 +604,13 @@ namespace TheatreGenAnimBakeSpike
 			}
 		}
 
+		for (const FRunResult* R : { &A, &B })
+		{
+			UE_LOG(LogTheatreBakeSpike, Log, TEXT("  [%s] settled (speed < 0.5 cm/s for 30 frames) %s"),
+				(R == &A) ? TEXT("A") : TEXT("B"),
+				R->SettleStep >= 0 ? *FString::Printf(TEXT("from t=%.2fs"), (R->SettleStep + 1) * Dt) : TEXT("NEVER - run too short, or the glide never finishes"));
+		}
+
 		UE_LOG(LogTheatreBakeSpike, Log,
 			TEXT("  DETERMINISM A vs B (seeded): max root delta %.4fcm | MOVING (t<%.2fs) max bone delta %.4fcm (%s @ t=%.3fs) | STANDING max bone delta %.4fcm (%s @ t=%.3fs)"),
 			MaxRootDelta, ArrivalStep * Dt,
@@ -604,7 +623,14 @@ namespace TheatreGenAnimBakeSpike
 		{
 			Csv += FString::Printf(TEXT(",%s_A_z,%s_B_z,%s_delta"), GSampledBones[Bn], GSampledBones[Bn], GSampledBones[Bn]);
 		}
-		Csv += TEXT("\n");
+		// Appended after the original columns so older CSVs and readers keyed by name still line up. Full 3D per
+		// bone (the z-only CSV could not see sideways drift across runs), plus each run's leg / speed / gait so a
+		// divergence can be pinned to "at the corner" or "at the gait change".
+		for (int32 Bn = 0; Bn < GNumBones; ++Bn)
+		{
+			Csv += FString::Printf(TEXT(",%s_A_x,%s_A_y,%s_B_x,%s_B_y"), GSampledBones[Bn], GSampledBones[Bn], GSampledBones[Bn], GSampledBones[Bn]);
+		}
+		Csv += TEXT(",legA,speedA,gaitA,legB,speedB,gaitB\n");
 		for (int32 S = 0; S < NumSteps; ++S)
 		{
 			Csv += FString::Printf(TEXT("%d,%.4f,%.3f,%.3f,%.3f,%.3f"), S, (S + 1) * Dt,
@@ -613,6 +639,16 @@ namespace TheatreGenAnimBakeSpike
 			{
 				Csv += FString::Printf(TEXT(",%.3f,%.3f,%.4f"), A.Bones[Bn][S].Z, B.Bones[Bn][S].Z,
 					FVector::Dist(A.Bones[Bn][S], B.Bones[Bn][S]));
+			}
+			for (int32 Bn = 0; Bn < GNumBones; ++Bn)
+			{
+				Csv += FString::Printf(TEXT(",%.4f,%.4f,%.4f,%.4f"), A.Bones[Bn][S].X, A.Bones[Bn][S].Y, B.Bones[Bn][S].X, B.Bones[Bn][S].Y);
+			}
+			for (const FRunResult* R : { &A, &B })
+			{
+				Csv += R->Leg.IsValidIndex(S)
+					? FString::Printf(TEXT(",%d,%.3f,%d"), R->Leg[S], R->SpeedCmS[S], static_cast<int32>(R->Gait[S]))
+					: FString(TEXT(",-1,-1,-1"));
 			}
 			Csv += TEXT("\n");
 		}
@@ -660,6 +696,17 @@ namespace TheatreGenAnimBakeSpike
 		float Dt = 1.0f / 60.0f;
 		int32 NumSteps = 0;
 		TArray<TWeakObjectPtr<UPrimitiveComponent>> CharacterComponents;
+
+		// RecordPathSpike. Driven = the (corner-rounded) polyline handed to PathFollowing; DrivenSource maps each
+		// driven point to its authored vertex; LegSpeeds[i] = cruise on the leg INTO authored vertex i (D5).
+		// RecordSpike leaves Driven empty and drives Start -> Goal at Speed.
+		TArray<FVector> Driven;
+		TArray<int32> DrivenSource;
+		TArray<float> LegSpeeds;
+		double PathLengthCm = 0.0;
+		FString CsvPrefix = TEXT("recordspike");
+		int32 StillFrames[2] = { 0, 0 };
+		int32 LastLeg[2] = { -1, -1 };
 
 		int32 RunIndex = 0;       // 0 = A, 1 = B
 		bool bRunDone = false;    // set by the post-tick sampler, consumed by the core ticker
@@ -721,8 +768,8 @@ namespace TheatreGenAnimBakeSpike
 				GRecord.OffDtFrames[R], GRecord.NumSteps, GRecord.Dt,
 				GRecord.OffDtFrames[R] > 0 ? TEXT("  <-- NOT A FIXED-STEP RECORDING, determinism below is meaningless") : TEXT(""));
 		}
-		Report(GRecord.Results[0], GRecord.Results[1], GRecord.Start, GRecord.Goal, GRecord.NumSteps, GRecord.Dt,
-			TEXT("recordspike"));
+		Report(GRecord.Results[0], GRecord.Results[1], GRecord.PathLengthCm, GRecord.NumSteps, GRecord.Dt,
+			*GRecord.CsvPrefix);
 	}
 
 	/**
@@ -765,7 +812,9 @@ namespace TheatreGenAnimBakeSpike
 		// the live ticks that animate run with the flag at its prior value, so it is NOT held open here.
 		const bool bPrevAllowScript = GAllowActorScriptExecutionInEditor;
 		GAllowActorScriptExecutionInEditor = true;
-		ATheatreCharacterProxy* Actor = SpawnProxy(World, GRecord.Start, GRecord.Goal, GRecord.Speed, Label,
+		const TArray<FVector> Points = GRecord.Driven.Num() >= 2 ? GRecord.Driven : TArray<FVector>{ GRecord.Start, GRecord.Goal };
+		const float FirstLegSpeed = GRecord.LegSpeeds.Num() >= 2 ? GRecord.LegSpeeds[1] : GRecord.Speed;
+		ATheatreCharacterProxy* Actor = SpawnProxy(World, Points, FirstLegSpeed, Label,
 			GRecord.CharacterComponents, /*bManualTick=*/false);
 		GAllowActorScriptExecutionInEditor = bPrevAllowScript;
 		if (!Actor)
@@ -833,6 +882,41 @@ namespace TheatreGenAnimBakeSpike
 		if (R == 0 && (Step % FMath::Max(1, FMath::RoundToInt(1.0f / GRecord.Dt))) == 0)
 		{
 			LogAbpState(Skel, Driver, Step, GRecord.Dt);
+		}
+
+		// PER-LEG CRUISE (RecordPathSpike, D5): the speed of the leg INTO the authored vertex being walked toward.
+		// Arc samples map to their corner, so the switch lands AFTER the arc, where the next leg begins. Set before
+		// the approach below, which reads the gait (and so the stop decel) from the cruise speed.
+		int32 Leg = -1;
+		if (const UPathFollowingComponent* PathFollow = Actor->GetComponentByClass<UTheatrePathFollowingComponent>())
+		{
+			if (PathFollow->GetStatus() == EPathFollowingStatus::Moving)
+			{
+				const int32 Next = static_cast<int32>(PathFollow->GetNextPathIndex());
+				Leg = GRecord.DrivenSource.IsValidIndex(Next) ? GRecord.DrivenSource[Next] : Next;
+				if (GRecord.LegSpeeds.IsValidIndex(Leg) && GRecord.LegSpeeds[Leg] > 0.0f)
+				{
+					Driver->MaxSpeedCmS = GRecord.LegSpeeds[Leg];
+				}
+			}
+		}
+		if (Leg != GRecord.LastLeg[R] && Leg >= 0)
+		{
+			GRecord.LastLeg[R] = Leg;
+			UE_LOG(LogTheatreBakeSpike, Log, TEXT("    [%s] t=%.3fs now on leg into vertex %d: cruise %.0f cm/s, speed %.1f, gait %d"),
+				R == 0 ? TEXT("A") : TEXT("B"), (Step + 1) * GRecord.Dt, Leg, Driver->MaxSpeedCmS,
+				Driver->GetGroundSpeedCmS(), static_cast<int32>(Driver->GetGaitIndex()));
+		}
+		Result.Leg.Add(Leg);
+		Result.SpeedCmS.Add(Driver->GetGroundSpeedCmS());
+		Result.Gait.Add(Driver->GetGaitIndex());
+
+		// SETTLE. The approach's glide decays asymptotically and never declares itself done (09-24/25 runs), so a
+		// baker needs an explicit threshold: below 0.5 cm/s for 30 consecutive frames, after the path is done.
+		GRecord.StillFrames[R] = (Leg < 0 && Driver->GetGroundSpeedCmS() < 0.5f) ? GRecord.StillFrames[R] + 1 : 0;
+		if (Result.SettleStep < 0 && GRecord.StillFrames[R] >= 30)
+		{
+			Result.SettleStep = Step - 29;
 		}
 
 		// Between world ticks, as the group drive's pump does - takes effect on the next frame.
@@ -933,6 +1017,7 @@ namespace TheatreGenAnimBakeSpike
 		GRecord.Start = FVector(FCString::Atod(*Args[0]), FCString::Atod(*Args[1]), FCString::Atod(*Args[2]));
 		GRecord.Goal = FVector(FCString::Atod(*Args[3]), FCString::Atod(*Args[4]), FCString::Atod(*Args[5]));
 		GRecord.Speed = Args.IsValidIndex(8) ? FCString::Atof(*Args[8]) : 150.0f;
+		GRecord.PathLengthCm = FVector::Dist2D(GRecord.Start, GRecord.Goal);
 		GRecord.Dt = 1.0f / FMath::Max(1.0f, Hz);
 		GRecord.NumSteps = FMath::Max(1, FMath::RoundToInt(Seconds * Hz));
 		// Generous: fake time means frames, not seconds, set the pace; this only catches a stalled world.
@@ -963,6 +1048,120 @@ namespace TheatreGenAnimBakeSpike
 		GRecord.PostTickHandle = FWorldDelegates::OnWorldPostActorTick.AddStatic(&OnRecordPostActorTick);
 		GRecord.TickerHandle = FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateStatic(&OnRecordCoreTick));
 	}
+
+	/**
+	 * THE CORNER / GAIT-CHANGE SPIKE (doc 51, after the 09-25 zero-radius-corner finding). Same world-ticked,
+	 * fixed-dt, A-vs-B recorder as RecordSpike, but along an authored polyline:
+	 *   seconds hz  x0 y0 z0  x1 y1 z1 s1  [x2 y2 z2 s2 ...]
+	 * s_i = cruise (cm/s) on the leg INTO point i (D5 - "arrive at mark 2 running"). Every interior point is a
+	 * PASS-THROUGH mark (D13), so its corner is rounded exactly as the group drive rounds it - no navmesh limit
+	 * here: the caller vouches the space is open (the Test A L was checked against the solve's navmesh).
+	 * Only the last point gets the goal-approach stop.
+	 */
+	static void RecordPath(const TArray<FString>& Args)
+	{
+		if (GRecord.bActive)
+		{
+			UE_LOG(LogTheatreBakeSpike, Warning, TEXT("A record spike is already running - Theatre.GenAnim.RecordSpike.Abort stops it."));
+			return;
+		}
+		if (Args.Num() < 9 || (Args.Num() - 5) % 4 != 0)
+		{
+			UE_LOG(LogTheatreBakeSpike, Warning,
+				TEXT("Usage: Theatre.GenAnim.RecordPathSpike seconds hz x0 y0 z0 x1 y1 z1 s1 [x2 y2 z2 s2 ...]  "
+					 "(s_i = cruise cm/s on the leg INTO point i)"));
+			return;
+		}
+		UWorld* World = GEditor ? GEditor->GetEditorWorldContext().World() : nullptr;
+		if (!World)
+		{
+			UE_LOG(LogTheatreBakeSpike, Error, TEXT("No editor world."));
+			return;
+		}
+
+		const float Seconds = FCString::Atof(*Args[0]);
+		const float Hz = FCString::Atof(*Args[1]);
+		TArray<FVector> Authored = { FVector(FCString::Atod(*Args[2]), FCString::Atod(*Args[3]), FCString::Atod(*Args[4])) };
+		TArray<float> LegSpeeds = { 0.0f };
+		for (int32 A = 5; A + 3 < Args.Num(); A += 4)
+		{
+			Authored.Add(FVector(FCString::Atod(*Args[A]), FCString::Atod(*Args[A + 1]), FCString::Atod(*Args[A + 2])));
+			LegSpeeds.Add(FMath::Max(1.0f, FCString::Atof(*Args[A + 3])));
+		}
+
+		// A run's cruise must come from the per-leg speeds, not a console override that pins every leg.
+		const float SpeedOverride = ReadCVar(TEXT("Theatre.Nav.DriverSpeedCmS"), -1.0f);
+		if (SpeedOverride > 0.0f)
+		{
+			UE_LOG(LogTheatreBakeSpike, Warning,
+				TEXT("  Theatre.Nav.DriverSpeedCmS = %.0f OVERRIDES every per-leg speed - set it to -1 for this spike."), SpeedOverride);
+		}
+
+		// Round exactly as the group drive does; each corner at the speed of the leg INTO it.
+		TArray<FVector> Driven = Authored;
+		TArray<int32> Source;
+		TArray<FString> RoundLog;
+		TheatreNavCornerRounding::RoundCorners(Driven, /*InOutActions=*/nullptr, /*MaxRadiiCm=*/TConstArrayView<float>(),
+			LegSpeeds[1], TheatreNavCornerRounding::ReadSettings(), RoundLog, LegSpeeds, &Source);
+
+		FTSTicker::GetCoreTicker().RemoveTicker(GRecord.TickerHandle);
+		GRecord = FRecordState();
+		GRecord.World = World;
+		GRecord.Start = Authored[0];
+		GRecord.Goal = Authored.Last();
+		GRecord.Speed = LegSpeeds[1];
+		GRecord.Driven = MoveTemp(Driven);
+		GRecord.DrivenSource = MoveTemp(Source);
+		GRecord.LegSpeeds = LegSpeeds;
+		GRecord.CsvPrefix = TEXT("recordpathspike");
+		for (int32 I = 1; I < GRecord.Driven.Num(); ++I)
+		{
+			GRecord.PathLengthCm += FVector::Dist2D(GRecord.Driven[I - 1], GRecord.Driven[I]);
+		}
+		GRecord.Dt = 1.0f / FMath::Max(1.0f, Hz);
+		GRecord.NumSteps = FMath::Max(1, FMath::RoundToInt(Seconds * Hz));
+		GRecord.TimeoutSeconds = FMath::Max(60.0, 2.0 * 10.0 * Seconds);
+		GRecord.StartWall = FPlatformTime::Seconds();
+		GRecord.CharacterComponents = GatherCharacterComponents(World);
+
+		GRecord.bPrevUseFixedTimeStep = FApp::UseFixedTimeStep();
+		GRecord.PrevFixedDeltaTime = FApp::GetFixedDeltaTime();
+		FApp::SetFixedDeltaTime(GRecord.Dt);
+		FApp::SetUseFixedTimeStep(true);
+
+		UE_LOG(LogTheatreBakeSpike, Log,
+			TEXT("=== RecordPathSpike BEGIN %d authored points -> %d driven, %.0fcm path, %d world frames @ fixed %.6fs (%.2fs sim); "
+				 "FApp fixed step now %d (was %d, %.4fs) ==="),
+			Authored.Num(), GRecord.Driven.Num(), GRecord.PathLengthCm, GRecord.NumSteps, GRecord.Dt, GRecord.NumSteps * GRecord.Dt,
+			FApp::UseFixedTimeStep() ? 1 : 0, GRecord.bPrevUseFixedTimeStep ? 1 : 0, GRecord.PrevFixedDeltaTime);
+		for (int32 I = 1; I < Authored.Num(); ++I)
+		{
+			UE_LOG(LogTheatreBakeSpike, Log, TEXT("  leg into %d: %.0fcm at %.0f cm/s"),
+				I, FVector::Dist2D(Authored[I - 1], Authored[I]), LegSpeeds[I]);
+		}
+		for (const FString& Line : RoundLog)
+		{
+			UE_LOG(LogTheatreBakeSpike, Log, TEXT("  %s"), *Line);
+		}
+		UE_LOG(LogTheatreBakeSpike, Log, TEXT("  ground trace ignores %d stage character component(s)."),
+			GRecord.CharacterComponents.Num());
+
+		GRecord.bActive = true;
+		GRecord.RunIndex = 0;
+		if (!SpawnRecordRun())
+		{
+			FinishRecord(TEXT("run A spawn failed"), false);
+			return;
+		}
+		GRecord.PostTickHandle = FWorldDelegates::OnWorldPostActorTick.AddStatic(&OnRecordPostActorTick);
+		GRecord.TickerHandle = FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateStatic(&OnRecordCoreTick));
+	}
+
+	static FAutoConsoleCommand GRecordPathSpikeCmd(
+		TEXT("Theatre.GenAnim.RecordPathSpike"),
+		TEXT("SPIKE (doc 51). RecordSpike along an authored polyline with per-leg cruise speeds and rounded pass-through "
+			 "corners. Usage: Theatre.GenAnim.RecordPathSpike seconds hz x0 y0 z0 x1 y1 z1 s1 [x2 y2 z2 s2 ...]"),
+		FConsoleCommandWithArgsDelegate::CreateStatic(&RecordPath));
 
 	static FAutoConsoleCommand GRecordSpikeCmd(
 		TEXT("Theatre.GenAnim.RecordSpike"),

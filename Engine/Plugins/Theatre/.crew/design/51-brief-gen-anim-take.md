@@ -63,6 +63,11 @@ reaches USD. And the authoring language is wrong for a director: they set cm/s, 
 | D8 | **One activation path.** The bake's output is the artifact `TheatreAnimTake` already consumes (`SkelAnimation` via `load_skel_anim_to_layer`); GenAnimTake hands off to that machinery rather than growing a second one. *(Claude, accepted.)* | two-way |
 | D9 | **Gait parameters are MEASURED from Manny's animation data**, not tuned by eye — per gait: nominal/min/max speed, accel time+distance from standing, stop distance. Stored in a per-skeleton gait-profile asset the solver reads. Also fixes the known mismatch: one 400 cm/s² approach decel for every gait vs gait-specific stop clips. | two-way |
 | D10 | **Independent per-character solve.** Pathing for N=1 is free from the group drive; time-driven legs, gait staging and the fixed-step bake are new. Proximity between takes is warned ("A and B within 30cm at 2.4s") and visible in ghosts. | two-way |
+| D11 | **Rebake scope: editing a character's marks re-solves THAT character only — never the others in the shot** (lead, 2026-09-25: *"this should definitely never happen"*). Inter-character interaction (leaning away when too close) is deferred until it exists as a feature. Consequences: (a) the baker runs **one proxy per solve** — a shot's first bake of N characters is N sequential solves, so no coupling is possible by construction; (b) the group drive's **arrive-together pacing must not run in the baker** — it derives one character's speed from the others, so an edit to A would silently change B's solve; per-character approach shaping (goal/via-mark stops, speed caps) stays; (c) other characters' baked samples are frozen, so D10's proximity warning is the only guard against walking into them. | two-way (v1 scope) |
+| D13 | **Two mark kinds, two trajectories** (lead, 2026-09-25: *"missing the mark if the run is continuous to the next point is fine; that's how humans run. if the director asks the character to stop at the turn waypoint, wait a bit, and then move, then we can't miss the mark"*). **Pass-through mark** (no action) = a route hint: the corner is ROUNDED at a speed-derived radius and the character may miss the vertex (≈0.41r at 90°). **Stop mark** (hold > 0 or an authored turn) = exact: the path splits into separate legs there, velocity reaches 0 on the mark (5.0cm), any heading change is a standing turn — no rounding. Same stop/no-op definition as the group drive's pump (`IsNoOp`). A pass-through mark's timing is measured at CLOSEST APPROACH. Not expressible in v1 (Claude): "hit this mark exactly while running". | two-way |
+| D14 | **Chooser randomness is ACCEPTED in bakes** (lead, 2026-09-25, on the options seeded-stream / randomization-off / accept: *"do nothing"*). Idle-break and equal-cost tie-break picks may differ between bakes of the same take; no engine-fork Chooser patch, no content change. Consequence (Claude): the determinism diagnostic moves from bones to the ROOT — two solves of the same input in one process must produce an identical root/capsule trajectory (held at ≤0.0001cm in every 09-25 run, even with the chooser diverging); bone deltas are not checked. | two-way |
+| D15 | **v1 interaction model** (lead, 2026-09-25). Selecting the take opens a viewport overlay card (waypoint-take pattern) where marks are added/removed; no GenAnimTake selected → no card. Marks in the scene are templated/non-selectable EXCEPT while their take's card is open, when they are draggable handles (lead: *"obviously 1"*). No live path preview: dragging a mark only marks the take dirty; the path is drawn after the next navmesh solve (*"yes, i'll live with this for v1"*). Play/Record: dirty or never baked → solve + bake; baked → play/scrub; scrubbing a dirty take does nothing. Leg time is OPTIONAL (blank = gait's natural cruise speed); gait **auto = walk** (*"optional leg time, auto = walk"*). Mark kind (pass-through vs stop) is derived from hold/turn per D13, shown in the row, not chosen. Improvements (previews, background bakes) deferred until the pipeline ships. Card vocabulary (lead-approved 2026-09-25): columns grouped **GETTING HERE** (Travel, Gait — the leg INTO the mark) and **AT THIS MARK** (Hold, Turn); "Leg" renamed **Travel** (tooltip: *time to get here from the previous mark, counted from when it sets off; blank = natural pace for the gait*); the START row has editable Hold and Turn (hold-then-go), and a mark with a hold shows *arrives X · leaves Y*. **Add Marks APPENDS** (new mark becomes the goal; the old goal becomes a pass-through), rows **drag to reorder** (START row fixed); card docks bottom-right of the viewport with its **bottom edge aligned to the transport (play) widget's bottom edge** (lead: *"append for v1, with drag to reorder rows… we're mostly golden here"*). Mock: https://claude.ai/artifact/EF6Yqt9fnwAnRQsL4SwoXM | two-way |
+| D12 | **Reproducible rebakes are NOT a product requirement.** A bake happens once; its USD samples are the truth; a re-record is a new result, not a reproduction (lead, 2026-09-25). **Determinism is kept as an ENGINEERING DIAGNOSTIC:** identical input in the same process must produce identical output, and a divergence is a defect to investigate (thread race, off-dt frame, missing approach shaping), never "motion matching varies". Rationale (Claude): pose search is a deterministic best-match over a fixed database — 247 walking steps bit-identical across two sessions, 6/6 identical in the 09-24 20:50 session. Its apparent randomness is chaotic amplification of input differences at near-ties (the 11–67cm stop divergence), which makes divergence the only race detector we have. | two-way |
 
 ## Risks & open questions
 - **KILL SHOT — can the locomotion ABP be baked at a fixed step in Theatre's editor world, deterministically?**
@@ -86,7 +91,8 @@ reaches USD. And the authoring language is wrong for a director: they set cm/s, 
 ## Acceptance criteria
 - A director can create a GenAnimTake on the Manny prim, add ≥3 marks with leg times/holds/turns/overrides in
   the panel, Record, scrub the result, deselect/reselect and re-record — without touching the console.
-- Every stop mark hit within **5.0cm** at its **authored time ±1 frame** (24 fps). Pass-through marks crossed on time.
+- Every stop mark hit within **5.0cm** at its **authored time ±1 frame** (24 fps). Pass-through marks: closest approach
+  on time (D13); the corner is visibly rounded, never a one-frame pivot.
 - Gait visibly stages up and down per D9's measured bands; no walk cycle above the walk band's measured max
   (the 550 cm/s slide-walk of 2026-09-24 does not recur).
 - Infeasible legs produce the D4 warning and still solve.
@@ -95,7 +101,9 @@ reaches USD. And the authoring language is wrong for a director: they set cm/s, 
 - Baked `SkelAnimation` activates through the `TheatreAnimTake` path and composes per the layer rules
   (lay payload only; no skel topology outside master).
 - Two takes in one shot: ghosts drawn, proximity warning fires when authored.
-- Re-recording an unchanged take produces the same joint values (fixed-step determinism; tolerance to be set by the spike).
+- Editing one character's marks re-solves only that character; every other take's baked samples are byte-unchanged (D11).
+- Determinism diagnostic (D12/D14): two solves of the same input in the same process produce an identical ROOT trajectory
+  (≤0.001cm). Bones are not compared — Chooser random picks are accepted (D14). Not required across sessions or machines.
 
 ## Suggested next step
 1. **Pre-architecture spikes (before any design commits):**
@@ -128,6 +136,52 @@ reaches USD. And the authoring language is wrong for a director: they set cm/s, 
 - **NEW SOLVER REQUIREMENT — corner speed limits.** Found 2026-09-24 (orbit bug): turning authority is now instant
   (`TurningBoost` 8 ⇒ direction snaps each tick at 60 Hz), so corners are taken at full speed with no radius. Realistic
   cornering must come from the solver capping speed into a corner, v ≤ √(a_lat · r), per gait — not from the integrator.
-- **Spike 2 (fixed-step bake): mechanically PROVEN, animation NOT yet.** 26× realtime; root and bones bit-identical
+- **Spike 2 (fixed-step bake): SUPERSEDED — see update below.** 26× realtime; root and bones bit-identical
   across two seeded runs — but the ABP produced a standing pose while the capsule slid 6m (foot range 0.7cm). Determinism is
   therefore unproven for locomotion. Probe added (ABP decision vars by reflection); next run answers why.
+- **Spike 2 update (2026-09-24 evening): hand-stepping is DEAD; world-ticked record at fixed dt PASSES the straight line.**
+  The ABP never reads the pawn outside the live world tick (8 runs). Pivot = `Theatre.GenAnim.RecordSpike`: the editor world
+  ticks the proxy under `FApp` fixed time step (sim advances exactly dt/frame, ~1.6× realtime at one character). With the
+  group drive's goal approach in place → 6/6 identical. Without it, the instant stop diverged 11–67cm: degenerate input
+  (instant stops, corner snaps) is a determinism defect. Detail: `.crew/CHECKPOINT-2026-09-24-genanim-bake-spike.md`.
+- **FINDING 2026-09-25 (Test A, 1 char @450): the corner cap is defeated by path subdivision.** Recast string-pulls a
+  hairpin around an eroded obstacle end into four ~45° vertices (`[0][2..5]`: (5332,750)→(5362,780)→(5362,910)→(5332,940)).
+  `ComputeCornerSpeedCap` judges each vertex alone; 45° allows 500 cm/s > cruise, so it never bound (no "corner ... braking"
+  line) and the character went through a ~180° turn inside ~190cm at 450 cm/s (≈3g lateral). The solver's corner limit
+  must use accumulated heading change over a window (≈ turn radius from the polyline), not per-vertex angle.
+- **FINDING 2026-09-25 (Test A, clean 90° L, 3 runs): every corner is a ZERO-RADIUS pivot, cap on or off, walk or run.**
+  Lead, viewport: cap on @450 (braked to 250, logged) → "hard 90 degree turn by stopping and starting at the turn. very
+  unnatural"; cap off @450 → "pivoted big time on the corner on one leg"; walk @150 (cap never binds) → "same exact 90
+  degree pivot". Cause: stock `FollowPathSegment` steers at the next VERTEX and TurningBoost snaps velocity to the new
+  segment in one tick, so the path has no radius at any speed. A speed cap cannot fix a zero-radius turn (lateral accel
+  v²/r is unbounded for r=0 at any v>0) — it only chooses which clip motion matching uses to hide the snap. **The solver
+  must round corners geometrically** (a turn radius / look-ahead that starts the turn before the vertex), and the speed
+  limit must come from that radius (v ≤ √(a_lat·r)) — which also fixes the hairpin finding above. OPEN (lead): how close
+  must a character pass a pass-through mark? A rounded 90° corner of radius r misses the vertex by ≈0.41r.
+- **CORNER ROUNDING IS A v1 PROTOTYPE — RE-ARCHITECT AFTER v1** (lead, 2026-09-25: *"for v1, i'm ok with the prototype
+  as described"* / *"make a note of this though; we need to architect it better for sure once the v1 is built"*).
+  Prototype = `Private/Blocking/TheatreNavCornerRounding.*`: pass-through vertices become sampled fillets inserted into the
+  FNavigationPath (one curve for steering, corner cap and predictor), r = max(MinRadius, v²/a_lat) clamped to half-legs and
+  to a solve-time walkable radius; driver cap gains a curvature (circumradius) term. Known debts for the architect:
+  (1) obstacle-wrapping corners cannot be rounded inward — needs outward leg offset ("swing wide"); (2) walkable-radius
+  search assumes a smaller fillet is walkable if a larger one is; (3) radius from CRUISE speed, not the solved speed at
+  the corner; (4) rounding lives at drive time in the group drive, not in a solver that owns timing (D3/D5 legs).
+- **FINDING 2026-09-25 (clean-world partition) — THE NON-DETERMINISM IS AN EXPLICIT RANDOM TIE-BREAK, NOT CHAOS.
+  D12's Claude-written rationale ("pose search is a deterministic best-match; apparent randomness is chaotic amplification")
+  is WRONG in its mechanism.** `Chooser/Private/RandomizeColumn.cpp:111,163` picks among rows within `EqualCostThreshold` of
+  the lowest cost (and among idle-break rows) with `Context.RandomStream ? … : FMath::FRandRange(…)`; nothing in Chooser or
+  PoseSearch sets `RandomStream`, so it is always the global `FMath` RNG = CRT `rand()` (`GenericPlatformMath.h:603`), whose
+  state MSVC keeps PER THREAD. With the ABP updating thread-safe on pool workers, our game-thread `FMath::RandInit` never
+  reaches the draw. The Mover ABP uses `CHT_MoverCharacterAnimations_PoseMatch`, which has a `RandomizeColumn` and 20+
+  `*_Idle_Break_v0N` rows. Evidence: clean world — control straight line MOVING 0.0000cm but STANDING 61.9cm (idle break
+  picked in B, not A: hand_r range 78.0 vs 53.5); L walk→run MOVING 0.003cm, STANDING 39.0cm; L run→walk MOVING 0.37cm at
+  the arc, STANDING 0.0000. With two leftover Test A proxies animating (more pool-thread draws): 2.5/7.5cm MOVING blips from
+  t=0.27s on straight legs. D12's PRODUCT ruling (no reproducible rebakes) stands; its DIAGNOSTIC needs the randomness
+  controlled before identity can be expected. Also: the lead's 09-24 window-drag hypothesis for the 20:36 divergence is now
+  PLAUSIBLE (editor activity perturbs RNG state), contrary to Claude's earlier dispute. OPEN (lead): seeded stream per take
+  (engine-fork Chooser patch; reroll-able idle variety) vs. randomization off for bakes (content) vs. accept.
+- **2026-09-25: BAKE SPIKES CLOSED.** Kill shot answered: world-ticked fixed-dt bake works; rounded corners + per-leg gait change
+  work (gait switches after the arc); settle threshold works; root trajectory deterministic. Carried into architecture as a
+  verification item, not a spike: USD `Animation` joint ORDER vs SKM_Manny bone order (Spike 3 remainder).
+- **2026-09-25:** cross-session check dropped (D12). Next spike = corners + gait change, **one character** (D11 removes
+  the simultaneous-N case); arrive-together pacing excluded.

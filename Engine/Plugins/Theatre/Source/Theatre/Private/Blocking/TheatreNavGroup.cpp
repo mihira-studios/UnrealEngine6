@@ -3,6 +3,7 @@
 #include "Blocking/TheatreNavGroup.h"
 
 #include "Blocking/TheatreNavAreas.h"
+#include "Blocking/TheatreNavCornerRounding.h"
 #include "Blocking/TheatreNavDetour.h"
 #include "Blocking/TheatreNavDrive.h"
 #include "Blocking/TheatreNavGeometry.h"
@@ -76,6 +77,12 @@ namespace TheatreNavGroup
 
 			TheatreNavQuery::FTheatreNavPath Path;
 			bool bSolved = false;
+
+			/** Largest walkable corner-rounding radius per waypoint of Path (0 at endpoints and wherever no arc
+			 *  fits), measured at the END of the solve - after every post-process - because it needs the navmesh,
+			 *  which the drive no longer has. Parallel to Path.WaypointsUE and never mutated after; the drive
+			 *  refuses to use it if the lengths disagree. Doc 51 D13 prototype. */
+			TArray<float> CornerMaxRadiusCm;
 
 			/** Every node in route order, which is what the leg solve iterates. */
 			TArray<FVector> NodesInOrder() const
@@ -2004,10 +2011,33 @@ namespace TheatreNavGroup
 				PathFollow->InitializeComponent();
 			}
 
+			// CORNER ROUNDING, drive half (doc 51 D13 prototype): pass-through corners become arcs sized for THIS
+			// character's cruise speed, clamped to the solve's walkable radii; stop marks stay sharp. Rounded into
+			// the path itself so the follower, the driver's corner cap and the trajectory predictor all read one
+			// curve. The actions are rounded WITH the points (no-op per inserted sample) - the F6 pairing rule.
+			TArray<FVector> DrivenPoints = Member.Path.WaypointsUE;
+			TArray<FTheatreNavAction> DrivenActions = Member.Path.WaypointActions;
+			{
+				TArray<FString> RoundLog;
+				TheatreNavCornerRounding::RoundCorners(DrivenPoints,
+					Member.Path.AreActionsAligned() ? &DrivenActions : nullptr,
+					Member.CornerMaxRadiusCm, NavDriver->GetMaxSpeedForNavMovement(),
+					TheatreNavCornerRounding::ReadSettings(), RoundLog);
+				for (const FString& Line : RoundLog)
+				{
+					UE_LOG(LogTheatreNavGroup, Log, TEXT("  [%d] %s"), Index, *Line);
+				}
+				if (DrivenPoints.Num() != Member.Path.WaypointsUE.Num())
+				{
+					UE_LOG(LogTheatreNavGroup, Log, TEXT("  [%d] rounded path: %d -> %d points"),
+						Index, Member.Path.WaypointsUE.Num(), DrivenPoints.Num());
+				}
+			}
+
 			// Base = nullptr passed EXPLICITLY, bare FNavigationPath, no CustomNavLinkId — ADR 32 D4
 			// requirements 1, 2 and 4. See TheatreNavDrive for the full derivation of each.
 			FNavPathSharedPtr Path = MakeShared<FNavigationPath, ESPMode::ThreadSafe>(
-				Member.Path.WaypointsUE, /*InBase=*/nullptr);
+				DrivenPoints, /*InBase=*/nullptr);
 
 			if (!Path.IsValid() || !Path->IsValid() || Path->GetPathPoints().Num() < 2)
 			{
@@ -2032,16 +2062,16 @@ namespace TheatreNavGroup
 			Driven.Path = Path;
 			Driven.GoalUE = Member.GoalUE;
 			Driven.Index = Index;
-			Driven.Planned = Member.Path.WaypointsUE;
+			Driven.Planned = DrivenPoints;
 
 			// COPIED, NOT REFERENCED, AND CHECKED. The roster stays editable during a drive - a
 			// re-solve mid-run would otherwise swap the actions out from under a character that is
 			// standing on a mark performing one. The alignment check is the cheap half of the F6
 			// lesson: if the arrays ever drift, say so once here rather than fire the wrong
 			// instruction at the wrong waypoint for the rest of the run.
-			if (Member.Path.AreActionsAligned())
+			if (Member.Path.AreActionsAligned() && DrivenActions.Num() == DrivenPoints.Num())
 			{
-				Driven.PlannedActions = Member.Path.WaypointActions;
+				Driven.PlannedActions = DrivenActions;
 			}
 			else
 			{
@@ -4730,6 +4760,38 @@ namespace TheatreNavGroup
 				NavHandle, GRoster, SnapXY, SnapZ,
 				ReadFloatCVar(TEXT("Theatre.Nav.ComfortMarginCm"), 60.0),
 				ReadFloatCVar(TEXT("Theatre.Nav.Group.MinSeparationCm"), 80.0));
+		}
+
+		// CORNER ROUNDING, walkable-radius half (doc 51 D13 prototype). LAST geometric pass, so the radii describe
+		// the exact waypoints the drive will receive. The drive picks the radius from speed and clamps it to these.
+		{
+			const TheatreNavCornerRounding::FSettings RoundSettings = TheatreNavCornerRounding::ReadSettings();
+			for (int32 Index = 0; Index < GRoster.Num(); ++Index)
+			{
+				FGroupAgent& Member = GRoster[Index];
+				Member.CornerMaxRadiusCm.Reset();
+				if (!Member.bSolved)
+				{
+					continue;
+				}
+				Member.CornerMaxRadiusCm = TheatreNavCornerRounding::FindMaxWalkableRadii(
+					Member.Path.WaypointsUE, RoundSettings,
+					[&NavHandle, SnapXY, SnapZ](const FVector& A, const FVector& B)
+					{
+						return TheatreNavQuery::IsSegmentWalkable(NavHandle, A, B, SnapXY, SnapZ);
+					});
+				for (int32 W = 1; W + 1 < Member.CornerMaxRadiusCm.Num(); ++W)
+				{
+					const float Geometric = TheatreNavCornerRounding::GeometricMaxRadiusCm(Member.Path.WaypointsUE, W, RoundSettings);
+					if (Geometric > 0.0f)
+					{
+						UE_LOG(LogTheatreNavGroup, Log,
+							TEXT("  [%d] corner %d: walkable fillet radius up to %.0fcm (leg room allows %.0fcm)%s"),
+							Index, W, Member.CornerMaxRadiusCm[W], Geometric,
+							Member.CornerMaxRadiusCm[W] < RoundSettings.MinRadiusCm ? TEXT("  <-- too tight to round; stays sharp") : TEXT(""));
+					}
+				}
+			}
 		}
 
 		if (SolvedCount >= 2)

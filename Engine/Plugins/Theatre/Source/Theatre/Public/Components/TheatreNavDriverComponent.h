@@ -458,6 +458,9 @@ public:
 		float DistCm = 0.0f;
 		/** The speed the curve allows AT the corner, before the braking allowance. */
 		float CornerSpeedCmS = 0.0f;
+		/** Radius of the circle through the corner and its two neighbours (cm), when the CURVATURE term was the
+		 *  binding one; 0 when the angle policy bound. */
+		float RadiusCm = 0.0f;
 	};
 
 	/**
@@ -472,6 +475,12 @@ public:
 	 * Why it exists: TurningBoost (the orbit fix) makes the velocity direction follow the path
 	 * instantly, so without this a 650 cm/s sprinter turned 55-61 degrees in one 4cm step at full speed
 	 * (measured 2026-09-24) - body facing lagged the velocity and motion matching had no clip for it.
+	 *
+	 * TWO TERMS, the lower wins. The ANGLE policy judges each vertex's turn alone - right for a lone sharp
+	 * corner between long legs, blind to a turn split across close vertices (the 2026-09-25 hairpin: four 45deg
+	 * vertices 30cm apart, each allowed 500 cm/s, a 180deg turn taken at 450). The CURVATURE term takes the
+	 * circle through each vertex and its neighbours, vc = sqrt(LatAccel * R): it sees that hairpin as R ~ 115cm,
+	 * and a rounded corner's arc samples (each under the angle threshold) as their true radius.
 	 * Any-thread: the predictor runs on the animation worker.
 	 */
 	static FCornerCap ComputeCornerSpeedCap(TConstArrayView<FVector> PolylineAhead, float InDecelCmS2);

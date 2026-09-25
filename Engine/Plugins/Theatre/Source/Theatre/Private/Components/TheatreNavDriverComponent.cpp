@@ -84,6 +84,14 @@ static TAutoConsoleVariable<float> CVarCornerSpeedScale(
 	TEXT("Multiplier on the corner speed curve (45deg->500, 90deg->250, 180deg->120 cm/s). Higher = takes "
 		 "corners faster."));
 
+// Shared with the corner ROUNDING (TheatreNavCornerRounding reads it by name): the radius a corner is rounded to
+// and the speed its curvature allows come from the same number, so a rounded corner is exactly as fast as its
+// radius permits. ~0.6 g - a person cornering on foot without leaning into it.
+static TAutoConsoleVariable<float> CVarCornerLatAccelCmS2(
+	TEXT("Theatre.Nav.Corner.LatAccelCmS2"), 600.0f,
+	TEXT("Lateral acceleration (cm/s^2) a character corners at. Drives the curvature speed cap "
+		 "(v = sqrt(a*R) at a turn of radius R) and the radius pass-through corners are rounded to (R = v^2/a)."));
+
 static TAutoConsoleVariable<float> CVarNavDriverSpeedCmS(
 	TEXT("Theatre.Nav.DriverSpeedCmS"), -1.0f,
 	TEXT("Cruise speed in cm/s for UTheatreNavDriverComponent. -1 = use the component's MaxSpeedCmS "
@@ -524,8 +532,9 @@ void UTheatreNavDriverComponent::ApplyPlanarMotion(float DeltaTime)
 				{
 					LastLoggedCorner = Corner.Corner;
 					UE_LOG(LogTheatreNavDriver, Log,
-						TEXT("[NavDriver] %s corner %.0fdeg in %.0fcm: braking to %.0f cm/s at it (cruise %.0f, gait decel %.0f)"),
+						TEXT("[NavDriver] %s corner %.0fdeg in %.0fcm: braking to %.0f cm/s at it (%s, cruise %.0f, gait decel %.0f)"),
 						*GetNameSafe(GetOwner()), Corner.AngleDeg, Corner.DistCm, Corner.CornerSpeedCmS,
+						Corner.RadiusCm > 0.0f ? *FString::Printf(TEXT("curvature R=%.0fcm"), Corner.RadiusCm) : TEXT("angle policy"),
 						GetMaxSpeedForNavMovement(), GetGaitStopDecelCmS2());
 				}
 			}
@@ -1365,15 +1374,39 @@ UTheatreNavDriverComponent::FCornerCap UTheatreNavDriverComponent::ComputeCorner
 			continue;
 		}
 		const float AngleDeg = FMath::RadiansToDegrees(FMath::Acos(FMath::Clamp(static_cast<float>(FVector::DotProduct(In, Out)), -1.0f, 1.0f)));
-		if (AngleDeg < MinAngleDeg)
+
+		// CURVATURE TERM - evaluated at every vertex, below the angle threshold too, because that is exactly
+		// where a split turn or a rounded arc hides. Circumradius R = abc / (4 * area); collinear = no limit.
+		//
+		// PATH VERTICES ONLY (i >= 2). P[0] is the live feet position, a few cm off the line whenever the
+		// steering lags; with the feet 1.5cm short of a vertex and 10deg off, the circle through them is ~60cm
+		// and a straight leg would brake for a corner that is not there.
+		float CurvatureSpeed = TNumericLimits<float>::Max();
+		float CurvatureRadius = 0.0f;
+		if (i >= 2)
 		{
-			continue;
+			const double A = FVector::Dist2D(P[i - 1], P[i]);
+			const double B = FVector::Dist2D(P[i], P[i + 1]);
+			const double C = FVector::Dist2D(P[i - 1], P[i + 1]);
+			const FVector E1 = P[i] - P[i - 1];
+			const FVector E2 = P[i + 1] - P[i - 1];
+			const double Area2 = FMath::Abs(E1.X * E2.Y - E1.Y * E2.X); // twice the triangle area
+			if (Area2 > UE_KINDA_SMALL_NUMBER)
+			{
+				const double R = (A * B * C) / (2.0 * Area2);
+				CurvatureRadius = static_cast<float>(R);
+				CurvatureSpeed = static_cast<float>(FMath::Sqrt(FMath::Max(1.0f, CVarCornerLatAccelCmS2.GetValueOnAnyThread()) * R)) * Scale;
+			}
 		}
 
-		// The policy curve (see the CVar block). Below 45 it blends from "no limit" at MinAngleDeg to 500,
+		// The ANGLE policy curve (see the CVar block). Below 45 it blends from "no limit" at MinAngleDeg to 500,
 		// so a corner just over the threshold is not a sudden brake.
-		float CornerSpeed;
-		if (AngleDeg <= 45.0f)
+		float CornerSpeed = TNumericLimits<float>::Max();
+		if (AngleDeg < MinAngleDeg)
+		{
+			// angle term does not apply; the curvature term alone decides
+		}
+		else if (AngleDeg <= 45.0f)
 		{
 			const float T = FMath::Clamp((AngleDeg - MinAngleDeg) / FMath::Max(1.0f, 45.0f - MinAngleDeg), 0.0f, 1.0f);
 			CornerSpeed = FMath::Lerp(1000.0f, 500.0f, T);
@@ -1386,16 +1419,27 @@ UTheatreNavDriverComponent::FCornerCap UTheatreNavDriverComponent::ComputeCorner
 		{
 			CornerSpeed = FMath::Lerp(250.0f, 120.0f, FMath::Clamp((AngleDeg - 90.0f) / 90.0f, 0.0f, 1.0f));
 		}
-		CornerSpeed *= Scale;
+		if (CornerSpeed < TNumericLimits<float>::Max())
+		{
+			CornerSpeed *= Scale;
+		}
 
-		const float Allowed = static_cast<float>(FMath::Sqrt(FMath::Square(static_cast<double>(CornerSpeed)) + 2.0 * Decel * Along));
+		const bool bCurvatureBinds = CurvatureSpeed < CornerSpeed;
+		const float Binding = FMath::Min(CornerSpeed, CurvatureSpeed);
+		if (Binding >= 1000.0f * Scale)
+		{
+			continue; // nothing a character on foot would ever reach
+		}
+
+		const float Allowed = static_cast<float>(FMath::Sqrt(FMath::Square(static_cast<double>(Binding)) + 2.0 * Decel * Along));
 		if (Allowed < Result.CapCmS)
 		{
 			Result.CapCmS = Allowed;
 			Result.Corner = P[i];
 			Result.AngleDeg = AngleDeg;
 			Result.DistCm = static_cast<float>(Along);
-			Result.CornerSpeedCmS = CornerSpeed;
+			Result.CornerSpeedCmS = Binding;
+			Result.RadiusCm = bCurvatureBinds ? CurvatureRadius : 0.0f;
 		}
 	}
 	return Result;
