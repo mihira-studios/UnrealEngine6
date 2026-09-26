@@ -22,6 +22,7 @@
 // has consumed the answer.
 // =====================================================================================
 
+#include "Blocking/TheatreGenAnimBakeCommon.h"
 #include "Blocking/TheatreGenAnimCacheWriter.h"
 #include "Blocking/TheatreGenAnimRecordHooks.h"
 
@@ -79,7 +80,6 @@ namespace TheatreGenAnimReadbackSpike
 	using namespace TheatreGenAnim;
 
 	static constexpr float GRecordHz = 72.0f;            // doc 51 D16(11): FApp fixed dt 1/72, k = 3 substeps per 24 fps frame
-	static constexpr double GGateCm = 0.1;               // doc 53 section 12 gate
 	static const TCHAR* GSpikeFolderName = TEXT("genanim_readback_spike");
 
 	static FString SpikeDir()   { return FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("TheatreGenAnim"), TEXT("readback")); }
@@ -765,11 +765,8 @@ namespace TheatreGenAnimReadbackSpike
 			{
 				return;
 			}
-			FSourceFrame Frame;
-			Frame.MeshToWorld = Skel->GetComponentTransform();
-			Frame.ComponentSpace = Skel->GetComponentSpaceTransforms();
-			Frame.BoneSpace = Skel->GetBoneSpaceTransforms();
-			GPending.Frames.Add(MoveTemp(Frame));
+			// Shared capture (OD6) - the same three reads, in the same order, the baker records.
+			GPending.Frames.Add(TheatreGenAnimBakeCommon::CaptureSourceFrame(*Skel));
 		};
 		RecordParams.OnComplete = &FinishRecord;
 
@@ -791,52 +788,27 @@ namespace TheatreGenAnimReadbackSpike
 	}
 
 	// ---------------------------------------------------------------------------------------------------------------
-	// VERIFY
+	// VERIFY - the comparison itself lives in TheatreGenAnimBakeCommon (OD6: the production baker's post-bake verify
+	// runs the same code). This file keeps the state-file / expected.csv loading and the spike's log category.
 	// ---------------------------------------------------------------------------------------------------------------
 
-	struct FFrameResult
+	static void SpikeSay(ELogVerbosity::Type Verbosity, const FString& Line)
 	{
-		int32 FrameIndex = 0;
-		double MaxErrCm = 0.0;
-		FName WorstBone;
-		double RootErrCm = 0.0;
-		double MaxRotErrDeg = 0.0;
-		double RootRotErrDeg = 0.0;
-		double PelvisRotErrDeg = 0.0;
-		bool bRootInBounds = true;
-		bool bPelvisInBounds = true;
-		int32 BestOffset = 0;
-		bool bTimeAmbiguous = false;
-		FVector RootRead = FVector::ZeroVector;
-		FVector RootExpected = FVector::ZeroVector;
-	};
+		switch (Verbosity)
+		{
+		case ELogVerbosity::Error:
+			UE_LOG(LogTheatreReadbackSpike, Error, TEXT("%s"), *Line);
+			break;
+		case ELogVerbosity::Warning:
+			UE_LOG(LogTheatreReadbackSpike, Warning, TEXT("%s"), *Line);
+			break;
+		default:
+			UE_LOG(LogTheatreReadbackSpike, Log, TEXT("%s"), *Line);
+			break;
+		}
+	}
 
-	struct FVerifyRun
-	{
-		bool bActive = false;
-		FReadbackState State;
-		TWeakObjectPtr<AUsdStageActor> StageActor;
-		TWeakObjectPtr<USkeletalMeshComponent> Target;
-		TArray<FName> Bones;
-		TArray<int32> TargetIndex;
-		TArray<TArray<FVector>> ExpPos; // [frame][bone]
-		TArray<TArray<FQuat>> ExpRot;
-		int32 RootBone = INDEX_NONE;
-		int32 PelvisBone = INDEX_NONE;
-		int32 MissingBones = 0;
-		TArray<int32> Frames;
-		int32 Cursor = 0;
-		bool bAwaitingRead = false;
-		int32 TimeOverridden = 0;
-		float OriginalTime = 0.0f;
-		int32 PreviousForcedLod = 0;
-		double MaxWcDriftCm = 0.0;
-		TArray<FFrameResult> Results;
-		FTSTicker::FDelegateHandle Ticker;
-	};
-	static FVerifyRun GVerify;
-
-	static bool LoadExpected(FVerifyRun& V)
+	static bool LoadExpected(const FReadbackState& State, TheatreGenAnimBakeCommon::FReadbackVerifySetup& V)
 	{
 		TArray<FString> Lines;
 		if (!FFileHelper::LoadFileToStringArray(Lines, *ExpectedPath()) || Lines.Num() < 2)
@@ -844,8 +816,8 @@ namespace TheatreGenAnimReadbackSpike
 			return false;
 		}
 		TMap<FName, int32> BoneSlot;
-		V.ExpPos.SetNum(V.State.NumFrames);
-		V.ExpRot.SetNum(V.State.NumFrames);
+		V.ExpPos.SetNum(State.NumFrames);
+		V.ExpRot.SetNum(State.NumFrames);
 		for (int32 L = 1; L < Lines.Num(); ++L)
 		{
 			TArray<FString> C;
@@ -885,247 +857,24 @@ namespace TheatreGenAnimReadbackSpike
 		return V.Bones.Num() > 0;
 	}
 
-	static void MeasureFrame(FVerifyRun& V, int32 F)
-	{
-		USkeletalMeshComponent* C = V.Target.Get();
-		FFrameResult R;
-		R.FrameIndex = F;
-		const FBox Box = C->Bounds.GetBox();
-		V.MaxWcDriftCm = FMath::Max(V.MaxWcDriftCm, FVector::Dist(C->GetComponentLocation(), V.State.TargetToWorld.GetLocation()));
-		for (int32 B = 0; B < V.Bones.Num(); ++B)
-		{
-			const int32 Idx = V.TargetIndex[B];
-			if (Idx == INDEX_NONE)
-			{
-				continue;
-			}
-			const FTransform W = C->GetBoneTransform(Idx);
-			const double Err = FVector::Dist(W.GetLocation(), V.ExpPos[F][B]);
-			const double RotErr = FMath::RadiansToDegrees(W.GetRotation().GetNormalized().AngularDistance(V.ExpRot[F][B].GetNormalized()));
-			if (Err > R.MaxErrCm)
-			{
-				R.MaxErrCm = Err;
-				R.WorstBone = V.Bones[B];
-			}
-			R.MaxRotErrDeg = FMath::Max(R.MaxRotErrDeg, RotErr);
-			if (B == V.RootBone)
-			{
-				R.RootErrCm = Err;
-				R.RootRotErrDeg = RotErr;
-				R.RootRead = W.GetLocation();
-				R.RootExpected = V.ExpPos[F][B];
-				R.bRootInBounds = Box.IsInsideOrOn(W.GetLocation());
-			}
-			if (B == V.PelvisBone)
-			{
-				R.PelvisRotErrDeg = RotErr;
-				R.bPelvisInBounds = Box.IsInsideOrOn(W.GetLocation());
-			}
-		}
-		// Time-origin probe: which recorded frame does the read-back root actually sit on?
-		// Offset 0 is the baseline and wins ties: while the character stands still every neighbouring frame is
-		// equally close, and a -3..+3 scan keeping the FIRST best reported -3 for the whole end idle (2026-09-25:
-		// "-3:35" = exactly the idle). Moving off 0 needs a real improvement; one frame of offset is ~6cm at walk
-		// and ~0.4cm at the 10cm/s crawl, both far above the threshold. Frames where the root does not move across
-		// the +-3 window cannot say anything about time and are counted as ambiguous instead.
-		constexpr double OffsetImprovementCm = 1e-3;
-		double Best = V.ExpPos.IsValidIndex(F) ? FVector::Dist(R.RootRead, V.ExpPos[F][V.RootBone]) : TNumericLimits<double>::Max();
-		R.BestOffset = 0;
-		for (int32 K = -3; K <= 3; ++K)
-		{
-			if (K != 0 && V.ExpPos.IsValidIndex(F + K))
-			{
-				const double D = FVector::Dist(R.RootRead, V.ExpPos[F + K][V.RootBone]);
-				if (D < Best - OffsetImprovementCm)
-				{
-					Best = D;
-					R.BestOffset = K;
-				}
-			}
-		}
-		const int32 Lo = FMath::Max(0, F - 3), Hi = FMath::Min(V.ExpPos.Num() - 1, F + 3);
-		R.bTimeAmbiguous = V.ExpPos.IsValidIndex(Lo) && V.ExpPos.IsValidIndex(Hi)
-			&& FVector::Dist(V.ExpPos[Lo][V.RootBone], V.ExpPos[Hi][V.RootBone]) < OffsetImprovementCm;
-		V.Results.Add(R);
-	}
-
-	static void FinishVerify(const TCHAR* AbortReason)
-	{
-		FVerifyRun& V = GVerify;
-		if (!V.bActive)
-		{
-			return;
-		}
-		V.bActive = false;
-		if (AUsdStageActor* A = V.StageActor.Get())
-		{
-			A->SetTime(V.OriginalTime);
-		}
-		if (USkeletalMeshComponent* C = V.Target.Get())
-		{
-			C->SetForcedLOD(V.PreviousForcedLod);
-		}
-		if (AbortReason)
-		{
-			UE_LOG(LogTheatreReadbackSpike, Error, TEXT("=== ReadbackSpike.Verify ABORTED: %s (after %d frames). Stage time restored to %.1f. ==="),
-				AbortReason, V.Results.Num(), V.OriginalTime);
-			return;
-		}
-		if (V.Results.Num() == 0)
-		{
-			UE_LOG(LogTheatreReadbackSpike, Error, TEXT("=== ReadbackSpike.Verify: no frames measured. ==="));
-			return;
-		}
-
-		const FFrameResult* Worst = &V.Results[0];
-		double MaxRootErr = 0.0, MaxRotErr = 0.0;
-		int32 FirstOver = INDEX_NONE, OutOfBounds = 0, FirstOutOfBounds = INDEX_NONE, OffsetFrames = 0, AmbiguousFrames = 0;
-		TMap<int32, int32> OffsetHistogram;
-		FVector MeanRootDelta = FVector::ZeroVector;
-		for (const FFrameResult& R : V.Results)
-		{
-			if (R.MaxErrCm > Worst->MaxErrCm)
-			{
-				Worst = &R;
-			}
-			MaxRootErr = FMath::Max(MaxRootErr, R.RootErrCm);
-			MaxRotErr = FMath::Max(MaxRotErr, R.MaxRotErrDeg);
-			if (FirstOver == INDEX_NONE && R.MaxErrCm > GGateCm)
-			{
-				FirstOver = R.FrameIndex;
-			}
-			if (!R.bRootInBounds || !R.bPelvisInBounds)
-			{
-				++OutOfBounds;
-				FirstOutOfBounds = FirstOutOfBounds == INDEX_NONE ? R.FrameIndex : FirstOutOfBounds;
-			}
-			if (R.bTimeAmbiguous)
-			{
-				++AmbiguousFrames; // stationary: says nothing about time, excluded from the offset gate
-			}
-			else
-			{
-				OffsetFrames += R.BestOffset != 0 ? 1 : 0;
-				OffsetHistogram.FindOrAdd(R.BestOffset)++;
-			}
-			MeanRootDelta += R.RootRead - R.RootExpected;
-		}
-		MeanRootDelta /= double(V.Results.Num());
-
-		// Failure-pattern discriminators over the root's own path.
-		const FFrameResult& First = V.Results[0];
-		const FFrameResult& Last = V.Results.Last();
-		const FFrameResult& Mid = V.Results[V.Results.Num() / 2];
-		const FVector De = Last.RootExpected - First.RootExpected;
-		const FVector Dr = Last.RootRead - First.RootRead;
-		const double Ratio = De.Size2D() > 1.0 ? Dr.Size2D() / De.Size2D() : 0.0;
-		const double AngleDeg = FMath::RadiansToDegrees(FMath::Atan2(De.X * Dr.Y - De.Y * Dr.X, De.X * Dr.X + De.Y * Dr.Y));
-		auto Turn = [](const FVector& A, const FVector& B, const FVector& C)
-		{
-			return ((B - A).X * (C - B).Y - (B - A).Y * (C - B).X);
-		};
-		const double TurnE = Turn(First.RootExpected, Mid.RootExpected, Last.RootExpected);
-		const double TurnR = Turn(First.RootRead, Mid.RootRead, Last.RootRead);
-		FString Hist;
-		for (const TPair<int32, int32>& Pair : OffsetHistogram)
-		{
-			Hist += FString::Printf(TEXT(" %+d:%d"), Pair.Key, Pair.Value);
-		}
-
-		// Per-frame CSV.
-		FString Csv = TEXT("frame_index,timecode,max_err_cm,worst_bone,root_err_cm,max_rot_err_deg,root_in_bounds,pelvis_in_bounds,best_offset,root_read_x,root_read_y,root_read_z,root_exp_x,root_exp_y,root_exp_z\n");
-		for (const FFrameResult& R : V.Results)
-		{
-			Csv += FString::Printf(TEXT("%d,%.1f,%.5f,%s,%.5f,%.4f,%d,%d,%d,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f\n"), R.FrameIndex, V.State.StartTimeCode + R.FrameIndex,
-				R.MaxErrCm, *R.WorstBone.ToString(), R.RootErrCm, R.MaxRotErrDeg, R.bRootInBounds ? 1 : 0, R.bPelvisInBounds ? 1 : 0, R.BestOffset,
-				R.RootRead.X, R.RootRead.Y, R.RootRead.Z, R.RootExpected.X, R.RootExpected.Y, R.RootExpected.Z);
-		}
-		const FString CsvPath = FPaths::Combine(SpikeDir(), FString::Printf(TEXT("verify-%s.csv"), *FDateTime::Now().ToString(TEXT("%Y%m%d-%H%M%S"))));
-		FFileHelper::SaveStringToFile(Csv, *CsvPath);
-
-		UE_LOG(LogTheatreReadbackSpike, Log, TEXT("  frames checked %d (%.1f..%.1f); bones compared %d (missing on target %d)"),
-			V.Results.Num(), V.State.StartTimeCode + First.FrameIndex, V.State.StartTimeCode + Last.FrameIndex, V.Bones.Num() - V.MissingBones, V.MissingBones);
-		UE_LOG(LogTheatreReadbackSpike, Log, TEXT("  POSITION: max %.5fcm at frame %.1f bone %s; ROOT max %.5fcm; first frame over %.2fcm: %s"),
-			Worst->MaxErrCm, V.State.StartTimeCode + Worst->FrameIndex, *Worst->WorstBone.ToString(), MaxRootErr, GGateCm,
-			FirstOver == INDEX_NONE ? TEXT("none") : *FString::Printf(TEXT("%.1f"), V.State.StartTimeCode + FirstOver));
-		UE_LOG(LogTheatreReadbackSpike, Log, TEXT("  ROTATION: max %.4fdeg over all bones; FACING root/pelvis rot err start %.4f/%.4fdeg, end %.4f/%.4fdeg"),
-			MaxRotErr, First.RootRotErrDeg, First.PelvisRotErrDeg, Last.RootRotErrDeg, Last.PelvisRotErrDeg);
-		UE_LOG(LogTheatreReadbackSpike, Log, TEXT("  TIME ORIGIN: best-matching recorded frame offset histogram {%s } (all +0 = aligned); frames off: %d; stationary (ambiguous, excluded): %d"), *Hist, OffsetFrames, AmbiguousFrames);
-		UE_LOG(LogTheatreReadbackSpike, Log, TEXT("  BOUNDS: root/pelvis outside the component Bounds on %d frame(s)%s"),
-			OutOfBounds, FirstOutOfBounds == INDEX_NONE ? TEXT("") : *FString::Printf(TEXT(", first %.1f"), V.State.StartTimeCode + FirstOutOfBounds));
-		UE_LOG(LogTheatreReadbackSpike, Log, TEXT("  PATH: expected root displacement %.2fcm, read-back %.2fcm (ratio %.5f), heading difference %.3fdeg, "
-			"turn sign expected %s / read-back %s; mean root offset (read - expected) %s; W_c drift %.4fcm"),
-			De.Size2D(), Dr.Size2D(), Ratio, AngleDeg, TurnE > 1.0 ? TEXT("L") : (TurnE < -1.0 ? TEXT("R") : TEXT("straight")),
-			TurnR > 1.0 ? TEXT("L") : (TurnR < -1.0 ? TEXT("R") : TEXT("straight")), *MeanRootDelta.ToString(), V.MaxWcDriftCm);
-
-		const bool bPass = Worst->MaxErrCm <= GGateCm && MaxRotErr <= 1.0 && OutOfBounds == 0 && OffsetFrames == 0
-			&& V.MissingBones == 0 && V.TimeOverridden == 0 && V.MaxWcDriftCm <= 1e-3;
-		UE_LOG(LogTheatreReadbackSpike, Log, TEXT("=== READBACK %s: max %.4fcm (gate %.2f) root %.4fcm rot %.3fdeg | bounds-out %d | time-offset frames %d | missing bones %d | "
-			"time overridden %d | W_c drift %.4fcm | csv %s ==="),
-			bPass ? TEXT("PASS") : TEXT("FAIL"), Worst->MaxErrCm, GGateCm, MaxRootErr, MaxRotErr, OutOfBounds, OffsetFrames, V.MissingBones,
-			V.TimeOverridden, V.MaxWcDriftCm, *CsvPath);
-	}
-
-	static bool VerifyTick(float /*DeltaTime*/)
-	{
-		FVerifyRun& V = GVerify;
-		if (!V.bActive)
-		{
-			return false;
-		}
-		AUsdStageActor* A = V.StageActor.Get();
-		USkeletalMeshComponent* C = V.Target.Get();
-		if (!A || !C)
-		{
-			FinishVerify(TEXT("stage actor or its generated component went away (stage reloaded?)"));
-			return false;
-		}
-		if (V.bAwaitingRead)
-		{
-			const float Want = static_cast<float>(V.State.StartTimeCode + V.Frames[V.Cursor]);
-			if (!FMath::IsNearlyEqual(A->GetTime(), Want, 1e-3f))
-			{
-				// Something else (timeline, Sequencer) moved the stage between ticks.
-				if (++V.TimeOverridden > 3)
-				{
-					FinishVerify(*FString::Printf(TEXT("stage time keeps being moved off %.1f (now %.3f) - close the Theatre timeline / Sequencer"), Want, A->GetTime()));
-					return false;
-				}
-				A->SetTime(Want);
-				return true;
-			}
-			MeasureFrame(V, V.Frames[V.Cursor]);
-			V.bAwaitingRead = false;
-			if (++V.Cursor >= V.Frames.Num())
-			{
-				FinishVerify(nullptr);
-				return false;
-			}
-		}
-		// Set this tick, read next tick: the translator updates the pose synchronously on SetTime
-		// (FUsdSkelSkeletonTranslator::UpdateComponents), but reading a full tick later also catches anything deferred.
-		A->SetTime(static_cast<float>(V.State.StartTimeCode + V.Frames[V.Cursor]));
-		V.bAwaitingRead = true;
-		return true;
-	}
-
 	static void Verify(const TArray<FString>& Args)
 	{
-		if (GVerify.bActive)
+		if (TheatreGenAnimBakeCommon::IsReadbackVerifyActive())
 		{
 			UE_LOG(LogTheatreReadbackSpike, Warning, TEXT("Verify already running."));
 			return;
 		}
 		const int32 FrameStep = Args.Num() > 0 ? FMath::Max(1, FCString::Atoi(*Args[0])) : 1;
-		FVerifyRun V;
-		if (!LoadState(V.State) || !V.State.bActive)
+		FReadbackState State;
+		if (!LoadState(State) || !State.bActive)
 		{
 			UE_LOG(LogTheatreReadbackSpike, Error, TEXT("No ACTIVE read-back (%s). Run ReadbackSpike.Record first."), *StatePath());
 			return;
 		}
-		if (!LoadExpected(V))
+		TheatreGenAnimBakeCommon::FReadbackVerifySetup V;
+		if (!LoadExpected(State, V))
 		{
-			UE_LOG(LogTheatreReadbackSpike, Error, TEXT("Could not parse %s for %d frames."), *ExpectedPath(), V.State.NumFrames);
+			UE_LOG(LogTheatreReadbackSpike, Error, TEXT("Could not parse %s for %d frames."), *ExpectedPath(), State.NumFrames);
 			return;
 		}
 		UWorld* World = EditorWorld();
@@ -1134,88 +883,33 @@ namespace TheatreGenAnimReadbackSpike
 		{
 			return;
 		}
-		USkeletalMeshComponent* Target = Cast<USkeletalMeshComponent>(StageActor->GetGeneratedComponent(V.State.SkeletonPath));
+		USkeletalMeshComponent* Target = Cast<USkeletalMeshComponent>(StageActor->GetGeneratedComponent(State.SkeletonPath));
 		if (!Target)
 		{
-			UE_LOG(LogTheatreReadbackSpike, Error, TEXT("No generated USkeletalMeshComponent for %s."), *V.State.SkeletonPath);
+			UE_LOG(LogTheatreReadbackSpike, Error, TEXT("No generated USkeletalMeshComponent for %s."), *State.SkeletonPath);
 			return;
 		}
 
-		// Preconditions, as the stage actor's own C++ stage sees them.
-		{
-			FScopedUsdAllocs UsdAllocs;
-			pxr::UsdStageRefPtr Stage{static_cast<const AUsdStageActor*>(StageActor)->GetUsdStage()};
-			const pxr::UsdPrim Anim = Stage->GetPrimAtPath(pxr::SdfPath(TCHAR_TO_UTF8(*V.State.AnimationPath)));
-			const pxr::UsdAttribute Tr = Anim ? Anim.GetAttribute(pxr::TfToken("translations")) : pxr::UsdAttribute();
-			std::vector<double> Samples;
-			if (Tr)
-			{
-				Tr.GetTimeSamples(&Samples);
-			}
-			const pxr::SdfPropertySpecHandleVector Stack = Tr ? Tr.GetPropertyStack(pxr::UsdTimeCode::Default()) : pxr::SdfPropertySpecHandleVector();
-			const FString Strongest = Stack.empty() ? FString(TEXT("<none>")) : NormalizePath(UTF8_TO_TCHAR(Stack.front()->GetLayer()->GetRealPath().c_str()));
-			UE_LOG(LogTheatreReadbackSpike, Log, TEXT("  composed translations: %d samples%s, strongest layer %s"),
-				static_cast<int32>(Samples.size()), Samples.empty() ? TEXT("") : *FString::Printf(TEXT(" %.1f..%.1f"), Samples.front(), Samples.back()), *Strongest);
-			if (static_cast<int32>(Samples.size()) != V.State.NumFrames || !FPaths::IsSamePath(Strongest, V.State.CachePath))
-			{
-				UE_LOG(LogTheatreReadbackSpike, Error, TEXT("=== READBACK FAIL (precondition): the stage actor's stage does not compose the cache (%d samples, strongest %s; want %d from %s). "
-					"If the Python activation is invisible here, that IS the registry answer - see RegistryProbe. ==="),
-					static_cast<int32>(Samples.size()), *Strongest, V.State.NumFrames, *V.State.CachePath);
-				return;
-			}
-		}
-		UAnimSequence* Played = Cast<UAnimSequence>(Target->AnimationData.AnimToPlay.Get());
-		if (!Played)
-		{
-			UE_LOG(LogTheatreReadbackSpike, Error, TEXT("=== READBACK FAIL (precondition): %s plays no UAnimSequence - the translator did not rebuild the animation. ==="),
-				*Target->GetPathName());
-			return;
-		}
-		const UUsdAnimSequenceAssetUserData* UserData = Played->GetAssetUserData<UUsdAnimSequenceAssetUserData>();
-		const IConsoleVariable* ForceRaw = IConsoleManager::Get().FindConsoleVariable(TEXT("a.ForceEvalRawData"));
-		UE_LOG(LogTheatreReadbackSpike, Log, TEXT("  played anim %s: %d sampled keys, %.4fs, import framerate %.3f, compressed data valid %d (a.ForceEvalRawData=%d), "
-			"StageStartOffsetSeconds %.6f -> TIME ORIGIN frame %.3f (want %.1f), scale %.4f; animation mode %d"),
-			*Played->GetName(), Played->GetNumberOfSampledKeys(), Played->GetPlayLength(), Played->ImportFileFramerate, Played->IsCompressedDataValid() ? 1 : 0,
-			ForceRaw ? ForceRaw->GetInt() : -1, UserData ? UserData->StageStartOffsetSeconds : -1.0f,
-			UserData ? UserData->StageStartOffsetSeconds * V.State.TimeCodesPerSecond : -1.0, V.State.StartTimeCode,
-			UserData ? UserData->StageScaleSeconds : -1.0f, static_cast<int32>(Target->GetAnimationMode()));
-		UE_LOG(LogTheatreReadbackSpike, Log, TEXT("  bounds source: physics asset %s, bComponentUseFixedSkelBounds %d (no physics asset => mesh bounds shifted by the root bone's translation)"),
-			*GetNameSafe(Target->GetPhysicsAsset()), Target->bComponentUseFixedSkelBounds ? 1 : 0);
-
-		V.TargetIndex.SetNum(V.Bones.Num());
-		for (int32 B = 0; B < V.Bones.Num(); ++B)
-		{
-			V.TargetIndex[B] = Target->GetBoneIndex(V.Bones[B]);
-			V.MissingBones += V.TargetIndex[B] == INDEX_NONE ? 1 : 0;
-			V.RootBone = V.Bones[B].ToString() == V.State.TargetRootBone ? B : V.RootBone;
-			V.PelvisBone = V.Bones[B] == FName(TEXT("pelvis")) ? B : V.PelvisBone;
-		}
-		if (V.RootBone == INDEX_NONE || V.PelvisBone == INDEX_NONE)
-		{
-			UE_LOG(LogTheatreReadbackSpike, Error, TEXT("expected.csv lacks the root (%s) or pelvis."), *V.State.TargetRootBone);
-			return;
-		}
-		for (int32 F = 0; F < V.State.NumFrames; F += FrameStep)
-		{
-			V.Frames.Add(F);
-		}
-		if (V.Frames.Last() != V.State.NumFrames - 1)
-		{
-			V.Frames.Add(V.State.NumFrames - 1); // always include the end (facing / displacement checks)
-		}
-
+		V.Label = TEXT("ReadbackSpike.Verify");
+		V.CsvDir = SpikeDir();
 		V.StageActor = StageActor;
 		V.Target = Target;
-		V.OriginalTime = StageActor->GetTime();
-		V.PreviousForcedLod = Target->GetForcedLOD();
-		Target->SetForcedLOD(1);
-		V.bActive = true;
-		GVerify = MoveTemp(V);
-		// Move off the first frame first, so the first SetTime is a real change (SetTime early-outs on equality).
-		StageActor->SetTime(static_cast<float>(GVerify.State.StartTimeCode - 1.0));
-		UE_LOG(LogTheatreReadbackSpike, Log, TEXT("=== ReadbackSpike.Verify BEGIN: %d frames (step %d), %d bones, one frame per editor tick ==="),
-			GVerify.Frames.Num(), FrameStep, GVerify.Bones.Num());
-		GVerify.Ticker = FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateStatic(&VerifyTick));
+		V.AnimationPath = State.AnimationPath;
+		V.CachePath = State.CachePath;
+		V.StartTimeCode = State.StartTimeCode;
+		V.TimeCodesPerSecond = State.TimeCodesPerSecond;
+		V.NumFrames = State.NumFrames;
+		V.TargetToWorld = State.TargetToWorld;
+		V.TargetRootBone = State.TargetRootBone;
+		V.FrameStep = FrameStep;
+
+		const TheatreGenAnimBakeCommon::FLogSink Log = &SpikeSay;
+		if (!TheatreGenAnimBakeCommon::CheckReadbackPreconditions(V, &Log))
+		{
+			return;
+		}
+		// The summary (=== READBACK PASS/FAIL ... ===) is logged by the shared verify itself; nothing to add here.
+		TheatreGenAnimBakeCommon::StartReadbackVerify(MoveTemp(V), Log, [](const TheatreGenAnimBakeCommon::FReadbackVerifyResult&) {});
 	}
 
 	// ---------------------------------------------------------------------------------------------------------------
@@ -1224,10 +918,9 @@ namespace TheatreGenAnimReadbackSpike
 
 	static void Restore(const TArray<FString>& /*Args*/)
 	{
-		if (GVerify.bActive)
+		if (TheatreGenAnimBakeCommon::IsReadbackVerifyActive())
 		{
-			FinishVerify(TEXT("Restore requested"));
-			FTSTicker::GetCoreTicker().RemoveTicker(GVerify.Ticker);
+			TheatreGenAnimBakeCommon::CancelReadbackVerify(TEXT("Restore requested"));
 		}
 		FReadbackState S;
 		if (!LoadState(S) || !S.bActive)

@@ -131,7 +131,7 @@ an ancestor transform and must not become UE scene components (see §13.3).
 | `..._lay_{ver}.usda` | `over "Animation" (prepend payload = @cache@</Animation>)` on the character's skel-root leaf — nothing else | **existing** `animlib.load_skel_anim_to_layer` via `UTheatreStatics::AddAnimationToLayer` (D8) | lay = payload only. Activation (D8) is not "take data" — this write is unchanged by D17. |
 | `master/{seq}_master.usda` | **nothing new.** Static binding (`joints`, `[scales]`, `skel:animationSource`) stays as authored by `bind_skel_topology_to_master` | — | master = static skel binding. |
 | `{seq}_scene_clips.usda` | **nothing.** | — | pure ClipsAPI. |
-| cache file (own layer) | `def SkelAnimation "Animation"` with time-sampled `translations`/`rotations` incl. root motion; static `joints` (== master's) and `scales` | C++ baker (§12) | Composes via the lay payload only. `joints` in the cache is **shadowed** by master's local opinion (L beats P) — see §12 step 7 for why it is still authored. |
+| cache file (own layer) | `def SkelAnimation "Animation"` with time-sampled `translations`/`rotations` incl. root motion; static `joints` (== master's); `scales` TIME-SAMPLED whenever any joint's scale drifts (GASP correctives do — §12.9) | C++ baker (§12) | Composes via the lay payload only. `joints` in the cache is **shadowed** by master's local opinion (L beats P) — see §12 step 7 for why it is still authored. |
 
 The take never writes the character's slot xform, never writes to master, never writes skel topology outside master,
 and never writes the stage edit target (§4.1).
@@ -635,6 +635,26 @@ activate → read back through the stage actor → per-bone component-space posi
 order and time origin in one test.
 
 ---
+
+### 12.9 Requirements proven by the phase-2 gates (2026-09-25, lead-run) — binding on the baker
+Each was found by a failing gate run, fixed, and re-verified; details in `.crew/RUN-STATE.md` (OW4 / §4.4(ii) / 72 Hz blocks).
+1. **Spawn the proxy one core tick AFTER enabling the fixed step.** A proxy spawned inside the command is first simulated
+   with the pre-switch delta (1/60) and diverges from a later run (7.5 cm at 72 Hz). 60 Hz only passed because 1/60 is its step.
+   Off-dt frames are then counted strictly — never discarded (the simulation already advanced).
+2. **Read the time range from the SHOT ROOT layer** (`{shot}/{seq}_{shot}.usda`, 1001..). In Shot mode the stage actor's root is
+   the scene layer, which reports 0..0; authoring from it puts the cache 1001 frames early.
+3. **Write `scales` time-sampled** when any joint drifts > 1e-3 (GASP correctives animate scale up to 0.26). Refuse if master
+   authors a local static `scales` — L beats P at every time and would freeze the correctives.
+4. **Exclude ATheatreActor stand-ins linked to /chr/ prims from the ground trace.** The bake spawns on the slot, and the
+   stand-in's Collider box put the first ground hit 84 cm up.
+5. **Joints in the bound Skeleton's order** (§12 step 7), asserted before writing.
+6. **Importer round-trip gate:** no translation error > 0.002 cm, no joint > 1 deg, at most 8 joints > 0.01 deg (a convention
+   error moves every joint by degrees). Main-session decision, lead may veto. Known residue: ball_l/ball_r written as exactly 90 deg
+   while planted (0.08 deg toe roll lost at idle) — cosmetic, cause unknown.
+7. **Kit Manny's bind pose** carried a baked -90X in bindTransforms + geomBindTransform (UE builds its ref pose from bind → lying
+   down). Fixed by overs in `manny_rig.usda`; the real fix belongs in the Maya export.
+Measured result with all of the above: read-back max 0.0026 cm / 0.199 deg (compressed), time origin 1001.000; root determinism
+0.0000 cm at 72 Hz, k=3.
 
 ## 13. Orchestrator challenges
 

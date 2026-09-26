@@ -157,6 +157,16 @@ namespace TheatreGenAnimSolver
 		int32 RadiusFixedPointPasses = 0;
 		bool bRadiusFixedPointConverged = true;
 
+		/** True when this leg is driven at a gait whose classification band the solved cruise does NOT
+		 *  fall inside (doc 51 D20(1), "hit the time, warn"): either an AUTO leg found no self-consistent
+		 *  gait anywhere within the staging budget (nearest-band fallback picked the least-off-band
+		 *  candidate, see SelectNearestBandGait), or an EXPLICIT gait's own solved cruise lands outside
+		 *  its own band (doc 51 D16(2), pre-existing case, not previously flagged). The authored travel
+		 *  time is still met exactly by construction; only the gait/ramp choice is off-band, and the
+		 *  baker must force the driver to that gait (UTheatreNavDriverComponent::SetForcedGaitIndex) so
+		 *  the runtime ramps match what this solver assumed. */
+		bool bOutsideGaitBand = false;
+
 		TArray<FString> Warnings;
 	};
 
@@ -234,6 +244,16 @@ namespace TheatreGenAnimSolver
 		 *  polyline. What a baker would set the driver's per-leg MaxSpeedCmS to on this point. */
 		TArray<float> DrivenLegSpeedCmS;
 
+		/** Parallel to DrivenLegSpeedCmS: the gait (0 Walk / 1 Run / 2 Sprint) of the leg that point
+		 *  belongs to. The baker must FORCE the driver to this gait via
+		 *  UTheatreNavDriverComponent::SetForcedGaitIndex whenever the owning leg's bOutsideGaitBand is
+		 *  true -- without the override, UTheatreNavDriverComponent::GetGaitIndex reclassifies the
+		 *  commanded cruise from speed alone and would drive a DIFFERENT gait's ramps than this solver
+		 *  used, producing a different, unpredicted timing (see the driver header's GetGaitIndex note).
+		 *  Safe to force unconditionally even when on-band -- a no-op, since the natural classification
+		 *  already agrees. */
+		TArray<uint8> DrivenLegGaitIndex;
+
 		TArray<FTheatreNavAction> DrivenActions;
 
 		TArray<FString> Warnings;
@@ -284,4 +304,27 @@ namespace TheatreGenAnimSolver
 		double InLengthCm, double InV0CmS, double InV1CmS, double InTargetSec,
 		double InAccelUpCmS2, double InAccelDownCmS2, double InUpperBoundCmS,
 		double InToleranceSec, int32 InMaxIterations, bool& OutConverged);
+
+	/** doc 51 D20(1). How far InCruiseCmS lies outside gait InGaitIndex's OWN classification band in
+	 *  InGaits (0 if inside). Band edges mirror FGaitTable::ClassifySpeed exactly: Walk [0, RunFromCmS),
+	 *  Run [RunFromCmS, SprintFromCmS), Sprint [SprintFromCmS, +inf). InGaitIndex is clamped to [0, 2]. */
+	double GaitBandDistanceCmS(const FGaitTable& InGaits, int32 InGaitIndex, double InCruiseCmS);
+
+	/**
+	 * doc 51 D20(1) ("hit the time, warn") / orchestrator decision OD3: given each gait's OWN cruise —
+	 * solved independently against THAT gait's accel/decel for the same leg and the same authored
+	 * travel time — pick the gait whose cruise lies closest to (or inside, distance 0) its own
+	 * classification band. A tie (within KINDA_SMALL_NUMBER) keeps the LOWER gait index.
+	 *
+	 * Exposed standalone (the same "free helper" precedent as SolveTrapezoidTimeSec /
+	 * SolveCruiseForTravelTimeSec above) so the tie-break rule is unit-testable without re-deriving a
+	 * genuine three-gait bisection gap by hand. Solve() itself calls this exact function for its
+	 * gait-gap fallback — there is one copy of the selection rule.
+	 *
+	 * @param InCandidateCruiseCmS  Exactly 3 entries, index 0..2 = Walk/Run/Sprint's own solved cruise.
+	 * @param OutBestDistanceCmS    The winning gait's own GaitBandDistanceCmS (0 = that gait was in fact
+	 *                              self-consistent; Solve() never reaches this helper in that case, but
+	 *                              a direct caller/test may).
+	 */
+	int32 SelectNearestBandGait(const FGaitTable& InGaits, const double InCandidateCruiseCmS[3], double& OutBestDistanceCmS);
 }

@@ -220,6 +220,46 @@ namespace TheatreGenAnimSolver
 		return (InHoldSeconds > 0.0 || !FMath::IsNearlyZero(InTurnDeltaDeg)) ? EMarkKind::Stop : EMarkKind::Pass;
 	}
 
+	double GaitBandDistanceCmS(const FGaitTable& InGaits, int32 InGaitIndex, double InCruiseCmS)
+	{
+		const int32 Gait = FMath::Clamp(InGaitIndex, 0, 2);
+		if (Gait == 2)
+		{
+			// Sprint's band has no upper edge -- only "below" is possible.
+			return (InCruiseCmS < InGaits.SprintFromCmS) ? (InGaits.SprintFromCmS - InCruiseCmS) : 0.0;
+		}
+		const double Lower = (Gait == 0) ? 0.0 : InGaits.RunFromCmS;
+		const double Upper = (Gait == 0) ? InGaits.RunFromCmS : InGaits.SprintFromCmS;
+		if (InCruiseCmS < Lower)
+		{
+			return Lower - InCruiseCmS;
+		}
+		if (InCruiseCmS >= Upper)
+		{
+			return InCruiseCmS - Upper;
+		}
+		return 0.0;
+	}
+
+	int32 SelectNearestBandGait(const FGaitTable& InGaits, const double InCandidateCruiseCmS[3], double& OutBestDistanceCmS)
+	{
+		int32 Best = 0;
+		OutBestDistanceCmS = TNumericLimits<double>::Max();
+		for (int32 Gait = 0; Gait < 3; ++Gait)
+		{
+			const double Distance = GaitBandDistanceCmS(InGaits, Gait, InCandidateCruiseCmS[Gait]);
+			// Strictly-less-than (with an epsilon guard against fp noise) so an exact or near tie never
+			// displaces the incumbent -- Gait iterates low to high, so the incumbent is always the LOWER
+			// index, satisfying "tie -> lower gait" without a separate branch.
+			if (Distance < OutBestDistanceCmS - KINDA_SMALL_NUMBER)
+			{
+				OutBestDistanceCmS = Distance;
+				Best = Gait;
+			}
+		}
+		return Best;
+	}
+
 	double SolveTrapezoidTimeSec(
 		double InLengthCm, double InV0CmS, double InV1CmS, double InCruiseCmS,
 		double InAccelUpCmS2, double InAccelDownCmS2, double& OutPeakSpeedCmS)
@@ -395,7 +435,12 @@ namespace TheatreGenAnimSolver
 				double CruiseCmS;
 				if (!bAuthoredTravel)
 				{
+					// Carry-in applies to untimed legs too (same as both timed branches and ComputeCruiseForGait):
+					// without this OutV0 stayed at the caller's 0.0 and every untimed leg after a PASS mark was
+					// modelled as starting from rest, predicting its arrival late.
 					CruiseCmS = Row.NominalCruiseCmS;
+					OutV0 = CarryInCmS;
+					OutClamped = CarryInCmS > CruiseCmS + KINDA_SMALL_NUMBER;
 					return CruiseCmS;
 				}
 				else if (bEndsAtRest)
@@ -446,11 +491,66 @@ namespace TheatreGenAnimSolver
 			int32 GaitIndex = 0;
 			double CruiseCmS = 0.0;
 
+			// Pure, side-effect-free re-derivation of SolveAtGait's cruise for an ARBITRARY gait index,
+			// used only by the D20(1) nearest-band fallback below (never on the already-tested
+			// self-consistent path) so trial candidates never pollute Leg.Warnings/bInfeasible with
+			// bisection non-convergence for a gait that is not ultimately chosen.
+			auto ComputeCruiseForGait = [&](int32 GaitIndexIn, double& OutV0) -> double
+			{
+				const FGaitRow& Row = InParams.Gaits.Rows[GaitIndexIn];
+				OutV0 = CarryInCmS;
+				if (!bAuthoredTravel)
+				{
+					return Row.NominalCruiseCmS;
+				}
+				bool bConvergedUnused = false;
+				if (bEndsAtRest)
+				{
+					return BisectCruiseForFixedV1(
+						LengthCm, CarryInCmS, 0.0, ToMark.TravelSeconds, Row.StartAccelCmS2, Row.StopDecelCmS2,
+						UpperBoundCmS, InParams.TravelSolveToleranceSec, InParams.MaxTravelSolveIterations, bConvergedUnused);
+				}
+				return BisectCruiseEndingAtOwnCruise(
+					LengthCm, CarryInCmS, ToMark.TravelSeconds, Row.StartAccelCmS2, Row.StopDecelCmS2,
+					UpperBoundCmS, InParams.TravelSolveToleranceSec, InParams.MaxTravelSolveIterations, bConvergedUnused);
+			};
+
+			// The gerund is cosmetic card text only (doc 51 D20(1)'s example phrasing, "walking at ...");
+			// it does not affect any numeric result. Table is fixed at exactly 3 known gaits throughout
+			// this file (FGaitTable::Rows[3]), so a 3-entry lookup is complete, not a partial special case.
+			auto GaitGerund = [](const FString& GaitName) -> FString
+			{
+				if (GaitName.Equals(TEXT("walk"), ESearchCase::IgnoreCase)) return TEXT("walking");
+				if (GaitName.Equals(TEXT("run"), ESearchCase::IgnoreCase)) return TEXT("running");
+				if (GaitName.Equals(TEXT("sprint"), ESearchCase::IgnoreCase)) return TEXT("sprinting");
+				return GaitName.ToLower() + TEXT("ing");
+			};
+
 			if (!bAuto)
 			{
 				GaitIndex = RequestedGait;
 				CruiseCmS = SolveAtGait(GaitIndex, V0Used, bClamped);
 				Leg.GaitStagePasses = 1;
+
+				// doc 51 D16(2): an EXPLICIT gait is honoured as given even when its own solved cruise
+				// lands outside its own band -- not previously checked at all (only the AUTO path
+				// checked self-consistency). The authored travel time is still hit exactly by
+				// construction (SolveAtGait's bisection already targeted it); only the ramp/gait choice
+				// is flagged.
+				if (bAuthoredTravel)
+				{
+					const double ExplicitDistance = GaitBandDistanceCmS(InParams.Gaits, GaitIndex, CruiseCmS);
+					if (ExplicitDistance > KINDA_SMALL_NUMBER)
+					{
+						Leg.bOutsideGaitBand = true;
+						const bool bAboveOwn = CruiseCmS >= ((GaitIndex == 0) ? InParams.Gaits.RunFromCmS
+							: (GaitIndex == 1 ? InParams.Gaits.SprintFromCmS : TNumericLimits<double>::Max()));
+						Leg.Warnings.Add(FString::Printf(
+							TEXT("leg %d: explicit gait %s honoured at %.0f cm/s for the %.3fs authored travel, %s its own band by %.0f cm/s"),
+							LegIndex, *InParams.Gaits.Rows[GaitIndex].Name, CruiseCmS, ToMark.TravelSeconds,
+							bAboveOwn ? TEXT("above") : TEXT("below"), ExplicitDistance));
+					}
+				}
 			}
 			else
 			{
@@ -504,10 +604,57 @@ namespace TheatreGenAnimSolver
 				}
 				if (bAuthoredTravel && !bGaitSelfConsistent)
 				{
+					// doc 51 D20(1), lead ruling: "Hit the time, warn" -- use the gait whose band is
+					// nearest the needed speed, run it outside its band if needed, warn on the card; the
+					// authored time is still honoured. Orchestrator decision OD3 fixes the exact
+					// selection: solve EACH of the three gaits independently against its OWN ramps for
+					// this leg's authored travel time (not just the ones the staging loop happened to
+					// visit before its budget ran out -- the old "use last tried" behaviour was
+					// implicitly path-dependent on stepping order, not a real nearest-band search), then
+					// pick the minimum GaitBandDistanceCmS (tie -> lower gait, via SelectNearestBandGait).
+					double Candidates[3];
+					double CandidateV0[3];
+					for (int32 Candidate = 0; Candidate < 3; ++Candidate)
+					{
+						Candidates[Candidate] = ComputeCruiseForGait(Candidate, CandidateV0[Candidate]);
+					}
+					double BestDistance = 0.0;
+					const int32 BestGait = SelectNearestBandGait(InParams.Gaits, Candidates, BestDistance);
+
+					GaitIndex = BestGait;
+					CruiseCmS = Candidates[BestGait];
+					V0Used = CandidateV0[BestGait];
+					// Re-derive the carry-in clamp against the FINAL chosen (GaitIndex, CruiseCmS) --
+					// `bClamped` otherwise still holds whatever the last (abandoned) staging attempt
+					// computed against a DIFFERENT gait's cruise, which is no longer meaningful.
+					bClamped = V0Used > CruiseCmS + KINDA_SMALL_NUMBER;
 					Leg.bInfeasible = true;
-					Leg.Warnings.Add(FString::Printf(
-						TEXT("leg %d: no gait's own accel/decel is self-consistent with the cruise it implies for a %.3fs authored travel over %.0fcm (walk/run/sprint boundary case) — using %s at %.0f cm/s; actual runtime timing may differ from the request"),
-						LegIndex, ToMark.TravelSeconds, LengthCm, *InParams.Gaits.Rows[GaitIndex].Name, CruiseCmS));
+					Leg.bOutsideGaitBand = (BestDistance > KINDA_SMALL_NUMBER);
+
+					if (Leg.bOutsideGaitBand)
+					{
+						const bool bAbove = CruiseCmS >= ((GaitIndex == 0) ? InParams.Gaits.RunFromCmS
+							: (GaitIndex == 1 ? InParams.Gaits.SprintFromCmS : TNumericLimits<double>::Max()));
+						const double EdgeCmS = (GaitIndex == 0) ? InParams.Gaits.RunFromCmS
+							: (GaitIndex == 1 ? (bAbove ? InParams.Gaits.SprintFromCmS : InParams.Gaits.RunFromCmS)
+								: InParams.Gaits.SprintFromCmS);
+						Leg.Warnings.Add(FString::Printf(
+							TEXT("leg %d: no gait fits %.3fs; %s at %.0f cm/s, %s %s's band (%s %.0f cm/s) - feet may slide"),
+							LegIndex, ToMark.TravelSeconds, *GaitGerund(InParams.Gaits.Rows[GaitIndex].Name), CruiseCmS,
+							bAbove ? TEXT("above") : TEXT("below"), *InParams.Gaits.Rows[GaitIndex].Name.ToLower(),
+							bAbove ? TEXT("<=") : TEXT(">="), EdgeCmS));
+					}
+					else
+					{
+						// The nearest-band search landed EXACTLY on a self-consistent gait even though the
+						// staging loop's own step-by-one-band walk did not reach it within its budget
+						// (e.g. an oscillation that never climbed to the gait the direct search finds
+						// immediately). Still correct -- just not what staging would have found -- so
+						// this is worth a distinct, lower-alarm note rather than "no gait fits".
+						Leg.Warnings.Add(FString::Printf(
+							TEXT("leg %d: the staged walk/run/sprint search did not settle within its budget, but %s at %.0f cm/s independently hits the %.3fs authored travel inside its own band"),
+							LegIndex, *InParams.Gaits.Rows[GaitIndex].Name, CruiseCmS, ToMark.TravelSeconds));
+					}
 				}
 			}
 
@@ -721,11 +868,13 @@ namespace TheatreGenAnimSolver
 		Result.DrivenActions = MoveTemp(DrivenActions);
 		Result.DrivenSourceIndex = MoveTemp(DrivenSource);
 		Result.DrivenLegSpeedCmS.SetNum(Result.DrivenPoints.Num());
+		Result.DrivenLegGaitIndex.SetNum(Result.DrivenPoints.Num());
 		for (int32 D = 0; D < Result.DrivenPoints.Num(); ++D)
 		{
 			const int32 Source = Result.DrivenSourceIndex.IsValidIndex(D) ? Result.DrivenSourceIndex[D] : D;
 			const int32 LegOfD = FindLegForPathedIndex(InMarkWaypointIndex, Source);
 			Result.DrivenLegSpeedCmS[D] = static_cast<float>(Result.Legs[LegOfD].CruiseCmS);
+			Result.DrivenLegGaitIndex[D] = static_cast<uint8>(Result.Legs[LegOfD].GaitIndex);
 		}
 		Result.Warnings.Append(RoundLog);
 

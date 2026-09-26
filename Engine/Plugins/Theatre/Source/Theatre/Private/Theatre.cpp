@@ -2,6 +2,7 @@
 
 #include "Theatre.h"
 #include "HAL/IConsoleManager.h"
+#include "TheatreGenAnimSettings.h"
 #include "TheatreRecomposeHarness.h"	// measurement-only console commands
 #include "Blocking/TheatreNavHarness.h"	// spike: procedural blocking nav solve
 #include "Blocking/TheatreNavDrive.h"	// spike Part 0a: ADR 32 D4 polyline drive
@@ -310,6 +311,12 @@ void FTheatreModule::StartupModule()
 	}
 
 	ImportTheatrePythonModules();
+
+	// Phase F (doc 55 PF8/PF9): push the persistent GenAnim/nav solver settings INTO their existing
+	// Theatre.Nav.*/Theatre.Nav.Corner.* CVars at ECVF_SetByProjectSetting. Deliberately once, here, at
+	// startup only - PostEditChangeProperty re-exports on every settings edit; nothing else needs to
+	// call this. No CVar default changes, no new CVar (PF9) - see TheatreGenAnimSettings.h/.cpp.
+	GetMutableDefault<UTheatreGenAnimSettings>()->ApplyToConsoleVariables();
 }
 
 void FTheatreModule::ShutdownModule()

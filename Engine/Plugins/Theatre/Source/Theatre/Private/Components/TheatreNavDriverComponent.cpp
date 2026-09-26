@@ -364,8 +364,26 @@ namespace TheatreGaitProfile
 	}
 }
 
+void UTheatreNavDriverComponent::SetForcedGaitIndex(int32 InGaitIndex)
+{
+	ForcedGaitIndex.store(InGaitIndex, std::memory_order_relaxed);
+}
+
+int32 UTheatreNavDriverComponent::GetForcedGaitIndex() const
+{
+	return ForcedGaitIndex.load(std::memory_order_relaxed);
+}
+
 uint8 UTheatreNavDriverComponent::GetGaitIndex() const
 {
+	// doc 51 D20(1) / P4.D20: the baker's override wins outright when set. See SetForcedGaitIndex's
+	// header comment for why a driven-outside-its-band leg needs this.
+	const int32 Forced = ForcedGaitIndex.load(std::memory_order_relaxed);
+	if (Forced >= 0)
+	{
+		return static_cast<uint8>(FMath::Clamp(Forced, 0, 2));
+	}
+
 	// Any-thread CVar reads: the caller is the locomotion ABP's thread-safe update. See
 	// GetMaxSpeedForNavMovement for the ensure the game-thread accessor trips there.
 	const TheatreGaitProfile::FRow* Rows = TheatreGaitProfile::GRows[TheatreGaitProfile::StyleIndex()];

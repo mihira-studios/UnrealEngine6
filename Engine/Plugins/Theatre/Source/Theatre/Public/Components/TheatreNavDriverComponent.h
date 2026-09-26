@@ -65,6 +65,8 @@
 
 #include "CoreMinimal.h"
 
+#include <atomic>
+
 #include "Blocking/TheatreNavAction.h"
 #include "Components/ActorComponent.h"
 #include "AI/Navigation/NavigationTypes.h"
@@ -525,6 +527,28 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Theatre|Animation", meta = (BlueprintThreadSafe))
 	uint8 GetGaitIndex() const;
 
+	/**
+	 * -1 (default) = unforced: GetGaitIndex classifies from the commanded cruise as before. 0 Walk /
+	 * 1 Run / 2 Sprint = FORCE that gait regardless of cruise.
+	 *
+	 * WHY THIS EXISTS (doc 51 D20(1) / P4.D20). GetGaitIndex classifies PURELY from
+	 * GetMaxSpeedForNavMovement(), and GetGaitStartAccelCmS2/GetGaitStopDecelCmS2 index the measured
+	 * profile table by whatever GetGaitIndex returns. TheatreGenAnimSolver can legitimately decide a leg
+	 * must run a gait OUTSIDE that gait's own classification band (D20(1): no self-consistent gait
+	 * exists, "hit the time, warn" -- or D16(2): an explicit gait was authored outside its own band) --
+	 * without this override, a cruise driven at, say, Walk-labelled-but-Run-band speed would
+	 * RECLASSIFY as Run here and be driven with RUN's ramps, a different, unpredicted timing than the
+	 * solver solved for. The baker sets this per leg to pin the ramps to what the solver assumed.
+	 *
+	 * GAME-THREAD WRITER, ANY-THREAD READER. GetGaitIndex is called from the locomotion ABP's
+	 * thread-safe update (see GetGaitIndex's own comment), so this is std::atomic rather than a
+	 * UPROPERTY -- the same reasoning as every other any-thread field in this header's "Reads for the
+	 * animation graph" block, and, like those, an independent scalar with no invariant spanning any
+	 * other field.
+	 */
+	void SetForcedGaitIndex(int32 InGaitIndex);
+	int32 GetForcedGaitIndex() const;
+
 	/** The measured start acceleration of this character's gait (cm/s^2). Any-thread. See the gait
 	 *  profile table in the .cpp for where the numbers come from. */
 	float GetGaitStartAccelCmS2() const;
@@ -728,6 +752,9 @@ private:
 	 * caller to get it wrong will not be the harness.
 	 */
 	bool bNeedsInitialGroundSettle = true;
+
+	/** -1 = unforced. See SetForcedGaitIndex/GetForcedGaitIndex. */
+	std::atomic<int32> ForcedGaitIndex{-1};
 
 	int32 GroundHitCount = 0;
 	int32 GroundMissCount = 0;

@@ -64,6 +64,56 @@ FString UTheatreStatics::TheatreExecutePythonCmd(const FString& PythonCmd, const
 }
 
 
+bool UTheatreStatics::TheatreExecutePythonCmdJson(const FString& PythonCmd, const TSharedRef<FJsonObject>& Kwargs, FString& OutResultOrError)
+{
+	if (!IPythonScriptPlugin::Get())
+	{
+		OutResultOrError = TEXT("PythonScriptPlugin not loaded.");
+		return false;
+	}
+
+	// Mirrors TheatreExecutePythonCmd_Internal's payload shape exactly (cmd/args/kwargs, base64 JSON,
+	// theatre_dispatch(...) under EvaluateStatement) — duplicated rather than shared so this method can
+	// report bSuccess + the real CommandResult without changing that method's existing contract for
+	// every other caller. See this method's header comment (TheatreStatics.h) for why.
+	TSharedRef<FJsonObject> Payload = MakeShared<FJsonObject>();
+	Payload->SetStringField(TEXT("cmd"), *PythonCmd);
+	Payload->SetArrayField(TEXT("args"), TArray<TSharedPtr<FJsonValue>>());
+	// Attached as-is: FJsonObject::Values is keyed by the JSON module's shared-string type in this engine,
+	// not FString, so taking a TMap<FString, ...> here did not compile at the call site.
+	if (Kwargs->Values.Num() > 0)
+	{
+		Payload->SetObjectField(TEXT("kwargs"), Kwargs);
+	}
+
+	FString JsonStr;
+	{
+		TSharedRef<TJsonWriter<TCHAR, TCondensedJsonPrintPolicy<TCHAR>>> Writer =
+			TJsonWriterFactory<TCHAR, TCondensedJsonPrintPolicy<TCHAR>>::Create(&JsonStr);
+		FJsonSerializer::Serialize(Payload, Writer);
+	}
+
+	FTCHARToUTF8 Utf8Converter(*JsonStr);
+	const TArray<uint8> Utf8Bytes(
+		reinterpret_cast<const uint8*>(Utf8Converter.Get()),
+		Utf8Converter.Length()
+	);
+	const FString B64Payload = FBase64::Encode(Utf8Bytes);
+
+	FPythonCommandEx CmdEx;
+	CmdEx.Command = FString::Printf(TEXT("theatre_dispatch('%s')"), *B64Payload);
+	CmdEx.ExecutionMode = EPythonCommandExecutionMode::EvaluateStatement;
+
+	const bool bSuccess = IPythonScriptPlugin::Get()->ExecPythonCommandEx(CmdEx);
+	OutResultOrError = CmdEx.CommandResult;
+	if (!bSuccess)
+	{
+		UE_LOG(LogTemp, Error, TEXT("TheatreDispatch (json) Failed - cmd: %s payload %s error: %s"), *PythonCmd, *JsonStr, *OutResultOrError);
+	}
+	return bSuccess;
+}
+
+
 bool UTheatreStatics::IsValidBlockoutTag(const FString& Tag)
 {
 	// USD identifier rule, applied by hand rather than by regex: this runs on a drag-start /

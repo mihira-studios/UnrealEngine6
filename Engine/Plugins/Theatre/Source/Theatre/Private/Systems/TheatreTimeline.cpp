@@ -440,19 +440,22 @@ ATheatreActor* UTheatreTimeline::AddActor(const FString& PrimPath, const FVector
 		return Actor;
 	}
 	
-	if (UEditorActorSubsystem* EAS = GEditor->GetEditorSubsystem<UEditorActorSubsystem>())
+	// Spawned directly into the editor world, NOT via UEditorActorSubsystem::SpawnActorFromClass: that routes through
+	// GEditor->AddActor, which wraps every spawn in its own "Add Actor" undo transaction - so a Ctrl+Z after entering a
+	// shot deleted Theatre's own character stand-ins one by one (2026-09-26). These actors are managed by Theatre and
+	// re-created on shot entry, so their creation must not be undoable. FActorSpawnParameters defaults ObjectFlags to
+	// RF_Transactional, so LATER edits to a stand-in (Set Design gizmo moves) stay undoable as before.
+	if (UWorld* EditorWorld = GEditor ? GEditor->GetEditorWorldContext().World() : nullptr)
 	{
-		AActor* NewActor = EAS->SpawnActorFromClass(ATheatreActor::StaticClass(), Location, Rotation);
-		if (NewActor)
+		FActorSpawnParameters SpawnParams;
+		SpawnParams.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+		Actor = EditorWorld->SpawnActor<ATheatreActor>(ATheatreActor::StaticClass(), Location, Rotation, SpawnParams);
+		if (Actor)
 		{
-			Actor = Cast<ATheatreActor>(NewActor);
-			if (Actor)
-			{
-				Actor->SetLinkedPrim(PrimPath);
-				Actor->SetIsCamera(bIsCamera);
-				
-				return Actor;
-			}
+			Actor->SetLinkedPrim(PrimPath);
+			Actor->SetIsCamera(bIsCamera);
+
+			return Actor;
 		}
 	}
 	

@@ -14,6 +14,8 @@ class ACineCameraActor;
 
 class ACameraActor;
 
+class UTheatreGenAnimTake;
+
 DECLARE_MULTICAST_DELEGATE_OneParam(FPrimDelegate, FName /*Prim*/)
 /**
  * The container for a Theatre Shot. This contains the information on the takes
@@ -46,6 +48,27 @@ public:
 	/* Store of camera takes */
 	UPROPERTY(EditAnywhere, Instanced, Category="Shot")
 	TArray<TObjectPtr<UTheatreTakeBase>> CameraTakes;
+
+	/**
+	 * The doc 53 Phase C GenAnimTake projection holder (doc 54 Option C / orchestrator decision OD7).
+	 * GUID-keyed (each UTheatreGenAnimTake's own take_id) so a UObject's identity survives a refresh --
+	 * a future Phase F card can hold a TWeakObjectPtr to one across a RefreshProjection call, the same
+	 * pattern UTheatreWaypointEditorSubsystem::ActiveTake already uses.
+	 *
+	 * TRANSIENT AND NEVER SERIALIZED, DELIBERATELY (D2: USD is the source of truth; this is a
+	 * projection, rebuilt wholesale from USD every time TheatreGenAnim::RefreshProjection runs). Cleared
+	 * on PostLoad/PostDuplicate (a naive duplicate would otherwise SHARE the objects with the original)
+	 * and on shot exit (TheatreGenAnim::OnShotUnloaded). GenAnimTake objects here are NEVER added to
+	 * ActorTakes/CameraTakes above -- doing so would serialise bake state into this shot's .uasset via
+	 * SaveShot, which D2/D16(14) forbid. Managed entirely by the TheatreGenAnim:: free functions in
+	 * TheatreGenAnimTake.h/.cpp; UTheatreShots itself never mutates this map directly.
+	 */
+	UPROPERTY(Transient)
+	TMap<FGuid, TObjectPtr<UTheatreGenAnimTake>> GenAnimTakes;
+
+	/** Broadcast once per TheatreGenAnim::RefreshProjection call, after GenAnimTakes has settled. For
+	 *  the future Phase F card; no subscriber exists yet. */
+	FSimpleMulticastDelegate OnGenAnimTakesChanged;
 
 	UPROPERTY(EditAnywhere, Category="Shot")
 	FFrameNumber StartFrame = 0;
@@ -80,9 +103,22 @@ public:
 	const TArray<TObjectPtr<UTheatreTakeBase>>* FindTakesForPrim(const FString& Prim) const;
 	const TArray<TObjectPtr<UTheatreTakeBase>>* FindTakesForCamera(const FString& CameraPrim) const;
 	
+	//~ UObject
+	/** GenAnimTakes is Transient and should already come back empty from a normal disk load, but a
+	 *  defensive clear here costs nothing and documents the OD7 invariant explicitly at the one place
+	 *  that would matter if that ever stopped being true. */
+	virtual void PostLoad() override;
+
+	/** A naive duplicate of this data asset would otherwise SHARE the projected GenAnimTake UObjects
+	 *  with the original (Transient does not by itself stop UObject duplication from copying a
+	 *  pointer/map verbatim) -- cleared here so a duplicated shot starts with an empty projection and
+	 *  rebuilds it on its own next load/reconcile, per OD7. */
+	virtual void PostDuplicate(bool bDuplicateForPIE) override;
+	//~ End UObject
+
 	/* What happens when this shot is opened/loaded in the Theatre Timeline */
 	virtual void OnShotLoad();
-	
+
 	/* What happens when the shot is unloaded */
 	virtual void OnShotUnload();
 	

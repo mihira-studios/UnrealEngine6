@@ -4,6 +4,7 @@
 
 #include "Widgets/STimelineOutliner.h"
 
+#include "Blocking/TheatreGenAnimEdit.h"
 #include "Camera/CameraActor.h"
 #include "FTheatreAppStyle.h"
 #include "ITheatreViewportService.h"
@@ -15,6 +16,7 @@
 #include "Systems/TheatreTimeline.h"
 #include "TimelineObjects/TheatreAnimTake.h"
 #include "TimelineObjects/TheatreCameraTake.h"
+#include "TimelineObjects/TheatreGenAnimTake.h"
 #include "TimelineObjects/TheatreVCamTake.h"
 #include "TimelineObjects/TheatreShots.h"
 #include "TimelineObjects/TheatreWaypointTake.h"
@@ -33,9 +35,12 @@
 #include "Textures/SlateIcon.h"
 #include "Editor.h"
 #include "Modules/ModuleManager.h"
+#include "StructUtils/StructView.h"
 #include "Widgets/STimelineTrackArea.h"
 
 #define LOCTEXT_NAMESPACE "STimelineOutliner"
+
+DEFINE_LOG_CATEGORY_STATIC(LogTheatreTimelineOutliner, Log, All);
 
 void STimelineOutliner::Construct(FArguments Args, const TSharedPtr<STimelineTrackArea>& InTrackArea)
 {
@@ -60,9 +65,11 @@ void STimelineOutliner::Construct(FArguments Args, const TSharedPtr<STimelineTra
 		Shot->OnPrimAdded.AddRaw(this, &STimelineOutliner::OnPrimAdded);
 		Shot->OnPrimRemoved.AddRaw(this, &STimelineOutliner::OnPrimRemoved);
 		Shot->OnTakesMapUpdated.AddRaw(this, &STimelineOutliner::OnTakesMapUpdated);
+		Shot->OnGenAnimTakesChanged.AddRaw(this, &STimelineOutliner::OnGenAnimTakesChanged);
 	}
-	
+
 	BuildPrimList();
+	RebuildMergedTakes();
 
 	// Per explicit user request: whichever camera the shot already has recorded as its active one
 	// (Shot->GetActiveCamera(), e.g. from a previous session/save) becomes "the current camera"
@@ -124,6 +131,7 @@ STimelineOutliner::~STimelineOutliner()
 		Shot->OnPrimAdded.RemoveAll(this);
 		Shot->OnPrimRemoved.RemoveAll(this);
 		Shot->OnTakesMapUpdated.RemoveAll(this);
+		Shot->OnGenAnimTakesChanged.RemoveAll(this);
 	}
 
 	if (Binding.IsValid())
@@ -183,14 +191,11 @@ TSharedRef<ITableRow> STimelineOutliner::OnGenerateTakeRow(TObjectPtr<UTheatreTa
 		.Style(&FTheatreAppStyle::Get().GetWidgetStyle<FTableRowStyle>("Theatre.TableRow"))
 		[
 			SNew(SOutlinerTakeRow, Take, TrackArea)
-			.OnTakeDeleted(FSimpleDelegate::CreateLambda([Prim, this]()
-			{
-				//When take is deleted, rebuild the take list for the prim
-				if (TSharedPtr<SListView<TObjectPtr<UTheatreTakeBase>>>* List = Take_Lists.Find(FName(Prim)))
-				{
-					List->Get()->RequestListRefresh();
-				}
-			}))
+			// doc 55 5.3: a GenAnim delete routes through Edit::DeleteTake, whose OnDone can fire on a
+			// LATER TICK (deferred while a transaction is open, PF6/F-2) rather than synchronously --
+			// unlike the pre-Phase-F RemoveTake path, this delegate can now outlive the frame it was
+			// created on, so it captures weakly rather than assuming `this` is still alive.
+			.OnTakeDeleted(FSimpleDelegate::CreateSP(this, &STimelineOutliner::OnTakeRowDeleted, Prim))
 		]
 		;
 	
@@ -283,6 +288,54 @@ FReply STimelineOutliner::OnAddTake(FString Prim)
 				FExecuteAction::CreateLambda([Prim, this]()
 					{
 						CreateTakeOfType(Prim, UTheatreAnimTake::StaticClass());
+					}
+				), FCanExecuteAction())
+		);
+
+		// doc 55 5.1: GenAnimTakes are never created via CreateTakeOfType/AddTakeForPrim (D16(14) --
+		// they never enter ActorTakes/CameraTakes) -- this is the ONE entry point that creates one,
+		// routed through TheatreGenAnim::Edit::CreateTake so the create is refused/deferred exactly
+		// like every other GenAnim edit (PF6/F-2).
+		MenuBuilder.AddMenuEntry(
+			LOCTEXT("CreateGenAnimTake", "GenAnim (marks)"),
+			LOCTEXT("CreateGenAnimTakeToolTip", "Creates a mark-driven procedural animation take for this character."),
+			FSlateIcon(),
+			FUIAction(
+				FExecuteAction::CreateLambda([Prim, this]()
+					{
+						UTheatreShots* CurrentShot = Shot.Get();
+						if (!CurrentShot)
+						{
+							return;
+						}
+						TWeakPtr<STimelineOutliner> WeakThis = SharedThis(this);
+						TheatreGenAnim::Edit::CreateTake(CurrentShot, Prim, FString(),
+							FOnTheatreGenAnimEditDone::CreateLambda([WeakThis, Prim](const FTheatreGenAnimEditResult& Result)
+							{
+								TSharedPtr<STimelineOutliner> This = WeakThis.Pin();
+								if (!This.IsValid())
+								{
+									return;
+								}
+								if (!Result.bOk)
+								{
+									// "log Error + toast if available" (doc 55 5.1) -- no Theatre-wide toast
+									// helper is wired into this module today, so this is the log half only.
+									UE_LOG(LogTheatreTimelineOutliner, Error, TEXT("GenAnim (marks) take create failed for %s: %s"), *Prim, *Result.Error);
+									return;
+								}
+								UTheatreShots* ResolvedShot = This->Shot.Get();
+								UTheatreTimeline* TSS = GEditor ? GEditor->GetEditorSubsystem<UTheatreTimeline>() : nullptr;
+								UTheatreGenAnimTake* NewTake = ResolvedShot ? TheatreGenAnim::FindTakeByPath(ResolvedShot, Result.TakePath) : nullptr;
+								if (!TSS || !NewTake)
+								{
+									UE_LOG(LogTheatreTimelineOutliner, Error, TEXT("GenAnim (marks) take created (%s) but could not be resolved/opened"), *Result.TakePath);
+									return;
+								}
+								// Opens the card (doc 55 4.1/PF18): select the new take's bar section.
+								TSS->ClearSectionSelection();
+								TSS->OnSectionSelected(FStructView(FTheatreGenAnimSection::StaticStruct(), reinterpret_cast<uint8*>(&NewTake->GetBarSectionMutable())));
+							}));
 					}
 				), FCanExecuteAction())
 		);
@@ -698,20 +751,33 @@ TSharedRef<SWidget> STimelineOutliner::CreatePrimRowWidget(const FString& Prim)
 }
 
 TSharedRef<SWidget> STimelineOutliner::CreateTakeRowWidgets(const FString& Prim)
-{	
+{
 	if (Shot.Get())
 	{
+		// doc 55 PF2/F-10: the SListView's ListItemsSource is the address of the TArray a TSharedRef
+		// in MergedTakes owns, NOT a raw pointer into UTheatreShots::ActorTakesMap/CameraTakesMap
+		// (STimelineOutliner.cpp's own prior bug -- BuildTakesMap() can reallocate those maps, and
+		// OnTakesMapUpdated only ever called RebuildList() on the SAME now-possibly-dangling pointer).
+		// The TSharedRef's target does not move even if MergedTakes itself grows, so this address stays
+		// good for the widget's whole life.
+		// F2 integration: fill this prim's array NOW. A row (re)generated after a filter change or an
+		// OnPrimAdded would otherwise get an empty take list until the next OnTakesMapUpdated/
+		// OnGenAnimTakesChanged, because RebuildMergedTakes only runs on those and on Construct.
+		FillMergedTakesForPrim(FName(Prim));
+		const TSharedRef<TArray<TObjectPtr<UTheatreTakeBase>>>& MergedArray =
+			MergedTakes.FindOrAdd(FName(Prim), MakeShared<TArray<TObjectPtr<UTheatreTakeBase>>>());
+
 		auto RetVal = SNew(SListView<TObjectPtr<UTheatreTakeBase>>)
-			.ListItemsSource(Shot->FindTakesForPrim(Prim))
+			.ListItemsSource(&MergedArray.Get())
 			.SelectionMode(ESelectionMode::Multi)
 			.OnGenerateRow(this, &STimelineOutliner::OnGenerateTakeRow)
 			.AllowOverscroll(EAllowOverscroll::No)
 			;
-		
+
 		Take_Lists.Add(FName(Prim), RetVal);
 		return RetVal;
 	}
-		
+
 	return SNullWidget::NullWidget;
 }
 
@@ -724,13 +790,37 @@ void STimelineOutliner::BuildPrimList()
 		return;
 	}
 
+	// doc 55 5.1: the row set is Shot->ShotPrims UNION the character paths of Shot->GenAnimTakes not
+	// already in ShotPrims -- display only, never written back to ShotPrims (a GenAnimTake's character
+	// is a real USD chr/ prim that may not have been added to this shot's tracked prim list yet; the
+	// row exists so its "GenAnim (marks)" take is visible/deletable without requiring that step).
+	TSet<FString> ShotPrimSet(Shot->ShotPrims);
+	TArray<FString> ExtraGenAnimPaths;
+	{
+		TSet<FString> SeenExtra;
+		for (const TPair<FGuid, TObjectPtr<UTheatreGenAnimTake>>& Pair : Shot->GenAnimTakes)
+		{
+			if (!Pair.Value)
+			{
+				continue;
+			}
+			const FString CharacterPath = Pair.Value->GetParentPrimPath();
+			if (!CharacterPath.IsEmpty() && !ShotPrimSet.Contains(CharacterPath) && !SeenExtra.Contains(CharacterPath))
+			{
+				SeenExtra.Add(CharacterPath);
+				ExtraGenAnimPaths.Add(CharacterPath);
+			}
+		}
+	}
+
 	// The row set's source of truth is Shot->ShotPrims (external to the tree - ADR-06 §C), but
 	// liveness/camera classification/display name are store reads. Resolve each path to a
 	// TheatreVm::FNodeId exactly ONCE, the first time we see it, and hold the ID from then on:
 	// IDs survive renames/moves where paths don't (ADR-03), so re-resolving by a since-renamed
-	// path would silently orphan the row instead of following it.
+	// path would silently orphan the row instead of following it. The extra GenAnim-only paths are
+	// resolved through the exact same cache -- they are real USD prims, just not (yet) ShotPrims.
 	TSet<FName> CurrentPaths;
-	CurrentPaths.Reserve(Shot->ShotPrims.Num());
+	CurrentPaths.Reserve(Shot->ShotPrims.Num() + ExtraGenAnimPaths.Num());
 	for (const FString& PrimPath : Shot->ShotPrims)
 	{
 		const FName PathName(PrimPath);
@@ -746,6 +836,19 @@ void STimelineOutliner::BuildPrimList()
 			// on the next BuildPrimList() call since it's still absent from ResolvedPrimIds.
 		}
 	}
+	for (const FString& PrimPath : ExtraGenAnimPaths)
+	{
+		const FName PathName(PrimPath);
+		CurrentPaths.Add(PathName);
+		if (!ResolvedPrimIds.Contains(PathName))
+		{
+			const TheatreVm::FNodeId NewId = Store->ResolveByPath(PrimPath);
+			if (NewId != TheatreVm::InvalidNodeId)
+			{
+				ResolvedPrimIds.Add(PathName, NewId);
+			}
+		}
+	}
 
 	// Drop cached IDs for prims the shot no longer tracks (Shot's own OnPrimRemoved already
 	// cleans up Take_Lists; this keeps ResolvedPrimIds from growing unboundedly stale).
@@ -757,13 +860,13 @@ void STimelineOutliner::BuildPrimList()
 		}
 	}
 
-	for (const FString& PrimPath : Shot->ShotPrims)
+	auto AppendRowIfEligible = [this](const FString& PrimPath)
 	{
 		const FName PathName(PrimPath);
 		const TheatreVm::FNodeId* Id = ResolvedPrimIds.Find(PathName);
 		if (!Id)
 		{
-			continue;
+			return;
 		}
 
 		const TheatreVm::FNodeSnapshot* Snapshot = Store->FindNode(*Id);
@@ -771,17 +874,17 @@ void STimelineOutliner::BuildPrimList()
 		{
 			// Dead: the prim (or an ancestor subtree containing it) was removed from the stage
 			// since we last resolved it - drop the row, mirroring the old GetPrimAtPath miss.
-			continue;
+			return;
 		}
 
 		if (PrimFilter == EPrimFiltersType::Camera && !Snapshot->bIsCamera)
 		{
-			continue;
+			return;
 		}
 
 		if (PrimFilter == EPrimFiltersType::Actor && Snapshot->bIsCamera)
 		{
-			continue;
+			return;
 		}
 
 		// Camera Console open: only ITS camera's row stays -- see ConsoleFilterPrimPath's comment.
@@ -789,10 +892,19 @@ void STimelineOutliner::BuildPrimList()
 		// the console is a modal-ish, single-camera-focused state.
 		if (!ConsoleFilterPrimPath.IsEmpty() && PrimPath != ConsoleFilterPrimPath)
 		{
-			continue;
+			return;
 		}
 
-		Prims.Add(PathName);
+		Prims.AddUnique(PathName);
+	};
+
+	for (const FString& PrimPath : Shot->ShotPrims)
+	{
+		AppendRowIfEligible(PrimPath);
+	}
+	for (const FString& PrimPath : ExtraGenAnimPaths)
+	{
+		AppendRowIfEligible(PrimPath);
 	}
 }
 
@@ -879,12 +991,128 @@ void STimelineOutliner::OnTrackAreaScrolled(const FPointerEvent& PointerEvent) c
 	ScrollBox->OnMouseWheel(ScrollBox->GetCachedGeometry(), PointerEvent);
 }
 
+void STimelineOutliner::OnTakeRowDeleted(FString Prim)
+{
+	//When take is deleted, rebuild the take list for the prim
+	if (TSharedPtr<SListView<TObjectPtr<UTheatreTakeBase>>>* List = Take_Lists.Find(FName(Prim)))
+	{
+		List->Get()->RequestListRefresh();
+	}
+}
+
 void STimelineOutliner::OnTakesMapUpdated()
 {
+	// doc 55 PF2/F-10: rebuild the merged arrays BEFORE refreshing any list -- BuildTakesMap() (which
+	// broadcasts this) can reallocate ActorTakesMap/CameraTakesMap, so a stale MergedTakes entry would
+	// otherwise show last-refresh's ActorTakes/CameraTakes content one frame longer than it should.
+	RebuildMergedTakes();
 	for (auto& Pair : Take_Lists)
 	{
 		if (Pair.Value.IsValid())
 			Pair.Value->RebuildList();
+	}
+}
+
+void STimelineOutliner::RebuildMergedTakes()
+{
+	if (!Shot.IsValid())
+	{
+		return;
+	}
+
+	for (const FName& PrimName : Prims)
+	{
+		FillMergedTakesForPrim(PrimName);
+	}
+
+	// F2 integration: prims no longer shown have their array EMPTIED, never removed. An SListView
+	// created by CreateTakeRowWidgets holds a raw pointer to its prim's array (ListItemsSource), and
+	// that list widget can outlive the prim leaving Prims (filter change, OnPrimRemoved) until its row
+	// is regenerated - removing the TSharedRef here would free the array under a live widget.
+	TSet<FName> CurrentPrims(Prims);
+	for (TPair<FName, TSharedRef<TArray<TObjectPtr<UTheatreTakeBase>>>>& Pair : MergedTakes)
+	{
+		if (!CurrentPrims.Contains(Pair.Key))
+		{
+			Pair.Value->Reset();
+		}
+	}
+}
+
+void STimelineOutliner::FillMergedTakesForPrim(FName PrimName)
+{
+	if (!Shot.IsValid())
+	{
+		return;
+	}
+
+	{
+		const FString PrimStr = PrimName.ToString();
+		const TSharedRef<TArray<TObjectPtr<UTheatreTakeBase>>>& MergedArray =
+			MergedTakes.FindOrAdd(PrimName, MakeShared<TArray<TObjectPtr<UTheatreTakeBase>>>());
+		TArray<TObjectPtr<UTheatreTakeBase>>& Merged = MergedArray.Get();
+		Merged.Reset();
+
+		if (const TArray<TObjectPtr<UTheatreTakeBase>>* ExistingTakes = Shot->FindTakesForPrim(PrimStr))
+		{
+			Merged.Append(*ExistingTakes);
+		}
+
+		// doc 55 5.1: that prim's GenAnimTakes, sorted by display name then GUID (a stable tiebreak for
+		// two takes sharing a display name, e.g. two takes both left at the "" default).
+		TArray<TObjectPtr<UTheatreGenAnimTake>> GenAnimForPrim;
+		for (const TPair<FGuid, TObjectPtr<UTheatreGenAnimTake>>& Pair : Shot->GenAnimTakes)
+		{
+			if (Pair.Value && Pair.Value->GetParentPrimPath() == PrimStr)
+			{
+				GenAnimForPrim.Add(Pair.Value);
+			}
+		}
+		// TArray::Sort dereferences pointer element types (TDereferenceWrapper), so the predicate takes
+		// the pointee by reference, not the TObjectPtr (F2 fix for the lead's first-build C2664).
+		GenAnimForPrim.Sort([](const UTheatreGenAnimTake& A, const UTheatreGenAnimTake& B)
+		{
+			const int32 NameCompare = A.GetDisplayName().Compare(B.GetDisplayName(), ESearchCase::IgnoreCase);
+			if (NameCompare != 0)
+			{
+				return NameCompare < 0;
+			}
+			return A.GetTakeGuid() < B.GetTakeGuid();
+		});
+		for (const TObjectPtr<UTheatreGenAnimTake>& GenTake : GenAnimForPrim)
+		{
+			Merged.Add(GenTake);
+		}
+	}
+
+}
+
+void STimelineOutliner::OnGenAnimTakesChanged()
+{
+	RebuildMergedTakes();
+	for (auto& Pair : Take_Lists)
+	{
+		if (Pair.Value.IsValid())
+			Pair.Value->RebuildList();
+	}
+
+	// doc 55 PF4/5.1: a GenAnim-typed selection that no longer resolves to a live take (the take was
+	// deleted, or GenAnimTakes was rebuilt from scratch and this GUID landed on a different UObject)
+	// must not go on pointing the card/timeline at a stale FStructView -- clear the selection outright
+	// rather than leave it dangling.
+	UTheatreTimeline* TSS = GEditor ? GEditor->GetEditorSubsystem<UTheatreTimeline>() : nullptr;
+	if (!TSS || !Shot.IsValid())
+	{
+		return;
+	}
+	for (const FStructView& Selected : TSS->GetSelectedSections())
+	{
+		if (Selected.GetScriptStruct() == FTheatreGenAnimSection::StaticStruct()
+			&& !TheatreGenAnim::FindTakeBySectionView(Shot.Get(), Selected))
+		{
+			TSS->ClearSectionSelection();
+			break;
+		}
 	}
 }
 

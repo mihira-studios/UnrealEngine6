@@ -22,6 +22,7 @@
 #include "Systems/TheatreTimeline.h"
 #include "TheatreStageSettings.h"
 #include "TheatreStatics.h"
+#include "TimelineObjects/TheatreGenAnimTake.h"
 #include "USDStageModule.h"
 #include "UsdWrappers/UsdPrim.h"
 
@@ -57,6 +58,18 @@ const TArray<TObjectPtr<UTheatreTakeBase>>* UTheatreShots::FindTakesForCamera(co
 	return CameraTakesMap.Find(CameraPrim);
 }
 
+void UTheatreShots::PostLoad()
+{
+	Super::PostLoad();
+	GenAnimTakes.Reset();
+}
+
+void UTheatreShots::PostDuplicate(bool bDuplicateForPIE)
+{
+	Super::PostDuplicate(bDuplicateForPIE);
+	GenAnimTakes.Reset();
+}
+
 void UTheatreShots::OnShotLoad()
 {
 	SetUsdStageActor();
@@ -70,10 +83,17 @@ void UTheatreShots::OnShotLoad()
 	// reload dance and undo EnterShot's surgical sublayer mutation.
 	/*UTheatreTimeline* TSS = GEditor->GetEditorSubsystem<UTheatreTimeline>();
 	TSS->OnTheatreTimeChanged.AddSP(this, &UTheatreShots::OnTimeChanged);*/
+
+	// doc 53 Phase C (P4.C): projects every GenAnimTake from USD, subscribes to the stage actor's
+	// prim-changed notice for a coalesced reconcile, and drops any legacy ActorTakes/CameraTakes
+	// GenAnimTake entries (D16(14): USD wins). Must run AFTER SetUsdStageActor above -- it needs the
+	// stage actor to bind the notice.
+	TheatreGenAnim::OnShotLoaded(this);
 }
 
 void UTheatreShots::OnShotUnload()
 {
+	TheatreGenAnim::OnShotUnloaded(this);
 }
 
 void UTheatreShots::FixUpDegenerateCameraFocusDistances()

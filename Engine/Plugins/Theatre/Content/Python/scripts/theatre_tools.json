@@ -495,8 +495,40 @@
       "x-lib": "animlib"
     },
     {
+      "name": "prune_gen_anim_caches",
+      "description": "Prune bake-cache version folders (`{shot}/takes/{slot}/genanim_<8hex>/\ngenanim_<8hex>_v{NNN}/`) that nothing on disk or in this process still\nneeds.\n\nA version folder is KEPT if ANY of the following holds, checked in this\norder (first match wins):\n  1. `keep:referenced` -- some scanned layer names an asset path\n     (composition arc, sublayer, asset-valued attribute, or `clips`\n     metadata) that resolves inside the folder.\n  2. `keep:latest` -- it is the highest-numbered version folder of its\n     take (deleting the highest would re-issue that version number on\n     the next bake -- doc 55 F-4 -- so the highest is NEVER a candidate\n     for deletion, referenced or not).\n  3. `keep:open` -- a file inside it is currently open as an `Sdf.Layer`\n     in this process (e.g. a ghost trajectory read it).\n  4. `refuse:unexpected-content` -- the folder holds something other\n     than the canonical cache file (any of `.usd`/`.usda`/`.usdc`) or an\n     orphaned `Sdf` save-temp sibling (`<stem>.<random>`,\n     `animlib._gen_anim` module docstring); such a folder is reported,\n     never deleted.\n  5. Otherwise `delete` (dry run) / `deleted` (applied) / `error:<msg>`\n     (the actual `shutil.rmtree` raised). An EMPTY folder (a version\n     directory reserved by `new_gen_anim_cache_path` whose bake never\n     wrote a cache into it) reaches this case unless it is the latest.\n\nScanned files (union; each opened for reading only):\n  * the slot's genanim file, for every slot in scope (its takes' own\n    `theatre:genAnim:bake:cache` attributes, tagged kind `bake:cache`;\n    everything else on it, tagged generically);\n  * every `{shot}/lay/layout/*/*_lay_*.usda` layer AND its `_edits`\n    sublayer, for EVERY layout version on disk -- not only the current\n    one (an old layout version can still be the one a stale in-memory\n    session has open, and its payload arc is exactly the kind of\n    reference this function must never silently miss);\n  * `{shot}/clip/{seq}_{shot}_clip.usda`, if present (a flattened clip\n    inlines the whole `takes` subtree, cache-path attribute included --\n    doc 55 F-5).\nA layer already open in this process (`Sdf.Layer.Find`) is scanned BOTH\nas that live in-memory object AND as a fresh, independent read of the\ndisk file (`Sdf.Layer.OpenAsAnonymous`) -- never `Reload` (that would\ndiscard an artist's unsaved edits just to run a census). Relative asset\npaths in the disk-read copy are resolved against the FILE's own real\ndirectory (an anonymous layer has no `realPath` of its own to resolve\nagainst).\n\nsq01 IS SACROSANCT: refuses if `stage_path` or the resolved shot\ndirectory has any path segment equal to `sq01` or starting `sq01_`\n(mirrors the C++ baker's `TouchesSq01`). This check runs before anything\nis opened for writing and before any directory listing that could ever\nlead to a delete.\n\n`dry_run` defaults to True. A dry run performs every scan and\nclassification step and reports what WOULD happen; it deletes nothing.\nAn apply (`dry_run=False`) deletes only `shutil.rmtree`-safe folders --\neach one's realpath is re-asserted, right before the delete, to be a\ndirect child of `{shot}/takes/{slot}/genanim_<8hex>/` and to match that\ntake's version-folder name pattern -- and never touches a genanim file,\na lay/edits layer, or anything outside a version folder.\n\nArgs:\n    stage_path: SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered.\n    shot:       Shot id, e.g. 'sh001'.\n    slot:       A single slot (character) name to restrict the scan to, e.g.\n                'hero1_1'. None (default) scans every slot under `{shot}/takes/`.\n    dry_run:    True (default): report only, delete nothing. False: apply.\n\nReturns:\n    {\n      \"stage_path\", \"shot\", \"dry_run\",\n      \"scanned\": [{\"path\", \"source\": \"disk\"|\"memory+disk\", \"dirty\": bool}],\n      \"versions\": [{\"path\", \"slot\", \"take_hex\", \"take_path\": str | None,\n                    \"version\": int, \"referenced_by\": [{\"file\", \"kind\"}],\n                    \"action\"}],\n      \"deleted\": int,   # folders actually removed by THIS call\n      \"kept\": int,      # folders classified keep:referenced/keep:latest/keep:open\n    }\n    `kind` in a `referenced_by` entry is one of\n    `bake:cache | payload | reference | sublayer | asset-attr | clips`.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "shot": {
+            "type": "string"
+          },
+          "slot": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "dry_run": {
+            "type": "boolean",
+            "default": true
+          }
+        },
+        "required": [
+          "stage_path",
+          "shot"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "animlib"
+    },
+    {
       "name": "record_gen_anim_bake",
-      "description": "Record a completed bake on a GenAnimTake. Writes ONLY the genanim file: every\n`bake:*` attribute plus each mark's `bake:arriveSeconds/leaveSeconds`, in one\nchange, then saves. Activation (pointing the shot's lay payload at the cache)\nis done by the C++ caller, not here; `activate` is echoed back only.\n\n`input_hash` is stored EXACTLY as passed -- the hash the solve started from --\nand is never recomputed here, so an edit made during the solve shows the take\nas STALE rather than being silently absorbed.\n\nRefusals: a take with fewer than 2 marks; a cache file that does not exist,\nis not a version of THIS take (`genanim_<8hex>/genanim_<8hex>_v{NNN}/`), or\nhas no `/Animation` whose `joints` equal, in order, both the character's\ncomposed Animation `joints` and the bound Skeleton's `joints` (master's\nlocal joints outrank the cache's, so any disagreement scrambles the pose\nsilently); `mark_results` not covering every mark exactly once.\n\nArgs:\n    stage_path:         SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered.\n    shot:               Shot id, e.g. 'sh001'.\n    take_path:          Composed take path '/world/{scope}/takes/{slot}/genAnim_<8hex>'.\n    cache_path:         The written cache (from animlib.new_gen_anim_cache_path).\n    input_hash:         'sha256:<64 hex>' -- querylib.get_gen_anim_take's input_hash at solve start.\n    solver_fingerprint: Opaque solver/baker identity string.\n    start_frame:        First baked frame.\n    end_frame:          Last baked frame (>= start_frame).\n    substeps:           Solver substeps per frame (>= 1).\n    mark_results:       [{\"name\": \"m001\", \"arrive_seconds\": float, \"leave_seconds\": float}, ...]\n                        for every mark, seconds from start_frame, 0 <= arrive <= leave.\n    warnings:           Solver warnings to show the artist.\n    activate:           Echoed back; the caller performs activation.\n\nReturns:\n    The updated take view (as querylib.get_gen_anim_take) plus {\"activate\": bool}.",
+      "description": "Record a completed bake on a GenAnimTake. Writes ONLY the genanim file: every\n`bake:*` attribute plus each mark's `bake:arriveSeconds/leaveSeconds`, in one\nchange, then saves. Activation (pointing the shot's lay payload at the cache)\nis done by the C++ caller, not here; `activate` is echoed back only.\n\n`input_hash` is stored EXACTLY as passed -- the hash the solve started from --\nand is never recomputed here, so an edit made during the solve shows the take\nas STALE rather than being silently absorbed.\n\nRefusals: a take with fewer than 2 marks; a cache file that does not exist,\nis not a version of THIS take (`genanim_<8hex>/genanim_<8hex>_v{NNN}/`), or\nhas no `/Animation` whose `joints` equal, in order, both the character's\ncomposed Animation `joints` and the bound Skeleton's `joints` (master's\nlocal joints outrank the cache's, so any disagreement scrambles the pose\nsilently); `mark_results` not covering every mark exactly once.\n\nArgs:\n    stage_path:         SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered.\n    shot:               Shot id, e.g. 'sh001'.\n    take_path:          Composed take path '/world/{scope}/takes/{slot}/genAnim_<8hex>'.\n    cache_path:         The written cache (from animlib.new_gen_anim_cache_path).\n    input_hash:         'sha256:<64 hex>' -- querylib.get_gen_anim_take's input_hash at solve start.\n    solver_fingerprint: Opaque solver/baker identity string.\n    start_frame:        First baked frame.\n    end_frame:          Last baked frame (>= start_frame).\n    substeps:           Solver substeps per frame (>= 1).\n    mark_results:       [{\"name\": \"m001\", \"arrive_seconds\": float, \"leave_seconds\": float}, ...]\n                        for every mark, seconds from start_frame, 0 <= arrive <= leave. Each\n                        entry may additionally carry BOTH \"predicted_arrive_seconds\" and\n                        \"predicted_leave_seconds\" (finite, >= 0) -- never just one of them --\n                        the solver's pure straight-line prediction for that mark, persisted\n                        next to the measured result (doc 55 PF13). A result that omits them\n                        CLEARS any predicted attributes an older bake left on that mark. Any\n                        other extra key is still refused.\n    warnings:           Solver warnings to show the artist.\n    activate:           Echoed back; the caller performs activation.\n\nReturns:\n    The updated take view (as querylib.get_gen_anim_take) plus {\"activate\": bool}.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -638,6 +670,42 @@
           "shot",
           "take_path",
           "mark_order"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "animlib"
+    },
+    {
+      "name": "restore_gen_anim_marks",
+      "description": "Restore a GenAnimTake's marks to a prior `get_gen_anim_marks_snapshot()`\npayload -- the write half of GenAnim undo/redo (doc 55 section 3.2/6).\n\nWrites ONLY the take's genanim file (saved), in one Sdf.ChangeBlock: mark\nprims absent from the snapshot are deleted, marks present in the snapshot\nbut missing on the live take are (re)created, and every surviving or\nrecreated mark's position/hold/travel/gait/turn is authored (or cleared,\nfor a null field) to the snapshot's exact value. `bake:*` attributes of\nevery surviving mark and of the take itself are never touched, and\n`nextMarkSerial` never moves -- a mark this call recreates has no\n`bake:arriveSeconds`/`leaveSeconds` (or predicted-arrival attributes)\nuntil the next bake, and its markOrder position may differ from where a\nlater bake originally placed it in nextMarkSerial's numbering; that is an\naccepted, documented consequence, not a bug.\n\nRefuses (raises `animlib._gen_anim.GenAnimError` / `ValueError`):\n  * `snapshot` whose `v`, `take_path` or `take_id` disagree with the live\n    take (a shape-invalid or wrong-take payload);\n  * an `expected_current` that disagrees with the take's CURRENT\n    snapshot -- an external edit (another card instance, a console\n    command, an agent `/exec` call) landed since this undo step was\n    recorded. USD is left completely unchanged; the error names the\n    first differing mark or field;\n  * a snapshot mark whose name reshapes the START mark (START never\n    changes for a take's life -- it must stay `mark_order[0]` and match\n    the live take's actual START name), whose serial could collide with\n    a future mark (`>= nextMarkSerial`), or whose hold/travel/turn/gait\n    falls outside the schema's bounds.\n\nA restore that would author no change at all (`snapshot` decodes byte-\nidentical to the take's current snapshot) makes NO write whatsoever --\nthe layer is not even opened for editing -- and returns\n`{\"changed\": False}`.\n\nArgs:\n    stage_path:       SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered.\n    shot:             Shot id, e.g. 'sh001'.\n    take_path:        Composed take path '/world/{scope}/takes/{slot}/genAnim_<8hex>'.\n    snapshot:         A `querylib.get_gen_anim_marks_snapshot()` payload (v=1) to restore to.\n    expected_current: The take's snapshot at the time this undo step was recorded. When\n                      given and it does not match the take's CURRENT snapshot, the restore\n                      is refused rather than silently overwriting an intervening edit.\n\nReturns:\n    The updated take view (as querylib.get_gen_anim_take) plus {\"changed\": bool}.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "shot": {
+            "type": "string"
+          },
+          "take_path": {
+            "type": "string"
+          },
+          "snapshot": {
+            "type": "string"
+          },
+          "expected_current": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "stage_path",
+          "shot",
+          "take_path",
+          "snapshot"
         ],
         "additionalProperties": false
       },
@@ -2493,6 +2561,31 @@
           "stage_path",
           "prim_a",
           "prim_b"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "querylib"
+    },
+    {
+      "name": "get_gen_anim_marks_snapshot",
+      "description": "Canonical, exact-round-trip snapshot of one GenAnimTake's marks -- the\nundo/redo payload `TheatreGenAnimEdit` records and later hands back to\n`animlib.restore_gen_anim_marks` (doc 55 section 3.2/6).\n\nGuards exactly like every reader (raises for SHADOWED/ORPHANED/\nUNREFERENCED/schema mismatch; see querylib.get_gen_anim_take).\n\nEvery float is `float(v).hex()` -- exact bits, no `-0.0` normalisation\n(the inputHash's own `-0.0` fold is deliberately NOT applied here: a\nrestore must reproduce exactly what was there, not what a solver would\ntreat as equivalent). `bake:*` attributes (including predicted-arrival\nones), `nextMarkSerial`, `schemaVersion`, `takeType` and `characterPath`\nare excluded -- a restore never touches them. Two snapshots taken of an\nunchanged take are byte-identical strings (stable key order, no floating\ndrift), so `restore_gen_anim_marks` compares them with `==`.\n\nArgs:\n    stage_path: SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered.\n    shot:       Shot id, e.g. 'sh001'.\n    take_path:  Composed take path '/world/{scope}/takes/{slot}/genAnim_<8hex>'.\n\nReturns:\n    The canonical JSON snapshot string (v=1; see\n    animlib._gen_anim_snapshot for the exact shape).",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "shot": {
+            "type": "string"
+          },
+          "take_path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "stage_path",
+          "shot",
+          "take_path"
         ],
         "additionalProperties": false
       },

@@ -37,6 +37,7 @@
 #include "Animation/AnimInstance.h"
 #include "Blocking/TheatreNavAreas.h"
 #include "Blocking/TheatreNavCornerRounding.h"
+#include "Blocking/TheatreGenAnimBakeCommon.h"
 #include "Blocking/TheatreGenAnimRecordHooks.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Components/TheatreNavDriverComponent.h"
@@ -88,92 +89,19 @@ namespace TheatreGenAnimBakeSpike
 	/**
 	 * RUN 2 PROBE. Run 2 (14:43) was deterministic to 0.0000cm - because nothing happened: foot_l
 	 * moved 0.7cm over a 6m walk, the capsule slid under a standing pose. TickAnimation has no editor
-	 * gate (SkeletalMeshComponent.cpp:1696), so the ABP IS updating and is choosing not to walk. These
-	 * are the ABP's own decision variables (names from its name table), read by reflection so the log
-	 * says which input it reads as "not moving", next to what the driver is actually reporting.
-	 */
-	// IsMoving / IsStarting / InAir are ABP FUNCTIONS, not variables (run 3 reported them <absent>).
-	static const TCHAR* GAbpVars[] = { TEXT("HasMover"), TEXT("Speed2D"), TEXT("HasVelocity"), TEXT("HasAcceleration"),
-		TEXT("MovementMode"), TEXT("MovementState"), TEXT("Gait"), TEXT("Stance"), TEXT("CurrentSelectedDatabase"),
-		TEXT("CharacterProperties") };
-
-	/**
-	 * TYPED read, not ExportText: run 3 found every variable and exported every one as an EMPTY string,
-	 * which is indistinguishable from "value is blank". Anything this does not know prints its FProperty
-	 * type, so nothing can come back silently empty again.
+	 * gate (SkeletalMeshComponent.cpp:1696), so the ABP IS updating and is choosing not to walk. The ABP's own
+	 * decision variables (names from its name table) are read by reflection - now in the shared
+	 * TheatreGenAnimBakeCommon::DescribeAbpVars / ReadPropertyForLog (OD6), unchanged - so the log says which
+	 * input it reads as "not moving", next to what the driver is actually reporting.
 	 */
 	static FString ReadProperty(const FProperty* Prop, const void* Container, int32 Depth = 0)
 	{
-		if (const FStructProperty* StructProp = CastField<FStructProperty>(Prop))
-		{
-			const void* StructPtr = StructProp->ContainerPtrToValuePtr<void>(Container);
-			if (StructProp->Struct == TBaseStructure<FVector>::Get())
-			{
-				const FVector& V = *static_cast<const FVector*>(StructPtr);
-				return FString::Printf(TEXT("(%.1f,%.1f,%.1f)"), V.X, V.Y, V.Z);
-			}
-			if (Depth >= 1)
-			{
-				return FString::Printf(TEXT("<%s>"), *StructProp->Struct->GetName());
-			}
-			// One level into a Blueprint struct (S_CharacterPropertiesForAnimation): what the pawn HANDS
-			// the ABP through the BPI. Field names of a user struct carry a GUID suffix; keep the head.
-			FString Out = TEXT("{");
-			for (TFieldIterator<FProperty> It(StructProp->Struct); It; ++It)
-			{
-				FString FieldName = It->GetName();
-				int32 Underscore;
-				if (FieldName.FindChar(TEXT('_'), Underscore))
-				{
-					FieldName.LeftInline(Underscore);
-				}
-				Out += FString::Printf(TEXT("%s=%s "), *FieldName, *ReadProperty(*It, StructPtr, Depth + 1));
-			}
-			return Out.TrimEnd() + TEXT("}");
-		}
-		if (const FBoolProperty* Bool = CastField<FBoolProperty>(Prop))
-		{
-			return Bool->GetPropertyValue_InContainer(Container) ? TEXT("true") : TEXT("false");
-		}
-		if (const FEnumProperty* EnumProp = CastField<FEnumProperty>(Prop))
-		{
-			const int64 V = EnumProp->GetUnderlyingProperty()->GetSignedIntPropertyValue(EnumProp->ContainerPtrToValuePtr<void>(Container));
-			return EnumProp->GetEnum() ? EnumProp->GetEnum()->GetDisplayNameTextByValue(V).ToString() : FString::Printf(TEXT("%lld"), V);
-		}
-		if (const FByteProperty* Byte = CastField<FByteProperty>(Prop))
-		{
-			const uint8 V = Byte->GetPropertyValue_InContainer(Container);
-			return Byte->Enum ? Byte->Enum->GetDisplayNameTextByValue(V).ToString() : FString::Printf(TEXT("%d"), V);
-		}
-		if (const FNumericProperty* Num = CastField<FNumericProperty>(Prop))
-		{
-			const void* Ptr = Num->ContainerPtrToValuePtr<void>(Container);
-			return Num->IsFloatingPoint() ? FString::Printf(TEXT("%.2f"), Num->GetFloatingPointPropertyValue(Ptr))
-			                              : FString::Printf(TEXT("%lld"), Num->GetSignedIntPropertyValue(Ptr));
-		}
-		if (const FObjectPropertyBase* Obj = CastField<FObjectPropertyBase>(Prop))
-		{
-			return GetNameSafe(Obj->GetObjectPropertyValue_InContainer(Container));
-		}
-		return FString::Printf(TEXT("<%s>"), *Prop->GetClass()->GetName());
+		return TheatreGenAnimBakeCommon::ReadPropertyForLog(Prop, Container, Depth);
 	}
 
 	static void LogAbpState(const USkeletalMeshComponent* Skel, const UTheatreNavDriverComponent* Driver, int32 Step, float Dt)
 	{
-		const UAnimInstance* Anim = Skel ? Skel->GetAnimInstance() : nullptr;
-		FString Line;
-		for (const TCHAR* Name : GAbpVars)
-		{
-			FString Value = TEXT("<absent>");
-			if (Anim)
-			{
-				if (const FProperty* Prop = Anim->GetClass()->FindPropertyByName(FName(Name)))
-				{
-					Value = ReadProperty(Prop, Anim);
-				}
-			}
-			Line += FString::Printf(TEXT(" %s=%s"), Name, *Value);
-		}
+		const FString Line = TheatreGenAnimBakeCommon::DescribeAbpVars(Skel);
 		UE_LOG(LogTheatreBakeSpike, Log,
 			TEXT("    t=%.2fs ABP:%s | driver: vel=%.1f inputAccel=%.0f ground=%.1f gait=%d | visTick=%d recentlyRendered=%d"),
 			(Step + 1) * Dt, *Line,
@@ -220,8 +148,7 @@ namespace TheatreGenAnimBakeSpike
 
 	static float ReadCVar(const TCHAR* Name, float Fallback)
 	{
-		IConsoleVariable* Var = IConsoleManager::Get().FindConsoleVariable(Name);
-		return Var ? Var->GetFloat() : Fallback;
+		return TheatreGenAnimBakeCommon::ReadCVarFloat(Name, Fallback);
 	}
 
 	/**
@@ -233,38 +160,12 @@ namespace TheatreGenAnimBakeSpike
 	 */
 	static TArray<TWeakObjectPtr<UPrimitiveComponent>> GatherCharacterComponents(UWorld* World)
 	{
-		TArray<TWeakObjectPtr<UPrimitiveComponent>> Out;
-		AUsdStageActor* StageActor = nullptr;
-		for (TActorIterator<AUsdStageActor> It(World); It; ++It)
+		// Shared with the production baker (OD6) - same stage-actor lookup, same /chr/ + stand-in test, same order.
+		FString Warning;
+		TArray<TWeakObjectPtr<UPrimitiveComponent>> Out = TheatreGenAnimBakeCommon::GatherCharacterComponents(World, &Warning);
+		if (!Warning.IsEmpty())
 		{
-			StageActor = *It;
-			break;
-		}
-		if (!StageActor)
-		{
-			UE_LOG(LogTheatreBakeSpike, Warning, TEXT("No AUsdStageActor - stage characters are NOT excluded from the ground trace."));
-			return Out;
-		}
-		// TActorIterator, not GetAllLevelActors: the latter filters RF_Transient and misses every
-		// USD-spawned actor (the group drive's own note on the same loop).
-		for (TActorIterator<AActor> ActorIt(World); ActorIt; ++ActorIt)
-		{
-			TInlineComponentArray<UPrimitiveComponent*> Components;
-			(*ActorIt)->GetComponents(Components);
-			// A character's Theatre stand-in (ATheatreActor, linked to a /chr/ prim) is not USD-generated, so the
-			// source-prim test below misses it - and its Collider box sits exactly on the slot a bake spawns on,
-			// which put the proxy's first ground hit 84cm up on the stand-in's lid (2026-09-25 read-back run).
-			const ATheatreActor* TheatreActor = Cast<ATheatreActor>(*ActorIt);
-			const bool bCharacterStandIn = TheatreActor
-				&& TheatreNavAreas::CategoryFromPrimPath(TheatreActor->GetLinkedPrim()) == ETheatreNavCategory::Chr;
-			for (UPrimitiveComponent* Component : Components)
-			{
-				if (Component && (bCharacterStandIn
-					|| TheatreNavAreas::CategoryFromPrimPath(StageActor->GetSourcePrimPath(Component)) == ETheatreNavCategory::Chr))
-				{
-					Out.Add(Component);
-				}
-			}
+			UE_LOG(LogTheatreBakeSpike, Warning, TEXT("%s"), *Warning);
 		}
 		return Out;
 	}
@@ -283,74 +184,31 @@ namespace TheatreGenAnimBakeSpike
 	{
 		check(Points.Num() >= 2);
 		const FVector& StartFeet = Points[0];
-		const FVector& GoalFeet = Points.Last();
-		const float AgentRadiusCm = ReadCVar(TEXT("Theatre.Nav.AgentRadiusCm"), 34.0f);
-		const float AgentHeightCm = ReadCVar(TEXT("Theatre.Nav.AgentHeightCm"), 180.0f);
-
-		UClass* ProxyClass = UTheatreStageSettings::Get().SimulationProxyClass.Get();
-		if (!ProxyClass)
-		{
-			ProxyClass = ATheatreCharacterProxy::StaticClass();
-		}
 
 		// Face the FIRST leg, not the goal: on an L the goal is off to the side.
 		const FVector Dir = (Points[1] - StartFeet).GetSafeNormal2D();
-		FActorSpawnParameters SpawnParams;
-		SpawnParams.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
 
 		// SpawnYawDeg is set only by the hooked (read-back) recorder, which must start on the character's own
 		// measured facing; unset keeps the first-leg facing every existing spike uses.
-		const FRotator SpawnRotation = SpawnYawDeg.IsSet() ? FRotator(0.0, SpawnYawDeg.GetValue(), 0.0) : Dir.Rotation();
-		ATheatreCharacterProxy* Actor = World->SpawnActor<ATheatreCharacterProxy>(ProxyClass,
-			StartFeet + FVector(0.0, 0.0, AgentHeightCm * 0.5), SpawnRotation, SpawnParams);
+		TheatreGenAnimBakeCommon::FProxySpawnParams Spawn;
+		Spawn.StartFeet = StartFeet;
+		Spawn.Rotation = SpawnYawDeg.IsSet() ? FRotator(0.0, SpawnYawDeg.GetValue(), 0.0) : Dir.Rotation();
+		Spawn.SpeedCmS = SpeedCmS;
+		Spawn.GroundIgnored = CharacterComponents;
+		Spawn.bManualTick = bManualTick;
+
+		// Shared with the production baker (OD6): spawn + configure in the group drive's order, ticks disabled
+		// (bManualTick) BEFORE the move is requested, then the request.
+		FString Error;
+		ATheatreCharacterProxy* Actor = TheatreGenAnimBakeCommon::SpawnConfiguredProxy(World, Spawn, Error);
 		if (!Actor)
 		{
-			UE_LOG(LogTheatreBakeSpike, Error, TEXT("[%s] spawn failed."), Label);
+			UE_LOG(LogTheatreBakeSpike, Error, TEXT("[%s] %s"), Label, *Error);
 			return nullptr;
 		}
-
-		UTheatreNavDriverComponent* Driver = Actor->GetNavDriver();
-		UTheatrePathFollowingComponent* PathFollow = Actor->GetComponentByClass<UTheatrePathFollowingComponent>();
-		// Same order as the group drive: MakeCharacter first, since it is what (re)builds the anim instance.
-		Actor->MakeCharacter(UTheatreStageSettings::Get().SimulationSkeletalMesh.LoadSynchronous());
-		USkeletalMeshComponent* Skel = Actor->GetSkeletalMesh();
-		if (!Driver || !PathFollow || !Skel)
+		if (!TheatreGenAnimBakeCommon::RequestPolylineMove(Actor, Points, Error))
 		{
-			UE_LOG(LogTheatreBakeSpike, Error, TEXT("[%s] proxy is missing driver/pathfollow/mesh."), Label);
-			World->DestroyActor(Actor);
-			return nullptr;
-		}
-
-		Driver->NavAgentProps.AgentRadius = AgentRadiusCm;
-		Driver->NavAgentProps.AgentHeight = AgentHeightCm;
-		Driver->MaxSpeedCmS = SpeedCmS;
-		Driver->GroundIgnoredComponents = CharacterComponents;
-		Actor->SetAgentExtent(AgentRadiusCm, AgentHeightCm * 0.5f);
-		if (!Actor->HasActorBegunPlay())
-		{
-			Actor->DispatchBeginPlay();
-		}
-		if (!PathFollow->HasBeenInitialized())
-		{
-			PathFollow->InitializeComponent();
-		}
-
-		if (bManualTick)
-		{
-			Actor->SetActorTickEnabled(false);
-			PathFollow->SetComponentTickEnabled(false);
-			Driver->SetComponentTickEnabled(false);
-			Skel->SetComponentTickEnabled(false);
-		}
-
-		FNavPathSharedPtr Path = MakeShared<FNavigationPath, ESPMode::ThreadSafe>(TArray<FVector>(Points), /*InBase=*/nullptr);
-		FAIMoveRequest MoveRequest(GoalFeet);
-		MoveRequest.SetAcceptanceRadius(5.0f);
-		MoveRequest.SetUsePathfinding(false);
-		MoveRequest.SetProjectGoalLocation(false);
-		if (!PathFollow->RequestMove(MoveRequest, Path).IsValid())
-		{
-			UE_LOG(LogTheatreBakeSpike, Error, TEXT("[%s] RequestMove refused the path."), Label);
+			UE_LOG(LogTheatreBakeSpike, Error, TEXT("[%s] %s"), Label, *Error);
 			World->DestroyActor(Actor);
 			return nullptr;
 		}
@@ -724,20 +582,16 @@ namespace TheatreGenAnimBakeSpike
 		bool bRunDone = false;    // set by the post-tick sampler, consumed by the core ticker
 		TWeakObjectPtr<ATheatreCharacterProxy> Actor;
 		FRunResult Results[2];
-		int32 OffDtFrames[2] = { 0, 0 };
+		/** Strict off-dt accounting per run (shared TheatreGenAnimBakeCommon::FOffDtCounter, OD6). Dt set at record start. */
+		TheatreGenAnimBakeCommon::FOffDtCounter OffDt[2];
 		/** Run A's spawn is deferred to the first core tick after the command: the command runs AFTER that frame's
 		 *  world tick, and a proxy spawned there is first simulated with the PRE-switch delta (measured 1/60 at a
 		 *  72 Hz record) - run B, spawned from the core ticker, never was, so A and B started from different states
 		 *  (2026-09-25: 7.5cm root divergence at 72 Hz; 60 Hz only passed because 1/60 IS its fixed step). */
 		bool bPendingSpawn = false;
-		float MinDelta[2] = { TNumericLimits<float>::Max(), TNumericLimits<float>::Max() };
-		float MaxDelta[2] = { 0.0f, 0.0f };
 		double RunWallStart = 0.0;
 		double StartWall = 0.0;
 		double TimeoutSeconds = 60.0;
-
-		bool bPrevUseFixedTimeStep = false;
-		double PrevFixedDeltaTime = 0.0;
 
 		FDelegateHandle PostTickHandle;
 		FTSTicker::FDelegateHandle TickerHandle;
@@ -751,6 +605,8 @@ namespace TheatreGenAnimBakeSpike
 		TFunction<void(bool, int32, int32)> OnComplete;
 	};
 	static FRecordState GRecord;
+	/** The FApp fixed step the recorders own while bActive (shared FFixedStepClock, OD6). Outside FRecordState: it is not copyable. */
+	static TheatreGenAnimBakeCommon::FFixedStepClock GRecordClock;
 
 	static void FinishRecord(const TCHAR* Why, bool bReport)
 	{
@@ -764,8 +620,7 @@ namespace TheatreGenAnimBakeSpike
 		// Not RemoveTicker here: this can run from inside the ticker's own callback, which unregisters
 		// itself by returning false once bActive is cleared.
 
-		FApp::SetUseFixedTimeStep(GRecord.bPrevUseFixedTimeStep);
-		FApp::SetFixedDeltaTime(GRecord.PrevFixedDeltaTime);
+		GRecordClock.Restore();
 
 		if (ATheatreCharacterProxy* Actor = GRecord.Actor.Get())
 		{
@@ -777,7 +632,7 @@ namespace TheatreGenAnimBakeSpike
 		GRecord.Actor.Reset();
 
 		UE_LOG(LogTheatreBakeSpike, Log, TEXT("  RecordSpike finished: %s (fixed time step restored to %d, %.4fs)"),
-			Why, GRecord.bPrevUseFixedTimeStep ? 1 : 0, GRecord.PrevFixedDeltaTime);
+			Why, GRecordClock.GetPrevUseFixedTimeStep() ? 1 : 0, GRecordClock.GetPrevFixedDeltaTime());
 
 		// Hooked single run: no A/B comparison exists, the caller owns the result. Moved out first so the
 		// hook may start anything it likes without seeing its own closure in GRecord.
@@ -787,7 +642,7 @@ namespace TheatreGenAnimBakeSpike
 			GRecord.OnComplete = nullptr;
 			GRecord.OnSample = nullptr;
 			GRecord.OnSpawned = nullptr;
-			Hook(bReport, GRecord.OffDtFrames[0], GRecord.Results[0].Root.Num());
+			Hook(bReport, GRecord.OffDt[0].Count, GRecord.Results[0].Root.Num());
 			return;
 		}
 
@@ -801,9 +656,9 @@ namespace TheatreGenAnimBakeSpike
 		{
 			UE_LOG(LogTheatreBakeSpike, Log,
 				TEXT("  [%s] frame delta: min %.6fs max %.6fs, off-dt frames %d of %d (dt %.6fs)%s"),
-				R == 0 ? TEXT("A") : TEXT("B"), GRecord.MinDelta[R], GRecord.MaxDelta[R],
-				GRecord.OffDtFrames[R], GRecord.NumSteps, GRecord.Dt,
-				GRecord.OffDtFrames[R] > 0 ? TEXT("  <-- NOT A FIXED-STEP RECORDING, determinism below is meaningless") : TEXT(""));
+				R == 0 ? TEXT("A") : TEXT("B"), GRecord.OffDt[R].MinDelta, GRecord.OffDt[R].MaxDelta,
+				GRecord.OffDt[R].Count, GRecord.NumSteps, GRecord.Dt,
+				GRecord.OffDt[R].Count > 0 ? TEXT("  <-- NOT A FIXED-STEP RECORDING, determinism below is meaningless") : TEXT(""));
 		}
 		Report(GRecord.Results[0], GRecord.Results[1], GRecord.PathLengthCm, GRecord.NumSteps, GRecord.Dt,
 			*GRecord.CsvPrefix);
@@ -907,12 +762,9 @@ namespace TheatreGenAnimBakeSpike
 		FRunResult& Result = GRecord.Results[R];
 		const int32 Step = Result.Root.Num();
 
-		GRecord.MinDelta[R] = FMath::Min(GRecord.MinDelta[R], DeltaSeconds);
-		GRecord.MaxDelta[R] = FMath::Max(GRecord.MaxDelta[R], DeltaSeconds);
-		if (!FMath::IsNearlyEqual(DeltaSeconds, GRecord.Dt, 1e-6f))
+		if (!GRecord.OffDt[R].Account(DeltaSeconds))
 		{
 			// Strict: the simulation already advanced with this delta, so it cannot be discarded - only counted.
-			++GRecord.OffDtFrames[R];
 			UE_LOG(LogTheatreBakeSpike, Warning, TEXT("  [%s] OFF-DT frame at step %d: delta %.6fs != fixed %.6fs"),
 				R == 0 ? TEXT("A") : TEXT("B"), Step, DeltaSeconds, GRecord.Dt);
 		}
@@ -1052,6 +904,11 @@ namespace TheatreGenAnimBakeSpike
 			UE_LOG(LogTheatreBakeSpike, Warning, TEXT("RecordSpike already running - Theatre.GenAnim.RecordSpike.Abort stops it."));
 			return;
 		}
+		if (TheatreGenAnimBakeCommon::FFixedStepClock::IsAnyEngaged())
+		{
+			UE_LOG(LogTheatreBakeSpike, Warning, TEXT("FApp fixed step is owned by another run (Theatre.GenAnim.Bake.Cancel stops a bake)."));
+			return;
+		}
 		if (Args.Num() < 6)
 		{
 			UE_LOG(LogTheatreBakeSpike, Warning,
@@ -1084,16 +941,19 @@ namespace TheatreGenAnimBakeSpike
 		GRecord.StartWall = FPlatformTime::Seconds();
 		GRecord.CharacterComponents = GatherCharacterComponents(World);
 
-		GRecord.bPrevUseFixedTimeStep = FApp::UseFixedTimeStep();
-		GRecord.PrevFixedDeltaTime = FApp::GetFixedDeltaTime();
-		FApp::SetFixedDeltaTime(GRecord.Dt);
-		FApp::SetUseFixedTimeStep(true);
+		GRecord.OffDt[0] = TheatreGenAnimBakeCommon::FOffDtCounter(GRecord.Dt);
+		GRecord.OffDt[1] = TheatreGenAnimBakeCommon::FOffDtCounter(GRecord.Dt);
+		if (!GRecordClock.Engage(GRecord.Dt))
+		{
+			UE_LOG(LogTheatreBakeSpike, Error, TEXT("FApp fixed step is owned by another run (a Theatre.GenAnim.Bake?) - not starting."));
+			return;
+		}
 
 		UE_LOG(LogTheatreBakeSpike, Log,
 			TEXT("=== RecordSpike BEGIN %.0fcm straight line, %d world frames @ fixed %.6fs (%.2fs sim), speed %.0f cm/s; "
 				 "FApp fixed step now %d (was %d, %.4fs) ==="),
 			FVector::Dist2D(GRecord.Start, GRecord.Goal), GRecord.NumSteps, GRecord.Dt, GRecord.NumSteps * GRecord.Dt,
-			GRecord.Speed, FApp::UseFixedTimeStep() ? 1 : 0, GRecord.bPrevUseFixedTimeStep ? 1 : 0, GRecord.PrevFixedDeltaTime);
+			GRecord.Speed, FApp::UseFixedTimeStep() ? 1 : 0, GRecordClock.GetPrevUseFixedTimeStep() ? 1 : 0, GRecordClock.GetPrevFixedDeltaTime());
 		UE_LOG(LogTheatreBakeSpike, Log, TEXT("  ground trace ignores %d stage character component(s)."),
 			GRecord.CharacterComponents.Num());
 
@@ -1120,6 +980,11 @@ namespace TheatreGenAnimBakeSpike
 		if (GRecord.bActive)
 		{
 			UE_LOG(LogTheatreBakeSpike, Warning, TEXT("A record spike is already running - Theatre.GenAnim.RecordSpike.Abort stops it."));
+			return;
+		}
+		if (TheatreGenAnimBakeCommon::FFixedStepClock::IsAnyEngaged())
+		{
+			UE_LOG(LogTheatreBakeSpike, Warning, TEXT("FApp fixed step is owned by another run (Theatre.GenAnim.Bake.Cancel stops a bake)."));
 			return;
 		}
 		if (Args.Num() < 9 || (Args.Num() - 5) % 4 != 0)
@@ -1181,16 +1046,19 @@ namespace TheatreGenAnimBakeSpike
 		GRecord.StartWall = FPlatformTime::Seconds();
 		GRecord.CharacterComponents = GatherCharacterComponents(World);
 
-		GRecord.bPrevUseFixedTimeStep = FApp::UseFixedTimeStep();
-		GRecord.PrevFixedDeltaTime = FApp::GetFixedDeltaTime();
-		FApp::SetFixedDeltaTime(GRecord.Dt);
-		FApp::SetUseFixedTimeStep(true);
+		GRecord.OffDt[0] = TheatreGenAnimBakeCommon::FOffDtCounter(GRecord.Dt);
+		GRecord.OffDt[1] = TheatreGenAnimBakeCommon::FOffDtCounter(GRecord.Dt);
+		if (!GRecordClock.Engage(GRecord.Dt))
+		{
+			UE_LOG(LogTheatreBakeSpike, Error, TEXT("FApp fixed step is owned by another run (a Theatre.GenAnim.Bake?) - not starting."));
+			return;
+		}
 
 		UE_LOG(LogTheatreBakeSpike, Log,
 			TEXT("=== RecordPathSpike BEGIN %d authored points -> %d driven, %.0fcm path, %d world frames @ fixed %.6fs (%.2fs sim); "
 				 "FApp fixed step now %d (was %d, %.4fs) ==="),
 			Authored.Num(), GRecord.Driven.Num(), GRecord.PathLengthCm, GRecord.NumSteps, GRecord.Dt, GRecord.NumSteps * GRecord.Dt,
-			FApp::UseFixedTimeStep() ? 1 : 0, GRecord.bPrevUseFixedTimeStep ? 1 : 0, GRecord.PrevFixedDeltaTime);
+			FApp::UseFixedTimeStep() ? 1 : 0, GRecordClock.GetPrevUseFixedTimeStep() ? 1 : 0, GRecordClock.GetPrevFixedDeltaTime());
 		for (int32 I = 1; I < Authored.Num(); ++I)
 		{
 			UE_LOG(LogTheatreBakeSpike, Log, TEXT("  leg into %d: %.0fcm at %.0f cm/s"),
@@ -1227,6 +1095,11 @@ namespace TheatreGenAnimBakeSpike
 		if (GRecord.bActive)
 		{
 			UE_LOG(LogTheatreBakeSpike, Warning, TEXT("A record spike is already running - Theatre.GenAnim.RecordSpike.Abort stops it."));
+			return false;
+		}
+		if (TheatreGenAnimBakeCommon::FFixedStepClock::IsAnyEngaged())
+		{
+			UE_LOG(LogTheatreBakeSpike, Warning, TEXT("FApp fixed step is owned by another run (Theatre.GenAnim.Bake.Cancel stops a bake)."));
 			return false;
 		}
 		UWorld* World = GEditor ? GEditor->GetEditorWorldContext().World() : nullptr;
@@ -1280,17 +1153,20 @@ namespace TheatreGenAnimBakeSpike
 		GRecord.OnSample = MoveTemp(Params.OnSample);
 		GRecord.OnComplete = MoveTemp(Params.OnComplete);
 
-		GRecord.bPrevUseFixedTimeStep = FApp::UseFixedTimeStep();
-		GRecord.PrevFixedDeltaTime = FApp::GetFixedDeltaTime();
-		FApp::SetFixedDeltaTime(GRecord.Dt);
-		FApp::SetUseFixedTimeStep(true);
+		GRecord.OffDt[0] = TheatreGenAnimBakeCommon::FOffDtCounter(GRecord.Dt);
+		GRecord.OffDt[1] = TheatreGenAnimBakeCommon::FOffDtCounter(GRecord.Dt);
+		if (!GRecordClock.Engage(GRecord.Dt))
+		{
+			UE_LOG(LogTheatreBakeSpike, Error, TEXT("FApp fixed step is owned by another run (a Theatre.GenAnim.Bake?) - not starting."));
+			return false;
+		}
 
 		UE_LOG(LogTheatreBakeSpike, Log,
 			TEXT("=== HookedPathRecord BEGIN %d authored points -> %d driven, %.0fcm path, %d world frames @ fixed %.6fs (%.2fs sim), spawn yaw %s; "
 				 "FApp fixed step now %d (was %d, %.4fs) ==="),
 			Params.Authored.Num(), GRecord.Driven.Num(), GRecord.PathLengthCm, GRecord.NumSteps, GRecord.Dt, GRecord.NumSteps * GRecord.Dt,
 			GRecord.SpawnYawDeg.IsSet() ? *FString::Printf(TEXT("%.3f deg"), GRecord.SpawnYawDeg.GetValue()) : TEXT("first leg"),
-			FApp::UseFixedTimeStep() ? 1 : 0, GRecord.bPrevUseFixedTimeStep ? 1 : 0, GRecord.PrevFixedDeltaTime);
+			FApp::UseFixedTimeStep() ? 1 : 0, GRecordClock.GetPrevUseFixedTimeStep() ? 1 : 0, GRecordClock.GetPrevFixedDeltaTime());
 		for (int32 I = 1; I < Params.Authored.Num(); ++I)
 		{
 			UE_LOG(LogTheatreBakeSpike, Log, TEXT("  leg into %d: %.0fcm at %.0f cm/s"),

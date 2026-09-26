@@ -276,6 +276,25 @@ public:
 	static FString TheatreExecutePythonCmd(const FString& PythonCmd, const TArray<FPythonArg>& Args, const TMap<FString, FPythonArg>& KeyArgs);
 
 	/**
+	 * JSON-kwargs variant of TheatreExecutePythonCmd for callers (TheatreGenAnimDispatch::CallPython)
+	 * that already hold raw TSharedPtr<FJsonValue> kwargs and need to tell a Python exception apart
+	 * from a clean empty/None result — which TheatreExecutePythonCmd/_Internal cannot do: on a Python
+	 * exception it collapses to a hardcoded empty string and drops the actual exception text (see
+	 * TheatreExecutePythonCmd_Internal's `if (!bSuccess)` branch below).
+	 *
+	 * No positional args (every dispatchable handler this exists for takes kwargs only). Returns
+	 * ExecPythonCommandEx's own success flag; OutResultOrError receives CmdEx.CommandResult either way
+	 * (Python's repr() of the handler's return value on success, or the formatted exception text on
+	 * failure — see PyUtil::LogPythonError). Callers still need to reverse the repr() escaping
+	 * themselves (see TheatreGenAnimDispatch.cpp's UnescapePythonStrRepr) before treating a success
+	 * result as JSON text.
+	 *
+	 * ADDITIVE ONLY. TheatreExecutePythonCmd/_Internal and every existing call site are unchanged; this
+	 * duplicates their payload-building rather than touching that shared, heavily-used control flow.
+	 */
+	static bool TheatreExecutePythonCmdJson(const FString& PythonCmd, const TSharedRef<FJsonObject>& Kwargs, FString& OutResultOrError);
+
+	/**
 	 * Function to add a given asset to a stage.
 	 *
 	 * Blockout is DEFAULTED so every existing catalog call site compiles and behaves untouched; a

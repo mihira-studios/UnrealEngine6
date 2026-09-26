@@ -11,6 +11,7 @@
 
 class UTheatreShots;
 class UTheatreTakeBase;
+class UTheatreGenAnimTake;
 class STimelineTrackArea;
 class SScrollBox;
 class FTheatreUsdStageVm;
@@ -104,6 +105,33 @@ protected:
 	void OnTrackAreaScrolled(const FPointerEvent& PointerEvent) const;
 	void OnTakesMapUpdated();
 
+	/**
+	 * doc 55 PF2/5.1: rebuild MergedTakes for every prim currently in Prims -- per prim, a copy of
+	 * *Shot->FindTakesForPrim(Prim) (if non-null) followed by that prim's GenAnimTakes (Shot->GenAnimTakes
+	 * filtered by character prim path), sorted by display name then GUID. Called from both
+	 * OnTakesMapUpdated and OnGenAnimTakesChanged -- either source can change what a row's take list
+	 * should show. Fixes F-10 (a raw FindTakesForPrim() pointer handed to SListView could be invalidated
+	 * by the very BuildTakesMap() call that broadcasts OnTakesMapUpdated): CreateTakeRowWidgets now hands
+	 * SListView the address of the TArray a TSharedRef owns, which does not move when the TMap grows.
+	 */
+	void RebuildMergedTakes();
+
+	/** One prim's share of RebuildMergedTakes (F2): also called by CreateTakeRowWidgets so a freshly
+	 *  generated row's list is populated immediately rather than on the next takes-changed broadcast. */
+	void FillMergedTakesForPrim(FName PrimName);
+
+	/** doc 55 5.1: Shot->OnGenAnimTakesChanged handler -- rebuilds MergedTakes, refreshes every
+	 *  Take_Lists entry, and clears the timeline selection if it currently holds a GenAnim section view
+	 *  whose take no longer resolves (the take was deleted, or the shot's GenAnimTakes holder was
+	 *  rebuilt from scratch and reallocated a different UObject for the same slot). */
+	void OnGenAnimTakesChanged();
+
+	/** doc 55 5.3: SOutlinerTakeRow's OnTakeDeleted callback, bound via CreateSP (weak against this
+	 *  widget's own lifetime) rather than a raw-`this` lambda -- a GenAnim delete's OnDone can now fire
+	 *  on a later tick (Edit::DeleteTake's deferral, PF6/F-2), so the pre-Phase-F assumption that this
+	 *  callback always runs within the same frame it was created on no longer holds for every take type. */
+	void OnTakeRowDeleted(FString Prim);
+
 	// Fired on the shared VM store's binding whenever a batch lands. This panel is a flat-list,
 	// no-hierarchy consumer (ADR-06 §C): its row set comes from Shot->ShotPrims, not the tree, so
 	// it only cares about batches that can change liveness/identity/name of prims it already
@@ -143,6 +171,13 @@ protected:
 
 	TSharedPtr<SListView<FName>> Prim_List;
 	TMap<FName, TSharedPtr<SListView<TObjectPtr<UTheatreTakeBase>>>> Take_Lists;
+
+	/** doc 55 PF2/5.1 / F-10 fix: per-prim MERGED take arrays (ActorTakes/CameraTakes for the prim,
+	 *  followed by that prim's GenAnimTakes), owned here rather than handed out as a raw pointer into
+	 *  UTheatreShots::ActorTakesMap/CameraTakesMap. The TSharedRef indirection keeps each prim's array
+	 *  address stable across TMap growth (SListView holds the raw TArray* from RebuildMergedTakes'
+	 *  time; if the TMap itself reallocates, the TSharedRef's target does not move). */
+	TMap<FName, TSharedRef<TArray<TObjectPtr<UTheatreTakeBase>>>> MergedTakes;
 
 	EPrimFiltersType PrimFilter = EPrimFiltersType::None;
 

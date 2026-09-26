@@ -22,7 +22,12 @@ enum class ETheatreTakeType : uint8
 	WaypointTake,
 	AnimationTake,
 	CameraControllerTake,
-	CameraVCamTake
+	CameraVCamTake,
+	// APPENDED, never inserted -- this is a serialized enum (doc 53 S10.1). GenAnimTake objects are
+	// never added to UTheatreShots::ActorTakes/CameraTakes (doc 51 D16(14)/doc 54 Option C), so this
+	// value is written to a package only in the sense that a UTheatreGenAnimTake's own TakeType field
+	// carries it in memory -- it is never itself the type of anything ActorTakes/CameraTakes holds.
+	GenAnimTake
 };
 
 
