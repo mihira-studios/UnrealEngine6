@@ -95,7 +95,7 @@ private:
 	 *  the console's pilot mechanism never calls GetCameraView(), so
 	 *  UCineCameraComponent::UpdateCameraLens() -- where the ENGINE would normally recompute focus
 	 *  distance from FocusSettings.TrackingFocusSettings.ActorToTrack every frame -- never runs (the
-	 *  same gap TheatreCameraTake.cpp's own FCameraCaptureWorker::TimelineTick comment documents for
+	 *  same gap TheatreCameraTake.cpp's own FCameraCaptureWorker::SampleCamera comment documents for
 	 *  CurrentFocusDistance). ApplyFocusLock correctly sets FocusMethod=Tracking, but nothing was
 	 *  ever updating ManualFocusDistance to match it -- and ManualFocusDistance is exactly what
 	 *  SyncDepthOfFieldPreviewVolume/the DOF blur/the Advanced Settings debug planes all read (the

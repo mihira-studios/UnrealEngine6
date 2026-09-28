@@ -112,7 +112,7 @@ void FVCamCaptureWorker::TimelineTick(FFrameNumber PrevFrame, FFrameNumber NextF
 		const UCineCameraComponent* Cine = Cast<UCineCameraComponent>(CameraComponent);
 
 		// Record - handle condition where the first frame doesn't get recorded
-		// NOT Cine->CurrentFocusDistance -- see FCameraCaptureWorker::TimelineTick's comment
+		// NOT Cine->CurrentFocusDistance -- see FCameraCaptureWorker::SampleCamera's comment
 		// (TheatreCameraTake.cpp) for why: it's only computed inside UpdateCameraLens(), which never
 		// runs for a console-piloted (not view-targeted) camera, so it sits stale at 0 regardless of
 		// what the operator dials. FocusSettings.ManualFocusDistance is the value actually being edited.

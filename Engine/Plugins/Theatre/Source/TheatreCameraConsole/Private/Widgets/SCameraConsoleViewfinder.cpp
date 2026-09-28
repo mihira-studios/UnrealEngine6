@@ -386,7 +386,7 @@ FText SCameraConsoleViewfinder::GetFinderHudReadoutText() const
 	const float SensorHeightMm = Cine->Filmback.SensorHeight;
 	const float FocalLengthMm = Cine->CurrentFocalLength;
 	const float Aperture = Cine->CurrentAperture;
-	// NOT Cine->CurrentFocusDistance -- see FCameraCaptureWorker::TimelineTick's comment
+	// NOT Cine->CurrentFocusDistance -- see FCameraCaptureWorker::SampleCamera's comment
 	// (TheatreCameraTake.cpp) for why: it's only computed inside UpdateCameraLens(), which never runs
 	// for a console-piloted (not view-targeted) camera, so it reads stale/0 regardless of the dial.
 	const float FocusDistanceCm = Cine->FocusSettings.ManualFocusDistance;
