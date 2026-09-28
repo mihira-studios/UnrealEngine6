@@ -5,6 +5,7 @@
 #include "CoreMinimal.h"
 #include "EditorSubsystem.h"
 #include "TheatreGenAnimProximityTypes.h"
+#include "Blocking/TheatreGenAnimEdit.h"
 #include "TheatreGenAnimEditorSubsystem.generated.h"
 
 class ATheatreGenAnimMarkHandle;
@@ -94,9 +95,21 @@ public:
 	 *  (doc 55 S4.4 pattern, matching STheatreWaypointPanel's row lambdas). */
 	FSimpleMulticastDelegate OnCardStateChanged;
 
+	/** OnDone for every GenAnim write the card, the mark handles and viewport placement start. A refusal (bake
+	 *  running, stale take, Python error) is kept as GetLastEditError for the card footer; a success clears it. */
+	FOnTheatreGenAnimEditDone MakeEditDone();
+	const FString& GetLastEditError() const { return LastEditError; }
+
 private:
 	void HandleSectionSelectionChanged();
 	void HandleShotLoaded(UTheatreShots* Shot);
+	/** Marks, paths and handles are shot-scoped: everything drawn is destroyed on exit and rebuilt
+	 *  by HandleShotLoaded on the next enter, so no other shot's marks leak into scene/set design. */
+	void HandleShotUnloaded(UTheatreShots* Shot);
+	/** New map / world torn down: tear down like a shot exit and stay dark until the next shot load. */
+	void HandleMapChange(uint32 MapChangeFlags);
+	/** The shared teardown behind shot exit and map change: card, handles, subscription, cache, preview actor. */
+	void TearDownShotScope();
 	void HandleObjectPropertyChanged(UObject* Object, struct FPropertyChangedEvent& Event);
 	void HandleEditorSelectionChanged(UObject* SelectionObject);
 	void HandleGenAnimTakesChanged();
@@ -105,7 +118,8 @@ private:
 		const TArray<FString>& Warnings, const FString& CachePath, bool bActivated);
 
 	void BeginEditing(UTheatreGenAnimTake* Take);
-	void EndEditing();
+	/** bRefresh=false when the caller redraws itself (BeginEditing) or destroys the drawing (teardown). */
+	void EndEditing(bool bRefresh = true);
 
 	void MountCard();
 	void UnmountCard();
@@ -117,6 +131,7 @@ private:
 	ATheatreGenAnimMarkHandle* FindHandleForMark(const FString& MarkName) const;
 
 	void EnsurePreviewActor();
+	void DestroyPreviewActor();
 	/** Rebuilds every drawn entry (carded take's real path, templated/ghost others, proximity
 	 *  lines) from the current shot's GenAnimTakes. Runs regardless of whether a card is open. */
 	void RefreshPathAndGhosts();
@@ -155,6 +170,8 @@ private:
 
 	FDelegateHandle SelectionChangedHandle;
 	FDelegateHandle ShotLoadedHandle;
+	FDelegateHandle ShotUnloadedHandle;
+	FDelegateHandle MapChangeHandle;
 	FDelegateHandle ObjectPropertyChangedHandle;
 	FDelegateHandle EditorSelectionChangedHandle;
 	FDelegateHandle GenAnimTakesChangedHandle;
@@ -163,4 +180,10 @@ private:
 
 	bool bPlacementArmed = false;
 	bool bShowOtherTakes = true;
+	/** Set on map change / Deinitialize, cleared by HandleShotLoaded: RefreshPathAndGhosts draws (and spawns the
+	 *  preview actor) only while false, so nothing respawns into a world the current shot does not belong to. */
+	bool bSuspendedUntilShotLoad = false;
+
+	void ReportEditResult(const FTheatreGenAnimEditResult& Result);
+	FString LastEditError;
 };

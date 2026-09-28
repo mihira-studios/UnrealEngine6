@@ -466,12 +466,8 @@ void STimelineOutliner::ActivateCameraForShot(UTheatreShots* CurrentShot, const 
 			CurrentShot->FixUpDegenerateCameraFocusDistances();
 
 			ViewportService->SetPilotActor(CameraActor);
-
-			// Per explicit user request: this switch should also kill any active stock
-			// "camera preview" PIP -- redundant with the pilot lock above (a camera being
-			// piloted is already excluded from that preview), but forced explicitly anyway
-			// so nothing lingers regardless of engine-internal exclusion behavior.
-			UTheatreStatics::SetCameraPreviewEnabled(false);
+			// No camera-preview PIP change here: PIPs are suppressed ONLY while the Camera Console is open, and
+			// the console owns that (BeginConsolePilot / RestoreConsolePilot) - lead ruling 2026-09-28.
 		}
 	}
 }
@@ -503,7 +499,7 @@ void STimelineOutliner::PilotCameraByPrimPath(const FString& Prim)
 	if (ITheatreViewportService* ViewportService = GetTheatreViewportService())
 	{
 		ViewportService->SetPilotActor(CameraActor);
-		UTheatreStatics::SetCameraPreviewEnabled(false);
+		// No PIP change: the Camera Console alone suppresses it, only while open (see ActivateCameraForShot above).
 	}
 }
 

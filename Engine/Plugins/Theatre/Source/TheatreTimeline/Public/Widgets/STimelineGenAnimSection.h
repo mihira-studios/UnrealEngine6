@@ -44,6 +44,9 @@ protected:
 	 *  paint (PF2b) - never cached on this widget or on the projection. */
 	bool IsBakingThisTake() const;
 
+	/** The take is alive and Section (a view INTO it) is safe to dereference or hand out. */
+	bool HasLiveSection() const { return WeakTake.IsValid() && Section.IsValid(); }
+
 private:
 	TWeakObjectPtr<UTheatreGenAnimTake> WeakTake;
 

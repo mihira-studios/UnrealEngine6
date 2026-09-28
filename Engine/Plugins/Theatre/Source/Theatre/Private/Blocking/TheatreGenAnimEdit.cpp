@@ -14,7 +14,9 @@
 #include "Containers/Ticker.h"
 #include "Dom/JsonObject.h"
 #include "Dom/JsonValue.h"
+#include "Framework/Notifications/NotificationManager.h"
 #include "Interfaces/IPluginManager.h"
+#include "Widgets/Notifications/SNotificationList.h"
 #include "Misc/Change.h"
 #include "Misc/ITransaction.h"
 #include "Misc/Paths.h"
@@ -52,93 +54,9 @@ namespace
 	// So this fetches the raw repr() text directly via the same UTheatreStatics::TheatreExecutePythonCmdJson
 	// entry point CallPython itself uses (that method's own header comment: "Callers still need to reverse
 	// the repr() escaping themselves"), and reverses Python's repr() escaping with the IDENTICAL algorithm
-	// CallPython uses (TheatreGenAnimDispatch.cpp's UnescapePythonStrRepr, copied verbatim below rather than
-	// shared, because that function is `static` / file-local in a file outside this file's Phase F
-	// ownership - TheatreGenAnimDispatch.{h,cpp} are not in the W-CORE file list for this phase).
+	// CallPython uses (TheatreGenAnim::UnescapePythonStrRepr, TheatreGenAnimDispatch.h - one shared copy; a
+	// second file-local definition was a unity-build redefinition waiting to happen).
 	// =====================================================================================================
-	bool UnescapePythonStrRepr(const FString& InRepr, FString& OutValue, FString& OutError)
-	{
-		FString Trimmed = InRepr;
-		Trimmed.TrimStartAndEndInline();
-		if (Trimmed.Len() < 2)
-		{
-			OutError = FString::Printf(TEXT("repr text too short to be a quoted Python string: '%s'"), *InRepr);
-			return false;
-		}
-
-		const TCHAR Quote = Trimmed[0];
-		if ((Quote != TEXT('\'') && Quote != TEXT('"')) || Trimmed[Trimmed.Len() - 1] != Quote)
-		{
-			OutError = FString::Printf(TEXT("repr text is not a quoted Python string: '%s'"), *InRepr);
-			return false;
-		}
-
-		const int32 ContentEnd = Trimmed.Len() - 1; // exclusive; Trimmed[ContentEnd] is the closing quote
-		OutValue.Reset(Trimmed.Len());
-
-		auto HexDigit = [](TCHAR C) -> int32
-		{
-			if (C >= TEXT('0') && C <= TEXT('9')) return C - TEXT('0');
-			if (C >= TEXT('a') && C <= TEXT('f')) return 10 + (C - TEXT('a'));
-			if (C >= TEXT('A') && C <= TEXT('F')) return 10 + (C - TEXT('A'));
-			return -1;
-		};
-
-		for (int32 i = 1; i < ContentEnd; ++i)
-		{
-			const TCHAR C = Trimmed[i];
-			if (C != TEXT('\\'))
-			{
-				OutValue.AppendChar(C);
-				continue;
-			}
-			++i;
-			if (i >= ContentEnd)
-			{
-				OutError = FString::Printf(TEXT("repr text ends with a dangling backslash: '%s'"), *InRepr);
-				return false;
-			}
-			const TCHAR Esc = Trimmed[i];
-			switch (Esc)
-			{
-			case TEXT('\\'): OutValue.AppendChar(TEXT('\\')); break;
-			case TEXT('\''): OutValue.AppendChar(TEXT('\'')); break;
-			case TEXT('"'):  OutValue.AppendChar(TEXT('"'));  break;
-			case TEXT('n'):  OutValue.AppendChar(TEXT('\n')); break;
-			case TEXT('r'):  OutValue.AppendChar(TEXT('\r')); break;
-			case TEXT('t'):  OutValue.AppendChar(TEXT('\t')); break;
-			case TEXT('a'):  OutValue.AppendChar(static_cast<TCHAR>(0x07)); break;
-			case TEXT('b'):  OutValue.AppendChar(static_cast<TCHAR>(0x08)); break;
-			case TEXT('f'):  OutValue.AppendChar(static_cast<TCHAR>(0x0C)); break;
-			case TEXT('v'):  OutValue.AppendChar(static_cast<TCHAR>(0x0B)); break;
-			case TEXT('0'):  OutValue.AppendChar(static_cast<TCHAR>(0x00)); break;
-			case TEXT('x'):
-				{
-					if (i + 2 >= ContentEnd)
-					{
-						OutError = FString::Printf(TEXT("truncated \\x escape in repr text: '%s'"), *InRepr);
-						return false;
-					}
-					const int32 Hi = HexDigit(Trimmed[i + 1]);
-					const int32 Lo = HexDigit(Trimmed[i + 2]);
-					if (Hi < 0 || Lo < 0)
-					{
-						OutError = FString::Printf(TEXT("malformed \\x escape in repr text: '%s'"), *InRepr);
-						return false;
-					}
-					OutValue.AppendChar(static_cast<TCHAR>((Hi << 4) | Lo));
-					i += 2;
-					break;
-				}
-			default:
-				OutValue.AppendChar(TEXT('\\'));
-				OutValue.AppendChar(Esc);
-				break;
-			}
-		}
-		return true;
-	}
-
 	bool FetchRawSnapshotString(const FString& Cmd, const TSharedRef<FJsonObject>& Kwargs, FString& OutSnapshot, FString& OutError)
 	{
 		OutSnapshot.Reset();
@@ -153,7 +71,7 @@ namespace
 			return false;
 		}
 		FString UnescapeError;
-		if (!UnescapePythonStrRepr(Wire, OutSnapshot, UnescapeError))
+		if (!TheatreGenAnim::UnescapePythonStrRepr(Wire, OutSnapshot, UnescapeError))
 		{
 			OutError = FString::Printf(TEXT("%s: %s"), *Cmd, *UnescapeError);
 			return false;
@@ -280,6 +198,43 @@ namespace
 		}
 	}
 
+	// ---- per-take undo-history invalidation ------------------------------------------------------------
+	//
+	// UE's undo buffer has already moved when Apply/Revert run, so a restore that is REFUSED (the take's marks
+	// changed outside this service - console, agent /exec - so USD is at neither the step's expected state nor
+	// its target) leaves the buffer and USD out of step for every older step of that take too. Rather than let
+	// each later Ctrl+Z fail in turn behind a normal-looking "Undo GenAnim: ..." message, a refusal bumps the
+	// take's generation: every step recorded under an older generation reports HasExpired, and UE skips them
+	// all silently. New edits record the new generation and are undoable as normal.
+
+	TMap<FGuid, int32>& GetTakeUndoGenerations()
+	{
+		static TMap<FGuid, int32> Generations;
+		return Generations;
+	}
+
+	int32 GetTakeUndoGeneration(const FGuid& TakeGuid)
+	{
+		const int32* Found = GetTakeUndoGenerations().Find(TakeGuid);
+		return Found ? *Found : 0;
+	}
+
+	void InvalidateTakeUndoHistory(const FGuid& TakeGuid, const FString& TakePath, const FString& Why)
+	{
+		++GetTakeUndoGenerations().FindOrAdd(TakeGuid);
+		UE_LOG(LogTheatreGenAnimEdit, Warning, TEXT("GenAnim undo history for %s cleared: %s"), *TakePath, *Why);
+
+		FNotificationInfo Info(FText::Format(
+			NSLOCTEXT("TheatreGenAnimEdit", "UndoHistoryCleared", "Undo history for {0} was cleared: its marks changed outside the card (console, agent or another edit)."),
+			FText::FromString(LastPathComponent(TakePath))));
+		Info.ExpireDuration = 6.0f;
+		Info.bUseSuccessFailIcons = true;
+		if (TSharedPtr<SNotificationItem> Item = FSlateNotificationManager::Get().AddNotification(Info))
+		{
+			Item->SetCompletionState(SNotificationItem::CS_Fail);
+		}
+	}
+
 	// ---- FTheatreGenAnimSnapshotChange (doc 55 section 3.2 / 6.3) --------------------------------------
 
 	class FTheatreGenAnimSnapshotChange : public FCommandChange
@@ -292,6 +247,8 @@ namespace
 		FString Before;
 		FString After;
 		FString Label;
+		/** GetTakeUndoGeneration(TakeGuid) when recorded; a later refusal bumps it and expires this step. */
+		int32 Generation = 0;
 
 		virtual void Apply(UObject* /*Object*/) override
 		{
@@ -307,6 +264,18 @@ namespace
 
 		virtual bool HasExpired(UObject* /*Object*/) const override
 		{
+			// A refusal invalidated this take's history (see InvalidateTakeUndoHistory).
+			if (GetTakeUndoGeneration(TakeGuid) != Generation)
+			{
+				return true;
+			}
+			// During a bake (whole editor on fake time) GenAnim steps are skipped, never applied. Undo is already
+			// stopped by the baker's undo barrier; this covers redo. A skipped step replayed later is harmless:
+			// restore_gen_anim_marks treats "already at the target" as a no-op success.
+			if (TheatreGenAnim::Edit::IsLocked(nullptr))
+			{
+				return true;
+			}
 			UTheatreTimeline* Timeline = GEditor ? GEditor->GetEditorSubsystem<UTheatreTimeline>() : nullptr;
 			UTheatreShots* Shot = Timeline ? Timeline->GetCurrentShot() : nullptr;
 			if (!Shot)
@@ -349,21 +318,20 @@ namespace
 			const FString CapturedTarget = Target;
 			const FString CapturedExpected = Expected;
 			const FString VerbStr = Verb;
+			const FGuid CapturedTakeGuid = TakeGuid;
 
-			// F2 integration: undo/redo pressed DURING a bake is refused and logged (doc 55 section 6.5 /
-			// 6.6 step 7), never held. W-CORE's version queued it behind IsGateOpen's IsLocked() term,
-			// so the restore ran silently the moment the bake finished and immediately turned the
-			// just-baked take STALE. The undo-buffer position still moves (FTransBuffer has already
-			// committed to the step); a later redo/undo of this step is then guarded by expected_current
-			// like any other out-of-sync step.
+			// F2 integration: undo/redo pressed DURING a bake is refused (doc 55 section 6.5 / 6.6 step 7), never
+			// held - queueing it ran the restore silently when the bake finished and turned the just-baked take
+			// STALE. Normally unreachable now (HasExpired is true while locked, and the baker holds an undo
+			// barrier), so reaching it means the buffer moved without the restore: invalidate, don't desync.
 			FString LockedWhy;
 			if (TheatreGenAnim::Edit::IsLocked(&LockedWhy))
 			{
-				UE_LOG(LogTheatreGenAnimEdit, Warning, TEXT("GenAnim %s refused for %s: %s"), *VerbStr, *CapturedTakePath, *LockedWhy);
+				InvalidateTakeUndoHistory(CapturedTakeGuid, CapturedTakePath, FString::Printf(TEXT("%s refused: %s"), *VerbStr, *LockedWhy));
 				return;
 			}
 
-			RunOrDefer([CapturedStagePath, CapturedShotId, CapturedTakePath, CapturedTarget, CapturedExpected, VerbStr](bool /*bWasDeferred*/)
+			RunOrDefer([CapturedStagePath, CapturedShotId, CapturedTakePath, CapturedTarget, CapturedExpected, VerbStr, CapturedTakeGuid](bool /*bWasDeferred*/)
 			{
 				const TSharedRef<FJsonObject> Kwargs = MakeShared<FJsonObject>();
 				Kwargs->SetStringField(TEXT("stage_path"), CapturedStagePath);
@@ -378,7 +346,9 @@ namespace
 				const bool bOk = TheatreGenAnim::CallPython(TEXT("animlib.restore_gen_anim_marks"), Kwargs, Result, PyError);
 				if (!bOk)
 				{
-					UE_LOG(LogTheatreGenAnimEdit, Warning, TEXT("GenAnim %s refused for %s: %s"), *VerbStr, *CapturedTakePath, *PyError);
+					// USD is at neither this step's expected state nor its target ("already at target" is a no-op
+					// success in Python): every older step of this take is out of step too.
+					InvalidateTakeUndoHistory(CapturedTakeGuid, CapturedTakePath, FString::Printf(TEXT("%s refused: %s"), *VerbStr, *PyError));
 				}
 				else
 				{
@@ -518,6 +488,7 @@ namespace
 					Change->Before = Before;
 					Change->After = After;
 					Change->Label = VerbLabel;
+					Change->Generation = GetTakeUndoGeneration(Change->TakeGuid);
 					GUndo->StoreUndo(Service, MoveTemp(Change));
 					Result.bUndoable = true;
 				}

@@ -215,7 +215,12 @@ public:
 	
 	/* Fires when a shot is loaded */
 	FShotPayloadDelegate OnShotLoaded;
-	
+
+	/* Fires when the current shot is unloaded (exit to scene view / set design). GetCurrentShot() is
+	 * already null by the time it fires. Shot-scoped viewport state (marks, paths, handles) must tear
+	 * down here - OnShotLoaded only covers shot-to-shot switches. */
+	FShotPayloadDelegate OnShotUnloaded;
+
 	/* Flag indicating if a section is currently recording */
 	bool bIsRecording = false;
 	
@@ -275,6 +280,15 @@ public:
 	UTheatreShots* LoadShot(const FName& ShotName);
 	bool BufferShot();
 	bool UnloadShot();
+
+	/**
+	 * False while leaving the current shot must not happen - today, while a GenAnim bake runs (exiting would
+	 * flatten/unload the shot under the bake and play the old take in scene mode). OutReason (optional) gets a
+	 * user-facing reason. Every "leave the shot" entry point checks this - the Scene button and the Set/Shot
+	 * Design switch are disabled on it, ExitToSceneView and LoadShot refuse on it. UnloadShot itself does not
+	 * (the baker also cancels on OnShotUnloaded as a backstop for anything that bypasses the entry points).
+	 */
+	bool CanLeaveCurrentShot(FText* OutReason = nullptr) const;
 	
 	/** 
 	 * Recompute in-memory Shot->StartFrame for every shot in CurrentScene 

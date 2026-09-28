@@ -63,7 +63,7 @@
 
 DEFINE_LOG_CATEGORY_STATIC(LogTheatreGenAnimDispatch, Log, All);
 
-namespace
+namespace TheatreGenAnim
 {
 	/**
 	 * Reverse CPython's str.__repr__ output back to the raw string it represents. See this file's

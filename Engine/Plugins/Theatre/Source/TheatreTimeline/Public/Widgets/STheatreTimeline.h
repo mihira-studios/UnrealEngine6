@@ -30,7 +30,9 @@ public:
 	SLATE_END_ARGS()
 	
 	void Construct(const FArguments& InArgs);
-	void ExitToSceneView();
+	/** Leaves the current shot for scene view. False (nothing changed) when the timeline refuses to leave the
+	 *  shot - UTheatreTimeline::CanLeaveCurrentShot, e.g. during a GenAnim bake. */
+	bool ExitToSceneView();
 	
 protected:
 	

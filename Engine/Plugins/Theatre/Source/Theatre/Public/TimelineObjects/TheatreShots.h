@@ -62,8 +62,12 @@ public:
 	 * ActorTakes/CameraTakes above -- doing so would serialise bake state into this shot's .uasset via
 	 * SaveShot, which D2/D16(14) forbid. Managed entirely by the TheatreGenAnim:: free functions in
 	 * TheatreGenAnimTake.h/.cpp; UTheatreShots itself never mutates this map directly.
+	 *
+	 * NonTransactional as well as Transient: the undo transactor records Transient properties anyway, so
+	 * undoing any unrelated shot->Modify() (AddActor, other take types) would roll this projection back to
+	 * a stale snapshot - takes vanishing or deleted ones resurrecting. GenAnim undo lives in TheatreGenAnimEdit.
 	 */
-	UPROPERTY(Transient)
+	UPROPERTY(Transient, NonTransactional)
 	TMap<FGuid, TObjectPtr<UTheatreGenAnimTake>> GenAnimTakes;
 
 	/** Broadcast once per TheatreGenAnim::RefreshProjection call, after GenAnimTakes has settled. For

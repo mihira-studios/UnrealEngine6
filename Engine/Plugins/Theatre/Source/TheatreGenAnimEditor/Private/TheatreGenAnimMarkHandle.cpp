@@ -2,6 +2,9 @@
 
 #include "TheatreGenAnimMarkHandle.h"
 
+#include "Editor.h"
+#include "TheatreGenAnimEditorSubsystem.h"
+
 #include "Blocking/TheatreGenAnimEdit.h"
 #include "Components/StaticMeshComponent.h"
 #include "Engine/StaticMesh.h"
@@ -21,6 +24,7 @@ namespace
 ATheatreGenAnimMarkHandle::ATheatreGenAnimMarkHandle()
 {
 	PrimaryActorTick.bCanEverTick = false;
+	bIsEditorOnlyActor = true;
 
 	RootComponent = CreateDefaultSubobject<USceneComponent>("RootComponent");
 
@@ -46,6 +50,13 @@ void ATheatreGenAnimMarkHandle::InitialiseHandle(UTheatreGenAnimTake* InTake, co
 {
 	OwningTake = InTake;
 	MarkName = InMarkName;
+	LastCommittedLocation = GetActorLocation();
+}
+
+void ATheatreGenAnimMarkHandle::SyncToMarkLocation(const FVector& MarkLocation)
+{
+	SetActorLocation(MarkLocation);
+	LastCommittedLocation = MarkLocation;
 }
 
 void ATheatreGenAnimMarkHandle::CommitLocation()
@@ -54,6 +65,14 @@ void ATheatreGenAnimMarkHandle::CommitLocation()
 	UTheatreShots* Shot = Take ? Take->GetParentShot() : nullptr;
 	if (!Take || !Shot || MarkName.IsEmpty())
 	{
+		return;
+	}
+
+	// Same drag end reported twice (see LastCommittedLocation): nothing new to commit.
+	if (LastCommittedLocation.Equals(GetActorLocation(), 0.01))
+	{
+		UE_LOG(LogTheatreGenAnimEditor, Verbose, TEXT("[%s] Mark %s commit skipped: already committed from here"),
+			*Take->GetTakePath(), *MarkName);
 		return;
 	}
 
@@ -82,11 +101,13 @@ void ATheatreGenAnimMarkHandle::CommitLocation()
 
 	FTheatreGenAnimMarkEdit Edit;
 	Edit.LocationUE = GetActorLocation();
+	LastCommittedLocation = GetActorLocation();
 
 	// Fire-and-forget: the edit service (TheatreGenAnimEdit.h) owns the undo snapshot, the deferral
 	// when a gizmo transaction is still open (F-2/U2), and the RefreshProjection that repositions
 	// this handle back onto the projected mark once the write lands.
-	TheatreGenAnim::Edit::SetMark(Shot, Take->GetTakePath(), MarkName, Edit);
+	UTheatreGenAnimEditorSubsystem* Editor = GEditor ? GEditor->GetEditorSubsystem<UTheatreGenAnimEditorSubsystem>() : nullptr;
+	TheatreGenAnim::Edit::SetMark(Shot, Take->GetTakePath(), MarkName, Edit, Editor ? Editor->MakeEditDone() : FOnTheatreGenAnimEditDone());
 }
 
 #if WITH_EDITOR
@@ -97,5 +118,11 @@ void ATheatreGenAnimMarkHandle::PostEditMove(bool bFinished)
 	{
 		CommitLocation();
 	}
+}
+
+bool ATheatreGenAnimMarkHandle::CanDeleteSelectedActor(FText& OutReason) const
+{
+	OutReason = NSLOCTEXT("TheatreGenAnimEditor", "MarkHandleNoDelete", "Delete GenAnim marks from the take card, not the viewport.");
+	return false;
 }
 #endif

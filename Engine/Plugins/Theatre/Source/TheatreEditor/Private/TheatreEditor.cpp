@@ -1899,7 +1899,21 @@ TSharedRef<SWidget> FTheatreEditorModule::BuildModeSwitch()
 	//   left  (Set Design)  -> ExitShotDesign  + show Asset Library bottom strip + remove Timeline
 	//   right (Shot Design) -> EnterShotDesign + hide Asset Library + dock Timeline bottom strip
 	// bRightActive(false) starts on Set Design, mirroring the old bIsToggled(false).
-	return SNew(STheatreToggleSwitch)
+	// Filled after construction so the OnSwitched lambda can snap the pill back if leaving the shot is refused.
+	TSharedRef<TWeakPtr<STheatreToggleSwitch>> WeakSwitchHolder = MakeShared<TWeakPtr<STheatreToggleSwitch>>();
+	TSharedRef<STheatreToggleSwitch> ModeSwitch = SNew(STheatreToggleSwitch)
+	// Leaving Shot Design leaves the shot; refused mid-bake (UTheatreTimeline::CanLeaveCurrentShot).
+	.IsEnabled_Lambda([]() -> bool
+	{
+		const UTheatreTimeline* TSS = GEditor ? GEditor->GetEditorSubsystem<UTheatreTimeline>() : nullptr;
+		return !TSS || TSS->CanLeaveCurrentShot();
+	})
+	.ToolTipText_Lambda([]() -> FText
+	{
+		const UTheatreTimeline* TSS = GEditor ? GEditor->GetEditorSubsystem<UTheatreTimeline>() : nullptr;
+		FText Reason;
+		return TSS && !TSS->CanLeaveCurrentShot(&Reason) ? Reason : FText::GetEmpty();
+	})
 	.Height(30.f)
 	.SegmentWidth(120.f)
 	.CornerRadius(15.f)
@@ -1914,8 +1928,25 @@ TSharedRef<SWidget> FTheatreEditorModule::BuildModeSwitch()
 	.RightIcon(FTheatreAppStyle::Get().GetBrush("Theatre.Icons.WaypointTake"))   // placeholder icon - see report
 	.ActiveColor(FTheatreAppStyle::Get().GetColor("Theatre.Colours.Accent"))
 	.bRightActive(false)
-	.OnSwitched_Lambda([this](bool bShotDesign)
+	.OnSwitched_Lambda([this, WeakSwitchHolder](bool bShotDesign)
 	{
+		if (!bShotDesign)
+		{
+			// Defence in depth behind IsEnabled: never half-leave the shot (ExitShotDesign + panel swap without
+			// the timeline actually exiting).
+			const UTheatreTimeline* TSS = GEditor ? GEditor->GetEditorSubsystem<UTheatreTimeline>() : nullptr;
+			FText Reason;
+			if (TSS && !TSS->CanLeaveCurrentShot(&Reason))
+			{
+				UE_LOG(LogTemp, Warning, TEXT("Set Design switch refused: %s"), *Reason.ToString());
+				if (TSharedPtr<STheatreToggleSwitch> Switch = WeakSwitchHolder->Pin())
+				{
+					Switch->SetRightActive(true, /*bBroadcast=*/false);
+				}
+				return;
+			}
+		}
+
 		if (bShotDesign)
 		{
 			UE_LOG(LogTemp, Warning, TEXT("[DEBUG] SwitchMode: SHOT"));
@@ -2017,9 +2048,11 @@ TSharedRef<SWidget> FTheatreEditorModule::BuildModeSwitch()
 			UTheatreStatics::SetShotDesignModeFlag(false);
 			SetTimelinePanelVisible(false);
 			SetAssetLibraryChipVisible(true);
-			
+
 		}
 	});
+	*WeakSwitchHolder = ModeSwitch;
+	return ModeSwitch;
 }
 
 

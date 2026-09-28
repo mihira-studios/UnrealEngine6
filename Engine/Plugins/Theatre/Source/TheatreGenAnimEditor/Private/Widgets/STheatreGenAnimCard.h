@@ -4,6 +4,7 @@
 
 #include "CoreMinimal.h"
 #include "Widgets/SCompoundWidget.h"
+#include "Blocking/TheatreGenAnimEdit.h"
 
 class SVerticalBox;
 class UTheatreGenAnimEditorSubsystem;
@@ -38,6 +39,8 @@ private:
 	UTheatreGenAnimEditorSubsystem* GetEditor() const;
 	UTheatreGenAnimTake* GetTake() const;
 	class UTheatreGenAnimBaker* GetBaker() const;
+	/** OnDone for a card write: a refusal lands in the footer (via the editor subsystem), not only the log. */
+	FOnTheatreGenAnimEditDone EditDone() const;
 	bool IsThisTakeBaking() const;
 
 	/** Rebuilds the row widget SET only if the carded take, its ordered mark-name list, or the

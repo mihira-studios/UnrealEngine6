@@ -51,14 +51,16 @@ namespace TheatreGenAnimBakeCommon
 	// Ground-trace ignore list
 	// ---------------------------------------------------------------------------------------------------------------
 
-	TArray<TWeakObjectPtr<UPrimitiveComponent>> GatherCharacterComponents(UWorld* World, FString* OutWarning)
+	TArray<TWeakObjectPtr<UPrimitiveComponent>> GatherCharacterComponents(UWorld* World, FString* OutWarning, AUsdStageActor* StageActor)
 	{
 		TArray<TWeakObjectPtr<UPrimitiveComponent>> Out;
-		AUsdStageActor* StageActor = nullptr;
-		for (TActorIterator<AUsdStageActor> It(World); It; ++It)
+		if (!StageActor)
 		{
-			StageActor = *It;
-			break;
+			for (TActorIterator<AUsdStageActor> It(World); It; ++It)
+			{
+				StageActor = *It;
+				break;
+			}
 		}
 		if (!StageActor)
 		{
@@ -114,6 +116,9 @@ namespace TheatreGenAnimBakeCommon
 
 		FActorSpawnParameters SpawnParams;
 		SpawnParams.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+		// Transient: a level save mid-bake must never write the proxy into the .umap. Deliberately NOT hidden from
+		// the outliner - a leftover proxy has to stay findable so it can be deleted (the baker refuses while one exists).
+		SpawnParams.ObjectFlags |= RF_Transient;
 		ATheatreCharacterProxy* Actor = World->SpawnActor<ATheatreCharacterProxy>(ProxyClass,
 			Params.StartFeet + FVector(0.0, 0.0, AgentHeightCm * 0.5), Params.Rotation, SpawnParams);
 		if (!Actor)
@@ -121,6 +126,10 @@ namespace TheatreGenAnimBakeCommon
 			OutError = TEXT("spawn failed.");
 			return nullptr;
 		}
+#if WITH_EDITOR
+		// Gizmo-locked: a drag mid-run is a silent trajectory jump. Code-driven movement is unaffected.
+		Actor->SetLockLocation(true);
+#endif
 
 		UTheatreNavDriverComponent* Driver = Actor->GetNavDriver();
 		UTheatrePathFollowingComponent* PathFollow = Actor->GetComponentByClass<UTheatrePathFollowingComponent>();

@@ -2,6 +2,7 @@
 
 #include "TheatreGenAnimTrajectoryCache.h"
 
+#include "Algo/BinarySearch.h"
 #include "Dom/JsonObject.h"
 #include "Dom/JsonValue.h"
 #include "Serialization/JsonReader.h"
@@ -128,16 +129,10 @@ bool FTheatreGenAnimTrajectorySample::SampleAtFrame(int32 Frame, FVector& OutLoc
 
 	// Frames are sampled every frame_step frames (doc 53) - find the nearest sample at or before
 	// Frame rather than interpolating, matching the "hold its first/last sample" rule at the ends.
-	for (int32 i = Frames.Num() - 1; i >= 0; --i)
-	{
-		if (Frames[i] <= Frame)
-		{
-			OutLocation = LocationsUE[i];
-			return true;
-		}
-	}
-
-	OutLocation = LocationsUE[0];
+	// Binary search (Frames is ascending): proximity calls this once per frame of the union for every
+	// pair, so the old backward linear scan made each pair O(F^2).
+	const int32 FirstAfter = Algo::UpperBound(Frames, Frame);  // > 0 here: Frame > Frames[0]
+	OutLocation = LocationsUE[FMath::Max(FirstAfter - 1, 0)];
 	return true;
 }
 

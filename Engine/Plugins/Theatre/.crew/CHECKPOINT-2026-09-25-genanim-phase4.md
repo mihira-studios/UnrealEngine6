@@ -136,3 +136,76 @@ UE named the new anim asset AS_Animation2 (no clobber of AS_Animation) - still v
 Disk leftovers: empty genanim_ab484029_v001/ folder, unreferenced v002 cache (versions immutable; no prune tool yet).
 NEXT: Phase F (card UI per D15 + mock) then G (QA). Carry into F: persistent nav/agent settings (drift cries wolf after restart),
 GenAnim undo (none today), cache-version prune tool, GOAL arrives ~1 frame early vs prediction (watch), multi-character check.
+
+## PHASE F — BUILT + LEAD-TESTED 2026-09-26 — RESUME HERE
+Lead, after building and using it: "ran it, tested it, brilliant stuff!" (covers the take delete / prune / create flow and the
+card + timeline UI as exercised; individual items not itemised by the lead - see REMAINING for what has no explicit result yet).
+Design: .crew/design/55-phase-f-design.md (PF1-PF18, orchestrator/architect decisions, lead may veto). PF8 RATIFIED = doc 51 D21.
+Built: TheatreGenAnimEditor module (card STheatreGenAnimCard, mark handles, path component, proximity, trajectory cache, editor
+subsystem), timeline bar STimelineGenAnimSection + per-prim merged takes in STimelineOutliner, UTheatreGenAnimSettings
+(Project Settings > "Theatre GenAnim & Navigation", Config=Theatre, pushes into CVars at project-setting priority),
+TheatreGenAnimEdit (snapshot -> write -> snapshot, FCommandChange undo), console: Theatre.GenAnim.Prune [slot|*] [apply],
+.ProbeRoot, .Settings.Dump, .Settings.Reapply. theatre_py: 428 pass / 1 known; theatre_tools.json 120 tools.
+Compile fixes (main session + F2 worker): FFrameNumber int32 cast (RoundToInt32), FTheatreGenAnimProximityWarning moved to
+Public/TheatreGenAnimProximityTypes.h, Textures/SlateIcon.h, TArray::Sort passes DEREFERENCED elements for pointer arrays.
+F2 integration worker was STOPPED by the lead's call (stalled 14 min, no edits after 17:00); files verified complete; build green.
+Pre-existing bug fixed: UTheatreTimeline::AddActor stand-in spawns no longer undoable.
+Skills: Theatre/.claude/skills is now a JUNCTION to C:\dev\python\theatre_py\skills (10 skills, single source).
+
+### REMAINING (as of 2026-09-26 EOD)
+A. Phase F items with NO explicit lead result yet (verify before calling F closed):
+   1. Undo/redo of a card or handle edit (FCommandChange path) - never exercised.
+   2. Persistent settings across an editor RESTART: take stays Fresh (no SolverDrift) and a bake runs with no agent CVars typed.
+   3. Timeline bar states: dirty hatching, BAKING n% fill, baked/active; bar <-> card selection sync.
+   4. Ghosts of other characters' takes + D10 proximity warnings (needs 2+ characters).
+B. Phase G (QA, not started): doc 51 acceptance + read-back + undo tests; baker automation tests (none exist).
+C. Carried open items:
+   - Two characters baked + active at once (AS_Animation / AS_Animation2 asset naming; proximity).
+   - GOAL arrives ~1 frame earlier than predicted (both bakes) - watch/tune.
+   - ball_l/ball_r exported at exactly 90deg while planted (0.08deg toe roll lost) - cosmetic.
+   - Deleting an ACTIVE take saves the whole lay layer (D20 "Accept for v1") - revisit after v1.
+   - Existing C++ Python call sites double backslashes in returned paths (repr) - separate ticket.
+   - Baker refuses sq01 as a temporary guard - lift when the lead says.
+   - manny_rig.usda overs (161 hard-coded bind matrices) - delete once the Maya export authors bind in skel space.
+   - Two phase-4 orchestrator decisions still un-reviewed by the lead: OD1-OD8 (RUN-STATE); PF1-PF18 (doc 55) except PF8.
+   - Code review: memory rule says code-reviewer stays OFF until the lead has tested - Phase F is now tested, so a
+     ue5-code-reviewer pass over Phase C/E/F is now permitted if the lead wants it.
+   - Docs: CLAUDE.md has no GenAnimTake section (commands, settings page, file layout, bake blocks).
+
+### ON NEXT RESUME — lead instructions (2026-09-26, verbatim: "keep these points for the next resume; i'll work on them
+### specifically; and fire up the code reviewer on the next resume too by default")
+1. FIRST ACTION: dispatch a code review (ue5-code-reviewer; read-only) over the GenAnimTake C++ written in Phases C/E/F:
+   Source/Theatre/{Public,Private}/TimelineObjects/TheatreGenAnimTake.*, Blocking/TheatreGenAnim{Baker,BakeCommon,SolveWorld,
+   Dispatch,Edit,Console,Solver,CacheWriter}.*, TheatreGenAnimSettings.*, Source/TheatreGenAnimEditor/**, and
+   Source/TheatreTimeline/**/{STimelineGenAnimSection,STimelineOutliner}.* (GenAnim parts). Report findings; no edits.
+2. The REMAINING list above (A1-A4, B, C) is the LEAD's work queue - support it with complete command blocks when asked;
+   do not re-plan or re-dispatch it unprompted.
+
+## 2026-09-28 session
+- Code review DONE (3 ue5-code-reviewer slices: take core, baker/solver, editor UI+timeline). Read-only; findings triaged in chat,
+  NOTHING from the reviews applied yet. Reviewer left an untracked memory file at Source/.claude/agent-memory/ue5-code-reviewer/ (lead to decide).
+- Lead feature fix APPLIED, UNBUILT: GenAnim marks/paths/handles are shot-scoped. UTheatreTimeline::UnloadShot now broadcasts new
+  OnShotUnloaded; UTheatreGenAnimEditorSubsystem::HandleShotUnloaded ends editing + destroys preview actor; UTheatreWaypointEditorSubsystem
+  ends editing on it too. GAP (both reviewers): UTheatreShots::OnShotUnload() has NO caller -> data layer (notice sub, GenAnimTakes) survives exit.
+- Proposed Batch 1 (awaiting lead go): core #2 dup UnescapePythonStrRepr (unity-build blocker), #3 GenAnimTakes NonTransactional, #4 call OnShotUnload;
+  baker #2 cancel on OnShotUnloaded, #3 refuse on stray proxies, #4 transient/locked proxy, #5 right stage actor, #12, #13;
+  UI #3 handle Delete/duplicate leaks, #4 map change -> unload path, #2 no teardown on re-click, #10 self-proximity, #11 bar weak guards, #14, #16.
+- Batch 2: core #1 undo dead-flag, #5-7 ActivateTake order + lock gating; UI #5-#9.
+- Test first: baker #1 STOP marks ~2s late (plausible; no STOP mark ever baked), baker #8 GOAL ~1f early.
+- Open questions to lead: shell exposes duplicate/copy? non-72Hz warn vs refuse (I recommend warn).
+- 2026-09-28 LATER: BATCH 1 APPLIED (lead go), UNBUILT. Plus lead ask: NO shot exit during a bake -> UTheatreTimeline::CanLeaveCurrentShot();
+  Scene breadcrumb + Set/Shot Design switch disabled with tooltip while baking; ExitToSceneView (now returns bool) + LoadShot(switch) refuse;
+  mode-switch lambda refuses + snaps pill back. Baker still cancels on OnShotUnloaded as a backstop (agent/python ExitShot bypasses the UI).
+  Deviation from reviewer: baker proxy is RF_Transient + gizmo-locked but NOT hidden from outliner (leftovers must stay findable).
+  Not done: TrajectoryCache.cpp's own UnescapePythonStrRepr copy (other module, no unity clash). Batch 2 + STOP/GOAL tests still open.
+- 2026-09-28 LATER: BATCH 1 lead-verified ("batch1 works"). BATCH 2 APPLIED, UNBUILT:
+  undo integrity = restore_gen_anim_marks "already at target" no-op now wins over expected_current (theatre_py, +1 test, 429 pass/1 known);
+  per-take undo generation (a refusal expires ALL that take's steps + toast, no cascade); HasExpired true while a bake runs;
+  baker holds an UndoBarrier for the whole bake (Ctrl+Z blocked for everything). ActivateTake: lock-gated (baker's own take exempt),
+  refresh returns bool and aborts on failure, ALL checks (relative/missing cache, empty lay) before OD8 deactivation, rollback
+  (unload + re-activate prior) on failure; success test = load result "true" case-insensitive (UNVERIFIED assumption - if every
+  activate rolls back, this is why). Console Take.Create/AddMark/SetMark/Delete now route via TheatreGenAnim::Edit (undoable).
+  Card: grid+tool row locked during ANY bake / pending edits; Play + Re-bake disabled while another take bakes; edit refusals
+  -> footer "Edit refused: ..." via subsystem MakeEditDone sink; spin-drag double commit removed (engine fires both
+  OnValueCommitted+OnEndSliderMovement); handle commits skip Interactive + per-handle LastCommittedLocation; proximity
+  SampleAtFrame binary search. NOT done: result caching for proximity (not needed after O(F log F)), core #8/#9, lows.

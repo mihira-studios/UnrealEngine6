@@ -52,8 +52,11 @@ namespace TheatreGenAnimBakeCommon
 	 * Every primitive the USD stage resolves to a /chr/ prim, plus every component of an ATheatreActor stand-in
 	 * linked to a /chr/ prim (the stand-in's Collider box sits exactly on the slot a bake spawns on). Handed to
 	 * the driver's GroundIgnoredComponents. OutWarning (optional) receives the no-stage-actor warning text.
+	 * StageActor (optional) is the stage actor to resolve prims against; null = the first one in World (the
+	 * spikes' behaviour). The baker passes the one it validated.
 	 */
-	TArray<TWeakObjectPtr<UPrimitiveComponent>> GatherCharacterComponents(UWorld* World, FString* OutWarning = nullptr);
+	TArray<TWeakObjectPtr<UPrimitiveComponent>> GatherCharacterComponents(UWorld* World, FString* OutWarning = nullptr,
+		AUsdStageActor* StageActor = nullptr);
 
 	struct FProxySpawnParams
 	{

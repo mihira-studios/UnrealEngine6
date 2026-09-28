@@ -35,6 +35,10 @@ public:
 	/** Bind this handle to the mark it represents. */
 	void InitialiseHandle(UTheatreGenAnimTake* InTake, const FString& InMarkName);
 
+	/** Move the handle onto the projected mark (after a refresh / undo) WITHOUT that counting as a drag: the
+	 *  "has it moved since the last commit" baseline moves with it. */
+	void SyncToMarkLocation(const FVector& MarkLocation);
+
 	const FString& GetMarkName() const { return MarkName; }
 	UTheatreGenAnimTake* GetOwningTake() const { return OwningTake.Get(); }
 
@@ -52,6 +56,14 @@ public:
 
 #if WITH_EDITOR
 	virtual void PostEditMove(bool bFinished) override;
+
+	/** Never copied/duplicated (Ctrl+C/V, Ctrl+D, Alt-drag): text export drops RF_Transient, so a copy would be a
+	 *  real, saved actor that shows in scene view and set design with no take behind it. */
+	virtual bool ShouldExport() override { return false; }
+
+	/** The Delete key would destroy the handle, not the mark (and the handle would not come back until the mark
+	 *  order changed). Marks are deleted from the card. */
+	virtual bool CanDeleteSelectedActor(FText& OutReason) const override;
 #endif
 
 private:
@@ -60,4 +72,10 @@ private:
 
 	TWeakObjectPtr<UTheatreGenAnimTake> OwningTake;
 	FString MarkName;
+
+	/** Where this handle was last committed from (or synced to). A second report of the same drag end (stock
+	 *  editor: PostEditMove(true) AND a property-changed broadcast) lands before the projection has caught up -
+	 *  the first commit is deferred while the gizmo transaction is open - so the projection alone cannot tell it
+	 *  is a duplicate. */
+	FVector LastCommittedLocation = FVector::ZeroVector;
 };

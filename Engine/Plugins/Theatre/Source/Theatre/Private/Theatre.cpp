@@ -37,13 +37,10 @@
 
 void FTheatreModule::StartupModule()
 {
-	// BUG FIX (explicit user request): the stock editor's "camera preview" picture-in-picture
-	// (ULevelEditorViewportSettings::bPreviewSelectedCameras) that pops up whenever a camera actor
-	// is selected was confusing in Theatre's own custom UI -- the user asked to disable it outright,
-	// not just suppress it in specific situations. Forced off unconditionally on every startup
-	// (rather than relying on whatever value happens to be saved in the user's editor config), so it
-	// never appears regardless of what gets selected.
-	UTheatreStatics::SetCameraPreviewEnabled(false);
+	// The stock camera-preview PIP (ULevelEditorViewportSettings::bPreviewSelectedCameras) is NOT forced off
+	// here any more. Lead ruling 2026-09-28 supersedes the earlier "disable it outright": PIPs stay available
+	// everywhere EXCEPT while the Camera Console is open, which FTheatreCameraConsoleModule::BeginConsolePilot /
+	// RestoreConsolePilot own (snapshot, force off, restore on close). Nothing else may turn it off.
 
 	TheatreExecutePythonConsoleCmd = MakeShareable(
 		new FAutoConsoleCommand(

@@ -194,6 +194,8 @@ void UTheatreGenAnimEditorSubsystem::Initialize(FSubsystemCollectionBase& Collec
 			this, &UTheatreGenAnimEditorSubsystem::HandleSectionSelectionChanged);
 		ShotLoadedHandle = Timeline->OnShotLoaded.AddUObject(
 			this, &UTheatreGenAnimEditorSubsystem::HandleShotLoaded);
+		ShotUnloadedHandle = Timeline->OnShotUnloaded.AddUObject(
+			this, &UTheatreGenAnimEditorSubsystem::HandleShotUnloaded);
 	}
 
 	if (UTheatreGenAnimBaker* Baker = GetBaker())
@@ -207,6 +209,8 @@ void UTheatreGenAnimEditorSubsystem::Initialize(FSubsystemCollectionBase& Collec
 	ObjectPropertyChangedHandle = FCoreUObjectDelegates::OnObjectPropertyChanged.AddUObject(
 		this, &UTheatreGenAnimEditorSubsystem::HandleObjectPropertyChanged);
 
+	MapChangeHandle = FEditorDelegates::MapChange.AddUObject(this, &UTheatreGenAnimEditorSubsystem::HandleMapChange);
+
 	// Host-agnostic selection bus - fires in the stock editor and the standalone shell alike.
 	EditorSelectionChangedHandle = USelection::SelectionChangedEvent.AddUObject(
 		this, &UTheatreGenAnimEditorSubsystem::HandleEditorSelectionChanged);
@@ -216,12 +220,16 @@ void UTheatreGenAnimEditorSubsystem::Initialize(FSubsystemCollectionBase& Collec
 
 void UTheatreGenAnimEditorSubsystem::Deinitialize()
 {
-	EndEditing();
+	bSuspendedUntilShotLoad = true; // nothing below may respawn the preview actor on the way out
+	EndEditing(/*bRefresh=*/false);
+
+	FEditorDelegates::MapChange.Remove(MapChangeHandle);
 
 	if (UTheatreTimeline* Timeline = GetTimeline())
 	{
 		Timeline->OnSectionSelectionChanged.Remove(SelectionChangedHandle);
 		Timeline->OnShotLoaded.Remove(ShotLoadedHandle);
+		Timeline->OnShotUnloaded.Remove(ShotUnloadedHandle);
 	}
 
 	if (UTheatreGenAnimBaker* Baker = GetBaker())
@@ -239,12 +247,7 @@ void UTheatreGenAnimEditorSubsystem::Deinitialize()
 	FCoreUObjectDelegates::OnObjectPropertyChanged.Remove(ObjectPropertyChangedHandle);
 	USelection::SelectionChangedEvent.Remove(EditorSelectionChangedHandle);
 
-	if (IsValid(PreviewActor))
-	{
-		PreviewActor->Destroy();
-		PreviewActor = nullptr;
-		PathComponent = nullptr;
-	}
+	DestroyPreviewActor();
 
 	Super::Deinitialize();
 }
@@ -320,14 +323,16 @@ void UTheatreGenAnimEditorSubsystem::HandleShotLoaded(UTheatreShots* Shot)
 		}
 	}
 
+	// Always unsubscribe first, even when re-loading the SAME shot - skipping the Remove for Old == Shot bound the
+	// handler twice (and leaked the first handle).
 	if (UTheatreShots* Old = SubscribedShot.Get())
 	{
-		if (Old != Shot)
-		{
-			Old->OnGenAnimTakesChanged.Remove(GenAnimTakesChangedHandle);
-			GenAnimTakesChangedHandle.Reset();
-		}
+		Old->OnGenAnimTakesChanged.Remove(GenAnimTakesChangedHandle);
 	}
+	GenAnimTakesChangedHandle.Reset();
+
+	// A shot is current in THIS world again - drawing resumes (see HandleMapChange).
+	bSuspendedUntilShotLoad = false;
 
 	SubscribedShot = Shot;
 	if (Shot)
@@ -344,6 +349,50 @@ void UTheatreGenAnimEditorSubsystem::HandleShotLoaded(UTheatreShots* Shot)
 	}
 
 	RefreshPathAndGhosts();
+}
+
+void UTheatreGenAnimEditorSubsystem::HandleShotUnloaded(UTheatreShots* Shot)
+{
+	UE_LOG(LogTheatreGenAnimEditor, Display, TEXT("Shot '%s' unloaded - destroying GenAnim marks, paths and handles"),
+		Shot ? *Shot->ShotName.ToString() : TEXT("?"));
+	TearDownShotScope();
+}
+
+void UTheatreGenAnimEditorSubsystem::HandleMapChange(uint32 MapChangeFlags)
+{
+	// The timeline's CurrentShot survives a map change, but its takes' marks belong to the old world. Tear down
+	// and stay dark until a shot is (re)loaded - otherwise the next refresh (bake progress, selection, takes
+	// changed) would spawn a fresh preview actor into the NEW world drawing the old shot's paths.
+	// MapRebuild alone (BSP/geometry rebuild in the same world) is not a world change - ignore it.
+	if ((MapChangeFlags & (MapChangeEventFlags::NewMap | MapChangeEventFlags::WorldTornDown)) == 0)
+	{
+		return;
+	}
+	UE_LOG(LogTheatreGenAnimEditor, Display, TEXT("Map changed - destroying GenAnim marks, paths and handles until a shot is loaded"));
+	TearDownShotScope();
+	bSuspendedUntilShotLoad = true;
+}
+
+void UTheatreGenAnimEditorSubsystem::TearDownShotScope()
+{
+	// Card, handles and placement first; no refresh - the preview actor is destroyed below anyway.
+	EndEditing(/*bRefresh=*/false);
+
+	if (UTheatreShots* Old = SubscribedShot.Get())
+	{
+		Old->OnGenAnimTakesChanged.Remove(GenAnimTakesChangedHandle);
+	}
+	GenAnimTakesChangedHandle.Reset();
+	SubscribedShot = nullptr;
+
+	if (TrajectoryCache)
+	{
+		TrajectoryCache->Reset();
+	}
+
+	// Destroyed, not cleared: RefreshPathAndGhosts only respawns it once a shot is current again, so
+	// nothing GenAnim exists in the world outside a shot.
+	DestroyPreviewActor();
 }
 
 void UTheatreGenAnimEditorSubsystem::HandleGenAnimTakesChanged()
@@ -422,6 +471,12 @@ void UTheatreGenAnimEditorSubsystem::HandleBakeFinished(const FString& TakePath,
 void UTheatreGenAnimEditorSubsystem::HandleObjectPropertyChanged(UObject* Object, FPropertyChangedEvent& Event)
 {
 	if (!Object || Handles.Num() == 0)
+	{
+		return;
+	}
+	// A Details-panel spin / slider on a selected handle's Location broadcasts Interactive on every mouse-move;
+	// only the finished value may commit (one SetMark, one undo step per edit - doc 55 PF5).
+	if (Event.ChangeType == EPropertyChangeType::Interactive)
 	{
 		return;
 	}
@@ -518,7 +573,7 @@ void UTheatreGenAnimEditorSubsystem::DeleteSelectedMark()
 	}
 
 	UE_LOG(LogTheatreGenAnimEditor, Display, TEXT("[%s] Mark REMOVED: %s"), *Take->GetTakePath(), *SelectedMarkName);
-	TheatreGenAnim::Edit::RemoveMark(Shot, Take->GetTakePath(), SelectedMarkName);
+	TheatreGenAnim::Edit::RemoveMark(Shot, Take->GetTakePath(), SelectedMarkName, MakeEditDone());
 }
 
 void UTheatreGenAnimEditorSubsystem::ReorderMarksTo(const TArray<FString>& NewOrder)
@@ -530,7 +585,7 @@ void UTheatreGenAnimEditorSubsystem::ReorderMarksTo(const TArray<FString>& NewOr
 		return;
 	}
 
-	TheatreGenAnim::Edit::ReorderMarks(Shot, Take->GetTakePath(), NewOrder);
+	TheatreGenAnim::Edit::ReorderMarks(Shot, Take->GetTakePath(), NewOrder, MakeEditDone());
 }
 
 void UTheatreGenAnimEditorSubsystem::PlaceMarkAt(const FVector& WorldLocationUE)
@@ -545,7 +600,22 @@ void UTheatreGenAnimEditorSubsystem::PlaceMarkAt(const FVector& WorldLocationUE)
 	UE_LOG(LogTheatreGenAnimEditor, Display, TEXT("[%s] Mark PLACED at %s"),
 		*Take->GetTakePath(), *WorldLocationUE.ToCompactString());
 
-	TheatreGenAnim::Edit::AddMark(Shot, Take->GetTakePath(), WorldLocationUE);
+	TheatreGenAnim::Edit::AddMark(Shot, Take->GetTakePath(), WorldLocationUE, MakeEditDone());
+}
+
+FOnTheatreGenAnimEditDone UTheatreGenAnimEditorSubsystem::MakeEditDone()
+{
+	return FOnTheatreGenAnimEditDone::CreateUObject(this, &UTheatreGenAnimEditorSubsystem::ReportEditResult);
+}
+
+void UTheatreGenAnimEditorSubsystem::ReportEditResult(const FTheatreGenAnimEditResult& Result)
+{
+	const FString NewError = Result.bOk ? FString() : Result.Error;
+	if (NewError != LastEditError)
+	{
+		LastEditError = NewError;
+		OnCardStateChanged.Broadcast();
+	}
 }
 
 void UTheatreGenAnimEditorSubsystem::SetPlacementArmed(bool bArmed)
@@ -620,7 +690,7 @@ void UTheatreGenAnimEditorSubsystem::BeginEditing(UTheatreGenAnimTake* Take)
 		return;
 	}
 
-	EndEditing();
+	EndEditing(/*bRefresh=*/false); // redrawn below once the new take is carded
 
 	CardedTake = Take;
 	bShowOtherTakes = UTheatreGenAnimSettings::Get().bShowOtherTakesByDefault;
@@ -635,13 +705,14 @@ void UTheatreGenAnimEditorSubsystem::BeginEditing(UTheatreGenAnimTake* Take)
 	OnCardStateChanged.Broadcast();
 }
 
-void UTheatreGenAnimEditorSubsystem::EndEditing()
+void UTheatreGenAnimEditorSubsystem::EndEditing(bool bRefresh)
 {
 	SetPlacementArmed(false);
 	UnmountCard();
 	DestroyHandles();
 	SelectedMarkName.Reset();
 	LastProximityWarnings.Reset();
+	LastEditError.Reset();
 
 	const bool bWasEditing = CardedTake.IsValid();
 	if (bWasEditing)
@@ -651,8 +722,12 @@ void UTheatreGenAnimEditorSubsystem::EndEditing()
 	CardedTake = nullptr;
 
 	// Card closed = every ACTIVE take drawn templated again (PF12), regardless of whether anything
-	// was actually being edited a moment ago.
-	RefreshPathAndGhosts();
+	// was actually being edited a moment ago. Skipped when the caller redraws (BeginEditing) or tears the
+	// drawing down entirely (shot exit / map change / Deinitialize).
+	if (bRefresh)
+	{
+		RefreshPathAndGhosts();
+	}
 
 	if (bWasEditing)
 	{
@@ -729,7 +804,11 @@ void UTheatreGenAnimEditorSubsystem::RebuildHandlesIfOrderChanged()
 		}
 	}
 
-	if (Take && CurrentOrder == LastHandleMarkOrder && Handles.Num() == CurrentOrder.Num())
+	// Every handle must still be alive for the in-place path: a handle destroyed out from under us (map change,
+	// anything that bypasses CanDeleteSelectedActor) would otherwise never be respawned until the order changed.
+	const bool bAllHandlesAlive = !Handles.ContainsByPredicate(
+		[](const TObjectPtr<ATheatreGenAnimMarkHandle>& Handle) { return !IsValid(Handle); });
+	if (Take && CurrentOrder == LastHandleMarkOrder && Handles.Num() == CurrentOrder.Num() && bAllHandlesAlive)
 	{
 		// Same ordered name list: reposition in place from the projection rather than respawning
 		// (doc 55 S9) - except a selected handle while the left mouse button is held, i.e. one that
@@ -747,7 +826,7 @@ void UTheatreGenAnimEditorSubsystem::RebuildHandlesIfOrderChanged()
 			}
 			if (Take->GetMarks().IsValidIndex(i))
 			{
-				Handle->SetActorLocation(Take->GetMarks()[i].Location);
+				Handle->SyncToMarkLocation(Take->GetMarks()[i].Location);
 			}
 		}
 		return;
@@ -845,10 +924,20 @@ void UTheatreGenAnimEditorSubsystem::EnsurePreviewActor()
 	}
 }
 
+void UTheatreGenAnimEditorSubsystem::DestroyPreviewActor()
+{
+	if (IsValid(PreviewActor))
+	{
+		PreviewActor->Destroy();
+	}
+	PreviewActor = nullptr;
+	PathComponent = nullptr;
+}
+
 void UTheatreGenAnimEditorSubsystem::RefreshPathAndGhosts()
 {
 	UTheatreTimeline* Timeline = GetTimeline();
-	UTheatreShots* Shot = Timeline ? Timeline->GetCurrentShot() : nullptr;
+	UTheatreShots* Shot = (Timeline && !bSuspendedUntilShotLoad) ? Timeline->GetCurrentShot() : nullptr;
 	if (!Shot)
 	{
 		if (IsValid(PathComponent))
@@ -986,7 +1075,9 @@ void UTheatreGenAnimEditorSubsystem::RefreshPathAndGhosts()
 			for (const TPair<FGuid, TObjectPtr<UTheatreGenAnimTake>>& Pair : Shot->GenAnimTakes)
 			{
 				UTheatreGenAnimTake* Other = Pair.Value;
-				if (!IsValid(Other) || Other == Carded || !Other->IsTakeActive())
+				// Same character = an alternative take of the carded one, never a proximity partner ("A and A: 0.0cm").
+				if (!IsValid(Other) || Other == Carded || !Other->IsTakeActive()
+					|| Other->GetParentPrimPath() == Carded->GetParentPrimPath())
 				{
 					continue;
 				}

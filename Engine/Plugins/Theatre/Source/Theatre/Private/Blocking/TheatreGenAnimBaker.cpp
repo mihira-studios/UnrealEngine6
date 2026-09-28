@@ -50,6 +50,7 @@
 #include "Dom/JsonObject.h"
 #include "Dom/JsonValue.h"
 #include "Editor.h"
+#include "Editor/Transactor.h"
 #include "Engine/SkeletalMesh.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
@@ -368,6 +369,9 @@ struct FTheatreGenAnimBakeRun
 	FDelegateHandle WorldCleanupHandle;
 	FDelegateHandle PreExitHandle;
 	FDelegateHandle ShotLoadedHandle;
+	FDelegateHandle ShotUnloadedHandle;
+	/** This bake pushed an undo barrier (popped exactly once, in Finish). */
+	bool bUndoBarrierSet = false;
 	FDelegateHandle StageChangedHandle;
 	FDelegateHandle StageActorDestroyedHandle;
 };
@@ -776,6 +780,24 @@ bool UTheatreGenAnimBaker::StartBake(const FString& TakePrimPath, const FTheatre
 		OutError = TEXT("the timeline is playing - stop it first (the bake owns the clock).");
 		return false;
 	}
+	// A leftover proxy (group drive, spike, crash) is not in the ground-trace ignore list and has a collider: it
+	// would silently contaminate the bake's traces and collisions.
+	{
+		TArray<FString> Stray;
+		for (TActorIterator<ATheatreCharacterProxy> It(World); It; ++It)
+		{
+			if (IsValid(*It))
+			{
+				Stray.Add(It->GetName());
+			}
+		}
+		if (Stray.Num() > 0)
+		{
+			OutError = FString::Printf(TEXT("%d leftover character prox%s in the editor world (%s) - delete them or restart the editor before baking."),
+				Stray.Num(), Stray.Num() == 1 ? TEXT("y") : TEXT("ies"), *FString::Join(Stray, TEXT(", ")));
+			return false;
+		}
+	}
 
 	// Debug overrides that defeat the solver's model. Each would still bake, and the measured mark times would
 	// honestly show the damage - but the authored timing would be silently not what the director asked for.
@@ -1012,7 +1034,16 @@ bool UTheatreGenAnimBaker::StartBake(const FString& TakePrimPath, const FTheatre
 	R->PredictedSeconds = Solved.Marks.Last().DepartureTimeSec;
 	R->HardCapSeconds = 2.0 * R->PredictedSeconds + 10.0;
 	R->Fingerprint = TheatreGenAnim::ComputeSolverFingerprint();
-	R->GroundIgnored = GatherCharacterComponents(World, nullptr);
+	{
+		// The VALIDATED stage actor, not the first one in the world: with a second, stage-less actor the first-found
+		// one excludes nothing and the ground trace hits the characters (doc 53 section 12.9(4)).
+		FString IgnoreWarning;
+		R->GroundIgnored = GatherCharacterComponents(World, &IgnoreWarning, StageActor);
+		if (!IgnoreWarning.IsEmpty())
+		{
+			R->Warnings.Add(IgnoreWarning);
+		}
+	}
 	TArray<FString> CornerInfo;
 	for (const FString& W : Solved.Warnings)
 	{
@@ -1100,6 +1131,15 @@ bool UTheatreGenAnimBaker::StartBake(const FString& TakePrimPath, const FTheatre
 	Run->PostTickHandle = FWorldDelegates::OnWorldPostActorTick.AddUObject(this, &UTheatreGenAnimBaker::OnWorldPostActorTick);
 	Run->TickerHandle = FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateUObject(this, &UTheatreGenAnimBaker::OnCoreTick));
 	BindCancelEvents();
+	// No Ctrl+Z past this point while the whole editor is on fake time: an undo would move the transaction
+	// buffer mid-bake (a GenAnim restore cannot run then, which used to desync that take's undo history, and
+	// any other undo would change the world under the recording). Redo of GenAnim steps is skipped via
+	// FTheatreGenAnimSnapshotChange::HasExpired while locked.
+	if (GEditor && GEditor->Trans)
+	{
+		GEditor->Trans->SetUndoBarrier();
+		Run->bUndoBarrierSet = true;
+	}
 	UE_LOG(LogTheatreGenAnimBake, Log, TEXT("  FApp fixed step now %d @ %.6fs (was %d, %.6fs); spawning on the first frame already on the fixed step."),
 		FApp::UseFixedTimeStep() ? 1 : 0, FApp::GetFixedDeltaTime(), Run->Clock.GetPrevUseFixedTimeStep() ? 1 : 0, Run->Clock.GetPrevFixedDeltaTime());
 	BroadcastProgress(Run->TakePath, 0.02f, NSLOCTEXT("TheatreGenAnimBaker", "Spawning", "Spawning"));
@@ -1141,6 +1181,13 @@ void UTheatreGenAnimBaker::BindCancelEvents()
 		{
 			if (UTheatreGenAnimBaker* Self = WeakThis.Get()) { Self->OnCancelEvent(TEXT("a shot was loaded")); }
 		});
+		// Backstop only: the timeline refuses to leave a shot while a bake runs (CanLeaveCurrentShot), so this
+		// fires only for a path that bypasses that guard. Scene mode keeps no root reload, so OnStageChanged
+		// would never catch the exit on its own.
+		Run->ShotUnloadedHandle = Timeline->OnShotUnloaded.AddLambda([WeakThis](UTheatreShots*)
+		{
+			if (UTheatreGenAnimBaker* Self = WeakThis.Get()) { Self->OnCancelEvent(TEXT("the shot was exited")); }
+		});
 	}
 	if (AUsdStageActor* StageActor = Run->StageActor.Get())
 	{
@@ -1168,6 +1215,7 @@ void UTheatreGenAnimBaker::UnbindCancelEvents()
 	if (UTheatreTimeline* Timeline = GEditor ? GEditor->GetEditorSubsystem<UTheatreTimeline>() : nullptr)
 	{
 		Timeline->OnShotLoaded.Remove(Run->ShotLoadedHandle);
+		Timeline->OnShotUnloaded.Remove(Run->ShotUnloadedHandle);
 	}
 	if (AUsdStageActor* StageActor = Run->StageActor.Get())
 	{
@@ -1186,7 +1234,9 @@ void UTheatreGenAnimBaker::OnCancelEvent(const TCHAR* Why)
 	{
 		// The bake is recorded and activated; only the verify stops. Its OnDone finishes the bake.
 		Run->VerifyResult = FString::Printf(TEXT("cancelled (%s)"), Why);
-		if (IsReadbackVerifyActive())
+		// Only THIS bake's verify: during AwaitResync ours has not started, and a ReadbackSpike.Verify that is
+		// running then is not ours to stop (stopping it would also leave this bake never finished).
+		if (Run->Phase == EBakePhase::Verifying && IsReadbackVerifyActive())
 		{
 			CancelReadbackVerify(Why);
 		}
@@ -1280,6 +1330,11 @@ void UTheatreGenAnimBaker::Finish(bool bSuccess, const FString& Error)
 	const TSharedPtr<FTheatreGenAnimBakeRun> R = Run;
 	StopSimulation(*R);
 	UnbindCancelEvents();
+	if (R->bUndoBarrierSet && GEditor && GEditor->Trans)
+	{
+		GEditor->Trans->RemoveUndoBarrier();
+		R->bUndoBarrierSet = false;
+	}
 	FTSTicker::GetCoreTicker().RemoveTicker(R->TickerHandle); // safe from inside the ticker's own callback: FTSTicker defers removal
 	Run.Reset();
 
@@ -1922,6 +1977,26 @@ bool UTheatreGenAnimBaker::OnCoreTick(float /*DeltaTime*/)
 				Abort(FString::Printf(TEXT("proxy %s"), *SpawnError));
 				return false;
 			}
+			{
+				int32 LiveProxies = 0;
+				for (TActorIterator<ATheatreCharacterProxy> It(World); It; ++It)
+				{
+					LiveProxies += IsValid(*It) ? 1 : 0;
+				}
+				if (LiveProxies != 1)
+				{
+					S.Actor = Actor; // so the teardown destroys it
+					const FString Why = FString::Printf(TEXT("%d character proxies in the world after spawning run %d's (expected exactly 1) - something else spawned one mid-bake"),
+						LiveProxies, R.RunIndex);
+					if (R.RunIndex > 0)
+					{
+						AbandonRerun(Why);
+						return true;
+					}
+					Abort(Why);
+					return false;
+				}
+			}
 			if (USkeletalMeshComponent* Skel = Actor->GetSkeletalMesh())
 			{
 				Skel->SetForcedLOD(1); // LOD 0 for the whole run: at LOD > 0 bones outside the LOD's required set are not evaluated
@@ -2081,6 +2156,16 @@ bool UTheatreGenAnimBaker::OnCoreTick(float /*DeltaTime*/)
 		}
 
 		// ---- 7. WRITE THE CACHE. From here on the sequence is never interrupted (doc 53 section 4.4(iii)).
+		// Last chance to refuse: the write/record/activate sequence writes the lay of R.Shot, which is only
+		// meaningful while that shot is still the loaded one.
+		{
+			UTheatreTimeline* Timeline = GEditor ? GEditor->GetEditorSubsystem<UTheatreTimeline>() : nullptr;
+			if (!Timeline || !R.Shot.IsValid() || Timeline->GetCurrentShot() != R.Shot.Get())
+			{
+				Abort(TEXT("the take's shot is no longer the loaded shot - nothing written."));
+				return false;
+			}
+		}
 		R.bCommitted = true;
 		R.NumFrames = NumFrames;
 		BroadcastProgress(R.TakePath, 0.88f, NSLOCTEXT("TheatreGenAnimBaker", "Writing", "Writing cache"));

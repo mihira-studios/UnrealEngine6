@@ -25,6 +25,8 @@
 #include "LevelEditorViewport.h"
 #include "ITheatreViewportService.h"
 #include "TheatreStatics.h"
+#include "Blocking/TheatreGenAnimBaker.h"
+#include "Misc/Paths.h"
 
 #include "CineCameraActor.h"
 #include "CineCameraComponent.h"
@@ -394,7 +396,10 @@ void UTheatreTimeline::OnSectionSelected(const FStructView& Section)
 {
 	if (!FSlateApplication::Get().GetModifierKeys().IsShiftDown())
 	{
-		ClearSectionSelection();
+		// Silent clear: this function broadcasts once below with the final set. Broadcasting the intermediate
+		// EMPTY set made listeners act on "nothing selected" first - the GenAnim card tore itself down (handles,
+		// selected mark, in-progress edits) and rebuilt on every plain click, even re-clicking the same bar.
+		SelectedSections.Empty();
 	}
 	
 	if (SelectedSections.Contains(Section))
@@ -418,9 +423,8 @@ void UTheatreTimeline::ClearSectionSelection()
 {
 	SelectedSections.Empty();
 
-	// Also reached from OnSectionSelected, which broadcasts again after it has rebuilt the set.
-	// The extra broadcast is harmless - listeners re-read the selection rather than diffing it -
-	// and skipping it here would leave an external deselect silent.
+	// External deselects must broadcast. OnSectionSelected no longer routes through here (its intermediate
+	// empty broadcast was NOT harmless - see there).
 	OnSectionSelectionChanged.Broadcast();
 }
 
@@ -802,6 +806,17 @@ UTheatreShots* UTheatreTimeline::LoadShot(const FName& ShotName)
 	{
 		if (Shot->ShotName == ShotName)
 		{
+			if (CurrentShot && CurrentShot != Shot)
+			{
+				FText Reason;
+				if (!CanLeaveCurrentShot(&Reason))
+				{
+					UE_LOG(LogTemp, Warning, TEXT("LoadShot %s refused: %s"), *ShotName.ToString(), *Reason.ToString());
+					return nullptr;
+				}
+				// Leaving the previous shot: its shot-scoped runtime must not outlive it.
+				CurrentShot->OnShotUnload();
+			}
 			CurrentShot = Shot;
 
 			// Resolve the loaded stage actor first — we need its root path
@@ -986,7 +1001,35 @@ bool UTheatreTimeline::BufferShot()
 
 bool UTheatreTimeline::UnloadShot()
 {
+	UTheatreShots* UnloadedShot = CurrentShot;
 	CurrentShot = nullptr;
+	if (UnloadedShot)
+	{
+		// Shot-scoped runtime (GenAnim notice subscription, take projection) goes with the shot - previously
+		// never called, so an exited shot kept refreshing from USD notices in scene view / set design.
+		UnloadedShot->OnShotUnload();
+		OnShotUnloaded.Broadcast(UnloadedShot);
+	}
+	return true;
+}
+
+bool UTheatreTimeline::CanLeaveCurrentShot(FText* OutReason) const
+{
+	if (!CurrentShot)
+	{
+		return true;
+	}
+	const UTheatreGenAnimBaker* Baker = GEditor ? GEditor->GetEditorSubsystem<UTheatreGenAnimBaker>() : nullptr;
+	if (Baker && Baker->IsBaking())
+	{
+		if (OutReason)
+		{
+			*OutReason = FText::Format(
+				NSLOCTEXT("TheatreTimeline", "CannotLeaveShotBaking", "A character bake is running ({0}). Wait for it to finish, or cancel it, before leaving the shot."),
+				FText::FromString(FPaths::GetBaseFilename(Baker->GetActiveTakePath())));
+		}
+		return false;
+	}
 	return true;
 }
 

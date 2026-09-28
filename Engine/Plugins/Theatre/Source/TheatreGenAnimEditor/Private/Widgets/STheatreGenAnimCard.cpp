@@ -249,6 +249,7 @@ void STheatreGenAnimCard::Construct(const FArguments& InArgs)
 			[
 				SNew(SBox)
 				.Visibility(this, &STheatreGenAnimCard::GetToolRowVisibility)
+				.IsEnabled_Lambda([this]() { return !IsGridLocked(); })
 				[
 					BuildToolRow()
 				]
@@ -343,6 +344,12 @@ UTheatreGenAnimTake* STheatreGenAnimCard::GetTake() const
 UTheatreGenAnimBaker* STheatreGenAnimCard::GetBaker() const
 {
 	return GEditor ? GEditor->GetEditorSubsystem<UTheatreGenAnimBaker>() : nullptr;
+}
+
+FOnTheatreGenAnimEditDone STheatreGenAnimCard::EditDone() const
+{
+	UTheatreGenAnimEditorSubsystem* Editor = GetEditor();
+	return Editor ? Editor->MakeEditDone() : FOnTheatreGenAnimEditDone();
 }
 
 bool STheatreGenAnimCard::IsThisTakeBaking() const
@@ -690,7 +697,7 @@ void STheatreGenAnimCard::OnDisplayNameCommitted(const FText& NewText, ETextComm
 		return; // only if the parsed value differs from the projection
 	}
 
-	TheatreGenAnim::Edit::SetDisplayName(Shot, Take->GetTakePath(), NewName);
+	TheatreGenAnim::Edit::SetDisplayName(Shot, Take->GetTakePath(), NewName, EditDone());
 }
 
 TSharedRef<SWidget> STheatreGenAnimCard::BuildToolRow()
@@ -756,7 +763,10 @@ bool STheatreGenAnimCard::IsDeleteMarkEnabled() const
 
 bool STheatreGenAnimCard::IsGridLocked() const
 {
-	return IsThisTakeBaking();
+	// ANY bake, not just this take's: TheatreGenAnim::Edit refuses every write while one runs, so an unlocked
+	// grid let field commits / drags / Add Marks on another take snap back with only a log line. Also locked
+	// ("busy") while a deferred edit is still queued behind an open transaction.
+	return IsThisTakeBaking() || TheatreGenAnim::Edit::IsLocked() || TheatreGenAnim::Edit::NumPending() > 0;
 }
 
 TSharedRef<SWidget> STheatreGenAnimCard::BuildGridHeader()
@@ -877,13 +887,16 @@ TSharedRef<SWidget> STheatreGenAnimCard::BuildMarkRow(const FString& MarkName)
 		}
 		FTheatreGenAnimMarkEdit Edit;
 		Edit.TravelSeconds = NewValue;
-		TheatreGenAnim::Edit::SetMark(Shot, Take->GetTakePath(), MarkName, Edit);
+		TheatreGenAnim::Edit::SetMark(Shot, Take->GetTakePath(), MarkName, Edit, EditDone());
 	};
 
-	// SNumericEntryBox routes a commit of BLANK text through OnUndeterminedValueCommitted, never
-	// OnValueCommitted (which only fires with a parsed numeric value) - this is the only way to
-	// reach "blank Travel = natural pace for the gait" (doc 55 S4.4: bClearTravel).
-	auto CommitTravelBlank = [this, MarkName](const FText& NewText, ETextCommit::Type CommitType)
+	// While the field has NO value (Travel unset = natural pace, the default for every new mark),
+	// SNumericEntryBox::OnTextCommitted routes EVERY commit here - numbers included - and never calls
+	// OnValueCommitted (engine SNumericEntryBox.h OnTextCommitted: Value unset + this delegate bound).
+	// So this handles both: blank text = clear travel (doc 55 S4.4: bClearTravel), a number = set it.
+	// Handling only blank text here silently dropped every typed time on a mark with no travel yet -
+	// e.g. the GOAL of a two-mark take could never be given a time.
+	auto CommitTravelBlank = [this, MarkName, CommitTravel](const FText& NewText, ETextCommit::Type CommitType)
 	{
 		if (CommitType != ETextCommit::OnEnter && CommitType != ETextCommit::OnUserMovedFocus)
 		{
@@ -891,6 +904,11 @@ TSharedRef<SWidget> STheatreGenAnimCard::BuildMarkRow(const FString& MarkName)
 		}
 		if (!NewText.IsEmptyOrWhitespace())
 		{
+			float Parsed = 0.f;
+			if (LexTryParseString(Parsed, *NewText.ToString().TrimStartAndEnd()))
+			{
+				CommitTravel(Parsed, CommitType); // same gates: > 0, differs from the projection
+			}
 			return; // unparsable, non-blank text - rejected, no dispatch
 		}
 		UTheatreGenAnimTake* Take = GetTake();
@@ -902,7 +920,7 @@ TSharedRef<SWidget> STheatreGenAnimCard::BuildMarkRow(const FString& MarkName)
 		}
 		FTheatreGenAnimMarkEdit Edit;
 		Edit.bClearTravel = true;
-		TheatreGenAnim::Edit::SetMark(Shot, Take->GetTakePath(), MarkName, Edit);
+		TheatreGenAnim::Edit::SetMark(Shot, Take->GetTakePath(), MarkName, Edit, EditDone());
 	};
 
 	auto GetHold = [this, MarkName]() -> TOptional<float>
@@ -931,7 +949,7 @@ TSharedRef<SWidget> STheatreGenAnimCard::BuildMarkRow(const FString& MarkName)
 		}
 		FTheatreGenAnimMarkEdit Edit;
 		Edit.HoldSeconds = NewValue;
-		TheatreGenAnim::Edit::SetMark(Shot, Take->GetTakePath(), MarkName, Edit);
+		TheatreGenAnim::Edit::SetMark(Shot, Take->GetTakePath(), MarkName, Edit, EditDone());
 	};
 
 	auto GetTurn = [this, MarkName]() -> TOptional<float>
@@ -961,7 +979,7 @@ TSharedRef<SWidget> STheatreGenAnimCard::BuildMarkRow(const FString& MarkName)
 		}
 		FTheatreGenAnimMarkEdit Edit;
 		Edit.TurnDegrees = Clamped;
-		TheatreGenAnim::Edit::SetMark(Shot, Take->GetTakePath(), MarkName, Edit);
+		TheatreGenAnim::Edit::SetMark(Shot, Take->GetTakePath(), MarkName, Edit, EditDone());
 	};
 
 	auto CommitGait = [this, MarkName](FString NewGait)
@@ -975,7 +993,7 @@ TSharedRef<SWidget> STheatreGenAnimCard::BuildMarkRow(const FString& MarkName)
 		}
 		FTheatreGenAnimMarkEdit Edit;
 		Edit.Gait = NewGait;
-		TheatreGenAnim::Edit::SetMark(Shot, Take->GetTakePath(), MarkName, Edit);
+		TheatreGenAnim::Edit::SetMark(Shot, Take->GetTakePath(), MarkName, Edit, EditDone());
 	};
 
 	auto SelectThisRow = [this, MarkName]()
@@ -1055,13 +1073,13 @@ TSharedRef<SWidget> STheatreGenAnimCard::BuildMarkRow(const FString& MarkName)
 					// Raw SNumericEntryBox, not the shared STheatreNumericBox wrapper: that wrapper
 					// only exposes OnValueChanged (fires per keystroke/drag-tick), which would violate
 					// doc 55 S4.4's "one dispatch per COMMITTED edit, never per mouse-move/keystroke".
-					// OnValueCommitted covers Enter/focus-loss; OnEndSliderMovement covers a spin-drag
-					// release, both routed through the SAME gated commit lambda.
+					// OnValueCommitted covers Enter/focus-loss AND a spin-drag release: SSpinBox::NotifyValueCommitted
+					// fires OnValueCommitted(OnEnter) then OnEndSliderMovement on the same release, so binding both
+					// committed twice (two SetMark dispatches, two undo steps) per drag. OnValueCommitted only.
 					.AllowSpin(true)
 					.MinValue(0.f)
 					.Value_Lambda(GetTravel)
 					.OnValueCommitted_Lambda(CommitTravel)
-					.OnEndSliderMovement_Lambda([CommitTravel](float NewValue) { CommitTravel(NewValue, ETextCommit::OnUserMovedFocus); })
 					.OnUndeterminedValueCommitted_Lambda(CommitTravelBlank))
 			]
 		]
@@ -1117,7 +1135,6 @@ TSharedRef<SWidget> STheatreGenAnimCard::BuildMarkRow(const FString& MarkName)
 				.MinValue(0.f)
 				.Value_Lambda(GetHold)
 				.OnValueCommitted_Lambda(CommitHold)
-				.OnEndSliderMovement_Lambda([CommitHold](float NewValue) { CommitHold(NewValue, ETextCommit::OnUserMovedFocus); })
 			]
 		]
 
@@ -1132,7 +1149,6 @@ TSharedRef<SWidget> STheatreGenAnimCard::BuildMarkRow(const FString& MarkName)
 				.MaxValue(180.f)
 				.Value_Lambda(GetTurn)
 				.OnValueCommitted_Lambda(CommitTurn)
-				.OnEndSliderMovement_Lambda([CommitTurn](float NewValue) { CommitTurn(NewValue, ETextCommit::OnUserMovedFocus); })
 			]
 		]
 
@@ -1310,6 +1326,11 @@ FText STheatreGenAnimCard::GetWarningsText() const
 	{
 		Lines.Add(LastActionError);
 	}
+	// ...and the last refused mark/name edit (card fields, handle drags, placement, reorder, delete).
+	if (Editor && !Editor->GetLastEditError().IsEmpty())
+	{
+		Lines.Add(FString::Printf(TEXT("Edit refused: %s"), *Editor->GetLastEditError()));
+	}
 
 	// (1) state reasons for hard states.
 	const ETheatreGenAnimTakeState State = Take->GetGenAnimState();
@@ -1436,6 +1457,7 @@ TSharedRef<SWidget> STheatreGenAnimCard::BuildPrimaryButtonRow()
 				SNew(STheatreIconButton)
 				.Height(36.f)
 				.CornerRadius(6.f)
+				.IsEnabled_Lambda([]() { return !TheatreGenAnim::Edit::IsLocked(); })
 				.Label(LOCTEXT("Rebake", "Re-bake"))
 				.OnClicked(this, &STheatreGenAnimCard::OnRebakeClicked)
 			]
@@ -1494,6 +1516,10 @@ bool STheatreGenAnimCard::IsPrimaryButtonEnabled() const
 	if (IsThisTakeBaking())
 	{
 		return true; // becomes "Cancel bake", always clickable
+	}
+	if (TheatreGenAnim::Edit::IsLocked())
+	{
+		return false; // another take is baking: no Play (activate + timeline play) and no second bake mid-bake
 	}
 
 	UTheatreGenAnimTake* Take = GetTake();

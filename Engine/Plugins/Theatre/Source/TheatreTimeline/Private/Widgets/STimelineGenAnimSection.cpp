@@ -122,12 +122,13 @@ FFrameNumber STimelineGenAnimSection::GetStartFrame() const
 {
 	// Reads the struct directly (doc 55 5.2) rather than SectionLength*fps (STimelineSection.cpp:80-84
 	// floors that, which is wrong for a bar whose length is solved/recorded exactly).
-	return Section.IsValid() ? Section.Get<FTheatreGenAnimSection>().StartFrame : FFrameNumber();
+	// Section points INTO the take: only dereferenced while the take is alive (doc 55 5.2: invalid weak take -> 0).
+	return HasLiveSection() ? Section.Get<FTheatreGenAnimSection>().StartFrame : FFrameNumber();
 }
 
 FFrameNumber STimelineGenAnimSection::GetEndFrame() const
 {
-	return Section.IsValid() ? Section.Get<FTheatreGenAnimSection>().EndFrame : FFrameNumber();
+	return HasLiveSection() ? Section.Get<FTheatreGenAnimSection>().EndFrame : FFrameNumber();
 }
 
 void STimelineGenAnimSection::SetStartFrame(FFrameNumber StartFrame) const
@@ -141,7 +142,8 @@ void STimelineGenAnimSection::SetStartFrame(FFrameNumber StartFrame) const
 FReply STimelineGenAnimSection::OnPreviewMouseButtonDown(const FGeometry& InMyGeometry, const FPointerEvent& InMouseEvent)
 {
 	UTheatreTimeline* TSS = GEditor ? GEditor->GetEditorSubsystem<UTheatreTimeline>() : nullptr;
-	if (InMouseEvent.IsMouseButtonDown(EKeys::LeftMouseButton) && TSS && Section.IsValid())
+	// A dead take's view must never enter the timeline's selection (it would dangle there).
+	if (InMouseEvent.IsMouseButtonDown(EKeys::LeftMouseButton) && TSS && HasLiveSection())
 	{
 		TSS->OnSectionSelected(Section);
 	}
@@ -151,7 +153,7 @@ FReply STimelineGenAnimSection::OnPreviewMouseButtonDown(const FGeometry& InMyGe
 bool STimelineGenAnimSection::IsSelected() const
 {
 	UTheatreTimeline* TSS = GEditor ? GEditor->GetEditorSubsystem<UTheatreTimeline>() : nullptr;
-	return TSS && Section.IsValid() && TSS->GetSelectedSections().Contains(Section);
+	return TSS && HasLiveSection() && TSS->GetSelectedSections().Contains(Section);
 }
 
 bool STimelineGenAnimSection::IsBakingThisTake() const

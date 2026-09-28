@@ -212,6 +212,9 @@ UTheatreGenAnimPathComponent::UTheatreGenAnimPathComponent()
 	bHiddenInGame = true;
 	bUseEditorCompositing = true;
 	SetGenerateOverlapEvents(false);
+	// Never selectable: a selected preview actor could be copied/duplicated (a plain AActor has no ShouldExport
+	// override) into a real, saved actor that draws nothing but lives on outside the shot.
+	bSelectable = false;
 }
 
 void UTheatreGenAnimPathComponent::SetEntries(const TArray<FTheatreGenAnimPathEntry>& InEntries)

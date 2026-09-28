@@ -5,6 +5,7 @@
 #include "Actors/TheatreCharacterProxy.h"
 #include "Blocking/TheatreGenAnimBaker.h"
 #include "Blocking/TheatreGenAnimDispatch.h"
+#include "Blocking/TheatreGenAnimEdit.h"
 #include "Blocking/TheatreGenAnimSolver.h"
 #include "Blocking/TheatreNavCornerRounding.h"
 #include "Components/TheatreNavDriverComponent.h"
@@ -14,7 +15,6 @@
 #include "Editor.h"
 #include "FTheatreAppStyle.h"
 #include "HAL/IConsoleManager.h"
-#include "Interfaces/IPluginManager.h"
 #include "Misc/Paths.h"
 #include "Systems/TheatreTimeline.h"
 #include "TheatreStageSettings.h"
@@ -625,6 +625,9 @@ namespace TheatreGenAnim
 	struct FShotGenAnimRuntime
 	{
 		FDelegateHandle PrimChangedHandle;
+		/** The actor PrimChangedHandle is bound on - unbound from THIS one, never from whatever
+		 *  Shot->GetUsdStageActor() happens to return later (it can be re-resolved to another actor). */
+		TWeakObjectPtr<AUsdStageActor> BoundStageActor;
 		FTSTicker::FDelegateHandle CoalesceTickHandle;
 		bool bRefreshPending = false;
 		/** genanim_file absolute paths that stayed UNREFERENCED after ONE repair attempt this shot
@@ -633,9 +636,10 @@ namespace TheatreGenAnim
 	};
 	// Keyed by a RAW pointer, not TWeakObjectPtr -- avoids relying on TMap::Find's implicit-conversion
 	// behaviour for a differently-typed lookup key (a real, if probably-fine, compile-risk this session
-	// could not verify by building). Lifetime is managed explicitly and symmetrically by
-	// OnShotLoaded/OnShotUnloaded, which always pair; nothing iterates this map in a way that would
-	// read through a dangling key.
+	// could not verify by building). Lifetime is managed explicitly by OnShotLoaded/OnShotUnloaded, which
+	// pair since 2026-09-28: UTheatreTimeline::UnloadShot and LoadShot (switching away from a shot) now
+	// call UTheatreShots::OnShotUnload - before that it had no caller. Nothing iterates this map in a way
+	// that would read through a dangling key.
 	static TMap<UTheatreShots*, FShotGenAnimRuntime> GShotRuntime;
 
 	static FString ComputeScope(const FString& StagePath)
@@ -703,17 +707,19 @@ namespace TheatreGenAnim
 		return true;
 	}
 
-	static void RefreshProjectionInternal(UTheatreShots* Shot, const TCHAR* Source)
+	/** False (projection left as it was, nothing broadcast) when the context lookup or the census failed -
+	 *  callers that gate on the projection (ActivateTake) must not act on stale data after a false. */
+	static bool RefreshProjectionInternal(UTheatreShots* Shot, const TCHAR* Source)
 	{
 		if (!Shot)
 		{
-			return;
+			return false;
 		}
 		FString StagePath, ShotId, ContextError;
 		if (!GetDispatchContext(Shot, StagePath, ShotId, ContextError))
 		{
 			UE_LOG(LogTheatreGenAnimTake, Error, TEXT("RefreshProjection: %s"), *ContextError);
-			return;
+			return false;
 		}
 
 		FShotGenAnimRuntime& RT = GShotRuntime.FindOrAdd(Shot);
@@ -727,13 +733,13 @@ namespace TheatreGenAnim
 		if (!CallPython(TEXT("querylib.list_gen_anim_takes"), ListKwargs, ListResult, ListError))
 		{
 			UE_LOG(LogTheatreGenAnimTake, Error, TEXT("RefreshProjection: list_gen_anim_takes failed: %s"), *ListError);
-			return;
+			return false;
 		}
 		const TArray<TSharedPtr<FJsonValue>>* Entries = nullptr;
 		if (!ListResult.IsValid() || !ListResult->TryGetArray(Entries) || !Entries)
 		{
 			UE_LOG(LogTheatreGenAnimTake, Error, TEXT("RefreshProjection: list_gen_anim_takes did not return an array"));
-			return;
+			return false;
 		}
 
 		// ---- D19/OD4 arc repair: at most one repair attempt per slot (keyed by genanim_file) per
@@ -788,12 +794,12 @@ namespace TheatreGenAnim
 			if (!CallPython(TEXT("querylib.list_gen_anim_takes"), ListKwargs, ListResult, ListError))
 			{
 				UE_LOG(LogTheatreGenAnimTake, Error, TEXT("RefreshProjection: re-list after repair failed: %s"), *ListError);
-				return;
+				return false;
 			}
 			if (!ListResult.IsValid() || !ListResult->TryGetArray(Entries) || !Entries)
 			{
 				UE_LOG(LogTheatreGenAnimTake, Error, TEXT("RefreshProjection: re-list after repair did not return an array"));
-				return;
+				return false;
 			}
 			// Anything STILL UNREFERENCED now enters the failed set (loop guard).
 			for (const TSharedPtr<FJsonValue>& EntryVal : *Entries)
@@ -957,6 +963,7 @@ namespace TheatreGenAnim
 			Shot->GenAnimTakes.Num(), NumChanged, RepairedCount, NumDrifted, Source);
 
 		Shot->OnGenAnimTakesChanged.Broadcast();
+		return true;
 	}
 
 	void RefreshProjection(UTheatreShots* Shot)
@@ -980,7 +987,28 @@ namespace TheatreGenAnim
 		// succeeded on the old object. "explicit" -- the doc's three canonical refresh sources are
 		// load|notice|explicit; every deliberate (non-load, non-notice) call, including this one, is
 		// "explicit".
-		RefreshProjectionInternal(Shot, TEXT("explicit"));
+		//
+		// Refused while a bake runs, EXCEPT for the baker activating the take it just baked: a card/row click
+		// mid-bake would otherwise write and save the lay under a recording on fake time.
+		{
+			FString LockedWhy;
+			if (TheatreGenAnim::Edit::IsLocked(&LockedWhy))
+			{
+				const UTheatreGenAnimBaker* Baker = GEditor ? GEditor->GetEditorSubsystem<UTheatreGenAnimBaker>() : nullptr;
+				if (!Baker || Baker->GetActiveTakePath() != TakePrimPath)
+				{
+					OutError = FString::Printf(TEXT("ActivateTake: refused: %s"), *LockedWhy);
+					return false;
+				}
+			}
+		}
+		// A failed refresh leaves the OLD projection in place - gating on it could activate the previous cache
+		// version, the exact case this pre-refresh exists to prevent.
+		if (!RefreshProjectionInternal(Shot, TEXT("explicit")))
+		{
+			OutError = FString::Printf(TEXT("ActivateTake: could not refresh the take projection before activating %s (see LogTheatreGenAnimTake)"), *TakePrimPath);
+			return false;
+		}
 		UTheatreGenAnimTake* Take = FindGenAnimTakeByPath(Shot, TakePrimPath);
 		if (!Take)
 		{
@@ -1015,18 +1043,8 @@ namespace TheatreGenAnim
 			return false;
 		}
 
-		// OD8: deactivate a conflicting active take on the same character prim first. Structurally this
-		// can only ever be a non-GenAnim take (GetActiveTakeForPrim only ever sees ActorTakesMap/
-		// CameraTakesMap, which GenAnimTakes are never added to).
-		if (UTheatreTakeBase* ActivePrior = Shot->GetActiveTakeForPrim(CharacterPrimPath))
-		{
-			if (ActivePrior->IsTakeActive())
-			{
-				ActivePrior->SetTakeActiveState(false);
-				Shot->MarkPackageDirty();
-			}
-		}
-
+		// ---- Every check BEFORE anything is unloaded: the OD8 deactivation below really unloads the previous
+		// take from USD, so a refusal after it left the character with no animation at all.
 		// The take view reports the cache anchored to the genanim file (absolute). A relative path here would be
 		// resolved against the editor's CWD (Engine/Binaries/Win64) and authored as a broken lay payload - which is
 		// exactly what the first real bake did (2026-09-26). Refuse instead of guessing an anchor.
@@ -1036,20 +1054,71 @@ namespace TheatreGenAnim
 				*TakePrimPath, *CachePath);
 			return false;
 		}
-		const FString LayoutLayerPath = Shot->GetShotLayoutLayerPath();
-		const FString AbsCache = CachePath;
-		UTheatreStatics::AddAnimationToLayer(LayoutLayerPath, CharacterPrimPath, AbsCache, static_cast<float>(Shot->ShotStartFrame.Value));
-
-		RefreshProjectionInternal(Shot, TEXT("explicit"));
-
-		UTheatreGenAnimTake* Refreshed = FindGenAnimTakeByPath(Shot, TakePrimPath);
-		if (!Refreshed || !Refreshed->IsTakeActive())
+		if (!FPaths::FileExists(CachePath))
 		{
-			OutError = FString::Printf(TEXT("ActivateTake: activated %s but it does not report active after RefreshProjection"), *TakePrimPath);
+			OutError = FString::Printf(TEXT("ActivateTake: %s's bake cache %s does not exist"), *TakePrimPath, *CachePath);
+			return false;
+		}
+		const FString LayoutLayerPath = Shot->GetShotLayoutLayerPath();
+		if (LayoutLayerPath.IsEmpty())
+		{
+			OutError = FString::Printf(TEXT("ActivateTake: %s has no layout (lay) layer to author the payload into"), *Shot->ShotName.ToString());
+			return false;
+		}
+
+		// OD8: deactivate a conflicting active take on the same character prim. Structurally this can only ever be
+		// a non-GenAnim take (GetActiveTakeForPrim only ever sees ActorTakesMap/CameraTakesMap, which GenAnimTakes
+		// are never added to). Remembered so a failure below can put it back.
+		UTheatreTakeBase* DeactivatedPrior = nullptr;
+		if (UTheatreTakeBase* ActivePrior = Shot->GetActiveTakeForPrim(CharacterPrimPath))
+		{
+			if (ActivePrior->IsTakeActive())
+			{
+				ActivePrior->SetTakeActiveState(false);
+				Shot->MarkPackageDirty();
+				DeactivatedPrior = ActivePrior;
+			}
+		}
+
+		const FString LoadResult = UTheatreStatics::AddAnimationToLayer(LayoutLayerPath, CharacterPrimPath, CachePath, static_cast<float>(Shot->ShotStartFrame.Value));
+		FString Failure;
+		if (!LoadResult.Equals(TEXT("true"), ESearchCase::IgnoreCase))
+		{
+			// load_skel_anim_to_layer returns True or raises; theatre_dispatch json.dumps a bool, so it arrives as
+			// "true" (repr-unwrapped by AddAnimationToLayer) - compared case-insensitively to be safe either way.
+			Failure = FString::Printf(TEXT("load_skel_anim_to_layer did not succeed (returned '%s')"), *LoadResult);
+		}
+		else if (!RefreshProjectionInternal(Shot, TEXT("explicit")))
+		{
+			Failure = TEXT("the post-activation refresh failed, so the result cannot be confirmed");
+		}
+		else
+		{
+			UTheatreGenAnimTake* Refreshed = FindGenAnimTakeByPath(Shot, TakePrimPath);
+			if (!Refreshed || !Refreshed->IsTakeActive())
+			{
+				Failure = TEXT("it does not report active after RefreshProjection");
+			}
+		}
+
+		if (!Failure.IsEmpty())
+		{
+			// Put the character back the way it was: drop whatever this call authored, then re-activate the take
+			// OD8 unloaded, rather than leave it with no animation behind an error message.
+			UTheatreStatics::UnloadAnimationFromLayer(LayoutLayerPath, CharacterPrimPath);
+			if (DeactivatedPrior)
+			{
+				DeactivatedPrior->SetTakeActiveState(true);
+				Shot->MarkPackageDirty();
+			}
+			RefreshProjectionInternal(Shot, TEXT("explicit"));
+			OutError = FString::Printf(TEXT("ActivateTake: activating %s failed: %s%s"), *TakePrimPath, *Failure,
+				DeactivatedPrior ? TEXT(" - the previously active take was restored") : TEXT(""));
 			return false;
 		}
 		return true;
 	}
+
 
 	static void HandlePrimChangedNotice(TWeakObjectPtr<UTheatreShots> WeakShot, const FString& PrimPath, bool bResync)
 	{
@@ -1116,11 +1185,12 @@ namespace TheatreGenAnim
 		RT.bRefreshPending = false;
 		if (RT.PrimChangedHandle.IsValid())
 		{
-			if (AUsdStageActor* PriorStageActor = Shot->GetUsdStageActor())
+			if (AUsdStageActor* PriorStageActor = RT.BoundStageActor.Get())
 			{
 				PriorStageActor->OnPrimChanged.Remove(RT.PrimChangedHandle);
 			}
 			RT.PrimChangedHandle.Reset();
+			RT.BoundStageActor.Reset();
 		}
 
 		if (AUsdStageActor* StageActor = Shot->GetUsdStageActor())
@@ -1128,6 +1198,7 @@ namespace TheatreGenAnim
 			TWeakObjectPtr<UTheatreShots> WeakShot(Shot);
 			RT.PrimChangedHandle = StageActor->OnPrimChanged.AddLambda(
 				[WeakShot](const FString& PrimPath, bool bResync) { HandlePrimChangedNotice(WeakShot, PrimPath, bResync); });
+			RT.BoundStageActor = StageActor;
 		}
 		else
 		{
@@ -1148,7 +1219,7 @@ namespace TheatreGenAnim
 		{
 			if (RT->PrimChangedHandle.IsValid())
 			{
-				if (AUsdStageActor* StageActor = Shot->GetUsdStageActor())
+				if (AUsdStageActor* StageActor = RT->BoundStageActor.Get())
 				{
 					StageActor->OnPrimChanged.Remove(RT->PrimChangedHandle);
 				}
@@ -1247,6 +1318,27 @@ namespace TheatreGenAnimTakeConsole
 		}
 	}
 
+	// Every writing command goes through TheatreGenAnim::Edit - the same lock refusal, transaction deferral and
+	// undo step the card gets. Calling Python directly bypassed all three (a console edit during a bake wrote
+	// marks on fake time, and every console edit desynced that take's undo history).
+	static FOnTheatreGenAnimEditDone LogEditDone(const TCHAR* Verb)
+	{
+		const FString VerbStr = Verb;
+		return FOnTheatreGenAnimEditDone::CreateLambda([VerbStr](const FTheatreGenAnimEditResult& Result)
+		{
+			if (Result.bOk)
+			{
+				UE_LOG(LogTheatreGenAnimTake, Log, TEXT("%s: OK %s%s%s%s"), *VerbStr, *Result.TakePath,
+					Result.MarkName.IsEmpty() ? TEXT("") : *FString::Printf(TEXT(" mark %s"), *Result.MarkName),
+					Result.bUndoable ? TEXT(" (undoable)") : TEXT(""), Result.bDeferred ? TEXT(" (deferred)") : TEXT(""));
+			}
+			else
+			{
+				UE_LOG(LogTheatreGenAnimTake, Error, TEXT("%s: %s"), *VerbStr, *Result.Error);
+			}
+		});
+	}
+
 	static void Create(const TArray<FString>& Args)
 	{
 		UTheatreShots* Shot = CurrentShot();
@@ -1259,44 +1351,7 @@ namespace TheatreGenAnimTakeConsole
 			UE_LOG(LogTheatreGenAnimTake, Warning, TEXT("Usage: Theatre.GenAnim.Take.Create <character_prim_path> [display_name]"));
 			return;
 		}
-		FString StagePath, ShotId, ContextError;
-		if (!TheatreGenAnim::GetDispatchContext(Shot, StagePath, ShotId, ContextError))
-		{
-			UE_LOG(LogTheatreGenAnimTake, Error, TEXT("Create: %s"), *ContextError);
-			return;
-		}
-
-		TSharedPtr<IPlugin> Plugin = IPluginManager::Get().FindPlugin(TEXT("Theatre"));
-		if (!Plugin)
-		{
-			UE_LOG(LogTheatreGenAnimTake, Error, TEXT("Create: could not find the Theatre plugin via IPluginManager"));
-			return;
-		}
-		const FString KitManny = FPaths::ConvertRelativePathToFull(FPaths::Combine(Plugin->GetContentDir(), TEXT("BlockoutKit"), TEXT("characters"), TEXT("manny")));
-		if (!FPaths::DirectoryExists(KitManny))
-		{
-			UE_LOG(LogTheatreGenAnimTake, Error, TEXT("Create: kit Manny directory not found at %s"), *KitManny);
-			return;
-		}
-
-		TSharedRef<FJsonObject> Kwargs = MakeShared<FJsonObject>();
-		Kwargs->SetStringField(TEXT("stage_path"), StagePath);
-		Kwargs->SetStringField(TEXT("shot"), ShotId);
-		Kwargs->SetStringField(TEXT("character_prim_path"), Args[0]);
-		if (Args.Num() >= 2)
-		{
-			Kwargs->SetStringField(TEXT("display_name"), Args[1]);
-		}
-		Kwargs->SetStringField(TEXT("kit_source_dir"), KitManny);
-
-		TSharedPtr<FJsonValue> Result;
-		FString CallError;
-		if (!TheatreGenAnim::CallPython(TEXT("animlib.create_gen_anim_take"), Kwargs, Result, CallError))
-		{
-			UE_LOG(LogTheatreGenAnimTake, Error, TEXT("Create: %s"), *CallError);
-			return;
-		}
-		UE_LOG(LogTheatreGenAnimTake, Log, TEXT("Create: OK. Run Theatre.GenAnim.Take.Reconcile then Theatre.GenAnim.Take.List to see the new take."));
+		TheatreGenAnim::Edit::CreateTake(Shot, Args[0], Args.Num() >= 2 ? Args[1] : FString(), LogEditDone(TEXT("Create")));
 	}
 
 	static void AddMark(const TArray<FString>& Args)
@@ -1311,32 +1366,8 @@ namespace TheatreGenAnimTakeConsole
 			UE_LOG(LogTheatreGenAnimTake, Warning, TEXT("Usage: Theatre.GenAnim.Take.AddMark <take_prim_path> <x> <y> <z>  (UE cm)"));
 			return;
 		}
-		FString StagePath, ShotId, ContextError;
-		if (!TheatreGenAnim::GetDispatchContext(Shot, StagePath, ShotId, ContextError))
-		{
-			UE_LOG(LogTheatreGenAnimTake, Error, TEXT("AddMark: %s"), *ContextError);
-			return;
-		}
-
-		TArray<TSharedPtr<FJsonValue>> Location;
-		Location.Add(MakeShared<FJsonValueNumber>(FCString::Atod(*Args[1])));
-		Location.Add(MakeShared<FJsonValueNumber>(FCString::Atod(*Args[2])));
-		Location.Add(MakeShared<FJsonValueNumber>(FCString::Atod(*Args[3])));
-
-		TSharedRef<FJsonObject> Kwargs = MakeShared<FJsonObject>();
-		Kwargs->SetStringField(TEXT("stage_path"), StagePath);
-		Kwargs->SetStringField(TEXT("shot"), ShotId);
-		Kwargs->SetStringField(TEXT("take_path"), Args[0]);
-		Kwargs->SetArrayField(TEXT("location"), Location);
-
-		TSharedPtr<FJsonValue> Result;
-		FString CallError;
-		if (!TheatreGenAnim::CallPython(TEXT("animlib.add_gen_anim_mark"), Kwargs, Result, CallError))
-		{
-			UE_LOG(LogTheatreGenAnimTake, Error, TEXT("AddMark: %s"), *CallError);
-			return;
-		}
-		UE_LOG(LogTheatreGenAnimTake, Log, TEXT("AddMark: OK."));
+		const FVector Location(FCString::Atod(*Args[1]), FCString::Atod(*Args[2]), FCString::Atod(*Args[3]));
+		TheatreGenAnim::Edit::AddMark(Shot, Args[0], Location, LogEditDone(TEXT("AddMark")));
 	}
 
 	static void SetMark(const TArray<FString>& Args)
@@ -1351,21 +1382,10 @@ namespace TheatreGenAnimTakeConsole
 			UE_LOG(LogTheatreGenAnimTake, Warning, TEXT("Usage: Theatre.GenAnim.Take.SetMark <take_prim_path> <mark_name> <key>=<value>...  (keys: hold, travel, clear_travel, gait, turn, x, y, z)"));
 			return;
 		}
-		FString StagePath, ShotId, ContextError;
-		if (!TheatreGenAnim::GetDispatchContext(Shot, StagePath, ShotId, ContextError))
-		{
-			UE_LOG(LogTheatreGenAnimTake, Error, TEXT("SetMark: %s"), *ContextError);
-			return;
-		}
 
 		bool bHasX = false, bHasY = false, bHasZ = false;
 		double X = 0.0, Y = 0.0, Z = 0.0;
-		TSharedRef<FJsonObject> Kwargs = MakeShared<FJsonObject>();
-		Kwargs->SetStringField(TEXT("stage_path"), StagePath);
-		Kwargs->SetStringField(TEXT("shot"), ShotId);
-		Kwargs->SetStringField(TEXT("take_path"), Args[0]);
-		Kwargs->SetStringField(TEXT("mark_name"), Args[1]);
-
+		FTheatreGenAnimMarkEdit Edit;
 		for (int32 A = 2; A < Args.Num(); ++A)
 		{
 			FString Key, Value;
@@ -1375,11 +1395,11 @@ namespace TheatreGenAnimTakeConsole
 				Value.Reset();
 			}
 			Key = Key.ToLower();
-			if (Key == TEXT("hold")) Kwargs->SetNumberField(TEXT("hold_seconds"), FCString::Atod(*Value));
-			else if (Key == TEXT("travel")) Kwargs->SetNumberField(TEXT("travel_seconds"), FCString::Atod(*Value));
-			else if (Key == TEXT("clear_travel")) Kwargs->SetBoolField(TEXT("clear_travel"), Value.IsEmpty() || Value.ToBool());
-			else if (Key == TEXT("gait")) Kwargs->SetStringField(TEXT("gait"), Value);
-			else if (Key == TEXT("turn")) Kwargs->SetNumberField(TEXT("turn_degrees"), FCString::Atod(*Value));
+			if (Key == TEXT("hold")) Edit.HoldSeconds = FCString::Atod(*Value);
+			else if (Key == TEXT("travel")) Edit.TravelSeconds = FCString::Atod(*Value);
+			else if (Key == TEXT("clear_travel")) Edit.bClearTravel = Value.IsEmpty() || Value.ToBool();
+			else if (Key == TEXT("gait")) Edit.Gait = Value;
+			else if (Key == TEXT("turn")) Edit.TurnDegrees = FCString::Atod(*Value);
 			else if (Key == TEXT("x")) { X = FCString::Atod(*Value); bHasX = true; }
 			else if (Key == TEXT("y")) { Y = FCString::Atod(*Value); bHasY = true; }
 			else if (Key == TEXT("z")) { Z = FCString::Atod(*Value); bHasZ = true; }
@@ -1396,22 +1416,11 @@ namespace TheatreGenAnimTakeConsole
 				UE_LOG(LogTheatreGenAnimTake, Error, TEXT("SetMark: x/y/z must be given all together or not at all"));
 				return;
 			}
-			TArray<TSharedPtr<FJsonValue>> Location;
-			Location.Add(MakeShared<FJsonValueNumber>(X));
-			Location.Add(MakeShared<FJsonValueNumber>(Y));
-			Location.Add(MakeShared<FJsonValueNumber>(Z));
-			Kwargs->SetArrayField(TEXT("location"), Location);
+			Edit.LocationUE = FVector(X, Y, Z);
 		}
-
-		TSharedPtr<FJsonValue> Result;
-		FString CallError;
-		if (!TheatreGenAnim::CallPython(TEXT("animlib.set_gen_anim_mark"), Kwargs, Result, CallError))
-		{
-			UE_LOG(LogTheatreGenAnimTake, Error, TEXT("SetMark: %s"), *CallError);
-			return;
-		}
-		UE_LOG(LogTheatreGenAnimTake, Log, TEXT("SetMark: OK."));
+		TheatreGenAnim::Edit::SetMark(Shot, Args[0], Args[1], Edit, LogEditDone(TEXT("SetMark")));
 	}
+
 
 	static void Reconcile(const TArray<FString>& Args)
 	{
@@ -1456,26 +1465,9 @@ namespace TheatreGenAnimTakeConsole
 			UE_LOG(LogTheatreGenAnimTake, Warning, TEXT("Usage: Theatre.GenAnim.Take.Delete <take_prim_path>"));
 			return;
 		}
-		FString StagePath, ShotId, ContextError;
-		if (!TheatreGenAnim::GetDispatchContext(Shot, StagePath, ShotId, ContextError))
-		{
-			UE_LOG(LogTheatreGenAnimTake, Error, TEXT("Delete: %s"), *ContextError);
-			return;
-		}
-		TSharedRef<FJsonObject> Kwargs = MakeShared<FJsonObject>();
-		Kwargs->SetStringField(TEXT("stage_path"), StagePath);
-		Kwargs->SetStringField(TEXT("shot"), ShotId);
-		Kwargs->SetStringField(TEXT("take_path"), Args[0]);
-		TSharedPtr<FJsonValue> Result;
-		FString CallError;
-		if (!TheatreGenAnim::CallPython(TEXT("animlib.delete_gen_anim_take"), Kwargs, Result, CallError))
-		{
-			UE_LOG(LogTheatreGenAnimTake, Error, TEXT("Delete: %s"), *CallError);
-			return;
-		}
-		TheatreGenAnim::RefreshProjection(Shot);
-		UE_LOG(LogTheatreGenAnimTake, Log, TEXT("Delete: %s deleted."), *Args[0]);
+		TheatreGenAnim::Edit::DeleteTake(Shot, Args[0], LogEditDone(TEXT("Delete")));
 	}
+
 
 	static FAutoConsoleCommand GListCmd(TEXT("Theatre.GenAnim.Take.List"),
 		TEXT("Dump every projected GenAnimTake on the current shot."),

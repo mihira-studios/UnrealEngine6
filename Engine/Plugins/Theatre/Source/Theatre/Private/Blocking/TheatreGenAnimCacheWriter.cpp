@@ -776,10 +776,19 @@ namespace TheatreGenAnim
 			THEATRE_SAY(Error, TEXT("WriteCache: a.ForceEvalRawData not found - cannot guarantee the export samples raw data. Refusing."));
 			return false;
 		}
+		// Restore the value AND the set-by level it had: restoring at console priority alone would leave the CVar
+		// permanently raised to SetByConsole, so a later ini/scalability/project setting could never change it.
+		const uint32 PrevForceRawSetBy = static_cast<uint32>(ForceRaw->GetFlags()) & static_cast<uint32>(ECVF_SetByMask);
+		auto RestoreForceRaw = [ForceRaw, PrevForceRaw, PrevForceRawSetBy]()
+		{
+			ForceRaw->Set(PrevForceRaw, ECVF_SetByConsole);
+			const uint32 Others = static_cast<uint32>(ForceRaw->GetFlags()) & ~static_cast<uint32>(ECVF_SetByMask);
+			ForceRaw->SetFlags(static_cast<EConsoleVariableFlags>(Others | PrevForceRawSetBy));
+		};
 		ForceRaw->Set(1, ECVF_SetByConsole);
 		if (ForceRaw->GetInt() != 1)
 		{
-			ForceRaw->Set(PrevForceRaw, ECVF_SetByConsole);
+			RestoreForceRaw();
 			THEATRE_SAY(Error, TEXT("WriteCache: could not force a.ForceEvalRawData=1. Refusing."));
 			return false;
 		}
@@ -799,7 +808,7 @@ namespace TheatreGenAnim
 			FScopedUnrealAllocs UnrealAllocs; // UE object work inside the exporter runs on the UE allocator
 			bConverted = UnrealToUsd::ConvertAnimSequence(Sequence, ScratchPrim);
 		}
-		ForceRaw->Set(PrevForceRaw, ECVF_SetByConsole);
+		RestoreForceRaw();
 		if (!bConverted)
 		{
 			THEATRE_SAY(Error, TEXT("WriteCache: UnrealToUsd::ConvertAnimSequence failed."));

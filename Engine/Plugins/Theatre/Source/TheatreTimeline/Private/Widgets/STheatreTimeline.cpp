@@ -77,12 +77,21 @@ FReply STheatreTimeline::FilterActors()
 	return FReply::Handled();
 }
 
-void STheatreTimeline::ExitToSceneView()
+bool STheatreTimeline::ExitToSceneView()
 {
 	//Unload current shot
 	UTheatreTimeline* TSS = GEditor->GetEditorSubsystem<UTheatreTimeline>();
 	if (!TSS)
-		return; //FReply::Handled();
+		return false;
+
+	// Checked BEFORE ExitShot: it saves + flattens the shot's lay into its clip, which must never happen under a
+	// running bake (the bake would then write the lay of a shot scene mode no longer reads).
+	FText CannotLeaveReason;
+	if (!TSS->CanLeaveCurrentShot(&CannotLeaveReason))
+	{
+		UE_LOG(LogTemp, Warning, TEXT("ExitToSceneView refused: %s"), *CannotLeaveReason.ToString());
+		return false;
+	}
 
 	// Resolve the loaded stage actor up front: needed for the ExitShot
 	// dispatch and for the EnterSceneMode call below.
@@ -125,6 +134,7 @@ void STheatreTimeline::ExitToSceneView()
 
 	bIsInShotMode = false;
 	BuildWidget();
+	return true;
 }
 
 FReply STheatreTimeline::OnSceneButtonClicked()
@@ -423,6 +433,19 @@ void STheatreTimeline::BuildWidget()
 						.VAlign(VAlign_Center)
 						[
 							SNew(STheatreBreadcrumb)
+							// Leaving the shot mid-bake is refused (UTheatreTimeline::CanLeaveCurrentShot) - grey the
+							// "Shots" back segment out rather than let a click silently do nothing.
+							.IsEnabled_Lambda([]() -> bool
+							{
+								const UTheatreTimeline* TSSLambda = GEditor ? GEditor->GetEditorSubsystem<UTheatreTimeline>() : nullptr;
+								return !TSSLambda || TSSLambda->CanLeaveCurrentShot();
+							})
+							.ToolTipText_Lambda([]() -> FText
+							{
+								const UTheatreTimeline* TSSLambda = GEditor ? GEditor->GetEditorSubsystem<UTheatreTimeline>() : nullptr;
+								FText Reason;
+								return TSSLambda && !TSSLambda->CanLeaveCurrentShot(&Reason) ? Reason : FText::GetEmpty();
+							})
 							.CurrentIcon(FTheatreAppStyle::Get().GetBrush("Theatre.Icons.Filmstrip"))
 							.BackLabel(FText::FromString(TEXT("Shots")))
 							.CurrentLabel_Lambda([]() -> FText
