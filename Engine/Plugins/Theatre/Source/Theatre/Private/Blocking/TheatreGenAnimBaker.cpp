@@ -127,15 +127,6 @@ namespace TheatreGenAnimBakerPrivate
 		}
 	}
 
-	static FString NormalizePath(const FString& In)
-	{
-		FString P = FPaths::ConvertRelativePathToFull(In);
-		FPaths::NormalizeFilename(P);
-		FPaths::CollapseRelativeDirectories(P);
-		FPaths::RemoveDuplicateSlashes(P);
-		return P;
-	}
-
 	/**
 	 * TEMPORARY GUARD (unreal-engineer decision, remove when the lead clears it): sq01 is sacrosanct for the whole
 	 * GenAnimTake build (RUN-STATE Phase 3/4 rules). A production feature refusing one sequence is odd, and this is

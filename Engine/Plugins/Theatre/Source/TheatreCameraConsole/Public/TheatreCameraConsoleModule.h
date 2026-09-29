@@ -57,6 +57,19 @@ public:
 	 *  FCameraLiveOperationContext::OnActivated uses to suppress the legacy SCameraHudOverlay. */
 	bool IsConsoleOverlayOpen() const { return bConsoleOverlayMounted; }
 
+	/**
+	 * Console-driven camera moves (gamepad live operation, the console panel's pose fields, the Direction
+	 * sheet) set the actor transform directly, so AUsdStageActor never hears about them and never writes them
+	 * to USD - a save persisted nothing, and re-entering rebuilt the camera at its old position. Call this after
+	 * such a move (only on a REAL change); once the camera has been still for a short idle window the module
+	 * writes its root transform back through the same property-changed path the gizmo uses. Set Design only:
+	 * in Shot Design camera motion belongs to takes. Game thread.
+	 */
+	void NotifyCameraMovedByConsole(AActor* CameraActor);
+
+	/** Write every pending console camera move back to USD now (before a save, a mode switch, console close). */
+	void FlushPendingCameraWriteBacks();
+
 	/** The USD prim path the console is currently bound to, or empty if the console is closed. Lets
 	 *  an outliner-side widget (e.g. STimelineOutliner) filter itself down to just the camera
 	 *  currently being operated -- without reaching into camera-console internals, matching the
@@ -250,6 +263,15 @@ private:
 	 *  OnPrimChanged notices in the same resync into a single recovery. */
 	bool bPendingResyncRecovery = false;
 	FTSTicker::FDelegateHandle ResyncRecoveryTickerHandle;
+
+	/** Console camera moves not yet written to USD, keyed by actor, valued by the last move's wall time. */
+	TMap<TWeakObjectPtr<AActor>, double> PendingCameraWriteBacks;
+	/** Runs only while PendingCameraWriteBacks is non-empty (CreateRaw on `this` - removed in ShutdownModule). */
+	FTSTicker::FDelegateHandle CameraWriteBackTickerHandle;
+	FDelegateHandle PreSaveStageHandle;
+	bool TickCameraWriteBacks(float DeltaTime);
+	/** Broadcast the root component's RelativeLocation/RelativeRotation change so AUsdStageActor authors the prim. */
+	static void WriteBackCameraTransform(AActor* CameraActor);
 
 	friend class FCameraLiveOperationContext; // registers itself into RootContextByActor on construction
 };

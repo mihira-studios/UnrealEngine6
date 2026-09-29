@@ -209,3 +209,5 @@ C. Carried open items:
   -> footer "Edit refused: ..." via subsystem MakeEditDone sink; spin-drag double commit removed (engine fires both
   OnValueCommitted+OnEndSliderMovement); handle commits skip Interactive + per-handle LastCommittedLocation; proximity
   SampleAtFrame binary search. NOT done: result caching for proximity (not needed after O(F log F)), core #8/#9, lows.
+
+## >>> SUPERSEDED as resume point by .crew/CHECKPOINT-2026-09-28-genanim-review-and-fixes.md (2026-09-28 EOD) <<<

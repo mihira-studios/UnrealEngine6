@@ -901,6 +901,7 @@ void SCameraConsolePanel::OnLocationComponentChanged(float NewValue, int32 Axis)
 		Direction = (Axis == 0) ? YawOnly.GetForwardVector() : YawOnly.GetRightVector();
 	}
 	CameraActor->SetActorLocation(CameraActor->GetActorLocation() + Direction * Delta);
+	FTheatreCameraConsoleModule::Get().NotifyCameraMovedByConsole(CameraActor.Get());
 }
 
 float SCameraConsolePanel::GetLocationSliderAnchor(int32 Axis) const
@@ -940,6 +941,7 @@ void SCameraConsolePanel::OnRotationComponentChanged(float NewValue, int32 Axis)
 	else if (Axis == 1) Rot.Yaw = NewValue;
 	else Rot.Roll = NewValue;
 	CameraActor->SetActorRotation(Rot);
+	FTheatreCameraConsoleModule::Get().NotifyCameraMovedByConsole(CameraActor.Get());
 }
 
 bool SCameraConsolePanel::IsRecording() const

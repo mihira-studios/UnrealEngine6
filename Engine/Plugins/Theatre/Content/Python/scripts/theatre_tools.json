@@ -2189,7 +2189,7 @@
     },
     {
       "name": "set_time_sampled_attr",
-      "description": "Create (if missing) and populate a time-sampled attribute.\n\nArgs:\n    layer_path:      Layer to author into.\n    prim_path:       Prim path receiving the attribute.\n    attr_name:       Attribute name, e.g. \"xformOp:translate\" or \"xformOp:orient\".\n    value_type_name: One of Sdf.ValueTypeNames.* as a string \u2014 resolved via\n                     getattr(Sdf.ValueTypeNames, value_type_name).\n                     Common: \"Double3\", \"Float3\", \"Quatf\", \"Float\".\n    samples:         {int frame: value}. Values must match value_type_name.\n    interpolation:   \"linear\" (default) or \"held\".\n    custom:          True to author this as a `custom` (non-schema)\n                     attribute \u2014 e.g. the theatre:* provenance strings.\n                     Default False; every pre-existing caller is\n                     unaffected.",
+      "description": "Create (if missing) and populate a time-sampled attribute.\n\nArgs:\n    layer_path:      Layer to author into.\n    prim_path:       Prim path receiving the attribute.\n    attr_name:       Attribute name, e.g. \"xformOp:translate\" or \"xformOp:orient\".\n    value_type_name: One of Sdf.ValueTypeNames.* as a string \u2014 resolved via\n                     getattr(Sdf.ValueTypeNames, value_type_name).\n                     Common: \"Double3\", \"Float3\", \"Quatf\", \"Float\".\n    samples:         {int frame: value}. Values must match value_type_name.\n    interpolation:   \"linear\" (default) or \"held\".\n    custom:          True to author this as a `custom` (non-schema)\n                     attribute \u2014 e.g. the theatre:* provenance strings.\n                     Default False; every pre-existing caller is\n                     unaffected.\n    save:            Save the layer afterwards (default, unchanged). A\n                     caller authoring several attributes in a row passes\n                     False and saves once - every save rewrites the WHOLE\n                     layer, and on Windows each rewrite is a chance to\n                     lose the temp-file rename race (utils.layer_save).",
       "parameters": {
         "type": "object",
         "properties": {
@@ -2215,6 +2215,10 @@
           "custom": {
             "type": "boolean",
             "default": false
+          },
+          "save": {
+            "type": "boolean",
+            "default": true
           }
         },
         "required": [

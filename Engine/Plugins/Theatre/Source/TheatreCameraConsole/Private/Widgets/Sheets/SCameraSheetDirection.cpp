@@ -3,6 +3,7 @@
 #include "Widgets/Sheets/SCameraSheetDirection.h"
 
 #include "FTheatreAppStyle.h"
+#include "TheatreCameraConsoleModule.h"
 #include "Widgets/SCameraScrubStrip.h"
 #include "Widgets/STheatreIconButton.h"
 #include "Widgets/SBoxPanel.h"
@@ -170,6 +171,7 @@ void SCameraSheetDirection::OnRotationChanged(float NewValue, int32 Axis)
 	else if (Axis == 1) Rot.Pitch = NewValue;
 	else Rot.Roll = NewValue;
 	Actor->SetActorRotation(Rot);
+	FTheatreCameraConsoleModule::Get().NotifyCameraMovedByConsole(Actor);
 }
 
 float SCameraSheetDirection::GetLocationComponent(int32 Axis) const
@@ -217,6 +219,7 @@ void SCameraSheetDirection::OnLocationChanged(float NewValue, int32 Axis)
 	}
 
 	Actor->SetActorLocation(Actor->GetActorLocation() + WorldDelta);
+	FTheatreCameraConsoleModule::Get().NotifyCameraMovedByConsole(Actor);
 }
 
 FReply SCameraSheetDirection::OnRevertRotation(int32 Axis)

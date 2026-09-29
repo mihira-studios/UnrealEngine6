@@ -3,6 +3,7 @@
 #include "Contexts/FCameraLiveOperationContext.h"
 
 #include "TheatreCameraConsoleModule.h"
+#include "Modules/ModuleManager.h"
 #include "Widgets/SCameraHudOverlay.h"
 
 #include "CameraConsoleCameraAccess.h"
@@ -167,6 +168,13 @@ FCameraLiveOperationContext::~FCameraLiveOperationContext()
 		State->CachedManualLocation = Actor->GetActorLocation();
 		State->CachedManualRotation = Actor->GetActorRotation();
 		State->bHasCachedManualPose = true;
+	}
+
+	// A move released inside the write-back idle window must reach USD NOW: the deselect that destroys this
+	// context triggers a stage resync that regenerates the actor, and the pending entry would die with it.
+	if (FModuleManager::Get().IsModuleLoaded(TEXT("TheatreCameraConsole")))
+	{
+		FTheatreCameraConsoleModule::Get().FlushPendingCameraWriteBacks();
 	}
 
 	// Any transient overlay contexts (menu-nav / target-pick) still on top must be torn down with
@@ -678,6 +686,7 @@ void FCameraLiveOperationContext::ApplyMovementAndRotation(float DeltaTime)
 	// that implies). Computed into a local Rot first (not applied to the actor yet) so
 	// ClampToAxisLimits below can clamp the INTENDED result before anything actually moves.
 	FRotator Rot = Actor->GetActorRotation();
+	const FRotator OldActorRotation = Rot; // for the USD write-back's "did this tick actually move it" test
 	Rot.Yaw += PanValue;
 	Rot.Pitch += TiltValue;
 	Rot.Roll += RollValue * RollRateDegPerSec * DeltaTime;
@@ -765,6 +774,11 @@ void FCameraLiveOperationContext::ApplyMovementAndRotation(float DeltaTime)
 
 	Actor->SetActorRotation(Rot);
 	Actor->SetActorLocation(NewLocation);
+	// This runs every tick, stick or not - only a real change is a move to write back to USD.
+	if (!NewLocation.Equals(OldActorLocation, 0.01) || !Actor->GetActorRotation().Equals(OldActorRotation, 0.001f))
+	{
+		FTheatreCameraConsoleModule::Get().NotifyCameraMovedByConsole(Actor.Get());
+	}
 
 	// Zolly dolly-zoom (per explicit user request, confirmed formula: FocalLength held proportional
 	// to Distance): NewFocal = OldFocal * (NewDistance / OldDistance) -- the classic Hitchcock/
@@ -1021,6 +1035,7 @@ bool FCameraLiveOperationContext::HandleKeyDownEvent(FSlateApplication& SlateApp
 			Rot.Pitch = 0.f;
 			Rot.Roll = 0.f;
 			Actor->SetActorRotation(Rot);
+			FTheatreCameraConsoleModule::Get().NotifyCameraMovedByConsole(Actor.Get());
 		}
 		return true;
 	}

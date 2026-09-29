@@ -1023,6 +1023,13 @@ bool FTheatreEditorModule::TickConsoleVisibilityCoordination(float /*DeltaTime*/
 
 	const bool bConsoleOpenNow = FTheatreCameraConsoleModule::Get().IsConsoleOverlayOpen();
 
+	// While the console is open it owns game view and the Outliner (it snapshots both on open and restores them on
+	// close); a scene-view edge that happens under it is applied on the first tick after it closes.
+	if (!bConsoleOpenNow && !bConsoleHideActive)
+	{
+		UpdateSceneViewChrome(ViewportService);
+	}
+
 	if (bConsoleOpenNow && !bConsoleHideActive)
 	{
 		// false -> true transition: snapshot, then force both panels closed.
@@ -1050,6 +1057,38 @@ bool FTheatreEditorModule::TickConsoleVisibilityCoordination(float /*DeltaTime*/
 	// above already takes both outliners off-screen.
 
 	return true; // keep polling for the whole session
+}
+
+bool FTheatreEditorModule::IsInShotDesignSceneView() const
+{
+	if (!bIsShotDesignMode)
+	{
+		return false;
+	}
+	const UTheatreTimeline* TSS = GEditor ? GEditor->GetEditorSubsystem<UTheatreTimeline>() : nullptr;
+	return TSS && !TSS->GetCurrentShot();
+}
+
+void FTheatreEditorModule::UpdateSceneViewChrome(ITheatreViewportService* ViewportService)
+{
+	const bool bWant = IsInShotDesignSceneView();
+	if (bWant == bSceneViewChromeActive || !ViewportService)
+	{
+		return;
+	}
+
+	if (bWant)
+	{
+		bOutlinerWasOpenBeforeSceneView = ViewportService->IsDockPanelOpen(FName("TheatreOutliner"));
+		ViewportService->SetDockPanelOpen(FName("TheatreOutliner"), false);
+		ViewportService->SetGameView(true);
+	}
+	else
+	{
+		ViewportService->SetGameView(false);
+		ViewportService->SetDockPanelOpen(FName("TheatreOutliner"), bOutlinerWasOpenBeforeSceneView);
+	}
+	bSceneViewChromeActive = bWant;
 }
 
 void FTheatreEditorModule::InstallTheatreFeedbackContext()
@@ -1165,8 +1204,13 @@ void FTheatreEditorModule::MountMediaPanelOverlay()
 
 	// Visible only when its panel is closed (re-read per layout pass so a chip appears/disappears
 	// with the panel's own "Hide" button and its keyboard shortcut alike, same as before).
-	TAttribute<EVisibility> OutlinerRestoreVisibility = TAttribute<EVisibility>::CreateLambda([]()
+	TAttribute<EVisibility> OutlinerRestoreVisibility = TAttribute<EVisibility>::CreateLambda([this]()
 	{
+		// Shot Design scene view hides the Outliner outright, chip included (UpdateSceneViewChrome).
+		if (bSceneViewChromeActive)
+		{
+			return EVisibility::Collapsed;
+		}
 		if (ITheatreViewportService* VS = GetTheatreViewportService())
 		{
 			return VS->IsDockPanelOpen(FName("TheatreOutliner")) ? EVisibility::Collapsed : EVisibility::Visible;
@@ -1930,6 +1974,10 @@ TSharedRef<SWidget> FTheatreEditorModule::BuildModeSwitch()
 	.bRightActive(false)
 	.OnSwitched_Lambda([this, WeakSwitchHolder](bool bShotDesign)
 	{
+		// Console camera moves still inside their write-back idle window are Set Design edits: author them before
+		// the mode (and with it the stage composition / edit target) changes.
+		FTheatreCameraConsoleModule::Get().FlushPendingCameraWriteBacks();
+
 		if (!bShotDesign)
 		{
 			// Defence in depth behind IsEnabled: never half-leave the shot (ExitShotDesign + panel swap without
@@ -2007,7 +2055,16 @@ TSharedRef<SWidget> FTheatreEditorModule::BuildModeSwitch()
 			
 			if (TSharedPtr<STheatreTimeline> Timeline = StaticCastSharedPtr<STheatreTimeline>(TimelinePanelWidget))
 			{
-				Timeline->ExitToSceneView();
+				// Refused or failed (exit_shot raised - the timeline has already re-entered the shot and toasted):
+				// stay in Shot Design inside the shot rather than tearing scene_clips down around it.
+				if (!Timeline->ExitToSceneView())
+				{
+					if (TSharedPtr<STheatreToggleSwitch> Switch = WeakSwitchHolder->Pin())
+					{
+						Switch->SetRightActive(true, /*bBroadcast=*/false);
+					}
+					return;
+				}
 			}
 			
 			// Remove the sublayer the scene_clips on the loaded stage

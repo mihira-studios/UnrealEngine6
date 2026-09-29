@@ -48,6 +48,9 @@ namespace TheatreGenAnimBakeCommon
 
 	float ReadCVarFloat(const TCHAR* Name, float Fallback);
 
+	/** Absolute, forward-slashed, collapsed, no duplicate slashes - for comparing layer / stage paths. */
+	FString NormalizePath(const FString& In);
+
 	/**
 	 * Every primitive the USD stage resolves to a /chr/ prim, plus every component of an ATheatreActor stand-in
 	 * linked to a /chr/ prim (the stand-in's Collider box sits exactly on the slot a bake spawns on). Handed to

@@ -41,6 +41,17 @@
 
 namespace TheatreGenAnimBakeCommon
 {
+	// The ONE copy (the baker used to carry an identical static one; with `using namespace TheatreGenAnimBakeCommon`
+	// in the baker, a unity blob holding both .cpp files made every call ambiguous - C2668).
+	FString NormalizePath(const FString& In)
+	{
+		FString P = FPaths::ConvertRelativePathToFull(In);
+		FPaths::NormalizeFilename(P);
+		FPaths::CollapseRelativeDirectories(P);
+		FPaths::RemoveDuplicateSlashes(P);
+		return P;
+	}
+
 	float ReadCVarFloat(const TCHAR* Name, float Fallback)
 	{
 		IConsoleVariable* Var = IConsoleManager::Get().FindConsoleVariable(Name);
@@ -384,14 +395,6 @@ namespace TheatreGenAnimBakeCommon
 	{
 		constexpr double GGateCm = 0.1; // doc 53 section 12 gate
 
-		FString NormalizePath(const FString& In)
-		{
-			FString P = FPaths::ConvertRelativePathToFull(In);
-			FPaths::NormalizeFilename(P);
-			FPaths::CollapseRelativeDirectories(P);
-			FPaths::RemoveDuplicateSlashes(P);
-			return P;
-		}
 
 		void Say(const FLogSink* Log, ELogVerbosity::Type Verbosity, const FString& Line)
 		{

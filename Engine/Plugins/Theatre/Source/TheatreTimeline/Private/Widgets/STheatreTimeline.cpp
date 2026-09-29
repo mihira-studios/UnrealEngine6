@@ -34,6 +34,8 @@
 #include "USDStageActor.h"
 #include "Widgets/Input/SButton.h"
 #include "Widgets/Text/STextBlock.h"
+#include "Framework/Notifications/NotificationManager.h"
+#include "Widgets/Notifications/SNotificationList.h"
 
 void STheatreTimeline::Construct(const FArguments& InArgs)
 {
@@ -115,9 +117,29 @@ bool STheatreTimeline::ExitToSceneView()
 			const float ShotStart   = (float)CurrentShot->ShotStartFrame.Value;
 			const float ShotEnd     = ShotStart + CurrentShot->ShotDuration * Fps;
 
-			UTheatreStatics::ExitShot(SceneStagePath,
-									  CurrentShot->ShotName.ToString(),
-									  MasterStart, ShotStart, ShotEnd, CurrentShot->ActiveCamera);
+			FString ExitError;
+			if (!UTheatreStatics::ExitShot(SceneStagePath,
+										   CurrentShot->ShotName.ToString(),
+										   MasterStart, ShotStart, ShotEnd, CurrentShot->ActiveCamera, &ExitError))
+			{
+				// Stay in the shot. exit_shot is not atomic (it can die after dropping the lay sublayer or moving the
+				// edit target), so re-enter to put the shot composition back; enter_shot is idempotent. Unloading
+				// here instead is what left the stage half-exited and broke scene playback for every shot.
+				UE_LOG(LogTemp, Error, TEXT("ExitToSceneView: exit_shot failed for %s - staying in the shot. %s"),
+					*CurrentShot->ShotName.ToString(), *ExitError);
+				UTheatreStatics::EnterShot(SceneStagePath, CurrentShot->ShotName.ToString());
+
+				FNotificationInfo Info(FText::Format(
+					NSLOCTEXT("TheatreTimeline", "ExitShotFailed", "Couldn't leave {0} - its clip was not saved. Still in the shot; see the Output Log."),
+					FText::FromName(CurrentShot->ShotName)));
+				Info.ExpireDuration = 8.f;
+				Info.bUseSuccessFailIcons = true;
+				if (TSharedPtr<SNotificationItem> Item = FSlateNotificationManager::Get().AddNotification(Info))
+				{
+					Item->SetCompletionState(SNotificationItem::CS_Fail);
+				}
+				return false;
+			}
 		}
 		else
 		{

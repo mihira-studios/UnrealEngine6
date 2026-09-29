@@ -3,6 +3,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Containers/Ticker.h"
 #include "UObject/WeakObjectPtr.h"
 
 class AActor;
@@ -25,6 +26,9 @@ class UObject;
  * change event and the main client's OnPilotActorChanged. Key rule: if the selected camera IS the one
  * the main view is already piloting, the inset is suppressed - the main view already shows that exact
  * frame, so a PIP would only pay for a second, identical scene render.
+ *
+ * Also suppressed while ULevelEditorViewportSettings::bPreviewSelectedCameras is false - which the Camera
+ * Console forces while it is open (lead ruling 2026-09-28: PIPs everywhere except with the console open).
  *
  * Owned by FTheatreMainWindow; Initialize after the viewport exists, Shutdown before it is torn down.
  */
@@ -63,6 +67,9 @@ private:
 
 	FDelegateHandle SelectionChangedHandle;
 	FDelegateHandle PilotChangedHandle;
+	/** Polls ULevelEditorViewportSettings::bPreviewSelectedCameras (Camera Console open = off) and reconciles on change. */
+	FTSTicker::FDelegateHandle GateTickerHandle;
+	bool bLastPreviewsAllowed = true;
 
 	/** The widget added to the main viewport overlay (null when no inset is shown). */
 	TSharedPtr<SWidget> PipOverlayWidget;

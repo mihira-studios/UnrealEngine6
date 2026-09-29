@@ -384,8 +384,13 @@ void UTheatreStatics::DeleteSelected(const AUsdStageActor* Stage, TArray<UE::FUs
 	}
 }
 
+FSimpleMulticastDelegate UTheatreStatics::OnPreSaveStage;
+
 void UTheatreStatics::SaveStage(const AUsdStageActor* Stage)
 {
+	// Pending, not-yet-authored edits (e.g. a console camera move released under 0.35s ago) land first.
+	OnPreSaveStage.Broadcast();
+
 	// Return if the stage isn't valid
 	if (!Stage)
 	{
@@ -1151,16 +1156,8 @@ void UTheatreStatics::EnterShot(const FString& StagePath, const FString& ShotNam
 	TheatreExecutePythonCmd(TEXT("enter_shot"), Args, TMap<FString, FPythonArg>());
 }
 
-void UTheatreStatics::ExitShot(const FString& StagePath, const FString& ShotName, float MasterStart, float ShotStart, float ShotEnd, const FString& ShotCam)
+bool UTheatreStatics::ExitShot(const FString& StagePath, const FString& ShotName, float MasterStart, float ShotStart, float ShotEnd, const FString& ShotCam, FString* OutError)
 {
-	TArray<FPythonArg> Args;
-	Args.Add(FPythonArg::From(StagePath));
-	Args.Add(FPythonArg::From(ShotName));
-	Args.Add(FPythonArg::From(MasterStart));
-	Args.Add(FPythonArg::From(ShotStart));
-	Args.Add(FPythonArg::From(ShotEnd));
-	Args.Add(FPythonArg::From(ShotCam));
-	
 	// Guard only: dispatching a layer-stack mutation is meaningless with no stage actor loaded.
 	AUsdStageActor* Stage = nullptr;
 	for (TActorIterator<AUsdStageActor> It(GEditor->GetEditorWorldContext().World()); It; ++It)
@@ -1168,14 +1165,37 @@ void UTheatreStatics::ExitShot(const FString& StagePath, const FString& ShotName
 		Stage = *It;
 		break;
 	}
-	
-	if (!Stage) return;
-	
+
+	if (!Stage)
+	{
+		if (OutError)
+		{
+			*OutError = TEXT("no USD stage actor loaded");
+		}
+		return false;
+	}
+
+	// Keyword args through the Json dispatcher: it is the one that reports success. The plain TheatreExecutePythonCmd
+	// only logs a failed dispatch, and the caller then left the shot on top of a half-run exit_shot.
+	TSharedRef<FJsonObject> Kwargs = MakeShared<FJsonObject>();
+	Kwargs->SetStringField(TEXT("stage_path"), StagePath);
+	Kwargs->SetStringField(TEXT("shot_name"), ShotName);
+	Kwargs->SetNumberField(TEXT("master_start"), MasterStart);
+	Kwargs->SetNumberField(TEXT("shot_start"), ShotStart);
+	Kwargs->SetNumberField(TEXT("shot_end"), ShotEnd);
+	Kwargs->SetStringField(TEXT("shot_cam"), ShotCam);
+
 	// NO TRANSACTION — same layer-stack reasoning as EnterShotDesign; see the comment there.
 	FTheatreScopedRecomposeTimer RecomposeTimer(TEXT("ExitShot"), ShotName);
 	TGuardValue<ITransaction*> SuppressTransaction{GUndo, nullptr};
 
-	TheatreExecutePythonCmd(TEXT("exit_shot"), Args, TMap<FString, FPythonArg>());
+	FString ResultOrError;
+	const bool bOk = TheatreExecutePythonCmdJson(TEXT("exit_shot"), Kwargs, ResultOrError);
+	if (!bOk && OutError)
+	{
+		*OutError = ResultOrError;
+	}
+	return bOk;
 }
 
 FString UTheatreStatics::UpdateMasterClips(const UTheatreScene* Scene)

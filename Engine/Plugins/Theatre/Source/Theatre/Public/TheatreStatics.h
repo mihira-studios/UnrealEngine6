@@ -344,6 +344,11 @@ public:
 	/** Function to save the current stage */
 	static void SaveStage(const AUsdStageActor* Stage);
 
+	/** Broadcast at the start of every SaveStage, before anything is written: a module holding edits that have
+	 *  not reached USD yet (the Camera Console's debounced camera write-back) flushes them here so the save
+	 *  includes them. Game thread. */
+	static FSimpleMulticastDelegate OnPreSaveStage;
+
 	/** Function to create a new stage at the given path */
 	static void CreateSceneStage(const FString& StagePath, const FString& EnvironmentName = "", const TArray<FString>& Characters = TArray<FString>());
 
@@ -516,8 +521,13 @@ public:
 	/* Enter Shot mode: drop scene_clips, sublayer the shot's lay layer, set edits as edit target. */
 	static void EnterShot(const FString& StagePath, const FString& ShotName);
 
-	/* Exit Shot mode: save edits, refresh clip, drop lay, restore scene_clips, edit target = master. */
-	static void ExitShot(const FString& StagePath, const FString& ShotName, float MasterStart, float ShotStart, float ShotEnd, const FString& ShotCam);
+	/**
+	 * Exit Shot mode: save edits, refresh clip, drop lay, restore scene_clips, edit target = master.
+	 * Returns false if exit_shot raised (or there is no stage actor); OutError gets Python's error text. exit_shot is
+	 * NOT atomic - it can fail after some of its steps ran - so a caller that stays in the shot on failure must
+	 * re-run EnterShot to put the shot composition back (see STheatreTimeline::ExitToSceneView).
+	 */
+	static bool ExitShot(const FString& StagePath, const FString& ShotName, float MasterStart, float ShotStart, float ShotEnd, const FString& ShotCam, FString* OutError = nullptr);
 	
 	/**
 	 * Recompute master frame offsets from each shot's ShotDuration

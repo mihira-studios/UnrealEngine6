@@ -26,6 +26,9 @@
 #include "Modules/ModuleManager.h"
 #include "Settings/LevelEditorViewportSettings.h"
 #include "TheatreStatics.h"
+#include "HAL/PlatformTime.h"
+#include "ScopedTransaction.h"
+#include "UObject/UObjectGlobals.h"
 
 #define LOCTEXT_NAMESPACE "TheatreCameraConsole"
 
@@ -42,11 +45,23 @@ void FTheatreCameraConsoleModule::StartupModule()
 	SensorDB->Load(); // logs + degrades gracefully if Content/Resources/CameraSensorDB.json is absent
 
 	IModularFeatures::Get().RegisterModularFeature(ITheatreCameraHandlerFactory::GetFeatureName(), this);
+
+	// A save must include a console camera move released a moment ago (still inside the idle window).
+	PreSaveStageHandle = UTheatreStatics::OnPreSaveStage.AddRaw(this, &FTheatreCameraConsoleModule::FlushPendingCameraWriteBacks);
 }
 
 void FTheatreCameraConsoleModule::ShutdownModule()
 {
 	IModularFeatures::Get().UnregisterModularFeature(ITheatreCameraHandlerFactory::GetFeatureName(), this);
+
+	UTheatreStatics::OnPreSaveStage.Remove(PreSaveStageHandle);
+	PreSaveStageHandle.Reset();
+	if (CameraWriteBackTickerHandle.IsValid())
+	{
+		FTSTicker::GetCoreTicker().RemoveTicker(CameraWriteBackTickerHandle);
+		CameraWriteBackTickerHandle.Reset();
+	}
+	PendingCameraWriteBacks.Reset(); // no USD writes during module teardown
 
 	// Explicit removal: WatchForConsoleClose is bound with CreateRaw against `this`, so a ticker still
 	// registered past this point would call into a destroyed module on its next tick.
@@ -673,8 +688,107 @@ bool FTheatreCameraConsoleModule::WatchForConsoleClose(float /*DeltaTime*/)
 	return false; // one-shot: the ticker system drops this registration now that we've restored
 }
 
+namespace
+{
+	/** How long a console-moved camera must stay still before its transform is written to USD. Long enough
+	 *  that a stick move is one write, not one per tick; short enough that nothing waits on it. */
+	constexpr double GConsoleCameraWriteBackIdleSeconds = 0.35;
+}
+
+void FTheatreCameraConsoleModule::NotifyCameraMovedByConsole(AActor* CameraActor)
+{
+	if (!CameraActor)
+	{
+		return;
+	}
+	// Set Design only: in Shot Design the camera's motion is a take's, and an authored static transform in the
+	// shot's edit target would fight it. Decided at MOVE time, so a mode switch inside the idle window cannot
+	// turn a Set Design move into a Shot Design write (the switch flushes first anyway).
+	if (UTheatreStatics::IsShotDesignMode() || UTheatreCameraTake::bIsRecording())
+	{
+		return;
+	}
+	PendingCameraWriteBacks.Add(CameraActor, FPlatformTime::Seconds());
+	if (!CameraWriteBackTickerHandle.IsValid())
+	{
+		CameraWriteBackTickerHandle = FTSTicker::GetCoreTicker().AddTicker(
+			FTickerDelegate::CreateRaw(this, &FTheatreCameraConsoleModule::TickCameraWriteBacks), 0.1f);
+	}
+}
+
+bool FTheatreCameraConsoleModule::TickCameraWriteBacks(float /*DeltaTime*/)
+{
+	const double Now = FPlatformTime::Seconds();
+	for (auto It = PendingCameraWriteBacks.CreateIterator(); It; ++It)
+	{
+		AActor* CameraActor = It->Key.Get();
+		if (!CameraActor)
+		{
+			It.RemoveCurrent();
+			continue;
+		}
+		if (Now - It->Value < GConsoleCameraWriteBackIdleSeconds)
+		{
+			continue; // still moving
+		}
+		WriteBackCameraTransform(CameraActor);
+		It.RemoveCurrent();
+	}
+	if (PendingCameraWriteBacks.Num() == 0)
+	{
+		CameraWriteBackTickerHandle.Reset();
+		return false; // re-added by the next NotifyCameraMovedByConsole
+	}
+	return true;
+}
+
+void FTheatreCameraConsoleModule::FlushPendingCameraWriteBacks()
+{
+	for (const TPair<TWeakObjectPtr<AActor>, double>& Pending : PendingCameraWriteBacks)
+	{
+		if (AActor* CameraActor = Pending.Key.Get())
+		{
+			WriteBackCameraTransform(CameraActor);
+		}
+	}
+	PendingCameraWriteBacks.Reset();
+	if (CameraWriteBackTickerHandle.IsValid())
+	{
+		FTSTicker::GetCoreTicker().RemoveTicker(CameraWriteBackTickerHandle);
+		CameraWriteBackTickerHandle.Reset();
+	}
+}
+
+void FTheatreCameraConsoleModule::WriteBackCameraTransform(AActor* CameraActor)
+{
+	USceneComponent* Root = CameraActor ? CameraActor->GetRootComponent() : nullptr;
+	if (!Root)
+	{
+		return;
+	}
+	// Mirrors FTheatreViewportClient::EndGizmoManipulationAndWriteBack (the Set Design gizmo path fixed
+	// 2026-08-04): AUsdStageActor::OnObjectPropertyChanged authors the prim from a RelativeLocation /
+	// RelativeRotation change on a component it generated, into the stage's current edit target. One
+	// transaction, so the move is one undo step.
+	FScopedTransaction Transaction(NSLOCTEXT("TheatreCameraConsole", "ConsoleCameraMove", "Move Camera (Console)"));
+	for (const FName PropertyName : { USceneComponent::GetRelativeLocationPropertyName(), USceneComponent::GetRelativeRotationPropertyName() })
+	{
+		if (FProperty* Property = FindFProperty<FProperty>(USceneComponent::StaticClass(), PropertyName))
+		{
+			FPropertyChangedEvent Event(Property, EPropertyChangeType::ValueSet);
+			Root->PostEditChangeProperty(Event);
+			FCoreUObjectDelegates::OnObjectPropertyChanged.Broadcast(Root, Event);
+		}
+	}
+	UE_LOG(LogTemp, Display, TEXT("[CameraConsole] wrote %s's transform back to USD (loc %s, rot %s)"),
+		*CameraActor->GetActorNameOrLabel(), *CameraActor->GetActorLocation().ToCompactString(), *CameraActor->GetActorRotation().ToCompactString());
+}
+
 void FTheatreCameraConsoleModule::RestoreConsolePilot()
 {
+	// Anything moved in this console session reaches USD before the pilot/view state is unwound.
+	FlushPendingCameraWriteBacks();
+
 	if (ITheatreViewportService* ViewportService = GetTheatreViewportService())
 	{
 		// Per explicit user request: the DOF preview and the focus/aperture debug visualizations

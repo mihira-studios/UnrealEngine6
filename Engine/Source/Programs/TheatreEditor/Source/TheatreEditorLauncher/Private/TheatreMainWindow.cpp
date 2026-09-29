@@ -84,18 +84,16 @@ void FTheatreMainWindow::Initialize()
 	// Camera PIP: previews the selected camera in an inset that closes when no camera is selected.
 	// Created after the viewport exists so it can hang off the viewport + its client.
 	//
-	// DISABLED per explicit user request ("disable the preview camera appearing") -- selecting a
-	// camera anywhere (Scene Outliner, Shot Timeline, viewport click) was popping up this inset,
-	// which read as confusing/unwanted rather than a deliberate "preview" action. FTheatrePipController
-	// itself is left fully intact (not deleted) -- simply never constructed/initialized, so nothing
-	// binds to USelection::SelectionChangedEvent or OnPilotActorChanged and no inset is ever mounted.
-	// Revert by restoring the block below.
-	//
-	// if (TSharedPtr<FTheatreViewportClient> MainClient = ViewportRef->GetTheatreViewportClient())
-	// {
-	// 	PipController = MakeUnique<FTheatrePipController>();
-	// 	PipController->Initialize(ViewportRef, MainClient.ToSharedRef(), ChipDockRef);
-	// }
+	// RE-ENABLED 2026-09-28 (lead ruling, superseding the earlier "disable the preview camera appearing"):
+	// PIPs are wanted everywhere EXCEPT while the Camera Console is open. The controller gates on the
+	// stock ULevelEditorViewportSettings::bPreviewSelectedCameras flag, which the console already snapshots,
+	// forces off on open and restores on close (FTheatreCameraConsoleModule::BeginConsolePilot /
+	// RestoreConsolePilot) - so the plugin needs no new plumbing into this launcher.
+	if (TSharedPtr<FTheatreViewportClient> MainClient = ViewportRef->GetTheatreViewportClient())
+	{
+		PipController = MakeUnique<FTheatrePipController>();
+		PipController->Initialize(ViewportRef, MainClient.ToSharedRef(), ChipDockRef);
+	}
 
 	RootWindow->ShowWindow();
 	constexpr bool bForceWindowToFront = true;
