@@ -84,6 +84,13 @@ public:
 	/** Get the current frame */
 	UFUNCTION(BlueprintCallable, CallInEditor, Category = "TheatreTimeline|Control")
 	FFrameNumber GetCurrentFrame() const { return CurrentFrame; }
+
+	/** The (possibly fractional) time code this timeline last handed CurrentUsdStage->SetTime() --
+	 *  i.e. the time USD-driven actors are actually posed at right now. During playback this runs
+	 *  ahead of GetCurrentFrame() by the sub-frame remainder (see Tick's fractional refresh).
+	 *  FCameraCaptureWorker pairs each per-render-frame camera sample with it, so a take can be
+	 *  resampled onto whole frames exactly as the operator saw it. */
+	double GetLastEvaluatedTimeCode() const { return LastEvaluatedTimeCode; }
 	
 	/** Get the current time */
 	UFUNCTION(BlueprintCallable, CallInEditor, Category = "TheatreTimeline|Control")
@@ -122,6 +129,9 @@ public:
 	
 	FOnOutlinerPrimSelectionChanged PrimSelectionChanged;
 	
+	/* Fires whenever the set of selected sections changes */
+	FSimpleMulticastDelegate OnSectionSelectionChanged;
+	
 protected:
 	/* The Start Frame */
 	FFrameNumber StartFrame = 0;
@@ -143,6 +153,9 @@ protected:
 	
 	/* The Tracked Delta Time*/
 	float TrackedDeltaTime = 0.f;
+
+	/* See GetLastEvaluatedTimeCode() */
+	double LastEvaluatedTimeCode = 0.0;
 	
 	/* The Play Rate of the current thing */
 	float PlayRate = 1.0f;
@@ -212,7 +225,12 @@ public:
 	
 	/* Fires when a shot is loaded */
 	FShotPayloadDelegate OnShotLoaded;
-	
+
+	/* Fires when the current shot is unloaded (exit to scene view / set design). GetCurrentShot() is
+	 * already null by the time it fires. Shot-scoped viewport state (marks, paths, handles) must tear
+	 * down here - OnShotLoaded only covers shot-to-shot switches. */
+	FShotPayloadDelegate OnShotUnloaded;
+
 	/* Flag indicating if a section is currently recording */
 	bool bIsRecording = false;
 	
@@ -272,6 +290,15 @@ public:
 	UTheatreShots* LoadShot(const FName& ShotName);
 	bool BufferShot();
 	bool UnloadShot();
+
+	/**
+	 * False while leaving the current shot must not happen - today, while a GenAnim bake runs (exiting would
+	 * flatten/unload the shot under the bake and play the old take in scene mode). OutReason (optional) gets a
+	 * user-facing reason. Every "leave the shot" entry point checks this - the Scene button and the Set/Shot
+	 * Design switch are disabled on it, ExitToSceneView and LoadShot refuse on it. UnloadShot itself does not
+	 * (the baker also cancels on OnShotUnloaded as a backstop for anything that bypasses the entry points).
+	 */
+	bool CanLeaveCurrentShot(FText* OutReason = nullptr) const;
 	
 	/** 
 	 * Recompute in-memory Shot->StartFrame for every shot in CurrentScene 
@@ -301,6 +328,47 @@ public:
 	 * Call when user opens a shot from scene mode.
 	 */
 	void ExitSceneMode();
+
+	/**
+	 * Per explicit user request: remember a manually-dialed Focus Distance for a camera "for the
+	 * current session, no need to save it to USD" -- a lightweight, in-memory, session-scoped
+	 * override, distinct from (and NOT a replacement for) actually persisting to USD, which stays
+	 * disabled pending the "which layer wins" investigation (CameraConsoleCameraAccess.h's
+	 * CommitLensIntrinsicsToUsd). Lives here, on the session-lived UEditorSubsystem, rather than on
+	 * UTheatreShots (per-shot, recreated per shot) or FCameraConsoleState (TheatreCameraConsole
+	 * module, which Theatre/TheatreTimeline cannot depend on) -- this is the one place both
+	 * UTheatreShots::FixUpDegenerateCameraFocusDistances (Theatre) and the Lens pill/scrub bar
+	 * (TheatreCameraConsole, which already depends on Theatre) can both reach. Keyed by camera USD
+	 * prim path, value in cm (matching UCineCameraComponent::FocusSettings.ManualFocusDistance's own
+	 * units) so no conversion is needed at either end.
+	 */
+	TMap<FString, float> ManualFocusDistanceOverridesCm;
+
+public:
+	/** Records NewValueCm as the remembered override for CameraPrimPath -- called from the Lens
+	 *  pill/scrub bar whenever the operator manually dials Focus Distance (SetLensFocusDistanceMetres,
+	 *  CameraConsoleCameraAccess.h). See ManualFocusDistanceOverridesCm's own comment for why this
+	 *  exists and where it lives. */
+	void RememberManualFocusDistance(const FString& CameraPrimPath, float NewValueCm)
+	{
+		if (!CameraPrimPath.IsEmpty())
+		{
+			ManualFocusDistanceOverridesCm.Add(CameraPrimPath, NewValueCm);
+		}
+	}
+
+	/** Returns the remembered override for CameraPrimPath, or an unset TOptional if the operator has
+	 *  never manually dialed this camera's Focus Distance this session. Called from
+	 *  UTheatreShots::FixUpDegenerateCameraFocusDistances in place of the flat 250m default whenever
+	 *  a remembered value exists. */
+	TOptional<float> GetRememberedManualFocusDistance(const FString& CameraPrimPath) const
+	{
+		if (const float* Found = ManualFocusDistanceOverridesCm.Find(CameraPrimPath))
+		{
+			return *Found;
+		}
+		return TOptional<float>();
+	}
 
 private:
 	/**

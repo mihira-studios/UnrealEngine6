@@ -5,7 +5,9 @@
 #include "Blocking/TheatreNavQuery.h"
 #include "Blocking/TheatreNavTypes.h"
 
-#include "Actors/TheatreActor.h"
+#include "Actors/TheatreCharacterProxy.h"
+#include "Engine/SkeletalMesh.h"
+#include "TheatreStageSettings.h"
 #include "Components/TheatreNavDriverComponent.h"
 #include "Components/TheatrePathFollowingComponent.h"
 
@@ -50,7 +52,7 @@ namespace TheatreNavDrive
 		/** State for the in-flight drive. At most one at a time — a second is refused, not queued. */
 		struct FActiveDrive
 		{
-			TWeakObjectPtr<ATheatreActor> Actor;
+			TWeakObjectPtr<ATheatreCharacterProxy> Actor;
 			TWeakObjectPtr<UTheatrePathFollowingComponent> PathFollow;
 			FNavPathSharedPtr Path;
 			FDelegateHandle FinishedHandle;
@@ -68,7 +70,7 @@ namespace TheatreNavDrive
 		static FActiveDrive GDrive;
 
 		// The same CVars the solve uses. Read here so the driven agent matches the agent the navmesh
-		// was BUILT for. ADR 32 D6: ATheatreActor's constructor hard-codes AgentRadius/Height/Step to
+		// was BUILT for. ADR 32 D6: ATheatreCharacterProxy's constructor hard-codes AgentRadius/Height/Step to
 		// 50/50/20, and AgentHeight=50 is wrong by ~3x for a biped. Leaving those in place would drive
 		// a differently-sized agent than the one the corridor was eroded for, and the resulting
 		// wall-clipping or refusal would be blamed on D4.
@@ -201,7 +203,7 @@ namespace TheatreNavDrive
 			int32 PathCalls = -1;
 			int32 GroundHits = -1;
 			int32 GroundMisses = -1;
-			if (const ATheatreActor* DrivenActor = GDrive.Actor.Get())
+			if (const ATheatreCharacterProxy* DrivenActor = GDrive.Actor.Get())
 			{
 				if (const UTheatreNavDriverComponent* NavDriver = DrivenActor->GetComponentByClass<UTheatreNavDriverComponent>())
 				{
@@ -243,7 +245,7 @@ namespace TheatreNavDrive
 			// has hidden the truth in this harness; measure what the mechanism measures.
 			double FeetToGoal2D = -1.0;
 			double FeetToGoal3D = -1.0;
-			if (const ATheatreActor* DrivenActor = GDrive.Actor.Get())
+			if (const ATheatreCharacterProxy* DrivenActor = GDrive.Actor.Get())
 			{
 				if (const UTheatreNavDriverComponent* NavDriver = DrivenActor->GetComponentByClass<UTheatreNavDriverComponent>())
 				{
@@ -348,7 +350,7 @@ namespace TheatreNavDrive
 					TEXT("        does not stop planar motion, so it is NOT the cause of a zero-travel run —\n")
 					TEXT("        but it does mean every height in this run is fictional.\n")
 					TEXT("    3. P4 CHECK, independent of all the above: confirm\n")
-					TEXT("       ATheatreActor::GetNavAgentLocation() returns a real location. A constant\n")
+					TEXT("       ATheatreCharacterProxy::GetNavAgentLocation() returns a real location. A constant\n")
 					TEXT("       InvalidLocation makes every block sample identical, IsBlocked() goes true,\n")
 					TEXT("       and the abort is OBSERVATIONALLY IDENTICAL to correct block detection."),
 					TravelledCm);
@@ -493,7 +495,7 @@ namespace TheatreNavDrive
 
 		// ---- Agent parameters: take them from the SOLVE's CVars ------------------------------
 		//
-		// ADR 32 D6. ATheatreActor's constructor hard-codes AgentRadius=50 / AgentHeight=50 /
+		// ADR 32 D6. ATheatreCharacterProxy's constructor hard-codes AgentRadius=50 / AgentHeight=50 /
 		// AgentStepHeight=20, and AgentHeight=50 is wrong by ~3x for a biped. Driving a differently
 		// sized agent than the one the corridor was eroded for would produce wall-clipping or a
 		// refusal that then gets blamed on the mechanism. Overridden here for the spike; the real
@@ -519,11 +521,11 @@ namespace TheatreNavDrive
 
 		FActorSpawnParameters SpawnParams;
 		SpawnParams.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
-		SpawnParams.Name = MakeUniqueObjectName(World->PersistentLevel, ATheatreActor::StaticClass(), TEXT("NavDriveProbe"));
+		SpawnParams.Name = MakeUniqueObjectName(World->PersistentLevel, ATheatreCharacterProxy::StaticClass(), TEXT("NavDriveProbe"));
 
 		// SPAWN HEIGHT, and this was a real bug until 2026-09-07.
 		//
-		// StartUE is a PATH waypoint, which sits on the navmesh at FEET height. ATheatreActor's root
+		// StartUE is a PATH waypoint, which sits on the navmesh at FEET height. ATheatreCharacterProxy's root
 		// is its collider, so spawning at StartUE put the collider's CENTRE at feet height and buried
 		// the actual feet AgentHeight/2 below the walkable surface. The driver then spent the whole
 		// run climbing out: the 2026-09-07 probe rose 63cm over 487cm of travel on a path whose
@@ -531,13 +533,22 @@ namespace TheatreNavDrive
 		// not terrain. Lift the spawn by half the agent height so the FEET land on the waypoint.
 		const FVector SpawnLocation = StartUE + FVector(0.0, 0.0, AgentHeightCm * 0.5);
 
-		ATheatreActor* Actor = World->SpawnActor<ATheatreActor>(
-			ATheatreActor::StaticClass(), SpawnLocation, FRotator::ZeroRotator, SpawnParams);
+		// Same resolution as the group drive - see the note there. Kept identical on purpose: a
+		// single-agent probe that spawns a different class from the group drive is a debugging
+		// tool that cannot reproduce what it is meant to debug.
+		UClass* ProxyClass = UTheatreStageSettings::Get().SimulationProxyClass.Get();
+		if (!ProxyClass)
+		{
+			ProxyClass = ATheatreCharacterProxy::StaticClass();
+		}
+
+		ATheatreCharacterProxy* Actor = World->SpawnActor<ATheatreCharacterProxy>(
+			ProxyClass, SpawnLocation, FRotator::ZeroRotator, SpawnParams);
 
 		if (!Actor)
 		{
 			GAllowActorScriptExecutionInEditor = bPrevAllowScript;
-			UE_LOG(LogTheatreNavDrive, Error, TEXT("Theatre.NavDrive: failed to spawn ATheatreActor."));
+			UE_LOG(LogTheatreNavDrive, Error, TEXT("Theatre.NavDrive: failed to spawn ATheatreCharacterProxy."));
 			return;
 		}
 
@@ -546,7 +557,7 @@ namespace TheatreNavDrive
 #endif
 
 		// Stage C1: these land on UTheatreNavDriverComponent now. UNavMoverComponent is gone from
-		// ATheatreActor — see the constructor note on why its removal is a precondition of P1 and
+		// ATheatreCharacterProxy — see the constructor note on why its removal is a precondition of P1 and
 		// not tidying. Written unguarded-but-checked: if the driver is missing, the agent silently
 		// keeps the wrong hard-coded 50/50/20 and the run is uninterpretable, so refuse instead.
 		UTheatreNavDriverComponent* NavDriver = Actor->GetComponentByClass<UTheatreNavDriverComponent>();
@@ -555,7 +566,7 @@ namespace TheatreNavDrive
 			GAllowActorScriptExecutionInEditor = bPrevAllowScript;
 			World->DestroyActor(Actor);
 			UE_LOG(LogTheatreNavDrive, Error,
-				TEXT("Theatre.NavDrive: ATheatreActor has no UTheatreNavDriverComponent. It is created "
+				TEXT("Theatre.NavDrive: ATheatreCharacterProxy has no UTheatreNavDriverComponent. It is created "
 					 "in the constructor; if it is missing, nothing on this actor implements "
 					 "INavMovementInterface and PathFollowing cannot bind to anything. Aborting rather "
 					 "than producing a P1 'never reached' result that means nothing."));
@@ -566,10 +577,13 @@ namespace TheatreNavDrive
 		NavDriver->NavAgentProps.AgentHeight = AgentHeightCm;
 		NavDriver->NavAgentProps.AgentStepHeight = (AgentMaxClimbCm >= 0.0f) ? AgentMaxClimbCm : 35.0f;
 
-		if (UBoxComponent* Collider = Actor->GetCollider())
-		{
-			Collider->SetBoxExtent(FVector(AgentRadiusCm, AgentRadiusCm, AgentHeightCm * 0.5f));
-		}
+		Actor->SetAgentExtent(AgentRadiusCm, AgentHeightCm * 0.5f);
+
+		// Same as the group drive, and required for the same reason: MakeCharacter re-initialises the
+		// anim instance on the finished pawn (see ATheatreCharacterProxy::MakeCharacter). Before
+		// DispatchBeginPlay and inside the script-execution window, as there. Null keeps the
+		// Blueprint's mesh.
+		Actor->MakeCharacter(UTheatreStageSettings::Get().SimulationSkeletalMesh.LoadSynchronous());
 
 		// ---- Initialise the driver, then BeginPlay ---------------------------------------------
 		//
@@ -629,7 +643,7 @@ namespace TheatreNavDrive
 		{
 			World->DestroyActor(Actor);
 			UE_LOG(LogTheatreNavDrive, Error,
-				TEXT("Theatre.NavDrive: ATheatreActor has no UTheatrePathFollowingComponent. That "
+				TEXT("Theatre.NavDrive: ATheatreCharacterProxy has no UTheatrePathFollowingComponent. That "
 					 "component is created in the constructor (TheatreActor.cpp:18-37) — if it is "
 					 "missing, the actor's component set has changed and D4's premise is void."));
 			return;
@@ -743,7 +757,7 @@ namespace TheatreNavDrive
 					return false; // unregister
 				}
 
-				ATheatreActor* Driven = GDrive.Actor.Get();
+				ATheatreCharacterProxy* Driven = GDrive.Actor.Get();
 				UTheatrePathFollowingComponent* PF = GDrive.PathFollow.Get();
 
 				if (!Driven || !PF)

@@ -123,6 +123,38 @@
       "x-lib": "animlib"
     },
     {
+      "name": "add_gen_anim_mark",
+      "description": "Append a new mark to a GenAnimTake; it becomes the GOAL (last) mark.\n\nDefaults: hold 0 s, travel blank (natural pace), gait \"auto\", turn 0.\nMark names are `m%03d` from the take's nextMarkSerial -- monotonic, never\nreused, never renamed. Writes ONLY the take's genanim file (saved).\n\nArgs:\n    stage_path: SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered.\n    shot:       Shot id, e.g. 'sh001'.\n    take_path:  Composed take path '/world/{scope}/takes/{slot}/genAnim_<8hex>'.\n    location:   [x, y, z] UE world cm, Z-up.\n\nReturns:\n    The updated take view (as querylib.get_gen_anim_take) plus\n    {\"mark_name\": <new mark>}.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "shot": {
+            "type": "string"
+          },
+          "take_path": {
+            "type": "string"
+          },
+          "location": {
+            "type": "array",
+            "items": {
+              "type": "number"
+            }
+          }
+        },
+        "required": [
+          "stage_path",
+          "shot",
+          "take_path",
+          "location"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "animlib"
+    },
+    {
       "name": "create_anim_take",
       "description": "Returns absolute path to the created take .usda.",
       "parameters": {
@@ -177,6 +209,52 @@
       "x-lib": "animlib"
     },
     {
+      "name": "create_gen_anim_take",
+      "description": "Create a new GenAnimTake for a Manny character in a shot, with its START mark.\n\nTakes and marks live in a per-character file,\n`{shot}/takes/{slot}/{seq}_{shot}_{slot}_genanim.usda`, referenced once into\nthe shot's edits layer. If that file does not exist yet it is created and\nSAVED; the reference arc is then authored in the edits layer IN MEMORY\n(idempotent, never saved here -- it rides the artist's normal save). The\nnew take and its START mark `m001` are written to the genanim file, which\nis saved.\n\nOnly Manny characters are accepted: the character's composed SkelAnimation\njoints must equal the blockout kit Manny skeleton's joints exactly.\n\nArgs:\n    stage_path:          SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered.\n    shot:                Shot id, e.g. 'sh001'.\n    character_prim_path: The character slot, e.g. '/world/sq02/chr/hero1_1'.\n    start_location:      START mark [x, y, z] UE world cm. None = the slot's\n                         composed world location at shot start.\n    display_name:        Human-readable take name (not hashed).\n    kit_source_dir:      Kit Manny item directory ('.../BlockoutKit/characters/manny').\n                         None = $THEATRE_BLOCKOUT_KIT_DIR/characters/manny.\n\nReturns:\n    The take view (as querylib.get_gen_anim_take) plus\n    {\"file_created\": bool, \"arc_added\": bool}. The composed take path is\n    `/world/{scope}/takes/{slot}/genAnim_<8hex>`.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "shot": {
+            "type": "string"
+          },
+          "character_prim_path": {
+            "type": "string"
+          },
+          "start_location": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "number"
+            },
+            "default": null
+          },
+          "display_name": {
+            "type": "string",
+            "default": ""
+          },
+          "kit_source_dir": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "stage_path",
+          "shot",
+          "character_prim_path"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "animlib"
+    },
+    {
       "name": "deactivate_take",
       "description": "Deactivate an anim take by removing its layer from the layout's sublayers.\n\nEdits `layout_layer_path`'s subLayerPaths at the Sdf level and re-flattens\nthe stage for clips. The take FILE is left on disk untouched -- this\ndeactivates, it does not delete.\n\nArgs:\n    layout_layer_path: The layout layer whose sublayer list is edited.\n    take_file_path: The take layer to remove from that list.\n\nReturns:\n    None.\n\nRaises:\n    RuntimeError: `layout_layer_path` cannot be opened.",
       "parameters": {
@@ -192,6 +270,31 @@
         "required": [
           "layout_layer_path",
           "take_file_path"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "animlib"
+    },
+    {
+      "name": "delete_gen_anim_take",
+      "description": "Delete a GenAnimTake and all its marks from the character's genanim file\n(saved). If the take is the ACTIVE one (the shot's lay payload on the\ncharacter's Animation leaf points at this take's cache), that payload is\nunloaded first via animlib.unload_skel_anim_from_layer -- which saves the\nlay layer, as it always has. Cache files on disk are kept. The edits arc\nand the genanim file stay (the file may be left with no takes).\n\nArgs:\n    stage_path: SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered.\n    shot:       Shot id, e.g. 'sh001'.\n    take_path:  Composed take path '/world/{scope}/takes/{slot}/genAnim_<8hex>'.\n\nReturns:\n    {\"deleted\": take_path, \"was_active\": bool, \"kept_cache_dir\": str | None}",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "shot": {
+            "type": "string"
+          },
+          "take_path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "stage_path",
+          "shot",
+          "take_path"
         ],
         "additionalProperties": false
       },
@@ -346,6 +449,31 @@
       "x-lib": "animlib"
     },
     {
+      "name": "new_gen_anim_cache_path",
+      "description": "Reserve and return the path the next bake of this take must be written to:\n`{shot}/takes/{slot}/genanim_<8hex>/genanim_<8hex>_v{NNN}/{seq}_{shot}_{slot}_genanim_<8hex>_v{NNN}.usdc`.\n\nVersions are immutable: every Record gets the next `_v{NNN}` (scanned with\nanimlib.next_take_version) and the version DIRECTORY is created here, so\ntwo callers can never be handed the same version. Nothing else is written.\n\nArgs:\n    stage_path: SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered.\n    shot:       Shot id, e.g. 'sh001'.\n    take_path:  Composed take path '/world/{scope}/takes/{slot}/genAnim_<8hex>'.\n\nReturns:\n    Absolute, forward-slashed cache file path (the file itself does not exist yet).",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "shot": {
+            "type": "string"
+          },
+          "take_path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "stage_path",
+          "shot",
+          "take_path"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "animlib"
+    },
+    {
       "name": "next_take_version",
       "description": "Scan takes_dir for folders named \"{prefix}_vNNN\" and return the\nnext version string, e.g. \"take_v004\".\n\nArgs:\n    takes_dir: Directory to scan. Does not need to exist.\n    prefix:    Folder prefix before _vNNN. Use \"vcam\" for camera takes,\n               \"take\" for general animation takes.",
       "parameters": {
@@ -361,6 +489,105 @@
         },
         "required": [
           "takes_dir"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "animlib"
+    },
+    {
+      "name": "prune_gen_anim_caches",
+      "description": "Prune bake-cache version folders (`{shot}/takes/{slot}/genanim_<8hex>/\ngenanim_<8hex>_v{NNN}/`) that nothing on disk or in this process still\nneeds.\n\nA version folder is KEPT if ANY of the following holds, checked in this\norder (first match wins):\n  1. `keep:referenced` -- some scanned layer names an asset path\n     (composition arc, sublayer, asset-valued attribute, or `clips`\n     metadata) that resolves inside the folder.\n  2. `keep:latest` -- it is the highest-numbered version folder of its\n     take (deleting the highest would re-issue that version number on\n     the next bake -- doc 55 F-4 -- so the highest is NEVER a candidate\n     for deletion, referenced or not).\n  3. `keep:open` -- a file inside it is currently open as an `Sdf.Layer`\n     in this process (e.g. a ghost trajectory read it).\n  4. `refuse:unexpected-content` -- the folder holds something other\n     than the canonical cache file (any of `.usd`/`.usda`/`.usdc`) or an\n     orphaned `Sdf` save-temp sibling (`<stem>.<random>`,\n     `animlib._gen_anim` module docstring); such a folder is reported,\n     never deleted.\n  5. Otherwise `delete` (dry run) / `deleted` (applied) / `error:<msg>`\n     (the actual `shutil.rmtree` raised). An EMPTY folder (a version\n     directory reserved by `new_gen_anim_cache_path` whose bake never\n     wrote a cache into it) reaches this case unless it is the latest.\n\nScanned files (union; each opened for reading only):\n  * the slot's genanim file, for every slot in scope (its takes' own\n    `theatre:genAnim:bake:cache` attributes, tagged kind `bake:cache`;\n    everything else on it, tagged generically);\n  * every `{shot}/lay/layout/*/*_lay_*.usda` layer AND its `_edits`\n    sublayer, for EVERY layout version on disk -- not only the current\n    one (an old layout version can still be the one a stale in-memory\n    session has open, and its payload arc is exactly the kind of\n    reference this function must never silently miss);\n  * `{shot}/clip/{seq}_{shot}_clip.usda`, if present (a flattened clip\n    inlines the whole `takes` subtree, cache-path attribute included --\n    doc 55 F-5).\nA layer already open in this process (`Sdf.Layer.Find`) is scanned BOTH\nas that live in-memory object AND as a fresh, independent read of the\ndisk file (`Sdf.Layer.OpenAsAnonymous`) -- never `Reload` (that would\ndiscard an artist's unsaved edits just to run a census). Relative asset\npaths in the disk-read copy are resolved against the FILE's own real\ndirectory (an anonymous layer has no `realPath` of its own to resolve\nagainst).\n\nsq01 IS SACROSANCT: refuses if `stage_path` or the resolved shot\ndirectory has any path segment equal to `sq01` or starting `sq01_`\n(mirrors the C++ baker's `TouchesSq01`). This check runs before anything\nis opened for writing and before any directory listing that could ever\nlead to a delete.\n\n`dry_run` defaults to True. A dry run performs every scan and\nclassification step and reports what WOULD happen; it deletes nothing.\nAn apply (`dry_run=False`) deletes only `shutil.rmtree`-safe folders --\neach one's realpath is re-asserted, right before the delete, to be a\ndirect child of `{shot}/takes/{slot}/genanim_<8hex>/` and to match that\ntake's version-folder name pattern -- and never touches a genanim file,\na lay/edits layer, or anything outside a version folder.\n\nArgs:\n    stage_path: SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered.\n    shot:       Shot id, e.g. 'sh001'.\n    slot:       A single slot (character) name to restrict the scan to, e.g.\n                'hero1_1'. None (default) scans every slot under `{shot}/takes/`.\n    dry_run:    True (default): report only, delete nothing. False: apply.\n\nReturns:\n    {\n      \"stage_path\", \"shot\", \"dry_run\",\n      \"scanned\": [{\"path\", \"source\": \"disk\"|\"memory+disk\", \"dirty\": bool}],\n      \"versions\": [{\"path\", \"slot\", \"take_hex\", \"take_path\": str | None,\n                    \"version\": int, \"referenced_by\": [{\"file\", \"kind\"}],\n                    \"action\"}],\n      \"deleted\": int,   # folders actually removed by THIS call\n      \"kept\": int,      # folders classified keep:referenced/keep:latest/keep:open\n    }\n    `kind` in a `referenced_by` entry is one of\n    `bake:cache | payload | reference | sublayer | asset-attr | clips`.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "shot": {
+            "type": "string"
+          },
+          "slot": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "dry_run": {
+            "type": "boolean",
+            "default": true
+          }
+        },
+        "required": [
+          "stage_path",
+          "shot"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "animlib"
+    },
+    {
+      "name": "record_gen_anim_bake",
+      "description": "Record a completed bake on a GenAnimTake. Writes ONLY the genanim file: every\n`bake:*` attribute plus each mark's `bake:arriveSeconds/leaveSeconds`, in one\nchange, then saves. Activation (pointing the shot's lay payload at the cache)\nis done by the C++ caller, not here; `activate` is echoed back only.\n\n`input_hash` is stored EXACTLY as passed -- the hash the solve started from --\nand is never recomputed here, so an edit made during the solve shows the take\nas STALE rather than being silently absorbed.\n\nRefusals: a take with fewer than 2 marks; a cache file that does not exist,\nis not a version of THIS take (`genanim_<8hex>/genanim_<8hex>_v{NNN}/`), or\nhas no `/Animation` whose `joints` equal, in order, both the character's\ncomposed Animation `joints` and the bound Skeleton's `joints` (master's\nlocal joints outrank the cache's, so any disagreement scrambles the pose\nsilently); `mark_results` not covering every mark exactly once.\n\nArgs:\n    stage_path:         SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered.\n    shot:               Shot id, e.g. 'sh001'.\n    take_path:          Composed take path '/world/{scope}/takes/{slot}/genAnim_<8hex>'.\n    cache_path:         The written cache (from animlib.new_gen_anim_cache_path).\n    input_hash:         'sha256:<64 hex>' -- querylib.get_gen_anim_take's input_hash at solve start.\n    solver_fingerprint: Opaque solver/baker identity string.\n    start_frame:        First baked frame.\n    end_frame:          Last baked frame (>= start_frame).\n    substeps:           Solver substeps per frame (>= 1).\n    mark_results:       [{\"name\": \"m001\", \"arrive_seconds\": float, \"leave_seconds\": float}, ...]\n                        for every mark, seconds from start_frame, 0 <= arrive <= leave. Each\n                        entry may additionally carry BOTH \"predicted_arrive_seconds\" and\n                        \"predicted_leave_seconds\" (finite, >= 0) -- never just one of them --\n                        the solver's pure straight-line prediction for that mark, persisted\n                        next to the measured result (doc 55 PF13). A result that omits them\n                        CLEARS any predicted attributes an older bake left on that mark. Any\n                        other extra key is still refused.\n    warnings:           Solver warnings to show the artist.\n    activate:           Echoed back; the caller performs activation.\n\nReturns:\n    The updated take view (as querylib.get_gen_anim_take) plus {\"activate\": bool}.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "shot": {
+            "type": "string"
+          },
+          "take_path": {
+            "type": "string"
+          },
+          "cache_path": {
+            "type": "string"
+          },
+          "input_hash": {
+            "type": "string"
+          },
+          "solver_fingerprint": {
+            "type": "string"
+          },
+          "start_frame": {
+            "type": "integer"
+          },
+          "end_frame": {
+            "type": "integer"
+          },
+          "substeps": {
+            "type": "integer"
+          },
+          "mark_results": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "activate": {
+            "type": "boolean",
+            "default": true
+          }
+        },
+        "required": [
+          "stage_path",
+          "shot",
+          "take_path",
+          "cache_path",
+          "input_hash",
+          "solver_fingerprint",
+          "start_frame",
+          "end_frame",
+          "substeps",
+          "mark_results",
+          "warnings"
         ],
         "additionalProperties": false
       },
@@ -388,8 +615,105 @@
       "x-lib": "animlib"
     },
     {
+      "name": "remove_gen_anim_mark",
+      "description": "Remove one mark from a GenAnimTake. The START mark (index 0) cannot be\nremoved. The mark prim and its markOrder entry go in one change; its serial\nis never reused. Writes ONLY the take's genanim file (saved).\n\nArgs:\n    stage_path: SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered.\n    shot:       Shot id, e.g. 'sh001'.\n    take_path:  Composed take path '/world/{scope}/takes/{slot}/genAnim_<8hex>'.\n    mark_name:  e.g. 'm003'.\n\nReturns:\n    The updated take view (as querylib.get_gen_anim_take).",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "shot": {
+            "type": "string"
+          },
+          "take_path": {
+            "type": "string"
+          },
+          "mark_name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "stage_path",
+          "shot",
+          "take_path",
+          "mark_name"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "animlib"
+    },
+    {
+      "name": "reorder_gen_anim_marks",
+      "description": "Set a GenAnimTake's mark order. `mark_order` must be a permutation of the\ntake's current marks with the START mark still first. No mark is renamed;\nkinds (PASS/STOP/GOAL) re-derive from the new positions. Writes ONLY the\ntake's genanim file (saved).\n\nArgs:\n    stage_path: SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered.\n    shot:       Shot id, e.g. 'sh001'.\n    take_path:  Composed take path '/world/{scope}/takes/{slot}/genAnim_<8hex>'.\n    mark_order: Every mark name exactly once, e.g. ['m001', 'm003', 'm002'].\n\nReturns:\n    The updated take view (as querylib.get_gen_anim_take).",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "shot": {
+            "type": "string"
+          },
+          "take_path": {
+            "type": "string"
+          },
+          "mark_order": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "stage_path",
+          "shot",
+          "take_path",
+          "mark_order"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "animlib"
+    },
+    {
+      "name": "restore_gen_anim_marks",
+      "description": "Restore a GenAnimTake's marks to a prior `get_gen_anim_marks_snapshot()`\npayload -- the write half of GenAnim undo/redo (doc 55 section 3.2/6).\n\nWrites ONLY the take's genanim file (saved), in one Sdf.ChangeBlock: mark\nprims absent from the snapshot are deleted, marks present in the snapshot\nbut missing on the live take are (re)created, and every surviving or\nrecreated mark's position/hold/travel/gait/turn is authored (or cleared,\nfor a null field) to the snapshot's exact value. `bake:*` attributes of\nevery surviving mark and of the take itself are never touched, and\n`nextMarkSerial` never moves -- a mark this call recreates has no\n`bake:arriveSeconds`/`leaveSeconds` (or predicted-arrival attributes)\nuntil the next bake, and its markOrder position may differ from where a\nlater bake originally placed it in nextMarkSerial's numbering; that is an\naccepted, documented consequence, not a bug.\n\nRefuses (raises `animlib._gen_anim.GenAnimError` / `ValueError`):\n  * `snapshot` whose `v`, `take_path` or `take_id` disagree with the live\n    take (a shape-invalid or wrong-take payload);\n  * an `expected_current` that disagrees with the take's CURRENT\n    snapshot -- an external edit (another card instance, a console\n    command, an agent `/exec` call) landed since this undo step was\n    recorded. USD is left completely unchanged; the error names the\n    first differing mark or field;\n  * a snapshot mark whose name reshapes the START mark (START never\n    changes for a take's life -- it must stay `mark_order[0]` and match\n    the live take's actual START name), whose serial could collide with\n    a future mark (`>= nextMarkSerial`), or whose hold/travel/turn/gait\n    falls outside the schema's bounds.\n\nA restore that would author no change at all (`snapshot` decodes byte-\nidentical to the take's current snapshot) makes NO write whatsoever --\nthe layer is not even opened for editing -- and returns\n`{\"changed\": False}`. This wins over `expected_current`: a take already\nat the target is never refused (a replayed, previously-skipped undo step).\n\nArgs:\n    stage_path:       SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered.\n    shot:             Shot id, e.g. 'sh001'.\n    take_path:        Composed take path '/world/{scope}/takes/{slot}/genAnim_<8hex>'.\n    snapshot:         A `querylib.get_gen_anim_marks_snapshot()` payload (v=1) to restore to.\n    expected_current: The take's snapshot at the time this undo step was recorded. When\n                      given and it does not match the take's CURRENT snapshot, the restore\n                      is refused rather than silently overwriting an intervening edit.\n\nReturns:\n    The updated take view (as querylib.get_gen_anim_take) plus {\"changed\": bool}.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "shot": {
+            "type": "string"
+          },
+          "take_path": {
+            "type": "string"
+          },
+          "snapshot": {
+            "type": "string"
+          },
+          "expected_current": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "stage_path",
+          "shot",
+          "take_path",
+          "snapshot"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "animlib"
+    },
+    {
       "name": "save_animation",
-      "description": "Write VCam time-sampled xform overrides to a new take file, activate it,\nthen re-flatten the layout for value-clip playback.\n\nArgs:\n    stage_path:        Stage root .usda (needed for axis-aware conversion).\n    layout_layer_path: Layout layer .usda (take dir lives alongside).\n    prim_path:         Prim being animated, e.g. \"/world/sq01/cameras/camera1\".\n    t_anim_data:       {int frame: Gf.Vec3f} translation samples (UE world-space).\n    r_anim_data:       {int frame: Gf.Quatf} orient samples (UE camera space).\n    f_anim_data:       {int frame: float} focus-distance samples (UE cm). Optional;\n                       when empty/None no focusDistance track is authored.\n    prefix:            Filename prefix for the take, e.g. \"vcam\" or \"controller\" or \"anim\".\n\nReturns:\n    Absolute path to the created take .usda.",
+      "description": "Write time-sampled xform overrides to a new take file, activate it, then\nre-flatten the layout for value-clip playback.\n\nHandles cameras and ordinary Xformable prims alike. Three things differ\nbetween them, and all three are resolved from the prim, not the caller:\n\n  * ROTATION CONVENTION. Cameras use ue_rot_to_usd_cam (UE +X fwd/+Z up\n    remapped onto USD's -Z fwd/+Y up camera-local axes); everything else\n    uses ue_rot_to_usd_world (world basis/handedness only). Applying the\n    camera remap to a prop rotates it 90 degrees off with no error -- same\n    split, same reason, as set_prim_transform and set_static_xform_on_layer.\n  * CAMERA INTRINSICS. focusDistance and everything in _INTRINSIC_SPEC are\n    UsdGeomCamera attributes; supplying them for a non-camera prim raises.\n  * XFORM AUTHORING SHAPE. Cameras carry exactly translate+orient, so the\n    old hardcoded [\"xformOp:translate\",\"xformOp:orient\"] was harmless. A\n    prop routinely carries an xformOp:scale, or a combined\n    xformOp:transform from UE's gizmo write-back -- and xformOpOrder is a\n    uniform attribute resolved strongest-layer-wins, so this take IS the\n    strongest layer and that literal DELETED the scale from the composed\n    transform, silently. primlib._xform_op_order_plan now decides the shape\n    off the composed prim; see that module's docstring.\n\nCAMERA DETECTION READS stage_path AND NOTHING ELSE. Not the layout layer,\nnot the take file: a take file authored by build_prim_hierarchy_over is\n`over`-only in its own layer stack, so Usd.Stage.Open on it never resolves\na `def` and prim.IsA(UsdGeom.Camera) comes back False FOR A REAL CAMERA\n(set_camera_intrinsics_on_layer.py:36-38 documents this). Detecting there\nwould author a camera with the world rotation convention, silently.\n\nArgs:\n    stage_path:          Stage root .usda. Supplies up-axis/metersPerUnit\n                         AND the composed prim for kind + xform-plan\n                         detection.\n    layout_layer_path:   Layout layer .usda (take dir lives alongside).\n    prim_path:           Prim being animated, e.g.\n                         \"/world/sq01/cameras/camera1\" or\n                         \"/world/sq01/prp/crate\". MUST exist on stage_path.\n    t_anim_data:         {frame: Gf.Vec3f} translation samples, UE world cm.\n    r_anim_data:         {frame: Gf.Quatf} orient samples. UE camera\n                         convention for a camera, UE world convention\n                         otherwise.\n    f_anim_data:         {frame: float} focusDistance samples, UE cm.\n                         Camera only. Authored whenever non-empty --\n                         deliberately NOT subject to the constant-track\n                         suppression the other intrinsics get, so the\n                         shipped camera path is unchanged.\n    prefix:              Take filename prefix, e.g. \"vcam\", \"controller\".\n    intrinsic_anim_data: {usd_attr_name: {frame: float}} for the attrs in\n                         _INTRINSIC_SPEC. Camera only. Each track is\n                         authored ONLY if it actually varies (see\n                         _track_varies). Unknown attr names raise.\n\nReturns:\n    Absolute path to the created take .usda.\n\nRaises:\n    RuntimeError: no prim at prim_path on stage_path (NEW precondition --\n                  the old code never read the prim, it assumed camera);\n                  camera intrinsics supplied for a non-camera prim;\n                  focusDistance supplied through both channels; an unknown\n                  intrinsic name; or a singular prim transform.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -418,6 +742,13 @@
           "prefix": {
             "type": "string",
             "default": "anim"
+          },
+          "intrinsic_anim_data": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "default": null
           }
         },
         "required": [
@@ -426,6 +757,106 @@
           "prim_path",
           "t_anim_data",
           "r_anim_data"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "animlib"
+    },
+    {
+      "name": "set_gen_anim_mark",
+      "description": "Edit one mark of a GenAnimTake. Every None argument is left unchanged.\n\nRules: hold_seconds >= 0; travel_seconds > 0 (seconds for the leg INTO this\nmark; clear_travel=True removes it = natural pace); gait in\n\"auto\"|\"walk\"|\"run\"|\"sprint\"; turn_degrees in [-180, 180], + = a turn to\nthe character's RIGHT. The START mark (index 0) has no travel and no gait.\nA mark's kind (START/PASS/STOP/GOAL) is derived, never stored: an interior\nmark with hold > 0 or turn != 0 is a STOP. Writes ONLY the take's genanim\nfile (saved).\n\nArgs:\n    stage_path:     SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered.\n    shot:           Shot id, e.g. 'sh001'.\n    take_path:      Composed take path '/world/{scope}/takes/{slot}/genAnim_<8hex>'.\n    mark_name:      e.g. 'm003'.\n    location:       [x, y, z] UE world cm, Z-up.\n    hold_seconds:   Seconds held at the mark (the turn happens inside the hold).\n    travel_seconds: Seconds for the leg into the mark.\n    clear_travel:   Remove travel_seconds (natural pace). Not combinable with travel_seconds.\n    gait:           Gait for the leg into the mark.\n    turn_degrees:   Signed standing turn at the mark, + = right.\n\nReturns:\n    The updated take view (as querylib.get_gen_anim_take).",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "shot": {
+            "type": "string"
+          },
+          "take_path": {
+            "type": "string"
+          },
+          "mark_name": {
+            "type": "string"
+          },
+          "location": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "number"
+            },
+            "default": null
+          },
+          "hold_seconds": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "default": null
+          },
+          "travel_seconds": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "default": null
+          },
+          "clear_travel": {
+            "type": "boolean",
+            "default": false
+          },
+          "gait": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "turn_degrees": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "stage_path",
+          "shot",
+          "take_path",
+          "mark_name"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "animlib"
+    },
+    {
+      "name": "set_gen_anim_take_info",
+      "description": "Set a GenAnimTake's display name. The take prim is never renamed and the\ndisplay name is not part of the inputHash (a rename never makes a bake\nstale). Writes ONLY the take's genanim file (saved).\n\nArgs:\n    stage_path:   SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered.\n    shot:         Shot id, e.g. 'sh001'.\n    take_path:    Composed take path '/world/{scope}/takes/{slot}/genAnim_<8hex>'.\n    display_name: New human-readable name.\n\nReturns:\n    The updated take view (as querylib.get_gen_anim_take).",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "shot": {
+            "type": "string"
+          },
+          "take_path": {
+            "type": "string"
+          },
+          "display_name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "stage_path",
+          "shot",
+          "take_path",
+          "display_name"
         ],
         "additionalProperties": false
       },
@@ -1758,7 +2189,7 @@
     },
     {
       "name": "set_time_sampled_attr",
-      "description": "Create (if missing) and populate a time-sampled attribute.\n\nArgs:\n    layer_path:      Layer to author into.\n    prim_path:       Prim path receiving the attribute.\n    attr_name:       Attribute name, e.g. \"xformOp:translate\" or \"xformOp:orient\".\n    value_type_name: One of Sdf.ValueTypeNames.* as a string \u2014 resolved via\n                     getattr(Sdf.ValueTypeNames, value_type_name).\n                     Common: \"Double3\", \"Float3\", \"Quatf\", \"Float\".\n    samples:         {int frame: value}. Values must match value_type_name.\n    interpolation:   \"linear\" (default) or \"held\".\n    custom:          True to author this as a `custom` (non-schema)\n                     attribute \u2014 e.g. the theatre:* provenance strings.\n                     Default False; every pre-existing caller is\n                     unaffected.",
+      "description": "Create (if missing) and populate a time-sampled attribute.\n\nArgs:\n    layer_path:      Layer to author into.\n    prim_path:       Prim path receiving the attribute.\n    attr_name:       Attribute name, e.g. \"xformOp:translate\" or \"xformOp:orient\".\n    value_type_name: One of Sdf.ValueTypeNames.* as a string \u2014 resolved via\n                     getattr(Sdf.ValueTypeNames, value_type_name).\n                     Common: \"Double3\", \"Float3\", \"Quatf\", \"Float\".\n    samples:         {int frame: value}. Values must match value_type_name.\n    interpolation:   \"linear\" (default) or \"held\".\n    custom:          True to author this as a `custom` (non-schema)\n                     attribute \u2014 e.g. the theatre:* provenance strings.\n                     Default False; every pre-existing caller is\n                     unaffected.\n    save:            Save the layer afterwards (default, unchanged). A\n                     caller authoring several attributes in a row passes\n                     False and saves once - every save rewrites the WHOLE\n                     layer, and on Windows each rewrite is a chance to\n                     lose the temp-file rename race (utils.layer_save).",
       "parameters": {
         "type": "object",
         "properties": {
@@ -1784,6 +2215,10 @@
           "custom": {
             "type": "boolean",
             "default": false
+          },
+          "save": {
+            "type": "boolean",
+            "default": true
           }
         },
         "required": [
@@ -2136,6 +2571,85 @@
       "x-lib": "querylib"
     },
     {
+      "name": "get_gen_anim_marks_snapshot",
+      "description": "Canonical, exact-round-trip snapshot of one GenAnimTake's marks -- the\nundo/redo payload `TheatreGenAnimEdit` records and later hands back to\n`animlib.restore_gen_anim_marks` (doc 55 section 3.2/6).\n\nGuards exactly like every reader (raises for SHADOWED/ORPHANED/\nUNREFERENCED/schema mismatch; see querylib.get_gen_anim_take).\n\nEvery float is `float(v).hex()` -- exact bits, no `-0.0` normalisation\n(the inputHash's own `-0.0` fold is deliberately NOT applied here: a\nrestore must reproduce exactly what was there, not what a solver would\ntreat as equivalent). `bake:*` attributes (including predicted-arrival\nones), `nextMarkSerial`, `schemaVersion`, `takeType` and `characterPath`\nare excluded -- a restore never touches them. Two snapshots taken of an\nunchanged take are byte-identical strings (stable key order, no floating\ndrift), so `restore_gen_anim_marks` compares them with `==`.\n\nArgs:\n    stage_path: SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered.\n    shot:       Shot id, e.g. 'sh001'.\n    take_path:  Composed take path '/world/{scope}/takes/{slot}/genAnim_<8hex>'.\n\nReturns:\n    The canonical JSON snapshot string (v=1; see\n    animlib._gen_anim_snapshot for the exact shape).",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "shot": {
+            "type": "string"
+          },
+          "take_path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "stage_path",
+          "shot",
+          "take_path"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "querylib"
+    },
+    {
+      "name": "get_gen_anim_root_trajectory",
+      "description": "Sample the root joint of a take's baked cache (whether or not the take is\nactive) and place it in the world through the character's bound Skeleton\non the shot stage. Use it to draw a ghost path for an inactive take.\n\nFrames run from the bake record's start_frame to end_frame (end always\nincluded) every `frame_step` frames. Facing uses the non-camera rig\nconvention (forward = rig +Y), the same as querylib.get_gen_anim_take's\ncharacter facing, so an identity root faces where the placed slot faces.\n\nArgs:\n    stage_path: SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered.\n    shot:       Shot id, e.g. 'sh001'.\n    take_path:  Composed take path '/world/{scope}/takes/{slot}/genAnim_<8hex>'.\n    frame_step: Sample every N frames (>= 1).\n\nReturns:\n    {\"frames\": [int], \"locations\": [[x,y,z] UE cm], \"yaw_degrees\": [float],\n     \"forward\": [[x,y,z]], \"cache\": path}",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "shot": {
+            "type": "string"
+          },
+          "take_path": {
+            "type": "string"
+          },
+          "frame_step": {
+            "type": "integer",
+            "default": 1
+          }
+        },
+        "required": [
+          "stage_path",
+          "shot",
+          "take_path"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "querylib"
+    },
+    {
+      "name": "get_gen_anim_take",
+      "description": "Read a GenAnimTake in UE conventions.\n\nRefuses (raises) a take that is ORPHANED (its file's characterPath, slot\ndirectory and arc name disagree, or the character is gone) or SHADOWED (a\nlayer of the stage holds opinions below the take arc, which would silently\noutrank the take file). querylib.list_gen_anim_takes reports those states\nwithout raising.\n\nArgs:\n    stage_path: SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered.\n    shot:       Shot id, e.g. 'sh001'.\n    take_path:  Composed take path '/world/{scope}/takes/{slot}/genAnim_<8hex>'.\n\nReturns:\n    {\n      \"take_path\", \"take_id\", \"display_name\", \"genanim_file\",\n      \"marks\": [{\"name\", \"index\", \"kind\": \"START|PASS|STOP|GOAL\",\n                 \"location\": [x,y,z] UE cm, \"hold_seconds\",\n                 \"travel_seconds\": float | None (None = natural pace),\n                 \"gait\", \"turn_degrees\" (+ = right),\n                 \"baked\": {\"arrive_seconds\", \"leave_seconds\"} | None}],\n      \"next_mark_serial\",\n      \"input_hash\": the CURRENT canonical hash ('sha256:...'),\n      \"state\": \"NEVER_BAKED\" | \"MISSING_CACHE\" | \"STALE\" | \"FRESH\",\n      \"is_active\": bool (the shot's lay payload plays this take's cache),\n      \"bakeable\": bool (>= 2 marks),\n      \"bake\": {\"cache\", \"input_hash\", \"solver_fingerprint\", \"start_frame\",\n               \"end_frame\", \"substeps\", \"warnings\", \"baked_at\",\n               \"layout_version\"} | None,\n      \"baked_in_other_layout_version\": bool | None (None = no layoutVersion recorded),\n      \"layout_version\": the shot's current layout version,\n      \"character\": {\"prim_path\", \"location\", \"yaw_degrees\", \"forward\", \"right\", \"up\"}\n                   at shot start (non-camera rig convention: forward = rig +Y),\n      \"shot_start_frame\", \"fps\"\n    }",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "shot": {
+            "type": "string"
+          },
+          "take_path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "stage_path",
+          "shot",
+          "take_path"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "querylib"
+    },
+    {
       "name": "get_look_at_angle",
       "description": "Returns a UE-camera-convention quaternion {w, x, y, z} orienting from_prim\nto look at to_prim. Feed straight into `add_camera`'s rotation argument\nor `set_prim_transform`'s rotate.\n\nThe quat aligns local +X (UE camera forward) with the lookat direction\nand biases up toward world +Z. This is the convention `add_camera` and\n`set_prim_transform` consume for cameras.\n\nFor non-camera prims with different forward conventions (Maya rigs whose\nface is local +Y), this quat will point their local +X \u2014 not their\nface \u2014 at to_prim. Use it only for cameras or for prims you actually\nwant oriented in UE-camera convention.\n\nRaises if from_prim and to_prim coincide (the lookat direction would\nbe undefined).",
       "parameters": {
@@ -2387,6 +2901,34 @@
         },
         "required": [
           "stage_path"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "querylib"
+    },
+    {
+      "name": "list_gen_anim_takes",
+      "description": "List every GenAnimTake in a shot (optionally for one character).\n\nEach entry: {\"take_path\", \"take_id\", \"display_name\", \"character\",\n\"mark_count\", \"state\", \"is_active\", \"genanim_file\", \"reasons\"}.\n`state`, first match wins: ORPHANED (the file's characterPath / slot\ndirectory / arc name disagree or the character is gone), SHADOWED (a layer\nof the stage holds opinions below the take arc), NEVER_BAKED,\nMISSING_CACHE, STALE (inputs changed since the bake), FRESH.\nA genanim file on disk that no arc composes into the stage is listed with\nstate UNREFERENCED (never skipped); stagelib.ensure_gen_anim_arcs re-adds\nits arc. `reasons` explains ORPHANED/SHADOWED/UNREFERENCED, else [].\n\nArgs:\n    stage_path:          SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered.\n    shot:                Shot id, e.g. 'sh001'.\n    character_prim_path: Only this character's takes, e.g. '/world/sq02/chr/hero1_1'.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "shot": {
+            "type": "string"
+          },
+          "character_prim_path": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "stage_path",
+          "shot"
         ],
         "additionalProperties": false
       },
@@ -2847,6 +3389,27 @@
         },
         "required": [
           "asset_category"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "stagelib"
+    },
+    {
+      "name": "ensure_gen_anim_arcs",
+      "description": "For every per-character GenAnimTake file on disk\n(`{shot}/takes/{slot}/{seq}_{shot}_{slot}_genanim.usda`) that no arc\ncomposes into the stage, author its reference arc in the shot's edits layer\n(`def Scope \"takes\" { def \"{slot}\" (prepend references = @...@) }`) IN\nMEMORY. Never saves. Idempotent: a second call adds nothing.\n\nAn arc for the slot that already references a DIFFERENT file is left\nalone and reported under \"conflicts\" (list_gen_anim_takes shows it as\nORPHANED).\n\nArgs:\n    stage_path: SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered.\n    shot:       Shot id, e.g. 'sh001'.\n\nReturns:\n    {\"added\": [slot], \"existing\": [slot], \"conflicts\": [slot]}",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "shot": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "stage_path",
+          "shot"
         ],
         "additionalProperties": false
       },

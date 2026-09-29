@@ -31,8 +31,13 @@
 #include "Engine/World.h"
 #include "CineCameraActor.h"
 #include "CineCameraComponent.h"
+// FTransformInfo is forward-declared in TheatreStatics.h (reference params
+// only); CaptureCineIntrinsics/BuildCameraIntrinsicTracks touch its members, so
+// the definition is needed here.
+#include "TimelineObjects/TheatreSection.h"
 #include "Selection.h"
 #include "LevelEditorViewport.h"
+#include "Settings/LevelEditorViewportSettings.h"
 #include "TheatreStageSettings.h"
 #include "TimelineObjects/TheatreScene.h"
 #include "TimelineObjects/TheatreShots.h"
@@ -56,6 +61,56 @@ FString UTheatreStatics::TheatreExecutePythonCmd(const FString& PythonCmd, const
 	}
 	
 	return TheatreExecutePythonCmd_Internal(PythonCmd, JsonArgs, JsonKeyArgs);
+}
+
+
+bool UTheatreStatics::TheatreExecutePythonCmdJson(const FString& PythonCmd, const TSharedRef<FJsonObject>& Kwargs, FString& OutResultOrError)
+{
+	if (!IPythonScriptPlugin::Get())
+	{
+		OutResultOrError = TEXT("PythonScriptPlugin not loaded.");
+		return false;
+	}
+
+	// Mirrors TheatreExecutePythonCmd_Internal's payload shape exactly (cmd/args/kwargs, base64 JSON,
+	// theatre_dispatch(...) under EvaluateStatement) — duplicated rather than shared so this method can
+	// report bSuccess + the real CommandResult without changing that method's existing contract for
+	// every other caller. See this method's header comment (TheatreStatics.h) for why.
+	TSharedRef<FJsonObject> Payload = MakeShared<FJsonObject>();
+	Payload->SetStringField(TEXT("cmd"), *PythonCmd);
+	Payload->SetArrayField(TEXT("args"), TArray<TSharedPtr<FJsonValue>>());
+	// Attached as-is: FJsonObject::Values is keyed by the JSON module's shared-string type in this engine,
+	// not FString, so taking a TMap<FString, ...> here did not compile at the call site.
+	if (Kwargs->Values.Num() > 0)
+	{
+		Payload->SetObjectField(TEXT("kwargs"), Kwargs);
+	}
+
+	FString JsonStr;
+	{
+		TSharedRef<TJsonWriter<TCHAR, TCondensedJsonPrintPolicy<TCHAR>>> Writer =
+			TJsonWriterFactory<TCHAR, TCondensedJsonPrintPolicy<TCHAR>>::Create(&JsonStr);
+		FJsonSerializer::Serialize(Payload, Writer);
+	}
+
+	FTCHARToUTF8 Utf8Converter(*JsonStr);
+	const TArray<uint8> Utf8Bytes(
+		reinterpret_cast<const uint8*>(Utf8Converter.Get()),
+		Utf8Converter.Length()
+	);
+	const FString B64Payload = FBase64::Encode(Utf8Bytes);
+
+	FPythonCommandEx CmdEx;
+	CmdEx.Command = FString::Printf(TEXT("theatre_dispatch('%s')"), *B64Payload);
+	CmdEx.ExecutionMode = EPythonCommandExecutionMode::EvaluateStatement;
+
+	const bool bSuccess = IPythonScriptPlugin::Get()->ExecPythonCommandEx(CmdEx);
+	OutResultOrError = CmdEx.CommandResult;
+	if (!bSuccess)
+	{
+		UE_LOG(LogTemp, Error, TEXT("TheatreDispatch (json) Failed - cmd: %s payload %s error: %s"), *PythonCmd, *JsonStr, *OutResultOrError);
+	}
+	return bSuccess;
 }
 
 
@@ -329,8 +384,13 @@ void UTheatreStatics::DeleteSelected(const AUsdStageActor* Stage, TArray<UE::FUs
 	}
 }
 
+FSimpleMulticastDelegate UTheatreStatics::OnPreSaveStage;
+
 void UTheatreStatics::SaveStage(const AUsdStageActor* Stage)
 {
+	// Pending, not-yet-authored edits (e.g. a console camera move released under 0.35s ago) land first.
+	OnPreSaveStage.Broadcast();
+
 	// Return if the stage isn't valid
 	if (!Stage)
 	{
@@ -461,12 +521,62 @@ void UTheatreStatics::RemovePayloadFromLayer(const FString& LayerPath, const FSt
 	FString RetVal = TheatreExecutePythonCmd(TEXT("swap_payload"), Args, TMap<FString, FPythonArg>()).Replace(TEXT("'"), TEXT(""));
 }
 
+void UTheatreStatics::CaptureCineIntrinsics(FTransformInfo& Info, const UCineCameraComponent* Cine)
+{
+	if (!Cine)
+	{
+		// Leave every field at its zero default. Python sees a constant track
+		// and discards it, which is exactly right: nothing was captured.
+		return;
+	}
+	Info.FocusDistance          = Cine->CurrentFocusDistance;
+	Info.FocalLength            = Cine->CurrentFocalLength;
+	Info.Aperture               = Cine->CurrentAperture;
+	Info.SensorWidth            = Cine->Filmback.SensorWidth;
+	Info.SensorHeight           = Cine->Filmback.SensorHeight;
+	Info.SensorHorizontalOffset = Cine->Filmback.SensorHorizontalOffset;
+	Info.SensorVerticalOffset   = Cine->Filmback.SensorVerticalOffset;
+}
+
+TMap<FString, TMap<int32, float>> UTheatreStatics::BuildCameraIntrinsicTracks(
+	const TMap<FFrameNumber, FTransformInfo>& Recorded, const TArray<FFrameNumber>& Keys)
+{
+	// USD attribute names, not UE field names -- these strings are the wire
+	// contract with save_animation._INTRINSIC_SPEC, and this is the only place
+	// that spells them. focusDistance is absent on purpose: it travels in its
+	// own FocusKeys argument so the pre-existing camera path stays untouched.
+	TMap<FString, TMap<int32, float>> Tracks;
+	TMap<int32, float>& Focal  = Tracks.Add(TEXT("focalLength"));
+	TMap<int32, float>& FStop  = Tracks.Add(TEXT("fStop"));
+	TMap<int32, float>& HAp    = Tracks.Add(TEXT("horizontalAperture"));
+	TMap<int32, float>& VAp    = Tracks.Add(TEXT("verticalAperture"));
+	TMap<int32, float>& HApOff = Tracks.Add(TEXT("horizontalApertureOffset"));
+	TMap<int32, float>& VApOff = Tracks.Add(TEXT("verticalApertureOffset"));
+
+	for (const FFrameNumber& Key : Keys)
+	{
+		const FTransformInfo* Info = Recorded.Find(Key);
+		if (!Info)
+		{
+			continue;
+		}
+		Focal .Add(Key.Value, Info->FocalLength);
+		FStop .Add(Key.Value, Info->Aperture);
+		HAp   .Add(Key.Value, Info->SensorWidth);
+		VAp   .Add(Key.Value, Info->SensorHeight);
+		HApOff.Add(Key.Value, Info->SensorHorizontalOffset);
+		VApOff.Add(Key.Value, Info->SensorVerticalOffset);
+	}
+	return Tracks;
+}
+
 FString UTheatreStatics::SaveAnimationForPrim(const FString& StagePath, const FString& LayerPath, const FString& PrimPath,
-	const TMap<int32, FVector> LocKeys, const TMap<int32, FQuat> OrientKeys, const TMap<int32, float> FocusKeys, const FString TakeType /* = FString("anim")*/)
+	const TMap<int32, FVector> LocKeys, const TMap<int32, FQuat> OrientKeys, const TMap<int32, float> FocusKeys /* = {} */,
+	const FString TakeType /* = FString("anim")*/, const TMap<FString, TMap<int32, float>>& IntrinsicKeys /* = {} */)
 {
 	// Convert the given arguments to python arguments. Order must match
 	// save_animation(stage_path, layout_layer_path, prim_path, t_anim_data,
-	// r_anim_data, f_anim_data, prefix).
+	// r_anim_data, f_anim_data, prefix, intrinsic_anim_data).
 	TArray<FPythonArg> Args;
 	Args.Add(FPythonArg::From(StagePath));
 	Args.Add(FPythonArg::From(LayerPath));
@@ -475,6 +585,7 @@ FString UTheatreStatics::SaveAnimationForPrim(const FString& StagePath, const FS
 	Args.Add(FPythonArg::From(OrientKeys));
 	Args.Add(FPythonArg::From(FocusKeys));
 	Args.Add(FPythonArg::From(TakeType));
+	Args.Add(FPythonArg::From(IntrinsicKeys));
 
 	// Initially, we need to import pxr libraries as we need these to safely call the Gf.Quat
 	FString Cmd = FString::Printf(TEXT("from pxr import Usd, Sdf, UsdGeom, Gf, Vt"));
@@ -907,6 +1018,14 @@ void UTheatreStatics::CycleCamera(bool bForward)
 	GEditor->SelectActor(CameraActors[NextIndex], true, true);
 }
 
+void UTheatreStatics::SetCameraPreviewEnabled(bool bEnabled)
+{
+	if (ULevelEditorViewportSettings* Settings = GetMutableDefault<ULevelEditorViewportSettings>())
+	{
+		Settings->bPreviewSelectedCameras = bEnabled;
+	}
+}
+
 void UTheatreStatics::RefreshStage(AUsdStageActor* Stage)
 {
 	if (!Stage)
@@ -1037,16 +1156,8 @@ void UTheatreStatics::EnterShot(const FString& StagePath, const FString& ShotNam
 	TheatreExecutePythonCmd(TEXT("enter_shot"), Args, TMap<FString, FPythonArg>());
 }
 
-void UTheatreStatics::ExitShot(const FString& StagePath, const FString& ShotName, float MasterStart, float ShotStart, float ShotEnd, const FString& ShotCam)
+bool UTheatreStatics::ExitShot(const FString& StagePath, const FString& ShotName, float MasterStart, float ShotStart, float ShotEnd, const FString& ShotCam, FString* OutError)
 {
-	TArray<FPythonArg> Args;
-	Args.Add(FPythonArg::From(StagePath));
-	Args.Add(FPythonArg::From(ShotName));
-	Args.Add(FPythonArg::From(MasterStart));
-	Args.Add(FPythonArg::From(ShotStart));
-	Args.Add(FPythonArg::From(ShotEnd));
-	Args.Add(FPythonArg::From(ShotCam));
-	
 	// Guard only: dispatching a layer-stack mutation is meaningless with no stage actor loaded.
 	AUsdStageActor* Stage = nullptr;
 	for (TActorIterator<AUsdStageActor> It(GEditor->GetEditorWorldContext().World()); It; ++It)
@@ -1054,14 +1165,37 @@ void UTheatreStatics::ExitShot(const FString& StagePath, const FString& ShotName
 		Stage = *It;
 		break;
 	}
-	
-	if (!Stage) return;
-	
+
+	if (!Stage)
+	{
+		if (OutError)
+		{
+			*OutError = TEXT("no USD stage actor loaded");
+		}
+		return false;
+	}
+
+	// Keyword args through the Json dispatcher: it is the one that reports success. The plain TheatreExecutePythonCmd
+	// only logs a failed dispatch, and the caller then left the shot on top of a half-run exit_shot.
+	TSharedRef<FJsonObject> Kwargs = MakeShared<FJsonObject>();
+	Kwargs->SetStringField(TEXT("stage_path"), StagePath);
+	Kwargs->SetStringField(TEXT("shot_name"), ShotName);
+	Kwargs->SetNumberField(TEXT("master_start"), MasterStart);
+	Kwargs->SetNumberField(TEXT("shot_start"), ShotStart);
+	Kwargs->SetNumberField(TEXT("shot_end"), ShotEnd);
+	Kwargs->SetStringField(TEXT("shot_cam"), ShotCam);
+
 	// NO TRANSACTION — same layer-stack reasoning as EnterShotDesign; see the comment there.
 	FTheatreScopedRecomposeTimer RecomposeTimer(TEXT("ExitShot"), ShotName);
 	TGuardValue<ITransaction*> SuppressTransaction{GUndo, nullptr};
 
-	TheatreExecutePythonCmd(TEXT("exit_shot"), Args, TMap<FString, FPythonArg>());
+	FString ResultOrError;
+	const bool bOk = TheatreExecutePythonCmdJson(TEXT("exit_shot"), Kwargs, ResultOrError);
+	if (!bOk && OutError)
+	{
+		*OutError = ResultOrError;
+	}
+	return bOk;
 }
 
 FString UTheatreStatics::UpdateMasterClips(const UTheatreScene* Scene)

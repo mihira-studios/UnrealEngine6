@@ -67,6 +67,18 @@ namespace TheatreNavGeometry
 		 *  supported so the behaviour can be tested rather than argued about. */
 		bool bIncludeSkeletalMeshes = false;
 
+		/** The PATH-based half of "characters are not set geometry", and the half that actually holds.
+		 *
+		 *  bIncludeSkeletalMeshes above tests component CLASS. A blockout character imports as a
+		 *  STATIC mesh, sails past it, and is then classified Chr -> not walkable -> NULL AREA, which
+		 *  BLOCKS. For the walkers themselves that is exactly backwards, and it fails silently: the
+		 *  solve reports an infeasible mark, never a self-collision.
+		 *
+		 *  Off by default, matching bIncludeSkeletalMeshes, because that decision was already taken
+		 *  for characters and this only makes it effective. Flip it on for the genuinely different
+		 *  question — a STATIONARY character the group should walk around — which nothing asks yet. */
+		bool bIncludeCharacters = false;
+
 		/** Gate on PROVENANCE, not on class: a component with no USD prim path is not part of the shot.
 		 *
 		 *  Lead directive 2026-08-27 — "ignore any camera actors, or any future unreal actors which may

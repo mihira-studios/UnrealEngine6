@@ -36,7 +36,8 @@ public class TheatreEditorTarget : TargetRules
 
 		// Explicit allowlist ON TOP of the default engine-plugin baseline enabled above.
 		// With bAllowEnginePluginsEnabledByDefault=true, EnabledByDefault engine plugins are
-		// already compiled in; this list adds the plugins that are NOT EnabledByDefault
+		// already compiled in — compiled, NOT mounted: the .uproject's
+		// DisableEnginePluginsByDefault keeps them unmounted unless listed. This list adds the plugins that are NOT EnabledByDefault
 		// (USDMultiUser, USDImporterMDL, CameraCalibration(ML), Mover*, ...),
 		// plus the studio Theatre plugin and PythonScriptPlugin. Listing default plugins here
 		// too (USDCore, Theatre) is harmless and explicit.
@@ -137,6 +138,37 @@ public class TheatreEditorTarget : TargetRules
 			"UAFWarping",
 			"GameplayTagsToolset",
 			"CurveExpression",
+		});
+
+		// --------------------------------------------------------------------
+		// TheatreLocomotion's CONTENT dependencies — plugins its assets import
+		// /Script/ packages from, which the .uplugin above does not declare.
+		//
+		// Most of these are EnabledByDefault:true, and that does NOT make them
+		// arrive: TheatreEditor.uproject sets DisableEnginePluginsByDefault, so an
+		// EnabledByDefault engine plugin is compiled (bAllowEnginePluginsEnabledByDefault)
+		// but never MOUNTED unless something names it. The failure is not a missing
+		// asset, it is an assert at PostLoad: without /Script/AnimationData every
+		// UAnimSequence loses its data-model subobject and trips
+		// AnimSequenceBase.cpp:130 ("no data model found past upgrade object version").
+		//
+		// This set was derived, not guessed (2026-09-23): every /Script/<Module>
+		// string across all 3054 payload .uasset/.umap files, mapped to its owning
+		// plugin, minus the plugins the log shows mounted. Re-derive it when a new
+		// payload is cut — a crash names only the FIRST asset it hits.
+		EnablePlugins.AddRange(new string[]
+		{
+			"AnimationData",        // AnimSequence data model — the AnimSequenceBase.cpp:130 assert
+			"PropertyAccessNode",   // ABP property-access nodes
+			"Metasound",
+			"IKRig",
+			"ControlRigSpline",
+			"FullBodyIK",           // PBIK
+			"PhysicsControl",
+			"RigLogic",
+			"ChaosCloth",
+			"EngineCameras",
+			"GameplayInteractions",
 		});
 
 		// Lumen / RTGI and the rest of the deferred renderer are part of the core

@@ -22,7 +22,12 @@ enum class ETheatreTakeType : uint8
 	WaypointTake,
 	AnimationTake,
 	CameraControllerTake,
-	CameraVCamTake
+	CameraVCamTake,
+	// APPENDED, never inserted -- this is a serialized enum (doc 53 S10.1). GenAnimTake objects are
+	// never added to UTheatreShots::ActorTakes/CameraTakes (doc 51 D16(14)/doc 54 Option C), so this
+	// value is written to a package only in the sense that a UTheatreGenAnimTake's own TakeType field
+	// carries it in memory -- it is never itself the type of anything ActorTakes/CameraTakes holds.
+	GenAnimTake
 };
 
 
@@ -153,6 +158,19 @@ public:
 	TObjectPtr<UTheatreShots> GetParentShot() const { return ParentShot; }
 	
 	virtual void SetTakeActiveState(bool bNewActive) { bIsTakeActive = bNewActive; }
+
+	/**
+	 * The take has been removed from its shot.
+	 *
+	 * Clears the active flag, because a take that is out of the shot's lists can never be
+	 * deactivated by anything afterwards - it would stay flagged live, and whatever keys off
+	 * IsTakeActive would keep treating it as such. The deactivation repeats the USD call the
+	 * removal already made (each type's RemoveAnimationPayload and its SetTakeActiveState(false)
+	 * dispatch the same thing with the same arguments), so this adds no new operation.
+	 *
+	 * Override to add per-type teardown; call Super.
+	 */
+	virtual void OnRemovedFromShot() { SetTakeActiveState(false); }
 	
 	bool IsTakeActive() const { return bIsTakeActive; }
   

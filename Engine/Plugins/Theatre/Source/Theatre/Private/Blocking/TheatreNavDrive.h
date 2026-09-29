@@ -1,4 +1,4 @@
-// Copyright 2026 Mihira Visual Labs
+﻿// Copyright 2026 Mihira Visual Labs
 
 #pragma once
 
@@ -15,7 +15,7 @@
 //
 // This spike exists so that fact is settled BEFORE the 2.7 GB proxy-animation payload
 // lands (ADR 32 A1.1(ii)) and before any of Part 2 is built on top of it. It uses no GAS
-// content, no UEFN_Mannequin, no AnimBP and no motion matching: a bare ATheatreActor with
+// content, no UEFN_Mannequin, no AnimBP and no motion matching: a bare ATheatreCharacterProxy with
 // the components it already ships with, driven along a path the nav solve already
 // produces. If this does not work, Part 2's approach is wrong and we want to know now.
 //
@@ -53,7 +53,7 @@ namespace TheatreNavDrive
 	/**
 	 * Theatre.NavDrive [AcceptanceRadiusCm]
 	 *
-	 * Drives a bare ATheatreActor along the stashed path via UTheatrePathFollowingComponent,
+	 * Drives a bare ATheatreCharacterProxy along the stashed path via UTheatrePathFollowingComponent,
 	 * honouring all six of ADR 32 D4's hard requirements. Logs the status transitions and the
 	 * OnRequestFinished result, and dumps the traversed positions to OBJ.
 	 *

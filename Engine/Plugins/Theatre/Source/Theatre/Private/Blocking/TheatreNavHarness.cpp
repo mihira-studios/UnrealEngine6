@@ -168,6 +168,13 @@ namespace TheatreNavHarness
 				 "as such rather than snapped to whatever happens to be in range."),
 			ECVF_Default);
 
+		static TAutoConsoleVariable<int32> CVarIncludeCharacters(
+			TEXT("Theatre.Nav.IncludeCharacters"), 0,
+			TEXT("Rasterise /chr/ prims as obstacles. 0 (default) excludes them: a walker must never "
+				 "be an obstacle to itself. Set to 1 only to model a STATIONARY character the group "
+				 "walks around - with it on, every walker's own start mark reports infeasible."),
+			ECVF_Default);
+
 		static TAutoConsoleVariable<int32> CVarDumpObj(
 			TEXT("Theatre.Nav.DumpObj"), 1,
 			TEXT("Write the gathered triangle soup to OBJ. On by default: no navmesh debug-render path "
@@ -293,6 +300,11 @@ namespace TheatreNavHarness
 
 		TheatreNavGeometry::FGatherParams GatherParams(SearchBox, Agent.GetValue());
 		GatherParams.ObbFallbackMaxExtentCm = CVarObbFallbackMaxExtentCm.GetValueOnGameThread();
+
+		// Wired identically in Theatre.NavGroupSolve. Two commands that bake the same scene must not
+		// disagree about what is in it — a convergence result that only reproduces under one of them
+		// is a debugging trap, not a finding.
+		GatherParams.bIncludeCharacters = CVarIncludeCharacters.GetValueOnGameThread() != 0;
 
 		UE_LOG(LogTheatreNav, Log,
 			TEXT("=== NavProbe BEGIN start=%s end=%s dist=%.1fcm box=%s ==="),

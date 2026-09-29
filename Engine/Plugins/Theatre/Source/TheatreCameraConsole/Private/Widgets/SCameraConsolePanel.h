@@ -2,6 +2,13 @@
 
 #pragma once
 
+// DISABLED (Camera Console viewfinder redesign): this 3-tab dock-panel implementation has been
+// replaced by SCameraConsoleViewfinder (full-viewport overlay). Kept here, compiled out via
+// #if 0/#endif (not /* */ -- the comments below contain their own "*/" sequences that would break
+// a naive block-comment wrap), so it can be restored by flipping this to #if 1 and pointing
+// FTheatreCameraConsoleModule::ConsolePanel / BuildCameraConsolePanel back at SCameraConsolePanel.
+#if 0
+
 // Per-camera console Slate panel (Doc 16). Six collapsible sections -- Body, Sensor/Mode, Lens,
 // Pose (+ Aim/Commit), Add Take, Guides -- grouped into 3 tabs (Body & Sensor / Lens & Pose /
 // Guides) behind a top-level SWidgetSwitcher (task-prompt tab restructure). Registers itself via
@@ -230,3 +237,5 @@ private:
 	 *  flagged as a compile-risk item in the task report, cheap to fix (3 int literals) if wrong. */
 	int32 ReclaimedRotationAxisSelection = 0;
 };
+
+#endif // 0 -- SCameraConsolePanel disabled, see banner comment at top of file

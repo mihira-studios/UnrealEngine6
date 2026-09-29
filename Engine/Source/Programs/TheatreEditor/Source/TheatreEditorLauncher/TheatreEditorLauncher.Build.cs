@@ -21,6 +21,7 @@ public class TheatreEditorLauncher : ModuleRules
 			new string[] {
 				"ApplicationCore",
 				"AssetRegistry",
+				"CinematicCamera",
 				"Core",
 				"CoreUObject",
 				"DesktopPlatform",

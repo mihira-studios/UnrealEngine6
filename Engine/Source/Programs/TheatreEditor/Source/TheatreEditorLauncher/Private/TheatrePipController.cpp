@@ -7,9 +7,11 @@
 #include "TheatreCameraUtils.h"
 #include "TheatreViewportClient.h"
 
+#include "Containers/Ticker.h"
 #include "GameFramework/Actor.h"
 #include "Layout/Visibility.h"
 #include "Selection.h"
+#include "Settings/LevelEditorViewportSettings.h"
 #include "Widgets/Layout/SBox.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogTheatrePip, Log, All);
@@ -23,6 +25,18 @@ namespace
 	constexpr float GPipWidth = 480.0f;   // 16:9 inset
 	constexpr float GPipHeight = 270.0f;
 	constexpr float GPipMargin = 24.0f;   // gap from the viewport's bottom-right corner
+
+	// How often the "previews allowed" flag is re-read. The flag has no change event (the console writes the
+	// settings CDO directly), and 4 Hz is plenty for an inset that only toggles when the console opens/closes.
+	constexpr float GPipGatePollSeconds = 0.25f;
+
+	/** The Camera Console turns this off while it is open (and restores it on close); it is also the stock
+	 *  "Preview Selected Cameras" editor preference. */
+	bool ArePreviewsAllowed()
+	{
+		const ULevelEditorViewportSettings* Settings = GetDefault<ULevelEditorViewportSettings>();
+		return Settings && Settings->bPreviewSelectedCameras;
+	}
 }
 
 void FTheatrePipController::Initialize(const TSharedRef<STheatreViewport>& InMainViewport,
@@ -44,6 +58,19 @@ void FTheatrePipController::Initialize(const TSharedRef<STheatreViewport>& InMai
 	// Pilot changes (P hotkey) must reconcile too, so entering pilot on the previewed camera suppresses
 	// the now-redundant inset and exiting pilot brings it back for the still-selected camera.
 	PilotChangedHandle = InMainClient->OnPilotActorChanged.AddRaw(this, &FTheatrePipController::Reconcile);
+
+	// Console open/close flips the previews-allowed flag without any selection or pilot change.
+	bLastPreviewsAllowed = ArePreviewsAllowed();
+	GateTickerHandle = FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([this](float) -> bool
+	{
+		const bool bAllowed = ArePreviewsAllowed();
+		if (bAllowed != bLastPreviewsAllowed)
+		{
+			bLastPreviewsAllowed = bAllowed;
+			Reconcile();
+		}
+		return true;
+	}), GPipGatePollSeconds);
 
 	bInitialized = true;
 
@@ -70,6 +97,12 @@ void FTheatrePipController::Shutdown()
 	}
 	PilotChangedHandle.Reset();
 
+	if (GateTickerHandle.IsValid())
+	{
+		FTSTicker::GetCoreTicker().RemoveTicker(GateTickerHandle);
+		GateTickerHandle.Reset();
+	}
+
 	TearDownPip();
 
 	MainViewport.Reset();
@@ -88,6 +121,13 @@ void FTheatrePipController::Reconcile()
 	TSharedPtr<FTheatreViewportClient> Client = MainClient.Pin();
 	if (!Main.IsValid() || !Client.IsValid())
 	{
+		return;
+	}
+
+	// Camera Console open (it owns a dedicated viewfinder) or the preference is off: no inset at all.
+	if (!ArePreviewsAllowed())
+	{
+		TearDownPip();
 		return;
 	}
 

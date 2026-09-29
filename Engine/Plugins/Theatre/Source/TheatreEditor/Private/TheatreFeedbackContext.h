@@ -73,6 +73,17 @@ private:
 	TSharedPtr<SWidget> ProgressOverlay;
 	TSharedPtr<STheatreProgressDialog> ProgressDialog;
 
+	/**
+	 * BUG FIX: ITheatreViewportService::SetDockBlockingOverlay is a single slot - last write wins. The
+	 * Camera Console viewfinder also mounts itself there, and activating/deactivating a take (or any
+	 * other USD stage resync) routes through GWarn -> this context's StartSlowTask, which used to
+	 * unconditionally clear the slot to null in FinalizeSlowTask. That silently evicted the console for
+	 * good: it never re-mounted itself, so its whole UI appeared to "vanish" the moment a take was
+	 * selected, even though the console still believed itself open. Snapshotting whatever was already
+	 * mounted before overwriting it with the scrim, and restoring exactly that (not null) afterward,
+	 * fixes the collision without changing SetDockBlockingOverlay's single-slot contract. */
+	TSharedPtr<SWidget> PreviouslyMountedOverlay;
+
 	bool bCancelled = false;
 
 	// [THEATRE-LOAD-TIMING] temporary: measuring the USD.GeneratePhysicsAssets=false win. Revert once

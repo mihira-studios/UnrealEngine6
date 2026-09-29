@@ -50,6 +50,9 @@ public:
 	
 	static bool bIsRecording();
 	static void StopRecording(bool bWasAccepted);
+	/** The actor the active FCameraCaptureWorker is currently capturing, or nullptr if
+	 *  !bIsRecording(). See UTheatreTimeline::Tick's own comment for why this exists. */
+	static AActor* GetRecordingCameraActor();
 
 	/** True while the 5-second pre-recording countdown is active. */
 	static bool bIsCountingDown();

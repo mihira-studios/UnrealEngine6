@@ -474,6 +474,21 @@ void STheatreChipDock::RebuildLayout()
 		Root->AddSlot()[ BlockingOverlay.ToSharedRef() ];
 	}
 
+	// ABSOLUTE last slot -- above even BlockingOverlay, so e.g. a toast notification stays visible
+	// while the Camera Console (or the slow-task scrim) owns that slot. Re-added every rebuild for the
+	// same reason BlockingOverlay is. SelfHitTestInvisible: this host has no visuals of its own and
+	// must never swallow clicks meant for the blocking overlay/chips beneath it when nothing is
+	// currently added to it (individual children control their own hit-testing).
+	if (TopmostOverlayHost.IsValid())
+	{
+		Root->AddSlot()
+			[
+				SNew(SBox)
+				.Visibility(EVisibility::SelfHitTestInvisible)
+				[ TopmostOverlayHost.ToSharedRef() ]
+			];
+	}
+
 	RootHost->SetContent(Root);
 }
 
@@ -485,6 +500,24 @@ void STheatreChipDock::SetBlockingOverlay(const TSharedPtr<SWidget>& InWidget)
 	}
 	BlockingOverlay = InWidget;
 	RebuildLayout();
+}
+
+void STheatreChipDock::AddTopmostOverlay(const TSharedRef<SWidget>& InWidget)
+{
+	if (!TopmostOverlayHost.IsValid())
+	{
+		TopmostOverlayHost = SNew(SOverlay);
+		RebuildLayout(); // first use -- the host itself needs to be added to Root
+	}
+	TopmostOverlayHost->AddSlot()[ InWidget ];
+}
+
+void STheatreChipDock::RemoveTopmostOverlay(const TSharedRef<SWidget>& InWidget)
+{
+	if (TopmostOverlayHost.IsValid())
+	{
+		TopmostOverlayHost->RemoveSlot(InWidget);
+	}
 }
 
 TSharedRef<SWidget> STheatreChipDock::BuildChipWidget(const FChipRecord& Chip)

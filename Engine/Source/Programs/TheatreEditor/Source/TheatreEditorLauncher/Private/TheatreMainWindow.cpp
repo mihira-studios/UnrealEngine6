@@ -83,6 +83,12 @@ void FTheatreMainWindow::Initialize()
 
 	// Camera PIP: previews the selected camera in an inset that closes when no camera is selected.
 	// Created after the viewport exists so it can hang off the viewport + its client.
+	//
+	// RE-ENABLED 2026-09-28 (lead ruling, superseding the earlier "disable the preview camera appearing"):
+	// PIPs are wanted everywhere EXCEPT while the Camera Console is open. The controller gates on the
+	// stock ULevelEditorViewportSettings::bPreviewSelectedCameras flag, which the console already snapshots,
+	// forces off on open and restores on close (FTheatreCameraConsoleModule::BeginConsolePilot /
+	// RestoreConsolePilot) - so the plugin needs no new plumbing into this launcher.
 	if (TSharedPtr<FTheatreViewportClient> MainClient = ViewportRef->GetTheatreViewportClient())
 	{
 		PipController = MakeUnique<FTheatrePipController>();

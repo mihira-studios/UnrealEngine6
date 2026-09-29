@@ -117,6 +117,11 @@ void FTheatreFeedbackContext::StartSlowTask(const FText& Task, bool bShowCancelB
 		];
 	ProgressOverlay = Scrim;
 
+	// BUG FIX (see PreviouslyMountedOverlay's comment): snapshot whoever already owns the slot -- most
+	// often the Camera Console's SCameraConsoleViewfinder, since activating/deactivating a take routes
+	// through here -- so FinalizeSlowTask can put it back instead of clearing to null and evicting it.
+	PreviouslyMountedOverlay = ViewportService->GetDockBlockingOverlay();
+
 	ViewportService->SetDockBlockingOverlay(Scrim);
 
 	TickSlateForProgress();
@@ -128,16 +133,24 @@ void FTheatreFeedbackContext::FinalizeSlowTask()
 	UE_LOG(LogTheatreProgress, Log, TEXT("[THEATRE-LOAD-TIMING] \"%s\" took %.2fs"),
 		*SlowTaskTitle.ToString(), FPlatformTime::Seconds() - SlowTaskStartTime);
 
-	// Clear via the bus, re-queried rather than cached (see ITheatreViewportService): during teardown
-	// the launcher may already be gone, in which case the dock owns nothing to clear.
+	// Restore via the bus, re-queried rather than cached (see ITheatreViewportService): during teardown
+	// the launcher may already be gone, in which case the dock owns nothing to clear/restore.
 	if (ProgressOverlay.IsValid())
 	{
 		if (ITheatreViewportService* ViewportService = GetTheatreViewportService())
 		{
-			ViewportService->SetDockBlockingOverlay(nullptr);
+			// Restore whatever this task's scrim displaced (e.g. the console viewfinder), rather than
+			// unconditionally nulling the slot -- see PreviouslyMountedOverlay's comment. Only restore
+			// if the slot still holds OUR scrim: a nested/second slow task (or something else entirely)
+			// may have since taken the slot over itself, and stomping that would be its own eviction bug.
+			if (ViewportService->GetDockBlockingOverlay() == ProgressOverlay)
+			{
+				ViewportService->SetDockBlockingOverlay(PreviouslyMountedOverlay);
+			}
 		}
 	}
 	ProgressOverlay.Reset();
+	PreviouslyMountedOverlay.Reset();
 	ProgressDialog.Reset();
 
 	FFeedbackContext::FinalizeSlowTask();

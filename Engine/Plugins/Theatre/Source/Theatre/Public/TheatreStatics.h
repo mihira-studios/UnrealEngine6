@@ -11,7 +11,9 @@
 
 
 class AUsdStageActor;
+class UCineCameraComponent;
 struct FTheatreAssetDefinition;
+struct FTransformInfo;
 
 
 namespace UE
@@ -151,6 +153,29 @@ namespace TheatreJson
 		}
 		return MakeShared<FJsonValueObject>(Obj);
 	}
+
+	// String-keyed Map -> Python dict with STRING keys. Used for
+	// {usd_attr_name: {frame: value}} intrinsic bundles; nests with the
+	// TMap<int32, T> overload above, so TMap<FString, TMap<int32, float>>
+	// serializes with no extra work.
+	//
+	// theatre_dispatch._decode (theatre_dispatch.py:105) passes a plain dict
+	// through key-for-key without converting keys, which is why every Python
+	// handler already does int(tc) on its time-sample keys -- the same applies
+	// to the inner maps here. Nothing on the Python side needs to change.
+	template<typename T>
+	inline TSharedPtr<FJsonValue> Val(const TMap<FString, T>& Map)
+	{
+		TSharedPtr<FJsonObject> Obj = MakeShared<FJsonObject>();
+		TArray<FString> Keys;
+		Map.GetKeys(Keys);
+		Keys.Sort();   // deterministic payload -> diffable, cache-friendly
+		for (const FString& Key : Keys)
+		{
+			Obj->SetField(Key, Val(Map[Key]));
+		}
+		return MakeShared<FJsonValueObject>(Obj);
+	}
 }
 
 // A thin wrapper around a JSON value
@@ -251,6 +276,25 @@ public:
 	static FString TheatreExecutePythonCmd(const FString& PythonCmd, const TArray<FPythonArg>& Args, const TMap<FString, FPythonArg>& KeyArgs);
 
 	/**
+	 * JSON-kwargs variant of TheatreExecutePythonCmd for callers (TheatreGenAnimDispatch::CallPython)
+	 * that already hold raw TSharedPtr<FJsonValue> kwargs and need to tell a Python exception apart
+	 * from a clean empty/None result — which TheatreExecutePythonCmd/_Internal cannot do: on a Python
+	 * exception it collapses to a hardcoded empty string and drops the actual exception text (see
+	 * TheatreExecutePythonCmd_Internal's `if (!bSuccess)` branch below).
+	 *
+	 * No positional args (every dispatchable handler this exists for takes kwargs only). Returns
+	 * ExecPythonCommandEx's own success flag; OutResultOrError receives CmdEx.CommandResult either way
+	 * (Python's repr() of the handler's return value on success, or the formatted exception text on
+	 * failure — see PyUtil::LogPythonError). Callers still need to reverse the repr() escaping
+	 * themselves (see TheatreGenAnimDispatch.cpp's UnescapePythonStrRepr) before treating a success
+	 * result as JSON text.
+	 *
+	 * ADDITIVE ONLY. TheatreExecutePythonCmd/_Internal and every existing call site are unchanged; this
+	 * duplicates their payload-building rather than touching that shared, heavily-used control flow.
+	 */
+	static bool TheatreExecutePythonCmdJson(const FString& PythonCmd, const TSharedRef<FJsonObject>& Kwargs, FString& OutResultOrError);
+
+	/**
 	 * Function to add a given asset to a stage.
 	 *
 	 * Blockout is DEFAULTED so every existing catalog call site compiles and behaves untouched; a
@@ -300,6 +344,11 @@ public:
 	/** Function to save the current stage */
 	static void SaveStage(const AUsdStageActor* Stage);
 
+	/** Broadcast at the start of every SaveStage, before anything is written: a module holding edits that have
+	 *  not reached USD yet (the Camera Console's debounced camera write-back) flushes them here so the save
+	 *  includes them. Game thread. */
+	static FSimpleMulticastDelegate OnPreSaveStage;
+
 	/** Function to create a new stage at the given path */
 	static void CreateSceneStage(const FString& StagePath, const FString& EnvironmentName = "", const TArray<FString>& Characters = TArray<FString>());
 
@@ -333,8 +382,39 @@ public:
 	/* Function to remove the specific payload from the active layer on the given prim */
 	static void RemovePayloadFromLayer(const FString& LayerPath, const FString& PrimPath, const FString& AnimPath);
 	
-	/* Save out a VCam animation for a particular prim. Returns the path to the created take .usda. */
-	static FString SaveAnimationForPrim(const FString& StagePath, const FString& LayerPath, const FString& PrimPath, const TMap<int32, FVector> LocKeys, const TMap<int32, FQuat> OrientKeys, const TMap<int32, float> FocusKeys, const FString TakeType=FString("anim"));
+	/* Save out an animation for a particular prim. Works for a UsdGeomCamera OR a
+	   plain Xformable: the Python side detects which from the stage (prim.IsA on
+	   the composed prim, the same predicate IsCameraPrim uses here) and picks the
+	   matching rotation convention, so nothing on this side declares it.
+
+	   FocusKeys and IntrinsicKeys are CAMERA-ONLY -- pass them empty for a
+	   non-camera prim; a non-empty map on a non-camera prim raises in Python
+	   rather than authoring UsdGeomCamera attributes nothing would read.
+
+	   IntrinsicKeys is {usd attr name -> {frame -> UE-unit value}}; build it with
+	   BuildCameraIntrinsicTracks so exactly one place knows the attr spellings.
+	   Python drops any track that does not actually vary, because a flat track
+	   inside a value clip shadows master's static value for the life of the take.
+
+	   Returns the path to the created take .usda. */
+	static FString SaveAnimationForPrim(const FString& StagePath, const FString& LayerPath, const FString& PrimPath,
+		const TMap<int32, FVector> LocKeys, const TMap<int32, FQuat> OrientKeys,
+		const TMap<int32, float> FocusKeys = TMap<int32, float>(),
+		const FString TakeType = FString("anim"),
+		const TMap<FString, TMap<int32, float>>& IntrinsicKeys = TMap<FString, TMap<int32, float>>());
+
+	/* Sample every animatable cine intrinsic Theatre captures into Info. Null-safe:
+	   a null Cine leaves the fields at their zero defaults, which Python then
+	   discards as a constant track. Shared by the VCam and controller capture
+	   workers so the two can never drift apart. */
+	static void CaptureCineIntrinsics(FTransformInfo& Info, const UCineCameraComponent* Cine);
+
+	/* Transpose per-frame FTransformInfo into the per-attribute track bundle
+	   save_animation expects. THE ONLY PLACE that knows the USD attribute
+	   spellings -- same principle as FBlockoutPlacement and the kwarg keys.
+	   Emits every track; Python drops the ones that do not actually vary. */
+	static TMap<FString, TMap<int32, float>> BuildCameraIntrinsicTracks(
+		const TMap<FFrameNumber, FTransformInfo>& Recorded, const TArray<FFrameNumber>& Keys);
 
 	/* Remove a sublayer associated with a prim from the parent layer */
 	static void RemovePrimLayerFromParentLayer(const FString& ParentLayerPath, const FString& PrimPath);
@@ -395,6 +475,15 @@ public:
 	/* Cycle editor selection through all USD camera actors in the scene. bForward=true selects next, false selects previous. */
 	static void CycleCamera(bool bForward);
 
+	/**
+	 * Directly sets the stock editor's "preview selected cameras" picture-in-picture feature
+	 * (ULevelEditorViewportSettings::bPreviewSelectedCameras) on or off. This is a single GLOBAL
+	 * flag -- the engine has no per-camera suppress -- so callers that need to force it off for a
+	 * specific reason (entering the Camera Console, explicitly piloting a camera from the Shot
+	 * Timeline) should snapshot the previous value themselves if they intend to restore it later.
+	 */
+	static void SetCameraPreviewEnabled(bool bEnabled);
+
 	/* Function to refresh a given USD Stage Actor */
 	static void RefreshStage(AUsdStageActor* Stage);
 	
@@ -432,8 +521,13 @@ public:
 	/* Enter Shot mode: drop scene_clips, sublayer the shot's lay layer, set edits as edit target. */
 	static void EnterShot(const FString& StagePath, const FString& ShotName);
 
-	/* Exit Shot mode: save edits, refresh clip, drop lay, restore scene_clips, edit target = master. */
-	static void ExitShot(const FString& StagePath, const FString& ShotName, float MasterStart, float ShotStart, float ShotEnd, const FString& ShotCam);
+	/**
+	 * Exit Shot mode: save edits, refresh clip, drop lay, restore scene_clips, edit target = master.
+	 * Returns false if exit_shot raised (or there is no stage actor); OutError gets Python's error text. exit_shot is
+	 * NOT atomic - it can fail after some of its steps ran - so a caller that stays in the shot on failure must
+	 * re-run EnterShot to put the shot composition back (see STheatreTimeline::ExitToSceneView).
+	 */
+	static bool ExitShot(const FString& StagePath, const FString& ShotName, float MasterStart, float ShotStart, float ShotEnd, const FString& ShotCam, FString* OutError = nullptr);
 	
 	/**
 	 * Recompute master frame offsets from each shot's ShotDuration
