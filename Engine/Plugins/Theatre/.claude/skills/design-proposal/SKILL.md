@@ -74,19 +74,22 @@ Each of those has a real answer the person holds and you do not.
 
 ## Shape
 
-Emit exactly this and nothing after it:
+Deliver the proposal through the question tool your host gives you. Never print it as
+text and stop: no current host reads a proposal out of free text.
 
-```json
-{
-  "clarification_needed": true,
-  "context_summary": "<the full proposal: what you read, the numbered changes with values, the clearance arithmetic, and what you are not doing>",
-  "questions": [
-    {"id": "<short_id>", "question": "<the trade>", "options": ["<concrete A>", "<concrete B>", "<concrete C>"], "optional": false}
-  ]
-}
-```
+- **A mid-task question tool** (`ask_director` in the Mihira agent host, `AskUserQuestion`
+  in Claude Code):
+  - Put the full proposal (what you read, the numbered changes with values, the clearance
+    arithmetic, what you are not doing) in the question text.
+  - Ask one trade per call, with its concrete options, and mark the one you recommend.
+- **No mid-task question tool, or the director can't be reached mid-task:** end the task
+  with the host's finishing call.
+  - In the Mihira agent host that is `report(status="needs_ruling")`.
+  - The summary is the question.
+  - The details are the proposal, with at most three trades, numbered, each with its
+    options.
 
-Then **STOP**. Do not author anything. Do not "start with the safe parts". A partially
+Then **STOP** until the answer comes back. Do not author anything. Do not "start with the safe parts". A partially
 applied proposal is the worst outcome available: the person now reviews a layout that is
 half their intent and half yours, with no way to tell which is which.
 

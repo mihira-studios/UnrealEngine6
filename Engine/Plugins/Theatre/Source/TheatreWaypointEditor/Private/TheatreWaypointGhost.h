@@ -7,6 +7,7 @@
 #include "TheatreWaypointGhost.generated.h"
 
 class UMaterialInterface;
+class UMeshComponent;
 
 /**
  * Translucent stand-in showing how the driven prim will sit at the waypoint being adjusted.

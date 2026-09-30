@@ -175,10 +175,19 @@ not reachable. But an **invented** ruler passes the check perfectly — the sche
 measurement from a fabrication. That is precisely why the discipline lives in prose and not
 only in the signature. The argument is a record, not a validator.
 
-- `kind: "queried"` — `source` is the path you measured, `measured_cm` is the number the bounds
-  call gave you. **A Manny ruler records here**, because it was queried: `source` is
-  `<kit_root>/characters/manny/manny.usda` and `measured_cm` is the z span you read off
-  `get_stage_bounds`. `kind` has two values only — do not invent a third for Manny.
+- `kind: "queried"` — `source` is the **absolute prim path** you measured, and `measured_cm` is
+  the number the bounds call gave you. For a stage prim that is its path, for example
+  `/world/sq01/prp/footpath_1`. The tool refuses any other form (`RulerRequiredError`), and a
+  file path such as `C:/…/manny.usda` is refused too.
+- **A Manny ruler records here**, because it was queried.
+  - `source` is `/manny`: the kit file's default prim, which is what `get_stage_bounds`
+    measured.
+  - `measured_cm` is the z span you read off `get_stage_bounds`.
+  - The file you measured goes in `derivation`, so a reviewer can re-measure it:
+    `"get_stage_bounds(<kit_root>/characters/manny/manny.usda) z span = 180.5 cm; 1.7 Manny x 180.5 = 307 cm"`.
+  - `kind` has two values only. Do not invent a third for Manny, and do not fall back to
+    `prior` because the file path was refused. That trades a measurement for a textbook
+    number.
 - `kind: "prior"` — `source` names the constant ("interior door height"), `measured_cm` is its
   value.
 - `derivation` is the arithmetic: the multiple you read and the multiplication you did — both
