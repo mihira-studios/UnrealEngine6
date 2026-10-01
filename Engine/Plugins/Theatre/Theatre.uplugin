@@ -75,6 +75,11 @@
 			"Name": "TheatreGenAnimEditor",
 			"Type": "Editor",
 			"LoadingPhase": "PostEngineInit"
+		},
+		{
+			"Name": "TheatreRender",
+			"Type": "UncookedOnly",
+			"LoadingPhase": "PostEngineInit"
 		}
 	],
 	"Plugins": [
@@ -108,6 +113,14 @@
 		},
 		{
 			"Name": "LiveLink",
+			"Enabled": true
+		},
+		{
+			"Name": "MovieRenderPipeline",
+			"Enabled": true
+		},
+		{
+			"Name": "MoviePipelineMaskRenderPass",
 			"Enabled": true
 		}
 	]

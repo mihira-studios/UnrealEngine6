@@ -640,6 +640,258 @@ resolver, UI) exists.
   - To scene-linear beauty for comp, set `bDisableToneCurve` on the deferred node. That's a pipeline decision for the
     lead, not taken.
 
+### 2026-10-01 end: lead rulings + GO
+- Rulings, verbatim: "1. agree" (Q3 tolerance); "3. make that configurable in the DefaultTheatre.ini, with the default
+  being set to the Template_Default map"; "4. make it scene linear"; "5. yes and yes" (beauty part name, depth single
+  channel); "6. yes" (headless flashes OK); "the rest of them, i'll live with the issues for now"; "except the docs,
+  update them"; "adrs stand ratified" (58/59/60 RATIFIED, ADR 60's mechanism deferred with S4); **"GO"**.
+- **Implemented in the spike and verified on shot 843–963:**
+  - **RenderLevel:** read from `DefaultTheatre.ini` `[/Script/TheatreRender.TheatreRenderSettings]`, default
+    Template_Default. Logged "from DefaultTheatre.ini".
+  - **Scene-linear beauty:** `bDisableToneCurve` set. Beauty max 2.6, up to 31% of pixels > 1.0.
+  - **Viewing:** DJV now needs a tone-mapping view (ACES 2.0 SDR), not "Video (colorimetric)".
+  - **EXR conventions:** a post-render rewrite (`TheatreRenderSpikeExrConvention.*`, bundled OpenEXR, `ParallelFor`).
+    Parts are `beauty` (beauty.RGBA half), `depth` (`depth.Z` float32) and `normal` (unchanged).
+  - **Rewrite cost:** 37 ms/frame parallel, against 540 ms single-threaded. Any failure fails the run.
+- The docs fold-in (56–61 + ADRs, ratification, GO) was delegated to a docs-writer agent; ledger
+  `.crew/RUN-STATE-2026-10-01-docs.md`.
+- **Docs fold-in DONE** (ledger `.crew/RUN-STATE-2026-10-01-docs.md`). The agent flagged 8 contradictions; triage:
+  - **S3c PASS confirmed** from the last render log (job start + shot init: 0 sequence players, none bound to the
+    helper).
+  - **GO versus unmet gate criteria 1/2** (inventory diff, bones): the lead had already accepted "S3 bone-level
+    parity not done" as a known issue ("the rest of them, i'll live with the issues for now"). Recorded as GO with
+    OWED verification, not a waiver claim.
+  - **Exit code 3 collision** (UE's teardown-crash exit 3 versus the contract's "3 = validation mismatch"): MY
+    DECISION. `render_result.json` is authoritative and the parent reads it FIRST; the contract's own codes move to
+    ≥ 10 (P4.5) so no engine crash code collides.
+  - **Marker location:** MY DECISION. `render_result.json` is the final per-run result, `render_status.json` is
+    progress only, and its final state must agree with the marker. The manifest stays immutable.
+  - **AC3'' tolerance was measured on display-referred beauty:** OWED. Re-run S6 on scene-linear output and
+    re-derive the thresholds before they go into a test.
+  - **ADR 59 "child never deletes / MRQ never overwrites"** versus priming-file deletion and the in-place EXR
+    rewrite: NEEDS LEAD (it's a ratified ADR). Proposed carve-out: the child may delete or replace only files it
+    created in its own claimed `v###` during the current run, before writing the marker; never other versions.
+    `bOverwriteExistingOutput = true` is spike-only (a fresh `v###` makes it moot).
+- **NEXT: Phase 1** (plan 61). The `TheatreRender` module + `UTheatreRenderSettings` (Config=Theatre), the plugin
+  enables, and porting the spike's proven pieces.
+- **Lead's ADR 59 carve-out ruling:** "yes". Written into ADR 59.
+
+### 2026-10-01 — Phase 1 slice 1 DONE + Render button wired
+- **P1.1 / P1.2 slice 1:**
+  - The build succeeded on the spike target.
+  - A child run (843-846) logs `TheatreRender loaded as RENDER CHILD`, and both MRQ plugins mounted. The marker
+    reads `complete`, with 4 frames, and the root layer reloaded clean.
+  - **OWED (lead):** a Theatre.exe target build plus the `TheatreRender loaded (editor host)` log line.
+- **Timeline Save → Render.** Lead, 2026-10-01: "there is a save button on the timelines, on the right hand side.
+  repurpose that to render, save has little utility right now".
+  - The new interface `ITheatreRenderLauncher` is a modular feature in `Theatre/Public` (P1.3's interface; nothing
+    registers it yet).
+  - In `STheatreTimeline`, both header layouts now show a Filmstrip Render button. It renders ALL scene shots, one
+    clip window each. The shot-pick popup is still P5.1.
+  - The button is disabled, with the reason in its tooltip, when there is no launcher, no scene, or the timeline is
+    in shot view.
+  - `SaveScene` and the legacy collapsed Save button are untouched. Save still lives on the viewport toolbar and
+    in autosave.
+  - **MY DECISION: disabled in shot view, against the literal ask.** Shot edits reach the render only through
+    `exit_shot`'s clip re-flatten (`theatre_py stagelib/exit_shot.py:75-78`). The child reads clips only, so a
+    shot-view render would silently render the shot's previous flatten.
+  - The alternative of auto-running exit_shot before the render is a mutating, slow side effect, and needs a lead
+    ruling.
+  - **RULED (lead, 2026-10-01): "render disabled in shot view is fine for now."** Auto-exit-before-render is not
+    built.
+- **P1.6 `UTheatreRenderSettings` BUILT:**
+  - Files: `TheatreRender/Public/TheatreRenderSettings.h`, `Private/TheatreRenderSettings.cpp`.
+  - `Config=Theatre`, category Plugins, "Theatre Render".
+  - Fields: RenderLevel (`FSoftObjectPath`, default Template_Default), ResolutionMode / ResolutionAnchor /
+    ExplicitResolution / bRoundToEven, and bMotionBlur.
+  - Pure `TheatreRender::ResolveOutputResolution`. It refuses and never substitutes a size, and an Explicit odd
+    size with RoundToEven on is REFUSED (MY DECISION, not silently rounded).
+  - The 16:9 fallback for an unauthored filmback stays in preflight V14(v).
+  - Automation test `Theatre.Render.ResolveOutputResolution` (V14 i/ii/vi plus refusals) PASSES:
+    `UnrealEditor-Cmd ... -TheatreRenderManifest=<dummy> -ExecCmds="Automation RunTests Theatre.Render;Quit" -nullrhi`.
+    The dummy manifest flag keeps the S1d guards on.
+  - **OWED (lead):** visual check of the settings page in Theatre.exe.
+
+### 2026-10-01 — Phase 2 (P2.1–P2.4) BUILT, 8/8 automation tests PASS
+- **Module change:**
+  - `TheatreRender` no longer depends on `Theatre`. Doc 57 §2 lists Theatre as must-NOT-depend; slice 1 had added
+    it for `TheatreRenderChild.h`. The flag is now parsed locally.
+  - Added `bUseRTTI`, `Json`, `UnrealUSDWrapper` and `CheckAndSetupUsdSdk`. pxr stays confined to Private/.
+- **P2.1:** `Public/TheatreRenderManifest.h` + `Private/TheatreRenderManifest.cpp`.
+  - The ADR 58 v1 USTRUCTs, with enum-like fields carried as the ADR's USD tokens.
+  - A strict reader that reports every unknown key, missing field and wrong type with its JSON path, and collects
+    all errors.
+  - A version check before anything else is read.
+  - Semantic rules:
+    - fixed preset values;
+    - the token sets;
+    - path shapes, including the ADR 59 `{proj}/renders/{seq}/{shot}/v\d{3,}`, `..` escape and absolute/backslash
+      refusals;
+    - the range offset invariant;
+    - resolution positive/even;
+    - unique shots and clips.
+  - A deterministic pretty writer.
+  - **MY DECISIONS** (contract-tightening, inside ADR 58's text):
+    - `{seq}` is derived from `stage.rootLayer` (`{proj}/publish/sequences/{seq}/{seq}_scene.usda`). The ADR has no
+      `seq` field, and the outputDir rule needs one.
+    - `shotDir` must equal `{proj}/publish/sequences/{seq}/{name}`.
+    - `clipsLayer` must sit beside `rootLayer`.
+    - `sourceActiveCamera` must be an absolute prim path, because V6 refuses an empty one.
+  - Duplicate JSON keys are NOT detected: FJsonObject keeps the last one. This is a known limitation.
+- **P2.2–P2.4:** `Public/TheatreClipWindows.h` + `Private/TheatreClipWindows.cpp`. The pxr Sdf-only resolver:
+  - reads the SAVED file (`OpenAsAnonymous`) and refuses if this process holds the layer dirty;
+  - indexes by path;
+  - checks integrality, strictly increasing active/times, slope 1, exactly 2 times pairs per window, contiguity
+    (next = end + 1), and assetPaths never active;
+  - finds a window by resolved path;
+  - `ValidateShotWindowRange` (V13);
+  - `CheckShotAgainstWindows` (the child's re-derivation);
+  - `ReadLayerTimeRates` (V8).
+- **Tests:**
+  - `Theatre.Render.{ResolveOutputResolution, Manifest.RoundTrip, Manifest.StrictReader, Manifest.Semantics,
+    ClipWindows.CorShape, ClipWindows.ReorderedAssetPaths, ClipWindows.Refusals, ClipWindows.LiveCorProject}`, all
+    PASS.
+  - LiveCorProject reads the real `C:/projects/cor/.../sc_01_scene_clips.usda` read-only and gets sh001 [0,360],
+    sh002 [361,601], sh003 [602,842], sh004 [843,963] and sh005 [964,1084]. Every clip file exists, the root reads
+    24/24, and the clips hash is unchanged.
+### 2026-10-01 — Phase 3 (P3.1–P3.6) BUILT — "go for phase 3"
+- **Files:** `TheatreRender/Private/Child/`:
+  - `TheatreRenderShotContext` (active shot + stats; replaces the spike statics);
+  - `TheatreRenderGameMode` (`/Script/TheatreRender.TheatreRenderGameMode`, no pawn);
+  - `TheatreRenderDataSource` (P3.1);
+  - `TheatreRenderGraph` (P3.3);
+  - `TheatreRenderExrConvention` (P3.5, verbatim port);
+  - `TheatreRenderChildFiles` (atomic JSON writes, OpenSSL EVP SHA-256, provenance);
+  - `TheatreRenderShotRunner` (one PIE + pipeline per shot);
+  - `TheatreRenderChildDriver` (P3.2/P3.4/P3.6 state machine).
+  - The module creates the driver when `-TheatreRenderManifest=` is present.
+- **MY DECISIONS (two-way doors, recorded):**
+  - **TheatreRender now depends on UnrealEd.** Doc 57 §2 forbade it for the `-game` child; the editor route needs PIE.
+    It still does NOT depend on Theatre, the rule that keeps the manifest the sole input. TheatreRender = everything the
+    child runs; TheatreRenderEditor (P4) = the lead-side host.
+  - **MRQ root time = shot-LOCAL frames** (doc 57 §5 / S-G), so `{frame_number}` is the ADR 59 1001-based file number.
+    The data source maps local → stage (`stageFirst + local - localFirst`) and clamps to `[stageFirst, stageLast]`.
+    The spike used stage = root.
+  - **One PIE session per shot**, as the stock PIE executor runs one per job. Shots run sequentially in one child.
+  - **Per-shot `render_result.json` + `render_status.json`** in each `v###`. With no usable manifest, one failed
+    marker goes next to the manifest. Status is written at most 4 Hz, with states queued / rendering / complete / failed /
+    cancelled.
+  - `cancel.request` is polled in the manifest's dir and the current shot's dir.
+  - `render_provenance.json` is written per shot: every used layer's on-disk SHA-256, the in-memory clips insert
+    listed, engine, plugin, GPU and driver.
+  - **Exit codes ≥ 10:** 10 manifest invalid, 11 validation mismatch, 12 cancelled, 13 shot failed, 14 setup /
+    never-save / timeout.
+  - **The exit is FORCED** (`RequestExitWithStatus(true, code)` after the DDC is quiescent and the log is flushed). A
+    clean editor exit returns the init error level, 0 (`Launch.cpp:204`), so PostQuitMessage's code never reaches
+    the parent; this is why S1c "non-zero codes unproven" stayed open. The forced exit also skips the accepted teardown
+    crash and the `EditorLayout.ini` write-back.
+  - **Production differences from the spike:**
+    - `bOverwriteExistingOutput = false`;
+    - an explicit `ZeroPadFrameNumbers = 4`;
+    - file stem `{seq}_{shot}_v###`;
+    - the kept frame count must equal `localRange.Num()`;
+    - an unknown-snap without time-step data fails, where the spike only warned;
+    - the stage actor's GetTime is asserted after every SetTime;
+    - the child refuses a pre-populated `v###` (`render_result.json` present, or files in `exr/`) and an unclaimed
+      `outputDir`;
+    - the game mode's CDO must have no DefaultPawnClass;
+    - `world.map` must exist;
+    - every `camera.renderPrimPath` must be a UsdGeomCamera on the composed stage;
+    - `stageActor` fields are applied BEFORE SetRootLayer.
+  - `-TheatreRenderNoChild` (and the spike's `-TheatreRenderSpikeStage=`) keep the child off. These are test/spike
+    hooks, because the dummy manifest only exists to trigger the S1d guards.
+  - Windows are hidden by default; `-TheatreRenderShowWindows` shows them.
+- **FINDING for P4.4 (ADR 59 claim protocol, ordering):**
+  - Step 2 writes `render_manifest.json` into `.claim-{id}` BEFORE the rename. The manifest names each shot's `v{N}`
+    in `outputDir`, so a rename retry (N+1) leaves a stale manifest.
+  - The manifest must also be byte-identical across shots, so all shots must be claimed first.
+  - Implement as: claim every shot's `v###` (empty claim dirs renamed), then write the one manifest into each.
+  - The order of operations changes, not the layout. The test harness `render_spike/Tools/p3_make_manifest.ps1`
+    does exactly this.
+- **Lead's live-editor stage actor values** (used by the test manifest; P4.3 must copy them from the live actor):
+  - purposes `[default, proxy]` (`TheatreOpenUsdStage.cpp:52`);
+  - materialPurpose `full` (`:51`);
+  - renderContext `unreal` (ctor);
+  - kinds `[component, subcomponent]` (ctor);
+  - naniteTriangleThreshold `0` (cor `DefaultUSDImporter.ini`);
+  - the rest are ctor defaults.
+  - The spike rendered with materialPurpose `preview` (the ctor default), so the product child is CLOSER to the lead's
+    editor than the spike was.
+- **VERIFIED 2026-10-01** (RenderSpike.uproject, cor settings, stock UnrealEditor.exe, ONLY `-TheatreRenderManifest`, no spike flags):
+  - **Two-shot run (sh004 + sh005, one child, sequential): EXIT 0 in 71 s total, NO teardown crash.**
+    - Both shots `complete`: 121 frames each, `sc_01_sh00X_v001.1001..1121.exr`.
+    - Per shot: 2 priming files deleted, 121 convention rewrites, 1 snap (the emulation sample), about 8 s render.
+    - Every `v###` holds manifest / provenance / result / status.
+    - `sc_01_scene.usda` hash unchanged.
+  - EXR header (frame 1001), the ratified layout exactly: part `beauty` (half RGBA), `depth` (float32 `depth.Z` only),
+    `normal` (float32 RGBA), ZIP, multi-part, 1920x804.
+    - Frame 1001 depth holds real depth (values to about 1e13 = sky), not the beauty-range fallback.
+  - Provenance: GPU RTX 4090 Laptop, driver 610.74, engine 5.8.2, the in-memory clips insert listed, per-layer SHA-256.
+  - **Tampered manifest (sh004 last 963→962): EXIT 11 in 34 s, 0 frames rendered.** The failed marker reads
+    "manifest says index 3 stage [843, 962] local [1001, 1120], the clips layer says index 3 stage [843, 963] local
+    [1001, 1121]". **S1c CLOSED: non-zero codes reach the parent** (via the forced exit).
+  - Automation tests: 8/8 PASS with `-TheatreRenderNoChild`; the child logs that it stood down.
+  - Test outputs left on disk:
+    - `C:\projects\cor\renders\sc_01\sh004\v001` (complete), `v002` (refused, tamper test);
+    - `C:\projects\cor\renders\sc_01\sh005\v001` (complete).
+    - Never delete a version (ADR 59); clearing them is the lead's call.
+  - Harness bug fixed in `p3_make_manifest.ps1`: an integer cast on the version number. Its first failed attempt left
+    an EMPTY `.claim-*` dir that I created; I removed it.
+- **Cancel VERIFIED:** `cancel.request` written at frame 12 of sh005 gave **EXIT 12 in 48 s**. The marker reads
+  `cancelled` / "cancelled (cancel.request)", and the 15 frames already in flight were kept (`render_spike/Tools/p3_cancel_test.ps1`,
+  output in `sh005/v002`).
+  - Fixed after the run (built, not re-run): the final `render_status.json` `frame` showed 0 and now reports the
+    frames on disk.
+- **On the REAL project:** lead, 2026-10-01: "please use the proper cor.uproject to render this. i have deleted the
+  previous renders".
+  - Child = stock UnrealEditor.exe on `C:\deployments\packages\TheatreProjects\cor\cor.uproject`.
+  - cor is content-only with Theatre enabled, so MRQ comes in via `Theatre.uplugin`.
+  - `Build.bat UnrealEditor ... -Project=cor.uproject` was up to date: every plugin cor enables already had binaries.
+  - **All 5 shots, one child: EXIT 0 in 133 s.**
+    - sh001 361/361 (19.1 s render), sh002 241/241 (13.1 s), sh003 241/241, sh004 121/121, sh005 121/121.
+    - 1 snap and 2 priming files deleted per shot; scene hash unchanged.
+    - Output: `renders/sc_01/sh00X/v001`.
+  - The test harness is now `render_spike/Tools/p3_render.ps1` (`-Project`, `-Shots`, `-MotionBlur`); cor.uproject is the
+    default.
+- **Project path for P4.5.** Lead: "you can access the path to the actual project; it is always passed in using a cli
+  variable".
+  - The variable is `-showprojectpath=<.uproject or project dir>` (`TheatreEditorRun.cpp:156-177`, B1).
+  - Fallback when it is absent: `MVL_PROJECT` env + `UTheatreStageSettings::PackagesRoot`, i.e.
+    `<PackagesRoot>/<MVL_PROJECT>`.
+  - P4.5 launches the child on that `.uproject` (a directory argument means `<dir>/<name>.uproject`) and logs it, never
+    the spike project.
+  - **Residual parity question, open:** the stock editor on cor.uproject mounts cor's plugin list plus EnabledByDefault
+    engine plugins. Theatre.exe mounts its Target.cs `EnablePlugins`. Diff the two mounted-plugin lists once in P4.5.
+- **Preview window.** Lead, 2026-10-01: "like the MRQ shows the render window, can you show just that one window?"
+  - BUILT and VERIFIED. Per shot, the runner creates one `SWindow`, 1280 wide at the output aspect: no focus on show,
+    activation Never, no close button, no input.
+  - It is passed as `FRequestPlaySessionParams::CustomPIEWindow`, as the stock PIE executor does
+    (`MoviePipelinePIEExecutor.cpp:178-205`), so MRQ's own preview widget (`MovieGraphPipeline.cpp:338-352`) draws in it.
+  - The title updates with `shot i/N - frame f/F` at the status rate.
+  - The hide loop skips that one window. `-TheatreRenderNoPreview` gives a fully headless run.
+  - **Probe** (`render_spike/Tools/attach_windows_probe.ps1`, sh004 + sh005 on cor.uproject, EXIT 0 in 63 s): during
+    both shots the ONLY sized visible window was "Theatre Render - sc_01_sh00X_v002 - shot i/2 - frame f/121" at
+    1296x575.
+    - Otherwise only 0x0 transients appeared, plus the accepted ~5 s 654x141 slow-task dialog at startup.
+- **Preview window fix.** Lead: "i couldn't see a render window".
+  - Cause: never-focus plus activation Never left it BEHIND the lead's foreground apps.
+  - Fix: `IsTopmostWindow(true)`. Still no focus, still minimizable.
+  - Re-run of all 5 shots on cor.uproject: EXIT 0 in 134 s, all complete (sh001-003 v002, sh004-005 v003).
+  - The probe shows the "Theatre Render - ... - shot i/5 - frame f/F" window, topmost, from about 36 s.
+  - Startup flash on cor.uproject: the main editor and USD Stage Editor windows were visible about 2 s (20-21 s),
+    a little longer than the spike's ≤ 1 s. It falls under the accepted flash ruling ("6. yes"). Recorded, not chased.
+- **NOT yet exercised:**
+  - a shot failing mid-run while the next one still renders;
+  - a never-save violation;
+  - the timeout paths;
+  - motion blur ON.
+- **Old plan for Phase 3 (now built):**
+  - P3.1 `UTheatreRenderDataSource`, ported from the spike;
+  - P3.2 the executor (manifest-driven, N shots sequentially in one child);
+  - P3.3 the code-built graph;
+  - P3.5 the EXR rewrite;
+  - P3.6 the hardening.
+
 ### Known open items
 - The S5 agent may flag: 32-bit depth alongside half beauty in one EXR; the stage-loaded signal; whether
   `CurrentTimeInRoot` is reachable from a data source; whether PIE runs on an unsaved level.

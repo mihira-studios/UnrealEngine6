@@ -1,9 +1,24 @@
 # ADR 60 — Cryptomatte ID naming = USD slot prim path
 
-**Status:** **PROPOSED — awaiting lead ratification.** This is a one-way door that source investigation turned up; it
-is not in the brief. Matte names get typed into Nuke Cryptomatte nodes and saved into comp scripts. If the naming
-scheme changes later, every saved comp script loses its mattes, silently, one shot at a time.
-**Mechanism is unproven and was revised 2026-09-30 (decision item 3):** spike S4 (plan 61). **Provenance:** no lead quote appears here.
+**Status:** ~~**PROPOSED — awaiting lead ratification.**~~ **Split ruling (lead, 2026-10-01: "adrs stand ratified"; S4
+deferred by the lead the same day):**
+- **RATIFIED: the naming scheme** (Decision items 1, 2 and 4: the ID name is the component's source prim path truncated
+  to its Theatre slot `/world/{scope}/{category}/{slot}`; exact case-preserved strings, one ID per slot; one slot-granularity
+  Cryptomatte layer in v1, leaf-level mattes only as a separate later layer).
+- **DEFERRED: the mechanism** (Decision item 3: the Theatre node plus forked Object-ID pass), together with S4. Lead:
+  "S4: we'll do it later; record it as a separate document, given its complications." Everything known about S4 and
+  how to resume it is in **`63-deferred-S4-cryptomatte.md`**. Nothing here is built, and v1 phases do not wait for it
+  (plan 61: S4 does not gate GO).
+- **Still unproven under the ratified name:** whether stock Nuke Cryptomatte re-hashes a typed name with the same
+  MurmurHash3 seed (doc 63 item 6, UNVERIFIED). If it does not, typing the path will not select the matte and the scheme
+  needs revisiting; that is a risk the ratification accepted, not one it removed.
+- **Q10 is still OPEN** (ship v1 without prim-path mattes, or with the `Full`-mode + sidecar fallback F-C; AC2 relaxed).
+
+This is a one-way door that source investigation turned up; it is not in the brief. Matte names get typed into Nuke
+Cryptomatte nodes and saved into comp scripts. If the naming scheme changes later, every saved comp script loses its mattes,
+silently, one shot at a time.
+**Mechanism is unproven and was revised 2026-09-30 (decision item 3):** spike S4 (plan 61), now DEFERRED (doc 63).
+**Provenance:** the quotes in this status block are the only lead words in this ADR.
 
 ## Context
 - Brief AC2: the compositor picks `/world/{scope}/chr/<char>` **by USD prim path**.
@@ -37,6 +52,11 @@ scheme changes later, every saved comp script loses its mattes, silently, one sh
    `MoviePipelineObjectIdUtils.h` is Private. Deriving from it is impossible as written.]**
    **Revised mechanism (PROPOSED, spike S4):** a Theatre node deriving from `UMovieGraphImagePassBaseNode`, plus a
    forked pass that reproduces Epic's Object-ID behaviour with the slot-path naming function.
+   **[DEFERRED 2026-10-01 with S4, doc 63. This item is NOT covered by the ratification of items 1, 2 and 4.]**
+   Doc 63 adds two unverified points that bear on this item: how the Object-ID pass coexists with the code-built multi-layer
+   EXR (S5 proved per-part pixel types, and Cryptomatte wants float32 ID/coverage channels plus manifest metadata), and the
+   EXR post-render rewrite of ADR 59 (the rewrite must leave Cryptomatte metadata intact, or the Cryptomatte file stays
+   separate as ADR 59 currently lays out).
 4. v1 has one Cryptomatte layer (slot granularity). Leaf-level mattes would be a second, separately named layer in a
    later version. They never replace this one.
 
@@ -58,4 +78,5 @@ scheme changes later, every saved comp script loses its mattes, silently, one sh
 - **Larger fork (2026-09-30).** Because the stock node is `final`, the fork is now a new node **plus** a forked pass,
   not a pass alone. Both are re-diffed against Epic's source on every engine upgrade, and S4's scope grows to cover the
   node and the pass.
-- Status remains **PROPOSED** after the 2026-09-30 fold-in.
+- ~~Status remains **PROPOSED** after the 2026-09-30 fold-in.~~ Naming RATIFIED, mechanism DEFERRED (2026-10-01, see the
+  status block). The "larger fork" cost above is unchanged and unpaid until S4 resumes.

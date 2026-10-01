@@ -15,7 +15,7 @@ production render with a v1 manifest exists yet (the spike's output under `Saved
 - `world.map` is now the **resolved render level** (Q6, RULED), and `world.gameMode` is the mandatory **no-pawn** game
   mode (§3).
 - `preset.motionBlur` (configurable, default off) and `preset.toneCurve` (scene-linear, RULED).
-- `preset.beautyLayerName` and `preset.depthChannels` (EXR conventions, RULED, mechanism TBD).
+- `preset.beautyLayerName` and `preset.depthChannels` (EXR conventions, RULED; mechanism built and verified in the spike, 2026-10-01).
 - A list of **child constants that are deliberately NOT manifest fields** (§3), including the priming frames.
 
 ## Context
@@ -190,6 +190,9 @@ values are integers.
   - `world.map` is a **template**. The child creates an UNSAVED level from it with
     `UEditorLoadingAndSavingUtils::NewMapFromTemplate(path, false)`. It must NOT use `ULevelEditorSubsystem::NewLevelFromTemplate`,
     which always saves (`LevelEditorSubsystem.cpp:528-533`) and so would write a package the user never asked for.
+  - **Verified 2026-10-01** (spike shot 843-963, cor settings): the child logs `render level
+    '/Engine/Maps/Templates/Template_Default' (from DefaultTheatre.ini)`; the key is read from section
+    `[/Script/TheatreRender.TheatreRenderSettings]` `RenderLevel` in the Theatre config branch.
   - Parity note: the other Template_Default actors (`Floor`, `PlayerStart`, sky/fog/lighting) exist in the child. They match
     the lead's blank-shell default map, so parity holds for the default value. A non-default `RenderLevel` carries
     its own parity risk, which the setting's owner accepts by changing it.
@@ -209,14 +212,14 @@ values are integers.
     the motion blur", confirmed by `r.MotionBlurQuality=0` giving a sharp frame 450.
 - **`preset.toneCurve` (2026-10-01, RULED).** Lead: "4. make it scene linear". The deferred pass's tone curve is disabled
   (`bDisableToneCurve` on `UMovieGraphDeferredRenderPassNode`, with `bOverride_bDisableToneCurve`), so beauty is
-  **scene-linear**. v1 accepts only `"disabled"`. **Not yet verified by a render** (the property is confirmed in the
-  source research only).
-  - **Viewing consequence.** The 2026-10-01 DJV 2.0.8 setting (OCIO on, input Linear Rec.709 (sRGB), display sRGB, view
-    "Video (colorimetric)") suited the OLD display-referred output (beauty max 0.77, none > 1.0). It is **not expected
-    to be right** for scene-linear output; viewers will need a tone-mapping view. Which view is right: **re-verify
-    viewing after the next render**; no view is recommended here.
-  - Depth and normal stay Raw. Tolerances measured on the old output (plan 61 Q3) must be re-measured on scene-linear
-    values, which can exceed 1.0.
+  **scene-linear**. v1 accepts only `"disabled"`.
+  - **CONFIRMED by data (2026-10-01, spike shot 843-963, cor settings):** beauty max is **2.6**, and **13-31% of pixels per
+    channel exceed 1.0**; the old display-referred output peaked at 0.77.
+  - **Viewing consequence (now measured, not guessed).** The 2026-10-01 DJV 2.0.8 setting (OCIO on, input Linear Rec.709
+    (sRGB), display sRGB, view "Video (colorimetric)") suited the OLD output and is now **WRONG for beauty**: the values
+    above 1.0 need a tone-mapping view, e.g. ACES 2.0 SDR 100 nits Rec.709 in the built-in cg-config. That view is the main
+    agent's guidance, not a lead ruling; it has not been recorded as visually confirmed by the lead. Depth and normal: Raw.
+  - Tolerances measured on the old output (plan 61 Q3) must be re-measured on scene-linear values.
 - **EXR conventions (2026-10-01, RULED "5. yes and yes").**
   - (a) The beauty part is named `beauty`, not `FinalImage` (what the S5 EXR carried).
   - (b) Depth is ONE float32 channel, `Z`, not RGBA (S5 wrote 4 float channels, about 3x the depth bytes).
@@ -226,7 +229,10 @@ values are integers.
     (`MoviePipelineEXROutput.cpp:507-517`). So the child runs a **post-render EXR rewrite per frame** using UE's bundled
     OpenEXR: part 0 `FinalImage` becomes `beauty`, its channels renamed `beauty.R/G/B/A`; the `depth` part becomes a single
     float32 channel `depth.Z` taken from `depth.R`; `normal` is unchanged; compression and metadata are preserved.
-    **Not yet built or verified.**
+    **BUILT and VERIFIED 2026-10-01** (spike shot 843-963, cor settings): the EXR header reads part `beauty`
+    (`beauty.R/G/B/A`, half), part `depth` (single float32 channel `depth.Z`) and part `normal` (float32 RGBA), ZIP,
+    multi-part, 1920x804. The rewrite runs in parallel across frames: 121 frames in 4.5 s (about 37 ms/frame, against
+    540 ms/frame single-threaded). **Any rewrite failure fails the run** via `render_result.json`.
   - **Compatibility consequence (recorded, not resolved):** after the rewrite the file has no unnamed primary RGBA layer,
     which MRQ keeps for reader compatibility (`MovieGraphImageSequenceOutputNode.cpp:910-912`). A Nuke Read therefore
     defaults to the first layer, or the artist picks `beauty`.

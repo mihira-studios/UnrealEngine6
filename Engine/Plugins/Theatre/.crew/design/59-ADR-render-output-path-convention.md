@@ -3,8 +3,9 @@
 **Status:** ~~**PROPOSED for the details; the root and the top-level layout are RULED (2026-09-30).**~~
 **RATIFIED (lead, 2026-10-01): "adrs stand ratified".** The ratified text covers the whole ADR, including file names,
 padding, the claim protocol, the child obligations and the 2026-10-01 EXR conventions added below. The claim protocol
-is also **PROVEN** (S1b, below). Two unreconciled child-behaviour conflicts with the child obligations are recorded under
-"Implementation conflicts found 2026-10-01"; ratification did not resolve them.
+is also **PROVEN** (S1b, below). ~~Two unreconciled child-behaviour conflicts with the child obligations are recorded under
+"Implementation conflicts found 2026-10-01"; ratification did not resolve them.~~ Those conflicts are RESOLVED by the
+ratified "files this run created" carve-out in the child obligations (lead, 2026-10-01: "yes").
 Earlier status, kept for history:
 - ~~The brief ratified the top-level rule (`{shot}/render/v###/`, never overwrite).~~ [SUPERSEDED 2026-09-30 by the Q9
   ruling below. The never-overwrite rule is unchanged; the location is not.]
@@ -91,7 +92,7 @@ Proven by S5 on cor `sc_01` (read with the stdlib header parser `render_spike/To
 - **One multi-part EXR per frame.** The lead kept this: "you didn't have to do that, leave the setting at what it was
   previously please" (after the main agent briefly switched the spike to single-part for DJV 2.0.8, which shows only
   part 0; that was reverted). **Viewer caveat:** a viewer that shows only part 0 shows only the first part.
-- **Parts and channels (target):**
+- **Parts and channels (the ratified layout; verified in the spike 2026-10-01, see below):**
 
   | Part | Pixel type | Channels | Spike (S5) actual |
   |---|---|---|---|
@@ -100,14 +101,22 @@ Proven by S5 on cor `sc_01` (read with the stdlib header parser `render_spike/To
   | `normal` | float32 | RGB + A | as target |
 
 - Compression **ZIP**. Display window = data window = the manifest's resolved resolution (S5: 1920x804).
-- **Beauty is scene-linear** (tone curve disabled, ADR 58 `preset.toneCurve`). Depth and normal are non-colour data.
+- **Beauty is scene-linear** (tone curve disabled, ADR 58 `preset.toneCurve`; confirmed 2026-10-01: beauty max 2.6, 13-31% of
+  pixels per channel above 1.0). It needs a tone-mapping view, e.g. ACES 2.0 SDR 100 nits Rec.709 (main agent's guidance); the
+  old "Video (colorimetric)" view is wrong for it. Depth and normal are non-colour data (Raw).
+- **Verified 2026-10-01** (spike shot 843-963, cor settings): the EXR header reads part `beauty` (`beauty.R/G/B/A`, half), part
+  `depth` (single float32 channel `depth.Z`), part `normal` (float32 RGBA), ZIP, multi-part, 1920x804.
 - S5's 4-channel depth cost about 3x the depth bytes (per the checkpoint) and the S5 total was roughly 24 MB per frame; the
   single-channel Z layout is the fix. A 241-frame shot is still several GB, and `renders/` is never backed up (Consequences).
-- **Mechanism (the main agent's decision, NOT a lead ruling; not yet built or verified).** MRQ cannot rename the beauty part
-  or drop depth to one channel (the only `LayerNameOverride` setter is the burn-in widget node, and the EXR writer writes
-  every channel the pass provides). The child therefore **rewrites each EXR after MRQ writes it** with UE's bundled
+- **Mechanism (the main agent's decision, NOT a lead ruling; BUILT and VERIFIED in the spike 2026-10-01).** MRQ cannot rename
+  the beauty part or drop depth to one channel (the only `LayerNameOverride` setter is the burn-in widget node,
+  `MovieGraphWidgetRendererBaseNode.cpp:266`, and the EXR writer writes every channel the pass provides,
+  `MoviePipelineEXROutput.cpp:507-517`). The child therefore **rewrites each EXR after MRQ writes it** with UE's bundled
   OpenEXR: `FinalImage` -> `beauty` (channels renamed), `depth.R` -> `depth.Z` as the only depth channel, `normal`
-  untouched, compression and metadata preserved.
+  untouched, compression and metadata preserved. The rewrite runs in parallel across frames: 121 frames in 4.5 s (about
+  37 ms/frame, against 540 ms/frame single-threaded). **Any rewrite failure fails the run** via `render_result.json`, which
+  answers the "half-finished rewrite looks complete" worry in the conflicts below for the run as a whole (the marker is the
+  success signal); the in-place overwrite question remains.
 - **Compatibility consequence.** The rewritten file has no unnamed primary RGBA layer (MRQ keeps one for reader
   compatibility, `MovieGraphImageSequenceOutputNode.cpp:910-912`). A Nuke Read defaults to the first layer, or the artist
   picks `beauty`.
@@ -136,8 +145,20 @@ Proven by S5 on cor `sc_01` (read with the stdlib header parser `render_spike/To
   [SUPERSEDED 2026-09-30]).
 - Never delete files. MRQ must be configured not to overwrite. An existing file in a fresh version dir is itself a
   bug, so refuse.
+  **CARVE-OUT (RATIFIED, lead 2026-10-01, answering "Shall I write that carve-out into ADR 59?": "yes").** The child
+  may delete or replace **only files it created itself, inside its own claimed `v###`, during the current run, and only
+  before it writes `render_result.json`.** It never touches any other version, any other shot, or any file it did not
+  create in this run. This covers exactly two behaviours:
+  1. deleting the priming frames' outputs (frame numbers below `localRange.first`);
+  2. the in-place EXR convention rewrite (part `beauty`, `depth.Z`), done via a sibling temp file plus replace, so a
+     frame is never half-written.
 
-**Implementation conflicts found 2026-10-01 (UNRESOLVED; ratification did not settle them; reported to the main agent).**
+  `render_result.json`'s file counts are taken AFTER both steps. A failed rewrite fails the run: the marker status is
+  `failed`, so the version is not complete, and a frame left in MRQ's raw layout can't be mistaken for a finished one.
+  The spike's `bOverwriteExistingOutput = true` is NOT covered. Production sets it `false`; a fresh `v###` is never
+  pre-populated.
+
+**Implementation conflicts found 2026-10-01: RESOLVED by the carve-out above (2026-10-01).** Kept for history:
 The rule above is ratified, and the spike/design behave differently in three places:
 1. **Priming outputs are deleted.** The 2 priming frames per shot are real MRQ output frames numbered below `localRange.first`
    (ADR 58 child constants); the runner deletes them (`primingFilesDeleted`). That is a delete by the child.
@@ -145,8 +166,8 @@ The rule above is ratified, and the spike/design behave differently in three pla
    `Saved/SpikeOut` dir). The rule requires MRQ not to overwrite, and production writes to a fresh `v###`, so production should
    set it false. The spike's value must not be copied.
 3. **The EXR rewrite replaces MRQ's own output in place** (target conventions above). Whether that counts as overwriting
-   is a reading question, and a half-finished rewrite would leave a frame in MRQ's raw layout (`FinalImage`, RGBA depth) that
-   looks complete.
+   is a reading question. (A failed rewrite fails the run via `render_result.json`, but the failed frame itself would stay
+   in MRQ's raw layout (`FinalImage`, RGBA depth) next to files that look complete.)
 Observation, not a ruling: the rule's purpose is to protect earlier versions and other shots, which 1 and 3 do not threaten
 (they touch only files this child wrote in this run). A carve-out "files this run created" would match that purpose, but it
 needs an explicit decision, and the `render_result.json` file counts should be taken after the rewrite.

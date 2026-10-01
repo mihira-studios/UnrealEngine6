@@ -51,6 +51,17 @@ protected:
 	FReply OnRefreshButtonClicked();
 
 	/**
+	 * The header's right-hand button, repurposed from Save to Render (lead, 2026-10-01). Renders every shot of the
+	 * current scene, one clip window each, through ITheatreRenderLauncher. Scene view only: a shot's edits reach
+	 * the render only via the clip re-flatten that exit_shot performs, so rendering from shot view would silently
+	 * render the shot's previous flatten. Save stays on the viewport toolbar and autosave.
+	 */
+	FReply OnRenderButtonClicked();
+	/** True when a render can start now; otherwise false with the reason the tooltip shows. */
+	bool CanRenderNow(FText& OutReason) const;
+	FText GetRenderButtonToolTip() const;
+
+	/**
 	 * Collapses the chip-dock drawer panel this widget is registered as, via the
 	 * ITheatreViewportService bus. Bound to the header's "Hide" button in BOTH the scene-view and
 	 * shot-view layouts, and it is the only pointer-driven way back to the collapsed state while the

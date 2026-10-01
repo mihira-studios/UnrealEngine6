@@ -2,7 +2,11 @@
 
 **Status:** DRAFT, architect, 2026-09-28. **Revised 2026-09-30** (architect): every source citation re-checked against
 the tree, and the 2026-09-30 lead rulings and session findings folded in (see "2026-09-30 rulings and findings").
-**Planning only. Nothing is built.**
+**Folded in 2026-10-01** (docs-writer): the 2026-10-01 spike results, rulings and accepted known issues (see "2026-10-01
+rulings and findings", directly after the 2026-09-30 section). ADRs 58/59/60 are RATIFIED (60: naming only) and the Phase 0
+gate is RULED GO, both on 2026-10-01.
+~~**Planning only. Nothing is built.**~~ [SUPERSEDED: the Phase 0 spike (`C:\projects\cor\render_spike`) is built and runs;
+the PRODUCT modules (`TheatreRender`, `TheatreRenderEditor`) are not built yet. Phase 1 is next.]
 **Inputs:** brief `56-brief-shot-render.md`. **Outputs:** this doc, ADRs `58` (manifest schema v1), `59` (output path),
 `60` (Cryptomatte ID naming), plan `61-plan-shot-render.md`.
 **Ground truth:** UE **5.8.2** at `C:\dev\UnrealEngine` [verified 2026-09-30: `Engine/Build/Build.version:2-4` =
@@ -20,8 +24,12 @@ confirm, reason given.
 > Q5, Q7 and Q8 recommendation table). **Added 2026-09-30 (child route):** the sentence "it will *have* to be the editor
 > route." **Added 2026-09-30 (shot-wise):** "i would prefer that, at all times, we are able to render only shot-wise", and
 > the lead's confirmation of the interpretation: "you got em all right". No other lead quote is authorised. The
-> editor-route consequences (four risks) are the main agent's recommendations, not lead rulings. Everything tagged **PROPOSED** is the architect's call and still needs lead
-> ratification. Where source contradicts a ruling, this doc says so and names the evidence. The lead still owns the
+> editor-route consequences (four risks) are the main agent's recommendations, not lead rulings. **Added 2026-10-01** (verbatim,
+> all in the "2026-10-01 rulings and findings" section): "adrs stand ratified", "GO", "1. agree", "3. make that configurable in
+> the DefaultTheatre.ini, with the default being set to the Template_Default map", "4. make it scene linear", "5. yes and
+> yes", "6. yes", "the rest of them, i'll live with the issues for now", "except the docs, update them", plus the quotes already
+> recorded in the 2026-10-01 checkpoint sections (cited where used). Everything tagged **PROPOSED** is the architect's call and still needs lead
+> ratification (the ADR-level decisions were ratified 2026-10-01). Where source contradicts a ruling, this doc says so and names the evidence. The lead still owns the
 > call.
 
 ---
@@ -34,17 +42,17 @@ confirm, reason given.
 |---|---|---|
 | Q1 | Render through `cam_<scope>`. `ActiveCamera` is for validation and provenance only. | **ACCEPTED** ("fine") |
 | Q2 | Drop the requirement that TheatreMeshTranslator be available at render time. | **ACCEPTED** ("fine") |
-| Q3 | Pixel-identical, not bit-identical (AC3'). A tolerance fallback, if S6 shows GPU nondeterminism, **still needs a ruling**. | **ACCEPTED** ("fine"); fallback OPEN |
+| Q3 | Pixel-identical, not bit-identical (AC3'). ~~A tolerance fallback, if S6 shows GPU nondeterminism, **still needs a ruling**.~~ | **ACCEPTED** ("fine"); ~~fallback OPEN~~ **RULED 2026-10-01 ("1. agree"): AC3'', non-lighting AOVs and timing bit-identical, beauty within a tolerance; §9** |
 | Q5 | `TheatreRender` is UncookedOnly. `TheatreRenderEditor` is an Editor module. | **ACCEPTED** ("fine") |
 | Q7 | Depth is 32-bit. See §8 for how this fits the multi-layer EXR (it fits without making the whole file 32-bit). | **ACCEPTED** ("fine") |
 | Q8 | ~~Fixed 1920×1080 in v1.~~ | ~~**ACCEPTED** ("fine")~~ **REVERSED 2026-09-30**, see the next row |
 | Q8' | Lead, 2026-09-30, verbatim: "ok, do this, but see if you can make this configurable; pretty sure this is not a one way gate". Resolution is derived per shot from the render camera's filmback aspect; policy in `UTheatreRenderSettings`. See §8 (Resolution row) and V14. | **RULED** (two-way door) |
 | Q4 | Frame count is **n+1**. Lead, verbatim: "we can easily roll with the n+1 thing, and if can always roll it back in case its wrong." See §4. | **RULED** |
-| Q6 | Render map **DEFERRED**. Lead, verbatim: "flag this, but don't worry about this as of now. we aren't using any actor settings in a meaningful way." See §7. | **DEFERRED**, revisit before P4 |
+| Q6 | ~~Render map **DEFERRED**. Lead, verbatim: "flag this, but don't worry about this as of now. we aren't using any actor settings in a meaningful way." See §7.~~ | ~~**DEFERRED**, revisit before P4~~ **RULED 2026-10-01**: "3. make that configurable in the DefaultTheatre.ini, with the default being set to the Template_Default map". `RenderLevel` setting, unsaved level via `NewMapFromTemplate(path, false)`; §7 |
 | sub-frame | Lead, verbatim: "i don't think we're ever recording those, so i think we're good." This is encoded as a hard preset constraint (§4, §8). ~~**The mechanism conflicts with MRQ source. See finding S-A.**~~ [Mechanism settled by Q11 below; residual float caveat in S-A.] | **RULED** |
 | Q11 | Lead, 2026-09-30: "agreed". Temporal sample count 1 + ShutterTiming **FrameCenter**. **REVERSES** the earlier ratified FrameOpen. Integer times reach `SyncDataSourceTime`; the non-integer assert is kept. See finding S-A and §4. | **RULED** (mechanism); float-residual caveat **OPEN** (S-A) |
 | Q9 | ~~Renders under `publish/`.~~ [SUPERSEDED] Lead, verbatim: "no, create a separate repo called renders under the project. for eg: C:\projects\cor\renders\sc_01\....." Confirmed, verbatim: "go with {shot}/v###, repo -> directory". Layout `{RootPath}/{proj}/renders/{seq}/{shot}/v###/`, plain directory (not git). ADR 59 rewritten. | **RULED** |
-| Q10 | Ship without prim-path mattes if S4 fails. | **OPEN** |
+| Q10 | Ship without prim-path mattes if S4 fails. | **OPEN** (S4 itself is DEFERRED to doc 63, 2026-10-01; Q10 now decides what v1 ships WITHOUT S4) |
 | child route | Lead, 2026-09-30, verbatim: "it will *have* to be the editor route." The render child is the stock `UnrealEditor.exe` in **EDITOR mode**, rendering via **PIE** (the configuration the 2026-09-30 spike proved). **NOT `-game`.** Every `-game` assumption below is marked SUPERSEDED: F1 (the `-game` translator gap), spike S2 and plan P1.4 are obsolete. Spike S3 shrinks to child-editor vs lead-editor parity. See "Editor-route consequences" below. | **RULED** |
 | shot-wise | Lead, 2026-09-30, verbatim: "i would prefer that, at all times, we are able to render only shot-wise". The main agent's interpretation and recommendation were put to the lead, who confirmed them all, verbatim: "you got em all right". So, RULED: the render unit is always exactly one shot's clip window `[first, last]` from scene_clips; no scene-wide/continuous/multi-shot-range mode exists; a range crossing a clip boundary is refused; N selected shots = N independent MRQ shots, each with its own warm-up and its own `v###`; one child runs them sequentially (boot once); a per-shot failure is reported per shot and does not abort the others. A whole-sequence playblast, if ever wanted, is a later post-render concat of per-shot outputs, not a render mode. See §4 "Shot-wise only" and V13. | **RULED** |
 | standing | Using no LevelSequence is a **deliberate design choice** (paraphrase, not a quote). Theatre drives everything through `AUsdStageActor::SetTime`. It is not incidental. | Standing |
@@ -74,6 +82,9 @@ into the sections named. Evidence is the spike run, not a code review.
   spike S3d (a ~1e-7-tick residual is snapped and logged, not refused). **Open item (verify at build):** confirm
   `ShotInfo.CurrentTimeInRoot` is reachable from a `UMovieGraphDataSourceBase` subclass (the access path in the superseded
   option (a) was `GetOwningGraph()->GetActiveShotList()[GetCurrentShotIndex()]`).
+  **[CLOSED 2026-10-01: the implemented check uses `bDiscardOutput` with `TemporalSampleCount == 1`, not `CurrentTimeInRoot`
+  (research Q5: it is the shot cursor, not the sample's eval time). Proven in S5/S7: one snap per shot, no output-frame
+  failure.]**
 - **Scene assembly CORRECTION.** The §3 claim that `{seq}_scene.usda` has subLayers `[scene_clips, master]` is FALSE for the
   real files. Real `sc_01_scene.usda` sublayers only `master/sc_01_master.usda` and has no start/endTimeCode
   (`update_master_clips.py:150-155` writes the clips sublayer only on first creation). Lead, 2026-09-30, on how the
@@ -108,10 +119,16 @@ The lead ruled the route ("it will *have* to be the editor route."); the consequ
    `/Game/Maps/Spike`; production must not. Plus an **audit of `Saved/`, `Config` and autosave writes** during a render
    (before/after diff; autosave and prefs writes disabled in the child). The scene.usda hash/mtime staying unchanged (spike
    result) covers USD only, not packages or config.
+   **[2026-10-01: the audit was NOT done, and the child also restores and writes back `EditorLayout.ini`. Both are ACCEPTED
+   KNOWN ISSUES (lead: "the rest of them, i'll live with the issues for now"), not resolved. The USD Save-Layers dialog
+   hazard found on the first S5 runs IS handled (NeverSave in memory). See the 2026-10-01 section.]**
 3. **Q6 (which map) is now a Phase 0 input.** An editor-mode child must open a map before PIE. **Rec:** an unsaved new level
-   from `Template_Default`. Q6 stays **DEFERRED** status-wise unless the lead rules (§7).
+   from `Template_Default`. ~~Q6 stays **DEFERRED** status-wise unless the lead rules (§7).~~ **[RULED 2026-10-01, lead:
+   "3. make that configurable in the DefaultTheatre.ini, with the default being set to the Template_Default map". See §7.]**
 4. **~1.5 min editor boot per render.** Accept for v1; measure in S7. Running the selected shots sequentially in one child (rec)
    pays it once (the sequential one-child run is part of the RULED shot-wise decision, §4).
+   **[S7 MEASURED 2026-10-01: about 42 s fixed per child process, not 1.5 min; one child for N shots confirmed. See the
+   2026-10-01 section.]**
 
 **Statements elsewhere in this doc that the ruling breaks** are struck or annotated in place: the diagram (§1), F1/F2 (§0),
 the module table and §2.1 (`GIsEditor=false`, "Editor modules do not load in the child"), §6 steps 2-3, §7 V12 / Which map,
@@ -122,6 +139,9 @@ render without Python (the spike used `-ExecutePythonScript` plus a `Theatre.Ren
 construction (byte-identical memo, so parity should hold; S3(i) confirms); (iii) the stock `UnrealEditor` target was never
 built in this tree before the spike (UBT was at 1991/4032 when paused), so the build/farm story for the child binary is
 open.
+**[2026-10-01: (i) is RESOLVED for the spike: a C++ driver triggers the editor-mode child with no Python (see the 2026-10-01
+section). (ii) has parity evidence: Theatre on vs off gives bit-identical depth/normal and beauty inside the S6 noise on
+sc_01 frame 450; the S3 inventory diff itself was not run. (iii) is not addressed.]**
 
 ### Session findings (lead-verified or from this session; not re-proven here)
 
@@ -236,13 +256,159 @@ open.
 
 ---
 
+## 2026-10-01 rulings and findings
+
+Source: `CHECKPOINT-2026-09-28-shot-render.md` (2026-10-01 sections), `RESEARCH-S5-mrg-graph-api.md`,
+`63-deferred-S4-cryptomatte.md`. The per-task status is in plan 61 (Phase 0 table); this section holds the design-level
+consequences.
+
+### Lead rulings
+
+| Topic | Ruling (lead, verbatim) | Status |
+|---|---|---|
+| ADRs 58 / 59 / 60 | "adrs stand ratified" | **RATIFIED** (60 for the naming scheme only; its mechanism stays DEFERRED with S4) |
+| Phase 0 gate | "GO" | **RULED GO.** Phase 1 is next (plan 61). See the caveat on unmet gate criteria in plan 61 |
+| S4 Cryptomatte | "S4: we'll do it later; record it as a separate document, given its complications." | **DEFERRED**, doc 63. Does not gate GO |
+| EXR part layout | "you didn't have to do that, leave the setting at what it was previously please" | **Multi-part EXR kept** (a single-part switch was reverted) |
+| Q3 determinism | "1. agree" | **RULED**: AC3'' (§9) |
+| Q6 render level | "3. make that configurable in the DefaultTheatre.ini, with the default being set to the Template_Default map" | **RULED** (§7) |
+| Beauty colour | "4. make it scene linear" | **RULED** (§8) |
+| EXR conventions | "5. yes and yes" | **RULED**: beauty part is `beauty`; depth is ONE channel (Z). Mechanism = the main agent's decision (§8) |
+| Headless | "6. yes" | **RULED** acceptable for v1: a sub-second flash at startup plus a ~5 s slow-task progress dialog |
+| Motion blur | "configurable please" | **RULED**: configurable, default off (§8) |
+| Priming frames | "go ahead and prime the frames" | **RULED / implemented in the spike** (§8) |
+| Project settings | "C:\deployments\packages\TheatreProjects\cor <- check project settings here; these will be the same across everything" | The cor project's renderer settings are the production config |
+| Known issues | "the rest of them, i'll live with the issues for now" | **ACCEPTED KNOWN ISSUES (lead), not resolved**, listed below |
+| Docs | "except the docs, update them" | This fold-in |
+
+### Accepted known issues (lead, 2026-10-01: "the rest of them, i'll live with the issues for now")
+These are accepted, NOT fixed. Each is a standing risk for the product phases.
+1. **The child restores the project's saved editor LAYOUT and writes `EditorLayout.ini` back on exit.** On the lead's real
+   project it would open the lead's tabs and write to a lead-owned file (found in the headless probe). The S1d guard does not
+   cover it yet (candidate fixes: `-NoLoadLayout` if it exists, or a layout override; unverified).
+2. **The `Saved/`, `Config` and autosave writes are un-audited.** Editor-route consequence 2 asked for a before/after audit
+   of what a child run writes; it was not done. Only the scene.usda hash/mtime is proven unchanged (6 renders).
+3. **The teardown crash after a successful render** (`EXCEPTION_ACCESS_VIOLATION 0x0` after "Object subsystem successfully
+   closed", exit 3). Not the driver (the Python harness hit it too). The `render_result.json` marker is written first and is the
+   success signal (ADR 59).
+4. **S3 bone-level parity is not done** (component inventory, bone transforms, prop transforms; only camera parity is).
+5. **S4 Cryptomatte is deferred** (doc 63).
+
+### Findings from the S5 / S6 / S7 / S1b / S1d / S3 runs (all 2026-10-01)
+- **The S5 path is proven.** A C++ driver (triggered by a command-line flag, no Python), a code-built graph, FitWidth
+  resolution (1920x804 from a 24.89 x 10.41 mm filmback), the snap rule, the `bDiscardOutput` output-frame check and the
+  `render_result.json` completion marker all worked end to end. This **resolves** "Unresolved (i)" in "Editor-route
+  consequences" above for the spike: the editor-mode child is triggered by a C++ driver, not `-ExecutePythonScript`. The
+  `-MoviePipelineLocalExecutorClass` / `?game=` route in §6 steps 1-2 stays superseded. The production trigger flag is still
+  `-TheatreRenderManifest`; the spike's is `-TheatreRenderSpikeStage=`.
+- **Output-frame check is `bDiscardOutput`, not `CurrentTimeInRoot`.** The data source reads
+  `GetOwningGraph()->GetTimeStepInstance()->GetCalculatedTimeData().bDiscardOutput` (already correct when
+  `SyncDataSourceTime` is called) and fails hard only on a non-integer OUTPUT time with `TemporalSampleCount == 1`
+  (research Q5). `bDiscardOutput` is true for both engine warm-up and the motion-blur-emulation sample, which is what
+  the check wants. This **closes** the "verify `CurrentTimeInRoot` is reachable" item (§4, plan P3.1 and S3d): it is not
+  used, because it is the shot cursor and not the sample's eval time. Every render so far logged exactly one snap (the
+  emulation sample, e.g. 361.499 for shot 361) and no output-frame failure.
+- **`AddLabeledEdge`'s return value lies.** The header says it returns false on failure (`MovieGraphConfig.h:663`); the
+  implementation returns `bConnectionBrokeOtherEdges` (`.cpp:742`), so a successful first connection returns FALSE. Verify
+  every edge with `FromPin->GetAllConnectedPins().Contains(ToPin)` (as MRG's own test does, `MovieGraphTests.cpp:131-133`).
+  The production graph builder must do this.
+- **Research correction:** the resolution helper is `UMovieGraphBlueprintLibrary::NamedResolutionFromSize`, not
+  `UMovieGraphLibrary`.
+- **The USD "Save USD Layers" dialog.** Destroying the stage actor while the root layer is dirty (our in-memory clips insert)
+  shows a dialog that preselects Save and persists the choice; one click would write the clips sublayer into published
+  `sc_01_scene.usda` (`USDStageEditorModule.cpp:157-167`). The child forces
+  `UUsdProjectSettings::ShowSaveLayersDialogWhenClosing` and `...WhenSaving` to `NeverSave` in memory for the whole run (no
+  `SaveConfig`) and restores them afterwards. **The production child MUST do this.** The lead's editor has the same exposure
+  from any in-memory clips insert Theatre does (not addressed here).
+- **The no-pawn game mode is MANDATORY.** PIE's default game mode spawns `ADefaultPawn` (a 35 cm sphere,
+  `DefaultPawn.cpp:36-64`) at `PlayerStart`: the stray sphere in the lead's scene ("what's that frikkin sphere doing in my
+  scene"). MRQ's `AMoviePipelineGameMode` only hides it. cor's `GlobalDefaultGameMode` is `BP_ThirdPersonGameMode`, so the
+  real project would spawn a third-person character. The child passes a game mode with null `DefaultPawnClass` /
+  `SpectatorClass` / `HUDClass` as `FRequestPlaySessionParams::GameModeOverride` (log: `Game class is
+  'TheatreRenderSpikeGameMode'`). Other Template_Default actors (`Floor`, `PlayerStart`, sky/fog/lighting) remain and match the
+  lead's blank-shell default map.
+- **`NewLevelFromTemplate` always saves** (`LevelEditorSubsystem.cpp:528-533`); use
+  `UEditorLoadingAndSavingUtils::NewMapFromTemplate(path, false)` for an UNSAVED level (research Q7). In-process PIE needs no
+  saved package (code read; the spike confirmed it by running).
+- **`SetRootLayer` is synchronous** (`OnStageLoaded` fires inside it) but silently does nothing if the path is already the
+  stage actor's root (research Q6); verify `GetUsdStage()` afterwards.
+- **The transient code-built `UMovieGraphConfig` survives job duplication** (it rendered). This closes the plan 61 risk
+  "Transient code-built graph rejected by job duplication" and the §8 Graph row's fallback to a lead-authored asset.
+- **Single-shot render and warm-up.** Shot 361..601 rendered complete (241 files = n+1), frame 361 clean: warm-up held at the
+  shot's own first frame removes the cross-cut ghosting. **`bIsCameraCut` is NOT needed.** This confirms Finding A plus
+  shot-wise.
+- **First-frame depth/normal bug and its fix.** Output frames 1 and 2 of every shot carried the beauty plus a vignette in the
+  `depth`/`normal` parts (lead: "the first frame feels like its still calculating the post process and then correct version
+  renders in the next frame"). Cause: MRQ renders its extra passes through UE buffer visualization, set up only on output
+  frames (`MovieGraphDeferredPass.cpp:663-713`), and the default post-process material was still compiling asynchronously
+  (`Missing cached shadermap for DefaultPostProcessMaterial`). Priming frames alone did not fix it (time-based, not a frame
+  count). **Fix:** 2 priming frames per shot (range `[first-2, last]`, every stage time clamped to >= first, priming files
+  deleted), and on each priming OUTPUT frame `FlushRenderingCommands()` then `GShaderCompilingManager->FinishAllCompilation()`.
+  Frames 0/1 (shot 0) and 361 (shot 2) now have correct normals. The earlier `FinishCompilation` pre-compile in the graph
+  builder is harmless and redundant. Priming is a child constant (ADR 58), not a manifest field.
+- **Project settings parity.** The spike's own config was essentially empty (engine defaults, ray tracing off), which made hands
+  and forearms darker than in the lead's viewport. Copying the cor project's renderer settings into the spike (Substrate,
+  RayTracing, SkinCache, Lumen GI+reflections, VSM, MeshDF, LocalExposure, VT, DX12/SM6, Desktop/Maximum hardware class,
+  `NaniteTriangleThreshold=0`, `DefaultTheatre.ini`) fixed the hands. Maps, game modes and redirects were NOT copied. The
+  production child must run with the project's real settings, not defaults.
+- **Motion blur.** With the cor settings, characters rendered soft; cause = engine velocity motion blur (lead: "imo that's the
+  motion blur"; `r.MotionBlurQuality=0` gave a sharp frame 450). Ruled configurable ("configurable please"), default off.
+  The spike flag is `-TheatreRenderSpikeMotionBlur=on|off`. Production: `UTheatreRenderSettings::bMotionBlur`, resolved into
+  the manifest as `preset.motionBlur` (ADR 58).
+- **Headless.** `-RenderOffscreen` does nothing for the editor route (the main window stayed visible). The opt-in
+  `-TheatreRenderSpikeHidden` hides every Slate window recursively each tick, turns notifications off and the CPU throttle off
+  (in memory). Drop `-log` (it opens a console window; the log file is written anyway). Residual (probe,
+  `render_spike/Tools/visible_windows_probe.ps1`): a <= 1 s flash of the main window and the USD Stage Editor at startup, and a
+  654x141 slow-task progress dialog for about 5 s when the render starts. **Lead: "6. yes"** (acceptable for v1).
+- **Parity evidence.**
+  - Theatre ENABLED in the child (S1d): no listener on 7878/8080/8090, the three guard log lines present, 241 frames
+    rendered; Theatre on vs off at frame 450 gives bit-identical depth/normal and beauty inside the S6 noise (max 0.02), so
+    the Theatre modules (including `TheatreMeshTranslator`, F2) do not change the translation of sc_01.
+  - S1d coexistence against the lead's LIVE Theatre.exe (pid 52692): during a child render of 843..963 the lead's `/healthz`
+    was ok 8/8, port 7878 stayed with the lead's process and the child listened on no agent port.
+  - S3 camera: `cam_sc_01` world position from the live session matches the child's logged camera location within 0.0005 cm
+    at frames 361/400/450/500/550/601 (the child log's 3-decimal precision). This covers USD to UE camera translation only.
+  - Visual A/B at frame 450: framing, poses and timing match; no Theatre viewport helpers in the render (AC6, this frame).
+    (An earlier "15-20% larger" read was wrong: a 2000 px screenshot compared with a 1920 px render.)
+- **S7 cost.** All five sc_01 shots rendered shot-wise: about 47-70 ms/frame at 1920x804 (beauty, depth, normal; blockout
+  scene), about 42 s fixed per-process overhead (boot, stage load, teardown). The full sequence (1085 frames) as 5 processes is
+  about 4.5 min against about 1.7 min as one child running all shots. **This confirms the ruled "one child runs N shots
+  sequentially"**, and replaces the earlier ~1.5 min boot estimate (§12). Not measured: heavier production assets, Lumen
+  quality settings, a cold DDC / shader cache (the first run on a new machine will be much slower).
+- **EXR facts (S5).** Multi-part, ZIP, display = data window. Part `FinalImage` RGBA half; `depth` RGBA float32; `normal` RGBA
+  float32; about 24 MB per frame total. Decoders for agent-side checks: `render_spike/Tools/exr_header.py`, `exr_to_png.py`.
+- **Verified later 2026-10-01 (spike shot 843..963, cor settings):**
+  - **Render level (Q6):** the child logs `render level '/Engine/Maps/Templates/Template_Default' (from DefaultTheatre.ini)`, read
+    from section `[/Script/TheatreRender.TheatreRenderSettings]` `RenderLevel` in the Theatre config branch.
+  - **Scene-linear beauty (ruling "4. make it scene linear"):** beauty max 2.6, 13-31% of pixels per channel above 1.0 (the
+    display-referred output peaked at 0.77). "Video (colorimetric)" is now WRONG for beauty; use a tone-mapping view
+    (e.g. ACES 2.0 SDR 100 nits Rec.709 in the built-in cg-config; the main agent's guidance, not recorded as visually confirmed
+    by the lead). Depth/normal: Raw.
+  - **EXR conventions (ruling "5. yes and yes"):** header = part `beauty` (`beauty.R/G/B/A`, half), part `depth` (single float32
+    channel `depth.Z`), part `normal` (float32 RGBA), ZIP, multi-part, 1920x804. The post-render rewrite runs in parallel across
+    frames: 121 frames in 4.5 s (about 37 ms/frame vs 540 ms/frame single-threaded). Any rewrite failure fails the run via
+    `render_result.json`. Compatibility consequence stands: no unnamed primary RGBA layer, so a Nuke Read defaults to the first
+    layer or the artist picks `beauty`.
+
+### Design changes caused by the above (each is detailed where it lands)
+- **Render level (Q6, RULED):** §7. **Beauty colour, EXR conventions, motion blur, priming:** §8. **AC3'' (Q3):** §9.
+- **`UTheatreRenderSettings` moves to the `TheatreRender` module** as `UCLASS(Config=Theatre, DefaultConfig)`, so
+  `DefaultTheatre.ini`, section `[/Script/TheatreRender.TheatreRenderSettings]`. It holds `RenderLevel`
+  (default `/Engine/Maps/Templates/Template_Default`), the resolution policy (`ResolutionMode` / `ResolutionAnchor` /
+  `ExplicitResolution` / `bRoundToEven`) and `bMotionBlur` (default false). ~~`Config=Editor`, module `TheatreRenderEditor`~~
+  [SUPERSEDED 2026-10-01: §8 Resolution row and plan 61 P1.6 as written]. The child still never reads it (ADR 58).
+- **New child obligations:** no-pawn game mode, NeverSave guard, shader-compile flush on priming output frames, the
+  post-render EXR rewrite (§8), and the `render_result.json` marker.
+
+---
+
 ## 0. Read this first: four findings that change the brief
 
 | # | Finding | Evidence | Consequence |
 |---|---|---|---|
 | F1 | ~~**In `-game`, UE deliberately does not register the UsdSkel, Groom, GeometryCache or SpatialAudio translators.** Skinned characters are parsed as **static meshes**.~~ **[OBSOLETE / CLOSED 2026-09-30 by the child-route ruling ("it will *have* to be the editor route."): the child is an editor, `GIsEditor=true`, so the stock translators register natively. Row kept for history; the evidence and mitigation below no longer apply. The spike also showed skel characters animating under `SetTime`.]** | `USDImporter/Source/USDSchemas/Private/USDSchemasModule.cpp:68-81` (`if (GIsEditor)` around `FUsdSkelSkeletonTranslator` registration, nested inside `#if WITH_EDITOR` `:64-82`; Epic comment: "technically works in Standalone mode, but ... we artificially block it") [verified 2026-09-30] | The kill-shot assumption is **false as-is**: a GenAnim character renders in bind pose, with no error. Mitigation: the render child re-registers `FUsdSkelSkeletonTranslator` itself (class and methods exported, `USDSchemas/Public/USDSkelSkeletonTranslator.h:7-25` [verified 2026-09-30]). Spike S2 must prove it poses. |
 | F2 | **`TheatreMeshTranslator` is a pure performance memo.** Its stated invariant is byte-identical output to the engine translator. On any gate miss it falls through to the engine parse. | `TheatreMeshTranslator/Private/TheatreGeomMeshTranslator.h:11-37` ("a non-Theatre stage is byte-identical to today", `:37`) [verified 2026-09-30] | Contradicted the ratified "TheatreMeshTranslator must be available at runtime, else proxies render". Its Xformable probe derives from `FUsdGroomTranslator`, which the engine registers only under `GIsEditor` (`USDSchemasModule.cpp:75`; `TheatreGeomXformableTranslator.h:23-30` [verified 2026-09-30]). **ACCEPTED 2026-09-30 (Q2): the memo is not shipped in the render child.** **[Annotation 2026-09-30, editor route: `GIsEditor=true`, so the Xformable probe's `FUsdGroomTranslator` base IS registered, and TheatreMeshTranslator (Editor module) loads in the child whenever Theatre is enabled. "Not shipped in the child" no longer holds by construction; the memo is byte-identical, so parity should be unaffected. Unresolved; S3(i) confirms.]** |
-| F3 | **AC3 "bit-identical EXRs" cannot hold as written.** MRQ writes wall-clock and machine-state metadata into every EXR header. | `Graph/MovieGraphPipeline.cpp:1603-1605` (`frameRenderStartTimeUTC/EndTimeUTC/Duration`); `MoviePipelineUtils.cpp:1099-1100` (`jobDate/jobTime`), `:1162-1166` (device temperature/thermal), `:1168-1174` (disk free), `:1180-1186` (memory) [verified 2026-09-30] | The bytes differ on every run. **ACCEPTED 2026-09-30 (Q3): AC3'** = pixel-identical decoded channel data, headers excluded (§9). The tolerance fallback is still OPEN. |
+| F3 | **AC3 "bit-identical EXRs" cannot hold as written.** MRQ writes wall-clock and machine-state metadata into every EXR header. | `Graph/MovieGraphPipeline.cpp:1603-1605` (`frameRenderStartTimeUTC/EndTimeUTC/Duration`); `MoviePipelineUtils.cpp:1099-1100` (`jobDate/jobTime`), `:1162-1166` (device temperature/thermal), `:1168-1174` (disk free), `:1180-1186` (memory) [verified 2026-09-30] | The bytes differ on every run. **ACCEPTED 2026-09-30 (Q3): AC3'** = pixel-identical decoded channel data, headers excluded (§9). ~~The tolerance fallback is still OPEN.~~ **[RULED 2026-10-01 ("1. agree"): AC3'', beauty within a tolerance; §9.]** |
 | F4 | **The per-shot `ActiveCamera` prim is not what the scene stage is built to show.** Theatre bakes each shot's approved camera onto a fixed prim `cam_<scope>` inside that shot's clip. The scene-mode viewport possesses `cam_<scope>`, not `ActiveCamera`. | `animlib/_bake_active_camera_to_clip.py:1-29, 51-198`; `stagelib/add_shot_clip.py:66-76` [verified 2026-09-30: `add_shot_clip.py:66-76`, was `:65-75`]; `Systems/TheatreTimeline.cpp:1125-1136, 1202-1205` [verified 2026-09-30] | Rendering `ActiveCamera` directly on the scene stage can go **silently wrong**. Its static opinions are authored in the shot's edits layer (`primlib/add_camera.py:57-76` [verified 2026-09-30]). The clip manifest strips any attr with no time samples and no override marker (`stagelib/_manifest_utils.py:219-230` [verified 2026-09-30: `_manifest_utils.py:221-230`, `_survives`]). **ACCEPTED 2026-09-30 (Q1): render through `cam_<scope>`; `ActiveCamera` is for validation and provenance only.** |
 
 **Pre-existing bugs, all flagged only, none fixed here (plan only).**
@@ -320,7 +486,7 @@ EDITOR PROCESS (Theatre.exe / UnrealEditor)            RENDER CHILD PROCESS (sam
 
 | Module | Type | Owns | Depends on | Must NOT depend on |
 |---|---|---|---|---|
-| **`TheatreRender`** (new) | **UncookedOnly**. **ACCEPTED 2026-09-30 (Q5).** Brief 56 said "Runtime"; see §2.1. | Manifest USTRUCTs + strict JSON (de)serialiser + validator. Clip-window resolver (pxr, `Private/`). `UTheatreRenderDataSource`, `UTheatreRenderExecutor`. Code-built graph preset. Status/cancel channel. ~~`-game` translator re-registration.~~ [OBSOLETE 2026-09-30, editor route: the stock translators register natively under `GIsEditor`.] Per-module `-TheatreRenderManifest` flag gating is a separate recommendation (S1d). Theatre Object-ID node (ADR 60; see S-F: a sibling of the stock node, not a subclass). | Core, CoreUObject, Engine, Json, MovieScene (`FMovieSceneSequenceTransform`), MovieRenderPipelineCore, MovieRenderPipelineRenderPasses, MoviePipelineMaskRenderPass, USDStage, USDSchemas, USDClasses, USDUtilities, UnrealUSDWrapper | Theatre, TheatreEditor, TheatreTimeline, PythonScriptPlugin, UnrealEd |
+| **`TheatreRender`** (new) | **UncookedOnly**. **ACCEPTED 2026-09-30 (Q5).** Brief 56 said "Runtime"; see §2.1. **[2026-10-01: also owns `UTheatreRenderSettings` (`Config=Theatre, DefaultConfig`), moved here from `TheatreRenderEditor`; the child still never reads it.]** | Manifest USTRUCTs + strict JSON (de)serialiser + validator. Clip-window resolver (pxr, `Private/`). `UTheatreRenderDataSource`, `UTheatreRenderExecutor`. Code-built graph preset. Status/cancel channel. ~~`-game` translator re-registration.~~ [OBSOLETE 2026-09-30, editor route: the stock translators register natively under `GIsEditor`.] Per-module `-TheatreRenderManifest` flag gating is a separate recommendation (S1d). Theatre Object-ID node (ADR 60; see S-F: a sibling of the stock node, not a subclass). | Core, CoreUObject, Engine, Json, MovieScene (`FMovieSceneSequenceTransform`), MovieRenderPipelineCore, MovieRenderPipelineRenderPasses, MoviePipelineMaskRenderPass, USDStage, USDSchemas, USDClasses, USDUtilities, UnrealUSDWrapper | Theatre, TheatreEditor, TheatreTimeline, PythonScriptPlugin, UnrealEd |
 | **`TheatreRenderEditor`** (new) | Editor. **ACCEPTED 2026-09-30 (Q5).** | Preflight + validation aggregation. Dirty-layer save. Manifest assembly from `UTheatreScene`. `v###` claim. Child launch, poll, cancel. Notifications. Open folder. Registers `ITheatreRenderLauncher` as a modular feature. | TheatreRender, Theatre, UnrealEd, Slate, USDStage, UnrealUSDWrapper | TheatreTimeline (avoids a link cycle; see below) |
 | `TheatreTimeline` (existing) | Editor | Render button + shot-pick popup only. Calls `ITheatreRenderLauncher` via `IModularFeatures`. | (no new link dep) | TheatreRenderEditor (link) |
 | `TheatreMeshTranslator` (existing) | Editor, **unchanged** | — | — | **ACCEPTED 2026-09-30 (Q2):** not loaded or required in the render child |
@@ -597,6 +763,10 @@ named error.
      **[Annotation on steps 1-2: the `-MoviePipelineLocalExecutorClass` command-line path and the `?game=` URL are the
      `-game`-style trigger. The spike instead reached PIE in editor mode via `-ExecutePythonScript` and a console command.
      The editor-mode trigger is UNRESOLVED (see "Editor-route consequences"); the map (Q6) is a Phase 0 input.]**
+     **[2026-10-01: the trigger is RESOLVED for the spike (a C++ driver, no Python) and the map is RULED (Q6, §7). The
+     product child, per the 2026-10-01 section, also: creates the unsaved level via `NewMapFromTemplate(world.map, false)`;
+     passes the no-pawn game mode as `GameModeOverride`; forces the USD Save-Layers dialog settings to `NeverSave` in memory;
+     writes `render_result.json` before quit.]**
   4. Stage actor: **exactly one** → repoint; **zero** → spawn; **two or more** → refuse, because a double render is
      ambiguous. **Before** `SetRootLayer`: `Sdf.Layer.FindOrOpen({seq}_scene.usda)`, insert `manifest.clipsLayer` at
      sublayer index 0 in memory, and hold (pin) that layer object so the stage actor's open returns the same edited
@@ -656,7 +826,20 @@ named error.
 wrappers or `pxr` in `TheatreRender/Private`, which is RTTI-confined like `TheatreMeshTranslator.Build.cs:12-17`
 [verified 2026-09-30].
 
-### Which map: DEFERRED 2026-09-30 (Q6)
+### Which map: ~~DEFERRED 2026-09-30~~ **RULED 2026-10-01 (Q6)**
+
+> **RULED (lead, 2026-10-01): "3. make that configurable in the DefaultTheatre.ini, with the default being set to the
+> Template_Default map".**
+> - Setting: `UTheatreRenderSettings::RenderLevel` in the `TheatreRender` module (`UCLASS(Config=Theatre, DefaultConfig)`), file
+>   `DefaultTheatre.ini`, section `[/Script/TheatreRender.TheatreRenderSettings]`, default
+>   `/Engine/Maps/Templates/Template_Default` (also the code default when the key is absent).
+> - The editor resolves it into the manifest as `world.map` (ADR 58). The child never reads the setting.
+> - The child creates an UNSAVED level from that template with `UEditorLoadingAndSavingUtils::NewMapFromTemplate(path, false)`
+>   (NOT `ULevelEditorSubsystem::NewLevelFromTemplate`, which always saves). This is a third option beyond (a) and (b) below
+>   and avoids (b)'s save kill-shot.
+> - Residual parity risk: for the default value, none beyond what is recorded under "Facts" (the child's Floor / PlayerStart /
+>   sky / lighting match the lead's blank-shell map). A non-default `RenderLevel` is the setter's parity risk.
+> - Everything under this heading below is history. The "revisit before P4" line is closed.
 
 > *Superseded 2026-09-28 PROPOSED text:* "`world.map` = the editor world's package if it exists on disk; otherwise a
 > Theatre setting `RenderFallbackMap`, default `Template_Default`, plus a V10 warning ... Lead to confirm (Q6)."
@@ -681,8 +864,8 @@ wrappers or `pxr` in `TheatreRender/Private`, which is RTTI-confined like `Theat
   Phase 0 input. **Main agent's recommendation (NOT a lead ruling):** an unsaved new level from `Template_Default` (what the
   spike driver did; nothing is saved, avoiding option (b)'s save kill-shot). Q6 stays **DEFERRED** status-wise unless the
   lead rules.
-- **Phase 0 uses whichever loads.** The decision is revisited **before P4**. The parity risk is recorded, not
-  mitigated, in v1.
+- ~~**Phase 0 uses whichever loads.** The decision is revisited **before P4**. The parity risk is recorded, not
+  mitigated, in v1.~~ [CLOSED 2026-10-01 by the Q6 ruling above.]
 
 ---
 
@@ -690,12 +873,12 @@ wrappers or `pxr` in `TheatreRender/Private`, which is RTTI-confined like `Theat
 
 | Item | v1 value | Note |
 |---|---|---|
-| Graph | Built in C++ via `ConstructRuntimeNode` (`MovieGraphConfig.h:1037`), `AddNode` (`:722`) and `AddLabeledEdge` (`:666`) [verified 2026-09-30] | Reviewable, no binary asset. **Spike S5:** a transient config survives `DuplicateJobAndConfiguration` (`MovieGraphPipeline.cpp:195-274` [verified 2026-09-30]). Fallback: a lead-authored `.uasset` in plugin Content. |
-| Beauty + normal + depth | One multi-layer EXR (`UMovieGraphImageSequenceOutputNode_MultiLayerEXR`, `MovieGraphImageSequenceOutputNode.h:252` [verified 2026-09-30]). Normal/depth come from the deferred node's additional post-process materials `MovieRenderQueue_WorldNormal` / `MovieRenderQueue_WorldDepth` (`MovieRenderPipeline/Content/Materials/` [verified 2026-09-30]). **Depth 32-bit: ACCEPTED 2026-09-30 (Q7).** Beauty half, normal half: PROPOSED. | **Q7 reconciled (S-B).** The multi-layer EXR node has **no** bit-depth property (only `Compression`, `LosslessCompression`, `CompressionLevel`, `bMultiPart`; `MovieGraphImageSequenceOutputNode.h:155-197, 366`). Bit depth is **per layer**: the writer loops the layers and writes each as `Imf::HALF` or `Imf::FLOAT` from that layer's own pixel data (`MoviePipelineEXROutput.cpp:207-293`). A post-process material with `bHighPrecisionOutput` delivers 32-bit pixel data (`MoviePipelineDeferredPasses.h:43-45`; `Graph/Renderers/MovieGraphDeferredPass.cpp:672-676`). The stock `depth` entry already defaults to 32-bit (`MovieGraphDeferredPassNode.cpp:194-199`). **So Q7 forces neither a whole-file 32-bit EXR nor a separate depth file.** *Superseded 2026-09-28 note: "Half-float depth loses precision (about 8 cm step near 100 m). The brief asked for half for the whole file."* That premise was wrong: there is no whole-file setting. |
-| Cryptomatte | Separate EXR. Theatre Object-ID node (ADR 60), 32-bit (`FLinearColor` output, `MovieGraphObjectIdPass.cpp:131-176`), lossless (forced by `GetForceLosslessCompression`, `MovieGraphObjectIdNode.h:28` [verified 2026-09-30]). The stock node is `final` (`:16`), and its naming helper is `Private/` (`MoviePipelineObjectIdUtils.h:113-205` [verified 2026-09-30]). The Theatre node must therefore be a sibling `UMovieGraphImagePassBaseNode` with its own naming (S-F). | spike S4 |
-| Resolution | ~~1920×1080. **ACCEPTED 2026-09-30 (Q8).**~~ [REVERSED 2026-09-30, Q8', lead: "ok, do this, but see if you can make this configurable; pretty sure this is not a one way gate"] **Derived per shot from the render camera's filmback aspect `vAp/hAp`, read at the shot's first frame.** Policy in `UTheatreRenderSettings` (`UDeveloperSettings`, `Config=Editor`, Project Settings → Plugins → Theatre Render): `ResolutionMode` = `FitWidth` (default) \| `FitHeight` \| `Explicit`; `ResolutionAnchor` (int, default 1920; natural value for `FitHeight` is 1080); `ExplicitResolution` (`FIntPoint`, `Explicit` only); `bRoundToEven` (default true). **FitWidth:** W = anchor, H = anchor × vAp/hAp rounded to even. **FitHeight:** H = anchor, W from the aspect. **Explicit:** fixed W×H. The **resolved** size is written into the manifest per shot (ADR 58 `output.resolution`, provenance `output.resolutionPolicy`); the child never reads `UTheatreRenderSettings`. | ~~Warn when the camera filmback aspect differs from 16:9 by more than 1%.~~ Evidence: the spike rendered 1920×1080 through `cam_sc_01` (hAp 24.89 mm, vAp 10.41 mm, aspect 2.391, the same on all 5 sc_01 cameras); CineCamera constrain-aspect letterboxed it with about 138 px black bands top and bottom (spike frame `.Layer1.0350.jpeg`). sc_01 now resolves to 1920×804. **Constrain-aspect stays ON in every mode:** it is a no-op when the aspects match and a visible failure, not silent reframing, when they do not. **Rejected alternative (recorded):** turn constrain-aspect off and render 16:9. UE would fill the frame by extending the vertical FOV beyond the filmback, showing content outside the composed frame with no error. Rounding: "rounded to even" is taken as `round(H/2)*2`, so 1920 × 10.41/24.89 = 803.06 → 804; the residual aspect error (1920/804 = 2.388 vs 2.391, about 0.13%) is under 1 px of letterbox, which V14(c) treats as within tolerance. Preflight: V14. |
-| Sampling | **Spatial 1, temporal 1 (ruled), shutter `FrameCenter` (Q11 RULED 2026-09-30, "agreed"; ~~`FrameOpen`~~ [SUPERSEDED]).** No temporal-sample motion blur in v1. AA method: **PROPOSED, open**; S6/S7 inform it. Engine post-process (velocity) motion blur on or off: **OPEN**. It does not change the sample times under FrameCenter (the two offsets cancel, S-A), but MRQ still derives both offsets from `MotionBlurAmount` (`MovieGraphCoreTimeStep.cpp:723-737`), so the float-residual caveat in S-A applies if that amount is not the default. | *Superseded 2026-09-28 row: "Spatial 1, temporal 8, AA override none, shutter FrameOpen — Determinism + motion blur. Cost is 8 × AnimatePrims per frame; spike S7 measures. Fallback: temporal 1 + TSR."* The sub-frame ruling wins. |
-| Warm-up | 32 engine warm-up frames, ~~`bEmulateMotionBlur = false` (`MovieGraphWarmUpSettingNode.h:41, 58`; the true branch evaluates a non-integer time, §4)~~ **first-frame emulation ON (`bEmulateFirstFrameMotionBlur = true`, the default graph's value), RULED (lead, 2026-09-30: "agreed")**, held at the first frame (§4) | Lumen/TSR history comes from the shot's own content only. ~~Emulation off was mutually exclusive with holding at the first frame~~ (with it off, warm-up walks back into the previous shot, `MovieGraphCoreTimeStep.cpp:178-183`; spike frame 361 ghosted from cross-shot TAA). The emulation's discarded non-integer sample is snapped by the data source (§4). |
+| Graph | Built in C++ via `ConstructRuntimeNode` (`MovieGraphConfig.h:1037`), `AddNode` (`:722`) and `AddLabeledEdge` (`:666`) [verified 2026-09-30] | Reviewable, no binary asset. **Spike S5:** a transient config survives `DuplicateJobAndConfiguration` (`MovieGraphPipeline.cpp:195-274` [verified 2026-09-30]). Fallback: a lead-authored `.uasset` in plugin Content. **[2026-10-01, PROVEN by S5: the code-built transient graph rendered; the fallback is not needed. Trap: `AddLabeledEdge`'s return value is `bConnectionBrokeOtherEdges` (`.cpp:742`), so success reads as FALSE; verify edges with `GetAllConnectedPins().Contains`.]** |
+| Beauty + normal + depth | One multi-layer EXR (`UMovieGraphImageSequenceOutputNode_MultiLayerEXR`, `MovieGraphImageSequenceOutputNode.h:252` [verified 2026-09-30]). Normal/depth come from the deferred node's additional post-process materials `MovieRenderQueue_WorldNormal` / `MovieRenderQueue_WorldDepth` (`MovieRenderPipeline/Content/Materials/` [verified 2026-09-30]). **Depth 32-bit: ACCEPTED 2026-09-30 (Q7).** Beauty half, normal half: PROPOSED. | **Q7 reconciled (S-B).** The multi-layer EXR node has **no** bit-depth property (only `Compression`, `LosslessCompression`, `CompressionLevel`, `bMultiPart`; `MovieGraphImageSequenceOutputNode.h:155-197, 366`). Bit depth is **per layer**: the writer loops the layers and writes each as `Imf::HALF` or `Imf::FLOAT` from that layer's own pixel data (`MoviePipelineEXROutput.cpp:207-293`). A post-process material with `bHighPrecisionOutput` delivers 32-bit pixel data (`MoviePipelineDeferredPasses.h:43-45`; `Graph/Renderers/MovieGraphDeferredPass.cpp:672-676`). The stock `depth` entry already defaults to 32-bit (`MovieGraphDeferredPassNode.cpp:194-199`). **So Q7 forces neither a whole-file 32-bit EXR nor a separate depth file.** *Superseded 2026-09-28 note: "Half-float depth loses precision (about 8 cm step near 100 m). The brief asked for half for the whole file."* That premise was wrong: there is no whole-file setting. **[2026-10-01, S5 PROVEN: multi-part ZIP EXR; `FinalImage` RGBA half, `depth` RGBA float32, `normal` RGBA float32; display = data window. Multi-part KEPT (lead: "you didn't have to do that, leave the setting at what it was previously please"). RULED "5. yes and yes": the beauty part is `beauty`, not `FinalImage`; depth is ONE float32 channel `Z`, not RGBA; normal stays RGB float32 + A. Mechanism (the main agent's decision, not a lead ruling; BUILT and VERIFIED in the spike 2026-10-01, see the 2026-10-01 section): a per-frame post-render EXR rewrite with UE's bundled OpenEXR, because MRQ cannot rename the part or drop depth channels (`MovieGraphWidgetRendererBaseNode.cpp:266`, `MoviePipelineEXROutput.cpp:507-517`). Consequence: no unnamed primary RGBA layer (`MovieGraphImageSequenceOutputNode.cpp:910-912`), so a Nuke Read defaults to the first layer or the artist picks `beauty`. Detail: ADR 59.]** **Colour (RULED, "4. make it scene linear"): `bDisableToneCurve` on the deferred node, so beauty is scene-linear (ADR 58 `preset.toneCurve`). CONFIRMED by data 2026-10-01: beauty max 2.6, 13-31% of pixels per channel above 1.0 (old output peaked at 0.77). Viewing guidance CHANGES: the DJV view "Video (colorimetric)" fit the old display-referred output and is now WRONG for beauty; use a tone-mapping view, e.g. ACES 2.0 SDR 100 nits Rec.709 in the built-in cg-config (main agent's guidance). Depth/normal: Raw.** |
+| Cryptomatte | Separate EXR. Theatre Object-ID node (ADR 60), 32-bit (`FLinearColor` output, `MovieGraphObjectIdPass.cpp:131-176`), lossless (forced by `GetForceLosslessCompression`, `MovieGraphObjectIdNode.h:28` [verified 2026-09-30]). The stock node is `final` (`:16`), and its naming helper is `Private/` (`MoviePipelineObjectIdUtils.h:113-205` [verified 2026-09-30]). The Theatre node must therefore be a sibling `UMovieGraphImagePassBaseNode` with its own naming (S-F). | spike S4 **[DEFERRED 2026-10-01, doc 63; not part of v1 until S4 resumes]** |
+| Resolution | ~~1920×1080. **ACCEPTED 2026-09-30 (Q8).**~~ [REVERSED 2026-09-30, Q8', lead: "ok, do this, but see if you can make this configurable; pretty sure this is not a one way gate"] **Derived per shot from the render camera's filmback aspect `vAp/hAp`, read at the shot's first frame.** Policy in `UTheatreRenderSettings` (`UDeveloperSettings`, ~~`Config=Editor`~~ **`Config=Theatre, DefaultConfig` in the `TheatreRender` module, `DefaultTheatre.ini` section `[/Script/TheatreRender.TheatreRenderSettings]`, 2026-10-01**, Project Settings → Plugins → Theatre Render): `ResolutionMode` = `FitWidth` (default) \| `FitHeight` \| `Explicit`; `ResolutionAnchor` (int, default 1920; natural value for `FitHeight` is 1080); `ExplicitResolution` (`FIntPoint`, `Explicit` only); `bRoundToEven` (default true). **FitWidth:** W = anchor, H = anchor × vAp/hAp rounded to even. **FitHeight:** H = anchor, W from the aspect. **Explicit:** fixed W×H. The **resolved** size is written into the manifest per shot (ADR 58 `output.resolution`, provenance `output.resolutionPolicy`); the child never reads `UTheatreRenderSettings`. | ~~Warn when the camera filmback aspect differs from 16:9 by more than 1%.~~ Evidence: the spike rendered 1920×1080 through `cam_sc_01` (hAp 24.89 mm, vAp 10.41 mm, aspect 2.391, the same on all 5 sc_01 cameras); CineCamera constrain-aspect letterboxed it with about 138 px black bands top and bottom (spike frame `.Layer1.0350.jpeg`). sc_01 now resolves to 1920×804 **[PROVEN by S5, 2026-10-01: `FitWidth`, anchor 1920, no bands]**. **Constrain-aspect stays ON in every mode:** it is a no-op when the aspects match and a visible failure, not silent reframing, when they do not. **Rejected alternative (recorded):** turn constrain-aspect off and render 16:9. UE would fill the frame by extending the vertical FOV beyond the filmback, showing content outside the composed frame with no error. Rounding: "rounded to even" is taken as `round(H/2)*2`, so 1920 × 10.41/24.89 = 803.06 → 804; the residual aspect error (1920/804 = 2.388 vs 2.391, about 0.13%) is under 1 px of letterbox, which V14(c) treats as within tolerance. Preflight: V14. |
+| Sampling | **Spatial 1, temporal 1 (ruled), shutter `FrameCenter` (Q11 RULED 2026-09-30, "agreed"; ~~`FrameOpen`~~ [SUPERSEDED]).** No temporal-sample motion blur in v1. AA method: **PROPOSED, open**; S6/S7 inform it. Engine post-process (velocity) motion blur on or off: ~~**OPEN**~~ **RULED 2026-10-01 (lead: "configurable please"): configurable via `UTheatreRenderSettings::bMotionBlur`, DEFAULT OFF; off sets `r.MotionBlurQuality 0` at `SetByCode` priority and restores it after the run; the resolved value is `preset.motionBlur` in the manifest (ADR 58).** It does not change the sample times under FrameCenter (the two offsets cancel, S-A), but MRQ still derives both offsets from `MotionBlurAmount` (`MovieGraphCoreTimeStep.cpp:723-737`), so the float-residual caveat in S-A applies if that amount is not the default. | *Superseded 2026-09-28 row: "Spatial 1, temporal 8, AA override none, shutter FrameOpen — Determinism + motion blur. Cost is 8 × AnimatePrims per frame; spike S7 measures. Fallback: temporal 1 + TSR."* The sub-frame ruling wins. |
+| Warm-up | 32 engine warm-up frames, ~~`bEmulateMotionBlur = false` (`MovieGraphWarmUpSettingNode.h:41, 58`; the true branch evaluates a non-integer time, §4)~~ **first-frame emulation ON (`bEmulateFirstFrameMotionBlur = true`, the default graph's value), RULED (lead, 2026-09-30: "agreed")**, held at the first frame (§4) | Lumen/TSR history comes from the shot's own content only. ~~Emulation off was mutually exclusive with holding at the first frame~~ (with it off, warm-up walks back into the previous shot, `MovieGraphCoreTimeStep.cpp:178-183`; spike frame 361 ghosted from cross-shot TAA). The emulation's discarded non-integer sample is snapped by the data source (§4). **[2026-10-01, RULED "go ahead and prime the frames": 2 PRIMING frames per shot. The MRQ range is `[first-2, last]`, every stage time is clamped to >= `first`, the priming files (numbered below `first`) are deleted, and on each priming OUTPUT frame the data source runs `FlushRenderingCommands()` then `GShaderCompilingManager->FinishAllCompilation()`. Priming alone did NOT fix the corrupt first-frame depth/normal; the flush did (time-based async shader compilation). Child constants, not manifest fields (ADR 58). Open: the deletion conflicts with ADR 59 "never delete files" (ADR 59, "Implementation conflicts").]** |
 | Handles | 0 | Handles would read neighbouring shots on the scene stage. |
 | Burn-ins, audio | Off | Non-goals |
 | Preview movie | `MovieRenderPipelineMP4Encoder` (Runtime, `MovieRenderPipeline.uplugin:80-85` [verified 2026-09-30]) H.264. ProRes only if the ProRes plugin is enabled. | optional |
@@ -713,8 +896,25 @@ wrappers or `pxr` in `TheatreRender/Private`, which is RTTI-confined like `Theat
 - **AC3' definition (Q3, accepted):** take two renders with same-files-in on the same machine and driver. **Every
   decoded channel of every EXR is pixel-identical** (e.g. `oiiotool --diff` failthresh 0). EXR headers are excluded.
   The Cryptomatte manifest attribute is compared separately for equality.
-- If spike S6 shows Lumen/GPU nondeterminism, the fallback would be a tolerance on beauty only (exact on depth,
-  normal and crypto). **That fallback still needs a lead ruling (OPEN).**
+- ~~If spike S6 shows Lumen/GPU nondeterminism, the fallback would be a tolerance on beauty only (exact on depth,
+  normal and crypto). **That fallback still needs a lead ruling (OPEN).**~~
+- **Q3 RULED 2026-10-01 (lead: "1. agree" to the recommendation after S6): AC3''.**
+  - **S6 evidence** (shot 361..601 rendered twice, `render_spike/Tools/exr_diff.py` / `exr_diff_stats.py`): depth and normal
+    BIT-IDENTICAL from frame 363 on; snaps identical (one, at 361.499). Beauty is NOT bit-identical: frame 450 has about 12%
+    of pixels differing, mean |d| about 0.001-0.003 linear (about 0.3% of value), p99 < 0.01, max 0.07, as fine per-pixel noise
+    on lit surfaces plus one sky blob (probably the template's VolumetricCloud): stochastic temporal lighting
+    (Lumen / VSM / TSR), not exposure. Theatre on vs off differs by at most 0.02 (same envelope). So timing, animation and
+    geometry are deterministic; shading is not, without changing the look.
+  - **AC3'':** non-lighting AOVs (depth, normal, any other non-lighting pass) and timing are bit-identical (decoded channels,
+    headers excluded, as AC3'); **beauty is within a tolerance**. Proposed tolerance (the numbers are the main agent's, recorded as
+    proposed, not independently chosen by the lead): per-pixel |d| <= 0.1 and mean |d| <= 0.005, linear.
+  - **Rejected alternative:** force determinism (Lumen off, fixed exposure, fixed cloud seed). It breaks parity with the lead's
+    editor look.
+  - **Caveats (not resolved):**
+    - The tolerance was measured on the OLD display-referred beauty (max value 0.77). Beauty is now scene-linear (values can
+      exceed 1.0), so an absolute |d| <= 0.1 means something different; **re-measure on the scene-linear output**.
+    - The frame-361/362 depth/normal differences came from the first-frame bug that priming plus the shader flush fixed
+      (§2026-10-01 findings). S6 was not re-run after the fix, so "bit-identical from the first frame" is unproven.
 - Paths: all paths are relative to `project.rootPath`, the only machine-specific value. A farm worker remaps that one
   field. Absolute `T:` paths inside USD layers are out of scope (CLAUDE.md: sweep refs are absolute).
 
@@ -737,6 +937,10 @@ The stock new-process executor offers nothing here: only a return code, and canc
   a successful render can exit 0xC0000005 after the log closes. The parent decides success from the child's completion
   marker (written before quit), and treats the exit code as secondary. "Anything else is a crash" is therefore unsafe on
   its own.]
+  **[2026-10-01: the completion marker is `render_result.json` (ADR 59), proven in S5/S7. The post-success teardown crash
+  persists (`EXCEPTION_ACCESS_VIOLATION 0x0`, observed exit 3) and is an ACCEPTED KNOWN ISSUE. Contradiction: exit 3 on a
+  SUCCESSFUL run collides with the contract above, where 3 = validation mismatch, so the parent must read the marker first.
+  Delivery of the real codes 2 and 4 (forced validation failure / forced cancel) is still unproven (S1c).]**
 - The final state is written to `render_status.json`. The editor opens the folder only on 0, **and** only when
   `render_status.json` says `state=done`, as a belt-and-braces guard against the S-E race (PROPOSED).
 - **AC9:** the editor never blocks. Launch is `bLaunchDetached`; all polling is on a ticker. **Risk:** GPU contention,
@@ -777,7 +981,7 @@ The stock new-process executor offers nothing here: only a return code, and canc
 |---|---|
 | Security | Manifest paths are resolved under `project.rootPath`. The child refuses any output dir outside `{RootPath}/{proj}/renders/{seq}/{shot}/` (~~`{shotDir}/render/`~~ [SUPERSEDED 2026-09-30, Q9]). No shell interpolation: `CreateProc` with a quoted argument string. |
 | Observability | The child writes an absolute log into `v###/render.log` (`-abslog`). The editor surfaces the last status message and the log path on failure. The data source logs every clamp once per shot, and every snapped sub-frame time with its residual (S-A, whole-frame rule). |
-| Performance | Two processes each hold the stage (2× RAM/VRAM). ~~F1 skel bake at load.~~ [F1 obsolete, editor route.] ~1.5 min editor boot per render (accept for v1, measure in S7; paid once per Render click because shots run sequentially in one child). Temporal cost is now 1× `AnimatePrims` per frame (temporal = 1). |
+| Performance | Two processes each hold the stage (2× RAM/VRAM). ~~F1 skel bake at load.~~ [F1 obsolete, editor route.] ~~Roughly 1.5 min editor boot per render (accept for v1, measure in S7; paid once per Render click because shots run sequentially in one child).~~ **[S7 MEASURED 2026-10-01: about 42 s fixed per child process; about 47-70 ms/frame at 1920x804 on the blockout scene; paid once per Render click (one child for N shots). Heavier assets, Lumen quality and a cold DDC / shader cache are NOT measured.]** Headless is acceptable with a startup flash (<= 1 s) and a ~5 s slow-task dialog (lead: "6. yes"). Temporal cost is now 1× `AnimatePrims` per frame (temporal = 1). |
 | Farm room | Manifest + provenance + relative paths + an exit-code contract are farm-ready. Submission itself is not built. |
 | Agent surface | None (non-goal). No `theatre_dispatch` handler. |
 
@@ -789,12 +993,12 @@ The stock new-process executor offers nothing here: only a return code, and canc
 |---|---|---|
 | 1 | Time base | **Resolved from source + ruled** (§4). Both bases carried, derived from clip metadata. Inclusive end **RULED n+1 (Q4, 2026-09-30)**. Sub-frame **RULED**; mechanism **RULED via Q11** (FrameCenter, "agreed"); float-residual caveat OPEN (S-A). |
 | 2 | ActiveCamera type | **Resolved:** `FString` prim path (`TheatreShots.h:92-94`). Render camera = `cam_<scope>`, **ACCEPTED (Q1)**. |
-| 3 | AC3 | **Resolved:** bit-identical is impossible (F3). **AC3' ACCEPTED (Q3).** GPU determinism → spike S6; the tolerance fallback is OPEN. |
+| 3 | AC3 | **Resolved:** bit-identical is impossible (F3). **AC3' ACCEPTED (Q3).** GPU determinism → spike S6; ~~the tolerance fallback is OPEN~~ **AC3'' RULED 2026-10-01 ("1. agree")**. |
 | 4 | Child executor / DataSourceClass | **Resolved:** custom executor via `-MoviePipelineLocalExecutorClass`, no queue, no Sequence required (§6). Exit-code delivery → phase-0 (S-E). |
 | 5 | Reproducibility | **Resolved (design):** manifest + provenance hashes + single root (§9). |
 | 6 | `v###` race | **Resolved:** `CreateDirectory` is not exclusive (`WindowsPlatformFile.cpp:1798`, `|| ERROR_ALREADY_EXISTS`), so claim by rename (`MoveFileW`, `:1218`) (ADR 59) [verified 2026-09-30]. |
 | 7 | fps | **Resolved:** TCPS == FPS == 24 enforced; tick res 24000 (§4). |
-| 8 | Cryptomatte by prim path | **Partially.** Default naming is actor label / component name (`MoviePipelineObjectIdUtils.h:113-205`, `Private/` [verified 2026-09-30]). Component names are prim *names* made unique (`USDGeomXformableTranslator.cpp:538-543` [verified 2026-09-30]). Prim path is recoverable via `AUsdStageActor::GetSourcePrimPath` (`USDStageActor.h:313` [verified 2026-09-30]). The stock node is `final` (S-F). Mechanism = spike S4; naming = ADR 60; ship-without-mattes fallback = **Q10 OPEN**. |
+| 8 | Cryptomatte by prim path | **Partially.** Default naming is actor label / component name (`MoviePipelineObjectIdUtils.h:113-205`, `Private/` [verified 2026-09-30]). Component names are prim *names* made unique (`USDGeomXformableTranslator.cpp:538-543` [verified 2026-09-30]). Prim path is recoverable via `AUsdStageActor::GetSourcePrimPath` (`USDStageActor.h:313` [verified 2026-09-30]). The stock node is `final` (S-F). Mechanism = spike S4; naming = ADR 60; ship-without-mattes fallback = **Q10 OPEN**. **[2026-10-01: S4 DEFERRED to doc 63; ADR 60 naming RATIFIED, mechanism deferred.]** |
 | 9 | TheatreMeshTranslator | **Resolved, ACCEPTED (Q2)** (F2). No editor-only API use was found (grep: none). The real issue is that it is unnecessary for correctness. |
 | 10 | Existing stage actor / helper actors | **Resolved:** one → repoint, many → refuse (§6). ~~Theatre helper classes are in Editor modules, so they are missing in `-game` (load warnings only, no rendering).~~ [WRONG under the editor route, 2026-09-30: Theatre Editor modules load in the child if Theatre is enabled, so the helper classes exist. Whether their cards/marks/path helpers can appear in a PIE render (AC6 "no viewport UI") needs the S3 visual A/B to confirm.] The render map is **DEFERRED (Q6)**, §7. The helper LevelSequence cannot be suppressed, only kept unevaluated (§3). |
 | 11 | Progress / cancel | **Resolved (default):** file channel (§10). |
@@ -811,18 +1015,26 @@ State after 2026-09-30:
 
 - **Closed:** Q1, Q2, Q3 (base), Q5, Q7 accepted; ~~Q8 accepted~~ **Q8 REVERSED 2026-09-30 (Q8': derived resolution, configurable; see §8 and V14)**; Q4 ruled n+1; **Q11 ruled** (FrameCenter, "agreed");
   **Q9 ruled** (`renders/` outside `publish/`, `{shot}/v###`, plain directory).
-- **Deferred:** Q6, to be revisited before P4 (**pulled forward to a Phase 0 input by the editor-route ruling**; still DEFERRED status-wise).
+- ~~**Deferred:** Q6, to be revisited before P4 (**pulled forward to a Phase 0 input by the editor-route ruling**; still DEFERRED status-wise).~~ [Q6 RULED 2026-10-01.]
+- **State after 2026-10-01 (supersedes the "Still OPEN" list below where they differ):**
+  - **Ruled/closed:** ADRs 58/59/60 ratified (60 naming only); the Phase 0 gate is **GO**; Q3 (AC3''), Q6, beauty colour,
+    EXR conventions, motion blur, headless. S4 DEFERRED (doc 63).
+  - **Still OPEN:** Q10 (what v1 ships without S4). The 2026-10-01 implementation conflicts with ADR 59 "never delete / never
+    overwrite" (priming-file deletion, spike `bOverwriteExistingOutput = true`, the EXR rewrite's in-place replacement). Re-measure
+    the beauty tolerance (S6) on scene-linear output. (Scene-linear and the EXR conventions are now verified, above.)
+  - **ACCEPTED KNOWN ISSUES (lead):** `EditorLayout.ini` restore/write-back; un-audited `Saved/` writes; post-success teardown
+    crash; S3 bone-level parity not done; S4 deferred.
 - **Ruled 2026-09-30 (after the above):** child route = editor mode + PIE ("it will *have* to be the editor route."); shot-wise only ("i would prefer that, at all times, we are able to render only shot-wise"; interpretation confirmed "you got em all right"). Editor-route risks are the main agent's recommendations (see "Editor-route consequences").
 - **Still OPEN:**
   - ~~Q9 (renders under `publish/`).~~ [RULED 2026-09-30]
-  - Q10 (ship without prim-path mattes if S4 fails).
-  - The Q3 tolerance fallback after S6.
+  - Q10 (ship without prim-path mattes if S4 fails). [Still OPEN; S4 DEFERRED, doc 63.]
+  - ~~The Q3 tolerance fallback after S6.~~ [RULED 2026-10-01, AC3''.]
   - ~~**New:** the S-A mechanism. It needs a ruling on PROPOSED (a) vs a literal reject of `InTime`, which refuses
     every frame.~~ [RULED via Q11.] **Remaining:** the S-A float-residual caveat (offsets cancel exactly only when
     the tick arithmetic is exact); spike S3d decides whether a tolerance or the old option (a) needs a ruling.
   - ~~**New (not ruled):** whether `renders/` needs a backup/sync policy and the `T:`-identity guard (ADR 59).~~
     **RULED 2026-09-30:** "renders never gets backed up"; "network-drive check: not necessary" (ADR 59 Consequences).
-  - **New:** engine velocity motion blur on or off in v1 (§8).
+  - ~~**New:** engine velocity motion blur on or off in v1 (§8).~~ [RULED 2026-10-01: configurable, default off.]
 - **New phase-0 items** (plan 61 to own the rows):
   - The `cam_<scope>` SetTime-only motion check (§3).
   - Runtime confirmation that no player evaluates the helper sequence (§3).
