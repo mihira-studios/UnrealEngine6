@@ -880,6 +880,103 @@ resolver, UI) exists.
   - The probe shows the "Theatre Render - ... - shot i/5 - frame f/F" window, topmost, from about 36 s.
   - Startup flash on cor.uproject: the main editor and USD Stage Editor windows were visible about 2 s (20-21 s),
     a little longer than the spike's ≤ 1 s. It falls under the accepted flash ruling ("6. yes"). Recorded, not chased.
+- **Lead rulings, 2026-10-01 ("agree with both your decisions"):**
+  - The Render click renders ALL shots for now; the shot-pick popup comes in P5.1.
+  - On finish, show a notification with a link and do NOT auto-open the folder (this changes P4.5's "open folder on
+    exit 0").
+- **Lead, 2026-10-01:** "render button was greyed out" (P1.3 visual: PASS). "i can't check the settings page from
+  theatre as we have turned off access to it. we'll need to come up with our own version of the settings page, but
+  that's a call for later, not now."
+  - A Theatre-native settings page for `UTheatreRenderSettings` is DEFERRED. Until then the values are edited in
+    `DefaultTheatre.ini`.
+- **Plugin parity (Theatre.exe vs child on cor.uproject):**
+  - Diffed the `LogPluginManager: Mounting` lists. Sources: Theatre.exe `Engine/Source/Programs/TheatreEditor/Saved/Logs/TheatreEditor.log`
+    (`-showprojectpath=...cor.uproject`), and the child's `renders/sc_01/sh001/v002/render.log`. Theatre.exe mounts 192,
+    the child 324.
+  - **11 only in Theatre.exe:** ContextualAnimation, DataRegistry, GameplayAbilities, GameplayInteractions,
+    LiveLinkControlRig, MovieSceneAnimMixer, NavCorridor, SmartObjects, TargetingSystem, UAFMirroring, WorldConditions
+    (the Target.cs locomotion/content set).
+    - The only visible effect in the child: one TheatreLocomotion SmartObjects asset that the asset registry could not
+      read. None of them is on the USD translation or MRQ path.
+  - **143 only in the child:** EnabledByDefault engine plugins (cor.uproject does not set DisableEnginePluginsByDefault).
+    They are editor tooling, source control, telemetry, online and media, with no render effect found.
+    - DECISION: leave them. Disabling EnabledByDefault plugins under content risks breaking references, for no
+      rendering gain.
+  - **FIX PROVEN:** a sh004 render on cor.uproject with `-EnablePlugins=<the 11>` (`render_spike/Tools/p3_plugin_parity_test.ps1`):
+    - all 11 mount (335 total), EXIT 0 in 64 s, 121/121 complete;
+    - unknown-custom-version assets: 0.
+    - **P4.5 obligation:** the launcher passes `-EnablePlugins=` built from the lead editor's own enabled plugins
+      (`IPluginManager::GetEnabledPlugins()`), so the child is always a superset of the lead's editor. It logs the list.
+  - Pre-existing noise, present in BOTH logs and not caused by the child:
+    - PythonScriptPlugin's pip version-check errors (16 vs 18);
+    - PixelStreaming2 "Cannot set target window";
+    - an ensure: native gameplay tag `Foley.Event.Jump` defined in the Editor-type Theatre module
+      (`NativeGameplayTags.cpp:41`; 3 in Theatre.exe). The foley path is unused per memory; removing it is a cleanup
+      candidate, not a render item.
+### 2026-10-01 — Phase 4 BUILT (lead: "go for phase 4"); awaiting the lead's Theatre.exe build + click test
+- **New module `TheatreRenderEditor`** (Editor; `Theatre.uplugin`).
+  - Depends on Theatre + TheatreRender.
+  - It does nothing in a render child.
+  - It registers `FTheatreRenderLauncher` as `ITheatreRenderLauncher`, so the timeline Render button becomes live.
+  - `ITheatreRenderLauncher` gained a virtual destructor.
+- **`TheatreRender/Public/TheatreRenderUsdChecks.h`** (pxr in Private):
+  - `ReadCameraFilmback` (live composed stage, value clips included; time-variance across the window);
+  - `IsCameraOnStage` (shot root opened LoadNone);
+  - `LayerHasTimeSamplesOnPrim` (cam_<scope> baked into the clip);
+  - `LiveLayerDiffersFromDiskBeyondSubLayers`;
+  - `ClaimVersionDir` (ADR 59 claim per shot).
+  - TheatreRender now publicly depends on UnrealUSDWrapper, for the FUsdStage forward declarations only.
+- **The launcher flow** (`TheatreRenderEditor/Private/TheatreRenderLauncher.cpp`):
+  1. **Pre-save checks:**
+     - V1 (no open shot) and V2 (CanLeaveCurrentShot);
+     - MVL_PROJECT / MVL_SCOPE are set;
+     - V3: exactly one loaded stage actor, root `…/{proj}/publish/sequences/{seq}/{seq}_scene.usda`; RootPath is
+       derived from it and must equal UTheatreStageSettings::RootPath;
+     - V12: child exe `Engine/Binaries/Win64/UnrealEditor.exe`, project from `-showprojectpath=` (else
+       `<PackagesRoot>/<MVL_PROJECT>/<MVL_PROJECT>.uproject`);
+     - the dirty-layer plan;
+     - V10 / V11 warnings.
+  2. **V4 save.** Saves dirty, non-anonymous, non-session layers. Each one must be under RootPath, otherwise refuse.
+     - **NEVER the scene root.** exit_shot rewrites its subLayerPaths in memory and never saves it
+       (`exit_shot.py:85-98`), so it is always dirty in scene view.
+     - Instead, `LiveLayerDiffersFromDiskBeyondSubLayers` must be false. Any other unsaved root edit REFUSES the
+       render, because the child reads the root from disk.
+     - **MY DECISION; this replaces plan P4.2's literal "save every dirty layer", which would have published the
+       clips insert.**
+  3. **Post-save checks + manifest:**
+     - V8 24/24;
+     - V5 `ReadClipWindows` on the saved clips layer;
+     - per shot: the window found by resolved clip path; V7 lay / edits not newer than the clip; V6 ActiveCamera
+       on the shot root and cam_<scope> time-sampled in the clip; V14 filmback (time-varying refuses, unauthored
+       falls back to 16:9 with a warning, Explicit mismatch > 0.5% warns) → `ResolveOutputResolution`;
+     - stageActor tokens copied from the live actor.
+  4. **Claim every shot's `v###`, THEN write the manifest into each.** The writer's output must first pass
+     `ParseManifest`. Claimed versions are never deleted on a later failure.
+  5. **Launch, detached:**
+     - stock UnrealEditor.exe on the lead's project, `-TheatreRenderManifest=<first shot v###>`,
+       `-EnablePlugins=<this editor's enabled plugins>`, `-abslog=<first shot v###>/render.log`;
+     - the command line is logged;
+     - polled at 2 Hz;
+     - a pending notification with progress ("sh002 (2/5) frame 40/241") and a Cancel button (writes
+       `cancel.request`; TerminateProc after 60 s and writes `state=killed` for unfinished shots);
+     - on exit it reads every `render_result.json` and shows a success/fail notification with an "Open renders
+       folder" hyperlink (no auto-open, RULED).
+  - All errors are aggregated and named per shot. Failures go to the Output Log and a notification (first 6 shown).
+- **Tests:** 10/10 PASS on cor.uproject. New: `Theatre.Render.Editor.ClaimVersionDir` (v001 / v002, junk ignored,
+  the max wins, no staging left) and `Theatre.Render.Editor.RootLayerGuard` (a clean layer, a sublayer-only insert
+  and a real edit all report correctly).
+- **Known gaps:**
+  - `render.log` lives only in the first shot's `v###` (one child, one log).
+  - V7 checks lay / edits only, not take layers newer than the clip.
+  - The editor-side flow is NOT exercised end to end: it needs the lead's Theatre.exe (rebuild for the new module)
+    and a click.
+- **END-TO-END VERIFIED BY THE LEAD (2026-10-01): "sweet this works!"**
+  - Render clicked in the lead's Theatre.exe (scene view, cor sc_01). The launcher resolved the project from
+    `-showprojectpath=` (cor.uproject) and the child from `Engine/Binaries/Win64/UnrealEditor.exe`.
+  - **5 shots complete in 165 s** (sh001 361/361 in 25.6 s render … sh005 121/121). No layers needed saving.
+    1 warning: V10.
+  - **V10 always fires in Theatre.exe:** its scratch level is always dirty and never rendered. I proposed DROPPING
+    V10 as noise; awaiting the lead.
 - **NOT yet exercised:**
   - a shot failing mid-run while the next one still renders;
   - a never-save violation;

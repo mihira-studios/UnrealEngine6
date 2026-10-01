@@ -22,6 +22,8 @@ class UTheatreScene;
 class ITheatreRenderLauncher : public IModularFeature
 {
 public:
+	virtual ~ITheatreRenderLauncher() = default;
+
 	static FName GetModularFeatureName()
 	{
 		static const FName FeatureName(TEXT("TheatreRenderLauncher"));

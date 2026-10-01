@@ -80,6 +80,11 @@
 			"Name": "TheatreRender",
 			"Type": "UncookedOnly",
 			"LoadingPhase": "PostEngineInit"
+		},
+		{
+			"Name": "TheatreRenderEditor",
+			"Type": "Editor",
+			"LoadingPhase": "PostEngineInit"
 		}
 	],
 	"Plugins": [

@@ -35,6 +35,7 @@ public class TheatreRender : ModuleRules
 				"Core",
 				"CoreUObject",
 				"DeveloperSettings", // UTheatreRenderSettings (public header)
+				"UnrealUSDWrapper",  // UE::FUsdStage forward declarations (TheatreRenderUsdChecks.h)
 			}
 		);
 
@@ -63,7 +64,6 @@ public class TheatreRender : ModuleRules
 				"UEOpenExr",
 
 				// USD (USDStageActor.h's transitive set; same as Theatre.Build.cs and the spike)
-				"UnrealUSDWrapper",
 				"USDStage",
 				"USDSchemas",
 				"USDClasses",
