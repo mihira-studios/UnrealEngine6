@@ -8,6 +8,7 @@
 #include "Blocking/TheatreNavDrive.h"	// spike Part 0a: ADR 32 D4 polyline drive
 #include "Blocking/TheatreNavGroup.h"	// formation baseline: ADR 35 D2 measurement
 #include "TheatreStatics.h"
+#include "TheatreRenderChild.h"
 #include "IPythonScriptPlugin.h"
 #include "Interfaces/IPluginManager.h"
 #include "HAL/FileManager.h"
@@ -307,7 +308,18 @@ void FTheatreModule::StartupModule()
 			"the PhysicsAsset generation cost."));
 	}
 
-	ImportTheatrePythonModules();
+	// Importing theatre_dispatch regenerates theatre_api.pyi / theatre_tools.json in the plugin's Content when a lib
+	// is newer - a render child doing that concurrently with the lead's editor races a git-tracked file. The render
+	// path runs no Python, so a render child skips the import outright. Everything above (the physics-asset CVar,
+	// the camera derived-data hook) stays: it changes how the stage translates, and the render must match the editor.
+	if (TheatreRenderChild::IsRenderChild())
+	{
+		UE_LOG(LogTemp, Display, TEXT("[render child] Theatre Python modules NOT imported."));
+	}
+	else
+	{
+		ImportTheatrePythonModules();
+	}
 
 	// Phase F (doc 55 PF8/PF9): push the persistent GenAnim/nav solver settings INTO their existing
 	// Theatre.Nav.*/Theatre.Nav.Corner.* CVars at ECVF_SetByProjectSetting. Deliberately once, here, at

@@ -106,7 +106,18 @@ void STheatreAgentChat::Construct(const FArguments& InArgs)
 				.Padding(6.f, 0.f, 0.f, 0.f)
 				[
 					SNew(STextBlock)
-					.Text(LOCTEXT("AgentThinking", "Agent is thinking..."))
+					.Text(this, &STheatreAgentChat::GetBusyText)
+				]
+				// With no total cap by default, Stop is the way out of a runaway request.
+				+ SHorizontalBox::Slot()
+				.AutoWidth()
+				.VAlign(VAlign_Center)
+				.Padding(10.f, 0.f, 0.f, 0.f)
+				[
+					SNew(SButton)
+					.Text(LOCTEXT("Stop", "Stop"))
+					.ToolTipText(LOCTEXT("StopTip", "Abort the request. Work the agent already did on the stage is not undone."))
+					.OnClicked(this, &STheatreAgentChat::HandleStopClicked)
 				]
 			]
 		]
@@ -205,6 +216,44 @@ FReply STheatreAgentChat::HandleSendClicked()
 	return FReply::Handled();
 }
 
+FText STheatreAgentChat::GetBusyText() const
+{
+	// Only claims "still working" once the host has actually said so; a host that never heartbeats keeps
+	// the plain indicator rather than a counter that implies liveness we have no evidence of.
+	if (bHeartbeatSeen)
+	{
+		const int32 Elapsed = FMath::FloorToInt(FPlatformTime::Seconds() - BusyStartSeconds);
+		return FText::Format(LOCTEXT("AgentStillWorking", "Agent is still working ({0}s)"), FText::AsNumber(Elapsed));
+	}
+	return LOCTEXT("AgentThinking", "Agent is thinking...");
+}
+
+FReply STheatreAgentChat::HandleStopClicked()
+{
+	if (!bIsAgentBusy)
+	{
+		return FReply::Handled();
+	}
+
+	// Serial first: CancelRequest may fire the completion delegate re-entrantly, and that delegate must see
+	// itself as stale so it neither reports "Request failed" nor clears a newer request's busy flag.
+	++RequestSerial;
+	if (ActiveCancelled.IsValid())
+	{
+		*ActiveCancelled = true;
+		ActiveCancelled.Reset();
+	}
+	if (ActiveRequest.IsValid())
+	{
+		ActiveRequest->CancelRequest();
+		ActiveRequest.Reset();
+	}
+	bIsAgentBusy = false;
+	bHeartbeatSeen = false;
+	AppendMessage(FAgentChatMessage::ERole::System, TEXT("Request stopped."));
+	return FReply::Handled();
+}
+
 bool STheatreAgentChat::IsSendEnabled() const
 {
 	if (bIsAgentBusy)
@@ -271,6 +320,22 @@ void STheatreAgentChat::SyncFromHistory()
 
 STheatreAgentChat::~STheatreAgentChat()
 {
+	// With no total cap, a request outliving its panel has no Stop anywhere, and a reopened panel starts not-busy, so a
+	// second run could start against the same stage. Closing the panel is a Stop. Serial first, exactly as in
+	// HandleStopClicked. The cancel flag - not the serial - is what the completion checks here: WeakSelf no longer
+	// pins inside the destructor, so only the flag tells a synchronous completion to write nothing.
+	++RequestSerial;
+	if (ActiveCancelled.IsValid())
+	{
+		*ActiveCancelled = true;
+		ActiveCancelled.Reset();
+	}
+	if (ActiveRequest.IsValid())
+	{
+		ActiveRequest->CancelRequest();
+		ActiveRequest.Reset();
+	}
+
 	if (HistoryChangedHandle.IsValid())
 	{
 		if (UTheatreAgentChatHistory* History = GetChatHistory())
@@ -292,8 +357,18 @@ namespace
 		}
 	}
 
+	// Per-request stream state: how much of the cumulative response we've
+	// already consumed, and any partial trailing line waiting for its '\n'.
+	struct FStreamState
+	{
+		int32 ConsumedChars = 0;
+		FString PartialLine;
+		// Set by a `heartbeat` line; the progress callback drains it into the panel.
+		bool bSawHeartbeat = false;
+	};
+
 	// Translate one parsed NDJSON event into a chat-history entry.
-	void HandleEvent(const TSharedPtr<FJsonObject>& Event)
+	void HandleEvent(const TSharedPtr<FJsonObject>& Event, FStreamState& State)
 	{
 		if (!Event.IsValid())
 		{
@@ -302,7 +377,13 @@ namespace
 		FString Type;
 		Event->TryGetStringField(TEXT("type"), Type);
 
-		if (Type == TEXT("assistant_text"))
+		if (Type == TEXT("heartbeat"))
+		{
+			// Keep-alive from the host: it resets the idle timer just by having arrived. Deliberately no
+			// history entry. Any OTHER unknown type falls through every branch and is ignored.
+			State.bSawHeartbeat = true;
+		}
+		else if (Type == TEXT("assistant_text"))
 		{
 			FString Text;
 			Event->TryGetStringField(TEXT("text"), Text);
@@ -367,14 +448,6 @@ namespace
 		}
 	}
 
-	// Per-request stream state: how much of the cumulative response we've
-	// already consumed, and any partial trailing line waiting for its '\n'.
-	struct FStreamState
-	{
-		int32 ConsumedChars = 0;
-		FString PartialLine;
-	};
-
 	// Drain newly-arrived bytes from the response, parse complete lines as
 	// JSON events, and dispatch them. Idempotent across repeated calls.
 	void DrainAvailable(const FHttpResponsePtr& Response, FStreamState& State)
@@ -404,7 +477,7 @@ namespace
 			TSharedRef<TJsonReader<>> Reader = TJsonReaderFactory<>::Create(Line);
 			if (FJsonSerializer::Deserialize(Reader, Event) && Event.IsValid())
 			{
-				HandleEvent(Event);
+				HandleEvent(Event, State);
 			}
 		}
 		State.PartialLine = MoveTemp(Combined);
@@ -421,10 +494,12 @@ void STheatreAgentChat::DispatchPrompt(const FString& Prompt)
 	//    HttpReceiveTimeout, ~30s by default). Without this the connection
 	//    drops mid-stream the first time Anthropic takes more than 30s to
 	//    produce a chunk, even though the total budget is hours.
-	const float Timeout = GetDefault<UTheatreAgentSettings>()->TimeOut;
-	Request->SetTimeout(Timeout);
-	Request->SetActivityTimeout(Timeout);
-	Request->SetURL(GetDefault<UTheatreAgentSettings>()->ChatBackendUrl);
+	// They are separate settings: a long-but-alive run (host heartbeating) must
+	// not hit a total cap, while a silent host is still cut off by the idle one.
+	const UTheatreAgentSettings* Settings = GetDefault<UTheatreAgentSettings>();
+	Request->SetTimeout(Settings->GetEffectiveTotalTimeOut());	// 0 = no total timer
+	Request->SetActivityTimeout(Settings->GetEffectiveIdleTimeOut());
+	Request->SetURL(Settings->ChatBackendUrl);
 	Request->SetVerb(TEXT("POST"));
 	Request->SetHeader(TEXT("Content-Type"), TEXT("application/json"));
 	Request->SetHeader(TEXT("Accept"), TEXT("application/x-ndjson"));
@@ -453,16 +528,47 @@ void STheatreAgentChat::DispatchPrompt(const FString& Prompt)
 	// many bytes we've already parsed and any partial trailing line.
 	TSharedPtr<FStreamState, ESPMode::ThreadSafe> State = MakeShared<FStreamState, ESPMode::ThreadSafe>();
 
+	TWeakPtr<STheatreAgentChat> WeakSelf = StaticCastSharedRef<STheatreAgentChat>(AsShared());
+	const uint32 Serial = ++RequestSerial;
+	bHeartbeatSeen = false;
+	BusyStartSeconds = FPlatformTime::Seconds();
+	ActiveRequest = Request;
+	TSharedPtr<bool, ESPMode::ThreadSafe> Cancelled = MakeShared<bool, ESPMode::ThreadSafe>(false);
+	ActiveCancelled = Cancelled;
+
 	Request->OnRequestProgress64().BindLambda(
-		[State](FHttpRequestPtr Req, uint64 /*BytesSent*/, uint64 /*BytesReceived*/)
+		[WeakSelf, State, Serial, Cancelled](FHttpRequestPtr Req, uint64 /*BytesSent*/, uint64 /*BytesReceived*/)
 		{
+			if (*Cancelled)
+			{
+				return;
+			}
+			TSharedPtr<STheatreAgentChat> Live = WeakSelf.Pin();
+			if (Live.IsValid() && Live->RequestSerial != Serial)
+			{
+				return;	// abandoned by Stop
+			}
 			DrainAvailable(Req->GetResponse(), *State);
+			if (Live.IsValid() && State->bSawHeartbeat)
+			{
+				State->bSawHeartbeat = false;
+				Live->bHeartbeatSeen = true;
+			}
 		});
 
-	TWeakPtr<STheatreAgentChat> WeakSelf = StaticCastSharedRef<STheatreAgentChat>(AsShared());
 	Request->OnProcessRequestComplete().BindLambda(
-		[WeakSelf, State](FHttpRequestPtr, FHttpResponsePtr Response, bool bSuccess)
+		[WeakSelf, State, Serial, Cancelled](FHttpRequestPtr, FHttpResponsePtr Response, bool bSuccess)
 		{
+			if (*Cancelled)
+			{
+				return;	// stopped, or the panel closed; nothing may reach history
+			}
+			TSharedPtr<STheatreAgentChat> Live = WeakSelf.Pin();
+			if (Live.IsValid() && Live->RequestSerial != Serial)
+			{
+				return;	// the user stopped this request; HandleStopClicked already reported it
+			}
+
 			// Final flush — any line that arrived in the very last chunk
 			// without a trailing newline still needs to be processed.
 			DrainAvailable(Response, *State);
@@ -473,13 +579,15 @@ void STheatreAgentChat::DispatchPrompt(const FString& Prompt)
 				TSharedRef<TJsonReader<>> Reader = TJsonReaderFactory<>::Create(Tail);
 				if (FJsonSerializer::Deserialize(Reader, Event) && Event.IsValid())
 				{
-					HandleEvent(Event);
+					HandleEvent(Event, *State);
 				}
 			}
 
-			if (TSharedPtr<STheatreAgentChat> Live = WeakSelf.Pin())
+			if (Live.IsValid())
 			{
 				Live->bIsAgentBusy = false;
+				Live->bHeartbeatSeen = false;
+				Live->ActiveRequest.Reset();
 			}
 
 			if (!bSuccess || !Response.IsValid())

@@ -21,6 +21,7 @@ class SWidgetSwitcher;
 enum class ETheatreAgentChatRole : uint8;
 enum class ETheatreConclusionRating : uint8;
 struct FTheatreAgentChatEntry;
+class IHttpRequest;
 
 /**
  * One selectable answer to a clarification question.
@@ -273,7 +274,13 @@ private:
 	FText GetActionLabel() const;
 	bool IsActionEnabled() const;
 	FReply HandleActionClicked();
-	
+
+	/** Abort the in-flight request and return the pill to idle. The host's work is NOT undone. */
+	void CancelAgentRequest();
+
+	/** The busy pill's text: streamed line if any, else "Still working (Ns)" once heartbeating, else "Thinking...". */
+	FString GetBusyDisplayText() const;
+
 	/** True when the input holds something worth sending. */
 	bool HasPendingInput() const;
 
@@ -393,6 +400,17 @@ private:
 	int32   HiddenMessageCount   = 0;
 
 	bool    bIsAgentBusy         = false;
+
+	/** The request DispatchPrompt started; held so Stop can cancel it. Reset when it completes or is cancelled. */
+	TSharedPtr<IHttpRequest, ESPMode::ThreadSafe> ActiveRequest;
+	/** Bumped on send and on cancel. A completion whose serial no longer matches belongs to an abandoned
+	 *  request and must not touch the busy state of a newer one. */
+	uint32  RequestSerial        = 0;
+	/** Cancel flag shared with the active request's callbacks; readable without the widget (see STheatreAgentChat.h). */
+	TSharedPtr<bool, ESPMode::ThreadSafe> ActiveCancelled;
+	double  BusyStartSeconds     = 0.0;
+	/** Set by the first `heartbeat` line of the current request. */
+	bool    bHeartbeatSeen       = false;
 	bool    bStatusAnimRunning   = false;
 	bool    bIsDismissing        = false;
 	bool    bDismissTimerRunning = false;

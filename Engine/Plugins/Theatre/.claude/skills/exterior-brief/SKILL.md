@@ -79,9 +79,15 @@ Work through these in order. Skip any the request answers.
   - Give concrete options, and mark the one you'd pick.
   - At most seven calls. The flora question depends on the environment type, so ask it
     last.
-- **Director not reachable mid-task:** end with `report(status="needs_ruling")`. Put
-  every open question in it, numbered with options. Give the flora question for the
-  likeliest environment type, and say that it depends on question 4.
+- **Director not reachable mid-task:** end with `report(status="needs_ruling")`, with every
+  open question in one reply.
+  - Put each question in `report.questions` as its own card: a short question, two to four
+    concrete options (`label` and `value`), and your `recommended` value.
+  - The plan and the reasoning go in `details`.
+  - Cards can't depend on each other, so give the flora card for the likeliest environment
+    type and say in its question that it assumes that type.
+  - The director can only click an option or "let the agent decide". Never offer an option
+    that needs typing ("you give the extent").
 - **Answers of "you choose":** those become stated defaults, and each one goes in the
   report.
 
@@ -102,6 +108,8 @@ Work through these in order. Skip any the request answers.
     to the director before placing.
   - Dense detail belongs in and around the action sub-areas and inside the wide shots'
     view. Thin it out elsewhere.
+- **Structures.** A building, hut or wall in the set is one asset, with a removable facade
+  or roof as its own asset only when the brief asks for it (`set-asset-structure`).
 - **Clearance.**
   - `check_layout` doesn't count one foliage placement overlapping another: canopies
     overlap in nature.

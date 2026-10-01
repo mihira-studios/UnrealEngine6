@@ -2,6 +2,7 @@
 
 
 #include "TheatreStatics.h"
+#include "Statics/TheatreStageRefreshLibrary.h"
 
 #include "IPythonScriptPlugin.h"
 #include "PythonScriptTypes.h"
@@ -1030,12 +1031,16 @@ void UTheatreStatics::RefreshStage(AUsdStageActor* Stage)
 {
 	if (!Stage)
 		return;
-	
-	const FString RootLayerPath = Stage->GetUsdStage().GetRootLayer().GetRealPath();
-	if (RootLayerPath.IsEmpty())
-		return;
-	
-	Stage->SetRootLayer(RootLayerPath);
+
+	// This used to call SetRootLayer(<the loaded root's own real path>), which AUsdStageActor::SetRootLayer
+	// early-returns on (USDStageActor.cpp:2444-2453: the path points at the already-loaded root), so the toolbar
+	// Refresh button never did anything. Now it re-translates the stage the actor already holds in memory: no layer
+	// is reopened, reloaded or saved, so unsaved edits survive. The opt-in disk reload lives in stagelib.refresh_stage.
+	FString Message;
+	if (!UTheatreStageRefreshLibrary::RetranslateStageActor(Stage, Message))
+	{
+		UE_LOG(LogTemp, Warning, TEXT("Refresh Stage: %s"), *Message);
+	}
 }
 
 void UTheatreStatics::EnterShotDesign(const FString& StagePath)

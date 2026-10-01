@@ -138,11 +138,11 @@ UE uses Z-up/cm — coordinate conversion is handled in `theatre_py/python/utils
 
 ## Sequence Layer Layout & Skel Binding
 
-A sequence is composed from a **scene root** that sublayers a **clips layer** (value-clip orchestration) over a **master** (rig/asset assembly). Each shot is its own layer stack pulled in via value clips.
+A sequence is composed (at runtime — see the note below the tree) from a **scene root** that sublayers a **clips layer** (value-clip orchestration) over a **master** (rig/asset assembly). Each shot is its own layer stack pulled in via value clips.
 
 ```
 sequences/{seq}/
-  {seq}_scene.usda            subLayers = [{seq}_scene_clips.usda, master/{seq}_master.usda]
+  {seq}_scene.usda            on disk: subLayers = [master/{seq}_master.usda] only (see note below)
   {seq}_scene_clips.usda      pure Usd.ClipsAPI orchestration ("set1": assetPaths/active/times/manifest)
   {seq}_scene_manifest.usda   value-clip manifest — time-sampled attrs only (rotations, translations)
   master/{seq}_master.usda    rig/prop/env payloads + STATIC skel binding (see below)
@@ -150,6 +150,15 @@ sequences/{seq}/
   {shot}/lay/layout/{ver}/    ..._lay_{ver}.usda (sublayers ..._edits.usda) — per-shot anim payloads + static overrides
   {shot}/clip/{seq}_{shot}_clip.usda   flattened lay → the value-clip asset registered in scene_clips
 ```
+
+**The clips layer is NOT sublayered into `{seq}_scene.usda` on disk.** Verified 2026-09-30 on `cor/sc_01`: the
+file sublayers only master and authors no start/endTimeCode. `stagelib.update_master_clips` writes
+`[scene_clips, master]` only when it *creates* the scene layer (`update_master_clips.py:150-155`); an existing file
+is left as-is. Opening `{seq}_scene.usda` alone therefore composes the **static master — no animation, no error**.
+To assemble the real scene (lead, 2026-09-30): open `{seq}_scene.usda`, then sublayer `{seq}_scene_clips.usda`
+into it at index 0, on top of master — in memory, and do not save it. Do the insert **before** handing the layer
+to an `AUsdStageActor` (`FindOrOpen` → insert → keep the layer object alive → `SetRootLayer`); inserting into an
+already-loaded stage relies on the stage actor's sublayer-insert resync, which is unproven for this path.
 
 **Skel-binding responsibility split (hard rule — do not remix):**
 

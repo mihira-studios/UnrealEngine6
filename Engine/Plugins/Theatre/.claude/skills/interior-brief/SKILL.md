@@ -39,6 +39,10 @@ Work through these in order. Skip any the request answers.
    - Which wall or walls the camera mostly shoots *from*.
    - Which walls may be **wild**: removable, so a camera can stand where the wall is.
    - Whether a ceiling is needed. Low angles and wides see it; most coverage doesn't.
+   - **Always offer "no wild walls"**: the shell stays one asset, and cameras stand inside
+     or shoot through the openings. Recommend it unless the request talks about shooting,
+     coverage or camera placement; a request for "an apartment" wants the apartment, not
+     a kit of walls (`set-asset-structure`).
 4. **The action.**
    - Where in the room the action happens, and how many characters are in it.
    - That zone and the path into it stay clear of furniture.
@@ -47,10 +51,13 @@ Work through these in order. Skip any the request answers.
    - **Propose the list, don't invent it.** Offer your proposed pieces with sizes, for
      example "sofa 220 × 90 × 85 against the east wall, coffee table 120 × 60 × 45 in
      front of it".
-   - Offer these options:
+   - Offer concrete alternatives, for example:
      - use the list;
-     - use the list minus some pieces;
-     - the director gives their own list.
+     - the list minus the set dressing (hero pieces only);
+     - the shell only, no furniture yet.
+
+     The director answers by clicking an option and can't type a list of their own. A
+     different list arrives as a later message.
    - Mark which pieces the action touches (hero pieces). Those need true dimensions; set
      dressing can be approximate.
    - **Never add a piece the director didn't confirm.**
@@ -61,27 +68,33 @@ Work through these in order. Skip any the request answers.
   - Use `ask_director`, one question per call.
   - Give each question concrete options with numbers, and mark the one you'd pick.
   - At most six calls: combine what's left rather than interviewing.
-- **Director not reachable mid-task:** end with `report(status="needs_ruling")`. Put
-  every open question in it, numbered, each with its options, so one reply answers them
-  all.
+- **Director not reachable mid-task:** end with `report(status="needs_ruling")`, with every
+  open question in one reply.
+  - Put each question in `report.questions` as its own card: a short question, two to four
+    concrete options (`label` and `value`), and your `recommended` value.
+  - The plan and the reasoning go in `details`.
+  - The director can only click an option or "let the agent decide". Never offer an option
+    that needs typing ("you give the size").
 - **Answers that come back as "you choose":** those become stated defaults. Every default
   goes in the report, with its number.
 
 ## Building it
 
-- **Shell.** Build **each wall as its own draft**: a slab-shaped cube, about 15 cm thick.
-  Place each one on its own.
-  - A wild wall is then one `remove_placeholder` away.
-  - `check_layout` then measures furniture against thin walls instead of against one box
-    that encloses the whole room.
-  - The floor is a slab under everything.
-  - Build a ceiling only if the brief asked for one.
+- **Shell.** Build the structure as **one asset** (`set-asset-structure`): the floor slab
+  under everything, every wall (slab-shaped cubes, about 15 cm thick) and the ceiling, in
+  one draft, placed once.
+  - **Each wild wall is its own asset**, so it is one `remove_placeholder` away. Only the
+    walls the brief named go wild; the rest stay in the shell.
+  - `check_layout` measures a shell by its parts, so furniture is checked against the
+    walls, not against the box around the room. Never `ignore` the shell.
+  - Build a ceiling only if the brief asked for one. It is part of the shell, unless the
+    brief made it wild.
 - **Openings.**
   - A door is a gap between wall parts.
   - Windows are `frame` parts tiled into the wall, never stretched (`blockout-assembly`).
 - **Furniture.** Make each piece its own small draft, placed on its own, so the director
-  can move it later. Build it from axis-aligned cube and cylinder parts at the confirmed
-  size.
+  can move it later. Repeated pieces (chairs) share one draft, placed once each. Build
+  them from axis-aligned cube and cylinder parts at the confirmed size.
 - **Clearance.**
   - Furniture may stand against a wall or next to another piece, so run
     `check_layout(min_gap_cm=0)`: interpenetration still blocks the report.
@@ -92,5 +105,5 @@ Work through these in order. Skip any the request answers.
 
 - The brief as received, in numbers.
 - Every default taken.
-- The wild walls.
+- The assets made: the shell, the wild walls (if any) and the furniture.
 - The action zone.

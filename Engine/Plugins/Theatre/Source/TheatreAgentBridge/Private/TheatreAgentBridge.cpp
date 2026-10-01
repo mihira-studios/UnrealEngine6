@@ -2,6 +2,7 @@
 
 #include "TheatreAgentBridge.h"
 #include "TheatreAgentSettings.h"
+#include "TheatreRenderChild.h"
 
 #include "HttpServerModule.h"
 #include "IHttpRouter.h"
@@ -269,6 +270,14 @@ namespace
 
 void FTheatreAgentBridgeModule::StartupModule()
 {
+	// A render child shares the machine with the lead's editor, which already holds ToolBridgePort. Binding here
+	// would either fail or, worse, steal the agent's tool calls. No token minting either - that writes a file.
+	if (TheatreRenderChild::IsRenderChild())
+	{
+		UE_LOG(LogTheatreAgentBridge, Display, TEXT("Render child (-TheatreRenderManifest): agent bridge NOT started."));
+		return;
+	}
+
 	StartHttpServer();
 }
 

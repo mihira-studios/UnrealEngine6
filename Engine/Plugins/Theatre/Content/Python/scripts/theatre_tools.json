@@ -3067,6 +3067,30 @@
       "x-lib": "querylib"
     },
     {
+      "name": "validate_blockout_plan",
+      "description": "Check a blockout plan WITHOUT touching the stage, and return exactly what\nbuild_blockout_plan would build.\n\nA plan (format \"blockout_plan/1\", UE cm, X right / Y forward / Z up, yaw in\ndegrees about +Z) has `types` (each a set of elements in its own frame: box,\nmass, slab, wall with openings) and `instances` placing types into the site.\nInstances of one type share one draft: built once, placed N times.\n\nArgs:\n    plan:     The plan object.\n    kit_root: The BlockoutKit directory (holding kit.json). Defaults to\n              $THEATRE_BLOCKOUT_KIT_DIR.\n\nReturns:\n    {\"ok\": bool,                 # False when any issue is an error\n     \"validator\": \"validate_blockout_plan@<version>\",\n     \"issues\": [{\"severity\": \"error\"|\"warning\", \"code\", \"message\",\n                 \"element\"?, \"hint\"?}],\n     \"counts\": {\"types\", \"drafts\", \"parts\", \"instances\", \"placements\"},\n     \"estimate\": {\"build_seconds\", \"basis\"},\n     \"fingerprint\": str,         # digest of what would be built\n     \"expanded\": {\"drafts\": [...], \"placements\": [...]},\n     \"kit_version\": str}\n\nErrors block a build; warnings are for the director. Refused in P0 with their\nown codes: domain blocks, scatter, polygon slabs, arch fills, non-axis-aligned\nwalls and non-orthogonal yaw inside a type.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "plan": {
+            "type": "object"
+          },
+          "kit_root": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "plan"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "querylib"
+    },
+    {
       "name": "add_shot_clip",
       "description": "This only runs when we need to add a shot clip, which will *only* happen if we invoke\nthis via the AddShot routine.\n\nWe first create the shot lay/layout layers, along with the shot.usda file in their requisite\nspaces. We then do a cursory flatten of the layout layer (which will be generated empty atp)\nand then add this flattened clip to the scene_clips.usda. This will be updated when we edit\nthe shot in the shot context, and save the shot/exit out of the shot and back into the scene mode.\n\nArgs:\n    scene_root_path:    Absolute path to the {seq}_scene.usda\n    shot_name:          Name of the shot\n    master_start:       The start frame of the master clips (usually 0.0)\n    shot_start:         The start frame of the shot (usually 1001)\n    shot_end:           The end frame of the shot (1001 + n, where n is the duration)\n    shot_cam:           The camera prim to use for the shot. In case this is blank we will find the first available camera.\nReturns:\n    Absolute path to the scene clips file.",
       "parameters": {
@@ -3181,6 +3205,60 @@
           "master_path",
           "skel_root_path",
           "asset_usda_path"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "stagelib"
+    },
+    {
+      "name": "build_blockout_plan",
+      "description": "Build a validated blockout plan onto a stage: every type becomes an assembly\ndraft (created, all parts authored, saved ONCE), and every instance places its\ntype's draft(s) as `<tag>_<N>` prims in `draft` state, yawed as planned.\n\nRefuses, before anything is written, when the plan has any validation error,\nwhen expected_fingerprint doesn't match, or when kit_version disagrees with\nthe kit's kit.json.\n\nArgs:\n    plan:                 The blockout_plan/1 plan (see validate_blockout_plan).\n    stage_path:           The Sequence/Shot USD file to place onto.\n    ruler:                The previz-scale ruler record for the drafts, as\n                          create_assembly_draft takes it.\n    proj_root:            The local project root (drafts and dprim copies land\n                          under it).\n    proj_name:            Project code, e.g. 'bb3'.\n    kit_version:          Must equal kit.json's kitVersion; None reads it.\n    kit_root:             The BlockoutKit directory; defaults to\n                          $THEATRE_BLOCKOUT_KIT_DIR.\n    expected_fingerprint: validate_blockout_plan's fingerprint for this plan.\n\nReturns:\n    {\"plan_id\", \"fingerprint\", \"validator\",\n     \"drafts\": [{\"draft_id\", \"draft_layer\", \"parts\", \"reused\"}],\n     \"placements\": [{\"index\", \"tag\", \"type\", \"prim_paths\", \"location_cm\",\n                     \"yaw_deg\"}],\n     \"elements\": {\"<type>.<element>\": [\"<draft root>/<part>\", ...]},\n     \"draft_layer_saves\": int, \"edit_target\": str,\n     \"scale_flags\": [...], \"warnings\": [...]}\n\nRaises:\n    ValueError:   an invalid plan, a fingerprint or kit-version mismatch.\n    RuntimeError: a draft already holds different parts, or a placement\n                  failed part-way (the message lists what was placed).",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "plan": {
+            "type": "object"
+          },
+          "stage_path": {
+            "type": "string"
+          },
+          "ruler": {
+            "type": "object"
+          },
+          "proj_root": {
+            "type": "string"
+          },
+          "proj_name": {
+            "type": "string"
+          },
+          "kit_version": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "kit_root": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "expected_fingerprint": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "plan",
+          "stage_path",
+          "ruler",
+          "proj_root",
+          "proj_name"
         ],
         "additionalProperties": false
       },
@@ -3579,6 +3657,26 @@
           "parent_prim_path",
           "asset_name"
         ],
+        "additionalProperties": false
+      },
+      "x-lib": "stagelib"
+    },
+    {
+      "name": "refresh_stage",
+      "description": "Rebuild the UE actors/components the USD stage actor generated.\n\nMUTATING: destroys and respawns every UE actor/component/asset binding the\nstage actor generated. Confirm with the user first (HITL rule for\nstage-mutating calls).\n\nModes:\n  * \"retranslate\" (default): re-translate from the stage ALREADY IN MEMORY.\n    NEVER TOUCHES DISK: no USD layer is opened, reloaded or saved, and\n    every unsaved edit is kept. Use it when USD edits (agent or artist)\n    are correct in the stage but did not show up, or show up wrong, in\n    the viewport.\n  * \"reload_from_disk\": CAN DISCARD UNSAVED EDITS. Re-reads layers from\n    disk to pick up changes made by another process (Maya, Houdini, a\n    second editor), then retranslates. It first checks every layer it\n    would reload -- every pinned theatre_py layer, every non-session\n    layer in the stage's layer stack, and every asset layer the stage\n    composes through references, payloads or value clips -- and if ANY\n    has unsaved edits it REFUSES, reloads nothing, and returns the dirty\n    list. Only discard_unsaved=True (a real bool, not a string) overrides\n    that, and then those edits are lost for good. Order: pinned layers,\n    then the stage's layer-stack layers, then asset layers, then\n    retranslate. Session and anonymous layers are never reloaded. Asset\n    layers behind an UNLOADED payload are not composed, so they are not\n    reloaded; anything composed but not reloaded is listed in\n    not_reloaded_used_layers.\n\nRetranslate keeps the stage actor's time, purposes, load set and edit\ntarget. It drops the editor selection of generated actors, closes the\nSequencer on the stage's generated LevelSequence, and invalidates any\nreference to a generated component. Do not run it during a camera or\nVCam take recording.\n\nCarries no spatial values. Every path returned is a layer identifier.\n\nArgs:\n    mode: \"retranslate\" or \"reload_from_disk\".\n    discard_unsaved: reload_from_disk only. True discards unsaved edits in\n        the layers being reloaded instead of refusing. Must be a bool.\n\nReturns:\n    {\n      \"mode\": str,\n      \"reloaded_layers\": [identifier, ...],  # in reload order\n      \"dirty_layers\": [{\"path\": str, \"source\": \"pinned\"|\"layer_stack\"|\"asset\"}, ...],\n      \"refused\": bool,        # True: nothing was reloaded or retranslated\n      \"retranslated\": bool,\n      \"reload_failures\": [{\"path\": str, \"reason\": str}, ...],\n      \"skipped_layers\": [{\"path\": str, \"reason\": str}, ...],\n      \"not_reloaded_used_layers\": [identifier, ...],\n      \"message\": str,\n    }\n\nRaises:\n    ValueError: unknown mode.\n    TypeError: discard_unsaved is not a bool.\n    RuntimeError: no stage actor, or (reload_from_disk) the actor's stage\n        has no on-disk root or cannot be found in this process.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "mode": {
+            "type": "string",
+            "default": "retranslate"
+          },
+          "discard_unsaved": {
+            "type": "boolean",
+            "default": false
+          }
+        },
+        "required": [],
         "additionalProperties": false
       },
       "x-lib": "stagelib"

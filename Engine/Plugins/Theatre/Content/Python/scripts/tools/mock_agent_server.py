@@ -60,6 +60,23 @@ def _stream_clarification(wfile, questions: list, delay: float):
                   "clarification": {"questions": questions}})
 
 
+def _stream_long(wfile, text: str, every: float, duration: float):
+    """Long-running turn: a heartbeat line every `every` s for `duration` s, then text + final.
+
+    every <= 0 sends NOTHING for the whole duration - the way to test the panel's idle cutoff.
+    Each line is flushed by _line, which is what resets the panel's idle timer.
+    """
+    start = time.monotonic()
+    if every <= 0:
+        time.sleep(duration)
+    else:
+        while time.monotonic() - start < duration:
+            _line(wfile, {"type": "heartbeat"})
+            time.sleep(min(every, max(0.0, duration - (time.monotonic() - start))))
+    _line(wfile, {"type": "assistant_text", "text": text})
+    _line(wfile, {"type": "final", "status": "ok", "text": text})
+
+
 def _stream_error(wfile, message: str, delay: float):
     if delay > 0: time.sleep(delay)
     _line(wfile, {"type": "error", "text": message})
@@ -120,6 +137,7 @@ CONTROL_HTML = r"""<!DOCTYPE html>
   <div class="tab"         onclick="tab('tool')">With Tool Calls</div>
   <div class="tab"         onclick="tab('clarify')">Clarification</div>
   <div class="tab"         onclick="tab('error')">Error</div>
+  <div class="tab"         onclick="tab('long')">Long Run</div>
 </div>
 
 <!-- Normal Reply -->
@@ -172,11 +190,23 @@ CONTROL_HTML = r"""<!DOCTYPE html>
   <div class="status" id="st-error"></div>
 </div>
 
+<!-- Long Run -->
+<div class="panel" id="panel-long">
+  <label>Final reply text</label>
+  <textarea id="long-text" rows="3">Finished the long run.</textarea>
+  <label>Heartbeat every (s) <span style="color:#555">(0 = stay silent, to test the idle cutoff)</span></label>
+  <input type="text" id="long-every" value="15">
+  <label>Run duration (s)</label>
+  <input type="text" id="long-duration" value="200">
+  <button class="send-btn" onclick="send('long')">Send Long Run</button>
+  <div class="status" id="st-long"></div>
+</div>
+
 <script>
 let qi = 0;
 
 function tab(name) {
-  ['normal','tool','clarify','error'].forEach((n,i) => {
+  ['normal','tool','clarify','error','long'].forEach((n,i) => {
     document.querySelectorAll('.tab')[i].classList.toggle('active', n === name);
     document.getElementById('panel-'+n).classList.toggle('active', n === name);
   });
@@ -229,6 +259,11 @@ async function send(type) {
   } else if (type === 'error') {
     body.text = document.getElementById('error-text').value.trim();
     body.chunk_delay = 0;
+  } else if (type === 'long') {
+    body.text = document.getElementById('long-text').value.trim();
+    body.every = parseFloat(document.getElementById('long-every').value);
+    body.duration = parseFloat(document.getElementById('long-duration').value);
+    if (!body.text || isNaN(body.every) || isNaN(body.duration)) { status(type, 'Fill in text, interval and duration.', false); return; }
   }
 
   const r = await fetch('/respond', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body)});
@@ -322,8 +357,18 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-cache")
         self.end_headers()
 
-        if not _response_event.wait(timeout=300):
-            _line(self.wfile, {"type": "error", "text": "Mock timeout: no response chosen within 5 minutes."})
+        # Heartbeat while waiting on the control panel: the panel's idle timeout (default 120 s) would
+        # otherwise drop the request whenever you take longer than that to pick a response.
+        waited = 0.0
+        try:
+            while not _response_event.wait(timeout=15):
+                waited += 15
+                if waited >= 300:
+                    _line(self.wfile, {"type": "error", "text": "Mock timeout: no response chosen within 5 minutes."})
+                    return
+                _line(self.wfile, {"type": "heartbeat"})
+        except (BrokenPipeError, ConnectionResetError):
+            print("    Widget disconnected while waiting for the control panel.")
             return
 
         with _lock:
@@ -340,6 +385,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             elif rtype == "tool":          _stream_tool(self.wfile, resp.get("text", "OK."), delay)
             elif rtype == "clarification": _stream_clarification(self.wfile, resp.get("questions", []), delay)
             elif rtype == "error":         _stream_error(self.wfile, resp.get("text", "Error."), delay)
+            elif rtype == "long":          _stream_long(self.wfile, resp.get("text", "OK."),
+                                                        float(resp.get("every", 15)), float(resp.get("duration", 200)))
         except (BrokenPipeError, ConnectionResetError):
             print("    Widget disconnected before response completed.")
 
