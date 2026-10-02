@@ -2511,6 +2511,23 @@
       "x-lib": "querylib"
     },
     {
+      "name": "get_building_style",
+      "description": "Return one building style pack, as authored, plus its lint result.\n\nArgs:\n    style: The style id from list_building_styles, e.g. \"nyc_prewar_tower\".\n\nReturns:\n    The pack: {\"format\", \"style\", \"version\", \"title\", \"description\", \"provenance\",\n    \"walls\", \"storey\", \"facades\", \"zones\", \"roof\", ...}. Ranges read\n    {\"range\": [lo, hi]} and choices {\"choose\": [...]}; a plan's seed picks them.\n    Plus \"problems\": [str] (empty when the pack is usable).\n\nRaises:\n    ValueError: no such style (the message lists the installed ones).",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "style": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "style"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "querylib"
+    },
+    {
       "name": "get_composition_errors",
       "description": "Return the stage's composition errors \u2014 unresolved sublayers, payloads or\nreferences that failed to load.\n\nRead-only. An empty list means the stage composed cleanly. Entries do not\nmean the stage is unusable; they describe what is missing from it, which is\nusually an unreachable asset root rather than a broken scene.\n\nArgs:\n    stage_path: Absolute path to the .usda/.usd root stage file.\n\nReturns:\n    List of {\"message\": str, \"node\": str}. \"node\" is USD's reported site for\n    the error and is \"\" when USD does not supply one.",
       "parameters": {
@@ -2565,6 +2582,23 @@
           "stage_path",
           "prim_a",
           "prim_b"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "querylib"
+    },
+    {
+      "name": "get_district",
+      "description": "Return one district pack as authored, plus its lint result.\n\nArgs:\n    district: The district id from list_districts, e.g. \"bengaluru_bda_layout\".\n\nReturns:\n    The pack plus \"problems\": [str].\n\nRaises:\n    ValueError: no such district (the message lists the installed ones).",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "district": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "district"
         ],
         "additionalProperties": false
       },
@@ -2775,6 +2809,23 @@
       "x-lib": "querylib"
     },
     {
+      "name": "get_recipe",
+      "description": "Return one recipe pack as authored, plus its lint result.\n\nArgs:\n    recipe: The recipe id from list_recipes, e.g. \"pcc_pole_lt\".\n\nReturns:\n    The pack plus \"problems\": [str].\n\nRaises:\n    ValueError: no such recipe (the message lists the installed ones).",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "recipe": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "recipe"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "querylib"
+    },
+    {
       "name": "get_scene_snapshot",
       "description": "Return the scene-snapshot dict for the stage at stage_path.\n\nThe snapshot includes stage metadata, the full prim tree (with parent\nand children paths), scope-bucket attribution, local-space TRS in UE\ncm/quat form, plus camera intrinsics and light parameters. It is\ncached in-memory and on disk; pass force_refresh=True to skip both\ncaches.",
       "parameters": {
@@ -2873,6 +2924,17 @@
       "x-lib": "querylib"
     },
     {
+      "name": "list_building_styles",
+      "description": "List every installed building style pack.\n\nReturns:\n    [{\"style\", \"version\", \"title\", \"description\",\n      \"storeys\": [min, max] | None,      # the style's usual storey count\n      \"footprint\": str | None,           # what footprint suits it\n      \"not_yet\": [str],                  # signatures the builder can't express yet\n      \"requires_kit\": [str],\n      \"unsourced_numbers\": int,          # designer assumptions in the pack\n      \"usable\": bool, \"problems\": [str]}]  # a pack that fails its lint is listed, unusable\n\nRead one in full with get_building_style before planning with it.",
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "x-lib": "querylib"
+    },
+    {
       "name": "list_cameras_in_file",
       "description": "Open file_path as its own stage and return the absolute prim paths of\nevery UsdGeom.Camera-typed prim in it, walked via Usd.PrimRange from the\npseudo-root.\n\nUnlike find_skel_root_in_asset (which scopes to a payload target because\nTheatre assets have one canonical defaultPrim), this opens the WHOLE file\nunscoped: a DCC export can legitimately pack multiple shots' cameras with\nno single defaultPrim/payload-target convention to anchor on \u2014 that is\nexactly the multi-camera-per-export case this atomic exists to support\n(the retired create_camera_anim_take assumed exactly one camera per file;\nthis does not).\n\nRead-only. Does not modify, save, or cache anything beyond USD's own\nstage cache. Callers (e.g. import_camera_animation) require the caller to\npick ONE of the returned paths explicitly and pass it back as\nsource_prim_path \u2014 this function itself makes no selection and has no\n\"first camera\" concept.\n\nArgs:\n    file_path: Absolute path to a .usd/.usda file to inspect.\n\nReturns:\n    Sorted list of absolute prim path strings, e.g.\n    [\"/root/cam_hero\", \"/root/cam_wide\"]. Empty list if file_path won't\n    open or contains no cameras \u2014 never raises on \"no cameras found\",\n    only silently returns empty (an unopenable file is not this\n    function's problem to diagnose loudly; the caller's next step,\n    typically passing a path onward, will fail loudly on its own if the\n    file was genuinely bad).",
       "parameters": {
@@ -2902,6 +2964,17 @@
         "required": [
           "stage_path"
         ],
+        "additionalProperties": false
+      },
+      "x-lib": "querylib"
+    },
+    {
+      "name": "list_districts",
+      "description": "List every installed district pack.\n\nReturns:\n    [{\"district\", \"version\", \"title\", \"description\", \"plots\": [grid names],\n      \"section\", \"height_cap_cm\", \"projections\", \"mix\", \"usable\": bool, \"problems\": [str]}]",
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "required": [],
         "additionalProperties": false
       },
       "x-lib": "querylib"
@@ -2958,6 +3031,17 @@
         "required": [
           "stage_path"
         ],
+        "additionalProperties": false
+      },
+      "x-lib": "querylib"
+    },
+    {
+      "name": "list_recipes",
+      "description": "List every installed recipe pack.\n\nReturns:\n    [{\"recipe\", \"version\", \"title\", \"description\", \"category\",\n      \"params\": [names], \"anchors\": [names], \"footprint\": [w, d] | expression,\n      \"usable\": bool, \"problems\": [str]}]",
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "required": [],
         "additionalProperties": false
       },
       "x-lib": "querylib"

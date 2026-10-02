@@ -1,7 +1,8 @@
-# CHECKPOINT 2026-09-28 — Theatre Shot Render (planning only)
+# CHECKPOINT 2026-09-28 — Theatre Shot Render
 
-> **PAUSED by lead 2026-09-30 night ("pause this investigation for now ... we will resume again tomorrow").**
-> START AT "## PAUSE POINT 2026-09-30 — RESUME HERE" at the bottom of this file. Everything above it is history.
+> **CHECKPOINT 2026-10-02 (lead: "ok save this as a checkpoint please").** The Render button WORKS end to end in
+> Theatre.exe. START AT "## CHECKPOINT 2026-10-02 — RESUME HERE" at the very bottom of this file. Everything above it
+> is history (the 2026-09-30 pause point included).
 
 **State (original 2026-09-28 header, superseded; see pause point): PLANNED, NOT BUILT.** Lead instruction: "DO NOT BUILD ANYTHING YET". No source, Build.cs,
 .uplugin, content, or git touched. Next action = lead answers Q1–Q10 (Q4 + Q6 first), then fold
@@ -995,3 +996,82 @@ resolver, UI) exists.
 - The refresh premise is unproven: note whether retranslate or reload fixes the next "edit didn't show" case. A
   stale-cached-asset case may need a cache flush.
 - Viewport helper actors in the child (AC6) are to be confirmed by the S3 visual A/B.
+
+
+---
+
+## CHECKPOINT 2026-10-02 — RESUME HERE
+
+**State: Phases 1–4 BUILT; the Render button works end to end.** Lead, 2026-10-01: "sweet this works!".
+- Render clicked in the lead's Theatre.exe (scene view, cor sc_01) → **5 shots complete in 165 s**.
+- The child is stock `UnrealEditor.exe` on cor.uproject (from `-showprojectpath=`), with `-EnablePlugins=<the lead
+  editor's plugins>`.
+- Output: `C:\projects\cor\renders\sc_01\{shot}\v###`.
+- **NOTHING IS COMMITTED** in either repo (the lead's call). Phase 5 is not started.
+
+### What exists (detail in the dated sections above)
+- **`TheatreRender`** (UncookedOnly) — everything the child runs:
+  - manifest v1 + strict reader (ADR 58), clip-window resolver, `UTheatreRenderSettings`;
+  - USD preflight checks + `ClaimVersionDir`;
+  - `Private/Child/`: data source, code-built graph, EXR rewrite, shot runner (per-shot PIE + topmost preview
+    window), child driver (forced exit codes 10–14, per-shot `render_result.json` / `render_status.json` /
+    `render_provenance.json`, cancel);
+  - depends on UnrealEd; does NOT depend on Theatre.
+- **`TheatreRenderEditor`** (Editor) — `FTheatreRenderLauncher` (`ITheatreRenderLauncher`):
+  - preflight V1–V14 and the V4 save, which **never saves the scene root**. The root is always dirty in scene view
+    from exit_shot's in-memory clips insert, so a root edit beyond subLayers refuses the render instead;
+  - manifest from the live stage, claim-all-then-write, launch, 2 Hz poll, Cancel (60 s then kill),
+    success/fail notification with an "Open renders folder" link.
+- **`STheatreTimeline`**: Save → Render (Filmback icon). Disabled in shot view (RULED "fine for now") and when no
+  launcher is registered. All shots on click (RULED; the picker is P5.1).
+- **`Theatre`**: `ITheatreRenderLauncher.h`, `TheatreRenderChild.h`, and the S1d guards in Theatre / TheatreEditor /
+  TheatreAgentBridge.
+- **`Theatre.uplugin`** + **`TheatreEditor.Target.cs`**: the MRQ plugins and both new modules.
+- **Earlier same-branch work, also uncommitted:**
+  - the chat timeout (idle/total, cancel-on-destroy);
+  - `TheatreStageRefreshLibrary`;
+  - theatre_py `refresh_stage` / `layer_registry` / `ue_bridge` / tests.
+
+### Open decision — V10 (asked 2026-10-02, NOT answered)
+- V10 (doc 57 §7, ratified "warn") warns when the editor level has unsaved changes. In Theatre.exe that scratch
+  level is always dirty, so it fires on every click.
+- The child builds its own level from `RenderLevel` and never sees UE-level-only actors.
+- Options: drop it / **narrow it (MY RECOMMENDATION:** warn only when the level holds actors other than the USD
+  stage actor and the template's own) / keep it.
+
+### Next (in my recommended order)
+1. **Commit** (lead's call; suggested before Phase 5). Repos: the engine fork (Theatre plugin + Target.cs) and
+   theatre_py.
+2. **Phase 5:** the shot-pick popup (all ticked by default, never a range); progress + cancel in the timeline (today
+   they are in the notification only).
+3. **Untested paths:** a shot failing mid-run with the next still rendering; a never-save violation; the timeouts;
+   motion blur ON; a real-editor cancel.
+4. **Owed:**
+   - re-measure S6 on the scene-linear output, then set the AC3'' beauty tolerance;
+   - S3 bone parity (accepted known issue);
+   - `gen_theatre_api.generate()` for `refresh_stage`;
+   - the lead's tests of the chat-timeout / refresh changes (test docs in `.crew/`).
+5. **Cleanups:**
+   - V10 (above);
+   - delete the unused `Foley.Event.Jump` native gameplay tag (ensure in the Editor-type Theatre module on every
+     launch);
+   - copy `render.log` into every shot's `v###` (today only the first);
+   - V7 should also consider take layers.
+6. **Deferred by the lead:** a Theatre-native settings page for `UTheatreRenderSettings` (edit `DefaultTheatre.ini`
+   until then); S4 Cryptomatte (doc 63).
+
+### How to test (all authorized for the main agent)
+- **Build:**
+  `& "C:\dev\UnrealEngine\Engine\Build\BatchFiles\Build.bat" UnrealEditor Win64 Development "-Project=C:\deployments\packages\TheatreProjects\cor\cor.uproject" -WaitMutex`
+  - Theatre.exe (`TheatreEditor` target) is the LEAD's to build.
+- **Tests (10):**
+  `& "C:\dev\UnrealEngine\Engine\Binaries\Win64\UnrealEditor-Cmd.exe" "C:\deployments\packages\TheatreProjects\cor\cor.uproject" "-TheatreRenderManifest=C:/projects/cor/render_spike/Saved/s1d_dummy_manifest.json" -TheatreRenderNoChild "-ExecCmds=Automation RunTests Theatre.Render;Quit" -unattended -nullrhi -nosplash -nop4 "-ini:Engine:[/Script/PythonScriptPlugin.PythonScriptPluginSettings]:bRunPipInstallOnStartup=False"`
+- **Child without the editor**, from `C:\projects\cor\render_spike\Tools\`:
+  - `p3_render.ps1 [-Shots ...] [-MotionBlur]` (claims + manifest via `p3_make_manifest.ps1`, then one child on
+    cor.uproject);
+  - `p3_tamper_test.ps1` (expects exit 11);
+  - `p3_cancel_test.ps1` (expects exit 12);
+  - `p3_plugin_parity_test.ps1`;
+  - `attach_windows_probe.ps1` (visible-window timeline).
+- **Note:** `TheatreRenderLauncher.cpp` and `p3_make_manifest.ps1` were reported changed on disk after my last write
+  (2026-10-02). Re-read both before editing.

@@ -87,14 +87,173 @@ for a small edit, or for what the format below refuses.
 **Walls that meet** at a corner or a T are fine: run each centreline to the shared point.
 Doubled or crossing walls are errors.
 
+## Streets (P3a): a street is ONE object; never place its lots by hand
+For a street, write `streets: [...]` next to `types` and `instances`:
+
+```json
+"streets": [{"id": "market_road", "from": [0, 0], "to": [8000, 0], "seed": 11,
+             "district": "delhi_plotted_colony",
+             "sides": {"left":  {"mix": {"india_market_shophouse": 0.6, "delhi_builder_floor": 0.4},
+                                 "frontage": [600, 900], "depth": [1500, 2000]},
+                       "right": {"frontage": {"grid": "250sqm"}}},
+             "lots": {"left.4": {"type": "temple"}},
+             "furniture": [{"recipe": "pcc_pole_lt", "side": "both", "every": [3000, 3800], "offset": 30,
+                            "connect": {"anchor": "wire", "sag": 60}},
+                           {"recipe": "vending_cart", "side": "left", "every": [1800, 2600], "offset": 220}]}]
+```
+- **The street frame:** `from` → `to` is the street's centreline. `left` and `right` are as
+  seen walking from `from` to `to`.
+- **Lots:** cut from the `from` end, so lengthening a street never reshuffles them.
+- **What `resolved_streets` reports for each lot:** its style, seed, storeys and footprint.
+  Show the director the style histogram.
+- **District:** take it from `list_districts`. Its plot grids, setbacks, height cap and
+  projection caps (balconies, chhajjas) win over the style (D23). Without a district, give
+  `section`, `frontage` and `depth` yourself.
+- **Party walls are geometric:** a side is blank only where a neighbour stands within
+  5 cm. Bengaluru and Chennai setbacks make detached houses; Delhi plots build wall to wall.
+- **Furniture** comes from `list_recipes` (poles, lights, a DP transformer, bins, trees,
+  bus shelters, thelas, kiosks, bollards, speed humps).
+  - `side` is `left`, `right`, `both` or `road`.
+  - `offset` is cm from the kerb, and the recipe must fit the footpath.
+  - `connect` hangs wires between the recipes' anchors: aerial bunched cable, 10 cm thick.
+    It warns below the CEA 5.5 m clearance, or nearer a building than 1.2 m.
+- **Changing one building:** `lots: {"left.4": {...}}` takes a style, seed or storeys, a
+  hand-made `type`, or `{"type": null}` for an empty plot. Never move a built lot.
+- **Compliance:** `"compliance": "lax"` lets furniture and projections encroach (warned,
+  not refused) and leaves the district's height and projection caps unenforced. Use it when
+  the director wants a real, messy street. Never lecture the director about bye-laws.
+  Every Indian district defaults to lax: leave `compliance` out unless the director asks
+  for strict.
+- **Facade chaos:** each lot draws a front treatment from the district's `facade_mix`:
+  `windows`, `balconies`, `alternating`, `ends` or `middle`, sometimes with a plain top
+  floor. The card's lots name it (`facade`). `"facade_mix": {}` on a street turns it off.
+- **Junctions:** `junctions: [{"id", "at"}]`, and a street's `from` / `to` may name one.
+  Streets END at a junction, at right angles or straight through. List the main road first,
+  because it owns the corner lots.
+- **Limits:** at most 120 lots, and at most 600 s of build per plan. Every street confirms.
+
+## Recipes: custom objects
+A type can BE a recipe: `{"recipe": {"recipe": "tea_kiosk", "seed": 2, "params": {"w": 200}}}`.
+Pick it from `list_recipes` and read it with `get_recipe`. If no recipe fits, build the
+object from `elements` (box / mass / slab / wall); never invent a recipe's dimensions.
+
+## Building styles (P2s): start here for any building in a known tradition
+A **style pack** is a reviewed, sourced rule set for one building tradition. Name it, and the
+builder writes the grammar below for you:
+
+```json
+"shop_row": {"building": {"style": "nyc_prewar_tower", "seed": 3, "storeys": 12,
+                          "footprint": {"rect": [0, 0, 1200, 2400]}, "front": "south",
+                          "overrides": {"roof": {"height": 120}}}}
+```
+- **Pick from `list_building_styles`.** Read the pack with `get_building_style` before you
+  plan with it. It tells you the storey range, the footprint that suits it, and what it
+  can't express yet (`not_yet`).
+- **Never invent a style.** If none fits the brief, ask the director. A plausible-looking
+  "Chinese building" from your own idea of one is wrong in ways a sourced pack isn't.
+- **`seed`** picks within the pack's ranges. The same seed always gives the same building;
+  use different seeds for the siblings in a street.
+- **`overrides`** win over the pack:
+  - grammar fragments, e.g. `{"facades": {"sides": {"blank": true}}}` for party walls in a
+    row, or `{"roof": {"height": 120}}`;
+  - `storey_heights: {"-1": 400}` changes a storey's height. The storey COUNT is `storeys`.
+- **Facades are relative to `front`:** `front`, `back`, `sides`, `left`, `right` (as seen
+  from outside), and `court` for a courtyard.
+- **The validator returns the resolved building** under `resolved.<type>.building`. Show
+  the director that, not the style name.
+- **`style_unsourced`** lists the pack's designer assumptions. It's fine for previz; say so
+  if the director asks how authentic the building is.
+
+## Buildings (P2a/P2b): a type can BE a building
+For any building, use `"building"` instead of `elements`. **Never hand-write walls storey by
+storey.** The builder lays out piers, bands, windows, doors, slabs and the roof, with clean
+corners and seams on the storey grid:
+
+```json
+"tower": {"building": {
+  "footprint": {"rect": [0, 0, 1200, 1200]},
+  "storeys": [{"height": 450}, {"repeat": 9, "height": 320}],
+  "walls": {"thickness": 20}, "slab": 30, "plinth": 45, "front": "south",
+  "facades": {
+    "default": {"bays": {"count": 3}, "window": {"width": 200, "sill": 100, "head": 220}},
+    "south": {"ground": {"openings": [{"bays": [2, 2], "kind": "shopfront", "head": 360, "recess": 60}]}},
+    "east": {"blank": true}},
+  "roof": {"type": "parapet", "height": 90}}}
+```
+
+**Geometry:**
+- `footprint.rect` is the walls' **outer faces**.
+- `south` (−Y) and `north` (+Y) run the full width; `east` and `west` fit between.
+- Storeys run bottom to top; `{repeat: n, height}` gives n identical ones.
+- `sill` and `head` are measured from each storey's floor.
+- `plinth` raises the ground floor, and every ground-floor entrance gets steps.
+  `{"height": 60, "margin": 100}` makes it a platform that runs out past the walls.
+- `footprint.courtyard: [x0, y0, x1, y1]` builds a ring of four wings round an open court.
+  `facades.court` dresses the court side, and `wings.<side>` gives a wing its own
+  `storeys` / `roof` / `facades`.
+
+**Facades:**
+- `default`, overridden per facade.
+- `ground` is storey 1's rule.
+- `rules: [{"storeys": [a, b], ...}]` applies to a range of storeys (negative counts from
+  the top).
+- `bays` is `{count}` or `{spacing}`. A window must leave a ≥ 30 cm pier in its bay
+  (`min_pier`).
+- `blank: true` makes a party wall: no openings, and no courses.
+- `window.width_of_bay: 0.45` sizes a window as a share of its bay.
+- `course_above: {"height", "projection"}` puts a cornice, string course or chhajja on top of
+  the storey. It runs out over a corner where the next facade has one too.
+- `veranda: {"depth", "column"}` puts a row of columns in front of the facade, with a beam
+  over them.
+- `window.jharokha: {"projection"}` builds a projecting balcony window: a corbelled base,
+  posts and a canopy.
+
+**Openings** (`openings: [{"bays": [i, j], "kind": ...}]`) replace the windows of bays
+i..j. `bays` can also be `"middle"`, `"first"` or `"last"` (as seen from outside), `"odd"`,
+`"even"`, `"ends"`, or `"each"` (every bay that no other opening has taken):
+- kinds: `shopfront`, `door`, `double_door`, `shutter`, `gate`, `arch`, `arch_door`, and
+  `window` (the storey's window with keys changed, e.g. `{"kind": "window", "bays": "odd",
+  "sill": 0, "balcony": {"projection": 100}}` for balconies on alternate bays);
+- arched heads are built square until P2b.
+
+**Windows are closed:**
+- `frame` tiles plus a glass `plane` (`glazing: "none"` opts out).
+- `panes: 1` halves the frame count: use it on big buildings.
+
+**Doors:**
+- A closed leaf by default (`fill: "open"` swings it inward), with a projecting surround.
+- **Every building needs an entrance.** One is added to the front facade's middle bay if you
+  give none (`auto_entrance`). A shopfront counts as one, and has its own door inside its
+  glazing.
+
+**Roof:**
+- `flat` or `parapet`. Either can carry
+  `chhatris: {"at": "corners" | "front_corners" | "centre" | "front", "size", "height"}`.
+- `gable`, `hip` or `hip_gable` (a Chinese xieshan), with `pitch` (rise over half-span),
+  `overhang` (the eaves), `overhang_ends` (`0` makes a hard gable) and `ridge`
+  (`auto`, `x` or `y`).
+- A roof span over about 10 m trips the wedge's scale band (a warning, not an error).
+
+**Refused for now:** polygon footprints, onion domes, tiered roofs, `interior` (P1).
+
+**Modules:** a building is built as a modular kit of at most three kinds of module:
+- **ground** (storey 1), **mid** (the typical storeys) and **top** (the last storey and the roof);
+- each one is authored once **at its own base** (z from 0) and placed at every height that
+  repeats it, so a 10-storey tower is 3 drafts, with the mid module placed 4 times;
+- a storey that differs (another height, other openings) starts its own mid module.
+
+Never move, scale or edit one module's placement by hand: that breaks the stack. Change the
+plan and rebuild.
+
 ## What the compiler does for you
 
 - It splits each wall around its openings.
 - It cuts a `cube` or `slab` part longer than 10x its kit size into segments, so every
   solved scale stays in band.
 - It splits a type of more than 250 parts into several drafts, placed together.
-- It names drafts `<plan_id>_<type>_<hash>`. Rebuilding an unchanged type reuses its
-  draft, and a changed type gets a new one.
+- It names drafts `<plan_id>_<type>_<hash>` (a building's `<plan_id>_<type>_<module>_<hash>`).
+  Rebuilding an unchanged type reuses its draft, and a changed type gets a new one.
+- `counts.parts` is what gets authored; `counts.placed_parts` is what lands in the scene.
 
 ## Validation
 
