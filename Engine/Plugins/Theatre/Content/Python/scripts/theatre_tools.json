@@ -155,6 +155,105 @@
       "x-lib": "animlib"
     },
     {
+      "name": "author_camera_move_take",
+      "description": "Write a camera move onto an EXISTING camera as a new, active take.\n\nArgs:\n    stage_path:        Stage root .usda (the composed stage the shot is entered on).\n    layout_layer_path: The shot's `lay` layer .usda; the take is sublayered into it.\n    prim_path:         The camera, e.g. /world/sq01/cameras/cam_city_reveal. Must exist\n                       and be a UsdGeomCamera. Never cam_<scope>.\n    samples:           [{\"frame\": int, \"position\": [x,y,z], \"aim\": [x,y,z],\n                         \"focal_mm\": float, \"focus_distance_cm\": float}, ...]\n                       UE world cm, frames strictly increasing and SHOT-LOCAL. The\n                       orientation at each frame looks from position to aim (UE camera\n                       convention, up biased to +Z).\n    fps:               The frames' rate; must equal the stage's timeCodesPerSecond.\n    shot_frames:       [start, end] of the shot as Theatre holds it; every sample must\n                       sit inside it.\n    prefix:            Take family on disk (takes/<cam>/<prefix>/). \"niepce\" keeps agent\n                       takes apart from operator-recorded \"controller\" takes.\n\nReturns:\n    {\"take_path\", \"prim_path\", \"frames\": [first, last], \"samples\", \"fps\",\n     \"sampled\": [attribute names]}\n\nfocalLength is sampled only if the lens actually changes (save_animation's\n_track_varies); a fixed lens stays the camera's static value. focusDistance is always\nsampled.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "layout_layer_path": {
+            "type": "string"
+          },
+          "prim_path": {
+            "type": "string"
+          },
+          "samples": {
+            "type": "array"
+          },
+          "fps": {
+            "type": "number"
+          },
+          "shot_frames": {
+            "type": "array"
+          },
+          "prefix": {
+            "type": "string",
+            "default": "niepce"
+          }
+        },
+        "required": [
+          "stage_path",
+          "layout_layer_path",
+          "prim_path",
+          "samples",
+          "fps",
+          "shot_frames"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "animlib"
+    },
+    {
+      "name": "build_camera_move",
+      "description": "Create camera cam_name under /world/<scope>/cameras and give it the move as a new\n`niepce` take on the entered shot.\n\nArgs:\n    stage_path:             Stage root .usda.\n    cam_name:              The new camera's prim name. Never cam_<scope>; never an\n                            existing camera.\n    samples:                [{\"frame\": int, \"position\": [x,y,z], \"aim\": [x,y,z],\n                              \"focal_mm\": float, \"focus_distance_cm\": float}, ...]\n                            UE world cm, frames strictly increasing and inside the shot\n                            (shot-local: a shot starts at its own start frame, 1001). The\n                            orientation at each frame looks from position to aim (UE\n                            camera convention, up biased to +Z).\n    fps:                    The frames' rate; must equal the stage's timeCodesPerSecond.\n    horizontal_aperture_mm: Sensor width (no default: add_camera's would be full frame).\n    vertical_aperture_mm:   Sensor height.\n    f_stop:                 Optional, static.\n    clipping_far_cm:        Optional far clip (UE cm), static: a city-scale move needs more\n                            than USD's fallback 1e6 scene units.\n    shot:                   Theatre shot name (e.g. \"sh010\"). None = the entered shot;\n                            given, it must BE the entered shot. Agent hosts do not know\n                            Theatre's shot names (Niepce's plan ids are camera setups,\n                            not shots), so they omit it; the result says which shot.\n\nReturns:\n    {\"prim_path\", \"shot\", \"take_path\", \"frames\": [first, last], \"samples\", \"fps\",\n     \"sampled\": [attribute names], \"clipping_far_cm\"}",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "cam_name": {
+            "type": "string"
+          },
+          "samples": {
+            "type": "array"
+          },
+          "fps": {
+            "type": "number"
+          },
+          "horizontal_aperture_mm": {
+            "type": "number"
+          },
+          "vertical_aperture_mm": {
+            "type": "number"
+          },
+          "f_stop": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "default": null
+          },
+          "clipping_far_cm": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "default": null
+          },
+          "shot": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "stage_path",
+          "cam_name",
+          "samples",
+          "fps",
+          "horizontal_aperture_mm",
+          "vertical_aperture_mm"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "animlib"
+    },
+    {
       "name": "create_anim_take",
       "description": "Returns absolute path to the created take .usda.",
       "parameters": {
@@ -588,6 +687,39 @@
           "substeps",
           "mark_results",
           "warnings"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "animlib"
+    },
+    {
+      "name": "register_camera_take",
+      "description": "Adopt an existing, activated camera take file as a take on the CURRENT shot.\n\nArgs:\n    shot:        The entered shot's name; refused if it is not the current shot.\n    prim_path:   The camera the take animates. Never cam_<scope>.\n    take_path:   The take .usda (author_camera_move_take's take_path).\n    start_frame: First frame of the take, shot-local.\n    end_frame:   Last frame of the take, shot-local, inside the shot.\n\nReturns:\n    {\"shot\", \"prim_path\", \"take_path\", \"frames\": [start, end]}\n\nRaises:\n    RuntimeError: Theatre refused (see UTheatreCameraTakeLibrary::AdoptCameraTake);\n                  nothing changed in the editor.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "shot": {
+            "type": "string"
+          },
+          "prim_path": {
+            "type": "string"
+          },
+          "take_path": {
+            "type": "string"
+          },
+          "start_frame": {
+            "type": "integer"
+          },
+          "end_frame": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "shot",
+          "prim_path",
+          "take_path",
+          "start_frame",
+          "end_frame"
         ],
         "additionalProperties": false
       },
@@ -3480,7 +3612,7 @@
     },
     {
       "name": "validate_blockout_plan",
-      "description": "Check a blockout plan WITHOUT touching the stage, and return exactly what\nbuild_blockout_plan would build.\n\nA plan (format \"blockout_plan/1\", UE cm, X right / Y forward / Z up, yaw in\ndegrees about +Z) has `types` (each a set of elements in its own frame: box,\nmass, slab, wall with openings) and `instances` placing types into the site.\nInstances of one type share one draft: built once, placed N times.\n\nArgs:\n    plan:     The plan object.\n    kit_root: The BlockoutKit directory (holding kit.json). Defaults to\n              $THEATRE_BLOCKOUT_KIT_DIR.\n    base_placements: For an edit, the placements of the build this plan\n              revises: the result then carries \"diff\" (counts and tags of what\n              build_blockout_plan with the same base would change).\n    proj_root, proj_name: The project: its own style packs\n              ({proj_root}/{proj}/blockout/styles) load beside the library's, as\n              build_blockout_plan loads them. Omitted: the library only (or\n              $THEATRE_BLOCKOUT_PROJECT_STYLES).\n\nReturns:\n    {\"ok\": bool,                 # False when any issue is an error\n     \"validator\": \"validate_blockout_plan@<version>\",\n     \"issues\": [{\"severity\": \"error\"|\"warning\", \"code\", \"message\",\n                 \"element\"?, \"hint\"?}],\n     \"counts\": {\"types\", \"drafts\", \"parts\", \"instances\", \"placements\"},\n     \"estimate\": {\"build_seconds\", \"basis\"},\n     \"fingerprint\": str,         # digest of what would be built\n     \"expanded\": {\"drafts\": [...], \"placements\": [...]},\n     \"kit_version\": str}\n\nErrors block a build; warnings are for the director. Refused in P0 with their\nown codes: domain blocks, scatter, polygon slabs, arch fills, non-axis-aligned\nwalls and non-orthogonal yaw inside a type.",
+      "description": "Check a blockout plan WITHOUT touching the stage, and return exactly what\nbuild_blockout_plan would build.\n\nA plan (format \"blockout_plan/1\", UE cm, X right / Y forward / Z up, yaw in\ndegrees about +Z) has `types` (each a set of elements in its own frame: box,\nmass, slab, wall with openings) and `instances` placing types into the site.\nInstances of one type share one draft: built once, placed N times.\n\nArgs:\n    plan:     The plan object.\n    kit_root: The BlockoutKit directory (holding kit.json). Defaults to\n              $THEATRE_BLOCKOUT_KIT_DIR.\n    base_placements: For an edit, the placements of the build this plan\n              revises: the result then carries \"diff\" (counts and tags of what\n              build_blockout_plan with the same base would change).\n    proj_root, proj_name: The project: its own style packs\n              ({proj_root}/{proj}/blockout/styles) load beside the library's, as\n              build_blockout_plan loads them. Omitted: the library only (or\n              $THEATRE_BLOCKOUT_PROJECT_STYLES).\n\nReturns:\n    {\"ok\": bool,                 # False when any issue is an error\n     \"validator\": \"validate_blockout_plan@<version>\",\n     \"issues\": [{\"severity\": \"error\"|\"warning\", \"code\", \"message\",\n                 \"element\"?, \"hint\"?}],\n     \"counts\": {\"types\", \"drafts\", \"parts\", \"placed_parts\", \"instances\", \"placements\",\n                \"massing_parts\"?},  # massing_parts only when an element sets massing\n     \"estimate\": {\"build_seconds\", \"basis\"},\n     \"fingerprint\": str,         # digest of what would be built\n     \"expanded\": {\"drafts\": [...], \"placements\": [...]},\n     \"kit_version\": str}\n\nErrors block a build; warnings are for the director. Refused in P0 with their\nown codes: domain blocks, scatter, polygon slabs, arch fills, non-axis-aligned\nwalls and non-orthogonal yaw inside a type.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -3591,7 +3723,7 @@
     },
     {
       "name": "annotate_blockout_interiors",
-      "description": "Author a built plan's interior walks (draft-root customData) and part attributes (lookdev tags)\ninto its draft layers.\n\nArgs:\n    plan:      The blockout_plan/1 plan that was built.\n    build:     build_blockout_plan's result for it (its fingerprint and its drafts' layers).\n    proj_root, proj_name: The project (its style and interior packs).\n    kit_root:  The BlockoutKit directory; defaults to $THEATRE_BLOCKOUT_KIT_DIR.\n\nReturns:\n    {\"walks\": [{\"id\", \"type\", \"tag\", \"storey\", \"points\": [[x, y, z] world UE cm], \"drafts\"}],\n     \"drafts_annotated\": [draft_id], \"drafts_skipped\": [draft_id], \"attributes\": int}\n\nRaises:\n    ValueError: the plan's fingerprint isn't the build's, or a built draft lacks a part prim.\n    A draft the build didn't author (an edit reuses unchanged drafts) is skipped and listed in\n    \"drafts_skipped\": its layer was annotated by the build that made it.",
+      "description": "Author a built plan's interior walks (draft-root customData) and part attributes (lookdev tags)\ninto its draft layers.\n\nArgs:\n    plan:      The blockout_plan/1 plan that was built.\n    build:     build_blockout_plan's result for it (its fingerprint and its drafts' layers).\n    proj_root, proj_name: The project (its style and interior packs).\n    kit_root:  The BlockoutKit directory; defaults to $THEATRE_BLOCKOUT_KIT_DIR.\n\nReturns:\n    {\"walks\": [{\"id\", \"type\", \"tag\", \"storey\", \"points\": [[x, y, z] world UE cm], \"clear_width\", \"through\",\n                \"drafts\"}],\n     \"drafts_annotated\": [draft_id], \"drafts_skipped\": [draft_id], \"attributes\": int}\n\nRaises:\n    ValueError: the plan's fingerprint isn't the build's, or a built draft lacks a part prim.\n    A draft the build didn't author (an edit reuses unchanged drafts) is skipped and listed in\n    \"drafts_skipped\": its layer was annotated by the build that made it.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -3771,57 +3903,6 @@
           "ruler",
           "proj_root",
           "proj_name"
-        ],
-        "additionalProperties": false
-      },
-      "x-lib": "stagelib"
-    },
-    {
-      "name": "build_camera_move",
-      "description": "Create camera cam_name under /world/<scope>/cameras with per-frame time samples, in one\nwrite. Defaults (the static values) are the first sample's, so the camera reads right\nwith no time code too.\n\nArgs:\n    stage_path:             Stage root .usda.\n    cam_name:               The new camera's prim name. Never cam_<scope>; never an\n                            existing camera.\n    samples:                [{\"frame\": int, \"position\": [x,y,z], \"aim\": [x,y,z],\n                              \"focal_mm\": float, \"focus_distance_cm\": float}, ...]\n                            UE world cm, frames strictly increasing. The orientation at\n                            each frame looks from position to aim (UE camera convention,\n                            up biased to +Z), as add_camera's caller derives it.\n    fps:                    The frames' rate; must equal the stage's timeCodesPerSecond.\n    horizontal_aperture_mm: Sensor width (no default: add_camera's would be full frame).\n    vertical_aperture_mm:   Sensor height.\n    f_stop:                 Optional, static.\n    clipping_far_cm:        Optional far clip (UE cm), static: a city-scale move needs more\n                            than USD's fallback 1e6 scene units.\n\nReturns:\n    {\"prim_path\", \"frames\": [first, last], \"samples\", \"fps\", \"sampled\": [attribute names],\n     \"clipping_far_cm\"}",
-      "parameters": {
-        "type": "object",
-        "properties": {
-          "stage_path": {
-            "type": "string"
-          },
-          "cam_name": {
-            "type": "string"
-          },
-          "samples": {
-            "type": "array"
-          },
-          "fps": {
-            "type": "number"
-          },
-          "horizontal_aperture_mm": {
-            "type": "number"
-          },
-          "vertical_aperture_mm": {
-            "type": "number"
-          },
-          "f_stop": {
-            "type": [
-              "number",
-              "null"
-            ],
-            "default": null
-          },
-          "clipping_far_cm": {
-            "type": [
-              "number",
-              "null"
-            ],
-            "default": null
-          }
-        },
-        "required": [
-          "stage_path",
-          "cam_name",
-          "samples",
-          "fps",
-          "horizontal_aperture_mm",
-          "vertical_aperture_mm"
         ],
         "additionalProperties": false
       },

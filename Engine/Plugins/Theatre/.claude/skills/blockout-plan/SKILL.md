@@ -87,6 +87,37 @@ for a small edit, or for what the format below refuses.
 **Walls that meet** at a corner or a T are fine: run each centreline to the shared point.
 Doubled or crossing walls are errors.
 
+## Massing (S0): far and huge masses as ONE part
+
+`"massing": true` on a `box`, `mass` or `slab` builds it as one part of any size: never cut
+into tiles, and exempt from the 10x scale band.
+
+```json
+{"id": "outer_wall_s", "kind": "box", "size": [450000, 2000, 6000], "at": [-225000, -225000, 0], "massing": true}
+```
+
+- **Only for far or very large masses the camera never meets up close:** a wall kilometres
+  long, far city blocks, a floating base, the ground under a whole place. Never on a
+  building, anything walkable, or anything near the camera. It is opt-in per element: no
+  pack and no default turns it on, and a `wall` element can't take it (`bad_element`).
+- **The caps:** at most 10,000x the kit item on any axis (10 km of the 1 m cube), and at most
+  1,000 massing parts AUTHORED in one plan. Instances are free: a far block placed 4,000
+  times is one authored part per element. Past either cap is the error `massing_over_cap`.
+- **The low band still runs:** a massing part thinner than 0.1x still warns
+  (`scale_out_of_band`).
+- **One warning per plan, `massing_parts`:** how many parts, in how many elements, how many
+  are beyond the band, and the largest. So a massing plan always goes to the director's
+  card. `counts.massing_parts` counts them. Say in the plan's summary which elements are
+  massing and that they are far masses.
+- **The tag:** every massing part carries the prim attribute `theatre:massing` = its kit
+  item (a custom string attribute, like `theatre:lookdev`), so a later large-tier kit item
+  (KIT_REQUESTS #18/#19) can replace it without changing the plan.
+- The build reports no scale flag for a massing part's high scale: the one warning covers it.
+
+**Material:** `"material": "gold"` on a TYPE writes `theatre:material` on every part of it
+(elements, a building, a recipe), for lookdev. Lower_snake names only. Setting it gives the
+type new drafts once (its parts change).
+
 ## Streets (P3a): a street is ONE object; never place its lots by hand
 For a street, write `streets: [...]` next to `types` and `instances`:
 
@@ -299,11 +330,15 @@ doorway to the balcony"), write the programme. Ask only for what you can't infer
 
 - It splits each wall around its openings.
 - It cuts a `cube` or `slab` part longer than 10x its kit size into segments, so every
-  solved scale stays in band.
+  solved scale stays in band (unless the element is `massing`).
 - It splits a type of more than 250 parts into several drafts, placed together.
 - It names drafts `<plan_id>_<type>_<hash>` (a building's `<plan_id>_<type>_<module>_<hash>`).
   Rebuilding an unchanged type reuses its draft, and a changed type gets a new one.
 - `counts.parts` is what gets authored; `counts.placed_parts` is what lands in the scene.
+- The estimate charges 0.4 s a draft, 6 ms an authored part and 6.5 ms a PLACED part (live
+  batch placement, 2026-10-06). Placed parts, not placements, drive a big plan's time.
+- It writes each part's attributes (`theatre:massing`, `theatre:material`,
+  `theatre:lookdev`) on the part's prim in the draft, for every plan.
 
 ## Validation
 
@@ -314,10 +349,12 @@ doorway to the balcony"), write the programme. Ask only for what you can't infer
     floor slab counts; set its `base_z` to the slab's top.
   - `instances_interpenetrate`: the same, between instances.
   - `opening_outside_wall`, `openings_overlap`, `bad_size`, `bad_anchor`,
-    `unknown_kit_item`.
+    `unknown_kit_item`;
+  - `massing_over_cap`: a massing part past 10,000x, or over 1,000 massing parts.
 - **Warnings go to the director.** Examples:
   - a prior outside its usual range (door width, wall thickness);
   - `scale_out_of_band` on a part that can't be cut (a wrong-primitive signal: report it);
+  - `massing_parts`, the one line about a plan's massing (repeat it in the report);
   - `instances_may_interpenetrate` for yawed instances, whose world-aligned boxes are loose;
   - `frame_tile_aspect`.
 - **Refused in P0, each with its own code. Don't approximate these; say what's missing:**

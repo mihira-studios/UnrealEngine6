@@ -221,11 +221,6 @@ FCameraCaptureWorker::~FCameraCaptureWorker()
 
 	FTheatreCameraSection& CameraSection = Take->GetSectionMutable(SectionIdx).Get<FTheatreCameraSection>();
 	CameraSection.Transforms = RecordedData;
-	CameraSection.StartFrame = Keys[0];
-	CameraSection.SectionLength = (Keys.Last() - Keys[0]).Value / TSS->GetTargetFrameRate();
-	CameraSection.EndFrame = Keys.Last();
-
-	Take->GetParentShot()->SaveShot();
 
 	// Persist the recorded motion to USD as an activatable take (parity with UTheatreVCamTake).
 	// Build location/rotation key maps; the Python/USD side handles coordinate correction.
@@ -239,42 +234,22 @@ FCameraCaptureWorker::~FCameraCaptureWorker()
 		FocusKeys.Add(Key.Value, RecordedData[Key].FocusDistance);
 	}
 
+	FString TakePath;
 	if (AUsdStageActor* StageActor = Take->GetParentShot()->GetUsdStageActor())
 	{
 		UE::FUsdStage Stage = StageActor->GetUsdStage();
 		if (Stage)
 		{
 			const FString LayoutLayerPath = Take->GetParentShot()->GetShotLayoutLayerPath();
-			const FString TakePath = UTheatreStatics::SaveAnimationForPrim(
+			TakePath = UTheatreStatics::SaveAnimationForPrim(
 				Stage.GetRootLayer().GetRealPath(), LayoutLayerPath, Take->GetParentPrimPath(),
 				LocationKeys, RotationKeys, FocusKeys, FString("controller"),
 				UTheatreStatics::BuildCameraIntrinsicTracks(RecordedData, Keys));
-
-			if (!TakePath.IsEmpty())
-			{
-				Take->SetTakeFilePath(TakePath);
-				Take->GetParentShot()->SaveShot();
-
-				// BUG FIX: UTheatreShots::AddTakeForPrim activates a brand-new take the instant it's
-				// created (ActivateTakeForPrim), while its TakeFilePath is still empty --
-				// UTheatreCameraTake::SetTakeActiveState correctly no-ops the actual
-				// UTheatreStatics::ActivateTake USD dispatch in that case, since there's nothing to
-				// activate yet. SetTakeFilePath above is a plain setter with no side effect, so nothing
-				// ever re-ran that dispatch once a real file existed: IsTakeActive() read true, but the
-				// take's sublayer was never inserted into the shot's active composition, so nothing
-				// recorded ever actually showed up on scrub/playback/take-switch. Re-running
-				// SetTakeActiveState now (with the real path in place) is what actually calls
-				// ActivateTake. Guarded on IsTakeActive() so this can't steal activation back if the
-				// take was somehow deactivated while this recording was in flight.
-				if (Take->IsTakeActive())
-				{
-					Take->SetTakeActiveState(true);
-				}
-			}
 		}
 	}
 
-	Take->GetParentShot()->OnTakesMapUpdated.Broadcast();
+	// Span, file path, activation, save, broadcast -- shared with adopted (agent-authored) takes.
+	Take->CommitSection(SectionId, Keys[0], Keys.Last(), TakePath);
 }
 
 void FCameraCaptureWorker::FinishWorking(bool bWasAccepted)
@@ -466,6 +441,67 @@ int32 UTheatreCameraTake::StartRecording()
 
 	CameraCaptureWorker = Worker;
 	return Index;
+}
+
+bool UTheatreCameraTake::CommitSection(const FGuid& SectionId, FFrameNumber Start, FFrameNumber End, const FString& InTakeFilePath)
+{
+	UTheatreShots* Shot = GetParentShot();
+	const int32 SectionIdx = GetSectionIndexById(SectionId);
+	if (!Shot || SectionIdx == INDEX_NONE)
+	{
+		return false;
+	}
+
+	const UTheatreTimeline* TSS = GEditor ? GEditor->GetEditorSubsystem<UTheatreTimeline>() : nullptr;
+	const float Rate = TSS && TSS->GetTargetFrameRate() > 0.f ? TSS->GetTargetFrameRate() : 24.f;
+
+	FTheatreCameraSection& CameraSection = GetSectionMutable(SectionIdx).Get<FTheatreCameraSection>();
+	CameraSection.StartFrame = Start;
+	CameraSection.EndFrame = End;
+	CameraSection.SectionLength = (End - Start).Value / Rate;
+
+	if (!InTakeFilePath.IsEmpty())
+	{
+		SetTakeFilePath(InTakeFilePath);
+
+		// BUG FIX: UTheatreShots::AddTakeForPrim activates a brand-new take the instant it's
+		// created (ActivateTakeForPrim), while its TakeFilePath is still empty --
+		// UTheatreCameraTake::SetTakeActiveState correctly no-ops the actual
+		// UTheatreStatics::ActivateTake USD dispatch in that case, since there's nothing to
+		// activate yet. SetTakeFilePath above is a plain setter with no side effect, so nothing
+		// ever re-ran that dispatch once a real file existed: IsTakeActive() read true, but the
+		// take's sublayer was never inserted into the shot's active composition, so nothing
+		// recorded ever actually showed up on scrub/playback/take-switch. Re-running
+		// SetTakeActiveState now (with the real path in place) is what actually calls
+		// ActivateTake. Guarded on IsTakeActive() so this can't steal activation back if the
+		// take was somehow deactivated while this recording was in flight.
+		if (IsTakeActive())
+		{
+			SetTakeActiveState(true);
+		}
+	}
+
+	Shot->SaveShot();
+	Shot->OnTakesMapUpdated.Broadcast();
+	return true;
+}
+
+bool UTheatreCameraTake::AdoptSection(FName SectionName, FFrameNumber Start, FFrameNumber End, const FString& InTakeFilePath)
+{
+	if (!GetParentShot())
+	{
+		return false;
+	}
+
+	Modify();
+	const int32 Index = Sections.Add(TInstancedStruct<FTheatreCameraSection>::Make());
+	FTheatreCameraSection* Section = Sections[Index].GetMutablePtr();
+	const FGuid SectionId = FGuid::NewGuid();
+	Section->SectionId = SectionId;
+	Section->Name = SectionName;
+	SetCurrentSectionId(Index);
+
+	return CommitSection(SectionId, Start, End, InTakeFilePath);
 }
 
 int32 UTheatreCameraTake::GetTakeLength()

@@ -59,6 +59,25 @@ public:
 	/** Cancel an active countdown without starting recording. No-op if inactive. */
 	static void CancelCountdown();
 
+	/**
+	 * Finalize a section whose motion is already in a USD take file: set its frame span, point the
+	 * take at the file, re-run activation if the take is active (so the file's sublayer is actually
+	 * inserted -- see the BUG FIX note at the call in ~FCameraCaptureWorker), save the shot and
+	 * broadcast OnTakesMapUpdated. The ONE commit path shared by a live controller recording and an
+	 * adopted agent-authored move. An empty TakeFilePath (the USD write failed) still persists the
+	 * span. Returns false if no section has SectionId.
+	 */
+	bool CommitSection(const FGuid& SectionId, FFrameNumber Start, FFrameNumber End, const FString& InTakeFilePath);
+
+	/**
+	 * Register a take whose USD file was authored outside the capture worker (animlib.
+	 * author_camera_move_take): add one section named SectionName spanning Start..End, then
+	 * CommitSection. No keys are copied in -- FTheatreCameraSection::Transforms is never read for
+	 * camera takes; playback comes from the USD take via the shot clip. Returns false on a take
+	 * with no parent shot.
+	 */
+	bool AdoptSection(FName SectionName, FFrameNumber Start, FFrameNumber End, const FString& InTakeFilePath);
+
 private:
 	/** The actual section-creation and worker-start logic, fired by the countdown ticker. */
 	int32 StartRecording();

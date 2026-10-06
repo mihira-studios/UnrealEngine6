@@ -119,6 +119,29 @@ Both URLs/ports are configured under **Project Settings → Plugins → Theatre 
 
 Agent names seen in the protocol (`Jeeves`, `Niepce`, …) are individual agents in the host's multi-agent graph; `delegate` events represent one handing a subtask to another.
 
+## Agent Camera Moves (Niepce) — takes, never the edit target
+
+An agent-built camera move is a **camera take**, exactly like a controller (gamepad) recording —
+never time samples in the stage's edit target. Both edit targets are wrong: master puts the move
+under every shot outside the value clips; the shot's `edits` layer is worse, because time samples
+outrank the default in the same spec, so every later viewport drag of that camera is silently ignored.
+
+| Handler | Role |
+|---|---|
+| `animlib.build_camera_move` | The agent's one call: `add_camera` (static, first pose) → `author_camera_move_take` → `register_camera_take`. `shot` is optional — omitted = the entered shot (agent hosts don't know Theatre shot names; Niepce plan ids are camera setups, not shots). If registration fails it **deactivates** the take and raises. |
+| `animlib.author_camera_move_take` | Pure pxr. Look-at samples → UE quats → `save_animation(prefix="niepce")`: versioned take under `takes/<cam>/niepce/`, sublayer 0 of `lay`, clip re-flattened. Frames must be **shot-local** (inside `[ShotStartFrame=1001, EndFrame]`). |
+| `animlib.register_camera_take` | Editor-only, via `utils/ue_bridge.py` → C++ `UTheatreCameraTakeLibrary::AdoptCameraTake`. |
+
+**Why registration is mandatory:** camera takes are UObjects serialized in the shot package
+(`UTheatreShots::CameraTakes`), not discovered from USD. A take written from Python alone plays but is
+invisible in the timeline — no switch, no delete. `AdoptCameraTake` goes through `AddTakeForPrim`
+(deactivating the prim's previous take) and `UTheatreCameraTake::AdoptSection` → `CommitSection`, the
+same commit path a live recording ends with. Current shot only. `import_camera_take` does NOT yet adopt
+its takes (same invisibility, pre-existing).
+
+`save_animation` authors translate via `ue_loc_to_usd_d` (double end to end) — the old `Vec3f`
+intermediate rounded positions ~1 mm at 15 km, for every take caller.
+
 ## USD Stage Convention
 
 Stages created by Theatre follow this prim hierarchy:
