@@ -270,6 +270,14 @@ private:
 	FTSTicker::FDelegateHandle CameraWriteBackTickerHandle;
 	FDelegateHandle PreSaveStageHandle;
 	bool TickCameraWriteBacks(float DeltaTime);
+
+	/** UTheatreVCamTake::OnSessionStarted: seed a new VCam with this camera's framing, then keep it in
+	 *  step live (SyncVCamFraming on a ticker) for as long as the session lives. */
+	void ApplyConsoleFramingToVCam(AActor* VCamActor, const FString& CameraPrimPath);
+	/** Push delivery aspect, guides, letterbox, Body & Sensor and lens from Theatre to the VCam --
+	 *  everything when bForce, otherwise only what changed in Theatre since the last push. */
+	void SyncVCamFraming(AActor* VCamActor, const FString& CameraPrimPath, bool bForce);
+	FDelegateHandle VCamSessionStartedHandle;
 	/** Broadcast the root component's RelativeLocation/RelativeRotation change so AUsdStageActor authors the prim. */
 	static void WriteBackCameraTransform(AActor* CameraActor);
 

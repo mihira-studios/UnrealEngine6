@@ -78,10 +78,26 @@ public class Theatre : ModuleRules
 				// so both routes hand back identical triangles and the substitution gains nothing.
 				"MeshDescription",
 				"StaticMeshDescription",
-				"VCamCore"
+				"VCamCore",
+				// UVCamPixelStreamingSession (the Pixel Streaming VCam output provider) lives here, not in
+				// VCamCore. Used by UTheatreVCamTake to force the stream on when the VCam actor spawns.
+				"DecoupledOutputProvider",
+				// UEnhancedInputComponent: TheatreVCamTake binds the phone HUD's record input actions.
+				"EnhancedInput",
+				// UUserWidget / UWidgetTree: TheatreVCamTake inspects the live VCam HUD (diagnostics).
+				"UMG",
+				// FLiveLinkSubjectName / FLiveLinkCameraBlueprintData: VCam control mode (joysticks vs phone motion).
+				"LiveLinkInterface",
+				// ISocketSubsystem::GetLocalHostAddr -- the LAN IP shown in the "VCam ready" toast.
+				"Sockets"
 				// ... add private dependencies that you statically link with here ...
 			}
 			);
+
+		// IPixelStreamingEditorModule is used only through its inline Get()/virtuals (viewer port for the
+		// "VCam ready" toast), so the header is all that's needed -- no link dependency. Its public header
+		// includes PixelStreamingServers.h, hence the second entry.
+		PrivateIncludePathModuleNames.AddRange(new string[] { "PixelStreamingEditor", "PixelStreamingServers", "PixelStreaming", "PixelStreamingInput" });
 		
 		UnrealUSDWrapper.CheckAndSetupUsdSdk(Target, this);
 		DynamicallyLoadedModuleNames.AddRange(

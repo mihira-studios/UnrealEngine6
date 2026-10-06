@@ -8,6 +8,7 @@
 #include "Systems/TheatreTimeline.h"
 #include "Systems/TheatreTimelineTransportHelpers.h"
 #include "TimelineObjects/TheatreCameraTake.h"
+#include "TimelineObjects/TheatreVCamTake.h"
 #include "TimelineObjects/TheatreSection.h"
 #include "TimelineObjects/TheatreShots.h"
 #include "TimelineObjects/TheatreTakeBase.h"
@@ -814,7 +815,8 @@ bool SCameraConsoleTimelineBar::CanInteractWithTransport() const
 	// Also locked during the 5-second pre-recording countdown (UTheatreCameraTake::AddSection), not
 	// just once actually recording -- fiddling with transport while a take is about to start is just
 	// as disruptive as doing it mid-take.
-	return !UTheatreCameraTake::bIsRecording() && !UTheatreCameraTake::bIsCountingDown();
+	return !UTheatreCameraTake::bIsRecording() && !UTheatreCameraTake::bIsCountingDown()
+		&& !UTheatreVCamTake::IsRecording() && !UTheatreVCamTake::IsCountingDown();
 }
 
 #undef LOCTEXT_NAMESPACE

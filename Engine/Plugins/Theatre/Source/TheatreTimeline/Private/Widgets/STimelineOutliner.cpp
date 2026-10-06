@@ -40,6 +40,23 @@
 
 #define LOCTEXT_NAMESPACE "STimelineOutliner"
 
+namespace
+{
+	/** An armed VCam holds the viewport pilot -- Pixel Streaming sends the phone the viewport, and VCam
+	 *  lets go of a viewport another actor pilots. Taking it here (e.g. the Open Camera Console button,
+	 *  which activates+pilots before opening the console) left the phone looking through the shot camera
+	 *  while its motion drove the now-unseen VCam. Queue the camera for when the VCam finishes instead. */
+	void PilotUnlessVCamArmed(ITheatreViewportService* ViewportService, AActor* CameraActor)
+	{
+		if (UTheatreVCamTake::IsSessionActive())
+		{
+			UTheatreVCamTake::SetPilotAfterSession(CameraActor);
+			return;
+		}
+		ViewportService->SetPilotActor(CameraActor);
+	}
+}
+
 DEFINE_LOG_CATEGORY_STATIC(LogTheatreTimelineOutliner, Log, All);
 
 void STimelineOutliner::Construct(FArguments Args, const TSharedPtr<STimelineTrackArea>& InTrackArea)
@@ -465,7 +482,7 @@ void STimelineOutliner::ActivateCameraForShot(UTheatreShots* CurrentShot, const 
 			// instead of at the one moment shot load happened to run.
 			CurrentShot->FixUpDegenerateCameraFocusDistances();
 
-			ViewportService->SetPilotActor(CameraActor);
+			PilotUnlessVCamArmed(ViewportService, CameraActor);
 			// No camera-preview PIP change here: PIPs are suppressed ONLY while the Camera Console is open, and
 			// the console owns that (BeginConsolePilot / RestoreConsolePilot) - lead ruling 2026-09-28.
 		}
@@ -498,7 +515,7 @@ void STimelineOutliner::PilotCameraByPrimPath(const FString& Prim)
 
 	if (ITheatreViewportService* ViewportService = GetTheatreViewportService())
 	{
-		ViewportService->SetPilotActor(CameraActor);
+		PilotUnlessVCamArmed(ViewportService, CameraActor);
 		// No PIP change: the Camera Console alone suppresses it, only while open (see ActivateCameraForShot above).
 	}
 }
