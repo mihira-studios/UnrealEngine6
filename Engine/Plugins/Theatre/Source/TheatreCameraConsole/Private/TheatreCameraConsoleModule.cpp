@@ -15,6 +15,8 @@
 #include "Systems/TheatreTimeline.h"
 #include "TimelineObjects/TheatreCameraTake.h"
 #include "TimelineObjects/TheatreShots.h"
+#include "TimelineObjects/TheatreVCamTake.h"
+#include "CameraFinderGeometry.h"
 #include "USDClassesModule.h"
 #include "USDStageActor.h"
 #include "USDStageModule.h"
@@ -48,6 +50,192 @@ void FTheatreCameraConsoleModule::StartupModule()
 
 	// A save must include a console camera move released a moment ago (still inside the idle window).
 	PreSaveStageHandle = UTheatreStatics::OnPreSaveStage.AddRaw(this, &FTheatreCameraConsoleModule::FlushPendingCameraWriteBacks);
+
+	// Give each new VCam the console's framing for its camera (delivery aspect + guides).
+	VCamSessionStartedHandle = UTheatreVCamTake::OnSessionStarted().AddRaw(this, &FTheatreCameraConsoleModule::ApplyConsoleFramingToVCam);
+}
+
+namespace
+{
+	/** Everything the console pushes to a VCam, as last pushed -- so the live sync only writes what
+	 *  changed in Theatre and never overwrites a value the operator dialled on the phone in between. */
+	struct FVCamFramingSnapshot
+	{
+		float Aspect = 0.f;
+		double GridDivisions = 0.0;
+		bool bLetterbox = false;
+		float FillOpacity = -1.f; // 0..1 alpha of the dimming outside the delivery aspect; 0 = fill off
+		FString BodyName;
+		float SensorWidth = 0.f, SensorHeight = 0.f;
+		float FocalLength = 0.f, Aperture = 0.f, FocusDistance = 0.f;
+	};
+
+	TWeakObjectPtr<AActor> GSyncedVCam;
+	FVCamFramingSnapshot GLastPushed;
+	FTSTicker::FDelegateHandle GVCamSyncTicker;
+
+	/** How often Theatre-side changes are pushed to the VCam while a session is up. */
+	constexpr float VCamSyncIntervalSeconds = 0.25f;
+}
+
+void FTheatreCameraConsoleModule::ApplyConsoleFramingToVCam(AActor* VCamActor, const FString& CameraPrimPath)
+{
+	// Session start: push everything once (bForce), then keep the VCam in step while it lives.
+	GSyncedVCam = VCamActor;
+	GLastPushed = FVCamFramingSnapshot();
+	SyncVCamFraming(VCamActor, CameraPrimPath, /*bForce*/ true);
+
+	if (!GVCamSyncTicker.IsValid())
+	{
+		GVCamSyncTicker = FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([this](float)
+		{
+			AActor* VCam = UTheatreVCamTake::GetSessionVCamActor();
+			UTheatreVCamTake* Take = UTheatreVCamTake::GetSessionTake();
+			if (!VCam || !Take || VCam != GSyncedVCam.Get())
+			{
+				GVCamSyncTicker.Reset();
+				return false; // session over (a new one re-arms this via ApplyConsoleFramingToVCam)
+			}
+			SyncVCamFraming(VCam, Take->GetParentPrimPath(), /*bForce*/ false);
+			return true;
+		}), VCamSyncIntervalSeconds);
+	}
+}
+
+void FTheatreCameraConsoleModule::SyncVCamFraming(AActor* VCamActor, const FString& CameraPrimPath, bool bForce)
+{
+	// Re-resolved every time: a USD resync regenerates the camera actor (camera4_4 -> camera4_5).
+	AActor* CameraActor = ResolveActorForPrimPath(CameraPrimPath);
+	if (!VCamActor || !CameraActor)
+	{
+		return;
+	}
+	// Same per-camera state the console edits (defaults if the console never opened on this camera).
+	const TSharedRef<FCameraConsoleState> ConsoleState = GetOrCreateState(CameraActor);
+	UCineCameraComponent* ShotCine = CameraActor->FindComponentByClass<UCineCameraComponent>();
+	UCineCameraComponent* VCamCine = VCamActor->FindComponentByClass<UCineCameraComponent>();
+
+	FVCamFramingSnapshot Now;
+	if (ConsoleState->SelectedDeliveryAspects.IsValidIndex(ConsoleState->ActiveDeliveryAspectIndex))
+	{
+		Now.Aspect = CameraFinderGeometry::GetDeliveryAspectRatio(ConsoleState->SelectedDeliveryAspects[ConsoleState->ActiveDeliveryAspectIndex]);
+	}
+	// The VCam grid overlay only draws an evenly divided grid: Thirds = 3, Central Cross = 2 (the
+	// halving lines), otherwise 1 (frame border only). Phi / Horizon Level have no stock equivalent.
+	Now.GridDivisions = ConsoleState->bGuideThirds ? 3.0 : (ConsoleState->bGuideCentralCross ? 2.0 : 1.0);
+	Now.bLetterbox = ConsoleState->bLetterbox;
+	// Theatre dims outside the active delivery aspect with black at AspectRatioFillOpacity percent, toggled
+	// by bAspectRatioFill (SCameraFinderFrame). The VCam does the same with its SubMask modifier.
+	Now.FillOpacity = ConsoleState->bAspectRatioFill ? FMath::Clamp(ConsoleState->AspectRatioFillOpacity / 100.f, 0.f, 1.f) : 0.f;
+	if (SensorDB.IsValid() && !ConsoleState->SelectedBodyId.IsEmpty())
+	{
+		for (const FCameraBodyEntry& Body : SensorDB->GetBodies())
+		{
+			if (Body.Id == ConsoleState->SelectedBodyId)
+			{
+				Now.BodyName = FString::Printf(TEXT("%s %s"), *Body.Manufacturer, *Body.Model).TrimStartAndEnd();
+				if (!ConsoleState->SelectedSensorModeName.IsEmpty())
+					Now.BodyName += TEXT(" - ") + ConsoleState->SelectedSensorModeName;
+				break;
+			}
+		}
+	}
+	if (ShotCine)
+	{
+		Now.SensorWidth = ShotCine->Filmback.SensorWidth;
+		Now.SensorHeight = ShotCine->Filmback.SensorHeight;
+		Now.FocalLength = ShotCine->CurrentFocalLength;
+		Now.Aperture = ShotCine->CurrentAperture;
+		Now.FocusDistance = ShotCine->FocusSettings.ManualFocusDistance;
+	}
+
+	const FVCamFramingSnapshot& Was = GLastPushed;
+
+	// Delivery aspect -> the VCam's crop mask (SubMask, shown on the HUD as e.g. 1.778) and guide frame.
+	if (bForce || !FMath::IsNearlyEqual(Now.Aspect, Was.Aspect))
+	{
+		if (Now.Aspect > 0.f)
+		{
+			UTheatreVCamTake::SetVCamModifierNumber(VCamActor, TEXT("SubMask"), TEXT("CustomAspectRatio"), Now.Aspect);
+			UTheatreVCamTake::SetVCamModifierNumber(VCamActor, TEXT("Overlay"), TEXT("CustomAspectRatio"), Now.Aspect);
+		}
+	}
+	if (bForce || Now.GridDivisions != Was.GridDivisions)
+	{
+		UTheatreVCamTake::SetVCamModifierNumber(VCamActor, TEXT("Overlay"), TEXT("Vertical Rows"), Now.GridDivisions);
+		UTheatreVCamTake::SetVCamModifierNumber(VCamActor, TEXT("Overlay"), TEXT("Horizontal Rows"), Now.GridDivisions);
+		UE_CLOG(ConsoleState->bGuideThirds && ConsoleState->bGuideCentralCross, LogTemp, Log,
+			TEXT("VCam: Thirds and Central Cross are both on; the VCam grid can show one - using Thirds."));
+		UE_CLOG(ConsoleState->bGuidePhi || ConsoleState->bGuideHorizonLevel, LogTemp, Log,
+			TEXT("VCam: Phi / Horizon Level guides have no VCam equivalent - not shown on the phone."));
+	}
+	// Letterbox -> the VCam camera's own engine letterbox (the same bConstrainAspectRatio the console
+	// toggles on the shot camera).
+	if ((bForce || Now.bLetterbox != Was.bLetterbox) && VCamCine)
+	{
+		VCamCine->bConstrainAspectRatio = Now.bLetterbox;
+		// Same as the console's own Letterbox toggle: pick the FOV axis to keep so turning the letterbox
+		// off reveals more scene instead of stretching the image (MaintainY/XFOV by sensor shape).
+		ApplyLetterboxAspectAxisConstraint(VCamCine);
+		UE_LOG(LogTemp, Log, TEXT("VCam: letterbox %s."), Now.bLetterbox ? TEXT("on") : TEXT("off"));
+	}
+	// Delivery-aspect fill -> the SubMask's dimming (the actor ships it at a fixed 30%, Theatre's
+	// default is 45% and can be switched off).
+	if (bForce || !FMath::IsNearlyEqual(Now.FillOpacity, Was.FillOpacity))
+	{
+		UTheatreVCamTake::SetVCamModifierNumber(VCamActor, TEXT("SubMask"), TEXT("Mask Opacity"), Now.FillOpacity);
+	}
+	// Body & Sensor -> the HUD's filmback name; the sensor itself into CameraBody (which re-applies its
+	// own Filmback every frame) and the VCam camera.
+	if (bForce || Now.BodyName != Was.BodyName)
+	{
+		if (!Now.BodyName.IsEmpty())
+			UTheatreVCamTake::SetVCamModifierString(VCamActor, TEXT("CameraBody"), TEXT("FilmbackName"), Now.BodyName);
+	}
+	if (ShotCine && (bForce || !FMath::IsNearlyEqual(Now.SensorWidth, Was.SensorWidth) || !FMath::IsNearlyEqual(Now.SensorHeight, Was.SensorHeight)))
+	{
+		UTheatreVCamTake::SetVCamModifierFilmback(VCamActor, TEXT("CameraBody"), ShotCine->Filmback);
+		if (VCamCine)
+		{
+			VCamCine->SetFilmback(ShotCine->Filmback);
+			// The FOV axis choice depends on the sensor's shape -- redo it, as the Body & Sensor sheet does.
+			ApplyLetterboxAspectAxisConstraint(VCamCine);
+		}
+	}
+	// Lens: only what changed in Theatre, so a focus / zoom the operator dialled on the phone survives
+	// until the same value is changed in Theatre. (bForce skips these -- StartSession already copied them.)
+	if (!bForce && ShotCine && VCamCine)
+	{
+		// Focal length is two-way. Was.FocalLength is the last value both sides agreed on: if Theatre's
+		// camera moved off it, Theatre changed it -> phone; otherwise if the VCam moved off it, the phone
+		// changed it (zoom dial / pinch) -> Theatre's camera, the same way the console's own focal
+		// control does (straight onto the cine component). Theatre wins a same-tick tie.
+		constexpr float FocalTolerance = 0.01f;
+		if (!FMath::IsNearlyEqual(Now.FocalLength, Was.FocalLength, FocalTolerance))
+		{
+			VCamCine->SetCurrentFocalLength(Now.FocalLength);
+			UTheatreVCamTake::SetVCamModifierNumber(VCamActor, TEXT("Lens"), TEXT("FocalLength"), Now.FocalLength);
+		}
+		else if (!FMath::IsNearlyEqual(VCamCine->CurrentFocalLength, Was.FocalLength, FocalTolerance))
+		{
+			const float PhoneFocal = VCamCine->CurrentFocalLength;
+			ShotCine->SetCurrentFocalLength(PhoneFocal);
+			Now.FocalLength = PhoneFocal;
+			UE_LOG(LogTemp, Log, TEXT("VCam: focal length %.1f mm from the phone -> Theatre camera."), PhoneFocal);
+		}
+		if (!FMath::IsNearlyEqual(Now.Aperture, Was.Aperture))
+		{
+			VCamCine->SetCurrentAperture(Now.Aperture);
+			UTheatreVCamTake::SetVCamModifierNumber(VCamActor, TEXT("Lens"), TEXT("Iris"), Now.Aperture);
+		}
+		if (!FMath::IsNearlyEqual(Now.FocusDistance, Was.FocusDistance))
+		{
+			VCamCine->FocusSettings.ManualFocusDistance = Now.FocusDistance;
+			UTheatreVCamTake::SetVCamModifierNumber(VCamActor, TEXT("Lens"), TEXT("FocusDistance"), Now.FocusDistance);
+		}
+	}
+
+	GLastPushed = Now;
 }
 
 void FTheatreCameraConsoleModule::ShutdownModule()
@@ -56,6 +244,13 @@ void FTheatreCameraConsoleModule::ShutdownModule()
 
 	UTheatreStatics::OnPreSaveStage.Remove(PreSaveStageHandle);
 	PreSaveStageHandle.Reset();
+	UTheatreVCamTake::OnSessionStarted().Remove(VCamSessionStartedHandle);
+	VCamSessionStartedHandle.Reset();
+	if (GVCamSyncTicker.IsValid())
+	{
+		FTSTicker::GetCoreTicker().RemoveTicker(GVCamSyncTicker);
+		GVCamSyncTicker.Reset();
+	}
 	if (CameraWriteBackTickerHandle.IsValid())
 	{
 		FTSTicker::GetCoreTicker().RemoveTicker(CameraWriteBackTickerHandle);
@@ -210,6 +405,19 @@ void FTheatreCameraConsoleModule::StartOrStopRecording(AActor* CameraActor)
 		return;
 	}
 
+	// VCam takes share this button. Second press while recording stops and keeps the take; a press
+	// during the countdown cancels it. Either way the VCam session (phone stream) stays up.
+	if (UTheatreVCamTake::IsRecording())
+	{
+		UTheatreVCamTake::StopActiveRecording(true);
+		return;
+	}
+	if (UTheatreVCamTake::IsCountingDown())
+	{
+		UTheatreVCamTake::CancelCountdown();
+		return;
+	}
+
 	// BUG FIX (explicit user request): starting recording used to also fire from gamepad A whenever a
 	// camera was simply SELECTED, console open or not. Gate strictly to "console must be open" -- and,
 	// now that it's console-gated, always operate on the CONSOLE's own bound camera rather than trust
@@ -221,6 +429,15 @@ void FTheatreCameraConsoleModule::StartOrStopRecording(AActor* CameraActor)
 		return;
 	}
 	CameraActor = ConsolePanel->GetCameraActor();
+
+	// A live VCam session is what Record controls, whichever camera the console happens to be open on --
+	// otherwise Record on a different camera would tear down the VCam the operator just connected
+	// their phone to, or start a Controller take beside it.
+	if (UTheatreVCamTake* SessionTake = UTheatreVCamTake::GetSessionTake())
+	{
+		SessionTake->StartCapture();
+		return;
+	}
 
 	if (!CameraActor)
 	{
@@ -245,6 +462,16 @@ void FTheatreCameraConsoleModule::StartOrStopRecording(AActor* CameraActor)
 	}
 
 	Shot->AddPrimToShot(CameraPrim);
+
+	// The camera's ACTIVE take decides the mode: a VCam take (created from the Outliner's "VCam"
+	// entry) records from the phone; anything else falls through to the Controller path below.
+	// No session at this point (handled above) -- normally the console already started one on open;
+	// StartCapture brings it up if not, then records.
+	if (UTheatreVCamTake* VCamTake = Cast<UTheatreVCamTake>(Shot->GetActiveTakeForPrim(CameraPrim)))
+	{
+		VCamTake->StartCapture();
+		return;
+	}
 
 	UTheatreCameraTake* CamTake = Cast<UTheatreCameraTake>(Shot->GetActiveTakeForPrim(CameraPrim));
 	if (CamTake && !CamTake->IsTakeEmpty())
@@ -502,6 +729,20 @@ void FTheatreCameraConsoleModule::OpenConsoleForCamera(const FString& PrimPath)
 	// FCameraLiveOperationContext (constructed on every selection, console open or not) -- see this
 	// module's header comment on BeginConsolePilot and .crew/RUN-STATE-taskF.md.
 	BeginConsolePilot(CameraActor);
+
+	// If this camera's active take is a VCam take, bring the VCam up for connection right away:
+	// spawn it, start the phone stream, show the IP. After BeginConsolePilot so the session saves
+	// the console camera as the view to return to when it ends.
+	if (UTheatreTimeline* Timeline = GEditor ? GEditor->GetEditorSubsystem<UTheatreTimeline>() : nullptr)
+	{
+		if (UTheatreShots* Shot = Timeline->GetCurrentShot())
+		{
+			if (UTheatreVCamTake* VCamTake = Cast<UTheatreVCamTake>(Shot->GetActiveTakeForPrim(PrimPath)))
+			{
+				VCamTake->StartSession();
+			}
+		}
+	}
 }
 
 void FTheatreCameraConsoleModule::CloseConsole()
@@ -649,6 +890,16 @@ void FTheatreCameraConsoleModule::BeginConsolePilot(AActor* CameraActor)
 			FTickerDelegate::CreateRaw(this, &FTheatreCameraConsoleModule::WatchForConsoleClose));
 	}
 
+	// A VCam session owns the viewport (it is what the phone sees), so don't pull it away -- tell the
+	// session to hand the viewport to this camera when it ends instead.
+	if (UTheatreVCamTake::IsSessionActive())
+	{
+		UE_LOG(LogTheatreCameraConsolePilot, Display,
+			TEXT("[BeginConsolePilot] '%s' will be piloted once the VCam session ends; the VCam holds the viewport."), *CameraActor->GetName());
+		UTheatreVCamTake::SetPilotAfterSession(CameraActor);
+		return;
+	}
+
 	// Same call as TheatreInputSubsystem.cpp's resync-restore path / TheatreStatics.cpp's pilot ops:
 	// locks the viewport view to this camera's UCameraComponent, snapping to it immediately.
 	ViewportService->SetPilotActor(CameraActor);
@@ -682,6 +933,17 @@ bool FTheatreCameraConsoleModule::WatchForConsoleClose(float /*DeltaTime*/)
 	if (UTheatreCameraTake::bIsRecording())
 	{
 		return true;
+	}
+	// Same for a VCam recording: wait for it to finish. Once idle, closing the console ends the VCam
+	// session (the console opened it for its camera) -- the session hands the pilot back to the
+	// console camera, then the restore below unwinds the console's own state.
+	if (UTheatreVCamTake::IsRecording() || UTheatreVCamTake::IsCountingDown())
+	{
+		return true;
+	}
+	if (UTheatreVCamTake::IsSessionActive())
+	{
+		UTheatreVCamTake::EndSession(TEXT("Camera Console closed"));
 	}
 
 	RestoreConsolePilot();

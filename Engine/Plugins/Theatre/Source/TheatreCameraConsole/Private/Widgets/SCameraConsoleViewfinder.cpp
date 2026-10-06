@@ -23,6 +23,7 @@
 #include "Systems/TheatreTimeline.h"
 #include "TheatreStatics.h"
 #include "TimelineObjects/TheatreCameraTake.h"
+#include "TimelineObjects/TheatreVCamTake.h"
 
 #define LOCTEXT_NAMESPACE "SCameraConsoleViewfinder"
 
@@ -456,7 +457,8 @@ bool SCameraConsoleViewfinder::IsRecordingNow() const
 	// UTheatreCameraTake::bIsRecording() itself -- otherwise the Record button's icon stayed on its
 	// idle circle for the whole countdown after being clicked, with nothing but an easy-to-miss
 	// toast to show anything had happened at all.
-	return UTheatreCameraTake::bIsRecording() || UTheatreCameraTake::bIsCountingDown();
+	return UTheatreCameraTake::bIsRecording() || UTheatreCameraTake::bIsCountingDown()
+		|| UTheatreVCamTake::IsRecording() || UTheatreVCamTake::IsCountingDown();
 }
 
 float SCameraConsoleViewfinder::GetControlStackBottomClearance() const

@@ -22,6 +22,7 @@
 #include "CineCameraActor.h"
 #include "CineCameraComponent.h"
 #include "TimelineObjects/TheatreCameraTake.h"
+#include "TimelineObjects/TheatreVCamTake.h"
 #include "Systems/VCamTheatreBridgeFunctionLibrary.h"
 
 // Both of these are the PARALLEL task's files (task-prompt: "a parallel task is creating this
@@ -946,7 +947,7 @@ void SCameraConsolePanel::OnRotationComponentChanged(float NewValue, int32 Axis)
 
 bool SCameraConsolePanel::IsRecording() const
 {
-	return UTheatreCameraTake::bIsRecording();
+	return UTheatreCameraTake::bIsRecording() || UTheatreVCamTake::IsRecording();
 }
 
 FReply SCameraConsolePanel::OnCommitPoseClicked()

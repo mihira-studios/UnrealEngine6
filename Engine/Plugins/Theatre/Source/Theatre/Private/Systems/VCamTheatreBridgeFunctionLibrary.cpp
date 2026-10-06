@@ -7,6 +7,7 @@
 #include "TimelineObjects/TheatreVCamTake.h"
 #include "TimelineObjects/TheatreSection.h"
 #include "TimelineObjects/TheatreShots.h"
+#include "Widgets/STheatreToast.h"
 
 #if WITH_EDITOR
 #include "Editor.h"
@@ -33,36 +34,36 @@ bool UVCamTheatreBridgeFunctionLibrary::BeginRecordingToCurrentShot(AActor* Sour
 	bool bStopActiveTakeRecorder, bool bPlayTimeline)
 {
 #if WITH_EDITOR
-	using namespace UE::Theatre::VCamBridge;
+	UE_LOG(LogTemp, Log, TEXT("VCam bridge: BeginRecordingToCurrentShot(actor=%s, prim='%s')"),
+		SourceCameraActor ? *SourceCameraActor->GetName() : TEXT("<null>"), *CameraPrimPath);
 
-	if (!GEditor || !IsValid(SourceCameraActor) || CameraPrimPath.IsEmpty())
+	// The phone records whatever VCam session is live -- that is unambiguous (one at a time) and needs
+	// nothing from the caller. The caller's prim path is only a fallback: MvlTakeRecorderModifier's
+	// value can be empty or stale, and every failure here used to return false silently, so pressing
+	// Record on the phone looked like it did nothing.
+	// With a session live, go through the same debounced path as the C++ binding of the HUD's record
+	// action (TheatreVCamTake.cpp, VCamDeviceRecord) -- one press may reach Theatre both ways.
+	if (UTheatreVCamTake::IsSessionActive())
 	{
-		return false;
+		return UTheatreVCamTake::HandleDeviceRecordRequest(EVCamRecordRequest::Start, TEXT("bridge BeginRecordingToCurrentShot"));
 	}
 
-	UTheatreTimeline* Timeline = GEditor->GetEditorSubsystem<UTheatreTimeline>();
-	if (!Timeline)
+	UTheatreVCamTake* CameraTake = nullptr;
+	if (GEditor && !CameraPrimPath.IsEmpty())
 	{
-		return false;
+		UTheatreTimeline* Timeline = GEditor->GetEditorSubsystem<UTheatreTimeline>();
+		UTheatreShots* Shot = Timeline ? Timeline->GetCurrentShot() : nullptr;
+		CameraTake = Shot ? Cast<UTheatreVCamTake>(Shot->GetActiveTakeForPrim(CameraPrimPath)) : nullptr;
 	}
-
-	UTheatreShots* Shot = Timeline->GetCurrentShot();
-	if (!Shot)
-	{
-		return false;
-	}
-	
-	UTheatreVCamTake* CameraTake = Cast<UTheatreVCamTake>(Shot->GetActiveTakeForPrim(CameraPrimPath));
 	if (!CameraTake)
 	{
+		UE_LOG(LogTemp, Warning, TEXT("VCam bridge: no VCam session and no active VCam take for '%s' - nothing to record."), *CameraPrimPath);
+		STheatreToast::Show(FText::FromString(TEXT("VCam Record: no VCam take to record into.")));
 		return false;
 	}
 
-	const int32 NewSectionIndex = CameraTake->GetCurrentSectionId();
-	UE_LOG(LogTemp, Log, TEXT("New SectionIndex: %d"), NewSectionIndex);
-	CameraTake->StartCapture();
-
-	return true;
+	// StartCapture logs its own reason when it refuses (timeline playing, already recording, ...).
+	return CameraTake->StartCapture();
 #else
 	return false;
 #endif
@@ -81,27 +82,19 @@ void UVCamTheatreBridgeFunctionLibrary::StopRecording(bool bSaveShot, const FStr
 #if WITH_EDITOR
 	using namespace UE::Theatre::VCamBridge;
 
-	UTheatreTimeline* Timeline = GEditor->GetEditorSubsystem<UTheatreTimeline>();
-	if (!Timeline)
+	// Only one VCam capture runs at a time, so stop whichever is armed rather than looking the take
+	// up by CameraPrimPath -- callers (MvlTakeRecorderModifier) may pass the "/camera/camera1"
+	// default, which silently matched nothing on any other camera.
+	// Stops the recording only -- the VCam session (phone stream) stays up for the next take.
+	UTheatreVCamTake* CameraTake = UTheatreVCamTake::GetSessionTake();
+	if (!CameraTake || !UTheatreVCamTake::IsCaptureArmed())
 	{
+		UE_LOG(LogTemp, Log, TEXT("VCam bridge: StopRecording - nothing is recording."));
 		return;
 	}
 
-	UTheatreShots* Shot = Timeline->GetCurrentShot();
-	if (!Shot)
-	{
-		return;
-	}
-	
-	UTheatreVCamTake* CameraTake = Cast<UTheatreVCamTake>(Shot->GetActiveTakeForPrim(CameraPrimPath));
-	if (!CameraTake)
-	{
-		return;
-	}
-
-	const int32 NewSectionIndex = CameraTake->GetCurrentSectionId();
-	UE_LOG(LogTemp, Log, TEXT("New SectionIndex: %d"), NewSectionIndex);
-	CameraTake->StopCapture();
+	// Same debounced path as the C++ binding; during the countdown this cancels it.
+	UTheatreVCamTake::HandleDeviceRecordRequest(EVCamRecordRequest::Stop, TEXT("bridge StopRecording"));
 
 	if (bSaveShot)
 	{
@@ -121,7 +114,10 @@ void UVCamTheatreBridgeFunctionLibrary::StopRecording(bool bSaveShot, const FStr
 bool UVCamTheatreBridgeFunctionLibrary::IsRecording()
 {
 #if WITH_EDITOR
-	return UE::Theatre::VCamBridge::GSession.bActive;
+	// GSession is never populated; the take owns the real state. The countdown counts as recording:
+	// the phone's record button should show "recording" as soon as it's pressed, not 5 seconds later
+	// (a caller polling this during the countdown would otherwise flip its own state back to idle).
+	return UTheatreVCamTake::IsRecording() || UTheatreVCamTake::IsCountingDown();
 #else
 	return false;
 #endif
