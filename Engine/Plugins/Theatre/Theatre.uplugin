@@ -109,6 +109,15 @@
 		{
 			"Name": "LiveLink",
 			"Enabled": true
+		},
+		{
+			"Name": "EnhancedInput",
+			"Enabled": true
+		},
+		{
+			"Name": "PixelStreaming",
+			"Enabled": true,
+			"PlatformAllowList": [ "Win64", "Linux", "Mac" ]
 		}
 	]
 }

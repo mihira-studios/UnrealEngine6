@@ -20,6 +20,7 @@
 #include "Widgets/Text/STextBlock.h"
 
 #include "CameraConsoleCameraAccess.h"
+#include "TimelineObjects/TheatreVCamTake.h"
 #include "CineCameraActor.h"
 #include "CineCameraComponent.h"
 

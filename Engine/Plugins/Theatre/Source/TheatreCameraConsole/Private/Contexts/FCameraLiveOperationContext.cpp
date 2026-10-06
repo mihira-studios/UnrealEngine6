@@ -15,6 +15,7 @@
 #include "TheatreStatics.h"
 #include "Systems/TheatreTimeline.h"
 #include "TimelineObjects/TheatreCameraTake.h"
+#include "TimelineObjects/TheatreVCamTake.h"
 #include "TimelineObjects/TheatreShots.h"
 #include "TimelineObjects/TheatreTakeBase.h"
 #include "USDClassesModule.h"
@@ -1103,6 +1104,20 @@ bool FCameraLiveOperationContext::HandleKeyDownEvent(FSlateApplication& SlateApp
 		else if (UTheatreCameraTake::bIsCountingDown())
 		{
 			UTheatreCameraTake::CancelCountdown();
+		}
+		// B on a VCam take: discard the recording, or cancel its countdown.
+		else if (UTheatreVCamTake::IsRecording())
+		{
+			UTheatreVCamTake::StopActiveRecording(false);
+		}
+		else if (UTheatreVCamTake::IsCountingDown())
+		{
+			UTheatreVCamTake::CancelCountdown();
+		}
+		// VCam session up but idle: end it -- removes the VCam, stops the phone stream, gives the viewport back.
+		else if (UTheatreVCamTake::IsSessionActive())
+		{
+			UTheatreVCamTake::EndSession(TEXT("gamepad B while idle"));
 		}
 		return true;
 	}
