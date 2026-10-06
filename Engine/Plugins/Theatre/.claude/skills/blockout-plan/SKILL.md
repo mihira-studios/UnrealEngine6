@@ -234,7 +234,7 @@ i..j. `bays` can also be `"middle"`, `"first"` or `"last"` (as seen from outside
   (`auto`, `x` or `y`).
 - A roof span over about 10 m trips the wedge's scale band (a warning, not an error).
 
-**Refused for now:** polygon footprints, onion domes, tiered roofs, `interior` (P1).
+**Refused for now:** polygon footprints, onion domes and tiered roofs.
 
 **Modules:** a building is built as a modular kit of at most three kinds of module:
 - **ground** (storey 1), **mid** (the typical storeys) and **top** (the last storey and the roof);
@@ -244,6 +244,56 @@ i..j. `bays` can also be `"middle"`, `"first"` or `"last"` (as seen from outside
 
 Never move, scale or edit one module's placement by hand: that breaks the stack. Change the
 plan and rebuild.
+
+## Interiors (I1, as built): rooms inside a building
+
+A building can carry `interior`, which lays rooms out on its storeys:
+- **What it builds:** partitions on the bay grid, doors between rooms, a pool, a mural wall, and
+  walk paths for characters.
+- **What it needs:**
+  - `style`, an `interior_style/1` pack. No tool lists interior packs yet, so use the one the
+    project names: the Tripura palace's is `mayasura_palace_interior`, the project's own pack.
+  - `subject_height_cm` when the characters aren't 180 cm tall (door and walk clearances scale
+    with it);
+  - `programme`.
+
+```json
+"interior": {"style": "mayasura_palace_interior", "seed": 1, "subject_height_cm": 240,
+  "programme": {
+    "spine": [{"id": "chamber", "wing": "front", "storeys": [3, 3], "kind": "room", "width": {"bays": 4},
+               "sides": {"kind": "rooms"}, "openings": "doorway",
+               "mural_wall": {"wall": "far", "lookdev": "mural_gold"},
+               "pool": {"across": 1000, "along": 700, "depth": 70, "wall": "far", "from_wall": 400,
+                        "steps": "near", "align": "doorway"}}],
+    "walks": [{"id": "pool_to_balcony", "from": "chamber.centre.s3.pool", "to": "chamber.centre.s3.out"}]}}
+```
+
+**The fields:**
+- **`spine`:** bands of rooms. `kind` is `room` (one big room), `rooms`, `corridor` or `gatehall`.
+  - `width` and room sizes are in bays (`{"bays": n}`), never bare numbers.
+  - `wing: front|back` puts a band in a courtyard building's front or back range. `near` is the
+    building's front side, `far` its back (on the front range, `far` is the court wall).
+  - **Behind a pavilion:** a band's centre room that has a pavilion's whole front box before its
+    wall takes the box on its storey: the wall between them is cut away, and the box's facade door
+    is the room's doorway (the Tripura chamber, behind the balcony over the entrance).
+- **`openings: "doorway"`:** the centre room keeps only its widest facade door, for "one wide
+  doorway".
+- **`pool`:** `{across, along, depth, from_wall?, wall?, steps?: near|far, align?}`, in cm. It is
+  sunk into the floor with steps, and centred on the doorway by default.
+- **`mural_wall`:** `{wall?: near|far|left|right, height?, lookdev?}`. A full-wall panel tagged for
+  lookdev.
+- **`walks`:** from and to room endpoints (`<room>`, `<room>.pool`, `<room>.out` = through its
+  facade door). Writes customData Niepce reads (`get_walk_paths`).
+
+**When the director describes a room** ("his chamber: a pool, a gold mural behind it, a wide
+doorway to the balcony"), write the programme. Ask only for what you can't infer.
+
+**Checks:**
+- **Errors:** doors under 90 x 200 cm (scaled by `subject_height_cm`), an unreachable room, a
+  blocked walk.
+- **Warning:** `storey_unreached` on upper storeys, until stairs arrive.
+
+**Not built yet:** pillared halls and courts as rooms (I2), stairs (I3), side ranges.
 
 ## What the compiler does for you
 
@@ -290,3 +340,42 @@ It needs the session values (`proj_root`, `proj_name`, `kit_version`) and a prev
 `ruler`. Afterwards, check the layout against what was already on the stage; the plan
 only knows its own solids. Placed drafts are reviewed and published like any other
 (assembly-publish): never publish from here.
+
+## Editing a layout (never rebuild it whole)
+When the director asks to change something already on the stage, edit it; don't design it
+afresh, and never quote a bye-law at them. The director outranks every district rule.
+
+**A layout you built** (the run's "Built on this stage" note names its plan):
+- Call `propose_edit` with `base_ref`, a few `ops`, the director's words (`said`) and a
+  `summary`.
+- Ops: `set {at, value}` (null removes a field), `replace`, `remove {all?}`, `add` (to a
+  list), `move {by|to}`, `rotate {by|to}`.
+- Addresses are paths of keys and `key[field=value]` selectors, never indexes:
+  `streets[id=market_road]/lots/left.4`, `instances[tag=sofa]`,
+  `streets[id=market_road]/furniture[recipe=bus_shelter]`.
+- A lot's `storeys` set here is never capped by the district.
+- Only what changed is rebuilt. Unchanged buildings keep their prims.
+
+**A layout the director built by hand:**
+- `adopt_layout` (optionally `under` a path, or by `name_contains`) reads it once.
+- Then `propose_edit` with ops on prims: `move`, `rotate`, `scale`, `remove`, `deactivate`
+  (hidden, kept) or `duplicate`, addressed `prim:<path>`, `name:<name>` or `tag:<tag>`.
+- After a hand-layout edit, `adopt_layout` again before the next one.
+
+**Rebuild or replace (one copy, one card):** "rebuild the palace, same as before, with the
+chamber at the front" replaces what stands there; it never adds a second one inside it.
+- The "Built on this stage" note names it: `propose_edit` on that plan, e.g. `set` the type's
+  `building` fields that change. The build deletes what goes and keeps what doesn't change.
+- It doesn't (built in another conversation, or by hand): one `propose_plan` with
+  `replaces: ["<its tag>"]`. The card says what is removed, and `execute_plan` deletes those
+  prims once the new build lands.
+- Never `adopt_layout` and then build a new copy on top. `propose_plan` refuses an instance
+  placed inside a standing prim with its tag (unless `replaces` names that tag).
+
+**Both:**
+- An address that matches several things is an error: ask the director which.
+- Small edits (at most 3 things) run at once. Bigger ones, and any `on_drift: overwrite`,
+  ask on a card that shows what is rebuilt, removed and untouched.
+- **A prim changed by hand since it was built or read refuses the edit; nothing is
+  written.** Ask the director whether to keep their version or replace it. Use
+  `on_drift: overwrite` only when they say to replace it.

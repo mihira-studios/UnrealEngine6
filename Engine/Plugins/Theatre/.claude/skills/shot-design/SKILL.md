@@ -141,19 +141,25 @@ state the answer. A shot of two people's backs is well-formed, plausible, and us
 Then write a one-sentence rationale naming **both** the angle value and why — the dramatic
 reason, or explicitly that it is the default.
 
-## 4. Distance — clamp the coverage result to the shot type
+## 4. Distance: it follows from the size and the lens
 
-A computed framing distance and the shot type's own distance range can disagree. The shot
-type wins:
+A shot size names a **frame height**: how much of the subject the frame holds, measured
+against the subject's own height H. An MS, for example, runs from the waist (0.60 H) to
+just over the crown. So:
 
 ```
-distance < shot_type_min  →  use shot_type_min
-distance > shot_type_max  →  use shot_type_max
+distance = frame height x focal / vertical aperture
 ```
 
-A wide shot pulled to 274 cm is not a wide shot; the environment has to be visible for the
-shot type to mean anything. **Exception:** a distance the user explicitly stated overrides
-this — use it and note the tension.
+A longer lens stands further back for the same size.
+
+- **Several subjects:** when the distance that fits them across is larger, it wins. The
+  frame is then looser than its label: say so.
+- **The per-size distance ranges are a sanity reference, never a clamp.** A clamped
+  distance changes the size: the old clamp put a 125 mm CU at 80 cm, which frames about
+  7.5 cm of the subject, an eye.
+- **Exception:** a distance the user explicitly stated is used as given. Note what it
+  frames instead.
 
 ## 5. Camera height
 
@@ -173,3 +179,23 @@ not look broken. It will look like nothing.
 Prefer a cinematographically meaningful choice over a neutral one **when dramatic intent is
 actually present**. When it is not, say so and default deliberately — a stated default is a
 decision; an unstated one is a gap.
+
+## 7. Moving shots: the reveal (only where your tools build camera moves)
+
+A move is described as intent, the way a DP says it, never as a curve or keyframes. If your
+tools have no camera move (no `move` in `shot_plan/1`), say so rather than faking one with
+still cameras.
+
+- **"Zoom out to show the city" is a reveal:** pull back, and up, from the subject to a
+  target, ending when the target fills the frame (`fit`, default 80%).
+- **Default to a dolly and crane on a fixed lens, not a lens zoom.** A zoom flattens depth
+  and the move reads as a zoom; travelling back reveals the city's layers in parallax. Use a
+  zoom (focal from and to) only when the director asks for one, or when a fixed lens can't
+  frame the target close enough.
+- **Wide lenses for a reveal.** The far end scales with the focal: at 35 mm the whole 4.5 km
+  floating city (with its base) needs about 18 km, past the 15 km precision limit; a zoom out
+  to 18 mm brings it to about 10.5 km. A reveal starts on the wide end of its size's range.
+- **Time is frames at the shot's fps.** A city reveal runs about 10 s or longer, eased in and out: it starts
+  and stops at rest. Shorter, and the scale changes too fast to read.
+- **The start is a still shot:** the subject at its size, framed as section 4 says. The
+  subject stays in frame as the target opens around them.

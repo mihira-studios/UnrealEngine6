@@ -1179,6 +1179,31 @@
       "x-lib": "assetlib"
     },
     {
+      "name": "promote_style_pack",
+      "description": "Copy a project's style pack into the library, unchanged.\n\nArgs:\n    style:     The project pack's id.\n    proj_root: The resolved UTheatreStageSettings::RootPath.\n    proj_name: Project code, e.g. 'bb3'.\n\nReturns:\n    {\"promoted\": path, \"style\", \"version\", \"unchanged\": bool, \"next\"?: str}\n\nRaises:\n    ValueError: no clean project pack of that id, or the library has a different pack\n                with it. Nothing is written then.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "style": {
+            "type": "string"
+          },
+          "proj_root": {
+            "type": "string"
+          },
+          "proj_name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "style",
+          "proj_root",
+          "proj_name"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "assetlib"
+    },
+    {
       "name": "publish_assembly",
       "description": "Publish a previz assembly around `crate_path`.\n\nArgs:\n    proj_root:  The project's LOCAL tree (UTheatreStageSettings::\n                RootPath). REQUIRED, absolute. Never PROJECTS_ROOT_DIR,\n                never 'T:', never get_context().\n    proj_name:  Project code, e.g. 'bb3'. Must match\n                ^[a-z][a-z0-9_]*$ -- it is a path segment.\n    asset_type: 'props' or 'foliage'.\n    asset_name: Assembly name; also the directory name, layer stem and\n                root prim name. Must match ^[a-z][a-z0-9_]*$, the SAME\n                compiled pattern stagelib.create_assembly_draft enforces\n                (utils.path_safety.LOWER_SNAKE_NAME).\n    crate_path: Absolute path to the flattened binary crate. Its layer\n                must open and its defaultPrim must be named asset_name.\n    recipe:     Free-form dict describing how the assembly was built.\n                May carry a 'kit_version' key (see module docstring);\n                optionally stamped as customData on the interface root\n                (see _maybe_stamp_recipe) if it is easy and lossless --\n                whether that stamp is required at all is unruled.\n    overwrite_token: Accepted but NOT honoured -- see\n                AssemblyOverwriteBlockedError. Kept in the signature so\n                it can be frozen for downstream skills without a later\n                breaking change.\n\nReturns:\n    {\"interface_path\": str, \"layers\": [str, ...], \"overwrote\": bool,\n     \"recipe_stamped\": bool, \"composed_bound\": {\"bound_min\", \"bound_max\"}}\n    `overwrote` is always False today -- a True path does not exist yet.\n    `recipe_stamped` is False when no recipe was given OR when the recipe\n    was not Sdf-authorable (see _maybe_stamp_recipe); it is reported\n    because a failed provenance stamp was previously invisible.\n\nRaises:\n    ValueError: bad asset_type, missing required args, an illegal\n        proj_name/asset_name, or crate_path's root prim does not match\n        asset_name.\n    PathEscapeError: the resolved assembly root does not lie inside\n        proj_root. Nothing is written.\n    DprimRootCollisionError: proj_root resolves to the same location as\n        the managed publish store ('T:'). Nothing is written.\n    AssemblyOverwriteBlockedError: the target v000 assembly already\n        exists, OR the target directory holds a PARTIAL previz publish\n        from an earlier failed run. Nothing is written.\n    WrappedAssetCompositionError: the layers were written but do not\n        compose -- an internal ref does not resolve, or the composed root\n        prim has an empty bound. The tree is LEFT ON DISK for inspection\n        and the next call refuses it as a partial publish.",
       "parameters": {
@@ -1217,6 +1242,31 @@
           "asset_name",
           "crate_path",
           "recipe"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "assetlib"
+    },
+    {
+      "name": "save_style_pack",
+      "description": "Write a lint-clean style pack into the project's style folder: a building_style/1 pack, or (I0) an\ninterior_style/1 pack; the pack's own `format` picks its lint.\n\nArgs:\n    pack:      The pack (draft_style_pack's \"pack\"), confirmed by the director.\n    proj_root: The resolved UTheatreStageSettings::RootPath.\n    proj_name: Project code, e.g. 'bb3'.\n\nReturns:\n    {\"saved\": path, \"style\", \"version\", \"scope\": \"project\",\n     \"unchanged\": bool,         # the same pack was already saved\n     \"previous\": path | None}   # the replaced version, kept in _versions/<style>@<version>.json\n\nRaises:\n    ValueError: the pack fails its lint, its id is a library pack's, or it changes a saved\n                pack without a new version. Nothing is written then.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "pack": {
+            "type": "object"
+          },
+          "proj_root": {
+            "type": "string"
+          },
+          "proj_name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "pack",
+          "proj_root",
+          "proj_name"
         ],
         "additionalProperties": false
       },
@@ -2358,6 +2408,81 @@
       "x-lib": "querylib"
     },
     {
+      "name": "draft_style_pack",
+      "description": "Compose a building_style/1 pack from the interview's answers, lint it, and build-check it.\n\nArgs:\n    style:       The new pack's id (lower_snake_case). It may not be a library pack's id.\n    title:       A short title, e.g. \"Maya's palace houses (Tripura, the city of gold)\".\n    description: What it is and when to use it.\n    answers:     [{\"key\", \"value\", \"said\", \"by\"?}] for the director's answers (directed: said is\n                 their words, or the option they clicked) and [{\"key\", \"value\", \"status\": \"assumed\",\n                 \"reason\"}] for the agent's own. value is the card option's value, or a number /\n                 [lo, hi] on a card with `custom`. \"agent_decides_rest\" (the director's click on\n                 \"let the agent decide the rest\") means the agent answers that card and every later\n                 one as assumed.\n    not_yet:     Shapes the director asked for that the grammar can't make (setbacks, a conical\n                 roof, a curved mass): recorded in the pack and the build's style_partial warning.\n    footprint_hint: What footprint suits it (written from the cards if omitted).\n    by:          Who directed it (e.g. the director's name), recorded on directed entries.\n    version:     The pack's version: 0.1.0 for a new pack; a higher one to replace a saved\n                 project pack (a plan names style@version).\n    kit_root:    The BlockoutKit directory, for the build check ($THEATRE_BLOCKOUT_KIT_DIR if\n                 omitted; no kit, no build check).\n    proj_root, proj_name: The project, so an existing project pack of this id is reported.\n\nReturns:\n    {\"ok\": bool,                      # no problems: the pack may be previewed and saved\n     \"pack\": {...},                   # the building_style/1 pack, with its provenance and interview record\n     \"problems\": [str],               # answer problems, lint problems and build-check errors\n     \"unanswered\": [card key],        # cards nobody answered (their defaults stand, as assumed)\n     \"not_yet\": [str], \"rest_by_agent\": card key | None,\n     \"review\": {\"directed\": [{\"path\", \"value\", \"said\"}], \"assumed\": [{\"path\", \"value\", \"source\"}],\n                \"unsourced\": [...], \"cited\": int, \"inferred\": int, \"not_yet\": [str],\n                \"counts\": {\"directed\", \"assumed\", \"unsourced\", \"cited\", \"inferred\"}},\n     \"build_check\": {\"checked\", \"errors\", \"error_count\"} | None,\n     \"replaces\": \"<style>@<version>\" | None}   # the project pack a save would version over",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "style": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "answers": {
+            "type": "array"
+          },
+          "not_yet": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "default": null
+          },
+          "footprint_hint": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "by": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "version": {
+            "type": "string",
+            "default": "0.1.0"
+          },
+          "kit_root": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "proj_root": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "proj_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "style",
+          "title",
+          "description",
+          "answers"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "querylib"
+    },
+    {
       "name": "enforce_ground_clearance",
       "description": "Conditional ground clearance \u2014 camera_point.z is lifted to\nmean(reference_z_values) + min_clearance_cm only if it sits at or below\nmean(reference_z_values).\n\nTrigger:    camera_point.z <= mean_z       -> lift\nLift to:    mean_z + min_clearance_cm\nOtherwise:  return point unchanged\n\nThis deliberately leaves candidates between mean_z and mean_z + clearance\nuntouched \u2014 they're already above floor, and lifting them would distort\ndistance and look-at angle. Only \"on or under floor\" candidates get fixed.\n\nInputs and outputs in UE cm.\n\nReturns:\n    {\"point\": [x,y,z], \"raised\": bool, \"floor_z\": float}\n    floor_z echoes the trigger threshold (= mean_z).\n    If reference_z_values is empty, the point is returned unchanged\n    and floor_z is NaN.",
       "parameters": {
@@ -2512,12 +2637,26 @@
     },
     {
       "name": "get_building_style",
-      "description": "Return one building style pack, as authored, plus its lint result.\n\nArgs:\n    style: The style id from list_building_styles, e.g. \"nyc_prewar_tower\".\n\nReturns:\n    The pack: {\"format\", \"style\", \"version\", \"title\", \"description\", \"provenance\",\n    \"walls\", \"storey\", \"facades\", \"zones\", \"roof\", ...}. Ranges read\n    {\"range\": [lo, hi]} and choices {\"choose\": [...]}; a plan's seed picks them.\n    Plus \"problems\": [str] (empty when the pack is usable).\n\nRaises:\n    ValueError: no such style (the message lists the installed ones).",
+      "description": "Return one building style pack, as authored, plus its lint result.\n\nArgs:\n    style: The style id from list_building_styles, e.g. \"nyc_prewar_tower\".\n    proj_root, proj_name: The project, so its own packs can be read too (TP0, TR6).\n\nReturns:\n    The pack: {\"format\", \"style\", \"version\", \"title\", \"description\", \"provenance\",\n    \"walls\", \"storey\", \"facades\", \"zones\", \"roof\", ...}. Ranges read\n    {\"range\": [lo, hi]} and choices {\"choose\": [...]}; a plan's seed picks them.\n    Plus \"problems\": [str] (empty when the pack is usable), and \"scope\" (\"library\",\n    \"project\" or \"conflict\") when a project is given.\n\nRaises:\n    ValueError: no such style (the message lists the installed ones).",
       "parameters": {
         "type": "object",
         "properties": {
           "style": {
             "type": "string"
+          },
+          "proj_root": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "proj_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
           }
         },
         "required": [
@@ -2539,6 +2678,23 @@
         },
         "required": [
           "stage_path"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "querylib"
+    },
+    {
+      "name": "get_coverage_pack",
+      "description": "Return one coverage pack, as authored, plus its lint result.\n\nArgs:\n    pack: The pack id from list_coverage_packs, e.g. \"dialogue_two_hander\".\n\nReturns:\n    The pack: {\"format\", \"pack\", \"version\", \"title\", \"description\", \"roles\", \"line\",\n    \"intent\", \"setups\", \"order\", \"optional\", \"provenance\", \"not_yet\"}. Ranges read\n    {\"range\": [lo, hi]} and choices {\"choose\": [...]}; a plan's seed picks them.\n    off_axis_deg is a magnitude from the framed subject's forward; the side rule signs it.\n    A setup {\"mirror\": id} is that setup with the two roles swapped and the same picks.\n    Plus \"problems\": [str] (empty when the pack is usable).\n\nRaises:\n    ValueError: no such pack (the message lists the installed ones).",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "pack": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "pack"
         ],
         "additionalProperties": false
       },
@@ -2871,6 +3027,50 @@
       "x-lib": "querylib"
     },
     {
+      "name": "get_style_questions",
+      "description": "Return the style interview's cards, broad to fine.\n\nArgs:\n    kind:     \"building\" (a building_style/1 pack) or \"district\" (the street cards: the\n              vocabulary only; districts are not drafted by the interview yet).\n    answered: {card key: chosen option value} so far. Cards and options that those answers\n              rule out (a `when`) are left out. Omit it for every card.\n\nReturns:\n    {\"format\": \"style_questions/1\", \"kind\", \"groups\": [broad to fine],\n     \"agent_decides_rest\": str,      # the option value meaning \"let the agent decide the rest\"\n     \"questions\": [{\"key\", \"group\", \"question\",\n                    \"options\": [{\"label\", \"value\", \"not_yet\"?, \"when\"?}],\n                    \"recommended\": str, \"default_reason\": str,\n                    \"when\"?: {card key: [values]},   # ask only after these answers\n                    \"custom\"?: {\"path\", \"as\", \"min\", \"max\", \"unit\"}}],\n     \"not_yet_features\": [{\"feature\", \"not_yet\", \"instead\"}]}  # building only: what a reference\n                                                                 # image may show that no card builds\n\nAsk the cards in order. Answers go to draft_style_pack as directed (the director's, with\ntheir words in `said`) or assumed (the agent's, with a one-line `reason`).",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "default": "building"
+          },
+          "answered": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "default": null
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "x-lib": "querylib"
+    },
+    {
+      "name": "get_walk_paths",
+      "description": "The walks recorded on a placed blockout draft prim, in world UE cm.\n\nArgs:\n    stage_path: The stage the building is placed on.\n    prim_path:  A placed draft prim of the building (build_blockout_plan's prim_paths).\n\nReturns:\n    {\"prim_path\", \"walks\": [{\"id\", \"type\", \"storey\", \"clear_width\", \"through\",\n                             \"points\": [[x, y, z], ...]}]}; walks is empty when the prim has none.\n\nRaises:\n    RuntimeError: no prim at prim_path.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "prim_path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "stage_path",
+          "prim_path"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "querylib"
+    },
+    {
       "name": "is_facing",
       "description": "Is `from_prim` pointing at `to_prim`, within a tolerance in degrees?\n\nWorks for **cameras, characters and props alike**. The forward axis is\nresolved per-prim by `get_prim_basis_vectors`, which is the single source\nof convention truth on this surface:\n\n    - `UsdGeomCamera`  -> UE camera frame, forward +X.\n    - every other prim -> Maya rig convention, forward local +Y.\n\nBoth prims are located **skel-aware**: if a prim has a skeleton its body\nanchor joint supplies the world position, because a skinned character's\nown Xform is identity and would otherwise place it at the stage origin\nregardless of how it is posed.\n\nThe comparison runs in UE space: forward comes back from\n`get_prim_basis_vectors` in UE coords and both positions are converted with\n`usd_loc_to_ue`. The result is a pure angle, so the space only has to be\nconsistent -- which it now is.\n\nThe target point is `to_prim`'s ORIGIN (or its skel anchor), not its bounds\ncentre. For a long or off-origin mass those differ; use\n`get_bounds_centroid` if you need the visual centre.\n\nArgs:\n    stage_path: Stage to open.\n    from_prim: The prim doing the looking.\n    to_prim: The prim being looked at.\n    tolerance_deg: Half-angle tolerance in degrees. Default 30.0.\n    time_code: Sample at this time; None means the default time code.\n\nReturns:\n    bool -- True when the angle between `from_prim`'s forward axis and the\n    direction to `to_prim` is <= `tolerance_deg`.\n\nRaises:\n    RuntimeError: either prim path does not resolve, or the two prims\n        occupy the same point (no direction is defined).",
       "parameters": {
@@ -2925,10 +3125,25 @@
     },
     {
       "name": "list_building_styles",
-      "description": "List every installed building style pack.\n\nReturns:\n    [{\"style\", \"version\", \"title\", \"description\",\n      \"storeys\": [min, max] | None,      # the style's usual storey count\n      \"footprint\": str | None,           # what footprint suits it\n      \"not_yet\": [str],                  # signatures the builder can't express yet\n      \"requires_kit\": [str],\n      \"unsourced_numbers\": int,          # designer assumptions in the pack\n      \"usable\": bool, \"problems\": [str]}]  # a pack that fails its lint is listed, unusable\n\nRead one in full with get_building_style before planning with it.",
+      "description": "List every installed building style pack: the library's, plus the project's own when a\nproject is given (TP0, TR6).\n\nArgs:\n    proj_root, proj_name: The project whose own packs ({proj_root}/{proj}/blockout/styles)\n        are listed too. Omitted: the library only (or $THEATRE_BLOCKOUT_PROJECT_STYLES).\n\nReturns:\n    [{\"style\", \"version\", \"title\", \"description\",\n      \"storeys\": [min, max] | None,      # the style's usual storey count\n      \"footprint\": str | None,           # what footprint suits it\n      \"not_yet\": [str],                  # signatures the builder can't express yet\n      \"requires_kit\": [str],\n      \"unsourced_numbers\": int,          # designer assumptions in the pack\n      \"directed_numbers\": int,           # numbers the director gave (TR5), and their paths:\n      \"directed\": [str], \"assumed_numbers\": int,   # the agent's interview answers (TR11)\n      \"scope\": \"library\" | \"project\" | \"conflict\",  # only when a project is given\n      \"usable\": bool, \"problems\": [str]}]  # a pack that fails its lint is listed, unusable\n\nRead one in full with get_building_style before planning with it.",
       "parameters": {
         "type": "object",
-        "properties": {},
+        "properties": {
+          "proj_root": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "proj_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          }
+        },
         "required": [],
         "additionalProperties": false
       },
@@ -2964,6 +3179,17 @@
         "required": [
           "stage_path"
         ],
+        "additionalProperties": false
+      },
+      "x-lib": "querylib"
+    },
+    {
+      "name": "list_coverage_packs",
+      "description": "List every installed coverage pack.\n\nReturns:\n    [{\"pack\", \"version\", \"title\", \"description\",\n      \"roles\": {role: meaning},           # bind each to a subject alias\n      \"line\": [role, role] | None,        # the 180\u00b0 line\n      \"intent\": {\"keywords\": [str], \"subjects\": [lo, hi]},\n      \"setups\": [str],                    # in build and card order; the first is the line reference\n      \"optional\": [str],                  # setups a plan may skip\n      \"not_yet\": [str],\n      \"numbers\": int, \"sourced_numbers\": int, \"unsourced_numbers\": int,\n      \"usable\": bool, \"problems\": [str]}]  # a pack that fails its lint is listed, unusable\n\nRead one in full with get_coverage_pack before planning with it.",
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "required": [],
         "additionalProperties": false
       },
       "x-lib": "querylib"
@@ -3068,6 +3294,73 @@
       "x-lib": "querylib"
     },
     {
+      "name": "preview_style_pack",
+      "description": "Render a sample building of a draft style pack to a PNG, and return a plan that builds it.\n\nArgs:\n    pack:      The draft building_style/1 pack (draft_style_pack's \"pack\").\n    kit_root:  The BlockoutKit directory (its extents); $THEATRE_BLOCKOUT_KIT_DIR if omitted.\n    proj_root, proj_name: The project: the PNG goes in its blockout/scratch/style_previews.\n    out_dir:   Write the PNG here instead.\n    seed:      The sample's seed (a new seed is a sibling).\n    storeys:   The sample's storey count (default: the middle of the pack's range).\n    footprint: [x0, y0, x1, y1] cm (default: a few of the pack's bays).\n    width:     The PNG's width in pixels.\n\nReturns:\n    {\"png\": path, \"ok\": bool, \"issues\": [{\"severity\", \"code\", \"message\"}],\n     \"counts\": {...}, \"building\": the sample's styled building,\n     \"plan\": a blockout_plan/1 building the same sample from explicit grammar (validate-only\n             until the director's card; move its instance's `at` to a clear spot first),\n     \"lint\": [str]}",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "pack": {
+            "type": "object"
+          },
+          "kit_root": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "proj_root": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "proj_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "out_dir": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "seed": {
+            "type": "integer",
+            "default": 0
+          },
+          "storeys": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "default": null
+          },
+          "footprint": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "default": null
+          },
+          "width": {
+            "type": "integer",
+            "default": 1400
+          }
+        },
+        "required": [
+          "pack"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "querylib"
+    },
+    {
       "name": "refresh_scene_snapshot",
       "description": "Rebuild and re-persist the scene snapshot for stage_path, bypassing\nboth the in-memory and on-disk caches. Use after stage mutations the\ncache hasn't yet picked up, or when you want to force a fresh read.",
       "parameters": {
@@ -3126,6 +3419,41 @@
       "x-lib": "querylib"
     },
     {
+      "name": "scene_index",
+      "description": "One row per placed thing on the stage: path, name, bucket, type, world bounds, local\ntransform, and its blockout tag and state when SetDesg built it.\n\nArgs:\n    stage_path:    The Sequence/Shot USD file.\n    under:         Only prims under this path (e.g. \"/world/sq01/prp\").\n    name_contains: Only prims whose name contains this (case-insensitive).\n    max_rows:      At most this many rows (default 500); `truncated` says if more exist.\n\nReturns:\n    {\"version_digest\": str,      # changes whenever the stage does: the snapshot to compare\n     \"count\": int, \"truncated\": bool,\n     \"rows\": [{\"path\", \"name\", \"bucket\", \"type\",\n               \"ours\": bool,       # placed by build_blockout_plan (it has a blockout state)\n               \"tag\"?, \"state\"?,\n               \"aabb_cm\"?: {\"min\", \"max\"},           # world, UE cm\n               \"trs\": {\"translate\"?, \"rotate\"?, \"scale\"?}}]}  # local, UE (as authored)",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "under": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "name_contains": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "max_rows": {
+            "type": "integer",
+            "default": 500
+          }
+        },
+        "required": [
+          "stage_path"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "querylib"
+    },
+    {
       "name": "score_camera_candidates",
       "description": "For each candidate, score = dot(unit(candidate - target), unit(camera_offset_direction)).\nScore is in [-1, 1]; +1 = perfectly aligned with desired direction.\n\nInputs are UE-cm points / UE-basis directions; output preserves the same.\nReturns a list sorted descending by score:\n    [{\"point\": [x,y,z], \"score\": float}, ...]",
       "parameters": {
@@ -3152,7 +3480,7 @@
     },
     {
       "name": "validate_blockout_plan",
-      "description": "Check a blockout plan WITHOUT touching the stage, and return exactly what\nbuild_blockout_plan would build.\n\nA plan (format \"blockout_plan/1\", UE cm, X right / Y forward / Z up, yaw in\ndegrees about +Z) has `types` (each a set of elements in its own frame: box,\nmass, slab, wall with openings) and `instances` placing types into the site.\nInstances of one type share one draft: built once, placed N times.\n\nArgs:\n    plan:     The plan object.\n    kit_root: The BlockoutKit directory (holding kit.json). Defaults to\n              $THEATRE_BLOCKOUT_KIT_DIR.\n\nReturns:\n    {\"ok\": bool,                 # False when any issue is an error\n     \"validator\": \"validate_blockout_plan@<version>\",\n     \"issues\": [{\"severity\": \"error\"|\"warning\", \"code\", \"message\",\n                 \"element\"?, \"hint\"?}],\n     \"counts\": {\"types\", \"drafts\", \"parts\", \"instances\", \"placements\"},\n     \"estimate\": {\"build_seconds\", \"basis\"},\n     \"fingerprint\": str,         # digest of what would be built\n     \"expanded\": {\"drafts\": [...], \"placements\": [...]},\n     \"kit_version\": str}\n\nErrors block a build; warnings are for the director. Refused in P0 with their\nown codes: domain blocks, scatter, polygon slabs, arch fills, non-axis-aligned\nwalls and non-orthogonal yaw inside a type.",
+      "description": "Check a blockout plan WITHOUT touching the stage, and return exactly what\nbuild_blockout_plan would build.\n\nA plan (format \"blockout_plan/1\", UE cm, X right / Y forward / Z up, yaw in\ndegrees about +Z) has `types` (each a set of elements in its own frame: box,\nmass, slab, wall with openings) and `instances` placing types into the site.\nInstances of one type share one draft: built once, placed N times.\n\nArgs:\n    plan:     The plan object.\n    kit_root: The BlockoutKit directory (holding kit.json). Defaults to\n              $THEATRE_BLOCKOUT_KIT_DIR.\n    base_placements: For an edit, the placements of the build this plan\n              revises: the result then carries \"diff\" (counts and tags of what\n              build_blockout_plan with the same base would change).\n    proj_root, proj_name: The project: its own style packs\n              ({proj_root}/{proj}/blockout/styles) load beside the library's, as\n              build_blockout_plan loads them. Omitted: the library only (or\n              $THEATRE_BLOCKOUT_PROJECT_STYLES).\n\nReturns:\n    {\"ok\": bool,                 # False when any issue is an error\n     \"validator\": \"validate_blockout_plan@<version>\",\n     \"issues\": [{\"severity\": \"error\"|\"warning\", \"code\", \"message\",\n                 \"element\"?, \"hint\"?}],\n     \"counts\": {\"types\", \"drafts\", \"parts\", \"instances\", \"placements\"},\n     \"estimate\": {\"build_seconds\", \"basis\"},\n     \"fingerprint\": str,         # digest of what would be built\n     \"expanded\": {\"drafts\": [...], \"placements\": [...]},\n     \"kit_version\": str}\n\nErrors block a build; warnings are for the director. Refused in P0 with their\nown codes: domain blocks, scatter, polygon slabs, arch fills, non-axis-aligned\nwalls and non-orthogonal yaw inside a type.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -3160,6 +3488,27 @@
             "type": "object"
           },
           "kit_root": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "base_placements": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "default": null
+          },
+          "proj_root": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "proj_name": {
             "type": [
               "string",
               "null"
@@ -3241,6 +3590,42 @@
       "x-lib": "stagelib"
     },
     {
+      "name": "annotate_blockout_interiors",
+      "description": "Author a built plan's interior walks (draft-root customData) and part attributes (lookdev tags)\ninto its draft layers.\n\nArgs:\n    plan:      The blockout_plan/1 plan that was built.\n    build:     build_blockout_plan's result for it (its fingerprint and its drafts' layers).\n    proj_root, proj_name: The project (its style and interior packs).\n    kit_root:  The BlockoutKit directory; defaults to $THEATRE_BLOCKOUT_KIT_DIR.\n\nReturns:\n    {\"walks\": [{\"id\", \"type\", \"tag\", \"storey\", \"points\": [[x, y, z] world UE cm], \"drafts\"}],\n     \"drafts_annotated\": [draft_id], \"drafts_skipped\": [draft_id], \"attributes\": int}\n\nRaises:\n    ValueError: the plan's fingerprint isn't the build's, or a built draft lacks a part prim.\n    A draft the build didn't author (an edit reuses unchanged drafts) is skipped and listed in\n    \"drafts_skipped\": its layer was annotated by the build that made it.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "plan": {
+            "type": "object"
+          },
+          "build": {
+            "type": "object"
+          },
+          "proj_root": {
+            "type": "string"
+          },
+          "proj_name": {
+            "type": "string"
+          },
+          "kit_root": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "plan",
+          "build",
+          "proj_root",
+          "proj_name"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "stagelib"
+    },
+    {
       "name": "apply_blockout_sweep",
       "description": "Execute a plan produced by `querylib.plan_blockout_sweep`: re-point each\nplanned placeholder prim's payload at its published asset, refresh the\nmaster-side skel binding, optionally author the planned uniform scale,\nand mark the prim resolved.\n\nArgs:\n    stage_path: On-disk path to the Sequence/Shot USD file. Must be the\n                stage the plan was made against.\n    plan:       The WHOLE dict returned by `plan_blockout_sweep` -- not\n                just its \"plan\" list. The `mapping` it carries is needed\n                to recompute `plan_token`, and reconstructing a mapping\n                from the entries alone would silently lose any tag that\n                was flagged rather than planned.\n    plan_token: The token from that same call. Recomputed here against\n                the stage as it stands now (precondition P2).\n\nReturns:\n    {\"actions\": int,               # entries actually written\n     \"applied\": [ {...}, ... ],    # one record per written entry\n     \"master_layer\": \"<path>\",\n     \"warnings\": [str, ...]}\n\nRaises:\n    SweepRefused -- a precondition failed and NOTHING was authored.\n    ValueError   -- the plan is structurally malformed.\n\nA NOTE ON `plan_token`. It is a plan-FRESHNESS guard, not consent. It\nstops this call from applying a plan whose stage has moved; it does not\nand cannot stop a caller from planning and applying back to back. See\n`plan_blockout_sweep`'s module docstring.",
       "parameters": {
@@ -3260,6 +3645,34 @@
           "stage_path",
           "plan",
           "plan_token"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "stagelib"
+    },
+    {
+      "name": "apply_prim_edits",
+      "description": "Apply rigid edits to prims, all or nothing on the drift check.\n\nArgs:\n    stage_path: The Sequence/Shot USD file.\n    edits:      [{\"op\": \"move\", \"path\", \"by\"|\"to\": [x, y, z]} (UE cm, local),\n                 {\"op\": \"rotate\", \"path\", \"by\": degrees} (about +Z, after the current rotation),\n                 {\"op\": \"scale\", \"path\", \"by\": number | [sx, sy, sz]} (times the current scale),\n                 {\"op\": \"remove\", \"path\"},\n                 {\"op\": \"deactivate\", \"path\"} (hidden but kept: \"put it back\" is one step),\n                 {\"op\": \"duplicate\", \"path\", \"by\"?: [x, y, z]} (a copy beside it)]\n    expected:   {path: trs} as scene_index returned it ({\"translate\"?, \"rotate\"?, \"scale\"?}).\n                Every edited path must be listed; a prim whose transform differs refuses.\n\nReturns:\n    {\"applied\": [{\"op\", \"path\", \"new_path\"?, \"trs\"?}], \"count\": int}\n    OR, when any edit is bad, unlisted, missing or drifted (nothing is written):\n    {\"refused\": \"changed_since_read\", \"problems\": [str], \"message\", \"applied\": [], \"count\": 0}",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "edits": {
+            "type": "array"
+          },
+          "expected": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "stage_path",
+          "edits"
         ],
         "additionalProperties": false
       },
@@ -3296,7 +3709,7 @@
     },
     {
       "name": "build_blockout_plan",
-      "description": "Build a validated blockout plan onto a stage: every type becomes an assembly\ndraft (created, all parts authored, saved ONCE), and every instance places its\ntype's draft(s) as `<tag>_<N>` prims in `draft` state, yawed as planned.\n\nRefuses, before anything is written, when the plan has any validation error,\nwhen expected_fingerprint doesn't match, or when kit_version disagrees with\nthe kit's kit.json.\n\nArgs:\n    plan:                 The blockout_plan/1 plan (see validate_blockout_plan).\n    stage_path:           The Sequence/Shot USD file to place onto.\n    ruler:                The previz-scale ruler record for the drafts, as\n                          create_assembly_draft takes it.\n    proj_root:            The local project root (drafts and dprim copies land\n                          under it).\n    proj_name:            Project code, e.g. 'bb3'.\n    kit_version:          Must equal kit.json's kitVersion; None reads it.\n    kit_root:             The BlockoutKit directory; defaults to\n                          $THEATRE_BLOCKOUT_KIT_DIR.\n    expected_fingerprint: validate_blockout_plan's fingerprint for this plan.\n\nReturns:\n    {\"plan_id\", \"fingerprint\", \"validator\",\n     \"drafts\": [{\"draft_id\", \"draft_layer\", \"parts\", \"reused\"}],\n     \"placements\": [{\"index\", \"tag\", \"type\", \"prim_paths\", \"location_cm\",\n                     \"yaw_deg\"}],\n     \"elements\": {\"<type>.<element>\": [\"<draft root>/<part>\", ...]},\n     \"draft_layer_saves\": int, \"edit_target\": str,\n     \"scale_flags\": [...], \"warnings\": [...]}\n\nRaises:\n    ValueError:   an invalid plan, a fingerprint or kit-version mismatch.\n    RuntimeError: a draft already holds different parts, or a placement\n                  failed part-way (the message lists what was placed).",
+      "description": "Build a validated blockout plan onto a stage: every type becomes an assembly\ndraft (created, all parts authored, saved ONCE), and every instance places its\ntype's draft(s) as `<tag>_<N>` prims in `draft` state, yawed as planned.\n\nRefuses, before anything is written, when the plan has any validation error,\nwhen expected_fingerprint doesn't match, or when kit_version disagrees with\nthe kit's kit.json.\n\nArgs:\n    plan:                 The blockout_plan/1 plan (see validate_blockout_plan).\n    stage_path:           The Sequence/Shot USD file to place onto.\n    ruler:                The previz-scale ruler record for the drafts, as\n                          create_assembly_draft takes it.\n    proj_root:            The local project root (drafts and dprim copies land\n                          under it).\n    proj_name:            Project code, e.g. 'bb3'.\n    kit_version:          Must equal kit.json's kitVersion; None reads it.\n    kit_root:             The BlockoutKit directory; defaults to\n                          $THEATRE_BLOCKOUT_KIT_DIR.\n    expected_fingerprint: validate_blockout_plan's fingerprint for this plan.\n    base_placements:      For an edit: the `placements` of the build this plan\n                          revises. Unchanged placements keep their prims; changed\n                          and removed ones are deleted; changed and added ones are\n                          placed. None builds everything (and deletes nothing).\n    on_drift:             \"refuse\" (default): a prim to delete whose transform\n                          differs from the one its build recorded refuses the whole\n                          rebuild, before anything is written. \"overwrite\" deletes it\n                          anyway.\n    batch:                True (default): the deletes, then every placement, each in ONE\n                          Sdf change block (primlib._placement_batch), byte-identical to\n                          placing them one at a time. A stage where that can't be proved\n                          (see batch_unsupported) is placed one at a time, and says so in\n                          \"place_mode\". False: one at a time, always (for comparison).\n\nReturns:\n    {\"plan_id\", \"fingerprint\", \"validator\",\n     \"drafts\": [{\"draft_id\", \"draft_layer\", \"parts\", \"reused\"}],\n     \"placements\": [{\"index\", \"tag\", \"type\", \"prim_paths\", \"location_cm\",\n                     \"yaw_deg\"}],\n     \"elements\": {\"<type>.<element>\": [\"<draft root>/<part>\", ...]},\n     \"draft_layer_saves\": int, \"edit_target\": str,\n     \"scale_flags\": [...], \"warnings\": [...],\n     \"timings\": {\"validate_s\", \"drafts_s\", \"delete_s\", \"place_s\"},\n     \"place_mode\": \"batch\" | \"single\" | \"single (<why the batch couldn't be used>)\",\n     \"diff\"?: {\"counts\", \"changed\", \"removed\", \"added\", \"parts_unknown\",\n               \"deleted\": [prim], \"missing\": [prim], \"drift_unchecked\": int}}\n    OR, when on_drift=\"refuse\" finds hand-changed prims (nothing written):\n    {\"refused\": \"drift\", \"drifted\": [\"<path> (<why>)\"], \"message\", \"placements\": [], \"drafts\": []}\n    Each placement also carries \"prims\": [{\"path\", \"trs\"}] (the local transform as\n    authored, for a later edit's drift guard) and its slots their \"drafts\".\n\nRaises:\n    ValueError:   an invalid plan, a fingerprint or kit-version mismatch.\n    RuntimeError: a draft already holds different parts, or a placement\n                  failed part-way (the message lists what was placed).",
       "parameters": {
         "type": "object",
         "properties": {
@@ -3335,6 +3748,21 @@
               "null"
             ],
             "default": null
+          },
+          "base_placements": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "default": null
+          },
+          "on_drift": {
+            "type": "string",
+            "default": "refuse"
+          },
+          "batch": {
+            "type": "boolean",
+            "default": true
           }
         },
         "required": [
@@ -3343,6 +3771,57 @@
           "ruler",
           "proj_root",
           "proj_name"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "stagelib"
+    },
+    {
+      "name": "build_camera_move",
+      "description": "Create camera cam_name under /world/<scope>/cameras with per-frame time samples, in one\nwrite. Defaults (the static values) are the first sample's, so the camera reads right\nwith no time code too.\n\nArgs:\n    stage_path:             Stage root .usda.\n    cam_name:               The new camera's prim name. Never cam_<scope>; never an\n                            existing camera.\n    samples:                [{\"frame\": int, \"position\": [x,y,z], \"aim\": [x,y,z],\n                              \"focal_mm\": float, \"focus_distance_cm\": float}, ...]\n                            UE world cm, frames strictly increasing. The orientation at\n                            each frame looks from position to aim (UE camera convention,\n                            up biased to +Z), as add_camera's caller derives it.\n    fps:                    The frames' rate; must equal the stage's timeCodesPerSecond.\n    horizontal_aperture_mm: Sensor width (no default: add_camera's would be full frame).\n    vertical_aperture_mm:   Sensor height.\n    f_stop:                 Optional, static.\n    clipping_far_cm:        Optional far clip (UE cm), static: a city-scale move needs more\n                            than USD's fallback 1e6 scene units.\n\nReturns:\n    {\"prim_path\", \"frames\": [first, last], \"samples\", \"fps\", \"sampled\": [attribute names],\n     \"clipping_far_cm\"}",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "cam_name": {
+            "type": "string"
+          },
+          "samples": {
+            "type": "array"
+          },
+          "fps": {
+            "type": "number"
+          },
+          "horizontal_aperture_mm": {
+            "type": "number"
+          },
+          "vertical_aperture_mm": {
+            "type": "number"
+          },
+          "f_stop": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "default": null
+          },
+          "clipping_far_cm": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "stage_path",
+          "cam_name",
+          "samples",
+          "fps",
+          "horizontal_aperture_mm",
+          "vertical_aperture_mm"
         ],
         "additionalProperties": false
       },
@@ -3541,12 +4020,19 @@
     },
     {
       "name": "ensure_env_assembly",
-      "description": "Ensure a published environment assembly USD exists at:\n    T:/{proj}/publish/environments/{category}/{category}/{category}.usda\n\nThe assembly aggregates all section sub-assets found in the category folder.\nEach section is a sub-directory whose name matches a {name}.usda file inside it.\n\nIf the assembly already exists it is returned immediately (no writes).\nIf it does not exist, it is created by payloading all discovered sections,\nthen saved to disk.\n\nargs:\n    asset_category (str): The environment category name, e.g. \"cave\"\n\nreturns:\n    str: Absolute path to the assembly USDA file.",
+      "description": "Ensure a published environment assembly USD exists and lists exactly the sections\npublished beside it:\n    {root}/{proj}/publish/environments/{category}/{category}/{category}.usda\nwhere root is the project root (proj_root, else PROJECTS_ROOT_DIR) when the category is\npublished there, else T:.\n\nThe assembly aggregates all section sub-assets found in the category folder.\nEach section is a sub-directory whose name matches a {name}.usda file inside it.\n\nAn existing assembly is RECONCILED (the lead, 2026-10-05): a section published since gains\nits payload, and a section whose file is gone loses it. Only section prims carrying the\n`../{name}/{name}.usda` payload this function authors are ever removed; anything else\nunder the root (hand-authored) is left alone. It saves only when something changed.\n\nargs:\n    asset_category (str): The environment category name, e.g. \"cave\"\n    proj_root (str): The project root; defaults to PROJECTS_ROOT_DIR.\n\nreturns:\n    str: Absolute path to the assembly USDA file.",
       "parameters": {
         "type": "object",
         "properties": {
           "asset_category": {
             "type": "string"
+          },
+          "proj_root": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
           }
         },
         "required": [
