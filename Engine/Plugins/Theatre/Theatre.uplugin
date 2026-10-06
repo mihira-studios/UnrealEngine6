@@ -75,6 +75,16 @@
 			"Name": "TheatreGenAnimEditor",
 			"Type": "Editor",
 			"LoadingPhase": "PostEngineInit"
+		},
+		{
+			"Name": "TheatreRender",
+			"Type": "UncookedOnly",
+			"LoadingPhase": "PostEngineInit"
+		},
+		{
+			"Name": "TheatreRenderEditor",
+			"Type": "Editor",
+			"LoadingPhase": "PostEngineInit"
 		}
 	],
 	"Plugins": [
@@ -111,13 +121,12 @@
 			"Enabled": true
 		},
 		{
-			"Name": "EnhancedInput",
+			"Name": "MovieRenderPipeline",
 			"Enabled": true
 		},
 		{
-			"Name": "PixelStreaming",
-			"Enabled": true,
-			"PlatformAllowList": [ "Win64", "Linux", "Mac" ]
+			"Name": "MoviePipelineMaskRenderPass",
+			"Enabled": true
 		}
 	]
 }

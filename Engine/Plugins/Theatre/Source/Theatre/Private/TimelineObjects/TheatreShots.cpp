@@ -218,7 +218,7 @@ void UTheatreShots::GetPrimTransforms(const FString& PrimPath, FVector& OutLocat
 	}
 }
 
-void UTheatreShots::AddTakeForPrim(const FString& PrimPath, TSubclassOf<UTheatreTakeBase> TakeType, bool bIsCamera)
+UTheatreTakeBase* UTheatreShots::AddTakeForPrim(const FString& PrimPath, TSubclassOf<UTheatreTakeBase> TakeType, bool bIsCamera)
 {
 	Modify();
 	
@@ -241,7 +241,8 @@ void UTheatreShots::AddTakeForPrim(const FString& PrimPath, TSubclassOf<UTheatre
 	
 	ActivateTakeForPrim(NewTake, PrimPath);
 	
-	if (ActiveCamera.IsEmpty())
+	// UsdStageActor is only set by OnShotLoad; a shot that was never loaded has none.
+	if (ActiveCamera.IsEmpty() && UsdStageActor)
 	{
 		const UE::FUsdPrim UsdPrim = UsdStageActor->GetUsdStage().GetPrimAtPath(UE::FSdfPath(*PrimPath));
 		if (UsdPrim.IsA(TEXT("Camera")))
@@ -249,8 +250,9 @@ void UTheatreShots::AddTakeForPrim(const FString& PrimPath, TSubclassOf<UTheatre
 			ActiveCamera = PrimPath;
 		}
 	}
-	
+
 	SaveShot();
+	return NewTake;
 }
 
 void UTheatreShots::RemoveTake(UTheatreTakeBase* Take)

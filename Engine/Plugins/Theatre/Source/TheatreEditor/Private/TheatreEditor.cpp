@@ -1,6 +1,7 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "TheatreEditor.h"
+#include "TheatreRenderChild.h"
 
 #include "LevelEditor.h"
 #include "Interfaces/IMainFrameModule.h"
@@ -241,6 +242,19 @@ void FTheatreEditorModule::StartupModule()
 {
 	if (IsRunningCommandlet())
 	{
+		return;
+	}
+
+	// A render child (-TheatreRenderManifest) runs next to the lead's editor on the same project and must stay
+	// headless and write-free: no panels, no scene auto-open (it opens only the manifest's stage), and above all no
+	// Theatre autosave, which would save stage layers from inside the render. ShutdownModule is null-guarded
+	// throughout, so skipping everything below is safe.
+	if (TheatreRenderChild::IsRenderChild())
+	{
+		// The engine's package autosave would still fire on the child's untitled level. In memory only, as in the
+		// shell (see DisableEnginePackageAutoSave).
+		DisableEnginePackageAutoSave();
+		UE_LOG(LogTemp, Display, TEXT("[render child] TheatreEditor UI, scene auto-open and autosave NOT started."));
 		return;
 	}
 

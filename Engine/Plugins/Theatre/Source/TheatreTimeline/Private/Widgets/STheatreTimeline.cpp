@@ -5,6 +5,7 @@
 #include "Widgets/STheatreTimeline.h"
 
 #include "FTheatreAppStyle.h"
+#include "ITheatreRenderLauncher.h"
 #include "ITheatreViewportService.h"
 #include "SSimpleButton.h"
 #include "TheatreCameraConsoleModule.h"
@@ -206,6 +207,61 @@ FReply STheatreTimeline::OnSaveButtonClicked()
 	{
 		TSS->SaveScene();
 	}
+	return FReply::Handled();
+}
+
+bool STheatreTimeline::CanRenderNow(FText& OutReason) const
+{
+	if (bIsInShotMode)
+	{
+		OutReason = FText::FromString(TEXT("Render from the scene view. A shot's edits reach the render only when you exit the shot (that re-flattens its clip), so rendering from here would render the shot as it was last exited."));
+		return false;
+	}
+
+	UTheatreTimeline* TSS = GEditor->GetEditorSubsystem<UTheatreTimeline>();
+	if (!TSS || !TSS->GetScene() || TSS->GetScene()->GetShots().IsEmpty())
+	{
+		OutReason = FText::FromString(TEXT("No scene with shots is open."));
+		return false;
+	}
+
+	ITheatreRenderLauncher* Launcher = ITheatreRenderLauncher::Get();
+	if (!Launcher)
+	{
+		OutReason = FText::FromString(TEXT("Render is not available yet: no render launcher is registered."));
+		return false;
+	}
+	return Launcher->CanRender(OutReason);
+}
+
+FText STheatreTimeline::GetRenderButtonToolTip() const
+{
+	FText Reason;
+	return CanRenderNow(Reason)
+		? FText::FromString(TEXT("Render all shots of this scene (one render per shot, over its clip window)."))
+		: Reason;
+}
+
+FReply STheatreTimeline::OnRenderButtonClicked()
+{
+	FText Reason;
+	if (!CanRenderNow(Reason))
+	{
+		return FReply::Handled();
+	}
+
+	// CanRenderNow guarantees the subsystem, a scene with shots, and a launcher. All shots for now; the shot-pick
+	// popup (default all) is plan 61 P5.1.
+	const UTheatreScene* Scene = GEditor->GetEditorSubsystem<UTheatreTimeline>()->GetScene();
+	TArray<FName> ShotNames;
+	for (const TObjectPtr<UTheatreShots>& Shot : Scene->GetShots())
+	{
+		if (Shot)
+		{
+			ShotNames.Add(Shot->ShotName);
+		}
+	}
+	ITheatreRenderLauncher::Get()->RequestRender(*Scene, ShotNames);
 	return FReply::Handled();
 }
 
@@ -613,8 +669,13 @@ void STheatreTimeline::BuildWidget()
 						.Width(32.f)
 						.Height(32.f)
 						.bFlat(true)
-						.Icon(FTheatreAppStyle::Get().GetBrush("Theatre.Icons.Save"))
-						.OnClicked(this, &STheatreTimeline::OnSaveButtonClicked)
+						// Was Save (lead, 2026-10-01: "repurpose that to render"); Save remains on the viewport
+						// toolbar and autosave. Disabled, with the reason as its tooltip, in shot view or with no
+						// launcher registered.
+						.Icon(FTheatreAppStyle::Get().GetBrush("Theatre.Icons.Filmstrip"))
+						.IsEnabled_Lambda([this]() { FText Reason; return CanRenderNow(Reason); })
+						.ToolTipText(this, &STheatreTimeline::GetRenderButtonToolTip)
+						.OnClicked(this, &STheatreTimeline::OnRenderButtonClicked)
 					]
 					// Collapses the Timeline drawer. The header renders this only because the delegate
 					// is bound; see STheatreHeader.
@@ -776,8 +837,13 @@ void STheatreTimeline::BuildWidget()
 						.Width(32.f)
 						.Height(32.f)
 						.bFlat(true)
-						.Icon(FTheatreAppStyle::Get().GetBrush("Theatre.Icons.Save"))
-						.OnClicked(this, &STheatreTimeline::OnSaveButtonClicked)
+						// Was Save (lead, 2026-10-01: "repurpose that to render"); Save remains on the viewport
+						// toolbar and autosave. Disabled, with the reason as its tooltip, in shot view or with no
+						// launcher registered.
+						.Icon(FTheatreAppStyle::Get().GetBrush("Theatre.Icons.Filmstrip"))
+						.IsEnabled_Lambda([this]() { FText Reason; return CanRenderNow(Reason); })
+						.ToolTipText(this, &STheatreTimeline::GetRenderButtonToolTip)
+						.OnClicked(this, &STheatreTimeline::OnRenderButtonClicked)
 					]
 					// Collapses the Timeline drawer. The header renders this only because the delegate
 					// is bound; see STheatreHeader.

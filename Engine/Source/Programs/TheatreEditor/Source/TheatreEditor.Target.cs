@@ -171,6 +171,21 @@ public class TheatreEditorTarget : TargetRules
 			"GameplayInteractions",
 		});
 
+		// --------------------------------------------------------------------
+		// Shot Render (plan 61 P1.1). The render child is the stock UnrealEditor
+		// and gets these through Theatre.uplugin's plugin dependencies. Theatre.exe
+		// needs them listed HERE as well, because its project disables engine plugins
+		// by default: compiled is not mounted (see the block comment above). The
+		// TheatreRender module (UncookedOnly) loads in this shell too, for the render
+		// settings and the manifest writer, and links MovieRenderPipelineCore.
+		//   MovieRenderPipeline         -> MovieRenderPipelineCore / RenderPasses (graph, EXR writer)
+		//   MoviePipelineMaskRenderPass -> Object-ID / Cryptomatte pass (S4, deferred; doc 63)
+		EnablePlugins.AddRange(new string[]
+		{
+			"MovieRenderPipeline",
+			"MoviePipelineMaskRenderPass",
+		});
+
 		// Lumen / RTGI and the rest of the deferred renderer are part of the core
 		// engine (not a plugin), so no additional renderer plugin is required for v1.
 

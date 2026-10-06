@@ -135,7 +135,8 @@ public:
 	/* Fetch the given prim's location and rotation */
 	virtual void GetPrimTransforms(const FString& PrimPath, FVector& OutLocation, FRotator& OutRotation);
 	
-	void AddTakeForPrim(const FString& PrimPath, TSubclassOf<UTheatreTakeBase> TakeType, bool bIsCamera);
+	/* Create, register and activate a new (empty) take for PrimPath. Returns the new take. */
+	UTheatreTakeBase* AddTakeForPrim(const FString& PrimPath, TSubclassOf<UTheatreTakeBase> TakeType, bool bIsCamera);
 	void RemoveTake(UTheatreTakeBase* Take);
 	
 	void SaveShot();
