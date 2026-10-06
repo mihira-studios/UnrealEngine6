@@ -40,6 +40,10 @@
 #include "IPixelStreamingEditorModule.h"
 #include "SocketSubsystem.h"
 #include "IPAddress.h"
+#include "SceneView.h"
+#include "Components/SkinnedMeshComponent.h"
+#include "Engine/World.h"
+#include "Async/Async.h"
 
 namespace VCamPilot
 {
@@ -297,9 +301,17 @@ namespace VCamSession
 	/** The session holds the viewport (it's what the phone streams), so plain playback would show the
 	 *  idle VCam instead of the shot camera replaying the take -- recordings looked empty. While the
 	 *  timeline plays (and it isn't a recording), view through the shot camera; hand the viewport back
-	 *  to the VCam when playback stops. */
+	 *  to the VCam when playback stops.
+	 *  EXCEPT when the take has nothing recorded yet: then Play is a framing preview -- the operator has
+	 *  positioned the VCam and wants to watch the animation from that angle -- so the viewport stays on
+	 *  the live VCam. Once a take is recorded, Play always reviews it (the live phone doesn't override). */
 	FDelegateHandle PlaybackHandle;
 	bool bViewingPlayback = false;
+	/** FPlatformTime::Seconds() of the last phone motion message (set by VCamControl's counter). */
+	double LastPhoneMotionTime = 0.0;
+	constexpr double PhoneLiveWindowSeconds = 2.0;
+
+	bool IsPhoneLive() { return LastPhoneMotionTime > 0.0 && FPlatformTime::Seconds() - LastPhoneMotionTime < PhoneLiveWindowSeconds; }
 
 	AActor* ResolveShotCamera()
 	{
@@ -339,6 +351,14 @@ namespace VCamSession
 			// Recording plays the timeline too (StartCapture's countdown) -- that must stay on the VCam.
 			if (UTheatreVCamTake::IsRecording() || UTheatreVCamTake::IsCountingDown())
 				return;
+			// Recorded sections, not counting the empty one prepared for the next recording.
+			UTheatreVCamTake* SessionTake = Take.Get();
+			const int32 Recorded = SessionTake ? SessionTake->GetNumSections() - (UTheatreVCamTake::IsCaptureArmed() ? 1 : 0) : 0;
+			if (Recorded <= 0)
+			{
+				UE_LOG(LogTemp, Log, TEXT("VCam: playback with no recorded take - staying on the live VCam (framing preview)."));
+				return;
+			}
 			if (AActor* ShotCamera = ResolveShotCamera())
 			{
 				ViewportService->SetPilotActor(ShotCamera);
@@ -586,6 +606,228 @@ namespace VCamDeviceRecord
  */
 namespace VCamRecordButtonFix { void FixHudsFor(UVCamComponent* VCam); void SyncRecordingState(AActor* VCamActor); }
 
+/**
+ * Tap to focus: a quick single tap on the phone image racks focus to what's under the finger,
+ * characters first. Epic's Lens modifier has a double-tap autofocus, but it line-traces against
+ * collision and Theatre's USD characters have none, so it finds nothing. Here the tap is read from
+ * Pixel Streaming's raw touch messages (passed on unchanged, so the HUD still gets them), turned into a
+ * ray from the VCam camera, and tested against skinned meshes' bounds; the world trace is the fallback
+ * for sets/props with collision. Taps near the edges are ignored -- that's where the HUD's buttons and
+ * joysticks are.
+ */
+namespace VCamTapFocus
+{
+	constexpr double MaxTapSeconds = 0.35;
+	constexpr double MaxTapTravel = 0.03;    // normalized screen units
+	constexpr double EdgeMarginX = 0.18;     // ear menus, joysticks
+	constexpr double EdgeMarginY = 0.12;     // top/bottom HUD bars
+
+	struct FTouch { FVector2D Start; double Time = 0.0; };
+	TMap<uint8, FTouch> ActiveTouches;
+	bool bMultiTouchGesture = false;
+	TArray<TWeakPtr<IPixelStreamingInputHandler>> HookedHandlers;
+
+	/** Ray entry/exit along Dir (unit) through Box; false if it misses or the box is behind. */
+	bool RayBox(const FBox& Box, const FVector& Origin, const FVector& Dir, double& OutEnter, double& OutExit)
+	{
+		double TMin = 0.0, TMax = UE_BIG_NUMBER;
+		for (int32 Axis = 0; Axis < 3; ++Axis)
+		{
+			if (FMath::IsNearlyZero(Dir[Axis]))
+			{
+				if (Origin[Axis] < Box.Min[Axis] || Origin[Axis] > Box.Max[Axis])
+					return false;
+				continue;
+			}
+			double T1 = (Box.Min[Axis] - Origin[Axis]) / Dir[Axis];
+			double T2 = (Box.Max[Axis] - Origin[Axis]) / Dir[Axis];
+			if (T1 > T2) Swap(T1, T2);
+			TMin = FMath::Max(TMin, T1);
+			TMax = FMath::Min(TMax, T2);
+			if (TMin > TMax)
+				return false;
+		}
+		OutEnter = TMin;
+		OutExit = TMax;
+		return true;
+	}
+
+	void FocusAt(const FVector2D& Normalized)
+	{
+		AActor* VCamActor = VCamSession::Actor.Get();
+		UVCamComponent* VCam = VCamActor ? VCamActor->FindComponentByClass<UVCamComponent>() : nullptr;
+		UCineCameraComponent* Cine = VCamActor ? VCamActor->FindComponentByClass<UCineCameraComponent>() : nullptr;
+		if (!VCam || !Cine || !VCamActor->GetWorld())
+			return;
+
+		// The phone shows the streamed viewport; touch coordinates are normalized over it.
+		TSharedPtr<FSceneViewport> SceneViewport;
+		for (UVCamOutputProviderBase* Provider : VCam->GetOutputProviders())
+		{
+			if (Provider && Provider->GetTargetSceneViewport().IsValid())
+			{
+				SceneViewport = Provider->GetTargetSceneViewport();
+				break;
+			}
+		}
+		const FIntPoint Size = SceneViewport.IsValid() ? SceneViewport->GetSizeXY() : FIntPoint::ZeroValue;
+		if (Size.X <= 0 || Size.Y <= 0)
+			return;
+
+		// Same projection the viewport renders the VCam camera with (aspect constraint included).
+		FMinimalViewInfo View;
+		Cine->GetCameraView(0.f, View);
+		FSceneViewProjectionData Projection;
+		Projection.ViewOrigin = View.Location;
+		Projection.ViewRotationMatrix = FInverseRotationMatrix(View.Rotation) * FMatrix(
+			FPlane(0, 0, 1, 0), FPlane(1, 0, 0, 0), FPlane(0, 1, 0, 0), FPlane(0, 0, 0, 1));
+		Projection.SetViewRectangle(FIntRect(0, 0, Size.X, Size.Y));
+		FMinimalViewInfo::CalculateProjectionMatrixGivenView(View, AspectRatio_MaintainXFOV, SceneViewport.Get(), Projection);
+		FVector Origin, Dir;
+		FSceneView::DeprojectScreenToWorld(Normalized * FVector2D(Size), Projection.GetConstrainedViewRect(),
+			Projection.ComputeViewProjectionMatrix().InverseFast(), Origin, Dir);
+		Dir = Dir.GetSafeNormal();
+		const FVector CamForward = View.Rotation.Vector();
+
+		// Characters: nearest skinned mesh whose bounds the ray enters; focus on the point of the ray
+		// closest to its centre (the body, not the front face of its box).
+		UWorld* World = VCamActor->GetWorld();
+		const USkinnedMeshComponent* BestCharacter = nullptr;
+		double BestEnter = UE_BIG_NUMBER, BestFocusT = 0.0;
+		for (TObjectIterator<USkinnedMeshComponent> It; It; ++It)
+		{
+			const USkinnedMeshComponent* Mesh = *It;
+			if (Mesh->GetWorld() != World || !Mesh->IsRegistered() || !Mesh->IsVisible() || Mesh->GetOwner() == VCamActor)
+				continue;
+#if WITH_EDITOR
+			if (Mesh->GetOwner() && Mesh->GetOwner()->IsHiddenEd())
+				continue;
+#endif
+			double Enter, Exit;
+			if (RayBox(Mesh->Bounds.GetBox(), Origin, Dir, Enter, Exit) && Enter < BestEnter)
+			{
+				BestCharacter = Mesh;
+				BestEnter = Enter;
+				BestFocusT = FMath::Clamp(FVector::DotProduct(Mesh->Bounds.Origin - Origin, Dir), Enter, Exit);
+			}
+		}
+
+		// Sets/props: regular trace (needs collision). It also tells whether a wall hides the character.
+		FHitResult Hit;
+		FCollisionQueryParams Params(SCENE_QUERY_STAT(VCamTapFocus), true, VCamActor);
+		const bool bWorldHit = World->LineTraceSingleByChannel(Hit, Origin, Origin + Dir * 1.0e7, ECC_Visibility, Params);
+
+		FVector FocusPoint;
+		FString What;
+		if (BestCharacter && (!bWorldHit || Hit.Distance + 1.0 >= BestEnter))
+		{
+			FocusPoint = Origin + Dir * BestFocusT;
+			What = BestCharacter->GetOwner() && BestCharacter->GetOwner()->IsA<AUsdStageActor>()
+				? BestCharacter->GetName() : GetNameSafe(BestCharacter->GetOwner());
+		}
+		else if (bWorldHit)
+		{
+			FocusPoint = Hit.ImpactPoint;
+			What = GetNameSafe(Hit.GetActor());
+		}
+		else
+		{
+			UE_LOG(LogTemp, Log, TEXT("VCam: tap focus at (%.2f, %.2f) - nothing under the tap."), Normalized.X, Normalized.Y);
+			return;
+		}
+
+		// Focus distance is measured along the lens axis (to the focal plane), not along the ray.
+		const float Distance = FMath::Max(1.0, FVector::DotProduct(FocusPoint - View.Location, CamForward));
+		Cine->FocusSettings.FocusMethod = ECameraFocusMethod::Manual;
+		Cine->FocusSettings.ManualFocusDistance = Distance;
+		UTheatreVCamTake::SetVCamModifierNumber(VCamActor, TEXT("Lens"), TEXT("FocusDistance"), Distance); // the Lens modifier re-applies its own value
+		UE_LOG(LogTemp, Log, TEXT("VCam: tap focus at (%.2f, %.2f) -> %s, %.2f m."), Normalized.X, Normalized.Y, *What, Distance / 100.0);
+		STheatreToast::Show(FText::FromString(FString::Printf(TEXT("VCam focus: %s  %.2f m"), *What, Distance / 100.0)), 2.f);
+	}
+
+	/** Pixel Streaming touch payload: uint8 count, then per touch uint16 x, uint16 y (0..65535 over the
+	 *  streamed image), uint8 index, uint8 force, uint8 valid. */
+	template <typename FnType>
+	void ForEachTouch(FMemoryReader Message, FnType&& Fn)
+	{
+		uint8 Num = 0;
+		Message << Num;
+		for (uint8 i = 0; i < Num && !Message.AtEnd(); ++i)
+		{
+			uint16 X = 0, Y = 0;
+			uint8 Index = 0, Force = 0, bValid = 0;
+			Message << X << Y << Index << Force << bValid;
+			Fn(Index, FVector2D(X / 65535.0, Y / 65535.0));
+		}
+	}
+
+	void OnTouchStart(FMemoryReader Message)
+	{
+		const double Now = FPlatformTime::Seconds();
+		ForEachTouch(Message, [Now](uint8 Index, const FVector2D& Pos) { ActiveTouches.Add(Index, { Pos, Now }); });
+		bMultiTouchGesture |= ActiveTouches.Num() > 1;
+	}
+
+	void OnTouchEnd(FMemoryReader Message)
+	{
+		const double Now = FPlatformTime::Seconds();
+		ForEachTouch(Message, [Now](uint8 Index, const FVector2D& Pos)
+		{
+			FTouch Touch;
+			if (!ActiveTouches.RemoveAndCopyValue(Index, Touch))
+				return;
+			const bool bTap = !bMultiTouchGesture && Now - Touch.Time <= MaxTapSeconds
+				&& FVector2D::Distance(Pos, Touch.Start) <= MaxTapTravel
+				&& Pos.X > EdgeMarginX && Pos.X < 1.0 - EdgeMarginX
+				&& Pos.Y > EdgeMarginY && Pos.Y < 1.0 - EdgeMarginY;
+			if (bTap)
+			{
+				AsyncTask(ENamedThreads::GameThread, [Pos]() { FocusAt(Pos); });
+			}
+		});
+		if (ActiveTouches.IsEmpty())
+			bMultiTouchGesture = false;
+	}
+
+	/** Wrap the streamers' touch handlers (once per handler); the originals still run first. */
+	void TryInstall()
+	{
+		IPixelStreamingModule* PixelStreaming = FModuleManager::GetModulePtr<IPixelStreamingModule>(TEXT("PixelStreaming"));
+		if (!PixelStreaming)
+			return;
+		HookedHandlers.RemoveAll([](const TWeakPtr<IPixelStreamingInputHandler>& H) { return !H.IsValid(); });
+		for (const FString& StreamerId : PixelStreaming->GetStreamerIds())
+		{
+			TSharedPtr<IPixelStreamingStreamer> Streamer = PixelStreaming->FindStreamer(StreamerId);
+			TSharedPtr<IPixelStreamingInputHandler> Input = Streamer.IsValid() ? Streamer->GetInputHandler().Pin() : nullptr;
+			if (!Input.IsValid() || HookedHandlers.ContainsByPredicate([&Input](const TWeakPtr<IPixelStreamingInputHandler>& H) { return H.Pin() == Input; }))
+				continue;
+			IPixelStreamingInputHandler::MessageHandlerFn ExistingStart = Input->FindMessageHandler(TEXT("TouchStart"));
+			IPixelStreamingInputHandler::MessageHandlerFn ExistingEnd = Input->FindMessageHandler(TEXT("TouchEnd"));
+			if (!ExistingStart || !ExistingEnd)
+				continue;
+			Input->RegisterMessageHandler(TEXT("TouchStart"), [ExistingStart](FString SourceId, FMemoryReader Message)
+			{
+				ExistingStart(SourceId, Message);
+				OnTouchStart(Message);
+			});
+			Input->RegisterMessageHandler(TEXT("TouchEnd"), [ExistingEnd](FString SourceId, FMemoryReader Message)
+			{
+				ExistingEnd(SourceId, Message);
+				OnTouchEnd(Message);
+			});
+			HookedHandlers.Add(Input);
+			UE_LOG(LogTemp, Log, TEXT("VCam: tap to focus listening on streamer '%s'."), *StreamerId);
+		}
+	}
+
+	void Reset()
+	{
+		ActiveTouches.Reset();
+		bMultiTouchGesture = false;
+	}
+}
+
 namespace VCamControl
 {
 	// Phone motion is the VCam's only mode (the Joysticks/Phone toggle was removed by request). The
@@ -623,6 +865,7 @@ namespace VCamControl
 					UE_LOG(LogTemp, Log, TEXT("VCam: first phone motion message received (from player %s)."), *SourceId);
 				}
 				++MotionMessagesSinceReport;
+				VCamSession::LastPhoneMotionTime = FPlatformTime::Seconds();
 				Existing(SourceId, Message);
 			});
 			bMotionCounterInstalled = true;
@@ -663,6 +906,7 @@ namespace VCamControl
 	{
 		bTrackingSeen = false;
 		SavedSubject = FLiveLinkSubjectName();
+		VCamTapFocus::Reset();
 		bMotionCounterInstalled = false;
 		MotionMessagesTotal = 0;
 		MotionMessagesSinceReport = 0;
@@ -682,6 +926,7 @@ namespace VCamControl
 				return false; // session over
 			}
 			TryInstallMotionCounter();
+			VCamTapFocus::TryInstall();
 			VCamRecordButtonFix::FixHudsFor(VCam);
 			if (!*bApplied && !VCam->GetLiveLinkSubobject().Name.IsNone())
 			{
@@ -1048,6 +1293,18 @@ bool UTheatreVCamTake::StartSession()
 		return false;
 	}
 
+	// Level the VCam's base. It spawns with the shot camera's full rotation, but the phone's tracked
+	// rotation (gravity-levelled, absolute) is applied on top of the actor's -- so any pitch/roll the shot
+	// camera had tilts the phone's whole frame of reference: held level in landscape the image came out
+	// rolled ~30 deg, and turning made it worse. Keep only position and heading; the phone alone decides
+	// tilt and roll.
+	{
+		const FRotator SpawnRotation = MvlVCam->GetActorRotation();
+		MvlVCam->SetActorRotation(FRotator(0.0, SpawnRotation.Yaw, 0.0));
+		UE_LOG(LogTemp, Log, TEXT("VCam: base levelled (shot camera pitch %.1f / roll %.1f dropped, heading %.1f kept)."),
+			SpawnRotation.Pitch, SpawnRotation.Roll, SpawnRotation.Yaw);
+	}
+
 	// Carry the existing shot camera's settings (focus, aperture, focal length, filmback, lens)
 	// over to the freshly spawned VCam so it matches what the user was framing.
 	if (AUsdStageActor* StageActor = GetParentShot()->GetUsdStageActor())
@@ -1118,6 +1375,13 @@ bool UTheatreVCamTake::StartSession()
 	// Listeners (the Camera Console) seed aspect ratio / guides now, while the modifiers are still
 	// uninitialized -- they initialize next frame with these values.
 	OnSessionStarted().Broadcast(MvlVCam, ParentPrimPath);
+
+	// Starting tilt offset: 0 for now (by request; a -12 deg down tilt was tried and will be tuned later).
+	// Epic's TiltOffset modifier adds this on top of the phone's own pitch; seeded before the modifiers
+	// initialize. Roll has no offset -- it is the phone's own roll.
+	constexpr double StartTiltOffsetDegrees = 0.0;
+	SetVCamModifierBool(MvlVCam, TEXT("TiltOffset"), TEXT("EnableTiltOffset"), StartTiltOffsetDegrees != 0.0);
+	SetVCamModifierNumber(MvlVCam, TEXT("TiltOffset"), TEXT("TiltOffsetDialValue"), StartTiltOffsetDegrees);
 
 	// TEMPORARY diagnosis (VCam mask shows the sensor shape, not the delivery aspect): 1s after start,
 	// once the VCam has initialized its modifiers, log what the mask actually ended up using -- tells
@@ -1200,6 +1464,54 @@ bool UTheatreVCamTake::StartSession()
 	VCamDeviceRecord::Bind(MvlVCam);
 	VCamSession::WatchPlayback();
 	VCamControl::StartWatching();
+	// Default phone-movement scale: real movement x5 in the scene (by request), so the operator doesn't
+	// have to dial it on the phone every session. The AxisScaling modifier picks its scale per axis by
+	// INDEX into its "Location Scaling Values" list, so pick the entry nearest the target. Run once the
+	// modifier has initialized (the list is filled at runtime), well before anyone starts moving.
+	{
+		constexpr double DefaultMovementScale = 5.0;
+		TWeakObjectPtr<AActor> WeakVCam = MvlVCam;
+		FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([WeakVCam, DefaultMovementScale](float)
+		{
+			AActor* VCamActor = WeakVCam.Get();
+			UVCamComponent* VCam = VCamActor ? VCamActor->FindComponentByClass<UVCamComponent>() : nullptr;
+			UObject* Scaling = VCam ? VCam->GetModifierByName(TEXT("AxisScaling")) : nullptr;
+			FArrayProperty* ValuesProp = Scaling ? CastField<FArrayProperty>(Scaling->GetClass()->FindPropertyByName(TEXT("Location Scaling Values"))) : nullptr;
+			FNumericProperty* ValueInner = ValuesProp ? CastField<FNumericProperty>(ValuesProp->Inner) : nullptr;
+			if (!ValueInner)
+			{
+				UE_LOG(LogTemp, Warning, TEXT("VCam: AxisScaling modifier or its 'Location Scaling Values' list not found - default movement scale not set."));
+				return false;
+			}
+			FScriptArrayHelper Values(ValuesProp, ValuesProp->ContainerPtrToValuePtr<void>(Scaling));
+			int32 BestIndex = INDEX_NONE;
+			double BestValue = 0.0;
+			FString List;
+			for (int32 i = 0; i < Values.Num(); ++i)
+			{
+				const double V = ValueInner->GetFloatingPointPropertyValue(Values.GetRawPtr(i));
+				List += FString::Printf(TEXT("%s[%d]=%g"), i ? TEXT(" ") : TEXT(""), i, V);
+				if (BestIndex == INDEX_NONE || FMath::Abs(V - DefaultMovementScale) < FMath::Abs(BestValue - DefaultMovementScale))
+				{
+					BestIndex = i;
+					BestValue = V;
+				}
+			}
+			if (BestIndex == INDEX_NONE)
+			{
+				UE_LOG(LogTemp, Warning, TEXT("VCam: AxisScaling has an empty scale list - default movement scale not set."));
+				return false;
+			}
+			for (const TCHAR* AxisIndex : { TEXT("Location X Scaling Index"), TEXT("Location Y Scaling Index"), TEXT("Location Z Scaling Index") })
+			{
+				if (FNumericProperty* IndexProp = CastField<FNumericProperty>(Scaling->GetClass()->FindPropertyByName(AxisIndex)))
+					IndexProp->SetIntPropertyValue(IndexProp->ContainerPtrToValuePtr<void>(Scaling), (int64)BestIndex);
+			}
+			UE_LOG(LogTemp, Log, TEXT("VCam: phone movement scale set to x%g on all axes (index %d of: %s)."), BestValue, BestIndex, *List);
+			return false; // one-shot
+		}), 1.5f);
+	}
+
 	// Record button look follows Theatre's real recording state (see VCamRecordButtonFix::SyncRecordingState).
 	{
 		TWeakObjectPtr<AActor> WeakVCam = MvlVCam;
