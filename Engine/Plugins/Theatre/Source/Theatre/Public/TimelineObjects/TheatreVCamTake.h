@@ -6,6 +6,8 @@
 #include "TheatreTakeBase.h"
 #include "TheatreVCamTake.generated.h"
 
+class SWidget;
+
 /** Fired right after a VCam session spawns its MvlVCamActor -- before the VCam initializes its
  *  modifiers (that happens a frame later), so listeners can seed modifier settings. Used by the
  *  Camera Console to push its delivery aspect and guides. Params: VCam actor, camera prim path. */
@@ -132,6 +134,10 @@ public:
 	static bool SetVCamModifierString(AActor* VCamActor, FName ModifierName, FName PropertyName, const FString& Value);
 	/** Set a modifier's "Filmback" (FCameraFilmbackSettings) variable -- e.g. CameraBody's. */
 	static bool SetVCamModifierFilmback(AActor* VCamActor, FName ModifierName, const struct FCameraFilmbackSettings& Filmback);
+
+	/** A widget drawn over the VCam image (e.g. Theatre's lens controls on the phone HUD): taps on it
+	 *  don't also trigger tap-to-focus. Held weakly; dead widgets drop out on their own. */
+	static void AddTapFocusExclusion(TSharedRef<SWidget> Widget);
 
 private:
 	/** Prepare the section the next recording fills (reuses a pending one). Requires a session. */

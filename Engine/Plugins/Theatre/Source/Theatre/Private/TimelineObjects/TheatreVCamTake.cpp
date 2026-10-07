@@ -20,7 +20,6 @@
 #include "UI/VCamWidget.h"
 #include "Output/VCamOutputProviderBase.h"
 #include "Slate/SceneViewport.h"
-#include "Engine/UserInterfaceSettings.h"
 #include "Blueprint/UserWidget.h"
 #include "LiveLinkTypes.h"
 #include "Roles/LiveLinkCameraTypes.h"
@@ -44,6 +43,8 @@
 #include "Components/SkinnedMeshComponent.h"
 #include "Engine/World.h"
 #include "Async/Async.h"
+#include "Rendering/SkeletalMeshRenderData.h"
+#include "Rendering/SkeletalMeshLODRenderData.h"
 
 namespace VCamPilot
 {
@@ -598,6 +599,35 @@ namespace VCamDeviceRecord
 }
 
 /**
+ * Epic's Lens modifier answers the gesture layer's DoubleTap (line-trace autofocus -- finds nothing on
+ * Theatre's collision-less characters, logs "Auto Focus failed to find a target") and DoubleTapHold
+ * (its own tracking focus, with its own on-screen target). Theatre's tap focus (VCamTapFocus) owns
+ * taps on the image, so those two bindings are removed from the VCam's input component; every other
+ * gesture (pinch, joysticks...) is untouched. Re-checked periodically: modifiers can re-bind when they
+ * re-initialize.
+ */
+namespace VCamGestureMute
+{
+	void Apply(UVCamComponent* VCam)
+	{
+		UEnhancedInputComponent* Input = VCam ? Cast<UEnhancedInputComponent>(VCam->GetInputComponent()) : nullptr;
+		if (!Input)
+			return;
+		TArray<uint32> Handles;
+		for (const TUniquePtr<FEnhancedInputActionEventBinding>& Binding : Input->GetActionEventBindings())
+		{
+			const UInputAction* Action = Binding.IsValid() ? Binding->GetAction() : nullptr;
+			if (Action && (Action->GetFName() == TEXT("DoubleTap") || Action->GetFName() == TEXT("DoubleTapHold")))
+				Handles.Add(Binding->GetHandle());
+		}
+		for (uint32 Handle : Handles)
+			Input->RemoveBindingByHandle(Handle);
+		if (Handles.Num() > 0)
+			UE_LOG(LogTemp, Log, TEXT("VCam: removed %d stock double-tap gesture binding(s) (Lens autofocus/tracking) - Theatre's tap focus handles taps."), Handles.Num());
+	}
+}
+
+/**
  * Joysticks <-> phone motion. Phone motion reaches the VCam as Live Link data on the subject Pixel
  * Streaming creates for the session; the VCam component applies it only while its LiveLinkSubject
  * names that subject. So: Joysticks mode = Joysticks modifier on + subject cleared (tracking ignored);
@@ -626,6 +656,25 @@ namespace VCamTapFocus
 	TMap<uint8, FTouch> ActiveTouches;
 	bool bMultiTouchGesture = false;
 	TArray<TWeakPtr<IPixelStreamingInputHandler>> HookedHandlers;
+	TArray<TWeakPtr<SWidget>> Exclusions; // see UTheatreVCamTake::AddTapFocusExclusion
+
+	/** True if the tap landed on a widget registered as a tap-focus exclusion (HUD controls). */
+	bool IsOnExcludedWidget(const TSharedPtr<FSceneViewport>& SceneViewport, const FVector2D& Normalized)
+	{
+		TSharedPtr<SViewport> ViewportWidget = SceneViewport.IsValid() ? SceneViewport->GetViewportWidget().Pin() : nullptr;
+		if (!ViewportWidget.IsValid())
+			return false;
+		const FGeometry& ViewportGeometry = ViewportWidget->GetTickSpaceGeometry();
+		const FVector2D Absolute = ViewportGeometry.LocalToAbsolute(Normalized * ViewportGeometry.GetLocalSize());
+		Exclusions.RemoveAll([](const TWeakPtr<SWidget>& W) { return !W.IsValid(); });
+		for (const TWeakPtr<SWidget>& Weak : Exclusions)
+		{
+			TSharedPtr<SWidget> Widget = Weak.Pin();
+			if (Widget->GetVisibility().IsVisible() && Widget->GetTickSpaceGeometry().IsUnderLocation(Absolute))
+				return true;
+		}
+		return false;
+	}
 
 	/** Ray entry/exit along Dir (unit) through Box; false if it misses or the box is behind. */
 	bool RayBox(const FBox& Box, const FVector& Origin, const FVector& Dir, double& OutEnter, double& OutExit)
@@ -652,6 +701,269 @@ namespace VCamTapFocus
 		return true;
 	}
 
+	/**
+	 * Focus lock: a tap on a character locks focus onto it, and focus follows it every frame while
+	 * it animates. Follows the BONE that was tapped -- USD characters animate their skeleton, not the
+	 * component, so the component's own transform wouldn't move. A tap on another character moves
+	 * the lock; taps elsewhere are ignored. Released when the character goes away or focus is changed
+	 * by other means (ruler / dial / console) -- a manual change means the operator took focus back.
+	 */
+	namespace Lock
+	{
+		constexpr double ManualOverrideGraceSeconds = 0.6; // Epic's own tap gestures may write focus once
+		constexpr float ManualOverrideToleranceCm = 1.f;
+
+		TWeakObjectPtr<const USkinnedMeshComponent> Mesh;
+		FName Bone;
+		FString What;
+		double StartTime = 0.0;
+		float LastSetDistance = -1.f;
+		FTSTicker::FDelegateHandle Ticker;
+
+		/** Writes the focus distance without logging (it runs every frame). */
+		void SetFocusQuiet(AActor* VCamActor, UCineCameraComponent* Cine, float Distance)
+		{
+			Cine->FocusSettings.FocusMethod = ECameraFocusMethod::Manual;
+			Cine->FocusSettings.ManualFocusDistance = Distance;
+			UVCamComponent* VCam = VCamActor->FindComponentByClass<UVCamComponent>();
+			UObject* Lens = VCam ? VCam->GetModifierByName(TEXT("Lens")) : nullptr;
+			if (FNumericProperty* Prop = Lens ? CastField<FNumericProperty>(Lens->GetClass()->FindPropertyByName(TEXT("FocusDistance"))) : nullptr)
+				Prop->SetFloatingPointPropertyValue(Prop->ContainerPtrToValuePtr<void>(Lens), Distance);
+		}
+
+		/** Focus distance to the locked bone: along the lens axis (to the focal plane). */
+		float DistanceTo(const UCineCameraComponent* Cine, const USkinnedMeshComponent* Target)
+		{
+			const FVector Point = Bone.IsNone() ? Target->Bounds.Origin : Target->GetBoneLocation(Bone);
+			return FMath::Max(1.0, FVector::DotProduct(Point - Cine->GetComponentLocation(), Cine->GetForwardVector()));
+		}
+
+		void Stop(const TCHAR* Why, bool bAnnounce = true)
+		{
+			if (Ticker.IsValid())
+			{
+				FTSTicker::GetCoreTicker().RemoveTicker(Ticker);
+				Ticker.Reset();
+				UE_LOG(LogTemp, Log, TEXT("VCam: focus lock on %s released (%s)."), *What, Why);
+				if (bAnnounce)
+					STheatreToast::Show(FText::FromString(FString::Printf(TEXT("VCam focus lock released (%s)"), Why)), 2.f);
+			}
+			Mesh.Reset();
+		}
+
+		void Start(AActor* VCamActor, UCineCameraComponent* Cine, const USkinnedMeshComponent* Target, FName InBone, const FString& InWhat)
+		{
+			if (Ticker.IsValid() && Mesh.Get() == Target && Bone == InBone)
+				return; // already locked there (a tap can arrive twice)
+			Stop(TEXT("new lock"), /*bAnnounce*/ false);
+			Mesh = Target;
+			Bone = InBone;
+			What = InWhat;
+			StartTime = FPlatformTime::Seconds();
+
+			// Focus right away, then every frame.
+			LastSetDistance = DistanceTo(Cine, Target);
+			SetFocusQuiet(VCamActor, Cine, LastSetDistance);
+			UE_LOG(LogTemp, Log, TEXT("VCam: focus locked on %s (bone %s), %.2f m."), *What, *Bone.ToString(), LastSetDistance / 100.f);
+			STheatreToast::Show(FText::FromString(FString::Printf(TEXT("VCam focus locked: %s"), *What)), 2.f);
+
+			Ticker = FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([](float)
+			{
+				AActor* SessionVCam = VCamSession::Actor.Get();
+				UCineCameraComponent* SessionCine = SessionVCam ? SessionVCam->FindComponentByClass<UCineCameraComponent>() : nullptr;
+				const USkinnedMeshComponent* Locked = Mesh.Get();
+				if (!SessionCine || !Locked || !Locked->IsRegistered())
+				{
+					Ticker.Reset(); // returning false removes it
+					Mesh.Reset();
+					UE_LOG(LogTemp, Log, TEXT("VCam: focus lock on %s ended (session or character gone)."), *What);
+					return false;
+				}
+				if (FPlatformTime::Seconds() - StartTime > ManualOverrideGraceSeconds
+					&& !FMath::IsNearlyEqual(SessionCine->FocusSettings.ManualFocusDistance, LastSetDistance, ManualOverrideToleranceCm))
+				{
+					Ticker.Reset();
+					Mesh.Reset();
+					UE_LOG(LogTemp, Log, TEXT("VCam: focus lock on %s released (focus changed by hand)."), *What);
+					STheatreToast::Show(FText::FromString(TEXT("VCam focus lock released (focus changed by hand)")), 2.f);
+					return false;
+				}
+				LastSetDistance = DistanceTo(SessionCine, Locked);
+				SetFocusQuiet(SessionVCam, SessionCine, LastSetDistance);
+				return true;
+			}));
+		}
+	}
+
+	/**
+	 * Which character is under the tap, precisely: the tap ray is tested against every character's
+	 * SKELETON (each bone-to-parent segment, thickened to a body-part radius), not its bounding box --
+	 * boxes of characters standing side by side overlap, so a box test picked whichever was nearer
+	 * even when the finger was on the other one. Of the segments the ray passes through, the one
+	 * nearest the camera wins (a character in front hides the one behind). A tap that misses every
+	 * body picks nothing.
+	 */
+	struct FCharacterHit
+	{
+		const USkinnedMeshComponent* Mesh = nullptr;
+		FName Bone;
+		FVector Point = FVector::ZeroVector;
+		double RayT = UE_BIG_NUMBER;
+	};
+
+	constexpr double BodyRadiusCm = 12.0;          // around each bone segment
+	constexpr double BodyRadiusPerCm = 0.012;      // ...growing with distance (~0.7 deg) so far characters stay tappable
+	constexpr double BoundsSlackCm = 30.0;
+	constexpr double MaxBodySegmentCm = 60.0;      // fallback only: longer segments are skipped
+
+	FCharacterHit PickCharacter(UWorld* World, const AActor* Ignore, const FVector& Origin, const FVector& Dir)
+	{
+		FCharacterHit Best;
+		const FVector RayEnd = Origin + Dir * 1.0e7;
+		for (TObjectIterator<USkinnedMeshComponent> It; It; ++It)
+		{
+			const USkinnedMeshComponent* Mesh = *It;
+			if (Mesh->GetWorld() != World || !Mesh->IsRegistered() || !Mesh->IsVisible() || Mesh->GetOwner() == Ignore)
+				continue;
+#if WITH_EDITOR
+			if (Mesh->GetOwner() && Mesh->GetOwner()->IsHiddenEd())
+				continue;
+#endif
+			double Enter, Exit;
+			if (!RayBox(Mesh->Bounds.GetBox().ExpandBy(BoundsSlackCm), Origin, Dir, Enter, Exit))
+				continue; // nowhere near this character
+
+			// Bone 0 is skipped: a USD root bone can stay at the origin while the body walks away, and
+			// its segment to the hips would span empty space.
+			for (int32 i = 1; i < Mesh->GetNumBones(); ++i)
+			{
+				const FName BoneName = Mesh->GetBoneName(i);
+				const FName ParentName = Mesh->GetParentBone(BoneName);
+				const FVector A = Mesh->GetBoneLocation(BoneName);
+				const FVector B = ParentName.IsNone() || Mesh->GetBoneIndex(ParentName) == 0 ? A : Mesh->GetBoneLocation(ParentName);
+				// Body segments are short; a long one is a cloth/helper bone whose parent sits elsewhere
+				// (one stretched sleeve bone used to swallow taps across the screen).
+				if (FVector::DistSquared(A, B) > FMath::Square(MaxBodySegmentCm))
+					continue;
+				FVector OnRay, OnBone;
+				FMath::SegmentDistToSegmentSafe(Origin, RayEnd, B, A, OnRay, OnBone);
+				const double T = FVector::DotProduct(OnRay - Origin, Dir);
+				if (T <= 0.0)
+					continue;
+				const double Miss = FVector::Dist(OnRay, OnBone);
+				if (Miss <= BodyRadiusCm + T * BodyRadiusPerCm)
+				{
+					if (T < Best.RayT)
+						Best = { Mesh, BoneName, OnBone, T };
+				}
+			}
+		}
+		return Best;
+	}
+
+	/** Two-sided ray/triangle test (Moller-Trumbore). OutT is along Dir (in Dir's units). */
+	bool RayTriangle(const FVector3f& O, const FVector3f& D, const FVector3f& V0, const FVector3f& V1, const FVector3f& V2, float& OutT)
+	{
+		const FVector3f E1 = V1 - V0, E2 = V2 - V0;
+		const FVector3f P = FVector3f::CrossProduct(D, E2);
+		const float Det = FVector3f::DotProduct(E1, P);
+		if (FMath::Abs(Det) < UE_KINDA_SMALL_NUMBER)
+			return false;
+		const float InvDet = 1.f / Det;
+		const FVector3f S = O - V0;
+		const float U = FVector3f::DotProduct(S, P) * InvDet;
+		if (U < 0.f || U > 1.f)
+			return false;
+		const FVector3f Q = FVector3f::CrossProduct(S, E1);
+		const float V = FVector3f::DotProduct(D, Q) * InvDet;
+		if (V < 0.f || U + V > 1.f)
+			return false;
+		OutT = FVector3f::DotProduct(E2, Q) * InvDet;
+		return OutT > 0.f;
+	}
+
+	/**
+	 * Triangle-exact: tests the tap ray against each character's actual mesh triangles in its CURRENT
+	 * animated pose (CPU-skinned on the spot -- Theatre runs as an editor, which keeps skeletal mesh
+	 * vertex data on the CPU). The first triangle the ray meets decides, so a character in front
+	 * blocks the one behind exactly where its body is, and a visible sliver of the one behind (an
+	 * ear) still selects it. bAnyTested false: no character had CPU mesh data -- caller falls back.
+	 */
+	FCharacterHit PickCharacterByMesh(UWorld* World, const AActor* Ignore, const FVector& Origin, const FVector& Dir, bool& bAnyTested)
+	{
+		bAnyTested = false;
+		FCharacterHit Best;
+		for (TObjectIterator<USkinnedMeshComponent> It; It; ++It)
+		{
+			USkinnedMeshComponent* Mesh = *It;
+			if (Mesh->GetWorld() != World || !Mesh->IsRegistered() || !Mesh->IsVisible() || Mesh->GetOwner() == Ignore || !Mesh->GetSkinnedAsset())
+				continue;
+#if WITH_EDITOR
+			if (Mesh->GetOwner() && Mesh->GetOwner()->IsHiddenEd())
+				continue;
+#endif
+			double Enter, Exit;
+			if (!RayBox(Mesh->Bounds.GetBox(), Origin, Dir, Enter, Exit) || Enter >= Best.RayT)
+				continue; // ray misses its bounds, or it's entirely behind a hit already found
+
+			FSkeletalMeshRenderData* RenderData = Mesh->GetSkeletalMeshRenderData();
+			if (!RenderData || RenderData->LODRenderData.IsEmpty())
+				continue;
+			const int32 LOD = 0; // most detailed
+			const FSkeletalMeshLODRenderData& LODData = RenderData->LODRenderData[LOD];
+			FSkinWeightVertexBuffer* Weights = Mesh->GetSkinWeightBuffer(LOD);
+			if (!Weights || LODData.GetNumVertices() == 0 || !LODData.StaticVertexBuffers.PositionVertexBuffer.GetVertexData())
+				continue; // no CPU copy of the mesh
+			TArray<uint32> Indices;
+			LODData.MultiSizeIndexContainer.GetIndexBuffer(Indices);
+			if (Indices.Num() < 3)
+				continue;
+
+			TArray<FMatrix44f> RefToLocals;
+			Mesh->CacheRefToLocalMatrices(RefToLocals);
+			TArray<FVector3f> Positions;
+			USkinnedMeshComponent::ComputeSkinnedPositions(Mesh, Positions, RefToLocals, LODData, *Weights);
+			if (Positions.Num() != (int32)LODData.GetNumVertices())
+				continue;
+			bAnyTested = true;
+
+			// Skinned positions are in component space: bring the ray there.
+			const FTransform& ToWorld = Mesh->GetComponentTransform();
+			const FVector3f LocalOrigin(ToWorld.InverseTransformPosition(Origin));
+			const FVector3f LocalDir(ToWorld.InverseTransformVector(Dir));
+			float BestLocalT = UE_BIG_NUMBER;
+			for (int32 i = 0; i + 2 < Indices.Num(); i += 3)
+			{
+				float T;
+				if (RayTriangle(LocalOrigin, LocalDir, Positions[Indices[i]], Positions[Indices[i + 1]], Positions[Indices[i + 2]], T) && T < BestLocalT)
+					BestLocalT = T;
+			}
+			if (BestLocalT >= UE_BIG_NUMBER)
+				continue;
+			const FVector HitWorld = ToWorld.TransformPosition(FVector(LocalOrigin + LocalDir * BestLocalT));
+			const double RayT = FVector::DotProduct(HitWorld - Origin, Dir);
+			if (RayT >= Best.RayT)
+				continue;
+
+			// The lock follows the bone nearest the touched point (root skipped, see PickCharacter).
+			FName NearestBone = NAME_None;
+			double NearestDistSq = UE_BIG_NUMBER;
+			for (int32 b = 1; b < Mesh->GetNumBones(); ++b)
+			{
+				const FName BoneName = Mesh->GetBoneName(b);
+				const double DistSq = FVector::DistSquared(Mesh->GetBoneLocation(BoneName), HitWorld);
+				if (DistSq < NearestDistSq)
+				{
+					NearestDistSq = DistSq;
+					NearestBone = BoneName;
+				}
+			}
+			Best = { Mesh, NearestBone, HitWorld, RayT };
+		}
+		return Best;
+	}
+
+	/** A tap on a character locks focus onto it (see Lock). Anything else is ignored. */
 	void FocusAt(const FVector2D& Normalized)
 	{
 		AActor* VCamActor = VCamSession::Actor.Get();
@@ -673,6 +985,8 @@ namespace VCamTapFocus
 		const FIntPoint Size = SceneViewport.IsValid() ? SceneViewport->GetSizeXY() : FIntPoint::ZeroValue;
 		if (Size.X <= 0 || Size.Y <= 0)
 			return;
+		if (IsOnExcludedWidget(SceneViewport, Normalized))
+			return; // a HUD control (e.g. the lens chips/ruler) took this tap
 
 		// Same projection the viewport renders the VCam camera with (aspect constraint included).
 		FMinimalViewInfo View;
@@ -687,62 +1001,39 @@ namespace VCamTapFocus
 		FSceneView::DeprojectScreenToWorld(Normalized * FVector2D(Size), Projection.GetConstrainedViewRect(),
 			Projection.ComputeViewProjectionMatrix().InverseFast(), Origin, Dir);
 		Dir = Dir.GetSafeNormal();
-		const FVector CamForward = View.Rotation.Vector();
-
-		// Characters: nearest skinned mesh whose bounds the ray enters; focus on the point of the ray
-		// closest to its centre (the body, not the front face of its box).
 		UWorld* World = VCamActor->GetWorld();
-		const USkinnedMeshComponent* BestCharacter = nullptr;
-		double BestEnter = UE_BIG_NUMBER, BestFocusT = 0.0;
-		for (TObjectIterator<USkinnedMeshComponent> It; It; ++It)
-		{
-			const USkinnedMeshComponent* Mesh = *It;
-			if (Mesh->GetWorld() != World || !Mesh->IsRegistered() || !Mesh->IsVisible() || Mesh->GetOwner() == VCamActor)
-				continue;
-#if WITH_EDITOR
-			if (Mesh->GetOwner() && Mesh->GetOwner()->IsHiddenEd())
-				continue;
-#endif
-			double Enter, Exit;
-			if (RayBox(Mesh->Bounds.GetBox(), Origin, Dir, Enter, Exit) && Enter < BestEnter)
-			{
-				BestCharacter = Mesh;
-				BestEnter = Enter;
-				BestFocusT = FMath::Clamp(FVector::DotProduct(Mesh->Bounds.Origin - Origin, Dir), Enter, Exit);
-			}
-		}
 
-		// Sets/props: regular trace (needs collision). It also tells whether a wall hides the character.
+		// Triangle-exact pick; the rougher skeleton test only if no character had CPU mesh data.
+		bool bMeshTested = false;
+		FCharacterHit Character = PickCharacterByMesh(World, VCamActor, Origin, Dir, bMeshTested);
+		if (!bMeshTested)
+		{
+			Character = PickCharacter(World, VCamActor, Origin, Dir);
+			UE_LOG(LogTemp, Log, TEXT("VCam: tap pick fell back to the skeleton test (no CPU mesh data)."));
+		}
+		// A set piece WITH collision in front of the character hides it (props without collision can't
+		// be traced, so they don't block).
 		FHitResult Hit;
 		FCollisionQueryParams Params(SCENE_QUERY_STAT(VCamTapFocus), true, VCamActor);
-		const bool bWorldHit = World->LineTraceSingleByChannel(Hit, Origin, Origin + Dir * 1.0e7, ECC_Visibility, Params);
+		if (Character.Mesh && World->LineTraceSingleByChannel(Hit, Origin, Origin + Dir * 1.0e7, ECC_Visibility, Params)
+			&& Hit.GetComponent() != Character.Mesh && Hit.Distance + 1.0 < Character.RayT)
+		{
+			UE_LOG(LogTemp, Log, TEXT("VCam: tap on %s is hidden behind %s - ignored."), *GetNameSafe(Character.Mesh), *GetNameSafe(Hit.GetActor()));
+			Character = FCharacterHit();
+		}
 
-		FVector FocusPoint;
-		FString What;
-		if (BestCharacter && (!bWorldHit || Hit.Distance + 1.0 >= BestEnter))
+		if (Character.Mesh)
 		{
-			FocusPoint = Origin + Dir * BestFocusT;
-			What = BestCharacter->GetOwner() && BestCharacter->GetOwner()->IsA<AUsdStageActor>()
-				? BestCharacter->GetName() : GetNameSafe(BestCharacter->GetOwner());
-		}
-		else if (bWorldHit)
-		{
-			FocusPoint = Hit.ImpactPoint;
-			What = GetNameSafe(Hit.GetActor());
-		}
-		else
-		{
-			UE_LOG(LogTemp, Log, TEXT("VCam: tap focus at (%.2f, %.2f) - nothing under the tap."), Normalized.X, Normalized.Y);
+			const FString What = Character.Mesh->GetOwner() && Character.Mesh->GetOwner()->IsA<AUsdStageActor>()
+				? Character.Mesh->GetName() : GetNameSafe(Character.Mesh->GetOwner());
+			UE_LOG(LogTemp, Log, TEXT("VCam: tap at (%.2f, %.2f) -> character %s, bone %s (%s)."), Normalized.X, Normalized.Y, *What,
+				*Character.Bone.ToString(), bMeshTested ? TEXT("mesh triangles") : TEXT("skeleton test"));
+			Lock::Start(VCamActor, Cine, Character.Mesh, Character.Bone, What);
 			return;
 		}
-
-		// Focus distance is measured along the lens axis (to the focal plane), not along the ray.
-		const float Distance = FMath::Max(1.0, FVector::DotProduct(FocusPoint - View.Location, CamForward));
-		Cine->FocusSettings.FocusMethod = ECameraFocusMethod::Manual;
-		Cine->FocusSettings.ManualFocusDistance = Distance;
-		UTheatreVCamTake::SetVCamModifierNumber(VCamActor, TEXT("Lens"), TEXT("FocusDistance"), Distance); // the Lens modifier re-applies its own value
-		UE_LOG(LogTemp, Log, TEXT("VCam: tap focus at (%.2f, %.2f) -> %s, %.2f m."), Normalized.X, Normalized.Y, *What, Distance / 100.0);
-		STheatreToast::Show(FText::FromString(FString::Printf(TEXT("VCam focus: %s  %.2f m"), *What, Distance / 100.0)), 2.f);
+		// Strictly characters (by request): a tap anywhere else -- a miss, the set, a prop, a character
+		// hidden behind a wall -- changes nothing, and any lock stays.
+		UE_LOG(LogTemp, Log, TEXT("VCam: tap at (%.2f, %.2f) - not on a character, ignored."), Normalized.X, Normalized.Y);
 	}
 
 	/** Pixel Streaming touch payload: uint8 count, then per touch uint16 x, uint16 y (0..65535 over the
@@ -825,6 +1116,7 @@ namespace VCamTapFocus
 	{
 		ActiveTouches.Reset();
 		bMultiTouchGesture = false;
+		Lock::Stop(TEXT("new session"), /*bAnnounce*/ false);
 	}
 }
 
@@ -927,6 +1219,7 @@ namespace VCamControl
 			}
 			TryInstallMotionCounter();
 			VCamTapFocus::TryInstall();
+			VCamGestureMute::Apply(VCam);
 			VCamRecordButtonFix::FixHudsFor(VCam);
 			if (!*bApplied && !VCam->GetLiveLinkSubobject().Name.IsNone())
 			{
@@ -1274,6 +1567,11 @@ int32 UTheatreVCamTake::GetNumSections()
 	return Sections.Num();
 }
 
+void UTheatreVCamTake::AddTapFocusExclusion(TSharedRef<SWidget> Widget)
+{
+	VCamTapFocus::Exclusions.Add(Widget);
+}
+
 bool UTheatreVCamTake::StartSession()
 {
 	if (!GetParentShot())
@@ -1382,82 +1680,6 @@ bool UTheatreVCamTake::StartSession()
 	constexpr double StartTiltOffsetDegrees = 0.0;
 	SetVCamModifierBool(MvlVCam, TEXT("TiltOffset"), TEXT("EnableTiltOffset"), StartTiltOffsetDegrees != 0.0);
 	SetVCamModifierNumber(MvlVCam, TEXT("TiltOffset"), TEXT("TiltOffsetDialValue"), StartTiltOffsetDegrees);
-
-	// TEMPORARY diagnosis (VCam mask shows the sensor shape, not the delivery aspect): 1s after start,
-	// once the VCam has initialized its modifiers, log what the mask actually ended up using -- tells
-	// whether initialization overwrote the values seeded above.
-	{
-		TWeakObjectPtr<AActor> WeakVCam = MvlVCam;
-		FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([WeakVCam](float)
-		{
-			if (AActor* VCamActor = WeakVCam.Get())
-			{
-				for (const TCHAR* ModName : { TEXT("SubMask"), TEXT("Overlay"), TEXT("CameraBody") })
-				{
-					UObject* Mod = VCamModifierProps::FindModifier(VCamActor, ModName);
-					if (!Mod)
-						continue;
-					FString Line;
-					for (const TCHAR* PropName : { TEXT("MaskAndOverlaySettings"), TEXT("SubMaskMaskingMode"), TEXT("MaskingMode"),
-						TEXT("CustomAspectRatio"), TEXT("Filmback"), TEXT("FilmbackName"), TEXT("Mask Opacity") })
-					{
-						if (FProperty* Prop = Mod->GetClass()->FindPropertyByName(PropName))
-						{
-							FString Value;
-							Prop->ExportTextItem_Direct(Value, Prop->ContainerPtrToValuePtr<void>(Mod), nullptr, nullptr, PPF_None);
-							Line += FString::Printf(TEXT(" %s=%s"), PropName, *Value);
-						}
-					}
-					UE_LOG(LogTemp, Log, TEXT("VCam diag: after init %s:%s"), ModName, *Line);
-				}
-
-				// TEMPORARY diagnosis (VCam masks drawn ~0.79x Theatre's frames): the sizes the HUD lays out against.
-				if (UVCamComponent* VCam = VCamActor->FindComponentByClass<UVCamComponent>())
-				{
-					for (UVCamOutputProviderBase* Provider : VCam->GetOutputProviders())
-					{
-						if (!Provider)
-							continue;
-						const TSharedPtr<FSceneViewport> SceneViewport = Provider->GetTargetSceneViewport();
-						const FIntPoint Size = SceneViewport.IsValid() ? SceneViewport->GetSizeXY() : FIntPoint::ZeroValue;
-						const TSharedPtr<SWindow> Window = SceneViewport.IsValid() ? SceneViewport->FindWindow() : nullptr;
-						UE_LOG(LogTemp, Log, TEXT("VCam diag: %s viewport=%dx%d fixed=%d uiDpi=%.3f windowDpi=%.3f"),
-							*Provider->GetClass()->GetName(), Size.X, Size.Y, SceneViewport.IsValid() && SceneViewport->HasFixedSize() ? 1 : 0,
-							GetDefault<UUserInterfaceSettings>()->GetDPIScaleBasedOnSize(Size),
-							Window.IsValid() ? Window->GetDPIScaleFactor() : -1.f);
-					}
-				}
-				// TEMPORARY diagnosis: the live HUD's mask widgets and every container above them, with their
-				// laid-out sizes -- the VCam mask is drawn ~0.77x and centred, which points at a container.
-				for (TObjectIterator<UUserWidget> It; It; ++It)
-				{
-					UUserWidget* Hud = *It;
-					if (!Hud || Hud->GetClass()->GetName() != TEXT("MvlVCamHUD_C") || !Hud->WidgetTree || Hud->HasAnyFlags(RF_ClassDefaultObject))
-						continue;
-					UE_LOG(LogTemp, Log, TEXT("VCam diag: HUD %s size=%s"), *Hud->GetName(), *Hud->GetCachedGeometry().GetLocalSize().ToString());
-					for (const TCHAR* WidgetName : { TEXT("SubMask"), TEXT("SensorMask"), TEXT("Overlay") })
-					{
-						for (UWidget* W = Hud->WidgetTree->FindWidget(FName(WidgetName)); W; W = W->GetParent())
-						{
-							UE_LOG(LogTemp, Log, TEXT("VCam diag:   %s <- %s (%s) size=%s"), WidgetName, *W->GetName(), *W->GetClass()->GetName(),
-								*W->GetCachedGeometry().GetLocalSize().ToString());
-						}
-					}
-				}
-
-				if (UObject* Lens = VCamModifierProps::FindModifier(VCamActor, TEXT("Lens")))
-				{
-					if (FProperty* Prop = Lens->GetClass()->FindPropertyByName(TEXT("TargetViewportSize")))
-					{
-						FString Value;
-						Prop->ExportTextItem_Direct(Value, Prop->ContainerPtrToValuePtr<void>(Lens), nullptr, nullptr, PPF_None);
-						UE_LOG(LogTemp, Log, TEXT("VCam diag: Lens.TargetViewportSize=%s"), *Value);
-					}
-				}
-			}
-			return false;
-		}), 1.0f);
-	}
 
 	VCamStream::StartAndAnnounce(MvlVCam);
 	VCamSelectionWatch::Start();

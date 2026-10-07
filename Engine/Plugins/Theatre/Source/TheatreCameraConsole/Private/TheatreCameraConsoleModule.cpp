@@ -31,6 +31,27 @@
 #include "HAL/PlatformTime.h"
 #include "ScopedTransaction.h"
 #include "UObject/UObjectGlobals.h"
+#include "Widgets/SCameraLensPill.h"
+#include "Widgets/SCameraLensScrubBar.h"
+#include "Widgets/SBoxPanel.h"
+#include "Widgets/Layout/SBorder.h"
+#include "Widgets/Layout/SDPIScaler.h"
+#include "Blueprint/UserWidget.h"
+#include "Blueprint/WidgetTree.h"
+#include "Components/NativeWidgetHost.h"
+#include "Components/Overlay.h"
+#include "Components/OverlaySlot.h"
+#include "UObject/UObjectIterator.h"
+#include "Widgets/STheatreIconButton.h"
+#include "Widgets/Layout/SBox.h"
+#include "Components/TextBlock.h"
+#include "Components/PanelWidget.h"
+#include "Widgets/STheatreIconToggleButton.h"
+#include "Widgets/SCameraFinderFrame.h"
+#include "Widgets/SOverlay.h"
+#include "Widgets/Input/SButton.h"
+#include "Widgets/Text/STextBlock.h"
+#include "CineCameraActor.h"
 
 #define LOCTEXT_NAMESPACE "TheatreCameraConsole"
 
@@ -74,8 +95,228 @@ namespace
 	FVCamFramingSnapshot GLastPushed;
 	FTSTicker::FDelegateHandle GVCamSyncTicker;
 
-	/** How often Theatre-side changes are pushed to the VCam while a session is up. */
-	constexpr float VCamSyncIntervalSeconds = 0.25f;
+	/** How often Theatre-side changes are pushed to the VCam while a session is up. Frame-ish rate:
+	 *  the phone's lens chips/ruler edit Theatre's camera, and the VCam must follow a drag smoothly. */
+	constexpr float VCamSyncIntervalSeconds = 1.f / 30.f;
+
+	/** The Camera Console's own lens chips (FOCAL / STOP / FOCUS) and ruler scrub bar, mounted into the
+	 *  phone's live VCam HUD -- the same Slate widgets bound to the same per-camera console state, so
+	 *  the phone and the console show and edit one set of values (Theatre's shot camera; the sync above
+	 *  carries it to the VCam). Mounted at runtime into each MvlVCamHUD instance's root overlay: nothing
+	 *  in the HUD asset changes, and it can never drift from the console's version. */
+	struct FVCamLensControls
+	{
+		TWeakObjectPtr<UUserWidget> Hud;
+		TSharedPtr<SCameraLensPill> Pill;
+		TSharedPtr<SCameraLensScrubBar> Bar;
+		TWeakPtr<FCameraConsoleState> State;
+		/** Collapsed to just the lens button (by request: the chips can be tucked away). */
+		TSharedPtr<bool> bCollapsed;
+		/** Framing panel (guides / safe areas / letterbox / aspect), bottom-left, collapsible too. */
+		TSharedPtr<bool> bFramingCollapsed;
+		/** Its toggles, re-synced from State so a change made in the console shows on the phone. */
+		TArray<TPair<TSharedPtr<STheatreIconToggleButton>, bool FCameraConsoleState::*>> FramingToggles;
+		/** HUD widgets already hidden / resized (see TidyHud) -- only for logging once. */
+		TSet<FName> Tidied;
+		/** Theatre's finder frame painter, and the HUD root overlay whose Slate widget it sits in. */
+		TSharedPtr<SWidget> Frame;
+		TWeakObjectPtr<UOverlay> RootOverlay;
+		TWeakPtr<SOverlay> FrameOverlay;
+	};
+	TArray<FVCamLensControls> GVCamLensControls;
+	FTSTicker::FDelegateHandle GVCamHudTicker;
+	/** Size of the lens and framing panels on the phone HUD (by request: bigger). Whatever the phone
+	 *  HUD draws is also drawn in Theatre at the same size -- the phone shows Theatre's viewport as-is. */
+	constexpr float VCamLensControlsScale = 2.0f;
+	constexpr float VCamLensScrubBarWidth = 360.f;
+	/** Finger drag (viewport px) across the whole Focal/Stop/Focus range on the phone ruler -- about
+	 *  three times the console's 640, so a swipe makes fine changes (by request: less sensitive). */
+	constexpr float VCamScrubDragPxPerFullRange = 2000.f;
+	/** The HUD's centre crosshair (Epic VCamReticle), dimmed to just visible (by request). */
+	constexpr float VCamReticleOpacity = 0.12f;
+	/** The HUD's record button (Epic VCamRecordButton): just the red dot (its 1.0x time-scale readout
+	 *  hidden), a bit larger than stock. */
+	constexpr float VCamRecordButtonScale = 1.3f;
+	/** Guide and safe-area lines on the phone HUD's finder frame, thicker than the console's (by request). */
+	constexpr float VCamFrameLineScale = 1.5f;
+
+	/** Which ruler is open, kept the same on the phone HUD and in the Camera Console: whichever side
+	 *  changed since last time wins, and the other follows. Values need no mirroring -- both edit the
+	 *  same camera. */
+	EConsoleLensField GLastConsoleLensField = EConsoleLensField::None;
+	EConsoleLensField GLastPhoneLensField = EConsoleLensField::None;
+
+	void MirrorLensFields(SCameraConsoleViewfinder* Console)
+	{
+		const EConsoleLensField ConsoleField = Console ? Console->GetOpenLensField() : EConsoleLensField::None;
+		EConsoleLensField PhoneField = GLastPhoneLensField;
+		for (const FVCamLensControls& Controls : GVCamLensControls)
+		{
+			if (Controls.Bar.IsValid() && Controls.Bar->GetActiveField() != GLastPhoneLensField)
+			{
+				PhoneField = Controls.Bar->GetActiveField(); // opened/closed on the phone
+				break;
+			}
+		}
+
+		EConsoleLensField Field = PhoneField;
+		if (ConsoleField != GLastConsoleLensField)
+			Field = ConsoleField; // changed in the console (wins a same-tick tie)
+		else if (Console && PhoneField != ConsoleField)
+			Console->OpenLensField(PhoneField);
+
+		for (FVCamLensControls& Controls : GVCamLensControls)
+		{
+			if (Controls.Bar.IsValid())
+			{
+				if (Field != EConsoleLensField::None && Controls.bCollapsed.IsValid())
+					*Controls.bCollapsed = false; // opened from the console: show the phone's ruler too
+				Controls.Bar->OpenField(Field);
+			}
+		}
+		GLastConsoleLensField = Console ? Console->GetOpenLensField() : EConsoleLensField::None;
+		GLastPhoneLensField = Field;
+	}
+
+	/** Strip the stock HUD down to what Theatre doesn't already draw (runtime only; the asset is
+	 *  unchanged). Re-applied every pass: the HUD's own Show/Hide logic may reset visibility.
+	 *  - the black info panels: upper-left / upper-right corners and bottom centre (focal, filmback,
+	 *    focus, iris, and the pan / tilt / roll readouts) -- by request;
+	 *  - the VCam's own crop mask, sensor mask and grid overlay -- Theatre's finder frame (guides,
+	 *    safe areas, delivery-aspect outline + fill) is drawn instead, so they'd double up;
+	 *  - the stock lens dials (left / right): they pop up a yellow manual-focus-distance readout every
+	 *    time focus changes -- every frame during a tap focus lock -- and the lens controls replace them;
+	 *  - the record button, enlarged by request (scaled about its right edge, where it sits). */
+	void TidyHud(FVCamLensControls& Controls)
+	{
+		UUserWidget* Hud = Controls.Hud.Get();
+		if (!Hud || !Hud->WidgetTree)
+			return;
+		for (const TCHAR* Name : { TEXT("ScaleBox_UpperLeft"), TEXT("ScaleBox_UpperRight"), TEXT("ScaleBox_BottomCenter"),
+			TEXT("SubMask"), TEXT("SensorMask"), TEXT("Overlay"), TEXT("SizeBox_LeftDial"), TEXT("SizeBox_RightDial") })
+		{
+			UWidget* Widget = Hud->WidgetTree->FindWidget(FName(Name));
+			if (!Widget)
+			{
+				if (!Controls.Tidied.Contains(FName(Name)))
+				{
+					UE_LOG(LogTemp, Warning, TEXT("VCam: HUD widget '%s' not found - left as is."), Name);
+					Controls.Tidied.Add(FName(Name));
+				}
+				continue;
+			}
+			if (Widget->GetVisibility() != ESlateVisibility::Collapsed)
+				Widget->SetVisibility(ESlateVisibility::Collapsed);
+			if (!Controls.Tidied.Contains(FName(Name)))
+			{
+				Controls.Tidied.Add(FName(Name));
+				UE_LOG(LogTemp, Log, TEXT("VCam: phone HUD '%s' hidden."), Name);
+			}
+		}
+		Hud->WidgetTree->ForEachWidget([&Controls](UWidget* Widget)
+		{
+			// Centre crosshair (Epic VCamReticle): dimmed, not hidden.
+			if (Widget && Widget->GetClass()->GetName().StartsWith(TEXT("VCamReticle")))
+			{
+				if (!FMath::IsNearlyEqual(Widget->GetRenderOpacity(), VCamReticleOpacity))
+					Widget->SetRenderOpacity(VCamReticleOpacity);
+				if (!Controls.Tidied.Contains(Widget->GetFName()))
+				{
+					Controls.Tidied.Add(Widget->GetFName());
+					UE_LOG(LogTemp, Log, TEXT("VCam: phone HUD crosshair %s dimmed to %.0f%%."), *Widget->GetName(), VCamReticleOpacity * 100.f);
+				}
+				return;
+			}
+			// The black corners (and top frame strips) round the screen: Epic's VCamHUDBorder.
+			if (Widget && Widget->GetClass()->GetName().StartsWith(TEXT("VCamHUDBorder")))
+			{
+				if (Widget->GetVisibility() != ESlateVisibility::Collapsed)
+					Widget->SetVisibility(ESlateVisibility::Collapsed);
+				if (!Controls.Tidied.Contains(Widget->GetFName()))
+				{
+					Controls.Tidied.Add(Widget->GetFName());
+					UE_LOG(LogTemp, Log, TEXT("VCam: phone HUD border %s (black corners) hidden."), *Widget->GetName());
+				}
+				return;
+			}
+			if (!Widget || !Widget->GetClass()->GetName().StartsWith(TEXT("VCamRecordButton")))
+				return;
+			// Just the red dot: hide the "1.0x" time-scale readout. It's nested two user widgets deep
+			// (VCamRecordButton > VCamTimeScaleRecord > VCamTimeScale) -- ForEachWidget doesn't enter
+			// nested user widgets, so walk them. VCamTimeScaleRecord itself holds the red button: keep it.
+			TFunction<void(UUserWidget*)> HideTimeScale = [&Controls, &HideTimeScale](UUserWidget* Outer)
+			{
+				if (!Outer || !Outer->WidgetTree)
+					return;
+				Outer->WidgetTree->ForEachWidget([&Controls, &HideTimeScale](UWidget* Inner)
+				{
+					if (!Inner)
+						return;
+					const FString ClassName = Inner->GetClass()->GetName();
+					if (ClassName == TEXT("VCamTimeScale_C") || Inner->GetName() == TEXT("VCamTimeScale"))
+					{
+						if (Inner->GetVisibility() != ESlateVisibility::Collapsed)
+							Inner->SetVisibility(ESlateVisibility::Collapsed);
+						if (!Controls.Tidied.Contains(Inner->GetFName()))
+						{
+							Controls.Tidied.Add(Inner->GetFName());
+							UE_LOG(LogTemp, Log, TEXT("VCam: phone HUD record time-scale readout %s (%s) hidden."), *Inner->GetName(), *ClassName);
+						}
+						return;
+					}
+					HideTimeScale(Cast<UUserWidget>(Inner));
+				});
+			};
+			HideTimeScale(Cast<UUserWidget>(Widget));
+			if (!Widget->GetRenderTransform().Scale.Equals(FVector2D(VCamRecordButtonScale)))
+			{
+				Widget->SetRenderTransformPivot(FVector2D(1.f, 0.5f));
+				Widget->SetRenderScale(FVector2D(VCamRecordButtonScale));
+				if (!Controls.Tidied.Contains(Widget->GetFName()))
+				{
+					Controls.Tidied.Add(Widget->GetFName());
+					UE_LOG(LogTemp, Log, TEXT("VCam: phone HUD record button %s scaled x%.1f."), *Widget->GetName(), VCamRecordButtonScale);
+				}
+			}
+		});
+	}
+
+	/** (Re)attach the finder frame under the HUD root overlay's other children. Slate-level, so it is
+	 *  lost if UMG rebuilds that overlay -- checked every pass and re-added to the new one. */
+	void EnsureFinderFrameMounted(FVCamLensControls& Controls)
+	{
+		UOverlay* Root = Controls.RootOverlay.Get();
+		TSharedPtr<SOverlay> Overlay = Root ? StaticCastSharedPtr<SOverlay>(Root->GetCachedWidget()) : nullptr;
+		if (!Controls.Frame.IsValid() || !Overlay.IsValid() || Controls.FrameOverlay.Pin() == Overlay)
+			return;
+		if (TSharedPtr<SOverlay> Old = Controls.FrameOverlay.Pin())
+			Old->RemoveSlot(Controls.Frame.ToSharedRef());
+		Overlay->AddSlot(-1000)[ Controls.Frame.ToSharedRef() ];
+		Controls.FrameOverlay = Overlay;
+	}
+
+	/** Keep the phone's framing toggles showing State (changes made in the console, or elsewhere). */
+	void SyncFramingToggles(const FCameraConsoleState& State)
+	{
+		for (FVCamLensControls& Controls : GVCamLensControls)
+		{
+			for (const auto& Toggle : Controls.FramingToggles)
+			{
+				const bool bOn = State.*(Toggle.Value);
+				if (Toggle.Key.IsValid() && Toggle.Key->IsToggled() != bOn)
+					Toggle.Key->SetToggled(bOn, /*bBroadcast*/ false);
+			}
+		}
+	}
+
+}
+
+bool FTheatreCameraConsoleModule::IsFinderFrameOnVCamHud() const
+{
+	return UTheatreVCamTake::IsSessionActive() && GVCamLensControls.ContainsByPredicate([](const FVCamLensControls& C)
+	{
+		return C.Hud.IsValid() && C.FrameOverlay.IsValid();
+	});
 }
 
 void FTheatreCameraConsoleModule::ApplyConsoleFramingToVCam(AActor* VCamActor, const FString& CameraPrimPath)
@@ -97,8 +338,288 @@ void FTheatreCameraConsoleModule::ApplyConsoleFramingToVCam(AActor* VCamActor, c
 				return false; // session over (a new one re-arms this via ApplyConsoleFramingToVCam)
 			}
 			SyncVCamFraming(VCam, Take->GetParentPrimPath(), /*bForce*/ false);
+			MirrorLensFields(ConsolePanel.Get());
+			if (AActor* CameraActor = ResolveActorForPrimPath(Take->GetParentPrimPath()))
+				SyncFramingToggles(*GetOrCreateState(CameraActor));
 			return true;
 		}), VCamSyncIntervalSeconds);
+	}
+
+	// Lens chips + ruler on the phone HUD (see FVCamLensControls). The HUD appears once the stream is
+	// up and is rebuilt if the phone reconnects, so keep looking for unmounted instances.
+	GVCamLensControls.Reset();
+	GLastConsoleLensField = GLastPhoneLensField = EConsoleLensField::None;
+	if (!GVCamHudTicker.IsValid())
+	{
+		GVCamHudTicker = FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([this](float)
+		{
+			AActor* VCam = UTheatreVCamTake::GetSessionVCamActor();
+			UTheatreVCamTake* Take = UTheatreVCamTake::GetSessionTake();
+			if (!VCam || !Take)
+			{
+				GVCamLensControls.Reset();
+				GVCamHudTicker.Reset();
+				return false; // session over
+			}
+			AActor* CameraActor = ResolveActorForPrimPath(Take->GetParentPrimPath());
+			if (!CameraActor)
+				return true;
+			const TSharedRef<FCameraConsoleState> State = GetOrCreateState(CameraActor);
+
+			GVCamLensControls.RemoveAll([](const FVCamLensControls& C) { return !C.Hud.IsValid(); });
+			for (FVCamLensControls& Controls : GVCamLensControls)
+			{
+				if (Controls.Pill.IsValid() && Controls.State.Pin() != State)
+				{
+					Controls.Pill->SetState(State);
+					Controls.Bar->SetState(State);
+					Controls.State = State;
+				}
+				if (Controls.Pill.IsValid())
+				{
+					TidyHud(Controls);
+					EnsureFinderFrameMounted(Controls);
+				}
+			}
+
+			for (TObjectIterator<UUserWidget> It; It; ++It)
+			{
+				UUserWidget* Hud = *It;
+				if (!IsValid(Hud) || Hud->HasAnyFlags(RF_ClassDefaultObject) || !Hud->WidgetTree
+					|| Hud->GetClass()->GetName() != TEXT("MvlVCamHUD_C")
+					|| GVCamLensControls.ContainsByPredicate([Hud](const FVCamLensControls& C) { return C.Hud.Get() == Hud; }))
+				{
+					continue;
+				}
+				FVCamLensControls Controls;
+				Controls.Hud = Hud;
+
+				UOverlay* Root = Cast<UOverlay>(Hud->WidgetTree->FindWidget(TEXT("Overlay_1")));
+				if (!Root)
+					Root = Cast<UOverlay>(Hud->WidgetTree->RootWidget);
+				if (!Root)
+				{
+					UE_LOG(LogTemp, Warning, TEXT("VCam: %s has no root overlay - lens controls not added to the phone HUD."), *Hud->GetName());
+					GVCamLensControls.Add(MoveTemp(Controls)); // no widgets: just don't retry this instance
+					continue;
+				}
+
+				Controls.State = State;
+				Controls.Bar = SNew(SCameraLensScrubBar, State)
+					.DesiredWidth(FOptionalSize(VCamLensScrubBarWidth))
+					.DragPxPerFullRange(VCamScrubDragPxPerFullRange);
+				TWeakPtr<SCameraLensScrubBar> WeakBar = Controls.Bar;
+				Controls.Pill = SNew(SCameraLensPill, State)
+					.OnOpenScrubRequested_Lambda([WeakBar](EConsoleLensField Field)
+					{
+						if (TSharedPtr<SCameraLensScrubBar> Bar = WeakBar.Pin())
+							Bar->ToggleField(Field);
+					});
+
+				// Bottom-right, collapsible: [chips][lens button], ruler above. Collapsed = just the button.
+				Controls.bCollapsed = MakeShared<bool>(false);
+				TSharedPtr<bool> bCollapsed = Controls.bCollapsed;
+				auto ExpandedVisibility = [bCollapsed]() { return *bCollapsed ? EVisibility::Collapsed : EVisibility::Visible; };
+				TSharedRef<SWidget> Content = SNew(SDPIScaler)
+					.DPIScale(VCamLensControlsScale)
+					[
+						SNew(SVerticalBox)
+						+ SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Right).Padding(0.f, 0.f, 0.f, 6.f)
+						[
+							SNew(SBox)
+							.Visibility_Lambda(ExpandedVisibility)
+							[
+								Controls.Bar.ToSharedRef()
+							]
+						]
+						+ SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Right)
+						[
+							SNew(SBorder)
+							.BorderImage(FTheatreAppStyle::Get().GetBrush("Theatre.Overlay.Panel.Background"))
+							.Padding(FMargin(4.f))
+							[
+								SNew(SHorizontalBox)
+								+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(0.f, 0.f, 4.f, 0.f)
+								[
+									SNew(SBox)
+									.Visibility_Lambda(ExpandedVisibility)
+									[
+										Controls.Pill.ToSharedRef()
+									]
+								]
+								+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)
+								[
+									SNew(STheatreIconButton)
+									.bFlat(true)
+									.Width(32.f)
+									.Height(32.f)
+									.CornerRadius(8.f)
+									.IsFocusable(false)
+									.Icon_Lambda([bCollapsed]()
+									{
+										return FTheatreAppStyle::Get().GetBrush(*bCollapsed ? "Theatre.Icons.Lenses" : "Theatre.Icons.ChevronDown");
+									})
+									.OnClicked_Lambda([bCollapsed, WeakBar]()
+									{
+										*bCollapsed = !*bCollapsed;
+										if (*bCollapsed)
+										{
+											if (TSharedPtr<SCameraLensScrubBar> Bar = WeakBar.Pin())
+												Bar->CloseField(); // the console's ruler follows (MirrorLensFields)
+										}
+										return FReply::Handled();
+									})
+								]
+							]
+						]
+					];
+
+				UNativeWidgetHost* Host = Hud->WidgetTree->ConstructWidget<UNativeWidgetHost>(UNativeWidgetHost::StaticClass(), TEXT("TheatreLensControls"));
+				Host->SetContent(Content);
+				if (UOverlaySlot* Slot = Root->AddChildToOverlay(Host))
+				{
+					Slot->SetHorizontalAlignment(HAlign_Right);
+					Slot->SetVerticalAlignment(VAlign_Bottom);
+					Slot->SetPadding(FMargin(0.f, 0.f, 24.f, 24.f));
+				}
+				UTheatreVCamTake::AddTapFocusExclusion(Content);
+
+				// Framing panel, bottom-left (mirrors the console's left pill): aspect chip, the four
+				// guides, both safe areas, letterbox and aspect fill. Collapsible like the lens panel.
+				TWeakPtr<FCameraConsoleState> WeakState = State;
+				Controls.bFramingCollapsed = MakeShared<bool>(false);
+				TSharedPtr<bool> bFramingCollapsed = Controls.bFramingCollapsed;
+				// No aspect chip: the delivery aspect is set from Theatre only (by request).
+				TSharedRef<SHorizontalBox> FramingRow = SNew(SHorizontalBox);
+				auto AddToggle = [&Controls, &FramingRow, WeakState](const FText& Label, const FSlateBrush* Icon, bool FCameraConsoleState::* Field, TFunction<void(FCameraConsoleState&, bool)> Also = nullptr)
+				{
+					TSharedPtr<FCameraConsoleState> S = WeakState.Pin();
+					TSharedRef<STheatreIconToggleButton> Toggle = SNew(STheatreIconToggleButton)
+						.bFlat(true)
+						.Width(Icon ? 32.f : 0.f)
+						.Height(32.f)
+						.CornerRadius(8.f)
+						.Label(Label)
+						.Icon(Icon)
+						.ContentPadding(FMargin(8.f, 4.f))
+						.bIsToggled(S.IsValid() && (*S).*Field)
+						.OnToggled_Lambda([WeakState, Field, Also](bool bOn)
+						{
+							if (TSharedPtr<FCameraConsoleState> Pinned = WeakState.Pin())
+							{
+								(*Pinned).*Field = bOn;
+								if (Also)
+									Also(*Pinned, bOn);
+							}
+						});
+					FramingRow->AddSlot().AutoWidth().VAlign(VAlign_Center).Padding(2.f)[ Toggle ];
+					Controls.FramingToggles.Emplace(Toggle, Field);
+				};
+				AddToggle(FText::FromString(TEXT("Thirds")), nullptr, &FCameraConsoleState::bGuideThirds);
+				AddToggle(FText::FromString(TEXT("Phi")), nullptr, &FCameraConsoleState::bGuidePhi);
+				AddToggle(FText::FromString(TEXT("Cross")), nullptr, &FCameraConsoleState::bGuideCentralCross);
+				AddToggle(FText::FromString(TEXT("Horizon")), nullptr, &FCameraConsoleState::bGuideHorizonLevel);
+				AddToggle(FText::GetEmpty(), FTheatreAppStyle::Get().GetBrush("Theatre.Icons.SafeAreaAction"), &FCameraConsoleState::bActionSafe);
+				AddToggle(FText::GetEmpty(), FTheatreAppStyle::Get().GetBrush("Theatre.Icons.SafeAreaTitle"), &FCameraConsoleState::bTitleSafe);
+				// Letterbox drives the shot camera's real aspect constraint, exactly like the console's
+				// button (SCameraConsoleControlStack); SyncVCamFraming carries it to the VCam.
+				AddToggle(FText::GetEmpty(), FTheatreAppStyle::Get().GetBrush("Theatre.Icons.Letterbox"), &FCameraConsoleState::bLetterbox,
+					[](FCameraConsoleState& S, bool bOn)
+					{
+						if (ACineCameraActor* Cine = Cast<ACineCameraActor>(S.CameraActor.Get()))
+						{
+							if (UCineCameraComponent* CineComp = Cine->GetCineCameraComponent())
+							{
+								CineComp->bConstrainAspectRatio = bOn;
+								ApplyLetterboxAspectAxisConstraint(CineComp);
+							}
+						}
+					});
+				AddToggle(FText::GetEmpty(), FTheatreAppStyle::Get().GetBrush("Theatre.Icons.Layers"), &FCameraConsoleState::bAspectRatioFill);
+
+				TSharedRef<SWidget> FramingContent = SNew(SDPIScaler)
+					.DPIScale(VCamLensControlsScale)
+					[
+						SNew(SBorder)
+						.BorderImage(FTheatreAppStyle::Get().GetBrush("Theatre.Overlay.Panel.Background"))
+						.Padding(FMargin(4.f))
+						[
+							SNew(SHorizontalBox)
+							+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)
+							[
+								SNew(STheatreIconButton)
+								.bFlat(true)
+								.Width(32.f)
+								.Height(32.f)
+								.CornerRadius(8.f)
+								.IsFocusable(false)
+								.Icon(FTheatreAppStyle::Get().GetBrush("Theatre.Icons.FormatToggle"))
+								.OnClicked_Lambda([bFramingCollapsed]()
+								{
+									*bFramingCollapsed = !*bFramingCollapsed;
+									return FReply::Handled();
+								})
+							]
+							+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)
+							[
+								SNew(SBox)
+								.Visibility_Lambda([bFramingCollapsed]() { return *bFramingCollapsed ? EVisibility::Collapsed : EVisibility::Visible; })
+								[
+									FramingRow
+								]
+							]
+						]
+					];
+				UNativeWidgetHost* FramingHost = Hud->WidgetTree->ConstructWidget<UNativeWidgetHost>(UNativeWidgetHost::StaticClass(), TEXT("TheatreFramingControls"));
+				FramingHost->SetContent(FramingContent);
+				if (UOverlaySlot* Slot = Root->AddChildToOverlay(FramingHost))
+				{
+					Slot->SetHorizontalAlignment(HAlign_Left);
+					Slot->SetVerticalAlignment(VAlign_Bottom);
+					Slot->SetPadding(FMargin(24.f, 0.f, 0.f, 24.f));
+				}
+				UTheatreVCamTake::AddTapFocusExclusion(FramingContent);
+
+				// Theatre's finder frame (sensor frame, delivery-aspect outline + fill, guides, safe
+				// areas) -- the console's own painter on the same state, so the phone frames exactly
+				// like the console. Under every HUD control: added straight to the overlay's Slate
+				// widget at a low Z order (UMG would stack a new child on top). The VCam's own masks
+				// and grid are hidden by TidyHud. The console hides its copy while this one shows
+				// (IsFinderFrameOnVCamHud) -- the HUD is drawn in Theatre's viewport too.
+				Controls.Frame = SNew(SCameraFinderFrame)
+					.Visibility(EVisibility::HitTestInvisible)
+					.LineScale(VCamFrameLineScale)
+					.SensorAspectRatio_Lambda([WeakState]()
+					{
+						TSharedPtr<FCameraConsoleState> S = WeakState.Pin();
+						const ACineCameraActor* Cine = S.IsValid() ? Cast<ACineCameraActor>(S->CameraActor.Get()) : nullptr;
+						const UCineCameraComponent* CineComp = Cine ? Cine->GetCineCameraComponent() : nullptr;
+						return CineComp && CineComp->Filmback.SensorHeight > 0.f ? CineComp->Filmback.SensorWidth / CineComp->Filmback.SensorHeight : 16.f / 9.f;
+					})
+					.bGuideThirds_Lambda([WeakState]() { TSharedPtr<FCameraConsoleState> S = WeakState.Pin(); return S.IsValid() && S->bGuideThirds; })
+					.bGuidePhi_Lambda([WeakState]() { TSharedPtr<FCameraConsoleState> S = WeakState.Pin(); return S.IsValid() && S->bGuidePhi; })
+					.bGuideCentralCross_Lambda([WeakState]() { TSharedPtr<FCameraConsoleState> S = WeakState.Pin(); return S.IsValid() && S->bGuideCentralCross; })
+					.bGuideHorizonLevel_Lambda([WeakState]() { TSharedPtr<FCameraConsoleState> S = WeakState.Pin(); return S.IsValid() && S->bGuideHorizonLevel; })
+					.bActionSafe_Lambda([WeakState]() { TSharedPtr<FCameraConsoleState> S = WeakState.Pin(); return S.IsValid() && S->bActionSafe; })
+					.bTitleSafe_Lambda([WeakState]() { TSharedPtr<FCameraConsoleState> S = WeakState.Pin(); return S.IsValid() && S->bTitleSafe; })
+					.SelectedDeliveryAspects_Lambda([WeakState]() { TSharedPtr<FCameraConsoleState> S = WeakState.Pin(); return S.IsValid() ? S->SelectedDeliveryAspects : TArray<EDeliveryAspectPreset>(); })
+					.ActiveDeliveryAspectIndex_Lambda([WeakState]() { TSharedPtr<FCameraConsoleState> S = WeakState.Pin(); return S.IsValid() ? S->ActiveDeliveryAspectIndex : INDEX_NONE; })
+					.GuideOpacityPercent_Lambda([WeakState]() { TSharedPtr<FCameraConsoleState> S = WeakState.Pin(); return S.IsValid() ? S->OverlayLookOpacity : 62.f; })
+					.GuideWeightPx_Lambda([WeakState]() { TSharedPtr<FCameraConsoleState> S = WeakState.Pin(); return S.IsValid() ? S->OverlayLookWeight : 3.f; })
+					.GuideColorOverride_Lambda([WeakState]() { TSharedPtr<FCameraConsoleState> S = WeakState.Pin(); return S.IsValid() ? S->OverlayLookColor : FLinearColor(0.925f, 0.941f, 0.961f, 1.f); })
+					.AspectRatioOpacityPercent_Lambda([WeakState]() { TSharedPtr<FCameraConsoleState> S = WeakState.Pin(); return S.IsValid() ? S->AspectRatioOpacity : 100.f; })
+					.AspectRatioWeightPx_Lambda([WeakState]() { TSharedPtr<FCameraConsoleState> S = WeakState.Pin(); return S.IsValid() ? S->AspectRatioWeight : 3.f; })
+					.AspectRatioColorOverride_Lambda([WeakState]() { TSharedPtr<FCameraConsoleState> S = WeakState.Pin(); return S.IsValid() ? S->AspectRatioColor : FLinearColor(0.68f, 0.42f, 1.f, 1.f); })
+					.bAspectRatioFill_Lambda([WeakState]() { TSharedPtr<FCameraConsoleState> S = WeakState.Pin(); return S.IsValid() && S->bAspectRatioFill; })
+					.AspectRatioFillOpacityPercent_Lambda([WeakState]() { TSharedPtr<FCameraConsoleState> S = WeakState.Pin(); return S.IsValid() ? S->AspectRatioFillOpacity : 45.f; });
+				Controls.RootOverlay = Root;
+				EnsureFinderFrameMounted(Controls);
+
+				GVCamLensControls.Add(MoveTemp(Controls));
+				UE_LOG(LogTemp, Log, TEXT("VCam: lens + framing controls and finder frame added to the phone HUD %s."), *Hud->GetName());
+			}
+			return true;
+		}), 0.5f);
 	}
 }
 
@@ -223,15 +744,36 @@ void FTheatreCameraConsoleModule::SyncVCamFraming(AActor* VCamActor, const FStri
 			Now.FocalLength = PhoneFocal;
 			UE_LOG(LogTemp, Log, TEXT("VCam: focal length %.1f mm from the phone -> Theatre camera."), PhoneFocal);
 		}
-		if (!FMath::IsNearlyEqual(Now.Aperture, Was.Aperture))
+		// Aperture and focus are two-way the same way: the phone's own dials and tap-to-focus change the
+		// VCam, and the lens chips (console and phone HUD) must show it.
+		constexpr float ApertureTolerance = 0.01f;
+		if (!FMath::IsNearlyEqual(Now.Aperture, Was.Aperture, ApertureTolerance))
 		{
 			VCamCine->SetCurrentAperture(Now.Aperture);
 			UTheatreVCamTake::SetVCamModifierNumber(VCamActor, TEXT("Lens"), TEXT("Iris"), Now.Aperture);
 		}
-		if (!FMath::IsNearlyEqual(Now.FocusDistance, Was.FocusDistance))
+		else if (!FMath::IsNearlyEqual(VCamCine->CurrentAperture, Was.Aperture, ApertureTolerance))
+		{
+			const float PhoneAperture = VCamCine->CurrentAperture;
+			ShotCine->SetCurrentAperture(PhoneAperture);
+			Now.Aperture = PhoneAperture;
+			UE_LOG(LogTemp, Log, TEXT("VCam: aperture f/%.1f from the phone -> Theatre camera."), PhoneAperture);
+		}
+		constexpr float FocusToleranceCm = 0.5f;
+		if (!FMath::IsNearlyEqual(Now.FocusDistance, Was.FocusDistance, FocusToleranceCm))
 		{
 			VCamCine->FocusSettings.ManualFocusDistance = Now.FocusDistance;
 			UTheatreVCamTake::SetVCamModifierNumber(VCamActor, TEXT("Lens"), TEXT("FocusDistance"), Now.FocusDistance);
+		}
+		else if (!FMath::IsNearlyEqual(VCamCine->FocusSettings.ManualFocusDistance, Was.FocusDistance, FocusToleranceCm))
+		{
+			const float PhoneFocus = VCamCine->FocusSettings.ManualFocusDistance;
+			// Same as the console's own focus scrub: writing the distance is a no-op unless Manual.
+			ShotCine->FocusSettings.FocusMethod = ECameraFocusMethod::Manual;
+			ShotCine->FocusSettings.ManualFocusDistance = PhoneFocus;
+			Now.FocusDistance = PhoneFocus;
+			// Verbose: a focus lock on a moving character changes this every frame.
+			UE_LOG(LogTemp, Verbose, TEXT("VCam: focus %.2f m from the phone -> Theatre camera."), PhoneFocus / 100.f);
 		}
 	}
 
@@ -251,6 +793,12 @@ void FTheatreCameraConsoleModule::ShutdownModule()
 		FTSTicker::GetCoreTicker().RemoveTicker(GVCamSyncTicker);
 		GVCamSyncTicker.Reset();
 	}
+	if (GVCamHudTicker.IsValid())
+	{
+		FTSTicker::GetCoreTicker().RemoveTicker(GVCamHudTicker);
+		GVCamHudTicker.Reset();
+	}
+	GVCamLensControls.Reset();
 	if (CameraWriteBackTickerHandle.IsValid())
 	{
 		FTSTicker::GetCoreTicker().RemoveTicker(CameraWriteBackTickerHandle);

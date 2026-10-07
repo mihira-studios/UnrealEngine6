@@ -65,6 +65,12 @@ public:
 	 *  than trusting whatever actor a caller happens to pass in. */
 	AActor* GetCameraActor() const { return CameraActor.Get(); }
 
+	/** The lens field (Focal/Stop/Focus) whose ruler is open, or None. With OpenLensField, lets the
+	 *  phone HUD's copy of the lens controls open and close the console's ruler in step. */
+	EConsoleLensField GetOpenLensField() const;
+	/** Opens Field's ruler (None closes it) -- not a toggle. Closes an open sheet, same as a chip click. */
+	void OpenLensField(EConsoleLensField Field);
+
 private:
 	/** Exit button (top-right, X icon) -- leaves camera-console mode via
 	 *  FTheatreCameraConsoleModule::CloseConsole(), which clears the blocking overlay and lets
