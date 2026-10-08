@@ -282,6 +282,20 @@ FReply STimelineOutliner::OnAddTake(FString Prim)
 					}
 				), FCanExecuteAction())
 		);
+
+		// Move the camera along authored waypoints. Filed as a camera take like the ones above, so
+		// it lands in the shot's camera take list where camera prims are looked up.
+		MenuBuilder.AddMenuEntry(
+			LOCTEXT("CreateCameraWaypointTake", "Waypoint"),
+			LOCTEXT("CreateCameraWaypointTakeToolTip", "Create a camera waypoint take."),
+			FSlateIcon(),
+			FUIAction(
+				FExecuteAction::CreateLambda([Prim, this]()
+					{
+						CreateTakeOfType(Prim, UTheatreWaypointTake::StaticClass(), true);
+					}
+				), FCanExecuteAction())
+		);
 	}
 	else
 	{
@@ -376,9 +390,12 @@ FReply STimelineOutliner::OnAddTake(FString Prim)
 void STimelineOutliner::CreateTakeOfType(FString Prim, TSubclassOf<UTheatreTakeBase> TakeType, bool bIsCamera/*= false*/)
 {
 	Shot->AddTakeForPrim(Prim, TakeType, bIsCamera);
+
+	// Rebuild rather than refresh: the shot save inside AddTakeForPrim ticks Slate, so the new take's
+	// row is generated before the take has added its own sections, and a refresh keeps that row.
 	if (TSharedPtr<SListView<TObjectPtr<UTheatreTakeBase>>>* List = Take_Lists.Find(FName(Prim)))
 	{
-		List->Get()->RequestListRefresh();
+		List->Get()->RebuildList();
 	}
 }
 

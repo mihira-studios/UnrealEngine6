@@ -31,14 +31,38 @@ private:
 	/** Rebuild the row list from the edited section's waypoints. */
 	void RebuildRows();
 
-	/** One row: index, travel time to the next waypoint, wait time, delete. */
+	/** One row: index, travel time to this waypoint from the previous one, wait time, speed, delete. */
 	TSharedRef<SWidget> BuildRow(int32 WaypointIndex);
 
-	/** One degrees box for a single rotator axis - EAxis::Y pitch, EAxis::Z yaw, EAxis::X roll. */
+	/** One labelled degrees box for a single rotator axis - EAxis::Y tilt (pitch), EAxis::Z turn
+	 *  (yaw), EAxis::X roll. */
 	TSharedRef<SWidget> BuildOffsetBox(EAxis::Type Axis);
 
-	/** The offset row only means anything while the section is facing the prim along the path. */
-	bool IsAutoOrientEnabled() const;
+	/** Labels over the row columns, laid out on the same widths as BuildRow. */
+	TSharedRef<SWidget> BuildColumnHeader() const;
+
+	/** The path list, its header and legend only show once there is at least one point. */
+	EVisibility GetPathListVisibility() const;
+
+	/** Next-step guidance under Add Waypoints; empty once there is nothing to prompt. */
+	FText GetPlacementHintText() const;
+
+	/** One sentence saying what the current rotation choice does. */
+	FText GetRotationHintText() const;
+
+	/** Every edit control is bound to this - an inactive take is shown but never edited. */
+	bool IsTakeEditable() const;
+
+	/** Whether the single selected point sets its own direction. */
+	bool IsSelectedPointSteered() const;
+
+	/** What turning the selected point does, or that it already does; empty with none selected. */
+	FText GetDirectionHintText() const;
+
+	FReply OnResetDirectionClicked();
+
+	/** Why the controls are disabled; empty while the take is editable. */
+	FText GetInactiveWarningText() const;
 
 	UTheatreWaypointEditorSubsystem* GetEditor() const;
 	UTheatreWaypointTake* GetTake() const;
@@ -47,13 +71,18 @@ private:
 
 	void OnPlacementToggled(bool bIsToggled);
 	void OnAutoOrientToggled(bool bIsToggled);
+	void OnTangentRelativeToggled(bool bIsToggled);
 	FReply OnDeleteWaypoint(int32 WaypointIndex);
 
-	/** Push the edited section's path-facing state onto the toggle, which does not own it. */
+	/** Deselect the section, which closes the editor and this panel with it. */
+	FReply OnCloseClicked();
+
+	/** Push the edited section's path-facing and tangent-lock state onto the toggles, which do not own it. */
 	void SyncAutoOrientButton();
 
 	TSharedPtr<SVerticalBox> RowContainer;
 	TSharedPtr<class STheatreIconToggleButton> PlacementButton;
 	TSharedPtr<class STheatreIconToggleButton> AutoOrientButton;
+	TSharedPtr<class STheatreIconToggleButton> TangentRelativeButton;
 	FDelegateHandle EditTargetChangedHandle;
 };

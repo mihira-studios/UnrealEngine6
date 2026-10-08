@@ -36,15 +36,22 @@ public:
 	UTheatreWaypointTake* GetOwningTake() const { return OwningTake.Get(); }
 
 	/**
-	 * Push this handle's current location back into the take.
+	 * Push this handle's current location, and its rotation when the user turned it, back into the
+	 * take. A turned handle sets the waypoint's custom direction.
 	 *
 	 * Called from two places because the two hosts report a drag differently: the stock editor
 	 * calls PostEditMove, while the standalone shell's ITF gizmo never does - it broadcasts a
 	 * component property change from FTheatreViewportClient::EndGizmoManipulationAndWriteBack
-	 * instead, which the subsystem listens for. SetWaypointLocation early-outs on an unchanged
-	 * position, so being called twice costs nothing.
+	 * instead, which the subsystem listens for. Both take mutators early-out on an unchanged value,
+	 * so being called twice costs nothing.
 	 */
-	void CommitLocation(bool bFinished);
+	void CommitTransform(bool bFinished);
+
+	/**
+	 * Turn the handle to the path's direction through its waypoint, without committing anything.
+	 * The rotation shown is what a later commit compares against, so only a user's turn counts.
+	 */
+	void ShowDirection(const FRotator& Rotation);
 
 #if WITH_EDITOR
 	virtual void PostEditMove(bool bFinished) override;
@@ -57,4 +64,7 @@ private:
 	TWeakObjectPtr<UTheatreWaypointTake> OwningTake;
 	int32 SectionIndex = INDEX_NONE;
 	int32 WaypointIndex = INDEX_NONE;
+
+	/** The rotation last shown by ShowDirection or committed. Anything else is the user's turn. */
+	FRotator ShownRotation = FRotator::ZeroRotator;
 };

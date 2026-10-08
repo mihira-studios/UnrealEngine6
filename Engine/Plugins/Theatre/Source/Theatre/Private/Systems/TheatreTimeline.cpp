@@ -135,6 +135,7 @@ void UTheatreTimeline::Tick(float DeltaTime)
 			break;
 		}
 
+		ApplyFrame();
 		// Dispatch playback evaluations for baked actors
 		DispatchEvaluations(CurrentFrame);
 	}
@@ -164,6 +165,17 @@ void UTheatreTimeline::Tick(float DeltaTime)
 	}
 }
 
+void UTheatreTimeline::ApplyFrame()
+{
+	if (CurrentUsdStage)
+	{
+		CurrentUsdStage->SetTime(CurrentFrame.Value);
+	}
+
+	// Dispatch playback evaluations for baked actors
+	DispatchEvaluations(CurrentFrame);
+}
+
 void UTheatreTimeline::Play()
 {
 	if (CurrentPlaybackState == ETheatrePlaybackState::Playing)
@@ -178,6 +190,23 @@ void UTheatreTimeline::Play()
 	
 	CurrentPlaybackState = ETheatrePlaybackState::Playing;
 	OnTheatrePlaybackStateChanged.Broadcast(ETheatrePlaybackState::Stopped, CurrentPlaybackState);
+	DispatchPlaybackStarted();
+}
+
+void UTheatreTimeline::DispatchPlaybackStarted()
+{
+	// Resolved from the active flag at the moment playback starts, rather than kept as a per-take
+	// subscription, so which take records can never disagree with which take is active.
+	if (!CurrentShot)
+		return;
+
+	for (const FString& Prim : CurrentShot->ShotPrims)
+	{
+		if (UTheatreTakeBase* Take = CurrentShot->GetActiveTakeForPrim(Prim))
+		{
+			Take->OnPlaybackStarted();
+		}
+	}
 }
 
 void UTheatreTimeline::Pause()
@@ -210,7 +239,28 @@ void UTheatreTimeline::SetCurrentTime(FFrameNumber InFrame)
 	FFrameNumber PreviousFrame = CurrentFrame;
 	CurrentFrame = InFrame;
 	OnTheatreTimeChanged.Broadcast(PreviousFrame, CurrentFrame);
+	ApplyFrame();
+}
+
+void UTheatreTimeline::SetPreviewTake(UTheatreTakeBase* Take)
+{
+	PreviewTake = Take;
+}
+
+void UTheatreTimeline::ReevaluateCurrentFrame()
+{
 	DispatchEvaluations(CurrentFrame);
+}
+
+UTheatreTakeBase* UTheatreTimeline::GetEvaluatedTakeForPrim(const UTheatreShots* Shot, const FString& Prim) const
+{
+	UTheatreTakeBase* Preview = PreviewTake.Get();
+	if (Preview && Preview->GetParentShot().Get() == Shot && Preview->GetParentPrimPath() == Prim)
+	{
+		return Preview;
+	}
+
+	return Shot ? Shot->GetActiveTakeForPrim(Prim).Get() : nullptr;
 	if (CurrentUsdStage)
 		CurrentUsdStage->SetTime(CurrentFrame.Value);
 	LastEvaluatedTimeCode = CurrentFrame.Value;
@@ -236,7 +286,7 @@ void UTheatreTimeline::SetEndFrame(FFrameNumber NewEndFrame)
 	EndFrame = NewEndFrame;
 	if (CurrentShot)
 	{
-		CurrentShot->ShotDuration = (NewEndFrame - CurrentShot->StartFrame).Value / TargetFrameRate;
+		CurrentShot->ShotDuration = (NewEndFrame - CurrentShot->ShotStartFrame).Value / TargetFrameRate;
 		CurrentShot->SetEndFrame();
 	}
 	else if (CurrentScene)
@@ -263,7 +313,7 @@ void UTheatreTimeline::DispatchEvaluations(FFrameNumber InFrame)
 		{
 			for (const FString& Prim : CurrentShot->ShotPrims)
 			{
-				if (UTheatreTakeBase* Take = CurrentShot->GetActiveTakeForPrim(Prim))
+				if (UTheatreTakeBase* Take = GetEvaluatedTakeForPrim(CurrentShot, Prim))
 				{
 					Take->Evaluate(CurrentFrame);
 				}
@@ -277,7 +327,7 @@ void UTheatreTimeline::DispatchEvaluations(FFrameNumber InFrame)
 				{
 					for (const FString& Prim : Shot->ShotPrims)
 					{
-						if (UTheatreTakeBase* Take = Shot->GetActiveTakeForPrim(Prim))
+						if (UTheatreTakeBase* Take = GetEvaluatedTakeForPrim(Shot, Prim))
 						{
 							Take->Evaluate(CurrentFrame + Shot->ShotStartFrame - Shot->StartFrame);
 						}
