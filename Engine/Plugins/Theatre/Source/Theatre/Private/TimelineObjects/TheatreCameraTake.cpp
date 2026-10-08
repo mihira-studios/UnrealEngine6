@@ -107,9 +107,8 @@ namespace CamTakeRecording
 
 	/** Per explicit user request (start-of-take jump): rewinds the timeline to its start frame
 	 *  WITHOUT letting the stage re-evaluation stomp the camera being recorded. UTheatreTimeline::
-	 *  SetCurrentTime calls CurrentUsdStage->SetTime() with no shield (unlike Tick's own
-	 *  RefreshStageTime, which protects UTheatreCameraTake::GetRecordingCameraActor() -- and that is
-	 *  null anyway until StartRecording has assigned the worker), so a camera prim with its own
+	 *  SetCurrentTime's RefreshStageTime only protects UTheatreCameraTake::GetRecordingCameraActor(),
+	 *  which is null until StartRecording has assigned the worker, so a camera prim with its own
 	 *  authored transform snapped back to it, and Follow then eased away from that snapped pose
 	 *  over the take's first frames. Same cache/SetTime/restore shape as RefreshStageTime.
 	 *  SetCurrentTime is a no-op while Playing, so pause first. */

@@ -213,9 +213,14 @@ private:
 		bool bHasLocation = false;
 	};
 	
-	/** Apply CurrentFrame: the stage first, then the takes. Every path that moves the playhead goes
-	 *  through here, so a take that drives its prim directly always lands after the stage. */
-	void ApplyFrame();
+	/** Apply CurrentFrame: the stage first (at StageTimeCode, which may be fractional), then the takes.
+	 *  Every path that moves the playhead or re-poses the stage goes through here, so a take that drives
+	 *  its prim directly always lands after the stage. */
+	void ApplyFrame(float StageTimeCode);
+
+	/** Re-evaluates the stage at TimeCode, shielding the actively recorded camera (if any) from having
+	 *  its own gamepad-driven pose stomped, and records TimeCode as LastEvaluatedTimeCode. */
+	void RefreshStageTime(float TimeCode);
 
 	/** Tell each prim's active take in the loaded shot that playback started. */
 	void DispatchPlaybackStarted();

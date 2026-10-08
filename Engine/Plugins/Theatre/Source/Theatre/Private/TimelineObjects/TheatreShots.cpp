@@ -242,8 +242,6 @@ UTheatreTakeBase* UTheatreShots::AddTakeForPrim(const FString& PrimPath, TSubcla
 	ActivateTakeForPrim(NewTake, PrimPath);
 	NewTake->OnAddedToShot();
 
-	if (ActiveCamera.IsEmpty())
-	
 	// UsdStageActor is only set by OnShotLoad; a shot that was never loaded has none.
 	if (ActiveCamera.IsEmpty() && UsdStageActor)
 	{
