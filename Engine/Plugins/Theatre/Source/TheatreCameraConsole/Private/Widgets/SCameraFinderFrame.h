@@ -48,8 +48,12 @@ public:
 		, _bGuideHorizonLevel(false)
 		, _bActionSafe(false)
 		, _bTitleSafe(false)
+		, _LineScale(1.f)
 		{
 		}
+		/** Multiplies the guide and safe-area line thickness (the VCam phone HUD's copy draws them
+		 *  thicker -- they're viewed shrunk on a phone screen). 1 = the console's own look. */
+		SLATE_ARGUMENT(float, LineScale)
 		/** sensorW / sensorH -- drives the sensor frame's fitted box. Defaults to 1.78 (16:9) only
 		 *  for the case where no camera is bound yet; SCameraConsoleViewfinder always supplies the
 		 *  live value once a camera is set. */
@@ -113,4 +117,5 @@ private:
 	TAttribute<FLinearColor> AspectRatioColorOverride;
 	TAttribute<bool> bAspectRatioFill;
 	TAttribute<float> AspectRatioFillOpacityPercent;
+	float LineScale = 1.f;
 };

@@ -124,6 +124,7 @@ void SCameraFinderFrame::Construct(const FArguments& InArgs)
 	AspectRatioColorOverride = InArgs._AspectRatioColorOverride;
 	bAspectRatioFill = InArgs._bAspectRatioFill;
 	AspectRatioFillOpacityPercent = InArgs._AspectRatioFillOpacityPercent;
+	LineScale = FMath::Max(InArgs._LineScale, 0.1f);
 
 	SetCanTick(false);
 }
@@ -149,7 +150,8 @@ int32 SCameraFinderFrame::OnPaint(const FPaintArgs& Args, const FGeometry& Allot
 	const FLinearColor GuideBaseColor = GuideColorOverride.Get(FTheatreAppStyle::Get().GetColor("Theatre.Colours.TextPrimary"));
 	const float GuideOpacity = FMath::Clamp(GuideOpacityPercent.Get(62.f) / 100.f, 0.f, 1.f);
 	const FLinearColor GuideColor = GuideBaseColor.CopyWithNewOpacity(GuideOpacity);
-	const float ResolvedGuideThickness = GuideWeightPx.Get(GuideLineThickness);
+	const float ResolvedGuideThickness = GuideWeightPx.Get(GuideLineThickness) * LineScale;
+	const float ResolvedSafeAreaThickness = SafeAreaThickness * LineScale;
 	const FLinearColor ActionSafeColor = FTheatreAppStyle::Get().GetColor("Theatre.Colours.Destructive").CopyWithNewOpacity(0.9f);
 	const FLinearColor TitleSafeColor = FTheatreAppStyle::Get().GetColor("Theatre.Colours.Warning").CopyWithNewOpacity(0.9f);
 
@@ -214,11 +216,11 @@ int32 SCameraFinderFrame::OnPaint(const FPaintArgs& Args, const FGeometry& Allot
 	// --- Safe areas (independent toggles, insets of the sensor frame) ------------------------------
 	if (bActionSafe.Get(false))
 	{
-		DrawDashedBoxOutline(OutDrawElements, LayerId, AllottedGeometry, CameraFinderGeometry::ComputeInsetBox(SensorBox, 0.05f), ActionSafeColor, SafeAreaThickness, SafeAreaDashLength, SafeAreaGapLength);
+		DrawDashedBoxOutline(OutDrawElements, LayerId, AllottedGeometry, CameraFinderGeometry::ComputeInsetBox(SensorBox, 0.05f), ActionSafeColor, ResolvedSafeAreaThickness, SafeAreaDashLength, SafeAreaGapLength);
 	}
 	if (bTitleSafe.Get(false))
 	{
-		DrawDashedBoxOutline(OutDrawElements, LayerId, AllottedGeometry, CameraFinderGeometry::ComputeInsetBox(SensorBox, 0.10f), TitleSafeColor, SafeAreaThickness, SafeAreaDashLength, SafeAreaGapLength);
+		DrawDashedBoxOutline(OutDrawElements, LayerId, AllottedGeometry, CameraFinderGeometry::ComputeInsetBox(SensorBox, 0.10f), TitleSafeColor, ResolvedSafeAreaThickness, SafeAreaDashLength, SafeAreaGapLength);
 	}
 
 	// --- Delivery-aspect outlines (fit inside the sensor frame, not the full layer) -----------------
