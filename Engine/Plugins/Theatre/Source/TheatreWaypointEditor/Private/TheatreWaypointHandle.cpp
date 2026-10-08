@@ -47,7 +47,13 @@ void ATheatreWaypointHandle::InitialiseHandle(UTheatreWaypointTake* InTake, int3
 	WaypointIndex = InWaypointIndex;
 }
 
-void ATheatreWaypointHandle::CommitLocation(bool bFinished)
+void ATheatreWaypointHandle::ShowDirection(const FRotator& Rotation)
+{
+	ShownRotation = Rotation;
+	SetActorRotation(Rotation);
+}
+
+void ATheatreWaypointHandle::CommitTransform(bool bFinished)
 {
 	UTheatreWaypointTake* Take = OwningTake.Get();
 	if (!Take || SectionIndex == INDEX_NONE || WaypointIndex == INDEX_NONE)
@@ -55,7 +61,35 @@ void ATheatreWaypointHandle::CommitLocation(bool bFinished)
 		return;
 	}
 
-	Take->SetWaypointLocation(SectionIndex, WaypointIndex, GetActorLocation());
+	// The take refuses the edit while inactive; put the handle back so it keeps showing the waypoint.
+	if (!Take->IsEditable())
+	{
+		const TArray<FTheatreWaypoint>* Waypoints = Take->GetWaypoints(SectionIndex);
+		if (Waypoints && Waypoints->IsValidIndex(WaypointIndex)
+			&& !GetActorLocation().Equals((*Waypoints)[WaypointIndex].Location))
+		{
+			SetActorLocation((*Waypoints)[WaypointIndex].Location);
+		}
+		if (!GetActorRotation().Equals(ShownRotation))
+		{
+			SetActorRotation(ShownRotation);
+		}
+		return;
+	}
+
+	// Read both before committing either: a location commit rebuilds the path, and the subsystem
+	// then turns every handle to the new direction, which would hide a turn made in the same drag.
+	const FVector Location = GetActorLocation();
+	const FRotator Rotation = GetActorRotation();
+	const bool bTurned = !Rotation.Equals(ShownRotation, 0.1f);
+
+	Take->SetWaypointLocation(SectionIndex, WaypointIndex, Location);
+
+	if (bTurned)
+	{
+		ShownRotation = Rotation;
+		Take->SetWaypointDirection(SectionIndex, WaypointIndex, Rotation);
+	}
 
 	if (bFinished)
 	{
@@ -72,6 +106,6 @@ void ATheatreWaypointHandle::CommitLocation(bool bFinished)
 void ATheatreWaypointHandle::PostEditMove(bool bFinished)
 {
 	Super::PostEditMove(bFinished);
-	CommitLocation(bFinished);
+	CommitTransform(bFinished);
 }
 #endif

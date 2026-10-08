@@ -137,9 +137,10 @@ void UTheatreShots::AddTakeForPrim(const FString& PrimPath, TSubclassOf<UTheatre
 	}
 	
 	BuildTakesMap();
-	
+
 	ActivateTakeForPrim(NewTake, PrimPath);
-	
+	NewTake->OnAddedToShot();
+
 	if (ActiveCamera.IsEmpty())
 	{
 		const UE::FUsdPrim UsdPrim = UsdStageActor->GetUsdStage().GetPrimAtPath(UE::FSdfPath(*PrimPath));

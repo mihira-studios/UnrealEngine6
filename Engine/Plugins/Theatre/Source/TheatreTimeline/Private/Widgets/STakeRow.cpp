@@ -167,6 +167,7 @@ void SOutlinerTakeRow::Construct(FArguments Args, UTheatreTakeBase* Take, TShare
 				.VAlign(EVerticalAlignment::VAlign_Center)
 				[
 					SNew(STheatreIconButton) // Add Section button
+					.Visibility(Take && !Take->AllowsManualSections() ? EVisibility::Collapsed : EVisibility::Visible)
 					.bFlat(true)
 					.Width(24.f)
 					.Height(24.f)
@@ -261,7 +262,14 @@ FReply SOutlinerTakeRow::AddSection() const
 {
 	if (WeakTake.IsValid())
 	{
-		TakeRow->AddSection(SNew(STimelineSection, WeakTake->GetSectionMutable(WeakTake->AddSection()))
+		// A take can refuse the add (a waypoint take while inactive); there is then no section to show.
+		const int32 SectionIndex = WeakTake->AddSection();
+		if (SectionIndex == INDEX_NONE)
+		{
+			return FReply::Handled();
+		}
+
+		TakeRow->AddSection(SNew(STimelineSection, WeakTake->GetSectionMutable(SectionIndex))
 			.Icon(WeakTake->GetIcon())
 			.IconColor(WeakTake->GetIconColor()));
 	}

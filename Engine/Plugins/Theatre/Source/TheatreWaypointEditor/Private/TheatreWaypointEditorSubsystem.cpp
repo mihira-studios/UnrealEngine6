@@ -27,11 +27,19 @@
 #include "Slate/SceneViewport.h"
 #include "Editor/ObjectPositioning.h"
 #include "Modules/ModuleManager.h"
+#include "Containers/Ticker.h"
 
 namespace
 {
 	/** Gutter between the card and the window edge it hugs. */
 	constexpr float PanelSidePadding = 12.f;
+
+	/** How close, as an angle from the camera, a click must pass to the path to land on it - about
+	 *  a dozen pixels at a typical field of view, at any distance. */
+	const float PathPickAngle = FMath::DegreesToRadians(0.6f);
+
+	/** A path click this close to a waypoint is a click on that waypoint - the handle's radius. */
+	constexpr float PathPickEndClearanceCm = 15.f;
 }
 
 /**
@@ -72,13 +80,13 @@ public:
 			return false;
 		}
 
-		FVector WorldLocation;
-		if (!ResolveWorldLocation(MouseEvent.GetScreenSpacePosition(), WorldLocation))
+		FVector WorldLocation, RayOrigin, RayDirection;
+		if (!ResolveWorldLocation(MouseEvent.GetScreenSpacePosition(), WorldLocation, RayOrigin, RayDirection))
 		{
 			return false;
 		}
 
-		WaypointEditor->PlaceWaypointAt(WorldLocation);
+		WaypointEditor->PlaceWaypointFromClick(WorldLocation, RayOrigin, RayDirection);
 		return true;
 	}
 
@@ -125,13 +133,25 @@ private:
 		return WidgetPath.Widgets.Last().Widget->GetType() == ViewportWidgetType;
 	}
 
-	/** Deproject a screen position onto the scene. False when the point is not over a viewport. */
-	static bool ResolveWorldLocation(const FVector2D& ScreenPosition, FVector& OutLocation)
+	/** Deproject a screen position onto the scene, along with the view ray through it. False when
+	 *  the point is not over a viewport. */
+	static bool ResolveWorldLocation(const FVector2D& ScreenPosition, FVector& OutLocation,
+		FVector& OutRayOrigin, FVector& OutRayDirection)
 	{
 		// Standalone shell: the launcher owns the viewport and exposes deprojection over the bus.
+		// The deprojected point always lies on the view ray (a default distance along it when the
+		// trace hits nothing), so the ray runs from the view location through it.
 		if (ITheatreViewportService* ViewportService = GetTheatreViewportService())
 		{
-			return ViewportService->GetDropWorldLocation(ScreenPosition, OutLocation);
+			FRotator ViewRotation;
+			if (!ViewportService->GetDropWorldLocation(ScreenPosition, OutLocation)
+				|| !ViewportService->GetViewTransform(OutRayOrigin, ViewRotation))
+			{
+				return false;
+			}
+
+			OutRayDirection = (OutLocation - OutRayOrigin).GetSafeNormal();
+			return true;
 		}
 
 		// Stock editor: no bus, so go through the level viewport directly.
@@ -172,6 +192,8 @@ private:
 			UE::Positioning::TraceWorldForPositionWithDefault(Cursor, *View, nullptr);
 
 		OutLocation = TraceResult.Location;
+		OutRayOrigin = Cursor.GetOrigin();
+		OutRayDirection = Cursor.GetDirection();
 		return true;
 	}
 
@@ -218,6 +240,7 @@ void UTheatreWaypointEditorSubsystem::HandleEditorSelectionChanged(UObject* Sele
 	if (Handles.Num() == 0)
 	{
 		DestroyGhost();
+		RefreshTangentPreview();
 		return;
 	}
 
@@ -230,6 +253,32 @@ void UTheatreWaypointEditorSubsystem::HandleEditorSelectionChanged(UObject* Sele
 
 	// Exactly one handle, or nothing: ghosting several at once is the clutter this deliberately
 	// avoids, and ghosting "the first of many" would be arbitrary.
+	if (ATheatreWaypointHandle* Single = FindSingleSelectedHandle())
+	{
+		ShowGhostFor(Single);
+	}
+	else
+	{
+		DestroyGhost();
+	}
+
+	RefreshTangentPreview();
+}
+
+bool UTheatreWaypointEditorSubsystem::IsWaypointSelected(int32 WaypointIndex) const
+{
+	for (const ATheatreWaypointHandle* Handle : Handles)
+	{
+		if (IsValid(Handle) && Handle->GetWaypointIndex() == WaypointIndex)
+		{
+			return Handle->IsSelected();
+		}
+	}
+	return false;
+}
+
+ATheatreWaypointHandle* UTheatreWaypointEditorSubsystem::FindSingleSelectedHandle() const
+{
 	ATheatreWaypointHandle* Single = nullptr;
 	int32 SelectedHandles = 0;
 	for (ATheatreWaypointHandle* Handle : Handles)
@@ -240,15 +289,38 @@ void UTheatreWaypointEditorSubsystem::HandleEditorSelectionChanged(UObject* Sele
 			++SelectedHandles;
 		}
 	}
+	return SelectedHandles == 1 ? Single : nullptr;
+}
 
-	if (SelectedHandles == 1)
+void UTheatreWaypointEditorSubsystem::RefreshTangentPreview()
+{
+	if (!PathComponent)
 	{
-		ShowGhostFor(Single);
+		return;
 	}
-	else
+
+	// Independent of the ghost: a prim with no mesh to mirror still gets its tangent shown.
+	UTheatreWaypointTake* Take = ActiveTake.Get();
+	const ATheatreWaypointHandle* Handle = FindSingleSelectedHandle();
+	const TArray<FTheatreWaypoint>* Waypoints = Take ? Take->GetWaypoints(ActiveSectionIndex) : nullptr;
+	const FTheatreWaypointCurve* Curve = Take ? Take->GetCurve(ActiveSectionIndex) : nullptr;
+	if (!Handle || !Waypoints || !Curve || !Waypoints->IsValidIndex(Handle->GetWaypointIndex()))
 	{
-		DestroyGhost();
+		PathComponent->ClearTangent();
+		return;
 	}
+
+	// The same time the ghost is posed at - the moment the prim departs this waypoint - so the arrow
+	// and the ghost describe one instant. Zero on a path with no direction yet.
+	const int32 WaypointIndex = Handle->GetWaypointIndex();
+	const FVector Direction = Curve->EvaluateDirection(Curve->GetWaypointTime(WaypointIndex));
+	if (Direction.IsNearlyZero())
+	{
+		PathComponent->ClearTangent();
+		return;
+	}
+
+	PathComponent->SetTangent((*Waypoints)[WaypointIndex].Location, Direction);
 }
 
 void UTheatreWaypointEditorSubsystem::ShowGhostFor(ATheatreWaypointHandle* Handle)
@@ -349,7 +421,7 @@ void UTheatreWaypointEditorSubsystem::HandleShotLoaded(UTheatreShots* Shot)
 	if (Take && Take->GetParentShot() != Shot)
 	{
 		UE_LOG(LogTheatreWaypoint, Display,
-			TEXT("[%s] Shot changed - ending the waypoint editing session"), *Take->GetParentPrimPath());
+			TEXT("[%s] Shot changed - ending the waypoint editing session"), *Take->GetLogLabel());
 
 		EndEditing();
 	}
@@ -373,7 +445,7 @@ void UTheatreWaypointEditorSubsystem::HandleObjectPropertyChanged(UObject* Objec
 	}
 
 	// The shell only broadcasts on drag END, so this is always the finished edit.
-	Handle->CommitLocation(true);
+	Handle->CommitTransform(true);
 }
 
 void UTheatreWaypointEditorSubsystem::Deinitialize()
@@ -408,22 +480,26 @@ void UTheatreWaypointEditorSubsystem::HandleSectionSelectionChanged()
 	}
 
 	// A selected section carries no back-pointer to its take, so resolve the owner by matching the
-	// view's memory against each take's sections.
+	// view's memory against each take's sections. A camera's waypoint take is filed under
+	// CameraTakes, not ActorTakes, so both lists are searched.
 	for (const FStructView& Selected : Timeline->GetSelectedSections())
 	{
-		for (UTheatreTakeBase* Take : Shot->ActorTakes)
+		for (const TArray<TObjectPtr<UTheatreTakeBase>>* TakeList : { &Shot->ActorTakes, &Shot->CameraTakes })
 		{
-			UTheatreWaypointTake* WaypointTake = Cast<UTheatreWaypointTake>(Take);
-			if (!WaypointTake)
+			for (UTheatreTakeBase* Take : *TakeList)
 			{
-				continue;
-			}
+				UTheatreWaypointTake* WaypointTake = Cast<UTheatreWaypointTake>(Take);
+				if (!WaypointTake)
+				{
+					continue;
+				}
 
-			const int32 SectionIndex = WaypointTake->GetSectionIndex(Selected);
-			if (SectionIndex != INDEX_NONE)
-			{
-				BeginEditing(WaypointTake, SectionIndex);
-				return;
+				const int32 SectionIndex = WaypointTake->GetSectionIndex(Selected);
+				if (SectionIndex != INDEX_NONE)
+				{
+					BeginEditing(WaypointTake, SectionIndex);
+					return;
+				}
 			}
 		}
 	}
@@ -443,9 +519,11 @@ void UTheatreWaypointEditorSubsystem::BeginEditing(UTheatreWaypointTake* Take, i
 	ActiveTake = Take;
 	ActiveSectionIndex = SectionIndex;
 
-	UE_LOG(LogTheatreWaypoint, Display, TEXT("[%s] EDIT BEGIN - section %d, %d waypoint(s)"),
-		*Take->GetParentPrimPath(), SectionIndex,
-		Take->GetWaypoints(SectionIndex) ? Take->GetWaypoints(SectionIndex)->Num() : 0);
+	UE_LOG(LogTheatreWaypoint, Display, TEXT("[%s] EDIT BEGIN - section %d, %d waypoint(s) | %s, needsRecapture=%s"),
+		*Take->GetLogLabel(), SectionIndex,
+		Take->GetWaypoints(SectionIndex) ? Take->GetWaypoints(SectionIndex)->Num() : 0,
+		Take->IsTakeActive() ? TEXT("ACTIVE - editable") : TEXT("INACTIVE - preview only, edits refused"),
+		Take->NeedsRecapture() ? TEXT("yes") : TEXT("no"));
 
 	// Deleting a take leaves this subsystem holding a take that is no longer in the shot: ActiveTake
 	// is a weak pointer and the object is only unreferenced, not destroyed, so the panel and handles
@@ -455,6 +533,11 @@ void UTheatreWaypointEditorSubsystem::BeginEditing(UTheatreWaypointTake* Take, i
 
 	WaypointsChangedHandle = Take->OnWaypointsChanged.AddUObject(
 		this, &UTheatreWaypointEditorSubsystem::HandleWaypointsChanged);
+
+	ActiveStateChangedHandle = Take->OnActiveStateChanged.AddUObject(
+		this, &UTheatreWaypointEditorSubsystem::HandleActiveStateChanged);
+
+	SetPreviewTake(Take->IsTakeActive() ? nullptr : Take);
 
 	RebuildHandles();
 	RefreshPreview();
@@ -470,10 +553,12 @@ void UTheatreWaypointEditorSubsystem::EndEditing()
 	if (UTheatreWaypointTake* Take = ActiveTake.Get())
 	{
 		UE_LOG(LogTheatreWaypoint, Display, TEXT("[%s] EDIT END - writing the shot, needsRecapture=%s"),
-			*Take->GetParentPrimPath(), Take->NeedsRecapture() ? TEXT("yes") : TEXT("no"));
+			*Take->GetLogLabel(), Take->NeedsRecapture() ? TEXT("yes") : TEXT("no"));
 
 		Take->SaveWaypoints();
 	}
+
+	SetPreviewTake(nullptr);
 
 	SetPlacementArmed(false);
 	UnmountPanel();
@@ -494,9 +579,11 @@ void UTheatreWaypointEditorSubsystem::EndEditing()
 	{
 		Take->OnWaypointsChanged.Remove(WaypointsChangedHandle);
 		Take->OnTakeRemoved.Remove(TakeRemovedHandle);
+		Take->OnActiveStateChanged.Remove(ActiveStateChangedHandle);
 	}
 	WaypointsChangedHandle.Reset();
 	TakeRemovedHandle.Reset();
+	ActiveStateChangedHandle.Reset();
 
 	const bool bWasEditing = ActiveTake.IsValid();
 	ActiveTake = nullptr;
@@ -506,6 +593,56 @@ void UTheatreWaypointEditorSubsystem::EndEditing()
 	{
 		OnEditTargetChanged.Broadcast();
 	}
+}
+
+void UTheatreWaypointEditorSubsystem::HandleActiveStateChanged()
+{
+	UTheatreWaypointTake* Take = ActiveTake.Get();
+	if (!Take)
+	{
+		return;
+	}
+
+	UE_LOG(LogTheatreWaypoint, Display, TEXT("[%s] Edited take is now %s"), *Take->GetLogLabel(),
+		Take->IsTakeActive() ? TEXT("ACTIVE - editable") : TEXT("INACTIVE - preview only, edits refused"));
+
+	if (!Take->IsEditable())
+	{
+		SetPlacementArmed(false);
+	}
+
+	SetPreviewTake(Take->IsTakeActive() ? nullptr : Take);
+	OnEditTargetChanged.Broadcast();
+}
+
+void UTheatreWaypointEditorSubsystem::SetPreviewTake(UTheatreWaypointTake* Take)
+{
+	UTheatreTimeline* Timeline = GEditor ? GEditor->GetEditorSubsystem<UTheatreTimeline>() : nullptr;
+	if (!Timeline || Timeline->GetPreviewTake() == Take)
+	{
+		return;
+	}
+
+	UTheatreWaypointTake* Previous = Cast<UTheatreWaypointTake>(Timeline->GetPreviewTake());
+	Timeline->SetPreviewTake(Take);
+
+	// The ending preview left its pose on the prim; hand the prim back to what USD composes.
+	if (Previous)
+	{
+		Previous->RestoreComposedPose();
+	}
+
+	// Next tick rather than now: an activation switch that led here is still re-composing the layout
+	// layer, and the stage re-applies its prims when that lands.
+	TWeakObjectPtr<UTheatreTimeline> WeakTimeline(Timeline);
+	FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([WeakTimeline](float) -> bool
+	{
+		if (UTheatreTimeline* PendingTimeline = WeakTimeline.Get())
+		{
+			PendingTimeline->ReevaluateCurrentFrame();
+		}
+		return false;
+	}));
 }
 
 void UTheatreWaypointEditorSubsystem::HandleWaypointsChanged()
@@ -526,10 +663,12 @@ void UTheatreWaypointEditorSubsystem::HandleWaypointsChanged()
 	}
 
 	RefreshPreview();
+	ShowHandleDirections();
 
 	// The path shape, the Face Path toggle and the rotation offset all reach here, and all three
 	// change where the ghost should point.
 	UpdateGhostPose();
+	RefreshTangentPreview();
 }
 
 void UTheatreWaypointEditorSubsystem::RefreshPreview()
@@ -610,6 +749,53 @@ void UTheatreWaypointEditorSubsystem::RebuildHandles()
 #endif
 		Handles.Add(Handle);
 	}
+
+	ShowHandleDirections();
+}
+
+void UTheatreWaypointEditorSubsystem::ShowHandleDirections()
+{
+	UTheatreWaypointTake* Take = ActiveTake.Get();
+	const TArray<FTheatreWaypoint>* Waypoints = Take ? Take->GetWaypoints(ActiveSectionIndex) : nullptr;
+	const FTheatreWaypointCurve* Curve = Take ? Take->GetCurve(ActiveSectionIndex) : nullptr;
+	if (!Waypoints || !Curve)
+	{
+		return;
+	}
+
+	// A handle faces the way the path runs through it, so the rotate gizmo starts from the current
+	// direction and a turn only has to adjust it. A custom direction shows as authored; an
+	// automatic one as the curve's tangent there.
+	for (ATheatreWaypointHandle* Handle : Handles)
+	{
+		const int32 Index = IsValid(Handle) ? Handle->GetWaypointIndex() : INDEX_NONE;
+		if (!Waypoints->IsValidIndex(Index))
+		{
+			continue;
+		}
+
+		const FTheatreWaypoint& Waypoint = (*Waypoints)[Index];
+		const FVector Direction = Curve->EvaluateDirection(Curve->GetWaypointTime(Index));
+		Handle->ShowDirection(Waypoint.bCustomDirection
+			? Waypoint.Direction
+			: (Direction.IsNearlyZero() ? FRotator::ZeroRotator : Direction.Rotation()));
+	}
+}
+
+int32 UTheatreWaypointEditorSubsystem::GetSelectedWaypointIndex() const
+{
+	const ATheatreWaypointHandle* Handle = FindSingleSelectedHandle();
+	return Handle ? Handle->GetWaypointIndex() : INDEX_NONE;
+}
+
+void UTheatreWaypointEditorSubsystem::ResetSelectedWaypointDirection()
+{
+	UTheatreWaypointTake* Take = ActiveTake.Get();
+	const int32 Index = GetSelectedWaypointIndex();
+	if (Take && Index != INDEX_NONE)
+	{
+		Take->ClearWaypointDirection(ActiveSectionIndex, Index);
+	}
 }
 
 void UTheatreWaypointEditorSubsystem::DestroyHandles()
@@ -629,6 +815,13 @@ void UTheatreWaypointEditorSubsystem::DestroyHandles()
 void UTheatreWaypointEditorSubsystem::SetPlacementArmed(bool bArmed)
 {
 	if (bPlacementArmed == bArmed)
+	{
+		return;
+	}
+
+	// Placing a waypoint is an edit, and an inactive take refuses edits.
+	const UTheatreWaypointTake* Take = ActiveTake.Get();
+	if (bArmed && (!Take || !Take->IsEditable()))
 	{
 		return;
 	}
@@ -664,18 +857,55 @@ void UTheatreWaypointEditorSubsystem::PlaceWaypointAt(const FVector& WorldLocati
 	if (UTheatreWaypointTake* Take = ActiveTake.Get())
 	{
 		const int32 Index = Take->AddWaypoint(ActiveSectionIndex, WorldLocation);
-
-		UE_LOG(LogTheatreWaypoint, Display, TEXT("[%s] Waypoint PLACED at index %d, %s"),
-			*Take->GetParentPrimPath(), Index, *WorldLocation.ToCompactString());
+		if (Index != INDEX_NONE)
+		{
+			UE_LOG(LogTheatreWaypoint, Display, TEXT("[%s] Waypoint PLACED at index %d, %s"),
+				*Take->GetLogLabel(), Index, *WorldLocation.ToCompactString());
+		}
 	}
+}
+
+void UTheatreWaypointEditorSubsystem::PlaceWaypointFromClick(const FVector& HitLocation, const FVector& RayOrigin, const FVector& RayDirection)
+{
+	UTheatreWaypointTake* Take = ActiveTake.Get();
+	const FTheatreWaypointCurve* Curve = Take ? Take->GetCurve(ActiveSectionIndex) : nullptr;
+	const TArray<FTheatreWaypoint>* Waypoints = Take ? Take->GetWaypoints(ActiveSectionIndex) : nullptr;
+
+	int32 Leg = INDEX_NONE;
+	float LegAlpha = 0.f;
+	FVector OnPath;
+	if (Curve && Waypoints
+		&& Curve->FindNearestToRay(RayOrigin, RayDirection, PathPickAngle, Leg, LegAlpha, OnPath)
+		&& Waypoints->IsValidIndex(Leg + 1))
+	{
+		// On top of a waypoint the click belongs to that waypoint's handle, not the leg; splitting
+		// there would stack a second waypoint on the first.
+		const bool bOnEnd = FVector::Dist(OnPath, (*Waypoints)[Leg].Location) < PathPickEndClearanceCm
+			|| FVector::Dist(OnPath, (*Waypoints)[Leg + 1].Location) < PathPickEndClearanceCm;
+		if (!bOnEnd)
+		{
+			const int32 Index = Take->SplitLeg(ActiveSectionIndex, Leg, OnPath, LegAlpha);
+			if (Index != INDEX_NONE)
+			{
+				UE_LOG(LogTheatreWaypoint, Display, TEXT("[%s] Waypoint INSERTED at index %d, splitting leg %d-%d at %.0f%%, %s"),
+					*Take->GetLogLabel(), Index, Leg + 1, Leg + 2, LegAlpha * 100.f, *OnPath.ToCompactString());
+			}
+			return;
+		}
+	}
+
+	PlaceWaypointAt(HitLocation);
 }
 
 void UTheatreWaypointEditorSubsystem::RemoveWaypointAt(int32 WaypointIndex)
 {
 	if (UTheatreWaypointTake* Take = ActiveTake.Get())
 	{
-		UE_LOG(LogTheatreWaypoint, Display, TEXT("[%s] Waypoint REMOVED at index %d"),
-			*Take->GetParentPrimPath(), WaypointIndex);
+		if (Take->IsEditable())
+		{
+			UE_LOG(LogTheatreWaypoint, Display, TEXT("[%s] Waypoint REMOVED at index %d"),
+				*Take->GetLogLabel(), WaypointIndex);
+		}
 
 		Take->RemoveWaypoint(ActiveSectionIndex, WaypointIndex);
 	}

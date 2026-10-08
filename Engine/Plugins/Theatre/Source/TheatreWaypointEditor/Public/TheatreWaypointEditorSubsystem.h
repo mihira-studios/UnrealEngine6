@@ -42,10 +42,25 @@ public:
 	bool IsPlacementArmed() const { return bPlacementArmed; }
 	void SetPlacementArmed(bool bArmed);
 
-	/** Append a waypoint at a world position (the placement input's entry point). */
+	/** Append a waypoint at a world position. */
 	void PlaceWaypointAt(const FVector& WorldLocation);
 
+	/**
+	 * A placement click (the placement input's entry point). A click on the path splits the leg it
+	 * lands on with a new waypoint there; anywhere else appends one at HitLocation.
+	 */
+	void PlaceWaypointFromClick(const FVector& HitLocation, const FVector& RayOrigin, const FVector& RayDirection);
+
 	void RemoveWaypointAt(int32 WaypointIndex);
+
+	/** Whether the handle for this waypoint is selected in the viewport. */
+	bool IsWaypointSelected(int32 WaypointIndex) const;
+
+	/** The waypoint whose handle is the only one selected, or INDEX_NONE. */
+	int32 GetSelectedWaypointIndex() const;
+
+	/** Hand the single selected waypoint's direction back to the automatic curve. */
+	void ResetSelectedWaypointDirection();
 
 	/** Fires when the edited section changes, or its waypoints are added to / removed from. */
 	FSimpleMulticastDelegate OnEditTargetChanged;
@@ -78,6 +93,20 @@ private:
 	void DestroyGhost();
 	void HandleWaypointsChanged();
 
+	/** The edited take was activated or deactivated: edits lock or unlock, and the preview follows. */
+	void HandleActiveStateChanged();
+
+	/** Make Take the timeline's preview take (null clears), restoring the prim the previous preview
+	 *  left posed. An inactive edited take is previewed; an active one plays as itself. */
+	void SetPreviewTake(UTheatreWaypointTake* Take);
+
+	/** The one selected waypoint handle, or null when none or several are selected. */
+	ATheatreWaypointHandle* FindSingleSelectedHandle() const;
+
+	/** Draw the path tangent at the single selected waypoint, or clear it. Cheap and safe to call
+	 *  from anything that can move a waypoint or change the selection. */
+	void RefreshTangentPreview();
+
 	void BeginEditing(UTheatreWaypointTake* Take, int32 SectionIndex);
 	void EndEditing();
 
@@ -88,6 +117,9 @@ private:
 	 *  gizmo drag would destroy the very actor being dragged. */
 	void RebuildHandles();
 	void DestroyHandles();
+
+	/** Turn every handle to the path's direction through its waypoint. */
+	void ShowHandleDirections();
 
 	void MountPanel();
 	void UnmountPanel();
@@ -117,6 +149,7 @@ private:
 	FDelegateHandle EditorSelectionChangedHandle;
 	FDelegateHandle WaypointsChangedHandle;
 	FDelegateHandle TakeRemovedHandle;
+	FDelegateHandle ActiveStateChangedHandle;
 	FDelegateHandle ShotLoadedHandle;
 
 	bool bPlacementArmed = false;

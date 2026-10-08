@@ -9,6 +9,7 @@
 #include "TheatreWaypointTake.generated.h"
 
 class AActor;
+class FWaypointCaptureWorker;
 
 /**
  * Take that moves a prim along a path of authored waypoints.
@@ -16,6 +17,9 @@ class AActor;
  * The waypoints and the curve through them are authoring data and never reach USD. Playback drives
  * the prim from the curve; a capture worker records the resulting transforms, and only that baked
  * animation is written out.
+ *
+ * Only the active take is composed, evaluated, edited and recorded. An inactive take can be
+ * previewed from its waypoints (UTheatreTimeline::SetPreviewTake) but refuses every edit.
  */
 UCLASS()
 class THEATRE_API UTheatreWaypointTake : public UTheatreTakeBase
@@ -64,12 +68,27 @@ public:
 	// Every mutator rebuilds the section's cached curve, resizes the section to the new authored
 	// duration, and broadcasts OnWaypointsChanged. Callers never edit the Waypoints array directly:
 	// doing so would leave the curve and the section length describing an older path.
+	//
+	// Every mutator, section add/remove included, is refused while the take is inactive.
+
+	/** Whether edits are accepted - only while the take is active. */
+	bool IsEditable() const { return IsTakeActive(); }
+
+	/** Whether this take is the timeline's preview take - evaluated in place of the active take. */
+	bool IsPreviewed() const;
 
 	/** Append a waypoint. Returns its index, or INDEX_NONE for an invalid section. */
 	int32 AddWaypoint(int32 SectionIndex, const FVector& Location);
 
 	/** Insert a waypoint at WaypointIndex, clamped into range. Returns the index used. */
 	int32 InsertWaypoint(int32 SectionIndex, int32 WaypointIndex, const FVector& Location);
+
+	/**
+	 * Insert a waypoint partway along the leg leaving waypoint LegIndex. The leg's travel time is
+	 * shared between the two new legs by LegAlpha (0..1 of its length), so the prim keeps its
+	 * speed and the path its overall timing. Returns the new waypoint's index, or INDEX_NONE.
+	 */
+	int32 SplitLeg(int32 SectionIndex, int32 LegIndex, const FVector& Location, float LegAlpha);
 
 	void RemoveWaypoint(int32 SectionIndex, int32 WaypointIndex);
 
@@ -78,10 +97,30 @@ public:
 	/** Negative values leave the corresponding field untouched. */
 	void SetWaypointTiming(int32 SectionIndex, int32 WaypointIndex, float TravelTimeToNext, float WaitTime);
 
+	/** Make the path run through a waypoint along Rotation's +X. Roll is ignored. */
+	void SetWaypointDirection(int32 SectionIndex, int32 WaypointIndex, const FRotator& Rotation);
+
+	/** Hand a waypoint's direction back to the automatic curve. */
+	void ClearWaypointDirection(int32 SectionIndex, int32 WaypointIndex);
+
+	/** Whether a waypoint sets its own direction. False for an invalid index. */
+	bool HasCustomDirection(int32 SectionIndex, int32 WaypointIndex) const;
+
 	/** Turn path-facing on or off for a section. Neither of these touches the curve - the path is
 	 *  the same shape either way - so they mark dirty and broadcast without a rebuild. */
 	void SetSectionAutoOrient(int32 SectionIndex, bool bAutoOrient);
 	void SetSectionRotationOffset(int32 SectionIndex, const FRotator& RotationOffset);
+
+	/**
+	 * Turn tangent-relative rotation on or off for a section. Turning it on locks the target actor's
+	 * current rotation relative to the path's start tangent, and turns path-facing off - the two
+	 * would both drive rotation. Refused (returns false) when there is no actor or the path has no
+	 * tangent yet, since there is then nothing to lock against.
+	 */
+	bool SetSectionKeepTangentRelative(int32 SectionIndex, bool bKeepTangentRelative);
+
+	/** Read a section's tangent-relative toggle. False for an invalid section. */
+	bool IsSectionKeepingTangentRelative(int32 SectionIndex) const;
 
 	/**
 	 * Write the owning shot to disk.
@@ -135,9 +174,9 @@ public:
 	 *  recording reads the same value playback applies, independent of evaluation order. */
 	FVector SampleCurveAtFrame(int32 SectionIndex, FFrameNumber Frame) const;
 
-	/** Path-facing rotation for a timeline frame, read from the same curve playback uses.
-	 *  False when the section is not auto-orienting or the path has no direction at that frame,
-	 *  in which case the caller leaves the prim's rotation alone. */
+	/** Path-driven rotation (path-facing or tangent-relative) for a timeline frame, read from the
+	 *  same curve playback uses. False when the section drives no rotation or the path has no
+	 *  direction at that frame, in which case the caller leaves the prim's rotation alone. */
 	bool SampleRotationAtFrame(int32 SectionIndex, FFrameNumber Frame, FRotator& OutRotation) const;
 
 	/** The same rotation, at the moment the prim sits on one waypoint. What the ghost previews, so
@@ -147,15 +186,39 @@ public:
 	/** Index of the section whose frame range covers Frame, or INDEX_NONE. */
 	int32 FindSectionForFrame(FFrameNumber Frame) const;
 
-	/** Subscribes to playback so a take that is active records while the timeline plays. */
+	/**
+	 * Activating composes this take's current bake into the layout layer; deactivating evicts every
+	 * bake it has authored and drops any recording in flight. The same contract as the camera takes:
+	 * a bake is in USD exactly while its take is active.
+	 */
 	virtual void SetTakeActiveState(bool bNewActive) override;
 
-	/** Super's deactivation drops the playback subscription, so a removed take can never record
-	 *  again; the broadcast then tears down any editing session still pointed at it. */
+	/** Starts recording when the path has changed since its last bake. Called by the timeline only
+	 *  for the active take of the loaded shot. */
+	virtual void OnPlaybackStarted() override;
+
+	/** Super's deactivation evicts the bake and drops any recording; the broadcast then tears down
+	 *  any editing session still pointed at it. */
 	virtual void OnRemovedFromShot() override;
+
+	/** A waypoint take always starts with its one section, which also opens the editor on it. */
+	virtual void OnAddedToShot() override;
+
+	/** Sections come with the take, never added by hand. */
+	virtual bool AllowsManualSections() const override { return false; }
 
 	/** Fires when this take is removed from its shot. Anything editing it must stop. */
 	FSimpleMulticastDelegate OnTakeRemoved;
+
+	/** Fires after this take is activated or deactivated. */
+	FSimpleMulticastDelegate OnActiveStateChanged;
+
+	/** Re-apply the composed USD transform at the stage's current time to the actor this take
+	 *  drives, undoing whatever a preview set on it. */
+	void RestoreComposedPose() const;
+
+	/** "prim : take" - both takes of one prim otherwise log identically. */
+	FString GetLogLabel() const;
 
 	/** The USD-generated actor this take drives, or null if the stage has not produced one.
 	 *  Note GetGeneratedComponent may resolve to a COLLAPSED PARENT prim's component, in which case
@@ -166,9 +229,23 @@ public:
 	FSimpleMulticastDelegate OnWaypointsChanged;
 
 protected:
-	/** Path-facing rotation at a path time, offset applied. The one place that rule lives; both the
-	 *  frame and waypoint samplers resolve their time and then come here. */
+	/** Path-driven rotation at a path time - path-facing with its offset, or the tangent-relative
+	 *  lock carried along the tangent. The one place that rule lives; both the frame and waypoint
+	 *  samplers resolve their time and then come here. */
 	bool ComposePathRotation(int32 SectionIndex, float Seconds, FRotator& OutRotation) const;
+
+	/** Frame the tangent-relative lock is expressed in: +X along the start tangent. Only its value
+	 *  at lock time and at evaluation time matter, and both are built the same way. */
+	static FQuat MakeStartTangentFrame(const FVector& StartDirection);
+
+	/**
+	 * The prim's un-animated world rotation, read from USD's static (default-time) opinions only.
+	 * What the offset applies to while the section drives neither path-facing nor the tangent lock.
+	 *
+	 * Read from USD rather than the actor, which would hand back the rotation this take set the
+	 * frame before and compound the offset every frame. False when the prim cannot be resolved.
+	 */
+	bool ReadStaticRotation(FQuat& OutRotation) const;
 
 	/** Evict one take file from the shot's layout layer. */
 	void EvictTakeSublayer(UTheatreShots* Shot, const FString& TakeToEvict);
@@ -183,10 +260,24 @@ protected:
 	 *  length - the curve clamps past its end, so the prim holds at the last waypoint. */
 	void ApplyShotSpan(FTheatreWaypointSection& Section) const;
 
-private:
-	void HandlePlaybackStateChanged(ETheatrePlaybackState OldState, ETheatrePlaybackState NewState);
+	/** Re-span every section to the shot's current length. Marks the take dirty when the resize
+	 *  exposes path the last bake never reached. Leaves sections alone on a corrupt shot length. */
+	void SyncSectionsToShot();
 
-	FDelegateHandle PlaybackStateHandle;
+	/** True, with a warning logged, when an edit named What must be refused because the take is inactive. */
+	bool RefuseEditWhileInactive(const TCHAR* What) const;
+
+private:
+	friend class FWaypointCaptureWorker;
+
+	/** Playback stopped under the running capture: finalize it on the next tick. */
+	void HandleCaptureStopped();
+
+	/** Drop the running capture without writing anything. */
+	void DiscardCapture();
+
+	/** This take's own recording. One per take, so several prims can record in the same pass. */
+	TSharedPtr<FWaypointCaptureWorker> CaptureWorker;
 
 	/** Authored edits that have not been baked. Persisted, because reopening a shot must not make a
 	 *  stale bake look current. Defaults false so a take saved before this existed keeps playing

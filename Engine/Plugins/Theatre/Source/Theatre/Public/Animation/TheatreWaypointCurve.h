@@ -44,6 +44,20 @@ public:
 	 */
 	FVector EvaluateDirection(float TimeSeconds) const;
 
+	/** Unit direction of travel at the very start of the path. Zero when the path has none. */
+	FVector GetStartDirection() const;
+
+	/**
+	 * Rotation that carries the start direction onto the direction at TimeSeconds by parallel
+	 * transport: at every step along the path it turns only by the minimal rotation between
+	 * consecutive tangents, so nothing is ever added around the tangent itself. Composing it onto a
+	 * rotation held at the start keeps that rotation fixed relative to the tangent along the whole
+	 * path, with no world-up reference and so no flip on vertical stretches.
+	 *
+	 * False when the path has no direction to transport (see EvaluateDirection).
+	 */
+	bool EvaluateTangentTransport(float TimeSeconds, FQuat& OutTransport) const;
+
 	/**
 	 * Path time at which the prim LEAVES waypoint Index - its arrival time for the last one, which
 	 * it never leaves.
@@ -52,6 +66,22 @@ public:
 	 * it sets off, which is also the direction it arrived with: the spline is C1 at its knots.
 	 */
 	float GetWaypointTime(int32 Index) const;
+
+	/** Arc length in UE cm of the travel from waypoint Index to Index+1. Zero for an invalid index. */
+	float GetSegmentLength(int32 Index) const
+	{
+		return Segments.IsValidIndex(Index) ? Segments[Index].ArcLengths.Last() : 0.f;
+	}
+
+	/**
+	 * The point on the path nearest a view ray, when the ray passes within MaxAngle radians of it as
+	 * seen from RayOrigin - an angular tolerance, so picking feels the same at any distance.
+	 *
+	 * OutLeg is the waypoint the leg leaves from; OutLegAlpha is how far along that leg the point
+	 * is, 0..1 by arc length. False when the ray misses, or with fewer than 2 waypoints.
+	 */
+	bool FindNearestToRay(const FVector& RayOrigin, const FVector& RayDirection, float MaxAngle,
+		int32& OutLeg, float& OutLegAlpha, FVector& OutPoint) const;
 
 	/** Densely sampled points along the whole path, for drawing. Empty below 2 waypoints. */
 	const TArray<FVector>& GetPolyline() const { return Polyline; }
@@ -67,13 +97,31 @@ private:
 		TArray<FVector> Samples;
 		/** Cumulative chord length at each sample; element 0 is always 0. */
 		TArray<float> ArcLengths;
+		/** Unit tangent at each sample, as DirectionInSegment reads it. A degenerate sample carries
+		 *  the previous tangent forward. */
+		TArray<FVector> Tangents;
+		/** Accumulated parallel-transport rotation from the path's start tangent to each sample. */
+		TArray<FQuat> Transport;
 	};
+
+	/** Fill every segment's Tangents and Transport. Runs once segments and arc lengths exist. */
+	void BuildTransport();
+
+	/** Locate the segment and arc-length alpha a path time falls in. False with no segments. */
+	bool LocateTime(float TimeSeconds, int32& OutSegment, float& OutAlpha) const;
+
+	/** Index of the last sample at or before Alpha (0..1) of a segment's arc length. */
+	static int32 SampleIndexAtDistance(const FSegment& Segment, float Alpha);
 
 	/** Waypoint position, with reflected phantoms outside the real index range. */
 	FVector ControlPoint(int32 Index) const;
 
-	/** Point on the spline span from waypoint Index to Index+1, for U in [0,1]. */
+	/** Point on the span from waypoint Index to Index+1, for U in [0,1]. The automatic spline,
+	 *  bent at either end whose waypoint sets a custom direction. */
 	FVector EvaluateSpan(int32 Index, float U) const;
+
+	/** The automatic centripetal Catmull-Rom span, ignoring custom directions. */
+	FVector EvaluateCatmullRom(int32 Index, float U) const;
 
 	/** Point at Alpha (0..1) of a segment's arc length, so speed stays constant along it. */
 	static FVector SampleByDistance(const FSegment& Segment, float Alpha);
@@ -84,5 +132,7 @@ private:
 	TArray<FTheatreWaypoint> Waypoints;
 	TArray<FSegment> Segments;
 	TArray<FVector> Polyline;
+	/** First non-degenerate tangent along the path - the tangent Transport starts from. */
+	FVector StartDirection = FVector::ZeroVector;
 	float Duration = 0.f;
 };

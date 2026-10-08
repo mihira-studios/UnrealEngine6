@@ -160,6 +160,14 @@ struct FTheatreWaypoint
 	/* Seconds held at this waypoint once it is reached. */
 	UPROPERTY(EditAnywhere, Category="Section|Waypoints")
 	float WaitTime = 0.f;
+
+	/* When set, the path runs through this waypoint along Direction instead of the automatic tangent. */
+	UPROPERTY(EditAnywhere, Category="Section|Waypoints")
+	bool bCustomDirection = false;
+
+	/* The path's direction through this waypoint when bCustomDirection is set: along its +X. Roll is ignored. */
+	UPROPERTY(EditAnywhere, Category="Section|Waypoints")
+	FRotator Direction = FRotator::ZeroRotator;
 };
 
 
@@ -179,10 +187,21 @@ struct FTheatreWaypointSection : public FTheatreTransformSectionBase
 	UPROPERTY(EditAnywhere, Category="Section|Waypoints")
 	bool bAutoOrient = false;
 
-	/* Correction applied in the prim's own axes on top of the path-facing rotation, for assets whose
-	 * forward is not +X or whose up is not +Z. */
+	/* Rotation offset in the prim's own axes, applied on top of whichever rotation the section
+	 * produces: path-facing, the tangent lock, or - with both off - the prim's static rotation. Zero
+	 * with both off leaves rotation undriven. */
 	UPROPERTY(EditAnywhere, Category="Section|Waypoints")
 	FRotator RotationOffset = FRotator::ZeroRotator;
+
+	/* Hold the prim's rotation fixed relative to the path tangent. Mutually exclusive with
+	 * bAutoOrient. Toggled through UTheatreWaypointTake so the lock below is taken with it. */
+	UPROPERTY(VisibleAnywhere, Category="Section|Waypoints")
+	bool bKeepTangentRelative = false;
+
+	/* The prim's rotation relative to the start tangent's frame, captured when bKeepTangentRelative
+	 * was turned on. Not user-editable: re-toggling re-captures it from the prim. */
+	UPROPERTY()
+	FQuat TangentRelativeRotation = FQuat::Identity;
 
 	virtual FLinearColor GetSectionColour() const override { return FColor::FromHex("#2AA5CD"); }
 	
