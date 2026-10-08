@@ -309,6 +309,36 @@ private:
 	bool bTimelinePanelRegistered = false;
 
 	/**
+	 * Camera Console viewfinder redesign: hides the Outliner, whichever of Timeline/Asset Library is
+	 * currently registered, and the Media Panel overlay while the Camera Console's full-viewport
+	 * overlay is open (FTheatreCameraConsoleModule::IsConsoleOverlayOpen), restoring each to its
+	 * exact prior open/closed state on close. Polled (TickConsoleVisibilityCoordination) rather than
+	 * delegate-driven for the same reason WatchForConsoleClose polls in TheatreCameraConsoleModule:
+	 * there is no open/closed CHANGE delegate for the blocking-overlay slot.
+	 */
+	bool bConsoleHideActive = false; // edge-detects IsConsoleOverlayOpen() so the snapshot/restore below only fires once per transition
+	bool bOutlinerWasOpenBeforeConsole = false;
+	bool bBottomDockWasOpenBeforeConsole = false; // whichever of "TheatreTimeline"/"TheatreAssetLibrary" applies, per bTimelinePanelRegistered
+	bool TickConsoleVisibilityCoordination(float DeltaTime);
+	/** Removed explicitly in ShutdownModule -- CreateRaw binds a raw `this`, and this ticker runs for
+	 *  the whole session (never self-unregisters), unlike TryMountOutlinerOverlay. */
+	FTSTicker::FDelegateHandle ConsoleVisibilityTickerHandle;
+
+	/**
+	 * Shot Design scene view (scene_clips playback, no shot open) is a watch-the-sequence surface: game view on,
+	 * Outliner card AND its restore chip hidden. Opening a shot or going back to Set Design reverses it (game view
+	 * forced off, Outliner back to the open/closed state it had before). Derived from bIsShotDesignMode + "no current
+	 * shot" and applied on EDGES from TickConsoleVisibilityCoordination, so it catches every path in and out (mode
+	 * switch, shot open, the timeline's Scene button) without flickering through the intermediate states the mode
+	 * switch passes on its way (Set Design runs ExitToSceneView -> EnterSceneMode before clearing the mode flag).
+	 * Edges only: a G / O press inside a mode is the user's and is never fought.
+	 */
+	bool bSceneViewChromeActive = false;
+	bool bOutlinerWasOpenBeforeSceneView = true;
+	bool IsInShotDesignSceneView() const;
+	void UpdateSceneViewChrome(class ITheatreViewportService* ViewportService);
+
+	/**
 	 * True while the Set/Shot switch is on SHOT DESIGN. Set by BuildModeSwitch's OnSwitched, which is the
 	 * single place the mode changes.
 	 *

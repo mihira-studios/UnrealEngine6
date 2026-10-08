@@ -123,6 +123,137 @@
       "x-lib": "animlib"
     },
     {
+      "name": "add_gen_anim_mark",
+      "description": "Append a new mark to a GenAnimTake; it becomes the GOAL (last) mark.\n\nDefaults: hold 0 s, travel blank (natural pace), gait \"auto\", turn 0.\nMark names are `m%03d` from the take's nextMarkSerial -- monotonic, never\nreused, never renamed. Writes ONLY the take's genanim file (saved).\n\nArgs:\n    stage_path: SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered.\n    shot:       Shot id, e.g. 'sh001'.\n    take_path:  Composed take path '/world/{scope}/takes/{slot}/genAnim_<8hex>'.\n    location:   [x, y, z] UE world cm, Z-up.\n\nReturns:\n    The updated take view (as querylib.get_gen_anim_take) plus\n    {\"mark_name\": <new mark>}.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "shot": {
+            "type": "string"
+          },
+          "take_path": {
+            "type": "string"
+          },
+          "location": {
+            "type": "array",
+            "items": {
+              "type": "number"
+            }
+          }
+        },
+        "required": [
+          "stage_path",
+          "shot",
+          "take_path",
+          "location"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "animlib"
+    },
+    {
+      "name": "author_camera_move_take",
+      "description": "Write a camera move onto an EXISTING camera as a new, active take.\n\nArgs:\n    stage_path:        Stage root .usda (the composed stage the shot is entered on).\n    layout_layer_path: The shot's `lay` layer .usda; the take is sublayered into it.\n    prim_path:         The camera, e.g. /world/sq01/cameras/cam_city_reveal. Must exist\n                       and be a UsdGeomCamera. Never cam_<scope>.\n    samples:           [{\"frame\": int, \"position\": [x,y,z], \"aim\": [x,y,z],\n                         \"focal_mm\": float, \"focus_distance_cm\": float}, ...]\n                       UE world cm, frames strictly increasing and SHOT-LOCAL. The\n                       orientation at each frame looks from position to aim (UE camera\n                       convention, up biased to +Z).\n    fps:               The frames' rate; must equal the stage's timeCodesPerSecond.\n    shot_frames:       [start, end] of the shot as Theatre holds it; every sample must\n                       sit inside it.\n    prefix:            Take family on disk (takes/<cam>/<prefix>/). \"niepce\" keeps agent\n                       takes apart from operator-recorded \"controller\" takes.\n\nReturns:\n    {\"take_path\", \"prim_path\", \"frames\": [first, last], \"samples\", \"fps\",\n     \"sampled\": [attribute names]}\n\nfocalLength is sampled only if the lens actually changes (save_animation's\n_track_varies); a fixed lens stays the camera's static value. focusDistance is always\nsampled.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "layout_layer_path": {
+            "type": "string"
+          },
+          "prim_path": {
+            "type": "string"
+          },
+          "samples": {
+            "type": "array"
+          },
+          "fps": {
+            "type": "number"
+          },
+          "shot_frames": {
+            "type": "array"
+          },
+          "prefix": {
+            "type": "string",
+            "default": "niepce"
+          }
+        },
+        "required": [
+          "stage_path",
+          "layout_layer_path",
+          "prim_path",
+          "samples",
+          "fps",
+          "shot_frames"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "animlib"
+    },
+    {
+      "name": "build_camera_move",
+      "description": "Create camera cam_name under /world/<scope>/cameras and give it the move as a new\n`niepce` take on the entered shot.\n\nArgs:\n    stage_path:             Stage root .usda.\n    cam_name:              The new camera's prim name. Never cam_<scope>; never an\n                            existing camera.\n    samples:                [{\"frame\": int, \"position\": [x,y,z], \"aim\": [x,y,z],\n                              \"focal_mm\": float, \"focus_distance_cm\": float}, ...]\n                            UE world cm, frames strictly increasing and inside the shot\n                            (shot-local: a shot starts at its own start frame, 1001). The\n                            orientation at each frame looks from position to aim (UE\n                            camera convention, up biased to +Z).\n    fps:                    The frames' rate; must equal the stage's timeCodesPerSecond.\n    horizontal_aperture_mm: Sensor width (no default: add_camera's would be full frame).\n    vertical_aperture_mm:   Sensor height.\n    f_stop:                 Optional, static.\n    clipping_far_cm:        Optional far clip (UE cm), static: a city-scale move needs more\n                            than USD's fallback 1e6 scene units.\n    shot:                   Theatre shot name (e.g. \"sh010\"). None = the entered shot;\n                            given, it must BE the entered shot. Agent hosts do not know\n                            Theatre's shot names (Niepce's plan ids are camera setups,\n                            not shots), so they omit it; the result says which shot.\n\nReturns:\n    {\"prim_path\", \"shot\", \"take_path\", \"frames\": [first, last], \"samples\", \"fps\",\n     \"sampled\": [attribute names], \"clipping_far_cm\"}",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "cam_name": {
+            "type": "string"
+          },
+          "samples": {
+            "type": "array"
+          },
+          "fps": {
+            "type": "number"
+          },
+          "horizontal_aperture_mm": {
+            "type": "number"
+          },
+          "vertical_aperture_mm": {
+            "type": "number"
+          },
+          "f_stop": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "default": null
+          },
+          "clipping_far_cm": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "default": null
+          },
+          "shot": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "stage_path",
+          "cam_name",
+          "samples",
+          "fps",
+          "horizontal_aperture_mm",
+          "vertical_aperture_mm"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "animlib"
+    },
+    {
       "name": "create_anim_take",
       "description": "Returns absolute path to the created take .usda.",
       "parameters": {
@@ -177,6 +308,52 @@
       "x-lib": "animlib"
     },
     {
+      "name": "create_gen_anim_take",
+      "description": "Create a new GenAnimTake for a Manny character in a shot, with its START mark.\n\nTakes and marks live in a per-character file,\n`{shot}/takes/{slot}/{seq}_{shot}_{slot}_genanim.usda`, referenced once into\nthe shot's edits layer. If that file does not exist yet it is created and\nSAVED; the reference arc is then authored in the edits layer IN MEMORY\n(idempotent, never saved here -- it rides the artist's normal save). The\nnew take and its START mark `m001` are written to the genanim file, which\nis saved.\n\nOnly Manny characters are accepted: the character's composed SkelAnimation\njoints must equal the blockout kit Manny skeleton's joints exactly.\n\nArgs:\n    stage_path:          SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered.\n    shot:                Shot id, e.g. 'sh001'.\n    character_prim_path: The character slot, e.g. '/world/sq02/chr/hero1_1'.\n    start_location:      START mark [x, y, z] UE world cm. None = the slot's\n                         composed world location at shot start.\n    display_name:        Human-readable take name (not hashed).\n    kit_source_dir:      Kit Manny item directory ('.../BlockoutKit/characters/manny').\n                         None = $THEATRE_BLOCKOUT_KIT_DIR/characters/manny.\n\nReturns:\n    The take view (as querylib.get_gen_anim_take) plus\n    {\"file_created\": bool, \"arc_added\": bool}. The composed take path is\n    `/world/{scope}/takes/{slot}/genAnim_<8hex>`.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "shot": {
+            "type": "string"
+          },
+          "character_prim_path": {
+            "type": "string"
+          },
+          "start_location": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "number"
+            },
+            "default": null
+          },
+          "display_name": {
+            "type": "string",
+            "default": ""
+          },
+          "kit_source_dir": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "stage_path",
+          "shot",
+          "character_prim_path"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "animlib"
+    },
+    {
       "name": "deactivate_take",
       "description": "Deactivate an anim take by removing its layer from the layout's sublayers.\n\nEdits `layout_layer_path`'s subLayerPaths at the Sdf level and re-flattens\nthe stage for clips. The take FILE is left on disk untouched -- this\ndeactivates, it does not delete.\n\nArgs:\n    layout_layer_path: The layout layer whose sublayer list is edited.\n    take_file_path: The take layer to remove from that list.\n\nReturns:\n    None.\n\nRaises:\n    RuntimeError: `layout_layer_path` cannot be opened.",
       "parameters": {
@@ -192,6 +369,31 @@
         "required": [
           "layout_layer_path",
           "take_file_path"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "animlib"
+    },
+    {
+      "name": "delete_gen_anim_take",
+      "description": "Delete a GenAnimTake and all its marks from the character's genanim file\n(saved). If the take is the ACTIVE one (the shot's lay payload on the\ncharacter's Animation leaf points at this take's cache), that payload is\nunloaded first via animlib.unload_skel_anim_from_layer -- which saves the\nlay layer, as it always has. Cache files on disk are kept. The edits arc\nand the genanim file stay (the file may be left with no takes).\n\nArgs:\n    stage_path: SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered.\n    shot:       Shot id, e.g. 'sh001'.\n    take_path:  Composed take path '/world/{scope}/takes/{slot}/genAnim_<8hex>'.\n\nReturns:\n    {\"deleted\": take_path, \"was_active\": bool, \"kept_cache_dir\": str | None}",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "shot": {
+            "type": "string"
+          },
+          "take_path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "stage_path",
+          "shot",
+          "take_path"
         ],
         "additionalProperties": false
       },
@@ -346,6 +548,31 @@
       "x-lib": "animlib"
     },
     {
+      "name": "new_gen_anim_cache_path",
+      "description": "Reserve and return the path the next bake of this take must be written to:\n`{shot}/takes/{slot}/genanim_<8hex>/genanim_<8hex>_v{NNN}/{seq}_{shot}_{slot}_genanim_<8hex>_v{NNN}.usdc`.\n\nVersions are immutable: every Record gets the next `_v{NNN}` (scanned with\nanimlib.next_take_version) and the version DIRECTORY is created here, so\ntwo callers can never be handed the same version. Nothing else is written.\n\nArgs:\n    stage_path: SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered.\n    shot:       Shot id, e.g. 'sh001'.\n    take_path:  Composed take path '/world/{scope}/takes/{slot}/genAnim_<8hex>'.\n\nReturns:\n    Absolute, forward-slashed cache file path (the file itself does not exist yet).",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "shot": {
+            "type": "string"
+          },
+          "take_path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "stage_path",
+          "shot",
+          "take_path"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "animlib"
+    },
+    {
       "name": "next_take_version",
       "description": "Scan takes_dir for folders named \"{prefix}_vNNN\" and return the\nnext version string, e.g. \"take_v004\".\n\nArgs:\n    takes_dir: Directory to scan. Does not need to exist.\n    prefix:    Folder prefix before _vNNN. Use \"vcam\" for camera takes,\n               \"take\" for general animation takes.",
       "parameters": {
@@ -361,6 +588,138 @@
         },
         "required": [
           "takes_dir"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "animlib"
+    },
+    {
+      "name": "prune_gen_anim_caches",
+      "description": "Prune bake-cache version folders (`{shot}/takes/{slot}/genanim_<8hex>/\ngenanim_<8hex>_v{NNN}/`) that nothing on disk or in this process still\nneeds.\n\nA version folder is KEPT if ANY of the following holds, checked in this\norder (first match wins):\n  1. `keep:referenced` -- some scanned layer names an asset path\n     (composition arc, sublayer, asset-valued attribute, or `clips`\n     metadata) that resolves inside the folder.\n  2. `keep:latest` -- it is the highest-numbered version folder of its\n     take (deleting the highest would re-issue that version number on\n     the next bake -- doc 55 F-4 -- so the highest is NEVER a candidate\n     for deletion, referenced or not).\n  3. `keep:open` -- a file inside it is currently open as an `Sdf.Layer`\n     in this process (e.g. a ghost trajectory read it).\n  4. `refuse:unexpected-content` -- the folder holds something other\n     than the canonical cache file (any of `.usd`/`.usda`/`.usdc`) or an\n     orphaned `Sdf` save-temp sibling (`<stem>.<random>`,\n     `animlib._gen_anim` module docstring); such a folder is reported,\n     never deleted.\n  5. Otherwise `delete` (dry run) / `deleted` (applied) / `error:<msg>`\n     (the actual `shutil.rmtree` raised). An EMPTY folder (a version\n     directory reserved by `new_gen_anim_cache_path` whose bake never\n     wrote a cache into it) reaches this case unless it is the latest.\n\nScanned files (union; each opened for reading only):\n  * the slot's genanim file, for every slot in scope (its takes' own\n    `theatre:genAnim:bake:cache` attributes, tagged kind `bake:cache`;\n    everything else on it, tagged generically);\n  * every `{shot}/lay/layout/*/*_lay_*.usda` layer AND its `_edits`\n    sublayer, for EVERY layout version on disk -- not only the current\n    one (an old layout version can still be the one a stale in-memory\n    session has open, and its payload arc is exactly the kind of\n    reference this function must never silently miss);\n  * `{shot}/clip/{seq}_{shot}_clip.usda`, if present (a flattened clip\n    inlines the whole `takes` subtree, cache-path attribute included --\n    doc 55 F-5).\nA layer already open in this process (`Sdf.Layer.Find`) is scanned BOTH\nas that live in-memory object AND as a fresh, independent read of the\ndisk file (`Sdf.Layer.OpenAsAnonymous`) -- never `Reload` (that would\ndiscard an artist's unsaved edits just to run a census). Relative asset\npaths in the disk-read copy are resolved against the FILE's own real\ndirectory (an anonymous layer has no `realPath` of its own to resolve\nagainst).\n\nsq01 IS SACROSANCT: refuses if `stage_path` or the resolved shot\ndirectory has any path segment equal to `sq01` or starting `sq01_`\n(mirrors the C++ baker's `TouchesSq01`). This check runs before anything\nis opened for writing and before any directory listing that could ever\nlead to a delete.\n\n`dry_run` defaults to True. A dry run performs every scan and\nclassification step and reports what WOULD happen; it deletes nothing.\nAn apply (`dry_run=False`) deletes only `shutil.rmtree`-safe folders --\neach one's realpath is re-asserted, right before the delete, to be a\ndirect child of `{shot}/takes/{slot}/genanim_<8hex>/` and to match that\ntake's version-folder name pattern -- and never touches a genanim file,\na lay/edits layer, or anything outside a version folder.\n\nArgs:\n    stage_path: SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered.\n    shot:       Shot id, e.g. 'sh001'.\n    slot:       A single slot (character) name to restrict the scan to, e.g.\n                'hero1_1'. None (default) scans every slot under `{shot}/takes/`.\n    dry_run:    True (default): report only, delete nothing. False: apply.\n\nReturns:\n    {\n      \"stage_path\", \"shot\", \"dry_run\",\n      \"scanned\": [{\"path\", \"source\": \"disk\"|\"memory+disk\", \"dirty\": bool}],\n      \"versions\": [{\"path\", \"slot\", \"take_hex\", \"take_path\": str | None,\n                    \"version\": int, \"referenced_by\": [{\"file\", \"kind\"}],\n                    \"action\"}],\n      \"deleted\": int,   # folders actually removed by THIS call\n      \"kept\": int,      # folders classified keep:referenced/keep:latest/keep:open\n    }\n    `kind` in a `referenced_by` entry is one of\n    `bake:cache | payload | reference | sublayer | asset-attr | clips`.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "shot": {
+            "type": "string"
+          },
+          "slot": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "dry_run": {
+            "type": "boolean",
+            "default": true
+          }
+        },
+        "required": [
+          "stage_path",
+          "shot"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "animlib"
+    },
+    {
+      "name": "record_gen_anim_bake",
+      "description": "Record a completed bake on a GenAnimTake. Writes ONLY the genanim file: every\n`bake:*` attribute plus each mark's `bake:arriveSeconds/leaveSeconds`, in one\nchange, then saves. Activation (pointing the shot's lay payload at the cache)\nis done by the C++ caller, not here; `activate` is echoed back only.\n\n`input_hash` is stored EXACTLY as passed -- the hash the solve started from --\nand is never recomputed here, so an edit made during the solve shows the take\nas STALE rather than being silently absorbed.\n\nRefusals: a take with fewer than 2 marks; a cache file that does not exist,\nis not a version of THIS take (`genanim_<8hex>/genanim_<8hex>_v{NNN}/`), or\nhas no `/Animation` whose `joints` equal, in order, both the character's\ncomposed Animation `joints` and the bound Skeleton's `joints` (master's\nlocal joints outrank the cache's, so any disagreement scrambles the pose\nsilently); `mark_results` not covering every mark exactly once.\n\nArgs:\n    stage_path:         SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered.\n    shot:               Shot id, e.g. 'sh001'.\n    take_path:          Composed take path '/world/{scope}/takes/{slot}/genAnim_<8hex>'.\n    cache_path:         The written cache (from animlib.new_gen_anim_cache_path).\n    input_hash:         'sha256:<64 hex>' -- querylib.get_gen_anim_take's input_hash at solve start.\n    solver_fingerprint: Opaque solver/baker identity string.\n    start_frame:        First baked frame.\n    end_frame:          Last baked frame (>= start_frame).\n    substeps:           Solver substeps per frame (>= 1).\n    mark_results:       [{\"name\": \"m001\", \"arrive_seconds\": float, \"leave_seconds\": float}, ...]\n                        for every mark, seconds from start_frame, 0 <= arrive <= leave. Each\n                        entry may additionally carry BOTH \"predicted_arrive_seconds\" and\n                        \"predicted_leave_seconds\" (finite, >= 0) -- never just one of them --\n                        the solver's pure straight-line prediction for that mark, persisted\n                        next to the measured result (doc 55 PF13). A result that omits them\n                        CLEARS any predicted attributes an older bake left on that mark. Any\n                        other extra key is still refused.\n    warnings:           Solver warnings to show the artist.\n    activate:           Echoed back; the caller performs activation.\n\nReturns:\n    The updated take view (as querylib.get_gen_anim_take) plus {\"activate\": bool}.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "shot": {
+            "type": "string"
+          },
+          "take_path": {
+            "type": "string"
+          },
+          "cache_path": {
+            "type": "string"
+          },
+          "input_hash": {
+            "type": "string"
+          },
+          "solver_fingerprint": {
+            "type": "string"
+          },
+          "start_frame": {
+            "type": "integer"
+          },
+          "end_frame": {
+            "type": "integer"
+          },
+          "substeps": {
+            "type": "integer"
+          },
+          "mark_results": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "activate": {
+            "type": "boolean",
+            "default": true
+          }
+        },
+        "required": [
+          "stage_path",
+          "shot",
+          "take_path",
+          "cache_path",
+          "input_hash",
+          "solver_fingerprint",
+          "start_frame",
+          "end_frame",
+          "substeps",
+          "mark_results",
+          "warnings"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "animlib"
+    },
+    {
+      "name": "register_camera_take",
+      "description": "Adopt an existing, activated camera take file as a take on the CURRENT shot.\n\nArgs:\n    shot:        The entered shot's name; refused if it is not the current shot.\n    prim_path:   The camera the take animates. Never cam_<scope>.\n    take_path:   The take .usda (author_camera_move_take's take_path).\n    start_frame: First frame of the take, shot-local.\n    end_frame:   Last frame of the take, shot-local, inside the shot.\n\nReturns:\n    {\"shot\", \"prim_path\", \"take_path\", \"frames\": [start, end]}\n\nRaises:\n    RuntimeError: Theatre refused (see UTheatreCameraTakeLibrary::AdoptCameraTake);\n                  nothing changed in the editor.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "shot": {
+            "type": "string"
+          },
+          "prim_path": {
+            "type": "string"
+          },
+          "take_path": {
+            "type": "string"
+          },
+          "start_frame": {
+            "type": "integer"
+          },
+          "end_frame": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "shot",
+          "prim_path",
+          "take_path",
+          "start_frame",
+          "end_frame"
         ],
         "additionalProperties": false
       },
@@ -388,8 +747,105 @@
       "x-lib": "animlib"
     },
     {
+      "name": "remove_gen_anim_mark",
+      "description": "Remove one mark from a GenAnimTake. The START mark (index 0) cannot be\nremoved. The mark prim and its markOrder entry go in one change; its serial\nis never reused. Writes ONLY the take's genanim file (saved).\n\nArgs:\n    stage_path: SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered.\n    shot:       Shot id, e.g. 'sh001'.\n    take_path:  Composed take path '/world/{scope}/takes/{slot}/genAnim_<8hex>'.\n    mark_name:  e.g. 'm003'.\n\nReturns:\n    The updated take view (as querylib.get_gen_anim_take).",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "shot": {
+            "type": "string"
+          },
+          "take_path": {
+            "type": "string"
+          },
+          "mark_name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "stage_path",
+          "shot",
+          "take_path",
+          "mark_name"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "animlib"
+    },
+    {
+      "name": "reorder_gen_anim_marks",
+      "description": "Set a GenAnimTake's mark order. `mark_order` must be a permutation of the\ntake's current marks with the START mark still first. No mark is renamed;\nkinds (PASS/STOP/GOAL) re-derive from the new positions. Writes ONLY the\ntake's genanim file (saved).\n\nArgs:\n    stage_path: SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered.\n    shot:       Shot id, e.g. 'sh001'.\n    take_path:  Composed take path '/world/{scope}/takes/{slot}/genAnim_<8hex>'.\n    mark_order: Every mark name exactly once, e.g. ['m001', 'm003', 'm002'].\n\nReturns:\n    The updated take view (as querylib.get_gen_anim_take).",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "shot": {
+            "type": "string"
+          },
+          "take_path": {
+            "type": "string"
+          },
+          "mark_order": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "stage_path",
+          "shot",
+          "take_path",
+          "mark_order"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "animlib"
+    },
+    {
+      "name": "restore_gen_anim_marks",
+      "description": "Restore a GenAnimTake's marks to a prior `get_gen_anim_marks_snapshot()`\npayload -- the write half of GenAnim undo/redo (doc 55 section 3.2/6).\n\nWrites ONLY the take's genanim file (saved), in one Sdf.ChangeBlock: mark\nprims absent from the snapshot are deleted, marks present in the snapshot\nbut missing on the live take are (re)created, and every surviving or\nrecreated mark's position/hold/travel/gait/turn is authored (or cleared,\nfor a null field) to the snapshot's exact value. `bake:*` attributes of\nevery surviving mark and of the take itself are never touched, and\n`nextMarkSerial` never moves -- a mark this call recreates has no\n`bake:arriveSeconds`/`leaveSeconds` (or predicted-arrival attributes)\nuntil the next bake, and its markOrder position may differ from where a\nlater bake originally placed it in nextMarkSerial's numbering; that is an\naccepted, documented consequence, not a bug.\n\nRefuses (raises `animlib._gen_anim.GenAnimError` / `ValueError`):\n  * `snapshot` whose `v`, `take_path` or `take_id` disagree with the live\n    take (a shape-invalid or wrong-take payload);\n  * an `expected_current` that disagrees with the take's CURRENT\n    snapshot -- an external edit (another card instance, a console\n    command, an agent `/exec` call) landed since this undo step was\n    recorded. USD is left completely unchanged; the error names the\n    first differing mark or field;\n  * a snapshot mark whose name reshapes the START mark (START never\n    changes for a take's life -- it must stay `mark_order[0]` and match\n    the live take's actual START name), whose serial could collide with\n    a future mark (`>= nextMarkSerial`), or whose hold/travel/turn/gait\n    falls outside the schema's bounds.\n\nA restore that would author no change at all (`snapshot` decodes byte-\nidentical to the take's current snapshot) makes NO write whatsoever --\nthe layer is not even opened for editing -- and returns\n`{\"changed\": False}`. This wins over `expected_current`: a take already\nat the target is never refused (a replayed, previously-skipped undo step).\n\nArgs:\n    stage_path:       SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered.\n    shot:             Shot id, e.g. 'sh001'.\n    take_path:        Composed take path '/world/{scope}/takes/{slot}/genAnim_<8hex>'.\n    snapshot:         A `querylib.get_gen_anim_marks_snapshot()` payload (v=1) to restore to.\n    expected_current: The take's snapshot at the time this undo step was recorded. When\n                      given and it does not match the take's CURRENT snapshot, the restore\n                      is refused rather than silently overwriting an intervening edit.\n\nReturns:\n    The updated take view (as querylib.get_gen_anim_take) plus {\"changed\": bool}.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "shot": {
+            "type": "string"
+          },
+          "take_path": {
+            "type": "string"
+          },
+          "snapshot": {
+            "type": "string"
+          },
+          "expected_current": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "stage_path",
+          "shot",
+          "take_path",
+          "snapshot"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "animlib"
+    },
+    {
       "name": "save_animation",
-      "description": "Write VCam time-sampled xform overrides to a new take file, activate it,\nthen re-flatten the layout for value-clip playback.\n\nArgs:\n    stage_path:        Stage root .usda (needed for axis-aware conversion).\n    layout_layer_path: Layout layer .usda (take dir lives alongside).\n    prim_path:         Prim being animated, e.g. \"/world/sq01/cameras/camera1\".\n    t_anim_data:       {int frame: Gf.Vec3f} translation samples (UE world-space).\n    r_anim_data:       {int frame: Gf.Quatf} orient samples (UE camera space).\n    f_anim_data:       {int frame: float} focus-distance samples (UE cm). Optional;\n                       when empty/None no focusDistance track is authored.\n    prefix:            Filename prefix for the take, e.g. \"vcam\" or \"controller\" or \"anim\".\n\nReturns:\n    Absolute path to the created take .usda.",
+      "description": "Write time-sampled xform overrides to a new take file, activate it, then\nre-flatten the layout for value-clip playback.\n\nHandles cameras and ordinary Xformable prims alike. Three things differ\nbetween them, and all three are resolved from the prim, not the caller:\n\n  * ROTATION CONVENTION. Cameras use ue_rot_to_usd_cam (UE +X fwd/+Z up\n    remapped onto USD's -Z fwd/+Y up camera-local axes); everything else\n    uses ue_rot_to_usd_world (world basis/handedness only). Applying the\n    camera remap to a prop rotates it 90 degrees off with no error -- same\n    split, same reason, as set_prim_transform and set_static_xform_on_layer.\n  * CAMERA INTRINSICS. focusDistance and everything in _INTRINSIC_SPEC are\n    UsdGeomCamera attributes; supplying them for a non-camera prim raises.\n  * XFORM AUTHORING SHAPE. Cameras carry exactly translate+orient, so the\n    old hardcoded [\"xformOp:translate\",\"xformOp:orient\"] was harmless. A\n    prop routinely carries an xformOp:scale, or a combined\n    xformOp:transform from UE's gizmo write-back -- and xformOpOrder is a\n    uniform attribute resolved strongest-layer-wins, so this take IS the\n    strongest layer and that literal DELETED the scale from the composed\n    transform, silently. primlib._xform_op_order_plan now decides the shape\n    off the composed prim; see that module's docstring.\n\nCAMERA DETECTION READS stage_path AND NOTHING ELSE. Not the layout layer,\nnot the take file: a take file authored by build_prim_hierarchy_over is\n`over`-only in its own layer stack, so Usd.Stage.Open on it never resolves\na `def` and prim.IsA(UsdGeom.Camera) comes back False FOR A REAL CAMERA\n(set_camera_intrinsics_on_layer.py:36-38 documents this). Detecting there\nwould author a camera with the world rotation convention, silently.\n\nArgs:\n    stage_path:          Stage root .usda. Supplies up-axis/metersPerUnit\n                         AND the composed prim for kind + xform-plan\n                         detection.\n    layout_layer_path:   Layout layer .usda (take dir lives alongside).\n    prim_path:           Prim being animated, e.g.\n                         \"/world/sq01/cameras/camera1\" or\n                         \"/world/sq01/prp/crate\". MUST exist on stage_path.\n    t_anim_data:         {frame: Gf.Vec3f} translation samples, UE world cm.\n    r_anim_data:         {frame: Gf.Quatf} orient samples. UE camera\n                         convention for a camera, UE world convention\n                         otherwise.\n    f_anim_data:         {frame: float} focusDistance samples, UE cm.\n                         Camera only. Authored whenever non-empty --\n                         deliberately NOT subject to the constant-track\n                         suppression the other intrinsics get, so the\n                         shipped camera path is unchanged.\n    prefix:              Take filename prefix, e.g. \"vcam\", \"controller\".\n    intrinsic_anim_data: {usd_attr_name: {frame: float}} for the attrs in\n                         _INTRINSIC_SPEC. Camera only. Each track is\n                         authored ONLY if it actually varies (see\n                         _track_varies). Unknown attr names raise.\n\nReturns:\n    Absolute path to the created take .usda.\n\nRaises:\n    RuntimeError: no prim at prim_path on stage_path (NEW precondition --\n                  the old code never read the prim, it assumed camera);\n                  camera intrinsics supplied for a non-camera prim;\n                  focusDistance supplied through both channels; an unknown\n                  intrinsic name; or a singular prim transform.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -418,6 +874,13 @@
           "prefix": {
             "type": "string",
             "default": "anim"
+          },
+          "intrinsic_anim_data": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "default": null
           }
         },
         "required": [
@@ -426,6 +889,106 @@
           "prim_path",
           "t_anim_data",
           "r_anim_data"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "animlib"
+    },
+    {
+      "name": "set_gen_anim_mark",
+      "description": "Edit one mark of a GenAnimTake. Every None argument is left unchanged.\n\nRules: hold_seconds >= 0; travel_seconds > 0 (seconds for the leg INTO this\nmark; clear_travel=True removes it = natural pace); gait in\n\"auto\"|\"walk\"|\"run\"|\"sprint\"; turn_degrees in [-180, 180], + = a turn to\nthe character's RIGHT. The START mark (index 0) has no travel and no gait.\nA mark's kind (START/PASS/STOP/GOAL) is derived, never stored: an interior\nmark with hold > 0 or turn != 0 is a STOP. Writes ONLY the take's genanim\nfile (saved).\n\nArgs:\n    stage_path:     SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered.\n    shot:           Shot id, e.g. 'sh001'.\n    take_path:      Composed take path '/world/{scope}/takes/{slot}/genAnim_<8hex>'.\n    mark_name:      e.g. 'm003'.\n    location:       [x, y, z] UE world cm, Z-up.\n    hold_seconds:   Seconds held at the mark (the turn happens inside the hold).\n    travel_seconds: Seconds for the leg into the mark.\n    clear_travel:   Remove travel_seconds (natural pace). Not combinable with travel_seconds.\n    gait:           Gait for the leg into the mark.\n    turn_degrees:   Signed standing turn at the mark, + = right.\n\nReturns:\n    The updated take view (as querylib.get_gen_anim_take).",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "shot": {
+            "type": "string"
+          },
+          "take_path": {
+            "type": "string"
+          },
+          "mark_name": {
+            "type": "string"
+          },
+          "location": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "number"
+            },
+            "default": null
+          },
+          "hold_seconds": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "default": null
+          },
+          "travel_seconds": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "default": null
+          },
+          "clear_travel": {
+            "type": "boolean",
+            "default": false
+          },
+          "gait": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "turn_degrees": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "stage_path",
+          "shot",
+          "take_path",
+          "mark_name"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "animlib"
+    },
+    {
+      "name": "set_gen_anim_take_info",
+      "description": "Set a GenAnimTake's display name. The take prim is never renamed and the\ndisplay name is not part of the inputHash (a rename never makes a bake\nstale). Writes ONLY the take's genanim file (saved).\n\nArgs:\n    stage_path:   SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered.\n    shot:         Shot id, e.g. 'sh001'.\n    take_path:    Composed take path '/world/{scope}/takes/{slot}/genAnim_<8hex>'.\n    display_name: New human-readable name.\n\nReturns:\n    The updated take view (as querylib.get_gen_anim_take).",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "shot": {
+            "type": "string"
+          },
+          "take_path": {
+            "type": "string"
+          },
+          "display_name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "stage_path",
+          "shot",
+          "take_path",
+          "display_name"
         ],
         "additionalProperties": false
       },
@@ -748,6 +1311,31 @@
       "x-lib": "assetlib"
     },
     {
+      "name": "promote_style_pack",
+      "description": "Copy a project's style pack into the library, unchanged.\n\nArgs:\n    style:     The project pack's id.\n    proj_root: The resolved UTheatreStageSettings::RootPath.\n    proj_name: Project code, e.g. 'bb3'.\n\nReturns:\n    {\"promoted\": path, \"style\", \"version\", \"unchanged\": bool, \"next\"?: str}\n\nRaises:\n    ValueError: no clean project pack of that id, or the library has a different pack\n                with it. Nothing is written then.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "style": {
+            "type": "string"
+          },
+          "proj_root": {
+            "type": "string"
+          },
+          "proj_name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "style",
+          "proj_root",
+          "proj_name"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "assetlib"
+    },
+    {
       "name": "publish_assembly",
       "description": "Publish a previz assembly around `crate_path`.\n\nArgs:\n    proj_root:  The project's LOCAL tree (UTheatreStageSettings::\n                RootPath). REQUIRED, absolute. Never PROJECTS_ROOT_DIR,\n                never 'T:', never get_context().\n    proj_name:  Project code, e.g. 'bb3'. Must match\n                ^[a-z][a-z0-9_]*$ -- it is a path segment.\n    asset_type: 'props' or 'foliage'.\n    asset_name: Assembly name; also the directory name, layer stem and\n                root prim name. Must match ^[a-z][a-z0-9_]*$, the SAME\n                compiled pattern stagelib.create_assembly_draft enforces\n                (utils.path_safety.LOWER_SNAKE_NAME).\n    crate_path: Absolute path to the flattened binary crate. Its layer\n                must open and its defaultPrim must be named asset_name.\n    recipe:     Free-form dict describing how the assembly was built.\n                May carry a 'kit_version' key (see module docstring);\n                optionally stamped as customData on the interface root\n                (see _maybe_stamp_recipe) if it is easy and lossless --\n                whether that stamp is required at all is unruled.\n    overwrite_token: Accepted but NOT honoured -- see\n                AssemblyOverwriteBlockedError. Kept in the signature so\n                it can be frozen for downstream skills without a later\n                breaking change.\n\nReturns:\n    {\"interface_path\": str, \"layers\": [str, ...], \"overwrote\": bool,\n     \"recipe_stamped\": bool, \"composed_bound\": {\"bound_min\", \"bound_max\"}}\n    `overwrote` is always False today -- a True path does not exist yet.\n    `recipe_stamped` is False when no recipe was given OR when the recipe\n    was not Sdf-authorable (see _maybe_stamp_recipe); it is reported\n    because a failed provenance stamp was previously invisible.\n\nRaises:\n    ValueError: bad asset_type, missing required args, an illegal\n        proj_name/asset_name, or crate_path's root prim does not match\n        asset_name.\n    PathEscapeError: the resolved assembly root does not lie inside\n        proj_root. Nothing is written.\n    DprimRootCollisionError: proj_root resolves to the same location as\n        the managed publish store ('T:'). Nothing is written.\n    AssemblyOverwriteBlockedError: the target v000 assembly already\n        exists, OR the target directory holds a PARTIAL previz publish\n        from an earlier failed run. Nothing is written.\n    WrappedAssetCompositionError: the layers were written but do not\n        compose -- an internal ref does not resolve, or the composed root\n        prim has an empty bound. The tree is LEFT ON DISK for inspection\n        and the next call refuses it as a partial publish.",
       "parameters": {
@@ -786,6 +1374,31 @@
           "asset_name",
           "crate_path",
           "recipe"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "assetlib"
+    },
+    {
+      "name": "save_style_pack",
+      "description": "Write a lint-clean style pack into the project's style folder: a building_style/1 pack, or (I0) an\ninterior_style/1 pack; the pack's own `format` picks its lint.\n\nArgs:\n    pack:      The pack (draft_style_pack's \"pack\"), confirmed by the director.\n    proj_root: The resolved UTheatreStageSettings::RootPath.\n    proj_name: Project code, e.g. 'bb3'.\n\nReturns:\n    {\"saved\": path, \"style\", \"version\", \"scope\": \"project\",\n     \"unchanged\": bool,         # the same pack was already saved\n     \"previous\": path | None}   # the replaced version, kept in _versions/<style>@<version>.json\n\nRaises:\n    ValueError: the pack fails its lint, its id is a library pack's, or it changes a saved\n                pack without a new version. Nothing is written then.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "pack": {
+            "type": "object"
+          },
+          "proj_root": {
+            "type": "string"
+          },
+          "proj_name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "pack",
+          "proj_root",
+          "proj_name"
         ],
         "additionalProperties": false
       },
@@ -1758,7 +2371,7 @@
     },
     {
       "name": "set_time_sampled_attr",
-      "description": "Create (if missing) and populate a time-sampled attribute.\n\nArgs:\n    layer_path:      Layer to author into.\n    prim_path:       Prim path receiving the attribute.\n    attr_name:       Attribute name, e.g. \"xformOp:translate\" or \"xformOp:orient\".\n    value_type_name: One of Sdf.ValueTypeNames.* as a string \u2014 resolved via\n                     getattr(Sdf.ValueTypeNames, value_type_name).\n                     Common: \"Double3\", \"Float3\", \"Quatf\", \"Float\".\n    samples:         {int frame: value}. Values must match value_type_name.\n    interpolation:   \"linear\" (default) or \"held\".\n    custom:          True to author this as a `custom` (non-schema)\n                     attribute \u2014 e.g. the theatre:* provenance strings.\n                     Default False; every pre-existing caller is\n                     unaffected.",
+      "description": "Create (if missing) and populate a time-sampled attribute.\n\nArgs:\n    layer_path:      Layer to author into.\n    prim_path:       Prim path receiving the attribute.\n    attr_name:       Attribute name, e.g. \"xformOp:translate\" or \"xformOp:orient\".\n    value_type_name: One of Sdf.ValueTypeNames.* as a string \u2014 resolved via\n                     getattr(Sdf.ValueTypeNames, value_type_name).\n                     Common: \"Double3\", \"Float3\", \"Quatf\", \"Float\".\n    samples:         {int frame: value}. Values must match value_type_name.\n    interpolation:   \"linear\" (default) or \"held\".\n    custom:          True to author this as a `custom` (non-schema)\n                     attribute \u2014 e.g. the theatre:* provenance strings.\n                     Default False; every pre-existing caller is\n                     unaffected.\n    save:            Save the layer afterwards (default, unchanged). A\n                     caller authoring several attributes in a row passes\n                     False and saves once - every save rewrites the WHOLE\n                     layer, and on Windows each rewrite is a chance to\n                     lose the temp-file rename race (utils.layer_save).",
       "parameters": {
         "type": "object",
         "properties": {
@@ -1784,6 +2397,10 @@
           "custom": {
             "type": "boolean",
             "default": false
+          },
+          "save": {
+            "type": "boolean",
+            "default": true
           }
         },
         "required": [
@@ -1917,6 +2534,81 @@
           "stage_path",
           "origin",
           "direction"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "querylib"
+    },
+    {
+      "name": "draft_style_pack",
+      "description": "Compose a building_style/1 pack from the interview's answers, lint it, and build-check it.\n\nArgs:\n    style:       The new pack's id (lower_snake_case). It may not be a library pack's id.\n    title:       A short title, e.g. \"Maya's palace houses (Tripura, the city of gold)\".\n    description: What it is and when to use it.\n    answers:     [{\"key\", \"value\", \"said\", \"by\"?}] for the director's answers (directed: said is\n                 their words, or the option they clicked) and [{\"key\", \"value\", \"status\": \"assumed\",\n                 \"reason\"}] for the agent's own. value is the card option's value, or a number /\n                 [lo, hi] on a card with `custom`. \"agent_decides_rest\" (the director's click on\n                 \"let the agent decide the rest\") means the agent answers that card and every later\n                 one as assumed.\n    not_yet:     Shapes the director asked for that the grammar can't make (setbacks, a conical\n                 roof, a curved mass): recorded in the pack and the build's style_partial warning.\n    footprint_hint: What footprint suits it (written from the cards if omitted).\n    by:          Who directed it (e.g. the director's name), recorded on directed entries.\n    version:     The pack's version: 0.1.0 for a new pack; a higher one to replace a saved\n                 project pack (a plan names style@version).\n    kit_root:    The BlockoutKit directory, for the build check ($THEATRE_BLOCKOUT_KIT_DIR if\n                 omitted; no kit, no build check).\n    proj_root, proj_name: The project, so an existing project pack of this id is reported.\n\nReturns:\n    {\"ok\": bool,                      # no problems: the pack may be previewed and saved\n     \"pack\": {...},                   # the building_style/1 pack, with its provenance and interview record\n     \"problems\": [str],               # answer problems, lint problems and build-check errors\n     \"unanswered\": [card key],        # cards nobody answered (their defaults stand, as assumed)\n     \"not_yet\": [str], \"rest_by_agent\": card key | None,\n     \"review\": {\"directed\": [{\"path\", \"value\", \"said\"}], \"assumed\": [{\"path\", \"value\", \"source\"}],\n                \"unsourced\": [...], \"cited\": int, \"inferred\": int, \"not_yet\": [str],\n                \"counts\": {\"directed\", \"assumed\", \"unsourced\", \"cited\", \"inferred\"}},\n     \"build_check\": {\"checked\", \"errors\", \"error_count\"} | None,\n     \"replaces\": \"<style>@<version>\" | None}   # the project pack a save would version over",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "style": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "answers": {
+            "type": "array"
+          },
+          "not_yet": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "default": null
+          },
+          "footprint_hint": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "by": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "version": {
+            "type": "string",
+            "default": "0.1.0"
+          },
+          "kit_root": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "proj_root": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "proj_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "style",
+          "title",
+          "description",
+          "answers"
         ],
         "additionalProperties": false
       },
@@ -2076,6 +2768,37 @@
       "x-lib": "querylib"
     },
     {
+      "name": "get_building_style",
+      "description": "Return one building style pack, as authored, plus its lint result.\n\nArgs:\n    style: The style id from list_building_styles, e.g. \"nyc_prewar_tower\".\n    proj_root, proj_name: The project, so its own packs can be read too (TP0, TR6).\n\nReturns:\n    The pack: {\"format\", \"style\", \"version\", \"title\", \"description\", \"provenance\",\n    \"walls\", \"storey\", \"facades\", \"zones\", \"roof\", ...}. Ranges read\n    {\"range\": [lo, hi]} and choices {\"choose\": [...]}; a plan's seed picks them.\n    Plus \"problems\": [str] (empty when the pack is usable), and \"scope\" (\"library\",\n    \"project\" or \"conflict\") when a project is given.\n\nRaises:\n    ValueError: no such style (the message lists the installed ones).",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "style": {
+            "type": "string"
+          },
+          "proj_root": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "proj_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "style"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "querylib"
+    },
+    {
       "name": "get_composition_errors",
       "description": "Return the stage's composition errors \u2014 unresolved sublayers, payloads or\nreferences that failed to load.\n\nRead-only. An empty list means the stage composed cleanly. Entries do not\nmean the stage is unusable; they describe what is missing from it, which is\nusually an unreachable asset root rather than a broken scene.\n\nArgs:\n    stage_path: Absolute path to the .usda/.usd root stage file.\n\nReturns:\n    List of {\"message\": str, \"node\": str}. \"node\" is USD's reported site for\n    the error and is \"\" when USD does not supply one.",
       "parameters": {
@@ -2087,6 +2810,23 @@
         },
         "required": [
           "stage_path"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "querylib"
+    },
+    {
+      "name": "get_coverage_pack",
+      "description": "Return one coverage pack, as authored, plus its lint result.\n\nArgs:\n    pack: The pack id from list_coverage_packs, e.g. \"dialogue_two_hander\".\n\nReturns:\n    The pack: {\"format\", \"pack\", \"version\", \"title\", \"description\", \"roles\", \"line\",\n    \"intent\", \"setups\", \"order\", \"optional\", \"provenance\", \"not_yet\"}. Ranges read\n    {\"range\": [lo, hi]} and choices {\"choose\": [...]}; a plan's seed picks them.\n    off_axis_deg is a magnitude from the framed subject's forward; the side rule signs it.\n    A setup {\"mirror\": id} is that setup with the two roles swapped and the same picks.\n    Plus \"problems\": [str] (empty when the pack is usable).\n\nRaises:\n    ValueError: no such pack (the message lists the installed ones).",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "pack": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "pack"
         ],
         "additionalProperties": false
       },
@@ -2130,6 +2870,102 @@
           "stage_path",
           "prim_a",
           "prim_b"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "querylib"
+    },
+    {
+      "name": "get_district",
+      "description": "Return one district pack as authored, plus its lint result.\n\nArgs:\n    district: The district id from list_districts, e.g. \"bengaluru_bda_layout\".\n\nReturns:\n    The pack plus \"problems\": [str].\n\nRaises:\n    ValueError: no such district (the message lists the installed ones).",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "district": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "district"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "querylib"
+    },
+    {
+      "name": "get_gen_anim_marks_snapshot",
+      "description": "Canonical, exact-round-trip snapshot of one GenAnimTake's marks -- the\nundo/redo payload `TheatreGenAnimEdit` records and later hands back to\n`animlib.restore_gen_anim_marks` (doc 55 section 3.2/6).\n\nGuards exactly like every reader (raises for SHADOWED/ORPHANED/\nUNREFERENCED/schema mismatch; see querylib.get_gen_anim_take).\n\nEvery float is `float(v).hex()` -- exact bits, no `-0.0` normalisation\n(the inputHash's own `-0.0` fold is deliberately NOT applied here: a\nrestore must reproduce exactly what was there, not what a solver would\ntreat as equivalent). `bake:*` attributes (including predicted-arrival\nones), `nextMarkSerial`, `schemaVersion`, `takeType` and `characterPath`\nare excluded -- a restore never touches them. Two snapshots taken of an\nunchanged take are byte-identical strings (stable key order, no floating\ndrift), so `restore_gen_anim_marks` compares them with `==`.\n\nArgs:\n    stage_path: SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered.\n    shot:       Shot id, e.g. 'sh001'.\n    take_path:  Composed take path '/world/{scope}/takes/{slot}/genAnim_<8hex>'.\n\nReturns:\n    The canonical JSON snapshot string (v=1; see\n    animlib._gen_anim_snapshot for the exact shape).",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "shot": {
+            "type": "string"
+          },
+          "take_path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "stage_path",
+          "shot",
+          "take_path"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "querylib"
+    },
+    {
+      "name": "get_gen_anim_root_trajectory",
+      "description": "Sample the root joint of a take's baked cache (whether or not the take is\nactive) and place it in the world through the character's bound Skeleton\non the shot stage. Use it to draw a ghost path for an inactive take.\n\nFrames run from the bake record's start_frame to end_frame (end always\nincluded) every `frame_step` frames. Facing uses the non-camera rig\nconvention (forward = rig +Y), the same as querylib.get_gen_anim_take's\ncharacter facing, so an identity root faces where the placed slot faces.\n\nArgs:\n    stage_path: SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered.\n    shot:       Shot id, e.g. 'sh001'.\n    take_path:  Composed take path '/world/{scope}/takes/{slot}/genAnim_<8hex>'.\n    frame_step: Sample every N frames (>= 1).\n\nReturns:\n    {\"frames\": [int], \"locations\": [[x,y,z] UE cm], \"yaw_degrees\": [float],\n     \"forward\": [[x,y,z]], \"cache\": path}",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "shot": {
+            "type": "string"
+          },
+          "take_path": {
+            "type": "string"
+          },
+          "frame_step": {
+            "type": "integer",
+            "default": 1
+          }
+        },
+        "required": [
+          "stage_path",
+          "shot",
+          "take_path"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "querylib"
+    },
+    {
+      "name": "get_gen_anim_take",
+      "description": "Read a GenAnimTake in UE conventions.\n\nRefuses (raises) a take that is ORPHANED (its file's characterPath, slot\ndirectory and arc name disagree, or the character is gone) or SHADOWED (a\nlayer of the stage holds opinions below the take arc, which would silently\noutrank the take file). querylib.list_gen_anim_takes reports those states\nwithout raising.\n\nArgs:\n    stage_path: SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered.\n    shot:       Shot id, e.g. 'sh001'.\n    take_path:  Composed take path '/world/{scope}/takes/{slot}/genAnim_<8hex>'.\n\nReturns:\n    {\n      \"take_path\", \"take_id\", \"display_name\", \"genanim_file\",\n      \"marks\": [{\"name\", \"index\", \"kind\": \"START|PASS|STOP|GOAL\",\n                 \"location\": [x,y,z] UE cm, \"hold_seconds\",\n                 \"travel_seconds\": float | None (None = natural pace),\n                 \"gait\", \"turn_degrees\" (+ = right),\n                 \"baked\": {\"arrive_seconds\", \"leave_seconds\"} | None}],\n      \"next_mark_serial\",\n      \"input_hash\": the CURRENT canonical hash ('sha256:...'),\n      \"state\": \"NEVER_BAKED\" | \"MISSING_CACHE\" | \"STALE\" | \"FRESH\",\n      \"is_active\": bool (the shot's lay payload plays this take's cache),\n      \"bakeable\": bool (>= 2 marks),\n      \"bake\": {\"cache\", \"input_hash\", \"solver_fingerprint\", \"start_frame\",\n               \"end_frame\", \"substeps\", \"warnings\", \"baked_at\",\n               \"layout_version\"} | None,\n      \"baked_in_other_layout_version\": bool | None (None = no layoutVersion recorded),\n      \"layout_version\": the shot's current layout version,\n      \"character\": {\"prim_path\", \"location\", \"yaw_degrees\", \"forward\", \"right\", \"up\"}\n                   at shot start (non-camera rig convention: forward = rig +Y),\n      \"shot_start_frame\", \"fps\"\n    }",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "shot": {
+            "type": "string"
+          },
+          "take_path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "stage_path",
+          "shot",
+          "take_path"
         ],
         "additionalProperties": false
       },
@@ -2261,6 +3097,23 @@
       "x-lib": "querylib"
     },
     {
+      "name": "get_recipe",
+      "description": "Return one recipe pack as authored, plus its lint result.\n\nArgs:\n    recipe: The recipe id from list_recipes, e.g. \"pcc_pole_lt\".\n\nReturns:\n    The pack plus \"problems\": [str].\n\nRaises:\n    ValueError: no such recipe (the message lists the installed ones).",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "recipe": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "recipe"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "querylib"
+    },
+    {
       "name": "get_scene_snapshot",
       "description": "Return the scene-snapshot dict for the stage at stage_path.\n\nThe snapshot includes stage metadata, the full prim tree (with parent\nand children paths), scope-bucket attribution, local-space TRS in UE\ncm/quat form, plus camera intrinsics and light parameters. It is\ncached in-memory and on disk; pass force_refresh=True to skip both\ncaches.",
       "parameters": {
@@ -2300,6 +3153,50 @@
         },
         "required": [
           "stage_path"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "querylib"
+    },
+    {
+      "name": "get_style_questions",
+      "description": "Return the style interview's cards, broad to fine.\n\nArgs:\n    kind:     \"building\" (a building_style/1 pack) or \"district\" (the street cards: the\n              vocabulary only; districts are not drafted by the interview yet).\n    answered: {card key: chosen option value} so far. Cards and options that those answers\n              rule out (a `when`) are left out. Omit it for every card.\n\nReturns:\n    {\"format\": \"style_questions/1\", \"kind\", \"groups\": [broad to fine],\n     \"agent_decides_rest\": str,      # the option value meaning \"let the agent decide the rest\"\n     \"questions\": [{\"key\", \"group\", \"question\",\n                    \"options\": [{\"label\", \"value\", \"not_yet\"?, \"when\"?}],\n                    \"recommended\": str, \"default_reason\": str,\n                    \"when\"?: {card key: [values]},   # ask only after these answers\n                    \"custom\"?: {\"path\", \"as\", \"min\", \"max\", \"unit\"}}],\n     \"not_yet_features\": [{\"feature\", \"not_yet\", \"instead\"}]}  # building only: what a reference\n                                                                 # image may show that no card builds\n\nAsk the cards in order. Answers go to draft_style_pack as directed (the director's, with\ntheir words in `said`) or assumed (the agent's, with a one-line `reason`).",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "default": "building"
+          },
+          "answered": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "default": null
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "x-lib": "querylib"
+    },
+    {
+      "name": "get_walk_paths",
+      "description": "The walks recorded on a placed blockout draft prim, in world UE cm.\n\nArgs:\n    stage_path: The stage the building is placed on.\n    prim_path:  A placed draft prim of the building (build_blockout_plan's prim_paths).\n\nReturns:\n    {\"prim_path\", \"walks\": [{\"id\", \"type\", \"storey\", \"clear_width\", \"through\",\n                             \"points\": [[x, y, z], ...]}]}; walks is empty when the prim has none.\n\nRaises:\n    RuntimeError: no prim at prim_path.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "prim_path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "stage_path",
+          "prim_path"
         ],
         "additionalProperties": false
       },
@@ -2359,6 +3256,32 @@
       "x-lib": "querylib"
     },
     {
+      "name": "list_building_styles",
+      "description": "List every installed building style pack: the library's, plus the project's own when a\nproject is given (TP0, TR6).\n\nArgs:\n    proj_root, proj_name: The project whose own packs ({proj_root}/{proj}/blockout/styles)\n        are listed too. Omitted: the library only (or $THEATRE_BLOCKOUT_PROJECT_STYLES).\n\nReturns:\n    [{\"style\", \"version\", \"title\", \"description\",\n      \"storeys\": [min, max] | None,      # the style's usual storey count\n      \"footprint\": str | None,           # what footprint suits it\n      \"not_yet\": [str],                  # signatures the builder can't express yet\n      \"requires_kit\": [str],\n      \"unsourced_numbers\": int,          # designer assumptions in the pack\n      \"directed_numbers\": int,           # numbers the director gave (TR5), and their paths:\n      \"directed\": [str], \"assumed_numbers\": int,   # the agent's interview answers (TR11)\n      \"scope\": \"library\" | \"project\" | \"conflict\",  # only when a project is given\n      \"usable\": bool, \"problems\": [str]}]  # a pack that fails its lint is listed, unusable\n\nRead one in full with get_building_style before planning with it.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "proj_root": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "proj_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "x-lib": "querylib"
+    },
+    {
       "name": "list_cameras_in_file",
       "description": "Open file_path as its own stage and return the absolute prim paths of\nevery UsdGeom.Camera-typed prim in it, walked via Usd.PrimRange from the\npseudo-root.\n\nUnlike find_skel_root_in_asset (which scopes to a payload target because\nTheatre assets have one canonical defaultPrim), this opens the WHOLE file\nunscoped: a DCC export can legitimately pack multiple shots' cameras with\nno single defaultPrim/payload-target convention to anchor on \u2014 that is\nexactly the multi-camera-per-export case this atomic exists to support\n(the retired create_camera_anim_take assumed exactly one camera per file;\nthis does not).\n\nRead-only. Does not modify, save, or cache anything beyond USD's own\nstage cache. Callers (e.g. import_camera_animation) require the caller to\npick ONE of the returned paths explicitly and pass it back as\nsource_prim_path \u2014 this function itself makes no selection and has no\n\"first camera\" concept.\n\nArgs:\n    file_path: Absolute path to a .usd/.usda file to inspect.\n\nReturns:\n    Sorted list of absolute prim path strings, e.g.\n    [\"/root/cam_hero\", \"/root/cam_wide\"]. Empty list if file_path won't\n    open or contains no cameras \u2014 never raises on \"no cameras found\",\n    only silently returns empty (an unopenable file is not this\n    function's problem to diagnose loudly; the caller's next step,\n    typically passing a path onward, will fail loudly on its own if the\n    file was genuinely bad).",
       "parameters": {
@@ -2393,6 +3316,56 @@
       "x-lib": "querylib"
     },
     {
+      "name": "list_coverage_packs",
+      "description": "List every installed coverage pack.\n\nReturns:\n    [{\"pack\", \"version\", \"title\", \"description\",\n      \"roles\": {role: meaning},           # bind each to a subject alias\n      \"line\": [role, role] | None,        # the 180\u00b0 line\n      \"intent\": {\"keywords\": [str], \"subjects\": [lo, hi]},\n      \"setups\": [str],                    # in build and card order; the first is the line reference\n      \"optional\": [str],                  # setups a plan may skip\n      \"not_yet\": [str],\n      \"numbers\": int, \"sourced_numbers\": int, \"unsourced_numbers\": int,\n      \"usable\": bool, \"problems\": [str]}]  # a pack that fails its lint is listed, unusable\n\nRead one in full with get_coverage_pack before planning with it.",
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "x-lib": "querylib"
+    },
+    {
+      "name": "list_districts",
+      "description": "List every installed district pack.\n\nReturns:\n    [{\"district\", \"version\", \"title\", \"description\", \"plots\": [grid names],\n      \"section\", \"height_cap_cm\", \"projections\", \"mix\", \"usable\": bool, \"problems\": [str]}]",
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "x-lib": "querylib"
+    },
+    {
+      "name": "list_gen_anim_takes",
+      "description": "List every GenAnimTake in a shot (optionally for one character).\n\nEach entry: {\"take_path\", \"take_id\", \"display_name\", \"character\",\n\"mark_count\", \"state\", \"is_active\", \"genanim_file\", \"reasons\"}.\n`state`, first match wins: ORPHANED (the file's characterPath / slot\ndirectory / arc name disagree or the character is gone), SHADOWED (a layer\nof the stage holds opinions below the take arc), NEVER_BAKED,\nMISSING_CACHE, STALE (inputs changed since the bake), FRESH.\nA genanim file on disk that no arc composes into the stage is listed with\nstate UNREFERENCED (never skipped); stagelib.ensure_gen_anim_arcs re-adds\nits arc. `reasons` explains ORPHANED/SHADOWED/UNREFERENCED, else [].\n\nArgs:\n    stage_path:          SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered.\n    shot:                Shot id, e.g. 'sh001'.\n    character_prim_path: Only this character's takes, e.g. '/world/sq02/chr/hero1_1'.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "shot": {
+            "type": "string"
+          },
+          "character_prim_path": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "stage_path",
+          "shot"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "querylib"
+    },
+    {
       "name": "list_prims",
       "description": "Walk the stage under path_prefix and return prim paths.\n\nArgs:\n    type_name: If given, only prims whose GetTypeName() matches (e.g. \"Camera\", \"Mesh\").",
       "parameters": {
@@ -2421,6 +3394,17 @@
       "x-lib": "querylib"
     },
     {
+      "name": "list_recipes",
+      "description": "List every installed recipe pack.\n\nReturns:\n    [{\"recipe\", \"version\", \"title\", \"description\", \"category\",\n      \"params\": [names], \"anchors\": [names], \"footprint\": [w, d] | expression,\n      \"usable\": bool, \"problems\": [str]}]",
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "x-lib": "querylib"
+    },
+    {
       "name": "plan_blockout_sweep",
       "description": "Plan the tag-resolve sweep for `stage_path`: which placeholder prims\nwould be re-pointed at which published assets, at what scale, and which\nones this tool refuses to touch.\n\nRead-only. Authors nothing, saves nothing, opens nothing for write.\n\nArgs:\n    stage_path: On-disk path to the Sequence/Shot USD file.\n    mapping:    `{tag: {\"asset_type\", \"asset_category\", \"asset_name\",\n                \"scale_policy\"}}`. `scale_policy` is one of\n                'fit-to-volume' or 'uniform-or-none'. Every key is\n                required; a malformed mapping raises rather than\n                silently skipping a tag.\n\nReturns:\n    {\n      \"plan\": [ <entry>, ... ],       # sorted by prim_path\n      \"plan_token\": \"<sha256 hex>\",\n      \"flagged\": [ {\"prim_path\",\"tag\",\"reason\",\"detail\"}, ... ],\n      \"warnings\": [ str, ... ],\n      \"mapping\": <canonicalised mapping>,\n      \"master_layer\": \"<identifier>\",\n    }\n\n    Each `plan` entry, ALL LENGTHS IN UE cm AND ALL TRIPLES IN THE UE\n    BASIS:\n\n      prim_path, tag, asset_type, asset_category, asset_name,\n      scale_policy, target_asset_path, target_prim_path,\n      blockout_size_cm      -- the placeholder's UNSCALED size\n      current_scale         -- decomposed local scale, UE basis\n      uniform_scale         -- the single factor derived from it\n      nonuniformity_ratio   -- max(s)/min(s) - 1\n      target_extent_cm      -- {\"min\",\"max\",\"size\"} of the target asset\n      planned_scale         -- UE basis; what apply would author\n      write_scale           -- False means apply must NOT touch the scale\n      cached_skel_root_suffix\n      flags, notes\n\n    `mapping` is echoed back because `apply_blockout_sweep` needs it to\n    recompute `plan_token` and is not given the caller's original dict.\n\nWHY A PRIM IS FLAGGED (flagged => NO action is planned for it):\n    missing_blockout_size      -- theatre:blockoutSize absent/unparseable\n    multi_primitive            -- the tag is on an assembled composition\n    no_payload_on_master       -- nothing to swap\n    non_uniform_scale          -- ratio >= SCALE_NONUNIFORM_FLAG\n    degenerate_scale           -- a zero/negative decomposed axis\n    target_unreadable          -- the published asset will not measure\n    xform_authority_not_master -- see _xform_write_is_safe\n\nRaises:\n    ValueError on a malformed `mapping`.\n    RuntimeError if the stage has no master layer (find_master_layer).",
       "parameters": {
@@ -2436,6 +3420,73 @@
         "required": [
           "stage_path",
           "mapping"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "querylib"
+    },
+    {
+      "name": "preview_style_pack",
+      "description": "Render a sample building of a draft style pack to a PNG, and return a plan that builds it.\n\nArgs:\n    pack:      The draft building_style/1 pack (draft_style_pack's \"pack\").\n    kit_root:  The BlockoutKit directory (its extents); $THEATRE_BLOCKOUT_KIT_DIR if omitted.\n    proj_root, proj_name: The project: the PNG goes in its blockout/scratch/style_previews.\n    out_dir:   Write the PNG here instead.\n    seed:      The sample's seed (a new seed is a sibling).\n    storeys:   The sample's storey count (default: the middle of the pack's range).\n    footprint: [x0, y0, x1, y1] cm (default: a few of the pack's bays).\n    width:     The PNG's width in pixels.\n\nReturns:\n    {\"png\": path, \"ok\": bool, \"issues\": [{\"severity\", \"code\", \"message\"}],\n     \"counts\": {...}, \"building\": the sample's styled building,\n     \"plan\": a blockout_plan/1 building the same sample from explicit grammar (validate-only\n             until the director's card; move its instance's `at` to a clear spot first),\n     \"lint\": [str]}",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "pack": {
+            "type": "object"
+          },
+          "kit_root": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "proj_root": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "proj_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "out_dir": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "seed": {
+            "type": "integer",
+            "default": 0
+          },
+          "storeys": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "default": null
+          },
+          "footprint": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "default": null
+          },
+          "width": {
+            "type": "integer",
+            "default": 1400
+          }
+        },
+        "required": [
+          "pack"
         ],
         "additionalProperties": false
       },
@@ -2500,6 +3551,41 @@
       "x-lib": "querylib"
     },
     {
+      "name": "scene_index",
+      "description": "One row per placed thing on the stage: path, name, bucket, type, world bounds, local\ntransform, and its blockout tag and state when SetDesg built it.\n\nArgs:\n    stage_path:    The Sequence/Shot USD file.\n    under:         Only prims under this path (e.g. \"/world/sq01/prp\").\n    name_contains: Only prims whose name contains this (case-insensitive).\n    max_rows:      At most this many rows (default 500); `truncated` says if more exist.\n\nReturns:\n    {\"version_digest\": str,      # changes whenever the stage does: the snapshot to compare\n     \"count\": int, \"truncated\": bool,\n     \"rows\": [{\"path\", \"name\", \"bucket\", \"type\",\n               \"ours\": bool,       # placed by build_blockout_plan (it has a blockout state)\n               \"tag\"?, \"state\"?,\n               \"aabb_cm\"?: {\"min\", \"max\"},           # world, UE cm\n               \"trs\": {\"translate\"?, \"rotate\"?, \"scale\"?}}]}  # local, UE (as authored)",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "under": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "name_contains": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "max_rows": {
+            "type": "integer",
+            "default": 500
+          }
+        },
+        "required": [
+          "stage_path"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "querylib"
+    },
+    {
       "name": "score_camera_candidates",
       "description": "For each candidate, score = dot(unit(candidate - target), unit(camera_offset_direction)).\nScore is in [-1, 1]; +1 = perfectly aligned with desired direction.\n\nInputs are UE-cm points / UE-basis directions; output preserves the same.\nReturns a list sorted descending by score:\n    [{\"point\": [x,y,z], \"score\": float}, ...]",
       "parameters": {
@@ -2519,6 +3605,51 @@
           "target_point",
           "camera_offset_direction",
           "candidate_points"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "querylib"
+    },
+    {
+      "name": "validate_blockout_plan",
+      "description": "Check a blockout plan WITHOUT touching the stage, and return exactly what\nbuild_blockout_plan would build.\n\nA plan (format \"blockout_plan/1\", UE cm, X right / Y forward / Z up, yaw in\ndegrees about +Z) has `types` (each a set of elements in its own frame: box,\nmass, slab, wall with openings) and `instances` placing types into the site.\nInstances of one type share one draft: built once, placed N times.\n\nArgs:\n    plan:     The plan object.\n    kit_root: The BlockoutKit directory (holding kit.json). Defaults to\n              $THEATRE_BLOCKOUT_KIT_DIR.\n    base_placements: For an edit, the placements of the build this plan\n              revises: the result then carries \"diff\" (counts and tags of what\n              build_blockout_plan with the same base would change).\n    proj_root, proj_name: The project: its own style packs\n              ({proj_root}/{proj}/blockout/styles) load beside the library's, as\n              build_blockout_plan loads them. Omitted: the library only (or\n              $THEATRE_BLOCKOUT_PROJECT_STYLES).\n\nReturns:\n    {\"ok\": bool,                 # False when any issue is an error\n     \"validator\": \"validate_blockout_plan@<version>\",\n     \"issues\": [{\"severity\": \"error\"|\"warning\", \"code\", \"message\",\n                 \"element\"?, \"hint\"?}],\n     \"counts\": {\"types\", \"drafts\", \"parts\", \"placed_parts\", \"instances\", \"placements\",\n                \"massing_parts\"?},  # massing_parts only when an element sets massing\n     \"estimate\": {\"build_seconds\", \"basis\"},\n     \"fingerprint\": str,         # digest of what would be built\n     \"expanded\": {\"drafts\": [...], \"placements\": [...]},\n     \"kit_version\": str}\n\nErrors block a build; warnings are for the director. Refused in P0 with their\nown codes: domain blocks, scatter, polygon slabs, arch fills, non-axis-aligned\nwalls and non-orthogonal yaw inside a type.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "plan": {
+            "type": "object"
+          },
+          "kit_root": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "base_placements": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "default": null
+          },
+          "proj_root": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "proj_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "plan"
         ],
         "additionalProperties": false
       },
@@ -2591,6 +3722,42 @@
       "x-lib": "stagelib"
     },
     {
+      "name": "annotate_blockout_interiors",
+      "description": "Author a built plan's interior walks (draft-root customData) and part attributes (lookdev tags)\ninto its draft layers.\n\nArgs:\n    plan:      The blockout_plan/1 plan that was built.\n    build:     build_blockout_plan's result for it (its fingerprint and its drafts' layers).\n    proj_root, proj_name: The project (its style and interior packs).\n    kit_root:  The BlockoutKit directory; defaults to $THEATRE_BLOCKOUT_KIT_DIR.\n\nReturns:\n    {\"walks\": [{\"id\", \"type\", \"tag\", \"storey\", \"points\": [[x, y, z] world UE cm], \"clear_width\", \"through\",\n                \"drafts\"}],\n     \"drafts_annotated\": [draft_id], \"drafts_skipped\": [draft_id], \"attributes\": int}\n\nRaises:\n    ValueError: the plan's fingerprint isn't the build's, or a built draft lacks a part prim.\n    A draft the build didn't author (an edit reuses unchanged drafts) is skipped and listed in\n    \"drafts_skipped\": its layer was annotated by the build that made it.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "plan": {
+            "type": "object"
+          },
+          "build": {
+            "type": "object"
+          },
+          "proj_root": {
+            "type": "string"
+          },
+          "proj_name": {
+            "type": "string"
+          },
+          "kit_root": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "plan",
+          "build",
+          "proj_root",
+          "proj_name"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "stagelib"
+    },
+    {
       "name": "apply_blockout_sweep",
       "description": "Execute a plan produced by `querylib.plan_blockout_sweep`: re-point each\nplanned placeholder prim's payload at its published asset, refresh the\nmaster-side skel binding, optionally author the planned uniform scale,\nand mark the prim resolved.\n\nArgs:\n    stage_path: On-disk path to the Sequence/Shot USD file. Must be the\n                stage the plan was made against.\n    plan:       The WHOLE dict returned by `plan_blockout_sweep` -- not\n                just its \"plan\" list. The `mapping` it carries is needed\n                to recompute `plan_token`, and reconstructing a mapping\n                from the entries alone would silently lose any tag that\n                was flagged rather than planned.\n    plan_token: The token from that same call. Recomputed here against\n                the stage as it stands now (precondition P2).\n\nReturns:\n    {\"actions\": int,               # entries actually written\n     \"applied\": [ {...}, ... ],    # one record per written entry\n     \"master_layer\": \"<path>\",\n     \"warnings\": [str, ...]}\n\nRaises:\n    SweepRefused -- a precondition failed and NOTHING was authored.\n    ValueError   -- the plan is structurally malformed.\n\nA NOTE ON `plan_token`. It is a plan-FRESHNESS guard, not consent. It\nstops this call from applying a plan whose stage has moved; it does not\nand cannot stop a caller from planning and applying back to back. See\n`plan_blockout_sweep`'s module docstring.",
       "parameters": {
@@ -2610,6 +3777,34 @@
           "stage_path",
           "plan",
           "plan_token"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "stagelib"
+    },
+    {
+      "name": "apply_prim_edits",
+      "description": "Apply rigid edits to prims, all or nothing on the drift check.\n\nArgs:\n    stage_path: The Sequence/Shot USD file.\n    edits:      [{\"op\": \"move\", \"path\", \"by\"|\"to\": [x, y, z]} (UE cm, local),\n                 {\"op\": \"rotate\", \"path\", \"by\": degrees} (about +Z, after the current rotation),\n                 {\"op\": \"scale\", \"path\", \"by\": number | [sx, sy, sz]} (times the current scale),\n                 {\"op\": \"remove\", \"path\"},\n                 {\"op\": \"deactivate\", \"path\"} (hidden but kept: \"put it back\" is one step),\n                 {\"op\": \"duplicate\", \"path\", \"by\"?: [x, y, z]} (a copy beside it)]\n    expected:   {path: trs} as scene_index returned it ({\"translate\"?, \"rotate\"?, \"scale\"?}).\n                Every edited path must be listed; a prim whose transform differs refuses.\n\nReturns:\n    {\"applied\": [{\"op\", \"path\", \"new_path\"?, \"trs\"?}], \"count\": int}\n    OR, when any edit is bad, unlisted, missing or drifted (nothing is written):\n    {\"refused\": \"changed_since_read\", \"problems\": [str], \"message\", \"applied\": [], \"count\": 0}",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "edits": {
+            "type": "array"
+          },
+          "expected": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "stage_path",
+          "edits"
         ],
         "additionalProperties": false
       },
@@ -2639,6 +3834,75 @@
           "master_path",
           "skel_root_path",
           "asset_usda_path"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "stagelib"
+    },
+    {
+      "name": "build_blockout_plan",
+      "description": "Build a validated blockout plan onto a stage: every type becomes an assembly\ndraft (created, all parts authored, saved ONCE), and every instance places its\ntype's draft(s) as `<tag>_<N>` prims in `draft` state, yawed as planned.\n\nRefuses, before anything is written, when the plan has any validation error,\nwhen expected_fingerprint doesn't match, or when kit_version disagrees with\nthe kit's kit.json.\n\nArgs:\n    plan:                 The blockout_plan/1 plan (see validate_blockout_plan).\n    stage_path:           The Sequence/Shot USD file to place onto.\n    ruler:                The previz-scale ruler record for the drafts, as\n                          create_assembly_draft takes it.\n    proj_root:            The local project root (drafts and dprim copies land\n                          under it).\n    proj_name:            Project code, e.g. 'bb3'.\n    kit_version:          Must equal kit.json's kitVersion; None reads it.\n    kit_root:             The BlockoutKit directory; defaults to\n                          $THEATRE_BLOCKOUT_KIT_DIR.\n    expected_fingerprint: validate_blockout_plan's fingerprint for this plan.\n    base_placements:      For an edit: the `placements` of the build this plan\n                          revises. Unchanged placements keep their prims; changed\n                          and removed ones are deleted; changed and added ones are\n                          placed. None builds everything (and deletes nothing).\n    on_drift:             \"refuse\" (default): a prim to delete whose transform\n                          differs from the one its build recorded refuses the whole\n                          rebuild, before anything is written. \"overwrite\" deletes it\n                          anyway.\n    batch:                True (default): the deletes, then every placement, each in ONE\n                          Sdf change block (primlib._placement_batch), byte-identical to\n                          placing them one at a time. A stage where that can't be proved\n                          (see batch_unsupported) is placed one at a time, and says so in\n                          \"place_mode\". False: one at a time, always (for comparison).\n\nReturns:\n    {\"plan_id\", \"fingerprint\", \"validator\",\n     \"drafts\": [{\"draft_id\", \"draft_layer\", \"parts\", \"reused\"}],\n     \"placements\": [{\"index\", \"tag\", \"type\", \"prim_paths\", \"location_cm\",\n                     \"yaw_deg\"}],\n     \"elements\": {\"<type>.<element>\": [\"<draft root>/<part>\", ...]},\n     \"draft_layer_saves\": int, \"edit_target\": str,\n     \"scale_flags\": [...], \"warnings\": [...],\n     \"timings\": {\"validate_s\", \"drafts_s\", \"delete_s\", \"place_s\"},\n     \"place_mode\": \"batch\" | \"single\" | \"single (<why the batch couldn't be used>)\",\n     \"diff\"?: {\"counts\", \"changed\", \"removed\", \"added\", \"parts_unknown\",\n               \"deleted\": [prim], \"missing\": [prim], \"drift_unchecked\": int}}\n    OR, when on_drift=\"refuse\" finds hand-changed prims (nothing written):\n    {\"refused\": \"drift\", \"drifted\": [\"<path> (<why>)\"], \"message\", \"placements\": [], \"drafts\": []}\n    Each placement also carries \"prims\": [{\"path\", \"trs\"}] (the local transform as\n    authored, for a later edit's drift guard) and its slots their \"drafts\".\n\nRaises:\n    ValueError:   an invalid plan, a fingerprint or kit-version mismatch.\n    RuntimeError: a draft already holds different parts, or a placement\n                  failed part-way (the message lists what was placed).",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "plan": {
+            "type": "object"
+          },
+          "stage_path": {
+            "type": "string"
+          },
+          "ruler": {
+            "type": "object"
+          },
+          "proj_root": {
+            "type": "string"
+          },
+          "proj_name": {
+            "type": "string"
+          },
+          "kit_version": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "kit_root": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "expected_fingerprint": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "base_placements": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "default": null
+          },
+          "on_drift": {
+            "type": "string",
+            "default": "refuse"
+          },
+          "batch": {
+            "type": "boolean",
+            "default": true
+          }
+        },
+        "required": [
+          "plan",
+          "stage_path",
+          "ruler",
+          "proj_root",
+          "proj_name"
         ],
         "additionalProperties": false
       },
@@ -2837,16 +4101,44 @@
     },
     {
       "name": "ensure_env_assembly",
-      "description": "Ensure a published environment assembly USD exists at:\n    T:/{proj}/publish/environments/{category}/{category}/{category}.usda\n\nThe assembly aggregates all section sub-assets found in the category folder.\nEach section is a sub-directory whose name matches a {name}.usda file inside it.\n\nIf the assembly already exists it is returned immediately (no writes).\nIf it does not exist, it is created by payloading all discovered sections,\nthen saved to disk.\n\nargs:\n    asset_category (str): The environment category name, e.g. \"cave\"\n\nreturns:\n    str: Absolute path to the assembly USDA file.",
+      "description": "Ensure a published environment assembly USD exists and lists exactly the sections\npublished beside it:\n    {root}/{proj}/publish/environments/{category}/{category}/{category}.usda\nwhere root is the project root (proj_root, else PROJECTS_ROOT_DIR) when the category is\npublished there, else T:.\n\nThe assembly aggregates all section sub-assets found in the category folder.\nEach section is a sub-directory whose name matches a {name}.usda file inside it.\n\nAn existing assembly is RECONCILED (the lead, 2026-10-05): a section published since gains\nits payload, and a section whose file is gone loses it. Only section prims carrying the\n`../{name}/{name}.usda` payload this function authors are ever removed; anything else\nunder the root (hand-authored) is left alone. It saves only when something changed.\n\nargs:\n    asset_category (str): The environment category name, e.g. \"cave\"\n    proj_root (str): The project root; defaults to PROJECTS_ROOT_DIR.\n\nreturns:\n    str: Absolute path to the assembly USDA file.",
       "parameters": {
         "type": "object",
         "properties": {
           "asset_category": {
             "type": "string"
+          },
+          "proj_root": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
           }
         },
         "required": [
           "asset_category"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "stagelib"
+    },
+    {
+      "name": "ensure_gen_anim_arcs",
+      "description": "For every per-character GenAnimTake file on disk\n(`{shot}/takes/{slot}/{seq}_{shot}_{slot}_genanim.usda`) that no arc\ncomposes into the stage, author its reference arc in the shot's edits layer\n(`def Scope \"takes\" { def \"{slot}\" (prepend references = @...@) }`) IN\nMEMORY. Never saves. Idempotent: a second call adds nothing.\n\nAn arc for the slot that already references a DIFFERENT file is left\nalone and reported under \"conflicts\" (list_gen_anim_takes shows it as\nORPHANED).\n\nArgs:\n    stage_path: SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered.\n    shot:       Shot id, e.g. 'sh001'.\n\nReturns:\n    {\"added\": [slot], \"existing\": [slot], \"conflicts\": [slot]}",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "shot": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "stage_path",
+          "shot"
         ],
         "additionalProperties": false
       },
@@ -3016,6 +4308,26 @@
           "parent_prim_path",
           "asset_name"
         ],
+        "additionalProperties": false
+      },
+      "x-lib": "stagelib"
+    },
+    {
+      "name": "refresh_stage",
+      "description": "Rebuild the UE actors/components the USD stage actor generated.\n\nMUTATING: destroys and respawns every UE actor/component/asset binding the\nstage actor generated. Confirm with the user first (HITL rule for\nstage-mutating calls).\n\nModes:\n  * \"retranslate\" (default): re-translate from the stage ALREADY IN MEMORY.\n    NEVER TOUCHES DISK: no USD layer is opened, reloaded or saved, and\n    every unsaved edit is kept. Use it when USD edits (agent or artist)\n    are correct in the stage but did not show up, or show up wrong, in\n    the viewport.\n  * \"reload_from_disk\": CAN DISCARD UNSAVED EDITS. Re-reads layers from\n    disk to pick up changes made by another process (Maya, Houdini, a\n    second editor), then retranslates. It first checks every layer it\n    would reload -- every pinned theatre_py layer, every non-session\n    layer in the stage's layer stack, and every asset layer the stage\n    composes through references, payloads or value clips -- and if ANY\n    has unsaved edits it REFUSES, reloads nothing, and returns the dirty\n    list. Only discard_unsaved=True (a real bool, not a string) overrides\n    that, and then those edits are lost for good. Order: pinned layers,\n    then the stage's layer-stack layers, then asset layers, then\n    retranslate. Session and anonymous layers are never reloaded. Asset\n    layers behind an UNLOADED payload are not composed, so they are not\n    reloaded; anything composed but not reloaded is listed in\n    not_reloaded_used_layers.\n\nRetranslate keeps the stage actor's time, purposes, load set and edit\ntarget. It drops the editor selection of generated actors, closes the\nSequencer on the stage's generated LevelSequence, and invalidates any\nreference to a generated component. Do not run it during a camera or\nVCam take recording.\n\nCarries no spatial values. Every path returned is a layer identifier.\n\nArgs:\n    mode: \"retranslate\" or \"reload_from_disk\".\n    discard_unsaved: reload_from_disk only. True discards unsaved edits in\n        the layers being reloaded instead of refusing. Must be a bool.\n\nReturns:\n    {\n      \"mode\": str,\n      \"reloaded_layers\": [identifier, ...],  # in reload order\n      \"dirty_layers\": [{\"path\": str, \"source\": \"pinned\"|\"layer_stack\"|\"asset\"}, ...],\n      \"refused\": bool,        # True: nothing was reloaded or retranslated\n      \"retranslated\": bool,\n      \"reload_failures\": [{\"path\": str, \"reason\": str}, ...],\n      \"skipped_layers\": [{\"path\": str, \"reason\": str}, ...],\n      \"not_reloaded_used_layers\": [identifier, ...],\n      \"message\": str,\n    }\n\nRaises:\n    ValueError: unknown mode.\n    TypeError: discard_unsaved is not a bool.\n    RuntimeError: no stage actor, or (reload_from_disk) the actor's stage\n        has no on-disk root or cannot be found in this process.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "mode": {
+            "type": "string",
+            "default": "retranslate"
+          },
+          "discard_unsaved": {
+            "type": "boolean",
+            "default": false
+          }
+        },
+        "required": [],
         "additionalProperties": false
       },
       "x-lib": "stagelib"

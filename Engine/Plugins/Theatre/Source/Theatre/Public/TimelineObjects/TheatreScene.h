@@ -25,7 +25,7 @@ protected:
 	UPROPERTY(VisibleAnywhere, Category="Scene")
 	FName Name;
 	
-	UPROPERTY(VisibleAnywhere, Category="Shots")
+	UPROPERTY(EditDefaultsOnly, Category="Shots")
 	TArray<TObjectPtr<UTheatreShots>> Shots;
 	
 	UPROPERTY(EditAnywhere, Category="Scene")

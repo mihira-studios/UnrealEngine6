@@ -276,6 +276,25 @@ public:
 	static FString TheatreExecutePythonCmd(const FString& PythonCmd, const TArray<FPythonArg>& Args, const TMap<FString, FPythonArg>& KeyArgs);
 
 	/**
+	 * JSON-kwargs variant of TheatreExecutePythonCmd for callers (TheatreGenAnimDispatch::CallPython)
+	 * that already hold raw TSharedPtr<FJsonValue> kwargs and need to tell a Python exception apart
+	 * from a clean empty/None result — which TheatreExecutePythonCmd/_Internal cannot do: on a Python
+	 * exception it collapses to a hardcoded empty string and drops the actual exception text (see
+	 * TheatreExecutePythonCmd_Internal's `if (!bSuccess)` branch below).
+	 *
+	 * No positional args (every dispatchable handler this exists for takes kwargs only). Returns
+	 * ExecPythonCommandEx's own success flag; OutResultOrError receives CmdEx.CommandResult either way
+	 * (Python's repr() of the handler's return value on success, or the formatted exception text on
+	 * failure — see PyUtil::LogPythonError). Callers still need to reverse the repr() escaping
+	 * themselves (see TheatreGenAnimDispatch.cpp's UnescapePythonStrRepr) before treating a success
+	 * result as JSON text.
+	 *
+	 * ADDITIVE ONLY. TheatreExecutePythonCmd/_Internal and every existing call site are unchanged; this
+	 * duplicates their payload-building rather than touching that shared, heavily-used control flow.
+	 */
+	static bool TheatreExecutePythonCmdJson(const FString& PythonCmd, const TSharedRef<FJsonObject>& Kwargs, FString& OutResultOrError);
+
+	/**
 	 * Function to add a given asset to a stage.
 	 *
 	 * Blockout is DEFAULTED so every existing catalog call site compiles and behaves untouched; a
@@ -324,6 +343,11 @@ public:
 
 	/** Function to save the current stage */
 	static void SaveStage(const AUsdStageActor* Stage);
+
+	/** Broadcast at the start of every SaveStage, before anything is written: a module holding edits that have
+	 *  not reached USD yet (the Camera Console's debounced camera write-back) flushes them here so the save
+	 *  includes them. Game thread. */
+	static FSimpleMulticastDelegate OnPreSaveStage;
 
 	/** Function to create a new stage at the given path */
 	static void CreateSceneStage(const FString& StagePath, const FString& EnvironmentName = "", const TArray<FString>& Characters = TArray<FString>());
@@ -451,6 +475,15 @@ public:
 	/* Cycle editor selection through all USD camera actors in the scene. bForward=true selects next, false selects previous. */
 	static void CycleCamera(bool bForward);
 
+	/**
+	 * Directly sets the stock editor's "preview selected cameras" picture-in-picture feature
+	 * (ULevelEditorViewportSettings::bPreviewSelectedCameras) on or off. This is a single GLOBAL
+	 * flag -- the engine has no per-camera suppress -- so callers that need to force it off for a
+	 * specific reason (entering the Camera Console, explicitly piloting a camera from the Shot
+	 * Timeline) should snapshot the previous value themselves if they intend to restore it later.
+	 */
+	static void SetCameraPreviewEnabled(bool bEnabled);
+
 	/* Function to refresh a given USD Stage Actor */
 	static void RefreshStage(AUsdStageActor* Stage);
 	
@@ -488,8 +521,13 @@ public:
 	/* Enter Shot mode: drop scene_clips, sublayer the shot's lay layer, set edits as edit target. */
 	static void EnterShot(const FString& StagePath, const FString& ShotName);
 
-	/* Exit Shot mode: save edits, refresh clip, drop lay, restore scene_clips, edit target = master. */
-	static void ExitShot(const FString& StagePath, const FString& ShotName, float MasterStart, float ShotStart, float ShotEnd, const FString& ShotCam);
+	/**
+	 * Exit Shot mode: save edits, refresh clip, drop lay, restore scene_clips, edit target = master.
+	 * Returns false if exit_shot raised (or there is no stage actor); OutError gets Python's error text. exit_shot is
+	 * NOT atomic - it can fail after some of its steps ran - so a caller that stays in the shot on failure must
+	 * re-run EnterShot to put the shot composition back (see STheatreTimeline::ExitToSceneView).
+	 */
+	static bool ExitShot(const FString& StagePath, const FString& ShotName, float MasterStart, float ShotStart, float ShotEnd, const FString& ShotCam, FString* OutError = nullptr);
 	
 	/**
 	 * Recompute master frame offsets from each shot's ShotDuration

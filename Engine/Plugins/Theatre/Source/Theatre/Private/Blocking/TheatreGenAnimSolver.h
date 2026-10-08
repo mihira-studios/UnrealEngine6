@@ -1,0 +1,330 @@
+// Copyright 2026 Mihira Visual Labs
+
+#pragma once
+
+// =====================================================================================
+// TheatreGenAnimSolver — Phase D of TheatreGenAnimTake (doc 53 S11 / doc 51 rulings).
+//
+// THE PURE CORE. Everything in this file is CVar-free and UObject-free: Solve() takes an already-
+// PATHED polyline (one caller-supplied navmesh solve per leg, stitched exactly as
+// TheatreNavGroup::SolveAgentRoute stitches its own per-leg TheatreNavQuery::FindPath calls) plus a
+// gait table the caller resolved once from UTheatreNavDriverComponent's measured statics. That is what
+// makes this testable with IMPLEMENT_SIMPLE_AUTOMATION_TEST and no world: a test constructs marks and a
+// straight-line "pathed" polyline by hand, and never touches Recast, Detour or an actor.
+//
+// The world-facing half — baking a navmesh over the union of the marks, calling
+// TheatreNavQuery::FindPath leg by leg, and reading the CVars this core deliberately does not know
+// about — lives in TheatreGenAnimSolveSpike.cpp (Theatre.GenAnim.SolveSpike), the thin wrapper.
+//
+// CONTRACT SUMMARY (doc 53 S11, doc 51 rulings — restated here because a pure-math file has to be
+// readable without the design docs open):
+//   - Leg i runs from mark i-1's DEPARTURE to mark i's ARRIVAL. Standing turns happen INSIDE the hold:
+//     departure = arrival + max(hold, turnDuration); a turn longer than the hold extends it (warns).
+//   - Travel blank -> the leg's gait at its natural cruise. Travel authored -> solve the cruise speed
+//     so the trapezoidal accel/cruise/decel profile's TOTAL TIME equals the authored seconds — never
+//     length/travel, which ignores the ramp.
+//   - Gait "auto": blank travel -> Walk. Authored travel -> the gait the implied speed needs, staged
+//     up (Walk -> Run -> Sprint) through the measured bands. Explicit gaits are honoured as given.
+//   - STOP marks (hold>0 or turn!=0, interior) split velocity to exactly zero and stay SHARP — no
+//     corner rounding. GOAL (last mark) is always a stop. PASS marks (everything else interior) are a
+//     route hint: rounded, timed at closest approach, velocity carries through unchanged (see the
+//     boundary-speed note on FLegInput below).
+//   - PASS corner radius uses the SOLVED speed at the corner, not a flat cruise; rounding a corner
+//     changes the leg's length, which can change the solved speed for an AUTHORED-travel leg — solved
+//     by a bounded fixed-point iteration (see SolveInternal's pass loop).
+//   - No arrive-together pacing. This solver has no notion of a formation; per-character only.
+// =====================================================================================
+
+#include "CoreMinimal.h"
+
+#include "Blocking/TheatreNavAction.h"
+#include "Blocking/TheatreNavCornerRounding.h"
+
+namespace TheatreGenAnimSolver
+{
+	/** One row of the measured gait table — mirrors UTheatreNavDriverComponent::FGaitProfileRow so this
+	 *  header stays free of any UObject include. The wrapper copies the three rows across once. */
+	struct FGaitRow
+	{
+		FString Name;
+		double NominalCruiseCmS = 0.0;
+		double StartAccelCmS2 = 0.0;
+		double StopDecelCmS2 = 0.0;
+	};
+
+	/** The measured table plus the classification band edges, exactly as the live driver resolves them
+	 *  (Theatre.Nav.Gait.RunFromCmS / SprintFromCmS). Index 0 Walk, 1 Run, 2 Sprint throughout. */
+	struct FGaitTable
+	{
+		FGaitRow Rows[3];
+		double RunFromCmS = 0.0;
+		double SprintFromCmS = 0.0;
+
+		/** Which band a cruise speed falls in, using the SAME thresholds
+		 *  UTheatreNavDriverComponent::GetGaitIndex uses live. */
+		int32 ClassifySpeed(double InCruiseCmS) const
+		{
+			if (InCruiseCmS >= SprintFromCmS)
+			{
+				return 2;
+			}
+			if (InCruiseCmS >= RunFromCmS)
+			{
+				return 1;
+			}
+			return 0;
+		}
+
+		/** -1 = "auto" or unrecognised (caller stages). Case-insensitive. */
+		int32 ParseGaitName(const FString& InName) const
+		{
+			if (InName.Equals(TEXT("walk"), ESearchCase::IgnoreCase)) return 0;
+			if (InName.Equals(TEXT("run"), ESearchCase::IgnoreCase)) return 1;
+			if (InName.Equals(TEXT("sprint"), ESearchCase::IgnoreCase)) return 2;
+			return -1;
+		}
+	};
+
+	enum class EMarkKind : uint8
+	{
+		Start,
+		Pass,
+		Stop,
+		Goal
+	};
+
+	const TCHAR* LexToString(EMarkKind InKind);
+
+	/** STOP is derived, never authored directly: hold>0 or turn!=0 on an interior mark makes it a STOP.
+	 *  START (index 0) and GOAL (last index) are positional, regardless of hold/turn. */
+	EMarkKind ClassifyMarkKind(int32 InIndex, int32 InLastIndex, double InHoldSeconds, double InTurnDeltaDeg);
+
+	/** One authored mark, agent-surface UE convention throughout (cm, degrees, + turn = character's
+	 *  right — TheatreNavAction.h's RelativeDelta convention, no sign flip). */
+	struct FMarkInput
+	{
+		FVector LocationUE = FVector::ZeroVector;
+
+		/** Seconds to stand on arrival. 0 on a PASS-shaped mark keeps it a PASS. */
+		double HoldSeconds = 0.0;
+
+		/** < 0 = blank (natural cruise). >= 0 = the leg INTO this mark must take exactly this long. */
+		double TravelSeconds = -1.0;
+
+		/** "", "auto" = staged; "walk" / "run" / "sprint" = explicit (case-insensitive). */
+		FString GaitName;
+
+		/** Signed degrees, + = right. 0 = no turn. */
+		double TurnDeltaDeg = 0.0;
+	};
+
+	struct FLegResult
+	{
+		int32 FromMarkIndex = -1;
+		int32 ToMarkIndex = -1;
+
+		/** Straight-line sum over the ORIGINAL (unrounded) pathed polyline for this leg — diagnostic,
+		 *  and the length the very first fixed-point pass solves cruise against. */
+		double StraightLengthCm = 0.0;
+
+		/** This leg's length AFTER corner rounding — see the fixed-point note on SolveInternal. What
+		 *  the final cruise was actually solved against once the loop settled. */
+		double RoundedLengthCm = 0.0;
+
+		int32 GaitIndex = 0;
+		bool bGaitWasAuto = false;
+		bool bGaitExplicit = false;
+
+		double CruiseCmS = 0.0;
+
+		/** Boundary speeds the trapezoid was solved with, AFTER the carry-in clamp (see the header note
+		 *  on SolveInternal's boundary-speed model). */
+		double StartSpeedCmS = 0.0;
+		double EndSpeedCmS = 0.0;
+
+		/** True when StartSpeedCmS had to be clamped down from the previous leg's true cruise because
+		 *  this leg's own cruise is slower — see the boundary-speed simplification note. */
+		bool bCarryInClamped = false;
+
+		bool bAuthoredTravel = false;
+		double TravelSecondsSolved = 0.0;
+
+		/** True if a solve (authored-travel bisection, or a too-short-to-stop leg) could not be met
+		 *  exactly. The leg still gets a best-effort answer — see Warnings. */
+		bool bInfeasible = false;
+
+		int32 GaitStagePasses = 0;
+		int32 RadiusFixedPointPasses = 0;
+		bool bRadiusFixedPointConverged = true;
+
+		/** True when this leg is driven at a gait whose classification band the solved cruise does NOT
+		 *  fall inside (doc 51 D20(1), "hit the time, warn"): either an AUTO leg found no self-consistent
+		 *  gait anywhere within the staging budget (nearest-band fallback picked the least-off-band
+		 *  candidate, see SelectNearestBandGait), or an EXPLICIT gait's own solved cruise lands outside
+		 *  its own band (doc 51 D16(2), pre-existing case, not previously flagged). The authored travel
+		 *  time is still met exactly by construction; only the gait/ramp choice is off-band, and the
+		 *  baker must force the driver to that gait (UTheatreNavDriverComponent::SetForcedGaitIndex) so
+		 *  the runtime ramps match what this solver assumed. */
+		bool bOutsideGaitBand = false;
+
+		TArray<FString> Warnings;
+	};
+
+	struct FMarkResult
+	{
+		EMarkKind Kind = EMarkKind::Pass;
+		FVector LocationUE = FVector::ZeroVector;
+
+		/** Seconds from take start (t=0 = the shot's start time code — the caller adds that back for a
+		 *  frame number; this struct stays in shot-relative seconds throughout). */
+		double ArrivalTimeSec = 0.0;
+		double DepartureTimeSec = 0.0;
+
+		double HoldSeconds = 0.0;
+		double TurnDeltaDeg = 0.0;
+		double TurnDurationSec = 0.0;
+
+		/** Only meaningful for index 0 (START) and for a mark whose turn is RelativeDelta — everywhere
+		 *  else this solver does not track a travel-direction-derived facing (see the design note in
+		 *  TheatreGenAnimSolver.cpp Solve()). */
+		double FacingYawAtArrivalDeg = 0.0;
+		double FacingYawAtDepartureDeg = 0.0;
+	};
+
+	struct FSolveParams
+	{
+		/** D16(3): the slot's placed yaw. START's own turn (if authored) is relative to this. */
+		double StartYawDeg = 0.0;
+
+		/** deg/s for an authored standing turn. Pass GetDefault<UTheatreNavDriverComponent>()'s
+		 *  StandingTurnRateDegS — the wrapper reads it so this stays UObject-free. */
+		double TurnRateDegS = 120.0;
+
+		FGaitTable Gaits;
+
+		/** Corner rounding radius/speed policy — Theatre.Nav.Corner.* read by the wrapper. */
+		TheatreNavCornerRounding::FSettings CornerSettings;
+
+		/** Radius <-> length <-> cruise fixed point (see SolveInternal). 2-3 is the brief's own bound;
+		 *  default 3. */
+		int32 MaxRadiusFixedPointPasses = 3;
+
+		/** Converged when every authored-travel leg's cruise moves less than this between passes. 1
+		 *  cm/s is a numerical-search tolerance, not a physical quantity — about 0.1-0.5% of a walk-to-
+		 *  sprint cruise, far under anything a director or the ±1-frame acceptance test could notice. */
+		double RadiusConvergeToleranceCmS = 1.0;
+
+		/** Walk -> Run -> Sprint is at most 3 attempts; this just names the bound so the loop cannot
+		 *  silently become unbounded if the table ever grows a 4th gait. */
+		int32 MaxGaitStagePasses = 3;
+
+		/** Bisection tolerance/iterations for the authored-travel inverse solve. */
+		double TravelSolveToleranceSec = 0.001;
+		int32 MaxTravelSolveIterations = 60;
+	};
+
+	struct FSolveResult
+	{
+		bool bOk = false;
+
+		TArray<FMarkResult> Marks;
+		TArray<FLegResult> Legs;
+
+		/** The corner-rounded polyline — what a baker hands the driver/PathFollowing, exactly as
+		 *  RecordPathSpike's Driven array does. */
+		TArray<FVector> DrivenPoints;
+
+		/** DrivenPoints[i] came from InPathedPoints[DrivenSourceIndex[i]] — identity where nothing was
+		 *  rounded, an arc's shared corner index where it was (TheatreNavCornerRounding::RoundCorners'
+		 *  own convention: every arc sample maps to its corner, not to a leg). */
+		TArray<int32> DrivenSourceIndex;
+
+		/** Parallel to DrivenPoints: the cruise (cm/s) of the leg that point's LEG membership resolves
+		 *  to — RecordPathSpike's LegSpeeds generalised to a navmesh-pathed (not purely authored)
+		 *  polyline. What a baker would set the driver's per-leg MaxSpeedCmS to on this point. */
+		TArray<float> DrivenLegSpeedCmS;
+
+		/** Parallel to DrivenLegSpeedCmS: the gait (0 Walk / 1 Run / 2 Sprint) of the leg that point
+		 *  belongs to. The baker must FORCE the driver to this gait via
+		 *  UTheatreNavDriverComponent::SetForcedGaitIndex whenever the owning leg's bOutsideGaitBand is
+		 *  true -- without the override, UTheatreNavDriverComponent::GetGaitIndex reclassifies the
+		 *  commanded cruise from speed alone and would drive a DIFFERENT gait's ramps than this solver
+		 *  used, producing a different, unpredicted timing (see the driver header's GetGaitIndex note).
+		 *  Safe to force unconditionally even when on-band -- a no-op, since the natural classification
+		 *  already agrees. */
+		TArray<uint8> DrivenLegGaitIndex;
+
+		TArray<FTheatreNavAction> DrivenActions;
+
+		TArray<FString> Warnings;
+	};
+
+	/**
+	 * PURE. No CVars, no UObject, no navmesh calls — everything Recast/Detour-shaped is already baked
+	 * into InPathedPoints/InMaxWalkableRadiusCm by the caller (TheatreGenAnimSolveSpike.cpp).
+	 *
+	 * @param InMarks              Ordered marks, index 0 = START, last = GOAL. >= 2.
+	 * @param InPathedPoints       One navmesh solve PER LEG, stitched mark-to-mark exactly as
+	 *                             TheatreNavGroup::SolveAgentRoute stitches TheatreNavQuery::FindPath —
+	 *                             so this may contain navmesh-invented corners between marks, not just
+	 *                             the marks themselves. A test with no navmesh may pass the marks
+	 *                             straight through (InMarkWaypointIndex = identity 0..N-1).
+	 * @param InMarkWaypointIndex  Parallel to InMarks: InPathedPoints[InMarkWaypointIndex[i]] is mark i.
+	 *                             Strictly increasing, InMarkWaypointIndex[0] == 0,
+	 *                             InMarkWaypointIndex.Last() == InPathedPoints.Num() - 1.
+	 * @param InMaxWalkableRadiusCm  TheatreNavCornerRounding::FindMaxWalkableRadii's answer for
+	 *                             InPathedPoints, or empty = no navmesh limit (a test vouching for the
+	 *                             space, as RecordPathSpike's own callers do).
+	 */
+	FSolveResult Solve(
+		const TArray<FMarkInput>& InMarks,
+		const TArray<FVector>& InPathedPoints,
+		const TArray<int32>& InMarkWaypointIndex,
+		TConstArrayView<float> InMaxWalkableRadiusCm,
+		const FSolveParams& InParams);
+
+	// ---- Free kinematic helpers. Exposed for unit testing independent of the whole Solve() pipeline.
+
+	/** Standard trapezoidal (or, when the leg is too short, triangular) speed profile: accelerate
+	 *  V0 -> C at InAccelUpCmS2, cruise at C, decelerate C -> V1 at InAccelDownCmS2. REQUIRES V0 <= C
+	 *  and V1 <= C (Solve() enforces this via the carry-in clamp — see its header note); asserts
+	 *  neither by contract but clamps defensively so a caller error degrades rather than produces NaN.
+	 *  Returns the total time in seconds and, via OutPeakSpeedCmS, the speed actually reached (== C
+	 *  unless the leg was too short, i.e. IsNearlyEqual(OutPeakSpeedCmS, C) is false). */
+	double SolveTrapezoidTimeSec(
+		double InLengthCm, double InV0CmS, double InV1CmS, double InCruiseCmS,
+		double InAccelUpCmS2, double InAccelDownCmS2, double& OutPeakSpeedCmS);
+
+	/** Inverse of the above: the cruise C such that SolveTrapezoidTimeSec(...) == InTargetSec, by
+	 *  bounded bisection (time is monotonic non-increasing in C for fixed V0/V1/accel — a faster
+	 *  ceiling never takes longer). OutConverged false means the target could not be bracketed within
+	 *  InUpperBoundCmS (too fast to reach) or fell below the reachable floor (too slow) — the return
+	 *  value is the best achievable bound in that case, never a guess. */
+	double SolveCruiseForTravelTimeSec(
+		double InLengthCm, double InV0CmS, double InV1CmS, double InTargetSec,
+		double InAccelUpCmS2, double InAccelDownCmS2, double InUpperBoundCmS,
+		double InToleranceSec, int32 InMaxIterations, bool& OutConverged);
+
+	/** doc 51 D20(1). How far InCruiseCmS lies outside gait InGaitIndex's OWN classification band in
+	 *  InGaits (0 if inside). Band edges mirror FGaitTable::ClassifySpeed exactly: Walk [0, RunFromCmS),
+	 *  Run [RunFromCmS, SprintFromCmS), Sprint [SprintFromCmS, +inf). InGaitIndex is clamped to [0, 2]. */
+	double GaitBandDistanceCmS(const FGaitTable& InGaits, int32 InGaitIndex, double InCruiseCmS);
+
+	/**
+	 * doc 51 D20(1) ("hit the time, warn") / orchestrator decision OD3: given each gait's OWN cruise —
+	 * solved independently against THAT gait's accel/decel for the same leg and the same authored
+	 * travel time — pick the gait whose cruise lies closest to (or inside, distance 0) its own
+	 * classification band. A tie (within KINDA_SMALL_NUMBER) keeps the LOWER gait index.
+	 *
+	 * Exposed standalone (the same "free helper" precedent as SolveTrapezoidTimeSec /
+	 * SolveCruiseForTravelTimeSec above) so the tie-break rule is unit-testable without re-deriving a
+	 * genuine three-gait bisection gap by hand. Solve() itself calls this exact function for its
+	 * gait-gap fallback — there is one copy of the selection rule.
+	 *
+	 * @param InCandidateCruiseCmS  Exactly 3 entries, index 0..2 = Walk/Run/Sprint's own solved cruise.
+	 * @param OutBestDistanceCmS    The winning gait's own GaitBandDistanceCmS (0 = that gait was in fact
+	 *                              self-consistent; Solve() never reaches this helper in that case, but
+	 *                              a direct caller/test may).
+	 */
+	int32 SelectNearestBandGait(const FGaitTable& InGaits, const double InCandidateCruiseCmS[3], double& OutBestDistanceCmS);
+}

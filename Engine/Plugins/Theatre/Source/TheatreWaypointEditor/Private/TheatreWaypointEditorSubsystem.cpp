@@ -224,6 +224,9 @@ void UTheatreWaypointEditorSubsystem::Initialize(FSubsystemCollectionBase& Colle
 	{
 		ShotLoadedHandle = Timeline->OnShotLoaded.AddUObject(
 			this, &UTheatreWaypointEditorSubsystem::HandleShotLoaded);
+		// Exiting to scene view / set design never fires OnShotLoaded, so handles would outlive the shot.
+		ShotUnloadedHandle = Timeline->OnShotUnloaded.AddUObject(
+			this, &UTheatreWaypointEditorSubsystem::HandleShotUnloaded);
 	}
 
 	ObjectPropertyChangedHandle = FCoreUObjectDelegates::OnObjectPropertyChanged.AddUObject(
@@ -427,6 +430,11 @@ void UTheatreWaypointEditorSubsystem::HandleShotLoaded(UTheatreShots* Shot)
 	}
 }
 
+void UTheatreWaypointEditorSubsystem::HandleShotUnloaded(UTheatreShots* Shot)
+{
+	EndEditing();
+}
+
 void UTheatreWaypointEditorSubsystem::HandleObjectPropertyChanged(UObject* Object, FPropertyChangedEvent& Event)
 {
 	if (!Object || Handles.Num() == 0)
@@ -456,6 +464,7 @@ void UTheatreWaypointEditorSubsystem::Deinitialize()
 	{
 		Timeline->OnSectionSelectionChanged.Remove(SelectionChangedHandle);
 		Timeline->OnShotLoaded.Remove(ShotLoadedHandle);
+		Timeline->OnShotUnloaded.Remove(ShotUnloadedHandle);
 	}
 
 	FCoreUObjectDelegates::OnObjectPropertyChanged.Remove(ObjectPropertyChangedHandle);

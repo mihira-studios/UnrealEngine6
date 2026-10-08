@@ -8,6 +8,7 @@
 
 class UTheatreShots;
 class STimelineOutliner;
+class SMenuAnchor;
 
 
 /*
@@ -29,6 +30,9 @@ public:
 	SLATE_END_ARGS()
 	
 	void Construct(const FArguments& InArgs);
+	/** Leaves the current shot for scene view. False (nothing changed) when the timeline refuses to leave the
+	 *  shot - UTheatreTimeline::CanLeaveCurrentShot, e.g. during a GenAnim bake. */
+	bool ExitToSceneView();
 	
 protected:
 	
@@ -47,6 +51,17 @@ protected:
 	FReply OnRefreshButtonClicked();
 
 	/**
+	 * The header's right-hand button, repurposed from Save to Render (lead, 2026-10-01). Renders every shot of the
+	 * current scene, one clip window each, through ITheatreRenderLauncher. Scene view only: a shot's edits reach
+	 * the render only via the clip re-flatten that exit_shot performs, so rendering from shot view would silently
+	 * render the shot's previous flatten. Save stays on the viewport toolbar and autosave.
+	 */
+	FReply OnRenderButtonClicked();
+	/** True when a render can start now; otherwise false with the reason the tooltip shows. */
+	bool CanRenderNow(FText& OutReason) const;
+	FText GetRenderButtonToolTip() const;
+
+	/**
 	 * Collapses the chip-dock drawer panel this widget is registered as, via the
 	 * ITheatreViewportService bus. Bound to the header's "Hide" button in BOTH the scene-view and
 	 * shot-view layouts, and it is the only pointer-driven way back to the collapsed state while the
@@ -56,8 +71,28 @@ protected:
 	 * TheatreTimeline, so the reverse would be circular).
 	 */
 	FReply OnHideClicked();
-	
+
 	TSharedRef<SWidget> MakePlaybackControlsWidget();
+
+	/** Icon for the header's own Play/Pause button (leftmost, next to the "Timeline" label) --
+	 *  shown only while the Camera Console is open, since the standalone Media Panel overlay is
+	 *  hidden for that duration (FTheatreEditorModule's own console-open panel coordination) and
+	 *  would otherwise leave no way to control playback from here. Shares
+	 *  TheatreTimelineTransportHelpers (Theatre module) with STheatreMediaPanel rather than
+	 *  re-deriving the icon choice a third time. */
+	const FSlateBrush* GetHeaderPlayPauseIcon() const;
+
+	/** The active take's name for whichever camera the Camera Console is currently bound to (e.g.
+	 *  "Take01"), or a placeholder if none is active -- shown as a third breadcrumb segment after
+	 *  "Shots / sh001", clickable to open MakeTakesSheetContent. Empty features (no console open,
+	 *  no active take) are handled by GetActiveTakeLabel/the segment's own Visibility, not by the
+	 *  breadcrumb hiding partially. */
+	FText GetActiveTakeLabel() const;
+	FReply OnTakeBreadcrumbClicked();
+	/** Popup content for TakeBreadcrumbAnchor -- reuses STimelineOutliner::CreateTakeRowWidgets
+	 *  directly (select/activate + delete per take already built into SOutlinerTakeRow) rather than
+	 *  re-deriving the take list here. */
+	TSharedRef<SWidget> MakeTakesSheetContent();
 
 	FSlateColor GetActorFilterBackgroundColour() const;
 	FSlateColor GetCameraFilterBackgroundColour() const;
@@ -73,5 +108,8 @@ protected:
 	bool bIsInShotMode = false;
 	TSharedPtr<STimelineOutliner> Outliner;
 	FString CurrentPrim;
+
+	/** Owned by the header's Take breadcrumb (MakeTakesSheetContent/OnTakeBreadcrumbClicked). */
+	TSharedPtr<SMenuAnchor> TakeBreadcrumbAnchor;
 
 };

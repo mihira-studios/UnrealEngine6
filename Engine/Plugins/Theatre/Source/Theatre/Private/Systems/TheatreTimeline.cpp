@@ -5,6 +5,7 @@
 
 #include "FileHelpers.h"
 #include "Actors/TheatreActor.h"
+#include "TimelineObjects/TheatreCameraTake.h"
 #include "TimelineObjects/TheatreScene.h"
 #include "TimelineObjects/TheatreShots.h"
 #include "Subsystems/EditorActorSubsystem.h"
@@ -24,6 +25,8 @@
 #include "LevelEditorViewport.h"
 #include "ITheatreViewportService.h"
 #include "TheatreStatics.h"
+#include "Blocking/TheatreGenAnimBaker.h"
+#include "Misc/Paths.h"
 
 #include "CineCameraActor.h"
 #include "CineCameraComponent.h"
@@ -68,13 +71,63 @@ void UTheatreTimeline::Tick(float DeltaTime)
 	
 	const float FixedStep = (1.f / TargetFrameRate) / FMath::Max(PlayRate, KINDA_SMALL_NUMBER);
 	TrackedDeltaTime += DeltaTime;
-	
+
+	// Per explicit user report ("when Follow is enabled and I hit recording, nothing happens when
+	// I play the recording after... I want the timeline to play the animations when I hit
+	// recording"): re-evaluates the stage at TimeCode, but shields whichever actor is actively
+	// being recorded (if any) from having ITS OWN gamepad-driven pose stomped by this same call --
+	// shared by both call sites below (the per-fixed-step integer update inside the loop, and the
+	// post-loop fractional one) so the recording camera is protected identically either way, and
+	// everything ELSE (characters, other cameras) always animates normally regardless of recording.
+	auto RefreshStageTime = [this](float TimeCode)
+	{
+		if (!CurrentUsdStage)
+		{
+			return;
+		}
+		AActor* RecordingCameraActor = UTheatreCameraTake::GetRecordingCameraActor();
+		TOptional<FVector> CachedLocation;
+		TOptional<FRotator> CachedRotation;
+		if (RecordingCameraActor)
+		{
+			CachedLocation = RecordingCameraActor->GetActorLocation();
+			CachedRotation = RecordingCameraActor->GetActorRotation();
+		}
+
+		CurrentUsdStage->SetTime(TimeCode);
+		LastEvaluatedTimeCode = TimeCode;
+
+		if (RecordingCameraActor && CachedLocation.IsSet())
+		{
+			RecordingCameraActor->SetActorLocation(CachedLocation.GetValue());
+			RecordingCameraActor->SetActorRotation(CachedRotation.GetValue());
+		}
+	};
+
 	// Fixed step advancement
 	while (TrackedDeltaTime >= FixedStep)
 	{
 		TrackedDeltaTime -= FixedStep;
 		FFrameNumber PreviousFrame = CurrentFrame;
 		++CurrentFrame;
+
+		// Per explicit user report ("the character animation is appearing a bit behind [the
+		// camera] ... very subtle ... however on preview it appears smooth"): the stage MUST land
+		// on THIS frame's value BEFORE OnTheatreTimeChanged broadcasts below -- FCameraCaptureWorker
+		// ::TimelineTick (bound to that delegate) samples the camera's CURRENT position/rotation for
+		// the take, and Follow's own live tracking (FCameraLiveOperationContext::
+		// ApplyMovementAndRotation) reads the target's CURRENT bounding box -- both need "current"
+		// to mean "as of THIS frame", not "as of whatever the PREVIOUS Tick() call last set" (which
+		// is what happened when this SetTime() call only existed after the whole loop, further
+		// down). Live preview never showed this: Follow re-reads the target's position every render
+		// tick and self-corrects continuously, so a transient one-frame-stale reference never
+		// accumulates into anything visible -- but baking that same staleness into a recorded take
+		// turns it into a fixed, deterministic one-frame lag that replays identically every time.
+		// (FCameraCaptureWorker no longer samples on this broadcast -- it now samples once per render
+		// frame at OnEndFrame against GetLastEvaluatedTimeCode(); see FCameraCaptureWorker::SampleCamera.
+		// Other OnTheatreTimeChanged listeners, e.g. FVCamCaptureWorker, still rely on this ordering.)
+		RefreshStageTime(CurrentFrame.Value);
+
 		OnTheatreTimeChanged.Broadcast(PreviousFrame, CurrentFrame);
 		if (CurrentFrame >= EndFrame)
 		{
@@ -83,6 +136,32 @@ void UTheatreTimeline::Tick(float DeltaTime)
 		}
 
 		ApplyFrame();
+		// Dispatch playback evaluations for baked actors
+		DispatchEvaluations(CurrentFrame);
+	}
+
+	// Per explicit user report ("camera movement appears smooth but the animated character is
+	// jittering [when tracked by Follow/Look Lock]"): CurrentUsdStage->SetTime() used to be called
+	// only from INSIDE the while loop above, i.e. only on a whole-frame boundary at the fixed
+	// TargetFrameRate (24fps) -- so a USD-driven character's world position only actually changed
+	// 24 times a second no matter how fast the viewport rendered. That was invisible with a static
+	// camera (nothing to beat against), but Follow/Look Lock re-sample the target's live position
+	// every RENDER tick and track it continuously (Follow's own VInterpTo easing, Look Lock's native
+	// RInterpTo) -- two independently-updating rates (24fps stepped target vs. every-render-frame
+	// tracker) beating against each other reads as jitter, even though each one is individually
+	// smooth. Fix: re-evaluate the stage with a CONTINUOUSLY advancing, fractional time code every
+	// Tick (this function already runs once per render frame), not just on whole-frame boundaries --
+	// USD linearly interpolates a time-sampled attribute between its bracketing keys for any
+	// non-integer UsdTimeCode, so the character's position now advances smoothly at render rate
+	// instead of stepping at 24fps. CurrentFrame itself, and everything keyed off the discrete
+	// OnTheatreTimeChanged broadcast above (recording, DispatchEvaluations, the EndFrame/Pause
+	// check), is completely unaffected -- only the stage's OWN time-evaluation cadence changes.
+	// Skip if EndFrame just paused playback so the stage lands exactly on EndFrame's integer time
+	// with no fractional overshoot.
+	if (CurrentPlaybackState == ETheatrePlaybackState::Playing)
+	{
+		const float FractionalFrame = CurrentFrame.Value + (TrackedDeltaTime / FixedStep);
+		RefreshStageTime(FractionalFrame);
 	}
 }
 
@@ -182,6 +261,9 @@ UTheatreTakeBase* UTheatreTimeline::GetEvaluatedTakeForPrim(const UTheatreShots*
 	}
 
 	return Shot ? Shot->GetActiveTakeForPrim(Prim).Get() : nullptr;
+	if (CurrentUsdStage)
+		CurrentUsdStage->SetTime(CurrentFrame.Value);
+	LastEvaluatedTimeCode = CurrentFrame.Value;
 }
 
 void UTheatreTimeline::SetStartFrame(FFrameNumber NewStartFrame)
@@ -369,7 +451,10 @@ void UTheatreTimeline::OnSectionSelected(const FStructView& Section)
 {
 	if (!FSlateApplication::Get().GetModifierKeys().IsShiftDown())
 	{
-		ClearSectionSelection();
+		// Silent clear: this function broadcasts once below with the final set. Broadcasting the intermediate
+		// EMPTY set made listeners act on "nothing selected" first - the GenAnim card tore itself down (handles,
+		// selected mark, in-progress edits) and rebuilt on every plain click, even re-clicking the same bar.
+		SelectedSections.Empty();
 	}
 	
 	if (SelectedSections.Contains(Section))
@@ -393,9 +478,8 @@ void UTheatreTimeline::ClearSectionSelection()
 {
 	SelectedSections.Empty();
 
-	// Also reached from OnSectionSelected, which broadcasts again after it has rebuilt the set.
-	// The extra broadcast is harmless - listeners re-read the selection rather than diffing it -
-	// and skipping it here would leave an external deselect silent.
+	// External deselects must broadcast. OnSectionSelected no longer routes through here (its intermediate
+	// empty broadcast was NOT harmless - see there).
 	OnSectionSelectionChanged.Broadcast();
 }
 
@@ -415,19 +499,22 @@ ATheatreActor* UTheatreTimeline::AddActor(const FString& PrimPath, const FVector
 		return Actor;
 	}
 	
-	if (UEditorActorSubsystem* EAS = GEditor->GetEditorSubsystem<UEditorActorSubsystem>())
+	// Spawned directly into the editor world, NOT via UEditorActorSubsystem::SpawnActorFromClass: that routes through
+	// GEditor->AddActor, which wraps every spawn in its own "Add Actor" undo transaction - so a Ctrl+Z after entering a
+	// shot deleted Theatre's own character stand-ins one by one (2026-09-26). These actors are managed by Theatre and
+	// re-created on shot entry, so their creation must not be undoable. FActorSpawnParameters defaults ObjectFlags to
+	// RF_Transactional, so LATER edits to a stand-in (Set Design gizmo moves) stay undoable as before.
+	if (UWorld* EditorWorld = GEditor ? GEditor->GetEditorWorldContext().World() : nullptr)
 	{
-		AActor* NewActor = EAS->SpawnActorFromClass(ATheatreActor::StaticClass(), Location, Rotation);
-		if (NewActor)
+		FActorSpawnParameters SpawnParams;
+		SpawnParams.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+		Actor = EditorWorld->SpawnActor<ATheatreActor>(ATheatreActor::StaticClass(), Location, Rotation, SpawnParams);
+		if (Actor)
 		{
-			Actor = Cast<ATheatreActor>(NewActor);
-			if (Actor)
-			{
-				Actor->SetLinkedPrim(PrimPath);
-				Actor->SetIsCamera(bIsCamera);
-				
-				return Actor;
-			}
+			Actor->SetLinkedPrim(PrimPath);
+			Actor->SetIsCamera(bIsCamera);
+
+			return Actor;
 		}
 	}
 	
@@ -774,6 +861,17 @@ UTheatreShots* UTheatreTimeline::LoadShot(const FName& ShotName)
 	{
 		if (Shot->ShotName == ShotName)
 		{
+			if (CurrentShot && CurrentShot != Shot)
+			{
+				FText Reason;
+				if (!CanLeaveCurrentShot(&Reason))
+				{
+					UE_LOG(LogTemp, Warning, TEXT("LoadShot %s refused: %s"), *ShotName.ToString(), *Reason.ToString());
+					return nullptr;
+				}
+				// Leaving the previous shot: its shot-scoped runtime must not outlive it.
+				CurrentShot->OnShotUnload();
+			}
 			CurrentShot = Shot;
 
 			// Resolve the loaded stage actor first — we need its root path
@@ -810,6 +908,14 @@ UTheatreShots* UTheatreTimeline::LoadShot(const FName& ShotName)
 			// Keep listening for resyncs on this stage so newly created cameras/
 			// characters get synced into the shot live, not just on next shot-open.
 			EnsureBoundToStage(CurrentUsdStage);
+
+			// Per explicit user request: default every camera's Focus Method/Distance to something
+			// editable (Manual, 250m) unless USD already has a prior save -- called here, not from
+			// OnShotLoad, since by this point SyncMissingPrimsToShot has already run and this shot's
+			// camera actors are guaranteed to exist (same point STimelineOutliner's own OnShotLoaded-
+			// broadcast camera-pilot logic already relies on being safe). Runs before the broadcast so
+			// any listener that pilots/reads a camera off this event sees the corrected value already.
+			CurrentShot->FixUpDegenerateCameraFocusDistances();
 
 			OnShotLoaded.Broadcast(Shot);
 			if (CurrentUsdStage)
@@ -950,7 +1056,35 @@ bool UTheatreTimeline::BufferShot()
 
 bool UTheatreTimeline::UnloadShot()
 {
+	UTheatreShots* UnloadedShot = CurrentShot;
 	CurrentShot = nullptr;
+	if (UnloadedShot)
+	{
+		// Shot-scoped runtime (GenAnim notice subscription, take projection) goes with the shot - previously
+		// never called, so an exited shot kept refreshing from USD notices in scene view / set design.
+		UnloadedShot->OnShotUnload();
+		OnShotUnloaded.Broadcast(UnloadedShot);
+	}
+	return true;
+}
+
+bool UTheatreTimeline::CanLeaveCurrentShot(FText* OutReason) const
+{
+	if (!CurrentShot)
+	{
+		return true;
+	}
+	const UTheatreGenAnimBaker* Baker = GEditor ? GEditor->GetEditorSubsystem<UTheatreGenAnimBaker>() : nullptr;
+	if (Baker && Baker->IsBaking())
+	{
+		if (OutReason)
+		{
+			*OutReason = FText::Format(
+				NSLOCTEXT("TheatreTimeline", "CannotLeaveShotBaking", "A character bake is running ({0}). Wait for it to finish, or cancel it, before leaving the shot."),
+				FText::FromString(FPaths::GetBaseFilename(Baker->GetActiveTakePath())));
+		}
+		return false;
+	}
 	return true;
 }
 

@@ -179,7 +179,13 @@ namespace
 		FString Type;
 		Event->TryGetStringField(TEXT("type"), Type);
 
-		if (Type == TEXT("assistant_text"))
+		if (Type == TEXT("heartbeat"))
+		{
+			// Keep-alive from the host: it resets the idle timer just by having arrived. Deliberately no
+			// history entry; VPDrainAvailable flags it for the busy indicator. Any OTHER unknown type falls
+			// through every branch and is ignored.
+		}
+		else if (Type == TEXT("assistant_text"))
 		{
 			FString Text;
 			Event->TryGetStringField(TEXT("text"), Text);
@@ -377,6 +383,8 @@ namespace
 		int32 ConsumedChars = 0;
 		FString PartialLine;
 		TSharedPtr<FJsonObject> PendingClarification;
+		// Set by a `heartbeat` line; the progress callback drains it into the panel.
+		bool bSawHeartbeat = false;
 	};
 
 	// Removes JSON objects/arrays from text, keeping surrounding prose.
@@ -506,6 +514,10 @@ namespace
 
 				FString EventType, EventStatus;
 				Event->TryGetStringField(TEXT("type"), EventType);
+				if (EventType == TEXT("heartbeat"))
+				{
+					State.bSawHeartbeat = true;
+				}
 				if (EventType == TEXT("final"))
 				{
 					Event->TryGetStringField(TEXT("status"), EventStatus);
@@ -1208,6 +1220,21 @@ END_SLATE_FUNCTION_BUILD_OPTIMIZATION
 
 STheatreViewportAgentChat::~STheatreViewportAgentChat()
 {
+	// Closing the panel is a Stop: with no total cap an orphaned request has no Stop anywhere, and a reopened panel
+	// starts not-busy, so a second run could start against the same stage. The shared flag (not the serial) is what
+	// silences the completion - WeakSelf no longer pins inside the destructor.
+	++RequestSerial;
+	if (ActiveCancelled.IsValid())
+	{
+		*ActiveCancelled = true;
+		ActiveCancelled.Reset();
+	}
+	if (ActiveRequest.IsValid())
+	{
+		ActiveRequest->CancelRequest();
+		ActiveRequest.Reset();
+	}
+
 	if (UTheatreAgentChatHistory* History = GetChatHistory())
 	{
 		History->OnChanged.Remove(HistoryChangedHandle);
@@ -2908,8 +2935,62 @@ bool STheatreViewportAgentChat::HasPendingInput() const
 	return InputBox.IsValid() && !InputBox->GetText().ToString().TrimStartAndEnd().IsEmpty();
 }
 
+void STheatreViewportAgentChat::CancelAgentRequest()
+{
+	if (!bIsAgentBusy)
+	{
+		return;
+	}
+
+	// Serial first: CancelRequest may fire the completion delegate re-entrantly, and that delegate must see
+	// itself as stale so it neither reports "Request failed" nor clears a newer request's busy flag.
+	++RequestSerial;
+	if (ActiveCancelled.IsValid())
+	{
+		*ActiveCancelled = true;
+		ActiveCancelled.Reset();
+	}
+	if (ActiveRequest.IsValid())
+	{
+		ActiveRequest->CancelRequest();
+		ActiveRequest.Reset();
+	}
+	bIsAgentBusy = false;
+	bHeartbeatSeen = false;
+	CurrentBusyText.Empty();
+
+	// The history write broadcasts OnChanged -> SyncDisplay, which puts the pill back to idle.
+	WriteToHistory(ETheatreAgentChatRole::System, TEXT("Request stopped."));
+	SyncDisplay();
+	if (!HasPendingApproval())
+	{
+		StartDismissTimer();
+	}
+}
+
+FString STheatreViewportAgentChat::GetBusyDisplayText() const
+{
+	if (!CurrentBusyText.IsEmpty())
+	{
+		return CurrentBusyText;
+	}
+	// Claims liveness only once the host has heartbeated; otherwise the plain indicator.
+	if (bHeartbeatSeen)
+	{
+		return FString::Printf(TEXT("Still working (%ds)"),
+			FMath::FloorToInt(FPlatformTime::Seconds() - BusyStartSeconds));
+	}
+	return TEXT("Thinking...");
+}
+
 FText STheatreViewportAgentChat::GetActionLabel() const
 {
+	// While a request is in flight the one action button becomes Stop: with no total timeout by default it
+	// is the only way to end a runaway request.
+	if (bIsAgentBusy)
+	{
+		return LOCTEXT("StopLabel", "Stop");
+	}
 	// An open clarification owns the button outright - there is nothing to send while the input is
 	// locked, so Next / Skip / Submit is the only thing a click can mean.
 	return PendingClarification.IsEmpty() ? LOCTEXT("SendLabel", "Send") : GetNavButtonLabel();
@@ -2919,7 +3000,7 @@ bool STheatreViewportAgentChat::IsActionEnabled() const
 {
 	if (bIsAgentBusy)
 	{
-		return false;
+		return true;	// Stop
 	}
 	if (!PendingClarification.IsEmpty())
 	{
@@ -2932,6 +3013,11 @@ bool STheatreViewportAgentChat::IsActionEnabled() const
 
 FReply STheatreViewportAgentChat::HandleActionClicked()
 {
+	if (bIsAgentBusy)
+	{
+		CancelAgentRequest();
+		return FReply::Handled();
+	}
 	if (!PendingClarification.IsEmpty())
 	{
 		return HandleNavButtonClicked();
@@ -2994,10 +3080,12 @@ void STheatreViewportAgentChat::DispatchPrompt(const FString& Prompt, const TSha
 {
 	TSharedRef<IHttpRequest, ESPMode::ThreadSafe> Request = FHttpModule::Get().CreateRequest();
 
-	const float Timeout = GetDefault<UTheatreAgentSettings>()->TimeOut;
-	Request->SetTimeout(Timeout);
-	Request->SetActivityTimeout(Timeout);
-	Request->SetURL(GetDefault<UTheatreAgentSettings>()->ChatBackendUrl);
+	// Separate settings: a long-but-alive run (host heartbeating) must not hit a total cap, while a silent
+	// host is still cut off by the idle one.
+	const UTheatreAgentSettings* Settings = GetDefault<UTheatreAgentSettings>();
+	Request->SetTimeout(Settings->GetEffectiveTotalTimeOut());	// 0 = no total timer
+	Request->SetActivityTimeout(Settings->GetEffectiveIdleTimeOut());
+	Request->SetURL(Settings->ChatBackendUrl);
 	Request->SetVerb(TEXT("POST"));
 	Request->SetHeader(TEXT("Content-Type"), TEXT("application/json"));
 	Request->SetHeader(TEXT("Accept"), TEXT("application/x-ndjson"));
@@ -3036,16 +3124,48 @@ void STheatreViewportAgentChat::DispatchPrompt(const FString& Prompt, const TSha
 
 	TSharedPtr<FVPStreamState, ESPMode::ThreadSafe> State = MakeShared<FVPStreamState, ESPMode::ThreadSafe>();
 
+	TWeakPtr<STheatreViewportAgentChat> WeakSelf = StaticCastSharedRef<STheatreViewportAgentChat>(AsShared());
+	const uint32 Serial = ++RequestSerial;
+	bHeartbeatSeen = false;
+	BusyStartSeconds = FPlatformTime::Seconds();
+	ActiveRequest = Request;
+	TSharedPtr<bool, ESPMode::ThreadSafe> Cancelled = MakeShared<bool, ESPMode::ThreadSafe>(false);
+	ActiveCancelled = Cancelled;
+
 	Request->OnRequestProgress64().BindLambda(
-		[State](FHttpRequestPtr Req, uint64, uint64)
+		[WeakSelf, State, Serial, Cancelled](FHttpRequestPtr Req, uint64, uint64)
 		{
+			if (*Cancelled)
+			{
+				return;
+			}
+			TSharedPtr<STheatreViewportAgentChat> Live = WeakSelf.Pin();
+			if (Live.IsValid() && Live->RequestSerial != Serial)
+			{
+				return;	// abandoned by Stop
+			}
 			VPDrainAvailable(Req->GetResponse(), *State);
+			if (Live.IsValid() && State->bSawHeartbeat)
+			{
+				State->bSawHeartbeat = false;
+				Live->bHeartbeatSeen = true;
+			}
 		});
 
-	TWeakPtr<STheatreViewportAgentChat> WeakSelf = StaticCastSharedRef<STheatreViewportAgentChat>(AsShared());
 	Request->OnProcessRequestComplete().BindLambda(
-		[WeakSelf, State](FHttpRequestPtr, FHttpResponsePtr Response, bool bSuccess)
+		[WeakSelf, State, Serial, Cancelled](FHttpRequestPtr, FHttpResponsePtr Response, bool bSuccess)
 		{
+			if (*Cancelled)
+			{
+				return;	// stopped, or the panel closed; nothing may reach history
+			}
+			if (TSharedPtr<STheatreViewportAgentChat> Stale = WeakSelf.Pin())
+			{
+				if (Stale->RequestSerial != Serial)
+				{
+					return;	// the user stopped this request; CancelAgentRequest already reported it
+				}
+			}
 			VPDrainAvailable(Response, *State);
 			const FString Tail = State->PartialLine.TrimStartAndEnd();
 			if (!Tail.IsEmpty())
@@ -3076,6 +3196,8 @@ void STheatreViewportAgentChat::DispatchPrompt(const FString& Prompt, const TSha
 			if (TSharedPtr<STheatreViewportAgentChat> Live = WeakSelf.Pin())
 			{
 				Live->bIsAgentBusy = false;
+				Live->bHeartbeatSeen = false;
+				Live->ActiveRequest.Reset();
 
 				if (State->PendingClarification.IsValid())
 				{
@@ -3224,7 +3346,7 @@ void STheatreViewportAgentChat::StartStatusAnimation()
 	{
 		static const TCHAR Spinners[] = { TEXT('|'), TEXT('/'), TEXT('-'), TEXT('\\') };
 		TCHAR SpinStr[2] = { Spinners[StatusTextIndex % 4], TEXT('\0') };
-		const FString Display = CurrentBusyText.IsEmpty() ? TEXT("Thinking...") : CurrentBusyText;
+		const FString Display = GetBusyDisplayText();
 		StatusTextWidget->SetText(FText::FromString(FString(SpinStr) + TEXT("  ") + Display));
 	}
 }
@@ -3244,7 +3366,7 @@ EActiveTimerReturnType STheatreViewportAgentChat::TickStatusAnimation(double, fl
 	if (StatusTextWidget.IsValid())
 	{
 		TCHAR SpinStr[2] = { Spinner, TEXT('\0') };
-		const FString Display = CurrentBusyText.IsEmpty() ? TEXT("Thinking...") : CurrentBusyText;
+		const FString Display = GetBusyDisplayText();
 		StatusTextWidget->SetText(FText::FromString(FString(SpinStr) + TEXT("  ") + Display));
 	}
 	return EActiveTimerReturnType::Continue;

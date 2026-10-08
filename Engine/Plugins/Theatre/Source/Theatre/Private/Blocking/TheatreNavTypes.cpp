@@ -44,6 +44,7 @@ const TCHAR* LexToString(ETheatreNavGatherSkipReason InReason)
 	case ETheatreNavGatherSkipReason::ComponentUnresolved:         return TEXT("ComponentUnresolved");
 	case ETheatreNavGatherSkipReason::CollisionDataUnreadable:     return TEXT("CollisionDataUnreadable");
 	case ETheatreNavGatherSkipReason::AllTrianglesCulled:          return TEXT("AllTrianglesCulled");
+	case ETheatreNavGatherSkipReason::ExcludedAsCharacter:         return TEXT("ExcludedAsCharacter");
 	case ETheatreNavGatherSkipReason::DegenerateBounds:            return TEXT("DegenerateBounds");
 	case ETheatreNavGatherSkipReason::RenderGeometryFallback:      return TEXT("RenderGeometryFallback");
 	case ETheatreNavGatherSkipReason::DegenerateCollisionNoFallback: return TEXT("DegenerateCollisionNoFallback");

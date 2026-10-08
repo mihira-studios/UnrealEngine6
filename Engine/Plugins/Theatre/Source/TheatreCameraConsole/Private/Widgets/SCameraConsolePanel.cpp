@@ -1,5 +1,9 @@
 // Copyright Mihira Visual Labs Pvt Ltd.
 
+// DISABLED (Camera Console viewfinder redesign) -- see the matching #if 0 banner comment in
+// SCameraConsolePanel.h. Kept for revert; not part of the current build.
+#if 0
+
 #include "Widgets/SCameraConsolePanel.h"
 
 #include "CameraSensorDB.h"
@@ -18,6 +22,7 @@
 #include "CineCameraActor.h"
 #include "CineCameraComponent.h"
 #include "TimelineObjects/TheatreCameraTake.h"
+#include "TimelineObjects/TheatreVCamTake.h"
 #include "Systems/VCamTheatreBridgeFunctionLibrary.h"
 
 // Both of these are the PARALLEL task's files (task-prompt: "a parallel task is creating this
@@ -897,6 +902,7 @@ void SCameraConsolePanel::OnLocationComponentChanged(float NewValue, int32 Axis)
 		Direction = (Axis == 0) ? YawOnly.GetForwardVector() : YawOnly.GetRightVector();
 	}
 	CameraActor->SetActorLocation(CameraActor->GetActorLocation() + Direction * Delta);
+	FTheatreCameraConsoleModule::Get().NotifyCameraMovedByConsole(CameraActor.Get());
 }
 
 float SCameraConsolePanel::GetLocationSliderAnchor(int32 Axis) const
@@ -936,11 +942,12 @@ void SCameraConsolePanel::OnRotationComponentChanged(float NewValue, int32 Axis)
 	else if (Axis == 1) Rot.Yaw = NewValue;
 	else Rot.Roll = NewValue;
 	CameraActor->SetActorRotation(Rot);
+	FTheatreCameraConsoleModule::Get().NotifyCameraMovedByConsole(CameraActor.Get());
 }
 
 bool SCameraConsolePanel::IsRecording() const
 {
-	return UTheatreCameraTake::bIsRecording();
+	return UTheatreCameraTake::bIsRecording() || UTheatreVCamTake::IsRecording();
 }
 
 FReply SCameraConsolePanel::OnCommitPoseClicked()
@@ -1431,3 +1438,5 @@ bool SCameraConsolePanel::CanEnableAspectMattes() const
 }
 
 #undef LOCTEXT_NAMESPACE
+
+#endif // 0 -- SCameraConsolePanel disabled, see banner comment at top of file

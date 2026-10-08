@@ -1,15 +1,19 @@
-// Copyright Mihira Visual Labs Pvt Ltd
+﻿// Copyright Mihira Visual Labs Pvt Ltd
 // Created by: Srinath Sourirajan
 // Created on: 21/01/2026
 
 #include "Widgets/STakeRow.h"
 
+#include "Blocking/TheatreGenAnimEdit.h"
 #include "FTheatreAppStyle.h"
+#include "Misc/MessageDialog.h"
 #include "Systems/TheatreTimeline.h"
+#include "TimelineObjects/TheatreGenAnimTake.h"
 #include "TimelineObjects/TheatreShots.h"
 #include "Widgets/Layout/SBox.h"
 #include "Widgets/STheatreIconButton.h"
 #include "Widgets/STheatreOutlineRow.h"
+#include "Widgets/STimelineGenAnimSection.h"
 #include "Widgets/STimelineSection.h"
 #include "Widgets/STimelineTrackArea.h"
 #include "Widgets/STimeSlider.h"
@@ -20,6 +24,8 @@
 #include "Editor.h"
 
 #include "Framework/Application/SlateApplication.h"
+
+DEFINE_LOG_CATEGORY_STATIC(LogTheatreTakeRow, Log, All);
 
 STakeRow::STakeRow()
 	:Children(this)
@@ -135,7 +141,15 @@ void SOutlinerTakeRow::Construct(FArguments Args, UTheatreTakeBase* Take, TShare
 {
 	WeakTake = Take;
 	OnTakeDeleted = Args._OnTakeDeleted;
-	
+
+	// doc 55 5.3: a GenAnim row gets its own label ("<display or GenAnimTake>") and hides Add Section
+	// (a GenAnim take has no growable Sections array to add to -- BarSection is a fixed member, doc
+	// 55 PF2). The generic label/behavior is unchanged for every other take type.
+	UTheatreGenAnimTake* GenAnimTake = Cast<UTheatreGenAnimTake>(Take);
+	const FText RowLabel = GenAnimTake
+		? FText::FromString(GenAnimTake->GetDisplayName().IsEmpty() ? TEXT("GenAnimTake") : GenAnimTake->GetDisplayName())
+		: FText::FromString("Take");
+
 	ChildSlot
 	[
 		SNew(SBox)
@@ -144,7 +158,7 @@ void SOutlinerTakeRow::Construct(FArguments Args, UTheatreTakeBase* Take, TShare
 			SNew(STheatreOutlineRow)
 			.Icon(Take ? Take->GetIcon() : nullptr)
 			.IconColor(Take ? Take->GetIconColor() : FSlateColor())
-			.Label(FText::FromString("Take"))
+			.Label(RowLabel)
 			.Trailing()
 			[
 				SNew(SHorizontalBox)
@@ -167,7 +181,7 @@ void SOutlinerTakeRow::Construct(FArguments Args, UTheatreTakeBase* Take, TShare
 				.VAlign(EVerticalAlignment::VAlign_Center)
 				[
 					SNew(STheatreIconButton) // Add Section button
-					.Visibility(Take && !Take->AllowsManualSections() ? EVisibility::Collapsed : EVisibility::Visible)
+					.Visibility(Take && (GenAnimTake || !Take->AllowsManualSections()) ? EVisibility::Collapsed : EVisibility::Visible)
 					.bFlat(true)
 					.Width(24.f)
 					.Height(24.f)
@@ -202,15 +216,24 @@ void SOutlinerTakeRow::Construct(FArguments Args, UTheatreTakeBase* Take, TShare
 		});
 
 	TrackArea->AddLane(TakeRow);
-	
-	// Add sections if they already exist
-	Take->ForEachSection(
-		[this, Take](const FTheatreSectionBase& Section)
-		{
-			TakeRow->AddSection(SNew(STimelineSection, FStructView(Section.StaticStruct(), (uint8*)&Section))
-				.Icon(Take->GetIcon())
-				.IconColor(Take->GetIconColor()));
-		});
+
+	if (GenAnimTake)
+	{
+		// doc 55 PF2/5.3: ONE STimelineGenAnimSection -- not the generic STimelineSection path below,
+		// which cannot paint state hatching or a live BAKING progress fill.
+		TakeRow->AddSection(SNew(STimelineGenAnimSection, GenAnimTake));
+	}
+	else
+	{
+		// Add sections if they already exist
+		Take->ForEachSection(
+			[this, Take](const FTheatreSectionBase& Section)
+			{
+				TakeRow->AddSection(SNew(STimelineSection, FStructView(Section.StaticStruct(), (uint8*)&Section))
+					.Icon(Take->GetIcon())
+					.IconColor(Take->GetIconColor()));
+			});
+	}
 }
 
 SOutlinerTakeRow::~SOutlinerTakeRow()
@@ -230,9 +253,49 @@ TSharedPtr<STakeRow> SOutlinerTakeRow::GetTakeRow()
 
 FReply SOutlinerTakeRow::DeleteTake()
 {
+	// doc 55 5.3: a GenAnim take NEVER reaches UTheatreShots::RemoveTake (D16(14)/OD1 -- that path
+	// serialises into the shot .uasset and force-saves it). Routed through Edit::DeleteTake with a
+	// confirm dialog instead, verbatim per doc 55's own table cell.
+	if (UTheatreGenAnimTake* GenAnimTake = Cast<UTheatreGenAnimTake>(WeakTake.Get()))
+	{
+		UTheatreShots* ParentShot = GenAnimTake->GetParentShot();
+		if (!ParentShot)
+		{
+			return FReply::Handled();
+		}
+
+		const FString TakeLabel = GenAnimTake->GetDisplayName().IsEmpty() ? GenAnimTake->GetSlotName() : GenAnimTake->GetDisplayName();
+		const FText Message = FText::Format(
+			NSLOCTEXT("STakeRow", "DeleteGenAnimTakeConfirm",
+				"Delete GenAnimTake '{0}'? Its marks are deleted; bake caches stay on disk; if it is the active take its animation is unloaded and the layout is saved. This cannot be undone."),
+			FText::FromString(TakeLabel));
+		if (FMessageDialog::Open(EAppMsgType::YesNo, Message) != EAppReturnType::Yes)
+		{
+			return FReply::Handled();
+		}
+
+		const FString TakePath = GenAnimTake->GetTakePath();
+		FSimpleDelegate OnDeletedCopy = OnTakeDeleted;
+		TheatreGenAnim::Edit::DeleteTake(ParentShot, TakePath,
+			FOnTheatreGenAnimEditDone::CreateLambda([OnDeletedCopy, TakePath](const FTheatreGenAnimEditResult& Result)
+			{
+				// OnTakeDeleted only fires on success (doc 55 5.3): a refused delete must not make the
+				// row's owning list think the take is gone when USD still has it.
+				if (Result.bOk)
+				{
+					OnDeletedCopy.ExecuteIfBound();
+				}
+				else
+				{
+					UE_LOG(LogTheatreTakeRow, Error, TEXT("DeleteTake: %s: %s"), *TakePath, *Result.Error);
+				}
+			}));
+		return FReply::Handled();
+	}
+
 	WeakTake->GetParentShot()->RemoveTake(WeakTake.Get());
 	OnTakeDeleted.ExecuteIfBound();
-	
+
 	return FReply::Handled();
 }
 
@@ -251,6 +314,26 @@ const FSlateBrush* SOutlinerTakeRow::GetActiveIcon() const
 
 FReply SOutlinerTakeRow::ActivateTake() const
 {
+	// doc 55 5.3: a GenAnim take NEVER reaches UTheatreShots::ActivateTakeForPrim (D16(14)/OD1 -- that
+	// path is a warning no-op on a GenAnimTake anyway and force-saves the shot). Routed through the
+	// dedicated TheatreGenAnim::ActivateTake instead; clicking an already-active take is a no-op.
+	if (UTheatreGenAnimTake* GenAnimTake = Cast<UTheatreGenAnimTake>(WeakTake.Get()))
+	{
+		if (GenAnimTake->IsTakeActive())
+		{
+			return FReply::Handled();
+		}
+		if (UTheatreShots* ParentShot = GenAnimTake->GetParentShot())
+		{
+			FString Error;
+			if (!TheatreGenAnim::ActivateTake(ParentShot, GenAnimTake->GetTakePath(), Error))
+			{
+				UE_LOG(LogTheatreTakeRow, Error, TEXT("ActivateTake: %s"), *Error);
+			}
+		}
+		return FReply::Handled();
+	}
+
 	if (WeakTake->IsValidLowLevel() && WeakTake->GetParentShot())
 	{
 		WeakTake->GetParentShot()->ActivateTakeForPrim(WeakTake.Get(), WeakTake->GetParentPrimPath());
@@ -260,6 +343,13 @@ FReply SOutlinerTakeRow::ActivateTake() const
 
 FReply SOutlinerTakeRow::AddSection() const
 {
+	// doc 55 5.3: GenAnim -> return Handled, nothing (the button is collapsed anyway; this guard
+	// covers any other path that could still reach GetSectionMutable(AddSection()) == GetSectionMutable(INDEX_NONE)).
+	if (Cast<UTheatreGenAnimTake>(WeakTake.Get()))
+	{
+		return FReply::Handled();
+	}
+
 	if (WeakTake.IsValid())
 	{
 		// A take can refuse the add (a waypoint take while inactive); there is then no section to show.
@@ -273,7 +363,7 @@ FReply SOutlinerTakeRow::AddSection() const
 			.Icon(WeakTake->GetIcon())
 			.IconColor(WeakTake->GetIconColor()));
 	}
-	
+
 	return FReply::Handled();
 }
 
@@ -295,14 +385,26 @@ void SOutlinerShotsRow::Construct(FArguments Args, TSharedPtr<STimelineTrackArea
 		
 		WeakScene = TSS->GetScene();
 	}
-	
+
+	// A NULL SCENE IS A SUPPORTED STATE HERE, AND IT WAS NOT.
+	//
+	// LoadScene() above legitimately fails - launch without the MVL context and it bails at
+	// TheatreTimeline.cpp:434 with "Context hasn't been set properly. Please launch via mvlShell."
+	// WeakScene is then null, and the dereference below took the ENTIRE EDITOR down with an access
+	// violation reading 0x48, ~30s into startup, from inside a widget constructor. Observed
+	// 2026-09-22. A timeline panel that cannot name its scene should render saying so; it must not
+	// be able to kill the process that owns it.
+	const FText SceneLabel = WeakScene.IsValid()
+		? FText::FromString(WeakScene->GetSceneName().ToString())
+		: NSLOCTEXT("Theatre", "NoSceneLoaded", "(no scene loaded)");
+
 	ChildSlot
 	[
 		SNew(SBox)
 		.Padding(FMargin(20.f, 0.f, 0.f, 0.f))
 		[
 			SNew(STheatreOutlineRow)
-			.Label(FText::FromString(WeakScene->GetSceneName().ToString()))
+			.Label(SceneLabel)
 			.Trailing()
 			[
 				SNew(STheatreIconButton) // Add Shots Button
@@ -337,6 +439,13 @@ void SOutlinerShotsRow::RefreshRow()
 {
 	TakeRow->ClearAllSections();
 	
+	// Same guard, same reason - RefreshRow runs from Construct and again on every scene change,
+	// so it reaches a null WeakScene by exactly the route Construct does.
+	if (!WeakScene.IsValid())
+	{
+		return;
+	}
+
 	if (UTheatreTimeline* TSS = GEditor->GetEditorSubsystem<UTheatreTimeline>())
 	{
 		TArray<TObjectPtr<UTheatreShots>> Shots = WeakScene->GetShots();

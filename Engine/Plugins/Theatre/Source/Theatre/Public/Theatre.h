@@ -1,4 +1,4 @@
-// Copyright Epic Games, Inc. All Rights Reserved.
+﻿// Copyright Epic Games, Inc. All Rights Reserved.
 
 #pragma once
 
@@ -58,4 +58,22 @@ private:
 	// Part 0a of the blocking worklist: the ADR 32 D4 polyline-drive spike.
 	TSharedPtr<class FAutoConsoleCommand> NavDriveConsoleCmd;
 	TSharedPtr<class FAutoConsoleCommand> NavDriveAbortConsoleCmd;
+
+	// Formation measurement (baseline for ADR 35 D2). See Blocking/TheatreNavGroup.h.
+	TSharedPtr<class FAutoConsoleCommand> NavGroupAddConsoleCmd;
+	TSharedPtr<class FAutoConsoleCommand> NavGroupClearConsoleCmd;
+	TSharedPtr<class FAutoConsoleCommand> NavGroupListConsoleCmd;
+	TSharedPtr<class FAutoConsoleCommand> NavGroupSolveConsoleCmd;
+	TSharedPtr<class FAutoConsoleCommand> NavGroupStashConsoleCmd;
+	TSharedPtr<class FAutoConsoleCommand> NavGroupFromWorldConsoleCmd;
+	TSharedPtr<class FAutoConsoleCommand> NavMarkAddConsoleCmd;
+	TSharedPtr<class FAutoConsoleCommand> NavMarkFromPrimConsoleCmd;
+	TSharedPtr<class FAutoConsoleCommand> NavMarkNudgeConsoleCmd;
+	TSharedPtr<class FAutoConsoleCommand> NavMarkActionConsoleCmd;
+	TSharedPtr<class FAutoConsoleCommand> NavMarkListConsoleCmd;
+	TSharedPtr<class FAutoConsoleCommand> NavMarkClearConsoleCmd;
+	TSharedPtr<class FAutoConsoleCommand> NavGroupDriveConsoleCmd;
+	TSharedPtr<class FAutoConsoleCommand> NavGroupDriveAbortConsoleCmd;
+	TSharedPtr<class FAutoConsoleCommand> NavGroupClearDrawConsoleCmd;
+	TSharedPtr<class FAutoConsoleCommand> NavDeferredConsoleCmd;
 };

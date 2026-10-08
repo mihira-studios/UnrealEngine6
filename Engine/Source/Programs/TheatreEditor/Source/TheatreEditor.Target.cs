@@ -36,7 +36,8 @@ public class TheatreEditorTarget : TargetRules
 
 		// Explicit allowlist ON TOP of the default engine-plugin baseline enabled above.
 		// With bAllowEnginePluginsEnabledByDefault=true, EnabledByDefault engine plugins are
-		// already compiled in; this list adds the plugins that are NOT EnabledByDefault
+		// already compiled in — compiled, NOT mounted: the .uproject's
+		// DisableEnginePluginsByDefault keeps them unmounted unless listed. This list adds the plugins that are NOT EnabledByDefault
 		// (USDMultiUser, USDImporterMDL, CameraCalibration(ML), Mover*, ...),
 		// plus the studio Theatre plugin and PythonScriptPlugin. Listing default plugins here
 		// too (USDCore, Theatre) is harmless and explicit.
@@ -137,6 +138,52 @@ public class TheatreEditorTarget : TargetRules
 			"UAFWarping",
 			"GameplayTagsToolset",
 			"CurveExpression",
+		});
+
+		// --------------------------------------------------------------------
+		// TheatreLocomotion's CONTENT dependencies — plugins its assets import
+		// /Script/ packages from, which the .uplugin above does not declare.
+		//
+		// Most of these are EnabledByDefault:true, and that does NOT make them
+		// arrive: TheatreEditor.uproject sets DisableEnginePluginsByDefault, so an
+		// EnabledByDefault engine plugin is compiled (bAllowEnginePluginsEnabledByDefault)
+		// but never MOUNTED unless something names it. The failure is not a missing
+		// asset, it is an assert at PostLoad: without /Script/AnimationData every
+		// UAnimSequence loses its data-model subobject and trips
+		// AnimSequenceBase.cpp:130 ("no data model found past upgrade object version").
+		//
+		// This set was derived, not guessed (2026-09-23): every /Script/<Module>
+		// string across all 3054 payload .uasset/.umap files, mapped to its owning
+		// plugin, minus the plugins the log shows mounted. Re-derive it when a new
+		// payload is cut — a crash names only the FIRST asset it hits.
+		EnablePlugins.AddRange(new string[]
+		{
+			"AnimationData",        // AnimSequence data model — the AnimSequenceBase.cpp:130 assert
+			"PropertyAccessNode",   // ABP property-access nodes
+			"Metasound",
+			"IKRig",
+			"ControlRigSpline",
+			"FullBodyIK",           // PBIK
+			"PhysicsControl",
+			"RigLogic",
+			"ChaosCloth",
+			"EngineCameras",
+			"GameplayInteractions",
+		});
+
+		// --------------------------------------------------------------------
+		// Shot Render (plan 61 P1.1). The render child is the stock UnrealEditor
+		// and gets these through Theatre.uplugin's plugin dependencies. Theatre.exe
+		// needs them listed HERE as well, because its project disables engine plugins
+		// by default: compiled is not mounted (see the block comment above). The
+		// TheatreRender module (UncookedOnly) loads in this shell too, for the render
+		// settings and the manifest writer, and links MovieRenderPipelineCore.
+		//   MovieRenderPipeline         -> MovieRenderPipelineCore / RenderPasses (graph, EXR writer)
+		//   MoviePipelineMaskRenderPass -> Object-ID / Cryptomatte pass (S4, deferred; doc 63)
+		EnablePlugins.AddRange(new string[]
+		{
+			"MovieRenderPipeline",
+			"MoviePipelineMaskRenderPass",
 		});
 
 		// Lumen / RTGI and the rest of the deferred renderer are part of the core

@@ -81,6 +81,9 @@ private:
 	/** End the session when the shot that owns the edited take is no longer the one loaded. */
 	void HandleShotLoaded(class UTheatreShots* Shot);
 
+	/** End the session when the shot is exited to scene view / set design. */
+	void HandleShotUnloaded(class UTheatreShots* Shot);
+
 	/** Show the ghost when exactly one waypoint handle is selected, hide it otherwise. */
 	void HandleEditorSelectionChanged(UObject* SelectionObject);
 
@@ -151,6 +154,7 @@ private:
 	FDelegateHandle TakeRemovedHandle;
 	FDelegateHandle ActiveStateChangedHandle;
 	FDelegateHandle ShotLoadedHandle;
+	FDelegateHandle ShotUnloadedHandle;
 
 	bool bPlacementArmed = false;
 };

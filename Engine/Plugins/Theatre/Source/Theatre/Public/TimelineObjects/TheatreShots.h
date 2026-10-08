@@ -14,6 +14,8 @@ class ACineCameraActor;
 
 class ACameraActor;
 
+class UTheatreGenAnimTake;
+
 DECLARE_MULTICAST_DELEGATE_OneParam(FPrimDelegate, FName /*Prim*/)
 /**
  * The container for a Theatre Shot. This contains the information on the takes
@@ -46,6 +48,31 @@ public:
 	/* Store of camera takes */
 	UPROPERTY(EditAnywhere, Instanced, Category="Shot")
 	TArray<TObjectPtr<UTheatreTakeBase>> CameraTakes;
+
+	/**
+	 * The doc 53 Phase C GenAnimTake projection holder (doc 54 Option C / orchestrator decision OD7).
+	 * GUID-keyed (each UTheatreGenAnimTake's own take_id) so a UObject's identity survives a refresh --
+	 * a future Phase F card can hold a TWeakObjectPtr to one across a RefreshProjection call, the same
+	 * pattern UTheatreWaypointEditorSubsystem::ActiveTake already uses.
+	 *
+	 * TRANSIENT AND NEVER SERIALIZED, DELIBERATELY (D2: USD is the source of truth; this is a
+	 * projection, rebuilt wholesale from USD every time TheatreGenAnim::RefreshProjection runs). Cleared
+	 * on PostLoad/PostDuplicate (a naive duplicate would otherwise SHARE the objects with the original)
+	 * and on shot exit (TheatreGenAnim::OnShotUnloaded). GenAnimTake objects here are NEVER added to
+	 * ActorTakes/CameraTakes above -- doing so would serialise bake state into this shot's .uasset via
+	 * SaveShot, which D2/D16(14) forbid. Managed entirely by the TheatreGenAnim:: free functions in
+	 * TheatreGenAnimTake.h/.cpp; UTheatreShots itself never mutates this map directly.
+	 *
+	 * NonTransactional as well as Transient: the undo transactor records Transient properties anyway, so
+	 * undoing any unrelated shot->Modify() (AddActor, other take types) would roll this projection back to
+	 * a stale snapshot - takes vanishing or deleted ones resurrecting. GenAnim undo lives in TheatreGenAnimEdit.
+	 */
+	UPROPERTY(Transient, NonTransactional)
+	TMap<FGuid, TObjectPtr<UTheatreGenAnimTake>> GenAnimTakes;
+
+	/** Broadcast once per TheatreGenAnim::RefreshProjection call, after GenAnimTakes has settled. For
+	 *  the future Phase F card; no subscriber exists yet. */
+	FSimpleMulticastDelegate OnGenAnimTakesChanged;
 
 	UPROPERTY(EditAnywhere, Category="Shot")
 	FFrameNumber StartFrame = 0;
@@ -80,9 +107,22 @@ public:
 	const TArray<TObjectPtr<UTheatreTakeBase>>* FindTakesForPrim(const FString& Prim) const;
 	const TArray<TObjectPtr<UTheatreTakeBase>>* FindTakesForCamera(const FString& CameraPrim) const;
 	
+	//~ UObject
+	/** GenAnimTakes is Transient and should already come back empty from a normal disk load, but a
+	 *  defensive clear here costs nothing and documents the OD7 invariant explicitly at the one place
+	 *  that would matter if that ever stopped being true. */
+	virtual void PostLoad() override;
+
+	/** A naive duplicate of this data asset would otherwise SHARE the projected GenAnimTake UObjects
+	 *  with the original (Transient does not by itself stop UObject duplication from copying a
+	 *  pointer/map verbatim) -- cleared here so a duplicated shot starts with an empty projection and
+	 *  rebuilds it on its own next load/reconcile, per OD7. */
+	virtual void PostDuplicate(bool bDuplicateForPIE) override;
+	//~ End UObject
+
 	/* What happens when this shot is opened/loaded in the Theatre Timeline */
 	virtual void OnShotLoad();
-	
+
 	/* What happens when the shot is unloaded */
 	virtual void OnShotUnload();
 	
@@ -95,7 +135,8 @@ public:
 	/* Fetch the given prim's location and rotation */
 	virtual void GetPrimTransforms(const FString& PrimPath, FVector& OutLocation, FRotator& OutRotation);
 	
-	void AddTakeForPrim(const FString& PrimPath, TSubclassOf<UTheatreTakeBase> TakeType, bool bIsCamera);
+	/* Create, register and activate a new (empty) take for PrimPath. Returns the new take. */
+	UTheatreTakeBase* AddTakeForPrim(const FString& PrimPath, TSubclassOf<UTheatreTakeBase> TakeType, bool bIsCamera);
 	void RemoveTake(UTheatreTakeBase* Take);
 	
 	void SaveShot();
@@ -105,6 +146,23 @@ public:
 	void SetActiveCameraActor(const FString& CameraPrim);
 	const FString& GetActiveCamera() const;
 	ACameraActor* GetActiveCameraActor() const;
+
+	/** Per explicit user request: on shot load, every camera with NO TAKE AT ALL for this shot
+	 *  (FindTakesForCamera empty/null) gets Focus Method defaulted to Manual and Focus Distance to a
+	 *  sane in-focus value (250m). Gated on Theatre's own take bookkeeping, not on USD's focusDistance
+	 *  attribute being unauthored (an earlier version checked HasAuthoredValue() instead, and was
+	 *  unreliable: deleting a Controller/VCam take only DEACTIVATES its USD sublayer -- RemoveTake ->
+	 *  RemoveAnimationPayload -> UTheatreStatics::DeactivateTake -- it does not evict it, so a deleted
+	 *  take's baked focusDistance data could remain composed/authored even with zero takes left,
+	 *  leaving the camera stuck blurry with no way for HasAuthoredValue() to ever see "no data" again).
+	 *  Focus Method itself has no USD-native persistence at all (Tracking/Manual is a
+	 *  UCineCameraComponent-only concept, no matching USD Camera schema attribute), so it's defaulted
+	 *  alongside Focus Distance under the same "no take" condition rather than checked independently.
+	 *  Public and called explicitly from UTheatreTimeline::LoadShot, AFTER SyncMissingPrimsToShot/
+	 *  EnsureBoundToStage -- NOT from inside OnShotLoad itself, which runs too early in the load
+	 *  sequence (before this shot's camera actors are guaranteed to exist post-resync) and caused
+	 *  instability when this lived there previously. */
+	void FixUpDegenerateCameraFocusDistances();
 	
 	/*UFUNCTION()
 	void OnTimeChanged(FFrameNumber PrevFrame, FFrameNumber NewFrame);*/
