@@ -696,7 +696,7 @@ void FCameraLiveOperationContext::ApplyMovementAndRotation(float DeltaTime)
 
 	const FVector OldActorLocation = Actor->GetActorLocation(); // captured for the dolly-zoom distance ratio below
 	FVector NewLocation = OldActorLocation;
-	if (bHorizontalMovement)
+	if (!State->bLocalMovement) // default: world ground plane, camera heading (see FCameraConsoleState::bLocalMovement)
 	{
 		const FRotator YawOnly(0.f, Rot.Yaw, 0.f); // this frame's new yaw, matching the pre-clamp behavior AddActorWorldOffset/AddActorLocalOffset had (rotation is set before position is touched)
 		const FVector Forward = YawOnly.RotateVector(FVector::ForwardVector);
@@ -1048,10 +1048,11 @@ bool FCameraLiveOperationContext::HandleKeyDownEvent(FSlateApplication& SlateApp
 		return true;
 	}
 
-	// Horizontal-movement-lock toggle (Share) -- unchanged, verbatim.
+	// Share: toggles Local Movement (State->bLocalMovement, also on the Shot sheet) -- default off,
+	// i.e. Dolly/Truck on the world ground plane.
 	if (Key == EKeys::Gamepad_Special_Left && !InKeyEvent.IsRepeat())
 	{
-		bHorizontalMovement = !bHorizontalMovement;
+		State->bLocalMovement = !State->bLocalMovement;
 		return true;
 	}
 

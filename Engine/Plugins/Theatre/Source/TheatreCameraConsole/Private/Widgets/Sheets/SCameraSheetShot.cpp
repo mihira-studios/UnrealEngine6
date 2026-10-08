@@ -20,6 +20,15 @@
 
 #define LOCTEXT_NAMESPACE "SCameraSheetShot"
 
+void SCameraSheetShot::Tick(const FGeometry& AllottedGeometry, const double InCurrentTime, const float InDeltaTime)
+{
+	SCompoundWidget::Tick(AllottedGeometry, InCurrentTime, InDeltaTime);
+	if (LocalMovementToggle.IsValid() && State.IsValid() && LocalMovementToggle->IsToggled() != State->bLocalMovement)
+	{
+		LocalMovementToggle->SetToggled(State->bLocalMovement, /*bBroadcast*/ false);
+	}
+}
+
 void SCameraSheetShot::Construct(const FArguments& InArgs, TSharedRef<FCameraConsoleState> InState)
 {
 	State = InState;
@@ -36,6 +45,27 @@ void SCameraSheetShot::Construct(const FArguments& InArgs, TSharedRef<FCameraCon
 		+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 0.f, 0.f, 12.f)
 		[
 			Cards
+		]
+		// Controller movement space (FCameraConsoleState::bLocalMovement), right under the shot types so
+		// it's in view without scrolling: off = world ground plane (default), on = the stick moves the
+		// camera exactly where it points. The gamepad Share button flips it too.
+		+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 0.f, 0.f, 4.f)
+		[
+			SNew(STextBlock)
+			.Text(LOCTEXT("MovementLabel", "MOVEMENT"))
+			.Font(FTheatreAppStyle::Get().GetFontStyle("Theatre.Font.Small"))
+			.ColorAndOpacity(FSlateColor(FTheatreAppStyle::Get().GetColor("Theatre.Colours.TextMuted")))
+		]
+		+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 0.f, 0.f, 12.f)
+		[
+			SAssignNew(LocalMovementToggle, STheatreIconToggleButton)
+			.bFlat(true)
+			.Width(0.f)
+			.Height(32.f)
+			.CornerRadius(8.f)
+			.Label(LOCTEXT("LocalMovement", "Local Movement (stick moves where the camera points)"))
+			.bIsToggled(State->bLocalMovement)
+			.OnToggled_Lambda([this](bool bNewValue) { State->bLocalMovement = bNewValue; })
 		]
 		+ SVerticalBox::Slot().AutoHeight()
 		[
