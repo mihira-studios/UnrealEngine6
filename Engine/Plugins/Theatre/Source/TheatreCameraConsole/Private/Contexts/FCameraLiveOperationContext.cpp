@@ -375,6 +375,15 @@ void FCameraLiveOperationContext::ApplyFocusLockDistance(float DeltaTime)
 		State->FocusRackTarget = nullptr;
 		State->bFocusRackPrimed = true;
 	}
+	// Target out of frame (or behind the camera): HOLD focus where it is instead of following it -- re-driven
+	// each tick so the hold survives camera moves. Forgetting FocusRackTarget makes its return go through
+	// the retarget path below: output continuous, then racks (Smooth Focus) / snaps back onto the target.
+	if (!IsPointInCameraFrame(CineCamera, Origin))
+	{
+		State->FocusRackTarget = nullptr;
+		DriveTrackingFocusAtDistance(CineCamera, State->FocusRackLastOutput);
+		return;
+	}
 	if (State->FocusRackTarget.Get() != Target)
 	{
 		// Target switch (or first engaged tick): re-express the offset against the NEW target so the

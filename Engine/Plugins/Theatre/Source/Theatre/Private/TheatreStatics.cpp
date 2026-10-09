@@ -539,6 +539,68 @@ void UTheatreStatics::CaptureCineIntrinsics(FTransformInfo& Info, const UCineCam
 	Info.SensorVerticalOffset   = Cine->Filmback.SensorVerticalOffset;
 }
 
+void UTheatreStatics::CaptureTimedPose(FTheatreTimedPose& Pose, const USceneComponent* Camera, const UCineCameraComponent* Cine)
+{
+	const USceneComponent* Source = Cine ? Cine : Camera;
+	if (!Source)
+	{
+		return;
+	}
+	Pose.Location = Source->GetComponentLocation();
+	Pose.Rotation = Source->GetComponentQuat();
+	if (Cine)
+	{
+		Pose.FocusDistance = Cine->FocusSettings.ManualFocusDistance;
+		Pose.FocalLength = Cine->CurrentFocalLength;
+		Pose.Aperture = Cine->CurrentAperture;
+		Pose.SensorWidth = Cine->Filmback.SensorWidth;
+		Pose.SensorHeight = Cine->Filmback.SensorHeight;
+		Pose.SensorHorizontalOffset = Cine->Filmback.SensorHorizontalOffset;
+		Pose.SensorVerticalOffset = Cine->Filmback.SensorVerticalOffset;
+	}
+}
+
+void UTheatreStatics::ResampleTimedPoses(const TArray<FTheatreTimedPose>& Samples, TMap<FFrameNumber, FTransformInfo>& Out, int32 ShotStartFrame)
+{
+	Out.Reset();
+	if (Samples.Num() == 0)
+	{
+		return;
+	}
+	// CeilToInt (not Round): a first sample a hair after a frame must not claim the frame before it.
+	int32 FirstFrame = FMath::CeilToInt32(Samples[0].TimeCode - UE_KINDA_SMALL_NUMBER);
+	if (ShotStartFrame != INDEX_NONE && ShotStartFrame < FirstFrame && Samples[0].TimeCode - ShotStartFrame < 2.0)
+	{
+		FirstFrame = ShotStartFrame; // clamps to the first sample's pose (Alpha 0 below)
+	}
+	const int32 LastFrame = FMath::Max(FirstFrame, FMath::FloorToInt32(Samples.Last().TimeCode + UE_KINDA_SMALL_NUMBER));
+
+	int32 Index = 0;
+	for (int32 Frame = FirstFrame; Frame <= LastFrame; ++Frame)
+	{
+		while (Index + 1 < Samples.Num() && Samples[Index + 1].TimeCode <= Frame)
+		{
+			++Index;
+		}
+		const FTheatreTimedPose& A = Samples[Index];
+		const FTheatreTimedPose& B = Samples[FMath::Min(Index + 1, Samples.Num() - 1)];
+		const double Span = B.TimeCode - A.TimeCode;
+		const float Alpha = Span > UE_KINDA_SMALL_NUMBER ? (float)FMath::Clamp((Frame - A.TimeCode) / Span, 0.0, 1.0) : 0.f;
+
+		FTransformInfo Info;
+		Info.Location = FMath::Lerp(A.Location, B.Location, Alpha);
+		Info.Rotation = FQuat::Slerp(A.Rotation, B.Rotation, Alpha).GetNormalized().Rotator();
+		Info.FocusDistance = FMath::Lerp(A.FocusDistance, B.FocusDistance, Alpha);
+		Info.FocalLength = FMath::Lerp(A.FocalLength, B.FocalLength, Alpha);
+		Info.Aperture = FMath::Lerp(A.Aperture, B.Aperture, Alpha);
+		Info.SensorWidth = FMath::Lerp(A.SensorWidth, B.SensorWidth, Alpha);
+		Info.SensorHeight = FMath::Lerp(A.SensorHeight, B.SensorHeight, Alpha);
+		Info.SensorHorizontalOffset = FMath::Lerp(A.SensorHorizontalOffset, B.SensorHorizontalOffset, Alpha);
+		Info.SensorVerticalOffset = FMath::Lerp(A.SensorVerticalOffset, B.SensorVerticalOffset, Alpha);
+		Out.Add(FFrameNumber(Frame), Info);
+	}
+}
+
 TMap<FString, TMap<int32, float>> UTheatreStatics::BuildCameraIntrinsicTracks(
 	const TMap<FFrameNumber, FTransformInfo>& Recorded, const TArray<FFrameNumber>& Keys)
 {

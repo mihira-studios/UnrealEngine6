@@ -277,6 +277,26 @@ inline bool IsLensFocusTracking(const FCameraConsoleState& State)
  *  RelativeOffset is a WORLD point on the camera's forward axis at DistanceCm -- which
  *  GetDesiredFocusDistance resolves back to exactly DistanceCm (same axis-projected depth). Stateless,
  *  so shared here like ApplyStickDeadZone rather than duplicated per context. */
+/** True if WorldPoint is inside the camera's frame (its sensor's field of view), not behind it. Focus
+ *  Lock holds focus while its target is out of frame (by request: a target leaving the shot used to drag
+ *  focus with it, softening everything still in frame -- or snap it to 0 once behind the camera). */
+inline bool IsPointInCameraFrame(const UCineCameraComponent* Cine, const FVector& WorldPoint)
+{
+	if (!Cine)
+	{
+		return false;
+	}
+	const FVector Local = Cine->GetComponentTransform().InverseTransformPositionNoScale(WorldPoint);
+	if (Local.X <= KINDA_SMALL_NUMBER)
+	{
+		return false; // at or behind the lens
+	}
+	const float HalfH = FMath::DegreesToRadians(FMath::Clamp(Cine->FieldOfView, 1.f, 179.f) * 0.5f);
+	const float TanH = FMath::Tan(HalfH);
+	const float TanV = TanH / FMath::Max(Cine->AspectRatio, 0.01f);
+	return FMath::Abs(Local.Y) <= Local.X * TanH && FMath::Abs(Local.Z) <= Local.X * TanV;
+}
+
 inline void DriveTrackingFocusAtDistance(UCineCameraComponent* Cine, float DistanceCm)
 {
 	Cine->FocusSettings.FocusMethod = ECameraFocusMethod::Tracking;
