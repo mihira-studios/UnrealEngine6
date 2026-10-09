@@ -1096,10 +1096,9 @@ void UTheatreWaypointTake::Evaluate(FFrameNumber CurrentFrame) const
 /*
  * Records the prim's motion while the timeline plays, then writes it out as a USD take.
  *
- * Samples the CURVE rather than reading the actor back: UTheatreTimeline::Tick broadcasts
- * OnTheatreTimeChanged before it calls DispatchEvaluations, so an actor read here would return the
- * previous frame's position. Rotation comes from the curve too on a section that drives it, and
- * from the actor as-is on one that does not.
+ * Samples the CURVE rather than reading the actor back, so the recorded path is the authored one
+ * regardless of what else posed the actor this frame. Rotation comes from the curve too on a
+ * section that drives it, and from the actor as-is on one that does not.
  */
 class FWaypointCaptureWorker
 {

@@ -72,38 +72,6 @@ void UTheatreTimeline::Tick(float DeltaTime)
 	const float FixedStep = (1.f / TargetFrameRate) / FMath::Max(PlayRate, KINDA_SMALL_NUMBER);
 	TrackedDeltaTime += DeltaTime;
 
-	// Per explicit user report ("when Follow is enabled and I hit recording, nothing happens when
-	// I play the recording after... I want the timeline to play the animations when I hit
-	// recording"): re-evaluates the stage at TimeCode, but shields whichever actor is actively
-	// being recorded (if any) from having ITS OWN gamepad-driven pose stomped by this same call --
-	// shared by both call sites below (the per-fixed-step integer update inside the loop, and the
-	// post-loop fractional one) so the recording camera is protected identically either way, and
-	// everything ELSE (characters, other cameras) always animates normally regardless of recording.
-	auto RefreshStageTime = [this](float TimeCode)
-	{
-		if (!CurrentUsdStage)
-		{
-			return;
-		}
-		AActor* RecordingCameraActor = UTheatreCameraTake::GetRecordingCameraActor();
-		TOptional<FVector> CachedLocation;
-		TOptional<FRotator> CachedRotation;
-		if (RecordingCameraActor)
-		{
-			CachedLocation = RecordingCameraActor->GetActorLocation();
-			CachedRotation = RecordingCameraActor->GetActorRotation();
-		}
-
-		CurrentUsdStage->SetTime(TimeCode);
-		LastEvaluatedTimeCode = TimeCode;
-
-		if (RecordingCameraActor && CachedLocation.IsSet())
-		{
-			RecordingCameraActor->SetActorLocation(CachedLocation.GetValue());
-			RecordingCameraActor->SetActorRotation(CachedRotation.GetValue());
-		}
-	};
-
 	// Fixed step advancement
 	while (TrackedDeltaTime >= FixedStep)
 	{
@@ -126,7 +94,7 @@ void UTheatreTimeline::Tick(float DeltaTime)
 		// (FCameraCaptureWorker no longer samples on this broadcast -- it now samples once per render
 		// frame at OnEndFrame against GetLastEvaluatedTimeCode(); see FCameraCaptureWorker::SampleCamera.
 		// Other OnTheatreTimeChanged listeners, e.g. FVCamCaptureWorker, still rely on this ordering.)
-		RefreshStageTime(CurrentFrame.Value);
+		ApplyFrame(CurrentFrame.Value);
 
 		OnTheatreTimeChanged.Broadcast(PreviousFrame, CurrentFrame);
 		if (CurrentFrame >= EndFrame)
@@ -134,10 +102,6 @@ void UTheatreTimeline::Tick(float DeltaTime)
 			Pause();
 			break;
 		}
-
-		ApplyFrame();
-		// Dispatch playback evaluations for baked actors
-		DispatchEvaluations(CurrentFrame);
 	}
 
 	// Per explicit user report ("camera movement appears smooth but the animated character is
@@ -154,26 +118,55 @@ void UTheatreTimeline::Tick(float DeltaTime)
 	// USD linearly interpolates a time-sampled attribute between its bracketing keys for any
 	// non-integer UsdTimeCode, so the character's position now advances smoothly at render rate
 	// instead of stepping at 24fps. CurrentFrame itself, and everything keyed off the discrete
-	// OnTheatreTimeChanged broadcast above (recording, DispatchEvaluations, the EndFrame/Pause
-	// check), is completely unaffected -- only the stage's OWN time-evaluation cadence changes.
+	// OnTheatreTimeChanged broadcast above (recording, the EndFrame/Pause check), is completely
+	// unaffected -- only the stage's OWN time-evaluation cadence changes. Goes through ApplyFrame so
+	// takes re-apply at CurrentFrame after the stage moves, as on every other path.
 	// Skip if EndFrame just paused playback so the stage lands exactly on EndFrame's integer time
 	// with no fractional overshoot.
 	if (CurrentPlaybackState == ETheatrePlaybackState::Playing)
 	{
 		const float FractionalFrame = CurrentFrame.Value + (TrackedDeltaTime / FixedStep);
-		RefreshStageTime(FractionalFrame);
+		ApplyFrame(FractionalFrame);
 	}
 }
 
-void UTheatreTimeline::ApplyFrame()
+void UTheatreTimeline::ApplyFrame(float StageTimeCode)
 {
-	if (CurrentUsdStage)
-	{
-		CurrentUsdStage->SetTime(CurrentFrame.Value);
-	}
+	RefreshStageTime(StageTimeCode);
 
 	// Dispatch playback evaluations for baked actors
 	DispatchEvaluations(CurrentFrame);
+}
+
+void UTheatreTimeline::RefreshStageTime(float TimeCode)
+{
+	// Per explicit user report ("when Follow is enabled and I hit recording, nothing happens when
+	// I play the recording after... I want the timeline to play the animations when I hit
+	// recording"): re-evaluates the stage at TimeCode, but shields whichever actor is actively
+	// being recorded (if any) from having ITS OWN gamepad-driven pose stomped by this same call,
+	// so the recording camera is protected identically on every path, and everything ELSE
+	// (characters, other cameras) always animates normally regardless of recording.
+	if (!CurrentUsdStage)
+	{
+		return;
+	}
+	AActor* RecordingCameraActor = UTheatreCameraTake::GetRecordingCameraActor();
+	TOptional<FVector> CachedLocation;
+	TOptional<FRotator> CachedRotation;
+	if (RecordingCameraActor)
+	{
+		CachedLocation = RecordingCameraActor->GetActorLocation();
+		CachedRotation = RecordingCameraActor->GetActorRotation();
+	}
+
+	CurrentUsdStage->SetTime(TimeCode);
+	LastEvaluatedTimeCode = TimeCode;
+
+	if (RecordingCameraActor && CachedLocation.IsSet())
+	{
+		RecordingCameraActor->SetActorLocation(CachedLocation.GetValue());
+		RecordingCameraActor->SetActorRotation(CachedRotation.GetValue());
+	}
 }
 
 void UTheatreTimeline::Play()
@@ -238,8 +231,8 @@ void UTheatreTimeline::SetCurrentTime(FFrameNumber InFrame)
 	InvalidateEvaluations();
 	FFrameNumber PreviousFrame = CurrentFrame;
 	CurrentFrame = InFrame;
+	ApplyFrame(CurrentFrame.Value);
 	OnTheatreTimeChanged.Broadcast(PreviousFrame, CurrentFrame);
-	ApplyFrame();
 }
 
 void UTheatreTimeline::SetPreviewTake(UTheatreTakeBase* Take)
@@ -261,9 +254,6 @@ UTheatreTakeBase* UTheatreTimeline::GetEvaluatedTakeForPrim(const UTheatreShots*
 	}
 
 	return Shot ? Shot->GetActiveTakeForPrim(Prim).Get() : nullptr;
-	if (CurrentUsdStage)
-		CurrentUsdStage->SetTime(CurrentFrame.Value);
-	LastEvaluatedTimeCode = CurrentFrame.Value;
 }
 
 void UTheatreTimeline::SetStartFrame(FFrameNumber NewStartFrame)
@@ -1210,8 +1200,8 @@ void UTheatreTimeline::OnSceneModeFrameChanged(FFrameNumber OldFrame, FFrameNumb
 		return;
 
 	// cam_<scope>'s transform/intrinsics update themselves as CurrentUsdStage->
-	// SetTime() re-evaluates the composed stage right after this broadcast
-	// returns -- nothing to copy here. This only guards against a value-clip
+	// SetTime() has already re-evaluated the composed stage before this
+	// broadcast -- nothing to copy here. This only guards against a value-clip
 	// active-switch destroying/regenerating cam_<scope>'s actor out from under
 	// an already-possessed pointer; unverified whether that actually happens
 	// in practice (flag for manual QA across a shot boundary in scene mode),
