@@ -178,7 +178,6 @@ private:
 	UCineCameraComponent* GetCineCameraComponent() const;
 
 	bool bAxisLocked = false;          // R3 toggle: Pan/Tilt snaps to dominant axis only
-	bool bHorizontalMovement = false;  // Share toggle: Dolly/Truck locked to world XY plane
 	bool bFocusNear = false;           // X held: decrease focus distance
 	bool bFocusFar = false;            // Y held: increase focus distance
 	float FocusDebugTimer = 0.f;       // counts down after focus buttons released to hide debug plane

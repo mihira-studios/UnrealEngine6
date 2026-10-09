@@ -19,7 +19,11 @@ public:
 
 	void Construct(const FArguments& InArgs, TSharedRef<FCameraConsoleState> InState);
 
+	/** Keeps the Local Movement toggle showing State (the gamepad Share button flips it too). */
+	virtual void Tick(const FGeometry& AllottedGeometry, const double InCurrentTime, const float InDeltaTime) override;
+
 private:
+	TSharedPtr<class STheatreIconToggleButton> LocalMovementToggle;
 	TSharedRef<SWidget> MakeShotCard(const FName& ShotId, const FText& Name, const FText& Description, FName IconStyleKey);
 	FReply OnShotCardClicked(FName ShotId);
 	FSlateColor GetCardTint(FName ShotId) const;

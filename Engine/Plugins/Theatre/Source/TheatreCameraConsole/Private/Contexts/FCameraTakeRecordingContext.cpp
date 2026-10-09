@@ -209,7 +209,17 @@ void FCameraTakeRecordingContext::ApplyMotion(float DeltaTime)
 	const float Speed = CameraTakeRecordingContext::MovementSpeedBaseCmPerSec * State->MovementSpeedMultiplier;
 	const FVector OldActorLocation = Actor->GetActorLocation();
 	FVector NewLocation = OldActorLocation;
-	NewLocation += Rot.RotateVector(FVector(DollyValue, TruckValue, 0.f)) * DeltaTime * Speed;
+	// Same movement space as live operation (FCameraConsoleState::bLocalMovement), so a take records
+	// exactly how the camera moved while rehearsing.
+	if (State->bLocalMovement)
+	{
+		NewLocation += Rot.RotateVector(FVector(DollyValue, TruckValue, 0.f)) * DeltaTime * Speed;
+	}
+	else
+	{
+		const FRotator YawOnly(0.f, Rot.Yaw, 0.f);
+		NewLocation += (YawOnly.RotateVector(FVector::ForwardVector) * DollyValue + YawOnly.RotateVector(FVector::RightVector) * TruckValue) * DeltaTime * Speed;
+	}
 
 	if (FMath::Abs(PedestalValue) > KINDA_SMALL_NUMBER)
 	{

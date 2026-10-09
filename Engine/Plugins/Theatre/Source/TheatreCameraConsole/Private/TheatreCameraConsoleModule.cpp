@@ -125,6 +125,8 @@ namespace
 	};
 	TArray<FVCamLensControls> GVCamLensControls;
 	FTSTicker::FDelegateHandle GVCamHudTicker;
+	/** While the console is open: follows its camera's active take (see OpenConsoleForCamera). */
+	FTSTicker::FDelegateHandle GConsoleTakeWatch;
 	/** Size of the lens and framing panels on the phone HUD (by request: bigger). Whatever the phone
 	 *  HUD draws is also drawn in Theatre at the same size -- the phone shows Theatre's viewport as-is. */
 	constexpr float VCamLensControlsScale = 2.0f;
@@ -1291,6 +1293,44 @@ void FTheatreCameraConsoleModule::OpenConsoleForCamera(const FString& PrimPath)
 			}
 		}
 	}
+
+	// ...and keep it that way while the console stays open: adding or selecting a VCam take from the
+	// console's take list starts its phone session right away; switching back to a Controller take
+	// ends it (the gamepad drives the camera again). Before this, a take switched inside the console
+	// only took effect after closing and reopening it. Never mid-recording / countdown / armed take.
+	if (GConsoleTakeWatch.IsValid())
+		FTSTicker::GetCoreTicker().RemoveTicker(GConsoleTakeWatch);
+	TSharedRef<TWeakObjectPtr<UTheatreTakeBase>> LastSeenTake = MakeShared<TWeakObjectPtr<UTheatreTakeBase>>();
+	if (UTheatreTimeline* Timeline = GEditor ? GEditor->GetEditorSubsystem<UTheatreTimeline>() : nullptr)
+		if (UTheatreShots* Shot = Timeline->GetCurrentShot())
+			*LastSeenTake = Shot->GetActiveTakeForPrim(PrimPath); // handled just above
+	GConsoleTakeWatch = FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([this, PrimPath, LastSeenTake](float)
+	{
+		if (!bConsoleOverlayMounted || !ConsolePanel.IsValid() || ConsolePanel->GetCameraPrimPath() != PrimPath)
+		{
+			GConsoleTakeWatch.Reset();
+			return false; // console closed, or now operating another camera (that open re-arms this)
+		}
+		UTheatreTimeline* Timeline = GEditor ? GEditor->GetEditorSubsystem<UTheatreTimeline>() : nullptr;
+		UTheatreShots* Shot = Timeline ? Timeline->GetCurrentShot() : nullptr;
+		UTheatreTakeBase* Active = Shot ? Shot->GetActiveTakeForPrim(PrimPath) : nullptr;
+		if (Active == LastSeenTake->Get())
+			return true;
+		if (UTheatreVCamTake::IsRecording() || UTheatreVCamTake::IsCountingDown() || UTheatreVCamTake::IsCaptureArmed())
+			return true; // decide once the recording is over
+		*LastSeenTake = Active; // one attempt per switch (no retry loop if a start fails)
+
+		if (UTheatreVCamTake* VCamTake = Cast<UTheatreVCamTake>(Active))
+		{
+			UE_LOG(LogTemp, Log, TEXT("Camera Console: VCam take %s selected - starting its phone session."), *VCamTake->GetName());
+			VCamTake->StartSession();
+		}
+		else if (UTheatreVCamTake* SessionTake = UTheatreVCamTake::GetSessionTake(); SessionTake && SessionTake->GetParentPrimPath() == PrimPath)
+		{
+			UTheatreVCamTake::EndSession(TEXT("a Controller take was selected in the Camera Console"));
+		}
+		return true;
+	}), 0.25f);
 }
 
 void FTheatreCameraConsoleModule::CloseConsole()
