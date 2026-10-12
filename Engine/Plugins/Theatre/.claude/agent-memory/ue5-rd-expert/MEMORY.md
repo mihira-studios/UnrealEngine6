@@ -1,0 +1,2 @@
+- [BP bytecode disassembly](reference_bp_bytecode_disassembly.md) — uncooked BP uassets hold compiled Kismet script: exact logic + literals
+- [GASP ragdoll rules from bytecode](project_gasp_ragdoll_rules_from_bytecode.md) — doc 78 Q1-Q4 answers (yaw, rest, rolling, 'PoseHistory'), lead to confirm

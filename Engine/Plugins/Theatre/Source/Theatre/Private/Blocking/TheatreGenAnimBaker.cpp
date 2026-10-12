@@ -11,7 +11,11 @@
 //   slot - lives in UTheatreShotSimSession; everything that simulates, writes or activates is still in this file.
 //   Since B2 S4 the session also owns the world post-tick SKELETON (off-dt, tick / step counter, pre-roll skip, the
 //   root / speed / gait / leg arrays, the sample-alignment assert, the root CSV); the character work of each step is
-//   the four Sim* hooks below, which the session calls back in the pre-S4 order.
+//   the four Sim* hooks below, which the session calls back in the pre-S4 order. Since B2 S5 the session also owns the
+//   simulation phases of the core tick - the spawn gate, the RNG seed, the script window, the live-proxy check, the
+//   forced LOD / gait, the stall guard, proxy teardown and the run 0 -> run 1 / AbandonRerun orchestration; the
+//   re-solve, the spawn parameters and every result field are the run hooks wired in StartBake. Still here, by
+//   design until Route C2 (doc 76 section 6.2): finalize / cache write / record / activate / verify.
 //
 //   SPAWN ON THE FIXED STEP. The proxy is spawned from the core ticker only once IsCurrentFrameOnFixedStep holds
 //   (the 72 Hz gate's first attempt diverged 7.5 / 2.5cm because a proxy's first tick ran on 1/60). Every world
@@ -237,11 +241,9 @@ namespace TheatreGenAnimBakerPrivate
 		/** Per driven point: the mark it is (START / STOP / GOAL), else INDEX_NONE. */
 		TArray<int32> DrivenMark;
 
-		TWeakObjectPtr<ATheatreCharacterProxy> Actor;
-		int32 SpawnWaitFrames = 0;
-		double WallStart = 0.0;
 		// (B2 S4: OffDt, WorldTicks, LastTickWall, the per-step Root / SpeedCmS / Gait / Leg arrays and bDone moved to the
-		//  session's FShotSimTrack - FTheatreGenAnimBakeRun::Recording->Tracks[run index], see SimTrack() below.)
+		//  session's FShotSimTrack - FTheatreGenAnimBakeRun::Recording->Tracks[run index], see SimTrack() below.
+		//  B2 S5: so did the proxy (Actor -> FShotSimTrack::Proxy), SpawnWaitFrames and WallStart.)
 
 		/** Per CAPTURED sample n (record step k*n; run 0 only): the pose for the cache. */
 		TArray<TheatreGenAnim::FSourceFrame> Frames;
@@ -267,7 +269,8 @@ namespace TheatreGenAnimBakerPrivate
 
 	enum class EBakePhase : uint8
 	{
-		AwaitSpawn,
+		/** B2 S6: the session's simulation phases are running (its AwaitSpawn / Simulating - no longer mirrored here; ask
+		 *  UTheatreShotSimSession::IsSimulating). Set at StartBake; left in OnSimulationComplete. */
 		Simulating,
 		Finalize,
 		AwaitResync,
@@ -327,8 +330,8 @@ struct FTheatreGenAnimBakeRun
 	FString Fingerprint;
 
 	// ---- state machine
-	EBakePhase Phase = EBakePhase::AwaitSpawn;
-	int32 RunIndex = 0;
+	EBakePhase Phase = EBakePhase::Simulating;
+	// (B2 S6: RunIndex removed - the session passes the run it steps to every hook; OnPathFinished carries it as payload.)
 	int32 NumRuns = 1;
 	TheatreGenAnimBakerPrivate::FSimRun Sims[2];
 	// (PendingAbort, bCommitted and the post-tick / ticker handles moved to the session in B2 S3.)
@@ -365,14 +368,16 @@ namespace TheatreGenAnimBakerPrivate
 		}
 	}
 
-	static bool HasPendingAbort(const FTheatreGenAnimBakeRun& R)
-	{
-		const UTheatreShotSimSession* Session = R.Session.Get();
-		return Session && Session->HasPendingAbort();
-	}
+	// (HasPendingAbort: gone in B2 S5 - the deferred abort is consumed by the session's core tick now.)
 
 	/** B2 S4: run RunIndex's skeleton state (Sims[i] <-> Tracks[i]). Valid from the moment StartBake returns true. */
 	static FShotSimTrack& SimTrack(FTheatreGenAnimBakeRun& R, int32 RunIndex)
+	{
+		check(R.Recording.IsValid());
+		return R.Recording->Tracks[RunIndex];
+	}
+
+	static const FShotSimTrack& SimTrack(const FTheatreGenAnimBakeRun& R, int32 RunIndex)
 	{
 		check(R.Recording.IsValid());
 		return R.Recording->Tracks[RunIndex];
@@ -490,7 +495,7 @@ double UTheatreGenAnimBaker::GetActiveSimSeconds() const
 {
 	// The doc's "Step * Dt" parenthetical: there is no field literally named Step. WorldTicks is run 0's world-tick
 	// counter since spawn (pre-roll included) and is the direct analogue - since B2 S4 it is the session's
-	// (FShotSimTrack::WorldTicks, "World ticks since BeginTrack"). Null recording = Begin has not returned yet.
+	// (FShotSimTrack::WorldTicks, "World ticks since this track's spawn"). Null recording = Begin has not returned yet.
 	return (Run.IsValid() && Run->Recording.IsValid()) ? (static_cast<double>(Run->Recording->Tracks[0].WorldTicks) * Run->Dt) : 0.0;
 }
 
@@ -632,7 +637,203 @@ namespace TheatreGenAnimBakerPrivate
 		}
 		return true;
 	}
+
+	// ---- B2 S5: the session's run hooks (IShotSimClient since S6), called from its core tick. The bodies are the pre-S5
+	// OnCoreTick's take-specific statements, verbatim; the gate / seed / script window / checks around them are the
+	// session's now (TheatreShotSimSession.cpp, SpawnTrack / TickSimulation).
+
+	/** PrepareRun: run RunIndex begins (spawn frame, before the seed). Run 1 re-SOLVES - "a second solve+sim" from the same snapshot. */
+	static bool PrepareSimRun(FTheatreGenAnimBakeRun& R, UWorld& World, int32 RunIndex, FString& OutError)
+	{
+		FSimRun& S = R.Sims[RunIndex];
+		if (RunIndex > 0)
+		{
+			TheatreGenAnimSolveWorld::SolveOnWorldNavmesh(&World, R.SolverMarks, R.StartActorYawDeg, R.TurnRateDegS,
+				TheatreGenAnimSolveWorld::ComputeSearchBox(R.SolverMarks), S.Solve);
+			FString IndexError;
+			if (!S.Solve.bOk || !IndexDrivenMarks(S, IndexError))
+			{
+				OutError = FString::Printf(TEXT("the re-solve failed (%s %s%s)"), *S.Solve.FailedStage, *S.Solve.Message, *IndexError);
+				return false;
+			}
+		}
+		const int32 NumMarks = R.Marks.Num();
+		S.MarkFireStep.Init(INDEX_NONE, NumMarks);
+		S.MarkLeaveStep.Init(INDEX_NONE, NumMarks);
+		S.MarkStalled.Init(false, NumMarks);
+		return true;
+	}
+
+	/** Spawn: the spawn parameters (doc 76 section 4.2 item 4) and the proxy. Runs right after the session's seed, inside its script window. */
+	static ATheatreCharacterProxy* SpawnSimProxy(FTheatreGenAnimBakeRun& R, UWorld& World, int32 RunIndex, FShotSimSpawned& OutSpawned, FString& OutError)
+	{
+		const FSimRun& S = R.Sims[RunIndex];
+		FProxySpawnParams Spawn;
+		Spawn.StartFeet = R.StartFeet;
+		Spawn.Rotation = FRotator(0.0, R.StartActorYawDeg, 0.0);
+		Spawn.SpeedCmS = S.Solve.Solved.DrivenLegSpeedCmS[1];
+		Spawn.GroundIgnored = R.GroundIgnored;
+		// The gait of leg 1 from the first tick (the session forces it before that tick), so the ABP does not switch gait at t = 0.
+		OutSpawned.ForcedGaitIndex = S.Solve.Solved.DrivenLegGaitIndex[1];
+		OutSpawned.bCaptureSamples = S.bCaptureFrames;
+		return SpawnConfiguredProxy(&World, Spawn, OutError);
+	}
+
+	/** ReleaseProxy: first step of the session's teardown of track RunIndex (Proxy may be null). */
+	static void ReleaseSimProxy(FTheatreGenAnimBakeRun& R, int32 RunIndex, ATheatreCharacterProxy* Proxy)
+	{
+		FSimRun& S = R.Sims[RunIndex];
+		if (Proxy)
+		{
+			if (UTheatrePathFollowingComponent* PathFollow = Proxy->GetComponentByClass<UTheatrePathFollowingComponent>())
+			{
+				// Unbound BEFORE the destroy: aborting the move on destruction fires OnRequestFinished.
+				PathFollow->OnRequestFinished.Remove(S.PathFinishedHandle);
+			}
+		}
+		S.PathFinishedHandle.Reset();
+	}
+
+	/** OnTrackDone: the run-done line (the settle step is this driver's), logged before the session destroys the proxy. */
+	static void LogSimRunDone(const FTheatreGenAnimBakeRun& R, int32 RunIndex, double NowWall)
+	{
+		const FSimRun& S = R.Sims[RunIndex];
+		const FShotSimTrack& T = SimTrack(R, RunIndex);
+		UE_LOG(LogTheatreGenAnimBake, Log, TEXT("  [run %d] done: %d record steps (%.3fs), settle from t=%.3fs, off-dt %d (delta min %.6f max %.6f), %.1fs wall."),
+			RunIndex, T.Root.Num(), (T.Root.Num() - 1) * R.Dt, S.SettleStartStep * R.Dt, T.OffDt.Count, T.OffDt.MinDelta, T.OffDt.MaxDelta, NowWall - T.WallStart);
+	}
 }
+
+// =====================================================================================================================
+// B2 S6: the baker's IShotSimClient. Each method is the body of the S5 StartBake lambda it replaces, verbatim (same
+// "baker gone / no run" guards, same returns). Holds the baker WEAKLY: the session keeps this object for its run's life
+// and the two subsystems' shutdown order is not guaranteed. Global scope (not the private namespace) so it matches the
+// header's `friend class FGenAnimBakeSimClient;`; file-local by use.
+// =====================================================================================================================
+
+class FGenAnimBakeSimClient final : public IShotSimClient
+{
+public:
+	explicit FGenAnimBakeSimClient(UTheatreGenAnimBaker* InBaker) : WeakBaker(InBaker) {}
+
+	virtual void OnCancel(const TCHAR* Why) override
+	{
+		if (UTheatreGenAnimBaker* Self = WeakBaker.Get()) { Self->OnCancelEvent(Why); }
+	}
+
+	// B2 S4: the per-step hooks the session's post-tick skeleton calls (a dead baker = skip, like an unbound delegate).
+	virtual bool TickGate(int32 RunIndex, FString& OutAbortReason) override
+	{
+		UTheatreGenAnimBaker* Self = WeakBaker.Get();
+		return Self && Self->SimTickGate(RunIndex, OutAbortReason);
+	}
+
+	virtual bool Sample(int32 RunIndex, int32 RecordStep, FShotSimRootSample& OutSample, FString& OutAbortReason) override
+	{
+		UTheatreGenAnimBaker* Self = WeakBaker.Get();
+		return Self && Self->SimSample(RunIndex, RecordStep, OutSample, OutAbortReason);
+	}
+
+	virtual bool CaptureSample(int32 RunIndex, int32 RecordStep, FString& OutAbortReason) override
+	{
+		UTheatreGenAnimBaker* Self = WeakBaker.Get();
+		return Self && Self->SimCaptureSample(RunIndex, RecordStep, OutAbortReason);
+	}
+
+	virtual EShotSimStepResult Step(int32 RunIndex, int32 RecordStep, float DeltaSeconds, FString& OutAbortReason) override
+	{
+		UTheatreGenAnimBaker* Self = WeakBaker.Get();
+		if (!Self)
+		{
+			return EShotSimStepResult::Continue;
+		}
+		bool bDone = false;
+		if (!Self->SimStep(RunIndex, RecordStep, DeltaSeconds, bDone, OutAbortReason))
+		{
+			return EShotSimStepResult::Abort;
+		}
+		return bDone ? EShotSimStepResult::Done : EShotSimStepResult::Continue;
+	}
+
+	// B2 S5: the run hooks the session's core tick calls (spawn gate, seed, script window, live-proxy check, LOD / gait,
+	// stall guard, teardown and the run 0 -> run 1 switch are the session's; what is spawned, the re-solve and every
+	// result field stay here).
+	virtual bool PrepareRun(int32 RunIndex, UWorld& World, FString& OutError) override
+	{
+		UTheatreGenAnimBaker* Self = WeakBaker.Get();
+		return Self && Self->Run.IsValid() && PrepareSimRun(*Self->Run, World, RunIndex, OutError);
+	}
+
+	virtual ATheatreCharacterProxy* Spawn(int32 RunIndex, UWorld& World, FShotSimSpawned& OutSpawned, FString& OutError) override
+	{
+		UTheatreGenAnimBaker* Self = WeakBaker.Get();
+		if (!Self || !Self->Run.IsValid())
+		{
+			OutError = TEXT("spawn failed (the baker went away).");
+			return nullptr;
+		}
+		return SpawnSimProxy(*Self->Run, World, RunIndex, OutSpawned, OutError);
+	}
+
+	virtual void OnTrackStarted(int32 /*RunIndex*/) override
+	{
+		// (S6: the Phase = Simulating mirror write is gone - the session's phase is the only one.)
+		UTheatreGenAnimBaker* Self = WeakBaker.Get();
+		if (Self && Self->Run.IsValid())
+		{
+			Self->BroadcastProgress(Self->Run->TakePath, 0.05f, NSLOCTEXT("TheatreGenAnimBaker", "PreRoll", "Pre-roll"));
+		}
+	}
+
+	virtual void OnTrackDone(int32 RunIndex, double NowWall) override
+	{
+		// (S6: the Phase = AwaitSpawn mirror write is gone.)
+		UTheatreGenAnimBaker* Self = WeakBaker.Get();
+		if (Self && Self->Run.IsValid())
+		{
+			LogSimRunDone(*Self->Run, RunIndex, NowWall);
+		}
+	}
+
+	virtual void ReleaseProxy(int32 RunIndex, ATheatreCharacterProxy* Proxy) override
+	{
+		UTheatreGenAnimBaker* Self = WeakBaker.Get();
+		if (Self && Self->Run.IsValid())
+		{
+			ReleaseSimProxy(*Self->Run, RunIndex, Proxy);
+		}
+	}
+
+	virtual void Abort(const FString& Error) override
+	{
+		if (UTheatreGenAnimBaker* Self = WeakBaker.Get()) { Self->Abort(Error); }
+	}
+
+	virtual void OnSimulationComplete(const FString& RerunAbandoned) override
+	{
+		UTheatreGenAnimBaker* Self = WeakBaker.Get();
+		if (Self && Self->Run.IsValid())
+		{
+			if (!RerunAbandoned.IsEmpty())
+			{
+				// The diagnostic's verdict (already logged by the session): a bake warning and the END line's determinism field.
+				Self->Run->DeterminismResult = RerunAbandoned;
+				Self->Run->Warnings.Add(RerunAbandoned);
+			}
+			Self->Run->Phase = EBakePhase::Finalize;
+		}
+	}
+
+	virtual bool TickAfterSimulation(float DeltaTime) override
+	{
+		// S5: FTickerDelegate::CreateUObject(Baker, &OnCoreTick) - unbound (false, ticker stops) once the baker is gone.
+		UTheatreGenAnimBaker* Self = WeakBaker.Get();
+		return Self ? Self->OnCoreTick(DeltaTime) : false;
+	}
+
+private:
+	TWeakObjectPtr<UTheatreGenAnimBaker> WeakBaker;
+};
 
 bool UTheatreGenAnimBaker::StartBake(const FString& TakePrimPath, const FTheatreGenAnimBakeOptions& Options, FString& OutError)
 {
@@ -1049,55 +1250,22 @@ bool UTheatreGenAnimBaker::StartBake(const FString& TakePrimPath, const FTheatre
 		return false;
 	}
 	// (B2 S4: both runs' off-dt counters are armed by Session->Begin, at the same (float)R->Dt.)
-	R->Phase = EBakePhase::AwaitSpawn;
-	R->RunIndex = 0;
+	// (B2 S6: R->Phase only tracks the baker's own phases - Simulating while the session's run, Finalize / AwaitResync /
+	//  Verifying after it. The session's AwaitSpawn / Simulating and its run index are no longer mirrored here.)
+	R->Phase = EBakePhase::Simulating;
 	R->Session = Session;
 	// `Run = R` BEFORE Begin binds anything (doc 76 piece 2): a cancel that fires immediately must find a live Run.
 	// (Pre-S3 the clock was engaged one statement earlier than this; if Begin refuses, Run is dropped again and
 	// nothing else was touched - StartBake still returns false with nothing changed and no OnBakeFinished.)
 	Run = R;
-	FShotSimClient Client;
-	Client.Dt = R->Dt;
-	Client.PreRollSteps = R->PreRollSteps;
-	Client.TakeKey = R->TakePath;
-	Client.CoreTick = FTickerDelegate::CreateUObject(this, &UTheatreGenAnimBaker::OnCoreTick);
-	TWeakObjectPtr<UTheatreGenAnimBaker> WeakThis(this);
-	Client.OnCancel = [WeakThis](const TCHAR* Why)
-	{
-		if (UTheatreGenAnimBaker* Self = WeakThis.Get()) { Self->OnCancelEvent(Why); }
-	};
-	// B2 S4: the per-step hooks the session's post-tick skeleton calls (a dead baker = skip, like an unbound delegate).
-	Client.TickGate = [WeakThis](FString& OutAbortReason)
-	{
-		UTheatreGenAnimBaker* Self = WeakThis.Get();
-		return Self && Self->SimTickGate(OutAbortReason);
-	};
-	Client.Sample = [WeakThis](int32 Step, FShotSimRootSample& OutSample, FString& OutAbortReason)
-	{
-		UTheatreGenAnimBaker* Self = WeakThis.Get();
-		return Self && Self->SimSample(Step, OutSample, OutAbortReason);
-	};
-	Client.CaptureSample = [WeakThis](int32 Step, FString& OutAbortReason)
-	{
-		UTheatreGenAnimBaker* Self = WeakThis.Get();
-		return Self && Self->SimCaptureSample(Step, OutAbortReason);
-	};
-	Client.Step = [WeakThis](int32 Step, float DeltaSeconds, FString& OutAbortReason)
-	{
-		UTheatreGenAnimBaker* Self = WeakThis.Get();
-		if (!Self)
-		{
-			return EShotSimStepResult::Continue;
-		}
-		bool bDone = false;
-		if (!Self->SimStep(Step, DeltaSeconds, bDone, OutAbortReason))
-		{
-			return EShotSimStepResult::Abort;
-		}
-		return bDone ? EShotSimStepResult::Done : EShotSimStepResult::Continue;
-	};
+	FShotSimConfig Config;
+	Config.Dt = R->Dt;
+	Config.PreRollSteps = R->PreRollSteps;
+	Config.NumRuns = R->NumRuns;
+	Config.TakeKey = R->TakePath;
 	// Begin: engage the clock, then post-tick -> core ticker -> cancel bindings -> undo barrier (the pre-S3 order).
-	if (!Session->Begin(MoveTemp(Client), World, StageActor, OutError))
+	// B2 S6: the hooks are FGenAnimBakeSimClient (above StartBake), the S5 lambdas' bodies verbatim.
+	if (!Session->Begin(Config, MakeShared<FGenAnimBakeSimClient>(this), World, StageActor, OutError))
 	{
 		Run.Reset();
 		return false;
@@ -1116,7 +1284,7 @@ bool UTheatreGenAnimBaker::StartBake(const FString& TakePrimPath, const FTheatre
 
 // BindCancelEvents / UnbindCancelEvents moved to UTheatreShotSimSession (B2 S3): every source (map change, PIE,
 // editor-world cleanup, engine exit, shot loaded / exited, USD stage changed, stage actor destroyed) is bound in
-// Session->Begin and lands here through FShotSimClient::OnCancel with the same reason string as before.
+// Session->Begin and lands here through IShotSimClient::OnCancel (FGenAnimBakeSimClient) with the same reason string as before.
 
 void UTheatreGenAnimBaker::OnCancelEvent(const TCHAR* Why)
 {
@@ -1164,48 +1332,16 @@ void UTheatreGenAnimBaker::CancelBake()
 
 namespace TheatreGenAnimBakerPrivate
 {
-	static void DestroySimProxy(FTheatreGenAnimBakeRun& R, FSimRun& S)
-	{
-		ATheatreCharacterProxy* Actor = S.Actor.Get();
-		if (Actor)
-		{
-			if (UTheatrePathFollowingComponent* PathFollow = Actor->GetComponentByClass<UTheatrePathFollowingComponent>())
-			{
-				// Unbound BEFORE the destroy: aborting the move on destruction fires OnRequestFinished.
-				PathFollow->OnRequestFinished.Remove(S.PathFinishedHandle);
-			}
-			if (UTheatreNavDriverComponent* Driver = Actor->GetNavDriver())
-			{
-				Driver->SetForcedGaitIndex(-1); // OD2: restore classify-from-cruise before the proxy goes away
-			}
-			if (UWorld* World = R.World.Get())
-			{
-				World->DestroyActor(Actor);
-			}
-		}
-		S.Actor.Reset();
-		S.PathFinishedHandle.Reset();
-	}
-
 	/**
-	 * Unhooks the world tick, destroys every proxy, restores the clock - in that order. Idempotent. B2 S3: the unhook
-	 * and the restore (with its "fixed time step restored" line) are the session's; the proxies are still the baker's
-	 * (S5). A null session has already released both itself (shutdown).
+	 * Unhooks the world tick, destroys every proxy, restores the clock - in that order. Idempotent. B2 S5: all three are
+	 * the session's (UTheatreShotSimSession::StopSimulation; the per-proxy teardown calls back ReleaseSimProxy first). A
+	 * null session has already released all of it itself (shutdown: End -> StopSimulation).
 	 */
 	static void StopSimulation(FTheatreGenAnimBakeRun& R)
 	{
-		UTheatreShotSimSession* Session = R.Session.Get();
-		if (Session)
+		if (UTheatreShotSimSession* Session = R.Session.Get())
 		{
-			Session->UnhookWorldTick();
-		}
-		for (FSimRun& S : R.Sims)
-		{
-			DestroySimProxy(R, S);
-		}
-		if (Session)
-		{
-			Session->RestoreClock();
+			Session->StopSimulation();
 		}
 	}
 }
@@ -1261,8 +1397,9 @@ void UTheatreGenAnimBaker::Finish(bool bSuccess, const FString& Error)
 
 namespace TheatreGenAnimBakerPrivate
 {
-	/** D16(5)-mapped BeginStandingAction; returns true if an action is now running. S is always the CURRENT run's (R.RunIndex). */
-	static bool BeginMarkAction(FTheatreGenAnimBakeRun& R, FSimRun& S, ATheatreCharacterProxy* Actor, UTheatreNavDriverComponent* Driver,
+	/** D16(5)-mapped BeginStandingAction; returns true if an action is now running. S is always the CURRENT run's
+	 *  (R.Sims[RunIndex]; B2 S6: RunIndex passed in by the caller, which got it from the session). */
+	static bool BeginMarkAction(FTheatreGenAnimBakeRun& R, int32 RunIndex, FSimRun& S, ATheatreCharacterProxy* Actor, UTheatreNavDriverComponent* Driver,
 		int32 MarkIndex, const FTheatreNavAction& Action, const FVector& TravelDirection)
 	{
 		const float CurrentYawDeg = static_cast<float>(Actor->GetActorRotation().Yaw);
@@ -1281,7 +1418,7 @@ namespace TheatreGenAnimBakerPrivate
 		if (S.bCaptureFrames)
 		{
 			UE_LOG(LogTheatreGenAnimBake, Log, TEXT("    t=%.3fs mark %s: standing action - hold %.3fs (authored %.3fs) + turn %.3fs%s"),
-				SimTrack(R, R.RunIndex).Root.Num() > 0 ? (SimTrack(R, R.RunIndex).Root.Num() - 1) * R.Dt : 0.0, *R.Marks[MarkIndex].Name, Mapped.HoldSeconds, Action.HoldSeconds, TurnSeconds,
+				SimTrack(R, RunIndex).Root.Num() > 0 ? (SimTrack(R, RunIndex).Root.Num() - 1) * R.Dt : 0.0, *R.Marks[MarkIndex].Name, Mapped.HoldSeconds, Action.HoldSeconds, TurnSeconds,
 				Driver->IsPerformingStandingAction() ? TEXT("") : TEXT(" (nothing to do)"));
 		}
 		if (Driver->IsPerformingStandingAction())
@@ -1315,14 +1452,17 @@ namespace TheatreGenAnimBakerPrivate
 	}
 }
 
-void UTheatreGenAnimBaker::OnPathFinished(FAIRequestID /*RequestID*/, const FPathFollowingResult& Result)
+void UTheatreGenAnimBaker::OnPathFinished(FAIRequestID /*RequestID*/, const FPathFollowingResult& Result, int32 RunIndex)
 {
-	if (!Run.IsValid() || Run->Phase != EBakePhase::Simulating)
+	// B2 S6: the session's phase, not a mirror. In S5 the baker's Phase == Simulating held exactly while the session's did
+	// (set at the spawn, cleared on the core tick that saw the track Done), and this fires only from inside a world tick.
+	const UTheatreShotSimSession* Session = Run.IsValid() ? Run->Session.Get() : nullptr;
+	if (!Session || !Session->IsSimulating())
 	{
 		return;
 	}
 	FTheatreGenAnimBakeRun& R = *Run;
-	FSimRun& S = R.Sims[R.RunIndex];
+	FSimRun& S = R.Sims[RunIndex];
 	if (S.bPathFinished)
 	{
 		return;
@@ -1330,7 +1470,7 @@ void UTheatreGenAnimBaker::OnPathFinished(FAIRequestID /*RequestID*/, const FPat
 	S.bPathFinished = true;
 	// Runs inside this world tick (PathFollowing ticks before the driver): the record step it belongs to is the one
 	// the coming post-tick will record.
-	S.PathFinishedStep = SimTrack(R, R.RunIndex).WorldTicks - (R.PreRollSteps - 1);
+	S.PathFinishedStep = SimTrack(R, RunIndex).WorldTicks - (R.PreRollSteps - 1);
 	if (!Result.IsSuccess())
 	{
 		SetPendingAbort(R, FString::Printf(TEXT("path following finished without success (%s) at t=%.3fs - the character did not reach the GOAL."),
@@ -1342,7 +1482,7 @@ void UTheatreGenAnimBaker::OnPathFinished(FAIRequestID /*RequestID*/, const FPat
 
 	// THE GOAL ACTION RUNS AFTER THE FOLLOWER IS DONE, NOT ON PROXIMITY - the group drive's own rule, in the same
 	// callback, so the driver begins it within this same tick.
-	ATheatreCharacterProxy* Actor = S.Actor.Get();
+	ATheatreCharacterProxy* Actor = SimTrack(R, RunIndex).Proxy.Get(); // B2 S5: the proxy is the session's track's
 	UTheatreNavDriverComponent* Driver = Actor ? Actor->GetNavDriver() : nullptr;
 	const TArray<FVector>& Planned = S.Solve.Solved.DrivenPoints;
 	const FTheatreNavAction& GoalAction = S.Solve.Solved.DrivenActions.Last();
@@ -1350,7 +1490,7 @@ void UTheatreGenAnimBaker::OnPathFinished(FAIRequestID /*RequestID*/, const FPat
 	if (Driver && !GoalAction.IsNoOp())
 	{
 		const FVector Approach = Planned.Num() >= 2 ? (Planned.Last() - Planned[Planned.Num() - 2]).GetSafeNormal2D() : FVector::ZeroVector;
-		bGoalActionRunning = BeginMarkAction(R, S, Actor, Driver, GoalMark, GoalAction, Approach);
+		bGoalActionRunning = BeginMarkAction(R, RunIndex, S, Actor, Driver, GoalMark, GoalAction, Approach);
 	}
 	if (!bGoalActionRunning)
 	{
@@ -1380,9 +1520,10 @@ namespace TheatreGenAnimBakerPrivate
 		UTheatrePathFollowingComponent* PathFollow = nullptr;
 	};
 
-	static bool ResolveProxyTickParts(const FSimRun& S, FProxyTickParts& Out)
+	/** B2 S5: the proxy is the session's (FShotSimTrack::Proxy, set at the spawn from what SpawnSimProxy returned). */
+	static bool ResolveProxyTickParts(const FShotSimTrack& T, FProxyTickParts& Out)
 	{
-		ATheatreCharacterProxy* Actor = S.Actor.Get();
+		ATheatreCharacterProxy* Actor = T.Proxy.Get();
 		// SIM: the ABP / anim-class reads. CAPTURE (P3, 77b row 11): the VISIBLE mesh - pose, RecordedMesh, t=0 transform. On a
 		// single-mesh proxy GetVisibleMesh() IS SkelComp, so both pointers are the same component and nothing changes.
 		Out.Actor = Actor;
@@ -1396,15 +1537,17 @@ namespace TheatreGenAnimBakerPrivate
 	static const TCHAR* const GProxyWentAway = TEXT("the proxy (or its mesh / driver / path following) went away mid-bake.");
 }
 
-bool UTheatreGenAnimBaker::SimTickGate(FString& OutAbortReason)
+bool UTheatreGenAnimBaker::SimTickGate(int32 RunIndex, FString& OutAbortReason)
 {
 	// (The session already returned for: another world, an abort pending, no track stepping, this track done.)
-	if (!Run.IsValid() || Run->Phase != EBakePhase::Simulating)
+	// B2 S6: the old "Phase != Simulating" check is gone with the mirror - the session only calls this while ITS phase is
+	// Simulating, and in S5 the baker's mirror equalled the session's phase at every world tick (both flipped on core ticks).
+	if (!Run.IsValid())
 	{
 		return false;
 	}
 	FProxyTickParts Parts;
-	if (!ResolveProxyTickParts(Run->Sims[Run->RunIndex], Parts))
+	if (!ResolveProxyTickParts(SimTrack(*Run, RunIndex), Parts))
 	{
 		OutAbortReason = GProxyWentAway;
 		return false;
@@ -1412,16 +1555,16 @@ bool UTheatreGenAnimBaker::SimTickGate(FString& OutAbortReason)
 	return true;
 }
 
-bool UTheatreGenAnimBaker::SimSample(int32 Step, FShotSimRootSample& OutSample, FString& OutAbortReason)
+bool UTheatreGenAnimBaker::SimSample(int32 RunIndex, int32 Step, FShotSimRootSample& OutSample, FString& OutAbortReason)
 {
 	FProxyTickParts Parts;
-	if (!Run.IsValid() || !ResolveProxyTickParts(Run->Sims[Run->RunIndex], Parts))
+	if (!Run.IsValid() || !ResolveProxyTickParts(SimTrack(*Run, RunIndex), Parts))
 	{
 		OutAbortReason = GProxyWentAway;
 		return false;
 	}
 	FTheatreGenAnimBakeRun& R = *Run;
-	FSimRun& S = R.Sims[R.RunIndex];
+	FSimRun& S = R.Sims[RunIndex];
 	ATheatreCharacterProxy* Actor = Parts.Actor;
 	USkeletalMeshComponent* Capture = Parts.Capture;
 	UTheatreNavDriverComponent* Driver = Parts.Driver;
@@ -1430,7 +1573,7 @@ bool UTheatreGenAnimBaker::SimSample(int32 Step, FShotSimRootSample& OutSample, 
 	// single-mesh proxy: ProbeVisibleRetarget returns true and logs nothing, the capture line names SkelComp.
 	if (Step == 0)
 	{
-		const bool bRetargeting = Actor->ProbeVisibleRetarget(*FString::Printf(TEXT("bake run %d step 0"), R.RunIndex));
+		const bool bRetargeting = Actor->ProbeVisibleRetarget(*FString::Printf(TEXT("bake run %d step 0"), RunIndex));
 		if (S.bCaptureFrames)
 		{
 			UE_LOG(LogTheatreGenAnimBake, Log, TEXT("  %s"), *DescribeCaptureMesh(*Actor));
@@ -1463,15 +1606,15 @@ bool UTheatreGenAnimBaker::SimSample(int32 Step, FShotSimRootSample& OutSample, 
 	return true;
 }
 
-bool UTheatreGenAnimBaker::SimCaptureSample(int32 Step, FString& OutAbortReason)
+bool UTheatreGenAnimBaker::SimCaptureSample(int32 RunIndex, int32 Step, FString& OutAbortReason)
 {
 	FProxyTickParts Parts;
-	if (!Run.IsValid() || !ResolveProxyTickParts(Run->Sims[Run->RunIndex], Parts))
+	if (!Run.IsValid() || !ResolveProxyTickParts(SimTrack(*Run, RunIndex), Parts))
 	{
 		OutAbortReason = GProxyWentAway;
 		return false;
 	}
-	FSimRun& S = Run->Sims[Run->RunIndex];
+	FSimRun& S = Run->Sims[RunIndex];
 	// ---- RECORD, the pose half (every k-th step of run 0: the full pose for the cache). The alignment assert ran in the
 	// session just before this call, against its count of the captures made here.
 	S.Frames.Add(CaptureSourceFrame(*Parts.Capture));
@@ -1482,16 +1625,16 @@ bool UTheatreGenAnimBaker::SimCaptureSample(int32 Step, FString& OutAbortReason)
 	return true;
 }
 
-bool UTheatreGenAnimBaker::SimStep(int32 Step, float /*DeltaSeconds*/, bool& bOutDone, FString& OutAbortReason)
+bool UTheatreGenAnimBaker::SimStep(int32 RunIndex, int32 Step, float /*DeltaSeconds*/, bool& bOutDone, FString& OutAbortReason)
 {
 	FProxyTickParts Parts;
-	if (!Run.IsValid() || !ResolveProxyTickParts(Run->Sims[Run->RunIndex], Parts))
+	if (!Run.IsValid() || !ResolveProxyTickParts(SimTrack(*Run, RunIndex), Parts))
 	{
 		OutAbortReason = GProxyWentAway;
 		return false;
 	}
 	FTheatreGenAnimBakeRun& R = *Run;
-	FSimRun& S = R.Sims[R.RunIndex];
+	FSimRun& S = R.Sims[RunIndex];
 	ATheatreCharacterProxy* Actor = Parts.Actor;
 	USkeletalMeshComponent* Skel = Parts.Skel;
 	USkeletalMeshComponent* Capture = Parts.Capture;
@@ -1523,7 +1666,8 @@ bool UTheatreGenAnimBaker::SimStep(int32 Step, float /*DeltaSeconds*/, bool& bOu
 				Driver->StandingTurnRateDegS, R.TurnRateDegS));
 		}
 
-		S.PathFinishedHandle = PathFollow->OnRequestFinished.AddUObject(this, &UTheatreGenAnimBaker::OnPathFinished);
+		// B2 S6: RunIndex rides along as the binding's payload (this proxy belongs to exactly this run).
+		S.PathFinishedHandle = PathFollow->OnRequestFinished.AddUObject(this, &UTheatreGenAnimBaker::OnPathFinished, RunIndex);
 		FString MoveError;
 		if (!RequestPolylineMove(Actor, Planned, MoveError))
 		{
@@ -1539,7 +1683,7 @@ bool UTheatreGenAnimBaker::SimStep(int32 Step, float /*DeltaSeconds*/, bool& bOu
 		if (!StartAction.IsNoOp())
 		{
 			// D16(3): START's relative turn is measured from the slot's placed facing, which is what the proxy spawned on.
-			BeginMarkAction(R, S, Actor, Driver, 0, StartAction, FRotator(0.0, R.StartActorYawDeg, 0.0).Vector());
+			BeginMarkAction(R, RunIndex, S, Actor, Driver, 0, StartAction, FRotator(0.0, R.StartActorYawDeg, 0.0).Vector());
 		}
 		if (S.ActiveActionMark != 0)
 		{
@@ -1624,7 +1768,7 @@ bool UTheatreGenAnimBaker::SimStep(int32 Step, float /*DeltaSeconds*/, bool& bOu
 					UE_LOG(LogTheatreGenAnimBake, Warning, TEXT("    mark %s reached by STALL, not arrival: stopped %.1fcm short at %.1fcm/s."),
 						*R.Marks[MarkIndex].Name, DistCm, SpeedCmS);
 				}
-				if (!BeginMarkAction(R, S, Actor, Driver, MarkIndex, Plan.DrivenActions[ActionIndex], TravelDirectionInto(Planned, ActionIndex)))
+				if (!BeginMarkAction(R, RunIndex, S, Actor, Driver, MarkIndex, Plan.DrivenActions[ActionIndex], TravelDirectionInto(Planned, ActionIndex)))
 				{
 					S.MarkLeaveStep[MarkIndex] = Step;
 				}
@@ -1660,11 +1804,11 @@ bool UTheatreGenAnimBaker::SimStep(int32 Step, float /*DeltaSeconds*/, bool& bOu
 	if (Step > 0 && Step % StepsPerSecond == 0)
 	{
 		const float RunShare = 0.8f / R.NumRuns;
-		const float Fraction = 0.05f + RunShare * R.RunIndex + RunShare * FMath::Clamp(static_cast<float>(SimSeconds / (R.PredictedSeconds + GSettleSeconds + 0.5)), 0.0f, 0.99f);
+		const float Fraction = 0.05f + RunShare * RunIndex + RunShare * FMath::Clamp(static_cast<float>(SimSeconds / (R.PredictedSeconds + GSettleSeconds + 0.5)), 0.0f, 0.99f);
 		UE_LOG(LogTheatreGenAnimBake, Log, TEXT("  [run %d] t=%.0fs leg %d %s speed %.1f cm/s | off-dt %d | %.1fs wall"),
-			R.RunIndex, SimSeconds, S.LastLeg, GaitName(Driver->GetGaitIndex()), Driver->GetGroundSpeedCmS(), SimTrack(R, R.RunIndex).OffDt.Count,
-			FPlatformTime::Seconds() - S.WallStart);
-		BroadcastProgress(R.TakePath, Fraction, R.RunIndex == 0 ? NSLOCTEXT("TheatreGenAnimBaker", "Simulating", "Simulating")
+			RunIndex, SimSeconds, S.LastLeg, GaitName(Driver->GetGaitIndex()), Driver->GetGroundSpeedCmS(), SimTrack(R, RunIndex).OffDt.Count,
+			FPlatformTime::Seconds() - SimTrack(R, RunIndex).WallStart);
+		BroadcastProgress(R.TakePath, Fraction, RunIndex == 0 ? NSLOCTEXT("TheatreGenAnimBaker", "Simulating", "Simulating")
 			: NSLOCTEXT("TheatreGenAnimBaker", "Determinism", "Determinism re-run"));
 	}
 	return true;
@@ -1922,178 +2066,14 @@ bool UTheatreGenAnimBaker::OnCoreTick(float /*DeltaTime*/)
 	auto KeepTicking = [this, &Current]() { return Run.IsValid() && Run == Current; };
 
 	// ---------------------------------------------------------------------------------------------------------------
-	if (R.Phase == EBakePhase::AwaitSpawn || R.Phase == EBakePhase::Simulating)
+	// B2 S5: AwaitSpawn / Simulating are UTheatreShotSimSession's (TickSimulation / SpawnTrack): the deferred-abort consumer,
+	// the spawn gate, the seed, the script window, the live-proxy check, the forced LOD / gait, the stall guard, the run 0 ->
+	// run 1 switch and AbandonRerun. Their take-specific statements are the run hooks wired in StartBake (PrepareSimRun,
+	// SpawnSimProxy, ReleaseSimProxy, LogSimRunDone). The session calls this (S6: FGenAnimBakeSimClient::TickAfterSimulation)
+	// only from the core tick AFTER OnSimulationComplete set Phase = Finalize - the same tick the pre-S5 Finalize ran on -
+	// so this is unreachable.
+	if (R.Phase == EBakePhase::Simulating)
 	{
-		FSimRun& S = R.Sims[R.RunIndex];
-		const double Now = FPlatformTime::Seconds();
-
-		// The determinism re-run is a DIAGNOSTIC (D12): anything going wrong in it becomes a warning on a bake whose
-		// own run already passed every strict check - never an abort of that bake.
-		auto AbandonRerun = [&R, &S](const FString& Why)
-		{
-			R.DeterminismResult = FString::Printf(TEXT("re-run ABANDONED: %s"), *Why);
-			R.Warnings.Add(R.DeterminismResult);
-			UE_LOG(LogTheatreGenAnimBake, Warning, TEXT("  %s"), *R.DeterminismResult);
-			DestroySimProxy(R, S);
-			if (UTheatreShotSimSession* Session = R.Session.Get())
-			{
-				Session->ClearPendingAbort();
-			}
-			R.Phase = EBakePhase::Finalize;
-		};
-
-		if (HasPendingAbort(R))
-		{
-			// A COPY: Abort -> Finish -> Session->End() frees the session's slot while Finish still logs / broadcasts Error.
-			const FString Pending = R.Session->GetPendingAbort();
-			if (R.RunIndex > 0)
-			{
-				AbandonRerun(Pending);
-				return true;
-			}
-			Abort(Pending);
-			return false;
-		}
-
-		if (R.Phase == EBakePhase::AwaitSpawn)
-		{
-			UWorld* World = R.World.Get();
-			if (!World)
-			{
-				Abort(TEXT("the editor world went away."));
-				return false;
-			}
-			if (!IsCurrentFrameOnFixedStep(R.Dt))
-			{
-				if (++S.SpawnWaitFrames > GSpawnGateMaxFrames && R.RunIndex > 0)
-				{
-					AbandonRerun(TEXT("the engine loop left the fixed step between runs"));
-					return true;
-				}
-				if (S.SpawnWaitFrames > GSpawnGateMaxFrames)
-				{
-					Abort(FString::Printf(TEXT("the engine loop never picked the fixed step up in %d frames (delta %.6fs, want %.6fs) - WITH_FIXED_TIME_STEP_SUPPORT off?"),
-						GSpawnGateMaxFrames, FApp::GetDeltaTime(), R.Dt));
-					return false;
-				}
-				return true;
-			}
-			if (R.RunIndex > 0)
-			{
-				// "A second solve+sim": the determinism re-run solves again from the same snapshot.
-				TheatreGenAnimSolveWorld::SolveOnWorldNavmesh(World, R.SolverMarks, R.StartActorYawDeg, R.TurnRateDegS,
-					TheatreGenAnimSolveWorld::ComputeSearchBox(R.SolverMarks), S.Solve);
-				FString IndexError;
-				if (!S.Solve.bOk || !IndexDrivenMarks(S, IndexError))
-				{
-					AbandonRerun(FString::Printf(TEXT("the re-solve failed (%s %s%s)"), *S.Solve.FailedStage, *S.Solve.Message, *IndexError));
-					return true;
-				}
-			}
-			const int32 NumMarks = R.Marks.Num();
-			S.MarkFireStep.Init(INDEX_NONE, NumMarks);
-			S.MarkLeaveStep.Init(INDEX_NONE, NumMarks);
-			S.MarkStalled.Init(false, NumMarks);
-
-			// Seeded per spawn as every spike does (parity; the ABP's Chooser draws on worker-thread RNG this cannot reach - D14).
-			FMath::RandInit(0x7EA7);
-			FMath::SRandInit(0x7EA7);
-			FProxySpawnParams Spawn;
-			Spawn.StartFeet = R.StartFeet;
-			Spawn.Rotation = FRotator(0.0, R.StartActorYawDeg, 0.0);
-			Spawn.SpeedCmS = S.Solve.Solved.DrivenLegSpeedCmS[1];
-			Spawn.GroundIgnored = R.GroundIgnored;
-			// Same window the group drive / spikes open around the spawn only: the live ticks run with the flag as it was.
-			const bool bPrevAllowScript = GAllowActorScriptExecutionInEditor;
-			GAllowActorScriptExecutionInEditor = true;
-			FString SpawnError;
-			ATheatreCharacterProxy* Actor = SpawnConfiguredProxy(World, Spawn, SpawnError);
-			GAllowActorScriptExecutionInEditor = bPrevAllowScript;
-			if (!Actor)
-			{
-				if (R.RunIndex > 0)
-				{
-					AbandonRerun(FString::Printf(TEXT("proxy %s"), *SpawnError));
-					return true;
-				}
-				Abort(FString::Printf(TEXT("proxy %s"), *SpawnError));
-				return false;
-			}
-			{
-				int32 LiveProxies = 0;
-				for (TActorIterator<ATheatreCharacterProxy> It(World); It; ++It)
-				{
-					LiveProxies += IsValid(*It) ? 1 : 0;
-				}
-				if (LiveProxies != 1)
-				{
-					S.Actor = Actor; // so the teardown destroys it
-					const FString Why = FString::Printf(TEXT("%d character proxies in the world after spawning run %d's (expected exactly 1) - something else spawned one mid-bake"),
-						LiveProxies, R.RunIndex);
-					if (R.RunIndex > 0)
-					{
-						AbandonRerun(Why);
-						return true;
-					}
-					Abort(Why);
-					return false;
-				}
-			}
-			if (USkeletalMeshComponent* Skel = Actor->GetSimMesh())
-			{
-				Skel->SetForcedLOD(1); // LOD 0 for the whole run: at LOD > 0 bones outside the LOD's required set are not evaluated
-			}
-			if (Actor->HasDualRig())
-			{
-				// P3: the CAPTURED mesh too, per run (SetupDualRig sets it once at PostInitializeComponents; this makes the
-				// capture independent of anything resetting it since). Dual only, so a single-mesh run makes no extra call.
-				Actor->GetVisibleMesh()->SetForcedLOD(1);
-			}
-			// The gait of leg 1 from the first tick, so the ABP does not switch gait at t = 0.
-			Actor->GetNavDriver()->SetForcedGaitIndex(S.Solve.Solved.DrivenLegGaitIndex[1]);
-			S.Actor = Actor;
-			S.WallStart = Now;
-			// B2 S4: the session steps this run's track from the next world post-tick on (LastTickWall = Now, as before).
-			if (UTheatreShotSimSession* Session = R.Session.Get())
-			{
-				Session->BeginTrack(R.RunIndex, S.bCaptureFrames, Now);
-			}
-			R.Phase = EBakePhase::Simulating;
-			UE_LOG(LogTheatreGenAnimBake, Log, TEXT("  [run %d] proxy %s spawned after %d frame(s) waiting for the fixed step; pre-roll %d steps (%.3fs) held in place."),
-				R.RunIndex, *Actor->GetName(), S.SpawnWaitFrames, R.PreRollSteps, R.PreRollSteps * R.Dt);
-			BroadcastProgress(R.TakePath, 0.05f, NSLOCTEXT("TheatreGenAnimBaker", "PreRoll", "Pre-roll"));
-			return true;
-		}
-
-		// Simulating.
-		const FShotSimTrack& T = SimTrack(R, R.RunIndex);
-		if (Now - T.LastTickWall > GStallWallSeconds && R.RunIndex > 0)
-		{
-			AbandonRerun(FString::Printf(TEXT("the editor world stopped ticking for %.0fs"), GStallWallSeconds));
-			return true;
-		}
-		if (Now - T.LastTickWall > GStallWallSeconds)
-		{
-			Abort(FString::Printf(TEXT("the editor world has not ticked for %.0fs (minimised / throttled editor?) - run %d had %d record steps."),
-				GStallWallSeconds, R.RunIndex, T.Root.Num()));
-			return false;
-		}
-		if (!T.bDone)
-		{
-			return true;
-		}
-
-		// A run completed.
-		UE_LOG(LogTheatreGenAnimBake, Log, TEXT("  [run %d] done: %d record steps (%.3fs), settle from t=%.3fs, off-dt %d (delta min %.6f max %.6f), %.1fs wall."),
-			R.RunIndex, T.Root.Num(), (T.Root.Num() - 1) * R.Dt, S.SettleStartStep * R.Dt, T.OffDt.Count, T.OffDt.MinDelta, T.OffDt.MaxDelta, Now - S.WallStart);
-		DestroySimProxy(R, S);
-		if (R.RunIndex + 1 < R.NumRuns)
-		{
-			R.RunIndex = 1;
-			R.Phase = EBakePhase::AwaitSpawn; // the clock is still engaged: the next frame is on the fixed step
-			return true;
-		}
-		R.Phase = EBakePhase::Finalize;
 		return true;
 	}
 

@@ -94,6 +94,8 @@ void STheatreViewportToolbar::Construct(const FArguments& InArgs)
 	OnToggleLayers = InArgs._OnToggleLayers;
 	OnToggleLog = InArgs._OnToggleLog;
 	IsStageDirty = InArgs._IsStageDirty;
+	OnEnterBlocking = InArgs._OnEnterBlocking;
+	CanEnterBlocking = InArgs._CanEnterBlocking;
 
 	// Once, before any dropdown is built: SButton holds its style by raw pointer, so every row in
 	// both menus points at this one member.
@@ -230,6 +232,25 @@ void STheatreViewportToolbar::Construct(const FArguments& InArgs)
 	// --- Lights -----------------------------------------------------------------------------
 	// Grouped tight against the camera: both create something on the stage at the current view.
 	Add(MakeLightMenuButton(), ViewportToolbarStyles::ToolbarButtonGap);
+
+	// --- Blocking mode ----------------------------------------------------------------------------
+	// The entry point to the Blocking mode shell (Q14: there is no mode switch, only this and Close/Esc). Disabled
+	// rather than hidden while it cannot be entered, so the tooltip can say what it needs.
+	Add(MakeSeparator(), ViewportToolbarStyles::ToolbarSeparatorGap);
+	{
+		TSharedRef<SWidget> BlockingButton = MakeButton(
+			TEXT("Theatre.Icons.GenAnimation"),
+			LOCTEXT("BlockingTooltip", "Blocking mode: direct the shot's cast (needs a shot open in Shot Design)"),
+			FSimpleDelegate::CreateLambda([this]()
+			{
+				OnEnterBlocking.ExecuteIfBound();
+			}));
+		BlockingButton->SetEnabled(TAttribute<bool>::CreateLambda([this]()
+		{
+			return CanEnterBlocking.IsSet() ? CanEnterBlocking.Get() : true;
+		}));
+		Add(BlockingButton, ViewportToolbarStyles::ToolbarSeparatorGap);
+	}
 
 	ChildSlot
 	[

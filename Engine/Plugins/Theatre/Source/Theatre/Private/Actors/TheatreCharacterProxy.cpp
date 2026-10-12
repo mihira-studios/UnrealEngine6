@@ -5,6 +5,7 @@
 #include "MotionWarpingComponent.h"
 #include "TheatreStageSettings.h"
 #include "Animation/AnimInstance.h"
+#include "Animation/AnimInstanceProxy.h"
 #include "Components/BoxComponent.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Components/TheatreNavDriverComponent.h"
@@ -21,6 +22,14 @@
 #include "PhysicsEngine/BodyInstance.h"
 #include "PhysicsEngine/PhysicsAsset.h"
 #include "UObject/UnrealType.h"
+// SP2 get-up (2026-10-12). PoseSearch is a direct dependency (Theatre.Build.cs). The Chooser header comes through PoseSearch's PUBLIC
+// dependency (include path only - UBT links direct dependencies only): only its inline code and virtuals are used, see EvaluateGetUpChooser.
+#include "IObjectChooser.h"
+#include "PoseSearch/AnimNode_PoseSearchHistoryCollector.h"
+#include "PoseSearch/PoseSearchHistory.h"
+#include "PoseSearch/PoseSearchLibrary.h"
+#include "StructUtils/InstancedStruct.h"
+#include "StructUtils/StructView.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogTheatreCharacterProxy, Log, All);
 
@@ -549,6 +558,34 @@ namespace TheatreCharacterProxyPrivate
 	static constexpr double GRestHoldSeconds = 0.5;
 	static constexpr double GRestCapSeconds = 6.0;
 
+	// SP2 GET-UP (2026-10-12): GASP's OWN numbers, read from SandboxCharacter_Mover_Ragdoll's COMPILED BLUEPRINT BYTECODE (Kismet script
+	// disassembled from the uasset; export / offset list in RUN-STATE "SP2 GET-UP"). Literals, not tuning.
+	static const FName GRagdollSpine05Bone(TEXT("spine_05"));     // Get_RagdollTransform GetBoneTransform('spine_05'); Ragdoll_UpdateVelocities 'Spine_05'
+	static constexpr double GGaspYawFreezeSeconds = 0.25;          // TriggerRagdoll: FreezeCapsuleRotation = true -> RetriggerableDelay(0.25) -> false
+	static constexpr double GGaspRollingComSpeedCmS = 150.0;       // Ragdoll_PlayRollingGetups: VSizeXY(Ragdoll_COM_Velocity) > 150.0
+	static constexpr double GGaspRollingNormalTolerance = 1.0e-4;  // Get_RagdollTargetOrientation: Normal(MakeVector(vx, vy, 0), 0.0001)
+	static constexpr double GGaspRestSpeedCmS = 10.0;              // NearlyEqual_FloatFloat(Ragdoll_Speed, 0, 10); Ragdoll_Speed = VSize(v(Spine_05))
+	static constexpr double GGaspRestDelaySeconds = 3.0;           // NPC_GetupCheck: DoOnce -> Delay(3.0) -> re-check -> ExitRagdoll
+	static const TCHAR* GGetUpChooserPath = TEXT("/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Ragdoll/CHT_GetUpMontages.CHT_GetUpMontages");
+
+	static const TCHAR* YawRuleText(ETheatreRagdollYawRule R)
+	{
+		switch (R)
+		{
+		case ETheatreRagdollYawRule::Off:    return TEXT("off (location only)");
+		case ETheatreRagdollYawRule::Gasp:   return TEXT("gasp (Get_RagdollTargetOrientation read from GASP's bytecode - doc 78 Q1, lead to confirm)");
+		case ETheatreRagdollYawRule::Frozen: return TEXT("frozen (trigger yaw held - doc 78 Q1 fallback)");
+		}
+		return TEXT("?");
+	}
+
+	static const TCHAR* RestRuleText(ETheatreRagdollRestRule R)
+	{
+		return R == ETheatreRagdollRestRule::Gasp
+			? TEXT("gasp (|v spine_05| <= 10 cm/s -> 3.0 s Delay -> still <= 10)")
+			: TEXT("doc71 (pelvis < 2 cm/s AND every body < 10 cm/s for 0.5 s)");
+	}
+
 	static const TCHAR* ModeText(ETheatrePawnModeOverride M)
 	{
 		switch (M)
@@ -583,6 +620,228 @@ namespace TheatreCharacterProxyPrivate
 		case FTheatreEditorPhysicsStepper::EAcquire::Refused:   return TEXT("REFUSED");
 		}
 		return TEXT("?");
+	}
+}
+
+const FName ATheatreCharacterProxy::GetUpSnapshotName(TEXT("Ragdoll"));
+const FName ATheatreCharacterProxy::GetUpPoseHistoryName(TEXT("PoseHistory"));
+
+namespace TheatreCharacterProxyPrivate
+{
+	static FProperty* FindPrefixedProperty(const UStruct* S, const TCHAR* Prefix)
+	{
+		for (TFieldIterator<FProperty> It(S); It; ++It)
+		{
+			if (It->GetName().StartsWith(Prefix, ESearchCase::CaseSensitive))
+			{
+				return *It;
+			}
+		}
+		return nullptr;
+	}
+
+	static UObject* ReadObjectField(const UScriptStruct* S, const void* Memory, const TCHAR* Name)
+	{
+		const FObjectPropertyBase* P = S ? CastField<FObjectPropertyBase>(S->FindPropertyByName(Name)) : nullptr;
+		return (P && Memory) ? P->GetObjectPropertyValue_InContainer(Memory) : nullptr;
+	}
+
+	/**
+	 * doc 78 §2.8 step 4: evaluate GASP's CHT_GetUpMontages exactly as On_RagdollMode_Exit does (bytecode): MakeChooserEvaluationContext
+	 * -> AddChooserObjectInput(AnimInstance) -> AddChooserStructInput(IN {PoseHistory, MovementMode = Get_CurrentMovementMode() [OnGround
+	 * by then], RollingGetup = Ragdoll_PlayRollingGetups()}) -> AddChooserStructInput(OUT {MontageStartTime = 0}) ->
+	 * EvaluateObjectChooserBase(MakeEvaluateChooser(CHT), AnimMontage, false) -> GetChooserStructOutput(2).MontageStartTime.
+	 *
+	 * NO LINK DEPENDENCY ON THE CHOOSER MODULE. Theatre.Build.cs lists PoseSearch, which re-exports Chooser's INCLUDE path only; UBT links
+	 * direct dependencies only (UEBuildModule.cs SetupPrivateLinkEnvironment / SetupPublicLinkEnvironment recurse into static libraries
+	 * only). So nothing CHOOSER_API is called: the context is header-inline code, the table's parameter list is read by reflection
+	 * (UChooserSignature::ContextData is a UPROPERTY), the FEvaluateChooser wrapper is built from its reflected UScriptStruct and evaluated
+	 * through its VIRTUAL ChooseMulti - a vtable call into Chooser.dll, the exact function the Blueprint node ends in
+	 * (ChooserFunctionLibrary.cpp:268-306 -> Chooser.cpp:928-931 UChooserTable::EvaluateChooser).
+	 * PRODUCTION: add "Chooser" to Theatre.Build.cs (+ the plugin to Theatre.uplugin) and call UChooserTable::EvaluateChooser directly.
+	 */
+	static UAnimMontage* EvaluateGetUpChooser(UAnimInstance* Anim, const FPoseHistoryReference& History, bool bRolling, FTheatreGetUpResult& Out)
+	{
+		UObject* Table = LoadObject<UObject>(nullptr, GGetUpChooserPath);
+		if (!Table || Table->GetClass()->GetName() != TEXT("ChooserTable"))
+		{
+			Out.Refusal = FString::Printf(TEXT("%s did not load as a ChooserTable (got %s)"), GGetUpChooserPath, Table ? *Table->GetClass()->GetName() : TEXT("nothing"));
+			return nullptr;
+		}
+		const FArrayProperty* CDProp = FindFProperty<FArrayProperty>(Table->GetClass(), TEXT("ContextData"));
+		const FStructProperty* CDInner = CDProp ? CastField<FStructProperty>(CDProp->Inner) : nullptr;
+		if (!CDInner || CDInner->Struct != FInstancedStruct::StaticStruct())
+		{
+			Out.Refusal = FString::Printf(TEXT("%s has no TArray<FInstancedStruct> ContextData (Chooser API changed?)"), *Table->GetName());
+			return nullptr;
+		}
+		FScriptArrayHelper CD(CDProp, CDProp->ContainerPtrToValuePtr<void>(Table));
+
+		FChooserEvaluationContext Ctx;
+		TArray<FInstancedStruct> Owned;
+		Owned.Reserve(CD.Num()); // the context holds FStructViews INTO these: no reallocation after the first Add
+		uint8* InMem = nullptr;
+		const UScriptStruct* InStruct = nullptr;
+		uint8* OutMem = nullptr;
+		const UScriptStruct* OutStruct = nullptr;
+		TArray<FString> Params;
+		for (int32 I = 0; I < CD.Num(); ++I)
+		{
+			const FInstancedStruct& Entry = *reinterpret_cast<const FInstancedStruct*>(CD.GetRawPtr(I));
+			const UScriptStruct* ES = Entry.GetScriptStruct();
+			const FString Kind = ES ? ES->GetName() : FString(TEXT("<empty>"));
+			if (Kind == TEXT("ContextObjectTypeClass"))
+			{
+				const UClass* C = Cast<UClass>(ReadObjectField(ES, Entry.GetMemory(), TEXT("Class")));
+				if (!C || !Anim->IsA(C))
+				{
+					Out.Refusal = FString::Printf(TEXT("%s parameter %d wants an object of class %s; the SIM anim instance is a %s"), *Table->GetName(), I, *GetNameSafe(C), *Anim->GetClass()->GetName());
+					return nullptr;
+				}
+				Ctx.AddObjectParam(Anim);
+				Params.Add(FString::Printf(TEXT("[%d] object %s = %s"), I, *C->GetName(), *Anim->GetName()));
+			}
+			else if (Kind == TEXT("ContextObjectTypeStruct"))
+			{
+				const UScriptStruct* S = Cast<UScriptStruct>(ReadObjectField(ES, Entry.GetMemory(), TEXT("Struct")));
+				if (!S)
+				{
+					Out.Refusal = FString::Printf(TEXT("%s parameter %d is a struct parameter with no struct"), *Table->GetName(), I);
+					return nullptr;
+				}
+				FInstancedStruct& Mine = Owned.AddDefaulted_GetRef();
+				Mine.InitializeAs(S);
+				Ctx.AddStructViewParam(FStructView(S, Mine.GetMutableMemory()));
+				if (FindPrefixedProperty(S, TEXT("PoseHistory_")))
+				{
+					InStruct = S;
+					InMem = Mine.GetMutableMemory();
+				}
+				else if (FindPrefixedProperty(S, TEXT("MontageStartTime_")))
+				{
+					OutStruct = S;
+					OutMem = Mine.GetMutableMemory();
+				}
+				Params.Add(FString::Printf(TEXT("[%d] struct %s"), I, *S->GetName()));
+			}
+			else
+			{
+				Out.Refusal = FString::Printf(TEXT("%s parameter %d is a %s - neither a class nor a struct parameter"), *Table->GetName(), I, *Kind);
+				return nullptr;
+			}
+		}
+		if (!InStruct || !OutStruct)
+		{
+			Out.Refusal = FString::Printf(TEXT("%s's parameters {%s} lack the IN struct (a PoseHistory_ field) or the OUT struct (a MontageStartTime_ field) - not the table doc 78 G1/G2 read"),
+				*Table->GetName(), *FString::Join(Params, TEXT(", ")));
+			return nullptr;
+		}
+		// IN by AUTHORED field name (the C++ names are mangled: MovementMode_10_..., RollingGetup_12_..., PoseHistory_2_...; OUT MontageStartTime_8_...).
+		FProperty* MMProp = FindPrefixedProperty(InStruct, TEXT("MovementMode_"));
+		FBoolProperty* RGProp = CastField<FBoolProperty>(FindPrefixedProperty(InStruct, TEXT("RollingGetup_")));
+		FStructProperty* PHProp = CastField<FStructProperty>(FindPrefixedProperty(InStruct, TEXT("PoseHistory_")));
+		FNumericProperty* STProp = CastField<FNumericProperty>(FindPrefixedProperty(OutStruct, TEXT("MontageStartTime_")));
+		const bool bPHOk = PHProp && PHProp->Struct && PHProp->Struct->GetName() == TEXT("PoseHistoryReference");
+		if (!MMProp || !RGProp || !bPHOk || !STProp || !STProp->IsFloatingPoint())
+		{
+			Out.Refusal = FString::Printf(TEXT("%s / %s fields: MovementMode %d, RollingGetup (bool) %d, PoseHistory (PoseHistoryReference) %d, OUT MontageStartTime (real) %d - expected all 1 (doc 78 G1/G2)"),
+				*InStruct->GetName(), *OutStruct->GetName(), MMProp ? 1 : 0, RGProp ? 1 : 0, bPHOk ? 1 : 0, (STProp && STProp->IsFloatingPoint()) ? 1 : 0);
+			return nullptr;
+		}
+		// MovementMode = OnGround BY NAME (doc 78 G4: never by number). GASP feeds Get_CurrentMovementMode() after Mover left Ragdoll for
+		// Walking; the table's only enum literal is E_MovementMode::NewEnumerator4 = OnGround (G3).
+		const UEnum* MMEnum = nullptr;
+		if (const FEnumProperty* EP = CastField<FEnumProperty>(MMProp))
+		{
+			MMEnum = EP->GetEnum();
+		}
+		else if (const FByteProperty* BP = CastField<FByteProperty>(MMProp))
+		{
+			MMEnum = BP->Enum;
+		}
+		int64 OnGround = INDEX_NONE;
+		for (int32 K = 0; MMEnum && K < MMEnum->NumEnums(); ++K)
+		{
+			if (MMEnum->GetDisplayNameTextByIndex(K).ToString() == TEXT("OnGround"))
+			{
+				OnGround = MMEnum->GetValueByIndex(K);
+				Out.MovementModeEntry = FString::Printf(TEXT("OnGround (%s = %lld)"), *MMEnum->GetNameStringByIndex(K), OnGround);
+				break;
+			}
+		}
+		if (OnGround == INDEX_NONE)
+		{
+			Out.Refusal = FString::Printf(TEXT("%s.MovementMode's enum %s has no entry displayed 'OnGround'"), *InStruct->GetName(), *GetNameSafe(MMEnum));
+			return nullptr;
+		}
+		void* MMPtr = MMProp->ContainerPtrToValuePtr<void>(InMem);
+		if (const FEnumProperty* EP = CastField<FEnumProperty>(MMProp))
+		{
+			EP->GetUnderlyingProperty()->SetIntPropertyValue(MMPtr, OnGround);
+		}
+		else
+		{
+			CastField<FByteProperty>(MMProp)->SetPropertyValue(MMPtr, static_cast<uint8>(OnGround));
+		}
+		RGProp->SetPropertyValue_InContainer(InMem, bRolling);
+		// PHProp->Struct IS FPoseHistoryReference's UScriptStruct (checked by name above): copy our native value through its struct ops.
+		PHProp->Struct->CopyScriptStruct(PHProp->ContainerPtrToValuePtr<void>(InMem), &History);
+		STProp->SetFloatingPointPropertyValue(STProp->ContainerPtrToValuePtr<void>(OutMem), 0.0);
+
+		// FEvaluateChooser from its reflected struct (see above: not linked).
+		UScriptStruct* EvalStruct = FindObject<UScriptStruct>(nullptr, TEXT("/Script/Chooser.EvaluateChooser"));
+		bool bIsChooserBase = false;
+		for (const UStruct* S = EvalStruct; S; S = S->GetSuperStruct())
+		{
+			bIsChooserBase |= S->GetName() == TEXT("ObjectChooserBase");
+		}
+		const FObjectPropertyBase* ChooserField = EvalStruct ? CastField<FObjectPropertyBase>(EvalStruct->FindPropertyByName(TEXT("Chooser"))) : nullptr;
+		if (!EvalStruct || !bIsChooserBase || !ChooserField)
+		{
+			Out.Refusal = TEXT("/Script/Chooser.EvaluateChooser not found, not an FObjectChooserBase, or without a Chooser field (Chooser plugin not loaded / API changed)");
+			return nullptr;
+		}
+		FInstancedStruct Eval;
+		Eval.InitializeAs(EvalStruct);
+		ChooserField->SetObjectPropertyValue_InContainer(Eval.GetMutableMemory(), Table);
+
+		// The Chooser plugin's own AnimInstanceSync (ChooserFunctionLibrary.cpp:13-25), copied: GetProxyOnAnyThread is protected and
+		// finishes any in-flight parallel anim task before the pose-search column reads the instance. A cast helper - never constructed.
+		class UTheatreGetUpAnimSync : public UAnimInstance
+		{
+		public:
+			static void Execute(UAnimInstance* A)
+			{
+				check(A);
+				static_cast<UTheatreGetUpAnimSync*>(A)->GetProxyOnAnyThread<FAnimInstanceProxy>();
+			}
+		};
+		UTheatreGetUpAnimSync::Execute(Anim);
+
+		// FEvaluateChooser derives from FObjectChooserBase only (base at offset 0, InitializeAs ran its C++ constructor): the virtual call
+		// lands in FEvaluateChooser::ChooseMulti -> UChooserTable::EvaluateChooser.
+		UAnimMontage* Result = nullptr;
+		const FObjectChooserBase* Chooser = reinterpret_cast<const FObjectChooserBase*>(Eval.GetMemory());
+		const FObjectChooserBase::EIteratorStatus Status = Chooser->ChooseMulti(Ctx, FObjectChooserBase::FObjectChooserIteratorCallback::CreateLambda(
+			[&Result](UObject* Candidate) -> FObjectChooserBase::EIteratorStatus
+			{
+				// EvaluateObjectChooserBase(..., ObjectClass = AnimMontage, bResultIsClass = false): the first object of that class wins.
+				if (UAnimMontage* M = Cast<UAnimMontage>(Candidate))
+				{
+					Result = M;
+					return FObjectChooserBase::EIteratorStatus::Stop;
+				}
+				return FObjectChooserBase::EIteratorStatus::Failed;
+			}));
+		Out.StartTime = static_cast<float>(STProp->GetFloatingPointPropertyValue(STProp->ContainerPtrToValuePtr<void>(OutMem)));
+		Out.ContextText = FString::Printf(TEXT("chooser %s params {%s} | IN MovementMode %s, RollingGetup %d, PoseHistory '%s' | status %d (0 continue, 1 stop, 2 failed)"),
+			*Table->GetName(), *FString::Join(Params, TEXT(", ")), *Out.MovementModeEntry, bRolling ? 1 : 0, *ATheatreCharacterProxy::GetUpPoseHistoryName.ToString(),
+			static_cast<int32>(Status));
+		if (!Result)
+		{
+			Out.Refusal = FString::Printf(TEXT("%s returned no AnimMontage (%s)"), *Table->GetName(), *Out.ContextText);
+		}
+		return Result;
 	}
 }
 
@@ -629,6 +888,7 @@ void ATheatreCharacterProxy::RegisterActorTickFunctions(bool bRegister)
 	{
 		// Before the components pre-unregister (Actor.cpp:6092-6093), so the sim mesh can still be put back.
 		StopRagdoll(TEXT("tick functions unregistered (actor unregistering / world teardown)"));
+		EndGetUp(TEXT("tick functions unregistered (actor unregistering / world teardown)"));
 		for (FTheatreRagdollPoseTickFunction* T : { &RagdollBlendTick, &RagdollFlipTick })
 		{
 			if (T->IsTickFunctionRegistered())
@@ -642,12 +902,14 @@ void ATheatreCharacterProxy::RegisterActorTickFunctions(bool bRegister)
 void ATheatreCharacterProxy::Destroyed()
 {
 	StopRagdoll(TEXT("proxy destroyed"));
+	EndGetUp(TEXT("proxy destroyed"));
 	Super::Destroyed();
 }
 
 void ATheatreCharacterProxy::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
 	StopRagdoll(TEXT("EndPlay"));
+	EndGetUp(TEXT("EndPlay"));
 	Super::EndPlay(EndPlayReason);
 }
 
@@ -708,6 +970,11 @@ bool ATheatreCharacterProxy::StartRagdoll(const FTheatreRagdollTrigger* Trigger)
 	{
 		return true;
 	}
+	if (bGettingUp)
+	{
+		// A new fall mid get-up: the get-up hands the root back first (seam + driver), so StartRagdoll snapshots a clean pawn.
+		EndGetUp(TEXT("a new ragdoll started during the get-up"));
+	}
 	USkeletalMeshComponent* Sim = SkelComp;
 	UWorld* World = GetWorld();
 	if (!Sim || !World || !Sim->GetSkeletalMeshAsset() || !Sim->GetPhysicsAsset())
@@ -757,6 +1024,13 @@ bool ATheatreCharacterProxy::StartRagdoll(const FTheatreRagdollTrigger* Trigger)
 	const FVector SeamGround0 = GetAnimGroundLocation();
 	RagdollStats = FTheatreRagdollStats();
 	RagdollStats.LastFollowGround = SeamGround0;
+	// doc 78 Q1 / Q2 rules, latched for this ragdoll (SetRagdollRules; defaults = the verified behaviour).
+	RagdollActiveYawRule = RagdollYawRule;
+	RagdollActiveRestRule = RagdollRestRule;
+	bRagdollHavePrevCom = false;
+	RagdollLastComVelocity = FVector::ZeroVector;
+	RagdollTriggerYawDeg = GetActorRotation().Yaw;
+	RagdollStats.LastYawDeg = RagdollTriggerYawDeg;
 	bRagdolling = true; // from here every failure goes through StopRagdoll, which reads the snapshot
 
 	// BEFORE simulate (see the header): the component stays where the actor puts it and the blend reads the bodies against
@@ -814,13 +1088,61 @@ bool ATheatreCharacterProxy::StartRagdoll(const FTheatreRagdollTrigger* Trigger)
 	// (spawn) while the game thread read back the targets: R1 (shove, 80 montage steps, 67.7 cm of root motion) started its fall
 	// from the spawn pose at the spawn spot and replayed the trigger=now run to 4 decimals. GASP never sees this - its solver steps
 	// every frame. Teleport sets the particles directly (PhysAnim.cpp:653-655: teleport moves the bodies even unsimulated) and
-	// carries no velocity: the shove's momentum is NOT handed to the ragdoll yet (finding, see the ledger).
+	// carries no velocity - the MOMENTUM HAND-OFF after simulate puts the anim's velocity back.
 	Sim->UpdateKinematicBonesToAnim(Sim->GetComponentSpaceTransforms(), ETeleportType::TeleportPhysics, /*bNeedsSkinning*/ false, EAllowKinematicDeferral::DisallowDeferral);
 
 	// Component-level simulate, as GASP's Trigger Ragdoll does (sets every body too), every body at full physics weight.
 	// Under ComponentTransformIsKinematic the component-level IsSimulatingPhysics() still reads false - by design.
 	Sim->SetSimulatePhysics(true);
 	Sim->SetAllBodiesPhysicsBlendWeight(1.0f);
+
+	// MOMENTUM HAND-OFF (2026-10-11, lead: "a very visible pause between the fall animation ending and the ragdoll triggering"). The
+	// teleport above starts every body at rest, so a falling clip stopped dead and the pelvis needed ~80 ms of gravity to visibly move.
+	// GASP's bodies inherit their kinematic velocity because its solver steps every frame; ours never stepped (dt 0), so derive the same
+	// thing from the anim: per body, (this frame's world bone transform - last frame's) / dt, from CaptureRagdollPrevPose. World space,
+	// so the root motion applied between the two frames is included. Only for a snapshot from exactly the previous frame.
+	FString MomentumText = TEXT("none (no snapshot: bodies start at rest)");
+	{
+		const TArray<FTransform>& CS = Sim->GetComponentSpaceTransforms();
+		const float Dt = World->GetDeltaSeconds();
+		if (RagdollPrevPoseFrame != MAX_uint64 && RagdollPrevPoseFrame + 1 == GFrameCounter && RagdollPrevBonePose.Num() == CS.Num() && Dt > UE_KINDA_SMALL_NUMBER)
+		{
+			const FTransform CompTM = Sim->GetComponentTransform();
+			double MaxLin = 0.0;
+			FName MaxBone;
+			int32 Set = 0;
+			for (FBodyInstance* BI : Sim->Bodies)
+			{
+				if (!BI || !BI->IsValidBodyInstance() || !CS.IsValidIndex(BI->InstanceBoneIndex))
+				{
+					continue;
+				}
+				const FTransform Cur = CS[BI->InstanceBoneIndex] * CompTM;
+				const FTransform& Prev = RagdollPrevBonePose[BI->InstanceBoneIndex];
+				const FVector V = (Cur.GetLocation() - Prev.GetLocation()) / Dt;
+				FQuat DQ = Cur.GetRotation() * Prev.GetRotation().Inverse();
+				DQ.EnforceShortestArcWith(FQuat::Identity);
+				FVector Axis;
+				float Angle;
+				DQ.ToAxisAndAngle(Axis, Angle);
+				BI->SetLinearVelocity(V, false);
+				BI->SetAngularVelocityInRadians(Axis * (Angle / Dt), false);
+				++Set;
+				if (V.Size() > MaxLin)
+				{
+					MaxLin = V.Size();
+					MaxBone = Sim->GetBoneName(BI->InstanceBoneIndex);
+				}
+			}
+			MomentumText = FString::Printf(TEXT("from the anim's last step (dt %.6f s): %d bodies, fastest %s %.1f cm/s"), Dt, Set, *MaxBone.ToString(), MaxLin);
+		}
+		else if (RagdollPrevPoseFrame != MAX_uint64)
+		{
+			MomentumText = FString::Printf(TEXT("none (snapshot from frame %llu, now %llu - stale: bodies start at rest)"), RagdollPrevPoseFrame, GFrameCounter);
+		}
+		RagdollPrevPoseFrame = MAX_uint64;
+		RagdollPrevBonePose.Reset();
+	}
 
 	// doc 78 §2.2 step 2: the ragdoll owns the root, so the driver must not move the collider under the follow. The RECLAIM
 	// pattern in reverse (TheatreMontageSpike.cpp:3834-3837). Its tick is restored at Stop to what it was here.
@@ -866,8 +1188,8 @@ bool ATheatreCharacterProxy::StartRagdoll(const FTheatreRagdollTrigger* Trigger)
 
 	const USkeletalMeshComponent* Vis = VisibleMeshComp;
 	UE_LOG(LogTheatreCharacterProxy, Log,
-		TEXT("RAGDOLL [%s] START: %s | SIM %s profile '%s' (was '%s'), collision %d (was %d), physics transform mode %d (was %d; 1 = ComponentTransformIsKinematic), physics state was %d, bodies %d (simulating %d) | collider NoCollision (was %d) | nav driver %s | seam %s -> Ragdoll (IsRagdoll %d; velocity %s ground %s) | stepper %s | pose path %s | VISIBLE %s"),
-		*GetName(), *TriggerText, *Sim->GetName(), *Sim->GetCollisionProfileName().ToString(), *RagdollPrevSimProfile.ToString(),
+		TEXT("RAGDOLL [%s] START: %s | momentum %s | SIM %s profile '%s' (was '%s'), collision %d (was %d), physics transform mode %d (was %d; 1 = ComponentTransformIsKinematic), physics state was %d, bodies %d (simulating %d) | collider NoCollision (was %d) | nav driver %s | seam %s -> Ragdoll (IsRagdoll %d; velocity %s ground %s) | stepper %s | pose path %s | VISIBLE %s | follow yaw rule %s | rest rule %s"),
+		*GetName(), *TriggerText, *MomentumText, *Sim->GetName(), *Sim->GetCollisionProfileName().ToString(), *RagdollPrevSimProfile.ToString(),
 		static_cast<int32>(Sim->GetCollisionEnabled()), static_cast<int32>(RagdollPrevSimCollision.GetValue()),
 		static_cast<int32>(Sim->PhysicsTransformUpdateMode.GetValue()), static_cast<int32>(RagdollPrevTransformMode), bRagdollPrevPhysicsState ? 1 : 0,
 		Sim->Bodies.Num(), CountSimulatingBodies(Sim), static_cast<int32>(RagdollPrevColliderCollision.GetValue()),
@@ -875,8 +1197,26 @@ bool ATheatreCharacterProxy::StartRagdoll(const FTheatreRagdollTrigger* Trigger)
 		ModeText(RagdollPrevOverride.Mode), IsRagdolling() ? 1 : 0, *AnimOverride.Velocity.ToCompactString(), *AnimOverride.GroundLocation.ToCompactString(),
 		StepperText(Hold),
 		bRagdollPosePathLive ? TEXT("LIVE (TG_PostPhysics: world EndPhysics + SIM tick -> follow -> blend -> flip -> VisibleManny; rest detector)") : TEXT("off (not an editor world: the engine blends + flips; NO follow, NO rest detector there)"),
-		Vis && Vis != Sim ? *TickText(Vis) : TEXT("none (single-mesh proxy)"));
+		Vis && Vis != Sim ? *TickText(Vis) : TEXT("none (single-mesh proxy)"),
+		YawRuleText(RagdollActiveYawRule), RestRuleText(RagdollActiveRestRule));
 	return true;
+}
+
+void ATheatreCharacterProxy::CaptureRagdollPrevPose()
+{
+	const USkeletalMeshComponent* Sim = SkelComp;
+	if (!Sim || bRagdolling)
+	{
+		return;
+	}
+	const TArray<FTransform>& CS = Sim->GetComponentSpaceTransforms();
+	const FTransform CompTM = Sim->GetComponentTransform();
+	RagdollPrevBonePose.SetNumUninitialized(CS.Num());
+	for (int32 I = 0; I < CS.Num(); ++I)
+	{
+		RagdollPrevBonePose[I] = CS[I] * CompTM;
+	}
+	RagdollPrevPoseFrame = GFrameCounter;
 }
 
 void ATheatreCharacterProxy::StopRagdoll(const TCHAR* Why)
@@ -1035,11 +1375,42 @@ void ATheatreCharacterProxy::TickRagdollFollow(float DeltaSeconds)
 			*GetName(), RagdollStats.Steps, GFollowTraceUpCm, GFollowTraceDownCm, *BodyBefore.ToCompactString(), From.Z, *RagdollStats.LastFollowGround.ToCompactString());
 	}
 
+	// GASP's Ragdoll_COM_Velocity (Ragdoll_UpdateVelocities, bytecode: (GetSkeletalCenterOfMass - COM last frame) / world dt). Read
+	// only: it feeds the Gasp yaw rule's rolling branch and the get-up's RollingGetup; with the yaw rule Off nothing moves on it.
+	{
+		const FVector Com = Sim->GetSkeletalCenterOfMass();
+		RagdollLastComVelocity = (bRagdollHavePrevCom && DeltaSeconds > UE_SMALL_NUMBER) ? (Com - RagdollPrevCom) / DeltaSeconds : FVector::ZeroVector;
+		RagdollStats.LastComPlanarSpeedCmS = RagdollLastComVelocity.Size2D();
+		RagdollPrevCom = Com;
+		bRagdollHavePrevCom = true;
+	}
+
 	// No sweep (the collider is NoCollision while ragdolling) and ETeleportType::None: the child SIM mesh's OnUpdateTransform ->
 	// UpdateKinematicBonesToAnim moves KINEMATIC bodies only unless teleporting (PhysAnim.cpp:653-655), and every body simulates,
 	// so the bodies are not dragged; None also skips ResetAnimInstanceDynamics (SkeletalMeshComponentPhysics.cpp:1938-1941).
-	// Rotation untouched: yaw is doc 78 Q1, roll/pitch are always 0 (Z-up).
-	Collider->SetWorldLocation(To, /*bSweep=*/false, nullptr, ETeleportType::None);
+	if (RagdollActiveYawRule == ETheatreRagdollYawRule::Off)
+	{
+		// Rotation untouched (the verified location-only follow); roll/pitch are always 0 (Z-up).
+		Collider->SetWorldLocation(To, /*bSweep=*/false, nullptr, ETeleportType::None);
+	}
+	else
+	{
+		// doc 78 Q1. GASP's ragdoll mode sets the capsule rotation to the intent DIRECTLY each tick - no interpolation
+		// (BP_MovementMode_Ragdoll.SimulationTick bytecode: TrySafeMoveAndSlide(..., Conv_VectorToRotator(OrientationIntent))); roll /
+		// pitch 0 (MakeRotFromZX with Z up). Same teleport type as above, so the bodies are not moved: S2-P10 below still measures it.
+		const double CurYaw = Collider->GetComponentRotation().Yaw;
+		double NewYaw = CurYaw;
+		const TCHAR* Branch = ComputeRagdollTargetYaw(DeltaSeconds, CurYaw, NewYaw);
+		Collider->SetWorldLocationAndRotation(To, FRotator(0.0, NewYaw, 0.0), /*bSweep=*/false, nullptr, ETeleportType::None);
+		const double StepDeg = FMath::Abs(FRotator::NormalizeAxis(NewYaw - CurYaw));
+		RagdollStats.MaxYawStepDeg = FMath::Max(RagdollStats.MaxYawStepDeg, StepDeg);
+		RagdollStats.LastYawDeg = NewYaw;
+		if (StepDeg > 30.0)
+		{
+			UE_LOG(LogTheatreCharacterProxy, Log, TEXT("RAGDOLL [%s] FOLLOW YAW step %d: %.2f -> %.2f deg (a %.2f deg turn in one step) via %s | COM planar %.1f cm/s | rule %s"),
+				*GetName(), RagdollStats.Steps, CurYaw, NewYaw, StepDeg, Branch, RagdollStats.LastComPlanarSpeedCmS, YawRuleText(RagdollActiveYawRule));
+		}
+	}
 
 	// S2-P10 as far as one frame can show it: a teleport of a simulated body would be visible here at once (SetGlobalPose on the
 	// game-thread particle); a kinematic target would only land at the next step and is NOT caught by this read.
@@ -1066,7 +1437,7 @@ void ATheatreCharacterProxy::TickRagdollRest(float DeltaSeconds)
 	{
 		return;
 	}
-	double PelvisSpeed = -1.0, MaxSpeed = 0.0;
+	double PelvisSpeed = -1.0, MaxSpeed = 0.0, Spine05Speed = -1.0;
 	FName MaxBone = NAME_None;
 	for (const FBodyInstance* BI : Sim->Bodies)
 	{
@@ -1085,34 +1456,268 @@ void ATheatreCharacterProxy::TickRagdollRest(float DeltaSeconds)
 		{
 			PelvisSpeed = S;
 		}
+		if (Bone == GRagdollSpine05Bone)
+		{
+			Spine05Speed = S; // GASP's Ragdoll_Speed = VSize(GetPhysicsLinearVelocity('Spine_05'))
+		}
 	}
 	RagdollStats.LastPelvisSpeedCmS = PelvisSpeed;
 	RagdollStats.LastMaxBodySpeedCmS = MaxSpeed;
+	RagdollStats.LastSpine05SpeedCmS = Spine05Speed;
 	if (RagdollStats.RestStep != INDEX_NONE || PelvisSpeed < 0.0)
 	{
 		return; // already at rest (recorded once), or no pelvis body to judge by
 	}
 
-	// Seconds -> steps with this run's fixed dt (36 / 432 steps at 72 Hz).
-	const int32 HoldSteps = FMath::Max(1, FMath::RoundToInt(GRestHoldSeconds / DeltaSeconds));
+	// Seconds -> steps with this run's fixed dt (36 / 432 / 216 steps at 72 Hz).
 	const int32 CapSteps = FMath::Max(1, FMath::RoundToInt(GRestCapSeconds / DeltaSeconds));
-	const bool bQuiet = PelvisSpeed < GRestPelvisSpeedCmS && MaxSpeed < GRestMaxBodySpeedCmS;
-	RagdollStats.QuietSteps = bQuiet ? RagdollStats.QuietSteps + 1 : 0;
-	if (RagdollStats.QuietSteps >= HoldSteps)
+	const int32 HoldSteps = FMath::Max(1, FMath::RoundToInt(GRestHoldSeconds / DeltaSeconds));
+	if (RagdollActiveRestRule == ETheatreRagdollRestRule::Gasp)
 	{
-		RagdollStats.RestStep = RagdollStats.Steps;
-		RagdollStats.RestOnsetStep = RagdollStats.Steps - HoldSteps + 1;
-		const FBodyInstance* Pelvis = Sim->GetBodyInstance(GRagdollPelvisBone);
-		UE_LOG(LogTheatreCharacterProxy, Log, TEXT("RAGDOLL [%s] AT REST at ragdoll step %d (quiet since step %d; rule: pelvis body < %.1f cm/s AND every body < %.1f cm/s for %d steps = %.2f s, doc 78 §2.7 / Q2 default) | now pelvis %.3f cm/s, fastest %s %.3f cm/s | pelvis body %s | recorded only: no exit / get-up in this slice"),
-			*GetName(), RagdollStats.RestStep, RagdollStats.RestOnsetStep, GRestPelvisSpeedCmS, GRestMaxBodySpeedCmS, HoldSteps, HoldSteps * DeltaSeconds,
-			PelvisSpeed, *MaxBone.ToString(), MaxSpeed, Pelvis ? *Pelvis->GetUnrealWorldTransform().GetLocation().ToCompactString() : TEXT("-"));
+		// GASP (bytecode): Ragdoll_UpdateBehaviors calls NPC_GetupCheck on every tick with NearlyEqual(Ragdoll_Speed, 0, 10); NPC_GetupCheck
+		// is DoOnce -> Delay(3.0) -> (still within 10 AND still Ragdoll) ? ExitRagdoll : nothing -> the DoOnce resets. NOT "quiet for
+		// 3 s": two samples 3 s apart. Delay(3.0) at a fixed 1/72 completes on the 216th step (float accumulation can make it 217 in
+		// GASP - one step, inside doc 78's +-1 step).
+		const bool bQuietG = Spine05Speed >= 0.0 && Spine05Speed <= GGaspRestSpeedCmS;
+		const int32 DelaySteps = FMath::Max(1, FMath::RoundToInt(GGaspRestDelaySeconds / DeltaSeconds));
+		if (Spine05Speed < 0.0 && RagdollStats.Steps == 1)
+		{
+			UE_LOG(LogTheatreCharacterProxy, Warning, TEXT("RAGDOLL [%s] rest rule gasp: no simulating '%s' body on %s - the GASP rule can never fire; only the %.0f s cap ends this ragdoll."),
+				*GetName(), *GRagdollSpine05Bone.ToString(), *Sim->GetName(), GRestCapSeconds);
+		}
+		if (RagdollStats.GaspRestCheckStep == INDEX_NONE)
+		{
+			if (bQuietG)
+			{
+				RagdollStats.GaspRestArmStep = RagdollStats.Steps;
+				RagdollStats.GaspRestCheckStep = RagdollStats.Steps + DelaySteps;
+			}
+		}
+		else if (RagdollStats.Steps >= RagdollStats.GaspRestCheckStep)
+		{
+			if (bQuietG)
+			{
+				RagdollStats.RestStep = RagdollStats.Steps;
+				RagdollStats.RestOnsetStep = RagdollStats.GaspRestArmStep;
+				const FBodyInstance* Pelvis = Sim->GetBodyInstance(GRagdollPelvisBone);
+				UE_LOG(LogTheatreCharacterProxy, Log, TEXT("RAGDOLL [%s] AT REST at ragdoll step %d (GASP rule: |v spine_05| <= %.0f cm/s armed the %.1f s Delay at step %d = %d steps; still %.3f cm/s at the check) | now pelvis %.3f cm/s, fastest %s %.3f cm/s | pelvis body %s | an exit follows only if the caller asks (ExitRagdollToGetUp)"),
+					*GetName(), RagdollStats.RestStep, GGaspRestSpeedCmS, GGaspRestDelaySeconds, RagdollStats.GaspRestArmStep, DelaySteps, Spine05Speed,
+					PelvisSpeed, *MaxBone.ToString(), MaxSpeed, Pelvis ? *Pelvis->GetUnrealWorldTransform().GetLocation().ToCompactString() : TEXT("-"));
+				return;
+			}
+			// The DoOnce resets: the next quiet step re-arms a fresh 3 s Delay.
+			RagdollStats.GaspRestArmStep = INDEX_NONE;
+			RagdollStats.GaspRestCheckStep = INDEX_NONE;
+		}
 	}
-	else if (!RagdollStats.bSettleCapReached && RagdollStats.Steps >= CapSteps)
+	else
+	{
+		const bool bQuiet = PelvisSpeed < GRestPelvisSpeedCmS && MaxSpeed < GRestMaxBodySpeedCmS;
+		RagdollStats.QuietSteps = bQuiet ? RagdollStats.QuietSteps + 1 : 0;
+		if (RagdollStats.QuietSteps >= HoldSteps)
+		{
+			RagdollStats.RestStep = RagdollStats.Steps;
+			RagdollStats.RestOnsetStep = RagdollStats.Steps - HoldSteps + 1;
+			const FBodyInstance* Pelvis = Sim->GetBodyInstance(GRagdollPelvisBone);
+			UE_LOG(LogTheatreCharacterProxy, Log, TEXT("RAGDOLL [%s] AT REST at ragdoll step %d (quiet since step %d; rule: pelvis body < %.1f cm/s AND every body < %.1f cm/s for %d steps = %.2f s, doc 78 §2.7 / Q2 default) | now pelvis %.3f cm/s, fastest %s %.3f cm/s | pelvis body %s | an exit follows only if the caller asks (ExitRagdollToGetUp)"),
+				*GetName(), RagdollStats.RestStep, RagdollStats.RestOnsetStep, GRestPelvisSpeedCmS, GRestMaxBodySpeedCmS, HoldSteps, HoldSteps * DeltaSeconds,
+				PelvisSpeed, *MaxBone.ToString(), MaxSpeed, Pelvis ? *Pelvis->GetUnrealWorldTransform().GetLocation().ToCompactString() : TEXT("-"));
+			return;
+		}
+	}
+	if (!RagdollStats.bSettleCapReached && RagdollStats.Steps >= CapSteps)
 	{
 		RagdollStats.bSettleCapReached = true;
-		UE_LOG(LogTheatreCharacterProxy, Warning, TEXT("RAGDOLL [%s] did not settle within %.1f s (%d steps): pelvis %.3f cm/s, fastest %s %.3f cm/s, quiet run %d of %d - recorded only (doc 78 §2.7 cap: production would exit anyway with a card warning)."),
-			*GetName(), GRestCapSeconds, CapSteps, PelvisSpeed, *MaxBone.ToString(), MaxSpeed, RagdollStats.QuietSteps, HoldSteps);
+		UE_LOG(LogTheatreCharacterProxy, Warning, TEXT("RAGDOLL [%s] did not settle within %.1f s (%d steps; rule %s): pelvis %.3f cm/s, spine_05 %.3f cm/s, fastest %s %.3f cm/s, doc71 quiet run %d of %d, gasp delay armed at step %d - doc 78 §2.7 cap: a caller may exit anyway (with a card warning)."),
+			*GetName(), GRestCapSeconds, CapSteps, RestRuleText(RagdollActiveRestRule), PelvisSpeed, Spine05Speed, *MaxBone.ToString(), MaxSpeed,
+			RagdollStats.QuietSteps, HoldSteps, RagdollStats.GaspRestArmStep);
 	}
+}
+
+void ATheatreCharacterProxy::SetRagdollRules(ETheatreRagdollYawRule InYaw, ETheatreRagdollRestRule InRest)
+{
+	// Read by the NEXT StartRagdoll only (latched there): a ragdoll never changes rule halfway.
+	RagdollYawRule = InYaw;
+	RagdollRestRule = InRest;
+}
+
+const TCHAR* ATheatreCharacterProxy::ComputeRagdollTargetYaw(float DeltaSeconds, double CurrentYawDeg, double& OutYawDeg)
+{
+	using namespace TheatreCharacterProxyPrivate;
+
+	OutYawDeg = CurrentYawDeg;
+	if (RagdollActiveYawRule == ETheatreRagdollYawRule::Frozen)
+	{
+		OutYawDeg = RagdollTriggerYawDeg;
+		++RagdollStats.YawFrozenSteps;
+		return TEXT("frozen (rule)");
+	}
+	// GASP: TriggerRagdoll sets Ragdoll_FreezeCapsuleRotation and a RetriggerableDelay(0.25) clears it; while set,
+	// Get_RagdollTargetOrientation returns Conv_RotatorToVector(K2_GetActorRotation()) = hold the current yaw.
+	const int32 FreezeSteps = FMath::Max(1, FMath::RoundToInt(GGaspYawFreezeSeconds / FMath::Max(static_cast<double>(DeltaSeconds), UE_SMALL_NUMBER)));
+	if (RagdollStats.Steps <= FreezeSteps)
+	{
+		++RagdollStats.YawFrozenSteps;
+		return TEXT("frozen (first 0.25 s)");
+	}
+	// Ragdoll_PlayRollingGetups() == VSizeXY(Ragdoll_COM_Velocity) > 150 -> Normal(MakeVector(vx, vy, 0), 0.0001); the mode turns the
+	// vector into the capsule rotation with Conv_VectorToRotator.
+	if (RagdollStats.LastComPlanarSpeedCmS > GGaspRollingComSpeedCmS)
+	{
+		OutYawDeg = FVector(RagdollLastComVelocity.X, RagdollLastComVelocity.Y, 0.0).GetSafeNormal(GGaspRollingNormalTolerance).Rotation().Yaw;
+		++RagdollStats.YawRollingSteps;
+		return TEXT("rolling (COM planar velocity)");
+	}
+	// Otherwise the rotation of Get_RagdollTransform: MakeRotFromZX(Z = (0,0,1), X = R.Z > 0 ? (spine_05 - pelvis) * -1 : spine_05 - pelvis),
+	// R = GetRightVector(spine_05 world rotation), both from GetBoneTransform(World). GASP reads those BONES in ProduceInput, i.e. last
+	// frame's blended pose; a body's frame IS its bone's frame, and this step's bodies are the newest copy of that pose - so Theatre is
+	// one step fresher than GASP here (stated, not hidden; the bones are not usable now - the read buffer holds the anim pose until
+	// this tick's blend + flip).
+	const USkeletalMeshComponent* Sim = SkelComp;
+	const FBodyInstance* Pelvis = Sim ? Sim->GetBodyInstance(GRagdollPelvisBone) : nullptr;
+	const FBodyInstance* Spine = Sim ? Sim->GetBodyInstance(GRagdollSpine05Bone) : nullptr;
+	if (!Pelvis || !Spine || !Pelvis->IsValidBodyInstance() || !Spine->IsValidBodyInstance())
+	{
+		if (RagdollStats.YawMissingBodySteps++ == 0)
+		{
+			UE_LOG(LogTheatreCharacterProxy, Warning, TEXT("RAGDOLL [%s] FOLLOW YAW: no valid '%s' / '%s' body on %s - yaw HELD (counted; logged once)."),
+				*GetName(), *GRagdollPelvisBone.ToString(), *GRagdollSpine05Bone.ToString(), *GetNameSafe(Sim));
+		}
+		return TEXT("held (no spine_05 / pelvis body)");
+	}
+	const FTransform SpineTM = Spine->GetUnrealWorldTransform();
+	const FVector Right = SpineTM.GetRotation().GetAxisY();
+	const FVector Axis = SpineTM.GetLocation() - Pelvis->GetUnrealWorldTransform().GetLocation();
+	// UKismetMathLibrary::MakeRotFromZX == FRotationMatrix::MakeFromZX(Z, X).Rotator() - including its degenerate case (X parallel to Z).
+	OutYawDeg = FRotationMatrix::MakeFromZX(FVector::UpVector, Right.Z > 0.0 ? -Axis : Axis).Rotator().Yaw;
+	++RagdollStats.YawTorsoSteps;
+	return TEXT("torso (pelvis -> spine_05)");
+}
+
+bool ATheatreCharacterProxy::ExitRagdollToGetUp(FTheatreGetUpResult& Out)
+{
+	using namespace TheatreCharacterProxyPrivate;
+
+	Out = FTheatreGetUpResult();
+	auto Refuse = [this, &Out](const FString& Why)
+	{
+		Out.bOk = false;
+		Out.Refusal = Why;
+		UE_LOG(LogTheatreCharacterProxy, Warning, TEXT("RAGDOLL [%s] GETUP REFUSED: %s | the ragdoll continues (physics untouched; a snapshot / pose-history write already made is harmless - the ABP reads the snapshot only in its Blend Out state)."),
+			*GetName(), *Why);
+		return false;
+	};
+	if (!ensureMsgf(IsInGameThread(), TEXT("ATheatreCharacterProxy::ExitRagdollToGetUp off the game thread - ignored")))
+	{
+		return false;
+	}
+	USkeletalMeshComponent* Sim = SkelComp;
+	UAnimInstance* Anim = Sim ? Sim->GetAnimInstance() : nullptr;
+	if (!bRagdolling)
+	{
+		return Refuse(TEXT("not ragdolling"));
+	}
+	if (!bRagdollPosePathLive)
+	{
+		return Refuse(TEXT("the pose path is not live (not an editor world) - this get-up is built on the editor-world pose path only"));
+	}
+	if (RagdollBlendFrame != GFrameCounter || !Sim || !Anim)
+	{
+		return Refuse(FString::Printf(TEXT("this frame's physics blend + flip has not run (blend frame %llu, now %llu) or there is no SIM anim instance (%s) - call it after TG_PostPhysics of the same frame (e.g. a post-actor tick), or the snapshot reads the ANIM pose, not the bodies"),
+			RagdollBlendFrame, GFrameCounter, *GetNameSafe(Anim)));
+	}
+	const FAnimNode_PoseSearchHistoryCollector_Base* History = UPoseSearchLibrary::FindPoseHistoryNode(GetUpPoseHistoryName, Anim);
+	if (!History)
+	{
+		return Refuse(FString::Printf(TEXT("no pose history node named '%s' on %s (doc 78 Q4: GASP's literal, read from On_RagdollMode_Exit's bytecode)"),
+			*GetUpPoseHistoryName.ToString(), *Anim->GetClass()->GetName()));
+	}
+
+	// doc 78 Q3 (bytecode): RollingGetup = Ragdoll_PlayRollingGetups() = VSizeXY(Ragdoll_COM_Velocity) > 150, evaluated at the exit.
+	Out.ComPlanarSpeedCmS = RagdollStats.LastComPlanarSpeedCmS;
+	Out.bRollingGetup = Out.ComPlanarSpeedCmS > GGaspRollingComSpeedCmS;
+	Out.ExitRagdollStep = RagdollStats.Steps;
+	Out.SimComponentAtSnapshot = Sim->GetComponentTransform();
+	const int32 PelvisIdx = Sim->GetBoneIndex(GRagdollPelvisBone);
+	const TArray<FTransform>& CS = Sim->GetComponentSpaceTransforms();
+	Out.PelvisCsAtSnapshot = CS.IsValidIndex(PelvisIdx) ? CS[PelvisIdx].GetLocation() : FVector::ZeroVector;
+
+	// GASP's On_RagdollMode_Exit in its order (bytecode): [capsule collision profile reset = the collider restore inside StopRagdoll]
+	// -> SavePoseSnapshot('Ragdoll') -> OverridePoseHistoryFromOwningMesh(anim, 'PoseHistory') -> CHT_GetUpMontages -> play. Both reads
+	// take the SIM mesh's read buffer, which THIS frame's flip filled with the physics pose (checked above), in the frame of the component
+	// the follow placed: snapshot, pose history and montage root share one frame (doc 78 §2.8, no re-seat pop by construction).
+	Anim->SavePoseSnapshot(GetUpSnapshotName);
+	UPoseSearchLibrary::OverridePoseHistoryFromOwningMesh(Anim, GetUpPoseHistoryName);
+	UAnimMontage* M = EvaluateGetUpChooser(Anim, History->GetPoseHistoryReference(), Out.bRollingGetup, Out);
+	if (!M)
+	{
+		return Refuse(Out.Refusal);
+	}
+	// Play BEFORE the physics comes off, so a refusal still leaves a ragdoll (a stopped ragdoll cannot be resumed). GASP:
+	// PlayMoverMontage(montage, rate 1.0, StartingPosition = MontageStartTime, section None, bShouldStopAllMontages = true).
+	if (Anim->Montage_Play(M, 1.0f, EMontagePlayReturnType::MontageLength, Out.StartTime, /*bStopAllMontages=*/true) <= 0.0f)
+	{
+		return Refuse(FString::Printf(TEXT("Montage_Play(%s @ %.4f s) refused (wrong skeleton for %s / no slot?)"), *M->GetName(), Out.StartTime, *GetPathNameSafe(Sim->GetSkeletalMeshAsset())));
+	}
+
+	// Physics off NOW (doc 78 §2.8 step 5): Theatre's non-ragdoll state is fully kinematic, so GASP's one-frame PCC delay is not needed
+	// ("This delay is NOT necessary if the default profile is fully kinematic", G6). Releases the stepper; restores collision, driver, seam.
+	const int32 UsersBefore = FTheatreEditorPhysicsStepper::NumUsers();
+	StopRagdoll(TEXT("get-up hand-off (doc 78 §2.8)"));
+
+	// The get-up owns the root until EndGetUp: the driver stays frozen whatever StopRagdoll restored, and the seam reports GetUp ->
+	// OnGround to the ABP (Q5), which leaves its Ragdoll machine for 'Blend Out Pose' (the 'Ragdoll' snapshot; transition crossfade 0.0).
+	bGettingUp = true;
+	bGetUpDriverTouched = false;
+	if (NavDriver)
+	{
+		bGetUpPrevDriverTick = NavDriver->IsComponentTickEnabled();
+		bGetUpDriverTouched = true;
+		NavDriver->StopMovementImmediately();
+		NavDriver->SetComponentTickEnabled(false);
+	}
+	{
+		FTheatrePawnAnimOverride O;
+		O.Mode = ETheatrePawnModeOverride::GetUp;
+		O.Velocity = FVector::ZeroVector; // at rest; the consumer writes the applied root motion from the next step on
+		O.GroundLocation = RagdollStats.LastFollowGround;
+		O.bIsPlayingRootMotion = M->HasRootMotion();
+		AnimOverride = O;
+	}
+	Out.Montage = M;
+	Out.bOk = true;
+	UE_LOG(LogTheatreCharacterProxy, Log, TEXT("RAGDOLL [%s] GETUP: %s @ %.4f s (length %.4f, root motion %d) | rolling get-up %d (COM planar %.2f cm/s; > %.0f = rolling, doc 78 Q3 GASP rule) | %s | snapshot '%s' + pose history '%s' at ragdoll step %d | SIM comp %s yaw %.3f, pelvis CS %s | physics off: stepper users %d -> %d | seam GetUp (IsRagdoll %d, IsTraversing %d -> the ABP reads OnGround), nav driver frozen (was %d) | yaw rule %s"),
+		*GetName(), *M->GetName(), Out.StartTime, M->GetPlayLength(), M->HasRootMotion() ? 1 : 0, Out.bRollingGetup ? 1 : 0, Out.ComPlanarSpeedCmS, GGaspRollingComSpeedCmS,
+		*Out.ContextText, *GetUpSnapshotName.ToString(), *GetUpPoseHistoryName.ToString(), Out.ExitRagdollStep,
+		*Out.SimComponentAtSnapshot.GetLocation().ToCompactString(), Out.SimComponentAtSnapshot.Rotator().Yaw, *Out.PelvisCsAtSnapshot.ToCompactString(),
+		UsersBefore, FTheatreEditorPhysicsStepper::NumUsers(), IsRagdoll() ? 1 : 0, IsTraversing() ? 1 : 0, bGetUpPrevDriverTick ? 1 : 0, YawRuleText(RagdollActiveYawRule));
+	return true;
+}
+
+void ATheatreCharacterProxy::EndGetUp(const TCHAR* Why)
+{
+	if (!bGettingUp)
+	{
+		return;
+	}
+	if (!ensureMsgf(IsInGameThread(), TEXT("ATheatreCharacterProxy::EndGetUp off the game thread - ignored")))
+	{
+		return;
+	}
+	bGettingUp = false;
+	const ETheatrePawnModeOverride SeamWas = AnimOverride.Mode;
+	if (AnimOverride.Mode == ETheatrePawnModeOverride::GetUp)
+	{
+		AnimOverride = FTheatrePawnAnimOverride(); // doc 78 §2.8 step 8: ClearAnimStateOverride (only if the seam is still the get-up's)
+	}
+	if (NavDriver && bGetUpDriverTouched)
+	{
+		NavDriver->SetComponentTickEnabled(bGetUpPrevDriverTick);
+	}
+	bGetUpDriverTouched = false;
+	UE_LOG(LogTheatreCharacterProxy, Log, TEXT("RAGDOLL [%s] GETUP END (%s): seam %s -> %s, nav driver tick %s (as it was before the get-up)"),
+		*GetName(), Why, TheatreCharacterProxyPrivate::ModeText(SeamWas), TheatreCharacterProxyPrivate::ModeText(AnimOverride.Mode),
+		NavDriver ? (NavDriver->IsComponentTickEnabled() ? TEXT("on") : TEXT("off")) : TEXT("-"));
 }
 
 void ATheatreCharacterProxy::ExecuteRagdollPoseTick(ETheatreRagdollPoseStage Stage, float DeltaSeconds, FTickFunction& ThisTickFunction)

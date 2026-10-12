@@ -16,6 +16,8 @@ class ACameraActor;
 
 class UTheatreGenAnimTake;
 
+class UTheatreRouteTake;
+
 DECLARE_MULTICAST_DELEGATE_OneParam(FPrimDelegate, FName /*Prim*/)
 /**
  * The container for a Theatre Shot. This contains the information on the takes
@@ -74,6 +76,18 @@ public:
 	 *  the future Phase F card; no subscriber exists yet. */
 	FSimpleMulticastDelegate OnGenAnimTakesChanged;
 
+	/**
+	 * doc 75 C1: the Route take projection holder, alongside GenAnimTakes and under exactly the same rules
+	 * (Transient + NonTransactional, GUID-keyed by each take's takeId, cleared on PostLoad / PostDuplicate / shot
+	 * exit, NEVER added to ActorTakes / CameraTakes). Managed only by the TheatreRoute:: free functions in
+	 * TheatreRouteTake.h/.cpp (rebuilt from querylib.get_shot_direction).
+	 */
+	UPROPERTY(Transient, NonTransactional)
+	TMap<FGuid, TObjectPtr<UTheatreRouteTake>> RouteTakes;
+
+	/** Broadcast once per TheatreRoute::RefreshProjection call that succeeded, after RouteTakes has settled. */
+	FSimpleMulticastDelegate OnRouteTakesChanged;
+
 	UPROPERTY(EditAnywhere, Category="Shot")
 	FFrameNumber StartFrame = 0;
 	
@@ -106,7 +120,11 @@ public:
 	
 	const TArray<TObjectPtr<UTheatreTakeBase>>* FindTakesForPrim(const FString& Prim) const;
 	const TArray<TObjectPtr<UTheatreTakeBase>>* FindTakesForCamera(const FString& CameraPrim) const;
-	
+
+	/** doc 75 C1: the projected Route takes whose theatre:route:primPath is Prim, sorted by display name then take
+	 *  path (stable). Never part of FindTakesForPrim / the takes maps (see RouteTakes). */
+	TArray<UTheatreRouteTake*> GetRouteTakesForPrim(const FString& Prim) const;
+
 	//~ UObject
 	/** GenAnimTakes is Transient and should already come back empty from a normal disk load, but a
 	 *  defensive clear here costs nothing and documents the OD7 invariant explicitly at the one place

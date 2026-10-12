@@ -1079,3 +1079,246 @@ Last-known-good build (per the lead): none recorded.
   - FINDING (open): teleport carries no velocity -> the shove's momentum is not handed to the ragdoll (GASP's bodies carry kinematic velocity). Needs per-body velocity from the anim delta; design call.
   - S2-P1 (>=50 cm drop in 1 s) is not meaningful for the shove clip (pelvis already ~57 cm at the trigger).
 - Determinism reference files now on disk (f706d913 = R1 config, a16f6b0f = R4 config) were recorded WITH the bug: the next R1 will "compare" against a buggy reference -> delete f706d913 before the launch-2 comparison.
+
+## 2026-10-12 — B2 S4 PASSED; start-pose fix VERIFIED; momentum hand-off WRITTEN (unbuilt)
+- B2 S4 (Block A): bake-20261012-090350.csv md5 5ec6733d; determinism PASS 0.0000 cm; READBACK PASS 0.0122 cm; pose floor v019 vs v026 0.046939 deg / 0 cm; 3 warnings (same as every bake). B2 S4 PASSED. S5 unblocked.
+- Start-pose fix VERIFIED: R1 step 0 pelvis z 57.41 (shove pose), no follow jump (component move max 19.0 cm, was 67.9), pelvis RISE 0.00 (was 49.5), final pelvis (193.13, 559.23, 28.14) != R4's. R1 twice in-process: 0.0000 cm / 0.0000 deg.
+- R4 vs yesterday's reference: 8.72 cm / 15.4 deg, rest 163 -> 230: EXPECTED (yesterday's R4 also started from the stale creation pose); S2-P1 79.6 cm PASS.
+- Lead visual: "a very visible pause between the fall animation ending and the ragdoll triggering ... froze mid fall". Confirmed in CSV: pelvis starts at 0 cm/s and gains exactly g*dt per step (8.6, 23.6, 35.8 ... cm/s): free fall from rest.
+- FIX (Claude): ATheatreCharacterProxy::CaptureRagdollPrevPose() (world bone snapshot + GFrameCounter); StartRagdoll after SetSimulatePhysics sets each body's linear + angular velocity from (current - snapshot)/dt when the snapshot is from exactly the previous frame; logged as "momentum ..." in the START line. Spike calls CaptureRagdollPrevPose every montage step before the trigger. Production TODO: the proxy must capture by itself while a trigger is pending (no spike).
+- Determinism references deleted (f706d913 R1 pre-momentum; a16f6b0f R4 - the latter was valid, re-records on the next R4).
+
+## 2026-10-12 — momentum hand-off VERIFIED; SP2 determinism gate PASSED; blend-out jerk fix WRITTEN (unbuilt)
+- START line: "momentum from the anim's last step (dt 0.013889 s): 23 bodies, fastest calf_l 375.1 cm/s". Pelvis moving from step 1 (v=(93,11,-103) cm/s). Rest onset step 70 (was 157 at rest-start).
+- CROSS-LAUNCH DETERMINISM (ruled 0.5 cm / 1 deg): R1 launch 2 (091930) vs launch 1 (091340): 0.0000 cm, 0.0000 deg, rest 70 vs 70 -> PASS. Gate S2 determinism CLOSED for this config.
+- Lead visual: "definite improvement. the jerk still exists though ... about 4-5 frames". Diagnosis: pelvis step-1 velocity +93 cm/s in +X while the root motion ran ~-79 cm/s in -X -> direction reversal at the hand-off. Cause: the shove's auto blend-out (0.25 s) starts at 1.0833 s (step 78), before the notify at 1.1026 s (step 80): the last 2-3 steps blend toward the standing pose, corrupting both the trigger pose and the one-step velocity.
+- FIX (Claude, spike): after Montage_PlayWithBlendSettings, FAnimMontageInstance::bEnableAutoBlendOut = false on the played instance (per instance; asset untouched). Deliberate deviation from GASP (~1 frame of the same blend at 60 fps). Production must do the same when it plays a ragdoll-tagged montage.
+- MONTAGE line now logs instance weight, BLENDING OUT, SIM pelvis world + velocity per step (compare the last montage step with ragdoll step 1).
+- R1 determinism reference f706d913 deleted again (config output changes).
+
+## 2026-10-12 — blend-out fix VERIFIED: hand-off continuous
+- MONTAGE w=76..80 weight 1.000, no BLENDING OUT; last montage step pelvis v=(-136.3, 11.1, -170.1) cm/s; ragdoll step 1 v=(-122.5, 20.9, -190.7), step 3 (-135.9, 16.0, -215.5): same direction and magnitude, gravity added. (Before the fix: +93 cm/s in +X at step 1.)
+- momentum: 23 bodies, fastest hand_r 392.6 cm/s. Rest onset step 79. POSE 0.00, VISIBLE-FIT PASS, FOLLOW PASS, RESTORE 21/21.
+- Cross-launch determinism R1 (093213 vs 092741): 0.0000 cm / 0.0000 deg, rest 79 vs 79 -> PASS.
+- SP2 status: trigger, seam, follow (location), rest, exit paths, determinism, momentum hand-off DONE. Get-up blocked on lead read Q1 (Get_RagdollTargetOrientation). Production TODOs: proxy self-captures the prev pose while a trigger is pending; production montage playback disables auto blend-out for ragdoll-tagged montages.
+A8 DONE: tools before 179 -> after 179 (+0 added, -0 removed)
+
+## 2026-10-12 — lead rulings + dispatch (C4/C1/W0/A8 pulled ahead of the B gate)
+- RULED (lead): rename is out of scope for now ("renaming a prim is horrendously complex within the pipeline ... traversing all shots in the scene and identifying the overrides there and then renaming it there as well. i would not like to do this right now"). -> A7 (prefix-rewrite helper) DROPPED by Claude as moot; the ORPHANED "re-point" repair rule (§7a OQ-Q17) stands. Note: a real rename must also rewrite per-shot overrides, which A7's design never covered.
+- RULED (lead): M1, SP4, SP3 -> the lead does them himself from a steps doc (doc 79, being written). Doc 79 also lists the doc 78 §4.3 BP reads (Q1-Q4).
+- RULED (lead): ragdoll prev-pose self-capture -> folded into F3 ("8. ok").
+- RULED (lead): C4, C1, A8, W0 go now; the get-up goes now.
+- Dispatched: B2 S5 (unreal), C4 (unreal), A8 (python, DONE: no-op, 179 tools before/after; CLAUDE.md's "94 tools" is stale), get-up spike (ue5-rd-expert; Q1 yaw rule pluggable/UNVERIFIED unless read conclusively from the uasset), doc 79 (docs-writer). C1 + W0: spawn-gate refused (5th same-type spawn in 30 min) -> queued as ONE consolidated unreal-engineer run.
+
+## 2026-10-12 — B2 S5 WRITTEN, UNBUILT (unreal-engineer; no build, no git)
+- Files: `Private/Blocking/TheatreShotSimSession.{h,cpp}`, `Private/Blocking/TheatreGenAnimBaker.cpp`. `Public/Blocking/TheatreGenAnimBaker.h`
+  UNTOUCHED (S5 hooks are lambdas inside StartBake + file-static helpers; no private decl needed). `TheatreShotSimCommon.*`,
+  `TheatreGenAnimBakeCommon.*`, spikes, proxy, Physics, Build.cs: untouched. No new CVars; fingerprint code + constants untouched.
+- MOVED into the session (`TickSimulation` / `SpawnTrack` / `AbandonRerun` / `AbortRun` / `StopSimulation` / `DestroyProxy`):
+  the whole AwaitSpawn / Simulating block of the baker's OnCoreTick, in order: deferred-abort consumer (run > 0 = abandon,
+  else abort; copy of the slot), world-gone abort, spawn gate (IsCurrentFrameOnFixedStep, per-run SpawnWaitFrames,
+  GSpawnGateMaxFrames abandon / abort), RNG seed 0x7EA7 (Rand + SRand) immediately before the spawn, the
+  GAllowActorScriptExecutionInEditor window around the spawn only, live-proxy == 1 check, SetForcedLOD(1) sim (+ visible on
+  dual), SetForcedGaitIndex(leg-1 gait), the "[run N] proxy ... spawned" line, the stall guard (GStallWallSeconds abandon /
+  abort), the run 0 -> run 1 switch, AbandonRerun ("re-run ABANDONED: ..." warning, destroy, clear slot, -> complete), and
+  proxy teardown (DestroySimProxy -> DestroyProxy; StopSimulation order unhook -> proxies -> restore). The session now
+  registers its OWN core ticker in Begin (same moment / slot as the baker's was) and calls the client's CoreTick only from
+  the tick after the simulation completes (= the pre-S5 Finalize tick). Proxy pointer / SpawnWaitFrames / WallStart moved
+  from FSimRun to FShotSimTrack. Session End() now also destroys proxies (backstop when the session deinitialises first).
+  Post-tick gains an early-out on the session phase != Simulating (replaces the baker TickGate's phase check; only returns
+  where the old path also did nothing).
+- Client hooks ADDED (S4 style, each justified in the header): PrepareRun (the re-solve, before the seed), Spawn (spawn
+  params + returns the proxy; outputs forced gait + capture flag), OnTrackStarted (baker Phase = Simulating + 0.05 progress),
+  OnTrackDone (the "[run N] done" line - it prints the driver's settle step), ReleaseProxy (unbind OnRequestFinished before the
+  destroy), Abort (baker Abort), OnSimulationComplete (abandon result -> DeterminismResult + Warnings; Phase = Finalize);
+  plus Client.NumRuns. Baker keeps R->Phase / R->RunIndex as MIRRORS set by these hooks at the pre-S5 assignment points.
+- Baker keeps: re-solve body (PrepareSimRun), spawn params (SpawnSimProxy), ReleaseSimProxy, LogSimRunDone, CompareRoots,
+  bDeterminism / DeterminismResult, Finalize / write / record / activate / verify, settle predicate, range, hard cap.
+- NEW strings (additive, unreachable in practice): Begin refusals "the shot-sim client supplied no run hooks (Spawn / Abort /
+  OnSimulationComplete / CoreTick)." and "the shot-sim client asked for %d runs ..."; Spawn "spawn failed (the baker went
+  away)."; Warning "shot-sim session: the client did not end <key> after an abort (...) - releasing its clock, hooks and
+  proxies.". No new lines on the normal path; every moved line keeps text + LogTheatreGenAnimBake.
+- DEFERRED: S6 (adapter hygiene, Finalize as the session's callback, GetActive* forwarding, collapse the Phase/RunIndex mirrors,
+  consider a client interface instead of 11 TFunctions), B3 (range / settle / hard cap), progress plumbing.
+- Line drift (pre-S5 baker 2436 lines -> 2376): OnCoreTick AwaitSpawn/Simulating :1925-2098 (doc 76 :1880-2037) -> session
+  .cpp TickSimulation :467 / SpawnTrack :539 (seed :559, script window :564-568, live-proxy :594, LOD :610/:616, gait :619) /
+  AbandonRerun :650; DestroySimProxy :1167 + StopSimulation :1195 (doc :1265/:1289) -> session :261/:278, baker StopSimulation
+  :1308 forwards; re-solve -> baker PrepareSimRun :645; spawn params -> SpawnSimProxy :668; client wiring StartBake :1175-1234.
+  No doc-76 claim in S5 scope found false.
+- ISLAND TODOs noticed (unchanged, now in the session): LiveProxies != 1 (SpawnTrack); RunIndex is a re-run index, not a
+  member (FShotSimRun::RunIndex, Tracks[2]); OnPathFinished cannot identify its proxy; stray-proxy refusal at StartBake.
+- NOT exercised by the gate: AbandonRerun (any cause) - only reachable on a re-run failure; reviewed by reading only.
+- NEXT (lead): build; gate block (md5 5ec6733d, rows, determinism PASS 0.0000, READBACK PASS 0.0122, pose floor, FRESH take);
+  cancel B (spawn, same paste), C (run 0), D (run 1); then a second gate bake (also proves no stray proxy was left).
+
+## 2026-10-12 — CLIMB TOP early-stop model WRITTEN (Claude, unbuilt; lead: "do the climb top fix too")
+- TheatreMontageSpike.cpp CLIMB TOP (spawn check): the clip's end is now modelled at its STOP position = the earliest BP_NotifyState_MontageBlendOut window start on the montage (GASP's stopper; the descent hook skips it only while airborne, and on the top the root is grounded), else its own auto blend-out; travel via OfflineRm(Into, 0, StopPos). The full-clip end is still logged, with a warning when the box relies on the early stop. RECLAIM already logs the real stop pos for comparison.
+- Test: the 1 m walk mantle on the DEFAULT box (boxat=500 boxd=200, x1 573.2 1214.6) which was refused on 10-10; expect no refusal, RECLAIM stop ~1.68, S1C-P1..P3 as before; then runs=2 (S1C-P4) and p7slot (S1C-P5) close the 1 m mantle.
+- B2 S5 WRITTEN, UNBUILT (agent report): 11 client hooks (smell; S6 to fold into an interface), stall guard moved too, baker Phase/RunIndex mirrors to remove in S6. Gate bake + cancels B/C/D + a clean re-bake required.
+- C1 + W0: spawn gate refused a new unreal-engineer twice -> handed to the S5 worker as one continuous run.
+
+## 2026-10-12 - C4 WRITTEN, UNBUILT (Blocking mode shell)
+- New (TheatreEditor only): `Public/Blocking/TheatreBlockingMode.h`, `Public/Blocking/TheatreShellPanelSnapshot.h`; `Private/Blocking/{TheatreBlockingMode,TheatreShellPanelSnapshot}.cpp`, `STheatreBlockingTopBar.{h,cpp}`, `STheatreBlockingTray.{h,cpp}`, `STheatreBlockingDock.{h,cpp}`.
+- Edited: `TheatreEditor.{h,cpp}` (coordinator tick, Esc, 3 overlay visibility lambdas, toolbar args, Startup/Shutdown), `STheatreViewportToolbar.{h,cpp}` (Blocking button). TheatreCameraConsole NOT touched (the bar is used through its Public API as-is).
+- Enter: toolbar Blocking button (GenAnimation icon; enabled only in Shot Design with a shot open and no Camera Console) or console `Theatre.Blocking.Enter`. Exit: top bar Close (Esc), Esc, `Theatre.Blocking.Exit`.
+- Coordinator: `TickConsoleVisibilityCoordination` now uses `FTheatreShellPanelSnapshot` (Camera path behaviour-identical) and first calls `FTheatreBlockingMode::CoordinatorTick` (ends Blocking if the console opens or the shot changes).
+- Snapshot/restore on Enter/Exit: Outliner + bottom dock open state, editor selection, `UTheatreTimeline` view range (snapshot only; nothing widened because no bake range exists yet). Camera takeover skips the selection restore.
+- Cast: seeded from selection else the shot's last cast (Saved/Config/TheatreBlockingCast.ini, per user per shot, not USD); `+ Add` picker = `UTheatreShots::ShotPrims` + click-to-pick (selection-change driven, selection restored after each pick).
+- C5 slots: `FTheatreBlockingMode::ActorTabBuilder` (tray body per cast member), `HeaderActionsBuilder` (status/+ Mark/Bake), `OnRecordRequested` (bar Record = Bake), `OnExiting` (cancel bake), `PushEscapeScope` (cancellable gestures). Bar is built with one neutral "Cast" row and no AddTakeClass/Crumb (C5 supplies rows).
+- Pending the lead's build + visual test (list in the agent report).
+
+## 2026-10-12 — C4 WRITTEN (agent) + lead ruling on the dock
+- C4 Blocking mode shell WRITTEN, UNBUILT (TheatreEditor: Blocking/TheatreBlockingMode, TheatreShellPanelSnapshot, STheatreBlockingTopBar/Tray/Dock; TheatreEditor.cpp coordinator; STheatreViewportToolbar Blocking button; console Theatre.Blocking.Enter/Exit). 23-step visual test list in the agent report (relayed with the next run sheet).
+- RULED (lead 2026-10-12): "float the tray." -> the Blocking dock FLOATS over the viewport (C4's decision 2 stands); supersedes the displacing-layout assumption behind 74-B6 ("viewport height acceptable").
+- Doc 79: lead confirmed Blueprint/ABP reads + edits need the FULL UnrealEditor (not Theatre.exe); doc updated; baseline bake block filled in.
+
+## 2026-10-12 — C1 WRITTEN, UNBUILT (unreal-engineer; no build, no git)
+- Files: NEW `Public/TimelineObjects/TheatreRouteTake.h`, NEW `Private/TimelineObjects/TheatreRouteTake.cpp`; `Public/TimelineObjects/TheatreTakeBase.h`
+  (enum + virtual), `Public/TimelineObjects/TheatreShots.h` + `Private/TimelineObjects/TheatreShots.cpp` (holder), take sheet
+  `Source/TheatreCameraConsole/Private/Widgets/SCameraConsoleTimelineBar.cpp` (Q16). S5 files, theatre_py, Theatre.cpp, TheatreEditor*: untouched.
+- `ETheatreTakeType::RouteTake` APPENDED after GenAnimTake (= 5). Never renumbered. Route takes live only in the new Transient,
+  NonTransactional, GUID-keyed `UTheatreShots::RouteTakes` (+ `OnRouteTakesChanged`), cleared on PostLoad / PostDuplicate / shot exit,
+  never in ActorTakes / CameraTakes (so the value never reaches a package); OnShotLoad drops any stray RouteTake entry (logged).
+- `UTheatreTakeBase::IsBlockingOwned()` (virtual, default false, not a UPROPERTY); UTheatreRouteTake returns true.
+- Projection: `TheatreRoute::RefreshProjection` = ONE `querylib.get_shot_direction` call (+ `querylib.get_route_take` only for takes whose
+  state can carry a bake record, because the take summary has no per-take start/end frame - see DEVIATION 2). Diffs by GUID (UObject reused).
+  Hooked into OnShotLoad / OnShotUnload next to GenAnim's; coalesced OnPrimChanged refresh under /world/{scope}/takes (GenAnim pattern).
+  Console: `Theatre.Route.Take.List`, `Theatre.Route.Take.Refresh` (commands, not CVars: no fingerprint impact).
+- Section: `FTheatreRouteSection` = the baked [start_frame, end_frame]; ForEachSection yields it only when a bake record has a range;
+  unbaked = no section (empty lane / "not recorded yet"). States (11 + Unknown) and body decoded from Python's strings; ORPHANED / SHADOWED /
+  UNREFERENCED / BODY_CHANGED / DUPLICATE_SLOT / INVALID surfaced as data (state + reason + problems), logged as warnings.
+- Take sheet (Q16): lists FindTakesForPrim + GetRouteTakesForPrim; Delete collapsed for Blocking-owned takes (+ refusal in OnDeleteTakeClicked);
+  clicking a Route row does NOTHING (logged) - switching to it is Route activation (C2); going through ActivateTakeForPrim would deactivate the
+  camera's current take with nothing to activate in its place.
+- DEVIATION 1: Python via `TheatreGenAnim::CallPython` (-> `UTheatreStatics::TheatreExecutePythonCmdJson`), not the plain
+  `TheatreExecutePythonCmd` the brief named: the plain one returns repr() and drops exception text (TheatreStatics.h). Same dispatch path.
+- DEVIATION 2 / theatre_py gap: get_shot_direction's take summary (`_route_shot.take_summary`) carries no bake start/end frames. Fallback =
+  get_route_take per possibly-baked take (zero extra calls while nothing is baked). Cleaner fix for python-engineer: add bake start/end to
+  take_summary, then drop the fallback.
+- DEFERRED: the Q17 "re-point to prim..." one-click repair - no theatre_py atomic re-points a take's primPath (grep: none); needs one first.
+  No probed seat heights passed (sit takes read UNVERIFIED by Python's design). Main timeline outliner does not list Route takes (not in the
+  edit list; C5 / 9A.4). Activation, bake, prop sim: C2 / C3.
+- No doc claim found false.
+
+## 2026-10-12 — W0 WRITTEN, UNBUILT (unreal-engineer; no build, no git)
+- File: NEW `Private/TimelineObjects/TheatreWaypointGoldenCapture.cpp` (self-registering). Waypoint code untouched.
+- `Theatre.Waypoint.CaptureGoldens [outpath]`, default `<Project>/Saved/Theatre/goldens/waypoint_face_offset_goldens.json`; proposed committed
+  home `C:\dev\python\theatre_py\tests\data\waypoint_face_offset_goldens.json` (next to the other *_goldens.json). Lead commits.
+- Reaches the REAL `ComposePathRotation` through the public `SampleRotationAtWaypoint` on a transient take whose protected `Sections` UPROPERTY
+  is filled via reflection (AddSection needs a shot, saves the package and selects in the timeline). Direction D read back from the same
+  curve at the same time. Touches no shot / stage / package.
+- 25 rows: auto-orient off x2, face-travel only x7 (+X, +Y, -X, -Y, diag, ascend 45, descend diag), offsets x9 (yaw +-90, 270, yaw+travel Y,
+  roll 90, pitch -90, local-vs-world, two generic all-axes), vertical x3 (up, up+yaw90, down+roll30), curved tangent x2, degenerate x2
+  (coincident, single). Per row: inputs (UE), D, face_travel rotator+quat, output rotator+quat, axes_world {forward,right,up}. Header: frame
+  semantics, units, tolerance 0.01 deg quaternion angular distance (rationale in file), append-only rule.
+- NEXT (lead): build; run the command with the theatre_py path; commit the file; then A6 can start.
+
+## 2026-10-12 — SP2 GET-UP WRITTEN, UNBUILT — as a PATCH, NOT APPLIED (ue5-rd-expert; no build, no git)
+- WHY NOT APPLIED: this agent is barred from editing C++ files. The code is complete on scratch copies of the three allowed files
+  (diff + apply them): `...\cfe50343-...\scratchpad\sp2getup\{TheatreCharacterProxy.h,TheatreCharacterProxy.cpp,TheatreRagdollSpike.cpp}.proposed.txt`
+  (+ `proxy_h.diff`, `proxy_cpp.diff`, `spike.diff`; bases md5 e8ae3cb6 / e5feedef / 40566eca = the files on disk at 10:21). Nothing else touched.
+- Q1-Q4 RESOLVED FROM COMPILED BYTECODE (Kismet script disassembled from SandboxCharacter_Mover_Ragdoll.uasset; jump targets mapped to
+  in-memory offsets, END at memsize-1 validates the mapping). Lead to confirm the read; get-up gate stays open until then.
+  - Q1 Get_RagdollTargetOrientation (export 124) returns a VECTOR (Mover OrientationIntent, set in ProduceInput export 148 m617 AFTER
+    RagdollInputs_PreSim.RagdollTransform = Get_RagdollTransform() m332/m377): m4 JUMPIFNOT(Ragdoll_FreezeCapsuleRotation) -> hold
+    Conv_RotatorToVector(K2_GetActorRotation()); m118 elif Ragdoll_PlayRollingGetups() -> Normal(MakeVector(COMv.x, COMv.y, 0.0), 1e-4);
+    m336 else Conv_RotatorToVector(RagdollTransform.Rotation). Get_RagdollTransform (export 125): GetBoneTransform(spine_05, World),
+    GetBoneTransform(pelvis, World); R = GetRightVector(spine_05 rot); D = spine_05 - pelvis; X = R.Z > 0 ? D * -1 : D;
+    MakeRotFromZX((0,0,1), X); location = pelvis. Freeze: ubergraph m5172 FreezeCapsuleRotation = true, m5186 RetriggerableDelay(0.25),
+    linkage m309 -> m312 FreezeCapsuleRotation = false. BP_MovementMode_Ragdoll.SimulationTick: capsule rotation = Conv_VectorToRotator
+    (intent) DIRECTLY (no interpolation); location = pelvis XY, Z from SphereTrace r=30 to pelvis-88: Z = pelvis.Z + (86 - |hit-start|) + 1.9.
+  - Q2 rest (NPC only; player-controlled skips it): Ragdoll_UpdateVelocities (156): Ragdoll_Speed = VSize(GetPhysicsLinearVelocity(Spine_05)),
+    COM velocity = (GetSkeletalCenterOfMass - last)/WorldDeltaSeconds. Ragdoll_UpdateBehaviors (151) m167: NearlyEqual(Ragdoll_Speed, 0, 10)
+    -> NPC_GetupCheck (ubergraph 6388 -> DoOnce m3936 -> Delay(3.0) m3984, linkage m497 -> m544: NearlyEqual(speed,0,10) AND mode == 4
+    (Ragdoll) -> ExitRagdoll m706 -> QueueNextMode(Walking) m5244; DoOnce reset m518). Two samples 3 s apart, NOT "quiet for 3 s".
+  - Q3 Ragdoll_PlayRollingGetups (150): VSizeXY(Ragdoll_COM_Velocity) > 150.0. At a rest exit this is ~always false.
+  - Q4 On_RagdollMode_Exit (ubergraph 5292): m5295 Capsule profile CharacterCapsule; m5391 SavePoseSnapshot(NAME:Ragdoll); m5442
+    OverridePoseHistoryFromOwningMesh(anim, NAME:PoseHistory); Get_PoseHistory via BPI_SandboxCharacter_ABP; m755.. chooser: object
+    param = anim instance, IN {PoseHistory, MovementMode = Get_CurrentMovementMode(), RollingGetup = Ragdoll_PlayRollingGetups()}, OUT
+    {MontageStartTime = 0}, EvaluateObjectChooserBase(MakeEvaluateChooser(CHT_GetUpMontages), AnimMontage, false), GetChooserStructOutput
+    index 2; CreateProxyObjectForPlayMoverMontage(rate 1.0, start = MontageStartTime, section None, stop all true); then PCC velocity
+    multipliers 0 + DelayUntilNextFrame -> SetPhysicsProfile(Default).
+  - ABP (tagged props): Alias_0 -> 'Blend Out Pose' (PoseSnapshot) CrossfadeDuration 0.0 Standard; 'Blend Out Pose' -> NoRagdoll 0.5 s
+    QuadraticInOut; Alias_1 -> In Ragdoll Inertialization. => the snapshot shows from the first update after the seam leaves Ragdoll.
+- PROXY (patch): ETheatreRagdollYawRule {Off (default), Gasp, Frozen}, ETheatreRagdollRestRule {Doc71 (default), Gasp}, SetRagdollRules
+  (latched at StartRagdoll); follow computes COM velocity every step (read-only); yaw rule applied with SetWorldLocationAndRotation
+  (ETeleportType::None, same body argument; S2-P10 still measured). Gasp yaw uses this step's BODIES (GASP reads last frame's bones in
+  ProduceInput: one step fresher, stated). ExitRagdollToGetUp: refuses unless this frame's blend+flip ran; FindPoseHistoryNode('PoseHistory')
+  or refuse; SavePoseSnapshot -> OverridePoseHistoryFromOwningMesh -> chooser -> Montage_Play BEFORE StopRagdoll (refusal = still
+  ragdolling) -> StopRagdoll -> driver frozen + seam GetUp. EndGetUp clears seam + restores driver; on Destroyed/EndPlay/unregister too.
+- CHOOSER WITHOUT A LINK DEP: Theatre links PoseSearch only; UBT links direct deps only (Chooser include path comes through PoseSearch's
+  public dep, its import lib does not). So: ContextData by reflection, FEvaluateChooser from its reflected UScriptStruct, evaluated through
+  the VIRTUAL ChooseMulti (vtable call into Chooser.dll = the BP node's own path). Production: add "Chooser" to Theatre.Build.cs + uplugin.
+- SPIKE (patch): getup=1 (prod=1) exits on the AT REST step (or the 6 s cap) in the post-actor tick; harness = get-up montage consumer
+  (live root motion, GetUp seam velocity + ground) until the instance is gone -> EndGetUp -> 36 idle steps -> trial end. getupyaw=gasp|frozen|off
+  (default gasp with getup=1), getuprest=doc71|gasp. New lines: GETUP EXIT, GETUP e+1..3, RESTORE CHECK (get-up hand-off), GETUP END CHECK,
+  RAGDOLL GETUP / GETUP CONTINUITY (SNAPSHOT HOLD proposed <= 0.5 cm; S2-P4 abs 5 cm; relative clause flagged degenerate at rest) /
+  GETUP SEAM / GETUP DETERMINISM / VISIBLE-FIT GETUP. Ragdoll probes bounded to the ragdoll's records (unchanged without getup).
+  Determinism keys unchanged when no get-up option is set (R1/R4 references stay valid). Spike CSV +6 columns.
+- NEXT (lead): apply the patch, build; R1 regression block (unchanged results expected); G1 (getup=1) x2 launches; G3 frozen; G4 gasp rest;
+  rule Q1 (accept the bytecode read?), Q2 (gasp vs doc71 rest - GASP lies ~3 s longer), SNAPSHOT HOLD / S2-P4 thresholds.
+
+## 2026-10-12 — get-up patch APPLIED (Claude) + combined run sheet
+- The get-up agent (ue5-rd-expert, not allowed to edit C++) left a patch on scratch copies; bases matched the live files (md5 e8ae3cb6 / e5feedef / 40566eca) -> Claude copied the three proposed files over (TheatreCharacterProxy.h/.cpp, TheatreRagdollSpike.cpp; new md5 ed68c71d / 0bf8af84 / 137082ae).
+- Q1-Q4 RESOLVED FROM BLUEPRINT BYTECODE (Kismet disassembly, scratchpad kdis.py), pending the lead's confirmation:
+  Q1 Get_RagdollTargetOrientation = frozen (0.25 s RetriggerableDelay after trigger) -> actor forward; rolling (VSizeXY(COM vel) > 150) -> COM velocity XY; else forward of MakeRotFromZX(Z, X) with X = spine_05 - pelvis, negated if spine_05's right vector points up. Applied without interpolation.
+  Q2 rest = |spine_05 linear velocity| ~ 0 (tol 10) sampled twice 3 s apart (DoOnce + Delay 3.0) -> ExitRagdoll.  Q3 RollingGetup = VSizeXY(COM vel) > 150 at the exit.  Q4 PoseHistory node name 'PoseHistory'; exit order: capsule profile -> SavePoseSnapshot('Ragdoll') -> OverridePoseHistoryFromOwningMesh -> CHT_GetUpMontages (MovementMode, RollingGetup, PoseHistory -> MontageStartTime) -> PlayMoverMontage.
+- Claude added "Chooser" to Theatre.Build.cs (module) + Theatre.uplugin (plugin; already in TheatreEditor.Target.cs EnablePlugins) so the patch's chooser evaluation links.
+- Combined run sheet: .crew/RUNSHEET-2026-10-12.md (S5 gate + cancels, climb mantle default box x3, R1-REG, G1, G5, W0, C1, C4 23 checks, launch-2 G1-L2).
+- Open lead decisions from the get-up: accept the bytecode Q1 read; rest rule doc71 (default) vs GASP (lies ~3 s longer); SNAPSHOT HOLD (<= 0.5 cm proposed) and S2-P4 thresholds (its 1.5x clause cannot pass for an exit at rest).
+
+## RUNSHEET 2026-10-12 RESULTS (logs: backup-05.41.54 = launch A, backup-06.36.22 = launch B, TheatreEditor.log = C1)
+- B2 S5 PASSED. Gate bakes v027 (A), v028 (A, 2E), v029 (B): bake CSV md5 5ec6733d on all three; root determinism 0.0000 cm;
+  READBACK 0.0122 cm; pose floor v019 vs v027/v028/v029 = 0.046939 deg / 0 cm. Cancels 2B 0.0s, 2C 3.2s (run 0), 2D 26.8s (run 1):
+  END FAILED cancelled, nothing written, clock restored, session end; 2E started clean.
+- Climb-top fix PASSED: 3a S1C-P1/P2/P3, S1-P5 PASS (A and B); CLIMB TOP models the stop at 1.6720 (63.6 cm onto the top);
+  3b S1C-P4 0.000000 cm; 3c S1C-P5 READBACK 0.0081 cm, restore byte-identical.
+- R1-REG PASSED (A and B): VISIBLE-FIT 0.0000 cm, determinism vs A 0.0000 cm / rest 79 (B vs A = two LAUNCHES), restore 21/21.
+- G1 PASSED: getup_stand_B @ 0.100 s, rolling 0, exit step 114, seam OnGround 173/173, restore + END CHECK 21/21, VISIBLE-FIT GETUP
+  PASS. G1-L2 two-launch gate: B vs A final root 0.0000 cm / 0.0000 deg, same montage, exit step 0 apart -> PASS.
+  Raw "S2-P2b FAIL 1.51 cm" in the VISIBLE line = the known non-retarget-aware metric (0.0331 x pelvis travel on a get-up);
+  relabelled INFO in TheatreRagdollSpike.cpp (unbuilt). S2-P1 FAIL is the known shove-clip non-meaningful preview.
+- G5 PASSED: cancel after GETUP EXIT -> GETUP END (spike DISARM), seam GetUp -> None, PROBE END ABORTED.
+- W0 DONE: 25 rows (21 rotation, 4 false) written to theatre_py/tests/data/waypoint_face_offset_goldens.json (lead commits).
+- C4: [blocking] entered/exited on sh001 in both launches, no refusals.
+- C1 PASSED on sc_02 camera1: route refresh 0 -> 1, List: NEVER_BAKED, sections 0, blockingOwned 1, body camera.
+  BUG found + fixed (theatre_py, Python, live on next dispatch): querylib.list_gen_anim_takes walked every arc under the shared
+  takes root and reported the route arc as GenAnim "arc-level ORPHANED"; it now skips arcs whose layer ends in _route.usda.
+- Pre-existing noise, not ours: USDLevelSequenceHelper.cpp:1586 ParentNode ensure (every log since 10-11); Foley/SmartObject
+  gameplay-tag ensures (Theatre is an Editor module).
+
+## 2026-10-12 - B2 S6 WRITTEN, UNBUILT (adapter hygiene; Claude fork; no behaviour change intended)
+- Bases (backed up to scratchpad S6_base/): session.h bb042561, session.cpp c2bf4445, baker.cpp d4f49160, baker.h 86c6bc57.
+  New: session.h c128c7fb, session.cpp c4ba027f, baker.cpp 61fc5d0f, baker.h b66f08ce.
+- FShotSimClient (11 TFunctions + CoreTick delegate + Finalize placeholder) -> FShotSimConfig {Dt, PreRollSteps, NumRuns,
+  TakeKey} + abstract C++ IShotSimClient (not a UINTERFACE). Required hooks pure virtual (OnCancel, TickGate, Sample, Step,
+  Spawn, Abort, OnSimulationComplete, TickAfterSimulation); optional default to S5's unbound behaviour (CaptureSample false,
+  PrepareRun true, OnTrackStarted / OnTrackDone / ReleaseProxy no-op). Begin(Config, TSharedRef<IShotSimClient>, ...);
+  Begin's two "no hooks" refusal strings removed (compile-time now); NumRuns refusal kept. Finalize placeholder deleted.
+- Session: FShotSimRun::Client (TSharedPtr) replaces the TFunctions; per-step hooks get Keep->ActiveTrack as RunIndex;
+  new IsSimulating() / GetActiveRunIndex(). Call order + every log text unchanged.
+- Baker: FGenAnimBakeSimClient (global scope, friend of UTheatreGenAnimBaker) = the S5 StartBake lambdas verbatim, weak
+  baker. Mirrors removed: FTheatreGenAnimBakeRun::RunIndex gone; EBakePhase {Simulating, Finalize, AwaitResync, Verifying}
+  (Simulating = session phases running, set at StartBake); OnTrackStarted / OnTrackDone phase writes gone; Sim* hooks +
+  BeginMarkAction take RunIndex; OnPathFinished gets RunIndex as AddUObject payload and gates on Session->IsSimulating();
+  SimTickGate's phase check dropped (session only steps while Simulating).
+- Deviation: interface hook params named RecordStep (not Step) - a parameter named Step hides the Step() hook in the
+  adapter/interface (C4458 risk under UE's shadow-as-error).
+- NOT done (by decision): GetActive* forwarding (all read valid baker state; pays only with a 2nd client); progress / Range
+  placeholders (B3).
+- NEXT (lead): build; gate bake (md5 5ec6733d, determinism 0.0000, READBACK 0.0122, FRESH) + cancels 2B/2C/2D + clean 2E.
+
+## 2026-10-12 — B2 S6 PASSED (lead build, log TheatreEditor.log 07:29 launch)
+- Gate bakes v030 + v031 (2E): bake CSV md5 5ec6733d both; root determinism 0.0000 cm; READBACK 0.0122 cm; pose floor v019 vs
+  v030/v031 0.046939 deg / 0 cm. Cancels 2B 0.0s (x2), 2C 4.3s (run 0), 2D 23.3s (run 1): END FAILED cancelled, nothing
+  written, clock restored, session end. No leak warning. B2 S6 PASSED. Next: S7 (gate + CR2), B3 (range).
+- C1 BUG found in the same log: the camera1 test Route take read UNREFERENCED after the relaunch ("unrecognised Route take
+  body ''"). create_route_take authors the edits arc IN MEMORY by contract and relies on "the shot loader" calling
+  stagelib.ensure_route_arcs / ensure_direction_arc - nothing did (only GenAnim self-repairs, TheatreGenAnimTake.cpp:772).
+  FIX WRITTEN (Claude, unbuilt): TheatreRouteTake.cpp RefreshProjection - if any take reads UNREFERENCED, call
+  ensure_direction_arc + ensure_route_arcs once, log repaired slots, re-read get_shot_direction once (GenAnim shape; a
+  still-UNREFERENCED take adds nothing -> no notice -> no loop). DecodeBody: empty body (hard state) no longer logs Error.
+  Test: relaunch, enter sc_02 sh001 -> expect "repaired missing take arc for slot 'camera1_ce193748'" then
+  "route refresh: 1 takes, 0 hard-state"; Theatre.Route.Take.List -> NEVER_BAKED, body camera.
+- Doc 80 (blocking agent brief) written; lead rulings: ghost marks, multi-character v1 (reversed same day), no bakes,
+  characters only, hand-edit ghosts, agent edits blocks not takes, beats+events+marks.

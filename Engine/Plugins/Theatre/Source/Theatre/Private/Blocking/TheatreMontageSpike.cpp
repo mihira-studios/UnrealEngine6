@@ -3354,10 +3354,35 @@ namespace TheatreMontageSpike
 					// own). Unwarped estimate: x0 -> FrontLedge root target + the clip's 2D travel after the hand-off point. Off the
 					// far edge = the character would end in the air past the box: refuse. Inside the margin = warn.
 					const double FrontEdge = G.Cfg.BoxAtCm - 0.5 * G.Cfg.BoxDepthCm, FarEdge = G.Cfg.BoxAtCm + 0.5 * G.Cfg.BoxDepthCm;
-					const double ClipEnd = ToAnchor + ClipAfterCm;
-					UE_LOG(LogTheatreMontageSpike, Log, TEXT("  CLIMB TOP: the clip ends ~%.1f cm along the leg (x0 -> FrontLedge root target %.1f + the clip's travel after it %.1f) = %.1f cm onto the top [%.1f, %.1f] (%.1f cm short of the far edge; margin %.0f); clip root rise over its length %+.2f cm vs box %.1f cm; the reclaim walk (away %.0f) is shortened at RECLAIM to stay >= %.0f cm from the far edge."),
-						ClipEnd, ToAnchor, ClipAfterCm, ClipEnd - FrontEdge, FrontEdge, FarEdge, FarEdge - ClipEnd, GClimbEdgeMarginCm,
+					// EARLY STOP (2026-10-12; was held since 10-10). The clip rarely plays to its end: GASP's stopper
+					// (BP_NotifyState_MontageBlendOut) stops it once its notify window starts - the descent hook skips it only while the
+					// root is airborne, and on the top it is grounded (the 1 m walk mantle: 3.8 s clip, 747 cm of travel, stopped at pos
+					// 1.68). Else the montage's own auto blend-out. Model the root's travel up to THAT position; keep the full-clip
+					// figure as a warning, since a stopper whose Blueprint condition does not fire would let the clip run on.
+					float StopPos = G.Into.Length - G.Into.AutoBlendOutLead;
+					FString StopWhy = FString::Printf(TEXT("its own auto blend-out at pos %.4f"), StopPos);
+					if (const UAnimMontage* IntoM = G.Into.Montage.Get())
+					{
+						for (const FAnimNotifyEvent& Ev : IntoM->Notifies)
+						{
+							if (Ev.NotifyStateClass && Ev.NotifyStateClass->GetClass()->GetName() == GDescentStopperClass && Ev.GetTriggerTime() < StopPos)
+							{
+								StopPos = Ev.GetTriggerTime();
+								StopWhy = FString::Printf(TEXT("%s's window start at pos %.4f"), GDescentStopperClass, StopPos);
+							}
+						}
+					}
+					const double FullEnd = ToAnchor + ClipAfterCm;
+					const double StopAfterCm = FMath::Max(0.0, OfflineRm(G.Into, 0.0f, StopPos).GetTranslation() | G.Clip.ApproachDirLocal) - HandoffCm;
+					const double ClipEnd = ToAnchor + StopAfterCm;
+					UE_LOG(LogTheatreMontageSpike, Log, TEXT("  CLIMB TOP: the clip stops at %s -> ends ~%.1f cm along the leg (x0 -> FrontLedge root target %.1f + the clip's travel after it up to the stop %.1f) = %.1f cm onto the top [%.1f, %.1f] (%.1f cm short of the far edge; margin %.0f); played to its END it would reach %.1f cm; clip root rise over its length %+.2f cm vs box %.1f cm; the reclaim walk (away %.0f) is shortened at RECLAIM to stay >= %.0f cm from the far edge."),
+						*StopWhy, ClipEnd, ToAnchor, StopAfterCm, ClipEnd - FrontEdge, FrontEdge, FarEdge, FarEdge - ClipEnd, GClimbEdgeMarginCm, FullEnd,
 						G.Into.OfflineFull.GetTranslation().Z, G.Cfg.BoxHeightCm, G.Cfg.AwayCm, GClimbEdgeMarginCm);
+					if (FullEnd >= FarEdge && ClipEnd < FarEdge)
+					{
+						UE_LOG(LogTheatreMontageSpike, Warning, TEXT("  CLIMB TOP: this box relies on the early stop - played to its end the clip would pass the far edge (%.1f >= %.1f). RECLAIM's stop position below must read ~%.4f."),
+							FullEnd, FarEdge, StopPos);
+					}
 					if (ClipEnd >= FarEdge)
 					{
 						G.PendingAbort = FString::Printf(TEXT("[A] climb: the clip ends ~%.1f cm along the leg, PAST the box's far edge %.1f - it would finish in the air beyond the top. Increase boxd= (or move boxat=)."), ClipEnd, FarEdge);

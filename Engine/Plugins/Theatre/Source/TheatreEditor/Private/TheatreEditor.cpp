@@ -265,6 +265,16 @@ void FTheatreEditorModule::StartupModule()
 
 	PanelState = MakeShareable(new FTheatrePanelState());
 
+	// Blocking mode shell (C4). Constructed here (not on first use) so FTheatreBlockingMode::Get() / IsActive() are
+	// valid for every visibility lambda below; it stays inert until Enter().
+	{
+		FTheatreBlockingMode::FHost BlockingHost;
+		BlockingHost.IsTimelinePanelRegistered = [this]() { return bTimelinePanelRegistered; };
+		BlockingHost.IsShotDesignMode = [this]() { return bIsShotDesignMode; };
+		BlockingHost.IsSceneViewActive = [this]() { return IsInShotDesignSceneView(); };
+		BlockingMode = MakeUnique<FTheatreBlockingMode>(MoveTemp(BlockingHost));
+	}
+
 	// Publish the chip factory so the launcher's chip dock can build chips from the studio
 	// STheatreIconButton without static-linking this plugin (mirror of the viewport-service bus).
 	// Registered before the panels so the very first chip-dock rebuild already finds it.
@@ -906,6 +916,14 @@ bool FTheatreEditorModule::TryMountOutlinerOverlay(float /*DeltaTime*/)
 		FName("TheatreDeselectAll"), FName("Escape"), /*bCtrl*/ false, /*bShift*/ false, /*bAlt*/ false,
 		FSimpleDelegate::CreateLambda([]()
 		{
+			// Blocking mode owns Esc while it is up (doc 66 section 9A.2 precedence: cancel a gesture, then end pick
+			// mode, then close a popup, only then leave the mode). Esc is deliberately NOT a deselect there.
+			if (FTheatreBlockingMode::IsActive())
+			{
+				FTheatreBlockingMode::Get()->HandleEscape();
+				return;
+			}
+
 			if (!GEditor)
 			{
 				return;
@@ -951,9 +969,12 @@ bool FTheatreEditorModule::TryMountOutlinerOverlay(float /*DeltaTime*/)
 			// so it comes back on its own the instant the console closes; no snapshot/restore needed
 			// (unlike the dock-panel coordination in TickConsoleVisibilityCoordination), since this
 			// is a visibility toggle with no independent open/closed state of its own.
+			//
+			// Also collapsed while Blocking mode is up (74 Q14: Blocking does not interact with the Set Design / Shot
+			// Design toggle, so the toggle is out of reach rather than a way to pull the shot out from under the mode).
 			.Visibility_Lambda([]()
 			{
-				return FTheatreCameraConsoleModule::Get().IsConsoleOverlayOpen()
+				return (FTheatreCameraConsoleModule::Get().IsConsoleOverlayOpen() || FTheatreBlockingMode::IsActive())
 					? EVisibility::Collapsed
 					: EVisibility::SelfHitTestInvisible;
 			})
@@ -1010,6 +1031,19 @@ bool FTheatreEditorModule::TryMountOutlinerOverlay(float /*DeltaTime*/)
 				// Read from the autosave scheduler's flag rather than polled from USD here, so the dot and
 				// the countdown always agree about whether there is anything to save.
 				.IsStageDirty_Lambda([this]() { return bStageDirty; })
+				// Blocking mode entry (C4). The mode owns the entry rules; the toolbar only asks.
+				.OnEnterBlocking(FSimpleDelegate::CreateLambda([]()
+				{
+					if (FTheatreBlockingMode* Mode = FTheatreBlockingMode::Get())
+					{
+						Mode->Enter();
+					}
+				}))
+				.CanEnterBlocking_Lambda([]()
+				{
+					const FTheatreBlockingMode* Mode = FTheatreBlockingMode::Get();
+					return Mode && Mode->CanEnter();
+				})
 			];
 		ViewportService->AddViewportOverlay(ViewportToolbarOverlayWidget.ToSharedRef());
 		UE_LOG(LogTemp, Display, TEXT("[toolbar] mounted viewport toolbar overlay (top-centre) into shell"));
@@ -1042,6 +1076,15 @@ bool FTheatreEditorModule::TickConsoleVisibilityCoordination(float /*DeltaTime*/
 
 	const bool bConsoleOpenNow = FTheatreCameraConsoleModule::Get().IsConsoleOverlayOpen();
 
+	// Shell-mode coordinator (doc 66 section 9A.2). Camera keeps its polled path below, unchanged; Blocking owns its own
+	// Enter()/Exit() and only needs the poll for two things: yielding to Camera (mutually exclusive, so the two panel
+	// snapshots never nest) and ending itself when its shot goes away. Runs FIRST so a Blocking exit has already put the
+	// panels back before the Camera snapshot below (or UpdateSceneViewChrome) reads them.
+	if (BlockingMode.IsValid())
+	{
+		BlockingMode->CoordinatorTick(bConsoleOpenNow);
+	}
+
 	// While the console is open it owns game view and the Outliner (it snapshots both on open and restores them on
 	// close); a scene-view edge that happens under it is applied on the first tick after it closes.
 	if (!bConsoleOpenNow && !bConsoleHideActive)
@@ -1052,21 +1095,14 @@ bool FTheatreEditorModule::TickConsoleVisibilityCoordination(float /*DeltaTime*/
 	if (bConsoleOpenNow && !bConsoleHideActive)
 	{
 		// false -> true transition: snapshot, then force both panels closed.
-		bOutlinerWasOpenBeforeConsole = ViewportService->IsDockPanelOpen(FName("TheatreOutliner"));
-		const FName BottomDockId = bTimelinePanelRegistered ? FName("TheatreTimeline") : FName("TheatreAssetLibrary");
-		bBottomDockWasOpenBeforeConsole = ViewportService->IsDockPanelOpen(BottomDockId);
-
-		ViewportService->SetDockPanelOpen(FName("TheatreOutliner"), false);
-		ViewportService->SetDockPanelOpen(BottomDockId, false);
+		ConsolePanelSnapshot.CaptureAndHide(*ViewportService, bTimelinePanelRegistered);
 
 		bConsoleHideActive = true;
 	}
 	else if (!bConsoleOpenNow && bConsoleHideActive)
 	{
 		// true -> false transition: restore each panel to its snapshotted value, not unconditionally.
-		ViewportService->SetDockPanelOpen(FName("TheatreOutliner"), bOutlinerWasOpenBeforeConsole);
-		const FName BottomDockId = bTimelinePanelRegistered ? FName("TheatreTimeline") : FName("TheatreAssetLibrary");
-		ViewportService->SetDockPanelOpen(BottomDockId, bBottomDockWasOpenBeforeConsole);
+		ConsolePanelSnapshot.Restore(*ViewportService, bTimelinePanelRegistered, /*bSkipBottomDockIfSwitched*/ false);
 
 		bConsoleHideActive = false;
 	}
@@ -1274,9 +1310,12 @@ void FTheatreEditorModule::MountMediaPanelOverlay()
 		// attribute -- no snapshot/restore needed here, unlike the dock-panel coordination in
 		// TickConsoleVisibilityCoordination, since this is a visibility toggle, not an open/close
 		// state that could be independently changed while collapsed.
+		//
+		// Also collapsed while Blocking mode is up: the Blocking dock owns the bottom edge and a self-sizing dock
+		// reports no extent, so this stack would otherwise float over the tray.
 		.Visibility_Lambda([]()
 		{
-			return FTheatreCameraConsoleModule::Get().IsConsoleOverlayOpen()
+			return (FTheatreCameraConsoleModule::Get().IsConsoleOverlayOpen() || FTheatreBlockingMode::IsActive())
 				? EVisibility::Collapsed
 				: EVisibility::SelfHitTestInvisible;
 		})
@@ -1447,8 +1486,9 @@ void FTheatreEditorModule::MountAgentChatOverlay()
 			}
 			// Also collapse while the Camera Console's full-viewport overlay is open, same reasoning
 			// and same pure-derived-attribute idiom as ModeSwitchOverlayWidget/ViewportToolbarOverlayWidget's
-			// console-open gate.
-			return FTheatreCameraConsoleModule::Get().IsConsoleOverlayOpen()
+			// console-open gate. Blocking mode too: the pill clears the bottom edge by the dock's reported extent, which is
+			// 0 for the self-sizing Blocking dock, so it would sit on top of the tray.
+			return (FTheatreCameraConsoleModule::Get().IsConsoleOverlayOpen() || FTheatreBlockingMode::IsActive())
 				? EVisibility::Collapsed
 				: EVisibility::SelfHitTestInvisible;
 		})
@@ -1761,6 +1801,9 @@ void FTheatreEditorModule::ShutdownModule()
 		FTSTicker::GetCoreTicker().RemoveTicker(ConsoleVisibilityTickerHandle);
 		ConsoleVisibilityTickerHandle.Reset();
 	}
+
+	// Leave Blocking mode (restoring panels / selection) while the bus is still up, then drop it.
+	BlockingMode.Reset();
 
 	// Drop the "Cmd" console executor if WE registered it (see StartupModule). Unregister before the
 	// TUniquePtr releases it, or the modular-feature registry keeps a dangling pointer.

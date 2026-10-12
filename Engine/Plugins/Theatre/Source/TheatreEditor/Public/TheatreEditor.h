@@ -10,6 +10,8 @@
 
 #include "Widgets/Layout/SSeparator.h"
 
+#include "Blocking/TheatreBlockingMode.h"
+
 class ILevelEditor;
 class ITheatreChipFactory;
 class STableViewBase;
@@ -317,8 +319,17 @@ private:
 	 * there is no open/closed CHANGE delegate for the blocking-overlay slot.
 	 */
 	bool bConsoleHideActive = false; // edge-detects IsConsoleOverlayOpen() so the snapshot/restore below only fires once per transition
-	bool bOutlinerWasOpenBeforeConsole = false;
-	bool bBottomDockWasOpenBeforeConsole = false; // whichever of "TheatreTimeline"/"TheatreAssetLibrary" applies, per bTimelinePanelRegistered
+	/** Outliner + bottom dock ("TheatreTimeline"/"TheatreAssetLibrary", per bTimelinePanelRegistered) open state captured
+	 *  when the console opened; shared with the Blocking mode (FTheatreShellPanelSnapshot, doc 66 section 9A.2). */
+	FTheatreShellPanelSnapshot ConsolePanelSnapshot;
+
+	/**
+	 * The Blocking mode shell (doc 74 / 66 section 9A, build plan C4). Entered from the viewport toolbar's Blocking
+	 * button or `Theatre.Blocking.Enter`, left with Close / Esc. Camera and Blocking are mutually exclusive:
+	 * TickConsoleVisibilityCoordination (the shell-mode coordinator) hands the tick to it and ends it the moment the
+	 * Camera Console opens. Created in StartupModule, destroyed (which exits it) in ShutdownModule.
+	 */
+	TUniquePtr<FTheatreBlockingMode> BlockingMode;
 	bool TickConsoleVisibilityCoordination(float DeltaTime);
 	/** Removed explicitly in ShutdownModule -- CreateRaw binds a raw `this`, and this ticker runs for
 	 *  the whole session (never self-unregisters), unlike TryMountOutlinerOverlay. */

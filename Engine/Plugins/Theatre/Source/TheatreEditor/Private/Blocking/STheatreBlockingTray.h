@@ -1,0 +1,67 @@
+// Copyright Mihira Visual Labs Pvt Ltd.
+
+#pragma once
+
+#include "CoreMinimal.h"
+#include "Styling/SlateBrush.h"
+#include "Styling/SlateTypes.h"
+#include "Widgets/SCompoundWidget.h"
+
+class SBox;
+class SHorizontalBox;
+class SMenuAnchor;
+
+/**
+ * The Blocking mode's tray (doc 74 B2/B3, 66 §9A.3), docked directly above the timeline bar: 292 px expanded, a 44 px
+ * header when collapsed.
+ *
+ * C4 owns the SHELL only:
+ *   - the header: cast strip (Scene tab chip + one chip per cast member, which are one list, not two sources), the
+ *     `+ Add` cast picker (the shot's prims + click-to-pick in the viewport) and the collapse chevron;
+ *   - the body host, which shows a clearly-labelled placeholder until C5 binds
+ *     FTheatreBlockingMode::ActorTabBuilder (the actor tab: marks row, leg pills, Stop/Walk on pill, details panel);
+ *   - the header-actions host, empty until C5 binds FTheatreBlockingMode::HeaderActionsBuilder (status, + Mark, Bake /
+ *     Sim island).
+ * The ISLAND bracket on the cast strip needs derived islands (65-R4), i.e. Route data, so it is not drawn here.
+ *
+ * Reads FTheatreBlockingMode's state; it never touches USD or Route-take data.
+ */
+class STheatreBlockingTray : public SCompoundWidget
+{
+public:
+	SLATE_BEGIN_ARGS(STheatreBlockingTray) {}
+	SLATE_END_ARGS()
+
+	void Construct(const FArguments& InArgs);
+
+	static constexpr float ExpandedHeight = 292.f;
+	static constexpr float CollapsedHeight = 44.f;
+
+private:
+	void HandleStateChanged();
+	void RebuildChips();
+	void RebuildBody();
+
+	TSharedRef<SWidget> MakeChip(const FString& PrimPath /* empty = the Scene tab */, bool bSelected);
+	TSharedRef<SWidget> MakeAddButton();
+	TSharedRef<SWidget> MakeCastPickerContent();
+	TSharedRef<SWidget> MakePickerRow(const FSlateBrush* Icon, const FText& Label, FSimpleDelegate OnClicked);
+	TSharedRef<SWidget> MakePlaceholder(const FText& Title, const FText& Detail) const;
+
+	static const FSlateBrush* GetRoleIcon(const FString& PrimPath);
+
+	TSharedPtr<SHorizontalBox> ChipsBox;
+	TSharedPtr<SBox> HeaderActionsHost;
+	TSharedPtr<SBox> BodyHost;
+	TSharedPtr<SMenuAnchor> AddAnchor;
+
+	/** The tab the body (and header actions) were last built for; empty = Scene. */
+	FString BuiltBodyTab;
+	bool bBodyBuilt = false;
+
+	/** Brushes / styles are held by raw pointer in Slate, so they are members. */
+	FSlateBrush TrayBrush;
+	FSlateBrush ChipBrush;
+	FSlateBrush ChipSelectedBrush;
+	FButtonStyle FlatStyle;
+};

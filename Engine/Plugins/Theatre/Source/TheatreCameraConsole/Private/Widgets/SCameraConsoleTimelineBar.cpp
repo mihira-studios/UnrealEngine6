@@ -8,6 +8,7 @@
 #include "Systems/TheatreTimeline.h"
 #include "Systems/TheatreTimelineTransportHelpers.h"
 #include "TimelineObjects/TheatreCameraTake.h"
+#include "TimelineObjects/TheatreRouteTake.h"
 #include "TimelineObjects/TheatreVCamTake.h"
 #include "TimelineObjects/TheatreSection.h"
 #include "TimelineObjects/TheatreShots.h"
@@ -29,6 +30,8 @@
 #include "Widgets/Text/STextBlock.h"
 
 #define LOCTEXT_NAMESPACE "SCameraConsoleTimelineBar"
+
+DEFINE_LOG_CATEGORY_STATIC(LogCameraConsoleTakeSheet, Log, All);
 
 void SCameraConsoleTimelineBar::Construct(const FArguments& InArgs)
 {
@@ -316,7 +319,16 @@ TSharedRef<SWidget> SCameraConsoleTimelineBar::MakeTakeSheetContent()
 	// (the real, already-working take dropdown) uses, rather than a second, independently-written
 	// path to the same data that could silently diverge from it.
 	const TArray<TObjectPtr<UTheatreTakeBase>>* FoundTakes = Shot ? Shot->FindTakesForPrim(Prim) : nullptr;
-	const TArray<TObjectPtr<UTheatreTakeBase>> Takes = FoundTakes ? *FoundTakes : TArray<TObjectPtr<UTheatreTakeBase>>();
+	TArray<TObjectPtr<UTheatreTakeBase>> Takes = FoundTakes ? *FoundTakes : TArray<TObjectPtr<UTheatreTakeBase>>();
+	// doc 75 C1 / doc 66 Q16: the prim's Route takes too (projected from USD into UTheatreShots::RouteTakes, never in
+	// the takes maps), listed after the shot's own takes. Blocking-owned: switch-only here - no Delete (below).
+	if (Shot)
+	{
+		for (UTheatreRouteTake* RouteTake : Shot->GetRouteTakesForPrim(Prim))
+		{
+			Takes.Add(RouteTake);
+		}
+	}
 
 	TSharedRef<SVerticalBox> TakeRows = SNew(SVerticalBox);
 
@@ -424,6 +436,11 @@ TSharedRef<SWidget> SCameraConsoleTimelineBar::MakeTakeSheetContent()
 						.VAlign(VAlign_Center)
 						.Padding(6.f, 0.f, 0.f, 0.f)
 						[
+							// Q16 (RULED 2026-10-07): a Blocking-owned take (Route) is switch-only in Camera mode - no Delete.
+							// Collapsed, not just disabled: deleting hand-authored Blocking work from here is not an option.
+							SNew(SBox)
+							.Visibility(Take->IsBlockingOwned() ? EVisibility::Collapsed : EVisibility::Visible)
+							[
 							SNew(STheatreIconButton) // Delete take -- nested inside the row's own
 							// activate-on-click SButton above; Slate consumes the click on the inner
 							// widget before it bubbles to the outer one, same pattern already relied on
@@ -436,6 +453,7 @@ TSharedRef<SWidget> SCameraConsoleTimelineBar::MakeTakeSheetContent()
 							.IconColor(FSlateColor(FTheatreAppStyle::Get().GetColor("Theatre.Colours.TextSecondary")))
 							.Icon(FTheatreAppStyle::Get().GetBrush("Theatre.Icons.Delete"))
 							.OnClicked(this, &SCameraConsoleTimelineBar::OnDeleteTakeClicked, TWeakObjectPtr<UTheatreTakeBase>(Take))
+							]
 						]
 					]
 				]
@@ -521,6 +539,15 @@ FReply SCameraConsoleTimelineBar::OnTakeRowSelected(TWeakObjectPtr<UTheatreTakeB
 	{
 		if (UTheatreTakeBase* TakeObj = Take.Get())
 		{
+			if (TakeObj->IsBlockingOwned())
+			{
+				// Q16: switching TO a Route take is Route activation, which is slice C2. Until then do nothing at all -
+				// in particular do NOT go through ActivateTakeForPrim, which would deactivate the camera's current take
+				// and then have nothing to activate in its place.
+				UE_LOG(LogCameraConsoleTakeSheet, Warning, TEXT("Take sheet: %s is a Route take (Blocking-owned); switching to it needs Route activation (slice C2) - nothing changed."),
+					*TakeObj->GetTakeName().ToString());
+				return FReply::Handled();
+			}
 			Shot->ActivateTakeForPrim(TakeObj, Prim);
 		}
 	}
@@ -549,6 +576,12 @@ FReply SCameraConsoleTimelineBar::OnDeleteTakeClicked(TWeakObjectPtr<UTheatreTak
 {
 	if (UTheatreTakeBase* TakeObj = Take.Get())
 	{
+		// Q16 backstop (the button is collapsed for these): never delete a Blocking-owned take from Camera mode.
+		if (TakeObj->IsBlockingOwned())
+		{
+			UE_LOG(LogCameraConsoleTakeSheet, Warning, TEXT("Take sheet: refused to delete %s - Route takes are deleted in Blocking only."), *TakeObj->GetTakeName().ToString());
+			return FReply::Handled();
+		}
 		if (UTheatreShots* Shot = TakeObj->GetParentShot())
 		{
 			Shot->RemoveTake(TakeObj);

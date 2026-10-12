@@ -65,7 +65,7 @@ enum class ETheatrePawnModeOverride : uint8
 	/** The ragdoll owns the root: written by StartRagdoll, Velocity / GroundLocation filled every step by the actor follow. */
 	Ragdoll,
 	/** The get-up montage owns the root; reports OnGround to the ABP (doc 78 Q5), the consumer's velocity / ground still apply.
-	 *  Declared for the get-up slice (blocked on doc 78 Q1); nothing writes it yet. */
+	 *  Written by ExitRagdollToGetUp, cleared by EndGetUp (SP2 get-up slice, 2026-10-12). */
 	GetUp,
 };
 
@@ -123,6 +123,68 @@ struct FTheatreRagdollStats
 	bool bSettleCapReached = false;
 	double LastPelvisSpeedCmS = 0.0;
 	double LastMaxBodySpeedCmS = 0.0;
+	/** doc 78 Q1 follow yaw (only with a yaw rule set, see ETheatreRagdollYawRule): steps per branch and the last applied yaw. */
+	int32 YawFrozenSteps = 0;
+	int32 YawRollingSteps = 0;
+	int32 YawTorsoSteps = 0;
+	int32 YawMissingBodySteps = 0;
+	double LastYawDeg = 0.0;
+	double MaxYawStepDeg = 0.0;
+	/** GASP's Ragdoll_COM_Velocity, planar: GetSkeletalCenterOfMass finite-differenced over the step (every ragdolling follow step). */
+	double LastComPlanarSpeedCmS = 0.0;
+	/** GASP rest rule (ETheatreRagdollRestRule::Gasp): the step its 3 s Delay was armed on / completes on. INDEX_NONE = not armed. */
+	int32 GaspRestArmStep = INDEX_NONE;
+	int32 GaspRestCheckStep = INDEX_NONE;
+	/** |v| of the spine_05 body (GASP's Ragdoll_Speed). -1 = no such body. */
+	double LastSpine05SpeedCmS = -1.0;
+};
+
+/**
+ * doc 78 Q1: the actor follow's yaw. GASP's rule was read on 2026-10-12 from SandboxCharacter_Mover_Ragdoll's COMPILED BLUEPRINT
+ * BYTECODE (Get_RagdollTargetOrientation, Get_RagdollTransform, Ragdoll_PlayRollingGetups, ProduceInput, the TriggerRagdoll event;
+ * offsets in RUN-STATE "SP2 GET-UP"). Off is the verified location-only follow and the default.
+ */
+enum class ETheatreRagdollYawRule : uint8
+{
+	/** Location only (the verified fall-on-command behaviour, byte for byte). */
+	Off,
+	/** GASP: hold the actor's yaw for the first 0.25 s; then the COM planar velocity direction while VSizeXY(COM velocity) > 150 cm/s
+	 *  (rolling); otherwise MakeRotFromZX(up, spine_05 - pelvis), that axis negated when spine_05's right vector points up. */
+	Gasp,
+	/** Hold the trigger yaw for the whole ragdoll (the fallback if the lead rejects the GASP rule). */
+	Frozen,
+};
+
+/** doc 78 Q2: when the ragdoll counts as at rest (with a get-up: when it exits). */
+enum class ETheatreRagdollRestRule : uint8
+{
+	/** doc 71 / doc 78 §2.7: pelvis body < 2 cm/s AND every body < 10 cm/s, held 0.5 s (the verified default). */
+	Doc71,
+	/** GASP (bytecode): |v(spine_05)| <= 10 cm/s arms a one-shot 3.0 s Delay; still <= 10 cm/s at its end = rest, otherwise it re-arms. */
+	Gasp,
+};
+
+/** ExitRagdollToGetUp's report. Montage / StartTime are valid only when bOk. */
+struct FTheatreGetUpResult
+{
+	bool bOk = false;
+	/** Why not (bOk false). The ragdoll is still running in that case. */
+	FString Refusal;
+	/** The chooser's montage (CHT_GetUpMontages). Not owned: the anim instance's montage instance references it while it plays. */
+	UAnimMontage* Montage = nullptr;
+	/** S_CHT_GetUpMontages_OUT.MontageStartTime, written by the chooser's pose-search column. */
+	float StartTime = -1.0f;
+	/** doc 78 Q3 (GASP: VSizeXY(COM velocity) > 150 at the exit) and the speed it was judged on. */
+	bool bRollingGetup = false;
+	double ComPlanarSpeedCmS = 0.0;
+	/** The E_MovementMode entry fed to the chooser (OnGround, by display name). */
+	FString MovementModeEntry;
+	/** The chooser context as built (parameters, IN values, status) - for the log. */
+	FString ContextText;
+	/** Ragdoll step of the exit, the SIM component's world transform and the pelvis in component space at the snapshot. */
+	int32 ExitRagdollStep = INDEX_NONE;
+	FTransform SimComponentAtSnapshot = FTransform::Identity;
+	FVector PelvisCsAtSnapshot = FVector::ZeroVector;
 };
 
 /** Which half of the ragdoll pose path a FTheatreRagdollPoseTickFunction runs. See ATheatreCharacterProxy::StartRagdoll. */
@@ -362,13 +424,21 @@ public:
 	// prerequisite, the transform mode is never touched, the stepper is never acquired, the seam / driver / follow / rest state
 	// below is only written between StartRagdoll and StopRagdoll. Game thread only.
 	//
-	// ACTOR FOLLOW (doc 78 §2.6, LOCATION ONLY): every ragdolling step, in the blend tick BEFORE the blend, the Collider (root)
-	// moves to the pelvis BODY's XY with its base on the stage ground straight under it (TheatreGround, complex trace); the SIM
-	// mesh rides along as its child. Yaw, roll and pitch are untouched - the yaw rule is BLOCKED on doc 78 Q1 (GASP's
-	// Get_RagdollTargetOrientation) and is not invented here. Velocity / GroundLocation of the seam come from it.
+	// ACTOR FOLLOW (doc 78 §2.6): every ragdolling step, in the blend tick BEFORE the blend, the Collider (root) moves to the pelvis
+	// BODY's XY with its base on the stage ground straight under it (TheatreGround, complex trace); the SIM mesh rides along as its
+	// child. YAW per SetRagdollRules (default Off = location only, the verified behaviour). ETheatreRagdollYawRule::Gasp is GASP's
+	// Get_RagdollTargetOrientation as read from its compiled bytecode (doc 78 Q1 - the lead confirms the read); roll and pitch always 0.
+	// Velocity / GroundLocation of the seam come from it.
 	//
-	// REST (doc 78 §2.7, the doc 71 default while Q2 is unread): pelvis body < 2 cm/s AND every body < 10 cm/s, held 0.5 s of
-	// steps; a 6 s cap logs "did not settle". Step-counted. RECORDED ONLY - nothing exits on it in this slice (no get-up: Q1).
+	// REST (doc 78 §2.7 / Q2, per SetRagdollRules): Doc71 (default) = pelvis body < 2 cm/s AND every body < 10 cm/s, held 0.5 s of
+	// steps; Gasp = GASP's NPC_GetupCheck (bytecode). A 6 s cap logs "did not settle". Step-counted. Nothing exits on rest by itself:
+	// the CALLER asks for the get-up (ExitRagdollToGetUp), in the same frame, after the pose ticks.
+	//
+	// GET-UP (doc 78 §2.8, GASP's On_RagdollMode_Exit order, bytecode): SavePoseSnapshot('Ragdoll') -> OverridePoseHistoryFromOwningMesh
+	// (anim, 'PoseHistory') -> CHT_GetUpMontages (IN: MovementMode OnGround, RollingGetup, PoseHistory) -> Montage_Play at the chooser's
+	// MontageStartTime -> StopRagdoll (physics off now: the non-ragdoll state is fully kinematic) -> seam GetUp (the ABP reads OnGround,
+	// leaves its Ragdoll machine for 'Blend Out Pose' = the 'Ragdoll' snapshot, entered with a 0.0 s crossfade) + driver frozen ->
+	// the caller consumes the montage's root motion -> EndGetUp.
 	// =================================================================================================
 
 	/**
@@ -383,13 +453,20 @@ public:
 	bool StartRagdoll(const FTheatreRagdollTrigger* Trigger = nullptr);
 
 	/**
+	 * Snapshot the SIM mesh's world bone pose for the momentum hand-off (2026-10-11). Call it once per step while a ragdoll trigger is
+	 * pending (e.g. every montage step before the notify). A StartRagdoll on the NEXT frame gives every body the velocity the anim had
+	 * over that one step; a stale or missing snapshot = bodies start at rest (logged). Cheap: one array copy, no physics calls.
+	 */
+	void CaptureRagdollPrevPose();
+
+	/**
 	 * Reverses StartRagdoll exactly (doc 78 S2-P6): pose path disabled and unwired (VisibleManny's prerequisite removed),
 	 * simulation + blend weights off, transform mode back, the sim mesh re-seated at its pre-ragdoll attachment + relative
 	 * transform, collision restored, the sim mesh's physics state destroyed again if it had none before, the Collider's collision,
 	 * the nav driver's tick and the seam back to their pre-Start values, stepper released. The ACTOR stays where the follow left
 	 * it (that is the point of the follow). Idempotent (a no-op when not ragdolling). Called on every exit path (Destroyed,
 	 * EndPlay, tick unregistration = actor unregistering / world cleanup / editor exit).
-	 * TODO(doc 78 §2.8): a blend OUT of physics (pose snapshot -> get-up) - this is a clean stop, the mesh snaps back to its anim.
+	 * On its own this is a clean stop (the mesh snaps back to its anim); the blend OUT of physics is ExitRagdollToGetUp, which calls it.
 	 */
 	void StopRagdoll(const TCHAR* Why = TEXT("StopRagdoll"));
 
@@ -413,6 +490,36 @@ public:
 
 	/** Probe: this (or the last) ragdoll's follow + rest counters. */
 	const FTheatreRagdollStats& GetRagdollStats() const { return RagdollStats; }
+
+	/**
+	 * doc 78 Q1 / Q2 switches. Set BEFORE StartRagdoll: latched there (logged in the START line), ignored mid-ragdoll. The defaults
+	 * (Off / Doc71) are the verified fall-on-command behaviour, byte for byte; a proxy nobody calls this on never changes.
+	 */
+	void SetRagdollRules(ETheatreRagdollYawRule InYaw, ETheatreRagdollRestRule InRest);
+	ETheatreRagdollYawRule GetRagdollYawRule() const { return RagdollYawRule; }
+	ETheatreRagdollRestRule GetRagdollRestRule() const { return RagdollRestRule; }
+
+	/**
+	 * doc 78 §2.8: exit the ragdoll into GASP's get-up (order in the RAGDOLL block). Call it in the SAME frame as a ragdolling step's
+	 * pose ticks and after them (TG_PostPhysics) - e.g. from a post-actor tick on the step GetRagdollStats().RestStep was set - so the
+	 * snapshot and the pose history read this step's physics pose; refused otherwise. Refusals (no pose history node 'PoseHistory'
+	 * [Q4], the chooser returns no montage, Montage_Play fails, ...) leave the ragdoll RUNNING and say why. On success the ragdoll is
+	 * stopped (StopRagdoll: stepper released, collision / seam restored), the montage plays at the chooser's start time, the seam is
+	 * GetUp and the nav driver is frozen until EndGetUp. The caller consumes the montage's root motion and calls EndGetUp when it ends.
+	 * Editor world (live pose path) only. Game thread only.
+	 */
+	bool ExitRagdollToGetUp(FTheatreGetUpResult& Out);
+
+	/** True from a successful ExitRagdollToGetUp until EndGetUp. */
+	bool IsGettingUp() const { return bGettingUp; }
+
+	/** doc 78 §2.8 step 8: clears the GetUp seam (if it is still the get-up's) and puts back the driver tick ExitRagdollToGetUp froze.
+	 *  Idempotent; called on every exit path too (Destroyed, EndPlay, tick unregistration). Does not stop the montage. */
+	void EndGetUp(const TCHAR* Why);
+
+	/** GASP's literals (bytecode, On_RagdollMode_Exit): the ABP's snapshot name and the pose history node's name (doc 78 A1 / Q4). */
+	static const FName GetUpSnapshotName;
+	static const FName GetUpPoseHistoryName;
 
 protected:
 	/**
@@ -507,10 +614,13 @@ private:
 	 * bodies relative to GetComponentTransform(), PhysAnim.cpp:182, read inside PerformBlendPhysicsBones - on the parallel path
 	 * inside the task this tick dispatches - so a follow after it leaves a one-step gap equal to the follow delta). Moves the
 	 * Collider to the pelvis body XY + stage-ground Z (the SIM mesh follows it as a child under ComponentTransformIsKinematic);
-	 * yaw is BLOCKED on Q1 (GASP's Get_RagdollTargetOrientation) and must not be invented - PSS_Ragdoll's channels are
-	 * component-relative (G12). Writes the seam's Velocity / GroundLocation.
+	 * yaw per the latched ETheatreRagdollYawRule (PSS_Ragdoll's channels are component-relative, G12, so the yaw decides the get-up).
+	 * Writes the seam's Velocity / GroundLocation and the COM velocity (GASP's Ragdoll_COM_Velocity).
 	 */
 	void TickRagdollFollow(float DeltaSeconds);
+
+	/** GASP's Get_RagdollTargetOrientation on this step's bodies (see ETheatreRagdollYawRule). Returns the branch taken (for the log). */
+	const TCHAR* ComputeRagdollTargetYaw(float DeltaSeconds, double CurrentYawDeg, double& OutYawDeg);
 
 	/** Rest detector (see the RAGDOLL block). Called from the blend stage after the follow; reads the synced body velocities. */
 	void TickRagdollRest(float DeltaSeconds);
@@ -522,6 +632,9 @@ private:
 	FTheatreRagdollPoseTickFunction RagdollFlipTick;
 
 	bool bRagdolling = false;
+	/** CaptureRagdollPrevPose's snapshot: world bone transforms of the SIM mesh, and the GFrameCounter it was taken on. */
+	TArray<FTransform> RagdollPrevBonePose;
+	uint64 RagdollPrevPoseFrame = MAX_uint64;
 	/** The pose path is live (editor world): the ticks are enabled and wired. False in PIE/game, where the engine flips. */
 	bool bRagdollPosePathLive = false;
 	/** FTheatreEditorPhysicsStepper::Acquire returned Stepping (Release is a no-op otherwise, but say what we hold). */
@@ -553,4 +666,21 @@ private:
 	FTheatrePawnAnimOverride RagdollPrevOverride;
 
 	FTheatreRagdollStats RagdollStats;
+
+	// ---- doc 78 Q1-Q4 rules + the get-up (SP2 get-up slice, 2026-10-12). Transient run state like the rest. ----
+	/** As set by SetRagdollRules (for the NEXT ragdoll) and as latched by StartRagdoll (this ragdoll). */
+	ETheatreRagdollYawRule RagdollYawRule = ETheatreRagdollYawRule::Off;
+	ETheatreRagdollRestRule RagdollRestRule = ETheatreRagdollRestRule::Doc71;
+	ETheatreRagdollYawRule RagdollActiveYawRule = ETheatreRagdollYawRule::Off;
+	ETheatreRagdollRestRule RagdollActiveRestRule = ETheatreRagdollRestRule::Doc71;
+	/** COM velocity tracking (GASP's Ragdoll_COM_Velocity / Ragdoll_COM_LastFrame). */
+	FVector RagdollPrevCom = FVector::ZeroVector;
+	FVector RagdollLastComVelocity = FVector::ZeroVector;
+	bool bRagdollHavePrevCom = false;
+	/** The actor's yaw at StartRagdoll (the Frozen rule holds it). */
+	double RagdollTriggerYawDeg = 0.0;
+	bool bGettingUp = false;
+	/** The driver tick ExitRagdollToGetUp found (after StopRagdoll restored its own) and froze; EndGetUp puts it back. */
+	bool bGetUpPrevDriverTick = true;
+	bool bGetUpDriverTouched = false;
 };

@@ -72,6 +72,18 @@
 //   Theatre.GenAnim.RagdollSpike.KillProxy - destroys the proxy mid-run (the "proxy destroyed mid-ragdoll" exit path); the run
 //   then aborts and logs what the stepper holds. A stage (re)open on any AUsdStageActor mid-run aborts the run too.
 //
+//   SP2 GET-UP (2026-10-12, prod=1 only; doc 78 §2.8). getup=1: on the step the proxy reports AT REST (or hits the 6 s cap), in the
+//   same frame (this post-actor tick runs after the TG_PostPhysics blend + flip), ATheatreCharacterProxy::ExitRagdollToGetUp: pose
+//   snapshot 'Ragdoll' + OverridePoseHistoryFromOwningMesh('PoseHistory') -> GASP's CHT_GetUpMontages (MovementMode OnGround,
+//   RollingGetup = GASP's COM rule, PoseHistory) -> Montage_Play at MontageStartTime -> StopRagdoll -> seam GetUp. The harness is then
+//   the get-up montage's consumer (root motion applied live, as before the trigger; seam GetUp with the applied velocity + a live
+//   ground trace) until the montage instance is gone -> EndGetUp -> 36 idle steps -> trial end. One attempt per trial: a refusal is
+//   logged and the ragdoll runs on. Options (prod=1): getupyaw=gasp|frozen|off (default gasp with getup=1, else off; 'pelvis' = gasp),
+//   getuprest=doc71|gasp (default doc71). New lines: GETUP EXIT, GETUP e+1..e+3, RAGDOLL RESTORE CHECK (exit path: get-up hand-off),
+//   RAGDOLL GETUP / GETUP CONTINUITY / GETUP SEAM / GETUP END CHECK / GETUP DETERMINISM. The yaw rule is GASP's
+//   Get_RagdollTargetOrientation as read by an agent from the compiled Blueprint bytecode - doc 78 Q1 stays open until the lead
+//   accepts that read; every get-up line says so.
+//
 // WHAT EACH PROBE LINE ANSWERS
 //   RAGDOLL PROBE (a) WORLD   - world type (UWorld + its world context), bShouldSimulatePhysics, bEnableTraceCollision, whether
 //                               the world's Start/EndPhysics tick functions are registered, scene + solver present, solver
@@ -203,6 +215,14 @@ namespace TheatreRagdollSpike
 	// RULED 2026-10-11 (lead: "yes to 0.5 cm / 1°"): the ragdoll's final pelvis across two launches.
 	static constexpr double GDeterminismCm = 0.5;
 	static constexpr double GDeterminismDeg = 1.0;
+	// SP2 GET-UP (2026-10-12). Idle steps recorded after the get-up montage is gone (the "back to OnGround / idle" check), then the trial ends.
+	static constexpr int32 GGetUpHoldSteps = 36;
+	// PROPOSED gates (measure first, the lead rules - doc 78 Q10 style). SNAPSHOT HOLD: the ABP enters 'Blend Out Pose' (the 'Ragdoll'
+	// snapshot) with a 0.0 s crossfade (read off SandboxCharacter_Mover_ABP's transition node), so the SIM pelvis in COMPONENT space should
+	// not move between the exit step and the next. S2-P4 (doc 78 §6): the visible pelvis per step on the exit step and the next 3.
+	static constexpr double GGetUpSnapshotHoldCm = 0.5;
+	static constexpr double GS2P4StepCm = 5.0;
+	static const TCHAR* GGetUpYawTag = TEXT("YAW RULE: GASP Get_RagdollTargetOrientation as read from compiled bytecode by an agent - doc 78 Q1 open until the lead accepts the read");
 
 	enum class ETrigger : uint8 { Step, Notify };
 
@@ -304,6 +324,12 @@ namespace TheatreRagdollSpike
 		double FollowXYErr = 0.0;
 		FVector ColliderLoc = FVector::ZeroVector;
 		FString AbpMode;
+		// SP2 GET-UP (2026-10-12): the phase of this record, the actor (root) and the SIM pelvis BONE's world rotation (continuity).
+		bool bRagdolling = false;
+		bool bGetUp = false;
+		FVector ActorLoc = FVector::ZeroVector;
+		double ActorYaw = 0.0;
+		FQuat SimPelvisRot = FQuat::Identity;
 	};
 
 	/**
@@ -386,6 +412,9 @@ namespace TheatreRagdollSpike
 		int32 ArmedAtStep = INDEX_NONE;      // post-pre-roll world step of ARM (record step 0); INDEX_NONE until the trigger
 		bool bMontagePlayed = false;
 		int32 MontagePlayStep = INDEX_NONE;
+		/** The previous montage step's SIM pelvis (world), for the MONTAGE line's velocity. */
+		FVector PrevMontagePelvis = FVector::ZeroVector;
+		bool bHavePrevMontagePelvis = false;
 		bool bSeamTraversing = false;        // the harness (montage consumer) wrote the Traversing seam
 		FVector LastAppliedDelta = FVector::ZeroVector;
 		double MontageAppliedCm = 0.0;
@@ -399,6 +428,29 @@ namespace TheatreRagdollSpike
 		bool bRestoreChecked = false;
 		FString RestoreVerdict = TEXT("not run");
 		TArray<TPair<TWeakObjectPtr<AUsdStageActor>, FDelegateHandle>> StageHooks;
+
+		// SP2 GET-UP (2026-10-12, prod=1). Config:
+		bool bGetUp = false;                                               // getup=1
+		ETheatreRagdollYawRule YawRule = ETheatreRagdollYawRule::Off;      // getupyaw= (default gasp with getup=1, else off)
+		bool bYawRuleGiven = false;
+		ETheatreRagdollRestRule RestRule = ETheatreRagdollRestRule::Doc71; // getuprest=
+		// Per trial:
+		bool bGetUpExited = false;           // the exit was attempted (once per trial)
+		bool bGetUpActive = false;           // the get-up montage plays and the harness consumes its root motion
+		bool bGetUpDone = false;
+		bool bGetUpRefused = false;
+		int32 GetUpExitStep = INDEX_NONE;    // record step of the exit = the snapshot frame (its record is the last ragdoll record)
+		int32 GetUpEndStep = INDEX_NONE;
+		int32 GetUpBlendOutStep = INDEX_NONE;
+		FTheatreGetUpResult GetUp;
+		TStrongObjectPtr<UAnimMontage> GetUpMontage;
+		double GetUpAppliedCm = 0.0;
+		double GetUpAppliedYawDeg = 0.0;
+		int32 GetUpChecked = 0, GetUpMismatch = 0;
+		bool bGetUpSeamLogged = false;
+		FString GetUpEndVerdict = TEXT("not run");
+		FString GetUpSmText;
+		int32 IdleChecked = 0, IdleMismatch = 0;
 
 		TArray<ETrial> Trials;
 		TArray<FTrialResult> Results;
@@ -473,6 +525,36 @@ namespace TheatreRagdollSpike
 	static FString SpikeDir() { return FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("TheatreGenAnim"), TEXT("spike")); }
 
 	static const TCHAR* RL() { return G.Trials.IsValidIndex(G.TrialIdx) ? TrialName(G.Trials[G.TrialIdx]) : TEXT("?"); }
+
+	static const TCHAR* SpikeYawRuleName(ETheatreRagdollYawRule R)
+	{
+		switch (R)
+		{
+		case ETheatreRagdollYawRule::Off:    return TEXT("off");
+		case ETheatreRagdollYawRule::Gasp:   return TEXT("gasp");
+		case ETheatreRagdollYawRule::Frozen: return TEXT("frozen");
+		}
+		return TEXT("?");
+	}
+
+	static const TCHAR* SpikeRestRuleName(ETheatreRagdollRestRule R) { return R == ETheatreRagdollRestRule::Gasp ? TEXT("gasp") : TEXT("doc71"); }
+
+	/** Appended to the determinism keys only when a get-up option is set, so the existing references (R1 / R4) keep their keys. */
+	static FString RulesKeySuffix()
+	{
+		return (!G.bGetUp && G.YawRule == ETheatreRagdollYawRule::Off && G.RestRule == ETheatreRagdollRestRule::Doc71)
+			? FString()
+			: FString::Printf(TEXT(" getup=%d yaw=%s rest=%s"), G.bGetUp ? 1 : 0, SpikeYawRuleName(G.YawRule), SpikeRestRuleName(G.RestRule));
+	}
+
+	/** The FOLLOW line's yaw clause: the old text, unchanged, when the rule is off. */
+	static FString FollowYawText(const FTheatreRagdollStats& St)
+	{
+		return G.YawRule == ETheatreRagdollYawRule::Off
+			? FString(TEXT("yaw untouched (doc 78 Q1)"))
+			: FString::Printf(TEXT("yaw rule %s: frozen %d, rolling %d, torso %d, missing-body %d steps; largest one-step turn %.2f deg, last yaw %.2f deg (%s)"),
+				SpikeYawRuleName(G.YawRule), St.YawFrozenSteps, St.YawRollingSteps, St.YawTorsoSteps, St.YawMissingBodySteps, St.MaxYawStepDeg, St.LastYawDeg, GGetUpYawTag);
+	}
 
 	static FString WorldTypeText(int32 T)
 	{
@@ -682,8 +764,9 @@ namespace TheatreRagdollSpike
 	}
 
 	/** "PASS (n fields)" or "FAIL: field before -> after; ...". */
-	static FString CompareRestore(const FRestoreSnap& A, const FRestoreSnap& B, bool& bOutPass)
+	static FString CompareRestore(const FRestoreSnap& A, const FRestoreSnap& B, bool& bOutPass, int32 ExpectedSeamB = -1)
 	{
+		// ExpectedSeamB >= 0 (the get-up): the seam is compared against that value instead of the pre-Start one - the get-up owns it.
 		TArray<FString> Bad;
 		int32 N = 0;
 		auto I = [&](const TCHAR* Name, int32 X, int32 Y) { ++N; if (X != Y) { Bad.Add(FString::Printf(TEXT("%s %d -> %d"), Name, X, Y)); } };
@@ -708,7 +791,7 @@ namespace TheatreRagdollSpike
 		I(TEXT("component simulate flag"), A.CompSimulate, B.CompSimulate);
 		++N;
 		if (!FMath::IsNearlyEqual(A.MaxBlendWeight, B.MaxBlendWeight)) { Bad.Add(FString::Printf(TEXT("max body blend weight %.3f -> %.3f"), A.MaxBlendWeight, B.MaxBlendWeight)); }
-		I(TEXT("seam mode"), A.SeamMode, B.SeamMode);
+		I(ExpectedSeamB >= 0 ? TEXT("seam mode (vs the get-up's expected value)") : TEXT("seam mode"), ExpectedSeamB >= 0 ? ExpectedSeamB : A.SeamMode, B.SeamMode);
 		I(TEXT("IsRagdoll"), A.IsRagdoll, B.IsRagdoll);
 		I(TEXT("stepper engaged"), A.StepperEngaged, B.StepperEngaged);
 		I(TEXT("stepper users"), A.StepperUsers, B.StepperUsers);
@@ -990,6 +1073,9 @@ namespace TheatreRagdollSpike
 				const bool bWasRagdolling = Actor->IsRagdolling();
 				const FTheatreRagdollStats St = Actor->GetRagdollStats();
 				Actor->StopRagdoll(*FString::Printf(TEXT("spike DISARM: %s"), Why));
+				// SP2 GET-UP: a get-up still playing hands the root back (seam + driver) before the spike's own restores below.
+				Actor->EndGetUp(*FString::Printf(TEXT("spike DISARM: %s"), Why));
+				G.bGetUpActive = false;
 				SimLeft = CountSimulating(Actor->GetSimMesh());
 				if (G.PreStart.bValid && !G.bRestoreChecked)
 				{
@@ -1183,6 +1269,11 @@ namespace TheatreRagdollSpike
 			return false;
 		}
 		G.Actor = Actor;
+		if (G.bProd)
+		{
+			// doc 78 Q1 / Q2 rules for this proxy's ragdoll (latched by StartRagdoll). Defaults Off / Doc71 = the verified behaviour.
+			Actor->SetRagdollRules(G.YawRule, G.RestRule);
+		}
 		if (G.bGaspStyle)
 		{
 			// SandboxCharacter_Mover_Ragdoll keeps its mesh on the Ragdoll collision profile ALL the time, so the bodies are live
@@ -1253,6 +1344,7 @@ namespace TheatreRagdollSpike
 		G.ArmedAtStep = INDEX_NONE;
 		G.bMontagePlayed = false;
 		G.MontagePlayStep = INDEX_NONE;
+		G.bHavePrevMontagePelvis = false;
 		G.bSeamTraversing = false;
 		G.LastAppliedDelta = FVector::ZeroVector;
 		G.MontageAppliedCm = 0.0;
@@ -1266,6 +1358,22 @@ namespace TheatreRagdollSpike
 		G.PreStart = FRestoreSnap();
 		G.bRestoreChecked = false;
 		G.RestoreVerdict = TEXT("not run");
+		G.bGetUpExited = false;
+		G.bGetUpActive = false;
+		G.bGetUpDone = false;
+		G.bGetUpRefused = false;
+		G.GetUpExitStep = INDEX_NONE;
+		G.GetUpEndStep = INDEX_NONE;
+		G.GetUpBlendOutStep = INDEX_NONE;
+		G.GetUp = FTheatreGetUpResult();
+		G.GetUpMontage.Reset();
+		G.GetUpAppliedCm = 0.0;
+		G.GetUpAppliedYawDeg = 0.0;
+		G.GetUpChecked = G.GetUpMismatch = 0;
+		G.bGetUpSeamLogged = false;
+		G.GetUpEndVerdict = TEXT("not run");
+		G.GetUpSmText.Reset();
+		G.IdleChecked = G.IdleMismatch = 0;
 		G.OffDt = FOffDtCounter(static_cast<float>(G.Dt));
 		G.LastTickWall = FPlatformTime::Seconds();
 		G.Results[G.TrialIdx].bRan = true;
@@ -1536,6 +1644,16 @@ namespace TheatreRagdollSpike
 					*M->GetName(), *GetPathNameSafe(Sim->GetSkeletalMeshAsset()));
 				return false;
 			}
+			// No auto blend-out for the ragdoll clip (2026-10-12, lead: a 4-5 frame jerk at the hand-off). The shove (1.3333 s, 0.25 s
+			// blend-out) starts blending out at 1.0833 s, BEFORE its notify at 1.1026 s, so the last 2-3 steps blend back toward the
+			// standing pose: the trigger pose is off and the momentum hand-off measured "standing back up" (pelvis +93 cm/s in +X while
+			// the root motion ran ~79 cm/s in -X). The ragdoll replaces the montage at the notify; StartRagdoll's StopActiveMontages
+			// still blends the montage out afterwards (bodiless bones only). Per instance - the asset is untouched. A deliberate
+			// deviation from GASP, which carries ~1 frame of this blend at 60 fps.
+			if (FAnimMontageInstance* PlayedInst = Anim->GetActiveInstanceForMontage(M))
+			{
+				PlayedInst->bEnableAutoBlendOut = false;
+			}
 			G.bMontagePlayed = true;
 			G.MontagePlayStep = WStep;
 			UE_LOG(LogTheatreRagdollSpike, Log, TEXT("  [%s] MONTAGE PLAY %s @ step %d (blend-in %.3f s option %d mode %d; RootMotionMode %d) - driver frozen, the harness consumes the root motion (live) and writes the Traversing seam until the notify time %.4f s; root motion drained before the play %s"),
@@ -1588,8 +1706,14 @@ namespace TheatreRagdollSpike
 			G.bSeamTraversing = true;
 		}
 
-		UE_LOG(LogTheatreRagdollSpike, Log, TEXT("  [%s] MONTAGE w=%d pos %.4f / notify %.4f | applied root motion %s (%.3f cm) | actor %s yaw %.3f | ABP mode %s"),
-			RL(), WStep, Pos, Notify, *V3(WorldT), WorldT.Size(), *V3(Actor->GetActorLocation()), Actor->GetActorRotation().Yaw, *AbpDisplay);
+		// The hand-off check (2026-10-12): the SIM pelvis' world velocity over this step, to compare with ragdoll step 1's.
+		const FVector PelvisW = Sim->GetBoneIndex(GPelvisBone) != INDEX_NONE ? Sim->GetBoneLocation(GPelvisBone, EBoneSpaces::WorldSpace) : FVector::ZeroVector;
+		const FVector PelvisV = G.bHavePrevMontagePelvis ? (PelvisW - G.PrevMontagePelvis) / G.Dt : FVector::ZeroVector;
+		G.PrevMontagePelvis = PelvisW;
+		G.bHavePrevMontagePelvis = true;
+		UE_LOG(LogTheatreRagdollSpike, Log, TEXT("  [%s] MONTAGE w=%d pos %.4f / notify %.4f weight %.3f%s | applied root motion %s (%.3f cm) | actor %s yaw %.3f | SIM pelvis %s velocity %s cm/s | ABP mode %s"),
+			RL(), WStep, Pos, Notify, Inst ? Inst->GetWeight() : -1.0f, (Inst && Inst->IsStopped()) ? TEXT(" BLENDING OUT") : TEXT(""),
+			*V3(WorldT), WorldT.Size(), *V3(Actor->GetActorLocation()), Actor->GetActorRotation().Yaw, *V3(PelvisW), *V3(PelvisV), *AbpDisplay);
 
 		if (!Inst)
 		{
@@ -1602,12 +1726,165 @@ namespace TheatreRagdollSpike
 				RL(), WStep, WStep - G.MontagePlayStep, Pos, Notify, Pos - Notify, G.Dt);
 			return true;
 		}
+		// Not this step: snapshot the pose, so the StartRagdoll on the trigger step (the next frame at the earliest) can hand the
+		// anim's last-step velocity to the bodies (the proxy's MOMENTUM HAND-OFF).
+		Actor->CaptureRagdollPrevPose();
 		const int32 MaxWait = FMath::CeilToInt((Notify + GTriggerWaitSlackSeconds) / G.Dt);
 		if (WStep - G.MontagePlayStep > MaxWait)
 		{
 			G.PendingAbort = FString::Printf(TEXT("trigger=notify: %s reached only %.4f s after %d steps, notify at %.4f s - never triggered"), *M->GetName(), Pos, WStep - G.MontagePlayStep, Notify);
 		}
 		return false;
+	}
+
+	// -----------------------------------------------------------------------------------------------------------------
+	// SP2 GET-UP (2026-10-12, getup=1)
+	// -----------------------------------------------------------------------------------------------------------------
+
+	/**
+	 * The exit, in the post-actor tick of the step the proxy reported AT REST (or hit the 6 s cap): the same frame as that step's
+	 * TG_PostPhysics blend + flip, which ExitRagdollToGetUp requires. One attempt per trial; a refusal leaves the ragdoll running.
+	 */
+	static void DoGetUpExit(ATheatreCharacterProxy* Actor, USkeletalMeshComponent* Sim, int32 Step)
+	{
+		G.bGetUpExited = true;
+		const FTheatreRagdollStats St = Actor->GetRagdollStats();
+		const bool bCap = St.RestStep == INDEX_NONE;
+		const int32 UsersBefore = FTheatreEditorPhysicsStepper::NumUsers();
+		FTheatreGetUpResult R;
+		const bool bOk = Actor->ExitRagdollToGetUp(R);
+		G.GetUp = R;
+		G.GetUpExitStep = Step;
+		if (!bOk)
+		{
+			G.bGetUpRefused = true;
+			UE_LOG(LogTheatreRagdollSpike, Warning, TEXT("  [%s] GETUP REFUSED at record step %d (%s): %s - the ragdoll runs on to the end of the trial."),
+				RL(), Step, bCap ? TEXT("the 6 s cap") : TEXT("at rest"), *R.Refusal);
+			return;
+		}
+		G.GetUpMontage = TStrongObjectPtr<UAnimMontage>(R.Montage);
+		G.bGetUpActive = true;
+		// StopRagdoll (inside the exit) put the harness's Traversing seam back and the get-up replaced it with GetUp: the get-up owns the
+		// seam now, cleared by EndGetUp - not by the spike's DISARM.
+		G.bSeamTraversing = false;
+
+		// S2-P6 at the hand-off: StopRagdoll ran inside ExitRagdollToGetUp; the only expected difference from the pre-Start pawn is the
+		// get-up's own seam (GetUp). The driver tick must match: the get-up freezes it again, from the value StopRagdoll put back.
+		if (G.PreStart.bValid && !G.bRestoreChecked)
+		{
+			G.bRestoreChecked = true;
+			bool bPass = false;
+			G.RestoreVerdict = CompareRestore(G.PreStart, CaptureRestore(Actor), bPass, static_cast<int32>(ETheatrePawnModeOverride::GetUp));
+			const FString Line = FString::Printf(TEXT("RAGDOLL RESTORE CHECK [%s] (S2-P6, exit path: get-up hand-off at ragdoll step %d, %s): before StartRagdoll vs after StopRagdoll inside ExitRagdollToGetUp -> %s"),
+				RL(), St.Steps, bCap ? TEXT("6 s cap, NOT at rest") : *FString::Printf(TEXT("rest reached at step %d"), St.RestStep), *G.RestoreVerdict);
+			if (bPass)
+			{
+				UE_LOG(LogTheatreRagdollSpike, Log, TEXT("%s"), *Line);
+			}
+			else
+			{
+				UE_LOG(LogTheatreRagdollSpike, Warning, TEXT("%s"), *Line);
+			}
+		}
+
+		// The montage spike's ROOT-MOTION MODE rule (as at the trigger montage): a mode that extracts no montage root motion would leave the
+		// get-up standing up on the spot.
+		UAnimInstance* Anim = Sim->GetAnimInstance();
+		const int32 Mode = ReadRootMotionMode(Anim);
+		if (Anim && Mode != ERootMotionMode::RootMotionFromMontagesOnly && Mode != ERootMotionMode::RootMotionFromEverything)
+		{
+			Anim->SetRootMotionMode(ERootMotionMode::RootMotionFromMontagesOnly);
+			UE_LOG(LogTheatreRagdollSpike, Warning, TEXT("  [%s] ABP RootMotionMode was %d (no montage root motion extracted) -> RootMotionFromMontagesOnly for the get-up."), RL(), Mode);
+		}
+		UE_LOG(LogTheatreRagdollSpike, Log, TEXT("  [%s] GETUP EXIT @ record step %d (ragdoll step %d, %s): %s @ %.4f s (rolling %d, COM planar %.2f cm/s) | %s | stepper users %d -> %d (released at StopRagdoll: expected 0) | rest rule %s | %s"),
+			RL(), Step, St.Steps, bCap ? TEXT("6 s CAP - did not settle") : TEXT("at rest"), *GetNameSafe(R.Montage), R.StartTime, R.bRollingGetup ? 1 : 0, R.ComPlanarSpeedCmS,
+			*R.ContextText, UsersBefore, FTheatreEditorPhysicsStepper::NumUsers(), SpikeRestRuleName(G.RestRule), GGetUpYawTag);
+	}
+
+	/**
+	 * Every post-tick while the get-up plays: the harness is the montage consumer (the trigger montage's `live` path) - the extracted root
+	 * motion is applied to the actor, the GetUp seam gets the applied velocity + a live ground trace, the ABP's MovementMode is checked
+	 * (OnGround from the first fetch after the exit), and when the montage instance is gone (completed or fully blended out) EndGetUp.
+	 */
+	static void TickGetUpConsumer(ATheatreCharacterProxy* Actor, USkeletalMeshComponent* Sim, const FRootMotionMovementParams& Ex, int32 Step)
+	{
+		UAnimInstance* Anim = Sim->GetAnimInstance();
+		UAnimMontage* M = G.GetUpMontage.Get();
+		const int32 E = Step - G.GetUpExitStep; // 1 = the first step after the exit
+		FVector WorldT = FVector::ZeroVector;
+		double DYaw = 0.0;
+		if (Ex.bHasRootMotion)
+		{
+			// CMC's application (SkeletalMeshComponent.cpp:4461-4492), as TickMontageUntilTrigger does.
+			const FTransform W = Sim->ConvertLocalRootMotionToWorld(Ex.GetRootMotionTransform());
+			WorldT = W.GetTranslation();
+			DYaw = W.GetRotation().Rotator().Yaw;
+			const FQuat NewRot = (W.GetRotation() * Actor->GetActorQuat()).GetNormalized();
+			Actor->SetActorLocationAndRotation(Actor->GetActorLocation() + WorldT, NewRot, false, nullptr, ETeleportType::None);
+			G.GetUpAppliedCm += WorldT.Size();
+			G.GetUpAppliedYawDeg += FMath::Abs(DYaw);
+		}
+		const FAnimMontageInstance* Inst = (Anim && M) ? Anim->GetInstanceForMontage(M) : nullptr; // incl. blending out
+		FString AbpDisplay, AbpFull;
+		ReadAbpMovementMode(Anim, AbpDisplay, AbpFull);
+		if (Actor->IsGettingUp())
+		{
+			++G.GetUpChecked;
+			const bool bOk = AbpDisplay == TEXT("OnGround");
+			G.GetUpMismatch += bOk ? 0 : 1;
+			if (!G.bGetUpSeamLogged)
+			{
+				G.bGetUpSeamLogged = true;
+				UE_LOG(LogTheatreRagdollSpike, Log, TEXT("  SEAM [%s] e+%d (the first ABP fetch after the exit): IsRagdoll %d IsTraversing %d seam mode %d | ABP CharacterProperties.MovementMode=%s -> %s |%s"),
+					RL(), E, Actor->IsRagdoll() ? 1 : 0, Actor->IsTraversing() ? 1 : 0, static_cast<int32>(Actor->GetAnimStateOverride().Mode), *AbpFull,
+					bOk ? TEXT("the anim instance SEES OnGround (doc 78 Q5)") : TEXT("MISMATCH"), *StateMachineText(Anim));
+			}
+		}
+		if (E >= 1 && E <= 3)
+		{
+			const FString Sm = StateMachineText(Anim);
+			G.GetUpSmText += FString::Printf(TEXT(" e+%d:%s"), E, *Sm);
+			UE_LOG(LogTheatreRagdollSpike, Log, TEXT("  GETUP [%s] e+%d (record step %d): montage pos %.4f weight %.3f%s | applied root motion %s (%.3f cm) yaw %.3f | ABP mode %s |%s"),
+				RL(), E, Step, Inst ? Inst->GetPosition() : -1.0f, Inst ? Inst->GetWeight() : -1.0f, (Inst && Inst->IsStopped()) ? TEXT(" BLENDING OUT") : TEXT(""),
+				*V3(WorldT), WorldT.Size(), DYaw, *AbpDisplay, *Sm);
+		}
+		if (Inst && Inst->IsStopped() && G.GetUpBlendOutStep == INDEX_NONE)
+		{
+			G.GetUpBlendOutStep = Step;
+			UE_LOG(LogTheatreRagdollSpike, Log, TEXT("  GETUP [%s] blend-out started at record step %d (e+%d): montage pos %.4f weight %.3f | ABP mode %s"),
+				RL(), Step, E, Inst->GetPosition(), Inst->GetWeight(), *AbpDisplay);
+		}
+		if (Actor->IsGettingUp())
+		{
+			FTheatrePawnAnimOverride O;
+			O.Mode = ETheatrePawnModeOverride::GetUp;
+			O.bIsPlayingRootMotion = M && M->HasRootMotion();
+			O.Velocity = WorldT / G.Dt;
+			FHitResult Hit;
+			O.GroundLocation = TraceSeamGround(Actor, Hit) ? FVector(Hit.ImpactPoint) : Actor->GetAnimGroundLocation();
+			Actor->SetAnimStateOverride(O);
+		}
+		if (!Inst)
+		{
+			Actor->EndGetUp(TEXT("get-up montage finished (spike consumer)"));
+			G.bGetUpActive = false;
+			G.bGetUpDone = true;
+			G.GetUpEndStep = Step;
+			// The pawn handed back: everything as before StartRagdoll except the seam, which ends CLEARED (doc 78 §2.8 step 8; the
+			// pre-Start value was the harness's Traversing for trigger=notify).
+			bool bPass = false;
+			G.GetUpEndVerdict = CompareRestore(G.PreStart, CaptureRestore(Actor), bPass, static_cast<int32>(ETheatrePawnModeOverride::None));
+			const FString Line = FString::Printf(TEXT("RAGDOLL GETUP END CHECK [%s] at record step %d (e+%d; blend-out from step %d): before StartRagdoll vs after EndGetUp (seam expected None) -> %s | stepper engaged %d users %d"),
+				RL(), Step, E, G.GetUpBlendOutStep, *G.GetUpEndVerdict, FTheatreEditorPhysicsStepper::IsEngaged() ? 1 : 0, FTheatreEditorPhysicsStepper::NumUsers());
+			if (bPass)
+			{
+				UE_LOG(LogTheatreRagdollSpike, Log, TEXT("%s"), *Line);
+			}
+			else
+			{
+				UE_LOG(LogTheatreRagdollSpike, Warning, TEXT("%s"), *Line);
+			}
+		}
 	}
 
 	// -----------------------------------------------------------------------------------------------------------------
@@ -1653,6 +1930,7 @@ namespace TheatreRagdollSpike
 		DestroyTrialActors(bOk ? TEXT("run end") : TEXT("exit"));
 		RestoreWorldFlag(bOk ? TEXT("run end") : TEXT("exit"));
 		G.Montage.Reset(); // the strong reference held the trigger montage loaded for the run only
+		G.GetUpMontage.Reset();
 		GClock.Restore(); // the core ticker unregisters itself by returning false once bActive is clear
 		UE_LOG(LogTheatreRagdollSpike, Log, TEXT("  RagdollSpike finished: %s (fixed time step restored to %d, %.4fs; scene hook removed; proxy + cube destroyed)"),
 			*Why, GClock.GetPrevUseFixedTimeStep() ? 1 : 0, GClock.GetPrevFixedDeltaTime());
@@ -1743,12 +2021,17 @@ namespace TheatreRagdollSpike
 			}
 			G.ArmedAtStep = WStep;
 		}
-		else if (G.Trigger == ETrigger::Notify)
+		else if (G.Trigger == ETrigger::Notify || G.bGetUpActive)
 		{
-			// After the trigger the ragdoll owns the root: keep draining the montage's extracted root motion, and discard it.
 			const FRootMotionMovementParams Ex = Sim->ConsumeRootMotion();
-			if (Ex.bHasRootMotion)
+			if (G.bGetUpActive)
 			{
+				// SP2 GET-UP: the get-up montage owns the root - applied by the harness (its consumer), not discarded.
+				TickGetUpConsumer(Actor, Sim, Ex, WStep - G.ArmedAtStep);
+			}
+			else if (Ex.bHasRootMotion)
+			{
+				// After the trigger the ragdoll owns the root: keep draining the montage's extracted root motion, and discard it.
 				++G.DiscardedRootSteps;
 				G.DiscardedRootCm += Ex.GetRootMotionTransform().GetTranslation().Size();
 			}
@@ -1839,6 +2122,11 @@ namespace TheatreRagdollSpike
 			Rec.SimPelvisBodyRot = (PB && PB->IsValidBodyInstance()) ? PB->GetUnrealWorldTransform().GetRotation() : FQuat::Identity;
 			Rec.ColliderLoc = Actor->GetCollider() ? Actor->GetCollider()->GetComponentLocation() : FVector::ZeroVector;
 			Rec.FollowXYErr = FVector::Dist2D(Rec.ColliderLoc, Rec.SimPelvisBody);
+			Rec.bRagdolling = Actor->IsRagdolling();
+			Rec.bGetUp = G.bGetUpActive;
+			Rec.ActorLoc = Actor->GetActorLocation();
+			Rec.ActorYaw = Actor->GetActorRotation().Yaw;
+			Rec.SimPelvisRot = PelvisIdx != INDEX_NONE ? Sim->GetBoneQuaternion(GPelvisBone, EBoneSpaces::WorldSpace) : FQuat::Identity;
 		}
 		{
 			// SEAM (doc 78 §4.4): the ABP's own copy of MovementMode, fetched from Get_PropertiesForAnimation during THIS world tick's
@@ -1886,7 +2174,24 @@ namespace TheatreRagdollSpike
 				PBt ? PBt->PhysicsBlendWeight : -1.0f, PBt && PBt->IsInstanceSimulatingPhysics() ? 1 : 0, *V3(Rec.PelvisCS), *V3(Rec.SimPelvis), *V3(Rec.SimPelvisBody),
 				FVector::Dist(Rec.SimPelvis, Rec.SimPelvisBody), *V3(Rec.VisPelvis), VisBodyGap, VisSimDelta, *V3(Rec.SimCompLoc), *Rec.SimCompRot.ToCompactString());
 		}
+		if (G.bGetUpDone)
+		{
+			// Back to OnGround / idle after the get-up (seam cleared: IsTraversing / IsRagdoll false -> the BP's OnGround).
+			++G.IdleChecked;
+			G.IdleMismatch += Rec.AbpMode == TEXT("OnGround") ? 0 : 1;
+		}
 		G.Recs.Add(Rec);
+
+		// SP2 GET-UP: exit on the step the proxy reports AT REST (or the 6 s cap) - this post-actor tick runs after the step's TG_PostPhysics
+		// blend + flip, so the snapshot and the pose history read THIS step's physics pose (ExitRagdollToGetUp refuses anything else).
+		if (G.bGetUp && !G.bGetUpExited && Step >= 1 && Actor->IsRagdolling())
+		{
+			const FTheatreRagdollStats& St = Actor->GetRagdollStats();
+			if (St.RestStep != INDEX_NONE || St.bSettleCapReached)
+			{
+				DoGetUpExit(Actor, Sim, Step);
+			}
+		}
 
 		if (Step == 0)
 		{
@@ -1894,7 +2199,7 @@ namespace TheatreRagdollSpike
 				RL(), G.PreRollSteps - 1 + G.ArmedAtStep, G.ArmedAtStep, *G.PreRollDts.Text());
 			Arm();
 		}
-		else if (Step >= G.Steps)
+		else if (Step >= G.Steps || (G.bGetUpDone && Step >= G.GetUpEndStep + GGetUpHoldSteps))
 		{
 			G.bTrialDone = true;
 		}
@@ -1906,10 +2211,10 @@ namespace TheatreRagdollSpike
 
 	static void WriteTrialCsv()
 	{
-		FString Csv = TEXT("trial,step,t,scene_calls,scene_dt_zero,scene_dt_fixed,scene_dt_other,scene_dt_sum,manual_advances,cube_z,cube_body_z,cube_sim,sim_pelvis_x,sim_pelvis_y,sim_pelvis_z,vis_pelvis_x,vis_pelvis_y,vis_pelvis_z,sim_bodies_simulating,max_body_speed,max_speed_bone,min_body_z,min_z_bone,sim_pelvis_body_x,sim_pelvis_body_y,sim_pelvis_body_z,pelvis_bone_body_gap,sim_comp_x,sim_comp_y,sim_comp_z,sim_comp_pitch,sim_comp_yaw,sim_comp_roll,pelvis_cs_x,pelvis_cs_y,pelvis_cs_z,vis_pelvis_body_gap,vis_sim_pelvis_delta,pose_flips,pelvis_body_qx,pelvis_body_qy,pelvis_body_qz,pelvis_body_qw,collider_x,collider_y,collider_z,follow_xy_err,abp_mode\n");
+		FString Csv = TEXT("trial,step,t,scene_calls,scene_dt_zero,scene_dt_fixed,scene_dt_other,scene_dt_sum,manual_advances,cube_z,cube_body_z,cube_sim,sim_pelvis_x,sim_pelvis_y,sim_pelvis_z,vis_pelvis_x,vis_pelvis_y,vis_pelvis_z,sim_bodies_simulating,max_body_speed,max_speed_bone,min_body_z,min_z_bone,sim_pelvis_body_x,sim_pelvis_body_y,sim_pelvis_body_z,pelvis_bone_body_gap,sim_comp_x,sim_comp_y,sim_comp_z,sim_comp_pitch,sim_comp_yaw,sim_comp_roll,pelvis_cs_x,pelvis_cs_y,pelvis_cs_z,vis_pelvis_body_gap,vis_sim_pelvis_delta,pose_flips,pelvis_body_qx,pelvis_body_qy,pelvis_body_qz,pelvis_body_qw,collider_x,collider_y,collider_z,follow_xy_err,abp_mode,ragdolling,getup,actor_x,actor_y,actor_z,actor_yaw\n");
 		for (const FStepRec& R : G.Recs)
 		{
-			Csv += FString::Printf(TEXT("%s,%d,%.5f,%d,%d,%d,%d,%.7f,%d,%.5f,%.5f,%d,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%d,%.3f,%s,%.5f,%s,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%d,%.7f,%.7f,%.7f,%.7f,%.5f,%.5f,%.5f,%.5f,%s\n"), RL(), R.Step, R.Step * G.Dt,
+			Csv += FString::Printf(TEXT("%s,%d,%.5f,%d,%d,%d,%d,%.7f,%d,%.5f,%.5f,%d,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%d,%.3f,%s,%.5f,%s,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%d,%.7f,%.7f,%.7f,%.7f,%.5f,%.5f,%.5f,%.5f,%s,%d,%d,%.5f,%.5f,%.5f,%.5f\n"), RL(), R.Step, R.Step * G.Dt,
 				R.Dts.Calls, R.Dts.AtZero, R.Dts.AtFixed, R.Dts.Other, R.Dts.Sum, R.ManualAdvances, R.CubeZ, R.CubeBodyZ, R.bCubeSim ? 1 : 0,
 				R.SimPelvis.X, R.SimPelvis.Y, R.SimPelvis.Z, R.VisPelvis.X, R.VisPelvis.Y, R.VisPelvis.Z, R.SimBodiesSimulating,
 				R.MaxBodySpeed, *R.MaxSpeedBone.ToString(), R.MinBodyZ, *R.MinZBone.ToString(),
@@ -1918,7 +2223,8 @@ namespace TheatreRagdollSpike
 				R.PelvisCS.X, R.PelvisCS.Y, R.PelvisCS.Z,
 				FVector::Dist(R.VisPelvis, R.SimPelvisBody), FVector::Dist(R.VisPelvis, R.SimPelvis), R.PoseFlips,
 				R.SimPelvisBodyRot.X, R.SimPelvisBodyRot.Y, R.SimPelvisBodyRot.Z, R.SimPelvisBodyRot.W, R.ColliderLoc.X, R.ColliderLoc.Y, R.ColliderLoc.Z,
-				R.FollowXYErr, R.AbpMode.IsEmpty() ? TEXT("-") : *R.AbpMode);
+				R.FollowXYErr, R.AbpMode.IsEmpty() ? TEXT("-") : *R.AbpMode,
+				R.bRagdolling ? 1 : 0, R.bGetUp ? 1 : 0, R.ActorLoc.X, R.ActorLoc.Y, R.ActorLoc.Z, R.ActorYaw);
 		}
 		const FString Path = FPaths::Combine(SpikeDir(), FString::Printf(TEXT("ragdollspike-probe-%s-%s.csv"), RL(), *G.Stamp));
 		const bool bOk = FFileHelper::SaveStringToFile(Csv, *Path);
@@ -1930,6 +2236,25 @@ namespace TheatreRagdollSpike
 	static FString DeterminismPath(const FString& Key)
 	{
 		return FPaths::Combine(SpikeDir(), FString::Printf(TEXT("ragdollspike-determinism-%08x.txt"), GetTypeHash(Key)));
+	}
+
+	/**
+	 * SP2 GET-UP: records [0, n) are the trigger step + the ragdoll; a get-up appends its records after the exit step (whose record is the
+	 * last ragdoll record = the snapshot frame). Every ragdoll probe reads [0, n). Without a get-up n == G.Recs.Num() (byte-identical).
+	 */
+	static int32 RagdollRecCount()
+	{
+		if (G.bGetUpExited && !G.bGetUpRefused && G.GetUpExitStep != INDEX_NONE)
+		{
+			for (int32 K = 0; K < G.Recs.Num(); ++K)
+			{
+				if (G.Recs[K].Step == G.GetUpExitStep)
+				{
+					return K + 1;
+				}
+			}
+		}
+		return G.Recs.Num();
 	}
 
 	/** prod=1 summary lines: trigger, SEAM, FOLLOW, REST, DETERMINISM (+ the previous run's line under the ruled tolerance). */
@@ -1952,15 +2277,16 @@ namespace TheatreRagdollSpike
 		// FOLLOW (doc 78 §2.6 + S2-P10): the collider over the pelvis body after each step's follow; the bodies not dragged by it.
 		double MaxXY = 0.0, ColliderPath = 0.0;
 		int32 MaxXYStep = 0;
-		for (int32 K = 1; K < G.Recs.Num(); ++K)
+		const int32 NRF = RagdollRecCount(); // the ragdoll's records only (a get-up moves the collider by root motion, not by the follow)
+		for (int32 K = 1; K < NRF; ++K)
 		{
 			if (G.Recs[K].FollowXYErr > MaxXY) { MaxXY = G.Recs[K].FollowXYErr; MaxXYStep = G.Recs[K].Step; }
 			ColliderPath += FVector::Dist(G.Recs[K].ColliderLoc, G.Recs[K - 1].ColliderLoc);
 		}
 		const bool bFollowPass = MaxXY <= 0.01 && St.MaxBodyDragCm <= 0.001 && St.FollowSteps > 0;
-		UE_LOG(LogTheatreRagdollSpike, Log, TEXT("RAGDOLL PROBE FOLLOW [%s]: follow steps %d of %d ragdoll steps | collider XY off the pelvis body after the follow: max %.4f cm (step %d; <= 0.01) | S2-P10 pelvis body moved by the collider move: max %.4f cm (<= 0.001; a same-frame read - catches a teleport, not a kinematic target) | collider path %.2f cm (start %s -> end %s, net %.2f cm), largest single follow step %.3f cm | ground misses %d, last ground %s | yaw untouched (doc 78 Q1) -> %s"),
+		UE_LOG(LogTheatreRagdollSpike, Log, TEXT("RAGDOLL PROBE FOLLOW [%s]: follow steps %d of %d ragdoll steps | collider XY off the pelvis body after the follow: max %.4f cm (step %d; <= 0.01) | S2-P10 pelvis body moved by the collider move: max %.4f cm (<= 0.001; a same-frame read - catches a teleport, not a kinematic target) | collider path %.2f cm (start %s -> end %s, net %.2f cm), largest single follow step %.3f cm | ground misses %d, last ground %s | %s -> %s"),
 			RL(), St.FollowSteps, St.Steps, MaxXY, MaxXYStep, St.MaxBodyDragCm, ColliderPath, *V3(R0.ColliderLoc), *V3(RN.ColliderLoc),
-			FVector::Dist(R0.ColliderLoc, RN.ColliderLoc), St.MaxFollowStepCm, St.FollowGroundMisses, *V3(St.LastFollowGround), bFollowPass ? TEXT("PASS") : TEXT("FAIL"));
+			FVector::Dist(R0.ColliderLoc, RN.ColliderLoc), St.MaxFollowStepCm, St.FollowGroundMisses, *V3(St.LastFollowGround), *FollowYawText(St), bFollowPass ? TEXT("PASS") : TEXT("FAIL"));
 
 		// REST (doc 78 §2.7, Q2 default).
 		UE_LOG(LogTheatreRagdollSpike, Log, TEXT("RAGDOLL PROBE REST [%s]: %s | at the last step: pelvis %.3f cm/s, fastest body %.3f cm/s%s"),
@@ -1974,7 +2300,7 @@ namespace TheatreRagdollSpike
 		const FQuat Rot = RN.SimPelvisBodyRot.GetNormalized();
 		const FString Key = FString::Printf(TEXT("feet=%s trigger=%s montage=%s steps=%d cubeup=%.0f cubeside=%.0f"), *V3(G.Feet),
 			G.Trigger == ETrigger::Notify ? TEXT("notify") : *FString::FromInt(G.TriggerStep), G.Trigger == ETrigger::Notify ? *G.TriggerInfo.MontageName : TEXT("-"),
-			G.Steps, G.CubeUpCm, G.CubeSideCm);
+			G.Steps, G.CubeUpCm, G.CubeSideCm) + RulesKeySuffix();
 		UE_LOG(LogTheatreRagdollSpike, Log, TEXT("RAGDOLL DETERMINISM [%s] %s | final step %d: pelvis body loc (%.4f, %.4f, %.4f) rot %s quat (%.6f, %.6f, %.6f, %.6f) | rest onset step %d | run %s"),
 			RL(), *Key, RN.Step, Loc.X, Loc.Y, Loc.Z, *Rot.Rotator().ToCompactString(), Rot.X, Rot.Y, Rot.Z, Rot.W, St.RestOnsetStep, *G.Stamp);
 
@@ -2020,6 +2346,126 @@ namespace TheatreRagdollSpike
 		}
 	}
 
+	/** SP2 GET-UP summary (getup=1): the get-up itself, CONTINUITY across the hand-off, SEAM, the END check and a get-up DETERMINISM line. */
+	static void ReportGetUp()
+	{
+		if (!G.bGetUp)
+		{
+			return;
+		}
+		if (!G.bGetUpExited)
+		{
+			UE_LOG(LogTheatreRagdollSpike, Warning, TEXT("RAGDOLL GETUP [%s]: NOT REACHED - neither at rest (rule %s) nor at the 6 s cap within steps=%d; raise steps=. | %s"),
+				RL(), SpikeRestRuleName(G.RestRule), G.Steps, GGetUpYawTag);
+			return;
+		}
+		if (G.bGetUpRefused)
+		{
+			UE_LOG(LogTheatreRagdollSpike, Warning, TEXT("RAGDOLL GETUP [%s]: REFUSED at record step %d - %s | %s"), RL(), G.GetUpExitStep, *G.GetUp.Refusal, GGetUpYawTag);
+			return;
+		}
+		const int32 KE = RagdollRecCount() - 1; // the exit step's record = the snapshot frame (the last ragdoll record)
+		const FStepRec& RE = G.Recs[KE];
+		const FStepRec& RLast = G.Recs.Last();
+
+		// CONTINUITY. Per-step jumps on the exit step and the next 3 (doc 78 S2-P4), against the largest VISIBLE pelvis step in the 0.5 s
+		// before the exit. SNAPSHOT HOLD: the SIM pelvis in COMPONENT space at exit+1 vs the snapshot - the ABP's Blend Out Pose state is
+		// the 'Ragdoll' snapshot, entered with a 0.0 s crossfade, so this is the "no re-seat pop by construction" claim, measured.
+		double PreMaxVis = 0.0;
+		for (int32 K = FMath::Max(1, KE - 35); K <= KE; ++K)
+		{
+			PreMaxVis = FMath::Max(PreMaxVis, FVector::Dist(G.Recs[K].VisPelvis, G.Recs[K - 1].VisPelvis));
+		}
+		double SimCm = 0.0, SimDeg = 0.0, VisCm = 0.0, RootCm = 0.0, RootDeg = 0.0;
+		FString PerStep;
+		for (int32 K = FMath::Max(1, KE); K <= FMath::Min(KE + 3, G.Recs.Num() - 1); ++K)
+		{
+			const FStepRec& A = G.Recs[K - 1];
+			const FStepRec& B = G.Recs[K];
+			const double SC = FVector::Dist(B.SimPelvis, A.SimPelvis);
+			const double SD = FMath::RadiansToDegrees(B.SimPelvisRot.GetNormalized().AngularDistance(A.SimPelvisRot.GetNormalized()));
+			const double VC = FVector::Dist(B.VisPelvis, A.VisPelvis);
+			const double RC = FVector::Dist(B.ActorLoc, A.ActorLoc);
+			const double RD = FMath::Abs(FRotator::NormalizeAxis(B.ActorYaw - A.ActorYaw));
+			SimCm = FMath::Max(SimCm, SC);
+			SimDeg = FMath::Max(SimDeg, SD);
+			VisCm = FMath::Max(VisCm, VC);
+			RootCm = FMath::Max(RootCm, RC);
+			RootDeg = FMath::Max(RootDeg, RD);
+			PerStep += FString::Printf(TEXT(" e%+d: SIM %.3f cm %.3f deg, VIS %.3f cm, root %.3f cm %.3f deg;"), K - KE, SC, SD, VC, RC, RD);
+		}
+		const bool bHave1 = KE + 1 < G.Recs.Num();
+		const double HoldCm = bHave1 ? FVector::Dist(G.Recs[KE + 1].PelvisCS, RE.PelvisCS) : -1.0;
+		const bool bHold = bHave1 && HoldCm <= GGetUpSnapshotHoldCm;
+		const bool bAbs = VisCm <= GS2P4StepCm;
+		const bool bRel = VisCm <= 1.5 * PreMaxVis;
+		UE_LOG(LogTheatreRagdollSpike, Log, TEXT("RAGDOLL GETUP CONTINUITY [%s] exit at record step %d:%s | max SIM pelvis %.3f cm / %.3f deg, VIS pelvis %.3f cm, root %.3f cm / %.3f deg | SNAPSHOT HOLD (SIM pelvis CS at e+1 vs the snapshot, proposed <= %.1f cm): %.3f cm -> %s | S2-P4 absolute (VIS <= %.1f cm per step): %s | S2-P4 relative (<= 1.5 x %.3f cm, the largest VIS step in the 0.5 s before): %s"),
+			RL(), G.GetUpExitStep, *PerStep, SimCm, SimDeg, VisCm, RootCm, RootDeg, GGetUpSnapshotHoldCm, HoldCm, bHave1 ? (bHold ? TEXT("PASS") : TEXT("FAIL")) : TEXT("NO DATA"),
+			GS2P4StepCm, bAbs ? TEXT("PASS") : TEXT("FAIL"), PreMaxVis,
+			bRel ? TEXT("PASS") : TEXT("FAIL - expected for an exit AT REST: the 0.5 s before is still by definition, so this clause is degenerate; the lead rules it"));
+
+		// SEAM (doc 78 §4.4 / Q5): OnGround while the get-up plays (from the first fetch after the exit) and on the idle steps after it.
+		const bool bSeam = G.GetUpChecked > 0 && G.GetUpMismatch == 0;
+		UE_LOG(LogTheatreRagdollSpike, Log, TEXT("RAGDOLL GETUP SEAM [%s]: ABP CharacterProperties.MovementMode while the get-up plays: OnGround on %d of %d steps (mismatches %d) -> %s | idle after the get-up: OnGround on %d of %d steps (mismatches %d) | ABP state machines:%s"),
+			RL(), G.GetUpChecked - G.GetUpMismatch, G.GetUpChecked, G.GetUpMismatch, bSeam ? TEXT("PASS") : TEXT("FAIL"),
+			G.IdleChecked - G.IdleMismatch, G.IdleChecked, G.IdleMismatch, G.GetUpSmText.IsEmpty() ? TEXT(" (none logged)") : *G.GetUpSmText);
+
+		UE_LOG(LogTheatreRagdollSpike, Log, TEXT("RAGDOLL GETUP [%s]: %s @ %.4f s (rolling %d, COM planar %.2f cm/s, MovementMode %s) | exit at record step %d (ragdoll step %d) | blend-out from step %d, finished at step %d (%s) | root motion applied %.2f cm, |yaw| %.2f deg | final root %s yaw %.3f | RESTORE CHECK at the hand-off: %s | END CHECK: %s | %s"),
+			RL(), *GetNameSafe(G.GetUpMontage.Get()), G.GetUp.StartTime, G.GetUp.bRollingGetup ? 1 : 0, G.GetUp.ComPlanarSpeedCmS, *G.GetUp.MovementModeEntry,
+			G.GetUpExitStep, G.GetUp.ExitRagdollStep, G.GetUpBlendOutStep, G.GetUpEndStep, G.bGetUpDone ? TEXT("montage done") : TEXT("STILL PLAYING at the end of the trial - raise steps="),
+			G.GetUpAppliedCm, G.GetUpAppliedYawDeg, *V3(RLast.ActorLoc), RLast.ActorYaw, *G.RestoreVerdict, *G.GetUpEndVerdict, GGetUpYawTag);
+
+		// DETERMINISM (getup): the chosen montage, its start time, the exit step and the final root (RULED 0.5 cm / 1 deg across two launches;
+		// the montage must be identical - a different get-up is a visibly different take - and the start within one step, doc 78 S2-P8x).
+		const FString Key = FString::Printf(TEXT("GETUP feet=%s trigger=%s montage=%s steps=%d%s"), *V3(G.Feet),
+			G.Trigger == ETrigger::Notify ? TEXT("notify") : *FString::FromInt(G.TriggerStep), G.Trigger == ETrigger::Notify ? *G.TriggerInfo.MontageName : TEXT("-"),
+			G.Steps, *RulesKeySuffix());
+		const FString Getup = GetNameSafe(G.GetUpMontage.Get());
+		UE_LOG(LogTheatreRagdollSpike, Log, TEXT("RAGDOLL GETUP DETERMINISM [%s] %s | get-up %s @ %.6f s | exit record step %d | final root (%.4f, %.4f, %.4f) yaw %.4f | run %s"),
+			RL(), *Key, *Getup, G.GetUp.StartTime, G.GetUpExitStep, RLast.ActorLoc.X, RLast.ActorLoc.Y, RLast.ActorLoc.Z, RLast.ActorYaw, *G.Stamp);
+		FString Prev;
+		if (FFileHelper::LoadFileToString(Prev, *DeterminismPath(Key)))
+		{
+			TMap<FString, FString> P;
+			TArray<FString> Lines;
+			Prev.ParseIntoArrayLines(Lines);
+			for (const FString& L : Lines)
+			{
+				FString K, V;
+				if (L.Split(TEXT("="), &K, &V)) { P.Add(K, V); }
+			}
+			TArray<FString> Rv;
+			P.FindRef(TEXT("root")).ParseIntoArray(Rv, TEXT(","));
+			if (P.FindRef(TEXT("key")) != Key || Rv.Num() != 4)
+			{
+				UE_LOG(LogTheatreRagdollSpike, Log, TEXT("RAGDOLL GETUP DETERMINISM [%s] vs previous run %s: NOT compared - different configuration / file (%s)."), RL(), *P.FindRef(TEXT("stamp")), *P.FindRef(TEXT("key")));
+			}
+			else
+			{
+				const FVector PR(FCString::Atod(*Rv[0]), FCString::Atod(*Rv[1]), FCString::Atod(*Rv[2]));
+				const double DCm = FVector::Dist(PR, RLast.ActorLoc);
+				const double DDeg = FMath::Abs(FRotator::NormalizeAxis(FCString::Atod(*Rv[3]) - RLast.ActorYaw));
+				const double DStart = FMath::Abs(FCString::Atod(*P.FindRef(TEXT("start"))) - G.GetUp.StartTime);
+				const int32 DExit = FMath::Abs(FCString::Atoi(*P.FindRef(TEXT("exit"))) - G.GetUpExitStep);
+				const bool bSame = P.FindRef(TEXT("getup")) == Getup;
+				const bool bPass = bSame && DStart <= G.Dt + 1e-6 && DExit <= 1 && DCm <= GDeterminismCm && DDeg <= GDeterminismDeg;
+				UE_LOG(LogTheatreRagdollSpike, Log, TEXT("RAGDOLL GETUP DETERMINISM [%s] vs previous run %s: get-up %s vs %s (%s) | start %.6f s apart (<= one step %.6f) | exit step %d apart (<= 1) | final root %.4f cm (<= %.1f), %.4f deg (<= %.1f) -> %s (same process twice is a regression check only; the RULED gate is two LAUNCHES)"),
+					RL(), *P.FindRef(TEXT("stamp")), *Getup, *P.FindRef(TEXT("getup")), bSame ? TEXT("same") : TEXT("DIFFERENT"), DStart, G.Dt, DExit, DCm, GDeterminismCm, DDeg, GDeterminismDeg,
+					bPass ? TEXT("PASS") : TEXT("FAIL"));
+			}
+		}
+		else
+		{
+			UE_LOG(LogTheatreRagdollSpike, Log, TEXT("RAGDOLL GETUP DETERMINISM [%s]: no previous run on disk (%s) - this run is the reference for the next."), RL(), *DeterminismPath(Key));
+		}
+		const FString Out = FString::Printf(TEXT("key=%s\nstamp=%s\ngetup=%s\nstart=%.6f\nexit=%d\nroot=%.6f,%.6f,%.6f,%.6f\n"),
+			*Key, *G.Stamp, *Getup, G.GetUp.StartTime, G.GetUpExitStep, RLast.ActorLoc.X, RLast.ActorLoc.Y, RLast.ActorLoc.Z, RLast.ActorYaw);
+		if (!FFileHelper::SaveStringToFile(Out, *DeterminismPath(Key)))
+		{
+			UE_LOG(LogTheatreRagdollSpike, Warning, TEXT("RAGDOLL GETUP DETERMINISM: could not write %s."), *DeterminismPath(Key));
+		}
+	}
+
 	static void ReportTrial()
 	{
 		FTrialResult& Res = G.Results[G.TrialIdx];
@@ -2031,13 +2477,17 @@ namespace TheatreRagdollSpike
 			return;
 		}
 		const FStepRec& R0 = G.Recs[0];
-		const FStepRec& RN = G.Recs.Last();
+		// SP2 GET-UP: every ragdoll probe below reads the trigger step + the ragdoll only, [0, NR); a get-up's records come after it
+		// (ReportGetUp). Without a get-up NR == G.Recs.Num() and RN == RLast: byte-identical to before.
+		const int32 NR = RagdollRecCount();
+		const FStepRec& RN = G.Recs[NR - 1];
+		const FStepRec& RLast = G.Recs.Last();
 		const int32 N = RN.Step - R0.Step; // armed physics steps
 
 		// (c) armed steps only (step 0's bucket is the last un-armed tick).
 		FDtStats Armed;
 		int32 Manual = 0;
-		for (int32 K = 1; K < G.Recs.Num(); ++K)
+		for (int32 K = 1; K < NR; ++K)
 		{
 			Armed.Merge(G.Recs[K].Dts);
 			Manual += G.Recs[K].ManualAdvances;
@@ -2069,7 +2519,7 @@ namespace TheatreRagdollSpike
 		const double DtEff = (Drop > 0.0 && NF > 0) ? FMath::Sqrt(2.0 * Drop / (Gravity * NF * (NF + 1))) : 0.0;
 		const double RelErr = Pred > 0.0 ? (Drop - Pred) / Pred : 0.0;
 		UE_LOG(LogTheatreRagdollSpike, Log, TEXT("RAGDOLL PROBE CUBE [%s]: free-fall window %d of %d steps (before it can reach the floor): drop %.3f cm vs %.3f cm predicted at dt=1/72 (%+.2f%%) -> inferred dt %.7f s (1/72 = %.7f) | whole run drop %.3f cm, rest Z %.3f; simulating at the end %d"),
-			RL(), NF, N, Drop, Pred, RelErr * 100.0, DtEff, G.Dt, R0.CubeBodyZ - RN.CubeBodyZ, RN.CubeBodyZ, RN.bCubeSim ? 1 : 0);
+			RL(), NF, N, Drop, Pred, RelErr * 100.0, DtEff, G.Dt, R0.CubeBodyZ - RLast.CubeBodyZ, RLast.CubeBodyZ, RLast.bCubeSim ? 1 : 0);
 
 		// ENERGY: a body falling from rest for 1 s reaches 980 cm/s at most; anything faster was pushed.
 		{
@@ -2078,7 +2528,7 @@ namespace TheatreRagdollSpike
 			double PeakSpeed = 0.0, PeakRise = 0.0, LowestZ = TNumericLimits<double>::Max();
 			FName PeakBone, LowestBone;
 			int32 PeakStep = 0;
-			for (int32 K = 1; K < G.Recs.Num(); ++K)
+			for (int32 K = 1; K < NR; ++K)
 			{
 				const FStepRec& R = G.Recs[K];
 				const double FreeFallSpeed = Gravity * (R.Step - R0.Step) * G.Dt;
@@ -2102,7 +2552,7 @@ namespace TheatreRagdollSpike
 			}
 			double MaxGapPB = 0.0;
 			int32 MaxGapStep = 0;
-			for (int32 K = 1; K < G.Recs.Num(); ++K)
+			for (int32 K = 1; K < NR; ++K)
 			{
 				const double Gp = FVector::Dist(G.Recs[K].SimPelvis, G.Recs[K].SimPelvisBody);
 				if (Gp > MaxGapPB) { MaxGapPB = Gp; MaxGapStep = G.Recs[K].Step; }
@@ -2110,7 +2560,7 @@ namespace TheatreRagdollSpike
 			UE_LOG(LogTheatreRagdollSpike, Log, TEXT("RAGDOLL PROBE POSE [%s]: pelvis BONE vs pelvis BODY max gap %.2f cm (step %d) - %s"),
 				RL(), MaxGapPB, MaxGapStep, MaxGapPB <= 5.0 ? TEXT("the rendered pose follows the physics bodies") : TEXT("the rendered pose does NOT follow the bodies: a pose-writer problem, not physics"));
 			double CompMoveCm = 0.0, CompTurnDeg = 0.0;
-			for (int32 K = 1; K < G.Recs.Num(); ++K)
+			for (int32 K = 1; K < NR; ++K)
 			{
 				CompMoveCm = FMath::Max(CompMoveCm, FVector::Dist(G.Recs[K].SimCompLoc, R0.SimCompLoc));
 				CompTurnDeg = FMath::Max(CompTurnDeg, FMath::RadiansToDegrees(G.Recs[K].SimCompRot.Quaternion().AngularDistance(R0.SimCompRot.Quaternion())));
@@ -2119,7 +2569,7 @@ namespace TheatreRagdollSpike
 			UE_LOG(LogTheatreRagdollSpike, Log, TEXT("RAGDOLL PROBE COMPONENT [%s]: SIM mesh component moved max %.3f cm / turned max %.3f deg from step 0 - %s"),
 				RL(), CompMoveCm, CompTurnDeg,
 				G.bProd
-					? (CompTurnDeg > 1.0 ? TEXT("TURNED: something rotates the component (the follow is location-only, yaw untouched - doc 78 Q1)")
+					? (CompTurnDeg > 1.0 ? (G.YawRule != ETheatreRagdollYawRule::Off ? TEXT("turned by the follow's yaw rule (expected with getupyaw / getup=1 - see FOLLOW)") : TEXT("TURNED: something rotates the component (the follow is location-only, yaw untouched - doc 78 Q1)"))
 						: TEXT("no turn; the move is the actor follow (collider under the pelvis body, transform mode ComponentTransformIsKinematic)"))
 					: ((CompMoveCm > 1.0 || CompTurnDeg > 1.0)
 						? TEXT("something RE-PLACES the component while the bodies simulate (bones are then read against a moved frame)")
@@ -2133,7 +2583,7 @@ namespace TheatreRagdollSpike
 		// Ragdoll: S2-P1 preview + the visible follow.
 		const int32 WindowSteps = FMath::Min(N, FMath::RoundToInt(GS2P1WindowSeconds / G.Dt));
 		double MaxSimDrop = 0.0, MaxVisDrop = 0.0, MaxGap = 0.0;
-		for (int32 K = 1; K < G.Recs.Num() && G.Recs[K].Step - R0.Step <= WindowSteps; ++K)
+		for (int32 K = 1; K < NR && G.Recs[K].Step - R0.Step <= WindowSteps; ++K)
 		{
 			const double SD = R0.SimPelvis.Z - G.Recs[K].SimPelvis.Z;
 			const double VD = R0.VisPelvis.Z - G.Recs[K].VisPelvis.Z;
@@ -2162,7 +2612,7 @@ namespace TheatreRagdollSpike
 				if (VB > MaxVisBody) { MaxVisBody = VB; MaxVisBodyStep = R.Step; }
 				MaxVisSim = FMath::Max(MaxVisSim, VS);
 				if (FMath::Abs(VS - Baseline) > MaxOffBaseline) { MaxOffBaseline = FMath::Abs(VS - Baseline); MaxOffStep = R.Step; }
-				if (G.bProd)
+				if (G.bProd && K < NR) // S2-P3 holds while ragdolling; after a get-up exit there is no flip / stepper by design
 				{
 					FlipMiss += R.PoseFlips == 1 ? 0 : 1;
 					StepperMiss += R.ManualAdvances == 1 ? 0 : 1;
@@ -2173,8 +2623,8 @@ namespace TheatreRagdollSpike
 					if (VS <= FVector::Dist(R.VisPelvis, G.Recs[K - 1].SimPelvis)) { ++SameStep; } else { ++PrevStep; }
 				}
 			}
-			UE_LOG(LogTheatreRagdollSpike, Log, TEXT("RAGDOLL PROBE VISIBLE [%s]: VIS (Manny) pelvis vs pelvis BODY max %.2f cm (step %d) | VIS vs SIM pelvis: baseline %.2f cm (step 0, retarget offset), max %.2f cm, max change from baseline %.2f cm (step %d; S2-P2b <= 1.0: %s) | same-frame test on %d moving steps: nearer THIS step's SIM %d, nearer the PREVIOUS step's %d -> %s%s"),
-				RL(), MaxVisBody, MaxVisBodyStep, Baseline, MaxVisSim, MaxOffBaseline, MaxOffStep, MaxOffBaseline <= 1.0 ? TEXT("PASS") : TEXT("FAIL"),
+			UE_LOG(LogTheatreRagdollSpike, Log, TEXT("RAGDOLL PROBE VISIBLE [%s]: VIS (Manny) pelvis vs pelvis BODY max %.2f cm (step %d) | VIS vs SIM pelvis: baseline %.2f cm (step 0, retarget offset), max %.2f cm, max change from baseline %.2f cm (step %d; INFO, not retarget-aware - grows with pelvis height on a get-up; the S2-P2b gate is VISIBLE-FIT) | same-frame test on %d moving steps: nearer THIS step's SIM %d, nearer the PREVIOUS step's %d -> %s%s"),
+				RL(), MaxVisBody, MaxVisBodyStep, Baseline, MaxVisSim, MaxOffBaseline, MaxOffStep,
 				Moving, SameStep, PrevStep,
 				Moving == 0 ? TEXT("nothing moved") : (PrevStep == 0 ? TEXT("Manny copies the physics pose in the SAME frame") : (SameStep >= PrevStep ? TEXT("mostly same frame, some lag") : TEXT("Manny is a frame LATE"))),
 				G.bProd ? *FString::Printf(TEXT(" | prod: armed ticks without exactly 1 pose flip %d, without exactly 1 stepper advance %d (S2-P3: both 0)"), FlipMiss, StepperMiss) : TEXT(""));
@@ -2207,19 +2657,34 @@ namespace TheatreRagdollSpike
 				const FVector Ofit = MeanY - Kfit * MeanX;
 				double MaxResThis = 0.0, MaxResPrev = 0.0;
 				int32 MaxResStep = 0, MovingP = 0, Nearer = 0;
+				// SP2 GET-UP: the same fit and the same-frame test over the get-up's records only (K >= NR), reported on their own line.
+				double MaxResGetUp = 0.0;
+				int32 MovingG = 0, NearerG = 0;
 				for (int32 K = 1; K < G.Recs.Num(); ++K)
 				{
 					const FStepRec& R = G.Recs[K];
 					const FVector VisCS = ToCS(R, R.VisPelvis);
 					const double ResThis = FVector::Dist(VisCS, Kfit * ToCS(R, R.SimPelvis) + Ofit);
 					if (ResThis > MaxResThis) { MaxResThis = ResThis; MaxResStep = R.Step; }
+					if (K >= NR) { MaxResGetUp = FMath::Max(MaxResGetUp, ResThis); }
 					if (K >= 2 && FVector::Dist(R.SimPelvis, G.Recs[K - 1].SimPelvis) > 1.0)
 					{
 						++MovingP;
 						const double ResPrev = FVector::Dist(VisCS, Kfit * ToCS(R, G.Recs[K - 1].SimPelvis) + Ofit);
 						MaxResPrev = FMath::Max(MaxResPrev, ResPrev);
 						Nearer += ResThis < ResPrev ? 1 : 0;
+						if (K >= NR)
+						{
+							++MovingG;
+							NearerG += ResThis < ResPrev ? 1 : 0;
+						}
 					}
+				}
+				if (NR < G.Recs.Num())
+				{
+					UE_LOG(LogTheatreRagdollSpike, Log, TEXT("RAGDOLL PROBE VISIBLE-FIT GETUP [%s]: the fit below over the %d get-up / idle records only: residual vs THIS step's SIM max %.4f cm | moving steps %d, nearer THIS step %d -> %s"),
+						RL(), G.Recs.Num() - NR, MaxResGetUp, MovingG, NearerG,
+						(MaxResGetUp <= 0.10 && NearerG == MovingG) ? TEXT("PASS - Manny copies the get-up pose in the SAME frame") : TEXT("FAIL"));
 				}
 				const bool bPass = MaxResThis <= 0.10 && Nearer == MovingP;
 				UE_LOG(LogTheatreRagdollSpike, Log, TEXT("RAGDOLL PROBE VISIBLE-FIT [%s]: retarget fit VIS_cs = %.4f * SIM_cs + (%.3f, %.3f, %.3f) | residual vs THIS step's SIM max %.4f cm (step %d) | vs the PREVIOUS step's max %.3f cm | moving steps %d, nearer THIS step %d -> S2-P2b (residual <= 0.10 cm, every moving step nearer THIS step): %s"),
@@ -2231,6 +2696,7 @@ namespace TheatreRagdollSpike
 		if (G.bProd)
 		{
 			ReportFallOnCommand(R0, RN);
+			ReportGetUp();
 		}
 
 		// Verdict.
@@ -2344,7 +2810,7 @@ namespace TheatreRagdollSpike
 
 	static void Start(const TArray<FString>& Args)
 	{
-		static const TCHAR* Usage = TEXT("Usage: Theatre.GenAnim.RagdollSpike x y z [trials=asis,flag] [steps=72] [cubeup=600] [cubeside=300] [prod=1 (with trials=manual)] [trigger=now|notify|N (prod=1)] [montage=<object path> (trigger=notify)]   "
+		static const TCHAR* Usage = TEXT("Usage: Theatre.GenAnim.RagdollSpike x y z [trials=asis,flag] [steps=72] [cubeup=600] [cubeside=300] [prod=1 (with trials=manual)] [trigger=now|notify|N (prod=1)] [montage=<object path> (trigger=notify)] [getup=1 (prod=1)] [getupyaw=gasp|frozen|off] [getuprest=doc71|gasp]   "
 			"(x y z = the standing proxy's FEET, UE cm; trials = comma list of asis|flag|manual, manual EXPERIMENTAL; prod=1 = the production StartRagdoll/StopRagdoll path; trigger=notify plays a TriggerRagdoll-tagged montage and ragdolls at its notify time). PHASE 1 (precondition probes) ONLY - "
 			"Phase 2 (R-a..R-d) is not built until the probe says the editor world steps physics.");
 		if (G.bActive)
@@ -2398,6 +2864,21 @@ namespace TheatreRagdollSpike
 			else if (Key == TEXT("noanim"))   { Cfg.bNoAnim = FCString::Atoi(*Value) != 0; }
 			else if (Key == TEXT("armup"))    { Cfg.ArmUpCm = FMath::Clamp(FCString::Atod(*Value), 0.0, 500.0); }
 			else if (Key == TEXT("montage"))  { Cfg.MontagePath = Value; }
+			else if (Key == TEXT("getup"))    { Cfg.bGetUp = FCString::Atoi(*Value) != 0; }
+			else if (Key == TEXT("getupyaw"))
+			{
+				if (Value.Equals(TEXT("gasp"), ESearchCase::IgnoreCase) || Value.Equals(TEXT("pelvis"), ESearchCase::IgnoreCase)) { Cfg.YawRule = ETheatreRagdollYawRule::Gasp; }
+				else if (Value.Equals(TEXT("frozen"), ESearchCase::IgnoreCase)) { Cfg.YawRule = ETheatreRagdollYawRule::Frozen; }
+				else if (Value.Equals(TEXT("off"), ESearchCase::IgnoreCase))    { Cfg.YawRule = ETheatreRagdollYawRule::Off; }
+				else { UE_LOG(LogTheatreRagdollSpike, Warning, TEXT("Bad getupyaw '%s' (gasp | frozen | off; 'pelvis' = gasp). %s"), *Value, Usage); return; }
+				Cfg.bYawRuleGiven = true;
+			}
+			else if (Key == TEXT("getuprest"))
+			{
+				if (Value.Equals(TEXT("doc71"), ESearchCase::IgnoreCase))     { Cfg.RestRule = ETheatreRagdollRestRule::Doc71; }
+				else if (Value.Equals(TEXT("gasp"), ESearchCase::IgnoreCase)) { Cfg.RestRule = ETheatreRagdollRestRule::Gasp; }
+				else { UE_LOG(LogTheatreRagdollSpike, Warning, TEXT("Bad getuprest '%s' (doc71 | gasp). %s"), *Value, Usage); return; }
+			}
 			else if (Key == TEXT("trigger"))
 			{
 				if (Value.Equals(TEXT("now"), ESearchCase::IgnoreCase))         { Cfg.Trigger = ETrigger::Step; Cfg.TriggerStep = 0; }
@@ -2457,6 +2938,17 @@ namespace TheatreRagdollSpike
 		{
 			UE_LOG(LogTheatreRagdollSpike, Warning, TEXT("REFUSED: montage= without trigger=notify would be ignored - add trigger=notify or drop montage=."));
 			return;
+		}
+		if ((Cfg.bGetUp || Cfg.bYawRuleGiven || Cfg.RestRule != ETheatreRagdollRestRule::Doc71) && !Cfg.bProd)
+		{
+			UE_LOG(LogTheatreRagdollSpike, Warning, TEXT("REFUSED: getup= / getupyaw= / getuprest= need prod=1 (they drive the production proxy). %s"), Usage);
+			return;
+		}
+		if (Cfg.bGetUp && !Cfg.bYawRuleGiven)
+		{
+			// doc 78 Q1: GASP's Get_RagdollTargetOrientation, read from its compiled bytecode (RUN-STATE "SP2 GET-UP"). getupyaw=frozen is the
+			// fallback if the lead rejects that read.
+			Cfg.YawRule = ETheatreRagdollYawRule::Gasp;
 		}
 		if (Cfg.Trigger == ETrigger::Notify)
 		{
@@ -2551,10 +3043,11 @@ namespace TheatreRagdollSpike
 			G.Results[I].Kind = G.Trials[I];
 		}
 
-		UE_LOG(LogTheatreRagdollSpike, Log, TEXT("=== RagdollSpike BEGIN (PHASE 1: precondition probes) feet %s | trials %s | %d armed steps (%.3f s) | cube %.0f cm up, %.0f cm to the side | %.0f Hz fixed step | prod %d | trigger %s ==="),
+		UE_LOG(LogTheatreRagdollSpike, Log, TEXT("=== RagdollSpike BEGIN (PHASE 1: precondition probes) feet %s | trials %s | %d armed steps (%.3f s) | cube %.0f cm up, %.0f cm to the side | %.0f Hz fixed step | prod %d | trigger %s | getup %d (follow yaw %s, rest %s) ==="),
 			*V3(G.Feet), *FString::JoinBy(G.Trials, TEXT(","), [](ETrial T) { return FString(TrialName(T)); }), G.Steps, G.Steps * G.Dt, G.CubeUpCm, G.CubeSideCm, GHz, G.bProd ? 1 : 0,
 			G.Trigger == ETrigger::Notify ? *FString::Printf(TEXT("notify (%s @ %.4f s)"), *G.MontagePath, G.TriggerInfo.NotifyTimeSec)
-				: (G.TriggerStep == 0 ? TEXT("now (record step 0)") : *FString::Printf(TEXT("step %d"), G.TriggerStep)));
+				: (G.TriggerStep == 0 ? TEXT("now (record step 0)") : *FString::Printf(TEXT("step %d"), G.TriggerStep)),
+			G.bGetUp ? 1 : 0, SpikeYawRuleName(G.YawRule), SpikeRestRuleName(G.RestRule));
 		// (a) first, before anything is engaged or spawned.
 		LogWorldProbe(World, TEXT("at the command"));
 		LogSettingsProbe();
@@ -2635,7 +3128,8 @@ namespace TheatreRagdollSpike
 			UE_LOG(LogTheatreRagdollSpike, Log, TEXT("  [%s] CANCEL requested: armed %d, ragdolling %d at ragdoll step %d, rest %s -> %s"),
 				RL(), G.bArmed ? 1 : 0, A->IsRagdolling() ? 1 : 0, St.Steps,
 				St.RestStep != INDEX_NONE ? *FString::Printf(TEXT("reached at step %d"), St.RestStep) : TEXT("not reached"),
-				!A->IsRagdolling() ? TEXT("NOT a mid-ragdoll cancel (re-run and paste the Cancel after the START line)")
+				A->IsGettingUp() ? TEXT("a MID-GET-UP cancel (EndGetUp runs at DISARM; the hand-off RESTORE CHECK already ran)")
+				: !A->IsRagdolling() ? TEXT("NOT a mid-ragdoll cancel (re-run and paste the Cancel after the START line)")
 					: (St.RestStep == INDEX_NONE ? TEXT("a MID-FALL cancel") : TEXT("a cancel AFTER rest (still a mid-ragdoll exit path)")));
 		}
 		Finish(TEXT("cancelled by user"), false);
