@@ -248,3 +248,17 @@ Each step is behaviour-preserving; the lead builds (memory: agents never build).
 7. **TheatreRender runner and FApp** (4.1): unverified whether it can coexist in one process with `FFixedStepClock`.
 
 Not verified in this slice: engine line numbers cited in `Common.h:141-147` (`LaunchEngineLoop.cpp`), cross-launch determinism, the defaults of CVars other than the three override ones, whether `OnStageChanged` fires on the post-activation resync (it would cancel the verify via `OnCancelEvent` `:1186-1189`; behaviour is pre-existing and must simply be preserved), and that `Content/` Python has no caller of the console commands.
+
+## Addendum 2026-10-12 — S6 as built vs this doc (CR2 finding 4; recorded as deliberate deviations)
+
+| Doc claim | As built after S6 | Why / when it changes |
+|---|---|---|
+| §7 S6 row: "GetActive* forward to the session" | Not forwarded. Every GetActive* reads the baker's own run (GetActiveSimSeconds reads the baker-held Recording). | Main agent's call: all read valid baker state; forwarding only pays off with a second client (Route C2). |
+| §6.1: "Finalize callback run after the clock is restored" | `IShotSimClient::TickAfterSimulation` runs with the clock STILL engaged; the client's finalize calls StopSimulation itself first. | B3 (CR2 finding 5): the session restores the clock in CompleteSimulation, so no client can forget. |
+| §6.1 / §3.1: session owns "progress plumbing" and "Finish ordering" | Progress is entirely the client's (BroadcastProgress); Finish order is the client's, the session supplies StopSimulation / End. | Deferred ("progress plumbing", RUN-STATE S5). |
+| §6.1: "Range as parameters from day one" | `FShotSimRange` exists only inside FShotSimRun; FShotSimConfig carries none, so nothing can set it. | B3 adds it to the config. |
+| §6.3: "OnPathFinished cannot identify its proxy" | Partly resolved: bound with a RunIndex payload, checked against the session's active run (CR2 N1). | — |
+
+## Addendum 2026-10-12 (B3) - see 76b-B3-range.md
+
+B3 built: the range is `FShotSimConfig::Range` (types in `TheatreShotSimCommon.h`), CVar `Theatre.GenAnim.Bake.LegacyRange` (default 1), the session restores the clock in `CompleteSimulation`, the dead progress placeholders are deleted. Open: stored frames before `first` (write-side, needs a ruling).

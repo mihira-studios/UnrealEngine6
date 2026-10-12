@@ -10,6 +10,7 @@
 class SBox;
 class SHorizontalBox;
 class SMenuAnchor;
+class STheatreBlockingProposalPanel;
 
 /**
  * The Blocking mode's tray (doc 74 B2/B3, 66 §9A.3), docked directly above the timeline bar: 292 px expanded, a 44 px
@@ -24,7 +25,8 @@ class SMenuAnchor;
  *     Sim island).
  * The ISLAND bracket on the cast strip needs derived islands (65-R4), i.e. Route data, so it is not drawn here.
  *
- * Reads FTheatreBlockingMode's state; it never touches USD or Route-take data.
+ * Reads FTheatreBlockingMode's state; it never touches USD or Route-take data. The proposal strip above the body
+ * (STheatreBlockingProposalPanel, BA3b) reads UTheatreBlockingProposalService, not USD either.
  */
 class STheatreBlockingTray : public SCompoundWidget
 {
@@ -34,7 +36,7 @@ public:
 
 	void Construct(const FArguments& InArgs);
 
-	static constexpr float ExpandedHeight = 292.f;
+	static constexpr float ExpandedHeight = 340.f; // 2026-10-12: was 292 - room for a multi-beat card's own scroller (the tray body no longer scrolls vertically)
 	static constexpr float CollapsedHeight = 44.f;
 
 private:
@@ -54,6 +56,9 @@ private:
 	TSharedPtr<SBox> HeaderActionsHost;
 	TSharedPtr<SBox> BodyHost;
 	TSharedPtr<SMenuAnchor> AddAnchor;
+
+	/** BA3b: the open proposal's change list + Accept / Reject, shown above the tab body. Collapses itself with no proposal. */
+	TSharedPtr<STheatreBlockingProposalPanel> ProposalPanel;
 
 	/** The tab the body (and header actions) were last built for; empty = Scene. */
 	FString BuiltBodyTab;

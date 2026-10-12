@@ -1322,3 +1322,229 @@ A8 DONE: tools before 179 -> after 179 (+0 added, -0 removed)
   "route refresh: 1 takes, 0 hard-state"; Theatre.Route.Take.List -> NEVER_BAKED, body camera.
 - Doc 80 (blocking agent brief) written; lead rulings: ghost marks, multi-character v1 (reversed same day), no bakes,
   characters only, hand-edit ghosts, agent edits blocks not takes, beats+events+marks.
+
+## 2026-10-12 — S7 items, A6 DONE, CR2 / BA1 / BA2 dispatched
+- Route arc repair VERIFIED (lead rebuild 07:47 launch): "repaired missing take arc for slot 'camera1_ce193748'" -> 1 takes,
+  0 hard-state; no GenAnim false ORPHANED (list_gen_anim_takes route-skip fix live).
+- S7: solver fingerprint identical (hash 2d299938) on every bake from the S4 build (03:35) through S6; header note
+  already present (Baker.cpp:18, Session.h:33). CR2 (opus code-reviewer, S3-S6) running. B gate = after B3 (doc 75: range
+  forced to old behaviour, so 5ec6733d survives B3) -> order B3 -> B gate (+CR2 top-up on B3) -> C2. (Claude earlier
+  said "B3 ends the baseline" - wrong, corrected to the lead.)
+- A6 DONE (python-engineer): theatre_py/python/animlib/_face_offset.py (md5 7d7a5eb1, non-dispatchable, unwired) +
+  tests/test_face_offset_goldens.py (e4dbbe4a): 175 passed (21 rotation rows x Y-up/Z-up + 4 false rows), re-run by
+  Claude: 175 passed. Metric switched from 2*acos(|dot|) (ill-conditioned near 0 with a float32 hop) to
+  2*atan2(|imag(a^-1 b)|, |real|), same 0.01 deg tolerance. OPEN for C3 (lead): goldens' faceTravel points the prim's
+  local UE +X along travel (Waypoint behaviour); the house non-camera convention says forward = +Y. Needs a ruling before
+  C3 wires faceOffset.
+- BA1 (unreal-engineer, research-first, note .crew/design/80a) running; BA2 resumed on the A6 python-engineer (spawn gate).
+- CR2 DONE (opus reviewer, read-only): approve for B gate, no blockers. Findings (all pre-S6 or comments): (1) BroadcastProgress
+  passes R.TakePath by ref into a multicast - a cancelling handler frees the run -> dangling ref (CONFIRMED by Claude in
+  source :524-528); (2) adapter not tied to its own run + session keeps calling Keep->Client after hooks that may End the
+  run (re-entrant StartBake path); (3) stale comments; (4) doc 76 claims vs code (GetActive* forwarding, Finalize after
+  clock restore, progress ownership, Range dead); (5) clock restore is each client's job -> move into session in B3;
+  (6) stall guard checked before bDone (CONFIRMED :481-493); (7) abandoned re-run leaves partial b_ columns unmarked.
+  Nits N1-N4. Claude triage presented; awaiting lead go for items 1/2/3/6/7 + nits N1/N3/N4 + doc 76 deviations note;
+  5 + Range + unused progress fields -> B3.
+- BA1 WRITTEN, UNBUILT (unreal-engineer): research note 80a; C++ TheatreRouteSolvePreview.{h,cpp} +
+  Statics/TheatreRouteSolvePreviewLibrary.{h,cpp}; theatre_py querylib/_route_solve_preview.py, preview_route_solve.py,
+  preview_route_take_solve.py, utils/ue_bridge.py (additive). Console Theatre.Route.PreviewSolve <take>. Python syntax
+  checked by Claude; claims spot-checked (holdSeconds refused on characters _route_take.py:682; validate_marks :621).
+  Agent's two-way calls: beat->hold mapping (idle duration; turn max(dur, |deg|/rate)) = de-facto Route timing semantic
+  until C2's planner -> C2 MUST call the same function; leg_path direct REFUSED; walkOn solved as a stop + flagged;
+  STOP with zero beat time -> 0.001 s hold (hold_is_epsilon) so the solver keeps it a STOP. Start yaw passed as 0
+  (timing-neutral). Beats lookAround/sitOn/standUp partial (authored duration only), face_direction/target turns
+  partial, lookAt + moment chips ignored -> downstream times flagged unsynchronised.
+- BA2 DONE (python-engineer): theatre_py querylib/list_landmarks.py (abe49c16) + tests/test_list_landmarks.py (4a443a3c),
+  9 passed (Claude re-run). prp/fol direct children = assets; env child with >= 2 eligible children = assembly + parts (one
+  level); approach points = AABB side midpoints + clearance (60 cm), reachability NOT checked (BA1 does); places via the
+  direction-view code, failures in places_error. Smoke sc_02: 257 prp landmarks. Findings: get_stage reopens an uncached
+  stage per call (~2 s; in-editor it is cached); assembly bounds include nested PointInstancers. Claude note: cor sc_02
+  prims are opaque blockout names (canal_block__n10_1, georgian_*) -> name grounding ("the door") only works on stages
+  with meaningful prim/asset names; BA4 must fall back to asking / viewport pick.
+- RULED (lead, 2026-10-12): "confirmed" - Route PROPS face local +Y along travel (house Maya convention), NOT Waypoint's +X.
+  Evidence: dirtester_1 Waypoint bake (Face Path ON, offset 0): local +X . velocity = +1.000 at every sampled frame -> Waypoint
+  faceTravel = +X = a latent sideways-facing bug for +Y-forward content (hidden: all test props symmetric). C3 pre-composes
+  the fixed +Y->+X correction; faceOffset is relative to +Y forward; A6 helper + goldens unchanged (they pin the maths).
+  Existing baked Waypoint takes unaffected.
+- GO (lead): CR2 fixes 1/2/3/6/7 + N1/N3/N4 + doc 76 deviations note (Claude applying).
+- CR2 FIXES WRITTEN, UNBUILT (Claude; bases in scratchpad/CR2_base): Session.h 80399cd8, Session.cpp e29a39d0, Baker.cpp
+  1ad5320d. (1) BroadcastProgress copies TakePath/Phase before Broadcast. (2) FGenAnimBakeSimClient holds TWeakPtr OwnRun;
+  Owner() = baker only while ITS run is current (stale calls do the S5 "baker gone" thing); session stops after any client
+  hook that ended the run (post-tick after TickGate/Sample/CaptureSample; TickSimulation after OnTrackDone/DestroyProxy;
+  AbandonRerun after DestroyProxy). (6) bDone checked before the stall guard. (7) AbandonRerun logs the partial b_ row
+  count (CSV format unchanged). (3) stale comments fixed (Session.h torn-down line + slice markers; Session.cpp placeholder
+  block; Baker.cpp :17/:2073/OnPathFinished). N1 OnPathFinished checks RunIndex == Session->GetActiveRunIndex(). N3 Begin
+  refuses Dt <= 0 / PreRollSteps < 1 / null world. N4 PrepareRun never returns an empty error. Doc 76 addendum: S6
+  deviations. Deferred to B3: clock restore in CompleteSimulation (CR2 #5), Range into FShotSimConfig, dead progress fields.
+  Normal-path behaviour unchanged by construction -> gate must still give md5 5ec6733d.
+- BA1 live test: preview_route_take_solve failed in ue_bridge with "not enough values to unpack (expected 3, got 2)". UE
+  Python treats a bool return + out-params as a success flag (returns only the outs on true, None on false). FIX (Python,
+  live without rebuild via reload): ue_bridge._bool_and_outs normaliser (accepts both shapes) used by preview_route_solve
+  AND the camera-take precedent get_current_shot_context / adopt_camera_take, which had the SAME latent bug (would break
+  register_camera_take / Niepce's build_camera_move). ue_bridge.py md5 79cb03b4 (backup scratchpad/ue_bridge.py.bak).
+  Test script .crew/scripts/ba1_preview_test.py reloads ue_bridge and reuses an existing paler_1 take.
+
+## 2026-10-12 — CR2 fixes + BA1 VERIFIED (lead build, log TheatreEditor.log 08:2x)
+- Gate after CR2 fixes: 3 completed bakes (v032 gate, v033 an extra full bake between 2C and 2D, v034 = 2E): CSV md5
+  5ec6733d all three; root determinism 0.0000 cm; READBACK 0.0122 cm; pose floor v019 vs v032/v033/v034 0.046939 deg / 0 cm.
+  Cancels: 2B 0.0s (before spawn), 2C 5.5s (run 0), 2D 22.1s (run 1, 4 s after its spawn): END FAILED, nothing written.
+  No "did not end" / invalid-config warnings. S7 + CR2 fixes PASSED. B gate closes after B3 (range forced old) + CR2 top-up.
+- BA1 PASSED (after the ue_bridge return-shape fix): camera take refused (R4); saved take ok - m002 STOP arrive 4.048 leave
+  6.798 hold 2.75 (= idle 2.0 + turn 90/120 = 0.75), m003 GOAL 9.799; marks-as-data without the turn = 9.049 (exactly 0.75
+  less); refusals: holdSeconds on a character REFUSED, leg_path direct ok:false input; console Theatre.Route.PreviewSolve
+  summary matches. Solver correctly warned the authored run 3.0 s is below the run band (152 vs 350 cm/s) - test-data
+  artefact, not a bug. Test take left on disk: /world/sc_02/takes/paler_1_77fc2c32/rt_9a0aa86f (+ camera1 C1 test take).
+- B3 WRITTEN, UNBUILT (sonnet unreal-engineer): design .crew/design/76b-B3-range.md. Range types/arithmetic moved to
+  TheatreShotSimCommon.h (testable; new automation tests Theatre.GenAnim.ShotSimRange.*); FShotSimConfig::Range replaces
+  PreRollSteps; CVar Theatre.GenAnim.Bake.LegacyRange default 1 (excluded from the fingerprint by name; extended appends
+  ";range=ext/5/5/15"). Extended: 5 s UNRECORDED pre-roll, end = max(settle, last+5 s) on a stage frame (last = shot
+  EndFrame), cap last+15 s = warning + keep samples, EXCEPT GOAL-not-reached at cap still aborts (deliberate deviation
+  from 73-A1, two-way). walkOn exclusion in the pure function only (GenAnim has no endBehavior). CR2 (a)(b)(c) folded:
+  CompleteSimulation now UnhookWorldTick + RestoreClock ("fixed time step restored" moves to right after the last
+  "[run N] done"). STOPPED for lead: storing frames BEFORE shot start (start_frame < shot_start) = one-way-ish data change
+  (TheatreGenAnimTake.cpp:586 bar / BakedFrameCount / read-back mapping) + needs solver run-up (64-R6) -> not done.
+  Neighbour-clip check: sc_02 has 1 shot (vacuous); sc_01 has GenAnim takes in all 5 shots (Cal_1/June_1) -> use sc_01.
+- RULED (lead, 2026-10-12): at the extended-range hard cap the take is CUT OFF MID-ROUTE and written (statement: "i prefer
+  the take to be cut off mid route"; overrides B3 agent's GOAL-not-reached abort). Cost found by Claude: every STOP/GOAL
+  mark must then be representable as NOT REACHED - MeasureMarks fails today ("authored stop was never reached",
+  Baker.cpp:1974), animlib.record_gen_anim_bake requires finite arrive/leave for EVERY mark, and per-mark bake arrive data is
+  read by ~8 sites (theatre_py: record_gen_anim_bake, restore_gen_anim_marks, _gen_anim, _route_bake_records,
+  get_gen_anim_take, get_route_take, preview_route_solve; C++: Baker, RouteSolvePreview, TheatreGenAnimTake.cpp/.h,
+  STheatreGenAnimCard). Persisted record format = one-way-ish. Proposed as slice B3b (reader audit + "not reached"
+  representation); B3 builds now with the abort (extended range is opt-in, CVar default legacy).
+
+## 2026-10-12 — BA3 model half WRITTEN (unreal-engineer opus; no build, no git)
+- Design note .crew/design/80b-BA3-proposal-layer.md (a6cf2f00). Decision: Accept = in-memory replay of the op list through
+  the real atomics (save=False) + integrity gate + ordered save (direction first, route by takeId), recorded as ONE PF6-style
+  FCommandChange carrying per-file BLOCK snapshots; undo/redo = block sync (bake:* untouched, counters max, sha256 block keys,
+  all-or-nothing, gated). Not a one-way door; no lead ruling required (7 two-way rulings listed in 80b s6).
+- theatre_py: animlib/_blocking_proposal.py, _proposal_layers.py, _proposal_mirrors.py, 28 animlib/propose_<atomic>.py,
+  open/drop/reject/accept_blocking_proposal, restore_blocking_layers, propose_blocking_op; querylib/get_blocking_proposal,
+  preview_blocking_proposal; utils/ue_bridge.py +notify_blocking_proposal_changed. tests/test_blocking_proposal.py: 29 passed.
+- Plugin: theatre_dispatch.py _agent_refusal (THEATRE_AGENT_REFUSED: accept/restore/propose_blocking_op are user-only);
+  gen_theatre_api.py skips them. theatre_tools.json NOT regenerated.
+- BA3b needs: 80b section 8 (item 1 = AgentBridge /exec has no GUndo gate: pre-existing F-2 hazard).
+- RULED (lead, 2026-10-12): (1) B3 pre-roll frames before shot start stay UNRECORDED "fine for now" (run-up -> C2);
+  (2) "yes" fix the AgentBridge /exec transaction gap now; (3) "yes" keep undo on Accept (BA3 PF6-style block sync).
+- AgentBridge /exec open-transaction gate WRITTEN, UNBUILT (Claude): TheatreAgentBridge.cpp - calls arriving with GUndo set
+  or GIsTransacting wait in a FIFO drained from the core ticker (later never overtakes earlier); > 60 s waiting = refused
+  with ok:false/refused:true; StopHttpServer refuses any still queued and removes the ticker. Bake lock still checked
+  first inside the deferred run. Script .crew/scripts/b3_clip_snapshot.py for the B3 sc_01 neighbour check.
+- B3 LEGACY GATE PASSED (lead build, log 09:45-09:48; test-file C2666 fixed by Claude first): bakes v035 (gate) + v036 (2E):
+  CSV md5 5ec6733d both, determinism 0.0000, READBACK 0.0122, 3 warnings, pose floor 0.046939 deg / 0 cm, no SOLVER_DRIFT.
+  "sim range: LEGACY ... pre-roll 0.500s (36 steps) ... ABORT at 2 x predicted + 10 s = 41.6s" logged. "fixed time step
+  restored" 5x for 5 bakes (once each): completed bakes -> right after "[run 1] done" (new CompleteSimulation position);
+  cancels 2B 0.0s, 2C 3.8s (run 0), 2D 22.9s (run 1) -> on the abort path. Pending: block 3 (extended bake + sc_01
+  neighbour check) after the lead's restart.
+- B3 EXTENDED + NEIGHBOUR CHECK PASSED (log 09:54-09:57): sc_01 sh003 Cal_1 genAnim_dfe9c6e6, LegacyRange 0: "sim range:
+  EXTENDED ... pre-roll 5.000s (360 steps, unrecorded hold) ... last frame 1241 = t 10.000s + 5s = step 1080"; settle at
+  8.944 s, run ended at 15.000 s (1081 steps, post-roll wins); determinism 0.0000 over 1081/1081; READBACK 0.0272 cm; END
+  OK 361 frames 1001..1361 (cache v004, 5 s past the shot). Clip check: scene_clips + manifest md5 unchanged, sh001/002/
+  004/005 clip md5 unchanged, sh003 clip samples exactly [1001, 1241] = the shot window -> post-roll never reaches the clip.
+  CVar set back to 1. Cal_1 sh003 now carries an extended-range bake (drift badge under LegacyRange 1, expected). B3 DONE.
+  NEXT: B gate close = CR2 top-up review of the B3 diff; then C2. Also open: B3b (cut-off mid-route, lead ruled), BA3b, BA4.
+- CR2 TOP-UP (B3 review, opus) DONE: verdict B gate CAN CLOSE, no blockers. Claude confirmed #1 (input hash has no shot end:
+  _gen_anim.py:742-756) and #2 (TheatreShots.cpp:585 SetEndFrame hard-codes 24 fps). Lead "go for the fixes, but i'm not
+  running the spikes again". APPLIED (Claude, unbuilt; legacy path byte-identical by construction - every change is in the
+  extended branch, a log line identical when settled, or int32 math with the same values): #2 extended refuses non-24 fps;
+  #4 done line "never settled" + extended-only "Ended by:"; #5 "MAY refuse"; nits RoundToInt32/CeilToInt32 + %d arg;
+  #6 UseLegacyRange reads GetInt() (fingerprint MUST keep reading the current CVar - the projection's drift check calls it;
+  reviewer's "pass the bake's flag" would break that - declined); #7 CVar help + 76b notes. DEFERRED: #1 shot-length
+  staleness -> batch with B3b (both are bake-record format changes, one lead ruling); #3 walk-on mid-route -> B3b;
+  progress stall in pre-roll, 25/30 fps test. NEW BUG logged: UTheatreShots::SetEndFrame hard-codes 24 fps (pre-existing,
+  affects every EndFrame consumer on non-24 stages). B GATE CLOSED (pending the next routine bake's md5 = confirmation).
+- BA3b WRITTEN, UNBUILT (sonnet unreal-engineer): ATheatreGhostActor (Theatre module; ATheatreWaypointGhost now an empty
+  subclass - compile risk), TheatreBlockingProposal.{h,cpp} (UTheatreBlockingProposalLibrary::NotifyProposalChanged void
+  UFUNCTION + service subsystem: ghosts keyed take_ref+mark ref, debounced path preview 0.6 s via ULineBatchComponent,
+  drag-end by polling, Accept = FTheatreBlockingAcceptChange (PF6 pattern), PARTIAL_SAVE notification, cost instrumentation
+  LogTheatreBlockingProposal), STheatreBlockingProposalPanel in the tray, TheatreGenAnimEdit RunOutsideTransaction export
+  (+15 lines additive, verified), AgentBridge Verbose wall-ms line. Cut: 3D time labels (tray only). Test scripts
+  .crew/scripts/ba3b_{a_open,b_second,check}.py (syntax-checked by Claude). Risks: ghost source via GetGeneratedComponent,
+  ghost hit-proxy drag in Theatre viewport, unity name clashes, UHT nested structs, undo layer text through CallPython.
+- C2 DESIGN DONE (opus): .crew/design/81-C2-route-character-body.md. No GenAnim output change (cache format unchanged; D8
+  activation core lifted out of TheatreGenAnimTake.cpp into TheatreCharacterActivation). Claude verified: _route_bake_records.py
+  docstring says startFrame/endFrame = "the sim range", times "from startFrame" (LD-1 off-by-pre-roll hazard real); bake locks
+  keyed on UTheatreGenAnimBaker (TheatreGenAnimEdit.cpp IsLocked / :539) - LD-6 argument holds. Lead decisions LD-1..LD-6 +
+  slices C2a (D8 re-home), C2b (Route bake I/O, blocked on LD-1/2), C2c (shared timing fn), C2d (Route adapter, opus), C2e-R/C2e
+  (run-up), C2f (walkOn). Awaiting lead rulings. C2a + C2c can start without them.
+- BA3b RUN (lead build, log 10:20-10:25): compiled first time. Open -> 3 marks (rev 5, accept_ready, 4 changes); 2 hand edits
+  via ghost drag (@mark2 -> (-48.9,917.7,15), @mark1 -> (-58.9,367.7,15)); Accept state=SAVED 1 layer undoable; check: new take
+  rt_0e8a1138 with 4 marks at the dragged positions; Ctrl+Z restore changed=True 164 ms, Ctrl+Y changed=True 158 ms (no check
+  run between them); second proposal Reject "discarded, nothing was written", route file mtime 15:53 < reject 15:54:50.
+  COST: propose / get / preview each ~285-400 ms; one drag = propose + get_blocking_proposal TWICE (duplicate refresh) +
+  preview ~= 1.4 s, 30-40 stage notices per edit. Follow-ups: dedupe the double refresh; replay cost before BA4.
+  Visual result (ghosts / path / tray) not yet confirmed by the lead.
+- BA3b VISUALS CONFIRMED (lead "yes to all of them"): green ghosts of paler_1, cyan predicted path, tray proposal strip with
+  working Accept/Reject. BA3b PASSED.
+- C2 RULINGS (lead, 2026-10-12): LD-1 amend the docstring - lead: "startFrame/endFrame are the cache ranges, startFrame-5s/
+  endFrame+5s are the sim ranges (with the cap on the end part)"; Claude correcting with evidence: the post-roll is INSIDE the
+  cache (sc_01 sh003 extended bake: shot 1001..1241, cache 1001..1361), so sim = [startFrame - 5 s, endFrame]; only the start
+  side differs. LD-2 ok. LD-3 yes. LD-4 yes. LD-6 accepted. LD-5 QUESTIONED ("isn't our system supposed to already solve this
+  issue, by stacking n actions, and then playing them out in order?") - lead: do not proceed until clarified.
+- C2 RULINGS FINAL (lead, 2026-10-12): pre-shot keys STORED ("store keys pre 1001 ... symmetric") - reverses the B3-time
+  "fine for now"; Claude default: extended-range bakes only (legacy GenAnim + md5 gate untouched). LD-5 "no stopgaps" ->
+  the beat schedule (D1) is pulled into C2. Recorded at the top of doc 81. Lead feedback: no slice/decision codes in
+  messages to the lead (memory feedback_no_id_jargon).
+- RULED (lead): manual beat/mark editing in the Blocking tray APPLIES IMMEDIATELY with normal Ctrl+Z/Ctrl+Y ("yes, apply
+  immediately"); agent edits stay proposal + Accept. "go on all three" -> dispatched (sonnet x3): C2a activation re-home;
+  C2c shared per-beat timing (AMENDED: authored-order schedule, offset_seconds/duration_seconds per beat in the preview JSON,
+  animation-derived durations resolved or flagged, no stopgaps); manual editor = tray actor tab + beat stack + real-mark
+  handles (C5 + D2 + part of C6), undo via restore_blocking_layers block sync.
+- C2a (activation re-home) WRITTEN, UNBUILT: new Private/Blocking/TheatreCharacterActivation.{h,cpp}; GenAnimTake.cpp calls
+  the moved core (gates + carve-out stay in GenAnim; ConfirmActive / AfterRollback lambdas); Route ActivateTake + console
+  Theatre.Route.Take.Activate (refuses: no bake yet); UTheatreRouteTake gains GetBakeArtifactPath / GetTakeShotStartFrame.
+  "Activate an older version" has no command today (ActivateTake always loads the recorded cache) -> test replaced.
+- C2c (shared per-beat timing) WRITTEN, UNBUILT: Private/Blocking/TheatreRouteTiming.{h,cpp} + Tests/TheatreRouteTimingTest.cpp
+  (Theatre.Route.Timing.*); preview now calls PlanTake; per-beat offset_seconds/duration_seconds/timing/reason in the preview
+  JSON; _route_solve_preview.py passes provider/variant. Gaps: absolute turns (face direction / target) "unknown until baked"
+  in the PREVIEW (no arrival heading) - Claude suggests a second solve pass using the solved path's arrival direction;
+  `variant` read as an asset path is the agent's invention (no provider registry exists).
+- MANUAL ROUTE EDITOR WRITTEN, UNBUILT (sonnet): TheatreRouteEdit.{h,cpp} (Theatre), STheatreBlockingActorTab.{h,cpp}
+  (TheatreEditor; tray builds it when ActorTabBuilder is unbound), new agent-refused animlib.apply_manual_route_edit (runs the
+  real atomic + returns before/after layer rows for one FCommandChange; refused edit rolls back), TheatreRouteTake.cpp
+  GRouteRefreshSerial dedupe (C2a's ActivateTake still present - checked). Cut: mark reorder, leg-event UI, typed XYZ,
+  props/cameras, extra-take button. Console Theatre.Route.ManualEdit / Theatre.Route.ReloadView. Scripts re1/re2/re3.
+  ONE combined build pending: activation move + shared beat timing + manual editor.
+- COMBINED BUILD VERIFIED (lead, log 11:13-11:23; fix: missing TheatreTakeBase.h include in TheatreCharacterActivation.cpp):
+  GenAnim bake md5 5ec6733d, READBACK 0.0122, "activated (D8)" via the moved activation core -> activation move PASSED.
+  Theatre.Route.Timing automation 11/11 Success. Preview script picked the WRONG paler_1 take (rt_0e8a1138, the 4-mark
+  proposal test take) so the BA1 vector line was not exercised; marks-as-data still 4.048/6.048; refusals intact. Script
+  fixed to select its own 3-mark [idle, turn] take (rt_9a0aa86f). MANUAL EDITOR PASSED: gait run/auto (7.7 s <-> 9.4 s total),
+  add idle + turn, reorder, beat length edit, Ctrl+Z / Ctrl+Y (restore changed=True ~130 ms), handle drag END m003, console
+  refusal shown (holdSeconds). Edits 22-63 ms, preview 70-87 ms (vs 300-400 ms per proposal call). Minor: own undo logs
+  "changed outside the tray (input hash moved); re-reading" (one extra ~55 ms read; wording only).
+- CHECKPOINT written: .crew/CHECKPOINT-2026-10-12-route-editor-timing.md (resume point).
+
+## 2026-10-12 (late, after checkpoint) — dispatched on lead "go for the proposed steps"
+- Beat playback in the sim + second preview pass (opus unreal-engineer; research first; GenAnim one-element queue must keep
+  md5 5ec6733d; montage-driven beats: reuse doc 77 montage path or refuse precisely - never fake/skip).
+- Route bake record in Python (sonnet python-engineer): pre-shot frames stored, times from shot first frame, outcome
+  complete|cutOff with reached-prefix, shot end at bake time -> STALE, agent-refused writers, is-active fix, readers updated.
+- Tray UX redesign per lead feedback (sonnet unreal-engineer; layout only): bigger mark cards in a horizontally scrolling
+  row, delete top-right, add-beat under the name, compact beat cards inside the mark card, provider/variant under an
+  "Advanced" expander, larger clearer add/delete buttons.
+- BEAT PLAYBACK + SECOND PREVIEW PASS WRITTEN, UNBUILT (unreal-engineer opus; no build, no git). Research + design first:
+  .crew/design/82-beat-playback-and-second-preview-pass.md. Files: TheatreRouteTiming.{h,cpp} (PlanAndSolve, ArrivalYawAt,
+  BuildPlaySteps, HoldBeforeTurnSeconds), TheatreGenAnimBaker.cpp (per-mark beat queue: GenAnim = one solver-action entry played
+  by the unchanged BeginMarkAction; Route Hold/Turn steps chained in the completion block), TheatreRouteSolvePreview.cpp (two-pass
+  solve; solve_passes / arrival_yaw_deg / departure_yaw_deg), Tests/TheatreRouteTimingTest.cpp (+9 tests: TwoPass.*, Playback.*).
+  Montage beats (lookAround/sitOn/standUp) REFUSED by BuildPlaySteps (no production montage player; the spike harness is the only
+  one). Target turns stay unknown/refused (needs a time-aware target resolver - lead call). Route adapter still unbuilt, so beat
+  playback is only reachable from a Route bake (next slice). Gate: md5 5ec6733d must hold (argument in doc 82 section 3).
+- TRAY UX REDESIGN WRITTEN, UNBUILT: STheatreBlockingActorTab.{h,cpp} only (956c7776 / 5a7439cb; now CRLF throughout).
+  320 px mark cards in a horizontal scroll row with leg pills between; red Delete top-right (START disabled); "+ Beat" under
+  the name; compact beat cards inside (stack capped 250 px, scrolls, offset kept); Advanced expander = provider, variant,
+  elastic, until-shot-end (marked * when set). Old separate details panel removed (beats edit in every card).
+- ROUTE BAKE RECORD DONE (python, sonnet): new_route_artifact_path, record_route_bake (agent-refused), _skel_payload.py
+  (is-active = composed arcs UNION authored leaf payload, so an unloaded payload still counts), _route_bake_records.py
+  (docstring fixed: start/endFrame = stored cache frames incl. pre-roll; times from the shot's first frame; outcome
+  complete|cutOff + cutOffSeconds; reached-prefix rule; shotEndFrame -> STALE SHOT_LENGTH_CHANGED), readers updated.
+  51 new tests; Claude re-run of Route suites + landmarks + faceOffset: 472 passed. One existing test edited
+  (test_route_islands coherence: two simultaneous active payloads on one character no longer possible - patched query).
+  Findings: GenAnim is_active misses an UNLOADED payload (left untouched); C++ TheatreRouteTake.cpp:285 bar now starts
+  pre-shot by design. GenAnim record needs the same changes later (time base, range, outcome, shotEndFrame, active check).
+- RULED (lead): montage beats as their own work right after Route bakes end to end - "agree"; target resolver for face-a-
+  target turns alongside it - "agree"; turns >= 180 split into equal pieces - "splitting turns is fine". UX: no global
+  vertical scroller; only cards with more than one beat get their own vertical scroller; the card row scrolls horizontally
+  only; Unreal grid pattern on the grey background; rename Blocking -> "choreoGRAPH".
+- UI round 2 WRITTEN, UNBUILT: tray body no longer scrolls vertically (outer scroller was in the actor tab); mark row horizontal-only, cards fill height, only cards with >1 beat get their own vertical scroller; messages block capped 72 px (agent's addition); SRouteGridBackground behind the row using the engine Graph.Panel grid colours, pans with the row, hit-test invisible; user-visible 'Blocking' -> 'choreoGRAPH' (internal ids, console commands, CVars, log lines unchanged). Claude raised STheatreBlockingTray ExpandedHeight 292 -> 340 (agent: cards otherwise ~1 beat row tall). Route bakes end to end (opus) running.

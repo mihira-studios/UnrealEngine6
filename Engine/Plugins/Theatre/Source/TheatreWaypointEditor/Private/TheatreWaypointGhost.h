@@ -3,18 +3,15 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "GameFramework/Actor.h"
+#include "Actors/TheatreGhostActor.h"
 #include "TheatreWaypointGhost.generated.h"
-
-class UMaterialInterface;
-class UMeshComponent;
 
 /**
  * Translucent stand-in showing how the driven prim will sit at the waypoint being adjusted.
  *
- * Built by copying the prim's own mesh components, so the silhouette is the real one rather than a
- * proxy shape. Transient and short-lived: spawned when a single waypoint handle is selected,
- * destroyed the moment it is not.
+ * The mesh-copy technique (BuildFrom, SetGhostPose, the material look-up) now lives in ATheatreGhostActor in the Theatre
+ * module so Route's proposal ghosts can share it (Blocking BA3b). This subclass keeps the Waypoint editor's class and
+ * call sites unchanged; it adds nothing of its own.
  *
  * FOLLOWS ITS HANDLE BY ATTACHMENT, NOT BY TICKING. The root is attached to the handle with
  * SetAbsolute(location=relative, rotation=absolute, scale=absolute), so dragging the handle moves
@@ -23,28 +20,7 @@ class UMeshComponent;
  * the live prim, and when waypoints carry their own they are simply passed to SetGhostPose instead.
  */
 UCLASS()
-class ATheatreWaypointGhost : public AActor
+class ATheatreWaypointGhost : public ATheatreGhostActor
 {
 	GENERATED_BODY()
-
-public:
-	ATheatreWaypointGhost();
-
-	/**
-	 * Mirror SourceActor's mesh components onto this ghost.
-	 *
-	 * Returns false when the source has nothing renderable - the caller should then destroy the
-	 * ghost rather than leave an empty actor in the level.
-	 */
-	bool BuildFrom(const AActor* SourceActor);
-
-	/** Rotation and scale the ghost holds while it follows its handle's position. */
-	void SetGhostPose(const FRotator& Rotation, const FVector& Scale);
-
-private:
-	/** Ghost look-up: a Theatre material if the project has one, else an engine fallback. */
-	static UMaterialInterface* ResolveGhostMaterial();
-
-	UPROPERTY()
-	TArray<TObjectPtr<UMeshComponent>> GhostComponents;
 };

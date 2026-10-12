@@ -12,7 +12,10 @@
 
 #include "TimelineObjects/TheatreRouteTake.h"
 
+#include "Blocking/TheatreCharacterActivation.h"
+#include "Blocking/TheatreGenAnimBaker.h"
 #include "Blocking/TheatreGenAnimDispatch.h"
+#include "Blocking/TheatreGenAnimEdit.h"
 #include "Containers/Ticker.h"
 #include "Dom/JsonObject.h"
 #include "Dom/JsonValue.h"
@@ -266,6 +269,7 @@ void UTheatreRouteTake::ApplySummary(const TSharedPtr<FJsonObject>& Summary, dou
 
 	// Cleared on every summary; ApplyBakeRecord sets it again for a take that has a record.
 	bHasBakeRange = false;
+	BakeArtifactPath.Reset();
 	SetBaked(false);
 	FillBarSection();
 }
@@ -273,8 +277,10 @@ void UTheatreRouteTake::ApplySummary(const TSharedPtr<FJsonObject>& Summary, dou
 void UTheatreRouteTake::ApplyBakeRecord(const TSharedPtr<FJsonObject>& Bake)
 {
 	bHasBakeRange = false;
+	BakeArtifactPath.Reset();
 	if (Bake.IsValid())
 	{
+		BakeArtifactPath = TheatreRoutePrivate::ReadStringOrEmpty(Bake, TEXT("artifact"));
 		double Start = 0.0, End = 0.0;
 		if (Bake->TryGetNumberField(TEXT("start_frame"), Start) && Bake->TryGetNumberField(TEXT("end_frame"), End) && End >= Start)
 		{
@@ -326,6 +332,11 @@ namespace TheatreRoute
 		bool bRefreshPending = false;
 	};
 	static TMap<UTheatreShots*, FShotRouteRuntime> GRouteShotRuntime;
+
+	/** Bumped by every successful RefreshProjection. A coalesced notice-driven refresh that was scheduled BEFORE another
+	 *  refresh completed reads nothing that refresh did not (it reads USD, which only moved earlier), so it is skipped:
+	 *  an explicit refresh right after a write (the manual Route editor) no longer costs a second get_shot_direction. */
+	static uint32 GRouteRefreshSerial = 0;
 
 	/** `.../sequences/{seq}/{seq}_scene.usda` -> {seq}: /world/{scope} IS /world/{seq} (the GenAnim invariant). */
 	static FString RouteScopeFromStagePath(const FString& StagePath)
@@ -518,6 +529,7 @@ namespace TheatreRoute
 		Shot->RouteTakes = MoveTemp(Rebuilt);
 		UE_LOG(LogTheatreRouteTake, Log, TEXT("route refresh: %d takes, %d hard-state, %d baked, %d skipped, shot=%s"),
 			Shot->RouteTakes.Num(), NumHard, NumBaked, NumSkipped, *ShotId);
+		++GRouteRefreshSerial;
 		Shot->OnRouteTakesChanged.Broadcast();
 		return true;
 	}
@@ -544,8 +556,9 @@ namespace TheatreRoute
 			return;
 		}
 		RT->bRefreshPending = true;
+		const uint32 SerialAtNotice = GRouteRefreshSerial;
 		RT->CoalesceTickHandle = FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda(
-			[WeakShot](float) -> bool
+			[WeakShot, SerialAtNotice](float) -> bool
 			{
 				if (UTheatreShots* TickShot = WeakShot.Get())
 				{
@@ -553,7 +566,10 @@ namespace TheatreRoute
 					{
 						TickRT->bRefreshPending = false;
 					}
-					RefreshProjection(TickShot);
+					if (GRouteRefreshSerial == SerialAtNotice)
+					{
+						RefreshProjection(TickShot);
+					}
 				}
 				return false; // one-shot
 			}), 0.0f);
@@ -643,6 +659,96 @@ namespace TheatreRoute
 		return nullptr;
 	}
 
+	bool ActivateTake(UTheatreShots* Shot, const FString& TakePath, FString& OutError)
+	{
+		OutError.Reset();
+		if (!Shot)
+		{
+			OutError = TEXT("ActivateTake: null shot");
+			return false;
+		}
+
+		// Same rule as the GenAnim gate (TheatreGenAnimTake.cpp): refused while a bake runs, EXCEPT for the baker
+		// activating the take it just baked -- a click mid-bake would otherwise write and save the lay under a
+		// recording on fake time. Works for Route because Route bakes run on the one baker (doc 81 LD-6).
+		{
+			FString LockedWhy;
+			if (TheatreGenAnim::Edit::IsLocked(&LockedWhy))
+			{
+				const UTheatreGenAnimBaker* Baker = GEditor ? GEditor->GetEditorSubsystem<UTheatreGenAnimBaker>() : nullptr;
+				if (!Baker || Baker->GetActiveTakePath() != TakePath)
+				{
+					OutError = FString::Printf(TEXT("ActivateTake: refused: %s"), *LockedWhy);
+					return false;
+				}
+			}
+		}
+		// Refresh BEFORE gating: the bake record may have just changed USD in this tick (the GenAnim lesson).
+		if (!RefreshProjection(Shot))
+		{
+			OutError = FString::Printf(TEXT("ActivateTake: could not refresh the Route take projection before activating %s (see LogTheatreRouteTake)"), *TakePath);
+			return false;
+		}
+		const UTheatreRouteTake* Take = FindTakeByPath(Shot, TakePath);
+		if (!Take)
+		{
+			OutError = FString::Printf(TEXT("ActivateTake: no projected RouteTake at %s"), *TakePath);
+			return false;
+		}
+		if (Take->GetBody() != ETheatreRouteBody::Character)
+		{
+			OutError = FString::Printf(TEXT("ActivateTake: %s has body '%s'; only Character Route takes can be activated (props / cameras are later slices)"),
+				*TakePath, *Take->GetBodyString());
+			return false;
+		}
+		// FRESH only: the Route projection derives no SOLVER_DRIFT tier yet (doc 81 finding F10).
+		if (Take->GetRouteState() != ETheatreRouteTakeState::Fresh)
+		{
+			OutError = FString::Printf(TEXT("ActivateTake: refusing to activate %s in state %s (must be FRESH)"), *TakePath, *Take->GetStateString());
+			return false;
+		}
+		const FString ArtifactPath = Take->GetBakeArtifactPath();
+		if (ArtifactPath.IsEmpty())
+		{
+			OutError = FString::Printf(TEXT("ActivateTake: %s has no bake record (nothing baked yet)"), *TakePath);
+			return false;
+		}
+		const FString CharacterPrimPath = Take->GetRoutePrimPath();
+		if (CharacterPrimPath.IsEmpty())
+		{
+			OutError = FString::Printf(TEXT("ActivateTake: %s has no character prim path"), *TakePath);
+			return false;
+		}
+		if (!FMath::IsNearlyEqual(Take->GetTakeShotStartFrame(), static_cast<double>(Shot->ShotStartFrame.Value), 0.5))
+		{
+			OutError = FString::Printf(
+				TEXT("ActivateTake: %s's shot_start_frame (%.3f) disagrees with %s's ShotStartFrame (%d) -- refusing rather than silently picking one (doc 53 S11.4)"),
+				*TakePath, Take->GetTakeShotStartFrame(), *Shot->ShotName.ToString(), Shot->ShotStartFrame.Value);
+			return false;
+		}
+
+		return TheatreCharacterActivation::ActivateArtifact(Shot, TakePath, CharacterPrimPath, ArtifactPath,
+			[Shot, &TakePath](FString& OutFailure) -> bool
+			{
+				if (!RefreshProjection(Shot))
+				{
+					OutFailure = TEXT("the post-activation refresh failed, so the result cannot be confirmed");
+					return false;
+				}
+				const UTheatreRouteTake* Refreshed = FindTakeByPath(Shot, TakePath);
+				// NOTE (doc 81 F4, slice C2b): Python derives is_active from stage.GetUsedLayers(); until C2b moves it to
+				// the leaf composition query this can report a false negative and roll the activation back.
+				if (!Refreshed || !Refreshed->IsActiveDerived())
+				{
+					OutFailure = TEXT("it does not report active after RefreshProjection");
+					return false;
+				}
+				return true;
+			},
+			[Shot]() { RefreshProjection(Shot); },
+			OutError);
+	}
+
 	// ---- console: verification surface for C1 (no authoring here; create takes with the route atomics) -----------
 
 	static UTheatreShots* CurrentShotForConsole()
@@ -694,9 +800,35 @@ namespace TheatreRoute
 		}
 	}
 
+	static void ActivateCommand(const TArray<FString>& Args)
+	{
+		UTheatreShots* Shot = CurrentShotForConsole();
+		if (!Shot)
+		{
+			return;
+		}
+		if (Args.Num() < 1)
+		{
+			UE_LOG(LogTheatreRouteTake, Warning, TEXT("usage: Theatre.Route.Take.Activate <take_path>"));
+			return;
+		}
+		FString Error;
+		if (ActivateTake(Shot, Args[0], Error))
+		{
+			UE_LOG(LogTheatreRouteTake, Log, TEXT("Route take %s activated (D8)"), *Args[0]);
+		}
+		else
+		{
+			UE_LOG(LogTheatreRouteTake, Warning, TEXT("REFUSED: %s"), *Error);
+		}
+	}
+
 	static FAutoConsoleCommand GRouteListCmd(TEXT("Theatre.Route.Take.List"),
-		TEXT("Lists the current shot's projected Route takes (state, body, slot, sections, Blocking-owned)."),
+		TEXT("Lists the current shot's projected Route takes (state, body, slot, sections, choreoGRAPH-owned)."),
 		FConsoleCommandWithArgsDelegate::CreateStatic(&ListCommand));
+	static FAutoConsoleCommand GRouteActivateCmd(TEXT("Theatre.Route.Take.Activate"),
+		TEXT("Theatre.Route.Take.Activate <take_path>: D8-activates a baked Character Route take (refused with a reason if never baked / not FRESH)."),
+		FConsoleCommandWithArgsDelegate::CreateStatic(&ActivateCommand));
 	static FAutoConsoleCommand GRouteRefreshCmd(TEXT("Theatre.Route.Take.Refresh"),
 		TEXT("Re-reads querylib.get_shot_direction and rebuilds the current shot's Route take projection."),
 		FConsoleCommandWithArgsDelegate::CreateStatic(&RefreshCommand));

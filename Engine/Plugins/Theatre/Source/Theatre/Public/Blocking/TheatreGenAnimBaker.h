@@ -16,6 +16,11 @@
 //
 // The WHOLE EDITOR RUNS ON FAKE TIME while a bake simulates (FApp fixed step): the card must stay locked from
 // OnBakeProgress's first broadcast until OnBakeFinished.
+//
+// Route takes (doc 81 / 82): the SECOND take adapter on this same baker - StartRouteBake. One baker, one Run, so every bake
+// lock (card edits, the agent /exec refusal, ActivateTake's carve-out, the timeline) covers a Route bake too. A Route bake always
+// runs the extended range and its cache also STORES the 5 s before the shot; the GenAnim path is unchanged (its cache starts at
+// the shot's first frame, its record format is the old one).
 // =====================================================================================
 
 #include "CoreMinimal.h"
@@ -76,7 +81,20 @@ public:
 	 */
 	bool StartBake(const FString& TakePrimPath, const FTheatreGenAnimBakeOptions& Options, FString& OutError);
 
+	/**
+	 * Starts a bake of the CHARACTER Route take at TakePath (composed, /world/{scope}/takes/{slotKey}/rt_<8hex>) in the timeline's
+	 * current shot - the second take adapter on this one character baker (doc 81: one baker, so every bake lock covers it).
+	 * Snapshot (querylib.get_route_take) -> refusals -> two-pass solve -> the beat schedule played in authored order -> the
+	 * extended range with the 5 s before the shot STORED in the cache -> animlib.new_route_artifact_path + WriteCache ->
+	 * animlib.record_route_bake -> TheatreRoute::ActivateTake -> [verify]. Every refusal happens here, before anything is written
+	 * or the clock is taken. False + OutError = not started (OnBakeFinished does NOT fire); true = exactly one OnBakeFinished
+	 * follows. The tray's Record button's entry point; console Theatre.Route.Bake. Never reachable from an agent.
+	 */
+	bool StartRouteBake(const FString& TakePath, const FTheatreGenAnimBakeOptions& Options, FString& OutError);
+
 	bool IsBaking() const;
+	/** True while the running bake is a Route take's (StartRouteBake). */
+	bool IsBakingRoute() const;
 	FString GetActiveTakePath() const;
 
 	// ---- Phase F card / timeline-bar progress accessors (doc 55 section 3.4) --------------------------
@@ -97,7 +115,8 @@ public:
 	 *  before that point or when idle. */
 	double GetActivePredictedSeconds() const;
 	/** Run 0's solved, corner-rounded driven polyline (Sims[0].Solve.Solved.DrivenPoints) once the solve
-	 *  has completed. False (Out untouched) before that point or when idle. */
+	 *  has completed. False (Out untouched) before that point, when idle, and during a ROUTE bake (the GenAnim editor draws
+	 *  this; a Route bake's path is not a GenAnim take's - doc 81 finding F9). */
 	bool GetActiveDrivenPolyline(TArray<FVector>& OutPoints) const;
 
 	/**
@@ -127,6 +146,10 @@ private:
 	bool SimCaptureSample(int32 RunIndex, int32 Step, FString& OutAbortReason);
 	/** The per-step body (t = 0 move request, actions, legs, approach, settle, hard cap, progress). bOutDone = run ended. */
 	bool SimStep(int32 RunIndex, int32 Step, float DeltaSeconds, bool& bOutDone, FString& OutAbortReason);
+	/** Route bakes only (a GenAnim run returns true at once): every pre-roll tick; captures the stored pre-roll pose samples of run 0. */
+	bool SimPreRollStep(int32 RunIndex, int32 PreRollStep, FString& OutAbortReason);
+	/** Route bakes: the Finalize phase (measure, timings, reserve, write, record, activate, then the shared verify phases). */
+	bool FinalizeRoute(const TSharedPtr<FTheatreGenAnimBakeRun>& Current);
 	/** S6: RunIndex is the binding's payload (bound at that run's t = 0), not a mirror of the session's run index. */
 	void OnPathFinished(FAIRequestID RequestID, const FPathFollowingResult& Result, int32 RunIndex);
 	void OnCancelEvent(const TCHAR* Why);

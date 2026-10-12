@@ -151,6 +151,10 @@ public:
 	FString GetDisplayName() const { return GetTakeName().IsNone() ? FString() : GetTakeName().ToString(); }
 
 	bool HasBakeRange() const { return bHasBakeRange; }
+	/** get_route_take bake.artifact (absolute, anchored by Python); empty = no bake record. Slice C2a (activation). */
+	FString GetBakeArtifactPath() const { return BakeArtifactPath; }
+	/** The shot's start frame as get_shot_direction reported it when this take was projected. */
+	double GetTakeShotStartFrame() const { return TakeShotStartFrame; }
 	const FTheatreRouteSection& GetBarSection() const { return BarSection; }
 
 private:
@@ -176,6 +180,7 @@ private:
 	double TakeFps = 24.0;
 
 	bool bHasBakeRange = false;
+	FString BakeArtifactPath;
 	FTheatreRouteSection BarSection;
 
 	static ETheatreRouteTakeState DecodeState(const FString& InState, const FString& ContextTakePath);
@@ -203,4 +208,14 @@ namespace TheatreRoute
 	THEATRE_API void OnShotUnloaded(UTheatreShots* Shot);
 
 	THEATRE_API UTheatreRouteTake* FindTakeByPath(const UTheatreShots* Shot, const FString& TakePath);
+
+	/**
+	 * D8 activation of a Route take's baked artifact onto its character (doc 81 section 2.1, slice C2a). Thin caller of
+	 * TheatreCharacterActivation::ActivateArtifact: refuses while a bake runs (except the baker activating the take it
+	 * just baked), refreshes the projection, then requires a Character body, a FRESH state, a bake record whose
+	 * artifact exists, and a shot-start-frame that agrees with the shot. UTheatreGenAnimBaker::StartRouteBake calls it after
+	 * recording a bake (the carve-out above lets the baker activate its own take). Game thread. Console:
+	 * Theatre.Route.Take.Activate <take_path>.
+	 */
+	THEATRE_API bool ActivateTake(UTheatreShots* Shot, const FString& TakePath, FString& OutError);
 }

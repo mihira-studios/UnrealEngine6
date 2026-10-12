@@ -267,6 +267,19 @@ def _bound_arguments(cmd: str, args: list, kwargs: dict) -> dict[str, Any]:
         return {}
 
 
+def _agent_refusal(cmd: str) -> str | None:
+    """A handler module that declares THEATRE_AGENT_REFUSED = "<why>" is user-only: theatre_dispatch_agent refuses
+    it (e.g. animlib.accept_blocking_proposal -- the user accepts a Blocking proposal, never an agent; doc 80 R1).
+    Unknown/ambiguous commands return None here; the real dispatch raises its own error for them."""
+    try:
+        fn = _resolve(cmd)
+    except ValueError:
+        return None
+    module = sys.modules.get(getattr(fn, "__module__", "") or "")
+    reason = getattr(module, "THEATRE_AGENT_REFUSED", None)
+    return str(reason) if reason else None
+
+
 def theatre_dispatch_agent(b64_payload: str) -> str:
     """Entry for callers that are agents (everything arriving over the /exec bridge, i.e. MCP and
     the agent host). Refuses a write to the scene camera cam_<scope> BEFORE dispatching, then calls
@@ -282,6 +295,10 @@ def theatre_dispatch_agent(b64_payload: str) -> str:
     args = payload.get("args") or []
     kwargs = payload.get("kwargs") or {}
     canonical = _canonical_cmd(cmd)
+    refused = _agent_refusal(cmd)
+    if refused:
+        print(f"[theatre_dispatch_agent] {cmd}  refused: {refused}")
+        return f"{REFUSED_PREFIX} {cmd}: {refused}"
     try:
         scene_camera.check(canonical, [args, kwargs])
         if not scene_camera.is_read(canonical):

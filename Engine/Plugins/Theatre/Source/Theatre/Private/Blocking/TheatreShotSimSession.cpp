@@ -9,8 +9,9 @@
 // Every log line below that existed in the baker keeps its exact text and LogTheatreGenAnimBake (declared in
 // TheatreShotSimCommon.h) - the lead greps them.
 //
-// FShotSimRun's S3/S4/S5 fields are live; the "S6 / B3 placeholder" group is still the S2 fields-only skeleton
-// (nothing reads or writes it). Its "Baker.cpp:N" citations are TheatreGenAnimBaker.cpp as of 2026-10-08 (post-S2).
+// B3: Range is FShotSimConfig::Range (the pre-roll is derived from it in Begin; the end / settle / hard cap are the
+// client's to apply with the same range), the dead progress placeholders are deleted, and CompleteSimulation restores
+// the clock itself (doc 76b).
 // =====================================================================================
 
 #include "Blocking/TheatreShotSimSession.h"
@@ -66,8 +67,9 @@ struct FShotSimRun
 	/** The track the post-tick steps (set at its spawn); INDEX_NONE = none yet (run 0 is still waiting to spawn). */
 	int32 ActiveTrack = INDEX_NONE;
 
-	// ---- clock. Engaged in Begin; restored by RestoreClock (the client's StopSimulation, on every exit path and
-	//      BEFORE any file work) or, as a backstop, by End. The FFixedStepClock destructor is the last resort.
+	// ---- clock. Engaged in Begin; restored by RestoreClock - B3: by CompleteSimulation itself on the normal path (after the
+	//      last proxy is destroyed, BEFORE any client file work), else by StopSimulation (the client's abort / cancel / finish
+	//      paths) or, as a backstop, by End. The FFixedStepClock destructor is the last resort.
 	TheatreGenAnimBakeCommon::FFixedStepClock Clock;
 	double Dt = 0.0;
 
@@ -95,19 +97,11 @@ struct FShotSimRun
 	// ---- commit flag: set by the client when its write sequence starts; never cleared for the run's life.
 	bool bCommitted = false;
 
-	// =========================== S6 / B3 placeholders (S2 skeleton, unused) ==================================
-	// ---- range parameters (doc 76 section 6.1). Baker today: PreRollSteps / SettleSteps / HardCapSeconds derived
-	//      at Baker.cpp:904-907 from GPreRollSeconds / GSettle* / R->PredictedSeconds.
-	FShotSimRange Range;
-	// (S5: the spawn-gate / stall-guard state - SpawnWaitFrames, WallStart - is per run, in FShotSimTrack; RunIndex /
-	//  NumRuns are live above. bDeterminism, CompareRoots and DeterminismResult stay the client's: the CVar, the
-	//  comparison and the result fields are what the client records.)
-
-	// ---- progress. Baker: BroadcastProgress :492 (snapshot in the header's LastProgressFraction / Phase), sim
-	//      fraction :1557-1567; StartWall (:330, set :693).
-	float ProgressFraction = -1.0f;
-	FText ProgressPhase;
-	double StartWall = 0.0;
+	// (B3: the S2 placeholder fields are gone - Range is FShotSimConfig::Range, consumed in Begin (pre-roll steps); the
+	//  dead ProgressFraction / ProgressPhase / StartWall are deleted: progress stays the client's (the baker's
+	//  BroadcastProgress, its own StartWall). S5: the spawn-gate / stall-guard state - SpawnWaitFrames, WallStart - is per
+	//  run, in FShotSimTrack; RunIndex / NumRuns are live above. bDeterminism, CompareRoots and DeterminismResult stay the
+	//  client's: the CVar, the comparison and the result fields are what the client records.)
 };
 
 // =====================================================================================================================
@@ -149,6 +143,19 @@ bool UTheatreShotSimSession::Begin(const FShotSimConfig& Config, TSharedRef<ISho
 		OutError = FString::Printf(TEXT("a shot-sim session for %s is already running."), *Run->TakeKey);
 		return false;
 	}
+	// CR2 N3: a generic API refuses bad config up front (each of these failed loudly only further on before).
+	if (!(Config.Dt > 0.0) || !World)
+	{
+		OutError = FString::Printf(TEXT("the shot-sim client passed an invalid config (dt %.6f, world %s)."),
+			Config.Dt, World ? TEXT("set") : TEXT("null"));
+		return false;
+	}
+	FString RangeError;
+	if (!Config.Range.Validate(RangeError))
+	{
+		OutError = FString::Printf(TEXT("the shot-sim client passed an invalid range: %s"), *RangeError);
+		return false;
+	}
 	// (S6: no "missing hook" refusals - IShotSimClient's required hooks are pure virtual, so a client cannot lack one.)
 	if (Config.NumRuns < 1 || Config.NumRuns > FShotSimRecording::MaxTracks)
 	{
@@ -166,7 +173,7 @@ bool UTheatreShotSimSession::Begin(const FShotSimConfig& Config, TSharedRef<ISho
 	NewRun->World = World;
 	NewRun->StageActor = StageActor;
 	NewRun->Client = Client;
-	NewRun->PreRollSteps = Config.PreRollSteps;
+	NewRun->PreRollSteps = Config.Range.ResolveSteps(Config.Dt).PreRollSteps; // B3: legacy = the exact pre-B3 expression
 	NewRun->Phase = EShotSimPhase::AwaitSpawn;
 	NewRun->RunIndex = 0;
 	NewRun->NumRuns = Config.NumRuns;
@@ -332,7 +339,8 @@ void UTheatreShotSimSession::OnWorldPostActorTick(UWorld* World, ELevelTick /*Ti
 		return;
 	}
 	// Held for the call: a client hook can broadcast progress, and a handler that cancels would End this run (End
-	// drops Run) while the skeleton still writes the track. The writes then land in the kept, already-ended run.
+	// drops Run). CR2: after every client hook the skeleton stops if that happened (Run != Keep) - nothing more is
+	// recorded into, or asked of the client for, a run that has already ended.
 	const TSharedPtr<FShotSimRun> Keep = Run;
 	const TSharedPtr<FShotSimRecording> Recording = Keep->Recording;
 	FShotSimTrack& T = Recording->Tracks[Keep->ActiveTrack];
@@ -349,6 +357,10 @@ void UTheatreShotSimSession::OnWorldPostActorTick(UWorld* World, ELevelTick /*Ti
 		}
 		return;
 	}
+	if (Run != Keep)
+	{
+		return;
+	}
 	T.LastTickWall = FPlatformTime::Seconds();
 
 	// STRICT OFF-DT: pre-roll included. The simulation already advanced with this delta - count it and abort.
@@ -363,6 +375,12 @@ void UTheatreShotSimSession::OnWorldPostActorTick(UWorld* World, ELevelTick /*Ti
 	const int32 Step = Tick - (Keep->PreRollSteps - 1); // record step; < 0 = pre-roll, held in place, not recorded
 	if (Step < 0)
 	{
+		// Route bakes: the client may keep pre-roll samples of its own (IShotSimClient::PreRollStep). The default is `return true`
+		// with no side effect, so for a client that does not override it (GenAnim) this tick is the pre-hook `return`.
+		if (!Keep->Client->PreRollStep(Keep->ActiveTrack, Step, AbortReason))
+		{
+			Keep->PendingAbort = AbortReason.IsEmpty() ? FString(TEXT("the shot-sim client refused a pre-roll step.")) : AbortReason;
+		}
 		return;
 	}
 
@@ -371,6 +389,10 @@ void UTheatreShotSimSession::OnWorldPostActorTick(UWorld* World, ELevelTick /*Ti
 	if (!Keep->Client->Sample(Keep->ActiveTrack, Step, Sample, AbortReason))
 	{
 		Keep->PendingAbort = AbortReason;
+		return;
+	}
+	if (Run != Keep)
+	{
 		return;
 	}
 	T.Root.Add(Sample.Root);
@@ -390,6 +412,10 @@ void UTheatreShotSimSession::OnWorldPostActorTick(UWorld* World, ELevelTick /*Ti
 		if (!Keep->Client->CaptureSample(Keep->ActiveTrack, Step, AbortReason))
 		{
 			Keep->PendingAbort = AbortReason.IsEmpty() ? FString(TEXT("the shot-sim client could not capture a pose sample.")) : AbortReason;
+			return;
+		}
+		if (Run != Keep)
+		{
 			return;
 		}
 		++T.NumCapturedSamples;
@@ -477,24 +503,35 @@ bool UTheatreShotSimSession::TickSimulation(const TSharedPtr<FShotSimRun>& Keep)
 		return SpawnTrack(Keep, *World, Now);
 	}
 
-	// Simulating.
-	if (Now - T.LastTickWall > TheatreShotSim::GStallWallSeconds && RunIndex > 0)
-	{
-		return AbandonRerun(Keep, FString::Printf(TEXT("the editor world stopped ticking for %.0fs"), TheatreShotSim::GStallWallSeconds));
-	}
-	if (Now - T.LastTickWall > TheatreShotSim::GStallWallSeconds)
-	{
-		return AbortRun(Keep, FString::Printf(TEXT("the editor world has not ticked for %.0fs (minimised / throttled editor?) - run %d had %d record steps."),
-			TheatreShotSim::GStallWallSeconds, RunIndex, T.Root.Num()));
-	}
+	// Simulating. CR2: Done is checked BEFORE the stall guard - a run the world tick already finished must not be aborted
+	// (or a finished re-run abandoned) because a long pause (breakpoint, modal dialog) fell between that world tick and
+	// this core tick. Only reorders a branch the normal path never takes (it never stalls).
 	if (!T.bDone)
 	{
+		if (Now - T.LastTickWall > TheatreShotSim::GStallWallSeconds && RunIndex > 0)
+		{
+			return AbandonRerun(Keep, FString::Printf(TEXT("the editor world stopped ticking for %.0fs"), TheatreShotSim::GStallWallSeconds));
+		}
+		if (Now - T.LastTickWall > TheatreShotSim::GStallWallSeconds)
+		{
+			return AbortRun(Keep, FString::Printf(TEXT("the editor world has not ticked for %.0fs (minimised / throttled editor?) - run %d had %d record steps."),
+				TheatreShotSim::GStallWallSeconds, RunIndex, T.Root.Num()));
+		}
 		return true;
 	}
 
-	// A run completed.
+	// A run completed. CR2: each client hook below may end the run (a handler that cancels); stop if it did, so a stale
+	// run never drives the client further (its hooks would land on whatever run the client has by then).
 	R.Client->OnTrackDone(RunIndex, Now); // the client's "[run N] done: ..." line (it prints the client's settle step)
+	if (Run != Keep)
+	{
+		return false;
+	}
 	DestroyProxy(R, RunIndex);
+	if (Run != Keep)
+	{
+		return false;
+	}
 	if (RunIndex + 1 < R.NumRuns)
 	{
 		R.RunIndex = RunIndex + 1;
@@ -616,7 +653,15 @@ bool UTheatreShotSimSession::AbandonRerun(const TSharedPtr<FShotSimRun>& Keep, c
 	// already passed every strict check - never an abort of that bake. The client records the result (OnSimulationComplete).
 	const FString Result = FString::Printf(TEXT("re-run ABANDONED: %s"), *Why);
 	UE_LOG(LogTheatreGenAnimBake, Warning, TEXT("  %s"), *Result);
+	// CR2: the abandoned run's PARTIAL track stays in the recording, so the CSV's b_ columns carry it (truncated, no marker
+	// in the file). Say so here, with the row count, rather than change the CSV format (its md5 is the B2 gate).
+	UE_LOG(LogTheatreGenAnimBake, Warning, TEXT("  re-run %d abandoned after %d record steps - the CSV's b_ columns hold that PARTIAL trajectory (rows past it are empty)."),
+		Keep->RunIndex, Keep->Recording->Tracks[Keep->RunIndex].Root.Num());
 	DestroyProxy(*Keep, Keep->RunIndex);
+	if (Run != Keep)
+	{
+		return false;
+	}
 	Keep->PendingAbort.Reset();
 	CompleteSimulation(Keep, Result);
 	return true;
@@ -624,6 +669,14 @@ bool UTheatreShotSimSession::AbandonRerun(const TSharedPtr<FShotSimRun>& Keep, c
 
 void UTheatreShotSimSession::CompleteSimulation(const TSharedPtr<FShotSimRun>& Keep, const FString& RerunAbandoned)
 {
+	// B3 (CR2 finding 5): the session gives the editor its clock back itself, so no client can forget. Every caller has
+	// destroyed the last proxy by now (TickSimulation: DestroyProxy of the final run; AbandonRerun: DestroyProxy of the
+	// re-run), so this is StopSimulation's remaining two steps in its own order (unhook, then restore). Before B3 the
+	// client's finalize did it, one core tick later ("fixed time step restored" was logged from there, first thing in
+	// Finalize); nothing is logged or recorded in between, so the line keeps its place relative to every other line.
+	// RestoreClock acts only while the clock is engaged: the line still appears exactly once per run.
+	UnhookWorldTick();
+	RestoreClock();
 	Keep->Phase = EShotSimPhase::Complete;
 	Keep->Client->OnSimulationComplete(RerunAbandoned);
 }

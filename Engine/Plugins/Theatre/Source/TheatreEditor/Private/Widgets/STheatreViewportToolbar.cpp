@@ -240,7 +240,7 @@ void STheatreViewportToolbar::Construct(const FArguments& InArgs)
 	{
 		TSharedRef<SWidget> BlockingButton = MakeButton(
 			TEXT("Theatre.Icons.GenAnimation"),
-			LOCTEXT("BlockingTooltip", "Blocking mode: direct the shot's cast (needs a shot open in Shot Design)"),
+			LOCTEXT("BlockingTooltip", "choreoGRAPH: direct the shot's cast (needs a shot open in Shot Design)"),
 			FSimpleDelegate::CreateLambda([this]()
 			{
 				OnEnterBlocking.ExecuteIfBound();

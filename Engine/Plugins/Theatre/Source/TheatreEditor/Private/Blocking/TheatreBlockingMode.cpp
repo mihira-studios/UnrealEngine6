@@ -65,7 +65,7 @@ namespace
 
 static FAutoConsoleCommand GTheatreBlockingEnterCmd(
 	TEXT("Theatre.Blocking.Enter"),
-	TEXT("Enter the Blocking mode (needs Shot Design with a shot open). Same as the viewport toolbar's Blocking button."),
+	TEXT("Enter choreoGRAPH (needs Shot Design with a shot open). Same as the viewport toolbar's choreoGRAPH button."),
 	FConsoleCommandDelegate::CreateLambda([]()
 	{
 		if (FTheatreBlockingMode* Mode = FTheatreBlockingMode::Get())
@@ -76,7 +76,7 @@ static FAutoConsoleCommand GTheatreBlockingEnterCmd(
 
 static FAutoConsoleCommand GTheatreBlockingExitCmd(
 	TEXT("Theatre.Blocking.Exit"),
-	TEXT("Leave the Blocking mode (same as the top bar's Close button / Esc)."),
+	TEXT("Leave choreoGRAPH (same as the top bar's Close button / Esc)."),
 	FConsoleCommandDelegate::CreateLambda([]()
 	{
 		if (FTheatreBlockingMode* Mode = FTheatreBlockingMode::Get())
@@ -121,16 +121,16 @@ FText FTheatreBlockingMode::GetEnterBlockedReason() const
 {
 	if (!GetTheatreViewportService())
 	{
-		return LOCTEXT("NoShell", "Blocking mode needs the Theatre shell.");
+		return LOCTEXT("NoShell", "choreoGRAPH needs the Theatre shell.");
 	}
 	if (bActive)
 	{
-		return LOCTEXT("AlreadyActive", "Blocking mode is already open.");
+		return LOCTEXT("AlreadyActive", "choreoGRAPH is already open.");
 	}
 	// Camera and Blocking are mutually exclusive (66 §9A.2): never nest the two snapshots.
 	if (FTheatreCameraConsoleModule::Get().IsConsoleOverlayOpen())
 	{
-		return LOCTEXT("CameraOpen", "Close the Camera Console before entering Blocking mode.");
+		return LOCTEXT("CameraOpen", "Close the Camera Console before entering choreoGRAPH.");
 	}
 	const bool bShotOpen = Host.IsShotDesignMode && Host.IsShotDesignMode()
 		&& !(Host.IsSceneViewActive && Host.IsSceneViewActive())
@@ -138,7 +138,7 @@ FText FTheatreBlockingMode::GetEnterBlockedReason() const
 		&& GetCurrentShot() != nullptr;
 	if (!bShotOpen)
 	{
-		return LOCTEXT("NoShotOpen", "Blocking mode needs Shot Design with a shot open.");
+		return LOCTEXT("NoShotOpen", "choreoGRAPH needs Shot Design with a shot open.");
 	}
 	return FText::GetEmpty();
 }

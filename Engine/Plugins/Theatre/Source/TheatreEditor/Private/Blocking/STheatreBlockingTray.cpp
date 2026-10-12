@@ -2,6 +2,9 @@
 
 #include "STheatreBlockingTray.h"
 
+#include "STheatreBlockingActorTab.h"
+#include "STheatreBlockingProposalPanel.h"
+
 #include "Blocking/TheatreBlockingMode.h"
 
 #include "FTheatreAppStyle.h"
@@ -48,6 +51,10 @@ void STheatreBlockingTray::Construct(const FArguments& /*InArgs*/)
 	FlatStyle = FTheatreAppStyle::MakeFlatButtonStyle(Style.GetColor("Theatre.Colours.ButtonDefault"), BlockingChipHeight * 0.5f);
 
 	Mode->OnStateChanged.AddSP(this, &STheatreBlockingTray::HandleStateChanged);
+
+	// Built once and re-parented by every RebuildBody: it owns the proposal service's observing reference, so it must
+	// outlive a tab switch.
+	ProposalPanel = SNew(STheatreBlockingProposalPanel);
 
 	ChildSlot
 	[
@@ -255,10 +262,9 @@ void STheatreBlockingTray::RebuildBody()
 		}
 		else
 		{
-			// C5's slot: the actor tab (marks row, leg pills, Stop/Walk on pill, details panel).
-			Body = MakePlaceholder(
-				FText::FromString(FTheatreBlockingMode::GetPrimDisplayName(Tab)),
-				LOCTEXT("ActorTabSlot", "ACTOR TAB SLOT (C5): marks row, leg pills, Stop / Walk on pill and details panel plug in here through FTheatreBlockingMode::ActorTabBuilder."));
+			// The manual Route editor: marks row, leg pills, beat stack, Create Route take (STheatreBlockingActorTab). A bound
+			// ActorTabBuilder (a future C5 replacement) still wins over it.
+			Body = SNew(STheatreBlockingActorTab).PrimPath(Tab);
 		}
 	}
 
@@ -267,7 +273,20 @@ void STheatreBlockingTray::RebuildBody()
 		Actions = Mode->HeaderActionsBuilder.Execute(Tab);
 	}
 
-	BodyHost->SetContent(Body);
+	// The proposal strip (collapsed when the shot has no open proposal) sits above the tab body.
+	BodyHost->SetContent(
+		SNew(SVerticalBox)
+		+ SVerticalBox::Slot()
+		.AutoHeight()
+		.Padding(FMargin(0.f, 0.f, 0.f, 6.f))
+		[
+			ProposalPanel.IsValid() ? StaticCastSharedRef<SWidget>(ProposalPanel.ToSharedRef()) : SNullWidget::NullWidget
+		]
+		+ SVerticalBox::Slot()
+		.FillHeight(1.f)
+		[
+			Body
+		]);
 	if (HeaderActionsHost.IsValid())
 	{
 		HeaderActionsHost->SetContent(Actions);

@@ -14,7 +14,7 @@
 //   * the undo barrier (pushed in Begin, popped exactly once in End),
 //   * the commit flag (MarkCommitted / RefuseCancelIfCommitted) and the deferred-abort slot (SetPendingAbort ...).
 //
-// B2 slice S4 (this state): the session also OWNS the world post-tick SKELETON (doc 76 section 3.2) - the strict
+// B2 slice S4: the session also OWNS the world post-tick SKELETON (doc 76 section 3.2) - the strict
 // off-dt accounting, the world-tick / record-step counter, the pre-roll skip, the per-step root / speed / gait /
 // leg arrays, the sample-alignment assert and the per-step root CSV - in an FShotSimRecording the client shares.
 // The character work inside a record step stays client-side, called back in the PRE-S4 ORDER (see
@@ -22,7 +22,7 @@
 // -> Step. That is four hooks, not the single Step callback doc 76 section 6.1 sketched: since P3 the capture gate
 // sits between the pre-roll skip and the record, and the recorded values are the driver's, so one callback after
 // the skeleton would reorder the post-tick (doc 76 section 4.2 items 7/8).
-// B2 slice S5 (this state): the session also OWNS the simulation phases of the core tick (doc 76 section 3.2,
+// B2 slice S5: the session also OWNS the simulation phases of the core tick (doc 76 section 3.2,
 // "AwaitSpawn / Simulating are session"): the deferred-abort consumer, the spawn gate (spawn on the first core tick
 // already on the fixed step), the RNG seed immediately before the spawn, the GAllowActorScriptExecutionInEditor
 // window around it, the live-proxy check, the forced LOD / forced gait set before the first world tick, the stall
@@ -32,7 +32,10 @@
 // the S4 way - see IShotSimClient for each hook and why it exists. The client's CoreTick now runs only once the
 // simulation is complete (GenAnim: finalize / write / record / activate / verify, doc 76 section 6.2: adapter-side
 // until Route C2).
-// B2 slice S6 (this state): adapter hygiene, no behaviour change. The 11 client TFunctions + the CoreTick delegate are
+// B3 (this state, on top of S6): the sim range is a real parameter (FShotSimConfig::Range, types in TheatreShotSimCommon.h;
+// design doc 76b) - the session derives the pre-roll from it, the client applies the end / settle / hard cap with the same
+// range; and the session restores the clock itself in CompleteSimulation (no client can leave the editor on fake time).
+// B2 slice S6: adapter hygiene, no behaviour change. The 11 client TFunctions + the CoreTick delegate are
 // one abstract class, IShotSimClient (required hooks pure virtual; Begin's two "no hooks" refusals are gone with them),
 // the run parameters are FShotSimConfig, the per-step hooks receive the RunIndex they step (the baker's Phase /
 // RunIndex mirrors are removed), the unused Finalize placeholder is gone (TickAfterSimulation is the post-simulation
@@ -137,31 +140,6 @@ struct FShotSimRecording
 	FString WriteRootCsv() const;
 };
 
-/**
- * S2 PLACEHOLDER (doc 76 section 6.1, "Range as parameters from day one"). Each rule has ONE value today - the
- * legacy N=1 behaviour the baker runs now - so S3/S4 can thread the parameter through without deciding B3's
- * semantics here. B3 adds the new values and flips the defaults; adding an enumerator is a two-way door.
- */
-enum class EShotSimSettleRule : uint8
-{
-	/** Baker.cpp:1533-1547: after the GOAL action, ground speed < GSettleSpeedCmS for GSettleSeconds; end on the next stage frame. */
-	LegacyCharacterGoalSettle,
-};
-
-enum class EShotSimHardCapRule : uint8
-{
-	/** Baker.cpp:907 (2 x predicted + 10 s) checked at :1549-1556 - an ABORT, samples discarded. */
-	LegacyAbortAtTwicePredictedPlus10,
-};
-
-struct FShotSimRange
-{
-	/** Baker.cpp:904 derives PreRollSteps from this. Defaults to the existing constant, not a new literal. */
-	double PreRollSeconds = TheatreShotSim::GPreRollSeconds;
-	EShotSimSettleRule SettleRule = EShotSimSettleRule::LegacyCharacterGoalSettle;
-	EShotSimHardCapRule HardCapRule = EShotSimHardCapRule::LegacyAbortAtTwicePredictedPlus10;
-};
-
 /** S5: what the client's Spawn reports next to the proxy it returns. */
 struct FShotSimSpawned
 {
@@ -177,8 +155,14 @@ struct FShotSimConfig
 {
 	/** Fixed step, seconds (baker: 1 / (fps x GSubsteps)). Begin engages the clock at exactly this value. */
 	double Dt = 0.0;
-	/** S4: pre-roll world ticks held in place before record step 0: Step = Tick - (PreRollSteps - 1). */
-	int32 PreRollSteps = 0;
+	/**
+	 * B3: the sim range (was only a placeholder inside the session's run; nothing could set it - CR2). The session derives
+	 * the pre-roll from it (Range.ResolveSteps(Dt).PreRollSteps: world ticks held in place before record step 0,
+	 * Step = Tick - (PreRollSteps - 1); the former Config.PreRollSteps is gone, one source of truth). The END of the range is
+	 * the client's to apply - its settle predicate is the client's driver state - by resolving the SAME range against the
+	 * SAME Dt (FShotSimRange::ResolveSteps / ResolveEndStep / HardCapReached). Default = FShotSimRange::Legacy().
+	 */
+	FShotSimRange Range;
 	/** S5: 1 = the bake only, 2 = plus the root-determinism re-run (Tracks[1]). Begin refuses anything else. */
 	int32 NumRuns = 1;
 	/** Display key for the session's own log lines. For GenAnim this is the take prim path; the baker's
@@ -195,7 +179,9 @@ struct FShotSimConfig
  *
  * Per-step hooks run INSIDE the world post-tick, in this order, at most once each per tick (see
  * UTheatreShotSimSession::OnWorldPostActorTick): TickGate -> Sample -> CaptureSample -> Step. Any of them may abort: the
- * reason goes into the deferred-abort slot and the tick ends there; nothing is ever torn down inside the world tick.
+ * reason goes into the deferred-abort slot and the tick ends there - the SESSION never tears down inside the world tick.
+ * (A client hook can: Step's progress broadcast -> a handler that cancels -> the client's StopSimulation -> DestroyActor,
+ * all inside the post-tick. The session tolerates it - it holds its run and stops after any hook that ended it - CR2.)
  * RunIndex = the track being stepped (0 = the bake, 1 = the determinism re-run). S6: passed in, so the client keeps no
  * mirror of the session's run index.
  *
@@ -229,6 +215,11 @@ public:
 	virtual bool CaptureSample(int32 /*RunIndex*/, int32 /*RecordStep*/, FString& /*OutAbortReason*/) { return false; }
 	/** Last: the per-step body of record step Step (>= 0; pre-roll never reaches it). */
 	virtual EShotSimStepResult Step(int32 RunIndex, int32 RecordStep, float DeltaSeconds, FString& OutAbortReason) = 0;
+	/** Route bakes (doc 81 / the Route-bakes slice): every PRE-ROLL world tick (PreRollStep < 0, after the off-dt accounting and the
+	 *  tick count, where the skeleton used to just return). Nothing is recorded into the track for a pre-roll step; the client may
+	 *  keep its own samples (the Route cache stores the 5 s before the shot). False = abort with OutAbortReason. Default true and no
+	 *  side effect: a client that does not override it (GenAnim) runs exactly the pre-hook statement sequence. */
+	virtual bool PreRollStep(int32 /*RunIndex*/, int32 /*PreRollStep*/, FString& /*OutAbortReason*/) { return true; }
 
 	// ---- run hooks (S5) --------------------------------------------------------------------------------------------
 	/** On the spawn frame (gate passed, world valid), BEFORE the RNG seed: run RunIndex begins. Baker: run 1 re-SOLVES
@@ -296,12 +287,16 @@ public:
 	/**
 	 * S5: the baker's StopSimulation, now the session's - unhook the world post-tick -> destroy every track's proxy
 	 * (client ReleaseProxy first, then forced gait -1, then DestroyActor) -> restore the clock (logs "fixed time step
-	 * restored ..."). In that order; idempotent. The client calls it on every exit path BEFORE any file work.
+	 * restored ..."). In that order; idempotent. B3: the NORMAL path no longer needs the client to call it - the session
+	 * itself unhooks and restores the clock in CompleteSimulation, right after the last proxy is destroyed (CR2 finding 5:
+	 * no client can leave the editor on fake time), so the client's finalize call is a no-op. The client still calls it on
+	 * its abort / cancel / finish paths (the simulation may not have completed).
 	 */
 	void StopSimulation();
-	/** Removes the post-tick registration. Idempotent. First step of StopSimulation. */
+	/** Removes the post-tick registration. Idempotent. First step of StopSimulation (and of CompleteSimulation, B3). */
 	void UnhookWorldTick();
-	/** Restores FApp's fixed step and logs "fixed time step restored ...". Idempotent. Last step of StopSimulation. */
+	/** Restores FApp's fixed step and logs "fixed time step restored ..." (exactly once per run: it acts only while the
+	 *  clock is engaged). Idempotent. Last step of StopSimulation and of CompleteSimulation (B3). */
 	void RestoreClock();
 	/**
 	 * Terminal release, the baker's Finish order: (StopSimulation - a no-op after the client's own) -> unbind the
@@ -337,7 +332,8 @@ private:
 	bool AbortRun(const TSharedPtr<FShotSimRun>& Keep, const FString& Why);
 	/** S5: the determinism re-run is a DIAGNOSTIC - a failure in it is a warning, never an abort. Always true. */
 	bool AbandonRerun(const TSharedPtr<FShotSimRun>& Keep, const FString& Why);
-	/** S5: the simulation is over; the client's TickAfterSimulation runs from the next core tick. */
+	/** S5: the simulation is over; the client's TickAfterSimulation runs from the next core tick. B3: first unhooks the world
+	 *  tick and restores the clock (every proxy is already destroyed by then), before the client hears of it. */
 	void CompleteSimulation(const TSharedPtr<FShotSimRun>& Keep, const FString& RerunAbandoned);
 	/** S5: one track's proxy teardown (the baker's DestroySimProxy). */
 	void DestroyProxy(FShotSimRun& InRun, int32 TrackIndex);

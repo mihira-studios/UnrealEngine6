@@ -23,8 +23,25 @@
 
 DEFINE_LOG_CATEGORY(LogTheatreGenAnimBake);
 
+// B3. Excluded BY NAME from ComputeSolverFingerprint's CVar enumeration below: with it in, the new CVar's mere existence
+// would add a line to every take's fingerprint and flip every pre-B3 take to SOLVER_DRIFT. The extended range is
+// fingerprinted instead by an appended "range=" part that exists ONLY when the CVar is 0.
+static TAutoConsoleVariable<int32> CVarGenAnimBakeLegacyRange(
+	TEXT("Theatre.GenAnim.Bake.LegacyRange"), 1,
+	TEXT("1 (default) = the pre-B3 sim range: 0.5 s pre-roll, end on the GOAL settle, ABORT at 2 x predicted + 10 s. ")
+	TEXT("0 = the extended range (doc 75 B3 / doc 76b): 5 s unrecorded pre-roll, end at max(shot last frame + 5 s, settle), ")
+	TEXT("hard cap at last + 15 s (the sim ends and the take gets a warning - but a character that has not reached its GOAL by then ABORTS the bake, until slice B3b). ")
+	TEXT("Extended needs a 24 fps stage (UTheatreShots::EndFrame is computed at 24 fps). The take's fingerprint differs under 0, so flipping the default ")
+	TEXT("shows every take baked under the other value as SOLVER_DRIFT."),
+	ECVF_Default);
+
 namespace TheatreShotSim
 {
+	bool UseLegacyRange()
+	{
+		return CVarGenAnimBakeLegacyRange->GetInt() != 0; // any thread, like the fingerprint's other CVar reads (CR2 top-up #6)
+	}
+
 	void Say(ELogVerbosity::Type Verbosity, const FString& Line)
 	{
 		switch (Verbosity)
@@ -102,7 +119,8 @@ namespace TheatreGenAnim
 			{
 				return;
 			}
-			if (N.Equals(TEXT("Theatre.GenAnim.Bake.VerifyRootDeterminism"), ESearchCase::IgnoreCase))
+			if (N.Equals(TEXT("Theatre.GenAnim.Bake.VerifyRootDeterminism"), ESearchCase::IgnoreCase)
+				|| N.Equals(TEXT("Theatre.GenAnim.Bake.LegacyRange"), ESearchCase::IgnoreCase)) // B3: see CVarGenAnimBakeLegacyRange
 			{
 				return;
 			}
@@ -162,6 +180,11 @@ namespace TheatreGenAnim
 		else
 		{
 			Parts.Add(TEXT("driver=None"));
+		}
+		// B3: LAST, and only under the extended range, so the legacy string stays byte-identical to every pre-B3 take's.
+		if (!UseLegacyRange())
+		{
+			Parts.Add(FString::Printf(TEXT("range=ext/%.9g/%.9g/%.9g"), GRangePreRollSeconds, GRangePostRollSeconds, GRangeHardCapAfterLastSeconds));
 		}
 		return FString::Join(Parts, TEXT(";"));
 	}

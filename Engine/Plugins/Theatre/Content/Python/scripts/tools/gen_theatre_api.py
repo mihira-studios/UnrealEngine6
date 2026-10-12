@@ -375,6 +375,8 @@ def _build_tools_doc() -> dict:
         fn = getattr(module, name, None)
         if not callable(fn):
             continue
+        if getattr(module, "THEATRE_AGENT_REFUSED", None):
+            continue    # user-only handler: theatre_dispatch_agent refuses it, so it is no agent tool
         try:
             tools.append(_build_tool(fn, lib, name))
         except Exception as e:

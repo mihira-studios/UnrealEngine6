@@ -954,6 +954,34 @@
       "x-lib": "animlib"
     },
     {
+      "name": "drop_blocking_proposal_ops",
+      "description": "Remove ops (by `seq`, as listed in the proposal view's `ops`) from the open Blocking proposal. Ops that use a\nhandle created by a dropped op are dropped with it (listed under `also_dropped`). Refused, with nothing dropped,\nif what remains would not replay. This is also how a BROKEN proposal (an op that no longer applies after an\nedit outside the proposal) is mended. Writes nothing.\n\nArgs:\n    stage_path: SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered.\n    shot:       Shot id, e.g. 'sh001'.\n    seqs:       Op sequence numbers to drop, e.g. [3, 4].\n\nReturns:\n    The proposal view plus {\"dropped\": [seq], \"also_dropped\": [seq]}.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "shot": {
+            "type": "string"
+          },
+          "seqs": {
+            "type": "array",
+            "items": {
+              "type": "integer"
+            }
+          }
+        },
+        "required": [
+          "stage_path",
+          "shot",
+          "seqs"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "animlib"
+    },
+    {
       "name": "get_active_take",
       "description": "A take is \"active\" if its relative path sits in layout_layer's subLayerPaths\nAND lives in a takes/{prim_name}/ directory.\n\nMatches both take layouts, because the substring test is agnostic to what\nfollows the prim name:\n\n* nested \u2014 `{shot_root}/takes/{prim_name}/{prefix}/{prefix}_vNNN/{file}.usda`,\n  written by `save_animation` (vcam/controller) and\n  `create_camera_anim_take` (dcc), which reaches the layout as e.g.\n  `../../../takes/camera1/dcc/dcc_v001/sq01_sh010_camera1_dcc_v001.usda`.\n* flat \u2014 `{layout_dir}/takes/{prim_name}/{file}.usda`, from `create_anim_take`.\n\nThe trailing slash on the probe is load-bearing: without it `camera1` would\nalso match `camera10`.\n\nWhen several of a prim's takes are sublayered at once, returns the\nSTRONGEST \u2014 i.e. the one whose opinions actually win. `subLayerPaths` is\nordered strongest-first (index 0 is the strongest layer, which is precisely\nwhy `activate_take` inserts there), verified empirically against USD 25.05,\nso iterating in order and returning the first hit yields the strongest match.\n\nReturns the absolute take path or None.",
       "parameters": {
@@ -1148,6 +1176,1426 @@
       "x-lib": "animlib"
     },
     {
+      "name": "open_blocking_proposal",
+      "description": "Open the shot's Blocking proposal: an in-memory list of block edits (Route marks / beats / events, new character\ntakes, moments, groups, places) that the USER accepts or rejects as a whole in the Blocking tray. Nothing is\nwritten to disk or to the take sheet until the user accepts. One open proposal per shot.\n\nAdd edits with the `animlib.propose_*` ops (one per Route / direction atomic, same arguments minus `save`), read\nthe proposal (change list, proposed marks, integrity) with querylib.get_blocking_proposal, preview timing with\nquerylib.preview_blocking_proposal, withdraw it with animlib.reject_blocking_proposal. You cannot accept it: the\nuser does.\n\nArgs:\n    stage_path: SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered.\n    shot:       Shot id, e.g. 'sh001'.\n    summary:    One line for the tray, e.g. 'Bro walks to the door, waits, runs to the car'.\n    replace:    False (default) = an already-open proposal is returned as-is (`reused: true`). True = it is\n                discarded (nothing of it was written) and a new, empty one is opened.\n\nReturns:\n    The proposal view (as querylib.get_blocking_proposal) plus {\"reused\": bool}.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "shot": {
+            "type": "string"
+          },
+          "summary": {
+            "type": "string",
+            "default": ""
+          },
+          "replace": {
+            "type": "boolean",
+            "default": false
+          }
+        },
+        "required": [
+          "stage_path",
+          "shot"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "animlib"
+    },
+    {
+      "name": "propose_add_moment_exchange",
+      "description": "PROPOSAL op -- records `animlib.add_moment_exchange` in the shot's OPEN Blocking proposal. NOTHING is written: the user\naccepts or rejects the whole proposal in the Blocking tray (open one first with animlib.open_blocking_proposal).\n\nThe call is replayed through the real `animlib.add_moment_exchange` in memory together with every earlier op of the proposal, so it\nis refused here exactly when that write would be refused -- and then it is NOT recorded. Character takes only (R4).\nThere is no `save` argument.\n\nHANDLES: things this proposal creates (takes, marks, beats, events, moments, places, groups) are re-minted on every\nreplay. The response's `handle` (e.g. @take1, @mark2, @place1, @moment1) names the new thing; use it in later ops\nwherever its id / name / take_path / take_id goes (`place:@place1` works as a beat target). The ids inside `result`\nare transient and are refused as input.\n\nReturns {proposal_id, revision, seq, handle, op, result (the real atomic's return, from the replay), integrity,\naccept_ready, accept_blockers, changes, note}.\n\n-------- animlib.add_moment_exchange (the real atomic; its `save` and its Returns do not apply here) --------\nAppend an exchange `x###` to a moment. `role_map` maps participant names (as shown in the moment view,\n'p0', 'p1', ...) to the role each plays in THIS exchange, so a fight can swap attacker and victim per\nexchange. Per-exchange preferences are optional (unauthored = the moment's). Intent only: no asset,\nvariant or timing field exists. Writes ONLY the direction file.\n\nArgs:\n    stage_path:          SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered.\n    shot:                Shot id, e.g. 'sh001'.\n    moment_id:           The moment's GUID.\n    kind:                talk | faceEachOther | shove | takedown | tackle | fight.\n    role_map:            {\"p0\": \"attacker\", \"p1\": \"victim\"}.\n    preferred_direction: auto | front | back | left | right.\n    preferred_entry:     auto | stand | walk | run.\n    save:                True = write the direction file now. False = author in memory only.\n\nReturns:\n    The moment view (see create_moment) plus {\"exchange_name\": \"x###\"}.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "shot": {
+            "type": "string"
+          },
+          "moment_id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "role_map": {
+            "type": "object"
+          },
+          "preferred_direction": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "preferred_entry": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "stage_path",
+          "shot",
+          "moment_id",
+          "kind",
+          "role_map"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "animlib"
+    },
+    {
+      "name": "propose_add_moment_participant",
+      "description": "PROPOSAL op -- records `animlib.add_moment_participant` in the shot's OPEN Blocking proposal. NOTHING is written: the user\naccepts or rejects the whole proposal in the Blocking tray (open one first with animlib.open_blocking_proposal).\n\nThe call is replayed through the real `animlib.add_moment_participant` in memory together with every earlier op of the proposal, so it\nis refused here exactly when that write would be refused -- and then it is NOT recorded. Character takes only (R4).\nThere is no `save` argument.\n\nHANDLES: things this proposal creates (takes, marks, beats, events, moments, places, groups) are re-minted on every\nreplay. The response's `handle` (e.g. @take1, @mark2, @place1, @moment1) names the new thing; use it in later ops\nwherever its id / name / take_path / take_id goes (`place:@place1` works as a beat target). The ids inside `result`\nare transient and are refused as input.\n\nReturns {proposal_id, revision, seq, handle, op, result (the real atomic's return, from the replay), integrity,\naccept_ready, accept_blockers, changes, note}.\n\n-------- animlib.add_moment_participant (the real atomic; its `save` and its Returns do not apply here) --------\nAdd one participant to a moment and insert its `moment` chip into that take's route file at `mark`\n(position `index` among the mark's beats; default the end). Refused while the moment is LINK_BROKEN\n(repair first), if the take already takes part, if `slot` is missing from the place or already taken,\nif `group_ref` names no group, or if the take cannot hold the chip (Character takes only; the take's own\nvalidator decides). Write order: direction file first, then the route file. A failure after the first\nwrite raises LINK_BROKEN.\n\nArgs:\n    stage_path: SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered.\n    shot:       Shot id, e.g. 'sh001'.\n    moment_id:  The moment's GUID.\n    take_path:  Composed take path '/world/{scope}/takes/{slotKey}/rt_<8hex>'.\n    role:       The participant's role token, e.g. 'attacker'.\n    slot:       Index of the place slot this participant occupies.\n    mark:       Mark whose beat stack receives the chip, e.g. 'm002'.\n    index:      Position among that mark's beats (0..count); default end.\n    group_ref:  Optional groupId of a group filling this role.\n    save:       True = write the files now. False = author in memory only.\n\nReturns:\n    The moment view (see create_moment) plus {\"participant_name\": \"pN\"}.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "shot": {
+            "type": "string"
+          },
+          "moment_id": {
+            "type": "string"
+          },
+          "take_path": {
+            "type": "string"
+          },
+          "role": {
+            "type": "string"
+          },
+          "slot": {
+            "type": "integer"
+          },
+          "mark": {
+            "type": "string"
+          },
+          "index": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "default": null
+          },
+          "group_ref": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "stage_path",
+          "shot",
+          "moment_id",
+          "take_path",
+          "role",
+          "slot",
+          "mark"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "animlib"
+    },
+    {
+      "name": "propose_add_route_beat",
+      "description": "PROPOSAL op -- records `animlib.add_route_beat` in the shot's OPEN Blocking proposal. NOTHING is written: the user\naccepts or rejects the whole proposal in the Blocking tray (open one first with animlib.open_blocking_proposal).\n\nThe call is replayed through the real `animlib.add_route_beat` in memory together with every earlier op of the proposal, so it\nis refused here exactly when that write would be refused -- and then it is NOT recorded. Character takes only (R4).\nThere is no `save` argument.\n\nHANDLES: things this proposal creates (takes, marks, beats, events, moments, places, groups) are re-minted on every\nreplay. The response's `handle` (e.g. @take1, @mark2, @place1, @moment1) names the new thing; use it in later ops\nwherever its id / name / take_path / take_id goes (`place:@place1` works as a beat target). The ids inside `result`\nare transient and are refused as input.\n\nReturns {proposal_id, revision, seq, handle, op, result (the real atomic's return, from the replay), integrity,\naccept_ready, accept_blockers, changes, note}.\n\n-------- animlib.add_route_beat (the real atomic; its `save` and its Returns do not apply here) --------\nAdd one beat to a Character mark. A beat is what a Character does while it waits at a mark; a\nCharacter's time at a mark is the sum of its beats (it has no holdSeconds). Beats may sit on the\nSTART mark (the character stands on it at the first frame and the run-up is empty).\n\nKinds (v1):\n  idle        needs duration_seconds unless elastic or until_shot_end.\n  turn        EXACTLY ONE of turn_degrees (relative, + = right), face_direction (absolute, a\n              HORIZONTAL UE direction [x, y, 0]) or target (prim path or 'place:<placeId>').\n  lookAround  optional duration_seconds.\n  sitOn       needs place_ref + place_slot (the seat slot).\n  standUp     optional duration_seconds.\n  lookAt      needs target. DISABLED until spike S4: it is stored, the take view lists it under\n              `disabled_beats` with the reason, and the planner will not bake it.\nA `moment` chip is NOT created here: the moment atomics own it (refused).\n\nelastic absorbs slack (any beat, any mark; slack is split in proportion to authored durations).\nuntil_shot_end (runs through the end of the SIM range, post-roll included) is valid ONLY on the\nfinal beat of the GOAL mark (the last mark, not START, not walkOn). They are mutually exclusive,\nand until_shot_end excludes duration_seconds. Adding a beat after an until_shot_end beat is refused. provider / variant pin the montage provider; unauthored = resolved by\nselectors. Beats are refused on a Prop/Camera take, and on a last mark with endBehavior walkOn.\nThe whole take is validated before any byte changes. Writes ONLY the route file; with save=False\nnothing is written to disk.\n\nArgs:\n    stage_path:       SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered.\n    shot:             Shot id, e.g. 'sh001'.\n    take_path:        Composed take path '/world/{scope}/takes/{slotKey}/rt_<8hex>'.\n    mark_name:        e.g. 'm002'.\n    kind:             idle | turn | lookAround | sitOn | standUp | lookAt.\n    duration_seconds: > 0; unauthored = the provider's natural length.\n    elastic:          True marks the beat elastic (False = not elastic).\n    until_shot_end:   True = through the end of the sim range.\n    turn_degrees:     turn only, relative degrees.\n    face_direction:   turn only, horizontal UE direction (normalised for you; never projected).\n    target:           turn / lookAt: a prim path under /world/{scope}/ or 'place:<placeId>'.\n    place_ref:        sitOn only: the seat's place id.\n    place_slot:       sitOn only: the seat's slot index.\n    provider:         Optional provider pin.\n    variant:          Optional variant pin.\n    index:            Position in the mark's beat order (0..count); default append.\n    save:             True = write the route file now. False = author in memory only.\n\nReturns:\n    The updated take view plus {\"beat_name\": <new beat>}.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "shot": {
+            "type": "string"
+          },
+          "take_path": {
+            "type": "string"
+          },
+          "mark_name": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "duration_seconds": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "default": null
+          },
+          "elastic": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "default": null
+          },
+          "until_shot_end": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "default": null
+          },
+          "turn_degrees": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "default": null
+          },
+          "face_direction": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "number"
+            },
+            "default": null
+          },
+          "target": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "place_ref": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "place_slot": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "default": null
+          },
+          "provider": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "variant": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "index": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "stage_path",
+          "shot",
+          "take_path",
+          "mark_name",
+          "kind"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "animlib"
+    },
+    {
+      "name": "propose_add_route_event",
+      "description": "PROPOSAL op -- records `animlib.add_route_event` in the shot's OPEN Blocking proposal. NOTHING is written: the user\naccepts or rejects the whole proposal in the Blocking tray (open one first with animlib.open_blocking_proposal).\n\nThe call is replayed through the real `animlib.add_route_event` in memory together with every earlier op of the proposal, so it\nis refused here exactly when that write would be refused -- and then it is NOT recorded. Character takes only (R4).\nThere is no `save` argument.\n\nHANDLES: things this proposal creates (takes, marks, beats, events, moments, places, groups) are re-minted on every\nreplay. The response's `handle` (e.g. @take1, @mark2, @place1, @moment1) names the new thing; use it in later ops\nwherever its id / name / take_path / take_id goes (`place:@place1` works as a beat target). The ids inside `result`\nare transient and are refused as input.\n\nReturns {proposal_id, revision, seq, handle, op, result (the real atomic's return, from the replay), integrity,\naccept_ready, accept_blockers, changes, note}.\n\n-------- animlib.add_route_event (the real atomic; its `save` and its Returns do not apply here) --------\nAdd a traversal event to the leg INTO `mark_name`: the Character crosses `obstacle_path` with a\nvault / hurdle / mantle montage. Events are Character-only and never on the START mark (no leg\nleads into it). `climb` is not offered.\n\nWhere the leg crosses the obstacle is DERIVED by the planner from the leg and the obstacle, so by\ndefault NOTHING about the crossing is stored. A director may PIN the crossing for the rare case where\nthe exact spot matters: pass BOTH cross_point and cross_direction (neither alone). If the leg later no\nlonger crosses the obstacle the event is invalid; it is never silently kept at a stale point.\nprovider / variant optionally pin the montage. The whole take is validated before any byte changes.\nWrites ONLY the route file; with save=False nothing is written to disk.\n\nArgs:\n    stage_path:      SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered.\n    shot:            Shot id, e.g. 'sh001'.\n    take_path:       Composed take path '/world/{scope}/takes/{slotKey}/rt_<8hex>'.\n    mark_name:       The leg's destination mark, e.g. 'm003'.\n    kind:            vault | hurdle | mantle.\n    obstacle_path:   Required. The obstacle prim, under /world/{scope}/.\n    provider:        Optional provider pin.\n    variant:         Optional variant pin.\n    cross_point:     Pin only: [x, y, z] UE world cm where the root crosses.\n    cross_direction: Pin only: HORIZONTAL UE direction [x, y, 0] of travel across the obstacle.\n    index:           Position in the mark's event order (0..count); default append.\n    save:            True = write the route file now. False = author in memory only.\n\nReturns:\n    The updated take view plus {\"event_name\": <new event>}.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "shot": {
+            "type": "string"
+          },
+          "take_path": {
+            "type": "string"
+          },
+          "mark_name": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "obstacle_path": {
+            "type": "string"
+          },
+          "provider": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "variant": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "cross_point": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "number"
+            },
+            "default": null
+          },
+          "cross_direction": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "number"
+            },
+            "default": null
+          },
+          "index": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "stage_path",
+          "shot",
+          "take_path",
+          "mark_name",
+          "kind",
+          "obstacle_path"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "animlib"
+    },
+    {
+      "name": "propose_add_route_mark",
+      "description": "PROPOSAL op -- records `animlib.add_route_mark` in the shot's OPEN Blocking proposal. NOTHING is written: the user\naccepts or rejects the whole proposal in the Blocking tray (open one first with animlib.open_blocking_proposal).\n\nThe call is replayed through the real `animlib.add_route_mark` in memory together with every earlier op of the proposal, so it\nis refused here exactly when that write would be refused -- and then it is NOT recorded. Character takes only (R4).\nThere is no `save` argument.\n\nHANDLES: things this proposal creates (takes, marks, beats, events, moments, places, groups) are re-minted on every\nreplay. The response's `handle` (e.g. @take1, @mark2, @place1, @moment1) names the new thing; use it in later ops\nwherever its id / name / take_path / take_id goes (`place:@place1` works as a beat target). The ids inside `result`\nare transient and are refused as input.\n\nReturns {proposal_id, revision, seq, handle, op, result (the real atomic's return, from the replay), integrity,\naccept_ready, accept_blockers, changes, note}.\n\n-------- animlib.add_route_mark (the real atomic; its `save` and its Returns do not apply here) --------\nAppend a new mark to a Route take; it becomes the last mark.\n\nOnly the position is authored; every other field is unauthored (use\nset_route_mark). Mark names are `m%03d` from the take's single shared serial\ncounter -- monotonic, never reused, never renamed. If the current last mark\ncarries an endBehavior (valid on the last mark only), the append is REFUSED:\nclear it first with set_route_mark(clear=[\"end_behavior\"]). Writes ONLY the\ntake's route file; with save=False nothing is written to disk.\n\nArgs:\n    stage_path: SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered.\n    shot:       Shot id, e.g. 'sh001'.\n    take_path:  Composed take path '/world/{scope}/takes/{slotKey}/rt_<8hex>'.\n    location:   [x, y, z] UE world cm, Z-up.\n    save:       True = write the route file now. False = author in memory only.\n\nReturns:\n    The updated take view plus {\"mark_name\": <new mark>}.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "shot": {
+            "type": "string"
+          },
+          "take_path": {
+            "type": "string"
+          },
+          "location": {
+            "type": "array",
+            "items": {
+              "type": "number"
+            }
+          }
+        },
+        "required": [
+          "stage_path",
+          "shot",
+          "take_path",
+          "location"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "animlib"
+    },
+    {
+      "name": "propose_create_group",
+      "description": "PROPOSAL op -- records `animlib.create_group` in the shot's OPEN Blocking proposal. NOTHING is written: the user\naccepts or rejects the whole proposal in the Blocking tray (open one first with animlib.open_blocking_proposal).\n\nThe call is replayed through the real `animlib.create_group` in memory together with every earlier op of the proposal, so it\nis refused here exactly when that write would be refused -- and then it is NOT recorded. Character takes only (R4).\nThere is no `save` argument.\n\nHANDLES: things this proposal creates (takes, marks, beats, events, moments, places, groups) are re-minted on every\nreplay. The response's `handle` (e.g. @take1, @mark2, @place1, @moment1) names the new thing; use it in later ops\nwherever its id / name / take_path / take_id goes (`place:@place1` works as a beat target). The ids inside `result`\nare transient and are refused as input.\n\nReturns {proposal_id, revision, seq, handle, op, result (the real atomic's return, from the replay), integrity,\naccept_ready, accept_blockers, changes, note}.\n\n-------- animlib.create_group (the real atomic; its `save` and its Returns do not apply here) --------\nCreate a group of takes in the shot's direction file. Members are identified by takeId (a specific take,\nnot a prim); the prim path is stored for display and cross-checked on read. Each take is guarded like any\nroute atom. Writes ONLY the direction file.\n\nArgs:\n    stage_path:   SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered.\n    shot:         Shot id, e.g. 'sh001'.\n    display_name: Human-readable name.\n    members:      Composed take paths, each '/world/{scope}/takes/{slotKey}/rt_<8hex>'.\n    save:         True = write the direction file now. False = author in memory only.\n\nReturns:\n    {group_id, name, display_name, group_path, members: [{name, take_id, prim_path, problems}],\n    file_created, arc_added}.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "shot": {
+            "type": "string"
+          },
+          "display_name": {
+            "type": "string"
+          },
+          "members": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "stage_path",
+          "shot",
+          "display_name",
+          "members"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "animlib"
+    },
+    {
+      "name": "propose_create_moment",
+      "description": "PROPOSAL op -- records `animlib.create_moment` in the shot's OPEN Blocking proposal. NOTHING is written: the user\naccepts or rejects the whole proposal in the Blocking tray (open one first with animlib.open_blocking_proposal).\n\nThe call is replayed through the real `animlib.create_moment` in memory together with every earlier op of the proposal, so it\nis refused here exactly when that write would be refused -- and then it is NOT recorded. Character takes only (R4).\nThere is no `save` argument.\n\nHANDLES: things this proposal creates (takes, marks, beats, events, moments, places, groups) are re-minted on every\nreplay. The response's `handle` (e.g. @take1, @mark2, @place1, @moment1) names the new thing; use it in later ops\nwherever its id / name / take_path / take_id goes (`place:@place1` works as a beat target). The ids inside `result`\nare transient and are refused as input.\n\nReturns {proposal_id, revision, seq, handle, op, result (the real atomic's return, from the replay), integrity,\naccept_ready, accept_blockers, changes, note}.\n\n-------- animlib.create_moment (the real atomic; its `save` and its Returns do not apply here) --------\nCreate a moment: an interaction between two or more Route takes at a place. A moment stores INTENT ONLY:\nits kind, the place (spot), a preferred direction/entry, and who takes part in which role and slot. The\nasset or variant the solver picks, its alignment and its timing are bake output and are never accepted\nhere (any such argument is refused).\n\n`participants` = [{take_path, role, slot, mark, index?, group_ref?}]. `slot` is the index of one of the\nplace's slots (one participant per slot). `mark` + `index` say WHERE in that actor's own beat order the\nmoment sits: a `moment` chip beat is inserted into the take's route file at `index` among that mark's beats\n(default: the end). Only Character takes can take part.\n\nTiming-only kinds (talk, faceEachOther) REQUIRE `duration_seconds`; every other kind REFUSES it.\n`exchanges` = [{kind, role_map: {\"p0\": \"attacker\", \"p1\": \"victim\"}, preferred_direction?, preferred_entry?}].\n\nWRITE ORDER: the direction file is written first, then each participant's route file in takeId order.\nEvery foreseeable refusal runs before the first byte. A failure after the first write raises LINK_BROKEN\n(visible; fix with repair_moment_links), never a half-moment that looks fine. With save=False nothing is\nwritten to disk.\n\nArgs:\n    stage_path:          SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered.\n    shot:                Shot id, e.g. 'sh001'.\n    kind:                talk | faceEachOther | shove | takedown | tackle | fight.\n    place_id:            GUID of the spot (a place made by create_place); required.\n    participants:        [{take_path, role, slot, mark, index?, group_ref?}].\n    preferred_direction: auto | front | back | left | right (victim-relative; a preference).\n    preferred_entry:     auto | stand | walk | run (a preference).\n    duration_seconds:    Timing-only kinds only; > 0.\n    exchanges:           Optional [{kind, role_map, preferred_direction?, preferred_entry?}].\n    save:                True = write the files now. False = author in memory only.\n\nReturns:\n    The moment view {moment_id, name, kind, place_id, participants, exchanges, links: {state, problems}}.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "shot": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "place_id": {
+            "type": "string"
+          },
+          "participants": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "preferred_direction": {
+            "type": "string",
+            "default": "auto"
+          },
+          "preferred_entry": {
+            "type": "string",
+            "default": "auto"
+          },
+          "duration_seconds": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "default": null
+          },
+          "exchanges": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "object"
+            },
+            "default": null
+          }
+        },
+        "required": [
+          "stage_path",
+          "shot",
+          "kind",
+          "place_id",
+          "participants"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "animlib"
+    },
+    {
+      "name": "propose_create_place",
+      "description": "PROPOSAL op -- records `stagelib.create_place` in the shot's OPEN Blocking proposal. NOTHING is written: the user\naccepts or rejects the whole proposal in the Blocking tray (open one first with animlib.open_blocking_proposal).\n\nThe call is replayed through the real `stagelib.create_place` in memory together with every earlier op of the proposal, so it\nis refused here exactly when that write would be refused -- and then it is NOT recorded. Character takes only (R4).\nThere is no `save` argument.\n\nHANDLES: things this proposal creates (takes, marks, beats, events, moments, places, groups) are re-minted on every\nreplay. The response's `handle` (e.g. @take1, @mark2, @place1, @moment1) names the new thing; use it in later ops\nwherever its id / name / take_path / take_id goes (`place:@place1` works as a beat target). The ids inside `result`\nare transient and are refused as input.\n\nReturns {proposal_id, revision, seq, handle, op, result (the real atomic's return, from the replay), integrity,\naccept_ready, accept_blockers, changes, note}.\n\n-------- stagelib.create_place (the real atomic; its `save` and its Returns do not apply here) --------\nCreate one place: a location characters go TO, with one or more slots (a seat, a pair of fight positions,\nN formation marks). Places live in the shot's direction file (`{shot}/takes/_direction/...`, created\nand referenced into the shot on first use) and are addressed by `place_id`.\n\nEverything you pass and get back is UE WORLD: `location` [x, y, z] cm, `facing` a HORIZONTAL UE direction\n(z must be 0; normalised for you, never projected). The place is STORED in its anchor's frame, so it\nfollows the anchor when the anchor is translated or rotated and does NOT follow it when the anchor is\nre-scaled. `anchor_prim_path` \"\" = world-anchored. An anchor that is deleted or renamed makes the place\nORPHANED (loud, never re-attached to a similar prim); a mirrored anchor is refused.\n\nFor kind 'sit', `location` is the click point: the seat surface is re-found at plan time by the editor-side\nvalidator, nothing here probes geometry. Slots are `{location, facing, role}` in WORLD values; defaults:\na sit place with `slots` omitted gets one slot 's0' at the place's pose with role 'seat'; spot / groupMark\nplaces start with no slots. Role defaults to 'seat' (sit) or 'member' (groupMark); a spot slot needs a role\n(the provider's token, e.g. 'attacker'). Writes ONLY the direction file; with save=False nothing is written.\n\nArgs:\n    stage_path:       SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered.\n    shot:             Shot id, e.g. 'sh001'.\n    kind:             sit | spot | groupMark.\n    location:         [x, y, z] UE world cm.\n    facing:           Horizontal UE direction [x, y, 0].\n    anchor_prim_path: Prim the place rides on, under /world/{scope}/; \"\" = world.\n    slots:            Optional [{location, facing, role}] in UE world values.\n    provenance:       Informational origin, e.g. 'click' or 'formation:line:120cm'.\n    save:             True = write the direction file now. False = author in memory only.\n\nReturns:\n    The place view {place_id, name, place_path, kind, anchor_path, state, location, facing, anchor_frame,\n    slots: [{slot, name, role, location, facing}], ...} plus {\"file_created\", \"arc_added\"}.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "shot": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "location": {
+            "type": "array",
+            "items": {
+              "type": "number"
+            }
+          },
+          "facing": {
+            "type": "array",
+            "items": {
+              "type": "number"
+            }
+          },
+          "anchor_prim_path": {
+            "type": "string",
+            "default": ""
+          },
+          "slots": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "object"
+            },
+            "default": null
+          },
+          "provenance": {
+            "type": "string",
+            "default": ""
+          }
+        },
+        "required": [
+          "stage_path",
+          "shot",
+          "kind",
+          "location",
+          "facing"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "animlib"
+    },
+    {
+      "name": "propose_create_route_take",
+      "description": "PROPOSAL op -- records `animlib.create_route_take` in the shot's OPEN Blocking proposal. NOTHING is written: the user\naccepts or rejects the whole proposal in the Blocking tray (open one first with animlib.open_blocking_proposal).\n\nThe call is replayed through the real `animlib.create_route_take` in memory together with every earlier op of the proposal, so it\nis refused here exactly when that write would be refused -- and then it is NOT recorded. Character takes only (R4).\nThere is no `save` argument.\n\nHANDLES: things this proposal creates (takes, marks, beats, events, moments, places, groups) are re-minted on every\nreplay. The response's `handle` (e.g. @take1, @mark2, @place1, @moment1) names the new thing; use it in later ops\nwherever its id / name / take_path / take_id goes (`place:@place1` works as a beat target). The ids inside `result`\nare transient and are refused as input.\n\nReturns {proposal_id, revision, seq, handle, op, result (the real atomic's return, from the replay), integrity,\naccept_ready, accept_blockers, changes, note}.\n\n-------- animlib.create_route_take (the real atomic; its `save` and its Returns do not apply here) --------\nCreate a new Route take for a prim in a shot, with its START mark m001.\n\nThe prim's BODY is derived and recorded, never chosen: a UsdGeom.Camera is a\ncamera (the scene camera cam_<scope> is refused), a skinned prim whose\ncomposed skeleton equals the kit Manny's is a character (a skinned\nnon-Manny is refused), any other Xformable is a prop. Every later read\nre-derives it; a mismatch is BODY_CHANGED and refuses the take.\n\nTakes and marks live in a per-prim ROUTE file,\n`{shot}/takes/{slotKey}/{seq}_{shot}_{slotKey}_route.usda`, referenced once\ninto the shot's edits layer. The slot key (sanitised leaf + \"_\" + 8 hex of a\nhash of the prim's full path at creation, e.g. `bench_3fa91c02`) is assigned\nonce and never changes. A prim that already has a slot reuses it (found by\nprimPath); two slots claiming one prim is DUPLICATE_SLOT and refuses.\nOnly the route file is written (the edits arc is authored IN MEMORY, never\nsaved here). With save=False nothing at all is written to disk.\n\nArgs:\n    stage_path:      SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered.\n    shot:            Shot id, e.g. 'sh001'.\n    prim_path:       The prim to drive, e.g. '/world/sq02/prp/bench'.\n    start_location:  START mark [x, y, z] UE world cm. None = the prim's composed\n                     world location at shot start.\n    display_name:    Human-readable take name.\n    kit_source_dir:  Kit Manny item directory ('.../BlockoutKit/characters/manny').\n                     None = $THEATRE_BLOCKOUT_KIT_DIR/characters/manny. Used only\n                     when the prim is skinned.\n    save:            True = write the route file now. False = author in memory only.\n\nReturns:\n    The take view (take_path, slot_key, body, prim_path, marks, ...) plus\n    {\"file_created\": bool, \"arc_added\": bool, \"reused_slot\": bool}. The composed\n    take path is `/world/{scope}/takes/{slotKey}/rt_<8hex>`.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "shot": {
+            "type": "string"
+          },
+          "prim_path": {
+            "type": "string"
+          },
+          "start_location": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "number"
+            },
+            "default": null
+          },
+          "display_name": {
+            "type": "string",
+            "default": ""
+          },
+          "kit_source_dir": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "stage_path",
+          "shot",
+          "prim_path"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "animlib"
+    },
+    {
+      "name": "propose_delete_group",
+      "description": "PROPOSAL op -- records `animlib.delete_group` in the shot's OPEN Blocking proposal. NOTHING is written: the user\naccepts or rejects the whole proposal in the Blocking tray (open one first with animlib.open_blocking_proposal).\n\nThe call is replayed through the real `animlib.delete_group` in memory together with every earlier op of the proposal, so it\nis refused here exactly when that write would be refused -- and then it is NOT recorded. Character takes only (R4).\nThere is no `save` argument.\n\nHANDLES: things this proposal creates (takes, marks, beats, events, moments, places, groups) are re-minted on every\nreplay. The response's `handle` (e.g. @take1, @mark2, @place1, @moment1) names the new thing; use it in later ops\nwherever its id / name / take_path / take_id goes (`place:@place1` works as a beat target). The ids inside `result`\nare transient and are refused as input.\n\nReturns {proposal_id, revision, seq, handle, op, result (the real atomic's return, from the replay), integrity,\naccept_ready, accept_blockers, changes, note}.\n\n-------- animlib.delete_group (the real atomic; its `save` and its Returns do not apply here) --------\nDelete a group. REFUSED while a moment participant's groupRef names it (the referencers are listed).\nWrites ONLY the direction file.\n\nArgs:\n    stage_path: SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered.\n    shot:       Shot id, e.g. 'sh001'.\n    group_id:   The group's GUID.\n    save:       True = write the direction file now. False = author in memory only.\n\nReturns:\n    {\"deleted\": group_id, \"group_name\": \"gr_<8hex>\"}.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "shot": {
+            "type": "string"
+          },
+          "group_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "stage_path",
+          "shot",
+          "group_id"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "animlib"
+    },
+    {
+      "name": "propose_delete_moment",
+      "description": "PROPOSAL op -- records `animlib.delete_moment` in the shot's OPEN Blocking proposal. NOTHING is written: the user\naccepts or rejects the whole proposal in the Blocking tray (open one first with animlib.open_blocking_proposal).\n\nThe call is replayed through the real `animlib.delete_moment` in memory together with every earlier op of the proposal, so it\nis refused here exactly when that write would be refused -- and then it is NOT recorded. Character takes only (R4).\nThere is no `save` argument.\n\nHANDLES: things this proposal creates (takes, marks, beats, events, moments, places, groups) are re-minted on every\nreplay. The response's `handle` (e.g. @take1, @mark2, @place1, @moment1) names the new thing; use it in later ops\nwherever its id / name / take_path / take_id goes (`place:@place1` works as a beat target). The ids inside `result`\nare transient and are refused as input.\n\nReturns {proposal_id, revision, seq, handle, op, result (the real atomic's return, from the replay), integrity,\naccept_ready, accept_blockers, changes, note}.\n\n-------- animlib.delete_moment (the real atomic; its `save` and its Returns do not apply here) --------\nDelete a moment. Write order: the direction file first (the moment is removed and saved), then each\nholder's route file in takeId order (the chips naming this moment are removed). Every take that holds a\nchip for the moment, listed as a participant or not, is guarded and checked BEFORE the first write; a\nparticipant whose route file cannot be read refuses the delete up front. A participant whose take no\nlonger exists is skipped (it has no chip to remove). A failure after the first write raises LINK_BROKEN.\n\nArgs:\n    stage_path: SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered.\n    shot:       Shot id, e.g. 'sh001'.\n    moment_id:  The moment's GUID.\n    save:       True = write the files now. False = author in memory only.\n\nReturns:\n    {\"deleted\": moment_id, \"moment_name\": \"mo_<8hex>\", \"chips_removed\": [takeId, ...]}.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "shot": {
+            "type": "string"
+          },
+          "moment_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "stage_path",
+          "shot",
+          "moment_id"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "animlib"
+    },
+    {
+      "name": "propose_delete_place",
+      "description": "PROPOSAL op -- records `stagelib.delete_place` in the shot's OPEN Blocking proposal. NOTHING is written: the user\naccepts or rejects the whole proposal in the Blocking tray (open one first with animlib.open_blocking_proposal).\n\nThe call is replayed through the real `stagelib.delete_place` in memory together with every earlier op of the proposal, so it\nis refused here exactly when that write would be refused -- and then it is NOT recorded. Character takes only (R4).\nThere is no `save` argument.\n\nHANDLES: things this proposal creates (takes, marks, beats, events, moments, places, groups) are re-minted on every\nreplay. The response's `handle` (e.g. @take1, @mark2, @place1, @moment1) names the new thing; use it in later ops\nwherever its id / name / take_path / take_id goes (`place:@place1` works as a beat target). The ids inside `result`\nare transient and are refused as input.\n\nReturns {proposal_id, revision, seq, handle, op, result (the real atomic's return, from the replay), integrity,\naccept_ready, accept_blockers, changes, note}.\n\n-------- stagelib.delete_place (the real atomic; its `save` and its Returns do not apply here) --------\nDelete a place. REFUSED while any route mark or beat (placeRef / 'place:<id>' target) or any moment\nreferences it; the refusal names every referencer so none is left dangling. Writes ONLY the direction file.\n\nArgs:\n    stage_path: SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered.\n    shot:       Shot id, e.g. 'sh001'.\n    place_id:   The place's GUID.\n    save:       True = write the direction file now. False = author in memory only.\n\nReturns:\n    {\"deleted\": place_id, \"place_name\": \"pl_<8hex>\"}.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "shot": {
+            "type": "string"
+          },
+          "place_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "stage_path",
+          "shot",
+          "place_id"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "animlib"
+    },
+    {
+      "name": "propose_move_place",
+      "description": "PROPOSAL op -- records `stagelib.move_place` in the shot's OPEN Blocking proposal. NOTHING is written: the user\naccepts or rejects the whole proposal in the Blocking tray (open one first with animlib.open_blocking_proposal).\n\nThe call is replayed through the real `stagelib.move_place` in memory together with every earlier op of the proposal, so it\nis refused here exactly when that write would be refused -- and then it is NOT recorded. Character takes only (R4).\nThere is no `save` argument.\n\nHANDLES: things this proposal creates (takes, marks, beats, events, moments, places, groups) are re-minted on every\nreplay. The response's `handle` (e.g. @take1, @mark2, @place1, @moment1) names the new thing; use it in later ops\nwherever its id / name / take_path / take_id goes (`place:@place1` works as a beat target). The ids inside `result`\nare transient and are refused as input.\n\nReturns {proposal_id, revision, seq, handle, op, result (the real atomic's return, from the replay), integrity,\naccept_ready, accept_blockers, changes, note}.\n\n-------- stagelib.move_place (the real atomic; its `save` and its Returns do not apply here) --------\nMove a place to a new UE world pose and/or re-anchor it. The place's slots keep their offsets in the\nPLACE frame, so they move and turn with it.\n\nGive `location` and `facing` TOGETHER for a new world pose (this is also how a director re-places an\nORPHANED place: pass the new anchor too). Give only `anchor_prim_path` to re-anchor while keeping the\ncurrent WORLD pose (impossible while the old anchor is gone). \"\" = world. Same UE conventions and\nrefusals as create_place. Never changes the placeId. Writes ONLY the direction file.\n\nArgs:\n    stage_path:       SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered.\n    shot:             Shot id, e.g. 'sh001'.\n    place_id:         The place's GUID.\n    location:         New [x, y, z] UE world cm (with facing).\n    facing:           New horizontal UE direction [x, y, 0] (with location).\n    anchor_prim_path: New anchor prim, or \"\" for world; None = unchanged.\n    save:             True = write the direction file now. False = author in memory only.\n\nReturns:\n    The updated place view (see create_place).",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "shot": {
+            "type": "string"
+          },
+          "place_id": {
+            "type": "string"
+          },
+          "location": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "number"
+            },
+            "default": null
+          },
+          "facing": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "number"
+            },
+            "default": null
+          },
+          "anchor_prim_path": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "stage_path",
+          "shot",
+          "place_id"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "animlib"
+    },
+    {
+      "name": "propose_remove_moment_exchange",
+      "description": "PROPOSAL op -- records `animlib.remove_moment_exchange` in the shot's OPEN Blocking proposal. NOTHING is written: the user\naccepts or rejects the whole proposal in the Blocking tray (open one first with animlib.open_blocking_proposal).\n\nThe call is replayed through the real `animlib.remove_moment_exchange` in memory together with every earlier op of the proposal, so it\nis refused here exactly when that write would be refused -- and then it is NOT recorded. Character takes only (R4).\nThere is no `save` argument.\n\nHANDLES: things this proposal creates (takes, marks, beats, events, moments, places, groups) are re-minted on every\nreplay. The response's `handle` (e.g. @take1, @mark2, @place1, @moment1) names the new thing; use it in later ops\nwherever its id / name / take_path / take_id goes (`place:@place1` works as a beat target). The ids inside `result`\nare transient and are refused as input.\n\nReturns {proposal_id, revision, seq, handle, op, result (the real atomic's return, from the replay), integrity,\naccept_ready, accept_blockers, changes, note}.\n\n-------- animlib.remove_moment_exchange (the real atomic; its `save` and its Returns do not apply here) --------\nRemove one exchange (e.g. 'x002') from a moment. Exchange names are never reused. Writes ONLY the\ndirection file.\n\nArgs:\n    stage_path:    SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered.\n    shot:          Shot id, e.g. 'sh001'.\n    moment_id:     The moment's GUID.\n    exchange_name: The exchange to remove, e.g. 'x002'.\n    save:          True = write the direction file now. False = author in memory only.\n\nReturns:\n    The moment view (see create_moment).",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "shot": {
+            "type": "string"
+          },
+          "moment_id": {
+            "type": "string"
+          },
+          "exchange_name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "stage_path",
+          "shot",
+          "moment_id",
+          "exchange_name"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "animlib"
+    },
+    {
+      "name": "propose_remove_moment_participant",
+      "description": "PROPOSAL op -- records `animlib.remove_moment_participant` in the shot's OPEN Blocking proposal. NOTHING is written: the user\naccepts or rejects the whole proposal in the Blocking tray (open one first with animlib.open_blocking_proposal).\n\nThe call is replayed through the real `animlib.remove_moment_participant` in memory together with every earlier op of the proposal, so it\nis refused here exactly when that write would be refused -- and then it is NOT recorded. Character takes only (R4).\nThere is no `save` argument.\n\nHANDLES: things this proposal creates (takes, marks, beats, events, moments, places, groups) are re-minted on every\nreplay. The response's `handle` (e.g. @take1, @mark2, @place1, @moment1) names the new thing; use it in later ops\nwherever its id / name / take_path / take_id goes (`place:@place1` works as a beat target). The ids inside `result`\nare transient and are refused as input.\n\nReturns {proposal_id, revision, seq, handle, op, result (the real atomic's return, from the replay), integrity,\naccept_ready, accept_blockers, changes, note}.\n\n-------- animlib.remove_moment_participant (the real atomic; its `save` and its Returns do not apply here) --------\nRemove the participant whose take has `take_id` from a moment, and remove that take's chip. Refused while\nthe moment is LINK_BROKEN (repair first), when it is the moment's only participant (delete the moment),\nor while an exchange's role_map still names the participant. The take is guarded before the first write.\nWrite order: direction file first, then the route file; a failure after the first write raises LINK_BROKEN.\n\nArgs:\n    stage_path: SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered.\n    shot:       Shot id, e.g. 'sh001'.\n    moment_id:  The moment's GUID.\n    take_id:    The participant take's GUID (identity is the takeId, not the prim).\n    save:       True = write the files now. False = author in memory only.\n\nReturns:\n    The moment view (see create_moment).",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "shot": {
+            "type": "string"
+          },
+          "moment_id": {
+            "type": "string"
+          },
+          "take_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "stage_path",
+          "shot",
+          "moment_id",
+          "take_id"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "animlib"
+    },
+    {
+      "name": "propose_remove_route_beat",
+      "description": "PROPOSAL op -- records `animlib.remove_route_beat` in the shot's OPEN Blocking proposal. NOTHING is written: the user\naccepts or rejects the whole proposal in the Blocking tray (open one first with animlib.open_blocking_proposal).\n\nThe call is replayed through the real `animlib.remove_route_beat` in memory together with every earlier op of the proposal, so it\nis refused here exactly when that write would be refused -- and then it is NOT recorded. Character takes only (R4).\nThere is no `save` argument.\n\nHANDLES: things this proposal creates (takes, marks, beats, events, moments, places, groups) are re-minted on every\nreplay. The response's `handle` (e.g. @take1, @mark2, @place1, @moment1) names the new thing; use it in later ops\nwherever its id / name / take_path / take_id goes (`place:@place1` works as a beat target). The ids inside `result`\nare transient and are refused as input.\n\nReturns {proposal_id, revision, seq, handle, op, result (the real atomic's return, from the replay), integrity,\naccept_ready, accept_blockers, changes, note}.\n\n-------- animlib.remove_route_beat (the real atomic; its `save` and its Returns do not apply here) --------\nRemove one beat. The beat prim and its beatOrder entry go in one change; its serial is never\nreused. The take is re-validated first (removing a beat can strand nothing today, but the check is\nthe same one every write runs). A moment chip is not removable here: the moment atomics own the\nmoment <-> chip link. Writes ONLY the route file; with save=False nothing is written to disk.\n\nArgs:\n    stage_path: SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered.\n    shot:       Shot id, e.g. 'sh001'.\n    take_path:  Composed take path '/world/{scope}/takes/{slotKey}/rt_<8hex>'.\n    mark_name:  e.g. 'm002'.\n    beat_name:  e.g. 'b004'.\n    save:       True = write the route file now. False = author in memory only.\n\nReturns:\n    The updated take view.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "shot": {
+            "type": "string"
+          },
+          "take_path": {
+            "type": "string"
+          },
+          "mark_name": {
+            "type": "string"
+          },
+          "beat_name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "stage_path",
+          "shot",
+          "take_path",
+          "mark_name",
+          "beat_name"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "animlib"
+    },
+    {
+      "name": "propose_remove_route_event",
+      "description": "PROPOSAL op -- records `animlib.remove_route_event` in the shot's OPEN Blocking proposal. NOTHING is written: the user\naccepts or rejects the whole proposal in the Blocking tray (open one first with animlib.open_blocking_proposal).\n\nThe call is replayed through the real `animlib.remove_route_event` in memory together with every earlier op of the proposal, so it\nis refused here exactly when that write would be refused -- and then it is NOT recorded. Character takes only (R4).\nThere is no `save` argument.\n\nHANDLES: things this proposal creates (takes, marks, beats, events, moments, places, groups) are re-minted on every\nreplay. The response's `handle` (e.g. @take1, @mark2, @place1, @moment1) names the new thing; use it in later ops\nwherever its id / name / take_path / take_id goes (`place:@place1` works as a beat target). The ids inside `result`\nare transient and are refused as input.\n\nReturns {proposal_id, revision, seq, handle, op, result (the real atomic's return, from the replay), integrity,\naccept_ready, accept_blockers, changes, note}.\n\n-------- animlib.remove_route_event (the real atomic; its `save` and its Returns do not apply here) --------\nRemove one leg event. The event prim and its eventOrder entry go in one change; its serial is never\nreused. Writes ONLY the route file; with save=False nothing is written to disk.\n\nArgs:\n    stage_path: SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered.\n    shot:       Shot id, e.g. 'sh001'.\n    take_path:  Composed take path '/world/{scope}/takes/{slotKey}/rt_<8hex>'.\n    mark_name:  The leg's destination mark, e.g. 'm003'.\n    event_name: e.g. 'e005'.\n    save:       True = write the route file now. False = author in memory only.\n\nReturns:\n    The updated take view.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "shot": {
+            "type": "string"
+          },
+          "take_path": {
+            "type": "string"
+          },
+          "mark_name": {
+            "type": "string"
+          },
+          "event_name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "stage_path",
+          "shot",
+          "take_path",
+          "mark_name",
+          "event_name"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "animlib"
+    },
+    {
+      "name": "propose_remove_route_mark",
+      "description": "PROPOSAL op -- records `animlib.remove_route_mark` in the shot's OPEN Blocking proposal. NOTHING is written: the user\naccepts or rejects the whole proposal in the Blocking tray (open one first with animlib.open_blocking_proposal).\n\nThe call is replayed through the real `animlib.remove_route_mark` in memory together with every earlier op of the proposal, so it\nis refused here exactly when that write would be refused -- and then it is NOT recorded. Character takes only (R4).\nThere is no `save` argument.\n\nHANDLES: things this proposal creates (takes, marks, beats, events, moments, places, groups) are re-minted on every\nreplay. The response's `handle` (e.g. @take1, @mark2, @place1, @moment1) names the new thing; use it in later ops\nwherever its id / name / take_path / take_id goes (`place:@place1` works as a beat target). The ids inside `result`\nare transient and are refused as input.\n\nReturns {proposal_id, revision, seq, handle, op, result (the real atomic's return, from the replay), integrity,\naccept_ready, accept_blockers, changes, note}.\n\n-------- animlib.remove_route_mark (the real atomic; its `save` and its Returns do not apply here) --------\nRemove one mark from a Route take. The START mark (index 0) cannot be removed.\nThe mark prim (with anything under it) and its markOrder entry go in one\nchange; its serial is never reused. Writes ONLY the take's route file; with\nsave=False nothing is written to disk.\n\nArgs:\n    stage_path: SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered.\n    shot:       Shot id, e.g. 'sh001'.\n    take_path:  Composed take path '/world/{scope}/takes/{slotKey}/rt_<8hex>'.\n    mark_name:  e.g. 'm003'.\n    save:       True = write the route file now. False = author in memory only.\n\nReturns:\n    The updated take view.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "shot": {
+            "type": "string"
+          },
+          "take_path": {
+            "type": "string"
+          },
+          "mark_name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "stage_path",
+          "shot",
+          "take_path",
+          "mark_name"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "animlib"
+    },
+    {
+      "name": "propose_reorder_moment_exchanges",
+      "description": "PROPOSAL op -- records `animlib.reorder_moment_exchanges` in the shot's OPEN Blocking proposal. NOTHING is written: the user\naccepts or rejects the whole proposal in the Blocking tray (open one first with animlib.open_blocking_proposal).\n\nThe call is replayed through the real `animlib.reorder_moment_exchanges` in memory together with every earlier op of the proposal, so it\nis refused here exactly when that write would be refused -- and then it is NOT recorded. Character takes only (R4).\nThere is no `save` argument.\n\nHANDLES: things this proposal creates (takes, marks, beats, events, moments, places, groups) are re-minted on every\nreplay. The response's `handle` (e.g. @take1, @mark2, @place1, @moment1) names the new thing; use it in later ops\nwherever its id / name / take_path / take_id goes (`place:@place1` works as a beat target). The ids inside `result`\nare transient and are refused as input.\n\nReturns {proposal_id, revision, seq, handle, op, result (the real atomic's return, from the replay), integrity,\naccept_ready, accept_blockers, changes, note}.\n\n-------- animlib.reorder_moment_exchanges (the real atomic; its `save` and its Returns do not apply here) --------\nSet the order of a moment's exchanges. `order` must be a permutation of the current exchange names\n(nothing is renamed). Writes ONLY the direction file.\n\nArgs:\n    stage_path: SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered.\n    shot:       Shot id, e.g. 'sh001'.\n    moment_id:  The moment's GUID.\n    order:      Every exchange name, in the new order, e.g. ['x002', 'x001'].\n    save:       True = write the direction file now. False = author in memory only.\n\nReturns:\n    The moment view (see create_moment).",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "shot": {
+            "type": "string"
+          },
+          "moment_id": {
+            "type": "string"
+          },
+          "order": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "stage_path",
+          "shot",
+          "moment_id",
+          "order"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "animlib"
+    },
+    {
+      "name": "propose_reorder_route_beats",
+      "description": "PROPOSAL op -- records `animlib.reorder_route_beats` in the shot's OPEN Blocking proposal. NOTHING is written: the user\naccepts or rejects the whole proposal in the Blocking tray (open one first with animlib.open_blocking_proposal).\n\nThe call is replayed through the real `animlib.reorder_route_beats` in memory together with every earlier op of the proposal, so it\nis refused here exactly when that write would be refused -- and then it is NOT recorded. Character takes only (R4).\nThere is no `save` argument.\n\nHANDLES: things this proposal creates (takes, marks, beats, events, moments, places, groups) are re-minted on every\nreplay. The response's `handle` (e.g. @take1, @mark2, @place1, @moment1) names the new thing; use it in later ops\nwherever its id / name / take_path / take_id goes (`place:@place1` works as a beat target). The ids inside `result`\nare transient and are refused as input.\n\nReturns {proposal_id, revision, seq, handle, op, result (the real atomic's return, from the replay), integrity,\naccept_ready, accept_blockers, changes, note}.\n\n-------- animlib.reorder_route_beats (the real atomic; its `save` and its Returns do not apply here) --------\nSet a mark's beat order. `beat_order` must be a permutation of the mark's current beats. No beat\nis renamed. Refused if the new order leaves an untilShotEnd beat that is no longer the\nfinal beat of the GOAL mark. Writes ONLY the route file; with save=False nothing is written to disk.\n\nArgs:\n    stage_path: SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered.\n    shot:       Shot id, e.g. 'sh001'.\n    take_path:  Composed take path '/world/{scope}/takes/{slotKey}/rt_<8hex>'.\n    mark_name:  e.g. 'm002'.\n    beat_order: Every beat name exactly once, e.g. ['b005', 'b004'].\n    save:       True = write the route file now. False = author in memory only.\n\nReturns:\n    The updated take view.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "shot": {
+            "type": "string"
+          },
+          "take_path": {
+            "type": "string"
+          },
+          "mark_name": {
+            "type": "string"
+          },
+          "beat_order": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "stage_path",
+          "shot",
+          "take_path",
+          "mark_name",
+          "beat_order"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "animlib"
+    },
+    {
+      "name": "propose_reorder_route_events",
+      "description": "PROPOSAL op -- records `animlib.reorder_route_events` in the shot's OPEN Blocking proposal. NOTHING is written: the user\naccepts or rejects the whole proposal in the Blocking tray (open one first with animlib.open_blocking_proposal).\n\nThe call is replayed through the real `animlib.reorder_route_events` in memory together with every earlier op of the proposal, so it\nis refused here exactly when that write would be refused -- and then it is NOT recorded. Character takes only (R4).\nThere is no `save` argument.\n\nHANDLES: things this proposal creates (takes, marks, beats, events, moments, places, groups) are re-minted on every\nreplay. The response's `handle` (e.g. @take1, @mark2, @place1, @moment1) names the new thing; use it in later ops\nwherever its id / name / take_path / take_id goes (`place:@place1` works as a beat target). The ids inside `result`\nare transient and are refused as input.\n\nReturns {proposal_id, revision, seq, handle, op, result (the real atomic's return, from the replay), integrity,\naccept_ready, accept_blockers, changes, note}.\n\n-------- animlib.reorder_route_events (the real atomic; its `save` and its Returns do not apply here) --------\nSet the order of the leg events on a mark (their order ALONG the leg). `event_order` must be a\npermutation of the mark's current events. No event is renamed. Writes ONLY the route file; with\nsave=False nothing is written to disk.\n\nArgs:\n    stage_path:  SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered.\n    shot:        Shot id, e.g. 'sh001'.\n    take_path:   Composed take path '/world/{scope}/takes/{slotKey}/rt_<8hex>'.\n    mark_name:   The leg's destination mark, e.g. 'm003'.\n    event_order: Every event name exactly once, e.g. ['e006', 'e005'].\n    save:        True = write the route file now. False = author in memory only.\n\nReturns:\n    The updated take view.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "shot": {
+            "type": "string"
+          },
+          "take_path": {
+            "type": "string"
+          },
+          "mark_name": {
+            "type": "string"
+          },
+          "event_order": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "stage_path",
+          "shot",
+          "take_path",
+          "mark_name",
+          "event_order"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "animlib"
+    },
+    {
+      "name": "propose_reorder_route_marks",
+      "description": "PROPOSAL op -- records `animlib.reorder_route_marks` in the shot's OPEN Blocking proposal. NOTHING is written: the user\naccepts or rejects the whole proposal in the Blocking tray (open one first with animlib.open_blocking_proposal).\n\nThe call is replayed through the real `animlib.reorder_route_marks` in memory together with every earlier op of the proposal, so it\nis refused here exactly when that write would be refused -- and then it is NOT recorded. Character takes only (R4).\nThere is no `save` argument.\n\nHANDLES: things this proposal creates (takes, marks, beats, events, moments, places, groups) are re-minted on every\nreplay. The response's `handle` (e.g. @take1, @mark2, @place1, @moment1) names the new thing; use it in later ops\nwherever its id / name / take_path / take_id goes (`place:@place1` works as a beat target). The ids inside `result`\nare transient and are refused as input.\n\nReturns {proposal_id, revision, seq, handle, op, result (the real atomic's return, from the replay), integrity,\naccept_ready, accept_blockers, changes, note}.\n\n-------- animlib.reorder_route_marks (the real atomic; its `save` and its Returns do not apply here) --------\nSet a Route take's mark order. `mark_order` must be a permutation of the take's\ncurrent marks with the START mark still first. No mark is renamed; kinds\n(PASS/STOP/GOAL/GOAL_PASS) re-derive from the new positions. Refused if the\nnew order leaves an endBehavior on a mark that is no longer last. Writes ONLY\nthe take's route file; with save=False nothing is written to disk.\n\nArgs:\n    stage_path: SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered.\n    shot:       Shot id, e.g. 'sh001'.\n    take_path:  Composed take path '/world/{scope}/takes/{slotKey}/rt_<8hex>'.\n    mark_order: Every mark name exactly once, e.g. ['m001', 'm003', 'm002'].\n    save:       True = write the route file now. False = author in memory only.\n\nReturns:\n    The updated take view.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "shot": {
+            "type": "string"
+          },
+          "take_path": {
+            "type": "string"
+          },
+          "mark_order": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "stage_path",
+          "shot",
+          "take_path",
+          "mark_order"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "animlib"
+    },
+    {
+      "name": "propose_set_group_members",
+      "description": "PROPOSAL op -- records `animlib.set_group_members` in the shot's OPEN Blocking proposal. NOTHING is written: the user\naccepts or rejects the whole proposal in the Blocking tray (open one first with animlib.open_blocking_proposal).\n\nThe call is replayed through the real `animlib.set_group_members` in memory together with every earlier op of the proposal, so it\nis refused here exactly when that write would be refused -- and then it is NOT recorded. Character takes only (R4).\nThere is no `save` argument.\n\nHANDLES: things this proposal creates (takes, marks, beats, events, moments, places, groups) are re-minted on every\nreplay. The response's `handle` (e.g. @take1, @mark2, @place1, @moment1) names the new thing; use it in later ops\nwherever its id / name / take_path / take_id goes (`place:@place1` works as a beat target). The ids inside `result`\nare transient and are refused as input.\n\nReturns {proposal_id, revision, seq, handle, op, result (the real atomic's return, from the replay), integrity,\naccept_ready, accept_blockers, changes, note}.\n\n-------- animlib.set_group_members (the real atomic; its `save` and its Returns do not apply here) --------\nReplace the group's member list with `members` (the complete new list of take paths) and/or change its\ndisplay name; None = unchanged. The groupId never changes. Member entries are renumbered (nothing refers\nto them by name). Writes ONLY the direction file.\n\nArgs:\n    stage_path:   SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered.\n    shot:         Shot id, e.g. 'sh001'.\n    group_id:     The group's GUID.\n    members:      Complete list of composed take paths.\n    display_name: New name.\n    save:         True = write the direction file now. False = author in memory only.\n\nReturns:\n    The group view (see create_group).",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "shot": {
+            "type": "string"
+          },
+          "group_id": {
+            "type": "string"
+          },
+          "members": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "default": null
+          },
+          "display_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "stage_path",
+          "shot",
+          "group_id"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "animlib"
+    },
+    {
+      "name": "propose_set_moment",
+      "description": "PROPOSAL op -- records `animlib.set_moment` in the shot's OPEN Blocking proposal. NOTHING is written: the user\naccepts or rejects the whole proposal in the Blocking tray (open one first with animlib.open_blocking_proposal).\n\nThe call is replayed through the real `animlib.set_moment` in memory together with every earlier op of the proposal, so it\nis refused here exactly when that write would be refused -- and then it is NOT recorded. Character takes only (R4).\nThere is no `save` argument.\n\nHANDLES: things this proposal creates (takes, marks, beats, events, moments, places, groups) are re-minted on every\nreplay. The response's `handle` (e.g. @take1, @mark2, @place1, @moment1) names the new thing; use it in later ops\nwherever its id / name / take_path / take_id goes (`place:@place1` works as a beat target). The ids inside `result`\nare transient and are refused as input.\n\nReturns {proposal_id, revision, seq, handle, op, result (the real atomic's return, from the replay), integrity,\naccept_ready, accept_blockers, changes, note}.\n\n-------- animlib.set_moment (the real atomic; its `save` and its Returns do not apply here) --------\nChange one or more of a moment's intent fields; None = leave unchanged. Writes ONLY the direction file\n(participants and chips are untouched; use add/remove_moment_participant for those). The whole moment is\nre-validated before any byte changes: changing to a timing-only kind (talk, faceEachOther) needs a\nduration, changing away from one needs clear_duration=True; a new place must exist, must not be ORPHANED\nand must still have every participant's slot. No MMI-specific field exists on this atom (door rule).\n\nArgs:\n    stage_path:          SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered.\n    shot:                Shot id, e.g. 'sh001'.\n    moment_id:           The moment's GUID.\n    kind:                New kind.\n    place_id:            New place GUID.\n    preferred_direction: auto | front | back | left | right.\n    preferred_entry:     auto | stand | walk | run.\n    duration_seconds:    Timing-only kinds; > 0.\n    clear_duration:      True removes the duration (for a non-timing kind).\n    save:                True = write the direction file now. False = author in memory only.\n\nReturns:\n    The moment view (see create_moment).",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "shot": {
+            "type": "string"
+          },
+          "moment_id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "place_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "preferred_direction": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "preferred_entry": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "duration_seconds": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "default": null
+          },
+          "clear_duration": {
+            "type": "boolean",
+            "default": false
+          }
+        },
+        "required": [
+          "stage_path",
+          "shot",
+          "moment_id"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "animlib"
+    },
+    {
+      "name": "propose_set_place_slots",
+      "description": "PROPOSAL op -- records `stagelib.set_place_slots` in the shot's OPEN Blocking proposal. NOTHING is written: the user\naccepts or rejects the whole proposal in the Blocking tray (open one first with animlib.open_blocking_proposal).\n\nThe call is replayed through the real `stagelib.set_place_slots` in memory together with every earlier op of the proposal, so it\nis refused here exactly when that write would be refused -- and then it is NOT recorded. Character takes only (R4).\nThere is no `save` argument.\n\nHANDLES: things this proposal creates (takes, marks, beats, events, moments, places, groups) are re-minted on every\nreplay. The response's `handle` (e.g. @take1, @mark2, @place1, @moment1) names the new thing; use it in later ops\nwherever its id / name / take_path / take_id goes (`place:@place1` works as a beat target). The ids inside `result`\nare transient and are refused as input.\n\nReturns {proposal_id, revision, seq, handle, op, result (the real atomic's return, from the replay), integrity,\naccept_ready, accept_blockers, changes, note}.\n\n-------- stagelib.set_place_slots (the real atomic; its `save` and its Returns do not apply here) --------\nSet a place's slot list. `slots` is the COMPLETE new list, in order. An entry with `slot` (an existing\nslot index) edits that slot (omit location+facing to keep its pose, omit role to keep its role); an entry\nwithout `slot` appends a NEW slot (it needs location AND facing; role defaults as in create_place) and\ntakes the next never-reused index. A slot missing from the list is removed, and a removal is REFUSED\nwhile a route mark, a beat or a moment still references that slot (they are named). Slot indices are\nnever renumbered.\n\n`location` / `facing` are UE WORLD values (facing horizontal, z == 0), always given together; they are\nstored in the place's frame. Writes ONLY the direction file.\n\nArgs:\n    stage_path: SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered.\n    shot:       Shot id, e.g. 'sh001'.\n    place_id:   The place's GUID.\n    slots:      [{slot?, location?, facing?, role?}] - the complete list.\n    save:       True = write the direction file now. False = author in memory only.\n\nReturns:\n    The updated place view (see create_place).",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "shot": {
+            "type": "string"
+          },
+          "place_id": {
+            "type": "string"
+          },
+          "slots": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          }
+        },
+        "required": [
+          "stage_path",
+          "shot",
+          "place_id",
+          "slots"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "animlib"
+    },
+    {
+      "name": "propose_set_route_beat",
+      "description": "PROPOSAL op -- records `animlib.set_route_beat` in the shot's OPEN Blocking proposal. NOTHING is written: the user\naccepts or rejects the whole proposal in the Blocking tray (open one first with animlib.open_blocking_proposal).\n\nThe call is replayed through the real `animlib.set_route_beat` in memory together with every earlier op of the proposal, so it\nis refused here exactly when that write would be refused -- and then it is NOT recorded. Character takes only (R4).\nThere is no `save` argument.\n\nHANDLES: things this proposal creates (takes, marks, beats, events, moments, places, groups) are re-minted on every\nreplay. The response's `handle` (e.g. @take1, @mark2, @place1, @moment1) names the new thing; use it in later ops\nwherever its id / name / take_path / take_id goes (`place:@place1` works as a beat target). The ids inside `result`\nare transient and are refused as input.\n\nReturns {proposal_id, revision, seq, handle, op, result (the real atomic's return, from the replay), integrity,\naccept_ready, accept_blockers, changes, note}.\n\n-------- animlib.set_route_beat (the real atomic; its `save` and its Returns do not apply here) --------\nEdit one beat. Every None argument is left unchanged; `clear` names fields to remove. A beat's\nkind never changes (remove it and add another). `elastic=False` / `until_shot_end=False` clear the\nflag (there is one representation of \"off\": unauthored). The rules of add_route_beat apply to the\nRESULT: a turn beat must still have exactly one of turn_degrees / face_direction / target, so\nswitching a turn's mode is one call that sets the new field and clears the old one. A moment chip\nis not editable here (refused).\n\nArgs:\n    stage_path:       SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered.\n    shot:             Shot id, e.g. 'sh001'.\n    take_path:        Composed take path '/world/{scope}/takes/{slotKey}/rt_<8hex>'.\n    mark_name:        e.g. 'm002'.\n    beat_name:        e.g. 'b004'.\n    duration_seconds: See add_route_beat.\n    elastic:          See add_route_beat.\n    until_shot_end:   See add_route_beat.\n    turn_degrees:     See add_route_beat.\n    face_direction:   See add_route_beat.\n    target:           See add_route_beat.\n    place_ref:        See add_route_beat.\n    place_slot:       See add_route_beat.\n    provider:         See add_route_beat.\n    variant:          See add_route_beat.\n    clear:            Field names to clear, from: duration_seconds, elastic, until_shot_end,\n                      turn_degrees, face_direction, target, place_ref, place_slot, provider,\n                      variant. Not combinable with setting the same field.\n    save:             True = write the route file now. False = author in memory only.\n\nReturns:\n    The updated take view.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "shot": {
+            "type": "string"
+          },
+          "take_path": {
+            "type": "string"
+          },
+          "mark_name": {
+            "type": "string"
+          },
+          "beat_name": {
+            "type": "string"
+          },
+          "duration_seconds": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "default": null
+          },
+          "elastic": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "default": null
+          },
+          "until_shot_end": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "default": null
+          },
+          "turn_degrees": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "default": null
+          },
+          "face_direction": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "number"
+            },
+            "default": null
+          },
+          "target": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "place_ref": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "place_slot": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "default": null
+          },
+          "provider": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "variant": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "clear": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "default": null
+          }
+        },
+        "required": [
+          "stage_path",
+          "shot",
+          "take_path",
+          "mark_name",
+          "beat_name"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "animlib"
+    },
+    {
+      "name": "propose_set_route_event",
+      "description": "PROPOSAL op -- records `animlib.set_route_event` in the shot's OPEN Blocking proposal. NOTHING is written: the user\naccepts or rejects the whole proposal in the Blocking tray (open one first with animlib.open_blocking_proposal).\n\nThe call is replayed through the real `animlib.set_route_event` in memory together with every earlier op of the proposal, so it\nis refused here exactly when that write would be refused -- and then it is NOT recorded. Character takes only (R4).\nThere is no `save` argument.\n\nHANDLES: things this proposal creates (takes, marks, beats, events, moments, places, groups) are re-minted on every\nreplay. The response's `handle` (e.g. @take1, @mark2, @place1, @moment1) names the new thing; use it in later ops\nwherever its id / name / take_path / take_id goes (`place:@place1` works as a beat target). The ids inside `result`\nare transient and are refused as input.\n\nReturns {proposal_id, revision, seq, handle, op, result (the real atomic's return, from the replay), integrity,\naccept_ready, accept_blockers, changes, note}.\n\n-------- animlib.set_route_event (the real atomic; its `save` and its Returns do not apply here) --------\nEdit one leg event. Every None argument is left unchanged. The rules of add_route_event apply to the\nRESULT.\n\nPinning: giving cross_point and/or cross_direction PINS the crossing (stored with pinned = true); the\nresult must have BOTH, so on an unpinned event pass both, on a pinned one either or both. `unpin=True`\ndrops the pin and both stored values (the crossing is derived again); it cannot be combined with\ncross_point / cross_direction. `clear` removes provider and/or variant.\nWrites ONLY the route file; with save=False nothing is written to disk.\n\nArgs:\n    stage_path:      SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered.\n    shot:            Shot id, e.g. 'sh001'.\n    take_path:       Composed take path '/world/{scope}/takes/{slotKey}/rt_<8hex>'.\n    mark_name:       The leg's destination mark, e.g. 'm003'.\n    event_name:      e.g. 'e005'.\n    kind:            vault | hurdle | mantle.\n    obstacle_path:   The obstacle prim, under /world/{scope}/.\n    provider:        Provider pin.\n    variant:         Variant pin.\n    cross_point:     Pin: [x, y, z] UE world cm.\n    cross_direction: Pin: HORIZONTAL UE direction [x, y, 0].\n    unpin:           True = back to a derived crossing.\n    clear:           Field names to clear, from: provider, variant.\n    save:            True = write the route file now. False = author in memory only.\n\nReturns:\n    The updated take view.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "shot": {
+            "type": "string"
+          },
+          "take_path": {
+            "type": "string"
+          },
+          "mark_name": {
+            "type": "string"
+          },
+          "event_name": {
+            "type": "string"
+          },
+          "kind": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "obstacle_path": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "provider": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "variant": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "cross_point": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "number"
+            },
+            "default": null
+          },
+          "cross_direction": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "number"
+            },
+            "default": null
+          },
+          "unpin": {
+            "type": "boolean",
+            "default": false
+          },
+          "clear": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "default": null
+          }
+        },
+        "required": [
+          "stage_path",
+          "shot",
+          "take_path",
+          "mark_name",
+          "event_name"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "animlib"
+    },
+    {
+      "name": "propose_set_route_mark",
+      "description": "PROPOSAL op -- records `animlib.set_route_mark` in the shot's OPEN Blocking proposal. NOTHING is written: the user\naccepts or rejects the whole proposal in the Blocking tray (open one first with animlib.open_blocking_proposal).\n\nThe call is replayed through the real `animlib.set_route_mark` in memory together with every earlier op of the proposal, so it\nis refused here exactly when that write would be refused -- and then it is NOT recorded. Character takes only (R4).\nThere is no `save` argument.\n\nHANDLES: things this proposal creates (takes, marks, beats, events, moments, places, groups) are re-minted on every\nreplay. The response's `handle` (e.g. @take1, @mark2, @place1, @moment1) names the new thing; use it in later ops\nwherever its id / name / take_path / take_id goes (`place:@place1` works as a beat target). The ids inside `result`\nare transient and are refused as input.\n\nReturns {proposal_id, revision, seq, handle, op, result (the real atomic's return, from the replay), integrity,\naccept_ready, accept_blockers, changes, note}.\n\n-------- animlib.set_route_mark (the real atomic; its `save` and its Returns do not apply here) --------\nEdit one mark of a Route take. Every None argument is left unchanged; `clear`\nnames fields to remove (back to their default). The whole take is validated\nper BODY before anything is written; a field the body does not allow is an\nerror, never ignored.\n\nFields (leg fields describe the leg INTO this mark, so none applies to START):\n  height_mode     'ground' | 'free'. Character: 'ground' only. Prop/Camera default 'free'.\n  leg_path        'navmesh' | 'direct'. Character default 'navmesh'; Prop/Camera: 'direct' only.\n  travel_seconds  > 0, seconds for the leg; cleared = natural pace.\n  gait            Character only: 'auto' | 'walk' | 'run' | 'sprint'.\n  ease            Prop/Camera only: 'none' (default) | 'easeIn' | 'easeOut' | 'easeInOut'.\n  orient          Prop only: 'faceTravel' | 'fixed'.\n  hold_seconds    Prop/Camera only, >= 0 (a Character waits through beats instead).\n  end_behavior    LAST mark only, Character/Prop: 'stop' (default) | 'walkOn'. walkOn is\n                  refused when the last mark has beats or a hold.\nA mark's kind (START/PASS/STOP/GOAL/GOAL_PASS) is derived, never stored.\nWrites ONLY the take's route file; with save=False nothing is written to disk.\n\nArgs:\n    stage_path:     SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered.\n    shot:           Shot id, e.g. 'sh001'.\n    take_path:      Composed take path '/world/{scope}/takes/{slotKey}/rt_<8hex>'.\n    mark_name:      e.g. 'm003'.\n    location:       [x, y, z] UE world cm, Z-up.\n    height_mode:    See above.\n    leg_path:       See above.\n    travel_seconds: See above.\n    gait:           See above.\n    ease:           See above.\n    orient:         See above.\n    hold_seconds:   See above.\n    end_behavior:   See above.\n    clear:          Field names to clear, from: height_mode, leg_path, travel_seconds, gait,\n                    ease, orient, hold_seconds, end_behavior. Not combinable with setting the same field.\n    save:           True = write the route file now. False = author in memory only.\n\nReturns:\n    The updated take view.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "shot": {
+            "type": "string"
+          },
+          "take_path": {
+            "type": "string"
+          },
+          "mark_name": {
+            "type": "string"
+          },
+          "location": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "number"
+            },
+            "default": null
+          },
+          "height_mode": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "leg_path": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "travel_seconds": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "default": null
+          },
+          "gait": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "ease": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "orient": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "hold_seconds": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "default": null
+          },
+          "end_behavior": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "clear": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "default": null
+          }
+        },
+        "required": [
+          "stage_path",
+          "shot",
+          "take_path",
+          "mark_name"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "animlib"
+    },
+    {
       "name": "prune_gen_anim_caches",
       "description": "Prune bake-cache version folders (`{shot}/takes/{slot}/genanim_<8hex>/\ngenanim_<8hex>_v{NNN}/`) that nothing on disk or in this process still\nneeds.\n\nA version folder is KEPT if ANY of the following holds, checked in this\norder (first match wins):\n  1. `keep:referenced` -- some scanned layer names an asset path\n     (composition arc, sublayer, asset-valued attribute, or `clips`\n     metadata) that resolves inside the folder.\n  2. `keep:latest` -- it is the highest-numbered version folder of its\n     take (deleting the highest would re-issue that version number on\n     the next bake -- doc 55 F-4 -- so the highest is NEVER a candidate\n     for deletion, referenced or not).\n  3. `keep:open` -- a file inside it is currently open as an `Sdf.Layer`\n     in this process (e.g. a ghost trajectory read it).\n  4. `refuse:unexpected-content` -- the folder holds something other\n     than the canonical cache file (any of `.usd`/`.usda`/`.usdc`) or an\n     orphaned `Sdf` save-temp sibling (`<stem>.<random>`,\n     `animlib._gen_anim` module docstring); such a folder is reported,\n     never deleted.\n  5. Otherwise `delete` (dry run) / `deleted` (applied) / `error:<msg>`\n     (the actual `shutil.rmtree` raised). An EMPTY folder (a version\n     directory reserved by `new_gen_anim_cache_path` whose bake never\n     wrote a cache into it) reaches this case unless it is the latest.\n\nScanned files (union; each opened for reading only):\n  * the slot's genanim file, for every slot in scope (its takes' own\n    `theatre:genAnim:bake:cache` attributes, tagged kind `bake:cache`;\n    everything else on it, tagged generically);\n  * every `{shot}/lay/layout/*/*_lay_*.usda` layer AND its `_edits`\n    sublayer, for EVERY layout version on disk -- not only the current\n    one (an old layout version can still be the one a stale in-memory\n    session has open, and its payload arc is exactly the kind of\n    reference this function must never silently miss);\n  * `{shot}/clip/{seq}_{shot}_clip.usda`, if present (a flattened clip\n    inlines the whole `takes` subtree, cache-path attribute included --\n    doc 55 F-5).\nA layer already open in this process (`Sdf.Layer.Find`) is scanned BOTH\nas that live in-memory object AND as a fresh, independent read of the\ndisk file (`Sdf.Layer.OpenAsAnonymous`) -- never `Reload` (that would\ndiscard an artist's unsaved edits just to run a census). Relative asset\npaths in the disk-read copy are resolved against the FILE's own real\ndirectory (an anonymous layer has no `realPath` of its own to resolve\nagainst).\n\nsq01 IS SACROSANCT: refuses if `stage_path` or the resolved shot\ndirectory has any path segment equal to `sq01` or starting `sq01_`\n(mirrors the C++ baker's `TouchesSq01`). This check runs before anything\nis opened for writing and before any directory listing that could ever\nlead to a delete.\n\n`dry_run` defaults to True. A dry run performs every scan and\nclassification step and reports what WOULD happen; it deletes nothing.\nAn apply (`dry_run=False`) deletes only `shutil.rmtree`-safe folders --\neach one's realpath is re-asserted, right before the delete, to be a\ndirect child of `{shot}/takes/{slot}/genanim_<8hex>/` and to match that\ntake's version-folder name pattern -- and never touches a genanim file,\na lay/edits layer, or anything outside a version folder.\n\nArgs:\n    stage_path: SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered.\n    shot:       Shot id, e.g. 'sh001'.\n    slot:       A single slot (character) name to restrict the scan to, e.g.\n                'hero1_1'. None (default) scans every slot under `{shot}/takes/`.\n    dry_run:    True (default): report only, delete nothing. False: apply.\n\nReturns:\n    {\n      \"stage_path\", \"shot\", \"dry_run\",\n      \"scanned\": [{\"path\", \"source\": \"disk\"|\"memory+disk\", \"dirty\": bool}],\n      \"versions\": [{\"path\", \"slot\", \"take_hex\", \"take_path\": str | None,\n                    \"version\": int, \"referenced_by\": [{\"file\", \"kind\"}],\n                    \"action\"}],\n      \"deleted\": int,   # folders actually removed by THIS call\n      \"kept\": int,      # folders classified keep:referenced/keep:latest/keep:open\n    }\n    `kind` in a `referenced_by` entry is one of\n    `bake:cache | payload | reference | sublayer | asset-attr | clips`.",
       "parameters": {
@@ -1274,6 +2722,34 @@
           "take_path",
           "start_frame",
           "end_frame"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "animlib"
+    },
+    {
+      "name": "reject_blocking_proposal",
+      "description": "Discard the shot's open Blocking proposal. Nothing of it was ever written, so nothing is undone: the blocks stay\nexactly as they are on disk. Used by the tray's Reject and by an agent withdrawing its own proposal.\n\nArgs:\n    stage_path:  SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered.\n    shot:        Shot id, e.g. 'sh001'.\n    proposal_id: Optional guard: refuse if the open proposal is a different one.\n\nReturns:\n    {\"proposal_id\", \"status\": \"rejected\", \"ops_dropped\": int, \"written\": false}",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "shot": {
+            "type": "string"
+          },
+          "proposal_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "stage_path",
+          "shot"
         ],
         "additionalProperties": false
       },
@@ -4096,6 +5572,27 @@
       "x-lib": "querylib"
     },
     {
+      "name": "get_blocking_proposal",
+      "description": "The shot's open Blocking proposal as the tray / ghosts / agent see it, recomputed now (an edit made outside the\nproposal since the last read shows up as `base_changed` and a new `revision`; an op it broke shows as `broken`).\nWrites nothing to disk (the check replays the ops in memory and restores the layers exactly).\n\nEverything spatial is UE world (cm). Things the proposal creates carry `ref` = their handle (@mark2, ...);\nexisting things carry their real name / id as `ref`. Use `ref` in later propose_* ops.\n\nArgs:\n    stage_path: SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered.\n    shot:       Shot id, e.g. 'sh001'.\n\nReturns:\n    {\"proposal_id\", \"status\", \"revision\", \"summary\", \"ops\": [{seq, cmd, kwargs, creates, source, label}],\n     \"broken\": null | {seq, error}, \"base_changed\": [path],\n     \"takes\": [{take_ref, take_path, take_id, prim_path, body, created, display_name, removed_marks,\n                marks: [get_route_take mark view + {ref, status: added|changed|unchanged, changed_fields,\n                        beats/events: [... + {ref, status, changed_fields}]}]}],\n     \"direction\": {\"places\", \"moments\", \"groups\"} (proposed, + {ref, status}),\n     \"changes\": [{change, take_ref?, ref, ...}],\n     \"integrity\": {ok, new_cycles, new_deadlocks, new_link_problems, newly_invalid_takes},\n     \"handles\": {handle: minted values (transient)}, \"accept_ready\", \"accept_blockers\",\n     \"shot_start_frame\", \"fps\"}",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "shot": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "stage_path",
+          "shot"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "querylib"
+    },
+    {
       "name": "get_bounds_centroid",
       "description": "Aggregate spatial summary for a group of prims in UE coords (cm).\n\nReturns:\n    {\n        \"centroid\":       [x,y,z]  UE cm    # mean of per-prim AABB centers\n        \"aggregate_aabb\": {\"min\":[x,y,z], \"max\":[x,y,z]} UE cm\n        \"missing\":        list[str]         # paths with empty/invalid bounds\n        \"sources\":        {path: \"skel\"|\"bbox\"}  # how each bound resolved\n    }\n\nA single-prim list reduces to that prim's AABB centroid. If every prim\nis missing/empty, centroid and aggregate_aabb are None.\n\nSkinned characters: `UsdGeom.BBoxCache` ignores `UsdSkel` deformation, so a\nposed character collapses to a degenerate box at the world origin. For any\nprim containing a `UsdSkelRoot` we bound the actual skinned geometry at\n`time_code` (see `utils.skel_bounds`) and fall back to `BBoxCache` only for\nnon-skinned prims (props, environment) or if skinning fails.",
       "parameters": {
@@ -4471,7 +5968,7 @@
     },
     {
       "name": "get_route_take",
-      "description": "Read a Route take in UE conventions, with its derived bake state.\n\nRefuses (raises) a take in a hard state (ORPHANED, SHADOWED, UNREFERENCED, BODY_CHANGED, DUPLICATE_SLOT,\nor failing validation); querylib.list_route_takes reports those without raising.\n\nArgs:\n    stage_path: SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered.\n    shot:       Shot id, e.g. 'sh001'.\n    take_path:  Composed take path '/world/{scope}/takes/{slotKey}/rt_<8hex>'.\n    probed:     {place_id: {slot: seat_height_cm}} (see querylib.list_route_takes).\n    settings:   Solver settings hashed into the islandHash (see querylib.list_route_takes).\n\nReturns:\n    The take view (take_path, slot_key, take_id, display_name, route_file, prim_path, body, marks[...],\n    disabled_beats, next_serial, layout_version, shot_start_frame, fps, prim_location) plus\n    {\"state\", \"stale_reasons\", \"input_hash\", \"input_hash_complete\", \"missing_probes\", \"is_active\",\n     \"active_artifact\", \"depends_on\", \"problems\", \"bakeable\",\n     \"island\": {island_id, members, moment_ids, group_ids, island_hash, freshness, coherence, problems, ...},\n     \"bake\": {artifact, authored_artifacts, input_hash, island_bake_id, solver_fingerprint, start_frame,\n              end_frame, substeps, warnings, baked_at, layout_version,\n              \"timings\": [{mark, beat, arrive_seconds, leave_seconds}]} | None}",
+      "description": "Read a Route take in UE conventions, with its derived bake state.\n\nRefuses (raises) a take in a hard state (ORPHANED, SHADOWED, UNREFERENCED, BODY_CHANGED, DUPLICATE_SLOT,\nor failing validation); querylib.list_route_takes reports those without raising.\n\nArgs:\n    stage_path: SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered.\n    shot:       Shot id, e.g. 'sh001'.\n    take_path:  Composed take path '/world/{scope}/takes/{slotKey}/rt_<8hex>'.\n    probed:     {place_id: {slot: seat_height_cm}} (see querylib.list_route_takes).\n    settings:   Solver settings hashed into the islandHash (see querylib.list_route_takes).\n\nReturns:\n    The take view (take_path, slot_key, take_id, display_name, route_file, prim_path, body, marks[...],\n    disabled_beats, next_serial, layout_version, shot_start_frame, fps, prim_location) plus\n    \"shot_end_frame\" (the shot root's endTimeCode, None when unauthored: the frame an extended-range bake is cut\n    for - the baker cross-checks it against UTheatreShots before simulating) plus\n    {\"state\", \"stale_reasons\", \"stale_details\", \"input_hash\", \"input_hash_complete\", \"missing_probes\", \"is_active\",\n     \"active_artifact\", \"depends_on\", \"problems\", \"bakeable\",\n     \"island\": {island_id, members, moment_ids, group_ids, island_hash, freshness, coherence, problems, ...},\n     \"bake\": {artifact, authored_artifacts, input_hash, island_bake_id, solver_fingerprint, start_frame,\n              end_frame, substeps, warnings, baked_at, layout_version, shot_end_frame, outcome, cut_off_seconds,\n              \"timings\": [{mark, beat, arrive_seconds, leave_seconds}],\n              \"unreached\": [{mark, beat}]} | None}\n\n    Bake frames: start_frame / end_frame are the first / last frame the cache STORES, pre-roll included (start_frame\n    is 5 s before the shot's first frame for an extended-range bake). Every `*_seconds` is seconds from the SHOT's\n    first frame (`shot_start_frame`), never from start_frame.\n    outcome is \"complete\" | \"cutOff\" (None on a record that predates it); cut_off_seconds only when cut off. A mark\n    / beat that was not reached has NO timings row and is listed in `unreached`; a row that was reached but not\n    left has arrive_seconds and leave_seconds None. Absent is \"not reached\", never 0.\n    shot_end_frame is the shot's last frame at bake time; a changed shot length reads STALE with reason\n    SHOT_LENGTH_CHANGED (`stale_details` carries the sentence).",
       "parameters": {
         "type": "object",
         "properties": {
@@ -4510,7 +6007,7 @@
     },
     {
       "name": "get_route_trajectory",
-      "description": "Sample a Route take's BAKED trajectory. Until the take has a bake record this returns `baked: false` with\nthe state (it does not raise): nothing is ever simulated or guessed here.\n\nCHARACTER: the root joint of the artifact's `/Animation` SkelAnimation (root motion in the root joint, the\nre-homed GenAnim cache format, C70-1), placed in the world through the character's Skeleton -- readable\nwhether or not the take is active. PROP / CAMERA: the artifact is an xform take layer, so the trajectory is\nthe prim's composed world translation, readable ONLY while that artifact is the active one; otherwise\n`available: false` with the reason (never a sample of some other take's motion).\n\nArgs:\n    stage_path: SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered.\n    shot:       Shot id, e.g. 'sh001'.\n    take_path:  Composed take path '/world/{scope}/takes/{slotKey}/rt_<8hex>'.\n    frame_step: Sample every N frames (>= 1); the last frame is always included.\n\nReturns:\n    {\"take_path\", \"body\", \"state\", \"baked\": bool, \"available\": bool, \"reason\": str | None,\n     \"artifact\", \"start_frame\", \"end_frame\", \"frames\": [int], \"locations\": [[x,y,z] UE cm],\n     \"yaw_degrees\": [float] | None, \"forward\": [[x,y,z]] | None}   (facing: non-camera rig convention)",
+      "description": "Sample a Route take's BAKED trajectory. Until the take has a bake record this returns `baked: false` with\nthe state (it does not raise): nothing is ever simulated or guessed here.\n\nCHARACTER: the root joint of the artifact's `/Animation` SkelAnimation (root motion in the root joint, the\nre-homed GenAnim cache format, C70-1), placed in the world through the character's Skeleton -- readable\nwhether or not the take is active. PROP / CAMERA: the artifact is an xform take layer, so the trajectory is\nthe prim's composed world translation, readable ONLY while that artifact is the active one; otherwise\n`available: false` with the reason (never a sample of some other take's motion).\n\nArgs:\n    stage_path: SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered.\n    shot:       Shot id, e.g. 'sh001'.\n    take_path:  Composed take path '/world/{scope}/takes/{slotKey}/rt_<8hex>'.\n    frame_step: Sample every N frames (>= 1); the last frame is always included.\n\nReturns:\n    {\"take_path\", \"body\", \"state\", \"baked\": bool, \"available\": bool, \"reason\": str | None,\n     \"artifact\", \"start_frame\", \"end_frame\", \"shot_start_frame\", \"outcome\", \"cut_off_seconds\",\n     \"frames\": [int], \"locations\": [[x,y,z] UE cm],\n     \"yaw_degrees\": [float] | None, \"forward\": [[x,y,z]] | None}   (facing: non-camera rig convention)\n\n    `frames` run over the range the artifact STORES (start_frame .. end_frame), pre-roll included, so the first\n    frame is normally 5 s BEFORE `shot_start_frame`. For a \"cutOff\" take the trajectory simply ends where the\n    take was cut (`cut_off_seconds` after the shot's first frame); nothing past it is stored or invented.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -4560,7 +6057,7 @@
     },
     {
       "name": "get_shot_direction",
-      "description": "One read of everything the Blocking tray / C++ projection needs (doc 66 s5 step 3). Islands are DERIVED\n(union-find over moments' participants and groups' members only; RULED 65-R4), never authored.\n\nA dependency cycle or a moment deadlock does NOT raise here (the tray must be able to show it); it appears\nin `cycles` / `deadlocks` and as a problem on each island involved, with every edge named, and those\nislands are `bakeable: false`. The plan path must refuse them.\n\nArgs:\n    stage_path: SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered.\n    shot:       Shot id, e.g. 'sh001'.\n    probed:     {place_id: {slot: seat_height_cm}} -- C++ anchor-probe seat heights (R67-1) for sit places.\n    settings:   Solver settings hashed into every islandHash; pass the same object the bake used.\n\nReturns:\n    {\"direction_file\", \"file_exists\", \"places\", \"moments\", \"groups\", \"link_problems\", \"link_state\",\n     \"layout_version\", \"bakes_file\",\n     \"takes\": [take summary, as querylib.list_route_takes],\n     \"islands\": [{\"island_id\", \"record_name\", \"members\", \"moment_ids\", \"group_ids\", \"island_hash\",\n                  \"island_hash_complete\", \"missing_probes\",\n                  \"freshness\": INVALID | NEVER_BAKED | UNVERIFIED | STALE | FRESH,\n                  \"coherence\": NO_RECORD | INACTIVE | PARTIAL | COHERENT,\n                  \"problems\", \"bakeable\", \"depends_on_islands\", \"depends_on\", \"bake\"}],\n     \"dependency_edges\": [{kind, from_island, from, via, target, target_prim, to_take, to_island,\n                           to_prim, text}],\n     \"cycles\": [[edge, ...]], \"deadlocks\": [[{take_id, before, after, before_at, after_at, text}]],\n     \"bake_order\": [island_id] (targets before dependents) | None on a cycle,\n     \"unassigned_moments\", \"sim_rules\", \"shot_start_frame\", \"fps\"}",
+      "description": "One read of everything the Blocking tray / C++ projection needs (doc 66 s5 step 3). Islands are DERIVED\n(union-find over moments' participants and groups' members only; RULED 65-R4), never authored.\n\nA dependency cycle or a moment deadlock does NOT raise here (the tray must be able to show it); it appears\nin `cycles` / `deadlocks` and as a problem on each island involved, with every edge named, and those\nislands are `bakeable: false`. The plan path must refuse them.\n\nArgs:\n    stage_path: SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered.\n    shot:       Shot id, e.g. 'sh001'.\n    probed:     {place_id: {slot: seat_height_cm}} -- C++ anchor-probe seat heights (R67-1) for sit places.\n    settings:   Solver settings hashed into every islandHash; pass the same object the bake used.\n\nReturns:\n    {\"direction_file\", \"file_exists\", \"places\", \"moments\", \"groups\", \"link_problems\", \"link_state\",\n     \"layout_version\", \"bakes_file\",\n     \"takes\": [take summary, as querylib.list_route_takes (incl. stale_reasons SHOT_LENGTH_CHANGED,\n               bake_outcome, bake_cut_off_seconds)],\n     \"islands\": [{\"island_id\", \"record_name\", \"members\", \"moment_ids\", \"group_ids\", \"island_hash\",\n                  \"island_hash_complete\", \"missing_probes\",\n                  \"freshness\": INVALID | NEVER_BAKED | UNVERIFIED | STALE | FRESH,\n                  \"coherence\": NO_RECORD | INACTIVE | PARTIAL | COHERENT,\n                  \"problems\", \"bakeable\", \"depends_on_islands\", \"depends_on\",\n                  \"bake\": {..., \"sim_start\", \"sim_end\"} -- the first / last frame the artifact STORES (pre-roll\n                          included), not the shot's frames | None}],\n     \"dependency_edges\": [{kind, from_island, from, via, target, target_prim, to_take, to_island,\n                           to_prim, text}],\n     \"cycles\": [[edge, ...]], \"deadlocks\": [[{take_id, before, after, before_at, after_at, text}]],\n     \"bake_order\": [island_id] (targets before dependents) | None on a cycle,\n     \"unassigned_moments\", \"sim_rules\", \"shot_start_frame\", \"fps\"}",
       "parameters": {
         "type": "object",
         "properties": {
@@ -4836,6 +6333,56 @@
       "x-lib": "querylib"
     },
     {
+      "name": "list_landmarks",
+      "description": "List the landmarks of a shot an agent can send a character to (\"walk to the door\"), with a few candidate approach\npoints each, and the shot's existing places. Read-only; every value is UE (cm, Z-up, left-handed, directions as\n{forward,right,up}, never quaternions).\n\nGRANULARITY RULE. Scope is `/world/{scope}` where `{scope}` is the name of the scene root's directory (same rule as\n`shot_layer_paths`). Only buckets `prp`, `env` and `fol` are read; `chr`, `cameras`, `lightrig`, the `takes` and\n`_direction` scopes, any `_`-prefixed prim, any PointInstancer (background foliage has no collision, so it is not\nsomewhere to walk to), inactive/invisible prims and prims with empty bounds are excluded.\n  * Each DIRECT child of `prp` or `fol` is one landmark (kind \"asset\"): the placement slot, bounded as a whole.\n  * Each direct child of `env` is an ASSEMBLY when it has two or more eligible children (an eligible child is an\n    imageable, visible, non-instancer prim that is not a material/looks container): it is listed (kind\n    \"assembly\") AND each eligible direct child is listed too (kind \"part\", with `parent`), because \"the door\" is\n    usually a part of the building. One level only: the parts of a part are not descended (use `scene_index` /\n    `list_prims`). An env child with fewer than two eligible children is a single \"asset\". Bounds of an assembly or\n    asset include everything under it, instancers included.\nLandmark `facing` is the prim's own basis (`get_prim_basis_vectors`: non-camera Maya convention, forward +Y local),\nwhich for a prop is whatever way it was modelled to face, not necessarily a \"front\".\n\nArgs:\n    stage_path:   SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`; the scene file alone composes the static\n                  master, which is enough for landmarks.\n    shot:         Shot id, e.g. 'sh001'; used for the places (the shot must be entered for those to read).\n    name:         Case-insensitive filter on the leaf, the asset name and the parent's name: a glob if it contains\n                  `* ? [`, else a substring.\n    categories:   Subset of [\"prp\", \"env\", \"fol\"].\n    min_size_cm:  Keep landmarks whose largest AABB extent is at least this.\n    clearance_cm: How far outside the footprint the approach points sit (default 60, must be >= 0).\n    max_results:  Cap on landmarks returned (ordered by name); `truncated` says if more matched.\n\nReturns:\n    {\"scope\", \"shot\", \"count\", \"total_matching\", \"truncated\",\n     \"landmarks\": [{\"prim_path\", \"name\", \"asset\"?, \"category\", \"kind\", \"parent\"?,\n                    \"aabb\": {\"min\", \"max\"}, \"center\", \"footprint_cm\": [dx, dy], \"height_cm\",\n                    \"facing\": {\"forward\", \"right\", \"up\"},\n                    \"approach_points\": [{\"side\": \"front|back|left|right\"|None, \"axis_side\": \"+x|-x|+y|-y\",\n                                         \"location\": [x,y,z] (z = base of the AABB),\n                                         \"facing\": [x,y,z] (horizontal, toward the landmark's centre)}]}],\n     \"approach\": {\"clearance_cm\", \"reachability_checked\": False, \"note\"},\n     \"places\": [{\"place_id\", \"name\", \"kind\", \"location\", \"facing\", \"slots\", \"anchor_path\", \"state\", \"reason\"}],\n     \"places_error\": str | None, \"skipped\": [{\"path\", \"reason\"}]}\n\nREACHABILITY IS NOT CHECKED. Approach points are geometry only (AABB side midpoints pushed out); they may lie inside\nanother object or off the navmesh. The solve preview (BA1) is what validates a route to one. `side` names which face\nof the landmark relative to its own forward/right (None when its forward is near-vertical); AABBs are world-axis\naligned, so for a prop turned off-axis the points are on the box, not on the prop's own faces.\n`places` is read through the same code as `get_shot_direction`; if the shot cannot be resolved (not entered, no\ndirection file layout) `places` is [] and `places_error` says why, the landmarks are still returned.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "shot": {
+            "type": "string"
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "categories": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "default": null
+          },
+          "min_size_cm": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "default": null
+          },
+          "clearance_cm": {
+            "type": "number",
+            "default": 60.0
+          },
+          "max_results": {
+            "type": "integer",
+            "default": 60
+          }
+        },
+        "required": [
+          "stage_path",
+          "shot"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "querylib"
+    },
+    {
       "name": "list_prims",
       "description": "Walk the stage under path_prefix and return prim paths.\n\nArgs:\n    type_name: If given, only prims whose GetTypeName() matches (e.g. \"Camera\", \"Mesh\").",
       "parameters": {
@@ -4876,7 +6423,7 @@
     },
     {
       "name": "list_route_takes",
-      "description": "List the shot's Route takes with their DERIVED state. Never raises for one bad take: a take that is\nORPHANED / SHADOWED / UNREFERENCED / BODY_CHANGED / DUPLICATE_SLOT / INVALID is listed with that state\nand its reason (querylib.get_route_take raises for it instead).\n\nArgs:\n    stage_path: SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered.\n    shot:       Shot id, e.g. 'sh001'.\n    probed:     {place_id: {slot: seat_height_cm}} -- the C++ place validator's anchor-probe seat heights\n                (R67-1, UE world Z cm) for SIT places. Without them a take that sits reads UNVERIFIED\n                (never FRESH): the seat height is a hash input Python cannot measure.\n    settings:   Solver settings that change the solve; hashed into every islandHash. Pass the SAME\n                object the bake used, or every island reads STALE.\n\nReturns:\n    {\"layout_version\", \"takes\": [{\"take_path\", \"take_id\", \"slot_key\", \"prim_path\", \"body\", \"display_name\",\n      \"state\": NEVER_BAKED | MISSING_ARTIFACT | UNVERIFIED | STALE | FRESH | <hard state>,\n      \"reason\", \"stale_reasons\": [INPUT_CHANGED | ISLAND_CHANGED | MEMBERSHIP_CHANGED | RECORD_MISSING |\n      RECORD_MISMATCH | LAYOUT_VERSION | MISSING_PROBE], \"input_hash\" ('sha256:...' | None),\n      \"input_hash_complete\", \"missing_probes\", \"island_id\", \"island_size\", \"is_active\", \"active_artifact\",\n      \"depends_on\": [edge], \"problems\", \"bakeable\"}]}",
+      "description": "List the shot's Route takes with their DERIVED state. Never raises for one bad take: a take that is\nORPHANED / SHADOWED / UNREFERENCED / BODY_CHANGED / DUPLICATE_SLOT / INVALID is listed with that state\nand its reason (querylib.get_route_take raises for it instead).\n\nArgs:\n    stage_path: SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered.\n    shot:       Shot id, e.g. 'sh001'.\n    probed:     {place_id: {slot: seat_height_cm}} -- the C++ place validator's anchor-probe seat heights\n                (R67-1, UE world Z cm) for SIT places. Without them a take that sits reads UNVERIFIED\n                (never FRESH): the seat height is a hash input Python cannot measure.\n    settings:   Solver settings that change the solve; hashed into every islandHash. Pass the SAME\n                object the bake used, or every island reads STALE.\n\nReturns:\n    {\"layout_version\", \"takes\": [{\"take_path\", \"take_id\", \"slot_key\", \"prim_path\", \"body\", \"display_name\",\n      \"state\": NEVER_BAKED | MISSING_ARTIFACT | UNVERIFIED | STALE | FRESH | <hard state>,\n      \"reason\", \"stale_reasons\": [INPUT_CHANGED | ISLAND_CHANGED | MEMBERSHIP_CHANGED | RECORD_MISSING |\n      RECORD_MISMATCH | LAYOUT_VERSION | SHOT_LENGTH_CHANGED | MISSING_PROBE],\n      \"stale_details\" {reason: sentence, for SHOT_LENGTH_CHANGED}, \"bake_outcome\" (\"complete\" | \"cutOff\" | None),\n      \"bake_cut_off_seconds\" (cut-off takes only), \"input_hash\" ('sha256:...' | None),\n      \"input_hash_complete\", \"missing_probes\", \"island_id\", \"island_size\", \"is_active\", \"active_artifact\",\n      \"depends_on\": [edge], \"problems\", \"bakeable\"}]}",
       "parameters": {
         "type": "object",
         "properties": {
@@ -4925,6 +6472,88 @@
         "required": [
           "stage_path",
           "mapping"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "querylib"
+    },
+    {
+      "name": "preview_blocking_proposal",
+      "description": "Predict how each CHARACTER take the open Blocking proposal touches would walk its PROPOSED marks: the marks are\nhanded as data to the same solve as querylib.preview_route_solve (navmesh solver, no bake, no write). A mark on a\nplace slot is given the slot's proposed world location. Editor only.\n\nPredictions, not measurements, and per character: a moment does not synchronise its participants here, so times\nafter a moment chip carry the `unsynchronised` caveat.\n\nArgs:\n    stage_path: SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered.\n    shot:       Shot id, e.g. 'sh001'.\n    take_ref:   One take (its handle or take_path); None = every take the proposal touches.\n\nReturns:\n    {\"proposal_id\", \"revision\", \"prediction_note\",\n     \"previews\": [{take_ref, prim_path, mark_refs: [ref per mark index], result: <preview_route_solve result>\n                   | skipped: str}]}",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "shot": {
+            "type": "string"
+          },
+          "take_ref": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "stage_path",
+          "shot"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "querylib"
+    },
+    {
+      "name": "preview_route_solve",
+      "description": "Predict how a character would walk a list of Route marks, WITHOUT saving them or baking anything.\n\nRuns the navmesh solver the GenAnim baker runs before it simulates (editor-only; goes through\nutils.ue_bridge -> UTheatreRouteSolvePreviewLibrary). No proxy, no fixed-step clock, no file write, no undo step.\nThe marks are DATA in the Route mark schema (UE world cm), so unsaved / in-memory marks (a proposal) preview\nexactly like a saved take. For a saved take use querylib.preview_route_take_solve.\n\nTHE TIMES ARE PREDICTIONS, not measurements: on the GenAnim gate take the bake measured arrivals within ~0.3\nframes of them, and that agreement exists only for hold/turn marks. See `prediction_note`.\n\nWhat it models: leg path (navmesh), gait, authored travel_seconds, corner rounding, `idle` beats with a\nduration, `turn` beats with `turn_degrees` (time = max(duration, |deg| / turn rate)). What it does NOT model it\nREPORTS (never silently): every beat with `status` modeled | partial | ignored + reason, `ignored` (flat list),\nand per-mark `arrive_caveats` / `leave_caveats` in {lower_bound, unsynchronised, leg_event_unmodeled}.\nA moment chip does not synchronise participants here: times after it carry `unsynchronised`.\nRefused: legPath 'direct' (not expressible), a mark with no `location` (place-ref marks must be resolved by the\ncaller), and any non-Character prim.\n\nArgs:\n    stage_path: SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered. The open stage actor must show it.\n    shot:       Shot id, e.g. 'sh001'.\n    prim_path:  The character prim the marks drive, e.g. '/world/sc_02/chr/paler_1' (body must derive 'character').\n    marks:      [{name?, location: [x,y,z] UE cm, leg_path?, travel_seconds?, gait?, end_behavior?, place_ref?,\n                  beats?: [{name?, kind, duration_seconds?, elastic?, until_shot_end?, turn_degrees?,\n                  face_direction?, target?}], events?: [{name?, kind}]}], index 0 = START, last = GOAL. This is\n                the mark shape querylib.get_route_take returns. height_mode is accepted ('ground'); hold_seconds /\n                ease / orient are Prop/Camera-only and are refused, exactly as a write would.\n\nReturns:\n    {\"ok\", \"failed_stage\", \"message\", \"prediction_note\", \"predicted_total_seconds\", \"turn_rate_deg_s\",\n     \"start_yaw_deg_assumed\", \"legs\": [{from_mark, to_mark, gait, gait_auto, cruise_cm_s, rounded_length_cm,\n     travel_seconds, travel_source, outside_gait_band, infeasible, warnings}],\n     \"marks\": [{index, name, route_kind, solver_kind, location, predicted_arrive_seconds,\n     predicted_leave_seconds, predicted_arrive_frame, predicted_leave_frame, hold_seconds, hold_is_epsilon,\n     turn_degrees, turn_duration_seconds, held_until_shot_end, arrive_caveats, leave_caveats,\n     beats: [{name, kind, status, seconds, reason}]}],\n     \"ignored\": [str], \"warnings\": [str], \"corner_log\": [str],\n     \"driven_polyline\": [[x,y,z] UE cm], \"driven_leg_speed_cm_s\": [float], \"driven_leg_gait\": [str],\n     \"stage_path\", \"shot\", \"prim_path\", \"shot_start_frame\", \"fps\"}\n    Times are seconds from the shot start (frame = shot_start_frame + seconds * fps). On ok=False only\n    failed_stage / message / warnings / prediction_note and the echo fields are meaningful\n    (failed_stage in input | driver | world | stage | agent | gather | recast | detour | route | solve).\n\nRaises:\n    RouteError / ValueError for a refusal (non-character body, invalid marks); RuntimeError when the editor\n    library is unavailable.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "shot": {
+            "type": "string"
+          },
+          "prim_path": {
+            "type": "string"
+          },
+          "marks": {
+            "type": "array"
+          }
+        },
+        "required": [
+          "stage_path",
+          "shot",
+          "prim_path",
+          "marks"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "querylib"
+    },
+    {
+      "name": "preview_route_take_solve",
+      "description": "Predict how a saved CHARACTER Route take would walk, without baking it. Reads the take through\nquerylib.get_route_take (so every hard state - ORPHANED, SHADOWED, BODY_CHANGED, ... - refuses exactly as it does\nthere) and hands its marks to the same solve as querylib.preview_route_solve. Same result shape, plus\n{\"take_path\", \"take_state\"}. READ-ONLY; times are PREDICTIONS (see `prediction_note` in the result).\n\nTo preview marks that are not saved (a proposal), use querylib.preview_route_solve with the marks as data.\n\nArgs:\n    stage_path: SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered.\n    shot:       Shot id, e.g. 'sh001'.\n    take_path:  Composed take path '/world/{scope}/takes/{slotKey}/rt_<8hex>'. Must be a Character take\n                (a prop or camera take is refused - R4).\n\nReturns:\n    See querylib.preview_route_solve.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "shot": {
+            "type": "string"
+          },
+          "take_path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "stage_path",
+          "shot",
+          "take_path"
         ],
         "additionalProperties": false
       },

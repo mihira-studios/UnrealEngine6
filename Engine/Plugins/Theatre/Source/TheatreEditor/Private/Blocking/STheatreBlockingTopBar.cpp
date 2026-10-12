@@ -50,7 +50,7 @@ void STheatreBlockingTopBar::Construct(const FArguments& /*InArgs*/)
 					.Padding(FMargin(10.f, 3.f))
 					[
 						SNew(STextBlock)
-						.Text(LOCTEXT("ModeBadge", "BLOCKING"))
+						.Text(LOCTEXT("ModeBadge", "choreoGRAPH"))
 						.Font(Style.GetFontStyle("Theatre.Font.Label"))
 						.ColorAndOpacity(FSlateColor(Style.GetColor("Theatre.Colours.TextPrimary")))
 					]
@@ -106,7 +106,7 @@ void STheatreBlockingTopBar::Construct(const FArguments& /*InArgs*/)
 					// Non-focusable like every control mounted over the viewport: a focus grab would steal the keyboard
 					// from the viewport (F / gizmo shortcuts) and from the chip dock's Esc routing.
 					.IsFocusable(false)
-					.ToolTipText(LOCTEXT("CloseTooltip", "Leave Blocking mode and restore the previous layout"))
+					.ToolTipText(LOCTEXT("CloseTooltip", "Leave choreoGRAPH and restore the previous layout"))
 					.OnClicked_Lambda([]()
 					{
 						if (FTheatreBlockingMode* Mode = FTheatreBlockingMode::Get())
