@@ -385,6 +385,8 @@ namespace
 		TSharedPtr<FJsonObject> PendingClarification;
 		// Set by a `heartbeat` line; the progress callback drains it into the panel.
 		bool bSawHeartbeat = false;
+		// This request's agent turn; a terminal line ends it (EndTurnIfTerminal).
+		TSharedPtr<FTheatreAgentTurn, ESPMode::ThreadSafe> Turn;
 	};
 
 	// Removes JSON objects/arrays from text, keeping surrounding prose.
@@ -511,6 +513,7 @@ namespace
 			if (FJsonSerializer::Deserialize(Reader, Event) && Event.IsValid())
 			{
 				VPHandleEvent(Event);
+				EndTurnIfTerminal(Event, State.Turn);
 
 				FString EventType, EventStatus;
 				Event->TryGetStringField(TEXT("type"), EventType);
@@ -1233,6 +1236,11 @@ STheatreViewportAgentChat::~STheatreViewportAgentChat()
 	{
 		ActiveRequest->CancelRequest();
 		ActiveRequest.Reset();
+	}
+	if (ActiveTurn.IsValid())
+	{
+		ActiveTurn->End();
+		ActiveTurn.Reset();
 	}
 
 	if (UTheatreAgentChatHistory* History = GetChatHistory())
@@ -2955,6 +2963,12 @@ void STheatreViewportAgentChat::CancelAgentRequest()
 		ActiveRequest->CancelRequest();
 		ActiveRequest.Reset();
 	}
+	// Stopping ends the turn (see STheatreAgentChat::HandleStopClicked).
+	if (ActiveTurn.IsValid())
+	{
+		ActiveTurn->End();
+		ActiveTurn.Reset();
+	}
 	bIsAgentBusy = false;
 	bHeartbeatSeen = false;
 	CurrentBusyText.Empty();
@@ -3124,6 +3138,18 @@ void STheatreViewportAgentChat::DispatchPrompt(const FString& Prompt, const TSha
 
 	TSharedPtr<FVPStreamState, ESPMode::ThreadSafe> State = MakeShared<FVPStreamState, ESPMode::ThreadSafe>();
 
+	// Opens the agent turn that blocks GenAnim bakes. Send and clarification submit only dispatch when not busy; an
+	// approval reply (HandleApprovalClicked) does not check, and replaces ActiveRequest without cancelling it. Either
+	// way the previous handle is closed here so the widget only ever owns one, and that request's own completion
+	// still ends its turn (idempotent) - the NEW turn is what holds the lock from now on.
+	if (ActiveTurn.IsValid())
+	{
+		ActiveTurn->End();
+	}
+	const TSharedRef<FTheatreAgentTurn, ESPMode::ThreadSafe> Turn = FTheatreAgentTurn::Begin(ViewportChatTurnSource());
+	ActiveTurn = Turn;
+	State->Turn = Turn;
+
 	TWeakPtr<STheatreViewportAgentChat> WeakSelf = StaticCastSharedRef<STheatreViewportAgentChat>(AsShared());
 	const uint32 Serial = ++RequestSerial;
 	bHeartbeatSeen = false;
@@ -3153,8 +3179,12 @@ void STheatreViewportAgentChat::DispatchPrompt(const FString& Prompt, const TSha
 		});
 
 	Request->OnProcessRequestComplete().BindLambda(
-		[WeakSelf, State, Serial, Cancelled](FHttpRequestPtr, FHttpResponsePtr Response, bool bSuccess)
+		[WeakSelf, State, Serial, Cancelled, Turn](FHttpRequestPtr, FHttpResponsePtr Response, bool bSuccess)
 		{
+			// Every completion - success, HTTP error, connection failure, idle/total timeout, cancel - ends this
+			// request's turn, before any early-out below. Idempotent with the `final`/Stop/destructor ends.
+			Turn->End();
+
 			if (*Cancelled)
 			{
 				return;	// stopped, or the panel closed; nothing may reach history
@@ -3198,6 +3228,7 @@ void STheatreViewportAgentChat::DispatchPrompt(const FString& Prompt, const TSha
 				Live->bIsAgentBusy = false;
 				Live->bHeartbeatSeen = false;
 				Live->ActiveRequest.Reset();
+				Live->ActiveTurn.Reset();
 
 				if (State->PendingClarification.IsValid())
 				{

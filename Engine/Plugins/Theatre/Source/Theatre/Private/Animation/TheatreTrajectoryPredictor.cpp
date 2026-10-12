@@ -2,6 +2,7 @@
 
 #include "Animation/TheatreTrajectoryPredictor.h"
 
+#include "Actors/TheatreCharacterProxy.h"
 #include "Animation/TrajectoryTypes.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Components/TheatreNavDriverComponent.h"
@@ -36,8 +37,15 @@ namespace TheatreTrajectoryPredictorPrivate
 		OutZ = 0.0;
 		OutRigRotation = FQuat::Identity;
 
+		// P2 (doc 77): the SIM mesh, named explicitly. The dual-mesh proxy carries a second skeletal mesh (the visible
+		// retargeted Manny) at IDENTITY relative to the sim mesh, so its relative rotation is 0, not -90: if the
+		// first-found lookup ever returned it, every forecast would be a quarter-turn off with no error anywhere.
+		// FindComponentByClass walks OwnedComponents (a TSet) - insertion order in practice, not a contract.
+		// Non-proxy owners (ATheatreActor) keep the old first-found lookup; they carry a single mesh.
 		const AActor* Owner = InDriver.GetOwner();
-		const USkeletalMeshComponent* Mesh = Owner ? Owner->FindComponentByClass<USkeletalMeshComponent>() : nullptr;
+		const ATheatreCharacterProxy* Proxy = Cast<ATheatreCharacterProxy>(Owner);
+		const USkeletalMeshComponent* Mesh = Proxy ? Proxy->GetSimMesh()
+			: (Owner ? Owner->FindComponentByClass<USkeletalMeshComponent>() : nullptr);
 		if (!Mesh)
 		{
 			return;

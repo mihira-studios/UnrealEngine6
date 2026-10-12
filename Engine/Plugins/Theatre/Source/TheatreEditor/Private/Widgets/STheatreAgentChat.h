@@ -10,6 +10,7 @@ class SMultiLineEditableTextBox;
 class ITableRow;
 class STableViewBase;
 class IHttpRequest;
+class FTheatreAgentTurn;
 
 struct FAgentChatMessage
 {
@@ -67,6 +68,11 @@ private:
 	 *  alive to be read: a cancel from the destructor can fire the completion synchronously, when WeakSelf no longer
 	 *  pins, and the callback must still see itself as cancelled and write nothing to history. */
 	TSharedPtr<bool, ESPMode::ThreadSafe> ActiveCancelled;
+
+	/** The agent turn (TheatreAgentActivity.h) the active request holds open; while it is, GenAnim bakes are refused.
+	 *  Ended on `final`/`error`, on request completion (any outcome), on Stop, and in the destructor. The request's
+	 *  callbacks hold a reference too, and the handle's own destructor is the last-resort close. */
+	TSharedPtr<FTheatreAgentTurn, ESPMode::ThreadSafe> ActiveTurn;
 
 	double BusyStartSeconds = 0.0;
 	/** Set by the first `heartbeat` line of the current request; switches the indicator to "still working". */

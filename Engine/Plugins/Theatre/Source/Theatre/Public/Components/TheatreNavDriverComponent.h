@@ -759,6 +759,10 @@ private:
 	int32 GroundHitCount = 0;
 	int32 GroundMissCount = 0;
 
+	/** Spike S0-D (Theatre.Nav.GroundProbeDiag): the last component the ground probe hit, so the diagnostic logs on
+	 *  change instead of every frame. Diagnostic state only; nothing reads it for movement. */
+	TWeakObjectPtr<class UPrimitiveComponent> LastDiagGroundComponent;
+
 	int32 DirectMoveCallCount = 0;
 	int32 PathMoveCallCount = 0;
 	bool bHasEverBeenDriven = false;

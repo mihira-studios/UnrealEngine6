@@ -28,6 +28,8 @@ class UTheatreShots;
 class UWorld;
 struct FAIRequestID;
 struct FPathFollowingResult;
+/** B2 S4: one record step's root state (module-private TheatreShotSimSession.h). */
+struct FShotSimRootSample;
 /** The running bake. Private type (TheatreGenAnimBaker.cpp); the subsystem only holds it. */
 struct FTheatreGenAnimBakeRun;
 
@@ -108,7 +110,18 @@ public:
 
 private:
 	bool OnCoreTick(float DeltaTime);
-	void OnWorldPostActorTick(UWorld* World, ELevelTick TickType, float DeltaSeconds);
+	// B2 S4: the world post-tick skeleton is UTheatreShotSimSession's (module-private); it calls these four back, in this
+	// order, inside each post-tick (TheatreShotSimSession.h, FShotSimClient). No session enum here - other modules include
+	// this header and the session's types are module-private (FShotSimRootSample is only forward-declared).
+	// False + non-empty OutAbortReason = a deferred abort.
+	/** Before the off-dt accounting: false = do not step this tick (OutAbortReason set = also abort). */
+	bool SimTickGate(FString& OutAbortReason);
+	/** Record step >= 0, before anything is recorded: the P3 capture gate, then the driver's root state. */
+	bool SimSample(int32 Step, FShotSimRootSample& OutSample, FString& OutAbortReason);
+	/** Every k-th record step of run 0, after the session's alignment assert: the pose sample for the cache. */
+	bool SimCaptureSample(int32 Step, FString& OutAbortReason);
+	/** The per-step body (t = 0 move request, actions, legs, approach, settle, hard cap, progress). bOutDone = run ended. */
+	bool SimStep(int32 Step, float DeltaSeconds, bool& bOutDone, FString& OutAbortReason);
 	void OnPathFinished(FAIRequestID RequestID, const FPathFollowingResult& Result);
 	void OnCancelEvent(const TCHAR* Why);
 
@@ -120,8 +133,7 @@ private:
 	 *  out-param through the whole bake state machine. */
 	void BroadcastProgress(const FString& TakePath, float Fraction, const FText& Phase);
 
-	void BindCancelEvents();
-	void UnbindCancelEvents();
+	// (BindCancelEvents / UnbindCancelEvents moved to the module-private UTheatreShotSimSession in B2 S3.)
 
 	TSharedPtr<FTheatreGenAnimBakeRun> Run;
 

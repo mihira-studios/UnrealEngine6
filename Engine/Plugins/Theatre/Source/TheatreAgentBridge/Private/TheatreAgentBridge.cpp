@@ -1,6 +1,7 @@
 // Copyright Mihira Visual Labs Pvt Ltd.
 
 #include "TheatreAgentBridge.h"
+#include "TheatreAgentActivity.h"
 #include "TheatreAgentSettings.h"
 #include "TheatreRenderChild.h"
 
@@ -35,6 +36,8 @@ namespace
 	// that UTheatreStatics::TheatreExecutePythonCmd_Internal uses, but accepts
 	// an already-built JSON payload so the bridge can forward agent calls
 	// without rebuilding TheatreJson::Val typed args.
+	// Calls theatre_dispatch_agent, not theatre_dispatch: every /exec caller is an agent, and
+	// the agent entry refuses writes to the scene camera cam_<scope> before dispatching.
 	FString RunDispatch(const FString& PayloadJson)
 	{
 		if (!IPythonScriptPlugin::Get())
@@ -46,7 +49,12 @@ namespace
 		auto Utf8 = StringCast<UTF8CHAR>(*PayloadJson);
 		const TArray<uint8> Bytes(reinterpret_cast<const uint8*>(Utf8.Get()), Utf8.Length());
 		const FString B64 = FBase64::Encode(Bytes);
-		const FString PythonCmd = FString::Printf(TEXT("theatre_dispatch('%s')"), *B64);
+		// Self-importing, so the call never depends on which names Theatre.cpp's startup import put
+		// into the console namespace (it only binds `theatre_dispatch`; the bare name raised NameError
+		// on every /exec). EvaluateStatement takes ONE expression, so `from ...; f()` is a SyntaxError:
+		// __import__ with fromlist returns the submodule. sys.modules makes it free after the first call.
+		const FString PythonCmd = FString::Printf(
+			TEXT("__import__('scripts.theatre_dispatch', fromlist=['theatre_dispatch_agent']).theatre_dispatch_agent('%s')"), *B64);
 
 		FPythonCommandEx Ex;
 		Ex.Command = PythonCmd;
@@ -59,6 +67,70 @@ namespace
 			return FString();
 		}
 		return Ex.CommandResult;
+	}
+
+	// Mirrors theatre_dispatch.REFUSED_PREFIX. A refused call comes back as a normal return
+	// value (an exception cannot carry text through ExecPythonCommandEx), repr-quoted like
+	// every other result, so strip one layer of quotes before matching.
+	bool TryExtractRefusal(const FString& Result, FString& OutMessage)
+	{
+		static const FString Prefix = TEXT("THEATRE_REFUSED:");
+		FString Probe = Result;
+		if (Probe.Len() > 1 && (Probe[0] == TEXT('\'') || Probe[0] == TEXT('"')))
+		{
+			Probe.RightChopInline(1);
+			if (Probe.Len() > 0 && (Probe[Probe.Len() - 1] == TEXT('\'') || Probe[Probe.Len() - 1] == TEXT('"')))
+			{
+				Probe.LeftChopInline(1);
+			}
+		}
+		if (!Probe.StartsWith(Prefix))
+		{
+			return false;
+		}
+		OutMessage = Probe.RightChop(Prefix.Len()).TrimStartAndEnd();
+		return true;
+	}
+
+	// Agent <-> GenAnim bake lock, half 2 (TheatreAgentActivity.h). Game thread only: called inside the /exec
+	// AsyncTask hop, right before dispatch, so it is ordered against UTheatreGenAnimBaker::StartBake (also game
+	// thread) - a call either runs entirely before the bake starts or is refused. Checking on the HTTP thread
+	// instead would race: a bake could start between the check and the hop.
+	//
+	// Refuses EVERY call, queries included: the bake drives the editor on fake time and moves a proxy through
+	// the stage, so a read is as wrong as a write.
+	//
+	// Who this protects:
+	//  - The in-editor chat (STheatreAgentChat / STheatreViewportAgentChat): its turn already blocks a bake from
+	//    starting (half 1), so normally no turn is open during a bake; this catches a prompt sent DURING a bake.
+	//  - The external MCP path (theatre-http MCP server on 8090 -> this bridge on 7878, see CLAUDE.md "Agent
+	//    Stack"). It has no turn concept and never registers one, so half 1 cannot see it: a bake can start
+	//    between two MCP calls, and the next call lands here and is refused. Accepted by design - the
+	//    MCP client gets an ok=false answer it can relay, the stage is never touched mid-bake.
+	//
+	// Logged once per bake (calls can be frequent), every rejection at Verbose.
+	bool TryRefuseDuringBake(const FString& Cmd, FString& OutMessage)
+	{
+		check(IsInGameThread());
+		FString TakePath;
+		uint32 BakeSerial = 0;
+		if (!TheatreAgentActivity::IsGenAnimBakeRunning(&TakePath, &BakeSerial))
+		{
+			return false;
+		}
+
+		OutMessage = TEXT("Theatre is baking a character take; stage edits and queries are paused until it finishes.");
+
+		static uint32 LastLoggedBakeSerial = 0;
+		if (BakeSerial != LastLoggedBakeSerial)
+		{
+			LastLoggedBakeSerial = BakeSerial;
+			UE_LOG(LogTheatreAgentBridge, Warning,
+				TEXT("[Theatre] GenAnim bake of %s running: refusing every /exec call until it finishes (first: %s)."),
+				*TakePath, *Cmd);
+		}
+		UE_LOG(LogTheatreAgentBridge, Verbose, TEXT("[Theatre] %s refused: GenAnim bake running."), *Cmd);
+		return true;
 	}
 
 	TUniquePtr<FHttpServerResponse> MakeJsonResponse(EHttpServerResponseCodes Code, const FString& Body)
@@ -359,6 +431,23 @@ void FTheatreAgentBridgeModule::StartHttpServer()
 			// Hop to the game thread — Python + USD stage live there.
 			AsyncTask(ENamedThreads::GameThread, [Body, Cmd, Parsed, OnComplete]()
 			{
+				// Bake lock first, before anything is logged as a dispatch. Same envelope as the scene-camera
+				// refusal below, so the agent host handles both alike.
+				FString BakeRefusal;
+				if (TryRefuseDuringBake(Cmd, BakeRefusal))
+				{
+					TSharedRef<FJsonObject> Refused = MakeShared<FJsonObject>();
+					Refused->SetBoolField(TEXT("ok"), false);
+					Refused->SetBoolField(TEXT("refused"), true);
+					Refused->SetStringField(TEXT("error"), BakeRefusal);
+					Refused->SetStringField(TEXT("result"), FString());
+					FString RefusedStr;
+					TSharedRef<TJsonWriter<>> RefusedWriter = TJsonWriterFactory<>::Create(&RefusedStr);
+					FJsonSerializer::Serialize(Refused, RefusedWriter);
+					OnComplete(MakeJsonResponse(EHttpServerResponseCodes::Ok, RefusedStr));
+					return;
+				}
+
 				// Log the call surface so the editor Output Log shows every
 				// agent-driven dispatch with its arguments. We pretty-print
 				// `kwargs` (the rich form most tools use) and fall back to
@@ -380,8 +469,22 @@ void FTheatreAgentBridgeModule::StartHttpServer()
 					*Cmd, Result.IsEmpty() ? TEXT("<empty>") : *Result);
 
 				TSharedRef<FJsonObject> Wrap = MakeShared<FJsonObject>();
-				Wrap->SetBoolField(TEXT("ok"), !Result.IsEmpty());
-				Wrap->SetStringField(TEXT("result"), Result);
+				FString RefusalMessage;
+				if (TryExtractRefusal(Result, RefusalMessage))
+				{
+					// Scene-camera guard (theatre_dispatch_agent): a normal ok=false answer
+					// naming the path. The bridge itself is unharmed.
+					UE_LOG(LogTheatreAgentBridge, Warning, TEXT("[Theatre] %s refused: %s"), *Cmd, *RefusalMessage);
+					Wrap->SetBoolField(TEXT("ok"), false);
+					Wrap->SetBoolField(TEXT("refused"), true);
+					Wrap->SetStringField(TEXT("error"), RefusalMessage);
+					Wrap->SetStringField(TEXT("result"), FString());
+				}
+				else
+				{
+					Wrap->SetBoolField(TEXT("ok"), !Result.IsEmpty());
+					Wrap->SetStringField(TEXT("result"), Result);
+				}
 
 				FString WrapStr;
 				TSharedRef<TJsonWriter<>> Writer = TJsonWriterFactory<>::Create(&WrapStr);

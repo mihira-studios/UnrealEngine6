@@ -8,6 +8,8 @@
 #include "Features/IModularFeatures.h"
 #include "Templates/SharedPointer.h"
 
+struct FHitResult;
+
 class SWidget;
 class AActor;
 struct FSlateBrush;
@@ -423,6 +425,13 @@ public:
 	 *  the viewport's scene view. Returns false if the position is not over the
 	 *  viewport or the scene view can't be built. */
 	virtual bool GetDropWorldLocation(const FVector2D& ScreenSpacePosition, FVector& OutWorldLocation) const = 0;
+
+	/** STRICT surface pick (doc 75 §7a OQ5, ruled option A). Same screen-to-viewport deprojection as
+	 *  GetDropWorldLocation, but there is NO default-plane fallback: returns false when the cursor is not over the
+	 *  viewport OR the ray hits nothing, so callers can never place something in mid-air. On true, OutHit holds the
+	 *  hit actor, component, impact point and normal. Used by sit-socket placement (ADR 67 / R67-1), which needs the
+	 *  real surface and its normal. Default returns false so a service without a scene can't fake a hit. */
+	virtual bool PickSurface(const FVector2D& ScreenSpacePosition, FHitResult& OutHit) const { return false; }
 };
 
 /**

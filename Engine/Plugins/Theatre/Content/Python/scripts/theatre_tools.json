@@ -155,6 +155,351 @@
       "x-lib": "animlib"
     },
     {
+      "name": "add_moment_exchange",
+      "description": "Append an exchange `x###` to a moment. `role_map` maps participant names (as shown in the moment view,\n'p0', 'p1', ...) to the role each plays in THIS exchange, so a fight can swap attacker and victim per\nexchange. Per-exchange preferences are optional (unauthored = the moment's). Intent only: no asset,\nvariant or timing field exists. Writes ONLY the direction file.\n\nArgs:\n    stage_path:          SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered.\n    shot:                Shot id, e.g. 'sh001'.\n    moment_id:           The moment's GUID.\n    kind:                talk | faceEachOther | shove | takedown | tackle | fight.\n    role_map:            {\"p0\": \"attacker\", \"p1\": \"victim\"}.\n    preferred_direction: auto | front | back | left | right.\n    preferred_entry:     auto | stand | walk | run.\n    save:                True = write the direction file now. False = author in memory only.\n\nReturns:\n    The moment view (see create_moment) plus {\"exchange_name\": \"x###\"}.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "shot": {
+            "type": "string"
+          },
+          "moment_id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "role_map": {
+            "type": "object"
+          },
+          "preferred_direction": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "preferred_entry": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "save": {
+            "type": "boolean",
+            "default": true
+          }
+        },
+        "required": [
+          "stage_path",
+          "shot",
+          "moment_id",
+          "kind",
+          "role_map"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "animlib"
+    },
+    {
+      "name": "add_moment_participant",
+      "description": "Add one participant to a moment and insert its `moment` chip into that take's route file at `mark`\n(position `index` among the mark's beats; default the end). Refused while the moment is LINK_BROKEN\n(repair first), if the take already takes part, if `slot` is missing from the place or already taken,\nif `group_ref` names no group, or if the take cannot hold the chip (Character takes only; the take's own\nvalidator decides). Write order: direction file first, then the route file. A failure after the first\nwrite raises LINK_BROKEN.\n\nArgs:\n    stage_path: SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered.\n    shot:       Shot id, e.g. 'sh001'.\n    moment_id:  The moment's GUID.\n    take_path:  Composed take path '/world/{scope}/takes/{slotKey}/rt_<8hex>'.\n    role:       The participant's role token, e.g. 'attacker'.\n    slot:       Index of the place slot this participant occupies.\n    mark:       Mark whose beat stack receives the chip, e.g. 'm002'.\n    index:      Position among that mark's beats (0..count); default end.\n    group_ref:  Optional groupId of a group filling this role.\n    save:       True = write the files now. False = author in memory only.\n\nReturns:\n    The moment view (see create_moment) plus {\"participant_name\": \"pN\"}.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "shot": {
+            "type": "string"
+          },
+          "moment_id": {
+            "type": "string"
+          },
+          "take_path": {
+            "type": "string"
+          },
+          "role": {
+            "type": "string"
+          },
+          "slot": {
+            "type": "integer"
+          },
+          "mark": {
+            "type": "string"
+          },
+          "index": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "default": null
+          },
+          "group_ref": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "save": {
+            "type": "boolean",
+            "default": true
+          }
+        },
+        "required": [
+          "stage_path",
+          "shot",
+          "moment_id",
+          "take_path",
+          "role",
+          "slot",
+          "mark"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "animlib"
+    },
+    {
+      "name": "add_route_beat",
+      "description": "Add one beat to a Character mark. A beat is what a Character does while it waits at a mark; a\nCharacter's time at a mark is the sum of its beats (it has no holdSeconds). Beats may sit on the\nSTART mark (the character stands on it at the first frame and the run-up is empty).\n\nKinds (v1):\n  idle        needs duration_seconds unless elastic or until_shot_end.\n  turn        EXACTLY ONE of turn_degrees (relative, + = right), face_direction (absolute, a\n              HORIZONTAL UE direction [x, y, 0]) or target (prim path or 'place:<placeId>').\n  lookAround  optional duration_seconds.\n  sitOn       needs place_ref + place_slot (the seat slot).\n  standUp     optional duration_seconds.\n  lookAt      needs target. DISABLED until spike S4: it is stored, the take view lists it under\n              `disabled_beats` with the reason, and the planner will not bake it.\nA `moment` chip is NOT created here: the moment atomics own it (refused).\n\nelastic absorbs slack (any beat, any mark; slack is split in proportion to authored durations).\nuntil_shot_end (runs through the end of the SIM range, post-roll included) is valid ONLY on the\nfinal beat of the GOAL mark (the last mark, not START, not walkOn). They are mutually exclusive,\nand until_shot_end excludes duration_seconds. Adding a beat after an until_shot_end beat is refused. provider / variant pin the montage provider; unauthored = resolved by\nselectors. Beats are refused on a Prop/Camera take, and on a last mark with endBehavior walkOn.\nThe whole take is validated before any byte changes. Writes ONLY the route file; with save=False\nnothing is written to disk.\n\nArgs:\n    stage_path:       SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered.\n    shot:             Shot id, e.g. 'sh001'.\n    take_path:        Composed take path '/world/{scope}/takes/{slotKey}/rt_<8hex>'.\n    mark_name:        e.g. 'm002'.\n    kind:             idle | turn | lookAround | sitOn | standUp | lookAt.\n    duration_seconds: > 0; unauthored = the provider's natural length.\n    elastic:          True marks the beat elastic (False = not elastic).\n    until_shot_end:   True = through the end of the sim range.\n    turn_degrees:     turn only, relative degrees.\n    face_direction:   turn only, horizontal UE direction (normalised for you; never projected).\n    target:           turn / lookAt: a prim path under /world/{scope}/ or 'place:<placeId>'.\n    place_ref:        sitOn only: the seat's place id.\n    place_slot:       sitOn only: the seat's slot index.\n    provider:         Optional provider pin.\n    variant:          Optional variant pin.\n    index:            Position in the mark's beat order (0..count); default append.\n    save:             True = write the route file now. False = author in memory only.\n\nReturns:\n    The updated take view plus {\"beat_name\": <new beat>}.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "shot": {
+            "type": "string"
+          },
+          "take_path": {
+            "type": "string"
+          },
+          "mark_name": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "duration_seconds": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "default": null
+          },
+          "elastic": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "default": null
+          },
+          "until_shot_end": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "default": null
+          },
+          "turn_degrees": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "default": null
+          },
+          "face_direction": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "number"
+            },
+            "default": null
+          },
+          "target": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "place_ref": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "place_slot": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "default": null
+          },
+          "provider": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "variant": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "index": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "default": null
+          },
+          "save": {
+            "type": "boolean",
+            "default": true
+          }
+        },
+        "required": [
+          "stage_path",
+          "shot",
+          "take_path",
+          "mark_name",
+          "kind"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "animlib"
+    },
+    {
+      "name": "add_route_event",
+      "description": "Add a traversal event to the leg INTO `mark_name`: the Character crosses `obstacle_path` with a\nvault / hurdle / mantle montage. Events are Character-only and never on the START mark (no leg\nleads into it). `climb` is not offered.\n\nWhere the leg crosses the obstacle is DERIVED by the planner from the leg and the obstacle, so by\ndefault NOTHING about the crossing is stored. A director may PIN the crossing for the rare case where\nthe exact spot matters: pass BOTH cross_point and cross_direction (neither alone). If the leg later no\nlonger crosses the obstacle the event is invalid; it is never silently kept at a stale point.\nprovider / variant optionally pin the montage. The whole take is validated before any byte changes.\nWrites ONLY the route file; with save=False nothing is written to disk.\n\nArgs:\n    stage_path:      SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered.\n    shot:            Shot id, e.g. 'sh001'.\n    take_path:       Composed take path '/world/{scope}/takes/{slotKey}/rt_<8hex>'.\n    mark_name:       The leg's destination mark, e.g. 'm003'.\n    kind:            vault | hurdle | mantle.\n    obstacle_path:   Required. The obstacle prim, under /world/{scope}/.\n    provider:        Optional provider pin.\n    variant:         Optional variant pin.\n    cross_point:     Pin only: [x, y, z] UE world cm where the root crosses.\n    cross_direction: Pin only: HORIZONTAL UE direction [x, y, 0] of travel across the obstacle.\n    index:           Position in the mark's event order (0..count); default append.\n    save:            True = write the route file now. False = author in memory only.\n\nReturns:\n    The updated take view plus {\"event_name\": <new event>}.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "shot": {
+            "type": "string"
+          },
+          "take_path": {
+            "type": "string"
+          },
+          "mark_name": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "obstacle_path": {
+            "type": "string"
+          },
+          "provider": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "variant": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "cross_point": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "number"
+            },
+            "default": null
+          },
+          "cross_direction": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "number"
+            },
+            "default": null
+          },
+          "index": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "default": null
+          },
+          "save": {
+            "type": "boolean",
+            "default": true
+          }
+        },
+        "required": [
+          "stage_path",
+          "shot",
+          "take_path",
+          "mark_name",
+          "kind",
+          "obstacle_path"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "animlib"
+    },
+    {
+      "name": "add_route_mark",
+      "description": "Append a new mark to a Route take; it becomes the last mark.\n\nOnly the position is authored; every other field is unauthored (use\nset_route_mark). Mark names are `m%03d` from the take's single shared serial\ncounter -- monotonic, never reused, never renamed. If the current last mark\ncarries an endBehavior (valid on the last mark only), the append is REFUSED:\nclear it first with set_route_mark(clear=[\"end_behavior\"]). Writes ONLY the\ntake's route file; with save=False nothing is written to disk.\n\nArgs:\n    stage_path: SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered.\n    shot:       Shot id, e.g. 'sh001'.\n    take_path:  Composed take path '/world/{scope}/takes/{slotKey}/rt_<8hex>'.\n    location:   [x, y, z] UE world cm, Z-up.\n    save:       True = write the route file now. False = author in memory only.\n\nReturns:\n    The updated take view plus {\"mark_name\": <new mark>}.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "shot": {
+            "type": "string"
+          },
+          "take_path": {
+            "type": "string"
+          },
+          "location": {
+            "type": "array",
+            "items": {
+              "type": "number"
+            }
+          },
+          "save": {
+            "type": "boolean",
+            "default": true
+          }
+        },
+        "required": [
+          "stage_path",
+          "shot",
+          "take_path",
+          "location"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "animlib"
+    },
+    {
       "name": "author_camera_move_take",
       "description": "Write a camera move onto an EXISTING camera as a new, active take.\n\nArgs:\n    stage_path:        Stage root .usda (the composed stage the shot is entered on).\n    layout_layer_path: The shot's `lay` layer .usda; the take is sublayered into it.\n    prim_path:         The camera, e.g. /world/sq01/cameras/cam_city_reveal. Must exist\n                       and be a UsdGeomCamera. Never cam_<scope>.\n    samples:           [{\"frame\": int, \"position\": [x,y,z], \"aim\": [x,y,z],\n                         \"focal_mm\": float, \"focus_distance_cm\": float}, ...]\n                       UE world cm, frames strictly increasing and SHOT-LOCAL. The\n                       orientation at each frame looks from position to aim (UE camera\n                       convention, up biased to +Z).\n    fps:               The frames' rate; must equal the stage's timeCodesPerSecond.\n    shot_frames:       [start, end] of the shot as Theatre holds it; every sample must\n                       sit inside it.\n    prefix:            Take family on disk (takes/<cam>/<prefix>/). \"niepce\" keeps agent\n                       takes apart from operator-recorded \"controller\" takes.\n\nReturns:\n    {\"take_path\", \"prim_path\", \"frames\": [first, last], \"samples\", \"fps\",\n     \"sampled\": [attribute names]}\n\nfocalLength is sampled only if the lens actually changes (save_animation's\n_track_varies); a fixed lens stays the camera's static value. focusDistance is always\nsampled.",
       "parameters": {
@@ -354,6 +699,157 @@
       "x-lib": "animlib"
     },
     {
+      "name": "create_group",
+      "description": "Create a group of takes in the shot's direction file. Members are identified by takeId (a specific take,\nnot a prim); the prim path is stored for display and cross-checked on read. Each take is guarded like any\nroute atom. Writes ONLY the direction file.\n\nArgs:\n    stage_path:   SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered.\n    shot:         Shot id, e.g. 'sh001'.\n    display_name: Human-readable name.\n    members:      Composed take paths, each '/world/{scope}/takes/{slotKey}/rt_<8hex>'.\n    save:         True = write the direction file now. False = author in memory only.\n\nReturns:\n    {group_id, name, display_name, group_path, members: [{name, take_id, prim_path, problems}],\n    file_created, arc_added}.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "shot": {
+            "type": "string"
+          },
+          "display_name": {
+            "type": "string"
+          },
+          "members": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "save": {
+            "type": "boolean",
+            "default": true
+          }
+        },
+        "required": [
+          "stage_path",
+          "shot",
+          "display_name",
+          "members"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "animlib"
+    },
+    {
+      "name": "create_moment",
+      "description": "Create a moment: an interaction between two or more Route takes at a place. A moment stores INTENT ONLY:\nits kind, the place (spot), a preferred direction/entry, and who takes part in which role and slot. The\nasset or variant the solver picks, its alignment and its timing are bake output and are never accepted\nhere (any such argument is refused).\n\n`participants` = [{take_path, role, slot, mark, index?, group_ref?}]. `slot` is the index of one of the\nplace's slots (one participant per slot). `mark` + `index` say WHERE in that actor's own beat order the\nmoment sits: a `moment` chip beat is inserted into the take's route file at `index` among that mark's beats\n(default: the end). Only Character takes can take part.\n\nTiming-only kinds (talk, faceEachOther) REQUIRE `duration_seconds`; every other kind REFUSES it.\n`exchanges` = [{kind, role_map: {\"p0\": \"attacker\", \"p1\": \"victim\"}, preferred_direction?, preferred_entry?}].\n\nWRITE ORDER: the direction file is written first, then each participant's route file in takeId order.\nEvery foreseeable refusal runs before the first byte. A failure after the first write raises LINK_BROKEN\n(visible; fix with repair_moment_links), never a half-moment that looks fine. With save=False nothing is\nwritten to disk.\n\nArgs:\n    stage_path:          SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered.\n    shot:                Shot id, e.g. 'sh001'.\n    kind:                talk | faceEachOther | shove | takedown | tackle | fight.\n    place_id:            GUID of the spot (a place made by create_place); required.\n    participants:        [{take_path, role, slot, mark, index?, group_ref?}].\n    preferred_direction: auto | front | back | left | right (victim-relative; a preference).\n    preferred_entry:     auto | stand | walk | run (a preference).\n    duration_seconds:    Timing-only kinds only; > 0.\n    exchanges:           Optional [{kind, role_map, preferred_direction?, preferred_entry?}].\n    save:                True = write the files now. False = author in memory only.\n\nReturns:\n    The moment view {moment_id, name, kind, place_id, participants, exchanges, links: {state, problems}}.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "shot": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "place_id": {
+            "type": "string"
+          },
+          "participants": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "preferred_direction": {
+            "type": "string",
+            "default": "auto"
+          },
+          "preferred_entry": {
+            "type": "string",
+            "default": "auto"
+          },
+          "duration_seconds": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "default": null
+          },
+          "exchanges": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "object"
+            },
+            "default": null
+          },
+          "save": {
+            "type": "boolean",
+            "default": true
+          }
+        },
+        "required": [
+          "stage_path",
+          "shot",
+          "kind",
+          "place_id",
+          "participants"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "animlib"
+    },
+    {
+      "name": "create_route_take",
+      "description": "Create a new Route take for a prim in a shot, with its START mark m001.\n\nThe prim's BODY is derived and recorded, never chosen: a UsdGeom.Camera is a\ncamera (the scene camera cam_<scope> is refused), a skinned prim whose\ncomposed skeleton equals the kit Manny's is a character (a skinned\nnon-Manny is refused), any other Xformable is a prop. Every later read\nre-derives it; a mismatch is BODY_CHANGED and refuses the take.\n\nTakes and marks live in a per-prim ROUTE file,\n`{shot}/takes/{slotKey}/{seq}_{shot}_{slotKey}_route.usda`, referenced once\ninto the shot's edits layer. The slot key (sanitised leaf + \"_\" + 8 hex of a\nhash of the prim's full path at creation, e.g. `bench_3fa91c02`) is assigned\nonce and never changes. A prim that already has a slot reuses it (found by\nprimPath); two slots claiming one prim is DUPLICATE_SLOT and refuses.\nOnly the route file is written (the edits arc is authored IN MEMORY, never\nsaved here). With save=False nothing at all is written to disk.\n\nArgs:\n    stage_path:      SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered.\n    shot:            Shot id, e.g. 'sh001'.\n    prim_path:       The prim to drive, e.g. '/world/sq02/prp/bench'.\n    start_location:  START mark [x, y, z] UE world cm. None = the prim's composed\n                     world location at shot start.\n    display_name:    Human-readable take name.\n    kit_source_dir:  Kit Manny item directory ('.../BlockoutKit/characters/manny').\n                     None = $THEATRE_BLOCKOUT_KIT_DIR/characters/manny. Used only\n                     when the prim is skinned.\n    save:            True = write the route file now. False = author in memory only.\n\nReturns:\n    The take view (take_path, slot_key, body, prim_path, marks, ...) plus\n    {\"file_created\": bool, \"arc_added\": bool, \"reused_slot\": bool}. The composed\n    take path is `/world/{scope}/takes/{slotKey}/rt_<8hex>`.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "shot": {
+            "type": "string"
+          },
+          "prim_path": {
+            "type": "string"
+          },
+          "start_location": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "number"
+            },
+            "default": null
+          },
+          "display_name": {
+            "type": "string",
+            "default": ""
+          },
+          "kit_source_dir": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "save": {
+            "type": "boolean",
+            "default": true
+          }
+        },
+        "required": [
+          "stage_path",
+          "shot",
+          "prim_path"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "animlib"
+    },
+    {
       "name": "deactivate_take",
       "description": "Deactivate an anim take by removing its layer from the layout's sublayers.\n\nEdits `layout_layer_path`'s subLayerPaths at the Sdf level and re-flattens\nthe stage for clips. The take FILE is left on disk untouched -- this\ndeactivates, it does not delete.\n\nArgs:\n    layout_layer_path: The layout layer whose sublayer list is edited.\n    take_file_path: The take layer to remove from that list.\n\nReturns:\n    None.\n\nRaises:\n    RuntimeError: `layout_layer_path` cannot be opened.",
       "parameters": {
@@ -394,6 +890,64 @@
           "stage_path",
           "shot",
           "take_path"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "animlib"
+    },
+    {
+      "name": "delete_group",
+      "description": "Delete a group. REFUSED while a moment participant's groupRef names it (the referencers are listed).\nWrites ONLY the direction file.\n\nArgs:\n    stage_path: SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered.\n    shot:       Shot id, e.g. 'sh001'.\n    group_id:   The group's GUID.\n    save:       True = write the direction file now. False = author in memory only.\n\nReturns:\n    {\"deleted\": group_id, \"group_name\": \"gr_<8hex>\"}.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "shot": {
+            "type": "string"
+          },
+          "group_id": {
+            "type": "string"
+          },
+          "save": {
+            "type": "boolean",
+            "default": true
+          }
+        },
+        "required": [
+          "stage_path",
+          "shot",
+          "group_id"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "animlib"
+    },
+    {
+      "name": "delete_moment",
+      "description": "Delete a moment. Write order: the direction file first (the moment is removed and saved), then each\nholder's route file in takeId order (the chips naming this moment are removed). Every take that holds a\nchip for the moment, listed as a participant or not, is guarded and checked BEFORE the first write; a\nparticipant whose route file cannot be read refuses the delete up front. A participant whose take no\nlonger exists is skipped (it has no chip to remove). A failure after the first write raises LINK_BROKEN.\n\nArgs:\n    stage_path: SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered.\n    shot:       Shot id, e.g. 'sh001'.\n    moment_id:  The moment's GUID.\n    save:       True = write the files now. False = author in memory only.\n\nReturns:\n    {\"deleted\": moment_id, \"moment_name\": \"mo_<8hex>\", \"chips_removed\": [takeId, ...]}.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "shot": {
+            "type": "string"
+          },
+          "moment_id": {
+            "type": "string"
+          },
+          "save": {
+            "type": "boolean",
+            "default": true
+          }
+        },
+        "required": [
+          "stage_path",
+          "shot",
+          "moment_id"
         ],
         "additionalProperties": false
       },
@@ -776,6 +1330,179 @@
       "x-lib": "animlib"
     },
     {
+      "name": "remove_moment_exchange",
+      "description": "Remove one exchange (e.g. 'x002') from a moment. Exchange names are never reused. Writes ONLY the\ndirection file.\n\nArgs:\n    stage_path:    SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered.\n    shot:          Shot id, e.g. 'sh001'.\n    moment_id:     The moment's GUID.\n    exchange_name: The exchange to remove, e.g. 'x002'.\n    save:          True = write the direction file now. False = author in memory only.\n\nReturns:\n    The moment view (see create_moment).",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "shot": {
+            "type": "string"
+          },
+          "moment_id": {
+            "type": "string"
+          },
+          "exchange_name": {
+            "type": "string"
+          },
+          "save": {
+            "type": "boolean",
+            "default": true
+          }
+        },
+        "required": [
+          "stage_path",
+          "shot",
+          "moment_id",
+          "exchange_name"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "animlib"
+    },
+    {
+      "name": "remove_moment_participant",
+      "description": "Remove the participant whose take has `take_id` from a moment, and remove that take's chip. Refused while\nthe moment is LINK_BROKEN (repair first), when it is the moment's only participant (delete the moment),\nor while an exchange's role_map still names the participant. The take is guarded before the first write.\nWrite order: direction file first, then the route file; a failure after the first write raises LINK_BROKEN.\n\nArgs:\n    stage_path: SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered.\n    shot:       Shot id, e.g. 'sh001'.\n    moment_id:  The moment's GUID.\n    take_id:    The participant take's GUID (identity is the takeId, not the prim).\n    save:       True = write the files now. False = author in memory only.\n\nReturns:\n    The moment view (see create_moment).",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "shot": {
+            "type": "string"
+          },
+          "moment_id": {
+            "type": "string"
+          },
+          "take_id": {
+            "type": "string"
+          },
+          "save": {
+            "type": "boolean",
+            "default": true
+          }
+        },
+        "required": [
+          "stage_path",
+          "shot",
+          "moment_id",
+          "take_id"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "animlib"
+    },
+    {
+      "name": "remove_route_beat",
+      "description": "Remove one beat. The beat prim and its beatOrder entry go in one change; its serial is never\nreused. The take is re-validated first (removing a beat can strand nothing today, but the check is\nthe same one every write runs). A moment chip is not removable here: the moment atomics own the\nmoment <-> chip link. Writes ONLY the route file; with save=False nothing is written to disk.\n\nArgs:\n    stage_path: SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered.\n    shot:       Shot id, e.g. 'sh001'.\n    take_path:  Composed take path '/world/{scope}/takes/{slotKey}/rt_<8hex>'.\n    mark_name:  e.g. 'm002'.\n    beat_name:  e.g. 'b004'.\n    save:       True = write the route file now. False = author in memory only.\n\nReturns:\n    The updated take view.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "shot": {
+            "type": "string"
+          },
+          "take_path": {
+            "type": "string"
+          },
+          "mark_name": {
+            "type": "string"
+          },
+          "beat_name": {
+            "type": "string"
+          },
+          "save": {
+            "type": "boolean",
+            "default": true
+          }
+        },
+        "required": [
+          "stage_path",
+          "shot",
+          "take_path",
+          "mark_name",
+          "beat_name"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "animlib"
+    },
+    {
+      "name": "remove_route_event",
+      "description": "Remove one leg event. The event prim and its eventOrder entry go in one change; its serial is never\nreused. Writes ONLY the route file; with save=False nothing is written to disk.\n\nArgs:\n    stage_path: SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered.\n    shot:       Shot id, e.g. 'sh001'.\n    take_path:  Composed take path '/world/{scope}/takes/{slotKey}/rt_<8hex>'.\n    mark_name:  The leg's destination mark, e.g. 'm003'.\n    event_name: e.g. 'e005'.\n    save:       True = write the route file now. False = author in memory only.\n\nReturns:\n    The updated take view.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "shot": {
+            "type": "string"
+          },
+          "take_path": {
+            "type": "string"
+          },
+          "mark_name": {
+            "type": "string"
+          },
+          "event_name": {
+            "type": "string"
+          },
+          "save": {
+            "type": "boolean",
+            "default": true
+          }
+        },
+        "required": [
+          "stage_path",
+          "shot",
+          "take_path",
+          "mark_name",
+          "event_name"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "animlib"
+    },
+    {
+      "name": "remove_route_mark",
+      "description": "Remove one mark from a Route take. The START mark (index 0) cannot be removed.\nThe mark prim (with anything under it) and its markOrder entry go in one\nchange; its serial is never reused. Writes ONLY the take's route file; with\nsave=False nothing is written to disk.\n\nArgs:\n    stage_path: SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered.\n    shot:       Shot id, e.g. 'sh001'.\n    take_path:  Composed take path '/world/{scope}/takes/{slotKey}/rt_<8hex>'.\n    mark_name:  e.g. 'm003'.\n    save:       True = write the route file now. False = author in memory only.\n\nReturns:\n    The updated take view.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "shot": {
+            "type": "string"
+          },
+          "take_path": {
+            "type": "string"
+          },
+          "mark_name": {
+            "type": "string"
+          },
+          "save": {
+            "type": "boolean",
+            "default": true
+          }
+        },
+        "required": [
+          "stage_path",
+          "shot",
+          "take_path",
+          "mark_name"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "animlib"
+    },
+    {
       "name": "reorder_gen_anim_marks",
       "description": "Set a GenAnimTake's mark order. `mark_order` must be a permutation of the\ntake's current marks with the START mark still first. No mark is renamed;\nkinds (PASS/STOP/GOAL) re-derive from the new positions. Writes ONLY the\ntake's genanim file (saved).\n\nArgs:\n    stage_path: SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered.\n    shot:       Shot id, e.g. 'sh001'.\n    take_path:  Composed take path '/world/{scope}/takes/{slot}/genAnim_<8hex>'.\n    mark_order: Every mark name exactly once, e.g. ['m001', 'm003', 'm002'].\n\nReturns:\n    The updated take view (as querylib.get_gen_anim_take).",
       "parameters": {
@@ -802,6 +1529,193 @@
           "shot",
           "take_path",
           "mark_order"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "animlib"
+    },
+    {
+      "name": "reorder_moment_exchanges",
+      "description": "Set the order of a moment's exchanges. `order` must be a permutation of the current exchange names\n(nothing is renamed). Writes ONLY the direction file.\n\nArgs:\n    stage_path: SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered.\n    shot:       Shot id, e.g. 'sh001'.\n    moment_id:  The moment's GUID.\n    order:      Every exchange name, in the new order, e.g. ['x002', 'x001'].\n    save:       True = write the direction file now. False = author in memory only.\n\nReturns:\n    The moment view (see create_moment).",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "shot": {
+            "type": "string"
+          },
+          "moment_id": {
+            "type": "string"
+          },
+          "order": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "save": {
+            "type": "boolean",
+            "default": true
+          }
+        },
+        "required": [
+          "stage_path",
+          "shot",
+          "moment_id",
+          "order"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "animlib"
+    },
+    {
+      "name": "reorder_route_beats",
+      "description": "Set a mark's beat order. `beat_order` must be a permutation of the mark's current beats. No beat\nis renamed. Refused if the new order leaves an untilShotEnd beat that is no longer the\nfinal beat of the GOAL mark. Writes ONLY the route file; with save=False nothing is written to disk.\n\nArgs:\n    stage_path: SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered.\n    shot:       Shot id, e.g. 'sh001'.\n    take_path:  Composed take path '/world/{scope}/takes/{slotKey}/rt_<8hex>'.\n    mark_name:  e.g. 'm002'.\n    beat_order: Every beat name exactly once, e.g. ['b005', 'b004'].\n    save:       True = write the route file now. False = author in memory only.\n\nReturns:\n    The updated take view.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "shot": {
+            "type": "string"
+          },
+          "take_path": {
+            "type": "string"
+          },
+          "mark_name": {
+            "type": "string"
+          },
+          "beat_order": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "save": {
+            "type": "boolean",
+            "default": true
+          }
+        },
+        "required": [
+          "stage_path",
+          "shot",
+          "take_path",
+          "mark_name",
+          "beat_order"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "animlib"
+    },
+    {
+      "name": "reorder_route_events",
+      "description": "Set the order of the leg events on a mark (their order ALONG the leg). `event_order` must be a\npermutation of the mark's current events. No event is renamed. Writes ONLY the route file; with\nsave=False nothing is written to disk.\n\nArgs:\n    stage_path:  SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered.\n    shot:        Shot id, e.g. 'sh001'.\n    take_path:   Composed take path '/world/{scope}/takes/{slotKey}/rt_<8hex>'.\n    mark_name:   The leg's destination mark, e.g. 'm003'.\n    event_order: Every event name exactly once, e.g. ['e006', 'e005'].\n    save:        True = write the route file now. False = author in memory only.\n\nReturns:\n    The updated take view.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "shot": {
+            "type": "string"
+          },
+          "take_path": {
+            "type": "string"
+          },
+          "mark_name": {
+            "type": "string"
+          },
+          "event_order": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "save": {
+            "type": "boolean",
+            "default": true
+          }
+        },
+        "required": [
+          "stage_path",
+          "shot",
+          "take_path",
+          "mark_name",
+          "event_order"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "animlib"
+    },
+    {
+      "name": "reorder_route_marks",
+      "description": "Set a Route take's mark order. `mark_order` must be a permutation of the take's\ncurrent marks with the START mark still first. No mark is renamed; kinds\n(PASS/STOP/GOAL/GOAL_PASS) re-derive from the new positions. Refused if the\nnew order leaves an endBehavior on a mark that is no longer last. Writes ONLY\nthe take's route file; with save=False nothing is written to disk.\n\nArgs:\n    stage_path: SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered.\n    shot:       Shot id, e.g. 'sh001'.\n    take_path:  Composed take path '/world/{scope}/takes/{slotKey}/rt_<8hex>'.\n    mark_order: Every mark name exactly once, e.g. ['m001', 'm003', 'm002'].\n    save:       True = write the route file now. False = author in memory only.\n\nReturns:\n    The updated take view.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "shot": {
+            "type": "string"
+          },
+          "take_path": {
+            "type": "string"
+          },
+          "mark_order": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "save": {
+            "type": "boolean",
+            "default": true
+          }
+        },
+        "required": [
+          "stage_path",
+          "shot",
+          "take_path",
+          "mark_order"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "animlib"
+    },
+    {
+      "name": "repair_moment_links",
+      "description": "Without `choices`: READ-ONLY. Checks the link invariant (every participant take has exactly one chip for\nits moment; every chip names an existing moment that lists its take) and returns each problem with the\nrepairs it OFFERS. It never picks one.\n\nWith `choices`: applies exactly the repairs named, in order, re-checking before each. A choice is\n{moment_id, take_id, action, mark?, beat?, index?} where `action` is one of the problem's offers:\n  readd_chip          the participant take has no chip: add one (default: end of the take's LAST mark;\n                      `mark` / `index` override). The take's validator may refuse; that is raised.\n  remove_participant  drop the take from the moment (and its chip, if any). Refused for the last\n                      participant (delete the moment) or while an exchange names it.\n  remove_chip         remove the chip `mark`/`beat` (duplicates, or a chip whose moment is gone or does\n                      not list the take).\nA TAKE_UNREADABLE problem offers nothing: fix that take first.\n\nArgs:\n    stage_path: SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered.\n    shot:       Shot id, e.g. 'sh001'.\n    choices:    None to only list; else [{moment_id, take_id, action, mark?, beat?, index?}].\n    save:       True = write the files now. False = author in memory only.\n\nReturns:\n    {\"state\": \"OK\" | \"LINK_BROKEN\", \"problems\": [{code, moment_id, take_id, detail, offers, ...}],\n    \"applied\": [choice, ...]} (problems = what remains after any choices).",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "shot": {
+            "type": "string"
+          },
+          "choices": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "object"
+            },
+            "default": null
+          },
+          "save": {
+            "type": "boolean",
+            "default": true
+          }
+        },
+        "required": [
+          "stage_path",
+          "shot"
         ],
         "additionalProperties": false
       },
@@ -989,6 +1903,448 @@
           "shot",
           "take_path",
           "display_name"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "animlib"
+    },
+    {
+      "name": "set_group_members",
+      "description": "Replace the group's member list with `members` (the complete new list of take paths) and/or change its\ndisplay name; None = unchanged. The groupId never changes. Member entries are renumbered (nothing refers\nto them by name). Writes ONLY the direction file.\n\nArgs:\n    stage_path:   SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered.\n    shot:         Shot id, e.g. 'sh001'.\n    group_id:     The group's GUID.\n    members:      Complete list of composed take paths.\n    display_name: New name.\n    save:         True = write the direction file now. False = author in memory only.\n\nReturns:\n    The group view (see create_group).",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "shot": {
+            "type": "string"
+          },
+          "group_id": {
+            "type": "string"
+          },
+          "members": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "default": null
+          },
+          "display_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "save": {
+            "type": "boolean",
+            "default": true
+          }
+        },
+        "required": [
+          "stage_path",
+          "shot",
+          "group_id"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "animlib"
+    },
+    {
+      "name": "set_moment",
+      "description": "Change one or more of a moment's intent fields; None = leave unchanged. Writes ONLY the direction file\n(participants and chips are untouched; use add/remove_moment_participant for those). The whole moment is\nre-validated before any byte changes: changing to a timing-only kind (talk, faceEachOther) needs a\nduration, changing away from one needs clear_duration=True; a new place must exist, must not be ORPHANED\nand must still have every participant's slot. No MMI-specific field exists on this atom (door rule).\n\nArgs:\n    stage_path:          SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered.\n    shot:                Shot id, e.g. 'sh001'.\n    moment_id:           The moment's GUID.\n    kind:                New kind.\n    place_id:            New place GUID.\n    preferred_direction: auto | front | back | left | right.\n    preferred_entry:     auto | stand | walk | run.\n    duration_seconds:    Timing-only kinds; > 0.\n    clear_duration:      True removes the duration (for a non-timing kind).\n    save:                True = write the direction file now. False = author in memory only.\n\nReturns:\n    The moment view (see create_moment).",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "shot": {
+            "type": "string"
+          },
+          "moment_id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "place_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "preferred_direction": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "preferred_entry": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "duration_seconds": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "default": null
+          },
+          "clear_duration": {
+            "type": "boolean",
+            "default": false
+          },
+          "save": {
+            "type": "boolean",
+            "default": true
+          }
+        },
+        "required": [
+          "stage_path",
+          "shot",
+          "moment_id"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "animlib"
+    },
+    {
+      "name": "set_route_beat",
+      "description": "Edit one beat. Every None argument is left unchanged; `clear` names fields to remove. A beat's\nkind never changes (remove it and add another). `elastic=False` / `until_shot_end=False` clear the\nflag (there is one representation of \"off\": unauthored). The rules of add_route_beat apply to the\nRESULT: a turn beat must still have exactly one of turn_degrees / face_direction / target, so\nswitching a turn's mode is one call that sets the new field and clears the old one. A moment chip\nis not editable here (refused).\n\nArgs:\n    stage_path:       SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered.\n    shot:             Shot id, e.g. 'sh001'.\n    take_path:        Composed take path '/world/{scope}/takes/{slotKey}/rt_<8hex>'.\n    mark_name:        e.g. 'm002'.\n    beat_name:        e.g. 'b004'.\n    duration_seconds: See add_route_beat.\n    elastic:          See add_route_beat.\n    until_shot_end:   See add_route_beat.\n    turn_degrees:     See add_route_beat.\n    face_direction:   See add_route_beat.\n    target:           See add_route_beat.\n    place_ref:        See add_route_beat.\n    place_slot:       See add_route_beat.\n    provider:         See add_route_beat.\n    variant:          See add_route_beat.\n    clear:            Field names to clear, from: duration_seconds, elastic, until_shot_end,\n                      turn_degrees, face_direction, target, place_ref, place_slot, provider,\n                      variant. Not combinable with setting the same field.\n    save:             True = write the route file now. False = author in memory only.\n\nReturns:\n    The updated take view.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "shot": {
+            "type": "string"
+          },
+          "take_path": {
+            "type": "string"
+          },
+          "mark_name": {
+            "type": "string"
+          },
+          "beat_name": {
+            "type": "string"
+          },
+          "duration_seconds": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "default": null
+          },
+          "elastic": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "default": null
+          },
+          "until_shot_end": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "default": null
+          },
+          "turn_degrees": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "default": null
+          },
+          "face_direction": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "number"
+            },
+            "default": null
+          },
+          "target": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "place_ref": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "place_slot": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "default": null
+          },
+          "provider": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "variant": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "clear": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "default": null
+          },
+          "save": {
+            "type": "boolean",
+            "default": true
+          }
+        },
+        "required": [
+          "stage_path",
+          "shot",
+          "take_path",
+          "mark_name",
+          "beat_name"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "animlib"
+    },
+    {
+      "name": "set_route_event",
+      "description": "Edit one leg event. Every None argument is left unchanged. The rules of add_route_event apply to the\nRESULT.\n\nPinning: giving cross_point and/or cross_direction PINS the crossing (stored with pinned = true); the\nresult must have BOTH, so on an unpinned event pass both, on a pinned one either or both. `unpin=True`\ndrops the pin and both stored values (the crossing is derived again); it cannot be combined with\ncross_point / cross_direction. `clear` removes provider and/or variant.\nWrites ONLY the route file; with save=False nothing is written to disk.\n\nArgs:\n    stage_path:      SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered.\n    shot:            Shot id, e.g. 'sh001'.\n    take_path:       Composed take path '/world/{scope}/takes/{slotKey}/rt_<8hex>'.\n    mark_name:       The leg's destination mark, e.g. 'm003'.\n    event_name:      e.g. 'e005'.\n    kind:            vault | hurdle | mantle.\n    obstacle_path:   The obstacle prim, under /world/{scope}/.\n    provider:        Provider pin.\n    variant:         Variant pin.\n    cross_point:     Pin: [x, y, z] UE world cm.\n    cross_direction: Pin: HORIZONTAL UE direction [x, y, 0].\n    unpin:           True = back to a derived crossing.\n    clear:           Field names to clear, from: provider, variant.\n    save:            True = write the route file now. False = author in memory only.\n\nReturns:\n    The updated take view.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "shot": {
+            "type": "string"
+          },
+          "take_path": {
+            "type": "string"
+          },
+          "mark_name": {
+            "type": "string"
+          },
+          "event_name": {
+            "type": "string"
+          },
+          "kind": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "obstacle_path": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "provider": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "variant": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "cross_point": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "number"
+            },
+            "default": null
+          },
+          "cross_direction": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "number"
+            },
+            "default": null
+          },
+          "unpin": {
+            "type": "boolean",
+            "default": false
+          },
+          "clear": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "default": null
+          },
+          "save": {
+            "type": "boolean",
+            "default": true
+          }
+        },
+        "required": [
+          "stage_path",
+          "shot",
+          "take_path",
+          "mark_name",
+          "event_name"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "animlib"
+    },
+    {
+      "name": "set_route_mark",
+      "description": "Edit one mark of a Route take. Every None argument is left unchanged; `clear`\nnames fields to remove (back to their default). The whole take is validated\nper BODY before anything is written; a field the body does not allow is an\nerror, never ignored.\n\nFields (leg fields describe the leg INTO this mark, so none applies to START):\n  height_mode     'ground' | 'free'. Character: 'ground' only. Prop/Camera default 'free'.\n  leg_path        'navmesh' | 'direct'. Character default 'navmesh'; Prop/Camera: 'direct' only.\n  travel_seconds  > 0, seconds for the leg; cleared = natural pace.\n  gait            Character only: 'auto' | 'walk' | 'run' | 'sprint'.\n  ease            Prop/Camera only: 'none' (default) | 'easeIn' | 'easeOut' | 'easeInOut'.\n  orient          Prop only: 'faceTravel' | 'fixed'.\n  hold_seconds    Prop/Camera only, >= 0 (a Character waits through beats instead).\n  end_behavior    LAST mark only, Character/Prop: 'stop' (default) | 'walkOn'. walkOn is\n                  refused when the last mark has beats or a hold.\nA mark's kind (START/PASS/STOP/GOAL/GOAL_PASS) is derived, never stored.\nWrites ONLY the take's route file; with save=False nothing is written to disk.\n\nArgs:\n    stage_path:     SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered.\n    shot:           Shot id, e.g. 'sh001'.\n    take_path:      Composed take path '/world/{scope}/takes/{slotKey}/rt_<8hex>'.\n    mark_name:      e.g. 'm003'.\n    location:       [x, y, z] UE world cm, Z-up.\n    height_mode:    See above.\n    leg_path:       See above.\n    travel_seconds: See above.\n    gait:           See above.\n    ease:           See above.\n    orient:         See above.\n    hold_seconds:   See above.\n    end_behavior:   See above.\n    clear:          Field names to clear, from: height_mode, leg_path, travel_seconds, gait,\n                    ease, orient, hold_seconds, end_behavior. Not combinable with setting the same field.\n    save:           True = write the route file now. False = author in memory only.\n\nReturns:\n    The updated take view.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "shot": {
+            "type": "string"
+          },
+          "take_path": {
+            "type": "string"
+          },
+          "mark_name": {
+            "type": "string"
+          },
+          "location": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "number"
+            },
+            "default": null
+          },
+          "height_mode": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "leg_path": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "travel_seconds": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "default": null
+          },
+          "gait": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "ease": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "orient": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "hold_seconds": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "default": null
+          },
+          "end_behavior": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "clear": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "default": null
+          },
+          "save": {
+            "type": "boolean",
+            "default": true
+          }
+        },
+        "required": [
+          "stage_path",
+          "shot",
+          "take_path",
+          "mark_name"
         ],
         "additionalProperties": false
       },
@@ -1623,7 +2979,7 @@
     },
     {
       "name": "add_light",
-      "description": "Define UsdLux light prim in master; author intensity + xform to the\nstage's current edit target. Does NOT save.\n\nArgs:\n    stage_path: On-disk path to the Sequence/Shot USD file\n    light_type: Type of light to add (e.g., \"Disk\", \"Rect\", \"Distant\", \"Dome\", \"Sphere\")\n    location:   [x, y, z] location to place the light at",
+      "description": "Define UsdLux light prim in master and SAVE master; author intensity + xform to the\nstage's current edit target (not saved here, like every edit-target write).\n\nMaster is saved so the light's definition can never be lost while its edit-target\nopinions survive: an unsaved def plus a saved shot/edit override would leave an\norphaned `over` with no light under it on the next open.\n\nArgs:\n    stage_path: On-disk path to the Sequence/Shot USD file\n    light_type: Type of light to add (e.g., \"Disk\", \"Rect\", \"Distant\", \"Dome\", \"Sphere\")\n    location:   [x, y, z] location to place the light at",
       "parameters": {
         "type": "object",
         "properties": {
@@ -3114,6 +4470,74 @@
       "x-lib": "querylib"
     },
     {
+      "name": "get_route_take",
+      "description": "Read a Route take in UE conventions, with its derived bake state.\n\nRefuses (raises) a take in a hard state (ORPHANED, SHADOWED, UNREFERENCED, BODY_CHANGED, DUPLICATE_SLOT,\nor failing validation); querylib.list_route_takes reports those without raising.\n\nArgs:\n    stage_path: SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered.\n    shot:       Shot id, e.g. 'sh001'.\n    take_path:  Composed take path '/world/{scope}/takes/{slotKey}/rt_<8hex>'.\n    probed:     {place_id: {slot: seat_height_cm}} (see querylib.list_route_takes).\n    settings:   Solver settings hashed into the islandHash (see querylib.list_route_takes).\n\nReturns:\n    The take view (take_path, slot_key, take_id, display_name, route_file, prim_path, body, marks[...],\n    disabled_beats, next_serial, layout_version, shot_start_frame, fps, prim_location) plus\n    {\"state\", \"stale_reasons\", \"input_hash\", \"input_hash_complete\", \"missing_probes\", \"is_active\",\n     \"active_artifact\", \"depends_on\", \"problems\", \"bakeable\",\n     \"island\": {island_id, members, moment_ids, group_ids, island_hash, freshness, coherence, problems, ...},\n     \"bake\": {artifact, authored_artifacts, input_hash, island_bake_id, solver_fingerprint, start_frame,\n              end_frame, substeps, warnings, baked_at, layout_version,\n              \"timings\": [{mark, beat, arrive_seconds, leave_seconds}]} | None}",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "shot": {
+            "type": "string"
+          },
+          "take_path": {
+            "type": "string"
+          },
+          "probed": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "default": null
+          },
+          "settings": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "stage_path",
+          "shot",
+          "take_path"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "querylib"
+    },
+    {
+      "name": "get_route_trajectory",
+      "description": "Sample a Route take's BAKED trajectory. Until the take has a bake record this returns `baked: false` with\nthe state (it does not raise): nothing is ever simulated or guessed here.\n\nCHARACTER: the root joint of the artifact's `/Animation` SkelAnimation (root motion in the root joint, the\nre-homed GenAnim cache format, C70-1), placed in the world through the character's Skeleton -- readable\nwhether or not the take is active. PROP / CAMERA: the artifact is an xform take layer, so the trajectory is\nthe prim's composed world translation, readable ONLY while that artifact is the active one; otherwise\n`available: false` with the reason (never a sample of some other take's motion).\n\nArgs:\n    stage_path: SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered.\n    shot:       Shot id, e.g. 'sh001'.\n    take_path:  Composed take path '/world/{scope}/takes/{slotKey}/rt_<8hex>'.\n    frame_step: Sample every N frames (>= 1); the last frame is always included.\n\nReturns:\n    {\"take_path\", \"body\", \"state\", \"baked\": bool, \"available\": bool, \"reason\": str | None,\n     \"artifact\", \"start_frame\", \"end_frame\", \"frames\": [int], \"locations\": [[x,y,z] UE cm],\n     \"yaw_degrees\": [float] | None, \"forward\": [[x,y,z]] | None}   (facing: non-camera rig convention)",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "shot": {
+            "type": "string"
+          },
+          "take_path": {
+            "type": "string"
+          },
+          "frame_step": {
+            "type": "integer",
+            "default": 1
+          }
+        },
+        "required": [
+          "stage_path",
+          "shot",
+          "take_path"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "querylib"
+    },
+    {
       "name": "get_scene_snapshot",
       "description": "Return the scene-snapshot dict for the stage at stage_path.\n\nThe snapshot includes stage metadata, the full prim tree (with parent\nand children paths), scope-bucket attribution, local-space TRS in UE\ncm/quat form, plus camera intrinsics and light parameters. It is\ncached in-memory and on disk; pass force_refresh=True to skip both\ncaches.",
       "parameters": {
@@ -3129,6 +4553,41 @@
         },
         "required": [
           "stage_path"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "querylib"
+    },
+    {
+      "name": "get_shot_direction",
+      "description": "One read of everything the Blocking tray / C++ projection needs (doc 66 s5 step 3). Islands are DERIVED\n(union-find over moments' participants and groups' members only; RULED 65-R4), never authored.\n\nA dependency cycle or a moment deadlock does NOT raise here (the tray must be able to show it); it appears\nin `cycles` / `deadlocks` and as a problem on each island involved, with every edge named, and those\nislands are `bakeable: false`. The plan path must refuse them.\n\nArgs:\n    stage_path: SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered.\n    shot:       Shot id, e.g. 'sh001'.\n    probed:     {place_id: {slot: seat_height_cm}} -- C++ anchor-probe seat heights (R67-1) for sit places.\n    settings:   Solver settings hashed into every islandHash; pass the same object the bake used.\n\nReturns:\n    {\"direction_file\", \"file_exists\", \"places\", \"moments\", \"groups\", \"link_problems\", \"link_state\",\n     \"layout_version\", \"bakes_file\",\n     \"takes\": [take summary, as querylib.list_route_takes],\n     \"islands\": [{\"island_id\", \"record_name\", \"members\", \"moment_ids\", \"group_ids\", \"island_hash\",\n                  \"island_hash_complete\", \"missing_probes\",\n                  \"freshness\": INVALID | NEVER_BAKED | UNVERIFIED | STALE | FRESH,\n                  \"coherence\": NO_RECORD | INACTIVE | PARTIAL | COHERENT,\n                  \"problems\", \"bakeable\", \"depends_on_islands\", \"depends_on\", \"bake\"}],\n     \"dependency_edges\": [{kind, from_island, from, via, target, target_prim, to_take, to_island,\n                           to_prim, text}],\n     \"cycles\": [[edge, ...]], \"deadlocks\": [[{take_id, before, after, before_at, after_at, text}]],\n     \"bake_order\": [island_id] (targets before dependents) | None on a cycle,\n     \"unassigned_moments\", \"sim_rules\", \"shot_start_frame\", \"fps\"}",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "shot": {
+            "type": "string"
+          },
+          "probed": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "default": null
+          },
+          "settings": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "stage_path",
+          "shot"
         ],
         "additionalProperties": false
       },
@@ -3327,6 +4786,17 @@
       "x-lib": "querylib"
     },
     {
+      "name": "list_direction_kinds",
+      "description": "List the beat, leg-event and moment kinds from the plugin's `Content/Direction/direction_kinds.json`\n(located by $THEATRE_DIRECTION_KINDS, else $THEATRE_BLOCKOUT_KIT_DIR/../Direction/). Raises if it is missing.\n\nReturns:\n    {\"registry_path\", \"registry_hash\": 'sha256:...' (fold into the solver fingerprint),\n     \"beats\" | \"events\" | \"moments\": [{\"kind\", \"available\": bool, \"disabled_reason\": str | None,\n                                       \"roles\": [str], \"providers\": [str], ...section extras:\n                                       beats \"chip\"; moments \"timing_only\", \"entries\"}]}",
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "x-lib": "querylib"
+    },
+    {
       "name": "list_districts",
       "description": "List every installed district pack.\n\nReturns:\n    [{\"district\", \"version\", \"title\", \"description\", \"plots\": [grid names],\n      \"section\", \"height_cap_cm\", \"projections\", \"mix\", \"usable\": bool, \"problems\": [str]}]",
       "parameters": {
@@ -3400,6 +4870,41 @@
         "type": "object",
         "properties": {},
         "required": [],
+        "additionalProperties": false
+      },
+      "x-lib": "querylib"
+    },
+    {
+      "name": "list_route_takes",
+      "description": "List the shot's Route takes with their DERIVED state. Never raises for one bad take: a take that is\nORPHANED / SHADOWED / UNREFERENCED / BODY_CHANGED / DUPLICATE_SLOT / INVALID is listed with that state\nand its reason (querylib.get_route_take raises for it instead).\n\nArgs:\n    stage_path: SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered.\n    shot:       Shot id, e.g. 'sh001'.\n    probed:     {place_id: {slot: seat_height_cm}} -- the C++ place validator's anchor-probe seat heights\n                (R67-1, UE world Z cm) for SIT places. Without them a take that sits reads UNVERIFIED\n                (never FRESH): the seat height is a hash input Python cannot measure.\n    settings:   Solver settings that change the solve; hashed into every islandHash. Pass the SAME\n                object the bake used, or every island reads STALE.\n\nReturns:\n    {\"layout_version\", \"takes\": [{\"take_path\", \"take_id\", \"slot_key\", \"prim_path\", \"body\", \"display_name\",\n      \"state\": NEVER_BAKED | MISSING_ARTIFACT | UNVERIFIED | STALE | FRESH | <hard state>,\n      \"reason\", \"stale_reasons\": [INPUT_CHANGED | ISLAND_CHANGED | MEMBERSHIP_CHANGED | RECORD_MISSING |\n      RECORD_MISMATCH | LAYOUT_VERSION | MISSING_PROBE], \"input_hash\" ('sha256:...' | None),\n      \"input_hash_complete\", \"missing_probes\", \"island_id\", \"island_size\", \"is_active\", \"active_artifact\",\n      \"depends_on\": [edge], \"problems\", \"bakeable\"}]}",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "shot": {
+            "type": "string"
+          },
+          "probed": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "default": null
+          },
+          "settings": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "stage_path",
+          "shot"
+        ],
         "additionalProperties": false
       },
       "x-lib": "querylib"
@@ -3612,7 +5117,7 @@
     },
     {
       "name": "validate_blockout_plan",
-      "description": "Check a blockout plan WITHOUT touching the stage, and return exactly what\nbuild_blockout_plan would build.\n\nA plan (format \"blockout_plan/1\", UE cm, X right / Y forward / Z up, yaw in\ndegrees about +Z) has `types` (each a set of elements in its own frame: box,\nmass, slab, wall with openings) and `instances` placing types into the site.\nInstances of one type share one draft: built once, placed N times.\n\nArgs:\n    plan:     The plan object.\n    kit_root: The BlockoutKit directory (holding kit.json). Defaults to\n              $THEATRE_BLOCKOUT_KIT_DIR.\n    base_placements: For an edit, the placements of the build this plan\n              revises: the result then carries \"diff\" (counts and tags of what\n              build_blockout_plan with the same base would change).\n    proj_root, proj_name: The project: its own style packs\n              ({proj_root}/{proj}/blockout/styles) load beside the library's, as\n              build_blockout_plan loads them. Omitted: the library only (or\n              $THEATRE_BLOCKOUT_PROJECT_STYLES).\n\nReturns:\n    {\"ok\": bool,                 # False when any issue is an error\n     \"validator\": \"validate_blockout_plan@<version>\",\n     \"issues\": [{\"severity\": \"error\"|\"warning\", \"code\", \"message\",\n                 \"element\"?, \"hint\"?}],\n     \"counts\": {\"types\", \"drafts\", \"parts\", \"placed_parts\", \"instances\", \"placements\",\n                \"massing_parts\"?},  # massing_parts only when an element sets massing\n     \"estimate\": {\"build_seconds\", \"basis\"},\n     \"fingerprint\": str,         # digest of what would be built\n     \"expanded\": {\"drafts\": [...], \"placements\": [...]},\n     \"kit_version\": str}\n\nErrors block a build; warnings are for the director. Refused in P0 with their\nown codes: domain blocks, scatter, polygon slabs, arch fills, non-axis-aligned\nwalls and non-orthogonal yaw inside a type.",
+      "description": "Check a blockout plan WITHOUT touching the stage, and return exactly what\nbuild_blockout_plan would build.\n\nA plan (format \"blockout_plan/1\", UE cm, X right / Y forward / Z up, yaw in\ndegrees about +Z) has `types` (each a set of elements in its own frame: box,\nmass, slab, wall with openings) and `instances` placing types into the site.\nInstances of one type share one draft: built once, placed N times.\n\nArgs:\n    plan:     The plan object.\n    kit_root: The BlockoutKit directory (holding kit.json). Defaults to\n              $THEATRE_BLOCKOUT_KIT_DIR.\n    base_placements: For an edit, the placements of the build this plan\n              revises: the result then carries \"diff\" (counts and tags of what\n              build_blockout_plan with the same base would change) and\n              \"estimate\".\"rebuild\" (what that rebuild costs: the 600 s street\n              cap applies to it, not to the whole layout).\n    proj_root, proj_name: The project: its own style packs\n              ({proj_root}/{proj}/blockout/styles) load beside the library's, as\n              build_blockout_plan loads them. Omitted: the library only (or\n              $THEATRE_BLOCKOUT_PROJECT_STYLES).\n\nReturns:\n    {\"ok\": bool,                 # False when any issue is an error\n     \"validator\": \"validate_blockout_plan@<version>\",\n     \"issues\": [{\"severity\": \"error\"|\"warning\", \"code\", \"message\",\n                 \"element\"?, \"hint\"?}],\n     \"counts\": {\"types\", \"drafts\", \"parts\", \"placed_parts\", \"instances\", \"placements\",\n                \"massing_parts\"?},  # massing_parts only when an element sets massing\n     \"estimate\": {\"build_seconds\", \"basis\",   # the whole plan, into an empty scope\n                  \"rebuild\"?: {\"build_seconds\", \"drafts\", \"parts\", \"placements\",\n                               \"placed_parts\", \"massing_placed_parts\"?, \"standing\",\n                               \"deletes\", \"basis\"}},  # with base_placements (0.7.2)\n     \"fingerprint\": str,         # digest of what would be built\n     \"expanded\": {\"drafts\": [...], \"placements\": [...]},\n     \"kit_version\": str}\n\nErrors block a build; warnings are for the director. Refused in P0 with their\nown codes: domain blocks, scatter, polygon slabs, arch fills, non-axis-aligned\nwalls and non-orthogonal yaw inside a type.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -3980,6 +5485,67 @@
       "x-lib": "stagelib"
     },
     {
+      "name": "create_place",
+      "description": "Create one place: a location characters go TO, with one or more slots (a seat, a pair of fight positions,\nN formation marks). Places live in the shot's direction file (`{shot}/takes/_direction/...`, created\nand referenced into the shot on first use) and are addressed by `place_id`.\n\nEverything you pass and get back is UE WORLD: `location` [x, y, z] cm, `facing` a HORIZONTAL UE direction\n(z must be 0; normalised for you, never projected). The place is STORED in its anchor's frame, so it\nfollows the anchor when the anchor is translated or rotated and does NOT follow it when the anchor is\nre-scaled. `anchor_prim_path` \"\" = world-anchored. An anchor that is deleted or renamed makes the place\nORPHANED (loud, never re-attached to a similar prim); a mirrored anchor is refused.\n\nFor kind 'sit', `location` is the click point: the seat surface is re-found at plan time by the editor-side\nvalidator, nothing here probes geometry. Slots are `{location, facing, role}` in WORLD values; defaults:\na sit place with `slots` omitted gets one slot 's0' at the place's pose with role 'seat'; spot / groupMark\nplaces start with no slots. Role defaults to 'seat' (sit) or 'member' (groupMark); a spot slot needs a role\n(the provider's token, e.g. 'attacker'). Writes ONLY the direction file; with save=False nothing is written.\n\nArgs:\n    stage_path:       SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered.\n    shot:             Shot id, e.g. 'sh001'.\n    kind:             sit | spot | groupMark.\n    location:         [x, y, z] UE world cm.\n    facing:           Horizontal UE direction [x, y, 0].\n    anchor_prim_path: Prim the place rides on, under /world/{scope}/; \"\" = world.\n    slots:            Optional [{location, facing, role}] in UE world values.\n    provenance:       Informational origin, e.g. 'click' or 'formation:line:120cm'.\n    save:             True = write the direction file now. False = author in memory only.\n\nReturns:\n    The place view {place_id, name, place_path, kind, anchor_path, state, location, facing, anchor_frame,\n    slots: [{slot, name, role, location, facing}], ...} plus {\"file_created\", \"arc_added\"}.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "shot": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "location": {
+            "type": "array",
+            "items": {
+              "type": "number"
+            }
+          },
+          "facing": {
+            "type": "array",
+            "items": {
+              "type": "number"
+            }
+          },
+          "anchor_prim_path": {
+            "type": "string",
+            "default": ""
+          },
+          "slots": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "object"
+            },
+            "default": null
+          },
+          "provenance": {
+            "type": "string",
+            "default": ""
+          },
+          "save": {
+            "type": "boolean",
+            "default": true
+          }
+        },
+        "required": [
+          "stage_path",
+          "shot",
+          "kind",
+          "location",
+          "facing"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "stagelib"
+    },
+    {
       "name": "create_scene_stage",
       "description": "Create a stage, set metadata, author /world/{scope}/... and optionally\nseed environment/characters as payloads.",
       "parameters": {
@@ -4100,6 +5666,56 @@
       "x-lib": "stagelib"
     },
     {
+      "name": "delete_place",
+      "description": "Delete a place. REFUSED while any route mark or beat (placeRef / 'place:<id>' target) or any moment\nreferences it; the refusal names every referencer so none is left dangling. Writes ONLY the direction file.\n\nArgs:\n    stage_path: SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered.\n    shot:       Shot id, e.g. 'sh001'.\n    place_id:   The place's GUID.\n    save:       True = write the direction file now. False = author in memory only.\n\nReturns:\n    {\"deleted\": place_id, \"place_name\": \"pl_<8hex>\"}.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "shot": {
+            "type": "string"
+          },
+          "place_id": {
+            "type": "string"
+          },
+          "save": {
+            "type": "boolean",
+            "default": true
+          }
+        },
+        "required": [
+          "stage_path",
+          "shot",
+          "place_id"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "stagelib"
+    },
+    {
+      "name": "ensure_direction_arc",
+      "description": "If the shot's direction file (`{shot}/takes/_direction/{seq}_{shot}_direction.usda`) exists on disk (or is\nheld in memory) but no arc composes it, author its reference arc in the shot's edits layer IN MEMORY.\nNever saves. Idempotent. The shot loader calls this next to ensure_route_arcs.\n\nArgs:\n    stage_path: SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered.\n    shot:       Shot id, e.g. 'sh001'.\n\nReturns:\n    {\"status\": \"ADDED\" | \"EXISTING\" | \"NO_DIRECTION_FILE\" | \"CONFLICT\", \"added\": bool}. CONFLICT = an\n    arc at `_direction` already references a different file (left alone).",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "shot": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "stage_path",
+          "shot"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "stagelib"
+    },
+    {
       "name": "ensure_env_assembly",
       "description": "Ensure a published environment assembly USD exists and lists exactly the sections\npublished beside it:\n    {root}/{proj}/publish/environments/{category}/{category}/{category}.usda\nwhere root is the project root (proj_root, else PROJECTS_ROOT_DIR) when the category is\npublished there, else T:.\n\nThe assembly aggregates all section sub-assets found in the category folder.\nEach section is a sub-directory whose name matches a {name}.usda file inside it.\n\nAn existing assembly is RECONCILED (the lead, 2026-10-05): a section published since gains\nits payload, and a section whose file is gone loses it. Only section prims carrying the\n`../{name}/{name}.usda` payload this function authors are ever removed; anything else\nunder the root (hand-authored) is left alone. It saves only when something changed.\n\nargs:\n    asset_category (str): The environment category name, e.g. \"cave\"\n    proj_root (str): The project root; defaults to PROJECTS_ROOT_DIR.\n\nreturns:\n    str: Absolute path to the assembly USDA file.",
       "parameters": {
@@ -4126,6 +5742,27 @@
     {
       "name": "ensure_gen_anim_arcs",
       "description": "For every per-character GenAnimTake file on disk\n(`{shot}/takes/{slot}/{seq}_{shot}_{slot}_genanim.usda`) that no arc\ncomposes into the stage, author its reference arc in the shot's edits layer\n(`def Scope \"takes\" { def \"{slot}\" (prepend references = @...@) }`) IN\nMEMORY. Never saves. Idempotent: a second call adds nothing.\n\nAn arc for the slot that already references a DIFFERENT file is left\nalone and reported under \"conflicts\" (list_gen_anim_takes shows it as\nORPHANED).\n\nArgs:\n    stage_path: SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered.\n    shot:       Shot id, e.g. 'sh001'.\n\nReturns:\n    {\"added\": [slot], \"existing\": [slot], \"conflicts\": [slot]}",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "shot": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "stage_path",
+          "shot"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "stagelib"
+    },
+    {
+      "name": "ensure_route_arcs",
+      "description": "For every per-prim Route take file on disk\n(`{shot}/takes/{slotKey}/{seq}_{shot}_{slotKey}_route.usda`) that no arc\ncomposes into the stage, author its reference arc in the shot's edits layer\n(`def Scope \"takes\" { def \"{slotKey}\" (prepend references = @...@) }`) IN\nMEMORY. Never saves. Idempotent: a second call adds nothing.\n\nAn arc for the slot that already references a DIFFERENT file is left alone and\nreported under \"conflicts\". Slots that share one primPath are reported under\n\"duplicates\" (their arcs are still added so the state is visible; every read of\nthem refuses with DUPLICATE_SLOT).\n\nArgs:\n    stage_path: SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered.\n    shot:       Shot id, e.g. 'sh001'.\n\nReturns:\n    {\"added\": [slotKey], \"existing\": [slotKey], \"conflicts\": [slotKey],\n     \"duplicates\": [[slotKey, ...]]}",
       "parameters": {
         "type": "object",
         "properties": {
@@ -4274,12 +5911,15 @@
     },
     {
       "name": "flatten_stage_for_clip",
-      "description": "Flatten the given USD Stage and save the flattened layer to disk.\nAssumes that the stage points to {shot_dir}/lay/layout/vXXX/{layout_file}.usda",
+      "description": "Flatten the given USD Stage and save the flattened layer to disk.\nAssumes that the stage points to {shot_dir}/lay/layout/vXXX/{layout_file}.usda\n\nThe clip stores ONLY the shot window: every time-sampled attribute is trimmed to\n[shot_start, shot_end] with exact samples at both edges (stagelib/_clip_trim.py). Takes keep\ntheir pre-/post-roll; only this projection of the shot into the scene drops it.\n\nArgs:\n    stage_path:  The shot's layout (lay) layer.\n    shot_frames: [shot_start, shot_end] as Theatre holds it. add_shot_clip and\n                 update_master_clips pass it (they get it from C++). None -> the shot root\n                 layer's start/endTimeCode; if the root authors neither, the clip is written\n                 untrimmed with a warning.",
       "parameters": {
         "type": "object",
         "properties": {
           "stage_path": {
             "type": "string"
+          },
+          "shot_frames": {
+            "default": null
           }
         },
         "required": [
@@ -4307,6 +5947,62 @@
           "stage",
           "parent_prim_path",
           "asset_name"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "stagelib"
+    },
+    {
+      "name": "move_place",
+      "description": "Move a place to a new UE world pose and/or re-anchor it. The place's slots keep their offsets in the\nPLACE frame, so they move and turn with it.\n\nGive `location` and `facing` TOGETHER for a new world pose (this is also how a director re-places an\nORPHANED place: pass the new anchor too). Give only `anchor_prim_path` to re-anchor while keeping the\ncurrent WORLD pose (impossible while the old anchor is gone). \"\" = world. Same UE conventions and\nrefusals as create_place. Never changes the placeId. Writes ONLY the direction file.\n\nArgs:\n    stage_path:       SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered.\n    shot:             Shot id, e.g. 'sh001'.\n    place_id:         The place's GUID.\n    location:         New [x, y, z] UE world cm (with facing).\n    facing:           New horizontal UE direction [x, y, 0] (with location).\n    anchor_prim_path: New anchor prim, or \"\" for world; None = unchanged.\n    save:             True = write the direction file now. False = author in memory only.\n\nReturns:\n    The updated place view (see create_place).",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "shot": {
+            "type": "string"
+          },
+          "place_id": {
+            "type": "string"
+          },
+          "location": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "number"
+            },
+            "default": null
+          },
+          "facing": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "number"
+            },
+            "default": null
+          },
+          "anchor_prim_path": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "save": {
+            "type": "boolean",
+            "default": true
+          }
+        },
+        "required": [
+          "stage_path",
+          "shot",
+          "place_id"
         ],
         "additionalProperties": false
       },
@@ -4414,6 +6110,42 @@
         "required": [
           "stage_path",
           "layer_path"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "stagelib"
+    },
+    {
+      "name": "set_place_slots",
+      "description": "Set a place's slot list. `slots` is the COMPLETE new list, in order. An entry with `slot` (an existing\nslot index) edits that slot (omit location+facing to keep its pose, omit role to keep its role); an entry\nwithout `slot` appends a NEW slot (it needs location AND facing; role defaults as in create_place) and\ntakes the next never-reused index. A slot missing from the list is removed, and a removal is REFUSED\nwhile a route mark, a beat or a moment still references that slot (they are named). Slot indices are\nnever renumbered.\n\n`location` / `facing` are UE WORLD values (facing horizontal, z == 0), always given together; they are\nstored in the place's frame. Writes ONLY the direction file.\n\nArgs:\n    stage_path: SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered.\n    shot:       Shot id, e.g. 'sh001'.\n    place_id:   The place's GUID.\n    slots:      [{slot?, location?, facing?, role?}] - the complete list.\n    save:       True = write the direction file now. False = author in memory only.\n\nReturns:\n    The updated place view (see create_place).",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "shot": {
+            "type": "string"
+          },
+          "place_id": {
+            "type": "string"
+          },
+          "slots": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "save": {
+            "type": "boolean",
+            "default": true
+          }
+        },
+        "required": [
+          "stage_path",
+          "shot",
+          "place_id",
+          "slots"
         ],
         "additionalProperties": false
       },

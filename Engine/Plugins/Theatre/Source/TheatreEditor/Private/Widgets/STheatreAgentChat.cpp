@@ -248,6 +248,13 @@ FReply STheatreAgentChat::HandleStopClicked()
 		ActiveRequest->CancelRequest();
 		ActiveRequest.Reset();
 	}
+	// Stopping ends the turn: the host may still be finishing a tool call, but nothing here will wait for it, and the
+	// bridge refuses any call that lands after a bake starts.
+	if (ActiveTurn.IsValid())
+	{
+		ActiveTurn->End();
+		ActiveTurn.Reset();
+	}
 	bIsAgentBusy = false;
 	bHeartbeatSeen = false;
 	AppendMessage(FAgentChatMessage::ERole::System, TEXT("Request stopped."));
@@ -335,6 +342,11 @@ STheatreAgentChat::~STheatreAgentChat()
 		ActiveRequest->CancelRequest();
 		ActiveRequest.Reset();
 	}
+	if (ActiveTurn.IsValid())
+	{
+		ActiveTurn->End();
+		ActiveTurn.Reset();
+	}
 
 	if (HistoryChangedHandle.IsValid())
 	{
@@ -365,6 +377,8 @@ namespace
 		FString PartialLine;
 		// Set by a `heartbeat` line; the progress callback drains it into the panel.
 		bool bSawHeartbeat = false;
+		// This request's agent turn; a terminal line ends it (EndTurnIfTerminal).
+		TSharedPtr<FTheatreAgentTurn, ESPMode::ThreadSafe> Turn;
 	};
 
 	// Translate one parsed NDJSON event into a chat-history entry.
@@ -374,6 +388,8 @@ namespace
 		{
 			return;
 		}
+		EndTurnIfTerminal(Event, State.Turn);
+
 		FString Type;
 		Event->TryGetStringField(TEXT("type"), Type);
 
@@ -528,6 +544,16 @@ void STheatreAgentChat::DispatchPrompt(const FString& Prompt)
 	// many bytes we've already parsed and any partial trailing line.
 	TSharedPtr<FStreamState, ESPMode::ThreadSafe> State = MakeShared<FStreamState, ESPMode::ThreadSafe>();
 
+	// Opens the agent turn that blocks GenAnim bakes. Send is disabled while busy, so a previous turn should already
+	// be closed; close it anyway rather than let a stray handle hold the lock.
+	if (ActiveTurn.IsValid())
+	{
+		ActiveTurn->End();
+	}
+	const TSharedRef<FTheatreAgentTurn, ESPMode::ThreadSafe> Turn = FTheatreAgentTurn::Begin(DockedChatTurnSource());
+	ActiveTurn = Turn;
+	State->Turn = Turn;
+
 	TWeakPtr<STheatreAgentChat> WeakSelf = StaticCastSharedRef<STheatreAgentChat>(AsShared());
 	const uint32 Serial = ++RequestSerial;
 	bHeartbeatSeen = false;
@@ -557,8 +583,12 @@ void STheatreAgentChat::DispatchPrompt(const FString& Prompt)
 		});
 
 	Request->OnProcessRequestComplete().BindLambda(
-		[WeakSelf, State, Serial, Cancelled](FHttpRequestPtr, FHttpResponsePtr Response, bool bSuccess)
+		[WeakSelf, State, Serial, Cancelled, Turn](FHttpRequestPtr, FHttpResponsePtr Response, bool bSuccess)
 		{
+			// Every completion - success, HTTP error, connection failure, idle/total timeout, cancel - ends this
+			// request's turn, before any early-out below. Idempotent with the `final`/Stop/destructor ends.
+			Turn->End();
+
 			if (*Cancelled)
 			{
 				return;	// stopped, or the panel closed; nothing may reach history
@@ -588,6 +618,7 @@ void STheatreAgentChat::DispatchPrompt(const FString& Prompt)
 				Live->bIsAgentBusy = false;
 				Live->bHeartbeatSeen = false;
 				Live->ActiveRequest.Reset();
+				Live->ActiveTurn.Reset();
 			}
 
 			if (!bSuccess || !Response.IsValid())

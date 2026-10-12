@@ -142,6 +142,34 @@ its takes (same invisibility, pre-existing).
 `save_animation` authors translate via `ue_loc_to_usd_d` (double end to end) — the old `Vec3f`
 intermediate rounded positions ~1 mm at 15 km, for every take caller.
 
+## Take-Animated Prims — the per-shot offset op
+
+**Takes outrank `edits`.** Every take is inserted at index 0 of `lay`'s sublayers, above `edits`
+(verified on `cor/sc_01/sh001`), so inside `lay` the `edits` layer is the WEAKEST opinion for anything a
+take authors. UE's stock write-back of a dragged prim (`ConvertSceneComponent` → `ForceMatrixXform`)
+baked every composed take sample into `edits` and rewrote `xformOpOrder` there — inert while the take
+was active, then silently replaying the old animation once the take was removed. Lead ruling
+2026-10-08: a nudge of a take-animated prim is a **per-shot offset**, never a re-bake.
+
+| Piece | Where |
+|---|---|
+| Contract (op name, order, valueless declaration, one-sample value) | `theatre_py/python/primlib/_xform_offset.py` |
+| Take writers prepend + declare it | `save_animation` via `plan_take_xform` (the single choke point for every take writer) |
+| Drag → offset, bake suppressed | `Source/Theatre/Private/Usd/TheatreTakeOffsetWriteBack.cpp`, bound to the engine hook `AUsdStageActor::TransformWriteBackOverride` (THEATRE edit in `USDStageActor.h/.cpp`; helper `UnrealToUsd::GetSceneComponentRelativeTransform` in `USDPrimConversion.h/.cpp`) |
+
+- `xformOp:transform:theatreOffset` is FIRST in the order, so it is outermost: `local = take * offset`.
+- The take declares it with **no value**; an order entry with no attribute behind it is skipped with a
+  warning on every evaluation. The declaration carries the manifest-override marker so Shot Design keeps it.
+- The value lives in `edits` as **one time sample**, never a default: a Varying default does not survive
+  value-clip templating, and a Default-time read does not see the sample (treat it as identity there).
+- A take recorded before the offset op is migrated on first drag (order prepended + declaration, take
+  file saved). A new take recording **clears** the prim's offset from `edits` (in memory).
+- Drags are refused (with a notification) in Shot Design and when the animation is already baked into the
+  edit target itself.
+- Anything that indexes xform ops **by type** must skip the offset: it is a `TypeTransform` and will
+  otherwise be mistaken for "the matrix op" (see `_xform_authoring`, `_camera_xform_classify`,
+  `get_prim_transform`, `animate_prim_lookat`).
+
 ## USD Stage Convention
 
 Stages created by Theatre follow this prim hierarchy:

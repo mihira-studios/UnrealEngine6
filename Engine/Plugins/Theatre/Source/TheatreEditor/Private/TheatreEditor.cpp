@@ -26,6 +26,8 @@
 #include "Core/TheatreTabFactory.h"
 #include "Widgets/STheatreAutoSaveToast.h"
 #include "Widgets/STheatreToast.h"
+#include "TheatreSceneCameraSelectionGuard.h"
+#include "TheatreSceneCamera.h"
 #include "SlateWidgetRegistry.h"
 #include "Containers/Ticker.h"
 
@@ -257,6 +259,9 @@ void FTheatreEditorModule::StartupModule()
 		UE_LOG(LogTemp, Display, TEXT("[render child] TheatreEditor UI, scene auto-open and autosave NOT started."));
 		return;
 	}
+
+	// Session-wide: keep the scene camera (cam_<scope>) and its `cameras` scope out of the editor selection.
+	TheatreSceneCameraSelectionGuard::Install();
 
 	PanelState = MakeShareable(new FTheatrePanelState());
 
@@ -1417,25 +1422,32 @@ void FTheatreEditorModule::MountAgentChatOverlay()
 	}
 
 	AgentChatOverlayWidget = SNew(SBox)
-		// Set Design only: the agent dresses the set, so it has nothing to offer once the work is
-		// per-shot. Collapsed rather than unmounted because the overlay is mounted once for the
-		// session and the mode can flip repeatedly.
+		// Shown in Set Design and inside an entered shot; hidden in Shot Design's scene view (no shot
+		// entered, the value clips playing back), where there is nothing for the agent to author into
+		// (lead, 2026-10-10). Collapsed rather than unmounted because the overlay is mounted once for
+		// the session and the mode can flip repeatedly - a half-typed prompt survives the round trip.
 		//
 		// SelfHitTestInvisible while shown: this box FILLS the viewport, so without it the empty area
 		// around the pill would swallow clicks meant for viewport navigation. The pill keeps normal
 		// hit-testing.
 		.Visibility_Lambda([this]()
 		{
-			if (bIsShotDesignMode)
+			if (IsInShotDesignSceneView())
 			{
 				return EVisibility::Collapsed;
 			}
-			// Set Design only (this branch is only reached when NOT in Shot Design): also collapse
-			// while the Camera Console's full-viewport overlay is open, same reasoning and same
-			// pure-derived-attribute idiom as ModeSwitchOverlayWidget/ViewportToolbarOverlayWidget's
-			// console-open gate. In Shot Design this button is already collapsed regardless of
-			// console state (branch above), so this naturally only ever changes anything in Set
-			// Design, exactly as intended.
+			// Hidden while a GenAnim bake runs (lead, 2026-10-10): the bake owns the shot's stage, and an agent
+			// edit mid-bake would land under a running simulation. Same gate that refuses leaving the shot.
+			if (const UTheatreTimeline* TSS = GEditor ? GEditor->GetEditorSubsystem<UTheatreTimeline>() : nullptr)
+			{
+				if (!TSS->CanLeaveCurrentShot())
+				{
+					return EVisibility::Collapsed;
+				}
+			}
+			// Also collapse while the Camera Console's full-viewport overlay is open, same reasoning
+			// and same pure-derived-attribute idiom as ModeSwitchOverlayWidget/ViewportToolbarOverlayWidget's
+			// console-open gate.
 			return FTheatreCameraConsoleModule::Get().IsConsoleOverlayOpen()
 				? EVisibility::Collapsed
 				: EVisibility::SelfHitTestInvisible;
@@ -1456,8 +1468,8 @@ void FTheatreEditorModule::MountAgentChatOverlay()
 			// pass, so the pill tracks panel toggling with no explicit invalidation.
 			//
 			// Nothing is reserved when the edge is empty. The Asset Library moved to the left edge, so
-			// in Set Design - the only mode this pill is shown in - the bottom edge is now bare, and a
-			// drawer-tab-sized allowance would just float the pill above nothing.
+			// Set Design the bottom edge is now bare, and a drawer-tab-sized allowance would just float the
+			// pill above nothing. Inside a shot the Timeline strip docks there, and this offset clears it.
 			const float Gap = GetChromeGap();
 			float BottomOffset = 0.f;
 			if (ITheatreViewportService* VS = GetTheatreViewportService())
@@ -1732,6 +1744,8 @@ void FTheatreEditorModule::OnMainFrameLoaded(TSharedPtr<SWindow> InRootWindow, b
 
 void FTheatreEditorModule::ShutdownModule()
 {
+	TheatreSceneCameraSelectionGuard::Uninstall();
+
 	// The autosave ticker is the only one that never retires itself, so it has to come off here or it
 	// keeps calling into a raw `this`.
 	if (AutoSaveTickerHandle.IsValid())
@@ -2926,6 +2940,12 @@ void FTheatreEditorModule::OnDelete()
 			for (UE::FUsdPrim Prim : SelPrims)
 			{
 				const FString PrimPath = Prim.GetPrimPath().GetString();
+				// Backstop for the selection filter: this legacy bridge calls delete_asset directly, past the
+				// store's Request* ops, so it checks itself. Scene camera / cameras scope is never deleted by hand.
+				if (TheatreSceneCamera::RefuseProtectedPrimPath(PrimPath, TEXT("delete the scene camera")))
+				{
+					continue;
+				}
 				TArray<FPythonArg> DelPosArgs;
 				DelPosArgs.Add(FPythonArg::From(StagePath));
 				DelPosArgs.Add(FPythonArg::From(PrimPath));

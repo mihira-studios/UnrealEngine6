@@ -34,7 +34,13 @@ void SCameraConsoleTimelineBar::Construct(const FArguments& InArgs)
 {
 	OnRecordClicked = InArgs._OnRecordClicked;
 	bIsRecording = InArgs._bIsRecording;
-	CameraPrimPath = InArgs._CameraPrimPath;
+	CrumbPrimPath = InArgs._CrumbPrimPath;
+	Rows = InArgs._Rows;
+	AddTakeClass = InArgs._AddTakeClass;
+	bIsCamera = InArgs._bIsCamera;
+	bTransportLocked = InArgs._bTransportLocked;
+	PrePostRoll = InArgs._PrePostRoll;
+	SaveEnabled = InArgs._SaveEnabled;
 
 	ChildSlot
 	[
@@ -155,6 +161,7 @@ void SCameraConsoleTimelineBar::Construct(const FArguments& InArgs)
 							.Height(24.f)
 							.IconSize(14.f)
 							.CornerRadius(6.f)
+							.IsEnabled_Lambda([this]() { return SaveEnabled.Get(true); })
 							.Icon(FAppStyle::GetBrush("Icons.Save"))
 							.OnClicked(this, &SCameraConsoleTimelineBar::OnSaveClicked)
 						]
@@ -304,18 +311,18 @@ TSharedRef<SWidget> SCameraConsoleTimelineBar::MakeTakeBreadcrumbSegment()
 TSharedRef<SWidget> SCameraConsoleTimelineBar::MakeTakeSheetContent()
 {
 	UTheatreShots* Shot = GetShot();
-	const FString Prim = CameraPrimPath.Get(FString());
+	const FString Prim = CrumbPrimPath.Get(FString());
 	// FindTakesForPrim, not GetTakesForCamera -- same lookup STimelineOutliner::CreateTakeRowWidgets
 	// (the real, already-working take dropdown) uses, rather than a second, independently-written
 	// path to the same data that could silently diverge from it.
 	const TArray<TObjectPtr<UTheatreTakeBase>>* FoundTakes = Shot ? Shot->FindTakesForPrim(Prim) : nullptr;
 	const TArray<TObjectPtr<UTheatreTakeBase>> Takes = FoundTakes ? *FoundTakes : TArray<TObjectPtr<UTheatreTakeBase>>();
 
-	TSharedRef<SVerticalBox> Rows = SNew(SVerticalBox);
+	TSharedRef<SVerticalBox> TakeRows = SNew(SVerticalBox);
 
 	if (Takes.Num() == 0)
 	{
-		Rows->AddSlot()
+		TakeRows->AddSlot()
 		.AutoHeight()
 		.Padding(10.f)
 		[
@@ -363,7 +370,7 @@ TSharedRef<SWidget> SCameraConsoleTimelineBar::MakeTakeSheetContent()
 				? FText::FromString(FString::Printf(TEXT("%d–%d · %.1f s"), RangeStart.Value, RangeEnd.Value, DurationSeconds))
 				: LOCTEXT("TakeNotRecordedYet", "not recorded yet");
 
-			Rows->AddSlot()
+			TakeRows->AddSlot()
 			.AutoHeight()
 			.Padding(0.f, 1.f)
 			[
@@ -482,7 +489,7 @@ TSharedRef<SWidget> SCameraConsoleTimelineBar::MakeTakeSheetContent()
 					SNew(SScrollBox)
 					+ SScrollBox::Slot()
 					[
-						Rows
+						TakeRows
 					]
 				]
 			]
@@ -509,7 +516,7 @@ FReply SCameraConsoleTimelineBar::OnTakeRowSelected(TWeakObjectPtr<UTheatreTakeB
 		TakeSheetAnchor->SetIsOpen(false);
 	}
 
-	const FString Prim = CameraPrimPath.Get(FString());
+	const FString Prim = CrumbPrimPath.Get(FString());
 	if (UTheatreShots* Shot = GetShot())
 	{
 		if (UTheatreTakeBase* TakeObj = Take.Get())
@@ -522,14 +529,16 @@ FReply SCameraConsoleTimelineBar::OnTakeRowSelected(TWeakObjectPtr<UTheatreTakeB
 
 FReply SCameraConsoleTimelineBar::OnAddTakeClicked()
 {
-	const FString Prim = CameraPrimPath.Get(FString());
+	const FString Prim = CrumbPrimPath.Get(FString());
 	if (UTheatreShots* Shot = GetShot())
 	{
 		if (!Prim.IsEmpty())
 		{
-			// bIsCamera=true, UTheatreCameraTake -- always a Controller take, matching what this
-			// console actually operates (see this class's header comment on OnAddTakeClicked).
-			Shot->AddTakeForPrim(Prim, UTheatreCameraTake::StaticClass(), true);
+			// Default (AddTakeClass unset, bIsCamera true) = UTheatreCameraTake, a Controller take,
+			// matching what this console actually operates (see this class's header comment on
+			// OnAddTakeClicked). Other consumers inject their own class (doc 66 §9A.4).
+			const TSubclassOf<UTheatreTakeBase> TakeClass = AddTakeClass ? AddTakeClass : TSubclassOf<UTheatreTakeBase>(UTheatreCameraTake::StaticClass());
+			Shot->AddTakeForPrim(Prim, TakeClass, bIsCamera);
 		}
 	}
 	RefreshTakeSheet();
@@ -564,6 +573,9 @@ void SCameraConsoleTimelineBar::RefreshTakeSheet()
 
 TSharedRef<SWidget> SCameraConsoleTimelineBar::MakeTakesSection()
 {
+	RowsHost = SNew(SBox);
+	RebuildRows();
+
 	return SNew(SVerticalBox)
 		// Label + ruler share one band, matching the real panel's "TAKES" sub-header strip beside
 		// its numbered ruler.
@@ -590,47 +602,177 @@ TSharedRef<SWidget> SCameraConsoleTimelineBar::MakeTakesSection()
 					.HeightOverride(24.f)
 					[
 						SNew(SCameraTimelineScrubLane)
+						.PrePostRoll(PrePostRoll)
 					]
 				]
 			]
 		]
-		// Camera + Take, ONE compact row (per explicit user request -- were two stacked rows, with a
-		// chevron on the camera row to show/hide the take row below it; merged into one line, chevron
-		// removed since there's nothing left to expand/collapse). No trailing affordances of the
-		// camera row's own (visibility/open-console/Add Take buttons all dropped, unlike the real
-		// outliner's row for a non-console-filtered camera) -- new takes for this camera are created
-		// elsewhere (the real Timeline panel's own Add Take). The take's own name isn't repeated here
-		// any more -- it's already shown in this bar's own header breadcrumb pill ("sh001 / Take01"),
-		// so the clip bar alone (rather than a redundant label) is what fills the space the chevron +
-		// second row used to occupy. Clip bar only shows once there's an active take to draw; empty
-		// otherwise, matching the pre-merge row's own guard.
+		// Camera + Take, ONE compact row (per explicit user request) -- or, for Blocking, one row per
+		// Rows entry. See MakeTakeRow / RebuildRows.
 		+ SVerticalBox::Slot()
 		.AutoHeight()
 		[
-			SNew(SHorizontalBox)
-			+ SHorizontalBox::Slot()
-			.FillWidth(0.3f)
+			RowsHost.ToSharedRef()
+		];
+}
+
+void SCameraConsoleTimelineBar::RebuildRows()
+{
+	const int32 RowCount = GetDesiredRowCount();
+	BuiltRowCount = RowCount;
+
+	if (RowCount <= 1)
+	{
+		// 0 or 1 rows: today's single row, no scroll box, no fixed height.
+		RowsHost->SetContent(MakeTakeRow(0, /*bMultiRow*/ false));
+		return;
+	}
+
+	TSharedRef<SVerticalBox> RowStack = SNew(SVerticalBox);
+	for (int32 RowIndex = 0; RowIndex < RowCount; ++RowIndex)
+	{
+		RowStack->AddSlot()
+		.AutoHeight()
+		[
+			MakeTakeRow(RowIndex, /*bMultiRow*/ true)
+		];
+	}
+
+	// Exact cap: every multi-row is HeightOverride(RowHeight), so MaxVisibleRows rows fit and the
+	// next one scrolls.
+	const float RowHeight = FMath::Max(24.f, FTheatreAppStyle::Get().GetFloat("Theatre.Outliner.ListItemHeight"));
+	RowsHost->SetContent(
+		SNew(SBox)
+		.MaxDesiredHeight(RowHeight * static_cast<float>(TheatreTimelineBar::MaxVisibleRows))
+		[
+			SNew(SScrollBox)
+			+ SScrollBox::Slot()
 			[
-				SNew(SBox)
-				.Padding(FMargin(4.f, 0.f, 4.f, 0.f))
-				[
-					SNew(STheatreOutlineRow)
-					.Label_Lambda([this]() { return GetCameraTakeLabelText(); })
-				]
+				RowStack
 			]
-			+ SHorizontalBox::Slot()
-			.FillWidth(0.7f)
-			.VAlign(VAlign_Center)
+		]);
+}
+
+TSharedRef<SWidget> SCameraConsoleTimelineBar::MakeTakeRow(int32 RowIndex, bool bMultiRow)
+{
+	// Label cell: the "[name]/[take]" outline row. In a multi-row bar it sits in a border that tints
+	// when the row is selected; a single row never gets the border (pixel parity with Camera).
+	TSharedRef<SWidget> LabelCell = SNew(SBox)
+		.Padding(FMargin(4.f, 0.f, 4.f, 0.f))
+		[
+			SNew(STheatreOutlineRow)
+			.Label_Lambda([this, RowIndex]() { return GetRowLabelText(RowIndex); })
+		];
+	if (bMultiRow)
+	{
+		LabelCell = SNew(SBorder)
+			.Padding(0.f)
+			.BorderImage(FTheatreAppStyle::Get().GetBrush("Theatre.Section.Background"))
+			.BorderBackgroundColor_Lambda([this, RowIndex]() -> FSlateColor
+			{
+				const TArray<FTheatreTimelineBarRow> RowList = Rows.Get(TArray<FTheatreTimelineBarRow>());
+				const bool bRowSelected = RowList.IsValidIndex(RowIndex) && RowList[RowIndex].bSelected;
+				return bRowSelected
+					? FSlateColor(FTheatreAppStyle::Blend(FTheatreAppStyle::Get().GetColor("Theatre.Colours.SectionFill"), FTheatreAppStyle::Get().GetColor("Theatre.Colours.Accent"), 0.35f))
+					: FSlateColor(FLinearColor::Transparent);
+			})
 			[
-				SNew(SBox)
-				.HeightOverride(24.f)
-				.Visibility_Lambda([this]() { return GetActiveTake() ? EVisibility::Visible : EVisibility::Collapsed; })
-				[
-					SNew(SCameraConsoleTakeClipLane)
-					.Take_Lambda([this]() -> TWeakObjectPtr<UTheatreTakeBase> { return GetActiveTake(); })
-				]
+				LabelCell
+			];
+	}
+
+	TSharedRef<SWidget> RowContent = SNew(SHorizontalBox)
+		+ SHorizontalBox::Slot()
+		.FillWidth(0.3f)
+		[
+			LabelCell
+		]
+		+ SHorizontalBox::Slot()
+		.FillWidth(0.7f)
+		.VAlign(VAlign_Center)
+		[
+			SNew(SBox)
+			.HeightOverride(24.f)
+			// Single row: clip lane only once there is an active take to draw (today). Multi-row: always
+			// shown, so decorations and the roll hatch paint even for a prim with no take yet.
+			.Visibility_Lambda([this, RowIndex, bMultiRow]()
+			{
+				return (bMultiRow || GetActiveTakeForPrim(GetRowPrimPath(RowIndex)) || PrePostRoll.Get(TOptional<TRange<FFrameNumber>>()).IsSet())
+					? EVisibility::Visible : EVisibility::Collapsed;
+			})
+			[
+				SNew(SCameraConsoleTakeClipLane)
+				.Take_Lambda([this, RowIndex]() -> TWeakObjectPtr<UTheatreTakeBase> { return GetActiveTakeForPrim(GetRowPrimPath(RowIndex)); })
+				.Decorations_Lambda([this, RowIndex]() -> TArray<FTheatreTimelineBarDecoration>
+				{
+					const TArray<FTheatreTimelineBarRow> RowList = Rows.Get(TArray<FTheatreTimelineBarRow>());
+					return RowList.IsValidIndex(RowIndex) ? RowList[RowIndex].Decorations : TArray<FTheatreTimelineBarDecoration>();
+				})
+				.PrePostRoll(PrePostRoll)
 			]
 		];
+
+	if (!bMultiRow)
+	{
+		return RowContent;
+	}
+	return SNew(SBox)
+		.HeightOverride(FMath::Max(24.f, FTheatreAppStyle::Get().GetFloat("Theatre.Outliner.ListItemHeight")))
+		[
+			RowContent
+		];
+}
+
+void SCameraConsoleTimelineBar::Tick(const FGeometry& AllottedGeometry, const double InCurrentTime, const float InDeltaTime)
+{
+	SCompoundWidget::Tick(AllottedGeometry, InCurrentTime, InDeltaTime);
+	// Rows is a live attribute; only a change in COUNT needs new widgets (the rest is read per paint).
+	if (RowsHost.IsValid() && GetDesiredRowCount() != BuiltRowCount)
+	{
+		RebuildRows();
+	}
+}
+
+int32 SCameraConsoleTimelineBar::GetDesiredRowCount() const
+{
+	return FMath::Max(1, Rows.Get(TArray<FTheatreTimelineBarRow>()).Num());
+}
+
+FString SCameraConsoleTimelineBar::GetRowPrimPath(int32 Index) const
+{
+	const TArray<FTheatreTimelineBarRow> RowList = Rows.Get(TArray<FTheatreTimelineBarRow>());
+	return RowList.IsValidIndex(Index) ? RowList[Index].PrimPath : CrumbPrimPath.Get(FString());
+}
+
+UTheatreTakeBase* SCameraConsoleTimelineBar::GetActiveTakeForPrim(const FString& PrimPath) const
+{
+	UTheatreShots* Shot = GetShot();
+	if (!Shot || PrimPath.IsEmpty())
+	{
+		return nullptr;
+	}
+	return Shot->GetActiveTakeForPrim(PrimPath).Get();
+}
+
+FText SCameraConsoleTimelineBar::GetRowLabelText(int32 Index) const
+{
+	const TArray<FTheatreTimelineBarRow> RowList = Rows.Get(TArray<FTheatreTimelineBarRow>());
+	if (RowList.IsValidIndex(Index) && !RowList[Index].Label.IsEmpty())
+	{
+		return RowList[Index].Label;
+	}
+
+	// "[prim name]/[take name]" -- the camera row's own label, per explicit user request. Distinct from
+	// the header's "sh001 / Take01" breadcrumb pill; this one pairs the row's prim with its take.
+	const FString PrimPath = RowList.IsValidIndex(Index) ? RowList[Index].PrimPath : CrumbPrimPath.Get(FString());
+	const UTheatreTakeBase* RowTake = GetActiveTakeForPrim(PrimPath);
+	FText TakeText = LOCTEXT("NoTake", "No Take");
+	if (RowTake)
+	{
+		const FName TakeName = RowTake->GetTakeName();
+		TakeText = TakeName.IsNone() ? LOCTEXT("UnnamedTake", "Take") : FText::FromName(TakeName);
+	}
+	return FText::FromString(FString::Printf(TEXT("%s/%s"), *GetPrimDisplayNameText(PrimPath).ToString(), *TakeText.ToString()));
 }
 
 TSharedRef<SWidget> SCameraConsoleTimelineBar::MakeRecordButton()
@@ -671,7 +813,7 @@ UTheatreShots* SCameraConsoleTimelineBar::GetShot() const
 UTheatreTakeBase* SCameraConsoleTimelineBar::GetActiveTake() const
 {
 	UTheatreShots* Shot = GetShot();
-	const FString Prim = CameraPrimPath.Get(FString());
+	const FString Prim = CrumbPrimPath.Get(FString());
 	if (!Shot || Prim.IsEmpty())
 	{
 		return nullptr;
@@ -771,23 +913,21 @@ FText SCameraConsoleTimelineBar::GetTakeBreadcrumbText() const
 
 FText SCameraConsoleTimelineBar::GetCameraDisplayNameText() const
 {
-	const FString Prim = CameraPrimPath.Get(FString());
-	if (Prim.IsEmpty())
+	return GetPrimDisplayNameText(CrumbPrimPath.Get(FString()));
+}
+
+FText SCameraConsoleTimelineBar::GetPrimDisplayNameText(const FString& PrimPath) const
+{
+	if (PrimPath.IsEmpty())
 	{
 		return LOCTEXT("NoCamera", "Camera");
 	}
 	int32 SlashIndex = INDEX_NONE;
-	if (Prim.FindLastChar(TEXT('/'), SlashIndex))
+	if (PrimPath.FindLastChar(TEXT('/'), SlashIndex))
 	{
-		return FText::FromString(Prim.Mid(SlashIndex + 1));
+		return FText::FromString(PrimPath.Mid(SlashIndex + 1));
 	}
-	return FText::FromString(Prim);
-}
-
-FText SCameraConsoleTimelineBar::GetCameraTakeLabelText() const
-{
-	return FText::FromString(FString::Printf(TEXT("%s/%s"),
-		*GetCameraDisplayNameText().ToString(), *GetTakeBreadcrumbText().ToString()));
+	return FText::FromString(PrimPath);
 }
 
 FText SCameraConsoleTimelineBar::GetTimecodeText() const
@@ -815,6 +955,11 @@ bool SCameraConsoleTimelineBar::CanInteractWithTransport() const
 	// Also locked during the 5-second pre-recording countdown (UTheatreCameraTake::AddSection), not
 	// just once actually recording -- fiddling with transport while a take is about to start is just
 	// as disruptive as doing it mid-take.
+	// Injected lock (doc 66 §9A.4) wins when supplied; unset keeps the Camera Console's own rule.
+	if (bTransportLocked.IsSet())
+	{
+		return !bTransportLocked.Get(false);
+	}
 	return !UTheatreCameraTake::bIsRecording() && !UTheatreCameraTake::bIsCountingDown()
 		&& !UTheatreVCamTake::IsRecording() && !UTheatreVCamTake::IsCountingDown();
 }

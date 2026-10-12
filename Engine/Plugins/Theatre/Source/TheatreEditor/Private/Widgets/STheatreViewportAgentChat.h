@@ -22,6 +22,7 @@ enum class ETheatreAgentChatRole : uint8;
 enum class ETheatreConclusionRating : uint8;
 struct FTheatreAgentChatEntry;
 class IHttpRequest;
+class FTheatreAgentTurn;
 
 /**
  * One selectable answer to a clarification question.
@@ -408,6 +409,10 @@ private:
 	uint32  RequestSerial        = 0;
 	/** Cancel flag shared with the active request's callbacks; readable without the widget (see STheatreAgentChat.h). */
 	TSharedPtr<bool, ESPMode::ThreadSafe> ActiveCancelled;
+	/** The agent turn the active request holds open (blocks GenAnim bakes); lifecycle as in STheatreAgentChat.h.
+	 *  A pending clarification or approval does NOT hold it - the request has completed and the agent is waiting
+	 *  on the user; the answer's POST opens a new turn. */
+	TSharedPtr<FTheatreAgentTurn, ESPMode::ThreadSafe> ActiveTurn;
 	double  BusyStartSeconds     = 0.0;
 	/** Set by the first `heartbeat` line of the current request. */
 	bool    bHeartbeatSeen       = false;

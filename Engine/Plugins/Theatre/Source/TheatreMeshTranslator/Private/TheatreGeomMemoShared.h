@@ -7,6 +7,7 @@
 #include "CoreMinimal.h"
 
 #include "USDIncludesStart.h"
+#include "pxr/base/tf/token.h"
 #include "pxr/usd/sdf/layer.h"
 #include "pxr/usd/sdf/path.h"
 #include "pxr/usd/usd/prim.h"
@@ -37,6 +38,13 @@ namespace TheatreGeomMeshTranslatorImpl
 	 * bRequireGeom demands at least one geometry attribute resolve.
 	 */
 	bool AddPrimGeomIdentity(const pxr::UsdPrim& Prim, const pxr::UsdTimeCode& TimeCode, bool bRequireGeom, TArray<FString>& Out);
+
+	/**
+	 * Content identity of a collapsed subtree, one entry per descendant (defined in
+	 * TheatreGeomXformableTranslator.cpp; declared here so the key tests can drive it directly).
+	 * False => no Gprim, or an array attribute resolves to an unstable layer; caller MUST miss.
+	 */
+	bool ResolveCollapsedSubtreeIdentity(const pxr::UsdPrim& RootPrim, const pxr::UsdTimeCode& TimeCode, const pxr::TfToken& MaterialPurpose, TArray<FString>& OutSources);
 
 	/** The full non-geometry digest (conversion options + nanite inputs + cvars + collision + hash prefix). */
 	FString BuildNonGeoDigest(const pxr::UsdPrim& UsdPrim, FUsdSchemaTranslationContext& Context);

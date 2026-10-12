@@ -12,6 +12,8 @@
 #include "HAL/IConsoleManager.h"
 #include "MoveLibrary/MovementUtils.h"
 #include "Navigation/PathFollowingComponent.h"
+#include "TheatreGround.h"
+#include "USDStageActor.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogTheatreNavDriver, Log, All);
 
@@ -142,6 +144,18 @@ static TAutoConsoleVariable<float> CVarGroundSnapDownRateCmS(
 	TEXT("Theatre.Nav.GroundSnapDownRateCmS"), 900.0f,
 	TEXT("Maximum downward ground correction per second, in cm/s. Stops the agent teleporting to "
 		 "the bottom of every ledge. Upward corrections are deliberately unclamped."),
+	ECVF_Default);
+
+// Spike S0-D (doc 71, 73-A2): does the ground probe stand agents on editor helpers (mark-handle spheres) instead
+// of the stage? The probe is an OBJECT-type trace, which ignores the handles' ECR_Ignore channel responses, and
+// its ignore list only holds the owner + characters. Off by default. When on, logs one line whenever the
+// probe's hit actor/component CHANGES (not per frame), with the hit Z and the ground Z of a second trace that
+// counts only the USD stage actor's own geometry. So "stood on a sphere" shows as a non-stage hit with a
+// positive delta over the stage ground.
+static TAutoConsoleVariable<int32> CVarGroundProbeDiag(
+	TEXT("Theatre.Nav.GroundProbeDiag"), 0,
+	TEXT("Spike S0-D diagnostic. 1 = log the ground probe's hit actor/component (on change) plus the "
+		 "stage-only ground Z beneath the same feet, and the delta between them. 0 = off."),
 	ECVF_Default);
 
 UTheatreNavDriverComponent::UTheatreNavDriverComponent()
@@ -672,8 +686,11 @@ void UTheatreNavDriverComponent::ResolveGround(float DeltaTime)
 		}
 	}
 
+	// Only stage geometry is ground (TheatreGround::IsStageGround). A single object-type trace stopped on editor
+	// handles and the bake proxy's collider (spike S0-D), so take the first multi-hit that passes the predicate.
 	FHitResult Hit;
-	const bool bHit = World->LineTraceSingleByObjectType(
+	const bool bHit = TheatreGround::TraceStageGround(
+		World,
 		Hit,
 		Feet + FVector(0.0, 0.0, UpCm),
 		Feet - FVector(0.0, 0.0, DownCm),
@@ -681,6 +698,46 @@ void UTheatreNavDriverComponent::ResolveGround(float DeltaTime)
 		QueryParams);
 
 	bNeedsInitialGroundSettle = false;
+
+	// Spike S0-D diagnostic (see CVarGroundProbeDiag). Read-only: it never changes what the probe does.
+	if (CVarGroundProbeDiag.GetValueOnGameThread() != 0)
+	{
+		UPrimitiveComponent* HitComponent = bHit ? Hit.GetComponent() : nullptr;
+		if (HitComponent != LastDiagGroundComponent.Get() || bSettling)
+		{
+			LastDiagGroundComponent = HitComponent;
+
+			// Second trace: same window, first hit passing the SAME predicate as the probe (TheatreGround).
+			double StageGroundZ = 0.0;
+			FHitResult StageHit;
+			const bool bStageHit = TheatreGround::TraceStageGround(
+				World,
+				StageHit,
+				Feet + FVector(0.0, 0.0, UpCm),
+				Feet - FVector(0.0, 0.0, DownCm),
+				ObjectParams,
+				QueryParams);
+			if (bStageHit)
+			{
+				StageGroundZ = StageHit.ImpactPoint.Z;
+			}
+
+			const bool bHitIsStage = bHit && TheatreGround::IsStageGround(Hit);
+			UE_LOG(LogTheatreNavDriver, Warning,
+				TEXT("[S0-D] %s owner=%s feet=%s  probeHit=%s actor=%s component=%s (%s) hitZ=%.2f  stageGroundZ=%s  delta=%s%s"),
+				bSettling ? TEXT("SETTLE") : TEXT("change"),
+				*GetNameSafe(GetOwner()),
+				*Feet.ToCompactString(),
+				bHit ? TEXT("yes") : TEXT("no"),
+				*GetNameSafe(bHit ? Hit.GetActor() : nullptr),
+				*GetNameSafe(HitComponent),
+				HitComponent ? *HitComponent->GetClass()->GetName() : TEXT("none"),
+				bHit ? Hit.ImpactPoint.Z : 0.0,
+				bStageHit ? *FString::Printf(TEXT("%.2f"), StageGroundZ) : TEXT("none"),
+				(bHit && bStageHit) ? *FString::Printf(TEXT("%+.2fcm"), Hit.ImpactPoint.Z - StageGroundZ) : TEXT("n/a"),
+				(bHit && !bHitIsStage) ? TEXT("  <-- NOT STAGE GEOMETRY") : TEXT(""));
+		}
+	}
 
 	if (!bHit)
 	{

@@ -10,6 +10,7 @@
 #include "ITheatreViewportService.h"
 #include "TheatreCameraConsoleModule.h"
 #include "TheatreStatics.h"
+#include "TheatreSceneCamera.h"
 #include "USDClassesModule.h"
 #include "USDStageActor.h"
 #include "USDStageModule.h"
@@ -395,6 +396,12 @@ FReply STimelineOutliner::MakeCameraActive(FString Prim) const
 
 void STimelineOutliner::ActivateCameraForShot(UTheatreShots* CurrentShot, const FString& Prim)
 {
+	// Pilots Prim and makes it the shot's active camera. Never the scene camera: scene mode alone looks through it.
+	if (TheatreSceneCamera::RefuseProtectedPrimPath(Prim, TEXT("make the scene camera active")))
+	{
+		return;
+	}
+
 	if (!CurrentShot)
 	{
 		return;
@@ -491,6 +498,11 @@ void STimelineOutliner::ActivateCameraForShot(UTheatreShots* CurrentShot, const 
 
 void STimelineOutliner::PilotCameraByPrimPath(const FString& Prim)
 {
+	if (TheatreSceneCamera::RefuseProtectedPrimPath(Prim, TEXT("look through the scene camera")))
+	{
+		return;
+	}
+
 	if (const TSharedPtr<FTheatreUsdStageVm> VmStore = FTheatreUsdOutlinerViewModelsModule::Get().GetStageVm())
 	{
 		const TheatreVm::FNodeId NodeId = VmStore->ResolveByPath(Prim);
@@ -639,6 +651,11 @@ void STimelineOutliner::EnforceActiveCameraVisibility() const
 
 FReply STimelineOutliner::OnOpenCameraConsole(FString Prim) const
 {
+	if (TheatreSceneCamera::RefuseProtectedPrimPath(Prim, TEXT("open the Camera Console")))
+	{
+		return FReply::Handled();
+	}
+
 	// BUG FIX: recording from inside the console requires UTheatreTimeline::GetCurrentShot() to be
 	// non-null (FTheatreCameraConsoleModule::StartOrStopRecording checks it), but CurrentShot is only
 	// ever set by the normal "load a shot" flow (UTheatreTimeline::OnShotLoad) -- opening the console
@@ -733,6 +750,7 @@ TSharedRef<SWidget> STimelineOutliner::CreatePrimRowWidget(const FString& Prim)
 			.IconColor(FSlateColor(FTheatreAppStyle::Get().GetColor("Theatre.Colours.TextSecondary")))
 			.Icon(FTheatreAppStyle::Get().GetBrush("Theatre.Icons.Camera"))
 			.ToolTipText(LOCTEXT("OpenCameraConsole", "Open Camera Console"))
+			.Visibility(TheatreSceneCamera::IsProtectedPrimPath(Prim) ? EVisibility::Collapsed : EVisibility::Visible)
 			.OnClicked(this, &STimelineOutliner::OnOpenCameraConsole, Prim)
 		]
 		;

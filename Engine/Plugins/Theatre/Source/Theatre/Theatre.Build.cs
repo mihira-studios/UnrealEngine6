@@ -65,6 +65,10 @@ public class Theatre : ModuleRules
 				"MotionWarping",
 				"Navmesh",
 				"PhysicsCore",
+				// SP2 ragdoll spike (TheatreRagdollSpike.cpp): the solver's AdvanceAndDispatch_External and the
+				// Chaos::ForceDisableAsyncPhysics / UseAsyncInterpolation CVars (pulled in by the PhysScene headers) are
+				// exported from the Chaos module, not PhysicsCore.
+				"Chaos",
 				// Stage C2. The IPoseSearchTrajectoryPredictorInterface header lives in the
 				// PoseSearch plugin's runtime module; the FTransformTrajectory types it operates on
 				// moved to Engine in 5.7 (Animation/TrajectoryTypes.h). BOTH are needed — doc 40 C2

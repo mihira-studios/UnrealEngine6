@@ -18,13 +18,20 @@
 
 #include "CoreMinimal.h"
 #include "Widgets/SLeafWidget.h"
+#include "Misc/FrameNumber.h"
+#include "Math/Range.h"
+#include "Misc/Optional.h"
 
 class UTheatreTimeline;
 
-class SCameraTimelineScrubLane : public SLeafWidget
+class THEATRECAMERACONSOLE_API SCameraTimelineScrubLane : public SLeafWidget
 {
 public:
 	SLATE_BEGIN_ARGS(SCameraTimelineScrubLane) {}
+		/** Optional bake range [first - pre-roll, last + post-roll]. When set, the parts outside the shot
+		 *  range [StartFrame, EndFrame] are hatched, and a scrub that BEGINS outside the shot range is
+		 *  refused (playhead untouched). Unset (default) = no hatch, today's behaviour exactly. */
+		SLATE_ATTRIBUTE(TOptional<TRange<FFrameNumber>>, PrePostRoll)
 	SLATE_END_ARGS()
 
 	void Construct(const FArguments& InArgs);
@@ -41,5 +48,9 @@ private:
 	static UTheatreTimeline* GetTimeline();
 	void ScrubToLocalX(const FGeometry& MyGeometry, float LocalX, bool bIsScrubbing) const;
 
+	/** True when PrePostRoll is set and LocalX maps to a frame outside [StartFrame, EndFrame]. */
+	bool IsOutsideShotWhileRollShown(const FGeometry& MyGeometry, float LocalX) const;
+
+	TAttribute<TOptional<TRange<FFrameNumber>>> PrePostRoll;
 	bool bDragging = false;
 };
