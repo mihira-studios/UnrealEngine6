@@ -142,6 +142,11 @@ namespace TheatreVmReconcilerImpl
 			Snapshot.bIsXformable = Read.bIsXformable;
 			Delta |= ENodeField::IsXformable;
 		}
+		if (!Snapshot.TagColor.Equals(Read.TagColor, ESearchCase::CaseSensitive))
+		{
+			Snapshot.TagColor = Read.TagColor;
+			Delta |= ENodeField::TagColor;
+		}
 		if (Snapshot.bHasVisibilityAttr != Read.bHasVisibilityAttr)
 		{
 			// Snapshot-only refresh — no ENodeField maps to imageable-ness.
@@ -229,6 +234,7 @@ namespace TheatreVmReconcilerImpl
 		Snapshot.bHasVisibilityAttr = Read.bHasVisibilityAttr;
 		Snapshot.bIsCamera = Read.bIsCamera;
 		Snapshot.bIsXformable = Read.bIsXformable;
+		Snapshot.TagColor = Read.TagColor;
 		Snapshot.bIsPseudoRoot = Read.Path == TEXT("/");
 
 		Ctx.Tree.PathToId.Add(Read.Path, Id);

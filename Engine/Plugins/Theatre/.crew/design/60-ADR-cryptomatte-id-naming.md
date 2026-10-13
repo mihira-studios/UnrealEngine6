@@ -20,6 +20,8 @@ silently, one shot at a time.
 **Mechanism is unproven and was revised 2026-09-30 (decision item 3):** spike S4 (plan 61), now DEFERRED (doc 63).
 **Provenance:** the quotes in this status block are the only lead words in this ADR.
 
+- **2026-10-13 (user ruling): Cryptomatte is no longer DELIVERED.** The naming above is still used inside the render (the Object ID pass names IDs by slot path and the per-colour tag mattes are built from it), but the Cryptomatte parts are stripped from the shipped EXR (ADR 65, ADR 59). Picking an arbitrary object by path in Nuke is therefore not available; only tagged objects have mattes. Needs the lead's confirmation, since this relaxes AC2.
+
 ## Context
 - Brief AC2: the compositor picks `/world/{scope}/chr/<char>` **by USD prim path**.
 - MRQ's naming is `static`, lives in a **Private** header, and keys on UE objects, not USD

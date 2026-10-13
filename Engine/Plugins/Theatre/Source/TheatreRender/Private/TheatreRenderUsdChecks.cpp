@@ -14,6 +14,7 @@
 #include "pxr/usd/sdf/layer.h"
 #include "pxr/usd/sdf/path.h"
 #include "pxr/usd/sdf/primSpec.h"
+#include "pxr/usd/usd/attribute.h"
 #include "pxr/usd/usd/prim.h"
 #include "pxr/usd/usd/stage.h"
 #include "pxr/usd/usd/timeCode.h"
@@ -183,7 +184,56 @@ bool TheatreRender::LiveLayerDiffersFromDiskBeyondSubLayers(const FString& InLay
 	return true;
 }
 
+bool TheatreRender::CountColourTags(const UE::FUsdStage& InStage, FColourTagCensus& OutCensus, FString& OutError)
+{
+	OutCensus = FColourTagCensus();
+	const pxr::UsdStageRefPtr Stage{InStage};
+	if (!Stage)
+	{
+		OutError = TEXT("no stage");
+		return false;
+	}
+	const pxr::UsdPrim World = Stage->GetPrimAtPath(pxr::SdfPath("/world"));
+	if (!World)
+	{
+		return true;
+	}
+	const pxr::TfToken TagAttr("theatre:tagColor");
+	for (const pxr::UsdPrim& Scope : World.GetChildren())
+	{
+		for (const pxr::UsdPrim& Folder : Scope.GetChildren())
+		{
+			const std::string& Kind = Folder.GetName().GetString();
+			if (Kind != "chr" && Kind != "prp" && Kind != "env")
+			{
+				continue;
+			}
+			for (const pxr::UsdPrim& Slot : Folder.GetChildren())
+			{
+				++OutCensus.NumSlots;
+				std::string Key;
+				const pxr::UsdAttribute Attr = Slot.GetAttribute(TagAttr);
+				if (!Attr || !Attr.Get(&Key) || Key.empty())
+				{
+					OutCensus.Untagged.Add(UTF8_TO_TCHAR(Slot.GetPath().GetString().c_str()));
+				}
+				else
+				{
+					OutCensus.Tagged.Emplace(UTF8_TO_TCHAR(Slot.GetPath().GetString().c_str()), UTF8_TO_TCHAR(Key.c_str()));
+				}
+			}
+		}
+	}
+	return true;
+}
+
 #else	  // USE_USD_SDK
+
+bool TheatreRender::CountColourTags(const UE::FUsdStage&, FColourTagCensus&, FString& OutError)
+{
+	OutError = TEXT("built without the USD SDK");
+	return false;
+}
 
 bool TheatreRender::ReadCameraFilmback(const UE::FUsdStage&, const FString&, const FTheatreRenderFrameRange&, FCameraFilmback&, FString& OutError)
 {

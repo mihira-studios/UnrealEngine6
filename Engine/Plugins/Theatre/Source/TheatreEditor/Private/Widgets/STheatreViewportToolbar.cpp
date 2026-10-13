@@ -4,6 +4,7 @@
 
 #include "FTheatreAppStyle.h"
 #include "ITheatreViewportService.h"
+#include "TheatreMatteView.h"
 #include "TheatreStatics.h"
 #include "TheatreUsdOutlinerViewModels.h"
 #include "TheatreUsdStageVm.h"
@@ -231,6 +232,17 @@ void STheatreViewportToolbar::Construct(const FArguments& InArgs)
 	// Grouped tight against the camera: both create something on the stage at the current view.
 	Add(MakeLightMenuButton(), ViewportToolbarStyles::ToolbarButtonGap);
 
+	Add(MakeSeparator(), ViewportToolbarStyles::ToolbarSeparatorGap);
+
+	// --- Matte View -------------------------------------------------------------------------
+	// Slots drawn in their colour-tag ID colour (ADR 65). A view state, so it lights up like the gizmos.
+	Add(MakeToggleButton(
+			TEXT("Theatre.Icons.Matte"),
+			LOCTEXT("MatteTooltip", "Matte View: show each character, prop and environment in its colour tag"),
+			FSimpleDelegate::CreateStatic(&FTheatreMatteView::Toggle),
+			TAttribute<bool>::CreateStatic(&FTheatreMatteView::IsEnabled)),
+		ViewportToolbarStyles::ToolbarSeparatorGap);
+
 	ChildSlot
 	[
 		SNew(SBorder)
@@ -354,6 +366,11 @@ TSharedRef<SWidget> STheatreViewportToolbar::MakeGizmoButton(const FName& IconNa
 		return false;
 	});
 
+	return MakeToggleButton(IconName, Tooltip, SetMode, IsActive);
+}
+
+TSharedRef<SWidget> STheatreViewportToolbar::MakeToggleButton(const FName& IconName, const FText& Tooltip, FSimpleDelegate SetMode, TAttribute<bool> IsActive)
+{
 	// TWO PREBUILT VARIANTS, visibility-swapped - not one button with an accent SBorder behind it.
 	//
 	// The SBorder approach produced an active button whose icon was effectively invisible against the

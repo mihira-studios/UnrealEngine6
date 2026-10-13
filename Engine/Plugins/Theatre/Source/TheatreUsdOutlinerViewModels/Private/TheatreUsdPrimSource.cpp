@@ -25,6 +25,7 @@
 #if USE_USD_SDK
 #include "USDIncludesStart.h"
 #include "pxr/usd/sdf/path.h"
+#include "pxr/usd/usd/attribute.h"
 #include "pxr/usd/usd/prim.h"
 #include "pxr/usd/usd/primCompositionQuery.h"
 #include "pxr/usd/usd/stage.h"
@@ -128,7 +129,20 @@ namespace
 			// imageables below them resolve correctly.
 			Out.bComputedVisible = Out.bHasVisibilityAttr ? ComputeVisibleMemo(Prim) : true;
 
+			// Colour tag (ADR 65): only slot prims /world/{scope}/{kind}/{slot} carry one, so
+			// the attribute lookup is skipped everywhere else. Composed value — master authors it.
+			std::string TagColor;
+			if (Prim.GetPrimPath().GetPathElementCount() == 4)
+			{
+				const pxr::UsdAttribute TagAttr = Prim.GetAttribute(pxr::TfToken("theatre:tagColor"));
+				if (TagAttr && TagAttr.HasAuthoredValue())
+				{
+					TagAttr.Get(&TagColor);
+				}
+			}
+
 			FScopedUnrealAllocs UnrealAllocs;
+			Out.TagColor = UsdToUnreal::ConvertString(TagColor);
 			Out.Path = UsdToUnreal::ConvertPath(Prim.GetPrimPath());
 			Out.Name = FName(*UsdToUnreal::ConvertToken(Prim.GetName()));
 			Out.TypeName = FName(*UsdToUnreal::ConvertToken(Prim.GetTypeName()));

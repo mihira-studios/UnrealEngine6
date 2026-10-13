@@ -60,8 +60,11 @@ protocol are the architect's; the EXR rewrite mechanism is the main agent's deci
     render_status.json                # live progress, then final state: complete | failed | cancelled | killed
     render_result.json                # [2026-10-01] child-written COMPLETION MARKER (see "Completion marker" below)
     render.log                        # child -abslog
-    exr/{seq}_{shot}_v001.####.exr        # multi-part: parts `beauty`, `depth`, `normal` (see "EXR conventions" below)
-    crypto/{seq}_{shot}_v001_crypto.####.exr   # DEFERRED with S4 (doc 63); not produced in v1 until S4 lands
+    render.usda                       # [2026-10-13] colour tag of every chr/prp/env slot (ADR 65)
+    exr/{seq}_{shot}_v001.####.exr        # multi-part: parts `beauty`, `depth`, `normal`, `beauty_ObjectID00..02`
+                                          # [2026-10-13] plus one `<kind>_<NN>` RGBA matte layer per tag colour (ADR 65);
+                                          # the Cryptomatte parts are NOT delivered; see below
+    ~~crypto/{seq}_{shot}_v001_crypto.####.exr~~   # [SUPERSEDED 2026-10-13: one EXR, see below]
     movie/{seq}_{shot}_v001.mp4           # optional (.mov for ProRes)
   v002/ ...
 ```
@@ -124,9 +127,16 @@ Proven by S5 on cor `sc_01` (read with the stdlib header parser `render_spike/To
   `{job_name}.{frame_number}`-style names (the multi-part EXR node's default format is `{sequence_name}.{frame_number}`).
   Production must set `FileNameFormat` explicitly (with `bOverride_FileNameFormat`); that this yields the ADR name has **not**
   been exercised.
-- With the Cryptomatte file DEFERRED (ADR 60, doc 63), v1 writes only `exr/` (plus the optional movie) until S4 lands.
+- ~~With the Cryptomatte file DEFERRED (ADR 60, doc 63), v1 writes only `exr/` (plus the optional movie) until S4 lands.~~
+  [SUPERSEDED 2026-10-13] **One EXR (user ruling, 2026-10-13: "one EXR to rule them all").** There is no `crypto/`
+  file. The Cryptomatte parts `beauty_ObjectID00..02` (float32, metadata `cryptomatte/<key>/*` on every part) and the
+  `tagColour` part (HALF RGBA, ADR 65) are in the per-frame `exr/` file with beauty, depth and normal. Every part also
+  carries a `theatre/tags` string attribute (ADR 65). Adding the Object ID node makes MRQ name the pass parts
+  `Deferred_depth` / `Deferred_normal`; the rewrite strips the `Deferred_` prefix, so the convention names are unchanged.
+  Proven on bb3 sq01 (2026-10-13, all 4 shots); see doc 63.
 
 ### Completion marker `render_result.json` (2026-10-01; proven in S5/S7)
+  **Changed 2026-10-13 (user ruling, after reviewing the first renders in Nuke):** only tagged objects ship. Each tag colour in use gets ONE single-channel matte layer named `<kind>_<NN>` from its palette key (`chr.02` -> `chr_02`), channels `<layer>.R/G/B/A` (HALF; A = summed Cryptomatte coverage of every slot with that colour, so anti-aliased; RGB = the tag colour, scene-linear, premultiplied by A; slots sharing a colour share the layer. User asked for colour instead of the first single-alpha version the same day). Untagged objects get nothing. The `tagColour` RGBA part is gone, and the Cryptomatte parts (`beauty_ObjectID00..02`) and all `cryptomatte/*` metadata are REMOVED from the delivered EXR: the Object ID pass still renders, because the masks are built from it, and is dropped in the rewrite. `theatre/tags` maps `layer -> {key, hex, kind, members[]}` (no colour names); `render.usda` gives each tagged slot `theatre:matteLayer`.
 - The child writes it **before quit**, on pipeline finish and as a fallback on EndPIE. Spike fields: `status` (`complete`),
   `reason`, frame counts, camera, `filesPerLayer`, `snaps` (count and times), `primingFrames`, `primingClamps`,
   `primingFilesDeleted`, `motionBlur`.

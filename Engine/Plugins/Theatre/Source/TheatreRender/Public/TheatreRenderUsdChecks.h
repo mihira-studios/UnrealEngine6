@@ -56,5 +56,22 @@ namespace TheatreRender
 	 * directory. Writes nothing into it: the caller claims EVERY shot first, then writes the one manifest into each (the
 	 * 2026-10-01 ordering fix: the manifest names every shot's v###, so it can only be written once all are claimed).
 	 */
+	/** Colour-tag census for the preflight (V15, ADR 65): which chr/prp/env slots have no theatre:tagColor. */
+	struct FColourTagCensus
+	{
+		int32 NumSlots = 0;
+		/** Slot prim paths (/world/{scope}/{chr|prp|env}/{slot}) with no tag, in stage order. */
+		TArray<FString> Untagged;
+		/** Slot prim path -> its authored key, for every slot with a non-empty tag (the caller validates the keys). */
+		TArray<TPair<FString, FString>> Tagged;
+	};
+
+	/**
+	 * Counts the chr/prp/env slots on the live stage, lists the untagged ones and returns every authored key. Keys are
+	 * validated by the caller against the palette (this module does not depend on Theatre), exactly as the render child
+	 * does. Never fails the render: a census problem returns false and the preflight simply skips the warning.
+	 */
+	THEATRERENDER_API bool CountColourTags(const UE::FUsdStage& InStage, FColourTagCensus& OutCensus, FString& OutError);
+
 	THEATRERENDER_API bool ClaimVersionDir(const FString& InRenderDir, const FString& InRenderId, FString& OutVersionDir, FString& OutError);
 }

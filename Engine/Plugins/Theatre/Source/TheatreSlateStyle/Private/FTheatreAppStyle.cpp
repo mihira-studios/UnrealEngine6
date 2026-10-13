@@ -579,6 +579,8 @@ void FTheatreAppStyle::Initialize()
 			{TEXT("Theatre.Icons.Log"), TEXT("icons/command")},
 			// Waypoint panel's Maintain Offset toggle. Same stroke weight as Rotate, which sits beside it.
 			{TEXT("Theatre.Icons.Route"), TEXT("icons/route")},
+			// Matte View toggle (ADR 65): a half-filled disc, read as "flat fill" next to the light glyphs.
+			{TEXT("Theatre.Icons.Matte"), TEXT("icons/matte")},
 		};
 		for (const TCHAR* const (&Entry)[2] : ToolbarIcons)
 		{

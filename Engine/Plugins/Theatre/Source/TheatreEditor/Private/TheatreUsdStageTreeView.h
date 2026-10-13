@@ -25,6 +25,10 @@ namespace UE::TheatreOutlinerColumns
 	constexpr float CountColumnWidth = 14.f;
 	constexpr float EyeColumnWidth = 20.f;
 	constexpr float PayloadColumnWidth = 20.f;
+	// Colour-tag chip (ADR 65), leading the trailing columns: [Tag][Eye][Count spacer][Payload].
+	// Rows that cannot carry a tag (anything but a chr/prp/env slot) keep an empty cell of this
+	// width so the eye column still lines up under "V".
+	constexpr float TagColumnWidth = 44.f;
 }
 
 #if USE_USD_SDK

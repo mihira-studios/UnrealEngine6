@@ -24,6 +24,7 @@
 #include "TheatreVmTypes.h"
 #include "TheatreUsdStageVm.h"
 #include "TheatreVmBinding.h"
+#include "TheatreTagRegistry.h"
 
 #include <type_traits>
 

@@ -25,6 +25,7 @@ namespace TheatreVm
 		IsCamera        = 1 << 5,
 		IsXformable     = 1 << 6,   // prim.IsA("Xformable") — abstract base schema, so TypeName
 		                            // cannot answer it; drives the category-folder count badge
+		TagColor        = 1 << 7,   // authored theatre:tagColor key (ADR 65) — the Outliner colour chip
 		All             = 0xFFFF
 	};
 	ENUM_CLASS_FLAGS(ENodeField)
@@ -44,6 +45,7 @@ namespace TheatreVm
 		bool     bIsCamera = false;           // prim.IsA("Camera") — timeline consumer need
 		bool     bIsXformable = false;        // prim.IsA("Xformable") — outliner count-badge need
 		bool     bIsPseudoRoot = false;
+		FString  TagColor;                    // composed theatre:tagColor palette key ("chr.06"), empty = untagged (ADR 65)
 	};
 
 	enum class EChangeType : uint8

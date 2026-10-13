@@ -33,10 +33,21 @@ S4 passes when a Cryptomatte EXR from the render child:
    slot becomes one matte. Rewriting manifest names after the fact can't merge, because it creates duplicate JSON keys.
 5. **One-way door (ADR 60).** Matte names are typed into Nuke and saved in comp scripts. Changing the scheme later
    silently breaks every saved comp script. ADR 60 must be ratified before S4 output is relied on.
-6. **UNVERIFIED:** whether stock Nuke Cryptomatte re-hashes a typed name with the same MurmurHash3 seed, which
-   determines whether typing the path selects the matte. S4 must test it in Nuke itself.
-7. **UNVERIFIED:** how the Object-ID pass coexists with the code-built multi-layer EXR. S5 proved per-part pixel
-   types (half beauty, float depth/normal), and Cryptomatte wants float32 ID/coverage channels plus manifest metadata.
+6. ~~**UNVERIFIED:** whether stock Nuke Cryptomatte re-hashes a typed name with the same MurmurHash3 seed.~~
+   **VERIFIED 2026-10-13 (Nuke 17.1v2, `.crew/spikes/s4-cryptomatte-nuke/`):** yes. Unreal's `HashNameToId` equals the
+   reference MurmurHash3_32 (seed 0, plus the exponent fix). Typing `/world/sq01/chr/baahu1` into the native Cryptomatte
+   node selects that matte with exact edge coverage, with or without a manifest in the file. The `/` needs no escaping.
+7. ~~**UNVERIFIED:** how the Object-ID pass coexists with the code-built multi-layer EXR.~~ **RESOLVED for the file
+   layout, 2026-10-13; PROVEN on a real render the same day:** bb3 sq01, all 4 shots complete. Each frame has parts
+   `beauty`, `depth`, `normal` and `beauty_ObjectID00..02` (float32), with 32 slot-path mattes. Nuke selects by typed path
+   (`.crew/spikes/s4-cryptomatte-nuke/nuke_check_render.py`). The Object ID node lives in `TheatreRender/Private/Child/ObjectId/`.
+   Adding it made MRQ prefix the pass parts `Deferred_`, so the rewrite now strips that prefix. Cameras and lights are named `default`.
+   - MRQ writes the pass as three FLOAT RGBA parts `{Layer}_{Renderer}00..02`, and writes the Cryptomatte metadata into
+     every part header (`MoviePipelineEXROutput.cpp`, `GenerateHeader` -> `AddFileMetadata`).
+   - `RewriteExrToTheatreConvention` renames only FinalImage and depth. It copies every other part's channels at
+     their own pixel type, with the header attributes intact.
+   - A synthetic file in exactly that post-rewrite layout works in Nuke (spike above).
+   - **Ruled 2026-10-13: one EXR.** Cryptomatte stays in the main per-frame file, so ADR 59's `crypto/` file goes away.
 
 ## What already exists that S4 builds on (2026-10-01)
 - **The code-built graph** (`render_spike/.../TheatreRenderSpikeGraph.cpp`). Adding a pass node is one more

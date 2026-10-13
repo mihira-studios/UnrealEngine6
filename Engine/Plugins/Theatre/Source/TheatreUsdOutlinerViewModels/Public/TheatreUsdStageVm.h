@@ -87,6 +87,13 @@ public:
 	 *  key fails fast before any dispatch. Same pass-through shape as RequestSetTransform. */
 	void RequestSetCameraIntrinsics(TheatreVm::FNodeId Node, const TMap<FString, float>& Intrinsics, FOnVmOpCompleted Callback = {});
 
+	/** Set or clear a slot's colour tag (ADR 65) through primlib.set_tag_color. Key is a palette key
+	 *  ("chr.06"); empty clears. Authored in the sequence master layer and not saved. Unlike the two
+	 *  pass-throughs above this IS tracked: the node's FNodeSnapshot::TagColor changes (FieldsChanged
+	 *  with ENodeField::TagColor) when the confirming notice arrives — never optimistically. The Python
+	 *  handler refuses non-slot prims and keys of the wrong kind; that arrives as bOk == false. */
+	void RequestSetTagColor(TheatreVm::FNodeId Node, const FString& Key, FOnVmOpCompleted Callback = {});
+
 private:
 	// Private sync engine (pimpl; listener/collector/drain/tree — pxr stays in Private/).
 	// Installed by FTheatreUsdStageSync::Install() immediately after construction.

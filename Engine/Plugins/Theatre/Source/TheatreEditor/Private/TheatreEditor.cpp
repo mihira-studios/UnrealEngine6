@@ -2,6 +2,8 @@
 
 #include "TheatreEditor.h"
 #include "TheatreRenderChild.h"
+#include "TheatreTagOutline.h"
+#include "TheatreMatteView.h"
 
 #include "LevelEditor.h"
 #include "Interfaces/IMainFrameModule.h"
@@ -259,6 +261,10 @@ void FTheatreEditorModule::StartupModule()
 	}
 
 	PanelState = MakeShareable(new FTheatrePanelState());
+
+	// Selection outline in each slot's colour tag, and the Matte View toggle (ADR 65).
+	FTheatreTagOutline::Startup();
+	FTheatreMatteView::Startup();
 
 	// Publish the chip factory so the launcher's chip dock can build chips from the studio
 	// STheatreIconButton without static-linking this plugin (mirror of the viewport-service bus).
@@ -1732,6 +1738,9 @@ void FTheatreEditorModule::OnMainFrameLoaded(TSharedPtr<SWindow> InRootWindow, b
 
 void FTheatreEditorModule::ShutdownModule()
 {
+	FTheatreMatteView::Shutdown();
+	FTheatreTagOutline::Shutdown();
+
 	// The autosave ticker is the only one that never retires itself, so it has to come off here or it
 	// keeps calling into a raw `this`.
 	if (AutoSaveTickerHandle.IsValid())

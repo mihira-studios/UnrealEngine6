@@ -4,10 +4,14 @@
 #include "Modules/ModuleManager.h"
 
 class FTheatreUsdStageVm;
+class FTheatreTagRegistry;
 
 class THEATREUSDOUTLINERVIEWMODELS_API FTheatreUsdOutlinerViewModelsModule : public IModuleInterface
 {
 public:
+    FTheatreUsdOutlinerViewModelsModule();
+    virtual ~FTheatreUsdOutlinerViewModelsModule() override;   // out of line: TUniquePtr<FTheatreTagRegistry> is incomplete here
+
     virtual void StartupModule() override;
     virtual void ShutdownModule() override;
 
@@ -20,6 +24,10 @@ public:
      */
     TSharedRef<FTheatreUsdStageVm> GetStageVm();
 
+    /** Colour tags of the same stage (ADR 65), derived from the store. Lazily created; game-thread only. */
+    FTheatreTagRegistry& GetTagRegistry();
+
 private:
     TSharedPtr<FTheatreUsdStageVm> StageVm;
+    TUniquePtr<FTheatreTagRegistry> TagRegistry;
 };

@@ -193,6 +193,12 @@ namespace TheatreVmTest
 			return *this;
 		}
 
+		FTestPrimSource& SetTagColor(const FString& Path, const FString& Key)
+		{
+			Prims.FindChecked(Path).TagColor = Key;
+			return *this;
+		}
+
 		/**
 		 * DELIBERATE invariant violation, for the defensive bIsXformable compare only: diverges
 		 * bIsXformable from TypeName WITHOUT changing TypeName, so a node that still matches on
@@ -1915,6 +1921,57 @@ bool FTheatreVmReconcilerIsXformableDefensiveDeltaTest::RunTest(const FString& P
 	Again.ResyncRoots.Add(TEXT("/world/chr/hero"));
 	const FTheatreVmReconcileOutcome AgainOutcome = Fx.Reconcile(*this, MoveTemp(Again));
 	TestEqual(TEXT("Converged: zero records on a repeat reconcile"), AgainOutcome.Changes.Num(), 0);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FTheatreVmReconcilerTagColorInfoChangeTest,
+	"Theatre.Vm.Reconciler.TagColorInfoChangeIsAFieldDelta", THEATRE_VM_TEST_FLAGS)
+bool FTheatreVmReconcilerTagColorInfoChangeTest::RunTest(const FString& Parameters)
+{
+	using namespace TheatreVmTest;
+
+	// ADR 65: a colour-tag edit arrives as an info change on the slot (the collector maps
+	// theatre:tagColor to ENodeField::TagColor). It must be ONE FieldsChanged on that slot,
+	// carrying only TagColor, never a structural record; and clearing it must be signalled too.
+	FReconcilerFixture Fx(*this);
+	Fx.Source.AddPrim(TEXT("/world"), TEXT("Xform"));
+	Fx.Source.AddPrim(TEXT("/world/sq01"), TEXT("Scope"));
+	Fx.Source.AddPrim(TEXT("/world/sq01/chr"), TEXT("Scope"));
+	Fx.Source.AddPrim(TEXT("/world/sq01/chr/kattap1"), TEXT("Xform"));
+	Fx.Source.AddPrim(TEXT("/world/sq01/chr/baahu1"), TEXT("Xform"));
+	Fx.Source.SetTagColor(TEXT("/world/sq01/chr/baahu1"), TEXT("chr.01"));
+	Fx.BuildInitial();
+
+	const FNodeId KattapId = Fx.IdOf(TEXT("/world/sq01/chr/kattap1"));
+	TestEqual(TEXT("Initial read carries an existing tag"), Fx.Tree.Nodes.FindChecked(Fx.IdOf(TEXT("/world/sq01/chr/baahu1"))).TagColor, FString(TEXT("chr.01")));
+	TestTrue(TEXT("Untagged slot starts empty"), Fx.Tree.Nodes.FindChecked(KattapId).TagColor.IsEmpty());
+
+	Fx.Source.SetTagColor(TEXT("/world/sq01/chr/kattap1"), TEXT("chr.06"));
+	FPendingChanges Set;
+	Set.InfoChanges.Add(TEXT("/world/sq01/chr/kattap1"), ENodeField::TagColor);
+	const FTheatreVmReconcileOutcome SetOutcome = Fx.Reconcile(*this, MoveTemp(Set));
+	TestEqual(TEXT("Set: exactly one record"), SetOutcome.Changes.Num(), 1);
+	if (const TheatreVm::FChange* Fields = FindByType(SetOutcome.Changes, EChangeType::FieldsChanged))
+	{
+		TestEqual(TEXT("Set: on kattap1"), Fields->Node, KattapId);
+		TestEqual(TEXT("Set: TagColor only"), Fields->Fields, ENodeField::TagColor);
+	}
+	else
+	{
+		AddError(TEXT("Set: no FieldsChanged record"));
+	}
+	TestEqual(TEXT("Set: snapshot updated"), Fx.Tree.Nodes.FindChecked(KattapId).TagColor, FString(TEXT("chr.06")));
+
+	Fx.Source.SetTagColor(TEXT("/world/sq01/chr/kattap1"), FString());
+	FPendingChanges Clear;
+	Clear.InfoChanges.Add(TEXT("/world/sq01/chr/kattap1"), ENodeField::TagColor);
+	const FTheatreVmReconcileOutcome ClearOutcome = Fx.Reconcile(*this, MoveTemp(Clear));
+	TestEqual(TEXT("Clear: exactly one record"), ClearOutcome.Changes.Num(), 1);
+	TestTrue(TEXT("Clear: snapshot emptied"), Fx.Tree.Nodes.FindChecked(KattapId).TagColor.IsEmpty());
+
+	FPendingChanges Again;
+	Again.InfoChanges.Add(TEXT("/world/sq01/chr/kattap1"), ENodeField::TagColor);
+	TestEqual(TEXT("Converged: an echo emits nothing"), Fx.Reconcile(*this, MoveTemp(Again)).Changes.Num(), 0);
 	return true;
 }
 

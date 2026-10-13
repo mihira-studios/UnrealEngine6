@@ -31,6 +31,7 @@ public:
 		bool bHasVisibilityAttr = false;
 		bool bIsCamera = false;
 		bool bIsXformable = false;
+		FString TagColor;	// composed theatre:tagColor (ADR 65); empty = untagged
 	};
 
 	virtual ~ITheatreVmPrimSource() = default;
