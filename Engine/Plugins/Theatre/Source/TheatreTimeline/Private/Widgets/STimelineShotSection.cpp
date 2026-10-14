@@ -177,17 +177,19 @@ FReply STimelineShotSection::OnMouseMove(const FGeometry& InMyGeometry, const FP
 	{
 		if (const TOptional<FFrameNumber> CursorFrame = FrameUnderCursor(InMouseEvent.GetScreenSpacePosition()))
 		{
-			//The block never gets shorter than one frame
-			const int32 MaxShrink = (EndFrame - StartFrame).Value;
+			//A shot keeps at least two frames: the playlist needs its end after its start
+			const int32 MaxShrink = (EndFrame - StartFrame).Value - 2;
 			ResizeOffset = FMath::Max((CursorFrame.GetValue() - DragAnchorFrame).Value, -MaxShrink);
 		}
 
-		//The viewport follows the dragged end like a scrub; the playhead stays where it is
+		//The viewport follows the dragged end like a scrub; the playhead stays where it is. Frames past the old end
+		//aren't in the playlist until the resize is applied, so the preview holds on the shot's current last frame
 		UTheatreTimeline* TSS = GEditor->GetEditorSubsystem<UTheatreTimeline>();
-		if (TSS && (!PreviewedFrame.IsSet() || PreviewedFrame.GetValue() != GetEndFrame()))
+		const FFrameNumber Frame = FMath::Min(GetEndFrame(), EndFrame) - 1;
+		if (TSS && (!PreviewedFrame.IsSet() || PreviewedFrame.GetValue() != Frame))
 		{
-			PreviewedFrame = GetEndFrame();
-			TSS->PreviewFrame(PreviewedFrame.GetValue());
+			PreviewedFrame = Frame;
+			TSS->PreviewFrame(Frame);
 		}
 	}
 	else if (bIsDraggingMouse)
@@ -302,8 +304,7 @@ bool STimelineShotSection::IsOverEndEdge(const FGeometry& MyGeometry, const FVec
 
 int32 STimelineShotSection::GetResizedFrameCount() const
 {
-	//The drawn block is inclusive at both ends
-	return (EndFrame - StartFrame).Value + 1 + ResizeOffset.Value;
+	return (EndFrame - StartFrame).Value + ResizeOffset.Value;
 }
 
 TOptional<FFrameNumber> STimelineShotSection::FrameUnderCursor(const FVector2D& ScreenPosition) const

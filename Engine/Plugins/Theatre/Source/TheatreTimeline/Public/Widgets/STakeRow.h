@@ -166,6 +166,7 @@ private:
 	{
 		TWeakObjectPtr<UTheatreShots> Shot;
 		FFrameNumber Start;
+		/** The frame after the shot's last: where the next block starts. */
 		FFrameNumber End;
 	};
 	TArray<FDrawnShot> DrawnShots;

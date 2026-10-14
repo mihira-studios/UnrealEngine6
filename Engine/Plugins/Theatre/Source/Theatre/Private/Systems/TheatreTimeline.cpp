@@ -616,14 +616,10 @@ bool UTheatreTimeline::LoadScene()
 	
 	Shots = CurrentScene->GetShots();
 
-	// The range follows the shots, computed as EnterSceneMode and every shot edit do; the asset's stored range is ignored.
+	// The range follows the shots, as EnterSceneMode and every shot edit set it; the asset's stored range is ignored.
+	RecomputeShotStartFrame();
 	StartFrame = FFrameNumber(0);
-	EndFrame = FFrameNumber(0);
-	for (UTheatreShots* Shot : Shots)
-	{
-		if (Shot)
-			EndFrame.Value += FMath::CeilToInt(Shot->ShotDuration * TargetFrameRate);
-	}
+	EndFrame = GetSceneEndFrame();
 
 	SetViewRange(FFrameNumberRange(StartFrame - 50, EndFrame + 50));
 	
@@ -786,7 +782,8 @@ TObjectPtr<UTheatreShots> UTheatreTimeline::CreateShot(const FName& ShotName, fl
 		UE_LOG(LogTemp, Error, TEXT("Failed to create Shot: %s"), *ShotAssetPath);
 		return nullptr;
 	}
-	NewShot->ShotDuration = ShotDuration;
+	// Whole frames only, so the stored length, the USD end frame below and every later reader agree.
+	NewShot->SetFrameCount(FMath::RoundToInt(ShotDuration * TargetFrameRate) + 1);
 	NewShot->ShotName = ShotName;
 	
 	// Find the first camera in the prim list not named cam_<SeqName>
@@ -848,22 +845,16 @@ TObjectPtr<UTheatreShots> UTheatreTimeline::CreateShot(const FName& ShotName, fl
 	CurrentScene->AddShot(NewShot);
 	
 	// Extend timeline + scene EndFrame to cover the new shot.
-	// Recompute from ShotDuration directly to avoid state StartFrame values
-	FFrameNumber NewTotal = 0;
-	for (UTheatreShots* Shot : CurrentScene->GetShots())
-	{
-		NewTotal.Value += FMath::CeilToInt(Shot->ShotDuration * TargetFrameRate);
-	}
-	EndFrame = NewTotal;
-	CurrentScene->SetEndFrame(NewTotal);
+	RecomputeShotStartFrame();
+	EndFrame = GetSceneEndFrame();
+	CurrentScene->SetEndFrame(EndFrame);
 	SaveScene();
 
 	// Keep the scene clips file in sync whenever a new shot is added.
 	const FString SceneRootPath = CurrentUsdStage->RootLayer.FilePath;
-	const float NewShotFrames = (float)FMath::CeilToInt(ShotDuration * TargetFrameRate);
-	const float MasterStart   = (float)EndFrame.Value - NewShotFrames;
-	const float ShotStartFrame = 1001.f;
-	const float ShotEndFrame   = ShotStartFrame + NewShotFrames;
+	const float MasterStart   = (float)NewShot->StartFrame.Value;
+	const float ShotStartFrame = (float)NewShot->ShotStartFrame.Value;
+	const float ShotEndFrame   = (float)NewShot->GetEndFrame().Value;
 	
 	UTheatreStatics::AddShotClip(SceneRootPath, ShotName.ToString(), MasterStart, ShotStartFrame, ShotEndFrame, NewShot->ActiveCamera,
 		CurrentScene->GetShotNames());
@@ -954,11 +945,8 @@ bool UTheatreTimeline::DeleteShot(UTheatreShots* Shot, FText* OutError)
 	{
 		return Fail(NSLOCTEXT("TheatreTimeline", "DeleteShotNotInScene", "it is not part of this scene."));
 	}
-	FFrameNumber NewTotal = 0;
-	for (UTheatreShots* Remaining : CurrentScene->GetShots())
-	{
-		NewTotal.Value += FMath::CeilToInt(Remaining->ShotDuration * TargetFrameRate);
-	}
+	RecomputeShotStartFrame();
+	const FFrameNumber NewTotal = GetSceneEndFrame();
 	CurrentScene->SetEndFrame(NewTotal);
 	SaveScene();
 
@@ -967,6 +955,7 @@ bool UTheatreTimeline::DeleteShot(UTheatreShots* Shot, FText* OutError)
 	if (!UTheatreStatics::RebuildSceneClips(SceneRootPath, CurrentScene->GetShotNames(), true, &PythonError))
 	{
 		CurrentScene->InsertShot(Shot, OldIndex);
+		RecomputeShotStartFrame();
 		CurrentScene->SetEndFrame(OldSceneEnd);
 		SaveScene();
 		return Fail(FText::Format(NSLOCTEXT("TheatreTimeline", "DeleteShotRebuildFailed", "the clip playlist could not be rebuilt ({0}). The shot was kept."),
@@ -1170,11 +1159,8 @@ UTheatreShots* UTheatreTimeline::DuplicateShot(UTheatreShots* Shot, FText* OutEr
 	// 3. Into the sequence right after the source, then the playlist. Same clip content, so no manifest rebuild.
 	const FFrameNumber OldSceneEnd = CurrentScene->GetEndFrame();
 	CurrentScene->InsertShot(NewShot, SourceIndex + 1);
-	FFrameNumber NewTotal = 0;
-	for (UTheatreShots* SceneShot : CurrentScene->GetShots())
-	{
-		NewTotal.Value += FMath::CeilToInt(SceneShot->ShotDuration * TargetFrameRate);
-	}
+	RecomputeShotStartFrame();
+	const FFrameNumber NewTotal = GetSceneEndFrame();
 	CurrentScene->SetEndFrame(NewTotal);
 	SaveScene();
 
@@ -1182,6 +1168,7 @@ UTheatreShots* UTheatreTimeline::DuplicateShot(UTheatreShots* Shot, FText* OutEr
 	if (!UTheatreStatics::RebuildSceneClips(SceneRootPath, CurrentScene->GetShotNames(), false, &PythonError))
 	{
 		CurrentScene->RemoveShot(NewShot);
+		RecomputeShotStartFrame();
 		CurrentScene->SetEndFrame(OldSceneEnd);
 		SaveScene();
 		ObjectTools::ForceDeleteObjects({NewShot}, /*ShowConfirmation*/ false);
@@ -1221,27 +1208,28 @@ bool UTheatreTimeline::ResizeShot(UTheatreShots* Shot, int32 NewFrameCount, FTex
 	{
 		return Fail(NSLOCTEXT("TheatreTimeline", "ResizeShotNotInScene", "it is not part of this scene."));
 	}
-	if (NewFrameCount < 1)
+	// The playlist needs a shot's end after its start (stagelib._clip_layout).
+	if (NewFrameCount < 2)
 	{
-		return Fail(NSLOCTEXT("TheatreTimeline", "ResizeShotTooShort", "a shot needs at least one frame."));
+		return Fail(NSLOCTEXT("TheatreTimeline", "ResizeShotTooShort", "a shot needs at least two frames."));
 	}
 
-	const int32 OldFrameCount = FMath::CeilToInt(Shot->ShotDuration * TargetFrameRate);
+	const int32 OldFrameCount = Shot->GetFrameCount();
 	if (NewFrameCount == OldFrameCount)
 	{
 		return true;
 	}
 
-	// 1. USD: same end formula CreateShot uses (ShotStartFrame + frame count).
+	// 1. USD: the shot plays ShotStartFrame .. its last frame, both included.
 	const FString ShotName = Shot->ShotName.ToString();
 	const float ShotStart = (float)Shot->ShotStartFrame.Value;
 	const TArray<FString> ShotOrder = CurrentScene->GetShotNames();
 	FString PythonError;
-	if (!UTheatreStatics::UpdateShotClip(SceneRootPath, ShotName, ShotStart, ShotStart + NewFrameCount, Shot->ActiveCamera, ShotOrder, &PythonError))
+	if (!UTheatreStatics::UpdateShotClip(SceneRootPath, ShotName, ShotStart, ShotStart + NewFrameCount - 1, Shot->ActiveCamera, ShotOrder, &PythonError))
 	{
 		// add_shot_clip can stop part way (time codes written, clip or playlist not), so put the old length back.
 		FString RestoreError;
-		if (!UTheatreStatics::UpdateShotClip(SceneRootPath, ShotName, ShotStart, ShotStart + OldFrameCount, Shot->ActiveCamera, ShotOrder, &RestoreError))
+		if (!UTheatreStatics::UpdateShotClip(SceneRootPath, ShotName, ShotStart, ShotStart + OldFrameCount - 1, Shot->ActiveCamera, ShotOrder, &RestoreError))
 		{
 			UE_LOG(LogTemp, Error, TEXT("ResizeShot %s: restoring the old length failed too: %s"), *ShotName, *RestoreError);
 		}
@@ -1251,16 +1239,12 @@ bool UTheatreTimeline::ResizeShot(UTheatreShots* Shot, int32 NewFrameCount, FTex
 
 	// 2. Shot asset.
 	Shot->Modify();
-	Shot->ShotDuration = NewFrameCount / TargetFrameRate;
-	Shot->SetEndFrame();
+	Shot->SetFrameCount(NewFrameCount);
 	Shot->SaveShot();
 
 	// 3. Scene length.
-	FFrameNumber NewTotal = 0;
-	for (UTheatreShots* SceneShot : CurrentScene->GetShots())
-	{
-		NewTotal.Value += FMath::CeilToInt(SceneShot->ShotDuration * TargetFrameRate);
-	}
+	RecomputeShotStartFrame();
+	const FFrameNumber NewTotal = GetSceneEndFrame();
 	CurrentScene->Modify();
 	CurrentScene->SetEndFrame(NewTotal);
 	SaveScene();
@@ -1519,8 +1503,24 @@ void UTheatreTimeline::RecomputeShotStartFrame()
 			continue;
 		
 		Shot->StartFrame = FFrameNumber(Accumulated);
-		Accumulated += FMath::CeilToInt(Shot->ShotDuration * TargetFrameRate);
+		Accumulated += Shot->GetFrameCount();
 	}
+}
+
+FFrameNumber UTheatreTimeline::GetSceneEndFrame() const
+{
+	int32 FrameCount = 0;
+	if (CurrentScene)
+	{
+		for (const UTheatreShots* Shot : CurrentScene->GetShots())
+		{
+			if (Shot)
+			{
+				FrameCount += Shot->GetFrameCount();
+			}
+		}
+	}
+	return FFrameNumber(FMath::Max(FrameCount - 1, 0));
 }
 
 UTheatreShots* UTheatreTimeline::GetShotForMasterFrame(FFrameNumber Frame) const
@@ -1533,8 +1533,8 @@ UTheatreShots* UTheatreTimeline::GetShotForMasterFrame(FFrameNumber Frame) const
 		if (!Shot)
 			continue;
 		
-		const FFrameNumber ShotEnd = Shot->StartFrame + FFrameNumber(FMath::CeilToInt(Shot->ShotDuration * TargetFrameRate));
-		if (Frame >= Shot->ShotStartFrame && Frame < ShotEnd)
+		const FFrameNumber ShotEnd = Shot->StartFrame + Shot->GetFrameCount();
+		if (Frame >= Shot->StartFrame && Frame < ShotEnd)
 			return Shot;
 	}
 	
@@ -1581,14 +1581,8 @@ void UTheatreTimeline::EnterSceneMode(const FString& SceneStagePath)
 	}
 	
 	StartFrame = FFrameNumber(0);
-	FFrameNumber NewTotal = 0;
-	for (UTheatreShots* Shot : CurrentScene->GetShots())
-	{
-		if (Shot)
-			NewTotal.Value += FMath::CeilToInt(Shot->ShotDuration * TargetFrameRate);
-	}
-	EndFrame = NewTotal;
-	SetViewRange(FFrameNumberRange(FFrameNumber(-50), NewTotal+FFrameNumber(50)));
+	EndFrame = GetSceneEndFrame();
+	SetViewRange(FFrameNumberRange(FFrameNumber(-50), EndFrame + FFrameNumber(50)));
 	SetCurrentTime(StartFrame);
 	
 	// Possess cam_<scope>'s OWN generated actor directly -- it already carries

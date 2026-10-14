@@ -221,7 +221,16 @@ public:
 	/* Is this take active? */
 	bool IsTakeActive(const FString& PrimPath, const FName& TakeName) const;
 	
-	/* Set the end frame for the shot, based on the start frame, duration and the frame rate (currently 24 fps) */
+	/**
+	 * Frames this shot plays: ShotStartFrame .. ShotStartFrame + ShotDuration x frame rate, both ends included - the
+	 * range its USD shot root, its clip and the scene playlist use. Every length, end frame and scene layout reads this.
+	 */
+	int32 GetFrameCount() const;
+
+	/** Store a length of Count frames played and update the end frame. Does not save. */
+	void SetFrameCount(int32 Count);
+
+	/* Set the end frame for the shot: the last frame it plays (see GetFrameCount) */
 	void SetEndFrame();
 	
 	/* Get the End Frame of the shot. */

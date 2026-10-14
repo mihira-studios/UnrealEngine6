@@ -542,13 +542,15 @@ void SOutlinerShotsRow::RefreshRow()
 
 	if (UTheatreTimeline* TSS = GEditor->GetEditorSubsystem<UTheatreTimeline>())
 	{
+		// The scene layout the playlist uses; a block covers its shot's frames up to the end of the last one, so
+		// neighbouring blocks touch.
+		TSS->RecomputeShotStartFrame();
 		TArray<TObjectPtr<UTheatreShots>> Shots = WeakScene->GetShots();
-		int32 PrevEndFrame = -1;
 		for (int32 ShotIndex = 0; ShotIndex < Shots.Num(); ++ShotIndex)
 		{
 			TObjectPtr<UTheatreShots> Shot = Shots[ShotIndex];
-			int32 StartFr = PrevEndFrame + 1;
-			int32 EndFr = StartFr + (int32)(24.0f * Shot->ShotDuration) - 1;
+			const int32 StartFr = Shot->StartFrame.Value;
+			const int32 EndFr = StartFr + Shot->GetFrameCount();
 			TakeRow->AddSection(SNew(STimelineShotSection, Shot)
 				.Start(StartFr)
 				.End(EndFr)
@@ -561,8 +563,6 @@ void SOutlinerShotsRow::RefreshRow()
 				.OnDuplicateRequested(this, &SOutlinerShotsRow::OnShotDuplicateRequested)
 				.OnResized(this, &SOutlinerShotsRow::OnShotResized));
 			DrawnShots.Add({Shot, StartFr, EndFr});
-			Shot->StartFrame = StartFr;
-			PrevEndFrame = EndFr;
 		}
 	}
 }

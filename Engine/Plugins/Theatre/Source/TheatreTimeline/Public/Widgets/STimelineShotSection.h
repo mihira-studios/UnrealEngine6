@@ -89,6 +89,7 @@ private:
 
 	TSharedRef<SWidget> MakeContextMenu();
 
+	/** The shot's first scene frame, and the frame after its last (the block covers its last frame fully). */
 	FFrameNumber StartFrame = 1;
 	FFrameNumber EndFrame = 100;
 

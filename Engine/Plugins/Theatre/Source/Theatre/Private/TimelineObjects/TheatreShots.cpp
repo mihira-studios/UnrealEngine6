@@ -577,9 +577,30 @@ bool UTheatreShots::IsTakeActive(const FString& PrimPath, const FName& TakeName)
 	return false;
 }
 
+namespace
+{
+	float GetShotFrameRate()
+	{
+		const UTheatreTimeline* Timeline = GEditor ? GEditor->GetEditorSubsystem<UTheatreTimeline>() : nullptr;
+		return Timeline ? Timeline->GetTargetFrameRate() : 24.f;
+	}
+}
+
+int32 UTheatreShots::GetFrameCount() const
+{
+	// ShotDuration is end minus start in seconds; the shot plays both of those frames.
+	return FMath::Max(0, FMath::RoundToInt(ShotDuration * GetShotFrameRate())) + 1;
+}
+
+void UTheatreShots::SetFrameCount(int32 Count)
+{
+	ShotDuration = FMath::Max(Count - 1, 0) / GetShotFrameRate();
+	SetEndFrame();
+}
+
 void UTheatreShots::SetEndFrame()
 {
-	EndFrame = ShotStartFrame + (int32)(ShotDuration * 24.f);
+	EndFrame = ShotStartFrame + GetFrameCount() - 1;
 }
 
 void UTheatreShots::AddTheatreActor(ATheatreActor* Actor)

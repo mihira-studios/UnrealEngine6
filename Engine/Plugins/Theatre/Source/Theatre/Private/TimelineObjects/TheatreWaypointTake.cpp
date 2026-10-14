@@ -963,7 +963,7 @@ void UTheatreWaypointTake::ApplyShotSpan(FTheatreWaypointSection& Section) const
 	// the remainder instead of the section shrinking and stopping short.
 	Section.StartFrame = Shot->ShotStartFrame;
 	Section.SectionLength = Shot->ShotDuration;
-	Section.EndFrame = Section.StartFrame + FMath::RoundToInt(Shot->ShotDuration * GetTimelineFrameRate());
+	Section.EndFrame = Section.StartFrame + Shot->GetFrameCount() - 1;
 }
 
 void UTheatreWaypointTake::SyncSectionsToShot()
@@ -976,7 +976,7 @@ void UTheatreWaypointTake::SyncSectionsToShot()
 
 	const float FrameRate = GetTimelineFrameRate();
 	const FFrameNumber ShotStart = Shot->ShotStartFrame;
-	const FFrameNumber ShotEnd = ShotStart + FMath::RoundToInt(Shot->ShotDuration * FrameRate);
+	const FFrameNumber ShotEnd = ShotStart + Shot->GetFrameCount() - 1;
 
 	bool bResized = false;
 	bool bNeedsRecord = false;

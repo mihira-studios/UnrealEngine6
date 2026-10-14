@@ -112,10 +112,9 @@ bool STheatreTimeline::ExitToSceneView()
 	{
 		if (!SceneStagePath.IsEmpty())
 		{
-			const float Fps         = TSS->GetTargetFrameRate();
 			const float MasterStart = (float)CurrentShot->StartFrame.Value;
 			const float ShotStart   = (float)CurrentShot->ShotStartFrame.Value;
-			const float ShotEnd     = ShotStart + CurrentShot->ShotDuration * Fps;
+			const float ShotEnd     = ShotStart + CurrentShot->GetFrameCount() - 1;
 
 			FString ExitError;
 			if (!UTheatreStatics::ExitShot(SceneStagePath,

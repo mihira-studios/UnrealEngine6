@@ -373,15 +373,18 @@ public:
 	 */
 	bool CanLeaveCurrentShot(FText* OutReason = nullptr) const;
 	
-	/** 
-	 * Recompute in-memory Shot->StartFrame for every shot in CurrentScene 
-	 * by accumulating ShotDuration * TargetFrameRate.
-	 * Must NOT trust persisted StartFrame values - call before any frame-offset math.
+	/**
+	 * The scene layout: set Shot->StartFrame for every shot in CurrentScene. The first shot starts at 0 and each next
+	 * one on the frame after the previous one's last (StartFrame + GetFrameCount()) - the layout the clip playlist uses
+	 * (stagelib._clip_layout). Must NOT trust persisted StartFrame values - call before any frame-offset math.
 	 */
 	void RecomputeShotStartFrame();
-	
+
+	/** The scene's last frame: the last shot's last frame in the layout above (0 for an empty scene). */
+	FFrameNumber GetSceneEndFrame() const;
+
 	/**
-	 * Returns the shot whose [StartFrame, StartFrame+duration] covers Frame,
+	 * Returns the shot whose [StartFrame, StartFrame + GetFrameCount()) covers Frame,
 	 * or nullptr if none matches (eg, frame is beyond the last shot)
 	 */
 	UTheatreShots* GetShotForMasterFrame(FFrameNumber Frame) const;
