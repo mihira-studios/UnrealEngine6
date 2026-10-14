@@ -5,7 +5,6 @@
 #include "Widgets/STimelineShotSection.h"
 
 #include "FTheatreAppStyle.h"
-#include "ITheatreViewportService.h"
 #include "Systems/TheatreTimeline.h"
 #include "TimelineObjects/TheatreShots.h"
 #include "Widgets/Images/SImage.h"
@@ -14,13 +13,15 @@
 #include "Widgets/Layout/SBox.h"
 #include "Widgets/SBoxPanel.h"
 #include "Widgets/SCanvas.h"
-#include "Widgets/SShotExtendNotice.h"
+#include "Widgets/SNullWidget.h"
 #include "Widgets/SOverlay.h"
 #include "Widgets/STheatreMenuCard.h"
 #include "Widgets/STimeSlider.h"
 #include "Widgets/Text/STextBlock.h"
 #include "Editor.h"
 #include "Framework/Application/SlateApplication.h"
+#include "Framework/Notifications/NotificationManager.h"
+#include "Widgets/Notifications/SNotificationList.h"
 
 #define LOCTEXT_NAMESPACE "TheatreShotSection"
 
@@ -35,6 +36,9 @@ namespace
 
 	/** Width of the grab zone at the end of a shot block; a narrow block keeps the rest for moving. */
 	constexpr float ShotEdgeGrabWidth = 6.f;
+
+	/** Gap before each unapplied-edit pill on a shot bar. */
+	constexpr float ShotBadgeSpacing = 4.f;
 }
 
 void STimelineShotSection::Construct(FArguments Args, UTheatreShots* Shot)
@@ -85,7 +89,7 @@ void STimelineShotSection::Construct(FArguments Args, UTheatreShots* Shot)
 					.ColorAndOpacity(FSlateColor(FTheatreAppStyle::Get().GetColor("Theatre.Colours.Accent")))
 				]
 				+SHorizontalBox::Slot()
-				.FillWidth(1.f)
+				.AutoWidth()
 				.VAlign(VAlign_Center)
 				[
 					SNew(STextBlock)
@@ -93,6 +97,12 @@ void STimelineShotSection::Construct(FArguments Args, UTheatreShots* Shot)
 					//Same face as the outliner row label this bar sits beside
 					.Font(FTheatreAppStyle::Get().GetFontStyle("Theatre.Font.Body"))
 					.ColorAndOpacity(FSlateColor(FTheatreAppStyle::Get().GetColor("Theatre.Colours.TextPrimary")))
+				]
+				+SHorizontalBox::Slot()
+				.FillWidth(1.f)
+				.VAlign(VAlign_Center)
+				[
+					MakeDraftBadges()
 				]
 			]
 		]
@@ -124,8 +134,15 @@ FReply STimelineShotSection::OnMouseButtonDoubleClick(const FGeometry& InMyGeome
 {
 	UTheatreTimeline* TSS = GEditor->GetEditorSubsystem<UTheatreTimeline>();
 
-	//Open shot view with this shot
-	if ( InMouseEvent.IsMouseButtonDown( EKeys::LeftMouseButton ) && TSS )
+	//Open shot view with this shot; refused while the scene has unapplied edits
+	FText Reason;
+	if (InMouseEvent.IsMouseButtonDown(EKeys::LeftMouseButton) && TSS && !TSS->CanLeaveCurrentShot(&Reason))
+	{
+		FNotificationInfo Info(Reason);
+		Info.ExpireDuration = 5.f;
+		FSlateNotificationManager::Get().AddNotification(Info);
+	}
+	else if ( InMouseEvent.IsMouseButtonDown( EKeys::LeftMouseButton ) && TSS )
 	{
 		TSS->LoadShot(WeakShot.Get()->ShotName);
 	}
@@ -183,13 +200,15 @@ FReply STimelineShotSection::OnMouseMove(const FGeometry& InMyGeometry, const FP
 			const int32 MaxShrink = (EndFrame - StartFrame).Value - 2;
 			ResizeOffset = FMath::Max((CursorFrame.GetValue() - DragAnchorFrame).Value, -MaxShrink);
 		}
-		UpdateExtendNotice();
 
-		//The viewport follows the dragged end like a scrub; the playhead stays where it is. Frames past the old end
-		//aren't in the playlist until the resize is applied, so the preview holds on the shot's current last frame,
-		//covered by the extend notice
+		//The viewport follows the dragged end like a scrub; the playhead stays where it is. The timeline lays the shot
+		//out at the dragged length, so frames past its saved ones hold on its last real frame under the scene notice
 		UTheatreTimeline* TSS = GEditor->GetEditorSubsystem<UTheatreTimeline>();
-		const FFrameNumber Frame = FMath::Min(GetEndFrame(), EndFrame) - 1;
+		if (TSS)
+		{
+			TSS->SetResizePreviewLength(WeakShot.Get(), GetResizedFrameCount());
+		}
+		const FFrameNumber Frame = GetEndFrame() - 1;
 		if (TSS && (!PreviewedFrame.IsSet() || PreviewedFrame.GetValue() != Frame))
 		{
 			PreviewedFrame = Frame;
@@ -253,12 +272,12 @@ void STimelineShotSection::EndDrag(bool bCancelled)
 	DragOffset = 0;
 	bResizePress = false;
 	ResizeOffset = 0;
-	RemoveExtendNotice();
 	if (PreviewedFrame.IsSet())
 	{
 		PreviewedFrame.Reset();
 		if (UTheatreTimeline* TSS = GEditor->GetEditorSubsystem<UTheatreTimeline>())
 		{
+			TSS->SetResizePreviewLength(WeakShot.Get(), {});
 			TSS->ClearFramePreview();
 		}
 	}
@@ -270,38 +289,90 @@ void STimelineShotSection::EndDrag(bool bCancelled)
 
 STimelineShotSection::~STimelineShotSection()
 {
-	RemoveExtendNotice();
-}
-
-void STimelineShotSection::UpdateExtendNotice()
-{
-	const bool bExtending = ResizeOffset > 0;
-	if (!ExtendNotice.IsValid())
+	// Destroyed mid-drag (the row rebuilt): the timeline must not keep previewing this shot's dragged length.
+	if (PreviewedFrame.IsSet())
 	{
-		ITheatreViewportService* Viewport = bExtending ? GetTheatreViewportService() : nullptr;
-		if (!Viewport)
+		if (UTheatreTimeline* TSS = GEditor ? GEditor->GetEditorSubsystem<UTheatreTimeline>() : nullptr)
 		{
-			return;
+			TSS->SetResizePreviewLength(WeakShot.Get(), {});
+			TSS->ClearFramePreview();
 		}
-		ExtendNotice = SNew(SShotExtendNotice)
-			.ShotName(FText::FromName(WeakShot.IsValid() ? WeakShot->ShotName : NAME_None))
-			.AddedFrames_Lambda([this]() { return ResizeOffset.Value; });
-		Viewport->AddViewportOverlay(ExtendNotice.ToSharedRef());
 	}
-	ExtendNotice->SetShown(bExtending);
 }
 
-void STimelineShotSection::RemoveExtendNotice()
+TSharedRef<SWidget> STimelineShotSection::MakeDraftBadges() const
 {
-	if (!ExtendNotice.IsValid())
+	const UTheatreTimeline* TSS = GEditor->GetEditorSubsystem<UTheatreTimeline>();
+	const UTheatreShots* Shot = WeakShot.Get();
+	if (!TSS || !Shot || !TSS->HasSceneDraft())
 	{
-		return;
+		return SNullWidget::NullWidget;
 	}
-	if (ITheatreViewportService* Viewport = GetTheatreViewportService())
+
+	TArray<FText> Labels;
+	if (TSS->IsDraftNewShot(Shot))
 	{
-		Viewport->RemoveViewportOverlay(ExtendNotice.ToSharedRef());
+		Labels.Add(LOCTEXT("BadgeNew", "New"));
 	}
-	ExtendNotice.Reset();
+	else if (TSS->IsDraftCopy(Shot))
+	{
+		Labels.Add(LOCTEXT("BadgeCopy", "Copy"));
+	}
+	else
+	{
+		const TOptional<int32> Saved = TSS->GetSavedFrameCount(Shot);
+		if (Saved.IsSet() && Saved.GetValue() != Shot->GetFrameCount())
+		{
+			Labels.Add(LOCTEXT("BadgeResized", "Resized"));
+		}
+		if (TSS->IsDraftMoved(Shot))
+		{
+			Labels.Add(LOCTEXT("BadgeMoved", "Moved"));
+		}
+	}
+	if (Labels.Num() == 0)
+	{
+		return SNullWidget::NullWidget;
+	}
+
+	const FLinearColor Accent = FTheatreAppStyle::Get().GetColor("Theatre.Colours.Accent");
+	TSharedRef<SHorizontalBox> Badges = SNew(SHorizontalBox);
+	for (const FText& Label : Labels)
+	{
+		Badges->AddSlot()
+		.AutoWidth()
+		.VAlign(VAlign_Center)
+		.Padding(ShotBadgeSpacing, 0.f, 0.f, 0.f)
+		[
+			SNew(SBorder)
+			.BorderImage(FTheatreAppStyle::Get().GetBrush("Theatre.Timeline.Section.Badge"))
+			.BorderBackgroundColor(Accent.CopyWithNewOpacity(0.25f))
+			.Padding(FMargin(5.f, 0.f))
+			[
+				SNew(STextBlock)
+				.Text(Label)
+				.Font(FTheatreAppStyle::Get().GetFontStyle("Theatre.Font.Small"))
+				.ColorAndOpacity(FSlateColor(Accent))
+			]
+		];
+	}
+	return Badges;
+}
+
+TOptional<TRange<FFrameNumber>> STimelineShotSection::GetPendingRange() const
+{
+	const UTheatreTimeline* TSS = GEditor->GetEditorSubsystem<UTheatreTimeline>();
+	const UTheatreShots* Shot = WeakShot.Get();
+	if (!TSS || !Shot || (!TSS->HasSceneDraft() && !bResizePress))
+	{
+		return {};
+	}
+	const FFrameNumber PlayableEnd = GetStartFrame() + TSS->GetPlayableFrameCount(Shot);
+	if (PlayableEnd >= GetEndFrame())
+	{
+		return {};
+	}
+	return TRange<FFrameNumber>(PlayableEnd, GetEndFrame());
 }
 
 void STimelineShotSection::OnMouseLeave(const FPointerEvent& MouseEvent)
@@ -422,7 +493,7 @@ TSharedRef<SWidget> STimelineShotSection::MakeContextMenu()
 	FTheatreMenuEntry& Delete = Entries.AddDefaulted_GetRef();
 	Delete.Icon = "Theatre.Icons.Delete";
 	Delete.Label = LOCTEXT("DeleteShot", "Delete Shot");
-	Delete.ToolTip = LOCTEXT("DeleteShotToolTip", "Remove this shot from the sequence and delete its files and asset.");
+	Delete.ToolTip = LOCTEXT("DeleteShotToolTip", "Remove this shot from the sequence; its files and asset are deleted when you apply the scene edits.");
 	Delete.OnClicked = FSimpleDelegate::CreateLambda([this]()
 	{
 		OnDeleteRequested.ExecuteIfBound(WeakShot.Get());

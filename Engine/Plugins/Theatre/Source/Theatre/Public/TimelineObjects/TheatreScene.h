@@ -50,16 +50,10 @@ public:
 	TArray<FString> GetShotNames() const;
 
 	/**
-	 * Take Shot out of Shots and insert it at NewIndex, counted in the list without it (so the shot ends up at
-	 * Shots[NewIndex]). In memory only; the caller saves. False if Shot isn't in Shots or NewIndex is out of range.
+	 * Replace Shots in memory without Modify(): no undo record and the package is not marked dirty, so nothing saves it
+	 * behind the scene draft that owns the change (UTheatreTimeline). Applying the draft saves it.
 	 */
-	bool MoveShot(UTheatreShots* Shot, int32 NewIndex);
-
-	/** Remove Shot from Shots. In memory only; the caller saves. Returns the index it had, or INDEX_NONE. */
-	int32 RemoveShot(UTheatreShots* Shot);
-
-	/** Insert Shot into Shots at Index (clamped to the list). In memory only; the caller saves. */
-	void InsertShot(UTheatreShots* Shot, int32 Index);
+	void ReplaceShots(const TArray<TObjectPtr<UTheatreShots>>& NewShots);
 	
 	const FName& GetSceneName() const { return Name; }
 	

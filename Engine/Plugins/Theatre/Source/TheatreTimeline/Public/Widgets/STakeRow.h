@@ -171,6 +171,8 @@ private:
 	};
 	TArray<FDrawnShot> DrawnShots;
 
+	FDelegateHandle SceneDraftChangedHandle;
+
 	TSharedPtr<STakeRow> TakeRow;
 
 };

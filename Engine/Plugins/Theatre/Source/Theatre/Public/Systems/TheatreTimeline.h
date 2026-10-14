@@ -36,6 +36,16 @@ DECLARE_MULTICAST_DELEGATE_TwoParams(FOnTheatrePlaybackStateChanged, ETheatrePla
 DECLARE_MULTICAST_DELEGATE_OneParam(FShotPayloadDelegate, UTheatreShots* /*Shot*/);
 DECLARE_MULTICAST_DELEGATE_OneParam(FOnOutlinerPrimSelectionChanged, const FString&/*, NewPrimPath*/);
 
+/** A scene-view frame the saved clip playlist has nothing for: a pending new shot, or a shot lengthened past its saved
+ *  frames. The viewport holds on the last real frame meanwhile. */
+struct FTheatreSceneDraftGap
+{
+	TWeakObjectPtr<UTheatreShots> Shot;
+	bool bNewShot = false;
+	/** A new shot's length, or how many frames a lengthened shot has past its saved ones. */
+	int32 Frames = 0;
+};
+
 
 /**
  * Theatre's Timeline Subsystem to control the playback
@@ -238,6 +248,46 @@ private:
 	/** The stage is posed at a PreviewFrame rather than at CurrentFrame. */
 	bool bFramePreviewActive = false;
 
+	void BeginSceneDraft();
+	void EndSceneDraft();
+	/** Recompute the draft layout and timeline end after an edit, count it and notify the scene view. */
+	void OnSceneDraftEdited();
+	/** Stage time showing scene time TimeCode while a draft exists (or a shot's end is dragged): the same frame of its
+	 *  shot in the saved playlist, held on the last real frame past it. TimeCode itself otherwise. OutGap gets what the
+	 *  frame can't show. */
+	float MapSceneDraftTime(float TimeCode, TOptional<FTheatreSceneDraftGap>& OutGap) const;
+	/** Save the scene asset as it is in memory. SaveScene does this only when there is no scene draft. */
+	void WriteSceneAsset();
+	/** Delete a removed shot's folder (stagelib.delete_shot_files) and its Unreal asset; OutLeftBehind gets what stayed. */
+	void DeleteShotFilesAndAsset(UTheatreShots* Shot, const FString& SceneRootPath, TArray<FString>& OutLeftBehind);
+
+	/** False when Name is taken by a draft or saved shot, a shot folder or a shot asset. */
+	bool IsShotNameFree(const FString& Name) const;
+	/** The first camera under /world/<seq>/cameras that isn't the scene camera; empty when there is none. */
+	FString FindDefaultActiveCamera() const;
+	/** Apply: mirror Source's folder as NewName and save a copy of its asset, FrameCount frames long, with its paths
+	 *  re-pointed. The copied files keep Source's saved length. Null on failure (nothing is left behind). */
+	UTheatreShots* CreateDuplicateShotAsset(UTheatreShots* Source, const FString& NewName, int32 FrameCount, FText& OutError);
+	/** Apply: create a new shot's USD files, clip and saved asset from its draft stand-in. Null on failure. */
+	UTheatreShots* CreateNewShotAsset(const UTheatreShots* Draft, FText& OutError);
+
+	/** The saved shot list when the draft began; also keeps deleted saved shots alive until Apply deletes them. */
+	UPROPERTY(Transient)
+	TArray<TObjectPtr<UTheatreShots>> DraftSavedShots;
+	/** Saved length and saved scene start of each shot in DraftSavedShots. */
+	TMap<const UTheatreShots*, int32> DraftSavedFrameCounts;
+	TMap<const UTheatreShots*, FFrameNumber> DraftSavedStarts;
+	/** Pending copies and the saved shot each one copies (and plays until Apply). */
+	TMap<const UTheatreShots*, TObjectPtr<UTheatreShots>> DraftSourceOf;
+	/** Pending new shots. */
+	TSet<const UTheatreShots*> DraftNewShots;
+
+	TOptional<FTheatreSceneDraftGap> ShownSceneDraftGap;
+	TWeakObjectPtr<UTheatreShots> ResizePreviewShot;
+	int32 ResizePreviewFrameCount = 0;
+	bool bSceneDraftActive = false;
+	int32 SceneDraftEditCount = 0;
+
 	// Async Playback Evaluation
 	void DispatchEvaluations(FFrameNumber InFrame);
 	void EvaluateSnapshot(FTheatreActorEvaluationSnapshot Snapshot);
@@ -324,50 +374,86 @@ public:
 	
 	void SaveScene();
 	
-	TObjectPtr<UTheatreShots> CreateShot(const FName& ShotName, float ShotDuration);
+
 
 	/**
-	 * Reorder the sequence: move Shot to NewIndex in the scene's shot list (counted without it), save the scene asset
-	 * and rebuild the clips playlist. Scene view only (no shot open). On a failed rebuild the old order is restored and
-	 * saved. OutError (optional) gets a user-facing reason.
+	 * Scene draft. In the scene view, moving, deleting and resizing shots change the scene's shot list and the shots'
+	 * lengths in memory only, starting from a snapshot of the saved state taken on the first edit. The timeline shows
+	 * and plays the draft at once: each draft frame shows the same frame of its shot in the saved clip playlist
+	 * (MapSceneDraftTime). ApplySceneDraft writes everything with one playlist rebuild; DiscardSceneDraft returns to the
+	 * snapshot. While a draft exists the scene view can't be left (CanLeaveCurrentShot) and nothing saves the scene.
 	 */
-	bool MoveShot(UTheatreShots* Shot, int32 NewIndex, FText* OutError = nullptr);
+	bool HasSceneDraft() const { return bSceneDraftActive; }
+
+	/** Edits made since the draft began. */
+	int32 GetSceneDraftEditCount() const { return SceneDraftEditCount; }
+
+	/** Shot's length in the saved state while a draft exists; unset for no draft or a shot not saved. */
+	TOptional<int32> GetSavedFrameCount(const UTheatreShots* Shot) const;
+
+	/** Move Shot to NewIndex in the draft (counted in the list without it). Scene view only. */
+	bool DraftMoveShot(UTheatreShots* Shot, int32 NewIndex, FText* OutError = nullptr);
+
+	/** Take Shot out of the draft. A saved shot's folder and Unreal asset are deleted when the draft is applied. */
+	bool DraftDeleteShot(UTheatreShots* Shot, FText* OutError = nullptr);
+
+	/** Give Shot NewFrameCount frames in the draft (at least 2). Only the end moves: it keeps starting at 1001. */
+	bool DraftResizeShot(UTheatreShots* Shot, int32 NewFrameCount, FText* OutError = nullptr);
 
 	/**
-	 * Delete Shot permanently: take it out of the scene's shot list and save, rebuild the clips playlist without it,
-	 * then delete its folder on disk ({seq}/{shot}/) and its Unreal asset. Renders are kept. Scene view only (no shot
-	 * open). Deleting the last shot is allowed and leaves an empty sequence.
-	 *
-	 * If the playlist rebuild fails, the shot is put back and nothing else happens. If the shot is already out of the
-	 * sequence but its files or asset could not all be removed, this returns false and OutError lists what is left.
+	 * Put a copy of Shot right after it in the draft, named "<name>-<n>" (lowest n free as a shot, a shot folder and a
+	 * shot asset). Until Apply it is an unsaved in-memory copy that plays the saved shot it copies; Apply mirrors that
+	 * shot's folder (stagelib.duplicate_shot_files) and saves the asset. Returns the copy, or null with OutError set.
 	 */
-	bool DeleteShot(UTheatreShots* Shot, FText* OutError = nullptr);
+	UTheatreShots* DraftDuplicateShot(UTheatreShots* Shot, FText* OutError = nullptr);
 
 	/**
-	 * Duplicate Shot as "<name>-<n>" (lowest n free as a shot, a folder and an asset), placed right after it. The shot
-	 * folder is mirrored on disk (stagelib.duplicate_shot_files: every file copied, shot-named files renamed, links into
-	 * the folder re-pointed at the copies), the shot asset is duplicated with its stored paths re-pointed the same way,
-	 * and the clips playlist is rebuilt. Scene view only (no shot open). A failure removes whatever was created.
-	 * Returns the new shot, or null with OutError set.
+	 * Add an empty shot of DurationSeconds (snapped to whole frames) at the end of the draft. Until Apply it is an
+	 * unsaved in-memory shot with nothing to play; Apply creates its USD files, clip and asset. Returns the shot, or
+	 * null with OutError set (e.g. the name is taken by a shot, a shot folder or a shot asset).
 	 */
-	UTheatreShots* DuplicateShot(UTheatreShots* Shot, FText* OutError = nullptr);
+	UTheatreShots* DraftAddShot(const FName& ShotName, float DurationSeconds, FText* OutError = nullptr);
+
+	/** A pending copy: true, and the saved shot it copies. */
+	bool IsDraftCopy(const UTheatreShots* Shot) const { return bSceneDraftActive && DraftSourceOf.Contains(Shot); }
+	/** A pending new shot. */
+	bool IsDraftNewShot(const UTheatreShots* Shot) const { return bSceneDraftActive && DraftNewShots.Contains(Shot); }
+	/** A saved shot whose place among the other saved shots changed in the draft. */
+	bool IsDraftMoved(const UTheatreShots* Shot) const;
+	/** Frames of Shot that exist in the saved playlist: its saved length, a pending copy's source's saved length, 0 for
+	 *  a pending new shot. Its current length when there is no draft. */
+	int32 GetPlayableFrameCount(const UTheatreShots* Shot) const;
+
+	/** Set by every stage-time refresh in the scene view: what the frame being shown can't show, if anything. */
+	const TOptional<FTheatreSceneDraftGap>& GetShownSceneDraftGap() const { return ShownSceneDraftGap; }
+
+	/** While Shot's end is dragged: lay it out FrameCount frames long for the preview, so frames past its block show it
+	 *  (held on its last real frame) instead of the next shot. Unset clears. */
+	void SetResizePreviewLength(UTheatreShots* Shot, TOptional<int32> FrameCount);
 
 	/**
-	 * Give Shot NewFrameCount frames. Only the end moves: the shot keeps starting at ShotStartFrame. The USD side goes
-	 * first (stagelib.add_shot_clip: shot root time codes, clip, active camera bake, playlist and manifest), then the
-	 * shot and scene assets. Scene view only (no shot open). Takes are not touched here: waypoint takes re-span to the
-	 * new length on the next Play inside the shot. If the USD update fails it is re-run with the old length and the
-	 * assets are left as they were. OutError (optional) gets a user-facing reason.
+	 * Write the draft: re-flatten every shot whose length changed (no playlist write), rebuild the clip playlist once in
+	 * the draft's order and save the scene, then delete the removed shots' folders and assets. A failing step stops
+	 * Apply: what finished is kept and written (the playlist always matches the shot files) and the rest stays in the
+	 * draft. Returns false with OutError set when anything failed.
 	 */
-	bool ResizeShot(UTheatreShots* Shot, int32 NewFrameCount, FText* OutError = nullptr);
+	bool ApplySceneDraft(FText* OutError = nullptr);
+
+	/** Drop the draft: the shot list and lengths go back to the saved state. */
+	void DiscardSceneDraft();
+
+	/** Fires after a scene-draft edit, Apply or Discard; the scene view redraws its shots. */
+	FSimpleMulticastDelegate OnSceneDraftChanged;
+
 	UTheatreShots* LoadShot(const FName& ShotName);
 	bool BufferShot();
 	bool UnloadShot();
 
 	/**
-	 * False while leaving the current shot must not happen - today, while a GenAnim bake runs (exiting would
-	 * flatten/unload the shot under the bake and play the old take in scene mode). OutReason (optional) gets a
-	 * user-facing reason. Every "leave the shot" entry point checks this - the Scene button and the Set/Shot
+	 * False while leaving the current view must not happen: in a shot, while a GenAnim bake runs (exiting would
+	 * flatten/unload the shot under the bake and play the old take in scene mode); in the scene view, while a scene
+	 * draft is unapplied (opening a shot, Set Design or a render would work on files the draft doesn't match).
+	 * OutReason (optional) gets a user-facing reason. Every "leave the shot" entry point checks this - the Scene button and the Set/Shot
 	 * Design switch are disabled on it, ExitToSceneView and LoadShot refuse on it. UnloadShot itself does not
 	 * (the baker also cancels on OnShotUnloaded as a backstop for anything that bypasses the entry points).
 	 */
@@ -468,7 +554,7 @@ private:
 	 */
 	AActor* FindSceneCameraActor() const;
 
-	/** Shared cam_<scope> prim-path construction -- CreateShot, SyncMissingPrimsToShot,
+	/** Shared cam_<scope> prim-path construction -- FindDefaultActiveCamera, SyncMissingPrimsToShot,
 	 * and FindSceneCameraActor all need the exact same string; this was previously
 	 * reconstructed independently at each call site (and broke at two of them --
 	 * see git history around 2026-08-06). One canonical implementation now. */

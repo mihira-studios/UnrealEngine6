@@ -4,6 +4,8 @@
 #include "Widgets/SNewShotDialog.h"
 #include "Systems/TheatreTimeline.h"
 #include "Editor.h"
+#include "Framework/Notifications/NotificationManager.h"
+#include "Widgets/Notifications/SNotificationList.h"
 
 #include "Widgets/STheatreIconButton.h"
 #include "Widgets/STheatreNumericBox.h"
@@ -171,9 +173,18 @@ void SNewShotDialog::Construct(const FArguments& InArgs)
 						.OnClicked_Lambda([this]()
 						{
 							bAccepted = true;
-							if (UTheatreTimeline* Timeline = GEditor->GetEditorSubsystem<UTheatreTimeline>())
+							FText Error;
+							UTheatreTimeline* Timeline = GEditor->GetEditorSubsystem<UTheatreTimeline>();
+							if (Timeline && !Timeline->DraftAddShot(FName(ShotName), Duration, &Error))
 							{
-								Timeline->CreateShot(FName(ShotName), Duration);
+								FNotificationInfo Info(FText::Format(NSLOCTEXT("TheatreTimeline", "AddShotFailed", "Couldn't add shot {0}: {1}"),
+									FText::FromString(ShotName), Error));
+								Info.ExpireDuration = 8.f;
+								Info.bUseSuccessFailIcons = true;
+								if (TSharedPtr<SNotificationItem> Item = FSlateNotificationManager::Get().AddNotification(Info))
+								{
+									Item->SetCompletionState(SNotificationItem::CS_Fail);
+								}
 							}
 							RequestClose();
 							return FReply::Handled();

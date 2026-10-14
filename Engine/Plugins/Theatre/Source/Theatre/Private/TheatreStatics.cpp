@@ -1140,7 +1140,7 @@ void UTheatreStatics::AddShotClip(const FString& SceneRootPath, const FString& S
 	TheatreExecutePythonCmd(TEXT("add_shot_clip"), Args, KeyArgs);
 }
 
-bool UTheatreStatics::UpdateShotClip(const FString& SceneRootPath, const FString& ShotName, float ShotStart, float ShotEnd, const FString& ShotCam, const TArray<FString>& ShotOrder, FString* OutError)
+bool UTheatreStatics::UpdateShotClip(const FString& SceneRootPath, const FString& ShotName, float ShotStart, float ShotEnd, const FString& ShotCam, const TArray<FString>& ShotOrder, bool bUpdatePlaylist, FString* OutError)
 {
 	TSharedRef<FJsonObject> Kwargs = MakeShared<FJsonObject>();
 	Kwargs->SetStringField(TEXT("scene_root_path"), SceneRootPath);
@@ -1150,6 +1150,7 @@ bool UTheatreStatics::UpdateShotClip(const FString& SceneRootPath, const FString
 	Kwargs->SetNumberField(TEXT("shot_end"), ShotEnd);
 	Kwargs->SetStringField(TEXT("shot_cam"), ShotCam);
 	Kwargs->SetField(TEXT("shot_order"), TheatreJson::Val(ShotOrder));
+	Kwargs->SetBoolField(TEXT("update_playlist"), bUpdatePlaylist);
 
 	// NO TRANSACTION — same layer reasoning as EnterShotDesign; see the comment there.
 	TGuardValue<ITransaction*> SuppressTransaction{GUndo, nullptr};

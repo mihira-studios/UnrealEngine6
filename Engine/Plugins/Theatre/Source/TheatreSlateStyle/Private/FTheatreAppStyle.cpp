@@ -789,6 +789,20 @@ void FTheatreAppStyle::Initialize()
 		new FSlateRoundedBoxBrush(FLinearColor::Transparent, 5.f, FLinearColor(1.f, 1.f, 1.f, 0.35f), 1.f)
 	);
 
+	// Shade over the frames of a bar that can't be shown yet (a lengthened shot past its saved frames, a new shot).
+	// Rounded on the right only, where it meets the bar's own end; the fill is the tint below (MakeBox replaces it).
+	StyleSet->Set(
+		"Theatre.Timeline.Section.Pending",
+		new FSlateRoundedBoxBrush(FLinearColor::Transparent, FVector4(0.f, 5.f, 5.f, 0.f))
+	);
+	StyleSet->Set("Theatre.Colours.SectionPending", FLinearColor(0.f, 0.f, 0.f, 0.45f));
+
+	// Small pill on a shot bar naming an unapplied scene edit (New, Copy, Resized, Moved).
+	StyleSet->Set(
+		"Theatre.Timeline.Section.Badge",
+		new FSlateRoundedBoxBrush(FLinearColor::White, 4.f)
+	);
+
 	// Gap left above and below a section bar inside its lane, so consecutive bars read as separate
 	// pills. Deliberately small: take lanes are only as tall as an outliner row, so the bar needs
 	// nearly all of that height to hold a 16px icon and its label without looking like a hairline.

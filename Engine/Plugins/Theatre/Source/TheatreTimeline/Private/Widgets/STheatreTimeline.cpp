@@ -17,6 +17,8 @@
 #include "Widgets/STheatreHeader.h"
 #include "Widgets/STheatreSubHeaderStrip.h"
 #include "Widgets/STheatreBreadcrumb.h"
+#include "Widgets/STheatreConfirmDialog.h"
+#include "Widgets/SSceneDraftNotice.h"
 #include "Widgets/STheatreIconButton.h"
 #include "Widgets/STimeSlider.h"
 #include "Widgets/STimelineOutliner.h"
@@ -46,6 +48,30 @@ void STheatreTimeline::Construct(const FArguments& InArgs)
 	}
 
 	BuildWidget();
+}
+
+STheatreTimeline::~STheatreTimeline()
+{
+	ITheatreViewportService* ViewportService = SceneDraftNotice.IsValid() ? GetTheatreViewportService() : nullptr;
+	if (ViewportService)
+	{
+		ViewportService->RemoveViewportOverlay(SceneDraftNotice.ToSharedRef());
+	}
+}
+
+void STheatreTimeline::Tick(const FGeometry& AllottedGeometry, const double InCurrentTime, const float InDeltaTime)
+{
+	SCompoundWidget::Tick(AllottedGeometry, InCurrentTime, InDeltaTime);
+
+	// Re-query the bus rather than cache it (see ITheatreViewportService); it is absent outside Theatre.exe.
+	if (!SceneDraftNotice.IsValid())
+	{
+		if (ITheatreViewportService* ViewportService = GetTheatreViewportService())
+		{
+			SceneDraftNotice = SNew(SSceneDraftNotice);
+			ViewportService->AddViewportOverlay(SceneDraftNotice.ToSharedRef());
+		}
+	}
 }
 
 FText STheatreTimeline::GetTimeText() const
@@ -223,6 +249,11 @@ bool STheatreTimeline::CanRenderNow(FText& OutReason) const
 		OutReason = FText::FromString(TEXT("No scene with shots is open."));
 		return false;
 	}
+	// The render reads the saved clip playlist, which an unapplied scene draft doesn't match.
+	if (!TSS->CanLeaveCurrentShot(&OutReason))
+	{
+		return false;
+	}
 
 	ITheatreRenderLauncher* Launcher = ITheatreRenderLauncher::Get();
 	if (!Launcher)
@@ -231,6 +262,98 @@ bool STheatreTimeline::CanRenderNow(FText& OutReason) const
 		return false;
 	}
 	return Launcher->CanRender(OutReason);
+}
+
+TSharedRef<SWidget> STheatreTimeline::MakeSceneDraftControls()
+{
+	return SNew(SHorizontalBox)
+		.Visibility_Lambda([]()
+		{
+			const UTheatreTimeline* TSS = GEditor->GetEditorSubsystem<UTheatreTimeline>();
+			return TSS && TSS->HasSceneDraft() ? EVisibility::Visible : EVisibility::Collapsed;
+		})
+		+SHorizontalBox::Slot()
+		.AutoWidth()
+		.VAlign(VAlign_Center)
+		.Padding(0.f, 0.f, 10.f, 0.f)
+		[
+			SNew(STextBlock)
+			.Font(FTheatreAppStyle::Get().GetFontStyle("Theatre.Font.Body"))
+			.ColorAndOpacity(FSlateColor(FTheatreAppStyle::Get().GetColor("Theatre.Colours.Warning")))
+			.Text_Lambda([]()
+			{
+				const UTheatreTimeline* TSS = GEditor->GetEditorSubsystem<UTheatreTimeline>();
+				const int32 Edits = TSS ? TSS->GetSceneDraftEditCount() : 0;
+				return FText::Format(NSLOCTEXT("TheatreTimeline", "SceneDraftEdits", "{0} unapplied {0}|plural(one=edit,other=edits)"), Edits);
+			})
+		]
+		+SHorizontalBox::Slot()
+		.AutoWidth()
+		.VAlign(VAlign_Center)
+		.Padding(0.f, 0.f, 6.f, 0.f)
+		[
+			SNew(STheatreIconButton)
+			.Width(0.f)
+			.Height(26.f)
+			.CornerRadius(13.f)
+			.bFlat(true)
+			.IsFocusable(false)
+			.Label(NSLOCTEXT("TheatreTimeline", "DiscardSceneDraft", "Discard"))
+			.ToolTipText(NSLOCTEXT("TheatreTimeline", "DiscardSceneDraftToolTip", "Throw the scene edits away; the shots go back to how they were saved."))
+			.OnClicked(this, &STheatreTimeline::OnDiscardSceneDraftClicked)
+		]
+		+SHorizontalBox::Slot()
+		.AutoWidth()
+		.VAlign(VAlign_Center)
+		.Padding(0.f, 0.f, 10.f, 0.f)
+		[
+			SNew(STheatreIconButton)
+			.Width(0.f)
+			.Height(26.f)
+			.CornerRadius(13.f)
+			.IsFocusable(false)
+			.DefaultBtnColor(FTheatreAppStyle::Get().GetColor("Theatre.Colours.Accent"))
+			.Label(NSLOCTEXT("TheatreTimeline", "ApplySceneDraft", "Apply"))
+			.ToolTipText(NSLOCTEXT("TheatreTimeline", "ApplySceneDraftToolTip", "Write the scene edits: shot files and assets, then the clip playlist once. The scene reloads (about 30 s)."))
+			.OnClicked(this, &STheatreTimeline::OnApplySceneDraftClicked)
+		];
+}
+
+FReply STheatreTimeline::OnApplySceneDraftClicked()
+{
+	UTheatreTimeline* TSS = GEditor->GetEditorSubsystem<UTheatreTimeline>();
+	FText Error;
+	if (TSS && !TSS->ApplySceneDraft(&Error))
+	{
+		FNotificationInfo Info(FText::Format(NSLOCTEXT("TheatreTimeline", "ApplySceneDraftFailed", "Some scene edits were not applied: {0}"), Error));
+		Info.ExpireDuration = 10.f;
+		Info.bUseSuccessFailIcons = true;
+		if (TSharedPtr<SNotificationItem> Item = FSlateNotificationManager::Get().AddNotification(Info))
+		{
+			Item->SetCompletionState(SNotificationItem::CS_Fail);
+		}
+	}
+	return FReply::Handled();
+}
+
+FReply STheatreTimeline::OnDiscardSceneDraftClicked()
+{
+	UTheatreTimeline* TSS = GEditor->GetEditorSubsystem<UTheatreTimeline>();
+	if (!TSS || !TSS->HasSceneDraft())
+	{
+		return FReply::Handled();
+	}
+	const int32 Edits = TSS->GetSceneDraftEditCount();
+	if (STheatreConfirmDialog::Ask(
+		NSLOCTEXT("TheatreTimeline", "DiscardSceneDraftWindowTitle", "Discard Scene Edits"),
+		FText::Format(NSLOCTEXT("TheatreTimeline", "DiscardSceneDraftConfirmTitle", "Discard {0} unapplied {0}|plural(one=edit,other=edits)?"), Edits),
+		NSLOCTEXT("TheatreTimeline", "DiscardSceneDraftConfirmMessage", "The shots go back to their saved order and lengths, and deleted shots come back. Nothing on disk changes."),
+		NSLOCTEXT("TheatreTimeline", "DiscardSceneDraftConfirmButton", "Discard"),
+		/*bDestructive*/ true))
+	{
+		TSS->DiscardSceneDraft();
+	}
+	return FReply::Handled();
 }
 
 FText STheatreTimeline::GetRenderButtonToolTip() const
@@ -817,17 +940,30 @@ void STheatreTimeline::BuildWidget()
 					]
 					.RightContent()
 					[
-						SNew(STheatreIconButton)
-						.Width(32.f)
-						.Height(32.f)
-						.bFlat(true)
-						// Was Save (lead, 2026-10-01: "repurpose that to render"); Save remains on the viewport
-						// toolbar and autosave. Disabled, with the reason as its tooltip, in shot view or with no
-						// launcher registered.
-						.Icon(FTheatreAppStyle::Get().GetBrush("Theatre.Icons.Filmstrip"))
-						.IsEnabled_Lambda([this]() { FText Reason; return CanRenderNow(Reason); })
-						.ToolTipText(this, &STheatreTimeline::GetRenderButtonToolTip)
-						.OnClicked(this, &STheatreTimeline::OnRenderButtonClicked)
+						SNew(SHorizontalBox)
+						// Scene draft: shot edits waiting to be written. Shown only while there are some.
+						+SHorizontalBox::Slot()
+						.AutoWidth()
+						.VAlign(VAlign_Center)
+						[
+							MakeSceneDraftControls()
+						]
+						+SHorizontalBox::Slot()
+						.AutoWidth()
+						.VAlign(VAlign_Center)
+						[
+							SNew(STheatreIconButton)
+							.Width(32.f)
+							.Height(32.f)
+							.bFlat(true)
+							// Was Save (lead, 2026-10-01: "repurpose that to render"); Save remains on the viewport
+							// toolbar and autosave. Disabled, with the reason as its tooltip, in shot view or with no
+							// launcher registered.
+							.Icon(FTheatreAppStyle::Get().GetBrush("Theatre.Icons.Filmstrip"))
+							.IsEnabled_Lambda([this]() { FText Reason; return CanRenderNow(Reason); })
+							.ToolTipText(this, &STheatreTimeline::GetRenderButtonToolTip)
+							.OnClicked(this, &STheatreTimeline::OnRenderButtonClicked)
+						]
 					]
 					// Collapses the Timeline drawer. The header renders this only because the delegate
 					// is bound; see STheatreHeader.

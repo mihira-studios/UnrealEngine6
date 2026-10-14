@@ -1,8 +1,11 @@
 // Copyright Mihira Visual Labs Pvt Ltd
 
-#include "Widgets/SShotExtendNotice.h"
+#include "Widgets/SSceneDraftNotice.h"
 
+#include "Editor.h"
 #include "FTheatreAppStyle.h"
+#include "Systems/TheatreTimeline.h"
+#include "TimelineObjects/TheatreShots.h"
 #include "Widgets/Images/SImage.h"
 #include "Widgets/Layout/SBackgroundBlur.h"
 #include "Widgets/Layout/SBorder.h"
@@ -12,7 +15,7 @@
 #include "Widgets/STheatreOverlayCard.h"
 #include "Widgets/Text/STextBlock.h"
 
-#define LOCTEXT_NAMESPACE "TheatreShotExtendNotice"
+#define LOCTEXT_NAMESPACE "TheatreSceneDraftNotice"
 
 namespace
 {
@@ -26,17 +29,18 @@ namespace
 	constexpr float IconSize = 22.f;
 }
 
-void SShotExtendNotice::Construct(const FArguments& InArgs)
+void SSceneDraftNotice::Construct(const FArguments& InArgs)
 {
 	RevealCurve = RevealSequence.AddCurve(0.f, RevealSeconds, ECurveEaseFunction::CubicOut);
 
-	const TAttribute<int32> AddedFrames = InArgs._AddedFrames;
-	const FText ShotName = InArgs._ShotName;
+	// Mounted over the whole viewport, above the toolbar and media panel overlays: the widget itself must never take
+	// the mouse, or it blocks them (and the viewport's cursor shows through) even while its content is collapsed.
+	SetVisibility(EVisibility::HitTestInvisible);
 
 	ChildSlot
 	[
 		SNew(SOverlay)
-		.Visibility(this, &SShotExtendNotice::GetNoticeVisibility)
+		.Visibility(this, &SSceneDraftNotice::GetNoticeVisibility)
 		+SOverlay::Slot()
 		[
 			SNew(SBackgroundBlur)
@@ -80,7 +84,7 @@ void SShotExtendNotice::Construct(const FArguments& InArgs)
 						.AutoHeight()
 						[
 							SNew(STextBlock)
-							.Text(FText::Format(LOCTEXT("Title", "Extending {0}"), ShotName))
+							.Text(this, &SSceneDraftNotice::GetTitle)
 							.Font(FTheatreAppStyle::Get().GetFontStyle("Theatre.Font.Heading"))
 							.ColorAndOpacity(FSlateColor(FTheatreAppStyle::Get().GetColor("Theatre.Colours.TextPrimary")))
 						]
@@ -89,10 +93,7 @@ void SShotExtendNotice::Construct(const FArguments& InArgs)
 						.Padding(0.f, 2.f, 0.f, 0.f)
 						[
 							SNew(STextBlock)
-							.Text_Lambda([AddedFrames]()
-							{
-								return FText::Format(LOCTEXT("AddedFrames", "+{0} {0}|plural(one=frame,other=frames)"), AddedFrames.Get(0));
-							})
+							.Text(this, &SSceneDraftNotice::GetFrames)
 							.Font(FTheatreAppStyle::Get().GetFontStyle("Theatre.Font.Label"))
 							.ColorAndOpacity(FSlateColor(FTheatreAppStyle::Get().GetColor("Theatre.Colours.Accent")))
 						]
@@ -101,7 +102,7 @@ void SShotExtendNotice::Construct(const FArguments& InArgs)
 						.Padding(0.f, 8.f, 0.f, 0.f)
 						[
 							SNew(STextBlock)
-							.Text(LOCTEXT("Body", "New frames can't be previewed while you drag. Release to apply the new length; the shot plays them once the scene has updated."))
+							.Text(this, &SSceneDraftNotice::GetBody)
 							.AutoWrapText(true)
 							.Font(FTheatreAppStyle::Get().GetFontStyle("Theatre.Font.Body"))
 							.ColorAndOpacity(FSlateColor(FTheatreAppStyle::Get().GetColor("Theatre.Colours.TextSecondary")))
@@ -113,34 +114,61 @@ void SShotExtendNotice::Construct(const FArguments& InArgs)
 	];
 }
 
-void SShotExtendNotice::SetShown(bool bInShown)
-{
-	if (bShown == bInShown)
-	{
-		return;
-	}
-	bShown = bInShown;
-	RevealSequence.PlayRelative(AsShared(), bShown);
-}
-
-void SShotExtendNotice::Tick(const FGeometry& AllottedGeometry, const double InCurrentTime, const float InDeltaTime)
+void SSceneDraftNotice::Tick(const FGeometry& AllottedGeometry, const double InCurrentTime, const float InDeltaTime)
 {
 	SCompoundWidget::Tick(AllottedGeometry, InCurrentTime, InDeltaTime);
+
+	const UTheatreTimeline* TSS = GEditor ? GEditor->GetEditorSubsystem<UTheatreTimeline>() : nullptr;
+	const TOptional<FTheatreSceneDraftGap>* Gap = TSS ? &TSS->GetShownSceneDraftGap() : nullptr;
+	const bool bGap = Gap && Gap->IsSet() && Gap->GetValue().Shot.IsValid();
+	if (bGap)
+	{
+		ShotName = FText::FromName(Gap->GetValue().Shot->ShotName);
+		bNewShot = Gap->GetValue().bNewShot;
+		Frames = Gap->GetValue().Frames;
+	}
+	if (bGap != bShown)
+	{
+		bShown = bGap;
+		RevealSequence.PlayRelative(AsShared(), bShown);
+	}
+
 	if (Card.IsValid())
 	{
 		Card->SetRenderOpacity(GetReveal());
 	}
 }
 
-float SShotExtendNotice::GetReveal() const
+float SSceneDraftNotice::GetReveal() const
 {
 	return RevealCurve.GetLerp();
 }
 
-EVisibility SShotExtendNotice::GetNoticeVisibility() const
+EVisibility SSceneDraftNotice::GetNoticeVisibility() const
 {
-	// Never takes the mouse: the dragged shot block holds the capture for the whole drag.
+	// Never takes the mouse: playback, scrubbing and a dragged shot end all go on underneath it.
 	return bShown || RevealSequence.IsPlaying() ? EVisibility::HitTestInvisible : EVisibility::Collapsed;
+}
+
+FText SSceneDraftNotice::GetTitle() const
+{
+	return bNewShot
+		? FText::Format(LOCTEXT("TitleNew", "New shot {0}"), ShotName)
+		: FText::Format(LOCTEXT("TitleExtended", "Extending {0}"), ShotName);
+}
+
+FText SSceneDraftNotice::GetFrames() const
+{
+	return bNewShot
+		? FText::Format(LOCTEXT("FramesNew", "{0} {0}|plural(one=frame,other=frames)"), Frames)
+		: FText::Format(LOCTEXT("FramesAdded", "+{0} {0}|plural(one=frame,other=frames)"), Frames);
+}
+
+FText SSceneDraftNotice::GetBody() const
+{
+	return bNewShot
+		? LOCTEXT("BodyNew", "This shot has nothing to show yet. It plays once you apply your scene edits.")
+		: LOCTEXT("BodyExtended", "New frames can't be previewed yet. They play once you apply your scene edits.");
 }
 
 #undef LOCTEXT_NAMESPACE

@@ -28,6 +28,9 @@ public:
 
 	/** Frame range the row outlines faintly behind a drag that is changing this widget's extent; unset otherwise. */
 	virtual TOptional<TRange<FFrameNumber>> GetGhostRange() const { return {}; }
+
+	/** Frame range the row shades because it can't be shown yet; unset when there is none. */
+	virtual TOptional<TRange<FFrameNumber>> GetPendingRange() const { return {}; }
 	
 	virtual FReply OnPreviewMouseButtonDown( const FGeometry& MyGeometry, const FPointerEvent& MouseEvent ) override;
 	virtual FReply OnMouseButtonUp( const FGeometry& MyGeometry, const FPointerEvent& MouseEvent ) override;

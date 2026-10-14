@@ -24,8 +24,10 @@ void UTheatreScene::AddShot(const FName& ShotName, float Duration)
 	UTheatreTimeline* Timeline = GEditor->GetEditorSubsystem<UTheatreTimeline>();
 	if (Timeline)
 	{
-		TObjectPtr<UTheatreShots> NewShot = Timeline->CreateShot(ShotName, Duration);
-		NewShot->UsdStagePath = UsdStagePath;
+		if (UTheatreShots* NewShot = Timeline->DraftAddShot(ShotName, Duration))
+		{
+			NewShot->UsdStagePath = UsdStagePath;
+		}
 	}
 }
 
@@ -54,39 +56,9 @@ TArray<FString> UTheatreScene::GetShotNames() const
 	return Names;
 }
 
-bool UTheatreScene::MoveShot(UTheatreShots* Shot, int32 NewIndex)
+void UTheatreScene::ReplaceShots(const TArray<TObjectPtr<UTheatreShots>>& NewShots)
 {
-	const int32 OldIndex = Shots.IndexOfByKey(Shot);
-	if (OldIndex == INDEX_NONE || NewIndex < 0 || NewIndex >= Shots.Num())
-	{
-		return false;
-	}
-	if (OldIndex == NewIndex)
-	{
-		return true;
-	}
-
-	Modify();
-	Shots.RemoveAt(OldIndex);
-	Shots.Insert(Shot, NewIndex);
-	return true;
-}
-
-int32 UTheatreScene::RemoveShot(UTheatreShots* Shot)
-{
-	const int32 Index = Shots.IndexOfByKey(Shot);
-	if (Index != INDEX_NONE)
-	{
-		Modify();
-		Shots.RemoveAt(Index);
-	}
-	return Index;
-}
-
-void UTheatreScene::InsertShot(UTheatreShots* Shot, int32 Index)
-{
-	Modify();
-	Shots.Insert(Shot, FMath::Clamp(Index, 0, Shots.Num()));
+	Shots = NewShots;
 }
 
 bool UTheatreScene::DoesShotExist(const FName& ShotName)
