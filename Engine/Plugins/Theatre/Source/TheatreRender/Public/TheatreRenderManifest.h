@@ -105,6 +105,12 @@ struct FTheatreRenderManifestPreset
 	UPROPERTY() FString ToneCurve;             // v1: "disabled" only
 	UPROPERTY() FString BeautyLayerName;       // v1: "beauty" only
 	UPROPERTY() FString DepthChannels;         // v1: "Z" only
+	/**
+	 * v2: exr | png. "exr" = one multi-layer EXR per frame (ADR 59). "png" = the same frames, each layer written as its own
+	 * PNG sequence under {outputDir}/png/{layer}/ (beauty sRGB 8-bit, depth 16-bit grey, normal 8-bit, tag mattes 8-bit RGBA);
+	 * the EXRs are an intermediate and are deleted once their PNGs are written.
+	 */
+	UPROPERTY() FString ImageFormat;
 };
 
 USTRUCT()
@@ -173,7 +179,7 @@ struct FTheatreRenderManifest
 {
 	GENERATED_BODY()
 
-	static constexpr int32 CurrentVersion = 1;
+	static constexpr int32 CurrentVersion = 2;   // 2 (2026-10-14): preset.imageFormat
 
 	UPROPERTY() int32 ManifestVersion = CurrentVersion;
 	/** GUID; provenance only (excluded from "same inputs" comparison, doc 57 §9). */

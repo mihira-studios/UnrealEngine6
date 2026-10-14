@@ -35,7 +35,7 @@ public:
 
 	//~ Begin ITheatreRenderLauncher
 	virtual bool CanRender(FText& OutReason) const override;
-	virtual void RequestRender(const UTheatreScene& Scene, const TArray<FName>& ShotNames) override;
+	virtual void RequestRender(const UTheatreScene& Scene, const TArray<FName>& ShotNames, ETheatreRenderImageFormat Format) override;
 	//~ End ITheatreRenderLauncher
 
 private:
@@ -49,6 +49,9 @@ private:
 	/** Builds, validates and writes everything; launches. False with every reason in OutErrors if anything refused. */
 	bool PrepareAndLaunch(const UTheatreScene& Scene, const TArray<FName>& ShotNames, TArray<FString>& OutErrors,
 		TArray<FString>& OutWarnings, TArray<FString>& OutSavedLayers);
+
+	/** The format of the render being prepared or running (RequestRender's choice). */
+	ETheatreRenderImageFormat ImageFormat = ETheatreRenderImageFormat::Exr;
 
 	bool Tick(float InDeltaTime);
 	void RequestCancel();

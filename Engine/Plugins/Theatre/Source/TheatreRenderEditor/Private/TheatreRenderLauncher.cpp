@@ -201,12 +201,13 @@ bool FTheatreRenderLauncher::CanRender(FText& OutReason) const
 	return true;
 }
 
-void FTheatreRenderLauncher::RequestRender(const UTheatreScene& Scene, const TArray<FName>& ShotNames)
+void FTheatreRenderLauncher::RequestRender(const UTheatreScene& Scene, const TArray<FName>& ShotNames, ETheatreRenderImageFormat Format)
 {
 	if (bRunning)
 	{
 		return;
 	}
+	ImageFormat = Format;
 	TArray<FString> Errors;
 	TArray<FString> Warnings;
 	TArray<FString> SavedLayers;
@@ -400,7 +401,7 @@ bool FTheatreRenderLauncher::PrepareAndLaunch(const UTheatreScene& Scene, const 
 			}
 			if (!Invalid.IsEmpty())
 			{
-				Warnings.Add(FString::Printf(TEXT("V15: %d slot(s) have a colour tag that is not a valid colour for their kind (%s); they get no matte layer in the EXR"),
+				Warnings.Add(FString::Printf(TEXT("V15: %d slot(s) have a colour tag that is not a valid colour for their kind (%s); they get no matte layer in the render"),
 					Invalid.Num(), *NameList(Invalid)));
 			}
 			if (!Census.Untagged.IsEmpty())
@@ -410,7 +411,7 @@ bool FTheatreRenderLauncher::PrepareAndLaunch(const UTheatreScene& Scene, const 
 				{
 					Names.Add(FPaths::GetCleanFilename(Path));	// the slot name, e.g. "kattap1"
 				}
-				Warnings.Add(FString::Printf(TEXT("V15: %d of %d character/prop/environment slot(s) have no colour tag (%s); they get no matte layer in the EXR"),
+				Warnings.Add(FString::Printf(TEXT("V15: %d of %d character/prop/environment slot(s) have no colour tag (%s); they get no matte layer in the render"),
 					Census.Untagged.Num(), Census.NumSlots, *NameList(Names)));
 			}
 		}
@@ -484,6 +485,7 @@ bool FTheatreRenderLauncher::PrepareAndLaunch(const UTheatreScene& Scene, const 
 	Manifest.Preset.ToneCurve = TEXT("disabled");
 	Manifest.Preset.BeautyLayerName = TEXT("beauty");
 	Manifest.Preset.DepthChannels = TEXT("Z");
+	Manifest.Preset.ImageFormat = ImageFormat == ETheatreRenderImageFormat::Png ? TEXT("png") : TEXT("exr");
 
 	// V5 clip windows from the SAVED clips layer.
 	TArray<FTheatreClipWindow> Windows;
@@ -661,8 +663,8 @@ bool FTheatreRenderLauncher::PrepareAndLaunch(const UTheatreScene& Scene, const 
 		TEXT("\"%s\" \"-TheatreRenderManifest=%s\" -EnablePlugins=%s -nosplash -unattended \"-abslog=%s\" \"-ini:Engine:[/Script/PythonScriptPlugin.PythonScriptPluginSettings]:bRunPipInstallOnStartup=False\""),
 		*ChildProject, *(ManifestDir / TEXT("render_manifest.json")), *FString::Join(PluginNames, TEXT(",")), *(ManifestDir / TEXT("render.log")));
 
-	UE_LOG(LogTheatreRenderEditor, Display, TEXT("Render %s: %d shot(s), project '%s' (from %s), child '%s'."), *Manifest.RenderId, Shots.Num(),
-		*ChildProject, *ProjectSource, *ChildExe);
+	UE_LOG(LogTheatreRenderEditor, Display, TEXT("Render %s: %d shot(s) as %s, project '%s' (from %s), child '%s'."), *Manifest.RenderId, Shots.Num(),
+		*Manifest.Preset.ImageFormat.ToUpper(), *ChildProject, *ProjectSource, *ChildExe);
 	UE_LOG(LogTheatreRenderEditor, Display, TEXT("Render command line: \"%s\" %s"), *ChildExe, *Args);
 
 	uint32 ProcessId = 0;
@@ -680,7 +682,7 @@ bool FTheatreRenderLauncher::PrepareAndLaunch(const UTheatreScene& Scene, const 
 	LastPollSeconds = 0.0;
 	ProgressText = FString::Printf(TEXT("starting (%d shot(s))"), Shots.Num());
 
-	FNotificationInfo Info(FText::FromString(FString::Printf(TEXT("Rendering %d shot(s): starting..."), Shots.Num())));
+	FNotificationInfo Info(FText::FromString(FString::Printf(TEXT("Rendering %d shot(s) as %s: starting..."), Shots.Num(), *Manifest.Preset.ImageFormat.ToUpper())));
 	Info.bFireAndForget = false;
 	Info.bUseThrobber = true;
 	Info.FadeOutDuration = 1.0f;
@@ -790,7 +792,7 @@ void FTheatreRenderLauncher::Finish()
 	const double Seconds = FPlatformTime::Seconds() - StartSeconds;
 	const bool bAllComplete = Complete == Shots.Num();
 	const FString Summary = bAllComplete
-		? FString::Printf(TEXT("Render complete: %d shot(s) in %.0f s"), Complete, Seconds)
+		? FString::Printf(TEXT("Render complete: %d shot(s) as %s in %.0f s"), Complete, ImageFormat == ETheatreRenderImageFormat::Png ? TEXT("PNG") : TEXT("EXR"), Seconds)
 		: FString::Printf(TEXT("Render finished: %d of %d shot(s) complete (exit %d)\n%s"), Complete, Shots.Num(), ExitCode, *JoinFirst(Problems, 5));
 	UE_LOG(LogTheatreRenderEditor, Display, TEXT("%s"), *Summary);
 	for (const FString& Problem : Problems)

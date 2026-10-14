@@ -8,6 +8,15 @@
 
 class UTheatreScene;
 
+/** What a render writes (manifest preset.imageFormat). */
+enum class ETheatreRenderImageFormat : uint8
+{
+	/** One multi-layer EXR per frame: beauty, depth, normal and one matte layer per tag colour. */
+	Exr,
+	/** The same layers, each as its own PNG sequence under png/{layer}/. */
+	Png,
+};
+
 /**
  * Starts a shot render from the lead's editor (plan 61 P1.3 / P5.1). The timeline's Render button reaches it via
  * IModularFeatures, so TheatreTimeline needs no link dependency on the render modules, and the button stays
@@ -43,5 +52,5 @@ public:
 	virtual bool CanRender(FText& OutReason) const = 0;
 
 	/** Render the named shots of Scene, one clip window each, run sequentially in one render child. */
-	virtual void RequestRender(const UTheatreScene& Scene, const TArray<FName>& ShotNames) = 0;
+	virtual void RequestRender(const UTheatreScene& Scene, const TArray<FName>& ShotNames, ETheatreRenderImageFormat Format) = 0;
 };

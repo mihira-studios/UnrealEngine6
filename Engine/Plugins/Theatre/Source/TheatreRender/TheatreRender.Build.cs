@@ -62,6 +62,7 @@ public class TheatreRender : ModuleRules
 				// EXR convention rewrite
 				"Imath",
 				"UEOpenExr",
+				"ImageWrapper",                    // PNG export (preset.imageFormat "png")
 
 				// USD (USDStageActor.h's transitive set; same as Theatre.Build.cs and the spike)
 				"USDStage",

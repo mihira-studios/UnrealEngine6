@@ -7,6 +7,7 @@
 #include "Child/TheatreRenderDataSource.h"
 #include "Child/TheatreRenderExrConvention.h"
 #include "Child/TheatreRenderGraph.h"
+#include "Child/TheatreRenderPngExport.h"
 #include "Child/TheatreRenderTags.h"
 #include "TheatreRender.h"
 
@@ -24,8 +25,10 @@
 #include "Graph/MovieGraphRenderDataIdentifier.h"
 #include "HAL/FileManager.h"
 #include "HAL/PlatformTime.h"
+#include "IImageWrapperModule.h"
 #include "Misc/App.h"
 #include "Misc/CoreDelegates.h"
+#include "Modules/ModuleManager.h"
 #include "Misc/Paths.h"
 #include "Misc/ScopeLock.h"
 #include "MoviePipelineQueue.h"
@@ -358,13 +361,34 @@ namespace TheatreRender::Child
 		std::atomic<int32> Converted{0};
 		FCriticalSection FailureLock;
 		FString TagColourSkipped;	// first reason a frame got no tagColour part; one warning per shot
+		FDepthRange ShotDepth;		// the depth_preview / depth PNG scaling: one range for the whole shot, so it does not flicker
 		// Each frame is fully decoded, rebuilt and re-encoded in memory: beauty (8) + depth (4) + normal (16) + three
-		// Cryptomatte parts (48, read then dropped) + matte layers (2 each) bytes per pixel, held twice while writing. Bound the frames in flight
+		// Cryptomatte parts (48, read then dropped) + depth_preview (6) + matte layers (8 each) bytes per pixel, held twice while writing. Bound the frames in flight
 		// to half the free physical memory so a 4K shot on a many-core node cannot exhaust it.
 		const int64 FrameBytes = FMath::Max<int64>(1, int64(Job.Shot.Output.Resolution.X) * int64(Job.Shot.Output.Resolution.Y) * 168);
 		const int64 Budget = int64(FPlatformMemory::GetStats().AvailablePhysical / 2);
 		const int32 MaxWorkers = FMath::Max(1, FTaskGraphInterface::Get().GetNumWorkerThreads() + 1);
 		const int32 InFlight = int32(FMath::Clamp<int64>(Budget / FrameBytes, 1, MaxWorkers));
+		// The shot's depth range first (depth part only), so every frame's depth_preview uses the same scale.
+		ParallelFor(Kept.Num(), [&](int32 Index)
+		{
+			if (!Kept[Index].EndsWith(TEXT(".exr")))
+			{
+				return;
+			}
+			FDepthRange FrameDepth;
+			FString Error;
+			const bool bScanned = ScanExrDepthRange(Kept[Index], FrameDepth, Error);
+			FScopeLock Lock(&FailureLock);
+			if (bScanned)
+			{
+				ShotDepth.Add(FrameDepth);
+			}
+			else
+			{
+				UE_LOG(LogTheatreRender, Warning, TEXT("Shot '%s': depth scan: %s"), *Job.Shot.Name, *Error);
+			}
+		});
 		for (int32 Start = 0; Start < Kept.Num(); Start += InFlight)
 		{
 			ParallelFor(FMath::Min(InFlight, Kept.Num() - Start), [&](int32 Local)
@@ -376,7 +400,7 @@ namespace TheatreRender::Child
 				}
 				FString Error;
 				FString Skipped;
-				if (RewriteExrToTheatreConvention(Kept[Index], &Tags, Error, &Skipped))
+				if (RewriteExrToTheatreConvention(Kept[Index], &Tags, Error, &Skipped, &ShotDepth))
 				{
 					++Converted;
 				}
@@ -409,6 +433,67 @@ namespace TheatreRender::Child
 		}
 		UE_LOG(LogTheatreRender, Display, TEXT("Shot '%s': %d file(s) kept, %d priming deleted, %d rewritten to the Theatre convention in %.2f s."),
 			*Job.Shot.Name, Kept.Num(), Result.PrimingFilesDeleted, Result.ConventionRewrites, FPlatformTime::Seconds() - ConventionStart);
+
+		// PNG (preset.imageFormat "png"): every layer of every frame becomes its own PNG under png/{layer}/, then the EXR,
+		// now only an intermediate, is deleted. Only after a clean rewrite: a frame that failed it stays as EXR for diagnosis.
+		if (Job.bExportPng && Failures.IsEmpty() && !Kept.IsEmpty())
+		{
+			const double PngStart = FPlatformTime::Seconds();
+			FModuleManager::LoadModuleChecked<IImageWrapperModule>(TEXT("ImageWrapper"));	// game thread; the workers only look it up
+
+			// Tag layer -> its colour as authored (sRGB), so the PNG matte is exactly the palette swatch.
+			TMap<FString, FColor> LayerColours;
+			for (const TPair<FString, FRenderTag>& Pair : Tags.Tagged)
+			{
+				LayerColours.Add(Pair.Value.Layer, FColor::FromHex(Pair.Value.Hex));
+			}
+
+			FString DepthError;
+			if (!WritePngDepthRange(Job.PngDir, ShotDepth, DepthError))
+			{
+				Failures.Add(DepthError);
+			}
+			std::atomic<int32> PngFiles{0};
+			TArray<FString> PngFirstLast;
+			PngFirstLast.SetNum(Kept.Num());
+			for (int32 Start = 0; Start < Kept.Num(); Start += InFlight)
+			{
+				ParallelFor(FMath::Min(InFlight, Kept.Num() - Start), [&](int32 Local)
+				{
+					const int32 Index = Start + Local;
+					if (!Kept[Index].EndsWith(TEXT(".exr")))
+					{
+						return;
+					}
+					TArray<FString> Files;
+					FString Error;
+					if (!ExportExrLayersToPng(Kept[Index], Job.PngDir, ShotDepth, LayerColours, Files, Error))
+					{
+						FScopeLock Lock(&FailureLock);
+						Failures.Add(Error);
+						return;
+					}
+					PngFiles += Files.Num();
+					const FString* Beauty = Files.FindByPredicate([](const FString& File) { return File.Contains(TEXT("/beauty/")); });
+					PngFirstLast[Index] = Beauty ? *Beauty : FString();
+					if (!IFileManager::Get().Delete(*Kept[Index], /*bRequireExists*/ false, /*bEvenReadOnly*/ true))
+					{
+						FScopeLock Lock(&FailureLock);
+						Failures.Add(FString::Printf(TEXT("could not delete the intermediate %s"), *Kept[Index]));
+					}
+				});
+			}
+			Result.PngFilesWritten = PngFiles.load();
+			if (Failures.IsEmpty())
+			{
+				IFileManager::Get().DeleteDirectory(*Job.ExrDir, /*bRequireExists*/ false, /*bTree*/ false);	// empty by now
+				Result.FirstFile = PngFirstLast[0];
+				Result.LastFile = PngFirstLast.Last();
+			}
+			UE_LOG(LogTheatreRender, Display, TEXT("Shot '%s': %d PNG file(s) written to '%s' in %.2f s (depth %s)."), *Job.Shot.Name,
+				Result.PngFilesWritten, *Job.PngDir, FPlatformTime::Seconds() - PngStart,
+				ShotDepth.IsEmpty() ? TEXT("empty") : *FString::Printf(TEXT("%.1f..%.1f cm"), ShotDepth.Near, ShotDepth.Far));
+		}
 
 		// One EXR per frame (multi-layer): anything else is a short or padded render.
 		const int32 Expected = Job.Shot.LocalRange.Num();

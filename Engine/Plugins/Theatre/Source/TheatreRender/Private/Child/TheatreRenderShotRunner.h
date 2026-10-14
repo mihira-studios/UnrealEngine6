@@ -29,6 +29,10 @@ namespace TheatreRender::Child
 		FString ExrDir;
 		/** {seq}_{shot}_v### (ADR 59 file stem). */
 		FString FileStem;
+		/** preset.imageFormat "png": after the EXR rewrite, every layer goes to {OutputDir}/png/{layer}/ and the EXRs are deleted. */
+		bool bExportPng = false;
+		/** Absolute {OutputDir}/png. */
+		FString PngDir;
 		TSubclassOf<AGameModeBase> GameMode;
 		/** Show MRQ's own render preview in one window (lead, 2026-10-01: "like the MRQ shows the render window"). */
 		bool bShowPreviewWindow = true;
@@ -39,8 +43,10 @@ namespace TheatreRender::Child
 		bool bSuccess = false;
 		bool bCancelled = false;
 		FString Reason;
-		/** EXRs kept (after priming deletion), all rewritten to the Theatre convention. */
+		/** Frames kept (after priming deletion), all rewritten to the Theatre convention (and, for PNG, exported). */
 		int32 FilesKept = 0;
+		/** PNG files written (preset.imageFormat "png"); 0 for EXR. */
+		int32 PngFilesWritten = 0;
 		int32 PrimingFilesDeleted = 0;
 		int32 ConventionRewrites = 0;
 		FShotRunStats Stats;
