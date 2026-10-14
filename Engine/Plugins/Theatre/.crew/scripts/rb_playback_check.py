@@ -1,4 +1,5 @@
-# Route bake test 2b (2026-10-12): check the beat-playback bake started by rb_playback_bake.py. Read-only.
+# Route bake test 2b (2026-10-12; arrival rule + stop-creep checks added 2026-10-13): check the beat-playback bake started by
+# rb_playback_bake.py. Read-only.
 #   UE console:  py "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/rb_playback_check.py"
 import sys
 sys.path.insert(0, "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts")
@@ -36,6 +37,17 @@ if all(b) and srow:
     for want, got, what in ((0.75, offs[1], "idle begins ~0.75 s after arrival"), (2.75, offs[2], "second turn begins ~2.75 s after arrival"),
                             (3.5, leave, "leaves ~3.5 s after arrival")):
         ok &= verdict(what + " (within one frame)", abs(got - want) <= FRAME + 1e-6, f"{got:.4f} s")
+# The arrival rule (2026-10-13): a mark arrives on the step its beats begin with the character on the mark - one number for both rows.
+for mk in (stop, goal):
+    mrow = rows.get((mk["name"], None))
+    brows = [rows.get((mk["name"], x["name"])) for x in mk["beats"]]
+    if mrow and brows and all(brows) and "arrive_seconds" in mrow:
+        ok &= verdict(f"{mk['name']}: first beat begins exactly at the mark's arrive", abs(brows[0]["arrive_seconds"] - mrow["arrive_seconds"]) < 1e-6,
+                      f"beat {brows[0]['arrive_seconds']:.4f} mark {mrow['arrive_seconds']:.4f}")
+        ok &= verdict(f"{mk['name']}: no beat begins before the mark arrives", all(r["arrive_seconds"] >= mrow["arrive_seconds"] - 1e-6 for r in brows),
+                      str([round(r["arrive_seconds"], 4) for r in brows]))
+    else:
+        ok &= verdict(f"{mk['name']}: mark row + beat rows present", False)
 
 print("=== log (run 0's per-beat lines)")
 sec = bake_section(log_lines(), tp)
@@ -43,7 +55,7 @@ if not sec:
     ok &= verdict("found this take's '=== Route.Bake BEGIN' in the log", False)
 else:
     for line in sec:
-        if (" beat " in line and ("hold " in line)) or ": LEFT at yaw" in line or "READBACK" in line or "=== Route.Bake END" in line:
+        if (" beat " in line and ("hold " in line)) or ": LEFT at yaw" in line or "READBACK" in line or "=== Route.Bake END" in line                 or ": ARRIVED" in line or "[creep-probe]" in line or "arrival rule" in line or "reached by STALL" in line or ": arrive " in line:
             print("   ", line.split("LogTheatreGenAnimBake: ")[-1].strip())
     beat_t = [float(m.group(1)) for line in sec for m in [re.search(r"t=([\d.]+)s mark " + re.escape(stop["name"]) + r" beat ", line)] if m]
     left = {}
@@ -71,6 +83,23 @@ else:
                       f"left at {G['yaw']:.3f}, planned departure {G['departure']:.3f}")
     else:
         ok &= verdict("log: a LEFT line for the goal", False)
+    # Stop-creep fix (2026-10-13): the stop and the goal arrive on their predicted time (were +46.5 / +46.3 frames), nothing stalls.
+    arr = {}
+    for line in sec:
+        m = re.search(r"mark (\S+) (START|STOP|GOAL): arrive ([\d.]+)s \(predicted ([\d.]+)s, ([-+\d.]+) frames\)", line)
+        if m:
+            arr[m.group(1)] = (float(m.group(3)), float(m.group(4)), float(m.group(5)))
+    for mk in (stop, goal):
+        a = arr.get(mk["name"])
+        ok &= verdict(f"log: {mk['name']} arrives within 2 frames of its prediction", a is not None and abs(a[2]) <= 2.0,
+                      f"arrive {a[0]:.3f} predicted {a[1]:.3f} ({a[2]:+.2f} frames)" if a else "no arrive line")
+    ok &= verdict("log: no mark reached by STALL", not any("reached by STALL" in line for line in sec))
+    arrived = [float(m.group(1)) for line in sec for m in [re.search(r"t=([\d.]+)s mark " + re.escape(stop["name"]) + r": ARRIVED", line)] if m]
+    if arrived and beat_t:
+        ok &= verdict("log: the stop's ARRIVED line and its first beat line carry the same time", abs(arrived[0] - beat_t[0]) < 1e-6,
+                      f"ARRIVED {arrived[0]:.3f}, first beat {beat_t[0]:.3f}")
+    else:
+        print("  info: no ARRIVED line for the stop (it was not dispatched mid-glide) - the first beat line is its arrival")
     ok &= verdict("READBACK PASS", any("=== READBACK PASS" in line for line in sec))
     ok &= verdict("=== Route.Bake END OK", any("=== Route.Bake END OK" in line for line in sec))
 print("=== OVERALL", "PASS" if ok else "FAIL")

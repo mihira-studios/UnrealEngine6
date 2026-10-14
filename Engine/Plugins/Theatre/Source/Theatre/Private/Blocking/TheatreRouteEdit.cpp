@@ -3,17 +3,27 @@
 #include "Blocking/TheatreRouteEdit.h"
 
 #include "Actors/TheatreGhostActor.h"
+#include "Blocking/TheatreBeatClips.h"
 #include "Blocking/TheatreBlockingProposal.h"
 #include "Blocking/TheatreGenAnimDispatch.h"
 #include "Blocking/TheatreGenAnimEdit.h"
+#include "Blocking/TheatreGenAnimBaker.h"
+#include "Blocking/TheatreRouteCrossing.h"
+#include "Blocking/TheatreRouteTraversal.h"
+#include "TheatreGround.h"
 #include "Systems/TheatreTimeline.h"
 #include "TimelineObjects/TheatreGenAnimTake.h"
 #include "TimelineObjects/TheatreRouteTake.h"
 #include "TimelineObjects/TheatreShots.h"
 
 #include "USDStageActor.h"
+#include "UsdWrappers/SdfPath.h"
+#include "UsdWrappers/UsdPrim.h"
+#include "UsdWrappers/UsdStage.h"
 
+#include "CollisionQueryParams.h"
 #include "Components/LineBatchComponent.h"
+#include "Components/PrimitiveComponent.h"
 #include "CoreGlobals.h"
 #include "Dom/JsonObject.h"
 #include "Dom/JsonValue.h"
@@ -54,6 +64,10 @@ namespace
 	const FLinearColor RteColourPath(0.25f, 0.80f, 1.00f, 1.f);
 	const FLinearColor RteColourPathStale(0.45f, 0.55f, 0.62f, 1.f);
 	const FLinearColor RteColourChord(0.60f, 0.65f, 0.72f, 1.f);
+	/** Doc 91: a jump / drop arc - planned, with an amber line, INVALID. */
+	const FLinearColor RteColourJump(0.55f, 1.00f, 0.55f, 1.f);
+	const FLinearColor RteColourJumpAmber(1.00f, 0.70f, 0.15f, 1.f);
+	const FLinearColor RteColourJumpInvalid(1.00f, 0.25f, 0.25f, 1.f);
 	const FLinearColor RteColourMark(0.55f, 0.75f, 1.00f, 1.f);
 	const FLinearColor RteColourMarkSelected(1.00f, 0.72f, 0.15f, 1.f);
 	const FLinearColor RteColourHandle(0.55f, 0.75f, 1.00f, 0.35f);
@@ -396,6 +410,30 @@ namespace
 		if (M->TryGetArrayField(TEXT("events"), Events) && Events)
 		{
 			Out.NumEvents = Events->Num();
+			for (const TSharedPtr<FJsonValue>& EV : *Events)
+			{
+				if (const TSharedPtr<FJsonObject> E = RteAsObject(EV))
+				{
+					FTheatreRouteEventView Event;
+					Event.Name = RteStr(E, TEXT("name"));
+					Event.Kind = RteStr(E, TEXT("kind"));
+					Event.ObstaclePath = RteStr(E, TEXT("obstacle_path"));
+					Event.Provider = RteStr(E, TEXT("provider"));
+					Event.Variant = RteStr(E, TEXT("variant"));
+					bool bPinned = false;
+					Event.bPinned = E->TryGetBoolField(TEXT("pinned"), bPinned) && bPinned;
+					FVector Pin;
+					if (RteReadVec(E->TryGetField(TEXT("cross_point")), Pin))
+					{
+						Event.CrossPoint = Pin;
+					}
+					if (RteReadVec(E->TryGetField(TEXT("cross_direction")), Pin))
+					{
+						Event.CrossDirection = Pin;
+					}
+					Out.Events.Add(MoveTemp(Event));
+				}
+			}
 		}
 		const TArray<TSharedPtr<FJsonValue>>* Beats = nullptr;
 		if (M->TryGetArrayField(TEXT("beats"), Beats) && Beats)
@@ -424,6 +462,8 @@ namespace
 		Out.DisplayName = RteStr(Root, TEXT("display_name"));
 		Out.PrimPath = RteStr(Root, TEXT("prim_path"));
 		Out.Body = RteStr(Root, TEXT("body"));
+	Out.InvalidReason = RteStr(Root, TEXT("invalid_reason")); // JSON null reads as empty
+		Out.NextSerial = static_cast<int32>(RteNum(Root, TEXT("next_serial")).Get(0.0));
 		const TArray<TSharedPtr<FJsonValue>>* Marks = nullptr;
 		if (Out.TakePath.IsEmpty() || !Root->TryGetArrayField(TEXT("marks"), Marks) || !Marks)
 		{
@@ -440,6 +480,107 @@ namespace
 		}
 		Out.bValid = true;
 		return true;
+	}
+
+	/** marks[].traversal of the solve preview (TheatreRouteTraversal::MarkTraversalToJson). JSON null reads as empty / unset. */
+	void RteParseTraversalPreview(const TSharedPtr<FJsonObject>& Traversal, FTheatreRouteTraversalPreview& Out)
+	{
+		Out = FTheatreRouteTraversalPreview();
+		if (!Traversal.IsValid())
+		{
+			return;
+		}
+		Out.bPresent = true;
+		Out.Source = RteStr(Traversal, TEXT("source"));
+		Out.Kind = RteStr(Traversal, TEXT("kind"));
+		Out.ClassName = RteStr(Traversal, TEXT("class"));
+		Out.ObstaclePath = RteStr(Traversal, TEXT("obstacle_path"));
+		Out.RiseCm = RteNum(Traversal, TEXT("rise_cm"));
+		Traversal->TryGetBoolField(TEXT("used"), Out.bUsed);
+		Out.IgnoredCode = RteStr(Traversal, TEXT("code"));
+		Out.IgnoredReason = RteStr(Traversal, TEXT("reason"));
+		const TSharedPtr<FJsonObject>* DetectionField = nullptr;
+		if (Traversal->TryGetObjectField(TEXT("detection"), DetectionField) && DetectionField && DetectionField->IsValid())
+		{
+			const TSharedPtr<FJsonObject>& Detection = *DetectionField;
+			Detection->TryGetBoolField(TEXT("needed"), Out.bDetectedClimb);
+			const TArray<TSharedPtr<FJsonValue>>* Warnings = nullptr;
+			if (Detection->TryGetArrayField(TEXT("warnings"), Warnings) && Warnings)
+			{
+				for (const TSharedPtr<FJsonValue>& W : *Warnings)
+				{
+					Out.Warnings.Add(W->AsString());
+				}
+			}
+		}
+		const TSharedPtr<FJsonObject>* SuggestionField = nullptr;
+		if (Traversal->TryGetObjectField(TEXT("suggestion"), SuggestionField) && SuggestionField && SuggestionField->IsValid())
+		{
+			Out.bSuggested = true;
+			Out.SuggestionObstaclePath = RteStr(*SuggestionField, TEXT("obstacle_path"));
+			Out.SuggestionDetourCm = RteNum(*SuggestionField, TEXT("detour_cm"));
+		}
+		// Doc 91: the jump / drop on the leg into this mark (TheatreRouteTraversal JumpToJson).
+		const TSharedPtr<FJsonObject>* JumpField = nullptr;
+		if (Traversal->TryGetObjectField(TEXT("jump"), JumpField) && JumpField && JumpField->IsValid())
+		{
+			const TSharedPtr<FJsonObject>& Jump = *JumpField;
+			Out.bJump = true;
+			Out.JumpClass = RteStr(Jump, TEXT("class"));
+			Out.JumpGapCm = RteNum(Jump, TEXT("gap_cm"));
+			Out.JumpDropCm = RteNum(Jump, TEXT("drop_cm"));
+			Out.JumpApexCm = RteNum(Jump, TEXT("apex_cm"));
+			FVector V;
+			if (RteReadVec(Jump->TryGetField(TEXT("take_off")), V))
+			{
+				Out.JumpTakeOff = V;
+			}
+			if (RteReadVec(Jump->TryGetField(TEXT("landing")), V))
+			{
+				Out.JumpLanding = V;
+			}
+			const TArray<TSharedPtr<FJsonValue>>* Arc = nullptr;
+			if (Jump->TryGetArrayField(TEXT("arc"), Arc) && Arc)
+			{
+				for (const TSharedPtr<FJsonValue>& P : *Arc)
+				{
+					if (RteReadVec(P, V))
+					{
+						Out.JumpArc.Add(V);
+					}
+				}
+			}
+			const TArray<TSharedPtr<FJsonValue>>* JumpWarnings = nullptr;
+			if (Jump->TryGetArrayField(TEXT("warnings"), JumpWarnings) && JumpWarnings)
+			{
+				for (const TSharedPtr<FJsonValue>& W : *JumpWarnings)
+				{
+					Out.JumpWarnings.Add(W->AsString());
+				}
+			}
+		}
+		Traversal->TryGetBoolField(TEXT("straight_on_top"), Out.bStraightOnTop);
+	}
+
+	/** Everything the tray draws from the traversal previews, as one string: a preview that changes it asks for a rebuild (the card's
+	 *  pill and lines are built, not bound), one that does not leaves the tab alone. */
+	FString RteTraversalSignature(const FTheatreRouteTakeView& V)
+	{
+		FString Sig;
+		for (const FTheatreRouteMarkView& M : V.Marks)
+		{
+			const FTheatreRouteTraversalPreview& T = M.Traversal;
+			const int32 RiseCm = T.RiseCm.IsSet() ? FMath::RoundToInt(T.RiseCm.GetValue()) : -1;
+			const int32 DetourCm = T.SuggestionDetourCm.IsSet() ? FMath::RoundToInt(T.SuggestionDetourCm.GetValue()) : -1;
+			Sig += FString::Printf(TEXT("%s|%d|%s|%s|%s|%s|%d|%s|%s|%d|%d|%s|%d|%s|%d"), *M.Name, T.bPresent ? 1 : 0, *T.Source, *T.Kind, *T.ClassName,
+				*T.ObstaclePath, T.bUsed ? 1 : 0, *T.IgnoredCode, *T.IgnoredReason, T.bDetectedClimb ? 1 : 0, RiseCm,
+				*FString::Join(T.Warnings, TEXT(";")), T.bSuggested ? 1 : 0, *T.SuggestionObstaclePath, DetourCm);
+			// Doc 91: what the "Leave by" pill and its lines show.
+			Sig += FString::Printf(TEXT("|%d|%s|%d|%d|%d|%s|%d\n"), T.bJump ? 1 : 0, *T.JumpClass,
+				T.JumpGapCm.IsSet() ? FMath::RoundToInt(T.JumpGapCm.GetValue()) : -1, T.JumpDropCm.IsSet() ? FMath::RoundToInt(T.JumpDropCm.GetValue()) : -1,
+				T.JumpApexCm.IsSet() ? FMath::RoundToInt(T.JumpApexCm.GetValue()) : -1, *FString::Join(T.JumpWarnings, TEXT(";")), T.bStraightOnTop ? 1 : 0);
+		}
+		return Sig;
 	}
 
 	/** A fresh view has no prediction; carry the old one over BY NAME (marked stale) so the tab does not blank between an edit
@@ -470,6 +611,8 @@ namespace
 			Mark.LegSeconds = OldMark->LegSeconds;
 			Mark.LegSource = OldMark->LegSource;
 			Mark.bLegInfeasible = OldMark->bLegInfeasible;
+			Mark.Traversal = OldMark->Traversal;
+			Mark.Traversal.bSuggested = false; // an edit may have just accepted it: never offered again from a stale preview
 			for (FTheatreRouteBeatView& Beat : Mark.Beats)
 			{
 				const FTheatreRouteBeatView* OldBeat = OldMark->Beats.FindByPredicate([&Beat](const FTheatreRouteBeatView& B) { return B.Name == Beat.Name; });
@@ -500,6 +643,7 @@ namespace
 			Mark.LegSeconds.Reset();
 			Mark.LegSource.Reset();
 			Mark.bLegInfeasible = false;
+			Mark.Traversal = FTheatreRouteTraversalPreview();
 			for (FTheatreRouteBeatView& Beat : Mark.Beats)
 			{
 				Beat.Status.Reset();
@@ -524,6 +668,233 @@ namespace
 			N += M.Beats.Num();
 		}
 		return N;
+	}
+
+	// ---------------------------------------------------------------------------------------------------------
+	// traversal marks: the crossing's inputs from the view + the stage (doc 89 lead ruling 2026-10-13, storage option 1)
+	// ---------------------------------------------------------------------------------------------------------
+
+	/** Not a TheatreRouteCrossing code: the tray could not run the crossing at all (Reason says why). */
+	const TCHAR* const RteCodeNotEvaluated = TheatreRouteTraversal::Codes::NotEvaluated;
+
+	// Doc 89a X4: the agent radius, the obstacle box and the stage ground are TheatreRouteTraversal's - ONE reader shared by this tray,
+	// the solve preview and the Route bake. These names stay as the tray's local spelling of the shared functions.
+	double RteAgentRadiusCm()
+	{
+		return TheatreRouteTraversal::ReadAgentRadiusCm();
+	}
+
+	/**
+	 * The obstacle's oriented box from what the stage generated for it NOW: the union of the bounds of every primitive under the
+	 * prim's generated component, measured in that component's own rotation (unit scale; the scale lands in the half extents). The
+	 * crossing itself refuses a tilted box. Refused when the stage folded the prim into a parent (its bounds would include siblings).
+	 */
+	bool RteObstacleBox(const AUsdStageActor& StageActor, const FString& ObstaclePath, TheatreRouteCrossing::FObstacleBox& OutBox, FString& OutError)
+	{
+		return TheatreRouteTraversal::ReadObstacleBox(StageActor, ObstaclePath, OutBox, OutError);
+	}
+
+	/** The stage ground under a point: TheatreGround::TraceStageGround (the single "stage ground" definition), straight down through
+	 *  the obstacle's whole height and well below it. Complex traces, static + dynamic objects - the baker's own parameters. */
+	TheatreRouteCrossing::FGroundQuery RteGroundQuery(UWorld* World, double FromZ, double ToZ)
+	{
+		return TheatreRouteTraversal::MakeStageGroundQuery(World, FromZ, ToZ);
+	}
+
+	// ---- the obstacle pick: ground / building scale, and the auto-find (fix 1, 2026-10-13) --------------------------------------
+	// The lead's run (TheatreEditor.log 2026-10-13 10:26:14): the pick click landed on a canal ground slab, and "Pass by: hurdle over
+	// canal_block__s6_1" was written for a mark standing ON TOP of /world/sc_02/prp/dirtester_1 -> INVALID MARK_NOT_OVER_OBSTACLE.
+
+	/** TWO-WAY DEFAULT. An obstacle whose SMALLER horizontal side is longer than this is ground / building scale: no vault or mantle
+	 *  crosses 10 m of it. The smaller side, NOT "any side" (the brief's example): a long garden wall (20 m x 30 cm) is the canonical
+	 *  vault obstacle and must stay pickable; a slab or a building is long both ways. */
+	constexpr double RteMaxObstacleFootprintCm = 1000.0;
+	/** TWO-WAY DEFAULT. An obstacle whose top is no more than this above the stage ground in front of it is the ground itself (a slab
+	 *  tiled level with its neighbours; 5 cm absorbs tiling seams, far below any traversal clip's height). */
+	constexpr double RteMinObstacleRiseCm = 5.0;
+	/** Auto-find, down probe: from this far above the mark (a Pass by / Arrive by mark stands ON the obstacle's top) ... */
+	constexpr double RteFindUpCm = 50.0;
+	/** ... to this far below it. */
+	constexpr double RteFindDownCm = 300.0;
+	/** Auto-find, horizontal probe (a mark authored beside the face instead of on the top): at this height over the mark, along each
+	 *  leg through the mark, this far either side of it. */
+	constexpr double RteFindProbeHeightCm = 50.0;
+	constexpr double RteFindProbeHalfLengthCm = 100.0;
+
+	enum class ERteObstacleScale : uint8 { Obstacle, GroundScale, Unmeasured };
+
+	/** The scale rule (UTheatreRouteEditService::CheckObstacleScale). Toward = where "in front of it" is (the previous mark); unset =
+	 *  the rise is not judged, only the footprint. */
+	ERteObstacleScale RteObstacleScale(const AUsdStageActor& StageActor, const FString& ObstaclePath, const TOptional<FVector>& Toward, FString& OutWhy)
+	{
+		OutWhy.Reset();
+		TheatreRouteCrossing::FObstacleBox Box;
+		if (!RteObstacleBox(StageActor, ObstaclePath, Box, OutWhy))
+		{
+			return ERteObstacleScale::Unmeasured;
+		}
+		const FString Name = RteLastSegment(ObstaclePath);
+		const FVector H = Box.HalfExtentCm;
+		const double SmallerSideCm = 2.0 * FMath::Min(H.X, H.Y);
+		if (SmallerSideCm > RteMaxObstacleFootprintCm)
+		{
+			OutWhy = FString::Printf(TEXT("%s is ground/building scale, not an obstacle (%.0f x %.0f cm across - more than %.0f m both ways) - click the obstacle itself"),
+				*Name, 2.0 * H.X, 2.0 * H.Y, RteMaxObstacleFootprintCm / 100.0);
+			return ERteObstacleScale::GroundScale;
+		}
+		UWorld* World = StageActor.GetWorld();
+		if (!Toward.IsSet() || !World)
+		{
+			return ERteObstacleScale::Obstacle;
+		}
+		// "In front of it": just outside the box footprint on the side facing Toward (one agent radius past the face), in the box's
+		// own frame so a rotated box is measured square-on.
+		const FVector Centre = Box.BoxToWorld.GetLocation();
+		const FVector DirWorld = FVector(Toward->X - Centre.X, Toward->Y - Centre.Y, 0.0).GetSafeNormal();
+		if (DirWorld.IsNearlyZero())
+		{
+			return ERteObstacleScale::Obstacle;
+		}
+		const FVector DirLocal = Box.BoxToWorld.GetRotation().UnrotateVector(DirWorld);
+		double ToFace = TNumericLimits<double>::Max();
+		if (FMath::Abs(DirLocal.X) > UE_KINDA_SMALL_NUMBER) { ToFace = FMath::Min(ToFace, H.X / FMath::Abs(DirLocal.X)); }
+		if (FMath::Abs(DirLocal.Y) > UE_KINDA_SMALL_NUMBER) { ToFace = FMath::Min(ToFace, H.Y / FMath::Abs(DirLocal.Y)); }
+		if (ToFace == TNumericLimits<double>::Max())
+		{
+			return ERteObstacleScale::Obstacle;
+		}
+		const FVector InFront = Centre + DirWorld * (ToFace + RteAgentRadiusCm());
+		const double TopZ = Centre.Z + H.Z;
+		const double LowZ = FMath::Min(Centre.Z - H.Z, Toward->Z);
+		const TOptional<double> GroundZ = RteGroundQuery(World, TopZ + 200.0, LowZ - 1000.0)(InFront);
+		if (GroundZ.IsSet() && TopZ - GroundZ.GetValue() <= RteMinObstacleRiseCm)
+		{
+			OutWhy = FString::Printf(TEXT("%s is ground/building scale, not an obstacle (its top is %+.1f cm over the ground in front of it) - click the obstacle itself"),
+				*Name, TopZ - GroundZ.GetValue());
+			return ERteObstacleScale::GroundScale;
+		}
+		return ERteObstacleScale::Obstacle;
+	}
+
+	/** The most specific stage prim a hit component was generated from, walking up its attach chain; empty if none. */
+	FString RteHitPrimPath(const AUsdStageActor& StageActor, const UPrimitiveComponent* Hit)
+	{
+		for (const USceneComponent* C = Hit; C; C = C->GetAttachParent())
+		{
+			const FString Path = StageActor.GetSourcePrimPath(C);
+			if (!Path.IsEmpty())
+			{
+				return Path;
+			}
+			if (C == StageActor.GetRootComponent())
+			{
+				break;
+			}
+		}
+		return FString();
+	}
+
+	/** The crossing's input for a traversal of Kind over ObstaclePath at View.Marks[MarkIndex]. False + OutWhyNot when it cannot be
+	 *  formed (START, a missing location, an unknown kind, no stage, no obstacle bounds). No stored pin is set here. */
+	bool RteCrossingInput(const FTheatreRouteTakeView& View, int32 MarkIndex, const FString& Kind, const FString& ObstaclePath,
+		const AUsdStageActor* StageActor, TheatreRouteCrossing::FCrossingInput& OutIn, FString& OutWhyNot)
+	{
+		if (!View.Marks.IsValidIndex(MarkIndex) || MarkIndex == 0)
+		{
+			OutWhyNot = TEXT("the START mark has no leg into it, so nothing is passed or climbed on the way to it");
+			return false;
+		}
+		const FTheatreRouteMarkView& Mark = View.Marks[MarkIndex];
+		const FTheatreRouteMarkView& Prev = View.Marks[MarkIndex - 1];
+		if (!Mark.bHasLocation || !Prev.bHasLocation)
+		{
+			OutWhyNot = FString::Printf(TEXT("%s or the mark before it has no location"), *Mark.Name);
+			return false;
+		}
+		TOptional<FVector> Next;
+		if (View.Marks.IsValidIndex(MarkIndex + 1) && View.Marks[MarkIndex + 1].bHasLocation)
+		{
+			Next = View.Marks[MarkIndex + 1].Location;
+		}
+		// The shared input (doc 89a X4): the same obstacle box, ground query and agent radius the preview and the bake use.
+		return TheatreRouteTraversal::MakeCrossingInput(StageActor, Prev.Location, Mark.Location, Next, Kind, ObstaclePath, OutIn, OutWhyNot);
+	}
+
+	/** Rule 4 ran (the height is known) for every code from NOT_AN_OBSTACLE on; rules 1-3 and rule 4's NO_GROUND come first. */
+	bool RteHeightKnown(const TheatreRouteCrossing::FCrossingGeometry& G)
+	{
+		return TheatreRouteTraversal::HeightKnown(G);
+	}
+
+	/** The gait the traversal clip is chosen for: the leg's authored walk / run, else the preview's resolved gait for "auto", else
+	 *  walk. (Only consulted once beat_clips.json lists traversal clips; the list's own "any" rows are the selection's fallback.) */
+	FString RteTraversalGait(const FTheatreRouteMarkView& Mark)
+	{
+		if (Mark.Gait == TEXT("walk") || Mark.Gait == TEXT("run"))
+		{
+			return Mark.Gait;
+		}
+		if (!Mark.LegResolvedGait.IsEmpty())
+		{
+			return Mark.LegResolvedGait;
+		}
+		return TEXT("walk");
+	}
+
+	/** UTheatreRouteEditService::ComputeTraversalPin's rule (see the header) on ANY view - the current one, or the view an edit is
+	 *  about to produce (a drag's new location, a deleted mark), so a re-pin can travel in the same edit. */
+	bool RteComputePin(const FTheatreRouteTakeView& View, const FString& MarkName, const FString& Kind, const FString& ObstaclePath,
+		const AUsdStageActor* StageActor, FVector& OutPoint, FVector& OutDirection, FTheatreRouteTraversalCheck& OutCheck, FString& OutError)
+	{
+		namespace RC = TheatreRouteCrossing;
+		OutCheck = FTheatreRouteTraversalCheck();
+		OutCheck.Code = RteCodeNotEvaluated;
+		OutError.Reset();
+		const int32 MarkIndex = View.Marks.IndexOfByPredicate([&MarkName](const FTheatreRouteMarkView& M) { return M.Name == MarkName; });
+		if (MarkIndex <= 0)
+		{
+			OutError = MarkIndex == 0 ? FString(TEXT("the START mark has no leg into it; a traversal goes on a later mark"))
+				: FString::Printf(TEXT("mark %s is not in the selected take"), *MarkName);
+			return false;
+		}
+		const FTheatreRouteMarkView& Mark = View.Marks[MarkIndex];
+		const FTheatreRouteMarkView& Prev = View.Marks[MarkIndex - 1];
+		if (!Mark.bHasLocation || !Prev.bHasLocation)
+		{
+			OutError = FString::Printf(TEXT("%s or the mark before it has no location"), *MarkName);
+			return false;
+		}
+		const FVector Approach(Mark.Location.X - Prev.Location.X, Mark.Location.Y - Prev.Location.Y, 0.0);
+		if (Approach.Size() < 1.0)
+		{
+			OutError = FString::Printf(TEXT("%s and the mark before it are in the same place - there is no approach to pass or climb from"), *MarkName);
+			return false;
+		}
+		// The fallback pin (used only when the crossing cannot name the entered face yet): the mark itself and the straight approach.
+		// It is never trusted silently - TheatreRouteCrossing compares a stored pin with what the marks give and reads a mismatch as
+		// PIN_STALE, so this placeholder is INVALID until the marks are fixed and the option is chosen again.
+		OutPoint = Mark.Location;
+		OutDirection = Approach.GetSafeNormal();
+
+		RC::FCrossingInput In;
+		FString WhyNot;
+		if (!RteCrossingInput(View, MarkIndex, Kind, ObstaclePath, StageActor, In, WhyNot))
+		{
+			OutCheck.Reason = WhyNot;
+			return true;
+		}
+		const RC::FCrossingGeometry G = RC::ResolveCrossingGeometry(In);
+		OutCheck.bEvaluated = true;
+		OutCheck.Code = G.Code;
+		OutCheck.Reason = G.Reason;
+		OutCheck.bGeometryValid = G.bValid;
+		if (!G.PinDirection.IsNearlyZero())
+		{
+			// Rules 1-3 passed: exactly the two values the crossing says to store.
+			OutPoint = G.PinPoint;
+			OutDirection = G.PinDirection;
+		}
+		return true;
 	}
 
 	// ---------------------------------------------------------------------------------------------------------
@@ -655,6 +1026,12 @@ void UTheatreRouteEditService::ObservedChanged()
 
 	if (ObservedPrim.IsEmpty())
 	{
+		// The observing session ended (the tray is gone): the next one re-reads the kind registry, so an edit to
+		// direction_kinds.json shows up on the next choreoGRAPH entry without an editor restart.
+		bEventKindsLoaded = false;
+		bEventKindsQueued = false;
+		EventKinds.Reset();
+		EventKindsError.Reset();
 		DestroyHandles();
 		DrawLines();
 		if (TickHandle.IsValid())
@@ -680,7 +1057,102 @@ void UTheatreRouteEditService::ObservedChanged()
 		});
 		ChooseTakeForObservedPrim();
 	}
+	if (!bEventKindsLoaded)
+	{
+		bEventKindsQueued = true;
+	}
 	bViewDirty = true;
+}
+
+namespace TheatreRouteChoice
+{
+	FString Pick(const TArray<FCandidate>& Takes, const FString* Remembered)
+	{
+		if (Remembered)
+		{
+			for (const FCandidate& T : Takes)
+			{
+				if (T.TakePath == *Remembered)
+				{
+					return *Remembered;
+				}
+			}
+		}
+		// Prefer the take that is the prim's active one, then any readable take, then whatever exists (a hard state shows its reason).
+		for (const FCandidate& T : Takes)
+		{
+			if (T.bActive && !T.bHard)
+			{
+				return T.TakePath;
+			}
+		}
+		for (const FCandidate& T : Takes)
+		{
+			if (!T.bHard)
+			{
+				return T.TakePath;
+			}
+		}
+		return Takes.Num() > 0 ? Takes[0].TakePath : FString();
+	}
+
+	FString ResolvePinned(TMap<FString, FString>& Pins, const FString& Prim, const TArray<FCandidate>& Takes)
+	{
+		const FString Chosen = Pick(Takes, Pins.Find(Prim));
+		if (!Chosen.IsEmpty())
+		{
+			Pins.Add(Prim, Chosen);
+		}
+		return Chosen;
+	}
+
+	FString ResolveChoice(const TMap<FString, FString>& UserPicks, const TMap<FString, FString>& PreviewPins, const FString& Prim,
+		const TArray<FCandidate>& Takes, TFunctionRef<bool(const FString& TakePath)> HasShownPreview)
+	{
+		if (const FString* Pin = PreviewPins.Find(Prim))
+		{
+			const bool bExists = Takes.ContainsByPredicate([Pin](const FCandidate& T) { return T.TakePath == *Pin; });
+			if (bExists && HasShownPreview(*Pin))
+			{
+				return *Pin;
+			}
+		}
+		return Pick(Takes, UserPicks.Find(Prim));
+	}
+}
+
+/** The projection's takes of a prim as choice candidates (the one rule the tray, the bar's rows, Play and Record share). */
+static TArray<TheatreRouteChoice::FCandidate> RouteChoiceCandidates(const TArray<UTheatreRouteTake*>& Takes)
+{
+	TArray<TheatreRouteChoice::FCandidate> Out;
+	for (const UTheatreRouteTake* T : Takes)
+	{
+		TheatreRouteChoice::FCandidate C;
+		C.TakePath = T->GetTakePath();
+		C.bActive = T->IsActiveDerived();
+		C.bHard = T->IsHardState();
+		Out.Add(MoveTemp(C));
+	}
+	return Out;
+}
+
+FString UTheatreRouteEditService::GetChosenTakeForPrim(const UTheatreShots* Shot, const FString& PrimPath) const
+{
+	if (!Shot || PrimPath.IsEmpty())
+	{
+		return FString();
+	}
+	const UTheatreGenAnimBaker* Baker = GEditor ? GEditor->GetEditorSubsystem<UTheatreGenAnimBaker>() : nullptr;
+	return TheatreRouteChoice::ResolveChoice(SelectedTakeByPrim, PreviewPinByPrim, PrimPath, RouteChoiceCandidates(Shot->GetRouteTakesForPrim(PrimPath)),
+		[Baker](const FString& TakePath) { return Baker && Baker->HasRoutePreview(TakePath); });
+}
+
+void UTheatreRouteEditService::PinTakeForPreview(const FString& PrimPath, const FString& TakePath)
+{
+	if (!PrimPath.IsEmpty() && !TakePath.IsEmpty())
+	{
+		PreviewPinByPrim.Add(PrimPath, TakePath);
+	}
 }
 
 void UTheatreRouteEditService::ChooseTakeForObservedPrim()
@@ -688,45 +1160,8 @@ void UTheatreRouteEditService::ChooseTakeForObservedPrim()
 	UTheatreShots* Shot = BoundShot.Get();
 	const TArray<UTheatreRouteTake*> Takes = Shot ? Shot->GetRouteTakesForPrim(ObservedPrim) : TArray<UTheatreRouteTake*>();
 
-	FString Chosen;
-	if (const FString* Remembered = SelectedTakeByPrim.Find(ObservedPrim))
-	{
-		for (const UTheatreRouteTake* T : Takes)
-		{
-			if (T->GetTakePath() == *Remembered)
-			{
-				Chosen = *Remembered;
-				break;
-			}
-		}
-	}
-	if (Chosen.IsEmpty())
-	{
-		// Prefer the take that is the prim's active one, then any readable take, then whatever exists (a hard state shows its reason).
-		for (const UTheatreRouteTake* T : Takes)
-		{
-			if (T->IsActiveDerived() && !T->IsHardState())
-			{
-				Chosen = T->GetTakePath();
-				break;
-			}
-		}
-		if (Chosen.IsEmpty())
-		{
-			for (const UTheatreRouteTake* T : Takes)
-			{
-				if (!T->IsHardState())
-				{
-					Chosen = T->GetTakePath();
-					break;
-				}
-			}
-		}
-		if (Chosen.IsEmpty() && Takes.Num() > 0)
-		{
-			Chosen = Takes[0]->GetTakePath();
-		}
-	}
+	// Doc 92: pinned like every other prim's choice (the tray pinned its observed prim already, below - same map, same rule).
+	const FString Chosen = TheatreRouteChoice::Pick(RouteChoiceCandidates(Takes), SelectedTakeByPrim.Find(ObservedPrim));
 
 	TakeChoicesSig = FString();
 	for (const UTheatreRouteTake* T : Takes)
@@ -768,8 +1203,10 @@ TArray<FTheatreRouteTakeChoice> UTheatreRouteEditService::GetTakeChoices() const
 		FTheatreRouteTakeChoice Choice;
 		Choice.TakePath = T->GetTakePath();
 		Choice.Label = T->GetDisplayName().IsEmpty() ? RteLastSegment(T->GetTakePath()) : T->GetDisplayName();
-		Choice.State = T->GetStateString();
+		Choice.State = T->GetBadgeText(); // the state string, or BAKE CODE CHANGED / SOLVER CHANGED for an out-of-date bake
 		Choice.bCharacter = T->GetBody() == ETheatreRouteBody::Character;
+		Choice.bReadableInvalid = T->IsReadableInvalid();
+		Choice.Reason = T->GetReason();
 		Out.Add(MoveTemp(Choice));
 	}
 	return Out;
@@ -980,6 +1417,303 @@ void UTheatreRouteEditService::ReloadNow()
 	SchedulePreview();
 }
 
+void UTheatreRouteEditService::LoadEventKindsNow()
+{
+	check(GUndo == nullptr && !GIsTransacting);
+	TSharedPtr<FJsonValue> Result;
+	FString PyError;
+	const bool bOk = TheatreGenAnim::CallPython(TEXT("querylib.list_direction_kinds"), MakeShared<FJsonObject>(), Result, PyError);
+	EventKinds.Reset();
+	EventKindsError.Reset();
+	bEventKindsLoaded = true; // loaded or failed: either way the menu says so; no retry loop
+
+	const TSharedPtr<FJsonObject> Root = bOk ? RteAsObject(Result) : nullptr;
+	const TArray<TSharedPtr<FJsonValue>>* Rows = nullptr;
+	if (!Root.IsValid() || !Root->TryGetArrayField(TEXT("events"), Rows) || !Rows)
+	{
+		EventKindsError = bOk ? FString(TEXT("the kind registry returned no events section")) : RteExtractRefusal(PyError);
+		UE_LOG(LogTheatreRouteEdit, Warning, TEXT("route edit: cannot read the leg-event kinds: %s"), *EventKindsError);
+		return;
+	}
+	for (const TSharedPtr<FJsonValue>& RV : *Rows)
+	{
+		const TSharedPtr<FJsonObject> R = RteAsObject(RV);
+		if (!R.IsValid())
+		{
+			continue;
+		}
+		FTheatreRouteEventKind Kind;
+		Kind.Kind = RteStr(R, TEXT("kind"));
+		if (Kind.Kind.IsEmpty())
+		{
+			continue;
+		}
+		bool bFlag = false;
+		Kind.bAvailable = !R->TryGetBoolField(TEXT("available"), bFlag) || bFlag;
+		Kind.DisabledReason = RteStr(R, TEXT("disabled_reason"));
+		bFlag = false;
+		Kind.bBakeable = R->TryGetBoolField(TEXT("bakeable"), bFlag) && bFlag;
+		Kind.BakeNote = RteStr(R, TEXT("bake_note"));
+		EventKinds.Add(MoveTemp(Kind));
+	}
+	UE_LOG(LogTheatreRouteEdit, Log, TEXT("route edit: %d leg-event kind(s) from the registry"), EventKinds.Num());
+}
+
+bool UTheatreRouteEditService::IsPrimOnStage(const FString& PrimPath) const
+{
+	if (!PrimPath.StartsWith(TEXT("/")))
+	{
+		return false;
+	}
+	const UTheatreShots* Shot = BoundShot.Get();
+	const AUsdStageActor* StageActor = Shot ? Shot->GetUsdStageActor().Get() : nullptr;
+	if (!StageActor)
+	{
+		return false;
+	}
+	const UE::FUsdStage& Stage = StageActor->GetUsdStage();
+	if (!Stage)
+	{
+		return false;
+	}
+	const UE::FUsdPrim Prim = Stage.GetPrimAtPath(UE::FSdfPath(*PrimPath));
+	return Prim.IsValid() && Prim.IsActive();
+}
+
+FTheatreRouteTraversalCheck UTheatreRouteEditService::CheckTraversal(const FString& MarkName) const
+{
+	namespace RC = TheatreRouteCrossing;
+	FTheatreRouteTraversalCheck Out;
+	Out.Code = RteCodeNotEvaluated;
+	const int32 MarkIndex = View.Marks.IndexOfByPredicate([&MarkName](const FTheatreRouteMarkView& M) { return M.Name == MarkName; });
+	if (MarkIndex == INDEX_NONE || View.Marks[MarkIndex].Events.Num() != 1)
+	{
+		Out.Reason = TEXT("this mark has no single traversal to check");
+		return Out;
+	}
+	const FTheatreRouteMarkView& Mark = View.Marks[MarkIndex];
+	const FTheatreRouteEventView& Event = Mark.Events[0];
+
+	if (Event.Kind == TEXT("jump"))
+	{
+		// Doc 91: a jump has no obstacle and no crossing - the solve preview plans and judges it (marks[].traversal.jump); its verdict
+		// is the card's "Leave by" line, not this check's.
+		Out.Reason = Mark.Traversal.bJump && !Mark.Traversal.bUsed && !Mark.Traversal.IgnoredReason.IsEmpty()
+			? Mark.Traversal.IgnoredReason : FString(TEXT("a jump is judged by the solve preview"));
+		Out.ClassName = Mark.Traversal.JumpClass;
+		return Out;
+	}
+
+	if (!Event.bPinned || !Event.CrossPoint.IsSet() || !Event.CrossDirection.IsSet())
+	{
+		// Written by the earlier "+ Event" menu: its crossing was left to a planner that never existed. Not judged here - judging it
+		// would compare against a pin that was never written.
+		Out.Reason = TEXT("not pinned (written by the earlier + Event menu): choose the option again to re-pick and pin it");
+		return Out;
+	}
+
+	const UTheatreShots* Shot = BoundShot.Get();
+	const AUsdStageActor* StageActor = Shot ? Shot->GetUsdStageActor().Get() : nullptr;
+	RC::FCrossingInput In;
+	FString WhyNot;
+	if (!RteCrossingInput(View, MarkIndex, Event.Kind, Event.ObstaclePath, StageActor, In, WhyNot))
+	{
+		Out.Reason = WhyNot;
+		return Out;
+	}
+	In.StoredPinPoint = Event.CrossPoint;
+	In.StoredPinDirection = Event.CrossDirection;
+
+	// Doc 89a X4: the ONE resolver the preview and the bake run (geometry -> clip by gait -> facts -> take-off / landing).
+	const TheatreRouteTraversal::FResolvedTraversal R = TheatreRouteTraversal::ResolveTraversal(In, Event.Variant, RteTraversalGait(Mark),
+		TheatreRouteTraversal::ContinuesFromTop(In.Next.IsSet(), Mark.Beats.Num()));
+	const RC::FCrossingGeometry& G = R.Geometry;
+	Out.bEvaluated = true;
+	if (RteHeightKnown(G))
+	{
+		Out.HeightCm = G.HeightCm;
+		if (G.Code != RC::Codes::NotAnObstacle)
+		{
+			Out.ClassName = RC::TraversalClassName(G.Class);
+		}
+	}
+	// Size bands are guidelines (lead 2026-10-13): warnings, shown even when a later rule fails.
+	Out.Warnings = R.Warnings;
+	Out.bGeometryValid = R.bGeometryValid;
+	Out.bValid = R.bValid;
+	Out.Code = R.bValid ? FString() : R.Code;
+	Out.Reason = R.bValid ? FString() : R.Reason;
+	return Out;
+}
+
+bool UTheatreRouteEditService::ComputeTraversalPin(const FString& MarkName, const FString& Kind, const FString& ObstaclePath, FVector& OutPoint,
+	FVector& OutDirection, FTheatreRouteTraversalCheck& OutCheck, FString& OutError) const
+{
+	const UTheatreShots* Shot = BoundShot.Get();
+	return RteComputePin(View, MarkName, Kind, ObstaclePath, Shot ? Shot->GetUsdStageActor().Get() : nullptr, OutPoint, OutDirection, OutCheck, OutError);
+}
+
+bool UTheatreRouteEditService::CheckObstacleScale(const FString& MarkName, const FString& ObstaclePath, FString& OutWhyNot) const
+{
+	OutWhyNot.Reset();
+	const UTheatreShots* Shot = BoundShot.Get();
+	const AUsdStageActor* StageActor = Shot ? Shot->GetUsdStageActor().Get() : nullptr;
+	if (!StageActor)
+	{
+		return true; // nothing to measure against; the crossing check says "no stage is open"
+	}
+	TOptional<FVector> Toward;
+	const int32 MarkIndex = View.Marks.IndexOfByPredicate([&MarkName](const FTheatreRouteMarkView& M) { return M.Name == MarkName; });
+	if (MarkIndex > 0 && View.Marks[MarkIndex - 1].bHasLocation)
+	{
+		Toward = View.Marks[MarkIndex - 1].Location;
+	}
+	FString Why;
+	const ERteObstacleScale Scale = RteObstacleScale(*StageActor, ObstaclePath, Toward, Why);
+	if (Scale == ERteObstacleScale::GroundScale)
+	{
+		OutWhyNot = Why;
+		UE_LOG(LogTheatreRouteEdit, Log, TEXT("route edit: obstacle pick for %s REFUSED %s: %s"), *MarkName, *ObstaclePath, *Why);
+		return false;
+	}
+	return true;
+}
+
+bool UTheatreRouteEditService::FindObstacleAtMark(const FString& MarkName, const TFunctionRef<FString(const FString&)>& ResolveObstacle,
+	FString& OutObstaclePath, FString& OutHow, TArray<FString>& OutRejected) const
+{
+	OutObstaclePath.Reset();
+	OutHow.Reset();
+	OutRejected.Reset();
+	const UTheatreShots* Shot = BoundShot.Get();
+	const AUsdStageActor* StageActor = Shot ? Shot->GetUsdStageActor().Get() : nullptr;
+	UWorld* World = StageActor ? StageActor->GetWorld() : nullptr;
+	const int32 MarkIndex = View.Marks.IndexOfByPredicate([&MarkName](const FTheatreRouteMarkView& M) { return M.Name == MarkName; });
+	if (!World || MarkIndex == INDEX_NONE || !View.Marks[MarkIndex].bHasLocation)
+	{
+		UE_LOG(LogTheatreRouteEdit, Log, TEXT("route edit: obstacle auto-find for %s not run (%s)"), *MarkName,
+			!World ? TEXT("no stage world") : TEXT("the mark has no location"));
+		return false;
+	}
+	const FVector Mark = View.Marks[MarkIndex].Location;
+	TOptional<FVector> Toward;
+	if (MarkIndex > 0 && View.Marks[MarkIndex - 1].bHasLocation)
+	{
+		Toward = View.Marks[MarkIndex - 1].Location;
+	}
+
+	// The probes, in the order they are trusted: straight down first (the mark is ON the obstacle), then along each leg.
+	struct FProbe { FVector Start; FVector End; FString Name; };
+	TArray<FProbe> Probes;
+	Probes.Add({ Mark + FVector(0.0, 0.0, RteFindUpCm), Mark - FVector(0.0, 0.0, RteFindDownCm),
+		FString::Printf(TEXT("the down trace from %.0f cm above the mark"), RteFindUpCm) });
+	auto AddLegProbe = [&](const FVector& Other, const TCHAR* Which)
+	{
+		const FVector Dir = FVector(Mark.X - Other.X, Mark.Y - Other.Y, 0.0).GetSafeNormal();
+		if (!Dir.IsNearlyZero())
+		{
+			const FVector At = Mark + FVector(0.0, 0.0, RteFindProbeHeightCm);
+			Probes.Add({ At - Dir * RteFindProbeHalfLengthCm, At + Dir * RteFindProbeHalfLengthCm,
+				FString::Printf(TEXT("the %s-leg probe %.0f cm over the mark"), Which, RteFindProbeHeightCm) });
+		}
+	};
+	if (Toward.IsSet())
+	{
+		AddLegProbe(Toward.GetValue(), TEXT("incoming"));
+	}
+	if (View.Marks.IsValidIndex(MarkIndex + 1) && View.Marks[MarkIndex + 1].bHasLocation)
+	{
+		AddLegProbe(View.Marks[MarkIndex + 1].Location, TEXT("outgoing"));
+	}
+
+	FCollisionObjectQueryParams ObjectParams;
+	ObjectParams.AddObjectTypesToQuery(ECC_WorldStatic);
+	ObjectParams.AddObjectTypesToQuery(ECC_WorldDynamic);
+	FCollisionQueryParams QueryParams(SCENE_QUERY_STAT(TheatreRouteObstacleFind), /*bTraceComplex*/ true);
+	TSet<FString> Seen;
+	for (const FProbe& Probe : Probes)
+	{
+		TArray<FHitResult> Hits;
+		World->LineTraceMultiByObjectType(Hits, Probe.Start, Probe.End, ObjectParams, QueryParams);
+		for (const FHitResult& Hit : Hits)
+		{
+			// The single "stage ground" definition: stage prims only - never a character, a ghost or an editor helper.
+			if (!Hit.bBlockingHit || !TheatreGround::IsStageGround(Hit))
+			{
+				continue;
+			}
+			const FString Obstacle = ResolveObstacle(RteHitPrimPath(*StageActor, Hit.GetComponent()));
+			if (Obstacle.IsEmpty() || Seen.Contains(Obstacle))
+			{
+				continue;
+			}
+			Seen.Add(Obstacle);
+			FString Why;
+			const ERteObstacleScale Scale = RteObstacleScale(*StageActor, Obstacle, Toward, Why);
+			if (Scale != ERteObstacleScale::Obstacle)
+			{
+				OutRejected.Add(FString::Printf(TEXT("%s: %s"), *Obstacle, Scale == ERteObstacleScale::Unmeasured ? *FString::Printf(TEXT("bounds not measurable (%s)"), *Why) : *Why));
+				continue;
+			}
+			OutObstaclePath = Obstacle;
+			OutHow = FString::Printf(TEXT("found by %s (hit %s at Z %.1f, %.1f cm from the mark)"), *Probe.Name, *GetNameSafe(Hit.GetComponent()),
+				Hit.ImpactPoint.Z, FVector::Dist(Hit.ImpactPoint, Mark));
+			UE_LOG(LogTheatreRouteEdit, Log, TEXT("route edit: obstacle auto-find for %s at %s -> %s, %s%s%s"), *MarkName, *Mark.ToString(), *Obstacle, *OutHow,
+				OutRejected.Num() ? TEXT("; passed over: ") : TEXT(""), *FString::Join(OutRejected, TEXT("; ")));
+			return true;
+		}
+	}
+	UE_LOG(LogTheatreRouteEdit, Log, TEXT("route edit: obstacle auto-find for %s at %s found nothing that qualifies (%d probe(s))%s%s - falling back to the click pick"),
+		*MarkName, *Mark.ToString(), Probes.Num(), OutRejected.Num() ? TEXT("; refused: ") : TEXT(""), *FString::Join(OutRejected, TEXT("; ")));
+	return false;
+}
+
+void UTheatreRouteEditService::AppendRepinSteps(const FTheatreRouteTakeView& After, const TArray<FString>& MarkNames, TArray<FTheatreRouteEditStep>& InOutSteps) const
+{
+	const UTheatreShots* Shot = BoundShot.Get();
+	const AUsdStageActor* StageActor = Shot ? Shot->GetUsdStageActor().Get() : nullptr;
+	for (const FString& MarkName : MarkNames)
+	{
+		const FTheatreRouteMarkView* Mark = After.FindMark(MarkName);
+		if (!Mark || Mark->Events.Num() != 1)
+		{
+			continue;
+		}
+		const FTheatreRouteEventView& Event = Mark->Events[0];
+		if (!Event.bPinned || !Event.CrossPoint.IsSet() || !Event.CrossDirection.IsSet())
+		{
+			continue; // legacy unpinned: read-only until the director re-picks it; never silently converted by a drag
+		}
+		FVector Point = FVector::ZeroVector;
+		FVector Direction = FVector::ZeroVector;
+		FTheatreRouteTraversalCheck Check;
+		FString Error;
+		if (!RteComputePin(After, MarkName, Event.Kind, Event.ObstaclePath, StageActor, Point, Direction, Check, Error))
+		{
+			// No pin can be formed (e.g. the two marks now coincide): the stored one stays and the card reads it PIN_STALE.
+			UE_LOG(LogTheatreRouteEdit, Log, TEXT("route edit: traversal %s of %s not re-pinned: %s"), *Event.Name, *MarkName, *Error);
+			continue;
+		}
+		if (FVector::Dist(Point, *Event.CrossPoint) < 0.01 && (Direction - *Event.CrossDirection).Size() < 1e-6)
+		{
+			continue; // already current
+		}
+		const TSharedRef<FJsonObject> Kw = MakeShared<FJsonObject>();
+		Kw->SetStringField(TEXT("mark_name"), MarkName);
+		Kw->SetStringField(TEXT("event_name"), Event.Name);
+		Kw->SetArrayField(TEXT("cross_point"), TArray<TSharedPtr<FJsonValue>>{
+			MakeShared<FJsonValueNumber>(Point.X), MakeShared<FJsonValueNumber>(Point.Y), MakeShared<FJsonValueNumber>(Point.Z) });
+		Kw->SetArrayField(TEXT("cross_direction"), TArray<TSharedPtr<FJsonValue>>{
+			MakeShared<FJsonValueNumber>(Direction.X), MakeShared<FJsonValueNumber>(Direction.Y), MakeShared<FJsonValueNumber>(0.0) });
+		FTheatreRouteEditStep Step;
+		Step.Cmd = TEXT("animlib.set_route_event");
+		Step.Kwargs = Kw;
+		InOutSteps.Add(MoveTemp(Step));
+		UE_LOG(LogTheatreRouteEdit, Log, TEXT("route edit: re-pinning traversal %s of %s in the same edit (%s)"), *Event.Name, *MarkName,
+			Check.bEvaluated ? (Check.Code.IsEmpty() ? TEXT("crossing ok") : *Check.Code) : TEXT("crossing not evaluated"));
+	}
+}
+
 void UTheatreRouteEditService::HandleRestored(const FString& ShotKeyAtRecord)
 {
 	// The undo step's closure already refreshed the projection. A restore returns no take view: ONE get_route_take.
@@ -1072,13 +1806,18 @@ void UTheatreRouteEditService::RunPreview()
 		{
 			const FString Message = RteExtractRefusal(PyError);
 			UE_LOG(LogTheatreRouteEdit, Warning, TEXT("route edit: preview of %s failed (%.0f ms): %s"), *TakePath, Ms, *Message);
+			const FString OldTraversals = RteTraversalSignature(Self->View);
 			RteClearPreview(Self->View);
+			Self->bViewDirty |= OldTraversals != RteTraversalSignature(Self->View);
 			Self->View.PreviewMessage = FString::Printf(TEXT("Path prediction unavailable: %s"), *Message);
 			Self->DrawLines();
 			Self->OnPreviewChanged.Broadcast();
 			return;
 		}
+		// The traversal pill and lines are built, not bound: when what they say changed, the tab rebuilds (next tick, like any view change).
+		const FString OldTraversals = RteTraversalSignature(Self->View);
 		Self->MergePreview(Root);
+		Self->bViewDirty |= OldTraversals != RteTraversalSignature(Self->View);
 		UE_LOG(LogTheatreRouteEdit, Log, TEXT("route edit: preview of %s: %s, %.1f s total, %d mark(s) (%.0f ms)"),
 			*TakePath, Self->View.bPreviewOk ? TEXT("ok") : TEXT("solve failed"), Self->View.PredictedTotalSeconds, Self->View.Marks.Num(), Ms);
 		Self->DrawLines();
@@ -1130,6 +1869,11 @@ void UTheatreRouteEditService::MergePreview(const TSharedPtr<FJsonObject>& Root)
 			}
 			Mark->ArriveSeconds = RteNum(M, TEXT("predicted_arrive_seconds"));
 			Mark->LeaveSeconds = RteNum(M, TEXT("predicted_leave_seconds"));
+			const TSharedPtr<FJsonObject>* TraversalField = nullptr;
+			if (M->TryGetObjectField(TEXT("traversal"), TraversalField) && TraversalField)
+			{
+				RteParseTraversalPreview(*TraversalField, Mark->Traversal);
+			}
 			const TArray<TSharedPtr<FJsonValue>>* Caveats = nullptr;
 			if (M->TryGetArrayField(TEXT("arrive_caveats"), Caveats) && Caveats)
 			{
@@ -1204,6 +1948,18 @@ void UTheatreRouteEditService::MergePreview(const TSharedPtr<FJsonObject>& Root)
 
 void UTheatreRouteEditService::SubmitEdit(const FString& Cmd, const TSharedRef<FJsonObject>& Kwargs, const FText& Label)
 {
+	FTheatreRouteEditStep Step;
+	Step.Cmd = Cmd;
+	Step.Kwargs = Kwargs;
+	SubmitSteps({ Step }, Label);
+}
+
+void UTheatreRouteEditService::SubmitSteps(const TArray<FTheatreRouteEditStep>& Steps, const FText& Label)
+{
+	if (Steps.Num() == 0)
+	{
+		return;
+	}
 	FString LockedWhy;
 	if (TheatreGenAnim::Edit::IsLocked(&LockedWhy))
 	{
@@ -1219,14 +1975,29 @@ void UTheatreRouteEditService::SubmitEdit(const FString& Cmd, const TSharedRef<F
 		SetRefusal(TEXT("Cannot edit: no shot is open."));
 		return;
 	}
-	if (!Kwargs->HasField(TEXT("take_path")) && Cmd != TEXT("animlib.create_route_take"))
+	for (const FTheatreRouteEditStep& Step : Steps)
 	{
-		if (SelectedTakePath.IsEmpty())
+		if (!Step.Kwargs.IsValid())
 		{
-			SetRefusal(TEXT("Cannot edit: no Route take is selected."));
+			SetRefusal(FString::Printf(TEXT("internal: the edit step %s has no arguments; nothing was written."), *Step.Cmd));
 			return;
 		}
-		Kwargs->SetStringField(TEXT("take_path"), SelectedTakePath);
+		if (!Step.Kwargs->HasField(TEXT("take_path")) && Step.Cmd != TEXT("animlib.create_route_take"))
+		{
+			if (SelectedTakePath.IsEmpty())
+			{
+				SetRefusal(TEXT("Cannot edit: no Route take is selected."));
+				return;
+			}
+			Step.Kwargs->SetStringField(TEXT("take_path"), SelectedTakePath);
+		}
+	}
+	// The response's cmd / result are the LAST step's (apply_manual_route_edit); the log names every step.
+	const FString Cmd = Steps.Last().Cmd;
+	FString CmdLog;
+	for (const FTheatreRouteEditStep& Step : Steps)
+	{
+		CmdLog += (CmdLog.IsEmpty() ? TEXT("") : TEXT(" + ")) + Step.Cmd;
 	}
 
 	const FString Key = RteShotKey(SubmitStagePath, SubmitShotId);
@@ -1236,7 +2007,7 @@ void UTheatreRouteEditService::SubmitEdit(const FString& Cmd, const TSharedRef<F
 	bViewDirty = true;
 
 	TWeakObjectPtr<UTheatreRouteEditService> WeakThis(this);
-	TheatreGenAnim::Edit::RunOutsideTransaction([WeakThis, Cmd, Kwargs, LabelString, Key](bool bWasDeferred)
+	TheatreGenAnim::Edit::RunOutsideTransaction([WeakThis, Steps, Cmd, CmdLog, LabelString, Key](bool bWasDeferred)
 	{
 		UTheatreRouteEditService* Self = WeakThis.Get();
 		if (!Self)
@@ -1260,8 +2031,25 @@ void UTheatreRouteEditService::SubmitEdit(const FString& Cmd, const TSharedRef<F
 		const TSharedRef<FJsonObject> Payload = MakeShared<FJsonObject>();
 		Payload->SetStringField(TEXT("stage_path"), StagePath);
 		Payload->SetStringField(TEXT("shot"), ShotId);
-		Payload->SetStringField(TEXT("cmd"), Cmd);
-		Payload->SetObjectField(TEXT("kwargs"), Kwargs);
+		if (Steps.Num() == 1)
+		{
+			// One atomic: the original cmd / kwargs wire shape, unchanged.
+			Payload->SetStringField(TEXT("cmd"), Cmd);
+			Payload->SetObjectField(TEXT("kwargs"), Steps[0].Kwargs);
+		}
+		else
+		{
+			// Several: ONE capture, all-or-nothing, ONE layers diff -> ONE undo step below.
+			TArray<TSharedPtr<FJsonValue>> StepValues;
+			for (const FTheatreRouteEditStep& Step : Steps)
+			{
+				const TSharedRef<FJsonObject> Entry = MakeShared<FJsonObject>();
+				Entry->SetStringField(TEXT("cmd"), Step.Cmd);
+				Entry->SetObjectField(TEXT("kwargs"), Step.Kwargs);
+				StepValues.Add(MakeShared<FJsonValueObject>(Entry));
+			}
+			Payload->SetArrayField(TEXT("steps"), StepValues);
+		}
 
 		check(GUndo == nullptr && !GIsTransacting);
 		const double T0 = FPlatformTime::Seconds();
@@ -1276,7 +2064,7 @@ void UTheatreRouteEditService::SubmitEdit(const FString& Cmd, const TSharedRef<F
 			// REFUSED (or failed): the atomic raised, apply_manual_route_edit rolled the layers back exactly, nothing changed.
 			// The message is Python's own - shown inline in the tab and as a toast, never swallowed.
 			const FString Message = bOk ? FString(TEXT("the edit returned no result")) : RteExtractRefusal(PyError);
-			UE_LOG(LogTheatreRouteEdit, Warning, TEXT("route edit REFUSED: %s '%s' (%.0f ms): %s"), *Cmd, *LabelString, Ms, *Message);
+			UE_LOG(LogTheatreRouteEdit, Warning, TEXT("route edit REFUSED: %s '%s' (%.0f ms): %s"), *CmdLog, *LabelString, Ms, *Message);
 			Self->SetRefusal(Message);
 			RtePostNotification(FText::Format(LOCTEXT("EditRefused", "Route edit refused: {0}"), FText::FromString(Message)), true);
 			// A refused handle drag snaps back to where USD says the mark is.
@@ -1354,7 +2142,7 @@ void UTheatreRouteEditService::SubmitEdit(const FString& Cmd, const TSharedRef<F
 		}
 
 		UE_LOG(LogTheatreRouteEdit, Log, TEXT("route edit: %s '%s' ok in %.0f ms%s: %d file(s) changed, undo step %s"),
-			*Cmd, *LabelString, Ms, bWasDeferred ? TEXT(" (deferred behind an open transaction)") : TEXT(""), NumLayers, bUndoable ? TEXT("recorded") : TEXT("NOT recorded"));
+			*CmdLog, *LabelString, Ms, bWasDeferred ? TEXT(" (deferred behind an open transaction)") : TEXT(""), NumLayers, bUndoable ? TEXT("recorded") : TEXT("NOT recorded"));
 		if (!bUndoable && NumLayers > 0)
 		{
 			UE_LOG(LogTheatreRouteEdit, Warning, TEXT("route edit '%s' applied but is not undoable (no transaction is available)"), *LabelString);
@@ -1421,6 +2209,22 @@ bool UTheatreRouteEditService::TickWork(float /*DeltaTime*/)
 			bProposalMayBeRefused = false;
 			bViewDirty = true;
 		}
+	}
+
+	if (bEventKindsQueued && NumInFlight == 0)
+	{
+		bEventKindsQueued = false;
+		++NumInFlight;
+		TWeakObjectPtr<UTheatreRouteEditService> WeakThis(this);
+		TheatreGenAnim::Edit::RunOutsideTransaction([WeakThis](bool /*bWasDeferred*/)
+		{
+			if (UTheatreRouteEditService* Self = WeakThis.Get())
+			{
+				--Self->NumInFlight;
+				Self->LoadEventKindsNow();
+				Self->bViewDirty = true;
+			}
+		});
 	}
 
 	if (bReloadQueued && NumInFlight == 0)
@@ -1650,8 +2454,31 @@ void UTheatreRouteEditService::CommitHandleDrag(const FString& MarkName, const F
 	Kwargs->SetArrayField(TEXT("location"), Location);
 
 	UE_LOG(LogTheatreRouteEdit, Log, TEXT("route edit: handle drag END %s -> (%.1f, %.1f, %.1f)"), *MarkName, NewLocation.X, NewLocation.Y, NewLocation.Z);
-	SubmitEdit(TEXT("animlib.set_route_mark"), Kwargs,
-		FText::Format(LOCTEXT("MoveMark", "Move mark {0}"), FText::FromString(MarkName)));
+	TArray<FTheatreRouteEditStep> Steps;
+	{
+		FTheatreRouteEditStep Move;
+		Move.Cmd = TEXT("animlib.set_route_mark");
+		Move.Kwargs = Kwargs;
+		Steps.Add(MoveTemp(Move));
+	}
+	// A traversal pin depends on its obstacle mark and the mark before it only: re-pin this mark's own traversal and the next
+	// mark's, against the view as it will be after the move, in the SAME edit (one Ctrl+Z restores the mark and the pins).
+	const int32 MarkIndex = View.Marks.IndexOfByPredicate([&MarkName](const FTheatreRouteMarkView& M) { return M.Name == MarkName; });
+	if (MarkIndex != INDEX_NONE)
+	{
+		FTheatreRouteTakeView After = View;
+		After.Marks[MarkIndex].Location = NewLocation;
+		After.Marks[MarkIndex].bHasLocation = true;
+		TArray<FString> Affected = { MarkName };
+		if (After.Marks.IsValidIndex(MarkIndex + 1))
+		{
+			Affected.Add(After.Marks[MarkIndex + 1].Name);
+		}
+		AppendRepinSteps(After, Affected, Steps);
+	}
+	SubmitSteps(Steps, Steps.Num() > 1
+		? FText::Format(LOCTEXT("MoveMarkRepin", "Move mark {0} (re-pin {1} traversal(s))"), FText::FromString(MarkName), FText::AsNumber(Steps.Num() - 1))
+		: FText::Format(LOCTEXT("MoveMark", "Move mark {0}"), FText::FromString(MarkName)));
 
 	// SubmitEdit normally ran synchronously; if it was queued behind an open transaction it runs later. Either way this closure
 	// is FIFO behind it: drop the in-flight flag and put the handle where USD says the mark is - the dragged spot on success,
@@ -1668,6 +2495,180 @@ void UTheatreRouteEditService::CommitHandleDrag(const FString& MarkName, const F
 			Self->SyncHandles(MarkName);
 		}
 	});
+}
+
+void UTheatreRouteEditService::SubmitRemoveMark(const FString& MarkName, const FText& Label)
+{
+	TArray<FTheatreRouteEditStep> Steps;
+	{
+		FTheatreRouteEditStep Remove;
+		Remove.Cmd = TEXT("animlib.remove_route_mark");
+		Remove.Kwargs = MakeShared<FJsonObject>();
+		Remove.Kwargs->SetStringField(TEXT("mark_name"), MarkName);
+		Steps.Add(MoveTemp(Remove));
+	}
+	// The mark after the deleted one gets a new previous mark: its traversal pin is re-derived in the same edit.
+	const int32 MarkIndex = View.Marks.IndexOfByPredicate([&MarkName](const FTheatreRouteMarkView& M) { return M.Name == MarkName; });
+	if (MarkIndex != INDEX_NONE && View.Marks.IsValidIndex(MarkIndex + 1))
+	{
+		FTheatreRouteTakeView After = View;
+		const FString NextName = After.Marks[MarkIndex + 1].Name;
+		After.Marks.RemoveAt(MarkIndex);
+		AppendRepinSteps(After, { NextName }, Steps);
+	}
+	SubmitSteps(Steps, Label);
+}
+
+void UTheatreRouteEditService::SubmitSuggestedTraversal(const FString& MarkName, const FString& Kind)
+{
+	// Doc 89 "DETECT AND SUGGEST". The crossing needs a mark ON the obstacle, and the suggestion's two marks are both off it, so
+	// accepting adds that mark. Chosen reading (not in the ruling's words): the new mark sits at the MIDPOINT of where the straight
+	// leg crosses the footprint, at the obstacle's top - on the line, so the approach and the exit are collinear, and the vault is
+	// centred on the obstacle the way a director dropping the mark there would have it. Never a click-order or a different leg.
+	const int32 MarkIndex = View.Marks.IndexOfByPredicate([&MarkName](const FTheatreRouteMarkView& M) { return M.Name == MarkName; });
+	if (!View.bValid || MarkIndex <= 0)
+	{
+		ReportInputError(FString::Printf(TEXT("Not written: %s is not a mark with a leg into it in the selected take."), *MarkName));
+		return;
+	}
+	const FTheatreRouteMarkView& To = View.Marks[MarkIndex];
+	const FTheatreRouteMarkView& From = View.Marks[MarkIndex - 1];
+	if (Kind != TEXT("vault") && Kind != TEXT("hurdle"))
+	{
+		ReportInputError(FString::Printf(TEXT("Not written: '%s' is not something a leg is passed over with (vault or hurdle)."), *Kind));
+		return;
+	}
+	if (!To.Traversal.bSuggested || To.Traversal.SuggestionObstaclePath.IsEmpty())
+	{
+		ReportInputError(FString::Printf(TEXT("Not written: the preview no longer offers a vault on the leg into %s."), *MarkName));
+		return;
+	}
+	if (!To.bHasLocation || !From.bHasLocation)
+	{
+		ReportInputError(FString::Printf(TEXT("Not written: %s or the mark before it has no location."), *MarkName));
+		return;
+	}
+	if (View.NextSerial < 1)
+	{
+		ReportInputError(TEXT("Not written: the take view does not report its serial counter, so the new mark cannot be named."));
+		return;
+	}
+	const UTheatreShots* Shot = BoundShot.Get();
+	const AUsdStageActor* StageActor = Shot ? Shot->GetUsdStageActor().Get() : nullptr;
+	if (!StageActor)
+	{
+		ReportInputError(TEXT("Not written: no stage is open to measure the obstacle on."));
+		return;
+	}
+	const FString ObstaclePath = To.Traversal.SuggestionObstaclePath;
+	TheatreRouteCrossing::FObstacleBox Box;
+	FString Why;
+	if (!RteObstacleBox(*StageActor, ObstaclePath, Box, Why))
+	{
+		ReportInputError(FString::Printf(TEXT("Not written: %s cannot be measured: %s"), *RteLastSegment(ObstaclePath), *Why));
+		return;
+	}
+
+	// Where the straight leg crosses the footprint: the segment clipped to the box's X / Y slabs, in the box's own frame.
+	const FVector LocalFrom = Box.BoxToWorld.InverseTransformPositionNoScale(From.Location);
+	const FVector LocalTo = Box.BoxToWorld.InverseTransformPositionNoScale(To.Location);
+	double Enter = 0.0;
+	double Leave = 1.0;
+	for (int32 Axis = 0; Axis < 2; ++Axis)
+	{
+		const double Delta = LocalTo[Axis] - LocalFrom[Axis];
+		const double Half = Box.HalfExtentCm[Axis];
+		if (FMath::Abs(Delta) < UE_KINDA_SMALL_NUMBER)
+		{
+			if (FMath::Abs(LocalFrom[Axis]) > Half)
+			{
+				Leave = Enter; // parallel to this slab and outside it
+			}
+			continue;
+		}
+		double Near = (-Half - LocalFrom[Axis]) / Delta;
+		double Far = (Half - LocalFrom[Axis]) / Delta;
+		if (Near > Far)
+		{
+			Swap(Near, Far);
+		}
+		Enter = FMath::Max(Enter, Near);
+		Leave = FMath::Min(Leave, Far);
+	}
+	if (Leave - Enter < UE_KINDA_SMALL_NUMBER)
+	{
+		ReportInputError(FString::Printf(TEXT("Not written: the straight line from %s to %s no longer crosses %s."), *From.Name, *MarkName, *RteLastSegment(ObstaclePath)));
+		return;
+	}
+	FVector At = From.Location + (To.Location - From.Location) * (0.5 * (Enter + Leave));
+	At.Z = Box.BoxToWorld.GetLocation().Z + Box.HalfExtentCm.Z;
+
+	// The take as it will be after the add: the pin is computed against it (the new mark's previous mark is From, its next is To).
+	const FString NewName = FString::Printf(TEXT("m%03d"), View.NextSerial);
+	FTheatreRouteTakeView After = View;
+	{
+		FTheatreRouteMarkView Inserted;
+		Inserted.Name = NewName;
+		Inserted.Kind = TEXT("PASS");
+		Inserted.bHasLocation = true;
+		Inserted.Location = At;
+		After.Marks.Insert(MoveTemp(Inserted), MarkIndex);
+		for (int32 I = 0; I < After.Marks.Num(); ++I)
+		{
+			After.Marks[I].Index = I;
+		}
+	}
+	FVector Point = FVector::ZeroVector;
+	FVector Direction = FVector::ZeroVector;
+	FTheatreRouteTraversalCheck Check;
+	FString Error;
+	if (!RteComputePin(After, NewName, Kind, ObstaclePath, StageActor, Point, Direction, Check, Error))
+	{
+		ReportInputError(FString::Printf(TEXT("Not written: %s"), *Error));
+		return;
+	}
+
+	const auto Vec3 = [](const FVector& V, double Z)
+	{
+		return TArray<TSharedPtr<FJsonValue>>{ MakeShared<FJsonValueNumber>(V.X), MakeShared<FJsonValueNumber>(V.Y), MakeShared<FJsonValueNumber>(Z) };
+	};
+	TArray<FTheatreRouteEditStep> Steps;
+	{
+		FTheatreRouteEditStep Add;
+		Add.Cmd = TEXT("animlib.add_route_mark");
+		Add.Kwargs = MakeShared<FJsonObject>();
+		Add.Kwargs->SetArrayField(TEXT("location"), Vec3(At, At.Z));
+		Steps.Add(MoveTemp(Add));
+	}
+	{
+		// add_route_mark appends; the mark belongs between From and To.
+		TArray<TSharedPtr<FJsonValue>> Order;
+		for (const FTheatreRouteMarkView& M : After.Marks)
+		{
+			Order.Add(MakeShared<FJsonValueString>(M.Name));
+		}
+		FTheatreRouteEditStep Reorder;
+		Reorder.Cmd = TEXT("animlib.reorder_route_marks");
+		Reorder.Kwargs = MakeShared<FJsonObject>();
+		Reorder.Kwargs->SetArrayField(TEXT("mark_order"), Order);
+		Steps.Add(MoveTemp(Reorder));
+	}
+	{
+		FTheatreRouteEditStep Event;
+		Event.Cmd = TEXT("animlib.add_route_event");
+		Event.Kwargs = MakeShared<FJsonObject>();
+		Event.Kwargs->SetStringField(TEXT("mark_name"), NewName);
+		Event.Kwargs->SetStringField(TEXT("kind"), Kind);
+		Event.Kwargs->SetStringField(TEXT("obstacle_path"), ObstaclePath);
+		Event.Kwargs->SetArrayField(TEXT("cross_point"), Vec3(Point, Point.Z));
+		Event.Kwargs->SetArrayField(TEXT("cross_direction"), Vec3(Direction, 0.0));
+		Steps.Add(MoveTemp(Event));
+	}
+	// The mark after the new one has a new previous mark: its own pinned traversal (if any) is re-pinned in the same edit.
+	AppendRepinSteps(After, { MarkName }, Steps);
+	UE_LOG(LogTheatreRouteEdit, Log, TEXT("route edit: accept %s over %s on the leg %s -> %s: new mark %s at (%.1f, %.1f, %.1f), geometry %s %s %s"), *Kind, *ObstaclePath,
+		*From.Name, *MarkName, *NewName, At.X, At.Y, At.Z, Check.bGeometryValid ? TEXT("valid") : TEXT("INVALID"), *Check.Code, *Check.Reason);
+	SubmitSteps(Steps, FText::Format(LOCTEXT("AcceptTraversal", "Pass by: {0} over {1} (mark added)"), FText::FromString(Kind), FText::FromString(RteLastSegment(ObstaclePath))));
 }
 
 void UTheatreRouteEditService::DrawLines()
@@ -1707,9 +2708,42 @@ void UTheatreRouteEditService::DrawLines()
 		if (View.bHasPreview && View.bPreviewOk && View.Polyline.Num() >= 2)
 		{
 			const FLinearColor Colour = View.bPreviewStale ? RteColourPathStale : RteColourPath;
+			// Doc 91: a planned jump / drop is drawn as its ARC instead of the straight take-off -> landing segment of the path; amber
+			// when it carries a warning (e.g. "a 320 cm drop - a heavy landing"), red when it is INVALID (planned, but not used).
+			auto IsJumpChord = [this](const FVector& A, const FVector& B)
+			{
+				for (const FTheatreRouteMarkView& M : View.Marks)
+				{
+					const FTheatreRouteTraversalPreview& T = M.Traversal;
+					if (T.bJump && T.JumpTakeOff.IsSet() && T.JumpLanding.IsSet()
+						&& FVector::Dist2D(A, T.JumpTakeOff.GetValue()) < 2.0 && FVector::Dist2D(B, T.JumpLanding.GetValue()) < 2.0)
+					{
+						return true;
+					}
+				}
+				return false;
+			};
 			for (int32 I = 1; I < View.Polyline.Num(); ++I)
 			{
+				if (IsJumpChord(View.Polyline[I - 1], View.Polyline[I]))
+				{
+					continue;
+				}
 				Batch->DrawLine(View.Polyline[I - 1] + Lift, View.Polyline[I] + Lift, Colour, SDPG_Foreground, 5.f, 0.f);
+			}
+			for (const FTheatreRouteMarkView& M : View.Marks)
+			{
+				const FTheatreRouteTraversalPreview& T = M.Traversal;
+				if (!T.bJump || T.JumpArc.Num() < 2)
+				{
+					continue;
+				}
+				const FLinearColor ArcColour = !T.bUsed ? RteColourJumpInvalid
+					: (T.JumpWarnings.Num() > 0 ? RteColourJumpAmber : (View.bPreviewStale ? RteColourPathStale : RteColourJump));
+				for (int32 I = 1; I < T.JumpArc.Num(); ++I)
+				{
+					Batch->DrawLine(T.JumpArc[I - 1] + Lift, T.JumpArc[I] + Lift, ArcColour, SDPG_Foreground, 5.f, 0.f);
+				}
 			}
 		}
 		else

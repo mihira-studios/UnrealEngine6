@@ -10,6 +10,10 @@
 #include "Misc/FrameNumber.h"
 #include "Math/Range.h"
 #include "Containers/Array.h"
+#include "Misc/Optional.h"
+#include "UObject/WeakObjectPtrTemplates.h"
+
+class UTheatreTakeBase;
 
 namespace TheatreTimelineBar
 {
@@ -47,6 +51,11 @@ struct FTheatreTimelineBarDecoration
 struct FTheatreTimelineBarRow
 {
 	FString PrimPath;
+	/** The take whose clip the row's lane draws (doc 92 P1). Unset (default) = the bar looks it up itself with
+	 *  UTheatreShots::GetActiveTakeForPrim(PrimPath) - today's camera row. Set = exactly this take, even when it is null
+	 *  (the row has no take): that lookup cannot see Route takes (they live in UTheatreShots::RouteTakes, never in
+	 *  ActorTakes / CameraTakes), and falling back to it would draw some OTHER take of the prim under a Route row. */
+	TOptional<TWeakObjectPtr<UTheatreTakeBase>> Take;
 	/** Empty = the bar derives "[prim name]/[active take name]" itself (today's camera-row label). */
 	FText Label;
 	TArray<FTheatreTimelineBarDecoration> Decorations;

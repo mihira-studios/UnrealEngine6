@@ -39,7 +39,9 @@
 
 #include "CoreMinimal.h"
 #include "Animation/AnimMontage.h" // FMontageBlendSettings (FTheatreRagdollTrigger)
+#include "Animation/TheatreJumpArc.h" // FTheatreJumpArcForecast (doc 90 - the predictor's arc branch)
 #include "GameFramework/Pawn.h"
+#include "HAL/CriticalSection.h"
 
 #include "TheatreCharacterProxy.generated.h"
 
@@ -67,6 +69,26 @@ enum class ETheatrePawnModeOverride : uint8
 	/** The get-up montage owns the root; reports OnGround to the ABP (doc 78 Q5), the consumer's velocity / ground still apply.
 	 *  Written by ExitRagdollToGetUp, cleared by EndGetUp (SP2 get-up slice, 2026-10-12). */
 	GetUp,
+	// doc 90 §2.2 (2026-10-13). APPENDED - every earlier value keeps its number. The Blueprint does not read this enum either:
+	// Movement Mode = InAir comes from IsInAir() (doc 90a).
+	/** A ballistic jump owns the root (TheatreRouteJump::FJumpOwner): Velocity = the arc's step velocity (3D - the ABP's "moving
+	 *  quickly upward" test reads its Z), GroundLocation = the jump's own deep ground trace under the feet. */
+	InAir,
+};
+
+/**
+ * doc 90 §2.2 item 2: the landing facts the locomotion ABP reads through Get_PropertiesForAnimation's Just Landed / Land Velocity pins
+ * (doc 90a). Independent of FTheatrePawnAnimOverride on purpose: on the landing step the override is CLEARED (the ABP must read
+ * OnGround) while Just Landed must read true, so the two cannot share the override's Mode gate. Unset = false / zero = what those pins
+ * received before doc 90 (unwired Make-struct defaults), so a bake that never lands a jump reads exactly what it read before.
+ */
+struct FTheatrePawnLanding
+{
+	/** True for the landing pulse only (the jump owner sets it at touchdown and clears it after the pulse). */
+	bool bJustLanded = false;
+	/** World cm/s the body had over the last airborne step. LATCHED: kept after the pulse until the next landing or ClearAnimLanding
+	 *  (GASP's pawn keeps its last landing velocity; the ABP gates on Just Landed). */
+	FVector LandVelocity = FVector::ZeroVector;
 };
 
 /** P1 (doc 77): the montage consumer's view of the pawn while it owns the root. Only read when Mode != None. */
@@ -380,6 +402,47 @@ public:
 	const FTheatrePawnAnimOverride& GetAnimStateOverride() const { return AnimOverride; }
 
 	// =================================================================================================
+	// JUMP SEAM (doc 90 §2.2, 2026-10-13). Three more getters for BP_TheatreCharacter::Get_PropertiesForAnimation (pin sheet:
+	// .crew/design/90a-jump-blueprint-pin-sheet.md), same contract as the P1 block above: game thread only on both sides,
+	// deliberately NOT BlueprintThreadSafe, and UNSET IS TODAY'S PAWN - IsInAir() false (the BP's Select keeps the previous Movement
+	// Mode), GetAnimJustLanded() false, GetAnimLandVelocity() zero. Only the jump owner (TheatreRouteJump::FJumpOwner) writes them;
+	// a bake that never jumps reads exactly what it read before, value for value.
+	// =================================================================================================
+
+	/** True while a ballistic jump owns the root (seam Mode == InAir). The Blueprint maps it with one Select (true -> InAir), chosen BY
+	 *  NAME, exactly like IsTraversing / IsRagdoll (a bool, not a byte: no E_MovementMode number is hard-coded in C++). */
+	UFUNCTION(BlueprintPure, Category = "Theatre|Animation")
+	bool IsInAir() const;
+
+	/** True for the landing pulse after a jump's touchdown (GASP's JustLanded). False otherwise, and on a pawn that never jumped. */
+	UFUNCTION(BlueprintPure, Category = "Theatre|Animation")
+	bool GetAnimJustLanded() const;
+
+	/** World cm/s at the last touchdown (GASP's LandVelocity; its Z is negative on a landing). Zero on a pawn that never jumped. */
+	UFUNCTION(BlueprintPure, Category = "Theatre|Animation")
+	FVector GetAnimLandVelocity() const;
+
+	/** Jump owner only, game thread only. bJustLanded true = the pulse is on; LandVelocity is latched (see FTheatrePawnLanding). */
+	void SetAnimLanding(bool bInJustLanded, const FVector& InLandVelocity);
+
+	/** Back to the never-jumped values (false / zero). Idempotent. Game thread only. */
+	void ClearAnimLanding();
+
+	const FTheatrePawnLanding& GetAnimLanding() const { return AnimLanding; }
+
+	/**
+	 * doc 90 §2.2 item 4: the arc the trajectory predictor forecasts while a jump owns the root (UTheatreTrajectoryPredictor's arc
+	 * branch). Set = the predictor writes the arc's future samples instead of the nav path; cleared = the path forecast, exactly as before.
+	 * Set / Clear: the jump owner, GAME THREAD, between world ticks (post-actor tick). Get: any thread - the predictor runs inside the
+	 * mesh's parallel animation update. The world tick has joined that work before the post-actor tick writes, so the two never overlap
+	 * today; the lock makes a future writer elsewhere safe instead of torn. Plain run state: not a UPROPERTY, not in any fingerprint.
+	 */
+	void SetJumpArcForecast(const FTheatreJumpArcForecast& InForecast);
+	void ClearJumpArcForecast();
+	/** True (and OutForecast filled) while a forecast is set. */
+	bool GetJumpArcForecast(FTheatreJumpArcForecast& OutForecast) const;
+
+	// =================================================================================================
 	// RAGDOLL (SP2 -> production; checkpoint 2026-10-10 A.2/A.3; spike TheatreRagdollSpike, which proved both fixes).
 	//
 	// Two editor-world assumptions in UE 5.8 stop a ragdoll in Theatre's editor world, and this API owns the fix for both:
@@ -601,6 +664,13 @@ private:
 	/** P1 seam state. NOT a UPROPERTY: transient run state, never serialized, never part of the CDO the solver
 	 *  fingerprint reads (TheatreShotSimCommon.cpp:124-140 reads named driver fields only). */
 	FTheatrePawnAnimOverride AnimOverride;
+
+	/** Jump seam state (see the JUMP SEAM block). Transient run state like AnimOverride: never a UPROPERTY, never fingerprinted. */
+	FTheatrePawnLanding AnimLanding;
+	FTheatreJumpArcForecast JumpForecast;
+	bool bHasJumpForecast = false;
+	/** Guards JumpForecast / bHasJumpForecast (the predictor reads them off the game thread). */
+	mutable FCriticalSection JumpForecastLock;
 
 	// ---- Ragdoll (see the RAGDOLL block above). Transient run state, none of it a UPROPERTY or in the fingerprint. ----
 

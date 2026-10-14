@@ -159,6 +159,31 @@ public:
 	void SetPickArmed(bool bArmed);
 	bool IsPickArmed() const { return bPickArmed; }
 
+	/**
+	 * Arm the same click-to-pick for ONE prim instead of a cast add (the actor tab's Pass by / Arrive by obstacle pick): the next viewport
+	 * click that resolves to an obstacle prim calls OnPicked with its path and disarms. A prop / foliage click resolves to its
+	 * slot prim (the whole placed asset is the obstacle); an environment click keeps the most specific prim clicked (one piece
+	 * of an assembled set); characters, cameras and anything else are refused with a toast and the pick stays armed. Esc, mode
+	 * exit or turning picking off cancels it without calling OnPicked. Tag identifies the request for the UI (e.g. which mark
+	 * card shows "picking..."). Replaces an earlier prim pick. False when the mode is not active.
+	 * Validate (optional): runs on the resolved path before OnPicked; false = refused - its OutRefusal is toasted and the pick stays
+	 * armed (the obstacle pick refuses ground / building-scale prims this way).
+	 */
+	bool ArmPrimPick(const FText& Prompt, const FString& Tag, TFunction<void(const FString& /*PrimPath*/)> OnPicked,
+		TFunction<bool(const FString& /*PrimPath*/, FText& /*OutRefusal*/)> Validate = nullptr);
+	/** A prim pick (ArmPrimPick) is armed, rather than the cast pick. */
+	bool IsPrimPickArmed() const { return bPickArmed && PrimPickHandler != nullptr; }
+	/** The armed prim pick's Tag; empty when none is armed. */
+	FString GetPrimPickTag() const { return IsPrimPickArmed() ? PrimPickTag : FString(); }
+	/** What the tray header says while a pick is armed. */
+	FText GetPickStatusText() const;
+
+	/**
+	 * Maps a clicked prim path to the obstacle it stands for (see ArmPrimPick): /world/s/prp/box/geo/mesh -> /world/s/prp/box,
+	 * /world/s/env/street/wall_03 -> itself; empty for characters, cameras or anything outside prp / fol / env.
+	 */
+	static FString ResolveObstaclePrimPath(const FString& AnyPrimPath);
+
 	/** Set by the tray while its cast picker popup is open, so Esc closes it before exiting the mode. */
 	void SetCastPickerOpen(bool bOpen) { bCastPickerOpen = bOpen; }
 	bool IsCastPickerOpen() const { return bCastPickerOpen; }
@@ -203,6 +228,8 @@ private:
 	// Stage / prim resolution
 	static class AUsdStageActor* FindStageActor();
 	static FString ActorToSlotPrimPath(AActor* Actor, class AUsdStageActor* StageActor);
+	/** The most specific stage prim an actor was generated from (walking up its attach chain); empty if none. */
+	static FString ActorToPrimPath(AActor* Actor, class AUsdStageActor* StageActor);
 	UTheatreShots* GetCurrentShot() const;
 	FString GetShotKey() const;
 
@@ -221,6 +248,9 @@ private:
 	// Pick
 	void OnEditorSelectionChanged(UObject* NewSelection);
 	bool ProcessPendingPick(float DeltaTime);
+	/** Start listening for the pick click (shared by the cast pick and the prim pick). */
+	void BeginPickListening(const FText& Toast);
+	void ClearPrimPick();
 
 	FHost Host;
 	bool bActive = false;
@@ -247,6 +277,12 @@ private:
 	FDelegateHandle SelectionChangedHandle;
 	FTSTicker::FDelegateHandle PendingPickHandle;
 	TArray<TWeakObjectPtr<AActor>> SelectionAtPickArm;
+	/** Set while a prim pick (ArmPrimPick) is armed; null = the cast pick. */
+	TFunction<void(const FString&)> PrimPickHandler;
+	/** ArmPrimPick's optional Validate; null = every resolved obstacle prim is accepted. */
+	TFunction<bool(const FString&, FText&)> PrimPickValidator;
+	FString PrimPickTag;
+	FText PrimPickPrompt;
 
 	TSharedPtr<SWidget> TopBarWidget;
 	TSharedPtr<SWidget> DockWidget;

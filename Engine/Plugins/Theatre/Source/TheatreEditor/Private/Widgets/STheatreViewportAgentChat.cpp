@@ -35,6 +35,7 @@
 #include "FTheatreAppStyle.h"
 #include "SlateOptMacros.h"
 #include "TheatreAgentChatShared.h"
+#include "Widgets/TheatreAgentChatLook.h"
 
 using namespace TheatreAgentChatShared;
 
@@ -43,38 +44,28 @@ using namespace TheatreAgentChatShared;
 /**
  * Thin readers over FTheatreAppStyle. Every colour and font in this widget resolves through here, so
  * the token names live in one place instead of being restated at the ~30 text and brush sites below.
+ * They live in TheatreAgentChatLook.h now, shared with the choreoGRAPH tray's chat line so the two
+ * cannot drift apart; this alias keeps every call site below unchanged.
  */
-namespace AgentChatStyle
-{
-	static FLinearColor Col(const FName& Token) { return FTheatreAppStyle::Get().GetColor(Token); }
-	static FSlateFontInfo Font(const FName& Token) { return FTheatreAppStyle::Get().GetFontStyle(Token); }
+namespace AgentChatStyle = TheatreAgentChatLook;
 
-	/** The floating-overlay card tone, shared with the toast and Media Panel. */
-	static FLinearColor Surface() { return Col("Theatre.Colours.ToastBackground"); }
-	static FLinearColor Accent()  { return Col("Theatre.Colours.Accent"); }
-
-	/** Text tones, named by role rather than by token so the call sites read as intent. */
-	static FSlateColor TextPrimary()   { return FSlateColor(Col("Theatre.Colours.TextPrimary")); }
-	static FSlateColor TextSecondary() { return FSlateColor(Col("Theatre.Colours.TextSecondary")); }
-	static FSlateColor TextMuted()     { return FSlateColor(Col("Theatre.Colours.TextMuted")); }
-}
-
-/** Leading chat-icon badge: a circular plate (radius = half its box) with the icon centred in it. */
-static constexpr float IconBadgeSize   = 36.f;
-static constexpr float IconBadgeRadius = IconBadgeSize * 0.5f;
-static constexpr float IconBadgeGlyph  = 18.f;
+/** Leading chat-icon badge: a circular plate (radius = half its box) with the icon centred in it.
+ *  Values from TheatreAgentChatLook.h (shared with the choreoGRAPH chat line). */
+static constexpr float IconBadgeSize   = TheatreAgentChatLook::IconBadgeSize;
+static constexpr float IconBadgeRadius = TheatreAgentChatLook::IconBadgeRadius;
+static constexpr float IconBadgeGlyph  = TheatreAgentChatLook::IconBadgeGlyph;
 
 /**
  * Transcript bubble metrics. The text wraps at a fixed width rather than a fraction of the panel:
  * the panel is a fixed-width card, and a hard wrap point is what keeps a right-aligned user bubble
- * from jittering as its content changes.
+ * from jittering as its content changes. Values from TheatreAgentChatLook.h.
  */
-static constexpr float BubbleIconSize     = 22.f;
-static constexpr float BubbleIconRadius   = BubbleIconSize * 0.5f;
-static constexpr float BubbleIconGlyph    = 13.f;
-static constexpr float BubbleIconGap      = 8.f;
-static constexpr float BubbleMaxTextWidth = 420.f;
-static const FMargin   BubblePadding(10.f, 8.f);
+static constexpr float BubbleIconSize     = TheatreAgentChatLook::BubbleIconSize;
+static constexpr float BubbleIconRadius   = TheatreAgentChatLook::BubbleIconRadius;
+static constexpr float BubbleIconGlyph    = TheatreAgentChatLook::BubbleIconGlyph;
+static constexpr float BubbleIconGap      = TheatreAgentChatLook::BubbleIconGap;
+static constexpr float BubbleMaxTextWidth = TheatreAgentChatLook::BubbleMaxTextWidth;
+static const FMargin   BubblePadding      = TheatreAgentChatLook::BubblePadding;
 
 /** The peek line and Show-chat bar: stadium strips centred above the pill. */
 static constexpr float ChatBarHeight    = 32.f;
@@ -140,11 +131,12 @@ static int32 CardColumnsFor(int32 OptionCount)
 	return FMath::Max(1, OptionCount);
 }
 
-/** Pill metrics. The finished height is derived, so the stadium radius can never drift from it. */
-static constexpr float PillContentHeight = 40.f;
-static constexpr float PillPaddingH      = 8.f;
-static constexpr float PillPaddingV      = 6.f;
-static constexpr float PillHeight        = PillContentHeight + PillPaddingV * 2.f;
+/** Pill metrics. The finished height is derived, so the stadium radius can never drift from it.
+ *  Values from TheatreAgentChatLook.h (shared with the choreoGRAPH chat line). */
+static constexpr float PillContentHeight = TheatreAgentChatLook::PillContentHeight;
+static constexpr float PillPaddingH      = TheatreAgentChatLook::PillPaddingH;
+static constexpr float PillPaddingV      = TheatreAgentChatLook::PillPaddingV;
+static constexpr float PillHeight        = TheatreAgentChatLook::PillHeight;
 
 /** Open/close timing. Growing is the longer half - it is the part the eye actually follows. */
 static constexpr float PillGrowSeconds   = 0.24f;
@@ -550,7 +542,7 @@ void STheatreViewportAgentChat::Construct(const FArguments& InArgs)
 	ChatBgBrush.TintColor = FSlateColor(AgentChatStyle::Surface());
 
 	// Input field background — the recessed tone, one step darker than the pill it sits in.
-	InputBgBrush = FTheatreAppStyle::MakeRoundedBrush(AgentChatStyle::Col("Theatre.Colours.InputDefault"), 16.f);
+	InputBgBrush = TheatreAgentChatLook::MakeInputBrush();
 
 	// Dismiss progress bar — filled portion. Accent, because on the dark surface the countdown has to
 	// read as the pill's one live element; the old dark fill is invisible against it.
@@ -558,15 +550,12 @@ void STheatreViewportAgentChat::Construct(const FArguments& InArgs)
 
 	// Transcript bubbles — one step lighter than the panel behind them, so a run of messages reads as
 	// separate cards rather than as one block of text. Both roles share the fill; only the icon differs.
-	BubbleBrush = FTheatreAppStyle::MakeRoundedBrush(
-		AgentChatStyle::Col("Theatre.Colours.ButtonDefault"), FTheatreAppStyle::ToastBackgroundRadius);
+	BubbleBrush = TheatreAgentChatLook::MakeBubbleBrush();
 
 	// Icon plates. The agent's carries the accent (it is the same tinted-glass treatment as the pill's
 	// badge, just smaller); the user's stays neutral, so the accent always means "the agent".
-	AgentIconPlateBrush = FTheatreAppStyle::MakeRoundedBrush(
-		FTheatreAppStyle::Blend(AgentChatStyle::Surface(), AgentChatStyle::Accent(), 0.28f), BubbleIconRadius);
-	UserIconPlateBrush = FTheatreAppStyle::MakeRoundedBrush(
-		AgentChatStyle::Col("Theatre.Colours.InputDefault"), BubbleIconRadius);
+	AgentIconPlateBrush = TheatreAgentChatLook::MakeAgentIconPlateBrush();
+	UserIconPlateBrush = TheatreAgentChatLook::MakeUserIconPlateBrush();
 
 	// Peek line and Show-chat bar — stadium strips, so they read as siblings of the pill below them
 	// rather than as part of the transcript card above.
@@ -676,16 +665,13 @@ void STheatreViewportAgentChat::Construct(const FArguments& InArgs)
 	// The pill's action button. A plain SButton with a bound label rather than STheatreIconButton,
 	// because that template takes its Label as a fixed argument and MEASURES it at construction to
 	// auto-size - a label that changes between Send / Next / Skip / Submit cannot go through it.
-	ActionButtonStyle = FTheatreAppStyle::MakeRoundedButtonStyle(
-		AgentChatStyle::Col("Theatre.Colours.ButtonDefault"), 20.f);
-	ActionButtonStyle.SetNormalPadding(FMargin(18.f, 8.f)).SetPressedPadding(FMargin(18.f, 8.f));
+	ActionButtonStyle = TheatreAgentChatLook::MakeActionButtonStyle();
 
 
 	// Circular plate behind the leading chat icon: the accent mixed down into the surface, so the badge
 	// reads as tinted glass on the pill rather than a saturated dot. Blend (not a runtime alpha) keeps
 	// it opaque, so it does not pick up whatever the viewport shows through the translucent pill.
-	const FLinearColor IconBadgeFill =
-		FTheatreAppStyle::Blend(AgentChatStyle::Surface(), AgentChatStyle::Accent(), 0.28f);
+	const FLinearColor IconBadgeFill = TheatreAgentChatLook::IconBadgeFill();
 	IconBadgeBrush = FTheatreAppStyle::MakeRoundedBrush(IconBadgeFill, IconBadgeRadius);
 
 	// The badge is the collapse/expand control in BOTH states, so it is a button rather than a plate.
@@ -1131,14 +1117,14 @@ void STheatreViewportAgentChat::Construct(const FArguments& InArgs)
 							+SHorizontalBox::Slot()
 							.FillWidth(1.f)
 							.VAlign(VAlign_Center)
-							.Padding(8.f, 0.f, 8.f, 0.f)
+							.Padding(TheatreAgentChatLook::InputSlotPadding)
 							[
 								SNew(SBorder)
 								.BorderImage(&InputBgBrush)
-								.Padding(FMargin(12.f, 6.f))
+								.Padding(TheatreAgentChatLook::InputPadding)
 								[
 									SNew(SBox)
-									.MinDesiredWidth(280.f)
+									.MinDesiredWidth(TheatreAgentChatLook::InputMinWidth)
 									[
 										SAssignNew(InputBox, SEditableText)
 										// Locked while a clarification is open; the hint carries the
@@ -1183,7 +1169,7 @@ void STheatreViewportAgentChat::Construct(const FArguments& InArgs)
 					.VAlign(VAlign_Center)
 					[
 						SNew(SBox)
-						.MinDesiredWidth(88.f)
+						.MinDesiredWidth(TheatreAgentChatLook::ActionButtonMinWidth)
 						.Visibility(this, &STheatreViewportAgentChat::GetPillExpandedVisibility)
 						[
 							SNew(SButton)
@@ -1265,16 +1251,8 @@ TSharedRef<SWidget> STheatreViewportAgentChat::MakeMessageRow(const FTheatreAgen
 	// into Text, so nothing needs parsing back out of it.
 	if (Role == ETheatreAgentChatRole::System)
 	{
-		return SNew(SBox)
-			// Indented to the bubbles' text column, so the activity reads as belonging under them.
-			.Padding(FMargin(BubbleIconSize + BubbleIconGap, 2.f, 0.f, 2.f))
-			[
-				SNew(STextBlock)
-				.Text(FText::FromString(Text))
-				.Font(AgentChatStyle::Font("Theatre.Font.BodyItalic"))
-				.ColorAndOpacity(AgentChatStyle::TextMuted())
-				.WrapTextAt(BubbleMaxTextWidth)
-			];
+		// Indented to the bubbles' text column, so the activity reads as belonging under them.
+		return TheatreAgentChatLook::MakeActivityLine(Text);
 	}
 
 	const bool bIsUser = (Role == ETheatreAgentChatRole::User);
@@ -1288,11 +1266,7 @@ TSharedRef<SWidget> STheatreViewportAgentChat::MakeMessageRow(const FTheatreAgen
 		+ SVerticalBox::Slot()
 		.AutoHeight()
 		[
-			SNew(STextBlock)
-			.Text(FText::FromString(Text))
-			.Font(AgentChatStyle::Font("Theatre.Font.Body"))
-			.ColorAndOpacity(AgentChatStyle::TextPrimary())
-			.WrapTextAt(BubbleMaxTextWidth)
+			TheatreAgentChatLook::MakeBubbleText(Text)
 		];
 
 	if (bConcluding)
@@ -1316,59 +1290,10 @@ TSharedRef<SWidget> STheatreViewportAgentChat::MakeMessageRow(const FTheatreAgen
 		}
 	}
 
-	const TSharedRef<SWidget> Bubble =
-		SNew(SBorder)
-		.BorderImage(&BubbleBrush)
-		.Padding(BubblePadding)
-		[
-			SNew(SHorizontalBox)
-
-			+ SHorizontalBox::Slot()
-			.AutoWidth()
-			.VAlign(VAlign_Top)
-			.Padding(FMargin(0.f, 0.f, BubbleIconGap, 0.f))
-			[
-				SNew(SBox)
-				.WidthOverride(BubbleIconSize)
-				.HeightOverride(BubbleIconSize)
-				[
-					SNew(SBorder)
-					.BorderImage(bIsUser ? &UserIconPlateBrush : &AgentIconPlateBrush)
-					.HAlign(HAlign_Center)
-					.VAlign(VAlign_Center)
-					[
-						SNew(SImage)
-						.Image(FTheatreAppStyle::Get().GetBrush(
-							bIsUser ? "Theatre.Icons.Person" : "Theatre.Icons.Sparkles"))
-						.DesiredSizeOverride(FVector2D(BubbleIconGlyph, BubbleIconGlyph))
-						.ColorAndOpacity(bIsUser
-							? AgentChatStyle::TextSecondary()
-							: FSlateColor(AgentChatStyle::Accent()))
-					]
-				]
-			]
-
-			+ SHorizontalBox::Slot()
-			.AutoWidth()
-			.VAlign(VAlign_Center)
-			[
-				Content
-			]
-		];
-
-	// A bubble hugs its content, so the row is what places it: the FillWidth spacer goes on whichever
-	// side should collapse - leading for the user (pushing the bubble right), trailing for the agent.
-	const TSharedRef<SHorizontalBox> Row = SNew(SHorizontalBox);
-	if (bIsUser)
-	{
-		Row->AddSlot().FillWidth(1.f);
-	}
-	Row->AddSlot().AutoWidth()[ Bubble ];
-	if (!bIsUser)
-	{
-		Row->AddSlot().FillWidth(1.f);
-	}
-	return Row;
+	// The bubble and its placement (user right, agent left) come from TheatreAgentChatLook, shared with
+	// the choreoGRAPH chat line's history window.
+	return TheatreAgentChatLook::MakeBubbleRow(
+		bIsUser, &BubbleBrush, bIsUser ? &UserIconPlateBrush : &AgentIconPlateBrush, Content);
 }
 
 // ── Conclusion & feedback ────────────────────────────────────────────────────
@@ -2488,8 +2413,8 @@ FMargin STheatreViewportAgentChat::GetBadgeSlotPadding() const
 	const float SettleAlpha  = PillSettleCurve.GetLerp();
 
 	return FMargin(
-		FMath::Lerp(CentredLeft, 2.f, SettleAlpha), 0.f,
-		FMath::Lerp(0.f, 4.f, SettleAlpha), 0.f);
+		FMath::Lerp(CentredLeft, TheatreAgentChatLook::BadgeSettledPadding.Left, SettleAlpha), 0.f,
+		FMath::Lerp(0.f, TheatreAgentChatLook::BadgeSettledPadding.Right, SettleAlpha), 0.f);
 }
 
 FText STheatreViewportAgentChat::GetPillToggleTooltip() const
@@ -2735,7 +2660,7 @@ bool STheatreViewportAgentChat::RebuildTranscript()
 		}
 
 		MessageScroller->AddSlot()
-		.Padding(FMargin(0.f, 3.f))
+		.Padding(TheatreAgentChatLook::TranscriptRowPadding)
 		[
 			MakeMessageRow(Entry, Index)
 		];

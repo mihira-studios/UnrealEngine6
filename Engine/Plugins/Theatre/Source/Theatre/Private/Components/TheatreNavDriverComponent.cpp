@@ -1421,6 +1421,13 @@ FVector UTheatreNavDriverComponent::GetInputAcceleration() const
 	// character resumes it), and after the path ends the last request simply goes stale. Reporting
 	// intent in either state told the ABP "wants to walk" while velocity was zero, and it played a
 	// walk cycle on the spot. Measured 2026-09-23: agent [0] walked in place through its 2s start hold.
+	//
+	// A HELD intent (SetHeldInputDirection) wins over both: it is set only while a traversal clip owns the root and the route goes on
+	// from it, which is exactly when the request is stale and the intent is still real.
+	if (!HeldInputDirection.IsZero())
+	{
+		return HeldInputDirection * GetEffectiveAccelerationCmS2();
+	}
 	if (IsPerformingStandingAction())
 	{
 		return FVector::ZeroVector;
@@ -1440,6 +1447,12 @@ FVector UTheatreNavDriverComponent::GetInputAcceleration() const
 	}
 
 	return Planar * GetEffectiveAccelerationCmS2() * FMath::Clamp(PendingThrottle, 0.0f, 1.0f);
+}
+
+void UTheatreNavDriverComponent::SetHeldInputDirection(const FVector& Direction)
+{
+	ensure(IsInGameThread());
+	HeldInputDirection = FVector(Direction.X, Direction.Y, 0.0).GetSafeNormal();
 }
 
 UTheatreNavDriverComponent::FCornerCap UTheatreNavDriverComponent::ComputeCornerSpeedCap(

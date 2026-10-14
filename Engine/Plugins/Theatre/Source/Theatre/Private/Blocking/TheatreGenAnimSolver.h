@@ -33,6 +33,9 @@
 //     changes the leg's length, which can change the solved speed for an AUTHORED-travel leg — solved
 //     by a bounded fixed-point iteration (see SolveInternal's pass loop).
 //   - No arrive-together pacing. This solver has no notion of a formation; per-character only.
+//   - Traversal clip pieces (FSolveParams::TraversalPieces, doc 89a): walk -> fixed clip -> walk inside one leg, or
+//     straddling a PASS mark on the obstacle (the mark is crossed mid-clip); take-off and landing kept sharp. Off (empty)
+//     by default; a leg no piece touches is solved exactly as before.
 // =====================================================================================
 
 #include "CoreMinimal.h"
@@ -167,6 +170,36 @@ namespace TheatreGenAnimSolver
 		 *  the runtime ramps match what this solver assumed. */
 		bool bOutsideGaitBand = false;
 
+		/** True only when a traversal piece (FSolveParams::TraversalPieces) touches this leg; every field below stays 0 / false
+		 *  otherwise. The leg is then, in order: [HeadClipSec: the rest of a clip that straddles the previous mark] [approach
+		 *  walk -> a take-off on this leg] [that clip: all of it, or up to the crossing of THIS mark when it straddles it]
+		 *  [exit walk -> this mark, absent when the leg ends inside a clip]. TravelSecondsSolved = ApproachSec + PieceSec +
+		 *  ExitSec. Every walk runs at CruiseCmS / GaitIndex (one gait per leg, as everywhere). */
+		bool bHasTraversalPiece = false;
+		/** The leg starts inside a straddling clip (StartSpeedCmS is then 0 - there is no carry-in, the exit walk starts at
+		 *  LandingSpeedCmS) / ends inside one (this mark is crossed mid-clip; EndSpeedCmS is then the approach's end speed). */
+		bool bStartsInsideClip = false;
+		bool bEndsInsideClip = false;
+		/** Rounded walked lengths: the approach (-> take-off) and the exit (-> this mark). RoundedLengthCm is these two plus
+		 *  PieceLengthCm (the pathed distance the clips cover in this leg - the clip moves the root there, not the driver). */
+		double ApproachLengthCm = 0.0;
+		double PieceLengthCm = 0.0;
+		double ExitLengthCm = 0.0;
+		double ApproachSec = 0.0;
+		/** All clip time inside this leg (head + the take-off clip, or its part up to the crossing); HeadClipSec is the head. */
+		double PieceSec = 0.0;
+		double HeadClipSec = 0.0;
+		double ExitSec = 0.0;
+		/** Speeds actually modelled at take-off and leaving a landing: the clip's entry / exit speed, capped at CruiseCmS (a cap
+		 *  on the entry speed warns and flags bInfeasible - the clip would start slower than it was cut for). */
+		double TakeOffSpeedCmS = 0.0;
+		double LandingSpeedCmS = 0.0;
+		/** The take-off piece (index into FSolveParams::TraversalPieces) whose take-off speed the approach walk cannot ACCELERATE to
+		 *  from its start speed (rest after a stop / START, or a pass's carry-in) within ApproachLengthCm, at the gait's start accel;
+		 *  INDEX_NONE otherwise (also when the walk only has to slow down onto the entry). Read by TheatreRouteTraversal's
+		 *  APPROACH <-> CLIP rule (WantsStandingClip); changes no timing here. */
+		int32 TakeOffShortOfEntryPiece = INDEX_NONE;
+
 		TArray<FString> Warnings;
 	};
 
@@ -189,6 +222,90 @@ namespace TheatreGenAnimSolver
 		 *  TheatreGenAnimSolver.cpp Solve()). */
 		double FacingYawAtArrivalDeg = 0.0;
 		double FacingYawAtDepartureDeg = 0.0;
+	};
+
+	/**
+	 * A traversal clip piece (vault / hurdle / mantle / climb, doc 89a section 3.3): walk to the take-off point, a clip of fixed
+	 * duration with fixed entry and exit speeds, then walk on from the landing point. The crossing function
+	 * (TheatreRouteCrossing::PlaceTakeOffAndLanding, doc 89a 3.2) derives the two points; the clip times are its
+	 * FTraversalClipGeometry's (SecondsToLedge / SecondsToHandBack, same names here); the planner stitches the path through
+	 * the points and passes their indices into the stitched InPathedPoints. Everything here is UE world, cm, cm/s, seconds. Nothing here depends on how the
+	 * route file stores the event: the solver needs only the leg, the form, the two path indices and the clip facts.
+	 *
+	 * Two forms:
+	 *   - ONE LEG (bStraddlesMark false; mantle / climb, the obstacle mark O ON the top): take-off and landing both on the leg
+	 *     into O; the landing may BE O. The leg is approach + the whole clip + the walk on the top from the landing to O, and O
+	 *     arrives by the normal arrival rule at the end of it (TheatreRouteCrossing.h "THE OBSTACLE MARK'S TIME"). When the landing
+	 *     IS O (L == W[M]: the clip lands at or past O, lead ruling 2026-10-13 "LANDING AS ARRIVAL") the walk is empty and O arrives
+	 *     at the hand-back - no "too short to stop" warning: there is no walk to stop.
+	 *   - STRADDLING (bStraddlesMark true; vault / hurdle with a pass-through mark ON the obstacle, lead ruling 2026-10-13): the
+	 *     take-off is on the leg INTO the obstacle mark O = ToMarkIndex, the landing on the leg OUT of it, and O's arrive =
+	 *     leave = take-off time + SecondsToLedge (the hand on the ledge, TheatreRouteCrossing.h). The mark must be a PASS mark (no hold, no turn, not the GOAL). The leg in is
+	 *     approach + SecondsToLedge (its authored travel constrains exactly that); the leg out is the rest of the clip +
+	 *     the walk from the landing, starting at the clip's exit speed (its authored travel constrains that).
+	 *
+	 * The solver keeps the take-off, the landing and every pathed point between them (a straddled mark included) SHARP, so each
+	 * survives into DrivenPoints exactly (FTraversalPieceResult reports where). It does not check that the span between them is
+	 * walkable and does not care how long it is: the clip's duration is the piece's time, whatever its displacement.
+	 */
+	struct FTraversalPieceInput
+	{
+		/** The take-off lies on the leg INTO this mark (1 .. last mark; 1 .. last - 1 when straddling, which needs a leg out).
+		 *  At most one take-off per leg. */
+		int32 ToMarkIndex = INDEX_NONE;
+
+		/** False = one-leg form, true = straddles mark ToMarkIndex (see the struct note). Explicit, never inferred from the
+		 *  indices, so a stitching mistake that puts the landing past the mark is refused rather than reinterpreted. */
+		bool bStraddlesMark = false;
+
+		/** InPathedPoints indices of the take-off point T and the landing point L (W = InMarkWaypointIndex, M = ToMarkIndex):
+		 *  one-leg form   W[M-1] <= T < L <= W[M]          (T may BE the previous mark, L may BE the mark);
+		 *  straddling     W[M-1] <= T < W[M] < L <= W[M+1]  (L may BE the next mark). */
+		int32 TakeOffWaypointIndex = INDEX_NONE;
+		int32 LandingWaypointIndex = INDEX_NONE;
+
+		/** FTraversalClipGeometry::SecondsToHandBack: play time from the take-off (hand-off at T) to the hand-back (RECLAIM at
+		 *  L). The piece's whole time. > 0. */
+		double SecondsToHandBack = 0.0;
+
+		/** FTraversalClipGeometry::SecondsToLedge: play time from the take-off to the hand on the ledge (the FrontLedge window
+		 *  end) - when a straddled obstacle mark is passed. 0 .. SecondsToHandBack. Read only when straddling (validated
+		 *  always; a mantle / climb may pass its value or leave 0). */
+		double SecondsToLedge = 0.0;
+
+		/** The clip's walk-in speed: the approach walk arrives at T at this speed (decelerating to it from the leg's cruise if
+		 *  the cruise is faster). >= 0. */
+		double EntrySpeedCmS = 0.0;
+
+		/** The clip's out speed: the walk after it leaves L at this speed. 0 = the clip ends at rest. >= 0. */
+		double ExitSpeedCmS = 0.0;
+
+		/** The gait (0 Walk / 1 Run / 2 Sprint) the clip was chosen for, or INDEX_NONE = any. When set and a leg it touches
+		 *  solves to a different gait, the solve warns (a walk vault entered at a run, ...); it never changes the gait. */
+		int32 ClipGaitIndex = INDEX_NONE;
+
+		/** Card / log text only, e.g. "vault over /world/sc_02/prp/box" - never parsed. */
+		FString Label;
+	};
+
+	/** Where and when a piece happened; FSolveResult::TraversalPieces is parallel to FSolveParams::TraversalPieces. */
+	struct FTraversalPieceResult
+	{
+		int32 ToMarkIndex = INDEX_NONE;
+		bool bStraddlesMark = false;
+
+		/** Take-relative seconds, like FMarkResult: hand-off at T; the hand on the ledge (TakeOffTimeSec + SecondsToLedge -
+		 *  equal to the obstacle mark's ArrivalTimeSec when straddling); hand-back at L (TakeOffTimeSec + SecondsToHandBack). */
+		double TakeOffTimeSec = 0.0;
+		double CrossingTimeSec = 0.0;
+		double LandingTimeSec = 0.0;
+
+		/** DrivenPoints indices of T and L (both are kept sharp, so each appears exactly once, unmoved). */
+		int32 TakeOffDrivenIndex = INDEX_NONE;
+		int32 LandingDrivenIndex = INDEX_NONE;
+
+		FVector TakeOffUE = FVector::ZeroVector;
+		FVector LandingUE = FVector::ZeroVector;
 	};
 
 	struct FSolveParams
@@ -221,6 +338,38 @@ namespace TheatreGenAnimSolver
 		/** Bisection tolerance/iterations for the authored-travel inverse solve. */
 		double TravelSolveToleranceSec = 0.001;
 		int32 MaxTravelSolveIterations = 60;
+
+		/**
+		 * "Leg 1 starts already moving" (doc 85, the run-up): the speed (cm/s) the character crosses START with at t = 0. 0 (the
+		 * default) = the standing start every caller has always had, byte for byte. When > 0 it is leg 1's carry-in at all three
+		 * places a leg's start speed is set (pass 0 and both branches of the radius fixed point) and goes through the same carry-in
+		 * clamp as a PASS carry-in: above leg 1's cruise it is capped (Legs[1].bCarryInClamped, a "leg 1: the moving start ..."
+		 * warning) and Legs[1].StartSpeedCmS reports the speed actually used. CAUTION for the run-up planner: that cap only exists
+		 * for a natural-pace leg 1. For an AUTHORED-TIME leg 1 the cruise bisection's lower bound IS the carry-in (BisectCruiseFor-
+		 * FixedV1 / BisectCruiseEndingAtOwnCruise: Lo = max(V0, ...)), so a speed above the cruise the time needs RAISES the cruise
+		 * and the leg misses its authored time (bInfeasible) - "seed above any cruise and let the clamp cap it" (doc 85 section 2.5)
+		 * does not hold there. Refused (bOk false) when negative / not finite, or when START has a hold or a turn (ADR 69: with any
+		 * beat on START the run-up is empty, so a moving start there is a caller error).
+		 */
+		double Leg1StartSpeedCmS = 0.0;
+
+		/**
+		 * Traversal clip pieces (doc 89a slice X3), at most one take-off per leg. Empty (the default) = no leg carries a piece:
+		 * every solve is the one every caller has always had, byte for byte - the new code is entered only for a leg a piece
+		 * touches (and the corner-radius limit array is only rebuilt when the list is non-empty). Refused (bOk false) when a
+		 * piece is malformed: leg out of range, two take-offs on one leg, indices outside the form's range (see
+		 * FTraversalPieceInput), a straddled mark that is not a PASS mark, a take-off before the previous piece's landing on the
+		 * same leg, duration not > 0, a speed negative or not finite, SecondsToLedge outside 0 .. SecondsToHandBack.
+		 *
+		 * Timing: blank travel -> the walks at the gait's natural cruise. Authored travel -> one cruise for the leg's walks so
+		 * that walks + the leg's clip time equal the authored seconds; the cruise never drops below a clip's entry speed (or a
+		 * moving carry-in, as for any leg). When the clip makes the authored time impossible the leg warns, is flagged
+		 * bInfeasible and solves anyway: meeting the authored time would need a walk cruise above 1.4x the fastest gait's
+		 * (sprint's) natural cruise - measured with sprint's ramps, and always so when the leg's clip time alone fills the
+		 * authored time - -> the walks go at the gait's NATURAL pace and the warning says how late; the time is so long the walk would have to be slower than the
+		 * clip's entry speed -> walked at that speed, arrives early.
+		 */
+		TArray<FTraversalPieceInput> TraversalPieces;
 	};
 
 	struct FSolveResult
@@ -255,6 +404,9 @@ namespace TheatreGenAnimSolver
 		TArray<uint8> DrivenLegGaitIndex;
 
 		TArray<FTheatreNavAction> DrivenActions;
+
+		/** Parallel to FSolveParams::TraversalPieces; empty when it is. */
+		TArray<FTraversalPieceResult> TraversalPieces;
 
 		TArray<FString> Warnings;
 	};

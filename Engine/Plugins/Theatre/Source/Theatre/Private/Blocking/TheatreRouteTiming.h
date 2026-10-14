@@ -12,7 +12,8 @@
 //   * the Route bake (built later) - it calls PlanTake() with the same marks and the same turn rate.
 // Doc 82 adds, still pure: PlanAndSolve (the second pass: arrival headings from a solved path re-time faceDirection turns),
 // ArrivalYawAt (the one arrival-heading rule) and BuildPlaySteps (the ordered Hold / Turn steps the character simulation plays at a
-// mark - the beat queue's content - or a precise refusal for a beat it cannot play yet).
+// mark - the beat queue's content - or a precise refusal for a beat it cannot play yet). Doc 84 adds the Montage step (lookAround's
+// in-place overlay) and the clip a montage beat plays, resolved by FOptions::ResolveAnimClip (TheatreBeatClips, outside this file).
 //
 // What it computes, per mark (all seconds are relative to the mark's ARRIVAL, never to the shot):
 //   * a SCHEDULE: every beat, in authored order, gets OffsetSeconds (start inside the stay) and DurationSeconds;
@@ -36,10 +37,11 @@
 //   turn (relative) max(authored duration, |deg| / TurnRateDegS), PER beat (D16(5)).
 //   turn (absolute) needs the arrival facing: resolved when FMarkInput::ArrivalYawDeg and FBeatInput::FaceYawDeg are known
 //                   (shortest signed delta from the CURRENT facing), otherwise unknown-until-baked.
-//   lookAround / sitOn / standUp
-//                   authored duration if any (partial: whether the clip fits it is a bake matter); else the length of the
-//                   animation asset FOptions::ResolveAnimDuration identifies from the beat's provider/variant; else
-//                   unknown-until-baked.
+//   lookAround      (doc 84) max(authored duration, the clip's play time) when FOptions::ResolveAnimClip resolves the clip (the
+//                   clip plays first, any authored slack is stood AFTER it); the clip is carried on the beat (ClipPath) so the
+//                   bake plays exactly the clip the plan timed. No clip: authored duration if any (partial), else unknown.
+//   sitOn / standUp authored duration if any (partial: whether the clip fits it is a bake matter); else the length of the
+//                   animation asset FOptions::ResolveAnimClip identifies from the beat's variant; else unknown-until-baked.
 //   lookAt          not timed: disabled until spike S4.
 //   moment          not timed: a moment chip belongs to an island (a multi-character sim, later).
 // =====================================================================================
@@ -96,8 +98,21 @@ namespace TheatreRouteTiming
 		TArray<FBeatInput> Beats;              // AUTHORED ORDER
 	};
 
-	/** Returns true when it can give the length of the animation a beat plays. OutSource says HOW (it is printed on the beat). */
-	using FAnimDurationResolver = TFunction<bool(const FBeatInput& Beat, double& OutSeconds, FString& OutSource)>;
+	/** The clip a montage beat plays, as a resolver identified it (doc 84 clip facts). */
+	struct FBeatClip
+	{
+		/** The Unreal object path of the clip asset (sequence or montage) - what the bake loads and plays, and what its record stores. */
+		FString ObjectPath;
+		/** The clip's play time in seconds (the montage's play length / its rate scale): what the plan times the beat with. */
+		double Seconds = 0.0;
+		/** HOW it was chosen and measured (printed on the beat). */
+		FString Source;
+	};
+
+	/** True when it identifies the clip a beat plays. False + OutWhyNot (one sentence) when it cannot, or when the clip it found cannot
+	 *  be played for this beat kind (e.g. a look-around clip that moves the root). Both the preview and the bake pass the SAME resolver
+	 *  (TheatreBeatClips::ResolveBeatClip), so they time the same clip. */
+	using FAnimClipResolver = TFunction<bool(const FBeatInput& Beat, FBeatClip& OutClip, FString& OutWhyNot)>;
 
 	struct FOptions
 	{
@@ -105,7 +120,7 @@ namespace TheatreRouteTiming
 		 *  turn's own time is then unknown (flagged), never silently 0. */
 		double TurnRateDegS = 0.0;
 		/** Optional. Unset = no beat can be resolved from an animation asset. */
-		FAnimDurationResolver ResolveAnimDuration;
+		FAnimClipResolver ResolveAnimClip;
 	};
 
 	// ---- output ------------------------------------------------------------------------------------------------------------
@@ -133,6 +148,11 @@ namespace TheatreRouteTiming
 		TOptional<double> FacingDeltaAfterDeg;
 		/** Absolute UE yaw after this beat; set only when the mark's arrival yaw and the cumulative delta are both known. */
 		TOptional<double> FacingYawAfterDeg;
+
+		/** Montage beats (lookAround / sitOn / standUp): the clip the resolver chose (empty = none), its play time, and - when none - why. */
+		FString ClipPath;
+		TOptional<double> ClipSeconds;
+		FString ClipWhyNot;
 	};
 
 	struct FMarkPlan
@@ -231,6 +251,10 @@ namespace TheatreRouteTiming
 		Hold,
 		/** Stand for (BudgetSeconds - the live turn time), then turn to TargetYawDeg (D16(5): hold THEN turn). */
 		Turn,
+		/** Doc 84, the in-place overlay (lookAround): stand still for BudgetSeconds - the driver holds the character on its mark exactly as
+		 *  for a Hold - while ClipPath plays as a montage from the step's first tick. BudgetSeconds >= ClipSeconds: the clip plays first,
+		 *  the authored slack after it; the clip's own auto blend-out hands the pose back to the standing idle. */
+		Montage,
 	};
 
 	struct FPlayStep
@@ -248,6 +272,9 @@ namespace TheatreRouteTiming
 		double TurnDeg = 0.0;
 		/** Turn: |TurnDeg| / rate - what the plan assumed the turn itself takes. */
 		double PlannedTurnSeconds = 0.0;
+		/** Montage: the clip (object path) and the play time the plan timed it with. */
+		FString ClipPath;
+		double ClipSeconds = 0.0;
 	};
 
 	/** A mark's beats -> the steps the simulation plays on arrival, IN AUTHORED ORDER. False + OutRefusal (one sentence naming the mark
@@ -264,6 +291,7 @@ namespace TheatreRouteTiming
 	bool ParseMarksJson(const TArray<TSharedPtr<FJsonValue>>& Marks, TArray<FMarkInput>& OutMarks, FString& OutError);
 
 	/** The preview's marks[].beats[] entry: name, kind, status, timing, reason, seconds (solver contribution, NOT a duration),
-	 *  offset_seconds, duration_seconds (JSON null when unknown), facing_delta_after_deg, facing_yaw_after_deg (null when unknown). */
+	 *  offset_seconds, duration_seconds (JSON null when unknown), facing_delta_after_deg, facing_yaw_after_deg (null when unknown),
+	 *  and (doc 84, additive) clip / clip_seconds (null when the beat plays no clip or none was resolved). */
 	TSharedRef<FJsonObject> BeatPlanToJson(const FBeatPlan& Beat);
 }

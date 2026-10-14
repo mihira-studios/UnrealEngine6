@@ -14,6 +14,7 @@
 #include "Engine/SkeletalMesh.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
+#include "Misc/ScopeLock.h"
 #include "NavigationSystem.h"
 #include "Physics/TheatreEditorPhysicsStepper.h"
 #include "Physics/TheatreStageCollision.h"
@@ -594,6 +595,7 @@ namespace TheatreCharacterProxyPrivate
 		case ETheatrePawnModeOverride::Traversing: return TEXT("Traversing");
 		case ETheatrePawnModeOverride::Ragdoll:    return TEXT("Ragdoll");
 		case ETheatrePawnModeOverride::GetUp:      return TEXT("GetUp");
+		case ETheatrePawnModeOverride::InAir:      return TEXT("InAir");
 		}
 		return TEXT("?");
 	}
@@ -1828,6 +1830,79 @@ void ATheatreCharacterProxy::ClearAnimStateOverride()
 		return;
 	}
 	AnimOverride = FTheatrePawnAnimOverride();
+}
+
+// ---- Jump seam (doc 90 §2.2). Same threading contract as the P1 seam above; the forecast is the one any-thread read. -------------
+
+bool ATheatreCharacterProxy::IsInAir() const
+{
+	ensureMsgf(IsInGameThread(), TEXT("ATheatreCharacterProxy::IsInAir off the game thread - the seam is game-thread data"));
+	return AnimOverride.Mode == ETheatrePawnModeOverride::InAir;
+}
+
+bool ATheatreCharacterProxy::GetAnimJustLanded() const
+{
+	ensureMsgf(IsInGameThread(), TEXT("ATheatreCharacterProxy::GetAnimJustLanded off the game thread - the seam is game-thread data"));
+	return AnimLanding.bJustLanded;
+}
+
+FVector ATheatreCharacterProxy::GetAnimLandVelocity() const
+{
+	ensureMsgf(IsInGameThread(), TEXT("ATheatreCharacterProxy::GetAnimLandVelocity off the game thread - the seam is game-thread data"));
+	return AnimLanding.LandVelocity;
+}
+
+void ATheatreCharacterProxy::SetAnimLanding(bool bInJustLanded, const FVector& InLandVelocity)
+{
+	if (!ensureMsgf(IsInGameThread(), TEXT("ATheatreCharacterProxy::SetAnimLanding off the game thread - ignored")))
+	{
+		return;
+	}
+	AnimLanding.bJustLanded = bInJustLanded;
+	AnimLanding.LandVelocity = InLandVelocity;
+}
+
+void ATheatreCharacterProxy::ClearAnimLanding()
+{
+	if (!ensureMsgf(IsInGameThread(), TEXT("ATheatreCharacterProxy::ClearAnimLanding off the game thread - ignored")))
+	{
+		return;
+	}
+	AnimLanding = FTheatrePawnLanding();
+}
+
+void ATheatreCharacterProxy::SetJumpArcForecast(const FTheatreJumpArcForecast& InForecast)
+{
+	if (!ensureMsgf(IsInGameThread(), TEXT("ATheatreCharacterProxy::SetJumpArcForecast off the game thread - ignored")))
+	{
+		return;
+	}
+	FScopeLock Lock(&JumpForecastLock);
+	JumpForecast = InForecast;
+	bHasJumpForecast = true;
+}
+
+void ATheatreCharacterProxy::ClearJumpArcForecast()
+{
+	if (!ensureMsgf(IsInGameThread(), TEXT("ATheatreCharacterProxy::ClearJumpArcForecast off the game thread - ignored")))
+	{
+		return;
+	}
+	FScopeLock Lock(&JumpForecastLock);
+	JumpForecast = FTheatreJumpArcForecast();
+	bHasJumpForecast = false;
+}
+
+bool ATheatreCharacterProxy::GetJumpArcForecast(FTheatreJumpArcForecast& OutForecast) const
+{
+	// Any thread (the predictor's Predict / GetCurrentState run in the mesh's parallel anim update). A copy under the lock.
+	FScopeLock Lock(&JumpForecastLock);
+	if (!bHasJumpForecast)
+	{
+		return false;
+	}
+	OutForecast = JumpForecast;
+	return true;
 }
 
 const FNavAgentProperties& ATheatreCharacterProxy::GetNavAgentPropertiesRef() const

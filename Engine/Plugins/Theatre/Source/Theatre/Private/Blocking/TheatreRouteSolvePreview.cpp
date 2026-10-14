@@ -4,10 +4,13 @@
 
 #include "Actors/TheatreCharacterProxy.h"
 #include "Animation/AnimSequenceBase.h"
+#include "Blocking/TheatreBeatClips.h"
 #include "Blocking/TheatreGenAnimDispatch.h"
 #include "Blocking/TheatreGenAnimSolveWorld.h"
 #include "Blocking/TheatreGenAnimSolver.h"
 #include "Blocking/TheatreRouteTiming.h"
+#include "Blocking/TheatreRouteTraversal.h"
+#include "Blocking/TheatreShotSimCommon.h"
 #include "Components/TheatreNavDriverComponent.h"
 #include "Dom/JsonObject.h"
 #include "Dom/JsonValue.h"
@@ -37,8 +40,9 @@ namespace TheatreRouteSolvePreview
 	{
 		const TCHAR* GPredictionNote =
 			TEXT("PREDICTION, not measurement. Times are the navmesh solver's, in seconds from the shot start. On the GenAnim gate take ")
-			TEXT("the bake measured arrivals within ~0.3 frames of them; that agreement exists only for hold/turn marks. Beats other than ")
-			TEXT("idle and turn have no baked counterpart yet - see marks[].beats[].status and the arrive/leave caveats. A face-direction turn ")
+			TEXT("the bake measured arrivals within ~0.3 frames of them; that agreement exists only for hold/turn marks. A look-around is timed ")
+			TEXT("from the clip the bake plays (marks[].beats[].clip); sitOn / standUp have no baked counterpart yet - see marks[].beats[].status ")
+			TEXT("and the arrive/leave caveats. A face-direction turn ")
 			TEXT("is timed from the arrival heading of the solved path (second pass, solve_passes 2); a turn toward a target is not. ")
 			TEXT("Per-character: a moment chip does not synchronise participants here.");
 
@@ -103,32 +107,14 @@ namespace TheatreRouteSolvePreview
 			int32 NumEvents = 0;
 		};
 
-		/** The animation a beat's `variant` names, when it names one: an object path to a UAnimSequenceBase (sequence, composite or
-		 *  montage). Registries of providers are unbuilt (direction_kinds.json: providers are empty), so a path is the only thing
-		 *  that can IDENTIFY an asset today; anything else (a plain variant label, no variant) is not resolvable. Playback time =
-		 *  play length / |rate scale|. Game thread (a sync load). */
-		bool ResolveClipFromVariant(const TheatreRouteTiming::FBeatInput& Beat, double& OutSeconds, FString& OutSource)
-		{
-			if (!Beat.Variant.StartsWith(TEXT("/")))
-			{
-				return false;
-			}
-			const FSoftObjectPath Path(Beat.Variant);
-			const UAnimSequenceBase* Anim = Path.IsValid() ? Cast<UAnimSequenceBase>(Path.TryLoad()) : nullptr;
-			if (!Anim)
-			{
-				return false;
-			}
-			const double Rate = FMath::Abs(static_cast<double>(Anim->RateScale));
-			const double Length = Anim->GetPlayLength();
-			if (Rate < UE_KINDA_SMALL_NUMBER || Length <= 0.0)
-			{
-				return false;
-			}
-			OutSeconds = Length / Rate;
-			OutSource = FString::Printf(TEXT("%s: play length %.3f s / rate scale %.3f"), *Beat.Variant, Length, Rate);
-			return true;
-		}
+		/** Doc 89a X4: printed only for a take that carries a traversal (a take without one gets the pre-X4 result, field for field). */
+		const TCHAR* GTraversalNote =
+			TEXT("Traversals (vault / hurdle / mantle / climb): the leg is planned navmesh -> take-off, the clip straight from the take-off to the ")
+			TEXT("landing (through / over the obstacle, no navmesh), navmesh from the landing on (a mantle / climb: a straight walk forward on the top to its ")
+			TEXT("mark - or, when the clip lands at or past the mark, the landing IS the mark's arrival, at the hand-back, with no walk: traversals[].arrival / ")
+			TEXT("marks[].traversal.arrival say how far past). A vault / hurdle mark is crossed mid-clip at take-off + the clip's time to the ledge. Clip times and speeds are read off the ")
+			TEXT("clip (traversals[].speed_source); no traversal has been baked yet (slice X5), so these are the plan the bake will be held to. An ")
+			TEXT("INVALID traversal is ignored and its leg is solved plainly (traversals[].code / reason).");
 
 		TSharedRef<FJsonObject> MakeFailure(const FString& Stage, const FString& Message, const TArray<FString>* Warnings = nullptr)
 		{
@@ -215,7 +201,9 @@ namespace TheatreRouteSolvePreview
 		// offset / duration and the sequential facing all come from it; nothing below re-derives them.
 		TheatreRouteTiming::FOptions TimingOptions;
 		TimingOptions.TurnRateDegS = TurnRateDegS;
-		TimingOptions.ResolveAnimDuration = &ResolveClipFromVariant;
+		// Doc 84: the ONE clip resolver, shared with the bake (TheatreBeatClips; the list is Content/Direction/beat_clips.json, a beat's
+		// variant overrides it), so a look-around is timed from the very clip the bake will play.
+		TimingOptions.ResolveAnimClip = &TheatreBeatClips::ResolveBeatClip;
 		TArray<TheatreRouteTiming::FMarkInput> TimingMarks;
 		FString TimingError;
 		if (!TheatreRouteTiming::ParseMarksJson(*MarkValues, TimingMarks, TimingError))
@@ -274,13 +262,8 @@ namespace TheatreRouteSolvePreview
 			const TArray<TSharedPtr<FJsonValue>>* Events = nullptr;
 			if (M->TryGetArrayField(TEXT("events"), Events) && Events)
 			{
+				// Doc 89a X4: traversals are PLANNED now (TheatreRouteTraversal); an INVALID one is reported after the solve.
 				Map.NumEvents = Events->Num();
-				for (const TSharedPtr<FJsonValue>& E : *Events)
-				{
-					const TSharedPtr<FJsonObject> EO = E.IsValid() ? E->AsObject() : nullptr;
-					TopLevelIgnored.Add(FString::Printf(TEXT("mark %s: leg event '%s' (%s) is not modelled - a montage replaces part of the leg; the plain leg is timed"),
-						*MarkName, EO.IsValid() ? *ReadString(EO, TEXT("name")) : TEXT("?"), EO.IsValid() ? *ReadString(EO, TEXT("kind")) : TEXT("?")));
-				}
 			}
 
 			if (Plan.RouteKind == TEXT("GOAL_PASS"))
@@ -300,6 +283,8 @@ namespace TheatreRouteSolvePreview
 		{
 			return Emit(MakeFailure(TEXT("world"), TEXT("no editor world.")));
 		}
+		// The stage actor whose prims a traversal's obstacle is read from (doc 89a X4): the one showing StagePath, else the first.
+		const AUsdStageActor* StageActor = nullptr;
 		if (!StagePath.IsEmpty())
 		{
 			bool bFound = false;
@@ -309,6 +294,7 @@ namespace TheatreRouteSolvePreview
 				if (Stage && FPaths::IsSamePath(NormalizePath(Stage.GetRootLayer().GetRealPath()), NormalizePath(StagePath)))
 				{
 					bFound = true;
+					StageActor = *It;
 				}
 			}
 			if (!bFound)
@@ -316,71 +302,101 @@ namespace TheatreRouteSolvePreview
 				return Emit(MakeFailure(TEXT("stage"), FString::Printf(TEXT("no AUsdStageActor in the editor world shows %s - the navmesh would be baked from the wrong geometry."), *StagePath)));
 			}
 		}
+		else
+		{
+			TActorIterator<AUsdStageActor> It(World);
+			StageActor = It ? *It : nullptr;
+		}
+		TArray<TheatreRouteTraversal::FTraversalRequest> EventSpecs;
+		FString EventError;
+		if (!TheatreRouteTraversal::ParseEvents(*MarkValues, EventSpecs, EventError))
+		{
+			return Emit(MakeFailure(TEXT("input"), EventError));
+		}
 
 		// ---- THE SOLVE, in two passes (doc 82 section 4): solve -> each mark's arrival heading from the solved driven polyline ->
 		// re-plan (faceDirection turns get an angle and a duration) -> re-solve only if that changed a solver input. A relative-turn-only
 		// take is solved ONCE (its numbers cannot move). StartYawDeg 0: it is output-only in the solver (80a section 3); START's own
 		// arrival facing stays unknown here (the placed yaw is the bake's), so a START faceDirection turn stays "unknown until baked".
-		TheatreGenAnimSolveWorld::FWorldSolveOutput Solve;
-		FString SolveShapeError;
-		auto SolveOnce = [&](const TheatreRouteTiming::FTakePlan& PassPlan, TheatreRouteTiming::FSolvedPath& OutPath) -> bool
+		// ONE navmesh for both passes, over the same box the Route bake builds (the marks' box grown by the longest run-up, doc 85), so
+		// the preview's mark times and the bake's come from the same mesh. The passes change holds / turns only, never a location.
+		// Doc 89a X4: TheatreRouteTraversal::SolveRouteTake is that build + the two passes, shared with the bake; a take without a
+		// traversal makes exactly the calls this function made before X4 (one two-anchor build, the plain stitch, a piece-free solve).
+		const double RunUpGrowthCm = TheatreGenAnimSolveWorld::ComputeRunUpAreaGrowthCm();
+		TheatreRouteTraversal::FRouteSolveRequest Request;
+		Request.World = World;
+		Request.StageActor = StageActor;
+		Request.SolverMarks = SolverMarks;
+		for (const TheatreRouteTiming::FMarkInput& TM : TimingMarks)
 		{
-			TArray<TheatreGenAnimSolver::FMarkInput> Fed = SolverMarks;
-			for (int32 I = 0; I < NumMarks; ++I)
-			{
-				Fed[I].HoldSeconds = PassPlan.Marks[I].SolverHoldSeconds;
-				Fed[I].TurnDeltaDeg = PassPlan.Marks[I].NetTurnDeg;
-			}
-			Solve = TheatreGenAnimSolveWorld::FWorldSolveOutput();
-			TheatreGenAnimSolveWorld::SolveOnWorldNavmesh(World, Fed, /*StartYawDeg=*/0.0, TurnRateDegS,
-				TheatreGenAnimSolveWorld::ComputeSearchBox(Fed), Solve);
-			if (!Solve.bOk)
-			{
-				return false;
-			}
-			const TheatreGenAnimSolver::FSolveResult& S = Solve.Solved;
-			if (S.Marks.Num() != NumMarks || Solve.MarkWaypointIndex.Num() != NumMarks || S.DrivenSourceIndex.Num() != S.DrivenPoints.Num())
-			{
-				SolveShapeError = FString::Printf(TEXT("solver returned %d marks / %d mark waypoints / %d driven sources for %d inputs and %d driven points."),
-					S.Marks.Num(), Solve.MarkWaypointIndex.Num(), S.DrivenSourceIndex.Num(), NumMarks, S.DrivenPoints.Num());
-				return false;
-			}
-			// A START / STOP / GOAL is ONE sharp driven vertex (the baker's IndexDrivenMarks rule); a PASS is rounded into an arc and has
-			// no beats, so it needs no heading. A mark that does not map to exactly one point gets no heading (its turns stay unknown).
-			OutPath.Points = S.DrivenPoints;
-			OutPath.MarkPointIndex.Init(INDEX_NONE, NumMarks);
-			for (int32 I = 0; I < NumMarks; ++I)
-			{
-				if (S.Marks[I].Kind == TheatreGenAnimSolver::EMarkKind::Pass)
-				{
-					continue;
-				}
-				int32 Hit = INDEX_NONE;
-				int32 Hits = 0;
-				for (int32 D = 0; D < S.DrivenSourceIndex.Num(); ++D)
-				{
-					if (S.DrivenSourceIndex[D] == Solve.MarkWaypointIndex[I])
-					{
-						Hit = D;
-						++Hits;
-					}
-				}
-				OutPath.MarkPointIndex[I] = Hits == 1 ? Hit : INDEX_NONE;
-			}
-			return true;
-		};
-		TheatreRouteTiming::FTwoPassResult TwoPass;
-		if (!TheatreRouteTiming::PlanAndSolve(TimingMarks, TimingOptions, SolveOnce, TwoPass))
-		{
-			if (!SolveShapeError.IsEmpty())
-			{
-				return Emit(MakeFailure(TEXT("solve"), SolveShapeError, &Solve.Solved.Warnings));
-			}
-			return Emit(MakeFailure(Solve.FailedStage, TwoPass.NumSolves > 1 ? FString::Printf(TEXT("second solve (after the arrival headings timed the turns): %s"), *Solve.Message) : Solve.Message,
-				&Solve.Solved.Warnings));
+			Request.NumBeats.Add(TM.Beats.Num());
 		}
+		Request.Events = EventSpecs;
+		Request.TimingMarks = TimingMarks;
+		Request.TimingOptions = TimingOptions;
+		Request.StartYawDeg = 0.0;
+		Request.TurnRateDegS = TurnRateDegS;
+		Request.Leg1StartSpeedCmS = 0.0;
+		Request.SearchBox = TheatreGenAnimSolveWorld::ComputeSearchBox(SolverMarks, RunUpGrowthCm);
+		// Review fix 9: a jump's flight is a whole number of the BAKE's steps, 1 / (fps x GSubsteps) - the shot's own rate, not an assumed
+		// 24: the payload's "fps" when the caller sends it, else the timeline's frame rate (the shot the editor plays); 0 = the 24 fps default.
+		{
+			double Fps = 0.0;
+			if (!Root->TryGetNumberField(TEXT("fps"), Fps) || !(Fps > 0.0))
+			{
+				const UTheatreTimeline* FpsTimeline = GEditor ? GEditor->GetEditorSubsystem<UTheatreTimeline>() : nullptr;
+				Fps = FpsTimeline ? static_cast<double>(FpsTimeline->GetTargetFrameRate()) : 0.0;
+			}
+			Request.StepSeconds = Fps > 0.0 ? 1.0 / (Fps * TheatreShotSim::GSubsteps) : 0.0;
+		}
+		TheatreRouteTraversal::FRouteSolveResult Route;
+		TheatreRouteTraversal::SolveRouteTake(Request, Route);
+		// A traversal = a stored event (override) or an automatic climb / mantle (TheatreRouteDetect, nothing stored).
+		const bool bTraversals = Route.Traversals.Items.Num() > 0;
+		auto TraversalsJson = [&Route](const TheatreGenAnimSolveWorld::FWorldSolveOutput* SolveOut)
+		{
+			TArray<TSharedPtr<FJsonValue>> Items;
+			for (const TheatreRouteTraversal::FTakeTraversal& Item : Route.Traversals.Items)
+			{
+				Items.Add(JObj(TheatreRouteTraversal::ItemToJson(Item, SolveOut)));
+			}
+			return MakeShared<FJsonValueArray>(Items);
+		};
+		if (!Route.bOk)
+		{
+			const TSharedRef<FJsonObject> Failure = MakeFailure(Route.FailedStage, Route.Message, &Route.Solve.Solved.Warnings);
+			if (bTraversals)
+			{
+				// What each traversal was when the solve failed (an INVALID one was already being solved without).
+				Failure->SetField(TEXT("traversals"), TraversalsJson(nullptr));
+				Failure->SetField(TEXT("traversal_notes"), JStrArray(Route.Notes));
+			}
+			// Doc 89 "CLIMB IS AUTOMATIC": what the detector decided per mark, even when the solve then failed.
+			TArray<TSharedPtr<FJsonValue>> PerMark;
+			for (int32 I = 0; I < Route.ClimbPerMark.Num(); ++I)
+			{
+				PerMark.Add(JObj(TheatreRouteTraversal::MarkTraversalToJson(Route, I)));
+			}
+			Failure->SetField(TEXT("mark_traversals"), MakeShared<FJsonValueArray>(PerMark));
+			return Emit(Failure);
+		}
+		const TheatreGenAnimSolveWorld::FWorldSolveOutput& Solve = Route.Solve;
+		const TheatreRouteTiming::FTwoPassResult& TwoPass = Route.TwoPass;
 		const TheatreRouteTiming::FTakePlan& TimingPlan = TwoPass.Plan;
 		const TheatreGenAnimSolver::FSolveResult& Solved = Solve.Solved;
+		// Doc 89a X4: an INVALID traversal is ignored (its leg solved plainly) and says so; a used one is timed (traversals[] below).
+		TSet<int32> MarksWithIgnoredTraversal;
+		for (const TheatreRouteTraversal::FTakeTraversal& Item : Route.Traversals.Items)
+		{
+			if (!Item.bUsed)
+			{
+				MarksWithIgnoredTraversal.Add(Item.Event.MarkIndex);
+				TopLevelIgnored.Add(FString::Printf(TEXT("mark %s: %s traversal '%s' (%s over %s) is IGNORED - %s: %s; the leg is solved without it"),
+					TimingPlan.Marks.IsValidIndex(Item.Event.MarkIndex) ? *TimingPlan.Marks[Item.Event.MarkIndex].Name : TEXT("?"),
+					TheatreRouteTraversal::LexToString(Item.Event.Source), *Item.Event.Name, *Item.Event.Kind, *Item.Event.ObstaclePath,
+					*Item.IgnoredCode, *Item.IgnoredReason));
+			}
+		}
 		for (int32 I = 0; I < NumMarks; ++I)
 		{
 			for (const TheatreRouteTiming::FBeatPlan& B : TimingPlan.Marks[I].Beats)
@@ -402,6 +418,7 @@ namespace TheatreRouteSolvePreview
 		R->SetNumberField(TEXT("gait_style_index"), Solve.GaitStyleIndex);
 		R->SetNumberField(TEXT("start_yaw_deg_assumed"), 0.0);
 		R->SetNumberField(TEXT("triangles_gathered"), Solve.TrianglesGathered);
+		R->SetNumberField(TEXT("navmesh_run_up_growth_cm"), RunUpGrowthCm); // doc 85: the build area's growth for run-ups (same as the bake's)
 		R->SetNumberField(TEXT("predicted_total_seconds"), Solved.Marks.Last().DepartureTimeSec);
 		R->SetNumberField(TEXT("solve_passes"), TwoPass.NumSolves); // doc 82: 2 = the arrival headings timed a turn and the take was re-solved
 
@@ -441,6 +458,23 @@ namespace TheatreRouteSolvePreview
 				if (!IsCornerInfoLine(W)) { LW.Add(W); }
 			}
 			L->SetField(TEXT("warnings"), JStrArray(LW));
+			if (Leg.bHasTraversalPiece)
+			{
+				// Doc 89a X4 (additive, only on a leg a traversal touches): how the leg's time splits around the clip.
+				const TSharedRef<FJsonObject> P = MakeShared<FJsonObject>();
+				P->SetBoolField(TEXT("starts_inside_clip"), Leg.bStartsInsideClip);
+				P->SetBoolField(TEXT("ends_inside_clip"), Leg.bEndsInsideClip);
+				P->SetNumberField(TEXT("approach_length_cm"), Leg.ApproachLengthCm);
+				P->SetNumberField(TEXT("piece_length_cm"), Leg.PieceLengthCm);
+				P->SetNumberField(TEXT("exit_length_cm"), Leg.ExitLengthCm);
+				P->SetNumberField(TEXT("approach_seconds"), Leg.ApproachSec);
+				P->SetNumberField(TEXT("clip_seconds"), Leg.PieceSec);
+				P->SetNumberField(TEXT("head_clip_seconds"), Leg.HeadClipSec);
+				P->SetNumberField(TEXT("exit_seconds"), Leg.ExitSec);
+				P->SetNumberField(TEXT("take_off_speed_cm_s"), Leg.TakeOffSpeedCmS);
+				P->SetNumberField(TEXT("landing_speed_cm_s"), Leg.LandingSpeedCmS);
+				L->SetObjectField(TEXT("traversal"), P);
+			}
 			LegValues.Add(JObj(L));
 			if (Leg.bOutsideGaitBand)
 			{
@@ -467,9 +501,9 @@ namespace TheatreRouteSolvePreview
 			{
 				Warnings.AddUnique(FString::Printf(TEXT("mark %s: Route says %s, the solver classified it %s"), *Plan.Name, *Plan.RouteKind, TheatreGenAnimSolver::LexToString(SM.Kind)));
 			}
-			if (Map.NumEvents > 0)
+			if (MarksWithIgnoredTraversal.Contains(I))
 			{
-				Running.AddUnique(TEXT("leg_event_unmodeled")); // the leg INTO this mark - affects its arrival
+				Running.AddUnique(TEXT("leg_event_unmodeled")); // an IGNORED traversal on the leg INTO this mark - affects its arrival
 			}
 			const TArray<FString> ArriveCaveats = Running;
 			if (Plan.bLosesTime) { Running.AddUnique(TEXT("lower_bound")); }
@@ -502,6 +536,8 @@ namespace TheatreRouteSolvePreview
 			{
 				M->SetStringField(TEXT("place_ref"), Map.PlaceRef);
 			}
+			// Doc 89 "DETECT AND SUGGEST" / "CLIMB IS AUTOMATIC" (additive): source auto | stored | none, kind, obstacle, rise, suggestion.
+			M->SetObjectField(TEXT("traversal"), TheatreRouteTraversal::MarkTraversalToJson(Route, I));
 			TArray<TSharedPtr<FJsonValue>> BeatOut;
 			// The schedule (offset_seconds / duration_seconds, null = unknown; see TheatreRouteTiming.h) comes straight from the
 			// shared plan - the manual beat editor reads exactly these two fields.
@@ -527,6 +563,41 @@ namespace TheatreRouteSolvePreview
 		R->SetField(TEXT("driven_polyline"), MakeShared<FJsonValueArray>(Poly));
 		R->SetField(TEXT("driven_leg_speed_cm_s"), MakeShared<FJsonValueArray>(PolySpeed));
 		R->SetField(TEXT("driven_leg_gait"), MakeShared<FJsonValueArray>(PolyGait));
+
+		// Doc 89 (additive, every take): vault / hurdle SUGGESTIONS (the take walks around until one is accepted) and the decision the
+		// bake will record.
+		{
+			TArray<FString> Suggestions;
+			for (int32 I = 1; I < Route.VaultPerMark.Num(); ++I)
+			{
+				if (Route.VaultPerMark[I].bSuggested)
+				{
+					Suggestions.Add(FString::Printf(TEXT("leg into %s: %s"), *TimingPlan.Marks[I].Name, *Route.VaultPerMark[I].Text));
+				}
+			}
+			R->SetField(TEXT("suggestions"), JStrArray(Suggestions));
+			R->SetStringField(TEXT("traversal_decision"), Route.DecisionFingerprint);
+		}
+		if (bTraversals)
+		{
+			// Doc 89a X4 (additive, present only for a take with a traversal): per event, its verdict, clip, points and times.
+			for (const FString& Note : Route.Notes)
+			{
+				Warnings.AddUnique(Note);
+			}
+			for (const TheatreRouteTraversal::FTakeTraversal& Item : Route.Traversals.Items)
+			{
+				for (const FString& W : Item.Resolved.Warnings)
+				{
+					Warnings.AddUnique(FString::Printf(TEXT("traversal %s: %s"), *Item.Event.Name, *W));
+				}
+			}
+			R->SetField(TEXT("traversals"), TraversalsJson(&Solve));
+			R->SetField(TEXT("traversal_notes"), JStrArray(Route.Notes));
+			R->SetBoolField(TEXT("traversal_gait_reselected"), Route.bGaitReselected);
+			R->SetNumberField(TEXT("navmesh_builds"), Route.NumNavBuilds);
+			R->SetStringField(TEXT("traversal_note"), GTraversalNote);
+		}
 
 		R->SetField(TEXT("warnings"), JStrArray(Warnings));
 		R->SetField(TEXT("corner_log"), JStrArray(CornerLog));
@@ -616,13 +687,55 @@ namespace TheatreRouteSolvePreview
 					for (const TSharedPtr<FJsonValue>& BV : *Beats)
 					{
 						const TSharedPtr<FJsonObject> B = BV->AsObject();
-						UE_LOG(LogTheatreRoutePreview, Log, TEXT("      beat %s %s: offset %s duration %s [%s / %s]"),
+						const FString Clip = ReadString(B, TEXT("clip"));
+						UE_LOG(LogTheatreRoutePreview, Log, TEXT("      beat %s %s: offset %s duration %s [%s / %s]%s"),
 							*ReadString(B, TEXT("name")), *ReadString(B, TEXT("kind")), *Seconds(B, TEXT("offset_seconds")),
-							*Seconds(B, TEXT("duration_seconds")), *ReadString(B, TEXT("status")), *ReadString(B, TEXT("timing")));
+							*Seconds(B, TEXT("duration_seconds")), *ReadString(B, TEXT("status")), *ReadString(B, TEXT("timing")),
+							Clip.IsEmpty() ? TEXT("") : *FString::Printf(TEXT(" clip %s (%s)"), *Clip, *Seconds(B, TEXT("clip_seconds"))));
 					}
 				}
 			}
 		}
+		const TArray<TSharedPtr<FJsonValue>>* Traversals = nullptr;
+		if (R->TryGetArrayField(TEXT("traversals"), Traversals) && Traversals)
+		{
+			auto Num = [](const TSharedPtr<FJsonObject>& O, const TCHAR* Field)
+			{
+				double V = 0.0;
+				return O->TryGetNumberField(Field, V) ? FString::Printf(TEXT("%.3f"), V) : FString(TEXT("-"));
+			};
+			for (const TSharedPtr<FJsonValue>& V : *Traversals)
+			{
+				const TSharedPtr<FJsonObject> T = V->AsObject();
+				if (!T.IsValid())
+				{
+					continue;
+				}
+				if (!ReadBool(T, TEXT("used")))
+				{
+					UE_LOG(LogTheatreRoutePreview, Warning, TEXT("  traversal %s [%s] (%s over %s): IGNORED %s - %s"), *ReadString(T, TEXT("event")), *ReadString(T, TEXT("source")),
+						*ReadString(T, TEXT("kind")), *ReadString(T, TEXT("obstacle_path")), *ReadString(T, TEXT("code")), *ReadString(T, TEXT("reason")));
+					continue;
+				}
+				const TSharedPtr<FJsonObject>* JumpField = nullptr;
+				if (T->TryGetObjectField(TEXT("jump"), JumpField) && JumpField && JumpField->IsValid())
+				{
+					// Doc 91: a jump / drop - its plan instead of a clip.
+					const TSharedPtr<FJsonObject>& J = *JumpField;
+					UE_LOG(LogTheatreRoutePreview, Log, TEXT("  JUMP %s [%s]: %s | gap %s cm drop %s cm | take-off %ss landing %ss | %s steps (%s s) apex %s cm | run-up %s cm/s | %s"),
+						*ReadString(T, TEXT("event")), *ReadString(T, TEXT("source")), *ReadString(J, TEXT("class")), *Num(J, TEXT("gap_cm")), *Num(J, TEXT("drop_cm")),
+						*Num(T, TEXT("take_off_seconds")), *Num(T, TEXT("landing_seconds")), *Num(J, TEXT("steps")), *Num(J, TEXT("flight_seconds")),
+						*Num(J, TEXT("apex_cm")), *Num(J, TEXT("entry_speed_cm_s")), *ReadString(J, TEXT("fingerprint")));
+					continue;
+				}
+				UE_LOG(LogTheatreRoutePreview, Log, TEXT("  traversal %s [%s]: %s over %s, height %s cm | take-off %ss, crossing %ss, landing %ss | clip %s (for %s%s) | entry %s / exit %s cm/s"),
+					*ReadString(T, TEXT("event")), *ReadString(T, TEXT("source")), *ReadString(T, TEXT("class")), *ReadString(T, TEXT("obstacle_path")), *Num(T, TEXT("height_cm")),
+					*Num(T, TEXT("take_off_seconds")), *Num(T, TEXT("crossing_seconds")), *Num(T, TEXT("landing_seconds")), *ReadString(T, TEXT("clip")),
+					*ReadString(T, TEXT("chosen_for_gait")), ReadBool(T, TEXT("gait_reselected")) ? TEXT(", re-selected") : TEXT(""),
+					*Num(T, TEXT("entry_speed_cm_s")), *Num(T, TEXT("exit_speed_cm_s")));
+			}
+		}
+		for (const FString& S : Strings(R, TEXT("suggestions"))) { UE_LOG(LogTheatreRoutePreview, Log, TEXT("  SUGGESTION: %s"), *S); }
 		for (const FString& S : Strings(R, TEXT("ignored"))) { UE_LOG(LogTheatreRoutePreview, Warning, TEXT("  IGNORED: %s"), *S); }
 		for (const FString& S : Strings(R, TEXT("warnings"))) { UE_LOG(LogTheatreRoutePreview, Warning, TEXT("  warning: %s"), *S); }
 		UE_LOG(LogTheatreRoutePreview, Log, TEXT("  (%d corner log line(s) omitted)"), Strings(R, TEXT("corner_log")).Num());

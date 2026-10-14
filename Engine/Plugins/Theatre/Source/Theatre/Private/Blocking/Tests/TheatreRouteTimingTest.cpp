@@ -311,11 +311,12 @@ bool FRouteTimingAnimationBeatsTest::RunTest(const FString&)
 		B.Variant = TEXT("/Game/Anims/LookAround_01");
 		FOptions O = Options();
 		int32 Calls = 0;
-		O.ResolveAnimDuration = [&Calls](const FBeatInput& In, double& OutSeconds, FString& OutSource)
+		O.ResolveAnimClip = [&Calls](const FBeatInput& In, FBeatClip& OutClip, FString&)
 		{
 			++Calls;
-			OutSeconds = 2.4;
-			OutSource = In.Variant + TEXT(": play length 2.400 s / rate scale 1.000");
+			OutClip.ObjectPath = In.Variant;
+			OutClip.Seconds = 2.4;
+			OutClip.Source = In.Variant + TEXT(": play length 2.400 s / rate scale 1.000");
 			return true;
 		};
 		const FMarkPlan M = Mid(PlanTake(Take({ B, Idle(1.0) }), O));
@@ -325,19 +326,42 @@ bool FRouteTimingAnimationBeatsTest::RunTest(const FString&)
 		TestNearlyEqual(TEXT("clip length"), M.Beats[0].DurationSeconds.Get(-1.0), 2.4, 1e-9);
 		TestNearlyEqual(TEXT("the next beat is offset by it"), M.Beats[1].OffsetSeconds.Get(-1.0), 2.4, 1e-9);
 		TestTrue(TEXT("the reason names the source"), M.Beats[0].Reason.Contains(TEXT("/Game/Anims/LookAround_01")));
+		TestEqual(TEXT("doc 84: the clip rides on the beat"), M.Beats[0].ClipPath, FString(TEXT("/Game/Anims/LookAround_01")));
+		TestNearlyEqual(TEXT("doc 84: and its play time"), M.Beats[0].ClipSeconds.Get(-1.0), 2.4, 1e-9);
 		TestFalse(TEXT("nothing lost"), M.bLosesTime);
 
 		// A resolver that cannot identify the asset: back to unknown.
 		FOptions None = Options();
-		None.ResolveAnimDuration = [](const FBeatInput&, double&, FString&) { return false; };
+		None.ResolveAnimClip = [](const FBeatInput&, FBeatClip&, FString&) { return false; };
 		const FMarkPlan U = Mid(PlanTake(Take({ B }), None));
 		TestEqual(TEXT("unresolvable variant"), U.Beats[0].Timing, EBeatTiming::UnknownUntilBaked);
 		TestTrue(TEXT("the pin is named in the reason"), U.Beats[0].Reason.Contains(TEXT("locomotion")));
 
-		// Authored wins over the asset (ADR 69: unauthored = the provider's natural length).
+		// Doc 84 (lookAround): the beat lasts max(authored, clip) - a longer authored time is stood after the clip ...
 		B.DurationSeconds = 5.0;
 		const FMarkPlan A = Mid(PlanTake(Take({ B }), O));
 		TestNearlyEqual(TEXT("authored 5 s beats the 2.4 s clip"), A.Beats[0].DurationSeconds.Get(-1.0), 5.0, 1e-9);
+		TestEqual(TEXT("still modeled (the clip is known)"), A.Beats[0].Status, FString(TEXT("modeled")));
+		// ... and a shorter one never cuts the clip short.
+		B.DurationSeconds = 1.0;
+		const FMarkPlan Short = Mid(PlanTake(Take({ B }), O));
+		TestNearlyEqual(TEXT("authored 1 s < the 2.4 s clip: the beat lasts the clip"), Short.Beats[0].DurationSeconds.Get(-1.0), 2.4, 1e-9);
+		TestTrue(TEXT("and says so"), Short.Beats[0].Reason.Contains(TEXT("never cut short")));
+
+		// sitOn / standUp keep ADR 69's rule: an authored duration is the beat's length (partial), the clip only when unauthored.
+		FBeatInput Up = Beat(TEXT("standUp"));
+		Up.Variant = TEXT("/Game/Anims/StandUp_01");
+		Up.DurationSeconds = 1.0;
+		const FMarkPlan U2 = Mid(PlanTake(Take({ Up }), O));
+		TestNearlyEqual(TEXT("standUp: authored 1 s is the length"), U2.Beats[0].DurationSeconds.Get(-1.0), 1.0, 1e-9);
+		TestEqual(TEXT("standUp: partial"), U2.Beats[0].Status, FString(TEXT("partial")));
+
+		// A resolver that REFUSES says why, and the reason reaches the beat.
+		FOptions Refusing = Options();
+		Refusing.ResolveAnimClip = [](const FBeatInput&, FBeatClip&, FString& OutWhyNot) { OutWhyNot = TEXT("clip X moves its root 14 cm"); return false; };
+		const FMarkPlan R2 = Mid(PlanTake(Take({ Beat(TEXT("lookAround")) }), Refusing));
+		TestEqual(TEXT("refused clip: unknown"), R2.Beats[0].Timing, EBeatTiming::UnknownUntilBaked);
+		TestTrue(TEXT("refused clip: the resolver's reason is on the beat"), R2.Beats[0].ClipWhyNot.Contains(TEXT("14 cm")) && R2.Beats[0].Reason.Contains(TEXT("14 cm")));
 	}
 	return true;
 }
@@ -514,6 +538,7 @@ bool FRouteTimingJsonTest::RunTest(const FString&)
 	TestTrue(TEXT("lookAround offset known"), Look->TryGetNumberField(TEXT("offset_seconds"), V) && FMath::IsNearlyEqual(V, 2.75));
 	TestTrue(TEXT("lookAround duration is JSON null"), Look->HasField(TEXT("duration_seconds")) && Look->GetField<EJson::None>(TEXT("duration_seconds"))->IsNull());
 	TestEqual(TEXT("lookAround timing"), Look->GetStringField(TEXT("timing")), FString(TEXT("duration_unknown_until_baked")));
+	TestTrue(TEXT("doc 84: lookAround clip is JSON null (no resolver)"), Look->HasField(TEXT("clip")) && Look->GetField<EJson::None>(TEXT("clip"))->IsNull());
 	TestTrue(TEXT("the beat after it has a null offset"), After->HasField(TEXT("offset_seconds")) && After->GetField<EJson::None>(TEXT("offset_seconds"))->IsNull());
 	TestTrue(TEXT("status kept"), Idle0->GetStringField(TEXT("status")) == TEXT("modeled"));
 	return true;
@@ -832,6 +857,91 @@ bool FRouteTimingPlaybackRefusalsTest::RunTest(const FString&)
 	const FMarkPlan Goal = PlanTake(Marks, Options()).Marks[2];
 	TestTrue(TEXT("GOAL [idle 3, untilShotEnd]: playable"), BuildPlaySteps(Goal, Rate, Steps, Refusal));
 	TestEqual(TEXT("one hold; the untilShotEnd is the standing that follows"), Steps.Num(), 1);
+	return true;
+}
+
+//------------------------------------------------------------------------------------------------
+// Doc 84: a look-around with a resolved clip plays as ONE Montage step - a hold of max(authored, clip) carrying the clip - in authored
+// order with the other beats; without a clip it is refused (never a hold of its length). The preview and the bake build these steps from
+// the same plan, so the beat's offset / duration here are what both report.
+//------------------------------------------------------------------------------------------------
+ROUTE_TIMING_TEST(FRouteTimingPlaybackLookAroundTest, "Playback.LookAroundMontage")
+bool FRouteTimingPlaybackLookAroundTest::RunTest(const FString&)
+{
+	FOptions O = Options();
+	O.ResolveAnimClip = [](const FBeatInput& In, FBeatClip& OutClip, FString& OutWhyNot)
+	{
+		if (In.Kind != TEXT("lookAround"))
+		{
+			OutWhyNot = TEXT("not a look-around");
+			return false;
+		}
+		OutClip.ObjectPath = In.Variant.IsEmpty() ? FString(TEXT("/Game/Anims/Default_LookAround.Default_LookAround")) : In.Variant;
+		OutClip.Seconds = 3.2;
+		OutClip.Source = TEXT("test");
+		return true;
+	};
+	auto Plan = [&O](TArray<FBeatInput> Beats)
+	{
+		TArray<FMarkInput> Marks = Take(MoveTemp(Beats));
+		Marks[1].ArrivalYawDeg = 0.0;
+		return PlanTake(Marks, O).Marks[1];
+	};
+	TArray<FPlayStep> Steps;
+	FString Refusal;
+
+	// [lookAround] alone: one Montage step, budget = the clip, the mark holds it.
+	const FMarkPlan Alone = Plan({ Beat(TEXT("lookAround")) });
+	TestNearlyEqual(TEXT("alone: hold = the clip"), Alone.HoldSeconds, 3.2, 1e-9);
+	TestFalse(TEXT("alone: a firm STOP, not epsilon"), Alone.bHoldEpsilon);
+	TestTrue(TEXT("alone: playable"), BuildPlaySteps(Alone, Rate, Steps, Refusal));
+	if (TestEqual(TEXT("alone: one step"), Steps.Num(), 1))
+	{
+		TestTrue(TEXT("alone: a Montage step"), Steps[0].Kind == EPlayStep::Montage);
+		TestNearlyEqual(TEXT("alone: budget"), Steps[0].BudgetSeconds, 3.2, 1e-9);
+		TestNearlyEqual(TEXT("alone: clip seconds"), Steps[0].ClipSeconds, 3.2, 1e-9);
+		TestEqual(TEXT("alone: the default clip"), Steps[0].ClipPath, FString(TEXT("/Game/Anims/Default_LookAround.Default_LookAround")));
+	}
+
+	// The variant overrides; authored slack is stood AFTER the clip (one step, budget = authored).
+	FBeatInput Pinned = Beat(TEXT("lookAround"));
+	Pinned.Variant = TEXT("/Game/Anims/Other.Other");
+	Pinned.DurationSeconds = 5.0;
+	TestTrue(TEXT("pinned: playable"), BuildPlaySteps(Plan({ Pinned }), Rate, Steps, Refusal));
+	if (TestEqual(TEXT("pinned: one step"), Steps.Num(), 1))
+	{
+		TestEqual(TEXT("pinned: the variant's clip"), Steps[0].ClipPath, FString(TEXT("/Game/Anims/Other.Other")));
+		TestNearlyEqual(TEXT("pinned: budget = the authored 5 s"), Steps[0].BudgetSeconds, 5.0, 1e-9);
+		TestNearlyEqual(TEXT("pinned: of which the clip 3.2 s"), Steps[0].ClipSeconds, 3.2, 1e-9);
+	}
+
+	// In authored order with the others: [turn +90, lookAround, idle 1] -> Turn, Montage, Hold; offsets add up.
+	const FMarkPlan Mixed = Plan({ Turn(90.0), Beat(TEXT("lookAround")), Idle(1.0) });
+	TestNearlyEqual(TEXT("mixed: the look-around starts after the 0.75 s turn"), Mixed.Beats[1].OffsetSeconds.Get(-1.0), 0.75, 1e-9);
+	TestNearlyEqual(TEXT("mixed: the idle after the clip"), Mixed.Beats[2].OffsetSeconds.Get(-1.0), 3.95, 1e-9);
+	TestNearlyEqual(TEXT("mixed: hold"), Mixed.HoldSeconds, 4.95, 1e-9);
+	TestTrue(TEXT("mixed: playable"), BuildPlaySteps(Mixed, Rate, Steps, Refusal));
+	if (TestEqual(TEXT("mixed: three steps"), Steps.Num(), 3))
+	{
+		TestTrue(TEXT("mixed: turn first"), Steps[0].Kind == EPlayStep::Turn);
+		TestTrue(TEXT("mixed: then the montage"), Steps[1].Kind == EPlayStep::Montage);
+		TestTrue(TEXT("mixed: then the hold"), Steps[2].Kind == EPlayStep::Hold);
+		TestNearlyEqual(TEXT("mixed: budgets sum to the hold"), SumBudgets(Steps), Mixed.HoldSeconds, 1e-9);
+	}
+
+	// No clip (no resolver): refused with the plan's reason, even with an authored duration (a hold of its length would be a fake).
+	FBeatInput NoClip = Beat(TEXT("lookAround"));
+	NoClip.DurationSeconds = 2.0;
+	TestFalse(TEXT("no clip: refused"), BuildPlaySteps(MidPlan({ NoClip }, 0.0), Rate, Steps, Refusal));
+	TestTrue(TEXT("no clip: says no clip was resolved"), Refusal.Contains(TEXT("no animation clip was resolved")));
+
+	// sitOn / standUp stay refused even when a clip resolves (they need the root-owning mode, doc 84 steps 7-9).
+	FOptions Any = Options();
+	Any.ResolveAnimClip = [](const FBeatInput&, FBeatClip& OutClip, FString&) { OutClip.ObjectPath = TEXT("/Game/A.A"); OutClip.Seconds = 2.0; return true; };
+	TArray<FMarkInput> SitMarks = Take({ Beat(TEXT("standUp")) });
+	SitMarks[1].ArrivalYawDeg = 0.0;
+	TestFalse(TEXT("standUp with a clip: still refused"), BuildPlaySteps(PlanTake(SitMarks, Any).Marks[1], Rate, Steps, Refusal));
+	TestTrue(TEXT("standUp: names the root-owning montage"), Refusal.Contains(TEXT("root-owning montage")));
 	return true;
 }
 

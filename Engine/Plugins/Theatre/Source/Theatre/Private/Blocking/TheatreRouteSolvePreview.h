@@ -25,7 +25,10 @@ namespace TheatreRouteSolvePreview
 	 * InInputJson: {"stage_path": "<optional; when set the open stage actor must show it>",
 	 *               "marks": [{name, location[3], travel_seconds|null, gait|null, leg_path|null, end_behavior|null,
 	 *                          place_ref|null, beats:[{name, kind, duration_seconds|null, elastic, until_shot_end,
-	 *                          turn_degrees|null, face_direction|null, target|null}], events:[{name, kind}]}]}
+	 *                          turn_degrees|null, face_direction|null, target|null}], events:[{name, kind, obstacle_path, variant|null,
+	 *                          pinned, cross_point[3]|null, cross_direction[3]|null}]}]}
+	 *  Doc 89a X4: a take with events gets result.traversals[] (per event: valid/used, code + reason when ignored, class, clip,
+	 *  take_off / landing points, take_off_seconds / crossing_seconds / landing_seconds, speeds) - absent for a take without one.
 	 *
 	 * Returns true when OutResultJson was produced - INCLUDING a solve that failed (result.ok == false, with
 	 * failed_stage + message). Returns false only for malformed input / no editor, with OutMessage saying why.

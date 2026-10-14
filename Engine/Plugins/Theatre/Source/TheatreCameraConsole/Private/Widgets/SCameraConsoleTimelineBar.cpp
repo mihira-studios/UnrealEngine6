@@ -27,6 +27,7 @@
 #include "Widgets/Layout/SBorder.h"
 #include "Widgets/Layout/SBox.h"
 #include "Widgets/Layout/SScrollBox.h"
+#include "Widgets/Notifications/SProgressBar.h"
 #include "Widgets/Text/STextBlock.h"
 
 #define LOCTEXT_NAMESPACE "SCameraConsoleTimelineBar"
@@ -36,6 +37,7 @@ DEFINE_LOG_CATEGORY_STATIC(LogCameraConsoleTakeSheet, Log, All);
 void SCameraConsoleTimelineBar::Construct(const FArguments& InArgs)
 {
 	OnRecordClicked = InArgs._OnRecordClicked;
+	OnPlayClicked = InArgs._OnPlayClicked;
 	bIsRecording = InArgs._bIsRecording;
 	CrumbPrimPath = InArgs._CrumbPrimPath;
 	Rows = InArgs._Rows;
@@ -44,6 +46,8 @@ void SCameraConsoleTimelineBar::Construct(const FArguments& InArgs)
 	bTransportLocked = InArgs._bTransportLocked;
 	PrePostRoll = InArgs._PrePostRoll;
 	SaveEnabled = InArgs._SaveEnabled;
+	StatusText = InArgs._StatusText;
+	Progress = InArgs._Progress;
 
 	ChildSlot
 	[
@@ -144,6 +148,35 @@ void SCameraConsoleTimelineBar::Construct(const FArguments& InArgs)
 					.RightContent()
 					[
 						SNew(SHorizontalBox)
+						// Doc 92 P3: the owner's status line + progress (Blocking: a Play / Record batch). Collapsed when unset/empty.
+						+ SHorizontalBox::Slot()
+						.AutoWidth()
+						.VAlign(VAlign_Center)
+						.Padding(0.f, 0.f, 6.f, 0.f)
+						[
+							SNew(STextBlock)
+							.Visibility_Lambda([this]() { return StatusText.Get(FText::GetEmpty()).IsEmpty() ? EVisibility::Collapsed : EVisibility::Visible; })
+							.Text_Lambda([this]() { return StatusText.Get(FText::GetEmpty()); })
+							.Font(FTheatreAppStyle::Get().GetFontStyle("Theatre.Font.Label"))
+							.ColorAndOpacity(FSlateColor(FTheatreAppStyle::Get().GetColor("Theatre.Colours.TextMuted")))
+						]
+						+ SHorizontalBox::Slot()
+						.AutoWidth()
+						.VAlign(VAlign_Center)
+						.Padding(0.f, 0.f, 8.f, 0.f)
+						[
+							SNew(SBox)
+							.WidthOverride(90.f)
+							.HeightOverride(6.f)
+							.Visibility_Lambda([this]()
+							{
+								return (!StatusText.Get(FText::GetEmpty()).IsEmpty() && Progress.Get(TOptional<float>()).IsSet()) ? EVisibility::Visible : EVisibility::Collapsed;
+							})
+							[
+								SNew(SProgressBar)
+								.Percent_Lambda([this]() { return Progress.Get(TOptional<float>()); })
+							]
+						]
 						+ SHorizontalBox::Slot()
 						.AutoWidth()
 						.VAlign(VAlign_Center)
@@ -730,12 +763,12 @@ TSharedRef<SWidget> SCameraConsoleTimelineBar::MakeTakeRow(int32 RowIndex, bool 
 			// shown, so decorations and the roll hatch paint even for a prim with no take yet.
 			.Visibility_Lambda([this, RowIndex, bMultiRow]()
 			{
-				return (bMultiRow || GetActiveTakeForPrim(GetRowPrimPath(RowIndex)) || PrePostRoll.Get(TOptional<TRange<FFrameNumber>>()).IsSet())
+				return (bMultiRow || GetRowTake(RowIndex) || PrePostRoll.Get(TOptional<TRange<FFrameNumber>>()).IsSet())
 					? EVisibility::Visible : EVisibility::Collapsed;
 			})
 			[
 				SNew(SCameraConsoleTakeClipLane)
-				.Take_Lambda([this, RowIndex]() -> TWeakObjectPtr<UTheatreTakeBase> { return GetActiveTakeForPrim(GetRowPrimPath(RowIndex)); })
+				.Take_Lambda([this, RowIndex]() -> TWeakObjectPtr<UTheatreTakeBase> { return GetRowTake(RowIndex); })
 				.Decorations_Lambda([this, RowIndex]() -> TArray<FTheatreTimelineBarDecoration>
 				{
 					const TArray<FTheatreTimelineBarRow> RowList = Rows.Get(TArray<FTheatreTimelineBarRow>());
@@ -787,6 +820,16 @@ UTheatreTakeBase* SCameraConsoleTimelineBar::GetActiveTakeForPrim(const FString&
 	return Shot->GetActiveTakeForPrim(PrimPath).Get();
 }
 
+UTheatreTakeBase* SCameraConsoleTimelineBar::GetRowTake(int32 Index) const
+{
+	const TArray<FTheatreTimelineBarRow> RowList = Rows.Get(TArray<FTheatreTimelineBarRow>());
+	if (RowList.IsValidIndex(Index) && RowList[Index].Take.IsSet())
+	{
+		return RowList[Index].Take.GetValue().Get();
+	}
+	return GetActiveTakeForPrim(GetRowPrimPath(Index));
+}
+
 FText SCameraConsoleTimelineBar::GetRowLabelText(int32 Index) const
 {
 	const TArray<FTheatreTimelineBarRow> RowList = Rows.Get(TArray<FTheatreTimelineBarRow>());
@@ -798,7 +841,7 @@ FText SCameraConsoleTimelineBar::GetRowLabelText(int32 Index) const
 	// "[prim name]/[take name]" -- the camera row's own label, per explicit user request. Distinct from
 	// the header's "sh001 / Take01" breadcrumb pill; this one pairs the row's prim with its take.
 	const FString PrimPath = RowList.IsValidIndex(Index) ? RowList[Index].PrimPath : CrumbPrimPath.Get(FString());
-	const UTheatreTakeBase* RowTake = GetActiveTakeForPrim(PrimPath);
+	const UTheatreTakeBase* RowTake = GetRowTake(Index);
 	FText TakeText = LOCTEXT("NoTake", "No Take");
 	if (RowTake)
 	{
@@ -870,6 +913,11 @@ FReply SCameraConsoleTimelineBar::OnPlayPauseClicked()
 		if (Timeline->GetCurrentPlaybackState() == ETheatrePlaybackState::Playing)
 		{
 			Timeline->Pause();
+		}
+		else if (OnPlayClicked.IsBound())
+		{
+			// Doc 92 P2: the owner decides what Play means (Blocking: simulate a dirty take first); it plays the timeline itself.
+			return OnPlayClicked.Execute();
 		}
 		else
 		{

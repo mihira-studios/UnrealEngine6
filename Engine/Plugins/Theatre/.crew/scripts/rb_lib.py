@@ -1,13 +1,35 @@
 # Shared helpers for the Route-bake test scripts (rb_*.py), 2026-10-12. Not run on its own.
-# Stage: cor sc_02 sh001 (fair game). Character: paler_1. Never bb3 sq01.
+# Stage: cor sc_02 <test_target.SHOT> (fair game). Character: paler_1. Never bb3 sq01.
 import base64, glob, json, os, re  # noqa: F401 - re is used by the scripts that star-import this
 import unreal
 from scripts.theatre_dispatch import theatre_dispatch
 
 S = "C:/projects/cor/publish/sequences/sc_02/sc_02_scene.usda"
-SH = "sh001"
+import sys as _sys, importlib as _il  # noqa: E401
+_sys.path.insert(0, "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts")
+import test_target as _tt  # noqa: E402
+_il.reload(_tt)
+SH = _tt.SHOT  # the test shot: set it in test_target.py
 P = "/world/sc_02/chr/paler_1"
 SHOT_DIR = os.path.join(os.path.dirname(S), SH)
+
+
+def _require_entered_shot():
+    """Refuse up front when the editor has a different shot entered than test_target.SHOT (2026-10-13: running the sh002
+    scripts with sh001 still entered made create_route_take read the take slot through BOTH shots' lay layers and refuse
+    it as ORPHANED - confusing, though nothing was written)."""
+    try:
+        import theatre_py.python.utils.ue_bridge as _ueb
+        entered = _ueb.get_current_shot_context().get("shot")
+    except Exception as exc:  # no shot entered at all
+        # RuntimeError, never SystemExit: SystemExit inside the editor's embedded Python can take the editor down.
+        raise RuntimeError("test scripts: enter cor sc_02 %s first (%s)" % (SH, exc))
+    if entered != SH:
+        raise RuntimeError("test scripts: the editor has shot %r entered but these scripts target %r (test_target.py) - "
+                         "enter sc_02 %s first, then run this again. Nothing was done." % (entered, SH, SH))
+
+
+_require_entered_shot()
 FRAME = 1.0 / 24.0
 
 
@@ -84,15 +106,17 @@ def log_lines():
 def bake_section(lines, take_path):
     """The lines of the LAST Route bake of take_path: from its BEGIN (or REFUSED) line to its END line (inclusive)."""
     start = None
+    # Only the baker's own lines count as BEGIN/END: rb_playback_bake.py's hint ("When '=== Route.Bake END' appears...") is
+    # echoed into the log by LogPython and used to end the section early.
     for i, line in enumerate(lines):
-        if ("=== Route.Bake BEGIN " + take_path + " ") in line:
+        if "LogTheatreGenAnimBake" in line and ("=== Route.Bake BEGIN " + take_path + " ") in line:
             start = i
     if start is None:
         return []
     out = []
     for line in lines[start:]:
         out.append(line)
-        if "=== Route.Bake END" in line:
+        if "LogTheatreGenAnimBake" in line and "=== Route.Bake END" in line:
             break
     return out
 

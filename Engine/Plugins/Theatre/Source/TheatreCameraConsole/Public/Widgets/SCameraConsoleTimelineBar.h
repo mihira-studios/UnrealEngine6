@@ -47,9 +47,12 @@ public:
 		 *  SetCamera on reopen" pattern) and SCameraConsoleViewfinder::SetCamera can rebind it to a
 		 *  different camera on every reopen. (Was CameraPrimPath; doc 66 §9A.4.) */
 		SLATE_ATTRIBUTE(FString, CrumbPrimPath)
-		/** Rows of the TAKES section. STORED ONLY in U1a (U1b paints one row per entry); unset/ignored
-		 *  today, the bar draws its single camera row from CrumbPrimPath. */
+		/** Rows of the TAKES section, one painted row per entry (multi-row stack, scroll cap
+		 *  TheatreTimelineBar::MaxVisibleRows). Unset or empty = the single camera row from CrumbPrimPath. */
 		SLATE_ATTRIBUTE(TArray<FTheatreTimelineBarRow>, Rows)
+		/** Doc 92 P2: what Play does when the timeline is NOT playing. Unbound (default) = UTheatreTimeline::Play(), today.
+		 *  Pause while playing is never routed here. Blocking binds it to "simulate the dirty take, then play". */
+		SLATE_EVENT(FOnClicked, OnPlayClicked)
 		/** Take class created by the take sheet's Add Take. Null (default) = UTheatreCameraTake. */
 		SLATE_ARGUMENT(TSubclassOf<UTheatreTakeBase>, AddTakeClass)
 		/** Passed as bIsCamera to UTheatreShots::AddTakeForPrim. Default true (camera take). */
@@ -62,6 +65,11 @@ public:
 		SLATE_ATTRIBUTE(TOptional<TRange<FFrameNumber>>, PrePostRoll)
 		/** Whether the header Save button is enabled. Unset = enabled (today). */
 		SLATE_ATTRIBUTE(bool, SaveEnabled)
+		/** Doc 92 P3: a line of status in the header (e.g. "Simulating manny1 (2 of 3) - 41% - Esc to cancel"). Unset / empty = nothing
+		 *  is drawn (the Camera Console, today). */
+		SLATE_ATTRIBUTE(FText, StatusText)
+		/** Doc 92 P3: a progress bar beside StatusText, 0..1. Unset = no bar. Only drawn while StatusText is non-empty. */
+		SLATE_ATTRIBUTE(TOptional<float>, Progress)
 	SLATE_END_ARGS()
 
 	void Construct(const FArguments& InArgs);
@@ -102,6 +110,8 @@ private:
 	/** Rows[Index].PrimPath, or CrumbPrimPath while Rows is empty. */
 	FString GetRowPrimPath(int32 Index) const;
 	UTheatreTakeBase* GetActiveTakeForPrim(const FString& PrimPath) const;
+	/** The take row Index draws: Rows[Index].Take when set (doc 92 P1, even if null), else GetActiveTakeForPrim. */
+	UTheatreTakeBase* GetRowTake(int32 Index) const;
 	FText GetRowLabelText(int32 Index) const;
 	FText GetPrimDisplayNameText(const FString& PrimPath) const;
 	/** Bespoke reactive Hide/Show toggle, NOT STheatreHeader's own built-in Hide button --
@@ -161,6 +171,7 @@ private:
 	bool bExpanded = true;
 
 	FOnClicked OnRecordClicked;
+	FOnClicked OnPlayClicked;
 	TAttribute<bool> bIsRecording;
 	TAttribute<FString> CrumbPrimPath;
 
@@ -171,4 +182,6 @@ private:
 	TAttribute<bool> bTransportLocked;
 	TAttribute<TOptional<TRange<FFrameNumber>>> PrePostRoll;
 	TAttribute<bool> SaveEnabled;
+	TAttribute<FText> StatusText;
+	TAttribute<TOptional<float>> Progress;
 };

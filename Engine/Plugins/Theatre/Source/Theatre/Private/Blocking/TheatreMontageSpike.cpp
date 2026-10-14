@@ -151,7 +151,7 @@
 // root of step n - CMC's end-of-frame state. Cost: step n's pose is EVALUATED with the component at step n-1's root
 // (one 1/72 s stale world transform inside the graph) - visible only to world-space work in the ABP (foot IK traces).
 //
-// WARPING WITHOUT CMC/MOVER: see TheatreMontageSpike.h. UMotionWarpingComponent only warps what is pushed through
+// WARPING WITHOUT CMC/MOVER: see TheatreRouteMontage.h (the adapter, lifted 2026-10-13). UMotionWarpingComponent only warps what is pushed through
 // its adapter; this file pushes, once per step, with the CMC adapter's context (live, MotionWarpingCharacterAdapter.cpp:
 // 193-205) or Mover's (kinematic, Weight 1, own clock, AnimRootMotionLayeredMove.cpp:92-97).
 //
@@ -172,6 +172,7 @@
 
 #include "Blocking/TheatreGenAnimBakeCommon.h"
 #include "Blocking/TheatreGenAnimReadbackSpike.h"
+#include "Blocking/TheatreRouteMontage.h"
 
 #include "Actors/TheatreCharacterProxy.h"
 #include "AnimNotifyState_MotionWarping.h"
@@ -223,61 +224,14 @@
 DEFINE_LOG_CATEGORY_STATIC(LogTheatreMontageSpike, Log, All);
 
 // ---------------------------------------------------------------------------------------------------------------------
-// The adapter
-// ---------------------------------------------------------------------------------------------------------------------
-
-void UTheatreMontageSpikeWarpAdapter::SetProxy(ATheatreCharacterProxy* InProxy)
-{
-	Proxy = InProxy;
-}
-
-AActor* UTheatreMontageSpikeWarpAdapter::GetActor() const
-{
-	return Proxy.Get();
-}
-
-USkeletalMeshComponent* UTheatreMontageSpikeWarpAdapter::GetMesh() const
-{
-	const ATheatreCharacterProxy* P = Proxy.Get();
-	return P ? P->GetSkeletalMesh() : nullptr;
-}
-
-FVector UTheatreMontageSpikeWarpAdapter::GetVisualRootLocation() const
-{
-	if (const USkeletalMeshComponent* Mesh = GetMesh())
-	{
-		return Mesh->GetComponentLocation();
-	}
-	const AActor* A = GetActor();
-	return A ? A->GetActorLocation() : FVector::ZeroVector;
-}
-
-FVector UTheatreMontageSpikeWarpAdapter::GetBaseVisualTranslationOffset() const
-{
-	const USkeletalMeshComponent* Mesh = GetMesh();
-	return Mesh ? Mesh->GetRelativeLocation() : FVector::ZeroVector;
-}
-
-FQuat UTheatreMontageSpikeWarpAdapter::GetBaseVisualRotationOffset() const
-{
-	const USkeletalMeshComponent* Mesh = GetMesh();
-	return Mesh ? Mesh->GetRelativeRotation().Quaternion() : FQuat::Identity;
-}
-
-FTransform UTheatreMontageSpikeWarpAdapter::Warp(const FTransform& LocalRootMotion, float DeltaSeconds, const FMotionWarpingUpdateContext& Context) const
-{
-	return WarpLocalRootMotionDelegate.IsBound()
-		? WarpLocalRootMotionDelegate.Execute(LocalRootMotion, DeltaSeconds, &Context)
-		: LocalRootMotion;
-}
-
-// ---------------------------------------------------------------------------------------------------------------------
-// The harness
+// The harness. X1 (2026-10-13): the adapter, the consumer, the warp targets, the hand-off rule and the P4 descent live in
+// Blocking/TheatreRouteMontage.{h,cpp} (production); this file drives them and keeps the phases, the census and the reports.
 // ---------------------------------------------------------------------------------------------------------------------
 
 namespace TheatreMontageSpike
 {
 	using namespace TheatreGenAnimBakeCommon;
+	namespace TRM = TheatreRouteMontage;
 
 	// Mirrors of TheatreShotSimCommon.h's values (that header is module-private to the baker/session by its own rule;
 	// spikes include TheatreGenAnimBakeCommon.h only). Same literals; nothing here enters a fingerprint.
@@ -371,8 +325,6 @@ namespace TheatreMontageSpike
 	// |boxh - authored ledge height| above this = the toe-clip lesson from the vault (90 vs 100 clipped 7 cm): warned.
 	static constexpr double GClimbAuthoredTolCm = 5.0;
 	static const FName GFrontLedge(TEXT("FrontLedge"));
-	static const FName GBackLedge(TEXT("BackLedge"));
-	static const FName GBackFloor(TEXT("BackFloor"));
 	// GASP AC_TraversalLogic reads this curve at the BackLedge / BackFloor window ends to place BackFloor (name table:
 	// GetCurveValueFromAnimation, Distance_From_Ledge, AnimatedDistanceFromFrontLedgeToBackLedge / ...ToBackFloor).
 	static const FName GDistanceFromLedgeCurve(TEXT("Distance_From_Ledge"));
@@ -515,47 +467,16 @@ namespace TheatreMontageSpike
 		bool bAbpStateGiven = false;
 	};
 
-	/** One MotionWarping window on a montage, with the modifier settings the S1-V checks need. Times are MONTAGE time,
-	 *  computed exactly as UMotionWarpingComponent::UpdateWithContext does (MotionWarpingComponent.cpp:450-451 / 487-492). */
-	struct FWarpWindowInfo
-	{
-		FName Target = NAME_None;
-		float Start = 0.0f;
-		float End = 0.0f;
-		FString ModClass;
-		int32 Provider = 0;          // EWarpPointAnimProvider: 0 None, 1 Static, 2 Bone
-		FName Bone = NAME_None;
-		FTransform StaticPoint = FTransform::Identity;
-		bool bWarpTranslation = true;
-		bool bIgnoreZ = true;
-		bool bWarpRotation = true;
-		int32 RotationType = 0;
-		bool bSubtractRemaining = false;
-	};
+	/** One MotionWarping window on a montage (X1: the production type, TheatreRouteMontage::FWarpWindow - same fields). */
+	using FWarpWindowInfo = TRM::FWarpWindow;
 
 	/**
-	 * Numbers read from the clips (SP1b). Root-track numbers (no AnimInstance needed) are computed at the command; the
-	 * pose numbers need the proxy's AnimInstance (bone container) and are computed at run A's spawn, before any montage.
+	 * Numbers read from the clips (SP1b). Root-track numbers (no AnimInstance needed) are computed at the command - X1: by the
+	 * production TheatreRouteMontage::ComputeRootTrackFacts (the base); the pose numbers need the proxy's AnimInstance (bone container)
+	 * and are computed at run A's spawn, before any montage (spike-only: the bench).
 	 */
-	struct FClipNumbers
+	struct FClipNumbers : TRM::FRootTrackFacts
 	{
-		double WindowEnd = 0.0;
-		// Root at into's warp-window end in the clip's pos-0 root frame (= component space at pos 0).
-		FVector DispToWarpEnd = FVector::ZeroVector;
-		double DispToWarpEndCm = 0.0;     // its 2D length: the approach hand-off distance
-		double YawToWarpEnd = 0.0;
-		double ArcToWarpEndCm = 0.0;      // root path length over the same span (info)
-		double StraightEnd = 0.0;         // end of the straight walk-in (root facing within GStraightYawDeg of pos 0)
-		FVector ApproachDirLocal = FVector(0.0, 1.0, 0.0); // unit 2D chord of the straight walk-in, pos-0 root frame
-		double StraightCm = 0.0;
-		double WalkSpeedCmS = 0.0;        // median root speed over the straight walk-in
-		double TurnThresholdCmS = 0.0;
-		double TurnPos = 0.0;             // entry=standing start
-		bool bTurnFromClip = false;
-		FVector DispTurnToWarpEnd = FVector::ZeroVector; // root at window end in the clip's root frame AT TurnPos
-		double DispTurnToWarpEndCm = 0.0;
-		double YawTurnToWarpEnd = 0.0;
-		FString SpeedProfile;
 		// Pose numbers.
 		bool bPoseDone = false;
 		double SettlePos = -1.0;
@@ -579,26 +500,10 @@ namespace TheatreMontageSpike
 		bool bState = false;
 	};
 
-	struct FMontageInfo
+	/** X1: the production facts (TheatreRouteMontage::FMontageFacts, read by ReadMontageFacts) + the spike's notify census. */
+	struct FMontageInfo : TRM::FMontageFacts
 	{
-		TStrongObjectPtr<UAnimMontage> Montage;
-		FString Name;
-		float Length = 0.0f;
-		float Rate = 1.0f;          // PlayRate 1 x RateScale
-		float BlendIn = 0.0f;
-		/** How long before its end the montage starts its own auto blend-out (0 if auto blend-out is off). */
-		float AutoBlendOutLead = 0.0f;
-		bool bHasRootMotion = false;
-		// First MotionWarping window (montage time) and its modifier.
-		float WindowStart = -1.0f;
-		float WindowEnd = -1.0f;
-		FName WarpTargetName = NAME_None;
-		bool bWindowOnlyInSegments = false;
-		FString FirstModClass;      // the first window's modifier class (PrecomputedWarp -> the frame-drop check)
-		float FirstWindowEndExact = -1.0f; // the first window's end exactly as the MW component computes it
-		TArray<FWarpWindowInfo> Windows; // every Warp window, sorted by start (S1-V)
 		TArray<FAssetNotify> Notifies;
-		FTransform OfflineFull = FTransform::Identity; // [0, Length], local
 	};
 
 	struct FNotifyObs
@@ -739,16 +644,14 @@ namespace TheatreMontageSpike
 		// Per-run live state.
 		TWeakObjectPtr<ATheatreCharacterProxy> Actor;
 		TWeakObjectPtr<AActor> Box;
-		TWeakObjectPtr<UTheatreMontageSpikeWarpAdapter> Adapter;
+		TWeakObjectPtr<UTheatreRouteMontageWarpAdapter> Adapter; // X1: the production adapter
 		EPhase Phase = EPhase::PreRoll;
 		int32 WorldTicks = 0;
 		int32 PhaseStartStep = 0;
 		int32 StillSteps = 0;
 		FVector PathGoal = FVector::ZeroVector;
-		const UAnimMontage* LiveSrc = nullptr;   // GetRootMotionMontageInstance() after the previous post-tick
-		const FMontageInfo* KinSrc = nullptr;     // kinematic source; Mover's clock
-		int32 KinFirstStep = 0;
-		float KinStartPos = 0.0f;                 // the montage position the kinematic clock starts from
+		// X1: the live source (GetRootMotionMontageInstance() after the previous post-tick), the kinematic clock and the P4 descent live
+		// in the production consumer - TheatreRouteMontage::FRootMotionConsumer (G.Consumer, below).
 		FClipNumbers Clip;
 		FVector StopMark = FVector::ZeroVector;   // entry=standing: where the walk stops
 		bool bP7 = false;
@@ -762,17 +665,12 @@ namespace TheatreMontageSpike
 		float SeatHeightCm = -1.0f;
 		FString SeatHow;
 		/** S1-V: the obstacle and every warp target, built from the box at Start (targets) and run A's spawn (root targets). */
-		struct FVaultTarget
+		/** X1: the engine half (Name, Window, Target, EngineOffset, Offset, SentTarget, RootTarget) is the production
+		 *  TheatreRouteMontage::FWarpTarget, built by BuildWarpTargets; the attachsrc=anim compensation fields stay spike-only. */
+		struct FVaultTarget : TRM::FWarpTarget
 		{
-			FName Name = NAME_None;
-			int32 Window = INDEX_NONE;            // index into Into.Windows
-			FTransform Target = FTransform::Identity;      // the warp target sent to the MW component (GASP convention)
-			FTransform Offset = FTransform::Identity;      // the EFFECTIVE root-relative-to-warp-point offset (engine's, or Theatre's compensation)
-			FTransform RootTarget = FTransform::Identity;  // Offset * Target: where the ROOT must be at the window end
 			bool bRootReady = false;
 			// S1-V-attach.
-			FTransform EngineOffset = FTransform::Identity; // the modifier's CachedOffsetFromWarpPoint, recomputed with the engine utility
-			FTransform SentTarget = FTransform::Identity;   // what StartVault hands AddOrUpdateWarpTargetFromTransform
 			bool bAnimOffset = false;                       // the warp point was read off the ANIMATION's skeleton
 			FTransform AnimOffset = FTransform::Identity;   // engine-convention root-relative-to-warp-point, from the animation skeleton
 			FTransform AnimPointRelRootCs = FTransform::Identity; // the warp point relative to the root, UNROTATED component space (S1V-P1 measure)
@@ -826,45 +724,9 @@ namespace TheatreMontageSpike
 			bool bReadbackLogged = false;
 		};
 		FPawnSeam PawnSeam;
-		// P4 (doc 77): the consumer owns the descent. Per run (reset at spawn; the hook is removed in DestroyRunActors).
-		struct FDescent
-		{
-			// The stopper wrapper (class-wide UFunction native pointer; only THIS proxy's calls are ever skipped).
-			TWeakObjectPtr<UFunction> HookFn;
-			FNativeFuncPtr HookOrig = nullptr;
-			bool bHooked = false;
-			const FObjectPropertyBase* MeshParam = nullptr;  // Received_NotifyTick's MeshComp
-			const FObjectPropertyBase* AnimParam = nullptr;  // ... and Animation (the notify's owning asset)
-			const FBoolProperty* RetParam = nullptr;
-			int32 HookNonGameThread = 0;
-			// Ground under the root after each MONTAGE step's APPLY (what the wrapper reads in the NEXT world tick).
-			bool bGroundHit = false;
-			double OverCm = 0.0;
-			double GroundZ = 0.0;
-			bool bAirborne = false;
-			// The descent itself.
-			bool bActive = false;                 // first suppressed stop / hold start .. RECLAIM
-			bool bSuppressed = false;             // path (a) ran
-			bool bHold = false;                   // path (b) running: the engine stopped the montage, the consumer drives
-			bool bBallistic = false;              // path (b) past the clip's end
-			bool bSelfStopped = false;            // grounded but the stopper did not fire: stopped with the asset's blend-out
-			const FMontageInfo* Src = nullptr;
-			int32 StartStep = INDEX_NONE;
-			float StartPos = -1.0f;
-			double StartZ = 0.0, StartOverCm = 0.0;
-			int32 Suppressions = 0;               // stopper ticks skipped
-			int32 ClipHoldSteps = 0, BallisticSteps = 0;
-			float HoldPos = 0.0f;                 // path (b) clip clock
-			int32 HoldStartStep = INDEX_NONE;
-			float HoldStartPos = -1.0f;
-			double VzCmS = 0.0;                   // ballistic vertical velocity
-			FVector VhCmS = FVector::ZeroVector;  // ballistic horizontal velocity (held)
-			FVector LastAppliedVel = FVector::ZeroVector; // last MONTAGE step's applied world delta / dt
-			int32 GroundedStep = INDEX_NONE;
-			int32 ClampSteps = 0;
-			double MaxClampCm = 0.0;
-		};
-		FDescent Descent;
+		// P4 (doc 77) + the root-motion consumer: X1 moved both into production. Per run (BeginRun at spawn; EndRun - which removes the
+		// stopper guard - in DestroyRunActors). The descent state is G.Consumer.Descent().
+		TRM::FRootMotionConsumer Consumer;
 		bool bPendingSpawn = false;
 		int32 SpawnWaitFrames = 0;
 		bool bRunDone = false;
@@ -914,10 +776,10 @@ namespace TheatreMontageSpike
 		return nullptr;
 	}
 
-	static FTransform OfflineRm(const FMontageInfo& M, float A, float B)
+	/** X1: TheatreRouteMontage::ExtractRootMotion (moved verbatim). */
+	static FTransform OfflineRm(const TRM::FMontageFacts& M, float A, float B)
 	{
-		const float L = M.Length;
-		return UMotionWarpingUtilities::ExtractRootMotionFromAnimation(M.Montage.Get(), FMath::Clamp(A, 0.0f, L), FMath::Clamp(B, 0.0f, L));
+		return TRM::ExtractRootMotion(M, A, B);
 	}
 
 	static FString NotifyLabel(const FAnimNotifyEvent& Ev)
@@ -976,15 +838,9 @@ namespace TheatreMontageSpike
 			return false;
 		}
 		Out = FMontageInfo();
-		Out.Montage = TStrongObjectPtr<UAnimMontage>(M);
-		Out.Name = M->GetName();
-		Out.Length = M->GetPlayLength();
-		Out.Rate = M->RateScale;
-		Out.BlendIn = M->BlendIn.GetBlendTime();
-		// FAnimMontageInstance::Advance's auto blend-out trigger: BlendOutTriggerTime if >= 0, else the blend-out time.
-		Out.AutoBlendOutLead = M->bEnableAutoBlendOut ? (M->BlendOutTriggerTime >= 0.0f ? M->BlendOutTriggerTime : M->BlendOut.GetBlendTime()) : 0.0f;
-		Out.bHasRootMotion = M->HasRootMotion();
-		Out.OfflineFull = UMotionWarpingUtilities::ExtractRootMotionFromAnimation(M, 0.0f, Out.Length);
+		// X1: every number (scalars, OfflineFull, the Warp windows + the first window, sorted) comes from the production reader; the
+		// loops below are the census only (log lines + Out.Notifies), unchanged in order and text.
+		TRM::ReadMontageFacts(M, Out);
 		UE_LOG(LogTheatreMontageSpike, Log, TEXT("  ASSET %s blends: in %.3fs option %d mode %d (0 Standard, 1 Inertialization) profile %s | out %.3fs option %d mode %d | autoBlendOut %d -> starts %.3fs before the end (pos %.4f)"),
 			*Out.Name, M->BlendIn.GetBlendTime(), static_cast<int32>(M->BlendIn.GetBlendOption()), static_cast<int32>(M->BlendModeIn), *GetNameSafe(M->BlendProfileIn.Get()),
 			M->BlendOut.GetBlendTime(), static_cast<int32>(M->BlendOut.GetBlendOption()), static_cast<int32>(M->BlendModeOut),
@@ -1026,43 +882,13 @@ namespace TheatreMontageSpike
 						static_cast<int32>(Pre->UpdateMode), *V3(Pre->AlignOffset.GetTranslation()),
 						*Pre->AlignOffset.GetRotation().Rotator().ToCompactString(), Pre->bForceTargetTransformUpright ? 1 : 0);
 				}
-				// The window exactly as UMotionWarpingComponent::UpdateWithContext computes it (float, clamped).
+				// The window exactly as UMotionWarpingComponent::UpdateWithContext computes it - X1: the production reader (the same
+				// one ReadMontageFacts used above, so the logged window IS the stored one). Log only.
 				FWarpWindowInfo W;
-				if (Seg && Seg->GetAnimReference())
+				if (TRM::ReadWarpWindow(Ev, Seg, M->GetPlayLength(), W))
 				{
-					const float RefLen = Seg->GetAnimReference()->GetPlayLength();
-					W.Start = (FMath::Clamp(Ev.GetTriggerTime(), 0.f, RefLen) - Seg->AnimStartTime) + Seg->StartPos;
-					W.End = (FMath::Clamp(Ev.GetEndTriggerTime(), 0.f, RefLen) - Seg->AnimStartTime) + Seg->StartPos;
-				}
-				else
-				{
-					W.Start = FMath::Clamp(Ev.GetTriggerTime(), 0.f, M->GetPlayLength());
-					W.End = FMath::Clamp(Ev.GetEndTriggerTime(), 0.f, M->GetPlayLength());
-				}
-				W.ModClass = GetNameSafe(Mod ? Mod->GetClass() : nullptr);
-				if (Warp)
-				{
-					W.Target = Warp->WarpTargetName;
-					W.Provider = static_cast<int32>(Warp->WarpPointAnimProvider);
-					W.Bone = Warp->WarpPointAnimBoneName;
-					W.StaticPoint = Warp->WarpPointAnimTransform;
-					W.bWarpTranslation = Warp->bWarpTranslation;
-					W.bIgnoreZ = Warp->bIgnoreZAxis;
-					W.bWarpRotation = Warp->bWarpRotation;
-					W.RotationType = static_cast<int32>(Warp->RotationType);
-					W.bSubtractRemaining = Warp->bSubtractRemainingRootMotion;
-					Out.Windows.Add(W);
 					UE_LOG(LogTheatreMontageSpike, Log, TEXT("      window '%s' (MW-component times) [%.4f, %.4f] warpPointBone '%s' rotationType %d subtractRemaining %d"),
 						*W.Target.ToString(), W.Start, W.End, *W.Bone.ToString(), W.RotationType, W.bSubtractRemaining ? 1 : 0);
-				}
-				if (Out.WindowStart < 0.0f && Warp)
-				{
-					Out.WindowStart = MontageTime;
-					Out.WindowEnd = MontageTime + (Ev.GetEndTriggerTime() - Ev.GetTriggerTime());
-					Out.WarpTargetName = Warp->WarpTargetName;
-					Out.bWindowOnlyInSegments = (Source != Out.Name);
-					Out.FirstModClass = W.ModClass;
-					Out.FirstWindowEndExact = W.End;
 				}
 			}
 		};
@@ -1093,7 +919,6 @@ namespace TheatreMontageSpike
 				}
 			}
 		}
-		Out.Windows.Sort([](const FWarpWindowInfo& A, const FWarpWindowInfo& B) { return A.Start < B.Start; });
 		return true;
 	}
 
@@ -1102,33 +927,7 @@ namespace TheatreMontageSpike
 	 *  Also reads a curve on the montage itself (the traversal montages carry MovingTraversal there). */
 	static bool CurveValueAt(const UAnimSequenceBase* Anim, FName Curve, float T, float& OutValue)
 	{
-		OutValue = 0.0f;
-		if (!Anim)
-		{
-			return false;
-		}
-		if (const UAnimMontage* Montage = Cast<UAnimMontage>(Anim))
-		{
-			if (Montage->SlotAnimTracks.Num() > 0)
-			{
-				if (const FAnimSegment* Seg = Montage->SlotAnimTracks[0].AnimTrack.GetSegmentAtTime(T))
-				{
-					const UAnimSequenceBase* Ref = Seg->GetAnimReference();
-					if (Ref && Ref->HasCurveData(Curve))
-					{
-						const float AnimT = FMath::Clamp(Seg->ConvertTrackPosToAnimPos(T), Seg->AnimStartTime, Seg->AnimEndTime);
-						OutValue = Ref->EvaluateCurveData(Curve, FAnimExtractContext(static_cast<double>(AnimT)));
-						return true;
-					}
-				}
-			}
-		}
-		if (Anim->HasCurveData(Curve))
-		{
-			OutValue = Anim->EvaluateCurveData(Curve, FAnimExtractContext(static_cast<double>(T)));
-			return true;
-		}
-		return false;
+		return TRM::CurveValueAt(Anim, Curve, T, OutValue); // X1: moved verbatim
 	}
 
 	// -----------------------------------------------------------------------------------------------------------------
@@ -1176,105 +975,8 @@ namespace TheatreMontageSpike
 	 */
 	static void ComputeRootNumbers(const FMontageInfo& M, const FConfig& Cfg, double Dt, FClipNumbers& C)
 	{
-		C.WindowEnd = M.WindowEnd >= 0.0f ? M.WindowEnd : M.Length;
-		TArray<double> Tm;
-		TArray<FVector> P;
-		TArray<double> Yaw;
-		auto Sample = [&](double T)
-		{
-			const FTransform X = OfflineRm(M, 0.0f, static_cast<float>(T));
-			Tm.Add(T);
-			P.Add(X.GetTranslation());
-			Yaw.Add(YawOf(X.GetRotation()));
-		};
-		for (int32 K = 0; K * Dt < C.WindowEnd - 1e-6; ++K)
-		{
-			Sample(K * Dt);
-		}
-		Sample(C.WindowEnd);
-		const int32 Last = P.Num() - 1;
-
-		C.DispToWarpEnd = P[Last];
-		C.DispToWarpEndCm = FVector(P[Last].X, P[Last].Y, 0.0).Size();
-		C.YawToWarpEnd = Yaw[Last];
-
-		TArray<double> Speed;
-		Speed.SetNumZeroed(P.Num());
-		C.ArcToWarpEndCm = 0.0;
-		for (int32 K = 1; K <= Last; ++K)
-		{
-			const double D = FVector::Dist2D(P[K], P[K - 1]);
-			C.ArcToWarpEndCm += D;
-			Speed[K] = D / FMath::Max(Tm[K] - Tm[K - 1], 1e-9);
-		}
-
-		// Straight walk-in: the prefix over which the root facing stays within GStraightYawDeg of pos 0.
-		int32 KS = Last;
-		for (int32 K = 1; K <= Last; ++K)
-		{
-			if (AbsYawDelta(Yaw[K], Yaw[0]) > GStraightYawDeg)
-			{
-				KS = FMath::Max(1, K - 1);
-				break;
-			}
-		}
-		C.StraightEnd = Tm[KS];
-		const FVector Chord(P[KS].X - P[0].X, P[KS].Y - P[0].Y, 0.0);
-		C.StraightCm = Chord.Size();
-		C.ApproachDirLocal = C.StraightCm > 1.0 ? Chord / C.StraightCm : FVector(C.DispToWarpEnd.X, C.DispToWarpEnd.Y, 0.0).GetSafeNormal();
-
-		// Walk-in speed: MEDIAN root speed over the straight walk-in (robust to the gait oscillation and to the start of the
-		// deceleration that may precede the root's rotation).
-		TArray<double> Straight;
-		for (int32 K = 1; K <= KS; ++K)
-		{
-			Straight.Add(Speed[K]);
-		}
-		Straight.Sort();
-		C.WalkSpeedCmS = Straight.Num() ? Straight[Straight.Num() / 2] : 0.0;
-		C.TurnThresholdCmS = GTurnSpeedFraction * C.WalkSpeedCmS;
-
-		// Turn start: first sample after the clip is at walking speed whose interval runs below the threshold; the turn
-		// starts at the BEGINNING of that interval.
-		int32 KC = INDEX_NONE, KT = INDEX_NONE;
-		for (int32 K = 1; K <= Last && KC == INDEX_NONE; ++K)
-		{
-			KC = Speed[K] >= C.TurnThresholdCmS ? K : INDEX_NONE;
-		}
-		for (int32 K = KC == INDEX_NONE ? Last + 1 : KC + 1; K <= Last; ++K)
-		{
-			if (Speed[K] < C.TurnThresholdCmS)
-			{
-				KT = K;
-				break;
-			}
-		}
-		if (Cfg.TurnPosOverride.IsSet())
-		{
-			C.TurnPos = FMath::Clamp(Cfg.TurnPosOverride.GetValue(), 0.0, C.WindowEnd);
-			C.bTurnFromClip = false;
-		}
-		else if (KT != INDEX_NONE)
-		{
-			C.TurnPos = Tm[KT - 1];
-			C.bTurnFromClip = true;
-		}
-		else
-		{
-			C.TurnPos = C.StraightEnd; // no slow-down before the warp end: fall back to where the facing starts to turn
-			C.bTurnFromClip = false;
-		}
-		const FTransform Rem = OfflineRm(M, static_cast<float>(C.TurnPos), static_cast<float>(C.WindowEnd));
-		C.DispTurnToWarpEnd = Rem.GetTranslation();
-		C.DispTurnToWarpEndCm = FVector(C.DispTurnToWarpEnd.X, C.DispTurnToWarpEnd.Y, 0.0).Size();
-		C.YawTurnToWarpEnd = YawOf(Rem.GetRotation());
-
-		C.SpeedProfile.Reset();
-		const int32 Every = FMath::Max(1, FMath::RoundToInt(0.1 / Dt));
-		for (int32 K = Every; K <= Last; K += Every)
-		{
-			C.SpeedProfile += FString::Printf(TEXT(" %.1f:%.0f/%.0f"), Tm[K], Speed[K], FMath::FindDeltaAngleDegrees(Yaw[0], Yaw[K]));
-		}
+		// X1: the numbers are TheatreRouteMontage::ComputeRootTrackFacts (moved verbatim); the four CLIP NUMBERS lines stay here.
+		TRM::ComputeRootTrackFacts(M, Dt, Cfg.TurnPosOverride, C);
 
 		// The forward / lateral split of the hand-off displacement, along the straight walk-in's direction.
 		const FVector D2(C.DispToWarpEnd.X, C.DispToWarpEnd.Y, 0.0);
@@ -1285,7 +987,7 @@ namespace TheatreMontageSpike
 			*M.Name, Dt, *M.WarpTargetName.ToString(), C.WindowEnd, *V3(C.DispToWarpEnd), C.DispToWarpEndCm, Fwd, Lat, C.DispToWarpEnd.Z, C.ArcToWarpEndCm, C.YawToWarpEnd);
 		UE_LOG(LogTheatreMontageSpike, Log,
 			TEXT("  CLIP NUMBERS: straight walk-in [0, %.4f] s (root facing within %.0f deg of pos 0), chord %.2f cm along local %s; WALK-IN SPEED = median root speed over it = %.2f cm/s (%d samples)"),
-			C.StraightEnd, GStraightYawDeg, C.StraightCm, *V3(C.ApproachDirLocal), C.WalkSpeedCmS, Straight.Num());
+			C.StraightEnd, GStraightYawDeg, C.StraightCm, *V3(C.ApproachDirLocal), C.WalkSpeedCmS, C.StraightSamples);
 		UE_LOG(LogTheatreMontageSpike, Log,
 			TEXT("  CLIP NUMBERS: TURN START = %.4f s (%s; threshold %.0f%% of walk-in = %.2f cm/s); displacement turn -> warp end %s = %.2f cm 2D, yaw %.2f deg"),
 			C.TurnPos, Cfg.TurnPosOverride.IsSet() ? TEXT("turnpos= override") : (C.bTurnFromClip ? TEXT("first slow interval after walking speed") : TEXT("NO slow-down before the warp end - fell back to the straight walk-in's end")),
@@ -1441,59 +1143,47 @@ namespace TheatreMontageSpike
 		G.GroundZ = Cfg.StartFeet.Z;
 		G.TopZ = G.GroundZ + Cfg.BoxHeightCm;
 		G.BoxCentre = FVector(Cfg.StartFeet.X, Cfg.StartFeet.Y, G.GroundZ) + G.LegDir * Cfg.BoxAtCm;
-		const FVector FrontNormal = -G.LegDir;  // faces the actor
-		const FVector BackNormal = G.LegDir;    // faces away
-		const FVector FrontLedge = G.BoxCentre - G.LegDir * (0.5 * Cfg.BoxDepthCm) + FVector(0.0, 0.0, Cfg.BoxHeightCm);
-		const FVector BackLedge = G.BoxCentre + G.LegDir * (0.5 * Cfg.BoxDepthCm) + FVector(0.0, 0.0, Cfg.BoxHeightCm);
-		const FQuat Rot = FRotationMatrix::MakeFromX(-FrontNormal).ToQuat(); // MakeRotFromX(NegateVector(FrontLedgeNormal))
+		// X1: the spike's box gives the two ledges on the leg's own line; the targets come from the production builder
+		// (TheatreRouteMontage::BuildWarpTargets - the rest of this function, moved verbatim). The crossing direction is the leg:
+		// -FrontLedgeNormal, the front normal facing the actor.
+		TRM::FTraversalLedges Ledges;
+		Ledges.FrontLedge = G.BoxCentre - G.LegDir * (0.5 * Cfg.BoxDepthCm) + FVector(0.0, 0.0, Cfg.BoxHeightCm);
+		Ledges.BackLedge = G.BoxCentre + G.LegDir * (0.5 * Cfg.BoxDepthCm) + FVector(0.0, 0.0, Cfg.BoxHeightCm);
+		Ledges.CrossDirection = G.LegDir;
+		Ledges.FloorZ = G.GroundZ;
+		const FVector& FrontLedge = Ledges.FrontLedge;
+		const FVector& BackLedge = Ledges.BackLedge;
 
 		const FMontageInfo& M = G.Into;
-		const UAnimMontage* Montage = M.Montage.Get();
-		const FWarpWindowInfo* BLWin = M.Windows.FindByPredicate([](const FWarpWindowInfo& W) { return W.Target == GBackLedge; });
-		const FWarpWindowInfo* BFWin = M.Windows.FindByPredicate([](const FWarpWindowInfo& W) { return W.Target == GBackFloor; });
+		TArray<TRM::FWarpTarget> Built;
+		TRM::FBackFloorInfo BF;
+		TArray<int32> Skipped;
+		const bool bBuilt = TRM::BuildWarpTargets(M, Ledges, G.Clip.ApproachDirLocal, Built, BF, Skipped, OutError);
+		const FVector& BackFloor = BF.BackFloor;
+		const FQuat Rot = BF.Rotation;
 
-		// BackFloor (only computed when the montage has a BackFloor window).
-		FVector BackFloor = FVector(BackLedge.X, BackLedge.Y, G.GroundZ);
 		G.BackFloorHow = TEXT("no BackFloor window");
-		if (BFWin)
+		if (BF.bHasWindow)
 		{
-			float DBL = 0.0f, DBF = 0.0f;
-			const bool bBL = BLWin && CurveValueAt(Montage, GDistanceFromLedgeCurve, BLWin->End, DBL);
-			const bool bBF = CurveValueAt(Montage, GDistanceFromLedgeCurve, BFWin->End, DBF);
-			if (bBF && (bBL || !BLWin))
+			if (BF.bGasp)
 			{
-				const double Beyond = FMath::Abs(static_cast<double>(DBL) - static_cast<double>(DBF));
-				BackFloor = FVector(BackLedge.X, BackLedge.Y, 0.0) + BackNormal * Beyond;
-				BackFloor.Z = G.GroundZ;
 				G.BackFloorHow = FString::Printf(TEXT("GASP: BackLedge + BackLedgeNormal * |%s(BackLedge end %.4f) %.3f - %s(BackFloor end %.4f) %.3f| = %.2f cm beyond the far edge, Z = floor %.2f%s"),
-					*GDistanceFromLedgeCurve.ToString(), BLWin ? BLWin->End : -1.0f, DBL, *GDistanceFromLedgeCurve.ToString(), BFWin->End, DBF, Beyond, G.GroundZ,
-					BLWin ? TEXT("") : TEXT("  [NO BackLedge window: GASP would use a STALE AnimatedDistanceFromFrontLedgeToBackLedge - 0 used here]"));
+					*GDistanceFromLedgeCurve.ToString(), BF.BackLedgeEnd, BF.DistAtBackLedge, *GDistanceFromLedgeCurve.ToString(), BF.BackFloorEnd, BF.DistAtBackFloor, BF.BeyondCm, G.GroundZ,
+					BF.bHasBackLedgeWindow ? TEXT("") : TEXT("  [NO BackLedge window: GASP would use a STALE AnimatedDistanceFromFrontLedgeToBackLedge - 0 used here]"));
 			}
 			else
 			{
-				// FALLBACK (not GASP): the clip's own root travel from the back-ledge window end (or the front-ledge one) to the
-				// BackFloor window end, along the clip's walk-in direction.
-				const float From = BLWin ? BLWin->End : (M.WindowEnd >= 0.0f ? M.WindowEnd : 0.0f);
-				const double Beyond = FMath::Max(0.0, OfflineRm(M, From, BFWin->End).GetTranslation() | G.Clip.ApproachDirLocal);
-				BackFloor = FVector(BackLedge.X, BackLedge.Y, 0.0) + BackNormal * Beyond;
-				BackFloor.Z = G.GroundZ;
 				G.BackFloorHow = FString::Printf(TEXT("FALLBACK (curve %s missing on the montage's segment): clip root travel [%.4f, %.4f] along the walk-in = %.2f cm beyond the far edge, Z = floor %.2f"),
-					*GDistanceFromLedgeCurve.ToString(), From, BFWin->End, Beyond, G.GroundZ);
+					*GDistanceFromLedgeCurve.ToString(), BF.FallbackFrom, BF.BackFloorEnd, BF.BeyondCm, G.GroundZ);
 				UE_LOG(LogTheatreMontageSpike, Warning, TEXT("  VAULT: %s"), *G.BackFloorHow);
 			}
 		}
 
-		G.VTargets.Reset();
+		// The per-window warnings, in window order (the builder's skip list = a target the convention does not build).
 		for (int32 I = 0; I < M.Windows.Num(); ++I)
 		{
 			const FWarpWindowInfo& W = M.Windows[I];
-			FSpike::FVaultTarget T;
-			T.Name = W.Target;
-			T.Window = I;
-			if (W.Target == GFrontLedge)     { T.Target = FTransform(Rot, FrontLedge); }
-			else if (W.Target == GBackLedge) { T.Target = FTransform(Rot, BackLedge); }
-			else if (W.Target == GBackFloor) { T.Target = FTransform(Rot, BackFloor); }
-			else
+			if (Skipped.Contains(I))
 			{
 				UE_LOG(LogTheatreMontageSpike, Warning, TEXT("  VAULT: window '%s' [%.4f, %.4f] names a target this spike does not build - no target set, the modifier disables itself."),
 					*W.Target.ToString(), W.Start, W.End);
@@ -1507,12 +1197,17 @@ namespace TheatreMontageSpike
 			{
 				UE_LOG(LogTheatreMontageSpike, Warning, TEXT("  VAULT: window '%s' RotationType %d (not Default): S1V-P1's rotation term assumes Default (match the target's rotation)."), *W.Target.ToString(), W.RotationType);
 			}
-			G.VTargets.Add(T);
 		}
-		if (!G.VTargets.ContainsByPredicate([](const FSpike::FVaultTarget& T) { return T.Name == GFrontLedge; }))
+		G.VTargets.Reset();
+		for (const TRM::FWarpTarget& T : Built)
 		{
-			OutError = FString::Printf(TEXT("%s has no FrontLedge MotionWarping window (%d window(s)) - nothing to hand off against."), *M.Name, M.Windows.Num());
-			return false;
+			FSpike::FVaultTarget V;
+			static_cast<TRM::FWarpTarget&>(V) = T;
+			G.VTargets.Add(V);
+		}
+		if (!bBuilt)
+		{
+			return false; // OutError: the builder's (no FrontLedge window), same text as before the lift
 		}
 		UE_LOG(LogTheatreMontageSpike, Log,
 			TEXT("  VAULT BOX: centre (floor) %s, %.1f cm along the leg (yaw %.3f) from x0; height %.1f (top Z %.2f), depth %.1f along the leg, width %.1f across; FrontLedge %s, BackLedge %s, BackFloor %s (%s); every target rotation = MakeRotFromX(-FrontLedgeNormal) = yaw %.3f"),
@@ -1544,7 +1239,7 @@ namespace TheatreMontageSpike
 	 * Double-compensation guard: compensate ONLY when the engine's own lookup (the same required-bones call) misses the bone,
 	 * AND the engine utility really returned Identity. On a mesh that HAS the bone (UEFN) the engine path runs unchanged.
 	 */
-	static bool ComputeVaultRootTargets(const UTheatreMontageSpikeWarpAdapter* Adapter, const USkeletalMeshComponent* Skel, FString& OutError)
+	static bool ComputeVaultRootTargets(const UTheatreRouteMontageWarpAdapter* Adapter, const USkeletalMeshComponent* Skel, FString& OutError)
 	{
 		const FMontageInfo& M = G.Into;
 		if (!Adapter)
@@ -1564,16 +1259,9 @@ namespace TheatreMontageSpike
 		for (FSpike::FVaultTarget& T : G.VTargets)
 		{
 			const FWarpWindowInfo& W = M.Windows[T.Window];
-			// The utility extracts a FCompactPose on FMemStack (MotionWarpingComponent.cpp:41), which asserts without a
-			// mark outside anim evaluation (MemStack.h:138). On the old SKM_Manny rig it never got that far ('attach'
-			// missing -> Identity at :232); with dual-mesh proxy the bone exists, so the extraction runs. Mark per call.
-			FMemMark Mark(FMemStack::Get());
-			switch (W.Provider)
-			{
-			case 2: T.EngineOffset = UMotionWarpingUtilities::CalculateRootTransformRelativeToWarpPointAtTime(*Adapter, M.Montage.Get(), W.End, W.Bone); break;
-			case 1: T.EngineOffset = UMotionWarpingUtilities::CalculateRootTransformRelativeToWarpPointAtTime(*Adapter, M.Montage.Get(), W.End, W.StaticPoint); break;
-			default: T.EngineOffset = FTransform::Identity; break;
-			}
+			// X1: the engine's offset at the window end through the production function (TheatreRouteMontage::
+			// ComputeEngineWarpPointOffset - the same switch and utility calls, its own FMemMark per call).
+			T.EngineOffset = TRM::ComputeEngineWarpPointOffset(*Adapter, M, W);
 			T.Offset = T.EngineOffset;
 			T.SentTarget = T.Target;
 			T.Path = W.Provider == 2 ? TEXT("ENGINE") : (W.Provider == 1 ? TEXT("ENGINE (static warp point)") : TEXT("NONE (no warp point)"));
@@ -1581,7 +1269,8 @@ namespace TheatreMontageSpike
 			if (W.Provider == 2)
 			{
 				// The engine's exact condition (MotionWarpingComponent.cpp:209-211), not the mesh ref skeleton: a LOD can strip a bone.
-				bEngineHasBone = AnimInst && AnimInst->GetRequiredBones().GetPoseBoneIndexForBoneName(W.Bone) != INDEX_NONE;
+				bEngineHasBone = TRM::IsInRequiredBones(AnimInst, W.Bone);
+				T.bEngineHasBone = bEngineHasBone;
 				if (G.bProxyDual && !bEngineHasBone)
 				{
 					// S1-DM: the whole point of the UEFN sim mesh is that the engine finds the warp-point bone itself.
@@ -1992,33 +1681,7 @@ namespace TheatreMontageSpike
 	 */
 	static bool TraceGroundUnder(ATheatreCharacterProxy* Actor, UTheatreNavDriverComponent* Driver, const FVector& Feet, FHitResult& OutHit)
 	{
-		UWorld* World = Actor->GetWorld();
-		if (!World)
-		{
-			return false;
-		}
-		const double UpCm = FMath::Max(Driver->NavAgentProps.AgentStepHeight, 10.0f);
-		const double DownCm = FMath::Max(Driver->NavAgentProps.AgentHeight, 50.0f);
-		FCollisionObjectQueryParams ObjectParams;
-		ObjectParams.AddObjectTypesToQuery(ECC_WorldStatic);
-		ObjectParams.AddObjectTypesToQuery(ECC_WorldDynamic);
-		FCollisionQueryParams QueryParams;
-		QueryParams.bTraceComplex = true; // as the driver's probe (USD environment meshes may lack simple collision)
-		QueryParams.AddIgnoredActor(Actor);
-		for (const TWeakObjectPtr<UPrimitiveComponent>& W : G.GroundIgnored)
-		{
-			if (UPrimitiveComponent* C = W.Get())
-			{
-				QueryParams.AddIgnoredComponent(C);
-			}
-		}
-		return TheatreGround::TraceStageGround(World, OutHit, Feet + FVector(0.0, 0.0, UpCm), Feet - FVector(0.0, 0.0, DownCm), ObjectParams, QueryParams);
-	}
-
-	/** The seam's trace: TraceGroundUnder at the driver's feet (= the root). */
-	static bool TraceSeamGround(ATheatreCharacterProxy* Actor, UTheatreNavDriverComponent* Driver, FHitResult& OutHit)
-	{
-		return TraceGroundUnder(Actor, Driver, Driver->GetFeetLocation(), OutHit);
+		return TRM::TraceGroundUnder(*Actor, *Driver, Feet, G.GroundIgnored, OutHit); // X1: moved verbatim
 	}
 
 	static FString OverrideText(const FTheatrePawnAnimOverride& O)
@@ -2077,22 +1740,20 @@ namespace TheatreMontageSpike
 			}
 		}
 
-		// 2. This step's values.
+		// 2. This step's values. X1: written by the production seam write (TheatreRouteMontage::WriteRootOwnerSeam - Traversing,
+		// bIsPlayingRootMotion, the velocity, a live stage-ground trace under the driver's feet, the driver's last ground on a miss).
 		FTheatrePawnAnimOverride O;
-		O.Mode = ETheatrePawnModeOverride::Traversing;
-		O.bIsPlayingRootMotion = true;
-		O.Velocity = bAppliedThisStep ? Rec.WorldDeltaT / G.Dt : Driver->GetPlanarVelocity();
 		FHitResult Hit;
 		FString GroundHow;
-		if (TraceSeamGround(Actor, Driver, Hit))
+		const bool bGroundHit = TRM::WriteRootOwnerSeam(*Actor, ETheatrePawnModeOverride::Traversing, /*bIsPlayingRootMotion=*/true,
+			bAppliedThisStep ? Rec.WorldDeltaT / G.Dt : Driver->GetPlanarVelocity(), Driver->GetGroundLocation(), G.GroundIgnored, O, Hit);
+		if (bGroundHit)
 		{
-			O.GroundLocation = Hit.ImpactPoint;
 			GroundHow = FString::Printf(TEXT("live trace hit %s"), *GetNameSafe(Hit.GetActor()));
 		}
 		else
 		{
 			// No stage ground in the window: keep the driver's last ground (the pre-P1 value) rather than invent one.
-			O.GroundLocation = Driver->GetGroundLocation();
 			GroundHow = TEXT("live trace MISSED - the driver's last ground kept");
 			if (S.GroundMisses++ == 0)
 			{
@@ -2102,7 +1763,6 @@ namespace TheatreMontageSpike
 		}
 		S.GroundZMin = FMath::Min(S.GroundZMin, O.GroundLocation.Z);
 		S.GroundZMax = FMath::Max(S.GroundZMax, O.GroundLocation.Z);
-		Actor->SetAnimStateOverride(O);
 		S.Last = O;
 		S.bHaveLast = true;
 		++S.Steps;
@@ -2159,196 +1819,45 @@ namespace TheatreMontageSpike
 
 	static const TCHAR* DescentTag() { return G.Cfg.Kind == EKind::Climb ? TEXT("CLIMB DESCENT") : (G.Cfg.Kind == EKind::Vault ? TEXT("VAULT DESCENT") : TEXT("MONTAGE DESCENT")); }
 
-	static const FMontageInfo* MontageInfoFor(const UObject* Asset)
-	{
-		for (const FMontageInfo* M : { &G.Into, &G.Idle, &G.Out })
-		{
-			if (Asset && M->Montage.Get() == Asset)
-			{
-				return M;
-			}
-		}
-		return nullptr;
-	}
+	// X1: the stopper guard (the SetNativeFunc wrapper on GASP's BP_NotifyState_MontageBlendOut::Received_NotifyTick), the ground
+	// update after each APPLY, the contact clamp, the clip hold and the ballistic phase, and the hand-back decision moved verbatim to
+	// TheatreRouteMontage::FRootMotionConsumer. Below: the spike's log lines and run data for them, unchanged in text.
 
-	/**
-	 * The stopper wrapper. Skips the BP body (its Montage_StopWithBlendSettings) only when ALL hold: the spike is in a MONTAGE
-	 * phase and not already holding; game thread; the call is for THIS proxy's sim mesh; the notify's asset is the montage
-	 * that owns the root; the previous step left the root airborne. Anything else runs the original untouched.
-	 */
-	static void DescentHookThunk(UObject* Context, FFrame& Stack, RESULT_DECL)
+	/** The guard's first suppression of a descent (called from inside the consumer's thunk): the SUPPRESSED STOP line. */
+	static void LogSuppressedStop(const TRM::FRootMotionConsumer& Consumer, const UObject* Asset, const UObject* Context)
 	{
-		FSpike::FDescent& D = G.Descent;
-		const FNativeFuncPtr Orig = D.HookOrig;
-		if (!ensureMsgf(Orig != nullptr, TEXT("MontageSpike descent hook: original native pointer lost - stopper notify tick skipped")))
-		{
-			return;
-		}
-		bool bSuppress = false;
-		if (G.bActive && D.bHooked && !D.bHold && IsMontagePhase(G.Phase) && D.MeshParam && D.AnimParam && Stack.Locals)
-		{
-			if (!IsInGameThread())
-			{
-				++D.HookNonGameThread;
-			}
-			else
-			{
-				ATheatreCharacterProxy* Actor = G.Actor.Get();
-				USkeletalMeshComponent* Skel = Actor ? Actor->GetSkeletalMesh() : nullptr;
-				UAnimInstance* Anim = Skel ? Skel->GetAnimInstance() : nullptr;
-				const FAnimMontageInstance* RmInst = Anim ? Anim->GetRootMotionMontageInstance() : nullptr;
-				const UObject* Mesh = D.MeshParam->GetObjectPropertyValue_InContainer(Stack.Locals);
-				const UObject* Asset = D.AnimParam->GetObjectPropertyValue_InContainer(Stack.Locals);
-				if (Skel && Mesh == Skel && RmInst && RmInst->Montage.Get() == Asset && D.bAirborne)
-				{
-					bSuppress = true;
-					++D.Suppressions;
-					if (!D.bActive)
-					{
-						D.bActive = true;
-						D.bSuppressed = true;
-						D.Src = MontageInfoFor(Asset);
-						D.StartStep = G.WorldTicks - (G.PreRollSteps - 1); // the step whose post-tick follows (OnPostActorTick's numbering)
-						D.StartPos = RmInst->GetPosition();
-						D.StartZ = Skel->GetComponentLocation().Z;
-						D.StartOverCm = D.OverCm;
-						UE_LOG(LogTheatreMontageSpike, Log,
-							TEXT("%s [%s] SUPPRESSED STOP at step %d: %s's %s::Received_NotifyTick (it would Montage_StopWithBlendSettings) skipped at pos %.4f - the root is %+.3f cm over the stage ground (Z %.3f; > %.1f cm, as of the previous step). The montage keeps playing: root + pose continue along the clip until the root is within %.1f cm of the ground, then the stopper is let through."),
-							DescentTag(), G.RunIndex == 0 ? TEXT("A") : TEXT("B"), D.StartStep, *GetNameSafe(Asset), *GetNameSafe(Context ? Context->GetClass() : nullptr),
-							D.StartPos, D.OverCm, D.GroundZ, GDescentGroundCm, GDescentGroundCm);
-					}
-				}
-			}
-		}
-		if (!bSuppress)
-		{
-			(*Orig)(Context, Stack, RESULT_PARAM);
-			return;
-		}
-		if (D.RetParam && RESULT_PARAM)
-		{
-			D.RetParam->SetPropertyValue(RESULT_PARAM, false); // what the UHT parms default to; NotifyTick ignores it
-		}
+		const TRM::FDescentState& D = Consumer.Descent();
+		UE_LOG(LogTheatreMontageSpike, Log,
+			TEXT("%s [%s] SUPPRESSED STOP at step %d: %s's %s::Received_NotifyTick (it would Montage_StopWithBlendSettings) skipped at pos %.4f - the root is %+.3f cm over the stage ground (Z %.3f; > %.1f cm, as of the previous step). The montage keeps playing: root + pose continue along the clip until the root is within %.1f cm of the ground, then the stopper is let through."),
+			DescentTag(), G.RunIndex == 0 ? TEXT("A") : TEXT("B"), D.StartStep, *GetNameSafe(Asset), *GetNameSafe(Context ? Context->GetClass() : nullptr),
+			D.StartPos, D.OverCm, D.GroundZ, GDescentGroundCm, GDescentGroundCm);
 	}
 
 	static void UninstallDescentHook()
 	{
-		FSpike::FDescent& D = G.Descent;
-		if (!D.bHooked)
-		{
-			return;
-		}
-		D.bHooked = false;
-		if (UFunction* Fn = D.HookFn.Get())
-		{
-			if (Fn->GetNativeFunc() == &DescentHookThunk)
-			{
-				Fn->SetNativeFunc(D.HookOrig);
-			}
-		}
+		G.Consumer.UninstallStopperHook();
 	}
 
-	/** At each root-motion PLAY: wrap GASP's stopper if this montage carries it (once per run). No stopper = nothing to do. */
-	static void InstallDescentHook(const FMontageInfo& M)
+	/** What the consumer's PlayMontage did with the stopper guard (the old InstallDescentHook lines). Silent when not applicable. */
+	static void LogDescentHook(const FMontageInfo& M, const TRM::FStopperHookReport& H)
 	{
-		FSpike::FDescent& D = G.Descent;
 		const TCHAR* RL = G.RunIndex == 0 ? TEXT("A") : TEXT("B");
-		const UAnimMontage* Montage = M.Montage.Get();
-		if (D.bHooked || !Montage)
-		{
-			return;
-		}
-		UClass* Stopper = nullptr;
-		for (const FAnimNotifyEvent& Ev : Montage->Notifies)
-		{
-			if (Ev.NotifyStateClass && Ev.NotifyStateClass->GetClass()->GetName() == GDescentStopperClass)
-			{
-				Stopper = Ev.NotifyStateClass->GetClass();
-				break;
-			}
-		}
-		if (!Stopper)
-		{
-			return;
-		}
-		UFunction* Fn = Stopper->FindFunctionByName(TEXT("Received_NotifyTick"));
-		FString Why;
-		if (!Fn || Fn->GetOuter() != Stopper)
-		{
-			Why = TEXT("it does not override Received_NotifyTick in Blueprint");
-		}
-		else if (Fn->HasAnyFunctionFlags(FUNC_Native) || Fn->GetNativeFunc() == nullptr)
-		{
-			Why = TEXT("its Received_NotifyTick is native / has no native pointer");
-		}
-#if UE_BLUEPRINT_EVENTGRAPH_FASTCALLS
-		else if (Fn->EventGraphFunction != nullptr)
-		{
-			Why = TEXT("its Received_NotifyTick is an ubergraph fast call - the parms are not in the invoked frame");
-		}
-#endif
-		else if (Fn->GetNativeFunc() == &DescentHookThunk)
-		{
-			Why = TEXT("it is ALREADY wrapped (a previous run did not unwrap it - restart the editor)");
-		}
-		D.MeshParam = Fn ? CastField<FObjectPropertyBase>(Fn->FindPropertyByName(TEXT("MeshComp"))) : nullptr;
-		D.AnimParam = Fn ? CastField<FObjectPropertyBase>(Fn->FindPropertyByName(TEXT("Animation"))) : nullptr;
-		D.RetParam = Fn ? CastField<FBoolProperty>(Fn->GetReturnProperty()) : nullptr;
-		if (Why.IsEmpty() && (!D.MeshParam || !D.AnimParam))
-		{
-			Why = TEXT("its Received_NotifyTick has no MeshComp / Animation object parameter");
-		}
-		if (!Why.IsEmpty())
+		if (H.Result == TRM::FStopperHookReport::EResult::Refused)
 		{
 			UE_LOG(LogTheatreMontageSpike, Warning, TEXT("%s [%s] HOOK NOT INSTALLED on %s (%s carries it): %s. An airborne stop falls back to the HOLD path (pose blends out)."),
-				DescentTag(), RL, *GetPathNameSafe(Stopper), *M.Name, *Why);
-			return;
+				DescentTag(), RL, *GetPathNameSafe(H.Stopper), *M.Name, *H.Why);
 		}
-		D.HookFn = Fn;
-		D.HookOrig = Fn->GetNativeFunc();
-		Fn->SetNativeFunc(&DescentHookThunk);
-		D.bHooked = true;
-		UE_LOG(LogTheatreMontageSpike, Log, TEXT("%s [%s] HOOK on %s (on %s): skipped only for this proxy's sim mesh, for the root-motion montage, while the root is > %.1f cm over the stage ground; removed at run end."),
-			DescentTag(), RL, *GetPathNameSafe(Fn), *M.Name, GDescentGroundCm);
-	}
-
-	/** After each MONTAGE step's APPLY: the root over the stage ground (what the wrapper and the hand-off rule read). */
-	static void UpdateDescentGround(ATheatreCharacterProxy* Actor, UTheatreNavDriverComponent* Driver, int32 Step)
-	{
-		FSpike::FDescent& D = G.Descent;
-		FHitResult Hit;
-		D.bGroundHit = TraceSeamGround(Actor, Driver, Hit);
-		D.GroundZ = D.bGroundHit ? Hit.ImpactPoint.Z : 0.0;
-		D.OverCm = D.bGroundHit ? Driver->GetFeetLocation().Z - D.GroundZ : 0.0;
-		const bool bWas = D.bAirborne;
-		// A miss is "unknown", not "airborne": nothing is held without a ground to land on.
-		D.bAirborne = D.bGroundHit && D.OverCm > GDescentGroundCm;
-		if (D.bActive && bWas && !D.bAirborne && D.GroundedStep == INDEX_NONE)
+		else if (H.Result == TRM::FStopperHookReport::EResult::Installed)
 		{
-			D.GroundedStep = Step;
+			UE_LOG(LogTheatreMontageSpike, Log, TEXT("%s [%s] HOOK on %s (on %s): skipped only for this proxy's sim mesh, for the root-motion montage, while the root is > %.1f cm over the stage ground; removed at run end."),
+				DescentTag(), RL, *GetPathNameSafe(H.Fn), *M.Name, GDescentGroundCm);
 		}
 	}
 
-	/** During a descent: a step that would end below the stage ground ends ON it (returns the lift, cm; 0 = untouched). */
-	static double ClampDescentStep(ATheatreCharacterProxy* Actor, UTheatreNavDriverComponent* Driver, FVector& WorldT)
-	{
-		const FVector OldFeet = Driver->GetFeetLocation();
-		const FVector NewFeet = OldFeet + WorldT;
-		// Probe from the higher of the two, so the trace starts above the ground even when the step would end under it.
-		FHitResult Hit;
-		if (TraceGroundUnder(Actor, Driver, FVector(NewFeet.X, NewFeet.Y, FMath::Max(OldFeet.Z, NewFeet.Z)), Hit) && NewFeet.Z < Hit.ImpactPoint.Z)
-		{
-			const double Lift = Hit.ImpactPoint.Z - NewFeet.Z;
-			WorldT.Z += Lift;
-			return Lift;
-		}
-		return 0.0;
-	}
-
-	/** Closes a descent at the RECLAIM step: run data for S1V-P3 and the VAULT DESCENT line. */
+	/** Closes a descent at the RECLAIM step: run data for S1V-P3 and the VAULT DESCENT line, then the consumer's FinishDescent. */
 	static void EndDescent(UAnimInstance* Anim, const FMontageInfo& M, const FStepRec& Rec, int32 Step, const TCHAR* RL, const TCHAR* How)
 	{
-		FSpike::FDescent& D = G.Descent;
+		const TRM::FDescentState& D = G.Consumer.Descent();
 		FRunData& R = G.Runs[G.RunIndex];
 		FString Path;
 		if (D.bSuppressed)
@@ -2383,46 +1892,33 @@ namespace TheatreMontageSpike
 			EndPos >= 0.0f ? *FString::Printf(TEXT("%.4f"), EndPos) : TEXT("- (ballistic)"), EndZ, D.OverCm, D.GroundZ,
 			R.DescentSteps * G.Dt, R.DescentSteps, D.Suppressions, D.ClampSteps, D.MaxClampCm, D.HookNonGameThread,
 			R.DescentSteps, R.DescentSteps * G.Dt, R.DescentSteps * G.Dt);
-		D.bActive = false;
-		D.bHold = false;
-		D.bBallistic = false;
+		G.Consumer.FinishDescent();
 	}
 
 	/**
 	 * The hand-off rule, called where a root-owning montage used to RECLAIM the moment it stopped being active (the vault, and
 	 * the bench's out_to_stand). Returns true = RECLAIM now. Not called for the bench chain's own crossfades (stops by us).
+	 * X1: the decision is TheatreRouteMontage::FRootMotionConsumer::EvaluateHandBack; the lines and run data stay here.
 	 */
 	static bool DescentHandBack(UAnimInstance* Anim, const FMontageInfo& M, const FStepRec& Rec, int32 Step, const TCHAR* RL)
 	{
-		FSpike::FDescent& D = G.Descent;
 		FRunData& R = G.Runs[G.RunIndex];
-		if (Anim->Montage_IsActive(M.Montage.Get()))
+		float SelfStopBlend = 0.0f;
+		const TRM::EHandBack H = G.Consumer.EvaluateHandBack(*Anim, M, Rec.AppliedSrc, Rec.AppliedCur, Rec.MeshWorld.GetLocation(), Step, SelfStopBlend);
+		const TRM::FDescentState& D = G.Consumer.Descent();
+		switch (H)
 		{
-			// Path (a) grounded: the wrapper has let the stopper through for a full tick. If it still did not stop the montage
-			// (its window ended, or its condition reads false now), stop it with the asset's own blend-out - the normal hand-off.
-			if (D.bActive && D.bSuppressed && !D.bAirborne && D.GroundedStep != INDEX_NONE && Step > D.GroundedStep)
-			{
-				FMontageBlendSettings S;
-				S.Blend = FAlphaBlendArgs(M.Montage->BlendOut);
-				S.BlendMode = M.Montage->BlendModeOut;
-				S.BlendProfile = M.Montage->BlendProfileOut;
-				Anim->Montage_StopWithBlendSettings(S, M.Montage.Get());
-				D.bSelfStopped = true;
-				UE_LOG(LogTheatreMontageSpike, Warning, TEXT("%s [%s] step %d: grounded since step %d but the stopper did not stop %s - stopped here with the asset's blend-out (%.3f s)."),
-					DescentTag(), RL, Step, D.GroundedStep, *M.Name, S.Blend.BlendTime);
-				R.HandBackOverCm = D.OverCm;
-				R.bHandBackGroundHit = D.bGroundHit;
-				EndDescent(Anim, M, Rec, Step, RL, TEXT("GROUNDED, self-stopped -> RECLAIM"));
-				return true;
-			}
+		case TRM::EHandBack::Keep:
+		case TRM::EHandBack::StillDescending:
 			return false;
-		}
-		if (D.bHold)
-		{
-			if (D.bAirborne)
-			{
-				return false; // still descending
-			}
+		case TRM::EHandBack::SelfStopped:
+			UE_LOG(LogTheatreMontageSpike, Warning, TEXT("%s [%s] step %d: grounded since step %d but the stopper did not stop %s - stopped here with the asset's blend-out (%.3f s)."),
+				DescentTag(), RL, Step, D.GroundedStep, *M.Name, SelfStopBlend);
+			R.HandBackOverCm = D.OverCm;
+			R.bHandBackGroundHit = D.bGroundHit;
+			EndDescent(Anim, M, Rec, Step, RL, TEXT("GROUNDED, self-stopped -> RECLAIM"));
+			return true;
+		case TRM::EHandBack::HoldGrounded:
 			if (!D.bGroundHit)
 			{
 				UE_LOG(LogTheatreMontageSpike, Warning, TEXT("%s [%s] step %d: the ground trace MISSED during the hold - handing back where the root is."), DescentTag(), RL, Step);
@@ -2431,43 +1927,28 @@ namespace TheatreMontageSpike
 			R.bHandBackGroundHit = D.bGroundHit;
 			EndDescent(Anim, M, Rec, Step, RL, TEXT("GROUNDED -> RECLAIM"));
 			return true;
-		}
-		R.HandBackOverCm = D.OverCm;
-		R.bHandBackGroundHit = D.bGroundHit;
-		if (D.bAirborne)
-		{
-			// Path (b): stopped by the engine (not by us) while airborne. The pose is already blending out; drive the root.
-			const FAnimMontageInstance* Inst = FindInstance(Anim, M.Montage.Get());
-			const float StopPos = (Rec.AppliedSrc == M.Montage.Get() && Rec.AppliedCur >= 0.0f) ? Rec.AppliedCur : (Inst ? Inst->GetPosition() : M.Length);
-			if (!D.bActive)
-			{
-				D.bActive = true;
-				D.Src = &M;
-				D.StartStep = Step;
-				D.StartPos = StopPos;
-				D.StartZ = Rec.MeshWorld.GetLocation().Z;
-				D.StartOverCm = D.OverCm;
-			}
-			D.Src = &M;
-			D.bHold = true;
-			D.HoldStartStep = Step;
-			D.HoldPos = FMath::Clamp(StopPos, 0.0f, M.Length);
-			D.HoldStartPos = D.HoldPos;
+		case TRM::EHandBack::HoldStarted:
+			R.HandBackOverCm = D.OverCm;
+			R.bHandBackGroundHit = D.bGroundHit;
 			UE_LOG(LogTheatreMontageSpike, Log,
 				TEXT("%s [%s] HOLD at step %d: %s stopped being active (not by the spike) at pos %.4f with the root %+.3f cm over the stage ground (Z %.3f; > %.1f cm)%s. MONTAGE ownership kept (pawn seam Traversing); the pose blends out to locomotion (Stop cannot be undone) while the root follows the clip's own track from pos %.4f (kinematic extraction, no warp), then ballistic past pos %.4f."),
-				DescentTag(), RL, Step, *M.Name, StopPos, D.OverCm, D.GroundZ, GDescentGroundCm,
+				DescentTag(), RL, Step, *M.Name, D.HoldStopPos, D.OverCm, D.GroundZ, GDescentGroundCm,
 				D.bSuppressed ? TEXT(" - AFTER the suppressed stop (its auto blend-out, or another stopper)") : (D.bHooked ? TEXT(" - the wrapper did not see this stop") : TEXT(" - no stopper wrapper on this montage")),
 				D.HoldPos, M.Length);
 			return false;
-		}
-		if (D.bActive)
-		{
+		case TRM::EHandBack::StopperFired:
+			R.HandBackOverCm = D.OverCm;
+			R.bHandBackGroundHit = D.bGroundHit;
 			EndDescent(Anim, M, Rec, Step, RL, TEXT("GROUNDED, the stopper fired -> RECLAIM"));
 			return true;
+		case TRM::EHandBack::NoDescent:
+			R.HandBackOverCm = D.OverCm;
+			R.bHandBackGroundHit = D.bGroundHit;
+			UE_LOG(LogTheatreMontageSpike, Log, TEXT("%s [%s] step %d: %s handed back with the root %s - no descent (no-op)."),
+				DescentTag(), RL, Step, *M.Name,
+				D.bGroundHit ? *FString::Printf(TEXT("%+.3f cm over the stage ground (<= %.1f cm)"), D.OverCm, GDescentGroundCm) : TEXT("over NO stage ground in the probe window (unknown - nothing held)"));
+			return true;
 		}
-		UE_LOG(LogTheatreMontageSpike, Log, TEXT("%s [%s] step %d: %s handed back with the root %s - no descent (no-op)."),
-			DescentTag(), RL, Step, *M.Name,
-			D.bGroundHit ? *FString::Printf(TEXT("%+.3f cm over the stage ground (<= %.1f cm)"), D.OverCm, GDescentGroundCm) : TEXT("over NO stage ground in the probe window (unknown - nothing held)"));
 		return true;
 	}
 
@@ -2643,7 +2124,7 @@ namespace TheatreMontageSpike
 	 * B + E: the 'attach' bone. Which mesh the proxy really runs (and why), where 'attach' exists, its transforms read off
 	 * the ANIMATION's own skeleton, the offset the warp WOULD have used, and the authored obstacle height.
 	 */
-	static void LogVaultAttachAndAuthored(const UAnimInstance* Anim, const USkeletalMeshComponent* Skel, const UTheatreMontageSpikeWarpAdapter* Adapter)
+	static void LogVaultAttachAndAuthored(const UAnimInstance* Anim, const USkeletalMeshComponent* Skel, const UTheatreRouteMontageWarpAdapter* Adapter)
 	{
 		const FMontageInfo& M = G.Into;
 		const UAnimMontage* VM = M.Montage.Get();
@@ -3216,10 +2697,9 @@ namespace TheatreMontageSpike
 		// (AnimInstance.cpp:2293-2305). Either is left alone - switching would change how the LOCOMOTION graph is
 		// evaluated (AnimInstance.h:446) and the walk would stop being the production walk. Only a mode that extracts
 		// no montage root motion is switched, for the whole run, and that is shouted.
-		const int32 Original = ReadRootMotionMode(Anim);
-		if (Original != ERootMotionMode::RootMotionFromMontagesOnly && Original != ERootMotionMode::RootMotionFromEverything)
+		int32 Original = -1;
+		if (TRM::EnsureMontageRootMotionExtracted(*Anim, Original)) // X1: the production rule (moved verbatim)
 		{
-			Anim->SetRootMotionMode(ERootMotionMode::RootMotionFromMontagesOnly);
 			UE_LOG(LogTheatreMontageSpike, Warning,
 				TEXT("  [%s] ABP RootMotionMode was %d (no montage root motion extracted) -> set RootMotionFromMontagesOnly for the WHOLE run. The walk's graph root lock now differs from a production bake."),
 				Label, Original);
@@ -3248,7 +2728,7 @@ namespace TheatreMontageSpike
 				UE_LOG(LogTheatreMontageSpike, Warning, TEXT("  [%s] the MotionWarping component already had an adapter (%s) - replaced by the spike's."),
 					Label, *GetNameSafe(Existing->GetClass()));
 			}
-			UTheatreMontageSpikeWarpAdapter* Adapter = MW->CreateOwnerAdapter<UTheatreMontageSpikeWarpAdapter>();
+			UTheatreRouteMontageWarpAdapter* Adapter = MW->CreateOwnerAdapter<UTheatreRouteMontageWarpAdapter>(); // X1: the production adapter
 			Adapter->SetProxy(Actor);
 			G.Adapter = Adapter;
 			if (G.Into.bWindowOnlyInSegments && !MW->bSearchForWindowsInAnimsWithinMontages)
@@ -3321,8 +2801,7 @@ namespace TheatreMontageSpike
 				if (G.Cfg.Entry == EEntry::Standing)
 				{
 					// The stop mark: the FrontLedge ROOT target minus the clip's whole [0, FrontLedge end] displacement, on the leg.
-					G.StopMark = G.ApproachAnchor - G.LegDir * HandoffCm;
-					G.StopMark.Z = G.GroundZ;
+					G.StopMark = TRM::TakeOffPoint(G.ApproachAnchor, G.LegDir, HandoffCm, G.GroundZ); // X1: production take-off point
 					if (FVector::Dist2D(G.Cfg.StartFeet, G.StopMark) < 50.0 || HandoffCm >= ToAnchor)
 					{
 						G.PendingAbort = FString::Printf(TEXT("[A] vault entry=standing: the stop mark %s is %.1f cm from x0 along the leg (need >= 50) - move the box further (boxat=)."),
@@ -3359,21 +2838,13 @@ namespace TheatreMontageSpike
 					// root is airborne, and on the top it is grounded (the 1 m walk mantle: 3.8 s clip, 747 cm of travel, stopped at pos
 					// 1.68). Else the montage's own auto blend-out. Model the root's travel up to THAT position; keep the full-clip
 					// figure as a warning, since a stopper whose Blueprint condition does not fire would let the clip run on.
-					float StopPos = G.Into.Length - G.Into.AutoBlendOutLead;
-					FString StopWhy = FString::Printf(TEXT("its own auto blend-out at pos %.4f"), StopPos);
-					if (const UAnimMontage* IntoM = G.Into.Montage.Get())
-					{
-						for (const FAnimNotifyEvent& Ev : IntoM->Notifies)
-						{
-							if (Ev.NotifyStateClass && Ev.NotifyStateClass->GetClass()->GetName() == GDescentStopperClass && Ev.GetTriggerTime() < StopPos)
-							{
-								StopPos = Ev.GetTriggerTime();
-								StopWhy = FString::Printf(TEXT("%s's window start at pos %.4f"), GDescentStopperClass, StopPos);
-							}
-						}
-					}
+					// X1: the early-stop model is TheatreRouteMontage::ModelTraversalStop (moved verbatim).
+					const TRM::FTraversalStop Stop = TRM::ModelTraversalStop(G.Into, G.Clip.ApproachDirLocal, HandoffCm);
+					const float StopPos = Stop.StopPos;
+					const FString StopWhy = Stop.bByStopper ? FString::Printf(TEXT("%s's window start at pos %.4f"), GDescentStopperClass, StopPos)
+						: FString::Printf(TEXT("its own auto blend-out at pos %.4f"), StopPos);
 					const double FullEnd = ToAnchor + ClipAfterCm;
-					const double StopAfterCm = FMath::Max(0.0, OfflineRm(G.Into, 0.0f, StopPos).GetTranslation() | G.Clip.ApproachDirLocal) - HandoffCm;
+					const double StopAfterCm = Stop.StopAfterCm;
 					const double ClipEnd = ToAnchor + StopAfterCm;
 					UE_LOG(LogTheatreMontageSpike, Log, TEXT("  CLIMB TOP: the clip stops at %s -> ends ~%.1f cm along the leg (x0 -> FrontLedge root target %.1f + the clip's travel after it up to the stop %.1f) = %.1f cm onto the top [%.1f, %.1f] (%.1f cm short of the far edge; margin %.0f); played to its END it would reach %.1f cm; clip root rise over its length %+.2f cm vs box %.1f cm; the reclaim walk (away %.0f) is shortened at RECLAIM to stay >= %.0f cm from the far edge."),
 						*StopWhy, ClipEnd, ToAnchor, StopAfterCm, ClipEnd - FrontEdge, FrontEdge, FarEdge, FarEdge - ClipEnd, GClimbEdgeMarginCm, FullEnd,
@@ -3417,16 +2888,14 @@ namespace TheatreMontageSpike
 
 		// Per-run state.
 		G.Phase = EPhase::PreRoll;
-		UninstallDescentHook();       // P4: a no-op after DestroyRunActors; never drop a wrapped stopper
-		G.Descent = FSpike::FDescent();
+		// X1: the production consumer's per-run reset (uninstalls any guard first - a no-op after DestroyRunActors - and resets the
+		// descent, the live source and the kinematic clock: the old UninstallDescentHook / G.Descent / LiveSrc / KinSrc lines).
+		G.Consumer.BeginRun(Actor, G.Adapter.Get(), G.GroundIgnored);
+		G.Consumer.OnSuppressedStop = &LogSuppressedStop;
 		G.WorldTicks = 0;
 		G.PhaseStartStep = 0;
 		G.StillSteps = 0;
 		G.PathGoal = G.Cfg.Entry == EEntry::Standing ? G.StopMark : G.Cfg.GoalFeet;
-		G.LiveSrc = nullptr;
-		G.KinSrc = nullptr;
-		G.KinFirstStep = 0;
-		G.KinStartPos = 0.0f;
 		G.bDriverZeroed = false;
 		G.Foreground = nullptr;
 		G.OpenNotify.Reset();
@@ -3460,34 +2929,28 @@ namespace TheatreMontageSpike
 		G.Phase = P;
 		G.PhaseStartStep = Step;
 		G.StillSteps = 0;
+		// X1: the production consumer owns the root exactly while the spike is in a MONTAGE phase (the stopper guard's condition).
+		G.Consumer.SetOwnsRoot(IsMontagePhase(P));
 	}
 
-	/** The incoming montage's own blend-in, as Montage_Play builds it (AnimInstance.cpp:2837-2843) - used for BOTH sides of a crossfade. */
-	static FMontageBlendSettings IncomingBlend(const UAnimMontage* M)
-	{
-		FMontageBlendSettings S;
-		S.Blend = FAlphaBlendArgs(M->BlendIn);
-		S.BlendMode = M->BlendModeIn;
-		S.BlendProfile = M->BlendProfileIn;
-		return S;
-	}
+	// The incoming montage's own blend-in (used for BOTH sides of a crossfade): X1 moved it to TheatreRouteMontage::OwnBlendIn.
 
-	/** Montage_PlayWithBlendSettings + the bookkeeping every chain step shares. StartPos in montage time. */
+	/** Montage_PlayWithBlendSettings + the bookkeeping every chain step shares. StartPos in montage time.
+	 *  X1: the play, the kinematic clock and the stopper guard are the production consumer's PlayMontage; the PLAY / HOOK lines stay. */
 	static bool PlayMontage(UAnimInstance* Anim, const FMontageInfo& M, int32 Step, float StartPos)
 	{
-		FMontageBlendSettings S = IncomingBlend(M.Montage.Get());
 		const bool bFirst = &M == &G.Into;
-		if (bFirst && G.Cfg.BlendInOverride.IsSet())
-		{
-			// blendin= (SP1b fix-up 2): only the FIRST montage's blend-in from the locomotion graph; the chain's crossfades
-			// keep the incoming asset's own blend.
-			S.Blend.BlendTime = static_cast<float>(G.Cfg.BlendInOverride.GetValue());
-		}
+		// blendin= (SP1b fix-up 2): only the FIRST montage's blend-in from the locomotion graph; the chain's crossfades keep the
+		// incoming asset's own blend.
+		const TOptional<double> BlendIn = (bFirst && G.Cfg.BlendInOverride.IsSet()) ? G.Cfg.BlendInOverride : TOptional<double>();
+		FMontageBlendSettings S;
+		TRM::FStopperHookReport Hook;
+		const bool bPlayed = G.Consumer.PlayMontage(*Anim, M, Step, StartPos, BlendIn, S, Hook);
 		if (bFirst)
 		{
 			G.Runs[G.RunIndex].FirstBlendIn = S.Blend.BlendTime;
 		}
-		if (Anim->Montage_PlayWithBlendSettings(M.Montage.Get(), S, 1.0f, EMontagePlayReturnType::MontageLength, StartPos, /*bStopAllMontages=*/true) <= 0.0f)
+		if (!bPlayed)
 		{
 			G.PendingAbort = FString::Printf(TEXT("Montage_PlayWithBlendSettings(%s) refused (wrong skeleton / no valid slot?)"), *M.Name);
 			return false;
@@ -3496,13 +2959,7 @@ namespace TheatreMontageSpike
 			*M.Name, Step, StartPos, S.Blend.BlendTime, (bFirst && G.Cfg.BlendInOverride.IsSet()) ? TEXT(" (blendin= override)") : TEXT(""),
 			static_cast<int32>(S.Blend.BlendOption), static_cast<int32>(S.BlendMode), *GetNameSafe(S.BlendProfile.Get()));
 		G.Foreground = M.Montage.Get();
-		if (M.bHasRootMotion)
-		{
-			G.KinSrc = &M;
-			G.KinFirstStep = Step + 1;
-			G.KinStartPos = StartPos;
-			InstallDescentHook(M); // P4: only if this montage carries GASP's stopper
-		}
+		LogDescentHook(M, Hook); // P4: the guard is installed only if this montage has root motion and carries GASP's stopper
 		return true;
 	}
 
@@ -3548,9 +3005,7 @@ namespace TheatreMontageSpike
 		R.IntoStartYaw = Actor->GetActorRotation().Yaw;
 		R.IntoStartPos = 0.0f;
 
-		Driver->ClearApproachStop();
-		Driver->ClearApproachSpeedLimit();
-		Driver->SetComponentTickEnabled(false);
+		TRM::ReleaseDriver(*Driver); // X1: production (approach stop + speed limit cleared, tick off)
 
 		const FSpike::FVaultTarget* FL = G.VTargets.FindByPredicate([](const FSpike::FVaultTarget& T) { return T.Name == GFrontLedge; });
 		R.WarpTargetLoc = FL->RootTarget.GetLocation();
@@ -3580,16 +3035,12 @@ namespace TheatreMontageSpike
 				G.PendingAbort = TEXT("warped vault but the proxy has no UMotionWarpingComponent");
 				return false;
 			}
-			TSet<FName> Done;
-			for (const FSpike::FVaultTarget& T : G.VTargets)
+			// X1: TheatreRouteMontage::ApplyWarpTargets - the first target per name, SentTarget (== Target unless attachsrc=anim compensated).
+			for (const int32 I : TRM::ApplyWarpTargets(*MW, G.VTargets))
 			{
-				if (!Done.Contains(T.Name))
-				{
-					Done.Add(T.Name);
-					MW->AddOrUpdateWarpTargetFromTransform(T.Name, T.SentTarget); // == T.Target unless attachsrc=anim compensated
-					UE_LOG(LogTheatreMontageSpike, Log, TEXT("  WARP TARGET '%s' = %s yaw %.3f (ledge target %s; path %s)"), *T.Name.ToString(), *V3(T.SentTarget.GetLocation()), YawOf(T.SentTarget.GetRotation()),
-						*V3(T.Target.GetLocation()), *T.Path);
-				}
+				const FSpike::FVaultTarget& T = G.VTargets[I];
+				UE_LOG(LogTheatreMontageSpike, Log, TEXT("  WARP TARGET '%s' = %s yaw %.3f (ledge target %s; path %s)"), *T.Name.ToString(), *V3(T.SentTarget.GetLocation()), YawOf(T.SentTarget.GetRotation()),
+					*V3(T.Target.GetLocation()), *T.Path);
 			}
 			R.bWarpTargetSet = true;
 		}
@@ -3615,7 +3066,7 @@ namespace TheatreMontageSpike
 		G.bBenchAttach = false;
 		const FMontageInfo& M = G.Into;
 		const FWarpWindowInfo* W = M.Windows.FindByPredicate([&M](const FWarpWindowInfo& X) { return X.Target == M.WarpTargetName; });
-		const UTheatreMontageSpikeWarpAdapter* Adapter = G.Adapter.Get();
+		const UTheatreRouteMontageWarpAdapter* Adapter = G.Adapter.Get();
 		const UAnimInstance* AnimInst = Skel ? Skel->GetAnimInstance() : nullptr;
 		FString Why;
 		if (!W)
@@ -3685,10 +3136,8 @@ namespace TheatreMontageSpike
 		R.IntoStartYaw = Actor->GetActorRotation().Yaw;
 		R.IntoStartPos = G.Cfg.Entry == EEntry::Standing ? static_cast<float>(G.Clip.TurnPos) : 0.0f;
 
-		// The driver lets go: its tick is the only thing that writes the transform outside this consumer.
-		Driver->ClearApproachStop();
-		Driver->ClearApproachSpeedLimit();
-		Driver->SetComponentTickEnabled(false);
+		// The driver lets go: its tick is the only thing that writes the transform outside this consumer (X1: production).
+		TRM::ReleaseDriver(*Driver);
 
 		const FVector Fwd = Actor->GetActorForwardVector().GetSafeNormal2D();
 		const FVector RootNow = R.IntoStartMesh.GetLocation();
@@ -3852,14 +3301,14 @@ namespace TheatreMontageSpike
 		}
 		FRunData& R = G.Runs[G.RunIndex];
 		R.ReclaimStep = Step;
-		G.KinSrc = nullptr;
-		if (G.Cfg.Entry == EEntry::Approach && !G.bDriverZeroed)
+		G.Consumer.DropKinematicSource(); // X1: production consumer
+		const bool bZeroDriver = G.Cfg.Entry == EEntry::Approach && !G.bDriverZeroed;
+		if (bZeroDriver)
 		{
 			UE_LOG(LogTheatreMontageSpike, Warning, TEXT("  RECLAIM: into never reached full weight - clearing the driver's walk velocity only now."));
-			Driver->StopMovementImmediately();
 			G.bDriverZeroed = true;
 		}
-		Driver->SetComponentTickEnabled(true);
+		TRM::HandRootToDriver(*Driver, bZeroDriver); // X1: production (StopMovementImmediately if asked, then tick on)
 		const FVector Feet = Driver->GetFeetLocation();
 		const FVector Facing = Actor->GetActorForwardVector().GetSafeNormal2D();
 		FVector Dir = Facing;
@@ -4077,13 +3526,16 @@ namespace TheatreMontageSpike
 
 		const int32 Tick = G.WorldTicks++;
 		const int32 Step = Tick - (G.PreRollSteps - 1);
+		// X1: the stopper guard runs inside the NEXT world tick; it stamps a descent's start with the step that tick's post-tick records.
+		G.Consumer.SetUpcomingStep(G.WorldTicks - (G.PreRollSteps - 1));
 
 		// ---- CONSUME, every tick, every mode. Nothing else drains UAnimInstance::ExtractedRootMotion on this pawn; left
 		// alone it would accumulate for the whole run. Read the instances BEFORE the consume (nothing changes them here).
-		const UAnimMontage* LiveSrc = G.LiveSrc;
-		const FAnimMontageInstance* LiveInst = FindInstance(Anim, LiveSrc);
-		const FRootMotionMovementParams Ex = Skel->ConsumeRootMotion();
-		const FTransform ExT = Ex.bHasRootMotion ? Ex.GetRootMotionTransform() : FTransform::Identity;
+		// X1: TheatreRouteMontage::FRootMotionConsumer::Drain (moved verbatim).
+		const TRM::FRootMotionConsumer::FDrained Drained = G.Consumer.Drain(*Skel, Anim);
+		const UAnimMontage* LiveSrc = Drained.LiveSrc;
+		const FAnimMontageInstance* LiveInst = Drained.LiveInst;
+		const FTransform ExT = Drained.Extracted;
 
 		if (Step < 0)
 		{
@@ -4105,144 +3557,35 @@ namespace TheatreMontageSpike
 		Rec.T = Step * G.Dt;
 		Rec.Phase = G.Phase;
 		Rec.LiveSrc = LiveSrc;
-		Rec.LivePrev = LiveInst ? LiveInst->GetPreviousPosition() : -1.0f;
-		Rec.LiveCur = LiveInst ? LiveInst->GetPosition() : -1.0f;
+		Rec.LivePrev = Drained.LivePrev;
+		Rec.LiveCur = Drained.LiveCur;
 		Rec.Extracted = ExT;
-		Rec.bExtracted = Ex.bHasRootMotion;
+		Rec.bExtracted = Drained.bHasRootMotion;
 		Rec.bDriverTick = Driver->IsComponentTickEnabled();
 
 		// ---- APPLY (MONTAGE phases only: the driver owns PATH / STANDING, so anything extracted there is discarded).
+		// X1: TheatreRouteMontage::FRootMotionConsumer::ApplyStep (moved verbatim): P4 hold / ballistic, live (CMC's context) or
+		// kinematic (Mover's clock) or control (discard), the warp through the adapter, the contact clamp, the move, the ground
+		// update, the kinematic source's end. The spike records what it did and logs the BALLISTIC line.
 		if (IsMontagePhase(G.Phase))
 		{
-			FTransform Local = FTransform::Identity;
-			FMotionWarpingUpdateContext Ctx;
-			Ctx.DeltaSeconds = static_cast<float>(G.Dt);
-			bool bHaveSource = false;
-			// P4 HOLD (path b): the consumer drives the root after the engine stopped the montage airborne.
-			FSpike::FDescent& D = G.Descent;
-			bool bNoWarp = false;
-			bool bBallisticStep = false;
-			FVector BallisticT = FVector::ZeroVector;
-			double AppliedSeconds = G.Dt;
-
-			if (D.bHold && D.Src)
+			TRM::FRootMotionConsumer::FStepOut Applied;
+			G.Consumer.ApplyStep(*Actor, *Skel, *Driver, *Anim, Drained, Step, Applied);
+			if (Applied.bBallisticStarted)
 			{
-				const FMontageInfo& K = *D.Src;
-				if (!D.bBallistic && D.HoldPos < K.Length)
-				{
-					// The clip's own track past the stop point, on Mover's clock (the kinematic consumer's extraction). No warp:
-					// every window ended before the stop (the warp's context would be a stopped instance's).
-					const float P0 = D.HoldPos;
-					const float P1 = FMath::Min(P0 + static_cast<float>(G.Dt * K.Rate), K.Length);
-					Local = OfflineRm(K, P0, P1);
-					D.HoldPos = P1;
-					++D.ClipHoldSteps;
-					AppliedSeconds = K.Rate > 0.0f ? (P1 - P0) / K.Rate : G.Dt;
-					Rec.AppliedSrc = K.Montage.Get();
-					Rec.AppliedPrev = P0;
-					Rec.AppliedCur = P1;
-					bHaveSource = true;
-					bNoWarp = true;
-					DescentEvt = TEXT(" DESCENT:clip");
-				}
-				else
-				{
-					if (!D.bBallistic)
-					{
-						D.bBallistic = true;
-						D.VzCmS = D.LastAppliedVel.Z;
-						D.VhCmS = FVector(D.LastAppliedVel.X, D.LastAppliedVel.Y, 0.0);
-						UE_LOG(LogTheatreMontageSpike, Log, TEXT("%s [%s] BALLISTIC from step %d: the clip's track ended at pos %.4f with the root %+.3f cm over the ground - vertical %.2f cm/s, horizontal %s cm/s held, g %.0f cm/s2."),
-							DescentTag(), RL, Step, K.Length, D.OverCm, D.VzCmS, *V3(D.VhCmS), GDescentGravityCmS2);
-					}
-					BallisticT = D.VhCmS * G.Dt + FVector(0.0, 0.0, D.VzCmS * G.Dt - 0.5 * GDescentGravityCmS2 * G.Dt * G.Dt);
-					D.VzCmS -= GDescentGravityCmS2 * G.Dt;
-					++D.BallisticSteps;
-					bBallisticStep = true;
-					DescentEvt = TEXT(" DESCENT:ballistic");
-				}
+				UE_LOG(LogTheatreMontageSpike, Log, TEXT("%s [%s] BALLISTIC from step %d: the clip's track ended at pos %.4f with the root %+.3f cm over the ground - vertical %.2f cm/s, horizontal %s cm/s held, g %.0f cm/s2."),
+					DescentTag(), RL, Step, Applied.BallisticClipLength, Applied.BallisticStartOverCm, Applied.BallisticStartVzCmS, *V3(Applied.BallisticStartVhCmS), GDescentGravityCmS2);
 			}
-			else if (G.Cfg.Mode == ERmMode::Live && LiveSrc)
-			{
-				// CMC's context (MotionWarpingCharacterAdapter.cpp:195-205).
-				Local = ExT;
-				Ctx.Animation = LiveSrc;
-				Ctx.PreviousPosition = Rec.LivePrev;
-				Ctx.CurrentPosition = Rec.LiveCur;
-				Ctx.Weight = LiveInst ? LiveInst->GetWeight() : 1.0f;
-				Ctx.PlayRate = LiveInst ? LiveSrc->RateScale * LiveInst->GetPlayRate() : LiveSrc->RateScale;
-				Rec.AppliedSrc = LiveSrc;
-				Rec.AppliedPrev = Rec.LivePrev;
-				Rec.AppliedCur = Rec.LiveCur;
-				bHaveSource = true;
-			}
-			else if (G.Cfg.Mode == ERmMode::Kinematic && G.KinSrc)
-			{
-				// Mover's clock and context (AnimRootMotionLayeredMove.cpp:81-97): start + elapsed x rate, Weight 1.
-				const FMontageInfo& K = *G.KinSrc;
-				const float Prev = G.KinStartPos + static_cast<float>((Step - G.KinFirstStep) * G.Dt * K.Rate);
-				const float Cur = Prev + static_cast<float>(G.Dt * K.Rate);
-				Local = OfflineRm(K, Prev, Cur);
-				Ctx.Animation = K.Montage.Get();
-				Ctx.PreviousPosition = FMath::Min(Prev, K.Length);
-				Ctx.CurrentPosition = FMath::Min(Cur, K.Length);
-				Ctx.Weight = 1.0f;
-				Ctx.PlayRate = K.Rate;
-				Rec.AppliedSrc = K.Montage.Get();
-				Rec.AppliedPrev = Ctx.PreviousPosition;
-				Rec.AppliedCur = Ctx.CurrentPosition;
-				bHaveSource = true;
-			}
-			// Control: Local stays identity - the extraction is discarded.
-
-			Rec.PreWarpLocal = Local;
-			if (bHaveSource && G.Cfg.bWarp && !bNoWarp)
-			{
-				if (UTheatreMontageSpikeWarpAdapter* Adapter = G.Adapter.Get())
-				{
-					Local = Adapter->Warp(Local, static_cast<float>(G.Dt), Ctx);
-				}
-			}
-			Rec.AppliedLocal = Local;
-
-			if (bHaveSource || bBallisticStep)
-			{
-				// CMC's application: component-local -> world delta (SkeletalMeshComponent.cpp:4461-4492), onto the actor.
-				// (Ballistic: a world delta directly, no rotation.)
-				const FTransform W = bHaveSource ? Skel->ConvertLocalRootMotionToWorld(Local) : FTransform(BallisticT);
-				FVector WorldT = W.GetTranslation();
-				D.LastAppliedVel = WorldT / FMath::Max(AppliedSeconds, 1e-6);
-				if (D.bActive)
-				{
-					// P4 contact clamp: a descent step never ends below the stage ground.
-					const double Lift = ClampDescentStep(Actor, Driver, WorldT);
-					if (Lift > 0.0)
-					{
-						++D.ClampSteps;
-						D.MaxClampCm = FMath::Max(D.MaxClampCm, Lift);
-						DescentEvt += FString::Printf(TEXT(" DESCENT:contact(+%.3fcm)"), Lift);
-					}
-					else if (DescentEvt.IsEmpty())
-					{
-						DescentEvt = TEXT(" DESCENT:suppressed");
-					}
-				}
-				Rec.WorldDeltaT = WorldT;
-				Rec.WorldDeltaYaw = YawOf(W.GetRotation());
-				const FQuat NewRot = (W.GetRotation() * Actor->GetActorQuat()).GetNormalized();
-				Actor->SetActorLocationAndRotation(Actor->GetActorLocation() + WorldT, NewRot, false, nullptr, ETeleportType::None);
-			}
-			// P4: the ground under the root after this step (read by the stopper wrapper next tick and by the hand-off rule).
-			UpdateDescentGround(Actor, Driver, Step);
-
-			// The kinematic source ends where the live one does: when its instance stops (Stop clears both the active
-			// map and RootMotionMontageInstance, AnimInstance.cpp:3701-3726). This step was still extracted live.
-			if (G.KinSrc && !Anim->Montage_IsActive(G.KinSrc->Montage.Get()))
-			{
-				G.KinSrc = nullptr;
-			}
+			Rec.AppliedSrc = Applied.AppliedSrc;
+			Rec.AppliedPrev = Applied.AppliedPrev;
+			Rec.AppliedCur = Applied.AppliedCur;
+			Rec.PreWarpLocal = Applied.PreWarpLocal;
+			Rec.AppliedLocal = Applied.AppliedLocal;
+			Rec.WorldDeltaT = Applied.WorldDeltaT;
+			Rec.WorldDeltaYaw = Applied.WorldDeltaYaw;
+			DescentEvt = Applied.DescentEvents;
 		}
-		else if (Ex.bHasRootMotion)
+		else if (Drained.bHasRootMotion)
 		{
 			++G.DiscardedSteps;
 			G.DiscardedCm += ExT.GetTranslation().Size();
@@ -4439,8 +3782,7 @@ namespace TheatreMontageSpike
 				// braking distance anyway); hand off on the step whose remaining 2D root -> seat distance is nearest the
 				// clip's own displacement [0, warp end]: trigger once the residual is within half a step of travel.
 				const double Remaining = FVector::Dist2D(Skel->GetComponentLocation(), G.ApproachAnchor); // bench: the seat; vault: the FrontLedge ROOT target
-				const double HalfStepCm = 0.5 * FMath::Max(static_cast<double>(Driver->GetGroundSpeedCmS()), 1.0) * G.Dt;
-				if (Remaining - G.Clip.DispToWarpEndCm <= HalfStepCm)
+				if (TRM::ReachedHandOff(Remaining, G.Clip.DispToWarpEndCm, Driver->GetGroundSpeedCmS(), G.Dt)) // X1: production rule
 				{
 					R.HandoffRemainingCm = Remaining;
 					R.HandoffSpeedCmS = Driver->GetGroundSpeedCmS();
@@ -4548,8 +3890,7 @@ namespace TheatreMontageSpike
 		}
 
 		// Who extracts NEXT tick (after any Montage_Play above).
-		const FAnimMontageInstance* RmInst = Anim->GetRootMotionMontageInstance();
-		G.LiveSrc = RmInst ? RmInst->Montage.Get() : nullptr;
+		G.Consumer.NoteRootMotionInstance(*Anim); // X1: production consumer
 
 		// ---- P1: the pawn-state seam (always on). Written after the phase switch, so the first MONTAGE step's values reach the
 		// montage's first world tick, and RECLAIM clears before the driver's first.
@@ -6053,6 +5394,9 @@ namespace TheatreMontageSpike
 		G.StandSteps = FMath::Max(1, FMath::CeilToInt(GStandSeconds / G.Dt - 1e-9));
 		G.Stamp = FDateTime::Now().ToString(TEXT("%Y%m%d-%H%M%S"));
 		G.StartWall = FPlatformTime::Seconds();
+		// X1: the production root-motion consumer, configured once per command (control = discard, live, kinematic).
+		G.Consumer.Configure(Cfg.Mode == ERmMode::Control ? TRM::EConsumeMode::Discard : (Cfg.Mode == ERmMode::Kinematic ? TRM::EConsumeMode::Kinematic : TRM::EConsumeMode::Live),
+			Cfg.bWarp, G.Dt);
 
 		const FString X1Meaning = IsTraversal(Cfg.Kind)
 			? FString::Printf(TEXT("the clear leg's direction; kind=%s montage=%s attachsrc=%s, box %.0fx%.0fx%.0f cm (h x d x w) at %.1f cm, %s%s"),

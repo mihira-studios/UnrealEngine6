@@ -4,6 +4,7 @@
 
 #include "Widgets/STimelineOutliner.h"
 
+#include "Blocking/TheatreGenAnimBaker.h"
 #include "Blocking/TheatreGenAnimEdit.h"
 #include "Camera/CameraActor.h"
 #include "FTheatreAppStyle.h"
@@ -18,6 +19,7 @@
 #include "TimelineObjects/TheatreAnimTake.h"
 #include "TimelineObjects/TheatreCameraTake.h"
 #include "TimelineObjects/TheatreGenAnimTake.h"
+#include "TimelineObjects/TheatreRouteTake.h"
 #include "TimelineObjects/TheatreVCamTake.h"
 #include "TimelineObjects/TheatreShots.h"
 #include "TimelineObjects/TheatreWaypointTake.h"
@@ -84,6 +86,11 @@ void STimelineOutliner::Construct(FArguments Args, const TSharedPtr<STimelineTra
 		Shot->OnPrimRemoved.AddRaw(this, &STimelineOutliner::OnPrimRemoved);
 		Shot->OnTakesMapUpdated.AddRaw(this, &STimelineOutliner::OnTakesMapUpdated);
 		Shot->OnGenAnimTakesChanged.AddRaw(this, &STimelineOutliner::OnGenAnimTakesChanged);
+		Shot->OnRouteTakesChanged.AddRaw(this, &STimelineOutliner::OnRouteTakesChanged);
+	}
+	if (UTheatreGenAnimBaker* Baker = GEditor ? GEditor->GetEditorSubsystem<UTheatreGenAnimBaker>() : nullptr)
+	{
+		RouteBatchFinishedHandle = Baker->OnRouteBatchFinished.AddSP(SharedThis(this), &STimelineOutliner::OnRouteBatchFinished);
 	}
 
 	BuildPrimList();
@@ -150,6 +157,14 @@ STimelineOutliner::~STimelineOutliner()
 		Shot->OnPrimRemoved.RemoveAll(this);
 		Shot->OnTakesMapUpdated.RemoveAll(this);
 		Shot->OnGenAnimTakesChanged.RemoveAll(this);
+		Shot->OnRouteTakesChanged.RemoveAll(this);
+	}
+	if (RouteBatchFinishedHandle.IsValid())
+	{
+		if (UTheatreGenAnimBaker* Baker = GEditor ? GEditor->GetEditorSubsystem<UTheatreGenAnimBaker>() : nullptr)
+		{
+			Baker->OnRouteBatchFinished.Remove(RouteBatchFinishedHandle);
+		}
 	}
 
 	if (Binding.IsValid())
@@ -842,6 +857,21 @@ void STimelineOutliner::BuildPrimList()
 				ExtraGenAnimPaths.Add(CharacterPath);
 			}
 		}
+		// Route takes, parity with GenAnim: the characters of Shot->RouteTakes join the same extra set (no duplicate with ShotPrims
+		// or a GenAnim character). Character bodies only - the GenAnim rule; a prop / camera Route take is not a timeline row.
+		for (const TPair<FGuid, TObjectPtr<UTheatreRouteTake>>& Pair : Shot->RouteTakes)
+		{
+			if (!Pair.Value || Pair.Value->GetBody() != ETheatreRouteBody::Character)
+			{
+				continue;
+			}
+			const FString CharacterPath = Pair.Value->GetRoutePrimPath();
+			if (!CharacterPath.IsEmpty() && !ShotPrimSet.Contains(CharacterPath) && !SeenExtra.Contains(CharacterPath))
+			{
+				SeenExtra.Add(CharacterPath);
+				ExtraGenAnimPaths.Add(CharacterPath);
+			}
+		}
 	}
 
 	// The row set's source of truth is Shot->ShotPrims (external to the tree - ADR-06 §C), but
@@ -1114,6 +1144,15 @@ void STimelineOutliner::FillMergedTakesForPrim(FName PrimName)
 		{
 			Merged.Add(GenTake);
 		}
+
+		// Then that character's Route takes, in UTheatreShots::GetRouteTakesForPrim's order (display name, then take path).
+		for (UTheatreRouteTake* RouteTake : Shot->GetRouteTakesForPrim(PrimStr))
+		{
+			if (RouteTake && RouteTake->GetBody() == ETheatreRouteBody::Character)
+			{
+				Merged.Add(RouteTake);
+			}
+		}
 	}
 
 }
@@ -1145,6 +1184,56 @@ void STimelineOutliner::OnGenAnimTakesChanged()
 			break;
 		}
 	}
+}
+
+void STimelineOutliner::OnRouteTakesChanged()
+{
+	// Unlike GenAnim's handler, the row set is rebuilt too: the Route projection lands after the shot load (and on every Route
+	// edit), so a character that only has Route takes would otherwise get no row until some unrelated rebuild.
+	BuildPrimList();
+	if (Prim_List.IsValid())
+	{
+		Prim_List->RequestListRefresh();
+	}
+	RebuildMergedTakes();
+	for (auto& Pair : Take_Lists)
+	{
+		if (Pair.Value.IsValid())
+			Pair.Value->RebuildList();
+	}
+
+	// A Route-typed selection that no longer points into a live take's bar (the take is gone) must not stay selected.
+	UTheatreTimeline* TSS = GEditor ? GEditor->GetEditorSubsystem<UTheatreTimeline>() : nullptr;
+	if (!TSS || !Shot.IsValid())
+	{
+		return;
+	}
+	for (const FStructView& Selected : TSS->GetSelectedSections())
+	{
+		if (Selected.GetScriptStruct() != FTheatreRouteSection::StaticStruct())
+		{
+			continue;
+		}
+		bool bLive = false;
+		for (const TPair<FGuid, TObjectPtr<UTheatreRouteTake>>& Pair : Shot->RouteTakes)
+		{
+			if (Pair.Value && Selected.GetMemory() == reinterpret_cast<const uint8*>(&Pair.Value->GetBarSection()))
+			{
+				bLive = true;
+				break;
+			}
+		}
+		if (!bLive)
+		{
+			TSS->ClearSectionSelection();
+			break;
+		}
+	}
+}
+
+void STimelineOutliner::OnRouteBatchFinished(const FTheatreRouteBatchStatus& Finished)
+{
+	OnRouteTakesChanged();
 }
 
 #undef LOCTEXT_NAMESPACE

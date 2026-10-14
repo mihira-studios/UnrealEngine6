@@ -7,18 +7,23 @@
 // Parts.Add order, same format strings, same inert-CVar rule - plus one block-scope using-directive so its
 // unqualified constant names resolve to the same constants as before. Its output must stay byte-identical:
 // TheatreGenAnimTake.cpp compares it as a plain string against every take's bake:solverFingerprint.
+// 2026-10-13: also the Route fingerprint (moved verbatim from the baker) and CompareSolverFingerprints, the one out-of-date rule
+// both take projections and both BEGIN lines apply.
 // =====================================================================================
 
 #include "Blocking/TheatreShotSimCommon.h"
 
 #include "Actors/TheatreCharacterProxy.h"
 #include "Animation/AnimInstance.h"
+#include "Blocking/TheatreBeatClips.h"
 #include "Blocking/TheatreGenAnimBaker.h"
+#include "Blocking/TheatreRouteTiming.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Components/TheatreNavDriverComponent.h"
 #include "Engine/SkeletalMesh.h"
 #include "HAL/IConsoleManager.h"
 #include "Misc/EngineVersion.h"
+#include "Misc/SecureHash.h"
 #include "TheatreStageSettings.h"
 
 DEFINE_LOG_CATEGORY(LogTheatreGenAnimBake);
@@ -187,5 +192,250 @@ namespace TheatreGenAnim
 			Parts.Add(FString::Printf(TEXT("range=ext/%.9g/%.9g/%.9g"), GRangePreRollSeconds, GRangePostRollSeconds, GRangeHardCapAfterLastSeconds));
 		}
 		return FString::Join(Parts, TEXT(";"));
+	}
+
+	namespace
+	{
+		/** The Route fingerprint key of the beat clip list (the file's name, so the drift reason names it). */
+		const TCHAR* const BeatClipListFingerprintKey = TEXT("beat_clips.json");
+
+		/** md5 of the parsed beat clip list (Content/Direction/beat_clips.json), or "unreadable". */
+		FString BeatClipListHash()
+		{
+			// The PARSED list (kinds sorted; each kind's clips in file order - the first is the default), not the file's bytes: a "notes"
+			// or whitespace edit changes nothing a bake reads, so it must not flip takes. Read from disk on every call, exactly as the
+			// bake's own resolver reads it (TheatreBeatClips::LoadClipList), so the two cannot disagree about which list is current.
+			TheatreBeatClips::FClipList List;
+			FString Error;
+			if (!TheatreBeatClips::LoadClipList(List, Error))
+			{
+				return TEXT("unreadable"); // the bake refuses a clip beat then; a record made under a readable list reads changed
+			}
+			TArray<FString> Kinds;
+			List.ClipsByKind.GetKeys(Kinds);
+			Kinds.Sort();
+			FString Canonical;
+			for (const FString& Kind : Kinds)
+			{
+				Canonical += Kind + TEXT(":") + FString::Join(List.ClipsByKind.FindChecked(Kind), TEXT("|")) + TEXT("\n");
+			}
+			return FMD5::HashAnsiString(*Canonical);
+		}
+	}
+
+	FString ComputeRouteSolverFingerprint(bool bWithBeatClipList)
+	{
+		// Moved verbatim from TheatreGenAnimBaker.cpp's ComputeRouteFingerprint (2026-10-13): same Parts, same format string, so a
+		// Route record and this projection-side recomputation are the same string under the same build.
+		using namespace TheatreShotSim;
+		FString Base = ComputeSolverFingerprint();
+		Base.RemoveFromEnd(FString::Printf(TEXT(";range=ext/%.9g/%.9g/%.9g"), GRangePreRollSeconds, GRangePostRollSeconds, GRangeHardCapAfterLastSeconds));
+		Base += FString::Printf(TEXT(";route=%s;rrange=stored%.9g/warmup%.9g/post%.9g/cap%.9g/cutoff;beats=playback/1/split%.9g"),
+			GRouteCodeVersion, GRangePreRollSeconds, GRouteAbpSettleSeconds, GRangePostRollSeconds, GRangeHardCapAfterLastSeconds, TheatreRouteTiming::GMaxTurnStepDeg);
+		// 2026-10-13 (lead: "yes" - editing the clip list makes Route takes that baked a clip out of date): LAST, and only when asked,
+		// so a take that played no clip keeps its exact pre-change string and never flips. Not "route=" / "code=" / "engine=", so
+		// CompareSolverFingerprints reads a list edit as a SETTINGS change naming this key ("solver settings changed ... (beat_clips.json)").
+		if (bWithBeatClipList)
+		{
+			Base += FString::Printf(TEXT(";%s=%s"), BeatClipListFingerprintKey, *BeatClipListHash());
+		}
+		return Base;
+	}
+
+	bool RouteFingerprintHasBeatClipList(const FString& Fingerprint)
+	{
+		return Fingerprint.Contains(FString::Printf(TEXT(";%s="), BeatClipListFingerprintKey));
+	}
+
+	namespace
+	{
+		/** Slice X5: the Route fingerprint key of the traversal clip list (the "events" section of the same file). */
+		const TCHAR* const TraversalClipListFingerprintKey = TEXT("beat_clips.json/events");
+		/** Slice X5: the prefix of one mark's traversal decision key ("traversal@m003"). */
+		const TCHAR* const TraversalDecisionKeyPrefix = TEXT("traversal@");
+
+		/** md5 of the PARSED "events" section (classes sorted; each class's clips in file order with every field the selection and the
+		 *  crossing read), or "unreadable". Same reasoning as BeatClipListHash: notes / whitespace never flip a take. */
+		FString TraversalClipListHash()
+		{
+			TheatreBeatClips::FTraversalClipList List;
+			FString Error;
+			if (!TheatreBeatClips::LoadTraversalClips(List, Error))
+			{
+				return TEXT("unreadable");
+			}
+			TArray<FString> Classes;
+			List.ClipsByClass.GetKeys(Classes);
+			Classes.Sort();
+			FString Canonical;
+			for (const FString& Class : Classes)
+			{
+				Canonical += Class + TEXT(":");
+				for (const TheatreBeatClips::FTraversalClipEntry& E : List.ClipsByClass.FindChecked(Class))
+				{
+					Canonical += FString::Printf(TEXT("%s/%s/%.9g/%.9g/%.9g|"), *E.ObjectPath, *E.Gait, E.MinHeightCm, E.MaxHeightCm, E.MaxClearDepthCm);
+				}
+				Canonical += TEXT("\n");
+			}
+			return FMD5::HashAnsiString(*Canonical);
+		}
+	}
+
+	FString ComputeRouteSolverFingerprintWithTraversals(bool bWithBeatClipList, bool bWithTraversalClips, const TArray<FString>& TraversalDecisions)
+	{
+		FString Fingerprint = ComputeRouteSolverFingerprint(bWithBeatClipList);
+		// Both parts LAST and only when there is something to say, so a take with no traversal keeps its exact string (no flip).
+		if (bWithTraversalClips)
+		{
+			Fingerprint += FString::Printf(TEXT(";%s=%s"), TraversalClipListFingerprintKey, *TraversalClipListHash());
+		}
+		for (const FString& Decision : TraversalDecisions)
+		{
+			Fingerprint += FString::Printf(TEXT(";%s%s"), TraversalDecisionKeyPrefix, *Decision);
+		}
+		return Fingerprint;
+	}
+
+	bool RouteFingerprintHasTraversalClips(const FString& Fingerprint)
+	{
+		return Fingerprint.Contains(FString::Printf(TEXT(";%s="), TraversalClipListFingerprintKey));
+	}
+
+	TArray<FString> RouteFingerprintTraversalDecisions(const FString& Fingerprint)
+	{
+		TArray<FString> Parts;
+		Fingerprint.ParseIntoArray(Parts, TEXT(";"), /*InCullEmpty=*/true);
+		TArray<FString> Out;
+		for (const FString& Part : Parts)
+		{
+			if (Part.StartsWith(TraversalDecisionKeyPrefix, ESearchCase::CaseSensitive))
+			{
+				Out.Add(Part.RightChop(FCString::Strlen(TraversalDecisionKeyPrefix)));
+			}
+		}
+		return Out;
+	}
+
+	namespace
+	{
+		/** "key=value;key=value;..." -> ordered keys + map. A part with no '=' is its own key with an empty value (e.g. "genanim-fp/1"). */
+		void SplitFingerprint(const FString& Fingerprint, TArray<FString>& OutKeys, TMap<FString, FString>& OutValues)
+		{
+			TArray<FString> Parts;
+			Fingerprint.ParseIntoArray(Parts, TEXT(";"), /*InCullEmpty=*/true);
+			for (const FString& Part : Parts)
+			{
+				FString Key = Part, Value;
+				Part.Split(TEXT("="), &Key, &Value, ESearchCase::CaseSensitive, ESearchDir::FromStart);
+				if (!OutValues.Contains(Key))
+				{
+					OutKeys.Add(Key);
+				}
+				OutValues.Add(Key, Value);
+			}
+		}
+	}
+
+	FSolverDrift CompareSolverFingerprints(const FString& Recorded, const FString& Current)
+	{
+		FSolverDrift Drift;
+		// Case-INSENSITIVE, exactly the verdict of the FString != the GenAnim projection used before this rule existed.
+		if (Recorded.IsEmpty() || Recorded.Equals(Current, ESearchCase::IgnoreCase))
+		{
+			return Drift;
+		}
+		Drift.bDrift = true;
+
+		TArray<FString> RecordedKeys, CurrentKeys;
+		TMap<FString, FString> RecordedValues, CurrentValues;
+		SplitFingerprint(Recorded, RecordedKeys, RecordedValues);
+		SplitFingerprint(Current, CurrentKeys, CurrentValues);
+
+		// The bake code: the shared character-bake code version, the Route adapter's own version, the engine build.
+		static const TCHAR* const CodeKeys[] = { TEXT("code"), TEXT("route"), TEXT("engine") };
+		TArray<FString> CodeChanges;
+		for (const TCHAR* Key : CodeKeys)
+		{
+			const FString* Was = RecordedValues.Find(Key);
+			const FString* Now = CurrentValues.Find(Key);
+			if ((Was || Now) && (!Was || !Now || !Was->Equals(*Now, ESearchCase::IgnoreCase)))
+			{
+				CodeChanges.Add(FString::Printf(TEXT("%s '%s' -> '%s'"), Key, Was ? **Was : TEXT("(none)"), Now ? **Now : TEXT("(none)")));
+			}
+		}
+
+		// Slice X5: a traversal decision that flipped (lead 2026-10-13: "so a flip reads out of date") is named with its mark and both
+		// decisions - it is neither the bake code nor a setting. Current keys first, then marks only the record has (now "none").
+		auto IsDecisionKey = [](const FString& Key) { return Key.StartsWith(TraversalDecisionKeyPrefix, ESearchCase::CaseSensitive); };
+		TArray<FString> DecisionChanges;
+		for (const FString& Key : CurrentKeys)
+		{
+			const FString* Was = RecordedValues.Find(Key);
+			if (IsDecisionKey(Key) && (!Was || !Was->Equals(CurrentValues.FindChecked(Key), ESearchCase::IgnoreCase)))
+			{
+				DecisionChanges.Add(FString::Printf(TEXT("%s: '%s' -> '%s'"), *Key.RightChop(FCString::Strlen(TraversalDecisionKeyPrefix)),
+					Was ? **Was : TEXT("none"), *CurrentValues.FindChecked(Key)));
+			}
+		}
+		for (const FString& Key : RecordedKeys)
+		{
+			if (IsDecisionKey(Key) && !CurrentValues.Contains(Key))
+			{
+				DecisionChanges.Add(FString::Printf(TEXT("%s: '%s' -> 'none'"), *Key.RightChop(FCString::Strlen(TraversalDecisionKeyPrefix)),
+					*RecordedValues.FindChecked(Key)));
+			}
+		}
+
+		// Everything else that differs, in the current fingerprint's order, then keys only the record has.
+		TArray<FString> SettingChanges;
+		for (const FString& Key : CurrentKeys)
+		{
+			const FString* Was = RecordedValues.Find(Key);
+			if ((!Was || !Was->Equals(CurrentValues.FindChecked(Key), ESearchCase::IgnoreCase))
+				&& Key != TEXT("code") && Key != TEXT("route") && Key != TEXT("engine") && !IsDecisionKey(Key))
+			{
+				SettingChanges.Add(Key);
+			}
+		}
+		for (const FString& Key : RecordedKeys)
+		{
+			if (!CurrentValues.Contains(Key) && Key != TEXT("code") && Key != TEXT("route") && Key != TEXT("engine") && !IsDecisionKey(Key))
+			{
+				SettingChanges.Add(Key);
+			}
+		}
+		constexpr int32 MaxNamed = 4;
+		FString Settings;
+		for (int32 I = 0; I < SettingChanges.Num() && I < MaxNamed; ++I)
+		{
+			Settings += (I > 0 ? TEXT(", ") : TEXT("")) + SettingChanges[I];
+		}
+		if (SettingChanges.Num() > MaxNamed)
+		{
+			Settings += FString::Printf(TEXT(" (+%d more)"), SettingChanges.Num() - MaxNamed);
+		}
+
+		if (CodeChanges.Num() > 0)
+		{
+			Drift.bBakeCodeChanged = true;
+			Drift.Reason = FString::Printf(TEXT("out of date: the bake code changed since this take was baked (%s)%s - it still plays; re-bake to update it"),
+				*FString::Join(CodeChanges, TEXT(", ")),
+				SettingChanges.Num() > 0 ? *FString::Printf(TEXT("; settings also differ: %s"), *Settings) : TEXT(""));
+		}
+		else if (DecisionChanges.Num() > 0)
+		{
+			Drift.Reason = FString::Printf(TEXT("out of date: the solver changed its traversal decision (%s)%s - it still plays; re-bake to update it"),
+				*FString::Join(DecisionChanges, TEXT("; ")), SettingChanges.Num() > 0 ? *FString::Printf(TEXT("; settings also differ: %s"), *Settings) : TEXT(""));
+		}
+		else
+		{
+			Drift.Reason = FString::Printf(TEXT("out of date: solver settings changed since this bake (%s) - it still plays; re-bake to update it"),
+				SettingChanges.Num() > 0 ? *Settings : TEXT("the fingerprint text differs"));
+		}
+		if (CodeChanges.Num() > 0 && DecisionChanges.Num() > 0)
+		{
+			Drift.Reason += FString::Printf(TEXT("; the traversal decision also changed (%s)"), *FString::Join(DecisionChanges, TEXT("; ")));
+		}
+		return Drift;
 	}
 }

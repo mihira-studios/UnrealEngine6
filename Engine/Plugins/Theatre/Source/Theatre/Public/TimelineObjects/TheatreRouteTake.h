@@ -36,6 +36,11 @@ class FJsonObject;
  * animlib/_route_take.py hard states: ORPHANED, SHADOWED, UNREFERENCED, BODY_CHANGED, DUPLICATE_SLOT). Unknown is
  * this projection's fallback for a string it does not recognise - always logged as an error, never a silent default.
  * The raw string is kept too (UTheatreRouteTake::GetStateString).
+ *
+ * SolverDrift (2026-10-13) is C++-ONLY, as on the GenAnim projection: Python reports FRESH from the input hash alone; RefreshProjection
+ * then compares the take's recorded bake:solverFingerprint with TheatreGenAnim::ComputeRouteSolverFingerprint through
+ * TheatreGenAnim::CompareSolverFingerprints (the one rule both projections use) and projects SOLVER_DRIFT, with the reason in GetReason().
+ * A soft state: the take still plays and can still be activated.
  */
 UENUM(BlueprintType)
 enum class ETheatreRouteTakeState : uint8
@@ -51,6 +56,8 @@ enum class ETheatreRouteTakeState : uint8
 	Unreferenced,
 	BodyChanged,
 	DuplicateSlot,
+	/** C++-only override of Fresh: baked under older bake code / other settings (see the enum comment). */
+	SolverDrift,
 	Unknown
 };
 
@@ -135,8 +142,20 @@ public:
 	FString GetBodyString() const { return BodyString; }
 	ETheatreRouteTakeState GetRouteState() const { return State; }
 	FString GetStateString() const { return StateString; }
-	/** The hard-state reason (ORPHANED / BODY_CHANGED / ...), empty for a healthy take. */
+	/** The hard-state reason (ORPHANED / BODY_CHANGED / ...), or SOLVER_DRIFT's reason ("out of date: the bake code changed ..."),
+	 *  empty for a healthy take. */
 	FString GetReason() const { return Reason; }
+	/** The bake record's bake:solverFingerprint (get_route_take bake.solver_fingerprint); empty = no record, or none recorded. */
+	FString GetBakeSolverFingerprint() const { return BakeSolverFingerprint; }
+	/** SolverDrift caused by the bake CODE (badge "BAKE CODE CHANGED"), not only a setting ("SOLVER CHANGED"). */
+	bool IsSolverDriftFromBakeCode() const { return State == ETheatreRouteTakeState::SolverDrift && bSolverDriftBakeCodeChanged; }
+	/** The take selector's badge: "BAKE CODE CHANGED" / "SOLVER CHANGED" for SolverDrift, else the state string. */
+	FString GetBadgeText() const;
+	/**
+	 * RefreshProjection only, after ApplyBakeRecord: flips a FRESH take to SOLVER_DRIFT (StateString "SOLVER_DRIFT", Reason = the drift
+	 * reason) when bDrift. Any other state, or no drift: no change.
+	 */
+	void ApplySolverDrift(bool bDrift, bool bBakeCodeChanged, const FString& DriftReason);
 	const TArray<FString>& GetStaleReasons() const { return StaleReasons; }
 	const TArray<FString>& GetProblems() const { return Problems; }
 	FString GetInputHash() const { return InputHash; }
@@ -146,8 +165,14 @@ public:
 	bool IsActiveDerived() const { return bActiveDerived; }
 	FString GetActiveArtifact() const { return ActiveArtifact; }
 	bool IsBakeable() const { return bBakeable; }
-	/** ORPHANED / SHADOWED / UNREFERENCED / BODY_CHANGED / DUPLICATE_SLOT / INVALID. */
+	/** ORPHANED / SHADOWED / UNREFERENCED / BODY_CHANGED / DUPLICATE_SLOT / an UNREADABLE (malformed) INVALID. A READABLE INVALID
+	 *  take (it breaks an ordering / posture rule - lead 2026-10-13, "validity, not edit blocks") is NOT hard: it is read and edited
+	 *  like any take; it only refuses to bake (Reason says why). */
 	bool IsHardState() const;
+	/** The summary's `readable` (theatre_py: the take's file reads; only a malformed INVALID take is unreadable). Absent = false. */
+	bool IsReadable() const { return bReadable; }
+	/** State INVALID from a validity rule, readable: GetReason() is the rule's plain sentence. */
+	bool IsReadableInvalid() const { return State == ETheatreRouteTakeState::Invalid && bReadable; }
 	FString GetDisplayName() const { return GetTakeName().IsNone() ? FString() : GetTakeName().ToString(); }
 
 	bool HasBakeRange() const { return bHasBakeRange; }
@@ -155,7 +180,13 @@ public:
 	FString GetBakeArtifactPath() const { return BakeArtifactPath; }
 	/** The shot's start frame as get_shot_direction reported it when this take was projected. */
 	double GetTakeShotStartFrame() const { return TakeShotStartFrame; }
+	/** The fps get_shot_direction reported when this take was projected (24 when it reported none). */
+	double GetTakeFps() const { return TakeFps; }
 	const FTheatreRouteSection& GetBarSection() const { return BarSection; }
+	/** As UTheatreGenAnimTake::GetBarSectionMutable: ONLY so the main timeline can build an FStructView selection key over the bar
+	 *  (address-stable for the take's lifetime - RefreshProjection reuses the UObject per GUID). ApplySummary / ApplyBakeRecord /
+	 *  ApplySolverDrift stay the only writers. Valid for an unrecorded take too (its section then has no frame range). */
+	FTheatreRouteSection& GetBarSectionMutable() { return BarSection; }
 
 private:
 	FGuid TakeGuid;
@@ -175,12 +206,15 @@ private:
 	bool bActiveDerived = false;
 	FString ActiveArtifact;
 	bool bBakeable = false;
+	bool bReadable = false;
 
 	double TakeShotStartFrame = 0.0;
 	double TakeFps = 24.0;
 
 	bool bHasBakeRange = false;
 	FString BakeArtifactPath;
+	FString BakeSolverFingerprint;
+	bool bSolverDriftBakeCodeChanged = false;
 	FTheatreRouteSection BarSection;
 
 	static ETheatreRouteTakeState DecodeState(const FString& InState, const FString& ContextTakePath);
@@ -212,7 +246,7 @@ namespace TheatreRoute
 	/**
 	 * D8 activation of a Route take's baked artifact onto its character (doc 81 section 2.1, slice C2a). Thin caller of
 	 * TheatreCharacterActivation::ActivateArtifact: refuses while a bake runs (except the baker activating the take it
-	 * just baked), refreshes the projection, then requires a Character body, a FRESH state, a bake record whose
+	 * just baked), refreshes the projection, then requires a Character body, a FRESH or SOLVER_DRIFT state, a bake record whose
 	 * artifact exists, and a shot-start-frame that agrees with the shot. UTheatreGenAnimBaker::StartRouteBake calls it after
 	 * recording a bake (the carve-out above lets the baker activate its own take). Game thread. Console:
 	 * Theatre.Route.Take.Activate <take_path>.

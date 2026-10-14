@@ -312,6 +312,17 @@ public:
 	FVector GetInputAcceleration() const;
 
 	/**
+	 * Hold a movement intent while something else owns the root (lead ruling 2026-10-14: a mantle / climb whose route goes on from
+	 * the top). While set, GetInputAcceleration reports Direction (horizontal, normalised here) * the effective acceleration,
+	 * whatever the request state - GASP's stopper notify ("With Movement Input") reads that through Get_PropertiesForAnimation's
+	 * Input Acceleration pin and ends the clip at its window start, as a held stick does in GASP. A zero direction clears it.
+	 * Game thread only; written between world ticks, like PendingMoveDirection.
+	 */
+	void SetHeldInputDirection(const FVector& Direction);
+	void ClearHeldInputDirection() { HeldInputDirection = FVector::ZeroVector; }
+	bool HasHeldInput() const { return !HeldInputDirection.IsZero(); }
+
+	/**
 	 * The rotation the driver wants to be FACING, world space. Yaw only; pitch and roll are always
 	 * zero, for the same reason UpdateOrientation pins them - a box collider rotated in pitch or roll
 	 * grows its axis-aligned Z extent, which would move the feet without the actor moving.
@@ -657,6 +668,8 @@ private:
 
 	/** [0,1] throttle from RequestPathMove's input length. 1 for RequestDirectMove. */
 	float PendingThrottle = 0.0f;
+	/** SetHeldInputDirection: unit, horizontal; zero = no held input (GetInputAcceleration as before). */
+	FVector HeldInputDirection = FVector::ZeroVector;
 
 	/** GFrameCounter of the last Request* call. Motion decays to zero when it goes stale. */
 	uint64 LastRequestFrame = 0;

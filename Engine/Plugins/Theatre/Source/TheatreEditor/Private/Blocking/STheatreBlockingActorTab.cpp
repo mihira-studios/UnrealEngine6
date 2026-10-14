@@ -3,6 +3,7 @@
 #include "STheatreBlockingActorTab.h"
 
 #include "Blocking/TheatreBlockingMode.h"
+#include "Blocking/TheatreGenAnimEdit.h"
 
 #include "FTheatreAppStyle.h"
 #include "Widgets/STheatreIconButton.h"
@@ -47,6 +48,23 @@ namespace
 	{
 		return FTheatreAppStyle::Get().GetFontStyle(Token);
 	}
+
+	/** animlib.create_route_take for Prim through the tray's one write path, START where the character stands at shot start (the
+	 *  atomic's default). A character that already has a take gets ANOTHER one in its slot; the service selects whatever take the
+	 *  create returns (UTheatreRouteEditService::SubmitSteps) - it is never activated. Refused there while a bake / batch runs. */
+	void TabSubmitCreateTake(const FString& Prim)
+	{
+		if (UTheatreRouteEditService* S = UTheatreRouteEditService::Get())
+		{
+			const TSharedRef<FJsonObject> Kw = MakeShared<FJsonObject>();
+			Kw->SetStringField(TEXT("prim_path"), Prim);
+			S->SubmitEdit(TEXT("animlib.create_route_take"), Kw,
+				FText::Format(LOCTEXT("CreateTakeLabel", "Create Route take for {0}"), FText::FromString(FTheatreBlockingMode::GetPrimDisplayName(Prim))));
+		}
+	}
+
+	/** Doc 91 "Leave by" lines (defined with the traversal helpers below). */
+	TSharedPtr<SWidget> TabLeaveByLines(const FTheatreRouteTakeView& V, const FTheatreRouteMarkView& Mark);
 
 	// ---- JSON kwargs ----
 	TSharedPtr<FJsonValue> JNum(double V) { return MakeShared<FJsonValueNumber>(V); }
@@ -447,6 +465,35 @@ void STheatreBlockingActorTab::Rebuild()
 
 	TSharedRef<SVerticalBox> Body = SNew(SVerticalBox);
 	Body->AddSlot().AutoHeight()[ MakeToolbar(V, Choices) ];
+	// The take breaks an ordering / posture rule (lead 2026-10-13, "validity, not edit blocks"): every edit still applies, but the
+	// take will not bake until it is fixed. Said at the TOP, in red, outside the capped message banner, so it is never scrolled away.
+	{
+		FString InvalidReason = V.bValid ? V.InvalidReason : FString();
+		if (InvalidReason.IsEmpty())
+		{
+			const FString Selected = Service->GetSelectedTakePath();
+			if (const FTheatreRouteTakeChoice* Chosen = Choices.FindByPredicate([&Selected](const FTheatreRouteTakeChoice& C) { return C.TakePath == Selected; }))
+			{
+				InvalidReason = Chosen->bReadableInvalid ? Chosen->Reason : FString();
+			}
+		}
+		if (!InvalidReason.IsEmpty())
+		{
+			Body->AddSlot().AutoHeight().Padding(FMargin(0.f, 4.f, 0.f, 0.f))
+			[
+				SNew(SBorder)
+				.BorderImage(&CardBrush)
+				.Padding(FMargin(8.f, 4.f))
+				[
+					SNew(STextBlock)
+					.Text(FText::Format(LOCTEXT("TakeInvalid", "INVALID - this take won't bake until fixed: {0}"), FText::FromString(InvalidReason)))
+					.AutoWrapText(true)
+					.Font(TabFont(TEXT("Theatre.Font.Label")))
+					.ColorAndOpacity(TabColour(TEXT("Theatre.Colours.Destructive")))
+				]
+			];
+		}
+	}
 	Body->AddSlot().AutoHeight()
 	[
 		// A long refusal must not squeeze the marks row to nothing now there is no outer scroller: the banner is capped and
@@ -537,93 +584,17 @@ TSharedRef<SWidget> STheatreBlockingActorTab::MakePill(const FText& Label, const
 
 TSharedRef<SWidget> STheatreBlockingActorTab::MakeMenuPill(const FText& Label, const FText& Tooltip, TArray<FMenuItem> Items, bool bEnabled, bool bLarge, bool bPrimary)
 {
-	// The popup is the tray's own recipe (STheatreBlockingTray::MakeAddButton): no menu-stack panel, no OS popup window, opens
-	// ABOVE the anchor because the tray sits at the bottom of the screen.
-	const TSharedRef<TWeakPtr<SMenuAnchor>> Holder = MakeShared<TWeakPtr<SMenuAnchor>>();
-	TSharedPtr<SMenuAnchor> Anchor;
-
-	TSharedRef<SWidget> Result = SAssignNew(Anchor, SMenuAnchor)
-		.Placement(MenuPlacement_AboveAnchor)
-		.ShowMenuBackground(false)
-		.Method(EPopupMethod::UseCurrentWindow)
-		.OnGetMenuContent_Lambda([this, Items, Holder]() -> TSharedRef<SWidget>
-		{
-			TSharedRef<SVerticalBox> List = SNew(SVerticalBox);
-			for (const FMenuItem& Item : Items)
-			{
-				const FText RowLabel = Item.bChecked ? FText::Format(LOCTEXT("MenuChecked", "* {0}"), Item.Label) : Item.Label;
-				List->AddSlot().AutoHeight()
-				[
-					SNew(SButton)
-					.ButtonStyle(&FlatStyle)
-					.ContentPadding(FMargin(8.f, 5.f))
-					.IsFocusable(false)
-					.IsEnabled(Item.bEnabled)
-					.ToolTipText(Item.Tooltip)
-					.OnClicked_Lambda([Action = Item.Action, Holder]()
-					{
-						if (TSharedPtr<SMenuAnchor> A = Holder->Pin())
-						{
-							A->SetIsOpen(false);
-						}
-						if (Action)
-						{
-							Action();
-						}
-						return FReply::Handled();
-					})
-					[
-						SNew(STextBlock)
-						.Text(RowLabel)
-						.Font(TabFont(TEXT("Theatre.Font.Body")))
-						.ColorAndOpacity(TabColour(Item.bEnabled ? TEXT("Theatre.Colours.TextPrimary") : TEXT("Theatre.Colours.TextMuted")))
-					]
-				];
-			}
-			return SNew(SBox)
-				.Padding(FMargin(0.f, 0.f, 0.f, 8.f))
-				[
-					SNew(SBorder)
-					.BorderImage(FTheatreAppStyle::Get().GetBrush("Theatre.Toast.Background"))
-					.Padding(FMargin(6.f))
-					[
-						SNew(SBox)
-						.MinDesiredWidth(170.f)
-						[
-							List
-						]
-					]
-				];
-		})
-		[
-			SNew(SBorder)
-			.BorderImage(bPrimary ? &PillOnBrush : &PillBrush)
-			.Padding(FMargin(0.f))
-			[
-				SNew(SButton)
-				.ButtonStyle(&FlatStyle)
-				.ContentPadding(bLarge ? FMargin(14.f, 5.f) : FMargin(10.f, 3.f))
-				.IsFocusable(false)
-				.IsEnabled(bEnabled)
-				.ToolTipText(Tooltip)
-				.OnClicked_Lambda([Holder]()
-				{
-					if (TSharedPtr<SMenuAnchor> A = Holder->Pin())
-					{
-						A->SetIsOpen(!A->IsOpen());
-					}
-					return FReply::Handled();
-				})
-				[
-					SNew(STextBlock)
-					.Text(FText::Format(LOCTEXT("MenuPillLabel", "{0} v"), Label))
-					.Font(TabFont(bLarge ? TEXT("Theatre.Font.Label") : TEXT("Theatre.Font.Small")))
-					.ColorAndOpacity(TabColour(bEnabled ? TEXT("Theatre.Colours.TextPrimary") : TEXT("Theatre.Colours.TextMuted")))
-				]
-			]
-		];
-	*Holder = Anchor;
-	return Result;
+	// The shared drop-down pill (TheatreSlateStyle): the tray's pill look with a chevron icon. The popup is the tray's own recipe (no
+	// menu-stack panel, no OS popup window) and opens ABOVE the anchor because the tray sits at the bottom of the screen.
+	return SNew(STheatreDropDownPill)
+		.Label(Label)
+		.ToolTipText(Tooltip)
+		.Items(MoveTemp(Items))
+		.bEnabled(bEnabled)
+		.bLarge(bLarge)
+		.bPrimary(bPrimary)
+		.CornerRadius(TabPillRadius)
+		.Placement(MenuPlacement_AboveAnchor);
 }
 
 TSharedRef<SWidget> STheatreBlockingActorTab::MakeTextField(const FString& Value, const FText& Hint, float Width, TFunction<void(const FString&)> OnCommit, TAttribute<FText> HintOverride)
@@ -686,6 +657,12 @@ const FTheatreRouteBeatView* STheatreBlockingActorTab::FindBeat(const FString& M
 	return Mark ? Mark->Beats.FindByPredicate([&BeatName](const FTheatreRouteBeatView& B) { return B.Name == BeatName; }) : nullptr;
 }
 
+const FTheatreRouteEventKind* STheatreBlockingActorTab::FindEventKind(const FString& Kind)
+{
+	const UTheatreRouteEditService* Service = UTheatreRouteEditService::Get();
+	return Service ? Service->GetEventKinds().FindByPredicate([&Kind](const FTheatreRouteEventKind& K) { return K.Kind == Kind; }) : nullptr;
+}
+
 // =========================================================================================================
 // Toolbar / messages / no take
 // =========================================================================================================
@@ -707,7 +684,9 @@ TSharedRef<SWidget> STheatreBlockingActorTab::MakeToolbar(const FTheatreRouteTak
 		}
 		FMenuItem Item;
 		Item.Label = Row;
-		Item.Tooltip = FText::FromString(Choice.TakePath);
+		Item.Tooltip = Choice.bReadableInvalid
+			? FText::FromString(FString::Printf(TEXT("%s\nINVALID (won't bake until fixed): %s"), *Choice.TakePath, *Choice.Reason))
+			: FText::FromString(Choice.TakePath);
 		Item.bChecked = Choice.TakePath == Selected;
 		Item.Action = [TakePath = Choice.TakePath]()
 		{
@@ -727,7 +706,8 @@ TSharedRef<SWidget> STheatreBlockingActorTab::MakeToolbar(const FTheatreRouteTak
 		.Font(TabFont(TEXT("Theatre.Font.Small")))
 		.ColorAndOpacity(TabColour(TEXT("Theatre.Colours.Accent")))
 	];
-	if (Choices.Num() > 1)
+	// The picker shows as soon as there is ONE take, so a "+ New take" can always be switched back from.
+	if (Choices.Num() > 0)
 	{
 		Bar->AddSlot().AutoWidth().VAlign(VAlign_Center).Padding(FMargin(0.f, 0.f, 8.f, 0.f))
 		[
@@ -743,6 +723,27 @@ TSharedRef<SWidget> STheatreBlockingActorTab::MakeToolbar(const FTheatreRouteTak
 			.Font(TabFont(TEXT("Theatre.Font.Label")))
 			.ColorAndOpacity(TabColour(TEXT("Theatre.Colours.TextPrimary")))
 			.ToolTipText(FText::FromString(Selected))
+		];
+	}
+
+	// "+ New take": another Route take for a character that already has one (the first one is created from the no-take panel).
+	// Disabled live while a bake / batch holds the edit lock or an edit is in flight; SubmitEdit refuses a locked submit anyway.
+	if (Choices.Num() > 0 && PrimPath.Contains(TEXT("/chr/")))
+	{
+		const FString Prim = PrimPath;
+		Bar->AddSlot().AutoWidth().VAlign(VAlign_Center).Padding(FMargin(0.f, 0.f, 8.f, 0.f))
+		[
+			SNew(SBox)
+			.IsEnabled_Lambda([]()
+			{
+				const UTheatreRouteEditService* S = UTheatreRouteEditService::Get();
+				return S && !S->IsBusy() && !TheatreGenAnim::Edit::IsLocked();
+			})
+			[
+				MakePill(LOCTEXT("NewTake", "+ New take"),
+					LOCTEXT("NewTakeTip", "Create another Route take for this character, its START mark where it stands at shot start, and select it here (it is not activated). Ctrl+Z removes it again."),
+					[Prim]() { TabSubmitCreateTake(Prim); })
+			]
 		];
 	}
 
@@ -902,13 +903,7 @@ TSharedRef<SWidget> STheatreBlockingActorTab::MakeNoTake(const TArray<FTheatreRo
 				.ToolTipText(LOCTEXT("CreateRouteTakeTip", "Create a Route take for this character with its START mark where it stands. Ctrl+Z removes it again."))
 				.OnClicked_Lambda([Prim]()
 				{
-					if (UTheatreRouteEditService* S = UTheatreRouteEditService::Get())
-					{
-						const TSharedRef<FJsonObject> Kw = MakeShared<FJsonObject>();
-						Kw->SetStringField(TEXT("prim_path"), Prim);
-						S->SubmitEdit(TEXT("animlib.create_route_take"), Kw,
-							FText::Format(LOCTEXT("CreateTakeLabel", "Create Route take for {0}"), FText::FromString(FTheatreBlockingMode::GetPrimDisplayName(Prim))));
-					}
+					TabSubmitCreateTake(Prim);
 					return FReply::Handled();
 				})
 			]
@@ -977,17 +972,24 @@ TSharedRef<SWidget> STheatreBlockingActorTab::MakeMarkCard(const FTheatreRouteTa
 	}
 
 	TArray<FMenuItem> BeatKinds;
-	struct FKindRow { const TCHAR* Kind; const TCHAR* Tip; };
+	// bWontBake: labelled "(won't bake yet)" like the traversal menu's non-bakeable kinds. Hard-coded here (the beat kinds are not
+	// read from the registry's bake table yet); clear it in the same change that lands the kind's bake.
+	struct FKindRow { const TCHAR* Kind; const TCHAR* Tip; bool bWontBake = false; };
 	for (const FKindRow& Row : {
 		FKindRow{ TEXT("idle"), TEXT("Stand and wait (1 s; edit the length after)") },
 		FKindRow{ TEXT("turn"), TEXT("Turn in place (90 degrees to the right; edit after)") },
 		FKindRow{ TEXT("lookAround"), TEXT("Look around while waiting") },
 		FKindRow{ TEXT("sitOn"), TEXT("Sit on a seat: asks for the place and slot") },
 		FKindRow{ TEXT("standUp"), TEXT("Stand up from a seat") },
-		FKindRow{ TEXT("lookAt"), TEXT("Look at a prim: asks for the target (stored; not baked until the S4 spike)") } })
+		FKindRow{ TEXT("lookAt"), TEXT("Look at a prim: asks for the target (stored; not baked until the S4 spike)") },
+		FKindRow{ TEXT("fall"), TEXT("Fall down and stay down to the end of the shot. Must be the last beat of the last mark: anything after it makes the take INVALID. Stored in the route, but bakes can't play it yet."), true } })
 	{
 		FMenuItem Item;
 		Item.Label = FText::FromString(Row.Kind);
+		if (Row.bWontBake)
+		{
+			Item.Label = FText::Format(LOCTEXT("BeatNoBake", "{0}  (won't bake yet)"), Item.Label);
+		}
 		Item.Tooltip = FText::FromString(Row.Tip);
 		Item.Action = [this, MarkName, KindName = FString(Row.Kind)]() { AddBeat(MarkName, KindName); };
 		BeatKinds.Add(MoveTemp(Item));
@@ -998,6 +1000,18 @@ TSharedRef<SWidget> STheatreBlockingActorTab::MakeMarkCard(const FTheatreRouteTa
 	[
 		MakeMenuPill(LOCTEXT("AddBeat", "+ Beat"), FText::Format(LOCTEXT("AddBeatTip", "Add a beat to {0}: what the character does while it waits here"), FText::FromString(MarkName)), MoveTemp(BeatKinds), true, true, true)
 	];
+	// The mark's traversal (doc 89 AUTHORING CHANGE): judged once per card build, shown by the pill and the verdict lines below.
+	const UTheatreRouteEditService* TraversalSource = UTheatreRouteEditService::Get();
+	const FTheatreRouteTraversalCheck Traversal = (!bIsStart && TraversalSource && Mark.Events.Num() == 1)
+		? TraversalSource->CheckTraversal(MarkName) : FTheatreRouteTraversalCheck();
+	if (!bIsStart)
+	{
+		// A traversal belongs to the leg INTO this mark (the route stores it on the destination mark), so START has none.
+		Buttons->AddSlot()
+		[
+			MakeTraversalPill(Mark, Traversal)
+		];
+	}
 	if (bIsLast && !bIsStart)
 	{
 		// The LAST mark's end: Stop (the default) or Walk on. "Stop" CLEARS the setting - add_route_mark refuses to append after a
@@ -1104,18 +1118,55 @@ TSharedRef<SWidget> STheatreBlockingActorTab::MakeMarkCard(const FTheatreRouteTa
 		[
 			Buttons
 		];
+	if (!bIsStart)
+	{
+		// Directly under the Pass by / Arrive by pill and outside the scrolling stack, so it is never scrolled or buried.
+		if (const TSharedPtr<SWidget> Notes = MakeTraversalNotes(Mark, Traversal))
+		{
+			Card->AddSlot().AutoHeight().Padding(FMargin(0.f, 4.f, 0.f, 0.f))[ Notes.ToSharedRef() ];
+		}
+	}
+	// Doc 91: the leg OUT of this mark is a jump / drop - said on this card (the mark the character leaves).
+	if (const TSharedPtr<SWidget> LeaveBy = TabLeaveByLines(V, Mark))
+	{
+		Card->AddSlot().AutoHeight().Padding(FMargin(0.f, 4.f, 0.f, 0.f))[ LeaveBy.ToSharedRef() ];
+	}
 	if (!DraftKind.IsEmpty() && DraftMark == MarkName)
 	{
 		Card->AddSlot().AutoHeight().Padding(FMargin(0.f, 6.f, 0.f, 0.f))[ MakeDraftForm(Mark) ];
 	}
-	// More than one beat: the stack takes the rest of the card and scrolls inside it. Zero or one: it sits at its natural height.
-	if (Mark.Beats.Num() > 1)
+	// While this card's traversal obstacle pick is armed, say so here too (the tray header carries the same prompt).
 	{
-		Card->AddSlot().FillHeight(1.f).Padding(FMargin(0.f, 8.f, 0.f, 0.f))[ MakeBeatStack(Mark) ];
+		const FString TagPrefix = FString::Printf(TEXT("routeTraversal|%s|"), *MarkName);
+		Card->AddSlot().AutoHeight().Padding(FMargin(0.f, 6.f, 0.f, 0.f))
+		[
+			SNew(STextBlock)
+			.Visibility_Lambda([TagPrefix]()
+			{
+				const FTheatreBlockingMode* M = FTheatreBlockingMode::Get();
+				return (M && M->GetPrimPickTag().StartsWith(TagPrefix)) ? EVisibility::Visible : EVisibility::Collapsed;
+			})
+			.Text_Lambda([TagPrefix]() -> FText
+			{
+				const FTheatreBlockingMode* M = FTheatreBlockingMode::Get();
+				const FString Tag = M ? M->GetPrimPickTag() : FString();
+				return FText::Format(LOCTEXT("PickingObstacle", "Picking the obstacle for {0}: click it in the viewport (Esc cancels)."),
+					FText::FromString(Tag.Mid(TagPrefix.Len())));
+			})
+			.AutoWrapText(true)
+			.Font(TabFont(TEXT("Theatre.Font.Small")))
+			.ColorAndOpacity(TabColour(TEXT("Theatre.Colours.Accent")))
+		];
+	}
+	// More than one item (the traversal's verdict and the beats together): the stack takes the rest of the card and scrolls inside it.
+	// Zero or one: it sits at its natural height.
+	if (BeatStackItems(Mark) > 1)
+	{
+		Card->AddSlot().FillHeight(1.f).Padding(FMargin(0.f, 8.f, 0.f, 0.f))[ MakeBeatStack(Mark, Traversal) ];
 	}
 	else
 	{
-		Card->AddSlot().AutoHeight().Padding(FMargin(0.f, 8.f, 0.f, 0.f))[ MakeBeatStack(Mark) ];
+		Card->AddSlot().AutoHeight().Padding(FMargin(0.f, 8.f, 0.f, 0.f))[ MakeBeatStack(Mark, Traversal) ];
 	}
 
 	// The selected card gets an accent rim; the card body keeps the normal card colour so the beat cards stay legible.
@@ -1142,7 +1193,7 @@ TSharedRef<SWidget> STheatreBlockingActorTab::MakeLegPill(const FTheatreRouteMar
 	const FString GaitLabel = Mark.Gait.IsEmpty() ? TEXT("auto") : Mark.Gait;
 
 	TArray<FMenuItem> GaitItems;
-	for (const TCHAR* Gait : { TEXT("auto"), TEXT("walk"), TEXT("run") })
+	for (const TCHAR* Gait : { TEXT("auto"), TEXT("walk"), TEXT("run"), TEXT("sprint") }) // animlib/_route_take.py GAITS
 	{
 		FMenuItem Item;
 		Item.Label = FText::FromString(Gait);
@@ -1251,10 +1302,20 @@ TSharedRef<SWidget> STheatreBlockingActorTab::MakeDraftForm(const FTheatreRouteM
 		];
 }
 
-TSharedRef<SWidget> STheatreBlockingActorTab::MakeBeatStack(const FTheatreRouteMarkView& Mark)
+int32 STheatreBlockingActorTab::BeatStackItems(const FTheatreRouteMarkView& Mark)
 {
-	TSharedRef<SVerticalBox> Stack = SNew(SVerticalBox);
-	Stack->AddSlot().AutoHeight().Padding(FMargin(0.f, 0.f, 0.f, 4.f))
+	return Mark.Beats.Num() + ((Mark.Index > 0 && Mark.Events.Num() > 0) ? 1 : 0);
+}
+
+TSharedRef<SWidget> STheatreBlockingActorTab::MakeBeatStack(const FTheatreRouteMarkView& Mark, const FTheatreRouteTraversalCheck& Traversal)
+{
+	// The traversal's verdict first (it happens on the way IN, before the character arrives), then the beats (while it waits here).
+	TSharedRef<SVerticalBox> Cards = SNew(SVerticalBox);
+	if (Mark.Index > 0 && Mark.Events.Num() > 0)
+	{
+		Cards->AddSlot().AutoHeight().Padding(FMargin(0.f, 0.f, 0.f, 8.f))[ MakeTraversalStatus(Mark, Traversal) ];
+	}
+	Cards->AddSlot().AutoHeight().Padding(FMargin(0.f, 0.f, 0.f, 4.f))
 	[
 		SNew(STextBlock)
 		.Text(FText::Format(LOCTEXT("BeatsHeader", "BEATS ({0})  -  what it does while waiting here, top to bottom"), FText::AsNumber(Mark.Beats.Num())))
@@ -1263,7 +1324,7 @@ TSharedRef<SWidget> STheatreBlockingActorTab::MakeBeatStack(const FTheatreRouteM
 	];
 	if (Mark.Beats.Num() == 0)
 	{
-		Stack->AddSlot().AutoHeight()
+		Cards->AddSlot().AutoHeight()
 		[
 			SNew(STextBlock)
 			.Text(LOCTEXT("NoBeats", "No beats: the character does not wait here. Add one with + Beat."))
@@ -1271,33 +1332,491 @@ TSharedRef<SWidget> STheatreBlockingActorTab::MakeBeatStack(const FTheatreRouteM
 			.Font(TabFont(TEXT("Theatre.Font.Small")))
 			.ColorAndOpacity(TabColour(TEXT("Theatre.Colours.TextMuted")))
 		];
-		return Stack;
 	}
-
-	// The beats stack vertically INSIDE the mark card. With more than one beat the stack scrolls on its own, filling the card's
-	// remaining height (the card fills the row); with exactly one beat it is plain, with no scroller.
-	TSharedRef<SVerticalBox> Cards = SNew(SVerticalBox);
 	for (const FTheatreRouteBeatView& Beat : Mark.Beats)
 	{
 		Cards->AddSlot().AutoHeight().Padding(FMargin(0.f, 0.f, 0.f, 2.f))[ MakeBeatRow(Mark, Beat) ];
 	}
-	if (Mark.Beats.Num() <= 1)
+
+	// More than one item and the stack scrolls on its own, filling the card's remaining height (the card fills the row); one or none
+	// and it is plain, with no scroller.
+	if (BeatStackItems(Mark) <= 1)
 	{
-		SavedBeatOffsets.Remove(Mark.Name); // a stale offset must not be applied if this card grows a second beat later
-		Stack->AddSlot().AutoHeight()[ Cards ];
-		return Stack;
+		SavedBeatOffsets.Remove(Mark.Name); // a stale offset must not be applied if this card grows a second item later
+		return Cards;
 	}
 	TSharedPtr<SScrollBox> BeatScroll;
-	Stack->AddSlot().FillHeight(1.f)
-	[
-		SAssignNew(BeatScroll, SScrollBox)
+	TSharedRef<SWidget> Scroll = SAssignNew(BeatScroll, SScrollBox)
 		+ SScrollBox::Slot()
 		[
 			Cards
-		]
-	];
+		];
 	BeatScrolls.Add(Mark.Name, BeatScroll);
-	return Stack;
+	return Scroll;
+}
+
+// ---- traversal marks: Pass by / Arrive by (doc 89, lead AUTHORING CHANGE 2026-10-13) ----
+
+namespace
+{
+	FString TabObstacleName(const FString& ObstaclePath)
+	{
+		int32 Slash = INDEX_NONE;
+		return ObstaclePath.FindLastChar(TEXT('/'), Slash) ? ObstaclePath.Mid(Slash + 1) : ObstaclePath;
+	}
+
+	/** mantle = "Arrive by" (ends on the top); vault / hurdle = "Pass by" (a pass-through mark). */
+	bool TabIsArriveKind(const FString& Kind)
+	{
+		return Kind == TEXT("mantle");
+	}
+
+	/** "Pass by: vault" / "Arrive by: climb / mantle" - the menu wording of a kind. */
+	FString TabTraversalChoice(const FString& Kind)
+	{
+		return TabIsArriveKind(Kind) ? FString(TEXT("Arrive by: climb / mantle")) : FString::Printf(TEXT("Pass by: %s"), *Kind);
+	}
+
+	/** The solve preview's traversal for a mark, when it agrees with what the route holds (the preview lags an edit by a debounce): an
+	 *  "auto" one only on a mark with no stored traversal, a "stored" one only on a mark with exactly one. Null otherwise - no preview
+	 *  yet, source none, or a preview that has not caught up. */
+	const FTheatreRouteTraversalPreview* TabPreviewTraversal(const FTheatreRouteMarkView& Mark)
+	{
+		const FTheatreRouteTraversalPreview& Preview = Mark.Traversal;
+		if (!Preview.bPresent || Preview.bJump)
+		{
+			return nullptr; // (doc 91: a jump into this mark is shown on the card of the mark before - "Leave by")
+		}
+		if (Preview.Source == TEXT("auto"))
+		{
+			return Mark.Events.Num() == 0 ? &Preview : nullptr;
+		}
+		return (Preview.Source == TEXT("stored") && Mark.Events.Num() == 1) ? &Preview : nullptr;
+	}
+
+	/** "Arrive by: mantle (auto, ~100 cm onto box_1)": the automatic climb / mantle of a mark on top of an obstacle. */
+	FString TabAutoSentence(const FTheatreRouteTraversalPreview& Auto)
+	{
+		const FString Verb = !Auto.ClassName.IsEmpty() ? Auto.ClassName : (!Auto.Kind.IsEmpty() ? Auto.Kind : FString(TEXT("climb / mantle")));
+		const FString Rise = Auto.RiseCm.IsSet() ? FString::Printf(TEXT("~%d cm "), FMath::RoundToInt(Auto.RiseCm.GetValue())) : FString();
+		return FString::Printf(TEXT("Arrive by: %s (auto, %sonto %s)"), *Verb, *Rise, *TabObstacleName(Auto.ObstaclePath));
+	}
+
+	/** Doc 91 section 5: the "Leave by: jump / drop" lines on the card of the mark the character LEAVES, read from the NEXT mark's
+	 *  preview (the jump is on the leg into it): the pill sentence, then its INVALID reason (red) or its amber lines. Null when the leg
+	 *  out of this mark is not a jump. */
+	TSharedPtr<SWidget> TabLeaveByLines(const FTheatreRouteTakeView& V, const FTheatreRouteMarkView& Mark)
+	{
+		const FTheatreRouteMarkView* Next = V.Marks.IsValidIndex(Mark.Index + 1) ? &V.Marks[Mark.Index + 1] : nullptr;
+		if (!Next || !Next->Traversal.bPresent || !Next->Traversal.bJump)
+		{
+			return nullptr;
+		}
+		const FTheatreRouteTraversalPreview& T = Next->Traversal;
+		const FString How = T.Source == TEXT("stored") ? FString(TEXT("set")) : FString(TEXT("auto"));
+		FString Sentence;
+		if (T.JumpClass == TEXT("drop"))
+		{
+			Sentence = FString::Printf(TEXT("Leave by: drop (%s, %d cm down)"), *How, T.JumpDropCm.IsSet() ? FMath::RoundToInt(T.JumpDropCm.GetValue()) : 0);
+		}
+		else if (T.JumpClass == TEXT("jump"))
+		{
+			Sentence = FString::Printf(TEXT("Leave by: jump (%s, %d cm gap)"), *How, T.JumpGapCm.IsSet() ? FMath::RoundToInt(T.JumpGapCm.GetValue()) : 0);
+		}
+		else
+		{
+			Sentence = FString::Printf(TEXT("Leave by: jump (%s) - cannot be planned"), *How);
+		}
+		TSharedRef<SVerticalBox> Lines = SNew(SVerticalBox);
+		const auto AddLine = [&Lines](const FString& Text, const TCHAR* Colour, const FString& Tooltip = FString())
+		{
+			Lines->AddSlot().AutoHeight().Padding(FMargin(0.f, 1.f))
+			[
+				SNew(STextBlock)
+				.Text(FText::FromString(Text))
+				.ToolTipText(FText::FromString(Tooltip))
+				.AutoWrapText(true)
+				.Font(TabFont(TEXT("Theatre.Font.Small")))
+				.ColorAndOpacity(TabColour(Colour))
+			];
+		};
+		AddLine(Sentence, TEXT("Theatre.Colours.Accent"),
+			FString::Printf(TEXT("The leg into %s is a %s: nothing walkable joins the two, so it is played automatically (doc 91). The arc is drawn in the viewport."),
+				*Next->Name, T.JumpClass.IsEmpty() ? TEXT("jump") : *T.JumpClass));
+		if (!T.bUsed && !T.IgnoredReason.IsEmpty())
+		{
+			AddLine(T.IgnoredReason, TEXT("Theatre.Colours.Destructive"),
+				FString::Printf(TEXT("%s: the jump is INVALID and the leg is solved without it."), *T.IgnoredCode));
+		}
+		for (const FString& Warning : T.JumpWarnings)
+		{
+			AddLine(FString::Printf(TEXT("Warning: %s"), *Warning), TEXT("Theatre.Colours.Warning"));
+		}
+		return Lines;
+	}
+
+	/** The card's sentence: "Pass by: vault over box_1" / "Arrive by: climb onto box_1". A mantle names what the height plays once the
+	 *  crossing measured it (climb above 150 cm, lead D4), else "climb / mantle". */
+	FString TabTraversalSentence(const FTheatreRouteEventView& Event, const FTheatreRouteTraversalCheck& Check)
+	{
+		const FString Obstacle = TabObstacleName(Event.ObstaclePath);
+		if (Event.Kind == TEXT("jump"))
+		{
+			return FString(TEXT("Arrive by: the jump from the mark before")); // doc 91: a stored jump; its verdict is on the mark before
+		}
+		if (TabIsArriveKind(Event.Kind))
+		{
+			const FString Verb = (Check.ClassName == TEXT("mantle") || Check.ClassName == TEXT("climb")) ? Check.ClassName : FString(TEXT("climb / mantle"));
+			return FString::Printf(TEXT("Arrive by: %s onto %s"), *Verb, *Obstacle);
+		}
+		return FString::Printf(TEXT("Pass by: %s over %s"), *Event.Kind, *Obstacle);
+	}
+}
+
+TSharedRef<SWidget> STheatreBlockingActorTab::MakeTraversalPill(const FTheatreRouteMarkView& Mark, const FTheatreRouteTraversalCheck& Check)
+{
+	const FString MarkName = Mark.Name;
+	const FTheatreRouteEventView* Event = Mark.Events.Num() == 1 ? &Mark.Events[0] : nullptr;
+	const bool bSeveral = Mark.Events.Num() > 1;
+	const FTheatreRouteTraversalPreview* Preview = TabPreviewTraversal(Mark);
+	// A mark on top of an obstacle plays its climb / mantle by itself (nothing stored); a stored traversal is an override of that.
+	const bool bAuto = Preview && Preview->Source == TEXT("auto");
+	const FString CurrentKind = Event ? Event->Kind : (bAuto ? Preview->Kind : FString());
+
+	FText Label;
+	if (bSeveral)
+	{
+		Label = FText::Format(LOCTEXT("TraversalSeveral", "{0} traversals (old)"), FText::AsNumber(Mark.Events.Num()));
+	}
+	else if (Event)
+	{
+		Label = FText::Format(LOCTEXT("TraversalSet", "{0} (set)"), FText::FromString(TabTraversalSentence(*Event, Check)));
+	}
+	else if (bAuto)
+	{
+		Label = FText::FromString(TabAutoSentence(*Preview));
+	}
+	else
+	{
+		Label = LOCTEXT("TraversalWalk", "Pass by / Arrive by: walk");
+	}
+
+	const UTheatreRouteEditService* KindSource = UTheatreRouteEditService::Get();
+	const bool bKindsLoaded = KindSource && KindSource->AreEventKindsLoaded();
+	const FString KindsError = KindSource ? KindSource->GetEventKindsError() : FString();
+
+	TArray<FMenuItem> Items;
+	if (Event)
+	{
+		FMenuItem BackToAuto;
+		BackToAuto.Label = LOCTEXT("TraversalBackToAuto", "back to auto");
+		BackToAuto.Tooltip = (Preview && Preview->bDetectedClimb)
+			? FText::Format(LOCTEXT("TraversalBackToAutoClimbTip", "Removes the stored traversal: {0} is on top of an obstacle, so the climb / mantle plays by itself again (one undo step)."), FText::FromString(MarkName))
+			: FText::Format(LOCTEXT("TraversalBackToAutoTip", "Removes the stored traversal: the character walks to {0} on its own, around anything in the way (one undo step)."), FText::FromString(MarkName));
+		BackToAuto.Action = [this, MarkName, EventName = Event->Name]() { RemoveTraversal(MarkName, EventName); };
+		Items.Add(MoveTemp(BackToAuto));
+	}
+	else if (!bAuto)
+	{
+		FMenuItem Walk;
+		Walk.Label = LOCTEXT("TraversalWalkItem", "walk");
+		Walk.bChecked = Mark.Events.Num() == 0;
+		Walk.bEnabled = !bSeveral;
+		Walk.Tooltip = bSeveral
+			? LOCTEXT("TraversalWalkSeveralTip", "This mark carries several traversals from the earlier + Event menu: remove them one by one below.")
+			: FText::Format(LOCTEXT("TraversalWalkTip", "No traversal: the character just walks to {0}."), FText::FromString(MarkName));
+		Items.Add(MoveTemp(Walk));
+	}
+	for (const TCHAR* KindName : { TEXT("vault"), TEXT("hurdle"), TEXT("mantle") })
+	{
+		const FString Kind = KindName;
+		if (bAuto && !TabIsArriveKind(Kind))
+		{
+			continue; // the override of an automatic climb is a mantle / climb; walking is not a way onto the top
+		}
+		const FTheatreRouteEventKind* Registry = FindEventKind(Kind);
+		const bool bCurrent = Event && Event->Kind == Kind;
+		FMenuItem Item;
+		Item.bChecked = bCurrent;
+		Item.Label = FText::FromString(TabTraversalChoice(Kind));
+		if (Registry && !Registry->bBakeable)
+		{
+			Item.Label = FText::Format(LOCTEXT("TraversalNoBake", "{0}  (won't bake yet)"), Item.Label);
+		}
+		FText Tip = TabIsArriveKind(Kind)
+			? FText::Format(LOCTEXT("TraversalArriveTip", "{0} stands ON TOP of an obstacle: the character mantles up onto it (a climb when the obstacle is taller than 150 cm)."), FText::FromString(MarkName))
+			: FText::Format(LOCTEXT("TraversalPassTip", "{0} is ON an obstacle the character passes over with a {1}, landing toward the next mark."), FText::FromString(MarkName), FText::FromString(Kind));
+		if (bCurrent)
+		{
+			Tip = FText::Format(LOCTEXT("TraversalRepinTip", "{0}\nChosen again: re-pins the crossing to where the marks are now."), Tip);
+		}
+		else if (bAuto)
+		{
+			Tip = FText::Format(LOCTEXT("TraversalOverrideTip", "{0}\nStores it on the route: it then overrides the automatic climb."), Tip);
+		}
+		else if (!Event)
+		{
+			Tip = FText::Format(LOCTEXT("TraversalPickTip", "{0}\nThen click the obstacle in the viewport."), Tip);
+		}
+		Item.bEnabled = !bSeveral;
+		if (bSeveral)
+		{
+			Tip = LOCTEXT("TraversalSeveralTip", "This mark carries several traversals from the earlier + Event menu: remove them one by one below first.");
+		}
+		else if (!bKindsLoaded)
+		{
+			Item.bEnabled = false;
+			Tip = LOCTEXT("TraversalKindsLoading", "Reading the traversal kinds from the direction registry...");
+		}
+		else if (!KindsError.IsEmpty())
+		{
+			Item.bEnabled = false;
+			Tip = FText::Format(LOCTEXT("TraversalKindsFailed", "The traversal kinds could not be read: {0}"), FText::FromString(KindsError));
+		}
+		else if (!Registry)
+		{
+			Item.bEnabled = false;
+			Tip = FText::Format(LOCTEXT("TraversalKindMissing", "The direction registry does not list '{0}'."), FText::FromString(Kind));
+		}
+		else if (!Registry->bAvailable)
+		{
+			Item.bEnabled = false;
+			Tip = FText::FromString(Registry->DisabledReason.IsEmpty() ? TEXT("Not available in the direction registry.") : Registry->DisabledReason);
+		}
+		else if (!Registry->bBakeable)
+		{
+			Tip = FText::Format(LOCTEXT("TraversalNoBakeTip", "{0}\nStored in the route, but bakes can't play it yet: {1}"), Tip,
+				FText::FromString(Registry->BakeNote.IsEmpty() ? TEXT("no reason given") : Registry->BakeNote));
+		}
+		Item.Tooltip = Tip;
+		Item.Action = [this, MarkName, Kind]() { SetTraversal(MarkName, Kind, /*bPickObstacle*/ false); };
+		Items.Add(MoveTemp(Item));
+	}
+	if (Event || bAuto)
+	{
+		FMenuItem Repick;
+		Repick.Label = LOCTEXT("TraversalRepick", "Pick another obstacle...");
+		Repick.Tooltip = FText::Format(LOCTEXT("TraversalRepickTip", "Click a different obstacle in the viewport for {0}; the kind stays {1}."), FText::FromString(MarkName), FText::FromString(CurrentKind));
+		Repick.Action = [this, MarkName, CurrentKind]() { SetTraversal(MarkName, CurrentKind, /*bPickObstacle*/ true); };
+		Items.Add(MoveTemp(Repick));
+	}
+
+	return MakeMenuPill(Label,
+		bAuto
+			? FText::Format(LOCTEXT("TraversalAutoPillTip", "{0} is on top of an obstacle, so the character climbs / mantles onto it by itself (nothing is stored). Open the menu to override it."), FText::FromString(MarkName))
+			: FText::Format(LOCTEXT("TraversalPillTip", "How the character gets to {0}: by default it walks (around anything in the way). Choose to pass over the obstacle the mark is on (vault / hurdle), or to arrive on top of it (climb / mantle)."), FText::FromString(MarkName)),
+		MoveTemp(Items), true, true);
+}
+
+TSharedPtr<SWidget> STheatreBlockingActorTab::MakeTraversalNotes(const FTheatreRouteMarkView& Mark, const FTheatreRouteTraversalCheck& Check)
+{
+	const FString MarkName = Mark.Name;
+	const FTheatreRouteTraversalPreview* Preview = TabPreviewTraversal(Mark);
+	TSharedRef<SVerticalBox> Lines = SNew(SVerticalBox);
+	bool bAny = false;
+	const auto AddLine = [&Lines, &bAny](const FText& Text, const TCHAR* Colour, const FText& Tooltip = FText::GetEmpty())
+	{
+		bAny = true;
+		Lines->AddSlot().AutoHeight().Padding(FMargin(0.f, 1.f))
+		[
+			SNew(STextBlock)
+			.Text(Text)
+			.ToolTipText(Tooltip)
+			.AutoWrapText(true)
+			.Font(TabFont(TEXT("Theatre.Font.Small")))
+			.ColorAndOpacity(TabColour(Colour))
+		];
+	};
+
+	// Why a stored / automatic traversal is not played (the preview's own sentence, e.g. "no climb-down"). A stored traversal the
+	// crossing check below already judged INVALID in the same words is not repeated.
+	if (Preview && !Preview->bUsed && !Preview->IgnoredReason.IsEmpty() && !(Check.bEvaluated && !Check.bValid && Check.Reason == Preview->IgnoredReason))
+	{
+		AddLine(FText::FromString(Preview->IgnoredReason), TEXT("Theatre.Colours.Destructive"),
+			FText::FromString(FString::Printf(TEXT("%s: this traversal is ignored and the leg is solved without it."), *Preview->IgnoredCode)));
+	}
+
+	// Guideline breaches (lead 2026-10-13: sizes are "a guideline and not a rule"): amber; they never stop the traversal.
+	TArray<FString> Warnings = Check.Warnings;
+	if (Preview && Preview->Source == TEXT("auto"))
+	{
+		Warnings.Append(Preview->Warnings);
+	}
+	for (const FString& Warning : Warnings)
+	{
+		AddLine(FText::Format(LOCTEXT("TraversalWarning", "Warning: {0}"), FText::FromString(Warning)), TEXT("Theatre.Colours.Warning"));
+	}
+
+	// A vault in the way of the leg into this mark (DETECT AND SUGGEST): the take keeps walking around until it is accepted.
+	if (Mark.Traversal.bSuggested)
+	{
+		const FTheatreRouteTraversalPreview& Suggestion = Mark.Traversal;
+		const FString Obstacle = TabObstacleName(Suggestion.SuggestionObstaclePath);
+		const FText Detour = Suggestion.SuggestionDetourCm.IsSet()
+			? FText::Format(LOCTEXT("VaultDetour", " (walk-around +{0} m)"), FText::AsNumber(FMath::RoundToDouble(Suggestion.SuggestionDetourCm.GetValue() / 10.0) / 10.0))
+			: FText::GetEmpty();
+		AddLine(FText::Format(LOCTEXT("VaultAvailable", "vault available: {0} in the way{1}"), FText::FromString(Obstacle), Detour), TEXT("Theatre.Colours.TextSecondary"));
+
+		TSharedRef<SWrapBox> Offers = SNew(SWrapBox).UseAllottedSize(true).InnerSlotPadding(FVector2D(6.f, 4.f));
+		for (const TCHAR* KindName : { TEXT("vault"), TEXT("hurdle") })
+		{
+			const FString Kind = KindName;
+			const FTheatreRouteEventKind* Registry = FindEventKind(Kind);
+			const bool bOffered = Registry && Registry->bAvailable;
+			if (Kind == TEXT("hurdle") && !bOffered)
+			{
+				continue; // the vault is the detector's suggestion; a hurdle is offered beside it only when the registry allows one
+			}
+			FText Tip = FText::Format(LOCTEXT("AcceptTraversalTip", "Pass over {0} with a {1} instead of walking around: adds a mark on it and stores the traversal (one undo step; Ctrl+Z removes both). Not accepted, the character walks around."),
+				FText::FromString(Obstacle), FText::FromString(Kind));
+			if (!bOffered)
+			{
+				Tip = Registry ? FText::FromString(Registry->DisabledReason.IsEmpty() ? TEXT("Not available in the direction registry.") : Registry->DisabledReason)
+					: LOCTEXT("AcceptKindsLoading", "The traversal kinds have not been read from the direction registry yet.");
+			}
+			else if (!Registry->bBakeable)
+			{
+				Tip = FText::Format(LOCTEXT("AcceptNoBakeTip", "{0}\nStored in the route, but bakes can't play it yet: {1}"), Tip,
+					FText::FromString(Registry->BakeNote.IsEmpty() ? TEXT("no reason given") : Registry->BakeNote));
+			}
+			Offers->AddSlot()
+			[
+				MakePill(Kind == TEXT("vault") ? LOCTEXT("AcceptVault", "Accept") : LOCTEXT("AcceptHurdle", "Hurdle"), Tip,
+					[MarkName, Kind]()
+					{
+						if (UTheatreRouteEditService* S = UTheatreRouteEditService::Get())
+						{
+							S->SubmitSuggestedTraversal(MarkName, Kind);
+						}
+					}, bOffered)
+			];
+		}
+		Lines->AddSlot().AutoHeight().Padding(FMargin(0.f, 2.f, 0.f, 0.f))[ Offers ];
+	}
+	if (!bAny)
+	{
+		return nullptr;
+	}
+	return Lines;
+}
+
+TSharedRef<SWidget> STheatreBlockingActorTab::MakeTraversalStatus(const FTheatreRouteMarkView& Mark, const FTheatreRouteTraversalCheck& Check)
+{
+	if (Mark.Events.Num() == 0)
+	{
+		return SNullWidget::NullWidget;
+	}
+	const FString MarkName = Mark.Name;
+	TSharedRef<SVerticalBox> Lines = SNew(SVerticalBox);
+	auto AddLine = [&Lines](const FText& Text, const TCHAR* Colour, const FText& Tooltip = FText::GetEmpty())
+	{
+		Lines->AddSlot().AutoHeight().Padding(FMargin(0.f, 1.f))
+		[
+			SNew(STextBlock)
+			.Text(Text)
+			.ToolTipText(Tooltip)
+			.AutoWrapText(true)
+			.Font(TabFont(TEXT("Theatre.Font.Small")))
+			.ColorAndOpacity(TabColour(Colour))
+		];
+	};
+
+	if (Mark.Events.Num() > 1)
+	{
+		// Only the earlier "+ Event" menu (or an outside edit) can leave several on one mark; the tray authors one. Read-only, each
+		// removable on its own (one undo step each), never guessed into one.
+		AddLine(FText::Format(LOCTEXT("TraversalSeveralNote", "{0} traversals on the leg into {1} (written by the earlier + Event menu). A mark carries one: remove the extras."),
+			FText::AsNumber(Mark.Events.Num()), FText::FromString(MarkName)), TEXT("Theatre.Colours.Warning"));
+		for (const FTheatreRouteEventView& E : Mark.Events)
+		{
+			Lines->AddSlot().AutoHeight().Padding(FMargin(0.f, 2.f))
+			[
+				SNew(SHorizontalBox)
+				+ SHorizontalBox::Slot().FillWidth(1.f).VAlign(VAlign_Center)
+				[
+					SNew(STextBlock)
+					.Text(FText::FromString(FString::Printf(TEXT("%s over %s (%s)"), *E.Kind, *TabObstacleName(E.ObstaclePath), *E.Name)))
+					.ToolTipText(FText::FromString(E.ObstaclePath))
+					.OverflowPolicy(ETextOverflowPolicy::Ellipsis)
+					.Font(TabFont(TEXT("Theatre.Font.Small")))
+					.ColorAndOpacity(TabColour(TEXT("Theatre.Colours.TextSecondary")))
+				]
+				+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(FMargin(6.f, 0.f, 0.f, 0.f))
+				[
+					MakePill(LOCTEXT("TraversalRemoveOld", "Remove"), LOCTEXT("TraversalRemoveOldTip", "Remove this traversal. Ctrl+Z brings it back."),
+						[this, MarkName, EventName = E.Name]() { RemoveTraversal(MarkName, EventName); }, true, false, false, true)
+				]
+			];
+		}
+	}
+	else
+	{
+		const FTheatreRouteEventView& Event = Mark.Events[0];
+		const FString ObstaclePath = Event.ObstaclePath;
+
+		// The obstacle prim is not on the stage (deleted, renamed, or never there): stored, but nothing to cross.
+		Lines->AddSlot().AutoHeight().Padding(FMargin(0.f, 1.f))
+		[
+			SNew(STextBlock)
+			.Visibility_Lambda([ObstaclePath]()
+			{
+				const UTheatreRouteEditService* S = UTheatreRouteEditService::Get();
+				return (S && !S->IsPrimOnStage(ObstaclePath)) ? EVisibility::Visible : EVisibility::Collapsed;
+			})
+			.Text(FText::Format(LOCTEXT("TraversalObstacleMissing", "Obstacle missing: {0} is not on the stage. Pick another obstacle, or choose back to auto."), FText::FromString(ObstaclePath)))
+			.AutoWrapText(true)
+			.Font(TabFont(TEXT("Theatre.Font.Small")))
+			.ColorAndOpacity(TabColour(TEXT("Theatre.Colours.Destructive")))
+		];
+
+		// The crossing's verdict, in its own words.
+		const FText CodeTip = Check.Code.IsEmpty() ? FText::GetEmpty() : FText::FromString(FString::Printf(TEXT("%s: %s"), *Check.Code, *Check.Reason));
+		if (!Event.bPinned)
+		{
+			AddLine(LOCTEXT("TraversalUnpinned", "Read-only: not pinned (written by the earlier + Event menu). Re-pick to pin: choose the option again in the menu above."),
+				TEXT("Theatre.Colours.Warning"));
+		}
+		else if (!Check.bEvaluated)
+		{
+			AddLine(FText::Format(LOCTEXT("TraversalNotChecked", "Not checked: {0}"), FText::FromString(Check.Reason)), TEXT("Theatre.Colours.Warning"));
+		}
+		else if (Check.bValid)
+		{
+			AddLine(FText::Format(LOCTEXT("TraversalValid", "Crossing OK: plays a {0} over a {1} cm obstacle."),
+				FText::FromString(Check.ClassName), FText::AsNumber(FMath::RoundToInt(Check.HeightCm.Get(0.0)))), TEXT("Theatre.Colours.TextSecondary"));
+		}
+		else
+		{
+			FString Reason = Check.Reason;
+			if (Check.Code == TEXT("PIN_STALE"))
+			{
+				Reason += TEXT(" (choose the option again to re-pin)");
+			}
+			AddLine(FText::Format(LOCTEXT("TraversalInvalid", "INVALID {0}: {1}"), FText::FromString(Check.Code), FText::FromString(Reason)), TEXT("Theatre.Colours.Destructive"), CodeTip);
+		}
+		if (Check.HeightCm.IsSet() && !Check.bValid)
+		{
+			AddLine(FText::Format(LOCTEXT("TraversalHeight", "obstacle height {0} cm{1}"), FText::AsNumber(FMath::RoundToInt(Check.HeightCm.GetValue())),
+				Check.ClassName.IsEmpty() ? FText::GetEmpty() : FText::FromString(FString::Printf(TEXT(" - plays a %s"), *Check.ClassName))), TEXT("Theatre.Colours.TextMuted"));
+		}
+
+		// The bake's verdict on this kind, from the registry read at run time.
+		if (const FTheatreRouteEventKind* Kind = FindEventKind(Event.Kind))
+		{
+			if (!Kind->bBakeable)
+			{
+				AddLine(FText::Format(LOCTEXT("TraversalNoBakeLine", "won't bake yet: {0}"), FText::FromString(Kind->BakeNote.IsEmpty() ? TEXT("no reason given") : Kind->BakeNote)),
+					TEXT("Theatre.Colours.Warning"));
+			}
+		}
+	}
+
+	return SNew(SBorder)
+		.BorderImage(&RowBrush)
+		.Padding(FMargin(8.f, 4.f))
+		[
+			Lines
+		];
 }
 
 TSharedRef<SWidget> STheatreBlockingActorTab::MakeBeatRow(const FTheatreRouteMarkView& Mark, const FTheatreRouteBeatView& Beat)
@@ -1439,10 +1958,20 @@ TSharedRef<SWidget> STheatreBlockingActorTab::MakeBeatRow(const FTheatreRouteMar
 			return FReply::Handled();
 		})
 		[
-			SNew(STextBlock)
-			.Text(FText::Format(LOCTEXT("AdvancedLabel", "{0} Advanced{1}"), bOpen ? FText::FromString(TEXT("v")) : FText::FromString(TEXT(">")), bAnySet ? FText::FromString(TEXT(" *")) : FText::GetEmpty()))
-			.Font(TabFont(TEXT("Theatre.Font.Small")))
-			.ColorAndOpacity(TabColour(bAnySet ? TEXT("Theatre.Colours.Accent") : TEXT("Theatre.Colours.TextMuted")))
+			// The drop-down pill's chevron: down when open, the same icon turned -90 deg (pointing right) when closed.
+			SNew(SHorizontalBox)
+			+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(FMargin(0.f, 0.f, 4.f, 0.f))
+			[
+				STheatreDropDownPill::MakeChevron(TabColour(bAnySet ? TEXT("Theatre.Colours.Accent") : TEXT("Theatre.Colours.TextMuted")),
+					STheatreDropDownPill::ChevronSizeFor(false), bOpen ? 0.f : -90.f)
+			]
+			+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)
+			[
+				SNew(STextBlock)
+				.Text(FText::Format(LOCTEXT("AdvancedLabel", "Advanced{0}"), bAnySet ? FText::FromString(TEXT(" *")) : FText::GetEmpty()))
+				.Font(TabFont(TEXT("Theatre.Font.Small")))
+				.ColorAndOpacity(TabColour(bAnySet ? TEXT("Theatre.Colours.Accent") : TEXT("Theatre.Colours.TextMuted")))
+			]
 		]
 	];
 	if (bOpen)
@@ -1620,7 +2149,11 @@ void STheatreBlockingActorTab::AddMarkAfterLast()
 
 void STheatreBlockingActorTab::DeleteMark(const FString& MarkName)
 {
-	Submit(TEXT("animlib.remove_route_mark"), NewKw(MarkName), FText::Format(LOCTEXT("DeleteMarkLabel", "Delete mark {0}"), FText::FromString(MarkName)));
+	// Through the service: the mark after this one gets a new previous mark, so its traversal is re-pinned in the SAME edit.
+	if (UTheatreRouteEditService* S = UTheatreRouteEditService::Get())
+	{
+		S->SubmitRemoveMark(MarkName, FText::Format(LOCTEXT("DeleteMarkLabel", "Delete mark {0}"), FText::FromString(MarkName)));
+	}
 }
 
 void STheatreBlockingActorTab::SetGait(const FString& MarkName, const FString& Gait)
@@ -1776,6 +2309,147 @@ void STheatreBlockingActorTab::ReorderBeat(const FString& MarkName, const FStrin
 	const TSharedRef<FJsonObject> Kw = NewKw(MarkName);
 	Kw->SetArrayField(TEXT("beat_order"), Values);
 	Submit(TEXT("animlib.reorder_route_beats"), Kw, FText::Format(LOCTEXT("ReorderBeatsLabel", "Reorder beats of {0}"), FText::FromString(MarkName)));
+}
+
+void STheatreBlockingActorTab::SetTraversal(const FString& MarkName, const FString& Kind, bool bPickObstacle)
+{
+	UTheatreRouteEditService* S = UTheatreRouteEditService::Get();
+	const FTheatreRouteMarkView* Mark = S ? S->GetView().FindMark(MarkName) : nullptr;
+	if (!S || !Mark || S->GetSelectedTakePath().IsEmpty())
+	{
+		return;
+	}
+	// The pick may land a while later: pin the take it was asked for (WriteTraversal refuses if the tab moved to another take).
+	const FString TakePath = S->GetSelectedTakePath();
+	const FString Known = Mark->Events.Num() == 1 ? Mark->Events[0].ObstaclePath : FString();
+	FString KnownRefusal;
+	if (!bPickObstacle && !Known.IsEmpty() && S->IsPrimOnStage(Known))
+	{
+		// A known obstacle that is ground / building scale (an earlier mis-pick, e.g. a ground slab) is not reused: re-choosing the
+		// option then finds the real one, so a bad take is fixed without hunting for "Pick another obstacle...".
+		if (S->CheckObstacleScale(MarkName, Known, KnownRefusal))
+		{
+			WriteTraversal(TakePath, MarkName, Kind, Known, TEXT("the mark's known obstacle"));
+			return;
+		}
+	}
+
+	// No click needed when the mark stands on (or against) an obstacle: found the way the click would resolve it.
+	FString AutoRefusals;
+	if (!bPickObstacle)
+	{
+		FString Found, FoundHow;
+		TArray<FString> Rejected;
+		if (S->FindObstacleAtMark(MarkName, [](const FString& AnyPrimPath) { return FTheatreBlockingMode::ResolveObstaclePrimPath(AnyPrimPath); },
+			Found, FoundHow, Rejected))
+		{
+			WriteTraversal(TakePath, MarkName, Kind, Found, FoundHow);
+			return;
+		}
+		if (!KnownRefusal.IsEmpty())
+		{
+			Rejected.Insert(KnownRefusal, 0);
+		}
+		AutoRefusals = FString::Join(Rejected, TEXT("; "));
+	}
+
+	FTheatreBlockingMode* Mode = FTheatreBlockingMode::Get();
+	const FString How = TabTraversalChoice(Kind);
+	const FString RouteTg = FString::Printf(TEXT("routeTraversal|%s|%s"), *MarkName, *How);
+	FText Prompt = TabIsArriveKind(Kind)
+		? FText::Format(LOCTEXT("PickArriveObstacle", "Click the obstacle {0} stands on top of (a prop, or a piece of the environment). Esc cancels."), FText::FromString(MarkName))
+		: FText::Format(LOCTEXT("PickPassObstacle", "Click the obstacle the character passes over at {0} (a prop, or a piece of the environment). Esc cancels."), FText::FromString(MarkName));
+	if (!bPickObstacle)
+	{
+		Prompt = AutoRefusals.IsEmpty()
+			? FText::Format(LOCTEXT("PickAfterNoObstacle", "Nothing under {0} is an obstacle. {1}"), FText::FromString(MarkName), Prompt)
+			: FText::Format(LOCTEXT("PickAfterRefused", "No obstacle found under {0} ({1}). {2}"), FText::FromString(MarkName), FText::FromString(AutoRefusals), Prompt);
+	}
+	TWeakObjectPtr<UTheatreRouteEditService> WeakService(S);
+	const bool bArmed = Mode && Mode->ArmPrimPick(Prompt, RouteTg,
+		[TakePath, MarkName, Kind](const FString& ObstaclePath)
+		{
+			WriteTraversal(TakePath, MarkName, Kind, ObstaclePath, TEXT("clicked in the viewport"));
+		},
+		[WeakService, MarkName](const FString& ObstaclePath, FText& OutRefusal)
+		{
+			UTheatreRouteEditService* Service = WeakService.Get();
+			FString Why;
+			if (Service && !Service->CheckObstacleScale(MarkName, ObstaclePath, Why))
+			{
+				OutRefusal = FText::FromString(Why);
+				return false;
+			}
+			return true;
+		});
+	if (!bArmed)
+	{
+		S->ReportInputError(TEXT("The obstacle pick could not start: Blocking mode is not active."));
+	}
+}
+
+void STheatreBlockingActorTab::WriteTraversal(const FString& TakePath, const FString& MarkName, const FString& Kind, const FString& ObstaclePath, const FString& How)
+{
+	UE_LOG(LogTemp, Display, TEXT("[blocking] traversal %s at %s: obstacle %s - %s"), *Kind, *MarkName, *ObstaclePath, *How);
+	UTheatreRouteEditService* Service = UTheatreRouteEditService::Get();
+	if (!Service)
+	{
+		return;
+	}
+	if (Service->GetSelectedTakePath() != TakePath)
+	{
+		Service->ReportInputError(TEXT("The selected Route take changed while the obstacle was being picked; nothing was written."));
+		return;
+	}
+	const FTheatreRouteMarkView* Mark = Service->GetView().FindMark(MarkName);
+	if (!Mark)
+	{
+		Service->ReportInputError(FString::Printf(TEXT("Mark %s is gone; nothing was written."), *MarkName));
+		return;
+	}
+	if (Mark->Events.Num() > 1)
+	{
+		Service->ReportInputError(FString::Printf(TEXT("%s carries several traversals from the earlier + Event menu; remove the extras first."), *MarkName));
+		return;
+	}
+
+	// ALWAYS pinned (lead, storage option 1): the two values TheatreRouteCrossing says to store. An INVALID crossing is still
+	// written - the director may be mid-layout - and the card shows why (ComputeTraversalPin documents its placeholder pin).
+	FVector Point = FVector::ZeroVector;
+	FVector Direction = FVector::ZeroVector;
+	FTheatreRouteTraversalCheck Check;
+	FString Error;
+	if (!Service->ComputeTraversalPin(MarkName, Kind, ObstaclePath, Point, Direction, Check, Error))
+	{
+		Service->ReportInputError(FString::Printf(TEXT("Not written: %s"), *Error));
+		return;
+	}
+
+	const TSharedRef<FJsonObject> Kw = NewKw(MarkName);
+	Kw->SetStringField(TEXT("take_path"), TakePath);
+	Kw->SetStringField(TEXT("kind"), Kind);
+	Kw->SetStringField(TEXT("obstacle_path"), ObstaclePath);
+	Kw->SetArrayField(TEXT("cross_point"), TArray<TSharedPtr<FJsonValue>>{ JNum(Point.X), JNum(Point.Y), JNum(Point.Z) });
+	Kw->SetArrayField(TEXT("cross_direction"), TArray<TSharedPtr<FJsonValue>>{ JNum(Direction.X), JNum(Direction.Y), JNum(0.0) });
+	const FString Sentence = TabIsArriveKind(Kind)
+		? FString::Printf(TEXT("Arrive by: %s onto %s at %s"), *Kind, *TabObstacleName(ObstaclePath), *MarkName)
+		: FString::Printf(TEXT("Pass by: %s over %s at %s"), *Kind, *TabObstacleName(ObstaclePath), *MarkName);
+	if (Mark->Events.Num() == 1)
+	{
+		Kw->SetStringField(TEXT("event_name"), Mark->Events[0].Name);
+		Service->SubmitEdit(TEXT("animlib.set_route_event"), Kw, FText::FromString(Sentence));
+	}
+	else
+	{
+		Service->SubmitEdit(TEXT("animlib.add_route_event"), Kw, FText::FromString(Sentence));
+	}
+}
+
+void STheatreBlockingActorTab::RemoveTraversal(const FString& MarkName, const FString& EventName)
+{
+	const TSharedRef<FJsonObject> Kw = NewKw(MarkName);
+	Kw->SetStringField(TEXT("event_name"), EventName);
+	Submit(TEXT("animlib.remove_route_event"), Kw, FText::Format(LOCTEXT("RemoveTraversalLabel", "Back to auto at {0} (traversal {1} removed)"), FText::FromString(MarkName), FText::FromString(EventName)));
 }
 
 void STheatreBlockingActorTab::CommitBeatDuration(const FString& MarkName, const FString& BeatName, const FString& Text)

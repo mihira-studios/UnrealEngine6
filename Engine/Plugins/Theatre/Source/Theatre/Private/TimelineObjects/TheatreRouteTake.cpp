@@ -153,8 +153,9 @@ bool UTheatreRouteTake::IsHardState() const
 	case ETheatreRouteTakeState::Unreferenced:
 	case ETheatreRouteTakeState::BodyChanged:
 	case ETheatreRouteTakeState::DuplicateSlot:
-	case ETheatreRouteTakeState::Invalid:
 		return true;
+	case ETheatreRouteTakeState::Invalid:
+		return !bReadable; // a rule-broken take is readable and editable; only a malformed one is hard
 	default:
 		return false;
 	}
@@ -244,6 +245,7 @@ void UTheatreRouteTake::ApplySummary(const TSharedPtr<FJsonObject>& Summary, dou
 	Body = DecodeBody(BodyString, TakePath);
 	StateString = ReadStringOrEmpty(Summary, TEXT("state"));
 	State = DecodeState(StateString, TakePath);
+	bSolverDriftBakeCodeChanged = false; // SolverDrift is re-derived after every summary (RefreshProjection)
 	Reason = ReadStringOrEmpty(Summary, TEXT("reason"));
 	ReadStringArray(Summary, TEXT("stale_reasons"), StaleReasons);
 	ReadStringArray(Summary, TEXT("problems"), Problems);
@@ -256,6 +258,9 @@ void UTheatreRouteTake::ApplySummary(const TSharedPtr<FJsonObject>& Summary, dou
 	ActiveArtifact = ReadStringOrEmpty(Summary, TEXT("active_artifact"));
 	bBakeable = false;
 	Summary->TryGetBoolField(TEXT("bakeable"), bBakeable);
+	// Absent (an older summary) = unreadable: the old meaning of INVALID, never a guess that a take is editable.
+	bReadable = false;
+	Summary->TryGetBoolField(TEXT("readable"), bReadable);
 
 	SetTakeName(FName(*ReadStringOrEmpty(Summary, TEXT("display_name"))));
 	SetParentPrimPath(ReadStringOrEmpty(Summary, TEXT("prim_path")));
@@ -278,9 +283,11 @@ void UTheatreRouteTake::ApplyBakeRecord(const TSharedPtr<FJsonObject>& Bake)
 {
 	bHasBakeRange = false;
 	BakeArtifactPath.Reset();
+	BakeSolverFingerprint.Reset();
 	if (Bake.IsValid())
 	{
 		BakeArtifactPath = TheatreRoutePrivate::ReadStringOrEmpty(Bake, TEXT("artifact"));
+		BakeSolverFingerprint = TheatreRoutePrivate::ReadStringOrEmpty(Bake, TEXT("solver_fingerprint"));
 		double Start = 0.0, End = 0.0;
 		if (Bake->TryGetNumberField(TEXT("start_frame"), Start) && Bake->TryGetNumberField(TEXT("end_frame"), End) && End >= Start)
 		{
@@ -295,6 +302,28 @@ void UTheatreRouteTake::ApplyBakeRecord(const TSharedPtr<FJsonObject>& Bake)
 	}
 	SetBaked(bHasBakeRange);
 	FillBarSection();
+}
+
+void UTheatreRouteTake::ApplySolverDrift(bool bDrift, bool bBakeCodeChanged, const FString& DriftReason)
+{
+	if (!bDrift || State != ETheatreRouteTakeState::Fresh)
+	{
+		return;
+	}
+	State = ETheatreRouteTakeState::SolverDrift;
+	StateString = TEXT("SOLVER_DRIFT");
+	Reason = DriftReason;
+	bSolverDriftBakeCodeChanged = bBakeCodeChanged;
+	FillBarSection();
+}
+
+FString UTheatreRouteTake::GetBadgeText() const
+{
+	if (State == ETheatreRouteTakeState::SolverDrift)
+	{
+		return bSolverDriftBakeCodeChanged ? TEXT("BAKE CODE CHANGED") : TEXT("SOLVER CHANGED");
+	}
+	return StateString;
 }
 
 void UTheatreRouteTake::FillBarSection()
@@ -350,6 +379,26 @@ namespace TheatreRoute
 		const ETheatreRouteTakeState State = Take.GetRouteState();
 		return State == ETheatreRouteTakeState::MissingArtifact || State == ETheatreRouteTakeState::Unverified
 			|| State == ETheatreRouteTakeState::Stale || State == ETheatreRouteTakeState::Fresh;
+	}
+
+	/** True when a get_route_take `bake` record has a timings row naming the clip a beat played (doc 84). */
+	static bool RecordNamesAClip(const TSharedPtr<FJsonObject>& Bake)
+	{
+		const TArray<TSharedPtr<FJsonValue>>* Rows = nullptr;
+		if (!Bake.IsValid() || !Bake->TryGetArrayField(TEXT("timings"), Rows) || !Rows)
+		{
+			return false;
+		}
+		for (const TSharedPtr<FJsonValue>& Row : *Rows)
+		{
+			const TSharedPtr<FJsonObject>* RowObj = nullptr;
+			FString Clip;
+			if (Row.IsValid() && Row->TryGetObject(RowObj) && RowObj && (*RowObj)->TryGetStringField(TEXT("clip"), Clip) && !Clip.IsEmpty())
+			{
+				return true;
+			}
+		}
+		return false;
 	}
 
 	bool RefreshProjection(UTheatreShots* Shot)
@@ -460,7 +509,12 @@ namespace TheatreRoute
 		(*View)->TryGetNumberField(TEXT("fps"), Fps);
 
 		TMap<FGuid, TObjectPtr<UTheatreRouteTake>> Rebuilt;
-		int32 NumHard = 0, NumBaked = 0, NumSkipped = 0;
+		int32 NumHard = 0, NumBaked = 0, NumSkipped = 0, NumDrifted = 0;
+		// Computed at most once per refresh, lazily (it walks every Theatre.Nav.* / Theatre.GenAnim.* CVar) - the GenAnim projection's rule.
+		FString CurrentFingerprint;
+		bool bHaveCurrentFingerprint = false;
+		FString CurrentFingerprintWithClips; // the same + the beat clip list part, for takes that baked a clip
+		bool bHaveCurrentFingerprintWithClips = false;
 		for (const TSharedPtr<FJsonValue>& Entry : *Entries)
 		{
 			const TSharedPtr<FJsonObject>* Summary = nullptr;
@@ -516,6 +570,35 @@ namespace TheatreRoute
 				{
 					const TSharedPtr<FJsonObject>* Bake = nullptr;
 					Take->ApplyBakeRecord(((*TakeView)->TryGetObjectField(TEXT("bake"), Bake) && Bake) ? *Bake : TSharedPtr<FJsonObject>());
+					// Out of date when the bake code or settings changed: the GenAnim projection's rule (TheatreGenAnim::CompareSolverFingerprints)
+					// against the fingerprint a Route bake would record now. Python's FRESH only means "the inputs did not change".
+					if (Take->GetRouteState() == ETheatreRouteTakeState::Fresh && !Take->GetBakeSolverFingerprint().IsEmpty())
+					{
+						// 2026-10-13: a take that baked a clip is compared against the fingerprint WITH the beat clip list, so editing
+						// Content/Direction/beat_clips.json reads it out of date (reason "beat_clips.json"). "Baked a clip" = its record's
+						// fingerprint carries the list (bakes from this build on) OR a timings row names a clip (a look-around baked
+						// before this build: no list hash was recorded, so it reads out of date ONCE, until re-baked).
+						const bool bWithClipList = TheatreGenAnim::RouteFingerprintHasBeatClipList(Take->GetBakeSolverFingerprint())
+							|| RecordNamesAClip(Bake ? *Bake : TSharedPtr<FJsonObject>());
+						FString& Current = bWithClipList ? CurrentFingerprintWithClips : CurrentFingerprint;
+						bool& bHave = bWithClipList ? bHaveCurrentFingerprintWithClips : bHaveCurrentFingerprint;
+						if (!bHave)
+						{
+							Current = TheatreGenAnim::ComputeRouteSolverFingerprint(bWithClipList);
+							bHave = true;
+						}
+						// Slice X5: a take that played a traversal also carries the traversal clip list's hash (an edit of the list's
+						// "events" reads it out of date) and its per-mark traversal decisions. A decision cannot be re-derived here without a
+						// navmesh solve, so the recorded ones are compared against themselves: a FLIP (e.g. the obstacle moved) is caught by
+						// the next planner run - the bake's BEGIN line - not by this badge. A take without either part takes the branch above.
+						const bool bWithTraversalClips = TheatreGenAnim::RouteFingerprintHasTraversalClips(Take->GetBakeSolverFingerprint());
+						const TArray<FString> RecordedDecisions = TheatreGenAnim::RouteFingerprintTraversalDecisions(Take->GetBakeSolverFingerprint());
+						const FString CurrentWithTraversals = (bWithTraversalClips || RecordedDecisions.Num() > 0)
+							? TheatreGenAnim::ComputeRouteSolverFingerprintWithTraversals(bWithClipList, bWithTraversalClips, RecordedDecisions) : Current;
+						const TheatreGenAnim::FSolverDrift Drift = TheatreGenAnim::CompareSolverFingerprints(Take->GetBakeSolverFingerprint(), CurrentWithTraversals);
+						Take->ApplySolverDrift(Drift.bDrift, Drift.bBakeCodeChanged, Drift.Reason);
+						NumDrifted += Drift.bDrift ? 1 : 0;
+					}
 				}
 				else
 				{
@@ -527,8 +610,8 @@ namespace TheatreRoute
 		}
 
 		Shot->RouteTakes = MoveTemp(Rebuilt);
-		UE_LOG(LogTheatreRouteTake, Log, TEXT("route refresh: %d takes, %d hard-state, %d baked, %d skipped, shot=%s"),
-			Shot->RouteTakes.Num(), NumHard, NumBaked, NumSkipped, *ShotId);
+		UE_LOG(LogTheatreRouteTake, Log, TEXT("route refresh: %d takes, %d hard-state, %d baked, %d skipped, %d out of date (SOLVER_DRIFT), shot=%s"),
+			Shot->RouteTakes.Num(), NumHard, NumBaked, NumSkipped, NumDrifted, *ShotId);
 		++GRouteRefreshSerial;
 		Shot->OnRouteTakesChanged.Broadcast();
 		return true;
@@ -701,10 +784,10 @@ namespace TheatreRoute
 				*TakePath, *Take->GetBodyString());
 			return false;
 		}
-		// FRESH only: the Route projection derives no SOLVER_DRIFT tier yet (doc 81 finding F10).
-		if (Take->GetRouteState() != ETheatreRouteTakeState::Fresh)
+		// FRESH or SOLVER_DRIFT, as GenAnim's gate: an out-of-date bake still plays (a soft badge; doc 81 finding F10, closed 2026-10-13).
+		if (Take->GetRouteState() != ETheatreRouteTakeState::Fresh && Take->GetRouteState() != ETheatreRouteTakeState::SolverDrift)
 		{
-			OutError = FString::Printf(TEXT("ActivateTake: refusing to activate %s in state %s (must be FRESH)"), *TakePath, *Take->GetStateString());
+			OutError = FString::Printf(TEXT("ActivateTake: refusing to activate %s in state %s (must be FRESH or SOLVER_DRIFT)"), *TakePath, *Take->GetStateString());
 			return false;
 		}
 		const FString ArtifactPath = Take->GetBakeArtifactPath();
@@ -725,6 +808,15 @@ namespace TheatreRoute
 				TEXT("ActivateTake: %s's shot_start_frame (%.3f) disagrees with %s's ShotStartFrame (%d) -- refusing rather than silently picking one (doc 53 S11.4)"),
 				*TakePath, Take->GetTakeShotStartFrame(), *Shot->ShotName.ToString(), Shot->ShotStartFrame.Value);
 			return false;
+		}
+
+		// Doc 92 P2: a Play preview of this character is an EXPLICIT payload in the stage's session layer, which outranks the lay this
+		// writes - left in place, the character would keep playing the preview over the take just activated (and Python's is_active,
+		// read from the used layers, would not see the recording). Dropped first (at once - the bake's commit and the console run with no
+		// transaction open; inside one it is deferred until it closes).
+		if (UTheatreGenAnimBaker* Baker = GEditor ? GEditor->GetEditorSubsystem<UTheatreGenAnimBaker>() : nullptr)
+		{
+			Baker->DiscardRoutePreviewsForPrim(CharacterPrimPath, FString::Printf(TEXT("a recorded take (%s) is being activated on the character"), *TakePath));
 		}
 
 		return TheatreCharacterActivation::ActivateArtifact(Shot, TakePath, CharacterPrimPath, ArtifactPath,
@@ -827,7 +919,7 @@ namespace TheatreRoute
 		TEXT("Lists the current shot's projected Route takes (state, body, slot, sections, choreoGRAPH-owned)."),
 		FConsoleCommandWithArgsDelegate::CreateStatic(&ListCommand));
 	static FAutoConsoleCommand GRouteActivateCmd(TEXT("Theatre.Route.Take.Activate"),
-		TEXT("Theatre.Route.Take.Activate <take_path>: D8-activates a baked Character Route take (refused with a reason if never baked / not FRESH)."),
+		TEXT("Theatre.Route.Take.Activate <take_path>: D8-activates a baked Character Route take (refused with a reason if never baked / not FRESH or SOLVER_DRIFT)."),
 		FConsoleCommandWithArgsDelegate::CreateStatic(&ActivateCommand));
 	static FAutoConsoleCommand GRouteRefreshCmd(TEXT("Theatre.Route.Take.Refresh"),
 		TEXT("Re-reads querylib.get_shot_direction and rebuilds the current shot's Route take projection."),

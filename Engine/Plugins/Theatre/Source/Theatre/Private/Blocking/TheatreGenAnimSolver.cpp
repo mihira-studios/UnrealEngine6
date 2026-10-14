@@ -8,6 +8,12 @@ namespace TheatreGenAnimSolver
 	{
 		constexpr double KTinySpeedCmS = 1.0;
 
+		/** A traversal-piece leg whose authored time would need a walk cruise above this multiple of the FASTEST gait's
+		 *  (Rows[2], sprint) natural cruise walks at its natural pace instead and arrives late. The sprint band has no top edge
+		 *  in FGaitTable, so the solver's own "too fast" line stands in for it: the same 1.4x nominal that SolveOneLeg's
+		 *  feasibility check calls "feet will slide". (The 4x-sprint UpperBoundCmS is only a search bracket, never a speed.) */
+		constexpr double KPieceMaxCruiseOverSprintNominal = 1.4;
+
 		/**
 		 *  Turn angle (radians, 0..PI) at interior point I. Mirrors
 		 *  TheatreNavCornerRounding::(anonymous)::TurnAt exactly (same dot-product formula) — duplicated
@@ -193,6 +199,162 @@ namespace TheatreGenAnimSolver
 			}
 			return C;
 		}
+
+		/** One walked span of a traversal-piece leg (pathed indices From -> To). It starts from the leg's carry-in or from a clip's
+		 *  exit speed, and ends at a clip's entry speed or at this leg's mark (0 for a STOP / GOAL, the cruise for a PASS). */
+		struct FPieceWalk
+		{
+			int32 From = 0;
+			int32 To = 0;
+			bool bFromCarry = false;
+			double StartCmS = 0.0;
+			bool bToMark = false;
+			double EndCmS = 0.0;
+			double StraightCm = 0.0;
+		};
+
+		/**
+		 *  How the traversal pieces cut ONE leg (built once from FSolveParams::TraversalPieces, never changes across passes):
+		 *  [head: the rest of a clip that took off on the previous leg and straddles the previous mark]
+		 *  [approach walk -> take-off of the piece that takes off on this leg] [that clip: all of it, or up to the crossing of
+		 *  this leg's mark when it straddles that mark] [exit walk -> this leg's mark, unless the leg ends inside a clip].
+		 *  ClipSec is the total clip time inside this leg - fixed, whatever the cruise.
+		 */
+		struct FPieceLegPlan
+		{
+			bool bActive = false;
+			int32 HeadPiece = INDEX_NONE;
+			int32 TakeOffPiece = INDEX_NONE;
+			bool bStartsInsideClip = false;
+			bool bEndsInsideClip = false;
+			bool bHasApproach = false;
+			bool bHasExit = false;
+			FPieceWalk Approach;
+			FPieceWalk Exit;
+			double HeadClipSec = 0.0;
+			double ClipSec = 0.0;
+			double UnwalkedStraightCm = 0.0;
+		};
+
+		/**
+		 *  The WALKED time of a traversal-piece leg at cruise C (the caller adds Plan.ClipSec): each walk is the trapezoid
+		 *  between its boundary speeds at C with the same ramps, every boundary capped at C the way SolveOneLeg caps a carry-in.
+		 *  OutLastPeakCmS = the exit walk's end speed (the leg's carry-out), or the approach's when the leg ends inside a clip.
+		 */
+		double PieceLegWalkTimeSec(
+			const FPieceLegPlan& Plan, double ApproachCm, double ExitCm, double CarryIn, bool bEndsAtRest, double C,
+			double Au, double Ad, double& OutApproachSec, double& OutExitSec, double& OutLastPeakCmS)
+		{
+			auto Walk = [&](const FPieceWalk& W, double LengthCm, double& OutPeak)
+			{
+				const double V0 = W.bFromCarry ? CarryIn : W.StartCmS;
+				const double V1 = W.bToMark ? (bEndsAtRest ? 0.0 : C) : W.EndCmS;
+				return SolveTrapezoidTimeSec(LengthCm, FMath::Min(V0, C), FMath::Min(V1, C), C, Au, Ad, OutPeak);
+			};
+			OutApproachSec = 0.0;
+			OutExitSec = 0.0;
+			OutLastPeakCmS = 0.0;
+			if (Plan.bHasApproach)
+			{
+				OutApproachSec = Walk(Plan.Approach, ApproachCm, OutLastPeakCmS);
+			}
+			if (Plan.bHasExit)
+			{
+				OutExitSec = Walk(Plan.Exit, ExitCm, OutLastPeakCmS);
+			}
+			return OutApproachSec + OutExitSec;
+		}
+
+		/** The slowest cruise a piece leg may walk at: a walk must still reach a clip's entry speed, and (as for every leg) a
+		 *  walk starting from the carry-in never models a decel into its own cruise. */
+		double PieceLegCruiseFloorCmS(const FPieceLegPlan& Plan, double CarryIn)
+		{
+			double Floor = KTinySpeedCmS;
+			if (Plan.bHasApproach)
+			{
+				Floor = FMath::Max(Floor, Plan.Approach.EndCmS);
+				if (Plan.Approach.bFromCarry)
+				{
+					Floor = FMath::Max(Floor, CarryIn);
+				}
+			}
+			if (Plan.bHasExit && Plan.Exit.bFromCarry)
+			{
+				Floor = FMath::Max(Floor, CarryIn);
+			}
+			return Floor;
+		}
+
+		/**
+		 *  The cruise C whose walked time (PieceLegWalkTimeSec) equals InTargetWalkSec = authored travel - Plan.ClipSec. Same
+		 *  bracket-then-bisect shape as the two bisections above, floored at PieceLegCruiseFloorCmS: a target that needs a
+		 *  slower walk than that is out of reach (arrives early). The caller never asks for a negative target (the clip alone
+		 *  outlasting the authored time walks at the natural pace instead - see SolveOneLeg).
+		 */
+		double BisectCruiseForPieceLeg(
+			const FPieceLegPlan& Plan, double ApproachCm, double ExitCm, double CarryIn, bool bEndsAtRest, double InTargetWalkSec,
+			double Au, double Ad, double UpperBound, double Tol, int32 MaxIter, bool& OutConverged)
+		{
+			OutConverged = false;
+			auto TimeAt = [&](double C)
+			{
+				double ApproachSec = 0.0, ExitSec = 0.0, Peak = 0.0;
+				return PieceLegWalkTimeSec(Plan, ApproachCm, ExitCm, CarryIn, bEndsAtRest, C, Au, Ad, ApproachSec, ExitSec, Peak);
+			};
+
+			double Lo = PieceLegCruiseFloorCmS(Plan, CarryIn);
+			double Hi = FMath::Max(Lo + 1.0, UpperBound);
+			const double TimeAtLo = TimeAt(Lo);
+			const double TimeAtHi = TimeAt(Hi);
+
+			// Unlike the two plain bisections, an end of the bracket that already meets the target counts: a piece leg can have
+			// no walk at all (take-off on the previous mark, landing on this one), and then TimeAt is 0 for every C.
+			if (FMath::Abs(TimeAtLo - InTargetWalkSec) <= Tol)
+			{
+				OutConverged = true;
+				return Lo;
+			}
+			if (InTargetWalkSec >= TimeAtLo)
+			{
+				return Lo;
+			}
+			if (InTargetWalkSec <= TimeAtHi)
+			{
+				OutConverged = FMath::Abs(TimeAtHi - InTargetWalkSec) <= Tol;
+				return Hi;
+			}
+
+			double C = 0.5 * (Lo + Hi);
+			for (int32 Iter = 0; Iter < MaxIter; ++Iter)
+			{
+				C = 0.5 * (Lo + Hi);
+				const double T = TimeAt(C);
+				if (FMath::Abs(T - InTargetWalkSec) <= Tol)
+				{
+					OutConverged = true;
+					return C;
+				}
+				if (T > InTargetWalkSec)
+				{
+					Lo = C;
+				}
+				else
+				{
+					Hi = C;
+				}
+			}
+			return C;
+		}
+
+		/** Can a walk of InLengthCm get from InFromCmS to InToCmS with these ramps? (The trapezoid helper silently falls back
+		 *  to a one-phase profile when it cannot - right for its time, wrong to report as "arrived at the clip's speed".) */
+		bool CanReachSpeed(double InLengthCm, double InFromCmS, double InToCmS, double Au, double Ad)
+		{
+			const double Need = (InToCmS >= InFromCmS)
+				? (InToCmS * InToCmS - InFromCmS * InFromCmS) / (2.0 * FMath::Max(1.0, Au))
+				: (InFromCmS * InFromCmS - InToCmS * InToCmS) / (2.0 * FMath::Max(1.0, Ad));
+			return Need <= InLengthCm + 0.5; // half a cm: fp slack, far under anything visible
+		}
 	}
 
 	const TCHAR* LexToString(EMarkKind InKind)
@@ -353,10 +515,144 @@ namespace TheatreGenAnimSolver
 			Result.Warnings.Add(TEXT("Solve: the last mark must land on the last pathed point."));
 			return Result;
 		}
+		// Only when the moving-start option is on (the default 0 skips this whole block, so a standing start is untouched).
+		if (InParams.Leg1StartSpeedCmS != 0.0)
+		{
+			if (!FMath::IsFinite(InParams.Leg1StartSpeedCmS) || InParams.Leg1StartSpeedCmS < 0.0)
+			{
+				Result.Warnings.Add(FString::Printf(TEXT("Solve: leg 1's start speed must be a finite speed >= 0 cm/s (got %f)."), InParams.Leg1StartSpeedCmS));
+				return Result;
+			}
+			if (InMarks[0].HoldSeconds > 0.0 || !FMath::IsNearlyZero(InMarks[0].TurnDeltaDeg))
+			{
+				Result.Warnings.Add(FString::Printf(
+					TEXT("Solve: leg 1 cannot start already moving (%.0f cm/s) when START has a hold (%.2fs) or a turn (%.1fdeg) - a moving start passes START without stopping."),
+					InParams.Leg1StartSpeedCmS, InMarks[0].HoldSeconds, InMarks[0].TurnDeltaDeg));
+				return Result;
+			}
+		}
 
 		const int32 NumMarks = InMarks.Num();
 		const int32 LastMark = NumMarks - 1;
 		const int32 NumPoints = InPathedPoints.Num();
+
+		// ---- Traversal pieces (doc 89a X3). TakeOffPieceOfLeg[i] = the piece whose take-off is on leg i; HeadPieceOfLeg[i] = the
+		// STRADDLING piece that took off on leg i-1 and lands on leg i. Both index InParams.TraversalPieces or are INDEX_NONE.
+		// With the list empty (the default) every entry stays INDEX_NONE and nothing below takes a piece branch.
+		TArray<int32> TakeOffPieceOfLeg;
+		TakeOffPieceOfLeg.Init(INDEX_NONE, NumMarks);
+		TArray<int32> HeadPieceOfLeg;
+		HeadPieceOfLeg.Init(INDEX_NONE, NumMarks);
+		const bool bHavePieces = InParams.TraversalPieces.Num() > 0;
+		for (int32 N = 0; N < InParams.TraversalPieces.Num(); ++N)
+		{
+			const FTraversalPieceInput& Piece = InParams.TraversalPieces[N];
+			const int32 LastTakeOffLeg = Piece.bStraddlesMark ? LastMark - 1 : LastMark;
+			if (Piece.ToMarkIndex < 1 || Piece.ToMarkIndex > LastTakeOffLeg)
+			{
+				Result.Warnings.Add(FString::Printf(TEXT("Solve: traversal piece %d takes off on leg %d - %s run 1 .. %d."), N, Piece.ToMarkIndex,
+					Piece.bStraddlesMark ? TEXT("a piece straddling a mark needs a leg after it; its take-off legs") : TEXT("legs"), LastTakeOffLeg));
+				return Result;
+			}
+			if (TakeOffPieceOfLeg[Piece.ToMarkIndex] != INDEX_NONE)
+			{
+				Result.Warnings.Add(FString::Printf(TEXT("Solve: leg %d carries two traversal take-offs (pieces %d and %d) - at most one per leg."),
+					Piece.ToMarkIndex, TakeOffPieceOfLeg[Piece.ToMarkIndex], N));
+				return Result;
+			}
+			const int32 LegFirst = InMarkWaypointIndex[Piece.ToMarkIndex - 1];
+			const int32 MarkPoint = InMarkWaypointIndex[Piece.ToMarkIndex];
+			if (!Piece.bStraddlesMark)
+			{
+				if (Piece.TakeOffWaypointIndex < LegFirst || Piece.TakeOffWaypointIndex >= Piece.LandingWaypointIndex
+					|| Piece.LandingWaypointIndex > MarkPoint)
+				{
+					Result.Warnings.Add(FString::Printf(
+						TEXT("Solve: traversal piece %d on leg %d: take-off point %d / landing point %d must satisfy %d <= take-off < landing <= %d."),
+						N, Piece.ToMarkIndex, Piece.TakeOffWaypointIndex, Piece.LandingWaypointIndex, LegFirst, MarkPoint));
+					return Result;
+				}
+			}
+			else
+			{
+				const int32 NextMarkPoint = InMarkWaypointIndex[Piece.ToMarkIndex + 1];
+				if (Piece.TakeOffWaypointIndex < LegFirst || Piece.TakeOffWaypointIndex >= MarkPoint
+					|| Piece.LandingWaypointIndex <= MarkPoint || Piece.LandingWaypointIndex > NextMarkPoint)
+				{
+					Result.Warnings.Add(FString::Printf(
+						TEXT("Solve: traversal piece %d straddling mark %d: take-off point %d / landing point %d must satisfy %d <= take-off < %d (the mark) < landing <= %d."),
+						N, Piece.ToMarkIndex, Piece.TakeOffWaypointIndex, Piece.LandingWaypointIndex, LegFirst, MarkPoint, NextMarkPoint));
+					return Result;
+				}
+				const FMarkInput& Straddled = InMarks[Piece.ToMarkIndex];
+				if (ClassifyMarkKind(Piece.ToMarkIndex, LastMark, Straddled.HoldSeconds, Straddled.TurnDeltaDeg) != EMarkKind::Pass)
+				{
+					Result.Warnings.Add(FString::Printf(
+						TEXT("Solve: traversal piece %d straddles mark %d, which has a hold (%.2fs) or a turn (%.1fdeg) - a mark passed by a clip must be a pass-through mark."),
+						N, Piece.ToMarkIndex, Straddled.HoldSeconds, Straddled.TurnDeltaDeg));
+					return Result;
+				}
+			}
+			if (!FMath::IsFinite(Piece.SecondsToHandBack) || Piece.SecondsToHandBack <= 0.0
+				|| !FMath::IsFinite(Piece.EntrySpeedCmS) || Piece.EntrySpeedCmS < 0.0
+				|| !FMath::IsFinite(Piece.ExitSpeedCmS) || Piece.ExitSpeedCmS < 0.0
+				|| !FMath::IsFinite(Piece.SecondsToLedge) || Piece.SecondsToLedge < 0.0
+				|| Piece.SecondsToLedge > Piece.SecondsToHandBack)
+			{
+				Result.Warnings.Add(FString::Printf(
+					TEXT("Solve: traversal piece %d on leg %d: SecondsToHandBack must be > 0, both speeds finite and >= 0 cm/s, and SecondsToLedge within 0 .. SecondsToHandBack (got %f s, entry %f, exit %f, to ledge %f s)."),
+					N, Piece.ToMarkIndex, Piece.SecondsToHandBack, Piece.EntrySpeedCmS, Piece.ExitSpeedCmS, Piece.SecondsToLedge));
+				return Result;
+			}
+			TakeOffPieceOfLeg[Piece.ToMarkIndex] = N;
+			if (Piece.bStraddlesMark)
+			{
+				HeadPieceOfLeg[Piece.ToMarkIndex + 1] = N;
+			}
+		}
+		// A straddling piece's landing and the next piece's take-off share a leg: the take-off may not come before the landing.
+		for (int32 I = 1; I < NumMarks; ++I)
+		{
+			if (HeadPieceOfLeg[I] != INDEX_NONE && TakeOffPieceOfLeg[I] != INDEX_NONE)
+			{
+				const FTraversalPieceInput& Head = InParams.TraversalPieces[HeadPieceOfLeg[I]];
+				const FTraversalPieceInput& Next = InParams.TraversalPieces[TakeOffPieceOfLeg[I]];
+				if (Next.TakeOffWaypointIndex < Head.LandingWaypointIndex)
+				{
+					Result.Warnings.Add(FString::Printf(
+						TEXT("Solve: on leg %d, piece %d takes off (point %d) before piece %d has landed (point %d)."),
+						I, TakeOffPieceOfLeg[I], Next.TakeOffWaypointIndex, HeadPieceOfLeg[I], Head.LandingWaypointIndex));
+					return Result;
+				}
+			}
+		}
+
+		// Take-off, landing and every pathed point between them stay SHARP: their walkable-radius limit is forced to 0, which
+		// both the radius prediction (SelectCornerRadiusCm) and the real RoundCorners read as "cannot be rounded". Built only
+		// with pieces - otherwise EffectiveMaxRadiiCm IS the caller's view, so a no-piece solve reads exactly what it always did.
+		TArray<float> PieceMaxRadiiCm;
+		TConstArrayView<float> EffectiveMaxRadiiCm = InMaxWalkableRadiusCm;
+		// (A wrong-sized caller array is left alone: RoundCorners then skips rounding altogether and logs why - sharp everywhere.)
+		if (bHavePieces && (InMaxWalkableRadiusCm.Num() == NumPoints || InMaxWalkableRadiusCm.Num() == 0))
+		{
+			if (InMaxWalkableRadiusCm.Num() == NumPoints)
+			{
+				PieceMaxRadiiCm = TArray<float>(InMaxWalkableRadiusCm.GetData(), InMaxWalkableRadiusCm.Num());
+			}
+			else
+			{
+				// No navmesh limit supplied (a test vouching for the space): "no limit" everywhere but the pieces.
+				PieceMaxRadiiCm.Init(TNumericLimits<float>::Max(), NumPoints);
+			}
+			for (const FTraversalPieceInput& Piece : InParams.TraversalPieces)
+			{
+				for (int32 K = Piece.TakeOffWaypointIndex; K <= Piece.LandingWaypointIndex; ++K)
+				{
+					PieceMaxRadiiCm[K] = 0.0f;
+				}
+			}
+			EffectiveMaxRadiiCm = PieceMaxRadiiCm;
+		}
 
 		// ---- Per-mark kind + FTheatreNavAction, sized to the PATHED polyline (RoundCorners needs one
 		// action per point; every non-mark point — a navmesh-invented corner — gets the default no-op,
@@ -396,14 +692,107 @@ namespace TheatreGenAnimSolver
 			StraightLengthCm[I] = Length;
 		}
 
+		// ---- How the pieces cut each leg (FPieceLegPlan): built once, read by every pass. Only legs a piece touches are active.
+		auto PathedLengthCm = [&InPathedPoints](int32 From, int32 To)
+		{
+			double Length = 0.0;
+			for (int32 K = From; K < To; ++K)
+			{
+				Length += FVector::Dist(InPathedPoints[K], InPathedPoints[K + 1]);
+			}
+			return Length;
+		};
+		TArray<FPieceLegPlan> LegPlans;
+		LegPlans.SetNum(NumMarks); // index 0 unused, mirrors StraightLengthCm
+		for (int32 I = 1; I < NumMarks; ++I)
+		{
+			if (HeadPieceOfLeg[I] == INDEX_NONE && TakeOffPieceOfLeg[I] == INDEX_NONE)
+			{
+				continue;
+			}
+			FPieceLegPlan& Plan = LegPlans[I];
+			Plan.bActive = true;
+			Plan.HeadPiece = HeadPieceOfLeg[I];
+			Plan.TakeOffPiece = TakeOffPieceOfLeg[I];
+
+			// Walk the leg in order: where the next walk starts, and at what speed.
+			int32 Cursor = InMarkWaypointIndex[I - 1];
+			bool bCursorIsCarry = true;
+			double CursorCmS = 0.0;
+			if (Plan.HeadPiece != INDEX_NONE)
+			{
+				// The rest of a clip that crossed mark I-1: from the crossing to RECLAIM at its landing.
+				const FTraversalPieceInput& Head = InParams.TraversalPieces[Plan.HeadPiece];
+				Plan.bStartsInsideClip = true;
+				Plan.HeadClipSec = Head.SecondsToHandBack - Head.SecondsToLedge;
+				Plan.ClipSec += Plan.HeadClipSec;
+				Cursor = Head.LandingWaypointIndex;
+				bCursorIsCarry = false;
+				CursorCmS = Head.ExitSpeedCmS;
+			}
+			if (Plan.TakeOffPiece != INDEX_NONE)
+			{
+				const FTraversalPieceInput& Piece = InParams.TraversalPieces[Plan.TakeOffPiece];
+				Plan.bHasApproach = true;
+				Plan.Approach.From = Cursor;
+				Plan.Approach.To = Piece.TakeOffWaypointIndex;
+				Plan.Approach.bFromCarry = bCursorIsCarry;
+				Plan.Approach.StartCmS = CursorCmS;
+				Plan.Approach.bToMark = false;
+				Plan.Approach.EndCmS = Piece.EntrySpeedCmS;
+				if (Piece.bStraddlesMark)
+				{
+					// The clip is still running when the leg ends: mark I is crossed SecondsToLedge after the take-off.
+					Plan.ClipSec += Piece.SecondsToLedge;
+					Plan.bEndsInsideClip = true;
+				}
+				else
+				{
+					Plan.ClipSec += Piece.SecondsToHandBack;
+					Cursor = Piece.LandingWaypointIndex;
+					bCursorIsCarry = false;
+					CursorCmS = Piece.ExitSpeedCmS;
+				}
+			}
+			if (!Plan.bEndsInsideClip)
+			{
+				Plan.bHasExit = true;
+				Plan.Exit.From = Cursor;
+				Plan.Exit.To = InMarkWaypointIndex[I];
+				Plan.Exit.bFromCarry = bCursorIsCarry;
+				Plan.Exit.StartCmS = CursorCmS;
+				Plan.Exit.bToMark = true;
+			}
+			double Walked = 0.0;
+			if (Plan.bHasApproach)
+			{
+				Plan.Approach.StraightCm = PathedLengthCm(Plan.Approach.From, Plan.Approach.To);
+				Walked += Plan.Approach.StraightCm;
+			}
+			if (Plan.bHasExit)
+			{
+				Plan.Exit.StraightCm = PathedLengthCm(Plan.Exit.From, Plan.Exit.To);
+				Walked += Plan.Exit.StraightCm;
+			}
+			// The pathed distance the clips cover inside this leg - diagnostic only (the clip moves the root, not the driver).
+			Plan.UnwalkedStraightCm = FMath::Max(0.0, StraightLengthCm[I] - Walked);
+		}
+
 		Result.Legs.SetNum(NumMarks); // index 0 unused, mirrors StraightLengthCm
 
 		// ---- ONE leg solve, given this leg's LENGTH (straight on pass 0, rounded thereafter) and the
 		// PREVIOUS leg's actually-achieved end speed as carry-in. Sequential in mark order — no circular
 		// dependency here; the only circularity in this function is radius <-> length <-> cruise for a
 		// SINGLE leg across fixed-point passes, handled by the caller re-invoking this per leg.
-		auto SolveOneLeg = [&](int32 LegIndex, double LengthCm, double CarryInCmS) -> FLegResult
+		//
+		// ApproachCm / ExitCm are read only for a leg a traversal piece touches (its approach / exit walks, straight or rounded
+		// like LengthCm, which is then the walks + the pathed distance the clips cover); every other leg ignores them and is
+		// solved exactly as before. A leg that starts inside a straddling clip has no carry-in: it starts at the clip's exit.
+		auto SolveOneLeg = [&](int32 LegIndex, double LengthCm, double InCarryInCmS, double ApproachCm, double ExitCm) -> FLegResult
 		{
+			const FPieceLegPlan* Plan = LegPlans[LegIndex].bActive ? &LegPlans[LegIndex] : nullptr;
+			const double CarryInCmS = (Plan && Plan->bStartsInsideClip) ? 0.0 : InCarryInCmS;
+
 			FLegResult Leg;
 			Leg.FromMarkIndex = LegIndex - 1;
 			Leg.ToMarkIndex = LegIndex;
@@ -428,6 +817,23 @@ namespace TheatreGenAnimSolver
 
 			const double UpperBoundCmS = 4.0 * InParams.Gaits.Rows[2].NominalCruiseCmS;
 
+			// Traversal-piece legs only: can ANY walk meet the authored time? Measured with the fastest gait's ramps (the most
+			// any gait could do); if the cruise it needs is above sprint's natural pace x1.4 - which includes the clip time alone
+			// filling the authored time, where it needs the search ceiling - no pace fixes it: walk at the natural pace, arrive
+			// late (flagged and warned below). Never evaluated for a leg without a piece.
+			const double PieceMaxCruiseCmS = KPieceMaxCruiseOverSprintNominal * InParams.Gaits.Rows[2].NominalCruiseCmS;
+			double PieceNeededCruiseCmS = 0.0;
+			bool bPieceTimeUnreachable = false;
+			if (Plan && bAuthoredTravel)
+			{
+				bool bConvergedUnused = false;
+				PieceNeededCruiseCmS = BisectCruiseForPieceLeg(
+					*Plan, ApproachCm, ExitCm, CarryInCmS, bEndsAtRest, ToMark.TravelSeconds - Plan->ClipSec,
+					InParams.Gaits.Rows[2].StartAccelCmS2, InParams.Gaits.Rows[2].StopDecelCmS2, UpperBoundCmS,
+					InParams.TravelSolveToleranceSec, InParams.MaxTravelSolveIterations, bConvergedUnused);
+				bPieceTimeUnreachable = ToMark.TravelSeconds <= Plan->ClipSec || PieceNeededCruiseCmS > PieceMaxCruiseCmS;
+			}
+
 			auto SolveAtGait = [&](int32 GaitIndex, double& OutV0, bool& OutClamped) -> double
 			{
 				const FGaitRow& Row = InParams.Gaits.Rows[GaitIndex];
@@ -441,6 +847,35 @@ namespace TheatreGenAnimSolver
 					CruiseCmS = Row.NominalCruiseCmS;
 					OutV0 = CarryInCmS;
 					OutClamped = CarryInCmS > CruiseCmS + KINDA_SMALL_NUMBER;
+					return CruiseCmS;
+				}
+				else if (bPieceTimeUnreachable)
+				{
+					// No walk can meet the authored travel around this leg's clip time (see bPieceTimeUnreachable): walk at the
+					// gait's natural pace (never a sprint-plus speed) and let the timing block below flag the lateness.
+					CruiseCmS = Row.NominalCruiseCmS;
+					OutV0 = CarryInCmS;
+					OutClamped = CarryInCmS > CruiseCmS + KINDA_SMALL_NUMBER;
+					return CruiseCmS;
+				}
+				else if (Plan)
+				{
+					// Traversal piece(s): the leg's walks share one cruise and must fill the authored time minus the clip time.
+					const double V0Raw = CarryInCmS;
+					OutV0 = V0Raw;
+					bool bConverged = false;
+					CruiseCmS = BisectCruiseForPieceLeg(
+						*Plan, ApproachCm, ExitCm, V0Raw, bEndsAtRest, ToMark.TravelSeconds - Plan->ClipSec,
+						Row.StartAccelCmS2, Row.StopDecelCmS2, UpperBoundCmS, InParams.TravelSolveToleranceSec,
+						InParams.MaxTravelSolveIterations, bConverged);
+					OutClamped = V0Raw > CruiseCmS + KINDA_SMALL_NUMBER;
+					if (!bConverged)
+					{
+						Leg.bInfeasible = true;
+						Leg.Warnings.Add(FString::Printf(
+							TEXT("leg %d: authored travel %.3fs could not be matched exactly around its %.3fs of traversal clip (search bracket [%.0f, %.0f] cm/s) — using %.1f cm/s"),
+							LegIndex, ToMark.TravelSeconds, Plan->ClipSec, PieceLegCruiseFloorCmS(*Plan, V0Raw), UpperBoundCmS, CruiseCmS));
+					}
 					return CruiseCmS;
 				}
 				else if (bEndsAtRest)
@@ -504,6 +939,17 @@ namespace TheatreGenAnimSolver
 					return Row.NominalCruiseCmS;
 				}
 				bool bConvergedUnused = false;
+				if (bPieceTimeUnreachable)
+				{
+					return Row.NominalCruiseCmS; // same rule as SolveAtGait: unreachable around the clip -> natural pace
+				}
+				if (Plan)
+				{
+					return BisectCruiseForPieceLeg(
+						*Plan, ApproachCm, ExitCm, CarryInCmS, bEndsAtRest, ToMark.TravelSeconds - Plan->ClipSec,
+						Row.StartAccelCmS2, Row.StopDecelCmS2, UpperBoundCmS, InParams.TravelSolveToleranceSec,
+						InParams.MaxTravelSolveIterations, bConvergedUnused);
+				}
 				if (bEndsAtRest)
 				{
 					return BisectCruiseForFixedV1(
@@ -661,7 +1107,15 @@ namespace TheatreGenAnimSolver
 			Leg.GaitIndex = GaitIndex;
 			Leg.CruiseCmS = CruiseCmS;
 			Leg.bCarryInClamped = bClamped;
-			if (bClamped)
+			// Leg 1's carry-in is the moving-start speed (FSolveParams::Leg1StartSpeedCmS); with the option off it is 0, which can never
+			// clamp, so the PASS carry-in warning below is unchanged for every standing start. Leg 1 gets its own wording.
+			if (bClamped && LegIndex == 1)
+			{
+				Leg.Warnings.Add(FString::Printf(
+					TEXT("leg 1: the moving start (%.0f cm/s at START) exceeds this leg's cruise (%.0f cm/s) - modelled as crossing START at the slower speed"),
+					V0Used, CruiseCmS));
+			}
+			else if (bClamped)
 			{
 				Leg.Warnings.Add(FString::Printf(
 					TEXT("leg %d: carry-in from the previous leg (%.0f cm/s) exceeds this leg's cruise (%.0f cm/s) — modelled as departing at the slower speed; a decel-into-corner ramp is not modelled by this solver"),
@@ -671,15 +1125,130 @@ namespace TheatreGenAnimSolver
 			const double V1Target = bEndsAtRest ? 0.0 : CruiseCmS;
 			double PeakReached = 0.0;
 			const double V0Final = FMath::Min(V0Used, CruiseCmS);
-			const double TimeSec = SolveTrapezoidTimeSec(
-				LengthCm, V0Final, V1Target, CruiseCmS, InParams.Gaits.Rows[GaitIndex].StartAccelCmS2,
-				InParams.Gaits.Rows[GaitIndex].StopDecelCmS2, PeakReached);
+			double TimeSec = 0.0;
+			if (!Plan)
+			{
+				TimeSec = SolveTrapezoidTimeSec(
+					LengthCm, V0Final, V1Target, CruiseCmS, InParams.Gaits.Rows[GaitIndex].StartAccelCmS2,
+					InParams.Gaits.Rows[GaitIndex].StopDecelCmS2, PeakReached);
+			}
+			else
+			{
+				// [head clip] [approach walk] [clip] [exit walk]. PeakReached is the last walk's end speed - the exit walk's, the
+				// leg's carry-out to a PASS mark (unread when the leg ends inside a clip: the next leg starts at that clip's exit).
+				const double Au = InParams.Gaits.Rows[GaitIndex].StartAccelCmS2;
+				const double Ad = InParams.Gaits.Rows[GaitIndex].StopDecelCmS2;
+				Leg.bHasTraversalPiece = true;
+				Leg.bStartsInsideClip = Plan->bStartsInsideClip;
+				Leg.bEndsInsideClip = Plan->bEndsInsideClip;
+				Leg.ApproachLengthCm = ApproachCm;
+				Leg.PieceLengthCm = FMath::Max(0.0, LengthCm - ApproachCm - ExitCm);
+				Leg.ExitLengthCm = ExitCm;
+				Leg.HeadClipSec = Plan->HeadClipSec;
+				Leg.PieceSec = Plan->ClipSec;
+				PieceLegWalkTimeSec(*Plan, ApproachCm, ExitCm, V0Final, bEndsAtRest, CruiseCmS, Au, Ad, Leg.ApproachSec, Leg.ExitSec, PeakReached);
+				TimeSec = Leg.ApproachSec + Leg.PieceSec + Leg.ExitSec;
+
+				auto NameOf = [](const FTraversalPieceInput& InPiece) -> FString
+				{
+					return InPiece.Label.IsEmpty() ? FString(TEXT("traversal clip")) : InPiece.Label;
+				};
+				if (bPieceTimeUnreachable)
+				{
+					Leg.bInfeasible = true;
+					if (ToMark.TravelSeconds <= Plan->ClipSec)
+					{
+						Leg.Warnings.Add(FString::Printf(
+							TEXT("leg %d: its %.3fs of traversal clip alone fills the authored travel %.3fs - walking at the natural pace, arrives %.3fs late"),
+							LegIndex, Plan->ClipSec, ToMark.TravelSeconds, TimeSec - ToMark.TravelSeconds));
+					}
+					else
+					{
+						Leg.Warnings.Add(FString::Printf(
+							TEXT("leg %d: the authored travel %.3fs around its %.3fs of traversal clip would need a walk faster than %.0f cm/s (sprint's natural pace x%.1f) - walking at the natural pace, arrives %.3fs late"),
+							LegIndex, ToMark.TravelSeconds, Plan->ClipSec, PieceMaxCruiseCmS, KPieceMaxCruiseOverSprintNominal,
+							TimeSec - ToMark.TravelSeconds));
+					}
+				}
+				else if (bAuthoredTravel && TimeSec < ToMark.TravelSeconds - InParams.TravelSolveToleranceSec)
+				{
+					Leg.bInfeasible = true;
+					Leg.Warnings.Add(FString::Printf(
+						TEXT("leg %d: the authored travel %.3fs needs a walk slower than %.0f cm/s (a clip's entry speed or the carry-in) - arrives %.3fs early"),
+						LegIndex, ToMark.TravelSeconds, PieceLegCruiseFloorCmS(*Plan, V0Final), ToMark.TravelSeconds - TimeSec));
+				}
+				if (Plan->bHasApproach)
+				{
+					const FTraversalPieceInput& Piece = InParams.TraversalPieces[Plan->TakeOffPiece];
+					const double ApproachStart = Plan->Approach.bFromCarry ? V0Final : FMath::Min(Plan->Approach.StartCmS, CruiseCmS);
+					Leg.TakeOffSpeedCmS = FMath::Min(Piece.EntrySpeedCmS, CruiseCmS);
+					// 2026-10-13 (sc_02 mantle): the APPROACH <-> CLIP rule's input, set whatever the warnings below say - the walk cannot
+					// ACCELERATE from its start (rest after a stop / START, or a pass's carry-in) to the take-off speed in the walked
+					// approach. Decelerating onto a slower entry is not this case (a standing clip would only make it worse).
+					if (Leg.TakeOffSpeedCmS > ApproachStart + KINDA_SMALL_NUMBER && !CanReachSpeed(ApproachCm, ApproachStart, Leg.TakeOffSpeedCmS, Au, Ad))
+					{
+						Leg.TakeOffShortOfEntryPiece = Plan->TakeOffPiece;
+					}
+					if (Piece.EntrySpeedCmS > CruiseCmS + KINDA_SMALL_NUMBER)
+					{
+						Leg.bInfeasible = true;
+						Leg.Warnings.Add(FString::Printf(
+							TEXT("leg %d: the %s enters at %.0f cm/s, faster than this leg's cruise (%.0f cm/s) - modelled as taking off at the slower speed; the clip starts slower than it was cut for"),
+							LegIndex, *NameOf(Piece), Piece.EntrySpeedCmS, CruiseCmS));
+					}
+					else if (!CanReachSpeed(ApproachCm, ApproachStart, Leg.TakeOffSpeedCmS, Au, Ad))
+					{
+						Leg.bInfeasible = true;
+						Leg.Warnings.Add(FString::Printf(
+							TEXT("leg %d: the %.0fcm walk to the take-off is too short to go from %.0f to the %s's entry speed %.0f cm/s"),
+							LegIndex, ApproachCm, ApproachStart, *NameOf(Piece), Leg.TakeOffSpeedCmS));
+					}
+				}
+				if (Plan->bHasExit && !Plan->Exit.bFromCarry)
+				{
+					Leg.LandingSpeedCmS = FMath::Min(Plan->Exit.StartCmS, CruiseCmS);
+					if (Plan->Exit.StartCmS > CruiseCmS + KINDA_SMALL_NUMBER)
+					{
+						// The carry-in clamp's own simplification, one boundary further on - warned the same way, not flagged.
+						Leg.Warnings.Add(FString::Printf(
+							TEXT("leg %d: the traversal clip lands at %.0f cm/s, faster than this leg's cruise (%.0f cm/s) - modelled as leaving the landing at the slower speed"),
+							LegIndex, Plan->Exit.StartCmS, CruiseCmS));
+					}
+					// No exit walk at all (the landing IS the mark: a mantle / climb landing at or past it, lead ruling 2026-10-13 - or within
+					// 1 cm of it, as before): the mark is arrived at the hand-back, where the clip leaves the character standing; there is no
+					// walk to stop, so there is nothing infeasible to warn about.
+					const bool bLandingIsMark = Plan->Exit.From == Plan->Exit.To;
+					if (bEndsAtRest && !bLandingIsMark && !CanReachSpeed(ExitCm, Leg.LandingSpeedCmS, 0.0, Au, Ad))
+					{
+						Leg.bInfeasible = true;
+						Leg.Warnings.Add(FString::Printf(
+							TEXT("leg %d: the %.0fcm walk from the landing is too short to stop from %.0f cm/s before mark %d"),
+							LegIndex, ExitCm, Leg.LandingSpeedCmS, LegIndex));
+					}
+				}
+				const int32 TouchingPieces[2] = { Plan->HeadPiece, Plan->TakeOffPiece };
+				for (const int32 Touching : TouchingPieces)
+				{
+					if (Touching == INDEX_NONE)
+					{
+						continue;
+					}
+					const FTraversalPieceInput& Piece = InParams.TraversalPieces[Touching];
+					if (Piece.ClipGaitIndex != INDEX_NONE && Piece.ClipGaitIndex != GaitIndex)
+					{
+						Leg.Warnings.Add(FString::Printf(
+							TEXT("leg %d: the %s was chosen for %s but the leg solved to %s"),
+							LegIndex, *NameOf(Piece), *InParams.Gaits.Rows[FMath::Clamp(Piece.ClipGaitIndex, 0, 2)].Name,
+							*InParams.Gaits.Rows[GaitIndex].Name));
+					}
+				}
+			}
 
 			Leg.StartSpeedCmS = V0Final;
 			Leg.EndSpeedCmS = PeakReached;
 			Leg.TravelSecondsSolved = TimeSec;
 
-			if (!bEndsAtRest && PeakReached < CruiseCmS - 1.0)
+			if (!bEndsAtRest && PeakReached < CruiseCmS - 1.0 && !(Plan && Plan->bEndsInsideClip))
 			{
 				Leg.Warnings.Add(FString::Printf(
 					TEXT("leg %d: too short to reach its own cruise (%.0f cm/s) from a %.0f cm/s carry-in over %.0fcm — peaked at %.0f cm/s"),
@@ -717,10 +1286,13 @@ namespace TheatreGenAnimSolver
 		// ---- PASS 0: initial per-leg solve against the STRAIGHT (unrounded) pathed length. Sequential
 		// in mark order because leg i's carry-in is leg i-1's ACTUALLY-ACHIEVED end speed.
 		{
-			double CarryIn = 0.0; // the character starts the take at rest on the START mark
+			// Leg 1's carry-in: 0 = the character starts the take at rest on the START mark (the default); the moving-start option
+			// (doc 85, the run-up) sets the speed it crosses START with. Site 1 of 3 - the fixed point below reads it at both others.
+			double CarryIn = InParams.Leg1StartSpeedCmS;
 			for (int32 I = 1; I < NumMarks; ++I)
 			{
-				Result.Legs[I] = SolveOneLeg(I, StraightLengthCm[I], CarryIn);
+				Result.Legs[I] = SolveOneLeg(I, StraightLengthCm[I], CarryIn,
+					LegPlans[I].bHasApproach ? LegPlans[I].Approach.StraightCm : 0.0, LegPlans[I].bHasExit ? LegPlans[I].Exit.StraightCm : 0.0);
 				CarryIn = (MarkKinds[I] == EMarkKind::Pass) ? Result.Legs[I].EndSpeedCmS : 0.0;
 			}
 		}
@@ -762,7 +1334,7 @@ namespace TheatreGenAnimSolver
 				double Turn = 0.0;
 				const double R = SelectCornerRadiusCm(
 					InPathedPoints, K, bIsStop, Result.Legs[LegOfK].CruiseCmS, InParams.CornerSettings,
-					InMaxWalkableRadiusCm, Turn);
+					EffectiveMaxRadiiCm, Turn);
 				CornerRadiusCm[K] = R;
 				CornerTangentCm[K] = (R > 0.0) ? R * FMath::Tan(0.5 * Turn) : 0.0;
 				CornerArcLenCm[K] = (R > 0.0) ? R * Turn : 0.0;
@@ -779,6 +1351,46 @@ namespace TheatreGenAnimSolver
 			{
 				const int32 PrevIdx = InMarkWaypointIndex[I - 1];
 				const int32 ThisIdx = InMarkWaypointIndex[I];
+
+				// A leg a traversal piece touches: the same bookkeeping per walked span (take-off, landing and anything between
+				// have radius 0, so a span's clip end adds nothing), re-solved whatever its travel - the time is the walks plus the
+				// clip time, not one trapezoid.
+				if (LegPlans[I].bActive)
+				{
+					const FPieceLegPlan& Plan = LegPlans[I];
+					auto RoundedSpanCm = [&](int32 From, int32 To, double Straight)
+					{
+						double Span = Straight;
+						for (int32 K = From + 1; K < To; ++K)
+						{
+							if (CornerRadiusCm[K] > 0.0)
+							{
+								Span += CornerArcLenCm[K] - 2.0 * CornerTangentCm[K];
+							}
+						}
+						if (From != To && CornerRadiusCm[From] > 0.0)
+						{
+							Span += 0.5 * CornerArcLenCm[From] - CornerTangentCm[From];
+						}
+						if (From != To && CornerRadiusCm[To] > 0.0)
+						{
+							Span += 0.5 * CornerArcLenCm[To] - CornerTangentCm[To];
+						}
+						return FMath::Max(0.0, Span);
+					};
+					const double ApproachCm = Plan.bHasApproach ? RoundedSpanCm(Plan.Approach.From, Plan.Approach.To, Plan.Approach.StraightCm) : 0.0;
+					const double ExitCm = Plan.bHasExit ? RoundedSpanCm(Plan.Exit.From, Plan.Exit.To, Plan.Exit.StraightCm) : 0.0;
+					const double PrevCruise = Result.Legs[I].CruiseCmS;
+					const double CarryIn = (I > 1 && MarkKinds[I - 1] == EMarkKind::Pass) ? Result.Legs[I - 1].EndSpeedCmS
+						: (I == 1 ? InParams.Leg1StartSpeedCmS : 0.0);
+					Result.Legs[I] = SolveOneLeg(I, ApproachCm + Plan.UnwalkedStraightCm + ExitCm, CarryIn, ApproachCm, ExitCm);
+					if (Result.Legs[I].bAuthoredTravel)
+					{
+						MaxCruiseDeltaCmS = FMath::Max(MaxCruiseDeltaCmS, FMath::Abs(Result.Legs[I].CruiseCmS - PrevCruise));
+					}
+					continue;
+				}
+
 				double Rounded = StraightLengthCm[I];
 				for (int32 K = PrevIdx + 1; K < ThisIdx; ++K)
 				{
@@ -800,8 +1412,10 @@ namespace TheatreGenAnimSolver
 				const double PrevCruise = Result.Legs[I].CruiseCmS;
 				if (Result.Legs[I].bAuthoredTravel)
 				{
-					const double CarryIn = (I > 1 && MarkKinds[I - 1] == EMarkKind::Pass) ? Result.Legs[I - 1].EndSpeedCmS : 0.0;
-					Result.Legs[I] = SolveOneLeg(I, Rounded, CarryIn);
+					// Site 2 of 3: leg 1 carries the moving-start speed (0 = standing start, as before), later legs a PASS carry-in.
+					const double CarryIn = (I > 1 && MarkKinds[I - 1] == EMarkKind::Pass) ? Result.Legs[I - 1].EndSpeedCmS
+						: (I == 1 ? InParams.Leg1StartSpeedCmS : 0.0);
+					Result.Legs[I] = SolveOneLeg(I, Rounded, CarryIn, 0.0, 0.0);
 					MaxCruiseDeltaCmS = FMath::Max(MaxCruiseDeltaCmS, FMath::Abs(Result.Legs[I].CruiseCmS - PrevCruise));
 				}
 				else
@@ -809,7 +1423,9 @@ namespace TheatreGenAnimSolver
 					Result.Legs[I].RoundedLengthCm = Rounded;
 					double Peak = 0.0;
 					const bool bEndsAtRest = (MarkKinds[I] == EMarkKind::Stop || MarkKinds[I] == EMarkKind::Goal);
-					const double CarryIn = (I > 1 && MarkKinds[I - 1] == EMarkKind::Pass) ? Result.Legs[I - 1].EndSpeedCmS : 0.0;
+					// Site 3 of 3: the same carry-in rule as site 2.
+					const double CarryIn = (I > 1 && MarkKinds[I - 1] == EMarkKind::Pass) ? Result.Legs[I - 1].EndSpeedCmS
+						: (I == 1 ? InParams.Leg1StartSpeedCmS : 0.0);
 					const double V0 = FMath::Min(CarryIn, Result.Legs[I].CruiseCmS);
 					const double V1 = bEndsAtRest ? 0.0 : Result.Legs[I].CruiseCmS;
 					Result.Legs[I].TravelSecondsSolved = SolveTrapezoidTimeSec(
@@ -861,7 +1477,7 @@ namespace TheatreGenAnimSolver
 		TArray<int32> DrivenSource;
 		TArray<FString> RoundLog;
 		TheatreNavCornerRounding::RoundCorners(
-			DrivenPoints, &DrivenActions, InMaxWalkableRadiusCm,
+			DrivenPoints, &DrivenActions, EffectiveMaxRadiiCm,
 			Result.Legs.IsValidIndex(1) ? static_cast<float>(Result.Legs[1].CruiseCmS) : 0.0f,
 			InParams.CornerSettings, RoundLog, CruisePerVertexCmS, &DrivenSource);
 		Result.DrivenPoints = MoveTemp(DrivenPoints);
@@ -875,6 +1491,26 @@ namespace TheatreGenAnimSolver
 			const int32 LegOfD = FindLegForPathedIndex(InMarkWaypointIndex, Source);
 			Result.DrivenLegSpeedCmS[D] = static_cast<float>(Result.Legs[LegOfD].CruiseCmS);
 			Result.DrivenLegGaitIndex[D] = static_cast<uint8>(Result.Legs[LegOfD].GaitIndex);
+		}
+		if (bHavePieces)
+		{
+			// RoundCorners reads a piece point's forced 0 radius as "could NOT be rounded (walkable radius 0.0cm)" - say what
+			// actually kept it sharp instead of blaming the navmesh.
+			for (const FTraversalPieceInput& Piece : InParams.TraversalPieces)
+			{
+				for (int32 K = Piece.TakeOffWaypointIndex; K <= Piece.LandingWaypointIndex; ++K)
+				{
+					const FString Prefix = FString::Printf(TEXT("corner %d: "), K);
+					for (FString& Line : RoundLog)
+					{
+						if (Line.StartsWith(Prefix) && Line.Contains(TEXT("could NOT be rounded")))
+						{
+							Line = FString::Printf(TEXT("corner %d: traversal piece on leg %d (take-off %d .. landing %d) - kept sharp"),
+								K, Piece.ToMarkIndex, Piece.TakeOffWaypointIndex, Piece.LandingWaypointIndex);
+						}
+					}
+				}
+			}
 		}
 		Result.Warnings.Append(RoundLog);
 
@@ -915,6 +1551,26 @@ namespace TheatreGenAnimSolver
 			Result.Marks[0].FacingYawAtArrivalDeg = InParams.StartYawDeg;
 			Result.Marks[0].FacingYawAtDepartureDeg = InParams.StartYawDeg
 				+ ((PointActions[0].Facing == ETheatreNavFacing::RelativeDelta) ? InMarks[0].TurnDeltaDeg : 0.0);
+		}
+
+		// ---- Where and when each traversal piece happens: hand-off = the previous mark's departure + the approach walk. For a
+		// straddling piece the straddled mark's arrival (its leg = approach + SecondsToLedge) IS CrossingTimeSec by construction.
+		Result.TraversalPieces.SetNum(InParams.TraversalPieces.Num());
+		for (int32 N = 0; N < InParams.TraversalPieces.Num(); ++N)
+		{
+			const FTraversalPieceInput& Piece = InParams.TraversalPieces[N];
+			const FLegResult& Leg = Result.Legs[Piece.ToMarkIndex];
+			FTraversalPieceResult& PieceRes = Result.TraversalPieces[N];
+			PieceRes.ToMarkIndex = Piece.ToMarkIndex;
+			PieceRes.bStraddlesMark = Piece.bStraddlesMark;
+			// Leg.HeadClipSec: a straddling clip from the previous leg that lands before this take-off.
+			PieceRes.TakeOffTimeSec = Result.Marks[Piece.ToMarkIndex - 1].DepartureTimeSec + Leg.HeadClipSec + Leg.ApproachSec;
+			PieceRes.CrossingTimeSec = PieceRes.TakeOffTimeSec + Piece.SecondsToLedge;
+			PieceRes.LandingTimeSec = PieceRes.TakeOffTimeSec + Piece.SecondsToHandBack;
+			PieceRes.TakeOffUE = InPathedPoints[Piece.TakeOffWaypointIndex];
+			PieceRes.LandingUE = InPathedPoints[Piece.LandingWaypointIndex];
+			PieceRes.TakeOffDrivenIndex = Result.DrivenSourceIndex.IndexOfByKey(Piece.TakeOffWaypointIndex);
+			PieceRes.LandingDrivenIndex = Result.DrivenSourceIndex.IndexOfByKey(Piece.LandingWaypointIndex);
 		}
 
 		for (int32 I = 1; I < NumMarks; ++I)

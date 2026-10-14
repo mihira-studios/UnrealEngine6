@@ -128,6 +128,7 @@
 #include "Blocking/TheatreRagdollSpike.h"
 
 #include "Blocking/TheatreGenAnimBakeCommon.h"
+#include "Blocking/TheatreRouteMontage.h"
 
 #include "Actors/TheatreCharacterProxy.h"
 #include "Components/TheatreNavDriverComponent.h"
@@ -177,6 +178,9 @@ DEFINE_LOG_CATEGORY_STATIC(LogTheatreRagdollSpike, Log, All);
 namespace TheatreRagdollSpike
 {
 	using namespace TheatreGenAnimBakeCommon;
+	// X1 (2026-10-13): the fall's production pieces - trigger read, reaction montage play, live root-motion consumer, the pawn seam
+	// write, the ARM call, the get-up exit rule - live in TheatreRouteMontage; this harness drives them and keeps every probe line.
+	namespace TRM = TheatreRouteMontage;
 
 	// Mirrors of the montage spike / TheatreShotSimCommon.h values (that header is baker-private). Nothing here enters a fingerprint.
 	static constexpr double GHz = 72.0;                 // fps 24 x k 3 (D16(11))
@@ -213,8 +217,8 @@ namespace TheatreRagdollSpike
 	// A trigger the montage never reaches within its notify time + this much is an abort, not a silent stand-still.
 	static constexpr double GTriggerWaitSlackSeconds = 1.0;
 	// RULED 2026-10-11 (lead: "yes to 0.5 cm / 1°"): the ragdoll's final pelvis across two launches.
-	static constexpr double GDeterminismCm = 0.5;
-	static constexpr double GDeterminismDeg = 1.0;
+	static constexpr double GDeterminismCm = TRM::GRagdollDeterminismCm;   // 0.5 (X1: the ruled value lives in production now)
+	static constexpr double GDeterminismDeg = TRM::GRagdollDeterminismDeg; // 1.0
 	// SP2 GET-UP (2026-10-12). Idle steps recorded after the get-up montage is gone (the "back to OnGround / idle" check), then the trial ends.
 	static constexpr int32 GGetUpHoldSteps = 36;
 	// PROPOSED gates (measure first, the lead rules - doc 78 Q10 style). SNAPSHOT HOLD: the ABP enters 'Blend Out Pose' (the 'Ragdoll'
@@ -650,11 +654,10 @@ namespace TheatreRagdollSpike
 	// Fall-on-command helpers (2026-10-11)
 	// -----------------------------------------------------------------------------------------------------------------
 
-	/** Copied from TheatreMontageSpike.cpp (static there): UAnimInstance::RootMotionMode is private with no getter. -1 = unreadable. */
+	/** UAnimInstance::RootMotionMode is private with no getter. -1 = unreadable. X1: TheatreRouteMontage::ReadRootMotionMode. */
 	static int32 ReadRootMotionMode(const UAnimInstance* Anim)
 	{
-		static const FByteProperty* Prop = CastField<FByteProperty>(UAnimInstance::StaticClass()->FindPropertyByName(TEXT("RootMotionMode")));
-		return (Prop && Anim) ? static_cast<int32>(Prop->GetPropertyValue_InContainer(Anim)) : -1;
+		return TRM::ReadRootMotionMode(Anim);
 	}
 
 	/** Copied from TheatreMontageSpike.cpp (static there): every state machine with its current state, resolved by machine NAME. */
@@ -799,147 +802,30 @@ namespace TheatreRagdollSpike
 		return bOutPass ? FString::Printf(TEXT("PASS (%d fields identical)"), N) : FString::Printf(TEXT("FAIL (%d of %d): %s"), Bad.Num(), N, *FString::Join(Bad, TEXT("; ")));
 	}
 
-	/** True iff C is (or derives from) the Blueprint class named Name (generated-class name, e.g. BP_..._C). */
-	static bool ClassChainNamed(const UClass* C, const TCHAR* Name)
-	{
-		for (; C; C = C->GetSuperClass())
-		{
-			if (C->GetName() == Name)
-			{
-				return true;
-			}
-		}
-		return false;
-	}
-
 	/**
-	 * doc 78 §2.5: the trigger notify, read off the montage ASSET. Exactly one TriggerRagdoll notify on the montage's own track is
-	 * accepted; zero, several, or one on a segment's sequence (time mapping not supported here) are refusals. Its instance
-	 * properties are read by reflection by their Blueprint variable names (name table: StopActiveMontages, MontageBlendOut,
-	 * Ragdoll_InjuryState); a missing one is a Warning and GASP's default is used, never a guess at a different field.
+	 * doc 78 §2.5: the trigger notify, read off the montage ASSET. X1: the read is TheatreRouteMontage::ReadRagdollTrigger (moved
+	 * verbatim - exactly one TriggerRagdoll notify on the montage's own track, its StopActiveMontages / MontageBlendOut /
+	 * Ragdoll_InjuryState by loose name); the TRIGGER line and the missing-property warning stay here, unchanged.
 	 */
 	static bool ReadTriggerNotify(UAnimMontage* M, FTheatreRagdollTrigger& Out, FString& OutError)
 	{
-		TArray<const FAnimNotifyEvent*> Found;
-		for (const FAnimNotifyEvent& Ev : M->Notifies)
+		TRM::FRagdollTriggerRead Read;
+		if (!TRM::ReadRagdollTrigger(*M, Out, Read, OutError))
 		{
-			if (Ev.Notify && ClassChainNamed(Ev.Notify->GetClass(), GTriggerNotifyClass))
-			{
-				Found.Add(&Ev);
-			}
-		}
-		int32 OnSegments = 0;
-		for (const FSlotAnimationTrack& Slot : M->SlotAnimTracks)
-		{
-			for (const FAnimSegment& Seg : Slot.AnimTrack.AnimSegments)
-			{
-				if (const UAnimSequenceBase* Seq = Seg.GetAnimReference())
-				{
-					for (const FAnimNotifyEvent& Ev : Seq->Notifies)
-					{
-						OnSegments += (Ev.Notify && ClassChainNamed(Ev.Notify->GetClass(), GTriggerNotifyClass)) ? 1 : 0;
-					}
-				}
-			}
-		}
-		if (Found.Num() != 1 || OnSegments > 0)
-		{
-			OutError = FString::Printf(TEXT("%s carries %d %s notify(ies) on the montage track and %d on its segments' sequences - exactly one, on the montage, is supported (doc 78 §2.5: more than one = refuse loudly)"),
-				*M->GetName(), Found.Num(), GTriggerNotifyClass, OnSegments);
 			return false;
 		}
-		const FAnimNotifyEvent& Ev = *Found[0];
-		UObject* N = Ev.Notify;
-		Out = FTheatreRagdollTrigger();
-		Out.SourceNotifyClass = N->GetClass()->GetFName();
-		Out.MontageName = M->GetName();
-		Out.NotifyTimeSec = Ev.GetTriggerTime();
-		TArray<FString> Missing;
-		// Blueprint variables can carry spaces in their FName ("Stop Active Montages" - the name table of
-		// BP_AnimNotify_TriggerRagdoll holds both spellings), so match ignoring spaces, underscores and case.
-		auto FindLoose = [N](const TCHAR* Wanted) -> const FProperty*
-		{
-			auto Norm = [](FString S) { S.ReplaceInline(TEXT(" "), TEXT("")); S.ReplaceInline(TEXT("_"), TEXT("")); return S.ToLower(); };
-			const FString Key = Norm(Wanted);
-			for (TFieldIterator<FProperty> It(N->GetClass()); It; ++It)
-			{
-				if (Norm(It->GetName()) == Key)
-				{
-					return *It;
-				}
-			}
-			return nullptr;
-		};
-		if (const FBoolProperty* P = CastField<FBoolProperty>(FindLoose(TEXT("StopActiveMontages"))))
-		{
-			Out.bStopActiveMontages = P->GetPropertyValue_InContainer(N);
-		}
-		else
-		{
-			Missing.Add(TEXT("StopActiveMontages (using false, GASP's default)"));
-		}
-		const FStructProperty* BP = CastField<FStructProperty>(FindLoose(TEXT("MontageBlendOut")));
-		if (BP && BP->Struct == FMontageBlendSettings::StaticStruct())
-		{
-			Out.MontageBlendOut = *BP->ContainerPtrToValuePtr<FMontageBlendSettings>(N);
-		}
-		else
-		{
-			Missing.Add(TEXT("MontageBlendOut (using FMontageBlendSettings defaults)"));
-		}
-		if (const FProperty* IP = FindLoose(TEXT("Ragdoll_InjuryState")))
-		{
-			const void* V = IP->ContainerPtrToValuePtr<void>(N);
-			if (const FByteProperty* B = CastField<FByteProperty>(IP))
-			{
-				Out.InjuryState = B->Enum ? B->Enum->GetNameStringByValue(B->GetPropertyValue(V)) : FString::FromInt(B->GetPropertyValue(V));
-			}
-			else if (const FEnumProperty* E = CastField<FEnumProperty>(IP))
-			{
-				Out.InjuryState = E->GetEnum()->GetNameStringByValue(E->GetUnderlyingProperty()->GetSignedIntPropertyValue(V));
-			}
-		}
-		else
-		{
-			Missing.Add(TEXT("Ragdoll_InjuryState"));
-		}
 		UE_LOG(LogTheatreRagdollSpike, Log, TEXT("TRIGGER notify read off the asset: montage %s (length %.4f s, rate %.3f, root motion %d) | %s instance %s on track %d @ %.4f s montage time (trigger offset %.4f) | StopActiveMontages %d | MontageBlendOut %.3f s option %d mode %d | Ragdoll_InjuryState '%s' | notifies on the montage %d"),
-			*M->GetName(), M->GetPlayLength(), M->RateScale, M->HasRootMotion() ? 1 : 0, *Out.SourceNotifyClass.ToString(), *N->GetName(), Ev.TrackIndex,
-			Out.NotifyTimeSec, Ev.TriggerTimeOffset, Out.bStopActiveMontages ? 1 : 0, Out.MontageBlendOut.Blend.BlendTime,
+			*M->GetName(), M->GetPlayLength(), M->RateScale, M->HasRootMotion() ? 1 : 0, *Out.SourceNotifyClass.ToString(), *Read.NotifyObjectName, Read.TrackIndex,
+			Out.NotifyTimeSec, Read.TriggerTimeOffset, Out.bStopActiveMontages ? 1 : 0, Out.MontageBlendOut.Blend.BlendTime,
 			static_cast<int32>(Out.MontageBlendOut.Blend.BlendOption), static_cast<int32>(Out.MontageBlendOut.BlendMode), *Out.InjuryState, M->Notifies.Num());
-		if (Missing.Num() > 0)
+		if (Read.Missing.Num() > 0)
 		{
-			UE_LOG(LogTheatreRagdollSpike, Warning, TEXT("TRIGGER notify %s: property(ies) not found by name - %s."), *N->GetName(), *FString::Join(Missing, TEXT("; ")));
+			UE_LOG(LogTheatreRagdollSpike, Warning, TEXT("TRIGGER notify %s: property(ies) not found by name - %s."), *Read.NotifyObjectName, *FString::Join(Read.Missing, TEXT("; ")));
 		}
 		return true;
 	}
 
-	/** The montage consumer's ground under the feet (the montage spike's TraceGroundUnder window: driver step height up / agent height down). */
-	static bool TraceSeamGround(ATheatreCharacterProxy* Actor, FHitResult& OutHit)
-	{
-		UTheatreNavDriverComponent* Driver = Actor ? Actor->GetNavDriver() : nullptr;
-		UWorld* World = Actor ? Actor->GetWorld() : nullptr;
-		if (!Driver || !World)
-		{
-			return false;
-		}
-		const FVector Feet = Driver->GetFeetLocation();
-		FCollisionObjectQueryParams ObjectParams;
-		ObjectParams.AddObjectTypesToQuery(ECC_WorldStatic);
-		ObjectParams.AddObjectTypesToQuery(ECC_WorldDynamic);
-		FCollisionQueryParams QueryParams;
-		QueryParams.bTraceComplex = true;
-		QueryParams.AddIgnoredActor(Actor);
-		for (const TWeakObjectPtr<UPrimitiveComponent>& W : G.GroundIgnored)
-		{
-			if (UPrimitiveComponent* C = W.Get())
-			{
-				QueryParams.AddIgnoredComponent(C);
-			}
-		}
-		return TheatreGround::TraceStageGround(World, OutHit, Feet + FVector(0.0, 0.0, FMath::Max(Driver->NavAgentProps.AgentStepHeight, 10.0f)),
-			Feet - FVector(0.0, 0.0, FMath::Max(Driver->NavAgentProps.AgentHeight, 50.0f)), ObjectParams, QueryParams);
-	}
+	// X1: the montage consumer's ground trace (TraceSeamGround) is TheatreRouteMontage::TraceGroundUnder, called by WriteRootOwnerSeam.
 
 	// -----------------------------------------------------------------------------------------------------------------
 	// (a) static probe - the command line, before anything spawns
@@ -1493,17 +1379,10 @@ namespace TheatreRagdollSpike
 			// hand exactly this back; the spike then undoes its own changes after the check).
 			G.PreStart = CaptureRestore(Actor);
 			G.bRestoreChecked = false;
-			FTheatreRagdollTrigger Trig;
-			const FTheatreRagdollTrigger* TrigPtr = nullptr;
-			if (G.Trigger == ETrigger::Notify)
-			{
-				Trig = G.TriggerInfo;
-				const UAnimInstance* Anim = Sim->GetAnimInstance();
-				const FAnimMontageInstance* Inst = Anim ? Anim->GetInstanceForMontage(G.Montage.Get()) : nullptr;	// incl. blending out
-				Trig.MontagePositionSec = Inst ? Inst->GetPosition() : -1.0f;
-				TrigPtr = &Trig;
-			}
-			if (!Actor->StartRagdoll(TrigPtr))
+			// X1: trigger=notify ARMs through TheatreRouteMontage::StartRagdollAtTrigger (the trigger + the montage position reached,
+			// GetInstanceForMontage incl. blending out); trigger=now|N is the plain StartRagdoll(nullptr), as before.
+			const bool bStarted = G.Trigger == ETrigger::Notify ? TRM::StartRagdollAtTrigger(*Actor, G.TriggerInfo, G.Montage.Get()) : Actor->StartRagdoll(nullptr);
+			if (!bStarted)
 			{
 				G.PendingAbort = TEXT("prod=1: ATheatreCharacterProxy::StartRagdoll refused (reason in LogTheatreCharacterProxy / LogTheatreEditorPhysics)");
 				return false;
@@ -1621,38 +1500,25 @@ namespace TheatreRagdollSpike
 			// The montage owns the root from here: the RECLAIM pattern in reverse (TheatreMontageSpike.cpp:3834-3837). Restored at DISARM.
 			if (!G.FrozenDriver.IsValid())
 			{
-				Driver->StopMovementImmediately();
-				Driver->SetComponentTickEnabled(false);
+				TRM::FreezeDriver(*Driver); // X1: production (StopMovementImmediately, tick off)
 				G.FrozenDriver = Driver;
 			}
-			// The montage spike's ROOT-MOTION MODE rule: a mode that extracts no montage root motion is switched to MontagesOnly for
-			// the run (shouted); MontagesOnly / Everything are left alone.
-			const int32 Original = ReadRootMotionMode(Anim);
-			if (Original != ERootMotionMode::RootMotionFromMontagesOnly && Original != ERootMotionMode::RootMotionFromEverything)
+			// The montage spike's ROOT-MOTION MODE rule (X1: TheatreRouteMontage::EnsureMontageRootMotionExtracted): a mode that
+			// extracts no montage root motion is switched to MontagesOnly for the run (shouted); MontagesOnly / Everything are left alone.
+			int32 Original = -1;
+			if (TRM::EnsureMontageRootMotionExtracted(*Anim, Original))
 			{
-				Anim->SetRootMotionMode(ERootMotionMode::RootMotionFromMontagesOnly);
 				UE_LOG(LogTheatreRagdollSpike, Warning, TEXT("  [%s] ABP RootMotionMode was %d (no montage root motion extracted) -> RootMotionFromMontagesOnly for the run."), RL(), Original);
 			}
-			// The incoming asset's own blend-in, as Montage_Play builds it (the montage spike's IncomingBlend).
+			// X1: TheatreRouteMontage::PlayReactionMontage - the asset's own blend-in, all montages stopped, and NO auto blend-out on the
+			// played instance (2026-10-12, lead: a 4-5 frame jerk at the hand-off - the shove starts blending out at 1.0833 s, BEFORE its
+			// notify at 1.1026 s; a deliberate deviation from GASP, per instance, the asset untouched).
 			FMontageBlendSettings S;
-			S.Blend = FAlphaBlendArgs(M->BlendIn);
-			S.BlendMode = M->BlendModeIn;
-			S.BlendProfile = M->BlendProfileIn;
-			if (Anim->Montage_PlayWithBlendSettings(M, S, 1.0f, EMontagePlayReturnType::MontageLength, 0.0f, /*bStopAllMontages=*/true) <= 0.0f)
+			if (TRM::PlayReactionMontage(*Anim, *M, S) <= 0.0f)
 			{
 				G.PendingAbort = FString::Printf(TEXT("trigger=notify: Montage_PlayWithBlendSettings(%s) refused (wrong skeleton for %s / no DefaultSlot?)"),
 					*M->GetName(), *GetPathNameSafe(Sim->GetSkeletalMeshAsset()));
 				return false;
-			}
-			// No auto blend-out for the ragdoll clip (2026-10-12, lead: a 4-5 frame jerk at the hand-off). The shove (1.3333 s, 0.25 s
-			// blend-out) starts blending out at 1.0833 s, BEFORE its notify at 1.1026 s, so the last 2-3 steps blend back toward the
-			// standing pose: the trigger pose is off and the momentum hand-off measured "standing back up" (pelvis +93 cm/s in +X while
-			// the root motion ran ~79 cm/s in -X). The ragdoll replaces the montage at the notify; StartRagdoll's StopActiveMontages
-			// still blends the montage out afterwards (bodiless bones only). Per instance - the asset is untouched. A deliberate
-			// deviation from GASP, which carries ~1 frame of this blend at 60 fps.
-			if (FAnimMontageInstance* PlayedInst = Anim->GetActiveInstanceForMontage(M))
-			{
-				PlayedInst->bEnableAutoBlendOut = false;
 			}
 			G.bMontagePlayed = true;
 			G.MontagePlayStep = WStep;
@@ -1673,10 +1539,7 @@ namespace TheatreRagdollSpike
 		FVector WorldT = FVector::ZeroVector;
 		if (Ex.bHasRootMotion)
 		{
-			const FTransform W = Sim->ConvertLocalRootMotionToWorld(Ex.GetRootMotionTransform());
-			WorldT = W.GetTranslation();
-			const FQuat NewRot = (W.GetRotation() * Actor->GetActorQuat()).GetNormalized();
-			Actor->SetActorLocationAndRotation(Actor->GetActorLocation() + WorldT, NewRot, false, nullptr, ETeleportType::None);
+			WorldT = TRM::ApplyLiveRootMotion(*Actor, *Sim, Ex.GetRootMotionTransform()).GetTranslation(); // X1: production live consumer
 			G.MontageAppliedCm += WorldT.Size();
 		}
 		G.LastAppliedDelta = WorldT;
@@ -1696,13 +1559,11 @@ namespace TheatreRagdollSpike
 			}
 		}
 		{
+			// X1: TheatreRouteMontage::WriteRootOwnerSeam (Traversing, the applied velocity, a live stage trace under the feet, else the
+			// driver's last ground).
 			FTheatrePawnAnimOverride O;
-			O.Mode = ETheatrePawnModeOverride::Traversing;
-			O.bIsPlayingRootMotion = G.bMontageRootMotion;
-			O.Velocity = WorldT / G.Dt;
 			FHitResult Hit;
-			O.GroundLocation = TraceSeamGround(Actor, Hit) ? FVector(Hit.ImpactPoint) : Driver->GetGroundLocation();
-			Actor->SetAnimStateOverride(O);
+			TRM::WriteRootOwnerSeam(*Actor, ETheatrePawnModeOverride::Traversing, G.bMontageRootMotion, WorldT / G.Dt, Driver->GetGroundLocation(), G.GroundIgnored, O, Hit);
 			G.bSeamTraversing = true;
 		}
 
@@ -1720,7 +1581,7 @@ namespace TheatreRagdollSpike
 			G.PendingAbort = FString::Printf(TEXT("trigger=notify: %s is no longer active at step %d, before its notify time %.4f s (stopped / blended out by something?)"), *M->GetName(), WStep, Notify);
 			return false;
 		}
-		if (Pos >= Notify)
+		if (TRM::ReachedRagdollTrigger(Pos, Notify)) // X1: production rule (the first step at/after the notify time)
 		{
 			UE_LOG(LogTheatreRagdollSpike, Log, TEXT("  [%s] TRIGGER REACHED @ step %d (%d steps after the play): montage pos %.4f >= notify %.4f (overshoot %.4f s; one step = %.4f s) -> ARM now; the first simulated physics step is the next world tick (GASP: the notify's own frame - doc 78 §2.5's +-1 step)"),
 				RL(), WStep, WStep - G.MontagePlayStep, Pos, Notify, Pos - Notify, G.Dt);
@@ -1790,10 +1651,9 @@ namespace TheatreRagdollSpike
 		// The montage spike's ROOT-MOTION MODE rule (as at the trigger montage): a mode that extracts no montage root motion would leave the
 		// get-up standing up on the spot.
 		UAnimInstance* Anim = Sim->GetAnimInstance();
-		const int32 Mode = ReadRootMotionMode(Anim);
-		if (Anim && Mode != ERootMotionMode::RootMotionFromMontagesOnly && Mode != ERootMotionMode::RootMotionFromEverything)
+		int32 Mode = -1;
+		if (Anim && TRM::EnsureMontageRootMotionExtracted(*Anim, Mode)) // X1: production rule
 		{
-			Anim->SetRootMotionMode(ERootMotionMode::RootMotionFromMontagesOnly);
 			UE_LOG(LogTheatreRagdollSpike, Warning, TEXT("  [%s] ABP RootMotionMode was %d (no montage root motion extracted) -> RootMotionFromMontagesOnly for the get-up."), RL(), Mode);
 		}
 		UE_LOG(LogTheatreRagdollSpike, Log, TEXT("  [%s] GETUP EXIT @ record step %d (ragdoll step %d, %s): %s @ %.4f s (rolling %d, COM planar %.2f cm/s) | %s | stepper users %d -> %d (released at StopRagdoll: expected 0) | rest rule %s | %s"),
@@ -1815,12 +1675,10 @@ namespace TheatreRagdollSpike
 		double DYaw = 0.0;
 		if (Ex.bHasRootMotion)
 		{
-			// CMC's application (SkeletalMeshComponent.cpp:4461-4492), as TickMontageUntilTrigger does.
-			const FTransform W = Sim->ConvertLocalRootMotionToWorld(Ex.GetRootMotionTransform());
+			// CMC's application, as TickMontageUntilTrigger does (X1: TheatreRouteMontage::ApplyLiveRootMotion).
+			const FTransform W = TRM::ApplyLiveRootMotion(*Actor, *Sim, Ex.GetRootMotionTransform());
 			WorldT = W.GetTranslation();
 			DYaw = W.GetRotation().Rotator().Yaw;
-			const FQuat NewRot = (W.GetRotation() * Actor->GetActorQuat()).GetNormalized();
-			Actor->SetActorLocationAndRotation(Actor->GetActorLocation() + WorldT, NewRot, false, nullptr, ETeleportType::None);
 			G.GetUpAppliedCm += WorldT.Size();
 			G.GetUpAppliedYawDeg += FMath::Abs(DYaw);
 		}
@@ -1856,13 +1714,10 @@ namespace TheatreRagdollSpike
 		}
 		if (Actor->IsGettingUp())
 		{
+			// X1: TheatreRouteMontage::WriteRootOwnerSeam (GetUp, the applied velocity, a live stage trace, else the pawn's last ground).
 			FTheatrePawnAnimOverride O;
-			O.Mode = ETheatrePawnModeOverride::GetUp;
-			O.bIsPlayingRootMotion = M && M->HasRootMotion();
-			O.Velocity = WorldT / G.Dt;
 			FHitResult Hit;
-			O.GroundLocation = TraceSeamGround(Actor, Hit) ? FVector(Hit.ImpactPoint) : Actor->GetAnimGroundLocation();
-			Actor->SetAnimStateOverride(O);
+			TRM::WriteRootOwnerSeam(*Actor, ETheatrePawnModeOverride::GetUp, M && M->HasRootMotion(), WorldT / G.Dt, Actor->GetAnimGroundLocation(), G.GroundIgnored, O, Hit);
 		}
 		if (!Inst)
 		{
@@ -2186,8 +2041,7 @@ namespace TheatreRagdollSpike
 		// blend + flip, so the snapshot and the pose history read THIS step's physics pose (ExitRagdollToGetUp refuses anything else).
 		if (G.bGetUp && !G.bGetUpExited && Step >= 1 && Actor->IsRagdolling())
 		{
-			const FTheatreRagdollStats& St = Actor->GetRagdollStats();
-			if (St.RestStep != INDEX_NONE || St.bSettleCapReached)
+			if (TRM::ShouldExitRagdollToGetUp(Actor->GetRagdollStats())) // X1: production rule (at rest, or the settle cap)
 			{
 				DoGetUpExit(Actor, Sim, Step);
 			}

@@ -26,7 +26,7 @@ DECLARE_LOG_CATEGORY_EXTERN(LogTheatreGenAnimBake, Log, All);
 namespace TheatreShotSim
 {
 	/** HAND-BUMP whenever solve or bake SEMANTICS change: it is the code half of the solver fingerprint (doc 53 section 8.3). */
-	inline constexpr const TCHAR* GCodeVersion = TEXT("genanim-baker/1 2026-09-25");
+	inline constexpr const TCHAR* GCodeVersion = TEXT("genanim-baker/2 2026-10-13"); // /2: the STOP approach ramp ends ON the mark (was 5 cm short - the stop creep), sampled one tick ahead
 
 	inline constexpr int32 GSubsteps = 3;                  // k (D16(11)): 72 Hz at 24 fps
 	inline constexpr double GPreRollSeconds = 0.5;         // doc 53 section 12.4 (UNVERIFIED that 0.5 s suffices - the ABP state at t=0 is logged)
@@ -49,6 +49,21 @@ namespace TheatreShotSim
 	inline constexpr double GRangePreRollSeconds = 5.0;           // sim starts first - 5 s (an unrecorded hold; see doc 76b)
 	inline constexpr double GRangePostRollSeconds = 5.0;          // sim ends at max(last + 5 s, settle)
 	inline constexpr double GRangeHardCapAfterLastSeconds = 15.0; // hard cap = last + 15 s, with a take warning
+
+	// ---- Route bakes. Moved here from TheatreGenAnimBaker.cpp (2026-10-13, values unchanged except the hand-bump) so the Route take
+	// projection (TheatreRouteTake.cpp) can compute the same Route fingerprint the baker records, and show a Route take whose bake
+	// was produced by older code as out of date (TheatreGenAnim::ComputeRouteSolverFingerprint / CompareSolverFingerprints).
+
+	/** Route bakes: the HAND-BUMPED code version of the Route adapter (printed into the Route part of the fingerprint). */
+	inline constexpr const TCHAR* GRouteCodeVersion = TEXT("route-baker/7 2026-10-14"); // /7: the gap-jump flight rule (lead 2026-10-14, "boost the guy in the direction of travel + jump apex"; "Boost now, run-up next"): flight time from a natural ~40 cm apex (TheatreRouteJump::GApexTargetCm), launch speed = max(approach, what the gap needs) added AT the take-off, a faster approach carries the landing past the planned point (fallback: the flat momentum arc when that is off the far top); the jump fingerprint gains vh= and flight= (a /6 gap jump reads out of date); drops unchanged; /6: doc 91 - the Route bake plays JUMPS / DROPS (automatic off a top with no walk-around, or stored): the arc re-solved at the hand-off from the feet with the planned N, flown by TheatreRouteJump::FJumpOwner (seam InAir, predictor arc, landing pulse), touchdown hand-back through the walk-on shared with the clips, jump record rows; also a climb measured from the take-off surface and legs judged from a top (steps 1-3); /5: a mantle / climb whose top mark is a PASS holds a movement intent toward the next mark through the clip (UTheatreNavDriverComponent::SetHeldInputDirection) - GASP's "With Movement Input" stopper ends it early, and the planner reads the stop that way; /4: a traversal clip's predicted hand-back counts only the GASP stopper windows whose BlendOutCondition fires in the bake (TheatreRouteMontage::ModelTraversalStop) - the standing mantle and the climb now hand back at their auto blend-out; /3: the navmesh is built once per bake (shared by the timing passes) over an area grown by the longest run-up (doc 85); /2: the arrival rule (FSimRun::MarkArriveStep) for mark arrive + first beat begin
+
+	/**
+	 * Route bakes: the ABP warm-up held BEFORE the stored 5 s pre-roll. The cache stores [shot start - 5 s, ...] (lead ruling,
+	 * "store keys pre 1001 ... symmetric"), but the proxy's first sample after its spawn is the ABP's settle from the spawn pose -
+	 * the reason the legacy bake holds 0.5 s before t = 0 (GPreRollSeconds). So the simulation starts 5 s + this before the shot
+	 * and only the last 5 s of the hold are stored. Two-way: unrecorded, printed into the Route fingerprint.
+	 */
+	inline constexpr double GRouteAbpSettleSeconds = GPreRollSeconds;
 
 	/**
 	 * B3: Theatre.GenAnim.Bake.LegacyRange (default 1). 1 = the pre-B3 range (0.5 s pre-roll, end on the GOAL settle,

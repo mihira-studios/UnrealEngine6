@@ -627,6 +627,56 @@ AUsdStageActor* FTheatreBlockingMode::FindStageActor()
 	return nullptr;
 }
 
+FString FTheatreBlockingMode::ActorToPrimPath(AActor* Actor, AUsdStageActor* StageActor)
+{
+	if (!Actor || !StageActor)
+	{
+		return FString();
+	}
+	for (USceneComponent* Component = Actor->GetRootComponent(); Component; Component = Component->GetAttachParent())
+	{
+		const FString PrimPath = StageActor->GetSourcePrimPath(Component);
+		if (!PrimPath.IsEmpty())
+		{
+			return PrimPath;
+		}
+		if (Component == StageActor->GetRootComponent())
+		{
+			break;
+		}
+	}
+	return FString();
+}
+
+FString FTheatreBlockingMode::ResolveObstaclePrimPath(const FString& AnyPrimPath)
+{
+	FString PrimOnly = AnyPrimPath;
+	int32 DotIndex = INDEX_NONE;
+	if (PrimOnly.FindChar(TEXT('.'), DotIndex))
+	{
+		PrimOnly.LeftInline(DotIndex);
+	}
+	TArray<FString> Segments;
+	PrimOnly.ParseIntoArray(Segments, TEXT("/"), /*bCullEmpty*/ true);
+	// /world/{scope}/{category}/{slot}/...: the category is segment 2.
+	if (Segments.Num() < 4 || Segments[0] != TEXT("world"))
+	{
+		return FString();
+	}
+	const FString& Category = Segments[2];
+	if (Category == TEXT("prp") || Category == TEXT("fol"))
+	{
+		// A placed prop is ONE obstacle: its slot prim (the crossing is later derived from the obstacle's bounds).
+		return FString::Printf(TEXT("/%s/%s/%s/%s"), *Segments[0], *Segments[1], *Segments[2], *Segments[3]);
+	}
+	if (Category == TEXT("env"))
+	{
+		// An environment slot is a whole set; the piece clicked is the obstacle.
+		return TEXT("/") + FString::Join(Segments, TEXT("/"));
+	}
+	return FString();
+}
+
 FString FTheatreBlockingMode::ActorToSlotPrimPath(AActor* Actor, AUsdStageActor* StageActor)
 {
 	if (!Actor || !StageActor)
@@ -665,29 +715,77 @@ void FTheatreBlockingMode::SetPickArmed(bool bArmed)
 		return;
 	}
 
-	bPickArmed = bArmed;
 	if (bArmed)
 	{
-		BlockingCollectSelectedActors(SelectionAtPickArm);
-		SelectionChangedHandle = USelection::SelectionChangedEvent.AddRaw(this, &FTheatreBlockingMode::OnEditorSelectionChanged);
-		STheatreToast::Show(LOCTEXT("PickArmed", "Click a character, prop or camera in the viewport to add it to the cast. Esc stops."));
+		BeginPickListening(LOCTEXT("PickArmed", "Click a character, prop or camera in the viewport to add it to the cast. Esc stops."));
+		NotifyStateChanged();
+		return;
+	}
+
+	bPickArmed = false;
+	ClearPrimPick();
+	if (SelectionChangedHandle.IsValid())
+	{
+		USelection::SelectionChangedEvent.Remove(SelectionChangedHandle);
+		SelectionChangedHandle.Reset();
+	}
+	if (PendingPickHandle.IsValid())
+	{
+		FTSTicker::GetCoreTicker().RemoveTicker(PendingPickHandle);
+		PendingPickHandle.Reset();
+	}
+	bPickPending = false;
+	SelectionAtPickArm.Reset();
+	NotifyStateChanged();
+}
+
+void FTheatreBlockingMode::BeginPickListening(const FText& Toast)
+{
+	bPickArmed = true;
+	BlockingCollectSelectedActors(SelectionAtPickArm);
+	SelectionChangedHandle = USelection::SelectionChangedEvent.AddRaw(this, &FTheatreBlockingMode::OnEditorSelectionChanged);
+	STheatreToast::Show(Toast);
+}
+
+void FTheatreBlockingMode::ClearPrimPick()
+{
+	PrimPickHandler = nullptr;
+	PrimPickValidator = nullptr;
+	PrimPickTag.Reset();
+	PrimPickPrompt = FText::GetEmpty();
+}
+
+bool FTheatreBlockingMode::ArmPrimPick(const FText& Prompt, const FString& Tag, TFunction<void(const FString&)> OnPicked,
+	TFunction<bool(const FString&, FText&)> Validate)
+{
+	if (!bActive || !OnPicked)
+	{
+		return false;
+	}
+	PrimPickHandler = MoveTemp(OnPicked);
+	PrimPickValidator = MoveTemp(Validate);
+	PrimPickTag = Tag;
+	PrimPickPrompt = Prompt;
+	if (bPickArmed)
+	{
+		// Already listening (a cast pick, or an earlier prim pick): this request takes it over.
+		STheatreToast::Show(Prompt);
 	}
 	else
 	{
-		if (SelectionChangedHandle.IsValid())
-		{
-			USelection::SelectionChangedEvent.Remove(SelectionChangedHandle);
-			SelectionChangedHandle.Reset();
-		}
-		if (PendingPickHandle.IsValid())
-		{
-			FTSTicker::GetCoreTicker().RemoveTicker(PendingPickHandle);
-			PendingPickHandle.Reset();
-		}
-		bPickPending = false;
-		SelectionAtPickArm.Reset();
+		BeginPickListening(Prompt);
 	}
 	NotifyStateChanged();
+	return true;
+}
+
+FText FTheatreBlockingMode::GetPickStatusText() const
+{
+	if (IsPrimPickArmed())
+	{
+		return PrimPickPrompt;
+	}
+	return LOCTEXT("PickingStatus", "Click an actor in the viewport to add it (Esc to stop)");
 }
 
 void FTheatreBlockingMode::OnEditorSelectionChanged(UObject* /*NewSelection*/)
@@ -720,6 +818,40 @@ bool FTheatreBlockingMode::ProcessPendingPick(float /*DeltaTime*/)
 	}
 
 	AUsdStageActor* StageActor = FindStageActor();
+
+	if (PrimPickHandler)
+	{
+		FString Picked;
+		for (const TWeakObjectPtr<AActor>& Weak : Clicked)
+		{
+			Picked = ResolveObstaclePrimPath(ActorToPrimPath(Weak.Get(), StageActor));
+			if (!Picked.IsEmpty())
+			{
+				break;
+			}
+		}
+		bPickRestoringSelection = true;
+		ApplySelection(SelectionAtPickArm);
+		bPickRestoringSelection = false;
+		if (Picked.IsEmpty())
+		{
+			STheatreToast::Show(LOCTEXT("PickNotAnObstacle", "That cannot be an obstacle: click a prop or a piece of the environment (Esc cancels)."));
+			return false; // still armed
+		}
+		FText Refusal;
+		if (PrimPickValidator && !PrimPickValidator(Picked, Refusal))
+		{
+			// e.g. a ground slab or a building for the obstacle pick: say why, stay armed for the right click.
+			STheatreToast::Show(Refusal);
+			return false; // still armed
+		}
+		// One-shot: disarm first (that clears the handler), then hand the path over.
+		const TFunction<void(const FString&)> Handler = PrimPickHandler;
+		SetPickArmed(false);
+		Handler(Picked);
+		return false;
+	}
+
 	bool bAnyResolved = false;
 	for (const TWeakObjectPtr<AActor>& Weak : Clicked)
 	{

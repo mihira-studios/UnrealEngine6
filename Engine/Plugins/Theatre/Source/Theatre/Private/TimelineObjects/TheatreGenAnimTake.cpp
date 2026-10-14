@@ -433,6 +433,12 @@ void UTheatreGenAnimTake::ApplyPartialView(const TSharedPtr<FJsonObject>& ListEn
 	FillBarSection(/*bIsFullView=*/false);
 }
 
+void UTheatreGenAnimTake::SetSolverDriftReason(const FString& InReason, bool bInBakeCodeChanged)
+{
+	SolverDriftReason = InReason;
+	bSolverDriftBakeCodeChanged = bInBakeCodeChanged;
+}
+
 void UTheatreGenAnimTake::SetSolverDriftDetected(bool bInDrift)
 {
 	if (bInDrift)
@@ -928,6 +934,9 @@ namespace TheatreGenAnim
 			// Only meaningful for a take Python reports FRESH with a recorded bake fingerprint; anything
 			// else (never baked, missing cache, stale, orphaned/shadowed/unreferenced) has nothing to
 			// compare against.
+			// 2026-10-13: the comparison is TheatreGenAnim::CompareSolverFingerprints - the ONE rule the Route projection and both
+			// bakers' BEGIN lines use too (same verdict as the old string compare: non-empty and different), plus its reason.
+			TakeObj->SetSolverDriftReason(FString(), false);
 			if (bHydrateFull && TakeObj->GetGenAnimState() == ETheatreGenAnimTakeState::Fresh
 				&& TakeObj->HasBakeRecord() && !TakeObj->GetBakeSolverFingerprint().IsEmpty())
 			{
@@ -936,10 +945,11 @@ namespace TheatreGenAnim
 					CurrentSolverFingerprint = TheatreGenAnim::ComputeSolverFingerprint();
 					bHaveCurrentSolverFingerprint = true;
 				}
-				const bool bDrift = TakeObj->GetBakeSolverFingerprint() != CurrentSolverFingerprint;
-				TakeObj->SetSolverDriftDetected(bDrift);
-				if (bDrift)
+				const TheatreGenAnim::FSolverDrift Drift = TheatreGenAnim::CompareSolverFingerprints(TakeObj->GetBakeSolverFingerprint(), CurrentSolverFingerprint);
+				TakeObj->SetSolverDriftDetected(Drift.bDrift);
+				if (Drift.bDrift)
 				{
+					TakeObj->SetSolverDriftReason(Drift.Reason, Drift.bBakeCodeChanged); // printed by Theatre.GenAnim.Take.List
 					++NumDrifted;
 				}
 			}
@@ -1263,6 +1273,10 @@ namespace TheatreGenAnimTakeConsole
 				*T->GetTakePath(), *Pair.Key.ToString(), *T->GetParentPrimPath(), T->GetMarks().Num(),
 				*GenAnimStateToString(T->GetGenAnimState()), T->IsTakeActive() ? 1 : 0,
 				*T->GetBakeCachePath(), *T->GetBakeSolverFingerprint(), T->IsLayoutVersionMismatch() ? 1 : 0);
+			if (T->GetGenAnimState() == ETheatreGenAnimTakeState::SolverDrift)
+			{
+				UE_LOG(LogTheatreGenAnimTake, Log, TEXT("      %s"), *T->GetSolverDriftReason());
+			}
 		}
 	}
 

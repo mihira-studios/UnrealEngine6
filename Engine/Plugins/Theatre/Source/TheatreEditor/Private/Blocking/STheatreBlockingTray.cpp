@@ -3,6 +3,7 @@
 #include "STheatreBlockingTray.h"
 
 #include "STheatreBlockingActorTab.h"
+#include "STheatreBlockingChatLine.h"
 #include "STheatreBlockingProposalPanel.h"
 
 #include "Blocking/TheatreBlockingMode.h"
@@ -58,7 +59,7 @@ void STheatreBlockingTray::Construct(const FArguments& /*InArgs*/)
 
 	ChildSlot
 	[
-		// Fixed outer height: 292 expanded / 44 collapsed (doc 74 layout). Attribute-driven, so a collapse needs no
+		// Fixed outer height: ExpandedHeight / CollapsedHeight (doc 74 layout; 340 / 44). Attribute-driven, so a collapse needs no
 		// rebuild.
 		SNew(SBox)
 		.HeightOverride_Lambda([]() -> FOptionalSize
@@ -69,7 +70,7 @@ void STheatreBlockingTray::Construct(const FArguments& /*InArgs*/)
 		[
 			SNew(SVerticalBox)
 
-			// --- Header (44 px): cast strip + Add + header actions (C5) + collapse -------------------------------
+			// --- Header (44 px): cast strip + Add + header actions (C5) + agent chat + collapse --------------------
 			+ SVerticalBox::Slot()
 			.AutoHeight()
 			[
@@ -112,7 +113,12 @@ void STheatreBlockingTray::Construct(const FArguments& /*InArgs*/)
 							const FTheatreBlockingMode* M = FTheatreBlockingMode::Get();
 							return (M && M->IsPickArmed()) ? EVisibility::Visible : EVisibility::Collapsed;
 						})
-						.Text(LOCTEXT("PickingStatus", "Click an actor in the viewport to add it (Esc to stop)"))
+						// The cast pick's line, or the actor tab's obstacle-pick prompt while that is what is armed.
+						.Text_Lambda([]()
+						{
+							const FTheatreBlockingMode* M = FTheatreBlockingMode::Get();
+							return M ? M->GetPickStatusText() : FText::GetEmpty();
+						})
 						.Font(FTheatreAppStyle::Get().GetFontStyle("Theatre.Font.Small"))
 						.ColorAndOpacity(BlockingColour(TEXT("Theatre.Colours.Accent")))
 					]
@@ -124,6 +130,29 @@ void STheatreBlockingTray::Construct(const FArguments& /*InArgs*/)
 					.Padding(FMargin(10.f, 0.f, 0.f, 0.f))
 					[
 						SAssignNew(HeaderActionsHost, SBox)
+					]
+
+					// Ask the choreoGRAPH agent: opens (or focuses) its own chat window. In the header, so it is there with the
+					// tray collapsed too; the collapse chevron's flat treatment, so the two read as one pair of tray controls.
+					+ SHorizontalBox::Slot()
+					.AutoWidth()
+					.VAlign(VAlign_Center)
+					.Padding(FMargin(8.f, 0.f, 0.f, 0.f))
+					[
+						SNew(STheatreIconButton)
+						.bFlat(true)
+						.CornerRadius(8.f)
+						.Width(28.f)
+						.Height(28.f)
+						.Icon(FTheatreAppStyle::Get().GetBrush("Theatre.Icons.Chat"))
+						.IconSize(BlockingIconSize)
+						.IsFocusable(false)
+						.ToolTipText(LOCTEXT("AskAgentTip", "Ask the choreoGRAPH agent"))
+						.OnClicked_Lambda([]()
+						{
+							FTheatreBlockingChatWindow::OpenOrFocus();
+							return FReply::Handled();
+						})
 					]
 
 					+ SHorizontalBox::Slot()
@@ -273,7 +302,8 @@ void STheatreBlockingTray::RebuildBody()
 		Actions = Mode->HeaderActionsBuilder.Execute(Tab);
 	}
 
-	// The proposal strip (collapsed when the shot has no open proposal) sits above the tab body.
+	// The proposal strip (collapsed when the shot has no open proposal) sits above the tab body; the body itself never
+	// scrolls vertically.
 	BodyHost->SetContent(
 		SNew(SVerticalBox)
 		+ SVerticalBox::Slot()

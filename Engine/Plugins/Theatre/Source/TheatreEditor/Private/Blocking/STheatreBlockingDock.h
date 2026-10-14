@@ -10,10 +10,11 @@
  * promoted timeline bar (SCameraConsoleTimelineBar, §9A.4). One widget so the dock hosts a single self-sizing panel and
  * the tray's collapse / the bar's Hide both just shrink it.
  *
- * The bar is constructed with the Camera Console's own defaults (no Rows, no AddTakeClass, no PrePostRoll, no transport
- * lock override): C5 supplies the cast rows, the Route add-take class and the bake lock. The ONE override is Record,
- * routed to FTheatreBlockingMode::OnRecordRequested (Record = Bake in Blocking, Q13), so that Record can never start a
- * camera take from this mode.
+ * The bar is constructed with the Camera Console's own defaults (no AddTakeClass, no PrePostRoll) except: Record, routed to
+ * FTheatreBlockingMode::OnRecordRequested (Record = Bake in Blocking, Q13), so that Record can never start a camera take from
+ * this mode; and, from doc 92 (FTheatreBlockingBakeController, owned here): one row per cast member (P1), Play that simulates every
+ * dirty cast take before playing (P2 / P3), Record that writes every dirty cast take (P4; the controller binds OnRecordRequested),
+ * the batch's status / progress in the header, and the transport lock while a bake / simulation / batch runs.
  */
 class STheatreBlockingDock : public SCompoundWidget
 {

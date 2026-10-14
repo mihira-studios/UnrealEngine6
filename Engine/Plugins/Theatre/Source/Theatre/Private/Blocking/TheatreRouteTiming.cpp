@@ -207,22 +207,59 @@ namespace TheatreRouteTiming
 			}
 			else if (IsAnimationDriven(B.Kind))
 			{
-				double ClipSeconds = 0.0;
-				FString Source;
-				if (bHasDuration)
+				// The clip, through the ONE resolver the preview and the bake share (doc 84). Asked once per beat.
+				FBeatClip Clip;
+				FString ClipWhyNot;
+				const bool bClip = Opt.ResolveAnimClip && Opt.ResolveAnimClip(B, Clip, ClipWhyNot) && Clip.Seconds > 0.0 && !Clip.ObjectPath.IsEmpty();
+				if (bClip)
 				{
-					// ADR 69: an authored duration is the beat's length; whether the clip fits it is a bake matter.
-					Timed(TEXT("partial"), Authored, TEXT("the authored duration is used; whether the provider's clip fits it is checked at bake"));
-					M.bLosesTime = true;
-				}
-				else if (Opt.ResolveAnimDuration && Opt.ResolveAnimDuration(B, ClipSeconds, Source) && ClipSeconds > 0.0)
-				{
-					Timed(TEXT("modeled"), ClipSeconds, FString::Printf(TEXT("duration from the animation asset: %s"), *Source));
+					R.ClipPath = Clip.ObjectPath;
+					R.ClipSeconds = Clip.Seconds;
 				}
 				else
 				{
-					Unknown(0.0, true, FString::Printf(TEXT("no authored duration and no animation asset could be identified%s; its length is the provider's natural clip length"), *DescribePin(B)));
+					R.ClipWhyNot = !ClipWhyNot.IsEmpty() ? ClipWhyNot
+						: (Opt.ResolveAnimClip ? FString::Printf(TEXT("no animation clip could be identified%s"), *DescribePin(B)) : FString(TEXT("no clip resolver was given to the plan")));
 				}
+
+				if (B.Kind == TEXT("lookAround") && bClip)
+				{
+					// Doc 84 section 4 (two-way default): the beat lasts max(authored, clip). The clip plays first; authored slack is stood AFTER it
+					// (a turn stands its slack before - that is GenAnim parity, which an overlay has no reason to copy). A clip longer than the
+					// authored time is never cut short: the beat grows, and says so.
+					const double Seconds = FMath::Max(Authored, Clip.Seconds);
+					FString Why = FString::Printf(TEXT("clip %s"), *Clip.Source);
+					if (bHasDuration && Authored > Clip.Seconds)
+					{
+						Why += FString::Printf(TEXT("; the authored %.3f s adds %.3f s of standing after the clip"), Authored, Authored - Clip.Seconds);
+					}
+					else if (bHasDuration && Authored < Clip.Seconds)
+					{
+						Why += FString::Printf(TEXT("; the clip is longer than the authored %.3f s, so the beat lasts the clip (it is never cut short)"), Authored);
+					}
+					Timed(TEXT("modeled"), Seconds, Why);
+				}
+				else if (bHasDuration)
+				{
+					// ADR 69: an authored duration is the beat's length; whether the clip fits it is a bake matter.
+					Timed(TEXT("partial"), Authored, FString::Printf(TEXT("the authored duration is used; whether the provider's clip fits it is checked at bake%s"),
+						bClip ? TEXT("") : *FString::Printf(TEXT(" (%s)"), *R.ClipWhyNot)));
+					M.bLosesTime = true;
+				}
+				else if (bClip)
+				{
+					Timed(TEXT("modeled"), Clip.Seconds, FString::Printf(TEXT("duration from the animation asset: %s"), *Clip.Source));
+				}
+				else
+				{
+					Unknown(0.0, true, FString::Printf(TEXT("no authored duration and no animation asset could be identified%s (%s); its length is the provider's natural clip length"),
+						*DescribePin(B), *R.ClipWhyNot));
+				}
+			}
+			else if (B.Kind == TEXT("fall"))
+			{
+				// A known kind (doc 89, lead D2), not "unknown": the Route bake has no fall playback yet.
+				NotTimed(TEXT("not timed: a fall is not baked yet (doc 89)"), false);
 			}
 			else if (B.Kind == TEXT("lookAt"))
 			{
@@ -470,10 +507,36 @@ namespace TheatreRouteTiming
 		{
 			const FBeatPlan& B = Mark.Beats[I];
 
-			// Checked BEFORE the timing: an authored duration makes these "timed", and holding still for it would be a fake.
+			// Doc 84: a look-around plays its clip as an in-place overlay while the character stands on the mark. Checked BEFORE the
+			// generic timing rule: without a clip an authored duration still makes it "timed", and holding still for it would be a fake.
+			if (B.Kind == TEXT("lookAround"))
+			{
+				if (B.ClipPath.IsEmpty() || !B.ClipSeconds.IsSet())
+				{
+					return Refuse(I, FString::Printf(TEXT("no animation clip was resolved for this look-around (%s), so there is no montage to play. Refused rather than standing still for its length or skipping it"),
+						B.ClipWhyNot.IsEmpty() ? TEXT("no reason given") : *B.ClipWhyNot));
+				}
+				if (B.Timing != EBeatTiming::Timed || !B.DurationSeconds.IsSet() || *B.DurationSeconds + 1e-9 < *B.ClipSeconds)
+				{
+					return Refuse(I, FString::Printf(TEXT("internal: the look-around's plan (%s, %.3f s) does not cover its clip (%.3f s)"),
+						LexToString(B.Timing), B.DurationSeconds.Get(-1.0), *B.ClipSeconds));
+				}
+				FPlayStep S;
+				S.Kind = EPlayStep::Montage;
+				S.BeatIndex = I;
+				S.BeatName = B.Name;
+				S.BeatKind = B.Kind;
+				S.BudgetSeconds = *B.DurationSeconds;
+				S.ClipPath = B.ClipPath;
+				S.ClipSeconds = *B.ClipSeconds;
+				OutSteps.Add(MoveTemp(S));
+				continue;
+			}
+			// sitOn / standUp: their clip owns the ROOT (it carries the character onto / off a seat) - the root-owning montage mode, the
+			// places and the seat probe are later work (doc 84 steps 7-9). Checked BEFORE the timing for the same reason as above.
 			if (IsAnimationDriven(B.Kind))
 			{
-				return Refuse(I, TEXT("this beat plays an animation clip (a montage) at the mark, and the character simulation has no montage playback yet - the only montage player is the spike harness (TheatreMontageSpike). Refused rather than standing still for its length or skipping it (doc 82 section 1.2)"));
+				return Refuse(I, TEXT("this beat plays an animation clip (a montage) that moves the character onto or off a seat, and the character simulation has no root-owning montage playback yet (only look-around's in-place overlay is built). Refused rather than standing still for its length or skipping it (doc 84 steps 7-9)"));
 			}
 			if (B.Timing == EBeatTiming::OpenEnded)
 			{
@@ -662,6 +725,8 @@ namespace TheatreRouteTiming
 		O->SetNumberField(TEXT("seconds"), Beat.SolverSeconds);
 		O->SetField(TEXT("facing_delta_after_deg"), OptionalNumber(Beat.FacingDeltaAfterDeg));
 		O->SetField(TEXT("facing_yaw_after_deg"), OptionalNumber(Beat.FacingYawAfterDeg));
+		O->SetField(TEXT("clip"), Beat.ClipPath.IsEmpty() ? TSharedRef<FJsonValue>(MakeShared<FJsonValueNull>()) : TSharedRef<FJsonValue>(MakeShared<FJsonValueString>(Beat.ClipPath)));
+		O->SetField(TEXT("clip_seconds"), OptionalNumber(Beat.ClipSeconds));
 		O->SetStringField(TEXT("reason"), Beat.Reason);
 		return O;
 	}

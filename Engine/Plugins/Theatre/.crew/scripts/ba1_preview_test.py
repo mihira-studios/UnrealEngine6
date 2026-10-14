@@ -1,4 +1,4 @@
-# BA1 solve-preview test (2026-10-12). Run in the UE editor with cor sc_02 sh001 entered:
+# BA1 solve-preview test (2026-10-12). Run in the UE editor with cor sc_02 <test_target.SHOT> entered:
 #   UE console:  py "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/ba1_preview_test.py"
 # Writes ONE real route file (a Route take on /world/sc_02/chr/paler_1); the previews themselves write nothing.
 import base64, importlib, json
@@ -13,7 +13,11 @@ def call(cmd, **kw):
 
 
 S = "C:/projects/cor/publish/sequences/sc_02/sc_02_scene.usda"
-SH = "sh001"
+import sys as _sys, importlib as _il  # noqa: E401
+_sys.path.insert(0, "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts")
+import test_target as _tt  # noqa: E402
+_il.reload(_tt)
+SH = _tt.SHOT  # the test shot: set it in test_target.py
 P = "/world/sc_02/chr/paler_1"
 
 print("=== BA1 0. camera take must be REFUSED (characters only)")
