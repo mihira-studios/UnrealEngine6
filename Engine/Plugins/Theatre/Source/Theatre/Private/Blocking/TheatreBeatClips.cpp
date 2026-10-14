@@ -893,6 +893,66 @@ namespace TheatreBeatClips
 		}
 		OutFacts.AttachAtFrontLedgeEndCs = Points[0];
 		EvalTraversalBones(M, static_cast<float>(OutFacts.StopSeconds), Attach, OutFacts.RootAtStopCs, Points);
+
+		// 2026-10-14 (the sc_02 sh002 hurdle handed back 37.7 cm PAST the landing measured from the front ledge, at the predicted time):
+		// the bake also warps a BackLedge / BackFloor window (BuildWarpTargets: BackLedge = the front ledge + the obstacle's depth,
+		// BackFloor = that + ReadBackFloorRule's distance), so the root leaves the LAST such window on the REAL back ledge / floor and
+		// only the clip's travel after it is unwarped. The landing is measured from there (MakeTraversalGeometry). Clips with no such
+		// window (the walk vault: two FrontLedge windows only) read nothing here and keep the front-ledge measure, unchanged.
+		{
+			const TRM::FWarpWindow* Back = nullptr;
+			for (const TRM::FWarpWindow& W : M.Windows)
+			{
+				// Only a window that warps TRANSLATION pins the root (a rotation-only window moves nothing along the crossing).
+				const bool bBackTarget = (W.Target == TRM::BackLedgeName() || W.Target == TRM::BackFloorName()) && W.bWarpTranslation;
+				// The last to end; on a tie the BackFloor (it is the later pin along the motion).
+				if (bBackTarget && W.End <= Stop + 1e-6
+					&& (!Back || W.End > Back->End || (W.End == Back->End && W.Target == TRM::BackFloorName())))
+				{
+					Back = &W;
+				}
+			}
+			if (Back && Back->End < OutFacts.FrontLedgeEndSeconds)
+			{
+				Back = nullptr; // a FrontLedge window pins the root after it: the front-ledge measure is the last pin, as before
+			}
+			if (Back)
+			{
+				OutFacts.BackWindowTarget = Back->Target;
+				OutFacts.BackWindowEndSeconds = Back->End;
+				TRM::FBackFloorInfo BackFloor;
+				TRM::ReadBackFloorRule(M, Root.ApproachDirLocal, BackFloor);
+				OutFacts.BackFloorBeyondCm = Back->Target == TRM::BackFloorName() ? BackFloor.BeyondCm : 0.0;
+				if (Back->Provider == 2)
+				{
+					// EWarpPointAnimProvider::Bone - the engine's root target = (root relative to that bone at the window end) x target.
+					const TArray<FName> WarpBone = { Back->Bone };
+					FVector RootAtEnd;
+					TArray<FVector> BonePoints;
+					if (EvalTraversalBones(M, Back->End, WarpBone, RootAtEnd, BonePoints))
+					{
+						OutFacts.WarpPointAtBackEndCs = BonePoints[0];
+						OutFacts.bBackWindowModelled = true;
+					}
+					else
+					{
+						OutFacts.BackWindowNote = FString::Printf(TEXT("its %s window warps bone '%s', which the clip's skeleton lacks"),
+							*Back->Target.ToString(), *Back->Bone.ToString());
+					}
+				}
+				else if (Back->Provider == 0)
+				{
+					// EWarpPointAnimProvider::None - the root itself is warped onto the target.
+					OutFacts.WarpPointAtBackEndCs = TRM::ExtractRootMotion(M, 0.0f, Back->End).GetTranslation();
+					OutFacts.bBackWindowModelled = true;
+				}
+				else
+				{
+					OutFacts.BackWindowNote = FString::Printf(TEXT("its %s window uses a static warp point, which the planner does not model"),
+						*Back->Target.ToString());
+				}
+			}
+		}
 		return true;
 	}
 
@@ -912,6 +972,16 @@ namespace TheatreBeatClips
 		const FVector LedgeToStop = Facts.RootAtStopCs - Facts.AttachAtFrontLedgeEndCs;
 		G.TakeOffToLedgeCm = FVector::DotProduct(FVector(StartToLedge.X, StartToLedge.Y, 0.0), Dir);
 		G.LandingFromLedgeCm = FVector::DotProduct(FVector(LedgeToStop.X, LedgeToStop.Y, 0.0), Dir);
+		// The last BackLedge / BackFloor window the bake warps (ReadTraversalFacts): the landing is measured from its warp point instead
+		// (TheatreRouteCrossing::LandingAlongCm adds the obstacle's real depth and the BackFloor distance). Unmodelled = the front ledge.
+		if (Facts.bBackWindowModelled && (Facts.BackWindowTarget == TheatreRouteMontage::BackLedgeName() || Facts.BackWindowTarget == TheatreRouteMontage::BackFloorName()))
+		{
+			using EAnchor = TheatreRouteCrossing::FTraversalClipGeometry::ELandingAnchor;
+			const FVector AnchorToStop = Facts.RootAtStopCs - Facts.WarpPointAtBackEndCs;
+			G.LandingAnchor = Facts.BackWindowTarget == TheatreRouteMontage::BackFloorName() ? EAnchor::BackFloor : EAnchor::BackLedge;
+			G.LandingFromAnchorCm = FVector::DotProduct(FVector(AnchorToStop.X, AnchorToStop.Y, 0.0), Dir);
+			G.BackFloorBeyondCm = G.LandingAnchor == EAnchor::BackFloor ? Facts.BackFloorBeyondCm : 0.0;
+		}
 		G.AuthoredLedgeHeightCm = StartToLedge.Z;
 		// Play time (montage time / rate): the hand on the ledge (= a vault mark's time after the take-off) and the hand-back.
 		const double Rate = FMath::Max(static_cast<double>(UE_KINDA_SMALL_NUMBER), FMath::Abs(Facts.Clip.RateScale));

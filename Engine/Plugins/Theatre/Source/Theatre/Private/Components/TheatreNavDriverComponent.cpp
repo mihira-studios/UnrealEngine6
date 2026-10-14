@@ -769,6 +769,28 @@ void UTheatreNavDriverComponent::ResolveGround(float DeltaTime)
 
 	double Correction = Hit.ImpactPoint.Z - Feet.Z;
 
+	// EaseUpOntoGround (route-baker/9): a root handed back under the ground rises at most GroundRiseLimitCmPerTick per tick for the
+	// eased ticks instead of popping up at once. Counted once per resolve that reaches the ground, whatever the correction's sign.
+	// REVIEW FIX (2026-10-14): only the BURIED depth is eased. The first GroundRiseEasedLeftCm of upward correction is limited per tick;
+	// anything above it (a real step / ramp rising under the landing) is applied at once, as without the ease - before, every upward
+	// correction during the eased ticks was capped, so a rise at the landing was slowed and then popped. The buried part is never more
+	// than this tick's correction (ground that dropped away under the feet shrinks it), and shrinks by what was applied.
+	if (GroundRiseTicksLeft > 0 && !bSettling)
+	{
+		--GroundRiseTicksLeft;
+		const double Buried = FMath::Clamp(Correction, 0.0, GroundRiseEasedLeftCm);
+		const double EasedNow = FMath::Min(Buried, GroundRiseLimitCmPerTick);
+		GroundRiseEasedLeftCm = Buried - EasedNow;
+		if (Correction > 0.0)
+		{
+			Correction = EasedNow + (Correction - Buried); // the eased share of the buried depth + every cm of rise beyond it
+		}
+		if (GroundRiseTicksLeft == 0)
+		{
+			GroundRiseEasedLeftCm = 0.0;
+		}
+	}
+
 	// Downward only. See the CVar note: upward is "you are below the floor" and is fixed at once.
 	if (Correction < 0.0 && !bSettling)
 	{
@@ -1453,6 +1475,31 @@ void UTheatreNavDriverComponent::SetHeldInputDirection(const FVector& Direction)
 {
 	ensure(IsInGameThread());
 	HeldInputDirection = FVector(Direction.X, Direction.Y, 0.0).GetSafeNormal();
+}
+
+void UTheatreNavDriverComponent::SeedPlanarVelocity(const FVector& Velocity)
+{
+	ensure(IsInGameThread());
+	CurrentPlanarVelocity = FVector(Velocity.X, Velocity.Y, 0.0);
+	CurrentVelocity = CurrentPlanarVelocity;
+	GroundSpeedCmS = static_cast<float>(CurrentPlanarVelocity.Size2D());
+	UE_LOG(LogTheatreNavDriver, Log, TEXT("[NavDriver] SeedPlanarVelocity %.1f cm/s toward %s at feet=%s"),
+		GroundSpeedCmS, *CurrentPlanarVelocity.GetSafeNormal2D().ToCompactString(), *GetFeetLocation().ToCompactString());
+}
+
+void UTheatreNavDriverComponent::EaseUpOntoGround(double DepthCm, int32 Ticks)
+{
+	ensure(IsInGameThread());
+	if (Ticks <= 0 || !(DepthCm > 0.0))
+	{
+		GroundRiseLimitCmPerTick = 0.0;
+		GroundRiseTicksLeft = 0;
+		GroundRiseEasedLeftCm = 0.0;
+		return;
+	}
+	GroundRiseLimitCmPerTick = DepthCm / static_cast<double>(Ticks);
+	GroundRiseTicksLeft = Ticks;
+	GroundRiseEasedLeftCm = DepthCm; // review fix 2026-10-14: only this much of the rise is eased (ResolveGround)
 }
 
 UTheatreNavDriverComponent::FCornerCap UTheatreNavDriverComponent::ComputeCornerSpeedCap(

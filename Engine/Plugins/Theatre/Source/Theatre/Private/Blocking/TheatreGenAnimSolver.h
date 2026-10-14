@@ -199,6 +199,9 @@ namespace TheatreGenAnimSolver
 		 *  INDEX_NONE otherwise (also when the walk only has to slow down onto the entry). Read by TheatreRouteTraversal's
 		 *  APPROACH <-> CLIP rule (WantsStandingClip); changes no timing here. */
 		int32 TakeOffShortOfEntryPiece = INDEX_NONE;
+		/** The speed the approach walk CAN reach at the take-off, accelerating from its start speed over ApproachLengthCm at the gait's
+		 *  start accel, capped at CruiseCmS (0 without an approach). Read by WantsStandingClip's tolerance (route-baker/9). */
+		double ReachableTakeOffSpeedCmS = 0.0;
 
 		TArray<FString> Warnings;
 	};
@@ -446,6 +449,24 @@ namespace TheatreGenAnimSolver
 	double SolveTrapezoidTimeSec(
 		double InLengthCm, double InV0CmS, double InV1CmS, double InCruiseCmS,
 		double InAccelUpCmS2, double InAccelDownCmS2, double& OutPeakSpeedCmS);
+
+	/** Route-baker/9 (main agent 2026-10-14, "preview and bake agree within a frame"): a walk of InLengthCm under the BAKE's take-off
+	 *  speed cap - the Route bake caps the drive into a traversal take-off at sqrt(v_entry^2 + 2 a_d d), d = what is left to the take-off
+	 *  (UTheatreGenAnimBaker, APPROACH SHAPING), and its integrator tracks that cap at once. The walk starts at min(V0, C, cap(0)) (a
+	 *  faster start drops onto the cap), accelerates at Au toward C, and never exceeds the cap; InDistAfterCm = the distance still to walk
+	 *  to the take-off AFTER this walk ends (0 for the approach itself). Exact, piecewise (accelerate / cruise / cap). Returns the time;
+	 *  OutEndSpeedCmS = the speed at the walk's end. Used ONLY where the planned slowdown into a take-off cannot reach the clip's entry
+	 *  speed (TheatreGenAnimSolver.cpp PieceLegWalkTimeSec) - there it is the bake's motion; everywhere else it is never called. */
+	double SolveCappedWalkTimeSec(
+		double InLengthCm, double InV0CmS, double InCruiseCmS, double InAccelUpCmS2, double InAccelDownCmS2,
+		double InEntryCmS, double InDistAfterCm, double& OutEndSpeedCmS);
+
+	/** Route-baker/9 review fix (2026-10-14, "carried speed into a STOP"): THE speed a walk may still carry InDistCm before a rest point
+	 *  and stop ON it at InStopDecelCmS2 - sqrt(2 a d), a floored at 1 cm/s^2 and d at 0. The same curve as the bake's stop ramp
+	 *  (UTheatreNavDriverComponent::ComputeApproachSpeedCap with arrival 0, no floor). Read by BOTH halves of the one rule: the solver's
+	 *  exit walk from a hand-back into a STOP / GOAL (PieceLegWalkTimeSec: a faster start drops onto this curve, SolveCappedWalkTimeSec
+	 *  with entry 0) and the bake's carried-speed seed (TheatreRouteTraversal::WalkAfterHandBackIntoStopCmS). */
+	double StopRampSpeedCapCmS(double InDistCm, double InStopDecelCmS2);
 
 	/** Inverse of the above: the cruise C such that SolveTrapezoidTimeSec(...) == InTargetSec, by
 	 *  bounded bisection (time is monotonic non-increasing in C for fixed V0/V1/accel — a faster

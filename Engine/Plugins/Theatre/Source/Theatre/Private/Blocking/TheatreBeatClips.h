@@ -226,6 +226,19 @@ namespace TheatreBeatClips
 		 *  Both multiplied by |RateScale| into play time (a clip played faster covers its distance in less play time). */
 		double EntrySpeedCmS = 0.0;
 		double ExitSpeedCmS = 0.0;
+		/** 2026-10-14 (the sc_02 sh002 hurdle): the LAST BackLedge / BackFloor warp window that ends at or before StopSeconds (NAME_None =
+		 *  none: the landing is measured from the front ledge, as before). The bake warps it (TheatreRouteMontage::BuildWarpTargets), so
+		 *  the root leaves that window ON the real back ledge / back floor - MakeTraversalGeometry measures the landing from there. */
+		FName BackWindowTarget = NAME_None;
+		double BackWindowEndSeconds = -1.0;
+		/** That window's warp point at its end, in the pos-0 root frame (provider Bone = that bone; None = the root itself). */
+		FVector WarpPointAtBackEndCs = FVector::ZeroVector;
+		/** False when the window has a back target but its warp point cannot be measured here (a Static provider, or a bone the clip's
+		 *  skeleton lacks): the landing then falls back to the front-ledge measure and BackWindowNote says why (a planner warning). */
+		bool bBackWindowModelled = false;
+		FString BackWindowNote;
+		/** TheatreRouteMontage::ReadBackFloorRule's distance past the back ledge (the bake's own number); 0 without a BackFloor window. */
+		double BackFloorBeyondCm = 0.0;
 	};
 
 	/** Doc 89a X4, TWO-WAY DEFAULT: the window before the hand-back the exit speed is measured over (montage seconds; ~7 bake steps at

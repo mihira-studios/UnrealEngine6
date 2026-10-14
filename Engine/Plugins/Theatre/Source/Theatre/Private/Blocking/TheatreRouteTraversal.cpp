@@ -147,14 +147,9 @@ namespace TheatreRouteTraversal
 			Leg.SecondsToLedge = Item.Resolved.Clip.SecondsToLedge;
 			Leg.SecondsToHandBack = Item.Resolved.Clip.SecondsToHandBack;
 			Leg.EntrySpeedCmS = Item.Resolved.EntrySpeedCmS;
-			// Route-baker/8 (2026-10-14, the sc_02 sh002 course): the walk after a CLIP's hand-back starts FROM REST, because that is what
-			// the bake does - it zeroes the driver once the clip has blended in (UTheatreGenAnimBaker::SimTraversalStep, StopMovementImmediately
-			// under bDriverZeroed) and hands the root back with that zero velocity (TRM::HandRootToDriver). The solver used to start that walk
-			// at the clip's measured out speed (Resolved.ExitSpeedCmS, e.g. 190 cm/s for the walk mantle), so every leg walked after a clip
-			// was predicted early by v / (2 a) (walk: 200 / (2 x 548.5) = 0.182 s = 4.4 frames) - the +4.10 / +3.26 / +9.77 frame drifts
-			// logged after the mantle and the climb. One place: preview and bake both solve through this leg. Resolved.ExitSpeedCmS stays the
-			// clip's own number for the card / JSON / log. A JUMP keeps its exit speed (the jump owner hands back WITHOUT a velocity reset).
-			Leg.ExitSpeedCmS = 0.0;
+			// Route-baker/9: the walk after the clip starts at the clip's exit speed - and the bake now seeds the driver with exactly
+			// this (WalkOnFromHandBack), so the model is true (WalkAfterHandBackStartCmS, the one rule).
+			Leg.ExitSpeedCmS = WalkAfterHandBackStartCmS(Item.Resolved.ExitSpeedCmS);
 			Leg.ClipGaitIndex = GaitIndexOf(Item.Resolved.Entry.Gait);
 			Leg.Label = FString::Printf(TEXT("%s over %s"), RC::TraversalClassName(G.Class), *LastSegment(Item.Event.ObstaclePath));
 			Item.bUsed = true;
@@ -338,6 +333,112 @@ namespace TheatreRouteTraversal
 		return true;
 	}
 
+	bool SuggestedPassMarkLocation(const RC::FObstacleBox& Box, const FVector& From, const FVector& To, FVector& OutAt)
+	{
+		// Moved verbatim from UTheatreRouteEditService::SubmitSuggestedTraversal (2026-10-14) so the preview's "accept" is the same number.
+		// Chosen reading (not in the ruling's words): on the line, so the approach and the exit are collinear, centred on the obstacle.
+		const FVector LocalFrom = Box.BoxToWorld.InverseTransformPositionNoScale(From);
+		const FVector LocalTo = Box.BoxToWorld.InverseTransformPositionNoScale(To);
+		double Enter = 0.0;
+		double Leave = 1.0;
+		for (int32 Axis = 0; Axis < 2; ++Axis)
+		{
+			const double Delta = LocalTo[Axis] - LocalFrom[Axis];
+			const double Half = Box.HalfExtentCm[Axis];
+			if (FMath::Abs(Delta) < UE_KINDA_SMALL_NUMBER)
+			{
+				if (FMath::Abs(LocalFrom[Axis]) > Half)
+				{
+					Leave = Enter; // parallel to this slab and outside it
+				}
+				continue;
+			}
+			double Near = (-Half - LocalFrom[Axis]) / Delta;
+			double Far = (Half - LocalFrom[Axis]) / Delta;
+			if (Near > Far)
+			{
+				Swap(Near, Far);
+			}
+			Enter = FMath::Max(Enter, Near);
+			Leave = FMath::Min(Leave, Far);
+		}
+		if (Leave - Enter < UE_KINDA_SMALL_NUMBER)
+		{
+			return false;
+		}
+		OutAt = From + (To - From) * (0.5 * (Enter + Leave));
+		OutAt.Z = Box.BoxToWorld.GetLocation().Z + Box.HalfExtentCm.Z;
+		return true;
+	}
+
+	void SuggestedPassPin(const RC::FCrossingGeometry* Geometry, const FVector& Prev, const FVector& Mark, FVector& OutPoint, FVector& OutDirection)
+	{
+		// The fallback pin first (RteComputePin's): the mark itself and the straight approach; replaced by the crossing's when it named one.
+		OutPoint = Mark;
+		OutDirection = FVector(Mark.X - Prev.X, Mark.Y - Prev.Y, 0.0).GetSafeNormal();
+		if (Geometry && !Geometry->PinDirection.IsNearlyZero())
+		{
+			OutPoint = Geometry->PinPoint;
+			OutDirection = Geometry->PinDirection;
+		}
+	}
+
+	ESuggestedPassRefusal ComputeSuggestedPassAccept(const AUsdStageActor* StageActor, const FVector& From, const FVector& To, const FString& Kind,
+		const FString& ObstaclePath, FSuggestedPassAccept& Out, FString& OutWhy)
+	{
+		Out = FSuggestedPassAccept();
+		OutWhy.Reset();
+		RC::FObstacleBox Box;
+		if (!StageActor)
+		{
+			OutWhy = TEXT("no stage is open to measure the obstacle on");
+			return ESuggestedPassRefusal::ObstacleUnreadable;
+		}
+		if (!ReadObstacleBox(*StageActor, ObstaclePath, Box, OutWhy))
+		{
+			return ESuggestedPassRefusal::ObstacleUnreadable;
+		}
+		if (!SuggestedPassMarkLocation(Box, From, To, Out.MarkLocation))
+		{
+			return ESuggestedPassRefusal::NoCrossing;
+		}
+		if (FVector(Out.MarkLocation.X - From.X, Out.MarkLocation.Y - From.Y, 0.0).Size() < 1.0)
+		{
+			return ESuggestedPassRefusal::SamePlace; // RteComputePin's "in the same place" refusal
+		}
+		// The pin against the take as it will be after the insert: previous mark From, next mark To (RteComputePin on that view).
+		RC::FCrossingInput In;
+		FString WhyNot;
+		if (!MakeCrossingInput(StageActor, From, Out.MarkLocation, TOptional<FVector>(To), Kind, ObstaclePath, In, WhyNot))
+		{
+			SuggestedPassPin(nullptr, From, Out.MarkLocation, Out.CrossPoint, Out.CrossDirection);
+			Out.Reason = WhyNot;
+			return ESuggestedPassRefusal::None;
+		}
+		const RC::FCrossingGeometry G = RC::ResolveCrossingGeometry(In);
+		Out.bEvaluated = true;
+		Out.bGeometryValid = G.bValid;
+		Out.Code = G.Code;
+		Out.Reason = G.Reason;
+		SuggestedPassPin(&G, From, Out.MarkLocation, Out.CrossPoint, Out.CrossDirection);
+		return ESuggestedPassRefusal::None;
+	}
+
+	TSharedRef<FJsonObject> SuggestedPassAcceptToJson(const FSuggestedPassAccept& Accept, const FString& ObstaclePath)
+	{
+		const TSharedRef<FJsonObject> Acc = MakeShared<FJsonObject>();
+		Acc->SetStringField(TEXT("insert_before_mark"), Accept.InsertBeforeMark);
+		Acc->SetField(TEXT("mark_location"), JVec(Accept.MarkLocation));
+		const TSharedRef<FJsonObject> Ev = MakeShared<FJsonObject>();
+		Ev->SetStringField(TEXT("kind"), TEXT("vault"));
+		Ev->SetStringField(TEXT("obstacle_path"), ObstaclePath);
+		Ev->SetField(TEXT("cross_point"), JVec(Accept.CrossPoint));
+		Ev->SetField(TEXT("cross_direction"), JVec(FVector(Accept.CrossDirection.X, Accept.CrossDirection.Y, 0.0)));
+		Ev->SetBoolField(TEXT("pinned"), true);
+		Acc->SetObjectField(TEXT("event"), Ev);
+		return Acc;
+	}
+
 	bool HeightKnown(const RC::FCrossingGeometry& G)
 	{
 		namespace C = RC::Codes;
@@ -453,6 +554,12 @@ namespace TheatreRouteTraversal
 		Out.Reason = Out.Crossing.bValid ? FString() : Out.Crossing.Reason;
 		Out.Warnings = Out.Crossing.Warnings; // the geometry's warnings plus the placement's
 		Out.Warnings.Append(ClipWarnings);
+		if (!Facts.BackWindowNote.IsEmpty())
+		{
+			// 2026-10-14: a BackLedge / BackFloor window the planner cannot measure - the bake still warps it, so the landing may differ.
+			Out.Warnings.Add(FString::Printf(TEXT("%s: %s - its landing is measured from the front ledge, but the bake warps that window too: expect the hand-back away from the planned landing"),
+				*Out.Entry.ObjectPath, *Facts.BackWindowNote));
+		}
 		return Out;
 	}
 	} // namespace
@@ -460,6 +567,7 @@ namespace TheatreRouteTraversal
 	bool WantsStandingClip(const TheatreGenAnimSolver::FLegResult& Leg, int32 PieceIndex, const FString& Gait, const FString& Variant)
 	{
 		return PieceIndex != INDEX_NONE && Leg.TakeOffShortOfEntryPiece == PieceIndex && Variant.IsEmpty()
+			&& Leg.ReachableTakeOffSpeedCmS < (1.0 - GRunClipEntryToleranceFrac) * Leg.TakeOffSpeedCmS // route-baker/9: within 15 % = keep
 			&& !Gait.Equals(GStandGait, ESearchCase::IgnoreCase);
 	}
 
@@ -792,7 +900,7 @@ namespace TheatreRouteTraversal
 			Leg.SecondsToLedge = 0.0;
 			Leg.SecondsToHandBack = static_cast<double>(R.Plan.Steps) * R.Plan.Dt; // N x dt: the piece the solver times
 			Leg.EntrySpeedCmS = Speed;
-			Leg.ExitSpeedCmS = Speed;
+			Leg.ExitSpeedCmS = WalkAfterHandBackStartCmS(Speed); // = Speed: the jump owner hands back without a velocity reset
 			Leg.ClipGaitIndex = GaitIndex;
 			Leg.Label = FString::Printf(TEXT("%s to %s"), RJ::JumpClassName(R), Marks.IsValidIndex(M) && !Marks[M].Name.IsEmpty() ? *Marks[M].Name : *FString::FromInt(M));
 			Item.bUsed = true;
@@ -1086,6 +1194,7 @@ namespace TheatreRouteTraversal
 		}
 		Out.ClimbPerMark.SetNum(NumMarks);
 		Out.VaultPerMark.SetNum(NumMarks);
+		Out.VaultAcceptPerMark.SetNum(NumMarks);
 		Out.JumpPerMark.SetNum(NumMarks);
 		Out.StraightLegInto.Init(false, NumMarks);
 		TArray<FTraversalRequest> Events = Req.Events; // the stored ones; a stored jump gets its leg's facts below
@@ -1328,6 +1437,18 @@ namespace TheatreRouteTraversal
 					const double Walked = Out.Solve.Solved.Legs.IsValidIndex(I) ? Out.Solve.Solved.Legs[I].RoundedLengthCm : -1.0;
 					const TArray<TheatreRouteDetect::FLineObstacle> Line = ProbeLineObstacles(Req.World, Req.StageActor, Locations[I - 1], Locations[I]);
 					Out.VaultPerMark[I] = TheatreRouteDetect::DetectVault(I, Locations[I - 1], Locations[I], Line, Walked);
+					if (Out.VaultPerMark[I].bSuggested)
+					{
+						// The agent-facing Accept: exactly what the tray's Accept writes (ComputeSuggestedPassAccept, its one source).
+						FSuggestedPassAccept Accept;
+						FString AcceptWhy;
+						if (ComputeSuggestedPassAccept(Req.StageActor, Locations[I - 1], Locations[I], TEXT("vault"), Out.VaultPerMark[I].ObstaclePath, Accept, AcceptWhy)
+							== ESuggestedPassRefusal::None)
+						{
+							Accept.InsertBeforeMark = Marks[I].Name;
+							Out.VaultAcceptPerMark[I] = MoveTemp(Accept);
+						}
+					}
 				}
 			}
 			Out.MarkDecisions.Init(TEXT("none"), NumMarks);
@@ -1441,18 +1562,27 @@ namespace TheatreRouteTraversal
 		// never reached the take-off along its walk-in and failed after the full simulation. A standing clip takes off near the face.
 		// The landing side is deliberately NOT switched on its own: a standing clip there would add a stop before the obstacle that the
 		// approach does not need, and the passing stored vault's 220 cm run-out is "too short to stop" by the same measure.
-		bool bApproachResolve = false;
-		for (FTakeTraversal& Item : Out.Traversals.Items)
+		//
+		// REVIEW FIX (2026-10-14, "stale run clip kept note"): the 85 % tolerance used to be judged - and its "kept" note written - from the
+		// FIRST solve only. When another item's swap re-solved the take, the take-off speeds moved and a kept item was never looked at
+		// again. Now: (1) the swaps as before, from the first solve; (2) after that re-solve, ONE re-check of every item the rule has not
+		// tried yet - an item now under 85 % is swapped the same way and the take re-solved once more; (3) the "kept" notes are written
+		// from the FINAL solve only. Bounded: each item is tried at most once, and there are at most two re-solves here. A take whose
+		// first solve swaps nothing is solved exactly as before (only the kept notes' position in Out.Notes moves).
+		TSet<int32> StandingTried; // items the approach rule already tried (swapped, or no standing clip could replace them)
+		auto WantsStanding = [&Out](const FTakeTraversal& Item) -> bool
 		{
 			const int32 M = Item.Event.MarkIndex;
-			if (!Item.bUsed || Item.Resolved.bJump || !Out.Solve.Solved.Legs.IsValidIndex(M)
-				|| !WantsStandingClip(Out.Solve.Solved.Legs[M], Item.PieceIndex, Item.Resolved.Gait, Item.Event.Variant))
-			{
-				continue;
-			}
-			const TheatreGenAnimSolver::FLegResult& Leg = Out.Solve.Solved.Legs[M];
-			const FString Why = FString::Printf(TEXT("the %.0fcm walk to the take-off is too short to reach %s's entry speed %.0f cm/s"),
-				Leg.ApproachLengthCm, *Item.Resolved.Entry.ObjectPath, Leg.TakeOffSpeedCmS);
+			return Item.bUsed && !Item.Resolved.bJump && Out.Solve.Solved.Legs.IsValidIndex(M)
+				&& WantsStandingClip(Out.Solve.Solved.Legs[M], Item.PieceIndex, Item.Resolved.Gait, Item.Event.Variant);
+		};
+		// Re-selects Item for its class's standing clip from the CURRENT solve (true), or says why it cannot and keeps it (false).
+		// AfterResolve: "" on the first pass; the re-check's words otherwise.
+		auto TrySwapToStanding = [&](FTakeTraversal& Item, const TCHAR* AfterResolve) -> bool
+		{
+			const TheatreGenAnimSolver::FLegResult& Leg = Out.Solve.Solved.Legs[Item.Event.MarkIndex];
+			const FString Why = FString::Printf(TEXT("%sthe %.0fcm walk to the take-off is too short to reach %s's entry speed %.0f cm/s"),
+				AfterResolve, Leg.ApproachLengthCm, *Item.Resolved.Entry.ObjectPath, Leg.TakeOffSpeedCmS);
 			FTakeTraversal Trial = Item;
 			ResolveItem(Req.StageActor, Marks, Trial, GStandGait, Req.StepSeconds);
 			if (!Trial.bUsed || !Trial.Resolved.Entry.Gait.Equals(GStandGait, ESearchCase::IgnoreCase))
@@ -1464,7 +1594,7 @@ namespace TheatreRouteTraversal
 						: *Trial.IgnoredReason);
 				Item.Resolved.Warnings.Add(Line);
 				Out.Notes.Add(FString::Printf(TEXT("traversal %s: %s"), *Item.Event.Name, *Line));
-				continue;
+				return false;
 			}
 			Trial.bGaitReselected = true;
 			Trial.GaitBefore = Item.Resolved.Gait;
@@ -1472,9 +1602,10 @@ namespace TheatreRouteTraversal
 			Out.Notes.Add(FString::Printf(TEXT("traversal %s: %s - clip re-selected for %s (%s) and the take re-solved"),
 				*Item.Event.Name, *Why, GStandGait, *Trial.Resolved.Entry.ObjectPath));
 			Item = MoveTemp(Trial);
-			bApproachResolve = true;
-		}
-		if (bApproachResolve)
+			return true;
+		};
+		// The re-solve after a swap (false = the solve failed: Finish ran, the caller returns).
+		auto ReSolveAfterStandingSwap = [&]() -> bool
 		{
 			const TArray<FVector> Anchors = ExtraAnchors(Out.Traversals, Marks);
 			if (Anchors != Out.Nav.ExtraAnchorsUE)
@@ -1486,6 +1617,42 @@ namespace TheatreRouteTraversal
 			{
 				Finish();
 				Out.bOk = false;
+				return false;
+			}
+			return true;
+		};
+
+		bool bApproachResolve = false;
+		for (int32 ItemIndex = 0; ItemIndex < Out.Traversals.Items.Num(); ++ItemIndex)
+		{
+			FTakeTraversal& Item = Out.Traversals.Items[ItemIndex];
+			if (!WantsStanding(Item))
+			{
+				continue; // within the tolerance, or not short: its "kept" note (if any) is written from the final solve, below
+			}
+			StandingTried.Add(ItemIndex);
+			bApproachResolve |= TrySwapToStanding(Item, TEXT(""));
+		}
+		if (bApproachResolve)
+		{
+			if (!ReSolveAfterStandingSwap())
+			{
+				return;
+			}
+			// (2) The one re-check: the re-solve moved the take-off speeds of the items it did not swap.
+			bool bRecheckResolve = false;
+			for (int32 ItemIndex = 0; ItemIndex < Out.Traversals.Items.Num(); ++ItemIndex)
+			{
+				FTakeTraversal& Item = Out.Traversals.Items[ItemIndex];
+				if (StandingTried.Contains(ItemIndex) || !WantsStanding(Item))
+				{
+					continue;
+				}
+				StandingTried.Add(ItemIndex);
+				bRecheckResolve |= TrySwapToStanding(Item, TEXT("after the take was re-solved for another traversal's standing clip, "));
+			}
+			if (bRecheckResolve && !ReSolveAfterStandingSwap())
+			{
 				return;
 			}
 			for (FTakeTraversal& Item : Out.Traversals.Items)
@@ -1501,6 +1668,41 @@ namespace TheatreRouteTraversal
 				}
 			}
 		}
+		// (3) Route-baker/9: flagged short but within the tolerance - kept, and said - judged from the FINAL solve (called after 4c too,
+		// whose jump re-plan also re-solves). An item the re-check never got to that the last re-solve put under the tolerance is said
+		// as such (each item is tried once; no further re-solve).
+		auto AddKeptRunClipNotes = [&]()
+		{
+			for (int32 ItemIndex = 0; ItemIndex < Out.Traversals.Items.Num(); ++ItemIndex)
+			{
+				FTakeTraversal& Item = Out.Traversals.Items[ItemIndex];
+				const int32 M = Item.Event.MarkIndex;
+				if (!Item.bUsed || Item.Resolved.bJump || !Out.Solve.Solved.Legs.IsValidIndex(M) || Item.PieceIndex == INDEX_NONE
+					|| Out.Solve.Solved.Legs[M].TakeOffShortOfEntryPiece != Item.PieceIndex || !Item.Event.Variant.IsEmpty()
+					|| Item.Resolved.Gait.Equals(GStandGait, ESearchCase::IgnoreCase))
+				{
+					continue;
+				}
+				const TheatreGenAnimSolver::FLegResult& Short = Out.Solve.Solved.Legs[M];
+				FString Line;
+				if (!WantsStanding(Item))
+				{
+					Line = FString::Printf(TEXT("the walk reaches %.0f of %s's %.0f cm/s entry speed at the take-off (within %.0f %%) - the clip is kept; it takes off slightly slower than it was cut for"),
+						Short.ReachableTakeOffSpeedCmS, *Item.Resolved.Entry.ObjectPath, Short.TakeOffSpeedCmS, 100.0 * GRunClipEntryToleranceFrac);
+				}
+				else if (!StandingTried.Contains(ItemIndex))
+				{
+					Line = FString::Printf(TEXT("after the take was re-solved for other traversals, the walk reaches only %.0f of %s's %.0f cm/s entry speed at the take-off (under the %.0f %% tolerance) - the clip is kept (re-checked once only); it takes off slower than it was cut for"),
+						Short.ReachableTakeOffSpeedCmS, *Item.Resolved.Entry.ObjectPath, Short.TakeOffSpeedCmS, 100.0 * GRunClipEntryToleranceFrac);
+				}
+				else
+				{
+					continue; // tried and no standing clip could replace it: TrySwapToStanding already said so
+				}
+				Item.Resolved.Warnings.Add(Line);
+				Out.Notes.Add(FString::Printf(TEXT("traversal %s: %s"), *Item.Event.Name, *Line));
+			}
+		};
 
 		// 4c. Doc 91 section 2 - THE RUN-UP SPEED, once: a jump is first planned at its gait's cruise; the solve then knows the speed the
 		// walk actually reaches at the take-off (a run-up too short to accelerate - from the solver's own model - or a leg solved at
@@ -1563,6 +1765,7 @@ namespace TheatreRouteTraversal
 				}
 			}
 		}
+		AddKeptRunClipNotes(); // from the final solve (review fix 2026-10-14) - before Finish, as the inline notes were
 		Finish();
 	}
 
@@ -1699,6 +1902,16 @@ namespace TheatreRouteTraversal
 			Sug->SetNumberField(TEXT("depth_cm"), V->DepthCm);
 			Sug->SetNumberField(TEXT("straight_cm"), V->StraightCm);
 			Sug->SetField(TEXT("detour_cm"), V->DetourCm >= 0.0 ? JNum(V->DetourCm) : JNull());
+			// The agent's Accept (choreoGRAPH contract): exactly what the tray's Accept writes - ComputeSuggestedPassAccept, one function.
+			const TOptional<FSuggestedPassAccept>* Accept = Result.VaultAcceptPerMark.IsValidIndex(MarkIndex) ? &Result.VaultAcceptPerMark[MarkIndex] : nullptr;
+			if (Accept && Accept->IsSet())
+			{
+				Sug->SetObjectField(TEXT("accept"), SuggestedPassAcceptToJson(Accept->GetValue(), V->ObstaclePath));
+			}
+			else
+			{
+				Sug->SetField(TEXT("accept"), JNull());
+			}
 			J->SetObjectField(TEXT("suggestion"), Sug);
 		}
 		else

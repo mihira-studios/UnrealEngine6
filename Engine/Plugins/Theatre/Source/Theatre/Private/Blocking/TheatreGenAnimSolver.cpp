@@ -234,6 +234,10 @@ namespace TheatreGenAnimSolver
 			double HeadClipSec = 0.0;
 			double ClipSec = 0.0;
 			double UnwalkedStraightCm = 0.0;
+			/** Route-baker/9: the exit walk ends at a PASS mark whose NEXT leg walks straight on (from the carry) into a traversal
+			 *  take-off - the bake's take-off speed cap already reaches back over this walk. < 0 = no such take-off ahead. */
+			double ExitCapEntryCmS = -1.0;
+			double ExitCapDistAfterCm = 0.0;
 		};
 
 		/**
@@ -249,7 +253,36 @@ namespace TheatreGenAnimSolver
 			{
 				const double V0 = W.bFromCarry ? CarryIn : W.StartCmS;
 				const double V1 = W.bToMark ? (bEndsAtRest ? 0.0 : C) : W.EndCmS;
-				return SolveTrapezoidTimeSec(LengthCm, FMath::Min(V0, C), FMath::Min(V1, C), C, Au, Ad, OutPeak);
+				const double V0c = FMath::Min(V0, C);
+				const double V1c = FMath::Min(V1, C);
+				// Route-baker/9 review fix (2026-10-14) - CARRIED SPEED INTO A STOP: the exit walk from a hand-back to a STOP / GOAL starts
+				// faster than it can stop in its length. The bake caps its carried seed at the stop ramp, sqrt(2 a_d d)
+				// (TheatreRouteTraversal::WalkAfterHandBackIntoStopCmS), and brakes down that ramp onto the mark - so the model drops onto
+				// the same curve and arrives AT REST (it used to arrive still moving: the trapezoid's decelerate-only fallback). Only where
+				// it binds; a start the ramp allows is the trapezoid, unchanged to the bit. Piece legs only - never a GenAnim leg.
+				if (W.bToMark && bEndsAtRest && !W.bFromCarry && V0c > StopRampSpeedCapCmS(LengthCm, Ad))
+				{
+					return SolveCappedWalkTimeSec(LengthCm, V0c, C, Au, Ad, 0.0, 0.0, OutPeak);
+				}
+				// Route-baker/9 - THE BAKE'S TAKE-OFF CAP, only where it binds (everything else: the trapezoid, unchanged to the bit).
+				// (a) The approach INTO a take-off whose planned slowdown cannot reach the clip's entry speed: the bake drops onto
+				//     sqrt(v_entry^2 + 2 a_d d) and brakes down it, arriving AT the entry speed.
+				if (!W.bToMark && V0c > V1c && (V0c * V0c - V1c * V1c) / (2.0 * FMath::Max(1.0, Ad)) > LengthCm + 0.5)
+				{
+					return SolveCappedWalkTimeSec(LengthCm, V0c, C, Au, Ad, V1c, 0.0, OutPeak);
+				}
+				const double Time = SolveTrapezoidTimeSec(LengthCm, V0c, V1c, C, Au, Ad, OutPeak);
+				// (b) The exit walk to a PASS mark with a take-off straight after it: the same cap reaches back over this walk. Only
+				//     when the trapezoid's end speed (its highest - it ends at the cruise) is over the cap at the walk's end.
+				if (W.bToMark && !bEndsAtRest && Plan.ExitCapEntryCmS >= 0.0)
+				{
+					const double CapAtEnd = FMath::Sqrt(Plan.ExitCapEntryCmS * Plan.ExitCapEntryCmS + 2.0 * FMath::Max(1.0, Ad) * FMath::Max(0.0, Plan.ExitCapDistAfterCm));
+					if (OutPeak > CapAtEnd + 1e-6)
+					{
+						return SolveCappedWalkTimeSec(LengthCm, V0c, C, Au, Ad, Plan.ExitCapEntryCmS, Plan.ExitCapDistAfterCm, OutPeak);
+					}
+				}
+				return Time;
 			};
 			OutApproachSec = 0.0;
 			OutExitSec = 0.0;
@@ -420,6 +453,64 @@ namespace TheatreGenAnimSolver
 			}
 		}
 		return Best;
+	}
+
+	double SolveCappedWalkTimeSec(
+		double InLengthCm, double InV0CmS, double InCruiseCmS, double InAccelUpCmS2, double InAccelDownCmS2,
+		double InEntryCmS, double InDistAfterCm, double& OutEndSpeedCmS)
+	{
+		const double Au = FMath::Max(1.0, InAccelUpCmS2);
+		const double Ad = FMath::Max(1.0, InAccelDownCmS2);
+		const double C = FMath::Max(KTinySpeedCmS, InCruiseCmS);
+		const double L = FMath::Max(0.0, InLengthCm);
+		const double VE = FMath::Max(0.0, InEntryCmS);
+		const double K = VE * VE + 2.0 * Ad * (L + FMath::Max(0.0, InDistAfterCm)); // cap(x)^2 = K - 2 Ad x
+		auto Cap = [K, Ad](double X) { return FMath::Sqrt(FMath::Max(0.0, K - 2.0 * Ad * X)); };
+		const double V0 = FMath::Min3(FMath::Max(0.0, InV0CmS), C, Cap(0.0)); // a faster start drops onto the cap / the cruise
+		auto Acc = [V0, Au](double X) { return FMath::Sqrt(V0 * V0 + 2.0 * Au * X); };
+
+		// Breakpoints where the binding curve can change: accel meets cruise, cap meets cruise, accel meets cap.
+		TArray<double, TInlineAllocator<5>> Cuts = { 0.0, L };
+		for (const double X : { (C * C - V0 * V0) / (2.0 * Au), (K - C * C) / (2.0 * Ad), (K - V0 * V0) / (2.0 * (Au + Ad)) })
+		{
+			if (X > 0.0 && X < L)
+			{
+				Cuts.Add(X);
+			}
+		}
+		Cuts.Sort();
+		double Time = 0.0;
+		for (int32 I = 0; I + 1 < Cuts.Num(); ++I)
+		{
+			const double P = Cuts[I];
+			const double Q = Cuts[I + 1];
+			if (Q - P <= 0.0)
+			{
+				continue;
+			}
+			const double M = 0.5 * (P + Q);
+			const double A = Acc(M);
+			const double Cp = Cap(M);
+			if (Cp <= A && Cp <= C)
+			{
+				Time += (Cap(P) - Cap(Q)) / Ad; // braking down the cap
+			}
+			else if (A <= C)
+			{
+				Time += (Acc(Q) - Acc(P)) / Au; // accelerating
+			}
+			else
+			{
+				Time += (Q - P) / C; // cruising
+			}
+		}
+		OutEndSpeedCmS = FMath::Min3(Acc(L), C, Cap(L));
+		return Time;
+	}
+
+	double StopRampSpeedCapCmS(double InDistCm, double InStopDecelCmS2)
+	{
+		return FMath::Sqrt(2.0 * FMath::Max(1.0, InStopDecelCmS2) * FMath::Max(0.0, InDistCm));
 	}
 
 	double SolveTrapezoidTimeSec(
@@ -776,6 +867,19 @@ namespace TheatreGenAnimSolver
 			}
 			// The pathed distance the clips cover inside this leg - diagnostic only (the clip moves the root, not the driver).
 			Plan.UnwalkedStraightCm = FMath::Max(0.0, StraightLengthCm[I] - Walked);
+		}
+		// Route-baker/9: an exit walk to a PASS mark whose next leg walks on from the carry into a take-off lies under the bake's take-off
+		// cap too (the PASS is no action, so the cap reaches back to the hand-back). Bound only where it binds (PieceLegWalkTimeSec).
+		for (int32 I = 1; I + 1 < NumMarks; ++I)
+		{
+			FPieceLegPlan& Here = LegPlans[I];
+			const FPieceLegPlan& Next = LegPlans[I + 1];
+			if (Here.bActive && Here.bHasExit && !Here.Exit.bFromCarry && MarkKinds[I] == EMarkKind::Pass && Next.bActive && Next.bHasApproach
+				&& Next.Approach.bFromCarry && InParams.TraversalPieces.IsValidIndex(Next.TakeOffPiece))
+			{
+				Here.ExitCapEntryCmS = InParams.TraversalPieces[Next.TakeOffPiece].EntrySpeedCmS;
+				Here.ExitCapDistAfterCm = Next.Approach.StraightCm;
+			}
 		}
 
 		Result.Legs.SetNum(NumMarks); // index 0 unused, mirrors StraightLengthCm
@@ -1182,6 +1286,7 @@ namespace TheatreGenAnimSolver
 					const FTraversalPieceInput& Piece = InParams.TraversalPieces[Plan->TakeOffPiece];
 					const double ApproachStart = Plan->Approach.bFromCarry ? V0Final : FMath::Min(Plan->Approach.StartCmS, CruiseCmS);
 					Leg.TakeOffSpeedCmS = FMath::Min(Piece.EntrySpeedCmS, CruiseCmS);
+					Leg.ReachableTakeOffSpeedCmS = FMath::Min(CruiseCmS, FMath::Sqrt(FMath::Max(0.0, ApproachStart * ApproachStart + 2.0 * FMath::Max(1.0, Au) * ApproachCm)));
 					// 2026-10-13 (sc_02 mantle): the APPROACH <-> CLIP rule's input, set whatever the warnings below say - the walk cannot
 					// ACCELERATE from its start (rest after a stop / START, or a pass's carry-in) to the take-off speed in the walked
 					// approach. Decelerating onto a slower entry is not this case (a standing clip would only make it worse).
@@ -1222,8 +1327,8 @@ namespace TheatreGenAnimSolver
 					{
 						Leg.bInfeasible = true;
 						Leg.Warnings.Add(FString::Printf(
-							TEXT("leg %d: the %.0fcm walk from the landing is too short to stop from %.0f cm/s before mark %d"),
-							LegIndex, ExitCm, Leg.LandingSpeedCmS, LegIndex));
+							TEXT("leg %d: the %.0fcm walk from the landing is too short to stop from %.0f cm/s before mark %d - modelled (as the bake drives it) leaving the landing at the stop ramp's %.0f cm/s"),
+							LegIndex, ExitCm, Leg.LandingSpeedCmS, LegIndex, StopRampSpeedCapCmS(ExitCm, Ad)));
 					}
 				}
 				const int32 TouchingPieces[2] = { Plan->HeadPiece, Plan->TakeOffPiece };

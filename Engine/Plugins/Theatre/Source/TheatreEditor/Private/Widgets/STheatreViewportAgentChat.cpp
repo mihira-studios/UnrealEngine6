@@ -111,13 +111,7 @@ static constexpr float FeedbackTickBox    = 14.f;
 /** Keeps the form from being shaped by a one-word conclusion; the bubble hugs its content otherwise. */
 static constexpr float FeedbackFormWidth  = 360.f;
 
-/**
- * What "let the agent decide" looks like on the wire.
- *
- * Answers still go back as a prose prompt (see DispatchPrompt), so this has to be a phrase rather than a
- * flag. Named once so the structured reply channel that eventually replaces it has one thing to change.
- */
-static const TCHAR* AgentChoiceWireValue = TEXT("(no preference - let the agent decide)");
+// What "let the agent decide" looks like on the wire: TheatreAgentClarification::AgentChoiceWireValue.
 
 /**
  * One column per option: the cards always sit in a single horizontal row, as the reference has them.
@@ -185,36 +179,15 @@ namespace
 		}
 		else if (Type == TEXT("tool_call"))
 		{
-			FString Agent, Name;
-			Event->TryGetStringField(TEXT("agent"), Agent);
-			Event->TryGetStringField(TEXT("name"), Name);
-			const TSharedPtr<FJsonObject>* InputObj = nullptr;
-			Event->TryGetObjectField(TEXT("input"), InputObj);
-			const FString Args = (InputObj && InputObj->IsValid()) ? FormatToolInput(*InputObj) : FString();
-			WriteToHistory(ETheatreAgentChatRole::System,
-				FString::Printf(TEXT("[%s] %s(%s)"), *Agent, *Name, *Args));
+			WriteToHistory(ETheatreAgentChatRole::System, FormatToolCallLine(Event));
 		}
 		else if (Type == TEXT("tool_result"))
 		{
-			FString Agent, Name, Result;
-			bool bIsError = false;
-			Event->TryGetStringField(TEXT("agent"), Agent);
-			Event->TryGetStringField(TEXT("name"), Name);
-			Event->TryGetStringField(TEXT("result"), Result);
-			Event->TryGetBoolField(TEXT("is_error"), bIsError);
-			const FString Truncated = Result.Len() > 240 ? Result.Left(240) + TEXT("...") : Result;
-			WriteToHistory(ETheatreAgentChatRole::System,
-				FString::Printf(TEXT("[%s] %s %s %s"),
-					*Agent, *Name, bIsError ? TEXT("!!") : TEXT("=>"), *Truncated));
+			WriteToHistory(ETheatreAgentChatRole::System, FormatToolResultLine(Event));
 		}
 		else if (Type == TEXT("delegate"))
 		{
-			FString Parent, Child, Task;
-			Event->TryGetStringField(TEXT("parent"), Parent);
-			Event->TryGetStringField(TEXT("child"), Child);
-			Event->TryGetStringField(TEXT("task"), Task);
-			WriteToHistory(ETheatreAgentChatRole::System,
-				FString::Printf(TEXT("[%s -> %s] %s"), *Parent, *Child, *Task));
+			WriteToHistory(ETheatreAgentChatRole::System, FormatDelegateLine(Event));
 		}
 		else if (Type == TEXT("approval_request"))
 		{
@@ -268,112 +241,11 @@ namespace
 		}
 	}
 
-	/**
-	 * Read one option, in either shape the host may send it.
-	 *
-	 * A bare string is the shape the host sends TODAY, and stays valid: it becomes the label and the
-	 * value, with no description and no flag - which renders exactly as it always has. The
-	 * object shape carries the rest. Unknown fields are ignored rather than rejected, so a host that
-	 * runs ahead of this parse cannot break the panel.
-	 */
-	FClarificationOption ParseOption(const TSharedPtr<FJsonValue>& OptVal)
-	{
-		FClarificationOption Option;
-
-		FString AsString;
-		if (OptVal->TryGetString(AsString))
-		{
-			Option.Label = AsString;
-			Option.Value = AsString;
-			return Option;
-		}
-
-		const TSharedPtr<FJsonObject>* OptObj = nullptr;
-		if (!OptVal->TryGetObject(OptObj) || !OptObj->IsValid())
-		{
-			return Option;
-		}
-
-		(*OptObj)->TryGetStringField(TEXT("label"), Option.Label);
-		(*OptObj)->TryGetStringField(TEXT("value"), Option.Value);
-		(*OptObj)->TryGetStringField(TEXT("description"), Option.Description);
-		(*OptObj)->TryGetBoolField(TEXT("recommended"), Option.bRecommended);
-
-		// Either identifier alone is enough: an option with only a value is shown by it, and one with
-		// only a label answers with it. Both being empty is the host's error, and the option is dropped
-		// by the caller rather than rendered as a blank card.
-		if (Option.Label.IsEmpty())  { Option.Label = Option.Value; }
-		if (Option.Value.IsEmpty())  { Option.Value = Option.Label; }
-
-		return Option;
-	}
-
-	/**
-	 * Mark the first option as recommended when the host flagged none.
-	 *
-	 * This is the pre-existing behaviour, kept: the panel has always presented the first option as the
-	 * agent's suggestion, and a host that sends no flags should not silently lose the badge. The moment
-	 * ANY option in the question carries the flag, the host is deciding and this stands down entirely -
-	 * including the case where the host deliberately recommends nothing but flags another question.
-	 */
-	void ApplyRecommendedFallback(FClarificationQuestion& Question)
-	{
-		if (Question.Options.IsEmpty())
-		{
-			return;
-		}
-		const bool bHostFlagged = Question.Options.ContainsByPredicate(
-			[](const FClarificationOption& O) { return O.bRecommended; });
-		if (!bHostFlagged)
-		{
-			Question.Options[0].bRecommended = true;
-		}
-	}
-
-	/** The whole `clarification` payload → the questions the panel walks the user through. */
-	void ParseClarification(const TSharedPtr<FJsonObject>& ClarObj, TArray<FClarificationQuestion>& OutQuestions)
-	{
-		OutQuestions.Reset();
-
-		const TArray<TSharedPtr<FJsonValue>>* QArr = nullptr;
-		if (!ClarObj.IsValid() || !ClarObj->TryGetArrayField(TEXT("questions"), QArr))
-		{
-			return;
-		}
-
-		for (const TSharedPtr<FJsonValue>& QVal : *QArr)
-		{
-			const TSharedPtr<FJsonObject>* QObj = nullptr;
-			if (!QVal->TryGetObject(QObj) || !QObj->IsValid()) { continue; }
-
-			FClarificationQuestion Q;
-			(*QObj)->TryGetStringField(TEXT("key"), Q.Key);
-			(*QObj)->TryGetStringField(TEXT("question"), Q.QuestionText);
-			(*QObj)->TryGetBoolField(TEXT("optional"), Q.bOptional);
-			(*QObj)->TryGetBoolField(TEXT("allow_agent_choice"), Q.bAllowAgentChoice);
-
-			const TArray<TSharedPtr<FJsonValue>>* OptArr = nullptr;
-			if ((*QObj)->TryGetArrayField(TEXT("options"), OptArr))
-			{
-				for (const TSharedPtr<FJsonValue>& OptVal : *OptArr)
-				{
-					FClarificationOption Option = ParseOption(OptVal);
-					if (!Option.Label.IsEmpty())
-					{
-						Q.Options.Add(MoveTemp(Option));
-					}
-				}
-			}
-
-			ApplyRecommendedFallback(Q);
-			OutQuestions.Add(MoveTemp(Q));
-		}
-	}
+	// ParseOption / ApplyRecommendedFallback / ParseClarification: TheatreAgentClarification.h.
 
 	struct FVPStreamState
 	{
-		int32 ConsumedChars = 0;
-		FString PartialLine;
+		FNdjsonCursor Cursor;
 		TSharedPtr<FJsonObject> PendingClarification;
 		// Set by a `heartbeat` line; the progress callback drains it into the panel.
 		bool bSawHeartbeat = false;
@@ -479,55 +351,30 @@ namespace
 
 	void VPDrainAvailable(const FHttpResponsePtr& Response, FVPStreamState& State)
 	{
-		if (!Response.IsValid())
+		DrainNdjson(Response, State.Cursor, [&State](const TSharedPtr<FJsonObject>& Event)
 		{
-			return;
-		}
-		const FString Cumulative = Response->GetContentAsString();
-		if (Cumulative.Len() <= State.ConsumedChars)
-		{
-			return;
-		}
-		FString Combined = State.PartialLine + Cumulative.Mid(State.ConsumedChars);
-		State.ConsumedChars = Cumulative.Len();
+			VPHandleEvent(Event);
+			EndTurnIfTerminal(Event, State.Turn);
 
-		int32 NewlineIdx;
-		while (Combined.FindChar(TEXT('\n'), NewlineIdx))
-		{
-			const FString Line = Combined.Left(NewlineIdx).TrimStartAndEnd();
-			Combined = Combined.Mid(NewlineIdx + 1);
-			if (Line.IsEmpty())
+			FString EventType, EventStatus;
+			Event->TryGetStringField(TEXT("type"), EventType);
+			if (EventType == TEXT("heartbeat"))
 			{
-				continue;
+				State.bSawHeartbeat = true;
 			}
-			TSharedPtr<FJsonObject> Event;
-			TSharedRef<TJsonReader<>> Reader = TJsonReaderFactory<>::Create(Line);
-			if (FJsonSerializer::Deserialize(Reader, Event) && Event.IsValid())
+			if (EventType == TEXT("final"))
 			{
-				VPHandleEvent(Event);
-				EndTurnIfTerminal(Event, State.Turn);
-
-				FString EventType, EventStatus;
-				Event->TryGetStringField(TEXT("type"), EventType);
-				if (EventType == TEXT("heartbeat"))
+				Event->TryGetStringField(TEXT("status"), EventStatus);
+				if (EventStatus == TEXT("clarification_needed"))
 				{
-					State.bSawHeartbeat = true;
-				}
-				if (EventType == TEXT("final"))
-				{
-					Event->TryGetStringField(TEXT("status"), EventStatus);
-					if (EventStatus == TEXT("clarification_needed"))
+					const TSharedPtr<FJsonObject>* ClarObj;
+					if (Event->TryGetObjectField(TEXT("clarification"), ClarObj))
 					{
-						const TSharedPtr<FJsonObject>* ClarObj;
-						if (Event->TryGetObjectField(TEXT("clarification"), ClarObj))
-						{
-							State.PendingClarification = *ClarObj;
-						}
+						State.PendingClarification = *ClarObj;
 					}
 				}
 			}
-		}
-		State.PartialLine = MoveTemp(Combined);
+		});
 	}
 }
 
@@ -2807,9 +2654,7 @@ FReply STheatreViewportAgentChat::SubmitClarificationAnswers()
 
 			if (Answer)
 			{
-				if (!AnswerText.IsEmpty()) { AnswerText += TEXT("\n"); }
-				AnswerText += Q.Key + TEXT(": ")
-					+ (Answer->bAgentChoice ? FString(AgentChoiceWireValue) : Answer->Value);
+				TheatreAgentClarification::AppendAnswerLine(AnswerText, Q.Key, *Answer);
 			}
 		}
 	}
@@ -3017,17 +2862,9 @@ FText STheatreViewportAgentChat::GetInputHintText() const
 
 void STheatreViewportAgentChat::DispatchPrompt(const FString& Prompt, const TSharedPtr<FJsonObject>& Structured)
 {
-	TSharedRef<IHttpRequest, ESPMode::ThreadSafe> Request = FHttpModule::Get().CreateRequest();
-
-	// Separate settings: a long-but-alive run (host heartbeating) must not hit a total cap, while a silent
-	// host is still cut off by the idle one.
-	const UTheatreAgentSettings* Settings = GetDefault<UTheatreAgentSettings>();
-	Request->SetTimeout(Settings->GetEffectiveTotalTimeOut());	// 0 = no total timer
-	Request->SetActivityTimeout(Settings->GetEffectiveIdleTimeOut());
-	Request->SetURL(Settings->ChatBackendUrl);
-	Request->SetVerb(TEXT("POST"));
-	Request->SetHeader(TEXT("Content-Type"), TEXT("application/json"));
-	Request->SetHeader(TEXT("Accept"), TEXT("application/x-ndjson"));
+	// URL, verb, headers and both timers. Separate timers: a long-but-alive run (host heartbeating) must not hit a
+	// total cap, while a silent host is still cut off by the idle one (CreateChatRequest).
+	TSharedRef<IHttpRequest, ESPMode::ThreadSafe> Request = CreateChatRequest();
 
 	FString ConversationId;
 	if (UTheatreAgentChatHistory* History = GetChatHistory())
@@ -3122,31 +2959,25 @@ void STheatreViewportAgentChat::DispatchPrompt(const FString& Prompt, const TSha
 				}
 			}
 			VPDrainAvailable(Response, *State);
-			const FString Tail = State->PartialLine.TrimStartAndEnd();
-			if (!Tail.IsEmpty())
+			FlushNdjsonTail(State->Cursor, [&State](const TSharedPtr<FJsonObject>& Event)
 			{
-				TSharedPtr<FJsonObject> Event;
-				TSharedRef<TJsonReader<>> Reader = TJsonReaderFactory<>::Create(Tail);
-				if (FJsonSerializer::Deserialize(Reader, Event) && Event.IsValid())
-				{
-					VPHandleEvent(Event);
+				VPHandleEvent(Event);
 
-					FString EventType, EventStatus;
-					Event->TryGetStringField(TEXT("type"), EventType);
-					if (EventType == TEXT("final"))
+				FString EventType, EventStatus;
+				Event->TryGetStringField(TEXT("type"), EventType);
+				if (EventType == TEXT("final"))
+				{
+					Event->TryGetStringField(TEXT("status"), EventStatus);
+					if (EventStatus == TEXT("clarification_needed"))
 					{
-						Event->TryGetStringField(TEXT("status"), EventStatus);
-						if (EventStatus == TEXT("clarification_needed"))
+						const TSharedPtr<FJsonObject>* ClarObj;
+						if (Event->TryGetObjectField(TEXT("clarification"), ClarObj))
 						{
-							const TSharedPtr<FJsonObject>* ClarObj;
-							if (Event->TryGetObjectField(TEXT("clarification"), ClarObj))
-							{
-								State->PendingClarification = *ClarObj;
-							}
+							State->PendingClarification = *ClarObj;
 						}
 					}
 				}
-			}
+			});
 
 			if (TSharedPtr<STheatreViewportAgentChat> Live = WeakSelf.Pin())
 			{
@@ -3160,7 +2991,7 @@ void STheatreViewportAgentChat::DispatchPrompt(const FString& Prompt, const TSha
 					Live->ClarificationAnswers.Empty();
 					Live->CurrentQuestionIndex = 0;
 					Live->bReturnToReview = false;
-					ParseClarification(State->PendingClarification, Live->PendingClarification);
+					TheatreAgentClarification::ParseClarification(State->PendingClarification, Live->PendingClarification);
 				}
 
 				Live->SyncDisplay();

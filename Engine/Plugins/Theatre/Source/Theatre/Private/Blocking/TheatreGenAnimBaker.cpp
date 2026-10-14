@@ -4161,8 +4161,14 @@ bool UTheatreGenAnimBaker::SimStep(int32 RunIndex, int32 Step, float /*DeltaSeco
 namespace TheatreGenAnimBakerPrivate
 {
 	/** Slice X5: the clip has blended in once its slot weight reaches this (the spike's GP1Weight, TheatreMontageSpike.cpp) - then the
-	 *  approach velocity the driver still holds is cleared, so the graph under the clip settles and the hand-back resumes from rest. */
+	 *  approach velocity the driver still holds is cleared, so the graph under the clip settles; since route-baker/9 the hand-back then seeds
+	 *  the walk on with the clip's exit speed (WalkOnFromHandBack), never the pre-clip approach velocity. */
 	static constexpr float GTraversalBlendedInWeight = 0.99f;
+
+	/** Route-baker/9 (relayed lead ruling 2026-10-14, "ease it up now"): a root a clip hands back more than GDescentGroundCm under the
+	 *  stage ground is eased up over this long (rounded to whole sim steps: 7 at 72 Hz). TWO-WAY DEFAULT: the driver has no upward
+	 *  correction rate to reuse (upward is immediate; its downward GroundSnapDownRateCmS 900 cm/s would lift 4.7 cm inside ONE step). */
+	static constexpr double GBuriedHandBackEaseSeconds = 0.1;
 
 	/** Doc 91 step 5b: the horizontal direction a traversal crosses in - the crossing's for a clip, take-off -> landing for a jump. */
 	static FVector TraversalDirection(const FTheatreGenAnimBakeRun::FRouteTraversalPlay& P)
@@ -4326,6 +4332,27 @@ bool UTheatreGenAnimBaker::SimTraversalStep(int32 RunIndex, int32 Step, FString&
 					Step * R.Dt, *R.Marks[P.Item.Event.MarkIndex].Name, *TR.HandBackHow,
 					H == TRM::EHandBack::SelfStopped ? *FString::Printf(TEXT(", blend-out %.3fs"), SelfStopBlend) : TEXT(""),
 					*TR.HandBackFeet.ToString(), FVector::Dist(TR.HandBackFeet, P.Item.Resolved.Crossing.Landing), *P.Item.Resolved.Crossing.Landing.ToString());
+			}
+			// 2026-10-14 GUARD (the sc_02 sh002 hurdle handed back with the root 4.73 cm UNDER the stage ground, read as "no descent"):
+			// the airborne test is one-sided (FRootMotionConsumer::UpdateDescentGround: OverCm > GDescentGroundCm), so a clip that leaves
+			// the root buried is handed back as grounded, and the driver's ground probe would lift it in ONE step (upward corrections are
+			// not rate-limited) - a visible pop. ROUTE-BAKER/9 (relayed lead ruling, "ease it up now"): eased up over GBuriedHandBackEaseSeconds
+			// of driver ticks instead (UTheatreNavDriverComponent::EaseUpOntoGround - counted in ticks, so run 0 and the verify re-run agree).
+			{
+				const TRM::FDescentState& Ground = S.Consumer.Descent();
+				if (Ground.bGroundHit && Ground.OverCm < -TRM::GDescentGroundCm)
+				{
+					const int32 EaseTicks = FMath::Max(1, FMath::RoundToInt32(GBuriedHandBackEaseSeconds / R.Dt));
+					Driver->EaseUpOntoGround(-Ground.OverCm, EaseTicks);
+					if (S.bCaptureFrames)
+					{
+						UE_LOG(LogTheatreGenAnimBake, Warning, TEXT("    t=%.3fs traversal %s: HAND-BACK BURIED - the clip left the root %.2fcm UNDER the stage ground (ground Z %.3f, root Z %.3f); eased up over %d steps (%.3fs, %.3fcm per step)"),
+							Step * R.Dt, *R.Marks[P.Item.Event.MarkIndex].Name, -Ground.OverCm, Ground.GroundZ, TR.HandBackFeet.Z, EaseTicks, EaseTicks * R.Dt,
+							-Ground.OverCm / EaseTicks);
+					}
+					R.Warnings.AddUnique(FString::Printf(TEXT("mark %s: the %s clip handed back with the root %.1f cm under the stage ground - eased back up over %.2f s"),
+						*R.Marks[P.Item.Event.MarkIndex].Name, *P.Item.Event.Kind, -Ground.OverCm, EaseTicks * R.Dt));
+				}
 			}
 			// Doc 91 step 5b: THE walk-on, shared with a jump's touchdown (WalkOnFromHandBack - the block that stood here, moved verbatim).
 			if (!WalkOnFromHandBack(RunIndex, Step, HandBackIndex, Actor, Driver, OutAbortReason))
@@ -4560,6 +4587,54 @@ bool UTheatreGenAnimBaker::WalkOnFromHandBack(int32 RunIndex, int32 Step, int32 
 		Driver->MaxSpeedCmS = Plan.DrivenLegSpeedCmS[Next];
 		Driver->SetForcedGaitIndex(Plan.DrivenLegGaitIndex[Next]);
 		S.LastLeg = LegForPathedIndex(S.Solve.MarkWaypointIndex, Plan.DrivenSourceIndex[Next]);
+		// ROUTE-BAKER/9 - CARRY THE SPEED (relayed lead ruling 2026-10-14): a CLIP's hand-back no longer restarts the walk from rest (the
+		// driver was zeroed when the clip blended in). The walk starts at the clip's exit speed - the SAME number the solver starts the
+		// walk-out at (TheatreRouteTraversal::WalkAfterHandBackStartCmS -> the piece's ExitSpeedCmS, TheatreGenAnimSolver CursorCmS),
+		// capped as the solver caps it (the landing's leg cruise, then the next driven point's) - along the first segment of the walk on.
+		// WHICH SPEED: the clip's measured exit (FTraversalFacts::ExitSpeedCmS, the median root speed over the 0.1 s before its stop),
+		// not this step's applied root delta: it is what the preview times, so preview and bake agree by construction, and on the
+		// hand-back step the montage has already stopped (its last delta is blend-weighted, or absent). Both are logged.
+		// Not seeded: a jump (its owner hands back with its velocity untouched) and a landing that IS a STOP / GOAL arrival (the solver
+		// starts the next leg from rest there, and the beats begin standing).
+		if (!P.Item.Resolved.bJump && Rest.Num() >= 2)
+		{
+			const int32 ArrivalMark = bArrivesAtLanding ? S.DrivenMark[L] : INDEX_NONE;
+			const bool bStopsOnLanding = ArrivalMark != INDEX_NONE && Plan.Marks.IsValidIndex(ArrivalMark)
+				&& Plan.Marks[ArrivalMark].Kind != TheatreGenAnimSolver::EMarkKind::Pass;
+			if (!bStopsOnLanding)
+			{
+				const double LegCapped = FMath::Min3(TheatreRouteTraversal::WalkAfterHandBackStartCmS(P.Item.Resolved.ExitSpeedCmS),
+					static_cast<double>(Plan.DrivenLegSpeedCmS[L]), static_cast<double>(Plan.DrivenLegSpeedCmS[Next]));
+				// REVIEW FIX (2026-10-14, "carried speed into a STOP"): the first driven point of the walk on (Rest[1]: driven point L when
+				// walked onto, else L + 1) is a non-PASS mark - a landing that is a STOP 1+ cm away, or a mantle / climb landing short of a
+				// STOP / GOAL top. Carry no more than the stop ramp allows over that distance (WalkAfterHandBackIntoStopCmS; the solver's
+				// exit walk models the same curve), at the stop decel the ramp below uses (the gait just forced: Next's). Otherwise the
+				// ramp + settle glide braked the seeded 190 - 500 cm/s in about one tick. A PASS / corner first: unchanged.
+				const int32 FirstDriven = bWalkOntoLanding ? L : L + 1;
+				const bool bFirstIsStop = S.DrivenMark.IsValidIndex(FirstDriven) && S.DrivenMark[FirstDriven] != INDEX_NONE;
+				const double StopDecelCmS2 = static_cast<double>(Driver->GetGaitStopDecelCmS2());
+				const double ToFirstStopCm = FVector::Dist2D(Rest[0], Rest[1]);
+				const double Carry = bFirstIsStop ? TheatreRouteTraversal::WalkAfterHandBackIntoStopCmS(LegCapped, StopDecelCmS2, ToFirstStopCm) : LegCapped;
+				FVector Dir = FVector(Rest[1].X - Rest[0].X, Rest[1].Y - Rest[0].Y, 0.0).GetSafeNormal();
+				if (Dir.IsNearlyZero())
+				{
+					Dir = TraversalDirection(P).GetSafeNormal2D();
+				}
+				if (Carry > 0.0 && !Dir.IsNearlyZero())
+				{
+					Driver->SeedPlanarVelocity(Dir * Carry);
+					if (S.bCaptureFrames)
+					{
+						const double LastStepCmS = S.bAppliedThisStep && R.Dt > 0.0 ? S.Applied.WorldDeltaT.Size2D() / R.Dt : -1.0;
+						UE_LOG(LogTheatreGenAnimBake, Log, TEXT("    t=%.3fs traversal %s: the walk on CARRIES %.1f cm/s (clip exit %.1f, capped at the legs' %.0f / %.0f cm/s%s; the root's last applied step %s)"),
+							Step * R.Dt, *R.Marks[P.Item.Event.MarkIndex].Name, Carry, P.Item.Resolved.ExitSpeedCmS, Plan.DrivenLegSpeedCmS[L], Plan.DrivenLegSpeedCmS[Next],
+							bFirstIsStop ? *FString::Printf(TEXT(", then at the stop ramp's %.1f cm/s for mark %s %.1fcm ahead (decel %.1f)"),
+								TheatreGenAnimSolver::StopRampSpeedCapCmS(ToFirstStopCm, StopDecelCmS2), *R.Marks[S.DrivenMark[FirstDriven]].Name, ToFirstStopCm, StopDecelCmS2) : TEXT(""),
+							LastStepCmS >= 0.0 ? *FString::Printf(TEXT("%.1f cm/s"), LastStepCmS) : TEXT("not applied this step"));
+					}
+				}
+			}
+		}
 		// Lead ruling 2026-10-13: a STOP arrived at its landing (the GOAL completed above) begins its beat queue HERE, on the hand-back
 		// step, with the very call the pump's arrival radius makes - instead of the pump steering back onto the planned landing.
 		// The pump then carries on past it. (The pump's next action is this mark: nothing lies between a take-off and its landing.)

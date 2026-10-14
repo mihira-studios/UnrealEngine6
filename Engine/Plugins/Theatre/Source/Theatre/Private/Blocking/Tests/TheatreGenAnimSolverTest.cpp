@@ -1108,4 +1108,147 @@ bool FTheatreGenAnimSolverTraversalPieceStraddleTest::RunTest(const FString& Par
 	return true;
 }
 
+//------------------------------------------------------------------------------------------------
+// Route-baker/9 (main agent 2026-10-14): a slowdown into a take-off that cannot reach the clip's entry speed is timed along the
+// bake's take-off speed cap, across the exit walk to a PASS and the approach - the sc_02 sh002 run-3 course (run mantle landing
+// 35.6 cm short of m005, then 89.3 cm to a walk climb entered at 200 cm/s; run = 500 cm/s, start accel 701.5, stop decel 297.5).
+//------------------------------------------------------------------------------------------------
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FTheatreGenAnimSolverTakeOffCapTest,
+	"Theatre.GenAnim.Solver.TraversalPieceSlowdownFollowsTakeOffCap",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FTheatreGenAnimSolverTakeOffCapTest::RunTest(const FString& Parameters)
+{
+	constexpr double Au = 701.5, Ad = 297.5, Run = 500.0, Entry = 200.0, ExitCm = 35.6, ApproachCm = 89.3;
+	double Peak = 0.0;
+	// The /7 - /9 preview: 500 cm/s to m005, then a slowdown that never gets near 200 (444 cm/s at the take-off): 0.260 s.
+	const double Old = TheatreGenAnimSolver::SolveTrapezoidTimeSec(ExitCm, Run, Run, Run, Au, Ad, Peak)
+		+ TheatreGenAnimSolver::SolveTrapezoidTimeSec(ApproachCm, Run, Entry, Run, Au, Ad, Peak);
+	TestTrue(FString::Printf(TEXT("the old model: 0.260 s (%.4f)"), Old), FMath::IsNearlyEqual(Old, 0.2605, 0.002));
+	// The bake: onto the cap sqrt(200^2 + 2 x 297.5 x d) at the hand-back (338 cm/s at 124.9 cm), braking down it to 200 at the take-off.
+	double End = 0.0;
+	const double CappedExit = TheatreGenAnimSolver::SolveCappedWalkTimeSec(ExitCm, Run, Run, Au, Ad, Entry, ApproachCm, End);
+	TestTrue(FString::Printf(TEXT("the exit walk ends ON the cap: 305 cm/s (%.2f)"), End), FMath::IsNearlyEqual(End, FMath::Sqrt(Entry * Entry + 2.0 * Ad * ApproachCm), 1e-6));
+	const double New = CappedExit + TheatreGenAnimSolver::SolveTrapezoidTimeSec(ApproachCm, End, Entry, Run, Au, Ad, Peak);
+	TestTrue(FString::Printf(TEXT("the capped model: ~0.464 s, the bake's ~0.465 s (%.4f)"), New), FMath::IsNearlyEqual(New, 0.4642, 0.003));
+	// = the closed form along the whole cap curve: (sqrt(v1^2 + 2 a d) - v1) / a over 124.9 cm.
+	TestTrue(TEXT("= (sqrt(v1^2 + 2 a d) - v1) / a"), FMath::IsNearlyEqual(New, (FMath::Sqrt(Entry * Entry + 2.0 * Ad * (ExitCm + ApproachCm)) - Entry) / Ad, 1e-6));
+	// Where the cap does not bind it is the plain profile: a walk far from the take-off accelerates and cruises as before.
+	const double Free = TheatreGenAnimSolver::SolveCappedWalkTimeSec(1000.0, 0.0, Run, Au, Ad, Entry, 2000.0, End);
+	TestTrue(TEXT("unbound: the trapezoid's time"), FMath::IsNearlyEqual(Free, TheatreGenAnimSolver::SolveTrapezoidTimeSec(1000.0, 0.0, Run, Run, Au, Ad, Peak), 1e-9));
+
+	// Through Solve(): START -> m1 PASS (a mantle-like piece lands 35.6 cm short of it) -> m2 GOAL (a climb-like piece 89.3 cm after m1).
+	TArray<TheatreGenAnimSolver::FMarkInput> Marks;
+	Marks.Add({});
+	TheatreGenAnimSolver::FMarkInput M1;
+	M1.LocationUE = FVector(1000.0, 0.0, 0.0);
+	M1.GaitName = TEXT("run");
+	Marks.Add(M1);
+	TheatreGenAnimSolver::FMarkInput M2;
+	M2.LocationUE = FVector(2000.0, 0.0, 0.0);
+	M2.GaitName = TEXT("run");
+	Marks.Add(M2);
+	const TArray<FVector> Points = { FVector::ZeroVector, FVector(700.0, 0, 0), FVector(1000.0 - ExitCm, 0, 0), FVector(1000.0, 0, 0),
+		FVector(1000.0 + ApproachCm, 0, 0), FVector(1289.3, 0, 0), FVector(2000.0, 0, 0) };
+	const TArray<int32> Index = { 0, 3, 6 };
+	TheatreGenAnimSolver::FSolveParams Params = MakeTestParams();
+	Params.Gaits.Rows[1] = { TEXT("run"), Run, Au, Ad };
+	TheatreGenAnimSolver::FTraversalPieceInput Mantle;
+	Mantle.ToMarkIndex = 1;
+	Mantle.TakeOffWaypointIndex = 1;
+	Mantle.LandingWaypointIndex = 2;
+	Mantle.SecondsToHandBack = 0.732;
+	Mantle.EntrySpeedCmS = Run;
+	Mantle.ExitSpeedCmS = Run;
+	Params.TraversalPieces.Add(Mantle);
+	TheatreGenAnimSolver::FTraversalPieceInput Climb;
+	Climb.ToMarkIndex = 2;
+	Climb.TakeOffWaypointIndex = 4;
+	Climb.LandingWaypointIndex = 5;
+	Climb.SecondsToHandBack = 2.973;
+	Climb.EntrySpeedCmS = Entry;
+	Climb.ExitSpeedCmS = 96.0;
+	Params.TraversalPieces.Add(Climb);
+	const TheatreGenAnimSolver::FSolveResult R = TheatreGenAnimSolver::Solve(Marks, Points, Index, TConstArrayView<float>(), Params);
+	if (TestTrue(TEXT("solve ok"), R.bOk) && TestEqual(TEXT("two pieces"), R.TraversalPieces.Num(), 2))
+	{
+		const double Between = R.TraversalPieces[1].TakeOffTimeSec - R.TraversalPieces[0].LandingTimeSec;
+		TestTrue(FString::Printf(TEXT("landing -> next take-off follows the cap: %.4f s (expected %.4f)"), Between, New), FMath::IsNearlyEqual(Between, New, 1e-6));
+		TestTrue(TEXT("carried into m2's leg at the cap speed"), FMath::IsNearlyEqual(R.Legs[2].StartSpeedCmS, FMath::Sqrt(Entry * Entry + 2.0 * Ad * ApproachCm), 1e-6));
+	}
+	return true;
+}
+
+//------------------------------------------------------------------------------------------------
+// Route-baker/9 review fix (2026-10-14, "carried speed into a STOP"): an exit walk from a hand-back into a STOP / GOAL that is too
+// short to stop from the clip's exit speed drops onto the stop ramp sqrt(2 a d) - the speed the bake now seeds
+// (TheatreRouteTraversal::WalkAfterHandBackIntoStopCmS) - and arrives AT REST, instead of arriving still moving.
+// sc_02 sh002 numbers: a run mantle (exit 500 cm/s) landing 35.6 cm short of a GOAL top; run = 500 cm/s, accel 701.5, decel 297.5.
+//------------------------------------------------------------------------------------------------
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FTheatreGenAnimSolverExitIntoStopTest,
+	"Theatre.GenAnim.Solver.TraversalPieceExitIntoStopFollowsStopRamp",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FTheatreGenAnimSolverExitIntoStopTest::RunTest(const FString& Parameters)
+{
+	constexpr double Au = 701.5, Ad = 297.5, Run = 500.0, ExitCm = 35.6;
+	const double Ramp = TheatreGenAnimSolver::StopRampSpeedCapCmS(ExitCm, Ad);
+	TestTrue(FString::Printf(TEXT("the stop ramp at 35.6 cm: 145.5 cm/s (%.2f)"), Ramp), FMath::IsNearlyEqual(Ramp, FMath::Sqrt(2.0 * Ad * ExitCm), 1e-12));
+	TestTrue(TEXT("the ramp floors its decel at 1 and its distance at 0"), FMath::IsNearlyEqual(TheatreGenAnimSolver::StopRampSpeedCapCmS(-3.0, 297.5), 0.0, 1e-12)
+		&& FMath::IsNearlyEqual(TheatreGenAnimSolver::StopRampSpeedCapCmS(50.0, 0.0), 10.0, 1e-12));
+
+	double Peak = 0.0;
+	// The old model: the trapezoid's decelerate-only fallback - 0.073 s, arriving at 478 cm/s.
+	const double Old = TheatreGenAnimSolver::SolveTrapezoidTimeSec(ExitCm, Run, 0.0, Run, Au, Ad, Peak);
+	TestTrue(FString::Printf(TEXT("the old model arrived still moving (%.1f cm/s)"), Peak), Peak > 400.0);
+	// The new model: onto the ramp at the hand-back, braking down it to rest ON the mark: sqrt(2 d / a) = 0.489 s.
+	const double Expected = FMath::Sqrt(2.0 * ExitCm / Ad);
+
+	// START (0,0,0) -> take-off (700) -> landing (964.4) -> GOAL (1000), one leg, a one-leg piece landing short of the GOAL.
+	TArray<TheatreGenAnimSolver::FMarkInput> Marks;
+	Marks.Add({});
+	TheatreGenAnimSolver::FMarkInput Goal;
+	Goal.LocationUE = FVector(1000.0, 0.0, 0.0);
+	Goal.GaitName = TEXT("run");
+	Marks.Add(Goal);
+	const TArray<FVector> Points = { FVector::ZeroVector, FVector(700.0, 0, 0), FVector(1000.0 - ExitCm, 0, 0), FVector(1000.0, 0, 0) };
+	const TArray<int32> Index = { 0, 3 };
+	TheatreGenAnimSolver::FSolveParams Params = MakeTestParams();
+	Params.Gaits.Rows[1] = { TEXT("run"), Run, Au, Ad };
+	TheatreGenAnimSolver::FTraversalPieceInput Mantle;
+	Mantle.ToMarkIndex = 1;
+	Mantle.TakeOffWaypointIndex = 1;
+	Mantle.LandingWaypointIndex = 2;
+	Mantle.SecondsToHandBack = 0.732;
+	Mantle.EntrySpeedCmS = Run;
+	Mantle.ExitSpeedCmS = Run;
+	Mantle.ClipGaitIndex = 1;
+	Params.TraversalPieces.Add(Mantle);
+	const TheatreGenAnimSolver::FSolveResult R = TheatreGenAnimSolver::Solve(Marks, Points, Index, TConstArrayView<float>(), Params);
+	if (TestTrue(TEXT("solve ok"), R.bOk) && TestEqual(TEXT("one piece"), R.TraversalPieces.Num(), 1))
+	{
+		const TheatreGenAnimSolver::FLegResult& Leg = R.Legs[1];
+		TestTrue(FString::Printf(TEXT("the exit walk follows the stop ramp: %.4f s (expected %.4f, the old %.4f)"), Leg.ExitSec, Expected, Old),
+			FMath::IsNearlyEqual(Leg.ExitSec, Expected, 1e-6));
+		TestTrue(FString::Printf(TEXT("... and arrives AT REST (%.4f cm/s)"), Leg.EndSpeedCmS), FMath::IsNearlyEqual(Leg.EndSpeedCmS, 0.0, 1e-6));
+		TestTrue(TEXT("the GOAL = hand-back + that walk"), FMath::IsNearlyEqual(R.Marks[1].ArrivalTimeSec, R.TraversalPieces[0].LandingTimeSec + Expected, 1e-6));
+		TestTrue(TEXT("still flagged: the clip's exit speed cannot be carried into the stop (the warning names the ramp's speed)"),
+			Leg.bInfeasible && AnyWarningContains(R, TEXT("too short to stop")) && AnyWarningContains(R, TEXT("stop ramp")));
+	}
+
+	// A STOP far enough to stop from the exit speed: the trapezoid, to the bit (BuildStraightPieceScene: 1000 cm from 200 cm/s at 100).
+	{
+		TArray<TheatreGenAnimSolver::FMarkInput> FarMarks; TArray<FVector> FarPoints; TArray<int32> FarIndex;
+		BuildStraightPieceScene(FarMarks, FarPoints, FarIndex);
+		TheatreGenAnimSolver::FSolveParams Far = MakeTestParams();
+		Far.TraversalPieces.Add(MakeTestPiece(1, 1, 2, 1.2));
+		const TheatreGenAnimSolver::FSolveResult F = TheatreGenAnimSolver::Solve(FarMarks, FarPoints, FarIndex, TConstArrayView<float>(), Far);
+		TestTrue(TEXT("far: unchanged trapezoid"), F.bOk && FMath::IsNearlyEqual(F.Legs[1].ExitSec,
+			TheatreGenAnimSolver::SolveTrapezoidTimeSec(1000.0, 200.0, 0.0, 200.0, 500.0, 100.0, Peak), 1e-12));
+	}
+	return true;
+}
+
 #endif // WITH_DEV_AUTOMATION_TESTS

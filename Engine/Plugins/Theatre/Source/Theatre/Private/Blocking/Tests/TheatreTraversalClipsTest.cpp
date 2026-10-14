@@ -4,6 +4,7 @@
 
 #include "Blocking/TheatreBeatClips.h"
 #include "Blocking/TheatreRouteCrossing.h"
+#include "Blocking/TheatreRouteMontage.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
 
@@ -180,6 +181,78 @@ bool FRouteTraversalClipsGeometryTest::RunTest(const FString&)
 	G = TheatreBeatClips::MakeTraversalGeometry(Facts, Entry);
 	TestEqual(TEXT("walk-in axis: take-off"), G.TakeOffToLedgeCm, 95.0, 1e-9);
 	TestEqual(TEXT("walk-in axis: landing"), G.LandingFromLedgeCm, 115.0, 1e-9);
+	return true;
+}
+
+ROUTE_TRAVERSAL_CLIPS_TEST(FRouteTraversalClipsBackWindowGeometryTest, "Geometry.BackWindowAnchor")
+bool FRouteTraversalClipsBackWindowGeometryTest::RunTest(const FString&)
+{
+	// 2026-10-14 (the sc_02 sh002 hurdle): a clip whose LAST pinned window before the stop is a BackLedge / BackFloor is measured from
+	// that window's warp point (the bake warps it onto the real back ledge / floor); everything else keeps the front-ledge measure.
+	using EAnchor = TheatreRouteCrossing::FTraversalClipGeometry::ELandingAnchor;
+	TheatreBeatClips::FTraversalClipEntry Entry;
+	Entry.ObjectPath = TEXT("/Mount/Hurdle/Hurdle_walk.Hurdle_walk");
+	TheatreBeatClips::FTraversalFacts Facts;
+	Facts.RootAtStartCs = FVector(0, 0, 0);
+	Facts.AttachAtFrontLedgeEndCs = FVector(3, 95, 100);
+	Facts.RootAtStopCs = FVector(0, 210, 0);
+	Facts.ApproachDirLocal = FVector(0, 1, 0);
+	Facts.FrontLedgeEndSeconds = 0.9;
+	Facts.StopSeconds = 1.6;
+
+	TheatreRouteCrossing::FTraversalClipGeometry G = TheatreBeatClips::MakeTraversalGeometry(Facts, Entry);
+	TestTrue(TEXT("no back window: the front ledge"), G.LandingAnchor == EAnchor::FrontLedge);
+	TestEqual(TEXT("no back window: landing 115 past the front ledge, as before"), G.LandingFromLedgeCm, 115.0, 1e-9);
+
+	Facts.BackWindowTarget = TheatreRouteMontage::BackFloorName();
+	Facts.BackWindowEndSeconds = 1.3;
+	Facts.WarpPointAtBackEndCs = FVector(-2, 180, 0);
+	Facts.BackFloorBeyondCm = 12.0;
+	Facts.bBackWindowModelled = false;
+	G = TheatreBeatClips::MakeTraversalGeometry(Facts, Entry);
+	TestTrue(TEXT("a back window the planner could not measure: still the front ledge"), G.LandingAnchor == EAnchor::FrontLedge);
+
+	Facts.bBackWindowModelled = true;
+	G = TheatreBeatClips::MakeTraversalGeometry(Facts, Entry);
+	TestTrue(TEXT("BackFloor window: anchored on the back floor"), G.LandingAnchor == EAnchor::BackFloor);
+	TestEqual(TEXT("after the window: 30 cm along the walk-in (the sideways 2 cm ignored)"), G.LandingFromAnchorCm, 30.0, 1e-9);
+	TestEqual(TEXT("the BackFloor distance carried"), G.BackFloorBeyondCm, 12.0, 1e-9);
+	TestEqual(TEXT("the authored front-ledge distance still reported"), G.LandingFromLedgeCm, 115.0, 1e-9);
+	TestEqual(TEXT("the take-off is the front ledge's, unchanged"), G.TakeOffToLedgeCm, 95.0, 1e-9);
+
+	Facts.BackWindowTarget = TheatreRouteMontage::BackLedgeName();
+	G = TheatreBeatClips::MakeTraversalGeometry(Facts, Entry);
+	TestTrue(TEXT("BackLedge window: anchored on the back ledge"), G.LandingAnchor == EAnchor::BackLedge);
+	TestEqual(TEXT("BackLedge window: no BackFloor distance"), G.BackFloorBeyondCm, 0.0, 1e-9);
+	return true;
+}
+
+ROUTE_TRAVERSAL_CLIPS_TEST(FRouteTraversalClipsHurdleFactsTest, "HurdleClipFacts")
+bool FRouteTraversalClipsHurdleFactsTest::RunTest(const FString&)
+{
+	// The never-spiked hurdle the sc_02 sh002 course played (2026-10-14): prints its warp windows and both landing measures, so the
+	// planner's new back-window landing can be read against the bake's hand-back (TRAVERSAL ... PLAYED) without a bake. Asset test.
+	const TCHAR* Path = TEXT("/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Traversal/Hurdle/AM_M_Neutral_Traversal_Hurdle_1_0_walk_F_Rfoot.AM_M_Neutral_Traversal_Hurdle_1_0_walk_F_Rfoot");
+	TheatreBeatClips::FTraversalFacts Facts;
+	FString Error;
+	if (!TestTrue(FString::Printf(TEXT("facts read (%s)"), *Error), TheatreBeatClips::ReadTraversalFacts(Path, TheatreRouteCrossing::ETraversalClass::Hurdle, Facts, Error)))
+	{
+		return false;
+	}
+	FString Windows;
+	for (const TheatreBeatClips::FTraversalWarpWindow& W : Facts.Windows)
+	{
+		Windows += FString::Printf(TEXT(" %s[%.4f..%.4f]"), *W.Target.ToString(), W.StartSeconds, W.EndSeconds);
+	}
+	TheatreBeatClips::FTraversalClipEntry Entry;
+	Entry.ObjectPath = Path;
+	const TheatreRouteCrossing::FTraversalClipGeometry G = TheatreBeatClips::MakeTraversalGeometry(Facts, Entry);
+	AddInfo(FString::Printf(TEXT("hurdle: windows%s | stop %.4f s (%s) | root Z at the stop %+.2f cm vs its start | back window %s ending %.4f s, modelled %d%s | front-ledge landing %.2f cm, anchor %d, after the anchor %.2f cm, BackFloor distance %.2f cm -> over a 60 cm box it lands %.2f cm past the front ledge"),
+		*Windows, Facts.StopSeconds, *Facts.StopRule, Facts.RootAtStopCs.Z - Facts.RootAtStartCs.Z, *Facts.BackWindowTarget.ToString(),
+		Facts.BackWindowEndSeconds, Facts.bBackWindowModelled ? 1 : 0, Facts.BackWindowNote.IsEmpty() ? TEXT("") : *(TEXT(" (") + Facts.BackWindowNote + TEXT(")")),
+		G.LandingFromLedgeCm, static_cast<int32>(G.LandingAnchor), G.LandingFromAnchorCm, G.BackFloorBeyondCm,
+		G.LandingAnchor == TheatreRouteCrossing::FTraversalClipGeometry::ELandingAnchor::BackFloor ? 60.0 + G.BackFloorBeyondCm + G.LandingFromAnchorCm
+			: (G.LandingAnchor == TheatreRouteCrossing::FTraversalClipGeometry::ELandingAnchor::BackLedge ? 60.0 + G.LandingFromAnchorCm : G.LandingFromLedgeCm)));
 	return true;
 }
 

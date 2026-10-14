@@ -6,6 +6,7 @@
 #include "Animation/CurveSequence.h"
 #include "Styling/SlateTypes.h"
 #include "Widgets/SCompoundWidget.h"
+#include "Widgets/TheatreAgentClarification.h"
 
 class SBorder;
 class SButton;
@@ -24,49 +25,8 @@ struct FTheatreAgentChatEntry;
 class IHttpRequest;
 class FTheatreAgentTurn;
 
-/**
- * One selectable answer to a clarification question.
- *
- * The host may send an option either as a bare string or as an object carrying the fields below; a
- * bare string becomes Label and Value alike. Everything past Label is optional, so an option the host
- * sends today renders exactly as it always has.
- */
-struct FClarificationOption
-{
-	/** What is sent back to the host. Falls back to the label when the option arrives as a string. */
-	FString Value;
-	/** What the card shows. */
-	FString Label;
-	/** A second, muted line under the label. Empty leaves the card in its one-line form. */
-	FString Description;
-	/** The agent's suggestion. See ApplyRecommendedFallback for what happens when nothing is flagged. */
-	bool bRecommended = false;
-};
-
-struct FClarificationQuestion
-{
-	FString Key;
-	FString QuestionText;
-	TArray<FClarificationOption> Options;
-	bool bOptional = false;
-	/** The user may decline to choose and hand the decision back to the agent. */
-	bool bAllowAgentChoice = false;
-};
-
-/**
- * A settled answer to one question.
- *
- * Value goes to the host, Label goes on screen - they diverge the moment the host sends options as
- * objects. Both are kept here rather than looked up again from the question, so the review card and the
- * transcript cannot disagree with what was actually picked.
- */
-struct FClarificationAnswer
-{
-	FString Value;
-	FString Label;
-	/** The user chose to let the agent decide; Value carries no option of its own. */
-	bool bAgentChoice = false;
-};
+// FClarificationOption / FClarificationQuestion / FClarificationAnswer live in TheatreAgentClarification.h, shared with
+// the choreoGRAPH chat window (STheatreBlockingChatLine).
 
 /**
  * Which stage of a clarification the widget is in. Named once, because FOUR places used to work it out

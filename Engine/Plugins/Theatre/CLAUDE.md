@@ -184,9 +184,11 @@ was active, then silently replaying the old animation once the take was removed.
   **"Arrive by: walk / climb / mantle"** (a mark on top). See "Traversals" below.
 - **Ghost proposals** (`TheatreBlockingProposal`): agent edits are an in-memory proposal drawn as ghost marks + path. Only the
   user's **Accept** in the tray writes files (one undoable transaction); Reject drops it. The user may hand-edit ghosts first.
-- **Chat**: a tray-header button opens the choreoGRAPH agent's own small window (`STheatreBlockingChatLine`). **Placeholder**:
-  `SendToAgent()` only answers "No choreoGRAPH agent is connected yet." When wired it posts to **Jeeves** (`ChatBackendUrl`)
-  with the choreoGRAPH context — never to the choreoGRAPH agent directly.
+- **Chat**: a tray-header button opens the choreoGRAPH agent's own small window (`STheatreBlockingChatLine`). Wired 2026-10-14
+  (unbuilt at the time of writing): `SendToAgent()` POSTs to **Jeeves** (`ChatBackendUrl`) with `context.surface = "choreograph"`
+  (stage_path, shot, cast, selected, take, proposal_id — the host's `ChatContext` field names) and its own conversation id per shot;
+  never to the choreoGRAPH agent directly. Request/NDJSON/clarification code is shared with the docked and viewport chats
+  (`TheatreAgentChatShared.h`, `Widgets/TheatreAgentClarification.h`). Sending is disabled while a bake / Play / Record runs.
 - **Ruled 2026-10-14, not built — bakes move onto the timeline bar's buttons** (lead: "no consoling things now"). **Play** with
   dirty takes (never recorded, or out of date by the one fingerprint rule) simulates EVERY dirty take in the shot (selected character
   first), then plays the result; nothing is written. **Record** writes EVERY dirty take, reusing Play's result when nothing changed
@@ -197,6 +199,13 @@ was active, then silently replaying the old animation once the take was removed.
   Until built:
 - **Bakes are console-only** (no editor caller of `StartRouteBake`): `Theatre.Route.Bake <take_path> [verify]`,
   `Theatre.Route.Bake.Cancel`, `Theatre.Route.Take.Activate <take_path>`, `Theatre.Route.Take.List`.
+
+- **Grouped solves / interactions / fights are DIRECTED** (lead 2026-10-14: "will have to directed. the director's word is
+  gospel."): the director authors every beat (who strikes, who reacts, when); the solver only makes contact land on time and in
+  place. Never emergent. Paired-clip content on hand (TheatreLocomotion `Characters/UEFN_Mannequin/Animations/Interactions/`):
+  Shoves (stand, F/B/L/R, attacker/victim + ragdoll), Tackle (run, F/B/L/R x L/R foot, ragdoll), Takedowns (stand/walk/run x F/B/L/R,
+  attacker `_A_` / victim `_V_`), Bench; Pose Search interaction assets `PSIA_*` + `CHT_CharacterInteractionPSDs`. No punch / kick
+  clips in this GASP copy (only the Combat template's single-character AM_ComboAttack / AM_ChargedAttack).
 
 ### Route takes and the Route bake
 
@@ -238,7 +247,8 @@ Design: docs 89 (+ its "Lead rulings" block) and 89a; code `TheatreRouteCrossing
 - **Climb is automatic** (lead: "climb is automatic here. since this is actually intentional"): a mark on top of an obstacle
   (≥ 45 cm rise; below that it is a step) gets mantle (≤ 150 cm) or climb (> 150 cm) at preview AND bake time, nothing stored;
   the card shows "Arrive by: climb (auto, ...)". There is no `climb` kind: `mantle` picks the clip by height (lead D4).
-  Leaving a top is not offered (**no climb-down**): marks after it fail the solve.
+  Leaving a top: there is no climb-down CLIP; a lower mark is an automatic DROP and another top across a gap with no walk-around an
+  automatic JUMP (see the jump bullets below). A mark the planner cannot reach either way still fails the solve.
 - **Stored = override.** A traversal in the route file is today's leg event on the leg INTO the obstacle mark, always pinned
   (`cross_point` = the mark, `cross_direction` = square-on into the entered face). No route-schema change (lead: storage
   option 1). A pin the marks no longer match reads `PIN_STALE`, never silently re-derived; an unpinned event is `NOT_PINNED`.
@@ -257,6 +267,19 @@ Design: docs 89 (+ its "Lead rulings" block) and 89a; code `TheatreRouteCrossing
   is BUILT ON THE RUN-UP eventually (lead: "Build it on the run-up"), but that needs solver + bake + nav-driver work, so the lead chose
   "Boost now, run-up next": this build boosts at the take-off (speed jump accepted); the run-up acceleration is the next slice.
   Supersedes "distance / entry speed".
+- **Lead rulings 2026-10-14 (route-baker/9), answered to the main agent's questions:**
+  - "Carry the speed": the bake starts the walk after a traversal clip's hand-back at the clip's exit speed
+    (`FTraversalFacts::ExitSpeedCmS`, capped at the legs' cruise), never from rest (`WalkAfterHandBackStartCmS` →
+    `UTheatreNavDriverComponent::SeedPlanarVelocity`). Not seeded for jumps, or for a landing that is a STOP / GOAL arrival.
+    Root cause of the old drift: the bake stopped dead after every clip while the solver assumed the exit speed.
+  - "Tolerate ~15%": a running clip whose reachable take-off speed is >= 85% of its entry speed is kept; below that, the standing
+    clip (`GRunClipEntryToleranceFrac`). Evidence: the run mantle played at 448 of 500 cm/s and landed 2.01 cm from plan.
+  - "Ease it up now": a root handed back more than 2 cm under the ground is eased up over 0.1 s (`GBuriedHandBackEaseSeconds`,
+    `EaseUpOntoGround`), never popped; logged `HAND-BACK BURIED`.
+  - A clip with a BackLedge / BackFloor warp window (the hurdle) has its landing measured from the last such window
+    (`TheatreRouteCrossing::LandingAlongCm`) - the hurdle used to land 37.7 cm past its planned landing.
+  - The vault suggestion's Accept is ONE function, `TheatreRouteTraversal::ComputeSuggestedPassAccept`, shared by the tray and the
+    preview's `suggestion.accept` (the choreoGRAPH agent's way to accept a vault).
 - **One obstacle reader** (`TheatreRouteTraversal::ReadObstacleBox`) for tray, preview and bake; one crossing function.
 - **Status**: detector / planner / preview (slice X4) is written but awaits the lead's build. The vault/mantle bake (X5,
   `TheatreGenAnimBaker`, `TheatreRouteMontage`, record rows for events) is **landing; verify after the lead's build** — until

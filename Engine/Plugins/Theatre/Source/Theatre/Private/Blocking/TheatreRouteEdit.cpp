@@ -8,6 +8,7 @@
 #include "Blocking/TheatreGenAnimDispatch.h"
 #include "Blocking/TheatreGenAnimEdit.h"
 #include "Blocking/TheatreGenAnimBaker.h"
+#include "Blocking/TheatreMarkStyle.h"
 #include "Blocking/TheatreRouteCrossing.h"
 #include "Blocking/TheatreRouteTraversal.h"
 #include "TheatreGround.h"
@@ -61,15 +62,9 @@ namespace
 		TEXT("1 = draggable character ghosts on the REAL marks of the selected Route take. 0 = marks and path line only (no drag)."),
 		ECVF_Default);
 
-	const FLinearColor RteColourPath(0.25f, 0.80f, 1.00f, 1.f);
-	const FLinearColor RteColourPathStale(0.45f, 0.55f, 0.62f, 1.f);
-	const FLinearColor RteColourChord(0.60f, 0.65f, 0.72f, 1.f);
-	/** Doc 91: a jump / drop arc - planned, with an amber line, INVALID. */
-	const FLinearColor RteColourJump(0.55f, 1.00f, 0.55f, 1.f);
-	const FLinearColor RteColourJumpAmber(1.00f, 0.70f, 0.15f, 1.f);
-	const FLinearColor RteColourJumpInvalid(1.00f, 0.25f, 0.25f, 1.f);
-	const FLinearColor RteColourMark(0.55f, 0.75f, 1.00f, 1.f);
-	const FLinearColor RteColourMarkSelected(1.00f, 0.72f, 0.15f, 1.f);
+	// The path / mark look is GenAnim's, shared through TheatreMarkStyle.h (colours, thickness, dashes, mark ring). Only the jump arc's
+	// "ok" colour is picked here: GenAnim's lighter violet, so a jump reads as a different leg from the walk without leaving its palette.
+	const FLinearColor RteColourJump = TheatreMarkStyle::MarkPassColour;
 	const FLinearColor RteColourHandle(0.55f, 0.75f, 1.00f, 0.35f);
 
 	// ---------------------------------------------------------------------------------------------------------
@@ -2561,50 +2556,36 @@ void UTheatreRouteEditService::SubmitSuggestedTraversal(const FString& MarkName,
 		return;
 	}
 	const FString ObstaclePath = To.Traversal.SuggestionObstaclePath;
-	TheatreRouteCrossing::FObstacleBox Box;
+	const FString NewName = FString::Printf(TEXT("m%03d"), View.NextSerial);
+	// 2026-10-14: the new mark and its pin come from TheatreRouteTraversal::ComputeSuggestedPassAccept - the SAME function the preview's
+	// agent-facing "suggestion.accept" is computed with, so this Accept and the choreoGRAPH agent's can never disagree. (The midpoint rule
+	// and RteComputePin's pin, moved there verbatim.)
+	TheatreRouteTraversal::FSuggestedPassAccept Accept;
 	FString Why;
-	if (!RteObstacleBox(*StageActor, ObstaclePath, Box, Why))
+	switch (TheatreRouteTraversal::ComputeSuggestedPassAccept(StageActor, From.Location, To.Location, Kind, ObstaclePath, Accept, Why))
 	{
+	case TheatreRouteTraversal::ESuggestedPassRefusal::ObstacleUnreadable:
 		ReportInputError(FString::Printf(TEXT("Not written: %s cannot be measured: %s"), *RteLastSegment(ObstaclePath), *Why));
 		return;
-	}
-
-	// Where the straight leg crosses the footprint: the segment clipped to the box's X / Y slabs, in the box's own frame.
-	const FVector LocalFrom = Box.BoxToWorld.InverseTransformPositionNoScale(From.Location);
-	const FVector LocalTo = Box.BoxToWorld.InverseTransformPositionNoScale(To.Location);
-	double Enter = 0.0;
-	double Leave = 1.0;
-	for (int32 Axis = 0; Axis < 2; ++Axis)
-	{
-		const double Delta = LocalTo[Axis] - LocalFrom[Axis];
-		const double Half = Box.HalfExtentCm[Axis];
-		if (FMath::Abs(Delta) < UE_KINDA_SMALL_NUMBER)
-		{
-			if (FMath::Abs(LocalFrom[Axis]) > Half)
-			{
-				Leave = Enter; // parallel to this slab and outside it
-			}
-			continue;
-		}
-		double Near = (-Half - LocalFrom[Axis]) / Delta;
-		double Far = (Half - LocalFrom[Axis]) / Delta;
-		if (Near > Far)
-		{
-			Swap(Near, Far);
-		}
-		Enter = FMath::Max(Enter, Near);
-		Leave = FMath::Min(Leave, Far);
-	}
-	if (Leave - Enter < UE_KINDA_SMALL_NUMBER)
-	{
+	case TheatreRouteTraversal::ESuggestedPassRefusal::NoCrossing:
 		ReportInputError(FString::Printf(TEXT("Not written: the straight line from %s to %s no longer crosses %s."), *From.Name, *MarkName, *RteLastSegment(ObstaclePath)));
 		return;
+	case TheatreRouteTraversal::ESuggestedPassRefusal::SamePlace:
+		ReportInputError(FString::Printf(TEXT("Not written: %s and the mark before it are in the same place - there is no approach to pass or climb from"), *NewName));
+		return;
+	default:
+		break;
 	}
-	FVector At = From.Location + (To.Location - From.Location) * (0.5 * (Enter + Leave));
-	At.Z = Box.BoxToWorld.GetLocation().Z + Box.HalfExtentCm.Z;
+	const FVector At = Accept.MarkLocation;
+	const FVector Point = Accept.CrossPoint;
+	const FVector Direction = Accept.CrossDirection;
+	FTheatreRouteTraversalCheck Check;
+	Check.bEvaluated = Accept.bEvaluated;
+	Check.bGeometryValid = Accept.bGeometryValid;
+	Check.Code = Accept.bEvaluated ? Accept.Code : FString(RteCodeNotEvaluated);
+	Check.Reason = Accept.Reason;
 
-	// The take as it will be after the add: the pin is computed against it (the new mark's previous mark is From, its next is To).
-	const FString NewName = FString::Printf(TEXT("m%03d"), View.NextSerial);
+	// The take as it will be after the add (the new mark's previous mark is From, its next is To): the re-pin of To reads it.
 	FTheatreRouteTakeView After = View;
 	{
 		FTheatreRouteMarkView Inserted;
@@ -2617,15 +2598,6 @@ void UTheatreRouteEditService::SubmitSuggestedTraversal(const FString& MarkName,
 		{
 			After.Marks[I].Index = I;
 		}
-	}
-	FVector Point = FVector::ZeroVector;
-	FVector Direction = FVector::ZeroVector;
-	FTheatreRouteTraversalCheck Check;
-	FString Error;
-	if (!RteComputePin(After, NewName, Kind, ObstaclePath, StageActor, Point, Direction, Check, Error))
-	{
-		ReportInputError(FString::Printf(TEXT("Not written: %s"), *Error));
-		return;
 	}
 
 	const auto Vec3 = [](const FVector& V, double Z)
@@ -2705,9 +2677,26 @@ void UTheatreRouteEditService::DrawLines()
 	if (Observers.Num() > 0 && View.bValid)
 	{
 		const FVector Lift(0.0, 0.0, 6.0);
+		auto Emit = [Batch, Lift](const FVector& A, const FVector& B, const FLinearColor& Colour, float Thickness)
+		{
+			Batch->DrawLine(A + Lift, B + Lift, Colour, SDPG_Foreground, Thickness, 0.f);
+		};
 		if (View.bHasPreview && View.bPreviewOk && View.Polyline.Num() >= 2)
 		{
-			const FLinearColor Colour = View.bPreviewStale ? RteColourPathStale : RteColourPath;
+			// GenAnim's trajectory look: a fresh path is the solid violet line; a stale one (the take changed since the solve) is the
+			// ghost style - the same violet, dimmed and dashed.
+			const bool bStale = View.bPreviewStale;
+			auto DrawPathRun = [&Emit, bStale](const TArray<FVector>& Run)
+			{
+				if (bStale)
+				{
+					TheatreMarkStyle::EmitDashedPolyline(Run, TheatreMarkStyle::GhostDashColour(TheatreMarkStyle::GhostEntryColour()), Emit);
+				}
+				else
+				{
+					TheatreMarkStyle::EmitSolidPolyline(Run, TheatreMarkStyle::SolidColour, Emit);
+				}
+			};
 			// Doc 91: a planned jump / drop is drawn as its ARC instead of the straight take-off -> landing segment of the path; amber
 			// when it carries a warning (e.g. "a 320 cm drop - a heavy landing"), red when it is INVALID (planned, but not used).
 			auto IsJumpChord = [this](const FVector& A, const FVector& B)
@@ -2723,14 +2712,23 @@ void UTheatreRouteEditService::DrawLines()
 				}
 				return false;
 			};
+			// The path minus the jump chords, as runs of consecutive segments (a dashed path keeps its dash phase along a run).
+			TArray<FVector> Run;
 			for (int32 I = 1; I < View.Polyline.Num(); ++I)
 			{
 				if (IsJumpChord(View.Polyline[I - 1], View.Polyline[I]))
 				{
+					DrawPathRun(Run);
+					Run.Reset();
 					continue;
 				}
-				Batch->DrawLine(View.Polyline[I - 1] + Lift, View.Polyline[I] + Lift, Colour, SDPG_Foreground, 5.f, 0.f);
+				if (Run.Num() == 0)
+				{
+					Run.Add(View.Polyline[I - 1]);
+				}
+				Run.Add(View.Polyline[I]);
 			}
+			DrawPathRun(Run);
 			for (const FTheatreRouteMarkView& M : View.Marks)
 			{
 				const FTheatreRouteTraversalPreview& T = M.Traversal;
@@ -2738,30 +2736,38 @@ void UTheatreRouteEditService::DrawLines()
 				{
 					continue;
 				}
-				const FLinearColor ArcColour = !T.bUsed ? RteColourJumpInvalid
-					: (T.JumpWarnings.Num() > 0 ? RteColourJumpAmber : (View.bPreviewStale ? RteColourPathStale : RteColourJump));
-				for (int32 I = 1; I < T.JumpArc.Num(); ++I)
+				// INVALID (planned, not used) = the alert red, dashed like a template: it is shown but not driven. A warning = amber,
+				// solid. Otherwise the arc follows the path's own fresh / stale treatment, in the lighter violet.
+				if (!T.bUsed)
 				{
-					Batch->DrawLine(T.JumpArc[I - 1] + Lift, T.JumpArc[I] + Lift, ArcColour, SDPG_Foreground, 5.f, 0.f);
+					TheatreMarkStyle::EmitDashedPolyline(T.JumpArc, TheatreMarkStyle::AlertColour, Emit);
+				}
+				else if (T.JumpWarnings.Num() > 0)
+				{
+					TheatreMarkStyle::EmitSolidPolyline(T.JumpArc, TheatreMarkStyle::WarningColour, Emit);
+				}
+				else if (bStale)
+				{
+					TheatreMarkStyle::EmitDashedPolyline(T.JumpArc, TheatreMarkStyle::GhostDashColour(TheatreMarkStyle::MarkPassColour.CopyWithNewOpacity(TheatreMarkStyle::GhostEntryOpacity)), Emit);
+				}
+				else
+				{
+					TheatreMarkStyle::EmitSolidPolyline(T.JumpArc, RteColourJump, Emit);
 				}
 			}
 		}
 		else
 		{
-			// No solved path (yet, or the solve failed): straight chords between the marks, dim.
-			const FVector* Prev = nullptr;
+			// No solved path (yet, or the solve failed): straight chords between the marks, in GenAnim's templated (grey, dashed) look.
+			TArray<FVector> Chords;
 			for (const FTheatreRouteMarkView& Mark : View.Marks)
 			{
-				if (!Mark.bHasLocation)
+				if (Mark.bHasLocation)
 				{
-					continue;
+					Chords.Add(Mark.Location);
 				}
-				if (Prev)
-				{
-					Batch->DrawLine(*Prev + Lift, Mark.Location + Lift, RteColourChord, SDPG_Foreground, 2.f, 0.f);
-				}
-				Prev = &Mark.Location;
 			}
+			TheatreMarkStyle::EmitDashedPolyline(Chords, TheatreMarkStyle::TemplatedColour, Emit);
 		}
 		for (const FTheatreRouteMarkView& Mark : View.Marks)
 		{
@@ -2769,8 +2775,13 @@ void UTheatreRouteEditService::DrawLines()
 			{
 				continue;
 			}
-			const bool bSel = Mark.Name == SelectedMark;
-			Batch->DrawSphere(Mark.Location + Lift, bSel ? 24.f : 14.f, 8, bSel ? RteColourMarkSelected : RteColourMark, 0.f, SDPG_Foreground, bSel ? 4.f : 3.f);
+			// GenAnim's mark: a ground ring in the kind's colour, a white outline ring when selected. GOAL_PASS (a goal that is also a
+			// pass-through) reads as a GOAL, the colour of the mark it ends the route as.
+			const FLinearColor KindColour = Mark.Kind == TEXT("START") ? TheatreMarkStyle::MarkStartColour
+				: Mark.Kind == TEXT("PASS") ? TheatreMarkStyle::MarkPassColour
+				: (Mark.Kind == TEXT("STOP") || Mark.Kind == TEXT("GOAL") || Mark.Kind == TEXT("GOAL_PASS")) ? TheatreMarkStyle::MarkStopGoalColour
+				: TheatreMarkStyle::MarkUnknownColour;
+			TheatreMarkStyle::EmitMarkDisc(Mark.Location, KindColour, Mark.Name == SelectedMark, TheatreMarkStyle::MarkDiscRadiusCm, Emit);
 		}
 	}
 	Batch->MarkRenderStateDirty(); // the batcher is only auto-updated for the WORLD's own line batchers

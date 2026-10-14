@@ -141,12 +141,28 @@ bool FTheatreTraversalApproachClipGuardsTest::RunTest(const FString& Parameters)
 	using TheatreRouteTraversal::WantsStandingClip;
 	TheatreGenAnimSolver::FLegResult Flagged;
 	Flagged.TakeOffShortOfEntryPiece = 2;
+	Flagged.TakeOffSpeedCmS = 197.0;          // route-baker/9: the tolerance reads these two -
+	Flagged.ReachableTakeOffSpeedCmS = 100.0; // 51 % of the entry: far outside it, so the swap stands
 	TestTrue(TEXT("flagged piece, walk, no variant -> stand"), WantsStandingClip(Flagged, 2, TEXT("walk"), FString()));
 	TestFalse(TEXT("another piece's flag is not this item's"), WantsStandingClip(Flagged, 1, TEXT("walk"), FString()));
 	TestFalse(TEXT("an unused item (no piece) never"), WantsStandingClip(Flagged, INDEX_NONE, TEXT("walk"), FString()));
 	TestFalse(TEXT("already stand: no loop"), WantsStandingClip(Flagged, 2, TEXT("Stand"), FString()));
 	TestFalse(TEXT("the event names its clip: the director's choice wins"), WantsStandingClip(Flagged, 2, TEXT("walk"), TEXT("Mantle_walk")));
 	TestFalse(TEXT("nothing flagged"), WantsStandingClip(TheatreGenAnimSolver::FLegResult(), 0, TEXT("walk"), FString()));
+
+	// Route-baker/9 (relayed lead ruling 2026-10-14, "tolerate ~15%"): a running clip reachable to >= 85 % of its entry is kept. The
+	// evidence: the sc_02 sh002 run mantle played at 448 of 500 cm/s (10.4 % under) and landed 2.01 cm from plan.
+	{
+		TheatreGenAnimSolver::FLegResult Run;
+		Run.TakeOffShortOfEntryPiece = 0;
+		Run.TakeOffSpeedCmS = 500.0;
+		Run.ReachableTakeOffSpeedCmS = 448.0;
+		TestFalse(TEXT("448 / 500 (89.6 %): the run clip is kept"), WantsStandingClip(Run, 0, TEXT("run"), FString()));
+		Run.ReachableTakeOffSpeedCmS = 426.0;
+		TestFalse(TEXT("426 / 500 (85.2 %): kept"), WantsStandingClip(Run, 0, TEXT("run"), FString()));
+		Run.ReachableTakeOffSpeedCmS = 424.0;
+		TestTrue(TEXT("424 / 500 (84.8 %): swapped for the stand clip"), WantsStandingClip(Run, 0, TEXT("run"), FString()));
+	}
 
 	// No stand clip for the class: the stand selection falls back to "any" - SolveRouteTake reads that (Entry.Gait != stand) as "no stand
 	// clip listed" and keeps the clip it had, with a warning.

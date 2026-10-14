@@ -12,6 +12,7 @@
 #include "TheatreGenAnimTrajectoryCache.h"
 #include "Blocking/TheatreGenAnimEdit.h"
 #include "Blocking/TheatreGenAnimBaker.h"
+#include "Blocking/TheatreMarkStyle.h"
 #include "Input/TheatreInputSubsystem.h"
 #include "Systems/TheatreTimeline.h"
 #include "TheatreGenAnimSettings.h"
@@ -962,8 +963,9 @@ void UTheatreGenAnimEditorSubsystem::RefreshPathAndGhosts()
 	UTheatreGenAnimTake* Carded = CardedTake.Get();
 	UTheatreGenAnimBaker* Baker = GetBaker();
 
-	const FLinearColor SolidColour(FColor::FromHex(TEXT("#8B5CF6")));
-	const FLinearColor TemplatedColour(FColor::FromHex(TEXT("#C9CDD6")));
+	// The look's colours are shared with choreoGRAPH (TheatreMarkStyle.h); same values as before.
+	const FLinearColor SolidColour = TheatreMarkStyle::SolidColour;
+	const FLinearColor TemplatedColour = TheatreMarkStyle::TemplatedColour;
 
 	auto BuildMarks = [this](UTheatreGenAnimTake* Take, bool bSelectable) -> TArray<FTheatreGenAnimPathMark>
 	{
@@ -975,11 +977,11 @@ void UTheatreGenAnimEditorSubsystem::RefreshPathAndGhosts()
 			Drawn.bSelected = bSelectable && (Mark.Name == SelectedMarkName);
 			switch (Mark.Kind)
 			{
-			case ETheatreGenAnimMarkKind::Start: Drawn.Colour = FLinearColor(FColor::FromHex(TEXT("#C9CDD6"))); break;
-			case ETheatreGenAnimMarkKind::Pass:  Drawn.Colour = FLinearColor(FColor::FromHex(TEXT("#B9A2FA"))); break;
+			case ETheatreGenAnimMarkKind::Start: Drawn.Colour = TheatreMarkStyle::MarkStartColour; break;
+			case ETheatreGenAnimMarkKind::Pass:  Drawn.Colour = TheatreMarkStyle::MarkPassColour; break;
 			case ETheatreGenAnimMarkKind::Stop:
-			case ETheatreGenAnimMarkKind::Goal:  Drawn.Colour = FLinearColor(FColor::FromHex(TEXT("#8B5CF6"))); break;
-			default:                             Drawn.Colour = FLinearColor(FColor::FromHex(TEXT("#FF6B6B"))); break;
+			case ETheatreGenAnimMarkKind::Goal:  Drawn.Colour = TheatreMarkStyle::MarkStopGoalColour; break;
+			default:                             Drawn.Colour = TheatreMarkStyle::MarkUnknownColour; break;
 			}
 			Marks.Add(Drawn);
 		}

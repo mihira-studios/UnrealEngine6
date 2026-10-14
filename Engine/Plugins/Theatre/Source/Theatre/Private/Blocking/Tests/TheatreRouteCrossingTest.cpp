@@ -573,6 +573,57 @@ bool FRouteCrossingForcedClassTest::RunTest(const FString&)
 	return true;
 }
 
+ROUTE_CROSSING_TEST(FRouteCrossingBackWindowLandingTest, "Landing.FromTheLastWarpWindow")
+bool FRouteCrossingBackWindowLandingTest::RunTest(const FString&)
+{
+	// 2026-10-14 (the sc_02 sh002 hurdle handed back 37.7 cm PAST its planned landing, on time): the bake warps a clip's BackLedge /
+	// BackFloor window onto the REAL back ledge (front ledge + depth) / back floor (+ the BackFloor distance), so a clip with such a
+	// window lands from there; a clip without one (the vault) keeps the front-ledge measure exactly. Vault box: near face X 485, 30 deep.
+	using EAnchor = RC::FTraversalClipGeometry::ELandingAnchor;
+	const RC::FCrossingInput In = CrossingTestVault();
+	const RC::FCrossingGeometry G = RC::ResolveCrossingGeometry(In);
+	if (!TestTrue(FString::Printf(TEXT("valid (%s %s)"), *G.Code, *G.Reason), G.bValid))
+	{
+		return false;
+	}
+	RC::FTraversalClipGeometry Front = CrossingTestVaultClip();
+	TestTrue(TEXT("default anchor = the front ledge"), Front.LandingAnchor == EAnchor::FrontLedge);
+	TestEqual(TEXT("front ledge: the clip's own landing distance, unchanged"), RC::LandingAlongCm(G, Front), 150.0, 1e-9);
+
+	RC::FTraversalClipGeometry Floor = Front;
+	Floor.LandingAnchor = EAnchor::BackFloor;
+	Floor.BackFloorBeyondCm = 40.0;
+	Floor.LandingFromAnchorCm = 25.0;
+	TestEqual(TEXT("back floor: depth 30 + beyond 40 + after the window 25"), RC::LandingAlongCm(G, Floor), 95.0, 1e-9);
+	RC::FTraversalClipGeometry Ledge = Front;
+	Ledge.LandingAnchor = EAnchor::BackLedge;
+	Ledge.BackFloorBeyondCm = 40.0; // ignored for a BackLedge anchor
+	Ledge.LandingFromAnchorCm = 50.0;
+	TestEqual(TEXT("back ledge: depth 30 + after the window 50"), RC::LandingAlongCm(G, Ledge), 80.0, 1e-9);
+
+	{
+		const RC::FCrossingResult R = RC::PlaceTakeOffAndLanding(In, G, Floor);
+		TestTrue(FString::Printf(TEXT("placed (%s)"), *RC::Describe(R)), R.bValid);
+		TestTrue(TEXT("take-off unchanged: 120 cm before the front ledge"), R.TakeOff.Equals(FVector(365, 0, 0), 1e-6));
+		TestTrue(TEXT("landing 95 cm past the front ledge"), R.Landing.Equals(FVector(580, 0, 0), 1e-6));
+	}
+	{
+		// The same clips over a box twice as deep (60 cm, near face still at X 485): the back-anchored landing moves with the depth, the
+		// front-anchored one does not - the hurdle's 37.7 cm.
+		RC::FCrossingInput Deep = CrossingTestVault();
+		Deep.Obstacle = CrossingTestBox(FVector(515, 0, 50), FVector(30, 60, 50));
+		Deep.GroundZAt = CrossingTestGround(Deep.Obstacle);
+		const RC::FCrossingGeometry GD = RC::ResolveCrossingGeometry(Deep);
+		TestEqual(TEXT("deep box: depth 60"), GD.DepthCm, 60.0, 1e-9);
+		TestTrue(TEXT("deep box: same front ledge"), GD.CrossPoint.Equals(FVector(485, 0, 100), 1e-6));
+		const RC::FCrossingResult RF = RC::PlaceTakeOffAndLanding(Deep, GD, Floor);
+		TestTrue(TEXT("back floor over the deep box: 30 cm further"), RF.bValid && RF.Landing.Equals(FVector(610, 0, 0), 1e-6));
+		const RC::FCrossingResult RV = RC::PlaceTakeOffAndLanding(Deep, GD, Front);
+		TestTrue(TEXT("front ledge over the deep box: unchanged"), RV.bValid && RV.Landing.Equals(FVector(635, 0, 0), 1e-6));
+	}
+	return true;
+}
+
 #undef ROUTE_CROSSING_TEST
 
 #endif // WITH_DEV_AUTOMATION_TESTS

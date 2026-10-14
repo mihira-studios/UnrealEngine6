@@ -323,6 +323,23 @@ public:
 	bool HasHeldInput() const { return !HeldInputDirection.IsZero(); }
 
 	/**
+	 * Route bake, route-baker/9 (relayed lead ruling 2026-10-14, "carry the speed"): start the next move AT this horizontal velocity
+	 * instead of from rest - the walk after a traversal clip's hand-back carries the clip's exit speed, exactly as the solver models
+	 * it. Sets the carried profile state (CurrentPlanarVelocity, the integrator's InitialVelocity next tick), the reported velocity
+	 * and the cached ground speed. Z ignored. Game thread only; call between world ticks, after the move is requested.
+	 */
+	void SeedPlanarVelocity(const FVector& Velocity);
+
+	/**
+	 * Route bake, route-baker/9 (relayed lead ruling 2026-10-14, "ease it up now"): for the next Ticks ground resolves, an UPWARD
+	 * ground correction is limited to DepthCm / Ticks per tick (downward is already rate-limited), so a root a clip handed back under
+	 * the stage ground is eased up onto it instead of popping in one step. Deterministic: counted in driver ticks, not wall time.
+	 * Ticks <= 0 or DepthCm <= 0 clears it.
+	 */
+	void EaseUpOntoGround(double DepthCm, int32 Ticks);
+	int32 GetGroundRiseTicksLeft() const { return GroundRiseTicksLeft; }
+
+	/**
 	 * The rotation the driver wants to be FACING, world space. Yaw only; pitch and roll are always
 	 * zero, for the same reason UpdateOrientation pins them - a box collider rotated in pitch or roll
 	 * grows its axis-aligned Z extent, which would move the feet without the actor moving.
@@ -689,6 +706,12 @@ private:
 
 	/** Cached horizontal speed, so the animation read is a load and not a square root per call. */
 	float GroundSpeedCmS = 0.0f;
+
+	/** EaseUpOntoGround: the per-tick upward correction limit (cm) and how many ground resolves it still applies to. */
+	double GroundRiseLimitCmPerTick = 0.0;
+	int32 GroundRiseTicksLeft = 0;
+	/** EaseUpOntoGround (review fix 2026-10-14): the buried depth still to ease (cm). Upward correction beyond it is applied at once. */
+	double GroundRiseEasedLeftCm = 0.0;
 
 	/** Facing the driver is steering toward. Written by UpdateOrientation and by the standing turn,
 	 *  which are the only two things in this component with an opinion about facing.

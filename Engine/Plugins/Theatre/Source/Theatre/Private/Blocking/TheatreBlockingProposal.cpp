@@ -5,6 +5,7 @@
 #include "Actors/TheatreGhostActor.h"
 #include "Blocking/TheatreGenAnimDispatch.h"
 #include "Blocking/TheatreGenAnimEdit.h"
+#include "Blocking/TheatreMarkStyle.h"
 #include "Systems/TheatreTimeline.h"
 #include "TimelineObjects/TheatreGenAnimTake.h"
 #include "TimelineObjects/TheatreRouteTake.h"
@@ -45,8 +46,6 @@ namespace
 
 	const FLinearColor ColourAdded(0.20f, 0.85f, 0.45f, 0.45f);
 	const FLinearColor ColourChanged(0.95f, 0.70f, 0.15f, 0.45f);
-	const FLinearColor ColourUnchanged(0.60f, 0.65f, 0.72f, 1.f);
-	const FLinearColor ColourPath(0.25f, 0.80f, 1.00f, 1.f);
 
 	// ---------------------------------------------------------------------------------------------------------
 	// small helpers
@@ -1116,6 +1115,12 @@ void UTheatreBlockingProposalService::DrawPaths()
 	if (ObserverCount > 0 && View.bValid)
 	{
 		const FVector Lift(0.0, 0.0, 6.0);
+		// GenAnim's look (TheatreMarkStyle.h). A proposal is not accepted yet, so its path is GenAnim's GHOST style (dimmed, dashed
+		// violet) where an accepted route's is the solid line; marks are the ground rings.
+		auto Emit = [Lines, Lift](const FVector& A, const FVector& B, const FLinearColor& Colour, float Thickness)
+		{
+			Lines->DrawLine(A + Lift, B + Lift, Colour, SDPG_Foreground, Thickness, 0.f);
+		};
 		for (const FTheatreProposalTake& Take : View.Takes)
 		{
 			const FTheatreProposalPathPreview* Preview = View.Previews.FindByPredicate(
@@ -1123,27 +1128,21 @@ void UTheatreBlockingProposalService::DrawPaths()
 
 			if (Preview && Preview->bOk && Preview->Polyline.Num() >= 2)
 			{
-				for (int32 I = 1; I < Preview->Polyline.Num(); ++I)
-				{
-					Lines->DrawLine(Preview->Polyline[I - 1] + Lift, Preview->Polyline[I] + Lift, ColourPath, SDPG_Foreground, 5.f, 0.f);
-				}
+				TheatreMarkStyle::EmitDashedPolyline(Preview->Polyline, TheatreMarkStyle::GhostDashColour(TheatreMarkStyle::GhostEntryColour()), Emit);
 			}
 			else
 			{
-				// No solved path (yet, or a prop/camera take, or the solve failed): straight chords between the marks, dim.
-				const FVector* Prev = nullptr;
+				// No solved path (yet, or a prop/camera take, or the solve failed): straight chords between the marks, in GenAnim's
+				// templated (grey, dashed) look.
+				TArray<FVector> Chords;
 				for (const FTheatreProposalMark& Mark : Take.Marks)
 				{
-					if (!Mark.bHasLocation)
+					if (Mark.bHasLocation)
 					{
-						continue;
+						Chords.Add(Mark.Location);
 					}
-					if (Prev)
-					{
-						Lines->DrawLine(*Prev + Lift, Mark.Location + Lift, ColourUnchanged, SDPG_Foreground, 2.f, 0.f);
-					}
-					Prev = &Mark.Location;
 				}
+				TheatreMarkStyle::EmitDashedPolyline(Chords, TheatreMarkStyle::TemplatedColour, Emit);
 			}
 
 			for (const FTheatreProposalMark& Mark : Take.Marks)
@@ -1152,8 +1151,9 @@ void UTheatreBlockingProposalService::DrawPaths()
 				{
 					continue;
 				}
-				const FLinearColor C = Mark.Status == TEXT("added") ? ColourAdded : Mark.Status == TEXT("changed") ? ColourChanged : ColourUnchanged;
-				Lines->DrawSphere(Mark.Location + Lift, 14.f, 8, FLinearColor(C.R, C.G, C.B, 1.f), 0.f, SDPG_Foreground, 3.f);
+				// added / changed keep their diff colours (GenAnim has none for them); unchanged is GenAnim's neutral grey ring.
+				const FLinearColor C = Mark.Status == TEXT("added") ? ColourAdded : Mark.Status == TEXT("changed") ? ColourChanged : TheatreMarkStyle::TemplatedColour;
+				TheatreMarkStyle::EmitMarkDisc(Mark.Location, FLinearColor(C.R, C.G, C.B, 1.f), /*bSelected=*/false, TheatreMarkStyle::MarkDiscRadiusCm, Emit);
 			}
 		}
 	}

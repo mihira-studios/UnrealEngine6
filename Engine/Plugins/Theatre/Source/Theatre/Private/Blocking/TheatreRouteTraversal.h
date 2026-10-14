@@ -118,6 +118,47 @@ namespace TheatreRouteTraversal
 	/** Rule 4 ran (the height is known): the geometry passed, or failed at a rule after the height (NOT_AN_OBSTACLE onward). */
 	bool HeightKnown(const TheatreRouteCrossing::FCrossingGeometry& G);
 
+	/** THE VAULT SUGGESTION'S ACCEPT (doc 89 "detect and suggest"), computed ONCE for both callers - the tray's Accept
+	 *  (UTheatreRouteEditService::SubmitSuggestedTraversal) and the preview's agent-facing "accept" object (MarkTraversalToJson) - so the
+	 *  two can never disagree. Accepting inserts a PASS mark ON the obstacle before the leg's mark and stores a pinned vault on it. */
+	struct FSuggestedPassAccept
+	{
+		/** The mark the leg runs INTO: the new mark goes right before it. */
+		FString InsertBeforeMark;
+		/** The new mark: the midpoint of where the straight leg crosses the obstacle's footprint, at the obstacle's top. */
+		FVector MarkLocation = FVector::ZeroVector;
+		/** The pin to store on it (the crossing's PinPoint / PinDirection, else the mark and the straight approach - never trusted
+		 *  silently: a placeholder pin reads PIN_STALE until the marks are fixed). CrossDirection is horizontal. */
+		FVector CrossPoint = FVector::ZeroVector;
+		FVector CrossDirection = FVector::ZeroVector;
+		/** The crossing check behind the pin (the tray's log line). */
+		bool bEvaluated = false;
+		bool bGeometryValid = false;
+		FString Code;
+		FString Reason;
+	};
+	enum class ESuggestedPassRefusal : uint8 { None, ObstacleUnreadable, NoCrossing, SamePlace };
+
+	/** PURE: the new mark's location rule - the MIDPOINT of where the straight From -> To crosses the box's footprint (the segment
+	 *  clipped to the box's X / Y slabs in its own frame), at the box's top. False when the line no longer crosses it. */
+	bool SuggestedPassMarkLocation(const TheatreRouteCrossing::FObstacleBox& Box, const FVector& From, const FVector& To, FVector& OutAt);
+
+	/** PURE: the pin rule (UTheatreRouteEditService::ComputeTraversalPin's): Geometry's PinPoint / PinDirection when rules 1-3 named
+	 *  them; else (Geometry null or no direction) the mark itself and the straight approach Prev -> Mark. */
+	void SuggestedPassPin(const TheatreRouteCrossing::FCrossingGeometry* Geometry, const FVector& Prev, const FVector& Mark, FVector& OutPoint,
+		FVector& OutDirection);
+
+	/** World (game thread): ReadObstacleBox + SuggestedPassMarkLocation + MakeCrossingInput(From, the new mark, To) + SuggestedPassPin.
+	 *  Out.InsertBeforeMark is left to the caller. None = Out is filled; otherwise OutWhy says why (ObstacleUnreadable: the reader's
+	 *  reason; NoCrossing / SamePlace: the caller words it). */
+	ESuggestedPassRefusal ComputeSuggestedPassAccept(const AUsdStageActor* StageActor, const FVector& From, const FVector& To, const FString& Kind,
+		const FString& ObstaclePath, FSuggestedPassAccept& Out, FString& OutWhy);
+
+	/** PURE: the agent contract (main agent, 2026-10-14; the choreoGRAPH agent reads it): {"insert_before_mark": name, "mark_location":
+	 *  [x,y,z], "event": {"kind": "vault", "obstacle_path": str, "cross_point": [x,y,z], "cross_direction": [x,y,0], "pinned": true}}
+	 *  - UE cm, the same values the tray's Accept writes (cross_direction's Z written 0, as the tray writes it). */
+	TSharedRef<FJsonObject> SuggestedPassAcceptToJson(const FSuggestedPassAccept& Accept, const FString& ObstaclePath);
+
 	/** 0 walk / 1 run / 2 sprint for those names (case-insensitive), else INDEX_NONE ("stand", "any", "auto", ""). */
 	int32 GaitIndexOf(const FString& Gait);
 	/** "walk" | "run" | "sprint" for 0..2, else "walk". */
@@ -167,14 +208,42 @@ namespace TheatreRouteTraversal
 	 *  no beats (a beat holds the character on the top, with no intent to move). Tray, preview and bake all ask this. */
 	inline bool ContinuesFromTop(bool bHasNextMark, int32 NumBeatsOnMark) { return bHasNextMark && NumBeatsOnMark == 0; }
 
+	/** Route-baker/9 (relayed lead ruling 2026-10-14): how far under its entry speed a running clip may be taken off at and still be kept
+	 *  (WantsStandingClip). 0.15 = keep at >= 85 %. */
+	inline constexpr double GRunClipEntryToleranceFrac = 0.15;
+
 	/** beat_clips.json's gait name for a clip cut from a standstill (entry speed ~0). */
 	inline constexpr const TCHAR* GStandGait = TEXT("stand");
+
+	/** THE ONE RULE (route-baker/9, 2026-10-14, the coordinator's relayed lead ruling "carry the speed") for the speed the walk after a
+	 *  traversal's hand-back starts at: the traversal's own exit speed (FResolvedTraversal::ExitSpeedCmS - a clip's measured out speed,
+	 *  a jump's take-off speed). The PLANNER feeds it to the solver (SW::FTraversalLeg::ExitSpeedCmS -> the piece's walk-out start); the
+	 *  BAKE seeds the driver with it at a clip's hand-back (UTheatreGenAnimBaker::WalkOnFromHandBack) - so the solver's walk-out model
+	 *  is what the bake drives. (route-baker/8 briefly made the planner start it from rest instead; reversed.) A jump's owner already
+	 *  hands back with no velocity reset, so the bake seeds only clips. Both sides cap it at the leg's cruise, as the solver does. */
+	inline double WalkAfterHandBackStartCmS(double ResolvedExitSpeedCmS) { return FMath::Max(0.0, ResolvedExitSpeedCmS); }
+
+	/** Route-baker/9 review fix (2026-10-14, "carried speed into a STOP") - THE ONE RULE's stop half: when the first driven point after a
+	 *  hand-back is a non-PASS mark (a STOP / GOAL: the walk onto a landing that is a STOP 1+ cm away, or a mantle / climb landing short
+	 *  of its STOP / GOAL top), the carried speed is capped at the stop ramp, sqrt(2 a_stop d) - a_stop = the walk's gait stop decel (the
+	 *  bake's stop ramp, APPROACH SHAPING), d = the distance from the hand-back feet to that mark - so the walk can still stop ON the mark
+	 *  instead of the settle glide braking 190 - 500 cm/s in about one tick. The solver models the same exit walk on the same curve
+	 *  (TheatreGenAnimSolver::StopRampSpeedCapCmS in PieceLegWalkTimeSec), so preview and bake agree. CarriedCmS = the already-capped
+	 *  WalkAfterHandBackStartCmS value. */
+	inline double WalkAfterHandBackIntoStopCmS(double CarriedCmS, double StopDecelCmS2, double DistToStopCm)
+	{
+		return FMath::Min(FMath::Max(0.0, CarriedCmS), TheatreGenAnimSolver::StopRampSpeedCapCmS(DistToStopCm, StopDecelCmS2));
+	}
 
 	/** PURE - THE APPROACH <-> CLIP RULE (lead 2026-10-13, the sc_02 sh002 mantle that never handed off): a used item's clip is
 	 *  re-selected for its class's "stand" clip when the SOLVED walk to its take-off is too short to accelerate to the clip's entry
 	 *  speed from where that walk starts - rest after a STOP / START, or a PASS's carry-in (the solver's own model and numbers:
 	 *  FLegResult::TakeOffShortOfEntryPiece == PieceIndex on the leg into the item's mark). Never for an item already on "stand", nor
-	 *  for an event that names its clip (Variant: the director's choice wins). SolveRouteTake is its one caller (preview and bake). */
+	 *  for an event that names its clip (Variant: the director's choice wins). SolveRouteTake is its one caller (preview and bake).
+	 *  ROUTE-BAKER/9 TOLERANCE (relayed lead ruling 2026-10-14, "tolerate ~15%"): the running clip is KEPT when the speed the walk can
+	 *  reach at the take-off (FLegResult::ReachableTakeOffSpeedCmS) is at least (1 - GRunClipEntryToleranceFrac) of the clip's entry
+	 *  speed as the leg takes it (FLegResult::TakeOffSpeedCmS = the entry capped at the leg's cruise); below that it swaps, as before.
+	 *  Evidence: the sc_02 sh002 run-gait bake played the run mantle at 448 of its 500 cm/s (10.4 % under) and landed 2.01 cm from plan. */
 	bool WantsStandingClip(const TheatreGenAnimSolver::FLegResult& Leg, int32 PieceIndex, const FString& Gait, const FString& Variant);
 
 	// ---- a whole take ---------------------------------------------------------------------------------------------------------
@@ -354,6 +423,9 @@ namespace TheatreRouteTraversal
 		/** Per mark (index 0 = START, never probed): the detector's climb decision, and the vault suggestion for the leg INTO the mark. */
 		TArray<TheatreRouteDetect::FClimbDetection> ClimbPerMark;
 		TArray<TheatreRouteDetect::FVaultSuggestion> VaultPerMark;
+		/** Per mark, beside VaultPerMark: the suggestion's Accept (ComputeSuggestedPassAccept - what the tray's Accept writes); unset when
+		 *  nothing is suggested or the Accept cannot be computed. Read by MarkTraversalToJson's "suggestion.accept". */
+		TArray<TOptional<FSuggestedPassAccept>> VaultAcceptPerMark;
 		/** Doc 91, per mark: the jump decision for the leg INTO the mark (None for every leg that does not start on a top). */
 		TArray<TheatreRouteDetect::FJumpDetection> JumpPerMark;
 		/** Doc 91 step 3, per mark: the leg into it is a straight walk on a small top (TheatreGenAnimSolveWorld StraightLegInto). */

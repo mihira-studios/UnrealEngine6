@@ -1,6 +1,8 @@
 // Copyright 2026 Mihira Visual Labs
 
 #include "Misc/AutomationTest.h"
+#include "Dom/JsonObject.h"
+#include "Dom/JsonValue.h"
 
 #include "Blocking/TheatreGenAnimSolveWorld.h"
 #include "Blocking/TheatreGenAnimSolver.h"
@@ -510,6 +512,116 @@ bool FRouteTraversalAnchorsTest::RunTest(const FString&)
 	Item.bUsed = true;
 	const TArray<TraversalPlanTestSW::FTraversalLeg> Legs = TheatreRouteTraversal::UsedLegs(Plan);
 	TestTrue(TEXT("used legs carry the piece index"), Legs.Num() == 1 && Plan.Items[0].PieceIndex == 0);
+	return true;
+}
+
+ROUTE_TRAVERSAL_PLAN_TEST(FRouteTraversalWalkAfterHandBackTest, "WalkAfterHandBackCarriesExitSpeed")
+bool FRouteTraversalWalkAfterHandBackTest::RunTest(const FString&)
+{
+	// Route-baker/9 (relayed lead ruling 2026-10-14, "carry the speed"): the walk after a hand-back starts at the traversal's exit
+	// speed - the planner feeds it to the solver and the bake seeds the driver with the same number (capped at the legs' cruise).
+	TestEqual(TEXT("clip: its exit speed"), TheatreRouteTraversal::WalkAfterHandBackStartCmS(190.0), 190.0);
+	TestEqual(TEXT("jump: its exit speed"), TheatreRouteTraversal::WalkAfterHandBackStartCmS(636.0), 636.0);
+	TestEqual(TEXT("never negative"), TheatreRouteTraversal::WalkAfterHandBackStartCmS(-1.0), 0.0);
+
+	// The logged evidence (TheatreEditor.log 2026-10-14 10:24, run 1, route-baker/7): measured walk = 200 cm/s, start accel 548.5,
+	// stop decel 73.2 (TheatreNavDriverComponent.cpp GRows[0][0]). The bake restarted from rest after the mantle and took 0.597 s for
+	// the 84.2 cm to the climb's hand-off; the preview modelled the walk from the mantle's 190 cm/s. From rest reproduces the bake
+	// within a sim step; the drift was the difference (~4 frames). /9 makes the bake drive the 190 cm/s model: expect ~0.421 s.
+	double Peak = 0.0;
+	const double FromRest = TheatreGenAnimSolver::SolveTrapezoidTimeSec(84.2, 0.0, 200.0, 200.0, 548.5, 73.2, Peak);
+	const double Carried = TheatreGenAnimSolver::SolveTrapezoidTimeSec(84.2, 190.0, 200.0, 200.0, 548.5, 73.2, Peak);
+	constexpr double Step = 1.0 / 72.0;
+	TestTrue(FString::Printf(TEXT("from rest reproduces the /7 bake's 0.597 s within a step (%.4f s)"), FromRest), FMath::Abs(FromRest - 0.597) <= Step);
+	TestTrue(FString::Printf(TEXT("the carried model: 0.421 s (%.4f s)"), Carried), FMath::Abs(Carried - 0.4214) <= 1e-3);
+	TestTrue(FString::Printf(TEXT("the logged drift ~4 frames at 24 fps is the difference (%.2f frames)"), (FromRest - Carried) * 24.0),
+		FMath::Abs((FromRest - Carried) * 24.0 - 4.10) <= 0.5);
+	return true;
+}
+
+ROUTE_TRAVERSAL_PLAN_TEST(FRouteTraversalWalkAfterHandBackIntoStopTest, "WalkAfterHandBackIntoStopCapsAtStopRamp")
+bool FRouteTraversalWalkAfterHandBackIntoStopTest::RunTest(const FString&)
+{
+	// Route-baker/9 review fix (2026-10-14, "carried speed into a STOP"): when the first driven point after a hand-back is a STOP / GOAL,
+	// the carried speed is capped at the stop ramp sqrt(2 a d) - the bake's seed and the solver's exit walk read the one curve.
+	// sc_02 sh002 numbers: run stop decel 297.5, a run mantle landing 35.6 cm short of its STOP top, exit 500 cm/s.
+	const double Ramp = FMath::Sqrt(2.0 * 297.5 * 35.6); // 145.54 cm/s
+	TestEqual(TEXT("500 cm/s into a STOP 35.6 cm ahead: the stop ramp's 145.5 cm/s"), TheatreRouteTraversal::WalkAfterHandBackIntoStopCmS(500.0, 297.5, 35.6), Ramp, 1e-9);
+	TestEqual(TEXT("... the solver's own curve, to the bit"), TheatreRouteTraversal::WalkAfterHandBackIntoStopCmS(500.0, 297.5, 35.6),
+		TheatreGenAnimSolver::StopRampSpeedCapCmS(35.6, 297.5));
+	// The walk mantle's 190 cm/s, walk stop decel 73.2: a STOP 1000 cm on allows 382.6 cm/s - the carried speed is unchanged.
+	TestEqual(TEXT("a far STOP: the carried speed as it was"), TheatreRouteTraversal::WalkAfterHandBackIntoStopCmS(190.0, 73.2, 1000.0), 190.0);
+	// ... 3 cm on (the walk onto a landing that is a STOP 1+ cm away): 21.0 cm/s.
+	TestEqual(TEXT("a STOP 3 cm on: 21.0 cm/s"), TheatreRouteTraversal::WalkAfterHandBackIntoStopCmS(190.0, 73.2, 3.0), FMath::Sqrt(2.0 * 73.2 * 3.0), 1e-9);
+	TestEqual(TEXT("ON the STOP: nothing carried"), TheatreRouteTraversal::WalkAfterHandBackIntoStopCmS(190.0, 73.2, 0.0), 0.0);
+	TestEqual(TEXT("never negative"), TheatreRouteTraversal::WalkAfterHandBackIntoStopCmS(-5.0, 73.2, 50.0), 0.0);
+	// The cap is exactly what stops ON the mark: v^2 / 2a == d.
+	TestEqual(TEXT("the capped speed stops in exactly d"), (Ramp * Ramp) / (2.0 * 297.5), 35.6, 1e-9);
+	return true;
+}
+
+ROUTE_TRAVERSAL_PLAN_TEST(FRouteTraversalSuggestedPassAcceptTest, "SuggestedPassAccept")
+bool FRouteTraversalSuggestedPassAcceptTest::RunTest(const FString&)
+{
+	// 2026-10-14 (choreoGRAPH contract): the vault suggestion's Accept is computed ONCE (ComputeSuggestedPassAccept) for the tray's Accept
+	// and the preview's "suggestion.accept"; these pin its pure parts. Box: 30 deep (X 485..515), 120 wide, top at Z 100.
+	namespace RC = TheatreRouteCrossing;
+	RC::FObstacleBox Box;
+	Box.BoxToWorld = FTransform(FVector(500.0, 0.0, 50.0));
+	Box.HalfExtentCm = FVector(15.0, 60.0, 50.0);
+	const FVector From(0.0, 0.0, 0.0);
+	const FVector To(1000.0, 0.0, 0.0);
+
+	FVector At;
+	TestTrue(TEXT("the straight leg crosses the footprint"), TheatreRouteTraversal::SuggestedPassMarkLocation(Box, From, To, At));
+	TestTrue(FString::Printf(TEXT("the new mark: the crossing's midpoint, on the top (%s)"), *At.ToString()), At.Equals(FVector(500.0, 0.0, 100.0), 1e-6));
+	FVector Off;
+	TestFalse(TEXT("a leg beside the box: no crossing"), TheatreRouteTraversal::SuggestedPassMarkLocation(Box, FVector(0, 200, 0), FVector(1000, 200, 0), Off));
+
+	// The pin: the crossing's PinPoint / PinDirection (the obstacle mark, square-on) - the fallback without a geometry.
+	RC::FCrossingInput In;
+	In.Prev = From;
+	In.Mark = At;
+	In.Next = To;
+	In.Kind = RC::EEventKind::Vault;
+	In.Obstacle = Box;
+	In.GroundZAt = [Box](const FVector& P) -> TOptional<double>
+	{
+		const FVector L = Box.BoxToWorld.InverseTransformPositionNoScale(P);
+		return (FMath::Abs(L.X) <= Box.HalfExtentCm.X && FMath::Abs(L.Y) <= Box.HalfExtentCm.Y) ? 100.0 : 0.0;
+	};
+	In.AgentRadiusCm = 34.0;
+	const RC::FCrossingGeometry G = RC::ResolveCrossingGeometry(In);
+	TestTrue(FString::Printf(TEXT("geometry valid (%s %s)"), *G.Code, *G.Reason), G.bValid);
+	FVector Point, Dir;
+	TheatreRouteTraversal::SuggestedPassPin(&G, From, At, Point, Dir);
+	TestTrue(TEXT("pin point = the crossing's (the new mark)"), Point.Equals(G.PinPoint, 0.0) && Point.Equals(At, 1e-6));
+	TestTrue(TEXT("pin direction = the crossing's, into the box"), Dir.Equals(G.PinDirection, 0.0) && Dir.Equals(FVector(1, 0, 0), 1e-9));
+	TheatreRouteTraversal::SuggestedPassPin(nullptr, FVector(0, 0, 0), FVector(300, 400, 100), Point, Dir);
+	TestTrue(TEXT("no geometry: the mark and the straight approach"), Point.Equals(FVector(300, 400, 100), 0.0) && Dir.Equals(FVector(0.6, 0.8, 0.0), 1e-9));
+
+	// The JSON the agent reads: exactly the contract's keys, the tray's values.
+	TheatreRouteTraversal::FSuggestedPassAccept A;
+	A.InsertBeforeMark = TEXT("m004");
+	A.MarkLocation = At;
+	A.CrossPoint = At;
+	A.CrossDirection = FVector(1.0, 0.0, 0.25); // a stray Z is written 0, as the tray writes it
+	const TSharedRef<FJsonObject> J = TheatreRouteTraversal::SuggestedPassAcceptToJson(A, TEXT("/world/sc_02/prp/block_1"));
+	TestEqual(TEXT("insert_before_mark"), J->GetStringField(TEXT("insert_before_mark")), FString(TEXT("m004")));
+	const TArray<TSharedPtr<FJsonValue>>& Loc = J->GetArrayField(TEXT("mark_location"));
+	TestTrue(TEXT("mark_location [500, 0, 100]"), Loc.Num() == 3 && Loc[0]->AsNumber() == 500.0 && Loc[2]->AsNumber() == 100.0);
+	const TSharedPtr<FJsonObject> Ev = J->GetObjectField(TEXT("event"));
+	if (TestTrue(TEXT("event object"), Ev.IsValid()))
+	{
+		TestEqual(TEXT("kind"), Ev->GetStringField(TEXT("kind")), FString(TEXT("vault")));
+		TestEqual(TEXT("obstacle_path"), Ev->GetStringField(TEXT("obstacle_path")), FString(TEXT("/world/sc_02/prp/block_1")));
+		TestTrue(TEXT("pinned"), Ev->GetBoolField(TEXT("pinned")));
+		const TArray<TSharedPtr<FJsonValue>>& D = Ev->GetArrayField(TEXT("cross_direction"));
+		TestTrue(TEXT("cross_direction [1, 0, 0]"), D.Num() == 3 && D[0]->AsNumber() == 1.0 && D[2]->AsNumber() == 0.0);
+		TestEqual(TEXT("cross_point"), Ev->GetArrayField(TEXT("cross_point")).Num(), 3);
+		TestEqual(TEXT("exactly five event keys"), Ev->Values.Num(), 5);
+	}
+	TestEqual(TEXT("exactly three accept keys"), J->Values.Num(), 3);
 	return true;
 }
 
