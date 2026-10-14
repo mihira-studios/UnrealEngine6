@@ -8,6 +8,7 @@
 
 class UTheatreShots;
 class SMenuAnchor;
+class SShotExtendNotice;
 
 /** A shot block being dragged: the frame under its centre, and whether it was just released. */
 DECLARE_DELEGATE_ThreeParams(FOnShotDragged, UTheatreShots* /*Shot*/, FFrameNumber /*CentreFrame*/, bool /*bDropped*/);
@@ -42,6 +43,7 @@ public:
 	SLATE_END_ARGS()
 
 	void Construct(FArguments Args, UTheatreShots* Shot);
+	virtual ~STimelineShotSection() override;
 
 	/** Offset by the drag, so the row lays the block out under the cursor while it is moved or resized. */
 	virtual FFrameNumber GetStartFrame() const override { return StartFrame + DragOffset; }
@@ -80,6 +82,10 @@ private:
 	/** The shot's length in frames once the resize drag is released. */
 	int32 GetResizedFrameCount() const;
 
+	/** Show the viewport notice while the dragged end is past the saved end, fade it out while it is not. */
+	void UpdateExtendNotice();
+	void RemoveExtendNotice();
+
 	/** Frame under the cursor, measured in the row this block is laid out in. */
 	TOptional<FFrameNumber> FrameUnderCursor(const FVector2D& ScreenPosition) const;
 
@@ -116,6 +122,9 @@ private:
 	TOptional<FFrameNumber> PreviewedFrame;
 	/** The cursor is over the end edge's grab zone with no button held. */
 	bool bHoveringEndEdge = false;
+
+	/** Mounted over the viewport for the drag the first time the end goes past the saved end. */
+	TSharedPtr<SShotExtendNotice> ExtendNotice;
 
 	TSharedPtr<SMenuAnchor> ContextMenuAnchor;
 	/** Where the context menu opens, in this widget's local space. */

@@ -5,6 +5,7 @@
 #include "Widgets/STimelineShotSection.h"
 
 #include "FTheatreAppStyle.h"
+#include "ITheatreViewportService.h"
 #include "Systems/TheatreTimeline.h"
 #include "TimelineObjects/TheatreShots.h"
 #include "Widgets/Images/SImage.h"
@@ -13,6 +14,7 @@
 #include "Widgets/Layout/SBox.h"
 #include "Widgets/SBoxPanel.h"
 #include "Widgets/SCanvas.h"
+#include "Widgets/SShotExtendNotice.h"
 #include "Widgets/SOverlay.h"
 #include "Widgets/STheatreMenuCard.h"
 #include "Widgets/STimeSlider.h"
@@ -181,9 +183,11 @@ FReply STimelineShotSection::OnMouseMove(const FGeometry& InMyGeometry, const FP
 			const int32 MaxShrink = (EndFrame - StartFrame).Value - 2;
 			ResizeOffset = FMath::Max((CursorFrame.GetValue() - DragAnchorFrame).Value, -MaxShrink);
 		}
+		UpdateExtendNotice();
 
 		//The viewport follows the dragged end like a scrub; the playhead stays where it is. Frames past the old end
-		//aren't in the playlist until the resize is applied, so the preview holds on the shot's current last frame
+		//aren't in the playlist until the resize is applied, so the preview holds on the shot's current last frame,
+		//covered by the extend notice
 		UTheatreTimeline* TSS = GEditor->GetEditorSubsystem<UTheatreTimeline>();
 		const FFrameNumber Frame = FMath::Min(GetEndFrame(), EndFrame) - 1;
 		if (TSS && (!PreviewedFrame.IsSet() || PreviewedFrame.GetValue() != Frame))
@@ -249,6 +253,7 @@ void STimelineShotSection::EndDrag(bool bCancelled)
 	DragOffset = 0;
 	bResizePress = false;
 	ResizeOffset = 0;
+	RemoveExtendNotice();
 	if (PreviewedFrame.IsSet())
 	{
 		PreviewedFrame.Reset();
@@ -261,6 +266,42 @@ void STimelineShotSection::EndDrag(bool bCancelled)
 	{
 		OnDragCancelled.ExecuteIfBound(WeakShot.Get());
 	}
+}
+
+STimelineShotSection::~STimelineShotSection()
+{
+	RemoveExtendNotice();
+}
+
+void STimelineShotSection::UpdateExtendNotice()
+{
+	const bool bExtending = ResizeOffset > 0;
+	if (!ExtendNotice.IsValid())
+	{
+		ITheatreViewportService* Viewport = bExtending ? GetTheatreViewportService() : nullptr;
+		if (!Viewport)
+		{
+			return;
+		}
+		ExtendNotice = SNew(SShotExtendNotice)
+			.ShotName(FText::FromName(WeakShot.IsValid() ? WeakShot->ShotName : NAME_None))
+			.AddedFrames_Lambda([this]() { return ResizeOffset.Value; });
+		Viewport->AddViewportOverlay(ExtendNotice.ToSharedRef());
+	}
+	ExtendNotice->SetShown(bExtending);
+}
+
+void STimelineShotSection::RemoveExtendNotice()
+{
+	if (!ExtendNotice.IsValid())
+	{
+		return;
+	}
+	if (ITheatreViewportService* Viewport = GetTheatreViewportService())
+	{
+		Viewport->RemoveViewportOverlay(ExtendNotice.ToSharedRef());
+	}
+	ExtendNotice.Reset();
 }
 
 void STimelineShotSection::OnMouseLeave(const FPointerEvent& MouseEvent)
