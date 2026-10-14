@@ -2,6 +2,7 @@
 
 
 #include "Systems/TheatreTimeline.h"
+#include "TimelineObjects/TheatreVCamTake.h"
 
 #include "FileHelpers.h"
 #include "Actors/TheatreActor.h"
@@ -153,10 +154,22 @@ void UTheatreTimeline::RefreshStageTime(float TimeCode)
 	AActor* RecordingCameraActor = UTheatreCameraTake::GetRecordingCameraActor();
 	TOptional<FVector> CachedLocation;
 	TOptional<FRotator> CachedRotation;
+	// The lens too: re-recording a take OVERWRITES it, and until the new recording commits the OLD take
+	// is still composed -- its focusDistance / focal-length samples would otherwise drive the camera
+	// every frame, fighting the operator and getting baked into the new take.
+	UCineCameraComponent* RecordingCine = RecordingCameraActor ? RecordingCameraActor->FindComponentByClass<UCineCameraComponent>() : nullptr;
+	FCameraFocusSettings CachedFocus;
+	float CachedFocalLength = 0.f, CachedAperture = 0.f;
 	if (RecordingCameraActor)
 	{
 		CachedLocation = RecordingCameraActor->GetActorLocation();
 		CachedRotation = RecordingCameraActor->GetActorRotation();
+	}
+	if (RecordingCine)
+	{
+		CachedFocus = RecordingCine->FocusSettings;
+		CachedFocalLength = RecordingCine->CurrentFocalLength;
+		CachedAperture = RecordingCine->CurrentAperture;
 	}
 
 	CurrentUsdStage->SetTime(TimeCode);
@@ -166,6 +179,12 @@ void UTheatreTimeline::RefreshStageTime(float TimeCode)
 	{
 		RecordingCameraActor->SetActorLocation(CachedLocation.GetValue());
 		RecordingCameraActor->SetActorRotation(CachedRotation.GetValue());
+	}
+	if (RecordingCine && IsValid(RecordingCine))
+	{
+		RecordingCine->FocusSettings = CachedFocus;
+		RecordingCine->SetCurrentFocalLength(CachedFocalLength);
+		RecordingCine->SetCurrentAperture(CachedAperture);
 	}
 }
 
@@ -181,6 +200,9 @@ void UTheatreTimeline::Play()
 		SetCurrentTime(StartFrame);
 	}
 	
+	// Start whole: a leftover sub-frame remainder from the previous playback made the first Tick jump a
+	// frame early (and the first fractional stage time land between frames).
+	TrackedDeltaTime = 0.f;
 	CurrentPlaybackState = ETheatrePlaybackState::Playing;
 	OnTheatrePlaybackStateChanged.Broadcast(ETheatrePlaybackState::Stopped, CurrentPlaybackState);
 	DispatchPlaybackStarted();
@@ -1063,6 +1085,17 @@ bool UTheatreTimeline::CanLeaveCurrentShot(FText* OutReason) const
 	if (!CurrentShot)
 	{
 		return true;
+	}
+	// Never mid-recording: a countdown would fire into the previous shot's take, and a running capture
+	// would keep sampling / commit against a shot that is no longer loaded.
+	if (UTheatreCameraTake::bIsRecording() || UTheatreCameraTake::bIsCountingDown()
+		|| UTheatreVCamTake::IsRecording() || UTheatreVCamTake::IsCountingDown())
+	{
+		if (OutReason)
+		{
+			*OutReason = NSLOCTEXT("TheatreTimeline", "CannotLeaveShotRecording", "A take is recording. Stop or cancel the recording before leaving the shot.");
+		}
+		return false;
 	}
 	const UTheatreGenAnimBaker* Baker = GEditor ? GEditor->GetEditorSubsystem<UTheatreGenAnimBaker>() : nullptr;
 	if (Baker && Baker->IsBaking())
