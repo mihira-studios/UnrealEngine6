@@ -118,6 +118,9 @@ public:
 	 *  pointer/map verbatim) -- cleared here so a duplicated shot starts with an empty projection and
 	 *  rebuilds it on its own next load/reconcile, per OD7. */
 	virtual void PostDuplicate(bool bDuplicateForPIE) override;
+
+	/** Pass every file path stored by this shot's takes through Remap (used when a shot is duplicated). */
+	void RetargetFilePaths(TFunctionRef<FString(const FString&)> Remap);
 	//~ End UObject
 
 	/* What happens when this shot is opened/loaded in the Theatre Timeline */

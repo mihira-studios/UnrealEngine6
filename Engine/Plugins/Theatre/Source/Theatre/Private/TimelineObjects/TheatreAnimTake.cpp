@@ -242,6 +242,26 @@ void UTheatreAnimTake::SetTakeActiveState(bool bNewActive)
 	}
 }
 
+void UTheatreAnimTake::RetargetFilePaths(TFunctionRef<FString(const FString&)> Remap)
+{
+	Super::RetargetFilePaths(Remap);
+	LastImportedTakeFilePath = Remap(LastImportedTakeFilePath);
+	for (TInstancedStruct<FTheatreAnimationSection>& Section : Sections)
+	{
+		if (FTheatreAnimationSection* AnimSection = Section.GetMutablePtr())
+		{
+			const FString OldPath = AnimSection->AnimationFilePath;
+			AnimSection->AnimationFilePath = Remap(OldPath);
+
+			// AddSection names a section after its file; a section still carrying that name follows the file.
+			if (AnimSection->Name == FName(FPaths::GetCleanFilename(OldPath)))
+			{
+				AnimSection->Name = FName(FPaths::GetCleanFilename(AnimSection->AnimationFilePath));
+			}
+		}
+	}
+}
+
 void UTheatreAnimTake::SetTakeUsdPath(const FString& NewUsdPath)
 {
 	FString InPath = NewUsdPath;

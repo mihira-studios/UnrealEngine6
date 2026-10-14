@@ -8,6 +8,7 @@
 #include "Systems/TheatreTimeline.h"
 #include "Widgets/STakeRow.h"
 #include "Widgets/STimeSlider.h"
+#include "Widgets/STrackAreaWidget.h"
 #include "Layout/ArrangedChildren.h"
 #include "Layout/LayoutUtils.h"
 #include "Editor.h"
@@ -141,6 +142,17 @@ FReply STimelineTrackArea::OnMouseButtonUp(const FGeometry& MyGeometry, const FP
 	{
 		if (!bPanning)
 		{
+			// A click, not a pan: offer it to the section under the cursor first
+			for (int32 ChildIndex = Children.Num() - 1; ChildIndex >= 0; --ChildIndex)
+			{
+				const TSharedPtr<STakeRow> Lane = Children[ChildIndex].TakeLane.Pin();
+				const TSharedPtr<STrackAreaWidget> Section = Lane.IsValid() ? Lane->FindSectionAt(MouseEvent.GetScreenSpacePosition()) : nullptr;
+				if (Section.IsValid() && Section->OpenContextMenu(MouseEvent.GetScreenSpacePosition()))
+				{
+					return FReply::Handled().ReleaseMouseCapture();
+				}
+			}
+
 			// return unhandled in case our parent wants to use our right mouse button to open a context menu
 			return FReply::Unhandled().ReleaseMouseCapture();
 		}

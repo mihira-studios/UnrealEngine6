@@ -512,8 +512,18 @@ public:
 	 */
 	static void SetShotDesignModeFlag(bool bInShotDesignMode);
 	
-	/* Flatten a shot's latest layout and upsert its entry in the scene clips file. */
-	static void AddShotClip(const FString& SceneRootPath, const FString& ShotName, float MasterStart, float ShotStart, float ShotEnd, const FString& ShotCam);
+	/**
+	 * Flatten a shot's latest layout and refresh the scene clips file. ShotOrder is every shot of the sequence in
+	 * playback order: the clips playlist is rebuilt from it (MasterStart is then unused by Python).
+	 */
+	static void AddShotClip(const FString& SceneRootPath, const FString& ShotName, float MasterStart, float ShotStart, float ShotEnd, const FString& ShotCam, const TArray<FString>& ShotOrder);
+
+	/**
+	 * AddShotClip for a shot that already exists, reporting the result: rewrites the shot root's time codes, re-flattens
+	 * its clip, re-bakes ShotCam over ShotStart..ShotEnd and rebuilds the playlist and manifest from ShotOrder.
+	 * Returns false if add_shot_clip raised; OutError gets Python's error text. Not atomic - it can fail part way.
+	 */
+	static bool UpdateShotClip(const FString& SceneRootPath, const FString& ShotName, float ShotStart, float ShotEnd, const FString& ShotCam, const TArray<FString>& ShotOrder, FString* OutError = nullptr);
 
 	/** Walk the stage under PathPrefix and return matching prim paths. Pass a non-empty TypeName to restrict to a specific USD type (e.g. "Camera"). */
 	static TArray<FString> ListPrimsOnStage(const FString& StagePath, const FString& PathPrefix = TEXT(""), const FString& TypeName = TEXT(""));
@@ -526,8 +536,16 @@ public:
 	 * Returns false if exit_shot raised (or there is no stage actor); OutError gets Python's error text. exit_shot is
 	 * NOT atomic - it can fail after some of its steps ran - so a caller that stays in the shot on failure must
 	 * re-run EnterShot to put the shot composition back (see STheatreTimeline::ExitToSceneView).
+	 * ShotOrder is every shot of the sequence in playback order; the clips playlist is rebuilt from it.
 	 */
-	static bool ExitShot(const FString& StagePath, const FString& ShotName, float MasterStart, float ShotStart, float ShotEnd, const FString& ShotCam, FString* OutError = nullptr);
+	static bool ExitShot(const FString& StagePath, const FString& ShotName, float MasterStart, float ShotStart, float ShotEnd, const FString& ShotCam, const TArray<FString>& ShotOrder, FString* OutError = nullptr);
+
+	/**
+	 * Rewrite {seq}_scene_clips.usda's playlist from ShotOrder (every shot of the sequence, in playback order) via
+	 * stagelib.rebuild_scene_clips. bRegenerateManifest when a clip joined, left or changed content; a reorder doesn't
+	 * need it. Returns false if Python raised; OutError gets its error text. Nothing is written on failure.
+	 */
+	static bool RebuildSceneClips(const FString& SceneRootPath, const TArray<FString>& ShotOrder, bool bRegenerateManifest, FString* OutError = nullptr);
 	
 	/**
 	 * Recompute master frame offsets from each shot's ShotDuration

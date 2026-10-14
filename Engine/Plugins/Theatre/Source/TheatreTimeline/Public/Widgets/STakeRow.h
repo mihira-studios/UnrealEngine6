@@ -44,6 +44,12 @@ public:
 	void AddSection(TSharedRef<STrackAreaWidget> Section);
 	void RemoveSection(const TSharedRef<STrackAreaWidget>& Section);
 	void ClearAllSections();
+
+	/** The topmost visible section under ScreenPosition, if any. */
+	TSharedPtr<STrackAreaWidget> FindSectionAt(const FVector2D& ScreenPosition) const;
+
+	/** Draw a vertical drop line at Frame (e.g. while dragging a section); unset hides it. */
+	void SetInsertionMarker(TOptional<FFrameNumber> Frame) { InsertionMarker = Frame; }
 	
 private:
 
@@ -61,6 +67,7 @@ private:
 
 	TWeakPtr<SWidget> OutlinerRow;
 	mutable bool bWasRecentlyDrawn = false;
+	TOptional<FFrameNumber> InsertionMarker;
 	
 };
 
@@ -120,15 +127,49 @@ public:
 	void RefreshRow();
 
 protected:
-	
+
 	FReply AddShot();
-	
+
+	/** A shot block is being dragged (bDropped false) or was released (true) with its centre at CentreFrame. */
+	void OnShotDragged(UTheatreShots* Shot, FFrameNumber CentreFrame, bool bDropped);
+	void OnShotDragCancelled(UTheatreShots* Shot);
+	void OnShotMoveRequested(UTheatreShots* Shot, int32 Delta);
+
+	/** Ask for confirmation, then delete the shot (files, asset, playlist entry); a failure is reported as a toast. */
+	void OnShotDeleteRequested(UTheatreShots* Shot);
+
+	/** Duplicate the shot right after itself; a failure is reported as a toast. */
+	void OnShotDuplicateRequested(UTheatreShots* Shot);
+
+	/** Give the shot its new length; a failure is reported as a toast. */
+	void OnShotResized(UTheatreShots* Shot, int32 NewFrameCount);
+
+	void ShowFailureToast(const FText& Message) const;
+
+	/**
+	 * Where Shot would land if dropped with its centre at CentreFrame: its index in the sequence once moved, counted
+	 * among the other shots. OutMarkerFrame is the boundary to draw the drop line on.
+	 */
+	int32 GetDropIndex(const UTheatreShots* Shot, FFrameNumber CentreFrame, FFrameNumber& OutMarkerFrame) const;
+
+	/** Move Shot to NewIndex in the sequence, rebuild the playlist, and redraw; a failure is reported as a toast. */
+	void MoveShotTo(UTheatreShots* Shot, int32 NewIndex);
+
 protected:
 
 	TWeakObjectPtr<UTheatreScene> WeakScene;
-	
+
 private:
-	
+
+	/** A shot block as last laid out by RefreshRow, in sequence order. */
+	struct FDrawnShot
+	{
+		TWeakObjectPtr<UTheatreShots> Shot;
+		FFrameNumber Start;
+		FFrameNumber End;
+	};
+	TArray<FDrawnShot> DrawnShots;
+
 	TSharedPtr<STakeRow> TakeRow;
-	
+
 };

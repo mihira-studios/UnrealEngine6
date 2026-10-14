@@ -538,71 +538,17 @@ FReply STimeSlider::OnMouseMove( const FGeometry& MyGeometry, const FPointerEven
 			DistanceDragged += FMath::Abs( MouseEvent.GetCursorDelta().X );
 			if ( MouseDragType == DragType::DRAG_NONE )
 			{
-				//Not dragging yet. Determine if we are dragging
+				//Not dragging yet. Determine if we are dragging. The playback range follows the shots and is never dragged,
+				//so a drag that starts on a range marker scrubs like any other
 				if (DistanceDragged > 0.f)
 				{
-					FFrameNumber MouseDownFree = GetTimeAtCursorPosition(MyGeometry, MouseDownPosition[0].GetValue());
-
-					FScrubRangeToScreen RangeToScreen(TSS->GetViewRange(), MyGeometry.GetLocalSize());
-					
-					const float      MouseDownPixel     = RangeToScreen.InputToLocalX(MouseDownFree);
-					const bool       bHitScrubber       = GetHitTestScrubPixelMetrics(RangeToScreen).HandleRangePx.Contains(MouseDownPixel);
-
-					TRange<FFrameNumber>   PlaybackRange(TSS->GetStartFrame(), TSS->GetEndFrame());
-
-					bool bHandleMiddleMouseButton = MouseEvent.IsMouseButtonDown(EKeys::MiddleMouseButton);
-					
-					if (!bHitScrubber && HitTestRangeEnd(RangeToScreen, PlaybackRange, MouseDownPixel) && bHandleMiddleMouseButton == false)
-					{
-						// playback range end scrubber
-						MouseDragType = DRAG_PLAYBACK_END;
-					}
-					else if (!bHitScrubber && HitTestRangeStart(RangeToScreen, PlaybackRange, MouseDownPixel) && bHandleMiddleMouseButton == false)
-					{
-						// playback range start scrubber
-						MouseDragType = DRAG_PLAYBACK_START;
-					}
-					else
-					{
-						MouseDragType = DRAG_SCRUBBING_TIME;
-					}
+					MouseDragType = DRAG_SCRUBBING_TIME;
 				}
 			}
 			else
 			{
 				//Drag
-				FScrubRangeToScreen RangeToScreen(TSS->GetViewRange(), MyGeometry.GetLocalSize());
-				
-				FFrameNumber MouseTime = RangeToScreen.LocalXToInput(MyGeometry.AbsoluteToLocal(MouseEvent.GetScreenSpacePosition()).X);
-				FFrameNumber MouseDownTime = RangeToScreen.LocalXToInput(MyGeometry.AbsoluteToLocal( MouseDownPosition[0].GetValue()).X);
-				FFrameNumber DiffFrame = MouseTime - MouseDownTime;
-				
-				if (MouseDragType == DRAG_PLAYBACK_START)
-				{
-					if (MouseEvent.IsShiftDown())
-					{
-						SetPlaybackRangeStart(MouseDownPlaybackRange.GetLowerBoundValue() + DiffFrame);
-						SetPlaybackRangeEnd(MouseDownPlaybackRange.GetUpperBoundValue() + DiffFrame);
-					}
-					else
-					{
-						SetPlaybackRangeStart(MouseTime);
-					}
-				}
-				// Set the end range time?
-				else if(MouseDragType == DRAG_PLAYBACK_END)
-				{
-					if (MouseEvent.IsShiftDown())
-					{
-						SetPlaybackRangeStart(MouseDownPlaybackRange.GetLowerBoundValue() + DiffFrame);
-						SetPlaybackRangeEnd(MouseDownPlaybackRange.GetUpperBoundValue() + DiffFrame);
-					}
-					else
-					{		
-						SetPlaybackRangeEnd(MouseTime);
-					}
-				}
-				else if (MouseDragType == DRAG_SCRUBBING_TIME)
+				if (MouseDragType == DRAG_SCRUBBING_TIME)
 				{
 					const FFrameNumber NewValue = GetTimeAtCursorPosition(MyGeometry, MouseEvent.GetScreenSpacePosition());
 					CommitScrubPosition(NewValue, /*bIsScrubbing=*/true);

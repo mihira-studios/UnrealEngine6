@@ -23,7 +23,6 @@
 #include "Widgets/STimelineSceneOutliner.h"
 #include "Widgets/STimelineTrackArea.h"
 #include "Widgets/Input/SMenuAnchor.h"
-#include "Widgets/Input/SNumericEntryBox.h"
 #include "Widgets/Layout/SBorder.h"
 #include "Widgets/Layout/SBox.h"
 #include "Widgets/Layout/SSpacer.h"
@@ -121,7 +120,8 @@ bool STheatreTimeline::ExitToSceneView()
 			FString ExitError;
 			if (!UTheatreStatics::ExitShot(SceneStagePath,
 										   CurrentShot->ShotName.ToString(),
-										   MasterStart, ShotStart, ShotEnd, CurrentShot->ActiveCamera, &ExitError))
+										   MasterStart, ShotStart, ShotEnd, CurrentShot->ActiveCamera,
+										   TSS->GetScene() ? TSS->GetScene()->GetShotNames() : TArray<FString>(), &ExitError))
 			{
 				// Stay in the shot. exit_shot is not atomic (it can die after dropping the lay sublayer or moving the
 				// edit target), so re-enter to put the shot composition back; enter_shot is idempotent. Unloading
@@ -376,24 +376,15 @@ TSharedRef<SWidget> STheatreTimeline::MakePlaybackControlsWidget()
 			.Font(FTheatreAppStyle::Get().GetFontStyle("Theatre.Font.Body"))
 			.ColorAndOpacity(FSlateColor(FTheatreAppStyle::Get().GetColor("Theatre.Colours.TextSecondary")))
 		]
+		// Read-only: the range always follows the shots, and only a shot block's edge changes a shot's length.
 		+SHorizontalBox::Slot()
 		.AutoWidth()
 		.VAlign(VAlign_Center)
 		[
-			SNew(SNumericEntryBox<int>)
-			.AllowSpin(true)
-			.MinDesiredValueWidth(100)
-			.Value(this, &STheatreTimeline::GetPlaybackStartFrameNumber)
-			.MaxValue(this, &STheatreTimeline::GetPlaybackEndFrameNumber)
-			.MaxSliderValue(this, &STheatreTimeline::GetPlaybackEndFrameNumber)
-			.MinSliderValue(0)
-			.OnValueChanged(SNumericEntryBox<int>::FOnValueChanged::CreateLambda([](int NewValue)
-			{
-				if (UTheatreTimeline* TSS = GEditor->GetEditorSubsystem<UTheatreTimeline>())
-				{
-					TSS->SetStartFrame(FMath::Min(NewValue, TSS->GetEndFrame().Value));
-				}
-			}))
+			SNew(STextBlock)
+			.Text_Lambda([this]() { return FText::AsNumber(GetPlaybackStartFrameNumber().Get(0), &FNumberFormattingOptions::DefaultNoGrouping()); })
+			.Font(FTheatreAppStyle::Get().GetFontStyle("Theatre.Font.Body"))
+			.ColorAndOpacity(FSlateColor(FTheatreAppStyle::Get().GetColor("Theatre.Colours.TextPrimary")))
 		]
 		+SHorizontalBox::Slot()
 		.AutoWidth()
@@ -408,20 +399,10 @@ TSharedRef<SWidget> STheatreTimeline::MakePlaybackControlsWidget()
 		.AutoWidth()
 		.VAlign(VAlign_Center)
 		[
-			SNew(SNumericEntryBox<int>)
-			.AllowSpin(true)
-			.MinDesiredValueWidth(100)
-			.Value(this, &STheatreTimeline::GetPlaybackEndFrameNumber)
-			.MinValue(this, &STheatreTimeline::GetPlaybackStartFrameNumber)
-			.MinSliderValue(this, &STheatreTimeline::GetPlaybackStartFrameNumber)
-			.MaxSliderValue(7200)
-			.OnValueChanged(SNumericEntryBox<int>::FOnValueChanged::CreateLambda([](int NewValue)
-			{
-				if (UTheatreTimeline* TSS = GEditor->GetEditorSubsystem<UTheatreTimeline>())
-				{
-					TSS->SetEndFrame(FMath::Max(NewValue, TSS->GetStartFrame().Value));
-				}
-			}))
+			SNew(STextBlock)
+			.Text_Lambda([this]() { return FText::AsNumber(GetPlaybackEndFrameNumber().Get(0), &FNumberFormattingOptions::DefaultNoGrouping()); })
+			.Font(FTheatreAppStyle::Get().GetFontStyle("Theatre.Font.Body"))
+			.ColorAndOpacity(FSlateColor(FTheatreAppStyle::Get().GetColor("Theatre.Colours.TextPrimary")))
 		]
 		;
 }
@@ -805,6 +786,10 @@ void STheatreTimeline::BuildWidget()
 	}
 	else
 	{
+		// The shot-mode outliner's take lists hold strong references to that shot's takes (SListView of TObjectPtr);
+		// kept alive here, they would stop the shot from being deleted while the scene view is up.
+		Outliner.Reset();
+
 		ChildSlot
 		[
 			SNew(SOverlay)

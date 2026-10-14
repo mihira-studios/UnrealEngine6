@@ -201,5 +201,12 @@ public:
 	/** Path to the take's own .usda wrapper file (in takes/{prim}/ alongside the layout layer). */
 	FString GetTakeFilePath() const { return TakeFilePath; }
 	void SetTakeFilePath(const FString& NewTakeFilePath) { TakeFilePath = NewTakeFilePath; }
+
+	/** Pass every file path this take stores through Remap and keep the result (used when a shot is duplicated). */
+	virtual void RetargetFilePaths(TFunctionRef<FString(const FString&)> Remap)
+	{
+		TakeUsdPath = Remap(TakeUsdPath);
+		TakeFilePath = Remap(TakeFilePath);
+	}
 	
 };

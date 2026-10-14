@@ -86,6 +86,8 @@ public:
 	virtual void SetTakeActiveState(bool bNewActive) override;
 
 	virtual void SetTakeUsdPath(const FString& NewUsdPath) override;
+
+	virtual void RetargetFilePaths(TFunctionRef<FString(const FString&)> Remap) override;
 	// ~End UTheatreTakeBase
 	
 public:

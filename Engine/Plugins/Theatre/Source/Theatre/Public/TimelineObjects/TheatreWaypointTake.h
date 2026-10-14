@@ -207,6 +207,8 @@ public:
 	/** Sections come with the take, never added by hand. */
 	virtual bool AllowsManualSections() const override { return false; }
 
+	virtual void RetargetFilePaths(TFunctionRef<FString(const FString&)> Remap) override;
+
 	/** Fires when this take is removed from its shot. Anything editing it must stop. */
 	FSimpleMulticastDelegate OnTakeRemoved;
 

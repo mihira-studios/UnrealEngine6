@@ -704,6 +704,15 @@ void UTheatreWaypointTake::RestoreComposedPose() const
 	UsdToUnreal::ConvertXformable(UsdPrim.GetStage(), Xformable, *Root, UsdStageActor.GetTime());
 }
 
+void UTheatreWaypointTake::RetargetFilePaths(TFunctionRef<FString(const FString&)> Remap)
+{
+	Super::RetargetFilePaths(Remap);
+	for (FString& Path : AuthoredTakePaths)
+	{
+		Path = Remap(Path);
+	}
+}
+
 void UTheatreWaypointTake::MarkWaypointsDirty()
 {
 	if (RefuseEditWhileInactive(TEXT("Mark dirty")))

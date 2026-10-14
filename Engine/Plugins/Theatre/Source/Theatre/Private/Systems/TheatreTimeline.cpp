@@ -26,6 +26,10 @@
 #include "ITheatreViewportService.h"
 #include "TheatreStatics.h"
 #include "Blocking/TheatreGenAnimBaker.h"
+#include "Blocking/TheatreGenAnimDispatch.h"
+#include "Dom/JsonObject.h"
+#include "Dom/JsonValue.h"
+#include "ObjectTools.h"
 #include "Misc/Paths.h"
 
 #include "CineCameraActor.h"
@@ -245,6 +249,27 @@ void UTheatreTimeline::ReevaluateCurrentFrame()
 	DispatchEvaluations(CurrentFrame);
 }
 
+void UTheatreTimeline::PreviewFrame(FFrameNumber Frame)
+{
+	if (CurrentPlaybackState == ETheatrePlaybackState::Playing)
+		return;
+
+	InvalidateEvaluations();
+	bFramePreviewActive = true;
+	RefreshStageTime(Frame.Value);
+	DispatchEvaluations(Frame);
+}
+
+void UTheatreTimeline::ClearFramePreview()
+{
+	if (!bFramePreviewActive)
+		return;
+
+	bFramePreviewActive = false;
+	InvalidateEvaluations();
+	ApplyFrame(CurrentFrame.Value);
+}
+
 UTheatreTakeBase* UTheatreTimeline::GetEvaluatedTakeForPrim(const UTheatreShots* Shot, const FString& Prim) const
 {
 	UTheatreTakeBase* Preview = PreviewTake.Get();
@@ -305,7 +330,7 @@ void UTheatreTimeline::DispatchEvaluations(FFrameNumber InFrame)
 			{
 				if (UTheatreTakeBase* Take = GetEvaluatedTakeForPrim(CurrentShot, Prim))
 				{
-					Take->Evaluate(CurrentFrame);
+					Take->Evaluate(InFrame);
 				}
 			}
 		}
@@ -319,7 +344,7 @@ void UTheatreTimeline::DispatchEvaluations(FFrameNumber InFrame)
 					{
 						if (UTheatreTakeBase* Take = GetEvaluatedTakeForPrim(Shot, Prim))
 						{
-							Take->Evaluate(CurrentFrame + Shot->ShotStartFrame - Shot->StartFrame);
+							Take->Evaluate(InFrame + Shot->ShotStartFrame - Shot->StartFrame);
 						}
 					}
 				}
@@ -590,9 +615,16 @@ bool UTheatreTimeline::LoadScene()
 	}
 	
 	Shots = CurrentScene->GetShots();
-	StartFrame = CurrentScene->GetStartFrame();
-	EndFrame = CurrentScene->GetEndFrame();
-	
+
+	// The range follows the shots, computed as EnterSceneMode and every shot edit do; the asset's stored range is ignored.
+	StartFrame = FFrameNumber(0);
+	EndFrame = FFrameNumber(0);
+	for (UTheatreShots* Shot : Shots)
+	{
+		if (Shot)
+			EndFrame.Value += FMath::CeilToInt(Shot->ShotDuration * TargetFrameRate);
+	}
+
 	SetViewRange(FFrameNumberRange(StartFrame - 50, EndFrame + 50));
 	
 	return true;
@@ -833,11 +865,408 @@ TObjectPtr<UTheatreShots> UTheatreTimeline::CreateShot(const FName& ShotName, fl
 	const float ShotStartFrame = 1001.f;
 	const float ShotEndFrame   = ShotStartFrame + NewShotFrames;
 	
-	UTheatreStatics::AddShotClip(SceneRootPath, ShotName.ToString(), MasterStart, ShotStartFrame, ShotEndFrame, NewShot->ActiveCamera);
+	UTheatreStatics::AddShotClip(SceneRootPath, ShotName.ToString(), MasterStart, ShotStartFrame, ShotEndFrame, NewShot->ActiveCamera,
+		CurrentScene->GetShotNames());
 
 	return NewShot;
 }
 
+
+bool UTheatreTimeline::MoveShot(UTheatreShots* Shot, int32 NewIndex, FText* OutError)
+{
+	auto Fail = [OutError](const FText& Reason)
+	{
+		if (OutError)
+		{
+			*OutError = Reason;
+		}
+		return false;
+	};
+
+	if (!CurrentScene || !Shot)
+	{
+		return Fail(NSLOCTEXT("TheatreTimeline", "MoveShotNoScene", "no scene is loaded."));
+	}
+	if (CurrentShot)
+	{
+		return Fail(NSLOCTEXT("TheatreTimeline", "MoveShotInShot", "shots can only be reordered in the scene view. Leave the shot first."));
+	}
+	const FString SceneRootPath = CurrentUsdStage ? CurrentUsdStage->RootLayer.FilePath : FString();
+	if (SceneRootPath.IsEmpty())
+	{
+		return Fail(NSLOCTEXT("TheatreTimeline", "MoveShotNoStage", "no USD stage is loaded."));
+	}
+
+	const int32 OldIndex = CurrentScene->GetShots().IndexOfByKey(Shot);
+	if (OldIndex == NewIndex)
+	{
+		return true;
+	}
+	if (!CurrentScene->MoveShot(Shot, NewIndex))
+	{
+		return Fail(NSLOCTEXT("TheatreTimeline", "MoveShotBadIndex", "that position is outside the sequence."));
+	}
+	SaveScene();
+
+	FString PythonError;
+	if (!UTheatreStatics::RebuildSceneClips(SceneRootPath, CurrentScene->GetShotNames(), false, &PythonError))
+	{
+		// The playlist was not written, so put the list back to match it.
+		CurrentScene->MoveShot(Shot, OldIndex);
+		SaveScene();
+		return Fail(FText::Format(NSLOCTEXT("TheatreTimeline", "MoveShotRebuildFailed", "the clip playlist could not be rebuilt ({0})."),
+			FText::FromString(PythonError)));
+	}
+	return true;
+}
+
+bool UTheatreTimeline::DeleteShot(UTheatreShots* Shot, FText* OutError)
+{
+	auto Fail = [OutError](const FText& Reason)
+	{
+		if (OutError)
+		{
+			*OutError = Reason;
+		}
+		return false;
+	};
+
+	if (!CurrentScene || !Shot)
+	{
+		return Fail(NSLOCTEXT("TheatreTimeline", "DeleteShotNoScene", "no scene is loaded."));
+	}
+	if (CurrentShot)
+	{
+		return Fail(NSLOCTEXT("TheatreTimeline", "DeleteShotInShot", "shots can only be deleted in the scene view. Leave the shot first."));
+	}
+	const FString SceneRootPath = CurrentUsdStage ? CurrentUsdStage->RootLayer.FilePath : FString();
+	if (SceneRootPath.IsEmpty())
+	{
+		return Fail(NSLOCTEXT("TheatreTimeline", "DeleteShotNoStage", "no USD stage is loaded."));
+	}
+
+	const FString ShotName = Shot->ShotName.ToString();
+	const FFrameNumber OldSceneEnd = CurrentScene->GetEndFrame();
+
+	// 1. Out of the sequence. Scene length recomputed the same way CreateShot does.
+	const int32 OldIndex = CurrentScene->RemoveShot(Shot);
+	if (OldIndex == INDEX_NONE)
+	{
+		return Fail(NSLOCTEXT("TheatreTimeline", "DeleteShotNotInScene", "it is not part of this scene."));
+	}
+	FFrameNumber NewTotal = 0;
+	for (UTheatreShots* Remaining : CurrentScene->GetShots())
+	{
+		NewTotal.Value += FMath::CeilToInt(Remaining->ShotDuration * TargetFrameRate);
+	}
+	CurrentScene->SetEndFrame(NewTotal);
+	SaveScene();
+
+	// 2. The playlist stops pointing at the shot before any of its files go.
+	FString PythonError;
+	if (!UTheatreStatics::RebuildSceneClips(SceneRootPath, CurrentScene->GetShotNames(), true, &PythonError))
+	{
+		CurrentScene->InsertShot(Shot, OldIndex);
+		CurrentScene->SetEndFrame(OldSceneEnd);
+		SaveScene();
+		return Fail(FText::Format(NSLOCTEXT("TheatreTimeline", "DeleteShotRebuildFailed", "the clip playlist could not be rebuilt ({0}). The shot was kept."),
+			FText::FromString(PythonError)));
+	}
+	EndFrame = NewTotal;
+	if (SelectedShot == Shot)
+	{
+		SelectedShot = nullptr;
+	}
+	Shots.Remove(Shot);
+
+	// 3. The shot's folder on disk.
+	TArray<FString> LeftOnDisk;
+	{
+		TSharedRef<FJsonObject> Kwargs = MakeShared<FJsonObject>();
+		Kwargs->SetStringField(TEXT("scene_root_path"), SceneRootPath);
+		Kwargs->SetStringField(TEXT("shot_name"), ShotName);
+
+		TSharedPtr<FJsonValue> Result;
+		FString FilesError;
+		if (!TheatreGenAnim::CallPython(TEXT("delete_shot_files"), Kwargs, Result, FilesError))
+		{
+			LeftOnDisk.Add(FString::Printf(TEXT("the shot folder (%s)"), *FilesError));
+		}
+		else
+		{
+			const TSharedPtr<FJsonObject>* ResultObject = nullptr;
+			const TArray<TSharedPtr<FJsonValue>>* LeftBehind = nullptr;
+			if (Result.IsValid() && Result->TryGetObject(ResultObject) && (*ResultObject)->TryGetArrayField(TEXT("left_behind"), LeftBehind))
+			{
+				for (const TSharedPtr<FJsonValue>& Path : *LeftBehind)
+				{
+					LeftOnDisk.Add(Path->AsString());
+				}
+			}
+		}
+	}
+
+	// 4. The Unreal asset. Forced: the shot is already out of the scene, so anything still pointing at it (e.g. the
+	// undo history) is stale and gets cleared rather than blocking the delete.
+	const FString AssetPath = Shot->GetPathName();
+	if (ObjectTools::ForceDeleteObjects({Shot}, /*ShowConfirmation*/ false) == 0)
+	{
+		LeftOnDisk.Add(AssetPath);
+	}
+
+	if (LeftOnDisk.Num() > 0)
+	{
+		UE_LOG(LogTemp, Error, TEXT("DeleteShot %s: removed from the sequence, but these were not deleted: %s"),
+			*ShotName, *FString::Join(LeftOnDisk, TEXT(", ")));
+		return Fail(FText::Format(NSLOCTEXT("TheatreTimeline", "DeleteShotLeftovers", "it was removed from the sequence, but some of its files could not be deleted: {0}"),
+			FText::FromString(FString::Join(LeftOnDisk, TEXT(", ")))));
+	}
+	return true;
+}
+
+UTheatreShots* UTheatreTimeline::DuplicateShot(UTheatreShots* Shot, FText* OutError)
+{
+	auto Fail = [OutError](const FText& Reason) -> UTheatreShots*
+	{
+		if (OutError)
+		{
+			*OutError = Reason;
+		}
+		return nullptr;
+	};
+
+	if (!CurrentScene || !Shot)
+	{
+		return Fail(NSLOCTEXT("TheatreTimeline", "DuplicateShotNoScene", "no scene is loaded."));
+	}
+	if (CurrentShot)
+	{
+		return Fail(NSLOCTEXT("TheatreTimeline", "DuplicateShotInShot", "shots can only be duplicated in the scene view. Leave the shot first."));
+	}
+	FString SceneRootPath = CurrentUsdStage ? CurrentUsdStage->RootLayer.FilePath : FString();
+	if (SceneRootPath.IsEmpty())
+	{
+		return Fail(NSLOCTEXT("TheatreTimeline", "DuplicateShotNoStage", "no USD stage is loaded."));
+	}
+	const FString SeqName = FPlatformMisc::GetEnvironmentVariable(TEXT("MVL_SCOPE"));
+	if (SeqName.IsEmpty())
+	{
+		return Fail(NSLOCTEXT("TheatreTimeline", "DuplicateShotNoContext", "the project context is not set. Please launch via mvlShell."));
+	}
+	const int32 SourceIndex = CurrentScene->GetShots().IndexOfByKey(Shot);
+	if (SourceIndex == INDEX_NONE)
+	{
+		return Fail(NSLOCTEXT("TheatreTimeline", "DuplicateShotNotInScene", "it is not part of this scene."));
+	}
+
+	FPaths::NormalizeFilename(SceneRootPath);
+	const FString SeqDir = FPaths::GetPath(SceneRootPath);
+	const FString SourceName = Shot->ShotName.ToString();
+	auto AssetPathFor = [&SeqName](const FString& Name)
+	{
+		return FString::Printf(TEXT("/Game/sequences/%s/%s_%s"), *SeqName, *SeqName, *Name);
+	};
+
+	// "<name>-<n>", the lowest n not taken by a shot, a shot folder or a shot asset.
+	const TArray<FString> TakenNames = CurrentScene->GetShotNames();
+	FString NewName;
+	for (int32 Suffix = 1; NewName.IsEmpty(); ++Suffix)
+	{
+		const FString Candidate = FString::Printf(TEXT("%s-%d"), *SourceName, Suffix);
+		if (!TakenNames.Contains(Candidate)
+			&& !IFileManager::Get().DirectoryExists(*(SeqDir / Candidate))
+			&& !FPackageName::DoesPackageExist(AssetPathFor(Candidate))
+			&& !FindPackage(nullptr, *AssetPathFor(Candidate)))
+		{
+			NewName = Candidate;
+		}
+	}
+
+	auto DeleteCopiedFiles = [&SceneRootPath, &NewName]()
+	{
+		TSharedRef<FJsonObject> Kwargs = MakeShared<FJsonObject>();
+		Kwargs->SetStringField(TEXT("scene_root_path"), SceneRootPath);
+		Kwargs->SetStringField(TEXT("shot_name"), NewName);
+		TSharedPtr<FJsonValue> Result;
+		FString Error;
+		TheatreGenAnim::CallPython(TEXT("delete_shot_files"), Kwargs, Result, Error);
+	};
+
+	// 1. Mirror the shot folder on disk.
+	{
+		TSharedRef<FJsonObject> Kwargs = MakeShared<FJsonObject>();
+		Kwargs->SetStringField(TEXT("scene_root_path"), SceneRootPath);
+		Kwargs->SetStringField(TEXT("src_shot"), SourceName);
+		Kwargs->SetStringField(TEXT("dst_shot"), NewName);
+		TSharedPtr<FJsonValue> Result;
+		FString FilesError;
+		if (!TheatreGenAnim::CallPython(TEXT("duplicate_shot_files"), Kwargs, Result, FilesError))
+		{
+			return Fail(FText::Format(NSLOCTEXT("TheatreTimeline", "DuplicateShotFilesFailed", "its files could not be copied ({0})."),
+				FText::FromString(FilesError)));
+		}
+	}
+
+	// 2. The shot asset, with every stored path into the source folder re-pointed at the mirrored file.
+	const FString AssetPath = AssetPathFor(NewName);
+	UPackage* Package = CreatePackage(*AssetPath);
+	if (!Package)
+	{
+		DeleteCopiedFiles();
+		return Fail(NSLOCTEXT("TheatreTimeline", "DuplicateShotNoPackage", "its asset package could not be created."));
+	}
+	Package->FullyLoad();
+
+	const EObjectFlags Flags = RF_Public | RF_Standalone | RF_Transactional;
+	UTheatreShots* NewShot = DuplicateObject<UTheatreShots>(Shot, Package, *(SeqName + TEXT("_") + NewName));
+	if (!NewShot)
+	{
+		DeleteCopiedFiles();
+		return Fail(NSLOCTEXT("TheatreTimeline", "DuplicateShotNoAsset", "its asset could not be copied."));
+	}
+	NewShot->SetFlags(Flags);
+	NewShot->ShotName = FName(NewName);
+
+	const FString SourceDir = SeqDir / SourceName;
+	const FString NewDir = SeqDir / NewName;
+	const FString SourceBase = SeqName + TEXT("_") + SourceName;
+	const FString NewBase = SeqName + TEXT("_") + NewName;
+	NewShot->RetargetFilePaths([&](const FString& Path) -> FString
+	{
+		FString Normalized = Path;
+		FPaths::NormalizeFilename(Normalized);
+		if (!Normalized.StartsWith(SourceDir + TEXT("/"), ESearchCase::IgnoreCase))
+		{
+			return Path;
+		}
+		const FString Relative = Normalized.RightChop(SourceDir.Len() + 1);
+		FString File = FPaths::GetCleanFilename(Relative);
+		if (File.Equals(SourceBase + TEXT(".usda"), ESearchCase::IgnoreCase))
+		{
+			File = NewBase + TEXT(".usda");
+		}
+		else if (File.StartsWith(SourceBase + TEXT("_"), ESearchCase::IgnoreCase))
+		{
+			File = NewBase + File.RightChop(SourceBase.Len());
+		}
+		const FString Folder = FPaths::GetPath(Relative);
+		return Folder.IsEmpty() ? NewDir / File : NewDir / Folder / File;
+	});
+
+	Package->MarkPackageDirty();
+	FAssetRegistryModule::AssetCreated(NewShot);
+	const FString PackageFilePath = FPackageName::LongPackageNameToFilename(AssetPath, FPackageName::GetAssetPackageExtension());
+	FSavePackageArgs SaveArgs;
+	SaveArgs.TopLevelFlags = Flags;
+	SaveArgs.Error = GError;
+	SaveArgs.SaveFlags = SAVE_None;
+	if (!UPackage::SavePackage(Package, NewShot, *PackageFilePath, SaveArgs))
+	{
+		ObjectTools::ForceDeleteObjects({NewShot}, /*ShowConfirmation*/ false);
+		DeleteCopiedFiles();
+		return Fail(NSLOCTEXT("TheatreTimeline", "DuplicateShotSaveFailed", "its asset could not be saved."));
+	}
+
+	// 3. Into the sequence right after the source, then the playlist. Same clip content, so no manifest rebuild.
+	const FFrameNumber OldSceneEnd = CurrentScene->GetEndFrame();
+	CurrentScene->InsertShot(NewShot, SourceIndex + 1);
+	FFrameNumber NewTotal = 0;
+	for (UTheatreShots* SceneShot : CurrentScene->GetShots())
+	{
+		NewTotal.Value += FMath::CeilToInt(SceneShot->ShotDuration * TargetFrameRate);
+	}
+	CurrentScene->SetEndFrame(NewTotal);
+	SaveScene();
+
+	FString PythonError;
+	if (!UTheatreStatics::RebuildSceneClips(SceneRootPath, CurrentScene->GetShotNames(), false, &PythonError))
+	{
+		CurrentScene->RemoveShot(NewShot);
+		CurrentScene->SetEndFrame(OldSceneEnd);
+		SaveScene();
+		ObjectTools::ForceDeleteObjects({NewShot}, /*ShowConfirmation*/ false);
+		DeleteCopiedFiles();
+		return Fail(FText::Format(NSLOCTEXT("TheatreTimeline", "DuplicateShotRebuildFailed", "the clip playlist could not be rebuilt ({0}). Nothing was kept."),
+			FText::FromString(PythonError)));
+	}
+	EndFrame = NewTotal;
+	return NewShot;
+}
+
+bool UTheatreTimeline::ResizeShot(UTheatreShots* Shot, int32 NewFrameCount, FText* OutError)
+{
+	auto Fail = [OutError](const FText& Reason)
+	{
+		if (OutError)
+		{
+			*OutError = Reason;
+		}
+		return false;
+	};
+
+	if (!CurrentScene || !Shot)
+	{
+		return Fail(NSLOCTEXT("TheatreTimeline", "ResizeShotNoScene", "no scene is loaded."));
+	}
+	if (CurrentShot)
+	{
+		return Fail(NSLOCTEXT("TheatreTimeline", "ResizeShotInShot", "shots can only be resized in the scene view. Leave the shot first."));
+	}
+	const FString SceneRootPath = CurrentUsdStage ? CurrentUsdStage->RootLayer.FilePath : FString();
+	if (SceneRootPath.IsEmpty())
+	{
+		return Fail(NSLOCTEXT("TheatreTimeline", "ResizeShotNoStage", "no USD stage is loaded."));
+	}
+	if (!CurrentScene->GetShots().Contains(Shot))
+	{
+		return Fail(NSLOCTEXT("TheatreTimeline", "ResizeShotNotInScene", "it is not part of this scene."));
+	}
+	if (NewFrameCount < 1)
+	{
+		return Fail(NSLOCTEXT("TheatreTimeline", "ResizeShotTooShort", "a shot needs at least one frame."));
+	}
+
+	const int32 OldFrameCount = FMath::CeilToInt(Shot->ShotDuration * TargetFrameRate);
+	if (NewFrameCount == OldFrameCount)
+	{
+		return true;
+	}
+
+	// 1. USD: same end formula CreateShot uses (ShotStartFrame + frame count).
+	const FString ShotName = Shot->ShotName.ToString();
+	const float ShotStart = (float)Shot->ShotStartFrame.Value;
+	const TArray<FString> ShotOrder = CurrentScene->GetShotNames();
+	FString PythonError;
+	if (!UTheatreStatics::UpdateShotClip(SceneRootPath, ShotName, ShotStart, ShotStart + NewFrameCount, Shot->ActiveCamera, ShotOrder, &PythonError))
+	{
+		// add_shot_clip can stop part way (time codes written, clip or playlist not), so put the old length back.
+		FString RestoreError;
+		if (!UTheatreStatics::UpdateShotClip(SceneRootPath, ShotName, ShotStart, ShotStart + OldFrameCount, Shot->ActiveCamera, ShotOrder, &RestoreError))
+		{
+			UE_LOG(LogTemp, Error, TEXT("ResizeShot %s: restoring the old length failed too: %s"), *ShotName, *RestoreError);
+		}
+		return Fail(FText::Format(NSLOCTEXT("TheatreTimeline", "ResizeShotUsdFailed", "its USD files could not be updated ({0})."),
+			FText::FromString(PythonError)));
+	}
+
+	// 2. Shot asset.
+	Shot->Modify();
+	Shot->ShotDuration = NewFrameCount / TargetFrameRate;
+	Shot->SetEndFrame();
+	Shot->SaveShot();
+
+	// 3. Scene length.
+	FFrameNumber NewTotal = 0;
+	for (UTheatreShots* SceneShot : CurrentScene->GetShots())
+	{
+		NewTotal.Value += FMath::CeilToInt(SceneShot->ShotDuration * TargetFrameRate);
+	}
+	CurrentScene->Modify();
+	CurrentScene->SetEndFrame(NewTotal);
+	SaveScene();
+	EndFrame = NewTotal;
+	return true;
+}
 
 UTheatreShots* UTheatreTimeline::LoadShot(const FName& ShotName)
 {

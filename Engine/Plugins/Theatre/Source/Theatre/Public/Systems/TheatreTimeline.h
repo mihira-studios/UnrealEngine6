@@ -145,6 +145,11 @@ public:
 	/** Run take evaluation again at the current frame, without moving the playhead. */
 	void ReevaluateCurrentFrame();
 
+	/** Pose the stage and takes at Frame without moving the playhead or broadcasting a time change, e.g. to show the
+	 *  frame under a dragged shot edge. Ignored while playing. ClearFramePreview puts them back on the current frame. */
+	void PreviewFrame(FFrameNumber Frame);
+	void ClearFramePreview();
+
 protected:
 	/* The Start Frame */
 	FFrameNumber StartFrame = 0;
@@ -229,6 +234,9 @@ private:
 	UTheatreTakeBase* GetEvaluatedTakeForPrim(const UTheatreShots* Shot, const FString& Prim) const;
 
 	TWeakObjectPtr<UTheatreTakeBase> PreviewTake;
+
+	/** The stage is posed at a PreviewFrame rather than at CurrentFrame. */
+	bool bFramePreviewActive = false;
 
 	// Async Playback Evaluation
 	void DispatchEvaluations(FFrameNumber InFrame);
@@ -317,6 +325,41 @@ public:
 	void SaveScene();
 	
 	TObjectPtr<UTheatreShots> CreateShot(const FName& ShotName, float ShotDuration);
+
+	/**
+	 * Reorder the sequence: move Shot to NewIndex in the scene's shot list (counted without it), save the scene asset
+	 * and rebuild the clips playlist. Scene view only (no shot open). On a failed rebuild the old order is restored and
+	 * saved. OutError (optional) gets a user-facing reason.
+	 */
+	bool MoveShot(UTheatreShots* Shot, int32 NewIndex, FText* OutError = nullptr);
+
+	/**
+	 * Delete Shot permanently: take it out of the scene's shot list and save, rebuild the clips playlist without it,
+	 * then delete its folder on disk ({seq}/{shot}/) and its Unreal asset. Renders are kept. Scene view only (no shot
+	 * open). Deleting the last shot is allowed and leaves an empty sequence.
+	 *
+	 * If the playlist rebuild fails, the shot is put back and nothing else happens. If the shot is already out of the
+	 * sequence but its files or asset could not all be removed, this returns false and OutError lists what is left.
+	 */
+	bool DeleteShot(UTheatreShots* Shot, FText* OutError = nullptr);
+
+	/**
+	 * Duplicate Shot as "<name>-<n>" (lowest n free as a shot, a folder and an asset), placed right after it. The shot
+	 * folder is mirrored on disk (stagelib.duplicate_shot_files: every file copied, shot-named files renamed, links into
+	 * the folder re-pointed at the copies), the shot asset is duplicated with its stored paths re-pointed the same way,
+	 * and the clips playlist is rebuilt. Scene view only (no shot open). A failure removes whatever was created.
+	 * Returns the new shot, or null with OutError set.
+	 */
+	UTheatreShots* DuplicateShot(UTheatreShots* Shot, FText* OutError = nullptr);
+
+	/**
+	 * Give Shot NewFrameCount frames. Only the end moves: the shot keeps starting at ShotStartFrame. The USD side goes
+	 * first (stagelib.add_shot_clip: shot root time codes, clip, active camera bake, playlist and manifest), then the
+	 * shot and scene assets. Scene view only (no shot open). Takes are not touched here: waypoint takes re-span to the
+	 * new length on the next Play inside the shot. If the USD update fails it is re-run with the old length and the
+	 * assets are left as they were. OutError (optional) gets a user-facing reason.
+	 */
+	bool ResizeShot(UTheatreShots* Shot, int32 NewFrameCount, FText* OutError = nullptr);
 	UTheatreShots* LoadShot(const FName& ShotName);
 	bool BufferShot();
 	bool UnloadShot();

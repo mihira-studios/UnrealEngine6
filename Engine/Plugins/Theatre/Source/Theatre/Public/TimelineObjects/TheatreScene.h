@@ -46,6 +46,21 @@ public:
 	
 	const TArray<TObjectPtr<UTheatreShots>>& GetShots() const { return Shots; }
 	
+	/** Shot names in playback order (Shots order), skipping null entries. */
+	TArray<FString> GetShotNames() const;
+
+	/**
+	 * Take Shot out of Shots and insert it at NewIndex, counted in the list without it (so the shot ends up at
+	 * Shots[NewIndex]). In memory only; the caller saves. False if Shot isn't in Shots or NewIndex is out of range.
+	 */
+	bool MoveShot(UTheatreShots* Shot, int32 NewIndex);
+
+	/** Remove Shot from Shots. In memory only; the caller saves. Returns the index it had, or INDEX_NONE. */
+	int32 RemoveShot(UTheatreShots* Shot);
+
+	/** Insert Shot into Shots at Index (clamped to the list). In memory only; the caller saves. */
+	void InsertShot(UTheatreShots* Shot, int32 Index);
+	
 	const FName& GetSceneName() const { return Name; }
 	
 	void SetSceneName(const FName& NewSceneName) { Name = NewSceneName; }

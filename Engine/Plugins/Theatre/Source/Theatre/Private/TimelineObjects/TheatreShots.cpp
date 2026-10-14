@@ -68,6 +68,27 @@ void UTheatreShots::PostDuplicate(bool bDuplicateForPIE)
 {
 	Super::PostDuplicate(bDuplicateForPIE);
 	GenAnimTakes.Reset();
+	// Runtime links to the source shot's loaded stage; the copy gets its own when it is loaded.
+	UsdStageActor = nullptr;
+	ShotActors.Reset();
+}
+
+void UTheatreShots::RetargetFilePaths(TFunctionRef<FString(const FString&)> Remap)
+{
+	for (UTheatreTakeBase* Take : ActorTakes)
+	{
+		if (Take)
+		{
+			Take->RetargetFilePaths(Remap);
+		}
+	}
+	for (UTheatreTakeBase* Take : CameraTakes)
+	{
+		if (Take)
+		{
+			Take->RetargetFilePaths(Remap);
+		}
+	}
 }
 
 void UTheatreShots::OnShotLoad()

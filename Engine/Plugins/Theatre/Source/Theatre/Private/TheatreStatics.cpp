@@ -1126,7 +1126,7 @@ void UTheatreStatics::SetShotDesignModeFlag(bool bInShotDesignMode)
 	bTheatreIsShotDesignModeMirror = bInShotDesignMode;
 }
 
-void UTheatreStatics::AddShotClip(const FString& SceneRootPath, const FString& ShotName, float MasterStart, float ShotStart, float ShotEnd, const FString& ShotCam)
+void UTheatreStatics::AddShotClip(const FString& SceneRootPath, const FString& ShotName, float MasterStart, float ShotStart, float ShotEnd, const FString& ShotCam, const TArray<FString>& ShotOrder)
 {
 	TArray<FPythonArg> Args;
 	Args.Add(FPythonArg::From(SceneRootPath));
@@ -1135,7 +1135,32 @@ void UTheatreStatics::AddShotClip(const FString& SceneRootPath, const FString& S
 	Args.Add(FPythonArg::From(ShotStart));
 	Args.Add(FPythonArg::From(ShotEnd));
 	Args.Add(FPythonArg::From(ShotCam));
-	TheatreExecutePythonCmd(TEXT("add_shot_clip"), Args, TMap<FString, FPythonArg>());
+	TMap<FString, FPythonArg> KeyArgs;
+	KeyArgs.Add(TEXT("shot_order"), FPythonArg::From(ShotOrder));
+	TheatreExecutePythonCmd(TEXT("add_shot_clip"), Args, KeyArgs);
+}
+
+bool UTheatreStatics::UpdateShotClip(const FString& SceneRootPath, const FString& ShotName, float ShotStart, float ShotEnd, const FString& ShotCam, const TArray<FString>& ShotOrder, FString* OutError)
+{
+	TSharedRef<FJsonObject> Kwargs = MakeShared<FJsonObject>();
+	Kwargs->SetStringField(TEXT("scene_root_path"), SceneRootPath);
+	Kwargs->SetStringField(TEXT("shot_name"), ShotName);
+	Kwargs->SetNumberField(TEXT("master_start"), 0.0);
+	Kwargs->SetNumberField(TEXT("shot_start"), ShotStart);
+	Kwargs->SetNumberField(TEXT("shot_end"), ShotEnd);
+	Kwargs->SetStringField(TEXT("shot_cam"), ShotCam);
+	Kwargs->SetField(TEXT("shot_order"), TheatreJson::Val(ShotOrder));
+
+	// NO TRANSACTION — same layer reasoning as EnterShotDesign; see the comment there.
+	TGuardValue<ITransaction*> SuppressTransaction{GUndo, nullptr};
+
+	FString ResultOrError;
+	const bool bOk = TheatreExecutePythonCmdJson(TEXT("add_shot_clip"), Kwargs, ResultOrError);
+	if (!bOk && OutError)
+	{
+		*OutError = ResultOrError;
+	}
+	return bOk;
 }
 
 void UTheatreStatics::EnterShot(const FString& StagePath, const FString& ShotName)
@@ -1161,7 +1186,7 @@ void UTheatreStatics::EnterShot(const FString& StagePath, const FString& ShotNam
 	TheatreExecutePythonCmd(TEXT("enter_shot"), Args, TMap<FString, FPythonArg>());
 }
 
-bool UTheatreStatics::ExitShot(const FString& StagePath, const FString& ShotName, float MasterStart, float ShotStart, float ShotEnd, const FString& ShotCam, FString* OutError)
+bool UTheatreStatics::ExitShot(const FString& StagePath, const FString& ShotName, float MasterStart, float ShotStart, float ShotEnd, const FString& ShotCam, const TArray<FString>& ShotOrder, FString* OutError)
 {
 	// Guard only: dispatching a layer-stack mutation is meaningless with no stage actor loaded.
 	AUsdStageActor* Stage = nullptr;
@@ -1189,6 +1214,7 @@ bool UTheatreStatics::ExitShot(const FString& StagePath, const FString& ShotName
 	Kwargs->SetNumberField(TEXT("shot_start"), ShotStart);
 	Kwargs->SetNumberField(TEXT("shot_end"), ShotEnd);
 	Kwargs->SetStringField(TEXT("shot_cam"), ShotCam);
+	Kwargs->SetField(TEXT("shot_order"), TheatreJson::Val(ShotOrder));
 
 	// NO TRANSACTION — same layer-stack reasoning as EnterShotDesign; see the comment there.
 	FTheatreScopedRecomposeTimer RecomposeTimer(TEXT("ExitShot"), ShotName);
@@ -1196,6 +1222,25 @@ bool UTheatreStatics::ExitShot(const FString& StagePath, const FString& ShotName
 
 	FString ResultOrError;
 	const bool bOk = TheatreExecutePythonCmdJson(TEXT("exit_shot"), Kwargs, ResultOrError);
+	if (!bOk && OutError)
+	{
+		*OutError = ResultOrError;
+	}
+	return bOk;
+}
+
+bool UTheatreStatics::RebuildSceneClips(const FString& SceneRootPath, const TArray<FString>& ShotOrder, bool bRegenerateManifest, FString* OutError)
+{
+	TSharedRef<FJsonObject> Kwargs = MakeShared<FJsonObject>();
+	Kwargs->SetStringField(TEXT("scene_root_path"), SceneRootPath);
+	Kwargs->SetField(TEXT("shot_order"), TheatreJson::Val(ShotOrder));
+	Kwargs->SetBoolField(TEXT("regenerate_manifest"), bRegenerateManifest);
+
+	// NO TRANSACTION — same layer reasoning as EnterShotDesign; see the comment there.
+	TGuardValue<ITransaction*> SuppressTransaction{GUndo, nullptr};
+
+	FString ResultOrError;
+	const bool bOk = TheatreExecutePythonCmdJson(TEXT("rebuild_scene_clips"), Kwargs, ResultOrError);
 	if (!bOk && OutError)
 	{
 		*OutError = ResultOrError;
