@@ -14,6 +14,7 @@
 #include "Animation/AnimSequenceBase.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Components/TheatreNavDriverComponent.h"
+#include "Engine/SkeletalMesh.h"
 #include "Engine/World.h"
 #include "Misc/MemStack.h"
 #include "MotionWarpingComponent.h"

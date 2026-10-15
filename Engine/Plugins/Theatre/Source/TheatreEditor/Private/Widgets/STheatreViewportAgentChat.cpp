@@ -14,6 +14,7 @@
 #include "Styling/CoreStyle.h"
 #include "TheatreAgentChatHistory.h"
 #include "TheatreAgentSettings.h"
+#include "UnrealClient.h"
 #include "Framework/Application/SlateApplication.h"
 #include "Widgets/Input/SButton.h"
 #include "Widgets/Input/SEditableText.h"

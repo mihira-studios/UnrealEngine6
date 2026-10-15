@@ -24,7 +24,7 @@ namespace
 {
 	using namespace TheatreRouteTiming;
 
-	constexpr double Rate = 120.0; // deg/s - the BA1 live value
+	constexpr double TestTurnRateDegS = 120.0; // deg/s - the BA1 live value
 
 	FBeatInput Beat(const TCHAR* Kind)
 	{
@@ -74,7 +74,7 @@ namespace
 	FOptions Options()
 	{
 		FOptions O;
-		O.TurnRateDegS = Rate;
+		O.TurnRateDegS = TestTurnRateDegS;
 		return O;
 	}
 
@@ -127,7 +127,7 @@ bool FRouteTimingSolverFeedTest::RunTest(const FString&)
 	Params.Gaits.Rows[2] = { TEXT("sprint"), 700.0, 450.0, 500.0 };
 	Params.Gaits.RunFromCmS = 350.0;
 	Params.Gaits.SprintFromCmS = 600.0;
-	Params.TurnRateDegS = Rate;
+	Params.TurnRateDegS = TestTurnRateDegS;
 	Params.CornerSettings.MinRadiusCm = 50.0f;
 	Params.CornerSettings.LatAccelCmS2 = 600.0f;
 
@@ -700,7 +700,7 @@ bool FRouteTimingPlaybackOrderTest::RunTest(const FString&)
 	const FMarkPlan M = MidPlan({ Turn(90.0), Idle(2.0), Turn(-90.0) }, 10.0);
 	TArray<FPlayStep> Steps;
 	FString Refusal;
-	TestTrue(TEXT("playable"), BuildPlaySteps(M, Rate, Steps, Refusal));
+	TestTrue(TEXT("playable"), BuildPlaySteps(M, TestTurnRateDegS, Steps, Refusal));
 	TestTrue(TEXT("no refusal"), Refusal.IsEmpty());
 	if (TestEqual(TEXT("three steps"), Steps.Num(), 3))
 	{
@@ -728,7 +728,7 @@ bool FRouteTimingPlaybackSlackTest::RunTest(const FString&)
 {
 	TArray<FPlayStep> Steps;
 	FString Refusal;
-	TestTrue(TEXT("playable"), BuildPlaySteps(MidPlan({ Turn(90.0, 3.0) }, 0.0), Rate, Steps, Refusal));
+	TestTrue(TEXT("playable"), BuildPlaySteps(MidPlan({ Turn(90.0, 3.0) }, 0.0), TestTurnRateDegS, Steps, Refusal));
 	if (TestEqual(TEXT("one step"), Steps.Num(), 1))
 	{
 		TestNearlyEqual(TEXT("the beat's 3 s"), Steps[0].BudgetSeconds, 3.0, 1e-9);
@@ -739,8 +739,8 @@ bool FRouteTimingPlaybackSlackTest::RunTest(const FString&)
 	TestEqual(TEXT("a turn longer than the budget holds nothing"), HoldBeforeTurnSeconds(0.75, 1.0), 0.0);
 
 	// GenAnim's STOP {hold 3, turn 90} and the Route beats [idle 2.25, turn 90] play the same 3 s (doc 81's parity mapping).
-	const FMarkPlan Parity = MidPlan({ Idle(3.0 - 90.0 / Rate), Turn(90.0) }, 0.0);
-	TestTrue(TEXT("parity take playable"), BuildPlaySteps(Parity, Rate, Steps, Refusal));
+	const FMarkPlan Parity = MidPlan({ Idle(3.0 - 90.0 / TestTurnRateDegS), Turn(90.0) }, 0.0);
+	TestTrue(TEXT("parity take playable"), BuildPlaySteps(Parity, TestTurnRateDegS, Steps, Refusal));
 	TestNearlyEqual(TEXT("= GenAnim's departure delay max(3, 0.75)"), SumBudgets(Steps), 3.0, 1e-9);
 	return true;
 }
@@ -755,7 +755,7 @@ bool FRouteTimingPlaybackSplitTest::RunTest(const FString&)
 	FString Refusal;
 	{
 		// From 100, +180: a single target of -80 would read as -180 (left) to the driver.
-		TestTrue(TEXT("180 playable"), BuildPlaySteps(MidPlan({ Turn(180.0, 2.0) }, 100.0), Rate, Steps, Refusal));
+		TestTrue(TEXT("180 playable"), BuildPlaySteps(MidPlan({ Turn(180.0, 2.0) }, 100.0), TestTurnRateDegS, Steps, Refusal));
 		if (TestEqual(TEXT("180 -> two chunks"), Steps.Num(), 2))
 		{
 			TestNearlyEqual(TEXT("chunk 1 +90 to 190 = -170"), Steps[0].TargetYawDeg, -170.0, 1e-9);
@@ -766,7 +766,7 @@ bool FRouteTimingPlaybackSplitTest::RunTest(const FString&)
 		}
 	}
 	{
-		TestTrue(TEXT("-270 playable"), BuildPlaySteps(MidPlan({ Turn(-270.0) }, 0.0), Rate, Steps, Refusal));
+		TestTrue(TEXT("-270 playable"), BuildPlaySteps(MidPlan({ Turn(-270.0) }, 0.0), TestTurnRateDegS, Steps, Refusal));
 		if (TestEqual(TEXT("-270 -> two chunks"), Steps.Num(), 2))
 		{
 			TestNearlyEqual(TEXT("-135"), Steps[0].TurnDeg, -135.0, 1e-9);
@@ -776,12 +776,12 @@ bool FRouteTimingPlaybackSplitTest::RunTest(const FString&)
 		}
 	}
 	{
-		TestTrue(TEXT("360 playable"), BuildPlaySteps(MidPlan({ Turn(360.0) }, 0.0), Rate, Steps, Refusal));
+		TestTrue(TEXT("360 playable"), BuildPlaySteps(MidPlan({ Turn(360.0) }, 0.0), TestTurnRateDegS, Steps, Refusal));
 		TestEqual(TEXT("360 -> three chunks (one 360 target would be discarded as 0)"), Steps.Num(), 3);
 		TestNearlyEqual(TEXT("3 s"), SumBudgets(Steps), 3.0, 1e-9);
 	}
 	{
-		TestTrue(TEXT("179 playable"), BuildPlaySteps(MidPlan({ Turn(179.0) }, 0.0), Rate, Steps, Refusal));
+		TestTrue(TEXT("179 playable"), BuildPlaySteps(MidPlan({ Turn(179.0) }, 0.0), TestTurnRateDegS, Steps, Refusal));
 		TestEqual(TEXT("179 stays one step"), Steps.Num(), 1);
 	}
 	return true;
@@ -795,7 +795,7 @@ bool FRouteTimingPlaybackFaceDirectionTest::RunTest(const FString&)
 {
 	TArray<FPlayStep> Steps;
 	FString Refusal;
-	TestTrue(TEXT("playable"), BuildPlaySteps(MidPlan({ FaceYaw(-170.0) }, 170.0), Rate, Steps, Refusal));
+	TestTrue(TEXT("playable"), BuildPlaySteps(MidPlan({ FaceYaw(-170.0) }, 170.0), TestTurnRateDegS, Steps, Refusal));
 	if (TestEqual(TEXT("one step"), Steps.Num(), 1))
 	{
 		TestNearlyEqual(TEXT("the short way: +20"), Steps[0].TurnDeg, 20.0, 1e-9);
@@ -806,7 +806,7 @@ bool FRouteTimingPlaybackFaceDirectionTest::RunTest(const FString&)
 	Marks[0].Beats[0].Name = TEXT("b001");
 	Marks[0].ArrivalYawDeg = -45.0; // START: the slot's placed yaw (D16(3)), which the bake knows
 	const FMarkPlan Start = PlanTake(Marks, Options()).Marks[0];
-	TestTrue(TEXT("START playable"), BuildPlaySteps(Start, Rate, Steps, Refusal));
+	TestTrue(TEXT("START playable"), BuildPlaySteps(Start, TestTurnRateDegS, Steps, Refusal));
 	TestNearlyEqual(TEXT("START: from the placed -45 to 45 = +90"), Steps.Num() == 1 ? Steps[0].TurnDeg : -999.0, 90.0, 1e-9);
 	return true;
 }
@@ -822,7 +822,7 @@ bool FRouteTimingPlaybackRefusalsTest::RunTest(const FString&)
 	FString Refusal;
 	auto Refuses = [&](const TCHAR* Label, const FMarkPlan& M, const TCHAR* MustContain)
 	{
-		const bool bOk = BuildPlaySteps(M, Rate, Steps, Refusal);
+		const bool bOk = BuildPlaySteps(M, TestTurnRateDegS, Steps, Refusal);
 		TestFalse(FString::Printf(TEXT("%s: refused"), Label), bOk);
 		TestEqual(FString::Printf(TEXT("%s: no steps"), Label), Steps.Num(), 0);
 		TestTrue(FString::Printf(TEXT("%s: reason '%s' contains '%s'"), Label, *Refusal, MustContain), Refusal.Contains(MustContain));
@@ -848,14 +848,14 @@ bool FRouteTimingPlaybackRefusalsTest::RunTest(const FString&)
 	// Not refusals: an elastic idle in a moment-free take is 0 s (nothing to play); untilShotEnd as the GOAL's last beat stands.
 	FBeatInput Elastic = Beat(TEXT("idle"));
 	Elastic.bElastic = true;
-	TestTrue(TEXT("elastic 0 s: playable"), BuildPlaySteps(MidPlan({ Elastic }, 0.0), Rate, Steps, Refusal));
+	TestTrue(TEXT("elastic 0 s: playable"), BuildPlaySteps(MidPlan({ Elastic }, 0.0), TestTurnRateDegS, Steps, Refusal));
 	TestEqual(TEXT("elastic 0 s: nothing to play"), Steps.Num(), 0);
 	TArray<FMarkInput> Marks = Take({});
 	Marks[2].Beats = { Idle(3.0), UntilEnd };
 	Marks[2].Beats[0].Name = TEXT("b001");
 	Marks[2].Beats[1].Name = TEXT("b002");
 	const FMarkPlan Goal = PlanTake(Marks, Options()).Marks[2];
-	TestTrue(TEXT("GOAL [idle 3, untilShotEnd]: playable"), BuildPlaySteps(Goal, Rate, Steps, Refusal));
+	TestTrue(TEXT("GOAL [idle 3, untilShotEnd]: playable"), BuildPlaySteps(Goal, TestTurnRateDegS, Steps, Refusal));
 	TestEqual(TEXT("one hold; the untilShotEnd is the standing that follows"), Steps.Num(), 1);
 	return true;
 }
@@ -894,7 +894,7 @@ bool FRouteTimingPlaybackLookAroundTest::RunTest(const FString&)
 	const FMarkPlan Alone = Plan({ Beat(TEXT("lookAround")) });
 	TestNearlyEqual(TEXT("alone: hold = the clip"), Alone.HoldSeconds, 3.2, 1e-9);
 	TestFalse(TEXT("alone: a firm STOP, not epsilon"), Alone.bHoldEpsilon);
-	TestTrue(TEXT("alone: playable"), BuildPlaySteps(Alone, Rate, Steps, Refusal));
+	TestTrue(TEXT("alone: playable"), BuildPlaySteps(Alone, TestTurnRateDegS, Steps, Refusal));
 	if (TestEqual(TEXT("alone: one step"), Steps.Num(), 1))
 	{
 		TestTrue(TEXT("alone: a Montage step"), Steps[0].Kind == EPlayStep::Montage);
@@ -907,7 +907,7 @@ bool FRouteTimingPlaybackLookAroundTest::RunTest(const FString&)
 	FBeatInput Pinned = Beat(TEXT("lookAround"));
 	Pinned.Variant = TEXT("/Game/Anims/Other.Other");
 	Pinned.DurationSeconds = 5.0;
-	TestTrue(TEXT("pinned: playable"), BuildPlaySteps(Plan({ Pinned }), Rate, Steps, Refusal));
+	TestTrue(TEXT("pinned: playable"), BuildPlaySteps(Plan({ Pinned }), TestTurnRateDegS, Steps, Refusal));
 	if (TestEqual(TEXT("pinned: one step"), Steps.Num(), 1))
 	{
 		TestEqual(TEXT("pinned: the variant's clip"), Steps[0].ClipPath, FString(TEXT("/Game/Anims/Other.Other")));
@@ -920,7 +920,7 @@ bool FRouteTimingPlaybackLookAroundTest::RunTest(const FString&)
 	TestNearlyEqual(TEXT("mixed: the look-around starts after the 0.75 s turn"), Mixed.Beats[1].OffsetSeconds.Get(-1.0), 0.75, 1e-9);
 	TestNearlyEqual(TEXT("mixed: the idle after the clip"), Mixed.Beats[2].OffsetSeconds.Get(-1.0), 3.95, 1e-9);
 	TestNearlyEqual(TEXT("mixed: hold"), Mixed.HoldSeconds, 4.95, 1e-9);
-	TestTrue(TEXT("mixed: playable"), BuildPlaySteps(Mixed, Rate, Steps, Refusal));
+	TestTrue(TEXT("mixed: playable"), BuildPlaySteps(Mixed, TestTurnRateDegS, Steps, Refusal));
 	if (TestEqual(TEXT("mixed: three steps"), Steps.Num(), 3))
 	{
 		TestTrue(TEXT("mixed: turn first"), Steps[0].Kind == EPlayStep::Turn);
@@ -932,7 +932,7 @@ bool FRouteTimingPlaybackLookAroundTest::RunTest(const FString&)
 	// No clip (no resolver): refused with the plan's reason, even with an authored duration (a hold of its length would be a fake).
 	FBeatInput NoClip = Beat(TEXT("lookAround"));
 	NoClip.DurationSeconds = 2.0;
-	TestFalse(TEXT("no clip: refused"), BuildPlaySteps(MidPlan({ NoClip }, 0.0), Rate, Steps, Refusal));
+	TestFalse(TEXT("no clip: refused"), BuildPlaySteps(MidPlan({ NoClip }, 0.0), TestTurnRateDegS, Steps, Refusal));
 	TestTrue(TEXT("no clip: says no clip was resolved"), Refusal.Contains(TEXT("no animation clip was resolved")));
 
 	// sitOn / standUp stay refused even when a clip resolves (they need the root-owning mode, doc 84 steps 7-9).
@@ -940,7 +940,7 @@ bool FRouteTimingPlaybackLookAroundTest::RunTest(const FString&)
 	Any.ResolveAnimClip = [](const FBeatInput&, FBeatClip& OutClip, FString&) { OutClip.ObjectPath = TEXT("/Game/A.A"); OutClip.Seconds = 2.0; return true; };
 	TArray<FMarkInput> SitMarks = Take({ Beat(TEXT("standUp")) });
 	SitMarks[1].ArrivalYawDeg = 0.0;
-	TestFalse(TEXT("standUp with a clip: still refused"), BuildPlaySteps(PlanTake(SitMarks, Any).Marks[1], Rate, Steps, Refusal));
+	TestFalse(TEXT("standUp with a clip: still refused"), BuildPlaySteps(PlanTake(SitMarks, Any).Marks[1], TestTurnRateDegS, Steps, Refusal));
 	TestTrue(TEXT("standUp: names the root-owning montage"), Refusal.Contains(TEXT("root-owning montage")));
 	return true;
 }
