@@ -919,24 +919,86 @@ void UTheatreTimeline::BeginSceneDraft()
 			DraftSavedStarts.Add(Shot, Shot->StartFrame);
 		}
 	}
-	SceneDraftEditCount = 0;
 	bSceneDraftActive = true;
 }
 
 void UTheatreTimeline::EndSceneDraft()
 {
 	bSceneDraftActive = false;
-	SceneDraftEditCount = 0;
 	DraftSavedShots.Reset();
 	DraftSavedFrameCounts.Reset();
 	DraftSavedStarts.Reset();
 	DraftSourceOf.Reset();
 	DraftNewShots.Reset();
+	DraftRenames.Reset();
+}
+
+int32 UTheatreTimeline::GetSceneDraftEditCount() const
+{
+	if (!bSceneDraftActive || !CurrentScene)
+	{
+		return 0;
+	}
+
+	int32 Changes = 0;
+	TArray<const UTheatreShots*> DraftSaved;
+	for (const UTheatreShots* Shot : CurrentScene->GetShots())
+	{
+		if (!Shot)
+		{
+			continue;
+		}
+		if (DraftSourceOf.Contains(Shot) || DraftNewShots.Contains(Shot))
+		{
+			++Changes;
+			continue;
+		}
+		const int32* SavedCount = DraftSavedFrameCounts.Find(Shot);
+		if (SavedCount && *SavedCount != Shot->GetFrameCount())
+		{
+			++Changes;
+		}
+		DraftSaved.Add(Shot);
+	}
+
+	// Saved shots that left the list (a renamed one is counted by its stand-in above), and their order.
+	TArray<const UTheatreShots*> SavedStillThere;
+	for (const UTheatreShots* Shot : DraftSavedShots)
+	{
+		if (!Shot)
+		{
+			continue;
+		}
+		if (DraftSaved.Contains(Shot))
+		{
+			SavedStillThere.Add(Shot);
+			continue;
+		}
+		const bool bRenamed = DraftRenames.Array().ContainsByPredicate([this, Shot](const UTheatreShots* StandIn)
+		{
+			const TObjectPtr<UTheatreShots>* Source = DraftSourceOf.Find(StandIn);
+			return Source && Source->Get() == Shot;
+		});
+		if (!bRenamed)
+		{
+			++Changes;
+		}
+	}
+	if (DraftSaved != SavedStillThere)
+	{
+		++Changes;
+	}
+	return Changes;
 }
 
 void UTheatreTimeline::OnSceneDraftEdited()
 {
-	++SceneDraftEditCount;
+	// Everything put back by hand: there is nothing left to apply.
+	if (GetSceneDraftEditCount() == 0)
+	{
+		CurrentScene->ReplaceShots(DraftSavedShots);
+		EndSceneDraft();
+	}
 	RecomputeShotStartFrame();
 	EndFrame = GetSceneEndFrame();
 	if (CurrentFrame > EndFrame)
@@ -1124,9 +1186,11 @@ bool UTheatreTimeline::DraftDeleteShot(UTheatreShots* Shot, FText* OutError)
 
 	BeginSceneDraft();
 	CurrentScene->ReplaceShots(DraftShots);
-	// A pending copy or new shot just goes: it has nothing on disk.
+	// A pending copy or new shot just goes: it has nothing on disk. Deleting a rename stand-in deletes the shot it
+	// renames, which left the list with it.
 	DraftSourceOf.Remove(Shot);
 	DraftNewShots.Remove(Shot);
+	DraftRenames.Remove(Shot);
 	if (SelectedShot == Shot)
 	{
 		SelectedShot = nullptr;
@@ -1323,6 +1387,141 @@ UTheatreShots* UTheatreTimeline::CreateDuplicateShotAsset(UTheatreShots* Source,
 	return NewShot;
 }
 
+namespace
+{
+	/** Letters, digits, '-' and '_' only: the name becomes a folder, file names and an asset package. */
+	bool IsValidShotName(const FString& Name)
+	{
+		if (Name.IsEmpty())
+		{
+			return false;
+		}
+		for (const TCHAR Char : Name)
+		{
+			if (!FChar::IsAlnum(Char) && Char != TEXT('-') && Char != TEXT('_'))
+			{
+				return false;
+			}
+		}
+		return true;
+	}
+}
+
+bool UTheatreTimeline::CanRenameShot(const UTheatreShots* Shot, const FString& NewName, FText* OutReason) const
+{
+	auto Refuse = [OutReason](const FText& Reason)
+	{
+		if (OutReason)
+		{
+			*OutReason = Reason;
+		}
+		return false;
+	};
+
+	if (!Shot)
+	{
+		return Refuse(NSLOCTEXT("TheatreTimeline", "RenameNoShot", "no shot."));
+	}
+	if (Shot->ShotName.ToString() == NewName)
+	{
+		return true;
+	}
+	if (!IsValidShotName(NewName))
+	{
+		return Refuse(NSLOCTEXT("TheatreTimeline", "RenameInvalidName", "Use letters, digits, '-' and '_' only."));
+	}
+	// Back to its saved name: that cancels the rename.
+	const TObjectPtr<UTheatreShots>* Source = DraftRenames.Contains(Shot) ? DraftSourceOf.Find(Shot) : nullptr;
+	if (Source && (*Source)->ShotName.ToString() == NewName)
+	{
+		return true;
+	}
+	if (!IsShotNameFree(NewName))
+	{
+		return Refuse(NSLOCTEXT("TheatreTimeline", "RenameNameTaken", "A shot, a shot folder or a shot asset already uses this name."));
+	}
+	return true;
+}
+
+UTheatreShots* UTheatreTimeline::DraftRenameShot(UTheatreShots* Shot, const FString& NewName, FText* OutError)
+{
+	auto Fail = [OutError](const FText& Reason) -> UTheatreShots*
+	{
+		if (OutError)
+		{
+			*OutError = Reason;
+		}
+		return nullptr;
+	};
+
+	if (!CurrentScene || !Shot)
+	{
+		return Fail(NSLOCTEXT("TheatreTimeline", "DraftEditNoScene", "no scene is loaded."));
+	}
+	if (CurrentShot)
+	{
+		return Fail(NSLOCTEXT("TheatreTimeline", "DraftEditInShot", "shots can only be edited in the scene view. Leave the shot first."));
+	}
+	TArray<TObjectPtr<UTheatreShots>> DraftShots = CurrentScene->GetShots();
+	const int32 Index = DraftShots.IndexOfByKey(Shot);
+	if (Index == INDEX_NONE)
+	{
+		return Fail(NSLOCTEXT("TheatreTimeline", "DraftEditNotInScene", "it is not part of this scene."));
+	}
+	if (Shot->ShotName.ToString() == NewName)
+	{
+		return Shot;
+	}
+	FText Reason;
+	if (!CanRenameShot(Shot, NewName, &Reason))
+	{
+		return Fail(Reason);
+	}
+
+	// A rename stand-in renamed back to its saved name: the saved shot returns in its place.
+	const TObjectPtr<UTheatreShots>* Source = DraftRenames.Contains(Shot) ? DraftSourceOf.Find(Shot) : nullptr;
+	if (Source && (*Source)->ShotName.ToString() == NewName)
+	{
+		UTheatreShots* Saved = *Source;
+		Saved->SetFrameCount(Shot->GetFrameCount());
+		DraftShots[Index] = Saved;
+		DraftSourceOf.Remove(Shot);
+		DraftRenames.Remove(Shot);
+		CurrentScene->ReplaceShots(DraftShots);
+		if (SelectedShot == Shot)
+		{
+			SelectedShot = Saved;
+		}
+		OnSceneDraftEdited();
+		return Saved;
+	}
+
+	// A shot not on disk yet (a copy, a new shot or a rename stand-in) just takes the name.
+	if (DraftSourceOf.Contains(Shot) || DraftNewShots.Contains(Shot))
+	{
+		Shot->ShotName = FName(NewName);
+		OnSceneDraftEdited();
+		return Shot;
+	}
+
+	BeginSceneDraft();
+	UTheatreShots* StandIn = DuplicateObject<UTheatreShots>(Shot, GetTransientPackage());
+	StandIn->ClearFlags(RF_Public | RF_Standalone);
+	StandIn->SetFlags(RF_Transient);
+	StandIn->ShotName = FName(NewName);
+	DraftSourceOf.Add(StandIn, Shot);
+	DraftRenames.Add(StandIn);
+	// The saved shot leaves the list with its draft length on the stand-in; Discard restores its saved length.
+	DraftShots[Index] = StandIn;
+	CurrentScene->ReplaceShots(DraftShots);
+	if (SelectedShot == Shot)
+	{
+		SelectedShot = StandIn;
+	}
+	OnSceneDraftEdited();
+	return StandIn;
+}
+
 UTheatreShots* UTheatreTimeline::DraftDuplicateShot(UTheatreShots* Shot, FText* OutError)
 {
 	auto Fail = [OutError](const FText& Reason) -> UTheatreShots*
@@ -1407,8 +1606,19 @@ bool UTheatreTimeline::ApplySceneDraft(FText* OutError)
 	// The draft list as it gets written: pending stand-ins are swapped for the real shots as they are created.
 	TArray<TObjectPtr<UTheatreShots>> DraftShots = CurrentScene->GetShots();
 	TArray<UTheatreShots*> Created;
-	/** Each created shot's stand-in and the saved shot a copy copies, to restore if the playlist can't be written. */
+	// Each created shot's stand-in and the saved shot a copy copies, to restore if the playlist can't be written.
 	TMap<UTheatreShots*, TPair<UTheatreShots*, UTheatreShots*>> CreatedFrom;
+	// Created shots that rename a saved shot, and the saved shots they rename.
+	TSet<UTheatreShots*> CreatedRenames;
+	TSet<UTheatreShots*> RenamedSources;
+	for (const UTheatreShots* Draft : DraftShots)
+	{
+		const TObjectPtr<UTheatreShots>* Source = DraftRenames.Contains(Draft) ? DraftSourceOf.Find(Draft) : nullptr;
+		if (Source)
+		{
+			RenamedSources.Add(Source->Get());
+		}
+	}
 	bool bStopped = false;
 	bool bContentChanged = false;
 
@@ -1441,6 +1651,10 @@ bool UTheatreTimeline::ApplySceneDraft(FText* OutError)
 			Real->SetFrameCount(Pending->GetFrameCount());
 		}
 		CreatedFrom.Add(Real, {Pending, Source ? Source->Get() : nullptr});
+		if (DraftRenames.Remove(Pending) > 0)
+		{
+			CreatedRenames.Add(Real);
+		}
 		DraftSourceOf.Remove(Pending);
 		DraftNewShots.Remove(Pending);
 		if (SelectedShot == Pending)
@@ -1497,6 +1711,16 @@ bool UTheatreTimeline::ApplySceneDraft(FText* OutError)
 		WrittenShots = DraftSavedShots;
 		for (UTheatreShots* Real : Created)
 		{
+			// A finished rename takes the place of the shot it renames.
+			if (CreatedRenames.Contains(Real))
+			{
+				const int32 Renamed = WrittenShots.IndexOfByKey(CreatedFrom.FindRef(Real).Value);
+				if (Renamed != INDEX_NONE)
+				{
+					WrittenShots[Renamed] = Real;
+					continue;
+				}
+			}
 			int32 InsertAt = 0;
 			for (int32 Index = DraftShots.IndexOfByKey(Real) - 1; Index >= 0; --Index)
 			{
@@ -1549,7 +1773,7 @@ bool UTheatreTimeline::ApplySceneDraft(FText* OutError)
 
 	if (!bStopped && bPlaylistWritten)
 	{
-		// 4. The scene asset, then the removed shots' files: the playlist no longer points at them. They are deleted
+		// 4. The scene asset, then the removed shots' assets: the playlist no longer points at them. They are deleted
 		// while DraftSavedShots still references them, so nothing can collect them between deletes.
 		CurrentScene->ReplaceShots(DraftShots);
 		RecomputeShotStartFrame();
@@ -1563,14 +1787,24 @@ bool UTheatreTimeline::ApplySceneDraft(FText* OutError)
 				SelectedShot = nullptr;
 			}
 			Shots.Remove(Shot);
-			// Read before the delete: it collects the asset.
-			const FString ShotName = Shot->ShotName.ToString();
-			TArray<FString> LeftBehind;
-			DeleteShotFilesAndAsset(Shot, SceneRootPath, LeftBehind);
-			if (LeftBehind.Num() > 0)
+			// A renamed shot's old folder and asset both go: its files now live under the new name. A deleted shot
+			// loses only its Unreal asset; its USD folder stays on disk exactly as it was.
+			if (RenamedSources.Contains(Shot))
 			{
-				Failures.Add(FString::Printf(TEXT("%s was removed from the sequence, but these were not deleted: %s"),
-					*ShotName, *FString::Join(LeftBehind, TEXT(", "))));
+				const FString OldName = Shot->ShotName.ToString();
+				TArray<FString> LeftBehind;
+				DeleteShotFilesAndAsset(Shot, SceneRootPath, LeftBehind);
+				if (LeftBehind.Num() > 0)
+				{
+					Failures.Add(FString::Printf(TEXT("%s was renamed, but these old files were not removed: %s"),
+						*OldName, *FString::Join(LeftBehind, TEXT(", "))));
+				}
+				continue;
+			}
+			const FString AssetPath = Shot->GetPathName();
+			if (ObjectTools::ForceDeleteObjects({Shot}, /*ShowConfirmation*/ false) == 0)
+			{
+				Failures.Add(FString::Printf(TEXT("%s was removed from the sequence, but its asset could not be deleted"), *AssetPath));
 			}
 		}
 		EndSceneDraft();
@@ -1591,6 +1825,24 @@ bool UTheatreTimeline::ApplySceneDraft(FText* OutError)
 		CurrentScene->SetEndFrame(FFrameNumber(FMath::Max(SavedStart - 1, 0)));
 		WriteSceneAsset();
 		CurrentScene->ReplaceShots(DraftShots);
+
+		// Finished renames: the old shots are out of the playlist now, and their old folders and assets go.
+		for (UTheatreShots* Real : CreatedRenames)
+		{
+			UTheatreShots* Old = CreatedFrom.FindRef(Real).Value;
+			if (Old && !WrittenShots.Contains(Old))
+			{
+				Shots.Remove(Old);
+				const FString OldName = Old->ShotName.ToString();
+				TArray<FString> LeftBehind;
+				DeleteShotFilesAndAsset(Old, SceneRootPath, LeftBehind);
+				if (LeftBehind.Num() > 0)
+				{
+					Failures.Add(FString::Printf(TEXT("%s was renamed, but these old files were not removed: %s"),
+						*OldName, *FString::Join(LeftBehind, TEXT(", "))));
+				}
+			}
+		}
 		DraftSavedShots = WrittenShots;
 	}
 	else
@@ -1608,6 +1860,10 @@ bool UTheatreTimeline::ApplySceneDraft(FText* OutError)
 			if (From.Value)
 			{
 				DraftSourceOf.Add(From.Key, From.Value);
+				if (CreatedRenames.Contains(Real))
+				{
+					DraftRenames.Add(From.Key);
+				}
 			}
 			else
 			{
@@ -1914,7 +2170,7 @@ bool UTheatreTimeline::CanLeaveCurrentShot(FText* OutReason) const
 		{
 			*OutReason = FText::Format(
 				NSLOCTEXT("TheatreTimeline", "CannotLeaveSceneDraft", "{0} unapplied scene {0}|plural(one=edit,other=edits). Apply or discard them first."),
-				SceneDraftEditCount);
+				GetSceneDraftEditCount());
 		}
 		return false;
 	}

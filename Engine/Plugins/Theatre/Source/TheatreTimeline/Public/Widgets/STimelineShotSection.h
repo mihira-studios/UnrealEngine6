@@ -16,6 +16,7 @@ DECLARE_DELEGATE_OneParam(FOnShotDragCancelled, UTheatreShots* /*Shot*/);
 DECLARE_DELEGATE_TwoParams(FOnShotMoveRequested, UTheatreShots* /*Shot*/, int32 /*Delta*/);
 DECLARE_DELEGATE_OneParam(FOnShotDeleteRequested, UTheatreShots* /*Shot*/);
 DECLARE_DELEGATE_OneParam(FOnShotDuplicateRequested, UTheatreShots* /*Shot*/);
+DECLARE_DELEGATE_OneParam(FOnShotRenameRequested, UTheatreShots* /*Shot*/);
 /** The shot block's end edge was dragged and released: the shot's new length in frames. */
 DECLARE_DELEGATE_TwoParams(FOnShotResized, UTheatreShots* /*Shot*/, int32 /*NewFrameCount*/);
 
@@ -38,6 +39,7 @@ public:
 		SLATE_EVENT(FOnShotMoveRequested, OnMoveRequested)
 		SLATE_EVENT(FOnShotDeleteRequested, OnDeleteRequested)
 		SLATE_EVENT(FOnShotDuplicateRequested, OnDuplicateRequested)
+		SLATE_EVENT(FOnShotRenameRequested, OnRenameRequested)
 		SLATE_EVENT(FOnShotResized, OnResized)
 	SLATE_END_ARGS()
 
@@ -108,6 +110,7 @@ private:
 	FOnShotMoveRequested OnMoveRequested;
 	FOnShotDeleteRequested OnDeleteRequested;
 	FOnShotDuplicateRequested OnDuplicateRequested;
+	FOnShotRenameRequested OnRenameRequested;
 	FOnShotResized OnResized;
 
 	/** Frames the block is shifted by while dragged; zero otherwise. */

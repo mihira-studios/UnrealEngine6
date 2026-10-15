@@ -258,7 +258,8 @@ private:
 	float MapSceneDraftTime(float TimeCode, TOptional<FTheatreSceneDraftGap>& OutGap) const;
 	/** Save the scene asset as it is in memory. SaveScene does this only when there is no scene draft. */
 	void WriteSceneAsset();
-	/** Delete a removed shot's folder (stagelib.delete_shot_files) and its Unreal asset; OutLeftBehind gets what stayed. */
+	/** Delete a shot's folder (stagelib.delete_shot_files) and its Unreal asset - a shot Apply created but couldn't add
+	 *  to the playlist. OutLeftBehind gets what stayed. */
 	void DeleteShotFilesAndAsset(UTheatreShots* Shot, const FString& SceneRootPath, TArray<FString>& OutLeftBehind);
 
 	/** False when Name is taken by a draft or saved shot, a shot folder or a shot asset. */
@@ -281,12 +282,13 @@ private:
 	TMap<const UTheatreShots*, TObjectPtr<UTheatreShots>> DraftSourceOf;
 	/** Pending new shots. */
 	TSet<const UTheatreShots*> DraftNewShots;
+	/** Stand-ins for renamed saved shots (also in DraftSourceOf, mapped to the shot they rename). */
+	TSet<const UTheatreShots*> DraftRenames;
 
 	TOptional<FTheatreSceneDraftGap> ShownSceneDraftGap;
 	TWeakObjectPtr<UTheatreShots> ResizePreviewShot;
 	int32 ResizePreviewFrameCount = 0;
 	bool bSceneDraftActive = false;
-	int32 SceneDraftEditCount = 0;
 
 	// Async Playback Evaluation
 	void DispatchEvaluations(FFrameNumber InFrame);
@@ -385,8 +387,11 @@ public:
 	 */
 	bool HasSceneDraft() const { return bSceneDraftActive; }
 
-	/** Edits made since the draft began. */
-	int32 GetSceneDraftEditCount() const { return SceneDraftEditCount; }
+	/**
+	 * Changes the draft would write: one per new shot, copy, rename, resized shot and deleted shot, plus one when the
+	 * saved shots' order changed. An edit that puts things back lowers it; at zero the draft closes itself.
+	 */
+	int32 GetSceneDraftEditCount() const;
 
 	/** Shot's length in the saved state while a draft exists; unset for no draft or a shot not saved. */
 	TOptional<int32> GetSavedFrameCount(const UTheatreShots* Shot) const;
@@ -394,7 +399,8 @@ public:
 	/** Move Shot to NewIndex in the draft (counted in the list without it). Scene view only. */
 	bool DraftMoveShot(UTheatreShots* Shot, int32 NewIndex, FText* OutError = nullptr);
 
-	/** Take Shot out of the draft. A saved shot's folder and Unreal asset are deleted when the draft is applied. */
+	/** Take Shot out of the draft. When the draft is applied a saved shot leaves the playlist and its Unreal asset is
+	 *  deleted; its USD folder stays on disk as it is. */
 	bool DraftDeleteShot(UTheatreShots* Shot, FText* OutError = nullptr);
 
 	/** Give Shot NewFrameCount frames in the draft (at least 2). Only the end moves: it keeps starting at 1001. */
@@ -414,8 +420,23 @@ public:
 	 */
 	UTheatreShots* DraftAddShot(const FName& ShotName, float DurationSeconds, FText* OutError = nullptr);
 
+	/**
+	 * Rename Shot in the draft. A saved shot is stood in for by an unsaved copy under the new name that plays it until
+	 * Apply; Apply moves its folder to the new name (stagelib.duplicate_shot_files: shot-named files renamed, links into
+	 * the folder re-pointed, then the old folder removed), recreates its asset under the new name and deletes the old
+	 * one. Files elsewhere that point into its old folder are not re-pointed. Renaming a stand-in back to its saved name
+	 * cancels the rename. Returns the shot now in the draft under NewName, or null with OutError set.
+	 */
+	UTheatreShots* DraftRenameShot(UTheatreShots* Shot, const FString& NewName, FText* OutError = nullptr);
+
+	/** False with a reason when Shot can't be renamed to NewName: not a valid shot name, or taken by a shot, a shot
+	 *  folder or a shot asset. Renaming a stand-in back to its saved name is allowed. */
+	bool CanRenameShot(const UTheatreShots* Shot, const FString& NewName, FText* OutReason = nullptr) const;
+
 	/** A pending copy: true, and the saved shot it copies. */
-	bool IsDraftCopy(const UTheatreShots* Shot) const { return bSceneDraftActive && DraftSourceOf.Contains(Shot); }
+	bool IsDraftCopy(const UTheatreShots* Shot) const { return bSceneDraftActive && DraftSourceOf.Contains(Shot) && !DraftRenames.Contains(Shot); }
+	/** A stand-in for a saved shot renamed in the draft. */
+	bool IsDraftRename(const UTheatreShots* Shot) const { return bSceneDraftActive && DraftRenames.Contains(Shot); }
 	/** A pending new shot. */
 	bool IsDraftNewShot(const UTheatreShots* Shot) const { return bSceneDraftActive && DraftNewShots.Contains(Shot); }
 	/** A saved shot whose place among the other saved shots changed in the draft. */
@@ -433,7 +454,7 @@ public:
 
 	/**
 	 * Write the draft: re-flatten every shot whose length changed (no playlist write), rebuild the clip playlist once in
-	 * the draft's order and save the scene, then delete the removed shots' folders and assets. A failing step stops
+	 * the draft's order and save the scene, then delete the removed shots' Unreal assets (their USD folders stay). A failing step stops
 	 * Apply: what finished is kept and written (the playlist always matches the shot files) and the rest stays in the
 	 * draft. Returns false with OutError set when anything failed.
 	 */

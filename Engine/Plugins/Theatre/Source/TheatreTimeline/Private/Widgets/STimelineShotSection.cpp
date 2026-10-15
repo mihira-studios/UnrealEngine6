@@ -53,6 +53,7 @@ void STimelineShotSection::Construct(FArguments Args, UTheatreShots* Shot)
 	OnMoveRequested = Args._OnMoveRequested;
 	OnDeleteRequested = Args._OnDeleteRequested;
 	OnDuplicateRequested = Args._OnDuplicateRequested;
+	OnRenameRequested = Args._OnRenameRequested;
 	OnResized = Args._OnResized;
 
 	// A short shot is narrower than its own label, so the bar clips its content rather than
@@ -318,6 +319,10 @@ TSharedRef<SWidget> STimelineShotSection::MakeDraftBadges() const
 	{
 		Labels.Add(LOCTEXT("BadgeCopy", "Copy"));
 	}
+	else if (TSS->IsDraftRename(Shot))
+	{
+		Labels.Add(LOCTEXT("BadgeRenamed", "Renamed"));
+	}
 	else
 	{
 		const TOptional<int32> Saved = TSS->GetSavedFrameCount(Shot);
@@ -481,6 +486,15 @@ TSharedRef<SWidget> STimelineShotSection::MakeContextMenu()
 		OnMoveRequested.ExecuteIfBound(WeakShot.Get(), 1);
 	});
 
+	FTheatreMenuEntry& Rename = Entries.AddDefaulted_GetRef();
+	Rename.Icon = "Theatre.Icons.Edit";
+	Rename.Label = LOCTEXT("RenameShot", "Rename Shot");
+	Rename.ToolTip = LOCTEXT("RenameShotToolTip", "Give this shot a new name: its folder, files and asset are renamed when you apply the scene edits.");
+	Rename.OnClicked = FSimpleDelegate::CreateLambda([this]()
+	{
+		OnRenameRequested.ExecuteIfBound(WeakShot.Get());
+	});
+
 	FTheatreMenuEntry& Duplicate = Entries.AddDefaulted_GetRef();
 	Duplicate.Icon = "Theatre.Icons.Copy";
 	Duplicate.Label = LOCTEXT("DuplicateShot", "Duplicate Shot");
@@ -493,7 +507,7 @@ TSharedRef<SWidget> STimelineShotSection::MakeContextMenu()
 	FTheatreMenuEntry& Delete = Entries.AddDefaulted_GetRef();
 	Delete.Icon = "Theatre.Icons.Delete";
 	Delete.Label = LOCTEXT("DeleteShot", "Delete Shot");
-	Delete.ToolTip = LOCTEXT("DeleteShotToolTip", "Remove this shot from the sequence; its files and asset are deleted when you apply the scene edits.");
+	Delete.ToolTip = LOCTEXT("DeleteShotToolTip", "Remove this shot from the sequence. Its USD files stay on disk; its Unreal asset is deleted when you apply the scene edits.");
 	Delete.OnClicked = FSimpleDelegate::CreateLambda([this]()
 	{
 		OnDeleteRequested.ExecuteIfBound(WeakShot.Get());

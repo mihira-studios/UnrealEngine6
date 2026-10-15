@@ -21,6 +21,7 @@
 #include "TimelineObjects/TheatreScene.h"
 #include "Widgets/STimelineShotSection.h"
 #include "Widgets/SNewShotDialog.h"
+#include "Widgets/SRenameShotDialog.h"
 #include "Widgets/STheatreConfirmDialog.h"
 #include "Editor.h"
 
@@ -585,6 +586,7 @@ void SOutlinerShotsRow::RefreshRow()
 				.OnMoveRequested(this, &SOutlinerShotsRow::OnShotMoveRequested)
 				.OnDeleteRequested(this, &SOutlinerShotsRow::OnShotDeleteRequested)
 				.OnDuplicateRequested(this, &SOutlinerShotsRow::OnShotDuplicateRequested)
+				.OnRenameRequested(this, &SOutlinerShotsRow::OnShotRenameRequested)
 				.OnResized(this, &SOutlinerShotsRow::OnShotResized));
 			DrawnShots.Add({Shot, StartFr, EndFr});
 		}
@@ -723,7 +725,7 @@ void SOutlinerShotsRow::OnShotDeleteRequested(UTheatreShots* Shot)
 	const bool bConfirmed = STheatreConfirmDialog::Ask(
 		NSLOCTEXT("TheatreTimeline", "DeleteShotWindowTitle", "Delete Shot"),
 		FText::Format(NSLOCTEXT("TheatreTimeline", "DeleteShotConfirmTitle", "Delete shot {0}?"), ShotLabel),
-		NSLOCTEXT("TheatreTimeline", "DeleteShotConfirmMessage", "It leaves the sequence now and the gap closes. When you apply your scene edits, its folder on disk and its Unreal asset are deleted permanently; renders are kept. Until then, Discard brings it back."),
+		NSLOCTEXT("TheatreTimeline", "DeleteShotConfirmMessage", "It leaves the sequence now and the gap closes. Its USD files stay on disk as they are. When you apply your scene edits its Unreal asset is deleted, and its takes and sections with it. Until then, Discard brings it back."),
 		NSLOCTEXT("TheatreTimeline", "DeleteShotConfirmButton", "Delete"),
 		/*bDestructive*/ true);
 	if (!bConfirmed)
@@ -756,6 +758,25 @@ void SOutlinerShotsRow::OnShotDuplicateRequested(UTheatreShots* Shot)
 		ShowFailureToast(FText::Format(NSLOCTEXT("TheatreTimeline", "DuplicateShotFailed", "Couldn't duplicate {0}: {1}"),
 			FText::FromName(Shot->ShotName), Error));
 	}
+
+	RefreshRow();
+}
+
+void SOutlinerShotsRow::OnShotRenameRequested(UTheatreShots* Shot)
+{
+	if (!Shot)
+	{
+		return;
+	}
+
+	TSharedRef<SWindow> Window = SNew(SWindow)
+		.Title(NSLOCTEXT("TheatreTimeline", "RenameShotWindowTitle", "Rename Shot"))
+		.SizingRule(ESizingRule::Autosized)
+		.SupportsMinimize(false)
+		.SupportsMaximize(false)
+		.IsTopmostWindow(true);
+	Window->SetContent(SNew(SRenameShotDialog, Shot).ParentWindow(Window));
+	FSlateApplication::Get().AddModalWindow(Window, nullptr, false);
 
 	RefreshRow();
 }

@@ -141,6 +141,9 @@ protected:
 	/** Duplicate the shot right after itself; a failure is reported as a toast. */
 	void OnShotDuplicateRequested(UTheatreShots* Shot);
 
+	/** Open the rename dialog for the shot; the rename is a scene-draft edit. */
+	void OnShotRenameRequested(UTheatreShots* Shot);
+
 	/** Give the shot its new length; a failure is reported as a toast. */
 	void OnShotResized(UTheatreShots* Shot, int32 NewFrameCount);
 
