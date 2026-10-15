@@ -6,6 +6,8 @@
 #include "TheatreTakeBase.h"
 #include "TheatreVCamTake.generated.h"
 
+class SWidget;
+
 /** Fired right after a VCam session spawns its MvlVCamActor -- before the VCam initializes its
  *  modifiers (that happens a frame later), so listeners can seed modifier settings. Used by the
  *  Camera Console to push its delivery aspect and guides. Params: VCam actor, camera prim path. */
@@ -55,6 +57,8 @@ public:
 	virtual void ForEachSection(TFunctionRef<void(const FTheatreSectionBase&)> Fn) const override;
 	
 	int GetSectionIndex(FStructView Section) const;
+	/** Overwrite on re-record: remove every section except Keep (the one just recorded). */
+	void KeepOnlySection(FStructView Keep);
 	virtual FConstStructView GetSection(int32 Index) const override;
 	virtual FStructView GetSectionMutable(int32 Index) override;
 	
@@ -99,6 +103,10 @@ public:
 	static bool IsRecording();
 	/** True during the 5-second pre-record countdown. */
 	static bool IsCountingDown();
+	/** Seconds left in the pre-record countdown, or < 0 when not counting down. */
+	static float GetCountdownRemaining();
+	/** Seconds since this recording started sampling, or < 0 when not recording. */
+	static double GetRecordingElapsedSeconds();
 	/** Cancel the pre-record countdown; the session stays up so Record can be pressed again. */
 	static void CancelCountdown();
 	/** Stop the active recording. bAccepted=false discards it (no section, no USD). The session stays up. */
@@ -132,6 +140,10 @@ public:
 	static bool SetVCamModifierString(AActor* VCamActor, FName ModifierName, FName PropertyName, const FString& Value);
 	/** Set a modifier's "Filmback" (FCameraFilmbackSettings) variable -- e.g. CameraBody's. */
 	static bool SetVCamModifierFilmback(AActor* VCamActor, FName ModifierName, const struct FCameraFilmbackSettings& Filmback);
+
+	/** A widget drawn over the VCam image (e.g. Theatre's lens controls on the phone HUD): taps on it
+	 *  don't also trigger tap-to-focus. Held weakly; dead widgets drop out on their own. */
+	static void AddTapFocusExclusion(TSharedRef<SWidget> Widget);
 
 private:
 	/** Prepare the section the next recording fills (reuses a pending one). Requires a session. */

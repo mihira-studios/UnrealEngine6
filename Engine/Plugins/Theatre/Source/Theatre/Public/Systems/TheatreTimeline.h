@@ -18,6 +18,7 @@ class UTheatreScene;
 class UTheatreShots;
 class ACineCameraActor;
 class AUsdStageActor;
+class UTheatreTakeBase;
 
 /**
  * Playback state of the Timeline
@@ -131,7 +132,19 @@ public:
 	
 	/* Fires whenever the set of selected sections changes */
 	FSimpleMulticastDelegate OnSectionSelectionChanged;
-	
+
+	/**
+	 * Evaluate Take in place of its prim's active take, without activating it. Null clears.
+	 *
+	 * Only evaluation is redirected: the take is not composed into USD and is never asked to record.
+	 * Does not re-evaluate - call ReevaluateCurrentFrame once the prim is ready for it.
+	 */
+	void SetPreviewTake(UTheatreTakeBase* Take);
+	UTheatreTakeBase* GetPreviewTake() const { return PreviewTake.Get(); }
+
+	/** Run take evaluation again at the current frame, without moving the playhead. */
+	void ReevaluateCurrentFrame();
+
 protected:
 	/* The Start Frame */
 	FFrameNumber StartFrame = 0;
@@ -200,6 +213,23 @@ private:
 		bool bHasLocation = false;
 	};
 	
+	/** Apply CurrentFrame: the stage first (at StageTimeCode, which may be fractional), then the takes.
+	 *  Every path that moves the playhead or re-poses the stage goes through here, so a take that drives
+	 *  its prim directly always lands after the stage. */
+	void ApplyFrame(float StageTimeCode);
+
+	/** Re-evaluates the stage at TimeCode, shielding the actively recorded camera (if any) from having
+	 *  its own gamepad-driven pose stomped, and records TimeCode as LastEvaluatedTimeCode. */
+	void RefreshStageTime(float TimeCode);
+
+	/** Tell each prim's active take in the loaded shot that playback started. */
+	void DispatchPlaybackStarted();
+
+	/** The take evaluated for Prim: the preview take when it belongs to that prim, else the active one. */
+	UTheatreTakeBase* GetEvaluatedTakeForPrim(const UTheatreShots* Shot, const FString& Prim) const;
+
+	TWeakObjectPtr<UTheatreTakeBase> PreviewTake;
+
 	// Async Playback Evaluation
 	void DispatchEvaluations(FFrameNumber InFrame);
 	void EvaluateSnapshot(FTheatreActorEvaluationSnapshot Snapshot);

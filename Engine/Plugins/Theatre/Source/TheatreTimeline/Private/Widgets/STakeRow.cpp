@@ -193,7 +193,8 @@ void SOutlinerTakeRow::Construct(FArguments Args, UTheatreTakeBase* Take, TShare
 				.AutoWidth()
 				.VAlign(EVerticalAlignment::VAlign_Center)
 				[
-					SNew(STheatreIconButton) // Add Section button -- collapsed for a GenAnim row (doc 55 5.3)
+					SNew(STheatreIconButton) // Add Section button
+					.Visibility(Take && (GenAnimTake || !Take->AllowsManualSections()) ? EVisibility::Collapsed : EVisibility::Visible)
 					.bFlat(true)
 					.Width(24.f)
 					.Height(24.f)
@@ -201,7 +202,6 @@ void SOutlinerTakeRow::Construct(FArguments Args, UTheatreTakeBase* Take, TShare
 					.CornerRadius(6.f)
 					.IconColor(FSlateColor(FTheatreAppStyle::Get().GetColor("Theatre.Colours.TextSecondary")))
 					.Icon(FTheatreAppStyle::Get().GetBrush("Theatre.Icons.Plus"))
-					.Visibility(GenAnimTake || RouteTake ? EVisibility::Collapsed : EVisibility::Visible)
 					.OnClicked(this, &SOutlinerTakeRow::AddSection)
 				]
 				+SHorizontalBox::Slot()
@@ -395,7 +395,14 @@ FReply SOutlinerTakeRow::AddSection() const
 
 	if (WeakTake.IsValid())
 	{
-		TakeRow->AddSection(SNew(STimelineSection, WeakTake->GetSectionMutable(WeakTake->AddSection()))
+		// A take can refuse the add (a waypoint take while inactive); there is then no section to show.
+		const int32 SectionIndex = WeakTake->AddSection();
+		if (SectionIndex == INDEX_NONE)
+		{
+			return FReply::Handled();
+		}
+
+		TakeRow->AddSection(SNew(STimelineSection, WeakTake->GetSectionMutable(SectionIndex))
 			.Icon(WeakTake->GetIcon())
 			.IconColor(WeakTake->GetIconColor()));
 	}

@@ -18,13 +18,14 @@
 namespace
 {
 	// 640px of drag for the full [Min,Max] span (was 320) -- less sensitive, more controllable.
-	constexpr float DragPxPerFullRange = 640.f;
+	constexpr float DefaultDragPxPerFullRange = 640.f;
 }
 
 void SCameraLensScrubBar::Construct(const FArguments& InArgs, TSharedRef<FCameraConsoleState> InState)
 {
 	State = InState;
 	DesiredWidth = InArgs._DesiredWidth;
+	DragPxPerFullRange = InArgs._DragPxPerFullRange > 0.f ? InArgs._DragPxPerFullRange : DefaultDragPxPerFullRange;
 
 	ChildSlot
 	[
@@ -156,6 +157,11 @@ FReply SCameraLensScrubBar::OnMouseButtonDown(const FGeometry& MyGeometry, const
 	if (ActiveField != EConsoleLensField::None && MouseEvent.GetEffectingButton() == EKeys::LeftMouseButton)
 	{
 		bDragging = true;
+		// The drag continues from the CURRENT value and from where the finger/mouse lands now. For a
+		// touch, GetCursorDelta on the first move is measured from wherever the PREVIOUS touch ended
+		// (the phone HUD's copy), which made the value jump on every new drag -- track it ourselves.
+		LastDragScreenPos = MouseEvent.GetScreenSpacePosition();
+		DragValue = GetValue();
 		// See SCameraScrubStrip::OnMouseButtonDown's comment: without PreventThrottling, Slate's own
 		// mouse-down handling suppresses the editor viewport's realtime rendering for the duration
 		// of the drag, so the live value change wasn't visible until mouse-up.
@@ -178,13 +184,19 @@ FReply SCameraLensScrubBar::OnMouseMove(const FGeometry& MyGeometry, const FPoin
 {
 	if (bDragging && HasMouseCapture())
 	{
-		const float DeltaPx = MouseEvent.GetCursorDelta().X;
+		const FVector2D ScreenPos = MouseEvent.GetScreenSpacePosition();
+		const float DeltaPx = ScreenPos.X - LastDragScreenPos.X;
+		LastDragScreenPos = ScreenPos;
 		RulerScrollOffsetPx += DeltaPx;
 
 		float Min, Max;
 		GetRange(Min, Max);
-		const float DeltaValue = DeltaPx * ((Max - Min) / DragPxPerFullRange);
-		CommitValue(GetValue() + DeltaValue);
+		// Accumulated UNROUNDED: CommitValue rounds to the step (1 mm / 0.1), so adding each small move
+		// to the rounded current value lost it whenever it was under half a step -- a slow drag never
+		// moved, then a fast one jumped.
+		DragValue += DeltaPx * ((Max - Min) / DragPxPerFullRange);
+		DragValue = ActiveField == EConsoleLensField::Focus ? FMath::Max(DragValue, Min) : FMath::Clamp(DragValue, Min, Max);
+		CommitValue(DragValue);
 		return FReply::Handled();
 	}
 	return FReply::Unhandled();

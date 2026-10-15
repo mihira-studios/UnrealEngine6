@@ -116,6 +116,10 @@ public:
 	 *  Content/Resources/CameraSensorDB.json was not present at module startup. */
 	const TArray<FCameraBodyEntry>& GetSensorCatalog() const;
 
+	/** True while a VCam phone HUD is drawing Theatre's finder frame. That HUD is drawn in Theatre's
+	 *  viewport too, so the console hides its own frame meanwhile (the aspect fill would double up). */
+	bool IsFinderFrameOnVCamHud() const;
+
 private:
 	/** Not const any more -- resolving an actor is also this module's one chance to make sure it's
 	 *  bound to that prim's CURRENT stage actor (EnsureBoundToStage), since every caller that needs

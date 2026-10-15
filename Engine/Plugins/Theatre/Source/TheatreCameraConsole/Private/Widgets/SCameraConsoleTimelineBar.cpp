@@ -518,20 +518,39 @@ TSharedRef<SWidget> SCameraConsoleTimelineBar::MakeTakeSheetContent()
 						.Font(FTheatreAppStyle::Get().GetFontStyle("Theatre.Font.Small"))
 						.ColorAndOpacity(FSlateColor(FTheatreAppStyle::Get().GetColor("Theatre.Colours.TextSecondary")))
 					]
+					// Add Take: a Controller (gamepad) take or a VCam (phone) take -- see OnAddTakeClicked.
+					+ SHorizontalBox::Slot()
+					.AutoWidth()
+					.VAlign(VAlign_Center)
+					.Padding(0.f, 0.f, 4.f, 0.f)
+					[
+						SNew(STheatreIconButton)
+						.bFlat(true)
+						.Width(0.f)
+						.Height(22.f)
+						.IconSize(13.f)
+						.CornerRadius(6.f)
+						.ContentPadding(FMargin(6.f, 2.f))
+						.IconColor(FSlateColor(FTheatreAppStyle::Get().GetColor("Theatre.Colours.Accent")))
+						.Icon(FTheatreAppStyle::Get().GetBrush("Theatre.Icons.Plus"))
+						.Label(LOCTEXT("AddControllerTake", "Controller"))
+						.OnClicked(this, &SCameraConsoleTimelineBar::OnAddTakeClicked, false)
+					]
 					+ SHorizontalBox::Slot()
 					.AutoWidth()
 					.VAlign(VAlign_Center)
 					[
-						SNew(STheatreIconButton) // Add Take -- always a Controller take, see this
-						// class's header comment on OnAddTakeClicked for why no type picker here.
+						SNew(STheatreIconButton)
 						.bFlat(true)
-						.Width(22.f)
+						.Width(0.f)
 						.Height(22.f)
 						.IconSize(13.f)
 						.CornerRadius(6.f)
+						.ContentPadding(FMargin(6.f, 2.f))
 						.IconColor(FSlateColor(FTheatreAppStyle::Get().GetColor("Theatre.Colours.Accent")))
 						.Icon(FTheatreAppStyle::Get().GetBrush("Theatre.Icons.Plus"))
-						.OnClicked(this, &SCameraConsoleTimelineBar::OnAddTakeClicked)
+						.Label(LOCTEXT("AddVCamTake", "VCam"))
+						.OnClicked(this, &SCameraConsoleTimelineBar::OnAddTakeClicked, true)
 					]
 				]
 				+ SVerticalBox::Slot()
@@ -587,7 +606,7 @@ FReply SCameraConsoleTimelineBar::OnTakeRowSelected(TWeakObjectPtr<UTheatreTakeB
 	return FReply::Handled();
 }
 
-FReply SCameraConsoleTimelineBar::OnAddTakeClicked()
+FReply SCameraConsoleTimelineBar::OnAddTakeClicked(bool bVCam)
 {
 	const FString Prim = CrumbPrimPath.Get(FString());
 	if (UTheatreShots* Shot = GetShot())

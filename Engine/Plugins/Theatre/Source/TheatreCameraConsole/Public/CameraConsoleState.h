@@ -152,6 +152,11 @@ struct FCameraConsoleState
 	 *  to be a separate bSmoothTargetTransition flag, permanently true with no UI to disable it once
 	 *  its own toggle was removed, which is exactly what was still easing rotation with this toggle
 	 *  off. One "Smooth Rotation" concept now covers both. */
+	/** Controller Dolly/Truck (L-stick): false (default, by request) = along the world ground plane,
+	 *  in the camera's heading -- pushing forward never dives into the floor or climbs when the camera
+	 *  is tilted; Pedestal (triggers) alone changes height. true = LOCAL: forward is exactly where the
+	 *  camera points, tilt included. Shot sheet toggle "Local Movement" / gamepad Share button. */
+	bool bLocalMovement = false;
 	bool bSmoothTranslation = false;
 	bool bSmoothRotation = false;
 

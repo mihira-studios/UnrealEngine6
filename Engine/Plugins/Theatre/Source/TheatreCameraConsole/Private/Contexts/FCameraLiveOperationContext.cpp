@@ -375,6 +375,15 @@ void FCameraLiveOperationContext::ApplyFocusLockDistance(float DeltaTime)
 		State->FocusRackTarget = nullptr;
 		State->bFocusRackPrimed = true;
 	}
+	// Target out of frame (or behind the camera): HOLD focus where it is instead of following it -- re-driven
+	// each tick so the hold survives camera moves. Forgetting FocusRackTarget makes its return go through
+	// the retarget path below: output continuous, then racks (Smooth Focus) / snaps back onto the target.
+	if (!IsPointInCameraFrame(CineCamera, Origin))
+	{
+		State->FocusRackTarget = nullptr;
+		DriveTrackingFocusAtDistance(CineCamera, State->FocusRackLastOutput);
+		return;
+	}
 	if (State->FocusRackTarget.Get() != Target)
 	{
 		// Target switch (or first engaged tick): re-express the offset against the NEW target so the
@@ -696,7 +705,7 @@ void FCameraLiveOperationContext::ApplyMovementAndRotation(float DeltaTime)
 
 	const FVector OldActorLocation = Actor->GetActorLocation(); // captured for the dolly-zoom distance ratio below
 	FVector NewLocation = OldActorLocation;
-	if (bHorizontalMovement)
+	if (!State->bLocalMovement) // default: world ground plane, camera heading (see FCameraConsoleState::bLocalMovement)
 	{
 		const FRotator YawOnly(0.f, Rot.Yaw, 0.f); // this frame's new yaw, matching the pre-clamp behavior AddActorWorldOffset/AddActorLocalOffset had (rotation is set before position is touched)
 		const FVector Forward = YawOnly.RotateVector(FVector::ForwardVector);
@@ -1048,10 +1057,11 @@ bool FCameraLiveOperationContext::HandleKeyDownEvent(FSlateApplication& SlateApp
 		return true;
 	}
 
-	// Horizontal-movement-lock toggle (Share) -- unchanged, verbatim.
+	// Share: toggles Local Movement (State->bLocalMovement, also on the Shot sheet) -- default off,
+	// i.e. Dolly/Truck on the world ground plane.
 	if (Key == EKeys::Gamepad_Special_Left && !InKeyEvent.IsRepeat())
 	{
-		bHorizontalMovement = !bHorizontalMovement;
+		State->bLocalMovement = !State->bLocalMovement;
 		return true;
 	}
 

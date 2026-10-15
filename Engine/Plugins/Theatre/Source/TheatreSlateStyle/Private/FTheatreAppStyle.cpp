@@ -577,6 +577,8 @@ void FTheatreAppStyle::Initialize()
 			// icon stands in for the output log.
 			{TEXT("Theatre.Icons.Layers"), TEXT("icons/layers")},
 			{TEXT("Theatre.Icons.Log"), TEXT("icons/command")},
+			// Waypoint panel's Maintain Offset toggle. Same stroke weight as Rotate, which sits beside it.
+			{TEXT("Theatre.Icons.Route"), TEXT("icons/route")},
 		};
 		for (const TCHAR* const (&Entry)[2] : ToolbarIcons)
 		{
@@ -691,6 +693,14 @@ void FTheatreAppStyle::Initialize()
 		// Muted accent (accent blended down toward the panel) - the reference's current-segment
 		// pill reads darker/less saturated than the full accent used for primary action pills.
 		new FSlateRoundedBoxBrush(Blend(Get().GetColor("Theatre.Colours.PanelBackground"), Get().GetColor("Theatre.Colours.Accent"), 0.45f), 6.f)
+	);
+
+	// Selected row inside a floating overlay card (the waypoint list). Blended onto the card's own
+	// toast surface rather than PanelBackground, and baked opaque for the same reason as
+	// Theatre.TableRow's selection brushes.
+	StyleSet->Set(
+		"Theatre.OverlayCard.RowSelected",
+		new FSlateRoundedBoxBrush(Blend(Get().GetColor("Theatre.Colours.ToastBackground"), Get().GetColor("Theatre.Colours.Accent"), 0.35f), 6.f)
 	);
 
 	// ── Timeline track-area tokens ───────────────────────────────────

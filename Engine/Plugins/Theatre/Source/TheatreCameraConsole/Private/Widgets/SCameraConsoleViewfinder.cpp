@@ -51,7 +51,12 @@ void SCameraConsoleViewfinder::Construct(const FArguments& InArgs)
 		+ SOverlay::Slot()
 		[
 			SAssignNew(FinderFrame, SCameraFinderFrame)
-			.Visibility(EVisibility::SelfHitTestInvisible)
+			// Hidden while a VCam phone HUD draws the same frame over this viewport (see
+			// FTheatreCameraConsoleModule::IsFinderFrameOnVCamHud) -- otherwise it would draw twice.
+			.Visibility_Lambda([]()
+			{
+				return FTheatreCameraConsoleModule::Get().IsFinderFrameOnVCamHud() ? EVisibility::Collapsed : EVisibility::SelfHitTestInvisible;
+			})
 			.SensorAspectRatio(this, &SCameraConsoleViewfinder::GetSensorAspectRatio)
 			.bGuideThirds_Lambda([this]() { return State.IsValid() && State->bGuideThirds; })
 			.bGuidePhi_Lambda([this]() { return State.IsValid() && State->bGuidePhi; })
@@ -322,6 +327,23 @@ void SCameraConsoleViewfinder::OnOpenLensScrubRequested(EConsoleLensField Field)
 	if (LensScrubBar.IsValid())
 	{
 		LensScrubBar->ToggleField(Field);
+	}
+}
+
+EConsoleLensField SCameraConsoleViewfinder::GetOpenLensField() const
+{
+	return LensScrubBar.IsValid() ? LensScrubBar->GetActiveField() : EConsoleLensField::None;
+}
+
+void SCameraConsoleViewfinder::OpenLensField(EConsoleLensField Field)
+{
+	if (Field != EConsoleLensField::None && SheetHost.IsValid())
+	{
+		SheetHost->CloseSheet();
+	}
+	if (LensScrubBar.IsValid())
+	{
+		LensScrubBar->OpenField(Field);
 	}
 }
 

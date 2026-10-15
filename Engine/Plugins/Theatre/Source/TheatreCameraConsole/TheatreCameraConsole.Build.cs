@@ -44,6 +44,7 @@ public class TheatreCameraConsole : ModuleRules
 				"USDClasses",
 				"USDStage",
 				"UnrealUSDWrapper",
+				"UMG",                // lens controls mounted into the VCam phone HUD (UNativeWidgetHost)
 			}
 		);
 

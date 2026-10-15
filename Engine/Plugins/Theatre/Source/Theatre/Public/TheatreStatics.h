@@ -15,6 +15,23 @@ class UCineCameraComponent;
 struct FTheatreAssetDefinition;
 struct FTransformInfo;
 
+/** One camera pose captured during a recording, stamped with the exact (fractional) stage time the
+ *  frame showed. Shared by the Controller and VCam capture workers (UTheatreStatics::ResampleTimedPoses). */
+struct FTheatreTimedPose
+{
+	double TimeCode = 0.0;
+	FVector Location = FVector::ZeroVector;
+	FQuat Rotation = FQuat::Identity;
+	/** Focus distance (the operator's ManualFocusDistance) and every captured lens intrinsic. */
+	float FocusDistance = 0.f;
+	float FocalLength = 0.f;
+	float Aperture = 0.f;
+	float SensorWidth = 0.f;
+	float SensorHeight = 0.f;
+	float SensorHorizontalOffset = 0.f;
+	float SensorVerticalOffset = 0.f;
+};
+
 
 namespace UE
 {
@@ -415,6 +432,18 @@ public:
 	   Emits every track; Python drops the ones that do not actually vary. */
 	static TMap<FString, TMap<int32, float>> BuildCameraIntrinsicTracks(
 		const TMap<FFrameNumber, FTransformInfo>& Recorded, const TArray<FFrameNumber>& Keys);
+
+	/* Fill Pose from the camera as it is right now: component location / rotation (so camera shake on the
+	   component is included), the operator's ManualFocusDistance (NOT the stale CurrentFocusDistance), and
+	   every lens intrinsic. Null Cine = transform from Camera only, lens fields zero. */
+	static void CaptureTimedPose(FTheatreTimedPose& Pose, const USceneComponent* Camera, const UCineCameraComponent* Cine);
+
+	/* Interpolate time-stamped samples (strictly increasing TimeCode) onto every whole frame they span:
+	   lerp for location / lens, slerp for rotation; a frame just outside the span clamps to the nearest
+	   sample. The one resampler both capture workers use, so a take records the same way either way.
+	   ShotStartFrame: when the first sample lands just after it (a render frame rarely falls exactly on
+	   the first frame), the take still starts ON the shot's first frame, holding the first pose. */
+	static void ResampleTimedPoses(const TArray<FTheatreTimedPose>& Samples, TMap<FFrameNumber, FTransformInfo>& Out, int32 ShotStartFrame = INDEX_NONE);
 
 	/* Remove a sublayer associated with a prim from the parent layer */
 	static void RemovePrimLayerFromParentLayer(const FString& ParentLayerPath, const FString& PrimPath);

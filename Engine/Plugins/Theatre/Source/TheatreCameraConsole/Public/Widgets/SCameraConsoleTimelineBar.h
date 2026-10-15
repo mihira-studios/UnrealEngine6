@@ -129,14 +129,13 @@ private:
 	FReply OnTakeRowSelected(TWeakObjectPtr<UTheatreTakeBase> Take);
 
 	/** Per explicit user request: Add Take/Delete Take, directly inside the take-sheet dropdown
-	 *  rather than only on the real Shot Timeline panel's own outliner row. Add always creates a
-	 *  Controller take (UTheatreCameraTake) -- the only take type this console actually operates
-	 *  (gamepad-driven live recording), unlike the outliner's own Add Take, which offers a type
-	 *  picker (Controller/VCam/Animation) since it isn't scoped to one operating mode. Both close and
+	 *  rather than only on the real Shot Timeline panel's own outliner row. Add creates a Controller
+	 *  take (UTheatreCameraTake, gamepad) or -- by later request -- a VCam take (UTheatreVCamTake,
+	 *  phone); the two camera take types this console records. Both close and
 	 *  reopen TakeSheetAnchor afterward (RefreshTakeSheet) to force MakeTakeSheetContent to rebuild
 	 *  against the shot's now-changed take list -- the dropdown has no list-view binding to refresh
 	 *  in place, since it's plain Slate rebuilt fresh each time the anchor opens. */
-	FReply OnAddTakeClicked();
+	FReply OnAddTakeClicked(bool bVCam);
 	FReply OnDeleteTakeClicked(TWeakObjectPtr<UTheatreTakeBase> Take);
 	void RefreshTakeSheet();
 

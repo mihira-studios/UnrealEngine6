@@ -33,7 +33,7 @@
 class SCameraLensScrubBar : public SCompoundWidget
 {
 public:
-	SLATE_BEGIN_ARGS(SCameraLensScrubBar) {}
+	SLATE_BEGIN_ARGS(SCameraLensScrubBar) : _DragPxPerFullRange(0.f) {}
 		/** The bar's own desired width -- bound by SCameraConsoleViewfinder to the right pill's own
 		 *  on-screen width (the Lens-pill fields this bar edits only ever open from the right pill).
 		 *  Applied via WidthOverride on this widget's OWN top-level SBox (see Construct), the same fix
@@ -42,6 +42,9 @@ public:
 		 *  widget used to hardcode a fixed 400.f here regardless, which is the second, more direct
 		 *  reason it never matched the pill. */
 		SLATE_ATTRIBUTE(FOptionalSize, DesiredWidth)
+		/** Drag distance (px) that sweeps the field's whole range; 0 = the console's default (640).
+		 *  The VCam phone HUD's copy uses a longer one -- less sensitive under a finger. */
+		SLATE_ARGUMENT(float, DragPxPerFullRange)
 	SLATE_END_ARGS()
 
 	void Construct(const FArguments& InArgs, TSharedRef<FCameraConsoleState> InState);
@@ -56,6 +59,15 @@ public:
 	 *  SCameraLensPill's OnOpenScrubRequested. */
 	void ToggleField(EConsoleLensField Field);
 	void CloseField();
+	/** Shows Field (None closes) -- no toggle; used to mirror the phone HUD's bar and the console's. */
+	void OpenField(EConsoleLensField Field)
+	{
+		if (Field == EConsoleLensField::None)
+			CloseField();
+		else if (Field != ActiveField)
+			ToggleField(Field);
+	}
+	EConsoleLensField GetActiveField() const { return ActiveField; }
 
 	virtual FReply OnMouseButtonDown(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent) override;
 	virtual FReply OnMouseButtonUp(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent) override;
@@ -89,4 +101,8 @@ private:
 	TOptional<float> OpenSnapshot;
 
 	bool bDragging = false;
+	float DragPxPerFullRange = 640.f;
+	/** Drag state: last pointer position, and the unrounded value being dragged (see OnMouseMove). */
+	FVector2D LastDragScreenPos = FVector2D::ZeroVector;
+	float DragValue = 0.f;
 };

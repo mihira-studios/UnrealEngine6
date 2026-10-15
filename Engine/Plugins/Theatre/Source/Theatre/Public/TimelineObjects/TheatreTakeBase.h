@@ -123,7 +123,16 @@ public:
 	
 	/* Remove the animation payload from the current ParentPrimPath */
 	virtual void RemoveAnimationPayload() PURE_VIRTUAL(UTheatreTakeBase::RemoveAnimationPayload, ;);
-	
+
+	/* Playback just started, and this is its prim's active take in the loaded shot */
+	virtual void OnPlaybackStarted() {}
+
+	/* The take was just created in its shot, parented and activated */
+	virtual void OnAddedToShot() {}
+
+	/* Whether the user adds sections by hand. False for a take that manages its own */
+	virtual bool AllowsManualSections() const { return true; }
+
 private:
 	UPROPERTY(VisibleAnywhere, Category="Takes")
 	FString TakeUsdPath;
