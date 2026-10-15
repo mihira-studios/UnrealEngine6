@@ -141,9 +141,6 @@ void STheatreMediaPanel::Construct(const FArguments& InArgs)
 
 FReply STheatreMediaPanel::OnPlayPauseClicked()
 {
-	// TEMPORARY diagnostic (click-through investigation): proves whether the click is even
-	// reaching this handler at all. Remove once resolved.
-	UE_LOG(LogTemp, Warning, TEXT("[media-panel-diag] OnPlayPauseClicked fired"));
 	if (UTheatreTimeline* TSS = GEditor->GetEditorSubsystem<UTheatreTimeline>())
 	{
 		if (TSS->GetCurrentPlaybackState() == ETheatrePlaybackState::Playing)
@@ -161,7 +158,6 @@ FReply STheatreMediaPanel::OnPlayPauseClicked()
 
 FReply STheatreMediaPanel::OnRewindClicked()
 {
-	UE_LOG(LogTemp, Warning, TEXT("[media-panel-diag] OnRewindClicked fired"));
 	if (UTheatreTimeline* TSS = GEditor->GetEditorSubsystem<UTheatreTimeline>())
 	{
 		TSS->Rewind();
@@ -172,7 +168,6 @@ FReply STheatreMediaPanel::OnRewindClicked()
 
 FReply STheatreMediaPanel::OnStopClicked()
 {
-	UE_LOG(LogTemp, Warning, TEXT("[media-panel-diag] OnStopClicked fired"));
 	if (UTheatreTimeline* TSS = GEditor->GetEditorSubsystem<UTheatreTimeline>())
 	{
 		TSS->Stop();
@@ -183,7 +178,6 @@ FReply STheatreMediaPanel::OnStopClicked()
 
 void STheatreMediaPanel::OnRecordClicked(bool bToggled)
 {
-	UE_LOG(LogTemp, Warning, TEXT("[media-panel-diag] OnRecordClicked fired (bToggled=%d)"), bToggled ? 1 : 0);
 	bRecordArmed = bToggled;
 }
 

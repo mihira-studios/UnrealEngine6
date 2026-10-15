@@ -336,7 +336,7 @@ def _default_to_json(default):
     return _NO_DEFAULT
 
 
-def _build_tool(fn, lib: str, name: str) -> dict:
+def _build_tool(fn, lib: str, name: str, mutation_scope: str | None = None) -> dict:
     sig = inspect.signature(fn)
     properties: dict[str, dict] = {}
     required: list[str] = []
@@ -351,7 +351,7 @@ def _build_tool(fn, lib: str, name: str) -> dict:
             prop = {**prop, "default": default}
         properties[pname] = prop
 
-    return {
+    tool = {
         "name": name,
         "description": inspect.getdoc(fn) or "",
         "parameters": {
@@ -362,6 +362,11 @@ def _build_tool(fn, lib: str, name: str) -> dict:
         },
         "x-lib": lib,
     }
+    # The module's THEATRE_MUTATION_SCOPE ("read", "proposal", "write-stage", ...), verbatim, so an agent host can filter
+    # a tool list by what a tool may do (e.g. read + proposal only). Omitted when the module declares none.
+    if isinstance(mutation_scope, str) and mutation_scope:
+        tool["x-mutation-scope"] = mutation_scope
+    return tool
 
 
 def _build_tools_doc() -> dict:
@@ -375,8 +380,10 @@ def _build_tools_doc() -> dict:
         fn = getattr(module, name, None)
         if not callable(fn):
             continue
+        if getattr(module, "THEATRE_AGENT_REFUSED", None):
+            continue    # user-only handler: theatre_dispatch_agent refuses it, so it is no agent tool
         try:
-            tools.append(_build_tool(fn, lib, name))
+            tools.append(_build_tool(fn, lib, name, getattr(module, "THEATRE_MUTATION_SCOPE", None)))
         except Exception as e:
             tools.append({"name": name, "x-lib": lib, "x-error": f"render failed: {e}"})
 

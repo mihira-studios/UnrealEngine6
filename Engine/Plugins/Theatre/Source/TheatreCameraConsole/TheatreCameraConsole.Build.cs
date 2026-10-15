@@ -12,7 +12,10 @@ public class TheatreCameraConsole : ModuleRules
 		PublicDependencyModuleNames.AddRange(
 			new string[]
 			{
-				"Core", "UnrealUSDWrapper", "Theatre"
+				"Core", "UnrealUSDWrapper", "Theatre",
+				// Public/Widgets/ timeline-bar headers (doc 66 §9A.4) expose Slate widget and
+				// TSubclassOf types to consumers. Already private deps below; moved up, none added.
+				"CoreUObject", "Slate", "SlateCore"
 			}
 		);
 

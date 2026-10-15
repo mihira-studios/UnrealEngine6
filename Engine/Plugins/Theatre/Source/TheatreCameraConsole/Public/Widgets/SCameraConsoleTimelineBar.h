@@ -20,25 +20,56 @@
 
 #include "CoreMinimal.h"
 #include "Widgets/SCompoundWidget.h"
+#include "Misc/FrameNumber.h"
+#include "Math/Range.h"
+#include "Containers/Array.h"
+#include "Misc/Optional.h"
+#include "TimelineObjects/TheatreTakeBase.h"
+#include "Widgets/TheatreTimelineBarTypes.h"
 
 class UTheatreTimeline;
 class UTheatreShots;
-class UTheatreTakeBase;
 class SBox;
 class SMenuAnchor;
 
-class SCameraConsoleTimelineBar : public SCompoundWidget
+class THEATRECAMERACONSOLE_API SCameraConsoleTimelineBar : public SCompoundWidget
 {
 public:
-	SLATE_BEGIN_ARGS(SCameraConsoleTimelineBar) {}
+	SLATE_BEGIN_ARGS(SCameraConsoleTimelineBar)
+		: _AddTakeClass(nullptr)
+		, _bIsCamera(true)
+	{}
 		SLATE_EVENT(FOnClicked, OnRecordClicked)
 		SLATE_ATTRIBUTE(bool, bIsRecording)
-		/** The USD prim path of the camera this console is bound to -- drives the TAKES row (active
-		 *  take lookup, Add Take) and the take/shot breadcrumb. An attribute, not a one-shot
-		 *  argument: this widget is built once (BuildCameraConsolePanel's "build once, SetCamera on
-		 *  reopen" pattern) and SCameraConsoleViewfinder::SetCamera can rebind it to a different
-		 *  camera on every reopen. */
-		SLATE_ATTRIBUTE(FString, CameraPrimPath)
+		/** The USD prim path whose active take drives the header crumb, the take sheet, Add Take and
+		 *  (until U1b) the single TAKES row. Camera Console passes its bound camera. An attribute, not
+		 *  a one-shot argument: this widget is built once (BuildCameraConsolePanel's "build once,
+		 *  SetCamera on reopen" pattern) and SCameraConsoleViewfinder::SetCamera can rebind it to a
+		 *  different camera on every reopen. (Was CameraPrimPath; doc 66 §9A.4.) */
+		SLATE_ATTRIBUTE(FString, CrumbPrimPath)
+		/** Rows of the TAKES section, one painted row per entry (multi-row stack, scroll cap
+		 *  TheatreTimelineBar::MaxVisibleRows). Unset or empty = the single camera row from CrumbPrimPath. */
+		SLATE_ATTRIBUTE(TArray<FTheatreTimelineBarRow>, Rows)
+		/** Doc 92 P2: what Play does when the timeline is NOT playing. Unbound (default) = UTheatreTimeline::Play(), today.
+		 *  Pause while playing is never routed here. Blocking binds it to "simulate the dirty take, then play". */
+		SLATE_EVENT(FOnClicked, OnPlayClicked)
+		/** Take class created by the take sheet's Add Take. Null (default) = UTheatreCameraTake. */
+		SLATE_ARGUMENT(TSubclassOf<UTheatreTakeBase>, AddTakeClass)
+		/** Passed as bIsCamera to UTheatreShots::AddTakeForPrim. Default true (camera take). */
+		SLATE_ARGUMENT(bool, bIsCamera)
+		/** When set and true, transport/ruler/TAKES are disabled. Unset (default) = the Camera Console's
+		 *  own rule: locked while a camera/VCam take records or counts down. Record stays live. */
+		SLATE_ATTRIBUTE(bool, bTransportLocked)
+		/** Optional bake range [first - pre-roll, last + post-roll] for the pre/post-roll hatch. STORED
+		 *  ONLY in U1a (U1b paints it). Unset = no hatch (today). */
+		SLATE_ATTRIBUTE(TOptional<TRange<FFrameNumber>>, PrePostRoll)
+		/** Whether the header Save button is enabled. Unset = enabled (today). */
+		SLATE_ATTRIBUTE(bool, SaveEnabled)
+		/** Doc 92 P3: a line of status in the header (e.g. "Simulating manny1 (2 of 3) - 41% - Esc to cancel"). Unset / empty = nothing
+		 *  is drawn (the Camera Console, today). */
+		SLATE_ATTRIBUTE(FText, StatusText)
+		/** Doc 92 P3: a progress bar beside StatusText, 0..1. Unset = no bar. Only drawn while StatusText is non-empty. */
+		SLATE_ATTRIBUTE(TOptional<float>, Progress)
 	SLATE_END_ARGS()
 
 	void Construct(const FArguments& InArgs);
@@ -58,6 +89,8 @@ public:
 	 *  afterward for the rest of that session. */
 	void SetExpanded(bool bInExpanded) { bExpanded = bInExpanded; }
 
+	virtual void Tick(const FGeometry& AllottedGeometry, const double InCurrentTime, const float InDeltaTime) override;
+
 private:
 	static UTheatreTimeline* GetTimeline();
 	UTheatreShots* GetShot() const;
@@ -68,6 +101,19 @@ private:
 	TSharedRef<SWidget> MakeTakeBreadcrumbSegment();
 	TSharedRef<SWidget> MakeTimecodeReadout();
 	TSharedRef<SWidget> MakeTakesSection();
+	/** One TAKES row (label cell 30% + clip lane 70%). bMultiRow=false builds today's single camera row
+	 *  unchanged; true fixes the row height (so the scroll cap is exact) and honours bSelected. */
+	TSharedRef<SWidget> MakeTakeRow(int32 RowIndex, bool bMultiRow);
+	/** (Re)fills RowsHost for the current row count. */
+	void RebuildRows();
+	int32 GetDesiredRowCount() const;
+	/** Rows[Index].PrimPath, or CrumbPrimPath while Rows is empty. */
+	FString GetRowPrimPath(int32 Index) const;
+	UTheatreTakeBase* GetActiveTakeForPrim(const FString& PrimPath) const;
+	/** The take row Index draws: Rows[Index].Take when set (doc 92 P1, even if null), else GetActiveTakeForPrim. */
+	UTheatreTakeBase* GetRowTake(int32 Index) const;
+	FText GetRowLabelText(int32 Index) const;
+	FText GetPrimDisplayNameText(const FString& PrimPath) const;
 	/** Bespoke reactive Hide/Show toggle, NOT STheatreHeader's own built-in Hide button --
 	 *  HideLabel/HideIcon are fixed SLATE_ARGUMENTs on that shared widget (every other consumer's
 	 *  Hide always reads "Hide", since it collapses into a drawer chip rather than toggling back via
@@ -105,10 +151,6 @@ private:
 	FText GetShotNameText() const;
 	FText GetTakeBreadcrumbText() const;
 	FText GetCameraDisplayNameText() const;
-	/** "[camera name]/[take name]" -- the camera row's own label in MakeTakesSection, per explicit
-	 *  user request. Distinct from the header's own "sh001 / Take01" shot/take breadcrumb pill above
-	 *  it (GetShotNameText/GetTakeBreadcrumbText) -- this one pairs the camera with its take instead. */
-	FText GetCameraTakeLabelText() const;
 	FText GetTimecodeText() const;
 
 	EVisibility GetExpandedContentVisibility() const;
@@ -121,10 +163,24 @@ private:
 	bool CanInteractWithTransport() const;
 
 	TSharedPtr<SBox> OuterBox;
+	/** Holds the TAKES rows; content swapped by RebuildRows when the row count changes. */
+	TSharedPtr<SBox> RowsHost;
+	int32 BuiltRowCount = -1;
 	TSharedPtr<SMenuAnchor> TakeSheetAnchor;
 	bool bExpanded = true;
 
 	FOnClicked OnRecordClicked;
+	FOnClicked OnPlayClicked;
 	TAttribute<bool> bIsRecording;
-	TAttribute<FString> CameraPrimPath;
+	TAttribute<FString> CrumbPrimPath;
+
+	// Doc 66 §9A.4 seam.
+	TAttribute<TArray<FTheatreTimelineBarRow>> Rows;
+	TSubclassOf<UTheatreTakeBase> AddTakeClass;
+	bool bIsCamera = true;
+	TAttribute<bool> bTransportLocked;
+	TAttribute<TOptional<TRange<FFrameNumber>>> PrePostRoll;
+	TAttribute<bool> SaveEnabled;
+	TAttribute<FText> StatusText;
+	TAttribute<TOptional<float>> Progress;
 };

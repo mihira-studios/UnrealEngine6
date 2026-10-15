@@ -1,0 +1,36 @@
+{
+ "files": {
+  "sc_01_scene_clips.usda": "5864f780",
+  "sc_01_scene_manifest.usda": "707d54a6",
+  "sh001/clip/sc_01_sh001_clip.usda": "b64acf46",
+  "sh002/clip/sc_01_sh002_clip.usda": "05daef31",
+  "sh003/clip/sc_01_sh003_clip.usda": "544c35d0",
+  "sh004/clip/sc_01_sh004_clip.usda": "aacede7a",
+  "sh005/clip/sc_01_sh005_clip.usda": "20de7f6e"
+ },
+ "clips": {
+  "sc_01_scene_clips.usda": "{'set1': {'active': Vt.Vec2dArray(5, (Gf.Vec2d(0.0, 0.0), Gf.Vec2d(361.0, 1.0), Gf.Vec2d(602.0, 2.0), Gf.Vec2d(843.0, 3.0), Gf.Vec2d(964.0, 4.0))), 'assetPaths': Sdf.AssetPathArray(5, (Sdf.AssetPath(authoredPath='./sh001/clip/sc_01_sh001_clip.usda'), Sdf.AssetPath(authoredPath='./sh002/clip/sc_01_sh002_clip.usda'), Sdf.AssetPath(authoredPath='./sh003/clip/sc_01_sh003_clip.usda'), Sdf.AssetPath(authoredPath='./sh004/clip/sc_01_sh004_clip.usda'), Sdf.AssetPath(authoredPath='./sh005/clip/sc_01_sh005_clip.usda'))), 'manifestAssetPath': Sdf.AssetPath(authoredPath='./sc_01_scene_manifest.usda'), 'primPath': '/world', 'times': Vt.Vec2dArray(10, (Gf.Vec2d(0.0, 1001.0), Gf.Vec2d(360.0, 1361.0), Gf.Vec2d(361.0, 1001.0), Gf.Vec2d(601.0, 1241.0), Gf.Vec2d(602.0, 1001.0), Gf.Vec2d(842.0, 1241.0), Gf.Vec2d(843.0, 1001.0), Gf.Vec2d(963.0, 1121.0), Gf.Vec2d(964.0, 1001.0), Gf.Vec2d(1084.0, 1121.0)))}}"
+ },
+ "clip_ranges": {
+  "sh001/clip/sc_01_sh001_clip.usda": [
+   1001.0,
+   1361.0
+  ],
+  "sh002/clip/sc_01_sh002_clip.usda": [
+   1001.0,
+   1241.0
+  ],
+  "sh003/clip/sc_01_sh003_clip.usda": [
+   1001.0,
+   1241.0
+  ],
+  "sh004/clip/sc_01_sh004_clip.usda": [
+   1001.0,
+   1162.0
+  ],
+  "sh005/clip/sc_01_sh005_clip.usda": [
+   1001.0,
+   1373.0
+  ]
+ }
+}

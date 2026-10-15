@@ -3530,6 +3530,48 @@ bool UnrealToUsd::ConvertSceneComponent(const pxr::UsdStageRefPtr& Stage, const 
 		return false;
 	}
 
+	// Transform
+	ConvertXformable(GetSceneComponentRelativeTransform(Stage, SceneComponent, UsdPrim), UsdPrim, UsdUtils::GetDefaultTimeCode());
+
+	// Per-prim visibility
+	if (pxr::UsdAttribute VisibilityAttr = XForm.CreateVisibilityAttr())
+	{
+		pxr::TfToken Value = pxr::UsdGeomTokens->inherited;
+
+		if (SceneComponent->ComponentTags.Contains(UnrealIdentifiers::Invisible))
+		{
+			Value = pxr::UsdGeomTokens->invisible;
+		}
+		else if (!SceneComponent->ComponentTags.Contains(UnrealIdentifiers::Inherited))
+		{
+			// We don't have visible nor inherited tags: We're probably exporting a pure UE component, so write out component visibility instead.
+			// Ignore invisibility from brush components though because they are always forced to bHiddenInGame=true, with the property even
+			// being hidden on the details panel
+			Value = SceneComponent->bHiddenInGame && !SceneComponent->IsA<UBrushComponent>() ? pxr::UsdGeomTokens->invisible
+																							 : pxr::UsdGeomTokens->inherited;
+		}
+
+		VisibilityAttr.Set<pxr::TfToken>(Value);
+		UsdUtils::NotifyIfOverriddenOpinion(VisibilityAttr);
+	}
+
+	return true;
+}
+
+// THEATRE: factored out of ConvertSceneComponent unchanged, so a TransformWriteBackOverride can reuse it.
+FTransform UnrealToUsd::GetSceneComponentRelativeTransform(
+	const pxr::UsdStageRefPtr& Stage,
+	const USceneComponent* SceneComponent,
+	const pxr::UsdPrim& UsdPrim
+)
+{
+	if (!UsdPrim || !SceneComponent)
+	{
+		return FTransform::Identity;
+	}
+
+	FScopedUsdAllocs UsdAllocs;
+
 	// If we're attached to a socket our RelativeTransform will be relative to the socket, instead of the parent
 	// component space. If we were to use GetRelativeTransform directly, we're in charge of managing the socket
 	// transform too (and any other N obscure features we don't know about/don't exist yet). If we fetch directly
@@ -3580,32 +3622,7 @@ bool UnrealToUsd::ConvertSceneComponent(const pxr::UsdStageRefPtr& Stage, const 
 		}
 	}
 
-	// Transform
-	ConvertXformable(RelativeTransform, UsdPrim, UsdUtils::GetDefaultTimeCode());
-
-	// Per-prim visibility
-	if (pxr::UsdAttribute VisibilityAttr = XForm.CreateVisibilityAttr())
-	{
-		pxr::TfToken Value = pxr::UsdGeomTokens->inherited;
-
-		if (SceneComponent->ComponentTags.Contains(UnrealIdentifiers::Invisible))
-		{
-			Value = pxr::UsdGeomTokens->invisible;
-		}
-		else if (!SceneComponent->ComponentTags.Contains(UnrealIdentifiers::Inherited))
-		{
-			// We don't have visible nor inherited tags: We're probably exporting a pure UE component, so write out component visibility instead.
-			// Ignore invisibility from brush components though because they are always forced to bHiddenInGame=true, with the property even
-			// being hidden on the details panel
-			Value = SceneComponent->bHiddenInGame && !SceneComponent->IsA<UBrushComponent>() ? pxr::UsdGeomTokens->invisible
-																							 : pxr::UsdGeomTokens->inherited;
-		}
-
-		VisibilityAttr.Set<pxr::TfToken>(Value);
-		UsdUtils::NotifyIfOverriddenOpinion(VisibilityAttr);
-	}
-
-	return true;
+	return RelativeTransform;
 }
 
 bool UnrealToUsd::ConvertMeshComponent(const pxr::UsdStageRefPtr& Stage, const UMeshComponent* MeshComponent, pxr::UsdPrim& UsdPrim)

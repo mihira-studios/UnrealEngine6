@@ -307,6 +307,17 @@ namespace UnrealToUsd
 
 	USDUTILITIES_API bool ConvertSceneComponent(const pxr::UsdStageRefPtr& Stage, const USceneComponent* SceneComponent, pxr::UsdPrim& UsdPrim);
 
+	/**
+	 * THEATRE: the relative transform ConvertSceneComponent authors for SceneComponent onto UsdPrim - still in UE
+	 * space, with the camera/light axis compensation applied. Factored out (no behavior change) so that an
+	 * AUsdStageActor::TransformWriteBackOverride can author the same transform its own way.
+	 */
+	USDUTILITIES_API FTransform GetSceneComponentRelativeTransform(
+		const pxr::UsdStageRefPtr& Stage,
+		const USceneComponent* SceneComponent,
+		const pxr::UsdPrim& UsdPrim
+	);
+
 	USDUTILITIES_API bool ConvertMeshComponent(const pxr::UsdStageRefPtr& Stage, const UMeshComponent* MeshComponent, pxr::UsdPrim& UsdPrim);
 
 	USDUTILITIES_API bool ConvertHierarchicalInstancedStaticMeshComponent(

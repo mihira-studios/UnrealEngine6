@@ -76,6 +76,15 @@ namespace TheatreGenAnim::Edit
 	THEATRE_API void ReorderMarks(UTheatreShots* Shot, const FString& TakePath, const TArray<FString>& NewOrder, FOnTheatreGenAnimEditDone OnDone = {});
 	THEATRE_API void SetDisplayName(UTheatreShots* Shot, const FString& TakePath, const FString& DisplayName, FOnTheatreGenAnimEditDone OnDone = {});
 
+	/**
+	 * The ONE open-transaction gate for Python writes, exported for the Blocking proposal layer (BA3b). Runs
+	 * Work(bWasDeferred) now when no transaction is open (GUndo == nullptr && !GIsTransacting), no bake runs and nothing is
+	 * queued ahead of it; otherwise queues it, FIFO with every GenAnim edit, for the core ticker. Same queue as the
+	 * GenAnim verbs, so a later submission never overtakes an earlier one. Game thread only. It does NOT refuse during a
+	 * bake - callers that must refuse (not wait) check IsLocked() first.
+	 */
+	THEATRE_API void RunOutsideTransaction(TFunction<void(bool /*bWasDeferred*/)> Work);
+
 	/** True while every GenAnim write must be refused: a bake is running (the whole editor is on fake time). */
 	THEATRE_API bool IsLocked(FString* OutWhy = nullptr);
 	/** Edits + undo restores waiting for a tick with no open transaction. The card shows "busy" while > 0. */

@@ -28,6 +28,7 @@
 #include "Modules/ModuleManager.h"
 #include "Settings/LevelEditorViewportSettings.h"
 #include "TheatreStatics.h"
+#include "TheatreSceneCamera.h"
 #include "HAL/PlatformTime.h"
 #include "ScopedTransaction.h"
 #include "UObject/UObjectGlobals.h"
@@ -1255,6 +1256,13 @@ bool FTheatreCameraConsoleModule::RecoverFromPendingResync(float)
 
 void FTheatreCameraConsoleModule::OpenConsoleForCamera(const FString& PrimPath)
 {
+	// The scene camera cam_<scope> (and its cameras scope) is baked by Theatre alone: nothing may open the
+	// console on it, since the console pilots the actor and its gamepad context moves it.
+	if (TheatreSceneCamera::RefuseProtectedPrimPath(PrimPath, TEXT("open the Camera Console")))
+	{
+		return;
+	}
+
 	AActor* CameraActor = ResolveActorForPrimPath(PrimPath);
 	if (!CameraActor)
 	{

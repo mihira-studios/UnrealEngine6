@@ -23,6 +23,7 @@
 #include "TheatreStageSettings.h"
 #include "TheatreStatics.h"
 #include "TimelineObjects/TheatreGenAnimTake.h"
+#include "TimelineObjects/TheatreRouteTake.h"
 #include "USDStageModule.h"
 #include "UsdWrappers/UsdPrim.h"
 
@@ -58,16 +59,36 @@ const TArray<TObjectPtr<UTheatreTakeBase>>* UTheatreShots::FindTakesForCamera(co
 	return CameraTakesMap.Find(CameraPrim);
 }
 
+TArray<UTheatreRouteTake*> UTheatreShots::GetRouteTakesForPrim(const FString& Prim) const
+{
+	TArray<UTheatreRouteTake*> Out;
+	for (const TPair<FGuid, TObjectPtr<UTheatreRouteTake>>& Pair : RouteTakes)
+	{
+		if (Pair.Value && Pair.Value->GetRoutePrimPath() == Prim)
+		{
+			Out.Add(Pair.Value);
+		}
+	}
+	Out.Sort([](const UTheatreRouteTake& A, const UTheatreRouteTake& B)
+	{
+		const int32 ByName = A.GetDisplayName().Compare(B.GetDisplayName());
+		return ByName != 0 ? ByName < 0 : A.GetTakePath() < B.GetTakePath();
+	});
+	return Out;
+}
+
 void UTheatreShots::PostLoad()
 {
 	Super::PostLoad();
 	GenAnimTakes.Reset();
+	RouteTakes.Reset();
 }
 
 void UTheatreShots::PostDuplicate(bool bDuplicateForPIE)
 {
 	Super::PostDuplicate(bDuplicateForPIE);
 	GenAnimTakes.Reset();
+	RouteTakes.Reset();
 }
 
 void UTheatreShots::OnShotLoad()
@@ -89,11 +110,15 @@ void UTheatreShots::OnShotLoad()
 	// GenAnimTake entries (D16(14): USD wins). Must run AFTER SetUsdStageActor above -- it needs the
 	// stage actor to bind the notice.
 	TheatreGenAnim::OnShotLoaded(this);
+
+	// doc 75 C1: the Route take projection (querylib.get_shot_direction), same lifecycle as GenAnim's above.
+	TheatreRoute::OnShotLoaded(this);
 }
 
 void UTheatreShots::OnShotUnload()
 {
 	TheatreGenAnim::OnShotUnloaded(this);
+	TheatreRoute::OnShotUnloaded(this);
 }
 
 void UTheatreShots::FixUpDegenerateCameraFocusDistances()

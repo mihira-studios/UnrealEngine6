@@ -3,6 +3,7 @@
 #include "TimelineObjects/TheatreGenAnimTake.h"
 
 #include "Actors/TheatreCharacterProxy.h"
+#include "Blocking/TheatreCharacterActivation.h"
 #include "Blocking/TheatreGenAnimBaker.h"
 #include "Blocking/TheatreGenAnimDispatch.h"
 #include "Blocking/TheatreGenAnimEdit.h"
@@ -430,6 +431,12 @@ void UTheatreGenAnimTake::ApplyPartialView(const TSharedPtr<FJsonObject>& ListEn
 	// prediction is simply invalidated rather than left holding a stale healthy-refresh result.
 	Prediction = FTheatreGenAnimPrediction();
 	FillBarSection(/*bIsFullView=*/false);
+}
+
+void UTheatreGenAnimTake::SetSolverDriftReason(const FString& InReason, bool bInBakeCodeChanged)
+{
+	SolverDriftReason = InReason;
+	bSolverDriftBakeCodeChanged = bInBakeCodeChanged;
 }
 
 void UTheatreGenAnimTake::SetSolverDriftDetected(bool bInDrift)
@@ -927,6 +934,9 @@ namespace TheatreGenAnim
 			// Only meaningful for a take Python reports FRESH with a recorded bake fingerprint; anything
 			// else (never baked, missing cache, stale, orphaned/shadowed/unreferenced) has nothing to
 			// compare against.
+			// 2026-10-13: the comparison is TheatreGenAnim::CompareSolverFingerprints - the ONE rule the Route projection and both
+			// bakers' BEGIN lines use too (same verdict as the old string compare: non-empty and different), plus its reason.
+			TakeObj->SetSolverDriftReason(FString(), false);
 			if (bHydrateFull && TakeObj->GetGenAnimState() == ETheatreGenAnimTakeState::Fresh
 				&& TakeObj->HasBakeRecord() && !TakeObj->GetBakeSolverFingerprint().IsEmpty())
 			{
@@ -935,10 +945,11 @@ namespace TheatreGenAnim
 					CurrentSolverFingerprint = TheatreGenAnim::ComputeSolverFingerprint();
 					bHaveCurrentSolverFingerprint = true;
 				}
-				const bool bDrift = TakeObj->GetBakeSolverFingerprint() != CurrentSolverFingerprint;
-				TakeObj->SetSolverDriftDetected(bDrift);
-				if (bDrift)
+				const TheatreGenAnim::FSolverDrift Drift = TheatreGenAnim::CompareSolverFingerprints(TakeObj->GetBakeSolverFingerprint(), CurrentSolverFingerprint);
+				TakeObj->SetSolverDriftDetected(Drift.bDrift);
+				if (Drift.bDrift)
 				{
+					TakeObj->SetSolverDriftReason(Drift.Reason, Drift.bBakeCodeChanged); // printed by Theatre.GenAnim.Take.List
 					++NumDrifted;
 				}
 			}
@@ -1043,80 +1054,27 @@ namespace TheatreGenAnim
 			return false;
 		}
 
-		// ---- Every check BEFORE anything is unloaded: the OD8 deactivation below really unloads the previous
-		// take from USD, so a refusal after it left the character with no animation at all.
-		// The take view reports the cache anchored to the genanim file (absolute). A relative path here would be
-		// resolved against the editor's CWD (Engine/Binaries/Win64) and authored as a broken lay payload - which is
-		// exactly what the first real bake did (2026-09-26). Refuse instead of guessing an anchor.
-		if (FPaths::IsRelative(CachePath))
-		{
-			OutError = FString::Printf(TEXT("ActivateTake: %s's bake cache path is relative (%s) - refusing to resolve it against the working directory"),
-				*TakePrimPath, *CachePath);
-			return false;
-		}
-		if (!FPaths::FileExists(CachePath))
-		{
-			OutError = FString::Printf(TEXT("ActivateTake: %s's bake cache %s does not exist"), *TakePrimPath, *CachePath);
-			return false;
-		}
-		const FString LayoutLayerPath = Shot->GetShotLayoutLayerPath();
-		if (LayoutLayerPath.IsEmpty())
-		{
-			OutError = FString::Printf(TEXT("ActivateTake: %s has no layout (lay) layer to author the payload into"), *Shot->ShotName.ToString());
-			return false;
-		}
-
-		// OD8: deactivate a conflicting active take on the same character prim. Structurally this can only ever be
-		// a non-GenAnim take (GetActiveTakeForPrim only ever sees ActorTakesMap/CameraTakesMap, which GenAnimTakes
-		// are never added to). Remembered so a failure below can put it back.
-		UTheatreTakeBase* DeactivatedPrior = nullptr;
-		if (UTheatreTakeBase* ActivePrior = Shot->GetActiveTakeForPrim(CharacterPrimPath))
-		{
-			if (ActivePrior->IsTakeActive())
+		// Everything from here (artifact checks, OD8, payload swap, rollback) is the take-agnostic core, moved to
+		// TheatreCharacterActivation (doc 81 C2a) unchanged; the gates above stay GenAnim's own.
+		const bool bActivated = TheatreCharacterActivation::ActivateArtifact(Shot, TakePrimPath, CharacterPrimPath, CachePath,
+			[Shot, &TakePrimPath](FString& OutFailure) -> bool
 			{
-				ActivePrior->SetTakeActiveState(false);
-				Shot->MarkPackageDirty();
-				DeactivatedPrior = ActivePrior;
-			}
-		}
-
-		const FString LoadResult = UTheatreStatics::AddAnimationToLayer(LayoutLayerPath, CharacterPrimPath, CachePath, static_cast<float>(Shot->ShotStartFrame.Value));
-		FString Failure;
-		if (!LoadResult.Equals(TEXT("true"), ESearchCase::IgnoreCase))
-		{
-			// load_skel_anim_to_layer returns True or raises; theatre_dispatch json.dumps a bool, so it arrives as
-			// "true" (repr-unwrapped by AddAnimationToLayer) - compared case-insensitively to be safe either way.
-			Failure = FString::Printf(TEXT("load_skel_anim_to_layer did not succeed (returned '%s')"), *LoadResult);
-		}
-		else if (!RefreshProjectionInternal(Shot, TEXT("explicit")))
-		{
-			Failure = TEXT("the post-activation refresh failed, so the result cannot be confirmed");
-		}
-		else
-		{
-			UTheatreGenAnimTake* Refreshed = FindGenAnimTakeByPath(Shot, TakePrimPath);
-			if (!Refreshed || !Refreshed->IsTakeActive())
-			{
-				Failure = TEXT("it does not report active after RefreshProjection");
-			}
-		}
-
-		if (!Failure.IsEmpty())
-		{
-			// Put the character back the way it was: drop whatever this call authored, then re-activate the take
-			// OD8 unloaded, rather than leave it with no animation behind an error message.
-			UTheatreStatics::UnloadAnimationFromLayer(LayoutLayerPath, CharacterPrimPath);
-			if (DeactivatedPrior)
-			{
-				DeactivatedPrior->SetTakeActiveState(true);
-				Shot->MarkPackageDirty();
-			}
-			RefreshProjectionInternal(Shot, TEXT("explicit"));
-			OutError = FString::Printf(TEXT("ActivateTake: activating %s failed: %s%s"), *TakePrimPath, *Failure,
-				DeactivatedPrior ? TEXT(" - the previously active take was restored") : TEXT(""));
-			return false;
-		}
-		return true;
+				if (!RefreshProjectionInternal(Shot, TEXT("explicit")))
+				{
+					OutFailure = TEXT("the post-activation refresh failed, so the result cannot be confirmed");
+					return false;
+				}
+				UTheatreGenAnimTake* Refreshed = FindGenAnimTakeByPath(Shot, TakePrimPath);
+				if (!Refreshed || !Refreshed->IsTakeActive())
+				{
+					OutFailure = TEXT("it does not report active after RefreshProjection");
+					return false;
+				}
+				return true;
+			},
+			[Shot]() { RefreshProjectionInternal(Shot, TEXT("explicit")); },
+			OutError);
+		return bActivated;
 	}
 
 
@@ -1315,6 +1273,10 @@ namespace TheatreGenAnimTakeConsole
 				*T->GetTakePath(), *Pair.Key.ToString(), *T->GetParentPrimPath(), T->GetMarks().Num(),
 				*GenAnimStateToString(T->GetGenAnimState()), T->IsTakeActive() ? 1 : 0,
 				*T->GetBakeCachePath(), *T->GetBakeSolverFingerprint(), T->IsLayoutVersionMismatch() ? 1 : 0);
+			if (T->GetGenAnimState() == ETheatreGenAnimTakeState::SolverDrift)
+			{
+				UE_LOG(LogTheatreGenAnimTake, Log, TEXT("      %s"), *T->GetSolverDriftReason());
+			}
 		}
 	}
 

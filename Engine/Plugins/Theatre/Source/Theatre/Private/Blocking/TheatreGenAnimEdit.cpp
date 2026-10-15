@@ -557,6 +557,12 @@ namespace TheatreGenAnim::Edit
 		return GetPendingQueue().Num();
 	}
 
+	void RunOutsideTransaction(TFunction<void(bool)> Work)
+	{
+		check(IsInGameThread());
+		RunOrDefer(MoveTemp(Work));
+	}
+
 	void CreateTake(UTheatreShots* Shot, const FString& CharacterPrimPath, const FString& DisplayName, FOnTheatreGenAnimEditDone OnDone)
 	{
 		check(IsInGameThread());

@@ -2,6 +2,8 @@
 
 #include "TheatreGenAnimPathComponent.h"
 
+#include "Blocking/TheatreMarkStyle.h"
+
 #include "PrimitiveSceneProxy.h"
 #include "SceneManagement.h"
 #include "Engine/Engine.h"
@@ -14,21 +16,9 @@
 namespace
 {
 	constexpr uint8 PathDepthPriority = SDPG_Foreground;
-	constexpr float SolidLineThickness = 3.f;
-	constexpr float TemplatedLineThickness = 2.f;
-	constexpr float ProximityLineThickness = 2.5f;
 
-	/** Dash / gap length in UE cm for Templated and Ghost styles. */
-	constexpr float DashLengthCm = 40.f;
-	constexpr float GapLengthCm = 25.f;
-
-	const FLinearColor TemplatedColour = FLinearColor(FColor::FromHex(TEXT("#C9CDD6")));
-	const FLinearColor ProximityColour = FLinearColor(FColor::FromHex(TEXT("#FF6B6B")));
-	const FLinearColor SelectedMarkOutline = FLinearColor::White;
-
-	/** Number of segments used to approximate a mark's ground-disc ring. */
-	constexpr int32 DiscSegments = 20;
-
+	// Every number and colour of the look lives in TheatreMarkStyle.h, shared with choreoGRAPH's route / proposal drawing.
+	// This file only supplies the PDI "emit one line" callable.
 	void DrawPolylineStyled(FPrimitiveDrawInterface* PDI, const TArray<FVector>& Polyline,
 		ETheatreGenAnimPathStyle Style, const FLinearColor& LineColour)
 	{
@@ -37,56 +27,23 @@ namespace
 			return;
 		}
 
+		auto Emit = [PDI](const FVector& A, const FVector& B, const FLinearColor& Colour, float Thickness)
+		{
+			PDI->DrawLine(A, B, Colour, PathDepthPriority, Thickness);
+		};
+
 		switch (Style)
 		{
 		case ETheatreGenAnimPathStyle::Solid:
-			for (int32 i = 0; i + 1 < Polyline.Num(); ++i)
-			{
-				PDI->DrawLine(Polyline[i], Polyline[i + 1], LineColour, PathDepthPriority, SolidLineThickness);
-			}
+			TheatreMarkStyle::EmitSolidPolyline(Polyline, LineColour, Emit);
 			break;
 
 		case ETheatreGenAnimPathStyle::Templated:
+			TheatreMarkStyle::EmitDashedPolyline(Polyline, TheatreMarkStyle::TemplatedColour, Emit);
+			break;
+
 		case ETheatreGenAnimPathStyle::Ghost:
-			{
-				// Manual dash/gap stipple: walk the polyline by arc length and alternate visible/blank
-				// runs, since FPrimitiveDrawInterface has no native dashed-line primitive.
-				const FLinearColor Colour = (Style == ETheatreGenAnimPathStyle::Templated)
-					? TemplatedColour
-					: LineColour.CopyWithNewOpacity(LineColour.A * 0.55f);
-
-				bool bDrawing = true;
-				float Remaining = DashLengthCm;
-				for (int32 i = 0; i + 1 < Polyline.Num(); ++i)
-				{
-					FVector Segment = Polyline[i + 1] - Polyline[i];
-					float SegmentLength = Segment.Size();
-					if (SegmentLength <= KINDA_SMALL_NUMBER)
-					{
-						continue;
-					}
-					const FVector Direction = Segment / SegmentLength;
-					FVector Cursor = Polyline[i];
-
-					while (SegmentLength > KINDA_SMALL_NUMBER)
-					{
-						const float Step = FMath::Min(Remaining, SegmentLength);
-						const FVector Next = Cursor + Direction * Step;
-						if (bDrawing)
-						{
-							PDI->DrawLine(Cursor, Next, Colour, PathDepthPriority, TemplatedLineThickness);
-						}
-						Cursor = Next;
-						SegmentLength -= Step;
-						Remaining -= Step;
-						if (Remaining <= KINDA_SMALL_NUMBER)
-						{
-							bDrawing = !bDrawing;
-							Remaining = bDrawing ? DashLengthCm : GapLengthCm;
-						}
-					}
-				}
-			}
+			TheatreMarkStyle::EmitDashedPolyline(Polyline, TheatreMarkStyle::GhostDashColour(LineColour), Emit);
 			break;
 
 		case ETheatreGenAnimPathStyle::MarksOnly:
@@ -98,30 +55,11 @@ namespace
 
 	void DrawMarkDisc(FPrimitiveDrawInterface* PDI, const FTheatreGenAnimPathMark& Mark, float Radius)
 	{
-		// A flat ring on the ground plane (Z held constant at the mark's own height), readable from
-		// any camera angle without needing a mesh - mirrors the knot-cross approach in
-		// TheatreWaypointPathComponent but as a circle, matching the mock's mark discs (F-7).
-		FVector Prev = Mark.Location + FVector(Radius, 0.f, 0.f);
-		for (int32 i = 1; i <= DiscSegments; ++i)
-		{
-			const float Angle = (2.f * PI) * (static_cast<float>(i) / DiscSegments);
-			const FVector Next = Mark.Location + FVector(Radius * FMath::Cos(Angle), Radius * FMath::Sin(Angle), 0.f);
-			PDI->DrawLine(Prev, Next, Mark.Colour, PathDepthPriority, 2.f);
-			Prev = Next;
-		}
-
-		if (Mark.bSelected)
-		{
-			const float OutlineRadius = Radius * 1.25f;
-			FVector PrevOutline = Mark.Location + FVector(OutlineRadius, 0.f, 0.f);
-			for (int32 i = 1; i <= DiscSegments; ++i)
+		TheatreMarkStyle::EmitMarkDisc(Mark.Location, Mark.Colour, Mark.bSelected, Radius,
+			[PDI](const FVector& A, const FVector& B, const FLinearColor& Colour, float Thickness)
 			{
-				const float Angle = (2.f * PI) * (static_cast<float>(i) / DiscSegments);
-				const FVector NextOutline = Mark.Location + FVector(OutlineRadius * FMath::Cos(Angle), OutlineRadius * FMath::Sin(Angle), 0.f);
-				PDI->DrawLine(PrevOutline, NextOutline, SelectedMarkOutline, PathDepthPriority, 1.5f);
-				PrevOutline = NextOutline;
-			}
-		}
+				PDI->DrawLine(A, B, Colour, PathDepthPriority, Thickness);
+			});
 	}
 }
 
@@ -175,7 +113,7 @@ public:
 
 			for (const FTheatreGenAnimProximityLine& Line : ProximityLines)
 			{
-				PDI->DrawLine(Line.PointA, Line.PointB, ProximityColour, PathDepthPriority, ProximityLineThickness);
+				PDI->DrawLine(Line.PointA, Line.PointB, TheatreMarkStyle::ProximityColour, PathDepthPriority, TheatreMarkStyle::ProximityLineThickness);
 			}
 		}
 	}

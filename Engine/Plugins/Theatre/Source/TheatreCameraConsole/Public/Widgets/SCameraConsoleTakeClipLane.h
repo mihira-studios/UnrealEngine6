@@ -12,11 +12,15 @@
 
 #include "CoreMinimal.h"
 #include "Widgets/SLeafWidget.h"
+#include "Misc/FrameNumber.h"
+#include "Math/Range.h"
+#include "Misc/Optional.h"
+#include "Widgets/TheatreTimelineBarTypes.h"
 
 class UTheatreTakeBase;
 class UTheatreTimeline;
 
-class SCameraConsoleTakeClipLane : public SLeafWidget
+class THEATRECAMERACONSOLE_API SCameraConsoleTakeClipLane : public SLeafWidget
 {
 public:
 	SLATE_BEGIN_ARGS(SCameraConsoleTakeClipLane) {}
@@ -24,6 +28,12 @@ public:
 		 *  shot, not by this widget. Nothing is drawn while unset/stale or the take has no sections
 		 *  yet (a just-added, not-yet-recorded take). */
 		SLATE_ATTRIBUTE(TWeakObjectPtr<UTheatreTakeBase>, Take)
+		/** Moment/beat/wait spans drawn over the lane (Blocking). Unset (default) = none. Painted even
+		 *  when Take is unset or has no sections. */
+		SLATE_ATTRIBUTE(TArray<FTheatreTimelineBarDecoration>, Decorations)
+		/** Same meaning as SCameraTimelineScrubLane::PrePostRoll: hatches the roll outside the shot
+		 *  range. Unset (default) = no hatch. */
+		SLATE_ATTRIBUTE(TOptional<TRange<FFrameNumber>>, PrePostRoll)
 	SLATE_END_ARGS()
 
 	void Construct(const FArguments& InArgs);
@@ -36,4 +46,6 @@ private:
 	static UTheatreTimeline* GetTimeline();
 
 	TAttribute<TWeakObjectPtr<UTheatreTakeBase>> Take;
+	TAttribute<TArray<FTheatreTimelineBarDecoration>> Decorations;
+	TAttribute<TOptional<TRange<FFrameNumber>>> PrePostRoll;
 };

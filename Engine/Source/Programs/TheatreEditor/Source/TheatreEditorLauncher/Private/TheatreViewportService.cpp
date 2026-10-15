@@ -7,6 +7,8 @@
 #include "TheatreViewportClient.h"
 
 #include "CollisionQueryParams.h"
+#include "Engine/HitResult.h"
+#include "Engine/World.h"
 #include "Editor/ObjectPositioning.h"
 #include "EditorViewportClient.h"
 #include "SceneView.h"
@@ -337,4 +339,68 @@ bool FTheatreViewportService::GetDropWorldLocation(const FVector2D& ScreenSpaceP
 
 	OutWorldLocation = TraceResult.Location;
 	return true;
+}
+
+bool FTheatreViewportService::PickSurface(const FVector2D& ScreenSpacePosition, FHitResult& OutHit) const
+{
+	// Deliberately a sibling of GetDropWorldLocation, not a change to it (doc 75 §7a OQ5, option A): its three
+	// callers keep the forgiving default-plane behaviour, while this one refuses to invent a surface. The
+	// deprojection below mirrors GetDropWorldLocation exactly; keep the two in step.
+	OutHit = FHitResult();
+
+	TSharedPtr<STheatreViewport> Pinned = Viewport.Pin();
+	if (!Pinned.IsValid())
+	{
+		return false;
+	}
+	TSharedPtr<FTheatreViewportClient> Client = Pinned->GetTheatreViewportClient();
+	if (!Client.IsValid() || Client->Viewport == nullptr)
+	{
+		return false;
+	}
+	UWorld* World = Client->GetWorld();
+	if (!World)
+	{
+		return false;
+	}
+
+	const FGeometry& Geometry = Pinned->GetCachedGeometry();
+	FIntPoint ViewportOrigin, ViewportSize;
+	Client->GetViewportDimensions(ViewportOrigin, ViewportSize);
+
+	const FVector2D LocalF = FVector2D(Geometry.AbsoluteToLocal(ScreenSpacePosition)) * Geometry.Scale;
+	const int32 LocalX = FMath::FloorToInt(LocalF.X) - ViewportOrigin.X;
+	const int32 LocalY = FMath::FloorToInt(LocalF.Y) - ViewportOrigin.Y;
+
+	if (LocalX < 0 || LocalY < 0 || LocalX > ViewportSize.X || LocalY > ViewportSize.Y)
+	{
+		return false;
+	}
+
+	FSceneViewFamilyContext ViewFamily(FSceneViewFamily::ConstructionValues(
+		Client->Viewport,
+		Client->GetScene(),
+		Client->EngineShowFlags)
+		.SetRealtimeUpdate(Client->IsRealtime()));
+
+	FSceneView* View = Client->CalcSceneView(&ViewFamily);
+	if (!View)
+	{
+		return false;
+	}
+
+	const FViewportCursorLocation Cursor(View, Client.Get(), LocalX, LocalY);
+	const FVector RayStart = Cursor.GetOrigin();
+	const FVector RayEnd = RayStart + Cursor.GetDirection() * HALF_WORLD_MAX;
+
+	// Visibility CHANNEL trace (not an object-type trace), so components that opt out via channel responses (e.g.
+	// GenAnim mark handles, which are ECR_Ignore on all channels) are never picked as a surface; see the S0-D finding
+	// on object-type traces. Complex collision, matching GetDropWorldLocation and the USD-imported meshes.
+	FCollisionQueryParams Params(SCENE_QUERY_STAT(TheatrePickSurface), /*bTraceComplex*/ true);
+	if (!World->LineTraceSingleByChannel(OutHit, RayStart, RayEnd, ECC_Visibility, Params))
+	{
+		OutHit = FHitResult();
+		return false;
+	}
+	return OutHit.bBlockingHit;
 }

@@ -140,7 +140,25 @@ void SCameraConsoleViewfinder::Construct(const FArguments& InArgs)
 			.Visibility(this, &SCameraConsoleViewfinder::GetTimelineBarVisibility)
 			.OnRecordClicked(this, &SCameraConsoleViewfinder::OnRecordClicked)
 			.bIsRecording(this, &SCameraConsoleViewfinder::IsRecordingNow)
-			.CameraPrimPath_Lambda([this]() { return CameraPrimPath; })
+			.CrumbPrimPath_Lambda([this]() { return CameraPrimPath; })
+			// Doc 66 §9A.4 seam, passing exactly today's behaviour: one row for the bound camera
+			// (label empty = the bar derives "[camera]/[take]" itself), Controller take, camera
+			// transport lock, no pre/post-roll, Save enabled. Rows/PrePostRoll are consumed in U1b.
+			.Rows_Lambda([this]()
+			{
+				FTheatreTimelineBarRow Row;
+				Row.PrimPath = CameraPrimPath;
+				Row.bSelected = true;
+				return TArray<FTheatreTimelineBarRow>{ MoveTemp(Row) };
+			})
+			.AddTakeClass(UTheatreCameraTake::StaticClass())
+			.bIsCamera(true)
+			.bTransportLocked_Lambda([]()
+			{
+				return UTheatreCameraTake::bIsRecording() || UTheatreCameraTake::bIsCountingDown()
+					|| UTheatreVCamTake::IsRecording() || UTheatreVCamTake::IsCountingDown();
+			})
+			.SaveEnabled(true)
 		]
 		// Bottom control stack: left pill (Body&Sensor/Aspect/Guides sheet openers + safe-area/
 		// letterbox/HUD toggles) + right-side Lens/Mode/Direction/Shot pills. No Record button of

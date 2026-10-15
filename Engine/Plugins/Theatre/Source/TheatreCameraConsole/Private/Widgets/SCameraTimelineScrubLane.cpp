@@ -8,6 +8,7 @@
 #include "Framework/Application/SlateApplication.h"
 #include "Rendering/DrawElements.h"
 #include "Systems/TheatreTimeline.h"
+#include "Widgets/TheatreTimelineBarPaint.h"
 
 namespace
 {
@@ -61,6 +62,7 @@ namespace
 
 void SCameraTimelineScrubLane::Construct(const FArguments& InArgs)
 {
+	PrePostRoll = InArgs._PrePostRoll;
 	Clipping = EWidgetClipping::ClipToBounds;
 }
 
@@ -100,6 +102,10 @@ int32 SCameraTimelineScrubLane::OnPaint(const FPaintArgs& Args, const FGeometry&
 	{
 		return static_cast<float>((Frame - ViewMin).Value) * PixelsPerFrame;
 	};
+
+	// Pre/post-roll hatch (Blocking only; no-op while PrePostRoll is unset). Under everything else.
+	TheatreTimelineBarPaint::PaintPrePostRollHatch(OutDrawElements, AllottedGeometry, LayerId, DrawEffects,
+		PrePostRoll.Get(TOptional<TRange<FFrameNumber>>()), ViewMin, PixelsPerFrame, TSS->GetStartFrame(), TSS->GetEndFrame());
 
 	// Playback start/end markers -- plain coloured lines through the ruler's full height, tinted
 	// with the same tokens the real ruler's brushes use (Theatre.Colours.PlaybackStart/End); the
@@ -216,10 +222,41 @@ void SCameraTimelineScrubLane::ScrubToLocalX(const FGeometry& MyGeometry, float 
 	TSS->SetCurrentTime(FFrameNumber(NewFrameValue));
 }
 
+bool SCameraTimelineScrubLane::IsOutsideShotWhileRollShown(const FGeometry& MyGeometry, float LocalX) const
+{
+	if (!PrePostRoll.Get(TOptional<TRange<FFrameNumber>>()).IsSet())
+	{
+		return false;
+	}
+	const UTheatreTimeline* TSS = GetTimeline();
+	if (!TSS)
+	{
+		return false;
+	}
+	const TRange<FFrameNumber> ViewRange = TSS->GetViewRange();
+	const FFrameNumber ViewMin = ViewRange.GetLowerBoundValue();
+	const float ViewSpanFrames = static_cast<float>((ViewRange.GetUpperBoundValue() - ViewMin).Value);
+	const float Width = MyGeometry.GetLocalSize().X;
+	if (ViewSpanFrames <= 0.f || Width <= 0.f)
+	{
+		return false;
+	}
+	// Same cursor-to-frame mapping as ScrubToLocalX, minus the clamp to the playback range.
+	const int32 RawFrame = ViewMin.Value + FMath::RoundToInt(FMath::Clamp(LocalX / Width, 0.f, 1.f) * ViewSpanFrames);
+	return RawFrame < TSS->GetStartFrame().Value || RawFrame > TSS->GetEndFrame().Value;
+}
+
 FReply SCameraTimelineScrubLane::OnMouseButtonDown(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent)
 {
 	if (MouseEvent.GetEffectingButton() == EKeys::LeftMouseButton)
 	{
+		// Pre/post-roll is display-only: a press in the hatch (or any frame outside the shot) is
+		// swallowed -- no capture, no drag, playhead unmoved. A drag that started inside the shot and
+		// wanders out is still clamped by ScrubToLocalX, as today.
+		if (IsOutsideShotWhileRollShown(MyGeometry, MyGeometry.AbsoluteToLocal(MouseEvent.GetScreenSpacePosition()).X))
+		{
+			return FReply::Handled();
+		}
 		bDragging = true;
 		ScrubToLocalX(MyGeometry, MyGeometry.AbsoluteToLocal(MouseEvent.GetScreenSpacePosition()).X, /*bIsScrubbing*/ true);
 		// See SCameraScrubStrip::OnMouseButtonDown's comment -- without this, Slate's own mouse-down
