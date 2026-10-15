@@ -1,5 +1,25 @@
 # CHECKPOINT 2026-10-14 (night) — RESUME HERE
 
+## UPDATE 2026-10-15 (morning) — BETA FROZEN, deploying
+- Shipped from `Theatre-3.3.0` @ `4d49afe` (PR #121 = TTR-561-Advanced-Animation merged in). Lead handles git. (A first build was
+  made from Theatre-3.3.0 BEFORE the merge - no Route tests found; resolved by the PR merge + pull. Lesson: check the branch has
+  the work - `Theatre.Route` tests present, no Foley ensure at start - before running the list.)
+- Verified on the frozen build: automation 134 pass / 0 fail; GenAnim gate a0384c7a byte-identical; x5 mantle + vault OVERALL PASS
+  (unchanged timings); rb_playback_check PASS; HurdleClipFacts: planner lands the hurdle 158.2 cm past the front ledge (was 123.7);
+  vault walk-on CARRIES 177.5 cm/s (exit 385 -> legs 200 -> stop ramp for m003); Foley startup ensure gone.
+- NOT run before the freeze (lead: "this is good enough"): x5_rb_identical with the forced reference
+  (`py ".../x5_rb_identical.py" bake-20261014-135046.csv`); the course on the buttons with the route-baker/9 batch; the main chat
+  after the chat refactor; the tray chat; any choreoGRAPH agent conversation on this build.
+- Beta docs: `.crew/RELEASE-NOTES-beta-2026-10-15.md` (UNTESTED table), `.crew/BETA-2026-10-15.md` (cut + revert folders),
+  `.crew/AGENT-PROMPTS-beta-2026-10-15.md` (prompts for users, tagged tested / untested / plans-only).
+- Also landed after the night checkpoint: GenAnim-style marks (shared `TheatreMarkStyle.h`), review fixes (stop-ramp cap on the
+  carried speed, kept-run-clip re-check, ease-up caps only the buried depth, chat sends keep the text/questions when no shot is open),
+  media-panel click diag logs removed (3.3.0's mouse-enter/leave/tick diag logs remain), Foley tags -> `Config/Tags/TheatreFoley.ini`.
+- Branding submodule pointer IS committed (160000); fresh clone: `git clone --recurse-submodules`, then Setup.bat.
+- After the beta: collect beta feedback against the UNTESTED table; then grouped solves (DIRECTED) - punches/kicks: contact
+  analysis of the paired takedown clips into a data file (lead's notifies as overrides), one-day spike first. Run-up acceleration
+  for jumps still queued.
+
 Supersedes CHECKPOINT-2026-10-13-traversals-jumps.md (its top UPDATE blocks are today's history). Nothing committed (no git
 unless the lead asks). The lead builds and runs everything; agents never build. CLAUDE.md carries every ruling below.
 

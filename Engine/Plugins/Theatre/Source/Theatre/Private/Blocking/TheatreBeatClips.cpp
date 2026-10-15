@@ -254,20 +254,20 @@ namespace TheatreBeatClips
 		F.bDynamicMontage = bDynamic;
 		F.LengthSeconds = Montage->GetPlayLength();
 		F.RateScale = Montage->RateScale;
-		const double Rate = FMath::Abs(F.RateScale);
-		if (F.LengthSeconds <= 0.0 || Rate < UE_KINDA_SMALL_NUMBER)
+		const double TBC = FMath::Abs(F.RateScale);
+		if (F.LengthSeconds <= 0.0 || TBC < UE_KINDA_SMALL_NUMBER)
 		{
 			OutError = FString::Printf(TEXT("%s has play length %.4f s and rate scale %.3f - nothing to play"), *F.ObjectPath, F.LengthSeconds, F.RateScale);
 			OutMontage.Reset();
 			return false;
 		}
-		F.PlaySeconds = F.LengthSeconds / Rate;
+		F.PlaySeconds = F.LengthSeconds / TBC;
 		F.BlendInSeconds = Montage->BlendIn.GetBlendTime();
 		F.BlendOutSeconds = Montage->BlendOut.GetBlendTime();
 		F.bAutoBlendOut = Montage->bEnableAutoBlendOut;
 		// FAnimMontageInstance's auto blend-out trigger: BlendOutTriggerTime if >= 0, else the blend-out time (the montage spike's rule).
 		const double Lead = F.bAutoBlendOut ? (Montage->BlendOutTriggerTime >= 0.0f ? Montage->BlendOutTriggerTime : F.BlendOutSeconds) : 0.0;
-		F.AutoBlendOutStartSeconds = FMath::Max(0.0, F.LengthSeconds - Lead) / Rate;
+		F.AutoBlendOutStartSeconds = FMath::Max(0.0, F.LengthSeconds - Lead) / TBC;
 		F.bSourceRootMotionFlag = Anim->HasRootMotion();
 		F.NumSourceNotifies = Anim->Notifies.Num();
 
