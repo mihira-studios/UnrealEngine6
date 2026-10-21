@@ -467,6 +467,33 @@ namespace
 	}
 }
 
+namespace
+{
+	/** See FTheatreViewportClient::SetCameraBodiesVisible. Set Design (the startup mode) shows them. */
+	bool GTheatreCameraBodiesVisible = true;
+}
+
+void FTheatreViewportClient::SetCameraBodiesVisible(bool bVisible)
+{
+	GTheatreCameraBodiesVisible = bVisible;
+}
+
+void FTheatreViewportClient::Draw(FViewport* InViewport, FCanvas* Canvas)
+{
+	// Forced at draw time, not stored into EngineShowFlags: FEditorViewportClient::SetGameView swaps whole show-flag
+	// sets in and out (EngineShowFlags <-> LastEngineShowFlags), so a value set once is lost on the next Game View
+	// toggle - e.g. the Camera Console turning Game View off on exit while the view is still through a camera. Draw
+	// also renders the hit proxies, so a hidden body cannot be clicked either.
+	if (GTheatreCameraBodiesVisible || !EngineShowFlags.Cameras)
+	{
+		FEditorViewportClient::Draw(InViewport, Canvas);
+		return;
+	}
+	EngineShowFlags.SetCameras(false);
+	FEditorViewportClient::Draw(InViewport, Canvas);
+	EngineShowFlags.SetCameras(true);
+}
+
 void FTheatreViewportClient::SetPilotActor(AActor* InActor)
 {
 	// A null target means "stop piloting", not "pilot nothing": route to the clean teardown so the

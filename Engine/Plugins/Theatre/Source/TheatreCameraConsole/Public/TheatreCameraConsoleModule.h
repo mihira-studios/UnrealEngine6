@@ -275,6 +275,20 @@ private:
 	FDelegateHandle PreSaveStageHandle;
 	bool TickCameraWriteBacks(float DeltaTime);
 
+	/** Saving console changes as they happen (CameraConsolePersistence.h): the lens to the camera prim, per-camera
+	 *  console settings to the camera in master, operator preferences to the user's editor settings. Diffs every
+	 *  console state against what was last saved and writes after a short idle; never while recording. */
+	bool TickConsolePersistence(float DeltaTime);
+	/** Writes whatever TickConsolePersistence has pending now, skipping the idle wait (pre-save, console close). */
+	void FlushConsolePersistence();
+	void PersistConsoleState(bool bIgnoreIdle);
+	/** A freshly created state takes the user's operator preferences and the camera's stored console settings. */
+	void RestoreSavedSettings(const FString& PrimPath, FCameraConsoleState& State);
+	FTSTicker::FDelegateHandle PersistenceTickerHandle;
+	FDelegateHandle PreStageRecomposeHandle;
+	/** Operator preferences as last saved to (or loaded from) the user's editor settings. */
+	FString SavedOperatorSettingsJson;
+
 	/** UTheatreVCamTake::OnSessionStarted: seed a new VCam with this camera's framing, then keep it in
 	 *  step live (SyncVCamFraming on a ticker) for as long as the session lives. */
 	void ApplyConsoleFramingToVCam(AActor* VCamActor, const FString& CameraPrimPath);

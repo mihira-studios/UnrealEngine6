@@ -26,6 +26,7 @@
 #include "ITheatreViewportService.h"
 #include "TheatreStatics.h"
 #include "Blocking/TheatreGenAnimBaker.h"
+#include "TimelineObjects/TheatreVCamTake.h"
 #include "Misc/Paths.h"
 
 #include "CineCameraActor.h"
@@ -267,7 +268,7 @@ void UTheatreTimeline::SetStartFrame(FFrameNumber NewStartFrame)
 	{
 		CurrentScene->Modify();
 		CurrentScene->SetStartFrame(NewStartFrame);
-		SaveScene();
+		SaveScenePackage(); // per spin/drag tick: the scene asset only, never USD
 	}
 }
 
@@ -283,7 +284,7 @@ void UTheatreTimeline::SetEndFrame(FFrameNumber NewEndFrame)
 	{
 		CurrentScene->Modify();
 		CurrentScene->SetEndFrame(NewEndFrame);
-		SaveScene();
+		SaveScenePackage(); // per spin/drag tick: the scene asset only, never USD
 	}
 }
 
@@ -677,27 +678,33 @@ bool UTheatreTimeline::CreateScene(const FString& SceneAssetPath)
 	return bSaved;
 }
 
-void UTheatreTimeline::SaveScene()
+void UTheatreTimeline::SaveScenePackage()
 {
 	CurrentScene->MarkPackageDirty();
 	
 	TArray<UPackage*> PaksToSave;
 	PaksToSave.Add(CurrentScene->GetPackage());
 	UEditorLoadingAndSavingUtils::SavePackages(PaksToSave, false);
+}
+
+void UTheatreTimeline::SaveScene()
+{
+	SaveScenePackage();
 	
-	if (CurrentShot && CurrentUsdStage)
+	// The same USD save as the viewport toolbar's Save and autosave, in every mode (this used to save only inside a
+	// shot, and without flushing the Camera Console's pending lens/settings edits first).
+	AUsdStageActor* StageToSave = CurrentUsdStage;
+	if (!IsValid(StageToSave) && GEditor)
 	{
-		// CurrentUsdStage->GetUsdStage().GetEditTarget().Save();
-		TArray<UE::FSdfLayer> Layers = CurrentUsdStage->GetUsdStage().GetLayerStack();
-		
-		for (const UE::FSdfLayer& Layer : Layers)
+		for (TActorIterator<AUsdStageActor> It(GEditor->GetEditorWorldContext().World()); It; ++It)
 		{
-			if (Layer.IsDirty() && !Layer.IsAnonymous())
-			{
-				bool bSaved = Layer.Save();
-				UE_LOG(LogTemp, Log, TEXT("Saved Layer: %s | Success: %d"), *Layer.GetIdentifier(), bSaved);
-			}
+			StageToSave = *It;
+			break;
 		}
+	}
+	if (IsValid(StageToSave))
+	{
+		UTheatreStatics::SaveStage(StageToSave);
 	}
 }
 
@@ -824,7 +831,15 @@ TObjectPtr<UTheatreShots> UTheatreTimeline::CreateShot(const FName& ShotName, fl
 	}
 	EndFrame = NewTotal;
 	CurrentScene->SetEndFrame(NewTotal);
-	SaveScene();
+	// As before the full save existed: the USD layers too only when created from inside a shot.
+	if (CurrentShot)
+	{
+		SaveScene();
+	}
+	else
+	{
+		SaveScenePackage();
+	}
 
 	// Keep the scene clips file in sync whenever a new shot is added.
 	const FString SceneRootPath = CurrentUsdStage->RootLayer.FilePath;
@@ -1050,6 +1065,10 @@ bool UTheatreTimeline::UnloadShot()
 	CurrentShot = nullptr;
 	if (UnloadedShot)
 	{
+		if (!UnloadedShot->ActiveCamera.IsEmpty())
+		{
+			LastShotCameraPrim = UnloadedShot->ActiveCamera;
+		}
 		// Shot-scoped runtime (GenAnim notice subscription, take projection) goes with the shot - previously
 		// never called, so an exited shot kept refreshing from USD notices in scene view / set design.
 		UnloadedShot->OnShotUnload();
@@ -1237,6 +1256,79 @@ AActor* UTheatreTimeline::FindSceneCameraActor() const
 		return Cast<ACameraActor>(Comp->GetOwner());
 	}
 	return nullptr;
+}
+
+AActor* UTheatreTimeline::PilotLastShotCamera()
+{
+	AUsdStageActor* StageActor = IsValid(SceneStageActor) ? SceneStageActor.Get() : CurrentUsdStage;
+	if (!IsValid(StageActor) && GEditor)
+	{
+		for (TActorIterator<AUsdStageActor> It(GEditor->GetEditorWorldContext().World()); It; ++It)
+		{
+			StageActor = *It;
+			break;
+		}
+	}
+	if (!IsValid(StageActor))
+	{
+		return nullptr;
+	}
+
+	auto CameraActorAt = [StageActor](const FString& PrimPath) -> AActor*
+	{
+		USceneComponent* Comp = PrimPath.IsEmpty() ? nullptr : StageActor->GetGeneratedComponent(PrimPath);
+		return Comp ? Cast<ACameraActor>(Comp->GetOwner()) : nullptr;
+	};
+
+	FString PrimPath = LastShotCameraPrim;
+	AActor* CameraActor = CameraActorAt(PrimPath);
+	if (!CameraActor)
+	{
+		// No camera chosen yet (or it was deleted): the first camera of the scope, skipping cam_<scope> -- the scene
+		// camera, which only means something while the scene clips compose.
+		const FString SeqName = FPlatformMisc::GetEnvironmentVariable(TEXT("MVL_SCOPE"));
+		const UE::FUsdStage& Stage = StageActor->GetUsdStage();
+		if (Stage && !SeqName.IsEmpty())
+		{
+			const FString SceneCamPath = GetSceneCameraPrimPath(SeqName);
+			const UE::FUsdPrim Cameras = Stage.GetPrimAtPath(UE::FSdfPath(*FString::Printf(TEXT("/world/%s/cameras"), *SeqName)));
+			for (const UE::FUsdPrim& Child : Cameras ? Cameras.GetChildren() : TArray<UE::FUsdPrim>())
+			{
+				const FString ChildPath = Child.GetPrimPath().GetString();
+				if (ChildPath == SceneCamPath || !Child.IsActive())
+				{
+					continue;
+				}
+				// A camera slot may be the Camera prim itself or an Xform wrapping one; GetGeneratedComponent
+				// resolves either to the generated camera.
+				if (AActor* Found = CameraActorAt(ChildPath))
+				{
+					PrimPath = ChildPath;
+					CameraActor = Found;
+					break;
+				}
+			}
+		}
+	}
+	if (!CameraActor)
+	{
+		UE_LOG(LogTemp, Warning, TEXT("PilotLastShotCamera: no camera to put on the viewport."));
+		return nullptr;
+	}
+
+	// The scene-mode frame check re-pilots only when this is invalid, so it must not swap the camera back.
+	PossessedSceneCameraActor = CameraActor;
+	if (UTheatreVCamTake::IsSessionActive())
+	{
+		// An armed VCam holds the viewport; take it once the session ends (same rule as the timeline outliner).
+		UTheatreVCamTake::SetPilotAfterSession(CameraActor);
+	}
+	else
+	{
+		SwitchViewportToActor(CameraActor);
+	}
+	UE_LOG(LogTemp, Log, TEXT("PilotLastShotCamera: viewport on %s."), *PrimPath);
+	return CameraActor;
 }
 
 FString UTheatreTimeline::GetSceneCameraPrimPath(const FString& SeqName)
