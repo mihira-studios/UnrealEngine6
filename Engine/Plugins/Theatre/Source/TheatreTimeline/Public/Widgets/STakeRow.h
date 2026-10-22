@@ -144,6 +144,9 @@ protected:
 	/** Open the rename dialog for the shot; the rename is a scene-draft edit. */
 	void OnShotRenameRequested(UTheatreShots* Shot);
 
+	/** Split the shot at the playhead in the scene draft; a failure is reported as a toast. */
+	void OnShotSplitRequested(UTheatreShots* Shot);
+
 	/** Give the shot its new length; a failure is reported as a toast. */
 	void OnShotResized(UTheatreShots* Shot, int32 NewFrameCount);
 

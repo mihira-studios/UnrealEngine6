@@ -17,6 +17,8 @@ DECLARE_DELEGATE_TwoParams(FOnShotMoveRequested, UTheatreShots* /*Shot*/, int32 
 DECLARE_DELEGATE_OneParam(FOnShotDeleteRequested, UTheatreShots* /*Shot*/);
 DECLARE_DELEGATE_OneParam(FOnShotDuplicateRequested, UTheatreShots* /*Shot*/);
 DECLARE_DELEGATE_OneParam(FOnShotRenameRequested, UTheatreShots* /*Shot*/);
+/** Split the shot at the timeline's playhead. */
+DECLARE_DELEGATE_OneParam(FOnShotSplitRequested, UTheatreShots* /*Shot*/);
 /** The shot block's end edge was dragged and released: the shot's new length in frames. */
 DECLARE_DELEGATE_TwoParams(FOnShotResized, UTheatreShots* /*Shot*/, int32 /*NewFrameCount*/);
 
@@ -40,6 +42,7 @@ public:
 		SLATE_EVENT(FOnShotDeleteRequested, OnDeleteRequested)
 		SLATE_EVENT(FOnShotDuplicateRequested, OnDuplicateRequested)
 		SLATE_EVENT(FOnShotRenameRequested, OnRenameRequested)
+		SLATE_EVENT(FOnShotSplitRequested, OnSplitRequested)
 		SLATE_EVENT(FOnShotResized, OnResized)
 	SLATE_END_ARGS()
 
@@ -85,7 +88,7 @@ private:
 	/** The shot's length in frames once the resize drag is released. */
 	int32 GetResizedFrameCount() const;
 
-	/** Pills naming this shot's unapplied scene edits (New, Copy, Resized, Moved); empty when it has none. */
+	/** Pills naming this shot's unapplied scene edits (New, Copy, Split, Resized, Moved); empty when it has none. */
 	TSharedRef<SWidget> MakeDraftBadges() const;
 
 	/** Frame under the cursor, measured in the row this block is laid out in. */
@@ -111,6 +114,7 @@ private:
 	FOnShotDeleteRequested OnDeleteRequested;
 	FOnShotDuplicateRequested OnDuplicateRequested;
 	FOnShotRenameRequested OnRenameRequested;
+	FOnShotSplitRequested OnSplitRequested;
 	FOnShotResized OnResized;
 
 	/** Frames the block is shifted by while dragged; zero otherwise. */

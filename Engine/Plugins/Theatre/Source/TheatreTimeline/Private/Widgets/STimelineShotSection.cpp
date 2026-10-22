@@ -54,6 +54,7 @@ void STimelineShotSection::Construct(FArguments Args, UTheatreShots* Shot)
 	OnDeleteRequested = Args._OnDeleteRequested;
 	OnDuplicateRequested = Args._OnDuplicateRequested;
 	OnRenameRequested = Args._OnRenameRequested;
+	OnSplitRequested = Args._OnSplitRequested;
 	OnResized = Args._OnResized;
 
 	// A short shot is narrower than its own label, so the bar clips its content rather than
@@ -319,6 +320,14 @@ TSharedRef<SWidget> STimelineShotSection::MakeDraftBadges() const
 	{
 		Labels.Add(LOCTEXT("BadgeCopy", "Copy"));
 	}
+	else if (TSS->IsDraftSplit(Shot))
+	{
+		Labels.Add(LOCTEXT("BadgeSplit", "Split"));
+		if (TSS->IsDraftMoved(Shot))
+		{
+			Labels.Add(LOCTEXT("BadgeMoved", "Moved"));
+		}
+	}
 	else if (TSS->IsDraftRename(Shot))
 	{
 		Labels.Add(LOCTEXT("BadgeRenamed", "Renamed"));
@@ -493,6 +502,23 @@ TSharedRef<SWidget> STimelineShotSection::MakeContextMenu()
 	Rename.OnClicked = FSimpleDelegate::CreateLambda([this]()
 	{
 		OnRenameRequested.ExecuteIfBound(WeakShot.Get());
+	});
+
+	FTheatreMenuEntry& Split = Entries.AddDefaulted_GetRef();
+	Split.Icon = "Theatre.Icons.Filmstrip";
+	Split.Label = LOCTEXT("SplitShot", "Split at Playhead");
+	{
+		const UTheatreTimeline* TSS = GEditor->GetEditorSubsystem<UTheatreTimeline>();
+		const UTheatreShots* Shot = WeakShot.Get();
+		FText Reason;
+		Split.bEnabled = TSS && Shot && TSS->CanSplitShot(Shot, Shot->ShotStartFrame + (TSS->GetCurrentFrame() - Shot->StartFrame), &Reason);
+		Split.ToolTip = Split.bEnabled
+			? LOCTEXT("SplitShotToolTip", "Cut this shot in two at the playhead: the frames from the playhead on become a new shot right after it when you apply the scene edits.")
+			: Reason;
+	}
+	Split.OnClicked = FSimpleDelegate::CreateLambda([this]()
+	{
+		OnSplitRequested.ExecuteIfBound(WeakShot.Get());
 	});
 
 	FTheatreMenuEntry& Duplicate = Entries.AddDefaulted_GetRef();

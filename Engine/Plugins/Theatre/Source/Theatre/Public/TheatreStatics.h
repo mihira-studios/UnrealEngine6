@@ -363,8 +363,10 @@ public:
 	   never evicts a prior camera take, so callers must cache this path (see
 	   UTheatreAnimTake::LastImportedTakeFilePath) and hand it to
 	   UnloadAnimationFromLayer to evict it later. For the non-camera branch the
-	   result is load_skel_anim_to_layer's stringified bool, which no caller reads. */
-	static FString AddAnimationToLayer(const FString& LayerPath, const FString& PrimPath, const FString& SourceFilePath, float ShotStartFrame);
+	   result is load_skel_anim_to_layer's stringified bool, which no caller reads.
+	   TimeOffset moves the animation by that many frames: on a skeletal cache as the payload's layer offset, on an
+	   imported camera after its earliest sample is placed at ShotStartFrame. */
+	static FString AddAnimationToLayer(const FString& LayerPath, const FString& PrimPath, const FString& SourceFilePath, float ShotStartFrame, float TimeOffset = 0.f);
 
 	/* Remove the skel-anim payload from the slot's derived leaf prim. Mirrors
 	   AddAnimationToLayer's leaf derivation — pass the slot PrimPath, not the leaf.

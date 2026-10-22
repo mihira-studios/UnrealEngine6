@@ -931,6 +931,7 @@ void UTheatreTimeline::EndSceneDraft()
 	DraftSourceOf.Reset();
 	DraftNewShots.Reset();
 	DraftRenames.Reset();
+	DraftSplitOffsets.Reset();
 }
 
 int32 UTheatreTimeline::GetSceneDraftEditCount() const
@@ -954,7 +955,8 @@ int32 UTheatreTimeline::GetSceneDraftEditCount() const
 			continue;
 		}
 		const int32* SavedCount = DraftSavedFrameCounts.Find(Shot);
-		if (SavedCount && *SavedCount != Shot->GetFrameCount())
+		// A split's first part: its new length is counted with its second half.
+		if (SavedCount && *SavedCount != Shot->GetFrameCount() && !IsDraftSplit(Shot))
 		{
 			++Changes;
 		}
@@ -1021,7 +1023,29 @@ int32 UTheatreTimeline::GetPlayableFrameCount(const UTheatreShots* Shot) const
 		return Shot ? Shot->GetFrameCount() : 0;
 	}
 	const TObjectPtr<UTheatreShots>* Source = DraftSourceOf.Find(Shot);
-	return DraftSavedFrameCounts.FindRef(Source ? Source->Get() : Shot);
+	// A split's second half plays its source from the cut on.
+	return FMath::Max(DraftSavedFrameCounts.FindRef(Source ? Source->Get() : Shot) - DraftSplitOffsets.FindRef(Shot), 0);
+}
+
+bool UTheatreTimeline::IsDraftSplit(const UTheatreShots* Shot) const
+{
+	if (!bSceneDraftActive || !Shot)
+	{
+		return false;
+	}
+	if (DraftSplitOffsets.Contains(Shot))
+	{
+		return true;
+	}
+	for (const TPair<const UTheatreShots*, int32>& Split : DraftSplitOffsets)
+	{
+		const TObjectPtr<UTheatreShots>* Source = DraftSourceOf.Find(Split.Key);
+		if (Source && Source->Get() == Shot)
+		{
+			return true;
+		}
+	}
+	return false;
 }
 
 bool UTheatreTimeline::IsDraftMoved(const UTheatreShots* Shot) const
@@ -1060,8 +1084,27 @@ float UTheatreTimeline::MapSceneDraftTime(float TimeCode, TOptional<FTheatreScen
 {
 	OutGap.Reset();
 	const UTheatreShots* Resized = ResizePreviewShot.Get();
-	if ((!bSceneDraftActive && !Resized) || CurrentShot || !CurrentScene)
+	if (CurrentShot || !CurrentScene)
 		return TimeCode;
+
+	if (!bSceneDraftActive && !Resized)
+	{
+		// The playlist jumps from a shot's last frame to the next shot's first one stage frame later, and USD
+		// blends a clip's times linearly across that frame: a fractional time on a shot's last frame would show
+		// that shot running backwards to its first frame. Hold the last frame instead.
+		const int32 WholeFrame = FMath::FloorToInt(TimeCode);
+		if (static_cast<float>(WholeFrame) != TimeCode)
+		{
+			for (const UTheatreShots* Shot : CurrentScene->GetShots())
+			{
+				if (Shot && WholeFrame == Shot->StartFrame.Value + Shot->GetFrameCount() - 1)
+				{
+					return static_cast<float>(WholeFrame);
+				}
+			}
+		}
+		return TimeCode;
+	}
 
 	// Without a draft the saved state is the shots as they are.
 	auto SavedStartOf = [this](const UTheatreShots* Shot) -> TOptional<int32>
@@ -1086,7 +1129,12 @@ float UTheatreTimeline::MapSceneDraftTime(float TimeCode, TOptional<FTheatreScen
 		// A pending copy plays the saved shot it copies.
 		const TObjectPtr<UTheatreShots>* Source = bSceneDraftActive ? DraftSourceOf.Find(Shot) : nullptr;
 		const UTheatreShots* Shown = Source ? Source->Get() : Shot;
-		const TOptional<int32> SavedStart = SavedStartOf(Shown);
+		TOptional<int32> SavedStart = SavedStartOf(Shown);
+		// A split's second half starts that many frames into the saved shot.
+		if (SavedStart.IsSet() && bSceneDraftActive)
+		{
+			SavedStart = SavedStart.GetValue() + DraftSplitOffsets.FindRef(Shot);
+		}
 		const int32 SavedCount = GetPlayableFrameCount(Shot);
 		const int32 Count = Shot == Resized ? ResizePreviewFrameCount : Shot->GetFrameCount();
 
@@ -1191,6 +1239,7 @@ bool UTheatreTimeline::DraftDeleteShot(UTheatreShots* Shot, FText* OutError)
 	DraftSourceOf.Remove(Shot);
 	DraftNewShots.Remove(Shot);
 	DraftRenames.Remove(Shot);
+	DraftSplitOffsets.Remove(Shot);
 	if (SelectedShot == Shot)
 	{
 		SelectedShot = nullptr;
@@ -1277,7 +1326,7 @@ void UTheatreTimeline::DeleteShotFilesAndAsset(UTheatreShots* Shot, const FStrin
 	}
 }
 
-UTheatreShots* UTheatreTimeline::CreateDuplicateShotAsset(UTheatreShots* Source, const FString& NewName, int32 FrameCount, FText& OutError)
+UTheatreShots* UTheatreTimeline::CreateDuplicateShotAsset(UTheatreShots* Source, const FString& NewName, int32 FrameCount, FText& OutError, int32 SplitOffset)
 {
 	const FString SeqName = FPlatformMisc::GetEnvironmentVariable(TEXT("MVL_SCOPE"));
 	FString SceneRootPath = CurrentUsdStage ? CurrentUsdStage->RootLayer.FilePath : FString();
@@ -1304,15 +1353,26 @@ UTheatreShots* UTheatreTimeline::CreateDuplicateShotAsset(UTheatreShots* Source,
 		TheatreGenAnim::CallPython(TEXT("delete_shot_files"), Kwargs, Result, Error);
 	};
 
-	// 1. Mirror the shot folder on disk.
+	// 1. Mirror the shot folder on disk; for a split's second half, with every frame moved to start at the cut.
 	{
 		TSharedRef<FJsonObject> Kwargs = MakeShared<FJsonObject>();
 		Kwargs->SetStringField(TEXT("scene_root_path"), SceneRootPath);
 		Kwargs->SetStringField(TEXT("src_shot"), SourceName);
 		Kwargs->SetStringField(TEXT("dst_shot"), NewName);
+		if (SplitOffset > 0)
+		{
+			Kwargs->SetNumberField(TEXT("cut_frame"), Source->ShotStartFrame.Value + SplitOffset);
+			// Animation take files move through their take's offset, linked now or not: never renumbered.
+			TArray<TSharedPtr<FJsonValue>> KeepFiles;
+			for (const FString& File : Source->GetAnimationTakeFiles())
+			{
+				KeepFiles.Add(MakeShared<FJsonValueString>(File));
+			}
+			Kwargs->SetArrayField(TEXT("keep_files"), KeepFiles);
+		}
 		TSharedPtr<FJsonValue> Result;
 		FString FilesError;
-		if (!TheatreGenAnim::CallPython(TEXT("duplicate_shot_files"), Kwargs, Result, FilesError))
+		if (!TheatreGenAnim::CallPython(SplitOffset > 0 ? TEXT("split_shot_files") : TEXT("duplicate_shot_files"), Kwargs, Result, FilesError))
 		{
 			OutError = FText::Format(NSLOCTEXT("TheatreTimeline", "DuplicateShotFilesFailed", "its files could not be copied ({0})."),
 				FText::FromString(FilesError));
@@ -1368,6 +1428,10 @@ UTheatreShots* UTheatreTimeline::CreateDuplicateShotAsset(UTheatreShots* Source,
 		const FString Folder = FPaths::GetPath(Relative);
 		return Folder.IsEmpty() ? NewDir / File : NewDir / Folder / File;
 	});
+	if (SplitOffset > 0)
+	{
+		NewShot->ApplySplitToTakes(SplitOffset, /*bSecondPart*/ true, NewDir);
+	}
 
 	Package->MarkPackageDirty();
 	FAssetRegistryModule::AssetCreated(NewShot);
@@ -1569,6 +1633,11 @@ UTheatreShots* UTheatreTimeline::DraftDuplicateShot(UTheatreShots* Shot, FText* 
 	if (const TObjectPtr<UTheatreShots>* Source = DraftSourceOf.Find(Shot))
 	{
 		DraftSourceOf.Add(Copy, *Source);
+		// A copy of a pending second half starts at the same cut.
+		if (const int32* SplitOffset = DraftSplitOffsets.Find(Shot))
+		{
+			DraftSplitOffsets.Add(Copy, *SplitOffset);
+		}
 	}
 	else if (DraftNewShots.Contains(Shot))
 	{
@@ -1584,6 +1653,105 @@ UTheatreShots* UTheatreTimeline::DraftDuplicateShot(UTheatreShots* Shot, FText* 
 	CurrentScene->ReplaceShots(DraftShots);
 	OnSceneDraftEdited();
 	return Copy;
+}
+
+bool UTheatreTimeline::CanSplitShot(const UTheatreShots* Shot, FFrameNumber CutFrame, FText* OutReason) const
+{
+	auto Refuse = [OutReason](const FText& Reason)
+	{
+		if (OutReason)
+		{
+			*OutReason = Reason;
+		}
+		return false;
+	};
+
+	if (!CurrentScene || !Shot)
+	{
+		return Refuse(NSLOCTEXT("TheatreTimeline", "DraftEditNoScene", "no scene is loaded."));
+	}
+	if (CurrentShot)
+	{
+		return Refuse(NSLOCTEXT("TheatreTimeline", "DraftEditInShot", "shots can only be edited in the scene view. Leave the shot first."));
+	}
+	if (!CurrentScene->GetShots().Contains(Shot))
+	{
+		return Refuse(NSLOCTEXT("TheatreTimeline", "DraftEditNotInScene", "it is not part of this scene."));
+	}
+	if (bSceneDraftActive)
+	{
+		if (DraftSourceOf.Contains(Shot) || DraftNewShots.Contains(Shot))
+		{
+			return Refuse(NSLOCTEXT("TheatreTimeline", "SplitNotSaved", "This shot isn't saved yet. Apply your scene edits first."));
+		}
+		const int32* SavedCount = DraftSavedFrameCounts.Find(Shot);
+		if (SavedCount && *SavedCount != Shot->GetFrameCount())
+		{
+			return Refuse(NSLOCTEXT("TheatreTimeline", "SplitResized", "This shot has an unapplied length change. Apply or discard your scene edits first."));
+		}
+		if (IsDraftMoved(Shot))
+		{
+			return Refuse(NSLOCTEXT("TheatreTimeline", "SplitMoved", "This shot has an unapplied move. Apply or discard your scene edits first."));
+		}
+	}
+
+	const int32 Count = Shot->GetFrameCount();
+	const int32 FirstPart = (CutFrame - Shot->ShotStartFrame).Value;
+	if (FirstPart < 0 || FirstPart >= Count)
+	{
+		return Refuse(NSLOCTEXT("TheatreTimeline", "SplitPlayheadOutside", "Put the playhead inside this shot, on the frame the second part should start with."));
+	}
+	// The playlist needs a shot's end after its start (stagelib._clip_layout).
+	if (FirstPart < 2 || Count - FirstPart < 2)
+	{
+		return Refuse(NSLOCTEXT("TheatreTimeline", "SplitTooShort", "Both parts need at least two frames. Move the playhead further from the shot's start or end."));
+	}
+	return true;
+}
+
+UTheatreShots* UTheatreTimeline::DraftSplitShot(UTheatreShots* Shot, FFrameNumber CutFrame, FText* OutError)
+{
+	FText Reason;
+	if (!CanSplitShot(Shot, CutFrame, &Reason))
+	{
+		if (OutError)
+		{
+			*OutError = Reason;
+		}
+		return nullptr;
+	}
+
+	BeginSceneDraft();
+	const FString SourceName = Shot->ShotName.ToString();
+	FString NewName;
+	for (int32 Suffix = 1; NewName.IsEmpty(); ++Suffix)
+	{
+		const FString Candidate = FString::Printf(TEXT("%s-s%d"), *SourceName, Suffix);
+		if (IsShotNameFree(Candidate))
+		{
+			NewName = Candidate;
+		}
+	}
+
+	const int32 Count = Shot->GetFrameCount();
+	const int32 FirstPart = (CutFrame - Shot->ShotStartFrame).Value;
+
+	UTheatreShots* SecondHalf = DuplicateObject<UTheatreShots>(Shot, GetTransientPackage());
+	SecondHalf->ClearFlags(RF_Public | RF_Standalone);
+	SecondHalf->SetFlags(RF_Transient);
+	SecondHalf->ShotName = FName(NewName);
+	SecondHalf->SetFrameCount(Count - FirstPart);
+	DraftSourceOf.Add(SecondHalf, Shot);
+	DraftSplitOffsets.Add(SecondHalf, FirstPart);
+
+	// In memory only, like a resize: no Modify(), so the shot asset isn't marked for saving until the draft is applied.
+	Shot->SetFrameCount(FirstPart);
+
+	TArray<TObjectPtr<UTheatreShots>> DraftShots = CurrentScene->GetShots();
+	DraftShots.Insert(SecondHalf, DraftShots.IndexOfByKey(Shot) + 1);
+	CurrentScene->ReplaceShots(DraftShots);
+	OnSceneDraftEdited();
+	return SecondHalf;
 }
 
 bool UTheatreTimeline::ApplySceneDraft(FText* OutError)
@@ -1611,6 +1779,11 @@ bool UTheatreTimeline::ApplySceneDraft(FText* OutError)
 	// Created shots that rename a saved shot, and the saved shots they rename.
 	TSet<UTheatreShots*> CreatedRenames;
 	TSet<UTheatreShots*> RenamedSources;
+	// Created second halves of splits and their offsets, to restore with their stand-ins.
+	TMap<UTheatreShots*, int32> CreatedSplitOffsets;
+	// Saved shots whose second half was created, and where they were cut: their takes are cut too when step 2
+	// writes their shorter length.
+	TMap<UTheatreShots*, int32> SplitSources;
 	for (const UTheatreShots* Draft : DraftShots)
 	{
 		const TObjectPtr<UTheatreShots>* Source = DraftRenames.Contains(Draft) ? DraftSourceOf.Find(Draft) : nullptr;
@@ -1635,8 +1808,9 @@ bool UTheatreTimeline::ApplySceneDraft(FText* OutError)
 
 		FText Error;
 		const int32 SourceSavedCount = Source ? DraftSavedFrameCounts.FindRef(Source->Get()) : 0;
+		const int32 SplitOffset = DraftSplitOffsets.FindRef(Pending);
 		UTheatreShots* Real = Source
-			? CreateDuplicateShotAsset(*Source, Pending->ShotName.ToString(), SourceSavedCount, Error)
+			? CreateDuplicateShotAsset(*Source, Pending->ShotName.ToString(), SourceSavedCount, Error, SplitOffset)
 			: CreateNewShotAsset(Pending, Error);
 		if (!Real)
 		{
@@ -1655,8 +1829,14 @@ bool UTheatreTimeline::ApplySceneDraft(FText* OutError)
 		{
 			CreatedRenames.Add(Real);
 		}
+		if (SplitOffset > 0)
+		{
+			CreatedSplitOffsets.Add(Real, SplitOffset);
+			SplitSources.Add(Source->Get(), SplitOffset);
+		}
 		DraftSourceOf.Remove(Pending);
 		DraftNewShots.Remove(Pending);
+		DraftSplitOffsets.Remove(Pending);
 		if (SelectedShot == Pending)
 		{
 			SelectedShot = Real;
@@ -1696,6 +1876,10 @@ bool UTheatreTimeline::ApplySceneDraft(FText* OutError)
 			Failures.Add(FString::Printf(TEXT("%s: its files could not be updated (%s)"), *ShotName, *Error));
 			bStopped = true;
 			break;
+		}
+		if (const int32* CutOffset = SplitSources.Find(Shot))
+		{
+			Shot->ApplySplitToTakes(*CutOffset, /*bSecondPart*/ false, FPaths::GetPath(SceneRootPath) / ShotName);
 		}
 		Shot->SaveShot();
 		*SavedCount = Shot->GetFrameCount();
@@ -1863,6 +2047,10 @@ bool UTheatreTimeline::ApplySceneDraft(FText* OutError)
 				if (CreatedRenames.Contains(Real))
 				{
 					DraftRenames.Add(From.Key);
+				}
+				if (const int32* SplitOffset = CreatedSplitOffsets.Find(Real))
+				{
+					DraftSplitOffsets.Add(From.Key, *SplitOffset);
 				}
 			}
 			else

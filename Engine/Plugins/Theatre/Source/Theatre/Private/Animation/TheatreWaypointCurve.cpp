@@ -126,45 +126,216 @@ FVector FTheatreWaypointCurve::ControlPoint(int32 Index) const
 	return Waypoints[Index].Location;
 }
 
-FVector FTheatreWaypointCurve::EvaluateSpan(int32 Index, float U) const
+namespace
+{
+	FVector HermitePoint(const FVector& S0, const FVector& M0, const FVector& S3, const FVector& M1, float U)
+	{
+		const float T = FMath::Clamp(U, 0.f, 1.f);
+		const float T2 = T * T;
+		const float T3 = T2 * T;
+		return (2.f * T3 - 3.f * T2 + 1.f) * S0
+			+ (T3 - 2.f * T2 + T) * M0
+			+ (-2.f * T3 + 3.f * T2) * S3
+			+ (T3 - T2) * M1;
+	}
+
+	FVector HermiteDerivative(const FVector& S0, const FVector& M0, const FVector& S3, const FVector& M1, float U)
+	{
+		const float T = FMath::Clamp(U, 0.f, 1.f);
+		const float T2 = T * T;
+		return (6.f * T2 - 6.f * T) * S0
+			+ (3.f * T2 - 4.f * T + 1.f) * M0
+			+ (-6.f * T2 + 6.f * T) * S3
+			+ (3.f * T2 - 2.f * T) * M1;
+	}
+}
+
+bool FTheatreWaypointCurve::IsSpanShaped(int32 Index) const
 {
 	const FTheatreWaypoint& From = Waypoints[Index];
 	const FTheatreWaypoint& To = Waypoints[Index + 1];
-	if (!From.bCustomDirection && !To.bCustomDirection)
+	return From.bCustomDirection || To.bCustomDirection || From.bHasStoredOutTangent || To.bHasStoredInTangent;
+}
+
+void FTheatreWaypointCurve::GetSpanHermite(int32 Index, FVector& OutS0, FVector& OutM0, FVector& OutS3, FVector& OutM1) const
+{
+	const FTheatreWaypoint& From = Waypoints[Index];
+	const FTheatreWaypoint& To = Waypoints[Index + 1];
+
+	// The Catmull-Rom span is a cubic in U, so four samples give its end derivatives exactly. A
+	// Hermite cubic with those derivatives IS that span.
+	OutS0 = EvaluateCatmullRom(Index, 0.f);
+	const FVector S1 = EvaluateCatmullRom(Index, 1.f / 3.f);
+	const FVector S2 = EvaluateCatmullRom(Index, 2.f / 3.f);
+	OutS3 = EvaluateCatmullRom(Index, 1.f);
+
+	OutM0 = 0.5f * (-11.f * OutS0 + 18.f * S1 - 9.f * S2 + 2.f * OutS3);
+	OutM1 = 0.5f * (-2.f * OutS0 + 9.f * S1 - 18.f * S2 + 11.f * OutS3);
+
+	if (From.bHasStoredOutTangent)
+	{
+		OutM0 = From.StoredOutTangent;
+	}
+	if (To.bHasStoredInTangent)
+	{
+		OutM1 = To.StoredInTangent;
+	}
+
+	// A custom direction turns an end and keeps its length: a stored one as stored, an automatic one at least the
+	// chord, since two waypoints on top of each other leave no automatic length to keep.
+	const float Chord = FVector::Dist(OutS0, OutS3);
+	if (From.bCustomDirection)
+	{
+		OutM0 = From.Direction.Vector() * (From.bHasStoredOutTangent ? OutM0.Size() : FMath::Max(OutM0.Size(), Chord));
+	}
+	if (To.bCustomDirection)
+	{
+		OutM1 = To.Direction.Vector() * (To.bHasStoredInTangent ? OutM1.Size() : FMath::Max(OutM1.Size(), Chord));
+	}
+}
+
+FVector FTheatreWaypointCurve::EvaluateSpan(int32 Index, float U) const
+{
+	if (!IsSpanShaped(Index))
 	{
 		return EvaluateCatmullRom(Index, U);
 	}
 
-	// The Catmull-Rom span is a cubic in U, so four samples give its end derivatives exactly. A
-	// Hermite cubic with those derivatives IS that span; swapping only a custom end's direction,
-	// length kept, bends the path at that waypoint alone and stays smooth through it.
-	const FVector S0 = EvaluateCatmullRom(Index, 0.f);
-	const FVector S1 = EvaluateCatmullRom(Index, 1.f / 3.f);
-	const FVector S2 = EvaluateCatmullRom(Index, 2.f / 3.f);
-	const FVector S3 = EvaluateCatmullRom(Index, 1.f);
+	FVector S0, M0, S3, M1;
+	GetSpanHermite(Index, S0, M0, S3, M1);
+	return HermitePoint(S0, M0, S3, M1, U);
+}
 
-	FVector M0 = 0.5f * (-11.f * S0 + 18.f * S1 - 9.f * S2 + 2.f * S3);
-	FVector M1 = 0.5f * (-2.f * S0 + 9.f * S1 - 18.f * S2 + 11.f * S3);
-
-	// Two waypoints on top of each other leave no automatic length to keep.
-	const float Chord = FVector::Dist(S0, S3);
-	if (From.bCustomDirection)
+void FTheatreWaypointCurve::SplitAt(float TimeSeconds, TArray<FTheatreWaypoint>& OutFirst, TArray<FTheatreWaypoint>& OutSecond) const
+{
+	OutFirst.Reset();
+	OutSecond.Reset();
+	const int32 Num = Waypoints.Num();
+	if (Num == 0)
 	{
-		M0 = From.Direction.Vector() * FMath::Max(M0.Size(), Chord);
-	}
-	if (To.bCustomDirection)
-	{
-		M1 = To.Direction.Vector() * FMath::Max(M1.Size(), Chord);
+		return;
 	}
 
-	const float T = FMath::Clamp(U, 0.f, 1.f);
-	const float T2 = T * T;
-	const float T3 = T2 * T;
+	constexpr float TimeTolerance = 1.e-4f;
+	const float Time = FMath::Max(TimeSeconds, 0.f);
 
-	return (2.f * T3 - 3.f * T2 + 1.f) * S0
-		+ (T3 - 2.f * T2 + T) * M0
-		+ (-2.f * T3 + 3.f * T2) * S3
-		+ (T3 - T2) * M1;
+	// Finished before the cut: nothing of the path is left for the second part.
+	if (Time > Duration + TimeTolerance)
+	{
+		OutFirst = Waypoints;
+		return;
+	}
+
+	// Arrival at and departure from waypoint J: the prim is at J (waiting) between the two.
+	auto Arrival = [this](int32 J) { return J == 0 ? 0.f : Segments[J - 1].StartTime + Segments[J - 1].TravelTime; };
+	auto Departure = [this, Num](int32 J) { return J + 1 < Num ? Segments[J].StartTime : Duration; };
+
+	for (int32 J = 0; J < Num; ++J)
+	{
+		if (Time < Arrival(J) - TimeTolerance || Time > Departure(J) + TimeTolerance)
+		{
+			continue;
+		}
+
+		// On waypoint J: it ends the first part and starts the second. Each part keeps the end derivative of the
+		// span it still has, which depended on the waypoint now missing beyond it.
+		OutFirst.Append(Waypoints.GetData(), J + 1);
+		FTheatreWaypoint& Last = OutFirst.Last();
+		Last.WaitTime = FMath::Max(Time - Arrival(J), 0.f);
+		Last.bBridgePoint = true;
+		Last.bHasStoredOutTangent = false;
+		if (J > 0)
+		{
+			FVector S0, M0, S3, M1;
+			GetSpanHermite(J - 1, S0, M0, S3, M1);
+			Last.bHasStoredInTangent = true;
+			Last.StoredInTangent = M1;
+		}
+
+		OutSecond.Append(Waypoints.GetData() + J, Num - J);
+		FTheatreWaypoint& First = OutSecond[0];
+		First.WaitTime = FMath::Max(Departure(J) - Time, 0.f);
+		First.bBridgePoint = true;
+		First.bHasStoredInTangent = false;
+		if (J + 1 < Num)
+		{
+			FVector S0, M0, S3, M1;
+			GetSpanHermite(J, S0, M0, S3, M1);
+			First.bHasStoredOutTangent = true;
+			First.StoredOutTangent = M0;
+		}
+		return;
+	}
+
+	// Travelling span I.
+	int32 I = 0;
+	float Alpha = 0.f;
+	if (!LocateTime(Time, I, Alpha))
+	{
+		OutFirst = Waypoints;
+		return;
+	}
+
+	// The span parameter the cut falls at: arc-length alpha through the sample table, whose samples are evenly
+	// spaced in the parameter.
+	const FSegment& Segment = Segments[I];
+	const int32 Low = SampleIndexAtDistance(Segment, Alpha);
+	const int32 High = FMath::Min(Low + 1, Segment.ArcLengths.Num() - 1);
+	const float Span = Segment.ArcLengths[High] - Segment.ArcLengths[Low];
+	const float Target = Alpha * Segment.ArcLengths.Last();
+	const float Fraction = Span > UE_KINDA_SMALL_NUMBER ? FMath::Clamp((Target - Segment.ArcLengths[Low]) / Span, 0.f, 1.f) : 0.f;
+	const float U = FMath::Clamp((Low + Fraction) / SamplesPerSegment, 0.f, 1.f);
+
+	FVector S0, M0, S3, M1;
+	GetSpanHermite(I, S0, M0, S3, M1);
+	const FVector CutPoint = HermitePoint(S0, M0, S3, M1, U);
+	const FVector CutDerivative = HermiteDerivative(S0, M0, S3, M1, U);
+
+	// Each piece of the cubic, reparameterised to [0,1], has its derivatives scaled by the piece's share of U.
+	FTheatreWaypoint Bridge;
+	Bridge.Location = CutPoint;
+	Bridge.WaitTime = 0.f;
+	Bridge.bBridgePoint = true;
+
+	OutFirst.Append(Waypoints.GetData(), I + 1);
+	{
+		FTheatreWaypoint& Neighbour = OutFirst.Last();
+		Neighbour.TravelTimeToNext = Segment.TravelTime * Alpha;
+		Neighbour.bHasStoredOutTangent = true;
+		Neighbour.StoredOutTangent = M0 * U;
+		// Span I-1's automatic end derivative here depended on waypoint I+1, which this part no longer has.
+		if (I > 0)
+		{
+			FVector P0, D0, P3, D1;
+			GetSpanHermite(I - 1, P0, D0, P3, D1);
+			Neighbour.bHasStoredInTangent = true;
+			Neighbour.StoredInTangent = D1;
+		}
+
+		FTheatreWaypoint& End = OutFirst.Add_GetRef(Bridge);
+		End.bHasStoredInTangent = true;
+		End.StoredInTangent = CutDerivative * U;
+	}
+
+	{
+		FTheatreWaypoint& Start = OutSecond.Add_GetRef(Bridge);
+		Start.TravelTimeToNext = Segment.TravelTime * (1.f - Alpha);
+		Start.bHasStoredOutTangent = true;
+		Start.StoredOutTangent = CutDerivative * (1.f - U);
+
+		OutSecond.Append(Waypoints.GetData() + I + 1, Num - I - 1);
+		FTheatreWaypoint& Neighbour = OutSecond[1];
+		Neighbour.bHasStoredInTangent = true;
+		Neighbour.StoredInTangent = M1 * (1.f - U);
+		// Span I+1's automatic start derivative here depended on waypoint I, which this part no longer has.
+		if (I + 2 < Num)
+		{
+			FVector P0, D0, P3, D1;
+			GetSpanHermite(I + 1, P0, D0, P3, D1);
+			Neighbour.bHasStoredOutTangent = true;
+			Neighbour.StoredOutTangent = D0;
+		}
+	}
 }
 
 FVector FTheatreWaypointCurve::EvaluateCatmullRom(int32 Index, float U) const

@@ -587,6 +587,7 @@ void SOutlinerShotsRow::RefreshRow()
 				.OnDeleteRequested(this, &SOutlinerShotsRow::OnShotDeleteRequested)
 				.OnDuplicateRequested(this, &SOutlinerShotsRow::OnShotDuplicateRequested)
 				.OnRenameRequested(this, &SOutlinerShotsRow::OnShotRenameRequested)
+				.OnSplitRequested(this, &SOutlinerShotsRow::OnShotSplitRequested)
 				.OnResized(this, &SOutlinerShotsRow::OnShotResized));
 			DrawnShots.Add({Shot, StartFr, EndFr});
 		}
@@ -777,6 +778,27 @@ void SOutlinerShotsRow::OnShotRenameRequested(UTheatreShots* Shot)
 		.IsTopmostWindow(true);
 	Window->SetContent(SNew(SRenameShotDialog, Shot).ParentWindow(Window));
 	FSlateApplication::Get().AddModalWindow(Window, nullptr, false);
+
+	RefreshRow();
+}
+
+void SOutlinerShotsRow::OnShotSplitRequested(UTheatreShots* Shot)
+{
+	UTheatreTimeline* TSS = GEditor->GetEditorSubsystem<UTheatreTimeline>();
+	if (!TSS || !Shot)
+	{
+		return;
+	}
+
+	// The playhead is a scene frame; the cut is the same frame in the shot's own frames.
+	const FFrameNumber CutFrame = Shot->ShotStartFrame + (TSS->GetCurrentFrame() - Shot->StartFrame);
+	FText Error;
+	if (!TSS->DraftSplitShot(Shot, CutFrame, &Error))
+	{
+		UE_LOG(LogTheatreTakeRow, Error, TEXT("Split %s at %d: %s"), *Shot->ShotName.ToString(), CutFrame.Value, *Error.ToString());
+		ShowFailureToast(FText::Format(NSLOCTEXT("TheatreTimeline", "SplitShotFailed", "Couldn't split {0}: {1}"),
+			FText::FromName(Shot->ShotName), Error));
+	}
 
 	RefreshRow();
 }

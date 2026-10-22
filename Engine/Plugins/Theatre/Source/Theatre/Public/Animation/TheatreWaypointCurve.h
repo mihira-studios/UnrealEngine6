@@ -86,6 +86,21 @@ public:
 	/** Densely sampled points along the whole path, for drawing. Empty below 2 waypoints. */
 	const TArray<FVector>& GetPolyline() const { return Polyline; }
 
+	/**
+	 * Cut the path at TimeSeconds into the waypoint lists of two paths that together play it unchanged: the first
+	 * ends at the cut at TimeSeconds, the second starts there at time 0.
+	 *
+	 * Cut while travelling a span: a new waypoint at the cut point ends the first list and starts the second, the
+	 * span's travel time divided between the two parts. Cut on a waypoint or during its wait: that waypoint ends the
+	 * first list and starts the second, its wait divided. Either way the waypoint at the cut is marked bBridgePoint.
+	 * Cut after the path has finished: the first list is the whole path and the second is empty.
+	 *
+	 * Each span is a cubic, so the piece of it on either side of the cut is reproduced exactly by a Hermite cubic
+	 * with the right end derivatives. Those, and the derivatives of any neighbouring span whose automatic shape
+	 * depended on a waypoint the cut removes, are stored on the waypoints (StoredIn/OutTangent).
+	 */
+	void SplitAt(float TimeSeconds, TArray<FTheatreWaypoint>& OutFirst, TArray<FTheatreWaypoint>& OutSecond) const;
+
 private:
 	/** One travelled span between two consecutive waypoints. */
 	struct FSegment
@@ -122,6 +137,13 @@ private:
 
 	/** The automatic centripetal Catmull-Rom span, ignoring custom directions. */
 	FVector EvaluateCatmullRom(int32 Index, float U) const;
+
+	/** The span from waypoint Index to Index+1 in Hermite form: its end points and the end derivatives it is
+	 *  evaluated with - automatic, stored, and turned by a custom direction, in that order. */
+	void GetSpanHermite(int32 Index, FVector& OutS0, FVector& OutM0, FVector& OutS3, FVector& OutM1) const;
+
+	/** True when the span from waypoint Index uses anything but the automatic Catmull-Rom ends. */
+	bool IsSpanShaped(int32 Index) const;
 
 	/** Point at Alpha (0..1) of a segment's arc length, so speed stays constant along it. */
 	static FVector SampleByDistance(const FSegment& Segment, float Alpha);

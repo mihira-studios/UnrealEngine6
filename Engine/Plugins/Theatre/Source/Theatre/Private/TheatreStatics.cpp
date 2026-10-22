@@ -436,7 +436,7 @@ void UTheatreStatics::OpenStage(const FString& StagePath)
 	OpenStageAction.Execute();
 }
 
-FString UTheatreStatics::AddAnimationToLayer(const FString& LayerPath, const FString& PrimPath, const FString& SourceFilePath, float ShotStartFrame)
+FString UTheatreStatics::AddAnimationToLayer(const FString& LayerPath, const FString& PrimPath, const FString& SourceFilePath, float ShotStartFrame, float TimeOffset)
 {
 	TArray<FPythonArg> Args;
 	Args.Add(FPythonArg::From(LayerPath));
@@ -444,6 +444,11 @@ FString UTheatreStatics::AddAnimationToLayer(const FString& LayerPath, const FSt
 	Args.Add(FPythonArg::From(SourceFilePath));
 
 	FString Cmd;
+	TMap<FString, FPythonArg> KeyArgs;
+	if (TimeOffset != 0.f)
+	{
+		KeyArgs.Add(TEXT("time_offset"), FPythonArg::From(TimeOffset));
+	}
 	if (IsCameraPrim(PrimPath))
 	{
 		Args.Add(FPythonArg::From(ShotStartFrame));
@@ -467,7 +472,7 @@ FString UTheatreStatics::AddAnimationToLayer(const FString& LayerPath, const FSt
 	// fix. For the non-camera branch this normalizes load_skel_anim_to_layer's
 	// stringified bool ("True"/"False"), which no caller reads; the normalization
 	// is a no-op on that string.
-	FString RetVal = TheatreExecutePythonCmd(Cmd, Args, TMap<FString, FPythonArg>());
+	FString RetVal = TheatreExecutePythonCmd(Cmd, Args, KeyArgs);
 	RetVal.TrimStartAndEndInline();
 	if ((RetVal.StartsWith(TEXT("'")) && RetVal.EndsWith(TEXT("'"))) ||
 		(RetVal.StartsWith(TEXT("\"")) && RetVal.EndsWith(TEXT("\""))))

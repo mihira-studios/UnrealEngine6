@@ -8,6 +8,7 @@
 #include "USDStageActor.h"
 #include "EngineUtils.h"
 #include "Actors/TheatreActor.h"
+#include "TimelineObjects/TheatreAnimTake.h"
 #include "TimelineObjects/TheatreTakeBase.h"
 #include "USDConversionUtils.h"
 
@@ -87,6 +88,40 @@ void UTheatreShots::RetargetFilePaths(TFunctionRef<FString(const FString&)> Rema
 		if (Take)
 		{
 			Take->RetargetFilePaths(Remap);
+		}
+	}
+}
+
+TArray<FString> UTheatreShots::GetAnimationTakeFiles() const
+{
+	TArray<FString> Files;
+	for (const TArray<TObjectPtr<UTheatreTakeBase>>* Takes : {&ActorTakes, &CameraTakes})
+	{
+		for (const UTheatreTakeBase* Take : *Takes)
+		{
+			if (Take && Take->IsA<UTheatreAnimTake>() && !Take->GetTakeUsdPath().IsEmpty())
+			{
+				Files.AddUnique(FPaths::ConvertRelativePathToFull(Take->GetTakeUsdPath()));
+			}
+		}
+	}
+	return Files;
+}
+
+void UTheatreShots::ApplySplitToTakes(int32 CutOffset, bool bSecondPart, const FString& ShotFolder)
+{
+	for (UTheatreTakeBase* Take : ActorTakes)
+	{
+		if (Take)
+		{
+			Take->OnShotSplit(CutOffset, bSecondPart, ShotFolder);
+		}
+	}
+	for (UTheatreTakeBase* Take : CameraTakes)
+	{
+		if (Take)
+		{
+			Take->OnShotSplit(CutOffset, bSecondPart, ShotFolder);
 		}
 	}
 }

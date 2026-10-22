@@ -232,7 +232,7 @@ void UTheatreAnimTake::SetTakeActiveState(bool bNewActive)
 		// returned path so a later deactivate/remove can evict exactly this file.
 		const FString AnimPath = FPaths::ConvertRelativePathToFull(GetTakeUsdPath());
 		const float ShotStartFrame = static_cast<float>(GetParentShot()->ShotStartFrame.Value);
-		LastImportedTakeFilePath = UTheatreStatics::AddAnimationToLayer(LayoutLayerPath, ParentPrimPath, AnimPath, ShotStartFrame);
+		LastImportedTakeFilePath = UTheatreStatics::AddAnimationToLayer(LayoutLayerPath, ParentPrimPath, AnimPath, ShotStartFrame, TimeOffset);
 	}
 	else
 	{
@@ -262,11 +262,25 @@ void UTheatreAnimTake::RetargetFilePaths(TFunctionRef<FString(const FString&)> R
 	}
 }
 
+void UTheatreAnimTake::OnShotSplit(int32 CutOffset, bool bSecondPart, const FString& ShotFolder)
+{
+	Super::OnShotSplit(CutOffset, bSecondPart, ShotFolder);
+	if (bSecondPart && !GetTakeUsdPath().IsEmpty())
+	{
+		TimeOffset -= CutOffset;
+	}
+}
+
 void UTheatreAnimTake::SetTakeUsdPath(const FString& NewUsdPath)
 {
 	FString InPath = NewUsdPath;
 	FPaths::NormalizeFilename(InPath);
-	
+
+	// Another file's times are its own: an offset kept for the previous one doesn't apply to it.
+	if (InPath != GetTakeUsdPath())
+	{
+		TimeOffset = 0.f;
+	}
 	Super::SetTakeUsdPath(InPath);
 }
 

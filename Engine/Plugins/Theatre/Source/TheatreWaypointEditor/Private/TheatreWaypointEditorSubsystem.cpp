@@ -716,14 +716,17 @@ void UTheatreWaypointEditorSubsystem::RefreshPreview()
 	}
 
 	TArray<FVector> Knots;
+	TArray<bool> BridgeKnots;
 	Knots.Reserve(Waypoints->Num());
+	BridgeKnots.Reserve(Waypoints->Num());
 	for (const FTheatreWaypoint& Waypoint : *Waypoints)
 	{
 		Knots.Add(Waypoint.Location);
+		BridgeKnots.Add(Waypoint.bBridgePoint);
 	}
 
 	const FTheatreWaypointCurve* Curve = Take->GetCurve(ActiveSectionIndex);
-	PathComponent->SetPath(Curve ? Curve->GetPolyline() : TArray<FVector>(), Knots);
+	PathComponent->SetPath(Curve ? Curve->GetPolyline() : TArray<FVector>(), Knots, BridgeKnots);
 }
 
 void UTheatreWaypointEditorSubsystem::RebuildHandles()
@@ -754,7 +757,7 @@ void UTheatreWaypointEditorSubsystem::RebuildHandles()
 
 		Handle->InitialiseHandle(Take, ActiveSectionIndex, i);
 #if WITH_EDITOR
-		Handle->SetActorLabel(FString::Printf(TEXT("Waypoint %d"), i + 1));
+		Handle->SetActorLabel((*Waypoints)[i].bBridgePoint ? FString(TEXT("Bridge Point")) : FString::Printf(TEXT("Waypoint %d"), i + 1));
 #endif
 		Handles.Add(Handle);
 	}

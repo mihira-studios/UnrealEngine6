@@ -253,8 +253,9 @@ private:
 	/** Recompute the draft layout and timeline end after an edit, count it and notify the scene view. */
 	void OnSceneDraftEdited();
 	/** Stage time showing scene time TimeCode while a draft exists (or a shot's end is dragged): the same frame of its
-	 *  shot in the saved playlist, held on the last real frame past it. TimeCode itself otherwise. OutGap gets what the
-	 *  frame can't show. */
+	 *  shot in the saved playlist, held on the last real frame past it. In the scene view otherwise TimeCode itself,
+	 *  except on a shot's last frame, which is held whole (no blend across the cut). OutGap gets what the frame can't
+	 *  show. */
 	float MapSceneDraftTime(float TimeCode, TOptional<FTheatreSceneDraftGap>& OutGap) const;
 	/** Save the scene asset as it is in memory. SaveScene does this only when there is no scene draft. */
 	void WriteSceneAsset();
@@ -267,8 +268,10 @@ private:
 	/** The first camera under /world/<seq>/cameras that isn't the scene camera; empty when there is none. */
 	FString FindDefaultActiveCamera() const;
 	/** Apply: mirror Source's folder as NewName and save a copy of its asset, FrameCount frames long, with its paths
-	 *  re-pointed. The copied files keep Source's saved length. Null on failure (nothing is left behind). */
-	UTheatreShots* CreateDuplicateShotAsset(UTheatreShots* Source, const FString& NewName, int32 FrameCount, FText& OutError);
+	 *  re-pointed. The copied files keep Source's saved length. A SplitOffset above 0 makes the second half of a split:
+	 *  every frame in the copied files and in its takes moves SplitOffset earlier. Null on failure (nothing is left
+	 *  behind). */
+	UTheatreShots* CreateDuplicateShotAsset(UTheatreShots* Source, const FString& NewName, int32 FrameCount, FText& OutError, int32 SplitOffset = 0);
 	/** Apply: create a new shot's USD files, clip and saved asset from its draft stand-in. Null on failure. */
 	UTheatreShots* CreateNewShotAsset(const UTheatreShots* Draft, FText& OutError);
 
@@ -284,6 +287,9 @@ private:
 	TSet<const UTheatreShots*> DraftNewShots;
 	/** Stand-ins for renamed saved shots (also in DraftSourceOf, mapped to the shot they rename). */
 	TSet<const UTheatreShots*> DraftRenames;
+	/** Pending second halves of splits (also in DraftSourceOf, mapped to the shot they were split from) and how many
+	 *  frames into that shot each one starts. */
+	TMap<const UTheatreShots*, int32> DraftSplitOffsets;
 
 	TOptional<FTheatreSceneDraftGap> ShownSceneDraftGap;
 	TWeakObjectPtr<UTheatreShots> ResizePreviewShot;
@@ -388,8 +394,8 @@ public:
 	bool HasSceneDraft() const { return bSceneDraftActive; }
 
 	/**
-	 * Changes the draft would write: one per new shot, copy, rename, resized shot and deleted shot, plus one when the
-	 * saved shots' order changed. An edit that puts things back lowers it; at zero the draft closes itself.
+	 * Changes the draft would write: one per new shot, copy, split, rename, resized shot and deleted shot, plus one
+	 * when the saved shots' order changed. A split counts once (its first part's shorter length is part of it). An edit that puts things back lowers it; at zero the draft closes itself.
 	 */
 	int32 GetSceneDraftEditCount() const;
 
@@ -433,8 +439,23 @@ public:
 	 *  folder or a shot asset. Renaming a stand-in back to its saved name is allowed. */
 	bool CanRenameShot(const UTheatreShots* Shot, const FString& NewName, FText* OutReason = nullptr) const;
 
+	/**
+	 * Split Shot at CutFrame (shot-local: its own frames start at 1001) in the draft. The shot keeps its name and its
+	 * frames before the cut; a pending second half named "<name>-s<n>" (lowest n free) follows it and plays the saved
+	 * shot from the cut. Apply mirrors the shot's folder for the second half with every frame moved CutFrame - 1001
+	 * earlier (stagelib.split_shot_files), so the cut plays at 1001, and moves its takes' stored frames the same way.
+	 * Returns the second half, or null with OutError set.
+	 */
+	UTheatreShots* DraftSplitShot(UTheatreShots* Shot, FFrameNumber CutFrame, FText* OutError = nullptr);
+
+	/** False with a reason when Shot can't be split at CutFrame (shot-local): the cut must leave both parts at least
+	 *  two frames, and the shot must be saved with no unapplied edit of its own (resize, move, rename, copy, new). */
+	bool CanSplitShot(const UTheatreShots* Shot, FFrameNumber CutFrame, FText* OutReason = nullptr) const;
+
 	/** A pending copy: true, and the saved shot it copies. */
-	bool IsDraftCopy(const UTheatreShots* Shot) const { return bSceneDraftActive && DraftSourceOf.Contains(Shot) && !DraftRenames.Contains(Shot); }
+	bool IsDraftCopy(const UTheatreShots* Shot) const { return bSceneDraftActive && DraftSourceOf.Contains(Shot) && !DraftRenames.Contains(Shot) && !DraftSplitOffsets.Contains(Shot); }
+	/** Either part of an unapplied split: the pending second half, or the saved shot it was split from. */
+	bool IsDraftSplit(const UTheatreShots* Shot) const;
 	/** A stand-in for a saved shot renamed in the draft. */
 	bool IsDraftRename(const UTheatreShots* Shot) const { return bSceneDraftActive && DraftRenames.Contains(Shot); }
 	/** A pending new shot. */

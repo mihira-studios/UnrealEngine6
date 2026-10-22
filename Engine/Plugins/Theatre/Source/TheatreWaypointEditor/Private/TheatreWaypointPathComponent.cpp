@@ -45,8 +45,10 @@ public:
 		: FPrimitiveSceneProxy(InComponent)
 		, Polyline(InComponent->GetPolyline())
 		, Knots(InComponent->GetKnots())
+		, BridgeKnots(InComponent->GetBridgeKnots())
 		, LineColour(InComponent->GetLineColour())
 		, KnotColour(InComponent->GetKnotColour())
+		, BridgeKnotColour(InComponent->GetBridgeKnotColour())
 		, KnotMarkerSize(InComponent->GetKnotMarkerSize())
 		, bHasTangent(InComponent->HasTangent())
 		, TangentOrigin(InComponent->GetTangentOrigin())
@@ -82,15 +84,17 @@ public:
 
 			// Three axis-aligned bars per waypoint: readable from any camera angle without needing
 			// a mesh, and cheap enough that a long path costs nothing.
-			for (const FVector& Knot : Knots)
+			for (int32 k = 0; k < Knots.Num(); ++k)
 			{
+				const FVector& Knot = Knots[k];
+				const FLinearColor& Colour = BridgeKnots.IsValidIndex(k) && BridgeKnots[k] ? BridgeKnotColour : KnotColour;
 				const FVector X(KnotMarkerSize, 0.f, 0.f);
 				const FVector Y(0.f, KnotMarkerSize, 0.f);
 				const FVector Z(0.f, 0.f, KnotMarkerSize);
 
-				PDI->DrawLine(Knot - X, Knot + X, KnotColour, PathDepthPriority, PathLineThickness);
-				PDI->DrawLine(Knot - Y, Knot + Y, KnotColour, PathDepthPriority, PathLineThickness);
-				PDI->DrawLine(Knot - Z, Knot + Z, KnotColour, PathDepthPriority, PathLineThickness);
+				PDI->DrawLine(Knot - X, Knot + X, Colour, PathDepthPriority, PathLineThickness);
+				PDI->DrawLine(Knot - Y, Knot + Y, Colour, PathDepthPriority, PathLineThickness);
+				PDI->DrawLine(Knot - Z, Knot + Z, Colour, PathDepthPriority, PathLineThickness);
 			}
 
 			if (bHasTangent)
@@ -185,14 +189,16 @@ public:
 	uint32 GetAllocatedSize() const
 	{
 		return FPrimitiveSceneProxy::GetAllocatedSize()
-			+ Polyline.GetAllocatedSize() + Knots.GetAllocatedSize();
+			+ Polyline.GetAllocatedSize() + Knots.GetAllocatedSize() + BridgeKnots.GetAllocatedSize();
 	}
 
 private:
 	TArray<FVector> Polyline;
 	TArray<FVector> Knots;
+	TArray<bool> BridgeKnots;
 	FLinearColor LineColour;
 	FLinearColor KnotColour;
+	FLinearColor BridgeKnotColour;
 	float KnotMarkerSize;
 	bool bHasTangent;
 	FVector TangentOrigin;
@@ -212,10 +218,11 @@ UTheatreWaypointPathComponent::UTheatreWaypointPathComponent()
 	SetGenerateOverlapEvents(false);
 }
 
-void UTheatreWaypointPathComponent::SetPath(const TArray<FVector>& InPolyline, const TArray<FVector>& InKnots)
+void UTheatreWaypointPathComponent::SetPath(const TArray<FVector>& InPolyline, const TArray<FVector>& InKnots, const TArray<bool>& InBridgeKnots)
 {
 	Polyline = InPolyline;
 	Knots = InKnots;
+	BridgeKnots = InBridgeKnots;
 	RebuildAndPush();
 }
 
@@ -223,6 +230,7 @@ void UTheatreWaypointPathComponent::ClearPath()
 {
 	Polyline.Reset();
 	Knots.Reset();
+	BridgeKnots.Reset();
 	bHasTangent = false;
 	RebuildAndPush();
 }

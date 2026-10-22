@@ -121,6 +121,13 @@ public:
 
 	/** Pass every file path stored by this shot's takes through Remap (used when a shot is duplicated). */
 	void RetargetFilePaths(TFunctionRef<FString(const FString&)> Remap);
+
+	/** This shot is the first part (bSecondPart false) or second part of a split CutOffset frames after its start,
+	 *  with its files in ShotFolder: pass it on to every take (UTheatreTakeBase::OnShotSplit). */
+	void ApplySplitToTakes(int32 CutOffset, bool bSecondPart, const FString& ShotFolder);
+
+	/** The file every animation take of this shot attaches (UTheatreAnimTake), active or not. */
+	TArray<FString> GetAnimationTakeFiles() const;
 	//~ End UObject
 
 	/* What happens when this shot is opened/loaded in the Theatre Timeline */
