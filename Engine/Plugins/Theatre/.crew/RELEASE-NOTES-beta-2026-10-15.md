@@ -1,4 +1,4 @@
-# Theatre beta — 2026-10-15
+# Theatre beta — 3.3.2 — 2026-10-15
 
 choreoGRAPH (Blocking mode) becomes a full character-blocking tool: characters vault, mantle, climb, jump and drop across
 the set; you preview and record from the timeline; and the choreoGRAPH agent can block a route from a sentence.
@@ -50,6 +50,11 @@ the set; you preview and record from the timeline; and the choreoGRAPH agent can
 - **Don't press Ctrl+Z while Play/Record is simulating** several characters: it can undo edits made before you pressed Play.
 - The first frame after a jump touchdown can be ~half a frame off the preview's prediction (cosmetic, timing card only).
 - Grouped interactions / fights are **not** in this beta.
+
+## Other Fixes
+- Sandeep's feedback for the camera composer view
+- The scene camera is no longer selectable or editable by the user
+- General bug fixes
 
 ## UNTESTED in this build — what to watch for
 | Feature | Watch for |
