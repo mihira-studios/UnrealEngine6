@@ -60,6 +60,10 @@ namespace TheatreCameraTakeLibrary
 		const FString Scope = FPlatformMisc::GetEnvironmentVariable(TEXT("MVL_SCOPE"));
 		return !Scope.IsEmpty() && PrimPath.EndsWith(TEXT("/cam_") + Scope);
 	}
+
+	/** AdoptCameraTake's body (unchanged), with the section name a parameter. */
+	bool Adopt(const FString& ShotName, const FString& PrimPath, const FString& TakeFilePath, int32 StartFrame, int32 EndFrame,
+		FName SectionName, FString& OutMessage);
 }
 
 bool UTheatreCameraTakeLibrary::GetCurrentShotContext(FString& OutShotName, FString& OutLayoutLayerPath,
@@ -86,6 +90,86 @@ FString UTheatreCameraTakeLibrary::GetCurrentShotContextRefusal()
 
 bool UTheatreCameraTakeLibrary::AdoptCameraTake(const FString& ShotName, const FString& PrimPath,
 	const FString& TakeFilePath, int32 StartFrame, int32 EndFrame, FString& OutMessage)
+{
+	// Doc 93 K5: the body moved verbatim into TheatreCameraTakeLibrary::Adopt so AdoptCameraTakeNamed shares it; this
+	// entry keeps the "Niepce" section, so build_camera_move's takes are unchanged.
+	return TheatreCameraTakeLibrary::Adopt(ShotName, PrimPath, TakeFilePath, StartFrame, EndFrame, FName(TEXT("Niepce")), OutMessage);
+}
+
+FString UTheatreCameraTakeLibrary::AdoptCameraTakeNamed(const FString& ShotName, const FString& PrimPath,
+	const FString& TakeFilePath, int32 StartFrame, int32 EndFrame, const FString& SectionName, bool& bOutAdopted)
+{
+	bOutAdopted = false;
+	if (SectionName.TrimStartAndEnd().IsEmpty())
+	{
+		return TEXT("refused: the section name is empty; nothing changed");
+	}
+	FString Message;
+	if (!TheatreCameraTakeLibrary::Adopt(ShotName, PrimPath, TakeFilePath, StartFrame, EndFrame, FName(*SectionName), Message))
+	{
+		return FString::Printf(TEXT("refused: %s"), *Message);
+	}
+	bOutAdopted = true;
+	return FString::Printf(TEXT("%s is a '%s' take on %s"), *TakeFilePath, *SectionName, *PrimPath);
+}
+
+FString UTheatreCameraTakeLibrary::RemoveCameraTake(const FString& ShotName, const FString& PrimPath, const FString& TakeFilePath,
+	bool& bOutRemoved)
+{
+	bOutRemoved = false;
+	UTheatreShots* Shot = TheatreCameraTakeLibrary::CurrentShot();
+	if (!Shot || Shot->ShotName.ToString() != ShotName)
+	{
+		return FString::Printf(TEXT("refused: shot '%s' is not the entered shot (%s); nothing changed"), *ShotName,
+			Shot ? *Shot->ShotName.ToString() : TEXT("none"));
+	}
+	if (TheatreCameraTakeLibrary::IsSceneCamera(PrimPath))
+	{
+		return FString::Printf(TEXT("refused: %s is the scene camera (cam_<scope>); it never has takes; nothing changed"), *PrimPath);
+	}
+	if (UTheatreCameraTake::bIsRecording() || UTheatreCameraTake::bIsCountingDown()
+		|| UTheatreVCamTake::IsRecording() || UTheatreVCamTake::IsCountingDown())
+	{
+		return TEXT("refused: a camera take is recording (or counting down); nothing changed");
+	}
+	const FString TakePath = TheatreCameraTakeLibrary::NormalizedPath(TakeFilePath);
+	UTheatreTakeBase* Take = nullptr;
+	if (!TakeFilePath.IsEmpty())
+	{
+		if (const TArray<TObjectPtr<UTheatreTakeBase>>* Existing = Shot->FindTakesForCamera(PrimPath))
+		{
+			for (const TObjectPtr<UTheatreTakeBase>& Candidate : *Existing)
+			{
+				if (Candidate && !Candidate->GetTakeFilePath().IsEmpty()
+					&& TheatreCameraTakeLibrary::NormalizedPath(Candidate->GetTakeFilePath()).Equals(TakePath, ESearchCase::IgnoreCase))
+				{
+					Take = Candidate.Get();
+					break;
+				}
+			}
+		}
+	}
+	if (!Take)
+	{
+		// The exact prefix theatre_py's record_route_kinematic_take treats as "nothing to remove" (not a warning).
+		return FString::Printf(TEXT("refused: not registered: %s is not a take on %s in shot '%s'; nothing changed"),
+			*TakeFilePath, *PrimPath, *ShotName);
+	}
+	if (Take->IsBlockingOwned())
+	{
+		return FString::Printf(TEXT("refused: %s is a Blocking-owned take; nothing changed"), *Take->GetTakeName().ToString());
+	}
+	const FString Name = Take->GetTakeName().ToString();
+	// UTheatreShots::RemoveTake: deactivates the take's sublayer (the file stays on disk), drops the row, saves the shot,
+	// and hands activation to a sibling only if the removed take was the active one.
+	Shot->RemoveTake(Take);
+	Shot->OnTakesMapUpdated.Broadcast();
+	bOutRemoved = true;
+	return FString::Printf(TEXT("take %s (%s) removed from %s"), *Name, *TakeFilePath, *PrimPath);
+}
+
+bool TheatreCameraTakeLibrary::Adopt(const FString& ShotName, const FString& PrimPath, const FString& TakeFilePath,
+	int32 StartFrame, int32 EndFrame, FName SectionName, FString& OutMessage)
 {
 	UTheatreShots* Shot = TheatreCameraTakeLibrary::CurrentShot();
 	if (!Shot || Shot->ShotName.ToString() != ShotName)
@@ -145,7 +229,7 @@ bool UTheatreCameraTakeLibrary::AdoptCameraTake(const FString& ShotName, const F
 
 	UTheatreCameraTake* Take = Cast<UTheatreCameraTake>(
 		Shot->AddTakeForPrim(PrimPath, UTheatreCameraTake::StaticClass(), true));
-	if (!Take || !Take->AdoptSection(FName(TEXT("Niepce")), FFrameNumber(StartFrame), FFrameNumber(EndFrame), TakePath))
+	if (!Take || !Take->AdoptSection(SectionName, FFrameNumber(StartFrame), FFrameNumber(EndFrame), TakePath))
 	{
 		if (Take)
 		{

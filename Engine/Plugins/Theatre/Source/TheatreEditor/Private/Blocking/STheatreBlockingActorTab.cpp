@@ -4,9 +4,11 @@
 
 #include "Blocking/TheatreBlockingMode.h"
 #include "Blocking/TheatreGenAnimEdit.h"
+#include "Blocking/TheatreRouteClearanceService.h"
 
 #include "FTheatreAppStyle.h"
 #include "Widgets/STheatreIconButton.h"
+#include "Widgets/STheatreIconToggleButton.h"
 
 #include "Containers/Ticker.h"
 #include "InputCoreTypes.h"
@@ -27,6 +29,10 @@
 #include "Widgets/SBoxPanel.h"
 #include "Widgets/SNullWidget.h"
 #include "Widgets/Text/STextBlock.h"
+#include "Editor.h"
+#include "Systems/TheatreTimeline.h"
+#include "TimelineObjects/TheatreShots.h"
+#include "USDStageActor.h"
 
 #define LOCTEXT_NAMESPACE "STheatreBlockingActorTab"
 
@@ -514,12 +520,12 @@ void STheatreBlockingActorTab::Rebuild()
 	{
 		Body->AddSlot().AutoHeight().Padding(FMargin(0.f, 6.f, 0.f, 0.f))[ MakeNoTake(Choices) ];
 	}
-	else if (V.Body != TEXT("character"))
+	else if (V.Body != TEXT("character") && V.Body != TEXT("prop") && V.Body != TEXT("camera"))
 	{
 		Body->AddSlot().AutoHeight().Padding(FMargin(0.f, 6.f, 0.f, 0.f))
 		[
 			SNew(STextBlock)
-			.Text(FText::Format(LOCTEXT("NotACharacter", "This is a {0} take. Manual editing in the choreoGRAPH tray covers character takes for now."), FText::FromString(V.Body)))
+			.Text(FText::Format(LOCTEXT("NotACharacter", "This take's body ({0}) cannot be edited here."), FText::FromString(V.Body)))
 			.AutoWrapText(true)
 			.Font(TabFont(TEXT("Theatre.Font.Body")))
 			.ColorAndOpacity(TabColour(TEXT("Theatre.Colours.TextMuted")))
@@ -728,7 +734,7 @@ TSharedRef<SWidget> STheatreBlockingActorTab::MakeToolbar(const FTheatreRouteTak
 
 	// "+ New take": another Route take for a character that already has one (the first one is created from the no-take panel).
 	// Disabled live while a bake / batch holds the edit lock or an edit is in flight; SubmitEdit refuses a locked submit anyway.
-	if (Choices.Num() > 0 && PrimPath.Contains(TEXT("/chr/")))
+	if (Choices.Num() > 0)
 	{
 		const FString Prim = PrimPath;
 		Bar->AddSlot().AutoWidth().VAlign(VAlign_Center).Padding(FMargin(0.f, 0.f, 8.f, 0.f))
@@ -767,18 +773,52 @@ TSharedRef<SWidget> STheatreBlockingActorTab::MakeToolbar(const FTheatreRouteTak
 			{
 				Line += Line.IsEmpty() ? TEXT("working...") : TEXT("   working...");
 			}
+			if (S->IsMarkPlacementArmed())
+			{
+				Line += Line.IsEmpty() ? TEXT("") : TEXT("   ");
+				Line += TEXT("Adding marks: click in the viewport to place the next one (Esc stops)");
+			}
 			return FText::FromString(Line);
 		})
 		.Font(TabFont(TEXT("Theatre.Font.Small")))
 		.ColorAndOpacity(TabColour(TEXT("Theatre.Colours.TextMuted")))
 	];
 
-	if (V.bValid && V.Body == TEXT("character"))
+	if (V.bValid && (V.Body == TEXT("character") || V.Body == TEXT("prop") || V.Body == TEXT("camera")))
 	{
+		// GenAnim's Add Marks (STheatreGenAnimCard::BuildToolRow): the same toggle widget, icon and label. On = every click in the
+		// viewport places the next mark (UTheatreRouteEditService::SetMarkPlacementArmed); Esc or a second press turns it off. Built
+		// with the service's state on every rebuild, and the service marks the view dirty whenever placement arms or disarms, so the
+		// toggle follows an Esc / a pick / a take change without a per-frame sync.
+		const bool bPlacing = Service && Service->IsMarkPlacementArmed();
 		Bar->AddSlot().AutoWidth().VAlign(VAlign_Center)
 		[
-			MakePill(LOCTEXT("AddMark", "+ Mark"), LOCTEXT("AddMarkTip", "Add a mark after the last one (about 2 m ahead); drag its handle in the viewport to place it."),
-				[this]() { AddMarkAfterLast(); }, true, true, true)
+			SNew(SBox)
+			.ToolTipText(LOCTEXT("AddMarksTip", "Add marks: while on, each click in the viewport adds the next mark where you click (on the ground, or on top of an obstacle). Each mark is one Ctrl+Z. Esc or this button again stops."))
+			[
+				SNew(STheatreIconToggleButton)
+				.Width(0.f)
+				.Height(24.f)
+				.CornerRadius(TabPillRadius)
+				.Label(LOCTEXT("AddMarks", "Add Marks"))
+				.Icon(FTheatreAppStyle::Get().GetBrush("Theatre.Icons.Plus"))
+				.bIsToggled(bPlacing)
+				.OnToggled_Lambda([](bool bToggled)
+				{
+					if (bToggled)
+					{
+						// One click-in-the-viewport tool at a time: an armed cast / obstacle pick would read the placement click too.
+						if (FTheatreBlockingMode* Mode = FTheatreBlockingMode::Get())
+						{
+							Mode->SetPickArmed(false);
+						}
+					}
+					if (UTheatreRouteEditService* S = UTheatreRouteEditService::Get())
+					{
+						S->SetMarkPlacementArmed(bToggled);
+					}
+				})
+			]
 		];
 	}
 	return Bar;
@@ -838,6 +878,26 @@ TSharedRef<SWidget> STheatreBlockingActorTab::MakeMessages()
 		];
 	}
 
+	// Doc 94 S7: a close approach whose leg could not be named (no solve preview yet) - the rest sit on their mark's card.
+	if (const UTheatreRouteClearanceService* Clearance = UTheatreRouteClearanceService::Get())
+	{
+		for (const FTheatreRouteClearanceRow& Row : Clearance->BuildRows(PrimPath, &Service->GetView()))
+		{
+			if (Row.MarkName.IsEmpty())
+			{
+				Box->AddSlot().AutoHeight().Padding(FMargin(0.f, 4.f, 0.f, 0.f))
+				[
+					SNew(STextBlock)
+					.Text(FText::Format(LOCTEXT("ClearanceWarning", "Warning: {0}"), FText::FromString(Row.Text)))
+					.ToolTipText(LOCTEXT("ClearanceWarningTip", "Centre to centre, from the takes that play. A warning only: recording is never refused. The distance is a setting (Project Settings, Theatre GenAnim & Navigation, Route)."))
+					.AutoWrapText(true)
+					.Font(TabFont(TEXT("Theatre.Font.Small")))
+					.ColorAndOpacity(TabColour(TEXT("Theatre.Colours.Warning")))
+				];
+			}
+		}
+	}
+
 	Box->AddSlot().AutoHeight().Padding(FMargin(0.f, 2.f, 0.f, 0.f))
 	[
 		SNew(STextBlock)
@@ -860,7 +920,6 @@ TSharedRef<SWidget> STheatreBlockingActorTab::MakeMessages()
 
 TSharedRef<SWidget> STheatreBlockingActorTab::MakeNoTake(const TArray<FTheatreRouteTakeChoice>& Choices)
 {
-	const bool bIsCharacter = PrimPath.Contains(TEXT("/chr/"));
 	if (Choices.Num() > 0)
 	{
 		// A take exists but could not be read (a hard state): the reason is in the message above; the selector switches takes.
@@ -870,15 +929,6 @@ TSharedRef<SWidget> STheatreBlockingActorTab::MakeNoTake(const TArray<FTheatreRo
 			.Font(TabFont(TEXT("Theatre.Font.Body")))
 			.ColorAndOpacity(TabColour(TEXT("Theatre.Colours.TextMuted")));
 	}
-	if (!bIsCharacter)
-	{
-		return SNew(STextBlock)
-			.Text(LOCTEXT("NotCharacterPrim", "Manual Route editing in the choreoGRAPH tray covers characters for now."))
-			.AutoWrapText(true)
-			.Font(TabFont(TEXT("Theatre.Font.Body")))
-			.ColorAndOpacity(TabColour(TEXT("Theatre.Colours.TextMuted")));
-	}
-
 	const FString Prim = PrimPath;
 	return SNew(SVerticalBox)
 		+ SVerticalBox::Slot().AutoHeight()
@@ -900,7 +950,7 @@ TSharedRef<SWidget> STheatreBlockingActorTab::MakeNoTake(const TArray<FTheatreRo
 				.DefaultBtnColor(FTheatreAppStyle::Get().GetColor("Theatre.Colours.Accent"))
 				.Label(LOCTEXT("CreateRouteTake", "Create Route take"))
 				.IsFocusable(false)
-				.ToolTipText(LOCTEXT("CreateRouteTakeTip", "Create a Route take for this character with its START mark where it stands. Ctrl+Z removes it again."))
+				.ToolTipText(LOCTEXT("CreateRouteTakeTip", "Create a Route take (character, prop or camera) with its START mark where it stands. Ctrl+Z removes it again."))
 				.OnClicked_Lambda([Prim]()
 				{
 					TabSubmitCreateTake(Prim);
@@ -924,12 +974,13 @@ TSharedRef<SWidget> STheatreBlockingActorTab::MakeMarksRow(const FTheatreRouteTa
 	for (int32 I = 0; I < V.Marks.Num(); ++I)
 	{
 		const FTheatreRouteMarkView& Mark = V.Marks[I];
+		const bool bKinematic = V.Body == TEXT("prop") || V.Body == TEXT("camera"); // doc 93 K7: their own pills
 		if (I > 0)
 		{
-			Row->AddSlot().AutoWidth().VAlign(VAlign_Top).Padding(FMargin(6.f, 36.f, 6.f, 0.f))[ MakeLegPill(Mark) ];
+			Row->AddSlot().AutoWidth().VAlign(VAlign_Top).Padding(FMargin(6.f, 36.f, 6.f, 0.f))[ bKinematic ? MakeKinematicLegPill(Mark) : MakeLegPill(Mark) ];
 		}
 		// Fill: a card takes the full row height, so its beat stack has room to scroll inside it.
-		Row->AddSlot().AutoWidth().VAlign(VAlign_Fill)[ MakeMarkCard(V, Mark, Mark.Name == Selected) ];
+		Row->AddSlot().AutoWidth().VAlign(VAlign_Fill)[ bKinematic ? MakeKinematicCard(V, Mark, Mark.Name == Selected) : MakeMarkCard(V, Mark, Mark.Name == Selected) ];
 	}
 
 	SAssignNew(MarksScroll, SScrollBox)
@@ -1044,12 +1095,15 @@ TSharedRef<SWidget> STheatreBlockingActorTab::MakeMarkCard(const FTheatreRouteTa
 			.ButtonStyle(&FlatStyle)
 			.ContentPadding(FMargin(2.f, 2.f))
 			.IsFocusable(false)
-			.ToolTipText(FText::Format(LOCTEXT("MarkCardTip", "Select mark {0}. Its handle in the viewport can be dragged."), FText::FromString(MarkName)))
+			.ToolTipText(FText::Format(LOCTEXT("MarkCardTip", "Select mark {0}: its handle in the viewport is selected with the move gizmo, ready to drag."), FText::FromString(MarkName)))
 			.OnClicked_Lambda([MarkName]()
 			{
 				if (UTheatreRouteEditService* S = UTheatreRouteEditService::Get())
 				{
-					S->SelectMark(MarkName);
+					// Not while a cast / obstacle pick is armed: the pick reads the next editor selection change as its click, and
+					// would take the handle for it (and refuse it as "not an obstacle").
+					const FTheatreBlockingMode* Mode = FTheatreBlockingMode::Get();
+					S->SelectMark(MarkName, /*bSelectHandle=*/!(Mode && Mode->IsPickArmed()));
 				}
 				return FReply::Handled();
 			})
@@ -1131,6 +1185,25 @@ TSharedRef<SWidget> STheatreBlockingActorTab::MakeMarkCard(const FTheatreRouteTa
 	{
 		Card->AddSlot().AutoHeight().Padding(FMargin(0.f, 4.f, 0.f, 0.f))[ LeaveBy.ToSharedRef() ];
 	}
+	// Doc 94 S7: a close approach to another character on this leg (or while standing here): amber, on BOTH characters' cards.
+	if (const UTheatreRouteClearanceService* Clearance = UTheatreRouteClearanceService::Get())
+	{
+		for (const FTheatreRouteClearanceRow& Row : Clearance->BuildRows(PrimPath, &V))
+		{
+			if (Row.MarkName == MarkName)
+			{
+				Card->AddSlot().AutoHeight().Padding(FMargin(0.f, 4.f, 0.f, 0.f))
+				[
+					SNew(STextBlock)
+					.Text(FText::Format(LOCTEXT("ClearanceCardWarning", "Warning: {0}"), FText::FromString(Row.Text)))
+					.ToolTipText(LOCTEXT("ClearanceCardWarningTip", "Centre to centre, from the takes that play. A warning only: recording is never refused. The distance is a setting (Project Settings, Theatre GenAnim & Navigation, Route)."))
+					.AutoWrapText(true)
+					.Font(TabFont(TEXT("Theatre.Font.Small")))
+					.ColorAndOpacity(TabColour(TEXT("Theatre.Colours.Warning")))
+				];
+			}
+		}
+	}
 	if (!DraftKind.IsEmpty() && DraftMark == MarkName)
 	{
 		Card->AddSlot().AutoHeight().Padding(FMargin(0.f, 6.f, 0.f, 0.f))[ MakeDraftForm(Mark) ];
@@ -1191,6 +1264,10 @@ TSharedRef<SWidget> STheatreBlockingActorTab::MakeLegPill(const FTheatreRouteMar
 {
 	const FString MarkName = Mark.Name;
 	const FString GaitLabel = Mark.Gait.IsEmpty() ? TEXT("auto") : Mark.Gait;
+	// Route-baker/11: an auto leg that keeps the gait it arrives with over a PASS mark (the preview's gait_carried) says which -
+	// "auto (carries run)". The menu still checks the authored value.
+	const FString PillLabel = GaitLabel == TEXT("auto") && Mark.bLegGaitCarried && !Mark.LegResolvedGait.IsEmpty()
+		? FString::Printf(TEXT("auto (carries %s)"), *Mark.LegResolvedGait) : GaitLabel;
 
 	TArray<FMenuItem> GaitItems;
 	for (const TCHAR* Gait : { TEXT("auto"), TEXT("walk"), TEXT("run"), TEXT("sprint") }) // animlib/_route_take.py GAITS
@@ -1212,7 +1289,7 @@ TSharedRef<SWidget> STheatreBlockingActorTab::MakeLegPill(const FTheatreRouteMar
 			SNew(SVerticalBox)
 			+ SVerticalBox::Slot().AutoHeight()
 			[
-				MakeMenuPill(FText::FromString(GaitLabel), FText::Format(LOCTEXT("GaitTip", "Gait of the leg into {0}: auto, walk or run"), FText::FromString(MarkName)), MoveTemp(GaitItems))
+				MakeMenuPill(FText::FromString(PillLabel), FText::Format(LOCTEXT("GaitTip", "Gait of the leg into {0}: auto, walk or run"), FText::FromString(MarkName)), MoveTemp(GaitItems))
 			]
 			+ SVerticalBox::Slot().AutoHeight().Padding(FMargin(0.f, 3.f, 0.f, 0.f))
 			[
@@ -1645,6 +1722,14 @@ TSharedPtr<SWidget> STheatreBlockingActorTab::MakeTraversalNotes(const FTheatreR
 	for (const FString& Warning : Warnings)
 	{
 		AddLine(FText::Format(LOCTEXT("TraversalWarning", "Warning: {0}"), FText::FromString(Warning)), TEXT("Theatre.Colours.Warning"));
+	}
+
+	// Doc 94 S7 (lead 2026-10-23): a STOP / GOAL whose arrival is carried far past it by the jump / drop / clip into it. From the solve
+	// preview, so it is here before any bake.
+	if (!Mark.Traversal.LandingNote.IsEmpty())
+	{
+		AddLine(FText::Format(LOCTEXT("LandingCarriedNote", "Warning: {0}"), FText::FromString(Mark.Traversal.LandingNote)), TEXT("Theatre.Colours.Warning"),
+			LOCTEXT("LandingCarriedNoteTip", "The jump / drop / climb into this mark lands well away from it, and a STOP or GOAL arrives where the character lands (no walk back). Either set the leg into this mark to walk, or move the mark to where it lands."));
 	}
 
 	// A vault in the way of the leg into this mark (DETECT AND SUGGEST): the take keeps walking around until it is accepted.
@@ -2117,35 +2202,8 @@ void STheatreBlockingActorTab::Submit(const TCHAR* Cmd, const TSharedRef<FJsonOb
 	}
 }
 
-void STheatreBlockingActorTab::AddMarkAfterLast()
-{
-	const UTheatreRouteEditService* S = UTheatreRouteEditService::Get();
-	if (!S || !S->GetView().bValid || S->GetView().Marks.Num() == 0)
-	{
-		return;
-	}
-	const TArray<FTheatreRouteMarkView>& Marks = S->GetView().Marks;
-	const FTheatreRouteMarkView& Last = Marks.Last();
-	if (!Last.bHasLocation)
-	{
-		return;
-	}
-	// About 2 m beyond the last mark along the last leg's direction (+X when there is no leg); the user drags it from there.
-	FVector Dir(1.0, 0.0, 0.0);
-	if (Marks.Num() >= 2 && Marks[Marks.Num() - 2].bHasLocation)
-	{
-		FVector Leg = Last.Location - Marks[Marks.Num() - 2].Location;
-		Leg.Z = 0.0;
-		if (!Leg.IsNearlyZero())
-		{
-			Dir = Leg.GetSafeNormal();
-		}
-	}
-	const FVector At = Last.Location + Dir * 200.0;
-	const TSharedRef<FJsonObject> Kw = NewKw(FString());
-	Kw->SetArrayField(TEXT("location"), TArray<TSharedPtr<FJsonValue>>{ JNum(At.X), JNum(At.Y), JNum(At.Z) });
-	Submit(TEXT("animlib.add_route_mark"), Kw, LOCTEXT("AddMarkLabel", "Add mark"));
-}
+// "+ Mark" (a mark ~2 m past the last, to be dragged into place) was replaced 2026-10-23 by GenAnim's click-to-place Add Marks: the
+// toolbar toggle arms UTheatreRouteEditService::SetMarkPlacementArmed and every viewport click is one PlaceMarkAt.
 
 void STheatreBlockingActorTab::DeleteMark(const FString& MarkName)
 {
@@ -2561,6 +2619,423 @@ void STheatreBlockingActorTab::CommitTurn(const FString& MarkName, const FTheatr
 	SetClear(Kw, Clear);
 	TurnModeUI.Remove(BeatKey(MarkName, Beat.Name));
 	Submit(TEXT("animlib.set_route_beat"), Kw, FText::Format(LOCTEXT("TurnLabel", "Edit turn beat {0} on {1}"), FText::FromString(Beat.Name), FText::FromString(MarkName)));
+}
+
+// =========================================================================================================
+// Prop / camera takes (doc 93 K7)
+// =========================================================================================================
+
+namespace
+{
+	FString TabAimLabel(const FTheatreRouteMarkView& Mark)
+	{
+		if (Mark.AimMode == TEXT("target"))
+		{
+			FString Leaf = Mark.AimTarget;
+			Leaf = Leaf.Mid(Leaf.Find(TEXT("/"), ESearchCase::CaseSensitive, ESearchDir::FromEnd) + 1);
+			return FString::Printf(TEXT("Aim: look at %s"), *Leaf);
+		}
+		if (Mark.AimMode == TEXT("point") && Mark.AimPoint.IsSet())
+		{
+			const FVector P = Mark.AimPoint.GetValue();
+			return FString::Printf(TEXT("Aim: point (%.0f, %.0f, %.0f)"), P.X, P.Y, P.Z);
+		}
+		if (Mark.AimMode == TEXT("direction"))
+		{
+			return FString::Printf(TEXT("Aim: rotation (yaw %.0f, pitch %.0f)"), Mark.AimYawDegrees.Get(0.0), Mark.AimPitchDegrees.Get(0.0));
+		}
+		return Mark.Index == 0 ? FString(TEXT("Aim: not set (needed)")) : FString(TEXT("Aim: held from before"));
+	}
+
+	/** set_route_camera_aim through the tray's one write path (Submit's static twin: the aim pick lands after the tab may be gone). */
+	void TabSubmitAim(const FString& TakePath, const FString& MarkName, const TSharedRef<FJsonObject>& Kw, const FText& Label)
+	{
+		UTheatreRouteEditService* S = UTheatreRouteEditService::Get();
+		if (!S)
+		{
+			return;
+		}
+		if (!TakePath.IsEmpty() && S->GetSelectedTakePath() != TakePath)
+		{
+			S->ReportInputError(FString::Printf(TEXT("Not set: the tray moved to another take while the aim of %s was being picked."), *MarkName));
+			return;
+		}
+		Kw->SetStringField(TEXT("mark_name"), MarkName);
+		S->SubmitEdit(TEXT("animlib.set_route_camera_aim"), Kw, Label);
+	}
+}
+
+TSharedRef<SWidget> STheatreBlockingActorTab::MakeKinematicCard(const FTheatreRouteTakeView& V, const FTheatreRouteMarkView& Mark, bool bSelected)
+{
+	const FString MarkName = Mark.Name;
+	const bool bIsStart = Mark.Index == 0;
+	const bool bIsLast = Mark.Index == V.Marks.Num() - 1;
+	const bool bCamera = V.Body == TEXT("camera");
+	const FString Where = Mark.bHasLocation ? FString::Printf(TEXT("(%.0f, %.0f, %.0f) cm"), Mark.Location.X, Mark.Location.Y, Mark.Location.Z) : FString(TEXT("no location"));
+
+	TSharedRef<SWrapBox> Buttons = SNew(SWrapBox).UseAllottedSize(true).InnerSlotPadding(FVector2D(6.f, 4.f));
+	Buttons->AddSlot()
+	[
+		MakeLabeled(LOCTEXT("HoldLabel", "hold"),
+			MakeTextField(Mark.HoldSeconds.IsSet() ? FormatNumber(Mark.HoldSeconds.GetValue()) : FString(), LOCTEXT("HoldHint", "0 s"), 56.f,
+				[this, MarkName](const FString& Text) { SetHold(MarkName, Text); }))
+	];
+	if (!bCamera && !bIsStart)
+	{
+		// Props: how the prop faces on the leg into this mark (unauthored = fixed, doc 93).
+		TArray<FMenuItem> OrientItems;
+		for (const TPair<const TCHAR*, const TCHAR*>& O : { TPair<const TCHAR*, const TCHAR*>(TEXT("fixed"), TEXT("Keep the prop's own rotation (default)")),
+			TPair<const TCHAR*, const TCHAR*>(TEXT("faceTravel"), TEXT("Turn to face where it travels (yaw only; its forward is +Y); it turns during a hold")) })
+		{
+			FMenuItem Item;
+			Item.Label = FText::FromString(O.Key);
+			Item.Tooltip = FText::FromString(O.Value);
+			Item.bChecked = (Mark.Orient.IsEmpty() ? FString(TEXT("fixed")) : Mark.Orient) == O.Key;
+			Item.Action = [this, MarkName, Value = FString(O.Key)]()
+			{
+				SetMarkString(MarkName, TEXT("orient"), Value == TEXT("fixed") ? FString() : Value,
+					FText::Format(LOCTEXT("OrientLabel", "Set orient into {0} to {1}"), FText::FromString(MarkName), FText::FromString(Value)));
+			};
+			OrientItems.Add(MoveTemp(Item));
+		}
+		Buttons->AddSlot()
+		[
+			MakeMenuPill(FText::Format(LOCTEXT("OrientPill", "Faces: {0}"), FText::FromString(Mark.Orient.IsEmpty() ? FString(TEXT("fixed")) : Mark.Orient)),
+				LOCTEXT("OrientTip", "How the prop faces on the leg into this mark"), MoveTemp(OrientItems), true, true)
+		];
+		if (bIsLast)
+		{
+			TArray<FMenuItem> EndItems;
+			FMenuItem Stop;
+			Stop.Label = LOCTEXT("PropEndStop", "Stop (default)");
+			Stop.bChecked = Mark.EndBehavior != TEXT("walkOn");
+			Stop.Action = [this, MarkName]() { SetEndBehavior(MarkName, FString()); };
+			EndItems.Add(MoveTemp(Stop));
+			FMenuItem Walk;
+			Walk.Label = LOCTEXT("PropEndWalkOn", "Walk on  (won't record)");
+			Walk.Tooltip = LOCTEXT("PropEndWalkOnTip", "Stored, but a prop's walk-on is not recorded in v1 (doc 93)");
+			Walk.bChecked = Mark.EndBehavior == TEXT("walkOn");
+			Walk.Action = [this, MarkName]() { SetEndBehavior(MarkName, TEXT("walkOn")); };
+			EndItems.Add(MoveTemp(Walk));
+			Buttons->AddSlot()
+			[
+				MakeMenuPill(FText::Format(LOCTEXT("PropEndLabel", "End: {0}"), Mark.EndBehavior == TEXT("walkOn") ? LOCTEXT("PropEndWalkOnShort", "walk on") : LOCTEXT("PropEndStopShort", "stop")),
+					LOCTEXT("PropEndTip", "What happens at the last mark"), MoveTemp(EndItems), true, true)
+			];
+		}
+	}
+	if (bCamera)
+	{
+		// Cameras: where the camera looks at this mark (lead ruling 2026-10-23: a look-at target OR an authored rotation).
+		TArray<FMenuItem> AimItems;
+		FMenuItem Look;
+		Look.Label = LOCTEXT("AimLookAt", "Look at... (click a character or prop)");
+		Look.Tooltip = LOCTEXT("AimLookAtTip", "Click what the camera looks at here. A character is followed (its head) through its recording.");
+		Look.Action = [this, MarkName]() { PickAimTarget(MarkName); };
+		AimItems.Add(MoveTemp(Look));
+		FMenuItem AsNow;
+		AsNow.Label = LOCTEXT("AimAsNow", "Rotation: as the camera looks now");
+		AsNow.Tooltip = LOCTEXT("AimAsNowTip", "Store the camera's current pan / tilt (pilot or rotate the camera first). No roll in v1.");
+		AsNow.Action = [this, MarkName]() { AimAsCameraLooks(MarkName); };
+		AimItems.Add(MoveTemp(AsNow));
+		if (!bIsStart)
+		{
+			FMenuItem Hold;
+			Hold.Label = LOCTEXT("AimHold", "Hold the earlier aim");
+			Hold.Tooltip = LOCTEXT("AimHoldTip", "Remove this mark's aim: it keeps the aim set at an earlier mark (a target keeps being followed)");
+			Hold.bChecked = Mark.AimMode.IsEmpty();
+			Hold.Action = [this, MarkName]() { ClearAim(MarkName); };
+			AimItems.Add(MoveTemp(Hold));
+		}
+		Buttons->AddSlot()
+		[
+			MakeMenuPill(FText::FromString(TabAimLabel(Mark)), LOCTEXT("AimTip", "Where the camera looks at this mark"), MoveTemp(AimItems), true, true, bIsStart && Mark.AimMode.IsEmpty())
+		];
+		Buttons->AddSlot()
+		[
+			MakeLabeled(LOCTEXT("AimPointLabel", "look at point"),
+				MakeTextField(FString(), LOCTEXT("AimPointHint", "x, y, z cm"), 110.f,
+					[this, MarkName](const FString& Text) { SetAimPoint(MarkName, Text); }))
+		];
+	}
+
+	const TSharedRef<SWidget> Header = SNew(SHorizontalBox)
+		+ SHorizontalBox::Slot().FillWidth(1.f).VAlign(VAlign_Top)
+		[
+			SNew(SButton)
+			.ButtonStyle(&FlatStyle)
+			.ContentPadding(FMargin(2.f, 2.f))
+			.IsFocusable(false)
+			.ToolTipText(FText::Format(LOCTEXT("KinMarkCardTip", "Select mark {0}: its handle in the viewport is selected with the move gizmo (drag it, height included)."), FText::FromString(MarkName)))
+			.OnClicked_Lambda([MarkName]()
+			{
+				if (UTheatreRouteEditService* S = UTheatreRouteEditService::Get())
+				{
+					const FTheatreBlockingMode* Mode = FTheatreBlockingMode::Get();
+					S->SelectMark(MarkName, /*bSelectHandle=*/!(Mode && Mode->IsPickArmed()));
+				}
+				return FReply::Handled();
+			})
+			[
+				SNew(SVerticalBox)
+				+ SVerticalBox::Slot().AutoHeight()
+				[
+					SNew(SHorizontalBox)
+					+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)
+					[
+						SNew(STextBlock)
+						.Text(FText::FromString(MarkName))
+						.Font(TabFont(TEXT("Theatre.Font.Heading")))
+						.ColorAndOpacity(TabColour(TEXT("Theatre.Colours.TextPrimary")))
+					]
+					+ SHorizontalBox::Slot().AutoWidth().Padding(FMargin(8.f, 0.f, 0.f, 0.f)).VAlign(VAlign_Center)
+					[
+						SNew(STextBlock)
+						.Text(FText::FromString(Mark.Kind))
+						.Font(TabFont(TEXT("Theatre.Font.Label")))
+						.ColorAndOpacity(TabColour(TEXT("Theatre.Colours.TextSecondary")))
+					]
+				]
+				+ SVerticalBox::Slot().AutoHeight()
+				[
+					SNew(STextBlock)
+					.Text_Lambda([MarkName]() -> FText
+					{
+						// Exact (the kinematic schedule), not a prediction: "~" only while it predates the last edit.
+						const UTheatreRouteEditService* S = UTheatreRouteEditService::Get();
+						const FTheatreRouteMarkView* M = S ? S->GetView().FindMark(MarkName) : nullptr;
+						if (!M || !M->ArriveSeconds.IsSet())
+						{
+							return LOCTEXT("KinNoArrive", "arrive -");
+						}
+						const TCHAR* Stale = S->GetView().bPreviewStale ? TEXT("~") : TEXT("");
+						return M->LeaveSeconds.IsSet() && M->LeaveSeconds.GetValue() > M->ArriveSeconds.GetValue()
+							? FText::FromString(FString::Printf(TEXT("arrive %s%.2fs, leave %s%.2fs"), Stale, M->ArriveSeconds.GetValue(), Stale, M->LeaveSeconds.GetValue()))
+							: FText::FromString(FString::Printf(TEXT("arrive %s%.2fs"), Stale, M->ArriveSeconds.GetValue()));
+					})
+					.Font(TabFont(TEXT("Theatre.Font.Small")))
+					.ColorAndOpacity(TabColour(TEXT("Theatre.Colours.TextSecondary")))
+				]
+				+ SVerticalBox::Slot().AutoHeight()
+				[
+					SNew(STextBlock)
+					.Text(FText::FromString(Where))
+					.Font(TabFont(TEXT("Theatre.Font.Small")))
+					.ColorAndOpacity(TabColour(TEXT("Theatre.Colours.TextMuted")))
+				]
+			]
+		]
+		+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Top).Padding(FMargin(6.f, 0.f, 0.f, 0.f))
+		[
+			MakePill(LOCTEXT("KinDeleteMark", "Delete"),
+				bIsStart ? LOCTEXT("KinDeleteStartTip", "The START mark cannot be deleted") : LOCTEXT("KinDeleteMarkTip", "Remove this mark. Ctrl+Z brings it back."),
+				[this, MarkName]() { DeleteMark(MarkName); }, !bIsStart, false, true, true)
+		];
+
+	TSharedRef<SVerticalBox> Card = SNew(SVerticalBox)
+		+ SVerticalBox::Slot().AutoHeight()[ Header ]
+		+ SVerticalBox::Slot().AutoHeight().Padding(FMargin(0.f, 6.f, 0.f, 0.f))[ Buttons ];
+	{
+		const FString TagPrefix = FString::Printf(TEXT("routeAim|%s"), *MarkName);
+		Card->AddSlot().AutoHeight().Padding(FMargin(0.f, 6.f, 0.f, 0.f))
+		[
+			SNew(STextBlock)
+			.Visibility_Lambda([TagPrefix]()
+			{
+				const FTheatreBlockingMode* M = FTheatreBlockingMode::Get();
+				return (M && M->GetPrimPickTag() == TagPrefix) ? EVisibility::Visible : EVisibility::Collapsed;
+			})
+			.Text(FText::Format(LOCTEXT("PickingAim", "Picking what {0} looks at: click a character or prop in the viewport (Esc cancels)."), FText::FromString(MarkName)))
+			.AutoWrapText(true)
+			.Font(TabFont(TEXT("Theatre.Font.Small")))
+			.ColorAndOpacity(TabColour(TEXT("Theatre.Colours.Accent")))
+		];
+	}
+
+	return SNew(SBox)
+		.WidthOverride(TabMarkCardWidth)
+		[
+			SNew(SBorder)
+			.BorderImage(bSelected ? &CardSelectedBrush : &CardBrush)
+			.Padding(FMargin(2.f))
+			[
+				SNew(SBorder)
+				.BorderImage(&CardBrush)
+				.Padding(FMargin(8.f, 6.f))
+				[
+					Card
+				]
+			]
+		];
+}
+
+TSharedRef<SWidget> STheatreBlockingActorTab::MakeKinematicLegPill(const FTheatreRouteMarkView& Mark)
+{
+	const FString MarkName = Mark.Name;
+	const FString EaseLabel = Mark.Ease.IsEmpty() ? FString(TEXT("none")) : Mark.Ease;
+	TArray<FMenuItem> EaseItems;
+	for (const TCHAR* Ease : { TEXT("none"), TEXT("easeIn"), TEXT("easeOut"), TEXT("easeInOut") }) // animlib/_route_take.py EASES
+	{
+		FMenuItem Item;
+		Item.Label = FText::FromString(Ease);
+		Item.bChecked = EaseLabel == Ease;
+		Item.Tooltip = FText::FromString(FString::Printf(TEXT("The leg into %s: %s"), *MarkName, Ease));
+		Item.Action = [this, MarkName, Value = FString(Ease)]()
+		{
+			SetMarkString(MarkName, TEXT("ease"), Value == TEXT("none") ? FString() : Value,
+				FText::Format(LOCTEXT("EaseLabel", "Set ease into {0} to {1}"), FText::FromString(MarkName), FText::FromString(Value)));
+		};
+		EaseItems.Add(MoveTemp(Item));
+	}
+	const FString TravelValue = Mark.TravelSeconds.IsSet() ? FormatNumber(Mark.TravelSeconds.GetValue()) : FString();
+	return SNew(SBorder)
+		.BorderImage(&RowBrush)
+		.Padding(FMargin(6.f, 4.f))
+		[
+			SNew(SVerticalBox)
+			+ SVerticalBox::Slot().AutoHeight()
+			[
+				MakeMenuPill(FText::FromString(EaseLabel), FText::Format(LOCTEXT("EaseTip", "Ease of the leg into {0}"), FText::FromString(MarkName)), MoveTemp(EaseItems))
+			]
+			+ SVerticalBox::Slot().AutoHeight().Padding(FMargin(0.f, 3.f, 0.f, 0.f))
+			[
+				// A prop / camera leg has no natural pace (doc 93 D5): blank = won't record until a time is set.
+				MakeLabeled(LOCTEXT("KinTravelLabel", "time"),
+					MakeTextField(TravelValue, LOCTEXT("KinTravelHint", "set s"), 64.f,
+						[this, MarkName](const FString& Text) { SetTravel(MarkName, Text); }))
+			]
+		];
+}
+
+void STheatreBlockingActorTab::SetMarkString(const FString& MarkName, const TCHAR* Field, const FString& Value, const FText& Label)
+{
+	const TSharedRef<FJsonObject> Kw = NewKw(MarkName);
+	if (Value.IsEmpty())
+	{
+		SetClear(Kw, { Field });
+	}
+	else
+	{
+		Kw->SetStringField(Field, Value);
+	}
+	Submit(TEXT("animlib.set_route_mark"), Kw, Label);
+}
+
+void STheatreBlockingActorTab::SetHold(const FString& MarkName, const FString& Text)
+{
+	const FString T = Text.TrimStartAndEnd();
+	const TSharedRef<FJsonObject> Kw = NewKw(MarkName);
+	if (T.IsEmpty())
+	{
+		SetClear(Kw, { TEXT("hold_seconds") });
+		Submit(TEXT("animlib.set_route_mark"), Kw, FText::Format(LOCTEXT("HoldClearLabel", "Clear the hold at {0}"), FText::FromString(MarkName)));
+		return;
+	}
+	double Seconds = 0.0;
+	if (!ParseNumber(T, Seconds) || Seconds < 0.0)
+	{
+		if (UTheatreRouteEditService* S = UTheatreRouteEditService::Get())
+		{
+			S->ReportInputError(FString::Printf(TEXT("Hold '%s' is not a number of seconds (0 or more; blank clears it)."), *Text));
+		}
+		return;
+	}
+	Kw->SetNumberField(TEXT("hold_seconds"), Seconds);
+	Submit(TEXT("animlib.set_route_mark"), Kw, FText::Format(LOCTEXT("HoldLabelSet", "Hold {1}s at {0}"), FText::FromString(MarkName), FText::FromString(FormatNumber(Seconds))));
+}
+
+void STheatreBlockingActorTab::SetAimPoint(const FString& MarkName, const FString& Text)
+{
+	FString Spaced = Text;
+	Spaced.ReplaceInline(TEXT(","), TEXT(" "));
+	TArray<FString> Parts;
+	Spaced.ParseIntoArrayWS(Parts);
+	double X = 0.0, Y = 0.0, Z = 0.0;
+	if (Parts.Num() != 3 || !ParseNumber(Parts[0], X) || !ParseNumber(Parts[1], Y) || !ParseNumber(Parts[2], Z))
+	{
+		if (UTheatreRouteEditService* S = UTheatreRouteEditService::Get())
+		{
+			S->ReportInputError(FString::Printf(TEXT("'%s' is not a point: type x, y, z in cm."), *Text));
+		}
+		return;
+	}
+	const TSharedRef<FJsonObject> Kw = MakeShared<FJsonObject>();
+	Kw->SetStringField(TEXT("mode"), TEXT("point"));
+	Kw->SetArrayField(TEXT("point"), TArray<TSharedPtr<FJsonValue>>{ JNum(X), JNum(Y), JNum(Z) });
+	const UTheatreRouteEditService* S = UTheatreRouteEditService::Get();
+	TabSubmitAim(S ? S->GetSelectedTakePath() : FString(), MarkName, Kw, FText::Format(LOCTEXT("AimPointSet", "Aim {0} at a point"), FText::FromString(MarkName)));
+}
+
+void STheatreBlockingActorTab::AimAsCameraLooks(const FString& MarkName)
+{
+	UTheatreRouteEditService* S = UTheatreRouteEditService::Get();
+	const UTheatreTimeline* Timeline = GEditor ? GEditor->GetEditorSubsystem<UTheatreTimeline>() : nullptr;
+	const UTheatreShots* Shot = Timeline ? Timeline->GetCurrentShot() : nullptr;
+	AUsdStageActor* StageActor = Shot ? Shot->GetUsdStageActor().Get() : nullptr;
+	const USceneComponent* Camera = (StageActor && S) ? StageActor->GetGeneratedComponent(S->GetView().PrimPath) : nullptr;
+	if (!S || !Camera)
+	{
+		if (S)
+		{
+			S->ReportInputError(TEXT("Not set: the camera has no component in the viewport to read its rotation from."));
+		}
+		return;
+	}
+	// A cine camera looks down its component's +X (UE camera convention); stored as a UE direction (set_route_camera_aim).
+	const FVector Forward = Camera->GetForwardVector();
+	const TSharedRef<FJsonObject> Kw = MakeShared<FJsonObject>();
+	Kw->SetStringField(TEXT("mode"), TEXT("direction"));
+	Kw->SetArrayField(TEXT("direction"), TArray<TSharedPtr<FJsonValue>>{ JNum(Forward.X), JNum(Forward.Y), JNum(Forward.Z) });
+	TabSubmitAim(S->GetSelectedTakePath(), MarkName, Kw, FText::Format(LOCTEXT("AimAsNowSet", "Aim {0} as the camera looks now"), FText::FromString(MarkName)));
+}
+
+void STheatreBlockingActorTab::PickAimTarget(const FString& MarkName)
+{
+	UTheatreRouteEditService* S = UTheatreRouteEditService::Get();
+	FTheatreBlockingMode* Mode = FTheatreBlockingMode::Get();
+	if (!S || S->GetSelectedTakePath().IsEmpty())
+	{
+		return;
+	}
+	if (S->IsMarkPlacementArmed())
+	{
+		S->SetMarkPlacementArmed(false); // one click-in-the-viewport tool at a time
+	}
+	const FString TakePath = S->GetSelectedTakePath();
+	const FString CameraPrim = S->GetView().PrimPath;
+	const bool bArmed = Mode && Mode->ArmPrimPick(
+		FText::Format(LOCTEXT("PickAimPrompt", "Click what the camera looks at from {0} (a character or a prop). Esc cancels."), FText::FromString(MarkName)),
+		FString::Printf(TEXT("routeAim|%s"), *MarkName),
+		[TakePath, MarkName](const FString& Target)
+		{
+			const TSharedRef<FJsonObject> Kw = MakeShared<FJsonObject>();
+			Kw->SetStringField(TEXT("mode"), TEXT("target"));
+			Kw->SetStringField(TEXT("target"), Target);
+			TabSubmitAim(TakePath, MarkName, Kw, FText::Format(LOCTEXT("AimTargetSet", "Aim {0} at {1}"), FText::FromString(MarkName),
+				FText::FromString(FTheatreBlockingMode::GetPrimDisplayName(Target))));
+		},
+		[CameraPrim](const FString& Target, FText& OutRefusal)
+		{
+			if (Target == CameraPrim || Target.StartsWith(CameraPrim + TEXT("/")) || CameraPrim.StartsWith(Target + TEXT("/")))
+			{
+				OutRefusal = LOCTEXT("AimSelf", "That is the camera itself: pick what it should look at.");
+				return false;
+			}
+			return true;
+		},
+		ETheatrePrimPickKind::AimTarget);
+	if (!bArmed)
+	{
+		S->ReportInputError(TEXT("The aim pick could not start: Blocking mode is not active."));
+	}
+}
+
+void STheatreBlockingActorTab::ClearAim(const FString& MarkName)
+{
+	const TSharedRef<FJsonObject> Kw = MakeShared<FJsonObject>();
+	Kw->SetBoolField(TEXT("clear"), true);
+	const UTheatreRouteEditService* S = UTheatreRouteEditService::Get();
+	TabSubmitAim(S ? S->GetSelectedTakePath() : FString(), MarkName, Kw, FText::Format(LOCTEXT("AimClear", "{0} holds the earlier aim"), FText::FromString(MarkName)));
 }
 
 #undef LOCTEXT_NAMESPACE

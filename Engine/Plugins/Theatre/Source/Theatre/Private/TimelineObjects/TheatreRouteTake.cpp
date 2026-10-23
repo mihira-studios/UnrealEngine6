@@ -16,6 +16,7 @@
 #include "Blocking/TheatreGenAnimBaker.h"
 #include "Blocking/TheatreGenAnimDispatch.h"
 #include "Blocking/TheatreGenAnimEdit.h"
+#include "Blocking/TheatreRouteKinematic.h"
 #include "Containers/Ticker.h"
 #include "Dom/JsonObject.h"
 #include "Dom/JsonValue.h"
@@ -572,7 +573,20 @@ namespace TheatreRoute
 					Take->ApplyBakeRecord(((*TakeView)->TryGetObjectField(TEXT("bake"), Bake) && Bake) ? *Bake : TSharedPtr<FJsonObject>());
 					// Out of date when the bake code or settings changed: the GenAnim projection's rule (TheatreGenAnim::CompareSolverFingerprints)
 					// against the fingerprint a Route bake would record now. Python's FRESH only means "the inputs did not change".
-					if (Take->GetRouteState() == ETheatreRouteTakeState::Fresh && !Take->GetBakeSolverFingerprint().IsEmpty())
+					FString KinematicFingerprint;
+					if (Take->GetRouteState() == ETheatreRouteTakeState::Fresh && !Take->GetBakeSolverFingerprint().IsEmpty()
+						&& (Take->GetBody() == ETheatreRouteBody::Prop || Take->GetBody() == ETheatreRouteBody::Camera))
+					{
+						// Doc 93 K6: a prop / camera take is recorded KINEMATICALLY (theatre_py _route_kinematic), so it is out of date
+						// against the kinematic fingerprint get_route_take reports - the same one rule, never the character Route one
+						// (which would read every such take "BAKE CODE CHANGED").
+						(*TakeView)->TryGetStringField(TEXT("kinematic_fingerprint"), KinematicFingerprint);
+						const TheatreGenAnim::FSolverDrift Drift = TheatreGenAnim::CompareSolverFingerprints(Take->GetBakeSolverFingerprint(),
+							KinematicFingerprint.IsEmpty() ? FString(TEXT("code=(kinematic fingerprint missing from get_route_take)")) : KinematicFingerprint);
+						Take->ApplySolverDrift(Drift.bDrift, Drift.bBakeCodeChanged, Drift.Reason);
+						NumDrifted += Drift.bDrift ? 1 : 0;
+					}
+					else if (Take->GetRouteState() == ETheatreRouteTakeState::Fresh && !Take->GetBakeSolverFingerprint().IsEmpty())
 					{
 						// 2026-10-13: a take that baked a clip is compared against the fingerprint WITH the beat clip list, so editing
 						// Content/Direction/beat_clips.json reads it out of date (reason "beat_clips.json"). "Baked a clip" = its record's
@@ -742,6 +756,45 @@ namespace TheatreRoute
 		return nullptr;
 	}
 
+	/** Doc 93 K6: a prop / camera take's recording is an ordinary take file (a save_animation prop take / a registered camera
+	 *  take), so activation is theatre_py's animlib.activate_route_kinematic_take - no D8 path. Its Play preview (session layer)
+	 *  is dropped first, by Python and in TheatreRouteKinematic's bookkeeping. Confirmed by the refreshed projection. */
+	static bool ActivateKinematicTake(UTheatreShots* Shot, const FString& TakePath, FString& OutError)
+	{
+		FString StagePath, ShotId;
+		if (!TheatreGenAnim::GetDispatchContext(Shot, StagePath, ShotId, OutError))
+		{
+			OutError = FString::Printf(TEXT("ActivateTake: %s"), *OutError);
+			return false;
+		}
+		TheatreRouteKinematic::ForgetPreview(TakePath);
+		const TSharedRef<FJsonObject> Kwargs = MakeShared<FJsonObject>();
+		Kwargs->SetStringField(TEXT("stage_path"), StagePath);
+		Kwargs->SetStringField(TEXT("shot"), ShotId);
+		Kwargs->SetStringField(TEXT("take_path"), TakePath);
+		TSharedPtr<FJsonValue> Result;
+		FString PyError;
+		bool bOk = false;
+		{
+			// The Python edit is session / lay layer work: the baker's kept character previews must not read it as "an obstacle moved".
+			TheatreRouteKinematic::FScopedQuietPreviewWatch Quiet;
+			bOk = TheatreGenAnim::CallPython(TEXT("animlib.activate_route_kinematic_take"), Kwargs, Result, PyError);
+		}
+		RefreshProjection(Shot);
+		if (!bOk)
+		{
+			OutError = FString::Printf(TEXT("ActivateTake: %s"), *PyError);
+			return false;
+		}
+		const UTheatreRouteTake* Refreshed = FindTakeByPath(Shot, TakePath);
+		if (!Refreshed || !Refreshed->IsActiveDerived())
+		{
+			OutError = FString::Printf(TEXT("ActivateTake: %s was activated but does not report active after RefreshProjection"), *TakePath);
+			return false;
+		}
+		return true;
+	}
+
 	bool ActivateTake(UTheatreShots* Shot, const FString& TakePath, FString& OutError)
 	{
 		OutError.Reset();
@@ -778,10 +831,10 @@ namespace TheatreRoute
 			OutError = FString::Printf(TEXT("ActivateTake: no projected RouteTake at %s"), *TakePath);
 			return false;
 		}
-		if (Take->GetBody() != ETheatreRouteBody::Character)
+		const bool bKinematic = Take->GetBody() == ETheatreRouteBody::Prop || Take->GetBody() == ETheatreRouteBody::Camera;
+		if (Take->GetBody() != ETheatreRouteBody::Character && !bKinematic)
 		{
-			OutError = FString::Printf(TEXT("ActivateTake: %s has body '%s'; only Character Route takes can be activated (props / cameras are later slices)"),
-				*TakePath, *Take->GetBodyString());
+			OutError = FString::Printf(TEXT("ActivateTake: %s has body '%s'; it cannot be activated"), *TakePath, *Take->GetBodyString());
 			return false;
 		}
 		// FRESH or SOLVER_DRIFT, as GenAnim's gate: an out-of-date bake still plays (a soft badge; doc 81 finding F10, closed 2026-10-13).
@@ -795,6 +848,10 @@ namespace TheatreRoute
 		{
 			OutError = FString::Printf(TEXT("ActivateTake: %s has no bake record (nothing baked yet)"), *TakePath);
 			return false;
+		}
+		if (bKinematic)
+		{
+			return ActivateKinematicTake(Shot, TakePath, OutError);
 		}
 		const FString CharacterPrimPath = Take->GetRoutePrimPath();
 		if (CharacterPrimPath.IsEmpty())

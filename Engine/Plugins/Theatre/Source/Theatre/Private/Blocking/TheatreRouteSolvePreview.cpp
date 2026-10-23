@@ -443,6 +443,9 @@ namespace TheatreRouteSolvePreview
 			L->SetNumberField(TEXT("to_mark"), Leg.ToMarkIndex);
 			L->SetStringField(TEXT("gait"), GaitNames[FMath::Clamp(Leg.GaitIndex, 0, 2)]);
 			L->SetBoolField(TEXT("gait_auto"), Leg.bGaitWasAuto);
+			// Route-baker/11 (additive): an auto leg that kept the gait it arrived with over a PASS mark (TheatreGenAnimSolver::
+			// AutoGaitCarriesThroughPass); "gait" is then the carried gait. False for every other leg.
+			L->SetBoolField(TEXT("gait_carried"), Leg.bGaitCarried);
 			L->SetNumberField(TEXT("cruise_cm_s"), Leg.CruiseCmS);
 			L->SetNumberField(TEXT("straight_length_cm"), Leg.StraightLengthCm);
 			L->SetNumberField(TEXT("rounded_length_cm"), Leg.RoundedLengthCm);
@@ -651,7 +654,8 @@ namespace TheatreRouteSolvePreview
 				L->TryGetNumberField(TEXT("cruise_cm_s"), Cruise); L->TryGetNumberField(TEXT("rounded_length_cm"), Len);
 				L->TryGetNumberField(TEXT("travel_seconds"), Travel);
 				UE_LOG(LogTheatreRoutePreview, Log, TEXT("  leg %d->%d: %s%s cruise %.0f cm/s%s, %.0fcm, travel %.3fs (%s)%s"),
-					int32(From), int32(To), *ReadString(L, TEXT("gait")), ReadBool(L, TEXT("gait_auto")) ? TEXT(" (auto)") : TEXT(" (explicit)"),
+					int32(From), int32(To), *ReadString(L, TEXT("gait")),
+					ReadBool(L, TEXT("gait_carried")) ? TEXT(" (auto, carried)") : ReadBool(L, TEXT("gait_auto")) ? TEXT(" (auto)") : TEXT(" (explicit)"),
 					Cruise, ReadBool(L, TEXT("outside_gait_band")) ? TEXT(" OUTSIDE ITS BAND") : TEXT(""), Len, Travel,
 					*ReadString(L, TEXT("travel_source")), ReadBool(L, TEXT("infeasible")) ? TEXT(" INFEASIBLE") : TEXT(""));
 			}

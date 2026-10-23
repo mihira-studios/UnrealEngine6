@@ -76,6 +76,8 @@ private:
 	bool StartBatch(const TArray<FString>& Queue, bool bRecord);
 	void HandleBatchFinished(const FTheatreRouteBatchStatus& Finished);
 	void HandleExiting();
+	/** Doc 94 S7: tell the clearance service which characters to check (the cast); it refreshes on the next tick. */
+	void PushCastToClearance() const;
 	/** The Esc scope's cancel: true when it cancelled this controller's batch. */
 	bool CancelOurBatch();
 	void PopEscape();
@@ -107,4 +109,5 @@ private:
 	TWeakObjectPtr<UTheatreGenAnimBaker> BoundBaker;
 	FDelegateHandle BatchFinishedHandle;
 	FDelegateHandle ExitingHandle;
+	FDelegateHandle StateChangedHandle;
 };

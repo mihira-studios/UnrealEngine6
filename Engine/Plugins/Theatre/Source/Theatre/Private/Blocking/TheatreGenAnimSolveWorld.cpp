@@ -248,6 +248,9 @@ namespace TheatreGenAnimSolveWorld
 
 			// This leg carries a take-off: walk to it (navmesh), then the clip.
 			const FTraversalLeg& T = Traversals[K];
+			// Route-baker/10: the approach's first point (the previous mark's waypoint / a landing, or START's snap on the first leg) - a
+			// run-up never starts before it.
+			const int32 ApproachFirst = FMath::Max(0, Points.Num() - 1);
 			bool bStraightToTakeOff = false;
 			if (T.bJump && FromTraversal == INDEX_NONE)
 			{
@@ -282,6 +285,37 @@ namespace TheatreGenAnimSolveWorld
 			}
 			// The take-off is the crossing's exact point (the clip's hand-off distance is measured from it), not the query's snap.
 			Points.Last() = T.TakeOffUE;
+			// Route-baker/10 - THE RUN-UP'S START: walked back RunUpLengthCm along the approach (3D segment lengths, the solver's measure) and
+			// put in as an EXACT point; within 1 cm of an existing point it IS that point; a path shorter than the run-up starts it at the
+			// approach's first point. Entered only for a jump with a run-up: every other leg is stitched exactly as before.
+			int32 RunUpStartIndex = INDEX_NONE;
+			if (T.RunUpSpeedCmS > 0.0)
+			{
+				double Remaining = FMath::Max(0.0, T.RunUpLengthCm);
+				RunUpStartIndex = ApproachFirst; // (the path ran out first: the run-up starts where the approach does)
+				for (int32 Seg = Points.Num() - 1; Seg > ApproachFirst; --Seg)
+				{
+					const double SegCm = FVector::Dist(Points[Seg - 1], Points[Seg]);
+					if (Remaining <= SegCm)
+					{
+						if (Remaining < CoincidentCm)
+						{
+							RunUpStartIndex = Seg;
+						}
+						else if (SegCm - Remaining < CoincidentCm)
+						{
+							RunUpStartIndex = Seg - 1;
+						}
+						else
+						{
+							Points.Insert(Points[Seg] + (Points[Seg - 1] - Points[Seg]) * (Remaining / SegCm), Seg);
+							RunUpStartIndex = Seg;
+						}
+						break;
+					}
+					Remaining -= SegCm;
+				}
+			}
 			TheatreGenAnimSolver::FTraversalPieceInput& Piece = Out.Pieces[K];
 			Piece.ToMarkIndex = T.ToMarkIndex;
 			Piece.bStraddlesMark = T.bStraddlesMark;
@@ -292,6 +326,18 @@ namespace TheatreGenAnimSolveWorld
 			Piece.ExitSpeedCmS = T.ExitSpeedCmS;
 			Piece.ClipGaitIndex = T.ClipGaitIndex;
 			Piece.Label = T.Label;
+			if (RunUpStartIndex != INDEX_NONE)
+			{
+				Piece.RunUpSpeedCmS = T.RunUpSpeedCmS;
+				Piece.RunUpAccelCmS2 = T.RunUpAccelCmS2;
+				Piece.RunUpGaitIndex = T.RunUpGaitIndex;
+				Piece.RunUpStartWaypointIndex = RunUpStartIndex;
+			}
+			if (T.RunOffDecelCmS2 > 0.0 && !T.bStraddlesMark)
+			{
+				Piece.RunOffDecelCmS2 = T.RunOffDecelCmS2;
+				Piece.RunOffGaitIndex = T.RunOffGaitIndex;
+			}
 			if (T.bStraddlesMark)
 			{
 				// Vault / hurdle: the obstacle mark is crossed mid-clip - its AUTHORED location, never a query endpoint, never snapped.
@@ -501,7 +547,7 @@ namespace TheatreGenAnimSolveWorld
 
 	void SolveOnBuiltNavmesh(const FWorldNavmesh& Nav, const TArray<TheatreGenAnimSolver::FMarkInput>& Marks, double StartYawDeg,
 		double TurnRateDegS, double Leg1StartSpeedCmS, FWorldSolveOutput& Out, TConstArrayView<FTraversalLeg> Traversals,
-		TConstArrayView<bool> StraightLegInto, TConstArrayView<FString> RefusedLegInto)
+		TConstArrayView<bool> StraightLegInto, TConstArrayView<FString> RefusedLegInto, bool bRouteAutoGaitCarry)
 	{
 		Out = FWorldSolveOutput();
 		Out.SearchBox = Nav.SearchBox;
@@ -608,6 +654,7 @@ namespace TheatreGenAnimSolveWorld
 		Out.Params.CornerSettings = CornerSettings;
 		Out.Params.Leg1StartSpeedCmS = Leg1StartSpeedCmS;
 		Out.Params.TraversalPieces = MoveTemp(Pieces); // empty without traversals: the solve every caller has always had
+		Out.Params.bAutoGaitCarriesThroughPass = bRouteAutoGaitCarry; // route-baker/11: Route only (false for GenAnim, byte for byte)
 
 		Out.Solved = TheatreGenAnimSolver::Solve(Marks, Out.PathedPoints, Out.MarkWaypointIndex, MaxRadiiCm, Out.Params);
 		if (!Out.Solved.bOk)
@@ -619,7 +666,7 @@ namespace TheatreGenAnimSolveWorld
 	}
 
 	void SolveOnWorldNavmesh(UWorld* World, const TArray<TheatreGenAnimSolver::FMarkInput>& Marks, double StartYawDeg,
-		double TurnRateDegS, const FBox& SearchBox, FWorldSolveOutput& Out)
+		double TurnRateDegS, const FBox& SearchBox, FWorldSolveOutput& Out, bool bRouteAutoGaitCarry)
 	{
 		Out = FWorldSolveOutput();
 		Out.SearchBox = SearchBox;
@@ -634,6 +681,7 @@ namespace TheatreGenAnimSolveWorld
 		// walkable radii -> gait table -> solve), on a navmesh that lives for this one call: GenAnim's output cannot move.
 		FWorldNavmesh Nav;
 		BuildWorldNavmesh(World, Marks[0].LocationUE, Marks.Last().LocationUE, SearchBox, Nav);
-		SolveOnBuiltNavmesh(Nav, Marks, StartYawDeg, TurnRateDegS, /*Leg1StartSpeedCmS=*/0.0, Out);
+		SolveOnBuiltNavmesh(Nav, Marks, StartYawDeg, TurnRateDegS, /*Leg1StartSpeedCmS=*/0.0, Out, TConstArrayView<FTraversalLeg>(), TConstArrayView<bool>(),
+			TConstArrayView<FString>(), bRouteAutoGaitCarry);
 	}
 }

@@ -30,9 +30,11 @@ namespace TheatreRouteButtons
 		}
 		if (IsDirty(Take.State))
 		{
-			if (Take.Body != ETheatreRouteBody::Character)
+			// Doc 93 K8: prop and camera takes join the batch too (the baker's batch hands them to TheatreRouteKinematic - a
+			// kinematic evaluation, no simulation); a body that could not be derived (Unknown) is never one of them.
+			if (Take.Body == ETheatreRouteBody::Unknown)
 			{
-				OutReason = TEXT("only character takes are simulated (props and cameras are later work)");
+				OutReason = TEXT("its body (character / prop / camera) could not be read");
 				return EAction::Skip;
 			}
 			if (!Take.bBakeable)

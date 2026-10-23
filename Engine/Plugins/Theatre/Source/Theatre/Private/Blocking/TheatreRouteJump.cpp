@@ -36,16 +36,17 @@ namespace TheatreRouteJump
 	{
 		switch (Flight)
 		{
-		case EJumpFlight::StepOff: return TEXT("stepoff");
-		case EJumpFlight::Boost:   return TEXT("boost");
-		case EJumpFlight::Carry:   return TEXT("carry");
-		case EJumpFlight::Flat:    return TEXT("flat");
+		case EJumpFlight::StepOff:    return TEXT("stepoff");
+		case EJumpFlight::RunUp:      return TEXT("runup");
+		case EJumpFlight::Carry:      return TEXT("carry");
+		case EJumpFlight::Flat:       return TEXT("flat");
+		case EJumpFlight::RunUpShort: return TEXT("runupshort");
 		}
 		return TEXT("?");
 	}
 
 	bool PlanGapJump(const FVector& TakeOff, const FVector& Landing, double EntrySpeedCmS, EFlightTimeRule Rule, double LaunchSpeedCmS,
-		double Dt, double GravityCmS2, FJumpPlan& Out, FString& OutError)
+		double Dt, double GravityCmS2, FJumpPlan& Out, FString& OutError, bool bRoundStepsUp)
 	{
 		Out = FJumpPlan();
 		if (!(Dt > 0.0) || !(GravityCmS2 > 0.0))
@@ -97,7 +98,8 @@ namespace TheatreRouteJump
 		}
 
 		// Quantise to whole fixed steps, then solve the launch velocity so step N lands EXACTLY on L (doc 90 §3.2 step 3).
-		const int32 N = FMath::Max(1, FMath::RoundToInt(T0 / Dt));
+		// (bRoundStepsUp: N x dt >= T0, so |Vh| = D / (N dt) <= D / T0 - never above the entry speed. The 1e-9 keeps an exact multiple exact.)
+		const int32 N = FMath::Max(1, bRoundStepsUp ? FMath::CeilToInt(T0 / Dt - 1e-9) : FMath::RoundToInt(T0 / Dt));
 		const double T = static_cast<double>(N) * Dt;
 		Out.Arc.TakeOffFeet = TakeOff;
 		Out.Arc.LandingFeet = Landing;
@@ -354,10 +356,106 @@ namespace TheatreRouteJump
 			R.NeededSpeedCmS = D / T;
 			if (In.EntrySpeedCmS <= R.NeededSpeedCmS)
 			{
-				// BOOST: the approach walk is unchanged; the extra speed is added at the take-off (lead: "Boost now, run-up next" - the run-up
-				// slice hooks in at TheatreRouteTraversal's ResolveJumpItem, see its TODO).
-				Plan = SolveArcInSteps(R.TakeOff, Planned, N, In.Dt, In.GravityCmS2, EFlightTimeRule::Apex, In.EntrySpeedCmS, ApexRawSeconds);
-				R.Flight = EJumpFlight::Boost;
+				// RUN-UP (route-baker/10, lead: "Build it on the run-up"; see the header block). Replaces /7's BOOST outright - no fallback to
+				// it: the lead ruled what happens when the run-up is too short (SHORT below), and a boost is exactly the take-off speed jump
+				// the run-up exists to remove.
+				if (!(In.RunUpTopCmS > 0.0) || !(In.RunUpAccelCmS2 > 0.0))
+				{
+					return Refuse(TEXT("NOT_EVALUATED"), FString::Printf(TEXT("internal: the jump needs %.0f cm/s but was given no run-up gait (top %.1f cm/s, accel %.1f cm/s2)"),
+						R.NeededSpeedCmS, In.RunUpTopCmS, In.RunUpAccelCmS2));
+				}
+				const double Vin = In.EntrySpeedCmS;
+				const double A = In.RunUpAccelCmS2;
+				double Top = FMath::Min(R.NeededSpeedCmS, In.RunUpTopCmS);
+				if (In.RunUpReachCapCmS.IsSet())
+				{
+					Top = FMath::Min(Top, FMath::Max(1.0, *In.RunUpReachCapCmS));
+				}
+				// Never a run-DOWN: the re-plan's cap (a solve that reached less than the approach) or a sprint slower than the approach
+				// would put the drive's top under the speed the walk already has - the launch is never slower than the approach.
+				Top = FMath::Max(Top, Vin);
+				// From the approach speed to Top at the run-up gait's start accel, ending at the take-off. It may not start before the walk has
+				// the approach speed: from a standstill (START / a STOP) the walk first needs Vin^2 / (2 a_leg) at its own gait's start accel -
+				// the solver's model and the bake's drive of that first stretch.
+				const double ALeg = In.ApproachAccelCmS2;
+				const double WalkUpCm = In.bStartsAtRest && ALeg > 0.0 ? Vin * Vin / (2.0 * ALeg) : 0.0;
+				double Length = Top > Vin ? (Top * Top - Vin * Vin) / (2.0 * A) : 0.0;
+				double Reach = Top;
+				const bool bNoRoom = TakeOffS - Length < WalkUpCm;
+				if (bNoRoom)
+				{
+					// Not enough room: the best start. A walk that still has its walk-up to do starts the speed-up where that walk-up
+					// ends when its own gait accelerates harder than the run-up gait (Neutral walk 548.5 > sprint 456.6), else at the leg's
+					// start (Relaxed: walk 398.7 < sprint 548.3) - v_T^2 = 2 a_leg x + 2 a (L - x) is linear in x. A moving start (a PASS)
+					// starts it at the leg's start: v_T^2 = Vin^2 + 2 a L.
+					double ReachSq = 0.0;
+					if (In.bStartsAtRest)
+					{
+						const double X = ALeg > A ? FMath::Clamp(WalkUpCm, 0.0, TakeOffS) : 0.0;
+						Length = TakeOffS - X;
+						ReachSq = 2.0 * ALeg * X + 2.0 * A * Length;
+					}
+					else
+					{
+						Length = TakeOffS;
+						ReachSq = Vin * Vin + 2.0 * A * TakeOffS;
+					}
+					R.bRunUpFromLegStart = Length >= TakeOffS;
+					Reach = FMath::Min(Top, FMath::Sqrt(FMath::Max(0.0, ReachSq)));
+				}
+				R.ApproachSpeedCmS = Vin;
+				R.RunUpSpeedCmS = Reach; // the drive's top on the run-up section: the take-off speed the arc below is planned with
+				R.RunUpLengthCm = Length;
+				R.RunUpStart = J.Start + Dir * (TakeOffS - Length);
+				R.RunUpStart.Z = J.StartSurfaceZ;
+				R.RunUpGaitIndex = GRunUpGaitIndex;
+				R.RunUpAccelCmS2 = A;
+				if (Reach >= R.NeededSpeedCmS - GRunUpSpeedToleranceCmS)
+				{
+					// RUNUP: the walk arrives at the launch speed - Vh = the needed speed, exactly on the planned landing. Plan.EntrySpeedCmS keeps
+					// the APPROACH (the fingerprint's v=, as for every gap jump).
+					Plan = SolveArcInSteps(R.TakeOff, Planned, N, In.Dt, In.GravityCmS2, EFlightTimeRule::Apex, Vin, ApexRawSeconds);
+					R.Flight = EJumpFlight::RunUp;
+				}
+				else
+				{
+					// SHORT (lead: "amber warning only if even sprint can't reach it within the run-up (then use the best reachable speed and
+					// recompute the arc honestly)"). Honest = the arc Reach actually flies onto the director's landing: the momentum rule at
+					// Reach (T = D / Reach, no speed change at the take-off), taller than the target apex. NOT the apex flight at Reach - that
+					// would land (Vneeded - Reach) x T short of the planned landing, in the gap.
+					FJumpPlan Short;
+					FString ShortError;
+					if (!(Reach >= 1.0))
+					{
+						return Refuse(Codes::JumpNoRunUp, FString::Printf(TEXT("%s stops %.0f cm from the edge, so the jump has no run-up: move %s back from the edge, or make it a pass"),
+							*From, J.TakeOffEdgeCm, *From));
+					}
+					// Steps rounded UP: the whole-step arc flies at Vh = D / (N dt) <= Reach. Rounded to the nearest it could fly up to half a
+					// step's worth (~4 %) faster than the run-up reaches - a speed jump at the take-off, the thing the run-up exists to remove.
+					if (!PlanGapJump(R.TakeOff, Planned, Reach, EFlightTimeRule::Momentum, 0.0, In.Dt, In.GravityCmS2, Short, ShortError, /*bRoundStepsUp*/ true))
+					{
+						return Refuse(Codes::JumpFlightTooLong, ShortError);
+					}
+					Plan = Short;
+					Plan.EntrySpeedCmS = Vin; // the fingerprint's v= is the approach for every gap jump
+					R.Flight = EJumpFlight::RunUpShort;
+					// The drive's top on the run-up = the arc's own horizontal speed, so the walk arrives at the take-off at exactly the speed the
+					// arc flies (Resolved.EntrySpeedCmS / ExitSpeedCmS, the solver's piece entry, the run-off's seed all read this).
+					R.RunUpSpeedCmS = Plan.HorizontalSpeedCmS;
+					// Why it is short: the gap needs more than a sprint / the run-up as SOLVED fell short (the re-plan's cap) / not enough room.
+					const bool bCapped = In.RunUpReachCapCmS.IsSet() && *In.RunUpReachCapCmS < FMath::Min(R.NeededSpeedCmS, In.RunUpTopCmS) - GRunUpSpeedToleranceCmS;
+					const FString Why = R.NeededSpeedCmS > In.RunUpTopCmS + GRunUpSpeedToleranceCmS
+						? FString::Printf(TEXT("needs %.0f cm/s at a ~%.0f cm arc - faster than a sprint (%.0f cm/s)"), R.NeededSpeedCmS, GApexTargetCm, In.RunUpTopCmS)
+						: bCapped
+						? FString::Printf(TEXT("needs %.0f cm/s at a ~%.0f cm arc, and the run-up as solved on the path reaches only %.0f cm/s"),
+							R.NeededSpeedCmS, GApexTargetCm, Reach)
+						: FString::Printf(TEXT("needs %.0f cm/s at a ~%.0f cm arc, and even a sprint over the %.0f cm run-up from %s reaches only %.0f cm/s"),
+							R.NeededSpeedCmS, GApexTargetCm, Length, *From, Reach);
+					R.Warnings.Add(FString::Printf(TEXT("the %.0f cm gap %s: the jump flies at %.0f cm/s on a %.0f cm high arc instead - %s"),
+						R.GapCm, *Why, Plan.HorizontalSpeedCmS, Plan.ApexOverTakeOffCm,
+						bNoRoom ? *FString::Printf(TEXT("move %s further back from the edge for a longer run-up"), *From)
+							: TEXT("a shorter gap or a lower landing keeps the arc down")));
+				}
 			}
 			else
 			{
@@ -539,7 +637,29 @@ namespace TheatreRouteJump
 			return Base; // a drop is planned exactly as under route-baker/6
 		}
 		// Route-baker/7: the launch speed and the flight branch - a gap jump baked under /6 (no such keys) reads out of date.
-		return FString::Printf(TEXT("%s|vh=%d|flight=%s"), *Base, FMath::RoundToInt32(R.Plan.HorizontalSpeedCmS), JumpFlightName(R.Flight));
+		const FString Gap = FString::Printf(TEXT("%s|vh=%d|flight=%s"), *Base, FMath::RoundToInt32(R.Plan.HorizontalSpeedCmS), JumpFlightName(R.Flight));
+		if (R.Flight == EJumpFlight::RunUp || R.Flight == EJumpFlight::RunUpShort)
+		{
+			// Route-baker/10: where the speed-up starts (a moved mark or a changed gait table moves it). CARRY / FLAT strings are unchanged.
+			return FString::Printf(TEXT("%s|runup=%d"), *Gap, FMath::RoundToInt32(R.RunUpLengthCm));
+		}
+		return Gap;
+	}
+
+	FRunOffStepResult RunOffStep(const FRunOffStepInput& In)
+	{
+		FRunOffStepResult Out;
+		// The solver's ramp branches: above the cruise with a ramp under the curve - braked down that ramp in the run-up gait to the end.
+		Out.bOnRamp = In.bOnRamp || (In.CapCmS > In.LegCmS && In.RampCmS + GRunOffRampBindsCmS < In.CapCmS);
+		// Otherwise its run-off-to-the-cruise branch (and, at or under the cruise, no run-off at all): over once the curve meets the cruise.
+		Out.bEnd = !Out.bOnRamp && In.CapCmS <= In.LegCmS;
+		return Out;
+	}
+
+	bool RunOffResumesOnLeg(int32 SectionLeg, int32 NowLeg, bool bWithinReach, double GroundCmS, double LegCmS)
+	{
+		// The solver's Walk: a walk from the carry runs off only while V0 > C + KINDA_SMALL_NUMBER - the same test here.
+		return bWithinReach && NowLeg != SectionLeg && GroundCmS > LegCmS + KINDA_SMALL_NUMBER;
 	}
 
 	FVector SeamVelocityAtStep(const FJumpPlan& Plan, int32 K)

@@ -21,6 +21,8 @@
 #include "Widgets/Layout/SBox.h"
 
 #include "ITheatreViewportService.h"
+#include "Blocking/TheatreRouteEdit.h"
+#include "Actors/TheatreGhostActor.h"
 #include "TheatreSceneCamera.h"
 #include "Systems/TheatreTimeline.h"
 #include "TimelineObjects/TheatreScene.h"
@@ -226,6 +228,11 @@ void FTheatreBlockingMode::ExitInternal(ETheatreBlockingExitReason Reason)
 	}
 
 	SetPickArmed(false);
+	if (UTheatreRouteEditService* RouteEdit = UTheatreRouteEditService::Get())
+	{
+		// The tray's tabs stop observing as the dock unmounts (which disarms too); stopped here first so no click lands mid-teardown.
+		RouteEdit->SetMarkPlacementArmed(false);
+	}
 	bCastPickerOpen = false;
 	PersistCast();
 
@@ -677,6 +684,30 @@ FString FTheatreBlockingMode::ResolveObstaclePrimPath(const FString& AnyPrimPath
 	return FString();
 }
 
+FString FTheatreBlockingMode::ResolveAimTargetPrimPath(const FString& AnyPrimPath)
+{
+	FString PrimOnly = AnyPrimPath;
+	int32 DotIndex = INDEX_NONE;
+	if (PrimOnly.FindChar(TEXT('.'), DotIndex))
+	{
+		PrimOnly.LeftInline(DotIndex);
+	}
+	TArray<FString> Segments;
+	PrimOnly.ParseIntoArray(Segments, TEXT("/"), /*bCullEmpty*/ true);
+	// /world/{scope}/{category}/{slot}/...: the category is segment 2. A camera looks at a whole character or placed prop, so
+	// any piece clicked resolves to its slot prim; cameras (and lights, foliage, environment) are not aim targets.
+	if (Segments.Num() < 4 || Segments[0] != TEXT("world"))
+	{
+		return FString();
+	}
+	const FString& Category = Segments[2];
+	if (Category == TEXT("chr") || Category == TEXT("prp"))
+	{
+		return FString::Printf(TEXT("/%s/%s/%s/%s"), *Segments[0], *Segments[1], *Segments[2], *Segments[3]);
+	}
+	return FString();
+}
+
 FString FTheatreBlockingMode::ActorToSlotPrimPath(AActor* Actor, AUsdStageActor* StageActor)
 {
 	if (!Actor || !StageActor)
@@ -741,6 +772,12 @@ void FTheatreBlockingMode::SetPickArmed(bool bArmed)
 
 void FTheatreBlockingMode::BeginPickListening(const FText& Toast)
 {
+	// One click-in-the-viewport tool at a time: a pick (cast or obstacle) stops the actor tab's Add Marks placement, which would
+	// otherwise consume the very click the pick waits for.
+	if (UTheatreRouteEditService* RouteEdit = UTheatreRouteEditService::Get())
+	{
+		RouteEdit->SetMarkPlacementArmed(false);
+	}
 	bPickArmed = true;
 	BlockingCollectSelectedActors(SelectionAtPickArm);
 	SelectionChangedHandle = USelection::SelectionChangedEvent.AddRaw(this, &FTheatreBlockingMode::OnEditorSelectionChanged);
@@ -751,12 +788,13 @@ void FTheatreBlockingMode::ClearPrimPick()
 {
 	PrimPickHandler = nullptr;
 	PrimPickValidator = nullptr;
+	PrimPickKind = ETheatrePrimPickKind::Obstacle;
 	PrimPickTag.Reset();
 	PrimPickPrompt = FText::GetEmpty();
 }
 
 bool FTheatreBlockingMode::ArmPrimPick(const FText& Prompt, const FString& Tag, TFunction<void(const FString&)> OnPicked,
-	TFunction<bool(const FString&, FText&)> Validate)
+	TFunction<bool(const FString&, FText&)> Validate, ETheatrePrimPickKind Kind)
 {
 	if (!bActive || !OnPicked)
 	{
@@ -764,11 +802,13 @@ bool FTheatreBlockingMode::ArmPrimPick(const FText& Prompt, const FString& Tag, 
 	}
 	PrimPickHandler = MoveTemp(OnPicked);
 	PrimPickValidator = MoveTemp(Validate);
+	PrimPickKind = Kind;
 	PrimPickTag = Tag;
 	PrimPickPrompt = Prompt;
 	if (bPickArmed)
 	{
-		// Already listening (a cast pick, or an earlier prim pick): this request takes it over.
+		// Already listening (a cast pick, or an earlier prim pick): this request takes it over. Placement cannot be armed alongside
+		// (BeginPickListening stopped it, and the tray's Add Marks stops the pick), so there is nothing else to stop here.
 		STheatreToast::Show(Prompt);
 	}
 	else
@@ -821,10 +861,12 @@ bool FTheatreBlockingMode::ProcessPendingPick(float /*DeltaTime*/)
 
 	if (PrimPickHandler)
 	{
+		const bool bAimPick = PrimPickKind == ETheatrePrimPickKind::AimTarget;
 		FString Picked;
 		for (const TWeakObjectPtr<AActor>& Weak : Clicked)
 		{
-			Picked = ResolveObstaclePrimPath(ActorToPrimPath(Weak.Get(), StageActor));
+			const FString ClickedPrim = ActorToPrimPath(Weak.Get(), StageActor);
+			Picked = bAimPick ? ResolveAimTargetPrimPath(ClickedPrim) : ResolveObstaclePrimPath(ClickedPrim);
 			if (!Picked.IsEmpty())
 			{
 				break;
@@ -835,7 +877,9 @@ bool FTheatreBlockingMode::ProcessPendingPick(float /*DeltaTime*/)
 		bPickRestoringSelection = false;
 		if (Picked.IsEmpty())
 		{
-			STheatreToast::Show(LOCTEXT("PickNotAnObstacle", "That cannot be an obstacle: click a prop or a piece of the environment (Esc cancels)."));
+			STheatreToast::Show(bAimPick
+				? LOCTEXT("PickNotAnAimTarget", "A camera cannot look at that: click a character or a prop (Esc cancels).")
+				: LOCTEXT("PickNotAnObstacle", "That cannot be an obstacle: click a prop or a piece of the environment (Esc cancels)."));
 			return false; // still armed
 		}
 		FText Refusal;
@@ -849,6 +893,14 @@ bool FTheatreBlockingMode::ProcessPendingPick(float /*DeltaTime*/)
 		const TFunction<void(const FString&)> Handler = PrimPickHandler;
 		SetPickArmed(false);
 		Handler(Picked);
+		return false;
+	}
+
+	// A click on a mark handle (or a proposal's ghost) while the cast pick is still on: the user has moved on to the marks. Stop the
+	// pick and leave the handle selected, instead of refusing the click and restoring the old selection out from under it.
+	if (Clicked.ContainsByPredicate([](const TWeakObjectPtr<AActor>& Weak) { return Cast<ATheatreGhostActor>(Weak.Get()) != nullptr; }))
+	{
+		SetPickArmed(false);
 		return false;
 	}
 
@@ -872,6 +924,12 @@ bool FTheatreBlockingMode::ProcessPendingPick(float /*DeltaTime*/)
 	bPickRestoringSelection = true;
 	ApplySelection(SelectionAtPickArm);
 	bPickRestoringSelection = false;
+	// One-shot (lead 2026-10-23): a pick that added someone stops the picker, so the next click is the user's again. A miss stays
+	// armed (the toast says why) for the right click.
+	if (bAnyResolved)
+	{
+		SetPickArmed(false);
+	}
 	return false;
 }
 

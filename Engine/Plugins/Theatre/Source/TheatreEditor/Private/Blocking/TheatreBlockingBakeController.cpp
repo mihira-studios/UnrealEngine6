@@ -4,6 +4,7 @@
 
 #include "Blocking/TheatreBlockingMode.h"
 #include "Blocking/TheatreGenAnimBaker.h"
+#include "Blocking/TheatreRouteClearanceService.h"
 #include "Blocking/TheatreRouteButtons.h"
 #include "Blocking/TheatreRouteEdit.h"
 #include "Editor.h"
@@ -27,8 +28,10 @@ FTheatreBlockingBakeController::FTheatreBlockingBakeController()
 	if (FTheatreBlockingMode* Mode = FTheatreBlockingMode::Get())
 	{
 		ExitingHandle = Mode->OnExiting.AddRaw(this, &FTheatreBlockingBakeController::HandleExiting);
+		StateChangedHandle = Mode->OnStateChanged.AddRaw(this, &FTheatreBlockingBakeController::PushCastToClearance);
 		Mode->OnRecordRequested.BindRaw(this, &FTheatreBlockingBakeController::HandleRecordClicked);
 	}
+	PushCastToClearance();
 }
 
 FTheatreBlockingBakeController::~FTheatreBlockingBakeController()
@@ -47,12 +50,22 @@ FTheatreBlockingBakeController::~FTheatreBlockingBakeController()
 	if (FTheatreBlockingMode* Mode = FTheatreBlockingMode::Get())
 	{
 		Mode->OnExiting.Remove(ExitingHandle);
+		Mode->OnStateChanged.Remove(StateChangedHandle);
 		if (Mode->OnRecordRequested.IsBoundToObject(this))
 		{
 			Mode->OnRecordRequested.Unbind();
 		}
 	}
 	PopEscape();
+}
+
+void FTheatreBlockingBakeController::PushCastToClearance() const
+{
+	const FTheatreBlockingMode* Mode = FTheatreBlockingMode::Get();
+	if (UTheatreRouteClearanceService* Clearance = UTheatreRouteClearanceService::Get())
+	{
+		Clearance->SetCast(Mode ? Mode->GetCast() : TArray<FString>());
+	}
 }
 
 UTheatreGenAnimBaker* FTheatreBlockingBakeController::GetBaker()
@@ -322,6 +335,19 @@ void FTheatreBlockingBakeController::HandleBatchFinished(const FTheatreRouteBatc
 	AddPart(TEXT("Skipped"), Skipped);
 	AddPart(TEXT("Failed"), Failed);
 	AddPart(TEXT("Cancelled"), Cancelled);
+	// Doc 94 S7: two characters that play too close are said here too (a warning only - nothing was refused). The batch just ended, so
+	// the read is made now rather than next tick: the summary must see what this batch simulated / recorded.
+	TArray<FString> ClearanceLines;
+	if (UTheatreRouteClearanceService* Clearance = UTheatreRouteClearanceService::Get())
+	{
+		PushCastToClearance();
+		Clearance->RefreshImmediately();
+		ClearanceLines = Clearance->BuildSummaryLines();
+		if (ClearanceLines.Num() > 0)
+		{
+			Parts.Add(FString::Printf(TEXT("Too close: %s."), *FString::Join(ClearanceLines, TEXT("; "))));
+		}
+	}
 	const FString Summary = FString::Join(Parts, TEXT(" "));
 	UE_LOG(LogTheatreBlockingBake, Log, TEXT("%s finished%s: %s"), bRecord ? TEXT("Record") : TEXT("Play"), Finished.bCancelled ? TEXT(" (cancelled)") : TEXT(""), *Summary);
 
@@ -337,7 +363,7 @@ void FTheatreBlockingBakeController::HandleBatchFinished(const FTheatreRouteBatc
 		STheatreToast::Show(FText::Format(LOCTEXT("PlayCancelled", "Simulation cancelled - nothing plays. {0}"), FText::FromString(Summary)), 8.0f);
 		return;
 	}
-	if (Skipped.Num() > 0 || Failed.Num() > 0 || NotActivated.Num() > 0)
+	if (Skipped.Num() > 0 || Failed.Num() > 0 || NotActivated.Num() > 0 || ClearanceLines.Num() > 0)
 	{
 		STheatreToast::Show(FText::FromString(Summary), 8.0f);
 	}
@@ -356,6 +382,10 @@ void FTheatreBlockingBakeController::HandleExiting()
 	if (UTheatreGenAnimBaker* Baker = GetBaker())
 	{
 		Baker->DiscardAllRoutePreviews(TEXT("left choreoGRAPH"));
+	}
+	if (UTheatreRouteClearanceService* Clearance = UTheatreRouteClearanceService::Get())
+	{
+		Clearance->Clear(); // the warnings belong to the mode: gone with its lines
 	}
 	Outcomes.Reset();
 }

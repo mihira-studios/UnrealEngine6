@@ -107,9 +107,12 @@ namespace TheatreRouteJump
 	 * PURE. A gap jump from TakeOff to Landing (both feet, the landing ground already traced). EntrySpeedCmS = v_in (Momentum rule) and
 	 * LaunchSpeedCmS (LaunchSpeed rule) - the other is ignored. False + OutError when it cannot be planned (zero distance, no entry
 	 * speed, a landing the launch speed cannot reach, a flight over GMaxFlightSeconds). Never clamps silently.
+	 * bRoundStepsUp: the flight is quantised to whole steps by rounding T0 / dt to the NEAREST step (default - every caller before
+	 * route-baker/10's SHORT), or UP, so the arc's horizontal speed never exceeds the Momentum entry speed (RUNUPSHORT: the arc may not
+	 * fly faster than the run-up reaches).
 	 */
 	bool PlanGapJump(const FVector& TakeOff, const FVector& Landing, double EntrySpeedCmS, EFlightTimeRule Rule, double LaunchSpeedCmS,
-		double Dt, double GravityCmS2, FJumpPlan& Out, FString& OutError);
+		double Dt, double GravityCmS2, FJumpPlan& Out, FString& OutError, bool bRoundStepsUp = false);
 
 	/**
 	 * PURE. A step-off drop (doc 90 §3.2 step 2: vertical launch 0, T0 = sqrt(-2 dz / g), the landing DERIVED as A + dir * v_in * T0 at
@@ -147,15 +150,29 @@ namespace TheatreRouteJump
 	// launch (or has none) is a DROP: a step-off at the approach speed, the landing derived, exactly as before.
 	//
 	// THE GAP FLIGHT RULE (route-baker/7; lead 2026-10-14 after a 375 cm walk hop: "you need to boost the guy in the direction of travel
-	// + jump apex. don't worry if the jump apex carries it a little over the target area"; "Boost now, run-up next"):
+	// + jump apex. don't worry if the jump apex carries it a little over the target area"; the extra speed: "Build it on the run-up"):
 	//   T = ApexFlightSteps(dz, GApexTargetCm) x dt          the flight a natural ~40 cm apex gives
 	//   Vneeded = D / T                                       D = take-off -> planned landing, horizontal
-	//   BOOST  approach <= Vneeded: Vh = Vneeded, lands exactly on the planned landing. The approach walk is NOT changed; the extra speed
-	//          is added AT the take-off (a speed jump at the hand-off, accepted for this build - the run-up slice comes later).
+	//   RUN-UP (route-baker/10, replaces /7's take-off BOOST) approach <= Vneeded: the leg into the take-off ACCELERATES to the launch
+	//          speed at the run-up gait's start accel (sprint, the measured table: Neutral 456.6 cm/s^2), capped at that gait's cruise
+	//          (Neutral sprint 700 cm/s). Top = min(Vneeded, sprint cruise[, the solve's reach - see RunUpReachCapCmS]); the speed-up starts
+	//              RunUpLengthCm = (Top^2 - approach^2) / (2 a_sprint)
+	//          before the take-off, never before the walk has the approach speed (from a standstill: approach^2 / (2 a_leg) after the leg's
+	//          start; from a PASS: the leg's start) - L = the straight distance start -> take-off. Without that room the run-up reaches
+	//              Reach = min(Top, sqrt(approach^2 + 2 a_sprint L))                         a moving start
+	//              Reach = min(Top, sqrt(2 a_leg x + 2 a_sprint (L - x)))                    a standstill, x = the walk-up if a_leg > a_sprint, else 0
+	//          else Reach = Top. The card's gait label and the authored gait are NOT changed (the bake forces the run-up gait on the run-up
+	//          section only, then the leg's own gait after the landing).
+	//          Reach >= Vneeded - GRunUpSpeedToleranceCmS -> RUNUP: Vh = Vneeded, lands exactly on the planned landing (no speed jump at the
+	//          hand-off: the walk arrives at the launch speed).
+	//          Reach short of it -> SHORT (lead: "amber warning only if even sprint can't reach it within the run-up (then use the best
+	//          reachable speed and recompute the arc honestly)"): the momentum arc AT Reach onto the planned landing (T = D / Reach - the
+	//          character lands where the director put the mark, the arc is taller than the target apex: that is what Reach can do), amber.
+	//          Not a boost: nothing adds speed at the take-off any more.
 	//   CARRY  approach > Vneeded: Vh = approach (never slow the character), same T, lands (approach - Vneeded) x T PAST the planned
-	//          landing, on the ground there (re-solved onto it: exact).
+	//          landing, on the ground there (re-solved onto it: exact). Unchanged.
 	//   FLAT   (main-agent fallback) CARRY's landing has no ground at the mark's surface: the momentum arc instead - T = D / approach,
-	//          exactly on the planned landing, a flatter arc (apex under the target). Only if that also fails: the existing refusals.
+	//          exactly on the planned landing, a flatter arc (apex under the target). Only if that also fails: the existing refusals. Unchanged.
 	// The branch is in the result (Flight), the fingerprint and the logs.
 
 	/** Which flight a planned jump got (see the block comment). */
@@ -163,15 +180,19 @@ namespace TheatreRouteJump
 	{
 		/** A drop: today's step-off (vertical launch 0, the landing derived from the approach speed). */
 		StepOff,
-		/** Vh = the speed the gap needs at the target apex (>= the approach): lands on the planned landing. */
-		Boost,
+		/** Route-baker/10: the run-up reaches the speed the gap needs at the target apex (>= the approach): Vh = that speed, lands on the
+		 *  planned landing. (Replaces /7's Boost, which added the speed AT the take-off.) */
+		RunUp,
 		/** Vh = the approach (faster than needed): the target apex's flight, landing past the planned landing. */
 		Carry,
 		/** CARRY's landing had no room: the momentum arc (T = D / approach) onto the planned landing. */
 		Flat,
+		/** Route-baker/10: even the run-up gait cannot reach the needed speed within the run-up: the momentum arc at the speed it DOES
+		 *  reach (T = D / reach) onto the planned landing - taller than the target apex; amber. */
+		RunUpShort,
 	};
 
-	/** "stepoff" | "boost" | "carry" | "flat". */
+	/** "stepoff" | "runup" | "carry" | "flat" | "runupshort". */
 	const TCHAR* JumpFlightName(EJumpFlight Flight);
 
 	/** Codes this placement adds (stable strings). JUMP_UP_NOT_OFFERED / JUMP_NO_LANDING are TheatreRouteDetect::JumpCodes. */
@@ -195,6 +216,11 @@ namespace TheatreRouteJump
 	inline constexpr double GApexTargetCm = 40.0;
 	/** The climb guideline top reused for a drop (doc 90 section 4). */
 	inline constexpr double GHeavyDropCm = 275.0;
+	/** Route-baker/10 TWO-WAY DEFAULT: a run-up that reaches the needed speed to within this is a RUNUP (lands exactly, Vh = needed);
+	 *  further short is SHORT. The same 1 cm/s the planner's one re-plan uses to call a solved take-off speed "different". */
+	inline constexpr double GRunUpSpeedToleranceCmS = 1.0;
+	/** Route-baker/10: the gait the run-up section is driven at (sprint - the lead's "capped at sprint"). */
+	inline constexpr int32 GRunUpGaitIndex = 2;
 	/** The capsule sweep along the arc: the agent radius minus this, lifted this far above the feet (so the surfaces the feet start
 	 *  and end on are never "hits"). TWO-WAY DEFAULTS. */
 	inline constexpr double GSweepRadiusShrinkCm = 2.0;
@@ -228,12 +254,24 @@ namespace TheatreRouteJump
 	struct FJumpLegInput
 	{
 		TheatreRouteDetect::FJumpDetection Detection;
-		/** v_in: the APPROACH speed at the take-off (the cruise of the gait on the leg into the landing mark, later the solved one). The
-		 *  gap flight launches at max(this, the speed the gap needs) - see the flight rule block. */
+		/** v_in: the APPROACH speed - the cruise of the gait on the leg into the landing mark (later the solved one), the speed the walk
+		 *  has where a run-up would start. A faster approach than the gap needs CARRIES; a slower one gets a RUN-UP - see the flight rule. */
 		double EntrySpeedCmS = 0.0;
 		/** 0 walk / 1 run / 2 sprint (the gait that speed belongs to). Not read by the planner since route-baker/7 (its only reader was
-		 *  the retired "this gap needs a run" line); kept for callers and the run-up slice. */
+		 *  the retired "this gap needs a run" line); kept for callers. */
 		int32 GaitIndex = 0;
+		/** Route-baker/10 - THE RUN-UP GAIT (GRunUpGaitIndex = sprint) from the measured table, the caller's (UObject-free here): its cruise
+		 *  caps the run-up, its start accel is the run-up's. Either <= 0 = no run-up can be planned (a gap that needs more than the approach
+		 *  is then refused NOT_EVALUATED - a caller error, never a silent boost). */
+		double RunUpTopCmS = 0.0;
+		double RunUpAccelCmS2 = 0.0;
+		/** Route-baker/10: the start accel of the LEG's own gait (the measured row of GaitIndex). Read only when bStartsAtRest: the walk
+		 *  from a standstill reaches EntrySpeedCmS after EntrySpeedCmS^2 / (2 x this), and a run-up cannot start before it has (the
+		 *  solver times that first stretch at this accel). <= 0 = no walk-up is reserved (a short leg then sprints from the standstill). */
+		double ApproachAccelCmS2 = 0.0;
+		/** Route-baker/10, the planner's ONE re-plan (TheatreRouteTraversal step 4c): the speed the SOLVED run-up actually reached at the
+		 *  take-off, when that is short of what this plan expected. Caps the run-up (the arc is then planned at what the drive reaches). */
+		TOptional<double> RunUpReachCapCmS;
 		/** Review fix 16: the mark the leg starts on is a STOP (START, or a mark with beats): the character stands there. A take-off AT
 		 *  that mark (within GTakeOffInsetCm of the edge) then has no run-up at all - JUMP_NO_RUN_UP before any solve. */
 		bool bStartsAtRest = false;
@@ -277,8 +315,24 @@ namespace TheatreRouteJump
 		double LaunchSpeedCmS = 0.0;
 		/** CARRY: how far past the planned landing it lands, (approach - needed) x T, along the jump; 0 otherwise. */
 		double CarriedPastCm = 0.0;
-		/** The planned landing (edge + radius + inset, on the mark's surface) - what BOOST / FLAT land on and CARRY lands past. */
+		/** The planned landing (edge + radius + inset, on the mark's surface) - what RUNUP / SHORT / FLAT land on and CARRY lands past. */
 		FVector PlannedLanding = FVector::ZeroVector;
+
+		// ---- Route-baker/10: THE RUN-UP (RUNUP / SHORT only; all 0 / false otherwise) -----------------------------------------------
+		/** The approach speed the plan assumed where the speed-up starts (= the input EntrySpeedCmS). */
+		double ApproachSpeedCmS = 0.0;
+		/** The run-up's top speed = the take-off speed it is planned to reach (RUNUP: ~Vneeded; SHORT: the best reachable). The bake drives
+		 *  the run-up section at exactly this top speed, so the walk arrives at the take-off at the arc's own horizontal speed. 0 = none. */
+		double RunUpSpeedCmS = 0.0;
+		/** How far before the take-off the speed-up starts (along the leg; the stitch measures it back along the approach path). */
+		double RunUpLengthCm = 0.0;
+		/** The speed-up start on the straight start -> take-off line (the preview's point; the stitch places its own on the path). */
+		FVector RunUpStart = FVector::ZeroVector;
+		/** The run-up needed more room than the leg has: it starts where the leg starts (and Reach is what that room gives). */
+		bool bRunUpFromLegStart = false;
+		/** The gait the run-up section is driven at (GRunUpGaitIndex) and its start accel, as planned. */
+		int32 RunUpGaitIndex = INDEX_NONE;
+		double RunUpAccelCmS2 = 0.0;
 	};
 
 	/** "jump" | "drop". */
@@ -296,9 +350,54 @@ namespace TheatreRouteJump
 	TArray<FVector> ArcSamples(const FJumpPlan& Plan, double EverySeconds = 1.0 / 24.0);
 
 	/** Stable text the bake records / fingerprints (whole numbers). A drop: "drop|gap=<cm>|drop=<cm>|n=<steps>|v=<cm/s>" (unchanged by
-	 *  route-baker/7). A gap jump: "jump|gap=<cm>|drop=<cm>|n=<steps>|v=<approach cm/s>|vh=<launch cm/s>|flight=<boost|carry|flat>" - the
-	 *  /7 keys, so a gap jump baked under /6 (no vh / flight) reads out of date. */
+	 *  route-baker/7). A gap jump: "jump|gap=<cm>|drop=<cm>|n=<steps>|v=<approach cm/s>|vh=<launch cm/s>|flight=<carry|flat>" - the /7
+	 *  keys, so a gap jump baked under /6 (no vh / flight) reads out of date. Route-baker/10: a run-up jump adds "|runup=<cm>" with
+	 *  flight=<runup|runupshort> (a /7-/9 "flight=boost" jump reads out of date; carry / flat / drop strings are unchanged). */
 	FString JumpFingerprint(const FJumpLegResult& R);
+
+	/**
+	 * Route-baker/10 - ONE BAKE STEP OF THE RUN-OFF (UTheatreGenAnimBaker::SimStep's RUN-OFF block): the solver's branches
+	 * (TheatreGenAnimSolver PieceLegWalkTimeSec, its Walk) in step form, PURE. The solver runs a walk off only while it is above the
+	 * leg's cruise; a walk starting at or under it is the ordinary walk at the leg's gait. Above it, a STOP / GOAL stop ramp or a take-off
+	 * cap below the run-off curve binds for the WHOLE walk (same decel, so the two curves never cross) and the walk brakes down that ramp
+	 * in the run-up gait onto the mark / the take-off; otherwise the run-off ends where its curve meets the cruise.
+	 *   bOnRamp latches when the ramp binds while the curve is still above the cruise (the solver's ramp branches), and holds until the
+	 *           arrival / hand-off ends the run-off (the caller's).
+	 *   bEnd    = not on a ramp AND the curve is at or under the cruise - whatever the ground speed is (a landing slower than the next leg's
+	 *           cruise ends at once and the leg's gait accelerates it, as the solver's ordinary walk does).
+	 */
+	struct FRunOffStepInput
+	{
+		/** The run-off curve one tick ahead: sqrt(v_land^2 - 2 a x). */
+		double CapCmS = 0.0;
+		/** The cruise of the leg being walked. */
+		double LegCmS = 0.0;
+		/** The approach shaping's cap at the run-off's decel toward what it shapes next: a STOP / GOAL, sqrt(2 a d), or a take-off,
+		 *  sqrt(v_e^2 + 2 a d). Nothing ahead = TNumericLimits<double>::Max(). */
+		double RampCmS = TNumericLimits<double>::Max();
+		/** The latch from the previous step (FRunOffStepResult::bOnRamp). */
+		bool bOnRamp = false;
+	};
+	struct FRunOffStepResult
+	{
+		bool bEnd = false;
+		bool bOnRamp = false;
+	};
+	/** A ramp below the curve by at least this binds (the two are parallel - this only keeps an exact tie from flickering). */
+	inline constexpr double GRunOffRampBindsCmS = 1e-3;
+	FRunOffStepResult RunOffStep(const FRunOffStepInput& In);
+
+	/**
+	 * Route-baker/11 - A RUN-OFF RESUMES ACROSS A PASS MARK INTO A SLOWER LEG (lead: yes; PURE, the bake's RUN-OFF block). The solver
+	 * models every walk inside the run-off's reach on its own (PieceLegWalkTimeSec's Walk: a walk flagged bRunOff starts at its carry-in
+	 * and, while above ITS OWN leg's cruise, slows at the run-off decel down to that cruise). So when a run-off section has ended at its
+	 * leg's cruise ("at the leg's cruise", RunOffStep's bEnd) and the drive then crosses a PASS mark, still inside the reach, into a leg
+	 * whose cruise is LOWER than the speed it carries, the walk out of that PASS runs off again - a new curve from the speed it has there,
+	 * at the same decel, in the run-up gait - instead of the old one-step brake to the slower leg's speed. True when: the drive is in a
+	 * different leg than the section that ended (SectionLeg -> NowLeg), the reach still covers it, and the ground speed is above that
+	 * leg's cruise by more than the solver's own tolerance (KINDA_SMALL_NUMBER: a walk at or under its cruise is the ordinary walk).
+	 */
+	bool RunOffResumesOnLeg(int32 SectionLeg, int32 NowLeg, bool bWithinReach, double GroundCmS, double LegCmS);
 
 	/** Doc 91 step 5b: what one played jump puts in the Route bake record. */
 	struct FJumpRecordFacts

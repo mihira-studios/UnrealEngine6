@@ -207,6 +207,15 @@ was active, then silently replaying the old animation once the take was removed.
   attacker `_A_` / victim `_V_`), Bench; Pose Search interaction assets `PSIA_*` + `CHT_CharacterInteractionPSDs`. No punch / kick
   clips in this GASP copy (only the Combat template's single-character AM_ComboAttack / AM_ChargedAttack).
 
+- **Lead rulings 2026-10-23:** gait speeds stay **Neutral** until the director says Relaxed. **Prop / camera animation in
+  choreoGRAPH** (not built yet): choreoGRAPH is the EDITOR; the bake writes the EXISTING take types - a registered camera take
+  for cameras (as Niepce's moves, `UTheatreCameraTakeLibrary`), a prop animation take via `save_animation` for props - never a
+  second animation source on the same prim. A camera's aim is set per mark by EITHER a look-at target (character / prim / point)
+  OR an authored rotation. Strike clips: the lead catalogues which takedown holds which punch / kick (source of truth).
+  Plan: `.crew/design/93-prop-camera-choreograph-plan.md` (decisions in its "Resolved 2026-10-23" block): authored rotation =
+  new `aimMode = direction` + `aimDirection` (amends ratified ADR 70); v1 pan/tilt only (no roll until doc 72; aims within 10 deg
+  of vertical refused); smooth Catmull-Rom through pass-through marks; recording a prop take clears its per-shot nudge and names it.
+
 ### Route takes and the Route bake
 
 - **One character baker, two take adapters** (lead: "accepted"; doc 81 LD-6): `UTheatreGenAnimBaker` runs both GenAnim
@@ -264,9 +273,18 @@ Design: docs 89 (+ its "Lead rulings" block) and 89a; code `TheatreRouteCrossing
   jump apex. don't worry if the jump apex carries it a little over the target area." A natural apex (~40 cm) sets the flight; the
   horizontal launch speed = max(approach speed, what the gap needs at that apex); the landing may carry past the target (planned
   exactly; if that would be off the far top, fall back to an exact landing with a flatter arc). Drops stay step-offs. The extra speed
-  is BUILT ON THE RUN-UP eventually (lead: "Build it on the run-up"), but that needs solver + bake + nav-driver work, so the lead chose
-  "Boost now, run-up next": this build boosts at the take-off (speed jump accepted); the run-up acceleration is the next slice.
-  Supersedes "distance / entry speed".
+  is BUILT ON THE RUN-UP (lead: "Build it on the run-up"; route-baker/10 replaces the interim take-off boost, "Boost now, run-up
+  next"): the leg into the take-off accelerates at sprint's start accel (Neutral 456.6) to the launch speed, capped at sprint (700),
+  starting (v^2 - v_leg^2)/(2 * 456.6) before the take-off; the card's gait and the authored gait are not changed. If even sprint
+  can't reach it within the run-up: amber, and the momentum arc at the reachable speed onto the planned landing. After the touchdown
+  the landing speed is RUN OFF (lead 2026-10-23: "Run it off") at sprint's stop decel (502.8) back to the leg's cruise (~3.4 m from
+  615 cm/s); a STOP / GOAL or take-off inside its reach is met on its ramp at that decel. Supersedes "distance / entry speed".
+- **Auto carries after a PASS** (lead 2026-10-23: "don't slow down unless the director tells it explicitly ... if the transition is
+  on auto, then let it run along and get to the final mark faster"; route-baker/11): in a Route take an AUTO leg with no authored travel time that starts
+  at a PASS mark (`TheatreGenAnimSolver::AutoGaitCarriesThroughPass`, the one rule) takes the gait of the leg it arrives from (transitively; the card's gait, never a run-up's sprint); the card reads
+  "auto (carries <gait>)". Auto after START / a STOP still chooses by distance; GenAnim unchanged. An EXPLICITLY slower leg inside a
+  run-off's reach keeps slowing at the run-off decel to that leg's cruise in the bake as in the preview (no one-step brake). A
+  run -> walk change at a PASS with no run-off is still an instant speed change in both (known leftover).
 - **Lead rulings 2026-10-14 (route-baker/9), answered to the main agent's questions:**
   - "Carry the speed": the bake starts the walk after a traversal clip's hand-back at the clip's exit speed
     (`FTraversalFacts::ExitSpeedCmS`, capped at the legs' cruise), never from rest (`WalkAfterHandBackStartCmS` →
@@ -285,9 +303,11 @@ Design: docs 89 (+ its "Lead rulings" block) and 89a; code `TheatreRouteCrossing
   `TheatreGenAnimBaker`, `TheatreRouteMontage`, record rows for events) is **landing; verify after the lead's build** — until
   then the Route bake refuses leg events and `_route_bakeable` lists them not bakeable. `fall` (lead D2: last beat of the last
   mark only) is ruled but not yet in `direction_kinds.json`. Jumps / drops (doc 91) bake since `route-baker/6`; the revised gap
-  flight rule is `route-baker/7` (`TheatreRouteJump::ResolveJumpLeg`: apex-set flight, the extra speed added AT the take-off as a
-  boost for now - the run-up acceleration is a later slice; a faster approach carries the landing past, falling back to the flat
-  momentum arc when that is off the far top; drops unchanged) - awaits the lead's build.
+  flight rule is `route-baker/7` (`TheatreRouteJump::ResolveJumpLeg`: apex-set flight; a faster approach carries the landing past,
+  falling back to the flat momentum arc when that is off the far top; drops unchanged). `route-baker/10`: the run-up and the run-off
+  (flight runup / runupshort, fingerprint `runup=<cm>`) - unbuilt at the time of writing. Same batch: the navmesh's
+  "prefer the larger component within radius" swap for START / GOAL now only considers surfaces within walkableClimb of the
+  anchor's own top (`TheatreNavRecast.cpp`, `LargestComponentNearMark`) - a START on a causeway used to swap to the riverbed below.
 
 ### Test conventions
 

@@ -33,6 +33,7 @@
 #include "TheatreRouteEdit.generated.h"
 
 class ATheatreGhostActor;
+class IInputProcessor;
 class AActor;
 class AUsdStageActor;
 class FJsonObject;
@@ -156,6 +157,16 @@ struct THEATRE_API FTheatreRouteTraversalPreview
 	TArray<FString> JumpWarnings;
 	/** The leg into this mark is a straight walk on a small top with no navmesh left. */
 	bool bStraightOnTop = false;
+
+	// ---- doc 94 S7: where this mark is ARRIVED at when the traversal into it (jump / drop / mantle / climb) lands on or past it ----
+	/** The used traversal's landing IS this mark's arrival (marks[].traversal.jump.landing_is_arrival / .arrival.at_landing). */
+	bool bLandingIsArrival = false;
+	/** 2D distance from that landing to the authored mark, cm; past-the-mark along the traversal, cm (negative = short). Unset = not reported. */
+	TOptional<double> LandingOffMarkCm;
+	TOptional<double> LandingPastMarkCm;
+	/** The amber card line ("lands 2.5 m past m008 - ..."; TheatreRouteLandingNote::Describe) for a STOP / GOAL mark carried far past by
+	 *  its traversal. Empty = nothing to say. Preview-driven: set by the merge of a solve preview, never read from the route file. */
+	FString LandingNote;
 };
 
 /** One leg-event kind of the direction registry (querylib.list_direction_kinds "events"), for the tray's Pass by / Arrive by menu. */
@@ -186,6 +197,26 @@ struct THEATRE_API FTheatreRouteMarkView
 	FString EndBehavior;
 	TOptional<double> HoldSeconds;
 	FString PlaceRef;
+
+	// ---- prop / camera fields (doc 93 K7; empty / unset = unauthored) ----
+	/** none | easeIn | easeOut | easeInOut (the leg INTO this mark). */
+	FString Ease;
+	/** Props: faceTravel | fixed (the leg INTO this mark; unauthored = fixed). */
+	FString Orient;
+	/** ground | free (prop / camera default free). */
+	FString HeightMode;
+	/** Cameras: point | target | direction; empty = the mark holds the aim keyed at an earlier mark. */
+	FString AimMode;
+	TOptional<FVector> AimPoint;
+	FString AimTarget;
+	FString AimJoint;
+	/** UE unit forward of a 'direction' aim, with its yaw / pitch (degrees, UE convention) for the card. */
+	TOptional<FVector> AimDirection;
+	TOptional<double> AimYawDegrees;
+	TOptional<double> AimPitchDegrees;
+	/** Preview (querylib.preview_route_kinematic): the prop's / camera's forward at its arrival here. Unset until it ran. */
+	TOptional<FVector> PreviewForward;
+
 	int32 NumEvents = 0;
 	/** The leg INTO this mark's events, in order along the leg (NumEvents == Events.Num()). The tray authors at most ONE (the mark's
 	 *  traversal); more than one can only come from the earlier "+ Event" menu or outside the tray. */
@@ -199,6 +230,9 @@ struct THEATRE_API FTheatreRouteMarkView
 	TArray<FString> ArriveCaveats;
 	/** Preview's leg into this mark: resolved gait and travel seconds, and where the number came from. */
 	FString LegResolvedGait;
+	/** Route-baker/11: the leg is auto and kept the gait it arrived with over a PASS mark (LegResolvedGait is that carried gait) -
+	 *  the card says "auto (carries <gait>)". */
+	bool bLegGaitCarried = false;
 	TOptional<double> LegSeconds;
 	FString LegSource;
 	bool bLegInfeasible = false;
@@ -337,7 +371,32 @@ public:
 
 	const FTheatreRouteTakeView& GetView() const { return View; }
 	const FString& GetSelectedMark() const { return SelectedMark; }
-	void SelectMark(const FString& MarkName);
+	/**
+	 * The tray picked a mark (its card). With bSelectHandle, the mark's handle (its character ghost) also becomes the editor
+	 * selection with the MOVE gizmo, ready to drag - and is re-selected when the same card is clicked again after the selection
+	 * moved elsewhere. A handle that does not exist yet (the edit that adds it is still landing) is selected when SyncHandles spawns
+	 * it. The other direction (clicking a handle selects its card) is PollSelection's. bSelectHandle false = the card only (the
+	 * tray passes false while a Blocking viewport pick is armed: an editor selection change would be read as the pick's click).
+	 */
+	void SelectMark(const FString& MarkName, bool bSelectHandle = true);
+
+	// ---- click-to-place marks (GenAnim's "Add Marks", lead 2026-10-23) ----
+	/**
+	 * Arm / disarm click-to-place: armed, every left click over the 3D view (not over UI) adds ONE mark at the end of the selected
+	 * take where the click lands on the stage ground (PlaceMarkAt). Stays armed until SetMarkPlacementArmed(false): Esc (consumed by
+	 * the placement input itself), the tray's Add Marks button again, a Blocking viewport pick being armed, or the observed prim /
+	 * selected take / shot changing. Arming needs a readable character take; arming is never refused for the edit lock - each click
+	 * is refused there instead, like any other edit.
+	 */
+	void SetMarkPlacementArmed(bool bArmed);
+	bool IsMarkPlacementArmed() const { return bMarkPlacementArmed; }
+	/**
+	 * One placement click. WorldHitUE = where the view ray met the scene (TheatreViewportClick::ResolveWorldLocation). The mark goes
+	 * on the stage ground straight under that point - the same TheatreGround stage-ground trace the traversal checks use - so a
+	 * click on a box top makes a mark ON the box (and the automatic climb rules apply) and a click on a character lands at its feet.
+	 * ONE animlib.add_route_mark through SubmitEdit = ONE undo step; refused there while a bake / Play / Record holds the lock.
+	 */
+	void PlaceMarkAt(const FVector& WorldHitUE);
 
 	/** The last edit's refusal / failure message (verbatim from Python, traceback stripped). Empty = none. Cleared by the next edit. */
 	const FString& GetLastRefusal() const { return LastRefusal; }
@@ -453,6 +512,10 @@ private:
 	void SchedulePreview();
 	void RunPreview();
 	void MergePreview(const TSharedPtr<FJsonObject>& Root);
+	/** Doc 93 K7: a prop / camera take's preview (querylib.preview_route_kinematic): exact arrive / leave, the path, forwards. */
+	void MergeKinematicPreview(const TSharedPtr<FJsonObject>& Root);
+	/** The selected take is a prop / camera take (edited with its own pills, previewed kinematically). */
+	bool IsKinematicView() const { return View.bValid && (View.Body == TEXT("prop") || View.Body == TEXT("camera")); }
 	bool TickWork(float DeltaTime);
 
 	/** Place a handle per mark of the view. ForceMark (a mark name) is moved to USD's location even if the user dragged it. */
@@ -460,6 +523,13 @@ private:
 	void DestroyHandles();
 	void DrawLines();
 	void PollSelection();
+	/** SelectedMark changed (tray or viewport): redraw the selected ring, rebuild the tab. No editor selection change. */
+	void SetSelectedMarkInternal(const FString& MarkName);
+	/** Make MarkName's handle the editor selection with the move gizmo; pending when the handle is not spawned yet. Empty = deselect
+	 *  our handles only. */
+	void SelectHandleInViewport(const FString& MarkName);
+	/** The viewport gizmo to Translate (a handle carries a location only; rotate / scale / "select" would leave it unmovable). */
+	static void SetMoveGizmo();
 	void CommitHandleDrag(const FString& MarkName, const FVector& NewLocation);
 	/** set_route_event steps that re-pin, against the hypothetical view After, the single pinned traversal of each named mark whose
 	 *  stored pin no longer matches. Marks without one, unpinned (legacy) or several events are left alone. */
@@ -506,4 +576,10 @@ private:
 	bool bPreviewPending = false;
 	double PreviewDueTime = 0.0;
 	FString LastSelectionSig;
+	/** SelectedMark's handle should become the editor selection as soon as SyncHandles has it (see SelectHandleInViewport). */
+	bool bSelectHandlePending = false;
+
+	bool bMarkPlacementArmed = false;
+	/** Registered with UTheatreInputSubsystem while placement is armed (TheatreRouteEdit.cpp: FRteMarkPlacementInput). */
+	TSharedPtr<IInputProcessor> PlacementInput;
 };

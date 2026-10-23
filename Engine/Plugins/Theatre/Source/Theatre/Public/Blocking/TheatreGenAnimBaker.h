@@ -266,6 +266,12 @@ public:
 	bool IsSimulatingPreview() const;
 	bool HasRoutePreview(const FString& TakePath) const;
 	/**
+	 * Doc 94 S7 (clearance): the kept simulation's root path - the proxy mesh's world location (UE cm) for every stored frame, the first at
+	 * OutFirstFrame (the cache's first stage frame: the 5 s pre-roll is in it). False (Outs untouched) when nothing is kept for TakePath.
+	 * Reads the capture only; nothing is simulated or written.
+	 */
+	bool GetRoutePreviewRootTrack(const FString& TakePath, int32& OutFirstFrame, TArray<FVector>& OutLocations) const;
+	/**
 	 * Whether the kept result of TakePath can be played as it is (doc 92 section 3: not dropped; a fresh querylib.get_route_take has the
 	 * same input and island hash; the Route fingerprint with its traversal decisions is unchanged; same shot and shot end; the
 	 * character's mesh where calibration saw it; the session payload still names its scratch file). False + OutWhyNot otherwise

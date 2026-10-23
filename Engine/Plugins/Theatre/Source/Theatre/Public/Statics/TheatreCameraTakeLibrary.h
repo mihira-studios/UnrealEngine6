@@ -49,6 +49,30 @@ public:
 		int32 StartFrame, int32 EndFrame, FString& OutMessage);
 
 	/**
+	 * AdoptCameraTake with the section named SectionName instead of "Niepce" (doc 93 K5: choreoGRAPH's recorded camera
+	 * moves are "choreoGRAPH" takes). Same path, same refusals. Returns the message (a refusal starts with "refused: ")
+	 * and reports success in bOutAdopted -- not a bool return, so the refusal reaches theatre_py (see
+	 * GetCurrentShotContextRefusal).
+	 */
+	UFUNCTION(BlueprintCallable, Category = "Theatre|Takes", meta = (CallInEditor = "true"))
+	static FString AdoptCameraTakeNamed(const FString& ShotName, const FString& PrimPath, const FString& TakeFilePath,
+		int32 StartFrame, int32 EndFrame, const FString& SectionName, bool& bOutAdopted);
+
+	/**
+	 * Remove a REGISTERED camera take from the CURRENT shot's take list through UTheatreShots::RemoveTake (its sublayer is
+	 * deactivated; the file stays on disk; a sibling inherits activation only if the removed take was active). Used by
+	 * theatre_py's record_route_kinematic_take to drop a camera's PREVIOUS choreoGRAPH take after recording a new one
+	 * (doc 93 D8), so the take list does not grow by one row per Record.
+	 *
+	 * Refused (nothing changed): ShotName is not the current shot; PrimPath is the scene camera; a camera take is recording
+	 * or counting down; the take is Blocking-owned; TakeFilePath is not registered on PrimPath (message starts
+	 * "refused: not registered:"). Returns the message and reports success in bOutRemoved.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "Theatre|Takes", meta = (CallInEditor = "true"))
+	static FString RemoveCameraTake(const FString& ShotName, const FString& PrimPath, const FString& TakeFilePath,
+		bool& bOutRemoved);
+
+	/**
 	 * Why GetCurrentShotContext would refuse right now, or "" when a shot with a layout layer is entered.
 	 * Exists because UE Python drops a bool UFUNCTION's out-params when it returns false, so
 	 * GetCurrentShotContext's OutMessage never reaches theatre_py (`ue_bridge._bool_and_outs`).

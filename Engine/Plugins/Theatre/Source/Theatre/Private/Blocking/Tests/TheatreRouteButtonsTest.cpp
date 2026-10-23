@@ -59,10 +59,17 @@ bool FTheatreRouteButtonsClassifyTest::RunTest(const FString& /*Parameters*/)
 		TestTrue(FString::Printf(TEXT("%s not bakeable / Play -> skip"), D.Value), Classify(RouteButtonsFacts(D.Key, D.Value, false), Play, Why) == EAction::Skip);
 		TestFalse(FString::Printf(TEXT("%s not bakeable -> a reason"), D.Value), Why.IsEmpty());
 		TestTrue(FString::Printf(TEXT("%s not bakeable / Record -> skip"), D.Value), Classify(RouteButtonsFacts(D.Key, D.Value, false), Record, Why) == EAction::Skip);
-		// A dirty prop / camera take: skipped (only characters are simulated).
-		TestTrue(FString::Printf(TEXT("%s prop / Record -> skip"), D.Value),
-			Classify(RouteButtonsFacts(D.Key, D.Value, true, TEXT(""), ETheatreRouteBody::Prop), Record, Why) == EAction::Skip);
-		TestTrue(TEXT("... saying only characters"), Why.Contains(TEXT("character")));
+		// Doc 93 K8: a dirty prop / camera take is played / recorded like a character's (the batch evaluates it kinematically).
+		for (const ETheatreRouteBody Body : { ETheatreRouteBody::Prop, ETheatreRouteBody::Camera })
+		{
+			TestTrue(FString::Printf(TEXT("%s prop/camera / Play -> simulate"), D.Value),
+				Classify(RouteButtonsFacts(D.Key, D.Value, true, TEXT(""), Body), Play, Why) == EAction::Simulate);
+			TestTrue(FString::Printf(TEXT("%s prop/camera / Record -> write"), D.Value),
+				Classify(RouteButtonsFacts(D.Key, D.Value, true, TEXT(""), Body), Record, Why) == EAction::Write);
+		}
+		TestTrue(FString::Printf(TEXT("%s unknown body / Record -> skip"), D.Value),
+			Classify(RouteButtonsFacts(D.Key, D.Value, true, TEXT(""), ETheatreRouteBody::Unknown), Record, Why) == EAction::Skip);
+		TestTrue(TEXT("... saying the body is unreadable"), Why.Contains(TEXT("body")));
 	}
 	TestFalse(TEXT("FRESH is not dirty"), IsDirty(S::Fresh));
 	TestFalse(TEXT("INVALID is not dirty"), IsDirty(S::Invalid));

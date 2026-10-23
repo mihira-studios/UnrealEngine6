@@ -182,4 +182,12 @@ public:
 
 	UPROPERTY(EditAnywhere, Config, Category = "Card")
 	bool bShowOtherTakesByDefault = true;
+
+	// ---- Route (choreoGRAPH; NOT CVar-backed, outside the solver fingerprint: it only changes a warning, never a bake) ----
+
+	/** Doc 94 S7 (lead 2026-10-23): two characters whose Route takes play closer than this, centre to centre, get ONE warning per close stretch
+	 *  (amber row on both characters' cards, a line in the viewport, a line in the Play / Record summary). 68 = two 34 cm agent radii, capsules
+	 *  touching. <= 0 switches the check off. Never refuses a recording. */
+	UPROPERTY(EditAnywhere, Config, Category = "Route", meta = (ClampMin = "0", ToolTip = "Route clearance warning distance, centre to centre, cm. 68 = capsules touching (2 x the 34 cm agent radius). 0 = off. A warning only: recording is never refused."))
+	float RouteClearanceWarnCm = 68.0f;
 };

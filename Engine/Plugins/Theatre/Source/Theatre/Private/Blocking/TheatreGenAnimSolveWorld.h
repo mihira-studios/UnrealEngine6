@@ -95,6 +95,18 @@ namespace TheatreGenAnimSolveWorld
 		 *  the mark walks on to it by a navmesh query (a drop lands on open ground, not on a top's footprint); and the no-climb-down
 		 *  refusal is skipped for the leg out of a top that carries a jump (the jump IS the way down). */
 		bool bJump = false;
+		/** Route-baker/10 - a jump's RUN-UP (TheatreRouteJump RUNUP / SHORT; 0 = none, every clip and every other jump): the stitch puts an
+		 *  EXACT point RunUpLengthCm back along the approach path from the take-off (or at the approach's first point when the path is
+		 *  shorter) and the piece carries it (TheatreGenAnimSolver::FTraversalPieceInput::RunUpStartWaypointIndex) with the run-up's top
+		 *  speed, accel and gait. */
+		double RunUpSpeedCmS = 0.0;
+		double RunUpAccelCmS2 = 0.0;
+		int32 RunUpGaitIndex = INDEX_NONE;
+		double RunUpLengthCm = 0.0;
+		/** Route-baker/10 - the RUN-OFF after the touchdown (lead "Run it off"; 0 = none): copied onto the piece as is
+		 *  (TheatreGenAnimSolver::FTraversalPieceInput::RunOffDecelCmS2 / RunOffGaitIndex; ExitSpeedCmS is the landing speed). */
+		double RunOffDecelCmS2 = 0.0;
+		int32 RunOffGaitIndex = INDEX_NONE;
 	};
 
 	/** Doc 91 step 1/3: the step height the stitch uses to tell "the navmesh snapped this point to another surface" (= TheatreRouteDetect::
@@ -208,7 +220,9 @@ namespace TheatreGenAnimSolveWorld
 	void SolveOnBuiltNavmesh(const FWorldNavmesh& Nav, const TArray<TheatreGenAnimSolver::FMarkInput>& Marks, double StartYawDeg,
 		double TurnRateDegS, double Leg1StartSpeedCmS, FWorldSolveOutput& Out,
 		TConstArrayView<FTraversalLeg> Traversals = TConstArrayView<FTraversalLeg>(), TConstArrayView<bool> StraightLegInto = TConstArrayView<bool>(),
-		TConstArrayView<FString> RefusedLegInto = TConstArrayView<FString>());
+		TConstArrayView<FString> RefusedLegInto = TConstArrayView<FString>(), bool bRouteAutoGaitCarry = false);
+	// bRouteAutoGaitCarry (route-baker/11): TheatreGenAnimSolver::FSolveParams::bAutoGaitCarriesThroughPass - true on Route solves only
+	// (TheatreRouteTraversal::SolveRouteTake, the Route bake's re-run); false = the solve every GenAnim caller has always had.
 
 	/**
 	 * Bake + path + solve = BuildWorldNavmesh + SolveOnBuiltNavmesh (standing start). InTurnRateDegS is the standing-turn rate the
@@ -216,5 +230,5 @@ namespace TheatreGenAnimSolveWorld
 	 * CDO's, as it always did). GenAnim bakes, the solve spike and every determinism re-run use this, exactly as before the split.
 	 */
 	void SolveOnWorldNavmesh(UWorld* World, const TArray<TheatreGenAnimSolver::FMarkInput>& Marks, double StartYawDeg,
-		double TurnRateDegS, const FBox& SearchBox, FWorldSolveOutput& Out);
+		double TurnRateDegS, const FBox& SearchBox, FWorldSolveOutput& Out, bool bRouteAutoGaitCarry = false);
 }

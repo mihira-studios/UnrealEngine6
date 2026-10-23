@@ -105,6 +105,7 @@
 #include "MotionWarpingComponent.h"
 #include "Navigation/PathFollowingComponent.h"
 #include "Systems/TheatreTimeline.h"
+#include "Blocking/TheatreRouteKinematic.h"
 #include "TheatreAgentActivity.h"
 #include "TheatreGenAnimSettings.h"
 #include "TheatreGround.h"
@@ -421,6 +422,21 @@ namespace TheatreGenAnimBakerPrivate
 			int32 JumpContactSteps = 0;
 			double JumpMaxContactCm = 0.0;
 			int32 JumpGroundMisses = 0;
+			// ---- route-baker/10: a jump's RUN-UP - the first step the drive was set to the run-up's top / gait (the speed-up start), and
+			//      the ground speed and feet then. Unset for a clip and for a jump without a run-up.
+			int32 RunUpStartStep = INDEX_NONE;
+			double RunUpStartSpeedCmS = 0.0;
+			FVector RunUpStartFeet = FVector::ZeroVector;
+			// ---- route-baker/10: its RUN-OFF after the touchdown - the step it ended (back to the leg's gait), the distance it ran off and
+			//      the ground speed then, and why it ended. Unset without one.
+			int32 RunOffStartStep = INDEX_NONE;
+			int32 RunOffEndStep = INDEX_NONE;
+			double RunOffEndWalkedCm = 0.0;
+			double RunOffEndSpeedCmS = 0.0;
+			FString RunOffEndHow;
+			/** Route-baker/11: run-off sections played - 1 from the touchdown, + 1 each time it resumed over a PASS mark into a slower leg
+			 *  (TheatreRouteJump::RunOffResumesOnLeg). The End fields above are the LAST section's. */
+			int32 RunOffSections = 0;
 		};
 		TArray<FTraversalRun> TraversalRuns;
 		/** Doc 91 step 5b: the ballistic root owner of a jump in flight (TheatreRouteJump::FJumpOwner - the spike's PASSED path: seam InAir,
@@ -430,6 +446,28 @@ namespace TheatreGenAnimBakerPrivate
 		/** The landing pulse is on (set at touchdown, ended on the NEXT record step - one ABP fetch, the spike's passing value). */
 		bool bJumpPulseOn = false;
 		int32 JumpPulseStep = INDEX_NONE;
+		/** Route-baker/10 (lead 2026-10-23, "Run it off"): the RUN-OFF after a run-up jump's touchdown - the traversal it belongs to
+		 *  (INDEX_NONE = none; never set on a GenAnim run), the planned landing speed and decel, the distance walked since the touchdown,
+		 *  the last driven point it may head for, and the feet last step. See SimStep's RUN-OFF block. */
+		int32 RunOffTraversal = INDEX_NONE;
+		double RunOffSpeedCmS = 0.0;
+		double RunOffDecelCmS2 = 0.0;
+		int32 RunOffGaitIndex = INDEX_NONE;
+		double RunOffWalkedCm = 0.0;
+		int32 RunOffEndDriven = INDEX_NONE;
+		FVector RunOffLastFeet = FVector::ZeroVector;
+		/** TheatreRouteJump::RunOffStep's latch: a STOP / GOAL ramp or a take-off cap binds below the run-off curve (the solver's ramp
+		 *  branches) - the run-off holds the run-up gait down that ramp until the arrival / hand-off ends it. */
+		bool bRunOffOnRamp = false;
+		/** The leg's own speed / gait the per-leg block set under the run-off's override, last step (at the touchdown: the walk-on's):
+		 *  what an arrival ending the run-off restores (a STOP's beats never run in the forced run-up gait). Gait -1 = unforced. */
+		int32 RunOffLegGaitIndex = INDEX_NONE;
+		double RunOffLegSpeedCmS = 0.0;
+		/** Route-baker/11: a run-off section ended at its leg's cruise with reach left - the run-off is DORMANT (RunOffTraversal kept, the
+		 *  leg's own speed / gait drive) until the drive enters a slower leg inside the reach (it resumes there, RunOffResumesOnLeg), leaves
+		 *  the reach, arrives at a STOP / GOAL or hands off at a take-off (both just clear it). RunOffSectionLeg: the leg it last saw. */
+		bool bRunOffDormant = false;
+		int32 RunOffSectionLeg = INDEX_NONE;
 		/** Lead ruling 2026-10-13 ("yes, treat landing as arrival"), per mark (Route runs only; EMPTY on a GenAnim run): where a mantle /
 		 *  climb mark whose landing is its arrival (FTraversalLeg::bLandingIsArrival) was actually arrived at - the feet at the clip's
 		 *  hand-back. The rest rule and the record's rest distance measure from it (MarkArrivalLocation); unset = the authored mark. */
@@ -1085,12 +1123,14 @@ namespace TheatreGenAnimBakerPrivate
 				TheatreGenAnimSolveWorld::FWorldNavmesh Nav;
 				TheatreGenAnimSolveWorld::BuildWorldNavmesh(&World, R.SolverMarks[0].LocationUE, R.SolverMarks.Last().LocationUE, R.RouteSearchBox, Nav, R.RouteExtraAnchors);
 				TheatreGenAnimSolveWorld::SolveOnBuiltNavmesh(Nav, R.SolverMarks, R.StartActorYawDeg, R.TurnRateDegS, /*Leg1StartSpeedCmS=*/0.0, S.Solve, R.RouteTraversalLegs,
-					R.RouteStraightLegInto);
+					R.RouteStraightLegInto, TConstArrayView<FString>(), /*bRouteAutoGaitCarry=*/true);
 			}
 			else
 			{
+				// Route-baker/11: the Route re-run solves as run 0 did (SolveRouteTake: the auto-gait carry on); GenAnim's call is unchanged.
 				TheatreGenAnimSolveWorld::SolveOnWorldNavmesh(&World, R.SolverMarks, R.StartActorYawDeg, R.TurnRateDegS,
-					R.Kind == ETakeKind::Route ? R.RouteSearchBox : TheatreGenAnimSolveWorld::ComputeSearchBox(R.SolverMarks), S.Solve);
+					R.Kind == ETakeKind::Route ? R.RouteSearchBox : TheatreGenAnimSolveWorld::ComputeSearchBox(R.SolverMarks), S.Solve,
+					/*bRouteAutoGaitCarry=*/R.Kind == ETakeKind::Route);
 			}
 			FString IndexError;
 			if (!S.Solve.bOk || !IndexDrivenMarks(S, IndexError))
@@ -1141,6 +1181,12 @@ namespace TheatreGenAnimBakerPrivate
 			S.JumpOwner.Abort(); // doc 91 step 5b: nothing of a previous run's jump survives (idempotent)
 			S.bJumpPulseOn = false;
 			S.JumpPulseStep = INDEX_NONE;
+			S.RunOffTraversal = INDEX_NONE; // route-baker/10: no run-off survives a run
+			S.bRunOffOnRamp = false;
+			S.bRunOffDormant = false;
+			S.RunOffSectionLeg = INDEX_NONE;
+			S.RunOffLegGaitIndex = INDEX_NONE;
+			S.RunOffLegSpeedCmS = 0.0;
 			S.MarkArrivedAtLanding.Init(TOptional<FVector>(), NumMarks);
 			if (R.Traversals.Num() > 0)
 			{
@@ -1231,6 +1277,8 @@ namespace TheatreGenAnimBakerPrivate
 		// Doc 91 step 5b: a jump cut off / cancelled in flight clears its seam, forecast and pulse (idempotent; a no-op without one).
 		S.JumpOwner.Abort();
 		S.bJumpPulseOn = false;
+		S.RunOffTraversal = INDEX_NONE;
+		S.bRunOffDormant = false;
 	}
 
 	/** OnTrackDone: the run-done line (the settle step is this driver's), logged before the session destroys the proxy. */
@@ -2833,7 +2881,7 @@ bool UTheatreGenAnimBaker::StartRouteBake(const FString& TakePath, const FTheatr
 	{
 		const TheatreGenAnimSolver::FLegResult& Leg = Solved.Legs[I];
 		UE_LOG(LogTheatreGenAnimBake, Log, TEXT("  leg %d->%d: %s%s cruise %.0f cm/s%s, %.0fcm, travel %.3fs%s"),
-			Leg.FromMarkIndex, Leg.ToMarkIndex, GaitName(Leg.GaitIndex), Leg.bGaitWasAuto ? TEXT(" (auto)") : TEXT(" (explicit)"),
+			Leg.FromMarkIndex, Leg.ToMarkIndex, GaitName(Leg.GaitIndex), Leg.bGaitCarried ? TEXT(" (auto, carried)") : Leg.bGaitWasAuto ? TEXT(" (auto)") : TEXT(" (explicit)"),
 			Leg.CruiseCmS, Leg.bOutsideGaitBand ? TEXT(" OUTSIDE ITS BAND (D20)") : TEXT(""), Leg.RoundedLengthCm, Leg.TravelSecondsSolved,
 			Leg.bAuthoredTravel ? TEXT(" (authored)") : TEXT(" (natural)"));
 	}
@@ -2871,11 +2919,16 @@ bool UTheatreGenAnimBaker::StartRouteBake(const FString& TakePath, const FTheatr
 		{
 			// Doc 91 step 5b: the jump's plan (no clip, no obstacle).
 			const TheatreRouteJump::FJumpLegResult& J = P.Item.Resolved.Jump;
-			UE_LOG(LogTheatreGenAnimBake, Log, TEXT("  TRAVERSAL %s: source %s, %s (gap %.0fcm, drop %.0fcm) | planned take-off %.3fs at %s (driven point %d), touchdown %.3fs at %s (driven point %d) | %d steps (%.3fs), apex %.1fcm, approach %.0f cm/s, launch %.0f cm/s (%s, needed %.0f, %.0fcm past the planned landing) | decision %s"),
+			// Route-baker/10: a run-up jump also says where its speed-up starts, at what gait, and the take-off speed it is planned to reach.
+			UE_LOG(LogTheatreGenAnimBake, Log, TEXT("  TRAVERSAL %s: source %s, %s (gap %.0fcm, drop %.0fcm) | planned take-off %.3fs at %s (driven point %d), touchdown %.3fs at %s (driven point %d) | %d steps (%.3fs), apex %.1fcm, approach %.0f cm/s%s, launch %.0f cm/s (%s, needed %.0f, %.0fcm past the planned landing) | decision %s"),
 				R->RoutePlan.Marks.IsValidIndex(M) ? *R->RoutePlan.Marks[M].Name : TEXT("?"), TheatreRouteTraversal::LexToString(P.Item.Event.Source),
 				TheatreRouteJump::JumpClassName(J), J.GapCm, J.DropCm, P.Piece.TakeOffTimeSec, *J.TakeOff.ToCompactString(), P.Piece.TakeOffDrivenIndex,
 				P.Piece.LandingTimeSec, *J.Landing.ToCompactString(), P.Piece.LandingDrivenIndex, J.Plan.Steps, J.Plan.Arc.FlightSeconds, J.ApexCm,
-				P.Item.Resolved.EntrySpeedCmS, J.LaunchSpeedCmS, TheatreRouteJump::JumpFlightName(J.Flight), J.NeededSpeedCmS, J.CarriedPastCm, *P.Decision);
+				J.RunUpSpeedCmS > 0.0 ? J.ApproachSpeedCmS : P.Item.Resolved.EntrySpeedCmS,
+				J.RunUpSpeedCmS > 0.0 ? *FString::Printf(TEXT(", RUN-UP %.0fcm at %s from t=%.3fs (driven point %d) to %.0f cm/s%s"), J.RunUpLengthCm,
+					TheatreRouteTraversal::GaitNameOf(J.RunUpGaitIndex), P.Piece.RunUpStartTimeSec, P.Piece.RunUpStartDrivenIndex, J.RunUpSpeedCmS,
+					J.bRunUpFromLegStart ? TEXT(" (from the leg's start)") : TEXT("")) : TEXT(""),
+				J.LaunchSpeedCmS, TheatreRouteJump::JumpFlightName(J.Flight), J.NeededSpeedCmS, J.CarriedPastCm, *P.Decision);
 			continue;
 		}
 		UE_LOG(LogTheatreGenAnimBake, Log, TEXT("  TRAVERSAL %s: source %s, %s over %s, clip %s (%s) | planned take-off %.3fs (driven point %d), crossing %.3fs, landing %.3fs (driven point %d) | entry %.0f / exit %.0f cm/s | height %.1fcm | decision %s"),
@@ -3413,6 +3466,80 @@ namespace TheatreGenAnimBakerPrivate
 		S.HeldBeatLog.Reset();
 	}
 
+	/** Route-baker/10: the cap SimStep's APPROACH SHAPING sets toward what it shapes next (the same choice: a take-off before the next
+	 *  STOP, else the GOAL, else that STOP), taken at the RUN-OFF's decel - the input of the run-off's end rule (TheatreRouteJump::
+	 *  RunOffStep). TNumericLimits<double>::Max() = nothing ahead to shape. Read-only: the shaping block still owns the cursor. */
+	static double RunOffApproachRampCmS(const FTheatreGenAnimBakeRun& R, const FSimRun& S, const FVector& Location, double GroundCmS)
+	{
+		const TheatreGenAnimSolver::FSolveResult& Plan = S.Solve.Solved;
+		const TArray<FVector>& Planned = Plan.DrivenPoints;
+		const int32 LastIndex = Plan.DrivenActions.Num() - 1;
+		const double A = S.RunOffDecelCmS2;
+		if (S.bPathFinished || LastIndex < 0 || Planned.Num() == 0 || !(A > 0.0))
+		{
+			return TNumericLimits<double>::Max();
+		}
+		int32 NextAction = S.NextActionIndex;
+		while (NextAction < LastIndex && Plan.DrivenActions[NextAction].IsNoOp())
+		{
+			++NextAction;
+		}
+		const double AheadCm = GroundCmS * R.Dt; // sampled one tick ahead, as the shaping's take-off cap and stop ramp are
+		const int32 TakeOffAhead = R.Traversals.IsValidIndex(S.NextTraversal) ? R.Traversals[S.NextTraversal].Piece.TakeOffDrivenIndex : INDEX_NONE;
+		if (TakeOffAhead != INDEX_NONE && NextAction > TakeOffAhead && Planned.IsValidIndex(TakeOffAhead))
+		{
+			const double EntryCmS = R.Traversals[S.NextTraversal].Item.Resolved.EntrySpeedCmS;
+			const double ToTakeOffCm = FVector::Dist2D(Location, Planned[TakeOffAhead]);
+			return FMath::Sqrt(EntryCmS * EntryCmS + 2.0 * A * FMath::Max(0.0, ToTakeOffCm - AheadCm));
+		}
+		if (NextAction >= LastIndex)
+		{
+			return FMath::Sqrt(2.0 * A * FVector::Dist2D(Location, Planned.Last())); // the goal ramp: not sampled ahead (the shaping's)
+		}
+		if (!Planned.IsValidIndex(NextAction))
+		{
+			return TNumericLimits<double>::Max();
+		}
+		return FMath::Sqrt(2.0 * A * FMath::Max(0.0, FVector::Dist2D(Location, Planned[NextAction]) - AheadCm));
+	}
+
+	/** Route-baker/10: an arrival at a STOP / GOAL ends a run-off still going (it was braking down that stop's ramp in the run-up gait):
+	 *  the beats run in the leg's own gait and speed, as they would after any walk. Nothing on a run without a run-off (every GenAnim run). */
+	static void EndRunOffAtArrival(const FTheatreGenAnimBakeRun& R, FSimRun& S, UTheatreNavDriverComponent* Driver, int32 MarkIndex, int32 RecordStep)
+	{
+		if (S.RunOffTraversal == INDEX_NONE || !S.TraversalRuns.IsValidIndex(S.RunOffTraversal))
+		{
+			return;
+		}
+		if (S.bRunOffDormant)
+		{
+			// Route-baker/11: a dormant run-off already ended at a cruise (its record says so) and the leg's own speed / gait drive - cleared.
+			S.RunOffTraversal = INDEX_NONE;
+			S.bRunOffDormant = false;
+			return;
+		}
+		FSimRun::FTraversalRun& RO = S.TraversalRuns[S.RunOffTraversal];
+		RO.RunOffEndStep = RecordStep;
+		RO.RunOffEndWalkedCm = S.RunOffWalkedCm;
+		RO.RunOffEndSpeedCmS = Driver ? Driver->GetGroundSpeedCmS() : 0.0;
+		RO.RunOffEndHow = FString::Printf(TEXT("at the arrival on %s"), R.Marks.IsValidIndex(MarkIndex) ? *R.Marks[MarkIndex].Name : TEXT("?"));
+		S.RunOffTraversal = INDEX_NONE;
+		S.bRunOffOnRamp = false;
+		if (Driver)
+		{
+			if (S.RunOffLegSpeedCmS > 0.0)
+			{
+				Driver->MaxSpeedCmS = static_cast<float>(S.RunOffLegSpeedCmS);
+			}
+			Driver->SetForcedGaitIndex(S.RunOffLegGaitIndex); // (-1 = unforced: what the leg had before the run-off forced its gait)
+		}
+		if (S.bCaptureFrames)
+		{
+			UE_LOG(LogTheatreGenAnimBake, Log, TEXT("    t=%.3fs RUN-OFF END: %s, %.1fcm after the touchdown at %.1f cm/s - its beats in the leg's own gait"),
+				RecordStep * R.Dt, *RO.RunOffEndHow, S.RunOffWalkedCm, RO.RunOffEndSpeedCmS);
+		}
+	}
+
 	/**
 	 * On arrival at a STOP (the arrival radius / stall test) or the GOAL (the follower finished): its beat queue, plus the arrival rule's
 	 * bookkeeping on a Route run. GenAnim: exactly BeginMarkQueue (its record keeps MeasureMarks' rest rule, unchanged).
@@ -3430,6 +3557,7 @@ namespace TheatreGenAnimBakerPrivate
 		{
 			return BeginMarkQueue(R, RunIndex, S, Actor, Driver, MarkIndex, SolverAction, TravelDirection, RecordStep);
 		}
+		EndRunOffAtArrival(R, S, Driver, MarkIndex, RecordStep); // route-baker/10 (returns at once without a run-off)
 		if (S.PendingArrivalMark != INDEX_NONE)
 		{
 			// Cannot happen while a standing action blocks the approach; resolve the old one here rather than lose it.
@@ -3543,6 +3671,10 @@ void UTheatreGenAnimBaker::CompleteGoal(int32 RunIndex, int32 Step, bool bDriver
 
 	ATheatreCharacterProxy* Actor = SimTrack(R, RunIndex).Proxy.Get(); // B2 S5: the proxy is the session's track's
 	UTheatreNavDriverComponent* Driver = Actor ? Actor->GetNavDriver() : nullptr;
+	if (R.Kind == ETakeKind::Route)
+	{
+		EndRunOffAtArrival(R, S, Driver, GoalMark, S.PathFinishedStep); // route-baker/10: a GOAL with no beats settles in the leg's gait too
+	}
 	const TArray<FVector>& Planned = S.Solve.Solved.DrivenPoints;
 	const FTheatreNavAction& GoalAction = S.Solve.Solved.DrivenActions.Last();
 	bool bGoalActionRunning = false;
@@ -3977,6 +4109,121 @@ bool UTheatreGenAnimBaker::SimStep(int32 RunIndex, int32 Step, float /*DeltaSeco
 						Step * R.Dt, Leg, GaitName(Plan.DrivenLegGaitIndex[Next]), Plan.DrivenLegSpeedCmS[Next], Driver->GetGroundSpeedCmS());
 				}
 			}
+			// ROUTE-BAKER/10 - A JUMP'S RUN-UP (Route runs with a run-up jump ahead only; a GenAnim run has no traversals): the two lines
+			// above already drive it - the solver gave the driven points after the speed-up start the run-up's top speed and gait
+			// (UTheatreNavDriverComponent::MaxSpeedCmS is the per-drive top speed; the forced gait gives the integrator that gait's start
+			// accel). Here only: note and log the first step of it.
+			if (R.Kind == ETakeKind::Route && R.Traversals.IsValidIndex(S.NextTraversal) && S.TraversalRuns.IsValidIndex(S.NextTraversal))
+			{
+				const FTheatreGenAnimBakeRun::FRouteTraversalPlay& P = R.Traversals[S.NextTraversal];
+				FSimRun::FTraversalRun& TR = S.TraversalRuns[S.NextTraversal];
+				const int32 RunUpFrom = P.Piece.RunUpStartDrivenIndex;
+				if (P.Item.Resolved.bJump && P.Item.Leg.RunUpSpeedCmS > 0.0 && TR.RunUpStartStep == INDEX_NONE
+					&& Next > (RunUpFrom != INDEX_NONE ? RunUpFrom : P.Piece.TakeOffDrivenIndex - 1) && Next <= P.Piece.TakeOffDrivenIndex)
+				{
+					TR.RunUpStartStep = Step;
+					TR.RunUpStartSpeedCmS = Driver->GetGroundSpeedCmS();
+					TR.RunUpStartFeet = Driver->GetFeetLocation();
+					if (S.bCaptureFrames)
+					{
+						UE_LOG(LogTheatreGenAnimBake, Log, TEXT("    t=%.3fs RUN-UP %s: %s to %.0f cm/s over the last %.0fcm to the take-off, from %.1f cm/s at %s | planned start t=%.3fs (%+.2f frames)"),
+							Step * R.Dt, R.Marks.IsValidIndex(P.Item.Event.MarkIndex) ? *R.Marks[P.Item.Event.MarkIndex].Name : TEXT("?"),
+							GaitName(Plan.DrivenLegGaitIndex[Next]), Plan.DrivenLegSpeedCmS[Next], P.Item.Leg.RunUpLengthCm, TR.RunUpStartSpeedCmS,
+							*TR.RunUpStartFeet.ToString(), P.Piece.RunUpStartTimeSec, (Step * R.Dt - P.Piece.RunUpStartTimeSec) * R.Fps);
+					}
+				}
+			}
+			// ROUTE-BAKER/10 - THE RUN-OFF (lead 2026-10-23, "Run it off"; started at a run-up jump's touchdown, SimTraversalStep - never on a
+			// GenAnim run). Overrides the two lines above while it lasts: the run-up gait, and a top speed on the curve
+			// v(x)^2 = v_land^2 - 2 a x (x = walked since the touchdown, sampled one tick ahead like the stop ramp; a = the run-up gait's stop
+			// decel), which the integrator tracks exactly (its own braking is far harder). The approach shaping below runs in that gait, so a
+			// STOP / GOAL or a take-off inside the reach is met on its ramp at the same decel - the solver's model (PieceLegWalkTimeSec).
+			// Ends (TheatreRouteJump::RunOffStep, the solver's Walk branches): as soon as the curve is at or under the leg's cruise - whatever
+			// the ground speed, so a landing slower than the next leg's cruise is that leg's ordinary walk in its own gait at once - unless a
+			// stop ramp / take-off cap binds below the curve (then down that ramp in the run-up gait until the arrival / hand-off ends it,
+			// EndRunOffAtArrival / SimTraversalStep), or past the last driven point the solver let it reach.
+			// ROUTE-BAKER/11 (lead: yes) - ACROSS A PASS INTO A SLOWER LEG: a section that ends at its leg's cruise with reach left goes
+			// DORMANT, and resumes - a new curve from the speed it has, same decel, run-up gait - when the drive enters a later leg in the
+			// reach whose cruise is lower (TheatreRouteJump::RunOffResumesOnLeg): the solver's per-walk model (each walk in the reach runs
+			// off from its own start speed to its own cruise), never the old one-step brake to the slower leg's speed.
+			if (S.RunOffTraversal != INDEX_NONE && S.TraversalRuns.IsValidIndex(S.RunOffTraversal) && S.bRunOffDormant)
+			{
+				FSimRun::FTraversalRun& RO = S.TraversalRuns[S.RunOffTraversal];
+				const double LegCmS = Plan.DrivenLegSpeedCmS[Next];
+				const double GroundCmS = Driver->GetGroundSpeedCmS();
+				if (Next > S.RunOffEndDriven)
+				{
+					S.RunOffTraversal = INDEX_NONE; // past the reach: nothing more to run off (the record keeps the last section's end)
+					S.bRunOffDormant = false;
+				}
+				else if (TheatreRouteJump::RunOffResumesOnLeg(S.RunOffSectionLeg, Leg, true, GroundCmS, LegCmS))
+				{
+					S.bRunOffDormant = false;
+					S.RunOffSpeedCmS = GroundCmS;
+					S.RunOffWalkedCm = 0.0;
+					S.RunOffLastFeet = Driver->GetFeetLocation();
+					S.bRunOffOnRamp = false;
+					++RO.RunOffSections;
+					RO.RunOffEndStep = INDEX_NONE;
+					if (S.bCaptureFrames)
+					{
+						UE_LOG(LogTheatreGenAnimBake, Log, TEXT("    t=%.3fs RUN-OFF RESUMED (section %d): leg %d's %s at %.0f cm/s is slower than the %.1f cm/s it carries over the PASS - %s slowing at %.1f cm/s2 to it over %.0fcm unless a stop / take-off ramp meets it"),
+							Step * R.Dt, RO.RunOffSections, Leg, GaitName(Plan.DrivenLegGaitIndex[Next]), LegCmS, GroundCmS,
+							GaitName(static_cast<uint8>(FMath::Clamp(S.RunOffGaitIndex, 0, 2))), S.RunOffDecelCmS2,
+							FMath::Max(0.0, (GroundCmS * GroundCmS - LegCmS * LegCmS) / (2.0 * S.RunOffDecelCmS2)));
+					}
+				}
+				S.RunOffSectionLeg = Leg;
+			}
+			if (S.RunOffTraversal != INDEX_NONE && S.TraversalRuns.IsValidIndex(S.RunOffTraversal) && !S.bRunOffDormant)
+			{
+				FSimRun::FTraversalRun& RO = S.TraversalRuns[S.RunOffTraversal];
+				S.RunOffSectionLeg = Leg;
+				const FVector RunOffFeet = Driver->GetFeetLocation();
+				S.RunOffWalkedCm += FVector::Dist2D(RunOffFeet, S.RunOffLastFeet);
+				S.RunOffLastFeet = RunOffFeet;
+				const double LegCmS = Plan.DrivenLegSpeedCmS[Next];
+				const double GroundCmS = Driver->GetGroundSpeedCmS();
+				const double AheadCm = S.RunOffWalkedCm + GroundCmS * R.Dt;
+				const double CapCmS = FMath::Sqrt(FMath::Max(0.0, S.RunOffSpeedCmS * S.RunOffSpeedCmS - 2.0 * S.RunOffDecelCmS2 * AheadCm));
+				TheatreRouteJump::FRunOffStepInput StepIn;
+				StepIn.CapCmS = CapCmS;
+				StepIn.LegCmS = LegCmS;
+				StepIn.RampCmS = RunOffApproachRampCmS(R, S, Actor->GetActorLocation(), GroundCmS);
+				StepIn.bOnRamp = S.bRunOffOnRamp;
+				const TheatreRouteJump::FRunOffStepResult StepOut = TheatreRouteJump::RunOffStep(StepIn);
+				S.bRunOffOnRamp = StepOut.bOnRamp;
+				const TCHAR* EndHow = Next > S.RunOffEndDriven ? TEXT("past the run-off's reach")
+					: StepOut.bEnd ? TEXT("at the leg's cruise") : nullptr;
+				if (EndHow)
+				{
+					RO.RunOffEndStep = Step;
+					RO.RunOffEndWalkedCm = S.RunOffWalkedCm;
+					RO.RunOffEndSpeedCmS = GroundCmS;
+					RO.RunOffEndHow = EndHow;
+					S.bRunOffOnRamp = false;
+					// Route-baker/11: at the cruise with reach left, the run-off waits (dormant) for a slower leg inside its reach; otherwise over.
+					S.bRunOffDormant = StepOut.bEnd && Next <= S.RunOffEndDriven;
+					if (!S.bRunOffDormant)
+					{
+						S.RunOffTraversal = INDEX_NONE;
+					}
+					if (S.bCaptureFrames)
+					{
+						UE_LOG(LogTheatreGenAnimBake, Log, TEXT("    t=%.3fs RUN-OFF END: %s, %.1fcm after the %s at %.1f cm/s - back to the leg's %s at %.0f cm/s%s"),
+							Step * R.Dt, EndHow, S.RunOffWalkedCm, RO.RunOffSections > 1 ? TEXT("section's start") : TEXT("touchdown"), GroundCmS,
+							GaitName(Plan.DrivenLegGaitIndex[Next]), LegCmS, S.bRunOffDormant ? TEXT(" (resumes if a slower leg follows inside its reach)") : TEXT(""));
+					}
+				}
+				else
+				{
+					// (what the two lines above set: an arrival ending the run-off restores it - EndRunOffAtArrival)
+					S.RunOffLegGaitIndex = Plan.DrivenLegGaitIndex[Next];
+					S.RunOffLegSpeedCmS = LegCmS;
+					Driver->MaxSpeedCmS = static_cast<float>(FMath::Max(LegCmS, CapCmS));
+					Driver->SetForcedGaitIndex(S.RunOffGaitIndex);
+				}
+			}
 		}
 	}
 
@@ -4285,6 +4532,66 @@ bool UTheatreGenAnimBaker::SimTraversalStep(int32 RunIndex, int32 Step, FString&
 			{
 				return false;
 			}
+			// ROUTE-BAKER/10 - THE RUN-OFF STARTS (lead 2026-10-23, "Run it off"): a run-up jump touched down at its run-up speed (the owner
+			// hands back without a velocity reset). Unless it landed ON the GOAL or a STOP that is arrived at the landing (its beats begin
+			// standing - nothing to run off), the walk on keeps the run-up gait and slows at its stop decel to the leg's cruise (SimStep's
+			// RUN-OFF block every step from the next). This step: the walk-on just set the leg's speed / gait - the run-off's instead.
+			const TheatreGenAnimSolver::FSolveResult& RunOffPlan = S.Solve.Solved;
+			if (P.Item.Leg.RunOffDecelCmS2 > 0.0 && P.Piece.RunOffEndDrivenIndex != INDEX_NONE && !S.bGoalDone && S.ActiveActionMark == INDEX_NONE
+				&& !S.bPathFinished)
+			{
+				S.RunOffTraversal = HandBackIndex;
+				S.RunOffSpeedCmS = P.Item.Leg.ExitSpeedCmS;
+				S.RunOffDecelCmS2 = P.Item.Leg.RunOffDecelCmS2;
+				S.RunOffGaitIndex = P.Item.Leg.RunOffGaitIndex;
+				S.RunOffWalkedCm = 0.0;
+				S.RunOffEndDriven = P.Piece.RunOffEndDrivenIndex;
+				S.RunOffLastFeet = Driver->GetFeetLocation();
+				S.bRunOffOnRamp = false;
+				S.RunOffLegGaitIndex = Driver->GetForcedGaitIndex(); // what WalkOnFromHandBack just set: the leg's gait / cruise
+				S.bRunOffDormant = false;
+				S.RunOffSectionLeg = S.LastLeg;
+				TR.RunOffStartStep = Step;
+				TR.RunOffSections = 1;
+				const double LegCmS = static_cast<double>(Driver->MaxSpeedCmS); // what WalkOnFromHandBack just set: the leg's cruise
+				S.RunOffLegSpeedCmS = LegCmS;
+				const double CapCmS = FMath::Sqrt(FMath::Max(0.0, S.RunOffSpeedCmS * S.RunOffSpeedCmS - 2.0 * S.RunOffDecelCmS2 * Driver->GetGroundSpeedCmS() * R.Dt));
+				// The end rule from this very step (TheatreRouteJump::RunOffStep): a landing at or under the leg's cruise with no ramp binding
+				// is no run-off at all in the solver - the walk-on's own leg speed / gait stand, and the run-off is logged as ended here.
+				TheatreRouteJump::FRunOffStepInput StepIn;
+				StepIn.CapCmS = CapCmS;
+				StepIn.LegCmS = LegCmS;
+				StepIn.RampCmS = RunOffApproachRampCmS(R, S, Actor->GetActorLocation(), Driver->GetGroundSpeedCmS());
+				const TheatreRouteJump::FRunOffStepResult StepOut = TheatreRouteJump::RunOffStep(StepIn);
+				S.bRunOffOnRamp = StepOut.bOnRamp;
+				if (StepOut.bEnd)
+				{
+					TR.RunOffEndStep = Step;
+					TR.RunOffEndWalkedCm = 0.0;
+					TR.RunOffEndSpeedCmS = Driver->GetGroundSpeedCmS();
+					TR.RunOffEndHow = TEXT("at the touchdown (landed at or under the leg's cruise)");
+					S.bRunOffOnRamp = false;
+					// Route-baker/11: dormant, not over - a slower leg after a PASS inside the reach still runs off (the solver's walk does).
+					S.bRunOffDormant = true;
+				}
+				else
+				{
+					Driver->MaxSpeedCmS = static_cast<float>(FMath::Max(LegCmS, CapCmS));
+					Driver->SetForcedGaitIndex(S.RunOffGaitIndex);
+				}
+				if (S.bCaptureFrames && StepOut.bEnd)
+				{
+					UE_LOG(LogTheatreGenAnimBake, Log, TEXT("    t=%.3fs RUN-OFF %s: none - landed at %.1f cm/s (planned %.1f), at or under the leg's %.0f cm/s: the leg's own gait from here"),
+						Step * R.Dt, *R.Marks[P.Item.Event.MarkIndex].Name, Driver->GetGroundSpeedCmS(), S.RunOffSpeedCmS, LegCmS);
+				}
+				else if (S.bCaptureFrames)
+				{
+					UE_LOG(LogTheatreGenAnimBake, Log, TEXT("    t=%.3fs RUN-OFF %s: from %.1f cm/s (planned landing speed %.1f) at %s, %s slowing at %.1f cm/s2 to the leg's %.0f cm/s over %.0fcm unless a stop / take-off ramp meets it (reach: driven point %d of %d)"),
+						Step * R.Dt, *R.Marks[P.Item.Event.MarkIndex].Name, Driver->GetGroundSpeedCmS(), S.RunOffSpeedCmS, *S.RunOffLastFeet.ToString(),
+						GaitName(static_cast<uint8>(FMath::Clamp(S.RunOffGaitIndex, 0, 2))), S.RunOffDecelCmS2, LegCmS,
+						FMath::Max(0.0, (S.RunOffSpeedCmS * S.RunOffSpeedCmS - LegCmS * LegCmS) / (2.0 * S.RunOffDecelCmS2)), S.RunOffEndDriven, RunOffPlan.DrivenPoints.Num());
+				}
+			}
 		}
 	}
 	else if (S.ActiveTraversal != INDEX_NONE)
@@ -4393,6 +4700,21 @@ bool UTheatreGenAnimBaker::SimTraversalStep(int32 RunIndex, int32 Step, FString&
 			TR.HandOffStep = Step;
 			TR.HandOffSpeedCmS = Driver->GetGroundSpeedCmS();
 			TR.HandOffFeet = Feet;
+			// Route-baker/10: a run-off still going reaches this take-off on its cap (the solver's case) and ends here.
+			if (S.RunOffTraversal != INDEX_NONE && S.TraversalRuns.IsValidIndex(S.RunOffTraversal) && !S.bRunOffDormant)
+			{
+				FSimRun::FTraversalRun& RO = S.TraversalRuns[S.RunOffTraversal];
+				RO.RunOffEndStep = Step;
+				RO.RunOffEndWalkedCm = S.RunOffWalkedCm + FVector::Dist2D(Feet, S.RunOffLastFeet);
+				RO.RunOffEndSpeedCmS = TR.HandOffSpeedCmS;
+				RO.RunOffEndHow = TEXT("at the next take-off");
+				S.RunOffTraversal = INDEX_NONE;
+			}
+			if (S.bRunOffDormant)
+			{
+				S.RunOffTraversal = INDEX_NONE; // route-baker/11: a dormant run-off already ended at a cruise - it just clears here
+				S.bRunOffDormant = false;
+			}
 			if (P.Item.Resolved.bJump)
 			{
 				// ---- Doc 91 step 5b: THE JUMP. The feet are up to half a step off the planned take-off: the arc is re-solved from where they
@@ -4419,22 +4741,31 @@ bool UTheatreGenAnimBaker::SimTraversalStep(int32 RunIndex, int32 Step, FString&
 				}
 				S.bIgnorePathFinished = true; // the follower's move is not the route's end while the jump owns the root
 				S.ActiveTraversal = S.NextTraversal++;
-				// Route-baker/7: the 5 % check compares the APPROACH the walk reached with the leg's PLANNED approach (Resolved.EntrySpeedCmS),
-				// never with the launch speed Vh - a BOOST's speed jump at the hand-off is the ruled behaviour ("Boost now, run-up next").
+				// The 5 % check compares the speed the walk reached at the hand-off with the PLANNED take-off speed (Resolved.EntrySpeedCmS):
+				// the approach for a carry / flat / drop; ROUTE-BAKER/10, a run-up jump: the run-up's planned take-off speed, which IS the arc's
+				// horizontal speed - so a pass means no visible speed change at the take-off. The arc itself stays the planned one (re-solved
+				// from the feet with the planned N, the landing exact): launching at the measured speed instead would move the landing or N
+				// and break "the preview and the bake time the jump identically" - the 5 % amber reports any mismatch instead.
 				const double Planned_v = P.Item.Resolved.EntrySpeedCmS;
 				const double SpeedOffPct = Planned_v > 0.0 ? 100.0 * (TR.HandOffSpeedCmS - Planned_v) / Planned_v : 0.0;
+				const bool bRunUp = P.Item.Leg.RunUpSpeedCmS > 0.0;
 				if (S.bCaptureFrames)
 				{
-					UE_LOG(LogTheatreGenAnimBake, Log, TEXT("    t=%.3fs JUMP HAND-OFF %s: %s at %s, %.2fcm short of the take-off %s | approach speed %.1f cm/s vs planned %.1f (%+.1f%%%s) | launch %.1f cm/s (%s, needed %.1f) | %+.2f frames vs the preview (planned %.3fs) | flight %d steps (%.3fs), apex %.1fcm, planned touchdown t=%.3fs"),
+					UE_LOG(LogTheatreGenAnimBake, Log, TEXT("    t=%.3fs JUMP HAND-OFF %s: %s at %s, %.2fcm short of the take-off %s | %s speed %.1f cm/s vs planned %.1f (%+.1f%%%s)%s | launch %.1f cm/s (%s, needed %.1f) | %+.2f frames vs the preview (planned %.3fs) | flight %d steps (%.3fs), apex %.1fcm, planned touchdown t=%.3fs"),
 						Step * R.Dt, *R.Marks[P.Item.Event.MarkIndex].Name, TheatreRouteJump::JumpClassName(J), *Feet.ToString(), AheadCm, *Planned[TI].ToString(),
-						TR.HandOffSpeedCmS, Planned_v, SpeedOffPct, FMath::Abs(SpeedOffPct) > 5.0 ? TEXT(", AMBER > 5%") : TEXT(""),
+						bRunUp ? TEXT("take-off (run-up)") : TEXT("approach"), TR.HandOffSpeedCmS, Planned_v, SpeedOffPct, FMath::Abs(SpeedOffPct) > 5.0 ? TEXT(", AMBER > 5%") : TEXT(""),
+						bRunUp ? *(TR.RunUpStartStep != INDEX_NONE
+							? FString::Printf(TEXT(" | run-up from t=%.3fs at %.1f cm/s (%.0fcm planned, %.1fcm walked straight)"), TR.RunUpStartStep * R.Dt, TR.RunUpStartSpeedCmS,
+								P.Item.Leg.RunUpLengthCm, FVector::Dist2D(TR.RunUpStartFeet, Feet))
+							: FString(TEXT(" | run-up start NOT noted (the drive never walked toward its section)"))) : TEXT(""),
 						TR.JumpFlight.HorizontalSpeedCmS, TheatreRouteJump::JumpFlightName(J.Flight), J.NeededSpeedCmS,
 						(Step * R.Dt - P.Piece.TakeOffTimeSec) * R.Fps, P.Piece.TakeOffTimeSec, TR.JumpFlight.Steps, TR.JumpFlight.Arc.FlightSeconds,
 						TR.JumpFlight.ApexOverTakeOffCm, (Step + TR.JumpFlight.Steps) * R.Dt);
 					if (FMath::Abs(SpeedOffPct) > 5.0)
 					{
-						R.Warnings.AddUnique(FString::Printf(TEXT("mark %s: the walk into the %s reached %.0f cm/s, %+.0f%% off the planned approach %.0f cm/s (a visible speed change at the take-off)"),
-							*R.Marks[P.Item.Event.MarkIndex].Name, TheatreRouteJump::JumpClassName(J), TR.HandOffSpeedCmS, SpeedOffPct, Planned_v));
+						R.Warnings.AddUnique(FString::Printf(TEXT("mark %s: the walk into the %s reached %.0f cm/s, %+.0f%% off the planned %s %.0f cm/s (a visible speed change at the take-off)"),
+							*R.Marks[P.Item.Event.MarkIndex].Name, TheatreRouteJump::JumpClassName(J), TR.HandOffSpeedCmS, SpeedOffPct,
+							bRunUp ? TEXT("run-up take-off speed") : TEXT("approach"), Planned_v));
 					}
 				}
 			}
@@ -5770,14 +6101,27 @@ bool UTheatreGenAnimBaker::FinalizeRoute(const TSharedPtr<FTheatreGenAnimBakeRun
 			// The check script's grep key, as for a clip ("  TRAVERSAL <mark> PLAYED"): measured vs the preview's planned times, in frames.
 			const double HandOffDeltaFrames = (TR.HandOffStep * R.Dt - P.Piece.TakeOffTimeSec) * R.Fps;
 			const double TouchdownDeltaFrames = TR.HandBackStep == INDEX_NONE ? 0.0 : (TR.HandBackStep * R.Dt - P.Piece.LandingTimeSec) * R.Fps;
-			UE_LOG(LogTheatreGenAnimBake, Log, TEXT("  TRAVERSAL %s PLAYED: source %s, %s (gap %.0fcm, drop %.0fcm) | flight %s, launch %.1f cm/s | hand-off t=%.3fs (planned take-off %.3fs, %+.2f frames) at %.1f cm/s (planned approach %.1f) | %s"),
+			// Route-baker/10: "planned take-off" speed = the run-up's for a run-up jump (the approach for any other), plus when the run-up began.
+			UE_LOG(LogTheatreGenAnimBake, Log, TEXT("  TRAVERSAL %s PLAYED: source %s, %s (gap %.0fcm, drop %.0fcm) | flight %s, launch %.1f cm/s%s | hand-off t=%.3fs (planned take-off %.3fs, %+.2f frames) at %.1f cm/s (planned take-off speed %.1f) | %s"),
 				*MarkName, *F.Source, *F.Class, J.GapCm, J.DropCm, TheatreRouteJump::JumpFlightName(J.Flight),
 				TR.JumpFlight.Steps > 0 ? TR.JumpFlight.HorizontalSpeedCmS : J.LaunchSpeedCmS,
+				J.RunUpSpeedCmS <= 0.0 ? TEXT("") : TR.RunUpStartStep == INDEX_NONE ? TEXT(" | run-up start not noted")
+					: *FString::Printf(TEXT(" | run-up began t=%.3fs (planned %.3fs, %+.2f frames) at %.1f cm/s"), TR.RunUpStartStep * R.Dt, P.Piece.RunUpStartTimeSec,
+						(TR.RunUpStartStep * R.Dt - P.Piece.RunUpStartTimeSec) * R.Fps, TR.RunUpStartSpeedCmS),
 				TR.HandOffStep * R.Dt, P.Piece.TakeOffTimeSec, HandOffDeltaFrames, TR.HandOffSpeedCmS, F.TakeOffSpeedCmS,
 				TR.HandBackStep == INDEX_NONE ? *FString(TEXT("touchdown - (cut off in flight)"))
 					: *FString::Printf(TEXT("touchdown t=%.3fs (planned %.3fs, %+.2f frames) at %s, landing error %.3fcm, %d steps, apex %.1fcm, touchdown vz %.1f cm/s, contact steps %d"),
 						TR.HandBackStep * R.Dt, P.Piece.LandingTimeSec, TouchdownDeltaFrames, *TR.JumpTouchdownFeet.ToString(), TR.JumpLandingErrorCm,
 						F.FlightSteps, F.ApexCm, TR.JumpTouchdownVzCmS, TR.JumpContactSteps));
+			// Route-baker/10 (lead "Run it off"): the run-off after the touchdown - log only (the record is unchanged).
+			if (P.Item.Leg.RunOffDecelCmS2 > 0.0)
+			{
+				UE_LOG(LogTheatreGenAnimBake, Log, TEXT("  TRAVERSAL %s RUN-OFF: %s"), *MarkName, TR.RunOffStartStep == INDEX_NONE
+					? TEXT("not run (landed on the GOAL / a STOP arrived at the landing, or cut off)")
+					: TR.RunOffEndStep == INDEX_NONE ? *FString::Printf(TEXT("began t=%.3fs, still running when the take ended"), TR.RunOffStartStep * R.Dt)
+					: *FString::Printf(TEXT("t=%.3fs -> t=%.3fs (%.3fs), %d section(s), the last %.1fcm from its start, ended %s at %.1f cm/s"), TR.RunOffStartStep * R.Dt,
+						TR.RunOffEndStep * R.Dt, (TR.RunOffEndStep - TR.RunOffStartStep) * R.Dt, TR.RunOffSections, TR.RunOffEndWalkedCm, *TR.RunOffEndHow, TR.RunOffEndSpeedCmS));
+			}
 			if (FMath::Abs(HandOffDeltaFrames) > 1.0 || FMath::Abs(TouchdownDeltaFrames) > 1.0)
 			{
 				R.Warnings.AddUnique(FString::Printf(TEXT("mark %s: the %s played more than a frame off the plan (take-off %+.2f frames, touchdown %+.2f frames)"),
@@ -6310,6 +6654,23 @@ bool UTheatreGenAnimBaker::HasRoutePreview(const FString& TakePath) const
 	return RoutePreviews.Contains(TakePath);
 }
 
+bool UTheatreGenAnimBaker::GetRoutePreviewRootTrack(const FString& TakePath, int32& OutFirstFrame, TArray<FVector>& OutLocations) const
+{
+	const TSharedPtr<FTheatreRoutePreviewKept>* Found = RoutePreviews.Find(TakePath);
+	if (!Found || !Found->IsValid() || (*Found)->bDiscarded || (*Found)->RouteCacheFrames.Num() == 0)
+	{
+		return false;
+	}
+	const FTheatreRoutePreviewKept& Kept = **Found;
+	OutFirstFrame = Kept.CacheStartFrame;
+	OutLocations.Reset(Kept.RouteCacheFrames.Num());
+	for (const TheatreGenAnim::FSourceFrame& Frame : Kept.RouteCacheFrames)
+	{
+		OutLocations.Add(Frame.MeshToWorld.GetLocation());
+	}
+	return true;
+}
+
 bool UTheatreGenAnimBaker::IsRoutePreviewReusable(const FString& TakePath, FString& OutWhyNot)
 {
 	OutWhyNot.Reset();
@@ -6416,6 +6777,8 @@ void UTheatreGenAnimBaker::DiscardAllRoutePreviews(const FString& Why)
 		DiscardPreviewEntry(Kept, Why);
 	}
 	UpdatePreviewWatch();
+	// Doc 93 K8: prop / camera Play previews (session layer, TheatreRouteKinematic) go too. No-op with none.
+	TheatreRouteKinematic::DiscardAllPreviews(Why);
 }
 
 void UTheatreGenAnimBaker::DiscardPreviewEntry(const TSharedPtr<FTheatreRoutePreviewKept>& Kept, const FString& Why)
@@ -6571,6 +6934,13 @@ void UTheatreGenAnimBaker::HandlePreviewProjectionChanged()
 
 void UTheatreGenAnimBaker::HandlePreviewPrimChanged(const FString& PrimPath, bool /*bResync*/)
 {
+	if (TheatreRouteKinematic::IsPreviewWatchQuiet())
+	{
+		// Doc 93 K8: our own prop / camera preview or record is being written. A prop that is an obstacle DOES move what the character sims
+		// ran against - and that is acceptable: in a Play / Record batch props are evaluated AFTER the characters (characters first, then
+		// props and cameras), so the character previews kept here never claimed to account for the props' motion in the first place.
+		return;
+	}
 	TArray<FString> OwnLeaves;
 	for (const TPair<FString, TSharedPtr<FTheatreRoutePreviewKept>>& Pair : RoutePreviews)
 	{
@@ -6619,7 +6989,20 @@ bool UTheatreGenAnimBaker::StartRouteBatch(const TArray<FString>& TakePaths, ETh
 	FTheatreRouteBatchStatus NewBatch;
 	NewBatch.bOpen = true;
 	NewBatch.Mode = Mode;
-	for (const FString& Take : TakePaths)
+	// Doc 93 K8: props then cameras run AFTER every character (a camera may aim at what the batch plays / records first). An
+	// all-character batch keeps its order exactly.
+	TMap<FString, int32> BodyRank;
+	{
+		const UTheatreTimeline* RankTimeline = GEditor ? GEditor->GetEditorSubsystem<UTheatreTimeline>() : nullptr;
+		const UTheatreShots* RankShot = RankTimeline ? RankTimeline->GetCurrentShot() : nullptr;
+		for (const FString& Take : TakePaths)
+		{
+			const UTheatreRouteTake* Projected = RankShot ? TheatreRoute::FindTakeByPath(RankShot, Take) : nullptr;
+			const ETheatreRouteBody Body = Projected ? Projected->GetBody() : ETheatreRouteBody::Unknown;
+			BodyRank.Add(Take, Body == ETheatreRouteBody::Prop ? 1 : Body == ETheatreRouteBody::Camera ? 2 : 0);
+		}
+	}
+	for (const FString& Take : TheatreRouteKinematic::OrderForBatch(TakePaths, BodyRank))
 	{
 		if (!Take.IsEmpty() && !NewBatch.Items.ContainsByPredicate([&Take](const FTheatreRouteBatchItem& I) { return I.TakePath == Take; }))
 		{
@@ -6697,6 +7080,46 @@ bool UTheatreGenAnimBaker::TickRouteBatch(float /*DeltaTime*/)
 	FTheatreRouteBatchItem& Item = Batch.Items[Next];
 	Item.State = ETheatreRouteBatchItemState::Running;
 	const FString TakePath = Item.TakePath;
+
+	// Doc 93 K8: a PROP / CAMERA take is evaluated kinematically (TheatreRouteKinematic -> theatre_py), synchronously, here - it
+	// never reaches StartRouteBake (whose non-character refusal stays the backstop). Characters fall through, unchanged.
+	{
+		UTheatreTimeline* KinTimeline = GEditor ? GEditor->GetEditorSubsystem<UTheatreTimeline>() : nullptr;
+		UTheatreShots* KinShot = KinTimeline ? KinTimeline->GetCurrentShot() : nullptr;
+		const UTheatreRouteTake* Projected = KinShot ? TheatreRoute::FindTakeByPath(KinShot, TakePath) : nullptr;
+		if (Projected && (Projected->GetBody() == ETheatreRouteBody::Prop || Projected->GetBody() == ETheatreRouteBody::Camera))
+		{
+			const FString BodyName = Projected->GetBodyString(); // read now: Record refreshes the projection (Projected may go)
+			TheatreRouteKinematic::FOutcome Outcome;
+			bool bDone = false;
+			if (Batch.Mode == ETheatreRouteBatchMode::Play)
+			{
+				// A camera aimed at a character this Play only simulated reads that simulation (its kept scratch cache).
+				TMap<FString, FString> Overrides;
+				for (const TPair<FString, TSharedPtr<FTheatreRoutePreviewKept>>& Pair : RoutePreviews)
+				{
+					if (Pair.Value.IsValid() && Pair.Value->bPlaybackGo && !Pair.Value->bDiscarded)
+					{
+						Overrides.Add(Pair.Value->CharacterPath, Pair.Value->ScratchPath);
+					}
+				}
+				bDone = TheatreRouteKinematic::Play(KinShot, TakePath, /*bFromBatch*/ true, Overrides, Outcome);
+				Item.State = bDone ? ETheatreRouteBatchItemState::Simulated
+					: Outcome.bSkipped ? ETheatreRouteBatchItemState::Skipped : ETheatreRouteBatchItemState::Failed;
+			}
+			else
+			{
+				bDone = TheatreRouteKinematic::Record(KinShot, TakePath, /*bFromBatch*/ true, Outcome);
+				Item.ArtifactPath = Outcome.Artifact;
+				// The recorded take IS the active one (save_animation sublayers it; AdoptCameraTakeNamed makes it the camera's one).
+				Item.State = bDone ? ETheatreRouteBatchItemState::Written
+					: Outcome.bSkipped ? ETheatreRouteBatchItemState::Skipped : ETheatreRouteBatchItemState::Failed;
+			}
+			Item.Detail = bDone ? Outcome.Summary : Outcome.Error;
+			UE_LOG(LogTheatreGenAnimBake, Log, TEXT("Route.Batch: %s (%s, kinematic) %s - %s"), *TakePath, *BodyName, LexToString(Item.State), *Item.Detail);
+			return true;
+		}
+	}
 
 	// A kept Play simulation that still matches is not simulated again: Play shows it as it is, Record writes it as it was watched.
 	FString WhyNot;

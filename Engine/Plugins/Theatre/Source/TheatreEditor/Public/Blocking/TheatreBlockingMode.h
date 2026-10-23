@@ -27,6 +27,15 @@ enum class ETheatreBlockingExitReason : uint8
 	Shutdown,
 };
 
+/** What a prim pick (FTheatreBlockingMode::ArmPrimPick) resolves a viewport click to. */
+enum class ETheatrePrimPickKind : uint8
+{
+	/** A traversal obstacle: a prop / foliage slot, or the environment piece clicked (ResolveObstaclePrimPath). */
+	Obstacle,
+	/** What a camera looks at: a character or prop slot; cameras refused (ResolveAimTargetPrimPath). */
+	AimTarget,
+};
+
 /**
  * UI state of the Blocking mode (doc 66 §9A.3 "FBlockingShellState"): the cast, which tab is selected and whether the
  * tray is collapsed. UI state, NOT a data model - nothing here is written to USD (Q12), and islands stay derived
@@ -168,9 +177,12 @@ public:
 	 * card shows "picking..."). Replaces an earlier prim pick. False when the mode is not active.
 	 * Validate (optional): runs on the resolved path before OnPicked; false = refused - its OutRefusal is toasted and the pick stays
 	 * armed (the obstacle pick refuses ground / building-scale prims this way).
+	 * Kind: what a click resolves to. Obstacle (the default, above) = ResolveObstaclePrimPath; AimTarget (a camera mark's "Look at...")
+	 * = ResolveAimTargetPrimPath - a character or prop slot, cameras and everything else refused with the aim pick's own toast.
 	 */
 	bool ArmPrimPick(const FText& Prompt, const FString& Tag, TFunction<void(const FString& /*PrimPath*/)> OnPicked,
-		TFunction<bool(const FString& /*PrimPath*/, FText& /*OutRefusal*/)> Validate = nullptr);
+		TFunction<bool(const FString& /*PrimPath*/, FText& /*OutRefusal*/)> Validate = nullptr,
+		ETheatrePrimPickKind Kind = ETheatrePrimPickKind::Obstacle);
 	/** A prim pick (ArmPrimPick) is armed, rather than the cast pick. */
 	bool IsPrimPickArmed() const { return bPickArmed && PrimPickHandler != nullptr; }
 	/** The armed prim pick's Tag; empty when none is armed. */
@@ -183,6 +195,12 @@ public:
 	 * /world/s/env/street/wall_03 -> itself; empty for characters, cameras or anything outside prp / fol / env.
 	 */
 	static FString ResolveObstaclePrimPath(const FString& AnyPrimPath);
+
+	/**
+	 * Maps a clicked prim path to what a camera can look at (ArmPrimPick's AimTarget kind): /world/s/chr/hero/geo/body -> /world/s/chr/hero,
+	 * /world/s/prp/box/geo/mesh -> /world/s/prp/box; empty for cameras, foliage, environment or anything else.
+	 */
+	static FString ResolveAimTargetPrimPath(const FString& AnyPrimPath);
 
 	/** Set by the tray while its cast picker popup is open, so Esc closes it before exiting the mode. */
 	void SetCastPickerOpen(bool bOpen) { bCastPickerOpen = bOpen; }
@@ -281,6 +299,8 @@ private:
 	TFunction<void(const FString&)> PrimPickHandler;
 	/** ArmPrimPick's optional Validate; null = every resolved obstacle prim is accepted. */
 	TFunction<bool(const FString&, FText&)> PrimPickValidator;
+	/** ArmPrimPick's Kind: which resolver a click goes through. */
+	ETheatrePrimPickKind PrimPickKind = ETheatrePrimPickKind::Obstacle;
 	FString PrimPickTag;
 	FText PrimPickPrompt;
 

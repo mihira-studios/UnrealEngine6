@@ -9,9 +9,14 @@
 #include "Blocking/TheatreGenAnimEdit.h"
 #include "Blocking/TheatreGenAnimBaker.h"
 #include "Blocking/TheatreMarkStyle.h"
+#include "Blocking/TheatreRouteClearanceService.h"
 #include "Blocking/TheatreRouteCrossing.h"
+#include "Blocking/TheatreRouteLandingNote.h"
 #include "Blocking/TheatreRouteTraversal.h"
 #include "TheatreGround.h"
+#include "ITheatreViewportService.h"
+#include "Input/TheatreInputSubsystem.h"
+#include "Input/TheatreViewportClick.h"
 #include "Systems/TheatreTimeline.h"
 #include "TimelineObjects/TheatreGenAnimTake.h"
 #include "TimelineObjects/TheatreRouteTake.h"
@@ -31,8 +36,10 @@
 #include "Editor.h"
 #include "Engine/Selection.h"
 #include "Engine/World.h"
+#include "Framework/Application/IInputProcessor.h"
 #include "Framework/Application/SlateApplication.h"
 #include "Framework/Notifications/NotificationManager.h"
+#include "InputCoreTypes.h"
 #include "HAL/IConsoleManager.h"
 #include "Misc/Change.h"
 #include "Misc/ITransaction.h"
@@ -401,6 +408,29 @@ namespace
 		Out.EndBehavior = RteStr(M, TEXT("end_behavior"));
 		Out.HoldSeconds = RteNum(M, TEXT("hold_seconds"));
 		Out.PlaceRef = RteStr(M, TEXT("place_ref"));
+		// Doc 93 K7: prop / camera fields (rt.mark_view; absent on older views = unauthored).
+		Out.Ease = RteStr(M, TEXT("ease"));
+		Out.Orient = RteStr(M, TEXT("orient"));
+		Out.HeightMode = RteStr(M, TEXT("height_mode"));
+		const TSharedPtr<FJsonObject>* AimField = nullptr;
+		if (M->TryGetObjectField(TEXT("aim"), AimField) && AimField && AimField->IsValid())
+		{
+			const TSharedPtr<FJsonObject>& Aim = *AimField;
+			Out.AimMode = RteStr(Aim, TEXT("mode"));
+			Out.AimTarget = RteStr(Aim, TEXT("target"));
+			Out.AimJoint = RteStr(Aim, TEXT("joint"));
+			FVector V;
+			if (RteReadVec(Aim->TryGetField(TEXT("point")), V))
+			{
+				Out.AimPoint = V;
+			}
+			if (RteReadVec(Aim->TryGetField(TEXT("direction")), V))
+			{
+				Out.AimDirection = V;
+			}
+			Out.AimYawDegrees = RteNum(Aim, TEXT("yaw_degrees"));
+			Out.AimPitchDegrees = RteNum(Aim, TEXT("pitch_degrees"));
+		}
 		const TArray<TSharedPtr<FJsonValue>>* Events = nullptr;
 		if (M->TryGetArrayField(TEXT("events"), Events) && Events)
 		{
@@ -545,6 +575,10 @@ namespace
 					}
 				}
 			}
+			// Doc 94 S7: a jump whose landing IS the mark's arrival (landing_past_mark_cm is along the jump; the off-mark distance needs
+			// the authored mark's location, so the merge fills LandingOffMarkCm).
+			Jump->TryGetBoolField(TEXT("landing_is_arrival"), Out.bLandingIsArrival);
+			Out.LandingPastMarkCm = RteNum(Jump, TEXT("landing_past_mark_cm"));
 			const TArray<TSharedPtr<FJsonValue>>* JumpWarnings = nullptr;
 			if (Jump->TryGetArrayField(TEXT("warnings"), JumpWarnings) && JumpWarnings)
 			{
@@ -555,6 +589,14 @@ namespace
 			}
 		}
 		Traversal->TryGetBoolField(TEXT("straight_on_top"), Out.bStraightOnTop);
+		// Doc 94 S7: a used mantle / climb's arrival (marks[].traversal.arrival; JSON null when it is not one).
+		const TSharedPtr<FJsonObject>* ArrivalField = nullptr;
+		if (Traversal->TryGetObjectField(TEXT("arrival"), ArrivalField) && ArrivalField && ArrivalField->IsValid())
+		{
+			(*ArrivalField)->TryGetBoolField(TEXT("at_landing"), Out.bLandingIsArrival);
+			Out.LandingPastMarkCm = RteNum(*ArrivalField, TEXT("landing_past_mark_cm"));
+			Out.LandingOffMarkCm = RteNum(*ArrivalField, TEXT("landing_off_mark_cm"));
+		}
 	}
 
 	/** Everything the tray draws from the traversal previews, as one string: a preview that changes it asks for a rebuild (the card's
@@ -571,9 +613,10 @@ namespace
 				*T.ObstaclePath, T.bUsed ? 1 : 0, *T.IgnoredCode, *T.IgnoredReason, T.bDetectedClimb ? 1 : 0, RiseCm,
 				*FString::Join(T.Warnings, TEXT(";")), T.bSuggested ? 1 : 0, *T.SuggestionObstaclePath, DetourCm);
 			// Doc 91: what the "Leave by" pill and its lines show.
-			Sig += FString::Printf(TEXT("|%d|%s|%d|%d|%d|%s|%d\n"), T.bJump ? 1 : 0, *T.JumpClass,
+			Sig += FString::Printf(TEXT("|%d|%s|%d|%d|%d|%s|%d|%s\n"), T.bJump ? 1 : 0, *T.JumpClass,
 				T.JumpGapCm.IsSet() ? FMath::RoundToInt(T.JumpGapCm.GetValue()) : -1, T.JumpDropCm.IsSet() ? FMath::RoundToInt(T.JumpDropCm.GetValue()) : -1,
-				T.JumpApexCm.IsSet() ? FMath::RoundToInt(T.JumpApexCm.GetValue()) : -1, *FString::Join(T.JumpWarnings, TEXT(";")), T.bStraightOnTop ? 1 : 0);
+				T.JumpApexCm.IsSet() ? FMath::RoundToInt(T.JumpApexCm.GetValue()) : -1, *FString::Join(T.JumpWarnings, TEXT(";")), T.bStraightOnTop ? 1 : 0,
+				*T.LandingNote); // doc 94 S7: the amber "lands N m past" line is built into the card
 		}
 		return Sig;
 	}
@@ -603,6 +646,7 @@ namespace
 			Mark.LeaveSeconds = OldMark->LeaveSeconds;
 			Mark.ArriveCaveats = OldMark->ArriveCaveats;
 			Mark.LegResolvedGait = OldMark->LegResolvedGait;
+			Mark.bLegGaitCarried = OldMark->bLegGaitCarried;
 			Mark.LegSeconds = OldMark->LegSeconds;
 			Mark.LegSource = OldMark->LegSource;
 			Mark.bLegInfeasible = OldMark->bLegInfeasible;
@@ -635,6 +679,7 @@ namespace
 			Mark.LeaveSeconds.Reset();
 			Mark.ArriveCaveats.Reset();
 			Mark.LegResolvedGait.Reset();
+			Mark.bLegGaitCarried = false;
 			Mark.LegSeconds.Reset();
 			Mark.LegSource.Reset();
 			Mark.bLegInfeasible = false;
@@ -935,6 +980,184 @@ namespace
 }
 
 // =========================================================================================================
+// Click-to-place marks (GenAnim's "Add Marks"; lead 2026-10-23: "click the add marks button and go on placing them")
+// =========================================================================================================
+
+namespace
+{
+	/** TWO-WAY DEFAULT. The stage-ground trace under a placement click starts this far ABOVE the point the view ray hit. The hit is
+	 *  already ON the clicked surface, so this only has to clear float noise; kept small so the trace never starts above a low
+	 *  overhang (a table top over the clicked floor) and lands the mark on the overhang instead. */
+	constexpr double RtePlaceProbeUpCm = 10.0;
+	/** TWO-WAY DEFAULT. ... and ends this far below it: the 10 m the traversal probes look down (TheatreRouteTraversal). A click on
+	 *  a character / a ghost (never stage ground) falls through to the ground under it; a click on the sky (the deprojection's
+	 *  default distance) finds nothing within it and is refused rather than placing a mark in mid-air. */
+	constexpr double RtePlaceProbeDownCm = 1000.0;
+	/** Doc 93 K7: how far below a prop / camera mark its own ground is searched (a camera mark can sit well above the floor). 1 km = "any
+	 *  height a shot holds", not a tuning value. */
+	constexpr double RteKinematicGroundProbeCm = 100000.0;
+
+	/**
+	 * Consumes viewport clicks while choreoGRAPH's Add Marks is armed and turns each into a mark: GenAnim's FTheatreGenAnimPlacementInput
+	 * (TheatreGenAnimEditorSubsystem.cpp) with the route service in place of the GenAnim subsystem - the same left-button-only, over-the-
+	 * 3D-view-only test and the same deprojection (both shared, Input/TheatreViewportClick.h), the same Esc. Registered with
+	 * UTheatreInputSubsystem like GenAnim's, so it runs BEFORE Slate routing: a click on the tray or a card never places.
+	 */
+	class FRteMarkPlacementInput : public IInputProcessor
+	{
+	public:
+		explicit FRteMarkPlacementInput(UTheatreRouteEditService* InService)
+			: Service(InService)
+		{
+		}
+
+		virtual void Tick(const float DeltaTime, FSlateApplication& SlateApp, TSharedRef<ICursor> Cursor) override {}
+		virtual const TCHAR* GetDebugName() const override { return TEXT("FRteMarkPlacementInput"); }
+
+		virtual bool HandleMouseButtonDownEvent(FSlateApplication& SlateApp, const FPointerEvent& MouseEvent) override
+		{
+			UTheatreRouteEditService* S = Service.Get();
+			if (!S || !S->IsMarkPlacementArmed() || MouseEvent.GetEffectingButton() != EKeys::LeftMouseButton)
+			{
+				return false;
+			}
+			if (!TheatreViewportClick::IsCursorOverViewport(MouseEvent.GetScreenSpacePosition()))
+			{
+				return false;
+			}
+			FVector WorldHit;
+			if (!TheatreViewportClick::ResolveWorldLocation(MouseEvent.GetScreenSpacePosition(), WorldHit))
+			{
+				return false;
+			}
+			S->PlaceMarkAt(WorldHit);
+			return true;
+		}
+
+		virtual bool HandleKeyDownEvent(FSlateApplication& SlateApp, const FKeyEvent& InKeyEvent) override
+		{
+			UTheatreRouteEditService* S = Service.Get();
+			if (!S || !S->IsMarkPlacementArmed() || InKeyEvent.GetKey() != EKeys::Escape)
+			{
+				return false;
+			}
+			// Esc while typing (a mark name, a time, a point...) belongs to the text field - it cancels the edit there - not to placing.
+			if (IsTextEntryFocused(SlateApp))
+			{
+				return false;
+			}
+			// Consumed: this Esc stops placing and must not also reach the Blocking mode's Esc (which would leave choreoGRAPH).
+			S->SetMarkPlacementArmed(false);
+			return true;
+		}
+
+	private:
+		/** The keyboard focus is in a text field (the inner SEditableText / SMultiLineEditableText a text box forwards its focus to, or
+		 *  the box itself). By widget type name: no Slate widget headers needed for a type check. */
+		static bool IsTextEntryFocused(FSlateApplication& SlateApp)
+		{
+			const TSharedPtr<SWidget> Focused = SlateApp.GetKeyboardFocusedWidget();
+			if (!Focused.IsValid())
+			{
+				return false;
+			}
+			static const FName EditableText(TEXT("SEditableText"));
+			static const FName MultiLineEditableText(TEXT("SMultiLineEditableText"));
+			static const FName EditableTextBox(TEXT("SEditableTextBox"));
+			static const FName MultiLineEditableTextBox(TEXT("SMultiLineEditableTextBox"));
+			const FName Type = Focused->GetType();
+			return Type == EditableText || Type == MultiLineEditableText || Type == EditableTextBox || Type == MultiLineEditableTextBox;
+		}
+
+		TWeakObjectPtr<UTheatreRouteEditService> Service;
+	};
+}
+
+void UTheatreRouteEditService::SetMarkPlacementArmed(bool bArmed)
+{
+	if (bArmed && (Observers.Num() == 0 || !View.bValid || (View.Body != TEXT("character") && !IsKinematicView())))
+	{
+		bArmed = false; // nothing to place into (the tray only offers the button on a readable character take)
+		bViewDirty = true; // the toggle that asked flipped itself on: the rebuild shows it off again
+	}
+	if (bArmed == bMarkPlacementArmed)
+	{
+		return;
+	}
+	bMarkPlacementArmed = bArmed;
+	bViewDirty = true; // the tray's toggle and its "click to place" line follow
+	UE_LOG(LogTheatreRouteEdit, Log, TEXT("route edit: mark placement %s"), bArmed ? TEXT("ARMED (click in the viewport to place, Esc stops)") : TEXT("disarmed"));
+
+	UTheatreInputSubsystem* InputSubsystem = GEditor ? GEditor->GetEditorSubsystem<UTheatreInputSubsystem>() : nullptr;
+	if (!InputSubsystem)
+	{
+		return;
+	}
+	if (bMarkPlacementArmed)
+	{
+		if (!PlacementInput.IsValid())
+		{
+			PlacementInput = MakeShared<FRteMarkPlacementInput>(this);
+		}
+		InputSubsystem->RegisterInputProcessor(PlacementInput);
+	}
+	else if (PlacementInput.IsValid())
+	{
+		InputSubsystem->UnregisterInputProcessor(PlacementInput);
+	}
+}
+
+void UTheatreRouteEditService::PlaceMarkAt(const FVector& WorldHitUE)
+{
+	if (!View.bValid || (View.Body != TEXT("character") && !IsKinematicView()))
+	{
+		ReportInputError(TEXT("Not placed: no Route take is selected."));
+		return;
+	}
+	UWorld* World = GEditor ? GEditor->GetEditorWorldContext().World() : nullptr;
+	// THE stage-ground trace of the traversal checks (RteGroundQuery -> TheatreRouteTraversal::MakeStageGroundQuery ->
+	// TheatreGround::TraceStageGround), straight down through the clicked point: the mark stands on what a character would stand on.
+	const TOptional<double> GroundZ = World
+		? RteGroundQuery(World, WorldHitUE.Z + RtePlaceProbeUpCm, WorldHitUE.Z - RtePlaceProbeDownCm)(WorldHitUE)
+		: TOptional<double>();
+	if (!GroundZ.IsSet())
+	{
+		UE_LOG(LogTheatreRouteEdit, Log, TEXT("route edit: placement click at (%.1f, %.1f, %.1f): no stage ground under it, nothing placed"),
+			WorldHitUE.X, WorldHitUE.Y, WorldHitUE.Z);
+		ReportInputError(TEXT("Not placed: there is no stage ground under that point. Click the ground, or the top of an obstacle."));
+		RtePostNotification(LOCTEXT("PlaceNoGround", "Not placed: no stage ground under that point."), true, 4.f);
+		return;
+	}
+	FVector At(WorldHitUE.X, WorldHitUE.Y, GroundZ.GetValue());
+	// Doc 93 K7: a prop / camera mark keeps the LAST mark's height above its own ground (a camera at eye height stays at eye height;
+	// a prop on the floor stays on the floor). No height is invented: the START mark's comes from where the prim stands. The ground
+	// under the last mark is searched however high it is (down to RteKinematicGroundProbeCm below it).
+	if (IsKinematicView())
+	{
+		const FTheatreRouteMarkView* Last = nullptr;
+		for (const FTheatreRouteMarkView& M : View.Marks)
+		{
+			Last = M.bHasLocation ? &M : Last;
+		}
+		if (Last && World)
+		{
+			const TOptional<double> LastGround = RteGroundQuery(World, Last->Location.Z + RtePlaceProbeUpCm, Last->Location.Z - RteKinematicGroundProbeCm)(Last->Location);
+			if (LastGround.IsSet())
+			{
+				At.Z += Last->Location.Z - LastGround.GetValue();
+			}
+		}
+	}
+	UE_LOG(LogTheatreRouteEdit, Log, TEXT("route edit: mark PLACED by click at (%.1f, %.1f, %.1f) (view ray hit z %.1f)"), At.X, At.Y, At.Z, WorldHitUE.Z);
+
+	const TSharedRef<FJsonObject> Kwargs = MakeShared<FJsonObject>();
+	Kwargs->SetArrayField(TEXT("location"), TArray<TSharedPtr<FJsonValue>>{
+		MakeShared<FJsonValueNumber>(At.X), MakeShared<FJsonValueNumber>(At.Y), MakeShared<FJsonValueNumber>(At.Z) });
+	// SubmitEdit refuses (message + toast) while a bake / Play / Record batch holds the edit lock, and gives this ONE undo step.
+	SubmitEdit(TEXT("animlib.add_route_mark"), Kwargs, LOCTEXT("PlaceMarkLabel", "Place mark"));
+}
+
+// =========================================================================================================
 // Service: lifecycle + observing
 // =========================================================================================================
 
@@ -946,10 +1169,25 @@ UTheatreRouteEditService* UTheatreRouteEditService::Get()
 void UTheatreRouteEditService::Initialize(FSubsystemCollectionBase& Collection)
 {
 	Super::Initialize(Collection);
+	// Doc 94 S7: a clearance change redraws the alert lines and rebuilds the tab (the rows are built into the cards).
+	if (UTheatreRouteClearanceService* Clearance = Collection.InitializeDependency<UTheatreRouteClearanceService>())
+	{
+		Clearance->OnChanged.AddWeakLambda(this, [this]()
+		{
+			bViewDirty = true;
+			DrawLines();
+		});
+	}
 }
 
 void UTheatreRouteEditService::Deinitialize()
 {
+	if (UTheatreRouteClearanceService* Clearance = UTheatreRouteClearanceService::Get())
+	{
+		Clearance->OnChanged.RemoveAll(this);
+	}
+	SetMarkPlacementArmed(false);
+	PlacementInput.Reset();
 	if (TickHandle.IsValid())
 	{
 		FTSTicker::GetCoreTicker().RemoveTicker(TickHandle);
@@ -1007,7 +1245,10 @@ void UTheatreRouteEditService::ObservedChanged()
 		UTheatreTimeline* Timeline = GEditor ? GEditor->GetEditorSubsystem<UTheatreTimeline>() : nullptr;
 		LastSeenShot = Timeline ? Timeline->GetCurrentShot() : nullptr;
 	}
+	// Another character's tab, the tray gone, or a shot change (TickWork routes it here): placing stops - it never carries over.
+	SetMarkPlacementArmed(false);
 	SelectedMark.Reset();
+	bSelectHandlePending = false;
 	LastRefusal.Reset();
 	bPreviewPending = false;
 	ClearView();
@@ -1222,7 +1463,17 @@ void UTheatreRouteEditService::SelectTake(const FString& TakePath)
 	bViewDirty = true;
 }
 
-void UTheatreRouteEditService::SelectMark(const FString& MarkName)
+void UTheatreRouteEditService::SelectMark(const FString& MarkName, bool bSelectHandle)
+{
+	SetSelectedMarkInternal(MarkName);
+	if (bSelectHandle)
+	{
+		// Even when the mark was already selected: a second click on its card re-selects a handle the user clicked away from.
+		SelectHandleInViewport(MarkName);
+	}
+}
+
+void UTheatreRouteEditService::SetSelectedMarkInternal(const FString& MarkName)
 {
 	if (MarkName == SelectedMark)
 	{
@@ -1231,6 +1482,52 @@ void UTheatreRouteEditService::SelectMark(const FString& MarkName)
 	SelectedMark = MarkName;
 	DrawLines();
 	bViewDirty = true;
+}
+
+void UTheatreRouteEditService::SelectHandleInViewport(const FString& MarkName)
+{
+	bSelectHandlePending = false;
+	if (!GEditor)
+	{
+		return;
+	}
+	if (MarkName.IsEmpty())
+	{
+		// Nothing picked: drop OUR handles from the selection, leave anything else the user selected alone.
+		for (const FHandle& H : Handles)
+		{
+			if (ATheatreGhostActor* A = H.Actor.Get(); A && A->IsSelected())
+			{
+				GEditor->SelectActor(A, /*bInSelected=*/false, /*bNotify=*/true);
+			}
+		}
+		return;
+	}
+	const FHandle* H = Handles.FindByPredicate([&MarkName](const FHandle& X) { return X.MarkName == MarkName; });
+	ATheatreGhostActor* A = H ? H->Actor.Get() : nullptr;
+	if (!A)
+	{
+		// Not spawned yet (or no handle can be made for this prim - SyncHandles logs why): SyncHandles selects it once it exists.
+		bSelectHandlePending = true;
+		return;
+	}
+	// GenAnim's SelectMark (UTheatreGenAnimEditorSubsystem::SelectMark): the handle alone becomes the selection. Outside any transaction,
+	// so no undo step. PollSelection then sees the change, finds the mark already selected, and only (re)sets the gizmo.
+	GEditor->SelectNone(/*bNoteSelectionChange=*/false, /*bDeselectBSPSurfs=*/true, /*bWarnAboutTooManyActors=*/false);
+	GEditor->SelectActor(A, /*bInSelected=*/true, /*bNotify=*/true);
+	SetMoveGizmo();
+	UE_LOG(LogTheatreRouteEdit, Verbose, TEXT("route edit: handle of %s selected in the viewport"), *MarkName);
+}
+
+void UTheatreRouteEditService::SetMoveGizmo()
+{
+	// choreoGRAPH runs only in the Theatre shell (FTheatreBlockingMode::GetEnterBlockedReason), whose gizmo lives on the launcher's
+	// viewport client: the bus is the only way to it. Same call as the toolbar's Move button / the W key.
+	ITheatreViewportService* ViewportService = GetTheatreViewportService();
+	if (ViewportService && ViewportService->GetGizmoMode() != static_cast<int32>(ETheatreGizmoMode::Translate))
+	{
+		ViewportService->SetGizmoMode(static_cast<int32>(ETheatreGizmoMode::Translate));
+	}
 }
 
 void UTheatreRouteEditService::ClearRefusal()
@@ -1256,6 +1553,8 @@ void UTheatreRouteEditService::SetRefusal(const FString& Message)
 
 void UTheatreRouteEditService::ClearView()
 {
+	// The view goes (another take selected, the prim or shot changed): marks are never placed into whatever comes next.
+	SetMarkPlacementArmed(false);
 	View = FTheatreRouteTakeView();
 	DestroyHandles();
 	DrawLines();
@@ -1398,6 +1697,7 @@ void UTheatreRouteEditService::ReloadNow()
 		// A hard-state take (ORPHANED, SHADOWED, ...) is refused by the reader on purpose: say why, never show a stale view.
 		const FString Message = bOk ? FString(TEXT("the take did not read back")) : RteExtractRefusal(PyError);
 		UE_LOG(LogTheatreRouteEdit, Warning, TEXT("route edit: cannot read %s: %s"), *SelectedTakePath, *Message);
+		SetMarkPlacementArmed(false);
 		View = FTheatreRouteTakeView();
 		DestroyHandles();
 		DrawLines();
@@ -1742,9 +2042,9 @@ void UTheatreRouteEditService::SchedulePreview()
 	{
 		return;
 	}
-	if (View.Body != TEXT("character"))
+	if (View.Body != TEXT("character") && !IsKinematicView())
 	{
-		View.PreviewMessage = TEXT("Path prediction is for characters only.");
+		View.PreviewMessage = TEXT("Path prediction is for character, prop and camera takes.");
 		return;
 	}
 	if (View.Marks.Num() < 2)
@@ -1788,12 +2088,15 @@ void UTheatreRouteEditService::RunPreview()
 		Kwargs->SetStringField(TEXT("stage_path"), StagePath);
 		Kwargs->SetStringField(TEXT("shot"), ShotId);
 		Kwargs->SetStringField(TEXT("take_path"), TakePath);
+		// Doc 93 K7: a prop / camera take is previewed by the kinematic evaluator (exactly what its Record writes).
+		const bool bKinematic = Self->IsKinematicView();
 
 		check(GUndo == nullptr && !GIsTransacting);
 		const double T0 = FPlatformTime::Seconds();
 		TSharedPtr<FJsonValue> Result;
 		FString PyError;
-		const bool bOk = TheatreGenAnim::CallPython(TEXT("querylib.preview_route_take_solve"), Kwargs, Result, PyError);
+		const bool bOk = TheatreGenAnim::CallPython(bKinematic ? TEXT("querylib.preview_route_kinematic") : TEXT("querylib.preview_route_take_solve"),
+			Kwargs, Result, PyError);
 		const double Ms = (FPlatformTime::Seconds() - T0) * 1000.0;
 
 		const TSharedPtr<FJsonObject> Root = bOk ? RteAsObject(Result) : nullptr;
@@ -1811,10 +2114,21 @@ void UTheatreRouteEditService::RunPreview()
 		}
 		// The traversal pill and lines are built, not bound: when what they say changed, the tab rebuilds (next tick, like any view change).
 		const FString OldTraversals = RteTraversalSignature(Self->View);
-		Self->MergePreview(Root);
+		if (bKinematic)
+		{
+			Self->MergeKinematicPreview(Root);
+		}
+		else
+		{
+			Self->MergePreview(Root);
+		}
 		Self->bViewDirty |= OldTraversals != RteTraversalSignature(Self->View);
+		// Not ok: say why (the card's own line), never a bare "solve failed" - a prop / camera take is not solved at all.
+		const FString Outcome = Self->View.bPreviewOk ? FString(TEXT("ok"))
+			: FString::Printf(TEXT("%s - %s"), bKinematic ? TEXT("won't record") : TEXT("solve failed"),
+				Self->View.PreviewMessage.IsEmpty() ? TEXT("no reason given") : *Self->View.PreviewMessage);
 		UE_LOG(LogTheatreRouteEdit, Log, TEXT("route edit: preview of %s: %s, %.1f s total, %d mark(s) (%.0f ms)"),
-			*TakePath, Self->View.bPreviewOk ? TEXT("ok") : TEXT("solve failed"), Self->View.PredictedTotalSeconds, Self->View.Marks.Num(), Ms);
+			*TakePath, *Outcome, Self->View.PredictedTotalSeconds, Self->View.Marks.Num(), Ms);
 		Self->DrawLines();
 		Self->OnPreviewChanged.Broadcast();
 	});
@@ -1868,6 +2182,20 @@ void UTheatreRouteEditService::MergePreview(const TSharedPtr<FJsonObject>& Root)
 			if (M->TryGetObjectField(TEXT("traversal"), TraversalField) && TraversalField)
 			{
 				RteParseTraversalPreview(*TraversalField, Mark->Traversal);
+				// Doc 94 S7: a STOP / GOAL carried far past by its traversal says so on its card, before any bake.
+				FTheatreRouteTraversalPreview& T = Mark->Traversal;
+				if (T.bJump && T.JumpLanding.IsSet() && Mark->bHasLocation)
+				{
+					T.LandingOffMarkCm = FVector::Dist2D(T.JumpLanding.GetValue(), Mark->Location);
+				}
+				TheatreRouteLandingNote::FInput Landing;
+				Landing.MarkName = Mark->Name;
+				Landing.MarkKind = Mark->Kind;
+				Landing.bUsed = T.bUsed;
+				Landing.bLandingIsArrival = T.bLandingIsArrival;
+				Landing.OffMarkCm = T.LandingOffMarkCm;
+				Landing.PastMarkCm = T.LandingPastMarkCm;
+				T.LandingNote = TheatreRouteLandingNote::Describe(Landing);
 			}
 			const TArray<TSharedPtr<FJsonValue>>* Caveats = nullptr;
 			if (M->TryGetArrayField(TEXT("arrive_caveats"), Caveats) && Caveats)
@@ -1930,9 +2258,78 @@ void UTheatreRouteEditService::MergePreview(const TSharedPtr<FJsonObject>& Root)
 				continue;
 			}
 			Mark->LegResolvedGait = RteStr(L, TEXT("gait"));
+			Mark->bLegGaitCarried = false;
+			L->TryGetBoolField(TEXT("gait_carried"), Mark->bLegGaitCarried);
 			Mark->LegSeconds = RteNum(L, TEXT("travel_seconds"));
 			Mark->LegSource = RteStr(L, TEXT("travel_source"));
 			L->TryGetBoolField(TEXT("infeasible"), Mark->bLegInfeasible);
+		}
+	}
+}
+
+void UTheatreRouteEditService::MergeKinematicPreview(const TSharedPtr<FJsonObject>& Root)
+{
+	RteClearPreview(View);
+	for (FTheatreRouteMarkView& M : View.Marks)
+	{
+		M.PreviewForward.Reset();
+	}
+	View.bHasPreview = true;
+	Root->TryGetBoolField(TEXT("bakeable"), View.bPreviewOk);
+	if (!View.bPreviewOk)
+	{
+		// Not bakeable: the reason is the card's "won't record" line (the same sentence Record would refuse with).
+		View.PreviewMessage = FString::Printf(TEXT("Won't record: %s"), *RteStr(Root, TEXT("reason")));
+		return;
+	}
+	View.PreviewMessage.Reset();
+	const TArray<TSharedPtr<FJsonValue>>* Poly = nullptr;
+	if (Root->TryGetArrayField(TEXT("polyline"), Poly) && Poly)
+	{
+		for (const TSharedPtr<FJsonValue>& V : *Poly)
+		{
+			FVector Pt;
+			if (RteReadVec(V, Pt))
+			{
+				View.Polyline.Add(Pt);
+			}
+		}
+	}
+	// frames / forward run over every frame of the shot from its first (frame_step 1): a mark's forward is the sample nearest its
+	// arrival, index = arrive seconds * fps. No fps reported = no forwards (never a guessed rate).
+	const TArray<TSharedPtr<FJsonValue>>* Frames = nullptr;
+	const TArray<TSharedPtr<FJsonValue>>* Forward = nullptr;
+	Root->TryGetArrayField(TEXT("frames"), Frames);
+	Root->TryGetArrayField(TEXT("forward"), Forward);
+	const TOptional<double> FrameRate = RteNum(Root, TEXT("fps"));
+	const TArray<TSharedPtr<FJsonValue>>* Schedule = nullptr;
+	if (Root->TryGetArrayField(TEXT("schedule"), Schedule) && Schedule)
+	{
+		for (const TSharedPtr<FJsonValue>& SV : *Schedule)
+		{
+			const TSharedPtr<FJsonObject> Row = RteAsObject(SV);
+			if (!Row.IsValid())
+			{
+				continue;
+			}
+			const FString Name = RteStr(Row, TEXT("mark"));
+			FTheatreRouteMarkView* Mark = View.Marks.FindByPredicate([&Name](const FTheatreRouteMarkView& X) { return X.Name == Name; });
+			if (!Mark)
+			{
+				continue;
+			}
+			Mark->ArriveSeconds = RteNum(Row, TEXT("arrive_seconds"));
+			Mark->LeaveSeconds = RteNum(Row, TEXT("leave_seconds"));
+			View.PredictedTotalSeconds = FMath::Max(View.PredictedTotalSeconds, Mark->ArriveSeconds.Get(0.0));
+			if (Frames && Forward && FrameRate.IsSet() && Mark->ArriveSeconds.IsSet() && Forward->Num() == Frames->Num() && Frames->Num() > 0)
+			{
+				const int32 Index = FMath::Clamp(FMath::RoundToInt(Mark->ArriveSeconds.GetValue() * FrameRate.GetValue()), 0, Frames->Num() - 1);
+				FVector F;
+				if (RteReadVec((*Forward)[Index], F))
+				{
+					Mark->PreviewForward = F;
+				}
+			}
 		}
 	}
 }
@@ -2125,6 +2522,7 @@ void UTheatreRouteEditService::SubmitSteps(const TArray<FTheatreRouteEditStep>& 
 		const FString ReturnedTake = RteStr(TakeJson, TEXT("take_path"));
 		if (Cmd == TEXT("animlib.create_route_take") && !ReturnedTake.IsEmpty())
 		{
+			Self->SetMarkPlacementArmed(false); // the tab switches to the new take: placing never carries over to it
 			Self->SelectedTakePath = ReturnedTake;
 			Self->SelectedTakeByPrim.Add(Self->ObservedPrim, ReturnedTake);
 			Self->SelectedMark.Reset();
@@ -2286,6 +2684,11 @@ void UTheatreRouteEditService::DestroyHandles()
 	{
 		if (ATheatreGhostActor* A = H.Actor.Get())
 		{
+			// The selected mark's handle was the editor selection: its replacement (SyncHandles, after a re-read) is selected again.
+			if (A->IsSelected() && H.MarkName == SelectedMark && !SelectedMark.IsEmpty())
+			{
+				bSelectHandlePending = true;
+			}
 			A->Destroy();
 		}
 	}
@@ -2296,8 +2699,8 @@ void UTheatreRouteEditService::SyncHandles(const FString& ForceMark)
 {
 	UTheatreShots* Shot = nullptr;
 	FString StagePath, ShotId;
-	if (Observers.Num() == 0 || !View.bValid || !GEditor || CVarRouteHandles.GetValueOnGameThread() == 0 || View.Body != TEXT("character")
-		|| !ResolveContext(Shot, StagePath, ShotId))
+	if (Observers.Num() == 0 || !View.bValid || !GEditor || CVarRouteHandles.GetValueOnGameThread() == 0
+		|| (View.Body != TEXT("character") && !IsKinematicView()) || !ResolveContext(Shot, StagePath, ShotId))
 	{
 		DestroyHandles();
 		return;
@@ -2362,7 +2765,11 @@ void UTheatreRouteEditService::SyncHandles(const FString& ForceMark)
 		}
 
 		FActorSpawnParameters SpawnParams;
-		SpawnParams.ObjectFlags |= RF_Transient;
+		// Assignment, not |=: the default RF_Transactional is dropped, exactly as GenAnim's mark handles do (doc 55 PF5: "a
+		// transactional handle would give Ctrl+Z a 'Move Actor' step that moves the handle without the mark"). Here that step would
+		// sit UNDER the route edit's, so a drag would cost two Ctrl+Z, and a Ctrl+Y of it would move the ghost off its mark for the
+		// drag-end poll to commit as a NEW move. Reasoned from PF5, not yet observed in choreoGRAPH: the lead's build confirms it.
+		SpawnParams.ObjectFlags = RF_Transient;
 		SpawnParams.bHideFromSceneOutliner = true;
 		SpawnParams.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
 		ATheatreGhostActor* Ghost = World->SpawnActor<ATheatreGhostActor>(ATheatreGhostActor::StaticClass(),
@@ -2388,6 +2795,19 @@ void UTheatreRouteEditService::SyncHandles(const FString& ForceMark)
 		H.MarkName = Mark.Name;
 		H.Expected = Mark.Location;
 		Handles.Add(MoveTemp(H));
+	}
+
+	// A card was picked before its handle existed, or the selected handle was respawned: select it now.
+	if (bSelectHandlePending)
+	{
+		if (SelectedMark.IsEmpty())
+		{
+			bSelectHandlePending = false;
+		}
+		else if (Handles.ContainsByPredicate([this](const FHandle& X) { return X.MarkName == SelectedMark && X.Actor.IsValid(); }))
+		{
+			SelectHandleInViewport(SelectedMark);
+		}
 	}
 }
 
@@ -2425,7 +2845,11 @@ void UTheatreRouteEditService::PollSelection()
 		LastSelectionSig = Sig;
 		if (!PickedMark.IsEmpty())
 		{
-			SelectMark(PickedMark);
+			// The viewport picked it: the card follows (no editor selection change - the user's click already made it), and the gizmo
+			// becomes Move so the handle is ready to drag even if the user was in Select / Rotate / Scale.
+			bSelectHandlePending = false;
+			SetSelectedMarkInternal(PickedMark);
+			SetMoveGizmo();
 		}
 	}
 }
@@ -2782,6 +3206,19 @@ void UTheatreRouteEditService::DrawLines()
 				: (Mark.Kind == TEXT("STOP") || Mark.Kind == TEXT("GOAL") || Mark.Kind == TEXT("GOAL_PASS")) ? TheatreMarkStyle::MarkStopGoalColour
 				: TheatreMarkStyle::MarkUnknownColour;
 			TheatreMarkStyle::EmitMarkDisc(Mark.Location, KindColour, Mark.Name == SelectedMark, TheatreMarkStyle::MarkDiscRadiusCm, Emit);
+			// Doc 93 K7: a camera mark shows where it looks on arrival (the kinematic preview's forward), in the mark's own colour.
+			if (View.Body == TEXT("camera") && Mark.PreviewForward.IsSet())
+			{
+				TheatreMarkStyle::EmitCameraGlyph(Mark.Location, Mark.PreviewForward.GetValue(), KindColour, Emit);
+			}
+		}
+		// Doc 94 S7: a close approach of two characters, as an alert line between their two closest points (GenAnim's proximity colour).
+		if (const UTheatreRouteClearanceService* Clearance = UTheatreRouteClearanceService::Get())
+		{
+			for (const FTheatreRouteClearanceAlert& Alert : Clearance->GetAlerts())
+			{
+				Emit(Alert.LocationA, Alert.LocationB, TheatreMarkStyle::ProximityColour, TheatreMarkStyle::ProximityLineThickness);
+			}
 		}
 	}
 	Batch->MarkRenderStateDirty(); // the batcher is only auto-updated for the WORLD's own line batchers

@@ -87,6 +87,23 @@ private:
 	TSharedRef<SWidget> MakeBeatAdvanced(const FTheatreRouteMarkView& Mark, const FTheatreRouteBeatView& Beat);
 	TSharedRef<SWidget> MakeDraftForm(const FTheatreRouteMarkView& Mark);
 
+	// ---- prop / camera takes (doc 93 K7): the same marks row, card selection and Add Marks, with their own pills ----
+	/** A prop / camera mark card: name, kind, exact arrive time, Delete; hold; orient + end (props); the aim (cameras). */
+	TSharedRef<SWidget> MakeKinematicCard(const FTheatreRouteTakeView& V, const FTheatreRouteMarkView& Mark, bool bSelected);
+	/** Between two prop / camera cards: the leg's travel time (required to record) and ease. */
+	TSharedRef<SWidget> MakeKinematicLegPill(const FTheatreRouteMarkView& Mark);
+	/** set_route_mark of one string field; empty Value clears it. */
+	void SetMarkString(const FString& MarkName, const TCHAR* Field, const FString& Value, const FText& Label);
+	void SetHold(const FString& MarkName, const FString& Text);
+	/** "x, y, z" (UE cm) -> a 'point' aim. */
+	void SetAimPoint(const FString& MarkName, const FString& Text);
+	/** A 'direction' aim = the camera's forward as it is in the viewport now (pilot or move it first). */
+	void AimAsCameraLooks(const FString& MarkName);
+	/** Click a character / prop in the viewport -> a 'target' aim. */
+	void PickAimTarget(const FString& MarkName);
+	/** Remove the mark's aim (it holds the earlier mark's). */
+	void ClearAim(const FString& MarkName);
+
 	// ---- small widget factories ----
 	TSharedRef<SWidget> MakePill(const FText& Label, const FText& Tooltip, TFunction<void()> OnClicked, bool bEnabled = true, bool bOn = false, bool bLarge = false, bool bDestructive = false);
 	TSharedRef<SWidget> MakeMenuPill(const FText& Label, const FText& Tooltip, TArray<FMenuItem> Items, bool bEnabled = true, bool bLarge = false, bool bPrimary = false);
@@ -95,7 +112,7 @@ private:
 
 	// ---- edits (each is ONE service SubmitEdit = one atomic = one undo step) ----
 	void Submit(const TCHAR* Cmd, const TSharedRef<FJsonObject>& Kwargs, const FText& Label) const;
-	void AddMarkAfterLast();
+	// Marks are ADDED by clicking in the viewport (the toolbar's Add Marks toggle -> UTheatreRouteEditService::SetMarkPlacementArmed).
 	void DeleteMark(const FString& MarkName);
 	void SetGait(const FString& MarkName, const FString& Gait);
 	void SetTravel(const FString& MarkName, const FString& Text);
