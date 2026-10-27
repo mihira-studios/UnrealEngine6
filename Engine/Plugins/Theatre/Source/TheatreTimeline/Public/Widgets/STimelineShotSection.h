@@ -71,6 +71,10 @@ public:
 
 	virtual bool OpenContextMenu(const FVector2D& ScreenPosition) override;
 
+	/** The bar, then film perforations along its top and bottom edge (Theatre.Timeline.Reel.*). */
+	virtual int32 OnPaint(const FPaintArgs& Args, const FGeometry& AllottedGeometry, const FSlateRect& MyCullingRect,
+		FSlateWindowElementList& OutDrawElements, int32 LayerId, const FWidgetStyle& InWidgetStyle, bool bParentEnabled) const override;
+
 protected:
 
 	FSlateColor GetBackgroundColour() const;
@@ -79,6 +83,15 @@ protected:
 	bool IsSelected() const;
 
 	const FSlateBrush* GetRimBrush() const;
+
+	/** Hover details: the shot's length, its own and scene frame ranges, its camera and any unapplied length change.
+	 *  The block is rebuilt after every scene edit, so it is built once. */
+	TSharedPtr<IToolTip> MakeShotToolTip() const;
+
+	/** ShotToolTip, or none while the block's context menu is open. */
+	TSharedPtr<IToolTip> GetShotToolTip() const;
+
+	TSharedPtr<IToolTip> ShotToolTip;
 
 private:
 	/** True when ScreenPosition is in the grab zone at the block's end edge. Only the end edge resizes: a resize only

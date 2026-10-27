@@ -59,9 +59,6 @@ public:
 	void Construct(const FArguments& Args);
 
 private:
-	/** Builds the hover tooltip: Heading in full, then Rows as an aligned label/value grid. */
-	TSharedRef<class SToolTip> BuildDetailTooltip(const FText& Heading, const TArray<FTheatreAssetItemDetail>& Rows) const;
-
 	TAttribute<bool> IsSelectedAttr;
 
 	/**

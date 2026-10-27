@@ -422,7 +422,7 @@ public:
 	/**
 	 * Add an empty shot of DurationSeconds (snapped to whole frames) at the end of the draft. Until Apply it is an
 	 * unsaved in-memory shot with nothing to play; Apply creates its USD files, clip and asset. Returns the shot, or
-	 * null with OutError set (e.g. the name is taken by a shot, a shot folder or a shot asset).
+	 * null with OutError set (e.g. the name isn't a valid shot name, or is taken by a shot, a shot folder or a shot asset).
 	 */
 	UTheatreShots* DraftAddShot(const FName& ShotName, float DurationSeconds, FText* OutError = nullptr);
 
@@ -434,6 +434,14 @@ public:
 	 * cancels the rename. Returns the shot now in the draft under NewName, or null with OutError set.
 	 */
 	UTheatreShots* DraftRenameShot(UTheatreShots* Shot, const FString& NewName, FText* OutError = nullptr);
+
+	/** Why Name can't be used for a new shot (empty when it can): a shot in the draft, a saved shot deleted or renamed in
+	 *  the draft, the folder of a deleted shot (its files stay on disk) or another folder, or a shot asset. */
+	FText GetShotNameTakenReason(const FString& Name) const;
+
+	/** Why Name isn't a valid shot name (empty when it is): it must start with a letter (A-Z, a-z), then letters, digits,
+	 *  '-' and '_' only. The name becomes a folder, file names and an asset package. */
+	static FText GetShotNameFormatProblem(const FString& Name);
 
 	/** False with a reason when Shot can't be renamed to NewName: not a valid shot name, or taken by a shot, a shot
 	 *  folder or a shot asset. Renaming a stand-in back to its saved name is allowed. */

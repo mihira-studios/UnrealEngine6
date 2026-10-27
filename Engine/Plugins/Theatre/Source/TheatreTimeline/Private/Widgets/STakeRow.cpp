@@ -23,6 +23,7 @@
 #include "Widgets/SNewShotDialog.h"
 #include "Widgets/SRenameShotDialog.h"
 #include "Widgets/STheatreConfirmDialog.h"
+#include "Widgets/STheatreDetailTooltip.h"
 #include "Editor.h"
 
 #include "Framework/Application/SlateApplication.h"
@@ -520,7 +521,29 @@ void SOutlinerShotsRow::Construct(FArguments Args, TSharedPtr<STimelineTrackArea
 		.Padding(FMargin(20.f, 0.f, 0.f, 0.f))
 		[
 			SNew(STheatreOutlineRow)
+			.Icon(FTheatreAppStyle::Get().GetBrush("Theatre.Icons.Scene"))
+			.IconColor(FSlateColor(FTheatreAppStyle::Get().GetColor("Theatre.Colours.Accent")))
 			.Label(SceneLabel)
+			.Subline_Lambda([this]()
+			{
+				// The scene as drafted: what the row shows right now.
+				int32 ShotCount = 0;
+				int32 FrameCount = 0;
+				if (WeakScene.IsValid())
+				{
+					for (const UTheatreShots* Shot : WeakScene->GetShots())
+					{
+						if (Shot)
+						{
+							++ShotCount;
+							FrameCount += Shot->GetFrameCount();
+						}
+					}
+				}
+				return FText::Format(NSLOCTEXT("TheatreTimeline", "SceneRowSubline", "{0} {0}|plural(one=shot,other=shots) \u00B7 {1} {1}|plural(one=frame,other=frames)"),
+					ShotCount, FrameCount);
+			})
+			.MinHeight(FTheatreAppStyle::Get().GetFloat("Theatre.Timeline.SceneShotRowHeight"))
 			.Trailing()
 			[
 				SNew(STheatreIconButton) // Add Shots Button
@@ -531,7 +554,7 @@ void SOutlinerShotsRow::Construct(FArguments Args, TSharedPtr<STimelineTrackArea
 				.CornerRadius(6.f)
 				.IconColor(FSlateColor(FTheatreAppStyle::Get().GetColor("Theatre.Colours.TextSecondary")))
 				.Icon(FTheatreAppStyle::Get().GetBrush("Theatre.Icons.Plus"))
-				.ToolTipText(NSLOCTEXT("TheatreTimeline", "AddShotToolTip", "Add a shot to the end of the sequence."))
+				.ToolTip(STheatreDetailTooltip::MakeText(NSLOCTEXT("TheatreTimeline", "AddShotToolTip", "Add a shot to the end of the sequence.")))
 				.OnClicked(this, &SOutlinerShotsRow::AddShot)
 			]
 		]
@@ -629,7 +652,7 @@ FReply SOutlinerShotsRow::AddShot()
 	FSlateApplication& SlateApp = FSlateApplication::Get();	
 	SlateApp.AddModalWindow(Window, nullptr, false);
 
-	RefreshRow();
+	// An added shot redraws the row through OnSceneDraftChanged.
 	return FReply::Handled();
 }
 
@@ -777,9 +800,8 @@ void SOutlinerShotsRow::OnShotRenameRequested(UTheatreShots* Shot)
 		.SupportsMaximize(false)
 		.IsTopmostWindow(true);
 	Window->SetContent(SNew(SRenameShotDialog, Shot).ParentWindow(Window));
+	// A rename redraws the row through OnSceneDraftChanged.
 	FSlateApplication::Get().AddModalWindow(Window, nullptr, false);
-
-	RefreshRow();
 }
 
 void SOutlinerShotsRow::OnShotSplitRequested(UTheatreShots* Shot)

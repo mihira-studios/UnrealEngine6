@@ -811,6 +811,17 @@ void FTheatreAppStyle::Initialize()
 	// Horizontal padding inside a section bar, before its icon and after its label.
 	StyleSet->Set("Theatre.Timeline.SectionHorizontalPadding", 8.f);
 
+	// Film perforations along the top and bottom edge of a shot bar in the scene view: one hole every Pitch px on a
+	// pitch anchored to the timeline, so the holes of neighbouring shots continue as one strip. A hole is the brush
+	// tinted ReelHole (a direct tint replaces a rounded box's fill), a see-through dark over the bar's fill.
+	StyleSet->Set("Theatre.Timeline.Reel.Hole", new FSlateRoundedBoxBrush(FLinearColor::White, 1.f));
+	StyleSet->Set("Theatre.Colours.ReelHole", FLinearColor(0.f, 0.f, 0.f, 0.5f));
+	StyleSet->Set("Theatre.Timeline.Reel.HoleWidth", 4.f);
+	StyleSet->Set("Theatre.Timeline.Reel.HoleHeight", 3.f);
+	StyleSet->Set("Theatre.Timeline.Reel.Pitch", 10.f);
+	// Distance from the bar's top (and bottom) edge to its row of holes.
+	StyleSet->Set("Theatre.Timeline.Reel.EdgeInset", 3.f);
+
 	// ── Font tokens ──────────────────────────────────────────────────
 
 	StyleSet->Set("Theatre.Font.Heading", FCoreStyle::GetDefaultFontStyle("Bold", 13));
@@ -856,6 +867,8 @@ void FTheatreAppStyle::Initialize()
 
 	// Height of items in the stage/layer tree views
 	StyleSet->Set("Theatre.Outliner.ListItemHeight", 20.f);
+	// The scene view's single row of shots: 2.5x an outliner row, so the shot blocks read as the subject of the view.
+	StyleSet->Set("Theatre.Timeline.SceneShotRowHeight", 50.f);
 
 	/**
 	 * Button without a background, border or foreground color that doesn't move when pressed.

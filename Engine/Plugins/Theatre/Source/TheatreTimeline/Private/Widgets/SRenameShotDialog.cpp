@@ -90,7 +90,7 @@ void SRenameShotDialog::Construct(const FArguments& InArgs, UTheatreShots* InSho
 				+SVerticalBox::Slot().AutoHeight().Padding(0.f, 0.f, 0.f, 24.f)
 				[
 					SNew(STextBlock)
-					.Text(LOCTEXT("Body", "When you apply your scene edits, its folder, its shot-named files and its asset take the new name. Other shots that use files inside its folder will not find them under the new name."))
+					.Text(LOCTEXT("Body", "When you apply your scene edits, its folder, its shot-named files and its asset take the new name."))
 					.AutoWrapText(true)
 					.Font(FTheatreAppStyle::Get().GetFontStyle("Theatre.Font.Body"))
 					.ColorAndOpacity(FSlateColor(FTheatreAppStyle::Get().GetColor("Theatre.Colours.TextSecondary")))

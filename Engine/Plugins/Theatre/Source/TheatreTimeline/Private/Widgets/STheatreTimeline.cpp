@@ -18,6 +18,7 @@
 #include "Widgets/STheatreSubHeaderStrip.h"
 #include "Widgets/STheatreBreadcrumb.h"
 #include "Widgets/STheatreConfirmDialog.h"
+#include "Widgets/STheatreDetailTooltip.h"
 #include "Widgets/SSceneDraftNotice.h"
 #include "Widgets/STheatreIconButton.h"
 #include "Widgets/STimeSlider.h"
@@ -299,7 +300,7 @@ TSharedRef<SWidget> STheatreTimeline::MakeSceneDraftControls()
 			.bFlat(true)
 			.IsFocusable(false)
 			.Label(NSLOCTEXT("TheatreTimeline", "DiscardSceneDraft", "Discard"))
-			.ToolTipText(NSLOCTEXT("TheatreTimeline", "DiscardSceneDraftToolTip", "Throw the scene edits away; the shots go back to how they were saved."))
+			.ToolTip(STheatreDetailTooltip::MakeText(NSLOCTEXT("TheatreTimeline", "DiscardSceneDraftToolTip", "Throw the scene edits away; the shots go back to how they were saved.")))
 			.OnClicked(this, &STheatreTimeline::OnDiscardSceneDraftClicked)
 		]
 		+SHorizontalBox::Slot()
@@ -314,7 +315,7 @@ TSharedRef<SWidget> STheatreTimeline::MakeSceneDraftControls()
 			.IsFocusable(false)
 			.DefaultBtnColor(FTheatreAppStyle::Get().GetColor("Theatre.Colours.Accent"))
 			.Label(NSLOCTEXT("TheatreTimeline", "ApplySceneDraft", "Apply"))
-			.ToolTipText(NSLOCTEXT("TheatreTimeline", "ApplySceneDraftToolTip", "Write the scene edits: shot files and assets, then the clip playlist once. The scene reloads (about 30 s)."))
+			.ToolTip(STheatreDetailTooltip::MakeText(NSLOCTEXT("TheatreTimeline", "ApplySceneDraftToolTip", "Write the scene edits: shot files and assets, then the clip playlist once. The scene reloads (about 30 s).")))
 			.OnClicked(this, &STheatreTimeline::OnApplySceneDraftClicked)
 		];
 }
@@ -777,7 +778,7 @@ void STheatreTimeline::BuildWidget()
 						// launcher registered.
 						.Icon(FTheatreAppStyle::Get().GetBrush("Theatre.Icons.Filmstrip"))
 						.IsEnabled_Lambda([this]() { FText Reason; return CanRenderNow(Reason); })
-						.ToolTipText(this, &STheatreTimeline::GetRenderButtonToolTip)
+						.ToolTip(STheatreDetailTooltip::MakeText(TAttribute<FText>::CreateSP(this, &STheatreTimeline::GetRenderButtonToolTip)))
 						.OnClicked(this, &STheatreTimeline::OnRenderButtonClicked)
 					]
 					// Collapses the Timeline drawer. The header renders this only because the delegate
@@ -961,7 +962,7 @@ void STheatreTimeline::BuildWidget()
 							// launcher registered.
 							.Icon(FTheatreAppStyle::Get().GetBrush("Theatre.Icons.Filmstrip"))
 							.IsEnabled_Lambda([this]() { FText Reason; return CanRenderNow(Reason); })
-							.ToolTipText(this, &STheatreTimeline::GetRenderButtonToolTip)
+							.ToolTip(STheatreDetailTooltip::MakeText(TAttribute<FText>::CreateSP(this, &STheatreTimeline::GetRenderButtonToolTip)))
 							.OnClicked(this, &STheatreTimeline::OnRenderButtonClicked)
 						]
 					]
@@ -1007,6 +1008,8 @@ void STheatreTimeline::BuildWidget()
 							[
 								SNew(STheatreSubHeaderStrip)
 								.Title(FText::FromString(TEXT("TIMECODE")))
+								// Slimmer than the shot view's band; the height saved goes under the row of shots.
+								.VerticalPadding(5.f)
 							]
 							+SHorizontalBox::Slot()
 							.FillWidth(TrackAreaWidthCoef)

@@ -1,6 +1,7 @@
 // Copyright Mihira Visual Labs Pvt Ltd
 
 #include "Widgets/STheatreMenuCard.h"
+#include "Widgets/STheatreDetailTooltip.h"
 
 #include "FTheatreAppStyle.h"
 #include "Widgets/Images/SImage.h"
@@ -78,7 +79,7 @@ TSharedRef<SWidget> STheatreMenuCard::MakeRow(const FTheatreMenuEntry& Entry)
 		.ContentPadding(FMargin(TheatreMenuCardStyles::RowPaddingX, TheatreMenuCardStyles::RowPaddingY))
 		.IsFocusable(false)
 		.IsEnabled(Entry.bEnabled)
-		.ToolTipText(Entry.ToolTip)
+		.ToolTip(STheatreDetailTooltip::MakeText(Entry.ToolTip))
 		.OnClicked_Lambda([this, OnClicked]()
 		{
 			// Host closes the menu first: the action may open a modal dialog, or rebuild the widget that owns the menu.

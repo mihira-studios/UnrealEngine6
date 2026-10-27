@@ -423,6 +423,12 @@ public:
 	 *  the viewport's scene view. Returns false if the position is not over the
 	 *  viewport or the scene view can't be built. */
 	virtual bool GetDropWorldLocation(const FVector2D& ScreenSpacePosition, FVector& OutWorldLocation) const = 0;
+
+	// --- Dock panel size -----------------------------------------------------------
+
+	/** Change a registered panel's PanelSize (its height for a top/bottom bar) and re-lay the dock; panels pinned
+	 *  against it follow. No-op for an unknown Id or with no chip-dock. */
+	virtual void SetDockPanelSize(FName Id, float PanelSize) = 0;
 };
 
 /**

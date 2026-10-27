@@ -2,6 +2,7 @@
 
 #include "TheatreMainWindow.h"
 
+#include "ITheatreAppCloseGuard.h"
 #include "STheatreChipDock.h"
 #include "STheatreViewport.h"
 #include "TheatrePipController.h"
@@ -158,6 +159,8 @@ TSharedRef<SWindow> FTheatreMainWindow::CreateRootWindow()
 	FGlobalTabmanager::Get()->SetRootWindow(RootWindowRef);
 
 	RootWindow->SetOnWindowClosed(FOnWindowClosed::CreateRaw(this, &FTheatreMainWindow::OnWindowClosed));
+	// Every close (title-bar X, Alt+F4) asks the plugin first; see OnCloseRequested.
+	RootWindow->SetRequestDestroyWindowOverride(FRequestDestroyWindowOverride::CreateRaw(this, &FTheatreMainWindow::OnCloseRequested));
 
 	return RootWindowRef;
 }
@@ -169,6 +172,17 @@ TSharedPtr<FTheatreViewportClient> FTheatreMainWindow::GetViewportClient() const
 		return Viewport->GetTheatreViewportClient();
 	}
 	return nullptr;
+}
+
+void FTheatreMainWindow::OnCloseRequested(const TSharedRef<SWindow>& Window)
+{
+	// The plugin's guards may prompt (e.g. unapplied scene edits) and keep the app open.
+	if (!CanCloseTheatreApp())
+	{
+		return;
+	}
+	Window->SetRequestDestroyWindowOverride(FRequestDestroyWindowOverride());
+	FSlateApplication::Get().RequestDestroyWindow(Window);
 }
 
 void FTheatreMainWindow::OnWindowClosed(const TSharedRef<SWindow>& Window)

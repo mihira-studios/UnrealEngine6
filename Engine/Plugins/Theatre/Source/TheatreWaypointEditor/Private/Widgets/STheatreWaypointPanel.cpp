@@ -4,6 +4,7 @@
 
 #include "Editor.h"
 #include "FTheatreAppStyle.h"
+#include "Widgets/STheatreDetailTooltip.h"
 #include "Systems/TheatreTimeline.h"
 #include "TheatreWaypointEditorSubsystem.h"
 #include "TimelineObjects/TheatreWaypointTake.h"
@@ -789,12 +790,12 @@ TSharedRef<SWidget> STheatreWaypointPanel::BuildRow(int32 WaypointIndex)
 				{
 					return IsBridge() ? LOCTEXT("BridgePointIndex", "B") : FText::AsNumber(WaypointIndex + 1);
 				})
-				.ToolTipText_Lambda([IsBridge]()
+				.ToolTip(STheatreDetailTooltip::MakeText(TAttribute<FText>::CreateLambda([IsBridge]()
 				{
 					return IsBridge()
 						? LOCTEXT("BridgePointTip", "Bridge Point: where this shot was split from the shot next to it. It keeps the path's original bend so the two shots join smoothly. Moving or turning it keeps that bend; removing it drops it.")
 						: FText::GetEmpty();
-				})
+				})))
 				.Font(FTheatreAppStyle::Get().GetFontStyle("Theatre.Font.Small"))
 				.ColorAndOpacity(FTheatreAppStyle::Get().GetColor("Theatre.Colours.TextSecondary"))
 			]

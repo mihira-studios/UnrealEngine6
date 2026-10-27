@@ -54,6 +54,7 @@ public:
 	virtual void RegisterGlobalShortcut(FName Id, FName KeyName, bool bCtrl, bool bShift, bool bAlt,
 		FSimpleDelegate OnPressed) override;
 	virtual bool GetDropWorldLocation(const FVector2D& ScreenSpacePosition, FVector& OutWorldLocation) const override;
+	virtual void SetDockPanelSize(FName Id, float PanelSize) override;
 	//~ End ITheatreViewportService interface
 
 private:

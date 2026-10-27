@@ -743,18 +743,68 @@ void UTheatreTimeline::SaveScene()
 
 bool UTheatreTimeline::IsShotNameFree(const FString& Name) const
 {
+	return GetShotNameTakenReason(Name).IsEmpty();
+}
+
+FText UTheatreTimeline::GetShotNameTakenReason(const FString& Name) const
+{
 	const FString SeqName = FPlatformMisc::GetEnvironmentVariable(TEXT("MVL_SCOPE"));
 	FString SceneRootPath = CurrentUsdStage ? CurrentUsdStage->RootLayer.FilePath : FString();
 	FPaths::NormalizeFilename(SceneRootPath);
 	const FString AssetPath = FString::Printf(TEXT("/Game/sequences/%s/%s_%s"), *SeqName, *SeqName, *Name);
+	const FText NameText = FText::FromString(Name);
 
 	auto Named = [&Name](const UTheatreShots* Shot) { return Shot && Shot->ShotName.ToString() == Name; };
-	const bool bDraftShot = CurrentScene && CurrentScene->GetShots().ContainsByPredicate(Named);
-	const bool bSavedShot = DraftSavedShots.ContainsByPredicate(Named);
-	const bool bFolder = !SceneRootPath.IsEmpty() && IFileManager::Get().DirectoryExists(*(FPaths::GetPath(SceneRootPath) / Name));
-	return !bDraftShot && !bSavedShot && !bFolder
-		&& !FPackageName::DoesPackageExist(AssetPath)
-		&& !FindPackage(nullptr, *AssetPath);
+	if (CurrentScene && CurrentScene->GetShots().ContainsByPredicate(Named))
+	{
+		return NSLOCTEXT("TheatreTimeline", "ShotNameInScene", "A shot with this name already exists");
+	}
+	if (const TObjectPtr<UTheatreShots>* Saved = DraftSavedShots.FindByPredicate(Named))
+	{
+		const bool bRenamed = DraftRenames.Array().ContainsByPredicate([this, Saved](const UTheatreShots* StandIn)
+		{
+			const TObjectPtr<UTheatreShots>* Source = DraftSourceOf.Find(StandIn);
+			return Source && *Source == *Saved;
+		});
+		return bRenamed
+			? FText::Format(NSLOCTEXT("TheatreTimeline", "ShotNameRenamedInDraft", "{0} is renamed in your unapplied scene edits. Its old name is free once you apply them."), NameText)
+			: FText::Format(NSLOCTEXT("TheatreTimeline", "ShotNameDeletedInDraft", "{0} is deleted in your unapplied scene edits. Its files stay on disk, so its name can't be used again."), NameText);
+	}
+	const FString Folder = SceneRootPath.IsEmpty() ? FString() : FPaths::GetPath(SceneRootPath) / Name;
+	if (!Folder.IsEmpty() && IFileManager::Get().DirectoryExists(*Folder))
+	{
+		// A folder holding a shot root is a shot that left the sequence: Delete keeps its files.
+		const bool bShotFolder = !SeqName.IsEmpty() && IFileManager::Get().FileExists(*(Folder / FString::Printf(TEXT("%s_%s.usda"), *SeqName, *Name)));
+		return bShotFolder
+			? FText::Format(NSLOCTEXT("TheatreTimeline", "ShotNameDeletedShot", "{0} was the name of a shot that has been deleted. Its files are still on disk, so the name can't be used again."), NameText)
+			: FText::Format(NSLOCTEXT("TheatreTimeline", "ShotNameFolder", "The sequence folder already has a folder named {0}."), NameText);
+	}
+	if (FPackageName::DoesPackageExist(AssetPath) || FindPackage(nullptr, *AssetPath))
+	{
+		return FText::Format(NSLOCTEXT("TheatreTimeline", "ShotNameAsset", "A shot asset named {0} already exists."), NameText);
+	}
+	return FText::GetEmpty();
+}
+
+FText UTheatreTimeline::GetShotNameFormatProblem(const FString& Name)
+{
+	if (Name.IsEmpty())
+	{
+		return NSLOCTEXT("TheatreTimeline", "ShotNameEmpty", "Enter a name.");
+	}
+	const TCHAR First = Name[0];
+	if (!((First >= TEXT('A') && First <= TEXT('Z')) || (First >= TEXT('a') && First <= TEXT('z'))))
+	{
+		return NSLOCTEXT("TheatreTimeline", "ShotNameFirstChar", "Start with a letter (A-Z or a-z).");
+	}
+	for (const TCHAR Char : Name)
+	{
+		if (!FChar::IsAlnum(Char) && Char != TEXT('-') && Char != TEXT('_'))
+		{
+			return NSLOCTEXT("TheatreTimeline", "RenameInvalidName", "Use letters, digits, '-' and '_' only.");
+		}
+	}
+	return FText::GetEmpty();
 }
 
 FString UTheatreTimeline::FindDefaultActiveCamera() const
@@ -874,6 +924,14 @@ UTheatreShots* UTheatreTimeline::DraftAddShot(const FName& ShotName, float Durat
 	if (CurrentShot)
 	{
 		return Fail(NSLOCTEXT("TheatreTimeline", "DraftEditInShot", "shots can only be edited in the scene view. Leave the shot first."));
+	}
+	if (!ShotName.IsNone())
+	{
+		const FText FormatProblem = GetShotNameFormatProblem(ShotName.ToString());
+		if (!FormatProblem.IsEmpty())
+		{
+			return Fail(FormatProblem);
+		}
 	}
 	if (ShotName.IsNone() || !IsShotNameFree(ShotName.ToString()))
 	{
@@ -1451,26 +1509,6 @@ UTheatreShots* UTheatreTimeline::CreateDuplicateShotAsset(UTheatreShots* Source,
 	return NewShot;
 }
 
-namespace
-{
-	/** Letters, digits, '-' and '_' only: the name becomes a folder, file names and an asset package. */
-	bool IsValidShotName(const FString& Name)
-	{
-		if (Name.IsEmpty())
-		{
-			return false;
-		}
-		for (const TCHAR Char : Name)
-		{
-			if (!FChar::IsAlnum(Char) && Char != TEXT('-') && Char != TEXT('_'))
-			{
-				return false;
-			}
-		}
-		return true;
-	}
-}
-
 bool UTheatreTimeline::CanRenameShot(const UTheatreShots* Shot, const FString& NewName, FText* OutReason) const
 {
 	auto Refuse = [OutReason](const FText& Reason)
@@ -1490,15 +1528,16 @@ bool UTheatreTimeline::CanRenameShot(const UTheatreShots* Shot, const FString& N
 	{
 		return true;
 	}
-	if (!IsValidShotName(NewName))
-	{
-		return Refuse(NSLOCTEXT("TheatreTimeline", "RenameInvalidName", "Use letters, digits, '-' and '_' only."));
-	}
-	// Back to its saved name: that cancels the rename.
+	// Back to its saved name: that cancels the rename, whatever the saved name looks like.
 	const TObjectPtr<UTheatreShots>* Source = DraftRenames.Contains(Shot) ? DraftSourceOf.Find(Shot) : nullptr;
 	if (Source && (*Source)->ShotName.ToString() == NewName)
 	{
 		return true;
+	}
+	const FText FormatProblem = GetShotNameFormatProblem(NewName);
+	if (!FormatProblem.IsEmpty())
+	{
+		return Refuse(FormatProblem);
 	}
 	if (!IsShotNameFree(NewName))
 	{

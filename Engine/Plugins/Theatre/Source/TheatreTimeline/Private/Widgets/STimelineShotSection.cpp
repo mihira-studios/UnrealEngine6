@@ -7,7 +7,6 @@
 #include "FTheatreAppStyle.h"
 #include "Systems/TheatreTimeline.h"
 #include "TimelineObjects/TheatreShots.h"
-#include "Widgets/Images/SImage.h"
 #include "Widgets/Input/SMenuAnchor.h"
 #include "Widgets/Layout/SBorder.h"
 #include "Widgets/Layout/SBox.h"
@@ -15,22 +14,24 @@
 #include "Widgets/SCanvas.h"
 #include "Widgets/SNullWidget.h"
 #include "Widgets/SOverlay.h"
+#include "Widgets/STheatreDetailTooltip.h"
 #include "Widgets/STheatreMenuCard.h"
 #include "Widgets/STimeSlider.h"
 #include "Widgets/Text/STextBlock.h"
 #include "Editor.h"
 #include "Framework/Application/SlateApplication.h"
 #include "Framework/Notifications/NotificationManager.h"
+#include "Misc/Paths.h"
 #include "Widgets/Notifications/SNotificationList.h"
 
 #define LOCTEXT_NAMESPACE "TheatreShotSection"
 
+/** The shot menu's Split at Playhead entry. The split path itself (DraftSplitShot and the Apply step) is unchanged;
+ *  only the entry is withheld until the feature is exposed. */
+#define THEATRE_SHOT_SPLIT_UI 0
+
 namespace
 {
-	/** Gap between the shot bar's leading icon and its label. */
-	constexpr float ShotIconSpacing = 6.f;
-	constexpr float ShotIconSize = 16.f;
-
 	/** Wide enough for the longest shot menu label beside its icon. */
 	constexpr float ShotMenuWidth = 150.f;
 
@@ -61,6 +62,9 @@ void STimelineShotSection::Construct(FArguments Args, UTheatreShots* Shot)
 	// bleeding text over its neighbours.
 	Clipping = EWidgetClipping::ClipToBounds;
 
+	ShotToolTip = MakeShotToolTip();
+	SetToolTip(TAttribute<TSharedPtr<IToolTip>>::CreateSP(this, &STimelineShotSection::GetShotToolTip));
+
 	const float HorizontalPadding = FTheatreAppStyle::Get().GetFloat("Theatre.Timeline.SectionHorizontalPadding");
 
 	ChildSlot
@@ -79,17 +83,6 @@ void STimelineShotSection::Construct(FArguments Args, UTheatreShots* Shot)
 			.BorderImage(this, &STimelineShotSection::GetRimBrush)
 			[
 				SNew(SHorizontalBox)
-				+SHorizontalBox::Slot()
-				.AutoWidth()
-				.VAlign(VAlign_Center)
-				.Padding(0.f, 0.f, ShotIconSpacing, 0.f)
-				[
-					// Same glyph the shot breadcrumb uses for the current shot.
-					SNew(SImage)
-					.Image(FTheatreAppStyle::Get().GetBrush("Theatre.Icons.Filmstrip"))
-					.DesiredSizeOverride(FVector2D(ShotIconSize, ShotIconSize))
-					.ColorAndOpacity(FSlateColor(FTheatreAppStyle::Get().GetColor("Theatre.Colours.Accent")))
-				]
 				+SHorizontalBox::Slot()
 				.AutoWidth()
 				.VAlign(VAlign_Center)
@@ -504,6 +497,7 @@ TSharedRef<SWidget> STimelineShotSection::MakeContextMenu()
 		OnRenameRequested.ExecuteIfBound(WeakShot.Get());
 	});
 
+#if THEATRE_SHOT_SPLIT_UI
 	FTheatreMenuEntry& Split = Entries.AddDefaulted_GetRef();
 	Split.Icon = "Theatre.Icons.Filmstrip";
 	Split.Label = LOCTEXT("SplitShot", "Split at Playhead");
@@ -520,6 +514,7 @@ TSharedRef<SWidget> STimelineShotSection::MakeContextMenu()
 	{
 		OnSplitRequested.ExecuteIfBound(WeakShot.Get());
 	});
+#endif
 
 	FTheatreMenuEntry& Duplicate = Entries.AddDefaulted_GetRef();
 	Duplicate.Icon = "Theatre.Icons.Copy";
@@ -565,6 +560,108 @@ FSlateColor STimelineShotSection::GetBackgroundColour() const
 const FSlateBrush* STimelineShotSection::GetRimBrush() const
 {
 	return GetSectionRimBrush(IsSelected());
+}
+
+TSharedPtr<IToolTip> STimelineShotSection::MakeShotToolTip() const
+{
+	const UTheatreTimeline* TSS = GEditor->GetEditorSubsystem<UTheatreTimeline>();
+	const UTheatreShots* Shot = WeakShot.Get();
+	if (!TSS || !Shot)
+	{
+		return nullptr;
+	}
+
+	// Every shot plays its first and last frame: N frames run from its start frame to start + N - 1.
+	const int32 Frames = Shot->GetFrameCount();
+	const int32 ShotStart = Shot->ShotStartFrame.Value;
+	const int32 SceneStart = Shot->StartFrame.Value;
+	const FNumberFormattingOptions& Whole = FNumberFormattingOptions::DefaultNoGrouping();
+	FNumberFormattingOptions Seconds = FNumberFormattingOptions::DefaultNoGrouping();
+	Seconds.SetMaximumFractionalDigits(2);
+	auto FrameRange = [&Whole](int32 First, int32 Last)
+	{
+		return FText::Format(LOCTEXT("ShotToolTipRange", "{0} \u2013 {1}"), FText::AsNumber(First, &Whole), FText::AsNumber(Last, &Whole));
+	};
+
+	TArray<FTheatreTooltipRow> Rows;
+	Rows.Add({LOCTEXT("ShotToolTipLengthLabel", "Length"),
+		FText::Format(LOCTEXT("ShotToolTipLength", "{0} {0}|plural(one=frame,other=frames) ({1} s)"), Frames, FText::AsNumber(Shot->ShotDuration, &Seconds))});
+	Rows.Add({LOCTEXT("ShotToolTipShotFramesLabel", "Shot frames"), FrameRange(ShotStart, ShotStart + Frames - 1)});
+	Rows.Add({LOCTEXT("ShotToolTipSceneFramesLabel", "Scene frames"), FrameRange(SceneStart, SceneStart + Frames - 1)});
+	if (!Shot->GetActiveCamera().IsEmpty())
+	{
+		Rows.Add({LOCTEXT("ShotToolTipCameraLabel", "Camera"), FText::FromString(FPaths::GetCleanFilename(Shot->GetActiveCamera()))});
+	}
+	const TOptional<int32> Saved = TSS->GetSavedFrameCount(Shot);
+	if (Saved.IsSet() && Saved.GetValue() != Frames)
+	{
+		Rows.Add({LOCTEXT("ShotToolTipSavedLabel", "Saved length"),
+			FText::Format(LOCTEXT("ShotToolTipSaved", "{0} {0}|plural(one=frame,other=frames) until you apply your scene edits"), Saved.GetValue())});
+	}
+
+	const TSharedRef<STheatreDetailTooltip> ToolTip = SNew(STheatreDetailTooltip)
+		.Heading(FText::FromName(Shot->ShotName))
+		.Rows(Rows);
+	return ToolTip;
+}
+
+int32 STimelineShotSection::OnPaint(const FPaintArgs& Args, const FGeometry& AllottedGeometry, const FSlateRect& MyCullingRect,
+	FSlateWindowElementList& OutDrawElements, int32 LayerId, const FWidgetStyle& InWidgetStyle, bool bParentEnabled) const
+{
+	const int32 ContentLayer = STrackAreaWidget::OnPaint(Args, AllottedGeometry, MyCullingRect, OutDrawElements, LayerId, InWidgetStyle, bParentEnabled);
+
+	const UTheatreTimeline* TSS = GEditor->GetEditorSubsystem<UTheatreTimeline>();
+	const TSharedPtr<SWidget> Row = GetParentWidget();
+	if (!TSS || !Row.IsValid())
+	{
+		return ContentLayer;
+	}
+
+	const ISlateStyle& Style = FTheatreAppStyle::Get();
+	const float HoleWidth = Style.GetFloat("Theatre.Timeline.Reel.HoleWidth");
+	const float HoleHeight = Style.GetFloat("Theatre.Timeline.Reel.HoleHeight");
+	const float Pitch = Style.GetFloat("Theatre.Timeline.Reel.Pitch");
+	const float EdgeInset = Style.GetFloat("Theatre.Timeline.Reel.EdgeInset");
+	const FSlateBrush* HoleBrush = Style.GetBrush("Theatre.Timeline.Reel.Hole");
+	const FLinearColor HoleColour = Style.GetColor("Theatre.Colours.ReelHole");
+	// Holes stay clear of the bar's rounded corners.
+	const float CornerRadius = Style.GetBrush("Theatre.Section.Background")->OutlineSettings.CornerRadii.X;
+
+	const FVector2f Size = FVector2f(AllottedGeometry.GetLocalSize());
+	if (Pitch <= 0.f || Size.Y < 2.f * (EdgeInset + HoleHeight))
+	{
+		return ContentLayer;
+	}
+
+	// The pitch is anchored to frame 0 in the row, not to this bar, so every shot shows the part of one long strip
+	// that lies under it: neighbouring shots continue the same rhythm across a cut.
+	const FGeometry& RowGeometry = Row->GetCachedGeometry();
+	const STimeSlider::FScrubRangeToScreen RangeToScreen(TSS->GetViewRange(), RowGeometry.GetLocalSize());
+	const FVector2D Anchor = RowGeometry.LocalToAbsolute(FVector2D(RangeToScreen.InputToLocalX(0), 0.f));
+	const float AnchorX = static_cast<float>(AllottedGeometry.AbsoluteToLocal(Anchor).X);
+	const float FirstX = AnchorX + FMath::CeilToFloat((CornerRadius - AnchorX) / Pitch) * Pitch;
+
+	const int32 HoleLayer = ContentLayer + 1;
+	for (float X = FirstX; X + HoleWidth <= Size.X - CornerRadius; X += Pitch)
+	{
+		for (const float Y : {EdgeInset, Size.Y - EdgeInset - HoleHeight})
+		{
+			FSlateDrawElement::MakeBox(
+				OutDrawElements,
+				HoleLayer,
+				AllottedGeometry.ToPaintGeometry(FVector2f(HoleWidth, HoleHeight), FSlateLayoutTransform(FVector2f(X, Y))),
+				HoleBrush,
+				ESlateDrawEffect::None,
+				HoleColour);
+		}
+	}
+	return HoleLayer;
+}
+
+TSharedPtr<IToolTip> STimelineShotSection::GetShotToolTip() const
+{
+	// Over an open context menu the menu's own entry tooltips apply.
+	return ContextMenuAnchor.IsValid() && ContextMenuAnchor->IsOpen() ? nullptr : ShotToolTip;
 }
 
 #undef LOCTEXT_NAMESPACE

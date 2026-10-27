@@ -5,7 +5,7 @@
 #include "Widgets/STimelineSceneOutliner.h"
 
 #include "Widgets/STakeRow.h"
-#include "Widgets/Layout/SScrollBox.h"
+#include "Widgets/SBoxPanel.h"
 
 void STimelineSceneOutliner::Construct(FArguments Args, const TSharedPtr<STimelineTrackArea>& InTrackArea)
 {
@@ -13,11 +13,13 @@ void STimelineSceneOutliner::Construct(FArguments Args, const TSharedPtr<STimeli
 	
 	ChildSlot
 	[
-		SNew(SScrollBox)
-		+SScrollBox::Slot()
-		.Padding(2, 5)
+		SNew(SVerticalBox)
+		+SVerticalBox::Slot()
+		.AutoHeight()
+		// More room below the shots than above: it takes the height the slimmer ruler band gives up.
+		.Padding(FMargin(2.f, 5.f, 2.f, 11.f))
 		[
-			SNew(SOutlinerShotsRow, InTrackArea)		//Just one row for all shots right now
+			SNew(SOutlinerShotsRow, InTrackArea)		//The scene view has one row: every shot of the scene
 		]
 	];
 }

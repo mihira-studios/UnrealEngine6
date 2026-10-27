@@ -11,6 +11,7 @@
 #include "Widgets/Layout/SSeparator.h"
 
 class ILevelEditor;
+class ITheatreAppCloseGuard;
 class ITheatreChipFactory;
 class STableViewBase;
 class STheatreUsdStageTreeView;
@@ -268,6 +269,9 @@ private:
 	 */
 	TSharedPtr<ITheatreChipFactory> ChipFactory;
 
+	/** Asked by the launcher before the app closes: offers to apply or discard unapplied scene edits. */
+	TSharedPtr<ITheatreAppCloseGuard> SceneDraftCloseGuard;
+
 	/**
 	 * The engine "Cmd" console executor, which this shell has to register itself: UnrealEd registers it
 	 * from FUnrealEdMisc::OnInit via EditorInit(), and the Theatre launcher deliberately skips
@@ -289,6 +293,10 @@ private:
 	TSharedPtr<SWidget> AssetLibraryPanelWidget;
 	/** Timeline strip, built once at mount and registered/unregistered on Shot/Set mode switch. */
 	TSharedPtr<SWidget> TimelinePanelWidget;
+
+	/** UTheatreTimeline shot load/unload: refit the Timeline drawer to the shot or scene view. */
+	FDelegateHandle TimelineShotLoadedHandle;
+	FDelegateHandle TimelineShotUnloadedHandle;
 	/** Standalone floating debug-log window (engine output log); toggled by the Log button, both modes. */
 	TSharedPtr<class SWindow> LogWindow;
 	/** Standalone floating USD layer-stack viewer window; toggled by the Layers button, both modes. */
