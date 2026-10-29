@@ -227,16 +227,14 @@ int32 SCameraFinderFrame::OnPaint(const FPaintArgs& Args, const FGeometry& Allot
 	{
 		const TArray<EDeliveryAspectPreset> Aspects = SelectedDeliveryAspects.Get(TArray<EDeliveryAspectPreset>());
 		const int32 ActiveIndex = ActiveDeliveryAspectIndex.Get(INDEX_NONE);
-		// Active keeps its own fixed, bumped-brighter-than-design amber tint regardless of the
-		// Advanced Settings colour below -- it's a functional "this is the one currently framing"
-		// signal, not a look preference. Inactive's colour/opacity ARE the Advanced Settings sheet's
-		// Aspect Ratio Outlines controls (Opacity/Weight/Colour), same idea as the guide controls
-		// above but scoped to these outlines instead -- defaults (100%, 1px, vivid violet) match the
-		// pre-Phase-3b hardcoded look exactly.
-		const FLinearColor ActiveColor = FLinearColor(1.f, 0.62f, 0.1f, 1.f); // vivid amber/orange, full opacity
+		// Colour/opacity ARE the Advanced Settings sheet's Aspect Ratio Outlines controls (Opacity/Weight/Colour),
+		// same idea as the guide controls above but scoped to these outlines -- defaults (100%, 1px, vivid violet).
+		// Per explicit user request: the active outline takes the Advanced Settings Colour/Opacity too (it was a fixed
+		// amber, so with one delivery aspect none of those settings showed); it stays 1px thicker to read as active.
 		const FLinearColor AspectBaseColor = AspectRatioColorOverride.Get(FLinearColor(0.68f, 0.42f, 1.f, 1.f));
 		const float AspectOpacity = FMath::Clamp(AspectRatioOpacityPercent.Get(100.f) / 100.f, 0.f, 1.f);
 		const FLinearColor InactiveColor = AspectBaseColor.CopyWithNewOpacity(AspectOpacity);
+		const FLinearColor ActiveColor = InactiveColor;
 		const float ResolvedAspectThickness = AspectRatioWeightPx.Get(1.f);
 		TOptional<FBox2D> ActiveAspectBox;
 		for (int32 Index = 0; Index < Aspects.Num(); ++Index)

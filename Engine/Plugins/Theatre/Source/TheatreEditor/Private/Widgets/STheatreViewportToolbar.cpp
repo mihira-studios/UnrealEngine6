@@ -6,6 +6,11 @@
 #include "ITheatreViewportService.h"
 #include "TheatreMatteView.h"
 #include "TheatreStatics.h"
+#include "Statics/TheatreStageRefreshLibrary.h"
+#include "TheatreDefaultLightRig.h"
+#include "Framework/Notifications/NotificationManager.h"
+#include "Widgets/Notifications/SNotificationList.h"
+#include "Systems/TheatreTimeline.h"
 #include "TheatreUsdOutlinerViewModels.h"
 #include "TheatreUsdStageVm.h"
 #include "Widgets/STheatreIconButton.h"
@@ -39,7 +44,8 @@ namespace ViewportToolbarStyles
 	constexpr float ToolbarCornerRadius = 12.f;
 
 	/** Wide enough for the longest light label ("Distance Light") beside its icon. */
-	constexpr float LightMenuWidth = 150.f;
+	constexpr float LightMenuWidth = 190.f;
+	constexpr float LightScopeMenuWidth = 150.f;
 
 	/** Wide enough for the settings labels beside their icons. */
 	constexpr float SettingsMenuWidth = 130.f;
@@ -232,16 +238,73 @@ void STheatreViewportToolbar::Construct(const FArguments& InArgs)
 	// Grouped tight against the camera: both create something on the stage at the current view.
 	Add(MakeLightMenuButton(), ViewportToolbarStyles::ToolbarButtonGap);
 
-	Add(MakeSeparator(), ViewportToolbarStyles::ToolbarSeparatorGap);
+	// View-state buttons (Matte View, Show proxies, Hide helpers, Hide sky) are hidden from the toolbar for now; set
+	// this to true to bring them back. The features themselves stay (console commands, config preferences).
+	constexpr bool bShowViewStateButtons = false;
+	if (bShowViewStateButtons)
+	{
+		Add(MakeSeparator(), ViewportToolbarStyles::ToolbarSeparatorGap);
 
-	// --- Matte View -------------------------------------------------------------------------
-	// Slots drawn in their colour-tag ID colour (ADR 65). A view state, so it lights up like the gizmos.
-	Add(MakeToggleButton(
-			TEXT("Theatre.Icons.Matte"),
-			LOCTEXT("MatteTooltip", "Matte View: show each character, prop and environment in its colour tag"),
-			FSimpleDelegate::CreateStatic(&FTheatreMatteView::Toggle),
-			TAttribute<bool>::CreateStatic(&FTheatreMatteView::IsEnabled)),
-		ViewportToolbarStyles::ToolbarSeparatorGap);
+		// --- Matte View -------------------------------------------------------------------------
+		// Slots drawn in their colour-tag ID colour (ADR 65). A view state, so it lights up like the gizmos.
+		Add(MakeToggleButton(
+				TEXT("Theatre.Icons.Matte"),
+				LOCTEXT("MatteTooltip", "Matte View: show each character, prop and environment in its colour tag"),
+				FSimpleDelegate::CreateStatic(&FTheatreMatteView::Toggle),
+				TAttribute<bool>::CreateStatic(&FTheatreMatteView::IsEnabled)),
+			ViewportToolbarStyles::ToolbarButtonGap);
+
+		// --- Show proxies -----------------------------------------------------------------------
+		// Assets' light stand-in geometry (USD purpose "proxy") instead of their render geometry. Reloads the scene.
+		Add(MakeToggleButton(
+				TEXT("Theatre.Icons.Cube"),
+				LOCTEXT("ProxiesTooltip", "Show proxies: the assets' light stand-in geometry instead of the full meshes (reloads the scene)"),
+				FSimpleDelegate::CreateLambda([]()
+				{
+					FString Message;
+					if (!UTheatreStageRefreshLibrary::SetShowProxies(!UTheatreStageRefreshLibrary::IsShowingProxies(), Message))
+					{
+						FNotificationInfo Info(FText::FromString(Message));
+						Info.ExpireDuration = 4.f;
+						FSlateNotificationManager::Get().AddNotification(Info);
+					}
+				}),
+				TAttribute<bool>::CreateStatic(&UTheatreStageRefreshLibrary::IsShowingProxies)),
+			ViewportToolbarStyles::ToolbarButtonGap);
+
+		// --- Hide helpers -----------------------------------------------------------------------
+		// Light icons, camera bodies and camera frustums off for a clean view; selection outlines and gizmos stay. Lights
+		// up while hidden, like Hide sky. Viewport only.
+		Add(MakeToggleButton(
+				TEXT("Theatre.Icons.Invisible"),
+				LOCTEXT("HideHelpersTooltip", "Hide helpers: light icons, camera bodies and camera frustums (viewport only)"),
+				FSimpleDelegate::CreateLambda([]()
+				{
+					if (ITheatreViewportService* VS = GetTheatreViewportService())
+					{
+						VS->SetHelpersVisible(!VS->AreHelpersVisible());
+					}
+				}),
+				TAttribute<bool>::CreateLambda([]()
+				{
+					const ITheatreViewportService* VS = GetTheatreViewportService();
+					return VS && !VS->AreHelpersVisible();
+				})),
+			ViewportToolbarStyles::ToolbarButtonGap);
+
+		// --- Hide sky ---------------------------------------------------------------------------
+		// Black behind the scene instead of the gradient / HDRI; the sky's light stays. Lights up while hidden, like the
+		// other view states. Viewport only: renders always show the sky.
+		Add(MakeToggleButton(
+				TEXT("Theatre.Icons.DomeLight"),
+				LOCTEXT("HideSkyTooltip", "Hide sky: black behind the scene instead of the gradient or HDRI; the sky still lights the scene (viewport only, renders keep the sky)"),
+				FSimpleDelegate::CreateLambda([]()
+				{
+					UTheatreStageRefreshLibrary::SetShowSky(!UTheatreStageRefreshLibrary::IsShowingSky());
+				}),
+				TAttribute<bool>::CreateLambda([]() { return !UTheatreStageRefreshLibrary::IsShowingSky(); })),
+			ViewportToolbarStyles::ToolbarSeparatorGap);
+	}
 
 	ChildSlot
 	[
@@ -433,7 +496,6 @@ TSharedRef<SWidget> STheatreViewportToolbar::MakeLightMenuButton()
 		{TEXT("Sphere"),   LOCTEXT("SphereLight", "Sphere Light"),      TEXT("Theatre.Icons.PointLight")},
 		{TEXT("Rect"),     LOCTEXT("RectLight", "Rect Light"),          TEXT("Theatre.Icons.RectLight")},
 		{TEXT("Disk"),     LOCTEXT("DiskLight", "Disk Light"),          TEXT("Theatre.Icons.DiskLight")},
-		{TEXT("Dome"),     LOCTEXT("DomeLight", "Dome Light"),          TEXT("Theatre.Icons.DomeLight")},
 		{TEXT("Distance"), LOCTEXT("DistanceLight", "Distance Light"),  TEXT("Theatre.Icons.DirectionalLight")},
 	};
 
@@ -451,43 +513,146 @@ TSharedRef<SWidget> STheatreViewportToolbar::MakeLightMenuButton()
 		{
 			TSharedRef<SVerticalBox> List = SNew(SVerticalBox);
 
+			// Adds the light ahead of the view and closes the whole menu (the scope menu with it).
+			auto AddLight = [this](const FString& LightType, bool bShotOnly)
+			{
+				AUsdStageActor* StageActor = ViewportToolbarStyles::FindStageActor();
+				if (!StageActor)
+				{
+					UE_LOG(LogTemp, Warning, TEXT("[toolbar] Add light: no USD stage actor in the editor world."));
+					return;
+				}
+
+				// One sun per scene, as one sky: a second distant light would be a second sun.
+				if (LightType == TEXT("Distance") && TheatreDefaultLightRig::HasSun(StageActor->GetUsdStage()))
+				{
+					FNotificationInfo Info(LOCTEXT("OneSun", "The scene already has its sun. Select \"sun\" to change it, or delete it first."));
+					Info.ExpireDuration = 5.f;
+					FSlateNotificationManager::Get().AddNotification(Info);
+					if (LightMenuAnchor.IsValid())
+					{
+						LightMenuAnchor->SetIsOpen(false);
+					}
+					return;
+				}
+
+				// Ahead of the view rather than at it, unlike the camera: a light sitting on
+				// the camera lights nothing the user can see. Falls back to the stage origin
+				// when there is no viewport bus (i.e. outside Theatre.exe).
+				FVector Location = FVector::ZeroVector;
+				FRotator Rotation = FRotator::ZeroRotator;
+				if (ITheatreViewportService* VS = GetTheatreViewportService())
+				{
+					VS->GetViewTransform(Location, Rotation);
+					Location += Rotation.Vector() * ViewportToolbarStyles::LightSpawnDistanceAhead;
+				}
+
+				UTheatreStatics::AddLightToStage(StageActor, LightType, Location, bShotOnly);
+
+				if (LightMenuAnchor.IsValid())
+				{
+					LightMenuAnchor->SetIsOpen(false);
+				}
+			};
+
+			// Every light lives in master (the whole rig, all shots). Inside a shot a light can instead be hidden in
+			// master and shown only in this shot, so there clicking a light opens a small scope menu to its left;
+			// outside a shot the only choice is "all shots" and the click adds it directly.
+			const UTheatreTimeline* TSS = GEditor ? GEditor->GetEditorSubsystem<UTheatreTimeline>() : nullptr;
+			const bool bInShot = TSS && TSS->GetCurrentShot();
+
+			// One scope menu per row; opening one closes the others. Weak, so the rows (which capture this list) and the
+			// anchors (which own the rows) do not keep each other alive.
+			TSharedRef<TArray<TWeakPtr<SMenuAnchor>>> ScopeAnchors = MakeShared<TArray<TWeakPtr<SMenuAnchor>>>();
+
 			for (const FLightOption& Option : Options)
 			{
 				const FString LightType = Option.Type;
 
+				if (!bInShot)
+				{
+					List->AddSlot()
+						.AutoHeight()
+						.Padding(FMargin(0.f, ViewportToolbarStyles::MenuRowGap))
+						[
+							MakeMenuRow(Option.Icon, Option.Label, FSimpleDelegate::CreateLambda([AddLight, LightType]()
+							{
+								AddLight(LightType, /*bShotOnly*/ false);
+							}))
+						];
+					continue;
+				}
+
+				TSharedPtr<SMenuAnchor> ScopeAnchor;
+				const int32 AnchorIndex = ScopeAnchors->Num();
 				List->AddSlot()
 					.AutoHeight()
 					.Padding(FMargin(0.f, ViewportToolbarStyles::MenuRowGap))
 					[
-						MakeMenuRow(Option.Icon, Option.Label, FSimpleDelegate::CreateLambda([this, LightType]()
+						SAssignNew(ScopeAnchor, SMenuAnchor)
+						.Placement(MenuPlacement_MenuLeft)
+						// Same two flags as the light menu itself (rounded card, no OS popup window).
+						.ShowMenuBackground(false)
+						.Method(EPopupMethod::UseCurrentWindow)
+						.OnGetMenuContent_Lambda([this, AddLight, LightType]() -> TSharedRef<SWidget>
 						{
-							AUsdStageActor* StageActor = ViewportToolbarStyles::FindStageActor();
-							if (!StageActor)
+							TSharedRef<SVerticalBox> Scope = SNew(SVerticalBox);
+							Scope->AddSlot()
+								.AutoHeight()
+								.Padding(FMargin(0.f, ViewportToolbarStyles::MenuRowGap))
+								[
+									MakeMenuRow(TEXT("Theatre.Icons.Scene"), LOCTEXT("LightScopeAllShots", "All shots"),
+										FSimpleDelegate::CreateLambda([AddLight, LightType]() { AddLight(LightType, /*bShotOnly*/ false); }))
+								];
+							Scope->AddSlot()
+								.AutoHeight()
+								.Padding(FMargin(0.f, ViewportToolbarStyles::MenuRowGap))
+								[
+									MakeMenuRow(TEXT("Theatre.Icons.Shot"), LOCTEXT("LightScopeShotOnly", "Only in this shot"),
+										FSimpleDelegate::CreateLambda([AddLight, LightType]() { AddLight(LightType, /*bShotOnly*/ true); }))
+								];
+							return MakeMenuCard(Scope, ViewportToolbarStyles::LightScopeMenuWidth);
+						})
+						[
+							MakeMenuRow(Option.Icon, Option.Label, FSimpleDelegate::CreateLambda([ScopeAnchors, AnchorIndex]()
 							{
-								UE_LOG(LogTemp, Warning, TEXT("[toolbar] Add light: no USD stage actor in the editor world."));
-								return;
-							}
+								for (int32 Index = 0; Index < ScopeAnchors->Num(); ++Index)
+								{
+									if (const TSharedPtr<SMenuAnchor> Anchor = (*ScopeAnchors)[Index].Pin())
+									{
+										Anchor->SetIsOpen(Index == AnchorIndex ? !Anchor->IsOpen() : false);
+									}
+								}
+							}))
+						]
+					];
+				ScopeAnchors->Add(ScopeAnchor);
+			}
 
-							// Ahead of the view rather than at it, unlike the camera: a light sitting on
-							// the camera lights nothing the user can see. Falls back to the stage origin
-							// when there is no viewport bus (i.e. outside Theatre.exe).
-							FVector Location = FVector::ZeroVector;
-							FRotator Rotation = FRotator::ZeroRotator;
-							if (ITheatreViewportService* VS = GetTheatreViewportService())
-							{
-								VS->GetViewTransform(Location, Rotation);
-								Location += Rotation.Vector() * ViewportToolbarStyles::LightSpawnDistanceAhead;
-							}
-
-							UTheatreStatics::AddLightToStage(StageActor, LightType, Location);
-
+			// The scene's default sun, sky dome and sky mesh, back after a delete (adds only what is missing).
+			List->AddSlot()
+				.AutoHeight()
+				.Padding(FMargin(0.f, ViewportToolbarStyles::MenuRowGap * 2.f))
+				[
+					SNew(SSeparator)
+					.Orientation(Orient_Horizontal)
+					.Thickness(1.f)
+					.ColorAndOpacity(FSlateColor(FTheatreAppStyle::Get().GetColor("Theatre.Colours.TextMuted")))
+				];
+			List->AddSlot()
+				.AutoHeight()
+				.Padding(FMargin(0.f, ViewportToolbarStyles::MenuRowGap))
+				[
+					MakeMenuRow(TEXT("Theatre.Icons.Undo"), LOCTEXT("RestoreDefaultLights", "Restore default lights"),
+						FSimpleDelegate::CreateLambda([this]()
+						{
+							TheatreDefaultLightRig::RestoreInEditorScene();
 							if (LightMenuAnchor.IsValid())
 							{
 								LightMenuAnchor->SetIsOpen(false);
 							}
 						}))
-					];
-			}
+				];
 
 			return MakeMenuCard(List, ViewportToolbarStyles::LightMenuWidth);
 		})

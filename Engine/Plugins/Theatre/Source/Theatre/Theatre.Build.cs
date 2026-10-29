@@ -59,6 +59,8 @@ public class Theatre : ModuleRules
 				"LevelEditor",
 				"NavigationSystem", 
 				"USDExporter",
+				"ImageWrapper",   // TheatreSky: the dome's baked gradient EXR (and HDRI images)
+				"ImageCore",      // TheatreSky: FImage for loading HDRI images
 				"TakeRecorder",
 				"CinematicCamera",
 				"GameplayTags",

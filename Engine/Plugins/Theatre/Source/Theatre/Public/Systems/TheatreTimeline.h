@@ -370,6 +370,15 @@ public:
 	 */
 	AActor* PilotLastShotCamera();
 
+	/**
+	 * Re-flatten and re-key every shot's clip from its saved lay + edits, exactly as leaving that shot does
+	 * (add_shot_clip: flatten, cam_<scope> bake, per-shot overrides keyed, manifest regenerated). For shots last left
+	 * before a keying change (light settings, shot moves in master's xform form). Refused inside a shot (its edits may
+	 * be unsaved; leaving it rebuilds its clip anyway). Returns the number of shots rebuilt, or -1 with OutError.
+	 * Console: Theatre.RebuildSceneClips.
+	 */
+	int32 RebuildSceneClips(FString& OutError);
+
 	/** True while the viewport is on a live camera this subsystem put there (cam_<scope> or PilotLastShotCamera's). */
 	bool IsSceneCameraPossessed() const { return PossessedSceneCameraActor.IsValid(); }
 

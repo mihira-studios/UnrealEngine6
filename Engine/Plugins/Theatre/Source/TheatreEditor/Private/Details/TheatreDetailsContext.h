@@ -106,6 +106,9 @@ private:
 
 	/** Rows only change when the common type does, so they are recomputed on that rather than per read. */
 	mutable TArray<const FTheatreDetailProperty*> CachedRows;
+	/** Every row registered for CachedRowType, before Applies; and whether any of them is bDynamicApplies. */
+	mutable TArray<const FTheatreDetailProperty*> CachedAllRows;
+	mutable bool bHasDynamicRows = false;
 	mutable UStruct* CachedRowType = nullptr;
 	mutable bool bRowsCached = false;
 

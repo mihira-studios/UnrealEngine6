@@ -144,6 +144,14 @@ public:
 	void ActivateTakeForPrim(UTheatreTakeBase* Take, const FString& Prim);
 	
 	void SetActiveCameraActor(const FString& CameraPrim);
+
+	/**
+	 * Keep only cameras that exist (Theatre.RepairShotCameras): drops the ShotPrims entries under CamerasScope that are
+	 * not in RealCameras, with their camera takes; adds the RealCameras the shot does not list; and points ActiveCamera
+	 * at PreferredCamera (or the first real camera) when it names none of them. Saves the shot when anything changed.
+	 * @return Whether the shot changed.
+	 */
+	bool RepairCameras(const FString& CamerasScope, const TArray<FString>& RealCameras, const FString& PreferredCamera);
 	const FString& GetActiveCamera() const;
 	ACameraActor* GetActiveCameraActor() const;
 

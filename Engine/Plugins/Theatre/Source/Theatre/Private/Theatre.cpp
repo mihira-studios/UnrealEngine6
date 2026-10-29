@@ -8,6 +8,7 @@
 #include "Blocking/TheatreNavDrive.h"	// spike Part 0a: ADR 32 D4 polyline drive
 #include "Blocking/TheatreNavGroup.h"	// formation baseline: ADR 35 D2 measurement
 #include "TheatreStatics.h"
+#include "TheatreLevelEnvironment.h"
 #include "TheatreRenderChild.h"
 #include "IPythonScriptPlugin.h"
 #include "Interfaces/IPluginManager.h"
@@ -290,6 +291,9 @@ void FTheatreModule::StartupModule()
 	// (Epic's own USD camera translator never calls UCineCameraComponent::RecalcDerivedData()).
 	OnUsdStageActorLoadedHandle = AUsdStageActor::OnActorLoaded.AddRaw(this, &FTheatreModule::HandleUsdStageActorLoaded);
 
+	// No fog, atmosphere or clouds in the level under a Theatre scene (editor start-up level and render child level).
+	TheatreLevelEnvironment::Startup();
+
 	// Theatre does no physics simulation, so the auto-generated per-bone PhysicsAsset that
 	// FUsdSkelSkeletonTranslator builds for every skinned mesh (FPhysicsAssetUtils::CreateFromSkeletalMesh,
 	// USDSkelSkeletonTranslator.cpp) is pure overhead here - it can dominate stage-load time for any
@@ -331,6 +335,8 @@ void FTheatreModule::StartupModule()
 void FTheatreModule::ShutdownModule()
 {
 	TheatreRecomposeHarness::CancelActiveRun();
+
+	TheatreLevelEnvironment::Shutdown();
 
 	AUsdStageActor::OnActorLoaded.Remove(OnUsdStageActorLoadedHandle);
 	OnUsdStageActorLoadedHandle.Reset();

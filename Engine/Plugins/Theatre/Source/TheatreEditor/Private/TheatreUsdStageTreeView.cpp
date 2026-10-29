@@ -5,6 +5,7 @@
 
 #include "FTheatreAppStyle.h"
 #include "TheatreCameraConsoleModule.h"
+#include "TheatreSceneViewLightLock.h"
 #include "TheatreUsdOutlinerViewModels.h"
 #include "TheatreUsdStageVm.h"
 
@@ -174,9 +175,15 @@ namespace TheatreUsdStageTreeViewPrivate
 				// FNodeSnapshot carries the prim's own exact type only (ADR-03, frozen), so this
 				// would NOT catch a schema DERIVED from DistantLight; such a prim falls through
 				// to the point-light icon.
-				return Snapshot->TypeName == TEXT("DistantLight")
-					? Style.GetBrush("Theatre.Icons.DirectionalLight")
-					: Style.GetBrush("Theatre.Icons.PointLight");
+				if (Snapshot->TypeName == TEXT("DistantLight"))
+				{
+					return Style.GetBrush("Theatre.Icons.DirectionalLight");
+				}
+				if (Snapshot->TypeName == TEXT("DomeLight") || Snapshot->TypeName == TEXT("DomeLight_1"))
+				{
+					return Style.GetBrush("Theatre.Icons.DomeLight");
+				}
+				return Style.GetBrush("Theatre.Icons.PointLight");
 			}
 		}
 
@@ -578,6 +585,15 @@ private:
 						{
 							if (const TheatreVm::FNodeSnapshot* Snapshot = Store->FindNode(RowItem->Id))
 							{
+								// Scene view writes to master, and what it shows comes from the clips: a light's
+								// visibility toggled here would be saved yet not show (FTheatreSceneViewLightLock).
+								if (FTheatreSceneViewLightLock::IsSceneView()
+									&& FTheatreSceneViewLightLock::IsLightRigPathOrAncestor(Snapshot->Path))
+								{
+									FTheatreSceneViewLightLock::NotifyBlocked();
+									return FReply::Handled();
+								}
+
 								// A camera belonging to the currently loaded shot is not an
 								// independently-toggleable prim: the Shot Timeline's own eye icon
 								// already ties its visibility to the shot's single "active camera"

@@ -244,12 +244,34 @@ void SCameraConsoleControlStack::SetState(TSharedRef<FCameraConsoleState> InStat
 
 	// Re-sync each toggle's visual state from the (possibly-remembered, if this camera was console'd
 	// before) new State -- see this method's header comment for why SetToggled rather than a rebuild.
-	if (ActionSafeToggle.IsValid()) ActionSafeToggle->SetToggled(State->bActionSafe, /*bBroadcast*/ false);
-	if (TitleSafeToggle.IsValid()) TitleSafeToggle->SetToggled(State->bTitleSafe, /*bBroadcast*/ false);
-	if (LetterboxToggle.IsValid()) LetterboxToggle->SetToggled(State->bLetterbox, /*bBroadcast*/ false);
-	if (AspectFillToggle.IsValid()) AspectFillToggle->SetToggled(State->bAspectRatioFill, /*bBroadcast*/ false);
-	if (FinderHudToggle.IsValid()) FinderHudToggle->SetToggled(State->bFinderHudEnabled, /*bBroadcast*/ false);
+	SyncTogglesFromState();
 	if (LensPill.IsValid()) LensPill->SetState(State.ToSharedRef());
+}
+
+void SCameraConsoleControlStack::Tick(const FGeometry& AllottedGeometry, const double InCurrentTime, const float InDeltaTime)
+{
+	SCompoundWidget::Tick(AllottedGeometry, InCurrentTime, InDeltaTime);
+	SyncTogglesFromState();
+}
+
+void SCameraConsoleControlStack::SyncTogglesFromState()
+{
+	if (!State.IsValid())
+	{
+		return;
+	}
+	auto Sync = [](const TSharedPtr<STheatreIconToggleButton>& Toggle, bool bOn)
+	{
+		if (Toggle.IsValid() && Toggle->IsToggled() != bOn)
+		{
+			Toggle->SetToggled(bOn, /*bBroadcast*/ false);
+		}
+	};
+	Sync(ActionSafeToggle, State->bActionSafe);
+	Sync(TitleSafeToggle, State->bTitleSafe);
+	Sync(LetterboxToggle, State->bLetterbox);
+	Sync(AspectFillToggle, State->bAspectRatioFill);
+	Sync(FinderHudToggle, State->bFinderHudEnabled);
 }
 
 TSharedRef<SWidget> SCameraConsoleControlStack::MakeLeftPill()

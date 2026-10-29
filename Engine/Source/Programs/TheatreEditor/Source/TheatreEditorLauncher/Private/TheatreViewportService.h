@@ -51,6 +51,8 @@ public:
 	virtual void SetGameView(bool bEnable) override;
 	virtual bool IsInGameView() const override;
 	virtual void SetCameraBodiesVisible(bool bVisible) override;
+	virtual void SetHelpersVisible(bool bVisible) override;
+	virtual bool AreHelpersVisible() const override;
 	virtual void FocusViewportOnSelection() override;
 	virtual void RegisterGlobalShortcut(FName Id, FName KeyName, bool bCtrl, bool bShift, bool bAlt,
 		FSimpleDelegate OnPressed) override;

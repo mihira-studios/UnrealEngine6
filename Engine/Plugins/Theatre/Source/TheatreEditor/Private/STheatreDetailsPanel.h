@@ -71,6 +71,11 @@ class THEATREEDITOR_API STheatreDetailsPanel : public SCompoundWidget
 	FText GetChoiceLabel(const FTheatreDetailProperty* Row) const;
 	void  CommitChoice(const FTheatreDetailProperty& Row, int32 Index);
 
+	/** A date, shown as "26 Oct 2026", picked from a calendar that drops down from it. */
+	TSharedRef<SWidget> MakeDateField(const FTheatreDetailProperty& Row);
+	TOptional<FDateTime> GetSharedDate(const FTheatreDetailProperty* Row) const;
+	void  CommitDate(const FTheatreDetailProperty& Row, const FDateTime& Date);
+
 	/** Appends one row, with its group heading if the group just changed. */
 	void AddRowTo(const TSharedRef<SVerticalBox>& Box, const FTheatreDetailProperty& Row, FName& InOutGroup);
 
@@ -94,6 +99,8 @@ class THEATREEDITOR_API STheatreDetailsPanel : public SCompoundWidget
 
 	/** Open only for the duration of a spinner drag. */
 	bool bIsDragging = false;
+	/** USD.HandleNoticesImmediately as it was before a bLiveWhileDragging drag turned it on; unset otherwise. */
+	TOptional<bool> SavedHandleNoticesImmediately;
 
 	TSharedRef<SWidget> MakeCategoryHeader(const FString& Title);
 

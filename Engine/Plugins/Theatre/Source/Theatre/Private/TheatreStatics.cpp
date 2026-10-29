@@ -321,7 +321,7 @@ void UTheatreStatics::AddCameraToStage(const AUsdStageActor* Stage, FVector Loca
 	TheatreExecutePythonCmd(TEXT("add_camera"), Args, TMap<FString, FPythonArg>());
 }
 
-void UTheatreStatics::AddLightToStage(const AUsdStageActor* Stage, const FString& Type, FVector Location)
+void UTheatreStatics::AddLightToStage(const AUsdStageActor* Stage, const FString& Type, FVector Location, bool bShotOnly)
 {
 	// Return if the stage isn't valid
 	if (!Stage)
@@ -344,8 +344,14 @@ void UTheatreStatics::AddLightToStage(const AUsdStageActor* Stage, const FString
 	Args.Add(FPythonArg::From(Type));
 	Args.Add(FPythonArg::From(Location));
 
+	TMap<FString, FPythonArg> KeyArgs;
+	if (bShotOnly)
+	{
+		KeyArgs.Add(TEXT("shot_only"), FPythonArg::From(true));
+	}
+
 	// Execute the python command
-	TheatreExecutePythonCmd(TEXT("add_light"), Args, TMap<FString, FPythonArg>());
+	TheatreExecutePythonCmd(TEXT("add_light"), Args, KeyArgs);
 }
 
 void UTheatreStatics::DeleteSelected(const AUsdStageActor* Stage, TArray<UE::FUsdPrim> SelectedPrims)

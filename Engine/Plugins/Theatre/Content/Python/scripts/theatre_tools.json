@@ -1353,7 +1353,7 @@
     },
     {
       "name": "add_camera",
-      "description": "Create a camera prim on the stage and author intrinsics + transform to\nthe stage's current edit target (master in non-shot, the shot's edits layer in the shot context).\n\nArgs:\n    stage_path:               Stage root .usda.\n    cam_name:                 Name of the camera prim to create (will be made unique if needed).\n    location:                 [x,y,z] UE world-space cm.\n    rotation:                 Gf.Quatf \u2014 UE camera orientation.\n    focal_mm:                 Focal length in mm (default 35).\n    horizontal_aperture_mm:   Sensor width in mm (default 36).\n    vertical_aperture_mm:     Sensor height in mm (default 24).\n    f_stop:                   Aperture f-number; skipped when None.\n    focus_distance_cm:        Focus plane distance in UE cm; skipped when None.\n    clipping_near_cm:         Near clipping plane in UE cm; skipped when None.\n    clipping_far_cm:          Far clipping plane in UE cm; skipped when None.\n    projection:               \"perspective\" or \"orthographic\" (default perspective).",
+      "description": "Create a camera prim in master, with its intrinsics + transform also in master, whatever the edit target is\n(inside a shot they used to land in that shot's edits: every other shot - and scene view, whose clips cannot\ncarry xformOpOrder - then had the camera at the origin with fallback intrinsics). Does NOT save.\n\nArgs:\n    stage_path:               Stage root .usda.\n    cam_name:                 Name of the camera prim to create (will be made unique if needed).\n    location:                 [x,y,z] UE world-space cm.\n    rotation:                 Gf.Quatf \u2014 UE camera orientation.\n    focal_mm:                 Focal length in mm (default 35).\n    horizontal_aperture_mm:   Sensor width in mm (default 36).\n    vertical_aperture_mm:     Sensor height in mm (default 24).\n    f_stop:                   Aperture f-number; skipped when None.\n    focus_distance_cm:        Focus plane distance in UE cm; skipped when None.\n    clipping_near_cm:         Near clipping plane in UE cm; skipped when None.\n    clipping_far_cm:          Far clipping plane in UE cm; skipped when None.\n    projection:               \"perspective\" or \"orthographic\" (default perspective).",
       "parameters": {
         "type": "object",
         "properties": {
@@ -1441,7 +1441,7 @@
     },
     {
       "name": "add_light",
-      "description": "Define UsdLux light prim in master; author intensity + xform to the\nstage's current edit target. Does NOT save.\n\nArgs:\n    stage_path: On-disk path to the Sequence/Shot USD file\n    light_type: Type of light to add (e.g., \"Disk\", \"Rect\", \"Distant\", \"Dome\", \"Sphere\")\n    location:   [x, y, z] location to place the light at",
+      "description": "Define a UsdLux light prim in master, with its base intensity and placement also in master, whatever the edit\ntarget is. Does NOT save.\n\nThe base values must sit beside the def: a light created inside a shot used to get them in that shot's edits,\nso every other shot (and scene view, whose clips cannot carry xformOpOrder) saw an intensity-1 light at the\norigin. Placement is a single xformOp:transform - the form UE's write-back (ForceMatrixXform) gives any light\nmoved or edited later, so a later shot move keys straight into the clip without a form conversion.\n\nshot_only (inside a shot only): the light is hidden in master (visibility = invisible) and shown in the open\nshot (visibility = inherited in its edits layer), so it lights that shot alone. Leaving the shot keys that\nvisibility into the shot's clip, so scene view and renders show it in this shot only; every other shot and Set\nDesign resolve master's invisible. It can be shown in another shot later with the Outliner eye inside that shot.\n\nArgs:\n    stage_path: On-disk path to the Sequence/Shot USD file\n    light_type: Type of light to add (\"Disk\", \"Rect\", \"Distance\", \"Sphere\")\n    location:   [x, y, z] location to place the light at (UE cm)\n    shot_only:  Light only the open shot (raises outside a shot)",
       "parameters": {
         "type": "object",
         "properties": {
@@ -1453,6 +1453,10 @@
           },
           "location": {
             "type": "array"
+          },
+          "shot_only": {
+            "type": "boolean",
+            "default": false
           }
         },
         "required": [
@@ -2232,6 +2236,51 @@
         "required": [
           "stage_path",
           "prim_path"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "primlib"
+    },
+    {
+      "name": "set_time_of_day",
+      "description": "Set the scene's sky to a time of day. Theatre then shows Unreal's sky atmosphere, volumetric clouds and height fog\n(not in the Outliner) and points the rig's sun and sets its intensity for that date, time and place by itself.\nSwitches the sky to \"Time of Day\" (an HDRI or gradient sky is replaced). Writes the stage's edit target: inside a\nshot only that shot changes, in Set Design every shot without its own time of day. Does NOT save.\n\nResolve a described place to coordinates yourself, and words to numbers, for example \"6 am cloudy desert texas\"\n-> hour=6, latitude=31.0, longitude=-104.5 (West Texas desert), utc_offset=-5 (Central Daylight Time in\nsummer and autumn; -6 in winter), clouds=0.6.\nGuide: clouds - clear 0, scattered 0.3, cloudy 0.6, overcast 0.9. Fog, haze, dust and the sun's clear-sky\nintensity are fixed at Unreal's defaults and cannot be set. Use the place's standard-time UTC offset plus 1 in\ndaylight-saving season. Arguments left out keep the scene's current value.\n\nArgs:\n    stage_path:    On-disk path to the Sequence/Shot USD file\n    hour:          Local clock time, hours 0..24 (6.5 = 06:30)\n    latitude:      Degrees, north positive\n    longitude:     Degrees, east positive\n    utc_offset:    The place's clock offset from UTC in hours (e.g. -6 for US Central Standard Time)\n    date:          \"YYYY-MM-DD\"; defaults to the scene's date, or today if it has none\n    clouds:        Cloud cover, 0 clear .. 1 overcast\n    north:         Compass heading of Unreal's +X axis, degrees clockwise from north (0 = +X is north, +Y east)\n\nReturns:\n    {\"dome\": prim path, \"values\": the time of day now set, \"sun_elevation\": degrees above the horizon,\n     \"sun_azimuth\": degrees clockwise from north}",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "hour": {
+            "type": "number"
+          },
+          "latitude": {
+            "type": "number",
+            "default": null
+          },
+          "longitude": {
+            "type": "number",
+            "default": null
+          },
+          "utc_offset": {
+            "type": "number",
+            "default": null
+          },
+          "date": {
+            "type": "string",
+            "default": null
+          },
+          "clouds": {
+            "type": "number",
+            "default": null
+          },
+          "north": {
+            "type": "number",
+            "default": null
+          }
+        },
+        "required": [
+          "stage_path",
+          "hour"
         ],
         "additionalProperties": false
       },
