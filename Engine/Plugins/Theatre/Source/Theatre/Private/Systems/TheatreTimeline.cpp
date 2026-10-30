@@ -2115,6 +2115,13 @@ bool UTheatreTimeline::ApplySceneDraft(FText* OutError)
 	}
 	InvalidateEvaluations();
 	ApplyFrame(CurrentFrame.Value);
+
+	// The playlist rebuild resyncs the stage, which replaces cam_<scope>'s actor: follow the new one.
+	if (SceneModeTimeHandle.IsValid() && UTheatreStatics::IsShotDesignMode() && !PossessedSceneCameraActor.IsValid())
+	{
+		PossessedSceneCameraActor = FindSceneCameraActor();
+		SwitchViewportToActor(PossessedSceneCameraActor.Get());
+	}
 	OnSceneDraftChanged.Broadcast();
 
 	if (Failures.Num() > 0)
