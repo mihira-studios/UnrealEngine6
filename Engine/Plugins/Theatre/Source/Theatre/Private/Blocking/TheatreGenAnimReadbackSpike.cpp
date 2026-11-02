@@ -22,6 +22,8 @@
 // has consumed the answer.
 // =====================================================================================
 
+#include "Blocking/TheatreGenAnimReadbackSpike.h"
+
 #include "Blocking/TheatreGenAnimBakeCommon.h"
 #include "Blocking/TheatreGenAnimCacheWriter.h"
 #include "Blocking/TheatreGenAnimRecordHooks.h"
@@ -67,6 +69,8 @@
 #include "pxr/base/vt/value.h"
 #include "pxr/usd/sdf/layer.h"
 #include "pxr/usd/sdf/path.h"
+#include "pxr/usd/sdf/payload.h"
+#include "pxr/usd/sdf/primSpec.h"
 #include "pxr/usd/sdf/propertySpec.h"
 #include "pxr/usd/usd/attribute.h"
 #include "pxr/usd/usd/prim.h"
@@ -387,8 +391,20 @@ namespace TheatreGenAnimReadbackSpike
 		double FramesPerSecond = 0.0;
 		TArray<FSourceFrame> Frames;
 		TWeakObjectPtr<const USkeletalMesh> RecordedMesh;
+		/** P3: set by OnSample's step-0 retarget gate; FinishRecord and WriteAndActivate refuse while non-empty. */
+		FString CaptureRefusal;
+		/** Driven by another harness through BeginExternalRecord / CommitExternalRecord (not by StartHookedPathRecord). */
+		bool bExternal = false;
+		double EndTimeCode = 0.0;
 	};
 	static FPendingRecord GPending;
+
+	/**
+	 * SP1b HARD RULE (lead, 2026-10-09): the recorded GenAnim baseline (take /world/sc_02/takes/scaler_1/genAnim_9d16accf,
+	 * active payload on this slot's Animation in the sc_02 sh001 lay) must never be deactivated by a spike. Refused by
+	 * name here, and generically below: any slot whose lay Animation spec carries a GenAnim take payload.
+	 */
+	static const TCHAR* GProtectedSlot = TEXT("/world/sc_02/chr/scaler_1");
 
 	static void WriteExpectedCsv(const FPendingRecord& P)
 	{
@@ -412,39 +428,23 @@ namespace TheatreGenAnimReadbackSpike
 		FFileHelper::SaveStringToFile(Csv, *ExpectedPath());
 	}
 
-	static void FinishRecord(bool bOk, int32 OffDtFrames, int32 FramesRecorded)
+	/**
+	 * Everything after the recording: cache, expected.csv, lay backup, state file, D8 activation. Shared by Record's
+	 * FinishRecord and CommitExternalRecord (SP1b). P.Frames / P.RecordedMesh / P.State.NumFrames must be final.
+	 * False = nothing ACTIVE (a cache file may exist - logged). True = ACTIVE: Restore must run.
+	 */
+	static bool WriteAndActivate(FPendingRecord& P)
 	{
-		FPendingRecord& P = GPending;
-		ON_SCOPE_EXIT { P.bActive = false; P.Frames.Empty(); };
-		if (!P.bActive)
+		if (!P.CaptureRefusal.IsEmpty())
 		{
-			return;
-		}
-		if (!bOk)
-		{
-			UE_LOG(LogTheatreReadbackSpike, Error, TEXT("=== ReadbackSpike.Record FAILED: the recording did not complete (%d world frames). Nothing written. ==="), FramesRecorded);
-			return;
-		}
-		// FIXED-STEP + REMAINDER ASSERTIONS (doc 51 D16(11)).
-		if (OffDtFrames != 0)
-		{
-			UE_LOG(LogTheatreReadbackSpike, Error, TEXT("=== REFUSED: %d world frames ran off the fixed dt - not a fixed-step recording. Nothing written. ==="), OffDtFrames);
-			return;
-		}
-		const int32 Remainder = (FramesRecorded - 1) % P.StepsPerFrame;
-		UE_LOG(LogTheatreReadbackSpike, Log, TEXT("  REMAINDER CHECK: %d world steps @ %.0f Hz, every %d-th kept -> %d stage frames, remainder %d, off-dt frames 0."),
-			FramesRecorded, GRecordHz, P.StepsPerFrame, P.Frames.Num(), Remainder);
-		if (Remainder != 0 || P.Frames.Num() != P.State.NumFrames)
-		{
-			UE_LOG(LogTheatreReadbackSpike, Error, TEXT("=== REFUSED: remainder %d / captured %d of %d frames. Nothing written. ==="),
-				Remainder, P.Frames.Num(), P.State.NumFrames);
-			return;
+			UE_LOG(LogTheatreReadbackSpike, Error, TEXT("=== REFUSED: %s. Nothing written. ==="), *P.CaptureRefusal);
+			return false;
 		}
 		if (P.RecordedMesh.Get() != P.Calibration.SourceMesh.Get())
 		{
 			UE_LOG(LogTheatreReadbackSpike, Error, TEXT("=== REFUSED: the proxy rendered %s but calibration used %s. Nothing written. ==="),
 				*GetNameSafe(P.RecordedMesh.Get()), *GetNameSafe(P.Calibration.SourceMesh.Get()));
-			return;
+			return false;
 		}
 
 		AUsdStageActor* StageActor = P.StageActor.Get();
@@ -452,14 +452,14 @@ namespace TheatreGenAnimReadbackSpike
 		if (!StageActor || !Target)
 		{
 			UE_LOG(LogTheatreReadbackSpike, Error, TEXT("=== REFUSED: stage actor / target component went away during the recording. Nothing written. ==="));
-			return;
+			return false;
 		}
 		const FTransform WcNow = Target->GetComponentTransform();
 		if (!WcNow.Equals(P.Calibration.TargetToWorld, 1e-3))
 		{
 			UE_LOG(LogTheatreReadbackSpike, Error, TEXT("=== REFUSED: W_c moved during the recording (%s -> %s). Nothing written. ==="),
 				*Describe(P.Calibration.TargetToWorld), *Describe(WcNow));
-			return;
+			return false;
 		}
 
 		TArray<FString> WriterLog;
@@ -474,7 +474,7 @@ namespace TheatreGenAnimReadbackSpike
 		{
 			UE_LOG(LogTheatreReadbackSpike, Error, TEXT("=== ReadbackSpike.Record FAILED in the cache writer (above). Lay untouched. Remove %s by hand if it was created. ==="),
 				*P.State.CacheDir);
-			return;
+			return false;
 		}
 
 		WriteExpectedCsv(P);
@@ -486,7 +486,7 @@ namespace TheatreGenAnimReadbackSpike
 		{
 			UE_LOG(LogTheatreReadbackSpike, Error, TEXT("=== REFUSED ACTIVATION: lay %s is dirty in memory (%s). Cache written but NOT activated; save/discard the lay, then re-run. ==="),
 				*P.State.LayPath, *Why);
-			return;
+			return false;
 		}
 		TArray<uint8> LayBytes, BackupBytes;
 		P.State.BackupPath = FPaths::Combine(SpikeDir(), TEXT("backup"),
@@ -495,7 +495,7 @@ namespace TheatreGenAnimReadbackSpike
 			|| !FFileHelper::LoadFileToArray(BackupBytes, *P.State.BackupPath) || BackupBytes != LayBytes)
 		{
 			UE_LOG(LogTheatreReadbackSpike, Error, TEXT("=== REFUSED ACTIVATION: could not back up %s byte-for-byte to %s. ==="), *P.State.LayPath, *P.State.BackupPath);
-			return;
+			return false;
 		}
 		UE_LOG(LogTheatreReadbackSpike, Log, TEXT("  lay backed up byte-for-byte (%d bytes; %s) -> %s"), LayBytes.Num(), *Why, *P.State.BackupPath);
 
@@ -503,7 +503,7 @@ namespace TheatreGenAnimReadbackSpike
 		if (!SaveState(P.State))
 		{
 			UE_LOG(LogTheatreReadbackSpike, Error, TEXT("=== REFUSED ACTIVATION: could not write %s (Restore would have nothing to go on). ==="), *StatePath());
-			return;
+			return false;
 		}
 
 		// D8 activation - the same call TheatreAnimTake makes (load_skel_anim_to_layer: remove_payload + add_payload
@@ -534,76 +534,125 @@ namespace TheatreGenAnimReadbackSpike
 			}
 		}
 
-		UE_LOG(LogTheatreReadbackSpike, Log, TEXT("=== ReadbackSpike.Record DONE: %d frames @ %.1f..%.1f cached in %s and ACTIVE on %s. Next: Theatre.GenAnim.ReadbackSpike.Verify ==="),
-			P.State.NumFrames, P.State.StartTimeCode, P.State.StartTimeCode + P.State.NumFrames - 1, *P.State.CachePath, *P.State.LayPath);
+		UE_LOG(LogTheatreReadbackSpike, Log, TEXT("=== ReadbackSpike.Record DONE: %d frames @ %.1f..%.1f cached in %s and ACTIVE on %s. Next: %s ==="),
+			P.State.NumFrames, P.State.StartTimeCode, P.State.StartTimeCode + P.State.NumFrames - 1, *P.State.CachePath, *P.State.LayPath, P.bExternal ? TEXT("the caller's verify + restore") : TEXT("Theatre.GenAnim.ReadbackSpike.Verify"));
+		return true;
 	}
 
-	static void Record(const TArray<FString>& Args)
+	static void FinishRecord(bool bOk, int32 OffDtFrames, int32 FramesRecorded)
 	{
-		if (Args.Num() < 7 || (Args.Num() - 3) % 4 != 0)
+		FPendingRecord& P = GPending;
+		ON_SCOPE_EXIT { P.bActive = false; P.Frames.Empty(); };
+		if (!P.bActive)
 		{
-			UE_LOG(LogTheatreReadbackSpike, Warning,
-				TEXT("Usage: Theatre.GenAnim.ReadbackSpike.Record <slotPrimPath> <cacheOutPath> <seconds> x1 y1 z1 s1 [x2 y2 z2 s2 ...]  "
-					 "(start = the slot's own placement + facing; s_i = cruise cm/s into point i; cache must be <shot>/takes/**/%s/<name>.usda)"),
-				GSpikeFolderName);
 			return;
 		}
+		if (!bOk)
+		{
+			UE_LOG(LogTheatreReadbackSpike, Error, TEXT("=== ReadbackSpike.Record FAILED: the recording did not complete (%d world frames). Nothing written. ==="), FramesRecorded);
+			return;
+		}
+		if (!P.CaptureRefusal.IsEmpty())
+		{
+			// Ahead of the frame-count check, which would otherwise report "captured 1 of N" instead of the reason.
+			UE_LOG(LogTheatreReadbackSpike, Error, TEXT("=== REFUSED: %s. Nothing written. ==="), *P.CaptureRefusal);
+			return;
+		}
+		// FIXED-STEP + REMAINDER ASSERTIONS (doc 51 D16(11)).
+		if (OffDtFrames != 0)
+		{
+			UE_LOG(LogTheatreReadbackSpike, Error, TEXT("=== REFUSED: %d world frames ran off the fixed dt - not a fixed-step recording. Nothing written. ==="), OffDtFrames);
+			return;
+		}
+		const int32 Remainder = (FramesRecorded - 1) % P.StepsPerFrame;
+		UE_LOG(LogTheatreReadbackSpike, Log, TEXT("  REMAINDER CHECK: %d world steps @ %.0f Hz, every %d-th kept -> %d stage frames, remainder %d, off-dt frames 0."),
+			FramesRecorded, GRecordHz, P.StepsPerFrame, P.Frames.Num(), Remainder);
+		if (Remainder != 0 || P.Frames.Num() != P.State.NumFrames)
+		{
+			UE_LOG(LogTheatreReadbackSpike, Error, TEXT("=== REFUSED: remainder %d / captured %d of %d frames. Nothing written. ==="),
+				Remainder, P.Frames.Num(), P.State.NumFrames);
+			return;
+		}
+		WriteAndActivate(P);
+	}
+
+	/**
+	 * Record's guards, binding resolution and calibration - shared with BeginExternalRecord (SP1b). Writes nothing.
+	 * Seconds > 0: Record (frame count fixed up front, path start = the measured slot placement). Seconds <= 0: an
+	 * external recording, NumFrames set at commit. CacheArg empty: <shot>/takes/<slot leaf>/genanim_readback_spike/
+	 * <CacheStem>.usda. Every refusal is logged here; false = refused.
+	 */
+	static bool PrepareRecord(const FString& SlotPath, const FString& CacheArg, const FString& CacheStem, double Seconds, FPendingRecord& OutP,
+		FVector& OutStartFeet, FRotator& OutActorRotator, FRotator& OutMeshRelative, int32& OutNumSteps)
+	{
+		const bool bExternal = Seconds <= 0.0;
 		if (GPending.bActive || TheatreGenAnimBakeSpike::IsRecordActive())
 		{
 			UE_LOG(LogTheatreReadbackSpike, Error, TEXT("A recording is already running (Theatre.GenAnim.RecordSpike.Abort stops it)."));
-			return;
+			return false;
 		}
 		FReadbackState Prior;
 		if (LoadState(Prior) && Prior.bActive)
 		{
 			UE_LOG(LogTheatreReadbackSpike, Error, TEXT("REFUSED: a previous read-back is still ACTIVE on %s - run Theatre.GenAnim.ReadbackSpike.Restore first."), *Prior.LayPath);
-			return;
+			return false;
 		}
 
 		UWorld* World = EditorWorld();
 		AUsdStageActor* StageActor = World ? FindStageActor(World) : nullptr;
 		if (!StageActor)
 		{
-			return;
+			return false;
 		}
 		const UE::FUsdStage& Stage = static_cast<const AUsdStageActor*>(StageActor)->GetUsdStage();
 
 		FReadbackState S;
-		S.SlotPath = Args[0];
-		S.CachePath = NormalizePath(Args[1]);
+		S.SlotPath = SlotPath;
 		S.StageRootPath = NormalizePath(Stage.GetRootLayer().GetRealPath());
-		const double Seconds = FCString::Atod(*Args[2]);
-		if (RefuseSq01(TEXT("slot prim"), S.SlotPath) || RefuseSq01(TEXT("cache path"), S.CachePath) || RefuseSq01(TEXT("stage root"), S.StageRootPath))
+		if (RefuseSq01(TEXT("slot prim"), S.SlotPath) || RefuseSq01(TEXT("stage root"), S.StageRootPath))
 		{
-			return;
+			return false;
+		}
+		if (S.SlotPath.Equals(GProtectedSlot, ESearchCase::IgnoreCase))
+		{
+			UE_LOG(LogTheatreReadbackSpike, Error, TEXT("REFUSED: %s carries the recorded GenAnim baseline take (genAnim_9d16accf) - a read-back activation would remove_payload it. Use another /chr/ slot."),
+				*S.SlotPath);
+			return false;
 		}
 		S.LayPath = ResolveLayPath(Stage);
 		if (S.LayPath.IsEmpty() || RefuseSq01(TEXT("lay layer"), S.LayPath))
 		{
-			return;
-		}
-		if (!SafeForPython(S.LayPath) || !SafeForPython(S.CachePath))
-		{
-			UE_LOG(LogTheatreReadbackSpike, Error, TEXT("REFUSED: a path contains a quote character."));
-			return;
+			return false;
 		}
 
 		// Cache placement: <shot>/takes/**/genanim_readback_spike/<file>.usd[a|c]. Shot dir = lay.parents[3]
 		// (.../{shot}/lay/layout/{ver}/file), the same derivation save_animation / import_camera_animation use.
 		const FString ShotDir = FPaths::GetPath(FPaths::GetPath(FPaths::GetPath(FPaths::GetPath(S.LayPath))));
 		const FString TakesDir = FPaths::Combine(ShotDir, TEXT("takes"));
+		S.CachePath = CacheArg.IsEmpty()
+			? NormalizePath(FPaths::Combine(TakesDir, FPaths::GetCleanFilename(S.SlotPath), GSpikeFolderName, CacheStem + TEXT(".usda")))
+			: NormalizePath(CacheArg);
+		if (RefuseSq01(TEXT("cache path"), S.CachePath))
+		{
+			return false;
+		}
+		if (!SafeForPython(S.LayPath) || !SafeForPython(S.CachePath))
+		{
+			UE_LOG(LogTheatreReadbackSpike, Error, TEXT("REFUSED: a path contains a quote character."));
+			return false;
+		}
 		S.CacheDir = FPaths::GetPath(S.CachePath);
 		const FString Ext = FPaths::GetExtension(S.CachePath).ToLower();
 		if (!FPaths::IsUnderDirectory(S.CachePath, TakesDir) || FPaths::GetCleanFilename(S.CacheDir) != GSpikeFolderName
 			|| !(Ext == TEXT("usda") || Ext == TEXT("usd") || Ext == TEXT("usdc")))
 		{
 			UE_LOG(LogTheatreReadbackSpike, Error, TEXT("REFUSED: cache must be %s/**/%s/<name>.usda (got %s)."), *TakesDir, GSpikeFolderName, *S.CachePath);
-			return;
+			return false;
 		}
 		if (IFileManager::Get().FileExists(*S.CachePath))
 		{
 			UE_LOG(LogTheatreReadbackSpike, Error, TEXT("REFUSED: %s already exists."), *S.CachePath);
-			return;
+			return false;
 		}
 		if (IFileManager::Get().DirectoryExists(*S.CacheDir))
 		{
@@ -612,14 +661,14 @@ namespace TheatreGenAnimReadbackSpike
 			if (Existing.Num() > 0)
 			{
 				UE_LOG(LogTheatreReadbackSpike, Error, TEXT("REFUSED: %s is not empty (%d entries) - Restore deletes this folder, so it must be spike-only."), *S.CacheDir, Existing.Num());
-				return;
+				return false;
 			}
 		}
 		FString Why;
 		if (LayerDirtyAnywhere(S.LayPath, Why))
 		{
 			UE_LOG(LogTheatreReadbackSpike, Error, TEXT("REFUSED: lay %s is dirty in memory (%s). Save or discard it first."), *S.LayPath, *Why);
-			return;
+			return false;
 		}
 
 		// Time: the stage's own start, its tcps, fixed 72 Hz with an exact integer substep count.
@@ -642,7 +691,7 @@ namespace TheatreGenAnimReadbackSpike
 			if (!ShotRoot || !ShotRoot->HasStartTimeCode())
 			{
 				UE_LOG(LogTheatreReadbackSpike, Error, TEXT("REFUSED: shot root %s is missing or authors no startTimeCode - cannot place the cache on the shot's time range."), *ShotRootPath);
-				return;
+				return false;
 			}
 			S.StartTimeCode = ShotRoot->GetStartTimeCode();
 			EndTimeCode = ShotRoot->HasEndTimeCode() ? ShotRoot->GetEndTimeCode() : S.StartTimeCode;
@@ -652,39 +701,77 @@ namespace TheatreGenAnimReadbackSpike
 			*ShotRootPath, S.StartTimeCode, EndTimeCode, S.TimeCodesPerSecond, PxrStage->GetStartTimeCode(), PxrStage->GetEndTimeCode());
 		const double StepsPerFrameExact = GRecordHz / S.TimeCodesPerSecond;
 		const int32 StepsPerFrame = FMath::RoundToInt(StepsPerFrameExact);
-		const double FramesExact = Seconds * S.TimeCodesPerSecond;
-		S.NumFrames = FMath::RoundToInt(FramesExact);
-		if (StepsPerFrame < 1 || !FMath::IsNearlyEqual(StepsPerFrameExact, double(StepsPerFrame), 1e-9)
-			|| !FMath::IsNearlyEqual(FramesExact, double(S.NumFrames), 1e-6) || S.NumFrames < 2)
+		if (bExternal)
 		{
-			UE_LOG(LogTheatreReadbackSpike, Error, TEXT("REFUSED: %.0f Hz / %.3f tcps = %.6f substeps, %.4fs x tcps = %.6f frames - both must be integers (>= 2 frames)."),
-				GRecordHz, S.TimeCodesPerSecond, StepsPerFrameExact, Seconds, FramesExact);
-			return;
+			if (StepsPerFrame < 1 || !FMath::IsNearlyEqual(StepsPerFrameExact, double(StepsPerFrame), 1e-9))
+			{
+				UE_LOG(LogTheatreReadbackSpike, Error, TEXT("REFUSED: %.0f Hz / %.3f tcps = %.6f substeps - must be an integer."), GRecordHz, S.TimeCodesPerSecond, StepsPerFrameExact);
+				return false;
+			}
+			S.NumFrames = 0; // set by CommitExternalRecord from the frames the caller captured
+			OutNumSteps = 0;
+			UE_LOG(LogTheatreReadbackSpike, Log, TEXT("=== ReadbackSpike EXTERNAL record: %s on %s; stage frames from %.1f (shot range %.1f..%.1f), one every %d world steps @ %.0f Hz ==="),
+				*S.SlotPath, *S.StageRootPath, S.StartTimeCode, S.StartTimeCode, EndTimeCode, StepsPerFrame, GRecordHz);
 		}
-		const int32 NumSteps = StepsPerFrame * (S.NumFrames - 1) + 1; // sample steps 0, k, 2k, ... k(N-1)
-		UE_LOG(LogTheatreReadbackSpike, Log, TEXT("=== ReadbackSpike.Record: %s on %s; %d stage frames %.1f..%.1f (shot range %.1f..%.1f), %d world steps @ %.0f Hz, keep every %d-th ==="),
-			*S.SlotPath, *S.StageRootPath, S.NumFrames, S.StartTimeCode, S.StartTimeCode + S.NumFrames - 1, S.StartTimeCode, EndTimeCode,
-			NumSteps, GRecordHz, StepsPerFrame);
-		if (S.StartTimeCode + S.NumFrames - 1 > EndTimeCode)
+		else
 		{
-			UE_LOG(LogTheatreReadbackSpike, Warning, TEXT("  %d frame(s) run past the stage endTimeCode %.1f. Verify reaches them by setting the stage actor's time directly; "
-				"the Theatre timeline / level sequence will NOT play them. Kept on purpose so a >=20 m walk fits."),
-				FMath::RoundToInt(S.StartTimeCode + S.NumFrames - 1 - EndTimeCode), EndTimeCode);
+			const double FramesExact = Seconds * S.TimeCodesPerSecond;
+			S.NumFrames = FMath::RoundToInt(FramesExact);
+			if (StepsPerFrame < 1 || !FMath::IsNearlyEqual(StepsPerFrameExact, double(StepsPerFrame), 1e-9)
+				|| !FMath::IsNearlyEqual(FramesExact, double(S.NumFrames), 1e-6) || S.NumFrames < 2)
+			{
+				UE_LOG(LogTheatreReadbackSpike, Error, TEXT("REFUSED: %.0f Hz / %.3f tcps = %.6f substeps, %.4fs x tcps = %.6f frames - both must be integers (>= 2 frames)."),
+					GRecordHz, S.TimeCodesPerSecond, StepsPerFrameExact, Seconds, FramesExact);
+				return false;
+			}
+			OutNumSteps = StepsPerFrame * (S.NumFrames - 1) + 1; // sample steps 0, k, 2k, ... k(N-1)
+			UE_LOG(LogTheatreReadbackSpike, Log, TEXT("=== ReadbackSpike.Record: %s on %s; %d stage frames %.1f..%.1f (shot range %.1f..%.1f), %d world steps @ %.0f Hz, keep every %d-th ==="),
+				*S.SlotPath, *S.StageRootPath, S.NumFrames, S.StartTimeCode, S.StartTimeCode + S.NumFrames - 1, S.StartTimeCode, EndTimeCode,
+				OutNumSteps, GRecordHz, StepsPerFrame);
+			if (S.StartTimeCode + S.NumFrames - 1 > EndTimeCode)
+			{
+				UE_LOG(LogTheatreReadbackSpike, Warning, TEXT("  %d frame(s) run past the stage endTimeCode %.1f. Verify reaches them by setting the stage actor's time directly; "
+					"the Theatre timeline / level sequence will NOT play them. Kept on purpose so a >=20 m walk fits."),
+					FMath::RoundToInt(S.StartTimeCode + S.NumFrames - 1 - EndTimeCode), EndTimeCode);
+			}
 		}
 
 		FBindingInfo Binding;
 		TArray<FString> WriterLog;
 		if (!ValidateBinding(Stage, S.SlotPath, Binding, WriterLog))
 		{
-			return;
+			return false;
 		}
 		S.SkeletonPath = Binding.SkeletonPath;
 		S.AnimationPath = Binding.AnimationPath;
+
+		// The generic half of the SP1b hard rule: never activate over a GenAnim take's payload on this slot's Animation in
+		// the lay. load_skel_anim_to_layer's remove_payload would drop it (Restore puts the bytes back, but the rule is
+		// that the take is not touched at all).
+		{
+			FScopedUsdAllocs UsdAllocs;
+			const pxr::SdfLayerRefPtr Lay = pxr::SdfLayer::FindOrOpen(std::string(TCHAR_TO_UTF8(*ToFwd(S.LayPath))));
+			const pxr::SdfPrimSpecHandle Spec = Lay ? Lay->GetPrimAtPath(pxr::SdfPath(TCHAR_TO_UTF8(*S.AnimationPath))) : pxr::SdfPrimSpecHandle();
+			if (Spec)
+			{
+				for (const pxr::SdfPayload& Payload : Spec->GetPayloadList().GetAppliedItems())
+				{
+					const FString Asset = UTF8_TO_TCHAR(Payload.GetAssetPath().c_str());
+					if (Asset.Contains(TEXT("genanim"), ESearchCase::IgnoreCase))
+					{
+						UE_LOG(LogTheatreReadbackSpike, Error, TEXT("REFUSED: %s in %s carries a GenAnim take payload (%s) - a read-back activation would remove_payload it. Use a slot without a GenAnim take."),
+							*S.AnimationPath, *S.LayPath, *Asset);
+						return false;
+					}
+				}
+			}
+		}
+
 		USkeletalMeshComponent* Target = Cast<USkeletalMeshComponent>(StageActor->GetGeneratedComponent(Binding.SkeletonPath));
 		if (!Target || !Target->GetSkeletalMeshAsset())
 		{
 			UE_LOG(LogTheatreReadbackSpike, Error, TEXT("REFUSED: the stage actor generated no USkeletalMeshComponent (with a mesh) for %s."), *Binding.SkeletonPath);
-			return;
+			return false;
 		}
 
 		UClass* ProxyClass = UTheatreStageSettings::Get().SimulationProxyClass.Get();
@@ -693,22 +780,25 @@ namespace TheatreGenAnimReadbackSpike
 			ProxyClass = ATheatreCharacterProxy::StaticClass();
 		}
 		const ATheatreCharacterProxy* Cdo = ProxyClass->GetDefaultObject<ATheatreCharacterProxy>();
-		const USkeletalMeshComponent* CdoMesh = Cdo ? Cdo->GetSkeletalMesh() : nullptr;
-		USkeletalMesh* SourceMesh = UTheatreStageSettings::Get().SimulationSkeletalMesh.LoadSynchronous();
-		if (!SourceMesh && CdoMesh)
-		{
-			SourceMesh = CdoMesh->GetSkeletalMeshAsset(); // MakeCharacter(null) keeps the Blueprint's asset
-		}
+		// SIM: its relative rotation (the -90 rig yaw) is what the start facing removes below (77b row 10).
+		const USkeletalMeshComponent* CdoMesh = Cdo ? Cdo->GetSimMesh() : nullptr;
+		// P3 (77b row 16): the calibration source is the CAPTURE mesh's asset - the visible mesh's SCS template on a dual
+		// class; the pre-P3 resolution on a single one. Shared with the baker so rows 16/18/19 move together.
+		const TheatreGenAnimBakeCommon::FCaptureSource CaptureSource = TheatreGenAnimBakeCommon::ResolveCaptureSource(ProxyClass);
+		const USkeletalMesh* SourceMesh = CaptureSource.Mesh;
 		if (!SourceMesh || !CdoMesh)
 		{
-			UE_LOG(LogTheatreReadbackSpike, Error, TEXT("REFUSED: cannot determine the proxy's skeletal mesh (settings SimulationSkeletalMesh / %s CDO)."), *ProxyClass->GetName());
-			return;
+			UE_LOG(LogTheatreReadbackSpike, Error, TEXT("REFUSED: cannot determine the proxy's capture / sim mesh (%s: %s; %s CDO)."),
+				*CaptureSource.Origin, *GetPathNameSafe(SourceMesh), *ProxyClass->GetName());
+			return false;
 		}
+		UE_LOG(LogTheatreReadbackSpike, Log, TEXT("  calibration source: %s from %s (%s)"), *GetPathNameSafe(SourceMesh), *CaptureSource.Origin,
+			CaptureSource.bDualRig ? TEXT("dual") : TEXT("single"));
 
 		FCalibration Cal;
 		if (!Calibrate(*Target, *SourceMesh, Stage, Binding.SkeletonPath, Cal, WriterLog))
 		{
-			return;
+			return false;
 		}
 		S.TargetToWorld = Cal.TargetToWorld;
 		S.TargetRootBone = Cal.TargetBoneNames[0].ToString();
@@ -716,8 +806,48 @@ namespace TheatreGenAnimReadbackSpike
 		// Start = the slot placement and facing MEASURED by Calibrate (proxy rest on USD rest), not typed in.
 		// The actor carries the mesh at a fixed relative rotation (C++ default yaw -90), so the actor yaw is the mesh
 		// yaw with that relative rotation removed: Mesh = Rel * Actor  =>  Actor = Rel^-1 * Mesh (UE order).
-		const FRotator ActorRotator = (FTransform(CdoMesh->GetRelativeRotation()).Inverse() * FTransform(Cal.StartMeshToWorld.GetRotation())).Rotator();
-		const FVector StartFeet = Cal.StartMeshToWorld.GetLocation();
+		OutMeshRelative = CdoMesh->GetRelativeRotation();
+		OutActorRotator = (FTransform(OutMeshRelative).Inverse() * FTransform(Cal.StartMeshToWorld.GetRotation())).Rotator();
+		OutStartFeet = Cal.StartMeshToWorld.GetLocation();
+
+		OutP = FPendingRecord();
+		OutP.State = S;
+		OutP.Binding = Binding;
+		OutP.Calibration = Cal;
+		OutP.StageActor = StageActor;
+		OutP.Target = Target;
+		OutP.StepsPerFrame = StepsPerFrame;
+		OutP.FramesPerSecond = PxrStage->GetFramesPerSecond();
+		OutP.EndTimeCode = EndTimeCode;
+		OutP.bExternal = bExternal;
+		return true;
+	}
+
+	static void Record(const TArray<FString>& Args)
+	{
+		if (Args.Num() < 7 || (Args.Num() - 3) % 4 != 0)
+		{
+			UE_LOG(LogTheatreReadbackSpike, Warning,
+				TEXT("Usage: Theatre.GenAnim.ReadbackSpike.Record <slotPrimPath> <cacheOutPath> <seconds> x1 y1 z1 s1 [x2 y2 z2 s2 ...]  "
+					 "(start = the slot's own placement + facing; s_i = cruise cm/s into point i; cache must be <shot>/takes/**/%s/<name>.usda)"),
+				GSpikeFolderName);
+			return;
+		}
+		const double Seconds = FCString::Atod(*Args[2]);
+		if (Seconds <= 0.0 || Args[1].IsEmpty())
+		{
+			UE_LOG(LogTheatreReadbackSpike, Error, TEXT("REFUSED: <seconds> must be > 0 and <cacheOutPath> given."));
+			return;
+		}
+		FPendingRecord P;
+		FVector StartFeet = FVector::ZeroVector;
+		FRotator ActorRotator = FRotator::ZeroRotator;
+		FRotator MeshRelative = FRotator::ZeroRotator;
+		int32 NumSteps = 0;
+		if (!PrepareRecord(Args[0], Args[1], FString(), Seconds, P, StartFeet, ActorRotator, MeshRelative, NumSteps))
+		{
+			return;
+		}
 
 		TheatreGenAnimBakeSpike::FHookedPathRecordParams RecordParams;
 		RecordParams.Authored.Add(StartFeet);
@@ -730,7 +860,7 @@ namespace TheatreGenAnimReadbackSpike
 		const FVector FirstLeg = (RecordParams.Authored[1] - StartFeet).GetSafeNormal2D();
 		const double LegVsFacingDeg = FMath::RadiansToDegrees(FMath::Acos(FMath::Clamp(FirstLeg | ActorRotator.Vector().GetSafeNormal2D(), -1.0, 1.0)));
 		UE_LOG(LogTheatreReadbackSpike, Log, TEXT("  start feet %s, actor yaw %.3f deg (mesh relative %s); first leg is %.2f deg off the facing%s."),
-			*StartFeet.ToString(), ActorRotator.Yaw, *CdoMesh->GetRelativeRotation().ToString(), LegVsFacingDeg,
+			*StartFeet.ToString(), ActorRotator.Yaw, *MeshRelative.ToString(), LegVsFacingDeg,
 			LegVsFacingDeg > 5.0 ? TEXT("  <-- the proxy starts turning on the spot") : TEXT(""));
 		RecordParams.Hz = GRecordHz;
 		RecordParams.NumSteps = NumSteps;
@@ -740,20 +870,34 @@ namespace TheatreGenAnimReadbackSpike
 		RecordParams.OnSpawned = [](ATheatreCharacterProxy* Actor)
 		{
 			// LOD 0 for the whole run: at LOD > 0 bones outside the LOD's required set are not evaluated.
-			if (USkeletalMeshComponent* Skel = Actor ? Actor->GetSkeletalMesh() : nullptr)
+			if (USkeletalMeshComponent* Skel = Actor ? Actor->GetSimMesh() : nullptr)
 			{
 				Skel->SetForcedLOD(1);
+			}
+			if (Actor && Actor->HasDualRig())
+			{
+				Actor->GetVisibleMesh()->SetForcedLOD(1); // P3: the captured mesh too (dual only - no extra call on single)
 			}
 		};
 		RecordParams.OnSample = [](ATheatreCharacterProxy* Actor, int32 Step)
 		{
-			USkeletalMeshComponent* Skel = Actor ? Actor->GetSkeletalMesh() : nullptr;
-			if (!GPending.bActive || !Skel)
+			// P3 (77b row 18): capture the VISIBLE mesh (== SkelComp on a single-mesh proxy).
+			USkeletalMeshComponent* Skel = Actor ? Actor->GetVisibleMesh() : nullptr;
+			if (!GPending.bActive || !Skel || !GPending.CaptureRefusal.IsEmpty())
 			{
 				return;
 			}
 			if (Step == 0)
 			{
+				UE_LOG(LogTheatreReadbackSpike, Log, TEXT("  %s"), *TheatreGenAnimBakeCommon::DescribeCaptureMesh(*Actor));
+				// P3 hard gate: a dual rig whose visible mesh is not retargeting is in its reference pose. No-op (true, no
+				// line) on a single-mesh proxy. Refused in FinishRecord (and WriteAndActivate); no further frames are taken.
+				if (!Actor->ProbeVisibleRetarget(TEXT("read-back step 0")) && Actor->HasDualRig())
+				{
+					GPending.CaptureRefusal = FString::Printf(TEXT("the visible mesh %s is NOT RETARGETING at step 0 (RIG STEP0 warning above) - its capture would be a reference pose"), *Skel->GetName());
+					UE_LOG(LogTheatreReadbackSpike, Error, TEXT("=== REFUSING: %s. Nothing will be written. ==="), *GPending.CaptureRefusal);
+					return;
+				}
 				GPending.RecordedMesh = Skel->GetSkeletalMeshAsset();
 				const FTransform& Want = GPending.Calibration.StartMeshToWorld;
 				const FTransform Got = Skel->GetComponentTransform();
@@ -770,20 +914,89 @@ namespace TheatreGenAnimReadbackSpike
 		};
 		RecordParams.OnComplete = &FinishRecord;
 
-		GPending = FPendingRecord();
+		const int32 NumFrames = P.State.NumFrames;
+		GPending = MoveTemp(P);
 		GPending.bActive = true;
-		GPending.State = S;
-		GPending.Binding = Binding;
-		GPending.Calibration = Cal;
-		GPending.StageActor = StageActor;
-		GPending.Target = Target;
-		GPending.StepsPerFrame = StepsPerFrame;
-		GPending.FramesPerSecond = PxrStage->GetFramesPerSecond();
-		GPending.Frames.Reserve(S.NumFrames);
+		GPending.Frames.Reserve(NumFrames);
 
 		if (!TheatreGenAnimBakeSpike::StartHookedPathRecord(MoveTemp(RecordParams)))
 		{
 			GPending.bActive = false;
+		}
+	}
+
+	// ---------------------------------------------------------------------------------------------------------------
+	// EXTERNAL RECORD (SP1b, doc 71 S1-P7): another fixed-step harness records its own run; this file writes + activates.
+	// ---------------------------------------------------------------------------------------------------------------
+
+	bool BeginExternalRecord(const FString& SlotPath, const FString& CachePath, const FString& CacheStem, FString& OutError)
+	{
+		FPendingRecord P;
+		FVector StartFeet = FVector::ZeroVector;
+		FRotator ActorRotator = FRotator::ZeroRotator;
+		FRotator MeshRelative = FRotator::ZeroRotator;
+		int32 NumSteps = 0;
+		if (!PrepareRecord(SlotPath, CachePath, CacheStem, /*Seconds=*/0.0, P, StartFeet, ActorRotator, MeshRelative, NumSteps))
+		{
+			OutError = TEXT("ReadbackSpike refused the external record (reason logged under LogTheatreReadbackSpike above)");
+			return false;
+		}
+		GPending = MoveTemp(P);
+		GPending.bActive = true;
+		UE_LOG(LogTheatreReadbackSpike, Log, TEXT("  external record READY: slot %s, cache %s, lay %s, one stage frame per %d steps from %.1f; the calibrated slot placement is %s yaw %.3f (an external run need not start there - the cache carries W_c^-1)."),
+			*GPending.State.SlotPath, *GPending.State.CachePath, *GPending.State.LayPath, GPending.StepsPerFrame, GPending.State.StartTimeCode,
+			*StartFeet.ToString(), ActorRotator.Yaw);
+		return true;
+	}
+
+	bool IsExternalRecordPending()
+	{
+		return GPending.bActive && GPending.bExternal;
+	}
+
+	int32 GetExternalStepsPerFrame()
+	{
+		return IsExternalRecordPending() ? GPending.StepsPerFrame : 0;
+	}
+
+	bool CommitExternalRecord(TArray<FSourceFrame>&& Frames, const USkeletalMesh* RecordedMesh, FString& OutError)
+	{
+		FPendingRecord& P = GPending;
+		if (!IsExternalRecordPending())
+		{
+			OutError = TEXT("no external record pending");
+			return false;
+		}
+		ON_SCOPE_EXIT { P.bActive = false; P.bExternal = false; P.Frames.Empty(); };
+		if (Frames.Num() < 2)
+		{
+			OutError = FString::Printf(TEXT("%d frame(s) captured (need >= 2). Nothing written."), Frames.Num());
+			return false;
+		}
+		P.Frames = MoveTemp(Frames);
+		P.RecordedMesh = RecordedMesh;
+		P.State.NumFrames = P.Frames.Num();
+		UE_LOG(LogTheatreReadbackSpike, Log, TEXT("=== ReadbackSpike EXTERNAL commit: %d stage frames %.1f..%.1f (shot range %.1f..%.1f) on %s ==="),
+			P.State.NumFrames, P.State.StartTimeCode, P.State.StartTimeCode + P.State.NumFrames - 1, P.State.StartTimeCode, P.EndTimeCode, *P.State.SlotPath);
+		if (P.State.StartTimeCode + P.State.NumFrames - 1 > P.EndTimeCode)
+		{
+			UE_LOG(LogTheatreReadbackSpike, Warning, TEXT("  %d frame(s) run past the stage endTimeCode %.1f. The verify reaches them by setting the stage actor's time directly; "
+				"the Theatre timeline / level sequence will NOT play them."), FMath::RoundToInt(P.State.StartTimeCode + P.State.NumFrames - 1 - P.EndTimeCode), P.EndTimeCode);
+		}
+		if (!WriteAndActivate(P))
+		{
+			OutError = TEXT("write / activation refused (reason logged under LogTheatreReadbackSpike above); nothing is ACTIVE");
+			return false;
+		}
+		return true;
+	}
+
+	void AbandonExternalRecord()
+	{
+		if (IsExternalRecordPending())
+		{
+			GPending = FPendingRecord();
+			UE_LOG(LogTheatreReadbackSpike, Log, TEXT("  external record abandoned - nothing written."));
 		}
 	}
 
@@ -857,37 +1070,39 @@ namespace TheatreGenAnimReadbackSpike
 		return V.Bones.Num() > 0;
 	}
 
-	static void Verify(const TArray<FString>& Args)
+	EVerifyStart TryStartActiveVerify(int32 FrameStep, bool bLoud, TFunction<void(const TheatreGenAnimBakeCommon::FReadbackVerifyResult&)> OnDone,
+		FString& OutError)
 	{
 		if (TheatreGenAnimBakeCommon::IsReadbackVerifyActive())
 		{
-			UE_LOG(LogTheatreReadbackSpike, Warning, TEXT("Verify already running."));
-			return;
+			OutError = TEXT("Verify already running.");
+			return EVerifyStart::Failed;
 		}
-		const int32 FrameStep = Args.Num() > 0 ? FMath::Max(1, FCString::Atoi(*Args[0])) : 1;
 		FReadbackState State;
 		if (!LoadState(State) || !State.bActive)
 		{
-			UE_LOG(LogTheatreReadbackSpike, Error, TEXT("No ACTIVE read-back (%s). Run ReadbackSpike.Record first."), *StatePath());
-			return;
+			OutError = FString::Printf(TEXT("No ACTIVE read-back (%s). Run ReadbackSpike.Record first."), *StatePath());
+			return EVerifyStart::Failed;
 		}
 		TheatreGenAnimBakeCommon::FReadbackVerifySetup V;
 		if (!LoadExpected(State, V))
 		{
-			UE_LOG(LogTheatreReadbackSpike, Error, TEXT("Could not parse %s for %d frames."), *ExpectedPath(), State.NumFrames);
-			return;
+			OutError = FString::Printf(TEXT("Could not parse %s for %d frames."), *ExpectedPath(), State.NumFrames);
+			return EVerifyStart::Failed;
 		}
 		UWorld* World = EditorWorld();
 		AUsdStageActor* StageActor = World ? FindStageActor(World) : nullptr;
 		if (!StageActor)
 		{
-			return;
+			OutError = TEXT("no single stage actor with an open stage (logged above)");
+			return EVerifyStart::Failed;
 		}
 		USkeletalMeshComponent* Target = Cast<USkeletalMeshComponent>(StageActor->GetGeneratedComponent(State.SkeletonPath));
 		if (!Target)
 		{
-			UE_LOG(LogTheatreReadbackSpike, Error, TEXT("No generated USkeletalMeshComponent for %s."), *State.SkeletonPath);
-			return;
+			// The stage actor may be re-generating the character after the activation resync.
+			OutError = FString::Printf(TEXT("No generated USkeletalMeshComponent for %s."), *State.SkeletonPath);
+			return bLoud ? EVerifyStart::Failed : EVerifyStart::NotReady;
 		}
 
 		V.Label = TEXT("ReadbackSpike.Verify");
@@ -901,22 +1116,42 @@ namespace TheatreGenAnimReadbackSpike
 		V.NumFrames = State.NumFrames;
 		V.TargetToWorld = State.TargetToWorld;
 		V.TargetRootBone = State.TargetRootBone;
-		V.FrameStep = FrameStep;
+		V.FrameStep = FMath::Max(1, FrameStep);
 
 		const TheatreGenAnimBakeCommon::FLogSink Log = &SpikeSay;
-		if (!TheatreGenAnimBakeCommon::CheckReadbackPreconditions(V, &Log))
+		if (!TheatreGenAnimBakeCommon::CheckReadbackPreconditions(V, bLoud ? &Log : nullptr))
 		{
-			return;
+			OutError = TEXT("read-back preconditions not met (the stage actor does not compose the cache)");
+			return bLoud ? EVerifyStart::Failed : EVerifyStart::NotReady;
 		}
-		// The summary (=== READBACK PASS/FAIL ... ===) is logged by the shared verify itself; nothing to add here.
-		TheatreGenAnimBakeCommon::StartReadbackVerify(MoveTemp(V), Log, [](const TheatreGenAnimBakeCommon::FReadbackVerifyResult&) {});
+		if (!bLoud)
+		{
+			TheatreGenAnimBakeCommon::CheckReadbackPreconditions(V, &Log); // the same precondition lines the OW4 run printed
+		}
+		// The summary (=== READBACK PASS/FAIL ... ===) is logged by the shared verify itself.
+		if (!TheatreGenAnimBakeCommon::StartReadbackVerify(MoveTemp(V), Log, MoveTemp(OnDone)))
+		{
+			OutError = TEXT("StartReadbackVerify refused (logged above)");
+			return EVerifyStart::Failed;
+		}
+		return EVerifyStart::Started;
+	}
+
+	static void Verify(const TArray<FString>& Args)
+	{
+		const int32 FrameStep = Args.Num() > 0 ? FMath::Max(1, FCString::Atoi(*Args[0])) : 1;
+		FString Error;
+		if (TryStartActiveVerify(FrameStep, /*bLoud=*/true, [](const TheatreGenAnimBakeCommon::FReadbackVerifyResult&) {}, Error) != EVerifyStart::Started)
+		{
+			UE_LOG(LogTheatreReadbackSpike, Error, TEXT("%s"), *Error);
+		}
 	}
 
 	// ---------------------------------------------------------------------------------------------------------------
 	// RESTORE
 	// ---------------------------------------------------------------------------------------------------------------
 
-	static void Restore(const TArray<FString>& /*Args*/)
+	bool RestoreActive()
 	{
 		if (TheatreGenAnimBakeCommon::IsReadbackVerifyActive())
 		{
@@ -926,13 +1161,13 @@ namespace TheatreGenAnimReadbackSpike
 		if (!LoadState(S) || !S.bActive)
 		{
 			UE_LOG(LogTheatreReadbackSpike, Warning, TEXT("Nothing to restore (%s missing or inactive)."), *StatePath());
-			return;
+			return true;
 		}
 		if (TouchesSq01(S.LayPath) || TouchesSq01(S.CacheDir) || FPaths::GetCleanFilename(S.CacheDir) != GSpikeFolderName)
 		{
 			UE_LOG(LogTheatreReadbackSpike, Error, TEXT("REFUSED: state file names %s / %s - not a spike location. Edit nothing; inspect %s by hand."),
 				*S.LayPath, *S.CacheDir, *StatePath());
-			return;
+			return false;
 		}
 
 		// 1. Discard any unsaved (probe) edits on the cache layer, in both registries, while its file still exists.
@@ -949,7 +1184,7 @@ namespace TheatreGenAnimReadbackSpike
 		if (!FFileHelper::LoadFileToArray(Backup, *S.BackupPath))
 		{
 			UE_LOG(LogTheatreReadbackSpike, Error, TEXT("=== RESTORE FAILED: backup %s unreadable. Lay left as-is. ==="), *S.BackupPath);
-			return;
+			return false;
 		}
 		FFileHelper::LoadFileToArray(Now, *S.LayPath);
 		if (Now == Backup)
@@ -963,14 +1198,14 @@ namespace TheatreGenAnimReadbackSpike
 			{
 				UE_LOG(LogTheatreReadbackSpike, Error, TEXT("=== RESTORE HALTED: the lay differs from the backup AND has unsaved edits in memory (%s) - "
 					"someone edited it during the spike; restoring bytes would discard that. Backup: %s ==="), *Why, *S.BackupPath);
-				return;
+				return false;
 			}
 			UE_LOG(LogTheatreReadbackSpike, Log, TEXT("  lay differs from the backup after deactivation (%d vs %d bytes, e.g. the over-hierarchy build_prim_hierarchy_over added) - restoring the backup bytes."),
 				Now.Num(), Backup.Num());
 			if (!FFileHelper::SaveArrayToFile(Backup, *S.LayPath))
 			{
 				UE_LOG(LogTheatreReadbackSpike, Error, TEXT("=== RESTORE FAILED: could not write %s. Backup: %s ==="), *S.LayPath, *S.BackupPath);
-				return;
+				return false;
 			}
 			CppReloadIfLoaded(S.LayPath, CppWhat);
 			const FString PyWhat = PyReloadIfLoaded(S.LayPath);
@@ -980,7 +1215,7 @@ namespace TheatreGenAnimReadbackSpike
 			if (Now != Backup)
 			{
 				UE_LOG(LogTheatreReadbackSpike, Error, TEXT("=== RESTORE FAILED: lay still differs from %s. ==="), *S.BackupPath);
-				return;
+				return false;
 			}
 		}
 
@@ -990,6 +1225,18 @@ namespace TheatreGenAnimReadbackSpike
 		SaveState(S);
 		UE_LOG(LogTheatreReadbackSpike, Log, TEXT("=== ReadbackSpike.Restore DONE: lay byte-identical to backup, spike folder %s %s. ==="),
 			*S.CacheDir, bDeleted ? TEXT("deleted") : TEXT("NOT deleted (delete by hand)"));
+		return true;
+	}
+
+	static void Restore(const TArray<FString>& /*Args*/)
+	{
+		RestoreActive();
+	}
+
+	bool IsReadbackActive()
+	{
+		FReadbackState S;
+		return LoadState(S) && S.bActive;
 	}
 
 	// ---------------------------------------------------------------------------------------------------------------
@@ -1181,6 +1428,32 @@ namespace TheatreGenAnimReadbackSpike
 	static FAutoConsoleCommand GProbeDisarmCmd(TEXT("Theatre.GenAnim.RegistryProbe.Disarm"),
 		TEXT("SPIKE (doc 53 4.4(ii)). Stop the registry probe."),
 		FConsoleCommandWithArgsDelegate::CreateStatic(&ProbeDisarm));
+}
+
+#else // USE_USD_SDK && WITH_EDITOR
+
+namespace TheatreGenAnimReadbackSpike
+{
+	bool BeginExternalRecord(const FString&, const FString&, const FString&, FString& OutError)
+	{
+		OutError = TEXT("the read-back spike needs USE_USD_SDK && WITH_EDITOR");
+		return false;
+	}
+	bool IsExternalRecordPending() { return false; }
+	int32 GetExternalStepsPerFrame() { return 0; }
+	bool CommitExternalRecord(TArray<TheatreGenAnim::FSourceFrame>&&, const USkeletalMesh*, FString& OutError)
+	{
+		OutError = TEXT("the read-back spike needs USE_USD_SDK && WITH_EDITOR");
+		return false;
+	}
+	void AbandonExternalRecord() {}
+	EVerifyStart TryStartActiveVerify(int32, bool, TFunction<void(const TheatreGenAnimBakeCommon::FReadbackVerifyResult&)>, FString& OutError)
+	{
+		OutError = TEXT("the read-back spike needs USE_USD_SDK && WITH_EDITOR");
+		return EVerifyStart::Failed;
+	}
+	bool RestoreActive() { return true; }
+	bool IsReadbackActive() { return false; }
 }
 
 #endif // USE_USD_SDK && WITH_EDITOR

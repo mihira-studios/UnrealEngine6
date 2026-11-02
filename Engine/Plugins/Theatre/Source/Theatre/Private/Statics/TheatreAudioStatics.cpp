@@ -10,8 +10,6 @@
 #include "Data/FoleyDataBank.h"
 #include "Kismet/GameplayStatics.h"
 
-UE_DEFINE_GAMEPLAY_TAG(TAG_FOLEY_Jump, "Foley.Event.Jump")
-UE_DEFINE_GAMEPLAY_TAG(TAG_FOLEY_Land, "Foley.Event.Land")
 
 void UTheatreAudioStatics::PlayFoleyEvent(const FGameplayTag& Event, const FFoleyEventParams& Params)
 {

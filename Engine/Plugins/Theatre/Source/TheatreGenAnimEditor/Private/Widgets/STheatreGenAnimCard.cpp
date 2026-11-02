@@ -529,8 +529,18 @@ TSharedRef<SWidget> STheatreGenAnimCard::BuildSecondaryChips()
 				return (Take && Take->GetGenAnimState() == ETheatreGenAnimTakeState::SolverDrift)
 					? EVisibility::Visible : EVisibility::Collapsed;
 			})
+			.ToolTipText_Lambda([this]()
+			{
+				UTheatreGenAnimTake* Take = GetTake();
+				return Take ? FText::FromString(Take->GetSolverDriftReason()) : FText::GetEmpty();
+			})
 			[
-				MakeChip(LOCTEXT("SolverChanged", "SOLVER CHANGED"), ColourStateAmber, ColourDarkText)
+				// Bake-code drift gets its own words (TheatreGenAnim::CompareSolverFingerprints); a settings change keeps "SOLVER CHANGED".
+				MakeChip(TAttribute<FText>::CreateLambda([this]()
+				{
+					UTheatreGenAnimTake* Take = GetTake();
+					return (Take && Take->IsSolverDriftFromBakeCode()) ? LOCTEXT("BakeCodeChanged", "BAKE CODE CHANGED") : LOCTEXT("SolverChanged", "SOLVER CHANGED");
+				}), ColourStateAmber, ColourDarkText)
 			]
 		]
 

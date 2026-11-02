@@ -101,6 +101,8 @@ void STheatreViewportToolbar::Construct(const FArguments& InArgs)
 	OnToggleLayers = InArgs._OnToggleLayers;
 	OnToggleLog = InArgs._OnToggleLog;
 	IsStageDirty = InArgs._IsStageDirty;
+	OnEnterBlocking = InArgs._OnEnterBlocking;
+	CanEnterBlocking = InArgs._CanEnterBlocking;
 
 	// Once, before any dropdown is built: SButton holds its style by raw pointer, so every row in
 	// both menus points at this one member.
@@ -237,73 +239,23 @@ void STheatreViewportToolbar::Construct(const FArguments& InArgs)
 	// --- Lights -----------------------------------------------------------------------------
 	// Grouped tight against the camera: both create something on the stage at the current view.
 	Add(MakeLightMenuButton(), ViewportToolbarStyles::ToolbarButtonGap);
-
-	// View-state buttons (Matte View, Show proxies, Hide helpers, Hide sky) are hidden from the toolbar for now; set
-	// this to true to bring them back. The features themselves stay (console commands, config preferences).
-	constexpr bool bShowViewStateButtons = false;
-	if (bShowViewStateButtons)
+	// --- Blocking mode ----------------------------------------------------------------------------
+	// The entry point to the Blocking mode shell (Q14: there is no mode switch, only this and Close/Esc). Disabled
+	// rather than hidden while it cannot be entered, so the tooltip can say what it needs.
+	Add(MakeSeparator(), ViewportToolbarStyles::ToolbarSeparatorGap);
 	{
-		Add(MakeSeparator(), ViewportToolbarStyles::ToolbarSeparatorGap);
-
-		// --- Matte View -------------------------------------------------------------------------
-		// Slots drawn in their colour-tag ID colour (ADR 65). A view state, so it lights up like the gizmos.
-		Add(MakeToggleButton(
-				TEXT("Theatre.Icons.Matte"),
-				LOCTEXT("MatteTooltip", "Matte View: show each character, prop and environment in its colour tag"),
-				FSimpleDelegate::CreateStatic(&FTheatreMatteView::Toggle),
-				TAttribute<bool>::CreateStatic(&FTheatreMatteView::IsEnabled)),
-			ViewportToolbarStyles::ToolbarButtonGap);
-
-		// --- Show proxies -----------------------------------------------------------------------
-		// Assets' light stand-in geometry (USD purpose "proxy") instead of their render geometry. Reloads the scene.
-		Add(MakeToggleButton(
-				TEXT("Theatre.Icons.Cube"),
-				LOCTEXT("ProxiesTooltip", "Show proxies: the assets' light stand-in geometry instead of the full meshes (reloads the scene)"),
-				FSimpleDelegate::CreateLambda([]()
-				{
-					FString Message;
-					if (!UTheatreStageRefreshLibrary::SetShowProxies(!UTheatreStageRefreshLibrary::IsShowingProxies(), Message))
-					{
-						FNotificationInfo Info(FText::FromString(Message));
-						Info.ExpireDuration = 4.f;
-						FSlateNotificationManager::Get().AddNotification(Info);
-					}
-				}),
-				TAttribute<bool>::CreateStatic(&UTheatreStageRefreshLibrary::IsShowingProxies)),
-			ViewportToolbarStyles::ToolbarButtonGap);
-
-		// --- Hide helpers -----------------------------------------------------------------------
-		// Light icons, camera bodies and camera frustums off for a clean view; selection outlines and gizmos stay. Lights
-		// up while hidden, like Hide sky. Viewport only.
-		Add(MakeToggleButton(
-				TEXT("Theatre.Icons.Invisible"),
-				LOCTEXT("HideHelpersTooltip", "Hide helpers: light icons, camera bodies and camera frustums (viewport only)"),
-				FSimpleDelegate::CreateLambda([]()
-				{
-					if (ITheatreViewportService* VS = GetTheatreViewportService())
-					{
-						VS->SetHelpersVisible(!VS->AreHelpersVisible());
-					}
-				}),
-				TAttribute<bool>::CreateLambda([]()
-				{
-					const ITheatreViewportService* VS = GetTheatreViewportService();
-					return VS && !VS->AreHelpersVisible();
-				})),
-			ViewportToolbarStyles::ToolbarButtonGap);
-
-		// --- Hide sky ---------------------------------------------------------------------------
-		// Black behind the scene instead of the gradient / HDRI; the sky's light stays. Lights up while hidden, like the
-		// other view states. Viewport only: renders always show the sky.
-		Add(MakeToggleButton(
-				TEXT("Theatre.Icons.DomeLight"),
-				LOCTEXT("HideSkyTooltip", "Hide sky: black behind the scene instead of the gradient or HDRI; the sky still lights the scene (viewport only, renders keep the sky)"),
-				FSimpleDelegate::CreateLambda([]()
-				{
-					UTheatreStageRefreshLibrary::SetShowSky(!UTheatreStageRefreshLibrary::IsShowingSky());
-				}),
-				TAttribute<bool>::CreateLambda([]() { return !UTheatreStageRefreshLibrary::IsShowingSky(); })),
-			ViewportToolbarStyles::ToolbarSeparatorGap);
+		TSharedRef<SWidget> BlockingButton = MakeButton(
+			TEXT("Theatre.Icons.GenAnimation"),
+			LOCTEXT("BlockingTooltip", "choreoGRAPH: direct the shot's cast (needs a shot open in Shot Design)"),
+			FSimpleDelegate::CreateLambda([this]()
+			{
+				OnEnterBlocking.ExecuteIfBound();
+			}));
+		BlockingButton->SetEnabled(TAttribute<bool>::CreateLambda([this]()
+		{
+			return CanEnterBlocking.IsSet() ? CanEnterBlocking.Get() : true;
+		}));
+		Add(BlockingButton, ViewportToolbarStyles::ToolbarSeparatorGap);
 	}
 
 	ChildSlot

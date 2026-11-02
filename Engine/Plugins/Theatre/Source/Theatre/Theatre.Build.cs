@@ -67,6 +67,10 @@ public class Theatre : ModuleRules
 				"MotionWarping",
 				"Navmesh",
 				"PhysicsCore",
+				// SP2 ragdoll spike (TheatreRagdollSpike.cpp): the solver's AdvanceAndDispatch_External and the
+				// Chaos::ForceDisableAsyncPhysics / UseAsyncInterpolation CVars (pulled in by the PhysScene headers) are
+				// exported from the Chaos module, not PhysicsCore.
+				"Chaos",
 				// Stage C2. The IPoseSearchTrajectoryPredictorInterface header lives in the
 				// PoseSearch plugin's runtime module; the FTransformTrajectory types it operates on
 				// moved to Engine in 5.7 (Animation/TrajectoryTypes.h). BOTH are needed — doc 40 C2
@@ -74,6 +78,10 @@ public class Theatre : ModuleRules
 				// interface. Already in TheatreEditor.Target.cs's EnablePlugins list, so the plugin
 				// is available to this target.
 				"PoseSearch",
+				// Ragdoll get-up (2026-10-12): CHT_GetUpMontages is evaluated from C++ (doc 78 Q4 exit order). PoseSearch puts the
+				// Chooser headers on the include path but UBT links direct dependencies only, so the evaluation needs Chooser.dll
+				// linked. Already in TheatreEditor.Target.cs's EnablePlugins list.
+				"Chooser",
 				// Nav gather's render-geometry substitution reads UStaticMesh::GetMeshDescription, the
 				// editor-side SOURCE geometry. Needed because LODResources on a Nanite asset holds only
 				// the generated coarse fallback, and complex collision is built from that same fallback —

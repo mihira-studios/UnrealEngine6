@@ -12,7 +12,9 @@
 #include "TheatreGenAnimTrajectoryCache.h"
 #include "Blocking/TheatreGenAnimEdit.h"
 #include "Blocking/TheatreGenAnimBaker.h"
+#include "Blocking/TheatreMarkStyle.h"
 #include "Input/TheatreInputSubsystem.h"
+#include "Input/TheatreViewportClick.h"
 #include "Systems/TheatreTimeline.h"
 #include "TheatreGenAnimSettings.h"
 #include "TimelineObjects/TheatreGenAnimTake.h"
@@ -42,7 +44,8 @@ namespace
  *
  * Copy-adapted from Source/TheatreWaypointEditor/Private/TheatreWaypointEditorSubsystem.cpp's
  * file-local FTheatreWaypointPlacementInput (PF1) - same IsCursorOverViewport / ResolveWorldLocation
- * shell-vs-stock-editor split, registered with UTheatreInputSubsystem for the same reason (the
+ * shell-vs-stock-editor split (now shared with choreoGRAPH's Add Marks: Input/TheatreViewportClick.h),
+ * registered with UTheatreInputSubsystem for the same reason (the
  * camera console's context stack is built per selected CAMERA; a mark can be placed for any
  * character prim).
  */
@@ -71,13 +74,13 @@ public:
 
 		// Checked before deprojection, not after: a click on the card or the transport controls is
 		// still geometrically over the viewport and would deproject perfectly well.
-		if (!IsCursorOverViewport(MouseEvent.GetScreenSpacePosition()))
+		if (!TheatreViewportClick::IsCursorOverViewport(MouseEvent.GetScreenSpacePosition()))
 		{
 			return false;
 		}
 
 		FVector WorldLocation;
-		if (!ResolveWorldLocation(MouseEvent.GetScreenSpacePosition(), WorldLocation))
+		if (!TheatreViewportClick::ResolveWorldLocation(MouseEvent.GetScreenSpacePosition(), WorldLocation))
 		{
 			return false;
 		}
@@ -104,71 +107,8 @@ public:
 	}
 
 private:
-	/** Whether the cursor is over the 3D view itself rather than any UI on top of it - see
-	 *  FTheatreWaypointPlacementInput::IsCursorOverViewport for why this must run PRE Slate routing. */
-	static bool IsCursorOverViewport(const FVector2D& ScreenPosition)
-	{
-		FSlateApplication& SlateApp = FSlateApplication::Get();
-
-		const FWidgetPath WidgetPath = SlateApp.LocateWindowUnderMouse(
-			ScreenPosition, SlateApp.GetInteractiveTopLevelWindows());
-		if (!WidgetPath.IsValid() || WidgetPath.Widgets.Num() == 0)
-		{
-			return false;
-		}
-
-		static const FName ViewportWidgetType(TEXT("SViewport"));
-		return WidgetPath.Widgets.Last().Widget->GetType() == ViewportWidgetType;
-	}
-
-	/** Deproject a screen position onto the scene. False when the point is not over a viewport. */
-	static bool ResolveWorldLocation(const FVector2D& ScreenPosition, FVector& OutLocation)
-	{
-		// Standalone shell: the launcher owns the viewport and exposes deprojection over the bus.
-		if (ITheatreViewportService* ViewportService = GetTheatreViewportService())
-		{
-			return ViewportService->GetDropWorldLocation(ScreenPosition, OutLocation);
-		}
-
-		// Stock editor: no bus, so go through the level viewport directly.
-		FLevelEditorModule* LevelEditorModule = FModuleManager::GetModulePtr<FLevelEditorModule>("LevelEditor");
-		TSharedPtr<SLevelViewport> LevelViewport = LevelEditorModule
-			? LevelEditorModule->GetFirstActiveLevelViewport()
-			: nullptr;
-		if (!LevelViewport.IsValid())
-		{
-			return false;
-		}
-
-		FIntPoint ViewportOrigin, ViewportSize;
-		LevelViewport->GetLevelViewportClient().GetViewportDimensions(ViewportOrigin, ViewportSize);
-
-		const FGeometry& Geometry = LevelViewport->GetCachedGeometry();
-		FIntPoint LocalMousePos = FVector2f(
-			Geometry.AbsoluteToLocal(ScreenPosition) * Geometry.Scale).IntPoint();
-		LocalMousePos -= ViewportOrigin;
-
-		FSceneViewFamilyContext ViewFamily(FSceneViewFamily::ConstructionValues(
-			LevelViewport->GetActiveViewport(),
-			LevelViewport->GetViewportClient()->GetScene(),
-			LevelViewport->GetViewportClient()->EngineShowFlags)
-			.SetRealtimeUpdate(LevelViewport->GetViewportClient()->IsRealtime()));
-
-		FSceneView* View = LevelViewport->GetViewportClient()->CalcSceneView(&ViewFamily);
-		if (!View)
-		{
-			return false;
-		}
-
-		const FViewportCursorLocation Cursor(View, LevelViewport->GetViewportClient().Get(),
-			LocalMousePos.X, LocalMousePos.Y);
-
-		const UE::Positioning::FObjectPositioningTraceResult TraceResult =
-			UE::Positioning::TraceWorldForPositionWithDefault(Cursor, *View, nullptr);
-
-		OutLocation = TraceResult.Location;
-		return true;
-	}
+	// The cursor-over-viewport test and the deprojection live in Input/TheatreViewportClick.h (moved there verbatim) so
+	// choreoGRAPH's Add Marks places with exactly the same click.
 
 	TWeakObjectPtr<UTheatreGenAnimEditorSubsystem> Editor;
 };
@@ -962,8 +902,9 @@ void UTheatreGenAnimEditorSubsystem::RefreshPathAndGhosts()
 	UTheatreGenAnimTake* Carded = CardedTake.Get();
 	UTheatreGenAnimBaker* Baker = GetBaker();
 
-	const FLinearColor SolidColour(FColor::FromHex(TEXT("#8B5CF6")));
-	const FLinearColor TemplatedColour(FColor::FromHex(TEXT("#C9CDD6")));
+	// The look's colours are shared with choreoGRAPH (TheatreMarkStyle.h); same values as before.
+	const FLinearColor SolidColour = TheatreMarkStyle::SolidColour;
+	const FLinearColor TemplatedColour = TheatreMarkStyle::TemplatedColour;
 
 	auto BuildMarks = [this](UTheatreGenAnimTake* Take, bool bSelectable) -> TArray<FTheatreGenAnimPathMark>
 	{
@@ -975,11 +916,11 @@ void UTheatreGenAnimEditorSubsystem::RefreshPathAndGhosts()
 			Drawn.bSelected = bSelectable && (Mark.Name == SelectedMarkName);
 			switch (Mark.Kind)
 			{
-			case ETheatreGenAnimMarkKind::Start: Drawn.Colour = FLinearColor(FColor::FromHex(TEXT("#C9CDD6"))); break;
-			case ETheatreGenAnimMarkKind::Pass:  Drawn.Colour = FLinearColor(FColor::FromHex(TEXT("#B9A2FA"))); break;
+			case ETheatreGenAnimMarkKind::Start: Drawn.Colour = TheatreMarkStyle::MarkStartColour; break;
+			case ETheatreGenAnimMarkKind::Pass:  Drawn.Colour = TheatreMarkStyle::MarkPassColour; break;
 			case ETheatreGenAnimMarkKind::Stop:
-			case ETheatreGenAnimMarkKind::Goal:  Drawn.Colour = FLinearColor(FColor::FromHex(TEXT("#8B5CF6"))); break;
-			default:                             Drawn.Colour = FLinearColor(FColor::FromHex(TEXT("#FF6B6B"))); break;
+			case ETheatreGenAnimMarkKind::Goal:  Drawn.Colour = TheatreMarkStyle::MarkStopGoalColour; break;
+			default:                             Drawn.Colour = TheatreMarkStyle::MarkUnknownColour; break;
 			}
 			Marks.Add(Drawn);
 		}

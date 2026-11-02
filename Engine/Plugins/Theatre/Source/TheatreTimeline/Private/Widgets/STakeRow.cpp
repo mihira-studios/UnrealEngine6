@@ -9,11 +9,13 @@
 #include "Misc/MessageDialog.h"
 #include "Systems/TheatreTimeline.h"
 #include "TimelineObjects/TheatreGenAnimTake.h"
+#include "TimelineObjects/TheatreRouteTake.h"
 #include "TimelineObjects/TheatreShots.h"
 #include "Widgets/Layout/SBox.h"
 #include "Widgets/STheatreIconButton.h"
 #include "Widgets/STheatreOutlineRow.h"
 #include "Widgets/STimelineGenAnimSection.h"
+#include "Widgets/STimelineRouteSection.h"
 #include "Widgets/STimelineSection.h"
 #include "Widgets/STimelineTrackArea.h"
 #include "Widgets/STimeSlider.h"
@@ -146,9 +148,19 @@ void SOutlinerTakeRow::Construct(FArguments Args, UTheatreTakeBase* Take, TShare
 	// (a GenAnim take has no growable Sections array to add to -- BarSection is a fixed member, doc
 	// 55 PF2). The generic label/behavior is unchanged for every other take type.
 	UTheatreGenAnimTake* GenAnimTake = Cast<UTheatreGenAnimTake>(Take);
+	// Route takes get the GenAnim row's treatment (their own label, no Add Section) and, being Blocking-owned (Q16: switch-only
+	// outside Blocking), no Delete either - the generic delete would hand a projection to UTheatreShots::RemoveTake.
+	UTheatreRouteTake* RouteTake = Cast<UTheatreRouteTake>(Take);
+	FString RouteLeaf;
+	if (RouteTake && RouteTake->GetDisplayName().IsEmpty())
+	{
+		RouteTake->GetTakePath().Split(TEXT("/"), nullptr, &RouteLeaf, ESearchCase::CaseSensitive, ESearchDir::FromEnd);
+	}
 	const FText RowLabel = GenAnimTake
 		? FText::FromString(GenAnimTake->GetDisplayName().IsEmpty() ? TEXT("GenAnimTake") : GenAnimTake->GetDisplayName())
-		: FText::FromString("Take");
+		: RouteTake
+			? FText::FromString(!RouteTake->GetDisplayName().IsEmpty() ? RouteTake->GetDisplayName() : (RouteLeaf.IsEmpty() ? FString(TEXT("RouteTake")) : RouteLeaf))
+			: FText::FromString("Take");
 
 	ChildSlot
 	[
@@ -174,6 +186,7 @@ void SOutlinerTakeRow::Construct(FArguments Args, UTheatreTakeBase* Take, TShare
 					.CornerRadius(6.f)
 					.IconColor(FSlateColor(FTheatreAppStyle::Get().GetColor("Theatre.Colours.TextSecondary")))
 					.Icon(FTheatreAppStyle::Get().GetBrush("Theatre.Icons.Delete"))
+					.Visibility(RouteTake ? EVisibility::Collapsed : EVisibility::Visible)
 					.OnClicked(this, &SOutlinerTakeRow::DeleteTake)
 				]
 				+SHorizontalBox::Slot()
@@ -222,6 +235,11 @@ void SOutlinerTakeRow::Construct(FArguments Args, UTheatreTakeBase* Take, TShare
 		// doc 55 PF2/5.3: ONE STimelineGenAnimSection -- not the generic STimelineSection path below,
 		// which cannot paint state hatching or a live BAKING progress fill.
 		TakeRow->AddSection(SNew(STimelineGenAnimSection, GenAnimTake));
+	}
+	else if (RouteTake)
+	{
+		// ONE STimelineRouteSection - recorded range, or the dashed shot-long placeholder for a take never recorded.
+		TakeRow->AddSection(SNew(STimelineRouteSection, RouteTake));
 	}
 	else
 	{
@@ -293,6 +311,12 @@ FReply SOutlinerTakeRow::DeleteTake()
 		return FReply::Handled();
 	}
 
+	// A Route take is Blocking-owned (the button is collapsed): never UTheatreShots::RemoveTake on a projection.
+	if (Cast<UTheatreRouteTake>(WeakTake.Get()))
+	{
+		return FReply::Handled();
+	}
+
 	WeakTake->GetParentShot()->RemoveTake(WeakTake.Get());
 	OnTakeDeleted.ExecuteIfBound();
 
@@ -334,6 +358,25 @@ FReply SOutlinerTakeRow::ActivateTake() const
 		return FReply::Handled();
 	}
 
+	// A Route take, as a GenAnim one: its own activation (TheatreRoute::ActivateTake - refuses while a bake runs, needs a recorded
+	// FRESH / SOLVER_DRIFT take), never UTheatreShots::ActivateTakeForPrim. Clicking the active take is a no-op.
+	if (UTheatreRouteTake* RouteTake = Cast<UTheatreRouteTake>(WeakTake.Get()))
+	{
+		if (RouteTake->IsTakeActive())
+		{
+			return FReply::Handled();
+		}
+		if (UTheatreShots* ParentShot = RouteTake->GetParentShot())
+		{
+			FString Error;
+			if (!TheatreRoute::ActivateTake(ParentShot, RouteTake->GetTakePath(), Error))
+			{
+				UE_LOG(LogTheatreTakeRow, Error, TEXT("ActivateTake: %s"), *Error);
+			}
+		}
+		return FReply::Handled();
+	}
+
 	if (WeakTake->IsValidLowLevel() && WeakTake->GetParentShot())
 	{
 		WeakTake->GetParentShot()->ActivateTakeForPrim(WeakTake.Get(), WeakTake->GetParentPrimPath());
@@ -345,7 +388,7 @@ FReply SOutlinerTakeRow::AddSection() const
 {
 	// doc 55 5.3: GenAnim -> return Handled, nothing (the button is collapsed anyway; this guard
 	// covers any other path that could still reach GetSectionMutable(AddSection()) == GetSectionMutable(INDEX_NONE)).
-	if (Cast<UTheatreGenAnimTake>(WeakTake.Get()))
+	if (Cast<UTheatreGenAnimTake>(WeakTake.Get()) || Cast<UTheatreRouteTake>(WeakTake.Get()))
 	{
 		return FReply::Handled();
 	}

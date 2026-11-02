@@ -301,6 +301,13 @@ public:
 	 */
 	void SetSolverDriftDetected(bool bInDrift);
 
+	/** RefreshProjection, right beside SetSolverDriftDetected: TheatreGenAnim::CompareSolverFingerprints' reason (empty = not drifted). */
+	void SetSolverDriftReason(const FString& InReason, bool bInBakeCodeChanged);
+	/** Why the take is SolverDrift, in plain words ("out of date: the bake code changed ..."); empty otherwise. */
+	FString GetSolverDriftReason() const { return SolverDriftReason; }
+	/** SolverDrift because the bake CODE changed (badge "BAKE CODE CHANGED"), not only a setting ("SOLVER CHANGED"). */
+	bool IsSolverDriftFromBakeCode() const { return State == ETheatreGenAnimTakeState::SolverDrift && bSolverDriftBakeCodeChanged; }
+
 private:
 	FGuid TakeGuid;
 	FString TakeId;
@@ -315,6 +322,8 @@ private:
 	FString BakeCachePath;
 	FString BakeInputHash;
 	FString BakeSolverFingerprint;
+	FString SolverDriftReason;
+	bool bSolverDriftBakeCodeChanged = false;
 	FString BakeLayoutVersion;
 	TArray<FString> BakeWarnings;
 	bool bLayoutVersionMismatch = false;

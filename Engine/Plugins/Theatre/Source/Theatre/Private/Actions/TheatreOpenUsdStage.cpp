@@ -12,6 +12,11 @@
 #include "Internationalization/Regex.h"
 #include "Modules/ModuleManager.h"
 #include "UsdWrappers/SdfLayer.h"
+#include "Misc/Paths.h"
+#include "Systems/TheatreTimeline.h"
+#include "TheatreStatics.h"
+#include "UsdWrappers/SdfLayer.h"
+#include "UsdWrappers/UsdStage.h"
 
 
 bool FTheatreOpenUsdStage::Execute()
@@ -81,8 +86,39 @@ bool FTheatreOpenUsdStage::Execute()
 		}
 	}
 
+	// Opening a DIFFERENT scene while inside a shot: leave the shot properly first (exit_shot), before SetRootLayer's
+	// OnPreStageChanged - the USD stage editor's save-dirty-layers prompt is bound there ahead of Theatre and would
+	// otherwise offer the root in its Shot-mode form. Re-opening the loaded root is a SetRootLayer no-op; skip it.
+	const UE::FUsdStage& LoadedStage = UsdStageActor->GetUsdStage();
+	if (LoadedStage && !FPaths::IsSamePath(LoadedStage.GetRootLayer().GetRealPath(), UsdStagePath))
+	{
+		if (UTheatreTimeline* Timeline = GEditor->GetEditorSubsystem<UTheatreTimeline>())
+		{
+			Timeline->LeaveShotBeforeStageChange(TEXT("another scene is being opened"));
+		}
+	}
+
 	UsdStageActor->Modify();
 	UsdStageActor->SetRootLayer(UsdStagePath);
+
+	// Entry guard (Set Design - the form a freshly opened scene starts in - or Shot Design if that mode is on): a
+	// scene root that was SAVED in Shot-mode form sublayers a shot's lay, so that shot's takes would play over the
+	// whole scene. Strip it IN MEMORY (never saved, [shot-guard] warning + toast from Python) and put the
+	// arrangement the mode expects back: exit_shot_design -> [master]; enter_shot_design -> [scene_clips, master].
+	// Same guard enter_shot_design / exit_shot_design already run on mode switches. Clean roots cost nothing here.
+	const UE::FUsdStage OpenedStage = UsdStageActor->GetUsdStage();
+	if (OpenedStage && UTheatreStatics::IsSceneRootInShotForm(OpenedStage.GetRootLayer()))
+	{
+		const FString OpenedRootPath = UsdStageActor->RootLayer.FilePath;
+		if (UTheatreStatics::IsShotDesignMode())
+		{
+			UTheatreStatics::EnterShotDesign(OpenedRootPath);
+		}
+		else
+		{
+			UTheatreStatics::ExitShotDesign(OpenedRootPath);
+		}
+	}
 
 	return true;
 }

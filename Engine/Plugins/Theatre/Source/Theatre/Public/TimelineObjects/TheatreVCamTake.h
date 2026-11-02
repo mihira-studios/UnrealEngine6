@@ -57,6 +57,8 @@ public:
 	virtual void ForEachSection(TFunctionRef<void(const FTheatreSectionBase&)> Fn) const override;
 	
 	int GetSectionIndex(FStructView Section) const;
+	/** Overwrite on re-record: remove every section except Keep (the one just recorded). */
+	void KeepOnlySection(FStructView Keep);
 	virtual FConstStructView GetSection(int32 Index) const override;
 	virtual FStructView GetSectionMutable(int32 Index) override;
 	
@@ -101,6 +103,10 @@ public:
 	static bool IsRecording();
 	/** True during the 5-second pre-record countdown. */
 	static bool IsCountingDown();
+	/** Seconds left in the pre-record countdown, or < 0 when not counting down. */
+	static float GetCountdownRemaining();
+	/** Seconds since this recording started sampling, or < 0 when not recording. */
+	static double GetRecordingElapsedSeconds();
 	/** Cancel the pre-record countdown; the session stays up so Record can be pressed again. */
 	static void CancelCountdown();
 	/** Stop the active recording. bAccepted=false discards it (no section, no USD). The session stays up. */

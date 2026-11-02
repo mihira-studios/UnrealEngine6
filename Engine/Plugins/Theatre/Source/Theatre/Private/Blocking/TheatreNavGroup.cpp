@@ -1437,7 +1437,10 @@ namespace TheatreNavGroup
 			// Published EVERY frame, not only inside the brake window: the trajectory predictor looks
 			// ~1.5s ahead (~3m at walking pace), far past where the cap switches on, and has to see the
 			// stop coming to forecast it. No floor - the stall escape below handles a ramp that parks.
-			Driver->SetApproachStop(Target, static_cast<float>(ApproachDecelCmS2), static_cast<float>(ArrivalCm), 0.0f);
+			// 2026-10-13: the ramp ends ON the mark (arrival 0), not ArrivalCm short of it. Aimed 5 cm short, the cap reached
+			// zero there, the character arrived at ~4 cm/s and crept the last 5 cm for ~2 s (the stop creep, fixed the same
+			// way in the bake - TheatreGenAnimBaker.cpp, [creep-probe]). ArrivalCm stays the FIRE radius below.
+			Driver->SetApproachStop(Target, static_cast<float>(ApproachDecelCmS2), 0.0f, 0.0f);
 
 			// v = sqrt(2 a s) - the speed that still brings the character to rest exactly on the mark.
 			//
@@ -1445,7 +1448,9 @@ namespace TheatreNavGroup
 			// goal case above for the chatter that gate produced. Leaving a mark needs no explicit
 			// release either: the cap is measured to the NEXT mark, which is far away and so above
 			// cruise, and the character gets back to full speed on its own.
-			Driver->SetApproachSpeedLimitCmS(Driver->GetApproachStopSpeedCap(DistCm));
+			// Sampled one tick ahead: the cap set now is applied during the next tick, from where the character will be then.
+			Driver->SetApproachSpeedLimitCmS(Driver->GetApproachStopSpeedCap(
+				FMath::Max(0.0, DistCm - SpeedCmS * static_cast<double>(Actor->GetWorld()->GetDeltaSeconds()))));
 
 			// FIRE ON ARRIVAL, WITH A STALL ESCAPE. Distance alone would hang the whole drive to its
 			// 60s timeout if the ramp ever settled a few millimetres outside the tolerance - the

@@ -437,6 +437,15 @@ void FCameraTakeRecordingContext::ApplyFocusLockDistance(float DeltaTime)
 		State->FocusRackTarget = nullptr;
 		State->bFocusRackPrimed = true;
 	}
+	// Target out of frame (or behind the camera): HOLD focus where it is instead of following it -- re-driven
+	// each tick so the hold survives camera moves. Forgetting FocusRackTarget makes its return go through
+	// the retarget path below: output continuous, then racks (Smooth Focus) / snaps back onto the target.
+	if (!IsPointInCameraFrame(CineCamera, Origin))
+	{
+		State->FocusRackTarget = nullptr;
+		DriveTrackingFocusAtDistance(CineCamera, State->FocusRackLastOutput);
+		return;
+	}
 	if (State->FocusRackTarget.Get() != Target)
 	{
 		const float OffsetDelta = (State->FocusRackLastOutput - TargetDistance) - State->FocusRackOffset;
@@ -531,7 +540,13 @@ void FCameraTakeRecordingContext::Tick(const float DeltaTime, FSlateApplication&
 	// would pop this context on its very first Tick(), immediately after being armed, before any
 	// recording happens.
 	const bool bNowRecording = UTheatreCameraTake::bIsRecording();
-	if (bWasRecording && !bNowRecording)
+	const bool bNowCountingDown = UTheatreCameraTake::bIsCountingDown();
+	// Also pop when an ARMED countdown ends without recording (cancelled, or StartRecording failed):
+	// before, only a recording -> stopped edge popped, so a cancelled countdown left this context on the
+	// stack swallowing X/Y/Start/Back/stick clicks until the next recording.
+	const bool bCountdownAbandoned = bWasCountingDown && !bNowCountingDown && !bNowRecording;
+	bWasCountingDown = bNowCountingDown;
+	if ((bWasRecording && !bNowRecording) || bCountdownAbandoned)
 	{
 		// Transitioned true -> false: recording just stopped. Pop self. Mirrors
 		// FCameraTargetPickContext::Close()'s own pop call exactly.

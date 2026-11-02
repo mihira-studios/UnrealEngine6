@@ -333,7 +333,38 @@ public:
 	 * (the baker also cancels on OnShotUnloaded as a backstop for anything that bypasses the entry points).
 	 */
 	bool CanLeaveCurrentShot(FText* OutReason = nullptr) const;
-	
+
+	/**
+	 * Run exit_shot for the CURRENT shot on StagePath (the scene root): saves the shot's edits, re-flattens its lay
+	 * into the clip, puts the root back to [scene_clips, master]. The ONE place the ExitShot arguments (master start,
+	 * shot start / end frames, active camera) are worked out - STheatreTimeline::ExitToSceneView and
+	 * LeaveShotBeforeStageChange both call it. Does NOT check CanLeaveCurrentShot and does not unload the shot;
+	 * returns false (OutError = why) with no current shot or when exit_shot fails.
+	 */
+	bool ExitCurrentShot(const FString& StagePath, FString* OutError = nullptr);
+
+	/**
+	 * The stage is about to close or switch (editor shutdown, opening another scene): leave the current shot
+	 * the normal way FIRST - exit_shot saves the shot's edits, re-flattens + upserts its clip, puts the scene root
+	 * back to [scene_clips, master] and the edit target on master - so nothing that saves layers on the way
+	 * out can write the scene root in its Shot-mode form (the 2026-10-23 sc_02 bug).
+	 *
+	 * Then always runs exit_shot_design, so the root ends in its Set Design form ([master], as on disk).
+	 * No-op (true) when no shot is entered. If the shot cannot be left (recording / bake running) or exit_shot
+	 * fails, logs an error and relies on that exit_shot_design, which also strips every shot lay from the root
+	 * IN MEMORY: the shot's edits/clip may then be stale, but the root is never left holding a lay.
+	 * Blocks the stage actor's notice listening while it runs: the stage is going away, so rebuilding every UE
+	 * component for the exit composition would only delay the close.
+	 * Does not unload the shot once engine exit is requested (the UI listening to OnShotUnloaded may already be
+	 * torn down); otherwise unloads it, as ExitToSceneView does.
+	 */
+	bool LeaveShotBeforeStageChange(const TCHAR* Why);
+
+	/** Reflection entry point for the Theatre.exe launcher (TheatreEditorRun.cpp), which links no plugin
+	 *  module: called after the tick loop ends and before it closes USD stages. */
+	UFUNCTION()
+	void LeaveShotForEditorShutdown();
+
 	/** 
 	 * Recompute in-memory Shot->StartFrame for every shot in CurrentScene 
 	 * by accumulating ShotDuration * TargetFrameRate.
@@ -474,6 +505,18 @@ private:
 	/* Stage actor whose OnPrimChanged we're currently bound to, and the binding handle. */
 	TWeakObjectPtr<AUsdStageActor> ObservedStageActor;
 	FDelegateHandle PrimChangedHandle;
+
+	/** Backstop for LeaveShotBeforeStageChange on ObservedStageActor's OnPreStageChanged (fires before the
+	 *  stage closes or is replaced, by any path). Bound/unbound beside PrimChangedHandle. */
+	void OnObservedStagePreChanged();
+	FDelegateHandle PreStageChangedHandle;
+
+	/** Re-entry guard: exit_shot's own composition change must not re-trigger the leave. */
+	bool bLeavingShotForStageChange = false;
+
+	/** Set when the shot's composition was left during engine exit WITHOUT unloading it (see
+	 *  LeaveShotBeforeStageChange), so the stage-close backstop does not run exit_shot a second time. */
+	TWeakObjectPtr<UTheatreShots> ShotLeftDuringExit;
 	
 	/**
 	 * cam_<scope>'s own generated actor, possessed directly -- NOT a separate

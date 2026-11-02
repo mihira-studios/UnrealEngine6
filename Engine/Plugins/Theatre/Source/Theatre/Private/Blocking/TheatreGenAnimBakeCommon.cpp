@@ -11,6 +11,7 @@
 #include "Components/TheatreNavDriverComponent.h"
 #include "Components/TheatrePathFollowingComponent.h"
 #include "Containers/Ticker.h"
+#include "Engine/SkeletalMesh.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
 #include "HAL/IConsoleManager.h"
@@ -23,6 +24,7 @@
 #include "PhysicsEngine/PhysicsAsset.h"
 #include "TheatreStageSettings.h"
 #include "USDStageActor.h"
+#include "Usd/TheatrePlaybackBounds.h"
 
 #if USE_USD_SDK && WITH_EDITOR
 #include "USDAssetUserData.h"
@@ -299,6 +301,43 @@ namespace TheatreGenAnimBakeCommon
 		Frame.ComponentSpace = Skel.GetComponentSpaceTransforms();
 		Frame.BoneSpace = Skel.GetBoneSpaceTransforms();
 		return Frame;
+	}
+
+	FCaptureSource ResolveCaptureSource(UClass* ProxyClass)
+	{
+		FCaptureSource Out;
+		if (!ProxyClass)
+		{
+			ProxyClass = ATheatreCharacterProxy::StaticClass();
+		}
+		if (const USkeletalMeshComponent* VisTemplate = ATheatreCharacterProxy::FindVisibleMeshTemplate(ProxyClass))
+		{
+			// DUAL: the visible mesh is what is captured. SimulationSkeletalMesh (if set) replaces the SIM mesh only
+			// (MakeCharacter warns), so it never names the calibration source here.
+			Out.Mesh = VisTemplate->GetSkeletalMeshAsset();
+			Out.bDualRig = true;
+			Out.Origin = FString::Printf(TEXT("%s's '%s' SCS template"), *ProxyClass->GetName(), *ATheatreCharacterProxy::VisibleMeshComponentName.ToString());
+			return Out;
+		}
+		// SINGLE: the pre-P3 resolution, order unchanged (settings override, else the CDO's SkelComp asset - a native
+		// default subobject, so the CDO does own it, Blueprint edits included).
+		Out.Mesh = UTheatreStageSettings::Get().SimulationSkeletalMesh.LoadSynchronous();
+		Out.Origin = TEXT("settings SimulationSkeletalMesh");
+		if (!Out.Mesh)
+		{
+			const ATheatreCharacterProxy* Cdo = ProxyClass->GetDefaultObject<ATheatreCharacterProxy>();
+			const USkeletalMeshComponent* CdoMesh = Cdo ? Cdo->GetSimMesh() : nullptr;
+			Out.Mesh = CdoMesh ? CdoMesh->GetSkeletalMeshAsset() : nullptr; // MakeCharacter(null) keeps the Blueprint's asset
+			Out.Origin = FString::Printf(TEXT("%s CDO SkelComp"), *ProxyClass->GetName());
+		}
+		return Out;
+	}
+
+	FString DescribeCaptureMesh(const ATheatreCharacterProxy& Actor)
+	{
+		const USkeletalMeshComponent* Capture = Actor.GetVisibleMesh();
+		return FString::Printf(TEXT("capture mesh: %s %s (%s)"), *GetNameSafe(Capture),
+			*GetPathNameSafe(Capture ? Capture->GetSkeletalMeshAsset() : nullptr), Actor.HasDualRig() ? TEXT("dual") : TEXT("single"));
 	}
 
 	bool FOffDtCounter::Account(float DeltaSeconds)
@@ -765,8 +804,11 @@ namespace TheatreGenAnimBakeCommon
 				ForceRaw ? ForceRaw->GetInt() : -1, UserData ? UserData->StageStartOffsetSeconds : -1.0f,
 				UserData ? UserData->StageStartOffsetSeconds * Setup.TimeCodesPerSecond : -1.0, Setup.StartTimeCode,
 				UserData ? UserData->StageScaleSeconds : -1.0f, static_cast<int32>(Target->GetAnimationMode())));
-			Say(Log, ELogVerbosity::Log, FString::Printf(TEXT("  bounds source: physics asset %s, bComponentUseFixedSkelBounds %d (no physics asset => mesh bounds shifted by the root bone's translation)"),
-				*GetNameSafe(Target->GetPhysicsAsset()), Target->bComponentUseFixedSkelBounds ? 1 : 0));
+			// The bounds check below reads THIS component (the stage actor's generated playback component, not a proxy),
+			// so it measures what the renderer culls with, TheatrePlaybackBounds included.
+			Say(Log, ELogVerbosity::Log, FString::Printf(TEXT("  bounds source: physics asset %s, bComponentUseFixedSkelBounds %d (no physics asset => mesh bounds shifted by the root bone's translation, "
+				"times BoundsScale) | %s"),
+				*GetNameSafe(Target->GetPhysicsAsset()), Target->bComponentUseFixedSkelBounds ? 1 : 0, *TheatrePlaybackBounds::Describe(Target)));
 		}
 		return true;
 	}

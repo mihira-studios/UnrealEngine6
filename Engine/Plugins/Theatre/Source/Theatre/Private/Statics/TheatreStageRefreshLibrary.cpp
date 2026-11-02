@@ -4,6 +4,7 @@
 
 #include "TheatreStatics.h"
 #include "TheatreLevelEnvironment.h"
+#include "Physics/TheatreStageCollision.h"
 
 #include "Dom/JsonObject.h"
 #include "Editor.h"
@@ -128,6 +129,8 @@ bool UTheatreStageRefreshLibrary::RetranslateStageActor(AUsdStageActor* StageAct
 	// gizmo hooks (Theatre.cpp HandleUsdStageActorLoaded / HandleUsdPrimChanged) never see the new
 	// cameras. Kick the same refresh they would have run.
 	UTheatreStatics::RefreshCameraGizmos(StageActor);
+	// ...and the stage-asset collision pass (doc 78 §3 B), which those hooks also run. Synchronous: the retranslate is done.
+	TheatreStageCollision::ApplyComplexAsSimple(StageActor, TEXT("retranslate"));
 
 	OutMessage = FString::Printf(TEXT("Retranslated '%s' from the in-memory stage; time restored to %g."), *RootLayerId, SavedTime);
 	UE_LOG(LogTheatreStageRefresh, Log, TEXT("%s"), *OutMessage);

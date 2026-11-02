@@ -4,6 +4,7 @@
 
 #include "CoreMinimal.h"
 #include "Components/PrimitiveComponent.h"
+#include "Blocking/TheatreMarkStyle.h"
 #include "TheatreGenAnimPathComponent.generated.h"
 
 /** How one take's trajectory reads on screen (doc 55 PF12). MarksOnly = STALE/NEVER_BAKED/
@@ -36,7 +37,7 @@ struct FTheatreGenAnimPathEntry
 	TArray<FVector> Polyline;
 	TArray<FTheatreGenAnimPathMark> Marks;
 	ETheatreGenAnimPathStyle Style = ETheatreGenAnimPathStyle::MarksOnly;
-	FLinearColor LineColour = FLinearColor(FColor::FromHex(TEXT("#8B5CF6")));
+	FLinearColor LineColour = TheatreMarkStyle::SolidColour;
 };
 
 /** One D10 proximity warning's closest-approach point, drawn as a red line (doc 55 S9). */
@@ -98,5 +99,5 @@ private:
 	/** Union of every drawn point, used for CalcBounds. Invalid while nothing is drawn. */
 	FBox PointBounds = FBox(ForceInit);
 
-	float MarkDiscRadius = 25.f;
+	float MarkDiscRadius = TheatreMarkStyle::MarkDiscRadiusCm;
 };
