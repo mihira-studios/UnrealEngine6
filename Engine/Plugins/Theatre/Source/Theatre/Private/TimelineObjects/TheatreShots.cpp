@@ -26,6 +26,9 @@
 #include "TimelineObjects/TheatreRouteTake.h"
 #include "USDStageModule.h"
 #include "UsdWrappers/UsdPrim.h"
+#include "UsdWrappers/SdfPath.h"
+#include "UsdWrappers/UsdAttribute.h"
+#include "UsdWrappers/UsdStage.h"
 
 
 
@@ -177,6 +180,18 @@ void UTheatreShots::FixUpDegenerateCameraFocusDistances()
 		if (bHasRecordedTake)
 		{
 			continue;
+		}
+
+		// The Camera Console now saves focus to USD (CameraConsolePersistence.h): a composed focus above 0 is a real,
+		// saved value, not the 0 this sweep exists to repair. Leave it - flattening it to 250 m here would also be
+		// saved back over it by the console. (A deleted take's baked 0s still compose as 0 and are still repaired.)
+		if (const UE::FUsdStage& UsdStage = UsdStageActor->GetUsdStage())
+		{
+			const UE::FUsdPrim CameraPrim = UsdStage.GetPrimAtPath(UE::FSdfPath(*PrimPath));
+			if (CameraPrim && UsdUtils::GetAttributeValue<float>(CameraPrim, TEXT("focusDistance"), UsdStageActor->GetTime()) > 0.f)
+			{
+				continue;
+			}
 		}
 
 		USceneComponent* GenComp = UsdStageActor->GetGeneratedComponent(PrimPath);

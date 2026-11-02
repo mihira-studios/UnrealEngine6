@@ -666,14 +666,13 @@ bool FTheatreEditorModule::TickAutoSave(float /*DeltaTime*/)
 
 	// Dirty state FIRST, before any of the scheduling gates below: it also drives the toolbar Save
 	// button's badge, which has to keep telling the truth even with autosave switched off. Tested on the
-	// stage's EDIT TARGET because that is the layer SaveStage writes (save_root_layer resolves it
-	// Python-side) - asking about any other one would make the badge lie about what a save would do.
+	// same set of layers SaveStage writes (the edit target, plus master and the rest of the sequence's layer
+	// stack - e.g. Camera Console settings land in master while a shot's edits layer is the edit target), so the
+	// badge never lies about what a save would do.
 	AUsdStageActor* StageActor = ResolveStageActorForAutoSave();
 	if (StageActor)
 	{
-		const UE::FUsdStage& Stage = StageActor->GetUsdStage();
-		const UE::FSdfLayer EditTarget = Stage ? Stage.GetEditTarget() : UE::FSdfLayer();
-		bStageDirty = EditTarget && EditTarget.IsDirty();
+		bStageDirty = UTheatreStatics::HasUnsavedStageChanges(StageActor);
 	}
 	else
 	{
@@ -2202,6 +2201,13 @@ TSharedRef<SWidget> FTheatreEditorModule::BuildModeSwitch()
 			else
 			{
 				UE_LOG(LogTemp, Warning, TEXT("Shot Design: no stage actor found."));
+			}
+
+			// cam_<scope> has no clips to follow in Set Design: put the viewport on the camera last chosen in a shot,
+			// else the first camera.
+			if (UTheatreTimeline* TSS = GEditor->GetEditorSubsystem<UTheatreTimeline>())
+			{
+				TSS->PilotLastShotCamera();
 			}
 
 			// Mirror EnterSceneMode above: release the viewport lock and unregister

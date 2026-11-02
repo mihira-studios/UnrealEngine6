@@ -363,6 +363,15 @@ inline void SetLensFocusDistanceMetres(const FCameraConsoleState& State, float N
  * write is confirmed to target the winning layer -- until then it will keep reverting the camera on
  * whatever action calls it, no matter how that call is scheduled.
  *
+ * ANSWERED 2026-10-21, and superseded: the "stronger focusDistance=0" was the SCENE MANIFEST
+ * ({seq}_scene_manifest.usda). apply_master_defaults snapshots master into it, and master never authored a
+ * focusDistance, so the snapshot was USD's fallback 0 -- and a manifest-declared attribute resolves the manifest
+ * default (not master) in every shot whose clip has no samples for it. Takes also recorded a flat focusDistance
+ * track that pinned each shot's focus. set_camera_intrinsics now refreshes the manifest default after a master
+ * write, takes no longer record a flat focus, and the stage actor's own re-read is blocked during the write. Lens
+ * saving now happens automatically: FTheatreCameraConsoleModule::PersistConsoleState (CameraConsolePersistence.h).
+ * This helper stays unused.
+ *
  * Focus Method (Manual/Tracking) is NOT covered here and has no USD equivalent to persist to at all
  * -- it's a UCineCameraComponent-only concept with no matching USD camera schema attribute, unlike
  * FStop/Focal Length/Focus Distance, which are real, already-supported USD camera intrinsics.

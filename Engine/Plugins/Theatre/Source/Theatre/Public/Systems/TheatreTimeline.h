@@ -314,7 +314,11 @@ public:
 	bool LoadScene();
 	bool CreateScene(const FString& SceneAssetPath);
 	
+	/** Saves the scene asset and the USD stage (UTheatreStatics::SaveStage, flushing pending Camera Console edits). The Save buttons. */
 	void SaveScene();
+
+	/** Saves the scene asset only - for the frame-range setters, which run on every spin/drag tick. */
+	void SaveScenePackage();
 	
 	TObjectPtr<UTheatreShots> CreateShot(const FName& ShotName, float ShotDuration);
 	UTheatreShots* LoadShot(const FName& ShotName);
@@ -389,6 +393,19 @@ public:
 	 * Call when user opens a shot from scene mode.
 	 */
 	void ExitSceneMode();
+
+	/**
+	 * Put the viewport on the camera last chosen in a shot (the active camera of the last shot unloaded), or, with
+	 * none, the first camera under /world/<scope>/cameras. Called on leaving Shot Design for Set Design, where
+	 * cam_<scope> has no clips left to follow. Returns the camera piloted, or nullptr.
+	 */
+	AActor* PilotLastShotCamera();
+
+	/** True while the viewport is on a live camera this subsystem put there (cam_<scope> or PilotLastShotCamera's). */
+	bool IsSceneCameraPossessed() const { return PossessedSceneCameraActor.IsValid(); }
+
+	/** Prim path of the active camera of the last shot unloaded; empty until a shot with one is left. */
+	const FString& GetLastShotCameraPrim() const { return LastShotCameraPrim; }
 
 	/**
 	 * Per explicit user request: remember a manually-dialed Focus Distance for a camera "for the
@@ -499,6 +516,9 @@ private:
 	 * out from under us (OnSceneModeFrameChanged re-validates this).
 	 */
 	TWeakObjectPtr<AActor> PossessedSceneCameraActor;
+
+	/** See GetLastShotCameraPrim. Set by UnloadShot. */
+	FString LastShotCameraPrim;
 
 	/**
 	 * Handle returned by OnTheatreTimeChanged.AddUObject() in EnterSceneMode,

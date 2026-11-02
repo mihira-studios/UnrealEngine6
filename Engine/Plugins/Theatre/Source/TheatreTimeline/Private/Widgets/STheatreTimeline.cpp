@@ -144,11 +144,24 @@ bool STheatreTimeline::ExitToSceneView()
 		}
 	}
 
+	UTheatreShots* ExitedShot = TSS->GetCurrentShot();
 	TSS->UnloadShot();
 
 	if (!SceneStagePath.IsEmpty())
 	{
 		TSS->EnterSceneMode(SceneStagePath);
+
+		// Land on the shot just left, not frame 0: cam_<scope> then shows that shot's camera, the one last looked
+		// through. EnterSceneMode has just recomputed every shot's StartFrame.
+		if (ExitedShot)
+		{
+			TSS->SetCurrentTime(ExitedShot->StartFrame);
+		}
+		// No cam_<scope> to follow (EnterSceneMode left the viewport unpossessed): look through the camera itself.
+		if (!TSS->IsSceneCameraPossessed())
+		{
+			TSS->PilotLastShotCamera();
+		}
 	}
 
 	bIsInShotMode = false;

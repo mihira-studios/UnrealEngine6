@@ -250,6 +250,11 @@ void FTheatreViewportService::SetGameView(bool bEnable)
 	}
 }
 
+void FTheatreViewportService::SetCameraBodiesVisible(bool bVisible)
+{
+	FTheatreViewportClient::SetCameraBodiesVisible(bVisible);
+}
+
 bool FTheatreViewportService::IsInGameView() const
 {
 	if (TSharedPtr<STheatreViewport> Pinned = Viewport.Pin())

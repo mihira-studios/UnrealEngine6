@@ -4,6 +4,7 @@
 
 #if USE_USD_SDK
 
+#include "TheatreGeomCameraTranslator.h"
 #include "TheatreGeomMeshTranslator.h"
 #include "TheatreGeomSourceEpochTracker.h"
 #include "TheatreGeomXformableTranslator.h"
@@ -41,12 +42,17 @@ public:
         // through the Xformable stack instead. See FTheatreGeomXformableTranslator for why it MUST derive
         // from FUsdGroomTranslator rather than shadow it.
         XformableTranslatorHandle = FUsdSchemaTranslatorRegistry::Get().Register<FTheatreGeomXformableTranslator>(TEXT("UsdGeomXformable"));
+
+        // Camera prims: the engine camera translator plus the aperture from USD 'fStop' (see FTheatreGeomCameraTranslator).
+        // Same LIFO precedence as above; the engine's FUsdGeomCameraTranslator is the only other entry on this stack.
+        CameraTranslatorHandle = FUsdSchemaTranslatorRegistry::Get().Register<FTheatreGeomCameraTranslator>(TEXT("UsdGeomCamera"));
     }
 
     virtual void ShutdownModule() override
     {
         // The registry is a global singleton in USDUtilities; it may outlive us, so we must
         // explicitly unregister to avoid dangling factory closures pointing at unloaded code.
+        FUsdSchemaTranslatorRegistry::Get().Unregister(CameraTranslatorHandle);
         FUsdSchemaTranslatorRegistry::Get().Unregister(XformableTranslatorHandle);
         FUsdSchemaTranslatorRegistry::Get().Unregister(MeshTranslatorHandle);
 
@@ -56,6 +62,7 @@ public:
 private:
     FRegisteredSchemaTranslatorHandle MeshTranslatorHandle;
     FRegisteredSchemaTranslatorHandle XformableTranslatorHandle;
+    FRegisteredSchemaTranslatorHandle CameraTranslatorHandle;
 };
 
 IMPLEMENT_MODULE(FTheatreMeshTranslatorModule, TheatreMeshTranslator);

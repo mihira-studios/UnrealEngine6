@@ -73,6 +73,13 @@ public:
 	//~ Begin FEditorViewportClient interface
 	virtual UWorld* GetWorld() const override;
 	virtual void Tick(float DeltaSeconds) override;
+
+	/** Draws with EngineShowFlags.Cameras forced off while camera bodies are hidden (see SetCameraBodiesVisible). */
+	virtual void Draw(FViewport* InViewport, FCanvas* Canvas) override;
+
+	/** Camera bodies on/off for every Theatre viewport client (main and PIP): shown in Set Design, never in Shot
+	 *  Design. Process-wide, so a client created later (a rebuilt viewport, the PIP) follows the current mode. */
+	static void SetCameraBodiesVisible(bool bVisible);
 	/**
 	 * Click-to-select. FEditorViewportClient::ProcessClick only forwards the click to the
 	 * active editor mode (which selects nothing under the default mode); actor selection on

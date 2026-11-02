@@ -390,6 +390,11 @@ public:
 	/** Whether the viewport is currently in Game View. */
 	virtual bool IsInGameView() const = 0;
 
+	/** Whether camera bodies (the editor-only camera mesh, EngineShowFlags.Cameras) are drawn, in every Theatre
+	 *  viewport (main, PIP). Set Design shows them, Shot Design never does (UTheatreStatics::SetShotDesignModeFlag).
+	 *  Applied per frame, so Game View on/off cannot bring them back. Default: visible. */
+	virtual void SetCameraBodiesVisible(bool bVisible) = 0;
+
 	/**
 	 * Frame the viewport on the CURRENT EDITOR SELECTION - the same behaviour the F key gives, reusing
 	 * the viewport's own focus implementation (which unions each selected actor's whole attachment

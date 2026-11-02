@@ -37,6 +37,7 @@
 // the definition is needed here.
 #include "TimelineObjects/TheatreSection.h"
 #include "Selection.h"
+#include "ITheatreViewportService.h"
 #include "LevelEditorViewport.h"
 #include "Settings/LevelEditorViewportSettings.h"
 #include "TheatreStageSettings.h"
@@ -388,6 +389,68 @@ void UTheatreStatics::DeleteSelected(const AUsdStageActor* Stage, TArray<UE::FUs
 }
 
 FSimpleMulticastDelegate UTheatreStatics::OnPreSaveStage;
+FSimpleMulticastDelegate UTheatreStatics::OnPreStageRecompose;
+
+namespace
+{
+	/**
+	 * The unsaved layers of the sequence the stage is open on, which Save writes besides the edit target: every
+	 * dirty, non-anonymous layer under the scene root's folder (master, a shot's lay and edits, takes, scene clips,
+	 * manifest). Never the scene root - its sublayer list is runtime wiring (scene_clips or a shot's lay is inserted
+	 * on entering a mode) and must never reach disk - nor the session layer, nor anything outside the sequence folder
+	 * (published assets). bAllUsedLayers adds clip and payload layers to the search; false looks at the layer stack
+	 * only, which is cheap enough to ask every tick.
+	 */
+	TArray<UE::FSdfLayer> CollectUnsavedSequenceLayers(const UE::FUsdStage& UsdStage, bool bAllUsedLayers)
+	{
+		TArray<UE::FSdfLayer> Out;
+		if (!UsdStage)
+		{
+			return Out;
+		}
+		const FString RootPath = FPaths::ConvertRelativePathToFull(UsdStage.GetRootLayer().GetRealPath());
+		if (RootPath.IsEmpty())
+		{
+			return Out;
+		}
+		FString SequenceDir = FPaths::GetPath(RootPath);
+		FPaths::NormalizeDirectoryName(SequenceDir);
+		SequenceDir += TEXT("/");
+		const UE::FSdfLayer SessionLayer = UsdStage.GetSessionLayer();
+
+		const TArray<UE::FSdfLayer> Layers = bAllUsedLayers ? UsdStage.GetUsedLayers() : UsdStage.GetLayerStack(/*bIncludeSessionLayers*/ false);
+		for (const UE::FSdfLayer& Layer : Layers)
+		{
+			if (!Layer || Layer.IsAnonymous() || !Layer.IsDirty() || Layer == SessionLayer)
+			{
+				continue;
+			}
+			FString LayerPath = FPaths::ConvertRelativePathToFull(Layer.GetRealPath());
+			FPaths::NormalizeFilename(LayerPath);
+			if (LayerPath.IsEmpty() || FPaths::IsSamePath(LayerPath, RootPath) || !LayerPath.StartsWith(SequenceDir, ESearchCase::IgnoreCase))
+			{
+				continue;
+			}
+			Out.Add(Layer);
+		}
+		return Out;
+	}
+}
+
+bool UTheatreStatics::HasUnsavedStageChanges(const AUsdStageActor* Stage)
+{
+	if (!Stage)
+	{
+		return false;
+	}
+	const UE::FUsdStage& UsdStage = Stage->GetUsdStage();
+	if (!UsdStage)
+	{
+		return false;
+	}
+	const UE::FSdfLayer EditTarget = UsdStage.GetEditTarget();
+	return (EditTarget && EditTarget.IsDirty()) || !CollectUnsavedSequenceLayers(UsdStage, /*bAllUsedLayers*/ false).IsEmpty();
+}
 
 void UTheatreStatics::SaveStage(const AUsdStageActor* Stage)
 {
@@ -412,6 +475,13 @@ void UTheatreStatics::SaveStage(const AUsdStageActor* Stage)
 	TArray<FPythonArg> DupPosArgs;
 	DupPosArgs.Add(FPythonArg::From(StagePath));
 	TheatreExecutePythonCmd(TEXT("save_root_layer"), DupPosArgs, TMap<FString, FPythonArg>());
+
+	// Then every other unsaved layer of the sequence, so Save leaves nothing of it in memory.
+	for (const UE::FSdfLayer& Layer : CollectUnsavedSequenceLayers(Stage->GetUsdStage(), /*bAllUsedLayers*/ true))
+	{
+		const bool bSaved = Layer.Save();
+		UE_LOG(LogTemp, Log, TEXT("SaveStage: saved %s (%s)"), *FPaths::GetCleanFilename(Layer.GetRealPath()), bSaved ? TEXT("ok") : TEXT("FAILED"));
+	}
 }
 
 
@@ -1109,6 +1179,8 @@ void UTheatreStatics::RefreshStage(AUsdStageActor* Stage)
 
 void UTheatreStatics::EnterShotDesign(const FString& StagePath)
 {
+	OnPreStageRecompose.Broadcast();
+
 	TArray<FPythonArg> Args;
 	Args.Add(FPythonArg::From(StagePath));
 	
@@ -1152,6 +1224,8 @@ void UTheatreStatics::EnterShotDesign(const FString& StagePath)
 
 void UTheatreStatics::ExitShotDesign(const FString& StagePath)
 {
+	OnPreStageRecompose.Broadcast();
+
 	TArray<FPythonArg> Args;
 	Args.Add(FPythonArg::From(StagePath));
 	
@@ -1188,6 +1262,13 @@ bool UTheatreStatics::IsShotDesignMode()
 void UTheatreStatics::SetShotDesignModeFlag(bool bInShotDesignMode)
 {
 	bTheatreIsShotDesignModeMirror = bInShotDesignMode;
+
+	// Camera bodies show in Set Design only - never in Shot Design (scene view or inside a shot), where the viewport
+	// is mostly looking through one camera and the bodies of the cameras around it would sit in the shot.
+	if (ITheatreViewportService* ViewportService = GetTheatreViewportService())
+	{
+		ViewportService->SetCameraBodiesVisible(!bInShotDesignMode);
+	}
 }
 
 void UTheatreStatics::AddShotClip(const FString& SceneRootPath, const FString& ShotName, float MasterStart, float ShotStart, float ShotEnd, const FString& ShotCam)
@@ -1204,6 +1285,8 @@ void UTheatreStatics::AddShotClip(const FString& SceneRootPath, const FString& S
 
 void UTheatreStatics::EnterShot(const FString& StagePath, const FString& ShotName)
 {
+	OnPreStageRecompose.Broadcast();
+
 	TArray<FPythonArg> Args;
 	Args.Add(FPythonArg::From(StagePath));
 	Args.Add(FPythonArg::From(ShotName));
@@ -1227,6 +1310,8 @@ void UTheatreStatics::EnterShot(const FString& StagePath, const FString& ShotNam
 
 bool UTheatreStatics::ExitShot(const FString& StagePath, const FString& ShotName, float MasterStart, float ShotStart, float ShotEnd, const FString& ShotCam, FString* OutError)
 {
+	OnPreStageRecompose.Broadcast();
+
 	// Guard only: dispatching a layer-stack mutation is meaningless with no stage actor loaded.
 	AUsdStageActor* Stage = nullptr;
 	for (TActorIterator<AUsdStageActor> It(GEditor->GetEditorWorldContext().World()); It; ++It)

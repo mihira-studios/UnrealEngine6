@@ -27,6 +27,7 @@ public class TheatreMeshTranslator : ModuleRules
             new string[]
             {
                 "CoreUObject",
+                "CinematicCamera", // UCineCameraComponent / ACineCameraActor (FTheatreGeomCameraTranslator)
                 "Engine",
                 "UnrealUSDWrapper",
                 "USDClasses",     // UsdUnreal::ObjectUtils::GetOrCreateAssetUserData, UUsdMeshAssetUserData, UUsdAssetCache3

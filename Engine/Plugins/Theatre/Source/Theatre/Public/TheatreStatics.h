@@ -359,13 +359,23 @@ public:
 	/** Function to delete selected assets on the stage */
 	static void DeleteSelected(const AUsdStageActor* Stage, TArray<UE::FUsdPrim> SelectedPrims);
 
-	/** Function to save the current stage */
+	/** Saves the stage: the edit target (save_root_layer), then every other unsaved layer of the sequence - never
+	 *  the scene root, the session layer, or anything outside the sequence folder. Flushes OnPreSaveStage first. */
 	static void SaveStage(const AUsdStageActor* Stage);
+
+	/** True if SaveStage has something to write: the edit target or another layer of the sequence's layer stack
+	 *  (master, a shot's lay/edits/takes) is unsaved. Cheap: looks at the layer stack only. */
+	static bool HasUnsavedStageChanges(const AUsdStageActor* Stage);
 
 	/** Broadcast at the start of every SaveStage, before anything is written: a module holding edits that have
 	 *  not reached USD yet (the Camera Console's debounced camera write-back) flushes them here so the save
 	 *  includes them. Game thread. */
 	static FSimpleMulticastDelegate OnPreSaveStage;
+
+	/** Broadcast at the start of EnterShot / ExitShot / EnterShotDesign / ExitShotDesign, before the layer stack or
+	 *  the edit target changes: pending edits (the Camera Console's debounced lens/settings saves) flush here so they
+	 *  land in the layer they were made for. Game thread. */
+	static FSimpleMulticastDelegate OnPreStageRecompose;
 
 	/** Function to create a new stage at the given path */
 	static void CreateSceneStage(const FString& StagePath, const FString& EnvironmentName = "", const TArray<FString>& Characters = TArray<FString>());
