@@ -38,6 +38,11 @@ public:
 		 * it (and would put a USD call in the paint path).
 		 */
 		SLATE_ATTRIBUTE(bool, IsStageDirty)
+		/** Blocking button: enters the Blocking mode (doc 74 / build plan C4). Unbound = the button does nothing. */
+		SLATE_EVENT(FSimpleDelegate, OnEnterBlocking)
+		/** Whether the Blocking button is enabled (needs Shot Design with a shot open, and no Camera Console).
+		 *  Supplied rather than computed here: the toolbar must not know the mode's entry rules. Unset = enabled. */
+		SLATE_ATTRIBUTE(bool, CanEnterBlocking)
 	SLATE_END_ARGS()
 
 	void Construct(const FArguments& InArgs);
@@ -117,6 +122,10 @@ private:
 
 	/** Unsaved-changes state for the Save button's dot. */
 	TAttribute<bool> IsStageDirty;
+
+	/** Blocking-mode entry (see the SLATE_EVENT / SLATE_ATTRIBUTE above). */
+	FSimpleDelegate OnEnterBlocking;
+	TAttribute<bool> CanEnterBlocking;
 
 	/** The dot itself. A member because SImage holds its brush by raw pointer. */
 	FSlateBrush DirtyDotBrush;

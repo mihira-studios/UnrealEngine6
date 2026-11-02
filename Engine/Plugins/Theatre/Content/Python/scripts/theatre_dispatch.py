@@ -232,3 +232,92 @@ def theatre_dispatch(b64_payload: str) -> str:
     if isinstance(result, str):
         return result
     return json.dumps(result)
+
+
+# ---------------------------------------------------------------------------
+# Agent entry point
+# ---------------------------------------------------------------------------
+
+REFUSED_PREFIX = "THEATRE_REFUSED:"
+"""Leads the string theatre_dispatch_agent returns for a refused call. TheatreAgentBridge.cpp
+matches it (after the repr quote the bridge adds) and answers {"ok": false, "error": ...}.
+Keep the two in sync. A raised exception cannot carry the message: ExecPythonCommandEx only
+reports failure as a bool."""
+
+
+def _canonical_cmd(cmd: str) -> str:
+    """`lib.cmd` form of `cmd`. A bare name resolves through the index, so `get_prim_bounds`
+    and `primlib.get_prim_bounds` are judged identically. Unknown/ambiguous stays as given:
+    the guard then treats it as a write and the dispatch raises its own error."""
+    if "." in cmd:
+        return cmd
+    dotted = _CMD_TO_DOTTED.get(cmd)
+    if isinstance(dotted, str):
+        return f"{dotted.split('.')[-2]}.{cmd}"
+    return cmd
+
+
+def _bound_arguments(cmd: str, args: list, kwargs: dict) -> dict[str, Any]:
+    """Parameter name -> value, so a POSITIONAL cam_name/stage_path is seen like a keyword one.
+    Empty if the call does not bind: the real dispatch will raise the TypeError."""
+    import inspect
+    try:
+        return dict(inspect.signature(_resolve(cmd)).bind_partial(*args, **kwargs).arguments)
+    except (TypeError, ValueError):
+        return {}
+
+
+def _agent_refusal(cmd: str) -> str | None:
+    """A handler module that declares THEATRE_AGENT_REFUSED = "<why>" is user-only: theatre_dispatch_agent refuses
+    it (e.g. animlib.accept_blocking_proposal -- the user accepts a Blocking proposal, never an agent; doc 80 R1).
+    Unknown/ambiguous commands return None here; the real dispatch raises its own error for them."""
+    try:
+        fn = _resolve(cmd)
+    except ValueError:
+        return None
+    module = sys.modules.get(getattr(fn, "__module__", "") or "")
+    reason = getattr(module, "THEATRE_AGENT_REFUSED", None)
+    return str(reason) if reason else None
+
+
+def theatre_dispatch_agent(b64_payload: str) -> str:
+    """Entry for callers that are agents (everything arriving over the /exec bridge, i.e. MCP and
+    the agent host). Refuses a write to the scene camera cam_<scope> BEFORE dispatching, then calls
+    theatre_dispatch. Theatre's own C++ and the Python bake use theatre_dispatch / the handlers
+    directly and are never blocked.
+
+    A refusal returns REFUSED_PREFIX + message; nothing was changed. See
+    theatre_py/python/utils/scene_camera.py for the rule."""
+    from theatre_py.python.utils import scene_camera
+
+    payload = json.loads(base64.b64decode(b64_payload).decode("utf-8"))
+    cmd = payload["cmd"]
+    args = payload.get("args") or []
+    kwargs = payload.get("kwargs") or {}
+    canonical = _canonical_cmd(cmd)
+    refused = _agent_refusal(cmd)
+    if refused:
+        print(f"[theatre_dispatch_agent] {cmd}  refused: {refused}")
+        return f"{REFUSED_PREFIX} {cmd}: {refused}"
+    try:
+        scene_camera.check(canonical, [args, kwargs])
+        if not scene_camera.is_read(canonical):
+            def _list_cameras(stage_path: str):
+                return _resolve("querylib.list_cameras_on_stage")(stage_path)
+            scene_camera.check_names(canonical, _bound_arguments(cmd, args, kwargs), _list_cameras)
+    except scene_camera.SceneCameraRefused as refusal:
+        print(f"[theatre_dispatch_agent] {cmd}  {refusal}")
+        return f"{REFUSED_PREFIX} {refusal}"
+    # A raised exception reaches the bridge only as a traceback, of which it keeps the LAST line: a multi-line
+    # message (propose_ops' integrity refusal lists its problems above its advice) lost everything but the
+    # advice, and the choreoGRAPH agent bisected blind until its call cap. Return the whole message instead,
+    # on one line (the bridge repr-quotes the result), in the traceback's "module.Type: message" form.
+    try:
+        return theatre_dispatch(b64_payload)
+    except Exception as exc:
+        import traceback
+        traceback.print_exc()
+        kind = type(exc)
+        name = kind.__qualname__ if kind.__module__ == "builtins" else f"{kind.__module__}.{kind.__qualname__}"
+        message = " | ".join(line.strip() for line in str(exc).splitlines() if line.strip())
+        return f"{REFUSED_PREFIX} {name}: {message}"

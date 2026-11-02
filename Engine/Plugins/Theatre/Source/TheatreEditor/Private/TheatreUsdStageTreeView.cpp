@@ -15,6 +15,7 @@
 #include "ITheatreViewportService.h"
 #include "ScopedTransaction.h"
 #include "Systems/TheatreTimeline.h"
+#include "TheatreSceneCamera.h"
 #include "TheatreStatics.h"
 #include "TheatreTagPalette.h"
 #include "TimelineObjects/TheatreShots.h"
@@ -370,7 +371,8 @@ public:
 		// pattern neighbouring rows use, e.g. STimelineOutliner::MakeCameraActive/Prim) rather than
 		// re-read live - a rename between construction and click is stale here, same caveat as
 		// every other captured-by-value path/prim string bound at construction in this class.
-		if (Snapshot != nullptr && Snapshot->bIsCamera)
+		// Not on the scene camera / cameras scope: the console pilots and moves its camera.
+		if (Snapshot != nullptr && Snapshot->bIsCamera && !TheatreSceneCamera::IsProtectedPrimPath(Snapshot->Path))
 		{
 			Trailing->AddSlot()
 			.AutoWidth()
@@ -435,6 +437,14 @@ public:
 				]
 			],
 			OwnerTable);
+
+		// Scene camera / `cameras` scope: shown, but not selectable (the store drops it and
+		// HandleSelectionChanged un-highlights it). Dimmed + tooltip so the dead click is explained.
+		if (Snapshot != nullptr && TheatreSceneCamera::IsProtectedPrimPath(Snapshot->Path))
+		{
+			SetToolTipText(LOCTEXT("SceneCameraNotSelectable", "Scene camera - managed by Theatre, not selectable"));
+			SetRenderOpacity(0.55f);
+		}
 	}
 
 private:
@@ -890,6 +900,11 @@ private:
 	// panels never touch USD directly" rule.
 	FReply OnOpenCameraConsole(FString PrimPath) const
 	{
+		if (TheatreSceneCamera::RefuseProtectedPrimPath(PrimPath, TEXT("open the Camera Console")))
+		{
+			return FReply::Handled();
+		}
+
 		// Per explicit user request: opening a camera's console from this outliner is also a
 		// declaration that THIS is the camera being worked on -- same activate/visibility/select/
 		// pilot treatment this row's own eye icon gives a shot camera (BuildVisibilityWidget,
@@ -1057,12 +1072,34 @@ void STheatreUsdStageTreeView::HandleSelectionChanged(TSharedPtr<FTheatreVmTreeI
 	}
 
 	TArray<TheatreVm::FNodeId> Ids;
+	TArray<TSharedPtr<FTheatreVmTreeItem>> ProtectedItems;
 	for (const TSharedPtr<FTheatreVmTreeItem>& SelectedItem : GetSelectedItems())
 	{
 		if (SelectedItem.IsValid())
 		{
+			const TheatreVm::FNodeSnapshot* Snapshot = LocalStore->FindNode(SelectedItem->Id);
+			if (Snapshot && TheatreSceneCamera::IsProtectedPrimPath(Snapshot->Path))
+			{
+				ProtectedItems.Add(SelectedItem);
+				continue;
+			}
 			Ids.Add(SelectedItem->Id);
 		}
+	}
+
+	// The store would drop a protected row anyway, but Slate has already highlighted it, and a store
+	// no-op broadcasts nothing to take the highlight back. Un-highlight it here (silently).
+	if (ProtectedItems.Num() > 0)
+	{
+		if (Ids.Num() == 0)
+		{
+			// A plain click on a protected row replaced Slate's selection with just that row. "Does
+			// nothing" means the previous selection survives: put the store's selection back.
+			HandleStoreSelectionChanged(LocalStore->GetSelection(), ESelectionSource::Programmatic);
+			return;
+		}
+		TGuardValue<bool> ApplyGuard(bApplyingStoreSelection, true);
+		SetItemSelection(ProtectedItems, false, ESelectInfo::Direct);
 	}
 
 	LocalStore->SetSelection(Ids, ESelectionSource::User);

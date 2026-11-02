@@ -113,15 +113,9 @@ bool STheatreTimeline::ExitToSceneView()
 	{
 		if (!SceneStagePath.IsEmpty())
 		{
-			const float Fps         = TSS->GetTargetFrameRate();
-			const float MasterStart = (float)CurrentShot->StartFrame.Value;
-			const float ShotStart   = (float)CurrentShot->ShotStartFrame.Value;
-			const float ShotEnd     = ShotStart + CurrentShot->ShotDuration * Fps;
-
+			// The ExitShot arguments are worked out in ONE place, shared with the stage-change / shutdown path.
 			FString ExitError;
-			if (!UTheatreStatics::ExitShot(SceneStagePath,
-										   CurrentShot->ShotName.ToString(),
-										   MasterStart, ShotStart, ShotEnd, CurrentShot->ActiveCamera, &ExitError))
+			if (!TSS->ExitCurrentShot(SceneStagePath, &ExitError))
 			{
 				// Stay in the shot. exit_shot is not atomic (it can die after dropping the lay sublayer or moving the
 				// edit target), so re-enter to put the shot composition back; enter_shot is idempotent. Unloading

@@ -4,6 +4,7 @@
 #include "TimelineObjects/TheatreVCamTake.h"
 
 #include "Containers/Ticker.h"
+#include "Misc/CoreDelegates.h"
 #include "Widgets/STheatreToast.h"
 #include "TimelineObjects/TheatreShots.h"
 #include "FTheatreAppStyle.h"
@@ -399,7 +400,12 @@ public:
 	void BeginSampling()
 	{
 		VCamTransforms.Reset();
+		RenderSamples.Reset();
 		bSampling = true;
+		// Sampled once per RENDER frame at the stage time that frame showed, then resampled onto whole
+		// frames at the end -- like the Controller recorder. Sampling on OnTheatreTimeChanged gave every
+		// timeline frame crossed in one render tick the SAME pose (stair-steps below 24 fps renders).
+		EndFrameHandle = FCoreDelegates::OnEndFrame.AddRaw(this, &FVCamCaptureWorker::SampleRenderFrame);
 		// Only the shot's frames are recorded: when playback stops on its own (the shot reached its
 		// end), finish the take instead of looking like it's still recording while nothing is captured.
 		if (TheatreTimeline)
@@ -411,6 +417,11 @@ public:
 	UTheatreVCamTake* GetTake() const { return Take; }
 
 protected:
+
+	/** Per-render-frame samples (SampleRenderFrame), resampled into VCamTransforms in EndCapture. */
+	void SampleRenderFrame();
+	TArray<FTheatreTimedPose> RenderSamples;
+	FDelegateHandle EndFrameHandle;
 
 	TMap<FFrameNumber, FTransformInfo> VCamTransforms;
 	UTheatreVCamTake* Take = nullptr;
@@ -705,7 +716,7 @@ namespace VCamTapFocus
 	 * Focus lock: a tap on a character locks focus onto it, and focus follows it every frame while
 	 * it animates. Follows the BONE that was tapped -- USD characters animate their skeleton, not the
 	 * component, so the component's own transform wouldn't move. A tap on another character moves
-	 * the lock; taps elsewhere are ignored. Released when the character goes away or focus is changed
+	 * the lock; taps elsewhere are ignored. Held (not followed) while the character is out of frame. Released when the character goes away or focus is changed
 	 * by other means (ruler / dial / console) -- a manual change means the operator took focus back.
 	 */
 	namespace Lock
@@ -736,6 +747,18 @@ namespace VCamTapFocus
 		{
 			const FVector Point = Bone.IsNone() ? Target->Bounds.Origin : Target->GetBoneLocation(Bone);
 			return FMath::Max(1.0, FVector::DotProduct(Point - Cine->GetComponentLocation(), Cine->GetForwardVector()));
+		}
+
+		/** Is the locked bone inside the VCam's frame (sensor field of view), in front of the lens? */
+		bool IsInFrame(const UCineCameraComponent* Cine, const USkinnedMeshComponent* Target)
+		{
+			const FVector Point = Bone.IsNone() ? Target->Bounds.Origin : Target->GetBoneLocation(Bone);
+			const FVector Local = Cine->GetComponentTransform().InverseTransformPositionNoScale(Point);
+			if (Local.X <= KINDA_SMALL_NUMBER)
+				return false;
+			const float TanH = FMath::Tan(FMath::DegreesToRadians(FMath::Clamp(Cine->FieldOfView, 1.f, 179.f) * 0.5f));
+			const float TanV = TanH / FMath::Max(Cine->AspectRatio, 0.01f);
+			return FMath::Abs(Local.Y) <= Local.X * TanH && FMath::Abs(Local.Z) <= Local.X * TanV;
 		}
 
 		void Stop(const TCHAR* Why, bool bAnnounce = true)
@@ -787,6 +810,13 @@ namespace VCamTapFocus
 					UE_LOG(LogTemp, Log, TEXT("VCam: focus lock on %s released (focus changed by hand)."), *What);
 					STheatreToast::Show(FText::FromString(TEXT("VCam focus lock released (focus changed by hand)")), 2.f);
 					return false;
+				}
+				// Target out of frame (or behind the lens): HOLD the last focus instead of following it, so
+				// what is still in shot stays sharp; it picks the target up again when it comes back.
+				if (!IsInFrame(SessionCine, Locked))
+				{
+					SetFocusQuiet(SessionVCam, SessionCine, LastSetDistance);
+					return true;
 				}
 				LastSetDistance = DistanceTo(SessionCine, Locked);
 				SetFocusQuiet(SessionVCam, SessionCine, LastSetDistance);
@@ -1364,6 +1394,8 @@ namespace VCamCountdown
 	FTSTicker::FDelegateHandle CountdownHandle;
 	float CountdownRemaining = -1.f;
 	int32 CountdownLastInt   = -1;
+	/** FPlatformTime::Seconds() when sampling began (for the phone HUD's REC timer). */
+	double RecordStartSeconds = 0.0;
 }
 
 FVCamCaptureWorker::FVCamCaptureWorker(UTheatreVCamTake* InTake, FStructView InSection, AActor* InVCam)
@@ -1389,6 +1421,7 @@ FVCamCaptureWorker::FVCamCaptureWorker(UTheatreVCamTake* InTake, FStructView InS
 
 FVCamCaptureWorker::~FVCamCaptureWorker()
 {
+	FCoreDelegates::OnEndFrame.Remove(EndFrameHandle);
 	if (TheatreTimeline)
 	{
 		TheatreTimeline->OnTheatreTimeChanged.RemoveAll(this);
@@ -1407,9 +1440,11 @@ void FVCamCaptureWorker::OnPlaybackStateChanged(ETheatrePlaybackState OldState, 
 	{
 		if (UTheatreVCamTake::IsRecording())
 		{
-			UE_LOG(LogTemp, Log, TEXT("VCam: shot reached its end - finishing the take."));
-			UTheatreVCamTake::StopActiveRecording(true);
-			STheatreToast::Show(FText::FromString(TEXT("Shot ended - VCam take saved.")));
+				const UTheatreTimeline* Timeline = GEditor ? GEditor->GetEditorSubsystem<UTheatreTimeline>() : nullptr;
+				const bool bAtEnd = !Timeline || Timeline->GetCurrentFrame() >= Timeline->GetEndFrame();
+				UE_LOG(LogTemp, Log, TEXT("VCam: playback stopped (%s) - finishing the take."), bAtEnd ? TEXT("shot end") : TEXT("paused"));
+				UTheatreVCamTake::StopActiveRecording(true);
+				STheatreToast::Show(FText::FromString(bAtEnd ? TEXT("Shot ended - VCam take saved.") : TEXT("Playback paused - VCam take saved.")));
 		}
 		return false;
 	}));
@@ -1417,39 +1452,30 @@ void FVCamCaptureWorker::OnPlaybackStateChanged(ETheatrePlaybackState OldState, 
 
 void FVCamCaptureWorker::TimelineTick(FFrameNumber PrevFrame, FFrameNumber NextFrame)
 {
-	if (bSampling && VCamActor.IsValid() && CameraComponent)
-	{
-		// Focus distance, focal length, aperture and filmback all live on the
-		// cine component; captured alongside the transform so each can be
-		// authored as an animated intrinsic track. CaptureCineIntrinsics is
-		// null-safe and is shared with FCameraCaptureWorker so the two capture
-		// paths cannot drift.
-		const UCineCameraComponent* Cine = Cast<UCineCameraComponent>(CameraComponent);
+	// Sampling moved to SampleRenderFrame (per render frame, exact stage time); kept as a no-op hook.
+}
 
-		// Record - handle condition where the first frame doesn't get recorded
-		// NOT Cine->CurrentFocusDistance -- see FCameraCaptureWorker::SampleCamera's comment
-		// (TheatreCameraTake.cpp) for why: it's only computed inside UpdateCameraLens(), which never
-		// runs for a console-piloted (not view-targeted) camera, so it sits stale at 0 regardless of
-		// what the operator dials. FocusSettings.ManualFocusDistance is the value actually being edited.
-		if (PrevFrame == Take->GetParentShot()->ShotStartFrame)
-		{
-			FTransformInfo Info;
-			Info.Location = CameraComponent->GetComponentLocation();
-			Info.Rotation = CameraComponent->GetComponentRotation();
-			if (Cine)
-				Info.FocusDistance = Cine->FocusSettings.ManualFocusDistance;
-			UTheatreStatics::CaptureCineIntrinsics(Info, Cine);
-			VCamTransforms.Add(PrevFrame, Info);
-		}
+void FVCamCaptureWorker::SampleRenderFrame()
+{
+	if (!bSampling || !VCamActor.IsValid() || !CameraComponent || !TheatreTimeline)
+		return;
 
-		FTransformInfo Info;
-		Info.Location = CameraComponent->GetComponentLocation();
-		Info.Rotation = CameraComponent->GetComponentRotation();
-		if (Cine)
-			Info.FocusDistance = Cine->FocusSettings.ManualFocusDistance;
-		UTheatreStatics::CaptureCineIntrinsics(Info, Cine);
-		VCamTransforms.Add(NextFrame, Info);
-	}
+	// Same guards as FCameraCaptureWorker::SampleCamera: advancing times only, inside the shot, and the
+	// first sample at the shot's start (a stale stage time right after Play must not become the first key).
+	const double TimeCode = TheatreTimeline->GetLastEvaluatedTimeCode();
+	if (RenderSamples.Num() > 0 && TimeCode <= RenderSamples.Last().TimeCode + UE_KINDA_SMALL_NUMBER)
+		return;
+	const double ShotStart = TheatreTimeline->GetStartFrame().Value;
+	const double ShotEnd = TheatreTimeline->GetEndFrame().Value;
+	if (TimeCode < ShotStart - 0.5 || TimeCode > ShotEnd + 0.5)
+		return;
+	if (RenderSamples.Num() == 0 && TimeCode > ShotStart + 2.0)
+		return;
+
+	FTheatreTimedPose& Sample = RenderSamples.AddDefaulted_GetRef();
+	Sample.TimeCode = TimeCode;
+	// Component transform, the operator's manual focus (not the stale CurrentFocusDistance) and the lens.
+	UTheatreStatics::CaptureTimedPose(Sample, CameraComponent, Cast<UCineCameraComponent>(CameraComponent));
 }
 
 void FVCamCaptureWorker::EndCapture()
@@ -1458,6 +1484,9 @@ void FVCamCaptureWorker::EndCapture()
 	// time-changed broadcast must not land in the take as a bogus last key.
 	const bool bWasSampling = bSampling;
 	bSampling = false;
+	FCoreDelegates::OnEndFrame.Remove(EndFrameHandle);
+	EndFrameHandle.Reset();
+	UTheatreStatics::ResampleTimedPoses(RenderSamples, VCamTransforms, TheatreTimeline ? TheatreTimeline->GetStartFrame().Value : INDEX_NONE);
 	if (TheatreTimeline)
 	{
 		TheatreTimeline->OnTheatreTimeChanged.RemoveAll(this);
@@ -1532,6 +1561,11 @@ void FVCamCaptureWorker::EndCapture()
 				{
 					UTheatreStatics::DeactivateTake(LayoutLayerPath, PreviousPath);
 				}
+
+				// OVERWRITE (by request): the new recording replaces the old one -- also drop the older
+				// sections, which otherwise piled up as overlapping full-shot bars with no way to delete them.
+				// Only on success: a cancelled / failed recording never gets here and leaves the old intact.
+				Take->KeepOnlySection(Section);
 
 				Take->SetTakeFilePath(TakePath);
 				Take->GetParentShot()->SaveShot();
@@ -1806,6 +1840,13 @@ int32 UTheatreVCamTake::AddPendingSection()
 	{
 		return GetCurrentSectionId();
 	}
+	// Never while a recording runs or counts down: the code below would discard it (StopActiveRecording(false))
+	// -- the take row's "+" mid-recording silently threw the live take away.
+	if (IsRecording() || IsCountingDown())
+	{
+		STheatreToast::Show(FText::FromString(TEXT("A recording is in progress - stop it first.")));
+		return INDEX_NONE;
+	}
 	// A pending capture on another take is dropped (its empty section removed) before this one starts.
 	if (VCamCaptureWorker.IsValid())
 	{
@@ -1819,8 +1860,8 @@ int32 UTheatreVCamTake::AddPendingSection()
 	Section.GetMutablePtr()->SectionLength = GetParentShot()->ShotDuration;
 	Section.GetMutablePtr()->Name = TEXT("VCam");
 	SetCurrentSectionId(Index);
-
-	GetParentShot()->SaveShot();
+	// Not saved until the recording commits (EndCapture): an empty pending section saved here stayed on
+	// disk after a crash/exit and counted as a recording.
 
 	VCamCaptureWorker = MakeShared<FVCamCaptureWorker>(this, FStructView(Section.GetScriptStruct(), Section.GetMutableMemory()), VCamSession::Actor.Get());
 	return Index;
@@ -1848,6 +1889,18 @@ bool UTheatreVCamTake::IsTakeEmpty()
 void UTheatreVCamTake::RemoveSection(int Index)
 {
 	Sections.RemoveAt(Index);
+}
+
+void UTheatreVCamTake::KeepOnlySection(FStructView Keep)
+{
+	for (int32 i = Sections.Num() - 1; i >= 0; --i)
+	{
+		if (Sections[i].GetMemory() != Keep.GetMemory())
+		{
+			Sections.RemoveAt(i); // TInstancedStruct memory is heap-allocated: Keep stays valid
+		}
+	}
+	SetCurrentSectionId(GetSectionIndex(Keep));
 }
 
 void UTheatreVCamTake::BakeTake()
@@ -2029,6 +2082,7 @@ bool UTheatreVCamTake::StartCapture()
 					Timeline->SetCurrentTime(Timeline->GetStartFrame());
 					// After the rewind, so its time-changed broadcast isn't sampled.
 					VCamCaptureWorker->BeginSampling();
+					VCamCountdown::RecordStartSeconds = FPlatformTime::Seconds();
 					Timeline->Play();
 				}
 				return false;
@@ -2073,6 +2127,16 @@ bool UTheatreVCamTake::IsRecording()
 bool UTheatreVCamTake::IsCountingDown()
 {
 	return VCamCountdown::CountdownHandle.IsValid();
+}
+
+float UTheatreVCamTake::GetCountdownRemaining()
+{
+	return IsCountingDown() ? FMath::Max(0.f, VCamCountdown::CountdownRemaining) : -1.f;
+}
+
+double UTheatreVCamTake::GetRecordingElapsedSeconds()
+{
+	return IsRecording() ? FPlatformTime::Seconds() - VCamCountdown::RecordStartSeconds : -1.0;
 }
 
 void UTheatreVCamTake::CancelCountdown()

@@ -27,7 +27,11 @@ enum class ETheatreTakeType : uint8
 	// never added to UTheatreShots::ActorTakes/CameraTakes (doc 51 D16(14)/doc 54 Option C), so this
 	// value is written to a package only in the sense that a UTheatreGenAnimTake's own TakeType field
 	// carries it in memory -- it is never itself the type of anything ActorTakes/CameraTakes holds.
-	GenAnimTake
+	GenAnimTake,
+	// APPENDED (doc 75 C1), same rule: never insert or renumber above this line. UTheatreRouteTake objects live only
+	// in the Transient UTheatreShots::RouteTakes holder (never ActorTakes/CameraTakes), so this value, too, is never
+	// written to a package; OnShotLoad drops any stray entry carrying it.
+	RouteTake
 };
 
 
@@ -180,7 +184,14 @@ public:
 	 * Override to add per-type teardown; call Super.
 	 */
 	virtual void OnRemovedFromShot() { SetTakeActiveState(false); }
-	
+
+	/**
+	 * True for a take Blocking mode owns (the Route take, doc 66 Q16, RULED 2026-10-07): other modes show it
+	 * switch-only - no Delete, no edit. Not a UPROPERTY (nothing serialized). Default false: every existing take
+	 * type behaves exactly as before.
+	 */
+	virtual bool IsBlockingOwned() const { return false; }
+
 	bool IsTakeActive() const { return bIsTakeActive; }
   
     virtual const FSlateBrush* GetIcon() const PURE_VIRTUAL(UTheatreTakeBase::GetIcon, return nullptr;);

@@ -86,6 +86,16 @@ namespace TheatreNavRecast
 		FVector GoalMarkUE = FVector::ZeroVector;
 
 		/**
+		 *  Doc 89a slice X4: further points whose walkable patch the mark-anchored prune must KEEP - a Route take
+		 *  with a traversal (vault / hurdle / mantle) passes every other mark, each take-off and landing, and an
+		 *  obstacle's top for a mantle / climb. Each keeps the component its own nearest-by-height span is in (the
+		 *  largest-nearby preference is START / GOAL's only: it would trade an obstacle top for the floor beside it).
+		 *  They only ADD kept components. EMPTY for every other build (GenAnim, a Route take with no traversal):
+		 *  nothing reads it then, so those builds are unchanged.
+		 */
+		TArray<FVector> ExtraAnchorsUE;
+
+		/**
 		 *  Discard every walkable span not reachable from a mark.
 		 *
 		 *  The lead's rule: "if there is no end mark on the scaffolding, we never need to calculate the

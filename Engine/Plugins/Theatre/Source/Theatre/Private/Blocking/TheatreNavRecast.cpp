@@ -276,12 +276,19 @@ namespace TheatreNavRecast
 		 *
 		 *  @return spans pruned. OutAnchorsOccluded counts anchors whose own span was filtered away
 		 *          between the phases — a mark standing on ground its own object occludes.
+		 *
+		 *  Doc 89a slice X4: InAnchorPositionsUE is parallel to InAnchors. Only the first
+		 *  InNumLargestPreferred anchors (START / GOAL - the two this pass has always had) may swap their
+		 *  nearest component for a larger one within radius; every further anchor (a Route take's extra
+		 *  marks, traversal take-offs / landings, an obstacle top - FRecastBuildParams::ExtraAnchorsUE)
+		 *  keeps the component its OWN nearest-by-height span is in. Extra anchors only ever ADD kept
+		 *  components; with none, the call is the two-anchor one exactly.
 		 */
 		static int32 PruneToAnchoredComponents(
 			rcHeightfield& InOutHeightfield,
 			TArrayView<rcSpan* const> InAnchors,
-			const FVector& InStartMarkUE,
-			const FVector& InGoalMarkUE,
+			TArrayView<const FVector> InAnchorPositionsUE,
+			int32 InNumLargestPreferred,
 			int32 InWalkableClimbCells,
 			int32 InAnchorRadiusCells,
 			int32& OutAnchorsOccluded,
@@ -413,7 +420,12 @@ namespace TheatreNavRecast
 			// location; this picks which SURFACE, among those the mark is already within tolerance of, it
 			// is standing on. Same distinction as layer disambiguation. The mark's coordinates never
 			// change, and the query stage still enforces the snap tolerance independently.
-			auto LargestComponentNearMark = [&](const FVector& InMarkUE) -> int32
+			//
+			// Only surfaces at the anchor's OWN height compete (tops within walkableClimb of the anchor
+			// span's top). Measured 2026-10-23: a START on a causeway top swapped to the riverbed 250 cm
+			// below it - same columns, bigger component - and the top was pruned out from under the mark.
+			// The tree-hole fragment this rule exists for sits level with the ground around it.
+			auto LargestComponentNearMark = [&](const FVector& InMarkUE, int64 InAnchorTop) -> int32
 			{
 				rcReal MarkRecast[3];
 				TheatreNav::UnrealToRecastFlat(InMarkUE, MarkRecast);
@@ -444,6 +456,12 @@ namespace TheatreNavRecast
 							{
 								continue;
 							}
+							// smax is UNSIGNED - compare in a signed type.
+							if (FMath::Abs(static_cast<int64>(Columns[ColumnIndex][SpanIndex]->data.smax) - InAnchorTop)
+								> InWalkableClimbCells)
+							{
+								continue;
+							}
 							if (const int32* Label =
 									ComponentOf.Find(TPair<int32, int32>(ColumnIndex, SpanIndex)))
 							{
@@ -459,8 +477,6 @@ namespace TheatreNavRecast
 
 				return BestLabel;
 			};
-
-			const FVector MarkPositions[2] = { InStartMarkUE, InGoalMarkUE };
 
 			TSet<int32> KeptComponents;
 			for (int32 AnchorIndex = 0; AnchorIndex < InAnchors.Num(); ++AnchorIndex)
@@ -488,11 +504,20 @@ namespace TheatreNavRecast
 					continue;
 				}
 
+				// Doc 89a X4: an extra anchor (a mark on an obstacle top, a take-off, a landing) keeps its OWN component. The
+				// largest-nearby rule below would trade an obstacle's top for the floor beside it - the very patch it exists to keep.
+				if (AnchorIndex >= InNumLargestPreferred || !InAnchorPositionsUE.IsValidIndex(AnchorIndex))
+				{
+					KeptComponents.Add(*NearestLabel);
+					continue;
+				}
+
 				// Prefer the largest component the mark is within radius of, over the one the
 				// nearest-by-height span happens to belong to. Measured 2026-08-26: the nearest span was
 				// a fragment inside the hole the tree's own collision carves, its component held 64
 				// spans, and keeping only that pruned 475,774 of 475,902.
-				const int32 LargestLabel = LargestComponentNearMark(MarkPositions[AnchorIndex]);
+				const int32 LargestLabel = LargestComponentNearMark(InAnchorPositionsUE[AnchorIndex],
+					static_cast<int64>(Anchor->data.smax));
 				const int32 ChosenLabel =
 					(LargestLabel != INDEX_NONE && ComponentSize[LargestLabel] > ComponentSize[*NearestLabel])
 						? LargestLabel
@@ -882,6 +907,8 @@ namespace TheatreNavRecast
 		// ground. Anchoring afterwards latches onto unrelated scraps; measured, that pruned 475,774 of
 		// 475,902 spans.
 		rcSpan* MarkAnchors[2] = { nullptr, nullptr };
+		// Parallel to InParams.ExtraAnchorsUE (doc 89a X4); empty unless a traversal take asked for extra anchors.
+		TArray<rcSpan*> ExtraAnchorSpans;
 
 		if (InParams.bMarkAnchoredPruning)
 		{
@@ -901,6 +928,22 @@ namespace TheatreNavRecast
 			UE_LOG(LogTheatreNavRecast, Log,
 				TEXT("mark anchors: %d/2 found within %.0fcm (%d cells), pre-filter"),
 				OutReport.MarkAnchorsFound, AnchorRadiusCm, AnchorRadiusCells);
+
+			// Doc 89a X4: a Route take with a traversal also anchors every other mark, each take-off / landing and an obstacle
+			// top. Same phase (pre-filter), same radius. Empty for every other build - nothing below runs.
+			if (InParams.ExtraAnchorsUE.Num() > 0)
+			{
+				int32 ExtraFound = 0;
+				for (const FVector& Extra : InParams.ExtraAnchorsUE)
+				{
+					rcSpan* const Anchor = FindMarkAnchor(*Heightfield, Extra, AnchorRadiusCells);
+					ExtraAnchorSpans.Add(Anchor);
+					ExtraFound += Anchor != nullptr ? 1 : 0;
+				}
+				UE_LOG(LogTheatreNavRecast, Log,
+					TEXT("extra anchors (traversal take): %d/%d found within %.0fcm, pre-filter"),
+					ExtraFound, InParams.ExtraAnchorsUE.Num(), AnchorRadiusCm);
+			}
 		}
 
 		// D11 BEFORE the ledge filter. See MergeCoincidentSurfaces: the seams are ledge marks, so the
@@ -965,9 +1008,17 @@ namespace TheatreNavRecast
 			const int32 PruneAnchorRadiusCells =
 				FMath::Max(1, FMath::CeilToInt(PruneAnchorRadiusCm / InParams.CellSizeCm));
 
+			// START / GOAL first (they may prefer the largest nearby component, as always), then the extras (doc 89a X4). With no
+			// extras the two arrays are exactly the two anchors and the two marks this call has always had.
+			TArray<rcSpan*> AllAnchors = { MarkAnchors[0], MarkAnchors[1] };
+			TArray<FVector> AllAnchorPositions = { InParams.StartMarkUE, InParams.GoalMarkUE };
+			AllAnchors.Append(ExtraAnchorSpans);
+			if (ExtraAnchorSpans.Num() > 0)
+			{
+				AllAnchorPositions.Append(InParams.ExtraAnchorsUE);
+			}
 			OutReport.WalkableSpansPrunedByAnchor = PruneToAnchoredComponents(
-				*Heightfield, MakeArrayView(MarkAnchors, 2),
-				InParams.StartMarkUE, InParams.GoalMarkUE,
+				*Heightfield, MakeArrayView(AllAnchors), MakeArrayView(AllAnchorPositions), /*InNumLargestPreferred=*/2,
 				WalkableClimbCells, PruneAnchorRadiusCells,
 				AnchorsOccluded, KeptSpans, TotalWalkableSpans);
 

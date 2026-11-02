@@ -3,6 +3,7 @@
 #include "TheatreUsdStageSync.h"
 
 #include "TheatreTagPalette.h"
+#include "TheatreSceneCamera.h"
 
 #include "TheatreUsdStageVm.h"
 #include "TheatreVmBinding.h"
@@ -1093,10 +1094,19 @@ void FTheatreUsdStageSync::SetSelectionInternal(TConstArrayView<TheatreVm::FNode
 	NewSelection.Reserve(InSelection.Num());
 	for (const TheatreVm::FNodeId Id : InSelection)
 	{
-		if (Tree.Nodes.Contains(Id))
+		const TheatreVm::FNodeSnapshot* Node = Tree.Nodes.Find(Id);
+		if (!Node)
 		{
-			NewSelection.AddUnique(Id);
+			continue;
 		}
+		// The scene camera (cam_<scope>) and its `cameras` scope are never selectable. Dropped here, on the
+		// one channel the outliner, timeline and details panel all share. Canonical predicate lives in the
+		// Theatre module (this module already depends on it).
+		if (TheatreSceneCamera::IsProtectedPrimPath(Node->Path))
+		{
+			continue;
+		}
+		NewSelection.AddUnique(Id);
 	}
 
 	if (NewSelection == Selection)

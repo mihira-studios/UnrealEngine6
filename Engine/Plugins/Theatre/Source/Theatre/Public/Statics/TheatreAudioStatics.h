@@ -5,13 +5,12 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "NativeGameplayTags.h"
+#include "GameplayTagContainer.h"
 #include "Kismet/BlueprintFunctionLibrary.h"
 #include "TheatreAudioStatics.generated.h"
 
-
-UE_DECLARE_GAMEPLAY_TAG_EXTERN(TAG_FOLEY_Jump)
-UE_DECLARE_GAMEPLAY_TAG_EXTERN(TAG_FOLEY_Land)
+// Foley.Event.Jump / Foley.Event.Land are registered from Config/Tags/TheatreFoley.ini, not as native tags: a native tag defined
+// in an Editor-type module fires an ensure at every editor start (NativeGameplayTags.cpp:41). Nothing in C++ referenced them.
 
 
 USTRUCT(BlueprintType)

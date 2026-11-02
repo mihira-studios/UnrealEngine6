@@ -744,6 +744,77 @@ void UTheatreWaypointTake::RecordAuthoredTake(const FString& TakePath)
 	AuthoredTakePaths.AddUnique(TakePath);
 }
 
+bool UTheatreWaypointTake::RetargetAuthoredTakePath(const FString& OldPath, const FString& NewPath)
+{
+	if (OldPath.IsEmpty() || NewPath.IsEmpty())
+	{
+		return false;
+	}
+
+	// Same comparison key the camera library uses for take files: full path, forward slashes, case-insensitive.
+	auto SamePath = [](const FString& A, const FString& B)
+	{
+		FString NormA = FPaths::ConvertRelativePathToFull(A);
+		FString NormB = FPaths::ConvertRelativePathToFull(B);
+		FPaths::NormalizeFilename(NormA);
+		FPaths::NormalizeFilename(NormB);
+		return NormA.Equals(NormB, ESearchCase::IgnoreCase);
+	};
+
+	bool bChanged = false;
+	bool bModified = false;
+	auto MarkModified = [this, &bModified]()
+	{
+		if (!bModified)
+		{
+			Modify();
+			bModified = true;
+		}
+	};
+
+	for (FString& Path : AuthoredTakePaths)
+	{
+		if (SamePath(Path, OldPath))
+		{
+			MarkModified();
+			Path = NewPath;
+			bChanged = true;
+		}
+	}
+
+	// A rewrite can leave NewPath twice (the trail already named it, or two spellings of OldPath).
+	TArray<FString> Unique;
+	for (const FString& Path : AuthoredTakePaths)
+	{
+		const bool bSeen = Unique.ContainsByPredicate([&](const FString& Kept) { return SamePath(Kept, Path); });
+		if (!bSeen)
+		{
+			Unique.Add(Path);
+		}
+	}
+	if (Unique.Num() != AuthoredTakePaths.Num())
+	{
+		MarkModified();
+		AuthoredTakePaths = MoveTemp(Unique);
+		bChanged = true;
+	}
+
+	if (SamePath(GetTakeFilePath(), OldPath))
+	{
+		MarkModified();
+		SetTakeFilePath(NewPath);
+		bChanged = true;
+	}
+
+	if (bChanged)
+	{
+		MarkPackageDirty();
+		UE_LOG(LogTheatreWaypoint, Display, TEXT("[%s] Retargeted take file %s -> %s"),
+			*LogPrim(this), *FPaths::GetCleanFilename(OldPath), *FPaths::GetCleanFilename(NewPath));
+	}
+	return bChanged;
+}
+
 void UTheatreWaypointTake::MarkWaypointsBaked()
 {
 	bWaypointsDirtySinceBake = false;

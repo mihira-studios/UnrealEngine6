@@ -316,6 +316,26 @@ namespace
 	// UnrealUSDWrapper::EraseStageFromCache drains the pxr stage cache; USDStageActor.cpp:2483,
 	// 3115, 318 - provided no other actor still references the stage, which holds once every
 	// stage actor is closed here).
+	// ---------------------------------------------------------------------------
+	// Run the Theatre plugin's "leave the entered shot" (exit_shot: save edits, re-flatten + upsert the clip,
+	// scene root back to [scene_clips, master]) before the stages close. Same ZERO-PLUGIN-LINK reflection idiom as
+	// TeardownUsdStagesBeforeExit below: UTheatreTimeline::LeaveShotForEditorShutdown is a no-param UFUNCTION on
+	// an editor subsystem. A no-op when no shot is entered. If the class or function is missing (plugin not
+	// loaded / not rebuilt) the plugin's OnPreStageChanged backstop still runs it during the close, just after
+	// the USD stage editor's prompt.
+	void LeaveTheatreShotBeforeExit()
+	{
+		UClass* TimelineClass = FindObject<UClass>(nullptr, TEXT("/Script/Theatre.TheatreTimeline"));
+		UObject* Timeline = (GEditor && TimelineClass) ? GEditor->GetEditorSubsystemBase(TimelineClass) : nullptr;
+		UFunction* LeaveFn = Timeline ? Timeline->FindFunction(TEXT("LeaveShotForEditorShutdown")) : nullptr;
+		if (!LeaveFn)
+		{
+			UE_LOG(LogTheatre, Display, TEXT("[shutdown] Theatre timeline / LeaveShotForEditorShutdown not found; nothing to leave."));
+			return;
+		}
+		Timeline->ProcessEvent(LeaveFn, nullptr);
+	}
+
 	void TeardownUsdStagesBeforeExit()
 	{
 		UWorld* EditorWorld = GEditor ? GEditor->GetEditorWorldContext().World() : nullptr;
@@ -688,6 +708,11 @@ int32 RunTheatreEditor(const TCHAR* CommandLine)
 		}
 		++TickCount;
 	}
+
+	// Leave Shot mode properly BEFORE anything closes a stage: closing one fires OnPreStageChanged, where the
+	// USD stage editor's save-dirty-layers prompt is bound ahead of Theatre, and a scene root saved while a shot
+	// is entered carries that shot's lay into every later shot (2026-10-23, sc_02). UI still alive here.
+	LeaveTheatreShotBeforeExit();
 
 	FTheatreMainWindow::Get().Shutdown();
 

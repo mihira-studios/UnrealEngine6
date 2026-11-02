@@ -6,6 +6,7 @@
 #include "Dom/JsonValue.h"
 #include "Dom/JsonObject.h"
 #include "USDStageActor.h"
+#include "UsdWrappers/ForwardDeclarations.h"
 #include "Kismet/BlueprintFunctionLibrary.h"
 #include "TheatreStatics.generated.h"
 
@@ -14,6 +15,23 @@ class AUsdStageActor;
 class UCineCameraComponent;
 struct FTheatreAssetDefinition;
 struct FTransformInfo;
+
+/** One camera pose captured during a recording, stamped with the exact (fractional) stage time the
+ *  frame showed. Shared by the Controller and VCam capture workers (UTheatreStatics::ResampleTimedPoses). */
+struct FTheatreTimedPose
+{
+	double TimeCode = 0.0;
+	FVector Location = FVector::ZeroVector;
+	FQuat Rotation = FQuat::Identity;
+	/** Focus distance (the operator's ManualFocusDistance) and every captured lens intrinsic. */
+	float FocusDistance = 0.f;
+	float FocalLength = 0.f;
+	float Aperture = 0.f;
+	float SensorWidth = 0.f;
+	float SensorHeight = 0.f;
+	float SensorHorizontalOffset = 0.f;
+	float SensorVerticalOffset = 0.f;
+};
 
 
 namespace UE
@@ -416,6 +434,18 @@ public:
 	static TMap<FString, TMap<int32, float>> BuildCameraIntrinsicTracks(
 		const TMap<FFrameNumber, FTransformInfo>& Recorded, const TArray<FFrameNumber>& Keys);
 
+	/* Fill Pose from the camera as it is right now: component location / rotation (so camera shake on the
+	   component is included), the operator's ManualFocusDistance (NOT the stale CurrentFocusDistance), and
+	   every lens intrinsic. Null Cine = transform from Camera only, lens fields zero. */
+	static void CaptureTimedPose(FTheatreTimedPose& Pose, const USceneComponent* Camera, const UCineCameraComponent* Cine);
+
+	/* Interpolate time-stamped samples (strictly increasing TimeCode) onto every whole frame they span:
+	   lerp for location / lens, slerp for rotation; a frame just outside the span clamps to the nearest
+	   sample. The one resampler both capture workers use, so a take records the same way either way.
+	   ShotStartFrame: when the first sample lands just after it (a render frame rarely falls exactly on
+	   the first frame), the take still starts ON the shot's first frame, holding the first pose. */
+	static void ResampleTimedPoses(const TArray<FTheatreTimedPose>& Samples, TMap<FFrameNumber, FTransformInfo>& Out, int32 ShotStartFrame = INDEX_NONE);
+
 	/* Remove a sublayer associated with a prim from the parent layer */
 	static void RemovePrimLayerFromParentLayer(const FString& ParentLayerPath, const FString& PrimPath);
 
@@ -528,7 +558,31 @@ public:
 	 * re-run EnterShot to put the shot composition back (see STheatreTimeline::ExitToSceneView).
 	 */
 	static bool ExitShot(const FString& StagePath, const FString& ShotName, float MasterStart, float ShotStart, float ShotEnd, const FString& ShotCam, FString* OutError = nullptr);
-	
+
+	/**
+	 * Show a plain-words notice to the user (STheatreToast) and log it. For Python handlers that change the
+	 * composition on the user's behalf and must say so (stagelib._shot_root_guard.notify_user:
+	 * unreal.TheatreStatics.show_user_notice). No toast once engine exit has been requested - only the log line.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "Theatre|Notify")
+	static void ShowUserNotice(const FString& Message, float DurationSeconds = 10.f);
+
+	/**
+	 * True if Layer is a sequence SCENE root ({seq}_scene.usda) that sublayers a shot's lay layer
+	 * ({seq}_{shot}_lay_vNNN.usda) - the in-memory Shot-mode form, which must never be written to disk.
+	 * A SHOT root ({seq}_{shot}.usda) sublayers its own lay by design and is never reported.
+	 * C++ twin of stagelib._shot_root_guard.is_scene_root + is_shot_lay_entry; OutLayEntries gets the entries.
+	 */
+	static bool IsSceneRootInShotForm(const UE::FSdfLayer& Layer, TArray<FString>* OutLayEntries = nullptr);
+
+	/**
+	 * For a layer identifier / path naming a shot's lay layer ('{seq}_{shot}_lay_v<digits>.usda', never its
+	 * '_edits' layer) returns its base name '{seq}_{shot}'; empty for anything else. The one C++ lay-name rule
+	 * (twin of stagelib._shot_root_guard.LAY_SUBLAYER_PATTERN): IsSceneRootInShotForm and
+	 * UTheatreShots::GetShotLayoutLayerPath both use it.
+	 */
+	static FString GetShotLayBaseName(const FString& LayerIdentifierOrPath);
+
 	/**
 	 * Recompute master frame offsets from each shot's ShotDuration
 	 * serialize the full shot list as JSON, and call the python

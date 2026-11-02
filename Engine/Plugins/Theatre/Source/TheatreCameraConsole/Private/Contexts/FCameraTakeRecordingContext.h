@@ -112,4 +112,6 @@ private:
 	// Starts false to match UTheatreCameraTake::bIsRecording()==false at arm-time -- a level check
 	// here would pop this context on its very first Tick(), before any recording ever starts.
 	bool bWasRecording = false;
+	/** Edge-detects a countdown that ends without recording (cancel) -- see Tick. */
+	bool bWasCountingDown = false;
 };
