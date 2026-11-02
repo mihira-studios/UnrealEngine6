@@ -63,6 +63,7 @@
 #include "Components/BoxComponent.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Components/TheatreNavDriverComponent.h"
+#include "Engine/SkeletalMesh.h"
 #include "Containers/Ticker.h"
 #include "Editor.h"
 #include "Engine/World.h"

@@ -7,6 +7,12 @@
 class UWorld;
 class AUsdStageActor;
 struct FTheatreSkyGradient;
+class AActor;
+class ULightComponentBase;
+class UMaterial;
+class UMaterialInterface;
+class USkyLightComponent;
+class UTexture2D;
 #include "UsdWrappers/ForwardDeclarations.h"
 #include "TheatreSky.h"
 

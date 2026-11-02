@@ -69,6 +69,7 @@
 
 #include "Blocking/TheatreNavAction.h"
 #include "Components/ActorComponent.h"
+#include "GameFramework/Actor.h"
 #include "AI/Navigation/NavigationTypes.h"
 #include "GameFramework/NavMovementInterface.h"
 #include "UObject/WeakInterfacePtr.h"

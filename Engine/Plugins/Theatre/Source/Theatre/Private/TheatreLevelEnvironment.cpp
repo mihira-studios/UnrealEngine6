@@ -29,6 +29,8 @@
 #include "UsdWrappers/UsdStage.h"
 #include "Widgets/Notifications/SNotificationList.h"
 #include "Materials/Material.h"
+#include "MaterialDomain.h"
+#include "Misc/ConfigCacheIni.h"
 #include "Materials/MaterialExpressionCameraVectorWS.h"
 #include "Materials/MaterialExpressionCustom.h"
 #include "Materials/MaterialExpressionScalarParameter.h"

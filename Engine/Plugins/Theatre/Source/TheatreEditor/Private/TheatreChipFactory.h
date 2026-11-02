@@ -5,6 +5,7 @@
 #include "CoreMinimal.h"
 #include "ITheatreChipFactory.h"
 #include "Styling/SlateBrush.h"
+#include "Styling/SlateTypes.h"
 
 /**
  * Plugin-side implementation of the chip factory bus (see ITheatreChipFactory). Builds each chip
