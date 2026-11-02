@@ -781,6 +781,7 @@ namespace TheatreRouteMontage
 		UpcomingStep = 0;
 		LiveSrc = nullptr;
 		KinSrc = nullptr;
+		bKinWarp = true;
 		KinFirstStep = 0;
 		KinStartPos = 0.0f;
 		Played.Reset();
@@ -811,7 +812,7 @@ namespace TheatreRouteMontage
 	}
 
 	bool FRootMotionConsumer::PlayMontage(UAnimInstance& Anim, const FMontageFacts& M, int32 Step, float StartPos, const TOptional<double>& BlendInOverride,
-		FMontageBlendSettings& OutSettings, FStopperHookReport& OutHook)
+		FMontageBlendSettings& OutSettings, FStopperHookReport& OutHook, bool bWarpThisClip)
 	{
 		// Spike PlayMontage: Montage_PlayWithBlendSettings with the INCOMING asset's own blend (any outgoing montage of the group is
 		// stopped with these same settings - the crossfade), the kinematic clock, the stopper guard.
@@ -830,6 +831,7 @@ namespace TheatreRouteMontage
 		if (M.bHasRootMotion)
 		{
 			KinSrc = &M;
+			bKinWarp = bWarpThisClip;
 			KinFirstStep = Step + 1;
 			KinStartPos = StartPos;
 			InstallStopperHook(M, OutHook); // only if this montage carries GASP's stopper
@@ -922,6 +924,7 @@ namespace TheatreRouteMontage
 			Out.AppliedPrev = Ctx.PreviousPosition;
 			Out.AppliedCur = Ctx.CurrentPosition;
 			bHaveSource = true;
+			bNoWarp = !bKinWarp; // doc 95 C4a: a paired clip plays unwarped (always true for a traversal clip)
 		}
 		// Discard: Local stays identity - the extraction is dropped.
 

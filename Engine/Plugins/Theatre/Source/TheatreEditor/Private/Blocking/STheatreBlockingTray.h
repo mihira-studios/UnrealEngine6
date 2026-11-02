@@ -13,11 +13,11 @@ class SMenuAnchor;
 class STheatreBlockingProposalPanel;
 
 /**
- * The Blocking mode's tray (doc 74 B2/B3, 66 §9A.3), docked directly above the timeline bar: ExpandedHeight (340 px) expanded, a 44 px
- * header when collapsed.
+ * The Blocking mode's tray (doc 74 B2/B3, 66 §9A.3), docked directly above the timeline bar: GetExpandedHeight() expanded (default 460,
+ * dragged from the grip on its top edge), a 44 px header when collapsed.
  *
  * C4 owns the SHELL only:
- *   - the header: cast strip (Scene tab chip + one chip per cast member, which are one list, not two sources), the
+ *   - the header: cast strip (the Cast tab chip - STheatreBlockingCastView, doc 94 slice 5 - + one chip per cast member, which are one list, not two sources), the
  *     `+ Add` cast picker (the shot's prims + click-to-pick in the viewport), the chat button that opens the
  *     choreoGRAPH agent's own window (FTheatreBlockingChatWindow) and the collapse chevron;
  *   - the body host, which shows a clearly-labelled placeholder until C5 binds
@@ -40,10 +40,23 @@ public:
 	// 2026-10-12: 292 -> 340, room for a multi-beat card's own scroller (the tray body no longer scrolls vertically).
 	// 2026-10-13: briefly 400 for an in-tray chat line; back to 340 now the chat lives in its own window (opened from the
 	// header's chat button, FTheatreBlockingChatWindow).
-	static constexpr float ExpandedHeight = 340.f;
+	// 2026-10-25 (tray round 2, doc 95): the DEFAULT is 460 and the tray is resizable - a grip on its top edge (the dock self-sizes, PanelSize
+	// 0, so the tray owns its height). Lead: "i never get a scroll bar, and i can't literally go down in the card": at 340 a card's scroll
+	// area showed two or three lines. MY call: 460, so a takedown card's header + one beat block fit on a 4K / 200 % screen.
+	static constexpr float DefaultExpandedHeight = 460.f;
+	static constexpr float MinExpandedHeight = 240.f;
 	static constexpr float CollapsedHeight = 44.f;
 
+	/** The expanded height now (the user's drag, remembered for the session and in EditorPerProjectUserSettings). */
+	static float GetExpandedHeight();
+
 private:
+	/** A drag on the grip: Delta = slate units the pointer moved DOWN since the drag began; MaxHeight = the most the window allows. */
+	void HandleResizeBegin();
+	void HandleResizeDrag(float DeltaDown, float MaxHeight);
+	void HandleResizeEnd();
+	float ResizeStartHeight = 0.f;
+
 	void HandleStateChanged();
 	void RebuildChips();
 	void RebuildBody();
@@ -67,6 +80,8 @@ private:
 	/** The tab the body (and header actions) were last built for; empty = Scene. */
 	FString BuiltBodyTab;
 	bool bBodyBuilt = false;
+	/** The Cast tab was last built with an empty cast (its placeholder line instead of the Cast view). */
+	bool bBuiltCastEmpty = false;
 
 	/** Brushes / styles are held by raw pointer in Slate, so they are members. */
 	FSlateBrush TrayBrush;

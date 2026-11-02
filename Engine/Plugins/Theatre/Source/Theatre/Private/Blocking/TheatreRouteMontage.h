@@ -527,9 +527,12 @@ namespace TheatreRouteMontage
 		void SetUpcomingStep(int32 Step) { UpcomingStep = Step; }
 
 		/** Montage_PlayWithBlendSettings with the asset's own blend-in (or BlendInOverride), stopping all montages; a root-motion
-		 *  montage becomes the kinematic source from Step + 1 and gets the stopper guard. False = the play was refused. */
+		 *  montage becomes the kinematic source from Step + 1 and gets the stopper guard. False = the play was refused.
+		 *  bWarpThisClip false (doc 95 C4a, a paired takedown clip): this clip's root motion is applied UNWARPED even on a consumer
+		 *  configured to warp (the characters are placed exactly; the clip's interaction-warp windows have no target). Default true =
+		 *  the traversal behaviour, unchanged. */
 		bool PlayMontage(UAnimInstance& Anim, const FMontageFacts& M, int32 Step, float StartPos, const TOptional<double>& BlendInOverride,
-			FMontageBlendSettings& OutSettings, FStopperHookReport& OutHook);
+			FMontageBlendSettings& OutSettings, FStopperHookReport& OutHook, bool bWarpThisClip = true);
 
 		void ApplyStep(ATheatreCharacterProxy& Actor, USkeletalMeshComponent& Skel, UTheatreNavDriverComponent& Driver, UAnimInstance& Anim,
 			const FDrained& In, int32 Step, FStepOut& Out);
@@ -570,6 +573,8 @@ namespace TheatreRouteMontage
 		int32 UpcomingStep = 0;
 		const UAnimMontage* LiveSrc = nullptr;
 		const FMontageFacts* KinSrc = nullptr;
+		/** PlayMontage's bWarpThisClip for the current kinematic source (doc 95 C4a). */
+		bool bKinWarp = true;
 		int32 KinFirstStep = 0;
 		float KinStartPos = 0.0f;
 		TArray<const FMontageFacts*> Played;

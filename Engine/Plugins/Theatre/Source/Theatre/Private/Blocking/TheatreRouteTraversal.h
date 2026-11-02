@@ -37,7 +37,8 @@
 //      from START: ONE extra navmesh build keeping every mark's patch (a local navmesh - the take's own builds are untouched), then
 //      ProbeLegFromTop (joined? same surface? rises first?) and the detector measures any climb from that top. A take with no such
 //      leg makes exactly the calls it made before;
-//   1. gather the requests (stored + auto) and plan each with the gait the leg is authored with (auto / blank = walk);
+//   1. gather the requests (stored + auto) and plan each with the gait the leg is authored with (auto / blank = walk, or - route-baker/11 -
+//      the gait an auto leg carries over a PASS mark: InitialLegGaits);
 //   2. a take with ANY request REBUILDS its navmesh keeping the walkable patch of every mark (but a vault / hurdle's own obstacle
 //      mark, which is never walked to) and every used take-off / landing (FRecastBuildParams::ExtraAnchorsUE);
 //   3. a stitch pre-flight drops (INVALID NO_PATH_TO_TAKE_OFF / NO_PATH_FROM_LANDING) an item whose take-off cannot be walked to or
@@ -290,8 +291,17 @@ namespace TheatreRouteTraversal
 		FString Name;
 		/** The leg INTO this mark's authored gait ("", "auto", "walk", "run", "sprint"). */
 		FString AuthoredGait;
+		/** Route-baker/11: the leg INTO this mark's authored travel seconds (< 0 = blank) - TheatreGenAnimSolver::AutoGaitCarriesThroughPass
+		 *  reads it. */
+		double TravelSeconds = -1.0;
 		int32 NumBeats = 0;
 	};
+
+	/** Route-baker/11: the gait every leg's traversal is FIRST planned with (index 0 = START, ""): the leg's authored walk / run / sprint;
+	 *  an auto leg that TheatreGenAnimSolver::AutoGaitCarriesThroughPass says carries (out of a PASS - an interior mark with no beats,
+	 *  TheatreRouteTiming's rule - with blank travel) takes the previous leg's entry here, transitively; any other auto leg walk (the
+	 *  solver's own choice for blank travel; an auto leg with an authored time may solve faster - SolveRouteTake re-selects). */
+	TArray<FString> InitialLegGaits(const TArray<FMarkFacts>& Marks);
 
 	struct FTakeTraversal
 	{
@@ -314,8 +324,12 @@ namespace TheatreRouteTraversal
 		/** The leg the stitch got (when used). */
 		TheatreGenAnimSolveWorld::FTraversalLeg Leg;
 		/** A jump re-planned at the speed the solved walk actually reaches at its take-off (doc 91 section 2, once): that speed. Unset =
-		 *  the cruise of the item's gait. */
+		 *  the cruise of the item's gait. Route-baker/10, a jump with a RUN-UP: the solved leg's cruise (the speed the walk has where the
+		 *  run-up starts). */
 		TOptional<double> JumpSpeedCmS;
+		/** Route-baker/10, the same one re-plan: the speed the SOLVED run-up reached at the take-off when it fell short of the plan - the
+		 *  jump is re-planned at that (TheatreRouteJump::FJumpLegInput::RunUpReachCapCmS). Unset = no cap. */
+		TOptional<double> JumpRunUpCapCmS;
 	};
 
 	struct FTakeTraversalPlan
@@ -325,7 +339,7 @@ namespace TheatreRouteTraversal
 		bool bTakeHasEvents = false;
 	};
 
-	/** Resolves every request with the gait the leg into its mark is authored with (auto / blank = walk). Never fails: every problem
+	/** Resolves every request with the gait the leg into its mark is first planned with (InitialLegGaits). Never fails: every problem
 	 *  is an item's IgnoredCode / IgnoredReason. A STORED request must be pinned (an auto one carries no pin). */
 	void PlanTakeTraversals(const AUsdStageActor* StageActor, const TArray<FMarkFacts>& Marks, const TArray<FTraversalRequest>& Events,
 		FTakeTraversalPlan& Out, double StepSeconds = 0.0);
@@ -403,6 +417,10 @@ namespace TheatreRouteTraversal
 		/** The bake's fixed step (1 / (fps x GSubsteps)); 0 = TheatreRouteJump::RouteStepSeconds() (24 fps). A jump's flight is a whole
 		 *  number of these steps, so the bake (step 5b) must pass ITS step. */
 		double StepSeconds = 0.0;
+		/** Doc 95 "As built (arrive facing + proposal victim)": implicit approach points (TheatreGenAnimSolveWorld::FLegApproach) every solve
+		 *  of this request paths through - today only a takedown attacker's contact mark (TheatreFightPairs::MakeContactApproach). Empty on
+		 *  every other take: the solves this function has always made. What each did: FRouteSolveResult::Solve.Approaches. */
+		TArray<TheatreGenAnimSolveWorld::FLegApproach> Approaches;
 	};
 
 	struct FRouteSolveResult

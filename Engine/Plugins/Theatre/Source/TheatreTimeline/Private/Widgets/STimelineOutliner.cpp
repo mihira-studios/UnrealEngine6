@@ -105,7 +105,19 @@ void STimelineOutliner::Construct(FArguments Args, const TSharedPtr<STimelineTra
 	// shot has no active camera set yet, same as EnforceActiveCameraVisibility already did.
 	if (Shot.IsValid() && !Shot->GetActiveCamera().IsEmpty())
 	{
-		ActivateCameraForShot(Shot.Get(), Shot->GetActiveCamera());
+		// Lead ruling 2026-10-23: entering a shot leaves the main viewport a free PERSPECTIVE view, not looking
+		// through the shot camera (the user gets the whole scene; P looks through the selected camera on
+		// demand). So activate (visibility + selection) WITHOUT piloting, and drop any pilot left over from the
+		// previous shot -- ClearPilotActor restores the user's pre-pilot perspective pose. Not while the Camera
+		// Console is open or a VCam session is armed: both own the pilot.
+		ActivateCameraForShot(Shot.Get(), Shot->GetActiveCamera(), /*bPilot*/ false);
+		if (ITheatreViewportService* ViewportService = GetTheatreViewportService())
+		{
+			if (!UTheatreVCamTake::IsSessionActive() && !FTheatreCameraConsoleModule::Get().IsConsoleOverlayOpen())
+			{
+				ViewportService->ClearPilotActor();
+			}
+		}
 	}
 	Prim_List = SNew(SListView<FName>)
 		.ListItemsSource(&Prims)
@@ -426,7 +438,7 @@ FReply STimelineOutliner::MakeCameraActive(FString Prim) const
 	return FReply::Handled();
 }
 
-void STimelineOutliner::ActivateCameraForShot(UTheatreShots* CurrentShot, const FString& Prim)
+void STimelineOutliner::ActivateCameraForShot(UTheatreShots* CurrentShot, const FString& Prim, bool bPilot)
 {
 	// Pilots Prim and makes it the shot's active camera. Never the scene camera: scene mode alone looks through it.
 	if (TheatreSceneCamera::RefuseProtectedPrimPath(Prim, TEXT("make the scene camera active")))
@@ -521,7 +533,10 @@ void STimelineOutliner::ActivateCameraForShot(UTheatreShots* CurrentShot, const 
 			// instead of at the one moment shot load happened to run.
 			CurrentShot->FixUpDegenerateCameraFocusDistances();
 
-			PilotUnlessVCamArmed(ViewportService, CameraActor);
+			if (bPilot)
+			{
+				PilotUnlessVCamArmed(ViewportService, CameraActor);
+			}
 			// No camera-preview PIP change here: PIPs are suppressed ONLY while the Camera Console is open, and
 			// the console owns that (BeginConsolePilot / RestoreConsolePilot) - lead ruling 2026-09-28.
 		}
@@ -571,6 +586,13 @@ void STimelineOutliner::HandleStoreSelectionChanged(const TArray<TheatreVm::FNod
 	// change. A single selected node that resolves to a camera prim already tracked by this shot
 	// is treated exactly like clicking that camera's eye icon.
 	if (!UTheatreStatics::IsShotDesignMode() || Ids.Num() != 1 || !Store.IsValid())
+	{
+		return;
+	}
+
+	// Programmatic selections (ActivateCameraForShot's own select, incl. the shot-load one) must not pilot:
+	// shot load leaves the viewport free. Only a user / viewport pick looks through the camera.
+	if (Source == ESelectionSource::Programmatic)
 	{
 		return;
 	}

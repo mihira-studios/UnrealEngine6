@@ -24,6 +24,7 @@
 #include "PhysicsEngine/PhysicsAsset.h"
 #include "TheatreStageSettings.h"
 #include "USDStageActor.h"
+#include "Usd/TheatrePlaybackBounds.h"
 
 #if USE_USD_SDK && WITH_EDITOR
 #include "USDAssetUserData.h"
@@ -803,8 +804,11 @@ namespace TheatreGenAnimBakeCommon
 				ForceRaw ? ForceRaw->GetInt() : -1, UserData ? UserData->StageStartOffsetSeconds : -1.0f,
 				UserData ? UserData->StageStartOffsetSeconds * Setup.TimeCodesPerSecond : -1.0, Setup.StartTimeCode,
 				UserData ? UserData->StageScaleSeconds : -1.0f, static_cast<int32>(Target->GetAnimationMode())));
-			Say(Log, ELogVerbosity::Log, FString::Printf(TEXT("  bounds source: physics asset %s, bComponentUseFixedSkelBounds %d (no physics asset => mesh bounds shifted by the root bone's translation)"),
-				*GetNameSafe(Target->GetPhysicsAsset()), Target->bComponentUseFixedSkelBounds ? 1 : 0));
+			// The bounds check below reads THIS component (the stage actor's generated playback component, not a proxy),
+			// so it measures what the renderer culls with, TheatrePlaybackBounds included.
+			Say(Log, ELogVerbosity::Log, FString::Printf(TEXT("  bounds source: physics asset %s, bComponentUseFixedSkelBounds %d (no physics asset => mesh bounds shifted by the root bone's translation, "
+				"times BoundsScale) | %s"),
+				*GetNameSafe(Target->GetPhysicsAsset()), Target->bComponentUseFixedSkelBounds ? 1 : 0, *TheatrePlaybackBounds::Describe(Target)));
 		}
 		return true;
 	}

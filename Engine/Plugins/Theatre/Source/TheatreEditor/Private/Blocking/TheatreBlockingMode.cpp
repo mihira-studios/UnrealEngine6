@@ -4,6 +4,8 @@
 
 #include "STheatreBlockingDock.h"
 #include "STheatreBlockingTopBar.h"
+#include "TheatreBlockingTies.h"
+#include "TheatreBlockingTieService.h"
 
 #include "Editor.h"
 #include "EngineUtils.h"
@@ -21,8 +23,12 @@
 #include "Widgets/Layout/SBox.h"
 
 #include "ITheatreViewportService.h"
+#include "Blocking/TheatreRouteEdit.h"
+#include "Blocking/TheatreRouteGroup.h"
+#include "Actors/TheatreGhostActor.h"
 #include "TheatreSceneCamera.h"
 #include "Systems/TheatreTimeline.h"
+#include "TimelineObjects/TheatreRouteTake.h"
 #include "TimelineObjects/TheatreScene.h"
 #include "TimelineObjects/TheatreShots.h"
 #include "Widgets/STheatreToast.h"
@@ -37,6 +43,12 @@ namespace
 {
 	// The one section of Saved/Config/TheatreBlockingCast.ini; one key per shot.
 	const TCHAR* BlockingCastIniSection = TEXT("TheatreBlockingCast");
+	// Doc 94 slice 1: the characters selected together, their leader, the row sync choice and spacing - same file, same shot key,
+	// one section each (as the cast).
+	const TCHAR* BlockingGroupIniSection = TEXT("TheatreBlockingGroup");
+	const TCHAR* BlockingGroupLeaderIniSection = TEXT("TheatreBlockingGroupLeader");
+	const TCHAR* BlockingRowSyncIniSection = TEXT("TheatreBlockingRowSync");
+	const TCHAR* BlockingRowSpacingIniSection = TEXT("TheatreBlockingRowSpacing");
 
 	UTheatreTimeline* BlockingGetTimelineSubsystem()
 	{
@@ -62,6 +74,233 @@ namespace
 		}
 	}
 }
+
+/** Doc 94 slice 4: hand the characters selected together to the group service (the cast reaches the clearance service the same way). */
+static void BlockingPushGroup(const FTheatreBlockingShellState& State, bool bActive)
+{
+	UTheatreRouteGroupService* Group = UTheatreRouteGroupService::Get();
+	if (!Group)
+	{
+		return;
+	}
+	if (!bActive)
+	{
+		Group->ClearGroup();
+		return;
+	}
+	FTheatreRouteGroupSelection Selection;
+	Selection.Members = State.SelectedGroup;
+	Selection.Leader = State.GroupLeader;
+	Selection.Policy = State.SyncPolicy;
+	Selection.SpacingCm = State.RowSpacingCm;
+	Group->SetGroup(Selection);
+}
+
+/** A cast prim from a console word: a full prim path, or its last segment (case-insensitive). Empty = not in the cast. */
+static FString BlockingResolveCastWord(const FTheatreBlockingMode& Mode, const FString& Word)
+{
+	for (const FString& Prim : Mode.GetCast())
+	{
+		if (Prim == Word || FPaths::GetCleanFilename(Prim).Equals(Word, ESearchCase::IgnoreCase))
+		{
+			return Prim;
+		}
+	}
+	return FString();
+}
+
+/** The active mode or a log line saying why not. */
+static FTheatreBlockingMode* BlockingActiveModeForConsole()
+{
+	FTheatreBlockingMode* Mode = FTheatreBlockingMode::Get();
+	if (!Mode || !FTheatreBlockingMode::IsActive())
+	{
+		UE_LOG(LogTemp, Warning, TEXT("[blocking] group: enter choreoGRAPH first (Theatre.Blocking.Enter)."));
+		return nullptr;
+	}
+	return Mode;
+}
+
+// Doc 94 slice 4: the group from the console until the Cast view (slice 5) gives it a UI.
+static FAutoConsoleCommand GTheatreBlockingGroupSetCmd(
+	TEXT("Theatre.Blocking.Group.Set"),
+	TEXT("Select characters together: Theatre.Blocking.Group.Set <name|prim|all> ... (clears first; the first named leads; names = a cast prim's last segment)."),
+	FConsoleCommandWithArgsDelegate::CreateLambda([](const TArray<FString>& Args)
+	{
+		FTheatreBlockingMode* Mode = BlockingActiveModeForConsole();
+		if (!Mode)
+		{
+			return;
+		}
+		TArray<FString> Prims;
+		for (const FString& Arg : Args)
+		{
+			if (Arg.Equals(TEXT("all"), ESearchCase::IgnoreCase))
+			{
+				for (const FString& Prim : Mode->GetCast())
+				{
+					Prims.AddUnique(Prim);
+				}
+				continue;
+			}
+			const FString Prim = BlockingResolveCastWord(*Mode, Arg);
+			if (Prim.IsEmpty())
+			{
+				UE_LOG(LogTemp, Warning, TEXT("[blocking] group: '%s' is not in the cast - nothing changed."), *Arg);
+				return;
+			}
+			Prims.AddUnique(Prim);
+		}
+		Mode->ClearGroup();
+		for (const FString& Prim : Prims)
+		{
+			Mode->AddToGroup(Prim);
+		}
+		if (Prims.Num() > 0)
+		{
+			Mode->SetGroupLeader(Prims[0]);
+		}
+		UE_LOG(LogTemp, Display, TEXT("[blocking] group: %d selected together, leader %s"), Mode->GetState().SelectedGroup.Num(),
+			*Mode->GetState().GroupLeader);
+	}));
+
+static FAutoConsoleCommand GTheatreBlockingGroupClearCmd(
+	TEXT("Theatre.Blocking.Group.Clear"),
+	TEXT("Clear the characters selected together."),
+	FConsoleCommandDelegate::CreateLambda([]()
+	{
+		if (FTheatreBlockingMode* Mode = BlockingActiveModeForConsole())
+		{
+			Mode->ClearGroup();
+			UE_LOG(LogTemp, Display, TEXT("[blocking] group: cleared"));
+		}
+	}));
+
+static FAutoConsoleCommand GTheatreBlockingGroupLeaderCmd(
+	TEXT("Theatre.Blocking.Group.Leader"),
+	TEXT("Pick the group's leader: Theatre.Blocking.Group.Leader <name|prim> (must be selected together already)."),
+	FConsoleCommandWithArgsDelegate::CreateLambda([](const TArray<FString>& Args)
+	{
+		FTheatreBlockingMode* Mode = BlockingActiveModeForConsole();
+		if (!Mode || Args.Num() != 1)
+		{
+			return;
+		}
+		const FString Prim = BlockingResolveCastWord(*Mode, Args[0]);
+		const bool bOk = !Prim.IsEmpty() && Mode->SetGroupLeader(Prim);
+		UE_LOG(LogTemp, Display, TEXT("[blocking] group: leader %s%s"), *Mode->GetState().GroupLeader,
+			bOk ? TEXT("") : TEXT(" (unchanged: not one of the characters selected together)"));
+	}));
+
+static FAutoConsoleCommand GTheatreBlockingGroupSyncCmd(
+	TEXT("Theatre.Blocking.Group.Sync"),
+	TEXT("The row's Arrive with choice: Theatre.Blocking.Group.Sync every|stops."),
+	FConsoleCommandWithArgsDelegate::CreateLambda([](const TArray<FString>& Args)
+	{
+		FTheatreBlockingMode* Mode = BlockingActiveModeForConsole();
+		TheatreRouteRow::ESyncPolicy Policy;
+		if (!Mode || Args.Num() != 1 || !TheatreRouteRow::TryParseSyncPolicy(Args[0], Policy))
+		{
+			UE_LOG(LogTemp, Warning, TEXT("[blocking] group: usage Theatre.Blocking.Group.Sync every|stops"));
+			return;
+		}
+		Mode->SetSyncPolicy(Policy);
+		UE_LOG(LogTemp, Display, TEXT("[blocking] group: sync %s"), TheatreRouteRow::LexToString(Policy));
+	}));
+
+static FAutoConsoleCommand GTheatreBlockingGroupSpacingCmd(
+	TEXT("Theatre.Blocking.Group.Spacing"),
+	TEXT("The row's spacing: Theatre.Blocking.Group.Spacing <cm> (> 0)."),
+	FConsoleCommandWithArgsDelegate::CreateLambda([](const TArray<FString>& Args)
+	{
+		FTheatreBlockingMode* Mode = BlockingActiveModeForConsole();
+		if (!Mode || Args.Num() != 1 || !Mode->SetRowSpacingCm(FCString::Atod(*Args[0])))
+		{
+			UE_LOG(LogTemp, Warning, TEXT("[blocking] group: usage Theatre.Blocking.Group.Spacing <cm>, cm > 0"));
+			return;
+		}
+		UE_LOG(LogTemp, Display, TEXT("[blocking] group: spacing %.1f cm"), Mode->GetState().RowSpacingCm);
+	}));
+
+// Ties + cast on open (lead 2026-10-25): unattended checks.
+static FAutoConsoleCommand GTheatreBlockingCastDumpCmd(
+	TEXT("Theatre.Blocking.Cast.Dump"),
+	TEXT("choreoGRAPH (must be open): log how the cast was seeded at Enter (each member and why: take / remembered / selected) and the cast, tab and focus now."),
+	FConsoleCommandDelegate::CreateLambda([]()
+	{
+		FTheatreBlockingMode* Mode = BlockingActiveModeForConsole();
+		if (!Mode)
+		{
+			return;
+		}
+		for (const FString& Line : Mode->GetCastSeedReport())
+		{
+			UE_LOG(LogTemp, Display, TEXT("[blocking] %s"), *Line);
+		}
+		const FTheatreBlockingShellState& S = Mode->GetState();
+		UE_LOG(LogTemp, Display, TEXT("[blocking] cast now: [%s]; tab %s; focus %s"),
+			*FString::JoinBy(S.CastPrims, TEXT(", "), [](const FString& P) { return FTheatreBlockingMode::GetPrimDisplayName(P); }),
+			S.SelectedTab.IsEmpty() ? TEXT("Cast") : *FTheatreBlockingMode::GetPrimDisplayName(S.SelectedTab),
+			S.FocusedPrim.IsEmpty() ? TEXT("none") : *FTheatreBlockingMode::GetPrimDisplayName(S.FocusedPrim));
+	}));
+
+static FAutoConsoleCommand GTheatreBlockingFocusCmd(
+	TEXT("Theatre.Blocking.Focus"),
+	TEXT("choreoGRAPH (must be open): focus a cast character (its ties draw bright): Theatre.Blocking.Focus <name|prim> ('none' clears)."),
+	FConsoleCommandWithArgsDelegate::CreateLambda([](const TArray<FString>& Args)
+	{
+		FTheatreBlockingMode* Mode = BlockingActiveModeForConsole();
+		if (!Mode || Args.Num() != 1)
+		{
+			return;
+		}
+		const FString Prim = Args[0].Equals(TEXT("none"), ESearchCase::IgnoreCase) ? FString() : BlockingResolveCastWord(*Mode, Args[0]);
+		if (Prim.IsEmpty() && !Args[0].Equals(TEXT("none"), ESearchCase::IgnoreCase))
+		{
+			UE_LOG(LogTemp, Warning, TEXT("[blocking] focus: '%s' is not in the cast - nothing changed."), *Args[0]);
+			return;
+		}
+		Mode->SetFocusedPrim(Prim);
+		UE_LOG(LogTemp, Display, TEXT("[blocking] focus %s"), Prim.IsEmpty() ? TEXT("none") : *FTheatreBlockingMode::GetPrimDisplayName(Prim));
+	}));
+
+// Main agent 2026-10-25: open a tray tab from the console (unattended layout screenshots), same as clicking its chip.
+static FAutoConsoleCommand GTheatreBlockingTabCmd(
+	TEXT("Theatre.Blocking.Tab"),
+	TEXT("choreoGRAPH (must be open): open a tray tab, as clicking its chip: Theatre.Blocking.Tab <name|prim|cast>."),
+	FConsoleCommandWithArgsDelegate::CreateLambda([](const TArray<FString>& Args)
+	{
+		FTheatreBlockingMode* Mode = BlockingActiveModeForConsole();
+		if (!Mode || Args.Num() != 1)
+		{
+			return;
+		}
+		const bool bCast = Args[0].Equals(TEXT("cast"), ESearchCase::IgnoreCase);
+		const FString Prim = bCast ? FString() : BlockingResolveCastWord(*Mode, Args[0]);
+		if (!bCast && Prim.IsEmpty())
+		{
+			UE_LOG(LogTemp, Warning, TEXT("[blocking] tab: '%s' is not in the cast - nothing changed."), *Args[0]);
+			return;
+		}
+		Mode->SetSelectedTab(Prim);
+		UE_LOG(LogTemp, Display, TEXT("[blocking] tab %s"), bCast ? TEXT("Cast") : *FTheatreBlockingMode::GetPrimDisplayName(Prim));
+	}));
+
+static FAutoConsoleCommand GTheatreBlockingTiesSelectCmd(
+	TEXT("Theatre.Blocking.Ties.Select"),
+	TEXT("choreoGRAPH (must be open): what clicking a Ties-list row does: Theatre.Blocking.Ties.Select <row> (1-based, as Theatre.Blocking.Ties.Dump numbers them)."),
+	FConsoleCommandWithArgsDelegate::CreateLambda([](const TArray<FString>& Args)
+	{
+		FTheatreBlockingMode* Mode = BlockingActiveModeForConsole();
+		if (!Mode || Args.Num() != 1 || !Args[0].IsNumeric())
+		{
+			UE_LOG(LogTemp, Warning, TEXT("[blocking] ties: usage Theatre.Blocking.Ties.Select <row>"));
+			return;
+		}
+		FString What;
+		const bool bOk = Mode->ApplyTieRow(FCString::Atoi(*Args[0]) - 1, What);
+		UE_LOG(LogTemp, Display, TEXT("[blocking] ties: row %s -> %s"), *Args[0], bOk ? *What : TEXT("no such row (nothing changed)"));
+	}));
 
 static FAutoConsoleCommand GTheatreBlockingEnterCmd(
 	TEXT("Theatre.Blocking.Enter"),
@@ -164,9 +403,20 @@ bool FTheatreBlockingMode::Enter()
 
 	State = FTheatreBlockingShellState();
 	SeedCast();
+	LoadPersistedGroup(); // after the cast: the group is kept to it
 
 	bActive = true;
+	BlockingPushGroup(State, true);
+	TieService = MakeUnique<FTheatreBlockingTieService>(); // reads the ties of the cast just seeded (next tick on)
+	if (State.IsGroup())
+	{
+		UE_LOG(LogTemp, Display, TEXT("[blocking] restored %d characters selected together (leader %s)"), State.SelectedGroup.Num(), *State.GroupLeader);
+	}
 	MountWidgets();
+
+	// Doc 94 slice 9: Shift-click a character in the viewport toggles it among the characters selected together.
+	BlockingCollectSelectedActors(GroupSelectBaseline);
+	GroupSelectHandle = USelection::SelectionChangedEvent.AddRaw(this, &FTheatreBlockingMode::OnSelectionChangedForGroup);
 
 	UE_LOG(LogTemp, Display, TEXT("[blocking] entered; shot '%s', cast of %d"),
 		ShotAtEnter.IsValid() ? *ShotAtEnter->ShotName.ToString() : TEXT("?"), State.CastPrims.Num());
@@ -226,11 +476,20 @@ void FTheatreBlockingMode::ExitInternal(ETheatreBlockingExitReason Reason)
 	}
 
 	SetPickArmed(false);
+	StopGroupShiftClickListening();
+	if (UTheatreRouteEditService* RouteEdit = UTheatreRouteEditService::Get())
+	{
+		// The tray's tabs stop observing as the dock unmounts (which disarms too); stopped here first so no click lands mid-teardown.
+		RouteEdit->SetMarkPlacementArmed(false);
+	}
+	BlockingPushGroup(State, false); // disarms + Row, restores handles
 	bCastPickerOpen = false;
 	PersistCast();
+	PersistGroup();
 
 	// Teardown before restore, so the bottom dock slot is free of our panel when the previous one comes back.
 	UnmountWidgets();
+	TieService.Reset(); // after the Cast view is gone; destroys the tie lines
 
 	if (ITheatreViewportService* ViewportService = GetTheatreViewportService())
 	{
@@ -462,10 +721,18 @@ void FTheatreBlockingMode::PersistCast() const
 
 void FTheatreBlockingMode::SeedCast()
 {
-	// Q12 (ruled): seed from the selection on entry, else the shot's last cast; per-user per-shot editor state.
+	// Lead 2026-10-25: "when we open the choreoGRAPH, I would like all the items, which are already animated using this to be loaded into
+	// the graph. currently it appears blank, or just loads in the first selection". Supersedes Q12's "selection, else the last cast": the
+	// cast on Enter = every CHARACTER with a Route take in the shot + the remembered cast + the selection, de-duplicated, characters with
+	// takes first (TheatreBlockingTies::SeedCast, pure). The selection no longer replaces the cast: it only picks the focused character.
 	AUsdStageActor* StageActor = FindStageActor();
+	auto OnStage = [StageActor](const FString& Path)
+	{
+		// With no stage at all keep everything rather than empty the remembered cast on a load race.
+		return !StageActor || StageActor->GetGeneratedComponent(Path) != nullptr;
+	};
 
-	TArray<FString> Seeded;
+	TheatreBlockingTies::FCastSeedInput Input;
 	if (StageActor)
 	{
 		for (const TWeakObjectPtr<AActor>& Weak : SelectionAtEnter)
@@ -475,28 +742,150 @@ void FTheatreBlockingMode::SeedCast()
 				const FString Slot = ActorToSlotPrimPath(Actor, StageActor);
 				if (!Slot.IsEmpty() && !TheatreSceneCamera::IsProtectedPrimPath(Slot))
 				{
-					Seeded.AddUnique(Slot);
+					Input.Selection.AddUnique(Slot);
 				}
 			}
 		}
 	}
-
-	if (Seeded.Num() == 0)
+	for (const FString& Path : LoadPersistedCast())
 	{
-		for (const FString& Path : LoadPersistedCast())
+		// Drop prims that no longer have a generated component (deleted since). Persistence is only rewritten on the next cast change,
+		// so a transient miss does not lose it.
+		if (OnStage(Path) && !TheatreSceneCamera::IsProtectedPrimPath(Path))
 		{
-			// Drop prims that no longer have a generated component (deleted since). With no stage at all keep
-			// everything rather than empty the remembered cast on a load race. Persistence is only rewritten on
-			// the next cast change, so a transient miss does not lose it.
-			const bool bExists = !StageActor || StageActor->GetGeneratedComponent(Path) != nullptr;
-			if (bExists && !TheatreSceneCamera::IsProtectedPrimPath(Path))
+			Input.Persisted.AddUnique(Path);
+		}
+	}
+	// Characters only (props and cameras keep the old rules), any take state - an INVALID or never-recorded take is still "animated using
+	// this" (MY call); a take whose character is gone from the stage (ORPHANED) does not pull a missing prim in.
+	if (const UTheatreShots* Shot = GetCurrentShot())
+	{
+		for (const TPair<FGuid, TObjectPtr<UTheatreRouteTake>>& Pair : Shot->RouteTakes)
+		{
+			const UTheatreRouteTake* Take = Pair.Value;
+			const FString Prim = Take ? Take->GetRoutePrimPath() : FString();
+			if (!Prim.IsEmpty() && Take->GetBody() == ETheatreRouteBody::Character && TheatreBlockingTies::IsCharacterPrim(Prim)
+				&& OnStage(Prim) && !TheatreSceneCamera::IsProtectedPrimPath(Prim))
 			{
-				Seeded.AddUnique(Path);
+				Input.WithTakes.AddUnique(Prim);
 			}
 		}
 	}
 
-	State.CastPrims = MoveTemp(Seeded);
+	const TheatreBlockingTies::FCastSeed Seed = TheatreBlockingTies::SeedCast(Input);
+	State.CastPrims = Seed.Cast;
+	State.FocusedPrim = Seed.Focus;
+	// The selection's character opens its own tab (the user pointed at it); with no selection the tray opens on the Cast view, where the
+	// Ties list answers "who is animated with whom", and the first character with a take is only FOCUSED (MY call - the brief said
+	// SelectedTab for both; opening a character tab by default would hide the ties the lead could not find).
+	State.SelectedTab = Seed.bFocusFromSelection ? Seed.Focus : FString();
+
+	CastSeedReport.Reset();
+	CastSeedReport.Add(FString::Printf(TEXT("cast on Enter: %d (characters with a Route take %d, remembered %d, selected %d); focus %s%s; tab %s"),
+		Seed.Cast.Num(), Input.WithTakes.Num(), Input.Persisted.Num(), Input.Selection.Num(),
+		Seed.Focus.IsEmpty() ? TEXT("none") : *GetPrimDisplayName(Seed.Focus), Seed.bFocusFromSelection ? TEXT(" (from the selection)") : TEXT(""),
+		State.SelectedTab.IsEmpty() ? TEXT("Cast") : *GetPrimDisplayName(State.SelectedTab)));
+	for (int32 I = 0; I < Seed.Cast.Num(); ++I)
+	{
+		CastSeedReport.Add(FString::Printf(TEXT("  %d. %s (%s)"), I + 1, *GetPrimDisplayName(Seed.Cast[I]), *Seed.Why[I]));
+	}
+	for (const FString& Line : CastSeedReport)
+	{
+		UE_LOG(LogTemp, Display, TEXT("[blocking] %s"), *Line);
+	}
+}
+
+void FTheatreBlockingMode::SetFocusedPrim(const FString& PrimPath)
+{
+	if (!PrimPath.IsEmpty() && !State.CastPrims.Contains(PrimPath))
+	{
+		return;
+	}
+	if (State.FocusedPrim != PrimPath)
+	{
+		State.FocusedPrim = PrimPath;
+		NotifyStateChanged();
+	}
+}
+
+bool FTheatreBlockingMode::ApplyTieRow(int32 GroupIndex, FString& OutWhat)
+{
+	OutWhat.Reset();
+	if (!bActive || !TieService)
+	{
+		return false;
+	}
+	const TheatreBlockingTies::FTieGraph& Graph = TieService->GetGraph();
+	if (!Graph.Groups.IsValidIndex(GroupIndex))
+	{
+		return false;
+	}
+	FString Focus;
+	if (TheatreBlockingTies::RowAction(Graph, GroupIndex, Focus) == TheatreBlockingTies::ERowAction::SelectTogether)
+	{
+		// Exactly this set, root leader first (the first ticked leads, then made explicit).
+		State.ClearGroup();
+		for (const FString& Prim : Graph.Groups[GroupIndex].Members)
+		{
+			State.AddGroupMember(Prim); // a member outside the cast is skipped by the rule
+		}
+		State.SetGroupLeader(Focus);
+		if (State.CastPrims.Contains(Focus))
+		{
+			State.FocusedPrim = Focus;
+		}
+		PersistGroup();
+		NotifyStateChanged();
+		OutWhat = FString::Printf(TEXT("together = [%s], %s leads"),
+			*FString::JoinBy(State.SelectedGroup, TEXT(", "), [](const FString& P) { return GetPrimDisplayName(P); }), *GetPrimDisplayName(State.GroupLeader));
+		return true;
+	}
+	SetFocusedPrim(Focus);
+	OutWhat = FString::Printf(TEXT("focus %s (takedown pair)"), *GetPrimDisplayName(Focus));
+	return true;
+}
+
+void FTheatreBlockingMode::FocusFromViewportClick(const TArray<TWeakObjectPtr<AActor>>& NewlyClicked)
+{
+	AUsdStageActor* StageActor = FindStageActor();
+	const UTheatreRouteGroupService* Group = UTheatreRouteGroupService::Get();
+	const UTheatreRouteEditService* Edit = UTheatreRouteEditService::Get();
+	for (const TWeakObjectPtr<AActor>& Weak : NewlyClicked)
+	{
+		AActor* Actor = Weak.Get();
+		if (!Actor)
+		{
+			continue;
+		}
+		FString Prim;
+		FString Mark;
+		if (Group && Group->FindHandleOwner(Actor, Prim, Mark))
+		{
+			// a row handle: its character
+		}
+		else if (Edit && !Edit->FindHandleMark(Actor).IsEmpty())
+		{
+			Prim = Edit->GetObservedPrim(); // the edit service's handles are the observed character's
+		}
+		else
+		{
+			Prim = ActorToSlotPrimPath(Actor, StageActor);
+		}
+		if (!Prim.IsEmpty() && TheatreBlockingTies::IsCharacterPrim(Prim) && State.CastPrims.Contains(Prim))
+		{
+			if (Prim != State.FocusedPrim)
+			{
+				UE_LOG(LogTemp, Display, TEXT("[blocking] focus %s (viewport click)"), *GetPrimDisplayName(Prim));
+			}
+			// On a character tab the tab follows the focus (the tray stays on who you clicked); on the Cast view only the focus moves.
+			if (!State.SelectedTab.IsEmpty() && State.SelectedTab != Prim)
+			{
+				SetSelectedTab(Prim);
+			}
+			SetFocusedPrim(Prim);
+			return;
+		}
+	}
 }
 
 bool FTheatreBlockingMode::AddToCast(const FString& PrimPath)
@@ -526,6 +915,14 @@ void FTheatreBlockingMode::RemoveFromCast(const FString& PrimPath)
 	{
 		State.SelectedTab.Reset(); // back to the Scene tab
 	}
+	if (State.FocusedPrim == PrimPath)
+	{
+		State.FocusedPrim.Reset();
+	}
+	if (State.RemoveGroupMember(PrimPath)) // the group is a subset of the cast
+	{
+		PersistGroup();
+	}
 	PersistCast();
 	NotifyStateChanged();
 }
@@ -552,9 +949,15 @@ void FTheatreBlockingMode::SetSelectedTab(const FString& PrimPathOrEmptyForScene
 	{
 		return;
 	}
-	if (State.SelectedTab != PrimPathOrEmptyForScene)
+	const bool bFocus = !PrimPathOrEmptyForScene.IsEmpty() && TheatreBlockingTies::IsCharacterPrim(PrimPathOrEmptyForScene)
+		&& State.FocusedPrim != PrimPathOrEmptyForScene;
+	if (State.SelectedTab != PrimPathOrEmptyForScene || bFocus)
 	{
 		State.SelectedTab = PrimPathOrEmptyForScene;
+		if (bFocus)
+		{
+			State.FocusedPrim = PrimPathOrEmptyForScene; // opening a character's tab focuses it
+		}
 		NotifyStateChanged();
 	}
 }
@@ -570,7 +973,231 @@ void FTheatreBlockingMode::SetTrayCollapsed(bool bCollapsed)
 
 void FTheatreBlockingMode::NotifyStateChanged()
 {
+	BlockingPushGroup(State, bActive);
 	OnStateChanged.Broadcast();
+}
+
+// --- Several characters selected (doc 94 15.10 slice 1) ------------------------------------------------------------------------------
+
+bool FTheatreBlockingShellState::AddGroupMember(const FString& PrimPath)
+{
+	if (PrimPath.IsEmpty() || !CastPrims.Contains(PrimPath) || SelectedGroup.Contains(PrimPath))
+	{
+		return false;
+	}
+	SelectedGroup.Add(PrimPath);
+	if (GroupLeader.IsEmpty())
+	{
+		GroupLeader = PrimPath; // 15.3: the first ticked leads until the tray picks another
+	}
+	return true;
+}
+
+bool FTheatreBlockingShellState::RemoveGroupMember(const FString& PrimPath)
+{
+	const int32 Index = SelectedGroup.IndexOfByKey(PrimPath);
+	if (Index == INDEX_NONE)
+	{
+		return false;
+	}
+	SelectedGroup.RemoveAt(Index);
+	if (GroupLeader == PrimPath)
+	{
+		// The next member: the one ticked after it (now at Index), else the first.
+		GroupLeader = SelectedGroup.Num() == 0 ? FString() : SelectedGroup[SelectedGroup.IsValidIndex(Index) ? Index : 0];
+	}
+	return true;
+}
+
+bool FTheatreBlockingShellState::SetGroupLeader(const FString& PrimPath)
+{
+	if (PrimPath.IsEmpty() || !SelectedGroup.Contains(PrimPath) || GroupLeader == PrimPath)
+	{
+		return false;
+	}
+	GroupLeader = PrimPath;
+	return true;
+}
+
+bool FTheatreBlockingShellState::ClearGroup()
+{
+	if (SelectedGroup.Num() == 0 && GroupLeader.IsEmpty())
+	{
+		return false;
+	}
+	SelectedGroup.Reset();
+	GroupLeader.Reset();
+	return true;
+}
+
+bool FTheatreBlockingShellState::SetRowSpacingCm(double SpacingCm)
+{
+	if (!FMath::IsFinite(SpacingCm) || SpacingCm <= 0.0 || SpacingCm == RowSpacingCm)
+	{
+		return false;
+	}
+	RowSpacingCm = SpacingCm;
+	return true;
+}
+
+bool FTheatreBlockingShellState::NormalizeGroup()
+{
+	TArray<FString> Kept;
+	int32 NextAfterDroppedLeader = INDEX_NONE;
+	for (const FString& Prim : SelectedGroup)
+	{
+		if (!Prim.IsEmpty() && CastPrims.Contains(Prim) && !Kept.Contains(Prim))
+		{
+			Kept.Add(Prim);
+		}
+		else if (Prim == GroupLeader && !Kept.Contains(Prim))
+		{
+			NextAfterDroppedLeader = Kept.Num(); // the leader rule: the member after it takes over
+		}
+	}
+	bool bChanged = Kept != SelectedGroup;
+	SelectedGroup = MoveTemp(Kept);
+
+	FString Leader = GroupLeader;
+	if (SelectedGroup.Num() == 0)
+	{
+		Leader.Reset();
+	}
+	else if (!SelectedGroup.Contains(Leader))
+	{
+		Leader = SelectedGroup[SelectedGroup.IsValidIndex(NextAfterDroppedLeader) ? NextAfterDroppedLeader : 0];
+	}
+	bChanged |= Leader != GroupLeader;
+	GroupLeader = MoveTemp(Leader);
+
+	if (!FMath::IsFinite(RowSpacingCm) || RowSpacingCm <= 0.0)
+	{
+		RowSpacingCm = TheatreRouteRow::GDefaultSpacingCm;
+		bChanged = true;
+	}
+	return bChanged;
+}
+
+ETheatreBlockingViewportToggle FTheatreBlockingShellState::DecideViewportToggle(const FString& SlotPrim, bool bShiftDown, bool bClickToolArmed) const
+{
+	// One click tool at a time (doc 94 15.9 R10): while a pick or a placement is armed the click is that tool's, never a toggle.
+	if (!bShiftDown || bClickToolArmed || SlotPrim.IsEmpty())
+	{
+		return ETheatreBlockingViewportToggle::None;
+	}
+	if (!SlotPrim.Contains(TEXT("/chr/")))
+	{
+		return ETheatreBlockingViewportToggle::NotCharacter;
+	}
+	if (!CastPrims.Contains(SlotPrim))
+	{
+		return ETheatreBlockingViewportToggle::NotInCast;
+	}
+	return SelectedGroup.Contains(SlotPrim) ? ETheatreBlockingViewportToggle::Removed : ETheatreBlockingViewportToggle::Added;
+}
+
+bool FTheatreBlockingMode::AddToGroup(const FString& PrimPath)
+{
+	if (!bActive || !State.AddGroupMember(PrimPath))
+	{
+		return false;
+	}
+	PersistGroup();
+	NotifyStateChanged();
+	return true;
+}
+
+void FTheatreBlockingMode::RemoveFromGroup(const FString& PrimPath)
+{
+	if (bActive && State.RemoveGroupMember(PrimPath))
+	{
+		PersistGroup();
+		NotifyStateChanged();
+	}
+}
+
+void FTheatreBlockingMode::ClearGroup()
+{
+	if (bActive && State.ClearGroup())
+	{
+		PersistGroup();
+		NotifyStateChanged();
+	}
+}
+
+bool FTheatreBlockingMode::SetGroupLeader(const FString& PrimPath)
+{
+	if (!bActive || !State.SetGroupLeader(PrimPath))
+	{
+		return false;
+	}
+	PersistGroup();
+	NotifyStateChanged();
+	return true;
+}
+
+void FTheatreBlockingMode::SetSyncPolicy(TheatreRouteRow::ESyncPolicy Policy)
+{
+	if (bActive && State.SyncPolicy != Policy)
+	{
+		State.SyncPolicy = Policy;
+		PersistGroup();
+		NotifyStateChanged();
+	}
+}
+
+bool FTheatreBlockingMode::SetRowSpacingCm(double SpacingCm)
+{
+	if (!bActive || !State.SetRowSpacingCm(SpacingCm))
+	{
+		return false;
+	}
+	PersistGroup();
+	NotifyStateChanged();
+	return true;
+}
+
+void FTheatreBlockingMode::LoadPersistedGroup()
+{
+	FConfigFile File;
+	File.Read(GetCastIniPath());
+	const FString Key = GetShotKey();
+
+	State.SelectedGroup.Reset();
+	FString Joined;
+	if (File.GetString(BlockingGroupIniSection, *Key, Joined))
+	{
+		Joined.ParseIntoArray(State.SelectedGroup, TEXT("|"), /*bCullEmpty*/ true);
+	}
+	FString Leader;
+	State.GroupLeader = File.GetString(BlockingGroupLeaderIniSection, *Key, Leader) ? Leader : FString();
+	FString Sync;
+	if (File.GetString(BlockingRowSyncIniSection, *Key, Sync))
+	{
+		TheatreRouteRow::TryParseSyncPolicy(Sync, State.SyncPolicy); // anything else keeps the default
+	}
+	FString Spacing;
+	if (File.GetString(BlockingRowSpacingIniSection, *Key, Spacing) && Spacing.IsNumeric())
+	{
+		State.RowSpacingCm = FCString::Atod(*Spacing);
+	}
+	// Members no longer in the (re-seeded) cast drop out here; persistence is rewritten on the next change or on exit, like the cast.
+	State.NormalizeGroup();
+}
+
+void FTheatreBlockingMode::PersistGroup() const
+{
+	const FString Path = GetCastIniPath();
+	IFileManager::Get().MakeDirectory(*FPaths::GetPath(Path), /*Tree*/ true);
+
+	FConfigFile File;
+	File.Read(Path);
+	const FString Key = GetShotKey();
+	File.SetString(BlockingGroupIniSection, *Key, *FString::Join(State.SelectedGroup, TEXT("|")));
+	File.SetString(BlockingGroupLeaderIniSection, *Key, *State.GroupLeader);
+	File.SetString(BlockingRowSyncIniSection, *Key, TheatreRouteRow::LexToString(State.SyncPolicy));
+	File.SetString(BlockingRowSpacingIniSection, *Key, *FString::SanitizeFloat(State.RowSpacingCm));
+	File.Write(Path);
 }
 
 FString FTheatreBlockingMode::GetPrimDisplayName(const FString& PrimPath)
@@ -677,6 +1304,30 @@ FString FTheatreBlockingMode::ResolveObstaclePrimPath(const FString& AnyPrimPath
 	return FString();
 }
 
+FString FTheatreBlockingMode::ResolveAimTargetPrimPath(const FString& AnyPrimPath)
+{
+	FString PrimOnly = AnyPrimPath;
+	int32 DotIndex = INDEX_NONE;
+	if (PrimOnly.FindChar(TEXT('.'), DotIndex))
+	{
+		PrimOnly.LeftInline(DotIndex);
+	}
+	TArray<FString> Segments;
+	PrimOnly.ParseIntoArray(Segments, TEXT("/"), /*bCullEmpty*/ true);
+	// /world/{scope}/{category}/{slot}/...: the category is segment 2. A camera looks at a whole character or placed prop, so
+	// any piece clicked resolves to its slot prim; cameras (and lights, foliage, environment) are not aim targets.
+	if (Segments.Num() < 4 || Segments[0] != TEXT("world"))
+	{
+		return FString();
+	}
+	const FString& Category = Segments[2];
+	if (Category == TEXT("chr") || Category == TEXT("prp"))
+	{
+		return FString::Printf(TEXT("/%s/%s/%s/%s"), *Segments[0], *Segments[1], *Segments[2], *Segments[3]);
+	}
+	return FString();
+}
+
 FString FTheatreBlockingMode::ActorToSlotPrimPath(AActor* Actor, AUsdStageActor* StageActor)
 {
 	if (!Actor || !StageActor)
@@ -741,6 +1392,16 @@ void FTheatreBlockingMode::SetPickArmed(bool bArmed)
 
 void FTheatreBlockingMode::BeginPickListening(const FText& Toast)
 {
+	// One click-in-the-viewport tool at a time: a pick (cast or obstacle) stops the actor tab's Add Marks placement, which would
+	// otherwise consume the very click the pick waits for.
+	if (UTheatreRouteEditService* RouteEdit = UTheatreRouteEditService::Get())
+	{
+		RouteEdit->SetMarkPlacementArmed(false);
+	}
+	if (UTheatreRouteGroupService* Group = UTheatreRouteGroupService::Get())
+	{
+		Group->SetRowPlacementArmed(false);
+	}
 	bPickArmed = true;
 	BlockingCollectSelectedActors(SelectionAtPickArm);
 	SelectionChangedHandle = USelection::SelectionChangedEvent.AddRaw(this, &FTheatreBlockingMode::OnEditorSelectionChanged);
@@ -751,12 +1412,13 @@ void FTheatreBlockingMode::ClearPrimPick()
 {
 	PrimPickHandler = nullptr;
 	PrimPickValidator = nullptr;
+	PrimPickKind = ETheatrePrimPickKind::Obstacle;
 	PrimPickTag.Reset();
 	PrimPickPrompt = FText::GetEmpty();
 }
 
 bool FTheatreBlockingMode::ArmPrimPick(const FText& Prompt, const FString& Tag, TFunction<void(const FString&)> OnPicked,
-	TFunction<bool(const FString&, FText&)> Validate)
+	TFunction<bool(const FString&, FText&)> Validate, ETheatrePrimPickKind Kind)
 {
 	if (!bActive || !OnPicked)
 	{
@@ -764,11 +1426,13 @@ bool FTheatreBlockingMode::ArmPrimPick(const FText& Prompt, const FString& Tag, 
 	}
 	PrimPickHandler = MoveTemp(OnPicked);
 	PrimPickValidator = MoveTemp(Validate);
+	PrimPickKind = Kind;
 	PrimPickTag = Tag;
 	PrimPickPrompt = Prompt;
 	if (bPickArmed)
 	{
-		// Already listening (a cast pick, or an earlier prim pick): this request takes it over.
+		// Already listening (a cast pick, or an earlier prim pick): this request takes it over. Placement cannot be armed alongside
+		// (BeginPickListening stopped it, and the tray's Add Marks stops the pick), so there is nothing else to stop here.
 		STheatreToast::Show(Prompt);
 	}
 	else
@@ -821,10 +1485,12 @@ bool FTheatreBlockingMode::ProcessPendingPick(float /*DeltaTime*/)
 
 	if (PrimPickHandler)
 	{
+		const bool bAimPick = PrimPickKind == ETheatrePrimPickKind::AimTarget;
 		FString Picked;
 		for (const TWeakObjectPtr<AActor>& Weak : Clicked)
 		{
-			Picked = ResolveObstaclePrimPath(ActorToPrimPath(Weak.Get(), StageActor));
+			const FString ClickedPrim = ActorToPrimPath(Weak.Get(), StageActor);
+			Picked = bAimPick ? ResolveAimTargetPrimPath(ClickedPrim) : ResolveObstaclePrimPath(ClickedPrim);
 			if (!Picked.IsEmpty())
 			{
 				break;
@@ -835,7 +1501,9 @@ bool FTheatreBlockingMode::ProcessPendingPick(float /*DeltaTime*/)
 		bPickRestoringSelection = false;
 		if (Picked.IsEmpty())
 		{
-			STheatreToast::Show(LOCTEXT("PickNotAnObstacle", "That cannot be an obstacle: click a prop or a piece of the environment (Esc cancels)."));
+			STheatreToast::Show(bAimPick
+				? LOCTEXT("PickNotAnAimTarget", "A camera cannot look at that: click a character or a prop (Esc cancels).")
+				: LOCTEXT("PickNotAnObstacle", "That cannot be an obstacle: click a prop or a piece of the environment (Esc cancels)."));
 			return false; // still armed
 		}
 		FText Refusal;
@@ -849,6 +1517,14 @@ bool FTheatreBlockingMode::ProcessPendingPick(float /*DeltaTime*/)
 		const TFunction<void(const FString&)> Handler = PrimPickHandler;
 		SetPickArmed(false);
 		Handler(Picked);
+		return false;
+	}
+
+	// A click on a mark handle (or a proposal's ghost) while the cast pick is still on: the user has moved on to the marks. Stop the
+	// pick and leave the handle selected, instead of refusing the click and restoring the old selection out from under it.
+	if (Clicked.ContainsByPredicate([](const TWeakObjectPtr<AActor>& Weak) { return Cast<ATheatreGhostActor>(Weak.Get()) != nullptr; }))
+	{
+		SetPickArmed(false);
 		return false;
 	}
 
@@ -872,7 +1548,154 @@ bool FTheatreBlockingMode::ProcessPendingPick(float /*DeltaTime*/)
 	bPickRestoringSelection = true;
 	ApplySelection(SelectionAtPickArm);
 	bPickRestoringSelection = false;
+	// One-shot (lead 2026-10-23): a pick that added someone stops the picker, so the next click is the user's again. A miss stays
+	// armed (the toast says why) for the right click.
+	if (bAnyResolved)
+	{
+		SetPickArmed(false);
+	}
 	return false;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Shift-click a character = toggle it among the characters selected together (doc 94 15.10 slice 9)
+// ---------------------------------------------------------------------------------------------------------------
+
+void FTheatreBlockingMode::OnSelectionChangedForGroup(UObject* /*NewSelection*/)
+{
+	// A pick restoring the selection is NOT skipped: the pick is still armed then, so the tick only re-takes the baseline.
+	if (!bActive || bGroupRestoringSelection)
+	{
+		return;
+	}
+	// Read the modifier and the click tools NOW (inside the click's own selection change); the work runs a tick later, like the pick,
+	// because restoring the selection from inside this notification would re-enter it. Several notifications of one click coalesce.
+	const bool bShift = FSlateApplication::IsInitialized() && FSlateApplication::Get().GetModifierKeys().IsShiftDown();
+	const UTheatreRouteEditService* RouteEdit = UTheatreRouteEditService::Get();
+	const UTheatreRouteGroupService* Group = UTheatreRouteGroupService::Get();
+	const bool bToolArmed = bPickArmed || (RouteEdit && RouteEdit->IsMarkPlacementArmed()) || (Group && Group->IsRowPlacementArmed());
+	if (!GroupSelectTickHandle.IsValid())
+	{
+		bGroupShiftAtClick = bShift;
+		bGroupToolArmedAtClick = bToolArmed;
+		GroupSelectTickHandle = FTSTicker::GetCoreTicker().AddTicker(
+			FTickerDelegate::CreateRaw(this, &FTheatreBlockingMode::ProcessGroupShiftClick), 0.f);
+	}
+	else
+	{
+		bGroupShiftAtClick |= bShift;
+		bGroupToolArmedAtClick |= bToolArmed;
+	}
+}
+
+bool FTheatreBlockingMode::ProcessGroupShiftClick(float /*DeltaTime*/)
+{
+	GroupSelectTickHandle.Reset();
+	TArray<TWeakObjectPtr<AActor>> Current;
+	BlockingCollectSelectedActors(Current);
+	if (!bActive)
+	{
+		return false;
+	}
+
+	// The prims of what the click newly selected (a Shift-click ADDS the clicked actor to the editor selection).
+	AUsdStageActor* StageActor = FindStageActor();
+	TArray<FString> ClickedSlots;
+	for (const TWeakObjectPtr<AActor>& Weak : Current)
+	{
+		if (Weak.IsValid() && !GroupSelectBaseline.Contains(Weak))
+		{
+			const FString Slot = ActorToSlotPrimPath(Weak.Get(), StageActor);
+			if (!Slot.IsEmpty())
+			{
+				ClickedSlots.AddUnique(Slot);
+			}
+		}
+	}
+
+	bool bToggled = false;
+	for (const FString& Slot : ClickedSlots)
+	{
+		const FString Name = GetPrimDisplayName(Slot);
+		switch (State.DecideViewportToggle(Slot, bGroupShiftAtClick, bGroupToolArmedAtClick))
+		{
+		case ETheatreBlockingViewportToggle::Added:
+			bToggled |= AddToGroup(Slot);
+			break;
+		case ETheatreBlockingViewportToggle::Removed:
+			RemoveFromGroup(Slot);
+			bToggled = true;
+			break;
+		case ETheatreBlockingViewportToggle::NotInCast:
+			bToggled = true; // still a Shift-click on a character: it must not change the editor selection
+			STheatreToast::Show(FText::Format(LOCTEXT("ShiftClickNotInCast", "{0} is not in the cast: add it with + Add first."), FText::FromString(Name)));
+			break;
+		case ETheatreBlockingViewportToggle::NotCharacter:
+			bToggled = true;
+			STheatreToast::Show(FText::Format(LOCTEXT("ShiftClickNotCharacter", "{0} is not a character: only characters move together."), FText::FromString(Name)));
+			break;
+		case ETheatreBlockingViewportToggle::None:
+		default:
+			break;
+		}
+	}
+
+	if (bToggled)
+	{
+		// The Shift-click selected characters for directing, not for the details panel: put the editor selection back.
+		bGroupRestoringSelection = true;
+		ApplySelection(GroupSelectBaseline);
+		bGroupRestoringSelection = false;
+		TArray<FString> Names;
+		for (const FString& Prim : State.SelectedGroup)
+		{
+			Names.Add(Prim == State.GroupLeader && State.IsGroup()
+				? FString::Printf(TEXT("%s (leader)"), *GetPrimDisplayName(Prim)) : GetPrimDisplayName(Prim));
+		}
+		UE_LOG(LogTemp, Display, TEXT("[blocking] shift-click: together = [%s]"), *FString::Join(Names, TEXT(", ")));
+		if (ClickedSlots.Num() > 0 && Names.Num() > 0)
+		{
+			STheatreToast::Show(FText::Format(LOCTEXT("ShiftClickTogether", "Together: {0}"), FText::FromString(FString::Join(Names, TEXT(", ")))));
+		}
+	}
+	else
+	{
+		// Ties: a plain click (no Shift, no click tool armed) on a cast character or one of its mark handles focuses it - its ties draw
+		// bright. The editor selection is left as the click made it (the handle stays selected for dragging).
+		if (!bGroupShiftAtClick && !bGroupToolArmedAtClick)
+		{
+			TArray<TWeakObjectPtr<AActor>> Newly;
+			for (const TWeakObjectPtr<AActor>& Weak : Current)
+			{
+				if (Weak.IsValid() && !GroupSelectBaseline.Contains(Weak))
+				{
+					Newly.Add(Weak);
+				}
+			}
+			FocusFromViewportClick(Newly);
+		}
+		GroupSelectBaseline = MoveTemp(Current);
+	}
+	bGroupShiftAtClick = false;
+	bGroupToolArmedAtClick = false;
+	return false;
+}
+
+void FTheatreBlockingMode::StopGroupShiftClickListening()
+{
+	if (GroupSelectHandle.IsValid())
+	{
+		USelection::SelectionChangedEvent.Remove(GroupSelectHandle);
+		GroupSelectHandle.Reset();
+	}
+	if (GroupSelectTickHandle.IsValid())
+	{
+		FTSTicker::GetCoreTicker().RemoveTicker(GroupSelectTickHandle);
+		GroupSelectTickHandle.Reset();
+	}
+	GroupSelectBaseline.Reset();
+	bGroupShiftAtClick = false;
+	bGroupToolArmedAtClick = false;
 }
 
 // ---------------------------------------------------------------------------------------------------------------

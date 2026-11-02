@@ -420,7 +420,12 @@ namespace TheatreNavRecast
 			// location; this picks which SURFACE, among those the mark is already within tolerance of, it
 			// is standing on. Same distinction as layer disambiguation. The mark's coordinates never
 			// change, and the query stage still enforces the snap tolerance independently.
-			auto LargestComponentNearMark = [&](const FVector& InMarkUE) -> int32
+			//
+			// Only surfaces at the anchor's OWN height compete (tops within walkableClimb of the anchor
+			// span's top). Measured 2026-10-23: a START on a causeway top swapped to the riverbed 250 cm
+			// below it - same columns, bigger component - and the top was pruned out from under the mark.
+			// The tree-hole fragment this rule exists for sits level with the ground around it.
+			auto LargestComponentNearMark = [&](const FVector& InMarkUE, int64 InAnchorTop) -> int32
 			{
 				rcReal MarkRecast[3];
 				TheatreNav::UnrealToRecastFlat(InMarkUE, MarkRecast);
@@ -448,6 +453,12 @@ namespace TheatreNavRecast
 						for (int32 SpanIndex = 0; SpanIndex < Columns[ColumnIndex].Num(); ++SpanIndex)
 						{
 							if (Columns[ColumnIndex][SpanIndex]->data.area == RC_NULL_AREA)
+							{
+								continue;
+							}
+							// smax is UNSIGNED - compare in a signed type.
+							if (FMath::Abs(static_cast<int64>(Columns[ColumnIndex][SpanIndex]->data.smax) - InAnchorTop)
+								> InWalkableClimbCells)
 							{
 								continue;
 							}
@@ -505,7 +516,8 @@ namespace TheatreNavRecast
 				// nearest-by-height span happens to belong to. Measured 2026-08-26: the nearest span was
 				// a fragment inside the hole the tree's own collision carves, its component held 64
 				// spans, and keeping only that pruned 475,774 of 475,902.
-				const int32 LargestLabel = LargestComponentNearMark(InAnchorPositionsUE[AnchorIndex]);
+				const int32 LargestLabel = LargestComponentNearMark(InAnchorPositionsUE[AnchorIndex],
+					static_cast<int64>(Anchor->data.smax));
 				const int32 ChosenLabel =
 					(LargestLabel != INDEX_NONE && ComponentSize[LargestLabel] > ComponentSize[*NearestLabel])
 						? LargestLabel

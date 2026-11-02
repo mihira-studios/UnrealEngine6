@@ -3,6 +3,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Containers/Ticker.h"
 #include "Input/Reply.h"
 #include "UObject/WeakObjectPtrTemplates.h"
 #include "Widgets/TheatreTimelineBarTypes.h"
@@ -71,15 +72,29 @@ private:
 	static UTheatreRouteTake* FindChosenTake(UTheatreShots* Shot, const FString& PrimPath);
 	static FString NameOfTake(const FString& TakePath);
 
-	/** Classify every cast member's take for Mode (selected tab first): the takes to queue, the ones skipped. */
-	void GatherCast(bool bRecord, TArray<FString>& OutQueue, TArray<FSkip>& OutSkips);
-	bool StartBatch(const TArray<FString>& Queue, bool bRecord);
+	/** Classify every cast member's take for Mode (leaders first, then the selected tab): the takes to queue, the ones skipped. Doc 94
+	 *  6.3 rule 2: OutRechecks = the FRESH followers a queued leader pulls in (also in OutQueue, after their leaders) - decided by the
+	 *  baker once their leaders ran, never counted as dirty. */
+	void GatherCast(bool bRecord, TArray<FString>& OutQueue, TArray<FString>& OutRechecks, TArray<FSkip>& OutSkips);
+	bool StartBatch(const TArray<FString>& Queue, const TArray<FString>& Rechecks, bool bRecord);
 	void HandleBatchFinished(const FTheatreRouteBatchStatus& Finished);
 	void HandleExiting();
+	/** Doc 94 S7: tell the clearance service which characters to check (the cast); it refreshes on the next tick. */
+	void PushCastToClearance() const;
 	/** The Esc scope's cancel: true when it cancelled this controller's batch. */
 	bool CancelOurBatch();
 	void PopEscape();
 	FString GetBadge(const UTheatreRouteTake& Take) const;
+	/**
+	 * Doc 95 "As built (tray layout + takedown setup)" (lead 2026-10-25: Play refused a hand-placed contact mark five times): before Play /
+	 * Record, every tied attacker take that this button would run (dirty by the one rule) has its contact mark re-placed onto the spot the
+	 * victim's takedown needs when it is more than 2 cm off - ONE labelled undo step over all of them, logged. True = an edit was submitted:
+	 * the button runs again (with the check off) once it has landed.
+	 */
+	bool ReplaceStaleContactsFirst(bool bRecord);
+	/** The button pressed again after the re-place landed: skip the check this once. */
+	bool bSkipContactCheck = false;
+	FTSTicker::FDelegateHandle DeferredButtonHandle;
 	void SetOutcome(const FString& TakePath, const FString& Text);
 	static FString JoinSkips(const TArray<FSkip>& Skips);
 
@@ -107,4 +122,5 @@ private:
 	TWeakObjectPtr<UTheatreGenAnimBaker> BoundBaker;
 	FDelegateHandle BatchFinishedHandle;
 	FDelegateHandle ExitingHandle;
+	FDelegateHandle StateChangedHandle;
 };

@@ -32,6 +32,38 @@ class UWorld;
 
 namespace TheatreGenAnimSolveWorld
 {
+	/**
+	 * Doc 95 "As built (arrive facing + proposal victim)": an IMPLICIT approach point on the leg into ToMarkIndex - never a mark (no
+	 * action, no hold, nothing stored). The leg is pathed (previous mark) -> ViaUE on the navmesh, then ViaUE -> the mark must be ONE
+	 * straight walkable segment, so the character walks the last stretch already heading the way the mark wants it to face (the
+	 * driver faces its velocity). ViaUE is an ordinary interior path vertex: the corner rounding fillets it like any other. NOT used -
+	 * the leg pathed exactly as without it, the reason in FLegApproachOutcome::WhyNot - when the navmesh moves ViaUE more than
+	 * MaxSnapCm (2D), the straight is not one walkable segment, the walk would turn more than MaxCornerDeg at ViaUE, or the leg is not a
+	 * plain navmesh walk (it carries a traversal, starts from a landing, or is a straight walk on a top). The defaults below are only
+	 * defaults: the caller (TheatreFightPairs::MakeContactApproach) sets them from TheatreFight's constants.
+	 */
+	struct FLegApproach
+	{
+		int32 ToMarkIndex = INDEX_NONE;
+		FVector ViaUE = FVector::ZeroVector;
+		double MaxSnapCm = 10.0;
+		double MaxCornerDeg = 135.0;
+	};
+
+	/** What happened to one FLegApproach (parallel to the approaches passed in). */
+	struct FLegApproachOutcome
+	{
+		int32 ToMarkIndex = INDEX_NONE;
+		bool bUsed = false;
+		/** Empty when used; else one plain sentence. */
+		FString WhyNot;
+		/** The navmesh's snap of ViaUE (the vertex the path really turns at) and how far it moved (2D cm); 0 when never queried. */
+		FVector ViaSnappedUE = FVector::ZeroVector;
+		double SnapCm = 0.0;
+		/** The planar turn the walk makes at the approach point (deg); 0 when never measured. */
+		double CornerDeg = 0.0;
+	};
+
 	struct FWorldSolveOutput
 	{
 		bool bOk = false;
@@ -49,6 +81,9 @@ namespace TheatreGenAnimSolveWorld
 		/** The stitched navmesh polyline and, parallel to the marks, each mark's index into it. */
 		TArray<FVector> PathedPoints;
 		TArray<int32> MarkWaypointIndex;
+		/** Doc 94 S4: the walkable radius per pathed point Solve() was called with (TheatreNavCornerRounding::FindMaxWalkableRadii), kept
+		 *  so the arrive-with re-time (TheatreRouteSync) solves on the same corners. A copy: nothing reads it on the GenAnim path. */
+		TArray<float> MaxWalkableRadiusCm;
 
 		/** Exactly what Solve() was called with (the gait table, corner settings, start yaw, turn rate). */
 		TheatreGenAnimSolver::FSolveParams Params;
@@ -63,6 +98,8 @@ namespace TheatreGenAnimSolveWorld
 		 *  cm). The stitched path keeps the EXACT crossing points; these are information. */
 		TArray<double> TakeOffSnapCm;
 		TArray<double> LandingSnapCm;
+		/** Doc 95 (arrive facing): per approach passed in (empty without), what the stitch did with it. */
+		TArray<FLegApproachOutcome> Approaches;
 	};
 
 	/**
@@ -95,6 +132,18 @@ namespace TheatreGenAnimSolveWorld
 		 *  the mark walks on to it by a navmesh query (a drop lands on open ground, not on a top's footprint); and the no-climb-down
 		 *  refusal is skipped for the leg out of a top that carries a jump (the jump IS the way down). */
 		bool bJump = false;
+		/** Route-baker/10 - a jump's RUN-UP (TheatreRouteJump RUNUP / SHORT; 0 = none, every clip and every other jump): the stitch puts an
+		 *  EXACT point RunUpLengthCm back along the approach path from the take-off (or at the approach's first point when the path is
+		 *  shorter) and the piece carries it (TheatreGenAnimSolver::FTraversalPieceInput::RunUpStartWaypointIndex) with the run-up's top
+		 *  speed, accel and gait. */
+		double RunUpSpeedCmS = 0.0;
+		double RunUpAccelCmS2 = 0.0;
+		int32 RunUpGaitIndex = INDEX_NONE;
+		double RunUpLengthCm = 0.0;
+		/** Route-baker/10 - the RUN-OFF after the touchdown (lead "Run it off"; 0 = none): copied onto the piece as is
+		 *  (TheatreGenAnimSolver::FTraversalPieceInput::RunOffDecelCmS2 / RunOffGaitIndex; ExitSpeedCmS is the landing speed). */
+		double RunOffDecelCmS2 = 0.0;
+		int32 RunOffGaitIndex = INDEX_NONE;
 	};
 
 	/** Doc 91 step 1/3: the step height the stitch uses to tell "the navmesh snapped this point to another surface" (= TheatreRouteDetect::
@@ -120,6 +169,8 @@ namespace TheatreGenAnimSolveWorld
 		TArray<TheatreGenAnimSolver::FTraversalPieceInput> Pieces;
 		TArray<double> TakeOffSnapCm;
 		TArray<double> LandingSnapCm;
+		/** Doc 95 (arrive facing): per approach passed in (empty without), what the stitch did with it. */
+		TArray<FLegApproachOutcome> Approaches;
 	};
 
 	/**
@@ -133,7 +184,8 @@ namespace TheatreGenAnimSolveWorld
 	 */
 	FTraversalStitch StitchRouteWithTraversals(const TArray<FVector>& MarkLocations, TConstArrayView<FTraversalLeg> Traversals,
 		FLegPathFinder FindLegPath, TConstArrayView<bool> StraightLegInto = TConstArrayView<bool>(),
-		TConstArrayView<FString> RefusedLegInto = TConstArrayView<FString>());
+		TConstArrayView<FString> RefusedLegInto = TConstArrayView<FString>(), TConstArrayView<FLegApproach> Approaches = TConstArrayView<FLegApproach>());
+	// Approaches (doc 95, arrive facing): see FLegApproach; empty = the stitch every caller has always had. At most one per leg (the first).
 	// RefusedLegInto (review fix 5, parallel to the marks or empty): a non-empty entry for mark I = the leg into I carries a traversal the
 	// planner IGNORED that this leg cannot do without (a jump off a top: "<CODE>: <reason>"). The stitch then fails THAT leg with that
 	// text (FailedRefusedMark = I) instead of the generic no-climb-down / navmesh message it would otherwise hit. FailedTraversal stays
@@ -196,7 +248,7 @@ namespace TheatreGenAnimSolveWorld
 	 *  landing cannot be walked to / from, so it can be dropped (INVALID) before the timing passes run. */
 	void StitchOnBuiltNavmesh(const FWorldNavmesh& Nav, const TArray<FVector>& MarkLocations, TConstArrayView<FTraversalLeg> Traversals,
 		FTraversalStitch& Out, TConstArrayView<bool> StraightLegInto = TConstArrayView<bool>(),
-		TConstArrayView<FString> RefusedLegInto = TConstArrayView<FString>());
+		TConstArrayView<FString> RefusedLegInto = TConstArrayView<FString>(), TConstArrayView<FLegApproach> Approaches = TConstArrayView<FLegApproach>());
 
 	/**
 	 * Path + solve on an already built navmesh. Refuses (FailedStage "input") when Marks' START / GOAL are not where Nav was anchored.
@@ -208,7 +260,12 @@ namespace TheatreGenAnimSolveWorld
 	void SolveOnBuiltNavmesh(const FWorldNavmesh& Nav, const TArray<TheatreGenAnimSolver::FMarkInput>& Marks, double StartYawDeg,
 		double TurnRateDegS, double Leg1StartSpeedCmS, FWorldSolveOutput& Out,
 		TConstArrayView<FTraversalLeg> Traversals = TConstArrayView<FTraversalLeg>(), TConstArrayView<bool> StraightLegInto = TConstArrayView<bool>(),
-		TConstArrayView<FString> RefusedLegInto = TConstArrayView<FString>());
+		TConstArrayView<FString> RefusedLegInto = TConstArrayView<FString>(), bool bRouteAutoGaitCarry = false,
+		TConstArrayView<FLegApproach> Approaches = TConstArrayView<FLegApproach>());
+	// Approaches (doc 95, arrive facing; Route attackers only): see FLegApproach. Non-empty = the traversal stitch (identical to the plain
+	// stitch on every leg without a traversal / approach) and Out.Approaches; empty = the solve every caller has always had, byte for byte.
+	// bRouteAutoGaitCarry (route-baker/11): TheatreGenAnimSolver::FSolveParams::bAutoGaitCarriesThroughPass - true on Route solves only
+	// (TheatreRouteTraversal::SolveRouteTake, the Route bake's re-run); false = the solve every GenAnim caller has always had.
 
 	/**
 	 * Bake + path + solve = BuildWorldNavmesh + SolveOnBuiltNavmesh (standing start). InTurnRateDegS is the standing-turn rate the
@@ -216,5 +273,5 @@ namespace TheatreGenAnimSolveWorld
 	 * CDO's, as it always did). GenAnim bakes, the solve spike and every determinism re-run use this, exactly as before the split.
 	 */
 	void SolveOnWorldNavmesh(UWorld* World, const TArray<TheatreGenAnimSolver::FMarkInput>& Marks, double StartYawDeg,
-		double TurnRateDegS, const FBox& SearchBox, FWorldSolveOutput& Out);
+		double TurnRateDegS, const FBox& SearchBox, FWorldSolveOutput& Out, bool bRouteAutoGaitCarry = false);
 }

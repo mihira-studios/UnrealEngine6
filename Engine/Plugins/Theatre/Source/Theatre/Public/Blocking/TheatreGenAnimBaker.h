@@ -94,6 +94,35 @@ namespace TheatreGenAnim
 	 *  that runs the planner (the bake's BEGIN line), not by the timeline badge. */
 	THEATRE_API TArray<FString> RouteFingerprintTraversalDecisions(const FString& Fingerprint);
 
+	/**
+	 * Doc 94 6.2: Fingerprint + ";sync=<GRouteSyncCodeVersion>" when bSynced (the take baked at least one "Arrive with" mark), else
+	 * Fingerprint unchanged. Appended LAST (after the traversal parts), so an unsynced take keeps its exact string.
+	 */
+	THEATRE_API FString WithRouteSyncPart(const FString& Fingerprint, bool bSynced);
+
+	/** True when a recorded Route fingerprint carries the arrive-with part (";sync="). */
+	THEATRE_API bool RouteFingerprintHasSync(const FString& Fingerprint);
+
+	/**
+	 * Doc 95: Fingerprint + ";pair=<GRoutePairCodeVersion>;pairs=<md5 of the parsed beat_clips.json pairs section>" when bPaired (the take
+	 * baked a paired beat), else Fingerprint unchanged. Appended LAST (after the sync part), so an unpaired take keeps its exact string
+	 * and a catalogue edit never flips it. The projection recomputes it when the record carries it (RouteFingerprintHasPairs).
+	 */
+	THEATRE_API FString WithRoutePairsPart(const FString& Fingerprint, bool bPaired);
+
+	/** True when a recorded Route fingerprint carries the paired part (";pair="). */
+	THEATRE_API bool RouteFingerprintHasPairs(const FString& Fingerprint);
+
+	/**
+	 * Doc 95 "As built (get-up)": Fingerprint + ";getup=<GRouteGetUpCodeVersion>" when bGetsUp (the take baked a victim set to get up after
+	 * its ragdoll), else Fingerprint unchanged. Appended LAST (after the pairs part), so a stays-down takedown and every other take keep their
+	 * exact string. The projection recomputes it when the record carries it (RouteFingerprintHasGetUp).
+	 */
+	THEATRE_API FString WithRouteGetUpPart(const FString& Fingerprint, bool bGetsUp);
+
+	/** True when a recorded Route fingerprint carries the get-up part (";getup="). */
+	THEATRE_API bool RouteFingerprintHasGetUp(const FString& Fingerprint);
+
 	/** CompareSolverFingerprints' answer. */
 	struct FSolverDrift
 	{
@@ -131,6 +160,14 @@ struct FTheatreGenAnimBakeOptions
 	/** Route only. False = no root-determinism re-run whatever Theatre.GenAnim.Bake.VerifyRootDeterminism says (the bar's buttons;
 	 *  doc 92 section 8). That CVar is outside the fingerprint, so this changes nothing a bake records. */
 	bool bAllowDeterminismRerun = true;
+	/**
+	 * Doc 94 6.3 rule 3, StartRouteBake with bSimulateOnly ONLY (the Play batch; a bake that writes refuses a non-empty one - 5.4: Record
+	 * reads the leader's RECORDED arrival, nothing else): {leaderTakeId: {leaderMark: arriveSeconds}} from the leaders' KEPT Play results,
+	 * seconds from the shot's first frame. Sent to querylib.get_route_take as sync_basis, so the snapshot's hashes are the follower's
+	 * WOULD-BE hashes once those leaders are recorded as watched, and each synced mark naming such a leader mark is re-timed to this exact
+	 * number instead of requiring a playing, FRESH recording. Empty (the default) = the call and the bake exactly as before.
+	 */
+	TMap<FString, TMap<FString, double>> SyncBasis;
 };
 
 /** Doc 92 P3 / P4: what the bar's batch does with its takes. */
@@ -159,6 +196,9 @@ enum class ETheatreRouteBatchItemState : uint8
 	Failed,
 	/** Not run, or stopped by Esc / leaving the mode before its write. */
 	Cancelled,
+	/** Doc 94 6.3 rule 2: a take pulled in only to be RE-CHECKED after its leader(s) ran (FTheatreRouteBatchItem::bRecheck) is still
+	 *  up to date - Play: its would-be hash is its recording's, so the recording plays; Record: nothing to write. */
+	UpToDate,
 };
 THEATRE_API const TCHAR* LexToString(ETheatreRouteBatchItemState State);
 
@@ -172,6 +212,8 @@ struct FTheatreRouteBatchItem
 	FString ArtifactPath;
 	/** Record: the kept Play result was written, no simulation ran. */
 	bool bReused = false;
+	/** Doc 94 6.3 rule 2: not dirty when the batch started - queued only to be decided after its leader(s) (UpToDate, or run as dirty). */
+	bool bRecheck = false;
 };
 
 struct FTheatreRouteBatchStatus
@@ -266,6 +308,19 @@ public:
 	bool IsSimulatingPreview() const;
 	bool HasRoutePreview(const FString& TakePath) const;
 	/**
+	 * Doc 94 S7 (clearance): the kept simulation's root path - the proxy mesh's world location (UE cm) for every stored frame, the first at
+	 * OutFirstFrame (the cache's first stage frame: the 5 s pre-roll is in it). False (Outs untouched) when nothing is kept for TakePath.
+	 * Reads the capture only; nothing is simulated or written.
+	 */
+	bool GetRoutePreviewRootTrack(const FString& TakePath, int32& OutFirstFrame, TArray<FVector>& OutLocations) const;
+	/**
+	 * Doc 95 "As built (walking victim settles; recorded re-place)": the KEPT Play result of VictimTakePath (not dropped, PLAYBACK GO -
+	 * BuildKeptSyncBasis's rule) - its paired beat Mark / Beat's clip_start_seconds and clip_start_pose (feet UE cm, actor yaw deg), the very
+	 * doubles a Play batch hands the attacker's bake. False (Outs untouched) when nothing usable is kept. Reads the capture only. Game thread.
+	 */
+	bool GetKeptPairClipStart(const FString& VictimTakePath, const FString& Mark, const FString& Beat, double& OutClipStartSeconds,
+		FVector& OutFeetCm, double& OutYawDeg) const;
+	/**
 	 * Whether the kept result of TakePath can be played as it is (doc 92 section 3: not dropped; a fresh querylib.get_route_take has the
 	 * same input and island hash; the Route fingerprint with its traversal decisions is unchanged; same shot and shot end; the
 	 * character's mesh where calibration saw it; the session payload still names its scratch file). False + OutWhyNot otherwise
@@ -285,8 +340,16 @@ public:
 	 *    determinism re-run. A refusal is that take's skip reason, in StartRouteBake's own words.
 	 * IsBaking() is true from here until OnRouteBatchFinished (every bake lock holds between two takes too). False + OutError =
 	 * not started (a batch or a bake is running, nothing to do); nothing is broadcast then. Game thread.
+	 *
+	 * Doc 94 6.3 (rules 2-5), for a CHARACTER take that waits for others (UTheatreRouteTake::GetDependsOnPrims non-empty; every other
+	 * take takes no extra step): one querylib.get_route_take first - in Play with sync_basis = its leaders' KEPT arrivals - whose
+	 * marks' syncs name the leader takes. A leader in this batch that did not succeed skips it ("waits for Manny1, which was not
+	 * simulated", TheatreRouteButtons::BlockedByLeader). A RecheckTakePaths take (pulled in by the closure, not dirty) that reads FRESH
+	 * there is UpToDate. Otherwise as above, the reuse check and the Play simulation fed the same sync_basis (Record: never - it reads
+	 * the leaders' new recordings). RecheckTakePaths must also be in TakePaths; empty = the batch exactly as before.
 	 */
-	bool StartRouteBatch(const TArray<FString>& TakePaths, ETheatreRouteBatchMode Mode, FString& OutError);
+	bool StartRouteBatch(const TArray<FString>& TakePaths, ETheatreRouteBatchMode Mode, FString& OutError,
+		const TArray<FString>& RecheckTakePaths = TArray<FString>());
 	/** Esc: the running take stops before its write (a write already begun finishes - never rolled back); the rest never start. */
 	void CancelRouteBatch();
 	bool IsRouteBatchOpen() const;
@@ -342,6 +405,11 @@ private:
 		const FString& CachePath, bool bActivated);
 	/** Marks what never ran as cancelled, closes the batch (IsBaking() drops) and broadcasts OnRouteBatchFinished. */
 	void EndRouteBatch();
+	/** Doc 94 6.3 rule 3: {leaderTakeId: {mark: arrive seconds}} of every KEPT Play result (not dropped, PLAYBACK GO) of a prim
+	 *  FollowerTakePath waits for - the exact doubles its timings rows hold (what CommitKept would record). Empty when none. */
+	TMap<FString, TMap<FString, double>> BuildKeptSyncBasis(const FString& FollowerTakePath) const;
+	/** IsRoutePreviewReusable with the fresh snapshot queried with SyncBasis (empty = exactly IsRoutePreviewReusable). */
+	bool IsRoutePreviewReusableWithBasis(const FString& TakePath, const TMap<FString, TMap<FString, double>>& SyncBasis, FString& OutWhyNot);
 	/** S6: RunIndex is the binding's payload (bound at that run's t = 0), not a mirror of the session's run index. */
 	void OnPathFinished(FAIRequestID RequestID, const FPathFollowingResult& Result, int32 RunIndex);
 	/** Slice X5: the GOAL is reached (the follower finished, or a traversal handed back ON the GOAL) at record step Step: its queue. */

@@ -27,6 +27,24 @@ namespace TheatreRouteSolvePreview
 	 *                          place_ref|null, beats:[{name, kind, duration_seconds|null, elastic, until_shot_end,
 	 *                          turn_degrees|null, face_direction|null, target|null}], events:[{name, kind, obstacle_path, variant|null,
 	 *                          pinned, cross_point[3]|null, cross_direction[3]|null}]}]}
+	 *  Doc 94 S4 ("Arrive with"): a synced mark also carries sync: {leader_character, leader_take_path, leader_mark, offset_seconds,
+	 *  leader_arrive_seconds|null, basis "recorded"|"plan"|null, leader_not_playing, problem_code|null, problem|null, unavailable|null}
+	 *  - the leader's number resolved by theatre_py (querylib/_route_sync_preview.py) - and the input may carry sync_stats {leader_preview_ms,
+	 *  leader_previews, leader_cache_hits}. Such a take is re-timed in memory (TheatreRouteSyncPreview: at most 2 planner calls after
+	 *  the plain one) and gets marks[].sync (OutcomeToJson), a top-level sync summary and sync_note; legs[].travel_source "sync" on a
+	 *  flexed leg. A take with no synced mark gets exactly the pre-S4 result.
+	 *  Doc 95 (directed contact): a paired beat carries pair: {role, kind, direction, entry, variant (the VICTIM's intent on both roles),
+	 *  partner_take_path, partner_mark, partner_beat, partner_character, and on an attacker leader_clip_start_seconds|null,
+	 *  leader_derived_attacker {location[3], yaw_deg}|null, leader_unavailable|null} (theatre_py _route_solve_preview._payload_pair), and
+	 *  the input carries "character" + "start_yaw_deg" (the slot's placed yaw) for such a take. The result's marks[].beats[] then carry
+	 *  pair: {role, clip_id, label, strike, contact_seconds_real, hits_real [{strike, seconds}], partner_take_path, partner_mark,
+	 *  partner_beat, derived_attacker {location, yaw_deg}|null, status ok|amber|refused, message, wait_seconds (attacker only, null when
+	 *  unknown), and (doc 95 "As built (no wait at contact)", additive, attacker only) departure_delay_seconds (null when unknown, 0 = none)
+	 *  + departure_mark (the mark it leaves later, null when none) + departure_elastic (true = the delay is stood in that mark's elastic idle)}; "_real" = SHOT seconds (the victim's clip start + clip seconds / rate).
+	 *  An early attacker's last leg is slowed (lead Q2), the rest of its slack is stood BEFORE it leaves its previous stop (that stop's
+	 *  elastic idle first), and the take is re-solved once (legs[].travel_source "pair", pair_slowed on a slowed leg). wait_seconds is now
+	 *  the LAST-RESORT stand at the contact mark (0 normally; amber over TheatreFight::GArrivalOnTimeSeconds). A ONE-mark take whose START
+	 *  ends in a paired beat is previewed without a solve (standing_take true); every other one-mark take is still refused.
 	 *  Doc 89a X4: a take with events gets result.traversals[] (per event: valid/used, code + reason when ignored, class, clip,
 	 *  take_off / landing points, take_off_seconds / crossing_seconds / landing_seconds, speeds) - absent for a take without one.
 	 *

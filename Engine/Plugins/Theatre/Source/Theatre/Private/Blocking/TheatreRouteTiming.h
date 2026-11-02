@@ -42,6 +42,14 @@
 //                   bake plays exactly the clip the plan timed. No clip: authored duration if any (partial), else unknown.
 //   sitOn / standUp authored duration if any (partial: whether the clip fits it is a bake matter); else the length of the
 //                   animation asset FOptions::ResolveAnimClip identifies from the beat's variant; else unknown-until-baked.
+//   after a get-up  (doc 95 "As built (beats after a get-up)") on the LAST mark, the beats after a victim's paired beat set to get up
+//                   (pairAfter getsUp, FindAfterGetUpFrom): turn / idle / lookAround only. They play once the get-up ENDS - a bake fact - so
+//                   their offsets are unset, the facing after the takedown is unknown, and they feed the solver nothing (no hold, no turn:
+//                   adding one never moves the takedown). The bake plans them again from the stood-up yaw (BuildAfterGetUpSteps).
+//   paired          (doc 95) FOptions::ResolvePairClip resolves the catalogue entry from the VICTIM's intent. Victim: its clip's play
+//                   time. Attacker: the turn onto FBeatInput::PairTargetYawDeg (skipped under TheatreFight::GTurnSkipDeg) + its clip;
+//                   the WAIT for the victim's clip start is outside the beat (it depends on the other take). No clip / no target yaw:
+//                   unknown until baked (the clip's time, if any, is the lower bound).
 //   lookAt          not timed: disabled until spike S4.
 //   moment          not timed: a moment chip belongs to an island (a multi-character sim, later).
 // =====================================================================================
@@ -86,6 +94,23 @@ namespace TheatreRouteTiming
 		TOptional<double> FaceYawDeg;          // the absolute UE yaw (+X = 0, + = right) when known: from faceDirection, or a target a caller with a world resolved
 		FString Provider;                      // optional pin, non-moment beats only
 		FString Variant;
+		// Doc 95 (directed contact): a `paired` beat. Empty / unset on every other beat.
+		FString PairRole;                      // victim | attacker
+		FString PairKind;                      // the VICTIM's intent on BOTH roles (an attacker plays its victim's catalogue entry):
+		FString PairDirection;                 //   takedown / front|back|left|right / stand|walk|run
+		FString PairEntry;
+		FString PairVariant;                   //   the victim's `variant` (a catalogue id; empty = the first entry for kind/direction/entry)
+		/** Doc 95 "As built (get-up)": the victim's pairAfter - "getsUp", or empty / "staysDown" = stays down (the default). Only the bake
+		 *  reads it (TheatreFightPairs::IsGetsUp); timing never does - the get-up comes after the takedown, at rest, not on a schedule. */
+		FString PairAfter;
+		/** Attacker only: the yaw it turns onto before its clip (the attacker pose derived from the victim's pose at the clip start -
+		 *  the victim's PLAN in the preview, its RECORDING in the bake). Unset = unknown: the beat is then not fully timed. */
+		TOptional<double> PairTargetYawDeg;
+		/** The beat's `target` as authored (a prim path or "place:<id>"; empty = none). Doc 95 "As built (beats after a get-up)": the bake
+		 *  checks a turn after a get-up faces the tied attacker (PairFollowerPrims of the takedown before it). */
+		FString Target;
+		/** Victim only: the prim paths of the attackers tied to it (get_route_take's pair.followed_by[].prim_path; empty elsewhere). */
+		TArray<FString> PairFollowerPrims;
 	};
 
 	struct FMarkInput
@@ -96,7 +121,22 @@ namespace TheatreRouteTiming
 		 *  Unset = unknown: facing is then reported only as a delta, and an absolute turn cannot be resolved. */
 		TOptional<double> ArrivalYawDeg;
 		TArray<FBeatInput> Beats;              // AUTHORED ORDER
+		/** Doc 94 S4 ("Arrive with"): seconds an EARLY follower waits at this mark, absorbed by its slack-absorbing beats (BeatAbsorbsSlack)
+		 *  - ADR 69: split in proportion to their authored durations; when none has one, split evenly (MY rule: ADR 69 leaves that case
+		 *  open). 0 = none: every caller but the arrive-with re-time, and the plan is then exactly what it always was. Never parsed from
+		 *  JSON - the re-time (TheatreRouteSyncPreview) computes it and the preview / bake hand it in. */
+		double ElasticSlackSeconds = 0.0;
+		/** Doc 95 "As built (no wait at contact)": seconds an EARLY attacker stands here AFTER this mark's beats, before it leaves for its
+		 *  takedown (TheatreFight::PlanApproach's departure delay on a START / STOP with no elastic idle). Added to the mark's hold; played
+		 *  as one Hold step at the end of the queue (BuildPlaySteps). 0 = none: every caller but the paired-attacker re-plan, and the plan
+		 *  is then exactly what it always was. Never parsed from JSON. */
+		double DepartureHoldSeconds = 0.0;
 	};
+
+	/** An elastic idle that is not untilShotEnd: the only beat a synced arrival's slack lands in (doc 94 section 5.2 step 4a). */
+	bool BeatAbsorbsSlack(const FBeatInput& Beat);
+	/** The mark holds at least one BeatAbsorbsSlack beat (TheatreRouteSync::FFollowerSolve::MarkHasElasticBeat). */
+	bool MarkAbsorbsSlack(const FMarkInput& Mark);
 
 	/** The clip a montage beat plays, as a resolver identified it (doc 84 clip facts). */
 	struct FBeatClip
@@ -114,6 +154,24 @@ namespace TheatreRouteTiming
 	 *  (TheatreBeatClips::ResolveBeatClip), so they time the same clip. */
 	using FAnimClipResolver = TFunction<bool(const FBeatInput& Beat, FBeatClip& OutClip, FString& OutWhyNot)>;
 
+	/** Doc 95: what a `paired` beat plays, as the pair resolver (TheatreFightPairs::ResolvePairBeatClip) read it off the catalogue + PSIA. */
+	struct FPairBeatClip
+	{
+		FString ClipId;        // the catalogue entry's id (what the record stores)
+		FString Label;
+		FString Strike;
+		/** THIS ROLE's montage (object path) and its play time (montage length / |rate|). */
+		FString ObjectPath;
+		double Seconds = 0.0;
+		/** REAL seconds after the clip start: the first hit, every hit (strike, seconds), the victim's ragdoll trigger (< 0 = none). */
+		double ContactSeconds = 0.0;
+		TArray<TPair<FString, double>> Hits;
+		double RagdollSeconds = -1.0;
+		FString Source;
+		TArray<FString> Warnings;
+	};
+	using FPairClipResolver = TFunction<bool(const FBeatInput& Beat, FPairBeatClip& OutClip, FString& OutWhyNot)>;
+
 	struct FOptions
 	{
 		/** deg/s. The baker's source: the SimulationProxyClass CDO driver's StandingTurnRateDegS. <= 0 = unavailable: a relative
@@ -121,6 +179,8 @@ namespace TheatreRouteTiming
 		double TurnRateDegS = 0.0;
 		/** Optional. Unset = no beat can be resolved from an animation asset. */
 		FAnimClipResolver ResolveAnimClip;
+		/** Doc 95, optional. Unset = no paired beat can be timed (it reads "duration unknown until baked"). */
+		FPairClipResolver ResolvePairClip;
 	};
 
 	// ---- output ------------------------------------------------------------------------------------------------------------
@@ -153,6 +213,29 @@ namespace TheatreRouteTiming
 		FString ClipPath;
 		TOptional<double> ClipSeconds;
 		FString ClipWhyNot;
+
+		/** Doc 95, `paired` beats only (ClipPath / ClipSeconds = this role's montage). The beat = [turn onto the victim (attacker)] +
+		 *  the clip; an attacker's WAIT for the victim's clip start is NOT in DurationSeconds (it depends on the victim's take: the
+		 *  preview reports it in pair.wait_seconds, the bake holds it as the PinnedHold step). */
+		FString PairRole;
+		FString PairClipId;
+		FString PairLabel;
+		FString PairStrike;
+		/** Real seconds after the CLIP start (not the beat start). Unset without a resolved clip. */
+		TOptional<double> PairContactSeconds;
+		TArray<TPair<FString, double>> PairHits;
+		double PairRagdollSeconds = -1.0;
+		TArray<FString> PairWarnings;
+		/** The facing the beat STARTS with (the victim's pose yaw at its clip start); unset when unknown. */
+		TOptional<double> PairFacingAtStartDeg;
+		/** Attacker: the turn onto PairTargetYawDeg (0 when under TheatreFight::GTurnSkipDeg) and its seconds at the turn rate. */
+		TOptional<double> PairTargetYawDeg;
+		double PairTurnDeg = 0.0;
+		double PairTurnSeconds = 0.0;
+
+		/** Doc 95 "As built (beats after a get-up)": this beat plays after the victim's get-up (FMarkPlan::AfterGetUpFrom). Its offset is
+		 *  unset (the get-up's end is a bake fact) and it adds nothing to the solver (SolverSeconds 0). */
+		bool bAfterGetUp = false;
 	};
 
 	struct FMarkPlan
@@ -172,6 +255,12 @@ namespace TheatreRouteTiming
 		bool bNetTurnKnown = true;
 		/** Absolute yaw at departure; set when the arrival yaw and the net turn are known. */
 		TOptional<double> DepartureYawDeg;
+		/** FMarkInput::DepartureHoldSeconds as planned (already inside HoldSeconds); 0 = none. */
+		double DepartureHoldSeconds = 0.0;
+		/** Doc 95 "As built (beats after a get-up)": the index of the first beat that plays after the victim's get-up (the beat after its
+		 *  getsUp paired beat), on the LAST mark only; INDEX_NONE = none. BuildPlaySteps stops there; the bake builds the rest from the
+		 *  stood-up yaw (BuildAfterGetUpSteps) once the get-up has ended. */
+		int32 AfterGetUpFrom = INDEX_NONE;
 
 		bool bHoldEpsilon = false;
 		bool bHeldUntilShotEnd = false;
@@ -255,7 +344,19 @@ namespace TheatreRouteTiming
 		 *  for a Hold - while ClipPath plays as a montage from the step's first tick. BudgetSeconds >= ClipSeconds: the clip plays first,
 		 *  the authored slack after it; the clip's own auto blend-out hands the pose back to the standing idle. */
 		Montage,
+		/** Doc 95, an ATTACKER's paired beat after its Turn: stand still until the victim's clip-start step (the bake pins it from the
+		 *  victim's RECORDED clip start - TheatreFight::PinFollowerStart). BudgetSeconds is 0: the plan cannot know the hold. */
+		PinnedHold,
+		/** Doc 95, both roles: the paired clip (ClipPath) plays with its ROOT MOTION applied (the driver is released, the clip owns the
+		 *  root - unlike the in-place Montage overlay). BudgetSeconds = ClipSeconds. The victim's starts on the beat's start, the
+		 *  attacker's on the pinned step. */
+		PairedMontage,
+		// (A departure delay - FMarkPlan::DepartureHoldSeconds - is played as a plain Hold step with BeatIndex INDEX_NONE and BeatKind
+		//  GDepartureHoldKind, the last step of its mark's queue.)
 	};
+
+	/** The BeatKind / BeatName of the departure-delay Hold step (no beat of the take: BeatIndex INDEX_NONE). */
+	inline constexpr const TCHAR* GDepartureHoldKind = TEXT("departureHold");
 
 	struct FPlayStep
 	{
@@ -275,6 +376,9 @@ namespace TheatreRouteTiming
 		/** Montage: the clip (object path) and the play time the plan timed it with. */
 		FString ClipPath;
 		double ClipSeconds = 0.0;
+		/** Doc 95, PinnedHold / PairedMontage: the role and the catalogue entry id. */
+		FString PairRole;
+		FString PairClipId;
 	};
 
 	/** A mark's beats -> the steps the simulation plays on arrival, IN AUTHORED ORDER. False + OutRefusal (one sentence naming the mark
@@ -284,6 +388,29 @@ namespace TheatreRouteTiming
 
 	/** D16(5) per step: the hold before a turn = max(0, budget - turn time), snapped to 0 below GHoldSnapSeconds. */
 	double HoldBeforeTurnSeconds(double BudgetSeconds, double TurnSeconds);
+
+	// ---- doc 95 "As built (beats after a get-up)" (pure) ------------------------------------------------------------------------------
+
+	/** turn / idle / lookAround: the beats that may follow a victim's get-up, in place (theatre_py _route_pairs.AFTER_GET_UP_KINDS). */
+	bool IsAfterGetUpKind(const FString& Kind);
+
+	/** The index of the first beat after a VICTIM paired beat whose PairAfter is getsUp (TheatreFightPairs::IsGetsUp), when one follows
+	 *  it; INDEX_NONE otherwise. Kinds are not judged here (BuildPlaySteps refuses a non-IsAfterGetUpKind beat there). */
+	int32 FindAfterGetUpFrom(const FMarkInput& Mark);
+
+	/** The standing-victim take shape (doc 95), one rule for the bake, the preview and the tray (theatre_py is_standing_pair_take): the
+	 *  ONLY mark's beat kinds hold a `paired` beat and every beat after the last one is an IsAfterGetUpKind (none = the old rule). */
+	bool IsStandingPairBeatKinds(const TArray<FString>& Kinds);
+
+	/**
+	 * The play steps of the beats Mark.Beats[From..] - what plays after the get-up - planned as their own GOAL mark ARRIVED at StoodYawDeg
+	 * (the actor's yaw when the get-up ended): a relative turn turns from there, an absolute one (faceDirection, or a target whose yaw the
+	 * caller resolved into FBeatInput::FaceYawDeg) the shortest way onto its yaw. Step BeatIndex values index Mark.Beats (From added). False
+	 * + OutRefusal (one sentence) for a non-IsAfterGetUpKind beat or anything BuildPlaySteps refuses (a target turn with no yaw, a
+	 * look-around with no clip).
+	 */
+	bool BuildAfterGetUpSteps(const FMarkInput& Mark, int32 From, double StoodYawDeg, const FOptions& Options, TArray<FPlayStep>& OutSteps,
+		FString& OutRefusal);
 
 	// ---- JSON edge (pure data; no world) ----------------------------------------------------------------------------------------
 

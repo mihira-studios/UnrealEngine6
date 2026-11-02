@@ -95,10 +95,12 @@ namespace TheatreGenAnimSolver
 			return FMath::Max(1, MarkWaypointIndex.Num() - 1);
 		}
 
-		/** Fixed target V1 (STOP/GOAL-ending legs: V1 = 0 always). Bisects InCruise's public contract. */
+		/** Fixed target V1 (STOP/GOAL-ending legs: V1 = 0 always). Bisects InCruise's public contract.
+		 *  bMayCruiseBelowV0 (Route solves, FSolveParams::bTimedLegMayCruiseBelowCarryIn): the search reaches below the carry-in, which
+		 *  TimeAt already models as departing at the slower speed (the same instant drop an untimed leg gets). Off = the old floor at V0. */
 		double BisectCruiseForFixedV1(
 			double L, double V0, double V1, double Target, double Au, double Ad, double UpperBound,
-			double Tol, int32 MaxIter, bool& OutConverged)
+			double Tol, int32 MaxIter, bool& OutConverged, bool bMayCruiseBelowV0 = false)
 		{
 			OutConverged = false;
 			auto TimeAt = [&](double C)
@@ -107,7 +109,7 @@ namespace TheatreGenAnimSolver
 				return SolveTrapezoidTimeSec(L, FMath::Min(V0, C), FMath::Min(V1, C), C, Au, Ad, Peak);
 			};
 
-			double Lo = FMath::Max3(V0, V1, KTinySpeedCmS);
+			double Lo = FMath::Max3(bMayCruiseBelowV0 ? 0.0 : V0, V1, KTinySpeedCmS);
 			double Hi = FMath::Max(Lo + 1.0, UpperBound);
 			const double TimeAtLo = TimeAt(Lo);
 			const double TimeAtHi = TimeAt(Hi);
@@ -155,7 +157,7 @@ namespace TheatreGenAnimSolver
 		 */
 		double BisectCruiseEndingAtOwnCruise(
 			double L, double V0, double Target, double Au, double Ad, double UpperBound,
-			double Tol, int32 MaxIter, bool& OutConverged)
+			double Tol, int32 MaxIter, bool& OutConverged, bool bMayCruiseBelowV0 = false)
 		{
 			OutConverged = false;
 			auto TimeAt = [&](double C)
@@ -164,7 +166,8 @@ namespace TheatreGenAnimSolver
 				return SolveTrapezoidTimeSec(L, FMath::Min(V0, C), C, C, Au, Ad, Peak);
 			};
 
-			double Lo = FMath::Max(V0, KTinySpeedCmS);
+			// bMayCruiseBelowV0: see BisectCruiseForFixedV1.
+			double Lo = FMath::Max(bMayCruiseBelowV0 ? 0.0 : V0, KTinySpeedCmS);
 			double Hi = FMath::Max(Lo + 1.0, UpperBound);
 			const double TimeAtLo = TimeAt(Lo);
 			const double TimeAtHi = TimeAt(Hi);
@@ -211,6 +214,40 @@ namespace TheatreGenAnimSolver
 			bool bToMark = false;
 			double EndCmS = 0.0;
 			double StraightCm = 0.0;
+			/** Route-baker/10 (approach only): the walk ends in a jump's RUN-UP - from pathed point RunUpFrom (S) to To it accelerates at
+			 *  RunUpAccelCmS2 toward RunUpTopCmS (above the cruise) instead of easing onto EndCmS. RunUpStraightCm = S -> To (kept sharp,
+			 *  so straight IS walked). Never set for a clip or for a jump without a run-up. */
+			bool bRunUp = false;
+			int32 RunUpFrom = INDEX_NONE;
+			double RunUpStraightCm = 0.0;
+			double RunUpTopCmS = 0.0;
+			double RunUpAccelCmS2 = 0.0;
+			/** Route-baker/10 (lead "Run it off"): the walk may START ABOVE the cruise - the run-off after a run-up jump's touchdown. While
+			 *  its speed is over the cruise it slows at RunOffDecelCmS2 (sprint's stop decel) instead of being clamped to the cruise; see
+			 *  RunOffWalk. Set only on the jump leg's exit walk and the walks from the carry that follow it (BuildRunOff). */
+			bool bRunOff = false;
+			double RunOffDecelCmS2 = 0.0;
+		};
+
+		/** Route-baker/10: what a walk's run-off did (PieceLegWalkTimeSec's optional report; the first run-off walk of the leg). */
+		struct FRunOffWalkOut
+		{
+			bool bUsed = false;
+			double LengthCm = 0.0;
+			double Sec = 0.0;
+			double StartSpeedCmS = 0.0;
+			double EndSpeedCmS = 0.0;
+			/** The run-off met a STOP / GOAL inside its stopping distance: it slowed onto the stop ramp (the stop-on-the-mark rule). */
+			bool bOntoStopRamp = false;
+		};
+
+		/** Route-baker/10: what the approach's run-up did at cruise C (PieceLegWalkTimeSec's optional report). */
+		struct FRunUpWalkOut
+		{
+			double LengthCm = 0.0;
+			double Sec = 0.0;
+			double StartSpeedCmS = 0.0;
+			double EndSpeedCmS = 0.0;
 		};
 
 		/**
@@ -238,6 +275,8 @@ namespace TheatreGenAnimSolver
 			 *  take-off - the bake's take-off speed cap already reaches back over this walk. < 0 = no such take-off ahead. */
 			double ExitCapEntryCmS = -1.0;
 			double ExitCapDistAfterCm = 0.0;
+			/** Route-baker/10: a leg no piece touches, made active ONLY to carry a run-off on its walk from the carry (one exit walk). */
+			bool bRunOffOnly = false;
 		};
 
 		/**
@@ -247,14 +286,39 @@ namespace TheatreGenAnimSolver
 		 */
 		double PieceLegWalkTimeSec(
 			const FPieceLegPlan& Plan, double ApproachCm, double ExitCm, double CarryIn, bool bEndsAtRest, double C,
-			double Au, double Ad, double& OutApproachSec, double& OutExitSec, double& OutLastPeakCmS)
+			double Au, double Ad, double& OutApproachSec, double& OutExitSec, double& OutLastPeakCmS, FRunUpWalkOut* OutRunUp = nullptr,
+			FRunOffWalkOut* OutRunOff = nullptr)
 		{
-			auto Walk = [&](const FPieceWalk& W, double LengthCm, double& OutPeak)
+			auto BaseWalk = [&](const FPieceWalk& W, double LengthCm, double& OutPeak)
 			{
 				const double V0 = W.bFromCarry ? CarryIn : W.StartCmS;
 				const double V1 = W.bToMark ? (bEndsAtRest ? 0.0 : C) : W.EndCmS;
 				const double V0c = FMath::Min(V0, C);
 				const double V1c = FMath::Min(V1, C);
+				// Route-baker/10 - A JUMP'S RUN-UP (only a walk flagged bRunUp; every other walk below is untouched): [the leg's cruise to S]
+				// [S -> the take-off: accelerate at the run-up gait's start accel toward its top, hold it if reached]. The bake drives exactly
+				// this: the leg's MaxSpeed / gait up to S, then the run-up top / gait (DrivenLegSpeedCmS / DrivenLegGaitIndex), and its
+				// integrator accelerates at the forced gait's start accel. No slowdown into the take-off: the take-off speed IS what it reaches.
+				if (!W.bToMark && W.bRunUp)
+				{
+					const double L2 = FMath::Clamp(W.RunUpStraightCm, 0.0, FMath::Max(0.0, LengthCm));
+					const double L1 = FMath::Max(0.0, LengthCm - L2);
+					double Peak1 = V0c;
+					const double T1 = L1 > 0.0 ? SolveTrapezoidTimeSec(L1, V0c, C, C, Au, Ad, Peak1) : 0.0;
+					const double Top = FMath::Max(KTinySpeedCmS, W.RunUpTopCmS);
+					const double VS = FMath::Min(Peak1, Top); // (a cruise above the top - never planned - enters the run-up at the top)
+					double Peak2 = VS;
+					const double T2 = L2 > 0.0 ? SolveTrapezoidTimeSec(L2, VS, Top, Top, W.RunUpAccelCmS2, Ad, Peak2) : 0.0;
+					if (OutRunUp)
+					{
+						OutRunUp->LengthCm = L2;
+						OutRunUp->Sec = T2;
+						OutRunUp->StartSpeedCmS = VS;
+						OutRunUp->EndSpeedCmS = Peak2;
+					}
+					OutPeak = Peak2;
+					return T1 + T2;
+				}
 				// Route-baker/9 review fix (2026-10-14) - CARRIED SPEED INTO A STOP: the exit walk from a hand-back to a STOP / GOAL starts
 				// faster than it can stop in its length. The bake caps its carried seed at the stop ramp, sqrt(2 a_d d)
 				// (TheatreRouteTraversal::WalkAfterHandBackIntoStopCmS), and brakes down that ramp onto the mark - so the model drops onto
@@ -284,6 +348,91 @@ namespace TheatreGenAnimSolver
 				}
 				return Time;
 			};
+			// Route-baker/10 - THE RUN-OFF (lead, 2026-10-23: "Run it off"). A walk flagged bRunOff that starts above the cruise (a run-up
+			// jump's landing speed, or that speed carried over a PASS mark) slows at A = sprint's stop decel - v(x)^2 = V0^2 - 2 A x - down to
+			// the cruise over (V0^2 - C^2) / (2 A), then walks on as any walk from the cruise (BaseWalk). The bake drives the same curve: the
+			// sprint gait and a top speed of v(x) through the run-off section, then the leg's gait (UTheatreGenAnimBaker, RUN-OFF).
+			// HOW IT COMPOSES WITH A STOP / A TAKE-OFF: the stop ramp sqrt(2 A d) and the take-off cap sqrt(v_e^2 + 2 A d) are the bake's
+			// approach shaping at the gait's stop decel - sprint's during the run-off, the SAME A - so either curve lies below the run-off
+			// curve along the whole section or nowhere (same slope). A STOP / GOAL within V0^2 / (2 A) (a take-off within (V0^2 - v_e^2) /
+			// (2 A)): the speed drops onto that ramp at once (the existing stop-on-the-mark rule, SolveCappedWalkTimeSec) and brakes down it
+			// at A onto the mark / to the entry speed, still in the sprint gait. Further away: the run-off ends at the cruise first and the
+			// leg's own ramp (its gait's decel) applies to the rest, exactly as before. Walks not flagged, or starting at / under the
+			// cruise: BaseWalk, unchanged to the bit.
+			auto Walk = [&](const FPieceWalk& W, double LengthCm, double& OutPeak) -> double
+			{
+				const double V0 = W.bFromCarry ? CarryIn : W.StartCmS;
+				if (!W.bRunOff || !(W.RunOffDecelCmS2 > 0.0) || V0 <= C + KINDA_SMALL_NUMBER)
+				{
+					return BaseWalk(W, LengthCm, OutPeak);
+				}
+				const double A = W.RunOffDecelCmS2;
+				const double L = FMath::Max(0.0, LengthCm);
+				const double XRo = (V0 * V0 - C * C) / (2.0 * A);
+				auto Report = [&](double Len, double Sec, double EndCmS, bool bStopRamp)
+				{
+					if (OutRunOff && !OutRunOff->bUsed)
+					{
+						OutRunOff->bUsed = true;
+						OutRunOff->LengthCm = Len;
+						OutRunOff->Sec = Sec;
+						OutRunOff->StartSpeedCmS = V0;
+						OutRunOff->EndSpeedCmS = EndCmS;
+						OutRunOff->bOntoStopRamp = bStopRamp;
+					}
+				};
+				double Time = 0.0;
+				if (W.bToMark && bEndsAtRest)
+				{
+					if (L <= V0 * V0 / (2.0 * A))
+					{
+						Time = SolveCappedWalkTimeSec(L, V0, V0, Au, A, 0.0, 0.0, OutPeak);
+						Report(L, Time, OutPeak, true);
+						return Time;
+					}
+				}
+				else if (W.bToMark)
+				{
+					if (Plan.ExitCapEntryCmS >= 0.0)
+					{
+						const double VE = Plan.ExitCapEntryCmS;
+						const double After = FMath::Max(0.0, Plan.ExitCapDistAfterCm);
+						if ((V0 * V0 - VE * VE) / (2.0 * A) > L + After)
+						{
+							Time = SolveCappedWalkTimeSec(L, V0, V0, Au, A, VE, After, OutPeak);
+							Report(L, Time, OutPeak, false);
+							return Time;
+						}
+					}
+					if (XRo >= L)
+					{
+						// Still above the cruise at the PASS mark: the carry-out (the next leg's walk runs off the rest).
+						const double VEnd = FMath::Sqrt(FMath::Max(0.0, V0 * V0 - 2.0 * A * L));
+						OutPeak = VEnd;
+						Time = (V0 - VEnd) / A;
+						Report(L, Time, VEnd, false);
+						return Time;
+					}
+				}
+				else
+				{
+					const double VE = FMath::Min(W.EndCmS, C);
+					if ((V0 * V0 - VE * VE) / (2.0 * A) > L)
+					{
+						Time = SolveCappedWalkTimeSec(L, V0, V0, Au, A, VE, 0.0, OutPeak);
+						Report(L, Time, OutPeak, false);
+						return Time;
+					}
+				}
+				// Run off to the cruise, then the ordinary walk from the cruise (the leg's own gait and ramps from here).
+				const double T1 = (V0 - C) / A;
+				Report(XRo, T1, C, false);
+				FPieceWalk Rest = W;
+				Rest.bRunOff = false;
+				Rest.bFromCarry = false;
+				Rest.StartCmS = C;
+				return T1 + BaseWalk(Rest, FMath::Max(0.0, L - XRo), OutPeak);
+			};
 			OutApproachSec = 0.0;
 			OutExitSec = 0.0;
 			OutLastPeakCmS = 0.0;
@@ -305,13 +454,14 @@ namespace TheatreGenAnimSolver
 			double Floor = KTinySpeedCmS;
 			if (Plan.bHasApproach)
 			{
-				Floor = FMath::Max(Floor, Plan.Approach.EndCmS);
-				if (Plan.Approach.bFromCarry)
+				// Route-baker/10: a run-up reaches the take-off speed above the cruise - the walk's cruise need not.
+				Floor = Plan.Approach.bRunUp ? Floor : FMath::Max(Floor, Plan.Approach.EndCmS);
+				if (Plan.Approach.bFromCarry && !Plan.Approach.bRunOff) // (a run-off carry slows down to the cruise: never a floor)
 				{
 					Floor = FMath::Max(Floor, CarryIn);
 				}
 			}
-			if (Plan.bHasExit && Plan.Exit.bFromCarry)
+			if (Plan.bHasExit && Plan.Exit.bFromCarry && !Plan.Exit.bRunOff)
 			{
 				Floor = FMath::Max(Floor, CarryIn);
 			}
@@ -413,6 +563,12 @@ namespace TheatreGenAnimSolver
 			return EMarkKind::Goal;
 		}
 		return (InHoldSeconds > 0.0 || !FMath::IsNearlyZero(InTurnDeltaDeg)) ? EMarkKind::Stop : EMarkKind::Pass;
+	}
+
+	bool AutoGaitCarriesThroughPass(bool bRuleOn, EMarkKind InFromMarkKind, const FString& InGaitName, double InTravelSeconds)
+	{
+		// ParseGaitName reads no table field: a default table gives the same "auto" verdict the solve's own table does.
+		return bRuleOn && InFromMarkKind == EMarkKind::Pass && InTravelSeconds < 0.0 && FGaitTable().ParseGaitName(InGaitName) < 0;
 	}
 
 	double GaitBandDistanceCmS(const FGaitTable& InGaits, int32 InGaitIndex, double InCruiseCmS)
@@ -695,6 +851,31 @@ namespace TheatreGenAnimSolver
 					N, Piece.ToMarkIndex, Piece.SecondsToHandBack, Piece.EntrySpeedCmS, Piece.ExitSpeedCmS, Piece.SecondsToLedge));
 				return Result;
 			}
+			// Route-baker/10: the optional run-up (entered only when set - a piece without one never reads these fields).
+			if (Piece.RunUpSpeedCmS != 0.0)
+			{
+				if (Piece.bStraddlesMark || !FMath::IsFinite(Piece.RunUpSpeedCmS) || Piece.RunUpSpeedCmS < 0.0
+					|| !FMath::IsFinite(Piece.RunUpAccelCmS2) || Piece.RunUpAccelCmS2 <= 0.0 || Piece.RunUpGaitIndex < 0 || Piece.RunUpGaitIndex > 2
+					|| Piece.RunUpStartWaypointIndex < LegFirst || Piece.RunUpStartWaypointIndex > Piece.TakeOffWaypointIndex)
+				{
+					Result.Warnings.Add(FString::Printf(
+						TEXT("Solve: traversal piece %d on leg %d: a run-up needs the one-leg form, a top speed > 0, an accel > 0, a gait 0..2 and its start point within %d .. the take-off %d (got %s, %f cm/s, %f cm/s2, gait %d, start %d)."),
+						N, Piece.ToMarkIndex, LegFirst, Piece.TakeOffWaypointIndex, Piece.bStraddlesMark ? TEXT("straddling") : TEXT("one-leg"),
+						Piece.RunUpSpeedCmS, Piece.RunUpAccelCmS2, Piece.RunUpGaitIndex, Piece.RunUpStartWaypointIndex));
+					return Result;
+				}
+			}
+			// Route-baker/10: the optional run-off (entered only when set).
+			if (Piece.RunOffDecelCmS2 != 0.0)
+			{
+				if (Piece.bStraddlesMark || !FMath::IsFinite(Piece.RunOffDecelCmS2) || Piece.RunOffDecelCmS2 < 0.0 || Piece.RunOffGaitIndex < 0 || Piece.RunOffGaitIndex > 2)
+				{
+					Result.Warnings.Add(FString::Printf(
+						TEXT("Solve: traversal piece %d on leg %d: a run-off needs the one-leg form, a decel > 0 and a gait 0..2 (got %s, %f cm/s2, gait %d)."),
+						N, Piece.ToMarkIndex, Piece.bStraddlesMark ? TEXT("straddling") : TEXT("one-leg"), Piece.RunOffDecelCmS2, Piece.RunOffGaitIndex));
+					return Result;
+				}
+			}
 			TakeOffPieceOfLeg[Piece.ToMarkIndex] = N;
 			if (Piece.bStraddlesMark)
 			{
@@ -737,7 +918,15 @@ namespace TheatreGenAnimSolver
 			}
 			for (const FTraversalPieceInput& Piece : InParams.TraversalPieces)
 			{
-				for (int32 K = Piece.TakeOffWaypointIndex; K <= Piece.LandingWaypointIndex; ++K)
+				// Route-baker/10: a run-up keeps its section sharp from S, so its walked length is its straight length - except S itself when S
+				// IS the previous mark (a run-up from the leg's start): that mark's corner belongs to the leg before too and keeps its rounding.
+				int32 SharpFrom = Piece.TakeOffWaypointIndex;
+				if (Piece.RunUpSpeedCmS > 0.0)
+				{
+					const bool bStartsAtMark = Piece.RunUpStartWaypointIndex == InMarkWaypointIndex[Piece.ToMarkIndex - 1];
+					SharpFrom = FMath::Min(Piece.TakeOffWaypointIndex, Piece.RunUpStartWaypointIndex + (bStartsAtMark ? 1 : 0));
+				}
+				for (int32 K = SharpFrom; K <= Piece.LandingWaypointIndex; ++K)
 				{
 					PieceMaxRadiiCm[K] = 0.0f;
 				}
@@ -831,6 +1020,33 @@ namespace TheatreGenAnimSolver
 				Plan.Approach.StartCmS = CursorCmS;
 				Plan.Approach.bToMark = false;
 				Plan.Approach.EndCmS = Piece.EntrySpeedCmS;
+				if (Piece.RunUpSpeedCmS > 0.0)
+				{
+					// Route-baker/10: the approach ends in the jump's run-up (validated above; S after a head piece's landing checked here).
+					if (Piece.RunUpStartWaypointIndex < Cursor)
+					{
+						Result.Warnings.Add(FString::Printf(TEXT("Solve: traversal piece %d on leg %d: its run-up starts at point %d, before the walk to its take-off does (point %d)."),
+							Plan.TakeOffPiece, I, Piece.RunUpStartWaypointIndex, Cursor));
+						return Result;
+					}
+					Plan.Approach.bRunUp = true;
+					Plan.Approach.RunUpFrom = Piece.RunUpStartWaypointIndex;
+					Plan.Approach.RunUpStraightCm = PathedLengthCm(Piece.RunUpStartWaypointIndex, Piece.TakeOffWaypointIndex);
+					Plan.Approach.RunUpTopCmS = Piece.RunUpSpeedCmS;
+					Plan.Approach.RunUpAccelCmS2 = Piece.RunUpAccelCmS2;
+					// The bake's driver brakes at a corner it walks at speed (its own corner cap) - this model does not: say so if the
+					// run-up is not straight (the planner lays it on the straight start -> take-off line; a navmesh detour can bend it).
+					for (int32 K = Piece.RunUpStartWaypointIndex + 1; K < Piece.TakeOffWaypointIndex; ++K)
+					{
+						const double TurnDeg = FMath::RadiansToDegrees(ComputeTurnAngleRad(InPathedPoints, K));
+						if (TurnDeg >= static_cast<double>(InParams.CornerSettings.MinTurnDeg))
+						{
+							Result.Warnings.Add(FString::Printf(TEXT("leg %d: the run-up into the %s turns %.0f deg on the way - the bake may brake at that corner, which this timing does not model"),
+								I, Piece.Label.IsEmpty() ? TEXT("jump") : *Piece.Label, TurnDeg));
+							break;
+						}
+					}
+				}
 				if (Piece.bStraddlesMark)
 				{
 					// The clip is still running when the leg ends: mark I is crossed SecondsToLedge after the take-off.
@@ -868,13 +1084,73 @@ namespace TheatreGenAnimSolver
 			// The pathed distance the clips cover inside this leg - diagnostic only (the clip moves the root, not the driver).
 			Plan.UnwalkedStraightCm = FMath::Max(0.0, StraightLengthCm[I] - Walked);
 		}
+		// Route-baker/10 - THE RUN-OFF'S REACH (lead "Run it off"; see PieceLegWalkTimeSec): the jump leg's walk from the landing, then over
+		// each PASS mark the walk from the carry of the next leg - a plain leg is made active for it (one exit walk from the carry), a leg
+		// that takes off (without a run-up, from the carry) runs off on its approach and ends the reach there. Never into a leg with a head
+		// piece or a run-up take-off, never past a STOP / GOAL, never into a leg that starts beyond the landing speed's stopping distance.
+		// Whether a walk actually runs off is decided as it is solved (its start speed above its cruise). RunOffEndPathed: the bake's reach.
+		TArray<int32> RunOffEndPathed;
+		RunOffEndPathed.Init(INDEX_NONE, InParams.TraversalPieces.Num());
+		for (int32 N = 0; N < InParams.TraversalPieces.Num(); ++N)
+		{
+			const FTraversalPieceInput& Piece = InParams.TraversalPieces[N];
+			const int32 M = Piece.ToMarkIndex;
+			if (!(Piece.RunOffDecelCmS2 > 0.0) || !LegPlans[M].bActive || !LegPlans[M].bHasExit || LegPlans[M].Exit.bFromCarry
+				|| LegPlans[M].TakeOffPiece != N)
+			{
+				continue;
+			}
+			LegPlans[M].Exit.bRunOff = true;
+			LegPlans[M].Exit.RunOffDecelCmS2 = Piece.RunOffDecelCmS2;
+			RunOffEndPathed[N] = InMarkWaypointIndex[M];
+			const double ReachCm = Piece.ExitSpeedCmS * Piece.ExitSpeedCmS / (2.0 * Piece.RunOffDecelCmS2);
+			double FromLandingCm = LegPlans[M].Exit.StraightCm; // the landing -> mark M
+			for (int32 I = M + 1; I < NumMarks && MarkKinds[I - 1] == EMarkKind::Pass && FromLandingCm < ReachCm; ++I)
+			{
+				FPieceLegPlan& Next = LegPlans[I];
+				if (Next.HeadPiece != INDEX_NONE)
+				{
+					break;
+				}
+				if (Next.TakeOffPiece != INDEX_NONE)
+				{
+					const FTraversalPieceInput& TakeOff = InParams.TraversalPieces[Next.TakeOffPiece];
+					if (TakeOff.RunUpSpeedCmS > 0.0 || !Next.bHasApproach || !Next.Approach.bFromCarry)
+					{
+						break;
+					}
+					Next.Approach.bRunOff = true;
+					Next.Approach.RunOffDecelCmS2 = Piece.RunOffDecelCmS2;
+					RunOffEndPathed[N] = TakeOff.TakeOffWaypointIndex;
+					break;
+				}
+				if (!Next.bActive)
+				{
+					Next.bActive = true;
+					Next.bRunOffOnly = true;
+					Next.bHasExit = true;
+					Next.Exit.From = InMarkWaypointIndex[I - 1];
+					Next.Exit.To = InMarkWaypointIndex[I];
+					Next.Exit.bFromCarry = true;
+					Next.Exit.bToMark = true;
+					Next.Exit.StraightCm = StraightLengthCm[I];
+					Next.UnwalkedStraightCm = 0.0;
+				}
+				Next.Exit.bRunOff = true;
+				Next.Exit.RunOffDecelCmS2 = Piece.RunOffDecelCmS2;
+				RunOffEndPathed[N] = InMarkWaypointIndex[I];
+				FromLandingCm += StraightLengthCm[I];
+			}
+		}
+
 		// Route-baker/9: an exit walk to a PASS mark whose next leg walks on from the carry into a take-off lies under the bake's take-off
 		// cap too (the PASS is no action, so the cap reaches back to the hand-back). Bound only where it binds (PieceLegWalkTimeSec).
+		// Route-baker/10: a run-off walk from the carry is bound the same way (its run-off branch reads the cap); every other as before.
 		for (int32 I = 1; I + 1 < NumMarks; ++I)
 		{
 			FPieceLegPlan& Here = LegPlans[I];
 			const FPieceLegPlan& Next = LegPlans[I + 1];
-			if (Here.bActive && Here.bHasExit && !Here.Exit.bFromCarry && MarkKinds[I] == EMarkKind::Pass && Next.bActive && Next.bHasApproach
+			if (Here.bActive && Here.bHasExit && (!Here.Exit.bFromCarry || Here.Exit.bRunOff) && MarkKinds[I] == EMarkKind::Pass && Next.bActive && Next.bHasApproach
 				&& Next.Approach.bFromCarry && InParams.TraversalPieces.IsValidIndex(Next.TakeOffPiece))
 			{
 				Here.ExitCapEntryCmS = InParams.TraversalPieces[Next.TakeOffPiece].EntrySpeedCmS;
@@ -912,6 +1188,10 @@ namespace TheatreGenAnimSolver
 			const bool bAuto = (RequestedGait < 0);
 			Leg.bGaitWasAuto = bAuto;
 			Leg.bGaitExplicit = !bAuto;
+			// Route-baker/11: an auto, blank-travel leg out of a PASS mark keeps the gait it arrives with (Route only; the rule is off on
+			// every GenAnim solve). Legs are solved in mark order, so the leg before is already this pass's.
+			const bool bCarryGait = LegIndex >= 2 && Result.Legs.IsValidIndex(LegIndex - 1)
+				&& AutoGaitCarriesThroughPass(InParams.bAutoGaitCarriesThroughPass, MarkKinds[LegIndex - 1], ToMark.GaitName, ToMark.TravelSeconds);
 
 			// Carry-in clamp (documented limitation — see TheatreGenAnimSolver.h's header note and the
 			// build report): a leg never has to decelerate INTO its own cruise from a faster PASS carry-
@@ -993,7 +1273,7 @@ namespace TheatreGenAnimSolver
 					CruiseCmS = BisectCruiseForFixedV1(
 						LengthCm, V0Raw, 0.0, ToMark.TravelSeconds, Row.StartAccelCmS2, Row.StopDecelCmS2,
 						UpperBoundCmS, InParams.TravelSolveToleranceSec, InParams.MaxTravelSolveIterations,
-						bConverged);
+						bConverged, InParams.bTimedLegMayCruiseBelowCarryIn);
 					OutClamped = V0Raw > CruiseCmS + KINDA_SMALL_NUMBER;
 					if (!bConverged)
 					{
@@ -1012,7 +1292,7 @@ namespace TheatreGenAnimSolver
 					CruiseCmS = BisectCruiseEndingAtOwnCruise(
 						LengthCm, V0Raw, ToMark.TravelSeconds, Row.StartAccelCmS2, Row.StopDecelCmS2,
 						UpperBoundCmS, InParams.TravelSolveToleranceSec, InParams.MaxTravelSolveIterations,
-						bConverged);
+						bConverged, InParams.bTimedLegMayCruiseBelowCarryIn);
 					OutClamped = V0Raw > CruiseCmS + KINDA_SMALL_NUMBER;
 					if (!bConverged)
 					{
@@ -1058,11 +1338,13 @@ namespace TheatreGenAnimSolver
 				{
 					return BisectCruiseForFixedV1(
 						LengthCm, CarryInCmS, 0.0, ToMark.TravelSeconds, Row.StartAccelCmS2, Row.StopDecelCmS2,
-						UpperBoundCmS, InParams.TravelSolveToleranceSec, InParams.MaxTravelSolveIterations, bConvergedUnused);
+						UpperBoundCmS, InParams.TravelSolveToleranceSec, InParams.MaxTravelSolveIterations, bConvergedUnused,
+						InParams.bTimedLegMayCruiseBelowCarryIn);
 				}
 				return BisectCruiseEndingAtOwnCruise(
 					LengthCm, CarryInCmS, ToMark.TravelSeconds, Row.StartAccelCmS2, Row.StopDecelCmS2,
-					UpperBoundCmS, InParams.TravelSolveToleranceSec, InParams.MaxTravelSolveIterations, bConvergedUnused);
+					UpperBoundCmS, InParams.TravelSolveToleranceSec, InParams.MaxTravelSolveIterations, bConvergedUnused,
+					InParams.bTimedLegMayCruiseBelowCarryIn);
 			};
 
 			// The gerund is cosmetic card text only (doc 51 D20(1)'s example phrasing, "walking at ...");
@@ -1076,7 +1358,15 @@ namespace TheatreGenAnimSolver
 				return GaitName.ToLower() + TEXT("ing");
 			};
 
-			if (!bAuto)
+			if (bCarryGait)
+			{
+				// Blank travel (AutoGaitCarriesThroughPass requires it): the carried gait's natural cruise, exactly as an explicit gait's.
+				GaitIndex = FMath::Clamp(Result.Legs[LegIndex - 1].GaitIndex, 0, 2);
+				CruiseCmS = SolveAtGait(GaitIndex, V0Used, bClamped);
+				Leg.GaitStagePasses = 1;
+				Leg.bGaitCarried = true;
+			}
+			else if (!bAuto)
 			{
 				GaitIndex = RequestedGait;
 				CruiseCmS = SolveAtGait(GaitIndex, V0Used, bClamped);
@@ -1213,13 +1503,17 @@ namespace TheatreGenAnimSolver
 			Leg.bCarryInClamped = bClamped;
 			// Leg 1's carry-in is the moving-start speed (FSolveParams::Leg1StartSpeedCmS); with the option off it is 0, which can never
 			// clamp, so the PASS carry-in warning below is unchanged for every standing start. Leg 1 gets its own wording.
-			if (bClamped && LegIndex == 1)
+			// Route-baker/10: a walk from the carry that RUNS OFF a run-up jump's landing speed (PieceLegWalkTimeSec) takes the carry as it
+			// is - modelled, so not warned as a clamp.
+			const bool bRunOffCarry = Plan && ((Plan->bHasApproach && Plan->Approach.bFromCarry && Plan->Approach.bRunOff)
+				|| (!Plan->bHasApproach && Plan->bHasExit && Plan->Exit.bFromCarry && Plan->Exit.bRunOff));
+			if (bClamped && LegIndex == 1 && !bRunOffCarry)
 			{
 				Leg.Warnings.Add(FString::Printf(
 					TEXT("leg 1: the moving start (%.0f cm/s at START) exceeds this leg's cruise (%.0f cm/s) - modelled as crossing START at the slower speed"),
 					V0Used, CruiseCmS));
 			}
-			else if (bClamped)
+			else if (bClamped && !bRunOffCarry)
 			{
 				Leg.Warnings.Add(FString::Printf(
 					TEXT("leg %d: carry-in from the previous leg (%.0f cm/s) exceeds this leg's cruise (%.0f cm/s) — modelled as departing at the slower speed; a decel-into-corner ramp is not modelled by this solver"),
@@ -1228,7 +1522,7 @@ namespace TheatreGenAnimSolver
 
 			const double V1Target = bEndsAtRest ? 0.0 : CruiseCmS;
 			double PeakReached = 0.0;
-			const double V0Final = FMath::Min(V0Used, CruiseCmS);
+			const double V0Final = bRunOffCarry ? V0Used : FMath::Min(V0Used, CruiseCmS);
 			double TimeSec = 0.0;
 			if (!Plan)
 			{
@@ -1242,7 +1536,7 @@ namespace TheatreGenAnimSolver
 				// leg's carry-out to a PASS mark (unread when the leg ends inside a clip: the next leg starts at that clip's exit).
 				const double Au = InParams.Gaits.Rows[GaitIndex].StartAccelCmS2;
 				const double Ad = InParams.Gaits.Rows[GaitIndex].StopDecelCmS2;
-				Leg.bHasTraversalPiece = true;
+				Leg.bHasTraversalPiece = !Plan->bRunOffOnly; // (a leg made active only for a run-off carries no piece)
 				Leg.bStartsInsideClip = Plan->bStartsInsideClip;
 				Leg.bEndsInsideClip = Plan->bEndsInsideClip;
 				Leg.ApproachLengthCm = ApproachCm;
@@ -1250,8 +1544,21 @@ namespace TheatreGenAnimSolver
 				Leg.ExitLengthCm = ExitCm;
 				Leg.HeadClipSec = Plan->HeadClipSec;
 				Leg.PieceSec = Plan->ClipSec;
-				PieceLegWalkTimeSec(*Plan, ApproachCm, ExitCm, V0Final, bEndsAtRest, CruiseCmS, Au, Ad, Leg.ApproachSec, Leg.ExitSec, PeakReached);
+				FRunUpWalkOut RunUp;
+				FRunOffWalkOut RunOff;
+				PieceLegWalkTimeSec(*Plan, ApproachCm, ExitCm, V0Final, bEndsAtRest, CruiseCmS, Au, Ad, Leg.ApproachSec, Leg.ExitSec, PeakReached, &RunUp,
+					&RunOff);
 				TimeSec = Leg.ApproachSec + Leg.PieceSec + Leg.ExitSec;
+				if (RunOff.bUsed)
+				{
+					// Route-baker/10: the run-off this leg walked (the bake's RUN-OFF section inside it).
+					Leg.bHasRunOff = true;
+					Leg.RunOffLengthCm = RunOff.LengthCm;
+					Leg.RunOffSec = RunOff.Sec;
+					Leg.RunOffStartSpeedCmS = RunOff.StartSpeedCmS;
+					Leg.RunOffEndSpeedCmS = RunOff.EndSpeedCmS;
+					Leg.bRunOffOntoStopRamp = RunOff.bOntoStopRamp;
+				}
 
 				auto NameOf = [](const FTraversalPieceInput& InPiece) -> FString
 				{
@@ -1281,10 +1588,30 @@ namespace TheatreGenAnimSolver
 						TEXT("leg %d: the authored travel %.3fs needs a walk slower than %.0f cm/s (a clip's entry speed or the carry-in) - arrives %.3fs early"),
 						LegIndex, ToMark.TravelSeconds, PieceLegCruiseFloorCmS(*Plan, V0Final), ToMark.TravelSeconds - TimeSec));
 				}
-				if (Plan->bHasApproach)
+				if (Plan->bHasApproach && Plan->Approach.bRunUp)
+				{
+					// Route-baker/10 - THE RUN-UP: the take-off speed is what the run-up reaches (its top, or less when its section is too
+					// short). Above the leg's cruise by design - none of the clip entry checks below apply (a jump has no clip to enter).
+					const FTraversalPieceInput& Piece = InParams.TraversalPieces[Plan->TakeOffPiece];
+					Leg.bHasRunUp = true;
+					Leg.RunUpLengthCm = RunUp.LengthCm;
+					Leg.RunUpSec = RunUp.Sec;
+					Leg.RunUpStartSpeedCmS = RunUp.StartSpeedCmS;
+					Leg.TakeOffSpeedCmS = RunUp.EndSpeedCmS;
+					Leg.ReachableTakeOffSpeedCmS = RunUp.EndSpeedCmS;
+					if (RunUp.EndSpeedCmS < Piece.EntrySpeedCmS - KTinySpeedCmS)
+					{
+						// Read by the planner's one re-plan (TheatreRouteTraversal step 4c): the arc is then planned at what this reaches.
+						Leg.TakeOffShortOfEntryPiece = Plan->TakeOffPiece;
+						Leg.Warnings.Add(FString::Printf(
+							TEXT("leg %d: the %.0fcm run-up into the %s reaches %.0f of its planned %.0f cm/s take-off speed (from %.0f cm/s where it starts)"),
+							LegIndex, RunUp.LengthCm, *NameOf(Piece), RunUp.EndSpeedCmS, Piece.EntrySpeedCmS, RunUp.StartSpeedCmS));
+					}
+				}
+				else if (Plan->bHasApproach)
 				{
 					const FTraversalPieceInput& Piece = InParams.TraversalPieces[Plan->TakeOffPiece];
-					const double ApproachStart = Plan->Approach.bFromCarry ? V0Final : FMath::Min(Plan->Approach.StartCmS, CruiseCmS);
+					const double ApproachStart = Plan->Approach.bFromCarry ? FMath::Min(V0Final, CruiseCmS) : FMath::Min(Plan->Approach.StartCmS, CruiseCmS);
 					Leg.TakeOffSpeedCmS = FMath::Min(Piece.EntrySpeedCmS, CruiseCmS);
 					Leg.ReachableTakeOffSpeedCmS = FMath::Min(CruiseCmS, FMath::Sqrt(FMath::Max(0.0, ApproachStart * ApproachStart + 2.0 * FMath::Max(1.0, Au) * ApproachCm)));
 					// 2026-10-13 (sc_02 mantle): the APPROACH <-> CLIP rule's input, set whatever the warnings below say - the walk cannot
@@ -1309,7 +1636,18 @@ namespace TheatreGenAnimSolver
 							LegIndex, ApproachCm, ApproachStart, *NameOf(Piece), Leg.TakeOffSpeedCmS));
 					}
 				}
-				if (Plan->bHasExit && !Plan->Exit.bFromCarry)
+				if (Plan->bHasExit && !Plan->Exit.bFromCarry && Plan->Exit.bRunOff)
+				{
+					// Route-baker/10 - THE RUN-OFF from a run-up jump's landing: modelled (PieceLegWalkTimeSec), so nothing here is a clamp.
+					Leg.LandingSpeedCmS = Plan->Exit.StartCmS;
+					if (RunOff.bUsed && RunOff.bOntoStopRamp)
+					{
+						Leg.Warnings.Add(FString::Printf(
+							TEXT("leg %d: mark %d is %.0fcm past the landing, inside the %.0f cm/s run-off's stopping distance - it slows at once to the stop ramp's %.0f cm/s and brakes onto the mark at %.1f cm/s2"),
+							LegIndex, LegIndex, ExitCm, Plan->Exit.StartCmS, StopRampSpeedCapCmS(ExitCm, Plan->Exit.RunOffDecelCmS2), Plan->Exit.RunOffDecelCmS2));
+					}
+				}
+				else if (Plan->bHasExit && !Plan->Exit.bFromCarry)
 				{
 					Leg.LandingSpeedCmS = FMath::Min(Plan->Exit.StartCmS, CruiseCmS);
 					if (Plan->Exit.StartCmS > CruiseCmS + KINDA_SMALL_NUMBER)
@@ -1515,7 +1853,10 @@ namespace TheatreGenAnimSolver
 				Rounded = FMath::Max(0.0, Rounded);
 
 				const double PrevCruise = Result.Legs[I].CruiseCmS;
-				if (Result.Legs[I].bAuthoredTravel)
+				// Route-baker/11: a carried gait follows the leg before it - re-solved if that leg's gait moved this pass (only an authored-
+				// travel auto leg's staging can move it; never on a GenAnim solve, where nothing carries).
+				const bool bCarriedGaitMoved = Result.Legs[I].bGaitCarried && Result.Legs[I].GaitIndex != Result.Legs[I - 1].GaitIndex;
+				if (Result.Legs[I].bAuthoredTravel || bCarriedGaitMoved)
 				{
 					// Site 2 of 3: leg 1 carries the moving-start speed (0 = standing start, as before), later legs a PASS carry-in.
 					const double CarryIn = (I > 1 && MarkKinds[I - 1] == EMarkKind::Pass) ? Result.Legs[I - 1].EndSpeedCmS
@@ -1597,13 +1938,32 @@ namespace TheatreGenAnimSolver
 			Result.DrivenLegSpeedCmS[D] = static_cast<float>(Result.Legs[LegOfD].CruiseCmS);
 			Result.DrivenLegGaitIndex[D] = static_cast<uint8>(Result.Legs[LegOfD].GaitIndex);
 		}
+		// Route-baker/10: a run-up's section is driven at the run-up's top speed and gait - the driven points after S up to the take-off
+		// (the speed / gait of the point being walked TOWARD, the bake's rule). Only pieces with a run-up: nothing changes for any other.
+		for (const FTraversalPieceInput& Piece : InParams.TraversalPieces)
+		{
+			if (!(Piece.RunUpSpeedCmS > 0.0))
+			{
+				continue;
+			}
+			for (int32 D = 0; D < Result.DrivenPoints.Num(); ++D)
+			{
+				const int32 Source = Result.DrivenSourceIndex.IsValidIndex(D) ? Result.DrivenSourceIndex[D] : D;
+				if (Source > Piece.RunUpStartWaypointIndex && Source <= Piece.TakeOffWaypointIndex)
+				{
+					Result.DrivenLegSpeedCmS[D] = static_cast<float>(Piece.RunUpSpeedCmS);
+					Result.DrivenLegGaitIndex[D] = static_cast<uint8>(FMath::Clamp(Piece.RunUpGaitIndex, 0, 2));
+				}
+			}
+		}
 		if (bHavePieces)
 		{
 			// RoundCorners reads a piece point's forced 0 radius as "could NOT be rounded (walkable radius 0.0cm)" - say what
 			// actually kept it sharp instead of blaming the navmesh.
 			for (const FTraversalPieceInput& Piece : InParams.TraversalPieces)
 			{
-				for (int32 K = Piece.TakeOffWaypointIndex; K <= Piece.LandingWaypointIndex; ++K)
+				for (int32 K = Piece.RunUpSpeedCmS > 0.0 ? FMath::Min(Piece.RunUpStartWaypointIndex, Piece.TakeOffWaypointIndex) : Piece.TakeOffWaypointIndex;
+					K <= Piece.LandingWaypointIndex; ++K)
 				{
 					const FString Prefix = FString::Printf(TEXT("corner %d: "), K);
 					for (FString& Line : RoundLog)
@@ -1676,6 +2036,25 @@ namespace TheatreGenAnimSolver
 			PieceRes.LandingUE = InPathedPoints[Piece.LandingWaypointIndex];
 			PieceRes.TakeOffDrivenIndex = Result.DrivenSourceIndex.IndexOfByKey(Piece.TakeOffWaypointIndex);
 			PieceRes.LandingDrivenIndex = Result.DrivenSourceIndex.IndexOfByKey(Piece.LandingWaypointIndex);
+			if (Piece.RunUpSpeedCmS > 0.0 && Leg.bHasRunUp)
+			{
+				// Route-baker/10: S is the take-off minus the run-up's own time (the run-up section is the approach's last part).
+				PieceRes.RunUpStartTimeSec = PieceRes.TakeOffTimeSec - Leg.RunUpSec;
+				const int32 SDriven = Result.DrivenSourceIndex.IndexOfByKey(Piece.RunUpStartWaypointIndex);
+				// (a rounded S maps several arc samples to its source: only an unrounded, single S is reported as a driven point)
+				PieceRes.RunUpStartDrivenIndex = SDriven != INDEX_NONE && Result.DrivenSourceIndex.FindLast(Piece.RunUpStartWaypointIndex) == SDriven ? SDriven : INDEX_NONE;
+			}
+			if (RunOffEndPathed.IsValidIndex(N) && RunOffEndPathed[N] != INDEX_NONE)
+			{
+				// Route-baker/10: the last driven point the run-off may head for (arc samples map to their corner: the last one of the end's).
+				for (int32 D = 0; D < Result.DrivenSourceIndex.Num(); ++D)
+				{
+					if (Result.DrivenSourceIndex[D] <= RunOffEndPathed[N])
+					{
+						PieceRes.RunOffEndDrivenIndex = D;
+					}
+				}
+			}
 		}
 
 		for (int32 I = 1; I < NumMarks; ++I)

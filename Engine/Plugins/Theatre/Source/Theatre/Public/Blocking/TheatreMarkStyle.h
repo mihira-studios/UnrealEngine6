@@ -19,29 +19,29 @@
 namespace TheatreMarkStyle
 {
 	// ---- line thickness (screen units) ----
-	constexpr float SolidLineThickness = 3.f;
-	constexpr float TemplatedLineThickness = 2.f;
-	constexpr float ProximityLineThickness = 2.5f;
+	inline constexpr float SolidLineThickness = 3.f;
+	inline constexpr float TemplatedLineThickness = 2.f;
+	inline constexpr float ProximityLineThickness = 2.5f;
 
 	/** Dash / gap length in UE cm for the templated and ghost styles. */
-	constexpr float DashLengthCm = 40.f;
-	constexpr float GapLengthCm = 25.f;
+	inline constexpr float DashLengthCm = 40.f;
+	inline constexpr float GapLengthCm = 25.f;
 
 	// ---- mark disc ----
 	/** Radius of the flat ground ring drawn at each mark, UE cm. */
-	constexpr float MarkDiscRadiusCm = 25.f;
+	inline constexpr float MarkDiscRadiusCm = 25.f;
 	/** Segments used to approximate the ring. */
-	constexpr int32 DiscSegments = 20;
-	constexpr float MarkRingThickness = 2.f;
+	inline constexpr int32 DiscSegments = 20;
+	inline constexpr float MarkRingThickness = 2.f;
 	/** A selected mark gets a second, larger ring in SelectedMarkOutline. */
-	constexpr float SelectedOutlineScale = 1.25f;
-	constexpr float SelectedOutlineThickness = 1.5f;
+	inline constexpr float SelectedOutlineScale = 1.25f;
+	inline constexpr float SelectedOutlineThickness = 1.5f;
 
 	// ---- ghost dimming ----
 	/** The ghost entry's line colour is the solid colour at this opacity ... */
-	constexpr float GhostEntryOpacity = 0.5f;
+	inline constexpr float GhostEntryOpacity = 0.5f;
 	/** ... and the ghost dashes are drawn at their colour's alpha times this. */
-	constexpr float GhostDashOpacityScale = 0.55f;
+	inline constexpr float GhostDashOpacityScale = 0.55f;
 
 	// ---- colours ----
 	/** The fresh, carded / accepted trajectory: solid violet. */
@@ -155,5 +155,35 @@ namespace TheatreMarkStyle
 				PrevOutline = NextOutline;
 			}
 		}
+	}
+
+	/** Length of the camera glyph's frustum lines and its half-width at the far end, UE cm (doc 93 K7). */
+	inline constexpr float CameraGlyphLengthCm = 60.f;
+	inline constexpr float CameraGlyphHalfWidthCm = 22.f;
+
+	/**
+	 * A camera mark's aim (doc 93 K7; choreoGRAPH only): a small wire frustum from Location along Forward (UE, any length > 0) - four
+	 * edges and the far rectangle - in Colour. Up is world +Z (a level camera, as the v1 camera bake has no roll); a Forward within
+	 * 1 degree of vertical draws nothing (the v1 bake refuses such an aim anyway).
+	 */
+	template <typename TEmit>
+	void EmitCameraGlyph(const FVector& Location, const FVector& Forward, const FLinearColor& Colour, TEmit&& Emit)
+	{
+		const FVector F = Forward.GetSafeNormal();
+		const FVector Right = FVector::CrossProduct(FVector::UpVector, F);
+		if (F.IsNearlyZero() || Right.Size() < FMath::Sin(FMath::DegreesToRadians(1.f)))
+		{
+			return;
+		}
+		const FVector R = Right.GetSafeNormal() * CameraGlyphHalfWidthCm;
+		const FVector U = FVector::CrossProduct(F, Right.GetSafeNormal()) * (CameraGlyphHalfWidthCm * 0.6f);
+		const FVector Far = Location + F * CameraGlyphLengthCm;
+		const FVector Corners[4] = { Far + R + U, Far - R + U, Far - R - U, Far + R - U };
+		for (int32 i = 0; i < 4; ++i)
+		{
+			Emit(Location, Corners[i], Colour, MarkRingThickness);
+			Emit(Corners[i], Corners[(i + 1) % 4], Colour, MarkRingThickness);
+		}
+		Emit(Far + U, Far + U * 1.8f, Colour, MarkRingThickness); // the "up" tick, so the glyph reads the right way round
 	}
 }

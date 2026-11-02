@@ -67,17 +67,22 @@
 #include "Actors/TheatreCharacterProxy.h"
 #include "Animation/AnimInstance.h"
 #include "Animation/AnimMontage.h"
+#include "Animation/AnimNotifies/AnimNotify.h"
+#include "Animation/AnimNotifies/AnimNotifyState.h"
 #include "Blocking/TheatreBeatClips.h"
+#include "Blocking/TheatreFightPairs.h"
 #include "Blocking/TheatreGenAnimBakeCommon.h"
 #include "Blocking/TheatreGenAnimCacheWriter.h"
 #include "Blocking/TheatreGenAnimDispatch.h"
 #include "Blocking/TheatreGenAnimEdit.h"
 #include "Blocking/TheatreGenAnimSolveWorld.h"
 #include "Blocking/TheatreGenAnimSolver.h"
+#include "Blocking/TheatreRouteButtons.h"
 #include "Blocking/TheatreRouteMontage.h"
 #include "Blocking/TheatreRoutePreviewLayer.h"
 #include "Blocking/TheatreRouteTiming.h"
 #include "Blocking/TheatreRouteTraversal.h"
+#include "Blocking/TheatreRouteSyncPlanner.h"
 #include "Blocking/TheatreShotSimCommon.h"
 #include "Blocking/TheatreShotSimSession.h"
 #include "Blocking/TheatreNavAction.h"
@@ -105,6 +110,7 @@
 #include "MotionWarpingComponent.h"
 #include "Navigation/PathFollowingComponent.h"
 #include "Systems/TheatreTimeline.h"
+#include "Blocking/TheatreRouteKinematic.h"
 #include "TheatreAgentActivity.h"
 #include "TheatreGenAnimSettings.h"
 #include "TheatreGround.h"
@@ -274,6 +280,8 @@ namespace TheatreGenAnimBakerPrivate
 		TheatreRouteTiming::FPlayStep Step;
 		/** Montage steps (Route): the index of the step's playable montage in FTheatreGenAnimBakeRun::OverlayMontages. */
 		int32 OverlayIndex = INDEX_NONE;
+		/** Doc 95 C4a, PairedMontage steps (Route): the index of the step's takedown clip in FTheatreGenAnimBakeRun::PairPlays. */
+		int32 PairIndex = INDEX_NONE;
 
 		static FMarkQueueEntry SolverAction()
 		{
@@ -421,6 +429,21 @@ namespace TheatreGenAnimBakerPrivate
 			int32 JumpContactSteps = 0;
 			double JumpMaxContactCm = 0.0;
 			int32 JumpGroundMisses = 0;
+			// ---- route-baker/10: a jump's RUN-UP - the first step the drive was set to the run-up's top / gait (the speed-up start), and
+			//      the ground speed and feet then. Unset for a clip and for a jump without a run-up.
+			int32 RunUpStartStep = INDEX_NONE;
+			double RunUpStartSpeedCmS = 0.0;
+			FVector RunUpStartFeet = FVector::ZeroVector;
+			// ---- route-baker/10: its RUN-OFF after the touchdown - the step it ended (back to the leg's gait), the distance it ran off and
+			//      the ground speed then, and why it ended. Unset without one.
+			int32 RunOffStartStep = INDEX_NONE;
+			int32 RunOffEndStep = INDEX_NONE;
+			double RunOffEndWalkedCm = 0.0;
+			double RunOffEndSpeedCmS = 0.0;
+			FString RunOffEndHow;
+			/** Route-baker/11: run-off sections played - 1 from the touchdown, + 1 each time it resumed over a PASS mark into a slower leg
+			 *  (TheatreRouteJump::RunOffResumesOnLeg). The End fields above are the LAST section's. */
+			int32 RunOffSections = 0;
 		};
 		TArray<FTraversalRun> TraversalRuns;
 		/** Doc 91 step 5b: the ballistic root owner of a jump in flight (TheatreRouteJump::FJumpOwner - the spike's PASSED path: seam InAir,
@@ -430,10 +453,133 @@ namespace TheatreGenAnimBakerPrivate
 		/** The landing pulse is on (set at touchdown, ended on the NEXT record step - one ABP fetch, the spike's passing value). */
 		bool bJumpPulseOn = false;
 		int32 JumpPulseStep = INDEX_NONE;
+		/** Route-baker/10 (lead 2026-10-23, "Run it off"): the RUN-OFF after a run-up jump's touchdown - the traversal it belongs to
+		 *  (INDEX_NONE = none; never set on a GenAnim run), the planned landing speed and decel, the distance walked since the touchdown,
+		 *  the last driven point it may head for, and the feet last step. See SimStep's RUN-OFF block. */
+		int32 RunOffTraversal = INDEX_NONE;
+		double RunOffSpeedCmS = 0.0;
+		double RunOffDecelCmS2 = 0.0;
+		int32 RunOffGaitIndex = INDEX_NONE;
+		double RunOffWalkedCm = 0.0;
+		int32 RunOffEndDriven = INDEX_NONE;
+		FVector RunOffLastFeet = FVector::ZeroVector;
+		/** TheatreRouteJump::RunOffStep's latch: a STOP / GOAL ramp or a take-off cap binds below the run-off curve (the solver's ramp
+		 *  branches) - the run-off holds the run-up gait down that ramp until the arrival / hand-off ends it. */
+		bool bRunOffOnRamp = false;
+		/** The leg's own speed / gait the per-leg block set under the run-off's override, last step (at the touchdown: the walk-on's):
+		 *  what an arrival ending the run-off restores (a STOP's beats never run in the forced run-up gait). Gait -1 = unforced. */
+		int32 RunOffLegGaitIndex = INDEX_NONE;
+		double RunOffLegSpeedCmS = 0.0;
+		/** Route-baker/11: a run-off section ended at its leg's cruise with reach left - the run-off is DORMANT (RunOffTraversal kept, the
+		 *  leg's own speed / gait drive) until the drive enters a slower leg inside the reach (it resumes there, RunOffResumesOnLeg), leaves
+		 *  the reach, arrives at a STOP / GOAL or hands off at a take-off (both just clear it). RunOffSectionLeg: the leg it last saw. */
+		bool bRunOffDormant = false;
+		int32 RunOffSectionLeg = INDEX_NONE;
 		/** Lead ruling 2026-10-13 ("yes, treat landing as arrival"), per mark (Route runs only; EMPTY on a GenAnim run): where a mantle /
 		 *  climb mark whose landing is its arrival (FTraversalLeg::bLandingIsArrival) was actually arrived at - the feet at the clip's
 		 *  hand-back. The rest rule and the record's rest distance measure from it (MarkArrivalLocation); unset = the authored mark. */
 		TArray<TOptional<FVector>> MarkArrivedAtLanding;
+
+		// ---- Doc 95 C4a: paired (takedown) clips. Sized only for a Route take that plays one (FTheatreGenAnimBakeRun::PairPlays
+		//      non-empty); every other run leaves them empty / INDEX_NONE and never enters a pair branch.
+		struct FPairRun
+		{
+			/** The record step the queue reached the PairedMontage step (the beat's begin, before any glide deferral). */
+			int32 DispatchStep = INDEX_NONE;
+			/** THE PINNED-START CONVENTION (TheatreFight::PinFollowerStart): the record step whose post-tick CALLED Montage_Play. The clip
+			 *  first advances on the next tick. Recorded as clip_start_seconds = PlayStep x dt. */
+			int32 PlayStep = INDEX_NONE;
+			FVector StartFeet = FVector::ZeroVector;
+			double StartYawDeg = 0.0;
+			/** The step the driver took the root back (the montage stopped being active: its blend-out began or it ended). */
+			int32 HandBackStep = INDEX_NONE;
+			FVector HandBackFeet = FVector::ZeroVector;
+			double HandBackYawDeg = 0.0;
+			float HandBackPos = -1.0f;
+			/** The largest slot weight the ABP gave the clip (0 = the graph never showed it, said - never assumed). */
+			float MaxSlotWeight = 0.0f;
+			/** Montage-track notifies crossed (begin + end) - the R3 log. */
+			int32 NotifyEvents = 0;
+			// ---- Doc 95 C4b, attacker: the step its pinned hold began (ready to play), and the start correction planned at the clip start
+			//      and how much of it is applied so far (the ABSOLUTE amount - TheatreFight::StartCorrectionFraction's contract).
+			int32 ReadyStep = INDEX_NONE;
+			bool bHasCorrection = false;
+			TheatreFight::FStartCorrection Correction;
+			FVector CorrectionAppliedCm = FVector::ZeroVector;
+			double CorrectionAppliedYawDeg = 0.0;
+			// ---- Doc 95 C5, victim: the step the ragdoll started (INDEX_NONE = it did not), the montage position then, and the sim mesh's
+			//      pelvis on the LAST recorded step (the determinism gate's measure, compared against the previous Record of the take).
+			int32 RagdollStep = INDEX_NONE;
+			float RagdollPos = -1.0f;
+			bool bHasPelvis = false;
+			FVector PelvisCm = FVector::ZeroVector;
+			FQuat PelvisRot = FQuat::Identity;
+			// ---- Doc 95 "As built (get-up)", a victim whose pairAfter is getsUp only (FRoutePairPlay::bGetsUp): ONE exit attempt from the
+			//      ragdoll at rest (ATheatreCharacterProxy::ExitRagdollToGetUp, the SP2 spike's path), the get-up montage the chooser picked,
+			//      the root motion applied while it plays, and its end. Untouched (all defaults) on every other run.
+			bool bGetUpExited = false;
+			bool bGetUpRefused = false;
+			bool bGetUpDone = false;
+			/** The exit came from the proxy's settle cap (6 s), not from rest. */
+			bool bGetUpAtCap = false;
+			/** Record step of the exit (the rest step, or the cap's) and of the montage's end (EndGetUp); the first blend-out step. */
+			int32 GetUpExitStep = INDEX_NONE;
+			int32 GetUpEndStep = INDEX_NONE;
+			int32 GetUpBlendOutStep = INDEX_NONE;
+			/** The proxy's RestStep (ragdoll pose ticks since StartRagdoll; INDEX_NONE at the cap). */
+			int32 GetUpRestRagdollStep = INDEX_NONE;
+			FTheatreGetUpResult GetUp;
+			TStrongObjectPtr<UAnimMontage> GetUpMontage;
+			/** This step's applied get-up root motion (SimSample applies it, SimPairedStep's seam reads it as a velocity). */
+			FVector GetUpStepWorldT = FVector::ZeroVector;
+			double GetUpAppliedCm = 0.0;
+			double GetUpAppliedYawDeg = 0.0;
+			FVector GetUpEndFeet = FVector::ZeroVector;
+			double GetUpEndYawDeg = 0.0;
+			// ---- Doc 95 "As built (no wait at contact)", attacker: the run-time departure check (once, on leaving the departure stop) and
+			//      its hold, and the arrival control on the last leg (steps trimmed, the slowest cruise driven, steps at the floor, the first
+			//      step it could not make it while still cruising), and a clip started on step P while still gliding onto the mark.
+			bool bDepartureChecked = false;
+			int32 LeaveStep = INDEX_NONE;
+			int32 DepartureHoldSteps = 0;
+			int32 TrimSteps = 0;
+			int32 TrimFirstStep = INDEX_NONE;
+			double TrimMinCmS = TNumericLimits<double>::Max();
+			double TrimLegCruiseCmS = 0.0;
+			int32 TrimFloorSteps = 0;
+			int32 TrimCannotStep = INDEX_NONE;
+			bool bStartedMidGlide = false;
+			double MidGlideCm = 0.0;
+			// ---- Doc 95 "As built (beats after a get-up)", a victim set to get up with beats after its takedown only
+			//      (FRoutePairPlay::AfterGetUpFrom): the queue built from the stood-up pose when the get-up ended (SimPairAfterGetUpStep),
+			//      the steps it began / ran out, and the attacker end spot a "face the attacker" turn aimed at. Untouched elsewhere.
+			TArray<FMarkQueueEntry> AfterQueue;
+			bool bAfterStarted = false;
+			bool bAfterDone = false;
+			int32 AfterStartStep = INDEX_NONE;
+			int32 AfterEndStep = INDEX_NONE;
+			FVector AfterStartFeet = FVector::ZeroVector;
+			double AfterStartYawDeg = 0.0;
+			bool bAfterFacesAttacker = false;
+			TheatreFight::FContactPose AfterAttackerEnd;
+		};
+		TArray<FPairRun> PairRuns;
+		/** A PairedMontage step began (the driver holds the character on its mark) and its clip waits to start: the post-tick start block
+		 *  plays it once the driver is not gliding onto the mark (index into R.PairPlays; INDEX_NONE = none). */
+		int32 PendingPair = INDEX_NONE;
+		/** The paired clip that owns the root now (index into R.PairPlays), INDEX_NONE = the driver owns it. */
+		int32 ActivePair = INDEX_NONE;
+		/** Doc 95 C4b: an attacker standing in its PINNED HOLD (index into R.PairPlays): SimStep's pinned block ends the hold on the
+		 *  victim's recorded play step, so the queue's next entry (the clip) starts on exactly that step. INDEX_NONE = none. */
+		int32 PinnedPair = INDEX_NONE;
+		/** Doc 95 C5: the victim whose ragdoll runs (index into R.PairPlays) - held to the end of the take. INDEX_NONE = none. Doc 95
+		 *  "As built (get-up)": kept after a get-up too (the determinism gate's last-step pelvis reads it). */
+		int32 RagdollPair = INDEX_NONE;
+		/** Doc 95 "As built (get-up)": the victim whose get-up montage owns the root now (index into R.PairPlays). INDEX_NONE = none. */
+		int32 GetUpPair = INDEX_NONE;
+		/** Doc 95 "As built (beats after a get-up)": the victim whose beats after the get-up are playing now (index into R.PairPlays): its
+		 *  mark's queue is FPairRun::AfterQueue instead of R.MarkQueues (QueueOf). INDEX_NONE = none. */
+		int32 AfterGetUpPair = INDEX_NONE;
 	};
 
 	/** Which take adapter a run belongs to (doc 81: one character baker, two take adapters). */
@@ -455,6 +601,67 @@ namespace TheatreGenAnimBakerPrivate
 		AwaitResync,
 		Verifying,
 	};
+
+	/** Doc 94 6.3 rule 3: querylib.get_route_take's sync_basis kwarg, {leaderTakeId: {leaderMark: seconds}}. FJsonValueNumber is written
+	 *  with %.17g (TJsonPrintPolicy::WriteDouble, CRT snprintf) and parsed by Python's float(): the double round-trips bit for bit. */
+	static TSharedRef<FJsonObject> SyncBasisToJson(const TMap<FString, TMap<FString, double>>& Basis)
+	{
+		const TSharedRef<FJsonObject> Out = MakeShared<FJsonObject>();
+		for (const TPair<FString, TMap<FString, double>>& Take : Basis)
+		{
+			const TSharedRef<FJsonObject> Marks = MakeShared<FJsonObject>();
+			for (const TPair<FString, double>& Mark : Take.Value)
+			{
+				Marks->SetNumberField(Mark.Key, Mark.Value);
+			}
+			Out->SetObjectField(Take.Key, Marks);
+		}
+		return Out;
+	}
+
+	/** Doc 95: a ONE-mark take (get_route_take marks) whose START's LAST beat is a `paired` beat - the standing victim. The bake's twin of
+	 *  TheatreRouteSolvePreview's IsStandingPairTake (same rule; that one is private to the preview). */
+	static bool IsStandingPairTakeJson(const TArray<TSharedPtr<FJsonValue>>& Marks)
+	{
+		if (Marks.Num() != 1 || !Marks[0].IsValid() || Marks[0]->Type != EJson::Object)
+		{
+			return false;
+		}
+		const TArray<TSharedPtr<FJsonValue>>* Beats = nullptr;
+		if (!Marks[0]->AsObject()->TryGetArrayField(TEXT("beats"), Beats) || !Beats || Beats->Num() == 0)
+		{
+			return false;
+		}
+		// Doc 95 "As built (beats after a get-up)": the one shape rule (TheatreRouteTiming::IsStandingPairBeatKinds) - the takedown may be
+		// followed by turn / idle / look around (whether the victim gets up is the queue's check, StartRouteBake).
+		TArray<FString> Kinds;
+		for (const TSharedPtr<FJsonValue>& B : *Beats)
+		{
+			FString Kind;
+			if (B.IsValid() && B->Type == EJson::Object)
+			{
+				B->AsObject()->TryGetStringField(TEXT("kind"), Kind);
+			}
+			Kinds.Add(Kind);
+		}
+		return TheatreRouteTiming::IsStandingPairBeatKinds(Kinds);
+	}
+
+	/** One log-friendly line of a sync basis: "<takeId8> m004=3.208333 m005=..." per leader, "; "-joined. */
+	static FString DescribeSyncBasis(const TMap<FString, TMap<FString, double>>& Basis)
+	{
+		TArray<FString> Parts;
+		for (const TPair<FString, TMap<FString, double>>& Take : Basis)
+		{
+			TArray<FString> Marks;
+			for (const TPair<FString, double>& Mark : Take.Value)
+			{
+				Marks.Add(FString::Printf(TEXT("%s=%.6f"), *Mark.Key, Mark.Value));
+			}
+			Parts.Add(FString::Printf(TEXT("%s %s"), *Take.Key.Left(8), *FString::Join(Marks, TEXT(" "))));
+		}
+		return FString::Join(Parts, TEXT("; "));
+	}
 }
 
 using namespace TheatreGenAnimBakerPrivate;
@@ -471,6 +678,9 @@ struct FTheatreGenAnimBakeRun
 
 	// ---- snapshot (querylib.get_gen_anim_take) - NEVER re-read during the bake (no TOCTOU, doc 53 section 8.1)
 	FString InputHash;
+	/** Doc 94 6.3 rule 3 (a Play simulation fed Options.SyncBasis only; empty otherwise): the take projection's input hash when the
+	 *  snapshot was taken - the hash WITHOUT the basis (InputHash is the would-be one). The kept result's edit check accepts either. */
+	FString ProjectedInputHash;
 	FString SnapshotState;
 	/** The take's recorded bake:solverFingerprint at the snapshot (empty = no bake record). Only read for the BEGIN line's out-of-date
 	 *  check (TheatreGenAnim::CompareSolverFingerprints, the same rule the timeline badge uses); never written anywhere. */
@@ -557,8 +767,97 @@ struct FTheatreGenAnimBakeRun
 	/** Doc 91 step 3: per mark, the leg into it is a straight walk on a small top (FRouteSolveResult::StraightLegInto) - all false (or
 	 *  empty) on every take without one, which keeps the pre-91 re-run call. */
 	TArray<bool> RouteStraightLegInto;
+	/** Doc 95 (arrive facing): the takedown attacker's implicit approach point the final solve paths through (FRouteSolveRequest::
+	 *  Approaches) - the determinism re-run repeats it. EMPTY on every other take, which keeps the re-run call it always had. */
+	TArray<TheatreGenAnimSolveWorld::FLegApproach> RouteApproaches;
 	/** Slice X5: per mark, the planner's decision ("none" or the decision string) - the record's and the fingerprint's. */
 	TArray<FString> RouteMarkDecisions;
+	/** Doc 94 S6: one row per "Arrive with" mark this bake re-timed, from the SNAPSHOT (the leader's recorded arrival is the very number
+	 *  the follower's input hash carries). EMPTY for an unsynced take - then no path below changes (fingerprint, record call, log). */
+	struct FRouteSyncBake
+	{
+		int32 MarkIndex = INDEX_NONE;
+		FString MarkName;
+		FString LeaderCharacter;
+		FString LeaderMark;
+		double LeaderArriveSeconds = 0.0;
+		double TargetSeconds = 0.0;
+	};
+	TArray<FRouteSyncBake> RouteSyncs;
+	/** Doc 95 C4a: one paired (takedown) clip the bake PLAYS - the catalogue entry + its facts, resolved ONCE at StartRouteBake by the very
+	 *  resolver that timed the beat (TheatreFightPairs), and the montage player's reads of this role's montage (run 0 and the determinism
+	 *  re-run play the same). The consumer keeps pointers into Montage: never resized after StartRouteBake. EMPTY on every take without a
+	 *  paired beat - then no path below changes (spawn, consumer, fingerprint, record call, log). */
+	struct FRoutePairPlay
+	{
+		int32 MarkIndex = INDEX_NONE;
+		int32 BeatIndex = INDEX_NONE;
+		FString BeatName;
+		FString Role;            // victim (C4a) | attacker (C4b)
+		TheatreFightPairs::FPairFacts Facts;
+		/** THIS ROLE's montage, as the player reads it (TheatreRouteMontage::ReadMontageFacts; holds the montage alive). */
+		TheatreRouteMontage::FMontageFacts Montage;
+		/** THIS ROLE's clip facts (TheatreBeatClips::LoadPlayable, the facts that timed the beat). */
+		TheatreBeatClips::FClipFacts Clip;
+		// ---- Doc 95 C4b, ATTACKER only: what it aims at, from the victim's RECORDING (never its plan).
+		/** The victim's recorded clip_start_seconds and its record step (TheatreFight::SecondsToStep): the attacker calls Montage_Play on
+		 *  exactly that step (TheatreFight::PinFollowerStart's convention). */
+		double LeaderClipStartSeconds = 0.0;
+		int32 LeaderPlayStep = INDEX_NONE;
+		/** The victim's recorded clip-start pose, and the attacker pose it derives (TheatreFight::AttackerPoseFromVictim, this facts' offset). */
+		TheatreFight::FContactPose LeaderPose;
+		TheatreFight::FContactPose Target;
+		FString LeaderName;
+		/** "record" | "sync_basis" (a Play batch's kept victim simulation). */
+		FString LeaderSource;
+		/** The plan's LAST-RESORT stand at the contact spot after the turn (0 normally - doc 95 "As built (no wait at contact)"), for the log. */
+		double PlannedWaitSeconds = 0.0;
+		// ---- Doc 95 "As built (no wait at contact)", ATTACKER only: the arrival control (SimStep) and the run-time departure hold.
+		/** The step the attacker should be READY on (turn done): the victim's play step - TheatreFight::GArrivalTargetMarginSteps. */
+		int32 TargetReadyStep = INDEX_NONE;
+		/** The step it should ARRIVE on (stand on its contact mark): TargetReadyStep - the beat's offset - the planned turn, in steps. */
+		int32 TargetArriveStep = INDEX_NONE;
+		/** The planned seconds from leaving the departure stop to READY (the final plan), and that stop (INDEX_NONE = no stop can wait). */
+		double PlannedReadyAfterLeaveSeconds = 0.0;
+		int32 DepartureStopIndex = INDEX_NONE;
+		/** The planned departure delay (already in the plan's hold / elastic idle at DepartureStopIndex) and how it is stood. */
+		double PlannedDepartureDelaySeconds = 0.0;
+		bool bDepartureElastic = false;
+		/** The trim: floor (GArrivalTrimFloorFrac x the walk cruise), how much later the final leg can arrive at it, the planned early margin. */
+		double TrimFloorCmS = 0.0;
+		double TrimCapacitySeconds = 0.0;
+		double PlannedTrimSeconds = 0.0;
+		/** The final plan's leave time of the departure stop and arrival at the contact mark (shot seconds), for the PAIR ARRIVAL line. */
+		double PlannedLeaveSeconds = 0.0;
+		double PlannedArriveSeconds = 0.0;
+		double PlannedTurnSeconds = 0.0;
+		// ---- Doc 95 C5, VICTIM only (lead Q1 "Build ragdoll"): the ragdoll at the victim's trigger, held to the end of the take.
+		bool bRagdoll = false;
+		/** The trigger (montage time in NotifyTimeSec): the clip's own BP_AnimNotify_TriggerRagdoll, else the first hit. */
+		FTheatreRagdollTrigger Ragdoll;
+		/** "notify" | "first hit". */
+		FString RagdollFrom;
+		/** Doc 95 "As built (get-up)" (lead 2026-10-26: "go ahead, stays down as default."): the victim's pairAfter is getsUp - after the
+		 *  ragdoll comes to rest it gets up (the SP2 spike's exit) and holds standing where it got up. Only with bRagdoll. False = C5. */
+		bool bGetsUp = false;
+		// ---- Doc 95 "As built (beats after a get-up)", VICTIM set to get up only: the beats after the takedown on its mark
+		//      (FMarkPlan::AfterGetUpFrom ..), played once the get-up ends from the stood-up pose, then it holds. INDEX_NONE = none.
+		int32 AfterGetUpFrom = INDEX_NONE;
+		/** The mark's timing input (its beats as parsed): what TheatreRouteTiming::BuildAfterGetUpSteps re-plans from the stood-up yaw. */
+		TheatreRouteTiming::FMarkInput AfterGetUpMark;
+		/** The tail turns whose target is the tied attacker (indices into AfterGetUpMark.Beats): they face its END spot
+		 *  (TheatreFightPairs::AttackerEndPose), never its take. */
+		TArray<int32> AfterFaceAttackerBeats;
+		FString AfterFaceAttackerName;
+		/** The tail's look-around clips, in step order -> R.OverlayMontages (loaded at the start, as every look-around). */
+		TArray<int32> AfterOverlayIndices;
+		/** The timing options the main queue was planned with (turn rate, clip resolver): the tail is re-planned with the same ones. */
+		TheatreRouteTiming::FOptions AfterGetUpOptions;
+	};
+	TArray<FRoutePairPlay> PairPlays;
+	/** Doc 95 (main agent, confirmed): a ONE-mark take whose START's last beat is a paired beat - the standing victim. Nothing moves, so
+	 *  there is no navmesh, no solve and no path request: the run stands at START and plays START's queue. False for every other take. */
+	bool bStandingTake = false;
 
 	// ---- lifecycle (B2 S3): the clock, the post-tick / core-ticker registrations, the cancel bindings, the undo
 	//      barrier, the commit flag and the deferred-abort slot live in this session's run. Weak: shutdown order
@@ -630,6 +929,11 @@ struct FTheatreRoutePreviewKept
 
 	// ---- the snapshot / capture (the commit half's inputs, verbatim)
 	FString InputHash;
+	/** Doc 94 6.3 rule 3: simulated against kept leaders (SyncBasis non-empty) - InputHash is the WOULD-BE hash (what the take hashes once
+	 *  those leaders are recorded as watched) and this is the projection's hash at the snapshot (the leaders' old recordings). Empty
+	 *  otherwise. HandlePreviewProjectionChanged drops the kept result only when the projection matches neither. */
+	FString ProjectedInputHash;
+	TMap<FString, TMap<FString, double>> SyncBasis;
 	FString IslandId;
 	FString IslandHash;
 	FString Fingerprint;
@@ -637,6 +941,13 @@ struct FTheatreRoutePreviewKept
 	bool bFingerprintWithBeatClipList = false;
 	bool bFingerprintWithTraversalClips = false;
 	TArray<FString> FingerprintTraversalDecisions;
+	/** Doc 94 S6: the fingerprint carries ";sync=" (TheatreGenAnim::WithRouteSyncPart) - reuse recomputes the same string. */
+	bool bFingerprintWithSync = false;
+	/** Doc 95 C4a: the fingerprint carries ";pair=...;pairs=<md5>" (TheatreGenAnim::WithRoutePairsPart) - reuse recomputes the same
+	 *  string, so a catalogue edit between Play and Record refuses the reuse. */
+	bool bFingerprintWithPairs = false;
+	/** Doc 95 "As built (get-up)": the fingerprint carries ";getup=<GRouteGetUpCodeVersion>" (TheatreGenAnim::WithRouteGetUpPart). */
+	bool bFingerprintWithGetUp = false;
 	int32 ShotStartFrame = 0;
 	int32 ShotEndFrame = 0;
 	int32 CacheStartFrame = 0;
@@ -652,6 +963,8 @@ struct FTheatreRoutePreviewKept
 	TArray<TheatreGenAnim::FSourceFrame> RouteCacheFrames;
 	TArray<TSharedPtr<FJsonValue>> Timings;
 	TArray<TSharedPtr<FJsonValue>> TraversalRows;
+	/** Doc 94 S6: record_route_bake's sync_basis - [{mark, leader_arrive_seconds}] per re-timed mark; empty = not sent (pre-S6 call). */
+	TArray<TSharedPtr<FJsonValue>> SyncBasisRows;
 	TArray<FString> Warnings;
 
 	bool bDiscarded = false;
@@ -1078,22 +1391,33 @@ namespace TheatreGenAnimBakerPrivate
 		{
 			// A fresh build + solve, as always (the re-run also checks that the navmesh build is deterministic). A Route run uses the
 			// box its run 0 was built over (grown for run-ups); GenAnim's expression is unchanged.
-			if (R.Kind == ETakeKind::Route && (R.RouteExtraAnchors.Num() > 0 || R.RouteTraversalLegs.Num() > 0 || R.RouteStraightLegInto.Contains(true)))
+			if (R.bStandingTake)
+			{
+				// Doc 95: the standing victim has no navmesh and no solve - run 0's synthesized plan is the take's; the re-run re-simulates it.
+				S.Solve = R.Sims[0].Solve;
+				S.MarkDrivenIndex = R.Sims[0].MarkDrivenIndex;
+				S.DrivenMark = R.Sims[0].DrivenMark;
+			}
+			else if (R.Kind == ETakeKind::Route && (R.RouteExtraAnchors.Num() > 0 || R.RouteTraversalLegs.Num() > 0 || R.RouteStraightLegInto.Contains(true)
+				|| R.RouteApproaches.Num() > 0))
 			{
 				// Slice X5: a take that plays a traversal - the same extra-anchor build and the same traversal pieces as run 0's final
 				// solve (the planner's choices are the take's, made once; this re-run checks the build + solve + playback reproduce).
+				// Doc 95 (arrive facing): a takedown attacker's approach point, likewise (no extra anchors: the two-anchor build).
 				TheatreGenAnimSolveWorld::FWorldNavmesh Nav;
 				TheatreGenAnimSolveWorld::BuildWorldNavmesh(&World, R.SolverMarks[0].LocationUE, R.SolverMarks.Last().LocationUE, R.RouteSearchBox, Nav, R.RouteExtraAnchors);
 				TheatreGenAnimSolveWorld::SolveOnBuiltNavmesh(Nav, R.SolverMarks, R.StartActorYawDeg, R.TurnRateDegS, /*Leg1StartSpeedCmS=*/0.0, S.Solve, R.RouteTraversalLegs,
-					R.RouteStraightLegInto);
+					R.RouteStraightLegInto, TConstArrayView<FString>(), /*bRouteAutoGaitCarry=*/true, R.RouteApproaches);
 			}
 			else
 			{
+				// Route-baker/11: the Route re-run solves as run 0 did (SolveRouteTake: the auto-gait carry on); GenAnim's call is unchanged.
 				TheatreGenAnimSolveWorld::SolveOnWorldNavmesh(&World, R.SolverMarks, R.StartActorYawDeg, R.TurnRateDegS,
-					R.Kind == ETakeKind::Route ? R.RouteSearchBox : TheatreGenAnimSolveWorld::ComputeSearchBox(R.SolverMarks), S.Solve);
+					R.Kind == ETakeKind::Route ? R.RouteSearchBox : TheatreGenAnimSolveWorld::ComputeSearchBox(R.SolverMarks), S.Solve,
+					/*bRouteAutoGaitCarry=*/R.Kind == ETakeKind::Route);
 			}
 			FString IndexError;
-			if (!S.Solve.bOk || !IndexDrivenMarks(S, IndexError))
+			if (!S.Solve.bOk || (!R.bStandingTake && !IndexDrivenMarks(S, IndexError)))
 			{
 				OutError = FString::Printf(TEXT("the re-solve failed (%s %s%s)"), *S.Solve.FailedStage, *S.Solve.Message, *IndexError);
 				return false;
@@ -1141,7 +1465,22 @@ namespace TheatreGenAnimBakerPrivate
 			S.JumpOwner.Abort(); // doc 91 step 5b: nothing of a previous run's jump survives (idempotent)
 			S.bJumpPulseOn = false;
 			S.JumpPulseStep = INDEX_NONE;
+			S.RunOffTraversal = INDEX_NONE; // route-baker/10: no run-off survives a run
+			S.bRunOffOnRamp = false;
+			S.bRunOffDormant = false;
+			S.RunOffSectionLeg = INDEX_NONE;
+			S.RunOffLegGaitIndex = INDEX_NONE;
+			S.RunOffLegSpeedCmS = 0.0;
 			S.MarkArrivedAtLanding.Init(TOptional<FVector>(), NumMarks);
+			// Doc 95 C4a: paired clips (sized only when the take plays one).
+			S.PairRuns.Reset();
+			S.PairRuns.SetNum(R.PairPlays.Num());
+			S.PendingPair = INDEX_NONE;
+			S.ActivePair = INDEX_NONE;
+			S.PinnedPair = INDEX_NONE;
+			S.RagdollPair = INDEX_NONE;
+			S.GetUpPair = INDEX_NONE;
+			S.AfterGetUpPair = INDEX_NONE; // doc 95: beats after a get-up
 			if (R.Traversals.Num() > 0)
 			{
 				// Run 1 re-solved above: its driven indices of every take-off / landing must be run 0's (the drive hands off by them).
@@ -1169,21 +1508,45 @@ namespace TheatreGenAnimBakerPrivate
 		FProxySpawnParams Spawn;
 		Spawn.StartFeet = R.StartFeet;
 		Spawn.Rotation = FRotator(0.0, R.StartActorYawDeg, 0.0);
-		Spawn.SpeedCmS = S.Solve.Solved.DrivenLegSpeedCmS[1];
+		// Doc 95: the standing victim (one mark) has no leg 1 - its synthesized plan carries one driven point; it spawns standing in the
+		// walk gait (what a STOP's beats stand in). Every other take: leg 1's speed / gait, exactly as before.
+		const bool bHasLeg1 = S.Solve.Solved.DrivenLegSpeedCmS.IsValidIndex(1) && S.Solve.Solved.DrivenLegGaitIndex.IsValidIndex(1);
+		Spawn.SpeedCmS = bHasLeg1 ? S.Solve.Solved.DrivenLegSpeedCmS[1] : 0.0f;
 		Spawn.GroundIgnored = R.GroundIgnored;
 		// The gait of leg 1 from the first tick (the session forces it before that tick), so the ABP does not switch gait at t = 0.
-		OutSpawned.ForcedGaitIndex = S.Solve.Solved.DrivenLegGaitIndex[1];
+		OutSpawned.ForcedGaitIndex = bHasLeg1 ? S.Solve.Solved.DrivenLegGaitIndex[1] : 0;
 		OutSpawned.bCaptureSamples = S.bCaptureFrames;
 		ATheatreCharacterProxy* Proxy = SpawnConfiguredProxy(&World, Spawn, OutError);
-		if (!Proxy || R.Traversals.Num() == 0)
+		if (!Proxy || (R.Traversals.Num() == 0 && R.PairPlays.Num() == 0))
 		{
-			return Proxy; // every take without a traversal: exactly the pre-X5 spawn
+			return Proxy; // every take without a traversal or a paired clip: exactly the pre-X5 spawn
 		}
-		// Slice X5: the montage player on this proxy, BEFORE its first tick (so the consumer drains from the first pre-roll tick and the
-		// root-motion mode is the same for the whole run - the spike's setup, TheatreMontageSpike.cpp "THE WARP ADAPTER").
 		FSimRun& SimRun = R.Sims[RunIndex];
 		USkeletalMeshComponent* Skel = Proxy->GetSimMesh();
 		UAnimInstance* Anim = Skel ? Skel->GetAnimInstance() : nullptr;
+		if (R.Traversals.Num() == 0)
+		{
+			// Doc 95 C4a: a take that plays a paired clip and no traversal - the montage player WITHOUT a warp adapter (the characters are
+			// placed exactly; the clips' interaction-warp windows get no target). Kinematic: the root comes from the clip's own track on
+			// the bake step (deterministic, the traversal consumer's mode). Bound before the first tick so it drains from the first one.
+			if (!Anim)
+			{
+				OutError = TEXT("the take plays a takedown clip but the proxy's sim mesh has no anim instance.");
+				Proxy->Destroy(); // the session never saw it: nothing else would destroy it
+				return nullptr;
+			}
+			int32 PreviousMode = -1;
+			if (TheatreRouteMontage::EnsureMontageRootMotionExtracted(*Anim, PreviousMode) && SimRun.bCaptureFrames)
+			{
+				UE_LOG(LogTheatreGenAnimBake, Warning, TEXT("  paired clip: the ABP's RootMotionMode was %d (no montage root motion extracted) - set RootMotionFromMontagesOnly for the whole run."), PreviousMode);
+			}
+			SimRun.Consumer.Configure(TheatreRouteMontage::EConsumeMode::Kinematic, /*bInWarp=*/false, R.Dt);
+			SimRun.Consumer.BeginRun(Proxy, nullptr, R.GroundIgnored);
+			return Proxy;
+		}
+		// Slice X5: the montage player on this proxy, BEFORE its first tick (so the consumer drains from the first pre-roll tick and the
+		// root-motion mode is the same for the whole run - the spike's setup, TheatreMontageSpike.cpp "THE WARP ADAPTER"). (A paired clip
+		// in the same take plays through this consumer unwarped - PlayMontage's bWarpThisClip.)
 		UMotionWarpingComponent* MW = Proxy->FindComponentByClass<UMotionWarpingComponent>();
 		if (!Anim || !MW)
 		{
@@ -1226,11 +1589,27 @@ namespace TheatreGenAnimBakerPrivate
 			}
 		}
 		S.PathFinishedHandle.Reset();
+		// Doc 95 C5: a victim still ragdolling at the run's end releases the editor physics stepper through the proxy's own StopRagdoll (the
+		// probe's Finish rule) before the session destroys it. Never true on a run without a ragdoll (every GenAnim run).
+		if (Proxy && Proxy->IsRagdolling())
+		{
+			Proxy->StopRagdoll(TEXT("Route bake: the run ended"));
+		}
+		// Doc 95 "As built (get-up)": a get-up still playing at the run's end (cut by the range cap, a cancel) hands the seam and the driver
+		// tick back (EndGetUp, idempotent; the proxy's own exit paths call it too). Never true without a getsUp takedown.
+		if (Proxy && Proxy->IsGettingUp())
+		{
+			Proxy->EndGetUp(TEXT("Route bake: the run ended"));
+		}
+		S.RagdollPair = INDEX_NONE;
+		S.GetUpPair = INDEX_NONE;
 		// Slice X5: the stopper guard is class-wide - it is never left installed past this run's proxy (idempotent; a no-op without one).
 		S.Consumer.EndRun();
 		// Doc 91 step 5b: a jump cut off / cancelled in flight clears its seam, forecast and pulse (idempotent; a no-op without one).
 		S.JumpOwner.Abort();
 		S.bJumpPulseOn = false;
+		S.RunOffTraversal = INDEX_NONE;
+		S.bRunOffDormant = false;
 	}
 
 	/** OnTrackDone: the run-done line (the settle step is this driver's), logged before the session destroys the proxy. */
@@ -1957,6 +2336,137 @@ namespace TheatreGenAnimBakerPrivate
 		return (O.IsValid() && O->TryGetArrayField(Field, A) && A) ? *A : Empty;
 	}
 
+	/** Doc 95 C4b: what an ATTACKER's bake aims at, read off its snapshot (get_route_take beat `pair.leader.recorded_*`) - the victim's
+	 *  RECORDED clip start + pose (or a Play batch's kept victim, `recorded_from` "sync_basis") and the attacker pose they derive. */
+	struct FPairAim
+	{
+		bool bSet = false;
+		int32 MarkIndex = INDEX_NONE;
+		FString MarkName;
+		FString BeatName;
+		double LeaderClipStartSeconds = 0.0;
+		TheatreFight::FContactPose LeaderPose;
+		TheatreFight::FContactPose Target;
+		FString LeaderName;
+		FString Source;
+		/** Planar cm between the attacker's stored contact mark and Target (the bake's PAIR_MARK_STALE measure). */
+		double MarkOffCm = 0.0;
+		/** Doc 95 "As built (no wait at contact)": TheatreFight::PlanApproach's answer - the last-resort stand at contact, the slack stood
+		 *  before the walk (and where), the early arrival the arrival control walks off. */
+		double PlannedWaitSeconds = 0.0;
+		double DepartureDelaySeconds = 0.0;
+		int32 DepartureMarkIndex = INDEX_NONE;
+		bool bDepartureElastic = false;
+		double PlannedTrimSeconds = 0.0;
+		/** FindDepartureStop's stop (where a run-time departure hold may be stood), even when no delay was planned; INDEX_NONE = none. */
+		int32 DepartureStopIndex = INDEX_NONE;
+	};
+
+	/**
+	 * Doc 95 C4b: finds the attacker paired beat of a take's snapshot (none = true, Out.bSet false) and aims it from the victim's RECORDING:
+	 * refuses ("record Guard first") while the victim has no up-to-date recording playing (doc 95 2.4 "leader not recorded"; a Play
+	 * batch's kept victim counts), resolves the catalogue entry from the victim's intent, derives the target pose, checks the stored contact
+	 * mark against it, and writes `leader_derived_attacker` into the beat's `pair` - so TheatreRouteTiming plans the turn onto the yaw the
+	 * RECORDING derives (never the plan's). Victim beats are left alone.
+	 */
+	static bool AimAttackerFromRecording(const TArray<TSharedPtr<FJsonValue>>& MarkValues, const FString& CharacterName, FPairAim& Out, FString& OutError)
+	{
+		Out = FPairAim();
+		for (int32 I = 0; I < MarkValues.Num(); ++I)
+		{
+			const TSharedPtr<FJsonObject> M = MarkValues[I].IsValid() ? MarkValues[I]->AsObject() : nullptr;
+			for (const TSharedPtr<FJsonValue>& BV : JsonArray(M, TEXT("beats")))
+			{
+				const TSharedPtr<FJsonObject> B = BV.IsValid() && BV->Type == EJson::Object ? BV->AsObject() : nullptr;
+				const TSharedPtr<FJsonValue> PV = B.IsValid() ? B->TryGetField(TEXT("pair")) : nullptr;
+				const TSharedPtr<FJsonObject> P = PV.IsValid() && PV->Type == EJson::Object ? PV->AsObject() : nullptr;
+				if (!P.IsValid() || JsonString(B, TEXT("kind")) != TEXT("paired") || JsonString(P, TEXT("role")) != TEXT("attacker"))
+				{
+					continue;
+				}
+				const FString MarkName = JsonString(M, TEXT("name"));
+				const FString BeatName = JsonString(B, TEXT("name"));
+				if (Out.bSet)
+				{
+					OutError = FString::Printf(TEXT("%s has two attacker takedowns (%s/%s and %s/%s) - v1 plays one, the last beat of the last mark."),
+						*CharacterName, *Out.MarkName, *Out.BeatName, *MarkName, *BeatName);
+					return false;
+				}
+				const TSharedPtr<FJsonValue> LV = P->TryGetField(TEXT("leader"));
+				const TSharedPtr<FJsonObject> L = LV.IsValid() && LV->Type == EJson::Object ? LV->AsObject() : nullptr;
+				const TSharedPtr<FJsonValue> TV = P->TryGetField(TEXT("takedown"));
+				const TSharedPtr<FJsonObject> T = TV.IsValid() && TV->Type == EJson::Object ? TV->AsObject() : nullptr;
+				if (!L.IsValid() || !T.IsValid())
+				{
+					OutError = FString::Printf(TEXT("takedown %s/%s: %s's attack is not tied to a victim's takedown (Place attacker / tie it) - nothing simulated."),
+						*MarkName, *BeatName, *CharacterName);
+					return false;
+				}
+				Out.LeaderName = JsonString(L, TEXT("character"));
+				if (Out.LeaderName.IsEmpty())
+				{
+					Out.LeaderName = JsonString(L, TEXT("take_path"));
+				}
+				Out.Source = JsonString(L, TEXT("recorded_from"));
+				const FString State = JsonString(L, TEXT("state"));
+				const TArray<TSharedPtr<FJsonValue>>& Pose = JsonArray(L, TEXT("recorded_clip_start_pose"));
+				double Start = 0.0;
+				const bool bNumbers = L->TryGetNumberField(TEXT("recorded_clip_start_seconds"), Start) && Pose.Num() == 4;
+				if (!bNumbers || Out.Source.IsEmpty())
+				{
+					OutError = FString::Printf(TEXT("takedown %s/%s: record %s first (Record does both, %s first) - %s's takedown has no recording playing (state %s) to aim %s at. Nothing simulated."),
+						*MarkName, *BeatName, *Out.LeaderName, *Out.LeaderName, *Out.LeaderName, State.IsEmpty() ? TEXT("?") : *State, *CharacterName);
+					return false;
+				}
+				if (Out.Source == TEXT("record") && State != TEXT("FRESH"))
+				{
+					OutError = FString::Printf(TEXT("takedown %s/%s: %s's recording is out of date (%s) - record %s first (Record does both, %s first). Nothing simulated."),
+						*MarkName, *BeatName, *Out.LeaderName, *State, *Out.LeaderName, *Out.LeaderName);
+					return false;
+				}
+				// The victim's intent (the catalogue entry it plays) - the attacker plays the same entry's attacker role.
+				TheatreRouteTiming::FBeatInput Intent;
+				Intent.Name = BeatName;
+				Intent.Kind = TEXT("paired");
+				Intent.PairRole = TEXT("attacker");
+				Intent.PairKind = JsonString(T, TEXT("kind"));
+				Intent.PairDirection = JsonString(T, TEXT("direction"));
+				Intent.PairEntry = JsonString(T, TEXT("entry"));
+				Intent.PairVariant = JsonString(T, TEXT("variant"));
+				TheatreFightPairs::FPairFacts Facts;
+				FString Why;
+				if (!TheatreFightPairs::ResolvePairForBeat(Intent, Facts, Why))
+				{
+					OutError = FString::Printf(TEXT("takedown %s/%s: the takedown cannot be read now: %s"), *MarkName, *BeatName, *Why);
+					return false;
+				}
+				Out.bSet = true;
+				Out.MarkIndex = I;
+				Out.MarkName = MarkName;
+				Out.BeatName = BeatName;
+				Out.LeaderClipStartSeconds = Start;
+				Out.LeaderPose.FeetCm = FVector(Pose[0]->AsNumber(), Pose[1]->AsNumber(), Pose[2]->AsNumber());
+				Out.LeaderPose.YawDeg = Pose[3]->AsNumber();
+				Out.Target = TheatreFight::AttackerPoseFromVictim(Out.LeaderPose, Facts.Offset);
+				const TArray<TSharedPtr<FJsonValue>>& Loc = JsonArray(M, TEXT("location"));
+				if (Loc.Num() == 3)
+				{
+					Out.MarkOffCm = FVector::Dist2D(FVector(Loc[0]->AsNumber(), Loc[1]->AsNumber(), Loc[2]->AsNumber()), Out.Target.FeetCm);
+				}
+				// The turn onto the victim: the RECORDING's derived yaw, through the same field the preview fills from the plan.
+				const TSharedRef<FJsonObject> Derived = MakeShared<FJsonObject>();
+				TArray<TSharedPtr<FJsonValue>> Xyz;
+				Xyz.Add(MakeShared<FJsonValueNumber>(Out.Target.FeetCm.X));
+				Xyz.Add(MakeShared<FJsonValueNumber>(Out.Target.FeetCm.Y));
+				Xyz.Add(MakeShared<FJsonValueNumber>(Out.Target.FeetCm.Z));
+				Derived->SetArrayField(TEXT("location"), Xyz);
+				Derived->SetNumberField(TEXT("yaw_deg"), Out.Target.YawDeg);
+				P->SetObjectField(TEXT("leader_derived_attacker"), Derived);
+			}
+		}
+		return true;
+	}
+
 	/** A Python problem entry ({code, detail} or a string) as one readable line. */
 	static FString DescribeProblem(const TSharedPtr<FJsonValue>& V)
 	{
@@ -1990,7 +2500,8 @@ namespace TheatreGenAnimBakerPrivate
 
 	static const TCHAR* PlayStepKindName(TheatreRouteTiming::EPlayStep Kind)
 	{
-		return Kind == TheatreRouteTiming::EPlayStep::Turn ? TEXT("turn") : Kind == TheatreRouteTiming::EPlayStep::Montage ? TEXT("montage") : TEXT("hold");
+		return Kind == TheatreRouteTiming::EPlayStep::Turn ? TEXT("turn") : Kind == TheatreRouteTiming::EPlayStep::Montage ? TEXT("montage")
+			: Kind == TheatreRouteTiming::EPlayStep::PinnedHold ? TEXT("pinned hold") : Kind == TheatreRouteTiming::EPlayStep::PairedMontage ? TEXT("paired clip") : TEXT("hold");
 	}
 
 	static FVector TravelDirectionInto(const TArray<FVector>& Planned, int32 Index); // defined with the beat playback below
@@ -2120,6 +2631,82 @@ namespace TheatreGenAnimBakerPrivate
 		}
 		return true;
 	}
+
+	/**
+	 * Doc 95 "As built (beats after a get-up)": checks and loads, BEFORE the session begins, what plays after a victim's get-up - the beats
+	 * Plan.AfterGetUpFrom.. of its takedown's mark (TimingMark: their parsed input). Their play steps are built when the get-up ENDS
+	 * (SimPairAfterGetUpStep: TheatreRouteTiming::BuildAfterGetUpSteps from the stood-up yaw); here they are built once from a placeholder
+	 * yaw only to refuse now whatever could not play then (a kind that may not follow a get-up, a look-around with no clip), and to load each
+	 * look-around's clip into R.OverlayMontages in step order - the order the run rebuilds them in. A turn with a target must face the
+	 * attacker tied to this takedown (theatre_py PAIR_AFTER_TARGET, mirrored): its yaw is resolved at the run from that attacker's END spot.
+	 */
+	static bool PrepareAfterGetUp(FTheatreGenAnimBakeRun& R, const TheatreRouteTiming::FMarkPlan& Plan, const TheatreRouteTiming::FMarkInput& TimingMark,
+		const TheatreRouteTiming::FOptions& TimingOptions, FTheatreGenAnimBakeRun::FRoutePairPlay& Pair, FString& OutError)
+	{
+		if (!TimingMark.Beats.IsValidIndex(Pair.BeatIndex) || Plan.AfterGetUpFrom != Pair.BeatIndex + 1)
+		{
+			OutError = FString::Printf(TEXT("internal: mark %s: the beats after the get-up start at %d, the takedown is beat %d."), *Plan.Name, Plan.AfterGetUpFrom, Pair.BeatIndex);
+			return false;
+		}
+		Pair.AfterGetUpFrom = Plan.AfterGetUpFrom;
+		Pair.AfterGetUpMark = TimingMark;
+		Pair.AfterGetUpOptions = TimingOptions;
+		const TheatreRouteTiming::FBeatInput& Takedown = TimingMark.Beats[Pair.BeatIndex];
+		for (int32 K = Pair.AfterGetUpFrom; K < Pair.AfterGetUpMark.Beats.Num(); ++K)
+		{
+			const TheatreRouteTiming::FBeatInput& B = Pair.AfterGetUpMark.Beats[K];
+			if (B.Kind != TEXT("turn") || B.TurnDegrees.IsSet() || B.Target.IsEmpty())
+			{
+				continue; // turn_degrees / faceDirection / idle / lookAround: planned as they are
+			}
+			if (!Takedown.PairFollowerPrims.Contains(B.Target))
+			{
+				OutError = FString::Printf(TEXT("mark %s beat %s (turn): after the get-up a turn can face only the attacker tied to the takedown (%s), not %s (PAIR_AFTER_TARGET)."),
+					*Plan.Name, *B.Name, Takedown.PairFollowerPrims.Num() > 0 ? *FString::Join(Takedown.PairFollowerPrims, TEXT(", ")) : TEXT("none is tied"), *B.Target);
+				return false;
+			}
+			Pair.AfterFaceAttackerBeats.Add(K);
+			Pair.AfterFaceAttackerName = FPaths::GetCleanFilename(B.Target);
+		}
+		TheatreRouteTiming::FMarkInput Check = Pair.AfterGetUpMark;
+		for (const int32 K : Pair.AfterFaceAttackerBeats)
+		{
+			Check.Beats[K].FaceYawDeg = 0.0; // placeholder: the run resolves it from the attacker's end spot
+		}
+		TArray<TheatreRouteTiming::FPlayStep> Steps;
+		FString Refusal;
+		if (!TheatreRouteTiming::BuildAfterGetUpSteps(Check, Pair.AfterGetUpFrom, 0.0, TimingOptions, Steps, Refusal))
+		{
+			OutError = FString::Printf(TEXT("after the get-up: %s"), *Refusal);
+			return false;
+		}
+		for (const TheatreRouteTiming::FPlayStep& Step : Steps)
+		{
+			if (Step.Kind != TheatreRouteTiming::EPlayStep::Montage)
+			{
+				continue;
+			}
+			// The montage that PLAYS, made by the very function whose facts timed the beat (the main queue's rule, StartRouteBake).
+			TStrongObjectPtr<UAnimMontage> Montage;
+			TheatreBeatClips::FClipFacts Facts;
+			FString ClipError;
+			if (!TheatreBeatClips::LoadPlayable(Step.ClipPath, Montage, Facts, ClipError))
+			{
+				OutError = FString::Printf(TEXT("mark %s beat %s (%s), after the get-up: %s"), *Plan.Name, *Step.BeatName, *Step.BeatKind, *ClipError);
+				return false;
+			}
+			if (Facts.ObjectPath != Step.ClipPath || !FMath::IsNearlyEqual(Facts.PlaySeconds, Step.ClipSeconds, 1e-9))
+			{
+				OutError = FString::Printf(TEXT("internal: mark %s beat %s: the plan timed %s at %.6f s but the playable clip is %s at %.6f s."),
+					*Plan.Name, *Step.BeatName, *Step.ClipPath, Step.ClipSeconds, *Facts.ObjectPath, Facts.PlaySeconds);
+				return false;
+			}
+			Pair.AfterOverlayIndices.Add(R.OverlayMontages.Num());
+			R.OverlayMontages.Add(MoveTemp(Montage));
+			R.OverlayFacts.Add(Facts);
+		}
+		return true;
+	}
 }
 
 bool UTheatreGenAnimBaker::StartRouteBake(const FString& TakePath, const FTheatreGenAnimBakeOptions& Options, FString& OutError)
@@ -2138,6 +2725,12 @@ bool UTheatreGenAnimBaker::StartRouteBake(const FString& TakePath, const FTheatr
 	if (Batch.bOpen && !bBatchStartingTake)
 	{
 		OutError = TEXT("a Play / Record batch is running on the timeline bar (Esc, or Theatre.Route.Bake.Cancel, stops it).");
+		return false;
+	}
+	// Doc 94 5.4: a bake that WRITES reads the leader's recorded arrival only - never a kept simulation's.
+	if (Options.SyncBasis.Num() > 0 && !Options.bSimulateOnly)
+	{
+		OutError = TEXT("internal: a sync basis (kept leader simulations) was given to a bake that writes - Record bakes against the leaders' recordings only.");
 		return false;
 	}
 	if (FFixedStepClock::IsAnyEngaged())
@@ -2240,6 +2833,8 @@ bool UTheatreGenAnimBaker::StartRouteBake(const FString& TakePath, const FTheatr
 	// ---- 1. SNAPSHOT (querylib.get_route_take, settings omitted exactly as the projection does - doc 81 F8). The input / island
 	// hashes recorded later are THIS response's, never recomputed (no TOCTOU).
 	TArray<TSharedPtr<FJsonValue>> MarkValues;
+	/** Doc 94 S6: the synced marks, the leader's number from the snapshot (empty for an unsynced take). */
+	TArray<TheatreRouteSyncPreview::FMarkSync> MarkSyncs;
 	/** Slice X5: the last bake's traversal rows (the record's), for the detector's hysteresis (PreviousClimb). */
 	TArray<TSharedPtr<FJsonValue>> PreviousTraversalRows;
 	{
@@ -2247,6 +2842,14 @@ bool UTheatreGenAnimBaker::StartRouteBake(const FString& TakePath, const FTheatr
 		Kwargs->SetStringField(TEXT("stage_path"), R->StagePath);
 		Kwargs->SetStringField(TEXT("shot"), R->ShotId);
 		Kwargs->SetStringField(TEXT("take_path"), TakePath);
+		if (Options.SyncBasis.Num() > 0)
+		{
+			// Doc 94 6.3 rule 3 (Play batch): the would-be hashes against the kept leaders; the projection's hash is the one without them.
+			Kwargs->SetObjectField(TEXT("sync_basis"), SyncBasisToJson(Options.SyncBasis));
+			const UTheatreRouteTake* Projected = TheatreRoute::FindTakeByPath(Shot, TakePath);
+			R->ProjectedInputHash = Projected ? Projected->GetInputHash() : FString();
+			UE_LOG(LogTheatreGenAnimBake, Log, TEXT("Route.Bake %s: snapshot with sync_basis (kept leader simulations): %s"), *TakePath, *DescribeSyncBasis(Options.SyncBasis));
+		}
 		TSharedPtr<FJsonValue> Result;
 		FString PyError;
 		if (!TheatreGenAnim::CallPython(TEXT("querylib.get_route_take"), Kwargs, Result, PyError))
@@ -2327,9 +2930,14 @@ bool UTheatreGenAnimBaker::StartRouteBake(const FString& TakePath, const FTheatr
 			OutError = FString::Printf(TEXT("the take's island is not bakeable: %s"), *FString::Join(Problems, TEXT("; ")));
 			return false;
 		}
-		if (MarkValues.Num() < 2)
+		// Doc 95 (main agent, confirmed): the ONE one-mark take that bakes is the standing victim - START's LAST beat is a paired beat
+		// (earlier beats allowed, e.g. idle 3 s, then the takedown). The preview reads it the same way (TheatreRouteSolvePreview
+		// IsStandingPairTake); theatre_py's TAKE_RULES says so. Every other one-mark take keeps the refusal.
+		R->bStandingTake = IsStandingPairTakeJson(MarkValues);
+		if (MarkValues.Num() < 2 && !R->bStandingTake)
 		{
-			OutError = FString::Printf(TEXT("the take has %d mark(s); a bake needs a START and at least one more."), MarkValues.Num());
+			OutError = FString::Printf(TEXT("the take has %d mark(s); a bake needs a START and at least one more (the one exception: a single START whose last beat is a takedown)."),
+				MarkValues.Num());
 			return false;
 		}
 		if (TouchesSq01(R->CharacterPath) || TouchesSq01(R->RouteFile))
@@ -2409,6 +3017,44 @@ bool UTheatreGenAnimBaker::StartRouteBake(const FString& TakePath, const FTheatr
 				return false;
 			}
 		}
+		// Doc 94 S6 (5.4 bake row): "Arrive with" bakes against the leader's PLAYING, FRESH recording - nothing else (never its plan).
+		// Refused here, before any navmesh work, in plain words naming the leader ("record Manny1 first"). An unsynced take finds nothing.
+		FString SyncRefusal;
+		if (!TheatreRouteSyncPreview::BakeSyncsFromSnapshot(MarkValues, FPaths::GetCleanFilename(R->CharacterPath), MarkSyncs, SyncRefusal,
+			Options.SyncBasis.Num() > 0 ? &Options.SyncBasis : nullptr))
+		{
+			OutError = FString::Printf(TEXT("arrive with: %s - nothing simulated."), *SyncRefusal);
+			return false;
+		}
+	}
+
+	// ---- Doc 95 C4b: an ATTACKER aims from its victim's RECORDING (refused here, before any navmesh work, while the victim has no
+	// up-to-date recording playing). A take with no attacker beat finds nothing: Aim.bSet stays false and nothing below changes.
+	FPairAim Aim;
+	if (!AimAttackerFromRecording(MarkValues, FPaths::GetCleanFilename(R->CharacterPath), Aim, OutError))
+	{
+		return false;
+	}
+	if (Aim.bSet)
+	{
+		// MY call (doc 95 3.3): the stored contact mark is checked against the RECORDING's target only as far as the clip-start correction
+		// can absorb it (10 cm); 2..10 cm reads PAIR_MARK_STALE as a take warning and the correction closes it (the preview refuses it
+		// against the PLAN at 2 cm, which is where Re-place puts the mark - the recording differs from the plan by the victim's settle).
+		if (Aim.MarkOffCm > TheatreFight::GStartCorrectionMaxCm)
+		{
+			OutError = FString::Printf(TEXT("PAIR_MARK_STALE: %s's takedown mark %s is %.1f cm from where %s's recorded takedown needs %s (%s) - more than the %.0f cm the clip start can correct. Press Re-place, then record again. Nothing simulated."),
+				*FPaths::GetCleanFilename(R->CharacterPath), *Aim.MarkName, Aim.MarkOffCm, *Aim.LeaderName, *FPaths::GetCleanFilename(R->CharacterPath),
+				*Aim.Target.FeetCm.ToString(), TheatreFight::GStartCorrectionMaxCm);
+			return false;
+		}
+		if (Aim.MarkOffCm > TheatreFight::GPairMarkStaleCm)
+		{
+			R->Warnings.AddUnique(FString::Printf(TEXT("PAIR_MARK_STALE: the takedown mark %s is %.1f cm from where %s's recorded takedown needs it - the clip start corrects it; Re-place to remove the correction"),
+				*Aim.MarkName, Aim.MarkOffCm, *Aim.LeaderName));
+		}
+		UE_LOG(LogTheatreGenAnimBake, Log, TEXT("  PAIR AIM %s/%s: attacker of %s's takedown | victim clip_start_seconds %.6f (%s), pose %s yaw %.3fdeg -> target feet %s yaw %.3fdeg | stored mark %.2f cm from it"),
+			*Aim.MarkName, *Aim.BeatName, *Aim.LeaderName, Aim.LeaderClipStartSeconds, *Aim.Source, *Aim.LeaderPose.FeetCm.ToString(), Aim.LeaderPose.YawDeg,
+			*Aim.Target.FeetCm.ToString(), Aim.Target.YawDeg, Aim.MarkOffCm);
 	}
 
 	// ---- STAGE, binding, calibration, start placement: the same calls and checks as StartBake.
@@ -2487,6 +3133,9 @@ bool UTheatreGenAnimBaker::StartRouteBake(const FString& TakePath, const FTheatr
 	// Doc 84: the ONE clip resolver the preview uses too (TheatreBeatClips) - a look-around is timed from, and plays, the clip it chooses
 	// (the beat's variant, else the first of its kind in Content/Direction/beat_clips.json). sitOn / standUp are still refused below.
 	TimingOptions.ResolveAnimClip = &TheatreBeatClips::ResolveBeatClip;
+	// Doc 95 C4a: the ONE pair resolver the preview uses too (TheatreFightPairs: the beat_clips.json "pairs" catalogue + the PSIA). Only a
+	// `paired` beat ever calls it, so every take without one plans exactly as before.
+	TimingOptions.ResolvePairClip = &TheatreFightPairs::ResolvePairBeatClip;
 
 	TArray<TheatreGenAnimSolver::FMarkInput> BaseSolverMarks;
 	for (int32 I = 0; I < MarkValues.Num(); ++I)
@@ -2538,6 +3187,18 @@ bool UTheatreGenAnimBaker::StartRouteBake(const FString& TakePath, const FTheatr
 	// Doc 91 step 5b: a jump's flight is a whole number of THIS bake's fixed steps (1 / (fps x GSubsteps)), so the arc the bake flies
 	// is the one the plan timed.
 	SolveRequest.StepSeconds = 1.0 / (R->Fps * GSubsteps);
+	// Doc 95 "As built (arrive facing + proposal victim)" (lead 2026-10-25 on the attacker's 0.85 s turn in place before its punch: "we should
+	// theoretically be able to blend to the correct pose faster than stand about a bit and then punch"): the attacker walks into its contact
+	// mark through an implicit approach point behind it on the yaw the victim's RECORDING derives (written into the beat by
+	// AimAttackerFromRecording above), so it arrives facing the victim. The preview's rule (TheatreFightPairs::MakeContactApproach). Every
+	// take without an attacker beat adds nothing: its solves are the ones it always had (GenAnim never reaches this function).
+	TheatreGenAnimSolveWorld::FLegApproach ContactApproach;
+	FString ContactApproachWhyNot;
+	const bool bContactApproach = Aim.bSet && !R->bStandingTake && TheatreFightPairs::MakeContactApproach(TimingMarks, BaseSolverMarks, ContactApproach, ContactApproachWhyNot);
+	if (bContactApproach)
+	{
+		SolveRequest.Approaches.Add(ContactApproach);
+	}
 	SolveRequest.MapSolvedPath = [&A, &SolveShapeError](const TheatreGenAnimSolveWorld::FWorldSolveOutput& Solve, TheatreRouteTiming::FSolvedPath& OutPath, FString& OutMapError) -> bool
 	{
 		// The bake's mapping (every START / STOP / GOAL one sharp driven vertex; actions only on marks), run on run 0's FSimRun so the
@@ -2570,7 +3231,42 @@ bool UTheatreGenAnimBaker::StartRouteBake(const FString& TakePath, const FTheatr
 		}
 	}
 	TheatreRouteTraversal::FRouteSolveResult Route;
-	TheatreRouteTraversal::SolveRouteTake(SolveRequest, Route);
+	if (R->bStandingTake)
+	{
+		// Doc 95: the standing victim (one mark, START ending in its takedown). Nothing moves, so there is no navmesh and no solve: the plan
+		// alone, START arriving at 0 and leaving after its beats - the preview's synthesis (TheatreRouteSolvePreview, bStandingPair), plus the
+		// driven-point arrays the sim reads (one driven point, START's, no action: START's queue is played by its play steps).
+		Route.bOk = true;
+		Route.Solve.bOk = true;
+		Route.TwoPass.Plan = TheatreRouteTiming::PlanTake(TimingMarks, TimingOptions);
+		Route.TwoPass.ArrivalYawDeg = { TimingMarks[0].ArrivalYawDeg };
+		Route.TwoPass.NumSolves = 0;
+		Route.MarkDecisions.Init(TEXT("none"), 1);
+		Route.StraightLegInto.Init(false, 1);
+		Route.Solve.MarkWaypointIndex = { 0 };
+		TheatreGenAnimSolver::FSolveResult& Standing = Route.Solve.Solved;
+		Standing.bOk = true;
+		TheatreGenAnimSolver::FMarkResult Start;
+		Start.Kind = TheatreGenAnimSolver::EMarkKind::Start;
+		Start.LocationUE = BaseSolverMarks[0].LocationUE;
+		Start.HoldSeconds = Route.TwoPass.Plan.Marks[0].SolverHoldSeconds;
+		Start.TurnDeltaDeg = Route.TwoPass.Plan.Marks[0].NetTurnDeg;
+		Start.TurnDurationSec = R->TurnRateDegS > 0.0 ? FMath::Abs(Start.TurnDeltaDeg) / R->TurnRateDegS : 0.0;
+		Start.ArrivalTimeSec = 0.0;
+		Start.DepartureTimeSec = Start.HoldSeconds;
+		Standing.Marks.Add(Start);
+		Standing.Legs.SetNum(1); // index 0 is the placeholder (Legs[i] is the leg INTO mark i)
+		Standing.DrivenPoints.Add(Start.LocationUE);
+		Standing.DrivenActions.Add(FTheatreNavAction());
+		Standing.DrivenSourceIndex.Add(0);
+		Standing.DrivenLegSpeedCmS.Add(0.0f);
+		Standing.DrivenLegGaitIndex.Add(static_cast<uint8>(0));
+		UE_LOG(LogTheatreGenAnimBake, Log, TEXT("  standing take (doc 95): one mark, START ending in its takedown - no navmesh, no solve; START's beats are the take."));
+	}
+	else
+	{
+		TheatreRouteTraversal::SolveRouteTake(SolveRequest, Route);
+	}
 	for (const TheatreRouteTraversal::FTakeTraversal& Item : Route.Traversals.Items)
 	{
 		UE_LOG(LogTheatreGenAnimBake, Log, TEXT("  traversal: %s"), *TheatreRouteTraversal::DescribeItem(Item));
@@ -2588,6 +3284,173 @@ bool UTheatreGenAnimBaker::StartRouteBake(const FString& TakePath, const FTheatr
 			UE_LOG(LogTheatreGenAnimBake, Error, TEXT("  solver: %s"), *W);
 		}
 		return false;
+	}
+	// ---- Doc 95 "As built (no wait at contact)" (lead 2026-10-25 on the sh003 takedown: the attacker standing before its punch is
+	// "definitely not acceptable"): the attacker against the victim's RECORDED clip start - late refuses; early slows the last leg (never
+	// below a walk, lead Q2), stands the rest BEFORE it leaves its previous stop (its elastic idle first), and keeps a small early margin the
+	// arrival control (SimStep, TheatreFight::PlanArrivalTrim) walks off - ONE extra solve. The preview's rule (TheatreRouteSolvePreview
+	// PreviewPairApproach), the same pure functions (TheatreFightPairs::MakeApproachInput, TheatreFight::PlanApproach). A take also re-timed
+	// by an "Arrive with" gets neither re-plan (the re-time owns its legs; the preview's rule): its slack is the trim's, then a stand at
+	// contact. A take with no attacker beat never enters it.
+	if (Aim.bSet && !R->bStandingTake)
+	{
+		const int32 I = Aim.MarkIndex;
+		const TheatreRouteTiming::FTakePlan& PairPlan = Route.TwoPass.Plan;
+		const int32 B = PairPlan.Marks.IsValidIndex(I) ? PairPlan.Marks[I].Beats.IndexOfByPredicate([&Aim](const TheatreRouteTiming::FBeatPlan& X) { return X.Name == Aim.BeatName; }) : INDEX_NONE;
+		const TheatreGenAnimSolver::FSolveResult& PairSolved = Route.Solve.Solved;
+		if (B == INDEX_NONE || !PairPlan.Marks[I].Beats[B].OffsetSeconds.IsSet() || !PairSolved.Marks.IsValidIndex(I) || !PairSolved.Legs.IsValidIndex(I))
+		{
+			OutError = FString::Printf(TEXT("takedown %s/%s: the attacker's beat is not timed (%s) - nothing simulated."), *Aim.MarkName, *Aim.BeatName,
+				B != INDEX_NONE ? *PairPlan.Marks[I].Beats[B].Reason : TEXT("no such beat in the plan"));
+			return false;
+		}
+		const TheatreRouteTiming::FBeatPlan BP = PairPlan.Marks[I].Beats[B]; // a copy: Route is replaced below
+		TArray<int32> SyncedMarks;
+		for (const TheatreRouteSyncPreview::FMarkSync& S : MarkSyncs)
+		{
+			SyncedMarks.Add(S.MarkIndex);
+		}
+		const TheatreFight::FDepartureStop Departure = TheatreFight::FindDepartureStop(
+			TheatreFightPairs::DepartureMarksFromPlan(PairPlan, SolveRequest.TimingMarks, SyncedMarks), I, SolveRequest.Leg1StartSpeedCmS > 0.0);
+		TheatreFight::FApproachInput In = TheatreFightPairs::MakeApproachInput(PairSolved, Route.Solve.Params.Gaits, BaseSolverMarks, I, BP,
+			Aim.LeaderClipStartSeconds, Departure);
+		if (MarkSyncs.Num() > 0)
+		{
+			In.NoReplanReason = TEXT("the attacker's take is also re-timed by an \"Arrive with\", which owns its legs");
+		}
+		TheatreFight::FApproachPlan Approach = TheatreFight::PlanApproach(In);
+		const FString Me = FPaths::GetCleanFilename(R->CharacterPath);
+		if (Approach.bLate)
+		{
+			OutError = FString::Printf(TEXT("takedown %s/%s: %s gets there %.2f s after %s's takedown starts (ready %.3f s, %s's recorded clip start %.3f s). Give %s %.2f s more before it, or shorten %s's route. Nothing simulated."),
+				*Aim.MarkName, *Aim.BeatName, *Me, Approach.LateSec, *Aim.LeaderName, In.ArriveSec + In.TurnSec, *Aim.LeaderName, Aim.LeaderClipStartSeconds,
+				*Aim.LeaderName, Approach.LateSec, *Me);
+			return false;
+		}
+		FString ReplanNote;
+		if (Approach.bSlowed || Approach.DepartureDelaySec > 0.0)
+		{
+			TheatreRouteTraversal::FRouteSolveRequest Replanned = SolveRequest;
+			if (Approach.bSlowed)
+			{
+				Replanned.SolverMarks[I].TravelSeconds = Approach.TravelSec;
+			}
+			TheatreFightPairs::ApplyDepartureDelay(Approach, Replanned.TimingMarks);
+			TheatreRouteTraversal::FRouteSolveResult ReplannedRoute;
+			TheatreRouteTraversal::SolveRouteTake(Replanned, ReplannedRoute);
+			if (ReplannedRoute.bOk)
+			{
+				Route = MoveTemp(ReplannedRoute);
+				SolveRequest = MoveTemp(Replanned);
+				if (Approach.bSlowed)
+				{
+					BaseSolverMarks[I].TravelSeconds = Approach.TravelSec; // the fed marks below start from these
+				}
+				TimingMarks = SolveRequest.TimingMarks; // the departure delay rides in the timing marks from here on
+				ReplanNote = Approach.bSlowed ? FString::Printf(TEXT("last leg slowed %.3fs -> %.3fs"), In.NaturalTravelSec, Approach.TravelSec) : FString();
+			}
+			else
+			{
+				// At its own pace: the same rule with the re-plan refused, so the slack is the trim's, then a stand at contact.
+				In.NoReplanReason = FString::Printf(TEXT("the slower / later plan could not be solved (%s: %s)"), *ReplannedRoute.FailedStage, *ReplannedRoute.Message);
+				Approach = TheatreFight::PlanApproach(In);
+				ReplanNote = In.NoReplanReason;
+			}
+		}
+		Aim.PlannedWaitSeconds = Approach.WaitSec;
+		Aim.DepartureDelaySeconds = Approach.DepartureDelaySec;
+		Aim.DepartureMarkIndex = Approach.DepartureMarkIndex;
+		Aim.bDepartureElastic = Approach.bDepartureElastic;
+		Aim.PlannedTrimSeconds = Approach.TrimSec;
+		Aim.DepartureStopIndex = In.NoReplanReason.IsEmpty() ? Departure.MarkIndex : INDEX_NONE;
+		UE_LOG(LogTheatreGenAnimBake, Log, TEXT("  PAIR APPROACH %s/%s: arrive %.3fs + turn %.3fs = ready %.3fs | victim clip start %.3fs | leg: %s | departure: %s | trim %.3fs of %.3fs (walked off by the arrival control) | stand at contact %.3fs%s"),
+			*Aim.MarkName, *Aim.BeatName, In.ArriveSec, In.TurnSec, In.ArriveSec + In.TurnSec, Aim.LeaderClipStartSeconds,
+			!ReplanNote.IsEmpty() && Approach.bSlowed ? *ReplanNote : (Approach.NoSlowReason.IsEmpty() ? TEXT("own pace") : *Approach.NoSlowReason),
+			Approach.DepartureDelaySec > 0.0 ? *TheatreFightPairs::DescribeDeparture(Approach) : (Approach.NoDepartureReason.IsEmpty() ? TEXT("none needed") : *Approach.NoDepartureReason),
+			Approach.TrimSec, Approach.TrimCapacitySec, Approach.WaitSec,
+			Approach.bContactWait ? TEXT(" - LAST RESORT: the attacker stands at its contact mark (amber)") : TEXT(""));
+		if (Approach.bContactWait)
+		{
+			R->Warnings.AddUnique(FString::Printf(TEXT("%s stands %.2f s on %s before the takedown (%s): give %s less before the takedown, or start %s farther away"),
+				*Me, Approach.WaitSec, *Aim.MarkName, *Approach.NoDepartureReason, *Aim.LeaderName, *Me));
+		}
+		// Doc 95 (arrive facing): what the walk-in did, on the FINAL route (the re-plan keeps the same approach point), and the turn it left.
+		const TheatreRouteTiming::FTakePlan& FacingPlan = Route.TwoPass.Plan;
+		const int32 FacingBeat = FacingPlan.Marks.IsValidIndex(I) ? FacingPlan.Marks[I].Beats.IndexOfByPredicate([&Aim](const TheatreRouteTiming::FBeatPlan& X) { return X.Name == Aim.BeatName; }) : INDEX_NONE;
+		const double LeftTurnDeg = FacingBeat != INDEX_NONE ? FacingPlan.Marks[I].Beats[FacingBeat].PairTurnDeg : 0.0;
+		const FString ApproachWords = bContactApproach
+			? TheatreFightPairs::DescribeContactApproach(ContactApproach, Route.Solve.Approaches, BaseSolverMarks.IsValidIndex(I) ? BaseSolverMarks[I].LocationUE : FVector::ZeroVector)
+			: FString::Printf(TEXT("none (%s)"), ContactApproachWhyNot.IsEmpty() ? TEXT("no derived facing") : *ContactApproachWhyNot);
+		UE_LOG(LogTheatreGenAnimBake, Log, TEXT("  PAIR APPROACH POINT %s/%s: %s | turn left on the mark %+.1f deg (%.3fs)%s"),
+			*Aim.MarkName, *Aim.BeatName, *ApproachWords, LeftTurnDeg, FacingBeat != INDEX_NONE ? FacingPlan.Marks[I].Beats[FacingBeat].PairTurnSeconds : 0.0,
+			FMath::Abs(LeftTurnDeg) >= TheatreFight::GArrivalTurnWarnDeg ? TEXT(" - OVER the turn limit (amber)") : TEXT(""));
+		if (FMath::Abs(LeftTurnDeg) >= TheatreFight::GArrivalTurnWarnDeg)
+		{
+			R->Warnings.AddUnique(FString::Printf(TEXT("%s turns %.0f deg on %s before the takedown (approach point: %s)"),
+				*Me, FMath::Abs(LeftTurnDeg), *Aim.MarkName, *ApproachWords));
+		}
+	}
+
+	// ---- Doc 94 S6: "Arrive with" - the SAME re-time the solve preview runs (TheatreRouteSyncPlanner::Retime: the pure search on the plain
+	// solve, ONE verify on this planner with the in-memory travel / gait / elastic slack, ONE correction if a clip switched), aimed at the
+	// leader's recorded arrival + the offset. Nothing is written: the overrides live in FedSolverMarks / the final plan only. An unsynced
+	// take never enters this block, so FedSolverMarks == BaseSolverMarks and everything below is the pre-S6 bake byte for byte.
+	TArray<TheatreGenAnimSolver::FMarkInput> FedSolverMarks = BaseSolverMarks;
+	TArray<FString> SyncLines;
+	if (MarkSyncs.Num() > 0)
+	{
+		TheatreRouteSync::FSyncOptions SyncOptions;
+		SyncOptions.Fps = R->Fps;
+		TheatreRouteSyncPlanner::FRetimed Retimed;
+		TheatreRouteSyncPlanner::Retime(SolveRequest, Route, MarkSyncs, SyncOptions, Retimed);
+		SyncLines.Add(TheatreRouteSyncPreview::DescribeCost(Retimed.Sync, TheatreRouteSyncPreview::FLeaderStats(), Retimed.RetimeMs));
+		TArray<FString> SyncWarnings;
+		FString SyncRefusal;
+		if (!TheatreRouteSyncPreview::BakeVerdict(Retimed.Sync, SyncWarnings, SyncRefusal))
+		{
+			// The preview shows these as refused (no re-time); a bake does not ship a take that ignores its arrive-with.
+			OutError = FString::Printf(TEXT("arrive with: %s - nothing simulated."), *SyncRefusal);
+			return false;
+		}
+		if (!Route.bOk)
+		{
+			OutError = FString::Printf(TEXT("arrive with: the re-timed solve failed (%s): %s"), *Route.FailedStage, *Route.Message);
+			return false;
+		}
+		for (const FString& W : SyncWarnings)
+		{
+			R->Warnings.AddUnique(W); // amber (the gaits cannot make it): baked, said on the record
+		}
+		FedSolverMarks = Retimed.FedSolverMarks;
+		for (const TheatreRouteSyncPreview::FMarkOutcome& O : Retimed.Sync.Marks)
+		{
+			if (!O.TargetSeconds.IsSet() || !O.Sync.LeaderArriveSeconds.IsSet())
+			{
+				continue; // BakeVerdict refused every such mark above; belt and braces
+			}
+			FTheatreGenAnimBakeRun::FRouteSyncBake Row;
+			Row.MarkIndex = O.Sync.MarkIndex;
+			Row.MarkName = O.Sync.MarkName;
+			Row.LeaderCharacter = O.Sync.LeaderCharacter;
+			Row.LeaderMark = O.Sync.LeaderMark;
+			Row.LeaderArriveSeconds = O.Sync.LeaderArriveSeconds.GetValue();
+			Row.TargetSeconds = O.TargetSeconds.GetValue();
+			R->RouteSyncs.Add(Row);
+			// The check script's grep key ("  SYNC <mark>: ..."): the plan's arrival against the target, before the sim.
+			// ("recorded" / "simulated": the 6.3 Play batch's kept leader - the word is the basis, so a recorded leader's line is unchanged.)
+			SyncLines.Add(FString::Printf(TEXT("SYNC %s: arrive with %s's %s (%s %.3fs, offset %+.3fs) -> target %.3fs | own pace %.3fs -> planned %.3fs | %s%s | %s"),
+				*Row.MarkName, *Row.LeaderCharacter, *Row.LeaderMark, O.Sync.Basis.IsEmpty() ? TEXT("recorded") : *O.Sync.Basis, Row.LeaderArriveSeconds,
+				O.Sync.OffsetSeconds, Row.TargetSeconds,
+				O.OwnPaceArriveSeconds.Get(-1.0), O.ArriveSeconds.Get(-1.0), TheatreRouteSyncPreview::LexToString(O.Status),
+				O.ElasticWaitSeconds > 0.0 ? *FString::Printf(TEXT(", waits %.2fs in an elastic beat"), O.ElasticWaitSeconds) : TEXT(""), *O.Message));
+		}
+		if (Retimed.Sync.ReportedCall > 0)
+		{
+			for (const TheatreRouteTraversal::FTakeTraversal& Item : Route.Traversals.Items)
+			{
+				UE_LOG(LogTheatreGenAnimBake, Log, TEXT("  traversal (re-timed take): %s"), *TheatreRouteTraversal::DescribeItem(Item));
+			}
+		}
 	}
 	const TheatreRouteTiming::FTwoPassResult& TwoPass = Route.TwoPass;
 	if (!TwoPass.bHeadingsStable)
@@ -2613,14 +3476,20 @@ bool UTheatreGenAnimBaker::StartRouteBake(const FString& TakePath, const FTheatr
 	}
 	// The run-0 FSimRun holds the FINAL solve (the mapping above ran on every pass; the last one is the plan's).
 	A.Solve = Route.Solve;
-	if (!IndexDrivenMarks(A, OutError))
+	if (R->bStandingTake)
+	{
+		// Doc 95: one driven point, START's (IndexDrivenMarks needs two: a route to walk).
+		A.MarkDrivenIndex = { 0 };
+		A.DrivenMark = { 0 };
+	}
+	else if (!IndexDrivenMarks(A, OutError))
 	{
 		return false;
 	}
 	R->RoutePlan = TwoPass.Plan;
 	R->RouteArrivalYawDeg = TwoPass.ArrivalYawDeg;
 	// What the final solve was fed (TwoPass.Plan is "the one the LAST solve was fed with"): the determinism re-run re-solves exactly this.
-	TArray<TheatreGenAnimSolver::FMarkInput> LastFed = BaseSolverMarks;
+	TArray<TheatreGenAnimSolver::FMarkInput> LastFed = FedSolverMarks; // doc 94 S6: the re-timed travel / gait (== BaseSolverMarks unsynced)
 	for (int32 I = 0; I < LastFed.Num(); ++I)
 	{
 		LastFed[I].HoldSeconds = TwoPass.Plan.Marks[I].SolverHoldSeconds;
@@ -2632,6 +3501,7 @@ bool UTheatreGenAnimBaker::StartRouteBake(const FString& TakePath, const FTheatr
 	// the determinism re-run must repeat. Empty for a take with no traversal: the re-run keeps its pre-X5 call.
 	R->RouteExtraAnchors = Route.Nav.ExtraAnchorsUE;
 	R->RouteStraightLegInto = Route.StraightLegInto;
+	R->RouteApproaches = SolveRequest.Approaches; // doc 95 (arrive facing): empty unless a takedown attacker
 	for (const TheatreRouteTraversal::FTakeTraversal& Item : Route.Traversals.Items)
 	{
 		R->RouteTraversalLegs.Add(Item.Leg);
@@ -2665,6 +3535,161 @@ bool UTheatreGenAnimBaker::StartRouteBake(const FString& TakePath, const FTheatr
 		{
 			FMarkQueueEntry Entry;
 			Entry.Step = Step;
+			// Doc 95 C4a / C4b: a paired beat's steps share ONE FRoutePairPlay - the victim's [PairedMontage]; the attacker's [Turn?, PinnedHold,
+			// PairedMontage] (the Turn steps are plain turns onto the yaw the RECORDING derives; the pinned hold and the clip carry the pair).
+			const bool bPairStep = Step.Kind == TheatreRouteTiming::EPlayStep::PairedMontage || Step.Kind == TheatreRouteTiming::EPlayStep::PinnedHold;
+			const int32 ExistingPair = bPairStep ? R->PairPlays.IndexOfByPredicate([I, &Step](const FTheatreGenAnimBakeRun::FRoutePairPlay& P)
+				{ return P.MarkIndex == I && P.BeatIndex == Step.BeatIndex; }) : INDEX_NONE;
+			if (ExistingPair != INDEX_NONE)
+			{
+				Entry.PairIndex = ExistingPair;
+			}
+			else if (bPairStep)
+			{
+				const bool bAttacker = Step.PairRole == TEXT("attacker");
+				if ((Step.PairRole != TEXT("victim") && !bAttacker) || (bAttacker && (!Aim.bSet || Aim.MarkIndex != I || Aim.BeatName != Step.BeatName)))
+				{
+					OutError = FString::Printf(TEXT("internal: mark %s beat %s (%s): a %s takedown step with no aim from the victim's recording (role '%s')."),
+						*Plan.Name, *Step.BeatName, *Step.BeatKind, *Step.PairRole, *Step.PairRole);
+					return false;
+				}
+				// v1 (lead Q3 "Standing takedowns, last beat"; theatre_py PAIR_NOT_LAST): nothing plays after the takedown - the hand-back has
+				// no walk-on. Refused here too: a later beat would start from wherever the clip left the root with no plan for it.
+				// Doc 95 "As built (beats after a get-up)": a victim set to get up may be followed by turn / idle / look around on its mark
+				// (Plan.AfterGetUpFrom - set only for a victim's getsUp takedown; they play once the get-up ends, PrepareAfterGetUp).
+				const int32 BeatIndex = Step.BeatIndex;
+				const int32 LastPlayedBeat = Plan.AfterGetUpFrom != INDEX_NONE ? Plan.AfterGetUpFrom - 1 : Plan.Beats.Num() - 1;
+				if (I != MarkValues.Num() - 1 || BeatIndex != LastPlayedBeat || R->PairPlays.Num() > 0)
+				{
+					OutError = FString::Printf(TEXT("mark %s beat %s (%s): a takedown must be the last beat of the last mark, one per take - nothing plays after it yet (lead: \"Standing takedowns, last beat\")."),
+						*Plan.Name, *Step.BeatName, *Step.BeatKind);
+					return false;
+				}
+				// The catalogue entry + its facts, by the very resolver that timed the beat; checked against the plan so the clip the record
+				// names, the clip that plays and the clip the preview timed cannot drift apart.
+				FTheatreGenAnimBakeRun::FRoutePairPlay Pair;
+				Pair.MarkIndex = I;
+				Pair.BeatIndex = BeatIndex;
+				Pair.BeatName = Step.BeatName;
+				Pair.Role = Step.PairRole;
+				FString PairError;
+				if (!TimingMarks[I].Beats.IsValidIndex(BeatIndex) || !TheatreFightPairs::ResolvePairForBeat(TimingMarks[I].Beats[BeatIndex], Pair.Facts, PairError))
+				{
+					OutError = FString::Printf(TEXT("mark %s beat %s (%s): the takedown cannot be read now: %s"), *Plan.Name, *Step.BeatName, *Step.BeatKind, *PairError);
+					return false;
+				}
+				if (bAttacker)
+				{
+					// Doc 95 C4b: what the attacker aims at - the victim's RECORDED clip start (its step: the pin) and pose, and the target pose
+					// derived from it (the StartRouteBake AIM block, same facts' offset).
+					Pair.LeaderClipStartSeconds = Aim.LeaderClipStartSeconds;
+					Pair.LeaderPlayStep = TheatreFight::SecondsToStep(Aim.LeaderClipStartSeconds, 1.0 / (R->Fps * GSubsteps));
+					Pair.LeaderPose = Aim.LeaderPose;
+					Pair.Target = Aim.Target;
+					Pair.LeaderName = Aim.LeaderName;
+					Pair.LeaderSource = Aim.Source;
+					Pair.PlannedWaitSeconds = Aim.PlannedWaitSeconds;
+					// Doc 95 "As built (no wait at contact)": the arrival control's targets and the run-time departure check, from the FINAL
+					// plan (after the re-plan): ready GArrivalTargetMarginSteps before the victim's play step, arrived the beat's offset + turn
+					// before that; the trim only on a walked last leg (TheatreFight::PlanApproach's rule).
+					const double PairDt = 1.0 / (R->Fps * GSubsteps);
+					const TheatreRouteTiming::FBeatPlan& AttackBeat = Plan.Beats[BeatIndex];
+					Pair.PlannedTurnSeconds = AttackBeat.PairTurnSeconds;
+					Pair.TargetReadyStep = Pair.LeaderPlayStep - TheatreFight::GArrivalTargetMarginSteps;
+					Pair.TargetArriveStep = Pair.TargetReadyStep - FMath::RoundToInt((AttackBeat.OffsetSeconds.Get(0.0) + AttackBeat.PairTurnSeconds) / PairDt);
+					Pair.PlannedArriveSeconds = Solved.Marks.IsValidIndex(I) ? Solved.Marks[I].ArrivalTimeSec : 0.0;
+					Pair.DepartureStopIndex = Aim.DepartureStopIndex;
+					Pair.PlannedDepartureDelaySeconds = Aim.DepartureDelaySeconds;
+					Pair.bDepartureElastic = Aim.bDepartureElastic;
+					Pair.PlannedTrimSeconds = Aim.PlannedTrimSeconds;
+					if (Solved.Marks.IsValidIndex(Pair.DepartureStopIndex))
+					{
+						Pair.PlannedLeaveSeconds = Solved.Marks[Pair.DepartureStopIndex].DepartureTimeSec;
+						Pair.PlannedReadyAfterLeaveSeconds = Pair.PlannedArriveSeconds + AttackBeat.OffsetSeconds.Get(0.0) + AttackBeat.PairTurnSeconds - Pair.PlannedLeaveSeconds;
+					}
+					const TheatreGenAnimSolver::FGaitTable& PairGaits = Route.Solve.Params.Gaits;
+					Pair.TrimFloorCmS = TheatreFight::GArrivalTrimFloorFrac * PairGaits.Rows[0].NominalCruiseCmS;
+					if (Solved.Legs.IsValidIndex(I) && Solved.Legs[I].GaitIndex == 0 && R->SolverMarks.IsValidIndex(I) && PairGaits.ParseGaitName(R->SolverMarks[I].GaitName) <= 0)
+					{
+						const TheatreGenAnimSolver::FLegResult& FinalLeg = Solved.Legs[I];
+						Pair.TrimCapacitySeconds = TheatreFight::ArrivalTrimCapacitySec(FinalLeg.RoundedLengthCm, FinalLeg.StartSpeedCmS, FinalLeg.TravelSecondsSolved, PairGaits.Rows[0]);
+					}
+				}
+				Pair.Clip = bAttacker ? Pair.Facts.AttackerClip : Pair.Facts.VictimClip;
+				UAnimMontage* RoleMontage = bAttacker ? Pair.Facts.AttackerMontage.Get() : Pair.Facts.VictimMontage.Get();
+				// (Against the BEAT's plan, not the step: the attacker's first pair step is its pinned hold, which carries no clip.)
+				const TheatreRouteTiming::FBeatPlan& PairBeatPlan = Plan.Beats[BeatIndex];
+				if (!RoleMontage || Pair.Clip.ObjectPath != PairBeatPlan.ClipPath || !FMath::IsNearlyEqual(Pair.Clip.PlaySeconds, PairBeatPlan.ClipSeconds.Get(-1.0), 1e-9)
+					|| Pair.Facts.Entry.Id != PairBeatPlan.PairClipId)
+				{
+					OutError = FString::Printf(TEXT("internal: mark %s beat %s: the plan timed %s (%s) at %.6f s but the playable clip is %s (%s) at %.6f s."),
+						*Plan.Name, *Step.BeatName, *PairBeatPlan.ClipPath, *PairBeatPlan.PairClipId, PairBeatPlan.ClipSeconds.Get(-1.0), *Pair.Clip.ObjectPath,
+						*Pair.Facts.Entry.Id, Pair.Clip.PlaySeconds);
+					return false;
+				}
+				TheatreRouteMontage::ReadMontageFacts(RoleMontage, Pair.Montage);
+				if (!Pair.Montage.bHasRootMotion || !Pair.Montage.Montage.IsValid())
+				{
+					OutError = FString::Printf(TEXT("mark %s beat %s: the takedown clip %s has no root motion - the paired bake plays root motion (doc 95 3.2); check the montage."),
+						*Plan.Name, *Step.BeatName, *Pair.Clip.ObjectPath);
+					return false;
+				}
+				if (!bAttacker && Pair.Facts.Entry.VictimEnds == TEXT("ragdoll"))
+				{
+					// Doc 95 C5 (lead Q1 "Build ragdoll"): the victim goes limp at its trigger and stays down to the end of the take. The
+					// trigger = the clip's own ragdoll notify (TheatreRouteMontage::ReadRagdollTrigger); MY fallback when it has none (the brief):
+					// the first hit, attacker-clip seconds / the attacker rate = real seconds, x the victim rate = victim montage time.
+					// (victimEnds anything else: the clip plays to its end and blends back to idle, the C4a ending.)
+					TheatreRouteMontage::FRagdollTriggerRead TriggerRead;
+					FString TriggerError;
+					if (TheatreRouteMontage::ReadRagdollTrigger(*RoleMontage, Pair.Ragdoll, TriggerRead, TriggerError))
+					{
+						Pair.RagdollFrom = TEXT("notify");
+					}
+					else if (Pair.Facts.HitsReal.Num() > 0)
+					{
+						Pair.Ragdoll = FTheatreRagdollTrigger();
+						Pair.Ragdoll.MontageName = RoleMontage->GetName();
+						Pair.Ragdoll.NotifyTimeSec = static_cast<float>(Pair.Facts.HitsReal[0].Seconds * FMath::Abs(Pair.Clip.RateScale));
+						Pair.RagdollFrom = FString::Printf(TEXT("first hit (no usable notify: %s)"), *TriggerError);
+					}
+					else
+					{
+						OutError = FString::Printf(TEXT("mark %s beat %s: the takedown %s ends the victim in a ragdoll, but its clip has no ragdoll trigger and the catalogue no hit (%s)."),
+							*Plan.Name, *Step.BeatName, *Pair.Facts.Entry.Id, *TriggerError);
+						return false;
+					}
+					Pair.bRagdoll = true;
+				}
+				if (!bAttacker)
+				{
+					// Doc 95 "As built (get-up)": the victim's pairAfter. getsUp on an entry that does not end in the ragdoll mirrors theatre_py's
+					// PAIR_AFTER_NOT_RAGDOLL (the take is not bakeable there); refused here too, never silently played as stays down.
+					const TheatreFightPairs::EVictimAfter After = TheatreFightPairs::DecideVictimAfter(Pair.Facts.Entry.VictimEnds, TimingMarks[I].Beats[BeatIndex].PairAfter);
+					if (After == TheatreFightPairs::EVictimAfter::NotRagdoll)
+					{
+						OutError = FString::Printf(TEXT("mark %s beat %s: the victim is set to get up, but the takedown %s ends with the victim '%s', not in a ragdoll - nothing to get up from (PAIR_AFTER_NOT_RAGDOLL). Set it back to stays down, or pick a takedown that ends in a ragdoll."),
+							*Plan.Name, *Step.BeatName, *Pair.Facts.Entry.Id, *Pair.Facts.Entry.VictimEnds);
+						return false;
+					}
+					Pair.bGetsUp = After == TheatreFightPairs::EVictimAfter::GetsUp && Pair.bRagdoll;
+					if (Plan.AfterGetUpFrom != INDEX_NONE)
+					{
+						// (the plan sets AfterGetUpFrom only after a getsUp victim beat, and getsUp without a ragdoll ending is refused above)
+						if (!Pair.bGetsUp)
+						{
+							OutError = FString::Printf(TEXT("mark %s beat %s: beats follow the takedown, but the victim does not get up - nothing plays after a takedown it stays down from (PAIR_NOT_LAST)."),
+								*Plan.Name, *Step.BeatName);
+							return false;
+						}
+						if (!PrepareAfterGetUp(*R, Plan, TimingMarks[I], TimingOptions, Pair, OutError))
+						{
+							return false;
+						}
+					}
+				}
+				Entry.PairIndex = R->PairPlays.Add(MoveTemp(Pair));
+			}
 			if (Step.Kind == TheatreRouteTiming::EPlayStep::Montage)
 			{
 				// The montage that PLAYS, made by the very function whose facts timed the beat; checked against the plan so the clip the
@@ -2749,8 +3774,15 @@ bool UTheatreGenAnimBaker::StartRouteBake(const FString& TakePath, const FTheatr
 			const int32 M = P.Item.Event.MarkIndex;
 			Decisions.Add(FString::Printf(TEXT("%s=%s"), R->RoutePlan.Marks.IsValidIndex(M) ? *R->RoutePlan.Marks[M].Name : *FString::FromInt(M), *P.Decision));
 		}
-		R->Fingerprint = TheatreGenAnim::ComputeRouteSolverFingerprintWithTraversals(/*bWithBeatClipList=*/R->OverlayMontages.Num() > 0,
-			/*bWithTraversalClips=*/R->Traversals.Num() > 0, Decisions);
+		// Doc 94 6.2: a take that baked an "Arrive with" mark also carries ";sync=<GRouteSyncCodeVersion>" (a CODE key); an unsynced take
+		// keeps its exact string.
+		// Doc 95 C4a: a take that plays a paired clip also carries ";pair=<GRoutePairCodeVersion>;pairs=<catalogue md5>" (pair a CODE key);
+		// every other take keeps its exact string. Order = the take projection's (TheatreRouteTake.cpp): sync part, then pairs part.
+		// Doc 95 "As built (get-up)": a victim set to get up also carries ";getup=<GRouteGetUpCodeVersion>" (a CODE key), LAST; a stays-down
+		// victim, its attacker and every other take keep their exact string (no route-pair bump: the stays-down bake is unchanged).
+		R->Fingerprint = TheatreGenAnim::WithRouteGetUpPart(TheatreGenAnim::WithRoutePairsPart(TheatreGenAnim::WithRouteSyncPart(TheatreGenAnim::ComputeRouteSolverFingerprintWithTraversals(/*bWithBeatClipList=*/R->OverlayMontages.Num() > 0,
+			/*bWithTraversalClips=*/R->Traversals.Num() > 0, Decisions), /*bSynced=*/R->RouteSyncs.Num() > 0), /*bPaired=*/R->PairPlays.Num() > 0),
+			/*bGetsUp=*/R->PairPlays.ContainsByPredicate([](const FTheatreGenAnimBakeRun::FRoutePairPlay& P) { return P.bGetsUp; }));
 	}
 	{
 		FString IgnoreWarning;
@@ -2833,7 +3865,7 @@ bool UTheatreGenAnimBaker::StartRouteBake(const FString& TakePath, const FTheatr
 	{
 		const TheatreGenAnimSolver::FLegResult& Leg = Solved.Legs[I];
 		UE_LOG(LogTheatreGenAnimBake, Log, TEXT("  leg %d->%d: %s%s cruise %.0f cm/s%s, %.0fcm, travel %.3fs%s"),
-			Leg.FromMarkIndex, Leg.ToMarkIndex, GaitName(Leg.GaitIndex), Leg.bGaitWasAuto ? TEXT(" (auto)") : TEXT(" (explicit)"),
+			Leg.FromMarkIndex, Leg.ToMarkIndex, GaitName(Leg.GaitIndex), Leg.bGaitCarried ? TEXT(" (auto, carried)") : Leg.bGaitWasAuto ? TEXT(" (auto)") : TEXT(" (explicit)"),
 			Leg.CruiseCmS, Leg.bOutsideGaitBand ? TEXT(" OUTSIDE ITS BAND (D20)") : TEXT(""), Leg.RoundedLengthCm, Leg.TravelSecondsSolved,
 			Leg.bAuthoredTravel ? TEXT(" (authored)") : TEXT(" (natural)"));
 	}
@@ -2871,11 +3903,16 @@ bool UTheatreGenAnimBaker::StartRouteBake(const FString& TakePath, const FTheatr
 		{
 			// Doc 91 step 5b: the jump's plan (no clip, no obstacle).
 			const TheatreRouteJump::FJumpLegResult& J = P.Item.Resolved.Jump;
-			UE_LOG(LogTheatreGenAnimBake, Log, TEXT("  TRAVERSAL %s: source %s, %s (gap %.0fcm, drop %.0fcm) | planned take-off %.3fs at %s (driven point %d), touchdown %.3fs at %s (driven point %d) | %d steps (%.3fs), apex %.1fcm, approach %.0f cm/s, launch %.0f cm/s (%s, needed %.0f, %.0fcm past the planned landing) | decision %s"),
+			// Route-baker/10: a run-up jump also says where its speed-up starts, at what gait, and the take-off speed it is planned to reach.
+			UE_LOG(LogTheatreGenAnimBake, Log, TEXT("  TRAVERSAL %s: source %s, %s (gap %.0fcm, drop %.0fcm) | planned take-off %.3fs at %s (driven point %d), touchdown %.3fs at %s (driven point %d) | %d steps (%.3fs), apex %.1fcm, approach %.0f cm/s%s, launch %.0f cm/s (%s, needed %.0f, %.0fcm past the planned landing) | decision %s"),
 				R->RoutePlan.Marks.IsValidIndex(M) ? *R->RoutePlan.Marks[M].Name : TEXT("?"), TheatreRouteTraversal::LexToString(P.Item.Event.Source),
 				TheatreRouteJump::JumpClassName(J), J.GapCm, J.DropCm, P.Piece.TakeOffTimeSec, *J.TakeOff.ToCompactString(), P.Piece.TakeOffDrivenIndex,
 				P.Piece.LandingTimeSec, *J.Landing.ToCompactString(), P.Piece.LandingDrivenIndex, J.Plan.Steps, J.Plan.Arc.FlightSeconds, J.ApexCm,
-				P.Item.Resolved.EntrySpeedCmS, J.LaunchSpeedCmS, TheatreRouteJump::JumpFlightName(J.Flight), J.NeededSpeedCmS, J.CarriedPastCm, *P.Decision);
+				J.RunUpSpeedCmS > 0.0 ? J.ApproachSpeedCmS : P.Item.Resolved.EntrySpeedCmS,
+				J.RunUpSpeedCmS > 0.0 ? *FString::Printf(TEXT(", RUN-UP %.0fcm at %s from t=%.3fs (driven point %d) to %.0f cm/s%s"), J.RunUpLengthCm,
+					TheatreRouteTraversal::GaitNameOf(J.RunUpGaitIndex), P.Piece.RunUpStartTimeSec, P.Piece.RunUpStartDrivenIndex, J.RunUpSpeedCmS,
+					J.bRunUpFromLegStart ? TEXT(" (from the leg's start)") : TEXT("")) : TEXT(""),
+				J.LaunchSpeedCmS, TheatreRouteJump::JumpFlightName(J.Flight), J.NeededSpeedCmS, J.CarriedPastCm, *P.Decision);
 			continue;
 		}
 		UE_LOG(LogTheatreGenAnimBake, Log, TEXT("  TRAVERSAL %s: source %s, %s over %s, clip %s (%s) | planned take-off %.3fs (driven point %d), crossing %.3fs, landing %.3fs (driven point %d) | entry %.0f / exit %.0f cm/s | height %.1fcm | decision %s"),
@@ -2883,6 +3920,48 @@ bool UTheatreGenAnimBaker::StartRouteBake(const FString& TakePath, const FTheatr
 			TheatreRouteCrossing::TraversalClassName(P.Item.Resolved.Geometry.Class), *P.Item.Event.ObstaclePath, *P.Item.Resolved.Entry.ObjectPath,
 			*P.Item.Resolved.ClipHow, P.Piece.TakeOffTimeSec, P.Piece.TakeOffDrivenIndex, P.Piece.CrossingTimeSec, P.Piece.LandingTimeSec,
 			P.Piece.LandingDrivenIndex, P.Item.Resolved.EntrySpeedCmS, P.Item.Resolved.ExitSpeedCmS, P.Item.Resolved.Geometry.HeightCm, *P.Decision);
+	}
+	// Doc 95 C4a: one PAIR line per paired clip the bake plays - the grep key ("  PAIR <mark>/<beat>"): the catalogue entry, the clip, the
+	// planned clip start (the preview's), the facts' warnings.
+	for (const FTheatreGenAnimBakeRun::FRoutePairPlay& P : R->PairPlays)
+	{
+		const TheatreRouteTiming::FBeatPlan* BeatPlan = R->RoutePlan.Marks.IsValidIndex(P.MarkIndex) && R->RoutePlan.Marks[P.MarkIndex].Beats.IsValidIndex(P.BeatIndex)
+			? &R->RoutePlan.Marks[P.MarkIndex].Beats[P.BeatIndex] : nullptr;
+		const double PlannedStart = Solved.Marks.IsValidIndex(P.MarkIndex) && BeatPlan && BeatPlan->OffsetSeconds.IsSet()
+			? Solved.Marks[P.MarkIndex].ArrivalTimeSec + *BeatPlan->OffsetSeconds : -1.0;
+		UE_LOG(LogTheatreGenAnimBake, Log, TEXT("  PAIR %s/%s: %s of takedown %s '%s' (%s, from %s, %s) | clip %s plays %.3fs (length %.3f / rate %.3f), root motion, unwarped | first hit %.3fs after the clip start | victim ragdoll trigger %s%s | offset %s yaw %.1f (%s) | planned clip start %s"),
+			*R->Marks[P.MarkIndex].Name, *P.BeatName, *P.Role, *P.Facts.Entry.Id, *P.Facts.Entry.Label, *P.Facts.Entry.Strike, *P.Facts.Entry.Direction, *P.Facts.Entry.Entry,
+			*P.Clip.ObjectPath, P.Clip.PlaySeconds, P.Clip.LengthSeconds, P.Clip.RateScale, P.Facts.ContactRealSeconds,
+			P.Facts.RagdollTriggerRealSeconds >= 0.0 ? *FString::Printf(TEXT("%.3fs after the clip start"), P.Facts.RagdollTriggerRealSeconds) : TEXT("none"),
+			P.bRagdoll ? *FString::Printf(TEXT(" - RAGDOLL at clip pos %.4f (%s), %s"), P.Ragdoll.NotifyTimeSec, *P.RagdollFrom,
+					P.bGetsUp ? TEXT("then GETS UP at rest (pairAfter getsUp) and holds standing") : TEXT("held to the end"))
+				: P.Role == TEXT("victim") ? TEXT(" - no ragdoll (victimEnds is not 'ragdoll': the clip blends back to idle)") : TEXT(""),
+			*P.Facts.Offset.AttackerInVictimCm.ToString(), P.Facts.Offset.YawDeg, *P.Facts.OffsetSource,
+			PlannedStart >= 0.0 ? *FString::Printf(TEXT("%.3fs"), PlannedStart) : TEXT("unknown"));
+		for (const FString& W : P.Facts.Warnings)
+		{
+			UE_LOG(LogTheatreGenAnimBake, Warning, TEXT("  PAIR %s/%s facts: %s"), *R->Marks[P.MarkIndex].Name, *P.BeatName, *W);
+		}
+		// Doc 95 "As built (walking victim settles; recorded re-place)": a walking victim stops where its route ENDS (the approach stop
+		// TickSettleToStop lands on), which is the navmesh-snapped mark when the mark is off the walkable floor (sh004's m002: 20 cm). The
+		// preview derives the attacker's plan spot from that same point (TheatreFightPairs::VictimPlannedStandPoint); say it here too.
+		if (P.Role == TEXT("victim"))
+		{
+			const FVector Stand = TheatreFightPairs::VictimPlannedStandPoint(R->Marks[P.MarkIndex].Location, Solved.DrivenPoints, P.MarkIndex == R->Marks.Num() - 1);
+			const double OffCm = FVector::Dist2D(Stand, R->Marks[P.MarkIndex].Location);
+			UE_LOG(LogTheatreGenAnimBake, Log, TEXT("  PAIR %s/%s stand point: the route ends at X=%.3f Y=%.3f, %.2fcm from the mark%s"),
+				*R->Marks[P.MarkIndex].Name, *P.BeatName, Stand.X, Stand.Y, OffCm,
+				OffCm > TheatreFight::GPairMarkStaleCm ? TEXT(" - the mark is off the walkable floor (the path query snapped it); the victim settles there and the takedown starts there") : TEXT(""));
+			if (OffCm > TheatreFight::GPairMarkStaleCm)
+			{
+				R->Warnings.AddUnique(FString::Printf(TEXT("takedown mark %s is %.0f cm off the walkable floor: %s stops %.0f cm short of it and takes the takedown there (the attacker's spot follows). Move the mark onto the floor to take it on the mark."),
+					*R->Marks[P.MarkIndex].Name, OffCm, *FPaths::GetCleanFilename(R->CharacterPath), OffCm));
+			}
+		}
+	}
+	for (const FString& Line : SyncLines)
+	{
+		UE_LOG(LogTheatreGenAnimBake, Log, TEXT("  %s"), *Line);
 	}
 	for (const FString& Line : CornerInfo)
 	{
@@ -3182,8 +4261,62 @@ namespace TheatreGenAnimBakerPrivate
 	 * the clip (StartOverlay; deferred while the driver glides onto the mark). True if an action is now running.
 	 */
 	static bool BeginPlayStep(FTheatreGenAnimBakeRun& R, int32 RunIndex, FSimRun& S, ATheatreCharacterProxy* Actor, UTheatreNavDriverComponent* Driver,
-		int32 MarkIndex, const TheatreRouteTiming::FPlayStep& Step, int32 OverlayIndex, int32 RecordStep)
+		int32 MarkIndex, const TheatreRouteTiming::FPlayStep& Step, int32 OverlayIndex, int32 RecordStep, int32 PairIndex = INDEX_NONE)
 	{
+		// Doc 95 C4a: a PairedMontage step begins as a standing HOLD of the clip's length - the driver holds the character on its mark (and
+		// finishes a glide onto it) exactly as for an idle, so the arrival rule and the queue run unchanged. The clip itself starts in the
+		// post-tick start block (SimPairedStep) once the character stands on the mark; the driver is released then (the clip owns the root)
+		// and the hold is ended at the clip's hand-back.
+		const bool bPaired = Step.Kind == TheatreRouteTiming::EPlayStep::PairedMontage;
+		if (Step.Kind == TheatreRouteTiming::EPlayStep::PinnedHold)
+		{
+			// Doc 95 C4b, the ATTACKER's PINNED HOLD: stand until the victim's RECORDED play step P (TheatreFight::PinFollowerStart - ready now =
+			// this step, since the next entry, the clip, could start in this very post-tick). Late = the bake refuses with the numbers (doc 95
+			// 2.4 "late"); on time = nothing to hold, the queue moves straight on to the clip; early = a hold the pinned block (SimStep) ends
+			// on step P, so the clip's Montage_Play call lands on P exactly - never by counting a float timer down.
+			const FString& PinMark = R.Marks[MarkIndex].Name;
+			if (!R.PairPlays.IsValidIndex(PairIndex) || !S.PairRuns.IsValidIndex(PairIndex) || R.PairPlays[PairIndex].LeaderPlayStep == INDEX_NONE)
+			{
+				SetPendingAbort(R, FString::Printf(TEXT("internal: mark %s beat %s: the pinned hold has no victim play step (pair %d of %d)."), *PinMark, *Step.BeatName, PairIndex, R.PairPlays.Num()));
+				return false;
+			}
+			const FTheatreGenAnimBakeRun::FRoutePairPlay& Pin = R.PairPlays[PairIndex];
+			S.PairRuns[PairIndex].ReadyStep = RecordStep;
+			const TheatreFight::FPinnedStart Plan = TheatreFight::PinFollowerStart(Pin.LeaderPlayStep, RecordStep, R.Dt);
+			if (S.bCaptureFrames)
+			{
+				const FString Line = FString::Printf(TEXT("mark %s beat %s (paired): PINNED HOLD - ready at step %d, %s's recorded clip start = step %d (%.6fs): %s"),
+					*PinMark, *Step.BeatName, RecordStep, *Pin.LeaderName, Pin.LeaderPlayStep, Pin.LeaderClipStartSeconds,
+					Plan.bLate ? *FString::Printf(TEXT("LATE by %d step(s) (%.3fs)"), Plan.LateSteps, Plan.LateSeconds)
+					: Plan.HoldSteps == 0 ? TEXT("on time, the clip starts now") : *FString::Printf(TEXT("holds %d step(s) (%.3fs; planned wait %.3fs)"), Plan.HoldSteps, Plan.HoldSeconds, Pin.PlannedWaitSeconds));
+				if (S.bHoldBeatLog)
+				{
+					S.HeldBeatLog.Add(Line);
+				}
+				else
+				{
+					UE_LOG(LogTheatreGenAnimBake, Log, TEXT("    t=%.3fs %s"), RecordStep * R.Dt, *Line);
+				}
+			}
+			if (Plan.bLate)
+			{
+				const FString Me = FPaths::GetCleanFilename(R.CharacterPath);
+				SetPendingAbort(R, FString::Printf(TEXT("takedown %s/%s: %s got there %.2f s after %s's takedown started (ready t=%.3fs, %s's recorded clip start t=%.3fs). Give %s %.2f s more before it, or shorten %s's route. Nothing written."),
+					*PinMark, *Step.BeatName, *Me, Plan.LateSeconds, *Pin.LeaderName, RecordStep * R.Dt, *Pin.LeaderName, Pin.LeaderClipStartSeconds,
+					*Pin.LeaderName, Plan.LateSeconds, *Me));
+				return false;
+			}
+			if (Plan.HoldSteps == 0)
+			{
+				return false; // nothing to hold: RunMarkQueueFrom begins the clip in this same post-tick (= step P)
+			}
+			FTheatreNavAction Hold;
+			Hold.HoldSeconds = static_cast<float>(Plan.HoldSeconds + 1.0); // MY: never reached - the pinned block ends it on step P
+			Driver->BeginStandingAction(Hold, FVector::ZeroVector);
+			S.PinnedPair = PairIndex;
+			S.ActiveActionMark = MarkIndex;
+			return true;
+		}
 		const bool bTurn = Step.Kind == TheatreRouteTiming::EPlayStep::Turn;
 		const float CurrentYawDeg = static_cast<float>(Actor->GetActorRotation().Yaw);
 		FTheatreNavAction Action;
@@ -3245,7 +4378,10 @@ namespace TheatreGenAnimBakerPrivate
 					Step.PlannedTurnSeconds, Step.BudgetSeconds, Driver->IsPerformingStandingAction() ? TEXT("") : TEXT(" (nothing to do)"))
 				: FString::Printf(TEXT("mark %s beat %s (%s): hold %.3fs at yaw %.3fdeg%s%s"),
 					*MarkName, *Step.BeatName, *Step.BeatKind, Action.HoldSeconds, CurrentYawDeg,
-					Step.Kind == TheatreRouteTiming::EPlayStep::Montage ? *FString::Printf(TEXT(" while clip %s plays (%.3fs)"), *Step.ClipPath, Step.ClipSeconds) : TEXT(""),
+					Step.Kind == TheatreRouteTiming::EPlayStep::Montage ? *FString::Printf(TEXT(" while clip %s plays (%.3fs)"), *Step.ClipPath, Step.ClipSeconds)
+					: bPaired ? *FString::Printf(TEXT(" - the %s takedown clip %s (%s, %.3fs, root motion) starts once the character stands on the mark"),
+						*Step.PairRole, *Step.ClipPath, *Step.PairClipId, Step.ClipSeconds)
+					: TEXT(""),
 					Driver->IsPerformingStandingAction() ? TEXT("") : TEXT(" (nothing to do)"));
 			if (S.bHoldBeatLog)
 			{
@@ -3276,6 +4412,19 @@ namespace TheatreGenAnimBakerPrivate
 			SetPendingAbort(R, FString::Printf(TEXT("internal: mark %s beat %s: the montage step's hold of %.3fs did not start a standing action - the clip would not play."),
 				*MarkName, *Step.BeatName, Step.BudgetSeconds));
 			return false;
+		}
+		if (bPaired)
+		{
+			if (!Driver->IsPerformingStandingAction() || !R.PairPlays.IsValidIndex(PairIndex) || !S.PairRuns.IsValidIndex(PairIndex) || S.PendingPair != INDEX_NONE
+				|| S.ActivePair != INDEX_NONE)
+			{
+				// Cannot happen (BudgetSeconds = the clip's play time > 0; one paired clip per take, the last beat): never pass silently.
+				SetPendingAbort(R, FString::Printf(TEXT("internal: mark %s beat %s: the takedown step could not be queued (hold running %d, pair %d of %d, pending %d, active %d) - the clip would not play."),
+					*MarkName, *Step.BeatName, Driver->IsPerformingStandingAction() ? 1 : 0, PairIndex, R.PairPlays.Num(), S.PendingPair, S.ActivePair));
+				return false;
+			}
+			S.PendingPair = PairIndex;
+			S.PairRuns[PairIndex].DispatchStep = RecordStep;
 		}
 		if (Driver->IsPerformingStandingAction())
 		{
@@ -3309,6 +4458,35 @@ namespace TheatreGenAnimBakerPrivate
 		}
 	}
 
+	/** Doc 95 "As built (beats after a get-up)": the pair whose beats after the get-up are playing on mark MarkIndex now (S.AfterGetUpPair),
+	 *  else INDEX_NONE - every run and mark without one. */
+	static int32 AfterGetUpPairOn(const FTheatreGenAnimBakeRun& R, const FSimRun& S, int32 MarkIndex)
+	{
+		return S.AfterGetUpPair != INDEX_NONE && R.PairPlays.IsValidIndex(S.AfterGetUpPair) && S.PairRuns.IsValidIndex(S.AfterGetUpPair)
+			&& R.PairPlays[S.AfterGetUpPair].MarkIndex == MarkIndex ? S.AfterGetUpPair : INDEX_NONE;
+	}
+
+	/** The queue mark MarkIndex plays: R.MarkQueues[MarkIndex], or - while the beats after a get-up play there - that pair's AfterQueue. */
+	static const TArray<FMarkQueueEntry>& QueueOf(const FTheatreGenAnimBakeRun& R, const FSimRun& S, int32 MarkIndex)
+	{
+		const int32 After = AfterGetUpPairOn(R, S, MarkIndex);
+		return After != INDEX_NONE ? S.PairRuns[After].AfterQueue : R.MarkQueues[MarkIndex];
+	}
+
+	/** The last beat of mark MarkIndex its OWN queue plays: every beat (MAX_int32), except before the beats after a get-up - they are
+	 *  noted only when they play (from the stood-up pose), never when the takedown's ragdoll ends the mark's own queue. */
+	static int32 MainQueueLastBeat(const FTheatreGenAnimBakeRun& R, int32 MarkIndex)
+	{
+		for (const FTheatreGenAnimBakeRun::FRoutePairPlay& P : R.PairPlays)
+		{
+			if (P.MarkIndex == MarkIndex && P.AfterGetUpFrom != INDEX_NONE)
+			{
+				return P.AfterGetUpFrom - 1;
+			}
+		}
+		return MAX_int32;
+	}
+
 	static bool RunMarkQueueFrom(FTheatreGenAnimBakeRun& R, int32 RunIndex, FSimRun& S, ATheatreCharacterProxy* Actor, UTheatreNavDriverComponent* Driver,
 		int32 MarkIndex, int32 First, const FTheatreNavAction* SolverAction, const FVector& TravelDirection, int32 RecordStep)
 	{
@@ -3319,11 +4497,12 @@ namespace TheatreGenAnimBakerPrivate
 				MarkIndex, R.MarkQueues.Num(), R.Marks.Num()));
 			return false;
 		}
-		if (First == 0 && S.MarkQueueYawDeg.IsValidIndex(MarkIndex)) // Route only (empty on a GenAnim run)
+		const bool bAfterGetUp = AfterGetUpPairOn(R, S, MarkIndex) != INDEX_NONE;
+		if (First == 0 && !bAfterGetUp && S.MarkQueueYawDeg.IsValidIndex(MarkIndex)) // Route only (empty on a GenAnim run)
 		{
 			S.MarkQueueYawDeg[MarkIndex] = static_cast<float>(Actor->GetActorRotation().Yaw);
 		}
-		const TArray<FMarkQueueEntry>& Queue = R.MarkQueues[MarkIndex];
+		const TArray<FMarkQueueEntry>& Queue = QueueOf(R, S, MarkIndex);
 		for (int32 E = First; E < Queue.Num(); ++E)
 		{
 			bool bRunning = false;
@@ -3340,7 +4519,7 @@ namespace TheatreGenAnimBakerPrivate
 			else
 			{
 				NoteBeatsReached(S, MarkIndex, Queue[E].Step.BeatIndex, RecordStep);
-				bRunning = BeginPlayStep(R, RunIndex, S, Actor, Driver, MarkIndex, Queue[E].Step, Queue[E].OverlayIndex, RecordStep);
+				bRunning = BeginPlayStep(R, RunIndex, S, Actor, Driver, MarkIndex, Queue[E].Step, Queue[E].OverlayIndex, RecordStep, Queue[E].PairIndex);
 			}
 			if (bRunning)
 			{
@@ -3348,7 +4527,9 @@ namespace TheatreGenAnimBakerPrivate
 				return true;
 			}
 		}
-		NoteBeatsReached(S, MarkIndex, MAX_int32, RecordStep); // exhausted: the beats after the last step begin (and end) as the mark is left
+		// exhausted: the beats after the last step begin (and end) as the mark is left (doc 95: never the beats after a get-up, unless it is
+		// their own queue that ran out)
+		NoteBeatsReached(S, MarkIndex, bAfterGetUp ? MAX_int32 : MainQueueLastBeat(R, MarkIndex), RecordStep);
 		return false;
 	}
 
@@ -3365,7 +4546,7 @@ namespace TheatreGenAnimBakerPrivate
 	static bool ContinueMarkQueue(FTheatreGenAnimBakeRun& R, int32 RunIndex, FSimRun& S, ATheatreCharacterProxy* Actor, UTheatreNavDriverComponent* Driver, int32 RecordStep)
 	{
 		const int32 MarkIndex = S.ActiveActionMark;
-		if (S.ActiveQueueEntry == INDEX_NONE || !R.MarkQueues.IsValidIndex(MarkIndex) || S.ActiveQueueEntry + 1 >= R.MarkQueues[MarkIndex].Num())
+		if (S.ActiveQueueEntry == INDEX_NONE || !R.MarkQueues.IsValidIndex(MarkIndex) || S.ActiveQueueEntry + 1 >= QueueOf(R, S, MarkIndex).Num())
 		{
 			return false;
 		}
@@ -3413,6 +4594,203 @@ namespace TheatreGenAnimBakerPrivate
 		S.HeldBeatLog.Reset();
 	}
 
+	/** Route-baker/10: the cap SimStep's APPROACH SHAPING sets toward what it shapes next (the same choice: a take-off before the next
+	 *  STOP, else the GOAL, else that STOP), taken at the RUN-OFF's decel - the input of the run-off's end rule (TheatreRouteJump::
+	 *  RunOffStep). TNumericLimits<double>::Max() = nothing ahead to shape. Read-only: the shaping block still owns the cursor. */
+	static double RunOffApproachRampCmS(const FTheatreGenAnimBakeRun& R, const FSimRun& S, const FVector& Location, double GroundCmS)
+	{
+		const TheatreGenAnimSolver::FSolveResult& Plan = S.Solve.Solved;
+		const TArray<FVector>& Planned = Plan.DrivenPoints;
+		const int32 LastIndex = Plan.DrivenActions.Num() - 1;
+		const double A = S.RunOffDecelCmS2;
+		if (S.bPathFinished || LastIndex < 0 || Planned.Num() == 0 || !(A > 0.0))
+		{
+			return TNumericLimits<double>::Max();
+		}
+		int32 NextAction = S.NextActionIndex;
+		while (NextAction < LastIndex && Plan.DrivenActions[NextAction].IsNoOp())
+		{
+			++NextAction;
+		}
+		const double AheadCm = GroundCmS * R.Dt; // sampled one tick ahead, as the shaping's take-off cap and stop ramp are
+		const int32 TakeOffAhead = R.Traversals.IsValidIndex(S.NextTraversal) ? R.Traversals[S.NextTraversal].Piece.TakeOffDrivenIndex : INDEX_NONE;
+		if (TakeOffAhead != INDEX_NONE && NextAction > TakeOffAhead && Planned.IsValidIndex(TakeOffAhead))
+		{
+			const double EntryCmS = R.Traversals[S.NextTraversal].Item.Resolved.EntrySpeedCmS;
+			const double ToTakeOffCm = FVector::Dist2D(Location, Planned[TakeOffAhead]);
+			return FMath::Sqrt(EntryCmS * EntryCmS + 2.0 * A * FMath::Max(0.0, ToTakeOffCm - AheadCm));
+		}
+		if (NextAction >= LastIndex)
+		{
+			return FMath::Sqrt(2.0 * A * FVector::Dist2D(Location, Planned.Last())); // the goal ramp: not sampled ahead (the shaping's)
+		}
+		if (!Planned.IsValidIndex(NextAction))
+		{
+			return TNumericLimits<double>::Max();
+		}
+		return FMath::Sqrt(2.0 * A * FMath::Max(0.0, FVector::Dist2D(Location, Planned[NextAction]) - AheadCm));
+	}
+
+	/** Route-baker/10: an arrival at a STOP / GOAL ends a run-off still going (it was braking down that stop's ramp in the run-up gait):
+	 *  the beats run in the leg's own gait and speed, as they would after any walk. Nothing on a run without a run-off (every GenAnim run). */
+	static void EndRunOffAtArrival(const FTheatreGenAnimBakeRun& R, FSimRun& S, UTheatreNavDriverComponent* Driver, int32 MarkIndex, int32 RecordStep)
+	{
+		if (S.RunOffTraversal == INDEX_NONE || !S.TraversalRuns.IsValidIndex(S.RunOffTraversal))
+		{
+			return;
+		}
+		if (S.bRunOffDormant)
+		{
+			// Route-baker/11: a dormant run-off already ended at a cruise (its record says so) and the leg's own speed / gait drive - cleared.
+			S.RunOffTraversal = INDEX_NONE;
+			S.bRunOffDormant = false;
+			return;
+		}
+		FSimRun::FTraversalRun& RO = S.TraversalRuns[S.RunOffTraversal];
+		RO.RunOffEndStep = RecordStep;
+		RO.RunOffEndWalkedCm = S.RunOffWalkedCm;
+		RO.RunOffEndSpeedCmS = Driver ? Driver->GetGroundSpeedCmS() : 0.0;
+		RO.RunOffEndHow = FString::Printf(TEXT("at the arrival on %s"), R.Marks.IsValidIndex(MarkIndex) ? *R.Marks[MarkIndex].Name : TEXT("?"));
+		S.RunOffTraversal = INDEX_NONE;
+		S.bRunOffOnRamp = false;
+		if (Driver)
+		{
+			if (S.RunOffLegSpeedCmS > 0.0)
+			{
+				Driver->MaxSpeedCmS = static_cast<float>(S.RunOffLegSpeedCmS);
+			}
+			Driver->SetForcedGaitIndex(S.RunOffLegGaitIndex); // (-1 = unforced: what the leg had before the run-off forced its gait)
+		}
+		if (S.bCaptureFrames)
+		{
+			UE_LOG(LogTheatreGenAnimBake, Log, TEXT("    t=%.3fs RUN-OFF END: %s, %.1fcm after the touchdown at %.1f cm/s - its beats in the leg's own gait"),
+				RecordStep * R.Dt, *RO.RunOffEndHow, S.RunOffWalkedCm, RO.RunOffEndSpeedCmS);
+		}
+	}
+
+	/**
+	 * Doc 95 "As built (no wait at contact)": the run-time half of "slack goes BEFORE departure". The ATTACKER is about to leave its
+	 * departure stop (FRoutePairPlay::DepartureStopIndex) on RecordStep: when the final plan from here (PlannedReadyAfterLeaveSeconds) would
+	 * make it ready earlier than its target by more than the last leg's trim can absorb, it stands the difference HERE, before the walk
+	 * (TheatreFight::DepartureHoldSteps) - never at the contact mark. Checked once per run. True = a hold is now running (S.ActiveActionMark =
+	 * MarkIndex; the completion block leaves the mark when it ends). Returns false at once on every run without an attacker pair (GenAnim,
+	 * every unpaired Route take, a victim).
+	 */
+	static bool BeginPairDepartureHold(FTheatreGenAnimBakeRun& R, FSimRun& S, UTheatreNavDriverComponent* Driver, int32 MarkIndex, int32 RecordStep)
+	{
+		for (int32 Index = 0; Index < R.PairPlays.Num(); ++Index)
+		{
+			const FTheatreGenAnimBakeRun::FRoutePairPlay& P = R.PairPlays[Index];
+			if (P.Role != TEXT("attacker") || P.DepartureStopIndex != MarkIndex || !S.PairRuns.IsValidIndex(Index) || S.PairRuns[Index].bDepartureChecked)
+			{
+				continue;
+			}
+			FSimRun::FPairRun& PR = S.PairRuns[Index];
+			PR.bDepartureChecked = true;
+			PR.LeaveStep = RecordStep;
+			const int32 Hold = TheatreFight::DepartureHoldSteps(RecordStep, P.PlannedReadyAfterLeaveSeconds, P.TargetReadyStep, P.TrimCapacitySeconds, R.Dt);
+			const int32 PredictedReady = RecordStep + FMath::RoundToInt(FMath::Max(0.0, P.PlannedReadyAfterLeaveSeconds) / R.Dt);
+			if (S.bCaptureFrames)
+			{
+				UE_LOG(LogTheatreGenAnimBake, Log, TEXT("    t=%.3fs PAIR DEPARTURE %s: leaving on step %d (planned t=%.3fs, %+.2f frames) - from here the plan is ready on step %d vs the target step %d (%d before %s's play step %d); the last leg's trim takes up to %d step(s) -> %s"),
+					RecordStep * R.Dt, *R.Marks[MarkIndex].Name, RecordStep, P.PlannedLeaveSeconds, (RecordStep * R.Dt - P.PlannedLeaveSeconds) * R.Fps,
+					PredictedReady, P.TargetReadyStep, TheatreFight::GArrivalTargetMarginSteps, *P.LeaderName, P.LeaderPlayStep,
+					FMath::FloorToInt(P.TrimCapacitySeconds / R.Dt + 1e-9),
+					Hold > 0 ? *FString::Printf(TEXT("stands %d more step(s) (%.3fs) here, before the walk"), Hold, Hold * R.Dt) : TEXT("no hold"));
+			}
+			if (Hold <= 0 || !Driver)
+			{
+				return false;
+			}
+			FTheatreNavAction Action;
+			Action.HoldSeconds = static_cast<float>(Hold * R.Dt);
+			Driver->BeginStandingAction(Action, FVector::ZeroVector);
+			if (!Driver->IsPerformingStandingAction())
+			{
+				return false;
+			}
+			PR.DepartureHoldSteps = Hold;
+			S.ActiveActionMark = MarkIndex;
+			return true;
+		}
+		return false;
+	}
+
+	/**
+	 * Doc 95 "As built (no wait at contact)": THE ARRIVAL CONTROL on an ATTACKER's walked last leg (Leg = the leg being walked, Next = the
+	 * driven point it walks toward). Re-solved every step from the path distance and the steps LEFT to the target arrival step
+	 * (TheatreFight::PlanArrivalTrim), it trims the leg's cruise - down to the floor (GArrivalTrimFloorFrac of the walk cruise) - so the
+	 * attacker stands on its contact mark when the victim's clip starts, not early. Never faster than the plan (late stays late), never on a
+	 * run / sprint leg, never while a run-off or a standing action owns the speed. Returns at once on every run without an attacker pair.
+	 */
+	static void ApplyPairArrivalTrim(FTheatreGenAnimBakeRun& R, FSimRun& S, UTheatreNavDriverComponent* Driver, const ATheatreCharacterProxy* Actor,
+		const TheatreGenAnimSolver::FSolveResult& Plan, int32 Next, int32 Leg, int32 Step)
+	{
+		for (int32 Index = 0; Index < R.PairPlays.Num(); ++Index)
+		{
+			const FTheatreGenAnimBakeRun::FRoutePairPlay& P = R.PairPlays[Index];
+			if (P.Role != TEXT("attacker") || P.MarkIndex != Leg || P.TargetArriveStep == INDEX_NONE || !S.PairRuns.IsValidIndex(Index))
+			{
+				continue;
+			}
+			if (!Driver || !Actor || !Plan.DrivenLegGaitIndex.IsValidIndex(Next) || !Plan.DrivenLegSpeedCmS.IsValidIndex(Next) || Plan.DrivenLegGaitIndex[Next] != 0
+				|| Driver->IsPerformingStandingAction() || (S.RunOffTraversal != INDEX_NONE && !S.bRunOffDormant) || !(P.TrimFloorCmS > 0.0))
+			{
+				return;
+			}
+			const TArray<FVector>& Planned = Plan.DrivenPoints;
+			// The path distance left: to the next driven point, then along the rest of the polyline to the contact mark (the last point).
+			double RemainingCm = Planned.IsValidIndex(Next) ? FVector::Dist2D(Actor->GetActorLocation(), Planned[Next]) : 0.0;
+			for (int32 K = FMath::Max(0, Next); K + 1 < Planned.Num(); ++K)
+			{
+				RemainingCm += FVector::Dist2D(Planned[K], Planned[K + 1]);
+			}
+			TheatreFight::FArrivalTrimInput In;
+			In.RemainingCm = RemainingCm;
+			In.SecondsLeft = (P.TargetArriveStep - Step) * R.Dt;
+			In.CurrentSpeedCmS = Driver->GetGroundSpeedCmS();
+			In.LegCruiseCmS = Plan.DrivenLegSpeedCmS[Next];
+			In.FloorCmS = P.TrimFloorCmS;
+			In.StopDecelCmS2 = FMath::Max(1.0, static_cast<double>(Driver->GetGaitStopDecelCmS2()));
+			In.Dt = R.Dt;
+			const TheatreFight::FArrivalTrim Trim = TheatreFight::PlanArrivalTrim(In);
+			FSimRun::FPairRun& PR = S.PairRuns[Index];
+			// Still cruising (the stop ramp does not bind yet): only there can the cruise still change the arrival.
+			const bool bCruising = RemainingCm > In.LegCruiseCmS * In.LegCruiseCmS / (2.0 * In.StopDecelCmS2);
+			if (Trim.bCannotMakeIt && bCruising && PR.TrimCannotStep == INDEX_NONE)
+			{
+				PR.TrimCannotStep = Step;
+				if (S.bCaptureFrames)
+				{
+					UE_LOG(LogTheatreGenAnimBake, Log, TEXT("    t=%.3fs PAIR TRIM %s/%s: %.1f cm left with %.3fs to the target arrival step %d - cannot make it even at the leg's %.0f cm/s (the pinned hold refuses it if it is still late at the victim's play step)"),
+						Step * R.Dt, *R.Marks[P.MarkIndex].Name, *P.BeatName, RemainingCm, In.SecondsLeft, P.TargetArriveStep, In.LegCruiseCmS);
+				}
+			}
+			if (Trim.CruiseCmS < In.LegCruiseCmS - 1e-3)
+			{
+				Driver->MaxSpeedCmS = static_cast<float>(Trim.CruiseCmS);
+				if (PR.TrimFirstStep == INDEX_NONE)
+				{
+					PR.TrimFirstStep = Step;
+					PR.TrimLegCruiseCmS = In.LegCruiseCmS;
+					if (S.bCaptureFrames)
+					{
+						UE_LOG(LogTheatreGenAnimBake, Log, TEXT("    t=%.3fs PAIR TRIM %s/%s: arrival control on the last leg - %.1f cm left, target arrival step %d (t=%.3fs) -> cruise %.1f cm/s (leg %.0f, floor %.0f = %.0f%% of the walk)"),
+							Step * R.Dt, *R.Marks[P.MarkIndex].Name, *P.BeatName, RemainingCm, P.TargetArriveStep, P.TargetArriveStep * R.Dt, Trim.CruiseCmS,
+							In.LegCruiseCmS, P.TrimFloorCmS, TheatreFight::GArrivalTrimFloorFrac * 100.0);
+					}
+				}
+				++PR.TrimSteps;
+				PR.TrimMinCmS = FMath::Min(PR.TrimMinCmS, Trim.CruiseCmS);
+				if (Trim.bAtFloor)
+				{
+					++PR.TrimFloorSteps;
+				}
+			}
+			return;
+		}
+	}
+
 	/**
 	 * On arrival at a STOP (the arrival radius / stall test) or the GOAL (the follower finished): its beat queue, plus the arrival rule's
 	 * bookkeeping on a Route run. GenAnim: exactly BeginMarkQueue (its record keeps MeasureMarks' rest rule, unchanged).
@@ -3430,6 +4808,7 @@ namespace TheatreGenAnimBakerPrivate
 		{
 			return BeginMarkQueue(R, RunIndex, S, Actor, Driver, MarkIndex, SolverAction, TravelDirection, RecordStep);
 		}
+		EndRunOffAtArrival(R, S, Driver, MarkIndex, RecordStep); // route-baker/10 (returns at once without a run-off)
 		if (S.PendingArrivalMark != INDEX_NONE)
 		{
 			// Cannot happen while a standing action blocks the approach; resolve the old one here rather than lose it.
@@ -3543,6 +4922,10 @@ void UTheatreGenAnimBaker::CompleteGoal(int32 RunIndex, int32 Step, bool bDriver
 
 	ATheatreCharacterProxy* Actor = SimTrack(R, RunIndex).Proxy.Get(); // B2 S5: the proxy is the session's track's
 	UTheatreNavDriverComponent* Driver = Actor ? Actor->GetNavDriver() : nullptr;
+	if (R.Kind == ETakeKind::Route)
+	{
+		EndRunOffAtArrival(R, S, Driver, GoalMark, S.PathFinishedStep); // route-baker/10: a GOAL with no beats settles in the leg's gait too
+	}
 	const TArray<FVector>& Planned = S.Solve.Solved.DrivenPoints;
 	const FTheatreNavAction& GoalAction = S.Solve.Solved.DrivenActions.Last();
 	bool bGoalActionRunning = false;
@@ -3595,6 +4978,661 @@ namespace TheatreGenAnimBakerPrivate
 	}
 
 	static const TCHAR* const GProxyWentAway = TEXT("the proxy (or its mesh / driver / path following) went away mid-bake.");
+
+	// ---- Doc 95 C4a: paired (takedown) clips -----------------------------------------------------------------------------------------
+
+	/** "BP_NotifyState_MMI_MotionWarping_C 'MotionWarping' [0.100 - 0.900]" - one notify of the census (R3). */
+	static FString DescribePairNotify(const FAnimNotifyEvent& Ev)
+	{
+		const UObject* Obj = Ev.Notify ? static_cast<const UObject*>(Ev.Notify.Get()) : static_cast<const UObject*>(Ev.NotifyStateClass.Get());
+		const FString Class = Obj ? Obj->GetClass()->GetName() : FString(TEXT("(named only)"));
+		return Ev.NotifyStateClass
+			? FString::Printf(TEXT("%s '%s' [%.4f - %.4f]"), *Class, *Ev.NotifyName.ToString(), Ev.GetTriggerTime(), Ev.GetEndTriggerTime())
+			: FString::Printf(TEXT("%s '%s' @ %.4f"), *Class, *Ev.NotifyName.ToString(), Ev.GetTriggerTime());
+	}
+
+	/** Doc 95 R3: every notify the paired clip carries (montage track, then each segment's sequence in ITS own time), logged at the clip
+	 *  start - the Blueprint notifies (interaction warping, ragdoll trigger) expect a pose-search interaction the solo sim never runs. */
+	static void LogPairNotifyCensus(const UAnimMontage& M)
+	{
+		TArray<FString> Lines;
+		for (const FAnimNotifyEvent& Ev : M.Notifies)
+		{
+			Lines.Add(FString::Printf(TEXT("montage: %s"), *DescribePairNotify(Ev)));
+		}
+		for (const FSlotAnimationTrack& Slot : M.SlotAnimTracks)
+		{
+			for (const FAnimSegment& Seg : Slot.AnimTrack.AnimSegments)
+			{
+				if (const UAnimSequenceBase* Seq = Seg.GetAnimReference())
+				{
+					for (const FAnimNotifyEvent& Ev : Seq->Notifies)
+					{
+						Lines.Add(FString::Printf(TEXT("segment %s (sequence time; segment starts at montage %.4f): %s"), *Seq->GetName(), Seg.StartPos, *DescribePairNotify(Ev)));
+					}
+				}
+			}
+		}
+		UE_LOG(LogTheatreGenAnimBake, Log, TEXT("      PAIR NOTIFY census of %s: %d notify(ies)%s%s"), *M.GetName(), Lines.Num(), Lines.Num() > 0 ? TEXT(": ") : TEXT(""),
+			*FString::Join(Lines, TEXT(" | ")));
+	}
+
+	/** Doc 95 R3: the MONTAGE-track notifies whose begin / end lies in (Prev, Cur] (first step: [0, Cur]) - one log line each. */
+	static int32 LogPairNotifiesCrossed(const FTheatreGenAnimBakeRun& R, const UAnimMontage& M, float Prev, float Cur, int32 Step)
+	{
+		int32 N = 0;
+		auto Crossed = [Prev, Cur](float T) { return (Prev <= 0.0f ? T >= Prev : T > Prev) && T <= Cur; };
+		for (const FAnimNotifyEvent& Ev : M.Notifies)
+		{
+			if (Crossed(Ev.GetTriggerTime()))
+			{
+				UE_LOG(LogTheatreGenAnimBake, Log, TEXT("    t=%.3fs PAIR NOTIFY %s %s (clip pos %.4f -> %.4f)"), Step * R.Dt, Ev.NotifyStateClass ? TEXT("BEGIN") : TEXT("FIRE"),
+					*DescribePairNotify(Ev), Prev, Cur);
+				++N;
+			}
+			if (Ev.NotifyStateClass && Crossed(Ev.GetEndTriggerTime()))
+			{
+				UE_LOG(LogTheatreGenAnimBake, Log, TEXT("    t=%.3fs PAIR NOTIFY END %s (clip pos %.4f -> %.4f)"), Step * R.Dt, *DescribePairNotify(Ev), Prev, Cur);
+				++N;
+			}
+		}
+		return N;
+	}
+
+	/** Doc 95 "As built (get-up)": a get-up is OWED (TheatreFightPairs::GetUpHoldsSettle) - the run must not settle yet. False on every run
+	 *  without a getsUp takedown, so their settle is untouched. */
+	static bool PairGetUpOwed(const FTheatreGenAnimBakeRun& R, const FSimRun& S)
+	{
+		if (S.RagdollPair == INDEX_NONE || !R.PairPlays.IsValidIndex(S.RagdollPair) || !S.PairRuns.IsValidIndex(S.RagdollPair))
+		{
+			return false;
+		}
+		const FSimRun::FPairRun& PR = S.PairRuns[S.RagdollPair];
+		const FTheatreGenAnimBakeRun::FRoutePairPlay& P = R.PairPlays[S.RagdollPair];
+		// Doc 95 "As built (beats after a get-up)": the beats after it are owed too (a turn stands still: the settle alone would end the run).
+		return TheatreFightPairs::GetUpHoldsSettle(P.bGetsUp, PR.RagdollStep != INDEX_NONE, PR.bGetUpDone, PR.bGetUpRefused)
+			|| TheatreFightPairs::AfterGetUpHoldsSettle(P.AfterGetUpFrom != INDEX_NONE, PR.bGetUpDone, PR.bGetUpRefused, PR.bAfterDone);
+	}
+
+	/**
+	 * Doc 95 "As built (get-up)" (lead 2026-10-26: "go ahead, stays down as default."), every post-tick of a run whose victim gets up - the
+	 * SP2 spike's get-up (TheatreRagdollSpike.cpp DoGetUpExit / TickGetUpConsumer, PASSED 2026-10-12) wired into the Route bake:
+	 *   EXIT   on the step the proxy reports AT REST, or reaches its 6 s settle cap (TheatreRouteMontage::ShouldExitRagdollToGetUp, the
+	 *          spike's production rule), in THIS post-actor tick - after the step's TG_PostPhysics blend + flip, which ExitRagdollToGetUp
+	 *          requires: pose snapshot + pose history -> GASP's CHT_GetUpMontages -> Montage_Play at its start time -> StopRagdoll -> seam
+	 *          GetUp. ONE attempt: a refusal is a take warning and the ragdoll runs on to the end of the take (the stays-down ending).
+	 *   PLAYS  SimSample applies the montage's extracted root motion before the root is recorded (the spike's `live` consumer); here the
+	 *          GetUp seam gets that step's velocity + a live ground trace.
+	 *   END    the montage instance is gone (completed or fully blended out) -> EndGetUp (seam cleared, the driver tick back as it was - off,
+	 *          released at the takedown's clip start): the victim holds standing where it got up (doc 78 Q6) to the end of the range.
+	 * False only when the proxy's parts went away. Returns at once on every other run.
+	 */
+	static bool SimPairGetUpStep(FTheatreGenAnimBakeRun& R, FSimRun& S, const FProxyTickParts& Parts, int32 Step)
+	{
+		namespace TRM = TheatreRouteMontage;
+		const int32 Index = S.RagdollPair;
+		if (Index == INDEX_NONE || !R.PairPlays.IsValidIndex(Index) || !R.PairPlays[Index].bGetsUp || !S.PairRuns.IsValidIndex(Index))
+		{
+			return true;
+		}
+		const FTheatreGenAnimBakeRun::FRoutePairPlay& P = R.PairPlays[Index];
+		FSimRun::FPairRun& PR = S.PairRuns[Index];
+		ATheatreCharacterProxy* Actor = Parts.Actor;
+		UTheatreNavDriverComponent* Driver = Parts.Driver;
+		UAnimInstance* Anim = Parts.Skel ? Parts.Skel->GetAnimInstance() : nullptr;
+		if (!Actor || !Driver || !Anim)
+		{
+			return false;
+		}
+		const FString& MarkName = R.Marks[P.MarkIndex].Name;
+
+		// ---- EXIT (once).
+		if (!PR.bGetUpExited)
+		{
+			if (PR.RagdollStep == INDEX_NONE || Step <= PR.RagdollStep || !Actor->IsRagdolling() || !TRM::ShouldExitRagdollToGetUp(Actor->GetRagdollStats()))
+			{
+				return true;
+			}
+			const FTheatreRagdollStats Stats = Actor->GetRagdollStats();
+			PR.bGetUpExited = true;
+			PR.GetUpExitStep = Step;
+			PR.GetUpRestRagdollStep = Stats.RestStep;
+			PR.bGetUpAtCap = Stats.RestStep == INDEX_NONE;
+			if (!Actor->ExitRagdollToGetUp(PR.GetUp))
+			{
+				PR.bGetUpRefused = true;
+				const FString W = FString::Printf(TEXT("mark %s: the victim's get-up was refused (%s) - it stays down: the ragdoll runs on to the end of the take"),
+					*MarkName, *PR.GetUp.Refusal);
+				R.Warnings.AddUnique(W);
+				if (S.bCaptureFrames)
+				{
+					UE_LOG(LogTheatreGenAnimBake, Warning, TEXT("    t=%.3fs PAIR GETUP REFUSED %s/%s at ragdoll step %d (%s): %s - the ragdoll runs on to the end of the take"),
+						Step * R.Dt, *MarkName, *P.BeatName, Stats.Steps, PR.bGetUpAtCap ? TEXT("the 6 s settle cap") : TEXT("at rest"), *PR.GetUp.Refusal);
+				}
+				return true;
+			}
+			PR.GetUpMontage = TStrongObjectPtr<UAnimMontage>(PR.GetUp.Montage);
+			S.GetUpPair = Index;
+			// The spike's ROOT-MOTION MODE rule: a mode that extracts no montage root motion would stand the victim up on the spot.
+			int32 PrevMode = -1;
+			const bool bModeForced = TRM::EnsureMontageRootMotionExtracted(*Anim, PrevMode);
+			if (PR.bGetUpAtCap)
+			{
+				R.Warnings.AddUnique(FString::Printf(TEXT("mark %s: the victim's ragdoll did not come to rest within the 6 s settle cap - it gets up from where it lay"), *MarkName));
+			}
+			if (S.bCaptureFrames)
+			{
+				const UAnimMontage* GM = PR.GetUpMontage.Get();
+				UE_LOG(LogTheatreGenAnimBake, Log, TEXT("    t=%.3fs PAIR GETUP EXIT %s/%s: %s at ragdoll step %d (%d steps = %.3fs after the ragdoll started) -> %s @ %.4f s (length %.4f, root motion %d, rolling %d, COM planar %.2f cm/s)%s | rest rule doc71, follow yaw gasp (doc 78 Q1: the bytecode read awaits the lead) | %s"),
+					Step * R.Dt, *MarkName, *P.BeatName, PR.bGetUpAtCap ? TEXT("the 6 s settle CAP (did not settle)") : TEXT("AT REST"), Stats.Steps,
+					Step - PR.RagdollStep, (Step - PR.RagdollStep) * R.Dt, *GetNameSafe(GM), PR.GetUp.StartTime, GM ? GM->GetPlayLength() : -1.0f,
+					GM && GM->HasRootMotion() ? 1 : 0, PR.GetUp.bRollingGetup ? 1 : 0, PR.GetUp.ComPlanarSpeedCmS,
+					bModeForced ? *FString::Printf(TEXT(" | ABP RootMotionMode was %d -> RootMotionFromMontagesOnly"), PrevMode) : TEXT(""), *PR.GetUp.ContextText);
+			}
+			return true;
+		}
+
+		// ---- PLAYS / END (the steps after the exit).
+		if (S.GetUpPair != Index || PR.bGetUpDone)
+		{
+			return true;
+		}
+		UAnimMontage* GM = PR.GetUpMontage.Get();
+		const FAnimMontageInstance* Inst = GM ? Anim->GetInstanceForMontage(GM) : nullptr; // incl. blending out
+		if (Inst && Inst->IsStopped() && PR.GetUpBlendOutStep == INDEX_NONE)
+		{
+			PR.GetUpBlendOutStep = Step;
+		}
+		if (Actor->IsGettingUp())
+		{
+			FTheatrePawnAnimOverride Written;
+			FHitResult Hit;
+			TRM::WriteRootOwnerSeam(*Actor, ETheatrePawnModeOverride::GetUp, GM && GM->HasRootMotion(), PR.GetUpStepWorldT / R.Dt, Actor->GetAnimGroundLocation(),
+				R.GroundIgnored, Written, Hit);
+		}
+		if (!Inst)
+		{
+			Actor->EndGetUp(TEXT("Route bake: the get-up montage finished"));
+			PR.bGetUpDone = true;
+			PR.GetUpEndStep = Step;
+			S.GetUpPair = INDEX_NONE;
+			PR.GetUpEndFeet = Driver->GetFeetLocation();
+			PR.GetUpEndYawDeg = Actor->GetActorRotation().Yaw;
+			if (S.bCaptureFrames)
+			{
+				FHitResult Hit;
+				const bool bGround = TRM::TraceGroundUnder(*Actor, *Driver, PR.GetUpEndFeet, R.GroundIgnored, Hit);
+				UE_LOG(LogTheatreGenAnimBake, Log, TEXT("    t=%.3fs PAIR GETUP END %s/%s: %s finished %d steps (%.3fs) after the exit (blend-out from step %d) | root motion applied %.2f cm / %.2f deg | feet %s yaw %.3fdeg, %s | %s"),
+					Step * R.Dt, *MarkName, *P.BeatName, *GetNameSafe(GM), Step - PR.GetUpExitStep, (Step - PR.GetUpExitStep) * R.Dt, PR.GetUpBlendOutStep,
+					PR.GetUpAppliedCm, PR.GetUpAppliedYawDeg, *PR.GetUpEndFeet.ToString(), PR.GetUpEndYawDeg,
+					bGround ? *FString::Printf(TEXT("stage ground %+.2fcm under the feet"), PR.GetUpEndFeet.Z - Hit.ImpactPoint.Z) : TEXT("NO stage ground under the feet"),
+					P.AfterGetUpFrom != INDEX_NONE ? TEXT("the beats after it begin here (doc 95)") : TEXT("holds standing here to the end of the take"));
+			}
+		}
+		return true;
+	}
+
+	/**
+	 * Doc 95 "As built (get-up)": the record-time PAIR GETUP line (what the take's bake log keeps: the chosen montage, its start time, the
+	 * rest step, the exit / end times) and a get-up DETERMINISM line against the previous get-up simulation of this take in this editor
+	 * session (the spike's GETUP DETERMINISM: same montage, same start time, same exit step after the ragdoll started) - a mismatch is a take
+	 * warning. The pelvis gate above already compares where the body ends.
+	 */
+	static void LogPairGetUpSummary(FTheatreGenAnimBakeRun& R, const FSimRun::FPairRun& PR, const FString& MarkName, const FString& BeatName, int32 LastStep)
+	{
+		const FString Montage = GetNameSafe(PR.GetUpMontage.Get());
+		FString What;
+		if (PR.RagdollStep == INDEX_NONE)
+		{
+			What = TEXT("NEVER RAGDOLLED (the clip ended before its trigger) - no get-up");
+		}
+		else if (!PR.bGetUpExited)
+		{
+			What = FString::Printf(TEXT("NOT REACHED - the ragdoll had not come to rest when the take ended at t=%.3fs (%.3fs after it started)"),
+				LastStep * R.Dt, (LastStep - PR.RagdollStep) * R.Dt);
+		}
+		else if (PR.bGetUpRefused)
+		{
+			What = FString::Printf(TEXT("REFUSED at t=%.3fs (%s) - stays down: %s"), PR.GetUpExitStep * R.Dt, PR.bGetUpAtCap ? TEXT("6 s cap") : TEXT("at rest"), *PR.GetUp.Refusal);
+		}
+		else
+		{
+			What = FString::Printf(TEXT("%s @ %.4f s (rolling %d) | %s at ragdoll step %d, exit t=%.3fs (%.3fs after the ragdoll started) | %s | applied %.2f cm / %.2f deg"),
+				*Montage, PR.GetUp.StartTime, PR.GetUp.bRollingGetup ? 1 : 0,
+				PR.bGetUpAtCap ? TEXT("6 s CAP (did not settle)") : TEXT("rest"), PR.bGetUpAtCap ? PR.GetUp.ExitRagdollStep : PR.GetUpRestRagdollStep,
+				PR.GetUpExitStep * R.Dt, (PR.GetUpExitStep - PR.RagdollStep) * R.Dt,
+				PR.bGetUpDone ? *FString::Printf(TEXT("stood up t=%.3fs (%.3fs), then holds to t=%.3fs at %s yaw %.1f"), PR.GetUpEndStep * R.Dt,
+					(PR.GetUpEndStep - PR.GetUpExitStep) * R.Dt, LastStep * R.Dt, *PR.GetUpEndFeet.ToString(), PR.GetUpEndYawDeg)
+					: *FString::Printf(TEXT("STILL GETTING UP when the take ended at t=%.3fs (cut off)"), LastStep * R.Dt),
+				PR.GetUpAppliedCm, PR.GetUpAppliedYawDeg);
+		}
+		FString Gate = TEXT("no get-up to compare");
+		if (PR.bGetUpExited && !PR.bGetUpRefused)
+		{
+			struct FGetUpKey
+			{
+				FString Montage;
+				float StartTime = 0.0f;
+				int32 ExitAfterRagdollSteps = 0;
+			};
+			static TMap<FString, FGetUpKey> GPairLastGetUp;
+			const FGetUpKey Now{ Montage, PR.GetUp.StartTime, PR.GetUpExitStep - PR.RagdollStep };
+			if (const FGetUpKey* Prev = GPairLastGetUp.Find(R.TakePath))
+			{
+				const bool bSame = Prev->Montage == Now.Montage && FMath::Abs(Prev->StartTime - Now.StartTime) <= 1e-4f && Prev->ExitAfterRagdollSteps == Now.ExitAfterRagdollSteps;
+				Gate = FString::Printf(TEXT("vs the previous get-up simulation: %s @ %.4f s exit +%d steps -> %s"), *Prev->Montage, Prev->StartTime, Prev->ExitAfterRagdollSteps,
+					bSame ? TEXT("SAME") : TEXT("DIFFERENT"));
+				if (!bSame)
+				{
+					R.Warnings.AddUnique(FString::Printf(TEXT("mark %s: the victim's get-up differed from the previous simulation of this take (%s @ %.3f s, exit +%d steps vs %s @ %.3f s, +%d steps)"),
+						*MarkName, *Now.Montage, Now.StartTime, Now.ExitAfterRagdollSteps, *Prev->Montage, Prev->StartTime, Prev->ExitAfterRagdollSteps));
+				}
+			}
+			else
+			{
+				Gate = TEXT("first get-up simulation of this take in this editor session - Record again to compare");
+			}
+			GPairLastGetUp.Add(R.TakePath, Now);
+		}
+		UE_LOG(LogTheatreGenAnimBake, Log, TEXT("  PAIR GETUP %s/%s: %s | GETUP DETERMINISM %s"), *MarkName, *BeatName, *What, *Gate);
+	}
+
+	/**
+	 * Doc 95 "As built (beats after a get-up)", every post-tick after SimPairedStep: on the step the victim's get-up ENDED (SimPairGetUpStep,
+	 * same post-tick), the beats after its takedown begin - from where it stood up, in this same post-tick, like the next beat of a queue:
+	 *   - the driver takes the root back where the get-up montage left it (HandRootToDriver; it was released at the takedown's clip start);
+	 *   - a turn that faces the tied attacker is aimed at that attacker's END spot (TheatreFightPairs::AttackerEndPose from THIS run's
+	 *     recorded clip start + the clip pair - never the attacker's take), the shortest way from the stood-up facing;
+	 *   - TheatreRouteTiming::BuildAfterGetUpSteps plans them from the stood-up yaw (a relative turn turns from there) and they run as the
+	 *     mark's queue (QueueOf: FPairRun::AfterQueue), each begin noted on the beat; the completion block ends it and the victim holds.
+	 * Returns at once on every other run (no pair, no get-up, nothing after it). False only to abort (an internal mismatch), with the reason.
+	 */
+	static bool SimPairAfterGetUpStep(FTheatreGenAnimBakeRun& R, int32 RunIndex, FSimRun& S, const FProxyTickParts& Parts, int32 Step, FString& OutAbortReason)
+	{
+		const int32 Index = S.RagdollPair;
+		if (Index == INDEX_NONE || !R.PairPlays.IsValidIndex(Index) || R.PairPlays[Index].AfterGetUpFrom == INDEX_NONE || !S.PairRuns.IsValidIndex(Index))
+		{
+			return true;
+		}
+		const FTheatreGenAnimBakeRun::FRoutePairPlay& P = R.PairPlays[Index];
+		FSimRun::FPairRun& PR = S.PairRuns[Index];
+		if (!PR.bGetUpDone || PR.bAfterStarted)
+		{
+			return true;
+		}
+		ATheatreCharacterProxy* Actor = Parts.Actor;
+		UTheatreNavDriverComponent* Driver = Parts.Driver;
+		if (!Actor || !Driver)
+		{
+			OutAbortReason = GProxyWentAway;
+			return false;
+		}
+		const FString& MarkName = R.Marks[P.MarkIndex].Name;
+		PR.bAfterStarted = true;
+		PR.AfterStartStep = Step;
+		TheatreRouteMontage::HandRootToDriver(*Driver, /*bStopMovement=*/true);
+		PR.AfterStartFeet = Driver->GetFeetLocation();
+		PR.AfterStartYawDeg = Actor->GetActorRotation().Yaw;
+
+		// The plan of the beats after the get-up, each "face the attacker" turn aimed first.
+		TheatreRouteTiming::FMarkInput Mark = P.AfterGetUpMark;
+		TOptional<double> FaceYawDeg;
+		if (P.AfterFaceAttackerBeats.Num() > 0)
+		{
+			TheatreFight::FContactPose VictimClipStart;
+			VictimClipStart.FeetCm = PR.StartFeet;
+			VictimClipStart.YawDeg = PR.StartYawDeg;
+			float EndPos = 0.0f;
+			FString Why;
+			if (PR.PlayStep == INDEX_NONE || !TheatreFightPairs::AttackerEndPose(P.Facts, VictimClipStart, PR.AfterAttackerEnd, EndPos, Why))
+			{
+				OutAbortReason = FString::Printf(TEXT("mark %s: the turn after the get-up cannot be aimed at %s's end spot: %s. Nothing written."), *MarkName,
+					*P.AfterFaceAttackerName, PR.PlayStep == INDEX_NONE ? TEXT("the takedown clip never started") : *Why);
+				return false;
+			}
+			PR.bAfterFacesAttacker = true;
+			FaceYawDeg = TheatreFight::YawToward(PR.AfterStartFeet, PR.AfterAttackerEnd.FeetCm);
+			if (!FaceYawDeg.IsSet())
+			{
+				// Standing on the spot itself (within 1 cm): there is no direction to face - it keeps its facing, said.
+				FaceYawDeg = PR.AfterStartYawDeg;
+				R.Warnings.AddUnique(FString::Printf(TEXT("mark %s: the victim stood up on %s's end spot, so its turn to face it has no direction - it keeps its facing"),
+					*MarkName, *P.AfterFaceAttackerName));
+			}
+			for (const int32 K : P.AfterFaceAttackerBeats)
+			{
+				Mark.Beats[K].FaceYawDeg = *FaceYawDeg;
+			}
+			if (S.bCaptureFrames)
+			{
+				UE_LOG(LogTheatreGenAnimBake, Log, TEXT("    t=%.3fs PAIR AFTER AIM %s: %s's end spot (%.3f, %.3f) yaw %.3fdeg - %s's clip start derived from this takedown's (%s yaw %.3fdeg) + the clip's root motion to pos %.4f (its hand-back); the attacker's take is never read"),
+					Step * R.Dt, *MarkName, *P.AfterFaceAttackerName, PR.AfterAttackerEnd.FeetCm.X, PR.AfterAttackerEnd.FeetCm.Y, PR.AfterAttackerEnd.YawDeg,
+					*P.AfterFaceAttackerName, *PR.StartFeet.ToString(), PR.StartYawDeg, EndPos);
+			}
+		}
+		TArray<TheatreRouteTiming::FPlayStep> Steps;
+		FString Refusal;
+		if (!TheatreRouteTiming::BuildAfterGetUpSteps(Mark, P.AfterGetUpFrom, PR.AfterStartYawDeg, P.AfterGetUpOptions, Steps, Refusal))
+		{
+			OutAbortReason = FString::Printf(TEXT("internal: the beats after the get-up passed the start check but not the stood-up plan: %s. Nothing written."), *Refusal);
+			return false;
+		}
+		PR.AfterQueue.Reset();
+		int32 Overlay = 0;
+		for (const TheatreRouteTiming::FPlayStep& PlayStep : Steps)
+		{
+			FMarkQueueEntry Entry;
+			Entry.Step = PlayStep;
+			if (PlayStep.Kind == TheatreRouteTiming::EPlayStep::Montage)
+			{
+				const int32 OverlayIndex = P.AfterOverlayIndices.IsValidIndex(Overlay) ? P.AfterOverlayIndices[Overlay] : INDEX_NONE;
+				++Overlay;
+				if (!R.OverlayFacts.IsValidIndex(OverlayIndex) || R.OverlayFacts[OverlayIndex].ObjectPath != PlayStep.ClipPath)
+				{
+					OutAbortReason = FString::Printf(TEXT("internal: mark %s beat %s: the clip after the get-up (%s) is not the one loaded at the start. Nothing written."),
+						*MarkName, *PlayStep.BeatName, *PlayStep.ClipPath);
+					return false;
+				}
+				Entry.OverlayIndex = OverlayIndex;
+			}
+			PR.AfterQueue.Add(MoveTemp(Entry));
+		}
+		if (S.bCaptureFrames)
+		{
+			TArray<FString> Beats;
+			for (int32 K = P.AfterGetUpFrom; K < P.AfterGetUpMark.Beats.Num(); ++K)
+			{
+				Beats.Add(FString::Printf(TEXT("%s (%s)"), *P.AfterGetUpMark.Beats[K].Name, *P.AfterGetUpMark.Beats[K].Kind));
+			}
+			UE_LOG(LogTheatreGenAnimBake, Log, TEXT("    t=%.3fs PAIR AFTER GETUP %s: %s from where it stood up - feet %s yaw %.3fdeg (the driver takes the root back here)"),
+				Step * R.Dt, *MarkName, *FString::Join(Beats, TEXT(", ")), *PR.AfterStartFeet.ToString(), PR.AfterStartYawDeg);
+			for (const int32 K : P.AfterFaceAttackerBeats)
+			{
+				// The yaw it lands on = the beat's last turn step's target; it turns the planned degrees from the facing the beats before left.
+				double TurnDeg = 0.0;
+				const TheatreRouteTiming::FPlayStep* Last = nullptr;
+				for (const TheatreRouteTiming::FPlayStep& PlayStep : Steps)
+				{
+					if (PlayStep.BeatIndex == K && PlayStep.Kind == TheatreRouteTiming::EPlayStep::Turn)
+					{
+						TurnDeg += PlayStep.TurnDeg;
+						Last = &PlayStep;
+					}
+				}
+				const double ToYaw = Last ? Last->TargetYawDeg : (FaceYawDeg.IsSet() ? *FaceYawDeg : PR.AfterStartYawDeg);
+				UE_LOG(LogTheatreGenAnimBake, Log, TEXT("    t=%.3fs PAIR AFTER TURN %s/%s: faces %s's end spot (%.1f, %.1f) from yaw %.1f -> %.1f (%+.1f deg)"),
+					Step * R.Dt, *MarkName, *P.AfterGetUpMark.Beats[K].Name, *P.AfterFaceAttackerName, PR.AfterAttackerEnd.FeetCm.X, PR.AfterAttackerEnd.FeetCm.Y,
+					FMath::UnwindDegrees(ToYaw - TurnDeg), ToYaw, TurnDeg);
+			}
+		}
+		// The mark is played again, from its after-get-up queue (QueueOf). Its first beat begins on this step.
+		S.AfterGetUpPair = Index;
+		S.ActiveActionMark = P.MarkIndex;
+		if (!RunMarkQueueFrom(R, RunIndex, S, Actor, Driver, P.MarkIndex, 0, nullptr, FVector::ZeroVector, Step))
+		{
+			// Nothing to stand (0 s beats only) - or an abort RunMarkQueueFrom set: the mark is left again on this step.
+			PR.bAfterDone = true;
+			PR.AfterEndStep = Step;
+			S.AfterGetUpPair = INDEX_NONE;
+			S.ActiveActionMark = INDEX_NONE;
+			S.ActiveQueueEntry = INDEX_NONE;
+			S.MarkLeaveStep[P.MarkIndex] = Step;
+		}
+		return true;
+	}
+
+	/**
+	 * Doc 95 C4a, every post-tick of a Route run that plays a paired clip (after the approach shaping and the traversal step, so every
+	 * queue dispatched in this post-tick - START at t = 0, the next beat after a completed one, an arrival - and one dispatched by the
+	 * GOAL's PathFollowing callback inside this tick starts HERE, on this step):
+	 *   START     a dispatched clip (S.PendingPair) starts once the driver is not gliding onto the mark: the driver is released (the clip
+	 *             owns the root), Montage_Play is CALLED on this step (= the recorded clip_start_seconds, TheatreFight::PinFollowerStart's
+	 *             convention) from position 0, through the root-motion consumer (Kinematic, unwarped). Root motion applies from the next step.
+	 *   RUNNING   slot weight, the notifies crossed (R3), and the HAND-BACK once the montage stops being active (its own blend-out began or
+	 *             it ended): the kinematic source is dropped, the driver takes the root back where the clip left it, the hold that kept the
+	 *             queue entry ends - the completion block then leaves the mark on the next step.
+	 *   SEAM      the Traversing pawn seam while the clip owns the root (the probe's / traversal's write), cleared at the hand-back.
+	 * INTERIM (C4a, before C5): the victim plays its clip to its own end with no ragdoll - the pose blends back to the standing idle where
+	 * the clip left the root (doc 95 R1). C5 replaces that end with the ragdoll at the trigger.
+	 */
+	static bool SimPairedStep(FTheatreGenAnimBakeRun& R, FSimRun& S, const FProxyTickParts& Parts, int32 Step, FString& OutAbortReason)
+	{
+		namespace TRM = TheatreRouteMontage;
+		if (R.PairPlays.Num() == 0)
+		{
+			return true; // every run without a paired clip: nothing here, ever
+		}
+		ATheatreCharacterProxy* Actor = Parts.Actor;
+		UTheatreNavDriverComponent* Driver = Parts.Driver;
+		UAnimInstance* Anim = Parts.Skel ? Parts.Skel->GetAnimInstance() : nullptr;
+		if (!Actor || !Driver || !Anim)
+		{
+			OutAbortReason = TEXT("paired clip: the proxy's anim instance went away mid-bake.");
+			return false;
+		}
+		// Doc 95 "As built (no wait at contact)": the ATTACKER's clip starts ON the victim's play step even while the driver still glides the
+		// last cm onto the mark - its clip time 0 must be that step; the start correction (<= 10 cm / 10 deg) takes the rest. The victim keeps
+		// the glide deferral.
+		const bool bAttackerOnItsStep = S.PendingPair != INDEX_NONE && R.PairPlays.IsValidIndex(S.PendingPair)
+			&& R.PairPlays[S.PendingPair].Role == TEXT("attacker") && Step == R.PairPlays[S.PendingPair].LeaderPlayStep;
+		if (S.PendingPair != INDEX_NONE && (!Driver->IsSettlingOntoMark() || bAttackerOnItsStep))
+		{
+			const int32 Index = S.PendingPair;
+			const FTheatreGenAnimBakeRun::FRoutePairPlay& P = R.PairPlays[Index];
+			FSimRun::FPairRun& PR = S.PairRuns[Index];
+			if (Driver->IsSettlingOntoMark())
+			{
+				PR.bStartedMidGlide = true;
+				PR.MidGlideCm = FVector::Dist2D(Actor->GetActorLocation(), Driver->GetApproachStopPoint());
+			}
+			PR.StartFeet = Driver->GetFeetLocation();
+			PR.StartYawDeg = Actor->GetActorRotation().Yaw;
+			if (P.Role == TEXT("attacker"))
+			{
+				// Doc 95 C4b: the attacker's clip starts on the victim's recorded play step - never another (a glide that ran past it is late).
+				if (Step != P.LeaderPlayStep)
+				{
+					OutAbortReason = FString::Printf(TEXT("takedown %s/%s: the attacker's clip could start only at step %d (t=%.3fs), %s's recorded clip start is step %d (t=%.3fs) - %d step(s) late (still gliding onto the mark?). Give %s more time before the takedown, or shorten the route. Nothing written."),
+						*R.Marks[P.MarkIndex].Name, *P.BeatName, Step, Step * R.Dt, *P.LeaderName, P.LeaderPlayStep, P.LeaderPlayStep * R.Dt, Step - P.LeaderPlayStep, *P.LeaderName);
+					return false;
+				}
+				// The start correction (doc 95 3.3; MY numbers, TheatreFight): what is left between where the attacker stands and the target
+				// the victim's RECORDING derives, blended into the root over the first 0.2 s - refused beyond 10 cm / 10 deg or past the first hit.
+				TheatreFight::FContactPose Actual;
+				Actual.FeetCm = PR.StartFeet;
+				Actual.YawDeg = PR.StartYawDeg;
+				PR.Correction = TheatreFight::PlanStartCorrection(Actual, P.Target, P.Facts.ContactRealSeconds);
+				if (PR.Correction.bRefused)
+				{
+					OutAbortReason = FString::Printf(TEXT("takedown %s/%s: %s Nothing written."), *R.Marks[P.MarkIndex].Name, *P.BeatName, *PR.Correction.Why);
+					return false;
+				}
+				PR.bHasCorrection = true;
+				PR.CorrectionAppliedCm = FVector::ZeroVector;
+				PR.CorrectionAppliedYawDeg = 0.0;
+				if (S.bCaptureFrames)
+				{
+					UE_LOG(LogTheatreGenAnimBake, Log, TEXT("    t=%.3fs PAIR START CORRECTION %s/%s: %.2f cm (%s) / %+.2f deg to the recording's target %s yaw %.3fdeg, over %.3fs (first hit %.3fs after the start)"),
+						Step * R.Dt, *R.Marks[P.MarkIndex].Name, *P.BeatName, PR.Correction.DistanceCm, *PR.Correction.DeltaCm.ToString(), PR.Correction.DeltaYawDeg,
+						*P.Target.FeetCm.ToString(), P.Target.YawDeg, PR.Correction.Seconds, P.Facts.ContactRealSeconds);
+				}
+			}
+			TRM::ReleaseDriver(*Driver); // approach stop + speed limit cleared, tick off: the clip owns the root from here
+			FMontageBlendSettings Blend;
+			TRM::FStopperHookReport Hook;
+			if (!S.Consumer.PlayMontage(*Anim, P.Montage, Step, /*StartPos=*/0.0f, TOptional<double>(), Blend, Hook, /*bWarpThisClip=*/false))
+			{
+				OutAbortReason = FString::Printf(TEXT("mark %s beat %s: the character's anim instance refused the takedown clip %s (Montage_PlayWithBlendSettings - wrong skeleton / no %s slot?)."),
+					*R.Marks[P.MarkIndex].Name, *P.BeatName, *P.Clip.ObjectPath, *TheatreBeatClips::SlotName().ToString());
+				return false;
+			}
+			S.Consumer.SetOwnsRoot(true);
+			PR.PlayStep = Step;
+			S.ActivePair = Index;
+			S.PendingPair = INDEX_NONE;
+			if (P.bRagdoll)
+			{
+				// Doc 95 C5: no auto blend-out on a clip that ends in the ragdoll (the ragdoll spike's 2026-10-12 rule, PlayReactionMontage: a
+				// clip blending out before its notify jerks at the hand-off). Per instance; the asset is untouched.
+				if (FAnimMontageInstance* Inst = Anim->GetActiveInstanceForMontage(P.Montage.Montage.Get()))
+				{
+					Inst->bEnableAutoBlendOut = false;
+				}
+			}
+			if (Hook.Result == TRM::FStopperHookReport::EResult::Refused)
+			{
+				R.Warnings.AddUnique(FString::Printf(TEXT("mark %s: the takedown clip's stopper guard could not be installed (%s)"), *R.Marks[P.MarkIndex].Name, *Hook.Why));
+			}
+			if (S.bCaptureFrames)
+			{
+				// Doc 95 (walking victim settles): a victim settles onto its route's END (TheatreFightPairs::VictimPlannedStandPoint) - the mark,
+				// unless the mark is off the walkable floor; both distances, so a snapped mark is never mistaken for a settle that failed.
+				const FVector StandPoint = TheatreFightPairs::VictimPlannedStandPoint(R.Marks[P.MarkIndex].Location, S.Solve.Solved.DrivenPoints, P.MarkIndex == R.Marks.Num() - 1);
+				const double FromMarkCm = FVector::Dist2D(PR.StartFeet, R.Marks[P.MarkIndex].Location);
+				const double FromStandCm = FVector::Dist2D(PR.StartFeet, StandPoint);
+				const FString StandText = P.Role == TEXT("victim") && FVector::Dist2D(StandPoint, R.Marks[P.MarkIndex].Location) > 0.01
+					? FString::Printf(TEXT(" (%.2fcm from its stand point, the route's end %.2fcm from the mark: the mark is off the walkable floor)"), FromStandCm,
+						FVector::Dist2D(StandPoint, R.Marks[P.MarkIndex].Location))
+					: FString();
+				UE_LOG(LogTheatreGenAnimBake, Log, TEXT("    t=%.3fs PAIRED CLIP START %s/%s (%s, %s): Montage_Play called on record step %d = clip_start_seconds %.6f | %s from pos 0, blend-in %.3fs, rate %.3f, plays %.3fs | feet %s yaw %.3fdeg, %.2fcm from the mark%s | dispatched t=%.3fs (%d step(s) of glide before the start)%s"),
+					Step * R.Dt, *R.Marks[P.MarkIndex].Name, *P.BeatName, *P.Role, *P.Facts.Entry.Id, Step, TheatreFight::StepToSeconds(Step, R.Dt), *P.Clip.ObjectPath,
+					Blend.Blend.BlendTime, P.Montage.Rate, P.Clip.PlaySeconds, *PR.StartFeet.ToString(), PR.StartYawDeg,
+					FromMarkCm, *StandText, PR.DispatchStep * R.Dt, Step - PR.DispatchStep,
+					PR.bStartedMidGlide ? *FString::Printf(TEXT(" | started on its step while still gliding %.2f cm out (the start correction takes it)"), PR.MidGlideCm) : TEXT(""));
+				LogPairNotifyCensus(*P.Montage.Montage.Get());
+			}
+		}
+		else if (S.ActivePair != INDEX_NONE)
+		{
+			const int32 Index = S.ActivePair;
+			const FTheatreGenAnimBakeRun::FRoutePairPlay& P = R.PairPlays[Index];
+			FSimRun::FPairRun& PR = S.PairRuns[Index];
+			const UAnimMontage* M = P.Montage.Montage.Get();
+			PR.MaxSlotWeight = FMath::Max(PR.MaxSlotWeight, Anim->GetSlotMontageGlobalWeight(TheatreBeatClips::SlotName()));
+			if (S.bCaptureFrames && S.bAppliedThisStep && S.Applied.AppliedSrc == M)
+			{
+				PR.NotifyEvents += LogPairNotifiesCrossed(R, *M, S.Applied.AppliedPrev, S.Applied.AppliedCur, Step);
+			}
+			// ---- Doc 95 C5 (lead Q1 "Build ragdoll"): the victim goes limp on the first step its montage position is at / after the trigger
+			// (TheatreRouteMontage::ReachedRagdollTrigger, the spike's rule) and stays down to the end of the take - no hand-back, no get-up.
+			// The clip's root motion stops there (the physics owns the body; the actor stays where the clip left it), the driver stays OFF, and
+			// the hold that kept the queue entry ends so the mark is left (the take's goal) while the ragdoll keeps being recorded.
+			const FAnimMontageInstance* RagInst = P.bRagdoll ? Anim->GetInstanceForMontage(M) : nullptr;
+			if (RagInst && TheatreRouteMontage::ReachedRagdollTrigger(RagInst->GetPosition(), P.Ragdoll.NotifyTimeSec))
+			{
+				const float Pos = RagInst->GetPosition();
+				// Doc 95 "As built (get-up)": a victim that gets up ragdolls under the SP2 spike's get-up defaults - the follow's yaw = GASP's
+				// Get_RagdollTargetOrientation (the get-up chooser's pose channels are component-relative, so the yaw decides the get-up) and
+				// the doc 71 rest rule. MY call: the spike's getup=1 defaults are the configuration that PASSED (2026-10-12); doc 78 Q1 (the
+				// lead accepting the bytecode read of that yaw rule) is still recorded open. Latched by StartRagdoll, restored right after, so
+				// the next ragdoll on this proxy is untouched. A stays-down victim never calls it (Off / Doc71, the C5 behaviour, byte for byte).
+				const ETheatreRagdollYawRule PrevYawRule = Actor->GetRagdollYawRule();
+				const ETheatreRagdollRestRule PrevRestRule = Actor->GetRagdollRestRule();
+				if (P.bGetsUp)
+				{
+					Actor->SetRagdollRules(ETheatreRagdollYawRule::Gasp, ETheatreRagdollRestRule::Doc71);
+				}
+				const bool bRagdollStarted = TheatreRouteMontage::StartRagdollAtTrigger(*Actor, P.Ragdoll, M) && Actor->IsRagdolling();
+				if (P.bGetsUp)
+				{
+					Actor->SetRagdollRules(PrevYawRule, PrevRestRule);
+				}
+				if (!bRagdollStarted)
+				{
+					OutAbortReason = FString::Printf(TEXT("mark %s beat %s: the victim's ragdoll refused to start at clip position %.4f (trigger %.4f, %s) - see the proxy's log. Nothing written."),
+						*R.Marks[P.MarkIndex].Name, *P.BeatName, Pos, P.Ragdoll.NotifyTimeSec, *P.RagdollFrom);
+					return false;
+				}
+				PR.RagdollStep = Step;
+				PR.RagdollPos = Pos;
+				S.Consumer.DropKinematicSource();
+				S.Consumer.SetOwnsRoot(false);
+				S.ActivePair = INDEX_NONE;
+				S.RagdollPair = Index;
+				Driver->BeginStandingAction(FTheatreNavAction(), FVector::ZeroVector); // ends the hold (the driver stays released)
+				if (S.bCaptureFrames)
+				{
+					UE_LOG(LogTheatreGenAnimBake, Log, TEXT("    t=%.3fs PAIR RAGDOLL %s/%s: clip pos %.4f >= trigger %.4f (%s) -> StartRagdoll accepted, %d steps (%.3fs) after the clip start; %s"),
+						Step * R.Dt, *R.Marks[P.MarkIndex].Name, *P.BeatName, Pos, P.Ragdoll.NotifyTimeSec, *P.RagdollFrom, Step - PR.PlayStep, (Step - PR.PlayStep) * R.Dt,
+						P.bGetsUp ? TEXT("gets up at rest (pairAfter getsUp; follow yaw gasp, rest doc71)") : TEXT("held to the end of the take"));
+				}
+			}
+			else if (RagInst)
+			{
+				Actor->CaptureRagdollPrevPose(); // the anim's velocity, handed to the bodies at StartRagdoll (the probe's / spike's momentum hand-off)
+			}
+			if (S.ActivePair == INDEX_NONE)
+			{
+				// (the ragdoll just started: nothing to hand back)
+			}
+			else if (!Anim->Montage_IsActive(M))
+			{
+				const FAnimMontageInstance* Inst = Anim->GetInstanceForMontage(M);
+				PR.HandBackPos = (S.bAppliedThisStep && S.Applied.AppliedSrc == M) ? S.Applied.AppliedCur : (Inst ? Inst->GetPosition() : -1.0f);
+				S.Consumer.DropKinematicSource();
+				S.Consumer.SetOwnsRoot(false);
+				S.ActivePair = INDEX_NONE;
+				TRM::HandRootToDriver(*Driver, /*bStopMovement=*/true);
+				Driver->BeginStandingAction(FTheatreNavAction(), FVector::ZeroVector); // a no-op action: ends the hold that kept the queue entry
+				Actor->ClearAnimStateOverride();
+				S.bSeamSet = false;
+				PR.HandBackStep = Step;
+				PR.HandBackFeet = Driver->GetFeetLocation();
+				PR.HandBackYawDeg = Actor->GetActorRotation().Yaw;
+				if (S.bCaptureFrames)
+				{
+					FHitResult Hit;
+					const bool bGround = TRM::TraceGroundUnder(*Actor, *Driver, PR.HandBackFeet, R.GroundIgnored, Hit);
+					UE_LOG(LogTheatreGenAnimBake, Log, TEXT("    t=%.3fs PAIRED CLIP HAND-BACK %s/%s: the clip stopped being active at pos %.4f (%.3fs after the start) | feet %s yaw %.3fdeg - moved %.2fcm / %+.2fdeg from the clip start | %s | max %s slot weight %.3f, %d notify event(s)"),
+						Step * R.Dt, *R.Marks[P.MarkIndex].Name, *P.BeatName, PR.HandBackPos, (Step - PR.PlayStep) * R.Dt, *PR.HandBackFeet.ToString(), PR.HandBackYawDeg,
+						FVector::Dist2D(PR.HandBackFeet, PR.StartFeet), FMath::FindDeltaAngleDegrees(PR.StartYawDeg, PR.HandBackYawDeg),
+						bGround ? *FString::Printf(TEXT("stage ground %+.2fcm under the feet (the driver snaps onto it)"), PR.HandBackFeet.Z - Hit.ImpactPoint.Z) : TEXT("NO stage ground under the feet"),
+						*TheatreBeatClips::SlotName().ToString(), PR.MaxSlotWeight, PR.NotifyEvents);
+				}
+				if (P.bRagdoll)
+				{
+					const FString W = FString::Printf(TEXT("mark %s: the takedown clip %s ended (pos %.4f) before its ragdoll trigger %.4f (%s) - the victim did NOT fall; it blends back to standing"),
+						*R.Marks[P.MarkIndex].Name, *P.Clip.ObjectPath, PR.HandBackPos, P.Ragdoll.NotifyTimeSec, *P.RagdollFrom);
+					R.Warnings.AddUnique(W);
+					UE_LOG(LogTheatreGenAnimBake, Warning, TEXT("  %s"), *W);
+				}
+				if (PR.MaxSlotWeight <= 0.0f)
+				{
+					const FString W = FString::Printf(TEXT("mark %s: the takedown clip %s played but the character's anim graph never showed it (its %s slot weight stayed 0) - the takedown is NOT in the take"),
+						*R.Marks[P.MarkIndex].Name, *P.Clip.ObjectPath, *TheatreBeatClips::SlotName().ToString());
+					R.Warnings.AddUnique(W);
+					UE_LOG(LogTheatreGenAnimBake, Warning, TEXT("  %s"), *W);
+				}
+			}
+		}
+		if (!SimPairGetUpStep(R, S, Parts, Step))
+		{
+			OutAbortReason = GProxyWentAway;
+			return false;
+		}
+		if (S.RagdollPair != INDEX_NONE && S.PairRuns.IsValidIndex(S.RagdollPair))
+		{
+			// Doc 95 C5: the determinism gate's measure (pelvis within 0.5 cm / 1 deg across two Records), kept for the LAST step.
+			static const FName PairPelvisBone(TEXT("pelvis"));
+			FSimRun::FPairRun& RagRun = S.PairRuns[S.RagdollPair];
+			if (Parts.Skel->GetBoneIndex(PairPelvisBone) != INDEX_NONE)
+			{
+				RagRun.bHasPelvis = true;
+				RagRun.PelvisCm = Parts.Skel->GetBoneLocation(PairPelvisBone, EBoneSpaces::WorldSpace);
+				RagRun.PelvisRot = Parts.Skel->GetBoneQuaternion(PairPelvisBone, EBoneSpaces::WorldSpace);
+			}
+		}
+		if (S.ActivePair != INDEX_NONE)
+		{
+			FTheatrePawnAnimOverride Written;
+			FHitResult Hit;
+			TRM::WriteRootOwnerSeam(*Actor, ETheatrePawnModeOverride::Traversing, /*bIsPlayingRootMotion=*/true,
+				S.bAppliedThisStep ? S.Applied.WorldDeltaT / R.Dt : FVector::ZeroVector, Driver->GetGroundLocation(), R.GroundIgnored, Written, Hit);
+			S.bSeamSet = true;
+		}
+		S.Consumer.NoteRootMotionInstance(*Anim); // who extracts next tick, after any Montage_Play above (Kinematic reads its own clock)
+		return true;
+	}
 }
 
 bool UTheatreGenAnimBaker::SimTickGate(int32 RunIndex, FString& OutAbortReason)
@@ -3660,7 +5698,8 @@ bool UTheatreGenAnimBaker::SimSample(int32 RunIndex, int32 Step, FShotSimRootSam
 
 	// ---- Slice X5 (a take that plays a traversal only): CONSUME every step, then APPLY while a clip owns the root - BEFORE the root is
 	// recorded, so the pose of step n sits on the root of step n (the spike's order: consume -> apply -> record -> phase logic).
-	if (R.Traversals.Num() > 0)
+	// Doc 95 C4a: a take that plays a paired (takedown) clip runs the same consumer; the clip is applied while it owns the root.
+	if (R.Traversals.Num() > 0 || R.PairPlays.Num() > 0)
 	{
 		UAnimInstance* Anim = Parts.Skel->GetAnimInstance();
 		if (!Anim)
@@ -3703,14 +5742,48 @@ bool UTheatreGenAnimBaker::SimSample(int32 RunIndex, int32 Step, FShotSimRootSam
 				S.JumpPulseStep = Step;
 			}
 		}
-		S.bAppliedThisStep = S.ActiveTraversal != INDEX_NONE && !bJumpOwnsRoot;
+		S.bAppliedThisStep = (S.ActiveTraversal != INDEX_NONE && !bJumpOwnsRoot) || S.ActivePair != INDEX_NONE;
 		if (S.bAppliedThisStep)
 		{
 			S.Consumer.ApplyStep(*Actor, *Parts.Skel, *Driver, *Anim, Drained, Step, S.Applied);
-			if (S.Applied.bBallisticStarted && S.bCaptureFrames)
+			// Doc 95 C4b: the attacker's START CORRECTION, after the clip's root motion and before the root is recorded. The ABSOLUTE amount
+			// applied is tracked (TheatreFight::StartCorrectionFraction's contract), so the ramp ends exact.
+			if (S.ActivePair != INDEX_NONE && S.PairRuns.IsValidIndex(S.ActivePair) && S.PairRuns[S.ActivePair].bHasCorrection
+				&& S.PairRuns[S.ActivePair].PlayStep != INDEX_NONE)
+			{
+				FSimRun::FPairRun& PR = S.PairRuns[S.ActivePair];
+				const double Fraction = TheatreFight::StartCorrectionFraction(PR.Correction, (Step - PR.PlayStep) * R.Dt);
+				const FVector WantCm = PR.Correction.DeltaCm * Fraction;
+				const double WantYawDeg = PR.Correction.DeltaYawDeg * Fraction;
+				const FVector MoveCm = WantCm - PR.CorrectionAppliedCm;
+				const double TurnDeg = WantYawDeg - PR.CorrectionAppliedYawDeg;
+				if (!MoveCm.IsNearlyZero(1e-9) || FMath::Abs(TurnDeg) > 1e-9)
+				{
+					const FQuat NewRot = (FRotator(0.0, TurnDeg, 0.0).Quaternion() * Actor->GetActorQuat()).GetNormalized();
+					Actor->SetActorLocationAndRotation(Actor->GetActorLocation() + MoveCm, NewRot, false, nullptr, ETeleportType::None);
+					PR.CorrectionAppliedCm = WantCm;
+					PR.CorrectionAppliedYawDeg = WantYawDeg;
+				}
+			}
+			if (S.Applied.bBallisticStarted && S.bCaptureFrames && S.ActivePair == INDEX_NONE)
 			{
 				UE_LOG(LogTheatreGenAnimBake, Log, TEXT("    t=%.3fs traversal descent: BALLISTIC - the clip's track ended at pos %.4f with the root %+.3f cm over the ground"),
 					Step * R.Dt, S.Applied.BallisticClipLength, S.Applied.BallisticStartOverCm);
+			}
+		}
+		// Doc 95 "As built (get-up)": the victim's get-up montage owns the root (SimPairGetUpStep's exit to its end) - its extracted root
+		// motion is applied here, before the root is recorded, exactly as the SP2 spike's consumer applies it (ApplyLiveRootMotion, CMC's
+		// rule). The consumer is not used: the montage was played by the proxy (ExitRagdollToGetUp), not by PlayMontage. Never on other runs.
+		if (S.GetUpPair != INDEX_NONE && S.PairRuns.IsValidIndex(S.GetUpPair))
+		{
+			FSimRun::FPairRun& GetUpRun = S.PairRuns[S.GetUpPair];
+			GetUpRun.GetUpStepWorldT = FVector::ZeroVector;
+			if (Drained.bHasRootMotion)
+			{
+				const FTransform W = TheatreRouteMontage::ApplyLiveRootMotion(*Actor, *Parts.Skel, Drained.Extracted);
+				GetUpRun.GetUpStepWorldT = W.GetTranslation();
+				GetUpRun.GetUpAppliedCm += W.GetTranslation().Size();
+				GetUpRun.GetUpAppliedYawDeg += FMath::Abs(W.GetRotation().Rotator().Yaw);
 			}
 		}
 	}
@@ -3753,7 +5826,8 @@ bool UTheatreGenAnimBaker::SimPreRollStep(int32 RunIndex, int32 PreRollStep, FSt
 	FSimRun& S = R.Sims[RunIndex];
 	// Slice X5 (a take that plays a traversal, both runs): the montage player's consumer drains the extracted root motion on EVERY tick,
 	// pre-roll included (nothing else does; left alone it would accumulate) - the spike's CONSUME, before its pre-roll return.
-	if (R.Traversals.Num() > 0)
+	// (Doc 95 C4a: a take with a paired clip too.)
+	if (R.Traversals.Num() > 0 || R.PairPlays.Num() > 0)
 	{
 		FProxyTickParts Parts;
 		UAnimInstance* Anim = ResolveProxyTickParts(SimTrack(R, RunIndex), Parts) ? Parts.Skel->GetAnimInstance() : nullptr;
@@ -3835,6 +5909,37 @@ bool UTheatreGenAnimBaker::SimStep(int32 RunIndex, int32 Step, float /*DeltaSeco
 				Driver->StandingTurnRateDegS, R.TurnRateDegS));
 		}
 
+		// Doc 95 R4: the step grid both takes of a pair share. The attacker's bake pins its clip to the victim's recorded clip start, which
+		// is only meaningful if record step k is the same shot time in both bakes - one line per paired bake, so the two can be compared.
+		if (R.PairPlays.Num() > 0 && S.bCaptureFrames)
+		{
+			UE_LOG(LogTheatreGenAnimBake, Log, TEXT("  PAIR STEP0 take=%s: record step 0 = shot frame %d (t=0.000s), dt %.9fs (%d Hz), %d pre-roll steps (%d stored = cache frame %d), shot %d..%d @ %.0f fps"),
+				*R.TakePath, R.ShotStartFrame, R.Dt, FMath::RoundToInt(1.0 / R.Dt), R.PreRollSteps, R.StoredPreRollSteps, R.CacheStartFrame,
+				R.ShotStartFrame, R.ShotEndFrame, R.Fps);
+		}
+		if (R.bStandingTake)
+		{
+			// Doc 95: the standing victim - one mark, nothing to walk. No path request, no PathFollowing binding (its "finished" would be read
+			// as the GOAL): the route is "finished" from t = 0 and START's queue is the whole take; START IS the last mark, so its queue
+			// running out is the goal (the completion block below).
+			S.bPathFinished = true;
+			S.PathFinishedStep = 0;
+			S.LastLeg = 0;
+			S.MarkFireStep[0] = 0;
+			Driver->SetForcedGaitIndex(0);
+			BeginMarkQueue(R, RunIndex, S, Actor, Driver, 0, Plan.DrivenActions[0], FRotator(0.0, R.StartActorYawDeg, 0.0).Vector(), Step);
+			if (S.ActiveActionMark != 0)
+			{
+				S.MarkLeaveStep[0] = 0;
+				S.bGoalDone = true;
+			}
+			if (S.bCaptureFrames)
+			{
+				UE_LOG(LogTheatreGenAnimBake, Log, TEXT("    t=0.000s standing take: no route to walk - START's beats are the take"));
+			}
+		}
+		else
+		{
 		// B2 S6: RunIndex rides along as the binding's payload (this proxy belongs to exactly this run).
 		S.PathFinishedHandle = PathFollow->OnRequestFinished.AddUObject(this, &UTheatreGenAnimBaker::OnPathFinished, RunIndex);
 		FString MoveError;
@@ -3855,7 +5960,9 @@ bool UTheatreGenAnimBaker::SimStep(int32 RunIndex, int32 Step, float /*DeltaSeco
 			// Doc 82: START's beat queue (GenAnim: this one action, through BeginMarkAction, unchanged).
 			BeginMarkQueue(R, RunIndex, S, Actor, Driver, 0, StartAction, FRotator(0.0, R.StartActorYawDeg, 0.0).Vector(), Step);
 		}
-		if (S.ActiveActionMark != 0)
+		// (Doc 95 "As built (no wait at contact)": an attacker leaving START with nothing to stand there first gets its run-time departure
+		// check now - BeginPairDepartureHold, false at once on every run without an attacker pair.)
+		if (S.ActiveActionMark != 0 && !BeginPairDepartureHold(R, S, Driver, 0, Step))
 		{
 			S.MarkLeaveStep[0] = 0;
 		}
@@ -3863,6 +5970,7 @@ bool UTheatreGenAnimBaker::SimStep(int32 RunIndex, int32 Step, float /*DeltaSeco
 		{
 			UE_LOG(LogTheatreGenAnimBake, Log, TEXT("    t=0.000s leg %d: %s at %.0f cm/s"), S.LastLeg, GaitName(Plan.DrivenLegGaitIndex[1]), Plan.DrivenLegSpeedCmS[1]);
 		}
+		} // (not a standing take)
 	}
 
 	// ---- THE ARRIVAL RULE (Route; FSimRun::MarkArriveStep): a queue dispatched mid-glide arrives when the glide ends. TickSettleToStop
@@ -3940,12 +6048,42 @@ bool UTheatreGenAnimBaker::SimStep(int32 RunIndex, int32 Step, float /*DeltaSeco
 	// ---- STANDING ACTIONS: note completion. Doc 82: the mark's NEXT queued beat begins in this same post-tick (the driver ticks it
 	// next frame - no frame of motion between beats); only an exhausted queue leaves the mark. A GenAnim mark's one-entry queue makes
 	// ContinueMarkQueue return false with no driver call, so the block below is the pre-queue code, verbatim.
-	if (S.ActiveActionMark != INDEX_NONE && !Driver->IsPerformingStandingAction() && !ContinueMarkQueue(R, RunIndex, S, Actor, Driver, Step))
+	// ---- Doc 95 C4b: THE PINNED START. An attacker in its pinned hold is released on the victim's recorded play step P (never by a float
+	// timer): the completion block just below then begins the clip's step in this same post-tick, and SimPairedStep plays it - on P.
+	if (S.PinnedPair != INDEX_NONE && R.PairPlays.IsValidIndex(S.PinnedPair) && Step >= R.PairPlays[S.PinnedPair].LeaderPlayStep)
+	{
+		Driver->BeginStandingAction(FTheatreNavAction(), FVector::ZeroVector); // a no-op action: ends the hold
+		if (S.bCaptureFrames)
+		{
+			UE_LOG(LogTheatreGenAnimBake, Log, TEXT("    t=%.3fs PINNED HOLD END %s/%s: step %d = the victim's recorded play step %d"), Step * R.Dt,
+				*R.Marks[R.PairPlays[S.PinnedPair].MarkIndex].Name, *R.PairPlays[S.PinnedPair].BeatName, Step, R.PairPlays[S.PinnedPair].LeaderPlayStep);
+		}
+		S.PinnedPair = INDEX_NONE;
+	}
+	// (Doc 95 C4a: a paired clip waiting to start or owning the root holds its queue entry - its hand-back ends it; both are INDEX_NONE on
+	// every run without one.)
+	// (Doc 95 "As built (no wait at contact)": an attacker about to leave its departure stop may stand a run-time departure hold first -
+	// BeginPairDepartureHold, false at once on every run without an attacker pair.)
+	if (S.ActiveActionMark != INDEX_NONE && S.PendingPair == INDEX_NONE && S.ActivePair == INDEX_NONE && S.PinnedPair == INDEX_NONE && !Driver->IsPerformingStandingAction()
+		&& !ContinueMarkQueue(R, RunIndex, S, Actor, Driver, Step) && !BeginPairDepartureHold(R, S, Driver, S.ActiveActionMark, Step))
 	{
 		S.MarkLeaveStep[S.ActiveActionMark] = Step;
 		if (S.ActiveActionMark == R.Marks.Num() - 1)
 		{
 			S.bGoalDone = true;
+		}
+		// Doc 95 "As built (beats after a get-up)": the beats after the get-up have all played - the victim holds here to the end of the take.
+		if (const int32 After = AfterGetUpPairOn(R, S, S.ActiveActionMark); After != INDEX_NONE)
+		{
+			S.PairRuns[After].bAfterDone = true;
+			S.PairRuns[After].AfterEndStep = Step;
+			S.AfterGetUpPair = INDEX_NONE;
+			if (S.bCaptureFrames)
+			{
+				UE_LOG(LogTheatreGenAnimBake, Log, TEXT("    t=%.3fs PAIR AFTER GETUP END %s: the beats after the get-up played (%.3fs) | feet %s yaw %.3fdeg | holds here to the end of the take"),
+					Step * R.Dt, *R.Marks[S.ActiveActionMark].Name, (Step - S.PairRuns[After].AfterStartStep) * R.Dt, *Driver->GetFeetLocation().ToString(),
+					Actor->GetActorRotation().Yaw);
+			}
 		}
 		if (S.bCaptureFrames)
 		{
@@ -3977,6 +6115,133 @@ bool UTheatreGenAnimBaker::SimStep(int32 RunIndex, int32 Step, float /*DeltaSeco
 						Step * R.Dt, Leg, GaitName(Plan.DrivenLegGaitIndex[Next]), Plan.DrivenLegSpeedCmS[Next], Driver->GetGroundSpeedCmS());
 				}
 			}
+			// ROUTE-BAKER/10 - A JUMP'S RUN-UP (Route runs with a run-up jump ahead only; a GenAnim run has no traversals): the two lines
+			// above already drive it - the solver gave the driven points after the speed-up start the run-up's top speed and gait
+			// (UTheatreNavDriverComponent::MaxSpeedCmS is the per-drive top speed; the forced gait gives the integrator that gait's start
+			// accel). Here only: note and log the first step of it.
+			if (R.Kind == ETakeKind::Route && R.Traversals.IsValidIndex(S.NextTraversal) && S.TraversalRuns.IsValidIndex(S.NextTraversal))
+			{
+				const FTheatreGenAnimBakeRun::FRouteTraversalPlay& P = R.Traversals[S.NextTraversal];
+				FSimRun::FTraversalRun& TR = S.TraversalRuns[S.NextTraversal];
+				const int32 RunUpFrom = P.Piece.RunUpStartDrivenIndex;
+				if (P.Item.Resolved.bJump && P.Item.Leg.RunUpSpeedCmS > 0.0 && TR.RunUpStartStep == INDEX_NONE
+					&& Next > (RunUpFrom != INDEX_NONE ? RunUpFrom : P.Piece.TakeOffDrivenIndex - 1) && Next <= P.Piece.TakeOffDrivenIndex)
+				{
+					TR.RunUpStartStep = Step;
+					TR.RunUpStartSpeedCmS = Driver->GetGroundSpeedCmS();
+					TR.RunUpStartFeet = Driver->GetFeetLocation();
+					if (S.bCaptureFrames)
+					{
+						UE_LOG(LogTheatreGenAnimBake, Log, TEXT("    t=%.3fs RUN-UP %s: %s to %.0f cm/s over the last %.0fcm to the take-off, from %.1f cm/s at %s | planned start t=%.3fs (%+.2f frames)"),
+							Step * R.Dt, R.Marks.IsValidIndex(P.Item.Event.MarkIndex) ? *R.Marks[P.Item.Event.MarkIndex].Name : TEXT("?"),
+							GaitName(Plan.DrivenLegGaitIndex[Next]), Plan.DrivenLegSpeedCmS[Next], P.Item.Leg.RunUpLengthCm, TR.RunUpStartSpeedCmS,
+							*TR.RunUpStartFeet.ToString(), P.Piece.RunUpStartTimeSec, (Step * R.Dt - P.Piece.RunUpStartTimeSec) * R.Fps);
+					}
+				}
+			}
+			// ROUTE-BAKER/10 - THE RUN-OFF (lead 2026-10-23, "Run it off"; started at a run-up jump's touchdown, SimTraversalStep - never on a
+			// GenAnim run). Overrides the two lines above while it lasts: the run-up gait, and a top speed on the curve
+			// v(x)^2 = v_land^2 - 2 a x (x = walked since the touchdown, sampled one tick ahead like the stop ramp; a = the run-up gait's stop
+			// decel), which the integrator tracks exactly (its own braking is far harder). The approach shaping below runs in that gait, so a
+			// STOP / GOAL or a take-off inside the reach is met on its ramp at the same decel - the solver's model (PieceLegWalkTimeSec).
+			// Ends (TheatreRouteJump::RunOffStep, the solver's Walk branches): as soon as the curve is at or under the leg's cruise - whatever
+			// the ground speed, so a landing slower than the next leg's cruise is that leg's ordinary walk in its own gait at once - unless a
+			// stop ramp / take-off cap binds below the curve (then down that ramp in the run-up gait until the arrival / hand-off ends it,
+			// EndRunOffAtArrival / SimTraversalStep), or past the last driven point the solver let it reach.
+			// ROUTE-BAKER/11 (lead: yes) - ACROSS A PASS INTO A SLOWER LEG: a section that ends at its leg's cruise with reach left goes
+			// DORMANT, and resumes - a new curve from the speed it has, same decel, run-up gait - when the drive enters a later leg in the
+			// reach whose cruise is lower (TheatreRouteJump::RunOffResumesOnLeg): the solver's per-walk model (each walk in the reach runs
+			// off from its own start speed to its own cruise), never the old one-step brake to the slower leg's speed.
+			if (S.RunOffTraversal != INDEX_NONE && S.TraversalRuns.IsValidIndex(S.RunOffTraversal) && S.bRunOffDormant)
+			{
+				FSimRun::FTraversalRun& RO = S.TraversalRuns[S.RunOffTraversal];
+				const double LegCmS = Plan.DrivenLegSpeedCmS[Next];
+				const double GroundCmS = Driver->GetGroundSpeedCmS();
+				if (Next > S.RunOffEndDriven)
+				{
+					S.RunOffTraversal = INDEX_NONE; // past the reach: nothing more to run off (the record keeps the last section's end)
+					S.bRunOffDormant = false;
+				}
+				else if (TheatreRouteJump::RunOffResumesOnLeg(S.RunOffSectionLeg, Leg, true, GroundCmS, LegCmS))
+				{
+					S.bRunOffDormant = false;
+					S.RunOffSpeedCmS = GroundCmS;
+					S.RunOffWalkedCm = 0.0;
+					S.RunOffLastFeet = Driver->GetFeetLocation();
+					S.bRunOffOnRamp = false;
+					++RO.RunOffSections;
+					RO.RunOffEndStep = INDEX_NONE;
+					if (S.bCaptureFrames)
+					{
+						UE_LOG(LogTheatreGenAnimBake, Log, TEXT("    t=%.3fs RUN-OFF RESUMED (section %d): leg %d's %s at %.0f cm/s is slower than the %.1f cm/s it carries over the PASS - %s slowing at %.1f cm/s2 to it over %.0fcm unless a stop / take-off ramp meets it"),
+							Step * R.Dt, RO.RunOffSections, Leg, GaitName(Plan.DrivenLegGaitIndex[Next]), LegCmS, GroundCmS,
+							GaitName(static_cast<uint8>(FMath::Clamp(S.RunOffGaitIndex, 0, 2))), S.RunOffDecelCmS2,
+							FMath::Max(0.0, (GroundCmS * GroundCmS - LegCmS * LegCmS) / (2.0 * S.RunOffDecelCmS2)));
+					}
+				}
+				S.RunOffSectionLeg = Leg;
+			}
+			if (S.RunOffTraversal != INDEX_NONE && S.TraversalRuns.IsValidIndex(S.RunOffTraversal) && !S.bRunOffDormant)
+			{
+				FSimRun::FTraversalRun& RO = S.TraversalRuns[S.RunOffTraversal];
+				S.RunOffSectionLeg = Leg;
+				const FVector RunOffFeet = Driver->GetFeetLocation();
+				S.RunOffWalkedCm += FVector::Dist2D(RunOffFeet, S.RunOffLastFeet);
+				S.RunOffLastFeet = RunOffFeet;
+				const double LegCmS = Plan.DrivenLegSpeedCmS[Next];
+				const double GroundCmS = Driver->GetGroundSpeedCmS();
+				const double AheadCm = S.RunOffWalkedCm + GroundCmS * R.Dt;
+				const double CapCmS = FMath::Sqrt(FMath::Max(0.0, S.RunOffSpeedCmS * S.RunOffSpeedCmS - 2.0 * S.RunOffDecelCmS2 * AheadCm));
+				TheatreRouteJump::FRunOffStepInput StepIn;
+				StepIn.CapCmS = CapCmS;
+				StepIn.LegCmS = LegCmS;
+				StepIn.RampCmS = RunOffApproachRampCmS(R, S, Actor->GetActorLocation(), GroundCmS);
+				StepIn.bOnRamp = S.bRunOffOnRamp;
+				const TheatreRouteJump::FRunOffStepResult StepOut = TheatreRouteJump::RunOffStep(StepIn);
+				S.bRunOffOnRamp = StepOut.bOnRamp;
+				const TCHAR* EndHow = Next > S.RunOffEndDriven ? TEXT("past the run-off's reach")
+					: StepOut.bEnd ? TEXT("at the leg's cruise") : nullptr;
+				if (EndHow)
+				{
+					RO.RunOffEndStep = Step;
+					RO.RunOffEndWalkedCm = S.RunOffWalkedCm;
+					RO.RunOffEndSpeedCmS = GroundCmS;
+					RO.RunOffEndHow = EndHow;
+					S.bRunOffOnRamp = false;
+					// Route-baker/11: at the cruise with reach left, the run-off waits (dormant) for a slower leg inside its reach; otherwise over.
+					S.bRunOffDormant = StepOut.bEnd && Next <= S.RunOffEndDriven;
+					if (!S.bRunOffDormant)
+					{
+						S.RunOffTraversal = INDEX_NONE;
+					}
+					if (S.bCaptureFrames)
+					{
+						UE_LOG(LogTheatreGenAnimBake, Log, TEXT("    t=%.3fs RUN-OFF END: %s, %.1fcm after the %s at %.1f cm/s - back to the leg's %s at %.0f cm/s%s"),
+							Step * R.Dt, EndHow, S.RunOffWalkedCm, RO.RunOffSections > 1 ? TEXT("section's start") : TEXT("touchdown"), GroundCmS,
+							GaitName(Plan.DrivenLegGaitIndex[Next]), LegCmS, S.bRunOffDormant ? TEXT(" (resumes if a slower leg follows inside its reach)") : TEXT(""));
+					}
+				}
+				else
+				{
+					// (what the two lines above set: an arrival ending the run-off restores it - EndRunOffAtArrival)
+					S.RunOffLegGaitIndex = Plan.DrivenLegGaitIndex[Next];
+					S.RunOffLegSpeedCmS = LegCmS;
+					Driver->MaxSpeedCmS = static_cast<float>(FMath::Max(LegCmS, CapCmS));
+					Driver->SetForcedGaitIndex(S.RunOffGaitIndex);
+				}
+			}
+		}
+	}
+
+	// ---- Doc 95 "As built (no wait at contact)": THE ARRIVAL CONTROL (ApplyPairArrivalTrim) - after the per-leg cruise above (it overrides
+	// it on an attacker's walked last leg) and before the approach shaping (whose stop-ramp cap still ends the leg ON the mark). Never entered
+	// on a run without a paired clip, so GenAnim and every other Route take drive exactly as before.
+	if (R.PairPlays.Num() > 0 && Step > 0 && PathFollow->GetStatus() == EPathFollowingStatus::Moving && S.ActiveTraversal == INDEX_NONE)
+	{
+		const int32 TrimNext = static_cast<int32>(PathFollow->GetNextPathIndex()) + S.PathIndexOffset;
+		if (Plan.DrivenSourceIndex.IsValidIndex(TrimNext))
+		{
+			ApplyPairArrivalTrim(R, S, Driver, Actor, Plan, TrimNext, LegForPathedIndex(S.Solve.MarkWaypointIndex, Plan.DrivenSourceIndex[TrimNext]), Step);
 		}
 	}
 
@@ -4048,7 +6313,8 @@ bool UTheatreGenAnimBaker::SimStep(int32 RunIndex, int32 Step, float /*DeltaSeco
 					UE_LOG(LogTheatreGenAnimBake, Log, TEXT("    [creep-probe] t=%.3fs mark %s: arrival radius fired %.2fcm out at %.2fcm/s (gliding onto the mark %d)"),
 						Step * R.Dt, *R.Marks[MarkIndex].Name, DistCm, SpeedCmS, Driver->IsSettlingOntoMark() ? 1 : 0);
 				}
-				if (!ArriveAndBeginMarkQueue(R, RunIndex, S, Actor, Driver, MarkIndex, Plan.DrivenActions[ActionIndex], TravelDirectionInto(Planned, ActionIndex), Step, false))
+				if (!ArriveAndBeginMarkQueue(R, RunIndex, S, Actor, Driver, MarkIndex, Plan.DrivenActions[ActionIndex], TravelDirectionInto(Planned, ActionIndex), Step, false)
+					&& !BeginPairDepartureHold(R, S, Driver, MarkIndex, Step)) // doc 95: false at once without an attacker pair
 				{
 					S.MarkLeaveStep[MarkIndex] = Step;
 					LogRouteMarkLeft(R, S, MarkIndex, Step, Actor); // Route only (returns at once on a GenAnim run)
@@ -4063,11 +6329,25 @@ bool UTheatreGenAnimBaker::SimStep(int32 RunIndex, int32 Step, float /*DeltaSeco
 	{
 		return false;
 	}
+	// ---- Doc 95 C4a: PAIRED CLIPS - the start of a dispatched takedown clip, its notifies, its hand-back, its seam. Returns at once on every
+	// run without one (GenAnim, and every Route take without a paired beat).
+	if (!SimPairedStep(R, S, Parts, Step, OutAbortReason))
+	{
+		return false;
+	}
+	// ---- Doc 95 "As built (beats after a get-up)": the beats after a victim's get-up begin on the step it ended. At once on every other run.
+	if (!SimPairAfterGetUpStep(R, RunIndex, S, Parts, Step, OutAbortReason))
+	{
+		return false;
+	}
 
 	// ---- SETTLE: after the GOAL action completes, ground speed < 0.5 cm/s for 0.5 s; end on the next stage frame.
+	// Doc 95 "As built (get-up)": while a victim's get-up is OWED (the ragdoll started, the get-up has not ended or been refused) the run does
+	// not settle, so the post-roll records the whole get-up when the range allows. False on every other run: their settle is unchanged.
+	const bool bGetUpOwed = PairGetUpOwed(R, S);
 	if (S.bGoalDone)
 	{
-		S.StillSteps = Driver->GetGroundSpeedCmS() < GSettleSpeedCmS ? S.StillSteps + 1 : 0;
+		S.StillSteps = (!bGetUpOwed && Driver->GetGroundSpeedCmS() < GSettleSpeedCmS) ? S.StillSteps + 1 : 0;
 		if (S.SettleStartStep == INDEX_NONE && S.StillSteps >= R.SettleSteps)
 		{
 			S.SettleStartStep = Step - R.SettleSteps + 1;
@@ -4132,7 +6412,28 @@ bool UTheatreGenAnimBaker::SimStep(int32 RunIndex, int32 Step, float /*DeltaSeco
 				SimSeconds, R.Range.HardCapAfterLastSeconds, Driver->GetGroundSpeedCmS(), R.PredictedSeconds);
 			return false;
 		}
-		if (S.bCaptureFrames)
+		if (bGetUpOwed)
+		{
+			// Doc 95 "As built (get-up)": the range cap cut the get-up - what fits is recorded (the cutOff rule: written, warned). Every mark
+			// and beat was reached (the takedown is the last beat), so the outcome stays "complete"; MY call, doc 95.
+			FSimRun::FPairRun& GetUpRun = S.PairRuns[S.RagdollPair];
+			const int32 CutMark = R.PairPlays[S.RagdollPair].MarkIndex;
+			if (GetUpRun.bAfterStarted && !GetUpRun.bAfterDone && S.MarkLeaveStep.IsValidIndex(CutMark))
+			{
+				// Doc 95 "As built (beats after a get-up)": cut inside them - the last one ends here in the record (never before it began).
+				S.MarkLeaveStep[CutMark] = Step;
+			}
+			const FString GetUpCut = FString::Printf(TEXT("mark %s: the range cap (last frame + %.0fs, t=%.2fs) cut the victim's get-up off - %s; the take is recorded up to there"),
+				*R.Marks[CutMark].Name, R.Range.HardCapAfterLastSeconds, SimSeconds,
+				GetUpRun.bAfterStarted ? TEXT("it was still playing the beats after the get-up") : GetUpRun.bGetUpExited ? TEXT("it was still getting up")
+				: TEXT("its ragdoll had not come to rest yet"));
+			R.Warnings.AddUnique(GetUpCut);
+			if (S.bCaptureFrames)
+			{
+				UE_LOG(LogTheatreGenAnimBake, Warning, TEXT("  warning: PAIR GETUP CUT OFF: %s"), *GetUpCut);
+			}
+		}
+		else if (S.bCaptureFrames)
 		{
 			const FString CapWarning = FString::Printf(TEXT("hard cap: the take did not settle by last frame + %.0fs (t=%.2fs, speed %.2f cm/s) - the sim ended there; the trailing motion is cut off"),
 				R.Range.HardCapAfterLastSeconds, SimSeconds, Driver->GetGroundSpeedCmS());
@@ -4285,6 +6586,66 @@ bool UTheatreGenAnimBaker::SimTraversalStep(int32 RunIndex, int32 Step, FString&
 			{
 				return false;
 			}
+			// ROUTE-BAKER/10 - THE RUN-OFF STARTS (lead 2026-10-23, "Run it off"): a run-up jump touched down at its run-up speed (the owner
+			// hands back without a velocity reset). Unless it landed ON the GOAL or a STOP that is arrived at the landing (its beats begin
+			// standing - nothing to run off), the walk on keeps the run-up gait and slows at its stop decel to the leg's cruise (SimStep's
+			// RUN-OFF block every step from the next). This step: the walk-on just set the leg's speed / gait - the run-off's instead.
+			const TheatreGenAnimSolver::FSolveResult& RunOffPlan = S.Solve.Solved;
+			if (P.Item.Leg.RunOffDecelCmS2 > 0.0 && P.Piece.RunOffEndDrivenIndex != INDEX_NONE && !S.bGoalDone && S.ActiveActionMark == INDEX_NONE
+				&& !S.bPathFinished)
+			{
+				S.RunOffTraversal = HandBackIndex;
+				S.RunOffSpeedCmS = P.Item.Leg.ExitSpeedCmS;
+				S.RunOffDecelCmS2 = P.Item.Leg.RunOffDecelCmS2;
+				S.RunOffGaitIndex = P.Item.Leg.RunOffGaitIndex;
+				S.RunOffWalkedCm = 0.0;
+				S.RunOffEndDriven = P.Piece.RunOffEndDrivenIndex;
+				S.RunOffLastFeet = Driver->GetFeetLocation();
+				S.bRunOffOnRamp = false;
+				S.RunOffLegGaitIndex = Driver->GetForcedGaitIndex(); // what WalkOnFromHandBack just set: the leg's gait / cruise
+				S.bRunOffDormant = false;
+				S.RunOffSectionLeg = S.LastLeg;
+				TR.RunOffStartStep = Step;
+				TR.RunOffSections = 1;
+				const double LegCmS = static_cast<double>(Driver->MaxSpeedCmS); // what WalkOnFromHandBack just set: the leg's cruise
+				S.RunOffLegSpeedCmS = LegCmS;
+				const double CapCmS = FMath::Sqrt(FMath::Max(0.0, S.RunOffSpeedCmS * S.RunOffSpeedCmS - 2.0 * S.RunOffDecelCmS2 * Driver->GetGroundSpeedCmS() * R.Dt));
+				// The end rule from this very step (TheatreRouteJump::RunOffStep): a landing at or under the leg's cruise with no ramp binding
+				// is no run-off at all in the solver - the walk-on's own leg speed / gait stand, and the run-off is logged as ended here.
+				TheatreRouteJump::FRunOffStepInput StepIn;
+				StepIn.CapCmS = CapCmS;
+				StepIn.LegCmS = LegCmS;
+				StepIn.RampCmS = RunOffApproachRampCmS(R, S, Actor->GetActorLocation(), Driver->GetGroundSpeedCmS());
+				const TheatreRouteJump::FRunOffStepResult StepOut = TheatreRouteJump::RunOffStep(StepIn);
+				S.bRunOffOnRamp = StepOut.bOnRamp;
+				if (StepOut.bEnd)
+				{
+					TR.RunOffEndStep = Step;
+					TR.RunOffEndWalkedCm = 0.0;
+					TR.RunOffEndSpeedCmS = Driver->GetGroundSpeedCmS();
+					TR.RunOffEndHow = TEXT("at the touchdown (landed at or under the leg's cruise)");
+					S.bRunOffOnRamp = false;
+					// Route-baker/11: dormant, not over - a slower leg after a PASS inside the reach still runs off (the solver's walk does).
+					S.bRunOffDormant = true;
+				}
+				else
+				{
+					Driver->MaxSpeedCmS = static_cast<float>(FMath::Max(LegCmS, CapCmS));
+					Driver->SetForcedGaitIndex(S.RunOffGaitIndex);
+				}
+				if (S.bCaptureFrames && StepOut.bEnd)
+				{
+					UE_LOG(LogTheatreGenAnimBake, Log, TEXT("    t=%.3fs RUN-OFF %s: none - landed at %.1f cm/s (planned %.1f), at or under the leg's %.0f cm/s: the leg's own gait from here"),
+						Step * R.Dt, *R.Marks[P.Item.Event.MarkIndex].Name, Driver->GetGroundSpeedCmS(), S.RunOffSpeedCmS, LegCmS);
+				}
+				else if (S.bCaptureFrames)
+				{
+					UE_LOG(LogTheatreGenAnimBake, Log, TEXT("    t=%.3fs RUN-OFF %s: from %.1f cm/s (planned landing speed %.1f) at %s, %s slowing at %.1f cm/s2 to the leg's %.0f cm/s over %.0fcm unless a stop / take-off ramp meets it (reach: driven point %d of %d)"),
+						Step * R.Dt, *R.Marks[P.Item.Event.MarkIndex].Name, Driver->GetGroundSpeedCmS(), S.RunOffSpeedCmS, *S.RunOffLastFeet.ToString(),
+						GaitName(static_cast<uint8>(FMath::Clamp(S.RunOffGaitIndex, 0, 2))), S.RunOffDecelCmS2, LegCmS,
+						FMath::Max(0.0, (S.RunOffSpeedCmS * S.RunOffSpeedCmS - LegCmS * LegCmS) / (2.0 * S.RunOffDecelCmS2)), S.RunOffEndDriven, RunOffPlan.DrivenPoints.Num());
+				}
+			}
 		}
 	}
 	else if (S.ActiveTraversal != INDEX_NONE)
@@ -4393,6 +6754,21 @@ bool UTheatreGenAnimBaker::SimTraversalStep(int32 RunIndex, int32 Step, FString&
 			TR.HandOffStep = Step;
 			TR.HandOffSpeedCmS = Driver->GetGroundSpeedCmS();
 			TR.HandOffFeet = Feet;
+			// Route-baker/10: a run-off still going reaches this take-off on its cap (the solver's case) and ends here.
+			if (S.RunOffTraversal != INDEX_NONE && S.TraversalRuns.IsValidIndex(S.RunOffTraversal) && !S.bRunOffDormant)
+			{
+				FSimRun::FTraversalRun& RO = S.TraversalRuns[S.RunOffTraversal];
+				RO.RunOffEndStep = Step;
+				RO.RunOffEndWalkedCm = S.RunOffWalkedCm + FVector::Dist2D(Feet, S.RunOffLastFeet);
+				RO.RunOffEndSpeedCmS = TR.HandOffSpeedCmS;
+				RO.RunOffEndHow = TEXT("at the next take-off");
+				S.RunOffTraversal = INDEX_NONE;
+			}
+			if (S.bRunOffDormant)
+			{
+				S.RunOffTraversal = INDEX_NONE; // route-baker/11: a dormant run-off already ended at a cruise - it just clears here
+				S.bRunOffDormant = false;
+			}
 			if (P.Item.Resolved.bJump)
 			{
 				// ---- Doc 91 step 5b: THE JUMP. The feet are up to half a step off the planned take-off: the arc is re-solved from where they
@@ -4419,22 +6795,31 @@ bool UTheatreGenAnimBaker::SimTraversalStep(int32 RunIndex, int32 Step, FString&
 				}
 				S.bIgnorePathFinished = true; // the follower's move is not the route's end while the jump owns the root
 				S.ActiveTraversal = S.NextTraversal++;
-				// Route-baker/7: the 5 % check compares the APPROACH the walk reached with the leg's PLANNED approach (Resolved.EntrySpeedCmS),
-				// never with the launch speed Vh - a BOOST's speed jump at the hand-off is the ruled behaviour ("Boost now, run-up next").
+				// The 5 % check compares the speed the walk reached at the hand-off with the PLANNED take-off speed (Resolved.EntrySpeedCmS):
+				// the approach for a carry / flat / drop; ROUTE-BAKER/10, a run-up jump: the run-up's planned take-off speed, which IS the arc's
+				// horizontal speed - so a pass means no visible speed change at the take-off. The arc itself stays the planned one (re-solved
+				// from the feet with the planned N, the landing exact): launching at the measured speed instead would move the landing or N
+				// and break "the preview and the bake time the jump identically" - the 5 % amber reports any mismatch instead.
 				const double Planned_v = P.Item.Resolved.EntrySpeedCmS;
 				const double SpeedOffPct = Planned_v > 0.0 ? 100.0 * (TR.HandOffSpeedCmS - Planned_v) / Planned_v : 0.0;
+				const bool bRunUp = P.Item.Leg.RunUpSpeedCmS > 0.0;
 				if (S.bCaptureFrames)
 				{
-					UE_LOG(LogTheatreGenAnimBake, Log, TEXT("    t=%.3fs JUMP HAND-OFF %s: %s at %s, %.2fcm short of the take-off %s | approach speed %.1f cm/s vs planned %.1f (%+.1f%%%s) | launch %.1f cm/s (%s, needed %.1f) | %+.2f frames vs the preview (planned %.3fs) | flight %d steps (%.3fs), apex %.1fcm, planned touchdown t=%.3fs"),
+					UE_LOG(LogTheatreGenAnimBake, Log, TEXT("    t=%.3fs JUMP HAND-OFF %s: %s at %s, %.2fcm short of the take-off %s | %s speed %.1f cm/s vs planned %.1f (%+.1f%%%s)%s | launch %.1f cm/s (%s, needed %.1f) | %+.2f frames vs the preview (planned %.3fs) | flight %d steps (%.3fs), apex %.1fcm, planned touchdown t=%.3fs"),
 						Step * R.Dt, *R.Marks[P.Item.Event.MarkIndex].Name, TheatreRouteJump::JumpClassName(J), *Feet.ToString(), AheadCm, *Planned[TI].ToString(),
-						TR.HandOffSpeedCmS, Planned_v, SpeedOffPct, FMath::Abs(SpeedOffPct) > 5.0 ? TEXT(", AMBER > 5%") : TEXT(""),
+						bRunUp ? TEXT("take-off (run-up)") : TEXT("approach"), TR.HandOffSpeedCmS, Planned_v, SpeedOffPct, FMath::Abs(SpeedOffPct) > 5.0 ? TEXT(", AMBER > 5%") : TEXT(""),
+						bRunUp ? *(TR.RunUpStartStep != INDEX_NONE
+							? FString::Printf(TEXT(" | run-up from t=%.3fs at %.1f cm/s (%.0fcm planned, %.1fcm walked straight)"), TR.RunUpStartStep * R.Dt, TR.RunUpStartSpeedCmS,
+								P.Item.Leg.RunUpLengthCm, FVector::Dist2D(TR.RunUpStartFeet, Feet))
+							: FString(TEXT(" | run-up start NOT noted (the drive never walked toward its section)"))) : TEXT(""),
 						TR.JumpFlight.HorizontalSpeedCmS, TheatreRouteJump::JumpFlightName(J.Flight), J.NeededSpeedCmS,
 						(Step * R.Dt - P.Piece.TakeOffTimeSec) * R.Fps, P.Piece.TakeOffTimeSec, TR.JumpFlight.Steps, TR.JumpFlight.Arc.FlightSeconds,
 						TR.JumpFlight.ApexOverTakeOffCm, (Step + TR.JumpFlight.Steps) * R.Dt);
 					if (FMath::Abs(SpeedOffPct) > 5.0)
 					{
-						R.Warnings.AddUnique(FString::Printf(TEXT("mark %s: the walk into the %s reached %.0f cm/s, %+.0f%% off the planned approach %.0f cm/s (a visible speed change at the take-off)"),
-							*R.Marks[P.Item.Event.MarkIndex].Name, TheatreRouteJump::JumpClassName(J), TR.HandOffSpeedCmS, SpeedOffPct, Planned_v));
+						R.Warnings.AddUnique(FString::Printf(TEXT("mark %s: the walk into the %s reached %.0f cm/s, %+.0f%% off the planned %s %.0f cm/s (a visible speed change at the take-off)"),
+							*R.Marks[P.Item.Event.MarkIndex].Name, TheatreRouteJump::JumpClassName(J), TR.HandOffSpeedCmS, SpeedOffPct,
+							bRunUp ? TEXT("run-up take-off speed") : TEXT("approach"), Planned_v));
 					}
 				}
 			}
@@ -4496,7 +6881,7 @@ bool UTheatreGenAnimBaker::SimTraversalStep(int32 RunIndex, int32 Step, FString&
 			S.bAppliedThisStep ? S.Applied.WorldDeltaT / R.Dt : Driver->GetPlanarVelocity(), Driver->GetGroundLocation(), R.GroundIgnored, Written, Hit);
 		S.bSeamSet = true;
 	}
-	else if (S.bSeamSet)
+	else if (S.bSeamSet && S.ActivePair == INDEX_NONE) // (doc 95 C4a: a paired clip's seam is SimPairedStep's)
 	{
 		Actor->ClearAnimStateOverride();
 		S.bSeamSet = false;
@@ -5611,6 +7996,21 @@ bool UTheatreGenAnimBaker::FinalizeRoute(const TSharedPtr<FTheatreGenAnimBakeRun
 			GoalRestCm = Measured[I].RestDistCm;
 		}
 	}
+	// Doc 94 S6 (5.4): each synced mark's MEASURED arrival against its target - more than one frame off is a take warning. No closed-loop
+	// correction in v1 (doc 94: measure the solver-vs-sim gap on sh002 first, then decide).
+	for (const FTheatreGenAnimBakeRun::FRouteSyncBake& S : R.RouteSyncs)
+	{
+		const bool bArrived = Reached.IsValidIndex(S.MarkIndex) && Reached[S.MarkIndex] && Measured.IsValidIndex(S.MarkIndex) && Measured[S.MarkIndex].ArriveStep != INDEX_NONE;
+		const TOptional<double> Arrived = bArrived ? TOptional<double>(Measured[S.MarkIndex].ArriveStep * R.Dt) : TOptional<double>();
+		const FString W = TheatreRouteSyncPreview::DescribeBakedArrival(S.MarkName, S.TargetSeconds, Arrived, R.Fps);
+		UE_LOG(LogTheatreGenAnimBake, Log, TEXT("  SYNC %s MEASURED: arrive %s, target %.3fs (%s's %s recorded %.3fs), %s"), *S.MarkName,
+			Arrived.IsSet() ? *FString::Printf(TEXT("%.3fs (%+.2f frames)"), Arrived.GetValue(), (Arrived.GetValue() - S.TargetSeconds) * R.Fps) : TEXT("- (not reached)"),
+			S.TargetSeconds, *S.LeaderCharacter, *S.LeaderMark, S.LeaderArriveSeconds, W.IsEmpty() ? TEXT("within a frame") : *W);
+		if (!W.IsEmpty())
+		{
+			R.Warnings.AddUnique(W);
+		}
+	}
 	CheckStopMarkHeights(R, TA, Measured); // P0b: log-only; an unreached mark (ArriveStep INDEX_NONE) is skipped
 	if (Reached.Last())
 	{
@@ -5690,7 +8090,177 @@ bool UTheatreGenAnimBaker::FinalizeRoute(const TSharedPtr<FTheatreGenAnimBakeRun
 			{
 				Played = (P.Mark == I && P.Beat == B) ? &P : Played;
 			}
-			Timings.Add(RouteTimingRow(Plan.Name, &Plan.Beats[B].Name, Begin[B], End, R.Dt, bPlaysClip ? Plan.Beats[B].ClipPath : FString()));
+			const TSharedPtr<FJsonValue> TimingRow = RouteTimingRow(Plan.Name, &Plan.Beats[B].Name, Begin[B], End, R.Dt, bPlaysClip ? Plan.Beats[B].ClipPath : FString());
+			// Doc 95 C4a: a paired beat whose clip started records what it played and when / where it started (record_route_bake's
+			// pair_clip / pair_clip_id / clip_start_seconds / clip_start_pose - never `clip`, see _route_bake_records A_BK_PAIR_CLIP).
+			// clip_start_seconds = the PLAY-CALL step x dt, written exactly as every record time (TheatreFight::StepToSeconds), so the attacker's
+			// bake gets the step back with SecondsToStep.
+			for (int32 PairIdx = 0; PairIdx < R.PairPlays.Num(); ++PairIdx)
+			{
+				const FTheatreGenAnimBakeRun::FRoutePairPlay& Pair = R.PairPlays[PairIdx];
+				const FSimRun::FPairRun* PairRun = A.PairRuns.IsValidIndex(PairIdx) ? &A.PairRuns[PairIdx] : nullptr;
+				if (Pair.MarkIndex != I || Pair.BeatIndex != B)
+				{
+					continue;
+				}
+				if (PairRun && PairRun->PlayStep != INDEX_NONE)
+				{
+					const TSharedPtr<FJsonObject> RowObj = TimingRow->AsObject();
+					RowObj->SetStringField(TEXT("pair_clip"), Pair.Clip.ObjectPath);
+					RowObj->SetStringField(TEXT("pair_clip_id"), Pair.Facts.Entry.Id);
+					RowObj->SetNumberField(TEXT("clip_start_seconds"), TheatreFight::StepToSeconds(PairRun->PlayStep, R.Dt));
+					TArray<TSharedPtr<FJsonValue>> Pose;
+					Pose.Add(MakeShared<FJsonValueNumber>(PairRun->StartFeet.X));
+					Pose.Add(MakeShared<FJsonValueNumber>(PairRun->StartFeet.Y));
+					Pose.Add(MakeShared<FJsonValueNumber>(PairRun->StartFeet.Z));
+					Pose.Add(MakeShared<FJsonValueNumber>(PairRun->StartYawDeg));
+					RowObj->SetArrayField(TEXT("clip_start_pose"), Pose);
+					if (Pair.bRagdoll)
+					{
+						// Doc 95 C5: the ragdoll + its determinism gate (RULED 2026-10-11, lead "yes to 0.5 cm / 1°"): the sim pelvis on the take's
+						// last step against the PREVIOUS simulation of this take in this editor session (Play or Record) - log both, PASS / FAIL.
+						static TMap<FString, TPair<FVector, FQuat>> GPairLastPelvis;
+						FString Gate = TEXT("no pelvis read");
+						// Doc 95 "As built (get-up)": a get-up take compares only against the previous get-up simulation (the pelvis ends
+						// standing, not lying); a stays-down take keeps its exact key.
+						// Doc 95 "As built (beats after a get-up)": a take with beats after the get-up ends somewhere else again - its own key
+						// (the beats' count), so adding one never reads FAIL against the take without it.
+						const FString GateKey = !Pair.bGetsUp ? R.TakePath : Pair.AfterGetUpFrom == INDEX_NONE ? R.TakePath + TEXT("|getsUp")
+							: FString::Printf(TEXT("%s|getsUp|after%d"), *R.TakePath, Pair.AfterGetUpMark.Beats.Num() - Pair.AfterGetUpFrom);
+						if (PairRun->bHasPelvis)
+						{
+							if (const TPair<FVector, FQuat>* Prev = GPairLastPelvis.Find(GateKey))
+							{
+								const double Cm = FVector::Dist(Prev->Key, PairRun->PelvisCm);
+								const double Deg = FMath::RadiansToDegrees(Prev->Value.AngularDistance(PairRun->PelvisRot));
+								const bool bPass = Cm <= TheatreRouteMontage::GRagdollDeterminismCm && Deg <= TheatreRouteMontage::GRagdollDeterminismDeg;
+								Gate = FString::Printf(TEXT("vs the previous simulation %s: %.3f cm / %.3f deg -> %s (gate %.1f cm / %.0f deg)"),
+									*Prev->Key.ToString(), Cm, Deg, bPass ? TEXT("PASS") : TEXT("FAIL"), TheatreRouteMontage::GRagdollDeterminismCm, TheatreRouteMontage::GRagdollDeterminismDeg);
+								if (!bPass)
+								{
+									R.Warnings.AddUnique(FString::Printf(TEXT("mark %s: the victim's ragdoll ended %.2f cm / %.2f deg from the previous simulation of this take (gate 0.5 cm / 1 deg)"),
+										*Plan.Name, Cm, Deg));
+								}
+							}
+							else
+							{
+								Gate = TEXT("first simulation of this take in this editor session - Record again to compare");
+							}
+							GPairLastPelvis.Add(GateKey, TPair<FVector, FQuat>(PairRun->PelvisCm, PairRun->PelvisRot));
+						}
+						UE_LOG(LogTheatreGenAnimBake, Log, TEXT("  PAIR RAGDOLL %s/%s: %s | trigger %.4f (%s) | last-step pelvis %s rot %s | %s"),
+							*Plan.Name, *Plan.Beats[B].Name,
+							PairRun->RagdollStep != INDEX_NONE ? *FString::Printf(TEXT("started t=%.3fs at clip pos %.4f"), PairRun->RagdollStep * R.Dt, PairRun->RagdollPos) : TEXT("NEVER STARTED"),
+							Pair.Ragdoll.NotifyTimeSec, *Pair.RagdollFrom, *PairRun->PelvisCm.ToString(), *PairRun->PelvisRot.Rotator().ToString(), *Gate);
+						if (Pair.bGetsUp)
+						{
+							LogPairGetUpSummary(R, *PairRun, Plan.Name, Plan.Beats[B].Name, LastStep);
+						}
+						if (Pair.AfterGetUpFrom != INDEX_NONE)
+						{
+							// Doc 95 "As built (beats after a get-up)": what played after it, or why nothing did (a take warning: their rows are
+							// written as starting - and ending - where the takedown's own queue ran out).
+							if (PairRun->bAfterStarted)
+							{
+								UE_LOG(LogTheatreGenAnimBake, Log, TEXT("  PAIR AFTER GETUP %s: %d beat(s) from t=%.3fs to %s | from feet %s yaw %.1f%s"),
+									*Plan.Name, Pair.AfterGetUpMark.Beats.Num() - Pair.AfterGetUpFrom, PairRun->AfterStartStep * R.Dt,
+									PairRun->bAfterDone ? *FString::Printf(TEXT("t=%.3fs"), PairRun->AfterEndStep * R.Dt) : TEXT("the end of the take (cut off)"),
+									*PairRun->AfterStartFeet.ToString(), PairRun->AfterStartYawDeg,
+									PairRun->bAfterFacesAttacker ? *FString::Printf(TEXT(" | faced %s's end spot (%.1f, %.1f)"), *Pair.AfterFaceAttackerName,
+										PairRun->AfterAttackerEnd.FeetCm.X, PairRun->AfterAttackerEnd.FeetCm.Y) : TEXT(""));
+							}
+							else
+							{
+								const FString W = FString::Printf(TEXT("mark %s: the beats after the get-up did not play - %s"), *Plan.Name,
+									PairRun->bGetUpRefused ? TEXT("the get-up was refused, so the victim stayed down")
+									: PairRun->bGetUpExited ? TEXT("the take ended while it was still getting up")
+									: TEXT("the take ended before its ragdoll came to rest"));
+								R.Warnings.AddUnique(W);
+								UE_LOG(LogTheatreGenAnimBake, Warning, TEXT("  %s"), *W);
+							}
+						}
+					}
+					if (Pair.Role == TEXT("attacker"))
+					{
+						// Doc 95 C4b: what the attacker aimed at (the victim numbers its input hash's pair token hashed) and the correction applied.
+						auto Four = [](double X, double Y, double Z, double W)
+						{
+							TArray<TSharedPtr<FJsonValue>> V;
+							for (const double C : { X, Y, Z, W })
+							{
+								V.Add(MakeShared<FJsonValueNumber>(C));
+							}
+							return V;
+						};
+						RowObj->SetNumberField(TEXT("pair_leader_clip_start_seconds"), Pair.LeaderClipStartSeconds);
+						RowObj->SetArrayField(TEXT("pair_leader_clip_start_pose"), Four(Pair.LeaderPose.FeetCm.X, Pair.LeaderPose.FeetCm.Y, Pair.LeaderPose.FeetCm.Z, Pair.LeaderPose.YawDeg));
+						const TheatreFight::FStartCorrection& Corr = PairRun->Correction;
+						RowObj->SetArrayField(TEXT("pair_correction"), Four(Corr.DeltaCm.X, Corr.DeltaCm.Y, Corr.DeltaCm.Z, Corr.DeltaYawDeg));
+						UE_LOG(LogTheatreGenAnimBake, Log, TEXT("  PAIR %s/%s ATTACKER: clip play step %d vs %s's recorded play step %d (%+d) | correction %.2f cm / %+.2f deg%s | ready t=%.3fs, held %d step(s)"),
+							*Plan.Name, *Plan.Beats[B].Name, PairRun->PlayStep, *Pair.LeaderName, Pair.LeaderPlayStep, PairRun->PlayStep - Pair.LeaderPlayStep,
+							Corr.DistanceCm, Corr.DeltaYawDeg,
+							(Corr.DistanceCm > TheatreFight::GStartCorrectionWarnCm || FMath::Abs(Corr.DeltaYawDeg) > TheatreFight::GStartCorrectionWarnDeg) ? TEXT(" - OVER 2 cm / 2 deg") : TEXT(""),
+							PairRun->ReadyStep * R.Dt, PairRun->ReadyStep != INDEX_NONE ? PairRun->PlayStep - PairRun->ReadyStep : 0);
+						if (Corr.DistanceCm > TheatreFight::GStartCorrectionWarnCm || FMath::Abs(Corr.DeltaYawDeg) > TheatreFight::GStartCorrectionWarnDeg)
+						{
+							R.Warnings.AddUnique(FString::Printf(TEXT("mark %s: the takedown's start was corrected %.1f cm / %.1f deg onto %s's recorded pose (over 2 cm / 2 deg: Re-place the mark)"),
+								*Plan.Name, Corr.DistanceCm, Corr.DeltaYawDeg, *Pair.LeaderName));
+						}
+						// Doc 95 "As built (no wait at contact)": THE ARRIVAL line - planned vs actual arrival on the contact mark, the trim used,
+						// the departure (planned delay + run-time hold), and the residue: steps stood on the mark before the clip besides the turn.
+						// Over TheatreFight::GArrivalOnTimeSeconds that residue is the LAST-RESORT stand the lead ruled out: a warning with seconds.
+						{
+							const int32 ArriveStep = A.MarkArriveStep.IsValidIndex(I) ? A.MarkArriveStep[I] : INDEX_NONE;
+							const int32 TurnSteps = FMath::RoundToInt(Pair.PlannedTurnSeconds / R.Dt);
+							const int32 StoodSteps = ArriveStep != INDEX_NONE && PairRun->PlayStep != INDEX_NONE ? FMath::Max(0, PairRun->PlayStep - ArriveStep - TurnSteps) : 0;
+							// Doc 95 (arrive facing): judged against the margin the arrival control aims early ON PURPOSE + the on-time noise
+							// (TheatreFight::ArrivalOnTimeSteps: 2 + 4 = 6 steps at 72 Hz), not the whole stand against 0.06 s.
+							const int32 OnTimeSteps = TheatreFight::ArrivalOnTimeSteps(R.Dt);
+							const bool bStoodTooLong = !TheatreFight::IsArrivalStandOnTime(StoodSteps, R.Dt);
+							const FString Trim = PairRun->TrimFirstStep == INDEX_NONE ? FString(TEXT("no trim"))
+								: FString::Printf(TEXT("trimmed %d step(s) from t=%.3fs, slowest %.1f cm/s (%.0f%% of the leg's %.0f; floor %.0f, %d step(s) at it)"),
+									PairRun->TrimSteps, PairRun->TrimFirstStep * R.Dt, PairRun->TrimMinCmS,
+									PairRun->TrimLegCruiseCmS > 0.0 ? 100.0 * PairRun->TrimMinCmS / PairRun->TrimLegCruiseCmS : 0.0, PairRun->TrimLegCruiseCmS,
+									Pair.TrimFloorCmS, PairRun->TrimFloorSteps);
+							const FString Departure = Pair.DepartureStopIndex == INDEX_NONE ? FString(TEXT("departure: no stop before the takedown can wait"))
+								: FString::Printf(TEXT("departure from %s: planned delay %.3fs%s, left t=%.3fs (planned t=%.3fs), run-time hold %d step(s)"),
+									*R.Marks[Pair.DepartureStopIndex].Name, Pair.PlannedDepartureDelaySeconds, Pair.bDepartureElastic ? TEXT(" (in its elastic idle)") : TEXT(""),
+									A.MarkLeaveStep.IsValidIndex(Pair.DepartureStopIndex) && A.MarkLeaveStep[Pair.DepartureStopIndex] != INDEX_NONE ? A.MarkLeaveStep[Pair.DepartureStopIndex] * R.Dt : -1.0,
+									Pair.PlannedLeaveSeconds, PairRun->DepartureHoldSteps);
+							UE_LOG(LogTheatreGenAnimBake, Log, TEXT("  PAIR ARRIVAL %s/%s: arrived step %d (t=%.3fs) vs target %d (t=%.3fs, %+d) | planned arrival t=%.3fs (%+.2f frames) | %s | %s | clip step %d - stood %d step(s) (%.3fs) on the mark besides the %d-step turn (on time up to %d: the %d-step margin + %.2fs)%s"),
+								*Plan.Name, *Plan.Beats[B].Name, ArriveStep, ArriveStep * R.Dt, Pair.TargetArriveStep, Pair.TargetArriveStep * R.Dt,
+								ArriveStep != INDEX_NONE ? ArriveStep - Pair.TargetArriveStep : 0, Pair.PlannedArriveSeconds,
+								ArriveStep != INDEX_NONE ? (ArriveStep * R.Dt - Pair.PlannedArriveSeconds) * R.Fps : 0.0,
+								*Trim, *Departure, PairRun->PlayStep, StoodSteps, StoodSteps * R.Dt, TurnSteps,
+								OnTimeSteps, TheatreFight::GArrivalTargetMarginSteps, TheatreFight::GArrivalOnTimeSeconds,
+								bStoodTooLong ? TEXT(" - LAST RESORT: OVER the on-time limit") : TEXT(""));
+							if (bStoodTooLong)
+							{
+								R.Warnings.AddUnique(FString::Printf(TEXT("mark %s: %s stood %.2f s on its takedown mark before the clip (the arrival control and the departure hold could not take it: %s)"),
+									*Plan.Name, *FPaths::GetCleanFilename(R.CharacterPath), StoodSteps * R.Dt,
+									PairRun->TrimFloorSteps > 0 ? TEXT("the last leg was already trimmed to its floor") : PairRun->TrimFirstStep == INDEX_NONE ? TEXT("the last leg could not be trimmed") : TEXT("see PAIR ARRIVAL")));
+							}
+						}
+					}
+					const double PlannedStart = A.Solve.Solved.Marks.IsValidIndex(I) && Plan.Beats[B].OffsetSeconds.IsSet()
+						? A.Solve.Solved.Marks[I].ArrivalTimeSec + *Plan.Beats[B].OffsetSeconds : -1.0;
+					UE_LOG(LogTheatreGenAnimBake, Log, TEXT("  PAIR %s/%s PLAYED: %s %s | beat began t=%.3fs, clip_start_seconds %.6f (record step %d; planned %s, %+.2f frames) | start pose %s yaw %.3fdeg | hand-back %s"),
+						*Plan.Name, *Plan.Beats[B].Name, *Pair.Role, *Pair.Facts.Entry.Id, Begin[B] * R.Dt, TheatreFight::StepToSeconds(PairRun->PlayStep, R.Dt), PairRun->PlayStep,
+						PlannedStart >= 0.0 ? *FString::Printf(TEXT("%.3fs"), PlannedStart) : TEXT("unknown"),
+						PlannedStart >= 0.0 ? (PairRun->PlayStep * R.Dt - PlannedStart) * R.Fps : 0.0,
+						*PairRun->StartFeet.ToString(), PairRun->StartYawDeg,
+						PairRun->HandBackStep != INDEX_NONE ? *FString::Printf(TEXT("t=%.3fs at %s yaw %.3fdeg"), PairRun->HandBackStep * R.Dt, *PairRun->HandBackFeet.ToString(), PairRun->HandBackYawDeg)
+							: TEXT("- (still playing at the end)"));
+				}
+				else if (End != INDEX_NONE)
+				{
+					// A complete take whose takedown beat ran but whose clip never started is not the take that was authored.
+					Abort(FString::Printf(TEXT("internal: mark %s beat %s: the takedown beat ran (t=%.3fs..%.3fs) but its clip never started - nothing written."),
+						*Plan.Name, *Plan.Beats[B].Name, Begin[B] * R.Dt, End * R.Dt));
+					return false;
+				}
+			}
+			Timings.Add(TimingRow);
 			UE_LOG(LogTheatreGenAnimBake, Log, TEXT("  beat %s/%s (%s): began %s, ended %s%s"), *Plan.Name, *Plan.Beats[B].Name, *Plan.Beats[B].Kind,
 				*FString::Printf(TEXT("%.3fs"), Begin[B] * R.Dt), End == INDEX_NONE ? TEXT("- (cut off)") : *FString::Printf(TEXT("%.3fs"), End * R.Dt),
 				!bPlaysClip ? TEXT("") : *FString::Printf(TEXT(" | clip %s: planned %.3fs of a %.3fs beat; montage started %s, gone %s"), *Plan.Beats[B].ClipPath,
@@ -5770,14 +8340,27 @@ bool UTheatreGenAnimBaker::FinalizeRoute(const TSharedPtr<FTheatreGenAnimBakeRun
 			// The check script's grep key, as for a clip ("  TRAVERSAL <mark> PLAYED"): measured vs the preview's planned times, in frames.
 			const double HandOffDeltaFrames = (TR.HandOffStep * R.Dt - P.Piece.TakeOffTimeSec) * R.Fps;
 			const double TouchdownDeltaFrames = TR.HandBackStep == INDEX_NONE ? 0.0 : (TR.HandBackStep * R.Dt - P.Piece.LandingTimeSec) * R.Fps;
-			UE_LOG(LogTheatreGenAnimBake, Log, TEXT("  TRAVERSAL %s PLAYED: source %s, %s (gap %.0fcm, drop %.0fcm) | flight %s, launch %.1f cm/s | hand-off t=%.3fs (planned take-off %.3fs, %+.2f frames) at %.1f cm/s (planned approach %.1f) | %s"),
+			// Route-baker/10: "planned take-off" speed = the run-up's for a run-up jump (the approach for any other), plus when the run-up began.
+			UE_LOG(LogTheatreGenAnimBake, Log, TEXT("  TRAVERSAL %s PLAYED: source %s, %s (gap %.0fcm, drop %.0fcm) | flight %s, launch %.1f cm/s%s | hand-off t=%.3fs (planned take-off %.3fs, %+.2f frames) at %.1f cm/s (planned take-off speed %.1f) | %s"),
 				*MarkName, *F.Source, *F.Class, J.GapCm, J.DropCm, TheatreRouteJump::JumpFlightName(J.Flight),
 				TR.JumpFlight.Steps > 0 ? TR.JumpFlight.HorizontalSpeedCmS : J.LaunchSpeedCmS,
+				J.RunUpSpeedCmS <= 0.0 ? TEXT("") : TR.RunUpStartStep == INDEX_NONE ? TEXT(" | run-up start not noted")
+					: *FString::Printf(TEXT(" | run-up began t=%.3fs (planned %.3fs, %+.2f frames) at %.1f cm/s"), TR.RunUpStartStep * R.Dt, P.Piece.RunUpStartTimeSec,
+						(TR.RunUpStartStep * R.Dt - P.Piece.RunUpStartTimeSec) * R.Fps, TR.RunUpStartSpeedCmS),
 				TR.HandOffStep * R.Dt, P.Piece.TakeOffTimeSec, HandOffDeltaFrames, TR.HandOffSpeedCmS, F.TakeOffSpeedCmS,
 				TR.HandBackStep == INDEX_NONE ? *FString(TEXT("touchdown - (cut off in flight)"))
 					: *FString::Printf(TEXT("touchdown t=%.3fs (planned %.3fs, %+.2f frames) at %s, landing error %.3fcm, %d steps, apex %.1fcm, touchdown vz %.1f cm/s, contact steps %d"),
 						TR.HandBackStep * R.Dt, P.Piece.LandingTimeSec, TouchdownDeltaFrames, *TR.JumpTouchdownFeet.ToString(), TR.JumpLandingErrorCm,
 						F.FlightSteps, F.ApexCm, TR.JumpTouchdownVzCmS, TR.JumpContactSteps));
+			// Route-baker/10 (lead "Run it off"): the run-off after the touchdown - log only (the record is unchanged).
+			if (P.Item.Leg.RunOffDecelCmS2 > 0.0)
+			{
+				UE_LOG(LogTheatreGenAnimBake, Log, TEXT("  TRAVERSAL %s RUN-OFF: %s"), *MarkName, TR.RunOffStartStep == INDEX_NONE
+					? TEXT("not run (landed on the GOAL / a STOP arrived at the landing, or cut off)")
+					: TR.RunOffEndStep == INDEX_NONE ? *FString::Printf(TEXT("began t=%.3fs, still running when the take ended"), TR.RunOffStartStep * R.Dt)
+					: *FString::Printf(TEXT("t=%.3fs -> t=%.3fs (%.3fs), %d section(s), the last %.1fcm from its start, ended %s at %.1f cm/s"), TR.RunOffStartStep * R.Dt,
+						TR.RunOffEndStep * R.Dt, (TR.RunOffEndStep - TR.RunOffStartStep) * R.Dt, TR.RunOffSections, TR.RunOffEndWalkedCm, *TR.RunOffEndHow, TR.RunOffEndSpeedCmS));
+			}
 			if (FMath::Abs(HandOffDeltaFrames) > 1.0 || FMath::Abs(TouchdownDeltaFrames) > 1.0)
 			{
 				R.Warnings.AddUnique(FString::Printf(TEXT("mark %s: the %s played more than a frame off the plan (take-off %+.2f frames, touchdown %+.2f frames)"),
@@ -5847,6 +8430,8 @@ bool UTheatreGenAnimBaker::FinalizeRoute(const TSharedPtr<FTheatreGenAnimBakeRun
 		K.Binding = R.Binding;
 		K.Cal = R.Cal;
 		K.InputHash = R.InputHash;
+		K.ProjectedInputHash = R.ProjectedInputHash;
+		K.SyncBasis = R.Options.SyncBasis;
 		K.IslandId = R.IslandId;
 		K.IslandHash = R.IslandHash;
 		K.Fingerprint = R.Fingerprint;
@@ -5857,6 +8442,17 @@ bool UTheatreGenAnimBaker::FinalizeRoute(const TSharedPtr<FTheatreGenAnimBakeRun
 		{
 			const int32 M = P.Item.Event.MarkIndex;
 			K.FingerprintTraversalDecisions.Add(FString::Printf(TEXT("%s=%s"), R.RoutePlan.Marks.IsValidIndex(M) ? *R.RoutePlan.Marks[M].Name : *FString::FromInt(M), *P.Decision));
+		}
+		K.bFingerprintWithSync = R.RouteSyncs.Num() > 0;
+		K.bFingerprintWithPairs = R.PairPlays.Num() > 0; // doc 95 C4a
+		K.bFingerprintWithGetUp = R.PairPlays.ContainsByPredicate([](const FTheatreGenAnimBakeRun::FRoutePairPlay& P) { return P.bGetsUp; }); // doc 95 get-up
+		for (const FTheatreGenAnimBakeRun::FRouteSyncBake& S : R.RouteSyncs)
+		{
+			// Doc 94 s12 point 3: the leader arrival this follower was baked against, from the SAME snapshot as the input hash.
+			const TSharedRef<FJsonObject> Row = MakeShared<FJsonObject>();
+			Row->SetStringField(TEXT("mark"), S.MarkName);
+			Row->SetNumberField(TEXT("leader_arrive_seconds"), S.LeaderArriveSeconds);
+			K.SyncBasisRows.Add(MakeShared<FJsonValueObject>(Row));
 		}
 		K.ShotStartFrame = R.ShotStartFrame;
 		K.ShotEndFrame = R.ShotEndFrame;
@@ -6001,6 +8597,10 @@ bool UTheatreGenAnimBaker::CommitRouteResult(const FTheatreRoutePreviewKept& K, 
 		if (K.TraversalRows.Num() > 0)
 		{
 			Kwargs->SetArrayField(TEXT("traversals"), K.TraversalRows); // slice X5; absent = the pre-X5 call, byte for byte
+		}
+		if (K.SyncBasisRows.Num() > 0)
+		{
+			Kwargs->SetArrayField(TEXT("sync_basis"), K.SyncBasisRows); // doc 94 S6; absent = the pre-S6 call, byte for byte
 		}
 		Kwargs->SetStringField(TEXT("solver_fingerprint"), K.Fingerprint);
 		Kwargs->SetNumberField(TEXT("sim_start"), K.CacheStartFrame);
@@ -6278,8 +8878,8 @@ bool UTheatreGenAnimBaker::FinishRoutePreview(const TSharedPtr<FTheatreGenAnimBa
 		// in-memory sublayer inserted at index 0 of the root layer (never saved) instead of the session layer. Until then a NO-GO
 		// preview is still kept, but the viewport may not show it.
 	}
-	if (TheatreGenAnim::ComputeRouteSolverFingerprintWithTraversals(Kept->bFingerprintWithBeatClipList, Kept->bFingerprintWithTraversalClips,
-		Kept->FingerprintTraversalDecisions) != Kept->Fingerprint)
+	if (TheatreGenAnim::WithRouteGetUpPart(TheatreGenAnim::WithRoutePairsPart(TheatreGenAnim::WithRouteSyncPart(TheatreGenAnim::ComputeRouteSolverFingerprintWithTraversals(Kept->bFingerprintWithBeatClipList,
+		Kept->bFingerprintWithTraversalClips, Kept->FingerprintTraversalDecisions), Kept->bFingerprintWithSync), Kept->bFingerprintWithPairs), Kept->bFingerprintWithGetUp) != Kept->Fingerprint)
 	{
 		// Reuse would then never match: say so, rather than re-simulate on every Play with no visible reason.
 		UE_LOG(LogTheatreGenAnimBake, Warning, TEXT("  preview: the fingerprint does not recompute from its own inputs - this preview will never be reused."));
@@ -6310,7 +8910,56 @@ bool UTheatreGenAnimBaker::HasRoutePreview(const FString& TakePath) const
 	return RoutePreviews.Contains(TakePath);
 }
 
+bool UTheatreGenAnimBaker::GetRoutePreviewRootTrack(const FString& TakePath, int32& OutFirstFrame, TArray<FVector>& OutLocations) const
+{
+	const TSharedPtr<FTheatreRoutePreviewKept>* Found = RoutePreviews.Find(TakePath);
+	if (!Found || !Found->IsValid() || (*Found)->bDiscarded || (*Found)->RouteCacheFrames.Num() == 0)
+	{
+		return false;
+	}
+	const FTheatreRoutePreviewKept& Kept = **Found;
+	OutFirstFrame = Kept.CacheStartFrame;
+	OutLocations.Reset(Kept.RouteCacheFrames.Num());
+	for (const TheatreGenAnim::FSourceFrame& Frame : Kept.RouteCacheFrames)
+	{
+		OutLocations.Add(Frame.MeshToWorld.GetLocation());
+	}
+	return true;
+}
+
+bool UTheatreGenAnimBaker::GetKeptPairClipStart(const FString& VictimTakePath, const FString& Mark, const FString& Beat, double& OutClipStartSeconds,
+	FVector& OutFeetCm, double& OutYawDeg) const
+{
+	const TSharedPtr<FTheatreRoutePreviewKept>* Found = RoutePreviews.Find(VictimTakePath);
+	// BuildKeptSyncBasis's rule: only a kept result that PLAYS is a leader's number.
+	if (!Found || !Found->IsValid() || (*Found)->bDiscarded || !(*Found)->bPlaybackGo)
+	{
+		return false;
+	}
+	for (const TSharedPtr<FJsonValue>& V : (*Found)->Timings)
+	{
+		const TSharedPtr<FJsonObject> Row = V.IsValid() && V->Type == EJson::Object ? V->AsObject() : nullptr;
+		FString RowMark, RowBeat;
+		double ClipStart = 0.0;
+		const TArray<TSharedPtr<FJsonValue>>* PoseArr = nullptr;
+		if (Row.IsValid() && Row->TryGetStringField(TEXT("mark"), RowMark) && RowMark == Mark && Row->TryGetStringField(TEXT("beat"), RowBeat) && RowBeat == Beat
+			&& Row->TryGetNumberField(TEXT("clip_start_seconds"), ClipStart) && Row->TryGetArrayField(TEXT("clip_start_pose"), PoseArr) && PoseArr && PoseArr->Num() == 4)
+		{
+			OutClipStartSeconds = ClipStart;
+			OutFeetCm = FVector((*PoseArr)[0]->AsNumber(), (*PoseArr)[1]->AsNumber(), (*PoseArr)[2]->AsNumber());
+			OutYawDeg = (*PoseArr)[3]->AsNumber();
+			return true;
+		}
+	}
+	return false;
+}
+
 bool UTheatreGenAnimBaker::IsRoutePreviewReusable(const FString& TakePath, FString& OutWhyNot)
+{
+	return IsRoutePreviewReusableWithBasis(TakePath, TMap<FString, TMap<FString, double>>(), OutWhyNot);
+}
+
+bool UTheatreGenAnimBaker::IsRoutePreviewReusableWithBasis(const FString& TakePath, const TMap<FString, TMap<FString, double>>& SyncBasis, FString& OutWhyNot)
 {
 	OutWhyNot.Reset();
 	const TSharedPtr<FTheatreRoutePreviewKept>* Found = RoutePreviews.Find(TakePath);
@@ -6340,11 +8989,18 @@ bool UTheatreGenAnimBaker::IsRoutePreviewReusable(const FString& TakePath, FStri
 	if (Shot && TheatreGenAnim::GetDispatchContext(Shot, Now.StagePath, Now.ShotId, ContextError))
 	{
 		Now.ShotEndFrame = Shot->GetEndFrame().Value;
-		// (2) a fresh snapshot - the same query and arguments as StartRouteBake's.
+		// (2) a fresh snapshot - the same query and arguments as StartRouteBake's. Doc 94 6.3: in a Play batch a follower's is queried
+		// with its leaders' KEPT arrivals, as its simulation was - so the would-be hash it kept matches while those leaders are unchanged.
+		// In Record (no basis) the leaders were just committed: the REAL hash equals the would-be one exactly when they were recorded as
+		// watched (6.3 rule 4: the key matches by construction).
 		const TSharedRef<FJsonObject> Kwargs = MakeShared<FJsonObject>();
 		Kwargs->SetStringField(TEXT("stage_path"), Now.StagePath);
 		Kwargs->SetStringField(TEXT("shot"), Now.ShotId);
 		Kwargs->SetStringField(TEXT("take_path"), TakePath);
+		if (SyncBasis.Num() > 0)
+		{
+			Kwargs->SetObjectField(TEXT("sync_basis"), SyncBasisToJson(SyncBasis));
+		}
 		TSharedPtr<FJsonValue> Result;
 		FString PyError;
 		if (TheatreGenAnim::CallPython(TEXT("querylib.get_route_take"), Kwargs, Result, PyError))
@@ -6363,8 +9019,8 @@ bool UTheatreGenAnimBaker::IsRoutePreviewReusable(const FString& TakePath, FStri
 		}
 	}
 	// (3) the current Route fingerprint with the kept traversal decisions.
-	Now.Fingerprint = TheatreGenAnim::ComputeRouteSolverFingerprintWithTraversals(K.bFingerprintWithBeatClipList, K.bFingerprintWithTraversalClips,
-		K.FingerprintTraversalDecisions);
+	Now.Fingerprint = TheatreGenAnim::WithRouteGetUpPart(TheatreGenAnim::WithRoutePairsPart(TheatreGenAnim::WithRouteSyncPart(TheatreGenAnim::ComputeRouteSolverFingerprintWithTraversals(K.bFingerprintWithBeatClipList,
+		K.bFingerprintWithTraversalClips, K.FingerprintTraversalDecisions), K.bFingerprintWithSync), K.bFingerprintWithPairs), K.bFingerprintWithGetUp);
 	// (5) W_c, and what the session layer plays now.
 	if (AUsdStageActor* StageActor = K.StageActor.Get())
 	{
@@ -6416,6 +9072,8 @@ void UTheatreGenAnimBaker::DiscardAllRoutePreviews(const FString& Why)
 		DiscardPreviewEntry(Kept, Why);
 	}
 	UpdatePreviewWatch();
+	// Doc 93 K8: prop / camera Play previews (session layer, TheatreRouteKinematic) go too. No-op with none.
+	TheatreRouteKinematic::DiscardAllPreviews(Why);
 }
 
 void UTheatreGenAnimBaker::DiscardPreviewEntry(const TSharedPtr<FTheatreRoutePreviewKept>& Kept, const FString& Why)
@@ -6544,6 +9202,8 @@ void UTheatreGenAnimBaker::HandlePreviewProjectionChanged()
 	UTheatreShots* Shot = PreviewWatchShot.Get();
 	TArray<TSharedPtr<FTheatreRoutePreviewKept>> Stale;
 	TArray<FString> Reasons;
+	TArray<TSharedPtr<FTheatreRoutePreviewKept>> AskWouldBe; // doc 95 C4b reuse fix: decided by a Python query after the loop
+	TArray<FString> AskProjection;
 	for (const TPair<FString, TSharedPtr<FTheatreRoutePreviewKept>>& Pair : RoutePreviews)
 	{
 		const TSharedPtr<FTheatreRoutePreviewKept>& Kept = Pair.Value;
@@ -6557,10 +9217,53 @@ void UTheatreGenAnimBaker::HandlePreviewProjectionChanged()
 			Stale.Add(Kept);
 			Reasons.Add(TEXT("the take is gone from the shot"));
 		}
-		else if (Take->GetInputHash() != Kept->InputHash)
+		else
+		{
+			// Doc 94 6.3 rule 3: a follower simulated against kept leaders hashes the would-be number (InputHash); until the leader is
+			// recorded the projection still shows the hash with the leader's old recording. Either is "not edited".
+			// Doc 95 C4b reuse fix: a Record batch passes the projection through a third hash between the leader's record write and its
+			// activation (the new record is not playing yet: the follower's token reads null). With a basis, the would-be hash against the
+			// same basis decides (TheatreRouteButtons::KeptOnProjection) - asked below, after the loop.
+			const TheatreRouteButtons::EKeptOnProjection Verdict = TheatreRouteButtons::KeptOnProjection(Take->GetInputHash(), Kept->InputHash,
+				Kept->ProjectedInputHash, Kept->SyncBasis.Num() > 0);
+			if (Verdict == TheatreRouteButtons::EKeptOnProjection::Drop)
+			{
+				Stale.Add(Kept);
+				Reasons.Add(TEXT("the take was edited"));
+			}
+			else if (Verdict == TheatreRouteButtons::EKeptOnProjection::AskWouldBe)
+			{
+				AskWouldBe.Add(Kept);
+				AskProjection.Add(Take->GetInputHash());
+			}
+		}
+	}
+	for (int32 I = 0; I < AskWouldBe.Num(); ++I)
+	{
+		const TSharedPtr<FTheatreRoutePreviewKept>& Kept = AskWouldBe[I];
+		const TSharedRef<FJsonObject> Kwargs = MakeShared<FJsonObject>();
+		Kwargs->SetStringField(TEXT("stage_path"), Kept->StagePath);
+		Kwargs->SetStringField(TEXT("shot"), Kept->ShotId);
+		Kwargs->SetStringField(TEXT("take_path"), Kept->TakePath);
+		Kwargs->SetObjectField(TEXT("sync_basis"), SyncBasisToJson(Kept->SyncBasis));
+		TSharedPtr<FJsonValue> Result;
+		FString PyError;
+		const bool bAsked = TheatreGenAnim::CallPython(TEXT("querylib.get_route_take"), Kwargs, Result, PyError);
+		const FString WouldBe = bAsked && Result.IsValid() ? JsonString(Result->AsObject(), TEXT("input_hash")) : FString();
+		const TheatreRouteButtons::EKeptOnProjection Verdict = TheatreRouteButtons::KeptOnProjection(AskProjection[I], Kept->InputHash,
+			Kept->ProjectedInputHash, /*bHasBasis=*/true, WouldBe);
+		UE_LOG(LogTheatreGenAnimBake, Log, TEXT("Route.Preview projection check %s: the projection shows %s (kept would-be %s, snapshot %s); against its kept leaders (%s) it hashes %s -> %s"),
+			*Kept->TakePath, *AskProjection[I], *Kept->InputHash, Kept->ProjectedInputHash.IsEmpty() ? TEXT("none") : *Kept->ProjectedInputHash,
+			*DescribeSyncBasis(Kept->SyncBasis), bAsked ? *WouldBe : *FString::Printf(TEXT("? (%s)"), *PyError),
+			Verdict == TheatreRouteButtons::EKeptOnProjection::Keep ? TEXT("KEPT (not edited: its leaders are mid-commit)") : TEXT("dropped (edited)"));
+		if (Verdict == TheatreRouteButtons::EKeptOnProjection::Keep)
+		{
+			Kept->ProjectedInputHash = AskProjection[I]; // the next refresh with the same projection needs no query
+		}
+		else
 		{
 			Stale.Add(Kept);
-			Reasons.Add(TEXT("the take was edited"));
+			Reasons.Add(TEXT("the take was edited (its hash against the same kept leaders changed)"));
 		}
 	}
 	for (int32 I = 0; I < Stale.Num(); ++I)
@@ -6571,6 +9274,13 @@ void UTheatreGenAnimBaker::HandlePreviewProjectionChanged()
 
 void UTheatreGenAnimBaker::HandlePreviewPrimChanged(const FString& PrimPath, bool /*bResync*/)
 {
+	if (TheatreRouteKinematic::IsPreviewWatchQuiet())
+	{
+		// Doc 93 K8: our own prop / camera preview or record is being written. A prop that is an obstacle DOES move what the character sims
+		// ran against - and that is acceptable: in a Play / Record batch props are evaluated AFTER the characters (characters first, then
+		// props and cameras), so the character previews kept here never claimed to account for the props' motion in the first place.
+		return;
+	}
 	TArray<FString> OwnLeaves;
 	for (const TPair<FString, TSharedPtr<FTheatreRoutePreviewKept>>& Pair : RoutePreviews)
 	{
@@ -6604,7 +9314,70 @@ void UTheatreGenAnimBaker::HandlePreviewPrimChanged(const FString& PrimPath, boo
 // shot, the ActivateTake carve-out (GetActiveTakePath is the batch's current take) - holds from the first take to the last.
 // =====================================================================================================================
 
-bool UTheatreGenAnimBaker::StartRouteBatch(const TArray<FString>& TakePaths, ETheatreRouteBatchMode Mode, FString& OutError)
+TMap<FString, TMap<FString, double>> UTheatreGenAnimBaker::BuildKeptSyncBasis(const FString& FollowerTakePath) const
+{
+	TMap<FString, TMap<FString, double>> Out;
+	const UTheatreTimeline* Timeline = GEditor ? GEditor->GetEditorSubsystem<UTheatreTimeline>() : nullptr;
+	const UTheatreShots* Shot = Timeline ? Timeline->GetCurrentShot() : nullptr;
+	const UTheatreRouteTake* Follower = Shot ? TheatreRoute::FindTakeByPath(Shot, FollowerTakePath) : nullptr;
+	if (!Follower)
+	{
+		return Out;
+	}
+	for (const TPair<FString, TSharedPtr<FTheatreRoutePreviewKept>>& Pair : RoutePreviews)
+	{
+		const TSharedPtr<FTheatreRoutePreviewKept>& Kept = Pair.Value;
+		// MY call: only a kept result that PLAYS (PLAYBACK GO) is a leader's number - a NO-GO one is not what the timeline shows, and
+		// Record would simulate it again anyway (review fix 8). The prims come from the follower's dependency edges (sync and look-at
+		// alike); a basis entry for a leader the follower does not sync to changes no token of it.
+		if (!Kept.IsValid() || Kept->bDiscarded || !Kept->bPlaybackGo || Kept->TakePath == FollowerTakePath
+			|| !Follower->GetDependsOnPrims().Contains(Kept->CharacterPath))
+		{
+			continue;
+		}
+		const UTheatreRouteTake* Leader = TheatreRoute::FindTakeByPath(Shot, Kept->TakePath);
+		if (!Leader || Leader->GetTakeId().IsEmpty())
+		{
+			continue;
+		}
+		TMap<FString, double> Marks;
+		for (const TSharedPtr<FJsonValue>& V : Kept->Timings)
+		{
+			// The MARK rows (no "beat") with an arrival - exactly what record_route_bake writes as the mark's bake:arriveSeconds, which is the
+			// leader number a follower's sync token hashes once this kept result is recorded.
+			const TSharedPtr<FJsonObject> Row = V.IsValid() ? V->AsObject() : nullptr;
+			FString Mark;
+			double Arrive = 0.0;
+			if (Row.IsValid() && !Row->HasField(TEXT("beat")) && Row->TryGetStringField(TEXT("mark"), Mark) && Row->TryGetNumberField(TEXT("arrive_seconds"), Arrive))
+			{
+				Marks.Add(Mark, Arrive);
+			}
+			// Doc 95 C4b: a kept VICTIM's takedown - clip_start_seconds + pose, what an attacker's pair token hashes once it is recorded.
+			// Keys "<mark>/<beat>/<field>" (theatre_py _route_pairs.basis_key; MY call: the same basis, so no second channel).
+			FString Beat;
+			double ClipStart = 0.0;
+			const TArray<TSharedPtr<FJsonValue>>* PoseArr = nullptr;
+			if (Row.IsValid() && Row->TryGetStringField(TEXT("beat"), Beat) && Row->TryGetStringField(TEXT("mark"), Mark)
+				&& Row->TryGetNumberField(TEXT("clip_start_seconds"), ClipStart) && Row->TryGetArrayField(TEXT("clip_start_pose"), PoseArr) && PoseArr && PoseArr->Num() == 4)
+			{
+				const FString Key = Mark + TEXT("/") + Beat + TEXT("/");
+				Marks.Add(Key + TEXT("clip_start_seconds"), ClipStart);
+				Marks.Add(Key + TEXT("x"), (*PoseArr)[0]->AsNumber());
+				Marks.Add(Key + TEXT("y"), (*PoseArr)[1]->AsNumber());
+				Marks.Add(Key + TEXT("z"), (*PoseArr)[2]->AsNumber());
+				Marks.Add(Key + TEXT("yaw"), (*PoseArr)[3]->AsNumber());
+			}
+		}
+		if (Marks.Num() > 0)
+		{
+			Out.Add(Leader->GetTakeId(), MoveTemp(Marks));
+		}
+	}
+	return Out;
+}
+
+bool UTheatreGenAnimBaker::StartRouteBatch(const TArray<FString>& TakePaths, ETheatreRouteBatchMode Mode, FString& OutError,
+	const TArray<FString>& RecheckTakePaths)
 {
 	if (Batch.bOpen)
 	{
@@ -6619,12 +9392,26 @@ bool UTheatreGenAnimBaker::StartRouteBatch(const TArray<FString>& TakePaths, ETh
 	FTheatreRouteBatchStatus NewBatch;
 	NewBatch.bOpen = true;
 	NewBatch.Mode = Mode;
-	for (const FString& Take : TakePaths)
+	// Doc 93 K8: props then cameras run AFTER every character (a camera may aim at what the batch plays / records first). An
+	// all-character batch keeps its order exactly.
+	TMap<FString, int32> BodyRank;
+	{
+		const UTheatreTimeline* RankTimeline = GEditor ? GEditor->GetEditorSubsystem<UTheatreTimeline>() : nullptr;
+		const UTheatreShots* RankShot = RankTimeline ? RankTimeline->GetCurrentShot() : nullptr;
+		for (const FString& Take : TakePaths)
+		{
+			const UTheatreRouteTake* Projected = RankShot ? TheatreRoute::FindTakeByPath(RankShot, Take) : nullptr;
+			const ETheatreRouteBody Body = Projected ? Projected->GetBody() : ETheatreRouteBody::Unknown;
+			BodyRank.Add(Take, Body == ETheatreRouteBody::Prop ? 1 : Body == ETheatreRouteBody::Camera ? 2 : 0);
+		}
+	}
+	for (const FString& Take : TheatreRouteKinematic::OrderForBatch(TakePaths, BodyRank))
 	{
 		if (!Take.IsEmpty() && !NewBatch.Items.ContainsByPredicate([&Take](const FTheatreRouteBatchItem& I) { return I.TakePath == Take; }))
 		{
 			FTheatreRouteBatchItem Item;
 			Item.TakePath = Take;
+			Item.bRecheck = RecheckTakePaths.Contains(Take);
 			NewBatch.Items.Add(MoveTemp(Item));
 		}
 	}
@@ -6638,7 +9425,10 @@ bool UTheatreGenAnimBaker::StartRouteBatch(const TArray<FString>& TakePaths, ETh
 	// The first take starts on the next core tick (and each next one on the tick after the previous finished), so the bar repaints between.
 	BatchTickHandle = FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateUObject(this, &UTheatreGenAnimBaker::TickRouteBatch));
 	UE_LOG(LogTheatreGenAnimBake, Log, TEXT("=== Route.Batch BEGIN %s | %d take(s): %s ==="), Mode == ETheatreRouteBatchMode::Play ? TEXT("PLAY") : TEXT("RECORD"),
-		Batch.Items.Num(), *FString::JoinBy(Batch.Items, TEXT(", "), [](const FTheatreRouteBatchItem& I) { return I.TakePath; }));
+		Batch.Items.Num(), *FString::JoinBy(Batch.Items, TEXT(", "), [](const FTheatreRouteBatchItem& I)
+		{
+			return I.bRecheck ? I.TakePath + TEXT(" (re-check after its leader)") : I.TakePath;
+		}));
 	return true;
 }
 
@@ -6698,19 +9488,168 @@ bool UTheatreGenAnimBaker::TickRouteBatch(float /*DeltaTime*/)
 	Item.State = ETheatreRouteBatchItemState::Running;
 	const FString TakePath = Item.TakePath;
 
+	// Doc 93 K8: a PROP / CAMERA take is evaluated kinematically (TheatreRouteKinematic -> theatre_py), synchronously, here - it
+	// never reaches StartRouteBake (whose non-character refusal stays the backstop). Characters fall through, unchanged.
+	{
+		UTheatreTimeline* KinTimeline = GEditor ? GEditor->GetEditorSubsystem<UTheatreTimeline>() : nullptr;
+		UTheatreShots* KinShot = KinTimeline ? KinTimeline->GetCurrentShot() : nullptr;
+		const UTheatreRouteTake* Projected = KinShot ? TheatreRoute::FindTakeByPath(KinShot, TakePath) : nullptr;
+		if (Projected && (Projected->GetBody() == ETheatreRouteBody::Prop || Projected->GetBody() == ETheatreRouteBody::Camera))
+		{
+			const FString BodyName = Projected->GetBodyString(); // read now: Record refreshes the projection (Projected may go)
+			TheatreRouteKinematic::FOutcome Outcome;
+			bool bDone = false;
+			if (Batch.Mode == ETheatreRouteBatchMode::Play)
+			{
+				// A camera aimed at a character this Play only simulated reads that simulation (its kept scratch cache).
+				TMap<FString, FString> Overrides;
+				for (const TPair<FString, TSharedPtr<FTheatreRoutePreviewKept>>& Pair : RoutePreviews)
+				{
+					if (Pair.Value.IsValid() && Pair.Value->bPlaybackGo && !Pair.Value->bDiscarded)
+					{
+						Overrides.Add(Pair.Value->CharacterPath, Pair.Value->ScratchPath);
+					}
+				}
+				bDone = TheatreRouteKinematic::Play(KinShot, TakePath, /*bFromBatch*/ true, Overrides, Outcome);
+				Item.State = bDone ? ETheatreRouteBatchItemState::Simulated
+					: Outcome.bSkipped ? ETheatreRouteBatchItemState::Skipped : ETheatreRouteBatchItemState::Failed;
+			}
+			else
+			{
+				bDone = TheatreRouteKinematic::Record(KinShot, TakePath, /*bFromBatch*/ true, Outcome);
+				Item.ArtifactPath = Outcome.Artifact;
+				// The recorded take IS the active one (save_animation sublayers it; AdoptCameraTakeNamed makes it the camera's one).
+				Item.State = bDone ? ETheatreRouteBatchItemState::Written
+					: Outcome.bSkipped ? ETheatreRouteBatchItemState::Skipped : ETheatreRouteBatchItemState::Failed;
+			}
+			Item.Detail = bDone ? Outcome.Summary : Outcome.Error;
+			UE_LOG(LogTheatreGenAnimBake, Log, TEXT("Route.Batch: %s (%s, kinematic) %s - %s"), *TakePath, *BodyName, LexToString(Item.State), *Item.Detail);
+			return true;
+		}
+	}
+
+	// ---- Doc 94 6.3 rules 2-5: a character take that waits for others (an "Arrive with" leader, a look-at target) is decided against
+	// what its leaders did in THIS batch. Every other take skips this block (no extra query), so an unsynced batch runs as before.
+	FString CharacterName;
+	TMap<FString, TMap<FString, double>> PlayBasis;
+	{
+		UTheatreTimeline* DepTimeline = GEditor ? GEditor->GetEditorSubsystem<UTheatreTimeline>() : nullptr;
+		UTheatreShots* DepShot = DepTimeline ? DepTimeline->GetCurrentShot() : nullptr;
+		const UTheatreRouteTake* Projected = DepShot ? TheatreRoute::FindTakeByPath(DepShot, TakePath) : nullptr;
+		CharacterName = Projected ? FPaths::GetCleanFilename(Projected->GetRoutePrimPath()) : FPaths::GetBaseFilename(TakePath);
+		if (Projected && Projected->GetDependsOnPrims().Num() > 0)
+		{
+			// Rule 3: in Play the leaders that play are their KEPT simulations; Record reads their (new) recordings - never a basis.
+			if (Batch.Mode == ETheatreRouteBatchMode::Play)
+			{
+				PlayBasis = BuildKeptSyncBasis(TakePath);
+			}
+			FString StagePath, ShotId, ContextError;
+			const TSharedRef<FJsonObject> Kwargs = MakeShared<FJsonObject>();
+			TSharedPtr<FJsonValue> Result;
+			FString PyError;
+			bool bQueried = false;
+			if (TheatreGenAnim::GetDispatchContext(DepShot, StagePath, ShotId, ContextError))
+			{
+				Kwargs->SetStringField(TEXT("stage_path"), StagePath);
+				Kwargs->SetStringField(TEXT("shot"), ShotId);
+				Kwargs->SetStringField(TEXT("take_path"), TakePath);
+				if (PlayBasis.Num() > 0)
+				{
+					Kwargs->SetObjectField(TEXT("sync_basis"), SyncBasisToJson(PlayBasis));
+				}
+				bQueried = TheatreGenAnim::CallPython(TEXT("querylib.get_route_take"), Kwargs, Result, PyError);
+			}
+			else
+			{
+				PyError = ContextError;
+			}
+			const TSharedPtr<FJsonObject> Take = bQueried && Result.IsValid() ? Result->AsObject() : nullptr;
+			if (!Take.IsValid())
+			{
+				Item.State = ETheatreRouteBatchItemState::Skipped;
+				Item.Detail = FString::Printf(TEXT("could not be checked against its leaders: %s"), *PyError);
+				UE_LOG(LogTheatreGenAnimBake, Log, TEXT("Route.Batch: %s skipped - %s"), *TakePath, *Item.Detail);
+				return true;
+			}
+			// Rule 5: a leader of THIS batch that did not succeed - never simulated / recorded against a stale leader.
+			TArray<TheatreRouteButtons::FLeaderRef> Leaders;
+			for (const TSharedPtr<FJsonValue>& MV : JsonArray(Take, TEXT("marks")))
+			{
+				const TSharedPtr<FJsonObject> M = MV.IsValid() ? MV->AsObject() : nullptr;
+				const TSharedPtr<FJsonObject>* Sync = nullptr;
+				if (M.IsValid() && M->TryGetObjectField(TEXT("sync"), Sync) && Sync && Sync->IsValid())
+				{
+					Leaders.Add({ JsonString(*Sync, TEXT("leader_take_path")), JsonString(*Sync, TEXT("leader_character")) });
+				}
+				// Doc 95 C4b: a takedown's victim is a leader too (beats[].pair.leader of an attacker beat).
+				for (const TSharedPtr<FJsonValue>& BV : JsonArray(M, TEXT("beats")))
+				{
+					const TSharedPtr<FJsonObject> BO = BV.IsValid() && BV->Type == EJson::Object ? BV->AsObject() : nullptr;
+					const TSharedPtr<FJsonObject>* PairObj = nullptr;
+					const TSharedPtr<FJsonObject>* LeaderObj = nullptr;
+					if (BO.IsValid() && BO->TryGetObjectField(TEXT("pair"), PairObj) && PairObj && PairObj->IsValid() && JsonString(*PairObj, TEXT("role")) == TEXT("attacker")
+						&& (*PairObj)->TryGetObjectField(TEXT("leader"), LeaderObj) && LeaderObj && LeaderObj->IsValid())
+					{
+						Leaders.Add({ JsonString(*LeaderObj, TEXT("take_path")), JsonString(*LeaderObj, TEXT("character")) });
+					}
+				}
+			}
+			const FString Blocked = TheatreRouteButtons::BlockedByLeader(Leaders, Batch.Items, Batch.Mode);
+			if (!Blocked.IsEmpty())
+			{
+				Item.State = ETheatreRouteBatchItemState::Skipped;
+				Item.Detail = Blocked;
+				UE_LOG(LogTheatreGenAnimBake, Log, TEXT("Route.Batch: %s skipped - %s"), *TakePath, *Blocked);
+				return true;
+			}
+			// Rule 2: a take pulled in only to be re-checked - its state judged against the leaders as they are now (Play: the would-be hash
+			// with their kept arrivals; Record: their new recordings).
+			const FString State = JsonString(Take, TEXT("state"));
+			const TSharedPtr<FJsonObject>* Bake = nullptr;
+			const FString RecordedHash = Take->TryGetObjectField(TEXT("bake"), Bake) && Bake && Bake->IsValid() ? JsonString(*Bake, TEXT("input_hash")) : FString();
+			const FString WouldBeHash = JsonString(Take, TEXT("input_hash"));
+			if (Item.bRecheck)
+			{
+				if (State == TEXT("FRESH"))
+				{
+					Item.State = ETheatreRouteBatchItemState::UpToDate;
+					Item.Detail = Batch.Mode == ETheatreRouteBatchMode::Play ? TEXT("re-checked after its leader: its recording still matches - it plays")
+						: TEXT("re-checked after its leader: still up to date - nothing to record");
+					UE_LOG(LogTheatreGenAnimBake, Log, TEXT("Route.Batch: re-checked %s after its leader(s): up to date (would-be input hash %s == recorded %s)%s - %s"),
+						*CharacterName, *WouldBeHash, *RecordedHash, PlayBasis.Num() > 0 ? *FString::Printf(TEXT(" with sync_basis %s"), *DescribeSyncBasis(PlayBasis)) : TEXT(""),
+						*Item.Detail);
+					return true;
+				}
+				UE_LOG(LogTheatreGenAnimBake, Log, TEXT("Route.Batch: re-checked %s after its leader(s): %s (would-be input hash %s, recorded %s)%s - it runs"),
+					*CharacterName, *State, *WouldBeHash, RecordedHash.IsEmpty() ? TEXT("none") : *RecordedHash,
+					PlayBasis.Num() > 0 ? *FString::Printf(TEXT(" with sync_basis %s"), *DescribeSyncBasis(PlayBasis)) : TEXT(""));
+			}
+		}
+	}
+
 	// A kept Play simulation that still matches is not simulated again: Play shows it as it is, Record writes it as it was watched.
 	FString WhyNot;
 	// Review fix 8: Record never writes a kept result whose PLAYBACK line was NO-GO (USD did not show it) - it simulates again.
 	const TSharedPtr<FTheatreRoutePreviewKept>* KeptEntry = RoutePreviews.Find(TakePath);
 	const bool bKeptPlayed = KeptEntry && KeptEntry->IsValid() && (*KeptEntry)->bPlaybackGo;
-	if (HasRoutePreview(TakePath) && (Batch.Mode == ETheatreRouteBatchMode::Play || bKeptPlayed) && IsRoutePreviewReusable(TakePath, WhyNot))
+	if (HasRoutePreview(TakePath) && (Batch.Mode == ETheatreRouteBatchMode::Play || bKeptPlayed) && IsRoutePreviewReusableWithBasis(TakePath, PlayBasis, WhyNot))
 	{
 		if (Batch.Mode == ETheatreRouteBatchMode::Play)
 		{
 			Item.State = ETheatreRouteBatchItemState::Reused;
 			Item.Detail = TEXT("the kept simulation still matches");
+			UE_LOG(LogTheatreGenAnimBake, Log, TEXT("Route.Batch: reused kept simulation for %s (%s)"), *CharacterName, *TakePath);
 			return true;
 		}
+		// Doc 94 6.3 rule 4: for a follower simulated in Play against a kept leader, the match above IS "its real hash (after the leader's
+		// commit) equals the would-be hash Play computed" - the one line a test greps.
+		// (Re-found, not KeptEntry: the reuse check's Python call may have run a drop trigger that rehashed the map.)
+		const TSharedPtr<FTheatreRoutePreviewKept> KeptNow = RoutePreviews.FindRef(TakePath);
+		const bool bAgainstKeptLeader = KeptNow.IsValid() && KeptNow->SyncBasis.Num() > 0;
+		UE_LOG(LogTheatreGenAnimBake, Log, TEXT("Route.Batch: reused Play result for %s (%s)%s"), *CharacterName, *TakePath,
+			bAgainstKeptLeader ? *FString::Printf(TEXT(" - simulated against its leader's kept arrival (%s), which is what was just recorded"),
+				*DescribeSyncBasis(KeptNow->SyncBasis)) : TEXT(""));
 		FTheatreRouteCommitOutcome Commit;
 		const bool bRecorded = CommitKept(TakePath, Commit);
 		Item.bReused = true;
@@ -6724,6 +9663,7 @@ bool UTheatreGenAnimBaker::TickRouteBatch(float /*DeltaTime*/)
 	FTheatreGenAnimBakeOptions Options;
 	Options.bSimulateOnly = Batch.Mode == ETheatreRouteBatchMode::Play;
 	Options.bAllowDeterminismRerun = false; // doc 92 section 8: never on the buttons
+	Options.SyncBasis = PlayBasis;          // doc 94 6.3 rule 3 (empty in Record and for every take without kept leaders)
 	FString Error;
 	bBatchStartingTake = true;
 	const bool bStarted = StartRouteBake(TakePath, Options, Error);
@@ -6806,6 +9746,7 @@ const TCHAR* LexToString(ETheatreRouteBatchItemState State)
 	case ETheatreRouteBatchItemState::Skipped: return TEXT("skipped");
 	case ETheatreRouteBatchItemState::Failed: return TEXT("failed");
 	case ETheatreRouteBatchItemState::Cancelled: return TEXT("cancelled");
+	case ETheatreRouteBatchItemState::UpToDate: return TEXT("re-checked, up to date");
 	}
 	return TEXT("?");
 }

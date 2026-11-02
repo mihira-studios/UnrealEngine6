@@ -16,6 +16,7 @@
 #include "Blocking/TheatreGenAnimBaker.h"
 #include "Blocking/TheatreGenAnimDispatch.h"
 #include "Blocking/TheatreGenAnimEdit.h"
+#include "Blocking/TheatreRouteKinematic.h"
 #include "Containers/Ticker.h"
 #include "Dom/JsonObject.h"
 #include "Dom/JsonValue.h"
@@ -214,8 +215,23 @@ namespace TheatreRoutePrivate
 				}
 				else if (const TSharedPtr<FJsonObject>* AsObject = nullptr; Value->TryGetObject(AsObject) && AsObject)
 				{
-					FString Text;
-					Out.Add((*AsObject)->TryGetStringField(TEXT("text"), Text) ? Text : FString(TEXT("<object>")));
+					// "text" when the object has one; else theatre_py's problem shape {code, detail, ...} as "CODE: detail" (doc 95: the
+					// Play / Record skip sentence names it - TheatreRouteButtons::NotBakeableReason).
+					FString Text, Code, Detail;
+					(*AsObject)->TryGetStringField(TEXT("code"), Code);
+					(*AsObject)->TryGetStringField(TEXT("detail"), Detail);
+					if ((*AsObject)->TryGetStringField(TEXT("text"), Text))
+					{
+						Out.Add(Text);
+					}
+					else if (!Code.IsEmpty() || !Detail.IsEmpty())
+					{
+						Out.Add(Code.IsEmpty() ? Detail : Detail.IsEmpty() ? Code : FString::Printf(TEXT("%s: %s"), *Code, *Detail));
+					}
+					else
+					{
+						Out.Add(FString(TEXT("<object>")));
+					}
 				}
 			}
 		}
@@ -249,6 +265,25 @@ void UTheatreRouteTake::ApplySummary(const TSharedPtr<FJsonObject>& Summary, dou
 	Reason = ReadStringOrEmpty(Summary, TEXT("reason"));
 	ReadStringArray(Summary, TEXT("stale_reasons"), StaleReasons);
 	ReadStringArray(Summary, TEXT("problems"), Problems);
+	// Doc 94 S6 / 6.3 rule 1: what this take waits for, as prims (get_shot_direction's per-take depends_on, DepEdge.as_dict).
+	DependsOnPrims.Reset();
+	{
+		const TArray<TSharedPtr<FJsonValue>>* Edges = nullptr;
+		if (Summary->TryGetArrayField(TEXT("depends_on"), Edges) && Edges)
+		{
+			const FString OwnPrim = ReadStringOrEmpty(Summary, TEXT("prim_path"));
+			for (const TSharedPtr<FJsonValue>& Edge : *Edges)
+			{
+				const TSharedPtr<FJsonObject>* EdgeObj = nullptr;
+				FString ToPrim;
+				if (Edge.IsValid() && Edge->TryGetObject(EdgeObj) && EdgeObj && (*EdgeObj)->TryGetStringField(TEXT("to_prim"), ToPrim)
+					&& !ToPrim.IsEmpty() && ToPrim != OwnPrim)
+				{
+					DependsOnPrims.AddUnique(ToPrim);
+				}
+			}
+		}
+	}
 	InputHash = ReadStringOrEmpty(Summary, TEXT("input_hash"));
 	IslandId = ReadStringOrEmpty(Summary, TEXT("island_id"));
 	double IslandSizeNumber = 0.0;
@@ -261,6 +296,15 @@ void UTheatreRouteTake::ApplySummary(const TSharedPtr<FJsonObject>& Summary, dou
 	// Absent (an older summary) = unreadable: the old meaning of INVALID, never a guess that a take is editable.
 	bReadable = false;
 	Summary->TryGetBoolField(TEXT("readable"), bReadable);
+	// The take-choice fallback (TheatreRouteChoice::Pick): the newest unrecorded take. Both absent (an older summary): every take reads
+	// unrecorded with no order, and Pick's fallback is the first readable take exactly as before.
+	bRecordedSummary = false;
+	Summary->TryGetBoolField(TEXT("recorded"), bRecordedSummary);
+	{
+		double OrderNumber = 0.0;
+		AuthoredOrder = Summary->TryGetNumberField(TEXT("authored_order"), OrderNumber) && OrderNumber >= 0.0
+			? static_cast<int32>(OrderNumber) : INDEX_NONE;
+	}
 
 	SetTakeName(FName(*ReadStringOrEmpty(Summary, TEXT("display_name"))));
 	SetParentPrimPath(ReadStringOrEmpty(Summary, TEXT("prim_path")));
@@ -572,7 +616,20 @@ namespace TheatreRoute
 					Take->ApplyBakeRecord(((*TakeView)->TryGetObjectField(TEXT("bake"), Bake) && Bake) ? *Bake : TSharedPtr<FJsonObject>());
 					// Out of date when the bake code or settings changed: the GenAnim projection's rule (TheatreGenAnim::CompareSolverFingerprints)
 					// against the fingerprint a Route bake would record now. Python's FRESH only means "the inputs did not change".
-					if (Take->GetRouteState() == ETheatreRouteTakeState::Fresh && !Take->GetBakeSolverFingerprint().IsEmpty())
+					FString KinematicFingerprint;
+					if (Take->GetRouteState() == ETheatreRouteTakeState::Fresh && !Take->GetBakeSolverFingerprint().IsEmpty()
+						&& (Take->GetBody() == ETheatreRouteBody::Prop || Take->GetBody() == ETheatreRouteBody::Camera))
+					{
+						// Doc 93 K6: a prop / camera take is recorded KINEMATICALLY (theatre_py _route_kinematic), so it is out of date
+						// against the kinematic fingerprint get_route_take reports - the same one rule, never the character Route one
+						// (which would read every such take "BAKE CODE CHANGED").
+						(*TakeView)->TryGetStringField(TEXT("kinematic_fingerprint"), KinematicFingerprint);
+						const TheatreGenAnim::FSolverDrift Drift = TheatreGenAnim::CompareSolverFingerprints(Take->GetBakeSolverFingerprint(),
+							KinematicFingerprint.IsEmpty() ? FString(TEXT("code=(kinematic fingerprint missing from get_route_take)")) : KinematicFingerprint);
+						Take->ApplySolverDrift(Drift.bDrift, Drift.bBakeCodeChanged, Drift.Reason);
+						NumDrifted += Drift.bDrift ? 1 : 0;
+					}
+					else if (Take->GetRouteState() == ETheatreRouteTakeState::Fresh && !Take->GetBakeSolverFingerprint().IsEmpty())
 					{
 						// 2026-10-13: a take that baked a clip is compared against the fingerprint WITH the beat clip list, so editing
 						// Content/Direction/beat_clips.json reads it out of date (reason "beat_clips.json"). "Baked a clip" = its record's
@@ -595,7 +652,16 @@ namespace TheatreRoute
 						const TArray<FString> RecordedDecisions = TheatreGenAnim::RouteFingerprintTraversalDecisions(Take->GetBakeSolverFingerprint());
 						const FString CurrentWithTraversals = (bWithTraversalClips || RecordedDecisions.Num() > 0)
 							? TheatreGenAnim::ComputeRouteSolverFingerprintWithTraversals(bWithClipList, bWithTraversalClips, RecordedDecisions) : Current;
-						const TheatreGenAnim::FSolverDrift Drift = TheatreGenAnim::CompareSolverFingerprints(Take->GetBakeSolverFingerprint(), CurrentWithTraversals);
+						// Doc 94 6.2: a take that baked an "Arrive with" mark carries ";sync=" (a CODE key): compare against the current sync
+						// version, so bumping GRouteSyncCodeVersion reads exactly those takes "BAKE CODE CHANGED". Unsynced: unchanged.
+						// Doc 95 C4: a take that baked a paired beat carries ";pair=...;pairs=<md5>" (pair = CODE key, pairs = the catalogue,
+						// a settings key) - compared against the current code version and catalogue hash. Unpaired: unchanged.
+						// Doc 95 "As built (get-up)": a victim that baked its get-up carries ";getup=" (a CODE key), last. Stays down: unchanged.
+						const FString CurrentFull = TheatreGenAnim::WithRouteGetUpPart(TheatreGenAnim::WithRoutePairsPart(TheatreGenAnim::WithRouteSyncPart(CurrentWithTraversals,
+							TheatreGenAnim::RouteFingerprintHasSync(Take->GetBakeSolverFingerprint())),
+							TheatreGenAnim::RouteFingerprintHasPairs(Take->GetBakeSolverFingerprint())),
+							TheatreGenAnim::RouteFingerprintHasGetUp(Take->GetBakeSolverFingerprint()));
+						const TheatreGenAnim::FSolverDrift Drift = TheatreGenAnim::CompareSolverFingerprints(Take->GetBakeSolverFingerprint(), CurrentFull);
 						Take->ApplySolverDrift(Drift.bDrift, Drift.bBakeCodeChanged, Drift.Reason);
 						NumDrifted += Drift.bDrift ? 1 : 0;
 					}
@@ -742,6 +808,45 @@ namespace TheatreRoute
 		return nullptr;
 	}
 
+	/** Doc 93 K6: a prop / camera take's recording is an ordinary take file (a save_animation prop take / a registered camera
+	 *  take), so activation is theatre_py's animlib.activate_route_kinematic_take - no D8 path. Its Play preview (session layer)
+	 *  is dropped first, by Python and in TheatreRouteKinematic's bookkeeping. Confirmed by the refreshed projection. */
+	static bool ActivateKinematicTake(UTheatreShots* Shot, const FString& TakePath, FString& OutError)
+	{
+		FString StagePath, ShotId;
+		if (!TheatreGenAnim::GetDispatchContext(Shot, StagePath, ShotId, OutError))
+		{
+			OutError = FString::Printf(TEXT("ActivateTake: %s"), *OutError);
+			return false;
+		}
+		TheatreRouteKinematic::ForgetPreview(TakePath);
+		const TSharedRef<FJsonObject> Kwargs = MakeShared<FJsonObject>();
+		Kwargs->SetStringField(TEXT("stage_path"), StagePath);
+		Kwargs->SetStringField(TEXT("shot"), ShotId);
+		Kwargs->SetStringField(TEXT("take_path"), TakePath);
+		TSharedPtr<FJsonValue> Result;
+		FString PyError;
+		bool bOk = false;
+		{
+			// The Python edit is session / lay layer work: the baker's kept character previews must not read it as "an obstacle moved".
+			TheatreRouteKinematic::FScopedQuietPreviewWatch Quiet;
+			bOk = TheatreGenAnim::CallPython(TEXT("animlib.activate_route_kinematic_take"), Kwargs, Result, PyError);
+		}
+		RefreshProjection(Shot);
+		if (!bOk)
+		{
+			OutError = FString::Printf(TEXT("ActivateTake: %s"), *PyError);
+			return false;
+		}
+		const UTheatreRouteTake* Refreshed = FindTakeByPath(Shot, TakePath);
+		if (!Refreshed || !Refreshed->IsActiveDerived())
+		{
+			OutError = FString::Printf(TEXT("ActivateTake: %s was activated but does not report active after RefreshProjection"), *TakePath);
+			return false;
+		}
+		return true;
+	}
+
 	bool ActivateTake(UTheatreShots* Shot, const FString& TakePath, FString& OutError)
 	{
 		OutError.Reset();
@@ -778,10 +883,10 @@ namespace TheatreRoute
 			OutError = FString::Printf(TEXT("ActivateTake: no projected RouteTake at %s"), *TakePath);
 			return false;
 		}
-		if (Take->GetBody() != ETheatreRouteBody::Character)
+		const bool bKinematic = Take->GetBody() == ETheatreRouteBody::Prop || Take->GetBody() == ETheatreRouteBody::Camera;
+		if (Take->GetBody() != ETheatreRouteBody::Character && !bKinematic)
 		{
-			OutError = FString::Printf(TEXT("ActivateTake: %s has body '%s'; only Character Route takes can be activated (props / cameras are later slices)"),
-				*TakePath, *Take->GetBodyString());
+			OutError = FString::Printf(TEXT("ActivateTake: %s has body '%s'; it cannot be activated"), *TakePath, *Take->GetBodyString());
 			return false;
 		}
 		// FRESH or SOLVER_DRIFT, as GenAnim's gate: an out-of-date bake still plays (a soft badge; doc 81 finding F10, closed 2026-10-13).
@@ -795,6 +900,10 @@ namespace TheatreRoute
 		{
 			OutError = FString::Printf(TEXT("ActivateTake: %s has no bake record (nothing baked yet)"), *TakePath);
 			return false;
+		}
+		if (bKinematic)
+		{
+			return ActivateKinematicTake(Shot, TakePath, OutError);
 		}
 		const FString CharacterPrimPath = Take->GetRoutePrimPath();
 		if (CharacterPrimPath.IsEmpty())

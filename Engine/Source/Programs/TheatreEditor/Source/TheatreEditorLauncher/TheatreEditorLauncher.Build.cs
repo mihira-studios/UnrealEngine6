@@ -70,6 +70,9 @@ public class TheatreEditorLauncher : ModuleRules
 				"ToolWidgets",
 				"TypedElementRuntime",
 				"UnrealEd",
+				// UEditorSubsystem's class: LeaveTheatreShotBeforeExit (TheatreEditorRun.cpp) looks the Theatre timeline
+				// subsystem up through GEditor->GetEditorSubsystemBase, which takes a TSubclassOf<UEditorSubsystem>.
+				"EditorSubsystem",
 				// UViewportClickBehavior + FButtonBinding: the viewport client registers its own click
 				// behavior so ctrl+click can out-prioritize the ITF gizmo's ctrl-drag indirect
 				// manipulation on the press.

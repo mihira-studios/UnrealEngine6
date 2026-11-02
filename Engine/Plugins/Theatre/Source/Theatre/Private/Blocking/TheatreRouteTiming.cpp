@@ -2,6 +2,8 @@
 
 #include "Blocking/TheatreRouteTiming.h"
 
+#include "Blocking/TheatreFightMath.h"
+#include "Blocking/TheatreFightPairs.h"
 #include "Dom/JsonObject.h"
 #include "Dom/JsonValue.h"
 
@@ -72,7 +74,7 @@ namespace TheatreRouteTiming
 		}
 
 		/** Plans ONE beat. Mutates the mark's flags / the running facing; the caller owns the schedule cursor. */
-		FBeatPlan PlanBeat(const FBeatInput& B, const FOptions& Opt, bool bTakeHasChip, FMarkPlan& M, FFacing& Facing)
+		FBeatPlan PlanBeat(const FBeatInput& B, const FOptions& Opt, bool bTakeHasChip, FMarkPlan& M, FFacing& Facing, double SlackSeconds = 0.0)
 		{
 			FBeatPlan R;
 			R.Name = B.Name;
@@ -114,6 +116,14 @@ namespace TheatreRouteTiming
 					R.Timing = EBeatTiming::OpenEnded;
 					R.Reason = TEXT("runs through the end of the sim range (untilShotEnd, C69-1): no time to add, and nothing follows the GOAL");
 					M.bHeldUntilShotEnd = true;
+				}
+				else if (B.bElastic && SlackSeconds > 0.0)
+				{
+					// Doc 94 S4: an early follower's wait for a synced arrival (only ever > 0 from the arrive-with re-time).
+					const FString Why = FString::Printf(TEXT("elastic: %s%.3f s of slack waiting for a synced arrival (Arrive with)%s"),
+						bHasDuration ? *FString::Printf(TEXT("the authored %.3f s + "), Authored) : TEXT(""), SlackSeconds,
+						bTakeHasChip ? TEXT("; the slack a moment adds is not modelled") : TEXT(""));
+					Timed(bTakeHasChip ? TEXT("partial") : TEXT("modeled"), Authored + SlackSeconds, Why);
 				}
 				else if (bHasDuration)
 				{
@@ -256,6 +266,83 @@ namespace TheatreRouteTiming
 						*DescribePin(B), *R.ClipWhyNot));
 				}
 			}
+			else if (B.Kind == TEXT("paired"))
+			{
+				// Doc 95: the takedown. The facing it starts with is the victim's pose yaw at its clip start (derived_attacker's input).
+				if (Facing.bDeltaKnown && Facing.ArrivalYawDeg.IsSet())
+				{
+					R.PairFacingAtStartDeg = FMath::UnwindDegrees(*Facing.ArrivalYawDeg + Facing.DeltaDeg);
+				}
+				R.PairRole = B.PairRole;
+				const bool bVictim = B.PairRole == TEXT("victim");
+				const bool bAttacker = B.PairRole == TEXT("attacker");
+				FPairBeatClip Clip;
+				FString ClipWhyNot;
+				const bool bClip = (bVictim || bAttacker) && Opt.ResolvePairClip && Opt.ResolvePairClip(B, Clip, ClipWhyNot) && Clip.Seconds > 0.0 && !Clip.ObjectPath.IsEmpty();
+				if (bClip)
+				{
+					R.ClipPath = Clip.ObjectPath;
+					R.ClipSeconds = Clip.Seconds;
+					R.PairClipId = Clip.ClipId;
+					R.PairLabel = Clip.Label;
+					R.PairStrike = Clip.Strike;
+					R.PairContactSeconds = Clip.ContactSeconds;
+					R.PairHits = Clip.Hits;
+					R.PairRagdollSeconds = Clip.RagdollSeconds;
+					R.PairWarnings = Clip.Warnings;
+				}
+				else
+				{
+					R.ClipWhyNot = !ClipWhyNot.IsEmpty() ? ClipWhyNot
+						: (Opt.ResolvePairClip ? FString(TEXT("no takedown clip could be identified")) : FString(TEXT("no pair resolver was given to the plan")));
+				}
+				R.PairTargetYawDeg = B.PairTargetYawDeg;
+
+				if (!bVictim && !bAttacker)
+				{
+					NotTimed(FString::Printf(TEXT("not timed: a paired beat needs pairRole victim or attacker, got '%s'"), *B.PairRole), true);
+				}
+				else if (!bClip)
+				{
+					Unknown(0.0, true, FString::Printf(TEXT("no takedown clip (%s)"), *R.ClipWhyNot));
+				}
+				else if (bVictim)
+				{
+					Timed(TEXT("modeled"), Clip.Seconds, FString::Printf(TEXT("takedown %s; the victim's clip starts on the beat's start"), *Clip.Source));
+				}
+				else if (!B.PairTargetYawDeg.IsSet())
+				{
+					Unknown(Clip.Seconds, true, FString::Printf(TEXT("the attacker's turn onto the victim needs the victim's pose at its clip start (its take's preview, or its recording at bake); the clip's %.3f s is a lower bound, and the wait for the victim's clip start comes on top"),
+						Clip.Seconds));
+				}
+				else if (!R.PairFacingAtStartDeg.IsSet())
+				{
+					Unknown(Clip.Seconds, true, TEXT("the attacker's turn onto the victim needs the facing it arrives with, known only after the solve"));
+					Facing.bDeltaKnown = false;
+					M.bNetTurnKnown = false;
+				}
+				else
+				{
+					const double Delta = FMath::UnwindDegrees(*B.PairTargetYawDeg - *R.PairFacingAtStartDeg);
+					const double TurnDeg = FMath::Abs(Delta) < TheatreFight::GTurnSkipDeg ? 0.0 : Delta;
+					if (!FMath::IsNearlyZero(TurnDeg) && !(Opt.TurnRateDegS > 0.0))
+					{
+						Unknown(Clip.Seconds, true, TEXT("no standing-turn rate is available, so the attacker's turn onto the victim cannot be timed"));
+					}
+					else
+					{
+						R.PairTurnDeg = TurnDeg;
+						R.PairTurnSeconds = FMath::IsNearlyZero(TurnDeg) ? 0.0 : FMath::Abs(TurnDeg) / Opt.TurnRateDegS;
+						Timed(TEXT("modeled"), R.PairTurnSeconds + Clip.Seconds, FString::Printf(TEXT("turns %+.1f deg (%.3f s) onto the victim%s, then takedown %s; the wait for the victim's clip start comes on top"),
+							TurnDeg, R.PairTurnSeconds, FMath::IsNearlyZero(TurnDeg) && !FMath::IsNearlyZero(Delta) ? *FString::Printf(TEXT(" (%.2f deg left to the start correction)"), Delta) : TEXT(""),
+							*Clip.Source));
+					}
+					// The facing after the beat (the clip's own root rotation is not tracked here: nothing plays after a takedown, Q3).
+					R.TurnDeg = TurnDeg;
+					Facing.DeltaDeg += TurnDeg;
+					M.NetTurnDeg += TurnDeg;
+				}
+			}
 			else if (B.Kind == TEXT("fall"))
 			{
 				// A known kind (doc 89, lead D2), not "unknown": the Route bake has no fall playback yet.
@@ -286,6 +373,16 @@ namespace TheatreRouteTiming
 			}
 			return R;
 		}
+	}
+
+	bool BeatAbsorbsSlack(const FBeatInput& Beat)
+	{
+		return Beat.Kind == TEXT("idle") && Beat.bElastic && !Beat.bUntilShotEnd;
+	}
+
+	bool MarkAbsorbsSlack(const FMarkInput& Mark)
+	{
+		return Mark.Beats.ContainsByPredicate([](const FBeatInput& B) { return BeatAbsorbsSlack(B); });
 	}
 
 	FTakePlan PlanTake(const TArray<FMarkInput>& Marks, const FOptions& Options)
@@ -324,12 +421,64 @@ namespace TheatreRouteTiming
 			FFacing Facing;
 			Facing.ArrivalYawDeg = In.ArrivalYawDeg;
 
+			// Doc 95 "As built (beats after a get-up)": on the LAST mark, the beats after a victim's takedown set to get up play once the
+			// get-up ends (a bake fact). INDEX_NONE on every other mark / take: nothing below differs from before.
+			const int32 AfterGetUpFrom = bLast ? FindAfterGetUpFrom(In) : INDEX_NONE;
+			M.AfterGetUpFrom = AfterGetUpFrom;
+			const int32 NumPlanned = AfterGetUpFrom == INDEX_NONE ? In.Beats.Num() : AfterGetUpFrom;
+
 			// The schedule cursor: seconds after arrival at which the NEXT beat starts; unknown once a beat of unknown length passed.
 			double Cursor = 0.0;
 			bool bCursorKnown = true;
-			for (const FBeatInput& B : In.Beats)
+			// Doc 94 S4: the arrive-with slack, split over the slack-absorbing beats (ADR 69: in proportion to their authored durations;
+			// none authored = evenly). Zero for every caller but the re-time: nothing below then differs from before.
+			double SlackAuthoredSum = 0.0;
+			int32 SlackBeats = 0;
+			if (In.ElasticSlackSeconds > 0.0)
 			{
-				FBeatPlan BP = PlanBeat(B, Options, Plan.bTakeHasMomentChip, M, Facing);
+				for (int32 K = 0; K < NumPlanned; ++K)
+				{
+					const FBeatInput& B = In.Beats[K];
+					if (BeatAbsorbsSlack(B))
+					{
+						++SlackBeats;
+						SlackAuthoredSum += B.DurationSeconds.IsSet() && *B.DurationSeconds > 0.0 ? *B.DurationSeconds : 0.0;
+					}
+				}
+			}
+			for (int32 K = 0; K < In.Beats.Num(); ++K)
+			{
+				const FBeatInput& B = In.Beats[K];
+				if (K >= NumPlanned)
+				{
+					// After the get-up: where and which way the victim stands up are bake facts, so the facing is unknown and every offset
+					// is unset; the beat is planned on a SCRATCH mark so it feeds the solver nothing (hold, net turn, time lost) - adding
+					// one never moves the takedown before it (the attacker aims at that recording). untilShotEnd still holds the GOAL.
+					if (K == NumPlanned)
+					{
+						Facing.bDeltaKnown = false;
+						bCursorKnown = false;
+					}
+					FMarkPlan Scratch;
+					FBeatPlan BP = PlanBeat(B, Options, Plan.bTakeHasMomentChip, Scratch, Facing, 0.0);
+					BP.bAfterGetUp = true;
+					BP.SolverSeconds = 0.0;
+					M.bHeldUntilShotEnd |= Scratch.bHeldUntilShotEnd;
+					const bool bFacesTarget = B.Kind == TEXT("turn") && !B.TurnDegrees.IsSet() && !B.Target.IsEmpty();
+					const TCHAR* What = bFacesTarget ? TEXT("; faces the tied attacker's end spot - the angle is known only at bake (where the victim stands up)")
+						: (B.Kind == TEXT("turn") ? TEXT("; turns from the facing it stood up with") : TEXT(""));
+					BP.Reason = FString::Printf(TEXT("after the get-up (it starts when the get-up ends, known only at bake)%s%s"), What,
+						BP.Reason.IsEmpty() ? TEXT("") : *FString::Printf(TEXT("; %s"), *BP.Reason));
+					M.Beats.Add(MoveTemp(BP));
+					continue;
+				}
+				double Slack = 0.0;
+				if (SlackBeats > 0 && BeatAbsorbsSlack(B))
+				{
+					const double Own = B.DurationSeconds.IsSet() && *B.DurationSeconds > 0.0 ? *B.DurationSeconds : 0.0;
+					Slack = SlackAuthoredSum > 0.0 ? In.ElasticSlackSeconds * Own / SlackAuthoredSum : In.ElasticSlackSeconds / SlackBeats;
+				}
+				FBeatPlan BP = PlanBeat(B, Options, Plan.bTakeHasMomentChip, M, Facing, Slack);
 				if (bCursorKnown)
 				{
 					BP.OffsetSeconds = Cursor;
@@ -344,6 +493,13 @@ namespace TheatreRouteTiming
 				}
 				M.HoldSeconds += BP.SolverSeconds;
 				M.Beats.Add(MoveTemp(BP));
+			}
+			// Doc 95 "As built (no wait at contact)": an early attacker's slack stood after the beats, before it leaves (0 for every other
+			// caller: nothing below differs).
+			if (In.DepartureHoldSeconds > 0.0)
+			{
+				M.DepartureHoldSeconds = In.DepartureHoldSeconds;
+				M.HoldSeconds += In.DepartureHoldSeconds;
 			}
 
 			// Interior STOP whose beats added no time and no net turn: keep it a STOP (see GStopEpsilonSeconds).
@@ -507,6 +663,17 @@ namespace TheatreRouteTiming
 		{
 			const FBeatPlan& B = Mark.Beats[I];
 
+			// Doc 95 "As built (beats after a get-up)": the beats after the victim's get-up are not played from this queue - the bake builds
+			// them from the stood-up yaw once the get-up has ended (BuildAfterGetUpSteps). Only their kind is judged here.
+			if (Mark.AfterGetUpFrom != INDEX_NONE && I >= Mark.AfterGetUpFrom)
+			{
+				if (!IsAfterGetUpKind(B.Kind))
+				{
+					return Refuse(I, TEXT("after a get-up only turn / idle / look around can follow the takedown on its mark (PAIR_NOT_LAST)"));
+				}
+				continue;
+			}
+
 			// Doc 84: a look-around plays its clip as an in-place overlay while the character stands on the mark. Checked BEFORE the
 			// generic timing rule: without a clip an authored duration still makes it "timed", and holding still for it would be a fake.
 			if (B.Kind == TEXT("lookAround"))
@@ -530,6 +697,66 @@ namespace TheatreRouteTiming
 				S.ClipPath = B.ClipPath;
 				S.ClipSeconds = *B.ClipSeconds;
 				OutSteps.Add(MoveTemp(S));
+				continue;
+			}
+			// Doc 95: a paired beat. Victim: [PairedMontage]. Attacker: [Turn onto the victim (when >= GTurnSkipDeg), PinnedHold, PairedMontage].
+			// Checked before the generic timing rule for the same reason as the look-around: without a clip there is nothing to play.
+			if (B.Kind == TEXT("paired"))
+			{
+				const bool bAttacker = B.PairRole == TEXT("attacker");
+				if (B.PairRole != TEXT("victim") && !bAttacker)
+				{
+					return Refuse(I, FString::Printf(TEXT("a paired beat needs pairRole victim or attacker, got '%s'"), *B.PairRole));
+				}
+				if (B.ClipPath.IsEmpty() || !B.ClipSeconds.IsSet())
+				{
+					return Refuse(I, FString::Printf(TEXT("no takedown clip was resolved (%s), so there is nothing to play. Refused rather than standing still for its length or skipping it"),
+						B.ClipWhyNot.IsEmpty() ? TEXT("no reason given") : *B.ClipWhyNot));
+				}
+				if (B.Timing != EBeatTiming::Timed || !B.DurationSeconds.IsSet())
+				{
+					return Refuse(I, FString::Printf(TEXT("not playable - %s"), *B.Reason));
+				}
+				auto MakeStep = [&B, I](EPlayStep Kind)
+				{
+					FPlayStep S;
+					S.Kind = Kind;
+					S.BeatIndex = I;
+					S.BeatName = B.Name;
+					S.BeatKind = B.Kind;
+					S.PairRole = B.PairRole;
+					S.PairClipId = B.PairClipId;
+					return S;
+				};
+				if (bAttacker)
+				{
+					if (!FMath::IsNearlyZero(B.PairTurnDeg))
+					{
+						if (!B.FacingYawAfterDeg.IsSet())
+						{
+							return Refuse(I, TEXT("the facing the attacker's turn starts from is unknown, so the turn onto the victim cannot be aimed"));
+						}
+						const double Deg = B.PairTurnDeg;
+						const int32 Chunks = FMath::Max(1, FMath::CeilToInt32(FMath::Abs(Deg) / GMaxTurnStepDeg));
+						const double ChunkDeg = Deg / Chunks;
+						const double StartYawDeg = *B.FacingYawAfterDeg - Deg;
+						for (int32 C = 0; C < Chunks; ++C)
+						{
+							FPlayStep S = MakeStep(EPlayStep::Turn);
+							S.TurnDeg = ChunkDeg;
+							S.TargetYawDeg = C == Chunks - 1 ? *B.FacingYawAfterDeg : FMath::UnwindDegrees(StartYawDeg + ChunkDeg * (C + 1));
+							S.PlannedTurnSeconds = TurnRateDegS > 0.0 ? FMath::Abs(ChunkDeg) / TurnRateDegS : 0.0;
+							S.BudgetSeconds = S.PlannedTurnSeconds; // no slack: the wait is the PinnedHold's
+							OutSteps.Add(MoveTemp(S));
+						}
+					}
+					OutSteps.Add(MakeStep(EPlayStep::PinnedHold));
+				}
+				FPlayStep Clip = MakeStep(EPlayStep::PairedMontage);
+				Clip.ClipPath = B.ClipPath;
+				Clip.ClipSeconds = *B.ClipSeconds;
+				Clip.BudgetSeconds = *B.ClipSeconds;
+				OutSteps.Add(MoveTemp(Clip));
 				continue;
 			}
 			// sitOn / standUp: their clip owns the ROOT (it carries the character onto / off a seat) - the root-owning montage mode, the
@@ -599,6 +826,97 @@ namespace TheatreRouteTiming
 			}
 
 			return Refuse(I, FString::Printf(TEXT("beat kind '%s' has no playback in the character simulation"), *B.Kind));
+		}
+		// Doc 95 "As built (no wait at contact)": the attacker's departure delay - stood after every beat, the last thing before it leaves.
+		if (Mark.DepartureHoldSeconds >= GHoldSnapSeconds)
+		{
+			FPlayStep S;
+			S.Kind = EPlayStep::Hold;
+			S.BeatIndex = INDEX_NONE;
+			S.BeatName = GDepartureHoldKind;
+			S.BeatKind = GDepartureHoldKind;
+			S.BudgetSeconds = Mark.DepartureHoldSeconds;
+			OutSteps.Add(MoveTemp(S));
+		}
+		return true;
+	}
+
+	// ---- doc 95 "As built (beats after a get-up)" ------------------------------------------------------------------------------------
+
+	bool IsAfterGetUpKind(const FString& Kind)
+	{
+		return Kind == TEXT("turn") || Kind == TEXT("idle") || Kind == TEXT("lookAround");
+	}
+
+	int32 FindAfterGetUpFrom(const FMarkInput& Mark)
+	{
+		for (int32 I = Mark.Beats.Num() - 2; I >= 0; --I)
+		{
+			const FBeatInput& B = Mark.Beats[I];
+			if (B.Kind == TEXT("paired"))
+			{
+				// The LAST paired beat decides (a takedown after it would itself be the problem, PAIR_NOT_LAST).
+				return B.PairRole == TEXT("victim") && TheatreFightPairs::IsGetsUp(B.PairAfter) ? I + 1 : INDEX_NONE;
+			}
+		}
+		return INDEX_NONE;
+	}
+
+	bool IsStandingPairBeatKinds(const TArray<FString>& Kinds)
+	{
+		const int32 LastPaired = Kinds.FindLast(TEXT("paired"));
+		if (LastPaired == INDEX_NONE)
+		{
+			return false;
+		}
+		for (int32 I = LastPaired + 1; I < Kinds.Num(); ++I)
+		{
+			if (!IsAfterGetUpKind(Kinds[I]))
+			{
+				return false;
+			}
+		}
+		return true;
+	}
+
+	bool BuildAfterGetUpSteps(const FMarkInput& Mark, int32 From, double StoodYawDeg, const FOptions& Options, TArray<FPlayStep>& OutSteps,
+		FString& OutRefusal)
+	{
+		OutSteps.Reset();
+		OutRefusal.Reset();
+		if (From < 0 || From > Mark.Beats.Num())
+		{
+			OutRefusal = FString::Printf(TEXT("mark %s: internal - the beats after the get-up start at %d of %d."), *Mark.Name, From, Mark.Beats.Num());
+			return false;
+		}
+		// The tail as its own mark, ARRIVED at the stood-up yaw: one planner, one playback (BuildPlaySteps), so a turn after a get-up is
+		// timed and split exactly like any other turn. A one-mark plan reads START; it is played as the GOAL it is (untilShotEnd's rule).
+		FMarkInput Tail;
+		Tail.Name = Mark.Name;
+		Tail.ArrivalYawDeg = StoodYawDeg;
+		for (int32 I = From; I < Mark.Beats.Num(); ++I)
+		{
+			if (!IsAfterGetUpKind(Mark.Beats[I].Kind))
+			{
+				OutRefusal = FString::Printf(TEXT("mark %s beat %s (%s): after a get-up only turn / idle / look around can follow the takedown on its mark (PAIR_NOT_LAST)"),
+					*Mark.Name, *Mark.Beats[I].Name, *Mark.Beats[I].Kind);
+				return false;
+			}
+			Tail.Beats.Add(Mark.Beats[I]);
+		}
+		FTakePlan TailPlan = PlanTake({ Tail }, Options);
+		FMarkPlan& TailMark = TailPlan.Marks[0];
+		TailMark.RouteKind = TEXT("GOAL");
+		if (!BuildPlaySteps(TailMark, Options.TurnRateDegS, OutSteps, OutRefusal))
+		{
+			return false;
+		}
+		for (FPlayStep& S : OutSteps)
+		{
+			if (S.BeatIndex != INDEX_NONE)
+			{
+				S.BeatIndex += From;
+			}
 		}
 		return true;
 	}
@@ -705,6 +1023,45 @@ namespace TheatreRouteTiming
 					}
 					Beat.Provider = ReadString(B, TEXT("provider"));
 					Beat.Variant = ReadString(B, TEXT("variant"));
+					Beat.Target = ReadString(B, TEXT("target"));
+					// Doc 95: the preview payload's `pair` (theatre_py _route_solve_preview._payload_pair): role, the VICTIM's intent on both
+					// roles (kind / direction / entry / variant) and, on an attacker, the victim's derived attacker pose (its yaw is the turn).
+					const TSharedPtr<FJsonValue> PairValue = B->TryGetField(TEXT("pair"));
+					if (PairValue.IsValid() && PairValue->Type == EJson::Object)
+					{
+						const TSharedPtr<FJsonObject> P = PairValue->AsObject();
+						Beat.PairRole = ReadString(P, TEXT("role"));
+						// Doc 95 C4a: get_route_take's beat `pair` (what the Route BAKE parses) nests the intent under "takedown" (the
+						// victim's own; on an attacker, its victim's); the preview payload carries it flat. One rule, the theatre_py
+						// _payload_pair_intent rule: "takedown" when it is an object, else the pair object itself.
+						const TSharedPtr<FJsonValue> TakedownValue = P->TryGetField(TEXT("takedown"));
+						const TSharedPtr<FJsonObject> Intent = TakedownValue.IsValid() && TakedownValue->Type == EJson::Object ? TakedownValue->AsObject() : P;
+						Beat.PairKind = ReadString(Intent, TEXT("kind"));
+						Beat.PairDirection = ReadString(Intent, TEXT("direction"));
+						Beat.PairEntry = ReadString(Intent, TEXT("entry"));
+						Beat.PairVariant = ReadString(Intent, TEXT("variant"));
+						Beat.PairAfter = ReadString(Intent, TEXT("after")); // doc 95 get-up: resolved "takedown.after" or the raw row's stored value
+						// Doc 95 "As built (beats after a get-up)": the attackers tied to a victim (get_route_take's pair.followed_by).
+						const TArray<TSharedPtr<FJsonValue>>* Followers = nullptr;
+						if (Beat.PairRole == TEXT("victim") && P->TryGetArrayField(TEXT("followed_by"), Followers) && Followers)
+						{
+							for (const TSharedPtr<FJsonValue>& F : *Followers)
+							{
+								const TSharedPtr<FJsonObject> FO = F.IsValid() && F->Type == EJson::Object ? F->AsObject() : nullptr;
+								const FString Prim = FO.IsValid() ? ReadString(FO, TEXT("prim_path")) : FString();
+								if (!Prim.IsEmpty())
+								{
+									Beat.PairFollowerPrims.AddUnique(Prim);
+								}
+							}
+						}
+						const TSharedPtr<FJsonValue> Derived = P->TryGetField(TEXT("leader_derived_attacker"));
+						double Yaw = 0.0;
+						if (Beat.PairRole == TEXT("attacker") && Derived.IsValid() && Derived->Type == EJson::Object && ReadNumber(Derived->AsObject(), TEXT("yaw_deg"), Yaw))
+						{
+							Beat.PairTargetYawDeg = Yaw;
+						}
+					}
 					Mark.Beats.Add(MoveTemp(Beat));
 				}
 			}
@@ -728,6 +1085,10 @@ namespace TheatreRouteTiming
 		O->SetField(TEXT("clip"), Beat.ClipPath.IsEmpty() ? TSharedRef<FJsonValue>(MakeShared<FJsonValueNull>()) : TSharedRef<FJsonValue>(MakeShared<FJsonValueString>(Beat.ClipPath)));
 		O->SetField(TEXT("clip_seconds"), OptionalNumber(Beat.ClipSeconds));
 		O->SetStringField(TEXT("reason"), Beat.Reason);
+		if (Beat.bAfterGetUp)
+		{
+			O->SetBoolField(TEXT("after_get_up"), true); // additive, only on such a beat (every other beat's JSON is unchanged)
+		}
 		return O;
 	}
 }

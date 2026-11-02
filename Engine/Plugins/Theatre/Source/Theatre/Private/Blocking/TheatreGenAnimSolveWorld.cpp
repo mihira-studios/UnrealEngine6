@@ -84,10 +84,20 @@ namespace TheatreGenAnimSolveWorld
 	}
 
 	FTraversalStitch StitchRouteWithTraversals(const TArray<FVector>& MarkLocations, TConstArrayView<FTraversalLeg> Traversals,
-		FLegPathFinder FindLegPath, TConstArrayView<bool> StraightLegInto, TConstArrayView<FString> RefusedLegInto)
+		FLegPathFinder FindLegPath, TConstArrayView<bool> StraightLegInto, TConstArrayView<FString> RefusedLegInto,
+		TConstArrayView<FLegApproach> Approaches)
 	{
 		FTraversalStitch Out;
 		const int32 NumMarks = MarkLocations.Num();
+		// Doc 95 (arrive facing): one outcome per approach passed in. Until a plain navmesh leg into its mark takes it up, it says why not.
+		Out.Approaches.SetNum(Approaches.Num());
+		for (int32 A = 0; A < Approaches.Num(); ++A)
+		{
+			Out.Approaches[A].ToMarkIndex = Approaches[A].ToMarkIndex;
+			Out.Approaches[A].WhyNot = Approaches[A].ToMarkIndex >= 1 && Approaches[A].ToMarkIndex < NumMarks
+				? FString(TEXT("the leg into the mark is not a plain navmesh walk (it carries a traversal, starts from a landing or walks straight on a top)"))
+				: FString::Printf(TEXT("there is no leg into mark %d (%d marks)"), Approaches[A].ToMarkIndex, NumMarks);
+		}
 		auto Fail = [&Out](const FString& Message, int32 Traversal)
 		{
 			Out.bOk = false;
@@ -234,6 +244,76 @@ namespace TheatreGenAnimSolveWorld
 			}
 			if (K == INDEX_NONE)
 			{
+				// Doc 95 (arrive facing): a plain navmesh leg with an approach point - From -> Via (navmesh), Via -> the mark (one straight
+				// segment). Any refusal leaves Points untouched and falls through to the query every leg has always had.
+				int32 ApproachIndex = INDEX_NONE;
+				for (int32 A = 0; A < Approaches.Num() && FromTraversal == INDEX_NONE; ++A)
+				{
+					if (Approaches[A].ToMarkIndex == Mark)
+					{
+						ApproachIndex = A;
+						break;
+					}
+				}
+				if (ApproachIndex != INDEX_NONE)
+				{
+					const FLegApproach& Approach = Approaches[ApproachIndex];
+					FLegApproachOutcome& Outcome = Out.Approaches[ApproachIndex];
+					TArray<FVector> ToVia;
+					TArray<FVector> ViaToMark;
+					FString Error;
+					Outcome.WhyNot.Reset();
+					if (!FindLegPath(From, Approach.ViaUE, ToVia, Error) || ToVia.Num() == 0)
+					{
+						Outcome.WhyNot = FString::Printf(TEXT("no navmesh path to the approach point (%s)"), *Error);
+					}
+					else
+					{
+						Outcome.ViaSnappedUE = ToVia.Last();
+						Outcome.SnapCm = FVector::Dist2D(ToVia.Last(), Approach.ViaUE);
+						if (Outcome.SnapCm > Approach.MaxSnapCm)
+						{
+							Outcome.WhyNot = FString::Printf(TEXT("the approach point is off the walkable area (the navmesh moves it %.0f cm, over %.0f)"), Outcome.SnapCm, Approach.MaxSnapCm);
+						}
+						else if (!FindLegPath(ToVia.Last(), MarkLocations[Mark], ViaToMark, Error) || ViaToMark.Num() < 2)
+						{
+							Outcome.WhyNot = FString::Printf(TEXT("no navmesh path from the approach point to the mark (%s)"), Error.IsEmpty() ? TEXT("an empty path") : *Error);
+						}
+						else if (ViaToMark.Num() != 2)
+						{
+							Outcome.WhyNot = FString::Printf(TEXT("the straight walk from the approach point to the mark is blocked (the navmesh path bends %d time(s))"), ViaToMark.Num() - 2);
+						}
+						else
+						{
+							// The turn AT the approach point: the walk's last segment into it, then the straight.
+							const FVector InFrom = ToVia.Num() >= 2 ? ToVia[ToVia.Num() - 2] : (Points.Num() > 0 ? Points.Last() : From);
+							const FVector Via = ToVia.Last();
+							const FVector2D In(Via.X - InFrom.X, Via.Y - InFrom.Y);
+							const FVector2D OutDir(ViaToMark.Last().X - Via.X, ViaToMark.Last().Y - Via.Y);
+							const double LenProduct = In.Size() * OutDir.Size();
+							Outcome.CornerDeg = LenProduct > 1e-6 ? FMath::RadiansToDegrees(FMath::Acos(FMath::Clamp((In.X * OutDir.X + In.Y * OutDir.Y) / LenProduct, -1.0, 1.0))) : 0.0;
+							if (Outcome.CornerDeg > Approach.MaxCornerDeg)
+							{
+								Outcome.WhyNot = FString::Printf(TEXT("the walk would double back (a %.0f deg turn at the approach point, over %.0f)"), Outcome.CornerDeg, Approach.MaxCornerDeg);
+							}
+						}
+					}
+					if (Outcome.WhyNot.IsEmpty())
+					{
+						// The plain stitch's point rule on both queries: the first query keeps its leading point only when nothing is in yet.
+						for (int32 W = Points.Num() == 0 ? 0 : 1; W < ToVia.Num(); ++W)
+						{
+							AddPoint(ToVia[W]);
+						}
+						for (int32 W = 1; W < ViaToMark.Num(); ++W)
+						{
+							AddPoint(ViaToMark[W]);
+						}
+						Outcome.bUsed = true;
+						Out.MarkWaypointIndex[Mark] = Points.Num() - 1;
+						continue;
+					}
+				}
 				if (!AddQuery(From, MarkLocations[Mark], Leg, FromTraversal, FromTraversal != INDEX_NONE ? TEXT("from the landing") : nullptr, Query))
 				{
 					return Out;
@@ -248,6 +328,9 @@ namespace TheatreGenAnimSolveWorld
 
 			// This leg carries a take-off: walk to it (navmesh), then the clip.
 			const FTraversalLeg& T = Traversals[K];
+			// Route-baker/10: the approach's first point (the previous mark's waypoint / a landing, or START's snap on the first leg) - a
+			// run-up never starts before it.
+			const int32 ApproachFirst = FMath::Max(0, Points.Num() - 1);
 			bool bStraightToTakeOff = false;
 			if (T.bJump && FromTraversal == INDEX_NONE)
 			{
@@ -282,6 +365,37 @@ namespace TheatreGenAnimSolveWorld
 			}
 			// The take-off is the crossing's exact point (the clip's hand-off distance is measured from it), not the query's snap.
 			Points.Last() = T.TakeOffUE;
+			// Route-baker/10 - THE RUN-UP'S START: walked back RunUpLengthCm along the approach (3D segment lengths, the solver's measure) and
+			// put in as an EXACT point; within 1 cm of an existing point it IS that point; a path shorter than the run-up starts it at the
+			// approach's first point. Entered only for a jump with a run-up: every other leg is stitched exactly as before.
+			int32 RunUpStartIndex = INDEX_NONE;
+			if (T.RunUpSpeedCmS > 0.0)
+			{
+				double Remaining = FMath::Max(0.0, T.RunUpLengthCm);
+				RunUpStartIndex = ApproachFirst; // (the path ran out first: the run-up starts where the approach does)
+				for (int32 Seg = Points.Num() - 1; Seg > ApproachFirst; --Seg)
+				{
+					const double SegCm = FVector::Dist(Points[Seg - 1], Points[Seg]);
+					if (Remaining <= SegCm)
+					{
+						if (Remaining < CoincidentCm)
+						{
+							RunUpStartIndex = Seg;
+						}
+						else if (SegCm - Remaining < CoincidentCm)
+						{
+							RunUpStartIndex = Seg - 1;
+						}
+						else
+						{
+							Points.Insert(Points[Seg] + (Points[Seg - 1] - Points[Seg]) * (Remaining / SegCm), Seg);
+							RunUpStartIndex = Seg;
+						}
+						break;
+					}
+					Remaining -= SegCm;
+				}
+			}
 			TheatreGenAnimSolver::FTraversalPieceInput& Piece = Out.Pieces[K];
 			Piece.ToMarkIndex = T.ToMarkIndex;
 			Piece.bStraddlesMark = T.bStraddlesMark;
@@ -292,6 +406,18 @@ namespace TheatreGenAnimSolveWorld
 			Piece.ExitSpeedCmS = T.ExitSpeedCmS;
 			Piece.ClipGaitIndex = T.ClipGaitIndex;
 			Piece.Label = T.Label;
+			if (RunUpStartIndex != INDEX_NONE)
+			{
+				Piece.RunUpSpeedCmS = T.RunUpSpeedCmS;
+				Piece.RunUpAccelCmS2 = T.RunUpAccelCmS2;
+				Piece.RunUpGaitIndex = T.RunUpGaitIndex;
+				Piece.RunUpStartWaypointIndex = RunUpStartIndex;
+			}
+			if (T.RunOffDecelCmS2 > 0.0 && !T.bStraddlesMark)
+			{
+				Piece.RunOffDecelCmS2 = T.RunOffDecelCmS2;
+				Piece.RunOffGaitIndex = T.RunOffGaitIndex;
+			}
 			if (T.bStraddlesMark)
 			{
 				// Vault / hurdle: the obstacle mark is crossed mid-clip - its AUTHORED location, never a query endpoint, never snapped.
@@ -472,7 +598,7 @@ namespace TheatreGenAnimSolveWorld
 	}
 
 	void StitchOnBuiltNavmesh(const FWorldNavmesh& Nav, const TArray<FVector>& MarkLocations, TConstArrayView<FTraversalLeg> Traversals,
-		FTraversalStitch& Out, TConstArrayView<bool> StraightLegInto, TConstArrayView<FString> RefusedLegInto)
+		FTraversalStitch& Out, TConstArrayView<bool> StraightLegInto, TConstArrayView<FString> RefusedLegInto, TConstArrayView<FLegApproach> Approaches)
 	{
 		Out = FTraversalStitch();
 		if (!Nav.bOk)
@@ -496,12 +622,12 @@ namespace TheatreGenAnimSolveWorld
 				}
 				OutPoints = Path.WaypointsUE;
 				return true;
-			}, StraightLegInto, RefusedLegInto);
+			}, StraightLegInto, RefusedLegInto, Approaches);
 	}
 
 	void SolveOnBuiltNavmesh(const FWorldNavmesh& Nav, const TArray<TheatreGenAnimSolver::FMarkInput>& Marks, double StartYawDeg,
 		double TurnRateDegS, double Leg1StartSpeedCmS, FWorldSolveOutput& Out, TConstArrayView<FTraversalLeg> Traversals,
-		TConstArrayView<bool> StraightLegInto, TConstArrayView<FString> RefusedLegInto)
+		TConstArrayView<bool> StraightLegInto, TConstArrayView<FString> RefusedLegInto, bool bRouteAutoGaitCarry, TConstArrayView<FLegApproach> Approaches)
 	{
 		Out = FWorldSolveOutput();
 		Out.SearchBox = Nav.SearchBox;
@@ -552,9 +678,9 @@ namespace TheatreGenAnimSolveWorld
 		TArray<TheatreGenAnimSolver::FTraversalPieceInput> Pieces;
 		const bool bAnyStraightLeg = StraightLegInto.Contains(true);
 		const bool bAnyRefusedLeg = RefusedLegInto.ContainsByPredicate([](const FString& Why) { return !Why.IsEmpty(); });
-		if (Traversals.Num() == 0 && !bAnyStraightLeg && !bAnyRefusedLeg)
+		if (Traversals.Num() == 0 && !bAnyStraightLeg && !bAnyRefusedLeg && Approaches.Num() == 0)
 		{
-			// Every caller without a traversal: the plain stitch, unchanged.
+			// Every caller without a traversal (or a doc 95 approach point): the plain stitch, unchanged.
 			if (!StitchRoute(NavHandle, RawMarkPoints, SnapXY, SnapZ, Out.PathedPoints, Out.MarkWaypointIndex, Report))
 			{
 				Fail(TEXT("route"), Report.Message);
@@ -564,9 +690,10 @@ namespace TheatreGenAnimSolveWorld
 		else
 		{
 			FTraversalStitch Stitch;
-			StitchOnBuiltNavmesh(Nav, RawMarkPoints, Traversals, Stitch, StraightLegInto, RefusedLegInto);
+			StitchOnBuiltNavmesh(Nav, RawMarkPoints, Traversals, Stitch, StraightLegInto, RefusedLegInto, Approaches);
 			Out.TakeOffSnapCm = Stitch.TakeOffSnapCm;
 			Out.LandingSnapCm = Stitch.LandingSnapCm;
+			Out.Approaches = Stitch.Approaches;
 			if (!Stitch.bOk)
 			{
 				Out.FailedTraversalIndex = Stitch.FailedTraversal;
@@ -608,7 +735,10 @@ namespace TheatreGenAnimSolveWorld
 		Out.Params.CornerSettings = CornerSettings;
 		Out.Params.Leg1StartSpeedCmS = Leg1StartSpeedCmS;
 		Out.Params.TraversalPieces = MoveTemp(Pieces); // empty without traversals: the solve every caller has always had
+		Out.Params.bAutoGaitCarriesThroughPass = bRouteAutoGaitCarry; // route-baker/11: Route only (false for GenAnim, byte for byte)
+		Out.Params.bTimedLegMayCruiseBelowCarryIn = bRouteAutoGaitCarry; // route-baker/12: Route only, same switch (false for GenAnim)
 
+		Out.MaxWalkableRadiusCm = MaxRadiiCm; // doc 94 S4: kept for the arrive-with re-time; the solve below is unchanged
 		Out.Solved = TheatreGenAnimSolver::Solve(Marks, Out.PathedPoints, Out.MarkWaypointIndex, MaxRadiiCm, Out.Params);
 		if (!Out.Solved.bOk)
 		{
@@ -619,7 +749,7 @@ namespace TheatreGenAnimSolveWorld
 	}
 
 	void SolveOnWorldNavmesh(UWorld* World, const TArray<TheatreGenAnimSolver::FMarkInput>& Marks, double StartYawDeg,
-		double TurnRateDegS, const FBox& SearchBox, FWorldSolveOutput& Out)
+		double TurnRateDegS, const FBox& SearchBox, FWorldSolveOutput& Out, bool bRouteAutoGaitCarry)
 	{
 		Out = FWorldSolveOutput();
 		Out.SearchBox = SearchBox;
@@ -634,6 +764,7 @@ namespace TheatreGenAnimSolveWorld
 		// walkable radii -> gait table -> solve), on a navmesh that lives for this one call: GenAnim's output cannot move.
 		FWorldNavmesh Nav;
 		BuildWorldNavmesh(World, Marks[0].LocationUE, Marks.Last().LocationUE, SearchBox, Nav);
-		SolveOnBuiltNavmesh(Nav, Marks, StartYawDeg, TurnRateDegS, /*Leg1StartSpeedCmS=*/0.0, Out);
+		SolveOnBuiltNavmesh(Nav, Marks, StartYawDeg, TurnRateDegS, /*Leg1StartSpeedCmS=*/0.0, Out, TConstArrayView<FTraversalLeg>(), TConstArrayView<bool>(),
+			TConstArrayView<FString>(), bRouteAutoGaitCarry);
 	}
 }

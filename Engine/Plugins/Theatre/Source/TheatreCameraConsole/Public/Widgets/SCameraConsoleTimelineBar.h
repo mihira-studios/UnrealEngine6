@@ -38,6 +38,7 @@ public:
 	SLATE_BEGIN_ARGS(SCameraConsoleTimelineBar)
 		: _AddTakeClass(nullptr)
 		, _bIsCamera(true)
+		, _bShowTakeCrumb(true)
 	{}
 		SLATE_EVENT(FOnClicked, OnRecordClicked)
 		SLATE_ATTRIBUTE(bool, bIsRecording)
@@ -57,6 +58,9 @@ public:
 		SLATE_ARGUMENT(TSubclassOf<UTheatreTakeBase>, AddTakeClass)
 		/** Passed as bIsCamera to UTheatreShots::AddTakeForPrim. Default true (camera take). */
 		SLATE_ARGUMENT(bool, bIsCamera)
+		/** Whether the header shows the "/ Take" crumb and its take sheet. Default true (Camera Console). Blocking passes false:
+		 *  it sets no CrumbPrimPath (its rows are per cast member and the tray switches takes), so the sheet would have no prim. */
+		SLATE_ARGUMENT(bool, bShowTakeCrumb)
 		/** When set and true, transport/ruler/TAKES are disabled. Unset (default) = the Camera Console's
 		 *  own rule: locked while a camera/VCam take records or counts down. Record stays live. */
 		SLATE_ATTRIBUTE(bool, bTransportLocked)

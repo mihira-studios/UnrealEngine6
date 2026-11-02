@@ -832,13 +832,21 @@ namespace TheatreRouteTraversal
 			Item.Resolved.bEvaluated = true;
 			const TheatreRouteDetect::FJumpDetection& J = *Item.Event.Jump;
 			const int32 GaitIndex = FMath::Max(0, GaitIndexOf(Gait));
-			// TODO(run-up slice, lead "Boost now, run-up next"): accelerate the approach toward the plan's LaunchSpeedCmS here (capped at sprint; Relaxed sprint 585 cm/s < the 301 cm course's ~616) instead of the take-off boost.
 			const double Speed = Item.JumpSpeedCmS.IsSet() ? *Item.JumpSpeedCmS : GaitCruiseCmS(GaitIndex);
+			// Route-baker/10 - THE RUN-UP GAIT (lead: "Build it on the run-up", capped at sprint): the measured table's sprint row in the
+			// current style (Neutral today - lead 2026-10-23: gait speeds stay Neutral until the director says Relaxed). The leg's own gait
+			// (and the card's label) is not changed: only the run-up section is driven at this gait.
+			const UTheatreNavDriverComponent::FGaitProfileRow RunUpRow = UTheatreNavDriverComponent::GetMeasuredGaitRow(RJ::GRunUpGaitIndex,
+				UTheatreNavDriverComponent::GetGaitStyleIndex());
 
 			RJ::FJumpLegInput In;
 			In.Detection = J;
 			In.EntrySpeedCmS = Speed;
 			In.GaitIndex = GaitIndex;
+			In.RunUpTopCmS = RunUpRow.NominalCruiseCmS;
+			In.RunUpAccelCmS2 = RunUpRow.StartAccelCmS2;
+			In.RunUpReachCapCmS = Item.JumpRunUpCapCmS;
+			In.ApproachAccelCmS2 = UTheatreNavDriverComponent::GetMeasuredGaitRow(GaitIndex, UTheatreNavDriverComponent::GetGaitStyleIndex()).StartAccelCmS2;
 			In.AgentRadiusCm = ReadAgentRadiusCm();
 			In.GroundAt = MakeStageGroundQuery(World, FMath::Max(J.StartSurfaceZ, J.MarkSurfaceZ) + 200.0, FMath::Min(J.StartSurfaceZ, J.MarkSurfaceZ) - 1000.0);
 			// The surfaces the jump leaves and lands on are never "in the way" (review fix 2).
@@ -880,8 +888,13 @@ namespace TheatreRouteTraversal
 			Item.Resolved.Code = R.bValid ? FString() : R.Code;
 			Item.Resolved.Reason = R.bValid ? FString() : R.Reason;
 			Item.Resolved.Warnings = R.Warnings;
-			Item.Resolved.EntrySpeedCmS = Speed;
-			Item.Resolved.ExitSpeedCmS = Speed;
+			// Route-baker/10: a run-up jump takes off at the run-up's planned speed (the solver's piece entry, the bake's take-off cap and its
+			// 5 % hand-off check all read this); every other jump at the approach, as before. LEAD 2026-10-23 "Run it off": a run-up jump
+			// also LANDS at that speed (the owner hands the root back with the hand-off velocity) and runs it off at the run-up gait's stop
+			// decel to the leg's cruise (the RUN-OFF, solver + bake); every other jump exits at the approach, as before.
+			const bool bRunUp = R.bValid && R.RunUpSpeedCmS > 0.0;
+			Item.Resolved.EntrySpeedCmS = bRunUp ? R.RunUpSpeedCmS : Speed;
+			Item.Resolved.ExitSpeedCmS = bRunUp ? R.RunUpSpeedCmS : Speed;
 			Item.Resolved.Crossing.TakeOff = R.TakeOff;
 			Item.Resolved.Crossing.Landing = R.Landing;
 			if (!R.bValid)
@@ -899,9 +912,23 @@ namespace TheatreRouteTraversal
 			Leg.LandingUE = R.Landing;
 			Leg.SecondsToLedge = 0.0;
 			Leg.SecondsToHandBack = static_cast<double>(R.Plan.Steps) * R.Plan.Dt; // N x dt: the piece the solver times
-			Leg.EntrySpeedCmS = Speed;
-			Leg.ExitSpeedCmS = WalkAfterHandBackStartCmS(Speed); // = Speed: the jump owner hands back without a velocity reset
+			Leg.EntrySpeedCmS = Item.Resolved.EntrySpeedCmS;
+			// The jump owner hands back without a velocity reset: the walk from the landing starts at the speed the take-off had.
+			Leg.ExitSpeedCmS = WalkAfterHandBackStartCmS(Item.Resolved.ExitSpeedCmS);
 			Leg.ClipGaitIndex = GaitIndex;
+			if (bRunUp)
+			{
+				// Route-baker/10: the stitch puts the speed-up start RunUpLengthCm back along the approach; the solver drives that section at
+				// the run-up's top / gait.
+				Leg.RunUpSpeedCmS = R.RunUpSpeedCmS;
+				Leg.RunUpAccelCmS2 = R.RunUpAccelCmS2;
+				Leg.RunUpGaitIndex = R.RunUpGaitIndex;
+				Leg.RunUpLengthCm = R.RunUpLengthCm;
+				// Lead 2026-10-23 "Run it off": the same gait's measured stop decel (Neutral sprint 502.8 cm/s^2) slows the landing speed back
+				// to the leg's cruise after the touchdown - (v^2 - v_leg^2) / (2 x 502.8): ~337 cm from 615 to 200.
+				Leg.RunOffDecelCmS2 = RunUpRow.StopDecelCmS2;
+				Leg.RunOffGaitIndex = R.RunUpGaitIndex;
+			}
 			Leg.Label = FString::Printf(TEXT("%s to %s"), RJ::JumpClassName(R), Marks.IsValidIndex(M) && !Marks[M].Name.IsEmpty() ? *Marks[M].Name : *FString::FromInt(M));
 			Item.bUsed = true;
 		}
@@ -926,6 +953,29 @@ namespace TheatreRouteTraversal
 			J->SetField(TEXT("needed_speed_cm_s"), bPlanned && !R.bDrop ? JNum(R.NeededSpeedCmS) : JNull());
 			J->SetStringField(TEXT("flight"), bPlanned ? FString(RJ::JumpFlightName(R.Flight)) : FString());
 			J->SetNumberField(TEXT("carried_past_cm"), R.CarriedPastCm);
+			// Route-baker/10 (additive): the run-up - null for a jump without one (carry / flat / drop / unplanned).
+			if (bPlanned && R.RunUpSpeedCmS > 0.0)
+			{
+				const TSharedRef<FJsonObject> RunUp = MakeShared<FJsonObject>();
+				RunUp->SetNumberField(TEXT("approach_speed_cm_s"), R.ApproachSpeedCmS);
+				RunUp->SetNumberField(TEXT("take_off_speed_cm_s"), R.RunUpSpeedCmS);
+				RunUp->SetNumberField(TEXT("length_cm"), R.RunUpLengthCm);
+				RunUp->SetField(TEXT("start"), JVec(R.RunUpStart));
+				RunUp->SetBoolField(TEXT("from_leg_start"), R.bRunUpFromLegStart);
+				RunUp->SetStringField(TEXT("gait"), GaitNameOf(R.RunUpGaitIndex));
+				RunUp->SetNumberField(TEXT("accel_cm_s2"), R.RunUpAccelCmS2);
+				RunUp->SetBoolField(TEXT("short"), R.Flight == RJ::EJumpFlight::RunUpShort);
+				// Lead 2026-10-23 "Run it off": the landing speed slowed back to the approach at the run-up gait's stop decel (planned on a
+				// straight walk on; a STOP / GOAL inside it is met on its stop ramp, see the solve's legs).
+				RunUp->SetNumberField(TEXT("run_off_decel_cm_s2"), Item->Leg.RunOffDecelCmS2);
+				RunUp->SetNumberField(TEXT("run_off_cm"), Item->Leg.RunOffDecelCmS2 > 0.0
+					? FMath::Max(0.0, (R.RunUpSpeedCmS * R.RunUpSpeedCmS - R.ApproachSpeedCmS * R.ApproachSpeedCmS) / (2.0 * Item->Leg.RunOffDecelCmS2)) : 0.0);
+				J->SetObjectField(TEXT("run_up"), RunUp);
+			}
+			else
+			{
+				J->SetField(TEXT("run_up"), JNull());
+			}
 			J->SetField(TEXT("flight_seconds"), bPlanned ? JNum(R.Plan.Arc.FlightSeconds) : JNull());
 			J->SetField(TEXT("steps"), bPlanned ? JNum(R.Plan.Steps) : JNull());
 			J->SetField(TEXT("step_seconds"), bPlanned ? JNum(R.Plan.Dt) : JNull());
@@ -1087,6 +1137,7 @@ namespace TheatreRouteTraversal
 	{
 		Out = FTakeTraversalPlan();
 		Out.bTakeHasEvents = Events.Num() > 0;
+		const TArray<FString> LegGaits = InitialLegGaits(Marks);
 		TMap<int32, int32> PerMark;
 		for (const FTraversalRequest& E : Events)
 		{
@@ -1111,8 +1162,23 @@ namespace TheatreRouteTraversal
 				Ignore(Item, Codes::NotPinned, TEXT("not pinned (written by the earlier + Event menu): choose the Pass by / Arrive by option again to re-pick and pin it"));
 				continue;
 			}
-			ResolveItem(StageActor, Marks, Item, InitialGait(Marks[E.MarkIndex].AuthoredGait), StepSeconds);
+			ResolveItem(StageActor, Marks, Item, LegGaits[E.MarkIndex], StepSeconds);
 		}
+	}
+
+	TArray<FString> InitialLegGaits(const TArray<FMarkFacts>& Marks)
+	{
+		namespace GS = TheatreGenAnimSolver;
+		TArray<FString> Gaits;
+		Gaits.SetNum(Marks.Num());
+		for (int32 I = 1; I < Marks.Num(); ++I)
+		{
+			// The mark the leg starts at, as the timing plan makes it (TheatreRouteTiming: an interior mark is a STOP iff it has beats).
+			const GS::EMarkKind From = I - 1 == 0 ? GS::EMarkKind::Start : (Marks[I - 1].NumBeats > 0 ? GS::EMarkKind::Stop : GS::EMarkKind::Pass);
+			Gaits[I] = I >= 2 && GS::AutoGaitCarriesThroughPass(true, From, Marks[I].AuthoredGait, Marks[I].TravelSeconds)
+				? Gaits[I - 1] : InitialGait(Marks[I].AuthoredGait);
+		}
+		return Gaits;
 	}
 
 	double GaitCruiseCmS(int32 GaitIndex)
@@ -1188,6 +1254,7 @@ namespace TheatreRouteTraversal
 			FMarkFacts& F = Marks.AddDefaulted_GetRef();
 			F.Location = Req.SolverMarks[I].LocationUE;
 			F.AuthoredGait = Req.SolverMarks[I].GaitName;
+			F.TravelSeconds = Req.SolverMarks[I].TravelSeconds;
 			F.NumBeats = Req.NumBeats[I];
 			F.Name = Req.TimingMarks[I].Name;
 			Locations.Add(F.Location);
@@ -1382,8 +1449,10 @@ namespace TheatreRouteTraversal
 					Fed[I].TurnDeltaDeg = PassPlan.Marks[I].NetTurnDeg;
 				}
 				Out.Solve = SW::FWorldSolveOutput();
+				// Route-baker/11: a Route solve - the auto-gait carry over a PASS mark is on (GenAnim never reaches this file).
+				// Doc 95 (arrive facing): a takedown attacker's approach point, empty on every other take (the call as before).
 				SW::SolveOnBuiltNavmesh(Out.Nav, Fed, Req.StartYawDeg, Req.TurnRateDegS, Req.Leg1StartSpeedCmS, Out.Solve, Legs, Out.StraightLegInto,
-					RefusedJumpLegs());
+					RefusedJumpLegs(), /*bRouteAutoGaitCarry=*/true, Req.Approaches);
 				if (!Out.Solve.bOk)
 				{
 					return false;
@@ -1707,14 +1776,39 @@ namespace TheatreRouteTraversal
 		// 4c. Doc 91 section 2 - THE RUN-UP SPEED, once: a jump is first planned at its gait's cruise; the solve then knows the speed the
 		// walk actually reaches at the take-off (a run-up too short to accelerate - from the solver's own model - or a leg solved at
 		// another gait). More than 1 cm/s off: re-planned at that speed and the take re-solved; still off after that = amber.
-		auto JumpSpeedAtTakeOff = [&Out](const FTakeTraversal& Item, double& OutSpeed) -> bool
+		// ROUTE-BAKER/10 - A RUN-UP JUMP (the plan's RunUpSpeedCmS > 0) is compared differently: (a) the solved leg's cruise against the
+		// approach the run-up was placed for (an authored travel time can solve the leg at another speed) -> re-placed for that cruise;
+		// else (b) what the SOLVED run-up reached at the take-off against the planned take-off speed -> re-planned at what it reaches (the
+		// arc then honestly flies at that speed). OutRunUpCap is set only for (b). The same once-only re-plan, the same amber after it.
+		auto JumpSpeedAtTakeOff = [&Out](const FTakeTraversal& Item, double& OutSpeed, TOptional<double>& OutRunUpCap) -> bool
 		{
+			OutRunUpCap.Reset();
 			const int32 M = Item.Event.MarkIndex;
 			if (!Item.bUsed || !Item.Resolved.bJump || !Out.Solve.bOk || !Out.Solve.Solved.Legs.IsValidIndex(M))
 			{
 				return false;
 			}
 			const TheatreGenAnimSolver::FLegResult& Leg = Out.Solve.Solved.Legs[M];
+			const TheatreRouteJump::FJumpLegResult& PlannedJump = Item.Resolved.Jump;
+			if (PlannedJump.RunUpSpeedCmS > 0.0)
+			{
+				if (!Leg.bHasRunUp)
+				{
+					return false; // (the stitch dropped it - nothing to compare; the solve's own warnings say why)
+				}
+				if (FMath::Abs(Leg.CruiseCmS - PlannedJump.ApproachSpeedCmS) > 1.0)
+				{
+					OutSpeed = Leg.CruiseCmS;
+					return true;
+				}
+				OutSpeed = PlannedJump.ApproachSpeedCmS;
+				if (Leg.TakeOffSpeedCmS < Item.Resolved.EntrySpeedCmS - 1.0)
+				{
+					OutRunUpCap = Leg.TakeOffSpeedCmS;
+					return true;
+				}
+				return false;
+			}
 			double Speed = FMath::Min(Leg.TakeOffSpeedCmS > 0.0 ? Leg.TakeOffSpeedCmS : Item.Resolved.EntrySpeedCmS, GaitCruiseCmS(Leg.GaitIndex));
 			if (Leg.TakeOffShortOfEntryPiece == Item.PieceIndex)
 			{
@@ -1729,12 +1823,25 @@ namespace TheatreRouteTraversal
 		for (FTakeTraversal& Item : Out.Traversals.Items)
 		{
 			double Speed = 0.0;
-			if (!JumpSpeedAtTakeOff(Item, Speed))
+			TOptional<double> RunUpCap;
+			if (!JumpSpeedAtTakeOff(Item, Speed, RunUpCap))
 			{
 				continue;
 			}
-			Out.Notes.Add(FString::Printf(TEXT("traversal %s: the walk reaches %.0f cm/s at the take-off, not %.0f - the %s is re-planned at that speed and the take re-solved"),
-				*Item.Event.Name, Speed, Item.Resolved.EntrySpeedCmS, TheatreRouteJump::JumpClassName(Item.Resolved.Jump)));
+			if (Item.Resolved.Jump.RunUpSpeedCmS > 0.0)
+			{
+				Out.Notes.Add(RunUpCap.IsSet()
+					? FString::Printf(TEXT("traversal %s: the run-up reaches %.0f cm/s at the take-off, not the planned %.0f - the %s is re-planned at that speed and the take re-solved"),
+						*Item.Event.Name, *RunUpCap, Item.Resolved.EntrySpeedCmS, TheatreRouteJump::JumpClassName(Item.Resolved.Jump))
+					: FString::Printf(TEXT("traversal %s: the leg solved at %.0f cm/s, not the %.0f the run-up was placed for - the run-up is re-placed and the take re-solved"),
+						*Item.Event.Name, Speed, Item.Resolved.Jump.ApproachSpeedCmS));
+				Item.JumpRunUpCapCmS = RunUpCap;
+			}
+			else
+			{
+				Out.Notes.Add(FString::Printf(TEXT("traversal %s: the walk reaches %.0f cm/s at the take-off, not %.0f - the %s is re-planned at that speed and the take re-solved"),
+					*Item.Event.Name, Speed, Item.Resolved.EntrySpeedCmS, TheatreRouteJump::JumpClassName(Item.Resolved.Jump)));
+			}
 			Item.JumpSpeedCmS = Speed;
 			ResolveItem(Req.StageActor, Marks, Item, Item.Resolved.Gait, Req.StepSeconds);
 			bJumpReplan = true;
@@ -1756,10 +1863,14 @@ namespace TheatreRouteTraversal
 			for (FTakeTraversal& Item : Out.Traversals.Items)
 			{
 				double Speed = 0.0;
-				if (JumpSpeedAtTakeOff(Item, Speed))
+				TOptional<double> RunUpCap;
+				if (JumpSpeedAtTakeOff(Item, Speed, RunUpCap))
 				{
-					const FString Line = FString::Printf(TEXT("the walk still reaches %.0f cm/s at the take-off after the re-plan at %.0f - it jumps as planned (re-planned once only)"),
-						Speed, Item.Resolved.EntrySpeedCmS);
+					const FString Line = Item.Resolved.Jump.RunUpSpeedCmS > 0.0
+						? FString::Printf(TEXT("after the re-plan the run-up still reaches %.0f cm/s at the take-off (planned %.0f; the leg walks at %.0f) - it jumps as planned (re-planned once only)"),
+							Out.Solve.Solved.Legs[Item.Event.MarkIndex].TakeOffSpeedCmS, Item.Resolved.EntrySpeedCmS, Out.Solve.Solved.Legs[Item.Event.MarkIndex].CruiseCmS)
+						: FString::Printf(TEXT("the walk still reaches %.0f cm/s at the take-off after the re-plan at %.0f - it jumps as planned (re-planned once only)"),
+							Speed, Item.Resolved.EntrySpeedCmS);
 					Item.Resolved.Warnings.Add(Line);
 					Out.Notes.Add(FString::Printf(TEXT("traversal %s: %s"), *Item.Event.Name, *Line));
 				}
@@ -1834,6 +1945,9 @@ namespace TheatreRouteTraversal
 		J->SetField(TEXT("crossing_seconds"), Piece ? JNum(Piece->CrossingTimeSec) : JNull());
 		J->SetField(TEXT("landing_seconds"), Piece ? JNum(Piece->LandingTimeSec) : JNull());
 		J->SetField(TEXT("take_off_driven_index"), Piece ? JNum(Piece->TakeOffDrivenIndex) : JNull());
+		// Route-baker/10 (additive): when a jump's run-up begins (null without one).
+		J->SetField(TEXT("run_up_start_seconds"), Piece && Item.Leg.RunUpSpeedCmS > 0.0 ? JNum(Piece->RunUpStartTimeSec) : JNull());
+		J->SetField(TEXT("run_off_end_driven_index"), Piece && Piece->RunOffEndDrivenIndex != INDEX_NONE ? JNum(Piece->RunOffEndDrivenIndex) : JNull());
 		J->SetField(TEXT("landing_driven_index"), Piece ? JNum(Piece->LandingDrivenIndex) : JNull());
 		const bool bSnaps = Piece && Solve->TakeOffSnapCm.IsValidIndex(Item.PieceIndex) && Solve->LandingSnapCm.IsValidIndex(Item.PieceIndex);
 		J->SetField(TEXT("take_off_snap_cm"), bSnaps ? JNum(Solve->TakeOffSnapCm[Item.PieceIndex]) : JNull());
@@ -1847,9 +1961,13 @@ namespace TheatreRouteTraversal
 		if (R.bJump && Item.bUsed)
 		{
 			const TheatreRouteJump::FJumpLegResult& J = R.Jump;
-			return FString::Printf(TEXT("%s (mark %d): %s | take-off %s landing %s | gap %.0f cm drop %.0f cm | %d steps (%.3fs) apex %.0f cm | approach %.0f cm/s (%s), launch %.0f cm/s (%s)%s"),
+			// Route-baker/10: "approach" is the leg's walk; a run-up says where it starts and what it reaches.
+			return FString::Printf(TEXT("%s (mark %d): %s | take-off %s landing %s | gap %.0f cm drop %.0f cm | %d steps (%.3fs) apex %.0f cm | approach %.0f cm/s (%s)%s, launch %.0f cm/s (%s)%s"),
 				*Item.Event.Name, Item.Event.MarkIndex, TheatreRouteJump::JumpClassName(J), *J.TakeOff.ToCompactString(), *J.Landing.ToCompactString(),
-				J.GapCm, J.DropCm, J.Plan.Steps, J.Plan.Arc.FlightSeconds, J.ApexCm, R.EntrySpeedCmS, *R.Gait, J.LaunchSpeedCmS, TheatreRouteJump::JumpFlightName(J.Flight),
+				J.GapCm, J.DropCm, J.Plan.Steps, J.Plan.Arc.FlightSeconds, J.ApexCm, J.RunUpSpeedCmS > 0.0 ? J.ApproachSpeedCmS : R.EntrySpeedCmS, *R.Gait,
+				J.RunUpSpeedCmS > 0.0 ? *FString::Printf(TEXT(", run-up %.0f cm at %s from %s to %.0f cm/s%s"), J.RunUpLengthCm, GaitNameOf(J.RunUpGaitIndex),
+					*J.RunUpStart.ToCompactString(), J.RunUpSpeedCmS, J.bRunUpFromLegStart ? TEXT(" (from the leg's start)") : TEXT("")) : TEXT(""),
+				J.LaunchSpeedCmS, TheatreRouteJump::JumpFlightName(J.Flight),
 				R.Warnings.Num() ? *FString::Printf(TEXT(" | warnings: %s"), *FString::Join(R.Warnings, TEXT("; "))) : TEXT(""));
 		}
 		if (!Item.bUsed)
