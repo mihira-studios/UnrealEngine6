@@ -2,6 +2,8 @@
 
 #include "TheatreEditor.h"
 #include "TheatreRenderChild.h"
+#include "TheatreSceneViewLightLock.h"
+#include "TheatreDefaultLightRig.h"
 #include "TheatreTagOutline.h"
 #include "TheatreMatteView.h"
 
@@ -269,6 +271,7 @@ void FTheatreEditorModule::StartupModule()
 
 	// Selection outline in each slot's colour tag, and the Matte View toggle (ADR 65).
 	FTheatreTagOutline::Startup();
+	FTheatreSceneViewLightLock::Startup();
 	FTheatreMatteView::Startup();
 	// Blocking mode shell (C4). Constructed here (not on first use) so FTheatreBlockingMode::Get() / IsActive() are
 	// valid for every visibility lambda below; it stays inert until Enter().
@@ -1148,6 +1151,7 @@ void FTheatreEditorModule::UpdateSceneViewChrome(ITheatreViewportService* Viewpo
 		ViewportService->SetDockPanelOpen(FName("TheatreOutliner"), bOutlinerWasOpenBeforeSceneView);
 	}
 	bSceneViewChromeActive = bWant;
+	FTheatreSceneViewLightLock::OnSceneViewChanged(bWant);
 }
 
 void FTheatreEditorModule::InstallTheatreFeedbackContext()
@@ -1789,6 +1793,7 @@ void FTheatreEditorModule::OnMainFrameLoaded(TSharedPtr<SWindow> InRootWindow, b
 void FTheatreEditorModule::ShutdownModule()
 {
 	FTheatreMatteView::Shutdown();
+	FTheatreSceneViewLightLock::Shutdown();
 	FTheatreTagOutline::Shutdown();
 	TheatreSceneCameraSelectionGuard::Uninstall();
 
@@ -2377,7 +2382,7 @@ TSharedPtr<SWidget> FTheatreEditorModule::BuildTheatreToolbar(const TSharedPtr<I
 				[
 					SAssignNew(LightMenuAnchor, SMenuAnchor)
 					.Placement(MenuPlacement_BelowAnchor)
-					.OnGetMenuContent_Lambda([this] -> TSharedRef<SWidget>
+					.OnGetMenuContent_Lambda([this]() -> TSharedRef<SWidget>
 					{
 						struct FLightOption {FString Type; FText Label; const FSlateBrush* Icon; };
 						const TArray<FLightOption> Options =
@@ -2385,7 +2390,6 @@ TSharedPtr<SWidget> FTheatreEditorModule::BuildTheatreToolbar(const TSharedPtr<I
 							{"Sphere", FText::FromString("Sphere Light"), FTheatreAppStyle::Get().GetBrush("Theatre.Icons.PointLight")},	
 							{"Rect", FText::FromString("Rect Light"), FAppStyle::GetBrush("ClassIcon.SpotLightComponent")},	
 							{"Disk", FText::FromString("Disk Light"), FAppStyle::GetBrush("ClassIcon.Light")},	
-							{"Dome", FText::FromString("Dome Light"), FTheatreAppStyle::Get().GetBrush("Theatre.Icons.PointLight")},	
 							{"Distance", FText::FromString("Distance Light"), FAppStyle::GetBrush("ClassIcon.DirectionalLightComponent")},	
 						};
 						
@@ -2992,6 +2996,8 @@ FString FTheatreEditorModule::OpenFile() const
 		DupPosArgs.Add(FPythonArg::From(SeqSceneFile));
 		DupPosArgs.Add(FPythonArg::From(SeqMasterFile));
 		UTheatreStatics::TheatreExecutePythonCmd(TEXT("set_edit_target"), DupPosArgs, TMap<FString, FPythonArg>());
+		// The level's default sun and sky light become the scene's USD light rig (once per scene).
+		TheatreDefaultLightRig::AddToEditorScene();
 		return TEXT("");
 	}
 
@@ -3000,6 +3006,8 @@ FString FTheatreEditorModule::OpenFile() const
 	DupPosArgs.Add(FPythonArg::From(SeqSceneFile));
 	DupPosArgs.Add(FPythonArg::From(SeqMasterFile));
 	UTheatreStatics::TheatreExecutePythonCmd(TEXT("set_edit_target"), DupPosArgs, TMap<FString, FPythonArg>());
+	// The level's default sun and sky light become the scene's USD light rig (once per scene).
+	TheatreDefaultLightRig::AddToEditorScene();
 	
 	return TEXT("");
 }

@@ -352,8 +352,9 @@ public:
 	/** Function to add a camera to a stage */
 	static void AddCameraToStage(const AUsdStageActor* Stage, FVector Location, FRotator Rotation);
 
-	/** Function to add a light to a stage */
-	static void AddLightToStage(const AUsdStageActor* Stage, const FString& Type, FVector Location);
+	/** Add a light to the stage (add_light). bShotOnly (inside a shot only): the light is hidden in master and shown in the open shot, so it lights that
+	 *  shot alone - in the shot, in scene view and in renders (add_light's shot_only). */
+	static void AddLightToStage(const AUsdStageActor* Stage, const FString& Type, FVector Location, bool bShotOnly = false);
 
 
 	/** Function to delete selected assets on the stage */

@@ -395,6 +395,12 @@ public:
 	 *  Applied per frame, so Game View on/off cannot bring them back. Default: visible. */
 	virtual void SetCameraBodiesVisible(bool bVisible) = 0;
 
+	/** The viewport helpers - light icons, camera bodies and camera frustums - on/off in every Theatre viewport (the
+	 *  toolbar's Helpers toggle). Selection outlines and gizmos stay. Applied per frame like camera bodies; camera
+	 *  bodies show only when both this and SetCameraBodiesVisible allow. Default: visible. */
+	virtual void SetHelpersVisible(bool bVisible) = 0;
+	virtual bool AreHelpersVisible() const = 0;
+
 	/**
 	 * Frame the viewport on the CURRENT EDITOR SELECTION - the same behaviour the F key gives, reusing
 	 * the viewport's own focus implementation (which unions each selected actor's whole attachment

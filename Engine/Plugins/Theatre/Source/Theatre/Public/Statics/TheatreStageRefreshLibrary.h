@@ -68,4 +68,41 @@ public:
 	 */
 	UFUNCTION(BlueprintCallable, Category = "Theatre|Stage", meta = (CallInEditor = "true"))
 	static FString GetBaseStageRootLayerRealPath(AUsdStageActor* StageActor);
+
+	/**
+	 * "Show proxies" (viewport top bar). Published assets carry two copies of their geometry: geo/render (the real
+	 * mesh) and geo/proxy (a light, unshaded stand-in). Many publishes re-tag geo/render as purpose "default", which
+	 * USD always draws, so loading "proxy" on top showed both - white proxy shapes around the real trees. Off (the
+	 * default) loads "render" instead of "proxy": the real mesh only. On loads "proxy" (Theatre's old behaviour).
+	 *
+	 * The choice is per user (GEditorPerProjectIni [Theatre.Viewport] bShowProxies) and is applied when Theatre spawns
+	 * the scene's stage actor (FTheatreOpenUsdStage) and whenever it is toggled. The render child copies the editor
+	 * stage actor's PurposesToLoad into its manifest (TheatreRenderLauncher), so renders match the viewport.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "Theatre|Stage", meta = (CallInEditor = "true"))
+	static bool IsShowingProxies();
+
+	/**
+	 * Saves the choice and, when a scene is loaded, re-translates it with the new purposes from the in-memory stage
+	 * (same safeguards as RetranslateStageActor: no undo record, time restored, camera gizmos refreshed; unsaved USD
+	 * edits are kept). Refused while Play-In-Editor runs. Returns false with the reason in OutMessage.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "Theatre|Stage", meta = (CallInEditor = "true"))
+	static bool SetShowProxies(bool bShow, FString& OutMessage);
+
+	/** The EUsdPurpose flags for the saved choice (Proxy when showing proxies, else Render). */
+	static int32 GetPreferredPurposesToLoad();
+
+	/**
+	 * "Show sky" (viewport top bar). Off hides the sky mesh - the gradient or HDRI behind the scene, black instead - while
+	 * the sky light keeps lighting the scene from its own cube of the same image. Per user (GEditorPerProjectIni
+	 * [Theatre.Viewport] bShowSkyBackground, default on), viewport and Play only: renders always show the sky, and
+	 * nothing is written to USD. See TheatreLevelEnvironment::IsSkyBackgroundShown.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "Theatre|Stage", meta = (CallInEditor = "true"))
+	static bool IsShowingSky();
+
+	/** Saves the choice and applies it to the editor world (and the Play world, if running). */
+	UFUNCTION(BlueprintCallable, Category = "Theatre|Stage", meta = (CallInEditor = "true"))
+	static void SetShowSky(bool bShow);
 };

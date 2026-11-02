@@ -166,7 +166,14 @@ const TArray<const FTheatreDetailProperty*>& FTheatreDetailsContext::GetRows() c
 
 	if (!bRowsCached || RowType != CachedRowType)
 	{
-		Registry.CollectFor(RowType, CachedRows);
+		Registry.CollectFor(RowType, CachedAllRows);
+		bHasDynamicRows = CachedAllRows.ContainsByPredicate([](const FTheatreDetailProperty* Row) { return Row && Row->bDynamicApplies; });
+		bRowsCached = false;
+	}
+
+	if (!bRowsCached || bHasDynamicRows)
+	{
+		CachedRows = CachedAllRows;
 
 		// A row survives only if it applies to every selected prim - the same intersection rule
 		// the values themselves follow, so a mixed selection never offers a control that would only

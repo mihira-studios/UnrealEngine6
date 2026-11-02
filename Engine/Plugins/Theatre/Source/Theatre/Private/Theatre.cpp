@@ -11,6 +11,7 @@
 #include "Usd/TheatrePlaybackBounds.h"	// played-back characters' bounds follow the pose
 #include "Physics/TheatreStageCollision.h"	// stage-asset collision policy (doc 78 §3 B)
 #include "TheatreStatics.h"
+#include "TheatreLevelEnvironment.h"
 #include "TheatreRenderChild.h"
 #include "IPythonScriptPlugin.h"
 #include "Interfaces/IPluginManager.h"
@@ -301,6 +302,9 @@ void FTheatreModule::StartupModule()
 	// (Epic's own USD camera translator never calls UCineCameraComponent::RecalcDerivedData()).
 	OnUsdStageActorLoadedHandle = AUsdStageActor::OnActorLoaded.AddRaw(this, &FTheatreModule::HandleUsdStageActorLoaded);
 
+	// No fog, atmosphere or clouds in the level under a Theatre scene (editor start-up level and render child level).
+	TheatreLevelEnvironment::Startup();
+
 	// Theatre does no physics simulation, so the auto-generated per-bone PhysicsAsset that
 	// FUsdSkelSkeletonTranslator builds for every skinned mesh (FPhysicsAssetUtils::CreateFromSkeletalMesh,
 	// USDSkelSkeletonTranslator.cpp) is pure overhead here - it can dominate stage-load time for any
@@ -349,6 +353,8 @@ void FTheatreModule::ShutdownModule()
 	TheatrePlaybackBounds::Unregister();
 
 	TheatreRecomposeHarness::CancelActiveRun();
+
+	TheatreLevelEnvironment::Shutdown();
 
 	AUsdStageActor::OnActorLoaded.Remove(OnUsdStageActorLoadedHandle);
 	OnUsdStageActorLoadedHandle.Reset();

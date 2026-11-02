@@ -29,6 +29,9 @@
 #include "Blocking/TheatreGenAnimBaker.h"
 #include "TimelineObjects/TheatreVCamTake.h"
 #include "Misc/Paths.h"
+#include "HAL/IConsoleManager.h"
+#include "Dom/JsonObject.h"
+#include "Widgets/STheatreToast.h"
 
 #include "CineCameraActor.h"
 #include "CineCameraComponent.h"
@@ -37,6 +40,7 @@
 #include "UsdWrappers/UsdStage.h"
 #include "UsdWrappers/SdfPath.h"
 #include "UsdWrappers/UsdPrim.h"
+#include "UnrealUSDWrapper.h"
 
 
 void UTheatreTimeline::Initialize(FSubsystemCollectionBase& Collection)
@@ -808,9 +812,12 @@ TObjectPtr<UTheatreShots> UTheatreTimeline::CreateShot(const FName& ShotName, fl
 	TArray<FString> AllPrims = UTheatreStatics::ListPrimsOnStage(StagePath);
 	const FString CamPrefix = TEXT("/world/") + SeqName + TEXT("/cameras/");
 	const FString ScnCamPath = GetSceneCameraPrimPath(SeqName);
+	const UE::FUsdStage& CamStage = CurrentUsdStage->GetUsdStage();
 	for (FString Prim : AllPrims)
 	{
-		if (Prim.StartsWith(CamPrefix) && !Prim.EndsWith(ScnCamPath))
+		// A real camera only: a deleted camera can leave a bare `over` under cameras/.
+		const UE::FUsdPrim CamPrim = CamStage ? CamStage.GetPrimAtPath(UE::FSdfPath(*Prim)) : UE::FUsdPrim();
+		if (Prim.StartsWith(CamPrefix) && !Prim.EndsWith(ScnCamPath) && CamPrim && CamPrim.IsA(TEXT("Camera")))
 		{
 			NewShot->ActiveCamera = Prim;
 			break;
@@ -1402,6 +1409,168 @@ AActor* UTheatreTimeline::FindSceneCameraActor() const
 	}
 	return nullptr;
 }
+
+namespace
+{
+	/** Re-flatten and re-key one shot's clip from its saved edits, with the values ExitToSceneView hands exit_shot. */
+	bool AddShotClipFor(const FString& StagePath, const UTheatreShots& Shot, float Fps, FString& OutError)
+	{
+		const float ShotStart = (float)Shot.ShotStartFrame.Value;
+		TSharedRef<FJsonObject> Kwargs = MakeShared<FJsonObject>();
+		Kwargs->SetStringField(TEXT("scene_root_path"), StagePath);
+		Kwargs->SetStringField(TEXT("shot_name"), Shot.ShotName.ToString());
+		Kwargs->SetNumberField(TEXT("master_start"), (float)Shot.StartFrame.Value);
+		Kwargs->SetNumberField(TEXT("shot_start"), ShotStart);
+		Kwargs->SetNumberField(TEXT("shot_end"), ShotStart + Shot.ShotDuration * Fps);
+		Kwargs->SetStringField(TEXT("shot_cam"), Shot.ActiveCamera);
+
+		FString ResultOrError;
+		if (!UTheatreStatics::TheatreExecutePythonCmdJson(TEXT("add_shot_clip"), Kwargs, ResultOrError))
+		{
+			OutError = FString::Printf(TEXT("shot %s: %s"), *Shot.ShotName.ToString(), *ResultOrError);
+			return false;
+		}
+		return true;
+	}
+}
+
+int32 UTheatreTimeline::RebuildSceneClips(FString& OutError)
+{
+	if (GetCurrentShot())
+	{
+		OutError = TEXT("leave the shot first (leaving it rebuilds its clip)");
+		return -1;
+	}
+	if (!CurrentScene)
+	{
+		OutError = TEXT("no scene loaded");
+		return -1;
+	}
+	AUsdStageActor* StageActor = IsValid(SceneStageActor) ? SceneStageActor.Get() : CurrentUsdStage;
+	if (!IsValid(StageActor) && GEditor)
+	{
+		for (TActorIterator<AUsdStageActor> It(GEditor->GetEditorWorldContext().World()); It; ++It)
+		{
+			StageActor = *It;
+			break;
+		}
+	}
+	if (!IsValid(StageActor) || StageActor->RootLayer.FilePath.IsEmpty())
+	{
+		OutError = TEXT("no USD stage actor loaded");
+		return -1;
+	}
+
+	// The same values ExitToSceneView hands exit_shot for each shot.
+	const FString StagePath = StageActor->RootLayer.FilePath;
+	const float Fps = GetTargetFrameRate();
+	int32 Rebuilt = 0;
+	for (UTheatreShots* Shot : CurrentScene->GetShots())
+	{
+		if (!Shot)
+		{
+			continue;
+		}
+		if (!AddShotClipFor(StagePath, *Shot, Fps, OutError))
+		{
+			return -1;
+		}
+		++Rebuilt;
+	}
+	return Rebuilt;
+}
+
+static FAutoConsoleCommand GTheatreRebuildSceneClipsCmd(
+	TEXT("Theatre.RebuildSceneClips"),
+	TEXT("Re-flatten and re-key every shot's clip from its saved edits, as leaving each shot does. Run outside a shot."),
+	FConsoleCommandDelegate::CreateLambda([]()
+	{
+		UTheatreTimeline* TSS = GEditor ? GEditor->GetEditorSubsystem<UTheatreTimeline>() : nullptr;
+		if (!TSS)
+		{
+			return;
+		}
+		FString Error;
+		const int32 Rebuilt = TSS->RebuildSceneClips(Error);
+		const FString Message = Rebuilt >= 0
+			? FString::Printf(TEXT("Rebuilt the clips of %d shot(s)."), Rebuilt)
+			: FString::Printf(TEXT("Rebuild clips failed: %s"), *Error);
+		UE_LOG(LogTemp, Display, TEXT("Theatre.RebuildSceneClips: %s"), *Message);
+		STheatreToast::Show(FText::FromString(Message), 5.f);
+	}));
+
+static FAutoConsoleCommand GTheatreRepairShotCamerasCmd(
+	TEXT("Theatre.RepairShotCameras"),
+	TEXT("Theatre.RepairShotCameras <scene .usda> [camera prim]: for every shot asset of the scene's sequence, drop the cameras that no ")
+	TEXT("longer exist (and their camera takes), list the real ones, point a shot's camera at a real one (the given one first), then ")
+	TEXT("rebuild every shot's clip. Run outside a shot."),
+	FConsoleCommandWithArgsDelegate::CreateLambda([](const TArray<FString>& Args)
+	{
+		UTheatreTimeline* TSS = GEditor ? GEditor->GetEditorSubsystem<UTheatreTimeline>() : nullptr;
+		if (!TSS || Args.Num() < 1)
+		{
+			UE_LOG(LogTemp, Error, TEXT("Theatre.RepairShotCameras: usage <scene .usda> [camera prim]"));
+			return;
+		}
+		if (TSS->GetCurrentShot())
+		{
+			UE_LOG(LogTemp, Error, TEXT("Theatre.RepairShotCameras: leave the shot first"));
+			return;
+		}
+
+		FString StagePath = Args[0];
+		FPaths::NormalizeFilename(StagePath);
+		const FString SeqName = FPaths::GetCleanFilename(FPaths::GetPath(StagePath));
+		const FString PreferredCamera = Args.IsValidIndex(1) ? Args[1] : FString();
+
+		// The cameras master defines, read off the scene's own composition (not a shot's).
+		const UE::FUsdStage Stage = UnrealUSDWrapper::OpenStage(*StagePath, EUsdInitialLoadSet::LoadNone, /*bUseStageCache*/ false);
+		const FString CamerasScope = FString::Printf(TEXT("/world/%s/cameras"), *SeqName);
+		const FString SceneCamera = FString::Printf(TEXT("%s/cam_%s"), *CamerasScope, *SeqName);	// GetSceneCameraPrimPath
+		const UE::FUsdPrim CamerasPrim = Stage ? Stage.GetPrimAtPath(UE::FSdfPath(*CamerasScope)) : UE::FUsdPrim();
+		if (!CamerasPrim)
+		{
+			UE_LOG(LogTemp, Error, TEXT("Theatre.RepairShotCameras: no %s on %s"), *CamerasScope, *StagePath);
+			return;
+		}
+		TArray<FString> RealCameras;
+		for (const UE::FUsdPrim& Child : CamerasPrim.GetChildren())
+		{
+			const FString Path = Child.GetPrimPath().GetString();
+			if (Child.IsA(TEXT("Camera")) && Path != SceneCamera)
+			{
+				RealCameras.Add(Path);
+			}
+		}
+
+		const FString ShotFolder = FString::Printf(TEXT("/Game/sequences/%s"), *SeqName);
+		IAssetRegistry& AssetRegistry = FModuleManager::LoadModuleChecked<FAssetRegistryModule>(TEXT("AssetRegistry")).Get();
+		AssetRegistry.ScanPathsSynchronous({ShotFolder}, /*bForceRescan*/ true);
+		TArray<FAssetData> Assets;
+		AssetRegistry.GetAssetsByPath(FName(*ShotFolder), Assets, /*bRecursive*/ false);
+
+		const float Fps = TSS->GetTargetFrameRate();
+		int32 Changed = 0;
+		int32 Rebuilt = 0;
+		for (const FAssetData& Asset : Assets)
+		{
+			UTheatreShots* Shot = Cast<UTheatreShots>(Asset.GetAsset());
+			if (!Shot)
+			{
+				continue;
+			}
+			Changed += Shot->RepairCameras(CamerasScope + TEXT("/"), RealCameras, PreferredCamera) ? 1 : 0;
+			FString Error;
+			if (!AddShotClipFor(StagePath, *Shot, Fps, Error))
+			{
+				UE_LOG(LogTemp, Error, TEXT("Theatre.RepairShotCameras: rebuild clip failed: %s"), *Error);
+				continue;
+			}
+			++Rebuilt;
+		}
+		UE_LOG(LogTemp, Display, TEXT("Theatre.RepairShotCameras: cameras [%s]; repaired %d shot(s), rebuilt %d clip(s)."),
+			*FString::Join(RealCameras, TEXT(", ")), Changed, Rebuilt);
+	}));
 
 AActor* UTheatreTimeline::PilotLastShotCamera()
 {

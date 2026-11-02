@@ -69,7 +69,13 @@ enum class ETheatreDetailRow : uint8
 	Color,
 
 	/** A named choice from a fixed list - reads and writes an index, not a channel. */
-	Choice
+	Choice,
+
+	/** A checkbox - reads and writes through GetChoiceIndex/SetChoiceIndex, 0 off and 1 on. */
+	Toggle,
+
+	/** A date, picked from a calendar - reads and writes through GetDate/SetDate. */
+	Date
 };
 
 /**
@@ -108,6 +114,13 @@ struct FTheatreDetailProperty
 	/** Drawn, but not editable. */
 	bool bReadOnly = false;
 
+	/**
+	 * A slider drag on this row is seen live by the stage: AUsdStageActor normally holds back USD notices until the drag's
+	 * transaction ends (only then do the generated components update). Rows that write USD directly and drive other
+	 * things from it - the sky's time of day moving the sun - set this so each step is handled as it happens.
+	 */
+	bool bLiveWhileDragging = false;
+
 	/** Names the undo entry for a committed edit. */
 	FText TransactionName;
 
@@ -125,6 +138,17 @@ struct FTheatreDetailProperty
 	TArray<FText> ChoiceOptions;
 	TFunction<int32(const FResolvedSubject&)> GetChoiceIndex;
 	TFunction<void(const FResolvedSubject&, int32)> SetChoiceIndex;
+
+	/**
+	 * Choice rows only, optional: what the closed field shows, when that is not one of the options - the Image row
+	 * shows the current file name and offers "Choose image..." / "Clear image". Subjects that disagree show
+	 * "Multiple Values", as everywhere.
+	 */
+	TFunction<FText(const FResolvedSubject&)> GetChoiceText;
+
+	/** Date rows only: the subject's date (false when it has none), and setting it. */
+	TFunction<bool(const FResolvedSubject&, FDateTime&)> GetDate;
+	TFunction<void(const FResolvedSubject&, const FDateTime&)> SetDate;
 
 	/**
 	 * An option that can be REPORTED but not picked - "Custom", meaning the values match no entry in
@@ -149,6 +173,13 @@ struct FTheatreDetailProperty
 	 * means the row always applies. A row is shown only if it applies to EVERY focused subject.
 	 */
 	TFunction<bool(const FResolvedSubject&)> Applies;
+
+	/**
+	 * Applies reads a value that can change while the selection stays put (the sky's Image row exists only in HDRI
+	 * mode) - so the panel re-checks it a few times a second, and on undo, a shot change or a scrub it still follows.
+	 * Rows whose Applies depends only on what is selected leave this false and are filtered once per selection.
+	 */
+	bool bDynamicApplies = false;
 
 	/**
 	 * The unit shown after the value, read per subject because it is not always fixed - light

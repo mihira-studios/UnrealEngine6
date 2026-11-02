@@ -368,7 +368,64 @@ void UTheatreShots::SetActiveCameraActor(const FString& CameraPrim)
 		return;
 	}
 
+	// ShotPrims can outlive the camera itself: a deleted camera leaves a bare `over` in the shot's edits, and the
+	// shot's exit would then have no camera to bake. Only a real Camera prim can become the active one.
+	if (UsdStageActor)
+	{
+		const UE::FUsdPrim UsdPrim = UsdStageActor->GetUsdStage().GetPrimAtPath(UE::FSdfPath(*CameraPrim));
+		if (!UsdPrim || !UsdPrim.IsA(TEXT("Camera")))
+		{
+			UE_LOG(LogTemp, Warning, TEXT("SetActiveCameraActor: %s is not a camera on the stage; active camera unchanged."), *CameraPrim);
+			return;
+		}
+	}
+
 	ActiveCamera = CameraPrim;
+}
+
+bool UTheatreShots::RepairCameras(const FString& CamerasScope, const TArray<FString>& RealCameras, const FString& PreferredCamera)
+{
+	auto IsMissingCamera = [&](const FString& Prim) { return Prim.StartsWith(CamerasScope) && !RealCameras.Contains(Prim); };
+
+	TArray<FString> NewPrims = ShotPrims;
+	const int32 DroppedPrims = NewPrims.RemoveAll(IsMissingCamera);
+	int32 AddedPrims = 0;
+	for (const FString& Camera : RealCameras)
+	{
+		if (!NewPrims.Contains(Camera))
+		{
+			NewPrims.Add(Camera);
+			++AddedPrims;
+		}
+	}
+
+	// Removed from the shot only: their take files stay on disk, and the shot's USD no longer layers them in.
+	TArray<TObjectPtr<UTheatreTakeBase>> NewCameraTakes = CameraTakes;
+	const int32 DroppedTakes = NewCameraTakes.RemoveAll([&](const TObjectPtr<UTheatreTakeBase>& Take)
+	{
+		return !Take || IsMissingCamera(Take->GetParentPrimPath());
+	});
+
+	FString NewActiveCamera = ActiveCamera;
+	if (!RealCameras.Contains(NewActiveCamera))
+	{
+		NewActiveCamera = RealCameras.Contains(PreferredCamera) ? PreferredCamera : (RealCameras.Num() > 0 ? RealCameras[0] : FString());
+	}
+
+	if (DroppedPrims == 0 && AddedPrims == 0 && DroppedTakes == 0 && NewActiveCamera == ActiveCamera)
+	{
+		return false;
+	}
+
+	Modify();
+	ShotPrims = MoveTemp(NewPrims);
+	CameraTakes = MoveTemp(NewCameraTakes);
+	UE_LOG(LogTemp, Display, TEXT("RepairCameras %s: dropped %d missing camera(s) and %d camera take(s), added %d camera(s), active camera %s -> %s"),
+		*ShotName.ToString(), DroppedPrims, DroppedTakes, AddedPrims, *ActiveCamera, *NewActiveCamera);
+	ActiveCamera = NewActiveCamera;
+	BuildTakesMap();
+	SaveShot();
+	return true;
 }
 
 const FString& UTheatreShots::GetActiveCamera() const
