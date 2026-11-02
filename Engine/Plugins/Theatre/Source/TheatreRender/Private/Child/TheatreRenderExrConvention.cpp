@@ -287,7 +287,8 @@ namespace TheatreRender::Child::Private
 	}
 }
 
-bool TheatreRender::Child::RewriteExrToTheatreConvention(const FString& InPath, const FShotTags* InTags, FString& OutError, FString* OutTagColourSkipped)
+bool TheatreRender::Child::RewriteExrToTheatreConvention(const FString& InPath, const FShotTags* InTags, FString& OutError, FString* OutTagColourSkipped,
+	const FDepthRange* InShotDepth)
 {
 	using namespace TheatreRender::Child::Private;
 
@@ -388,6 +389,40 @@ bool TheatreRender::Child::RewriteExrToTheatreConvention(const FString& InPath, 
 			return false;
 		}
 
+		// A viewable copy of depth beside the real one (2026-10-14: raw cm reads as all white in any viewer).
+		if (InShotDepth && !InShotDepth->IsEmpty())
+		{
+			const auto DepthPart = std::find_if(Parts.begin(), Parts.end(),
+				[](const FPartData& Part) { return Part.Header.hasName() && Part.Header.name() == "depth"; });
+			const FChannelData& Z = DepthPart->Channels[0];
+			if (Z.Channel.type == Imf::FLOAT)
+			{
+				const float* Depth = reinterpret_cast<const float*>(Z.Pixels.data());
+				const size_t NumPixels = Z.Pixels.size() / sizeof(float);
+				FPartData Preview;
+				Preview.Header = DepthPart->Header;
+				Preview.Header.setName("depth_preview");
+				Imf::ChannelList Channels;
+				for (const char* Component : { "R", "G", "B" })
+				{
+					FChannelData Channel{ std::string("depth_preview.") + Component, Imf::Channel(Imf::HALF), std::vector<char>(NumPixels * sizeof(Imath::half)) };
+					Channels.insert(Channel.Name.c_str(), Channel.Channel);
+					Preview.Channels.push_back(std::move(Channel));
+				}
+				Preview.Header.channels() = Channels;
+				Imath::half* Out[3];
+				for (int32 Component = 0; Component < 3; ++Component)
+				{
+					Out[Component] = reinterpret_cast<Imath::half*>(Preview.Channels[Component].Pixels.data());
+				}
+				for (size_t Pixel = 0; Pixel < NumPixels; ++Pixel)
+				{
+					Out[0][Pixel] = Out[1][Pixel] = Out[2][Pixel] = Imath::half(DepthPreview01(Depth[Pixel], *InShotDepth));
+				}
+				Parts.insert(DepthPart + 1, std::move(Preview));
+			}
+		}
+
 		// Colour tags (ADR 65): one matte layer per tag colour, built from the Cryptomatte, which is then removed from
 		// the delivered file (only tagged mattes ship). The tag map goes on every part as `theatre/tags`.
 		std::vector<FPartData> Masks;
@@ -449,4 +484,63 @@ bool TheatreRender::Child::RewriteExrToTheatreConvention(const FString& InPath, 
 		return false;
 	}
 	return true;
+}
+
+bool TheatreRender::Child::ScanExrDepthRange(const FString& InPath, FDepthRange& InOutRange, FString& OutError)
+{
+	try
+	{
+		Imf::MultiPartInputFile In(TCHAR_TO_ANSI(*InPath));
+		for (int PartIndex = 0; PartIndex < In.parts(); ++PartIndex)
+		{
+			const Imf::Header& Header = In.header(PartIndex);
+			const std::string Name = Header.hasName() ? Header.name() : std::string();
+			if (Name != "depth" && Name != "Deferred_depth")
+			{
+				continue;
+			}
+			// MRQ writes the distance in R ("Deferred_depth.R"); the Theatre convention renames it "depth.Z".
+			const Imf::Channel* Found = nullptr;
+			std::string Channel;
+			for (const char* Candidate : { ".R", ".Z" })
+			{
+				Channel = Name + Candidate;
+				if ((Found = Header.channels().findChannel(Channel)) != nullptr)
+				{
+					break;
+				}
+			}
+			if (!Found)
+			{
+				OutError = FString::Printf(TEXT("%s: the depth part has no R or Z channel"), *InPath);
+				return false;
+			}
+			const Imath::Box2i Window = Header.dataWindow();
+			const int32 Width = Window.max.x - Window.min.x + 1;
+			std::vector<float> Depth(static_cast<size_t>(Width) * static_cast<size_t>(Window.max.y - Window.min.y + 1));
+			char* Base = reinterpret_cast<char*>(Depth.data())
+				- (static_cast<ptrdiff_t>(Window.min.x) + static_cast<ptrdiff_t>(Window.min.y) * Width) * static_cast<ptrdiff_t>(sizeof(float));
+			Imf::FrameBuffer FrameBuffer;
+			FrameBuffer.insert(Channel.c_str(), Imf::Slice(Imf::FLOAT, Base, sizeof(float), sizeof(float) * Width));
+			Imf::InputPart Part(In, PartIndex);
+			Part.setFrameBuffer(FrameBuffer);
+			Part.readPixels(Window.min.y, Window.max.y);
+			for (const float Value : Depth)
+			{
+				if (Value < DepthSkyCm)
+				{
+					InOutRange.Near = FMath::Min(InOutRange.Near, Value);
+					InOutRange.Far = FMath::Max(InOutRange.Far, Value);
+				}
+			}
+			return true;
+		}
+	}
+	catch (const std::exception& Exception)
+	{
+		OutError = FString::Printf(TEXT("%s: OpenEXR error: %hs"), *InPath, Exception.what());
+		return false;
+	}
+	OutError = FString::Printf(TEXT("%s: no depth part"), *InPath);
+	return false;
 }

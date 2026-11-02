@@ -6,6 +6,7 @@
 #include "Child/TheatreRenderChildDriver.h"
 
 #include "Child/TheatreRenderChildFiles.h"
+#include "Child/TheatreRenderPngExport.h"
 #include "Child/TheatreRenderShotContext.h"
 #include "TheatreClipWindows.h"
 #include "TheatreRender.h"
@@ -379,6 +380,8 @@ namespace TheatreRender::Child
 			Entry.Job.OutputDir = ResolvePath(Shot.OutputDir);
 			Entry.Job.ExrDir = FPaths::Combine(Entry.Job.OutputDir, ExrDirName);
 			Entry.Job.FileStem = FString::Printf(TEXT("%s_%s_%s"), *Seq, *Shot.Name, *FPaths::GetCleanFilename(Entry.Job.OutputDir));
+			Entry.Job.bExportPng = Manifest.Preset.ImageFormat == TEXT("png");
+			Entry.Job.PngDir = FPaths::Combine(Entry.Job.OutputDir, PngDirName);
 			const bool bDirExists = IFileManager::Get().DirectoryExists(*Entry.Job.OutputDir);
 			Entry.MarkerDir = bDirExists ? Entry.Job.OutputDir : ManifestDir;
 
@@ -391,12 +394,15 @@ namespace TheatreRender::Child
 			{
 				Errors.Add(FString::Printf(TEXT("shot '%s': '%s' already holds a %s; a version is never reused (ADR 59)"), *Shot.Name, *Entry.Job.OutputDir, ResultFileName));
 			}
-			TArray<FString> Existing;
-			IFileManager::Get().FindFiles(Existing, *FPaths::Combine(Entry.Job.ExrDir, TEXT("*")), /*Files*/ true, /*Directories*/ false);
-			if (!Existing.IsEmpty())
+			for (const FString& Dir : { Entry.Job.ExrDir, Entry.Job.PngDir })
 			{
-				Errors.Add(FString::Printf(TEXT("shot '%s': '%s' is not empty (%d file(s)); a fresh v### is never pre-populated (ADR 59)"),
-					*Shot.Name, *Entry.Job.ExrDir, Existing.Num()));
+				TArray<FString> Existing;
+				IFileManager::Get().FindFilesRecursive(Existing, *Dir, TEXT("*"), /*Files*/ true, /*Directories*/ false);
+				if (!Existing.IsEmpty())
+				{
+					Errors.Add(FString::Printf(TEXT("shot '%s': '%s' is not empty (%d file(s)); a fresh v### is never pre-populated (ADR 59)"),
+						*Shot.Name, *Dir, Existing.Num()));
+				}
 			}
 		}
 
@@ -902,6 +908,8 @@ namespace TheatreRender::Child
 		Root->SetNumberField(TEXT("primingFilesDeleted"), R.PrimingFilesDeleted);
 		Root->SetNumberField(TEXT("primingFlushes"), R.Stats.PrimingFlushes);
 		Root->SetNumberField(TEXT("conventionRewrites"), R.ConventionRewrites);
+		Root->SetStringField(TEXT("imageFormat"), Manifest.Preset.ImageFormat);
+		Root->SetNumberField(TEXT("pngFilesWritten"), R.PngFilesWritten);
 		Root->SetNumberField(TEXT("clamps"), R.Stats.Clamps);
 		TSharedRef<FJsonObject> Snaps = MakeShared<FJsonObject>();
 		Snaps->SetNumberField(TEXT("timeSets"), R.Stats.TimeSets);
