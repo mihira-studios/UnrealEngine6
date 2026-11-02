@@ -6,6 +6,7 @@
 #include "TheatreRenderSettings.h"
 #include "TheatreRenderUsdChecks.h"
 #include "TheatreStageSettings.h"
+#include "TheatreTagPalette.h"
 #include "Systems/TheatreTimeline.h"
 #include "TimelineObjects/TheatreScene.h"
 #include "TimelineObjects/TheatreShots.h"
@@ -365,6 +366,54 @@ bool FTheatreRenderLauncher::PrepareAndLaunch(const UTheatreScene& Scene, const 
 	if (SessionLayer && !SessionLayer.IsEmpty())
 	{
 		Warnings.Add(TEXT("V11: the session layer has opinions (e.g. outliner visibility); they are not rendered"));
+	}
+	// V15 (ADR 65): untagged characters/props/environments get no matte layer. A warning, never a refusal;
+	// the beauty and the Cryptomatte mattes are unaffected.
+	{
+		TheatreRender::FColourTagCensus Census;
+		FString CensusError;
+		if (TheatreRender::CountColourTags(UsdStage, Census, CensusError))
+		{
+			constexpr int32 MaxNamed = 5;
+			const auto NameList = [](const TArray<FString>& Items)
+			{
+				TArray<FString> Names;
+				for (int32 Index = 0; Index < Items.Num() && Index < MaxNamed; ++Index)
+				{
+					Names.Add(Items[Index]);
+				}
+				const FString More = Items.Num() > MaxNamed ? FString::Printf(TEXT(" and %d more"), Items.Num() - MaxNamed) : FString();
+				return FString::Join(Names, TEXT(", ")) + More;
+			};
+
+			// Same validation as the render child (CollectShotTags): a key missing from the palette, or of another kind than
+			// the slot's folder, renders untagged; the user should hear that before the render, not from the comp.
+			const FTheatreTagPalette& Palette = FTheatreTagPalette::Get();
+			TArray<FString> Invalid;
+			for (const TPair<FString, FString>& Tagged : Census.Tagged)
+			{
+				const FTheatreTagColour* Colour = Palette.Find(Tagged.Value);
+				if (!Colour || !Colour->Kind.Equals(FTheatreTagPalette::GetSlotKind(Tagged.Key), ESearchCase::CaseSensitive))
+				{
+					Invalid.Add(FString::Printf(TEXT("%s = \"%s\""), *FPaths::GetCleanFilename(Tagged.Key), *Tagged.Value));
+				}
+			}
+			if (!Invalid.IsEmpty())
+			{
+				Warnings.Add(FString::Printf(TEXT("V15: %d slot(s) have a colour tag that is not a valid colour for their kind (%s); they get no matte layer in the EXR"),
+					Invalid.Num(), *NameList(Invalid)));
+			}
+			if (!Census.Untagged.IsEmpty())
+			{
+				TArray<FString> Names;
+				for (const FString& Path : Census.Untagged)
+				{
+					Names.Add(FPaths::GetCleanFilename(Path));	// the slot name, e.g. "kattap1"
+				}
+				Warnings.Add(FString::Printf(TEXT("V15: %d of %d character/prop/environment slot(s) have no colour tag (%s); they get no matte layer in the EXR"),
+					Census.Untagged.Num(), Census.NumSlots, *NameList(Names)));
+			}
+		}
 	}
 
 	if (!Errors.IsEmpty())

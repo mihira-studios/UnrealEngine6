@@ -49,6 +49,10 @@
 //     a one-shot edit-target commit analogous to RequestRename, not a clip-layer authoring
 //     op, so it uses set_camera_intrinsics (the plain, current-edit-target atomic) — the
 //     same calling shape (stage_path, prim_path, **kwargs) as every other op in this file.
+//
+// Colour tags (ADR 65, verified against C:\dev\Test\theatre_py 2026-10-12):
+//   set_tag_color(stage_path, prim_path, key) — PRESENT (primlib/set_tag_color.py). Unlike
+//     the pass-throughs above, the result IS tracked: FNodeSnapshot::TagColor.
 
 #include "TheatreUsdStageSync.h"
 
@@ -623,6 +627,43 @@ void FTheatreUsdStageSync::RequestSetCameraIntrinsicsInternal(
 	OnCompleted.ExecuteIfBound(Result);
 }
 
+void FTheatreUsdStageSync::RequestSetTagColorInternal(TheatreVm::FNodeId Id, const FString& Key, FOnVmOpCompleted OnCompleted)
+{
+	using namespace TheatreVmStructuralOpsImpl;
+	check(IsInGameThread());
+
+	if (bTornDown.load(std::memory_order_relaxed) || AttachState.load() != ETheatreVmAttachState::Live)
+	{
+		CompleteWithError(OnCompleted, TEXT("RequestSetTagColor: store is not Live (stage transition in flight or torn down)"));
+		return;
+	}
+
+	const TheatreVm::FNodeSnapshot* Node = Tree.Nodes.Find(Id);
+	if (!Node || Node->bIsPseudoRoot)
+	{
+		CompleteWithError(OnCompleted, FString::Printf(TEXT("RequestSetTagColor: node %llu no longer resolves (or is the pseudo-root)"), Id));
+		return;
+	}
+	FString StageError;
+	const FString StagePath = ResolveStageRootLayerPath(StageError);
+	if (StagePath.IsEmpty())
+	{
+		CompleteWithError(OnCompleted, FString::Printf(TEXT("RequestSetTagColor: %s"), *StageError));
+		return;
+	}
+
+	// set_tag_color(stage_path, prim_path, key) — primlib/set_tag_color.py. Writes the master
+	// layer, does not save. Slot/kind validation lives in the handler (one rule, shared with
+	// the agents); a refusal raises there and arrives here as an empty result -> bOk false.
+	const FString Raw = RunStructuralDispatch(TEXT("set_tag_color"), {StagePath, Node->Path, Key});
+	const FVmOpResult Result = InterpretDispatchResult(TEXT("RequestSetTagColor"), Raw);
+	if (!Result.bOk)
+	{
+		UE_LOG(LogTheatreVm, Warning, TEXT("%s"), *Result.Error);
+	}
+	OnCompleted.ExecuteIfBound(Result);
+}
+
 // =====================================================================================
 // FTheatreUsdStageVm — public structural-op surface (game-thread-only)
 // =====================================================================================
@@ -730,4 +771,22 @@ void FTheatreUsdStageVm::RequestSetCameraIntrinsics(
 	}
 
 	SyncRef.RequestSetCameraIntrinsicsInternal(Node, Intrinsics, Callback);
+}
+
+void FTheatreUsdStageVm::RequestSetTagColor(TheatreVm::FNodeId Node, const FString& Key, FOnVmOpCompleted Callback)
+{
+	FTheatreUsdStageSync& SyncRef = GetSyncChecked();
+
+	if (SyncRef.bBroadcasting)
+	{
+		ensureAlwaysMsgf(false, TEXT("RequestSetTagColor called from inside a VM broadcast — deferring dispatch (ADR-03 reentrancy rule)"));
+		SyncRef.DeferredMutations.Add(
+			[this, Node, Key, Callback]()
+			{
+				Sync->RequestSetTagColorInternal(Node, Key, Callback);
+			});
+		return;
+	}
+
+	SyncRef.RequestSetTagColorInternal(Node, Key, Callback);
 }

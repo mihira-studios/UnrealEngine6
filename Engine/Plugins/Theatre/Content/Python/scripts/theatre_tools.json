@@ -5950,6 +5950,31 @@
       "x-lib": "primlib"
     },
     {
+      "name": "set_tag_color",
+      "description": "Set or clear the colour tag of a character, prop or environment slot.\n\nThe tag is `custom string theatre:tagColor = \"<key>\"` on the slot prim,\nauthored in the sequence MASTER layer, so it holds in every shot. It is a\npalette key (e.g. \"chr.06\"), never a hex: the colours live in the plugin's\nColourTagPalette.json. The key's kind must match the slot's folder\n(chr.* under chr/, prp.* under prp/, env.* under env/). Foliage is not\ntaggable yet.\n\nSame layer and attribute shape as primlib.add_asset's theatre:blockoutTag\n(find_master_layer + a custom string attribute). Pins master; does NOT\nsave: the layer is saved by Theatre's save, or by the render's\nsave-layers step.\n\nArgs:\n    stage_path: On-disk path to the Sequence/Shot USD file.\n    prim_path:  Slot prim, exactly /world/{scope}/{chr|prp|env}/{slot}.\n    key:        Palette key such as \"chr.06\", \"prp.03\" or \"env.01\".\n                Empty clears the tag (removes the attribute from master).\n\nReturns:\n    {\"prim\": str, \"key\": str, \"previous\": str}\n    `key` is the tag the stage resolves to AFTER the write (\"\" = untagged);\n    it differs from the requested key only if a stronger layer also\n    authors theatre:tagColor. `previous` is the resolved tag before it.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "prim_path": {
+            "type": "string"
+          },
+          "key": {
+            "type": "string",
+            "default": ""
+          }
+        },
+        "required": [
+          "stage_path",
+          "prim_path"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "primlib"
+    },
+    {
       "name": "set_time_sampled_attr",
       "description": "Create (if missing) and populate a time-sampled attribute.\n\nArgs:\n    layer_path:      Layer to author into.\n    prim_path:       Prim path receiving the attribute.\n    attr_name:       Attribute name, e.g. \"xformOp:translate\" or \"xformOp:orient\".\n    value_type_name: One of Sdf.ValueTypeNames.* as a string \u2014 resolved via\n                     getattr(Sdf.ValueTypeNames, value_type_name).\n                     Common: \"Double3\", \"Float3\", \"Quatf\", \"Float\".\n    samples:         {int frame: value}. Values must match value_type_name.\n    interpolation:   \"linear\" (default) or \"held\".\n    custom:          True to author this as a `custom` (non-schema)\n                     attribute \u2014 e.g. the theatre:* provenance strings.\n                     Default False; every pre-existing caller is\n                     unaffected.\n    save:            Save the layer afterwards (default, unchanged). A\n                     caller authoring several attributes in a row passes\n                     False and saves once - every save rewrites the WHOLE\n                     layer, and on Windows each rewrite is a chance to\n                     lose the temp-file rename race (utils.layer_save).",
       "parameters": {
@@ -6400,27 +6425,13 @@
       "x-mutation-scope": "read"
     },
     {
-      "name": "get_building_style",
-      "description": "Return one building style pack, as authored, plus its lint result.\n\nArgs:\n    style: The style id from list_building_styles, e.g. \"nyc_prewar_tower\".\n    proj_root, proj_name: The project, so its own packs can be read too (TP0, TR6).\n\nReturns:\n    The pack: {\"format\", \"style\", \"version\", \"title\", \"description\", \"provenance\",\n    \"walls\", \"storey\", \"facades\", \"zones\", \"roof\", ...}. Ranges read\n    {\"range\": [lo, hi]} and choices {\"choose\": [...]}; a plan's seed picks them.\n    Plus \"problems\": [str] (empty when the pack is usable), and \"scope\" (\"library\",\n    \"project\" or \"conflict\") when a project is given.\n\nRaises:\n    ValueError: no such style (the message lists the installed ones).",
+      "name": "get_composition_errors",
+      "description": "Return the stage's composition errors \u2014 unresolved sublayers, payloads or\nreferences that failed to load.\n\nRead-only. An empty list means the stage composed cleanly. Entries do not\nmean the stage is unusable; they describe what is missing from it, which is\nusually an unreachable asset root rather than a broken scene.\n\nArgs:\n    stage_path: Absolute path to the .usda/.usd root stage file.\n\nReturns:\n    List of {\"message\": str, \"node\": str}. \"node\" is USD's reported site for\n    the error and is \"\" when USD does not supply one.",
       "parameters": {
         "type": "object",
         "properties": {
-          "style": {
+          "stage_path": {
             "type": "string"
-          },
-          "proj_root": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "default": null
-          },
-          "proj_name": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "default": null
           }
         },
         "required": [
@@ -8317,19 +8328,12 @@
     },
     {
       "name": "ensure_env_assembly",
-      "description": "Ensure a published environment assembly USD exists and lists exactly the sections\npublished beside it:\n    {root}/{proj}/publish/environments/{category}/{category}/{category}.usda\nwhere root is the project root (proj_root, else PROJECTS_ROOT_DIR) when the category is\npublished there, else T:.\n\nThe assembly aggregates all section sub-assets found in the category folder.\nEach section is a sub-directory whose name matches a {name}.usda file inside it.\n\nAn existing assembly is RECONCILED (the lead, 2026-10-05): a section published since gains\nits payload, and a section whose file is gone loses it. Only section prims carrying the\n`../{name}/{name}.usda` payload this function authors are ever removed; anything else\nunder the root (hand-authored) is left alone. It saves only when something changed.\n\nargs:\n    asset_category (str): The environment category name, e.g. \"cave\"\n    proj_root (str): The project root; defaults to PROJECTS_ROOT_DIR.\n\nreturns:\n    str: Absolute path to the assembly USDA file.",
+      "description": "Ensure a published environment assembly USD exists at:\n    T:/{proj}/publish/environments/{category}/{category}/{category}.usda\n\nThe assembly aggregates all section sub-assets found in the category folder.\nEach section is a sub-directory whose name matches a {name}.usda file inside it.\n\nIf the assembly already exists it is returned immediately (no writes).\nIf it does not exist, it is created by payloading all discovered sections,\nthen saved to disk.\n\nargs:\n    asset_category (str): The environment category name, e.g. \"cave\"\n\nreturns:\n    str: Absolute path to the assembly USDA file.",
       "parameters": {
         "type": "object",
         "properties": {
           "asset_category": {
             "type": "string"
-          },
-          "proj_root": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "default": null
           }
         },
         "required": [

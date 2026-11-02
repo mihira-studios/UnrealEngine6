@@ -69,6 +69,9 @@ private:
 	 */
 	TSharedRef<SWidget> MakeGizmoButton(const FName& IconName, const FText& Tooltip, int32 GizmoMode);
 
+	/** The same two-variant accent button, for any on/off state (gizmo modes, Matte View). */
+	TSharedRef<SWidget> MakeToggleButton(const FName& IconName, const FText& Tooltip, FSimpleDelegate OnClicked, TAttribute<bool> IsActive);
+
 	/**
 	 * The light-creation button: an icon-only trigger that drops a labelled list of the light types.
 	 *

@@ -17,16 +17,21 @@
 #include "Systems/TheatreTimeline.h"
 #include "TheatreSceneCamera.h"
 #include "TheatreStatics.h"
+#include "TheatreTagPalette.h"
 #include "TimelineObjects/TheatreShots.h"
 #include "Widgets/STimelineOutliner.h"
 #include "Styling/AppStyle.h"
 #include "Widgets/Images/SImage.h"
 #include "Widgets/Input/SButton.h"
 #include "Widgets/Input/SCheckBox.h"
+#include "Widgets/Input/SMenuAnchor.h"
 #include "Widgets/Layout/SBox.h"
 #include "Widgets/Layout/SScrollBar.h"
 #include "Widgets/SBoxPanel.h"
+#include "Widgets/Layout/SSpacer.h"
+#include "Brushes/SlateRoundedBoxBrush.h"
 #include "Widgets/SNullWidget.h"
+#include "Widgets/STheatreColourTagPicker.h"
 #include "Widgets/STheatreIconButton.h"
 #include "Widgets/STheatreOutlineRow.h"
 #include "Widgets/SToolTip.h"
@@ -306,6 +311,24 @@ public:
 		// stays in line. The middle column is an empty spacer matching the sub-header's gap between
 		// the "V" and "P" labels.
 		TSharedRef<SHorizontalBox> Trailing = SNew(SHorizontalBox);
+
+		// Colour-tag chip (ADR 65). Slot-ness is decided once from the path, which is stable
+		// (prims cannot be renamed in Theatre); the chip's colour itself is bound live.
+		const bool bTaggable = Snapshot != nullptr && !FTheatreTagPalette::GetSlotKind(Snapshot->Path).IsEmpty();
+		Trailing->AddSlot()
+		.AutoWidth()
+		.VAlign(VAlign_Center)
+		[
+			SNew(SBox)
+			.WidthOverride(UE::TheatreOutlinerColumns::TagColumnWidth)
+			.HAlign(HAlign_Left)
+			.VAlign(VAlign_Center)
+			[
+				bTaggable
+					? BuildTagChip(Snapshot->Path, OwnerTable)
+					: TSharedRef<SWidget>(SNew(SSpacer).Size(FVector2D(UE::TheatreOutlinerColumns::TagColumnWidth, 1.f)))
+			]
+		];
 
 		Trailing->AddSlot()
 		.AutoWidth()
@@ -697,6 +720,177 @@ private:
 			[
 				Button
 			];
+	}
+
+	/**
+	 * The colour a row currently shows: the composed snapshot's tag, if the palette knows it. Evaluated by the chip's
+	 * attribute lambdas every frame, so it returns a pointer into the palette and allocates nothing.
+	 */
+	static const FTheatreTagColour* GetLiveTagColour(const TWeakPtr<FTheatreUsdStageVm>& WeakStore, const TSharedPtr<FTheatreVmTreeItem>& RowItem)
+	{
+		if (const TSharedPtr<FTheatreUsdStageVm> Store = WeakStore.Pin())
+		{
+			if (RowItem.IsValid())
+			{
+				if (const TheatreVm::FNodeSnapshot* Snapshot = Store->FindNode(RowItem->Id))
+				{
+					return Snapshot->TagColor.IsEmpty() ? nullptr : FTheatreTagPalette::Get().Find(Snapshot->TagColor);
+				}
+			}
+		}
+		return nullptr;
+	}
+
+	/**
+	 * Colour chip + picker popup (ADR 65). The chip shows the tag colour (or "+ tag"); clicking it
+	 * opens the grid for this slot's kind. Picking or clearing goes through the store
+	 * (RequestSetTagColor -> primlib.set_tag_color) and the chip updates when USD confirms.
+	 */
+	TSharedRef<SWidget> BuildTagChip(const FString& SlotPath, const TSharedRef<STableViewBase>& OwnerTable)
+	{
+		static const FSlateRoundedBoxBrush ChipBrush(FLinearColor::White, 4.f);
+		const ISlateStyle& AppStyle = FTheatreAppStyle::Get();
+		const FString Kind = FTheatreTagPalette::GetSlotKind(SlotPath);
+
+		TWeakPtr<FTheatreUsdStageVm> WeakStore = StoreWeak;
+		TSharedPtr<FTheatreVmTreeItem> RowItem = Item;
+
+		// Swatches for this slot's kind only — a prop can never be given a character colour.
+		TArray<FTheatreColourTagSwatch> Swatches;
+		for (const FTheatreTagColour* Colour : FTheatreTagPalette::Get().GetColours(Kind))
+		{
+			Swatches.Add({ Colour->Key, FText::FromString(Colour->Name), Colour->Linear });
+		}
+		FText Title = LOCTEXT("TagTitleChr", "Character colour");
+		FText KindLabel = LOCTEXT("TagKindChr", "chr/  warm");
+		if (Kind == TEXT("prp"))
+		{
+			Title = LOCTEXT("TagTitlePrp", "Prop colour");
+			KindLabel = LOCTEXT("TagKindPrp", "prp/  cool");
+		}
+		else if (Kind == TEXT("env"))
+		{
+			Title = LOCTEXT("TagTitleEnv", "Environment colour");
+			KindLabel = LOCTEXT("TagKindEnv", "env/  earth");
+		}
+
+		// Hosted in the current window with no menu background: the picker draws its own rounded
+		// card, and a separate menu window would put Unreal's square menu backdrop behind it.
+		TSharedRef<SMenuAnchor> Anchor = SNew(SMenuAnchor)
+			.Placement(MenuPlacement_MenuRight)
+			.Method(EPopupMethod::UseCurrentWindow)
+			.ShowMenuBackground(false);
+		TWeakPtr<SMenuAnchor> WeakAnchor = Anchor;
+		TWeakPtr<STableViewBase> WeakTable = OwnerTable;
+
+		const auto SetTag = [WeakStore, RowItem, WeakAnchor](const FString& Key)
+		{
+			if (const TSharedPtr<SMenuAnchor> PinnedAnchor = WeakAnchor.Pin())
+			{
+				PinnedAnchor->SetIsOpen(false);
+			}
+			if (const TSharedPtr<FTheatreUsdStageVm> Store = WeakStore.Pin())
+			{
+				if (RowItem.IsValid())
+				{
+					// Routed through the store, never USD from the panel; the chip follows the
+					// confirming notice, so a refused write simply leaves it unchanged.
+					Store->RequestSetTagColor(RowItem->Id, Key);
+				}
+			}
+		};
+
+		// The menu opens right of the chip; this invisible lead-in pushes the card out past the
+		// Outliner's right edge (tree edge + the overlay card's margin), so it never covers the rows.
+		constexpr float GapPastOutliner = 30.f;
+		Anchor->SetMenuContent(
+			SNew(SBox)
+			.Visibility(EVisibility::SelfHitTestInvisible)
+			.Padding_Lambda([WeakTable, WeakAnchor]() -> FMargin
+			{
+				const TSharedPtr<STableViewBase> Table = WeakTable.Pin();
+				const TSharedPtr<SMenuAnchor> PinnedAnchor = WeakAnchor.Pin();
+				if (!Table.IsValid() || !PinnedAnchor.IsValid())
+				{
+					return FMargin(GapPastOutliner, 0.f, 0.f, 0.f);
+				}
+				const FGeometry& TableGeometry = Table->GetTickSpaceGeometry();
+				const FGeometry& AnchorGeometry = PinnedAnchor->GetTickSpaceGeometry();
+				const float TableRight = TableGeometry.GetAbsolutePositionAtCoordinates(FVector2D(1.f, 0.f)).X;
+				const float AnchorRight = AnchorGeometry.GetAbsolutePositionAtCoordinates(FVector2D(1.f, 0.f)).X;
+				const float Scale = FMath::Max(AnchorGeometry.Scale, KINDA_SMALL_NUMBER);
+				return FMargin(FMath::Max(0.f, (TableRight - AnchorRight) / Scale) + GapPastOutliner, 0.f, 0.f, 0.f);
+			})
+			[
+			SNew(STheatreColourTagPicker)
+			.Title(Title)
+			.KindLabel(KindLabel)
+			.Swatches(Swatches)
+			.SelectedKey_Lambda([WeakStore, RowItem]()
+			{
+				const FTheatreTagColour* Colour = GetLiveTagColour(WeakStore, RowItem);
+				return Colour ? Colour->Key : FString();
+			})
+			.OnPicked_Lambda([SetTag](const FString& Key) { SetTag(Key); })
+			.OnCleared_Lambda([SetTag]() { SetTag(FString()); })
+			.OnClosed_Lambda([WeakAnchor]()
+			{
+				if (const TSharedPtr<SMenuAnchor> PinnedAnchor = WeakAnchor.Pin())
+				{
+					PinnedAnchor->SetIsOpen(false);
+				}
+			})
+			]);
+
+		Anchor->SetContent(
+			SNew(SButton)
+			.ButtonStyle(&AppStyle, "Theatre.Button.NoBorder")
+			.ContentPadding(FMargin(0.f))
+			.IsFocusable(false)
+			.ToolTipText_Lambda([WeakStore, RowItem]() -> FText
+			{
+				const FTheatreTagColour* Colour = GetLiveTagColour(WeakStore, RowItem);
+				return Colour
+					? FText::Format(LOCTEXT("TagChipTip", "Colour tag: {0} ({1}). Click to change."), FText::FromString(Colour->Name), FText::FromString(Colour->Key))
+					: LOCTEXT("TagChipTipNone", "No colour tag. Click to assign one.");
+			})
+			.OnClicked_Lambda([WeakAnchor]()
+			{
+				if (const TSharedPtr<SMenuAnchor> PinnedAnchor = WeakAnchor.Pin())
+				{
+					PinnedAnchor->SetIsOpen(!PinnedAnchor->IsOpen());
+				}
+				return FReply::Handled();
+			})
+			[
+				SNew(SBox)
+				.WidthOverride(36.f)
+				.HeightOverride(14.f)
+				[
+					SNew(SBorder)
+					.BorderImage(&ChipBrush)
+					.Padding(FMargin(0.f))
+					.HAlign(HAlign_Center)
+					.VAlign(VAlign_Center)
+					.BorderBackgroundColor_Lambda([WeakStore, RowItem]() -> FSlateColor
+					{
+						const FTheatreTagColour* Colour = GetLiveTagColour(WeakStore, RowItem);
+						return Colour ? FSlateColor(Colour->Linear) : FSlateColor(FTheatreAppStyle::Get().GetColor("Theatre.Colours.ButtonDefault"));
+					})
+					[
+						SNew(STextBlock)
+						.Text(LOCTEXT("TagChipEmpty", "+ tag"))
+						.Font(AppStyle.GetFontStyle("Theatre.Font.Small"))
+						.ColorAndOpacity(FSlateColor(AppStyle.GetColor("Theatre.Colours.TextSecondary")))
+						.Visibility_Lambda([WeakStore, RowItem]()
+						{
+							return GetLiveTagColour(WeakStore, RowItem) ? EVisibility::Collapsed : EVisibility::HitTestInvisible;
+						})
+					]
+				]
+			]);
+
+		return Anchor;
 	}
 
 	// Opens the external camera-console panel for this row's prim. The ONLY thing this row knows

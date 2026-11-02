@@ -1,11 +1,15 @@
 #include "TheatreUsdOutlinerViewModels.h"
 
+#include "TheatreTagRegistry.h"
 #include "TheatreUsdStageSync.h"
 #include "TheatreUsdStageVm.h"
 
 #include "Modules/ModuleManager.h"
 
 #define LOCTEXT_NAMESPACE "FTheatreUsdOutlinerViewModelsModule"
+
+FTheatreUsdOutlinerViewModelsModule::FTheatreUsdOutlinerViewModelsModule() = default;
+FTheatreUsdOutlinerViewModelsModule::~FTheatreUsdOutlinerViewModelsModule() = default;
 
 void FTheatreUsdOutlinerViewModelsModule::StartupModule()
 {
@@ -23,6 +27,9 @@ void FTheatreUsdOutlinerViewModelsModule::ShutdownModule()
     // TBB worker and must not do game-thread-only work. Teardown unhooks OnActorLoaded,
     // the Slate pre-tick drain, the stage-actor delegates, and the USD listener now, while
     // we are provably on the game thread.
+    // The registry listens to the store's batches; drop it before the store goes.
+    TagRegistry.Reset();
+
     if (StageVm.IsValid())
     {
         FTheatreUsdStageSync::Teardown(StageVm.ToSharedRef());
@@ -45,6 +52,17 @@ TSharedRef<FTheatreUsdStageVm> FTheatreUsdOutlinerViewModelsModule::GetStageVm()
         FTheatreUsdStageSync::Install(StageVm.ToSharedRef());
     }
     return StageVm.ToSharedRef();
+}
+
+FTheatreTagRegistry& FTheatreUsdOutlinerViewModelsModule::GetTagRegistry()
+{
+    check(IsInGameThread());
+
+    if (!TagRegistry.IsValid())
+    {
+        TagRegistry = MakeUnique<FTheatreTagRegistry>(GetStageVm());
+    }
+    return *TagRegistry;
 }
 
 #undef LOCTEXT_NAMESPACE

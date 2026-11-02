@@ -2,6 +2,8 @@
 
 #include "TheatreEditor.h"
 #include "TheatreRenderChild.h"
+#include "TheatreTagOutline.h"
+#include "TheatreMatteView.h"
 
 #include "LevelEditor.h"
 #include "Interfaces/IMainFrameModule.h"
@@ -265,6 +267,9 @@ void FTheatreEditorModule::StartupModule()
 
 	PanelState = MakeShareable(new FTheatrePanelState());
 
+	// Selection outline in each slot's colour tag, and the Matte View toggle (ADR 65).
+	FTheatreTagOutline::Startup();
+	FTheatreMatteView::Startup();
 	// Blocking mode shell (C4). Constructed here (not on first use) so FTheatreBlockingMode::Get() / IsActive() are
 	// valid for every visibility lambda below; it stays inert until Enter().
 	{
@@ -1784,6 +1789,8 @@ void FTheatreEditorModule::OnMainFrameLoaded(TSharedPtr<SWindow> InRootWindow, b
 
 void FTheatreEditorModule::ShutdownModule()
 {
+	FTheatreMatteView::Shutdown();
+	FTheatreTagOutline::Shutdown();
 	TheatreSceneCameraSelectionGuard::Uninstall();
 
 	// The autosave ticker is the only one that never retires itself, so it has to come off here or it

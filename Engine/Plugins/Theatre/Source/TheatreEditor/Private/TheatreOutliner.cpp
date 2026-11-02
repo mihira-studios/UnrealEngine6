@@ -201,6 +201,13 @@ void STheatreOutliner::Construct(const FArguments& InArgs)
 					// interactive. Same fixed widths and order as the row controls themselves
 					// (UE::TheatreOutlinerColumns, TheatreUsdStageTreeView.h): V (visibility),
 					// an unlabeled spacer matching the count column, then P (payload).
+					// The colour-tag chips lead the row; their column needs no label.
+					+ SHorizontalBox::Slot()
+					.AutoWidth()
+					[
+						SNew(SBox)
+						.WidthOverride(UE::TheatreOutlinerColumns::TagColumnWidth)
+					]
 					+ SHorizontalBox::Slot()
 					.AutoWidth()
 					.VAlign(VAlign_Center)

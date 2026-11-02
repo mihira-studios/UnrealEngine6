@@ -4,6 +4,7 @@
 
 #include "Child/TheatreRenderGraph.h"
 
+#include "Child/ObjectId/TheatreObjectIdNode.h"
 #include "Child/TheatreRenderShotContext.h"
 #include "TheatreRender.h"
 
@@ -176,7 +177,12 @@ UMovieGraphConfig* TheatreRender::Child::BuildShotGraph(const FIntPoint& Resolut
 	RenderLayer->bOverride_LayerName = true;
 	RenderLayer->LayerName = BeautyBranchName;
 
-	Link(Deferred, RenderLayer);
+	// Cryptomatte, mattes named by slot prim path (ADR 60; doc 63 S4). Same branch, so the IDs land in the same
+	// multi-part EXR as beauty/depth/normal (ruled 2026-10-13: one EXR) as parts "beauty_ObjectID00..02".
+	UTheatreObjectIdNode* ObjectIds = Graph->ConstructRuntimeNode<UTheatreObjectIdNode>();
+
+	Link(Deferred, ObjectIds);
+	Link(ObjectIds, RenderLayer);
 	Link(RenderLayer, OutputsNode, FName(BeautyBranchName));
 
 	if (!LinkErrors.IsEmpty())
@@ -185,7 +191,7 @@ UMovieGraphConfig* TheatreRender::Child::BuildShotGraph(const FIntPoint& Resolut
 		return nullptr;
 	}
 
-	UE_LOG(LogTheatreRender, Display, TEXT("BuildShotGraph: %dx%d -> '%s/%s.%s.exr', temporal 1, spatial 1, warm-up %d (emulate MB), EXR ZIP multi-part, beauty+depth(32)+normal(32)."),
+	UE_LOG(LogTheatreRender, Display, TEXT("BuildShotGraph: %dx%d -> '%s/%s.%s.exr', temporal 1, spatial 1, warm-up %d (emulate MB), EXR ZIP multi-part, beauty+depth(32)+normal(32)+Cryptomatte(prim path)."),
 		Resolution.X, Resolution.Y, *ExrDir, *FileStem, *FString::ChrN(FramePadding, TEXT('#')), NumWarmUpFrames);
 	return Graph;
 }
