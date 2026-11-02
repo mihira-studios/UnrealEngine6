@@ -6,6 +6,7 @@
 #include "Dom/JsonValue.h"
 #include "Dom/JsonObject.h"
 #include "USDStageActor.h"
+#include "UsdWrappers/ForwardDeclarations.h"
 #include "Kismet/BlueprintFunctionLibrary.h"
 #include "TheatreStatics.generated.h"
 
@@ -557,7 +558,31 @@ public:
 	 * re-run EnterShot to put the shot composition back (see STheatreTimeline::ExitToSceneView).
 	 */
 	static bool ExitShot(const FString& StagePath, const FString& ShotName, float MasterStart, float ShotStart, float ShotEnd, const FString& ShotCam, FString* OutError = nullptr);
-	
+
+	/**
+	 * Show a plain-words notice to the user (STheatreToast) and log it. For Python handlers that change the
+	 * composition on the user's behalf and must say so (stagelib._shot_root_guard.notify_user:
+	 * unreal.TheatreStatics.show_user_notice). No toast once engine exit has been requested - only the log line.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "Theatre|Notify")
+	static void ShowUserNotice(const FString& Message, float DurationSeconds = 10.f);
+
+	/**
+	 * True if Layer is a sequence SCENE root ({seq}_scene.usda) that sublayers a shot's lay layer
+	 * ({seq}_{shot}_lay_vNNN.usda) - the in-memory Shot-mode form, which must never be written to disk.
+	 * A SHOT root ({seq}_{shot}.usda) sublayers its own lay by design and is never reported.
+	 * C++ twin of stagelib._shot_root_guard.is_scene_root + is_shot_lay_entry; OutLayEntries gets the entries.
+	 */
+	static bool IsSceneRootInShotForm(const UE::FSdfLayer& Layer, TArray<FString>* OutLayEntries = nullptr);
+
+	/**
+	 * For a layer identifier / path naming a shot's lay layer ('{seq}_{shot}_lay_v<digits>.usda', never its
+	 * '_edits' layer) returns its base name '{seq}_{shot}'; empty for anything else. The one C++ lay-name rule
+	 * (twin of stagelib._shot_root_guard.LAY_SUBLAYER_PATTERN): IsSceneRootInShotForm and
+	 * UTheatreShots::GetShotLayoutLayerPath both use it.
+	 */
+	static FString GetShotLayBaseName(const FString& LayerIdentifierOrPath);
+
 	/**
 	 * Recompute master frame offsets from each shot's ShotDuration
 	 * serialize the full shot list as JSON, and call the python

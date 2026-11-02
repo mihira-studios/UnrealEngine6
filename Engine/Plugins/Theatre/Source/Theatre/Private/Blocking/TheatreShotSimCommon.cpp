@@ -16,6 +16,7 @@
 #include "Actors/TheatreCharacterProxy.h"
 #include "Animation/AnimInstance.h"
 #include "Blocking/TheatreBeatClips.h"
+#include "Blocking/TheatreFightPairs.h"
 #include "Blocking/TheatreGenAnimBaker.h"
 #include "Blocking/TheatreRouteTiming.h"
 #include "Components/SkeletalMeshComponent.h"
@@ -318,6 +319,56 @@ namespace TheatreGenAnim
 
 	namespace
 	{
+		/** Doc 94 6.2: the Route fingerprint key of the arrive-with re-time - a CODE key (CompareSolverFingerprints). */
+		const TCHAR* const RouteSyncFingerprintKey = TEXT("sync");
+	}
+
+	FString WithRouteSyncPart(const FString& Fingerprint, bool bSynced)
+	{
+		return bSynced ? FString::Printf(TEXT("%s;%s=%s"), *Fingerprint, RouteSyncFingerprintKey, TheatreShotSim::GRouteSyncCodeVersion) : Fingerprint;
+	}
+
+	bool RouteFingerprintHasSync(const FString& Fingerprint)
+	{
+		return Fingerprint.Contains(FString::Printf(TEXT(";%s="), RouteSyncFingerprintKey));
+	}
+
+	namespace
+	{
+		/** Doc 95: the paired-bake code key (CODE, CompareSolverFingerprints) and the pairs-catalogue key (settings). */
+		const TCHAR* const RoutePairFingerprintKey = TEXT("pair");
+		const TCHAR* const RoutePairsCatalogueFingerprintKey = TEXT("pairs");
+	}
+
+	FString WithRoutePairsPart(const FString& Fingerprint, bool bPaired)
+	{
+		return bPaired ? FString::Printf(TEXT("%s;%s=%s;%s=%s"), *Fingerprint, RoutePairFingerprintKey, TheatreShotSim::GRoutePairCodeVersion,
+			RoutePairsCatalogueFingerprintKey, *TheatreFightPairs::PairCatalogueHash()) : Fingerprint;
+	}
+
+	bool RouteFingerprintHasPairs(const FString& Fingerprint)
+	{
+		return Fingerprint.Contains(FString::Printf(TEXT(";%s="), RoutePairFingerprintKey));
+	}
+
+	namespace
+	{
+		/** Doc 95 "As built (get-up)": the get-up's code key (CODE, CompareSolverFingerprints). */
+		const TCHAR* const RouteGetUpFingerprintKey = TEXT("getup");
+	}
+
+	FString WithRouteGetUpPart(const FString& Fingerprint, bool bGetsUp)
+	{
+		return bGetsUp ? FString::Printf(TEXT("%s;%s=%s"), *Fingerprint, RouteGetUpFingerprintKey, TheatreShotSim::GRouteGetUpCodeVersion) : Fingerprint;
+	}
+
+	bool RouteFingerprintHasGetUp(const FString& Fingerprint)
+	{
+		return Fingerprint.Contains(FString::Printf(TEXT(";%s="), RouteGetUpFingerprintKey));
+	}
+
+	namespace
+	{
 		/** "key=value;key=value;..." -> ordered keys + map. A part with no '=' is its own key with an empty value (e.g. "genanim-fp/1"). */
 		void SplitFingerprint(const FString& Fingerprint, TArray<FString>& OutKeys, TMap<FString, FString>& OutValues)
 		{
@@ -351,8 +402,21 @@ namespace TheatreGenAnim
 		SplitFingerprint(Recorded, RecordedKeys, RecordedValues);
 		SplitFingerprint(Current, CurrentKeys, CurrentValues);
 
-		// The bake code: the shared character-bake code version, the Route adapter's own version, the engine build.
-		static const TCHAR* const CodeKeys[] = { TEXT("code"), TEXT("route"), TEXT("engine") };
+		// The bake code: the shared character-bake code version, the Route adapter's own version, the engine build, and (doc 94 6.2) the
+		// arrive-with re-time's version - present only on synced Route takes, so a key absent on both sides changes nothing.
+		// Doc 95: "pair" likewise, present only on paired Route takes; "getup" (doc 95 "As built (get-up)") only on a victim that gets up.
+		static const TCHAR* const CodeKeys[] = { TEXT("code"), TEXT("route"), TEXT("engine"), TEXT("sync"), TEXT("pair"), TEXT("getup") };
+		auto IsCodeKey = [](const FString& Key)
+		{
+			for (const TCHAR* Code : CodeKeys)
+			{
+				if (Key == Code)
+				{
+					return true;
+				}
+			}
+			return false;
+		};
 		TArray<FString> CodeChanges;
 		for (const TCHAR* Key : CodeKeys)
 		{
@@ -392,14 +456,14 @@ namespace TheatreGenAnim
 		{
 			const FString* Was = RecordedValues.Find(Key);
 			if ((!Was || !Was->Equals(CurrentValues.FindChecked(Key), ESearchCase::IgnoreCase))
-				&& Key != TEXT("code") && Key != TEXT("route") && Key != TEXT("engine") && !IsDecisionKey(Key))
+				&& !IsCodeKey(Key) && !IsDecisionKey(Key))
 			{
 				SettingChanges.Add(Key);
 			}
 		}
 		for (const FString& Key : RecordedKeys)
 		{
-			if (!CurrentValues.Contains(Key) && Key != TEXT("code") && Key != TEXT("route") && Key != TEXT("engine") && !IsDecisionKey(Key))
+			if (!CurrentValues.Contains(Key) && !IsCodeKey(Key) && !IsDecisionKey(Key))
 			{
 				SettingChanges.Add(Key);
 			}

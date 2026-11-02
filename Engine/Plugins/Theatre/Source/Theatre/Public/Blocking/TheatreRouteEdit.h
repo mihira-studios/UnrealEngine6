@@ -40,6 +40,7 @@ class FJsonObject;
 class FJsonValue;
 class UTheatreShots;
 class ULineBatchComponent;
+class UWorld;
 
 /** One beat of a mark. Authored fields come from get_route_take / an edit's returned view; the preview fields are merged in
  *  from querylib.preview_route_take_solve and are ABSENT until it has run (and after an edit, until it re-runs). UE conventions. */
@@ -60,6 +61,8 @@ struct THEATRE_API FTheatreRouteBeatView
 	FString Variant;
 	/** Non-empty = the planner will not bake this kind yet (lookAt until spike S4). */
 	FString DisabledReason;
+	/** Doc 95: the take view's "pair" for a paired beat (tie, catalogue clip, problems), verbatim; null = not paired. */
+	TSharedPtr<FJsonObject> PairJson;
 
 	// ---- preview (marks[].beats[] of the solve preview) ----
 	/** modeled | partial | ignored. Empty = no preview has covered this beat. */
@@ -69,6 +72,12 @@ struct THEATRE_API FTheatreRouteBeatView
 	/** Seconds from the mark's arrival to this beat's start, and its length. Set only when the preview reports them. */
 	TOptional<double> OffsetSeconds;
 	TOptional<double> PreviewDurationSeconds;
+	/** Doc 95 "As built (beats after a get-up)": the beat plays after the victim's get-up (its start is a bake fact: OffsetSeconds unset),
+	 *  and the preview's display-only "about" start (approx_offset_seconds; unset = unknown). */
+	bool bPreviewAfterGetUp = false;
+	TOptional<double> PreviewApproxOffsetSeconds;
+	/** Doc 95: the solve preview's marks[].beats[].pair (role, derived attacker pose, hit times, status), verbatim; null = none. */
+	TSharedPtr<FJsonObject> PreviewPairJson;
 };
 
 /** One leg event (vault / hurdle / mantle) on the leg INTO a mark (the route schema stores it on the destination mark). Authored
@@ -169,6 +178,52 @@ struct THEATRE_API FTheatreRouteTraversalPreview
 	FString LandingNote;
 };
 
+/**
+ * "Arrive with" on one mark (doc 94; S4 fills it, the tray's pill / status line is S5). Authored half: the take view's marks[].sync
+ * (querylib.get_route_take resolves the leader; an edit's returned view carries only the three stored fields, so the resolved names
+ * are carried over from the previous view while the leader take is the same). Preview half: the solve preview's marks[].sync
+ * (TheatreRouteSyncPreview::OutcomeToJson), absent until it ran; carried across an edit marked stale with the rest of the preview.
+ */
+struct THEATRE_API FTheatreRouteSyncView
+{
+	/** The mark has an "Arrive with". Everything below is meaningless when false. */
+	bool bSet = false;
+	/** The leader prim's name (what the tray shows, e.g. "Manny1"), its named take, that take's mark spec name, the offset (+ = after). */
+	FString LeaderCharacter;
+	FString LeaderTakePath;
+	FString LeaderTakeId;
+	FString LeaderMark;
+	double OffsetSeconds = 0.0;
+	/** The sync's SYNC_* problems from get_route_take, as plain sentences (validity, doc 94 4.2). */
+	TArray<FString> Problems;
+
+	// ---- preview ----
+	/** A solve preview has reported this mark's sync. */
+	bool bHasPreview = false;
+	/** met | late | early | refused | not_playing | broken. */
+	FString Status;
+	/** met | late | early of the re-time itself (kept under not_playing); empty when it was skipped. */
+	FString RetimeStatus;
+	/** The card's status line, one sentence ("keeps up with Manny1: arrives 3.20 s", "0.40 s late at m005 even at a sprint", ...). */
+	FString Message;
+	/** Leader arrival + offset, seconds from the shot's first frame; unset without a leader number. */
+	TOptional<double> TargetSeconds;
+	/** recorded | plan; empty without a leader number ("predicted from Manny1's recording" / "... plan (not recorded yet)"). */
+	FString Basis;
+	/** > 0 only for an amber shortfall over one frame. */
+	double LateSeconds = 0.0;
+	double EarlySeconds = 0.0;
+};
+
+/** On a LEADER's mark: one other take's mark that arrives with it (get_route_take marks[].followed_by) - "Manny2 arrives with this mark". */
+struct THEATRE_API FTheatreRouteFollowerView
+{
+	FString Character;
+	FString TakePath;
+	FString DisplayName;
+	FString FollowerMark;
+};
+
 /** One leg-event kind of the direction registry (querylib.list_direction_kinds "events"), for the tray's Pass by / Arrive by menu. */
 struct THEATRE_API FTheatreRouteEventKind
 {
@@ -224,6 +279,11 @@ struct THEATRE_API FTheatreRouteMarkView
 
 	TArray<FTheatreRouteBeatView> Beats;
 
+	/** Doc 94: this mark's "Arrive with" (authored + its preview status). */
+	FTheatreRouteSyncView Sync;
+	/** Doc 94: other takes' marks that arrive with THIS mark (the leader-side note). */
+	TArray<FTheatreRouteFollowerView> FollowedBy;
+
 	// ---- preview ----
 	TOptional<double> ArriveSeconds;
 	TOptional<double> LeaveSeconds;
@@ -254,6 +314,9 @@ struct THEATRE_API FTheatreRouteTakeView
 	/** The take's serial counter (get_route_take "next_serial"): the next mark / beat / event is named from it (m%03d), so a batch can
 	 *  refer to a mark it adds. 0 = not reported. */
 	int32 NextSerial = 0;
+	/** Doc 94: the view this was parsed from carried the resolved "Arrive with" (get_route_take). An edit's returned view does not:
+	 *  the leader names and FollowedBy are then carried over from the previous view (RteCarrySyncAuthored). */
+	bool bSyncResolved = false;
 
 	// ---- preview ----
 	/** True while the merged prediction predates the last edit (it is re-run after the debounce). */
@@ -303,9 +366,20 @@ namespace TheatreRouteChoice
 		/** UTheatreRouteTake::IsActiveDerived - Python's is_active, read from the composed leaf. */
 		bool bActive = false;
 		bool bHard = false;
+		/** The take has no bake record (UTheatreRouteTake::HasBakeRecordSummary false): never recorded. */
+		bool bUnrecorded = false;
+		/** UTheatreRouteTake::GetAuthoredOrder: larger = created later; INDEX_NONE = not reported. */
+		int32 AuthoredOrder = INDEX_NONE;
 	};
 
-	/** Remembered while it still exists; else the active readable take; else the first readable; else the first; else empty. */
+	/**
+	 * Remembered while it still exists; else the active readable take; else the NEWEST readable unrecorded take (largest AuthoredOrder;
+	 * ties and unreported orders keep the list order); else the first readable; else the first; else empty.
+	 * The newest-unrecorded step - agreed by the lead 2026-10-25: "agree on newest unrecorded take wins, go". ActivateTake refuses a NEVER_BAKED take, so a
+	 * character with two unrecorded takes has no active one and the old "first readable" fallback picked by take path (a random uuid) - a
+	 * stray earlier take won over the one just made. "Newest" = the route file's authoring order (MY call: the only creation signal a
+	 * take carries, see UTheatreRouteTake::GetAuthoredOrder). Mirrored by theatre_py querylib/list_blocking_cast.default_take.
+	 */
 	THEATRE_API FString Pick(const TArray<FCandidate>& Takes, const FString* Remembered);
 
 	/**
@@ -477,13 +551,56 @@ public:
 	 */
 	void SubmitEdit(const FString& Cmd, const TSharedRef<FJsonObject>& Kwargs, const FText& Label);
 	/** Several atomics as ONE edit (apply_manual_route_edit `steps`: one capture, all-or-nothing, ONE undo step). One step is sent
-	 *  exactly as SubmitEdit always sent it (cmd / kwargs). take_path is filled per step when absent. */
+	 *  exactly as SubmitEdit always sent it (cmd / kwargs). take_path is filled per step when absent
+	 *  - except animlib.apply_route_row_sync, which has no take_path parameter (doc 94 s16 point 5). */
 	void SubmitSteps(const TArray<FTheatreRouteEditStep>& Steps, const FText& Label);
 	/** Delete a mark and, in the same edit, re-pin the traversal of the mark after it (its previous mark changes). */
 	void SubmitRemoveMark(const FString& MarkName, const FText& Label);
 
 	/** Re-read the selected take (one get_route_take) and schedule the path preview. */
 	void RequestReload();
+
+	// ---- seams for the group service (doc 94 15.9 R1: UTheatreRouteGroupService, slice 4; S-A / S-B / S-C) ----
+	/** S-A: PlaceMarkAt's ground drop: the stage ground straight under WorldPointUE (the traversal checks' TheatreGround trace), probing
+	 *  from ProbeUpCm above the point (unset = the placement click's own RtePlaceProbeUpCm) down to RtePlaceProbeDownCm below it. Unset =
+	 *  no stage ground there. Game thread. */
+	static TOptional<FVector> DropToStageGround(UWorld* World, const FVector& WorldPointUE, TOptional<double> ProbeUpCm = TOptional<double>());
+	/** S-B: the drag re-pin as a function of ANY take view (the member AppendRepinSteps is this over the observed view): set_route_event
+	 *  steps re-pinning, against After, the single pinned traversal of each named mark whose stored pin no longer matches. TakePath
+	 *  non-empty = written into each step (a multi-take batch must never fall back to the tray's take). */
+	static void AppendRepinStepsForView(const AUsdStageActor* StageActor, const FTheatreRouteTakeView& After, const TArray<FString>& MarkNames,
+		const FString& TakePath, TArray<FTheatreRouteEditStep>& InOutSteps);
+	/** S-C (doc 94 15.9 R2, one handle owner at a time): suppressed, this service draws no mark handles (the path line and discs stay).
+	 *  Nothing calls it with true until slice 6 gives the group service handles of its own (main agent's call 2026-10-25: else a saved
+	 *  group would leave the director with no draggable marks and no reason shown). */
+	void SetHandlesSuppressed(bool bSuppressed);
+	bool AreHandlesSuppressed() const { return bHandlesSuppressed; }
+	/** The take-view parser every reader shares (get_route_take, or a route atomic's return value). False = not a take view. */
+	static bool ParseTakeView(const TSharedPtr<FJsonObject>& Root, FTheatreRouteTakeView& Out);
+	/** Doc 94 section 17d (the group service's per-member previews): the solve-preview merge the tray uses, over ANY take view - a
+	 *  querylib.preview_route_take_solve result into InOut's preview fields (arrive / leave, legs, traversals, beats, "Arrive with"
+	 *  status). The member MergePreview is this over the observed view. */
+	static void MergeSolvePreview(const TSharedPtr<FJsonObject>& Root, FTheatreRouteTakeView& InOut);
+	/** Drop every preview-derived field of V (what a failed preview leaves). */
+	static void ClearSolvePreview(FTheatreRouteTakeView& V);
+	/** Carry Old's prediction onto a freshly read New of the same take, by mark name, marked stale (the tray's rule between an edit and
+	 *  the re-solve; a vault suggestion is never carried). */
+	static void CarrySolvePreview(const FTheatreRouteTakeView& Old, FTheatreRouteTakeView& New);
+
+	// ---- derived marks (lead 2026-10-25, takedown setup: "getting the takedown location right ... i had to use multiple tries") ----
+	/**
+	 * Lock MarkName of TakePath: its viewport handle cannot be dragged off the mark - a drag snaps back and toasts Reason (a takedown's
+	 * contact mark is DERIVED from the victim's takedown; "the victim's takedown decides where trailer_1 stands - change the side or move
+	 * paler_1"). An empty Reason unlocks. UI state only: nothing is written, the route file is unchanged, and the tray / Re-place still
+	 * move the mark through edits. The group service honours the same locks for its row handles.
+	 */
+	void SetMarkLock(const FString& TakePath, const FString& MarkName, const FString& Reason);
+	/** Every lock of TakePath (the take's tab rebuilt its card set). */
+	void ClearMarkLocks(const FString& TakePath);
+	/** The lock's reason, or empty when MarkName of TakePath is not locked. */
+	FString GetMarkLockReason(const FString& TakePath, const FString& MarkName) const;
+	/** Actor is one of this service's mark handles -> its mark name (the observed take's); empty for anything else. */
+	FString FindHandleMark(const AActor* Actor) const;
 
 	// ---- called by the undo step (internal) ----
 	void HandleRestored(const FString& ShotKeyAtRecord);
@@ -582,4 +699,8 @@ private:
 	bool bMarkPlacementArmed = false;
 	/** Registered with UTheatreInputSubsystem while placement is armed (TheatreRouteEdit.cpp: FRteMarkPlacementInput). */
 	TSharedPtr<IInputProcessor> PlacementInput;
+	/** S-C: the group service owns the handles (SetHandlesSuppressed). */
+	bool bHandlesSuppressed = false;
+	/** SetMarkLock: "<take path>|<mark>" -> the reason a drag is refused. */
+	TMap<FString, FString> MarkLocks;
 };

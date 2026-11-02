@@ -308,4 +308,16 @@ def theatre_dispatch_agent(b64_payload: str) -> str:
     except scene_camera.SceneCameraRefused as refusal:
         print(f"[theatre_dispatch_agent] {cmd}  {refusal}")
         return f"{REFUSED_PREFIX} {refusal}"
-    return theatre_dispatch(b64_payload)
+    # A raised exception reaches the bridge only as a traceback, of which it keeps the LAST line: a multi-line
+    # message (propose_ops' integrity refusal lists its problems above its advice) lost everything but the
+    # advice, and the choreoGRAPH agent bisected blind until its call cap. Return the whole message instead,
+    # on one line (the bridge repr-quotes the result), in the traceback's "module.Type: message" form.
+    try:
+        return theatre_dispatch(b64_payload)
+    except Exception as exc:
+        import traceback
+        traceback.print_exc()
+        kind = type(exc)
+        name = kind.__qualname__ if kind.__module__ == "builtins" else f"{kind.__module__}.{kind.__qualname__}"
+        message = " | ".join(line.strip() for line in str(exc).splitlines() if line.strip())
+        return f"{REFUSED_PREFIX} {name}: {message}"

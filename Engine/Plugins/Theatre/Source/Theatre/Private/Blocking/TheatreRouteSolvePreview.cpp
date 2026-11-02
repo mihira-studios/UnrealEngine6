@@ -5,9 +5,15 @@
 #include "Actors/TheatreCharacterProxy.h"
 #include "Animation/AnimSequenceBase.h"
 #include "Blocking/TheatreBeatClips.h"
+#include "Blocking/TheatreFightMath.h"
+#include "Blocking/TheatreFightPairs.h"
+#include "Blocking/TheatreGenAnimBaker.h"
 #include "Blocking/TheatreGenAnimDispatch.h"
 #include "Blocking/TheatreGenAnimSolveWorld.h"
 #include "Blocking/TheatreGenAnimSolver.h"
+#include "Blocking/TheatreRouteSync.h"
+#include "Blocking/TheatreRouteSyncPreview.h"
+#include "Blocking/TheatreRouteSyncPlanner.h"
 #include "Blocking/TheatreRouteTiming.h"
 #include "Blocking/TheatreRouteTraversal.h"
 #include "Blocking/TheatreShotSimCommon.h"
@@ -140,6 +146,271 @@ namespace TheatreRouteSolvePreview
 			FPaths::NormalizeFilename(Out);
 			return Out;
 		}
+
+		/** Doc 94 S4: printed only for a take with an "Arrive with" (a take without one gets the pre-S4 result, field for field). */
+		const TCHAR* GSyncNote =
+			TEXT("Arrive with: a synced mark's legs were re-timed IN MEMORY (nothing written) so it is reached when the leader reaches the leader's ")
+			TEXT("mark + the offset. The leader's number is its PLAYING, up-to-date recording (marks[].sync.basis \"recorded\") or else its own ")
+			TEXT("prediction (\"plan\"). Only legs with no authored travel time flex, within their gaits (never off-band, never past a natural sprint, ")
+			TEXT("never below a natural walk); an early mark first waits in an elastic idle on the leg's anchor. What cannot be met is amber with the ")
+			TEXT("shortfall (marks[].sync.status late / early). The legs and times below are the RE-TIMED take; legs[].travel_source \"sync\" marks a flexed leg.");
+
+		// (Doc 94 S6: FollowerFromRoute moved to TheatreRouteSyncPlanner, shared with the Route bake.)
+
+		// ---- Doc 95 (directed contact): the paired beat's preview -------------------------------------------------------------
+
+		/** What theatre_py resolved about a paired beat's PARTNER (payload marks[].beats[].pair; _route_solve_preview._payload_pair). */
+		struct FPreviewPairPayload
+		{
+			FString Role;
+			FString PartnerTakePath;
+			FString PartnerMark;
+			FString PartnerBeat;
+			FString PartnerCharacter;
+			/** Attacker: the victim's planned clip start (shot seconds) and the attacker pose the victim's planned pose derives. */
+			TOptional<double> LeaderClipStartSeconds;
+			TOptional<TheatreFight::FContactPose> LeaderDerivedAttacker;
+			/** Attacker: why the victim's numbers are missing (a plain sentence), empty otherwise. */
+			FString LeaderUnavailable;
+			/** Attacker (doc 95 "As built (walking victim settles; recorded re-place)"): what LeaderClipStartSeconds / LeaderDerivedAttacker
+			 *  were built from - "recorded" | "plan" (ApplyVictimRecordingToAttackers) - and the source ("kept" / "record" / "sync_basis" /
+			 *  "plan"). Empty when not decided (no numbers). */
+			FString LeaderDerivedBasis;
+			FString LeaderDerivedFrom;
+		};
+
+		/** marks[i].beats[j].pair -> (i, j) -> payload. Beats with no pair object are absent. */
+		TMap<FIntPoint, FPreviewPairPayload> ParsePreviewPairs(const TArray<TSharedPtr<FJsonValue>>& Marks)
+		{
+			TMap<FIntPoint, FPreviewPairPayload> Out;
+			for (int32 I = 0; I < Marks.Num(); ++I)
+			{
+				const TSharedPtr<FJsonObject> M = Marks[I].IsValid() ? Marks[I]->AsObject() : nullptr;
+				const TArray<TSharedPtr<FJsonValue>>* Beats = nullptr;
+				if (!M.IsValid() || !M->TryGetArrayField(TEXT("beats"), Beats) || !Beats)
+				{
+					continue;
+				}
+				for (int32 J = 0; J < Beats->Num(); ++J)
+				{
+					const TSharedPtr<FJsonObject> B = (*Beats)[J].IsValid() ? (*Beats)[J]->AsObject() : nullptr;
+					const TSharedPtr<FJsonValue> PV = B.IsValid() ? B->TryGetField(TEXT("pair")) : nullptr;
+					if (!PV.IsValid() || PV->Type != EJson::Object)
+					{
+						continue;
+					}
+					const TSharedPtr<FJsonObject> P = PV->AsObject();
+					FPreviewPairPayload Row;
+					Row.Role = ReadString(P, TEXT("role"));
+					Row.PartnerTakePath = ReadString(P, TEXT("partner_take_path"));
+					Row.PartnerMark = ReadString(P, TEXT("partner_mark"));
+					Row.PartnerBeat = ReadString(P, TEXT("partner_beat"));
+					Row.PartnerCharacter = ReadString(P, TEXT("partner_character"));
+					Row.LeaderUnavailable = ReadString(P, TEXT("leader_unavailable"));
+					Row.LeaderDerivedBasis = ReadString(P, TEXT("leader_derived_basis"));
+					Row.LeaderDerivedFrom = ReadString(P, TEXT("leader_derived_from"));
+					double Start = 0.0;
+					if (ReadNumber(P, TEXT("leader_clip_start_seconds"), Start))
+					{
+						Row.LeaderClipStartSeconds = Start;
+					}
+					const TSharedPtr<FJsonValue> DV = P->TryGetField(TEXT("leader_derived_attacker"));
+					const TSharedPtr<FJsonObject> D = DV.IsValid() && DV->Type == EJson::Object ? DV->AsObject() : nullptr;
+					const TArray<TSharedPtr<FJsonValue>>* Loc = nullptr;
+					double Yaw = 0.0;
+					if (D.IsValid() && D->TryGetArrayField(TEXT("location"), Loc) && Loc && Loc->Num() == 3 && ReadNumber(D, TEXT("yaw_deg"), Yaw))
+					{
+						TheatreFight::FContactPose Pose;
+						Pose.FeetCm = FVector((*Loc)[0]->AsNumber(), (*Loc)[1]->AsNumber(), (*Loc)[2]->AsNumber());
+						Pose.YawDeg = Yaw;
+						Row.LeaderDerivedAttacker = Pose;
+					}
+					Out.Add(FIntPoint(I, J), MoveTemp(Row));
+				}
+			}
+			return Out;
+		}
+
+		/** Sets leader_derived_attacker {location[3], yaw_deg} on a payload pair object. */
+		void SetDerivedAttackerField(const TSharedPtr<FJsonObject>& P, const TheatreFight::FContactPose& Pose)
+		{
+			const TSharedRef<FJsonObject> Derived = MakeShared<FJsonObject>();
+			TArray<TSharedPtr<FJsonValue>> Xyz;
+			Xyz.Add(MakeShared<FJsonValueNumber>(Pose.FeetCm.X));
+			Xyz.Add(MakeShared<FJsonValueNumber>(Pose.FeetCm.Y));
+			Xyz.Add(MakeShared<FJsonValueNumber>(Pose.FeetCm.Z));
+			Derived->SetArrayField(TEXT("location"), Xyz);
+			Derived->SetNumberField(TEXT("yaw_deg"), Pose.YawDeg);
+			P->SetObjectField(TEXT("leader_derived_attacker"), Derived);
+		}
+
+		/**
+		 * Doc 95 "As built (walking victim settles; recorded re-place)": every ATTACKER pair object in the payload gets its victim numbers
+		 * from the victim's RECORDED (or kept) clip start when the bake would aim there - TheatreFightPairs::ChooseDerivedBasis over the
+		 * kept Play simulation (UTheatreGenAnimBaker::GetKeptPairClipStart) and theatre_py's leader_recorded_* (get_route_take's
+		 * pair.leader.recorded_*) - so leader_clip_start_seconds and leader_derived_attacker are the very numbers AimAttackerFromRecording
+		 * derives (same catalogue entry, same AttackerPoseFromVictim). Done BEFORE the timing parse, as the bake writes
+		 * leader_derived_attacker before its own: the turn yaw, the approach point and the approach plan all follow. Otherwise the plan
+		 * numbers theatre_py sent stay. Writes leader_derived_basis ("recorded" | "plan") + leader_derived_from on every attacker pair.
+		 * Victim pairs and takes without a paired beat are untouched (nothing is read, nothing is written).
+		 */
+		void ApplyVictimRecordingToAttackers(const TArray<TSharedPtr<FJsonValue>>& Marks, TArray<FString>& OutLog)
+		{
+			const UTheatreGenAnimBaker* Baker = GEditor ? GEditor->GetEditorSubsystem<UTheatreGenAnimBaker>() : nullptr;
+			for (const TSharedPtr<FJsonValue>& MV : Marks)
+			{
+				const TSharedPtr<FJsonObject> M = MV.IsValid() && MV->Type == EJson::Object ? MV->AsObject() : nullptr;
+				const TArray<TSharedPtr<FJsonValue>>* Beats = nullptr;
+				if (!M.IsValid() || !M->TryGetArrayField(TEXT("beats"), Beats) || !Beats)
+				{
+					continue;
+				}
+				for (const TSharedPtr<FJsonValue>& BV : *Beats)
+				{
+					const TSharedPtr<FJsonObject> B = BV.IsValid() && BV->Type == EJson::Object ? BV->AsObject() : nullptr;
+					const TSharedPtr<FJsonValue> PV = B.IsValid() ? B->TryGetField(TEXT("pair")) : nullptr;
+					const TSharedPtr<FJsonObject> P = PV.IsValid() && PV->Type == EJson::Object ? PV->AsObject() : nullptr;
+					if (!P.IsValid() || ReadString(P, TEXT("role")) != TEXT("attacker"))
+					{
+						continue;
+					}
+					const FString Where = ReadString(M, TEXT("name")) + TEXT("/") + ReadString(B, TEXT("name"));
+					const FString VictimTake = ReadString(P, TEXT("partner_take_path"));
+					const FString VictimMark = ReadString(P, TEXT("partner_mark"));
+					const FString VictimBeat = ReadString(P, TEXT("partner_beat"));
+
+					// A proposal's victim (theatre_py leader_proposed): its PROPOSED marks are the truth - no recording / kept simulation of the
+					// file describes them, so the plan, always.
+					bool bProposedVictim = false;
+					P->TryGetBoolField(TEXT("leader_proposed"), bProposedVictim);
+					if (bProposedVictim)
+					{
+						OutLog.Add(FString::Printf(TEXT("pair: %s derived from the victim's PLAN (the victim is a take of the open proposal)"), *Where));
+						P->SetStringField(TEXT("leader_derived_basis"), TEXT("plan"));
+						P->SetStringField(TEXT("leader_derived_from"), TEXT("plan"));
+						continue;
+					}
+					TheatreFightPairs::FVictimClipStart Kept;
+					if (Baker && !VictimTake.IsEmpty() && !VictimMark.IsEmpty() && !VictimBeat.IsEmpty())
+					{
+						Kept.bSet = Baker->GetKeptPairClipStart(VictimTake, VictimMark, VictimBeat, Kept.ClipStartSeconds, Kept.Pose.FeetCm, Kept.Pose.YawDeg);
+					}
+					TheatreFightPairs::FVictimClipStart Recorded;
+					{
+						double Start = 0.0;
+						const TArray<TSharedPtr<FJsonValue>>* Pose = nullptr;
+						if (ReadNumber(P, TEXT("leader_recorded_clip_start_seconds"), Start) && P->TryGetArrayField(TEXT("leader_recorded_clip_start_pose"), Pose)
+							&& Pose && Pose->Num() == 4)
+						{
+							Recorded.bSet = true;
+							Recorded.ClipStartSeconds = Start;
+							Recorded.Pose.FeetCm = FVector((*Pose)[0]->AsNumber(), (*Pose)[1]->AsNumber(), (*Pose)[2]->AsNumber());
+							Recorded.Pose.YawDeg = (*Pose)[3]->AsNumber();
+						}
+					}
+					TheatreFightPairs::FDerivedBasis Basis = TheatreFightPairs::ChooseDerivedBasis(Kept, Recorded,
+						ReadString(P, TEXT("leader_recorded_from")), ReadString(P, TEXT("leader_recorded_state")));
+					if (Basis.bRecorded)
+					{
+						// The attacker plays its victim's catalogue entry (the intent theatre_py copied onto this pair object): the bake's resolve.
+						TheatreRouteTiming::FBeatInput Intent;
+						Intent.Name = ReadString(B, TEXT("name"));
+						Intent.Kind = TEXT("paired");
+						Intent.PairRole = TEXT("attacker");
+						Intent.PairKind = ReadString(P, TEXT("kind"));
+						Intent.PairDirection = ReadString(P, TEXT("direction"));
+						Intent.PairEntry = ReadString(P, TEXT("entry"));
+						Intent.PairVariant = ReadString(P, TEXT("variant"));
+						TheatreFightPairs::FPairFacts Facts;
+						FString Why;
+						if (TheatreFightPairs::ResolvePairForBeat(Intent, Facts, Why))
+						{
+							const TheatreFight::FContactPose Target = TheatreFight::AttackerPoseFromVictim(Basis.Clip.Pose, Facts.Offset);
+							SetDerivedAttackerField(P, Target);
+							P->SetNumberField(TEXT("leader_clip_start_seconds"), Basis.Clip.ClipStartSeconds);
+							P->SetField(TEXT("leader_unavailable"), MakeShared<FJsonValueNull>()); // the recording is everything the bake needs
+							OutLog.Add(FString::Printf(TEXT("pair: %s derived from the victim's RECORDED takedown (%s): clip start %.6f s, pose (%.3f, %.3f, %.3f) yaw %.3f -> attacker spot (%.3f, %.3f, %.3f) yaw %.3f - the attacker's bake aims at the same numbers"),
+								*Where, *Basis.From, Basis.Clip.ClipStartSeconds, Basis.Clip.Pose.FeetCm.X, Basis.Clip.Pose.FeetCm.Y, Basis.Clip.Pose.FeetCm.Z, Basis.Clip.Pose.YawDeg,
+								Target.FeetCm.X, Target.FeetCm.Y, Target.FeetCm.Z, Target.YawDeg));
+						}
+						else
+						{
+							Basis.bRecorded = false;
+							Basis.From = TEXT("plan");
+							Basis.WhyPlan = FString::Printf(TEXT("the takedown cannot be read for the recording (%s)"), *Why);
+						}
+					}
+					if (!Basis.bRecorded)
+					{
+						OutLog.Add(FString::Printf(TEXT("pair: %s derived from the victim's PLAN%s"), *Where,
+							Basis.WhyPlan.IsEmpty() ? TEXT(" (no recording of it is playing)") : *FString::Printf(TEXT(" (%s)"), *Basis.WhyPlan)));
+					}
+					P->SetStringField(TEXT("leader_derived_basis"), TheatreFightPairs::DerivedBasisName(Basis));
+					P->SetStringField(TEXT("leader_derived_from"), Basis.From);
+				}
+			}
+		}
+
+		/** A single-mark take whose START's LAST beat is a paired beat (doc 95: a standing victim usually never leaves START; the
+		 *  takedown is the last beat). The ONLY one-mark take the preview solves - every other one keeps the "need two marks" refusal. */
+		bool IsStandingPairTake(const TArray<TSharedPtr<FJsonValue>>& Marks)
+		{
+			if (Marks.Num() != 1 || !Marks[0].IsValid() || Marks[0]->Type != EJson::Object)
+			{
+				return false;
+			}
+			const TArray<TSharedPtr<FJsonValue>>* Beats = nullptr;
+			if (!Marks[0]->AsObject()->TryGetArrayField(TEXT("beats"), Beats) || !Beats || Beats->Num() == 0)
+			{
+				return false;
+			}
+			// Doc 95 "As built (beats after a get-up)": the one shape rule - the takedown may be followed by turn / idle / look around.
+			TArray<FString> Kinds;
+			for (const TSharedPtr<FJsonValue>& B : *Beats)
+			{
+				Kinds.Add(B.IsValid() && B->Type == EJson::Object ? ReadString(B->AsObject(), TEXT("kind")) : FString());
+			}
+			return TheatreRouteTiming::IsStandingPairBeatKinds(Kinds);
+		}
+
+		/** The attacker's approach (doc 95 "As built (no wait at contact)") against one solve: the leg into mark I, its paired beat B. THE
+		 *  rule is TheatreFight::PlanApproach fed by TheatreFightPairs::MakeApproachInput / DepartureMarksFromPlan - the bake's very calls. */
+		TheatreFight::FApproachPlan PreviewPairApproach(const TheatreRouteTraversal::FRouteSolveResult& Route, const TheatreRouteTraversal::FRouteSolveRequest& Request,
+			const TArray<int32>& SyncedMarks, int32 I, const TheatreRouteTiming::FBeatPlan& B, double LeaderClipStartSec, const FString& NoReplanReason)
+		{
+			const TArray<TheatreFight::FDepartureMarkInfo> Infos = TheatreFightPairs::DepartureMarksFromPlan(Route.TwoPass.Plan, Request.TimingMarks, SyncedMarks);
+			const TheatreFight::FDepartureStop Departure = TheatreFight::FindDepartureStop(Infos, I, Request.Leg1StartSpeedCmS > 0.0);
+			TheatreFight::FApproachInput In = TheatreFightPairs::MakeApproachInput(Route.Solve.Solved, Route.Solve.Params.Gaits, Request.SolverMarks, I, B,
+				LeaderClipStartSec, Departure);
+			In.NoReplanReason = NoReplanReason;
+			return TheatreFight::PlanApproach(In);
+		}
+
+		TSharedRef<FJsonValue> PreviewPairPoseJson(const TOptional<TheatreFight::FContactPose>& Pose)
+		{
+			if (!Pose.IsSet())
+			{
+				return MakeShared<FJsonValueNull>();
+			}
+			const TSharedRef<FJsonObject> O = MakeShared<FJsonObject>();
+			O->SetField(TEXT("location"), JVec(Pose->FeetCm));
+			O->SetNumberField(TEXT("yaw_deg"), Pose->YawDeg);
+			return JObj(O);
+		}
+
+		TSharedRef<FJsonValue> PreviewPairStr(const FString& S)
+		{
+			return S.IsEmpty() ? TSharedRef<FJsonValue>(MakeShared<FJsonValueNull>()) : JStr(S);
+		}
+
+		FString PreviewPairSide(const FString& Direction)
+		{
+			if (Direction == TEXT("front")) return TEXT("the front");
+			if (Direction == TEXT("back"))  return TEXT("behind");
+			if (Direction == TEXT("left"))  return TEXT("the left");
+			if (Direction == TEXT("right")) return TEXT("the right");
+			return Direction;
+		}
 	}
 
 	bool Run(const FString& InInputJson, FString& OutResultJson, FString& OutMessage)
@@ -172,7 +443,10 @@ namespace TheatreRouteSolvePreview
 			return true;
 		};
 
-		if (MarkValues->Num() < 2)
+		// Doc 95: a one-mark take whose START ends in a takedown (the standing victim) is previewed without a solve; any other one-mark take
+		// keeps the refusal, so its result is exactly what it was.
+		const bool bStandingPair = IsStandingPairTake(*MarkValues);
+		if (MarkValues->Num() < 2 && !bStandingPair)
 		{
 			return Emit(MakeFailure(TEXT("input"), FString::Printf(TEXT("need a START and at least one more mark; got %d."), MarkValues->Num())));
 		}
@@ -204,15 +478,46 @@ namespace TheatreRouteSolvePreview
 		// Doc 84: the ONE clip resolver, shared with the bake (TheatreBeatClips; the list is Content/Direction/beat_clips.json, a beat's
 		// variant overrides it), so a look-around is timed from the very clip the bake will play.
 		TimingOptions.ResolveAnimClip = &TheatreBeatClips::ResolveBeatClip;
+		// Doc 95: the ONE pair resolver, shared with the bake (TheatreFightPairs: the beat_clips.json "pairs" catalogue + the PSIA).
+		TimingOptions.ResolvePairClip = &TheatreFightPairs::ResolvePairBeatClip;
+		// Doc 95 "As built (walking victim settles; recorded re-place)": an attacker's victim numbers from the victim's RECORDED / kept clip
+		// start when there is one the bake would aim at - before the timing parse reads leader_derived_attacker (the turn yaw).
+		{
+			TArray<FString> BasisLog;
+			ApplyVictimRecordingToAttackers(*MarkValues, BasisLog);
+			for (const FString& Line : BasisLog)
+			{
+				UE_LOG(LogTheatreRoutePreview, Log, TEXT("%s"), *Line);
+			}
+		}
 		TArray<TheatreRouteTiming::FMarkInput> TimingMarks;
 		FString TimingError;
 		if (!TheatreRouteTiming::ParseMarksJson(*MarkValues, TimingMarks, TimingError))
 		{
 			return Emit(MakeFailure(TEXT("input"), TimingError));
 		}
+		// Doc 95: theatre_py sends the character's placed yaw ("start_yaw_deg", the slot's rig-convention facing - the bake measures its own)
+		// ONLY for a take with a paired beat, so the victim's pose at a START takedown is known. Every other take: START's facing stays
+		// unknown here, exactly as before.
+		const TMap<FIntPoint, FPreviewPairPayload> PairPayloads = ParsePreviewPairs(*MarkValues);
+		const FString PairCharacter = ReadString(Root, TEXT("character"));
+		{
+			double StartYaw = 0.0;
+			if (PairPayloads.Num() > 0 && ReadNumber(Root, TEXT("start_yaw_deg"), StartYaw) && TimingMarks.Num() > 0)
+			{
+				TimingMarks[0].ArrivalYawDeg = StartYaw;
+			}
+		}
 		// Pass-1 plan: names and Route kinds for the mapping below (the arrival headings the second pass adds change neither). The plan
 		// the result reports is PlanAndSolve's final one.
 		const TheatreRouteTiming::FTakePlan FirstPlan = TheatreRouteTiming::PlanTake(TimingMarks, TimingOptions);
+		// Doc 94 S4: "Arrive with" per mark, the leader's number already resolved by theatre_py (empty for every unsynced take).
+		TArray<TheatreRouteSyncPreview::FMarkSync> MarkSyncs;
+		FString SyncError;
+		if (!TheatreRouteSyncPreview::ParseMarkSyncs(*MarkValues, MarkSyncs, SyncError))
+		{
+			return Emit(MakeFailure(TEXT("input"), SyncError));
+		}
 
 		// ---- map every mark. Refusals happen here, before any navmesh work.
 		const int32 NumMarks = MarkValues->Num();
@@ -340,8 +645,8 @@ namespace TheatreRouteSolvePreview
 		Request.SearchBox = TheatreGenAnimSolveWorld::ComputeSearchBox(SolverMarks, RunUpGrowthCm);
 		// Review fix 9: a jump's flight is a whole number of the BAKE's steps, 1 / (fps x GSubsteps) - the shot's own rate, not an assumed
 		// 24: the payload's "fps" when the caller sends it, else the timeline's frame rate (the shot the editor plays); 0 = the 24 fps default.
+		double Fps = 0.0;
 		{
-			double Fps = 0.0;
 			if (!Root->TryGetNumberField(TEXT("fps"), Fps) || !(Fps > 0.0))
 			{
 				const UTheatreTimeline* FpsTimeline = GEditor ? GEditor->GetEditorSubsystem<UTheatreTimeline>() : nullptr;
@@ -349,8 +654,148 @@ namespace TheatreRouteSolvePreview
 			}
 			Request.StepSeconds = Fps > 0.0 ? 1.0 / (Fps * TheatreShotSim::GSubsteps) : 0.0;
 		}
+		// Doc 95 "As built (arrive facing + proposal victim)" (lead 2026-10-25 on the attacker turning in place before its punch: "we should
+		// theoretically be able to blend to the correct pose faster than stand about a bit and then punch"): a takedown attacker walks into
+		// its contact mark through an implicit approach point behind it on the derived facing, so it arrives facing the victim and the
+		// standing turn is ~0. The bake's rule (TheatreFightPairs::MakeContactApproach); every take without an attacker beat adds nothing.
+		TheatreGenAnimSolveWorld::FLegApproach ContactApproach;
+		FString ContactApproachWhyNot;
+		const bool bContactApproach = !bStandingPair && TheatreFightPairs::MakeContactApproach(TimingMarks, SolverMarks, ContactApproach, ContactApproachWhyNot);
+		if (bContactApproach)
+		{
+			Request.Approaches.Add(ContactApproach);
+		}
 		TheatreRouteTraversal::FRouteSolveResult Route;
-		TheatreRouteTraversal::SolveRouteTake(Request, Route);
+		if (bStandingPair)
+		{
+			// Doc 95: the standing victim (one mark, START ending in its takedown). Nothing moves, so there is no navmesh and no solve: the
+			// plan alone, START arriving at 0 and leaving after its beats. Filled into the solve's shape so every field below reads as usual.
+			Route.bOk = true;
+			Route.Solve.bOk = true;
+			Route.TwoPass.Plan = TheatreRouteTiming::PlanTake(TimingMarks, TimingOptions);
+			Route.TwoPass.ArrivalYawDeg = { TimingMarks[0].ArrivalYawDeg };
+			Route.TwoPass.NumSolves = 0;
+			TheatreGenAnimSolver::FSolveResult& Standing = Route.Solve.Solved;
+			Standing.bOk = true;
+			TheatreGenAnimSolver::FMarkResult Start;
+			Start.Kind = TheatreGenAnimSolver::EMarkKind::Start;
+			Start.LocationUE = SolverMarks[0].LocationUE;
+			Start.HoldSeconds = Route.TwoPass.Plan.Marks[0].SolverHoldSeconds;
+			Start.TurnDeltaDeg = Route.TwoPass.Plan.Marks[0].NetTurnDeg;
+			Start.TurnDurationSec = TurnRateDegS > 0.0 ? FMath::Abs(Start.TurnDeltaDeg) / TurnRateDegS : 0.0;
+			Start.ArrivalTimeSec = 0.0;
+			Start.DepartureTimeSec = Start.HoldSeconds;
+			Standing.Marks.Add(Start);
+			Standing.Legs.SetNum(1); // index 0 is the placeholder (Legs[i] is the leg INTO mark i)
+			Standing.DrivenPoints.Add(Start.LocationUE);
+		}
+		else
+		{
+			TheatreRouteTraversal::SolveRouteTake(Request, Route);
+		}
+
+		// ---- Doc 94 S4: "Arrive with". The plain solve above is the follower's own pace; TheatreRouteSyncPreview re-times the synced
+		// marks on it (pure), verifies ONCE on the planner with the in-memory travel / gait / elastic slack, corrects ONCE if a clip
+		// switched, and says which result to report. An unsynced take never enters this block (byte for byte the pre-S4 preview).
+		TheatreRouteSyncPreview::FResult SyncResult;
+		TheatreRouteSyncPreview::FLeaderStats SyncLeaders;
+		double SyncMs = 0.0;
+		const bool bSynced = Route.bOk && MarkSyncs.Num() > 0;
+		if (bSynced)
+		{
+			TheatreRouteSyncPreview::ParseLeaderStats(Root, SyncLeaders);
+			TheatreRouteSync::FSyncOptions SyncOptions;
+			SyncOptions.Fps = Fps > 0.0 ? Fps : TheatreRouteSync::GDefaultFps;
+			// Doc 94 S6: the ONE re-time on the planner, shared with the Route bake (TheatreRouteSyncPlanner::Retime). On return Route is the
+			// reported (re-timed) solve - its legs, times, path and traversals are what the preview shows.
+			TheatreRouteSyncPlanner::FRetimed Retimed;
+			TheatreRouteSyncPlanner::Retime(Request, Route, MarkSyncs, SyncOptions, Retimed);
+			SyncResult = MoveTemp(Retimed.Sync);
+			SyncMs = Retimed.RetimeMs;
+			UE_LOG(LogTheatreRoutePreview, Log, TEXT("%s"), *TheatreRouteSyncPreview::DescribeCost(SyncResult, SyncLeaders, SyncMs));
+		}
+		// ---- Doc 95 "As built (no wait at contact)" (lead 2026-10-25 on the sh003 takedown: standing about before the punch is "definitely
+		// not acceptable"): an EARLY attacker never stands at its contact mark. Its last leg is slowed first (never below a walk, lead Q2), the
+		// rest is stood BEFORE it leaves its previous stop (that stop's elastic idle first, doc 94's order) - ONE more solve in memory (nothing
+		// written), the arrive-with re-time's pattern - and the bake's arrival control walks off the small early margin the plan keeps. A take
+		// also re-timed by an "Arrive with" gets neither (the re-time owns its legs): its slack goes to the trim, then a wait at contact
+		// (amber). The card reports the plan made on the solve BEFORE the re-plan (PairApproaches). A take with no attacker paired beat never
+		// enters this block.
+		int32 PairSlowedMark = INDEX_NONE;
+		FString PairSlowNote;
+		TMap<FIntPoint, TheatreFight::FApproachPlan> PairApproaches;
+		if (Route.bOk && !bStandingPair)
+		{
+			TArray<int32> SyncedMarks;
+			for (const TheatreRouteSyncPreview::FMarkSync& S : MarkSyncs)
+			{
+				SyncedMarks.Add(S.MarkIndex);
+			}
+			const FString NoReplan = bSynced ? FString(TEXT("the attacker's take is also re-timed by an \"Arrive with\", which owns its legs")) : FString();
+			for (const TPair<FIntPoint, FPreviewPairPayload>& P : PairPayloads)
+			{
+				const int32 I = P.Key.X;
+				const TheatreRouteTiming::FTakePlan& Plan = Route.TwoPass.Plan;
+				if (P.Value.Role != TEXT("attacker") || !P.Value.LeaderClipStartSeconds.IsSet() || !Plan.Marks.IsValidIndex(I) || !Plan.Marks[I].Beats.IsValidIndex(P.Key.Y))
+				{
+					continue;
+				}
+				const TheatreRouteTiming::FBeatPlan B = Plan.Marks[I].Beats[P.Key.Y]; // a copy: Route is replaced below
+				if (B.Timing != TheatreRouteTiming::EBeatTiming::Timed || !B.OffsetSeconds.IsSet())
+				{
+					continue;
+				}
+				const FString MarkName = Plan.Marks[I].Name;
+				const double SlackBefore = *P.Value.LeaderClipStartSeconds
+					- ((Route.Solve.Solved.Marks.IsValidIndex(I) ? Route.Solve.Solved.Marks[I].ArrivalTimeSec : 0.0) + B.OffsetSeconds.Get(0.0) + B.PairTurnSeconds);
+				TheatreFight::FApproachPlan Approach = PreviewPairApproach(Route, Request, SyncedMarks, I, B, *P.Value.LeaderClipStartSeconds, NoReplan);
+				if (!Approach.bLate && (Approach.bSlowed || Approach.DepartureDelaySec > 0.0))
+				{
+					TheatreRouteTraversal::FRouteSolveRequest Replanned = Request;
+					if (Approach.bSlowed)
+					{
+						Replanned.SolverMarks[I].TravelSeconds = Approach.TravelSec;
+					}
+					TheatreFightPairs::ApplyDepartureDelay(Approach, Replanned.TimingMarks);
+					TheatreRouteTraversal::FRouteSolveResult ReplannedRoute;
+					TheatreRouteTraversal::SolveRouteTake(Replanned, ReplannedRoute);
+					if (ReplannedRoute.bOk)
+					{
+						Route = MoveTemp(ReplannedRoute);
+						Request = MoveTemp(Replanned);
+						PairSlowedMark = Approach.bSlowed ? I : INDEX_NONE;
+					}
+					else
+					{
+						// Shown at its own pace: the same rule with the re-plan refused, so the slack is the trim's, then a wait at contact.
+						const FString Why = FString::Printf(TEXT("the slower / later plan could not be solved (%s: %s)"), *ReplannedRoute.FailedStage, *ReplannedRoute.Message);
+						PairSlowNote = FString::Printf(TEXT("the takedown's approach is shown at its own pace: %s"), *Why);
+						Approach = PreviewPairApproach(Route, Request, SyncedMarks, I, B, *P.Value.LeaderClipStartSeconds, Why);
+					}
+				}
+				UE_LOG(LogTheatreRoutePreview, Log, TEXT("pair: %s/%s approach: slack %.3f s | %s | %s | trim %.3f s of %.3f s | wait at contact %.3f s%s"),
+					*MarkName, *B.Name, SlackBefore,
+					Approach.bSlowed ? *FString::Printf(TEXT("last leg %.3f s"), Approach.TravelSec) : (Approach.NoSlowReason.IsEmpty() ? TEXT("own pace") : *Approach.NoSlowReason),
+					Approach.DepartureDelaySec > 0.0 ? *TheatreFightPairs::DescribeDeparture(Approach) : (Approach.NoDepartureReason.IsEmpty() ? TEXT("no departure delay") : *Approach.NoDepartureReason),
+					Approach.TrimSec, Approach.TrimCapacitySec, Approach.WaitSec, Approach.bContactWait ? TEXT(" - AMBER") : TEXT(""));
+				PairApproaches.Add(P.Key, Approach);
+				break; // v1: one attacker beat per take (PAIR_NOT_LAST)
+			}
+			if (!PairSlowNote.IsEmpty())
+			{
+				UE_LOG(LogTheatreRoutePreview, Log, TEXT("pair: %s"), *PairSlowNote);
+			}
+		}
+		if (bContactApproach && Route.bOk && TimingMarks.IsValidIndex(ContactApproach.ToMarkIndex))
+		{
+			UE_LOG(LogTheatreRoutePreview, Log, TEXT("pair: %s approach point: %s"), *TimingMarks[ContactApproach.ToMarkIndex].Name,
+				*TheatreFightPairs::DescribeContactApproach(ContactApproach, Route.Solve.Approaches, SolverMarks[ContactApproach.ToMarkIndex].LocationUE));
+		}
+		else if (!ContactApproachWhyNot.IsEmpty())
+		{
+			UE_LOG(LogTheatreRoutePreview, Log, TEXT("pair: no approach point: %s"), *ContactApproachWhyNot);
+		}
+
 		// A traversal = a stored event (override) or an automatic climb / mantle (TheatreRouteDetect, nothing stored).
 		const bool bTraversals = Route.Traversals.Items.Num() > 0;
 		auto TraversalsJson = [&Route](const TheatreGenAnimSolveWorld::FWorldSolveOutput* SolveOut)
@@ -431,6 +876,14 @@ namespace TheatreRouteSolvePreview
 		{
 			Warnings.AddUnique(Note);
 		}
+		if (!PairSlowNote.IsEmpty())
+		{
+			Warnings.AddUnique(PairSlowNote);
+		}
+		if (bStandingPair)
+		{
+			R->SetBoolField(TEXT("standing_take"), true); // doc 95, additive: a one-mark take ending in its takedown - no navmesh, no solve
+		}
 
 		// legs (index 0 is a placeholder: Legs[i] is the leg INTO mark i)
 		TArray<TSharedPtr<FJsonValue>> LegValues;
@@ -442,7 +895,9 @@ namespace TheatreRouteSolvePreview
 			L->SetNumberField(TEXT("from_mark"), Leg.FromMarkIndex);
 			L->SetNumberField(TEXT("to_mark"), Leg.ToMarkIndex);
 			L->SetStringField(TEXT("gait"), GaitNames[FMath::Clamp(Leg.GaitIndex, 0, 2)]);
-			L->SetBoolField(TEXT("gait_auto"), Leg.bGaitWasAuto);
+			// Doc 94 S4: a leg the arrive-with re-time flexed was FED an explicit gait + travel; the card still describes what is authored.
+			const bool bRetimedLeg = bSynced && SyncResult.Reported.bLegChanged.IsValidIndex(I) && SyncResult.Reported.bLegChanged[I];
+			L->SetBoolField(TEXT("gait_auto"), bRetimedLeg ? SolverMarks[I].GaitName.IsEmpty() : Leg.bGaitWasAuto);
 			// Route-baker/11 (additive): an auto leg that kept the gait it arrived with over a PASS mark (TheatreGenAnimSolver::
 			// AutoGaitCarriesThroughPass); "gait" is then the carried gait. False for every other leg.
 			L->SetBoolField(TEXT("gait_carried"), Leg.bGaitCarried);
@@ -450,7 +905,15 @@ namespace TheatreRouteSolvePreview
 			L->SetNumberField(TEXT("straight_length_cm"), Leg.StraightLengthCm);
 			L->SetNumberField(TEXT("rounded_length_cm"), Leg.RoundedLengthCm);
 			L->SetNumberField(TEXT("travel_seconds"), Leg.TravelSecondsSolved);
-			L->SetStringField(TEXT("travel_source"), Leg.bAuthoredTravel ? TEXT("authored") : TEXT("natural"));
+			L->SetStringField(TEXT("travel_source"), bRetimedLeg ? TEXT("sync") : PairSlowedMark == I ? TEXT("pair") : Leg.bAuthoredTravel ? TEXT("authored") : TEXT("natural"));
+			if (bSynced)
+			{
+				L->SetBoolField(TEXT("sync_retimed"), bRetimedLeg); // additive, synced takes only
+			}
+			if (PairSlowedMark == I)
+			{
+				L->SetBoolField(TEXT("pair_slowed"), true); // doc 95 Q2, additive: only on the attacker's slowed last leg
+			}
 			L->SetBoolField(TEXT("outside_gait_band"), Leg.bOutsideGaitBand);
 			L->SetBoolField(TEXT("infeasible"), Leg.bInfeasible);
 			L->SetNumberField(TEXT("start_speed_cm_s"), Leg.StartSpeedCmS);
@@ -491,6 +954,260 @@ namespace TheatreRouteSolvePreview
 			}
 		}
 		R->SetField(TEXT("legs"), MakeShared<FJsonValueArray>(LegValues));
+
+		// Doc 95: a paired beat's `pair` (the contract the tray builds against): role, clip_id, label, strike, contact_seconds_real,
+		// hits_real [{strike, seconds}], partner_take_path / partner_mark / partner_beat, derived_attacker {location, yaw_deg} | null, status
+		// ok | amber | refused, message, and on the attacker wait_seconds (the last-resort stand at contact) + departure_delay_seconds /
+		// departure_mark (doc 95 "As built (no wait at contact)"). "_real" seconds are SHOT seconds: the CLIP start + clip seconds /
+		// the attacker montage's rate. MY call: the clip start on BOTH roles is the victim's (the attacker's clip is pinned to it), so both
+		// cards show the same hit times; an attacker's own beat starts earlier (its turn and wait come first).
+		auto PairJson = [&](int32 I, int32 J, const TheatreRouteTiming::FBeatPlan& B, const TheatreGenAnimSolver::FMarkResult& SM) -> TSharedRef<FJsonObject>
+		{
+			const FPreviewPairPayload* Payload = PairPayloads.Find(FIntPoint(I, J));
+			const bool bVictim = B.PairRole == TEXT("victim");
+			const bool bAttacker = B.PairRole == TEXT("attacker");
+			const FString Me = PairCharacter.IsEmpty() ? FString(TEXT("This character")) : PairCharacter;
+			const FString Partner = Payload && !Payload->PartnerCharacter.IsEmpty() ? Payload->PartnerCharacter : FString(bVictim ? TEXT("the attacker") : TEXT("the victim"));
+			const TSharedRef<FJsonObject> O = MakeShared<FJsonObject>();
+			O->SetStringField(TEXT("role"), B.PairRole);
+			O->SetField(TEXT("clip_id"), PreviewPairStr(B.PairClipId));
+			O->SetField(TEXT("label"), PreviewPairStr(B.PairLabel));
+			O->SetField(TEXT("strike"), PreviewPairStr(B.PairStrike));
+
+			TOptional<double> ClipStart;
+			if (bVictim && B.OffsetSeconds.IsSet())
+			{
+				ClipStart = SM.ArrivalTimeSec + *B.OffsetSeconds;
+			}
+			else if (bAttacker && Payload && Payload->LeaderClipStartSeconds.IsSet())
+			{
+				ClipStart = *Payload->LeaderClipStartSeconds;
+			}
+			O->SetField(TEXT("contact_seconds_real"), ClipStart.IsSet() && B.PairContactSeconds.IsSet() ? JNum(*ClipStart + *B.PairContactSeconds)
+				: TSharedRef<FJsonValue>(MakeShared<FJsonValueNull>()));
+			TArray<TSharedPtr<FJsonValue>> Hits;
+			for (const TPair<FString, double>& H : B.PairHits)
+			{
+				const TSharedRef<FJsonObject> HO = MakeShared<FJsonObject>();
+				HO->SetStringField(TEXT("strike"), H.Key);
+				HO->SetField(TEXT("seconds"), ClipStart.IsSet() ? JNum(*ClipStart + H.Value) : TSharedRef<FJsonValue>(MakeShared<FJsonValueNull>()));
+				Hits.Add(JObj(HO));
+			}
+			O->SetField(TEXT("hits_real"), MakeShared<FJsonValueArray>(Hits));
+			O->SetField(TEXT("partner_take_path"), PreviewPairStr(Payload ? Payload->PartnerTakePath : FString()));
+			O->SetField(TEXT("partner_mark"), PreviewPairStr(Payload ? Payload->PartnerMark : FString()));
+			O->SetField(TEXT("partner_beat"), PreviewPairStr(Payload ? Payload->PartnerBeat : FString()));
+			// Doc 95 "As built (get-up)": what the victim does after the takedown - "staysDown" | "getsUp" (the beat's pairAfter, default
+			// spelled out). Victim only; the get-up is not timed (it starts when the body comes to rest, which only the bake knows).
+			if (bVictim && TimingMarks.IsValidIndex(I) && TimingMarks[I].Beats.IsValidIndex(J))
+			{
+				O->SetStringField(TEXT("after"), TheatreFightPairs::IsGetsUp(TimingMarks[I].Beats[J].PairAfter) ? TEXT("getsUp") : TEXT("staysDown"));
+			}
+
+			FString Status = TEXT("ok");
+			FString Message;
+			auto Set = [&Status, &Message](const TCHAR* InStatus, const FString& InMessage)
+			{
+				// The worst status wins; its message is the one shown.
+				const int32 Rank = FCString::Strcmp(InStatus, TEXT("refused")) == 0 ? 2 : FCString::Strcmp(InStatus, TEXT("amber")) == 0 ? 1 : 0;
+				const int32 Have = Status == TEXT("refused") ? 2 : Status == TEXT("amber") ? 1 : 0;
+				if (Message.IsEmpty() || Rank > Have)
+				{
+					Status = InStatus;
+					Message = InMessage;
+				}
+			};
+			TOptional<TheatreFight::FContactPose> Derived;
+			FString DerivedBasis; // doc 95 (recorded re-place): "recorded" | "plan", set with Derived
+			FString DerivedFrom;  // "kept" | "record" | "sync_basis" | "plan"
+			if (!bVictim && !bAttacker)
+			{
+				Set(TEXT("refused"), FString::Printf(TEXT("A paired beat must be a victim's or an attacker's (it says '%s')."), *B.PairRole));
+			}
+			else if (B.ClipPath.IsEmpty())
+			{
+				Set(TEXT("refused"), FString::Printf(TEXT("No takedown clip: %s."), *B.ClipWhyNot));
+			}
+			else if (bVictim)
+			{
+				TheatreFightPairs::FPairFacts Facts;
+				FString WhyNot;
+				if (!B.PairFacingAtStartDeg.IsSet())
+				{
+					Set(TEXT("amber"), FString::Printf(TEXT("The way %s faces when the takedown starts is unknown, so the attacker's spot cannot be worked out yet."), *Me));
+				}
+				else if (!TimingMarks.IsValidIndex(I) || !TimingMarks[I].Beats.IsValidIndex(J) || !TheatreFightPairs::ResolvePairForBeat(TimingMarks[I].Beats[J], Facts, WhyNot))
+				{
+					Set(TEXT("refused"), FString::Printf(TEXT("The takedown's offset cannot be read: %s."), *WhyNot));
+				}
+				else
+				{
+					// Doc 95 "As built (walking victim settles; recorded re-place)": the victim's PLANNED pose is where its route ENDS - the
+					// point the bake settles it onto (the navmesh-snapped mark when the mark is off the walkable floor), never the bare mark.
+					TheatreFight::FContactPose Victim;
+					Victim.FeetCm = TheatreFightPairs::VictimPlannedStandPoint(SM.LocationUE, Solved.DrivenPoints, I == NumMarks - 1);
+					Victim.YawDeg = *B.PairFacingAtStartDeg;
+					Derived = TheatreFight::AttackerPoseFromVictim(Victim, Facts.Offset);
+					DerivedBasis = TEXT("plan");
+					DerivedFrom = TEXT("plan");
+					const double OffFloorCm = FVector::Dist2D(Victim.FeetCm, SM.LocationUE);
+					if (OffFloorCm > TheatreFight::GPairMarkStaleCm)
+					{
+						Set(TEXT("amber"), FString::Printf(TEXT("%s's takedown mark %s is %.0f cm off the walkable floor: %s stops %.0f cm short of it and takes the takedown there (the attacker's spot follows). Move the mark onto the floor to take it on the mark."),
+							*Me, TimingPlan.Marks.IsValidIndex(I) ? *TimingPlan.Marks[I].Name : TEXT("?"), OffFloorCm, *Me, OffFloorCm));
+					}
+				}
+				for (const FString& W : B.PairWarnings)
+				{
+					Set(TEXT("amber"), W);
+				}
+				if (!Payload || Payload->PartnerTakePath.IsEmpty())
+				{
+					Set(TEXT("amber"), FString::Printf(TEXT("%s: no attacker is tied to this takedown yet - Place attacker."), *B.PairLabel));
+				}
+				Set(TEXT("ok"), ClipStart.IsSet() && B.PairContactSeconds.IsSet()
+					? FString::Printf(TEXT("%s (%s): %s's clip starts at %.2f s, first hit at %.2f s."), *B.PairLabel, *B.PairStrike, *Me, *ClipStart, *ClipStart + *B.PairContactSeconds)
+					: FString::Printf(TEXT("%s (%s)."), *B.PairLabel, *B.PairStrike));
+			}
+			else
+			{
+				if (Payload && Payload->LeaderDerivedAttacker.IsSet())
+				{
+					Derived = Payload->LeaderDerivedAttacker;
+					// ApplyVictimRecordingToAttackers decided it (recorded = what the bake aims at); "plan" when it did not run.
+					DerivedBasis = Payload->LeaderDerivedBasis.IsEmpty() ? FString(TEXT("plan")) : Payload->LeaderDerivedBasis;
+					DerivedFrom = Payload->LeaderDerivedFrom.IsEmpty() ? FString(TEXT("plan")) : Payload->LeaderDerivedFrom;
+				}
+				if (!Payload || !Derived.IsSet() || !Payload->LeaderClipStartSeconds.IsSet())
+				{
+					Set(TEXT("refused"), Payload && !Payload->LeaderUnavailable.IsEmpty() ? Payload->LeaderUnavailable
+						: FString::Printf(TEXT("%s's takedown has no planned start or spot yet, so %s cannot be timed against it."), *Partner, *Me));
+				}
+				else
+				{
+					double Cm = 0.0, Deg = 0.0;
+					TheatreFight::FContactPose Mine;
+					Mine.FeetCm = SM.LocationUE;
+					Mine.YawDeg = Derived->YawDeg; // the attacker's mark stores no facing (it turns onto the derived yaw): distance only
+					TheatreFight::PoseDifference(Mine, *Derived, Cm, Deg);
+					if (Cm > TheatreFight::GPairMarkStaleCm)
+					{
+						Set(TEXT("refused"), FString::Printf(TEXT("PAIR_MARK_STALE: %s's takedown mark is %.0f cm from where %s's takedown needs %s. Press Re-place. (spot from %s's %s)"),
+							*Me, Cm, *Partner, *Me, *Partner, DerivedBasis == TEXT("recorded") ? TEXT("recording") : TEXT("plan")));
+					}
+					if (B.Timing != TheatreRouteTiming::EBeatTiming::Timed || !B.OffsetSeconds.IsSet())
+					{
+						Set(TEXT("refused"), FString::Printf(TEXT("%s's takedown cannot be timed yet: %s."), *Me, *B.Reason));
+					}
+					else
+					{
+						// Doc 95 "As built (no wait at contact)": the numbers are the approach plan's (PairApproaches - made on the solve before
+						// the re-plan, the bake's rule); "late" is judged on the solve shown (after the re-plan).
+						const double Ready = SM.ArrivalTimeSec + *B.OffsetSeconds + B.PairTurnSeconds;
+						const double Slack = *Payload->LeaderClipStartSeconds - Ready;
+						const TheatreFight::FApproachPlan* Approach = PairApproaches.Find(FIntPoint(I, J));
+						if (Slack < -1e-6)
+						{
+							O->SetNumberField(TEXT("wait_seconds"), 0.0);
+							O->SetNumberField(TEXT("departure_delay_seconds"), 0.0);
+							Set(TEXT("refused"), FString::Printf(TEXT("%s gets there %.2f s after %s's takedown starts. Give %s %.2f s more before it, or shorten %s's route."),
+								*Me, -Slack, *Partner, *Partner, -Slack, *Me));
+						}
+						else if (Approach)
+						{
+							O->SetNumberField(TEXT("wait_seconds"), Approach->WaitSec);
+							O->SetNumberField(TEXT("departure_delay_seconds"), Approach->DepartureDelaySec);
+							O->SetField(TEXT("departure_mark"), PreviewPairStr(Approach->DepartureDelaySec > 0.0 ? Approach->DepartureMarkName : FString()));
+							O->SetBoolField(TEXT("departure_elastic"), Approach->DepartureDelaySec > 0.0 && Approach->bDepartureElastic);
+							TArray<FString> Parts;
+							if (PairSlowedMark == I)
+							{
+								Parts.Add(FString::Printf(TEXT("slows its last leg to %.2f s"), Route.Solve.Solved.Legs.IsValidIndex(I) ? Route.Solve.Solved.Legs[I].TravelSecondsSolved : 0.0));
+							}
+							if (Approach->DepartureDelaySec > 0.0)
+							{
+								Parts.Add(TheatreFightPairs::DescribeDeparture(*Approach));
+							}
+							if (FMath::Abs(B.PairTurnDeg) >= TheatreFight::GTurnSkipDeg)
+							{
+								Parts.Add(FString::Printf(TEXT("turns %.0f deg"), FMath::Abs(B.PairTurnDeg)));
+							}
+							Parts.Add(Approach->WaitSec > 0.0 ? FString::Printf(TEXT("stands %.2f s, takedown."), Approach->WaitSec) : FString(TEXT("arrives as the takedown starts.")));
+							const FString Plan = FString::Join(Parts, TEXT(", "));
+							if (Approach->bContactWait)
+							{
+								Set(TEXT("amber"), FString::Printf(TEXT("%s stands %.2f s on its mark before the takedown (%s): give %s less before the takedown, or start %s farther away - %s"),
+									*Me, Approach->WaitSec, *Approach->NoDepartureReason, *Partner, *Me, *Plan));
+							}
+							// Doc 95 (arrive facing): the walk-in should line the attacker up; a turn still left on the mark is amber.
+							if (FMath::Abs(B.PairTurnDeg) >= TheatreFight::GArrivalTurnWarnDeg)
+							{
+								const TheatreGenAnimSolveWorld::FLegApproachOutcome* Used = bContactApproach
+									? TheatreFightPairs::FindContactApproachOutcome(ContactApproach, Route.Solve.Approaches) : nullptr;
+								const FString Why = Used && !Used->bUsed ? Used->WhyNot
+									: !bContactApproach && !ContactApproachWhyNot.IsEmpty() ? ContactApproachWhyNot
+									: FString(TEXT("the walk-in could not line it up"));
+								Set(TEXT("amber"), FString::Printf(TEXT("%s still turns %.0f deg on its mark before the takedown (%s) - %s"), *Me, FMath::Abs(B.PairTurnDeg), *Why, *Plan));
+							}
+							Set(TEXT("ok"), FString::Printf(TEXT("%s %s"), *Me, *Plan));
+						}
+						else
+						{
+							Set(TEXT("refused"), FString::Printf(TEXT("internal: %s's approach to the takedown was not planned."), *Me));
+						}
+					}
+				}
+				if (!O->HasField(TEXT("wait_seconds")))
+				{
+					O->SetField(TEXT("wait_seconds"), MakeShared<FJsonValueNull>());
+				}
+				if (!O->HasField(TEXT("departure_delay_seconds")))
+				{
+					O->SetField(TEXT("departure_delay_seconds"), MakeShared<FJsonValueNull>());
+				}
+				if (!O->HasField(TEXT("departure_mark")))
+				{
+					O->SetField(TEXT("departure_mark"), MakeShared<FJsonValueNull>());
+				}
+				if (!O->HasField(TEXT("departure_elastic")))
+				{
+					O->SetBoolField(TEXT("departure_elastic"), false);
+				}
+				// Doc 95 (arrive facing), additive: {used, via [x, y, z] | null, distance_cm | null, corner_deg | null, turn_deg, why_not | null}.
+				const TSharedRef<FJsonObject> AJ = MakeShared<FJsonObject>();
+				const TheatreGenAnimSolveWorld::FLegApproachOutcome* AO = bContactApproach && ContactApproach.ToMarkIndex == I
+					? TheatreFightPairs::FindContactApproachOutcome(ContactApproach, Route.Solve.Approaches) : nullptr;
+				AJ->SetBoolField(TEXT("used"), AO && AO->bUsed);
+				if (AO && AO->bUsed)
+				{
+					TArray<TSharedPtr<FJsonValue>> Via;
+					Via.Add(JNum(AO->ViaSnappedUE.X));
+					Via.Add(JNum(AO->ViaSnappedUE.Y));
+					Via.Add(JNum(AO->ViaSnappedUE.Z));
+					AJ->SetArrayField(TEXT("via"), Via);
+					AJ->SetField(TEXT("distance_cm"), JNum(FVector::Dist2D(AO->ViaSnappedUE, SM.LocationUE)));
+					AJ->SetField(TEXT("corner_deg"), JNum(AO->CornerDeg));
+					AJ->SetField(TEXT("why_not"), MakeShared<FJsonValueNull>());
+				}
+				else
+				{
+					AJ->SetField(TEXT("via"), MakeShared<FJsonValueNull>());
+					AJ->SetField(TEXT("distance_cm"), MakeShared<FJsonValueNull>());
+					AJ->SetField(TEXT("corner_deg"), MakeShared<FJsonValueNull>());
+					AJ->SetField(TEXT("why_not"), PreviewPairStr(AO ? AO->WhyNot : ContactApproachWhyNot));
+				}
+				AJ->SetField(TEXT("turn_deg"), JNum(B.PairTurnDeg));
+				O->SetObjectField(TEXT("approach"), AJ);
+			}
+			O->SetField(TEXT("derived_attacker"), PreviewPairPoseJson(Derived));
+			// Doc 95 "As built (walking victim settles; recorded re-place)", additive: what derived_attacker was built from - "recorded" (the
+			// victim's recorded / kept clip-start pose: the attacker's bake aims at the same numbers) or "plan"; null without a spot.
+			O->SetField(TEXT("derived_basis"), Derived.IsSet() ? PreviewPairStr(DerivedBasis) : TSharedRef<FJsonValue>(MakeShared<FJsonValueNull>()));
+			O->SetField(TEXT("derived_from"), Derived.IsSet() ? PreviewPairStr(DerivedFrom) : TSharedRef<FJsonValue>(MakeShared<FJsonValueNull>()));
+			O->SetStringField(TEXT("status"), Status);
+			O->SetStringField(TEXT("message"), Message);
+			return O;
+		};
 
 		// marks, with the caveat codes that accumulate forward (80a section 5)
 		TArray<FString> Running;
@@ -541,12 +1258,40 @@ namespace TheatreRouteSolvePreview
 			}
 			// Doc 89 "DETECT AND SUGGEST" / "CLIMB IS AUTOMATIC" (additive): source auto | stored | none, kind, obstacle, rise, suggestion.
 			M->SetObjectField(TEXT("traversal"), TheatreRouteTraversal::MarkTraversalToJson(Route, I));
+			// Doc 94 S4 (additive, only on a synced mark): the arrive-with status (TheatreRouteSyncPreview::OutcomeToJson).
+			if (const TheatreRouteSyncPreview::FMarkOutcome* Sync = SyncResult.Marks.FindByPredicate(
+				[I](const TheatreRouteSyncPreview::FMarkOutcome& O) { return O.Sync.MarkIndex == I; }))
+			{
+				M->SetObjectField(TEXT("sync"), TheatreRouteSyncPreview::OutcomeToJson(*Sync));
+			}
 			TArray<TSharedPtr<FJsonValue>> BeatOut;
 			// The schedule (offset_seconds / duration_seconds, null = unknown; see TheatreRouteTiming.h) comes straight from the
 			// shared plan - the manual beat editor reads exactly these two fields.
-			for (const TheatreRouteTiming::FBeatPlan& B : Plan.Beats)
+			// Doc 95 "As built (beats after a get-up)": the beats after a get-up start when it ENDS (a bake fact - offset_seconds stays null);
+			// additive approx_offset_seconds = the takedown's start + its ragdoll trigger + TheatreFightPairs::GApproxTriggerToStoodSeconds (+ the
+			// known lengths of the beats before it), display only. Null when any part is unknown.
+			TOptional<double> ApproxCursor;
+			if (Plan.AfterGetUpFrom != INDEX_NONE && Plan.Beats.IsValidIndex(Plan.AfterGetUpFrom - 1))
 			{
-				BeatOut.Add(JObj(TheatreRouteTiming::BeatPlanToJson(B)));
+				const TheatreRouteTiming::FBeatPlan& Takedown = Plan.Beats[Plan.AfterGetUpFrom - 1];
+				if (Takedown.OffsetSeconds.IsSet() && Takedown.PairRagdollSeconds >= 0.0)
+				{
+					ApproxCursor = *Takedown.OffsetSeconds + Takedown.PairRagdollSeconds + TheatreFightPairs::GApproxTriggerToStoodSeconds;
+				}
+			}
+			for (int32 J = 0; J < Plan.Beats.Num(); ++J)
+			{
+				const TSharedRef<FJsonObject> BeatJson = TheatreRouteTiming::BeatPlanToJson(Plan.Beats[J]);
+				if (Plan.Beats[J].Kind == TEXT("paired"))
+				{
+					BeatJson->SetObjectField(TEXT("pair"), PairJson(I, J, Plan.Beats[J], SM)); // doc 95, additive: paired beats only
+				}
+				if (Plan.Beats[J].bAfterGetUp)
+				{
+					BeatJson->SetField(TEXT("approx_offset_seconds"), ApproxCursor.IsSet() ? JNum(*ApproxCursor) : TSharedRef<FJsonValue>(MakeShared<FJsonValueNull>()));
+					ApproxCursor = ApproxCursor.IsSet() && Plan.Beats[J].DurationSeconds.IsSet() ? TOptional<double>(*ApproxCursor + *Plan.Beats[J].DurationSeconds) : TOptional<double>();
+				}
+				BeatOut.Add(JObj(BeatJson));
 			}
 			M->SetField(TEXT("beats"), MakeShared<FJsonValueArray>(BeatOut));
 			MarkOut.Add(JObj(M));
@@ -600,6 +1345,17 @@ namespace TheatreRouteSolvePreview
 			R->SetBoolField(TEXT("traversal_gait_reselected"), Route.bGaitReselected);
 			R->SetNumberField(TEXT("navmesh_builds"), Route.NumNavBuilds);
 			R->SetStringField(TEXT("traversal_note"), GTraversalNote);
+		}
+
+		if (bSynced)
+		{
+			// Doc 94 S4 (additive, present only for a take with an "Arrive with"): the cost the lead measures, and the plain-words note.
+			for (const FString& Note : SyncResult.Notes)
+			{
+				Warnings.AddUnique(Note);
+			}
+			R->SetObjectField(TEXT("sync"), TheatreRouteSyncPreview::SummaryToJson(SyncResult, SyncLeaders, SyncMs));
+			R->SetStringField(TEXT("sync_note"), GSyncNote);
 		}
 
 		R->SetField(TEXT("warnings"), JStrArray(Warnings));
@@ -680,6 +1436,17 @@ namespace TheatreRouteSolvePreview
 					ReadBool(M, TEXT("hold_is_epsilon")) ? TEXT(" EPSILON") : TEXT(""), Turn,
 					*Joined(Strings(M, TEXT("arrive_caveats"))), *Joined(Strings(M, TEXT("leave_caveats"))),
 					*Yaw(TEXT("arrival_yaw_deg")), *Yaw(TEXT("departure_yaw_deg")));
+				const TSharedPtr<FJsonObject>* SyncField = nullptr;
+				if (M->TryGetObjectField(TEXT("sync"), SyncField) && SyncField && SyncField->IsValid())
+				{
+					// Doc 94 S4: the arrive-with line, as the card shows it.
+					const TSharedPtr<FJsonObject>& S = *SyncField;
+					double Target = 0.0;
+					const bool bTarget = S->TryGetNumberField(TEXT("target_seconds"), Target);
+					UE_LOG(LogTheatreRoutePreview, Log, TEXT("      ARRIVE WITH %s's %s: %s (target %s, basis %s) - %s"), *ReadString(S, TEXT("leader_character")),
+						*ReadString(S, TEXT("leader_mark")), *ReadString(S, TEXT("status")), bTarget ? *FString::Printf(TEXT("%.3fs"), Target) : TEXT("none"),
+						*ReadString(S, TEXT("basis")), *ReadString(S, TEXT("message")));
+				}
 				const TArray<TSharedPtr<FJsonValue>>* Beats = nullptr;
 				if (M->TryGetArrayField(TEXT("beats"), Beats) && Beats)
 				{
@@ -696,6 +1463,30 @@ namespace TheatreRouteSolvePreview
 							*ReadString(B, TEXT("name")), *ReadString(B, TEXT("kind")), *Seconds(B, TEXT("offset_seconds")),
 							*Seconds(B, TEXT("duration_seconds")), *ReadString(B, TEXT("status")), *ReadString(B, TEXT("timing")),
 							Clip.IsEmpty() ? TEXT("") : *FString::Printf(TEXT(" clip %s (%s)"), *Clip, *Seconds(B, TEXT("clip_seconds"))));
+						const TSharedPtr<FJsonObject>* PairField = nullptr;
+						if (B->TryGetObjectField(TEXT("pair"), PairField) && PairField && PairField->IsValid())
+						{
+							// Doc 95: the grep key "      PAIR <role>".
+							const TSharedPtr<FJsonObject>& P = *PairField;
+							const TSharedPtr<FJsonObject>* D = nullptr;
+							FString DerivedText = TEXT("none");
+							if (P->TryGetObjectField(TEXT("derived_attacker"), D) && D && D->IsValid())
+							{
+								const TArray<TSharedPtr<FJsonValue>>* L = nullptr;
+								double DerivedYaw = 0.0;
+								(*D)->TryGetNumberField(TEXT("yaw_deg"), DerivedYaw);
+								if ((*D)->TryGetArrayField(TEXT("location"), L) && L && L->Num() == 3)
+								{
+									DerivedText = FString::Printf(TEXT("(%.1f, %.1f, %.1f) yaw %.1f [basis %s, from %s]"), (*L)[0]->AsNumber(), (*L)[1]->AsNumber(), (*L)[2]->AsNumber(), DerivedYaw,
+										*ReadString(P, TEXT("derived_basis")), *ReadString(P, TEXT("derived_from")));
+								}
+							}
+							UE_LOG(LogTheatreRoutePreview, Log, TEXT("      PAIR %s %s [%s]: contact %s, wait %s, departure delay %s%s, derived attacker %s, partner %s %s/%s - %s"),
+								*ReadString(P, TEXT("role")), *ReadString(P, TEXT("clip_id")), *ReadString(P, TEXT("status")), *Seconds(P, TEXT("contact_seconds_real")),
+								*Seconds(P, TEXT("wait_seconds")), *Seconds(P, TEXT("departure_delay_seconds")),
+								ReadString(P, TEXT("departure_mark")).IsEmpty() ? TEXT("") : *FString::Printf(TEXT(" at %s"), *ReadString(P, TEXT("departure_mark"))), *DerivedText, *ReadString(P, TEXT("partner_take_path")), *ReadString(P, TEXT("partner_mark")),
+								*ReadString(P, TEXT("partner_beat")), *ReadString(P, TEXT("message")));
+						}
 					}
 				}
 			}

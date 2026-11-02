@@ -6,11 +6,15 @@
 #include "Containers/Ticker.h"
 #include "Delegates/Delegate.h"
 #include "Blocking/TheatreShellPanelSnapshot.h"
+#include "Blocking/TheatreRouteRow.h"
 #include "Misc/FrameNumber.h"
 #include "Math/Range.h"
 #include "Widgets/SWidget.h"
 
+#include "Templates/UniquePtr.h"
+
 class AActor;
+class FTheatreBlockingTieService;
 class SWidget;
 class UTheatreShots;
 
@@ -36,10 +40,34 @@ enum class ETheatrePrimPickKind : uint8
 	AimTarget,
 };
 
+/** What a Shift-click on a character in the viewport does to the characters selected together (doc 94 15.10 slice 9). */
+enum class ETheatreBlockingViewportToggle : uint8
+{
+	/** Nothing: no Shift, a pick / placement armed (one click tool at a time, 15.9 R10), or not a stage prim (e.g. a mark handle). */
+	None,
+	/** Ticked: it joins the characters selected together. */
+	Added,
+	/** Unticked: it leaves them (the leader rule applies). */
+	Removed,
+	/** A character of the stage that is not in the cast: nothing changes (MY call: Shift-click never adds to the cast - + Add does). */
+	NotInCast,
+	/** A prop or a camera: rows are characters only in v1 (doc 94 15.5). */
+	NotCharacter,
+};
+
 /**
  * UI state of the Blocking mode (doc 66 §9A.3 "FBlockingShellState"): the cast, which tab is selected and whether the
  * tray is collapsed. UI state, NOT a data model - nothing here is written to USD (Q12), and islands stay derived
  * (65-R4), never read from the cast.
+ *
+ * Doc 94 15.10 slice 1, "Several characters selected": the characters directed together (the Cast view's ticked lanes), their
+ * leader, the row sync choice and the row spacing. Still UI state: the only stored tie between characters is "Arrive with" on the
+ * followers' marks (lead 2026-10-24 ruling 3, "no lasting group/link"). The UI never says "group" (15.2: a group is an island).
+ * Rules (the mutators below keep them; FTheatreBlockingMode persists per user per shot like the cast):
+ *   - SelectedGroup is a subset of CastPrims, each prim once, in the order ticked;
+ *   - the leader is always a member (empty only when SelectedGroup is empty); the first ticked is the default (15.3);
+ *   - removing the leader picks the next member (the one ticked after it; the first when it was the last);
+ *   - one member is not a group (IsGroup): it is kept so a second tick makes one, but nothing acts on it as a group.
  */
 struct FTheatreBlockingShellState
 {
@@ -49,7 +77,61 @@ struct FTheatreBlockingShellState
 	/** Selected tab: empty = the Scene tab, otherwise one of CastPrims. */
 	FString SelectedTab;
 
+	/**
+	 * The FOCUSED character (lead 2026-10-25, ties): whose ties the viewport draws bright and whose lane the Cast view marks. Set at Enter
+	 * (the selection's character, else the first character with a take), by opening a character's tab, by clicking a character or one of
+	 * its mark handles in the viewport, and by a takedown row of the Ties list. Empty = none. One of CastPrims. Not persisted (MY call).
+	 */
+	FString FocusedPrim;
+
 	bool bTrayCollapsed = false;
+
+	/** The characters selected together (a subset of CastPrims), in the order ticked. Use the mutators; IsGroup = two or more. */
+	TArray<FString> SelectedGroup;
+
+	/** The leader: one of SelectedGroup, empty only when it is empty (ruling 2: picked in the tray). */
+	FString GroupLeader;
+
+	/** Which row marks the followers sync (ruling 4; default every mark, the main agent's call). */
+	TheatreRouteRow::ESyncPolicy SyncPolicy = TheatreRouteRow::ESyncPolicy::EveryMark;
+
+	/** Row spacing between centres, cm (ruling 1; default 100). Always > 0. */
+	double RowSpacingCm = TheatreRouteRow::GDefaultSpacingCm;
+
+	/** Two or more selected: the group tools apply. */
+	bool IsGroup() const { return SelectedGroup.Num() >= 2; }
+
+	/** GroupLeader when IsGroup, else empty (one member is not a group). */
+	FString GetLeaderIfGroup() const { return IsGroup() ? GroupLeader : FString(); }
+
+	/** Tick a cast member. False: empty, not in the cast, or already selected. The first one ticked becomes the leader. */
+	bool AddGroupMember(const FString& PrimPath);
+
+	/** Untick. False when not selected. Removing the leader picks the next member. */
+	bool RemoveGroupMember(const FString& PrimPath);
+
+	/** False (nothing changes) unless PrimPath is selected. */
+	bool SetGroupLeader(const FString& PrimPath);
+
+	/** False when there was nothing to clear. */
+	bool ClearGroup();
+
+	/** False (nothing changes) for a spacing that is not finite and > 0. */
+	bool SetRowSpacingCm(double SpacingCm);
+
+	/**
+	 * Re-establish every rule after the cast changed or persisted values were loaded: drops empty / duplicate / non-cast members
+	 * (through RemoveGroupMember, so the leader rule applies), and a leader that is not a member becomes the first member. A spacing
+	 * that is not finite and > 0 returns to the default. True when anything changed.
+	 */
+	bool NormalizeGroup();
+
+	/**
+	 * Doc 94 15.10 slice 9: what a viewport Shift-click on SlotPrim (the clicked actor's cast slot prim, FTheatreBlockingMode::
+	 * ResolveSlotPrimPath; empty = not a stage prim) does. Pure: decides, changes nothing. Off (None) without Shift and while any pick or
+	 * placement is armed (bClickToolArmed). A character is a slot under a `chr` segment.
+	 */
+	ETheatreBlockingViewportToggle DecideViewportToggle(const FString& SlotPrim, bool bShiftDown, bool bClickToolArmed) const;
 };
 
 /** Builds the tray's actor-tab body for one cast member. Bound by C5; unbound = the placeholder. */
@@ -145,8 +227,36 @@ public:
 	/** The current shot's prims that are not yet in the cast (UTheatreShots::ShotPrims minus the scene camera). */
 	TArray<FString> GetCastCandidates() const;
 
+	/** Opening a character's tab also focuses it (FTheatreBlockingShellState::FocusedPrim); the Cast tab (empty) keeps the focus. */
 	void SetSelectedTab(const FString& PrimPathOrEmptyForScene);
 	void SetTrayCollapsed(bool bCollapsed);
+
+	/** Focus a cast member (empty = none). Broadcasts OnStateChanged only when it changed. Never changes the tab. */
+	void SetFocusedPrim(const FString& PrimPath);
+
+	/** The ties between the cast's characters (graph, colours, viewport lines). Null while the mode is not active. */
+	FTheatreBlockingTieService* GetTieService() { return TieService.Get(); }
+	const FTheatreBlockingTieService* GetTieService() const { return TieService.Get(); }
+
+	/**
+	 * A Ties-list row clicked (GroupIndex into the tie graph's groups): a set with an "Arrive with" becomes exactly the Together selection,
+	 * its root leader leading and focused; a takedown pair only focuses its attacker. False (nothing changes) for a bad index / no ties.
+	 * OutWhat = what was done, for the log. Console twin: Theatre.Blocking.Ties.Select <row, 1-based>.
+	 */
+	bool ApplyTieRow(int32 GroupIndex, FString& OutWhat);
+
+	/** How the cast was seeded at the last Enter, one line per member with why ("take, remembered, selected") - Theatre.Blocking.Cast.Dump. */
+	const TArray<FString>& GetCastSeedReport() const { return CastSeedReport; }
+
+	// --- Several characters selected (doc 94 15.10 slice 1; UI state, persisted per user per shot like the cast) -------------------
+	// Each applies the FTheatreBlockingShellState rule, persists and broadcasts OnStateChanged only when something changed.
+
+	bool AddToGroup(const FString& PrimPath);
+	void RemoveFromGroup(const FString& PrimPath);
+	void ClearGroup();
+	bool SetGroupLeader(const FString& PrimPath);
+	void SetSyncPolicy(TheatreRouteRow::ESyncPolicy Policy);
+	bool SetRowSpacingCm(double SpacingCm);
 
 	/** Short display name for a prim path (its last segment). */
 	static FString GetPrimDisplayName(const FString& PrimPath);
@@ -257,11 +367,19 @@ private:
 	TArray<FString> LoadPersistedCast() const;
 	void PersistCast() const;
 	void SeedCast();
+	/** The group fields (members, leader, sync choice, spacing), same file and shot key as the cast, one section each. */
+	void LoadPersistedGroup();
+	void PersistGroup() const;
 	void NotifyStateChanged();
 
 	// Widgets
 	void MountWidgets();
 	void UnmountWidgets();
+
+	// Doc 94 slice 9: Shift-click a character in the viewport = toggle it among the characters selected together.
+	void OnSelectionChangedForGroup(UObject* NewSelection);
+	bool ProcessGroupShiftClick(float DeltaTime);
+	void StopGroupShiftClickListening();
 
 	// Pick
 	void OnEditorSelectionChanged(UObject* NewSelection);
@@ -304,8 +422,25 @@ private:
 	FString PrimPickTag;
 	FText PrimPickPrompt;
 
+	/** Slice 9: listening for Shift-clicks while the mode is up (Enter .. Exit). */
+	FDelegateHandle GroupSelectHandle;
+	FTSTicker::FDelegateHandle GroupSelectTickHandle;
+	/** The editor selection before the click being processed: what a Shift-click toggle puts back, and what "newly clicked" is told from. */
+	TArray<TWeakObjectPtr<AActor>> GroupSelectBaseline;
+	/** Shift / a click tool, as they were when the click's selection change fired (read then, not a tick later). */
+	bool bGroupShiftAtClick = false;
+	bool bGroupToolArmedAtClick = false;
+	bool bGroupRestoringSelection = false;
+
 	TSharedPtr<SWidget> TopBarWidget;
 	TSharedPtr<SWidget> DockWidget;
+
+	/** Ties (Enter .. Exit). */
+	TUniquePtr<FTheatreBlockingTieService> TieService;
+	/** SeedCast's log lines, kept for Theatre.Blocking.Cast.Dump. */
+	TArray<FString> CastSeedReport;
+	/** Viewport focus: a plain click (no Shift, no click tool armed) on a cast character or one of its mark handles focuses it. */
+	void FocusFromViewportClick(const TArray<TWeakObjectPtr<AActor>>& NewlyClicked);
 
 	static FTheatreBlockingMode* Instance;
 };

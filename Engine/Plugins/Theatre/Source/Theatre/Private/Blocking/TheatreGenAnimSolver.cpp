@@ -95,10 +95,12 @@ namespace TheatreGenAnimSolver
 			return FMath::Max(1, MarkWaypointIndex.Num() - 1);
 		}
 
-		/** Fixed target V1 (STOP/GOAL-ending legs: V1 = 0 always). Bisects InCruise's public contract. */
+		/** Fixed target V1 (STOP/GOAL-ending legs: V1 = 0 always). Bisects InCruise's public contract.
+		 *  bMayCruiseBelowV0 (Route solves, FSolveParams::bTimedLegMayCruiseBelowCarryIn): the search reaches below the carry-in, which
+		 *  TimeAt already models as departing at the slower speed (the same instant drop an untimed leg gets). Off = the old floor at V0. */
 		double BisectCruiseForFixedV1(
 			double L, double V0, double V1, double Target, double Au, double Ad, double UpperBound,
-			double Tol, int32 MaxIter, bool& OutConverged)
+			double Tol, int32 MaxIter, bool& OutConverged, bool bMayCruiseBelowV0 = false)
 		{
 			OutConverged = false;
 			auto TimeAt = [&](double C)
@@ -107,7 +109,7 @@ namespace TheatreGenAnimSolver
 				return SolveTrapezoidTimeSec(L, FMath::Min(V0, C), FMath::Min(V1, C), C, Au, Ad, Peak);
 			};
 
-			double Lo = FMath::Max3(V0, V1, KTinySpeedCmS);
+			double Lo = FMath::Max3(bMayCruiseBelowV0 ? 0.0 : V0, V1, KTinySpeedCmS);
 			double Hi = FMath::Max(Lo + 1.0, UpperBound);
 			const double TimeAtLo = TimeAt(Lo);
 			const double TimeAtHi = TimeAt(Hi);
@@ -155,7 +157,7 @@ namespace TheatreGenAnimSolver
 		 */
 		double BisectCruiseEndingAtOwnCruise(
 			double L, double V0, double Target, double Au, double Ad, double UpperBound,
-			double Tol, int32 MaxIter, bool& OutConverged)
+			double Tol, int32 MaxIter, bool& OutConverged, bool bMayCruiseBelowV0 = false)
 		{
 			OutConverged = false;
 			auto TimeAt = [&](double C)
@@ -164,7 +166,8 @@ namespace TheatreGenAnimSolver
 				return SolveTrapezoidTimeSec(L, FMath::Min(V0, C), C, C, Au, Ad, Peak);
 			};
 
-			double Lo = FMath::Max(V0, KTinySpeedCmS);
+			// bMayCruiseBelowV0: see BisectCruiseForFixedV1.
+			double Lo = FMath::Max(bMayCruiseBelowV0 ? 0.0 : V0, KTinySpeedCmS);
 			double Hi = FMath::Max(Lo + 1.0, UpperBound);
 			const double TimeAtLo = TimeAt(Lo);
 			const double TimeAtHi = TimeAt(Hi);
@@ -1270,7 +1273,7 @@ namespace TheatreGenAnimSolver
 					CruiseCmS = BisectCruiseForFixedV1(
 						LengthCm, V0Raw, 0.0, ToMark.TravelSeconds, Row.StartAccelCmS2, Row.StopDecelCmS2,
 						UpperBoundCmS, InParams.TravelSolveToleranceSec, InParams.MaxTravelSolveIterations,
-						bConverged);
+						bConverged, InParams.bTimedLegMayCruiseBelowCarryIn);
 					OutClamped = V0Raw > CruiseCmS + KINDA_SMALL_NUMBER;
 					if (!bConverged)
 					{
@@ -1289,7 +1292,7 @@ namespace TheatreGenAnimSolver
 					CruiseCmS = BisectCruiseEndingAtOwnCruise(
 						LengthCm, V0Raw, ToMark.TravelSeconds, Row.StartAccelCmS2, Row.StopDecelCmS2,
 						UpperBoundCmS, InParams.TravelSolveToleranceSec, InParams.MaxTravelSolveIterations,
-						bConverged);
+						bConverged, InParams.bTimedLegMayCruiseBelowCarryIn);
 					OutClamped = V0Raw > CruiseCmS + KINDA_SMALL_NUMBER;
 					if (!bConverged)
 					{
@@ -1335,11 +1338,13 @@ namespace TheatreGenAnimSolver
 				{
 					return BisectCruiseForFixedV1(
 						LengthCm, CarryInCmS, 0.0, ToMark.TravelSeconds, Row.StartAccelCmS2, Row.StopDecelCmS2,
-						UpperBoundCmS, InParams.TravelSolveToleranceSec, InParams.MaxTravelSolveIterations, bConvergedUnused);
+						UpperBoundCmS, InParams.TravelSolveToleranceSec, InParams.MaxTravelSolveIterations, bConvergedUnused,
+						InParams.bTimedLegMayCruiseBelowCarryIn);
 				}
 				return BisectCruiseEndingAtOwnCruise(
 					LengthCm, CarryInCmS, ToMark.TravelSeconds, Row.StartAccelCmS2, Row.StopDecelCmS2,
-					UpperBoundCmS, InParams.TravelSolveToleranceSec, InParams.MaxTravelSolveIterations, bConvergedUnused);
+					UpperBoundCmS, InParams.TravelSolveToleranceSec, InParams.MaxTravelSolveIterations, bConvergedUnused,
+					InParams.bTimedLegMayCruiseBelowCarryIn);
 			};
 
 			// The gerund is cosmetic card text only (doc 51 D20(1)'s example phrasing, "walking at ...");

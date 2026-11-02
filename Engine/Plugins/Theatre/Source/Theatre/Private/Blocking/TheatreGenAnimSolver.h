@@ -447,6 +447,16 @@ namespace TheatreGenAnimSolver
 		 * before it (so a chain of carried legs carries transitively) and that gait's natural cruise; every other leg is solved as before.
 		 */
 		bool bAutoGaitCarriesThroughPass = false;
+
+		/**
+		 * Route-baker/12 - A SET TIME MAY BE SLOWER THAN THE CARRY-IN (main agent's call 2026-10-24, found by Theatre.Route.Sync tests). Off
+		 * (the default, every GenAnim solve, byte for byte) = an authored-travel leg never cruises below the speed it carries in over a PASS:
+		 * a slower authored time is missed (arrives early, "could not be matched exactly"). On (Route solves only, set with
+		 * bAutoGaitCarriesThroughPass): the cruise search reaches below the carry-in, modelled as departing the PASS at the slower speed -
+		 * the same instant drop a blank-travel gait change already gets (the known run -> walk leftover). Needed by "Arrive with": a follower
+		 * slowed after a faster leg could otherwise never slow down.
+		 */
+		bool bTimedLegMayCruiseBelowCarryIn = false;
 	};
 
 	/**

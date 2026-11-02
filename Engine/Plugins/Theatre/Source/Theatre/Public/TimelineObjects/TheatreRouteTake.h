@@ -159,6 +159,10 @@ public:
 	const TArray<FString>& GetStaleReasons() const { return StaleReasons; }
 	const TArray<FString>& GetProblems() const { return Problems; }
 	FString GetInputHash() const { return InputHash; }
+	/** Doc 94 6.3 rule 1: the prims this take WAITS FOR - the `to_prim` of every get_shot_direction depends_on edge ("Arrive with"
+	 *  leaders, look-at / aim targets on another island), unique, in edge order, never its own prim. The Play / Record batch orders
+	 *  leaders first from it (TheatreRouteButtons::OrderCast). */
+	const TArray<FString>& GetDependsOnPrims() const { return DependsOnPrims; }
 	FString GetIslandId() const { return IslandId; }
 	int32 GetIslandSize() const { return IslandSize; }
 	/** is_active as derived by Python (the composed artifact resolves to bake:artifact). Not IsTakeActive(). */
@@ -174,6 +178,16 @@ public:
 	/** State INVALID from a validity rule, readable: GetReason() is the rule's plain sentence. */
 	bool IsReadableInvalid() const { return State == ETheatreRouteTakeState::Invalid && bReadable; }
 	FString GetDisplayName() const { return GetTakeName().IsNone() ? FString() : GetTakeName().ToString(); }
+	/** The summary's `recorded` (theatre_py: the take has a bake record, whatever its state - so a STALE / MISSING_ARTIFACT take is
+	 *  recorded and a NEVER_BAKED one is not). Absent (an older summary) = false. */
+	bool HasBakeRecordSummary() const { return bRecordedSummary; }
+	/**
+	 * The summary's `authored_order`: this take's position among its slot's takes in the route file, 0 = authored first. A take spec is
+	 * appended to its slot when created (create_route_take -> _route_take.new_take_spec) and every later rewrite of a route file is a
+	 * whole-text round trip, so a larger number = created later - the only creation-order signal a take has (takeId is a random uuid4,
+	 * there is no timestamp). INDEX_NONE = not reported (an older summary). Compared within ONE prim's takes only (one route file).
+	 */
+	int32 GetAuthoredOrder() const { return AuthoredOrder; }
 
 	bool HasBakeRange() const { return bHasBakeRange; }
 	/** get_route_take bake.artifact (absolute, anchored by Python); empty = no bake record. Slice C2a (activation). */
@@ -200,6 +214,7 @@ private:
 	FString Reason;
 	TArray<FString> StaleReasons;
 	TArray<FString> Problems;
+	TArray<FString> DependsOnPrims;
 	FString InputHash;
 	FString IslandId;
 	int32 IslandSize = 0;
@@ -207,6 +222,8 @@ private:
 	FString ActiveArtifact;
 	bool bBakeable = false;
 	bool bReadable = false;
+	bool bRecordedSummary = false;
+	int32 AuthoredOrder = INDEX_NONE;
 
 	double TakeShotStartFrame = 0.0;
 	double TakeFps = 24.0;

@@ -48,6 +48,7 @@ void SCameraConsoleTimelineBar::Construct(const FArguments& InArgs)
 	SaveEnabled = InArgs._SaveEnabled;
 	StatusText = InArgs._StatusText;
 	Progress = InArgs._Progress;
+	const EVisibility TakeCrumbVisibility = InArgs._bShowTakeCrumb ? EVisibility::Visible : EVisibility::Collapsed;
 
 	ChildSlot
 	[
@@ -134,6 +135,7 @@ void SCameraConsoleTimelineBar::Construct(const FArguments& InArgs)
 						.VAlign(VAlign_Center)
 						[
 							SNew(STextBlock)
+							.Visibility(TakeCrumbVisibility)
 							.Text(FText::FromString(TEXT("/")))
 							.Font(FTheatreAppStyle::Get().GetFontStyle("Theatre.Font.Label"))
 							.ColorAndOpacity(FSlateColor(FTheatreAppStyle::Get().GetColor("Theatre.Colours.TextMuted")))
@@ -142,7 +144,11 @@ void SCameraConsoleTimelineBar::Construct(const FArguments& InArgs)
 						.AutoWidth()
 						.VAlign(VAlign_Center)
 						[
-							MakeTakeBreadcrumbSegment()
+							SNew(SBox)
+							.Visibility(TakeCrumbVisibility)
+							[
+								MakeTakeBreadcrumbSegment()
+							]
 						]
 					]
 					.RightContent()

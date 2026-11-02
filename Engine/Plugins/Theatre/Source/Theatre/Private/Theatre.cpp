@@ -8,6 +8,7 @@
 #include "Blocking/TheatreNavDrive.h"	// spike Part 0a: ADR 32 D4 polyline drive
 #include "Blocking/TheatreNavGroup.h"	// formation baseline: ADR 35 D2 measurement
 #include "Usd/TheatreTakeOffsetWriteBack.h"	// take-animated prim edits -> per-shot offset op
+#include "Usd/TheatrePlaybackBounds.h"	// played-back characters' bounds follow the pose
 #include "Physics/TheatreStageCollision.h"	// stage-asset collision policy (doc 78 §3 B)
 #include "TheatreStatics.h"
 #include "TheatreRenderChild.h"
@@ -43,6 +44,10 @@ void FTheatreModule::StartupModule()
 	// A viewport/details edit of a take-animated prim becomes a per-shot offset instead of UE's stock
 	// write-back baking the whole take into `edits` (lead ruling 2026-10-08; TheatreTakeOffsetWriteBack.h).
 	TheatreTakeOffsetWriteBack::Register();
+
+	// Played-back characters' bounds follow their animated pose (they have no physics asset - see the
+	// USD.GeneratePhysicsAssets note below - so the engine's own box is the bind pose; TheatrePlaybackBounds.h).
+	TheatrePlaybackBounds::Register();
 
 	// The stock camera-preview PIP (ULevelEditorViewportSettings::bPreviewSelectedCameras) is NOT forced off
 	// here any more. Lead ruling 2026-09-28 supersedes the earlier "disable it outright": PIPs stay available
@@ -299,8 +304,12 @@ void FTheatreModule::StartupModule()
 	// Theatre does no physics simulation, so the auto-generated per-bone PhysicsAsset that
 	// FUsdSkelSkeletonTranslator builds for every skinned mesh (FPhysicsAssetUtils::CreateFromSkeletalMesh,
 	// USDSkelSkeletonTranslator.cpp) is pure overhead here - it can dominate stage-load time for any
-	// character with more than a handful of bones (confirmed live: tens of seconds for one skeleton) and
-	// buys nothing since nothing in Theatre ever queries the result. Scoped to skeletal meshes only -
+	// character with more than a handful of bones (confirmed live: tens of seconds for one skeleton).
+	// NOT free, though (found 2026-10-25): the physics asset is what USkinnedMeshComponent::CalcMeshBound
+	// uses to bound a posed character. Without it a generated component's bounds are the bind-pose box
+	// moved by the root bone, which a folded / fallen / ragdolled body leaves (culled while on screen).
+	// TheatrePlaybackBounds (registered above) restores pose-following bounds without the physics asset;
+	// re-enabling this CVar would make it step aside (it skips components that have one). Scoped to skeletal meshes only -
 	// this CVar is specific to FUsdSkelSkeletonTranslator's PhysicsAsset step and has no effect on static
 	// mesh collision. Set here (not project config) so the behaviour travels with the plugin.
 	if (IConsoleVariable* GeneratePhysicsAssetsCVar = IConsoleManager::Get().FindConsoleVariable(TEXT("USD.GeneratePhysicsAssets")))
@@ -337,6 +346,7 @@ void FTheatreModule::StartupModule()
 void FTheatreModule::ShutdownModule()
 {
 	TheatreTakeOffsetWriteBack::Unregister();
+	TheatrePlaybackBounds::Unregister();
 
 	TheatreRecomposeHarness::CancelActiveRun();
 

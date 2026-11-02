@@ -43,6 +43,8 @@
 #include "TimelineObjects/TheatreScene.h"
 #include "TimelineObjects/TheatreShots.h"
 #include "EngineUtils.h"
+#include "Widgets/STheatreToast.h"
+#include "Framework/Application/SlateApplication.h"
 #include "TheatreRecomposeMetrics.h"	// measurement only — gated by Theatre.Recompose.LogTimings
 
 
@@ -1263,6 +1265,69 @@ bool UTheatreStatics::ExitShot(const FString& StagePath, const FString& ShotName
 		*OutError = ResultOrError;
 	}
 	return bOk;
+}
+
+void UTheatreStatics::ShowUserNotice(const FString& Message, float DurationSeconds)
+{
+	UE_LOG(LogTemp, Warning, TEXT("[notice] %s"), *Message);
+	// A toast mounted into a shell that is tearing down has nothing to draw on; the log line is the record.
+	if (IsEngineExitRequested() || !FSlateApplication::IsInitialized())
+	{
+		return;
+	}
+	STheatreToast::Show(FText::FromString(Message), FMath::Max(DurationSeconds, 1.f));
+}
+
+FString UTheatreStatics::GetShotLayBaseName(const FString& LayerIdentifierOrPath)
+{
+	// '*_lay_v<digits>.usda', never '*_lay_v<digits>_edits.usda' (stagelib._shot_root_guard.LAY_SUBLAYER_PATTERN).
+	// Matched on the file name only, so a relative sublayer entry and an absolute identifier give the same answer.
+	const FString Name = FPaths::GetCleanFilename(LayerIdentifierOrPath);
+	if (!Name.EndsWith(TEXT(".usda")))
+	{
+		return FString();
+	}
+	const FString Stem = Name.LeftChop(5);
+	int32 Index = Stem.Len();
+	while (Index > 0 && FChar::IsDigit(Stem[Index - 1]))
+	{
+		--Index;
+	}
+	if (Index == Stem.Len() || !Stem.Left(Index).EndsWith(TEXT("_lay_v")))
+	{
+		return FString();
+	}
+	return Stem.Left(Index - 6);
+}
+
+bool UTheatreStatics::IsSceneRootInShotForm(const UE::FSdfLayer& Layer, TArray<FString>* OutLayEntries)
+{
+	if (!Layer)
+	{
+		return false;
+	}
+
+	// {seq}_scene.usda, {seq} = the containing directory's name (stagelib._shot_root_guard.is_scene_root).
+	const FString RealPath = Layer.GetRealPath().Replace(TEXT("\\"), TEXT("/"));
+	const FString SeqName = FPaths::GetCleanFilename(FPaths::GetPath(RealPath));
+	if (SeqName.IsEmpty() || !FPaths::GetCleanFilename(RealPath).Equals(SeqName + TEXT("_scene.usda"), ESearchCase::IgnoreCase))
+	{
+		return false;
+	}
+
+	bool bFound = false;
+	for (const FString& Entry : Layer.GetSubLayerPaths())
+	{
+		if (!GetShotLayBaseName(Entry).IsEmpty())
+		{
+			bFound = true;
+			if (OutLayEntries)
+			{
+				OutLayEntries->Add(Entry);
+			}
+		}
+	}
+	return bFound;
 }
 
 FString UTheatreStatics::UpdateMasterClips(const UTheatreScene* Scene)

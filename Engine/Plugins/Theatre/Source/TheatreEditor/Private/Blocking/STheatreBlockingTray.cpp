@@ -3,6 +3,7 @@
 #include "STheatreBlockingTray.h"
 
 #include "STheatreBlockingActorTab.h"
+#include "STheatreBlockingCastView.h"
 #include "STheatreBlockingChatLine.h"
 #include "STheatreBlockingProposalPanel.h"
 
@@ -11,6 +12,14 @@
 #include "FTheatreAppStyle.h"
 #include "Widgets/STheatreIconButton.h"
 
+#include "CoreGlobals.h"
+#include "InputCoreTypes.h"
+#include "Styling/CoreStyle.h"
+#include "Framework/Application/SlateApplication.h"
+#include "Misc/ConfigCacheIni.h"
+#include "Rendering/DrawElements.h"
+#include "Widgets/SLeafWidget.h"
+#include "Widgets/SWindow.h"
 #include "Widgets/Images/SImage.h"
 #include "Widgets/Input/SButton.h"
 #include "Widgets/Input/SMenuAnchor.h"
@@ -33,6 +42,171 @@ namespace
 	FSlateColor BlockingColour(const TCHAR* Token)
 	{
 		return FSlateColor(FTheatreAppStyle::Get().GetColor(Token));
+	}
+
+	// ---- the tray's height (tray round 2) ----
+	const TCHAR* const TrayConfigSection = TEXT("Theatre.Blocking.Tray");
+	const TCHAR* const TrayConfigKey = TEXT("ExpandedHeight");
+	/** The session's expanded height; < 0 = not read from the config yet. */
+	float GTrayExpandedHeight = -1.f;
+
+	/**
+	 * The tray's top-edge grip: drag up to grow the tray, down to shrink it (the dock self-sizes, so the tray owns its height). Captures the
+	 * mouse for the drag; reports the pointer's travel in slate units (screen px / the geometry's scale) and the most the window allows.
+	 */
+	/** (DeltaDown, MaxHeight) - aliased: a comma inside SLATE_ARGUMENT's type would split the macro's arguments. */
+	using FOnTrayGripDrag = TFunction<void(float, float)>;
+	using FOnTrayGripEvent = TFunction<void()>;
+
+	class STrayResizeGrip : public SLeafWidget
+	{
+	public:
+		SLATE_BEGIN_ARGS(STrayResizeGrip) {}
+			SLATE_ARGUMENT(FOnTrayGripEvent, OnBegin)
+			SLATE_ARGUMENT(FOnTrayGripDrag, OnDrag)
+			SLATE_ARGUMENT(FOnTrayGripEvent, OnEnd)
+		SLATE_END_ARGS()
+
+		void Construct(const FArguments& InArgs)
+		{
+			OnBegin = InArgs._OnBegin;
+			OnDrag = InArgs._OnDrag;
+			OnEnd = InArgs._OnEnd;
+		}
+
+		virtual FVector2D ComputeDesiredSize(float) const override
+		{
+			return FVector2D(0.f, 8.f);
+		}
+
+		virtual int32 OnPaint(const FPaintArgs& Args, const FGeometry& AllottedGeometry, const FSlateRect& MyCullingRect,
+			FSlateWindowElementList& OutDrawElements, int32 LayerId, const FWidgetStyle& InWidgetStyle, bool bParentEnabled) const override
+		{
+			// A short centred bar, brighter while hovered or dragged (the usual "drag here" handle).
+			const FVector2f Size = AllottedGeometry.GetLocalSize();
+			const FVector2f Bar(48.f, 3.f);
+			const FLinearColor Tint = FTheatreAppStyle::Get().GetColor(bDragging || IsHovered() ? "Theatre.Colours.TextPrimary" : "Theatre.Colours.TextMuted");
+			FSlateDrawElement::MakeBox(OutDrawElements, LayerId,
+				AllottedGeometry.ToPaintGeometry(Bar, FSlateLayoutTransform(FVector2f((Size.X - Bar.X) * 0.5f, (Size.Y - Bar.Y) * 0.5f))),
+				FCoreStyle::Get().GetBrush("GenericWhiteBox"), ESlateDrawEffect::None, Tint);
+			return LayerId + 1;
+		}
+
+		virtual FCursorReply OnCursorQuery(const FGeometry& MyGeometry, const FPointerEvent& CursorEvent) const override
+		{
+			return FCursorReply::Cursor(EMouseCursor::ResizeUpDown);
+		}
+
+		virtual FReply OnMouseButtonDown(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent) override
+		{
+			if (MouseEvent.GetEffectingButton() != EKeys::LeftMouseButton)
+			{
+				return FReply::Unhandled();
+			}
+			bDragging = true;
+			StartScreenY = MouseEvent.GetScreenSpacePosition().Y;
+			if (OnBegin)
+			{
+				OnBegin();
+			}
+			return FReply::Handled().CaptureMouse(SharedThis(this));
+		}
+
+		virtual FReply OnMouseMove(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent) override
+		{
+			if (!bDragging || !HasMouseCapture())
+			{
+				return FReply::Unhandled();
+			}
+			// Screen px -> slate units. Screen space, not local: the grip itself moves as the tray grows under the drag.
+			const float Scale = FMath::Max(MyGeometry.GetAccumulatedLayoutTransform().GetScale(), KINDA_SMALL_NUMBER);
+			const float DeltaDown = (MouseEvent.GetScreenSpacePosition().Y - StartScreenY) / Scale;
+			// The window's height in slate units bounds the tray (the caller keeps room for the bar and the viewport).
+			float WindowUnits = 0.f;
+			if (FSlateApplication::IsInitialized())
+			{
+				if (const TSharedPtr<SWindow> Window = FSlateApplication::Get().FindWidgetWindow(AsShared()))
+				{
+					WindowUnits = Window->GetSizeInScreen().Y / Scale;
+				}
+			}
+			if (OnDrag)
+			{
+				OnDrag(DeltaDown, WindowUnits);
+			}
+			return FReply::Handled();
+		}
+
+		virtual FReply OnMouseButtonUp(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent) override
+		{
+			if (!bDragging)
+			{
+				return FReply::Unhandled();
+			}
+			EndDrag();
+			return FReply::Handled().ReleaseMouseCapture();
+		}
+
+		virtual void OnMouseCaptureLost(const FCaptureLostEvent& CaptureLostEvent) override
+		{
+			EndDrag();
+		}
+
+	private:
+		void EndDrag()
+		{
+			if (bDragging)
+			{
+				bDragging = false;
+				if (OnEnd)
+				{
+					OnEnd();
+				}
+			}
+		}
+
+		TFunction<void()> OnBegin;
+		TFunction<void(float, float)> OnDrag;
+		TFunction<void()> OnEnd;
+		bool bDragging = false;
+		float StartScreenY = 0.f;
+	};
+}
+
+float STheatreBlockingTray::GetExpandedHeight()
+{
+	if (GTrayExpandedHeight < 0.f)
+	{
+		float Stored = DefaultExpandedHeight;
+		if (GConfig && !GEditorPerProjectIni.IsEmpty() && GConfig->GetFloat(TrayConfigSection, TrayConfigKey, Stored, GEditorPerProjectIni) && Stored >= MinExpandedHeight)
+		{
+			GTrayExpandedHeight = Stored;
+		}
+		else
+		{
+			GTrayExpandedHeight = DefaultExpandedHeight;
+		}
+	}
+	return GTrayExpandedHeight;
+}
+
+void STheatreBlockingTray::HandleResizeBegin()
+{
+	ResizeStartHeight = GetExpandedHeight();
+}
+
+void STheatreBlockingTray::HandleResizeDrag(float DeltaDown, float MaxHeight)
+{
+	// MY call: leave the window ~260 units for the timeline bar below and a strip of viewport above (the top bar's pill).
+	const float Max = MaxHeight > 0.f ? FMath::Max(MinExpandedHeight, MaxHeight - 260.f) : 2000.f;
+	GTrayExpandedHeight = FMath::Clamp(ResizeStartHeight - DeltaDown, MinExpandedHeight, Max);
+}
+
+void STheatreBlockingTray::HandleResizeEnd()
+{
+	if (GConfig && !GEditorPerProjectIni.IsEmpty())
+	{
+		GConfig->SetFloat(TrayConfigSection, TrayConfigKey, GetExpandedHeight(), GEditorPerProjectIni);
 	}
 }
 
@@ -59,16 +233,32 @@ void STheatreBlockingTray::Construct(const FArguments& /*InArgs*/)
 
 	ChildSlot
 	[
-		// Fixed outer height: ExpandedHeight / CollapsedHeight (doc 74 layout; 340 / 44). Attribute-driven, so a collapse needs no
-		// rebuild.
+		// Outer height: GetExpandedHeight() (default 460, the grip's drag) / CollapsedHeight 44. Attribute-driven, so a collapse or a drag
+		// needs no rebuild.
 		SNew(SBox)
 		.HeightOverride_Lambda([]() -> FOptionalSize
 		{
 			const FTheatreBlockingMode* M = FTheatreBlockingMode::Get();
-			return (M && M->GetState().bTrayCollapsed) ? CollapsedHeight : ExpandedHeight;
+			return (M && M->GetState().bTrayCollapsed) ? CollapsedHeight : GetExpandedHeight();
 		})
 		[
 			SNew(SVerticalBox)
+
+			// --- Grip (tray round 2): drag the top edge to resize. Hidden while collapsed (the header alone is 44). ----------------
+			+ SVerticalBox::Slot()
+			.AutoHeight()
+			[
+				SNew(STrayResizeGrip)
+				.Visibility_Lambda([]()
+				{
+					const FTheatreBlockingMode* M = FTheatreBlockingMode::Get();
+					return (M && M->GetState().bTrayCollapsed) ? EVisibility::Collapsed : EVisibility::Visible;
+				})
+				.ToolTipText(LOCTEXT("ResizeGripTip", "Drag to make the tray taller or shorter"))
+				.OnBegin([this]() { HandleResizeBegin(); })
+				.OnDrag([this](float DeltaDown, float MaxHeight) { HandleResizeDrag(DeltaDown, MaxHeight); })
+				.OnEnd([this]() { HandleResizeEnd(); })
+			]
 
 			// --- Header (44 px): cast strip + Add + header actions (C5) + agent chat + collapse --------------------
 			+ SVerticalBox::Slot()
@@ -224,7 +414,9 @@ void STheatreBlockingTray::HandleStateChanged()
 	// Rebuild the body only when the tab changed: a cast add/remove elsewhere must not tear down C5's actor tab
 	// (and whatever edit state it holds) under the user.
 	const FTheatreBlockingMode* Mode = FTheatreBlockingMode::Get();
-	if (Mode && (!bBodyBuilt || Mode->GetState().SelectedTab != BuiltBodyTab))
+	// The Cast tab also swaps between its empty-cast line and the Cast view (which then refreshes itself) when the cast empties / fills.
+	const bool bCastTabEmptyChanged = Mode && Mode->GetState().SelectedTab.IsEmpty() && (Mode->GetCast().Num() == 0) != bBuiltCastEmpty;
+	if (Mode && (!bBodyBuilt || Mode->GetState().SelectedTab != BuiltBodyTab || bCastTabEmptyChanged))
 	{
 		RebuildBody();
 	}
@@ -276,12 +468,13 @@ void STheatreBlockingTray::RebuildBody()
 
 	if (Tab.IsEmpty())
 	{
-		// Scene tab = moments only (doc 65 N1b) + a "solo in this shot" summary: not part of C4.
-		Body = MakePlaceholder(
-			LOCTEXT("SceneTabTitle", "Scene"),
-			Mode->GetCast().Num() == 0
-				? LOCTEXT("SceneTabEmptyCast", "The cast is empty. Use + Add, or turn on picking and click characters, props or cameras in the viewport.")
-				: LOCTEXT("SceneTabDetail", "Scene tab: moments and the solo-in-this-shot summary arrive in a later slice."));
+		// Doc 94 15.2 / slice 5 (15.11 Q3, MY recommendation there): the first tab is the Cast view - one lane per character, rows as
+		// columns, the characters directed together. It replaced the Scene placeholder (moments / solo summary, never built).
+		Body = Mode->GetCast().Num() == 0
+			? MakePlaceholder(
+				LOCTEXT("CastTabTitle", "Cast"),
+				LOCTEXT("CastTabEmptyCast", "The cast is empty. Use + Add, or turn on picking and click characters, props or cameras in the viewport."))
+			: StaticCastSharedRef<SWidget>(SNew(STheatreBlockingCastView));
 	}
 	else
 	{
@@ -324,6 +517,7 @@ void STheatreBlockingTray::RebuildBody()
 
 	BuiltBodyTab = Tab;
 	bBodyBuilt = true;
+	bBuiltCastEmpty = Mode->GetCast().Num() == 0;
 }
 
 TSharedRef<SWidget> STheatreBlockingTray::MakePlaceholder(const FText& Title, const FText& Detail) const
@@ -371,7 +565,7 @@ TSharedRef<SWidget> STheatreBlockingTray::MakeChip(const FString& PrimPath, bool
 {
 	const bool bIsScene = PrimPath.IsEmpty();
 	const FText Label = bIsScene
-		? LOCTEXT("SceneChip", "Scene")
+		? LOCTEXT("CastChip", "Cast")
 		: FText::FromString(FTheatreBlockingMode::GetPrimDisplayName(PrimPath));
 
 	TSharedRef<SHorizontalBox> Content = SNew(SHorizontalBox)
@@ -403,7 +597,7 @@ TSharedRef<SWidget> STheatreBlockingTray::MakeChip(const FString& PrimPath, bool
 			.ButtonStyle(&FlatStyle)
 			.ContentPadding(FMargin(10.f, 4.f, bIsScene ? 10.f : 4.f, 4.f))
 			.IsFocusable(false)
-			.ToolTipText(bIsScene ? LOCTEXT("SceneChipTip", "Scene tab") : FText::FromString(PrimPath))
+			.ToolTipText(bIsScene ? LOCTEXT("CastChipTip", "Cast: every character in a lane; tick several to direct them together") : FText::FromString(PrimPath))
 			.OnClicked_Lambda([PrimPath]()
 			{
 				if (FTheatreBlockingMode* M = FTheatreBlockingMode::Get())

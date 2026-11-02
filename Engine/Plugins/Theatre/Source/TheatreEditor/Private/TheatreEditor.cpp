@@ -2007,6 +2007,41 @@ TSharedRef<SWidget> FTheatreEditorModule::BuildTheatreTimeline(const TSharedPtr<
 	return SNullWidget::NullWidget;
 }
 
+// Unattended runs (main agent, 2026-10-25: the lead let it build + run spikes itself): the Set / Shot Design pill and the timeline's
+// shot double-click, from the console. Both go through the SAME code the clicks run (the pill's OnSwitched, UTheatreTimeline::LoadShot).
+static TWeakPtr<STheatreToggleSwitch> GTheatreModeSwitch;
+
+static FAutoConsoleCommand GTheatreShellShotDesignCmd(
+	TEXT("Theatre.Shell.ShotDesign"),
+	TEXT("Switch the shell to Shot Design (1, default) or Set Design (0) - exactly as clicking the Set / Shot Design pill."),
+	FConsoleCommandWithArgsDelegate::CreateLambda([](const TArray<FString>& Args)
+	{
+		const bool bShot = Args.Num() == 0 || Args[0] != TEXT("0");
+		if (TSharedPtr<STheatreToggleSwitch> Switch = GTheatreModeSwitch.Pin())
+		{
+			Switch->SetRightActive(bShot, /*bBroadcast=*/true);
+		}
+		else
+		{
+			UE_LOG(LogTemp, Warning, TEXT("Theatre.Shell.ShotDesign: the mode switch is not built yet (shell not ready)."));
+		}
+	}));
+
+static FAutoConsoleCommand GTheatreShotLoadCmd(
+	TEXT("Theatre.Shot.Load"),
+	TEXT("Open a shot in Shot Design: Theatre.Shot.Load <shot name, e.g. sh003> - exactly as double-clicking it on the timeline."),
+	FConsoleCommandWithArgsDelegate::CreateLambda([](const TArray<FString>& Args)
+	{
+		UTheatreTimeline* TSS = GEditor ? GEditor->GetEditorSubsystem<UTheatreTimeline>() : nullptr;
+		if (!TSS || Args.Num() != 1)
+		{
+			UE_LOG(LogTemp, Warning, TEXT("Theatre.Shot.Load: usage Theatre.Shot.Load <shot> (Shot Design must be on)."));
+			return;
+		}
+		UTheatreShots* Shot = TSS->LoadShot(FName(*Args[0]));
+		UE_LOG(LogTemp, Display, TEXT("Theatre.Shot.Load %s: %s"), *Args[0], Shot ? TEXT("loaded") : TEXT("FAILED (see above)"));
+	}));
+
 TSharedRef<SWidget> FTheatreEditorModule::BuildModeSwitch()
 {
 	// Segmented "Set Design | Shot Design" pill switch (mockup: new_theatre_chrome*.png).
@@ -2180,6 +2215,7 @@ TSharedRef<SWidget> FTheatreEditorModule::BuildModeSwitch()
 		}
 	});
 	*WeakSwitchHolder = ModeSwitch;
+	GTheatreModeSwitch = ModeSwitch;
 	return ModeSwitch;
 }
 

@@ -417,6 +417,10 @@ namespace TheatreRouteTraversal
 		/** The bake's fixed step (1 / (fps x GSubsteps)); 0 = TheatreRouteJump::RouteStepSeconds() (24 fps). A jump's flight is a whole
 		 *  number of these steps, so the bake (step 5b) must pass ITS step. */
 		double StepSeconds = 0.0;
+		/** Doc 95 "As built (arrive facing + proposal victim)": implicit approach points (TheatreGenAnimSolveWorld::FLegApproach) every solve
+		 *  of this request paths through - today only a takedown attacker's contact mark (TheatreFightPairs::MakeContactApproach). Empty on
+		 *  every other take: the solves this function has always made. What each did: FRouteSolveResult::Solve.Approaches. */
+		TArray<TheatreGenAnimSolveWorld::FLegApproach> Approaches;
 	};
 
 	struct FRouteSolveResult

@@ -12,6 +12,7 @@
 #include "Blocking/TheatreRouteClearanceService.h"
 #include "Blocking/TheatreRouteCrossing.h"
 #include "Blocking/TheatreRouteLandingNote.h"
+#include "Blocking/TheatreRouteTiming.h"
 #include "Blocking/TheatreRouteTraversal.h"
 #include "TheatreGround.h"
 #include "ITheatreViewportService.h"
@@ -391,6 +392,12 @@ namespace
 		Out.Provider = RteStr(B, TEXT("provider"));
 		Out.Variant = RteStr(B, TEXT("variant"));
 		Out.DisabledReason = RteStr(B, TEXT("disabled_reason"));
+		// Doc 95 C3: a paired beat's resolved tie / clip / problems, verbatim (TheatreBlockingPair::AuthoredOf reads it).
+		const TSharedPtr<FJsonObject>* PairField = nullptr;
+		if (B->TryGetObjectField(TEXT("pair"), PairField) && PairField && PairField->IsValid())
+		{
+			Out.PairJson = *PairField;
+		}
 	}
 
 	void RteParseMark(const TSharedPtr<FJsonObject>& M, FTheatreRouteMarkView& Out)
@@ -473,6 +480,74 @@ namespace
 				}
 			}
 		}
+		// Doc 94: "Arrive with" (JSON null = none). get_route_take adds the resolved leader + problems; an edit's view has the three
+		// stored fields only (the resolved names are carried over by RteCarrySyncAuthored).
+		const TSharedPtr<FJsonObject>* SyncField = nullptr;
+		if (M->TryGetObjectField(TEXT("sync"), SyncField) && SyncField && SyncField->IsValid())
+		{
+			const TSharedPtr<FJsonObject>& S = *SyncField;
+			Out.Sync.bSet = true;
+			Out.Sync.LeaderTakeId = RteStr(S, TEXT("leader_take_id"));
+			Out.Sync.LeaderMark = RteStr(S, TEXT("leader_mark"));
+			Out.Sync.OffsetSeconds = RteNum(S, TEXT("offset_seconds")).Get(0.0);
+			Out.Sync.LeaderCharacter = RteStr(S, TEXT("leader_character"));
+			Out.Sync.LeaderTakePath = RteStr(S, TEXT("leader_take_path"));
+			const TArray<TSharedPtr<FJsonValue>>* Problems = nullptr;
+			if (S->TryGetArrayField(TEXT("problems"), Problems) && Problems)
+			{
+				for (const TSharedPtr<FJsonValue>& PV : *Problems)
+				{
+					const TSharedPtr<FJsonObject> P = RteAsObject(PV);
+					const FString Detail = RteStr(P, TEXT("detail"));
+					Out.Sync.Problems.Add(Detail.IsEmpty() ? RteStr(P, TEXT("code")) : Detail);
+				}
+			}
+		}
+		const TArray<TSharedPtr<FJsonValue>>* Followers = nullptr;
+		if (M->TryGetArrayField(TEXT("followed_by"), Followers) && Followers)
+		{
+			for (const TSharedPtr<FJsonValue>& FV : *Followers)
+			{
+				if (const TSharedPtr<FJsonObject> F = RteAsObject(FV))
+				{
+					FTheatreRouteFollowerView Follower;
+					Follower.Character = RteStr(F, TEXT("character"));
+					Follower.TakePath = RteStr(F, TEXT("take_path"));
+					Follower.DisplayName = RteStr(F, TEXT("display_name"));
+					Follower.FollowerMark = RteStr(F, TEXT("follower_mark"));
+					Out.FollowedBy.Add(MoveTemp(Follower));
+				}
+			}
+		}
+	}
+
+	/** Doc 94: an edit's returned view carries a sync's three stored fields only and no followed_by. Keep the resolved half (leader
+	 *  name / take path / problems, the leader-side notes) from the previous view while it still describes the same link; the next
+	 *  get_route_take (the projection refresh after every edit) replaces it. */
+	void RteCarrySyncAuthored(const FTheatreRouteTakeView& Old, FTheatreRouteTakeView& New)
+	{
+		if (New.bSyncResolved || !Old.bValid || Old.TakePath != New.TakePath)
+		{
+			return;
+		}
+		for (FTheatreRouteMarkView& Mark : New.Marks)
+		{
+			const FTheatreRouteMarkView* OldMark = Old.FindMark(Mark.Name);
+			if (!OldMark)
+			{
+				continue;
+			}
+			Mark.FollowedBy = OldMark->FollowedBy;
+			if (Mark.Sync.bSet && OldMark->Sync.bSet && OldMark->Sync.LeaderTakeId == Mark.Sync.LeaderTakeId)
+			{
+				Mark.Sync.LeaderCharacter = OldMark->Sync.LeaderCharacter;
+				Mark.Sync.LeaderTakePath = OldMark->Sync.LeaderTakePath;
+				if (OldMark->Sync.LeaderMark == Mark.Sync.LeaderMark)
+				{
+					Mark.Sync.Problems = OldMark->Sync.Problems;
+				}
+			}
+		}
 	}
 
 	/** get_route_take / every route atomic's return value (rt.take_view). */
@@ -489,6 +564,7 @@ namespace
 		Out.Body = RteStr(Root, TEXT("body"));
 	Out.InvalidReason = RteStr(Root, TEXT("invalid_reason")); // JSON null reads as empty
 		Out.NextSerial = static_cast<int32>(RteNum(Root, TEXT("next_serial")).Get(0.0));
+		Out.bSyncResolved = Root->HasField(TEXT("followed_by")); // doc 94: only get_route_take resolves the links
 		const TArray<TSharedPtr<FJsonValue>>* Marks = nullptr;
 		if (Out.TakePath.IsEmpty() || !Root->TryGetArrayField(TEXT("marks"), Marks) || !Marks)
 		{
@@ -617,8 +693,55 @@ namespace
 				T.JumpGapCm.IsSet() ? FMath::RoundToInt(T.JumpGapCm.GetValue()) : -1, T.JumpDropCm.IsSet() ? FMath::RoundToInt(T.JumpDropCm.GetValue()) : -1,
 				T.JumpApexCm.IsSet() ? FMath::RoundToInt(T.JumpApexCm.GetValue()) : -1, *FString::Join(T.JumpWarnings, TEXT(";")), T.bStraightOnTop ? 1 : 0,
 				*T.LandingNote); // doc 94 S7: the amber "lands N m past" line is built into the card
+			// Doc 94 S4: the "Arrive with" status line (whether the tray builds or binds it, a changed status asks for a rebuild).
+			Sig += FString::Printf(TEXT("|%s|%s\n"), *M.Sync.Status, *M.Sync.Message);
 		}
 		return Sig;
+	}
+
+	/** Doc 94: the preview half of a mark's "Arrive with" (FTheatreRouteSyncView's fields below "preview"). */
+	void RteCopySyncPreview(const FTheatreRouteSyncView& From, FTheatreRouteSyncView& To)
+	{
+		To.bHasPreview = From.bHasPreview;
+		To.Status = From.Status;
+		To.RetimeStatus = From.RetimeStatus;
+		To.Message = From.Message;
+		To.TargetSeconds = From.TargetSeconds;
+		To.Basis = From.Basis;
+		To.LateSeconds = From.LateSeconds;
+		To.EarlySeconds = From.EarlySeconds;
+	}
+
+	void RteClearSyncPreview(FTheatreRouteSyncView& Sync)
+	{
+		RteCopySyncPreview(FTheatreRouteSyncView(), Sync);
+	}
+
+	/** Doc 94: the solve preview's marks[].sync (TheatreRouteSyncPreview::OutcomeToJson). JSON null reads as empty / unset. */
+	void RteParseSyncPreview(const TSharedPtr<FJsonObject>& S, FTheatreRouteSyncView& Out)
+	{
+		RteClearSyncPreview(Out);
+		if (!S.IsValid())
+		{
+			return;
+		}
+		Out.bHasPreview = true;
+		Out.Status = RteStr(S, TEXT("status"));
+		Out.RetimeStatus = RteStr(S, TEXT("retime_status"));
+		Out.Message = RteStr(S, TEXT("message"));
+		Out.TargetSeconds = RteNum(S, TEXT("target_seconds"));
+		Out.Basis = RteStr(S, TEXT("basis"));
+		Out.LateSeconds = RteNum(S, TEXT("late_seconds")).Get(0.0);
+		Out.EarlySeconds = RteNum(S, TEXT("early_seconds")).Get(0.0);
+		// The preview names the leader too (useful when the view came from an edit and carried nothing resolved).
+		if (Out.LeaderCharacter.IsEmpty())
+		{
+			Out.LeaderCharacter = RteStr(S, TEXT("leader_character"));
+		}
+		if (Out.LeaderTakePath.IsEmpty())
+		{
+			Out.LeaderTakePath = RteStr(S, TEXT("leader_take_path"));
+		}
 	}
 
 	/** A fresh view has no prediction; carry the old one over BY NAME (marked stale) so the tab does not blank between an edit
@@ -652,6 +775,10 @@ namespace
 			Mark.bLegInfeasible = OldMark->bLegInfeasible;
 			Mark.Traversal = OldMark->Traversal;
 			Mark.Traversal.bSuggested = false; // an edit may have just accepted it: never offered again from a stale preview
+			if (Mark.Sync.bSet && OldMark->Sync.bSet && OldMark->Sync.bHasPreview)
+			{
+				RteCopySyncPreview(OldMark->Sync, Mark.Sync); // doc 94: the status line stays (stale) until the re-solve
+			}
 			for (FTheatreRouteBeatView& Beat : Mark.Beats)
 			{
 				const FTheatreRouteBeatView* OldBeat = OldMark->Beats.FindByPredicate([&Beat](const FTheatreRouteBeatView& B) { return B.Name == Beat.Name; });
@@ -661,6 +788,9 @@ namespace
 					Beat.StatusReason = OldBeat->StatusReason;
 					Beat.OffsetSeconds = OldBeat->OffsetSeconds;
 					Beat.PreviewDurationSeconds = OldBeat->PreviewDurationSeconds;
+					Beat.bPreviewAfterGetUp = OldBeat->bPreviewAfterGetUp;
+					Beat.PreviewApproxOffsetSeconds = OldBeat->PreviewApproxOffsetSeconds;
+					Beat.PreviewPairJson = OldBeat->PreviewPairJson;
 				}
 			}
 		}
@@ -684,12 +814,16 @@ namespace
 			Mark.LegSource.Reset();
 			Mark.bLegInfeasible = false;
 			Mark.Traversal = FTheatreRouteTraversalPreview();
+			RteClearSyncPreview(Mark.Sync);
 			for (FTheatreRouteBeatView& Beat : Mark.Beats)
 			{
 				Beat.Status.Reset();
 				Beat.StatusReason.Reset();
 				Beat.OffsetSeconds.Reset();
 				Beat.PreviewDurationSeconds.Reset();
+				Beat.bPreviewAfterGetUp = false;
+				Beat.PreviewApproxOffsetSeconds.Reset();
+				Beat.PreviewPairJson.Reset();
 			}
 		}
 	}
@@ -1117,10 +1251,8 @@ void UTheatreRouteEditService::PlaceMarkAt(const FVector& WorldHitUE)
 	UWorld* World = GEditor ? GEditor->GetEditorWorldContext().World() : nullptr;
 	// THE stage-ground trace of the traversal checks (RteGroundQuery -> TheatreRouteTraversal::MakeStageGroundQuery ->
 	// TheatreGround::TraceStageGround), straight down through the clicked point: the mark stands on what a character would stand on.
-	const TOptional<double> GroundZ = World
-		? RteGroundQuery(World, WorldHitUE.Z + RtePlaceProbeUpCm, WorldHitUE.Z - RtePlaceProbeDownCm)(WorldHitUE)
-		: TOptional<double>();
-	if (!GroundZ.IsSet())
+	const TOptional<FVector> Ground = World ? DropToStageGround(World, WorldHitUE) : TOptional<FVector>();
+	if (!Ground.IsSet())
 	{
 		UE_LOG(LogTheatreRouteEdit, Log, TEXT("route edit: placement click at (%.1f, %.1f, %.1f): no stage ground under it, nothing placed"),
 			WorldHitUE.X, WorldHitUE.Y, WorldHitUE.Z);
@@ -1128,7 +1260,7 @@ void UTheatreRouteEditService::PlaceMarkAt(const FVector& WorldHitUE)
 		RtePostNotification(LOCTEXT("PlaceNoGround", "Not placed: no stage ground under that point."), true, 4.f);
 		return;
 	}
-	FVector At(WorldHitUE.X, WorldHitUE.Y, GroundZ.GetValue());
+	FVector At = Ground.GetValue();
 	// Doc 93 K7: a prop / camera mark keeps the LAST mark's height above its own ground (a camera at eye height stays at eye height;
 	// a prop on the floor stays on the floor). No height is invented: the START mark's comes from where the prim stands. The ground
 	// under the last mark is searched however high it is (down to RteKinematicGroundProbeCm below it).
@@ -1155,6 +1287,33 @@ void UTheatreRouteEditService::PlaceMarkAt(const FVector& WorldHitUE)
 		MakeShared<FJsonValueNumber>(At.X), MakeShared<FJsonValueNumber>(At.Y), MakeShared<FJsonValueNumber>(At.Z) });
 	// SubmitEdit refuses (message + toast) while a bake / Play / Record batch holds the edit lock, and gives this ONE undo step.
 	SubmitEdit(TEXT("animlib.add_route_mark"), Kwargs, LOCTEXT("PlaceMarkLabel", "Place mark"));
+}
+
+TOptional<FVector> UTheatreRouteEditService::DropToStageGround(UWorld* World, const FVector& WorldPointUE, TOptional<double> ProbeUpCm)
+{
+	if (!World)
+	{
+		return TOptional<FVector>();
+	}
+	const double Up = ProbeUpCm.Get(RtePlaceProbeUpCm);
+	const TOptional<double> GroundZ = RteGroundQuery(World, WorldPointUE.Z + Up, WorldPointUE.Z - RtePlaceProbeDownCm)(WorldPointUE);
+	return GroundZ.IsSet() ? TOptional<FVector>(FVector(WorldPointUE.X, WorldPointUE.Y, GroundZ.GetValue())) : TOptional<FVector>();
+}
+
+bool UTheatreRouteEditService::ParseTakeView(const TSharedPtr<FJsonObject>& Root, FTheatreRouteTakeView& Out)
+{
+	return RteParseTakeView(Root, Out);
+}
+
+void UTheatreRouteEditService::SetHandlesSuppressed(bool bSuppressed)
+{
+	if (bSuppressed == bHandlesSuppressed)
+	{
+		return;
+	}
+	bHandlesSuppressed = bSuppressed;
+	UE_LOG(LogTheatreRouteEdit, Log, TEXT("route edit: mark handles %s"), bSuppressed ? TEXT("OFF (several characters selected together)") : TEXT("back on"));
+	SyncHandles(FString()); // destroys them when suppressed, respawns them otherwise
 }
 
 // =========================================================================================================
@@ -1314,12 +1473,29 @@ namespace TheatreRouteChoice
 				}
 			}
 		}
-		// Prefer the take that is the prim's active one, then any readable take, then whatever exists (a hard state shows its reason).
+		// Prefer the take that is the prim's active one, then the newest readable take never recorded, then any readable take, then
+		// whatever exists (a hard state shows its reason).
 		for (const FCandidate& T : Takes)
 		{
 			if (T.bActive && !T.bHard)
 			{
 				return T.TakePath;
+			}
+		}
+		{
+			// Newest unrecorded (header). Strictly greater: ties and unreported orders (INDEX_NONE) keep the list order. A summary without
+			// `recorded` / `authored_order` reads every take unrecorded with no order: the first readable take, the old fallback.
+			const FCandidate* Newest = nullptr;
+			for (const FCandidate& T : Takes)
+			{
+				if (!T.bHard && T.bUnrecorded && (!Newest || T.AuthoredOrder > Newest->AuthoredOrder))
+				{
+					Newest = &T;
+				}
+			}
+			if (Newest)
+			{
+				return Newest->TakePath;
 			}
 		}
 		for (const FCandidate& T : Takes)
@@ -1367,6 +1543,8 @@ static TArray<TheatreRouteChoice::FCandidate> RouteChoiceCandidates(const TArray
 		C.TakePath = T->GetTakePath();
 		C.bActive = T->IsActiveDerived();
 		C.bHard = T->IsHardState();
+		C.bUnrecorded = !T->HasBakeRecordSummary();
+		C.AuthoredOrder = T->GetAuthoredOrder();
 		Out.Add(MoveTemp(C));
 	}
 	return Out;
@@ -1647,6 +1825,7 @@ bool UTheatreRouteEditService::ApplyTakeView(const TSharedPtr<FJsonObject>& Root
 	}
 	if (View.bValid)
 	{
+		RteCarrySyncAuthored(View, NewView);
 		RteCarryPreview(View, NewView);
 	}
 
@@ -1966,7 +2145,13 @@ bool UTheatreRouteEditService::FindObstacleAtMark(const FString& MarkName, const
 void UTheatreRouteEditService::AppendRepinSteps(const FTheatreRouteTakeView& After, const TArray<FString>& MarkNames, TArray<FTheatreRouteEditStep>& InOutSteps) const
 {
 	const UTheatreShots* Shot = BoundShot.Get();
-	const AUsdStageActor* StageActor = Shot ? Shot->GetUsdStageActor().Get() : nullptr;
+	// Empty TakePath = today's behaviour: SubmitSteps fills the selected take.
+	AppendRepinStepsForView(Shot ? Shot->GetUsdStageActor().Get() : nullptr, After, MarkNames, FString(), InOutSteps);
+}
+
+void UTheatreRouteEditService::AppendRepinStepsForView(const AUsdStageActor* StageActor, const FTheatreRouteTakeView& After,
+	const TArray<FString>& MarkNames, const FString& TakePath, TArray<FTheatreRouteEditStep>& InOutSteps)
+{
 	for (const FString& MarkName : MarkNames)
 	{
 		const FTheatreRouteMarkView* Mark = After.FindMark(MarkName);
@@ -2000,6 +2185,10 @@ void UTheatreRouteEditService::AppendRepinSteps(const FTheatreRouteTakeView& Aft
 			MakeShared<FJsonValueNumber>(Point.X), MakeShared<FJsonValueNumber>(Point.Y), MakeShared<FJsonValueNumber>(Point.Z) });
 		Kw->SetArrayField(TEXT("cross_direction"), TArray<TSharedPtr<FJsonValue>>{
 			MakeShared<FJsonValueNumber>(Direction.X), MakeShared<FJsonValueNumber>(Direction.Y), MakeShared<FJsonValueNumber>(0.0) });
+		if (!TakePath.IsEmpty())
+		{
+			Kw->SetStringField(TEXT("take_path"), TakePath);
+		}
 		FTheatreRouteEditStep Step;
 		Step.Cmd = TEXT("animlib.set_route_event");
 		Step.Kwargs = Kw;
@@ -2047,7 +2236,17 @@ void UTheatreRouteEditService::SchedulePreview()
 		View.PreviewMessage = TEXT("Path prediction is for character, prop and camera takes.");
 		return;
 	}
-	if (View.Marks.Num() < 2)
+	// Doc 95: a one-mark take whose START ends in its paired beat (a standing victim) IS previewed - the solve preview's own rule
+	// (TheatreRouteSolvePreview IsStandingPairTake: the last beat of the only mark is `paired`; it answers with standing_take true). Every
+	// other one-mark take still has nothing to predict. Tray round 2: before, the tray asked for a second mark the preview never needed.
+	// Doc 95 "As built (beats after a get-up)": the one shape rule (the takedown may be followed by turn / idle / look around).
+	TArray<FString> StandingKinds;
+	for (const FTheatreRouteBeatView& B : View.Marks.Num() == 1 ? View.Marks[0].Beats : TArray<FTheatreRouteBeatView>())
+	{
+		StandingKinds.Add(B.Kind);
+	}
+	const bool bStandingPairTake = View.Marks.Num() == 1 && TheatreRouteTiming::IsStandingPairBeatKinds(StandingKinds);
+	if (View.Marks.Num() < 2 && !bStandingPairTake)
 	{
 		View.PreviewMessage = TEXT("Add a second mark to see a predicted path.");
 		RteClearPreview(View);
@@ -2136,16 +2335,37 @@ void UTheatreRouteEditService::RunPreview()
 
 void UTheatreRouteEditService::MergePreview(const TSharedPtr<FJsonObject>& Root)
 {
-	RteClearPreview(View);
-	View.bHasPreview = true;
-	Root->TryGetBoolField(TEXT("ok"), View.bPreviewOk);
-	if (!View.bPreviewOk)
+	MergeSolvePreview(Root, View);
+}
+
+void UTheatreRouteEditService::ClearSolvePreview(FTheatreRouteTakeView& V)
+{
+	RteClearPreview(V);
+}
+
+void UTheatreRouteEditService::CarrySolvePreview(const FTheatreRouteTakeView& Old, FTheatreRouteTakeView& New)
+{
+	RteCarryPreview(Old, New);
+}
+
+void UTheatreRouteEditService::MergeSolvePreview(const TSharedPtr<FJsonObject>& Root, FTheatreRouteTakeView& Target)
+{
+	// The tray's merge, unchanged, now over any take view (Target, not View: a static must not shadow the member).
+	if (!Root.IsValid())
 	{
-		View.PreviewMessage = FString::Printf(TEXT("Path prediction failed (%s): %s"), *RteStr(Root, TEXT("failed_stage")), *RteStr(Root, TEXT("message")));
+		RteClearPreview(Target);
 		return;
 	}
-	View.PreviewMessage.Reset();
-	View.PredictedTotalSeconds = RteNum(Root, TEXT("predicted_total_seconds")).Get(0.0);
+	RteClearPreview(Target);
+	Target.bHasPreview = true;
+	Root->TryGetBoolField(TEXT("ok"), Target.bPreviewOk);
+	if (!Target.bPreviewOk)
+	{
+		Target.PreviewMessage = FString::Printf(TEXT("Path prediction failed (%s): %s"), *RteStr(Root, TEXT("failed_stage")), *RteStr(Root, TEXT("message")));
+		return;
+	}
+	Target.PreviewMessage.Reset();
+	Target.PredictedTotalSeconds = RteNum(Root, TEXT("predicted_total_seconds")).Get(0.0);
 
 	const TArray<TSharedPtr<FJsonValue>>* Poly = nullptr;
 	if (Root->TryGetArrayField(TEXT("driven_polyline"), Poly) && Poly)
@@ -2155,7 +2375,7 @@ void UTheatreRouteEditService::MergePreview(const TSharedPtr<FJsonObject>& Root)
 			FVector Pt;
 			if (RteReadVec(V, Pt))
 			{
-				View.Polyline.Add(Pt);
+				Target.Polyline.Add(Pt);
 			}
 		}
 	}
@@ -2171,7 +2391,7 @@ void UTheatreRouteEditService::MergePreview(const TSharedPtr<FJsonObject>& Root)
 				continue;
 			}
 			const FString Name = RteStr(M, TEXT("name"));
-			FTheatreRouteMarkView* Mark = View.Marks.FindByPredicate([&Name](const FTheatreRouteMarkView& X) { return X.Name == Name; });
+			FTheatreRouteMarkView* Mark = Target.Marks.FindByPredicate([&Name](const FTheatreRouteMarkView& X) { return X.Name == Name; });
 			if (!Mark)
 			{
 				continue;
@@ -2196,6 +2416,11 @@ void UTheatreRouteEditService::MergePreview(const TSharedPtr<FJsonObject>& Root)
 				Landing.OffMarkCm = T.LandingOffMarkCm;
 				Landing.PastMarkCm = T.LandingPastMarkCm;
 				T.LandingNote = TheatreRouteLandingNote::Describe(Landing);
+			}
+			const TSharedPtr<FJsonObject>* SyncField = nullptr;
+			if (Mark->Sync.bSet && M->TryGetObjectField(TEXT("sync"), SyncField) && SyncField)
+			{
+				RteParseSyncPreview(*SyncField, Mark->Sync); // doc 94 S4: the "Arrive with" status line
 			}
 			const TArray<TSharedPtr<FJsonValue>>* Caveats = nullptr;
 			if (M->TryGetArrayField(TEXT("arrive_caveats"), Caveats) && Caveats)
@@ -2226,6 +2451,17 @@ void UTheatreRouteEditService::MergePreview(const TSharedPtr<FJsonObject>& Root)
 					// Another agent is adding these two to the preview. SHOWN when present, HIDDEN when absent: never guessed.
 					Beat->OffsetSeconds = RteNum(B, TEXT("offset_seconds"));
 					Beat->PreviewDurationSeconds = RteNum(B, TEXT("duration_seconds"));
+					// Doc 95 "As built (beats after a get-up)", additive: absent = false / unset.
+					Beat->bPreviewAfterGetUp = false;
+					B->TryGetBoolField(TEXT("after_get_up"), Beat->bPreviewAfterGetUp);
+					Beat->PreviewApproxOffsetSeconds = RteNum(B, TEXT("approx_offset_seconds"));
+					// Doc 95 C3: the paired beat's preview block (TheatreBlockingPair::PreviewOf reads it); absent = none, never guessed.
+					Beat->PreviewPairJson.Reset();
+					const TSharedPtr<FJsonObject>* PairField = nullptr;
+					if (B->TryGetObjectField(TEXT("pair"), PairField) && PairField && PairField->IsValid())
+					{
+						Beat->PreviewPairJson = *PairField;
+					}
 				}
 			}
 		}
@@ -2246,12 +2482,12 @@ void UTheatreRouteEditService::MergePreview(const TSharedPtr<FJsonObject>& Root)
 			FString ToName;
 			if (L->TryGetStringField(TEXT("to_mark"), ToName))
 			{
-				Mark = View.Marks.FindByPredicate([&ToName](const FTheatreRouteMarkView& X) { return X.Name == ToName; });
+				Mark = Target.Marks.FindByPredicate([&ToName](const FTheatreRouteMarkView& X) { return X.Name == ToName; });
 			}
 			else if (const TOptional<double> ToIndex = RteNum(L, TEXT("to_mark")))
 			{
 				const int32 I = static_cast<int32>(ToIndex.GetValue());
-				Mark = View.Marks.IsValidIndex(I) ? &View.Marks[I] : nullptr;
+				Mark = Target.Marks.IsValidIndex(I) ? &Target.Marks[I] : nullptr;
 			}
 			if (!Mark)
 			{
@@ -2374,7 +2610,9 @@ void UTheatreRouteEditService::SubmitSteps(const TArray<FTheatreRouteEditStep>& 
 			SetRefusal(FString::Printf(TEXT("internal: the edit step %s has no arguments; nothing was written."), *Step.Cmd));
 			return;
 		}
-		if (!Step.Kwargs->HasField(TEXT("take_path")) && Step.Cmd != TEXT("animlib.create_route_take"))
+		// doc 94 s16 point 5: the row-sync atomic has no take_path parameter; an injected one is a TypeError that refuses the whole batch.
+		if (!Step.Kwargs->HasField(TEXT("take_path")) && Step.Cmd != TEXT("animlib.create_route_take")
+			&& Step.Cmd != TEXT("animlib.apply_route_row_sync"))
 		{
 			if (SelectedTakePath.IsEmpty())
 			{
@@ -2384,6 +2622,13 @@ void UTheatreRouteEditService::SubmitSteps(const TArray<FTheatreRouteEditStep>& 
 			Step.Kwargs->SetStringField(TEXT("take_path"), SelectedTakePath);
 		}
 	}
+	// A multi-take batch (a group row) returns the LAST step's result, which need not be the tray's take: re-read the tray's take when any
+	// step wrote it and the returned view is another take's (else the tab would keep showing the take as it was before the edit).
+	const bool bTouchesSelected = Steps.ContainsByPredicate([this](const FTheatreRouteEditStep& S)
+	{
+		FString TakePath;
+		return S.Kwargs.IsValid() && S.Kwargs->TryGetStringField(TEXT("take_path"), TakePath) && TakePath == SelectedTakePath;
+	});
 	// The response's cmd / result are the LAST step's (apply_manual_route_edit); the log names every step.
 	const FString Cmd = Steps.Last().Cmd;
 	FString CmdLog;
@@ -2399,7 +2644,7 @@ void UTheatreRouteEditService::SubmitSteps(const TArray<FTheatreRouteEditStep>& 
 	bViewDirty = true;
 
 	TWeakObjectPtr<UTheatreRouteEditService> WeakThis(this);
-	TheatreGenAnim::Edit::RunOutsideTransaction([WeakThis, Steps, Cmd, CmdLog, LabelString, Key](bool bWasDeferred)
+	TheatreGenAnim::Edit::RunOutsideTransaction([WeakThis, Steps, Cmd, CmdLog, LabelString, Key, bTouchesSelected](bool bWasDeferred)
 	{
 		UTheatreRouteEditService* Self = WeakThis.Get();
 		if (!Self)
@@ -2561,7 +2806,7 @@ void UTheatreRouteEditService::SubmitSteps(const TArray<FTheatreRouteEditStep>& 
 		{
 			Self->SchedulePreview();
 		}
-		else if (Self->SelectedTakePath == ReturnedTake || Cmd == TEXT("animlib.create_route_take"))
+		else if (Self->SelectedTakePath == ReturnedTake || Cmd == TEXT("animlib.create_route_take") || bTouchesSelected)
 		{
 			Self->bReloadQueued = true; // the returned view did not parse: fall back to ONE read
 		}
@@ -2647,9 +2892,18 @@ bool UTheatreRouteEditService::TickWork(float /*DeltaTime*/)
 		TArray<FDrag> Drags;
 		for (const FHandle& H : Handles)
 		{
-			const ATheatreGhostActor* A = H.Actor.Get();
+			ATheatreGhostActor* A = H.Actor.Get();
 			if (A && !H.bCommitInFlight && !A->GetActorLocation().Equals(H.Expected, 0.5))
 			{
+				// A derived mark (SetMarkLock): refused - the handle goes back to the mark and the reason is shown; nothing is written.
+				const FString Lock = GetMarkLockReason(View.TakePath, H.MarkName);
+				if (!Lock.IsEmpty())
+				{
+					UE_LOG(LogTheatreRouteEdit, Log, TEXT("route edit: handle drag of %s refused (locked): %s"), *H.MarkName, *Lock);
+					A->SetActorLocation(H.Expected);
+					RtePostNotification(FText::FromString(Lock), /*bFailure*/ true, 6.f);
+					continue;
+				}
 				Drags.Add({ H.MarkName, A->GetActorLocation() });
 			}
 		}
@@ -2678,6 +2932,56 @@ bool UTheatreRouteEditService::TickWork(float /*DeltaTime*/)
 // Handles (real-mark ghosts) + lines
 // =========================================================================================================
 
+void UTheatreRouteEditService::SetMarkLock(const FString& TakePath, const FString& MarkName, const FString& Reason)
+{
+	if (TakePath.IsEmpty() || MarkName.IsEmpty())
+	{
+		return;
+	}
+	const FString Key = TakePath + TEXT("|") + MarkName;
+	if (Reason.IsEmpty())
+	{
+		MarkLocks.Remove(Key);
+	}
+	else
+	{
+		MarkLocks.Add(Key, Reason);
+	}
+}
+
+void UTheatreRouteEditService::ClearMarkLocks(const FString& TakePath)
+{
+	const FString Prefix = TakePath + TEXT("|");
+	for (auto It = MarkLocks.CreateIterator(); It; ++It)
+	{
+		if (It.Key().StartsWith(Prefix))
+		{
+			It.RemoveCurrent();
+		}
+	}
+}
+
+FString UTheatreRouteEditService::GetMarkLockReason(const FString& TakePath, const FString& MarkName) const
+{
+	const FString* Found = MarkLocks.Find(TakePath + TEXT("|") + MarkName);
+	return Found ? *Found : FString();
+}
+
+FString UTheatreRouteEditService::FindHandleMark(const AActor* Actor) const
+{
+	if (Actor)
+	{
+		for (const FHandle& H : Handles)
+		{
+			if (H.Actor.Get() == Actor)
+			{
+				return H.MarkName;
+			}
+		}
+	}
+	return FString();
+}
+
 void UTheatreRouteEditService::DestroyHandles()
 {
 	for (FHandle& H : Handles)
@@ -2700,7 +3004,7 @@ void UTheatreRouteEditService::SyncHandles(const FString& ForceMark)
 	UTheatreShots* Shot = nullptr;
 	FString StagePath, ShotId;
 	if (Observers.Num() == 0 || !View.bValid || !GEditor || CVarRouteHandles.GetValueOnGameThread() == 0
-		|| (View.Body != TEXT("character") && !IsKinematicView()) || !ResolveContext(Shot, StagePath, ShotId))
+		|| (View.Body != TEXT("character") && !IsKinematicView()) || !ResolveContext(Shot, StagePath, ShotId) || bHandlesSuppressed)
 	{
 		DestroyHandles();
 		return;

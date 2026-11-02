@@ -35,6 +35,8 @@ void STheatreBlockingDock::Construct(const FArguments& /*InArgs*/)
 		.Padding(FMargin(0.f, 4.f, 0.f, 0.f))
 		[
 			SNew(SCameraConsoleTimelineBar)
+			// No take crumb: no CrumbPrimPath here (the tray switches takes), and its sheet on an empty prim crashed the beta.
+			.bShowTakeCrumb(false)
 			// Doc 92 P4: the Record glyph shows while the bar's Record batch writes.
 			.bIsRecording_Lambda([Controller]() { return Controller->IsRecording(); })
 			// Doc 92 P1: one row per cast member, each with the take the tray shows (a single neutral "Cast" row for an empty cast).

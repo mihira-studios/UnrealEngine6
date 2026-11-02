@@ -1450,8 +1450,9 @@ namespace TheatreRouteTraversal
 				}
 				Out.Solve = SW::FWorldSolveOutput();
 				// Route-baker/11: a Route solve - the auto-gait carry over a PASS mark is on (GenAnim never reaches this file).
+				// Doc 95 (arrive facing): a takedown attacker's approach point, empty on every other take (the call as before).
 				SW::SolveOnBuiltNavmesh(Out.Nav, Fed, Req.StartYawDeg, Req.TurnRateDegS, Req.Leg1StartSpeedCmS, Out.Solve, Legs, Out.StraightLegInto,
-					RefusedJumpLegs(), /*bRouteAutoGaitCarry=*/true);
+					RefusedJumpLegs(), /*bRouteAutoGaitCarry=*/true, Req.Approaches);
 				if (!Out.Solve.bOk)
 				{
 					return false;

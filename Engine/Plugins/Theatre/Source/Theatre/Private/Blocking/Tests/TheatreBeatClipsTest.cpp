@@ -53,6 +53,15 @@ bool FRouteClipsListParseTest::RunTest(const FString&)
 	Refuses(TEXT("not a path"), TEXT(R"({"schemaVersion": 1, "beats": {"lookAround": {"clips": ["Break_A"]}}})"), TEXT("starting with '/'"));
 	Refuses(TEXT("duplicate"), TEXT(R"({"schemaVersion": 1, "beats": {"lookAround": {"clips": ["/A.A", "/a.a"]}}})"), TEXT("twice"));
 	Refuses(TEXT("unknown kind key"), TEXT(R"({"schemaVersion": 1, "beats": {"lookAround": {"clips": ["/A.A"], "x": 1}}})"), TEXT("clips only"));
+	Refuses(TEXT("pairs not an object"), TEXT(R"({"schemaVersion": 1, "beats": {}, "pairs": []})"), TEXT("'pairs' must be an object"));
+	{
+		// Doc 95: the lead's "pairs" section rides in the same file; the beat list still parses, unchanged by it.
+		TheatreBeatClips::FClipList WithPairs;
+		FString E;
+		TestTrue(TEXT("a pairs section does not break the beat list"), TheatreBeatClips::ParseClipList(TEXT(R"json({"schemaVersion": 1,
+			"beats": {"lookAround": {"clips": ["/Mount/Idle/Break_A.Break_A"]}}, "pairs": {"takedown": [{"id": "x"}]}})json"), TEXT("t.json"), WithPairs, E));
+		TestEqual(TEXT("beats intact beside pairs"), WithPairs.ClipsByKind.Num(), 1);
+	}
 	return true;
 }
 

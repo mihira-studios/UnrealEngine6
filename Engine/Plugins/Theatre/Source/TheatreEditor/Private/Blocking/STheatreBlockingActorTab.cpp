@@ -5,6 +5,9 @@
 #include "Blocking/TheatreBlockingMode.h"
 #include "Blocking/TheatreGenAnimEdit.h"
 #include "Blocking/TheatreRouteClearanceService.h"
+#include "Blocking/TheatreRouteTakeReader.h"
+#include "TheatreBlockingCastLayout.h"
+#include "TimelineObjects/TheatreRouteTake.h"
 
 #include "FTheatreAppStyle.h"
 #include "Widgets/STheatreIconButton.h"
@@ -12,6 +15,9 @@
 
 #include "Containers/Ticker.h"
 #include "InputCoreTypes.h"
+#include "Interfaces/IPluginManager.h"
+#include "Misc/FileHelper.h"
+#include "Misc/Paths.h"
 #include "Dom/JsonObject.h"
 #include "Dom/JsonValue.h"
 #include "Input/DragAndDrop.h"
@@ -30,6 +36,10 @@
 #include "Widgets/SNullWidget.h"
 #include "Widgets/Text/STextBlock.h"
 #include "Editor.h"
+#include "Fonts/FontMeasure.h"
+#include "Framework/Application/SlateApplication.h"
+#include "Rendering/SlateRenderer.h"
+#include "TheatreBlockingTieService.h"
 #include "Systems/TheatreTimeline.h"
 #include "TimelineObjects/TheatreShots.h"
 #include "USDStageActor.h"
@@ -71,6 +81,49 @@ namespace
 
 	/** Doc 91 "Leave by" lines (defined with the traversal helpers below). */
 	TSharedPtr<SWidget> TabLeaveByLines(const FTheatreRouteTakeView& V, const FTheatreRouteMarkView& Mark);
+	/** The observed take's mark / the beat's Place decision, read live (defined with the "Arrive with" / takedown helpers below). */
+	const FTheatreRouteMarkView* TabLiveMark(const FString& MarkName);
+	TheatreBlockingPair::FPlaceDecision TabPlaceDecision(const FString& MarkName, const FString& BeatName);
+	/** The card headline (tray round 2), read live; Warnings = the card's other amber sentences (built with the card). Defined with the
+	 *  takedown helpers below. */
+	TheatreBlockingPair::FHeadline TabHeadline(const FString& MarkName, const TArray<FString>& Warnings);
+	/** The paired beat's short card lines, read live (defined with the takedown helpers below). */
+	TArray<TheatreBlockingPair::FLine> TabPairCardLines(const FString& MarkName, const FString& BeatName);
+	/** The mark's first paired beat (the takedown / attack), or null. */
+	const FTheatreRouteBeatView* TabPairedBeat(const FTheatreRouteMarkView& Mark)
+	{
+		return Mark.Beats.FindByPredicate([](const FTheatreRouteBeatView& B) { return B.Kind == TEXT("paired"); });
+	}
+
+	// ---- clamped, elided labels (doc 95 "As built (tray layout + takedown setup)", defects L3 / L4) ----
+	float TabMeasure(const FString& Text, const FSlateFontInfo& Font)
+	{
+		if (!FSlateApplication::IsInitialized() || !FSlateApplication::Get().GetRenderer())
+		{
+			return Text.Len() * 7.f; // no renderer (a commandlet): a coarse estimate, only ever used for eliding
+		}
+		const TSharedRef<FSlateFontMeasure> Measure = FSlateApplication::Get().GetRenderer()->GetFontMeasureService();
+		return static_cast<float>(Measure->Measure(Text, Font).X);
+	}
+
+	/** Label elided to fit Budget px in Font; bOutElided says whether it was cut (the tooltip then carries the full label). */
+	FText TabElide(const FText& Label, const FSlateFontInfo& Font, float Budget, bool& bOutElided)
+	{
+		const FString Full = Label.ToString();
+		const FString Cut = TheatreBlockingCast::ElideToWidth(Full, Budget, [&Font](const FString& T) { return TabMeasure(T, Font); });
+		bOutElided = Cut != Full;
+		return bOutElided ? FText::FromString(Cut) : Label;
+	}
+
+	/** Tooltip + (when the label was cut) the full label, so nothing is lost by eliding. */
+	FText TabTipWithFull(const FText& Tooltip, const FText& FullLabel, bool bElided)
+	{
+		if (!bElided)
+		{
+			return Tooltip;
+		}
+		return Tooltip.IsEmpty() ? FullLabel : FText::Format(LOCTEXT("TipWithFull", "{0}\n{1}"), FullLabel, Tooltip);
+	}
 
 	// ---- JSON kwargs ----
 	TSharedPtr<FJsonValue> JNum(double V) { return MakeShared<FJsonValueNumber>(V); }
@@ -492,7 +545,9 @@ void STheatreBlockingActorTab::Rebuild()
 				.Padding(FMargin(8.f, 4.f))
 				[
 					SNew(STextBlock)
-					.Text(FText::Format(LOCTEXT("TakeInvalid", "INVALID - this take won't bake until fixed: {0}"), FText::FromString(InvalidReason)))
+					// Tray round 2 wording: short (the take-wide banner sits above every card); the sentence is the tooltip.
+					.Text(FText::Format(LOCTEXT("TakeInvalidShort", "INVALID: {0}"), FText::FromString(TheatreBlockingCast::Shorten(InvalidReason, 80))))
+					.ToolTipText(FText::Format(LOCTEXT("TakeInvalid", "INVALID - this take won't bake until fixed: {0}"), FText::FromString(InvalidReason)))
 					.AutoWrapText(true)
 					.Font(TabFont(TEXT("Theatre.Font.Label")))
 					.ColorAndOpacity(TabColour(TEXT("Theatre.Colours.Destructive")))
@@ -561,16 +616,24 @@ void STheatreBlockingActorTab::Rebuild()
 TSharedRef<SWidget> STheatreBlockingActorTab::MakePill(const FText& Label, const FText& Tooltip, TFunction<void()> OnClicked, bool bEnabled, bool bOn, bool bLarge, bool bDestructive)
 {
 	const TCHAR* TextToken = !bEnabled ? TEXT("Theatre.Colours.TextMuted") : (bDestructive ? TEXT("Theatre.Colours.Destructive") : TEXT("Theatre.Colours.TextPrimary"));
-	return SNew(SBorder)
+	// Defect L3: a pill never draws wider than a card - its label is elided to fit and the full label joins the tooltip.
+	const FSlateFontInfo Font = TabFont(bLarge ? TEXT("Theatre.Font.Label") : TEXT("Theatre.Font.Small"));
+	const float PadX = bLarge ? 14.f : 10.f;
+	bool bElided = false;
+	const FText Shown = TabElide(Label, Font, TheatreBlockingCast::GCardContentWidth - 2.f * PadX - 4.f, bElided);
+	return SNew(SBox)
+		.MaxDesiredWidth(TheatreBlockingCast::GCardContentWidth)
+		[
+		SNew(SBorder)
 		.BorderImage(bOn ? &PillOnBrush : &PillBrush)
 		.Padding(FMargin(0.f))
 		[
 			SNew(SButton)
 			.ButtonStyle(&FlatStyle)
-			.ContentPadding(bLarge ? FMargin(14.f, 5.f) : FMargin(10.f, 3.f))
+			.ContentPadding(bLarge ? FMargin(PadX, 5.f) : FMargin(PadX, 3.f))
 			.IsFocusable(false)
 			.IsEnabled(bEnabled)
-			.ToolTipText(Tooltip)
+			.ToolTipText(TabTipWithFull(Tooltip, Label, bElided))
 			.OnClicked_Lambda([OnClicked]()
 			{
 				if (OnClicked)
@@ -581,10 +644,11 @@ TSharedRef<SWidget> STheatreBlockingActorTab::MakePill(const FText& Label, const
 			})
 			[
 				SNew(STextBlock)
-				.Text(Label)
-				.Font(TabFont(bLarge ? TEXT("Theatre.Font.Label") : TEXT("Theatre.Font.Small")))
+				.Text(Shown)
+				.Font(Font)
 				.ColorAndOpacity(TabColour(TextToken))
 			]
+		]
 		];
 }
 
@@ -592,15 +656,26 @@ TSharedRef<SWidget> STheatreBlockingActorTab::MakeMenuPill(const FText& Label, c
 {
 	// The shared drop-down pill (TheatreSlateStyle): the tray's pill look with a chevron icon. The popup is the tray's own recipe (no
 	// menu-stack panel, no OS popup window) and opens ABOVE the anchor because the tray sits at the bottom of the screen.
-	return SNew(STheatreDropDownPill)
-		.Label(Label)
-		.ToolTipText(Tooltip)
-		.Items(MoveTemp(Items))
-		.bEnabled(bEnabled)
-		.bLarge(bLarge)
-		.bPrimary(bPrimary)
-		.CornerRadius(TabPillRadius)
-		.Placement(MenuPlacement_AboveAnchor);
+	// Defect L4 (lead: "sometimes i see the drop down box exceeding the card's drawing area"): the BUTTON is clamped to the card and its
+	// label elided (full label in the tooltip); the popup menu keeps its own width (it draws over the viewport, not in the card).
+	const FSlateFontInfo Font = TabFont(bLarge ? TEXT("Theatre.Font.Label") : TEXT("Theatre.Font.Small"));
+	const float PadX = bLarge ? 14.f : 10.f;
+	const float Chevron = STheatreDropDownPill::ChevronSizeFor(bLarge) + 4.f;
+	bool bElided = false;
+	const FText Shown = TabElide(Label, Font, TheatreBlockingCast::GCardContentWidth - 2.f * PadX - Chevron - 4.f, bElided);
+	return SNew(SBox)
+		.MaxDesiredWidth(TheatreBlockingCast::GCardContentWidth)
+		[
+			SNew(STheatreDropDownPill)
+			.Label(Shown)
+			.ToolTipText(TabTipWithFull(Tooltip, Label, bElided))
+			.Items(MoveTemp(Items))
+			.bEnabled(bEnabled)
+			.bLarge(bLarge)
+			.bPrimary(bPrimary)
+			.CornerRadius(TabPillRadius)
+			.Placement(MenuPlacement_AboveAnchor)
+		];
 }
 
 TSharedRef<SWidget> STheatreBlockingActorTab::MakeTextField(const FString& Value, const FText& Hint, float Width, TFunction<void(const FString&)> OnCommit, TAttribute<FText> HintOverride)
@@ -767,7 +842,9 @@ TSharedRef<SWidget> STheatreBlockingActorTab::MakeToolbar(const FTheatreRouteTak
 			FString Line;
 			if (View.bValid && View.bHasPreview && View.bPreviewOk)
 			{
-				Line = FString::Printf(TEXT("predicted %s%.1fs"), View.bPreviewStale ? TEXT("~") : TEXT(""), View.PredictedTotalSeconds);
+				// Tray round 2: the preview's predicted_total_seconds is the LAST mark's departure (TheatreRouteSolvePreview: the end of its
+				// last beat, e.g. the attack clip) - the take's predicted end, not its arrival. "ends" says so.
+				Line = FString::Printf(TEXT("ends %s%.1fs"), View.bPreviewStale ? TEXT("~") : TEXT(""), View.PredictedTotalSeconds);
 			}
 			if (S->IsBusy())
 			{
@@ -776,10 +853,11 @@ TSharedRef<SWidget> STheatreBlockingActorTab::MakeToolbar(const FTheatreRouteTak
 			if (S->IsMarkPlacementArmed())
 			{
 				Line += Line.IsEmpty() ? TEXT("") : TEXT("   ");
-				Line += TEXT("Adding marks: click in the viewport to place the next one (Esc stops)");
+				Line += TEXT("adding marks: click the viewport (Esc stops)");
 			}
 			return FText::FromString(Line);
 		})
+		.ToolTipText(LOCTEXT("PredictedEndTip", "ends = when this take's last beat ends, predicted from the marks (the shot's first frame is 0). ~ = from before the last edit.\nWhile Add Marks is on, each click in the viewport places the next mark; Esc stops."))
 		.Font(TabFont(TEXT("Theatre.Font.Small")))
 		.ColorAndOpacity(TabColour(TEXT("Theatre.Colours.TextMuted")))
 	];
@@ -979,8 +1057,9 @@ TSharedRef<SWidget> STheatreBlockingActorTab::MakeMarksRow(const FTheatreRouteTa
 		{
 			Row->AddSlot().AutoWidth().VAlign(VAlign_Top).Padding(FMargin(6.f, 36.f, 6.f, 0.f))[ bKinematic ? MakeKinematicLegPill(Mark) : MakeLegPill(Mark) ];
 		}
-		// Fill: a card takes the full row height, so its beat stack has room to scroll inside it.
-		Row->AddSlot().AutoWidth().VAlign(VAlign_Fill)[ bKinematic ? MakeKinematicCard(V, Mark, Mark.Name == Selected) : MakeMarkCard(V, Mark, Mark.Name == Selected) ];
+		// Fill: a card with beats takes the full row height, so its beat stack has room to scroll inside it. A card with no beats keeps its
+		// natural height (header + "+ Beat") - an empty full-height card read as a big empty box (main agent 2026-10-25, lead's review).
+		Row->AddSlot().AutoWidth().VAlign(Mark.Beats.Num() > 0 ? VAlign_Fill : VAlign_Top)[ bKinematic ? MakeKinematicCard(V, Mark, Mark.Name == Selected) : MakeMarkCard(V, Mark, Mark.Name == Selected) ];
 	}
 
 	SAssignNew(MarksScroll, SScrollBox)
@@ -1045,11 +1124,38 @@ TSharedRef<SWidget> STheatreBlockingActorTab::MakeMarkCard(const FTheatreRouteTa
 		Item.Action = [this, MarkName, KindName = FString(Row.Kind)]() { AddBeat(MarkName, KindName); };
 		BeatKinds.Add(MoveTemp(Item));
 	}
+	// Doc 95 C3: the two halves of a directed takedown. Offered on every card and greyed with the reason where they cannot go (the
+	// takedown must be the last beat of the last mark, PAIR_NOT_LAST; one per character in v1) - never hidden. No "(won't bake yet)"
+	// here: the card says "Not recordable yet" from get_route_take's own PAIR_NOT_BAKED_YET, which follows _route_bakeable.
+	{
+		const FString Blocked = TheatreBlockingPair::AddPairedBlockedReason(bIsLast, V.Marks.Num() > 0 ? V.Marks.Last().Name : FString(), FindExistingPairedBeat(V));
+		const FText Suffix = Blocked.IsEmpty() ? FText::GetEmpty()
+			: (FindExistingPairedBeat(V).IsEmpty() ? LOCTEXT("PairLastOnly", "  (last mark only)") : LOCTEXT("PairHasOne", "  (has one already)"));
+		FMenuItem Takedown;
+		Takedown.Label = FText::Format(LOCTEXT("PairTakedownItem", "Takedown...{0}"), Suffix);
+		Takedown.Tooltip = Blocked.IsEmpty()
+			? LOCTEXT("PairTakedownTip", "This character is taken down here by another character: pick the side the attacker comes from and the takedown. It is the last thing this character does.")
+			: FText::FromString(Blocked);
+		Takedown.bEnabled = Blocked.IsEmpty();
+		Takedown.Action = [this, MarkName]() { OpenTakedownForm(MarkName, FString(), FString()); };
+		BeatKinds.Add(MoveTemp(Takedown));
+		FMenuItem Attack;
+		Attack.Label = FText::Format(LOCTEXT("PairAttackItem", "Attack (tie to a takedown)...{0}"), Suffix);
+		Attack.Tooltip = Blocked.IsEmpty()
+			? LOCTEXT("PairAttackTip", "This character attacks another character's takedown: pick whose. Then Place attacker puts this mark where the takedown needs it.")
+			: FText::FromString(Blocked);
+		Attack.bEnabled = Blocked.IsEmpty();
+		Attack.Action = [this, MarkName]() { OpenTieForm(MarkName, FString()); };
+		BeatKinds.Add(MoveTemp(Attack));
+	}
 
-	TSharedRef<SWrapBox> Buttons = SNew(SWrapBox).UseAllottedSize(true).InnerSlotPadding(FVector2D(6.f, 4.f));
-	Buttons->AddSlot()
+	// Tray round 2 (lead: "the current mark + beat cards are leaking ALL over the place"): + Beat and the rarely-used settings - Pass by /
+	// Arrive by, End, Arrive with - are ONE compact wrapping row of small pills (each was a large pill or a block of its own); the "Arrive
+	// with" status and the leader-side note ride in the same row as short words. The headline in the fixed header says the worst of it.
+	TSharedRef<SWrapBox> Buttons = SNew(SWrapBox).UseAllottedSize(true).InnerSlotPadding(FVector2D(4.f, 4.f));
+	Buttons->AddSlot().VAlign(VAlign_Center)
 	[
-		MakeMenuPill(LOCTEXT("AddBeat", "+ Beat"), FText::Format(LOCTEXT("AddBeatTip", "Add a beat to {0}: what the character does while it waits here"), FText::FromString(MarkName)), MoveTemp(BeatKinds), true, true, true)
+		MakeMenuPill(LOCTEXT("AddBeat", "+ Beat"), FText::Format(LOCTEXT("AddBeatTip", "Add a beat to {0}: what the character does while it waits here"), FText::FromString(MarkName)), MoveTemp(BeatKinds), true, false, true)
 	];
 	// The mark's traversal (doc 89 AUTHORING CHANGE): judged once per card build, shown by the pill and the verdict lines below.
 	const UTheatreRouteEditService* TraversalSource = UTheatreRouteEditService::Get();
@@ -1058,7 +1164,7 @@ TSharedRef<SWidget> STheatreBlockingActorTab::MakeMarkCard(const FTheatreRouteTa
 	if (!bIsStart)
 	{
 		// A traversal belongs to the leg INTO this mark (the route stores it on the destination mark), so START has none.
-		Buttons->AddSlot()
+		Buttons->AddSlot().VAlign(VAlign_Center)
 		[
 			MakeTraversalPill(Mark, Traversal)
 		];
@@ -1080,11 +1186,26 @@ TSharedRef<SWidget> STheatreBlockingActorTab::MakeMarkCard(const FTheatreRouteTa
 		Walk.bChecked = Mark.EndBehavior == TEXT("walkOn");
 		Walk.Action = [this, MarkName]() { SetEndBehavior(MarkName, TEXT("walkOn")); };
 		EndItems.Add(MoveTemp(Walk));
-		Buttons->AddSlot()
+		Buttons->AddSlot().VAlign(VAlign_Center)
 		[
 			MakeMenuPill(FText::Format(LOCTEXT("EndLabel", "End: {0}"), Mark.EndBehavior == TEXT("walkOn") ? LOCTEXT("EndWalkOnShort", "walk on") : LOCTEXT("EndStopShort", "stop")),
-				LOCTEXT("EndTip", "What happens at the last mark"), MoveTemp(EndItems), true, true)
+				LOCTEXT("EndTip", "What happens at the last mark"), MoveTemp(EndItems), true, false)
 		];
+	}
+	// Doc 94 S5: "Arrive with" (every non-START mark) + its short status + the leader-side note, in the same compact row.
+	AddSyncItems(Mark, Buttons);
+
+	// The card's other amber sentences (a close approach), for the headline as well as their own line below.
+	TArray<FString> CardWarnings;
+	if (const UTheatreRouteClearanceService* Clearance = UTheatreRouteClearanceService::Get())
+	{
+		for (const FTheatreRouteClearanceRow& Row : Clearance->BuildRows(PrimPath, &V))
+		{
+			if (Row.MarkName == MarkName)
+			{
+				CardWarnings.Add(Row.Text);
+			}
+		}
 	}
 
 	// Header: the select area (name / kind / predicted arrival) fills the card's width; Delete sits in the top-right corner.
@@ -1095,7 +1216,7 @@ TSharedRef<SWidget> STheatreBlockingActorTab::MakeMarkCard(const FTheatreRouteTa
 			.ButtonStyle(&FlatStyle)
 			.ContentPadding(FMargin(2.f, 2.f))
 			.IsFocusable(false)
-			.ToolTipText(FText::Format(LOCTEXT("MarkCardTip", "Select mark {0}: its handle in the viewport is selected with the move gizmo, ready to drag."), FText::FromString(MarkName)))
+			.ToolTipText(FText::Format(LOCTEXT("MarkCardTipWhere", "Select mark {0}: its handle in the viewport is selected with the move gizmo, ready to drag.\n{1}"), FText::FromString(MarkName), FText::FromString(Where)))
 			.OnClicked_Lambda([MarkName]()
 			{
 				if (UTheatreRouteEditService* S = UTheatreRouteEditService::Get())
@@ -1127,32 +1248,28 @@ TSharedRef<SWidget> STheatreBlockingActorTab::MakeMarkCard(const FTheatreRouteTa
 						.ColorAndOpacity(TabColour(TEXT("Theatre.Colours.TextSecondary")))
 					]
 				]
+				// Tray round 2 (1a): the HEADLINE - arrive time + the worst status ("late 0.4 s" red, "stands 0.2 s at contact" amber,
+				// "takedown at 4.0s: ...", "with Manny1") - in the FIXED header, so it is never below the fold; every full sentence is its
+				// tooltip. Bound: a preview landing changes it without a rebuild. The location line moved into the select tooltip.
 				+ SVerticalBox::Slot().AutoHeight()
 				[
 					SNew(STextBlock)
-					.Text_Lambda([MarkName]() -> FText
+					.Text_Lambda([MarkName, CardWarnings]() -> FText
 					{
-						const UTheatreRouteEditService* S = UTheatreRouteEditService::Get();
-						const FTheatreRouteMarkView* M = S ? S->GetView().FindMark(MarkName) : nullptr;
-						if (!M)
-						{
-							return FText::GetEmpty();
-						}
-						if (!M->ArriveSeconds.IsSet())
-						{
-							return LOCTEXT("NoArrive", "arrive -");
-						}
-						return FText::FromString(FString::Printf(TEXT("arrive %s%.1fs"), S->GetView().bPreviewStale ? TEXT("~") : TEXT(""), M->ArriveSeconds.GetValue()));
+						return FText::FromString(TabHeadline(MarkName, CardWarnings).Text);
 					})
+					.ToolTipText_Lambda([MarkName, CardWarnings]() -> FText
+					{
+						return FText::FromString(TabHeadline(MarkName, CardWarnings).Tooltip);
+					})
+					.ColorAndOpacity_Lambda([MarkName, CardWarnings]() -> FSlateColor
+					{
+						const TheatreBlockingCast::ESyncTone Tone = TabHeadline(MarkName, CardWarnings).Tone;
+						return TabColour(Tone == TheatreBlockingCast::ESyncTone::Problem ? TEXT("Theatre.Colours.Destructive")
+							: Tone == TheatreBlockingCast::ESyncTone::Warning ? TEXT("Theatre.Colours.Warning") : TEXT("Theatre.Colours.TextSecondary"));
+					})
+					.OverflowPolicy(ETextOverflowPolicy::Ellipsis)
 					.Font(TabFont(TEXT("Theatre.Font.Small")))
-					.ColorAndOpacity(TabColour(TEXT("Theatre.Colours.TextSecondary")))
-				]
-				+ SVerticalBox::Slot().AutoHeight()
-				[
-					SNew(STextBlock)
-					.Text(FText::FromString(Where))
-					.Font(TabFont(TEXT("Theatre.Font.Small")))
-					.ColorAndOpacity(TabColour(TEXT("Theatre.Colours.TextMuted")))
 				]
 			]
 		]
@@ -1163,15 +1280,19 @@ TSharedRef<SWidget> STheatreBlockingActorTab::MakeMarkCard(const FTheatreRouteTa
 				[this, MarkName]() { DeleteMark(MarkName); }, !bIsStart, false, true, true)
 		];
 
+	// Doc 95 "As built (tray layout + takedown setup)", defect L1: EVERYTHING below the header scrolls inside the card (one scroll box per
+	// card). Before, only a stack of two or more beats scrolled, so one tall beat (the takedown block) or an open picker pushed the lower
+	// controls (Place / Re-place, Untie, the beat buttons) out of the card with no way down to them. "Card" is that scrolling body.
 	TSharedRef<SVerticalBox> Card = SNew(SVerticalBox)
 		+ SVerticalBox::Slot().AutoHeight()
 		[
-			Header
-		]
-		+ SVerticalBox::Slot().AutoHeight().Padding(FMargin(0.f, 6.f, 0.f, 0.f))
-		[
 			Buttons
 		];
+	// Doc 94 S5: the "Arrive with" pill sits in the compact row above (AddSyncItems); its picker still opens inline here.
+	if (!bIsStart && SyncFormMark == MarkName)
+	{
+		Card->AddSlot().AutoHeight().Padding(FMargin(0.f, 4.f, 0.f, 0.f))[ MakeSyncForm(Mark) ];
+	}
 	if (!bIsStart)
 	{
 		// Directly under the Pass by / Arrive by pill and outside the scrolling stack, so it is never scrolled or buried.
@@ -1185,28 +1306,33 @@ TSharedRef<SWidget> STheatreBlockingActorTab::MakeMarkCard(const FTheatreRouteTa
 	{
 		Card->AddSlot().AutoHeight().Padding(FMargin(0.f, 4.f, 0.f, 0.f))[ LeaveBy.ToSharedRef() ];
 	}
-	// Doc 94 S7: a close approach to another character on this leg (or while standing here): amber, on BOTH characters' cards.
-	if (const UTheatreRouteClearanceService* Clearance = UTheatreRouteClearanceService::Get())
+	// Doc 94 S7: a close approach to another character on this leg (or while standing here): amber, on BOTH characters' cards (and in the
+	// headline when it is the worst thing here).
+	for (const FString& Warning : CardWarnings)
 	{
-		for (const FTheatreRouteClearanceRow& Row : Clearance->BuildRows(PrimPath, &V))
-		{
-			if (Row.MarkName == MarkName)
-			{
-				Card->AddSlot().AutoHeight().Padding(FMargin(0.f, 4.f, 0.f, 0.f))
-				[
-					SNew(STextBlock)
-					.Text(FText::Format(LOCTEXT("ClearanceCardWarning", "Warning: {0}"), FText::FromString(Row.Text)))
-					.ToolTipText(LOCTEXT("ClearanceCardWarningTip", "Centre to centre, from the takes that play. A warning only: recording is never refused. The distance is a setting (Project Settings, Theatre GenAnim & Navigation, Route)."))
-					.AutoWrapText(true)
-					.Font(TabFont(TEXT("Theatre.Font.Small")))
-					.ColorAndOpacity(TabColour(TEXT("Theatre.Colours.Warning")))
-				];
-			}
-		}
+		Card->AddSlot().AutoHeight().Padding(FMargin(0.f, 4.f, 0.f, 0.f))
+		[
+			SNew(STextBlock)
+			.Text(FText::FromString(TheatreBlockingCast::Shorten(Warning, 44)))
+			.ToolTipText(FText::Format(LOCTEXT("ClearanceCardWarningTipFull", "Warning: {0}\n{1}"), FText::FromString(Warning),
+				LOCTEXT("ClearanceCardWarningTip", "Centre to centre, from the takes that play. A warning only: recording is never refused. The distance is a setting (Project Settings, Theatre GenAnim & Navigation, Route).")))
+			.AutoWrapText(true)
+			.Font(TabFont(TEXT("Theatre.Font.Small")))
+			.ColorAndOpacity(TabColour(TEXT("Theatre.Colours.Warning")))
+		];
 	}
 	if (!DraftKind.IsEmpty() && DraftMark == MarkName)
 	{
 		Card->AddSlot().AutoHeight().Padding(FMargin(0.f, 6.f, 0.f, 0.f))[ MakeDraftForm(Mark) ];
+	}
+	// Doc 95 C3: the takedown / tie pickers open inline on the card they were asked from.
+	if (TakedownFormMark == MarkName)
+	{
+		Card->AddSlot().AutoHeight().Padding(FMargin(0.f, 6.f, 0.f, 0.f))[ MakeTakedownForm(Mark) ];
+	}
+	if (TieFormMark == MarkName)
+	{
+		Card->AddSlot().AutoHeight().Padding(FMargin(0.f, 6.f, 0.f, 0.f))[ MakeTieForm(Mark) ];
 	}
 	// While this card's traversal obstacle pick is armed, say so here too (the tray header carries the same prompt).
 	{
@@ -1219,7 +1345,9 @@ TSharedRef<SWidget> STheatreBlockingActorTab::MakeMarkCard(const FTheatreRouteTa
 				const FTheatreBlockingMode* M = FTheatreBlockingMode::Get();
 				return (M && M->GetPrimPickTag().StartsWith(TagPrefix)) ? EVisibility::Visible : EVisibility::Collapsed;
 			})
-			.Text_Lambda([TagPrefix]() -> FText
+			// Tray round 2 wording: short on the card, the sentence in the tooltip.
+			.Text(LOCTEXT("PickingObstacleShort", "click the obstacle (Esc cancels)"))
+			.ToolTipText_Lambda([TagPrefix]() -> FText
 			{
 				const FTheatreBlockingMode* M = FTheatreBlockingMode::Get();
 				const FString Tag = M ? M->GetPrimPickTag() : FString();
@@ -1231,16 +1359,29 @@ TSharedRef<SWidget> STheatreBlockingActorTab::MakeMarkCard(const FTheatreRouteTa
 			.ColorAndOpacity(TabColour(TEXT("Theatre.Colours.Accent")))
 		];
 	}
-	// More than one item (the traversal's verdict and the beats together): the stack takes the rest of the card and scrolls inside it.
-	// Zero or one: it sits at its natural height.
-	if (BeatStackItems(Mark) > 1)
+	Card->AddSlot().AutoHeight().Padding(FMargin(0.f, 8.f, 0.f, 0.f))[ MakeBeatStack(Mark, Traversal) ];
+
+	// Header (fixed) + the takedown's stale-contact banner (fixed, never scrolled away) + the scrolling body.
+	TSharedRef<SVerticalBox> Outer = SNew(SVerticalBox)
+		+ SVerticalBox::Slot().AutoHeight()
+		[
+			Header
+		];
+	if (const TSharedPtr<SWidget> Banner = MakeContactBanner(Mark))
 	{
-		Card->AddSlot().FillHeight(1.f).Padding(FMargin(0.f, 8.f, 0.f, 0.f))[ MakeBeatStack(Mark, Traversal) ];
+		Outer->AddSlot().AutoHeight().Padding(FMargin(0.f, 4.f, 0.f, 0.f))[ Banner.ToSharedRef() ];
 	}
-	else
-	{
-		Card->AddSlot().AutoHeight().Padding(FMargin(0.f, 8.f, 0.f, 0.f))[ MakeBeatStack(Mark, Traversal) ];
-	}
+	TSharedPtr<SScrollBox> CardScroll;
+	Outer->AddSlot().FillHeight(1.f).Padding(FMargin(0.f, 6.f, 0.f, 0.f))
+	[
+		SAssignNew(CardScroll, SScrollBox)
+		.Orientation(Orient_Vertical)
+		+ SScrollBox::Slot()
+		[
+			Card
+		]
+	];
+	BeatScrolls.Add(MarkName, CardScroll); // its offset survives a rebuild (Rebuild saves / restores it)
 
 	// The selected card gets an accent rim; the card body keeps the normal card colour so the beat cards stay legible.
 	return SNew(SBox)
@@ -1253,9 +1394,81 @@ TSharedRef<SWidget> STheatreBlockingActorTab::MakeMarkCard(const FTheatreRouteTa
 				SNew(SBorder)
 				.BorderImage(&CardBrush)
 				.Padding(FMargin(8.f, 6.f))
+				.Clipping(EWidgetClipping::ClipToBounds)
 				[
-					Card
+					Outer
 				]
+			]
+		];
+}
+
+TSharedPtr<SWidget> STheatreBlockingActorTab::MakeContactBanner(const FTheatreRouteMarkView& Mark)
+{
+	// Doc 95 "As built (tray layout + takedown setup)" (c): an attacker's contact mark that is off the spot its victim's takedown needs gets
+	// a prominent amber "Re-place <attacker>" at the TOP of its card. Before, Re-place sat at the bottom of the takedown block - below the
+	// card's edge (defect L1) - and the lead hand-dragged the mark five times instead.
+	const FTheatreRouteBeatView* Attack = Mark.Beats.FindByPredicate([](const FTheatreRouteBeatView& B)
+	{
+		return B.Kind == TEXT("paired") && TheatreBlockingPair::AuthoredOf(B).IsAttacker();
+	});
+	if (!Attack)
+	{
+		return nullptr;
+	}
+	const FString MarkName = Mark.Name;
+	const FString BeatName = Attack->Name;
+	const FString Self = FTheatreBlockingMode::GetPrimDisplayName(PrimPath);
+	// Bound: the preview landing (not a rebuild) is what makes a mark stale.
+	auto OffCm = [MarkName, BeatName]() -> TOptional<double>
+	{
+		const FTheatreRouteMarkView* M = TabLiveMark(MarkName);
+		const TheatreBlockingPair::FPlaceDecision D = TabPlaceDecision(MarkName, BeatName);
+		if (!M || !D.bEnabled || !D.bReplace || !M->bHasLocation)
+		{
+			return TOptional<double>();
+		}
+		const FVector Here(M->Location);
+		const double Off = FVector2D(D.Location.X - Here.X, D.Location.Y - Here.Y).Size();
+		return Off > TheatreBlockingPair::GContactStaleCm ? TOptional<double>(Off) : TOptional<double>();
+	};
+	return SNew(SBox)
+		.Visibility_Lambda([OffCm]() { return OffCm().IsSet() ? EVisibility::Visible : EVisibility::Collapsed; })
+		[
+			SNew(SHorizontalBox)
+			+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)
+			[
+				SNew(SBorder)
+				.BorderImage(&PillBrush)
+				.Padding(FMargin(0.f))
+				[
+					SNew(SButton)
+					.ButtonStyle(&FlatStyle)
+					.ContentPadding(FMargin(12.f, 4.f))
+					.IsFocusable(false)
+					.ToolTipText(FText::Format(LOCTEXT("ContactBannerTip", "{0}'s mark is off the spot the takedown needs: move it there (one Ctrl+Z). Play and Record also do this by themselves."), FText::FromString(Self)))
+					.OnClicked_Lambda([this, MarkName, BeatName]()
+					{
+						const TheatreBlockingPair::FPlaceDecision D = TabPlaceDecision(MarkName, BeatName);
+						if (D.bEnabled)
+						{
+							SubmitPlace(MarkName, BeatName, D);
+						}
+						return FReply::Handled();
+					})
+					[
+						SNew(STextBlock)
+						.Text(FText::Format(LOCTEXT("ContactBanner", "Re-place {0}"), FText::FromString(Self)))
+						.Font(TabFont(TEXT("Theatre.Font.Label")))
+						.ColorAndOpacity(TabColour(TEXT("Theatre.Colours.Warning")))
+					]
+				]
+			]
+			+ SHorizontalBox::Slot().FillWidth(1.f).VAlign(VAlign_Center).Padding(FMargin(6.f, 0.f, 0.f, 0.f))
+			[
+				SNew(STextBlock)
+				.Text_Lambda([OffCm]() { return FText::FromString(FString::Printf(TEXT("%.0f cm off"), OffCm().Get(0.0))); })
+				.Font(TabFont(TEXT("Theatre.Font.Small")))
+				.ColorAndOpacity(TabColour(TEXT("Theatre.Colours.Warning")))
 			]
 		];
 }
@@ -1388,14 +1601,41 @@ TSharedRef<SWidget> STheatreBlockingActorTab::MakeBeatStack(const FTheatreRouteM
 {
 	// The traversal's verdict first (it happens on the way IN, before the character arrives), then the beats (while it waits here).
 	TSharedRef<SVerticalBox> Cards = SNew(SVerticalBox);
+	// Tray round 2 (1c): the takedown / attack block FIRST - before the traversal verdict and the beat list - so its controls ("Attack from",
+	// Re-place) are the first thing in the scroll area, never under the rarely-used rows. The beat itself keeps its place (last) in the list
+	// below as a one-line row: the list is the play order, top to bottom (MY call: a block above, not the row moved out of order).
+	if (const FTheatreRouteBeatView* Paired = TabPairedBeat(Mark))
+	{
+		const TheatreBlockingPair::FAuthored Pair = TheatreBlockingPair::AuthoredOf(*Paired);
+		Cards->AddSlot().AutoHeight().Padding(FMargin(0.f, 0.f, 0.f, 2.f))
+		[
+			SNew(STextBlock)
+			.Text(Pair.IsAttacker() ? LOCTEXT("AttackHeader", "ATTACK") : LOCTEXT("TakedownHeader", "TAKEDOWN"))
+			.ToolTipText(FText::Format(LOCTEXT("PairHeaderTip", "Beat {0}: the directed takedown (doc 95). It is the last beat of this mark; its details and actions are here."), FText::FromString(Paired->Name)))
+			.Font(TabFont(TEXT("Theatre.Font.Small")))
+			.ColorAndOpacity(TabColour(TEXT("Theatre.Colours.Accent")))
+		];
+		Cards->AddSlot().AutoHeight().Padding(FMargin(0.f, 0.f, 0.f, 8.f))
+		[
+			SNew(SBorder)
+			.BorderImage(&RowBrush)
+			.Padding(FMargin(6.f, 4.f))
+			[
+				MakePairBlock(Mark, *Paired)
+			]
+		];
+	}
 	if (Mark.Index > 0 && Mark.Events.Num() > 0)
 	{
 		Cards->AddSlot().AutoHeight().Padding(FMargin(0.f, 0.f, 0.f, 8.f))[ MakeTraversalStatus(Mark, Traversal) ];
 	}
+	// Defect L2: the header was one 60-character line with no wrap ("BEATS (n)  -  what it does while waiting here, top to bottom"),
+	// wider than the card. Short now; the explanation is its tooltip.
 	Cards->AddSlot().AutoHeight().Padding(FMargin(0.f, 0.f, 0.f, 4.f))
 	[
 		SNew(STextBlock)
-		.Text(FText::Format(LOCTEXT("BeatsHeader", "BEATS ({0})  -  what it does while waiting here, top to bottom"), FText::AsNumber(Mark.Beats.Num())))
+		.Text(FText::Format(LOCTEXT("BeatsHeader", "BEATS ({0})"), FText::AsNumber(Mark.Beats.Num())))
+		.ToolTipText(LOCTEXT("BeatsHeaderTip", "What the character does while it waits here, top to bottom. Drag a beat's grip to reorder."))
 		.Font(TabFont(TEXT("Theatre.Font.Small")))
 		.ColorAndOpacity(TabColour(TEXT("Theatre.Colours.TextMuted")))
 	];
@@ -1404,7 +1644,8 @@ TSharedRef<SWidget> STheatreBlockingActorTab::MakeBeatStack(const FTheatreRouteM
 		Cards->AddSlot().AutoHeight()
 		[
 			SNew(STextBlock)
-			.Text(LOCTEXT("NoBeats", "No beats: the character does not wait here. Add one with + Beat."))
+			.Text(LOCTEXT("NoBeats", "no beats - doesn't wait here"))
+			.ToolTipText(LOCTEXT("NoBeatsTip", "No beats: the character does not wait here. Add one with + Beat."))
 			.AutoWrapText(true)
 			.Font(TabFont(TEXT("Theatre.Font.Small")))
 			.ColorAndOpacity(TabColour(TEXT("Theatre.Colours.TextMuted")))
@@ -1414,22 +1655,9 @@ TSharedRef<SWidget> STheatreBlockingActorTab::MakeBeatStack(const FTheatreRouteM
 	{
 		Cards->AddSlot().AutoHeight().Padding(FMargin(0.f, 0.f, 0.f, 2.f))[ MakeBeatRow(Mark, Beat) ];
 	}
-
-	// More than one item and the stack scrolls on its own, filling the card's remaining height (the card fills the row); one or none
-	// and it is plain, with no scroller.
-	if (BeatStackItems(Mark) <= 1)
-	{
-		SavedBeatOffsets.Remove(Mark.Name); // a stale offset must not be applied if this card grows a second item later
-		return Cards;
-	}
-	TSharedPtr<SScrollBox> BeatScroll;
-	TSharedRef<SWidget> Scroll = SAssignNew(BeatScroll, SScrollBox)
-		+ SScrollBox::Slot()
-		[
-			Cards
-		];
-	BeatScrolls.Add(Mark.Name, BeatScroll);
-	return Scroll;
+	// No scroller of its own any more: the whole card body scrolls (MakeMarkCard, defect L1) - a nested vertical scroll inside it would
+	// size to its content and never scroll.
+	return Cards;
 }
 
 // ---- traversal marks: Pass by / Arrive by (doc 89, lead AUTHORING CHANGE 2026-10-13) ----
@@ -1507,11 +1735,13 @@ namespace
 		TSharedRef<SVerticalBox> Lines = SNew(SVerticalBox);
 		const auto AddLine = [&Lines](const FString& Text, const TCHAR* Colour, const FString& Tooltip = FString())
 		{
+			// Short on the card, the sentence in the tooltip (lead: "too verbose").
+			const FString Short = TheatreBlockingCast::Shorten(Text, 44);
 			Lines->AddSlot().AutoHeight().Padding(FMargin(0.f, 1.f))
 			[
 				SNew(STextBlock)
-				.Text(FText::FromString(Text))
-				.ToolTipText(FText::FromString(Tooltip))
+				.Text(FText::FromString(Short))
+				.ToolTipText(FText::FromString(Short == Text ? Tooltip : (Tooltip.IsEmpty() ? Text : Text + TEXT("\n") + Tooltip)))
 				.AutoWrapText(true)
 				.Font(TabFont(TEXT("Theatre.Font.Small")))
 				.ColorAndOpacity(TabColour(Colour))
@@ -1682,7 +1912,7 @@ TSharedRef<SWidget> STheatreBlockingActorTab::MakeTraversalPill(const FTheatreRo
 		bAuto
 			? FText::Format(LOCTEXT("TraversalAutoPillTip", "{0} is on top of an obstacle, so the character climbs / mantles onto it by itself (nothing is stored). Open the menu to override it."), FText::FromString(MarkName))
 			: FText::Format(LOCTEXT("TraversalPillTip", "How the character gets to {0}: by default it walks (around anything in the way). Choose to pass over the obstacle the mark is on (vault / hurdle), or to arrive on top of it (climb / mantle)."), FText::FromString(MarkName)),
-		MoveTemp(Items), true, true);
+		MoveTemp(Items), true, /*bLarge*/ false); // tray round 2: a small pill in the card's compact row
 }
 
 TSharedPtr<SWidget> STheatreBlockingActorTab::MakeTraversalNotes(const FTheatreRouteMarkView& Mark, const FTheatreRouteTraversalCheck& Check)
@@ -1691,14 +1921,17 @@ TSharedPtr<SWidget> STheatreBlockingActorTab::MakeTraversalNotes(const FTheatreR
 	const FTheatreRouteTraversalPreview* Preview = TabPreviewTraversal(Mark);
 	TSharedRef<SVerticalBox> Lines = SNew(SVerticalBox);
 	bool bAny = false;
+	// Short on the card, the sentence in the tooltip (lead: "too verbose"; TheatreBlockingCast::Shorten).
 	const auto AddLine = [&Lines, &bAny](const FText& Text, const TCHAR* Colour, const FText& Tooltip = FText::GetEmpty())
 	{
 		bAny = true;
+		const FString Full = Text.ToString();
+		const FString Short = TheatreBlockingCast::Shorten(Full, 44);
 		Lines->AddSlot().AutoHeight().Padding(FMargin(0.f, 1.f))
 		[
 			SNew(STextBlock)
-			.Text(Text)
-			.ToolTipText(Tooltip)
+			.Text(FText::FromString(Short))
+			.ToolTipText(Short == Full ? Tooltip : (Tooltip.IsEmpty() ? Text : FText::Format(LOCTEXT("NoteTipFull", "{0}\n{1}"), Text, Tooltip)))
 			.AutoWrapText(true)
 			.Font(TabFont(TEXT("Theatre.Font.Small")))
 			.ColorAndOpacity(TabColour(Colour))
@@ -1795,11 +2028,14 @@ TSharedRef<SWidget> STheatreBlockingActorTab::MakeTraversalStatus(const FTheatre
 	TSharedRef<SVerticalBox> Lines = SNew(SVerticalBox);
 	auto AddLine = [&Lines](const FText& Text, const TCHAR* Colour, const FText& Tooltip = FText::GetEmpty())
 	{
+		// Short on the card, the sentence in the tooltip (lead: "too verbose").
+		const FString Full = Text.ToString();
+		const FString Short = TheatreBlockingCast::Shorten(Full, 44);
 		Lines->AddSlot().AutoHeight().Padding(FMargin(0.f, 1.f))
 		[
 			SNew(STextBlock)
-			.Text(Text)
-			.ToolTipText(Tooltip)
+			.Text(FText::FromString(Short))
+			.ToolTipText(Short == Full ? Tooltip : (Tooltip.IsEmpty() ? Text : FText::Format(LOCTEXT("StatusTipFull", "{0}\n{1}"), Text, Tooltip)))
 			.AutoWrapText(true)
 			.Font(TabFont(TEXT("Theatre.Font.Small")))
 			.ColorAndOpacity(TabColour(Colour))
@@ -1848,7 +2084,8 @@ TSharedRef<SWidget> STheatreBlockingActorTab::MakeTraversalStatus(const FTheatre
 				const UTheatreRouteEditService* S = UTheatreRouteEditService::Get();
 				return (S && !S->IsPrimOnStage(ObstaclePath)) ? EVisibility::Visible : EVisibility::Collapsed;
 			})
-			.Text(FText::Format(LOCTEXT("TraversalObstacleMissing", "Obstacle missing: {0} is not on the stage. Pick another obstacle, or choose back to auto."), FText::FromString(ObstaclePath)))
+			.Text(FText::Format(LOCTEXT("TraversalObstacleMissingShort", "obstacle missing: {0}"), FText::FromString(TabObstacleName(ObstaclePath))))
+			.ToolTipText(FText::Format(LOCTEXT("TraversalObstacleMissing", "Obstacle missing: {0} is not on the stage. Pick another obstacle, or choose back to auto."), FText::FromString(ObstaclePath)))
 			.AutoWrapText(true)
 			.Font(TabFont(TEXT("Theatre.Font.Small")))
 			.ColorAndOpacity(TabColour(TEXT("Theatre.Colours.Destructive")))
@@ -1908,42 +2145,76 @@ TSharedRef<SWidget> STheatreBlockingActorTab::MakeBeatRow(const FTheatreRouteMar
 {
 	const FString MarkName = Mark.Name;
 	const FString BeatName = Beat.Name;
+	// Doc 95: a `paired` beat is a takedown (victim) or an attack (attacker); its length is the clip's, and theatre_py refuses length /
+	// elastic / until-shot-end on it, so those fields are not offered.
+	const bool bPaired = Beat.Kind == TEXT("paired");
+	FString KindLabel = Beat.Kind;
+	if (bPaired)
+	{
+		const TheatreBlockingPair::FAuthored Pair = TheatreBlockingPair::AuthoredOf(Beat);
+		KindLabel = Pair.IsVictim() ? TEXT("takedown") : (Pair.IsAttacker() ? TEXT("attack") : TEXT("paired"));
+	}
 
 	// Line 1: kind, name, length, delete.
+	TSharedRef<SHorizontalBox> Line1 = SNew(SHorizontalBox)
+		+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)
+		[
+			SNew(STextBlock)
+			.Text(FText::FromString(KindLabel))
+			.Font(TabFont(TEXT("Theatre.Font.Label")))
+			.ColorAndOpacity(TabColour(TEXT("Theatre.Colours.TextPrimary")))
+		]
+		+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(FMargin(6.f, 0.f, 0.f, 0.f))
+		[
+			SNew(STextBlock)
+			.Text(FText::FromString(BeatName))
+			.Font(TabFont(TEXT("Theatre.Font.Small")))
+			.ColorAndOpacity(TabColour(TEXT("Theatre.Colours.TextMuted")))
+		];
+	if (bPaired)
+	{
+		Line1->AddSlot().FillWidth(1.f)[ SNullWidget::NullWidget ];
+	}
+	else
+	{
+		Line1->AddSlot().FillWidth(1.f).VAlign(VAlign_Center).HAlign(HAlign_Right).Padding(FMargin(8.f, 0.f, 8.f, 0.f))
+		[
+			MakeLabeled(LOCTEXT("BeatLen", "length"),
+				MakeTextField(Beat.DurationSeconds.IsSet() ? FormatNumber(Beat.DurationSeconds.GetValue()) : FString(), LOCTEXT("BeatLenHint", "natural"), 56.f,
+					[this, MarkName, BeatName](const FString& T) { CommitBeatDuration(MarkName, BeatName, T); }))
+		];
+	}
+	Line1->AddSlot().AutoWidth().VAlign(VAlign_Center)
+	[
+		MakePill(LOCTEXT("DeleteBeat", "Delete"), LOCTEXT("DeleteBeatTip", "Delete this beat. Ctrl+Z brings it back."), [this, MarkName, BeatName]() { DeleteBeat(MarkName, BeatName); }, true, false, false, true)
+	];
 	TSharedRef<SVerticalBox> Content = SNew(SVerticalBox)
 		+ SVerticalBox::Slot().AutoHeight()
 		[
-			SNew(SHorizontalBox)
-			+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)
-			[
-				SNew(STextBlock)
-				.Text(FText::FromString(Beat.Kind))
-				.Font(TabFont(TEXT("Theatre.Font.Label")))
-				.ColorAndOpacity(TabColour(TEXT("Theatre.Colours.TextPrimary")))
-			]
-			+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(FMargin(6.f, 0.f, 0.f, 0.f))
-			[
-				SNew(STextBlock)
-				.Text(FText::FromString(BeatName))
-				.Font(TabFont(TEXT("Theatre.Font.Small")))
-				.ColorAndOpacity(TabColour(TEXT("Theatre.Colours.TextMuted")))
-			]
-			+ SHorizontalBox::Slot().FillWidth(1.f).VAlign(VAlign_Center).HAlign(HAlign_Right).Padding(FMargin(8.f, 0.f, 8.f, 0.f))
-			[
-				MakeLabeled(LOCTEXT("BeatLen", "length"),
-					MakeTextField(Beat.DurationSeconds.IsSet() ? FormatNumber(Beat.DurationSeconds.GetValue()) : FString(), LOCTEXT("BeatLenHint", "natural"), 56.f,
-						[this, MarkName, BeatName](const FString& T) { CommitBeatDuration(MarkName, BeatName, T); }))
-			]
-			+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)
-			[
-				MakePill(LOCTEXT("DeleteBeat", "Delete"), LOCTEXT("DeleteBeatTip", "Delete this beat. Ctrl+Z brings it back."), [this, MarkName, BeatName]() { DeleteBeat(MarkName, BeatName); }, true, false, false, true)
-			]
+			Line1
 		];
 
 	// Line 2: the kind's key value (turn amount / look target / seat), only for kinds that have one.
 	if (Beat.Kind == TEXT("turn") || Beat.Kind == TEXT("lookAt") || Beat.Kind == TEXT("sitOn"))
 	{
 		Content->AddSlot().AutoHeight().Padding(FMargin(0.f, 3.f, 0.f, 0.f))[ MakeBeatKeyValue(Mark, Beat) ];
+	}
+	if (bPaired)
+	{
+		// Tray round 2 (1c): the block itself sits at the top of the card (MakeBeatStack); here one line, the takedown's short title.
+		Content->AddSlot().AutoHeight().Padding(FMargin(0.f, 2.f, 0.f, 0.f))
+		[
+			SNew(STextBlock)
+			.Text_Lambda([MarkName, BeatName]() -> FText
+			{
+				const TArray<TheatreBlockingPair::FLine> Lines = TabPairCardLines(MarkName, BeatName);
+				return FText::FromString(Lines.Num() > 0 ? Lines[0].Text : FString(TEXT("takedown")));
+			})
+			.ToolTipText(LOCTEXT("PairRowAboveTip", "The takedown's details and actions are at the top of this card."))
+			.OverflowPolicy(ETextOverflowPolicy::Ellipsis)
+			.Font(TabFont(TEXT("Theatre.Font.Small")))
+			.ColorAndOpacity(TabColour(TEXT("Theatre.Colours.TextMuted")))
+		];
 	}
 
 	// Start / length inside the mark's stay: from the solve preview, SHOWN only when it reports them.
@@ -1953,7 +2224,7 @@ TSharedRef<SWidget> STheatreBlockingActorTab::MakeBeatRow(const FTheatreRouteMar
 		.Visibility_Lambda([MarkName, BeatName]()
 		{
 			const FTheatreRouteBeatView* B = FindBeat(MarkName, BeatName);
-			return (B && (B->OffsetSeconds.IsSet() || B->PreviewDurationSeconds.IsSet())) ? EVisibility::Visible : EVisibility::Collapsed;
+			return (B && (B->OffsetSeconds.IsSet() || B->PreviewDurationSeconds.IsSet() || B->bPreviewAfterGetUp)) ? EVisibility::Visible : EVisibility::Collapsed;
 		})
 		.Text_Lambda([MarkName, BeatName]() -> FText
 		{
@@ -1964,7 +2235,14 @@ TSharedRef<SWidget> STheatreBlockingActorTab::MakeBeatRow(const FTheatreRouteMar
 				return FText::GetEmpty();
 			}
 			FString Line;
-			if (B->OffsetSeconds.IsSet())
+			if (B->bPreviewAfterGetUp)
+			{
+				// Doc 95 "As built (beats after a get-up)": it starts when the get-up ends - known only when recorded; "about" is the preview's
+				// display-only estimate (approx_offset_seconds).
+				Line += B->PreviewApproxOffsetSeconds.IsSet() ? FString::Printf(TEXT("after the get-up (about +%.0fs)"), B->PreviewApproxOffsetSeconds.GetValue())
+					: FString(TEXT("after the get-up"));
+			}
+			else if (B->OffsetSeconds.IsSet())
 			{
 				Line += FString::Printf(TEXT("starts +%.1fs"), B->OffsetSeconds.GetValue());
 			}
@@ -1982,15 +2260,17 @@ TSharedRef<SWidget> STheatreBlockingActorTab::MakeBeatRow(const FTheatreRouteMar
 		.ColorAndOpacity(TabColour(TEXT("Theatre.Colours.TextSecondary")))
 	];
 
-	// The preview's verdict on this beat ("modeled" / "partial: duration unknown until baked" / "ignored: ...") and the planner's
-	// refusal-to-bake reason for a disabled kind. Hidden when there is nothing to say.
+	// The preview's verdict on this beat and the planner's refusal-to-bake reason for a disabled kind. "modeled" (timed normally) is the
+	// common case and says nothing to a director, so it is not shown (main agent 2026-10-25, lead: "too verbose"); "partial" / "ignored"
+	// are shown in plain words. Hidden when there is nothing to say; the full verdict is always the tooltip.
 	Content->AddSlot().AutoHeight()
 	[
 		SNew(STextBlock)
 		.Visibility_Lambda([MarkName, BeatName]()
 		{
 			const FTheatreRouteBeatView* B = FindBeat(MarkName, BeatName);
-			return (B && (!B->Status.IsEmpty() || !B->DisabledReason.IsEmpty())) ? EVisibility::Visible : EVisibility::Collapsed;
+			const bool bVerdict = B && !B->Status.IsEmpty() && B->Status != TEXT("modeled");
+			return (B && (bVerdict || !B->DisabledReason.IsEmpty())) ? EVisibility::Visible : EVisibility::Collapsed;
 		})
 		.Text_Lambda([MarkName, BeatName]() -> FText
 		{
@@ -2000,9 +2280,10 @@ TSharedRef<SWidget> STheatreBlockingActorTab::MakeBeatRow(const FTheatreRouteMar
 				return FText::GetEmpty();
 			}
 			FString Line;
-			if (!B->Status.IsEmpty())
+			if (!B->Status.IsEmpty() && B->Status != TEXT("modeled"))
 			{
-				Line = B->Status;
+				Line = B->Status == TEXT("partial") ? FString(TEXT("timing estimated"))
+					: B->Status == TEXT("ignored") ? FString(TEXT("not timed")) : B->Status;
 				if (!B->StatusReason.IsEmpty())
 				{
 					Line += TEXT(": ") + B->StatusReason;
@@ -2011,6 +2292,20 @@ TSharedRef<SWidget> STheatreBlockingActorTab::MakeBeatRow(const FTheatreRouteMar
 			if (!B->DisabledReason.IsEmpty())
 			{
 				Line += (Line.IsEmpty() ? TEXT("") : TEXT("  |  ")) + FString(TEXT("not baked: ")) + B->DisabledReason;
+			}
+			return FText::FromString(TheatreBlockingCast::Shorten(Line, 44)); // the full line is the tooltip (lead: "too verbose")
+		})
+		.ToolTipText_Lambda([MarkName, BeatName]() -> FText
+		{
+			const FTheatreRouteBeatView* B = FindBeat(MarkName, BeatName);
+			if (!B)
+			{
+				return FText::GetEmpty();
+			}
+			FString Line = B->Status.IsEmpty() ? FString() : (B->StatusReason.IsEmpty() ? B->Status : B->Status + TEXT(": ") + B->StatusReason);
+			if (!B->DisabledReason.IsEmpty())
+			{
+				Line += (Line.IsEmpty() ? TEXT("") : TEXT("\n")) + FString(TEXT("not baked: ")) + B->DisabledReason;
 			}
 			return FText::FromString(Line);
 		})
@@ -2024,10 +2319,13 @@ TSharedRef<SWidget> STheatreBlockingActorTab::MakeBeatRow(const FTheatreRouteMar
 		})
 	];
 
-	// Advanced (collapsed): provider, variant, elastic, until-shot-end. A marker shows when any of them is set.
+	// Advanced (collapsed): provider, variant, elastic, until-shot-end. A marker shows when any of them is set. Not on a paired beat: its
+	// variant is the picker's catalogue id, and elastic / until-shot-end are refused on it.
 	const FString Key = BeatKey(MarkName, BeatName);
-	const bool bOpen = AdvancedOpen.Contains(Key);
+	const bool bOpen = AdvancedOpen.Contains(Key) && !bPaired;
 	const bool bAnySet = !Beat.Provider.IsEmpty() || !Beat.Variant.IsEmpty() || Beat.bElastic || Beat.bUntilShotEnd;
+	if (!bPaired)
+	{
 	Content->AddSlot().AutoHeight().Padding(FMargin(0.f, 2.f, 0.f, 0.f))
 	[
 		SNew(SButton)
@@ -2059,6 +2357,7 @@ TSharedRef<SWidget> STheatreBlockingActorTab::MakeBeatRow(const FTheatreRouteMar
 			]
 		]
 	];
+	}
 	if (bOpen)
 	{
 		Content->AddSlot().AutoHeight().Padding(FMargin(4.f, 2.f, 0.f, 2.f))[ MakeBeatAdvanced(Mark, Beat) ];
@@ -2067,7 +2366,7 @@ TSharedRef<SWidget> STheatreBlockingActorTab::MakeBeatRow(const FTheatreRouteMar
 	return SNew(SRouteBeatRow)
 		.MarkName(MarkName)
 		.BeatName(BeatName)
-		.Label(FString::Printf(TEXT("%s %s"), *Beat.Kind, *BeatName))
+		.Label(FString::Printf(TEXT("%s %s"), *KindLabel, *BeatName))
 		.RowBrush(&RowBrush)
 		.OnDropped(FOnBeatRowDropped::CreateLambda([this, MarkName](const FString& Dragged, const FString& Target, bool bAfter) { ReorderBeat(MarkName, Dragged, Target, bAfter); }))
 		[
@@ -2136,6 +2435,35 @@ TSharedRef<SWidget> STheatreBlockingActorTab::MakeBeatKeyValue(const FTheatreRou
 		[
 			MakeTextField(Value, Hint, Mode == 2 ? 150.f : 80.f, [this, MarkName, BeatCopy, Mode](const FString& T) { CommitTurn(MarkName, BeatCopy, Mode, T); })
 		];
+		// Doc 95 "As built (beats after a get-up)": a turn after a victim's get-up may face only the attacker tied to that takedown (PAIR_AFTER_TARGET
+		// otherwise) - offered as one pill per tied attacker; one set_route_beat (target = its prim), one Ctrl+Z.
+		const FTheatreRouteBeatView* Takedown = nullptr;
+		for (const FTheatreRouteBeatView& Other : Mark.Beats)
+		{
+			if (Other.Name == BeatName)
+			{
+				break;
+			}
+			Takedown = Other.Kind == TEXT("paired") ? &Other : Takedown;
+		}
+		const TheatreBlockingPair::FAuthored Pair = Takedown ? TheatreBlockingPair::AuthoredOf(*Takedown) : TheatreBlockingPair::FAuthored();
+		if (Pair.IsVictim() && Pair.GetsUp())
+		{
+			for (const TheatreBlockingPair::FPartner& Attacker : Pair.FollowedBy)
+			{
+				if (Attacker.PrimPath.IsEmpty())
+				{
+					continue;
+				}
+				const FString Who = Attacker.Character.IsEmpty() ? FPaths::GetCleanFilename(Attacker.PrimPath) : Attacker.Character;
+				Fields->AddSlot()
+				[
+					MakePill(FText::Format(LOCTEXT("TurnFaceAttacker", "face {0}"), FText::FromString(Who)),
+						FText::Format(LOCTEXT("TurnFaceAttackerTip", "After the get-up, turn to face where {0} ends its strike (worked out from the takedown itself when you record)."), FText::FromString(Who)),
+						[this, MarkName, BeatCopy, Prim = Attacker.PrimPath]() { CommitTurn(MarkName, BeatCopy, 2, Prim); }, true, Beat.Target == Attacker.PrimPath)
+				];
+			}
+		}
 	}
 	else if (Beat.Kind == TEXT("lookAt"))
 	{
@@ -2198,7 +2526,14 @@ void STheatreBlockingActorTab::Submit(const TCHAR* Cmd, const TSharedRef<FJsonOb
 {
 	if (UTheatreRouteEditService* S = UTheatreRouteEditService::Get())
 	{
+		// Doc 95 C3: read BEFORE the edit (the edit may run synchronously and replace the view). Any edit of a take with a paired beat can
+		// change its PAIR_* problems (an added beat after it = PAIR_NOT_LAST), and the edit's own view carries no problems.
+		const bool bHasPair = !FindExistingPairedBeat(S->GetView()).IsEmpty();
 		S->SubmitEdit(Cmd, Kwargs, Label);
+		if (bHasPair)
+		{
+			RequestPairReload();
+		}
 	}
 }
 
@@ -2549,6 +2884,17 @@ void STheatreBlockingActorTab::ToggleBeatFlag(const FString& MarkName, const FSt
 		FText::Format(LOCTEXT("BeatFlagLabel", "Set {0} {1} on beat {2} of {3}"), FText::FromString(Field), FText::FromString(bNewValue ? TEXT("on") : TEXT("off")), FText::FromString(BeatName), FText::FromString(MarkName)));
 }
 
+void STheatreBlockingActorTab::SetPairAfter(const FString& MarkName, const FString& BeatName, const FString& Value)
+{
+	// Doc 95 "As built (get-up)": theatre_py writes "getsUp" and turns "staysDown" (the default) into a clear - never stored.
+	const TSharedRef<FJsonObject> Kw = NewKw(MarkName);
+	Kw->SetStringField(TEXT("beat_name"), BeatName);
+	Kw->SetStringField(TEXT("pair_after"), Value);
+	Submit(TEXT("animlib.set_route_beat"), Kw,
+		FText::Format(LOCTEXT("PairAfterLabel", "Takedown {0} on {1}: {2}"), FText::FromString(BeatName), FText::FromString(MarkName),
+			Value == TEXT("getsUp") ? LOCTEXT("PairAfterUp", "gets up") : LOCTEXT("PairAfterDown", "stays down")));
+}
+
 void STheatreBlockingActorTab::CommitBeatText(const FString& MarkName, const FString& BeatName, const TCHAR* Field, const FString& Text)
 {
 	const TSharedRef<FJsonObject> Kw = NewKw(MarkName);
@@ -2832,9 +3178,9 @@ TSharedRef<SWidget> STheatreBlockingActorTab::MakeKinematicCard(const FTheatreRo
 				[this, MarkName]() { DeleteMark(MarkName); }, !bIsStart, false, true, true)
 		];
 
+	// Defect L1 (same as the character card): the body below the header scrolls inside the card.
 	TSharedRef<SVerticalBox> Card = SNew(SVerticalBox)
-		+ SVerticalBox::Slot().AutoHeight()[ Header ]
-		+ SVerticalBox::Slot().AutoHeight().Padding(FMargin(0.f, 6.f, 0.f, 0.f))[ Buttons ];
+		+ SVerticalBox::Slot().AutoHeight()[ Buttons ];
 	{
 		const FString TagPrefix = FString::Printf(TEXT("routeAim|%s"), *MarkName);
 		Card->AddSlot().AutoHeight().Padding(FMargin(0.f, 6.f, 0.f, 0.f))
@@ -2852,6 +3198,20 @@ TSharedRef<SWidget> STheatreBlockingActorTab::MakeKinematicCard(const FTheatreRo
 		];
 	}
 
+	TSharedPtr<SScrollBox> CardScroll;
+	TSharedRef<SVerticalBox> Outer = SNew(SVerticalBox)
+		+ SVerticalBox::Slot().AutoHeight()[ Header ]
+		+ SVerticalBox::Slot().FillHeight(1.f).Padding(FMargin(0.f, 6.f, 0.f, 0.f))
+		[
+			SAssignNew(CardScroll, SScrollBox)
+			.Orientation(Orient_Vertical)
+			+ SScrollBox::Slot()
+			[
+				Card
+			]
+		];
+	BeatScrolls.Add(MarkName, CardScroll);
+
 	return SNew(SBox)
 		.WidthOverride(TabMarkCardWidth)
 		[
@@ -2862,8 +3222,9 @@ TSharedRef<SWidget> STheatreBlockingActorTab::MakeKinematicCard(const FTheatreRo
 				SNew(SBorder)
 				.BorderImage(&CardBrush)
 				.Padding(FMargin(8.f, 6.f))
+				.Clipping(EWidgetClipping::ClipToBounds)
 				[
-					Card
+					Outer
 				]
 			]
 		];
@@ -3036,6 +3397,1401 @@ void STheatreBlockingActorTab::ClearAim(const FString& MarkName)
 	Kw->SetBoolField(TEXT("clear"), true);
 	const UTheatreRouteEditService* S = UTheatreRouteEditService::Get();
 	TabSubmitAim(S ? S->GetSelectedTakePath() : FString(), MarkName, Kw, FText::Format(LOCTEXT("AimClear", "{0} holds the earlier aim"), FText::FromString(MarkName)));
+}
+
+// =========================================================================================================
+// "Arrive with" (doc 94 4.4, slice S5)
+// =========================================================================================================
+
+namespace
+{
+	UTheatreShots* TabCurrentShot()
+	{
+		const UTheatreTimeline* Timeline = GEditor ? GEditor->GetEditorSubsystem<UTheatreTimeline>() : nullptr;
+		return Timeline ? Timeline->GetCurrentShot() : nullptr;
+	}
+
+	const TCHAR* TabSyncToneColour(TheatreBlockingCast::ESyncTone Tone)
+	{
+		switch (Tone)
+		{
+		case TheatreBlockingCast::ESyncTone::Warning: return TEXT("Theatre.Colours.Warning");
+		case TheatreBlockingCast::ESyncTone::Problem: return TEXT("Theatre.Colours.Destructive");
+		default: return TEXT("Theatre.Colours.TextSecondary");
+		}
+	}
+
+	/** The observed take's mark, read live (the status line follows a preview landing without a rebuild). */
+	const FTheatreRouteMarkView* TabLiveMark(const FString& MarkName)
+	{
+		const UTheatreRouteEditService* S = UTheatreRouteEditService::Get();
+		return S ? S->GetView().FindMark(MarkName) : nullptr;
+	}
+}
+
+void STheatreBlockingActorTab::AddSyncItems(const FTheatreRouteMarkView& Mark, const TSharedRef<SWrapBox>& Row)
+{
+	const FString MarkName = Mark.Name;
+	const bool bIsStart = Mark.Index == 0;
+
+	if (!bIsStart)
+	{
+		const bool bOpen = SyncFormMark == MarkName;
+		// Tray round 2: a small pill in the compact row. Unset reads "Arrive with..." (MY call: "(on its own)" said nothing the pill's
+		// absence of a name does not).
+		const FText PillLabel = Mark.Sync.bSet ? FText::FromString(TheatreBlockingCast::SyncPillLabel(Mark.Sync)) : LOCTEXT("SyncPillUnset", "Arrive with...");
+		Row->AddSlot().VAlign(VAlign_Center)
+		[
+			MakePill(PillLabel,
+				FText::Format(LOCTEXT("SyncPillTipUnset", "{0}\nMake {1} arrive when another character reaches one of its marks (offset after / before). One Ctrl+Z per change."),
+					FText::FromString(TheatreBlockingCast::SyncPillLabel(Mark.Sync)), FText::FromString(MarkName)),
+				[this, MarkName]()
+				{
+					if (SyncFormMark == MarkName)
+					{
+						CloseSyncForm();
+					}
+					else if (const FTheatreRouteMarkView* M = TabLiveMark(MarkName))
+					{
+						OpenSyncForm(*M);
+					}
+				}, true, bOpen)
+		];
+		// The preview's verdict, bound: it changes when a preview lands, which does not rebuild the tab. SHORT on the card ("late 0.4 s",
+		// "with Manny1"); the preview's sentence and the basis ("predicted from Manny1's plan") are the tooltip (lead: "too verbose").
+		Row->AddSlot().VAlign(VAlign_Center)
+		[
+			SNew(STextBlock)
+			.Font(TabFont(TEXT("Theatre.Font.Small")))
+			.Visibility_Lambda([MarkName]()
+			{
+				const FTheatreRouteMarkView* M = TabLiveMark(MarkName);
+				return (M && M->Sync.bSet) ? EVisibility::Visible : EVisibility::Collapsed;
+			})
+			.Text_Lambda([MarkName]() -> FText
+			{
+				const FTheatreRouteMarkView* M = TabLiveMark(MarkName);
+				return M ? FText::FromString(TheatreBlockingCast::ShortSyncStatus(M->Sync).Text) : FText::GetEmpty();
+			})
+			.ToolTipText_Lambda([MarkName]() -> FText
+			{
+				const FTheatreRouteMarkView* M = TabLiveMark(MarkName);
+				if (!M)
+				{
+					return FText::GetEmpty();
+				}
+				const FString Basis = TheatreBlockingCast::SyncBasisLine(M->Sync);
+				const FString Full = TheatreBlockingCast::SyncStatusLine(M->Sync).Text;
+				return FText::FromString(Basis.IsEmpty() ? Full : FString::Printf(TEXT("%s\n%s"), *Full, *Basis));
+			})
+			.ColorAndOpacity_Lambda([MarkName]() -> FSlateColor
+			{
+				const FTheatreRouteMarkView* M = TabLiveMark(MarkName);
+				return TabColour(TabSyncToneColour(M ? TheatreBlockingCast::ShortSyncStatus(M->Sync).Tone : TheatreBlockingCast::ESyncTone::Neutral));
+			})
+		];
+	}
+
+	// The leader side: so the director sees who depends on this mark before deleting or moving it ("leads Manny2"; the sentence is the tip).
+	const FString Note = TheatreBlockingCast::ShortFollowedByNote(Mark.FollowedBy);
+	if (!Note.IsEmpty())
+	{
+		Row->AddSlot().VAlign(VAlign_Center)
+		[
+			SNew(STextBlock)
+			.Text(FText::FromString(Note))
+			.ToolTipText(FText::FromString(TheatreBlockingCast::FollowedByNote(Mark.FollowedBy)))
+			.Font(TabFont(TEXT("Theatre.Font.Small")))
+			.ColorAndOpacity(TabColour(TEXT("Theatre.Colours.Accent")))
+		];
+	}
+}
+
+TSet<FString> STheatreBlockingActorTab::FindPrimsFollowingThis() const
+{
+	TSet<FString> Followers;
+	const UTheatreShots* Shot = TabCurrentShot();
+	const UTheatreRouteEditService* S = UTheatreRouteEditService::Get();
+	if (!Shot || !S)
+	{
+		return Followers;
+	}
+	// prim -> what its CHOSEN take waits for (get_shot_direction's depends_on: sync links, moments, ...). MY call: the chosen take per
+	// prim (the one the tray shows and Play / Record use), not every take of it - a loop is between the takes that actually play.
+	TMap<FString, TArray<FString>> DependsOn;
+	for (const TPair<FGuid, TObjectPtr<UTheatreRouteTake>>& Pair : Shot->RouteTakes)
+	{
+		const UTheatreRouteTake* Take = Pair.Value.Get();
+		if (!Take)
+		{
+			continue;
+		}
+		const FString Prim = Take->GetRoutePrimPath();
+		if (!Prim.IsEmpty() && S->GetChosenTakeForPrim(Shot, Prim) == Take->GetTakePath())
+		{
+			DependsOn.Add(Prim, Take->GetDependsOnPrims());
+		}
+	}
+	// Everyone who reaches this prim through the dependency edges.
+	bool bGrew = true;
+	while (bGrew)
+	{
+		bGrew = false;
+		for (const TPair<FString, TArray<FString>>& Pair : DependsOn)
+		{
+			if (Pair.Key == PrimPath || Followers.Contains(Pair.Key))
+			{
+				continue;
+			}
+			for (const FString& Dep : Pair.Value)
+			{
+				if (Dep == PrimPath || Followers.Contains(Dep))
+				{
+					Followers.Add(Pair.Key);
+					bGrew = true;
+					break;
+				}
+			}
+		}
+	}
+	return Followers;
+}
+
+void STheatreBlockingActorTab::OpenSyncForm(const FTheatreRouteMarkView& Mark)
+{
+	SyncFormMark = Mark.Name;
+	SyncFormLeaderPrim.Reset();
+	SyncFormLeaderMark.Reset();
+	SyncFormOffset.Reset();
+	bSyncFormBefore = false;
+	// Fresh reads every time the picker opens: another character's marks may have changed since.
+	SyncLeaderViews.Reset();
+	SyncLeaderErrors.Reset();
+	if (Mark.Sync.bSet)
+	{
+		// Start from what is stored: the leader's prim (from the projection), its mark, the offset as after / before.
+		if (const UTheatreRouteTake* Leader = TheatreRoute::FindTakeByPath(TabCurrentShot(), Mark.Sync.LeaderTakePath))
+		{
+			SyncFormLeaderPrim = Leader->GetRoutePrimPath();
+		}
+		SyncFormLeaderMark = Mark.Sync.LeaderMark;
+		bSyncFormBefore = Mark.Sync.OffsetSeconds < 0.0;
+		SyncFormOffset = FMath::Abs(Mark.Sync.OffsetSeconds) < 0.0005 ? FString() : TheatreBlockingCast::FormatSeconds(FMath::Abs(Mark.Sync.OffsetSeconds));
+	}
+	if (!SyncFormLeaderPrim.IsEmpty())
+	{
+		const FString Keep = SyncFormLeaderMark;
+		ChooseSyncLeader(SyncFormLeaderPrim);
+		SyncFormLeaderMark = Keep;
+	}
+	RequestRebuild();
+}
+
+void STheatreBlockingActorTab::CloseSyncForm()
+{
+	SyncFormMark.Reset();
+	SyncFormLeaderPrim.Reset();
+	SyncFormLeaderMark.Reset();
+	RequestRebuild();
+}
+
+void STheatreBlockingActorTab::ChooseSyncLeader(const FString& LeaderPrim)
+{
+	SyncFormLeaderPrim = LeaderPrim;
+	SyncFormLeaderMark.Reset();
+	const UTheatreRouteEditService* S = UTheatreRouteEditService::Get();
+	const FString TakePath = S ? S->GetChosenTakeForPrim(TabCurrentShot(), LeaderPrim) : FString();
+	if (!TakePath.IsEmpty() && !SyncLeaderViews.Contains(TakePath) && !SyncLeaderReadsInFlight.Contains(TakePath))
+	{
+		// One querylib.get_route_take, through the open-transaction gate like every Python call of the route editors; the picker
+		// says "reading..." until it lands.
+		SyncLeaderReadsInFlight.Add(TakePath);
+		TWeakPtr<STheatreBlockingActorTab> WeakThis = StaticCastSharedRef<STheatreBlockingActorTab>(AsShared());
+		TheatreGenAnim::Edit::RunOutsideTransaction([WeakThis, TakePath](bool /*bWasDeferred*/)
+		{
+			FTheatreRouteTakeView View;
+			FString Error;
+			const bool bOk = TheatreRouteTakeReader::ReadTakeView(TakePath, View, Error);
+			if (const TSharedPtr<STheatreBlockingActorTab> Self = WeakThis.Pin())
+			{
+				Self->SyncLeaderReadsInFlight.Remove(TakePath);
+				if (bOk)
+				{
+					Self->SyncLeaderViews.Add(TakePath, MoveTemp(View));
+				}
+				else
+				{
+					Self->SyncLeaderErrors.Add(TakePath, Error);
+				}
+				Self->RequestRebuild();
+			}
+		});
+	}
+	RequestRebuild();
+}
+
+TSharedRef<SWidget> STheatreBlockingActorTab::MakeSyncForm(const FTheatreRouteMarkView& Mark)
+{
+	const FString MarkName = Mark.Name;
+	const FTheatreBlockingMode* Mode = FTheatreBlockingMode::Get();
+	const UTheatreRouteEditService* S = UTheatreRouteEditService::Get();
+	const UTheatreShots* Shot = TabCurrentShot();
+	const FString Self = FTheatreBlockingMode::GetPrimDisplayName(PrimPath);
+	const TSet<FString> Followers = FindPrimsFollowingThis();
+
+	TSharedRef<SVerticalBox> Form = SNew(SVerticalBox);
+	Form->AddSlot().AutoHeight()
+	[
+		SNew(STextBlock)
+		.Text(FText::Format(LOCTEXT("SyncFormTitle", "{0} arrives with..."), FText::FromString(MarkName)))
+		.Font(TabFont(TEXT("Theatre.Font.Label")))
+		.ColorAndOpacity(TabColour(TEXT("Theatre.Colours.TextPrimary")))
+	];
+
+	// 1. The character: the other cast characters (v1: characters only, SYNC_NOT_CHARACTER). Ones that already follow this character
+	// (directly or through others) are left out, each with a line, because naming one would make a loop (DEPENDENCY_CYCLE).
+	TSharedRef<SWrapBox> Characters = SNew(SWrapBox).UseAllottedSize(true).InnerSlotPadding(FVector2D(4.f, 4.f));
+	TArray<FString> LeftOut;
+	int32 NumListed = 0;
+	if (Mode)
+	{
+		for (const FString& Prim : Mode->GetCast())
+		{
+			if (Prim == PrimPath || !Prim.Contains(TEXT("/chr/")))
+			{
+				continue;
+			}
+			const FString Name = FTheatreBlockingMode::GetPrimDisplayName(Prim);
+			if (Followers.Contains(Prim))
+			{
+				LeftOut.Add(FString::Printf(TEXT("%s is not listed: it already follows %s."), *Name, *Self));
+				continue;
+			}
+			const bool bHasTake = S && Shot && !S->GetChosenTakeForPrim(Shot, Prim).IsEmpty();
+			++NumListed;
+			Characters->AddSlot()
+			[
+				MakePill(FText::FromString(Name),
+					bHasTake ? FText::Format(LOCTEXT("SyncCharTip", "Arrive with one of {0}'s marks"), FText::FromString(Name))
+						: FText::Format(LOCTEXT("SyncCharNoTake", "{0} has no Route take yet"), FText::FromString(Name)),
+					[this, Prim]() { ChooseSyncLeader(Prim); }, bHasTake, SyncFormLeaderPrim == Prim)
+			];
+		}
+	}
+	Form->AddSlot().AutoHeight().Padding(FMargin(0.f, 4.f, 0.f, 0.f))
+	[
+		NumListed > 0 ? StaticCastSharedRef<SWidget>(Characters)
+			: StaticCastSharedRef<SWidget>(SNew(STextBlock)
+				.Text(LOCTEXT("SyncNoChars", "No other character in the cast to arrive with."))
+				.AutoWrapText(true)
+				.Font(TabFont(TEXT("Theatre.Font.Small")))
+				.ColorAndOpacity(TabColour(TEXT("Theatre.Colours.TextMuted"))))
+	];
+	for (const FString& Line : LeftOut)
+	{
+		Form->AddSlot().AutoHeight()
+		[
+			SNew(STextBlock)
+			.Text(FText::FromString(Line))
+			.AutoWrapText(true)
+			.Font(TabFont(TEXT("Theatre.Font.Small")))
+			.ColorAndOpacity(TabColour(TEXT("Theatre.Colours.TextMuted")))
+		];
+	}
+
+	// 2. That character's marks (START cannot be arrived with: it is the shot's first frame for everyone).
+	if (!SyncFormLeaderPrim.IsEmpty())
+	{
+		const FString LeaderName = FTheatreBlockingMode::GetPrimDisplayName(SyncFormLeaderPrim);
+		const FString TakePath = (S && Shot) ? S->GetChosenTakeForPrim(Shot, SyncFormLeaderPrim) : FString();
+		const FTheatreRouteTakeView* LeaderView = SyncLeaderViews.Find(TakePath);
+		if (const FString* Error = SyncLeaderErrors.Find(TakePath))
+		{
+			Form->AddSlot().AutoHeight().Padding(FMargin(0.f, 4.f, 0.f, 0.f))
+			[
+				SNew(STextBlock)
+				.Text(FText::Format(LOCTEXT("SyncReadError", "{0}'s marks could not be read: {1}"), FText::FromString(LeaderName), FText::FromString(*Error)))
+				.AutoWrapText(true)
+				.Font(TabFont(TEXT("Theatre.Font.Small")))
+				.ColorAndOpacity(TabColour(TEXT("Theatre.Colours.Destructive")))
+			];
+		}
+		else if (!LeaderView)
+		{
+			Form->AddSlot().AutoHeight().Padding(FMargin(0.f, 4.f, 0.f, 0.f))
+			[
+				SNew(STextBlock)
+				.Text(FText::Format(LOCTEXT("SyncReading", "reading {0}'s marks..."), FText::FromString(LeaderName)))
+				.Font(TabFont(TEXT("Theatre.Font.Small")))
+				.ColorAndOpacity(TabColour(TEXT("Theatre.Colours.TextMuted")))
+			];
+		}
+		else
+		{
+			TSharedRef<SWrapBox> Marks = SNew(SWrapBox).UseAllottedSize(true).InnerSlotPadding(FVector2D(4.f, 4.f));
+			for (const FTheatreRouteMarkView& LeaderMark : LeaderView->Marks)
+			{
+				if (LeaderMark.Index == 0)
+				{
+					continue;
+				}
+				const FString LeaderMarkName = LeaderMark.Name;
+				Marks->AddSlot()
+				[
+					MakePill(FText::FromString(FString::Printf(TEXT("%s  %s"), *LeaderMarkName, *LeaderMark.Kind)),
+						FText::Format(LOCTEXT("SyncMarkTip", "Arrive with {0} at {1}"), FText::FromString(LeaderName), FText::FromString(LeaderMarkName)),
+						[this, LeaderMarkName]() { SyncFormLeaderMark = LeaderMarkName; RequestRebuild(); }, true, SyncFormLeaderMark == LeaderMarkName)
+				];
+			}
+			Form->AddSlot().AutoHeight().Padding(FMargin(0.f, 4.f, 0.f, 0.f))
+			[
+				LeaderView->Marks.Num() > 1 ? StaticCastSharedRef<SWidget>(Marks)
+					: StaticCastSharedRef<SWidget>(SNew(STextBlock)
+						.Text(FText::Format(LOCTEXT("SyncNoMarks", "{0} has no marks after START yet."), FText::FromString(LeaderName)))
+						.Font(TabFont(TEXT("Theatre.Font.Small")))
+						.ColorAndOpacity(TabColour(TEXT("Theatre.Colours.TextMuted"))))
+			];
+		}
+	}
+
+	// 3. The offset: seconds, after or before. Kept as typed (OnTextChanged), so Set reads it even while the box still has focus.
+	Form->AddSlot().AutoHeight().Padding(FMargin(0.f, 4.f, 0.f, 0.f))
+	[
+		SNew(SHorizontalBox)
+		+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(FMargin(0.f, 0.f, 4.f, 0.f))
+		[
+			SNew(SBox)
+			.WidthOverride(48.f)
+			[
+				SNew(SEditableTextBox)
+				.Text(FText::FromString(SyncFormOffset))
+				.HintText(LOCTEXT("SyncOffsetHint", "0"))
+				.Font(TabFont(TEXT("Theatre.Font.Small")))
+				.SelectAllTextWhenFocused(true)
+				.ClearKeyboardFocusOnCommit(true)
+				.OnTextChanged_Lambda([this](const FText& NewText) { SyncFormOffset = NewText.ToString(); })
+			]
+		]
+		+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(FMargin(0.f, 0.f, 4.f, 0.f))
+		[
+			SNew(STextBlock)
+			.Text(LOCTEXT("SyncOffsetUnit", "s"))
+			.Font(TabFont(TEXT("Theatre.Font.Small")))
+			.ColorAndOpacity(TabColour(TEXT("Theatre.Colours.TextMuted")))
+		]
+		+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(FMargin(0.f, 0.f, 4.f, 0.f))
+		[
+			MakePill(LOCTEXT("SyncAfter", "after"), LOCTEXT("SyncAfterTip", "Arrive this long after the other character"),
+				[this]() { bSyncFormBefore = false; RequestRebuild(); }, true, !bSyncFormBefore)
+		]
+		+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)
+		[
+			MakePill(LOCTEXT("SyncBefore", "before"), LOCTEXT("SyncBeforeTip", "Arrive this long before the other character"),
+				[this]() { bSyncFormBefore = true; RequestRebuild(); }, true, bSyncFormBefore)
+		]
+	];
+
+	// 4. Set / Clear / Cancel.
+	TSharedRef<SWrapBox> Actions = SNew(SWrapBox).UseAllottedSize(true).InnerSlotPadding(FVector2D(6.f, 4.f));
+	Actions->AddSlot()
+	[
+		MakePill(LOCTEXT("SyncSet", "Set"), LOCTEXT("SyncSetTip", "Write it (one Ctrl+Z)"),
+			[this, MarkName]() { SubmitSync(MarkName); }, !SyncFormLeaderPrim.IsEmpty() && !SyncFormLeaderMark.IsEmpty(), true)
+	];
+	if (Mark.Sync.bSet)
+	{
+		Actions->AddSlot()
+		[
+			MakePill(LOCTEXT("SyncClear", "Clear"), LOCTEXT("SyncClearTip", "The mark goes back to its own timing (one Ctrl+Z)"),
+				[this, MarkName]() { ClearSync(MarkName); }, true, false, false, true)
+		];
+	}
+	Actions->AddSlot()
+	[
+		MakePill(LOCTEXT("SyncCancel", "Cancel"), LOCTEXT("SyncCancelTip", "Close without changing anything"), [this]() { CloseSyncForm(); })
+	];
+	Form->AddSlot().AutoHeight().Padding(FMargin(0.f, 6.f, 0.f, 0.f))[ Actions ];
+
+	return SNew(SBorder)
+		.BorderImage(&RowBrush)
+		.Padding(FMargin(6.f, 4.f))
+		[
+			Form
+		];
+}
+
+void STheatreBlockingActorTab::SubmitSync(const FString& MarkName)
+{
+	UTheatreRouteEditService* S = UTheatreRouteEditService::Get();
+	const UTheatreShots* Shot = TabCurrentShot();
+	if (!S || !Shot)
+	{
+		return;
+	}
+	double Offset = 0.0;
+	if (!TheatreBlockingCast::ParseOffsetSeconds(SyncFormOffset, bSyncFormBefore, Offset))
+	{
+		S->ReportInputError(FString::Printf(TEXT("Offset '%s' is not a number of seconds of 0 or more (pick after / before for the direction)."), *SyncFormOffset));
+		return;
+	}
+	const FString LeaderTake = S->GetChosenTakeForPrim(Shot, SyncFormLeaderPrim);
+	if (LeaderTake.IsEmpty() || SyncFormLeaderMark.IsEmpty())
+	{
+		S->ReportInputError(TEXT("Pick the character and its mark to arrive with first."));
+		return;
+	}
+	const FString LeaderName = FTheatreBlockingMode::GetPrimDisplayName(SyncFormLeaderPrim);
+	const TSharedRef<FJsonObject> Kw = NewKw(MarkName);
+	Kw->SetStringField(TEXT("leader_take_path"), LeaderTake);
+	Kw->SetStringField(TEXT("leader_mark"), SyncFormLeaderMark);
+	Kw->SetNumberField(TEXT("offset_seconds"), Offset);
+	FTheatreRouteSyncView Shown;
+	Shown.bSet = true;
+	Shown.LeaderCharacter = LeaderName;
+	Shown.LeaderMark = SyncFormLeaderMark;
+	Shown.OffsetSeconds = Offset;
+	// The undo step reads like the pill: "m005: Arrive 0.5 s after Manny1 at m004".
+	Submit(TEXT("animlib.set_route_mark_sync"), Kw,
+		FText::FromString(FString::Printf(TEXT("%s: %s"), *MarkName, *TheatreBlockingCast::SyncPillLabel(Shown))));
+	CloseSyncForm();
+}
+
+void STheatreBlockingActorTab::ClearSync(const FString& MarkName)
+{
+	// No leader_take_path / leader_mark (and no offset) = clear (set_route_mark_sync's own spelling).
+	Submit(TEXT("animlib.set_route_mark_sync"), NewKw(MarkName),
+		FText::Format(LOCTEXT("SyncClearLabel", "{0}: arrive on its own"), FText::FromString(MarkName)));
+	CloseSyncForm();
+}
+
+// =========================================================================================================
+// Directed takedowns (doc 95 slice C3)
+// =========================================================================================================
+
+namespace
+{
+	const FTheatreRouteBeatView* TabLiveBeat(const FString& MarkName, const FString& BeatName)
+	{
+		const FTheatreRouteMarkView* M = TabLiveMark(MarkName);
+		return M ? M->Beats.FindByPredicate([&BeatName](const FTheatreRouteBeatView& B) { return B.Name == BeatName; }) : nullptr;
+	}
+
+	/** A take path -> its character's name ("Manny1"), through the shot's projection; empty when not found. */
+	FString TabCharacterOfTake(const FString& TakePath)
+	{
+		if (TakePath.IsEmpty())
+		{
+			return FString();
+		}
+		const UTheatreRouteTake* Take = TheatreRoute::FindTakeByPath(TabCurrentShot(), TakePath);
+		return Take ? FTheatreBlockingMode::GetPrimDisplayName(Take->GetRoutePrimPath()) : FString();
+	}
+
+	/** The beat card's preview-driven lines, read live (a preview landing does not rebuild the tab). A stale preview (it predates the
+	 *  last edit) is treated as "predicting...": a hit time or an arrival from before the edit is never shown as current. */
+	TArray<TheatreBlockingPair::FLine> TabPairCardLines(const FString& MarkName, const FString& BeatName)
+	{
+		const UTheatreRouteEditService* S = UTheatreRouteEditService::Get();
+		const FTheatreRouteMarkView* M = TabLiveMark(MarkName);
+		const FTheatreRouteBeatView* B = TabLiveBeat(MarkName, BeatName);
+		if (!S || !M || !B)
+		{
+			return {};
+		}
+		const FTheatreRouteTakeView& V = S->GetView();
+		const bool bStale = V.bPreviewStale;
+		const bool bPredicting = bStale || !V.bHasPreview;
+		const TheatreBlockingPair::FAuthored A = TheatreBlockingPair::AuthoredOf(*B);
+		const TheatreBlockingPair::FPreview P = bStale ? TheatreBlockingPair::FPreview() : TheatreBlockingPair::PreviewOf(*B);
+		// The card's SHORT lines, each with its full sentence as the tooltip (lead 2026-10-25: "i feel our messages there are too verbose").
+		if (A.IsVictim())
+		{
+			return TheatreBlockingPair::ShortVictimLines(A, P, bPredicting);
+		}
+		return TheatreBlockingPair::ShortAttackerLines(A, P, bStale ? TOptional<double>() : M->ArriveSeconds, TabCharacterOfTake(P.Partner.TakePath), bPredicting);
+	}
+
+	TheatreBlockingPair::FHeadline TabHeadline(const FString& MarkName, const TArray<FString>& Warnings)
+	{
+		const UTheatreRouteEditService* S = UTheatreRouteEditService::Get();
+		const FTheatreRouteMarkView* M = TabLiveMark(MarkName);
+		if (!S || !M)
+		{
+			return TheatreBlockingPair::FHeadline();
+		}
+		const FTheatreRouteTakeView& V = S->GetView();
+		TheatreBlockingPair::FHeadlineInput In;
+		In.ArriveSeconds = M->ArriveSeconds;
+		In.bPreviewStale = V.bPreviewStale;
+		// As the beat lines: a stale preview is "predicting..." for the takedown (its late / off-the-spot would describe the marks before the edit).
+		In.bPredicting = V.bPreviewStale || !V.bHasPreview;
+		if (M->Sync.bSet)
+		{
+			In.bSyncSet = true;
+			In.SyncShort = TheatreBlockingCast::ShortSyncStatus(M->Sync);
+			const FString Basis = TheatreBlockingCast::SyncBasisLine(M->Sync);
+			In.SyncLong = TheatreBlockingCast::SyncStatusLine(M->Sync).Text + (Basis.IsEmpty() ? FString() : TEXT("\n") + Basis);
+		}
+		In.FollowedShort = TheatreBlockingCast::ShortFollowedByNote(M->FollowedBy);
+		In.FollowedLong = TheatreBlockingCast::FollowedByNote(M->FollowedBy);
+		if (const FTheatreRouteBeatView* B = TabPairedBeat(*M))
+		{
+			In.Pair = TheatreBlockingPair::AuthoredOf(*B);
+			In.PairPreview = In.bPredicting ? TheatreBlockingPair::FPreview() : TheatreBlockingPair::PreviewOf(*B);
+			In.PairOffsetSeconds = B->OffsetSeconds;
+			In.PartnerName = TabCharacterOfTake(In.PairPreview.Partner.TakePath);
+		}
+		In.Warnings = Warnings;
+		return TheatreBlockingPair::CardHeadline(In);
+	}
+
+	/** Place / Re-place for the beat as the view holds it now. */
+	TheatreBlockingPair::FPlaceDecision TabPlaceDecision(const FString& MarkName, const FString& BeatName)
+	{
+		const UTheatreRouteEditService* S = UTheatreRouteEditService::Get();
+		const FTheatreRouteMarkView* M = TabLiveMark(MarkName);
+		const FTheatreRouteBeatView* B = TabLiveBeat(MarkName, BeatName);
+		if (!S || !M || !B)
+		{
+			return TheatreBlockingPair::FPlaceDecision();
+		}
+		const FTheatreRouteTakeView& V = S->GetView();
+		const bool bLastMark = M->Index == V.Marks.Num() - 1;
+		const bool bLastBeat = M->Beats.Num() > 0 && M->Beats.Last().Name == BeatName;
+		return TheatreBlockingPair::DecidePlace(TheatreBlockingPair::AuthoredOf(*B), TheatreBlockingPair::PreviewOf(*B), bLastMark && bLastBeat,
+			M->Index == 0, !M->PlaceRef.IsEmpty(), V.bPreviewStale);
+	}
+
+	TSharedRef<FJsonObject> TabTieKwargs(const FString& LeaderTakePath, const FString& LeaderMark, const FString& LeaderBeat)
+	{
+		const TSharedRef<FJsonObject> Kw = MakeShared<FJsonObject>();
+		Kw->SetStringField(TEXT("leader_take_path"), LeaderTakePath);
+		Kw->SetStringField(TEXT("leader_mark"), LeaderMark);
+		Kw->SetStringField(TEXT("leader_beat"), LeaderBeat);
+		return Kw;
+	}
+}
+
+FString STheatreBlockingActorTab::FindExistingPairedBeat(const FTheatreRouteTakeView& V)
+{
+	for (const FTheatreRouteMarkView& M : V.Marks)
+	{
+		for (const FTheatreRouteBeatView& B : M.Beats)
+		{
+			if (B.Kind == TEXT("paired"))
+			{
+				return FString::Printf(TEXT("%s on %s"), *B.Name, *M.Name);
+			}
+		}
+	}
+	return FString();
+}
+
+void STheatreBlockingActorTab::RequestPairReload()
+{
+	// Queued; the service runs it once no edit is in flight (its tick: bReloadQueued && NumInFlight == 0), so it reads the edited take.
+	if (UTheatreRouteEditService* S = UTheatreRouteEditService::Get())
+	{
+		S->RequestReload();
+	}
+}
+
+TSharedRef<SWidget> STheatreBlockingActorTab::MakePairBlock(const FTheatreRouteMarkView& Mark, const FTheatreRouteBeatView& Beat)
+{
+	const FString MarkName = Mark.Name;
+	const FString BeatName = Beat.Name;
+	const TheatreBlockingPair::FAuthored A = TheatreBlockingPair::AuthoredOf(Beat);
+	TSharedRef<SVerticalBox> Block = SNew(SVerticalBox);
+	// Tray round 2 (1c): an attacker's "Attack from" + Place / Re-place at the TOP of the block (filled at the end, shown first).
+	TSharedRef<SVerticalBox> Top = SNew(SVerticalBox);
+	Block->AddSlot().AutoHeight()[ Top ];
+
+	// 1. The card lines (victim: takedown, strikes + hit times, who attacks; attacker: whom it attacks + arrival, clip, the preview's
+	// sentence). Preview-driven, so bound: at most four lines (VictimCardLines / AttackerCardLines), extra slots collapse.
+	for (int32 I = 0; I < 4; ++I)
+	{
+		Block->AddSlot().AutoHeight()
+		[
+			SNew(STextBlock)
+			.AutoWrapText(true)
+			.ToolTipText_Lambda([MarkName, BeatName, I]() -> FText
+			{
+				const TArray<TheatreBlockingPair::FLine> Lines = TabPairCardLines(MarkName, BeatName);
+				return Lines.IsValidIndex(I) ? FText::FromString(Lines[I].Tooltip) : FText::GetEmpty();
+			})
+			.Visibility_Lambda([MarkName, BeatName, I]()
+			{
+				return TabPairCardLines(MarkName, BeatName).Num() > I ? EVisibility::Visible : EVisibility::Collapsed;
+			})
+			.Text_Lambda([MarkName, BeatName, I]() -> FText
+			{
+				const TArray<TheatreBlockingPair::FLine> Lines = TabPairCardLines(MarkName, BeatName);
+				return Lines.IsValidIndex(I) ? FText::FromString(Lines[I].Text) : FText::GetEmpty();
+			})
+			.Font_Lambda([MarkName, BeatName, I]() -> FSlateFontInfo
+			{
+				const TArray<TheatreBlockingPair::FLine> Lines = TabPairCardLines(MarkName, BeatName);
+				return TabFont(Lines.IsValidIndex(I) && Lines[I].bStrong ? TEXT("Theatre.Font.Label") : TEXT("Theatre.Font.Small"));
+			})
+			.ColorAndOpacity_Lambda([MarkName, BeatName, I]() -> FSlateColor
+			{
+				const TArray<TheatreBlockingPair::FLine> Lines = TabPairCardLines(MarkName, BeatName);
+				if (!Lines.IsValidIndex(I))
+				{
+					return TabColour(TEXT("Theatre.Colours.TextSecondary"));
+				}
+				if (Lines[I].bStrong && Lines[I].Tone == TheatreBlockingCast::ESyncTone::Neutral)
+				{
+					return TabColour(TEXT("Theatre.Colours.TextPrimary"));
+				}
+				return TabColour(TabSyncToneColour(Lines[I].Tone));
+			})
+		];
+	}
+
+	// 2. Validity problems (authored: they change only with a re-read, which rebuilds), red; then "Not recordable yet", amber.
+	for (const TheatreBlockingPair::FLine& Line : TheatreBlockingPair::ShortProblemLines(A))
+	{
+		Block->AddSlot().AutoHeight().Padding(FMargin(0.f, 2.f, 0.f, 0.f))
+		[
+			SNew(STextBlock)
+			.Text(FText::FromString(Line.Text))
+			.ToolTipText(FText::FromString(Line.Tooltip))
+			.AutoWrapText(true)
+			.Font(TabFont(TEXT("Theatre.Font.Small")))
+			.ColorAndOpacity(TabColour(TEXT("Theatre.Colours.Destructive")))
+		];
+	}
+	if (TheatreBlockingPair::IsNotRecordableYet(A))
+	{
+		FString Detail;
+		for (const TheatreBlockingPair::FProblem& P : A.Problems)
+		{
+			if (P.Code == TEXT("PAIR_NOT_BAKED_YET"))
+			{
+				Detail = P.Detail;
+				break;
+			}
+		}
+		Block->AddSlot().AutoHeight().Padding(FMargin(0.f, 2.f, 0.f, 0.f))
+		[
+			SNew(STextBlock)
+			.Text(LOCTEXT("NotRecordableShort", "not recordable yet"))
+			.ToolTipText(FText::FromString(Detail.IsEmpty() ? TheatreBlockingPair::NotRecordableLine() : TheatreBlockingPair::NotRecordableLine() + TEXT("\n") + Detail))
+			.AutoWrapText(true)
+			.Font(TabFont(TEXT("Theatre.Font.Small")))
+			.ColorAndOpacity(TabColour(TEXT("Theatre.Colours.Warning")))
+		];
+	}
+	else if (!A.bResolved)
+	{
+		// An edit's view: the catalogue entry, partner names and problems arrive with the re-read RequestPairReload queued.
+		Block->AddSlot().AutoHeight().Padding(FMargin(0.f, 2.f, 0.f, 0.f))
+		[
+			SNew(STextBlock)
+			.Text(LOCTEXT("PairChecking", "checking the takedown..."))
+			.Font(TabFont(TEXT("Theatre.Font.Small")))
+			.ColorAndOpacity(TabColour(TEXT("Theatre.Colours.TextMuted")))
+		];
+	}
+
+	// 3. Actions.
+	TSharedRef<SWrapBox> Actions = SNew(SWrapBox).UseAllottedSize(true).InnerSlotPadding(FVector2D(6.f, 4.f));
+	if (A.IsVictim())
+	{
+		Actions->AddSlot()
+		[
+			MakePill(LOCTEXT("PairChangeTakedown", "Change takedown..."), LOCTEXT("PairChangeTakedownTip", "Pick another side or another takedown from the catalogue (one Ctrl+Z)."),
+				[this, MarkName, BeatName, Direction = A.Direction]() { OpenTakedownForm(MarkName, BeatName, Direction); }, true, TakedownFormMark == MarkName)
+		];
+		// Doc 95 "As built (get-up)" (lead 2026-10-26: "go ahead, stays down as default."): "after: stays down / gets up", a 2-way pill row
+		// (TheatreBlockingPair::AfterRow: short labels, the explanation in the tooltips). Authored state, so it changes only with a re-read,
+		// which rebuilds. One set_route_beat, one Ctrl+Z; picking the current one does nothing.
+		const TheatreBlockingPair::FAfterRow AfterChoice = TheatreBlockingPair::AfterRow(A, FTheatreBlockingMode::GetPrimDisplayName(PrimPath));
+		if (AfterChoice.bShow)
+		{
+			TSharedRef<SWrapBox> After = SNew(SWrapBox).UseAllottedSize(true).InnerSlotPadding(FVector2D(6.f, 4.f));
+			After->AddSlot().VAlign(VAlign_Center)
+			[
+				SNew(STextBlock)
+				.Text(FText::FromString(AfterChoice.Caption))
+				.ToolTipText(FText::FromString(AfterChoice.CaptionTooltip))
+				.Font(TabFont(TEXT("Theatre.Font.Small")))
+				.ColorAndOpacity(TabColour(TEXT("Theatre.Colours.TextSecondary")))
+			];
+			for (const TheatreBlockingPair::FAfterPill& Pill : AfterChoice.Pills)
+			{
+				After->AddSlot().VAlign(VAlign_Center)
+				[
+					MakePill(FText::FromString(Pill.Label), FText::FromString(Pill.Tooltip),
+						[this, MarkName, BeatName, Value = Pill.Value, bOn = Pill.bOn]()
+						{
+							if (!bOn)
+							{
+								SetPairAfter(MarkName, BeatName, Value);
+							}
+						}, Pill.bEnabled, Pill.bOn)
+				];
+			}
+			Block->AddSlot().AutoHeight().Padding(FMargin(0.f, 4.f, 0.f, 0.f))[ After ];
+		}
+	}
+	else if (A.IsAttacker())
+	{
+		Actions->AddSlot()
+		[
+			MakePill(A.IsTied() ? LOCTEXT("PairChangeTie", "Change tie...") : LOCTEXT("PairTie", "Tie to takedown..."),
+				LOCTEXT("PairTieTip", "Pick whose takedown this character attacks (another character's takedown beat). One Ctrl+Z."),
+				[this, MarkName, BeatName]() { OpenTieForm(MarkName, BeatName); }, true, TieFormMark == MarkName)
+		];
+	}
+	Block->AddSlot().AutoHeight().Padding(FMargin(0.f, 4.f, 0.f, 0.f))[ Actions ];
+	if (A.IsAttacker())
+	{
+		// Tray round 2 (1c): the side first, then Place / Re-place and why it is greyed - all in Top, the block's first rows.
+		if (A.IsTied())
+		{
+			Top->AddSlot().AutoHeight().Padding(FMargin(0.f, 0.f, 0.f, 4.f))[ MakeAttackSideRow(Mark, A) ];
+		}
+		TSharedRef<SWrapBox> PlaceRow = SNew(SWrapBox).UseAllottedSize(true).InnerSlotPadding(FVector2D(6.f, 4.f));
+		Top->AddSlot().AutoHeight().Padding(FMargin(0.f, 0.f, 0.f, 4.f))[ PlaceRow ];
+		// Place / Re-place: enabled only once the preview has the derived spot for THIS tie (bound: the preview lands without a rebuild).
+		PlaceRow->AddSlot().VAlign(VAlign_Center)
+		[
+			SNew(SBorder)
+			.BorderImage(&PillBrush)
+			.Padding(FMargin(0.f))
+			[
+				SNew(SButton)
+				.ButtonStyle(&FlatStyle)
+				.ContentPadding(FMargin(10.f, 3.f))
+				.IsFocusable(false)
+				.IsEnabled_Lambda([MarkName, BeatName]() { return TabPlaceDecision(MarkName, BeatName).bEnabled; })
+				.ToolTipText_Lambda([MarkName, BeatName]() { return FText::FromString(TabPlaceDecision(MarkName, BeatName).Reason); })
+				.OnClicked_Lambda([this, MarkName, BeatName]()
+				{
+					const TheatreBlockingPair::FPlaceDecision D = TabPlaceDecision(MarkName, BeatName);
+					if (D.bEnabled)
+					{
+						SubmitPlace(MarkName, BeatName, D);
+					}
+					return FReply::Handled();
+				})
+				[
+					SNew(STextBlock)
+					.Text_Lambda([MarkName, BeatName]() { return FText::FromString(TabPlaceDecision(MarkName, BeatName).Label); })
+					.Font(TabFont(TEXT("Theatre.Font.Small")))
+					.ColorAndOpacity_Lambda([MarkName, BeatName]() -> FSlateColor
+					{
+						return TabColour(TabPlaceDecision(MarkName, BeatName).bEnabled ? TEXT("Theatre.Colours.TextPrimary") : TEXT("Theatre.Colours.TextMuted"));
+					})
+				]
+			]
+		];
+		// Why Place is greyed, said where it can be read (a disabled button's tooltip is easy to miss); beside the button.
+		PlaceRow->AddSlot().VAlign(VAlign_Center)
+		[
+			SNew(STextBlock)
+			.Font(TabFont(TEXT("Theatre.Font.Small")))
+			.ColorAndOpacity(TabColour(TEXT("Theatre.Colours.TextMuted")))
+			.Visibility_Lambda([MarkName, BeatName]()
+			{
+				const TheatreBlockingPair::FPlaceDecision D = TabPlaceDecision(MarkName, BeatName);
+				return (D.bShow && !D.bEnabled && !D.Reason.IsEmpty()) ? EVisibility::Visible : EVisibility::Collapsed;
+			})
+			.Text_Lambda([MarkName, BeatName]() -> FText
+			{
+				const TheatreBlockingPair::FPlaceDecision D = TabPlaceDecision(MarkName, BeatName);
+				return FText::FromString(TheatreBlockingCast::Shorten(D.Reason, 30));
+			})
+			.ToolTipText_Lambda([MarkName, BeatName]() -> FText
+			{
+				const TheatreBlockingPair::FPlaceDecision D = TabPlaceDecision(MarkName, BeatName);
+				return FText::FromString(FString::Printf(TEXT("%s: %s"), *D.Label, *D.Reason));
+			})
+		];
+	}
+	return Block;
+}
+
+TSharedRef<SWidget> STheatreBlockingActorTab::MakeAttackSideRow(const FTheatreRouteMarkView& Mark, const TheatreBlockingPair::FAuthored& A)
+{
+	// Doc 95 "As built (tray layout + takedown setup)" task 3 (lead: "when i tried to place trailer 1 to the right of the paler, and tried
+	// to ask for a right side attack, it simply refused"): the side is the VICTIM's, so the attacker could only tie to it as it was. Here
+	// the attacker picks it: one pill per side, the catalogue's standing takedown for it in the tooltip; the side NEAREST to where this
+	// character comes from is marked. Choosing one rewrites the victim's beat (one Ctrl+Z) and re-places this character right after.
+	const FString Self = FTheatreBlockingMode::GetPrimDisplayName(PrimPath);
+	const TheatreBlockingPair::FCatalogue Catalogue = TheatreBlockingPair::LoadCatalogue();
+
+	// The nearest side: the victim's facing at its clip start, recovered from the takedown's derived spot for the side it is set to; where
+	// this character comes from = its contact mark when that is off the spot (where the user put it), else the mark before it.
+	FString Nearest;
+	{
+		const UTheatreRouteEditService* S = UTheatreRouteEditService::Get();
+		const FTheatreBlockingMode* Mode = FTheatreBlockingMode::Get();
+		const FTheatreBlockingTieService* Ties = Mode ? Mode->GetTieService() : nullptr;
+		const FTheatreRouteTakeView* VictimView = Ties ? Ties->FindCachedView(A.Leader.TakePath) : nullptr;
+		const FTheatreRouteMarkView* VictimMark = VictimView ? VictimView->FindMark(A.LeaderMark) : nullptr;
+		const FTheatreRouteBeatView* Beat = Mark.Beats.FindByPredicate([](const FTheatreRouteBeatView& B) { return B.Kind == TEXT("paired"); });
+		const TheatreBlockingPair::FPreview P = (Beat && S && !S->GetView().bPreviewStale) ? TheatreBlockingPair::PreviewOf(*Beat) : TheatreBlockingPair::FPreview();
+		if (VictimMark && VictimMark->bHasLocation && P.DerivedLocation.IsSet())
+		{
+			const TOptional<double> Facing = TheatreBlockingPair::VictimFacingFromDerived(VictimMark->Location, P.DerivedLocation.GetValue(), A.Direction);
+			const TOptional<double> Off = Mark.bHasLocation ? TheatreBlockingPair::ContactOffCm(P, Mark.Location) : TOptional<double>();
+			FVector From = Mark.Location;
+			if (Off.IsSet() && Off.GetValue() <= TheatreBlockingPair::GContactStaleCm && S && S->GetView().Marks.IsValidIndex(Mark.Index - 1)
+				&& S->GetView().Marks[Mark.Index - 1].bHasLocation)
+			{
+				From = S->GetView().Marks[Mark.Index - 1].Location;
+			}
+			if (Facing.IsSet())
+			{
+				Nearest = TheatreBlockingPair::NearestSide(VictimMark->Location, Facing.GetValue(), From);
+			}
+		}
+	}
+
+	TSharedRef<SWrapBox> Row = SNew(SWrapBox).UseAllottedSize(true).InnerSlotPadding(FVector2D(4.f, 4.f));
+	Row->AddSlot().VAlign(VAlign_Center)
+	[
+		SNew(STextBlock)
+		.Text(LOCTEXT("AttackFrom", "Attack from:"))
+		.Font(TabFont(TEXT("Theatre.Font.Small")))
+		.ColorAndOpacity(TabColour(TEXT("Theatre.Colours.TextMuted")))
+	];
+	for (const FString& Side : TheatreBlockingPair::Sides())
+	{
+		const TheatreBlockingPair::FCatalogueEntry* Entry = TheatreBlockingPair::DefaultEntryFor(Catalogue, Side);
+		const bool bCurrent = A.Direction == Side;
+		// Main agent 2026-10-25: the chosen side is the one visual accent; "nearest" lives in the tooltip only (a marker on another
+		// side read as a second selection).
+		const FString Word = TheatreBlockingPair::SideWord(Side);
+		const FText Tip = !Entry
+			? FText::Format(LOCTEXT("AttackFromNone", "No standing takedown {0} in the clip catalogue."), FText::FromString(TheatreBlockingPair::DirectionPhrase(Side)))
+			: bCurrent
+				? FText::Format(LOCTEXT("AttackFromCurrent", "Now: {0} ({1})"), FText::FromString(Entry->Label), FText::FromString(TheatreBlockingPair::PickerSecondLine(*Entry)))
+				: FText::Format(LOCTEXT("AttackFromTip", "{0} ({1}){2}\nRewrites {3}'s takedown to come {4} (one Ctrl+Z), then re-places {5}."),
+					FText::FromString(Entry->Label), FText::FromString(TheatreBlockingPair::PickerSecondLine(*Entry)),
+					Side == Nearest ? LOCTEXT("AttackFromNearest", "\nNearest to where this character comes from.") : FText::GetEmpty(),
+					FText::FromString(A.Leader.Character.IsEmpty() ? FString(TEXT("the victim")) : A.Leader.Character),
+					FText::FromString(TheatreBlockingPair::DirectionPhrase(Side)), FText::FromString(Self));
+		Row->AddSlot()
+		[
+			MakePill(FText::FromString(Word), Tip, [Prim = PrimPath, Side, bCurrent]()
+			{
+				if (bCurrent)
+				{
+					return; // already this side
+				}
+				FString What;
+				const bool bOk = FTheatreBlockingTieService::ChangeAttackSide(Prim, Side, What);
+				UE_LOG(LogTemp, Display, TEXT("[blocking] takedown side %s: %s"), *Side, *What);
+				if (!bOk)
+				{
+					if (UTheatreRouteEditService* S = UTheatreRouteEditService::Get())
+					{
+						S->ReportInputError(What);
+					}
+				}
+			}, Entry != nullptr, bCurrent)
+		];
+	}
+	return Row;
+}
+
+void STheatreBlockingActorTab::OpenTakedownForm(const FString& MarkName, const FString& BeatName, const FString& Direction)
+{
+	CloseTieForm();
+	TakedownFormMark = MarkName;
+	TakedownFormBeat = BeatName;
+	TakedownFormDirection = Direction;
+	// Read the catalogue now (a small file; the lead edits it by hand, so never cached across openings). Located exactly as the C++ clip
+	// resolver locates it (TheatreBeatClips: the Theatre plugin's Content/Direction/beat_clips.json).
+	TakedownCatalogue = TheatreBlockingPair::LoadCatalogue(); // shared with "Attack from" (one path rule)
+	RequestRebuild();
+}
+
+void STheatreBlockingActorTab::CloseTakedownForm()
+{
+	TakedownFormMark.Reset();
+	TakedownFormBeat.Reset();
+	TakedownFormDirection.Reset();
+	RequestRebuild();
+}
+
+TSharedRef<SWidget> STheatreBlockingActorTab::MakeTakedownForm(const FTheatreRouteMarkView& Mark)
+{
+	const FString MarkName = Mark.Name;
+	const FString BeatName = TakedownFormBeat;
+	const FTheatreRouteBeatView* Existing = BeatName.IsEmpty() ? nullptr : FindBeat(MarkName, BeatName);
+	const FString CurrentVariant = Existing ? Existing->Variant : FString();
+
+	TSharedRef<SVerticalBox> Form = SNew(SVerticalBox);
+	Form->AddSlot().AutoHeight()
+	[
+		SNew(STextBlock)
+		.Text(BeatName.IsEmpty()
+			? FText::Format(LOCTEXT("TakedownFormTitle", "Takedown on {0}: where does the attacker come from?"), FText::FromString(MarkName))
+			: FText::Format(LOCTEXT("TakedownFormChange", "Change takedown {0} on {1}"), FText::FromString(BeatName), FText::FromString(MarkName)))
+		.AutoWrapText(true)
+		.Font(TabFont(TEXT("Theatre.Font.Label")))
+		.ColorAndOpacity(TabColour(TEXT("Theatre.Colours.TextPrimary")))
+	];
+
+	// 1. The side, relative to where this character faces when the takedown starts (pairDirection).
+	TSharedRef<SWrapBox> Sides = SNew(SWrapBox).UseAllottedSize(true).InnerSlotPadding(FVector2D(4.f, 4.f));
+	for (const TCHAR* Side : { TEXT("front"), TEXT("back"), TEXT("left"), TEXT("right") }) // animlib/_route_take.py PAIR_DIRECTIONS
+	{
+		const FString SideName = Side;
+		Sides->AddSlot()
+		[
+			MakePill(FText::FromString(TheatreBlockingPair::DirectionPhrase(SideName)),
+				FText::Format(LOCTEXT("TakedownSideTip", "The attacker comes {0}, relative to where this character faces when the takedown starts"), FText::FromString(TheatreBlockingPair::DirectionPhrase(SideName))),
+				[this, SideName]() { TakedownFormDirection = SideName; RequestRebuild(); }, true, TakedownFormDirection == SideName)
+		];
+	}
+	Form->AddSlot().AutoHeight().Padding(FMargin(0.f, 4.f, 0.f, 0.f))[ Sides ];
+
+	if (!TakedownCatalogue.Problem.IsEmpty())
+	{
+		Form->AddSlot().AutoHeight().Padding(FMargin(0.f, 4.f, 0.f, 0.f))
+		[
+			SNew(STextBlock)
+			.Text(FText::FromString(TakedownCatalogue.Problem))
+			.AutoWrapText(true)
+			.Font(TabFont(TEXT("Theatre.Font.Small")))
+			.ColorAndOpacity(TabColour(TEXT("Theatre.Colours.Destructive")))
+		];
+	}
+
+	// 2. The catalogue's standing takedowns for that side: the lead's label, the strike text under it. v1 = standing only (lead Q3).
+	if (!TakedownFormDirection.IsEmpty())
+	{
+		const TArray<TheatreBlockingPair::FCatalogueEntry> Entries = TheatreBlockingPair::EntriesFor(TakedownCatalogue, TakedownFormDirection, TEXT("stand"));
+		if (Entries.Num() == 0)
+		{
+			Form->AddSlot().AutoHeight().Padding(FMargin(0.f, 4.f, 0.f, 0.f))
+			[
+				SNew(STextBlock)
+				.Text(FText::Format(LOCTEXT("TakedownNone", "No standing takedown {0} in the clip catalogue."), FText::FromString(TheatreBlockingPair::DirectionPhrase(TakedownFormDirection))))
+				.AutoWrapText(true)
+				.Font(TabFont(TEXT("Theatre.Font.Small")))
+				.ColorAndOpacity(TabColour(TEXT("Theatre.Colours.TextMuted")))
+			];
+		}
+		for (const TheatreBlockingPair::FCatalogueEntry& Entry : Entries)
+		{
+			const bool bCurrent = !CurrentVariant.IsEmpty() && CurrentVariant == Entry.Id;
+			const FString Direction = TakedownFormDirection;
+			Form->AddSlot().AutoHeight().Padding(FMargin(0.f, 4.f, 0.f, 0.f))
+			[
+				SNew(SBorder)
+				.BorderImage(bCurrent ? &PillOnBrush : &PillBrush)
+				.Padding(FMargin(0.f))
+				[
+					SNew(SButton)
+					.ButtonStyle(&FlatStyle)
+					.ContentPadding(FMargin(10.f, 4.f))
+					.IsFocusable(false)
+					.ToolTipText(FText::Format(LOCTEXT("TakedownEntryTip", "{0} ({1}). Writes it now: one Ctrl+Z."), FText::FromString(Entry.Label), FText::FromString(Entry.Id)))
+					.OnClicked_Lambda([this, MarkName, BeatName, Direction, Id = Entry.Id, Label = Entry.Label]()
+					{
+						SubmitTakedown(MarkName, BeatName, Direction, Id, Label);
+						return FReply::Handled();
+					})
+					[
+						SNew(SVerticalBox)
+						+ SVerticalBox::Slot().AutoHeight()
+						[
+							SNew(STextBlock)
+							.Text(FText::FromString(Entry.Label))
+							.Font(TabFont(TEXT("Theatre.Font.Label")))
+							.ColorAndOpacity(TabColour(TEXT("Theatre.Colours.TextPrimary")))
+						]
+						+ SVerticalBox::Slot().AutoHeight()
+						[
+							SNew(STextBlock)
+							.Text(FText::FromString(TheatreBlockingPair::PickerSecondLine(Entry)))
+							.Font(TabFont(TEXT("Theatre.Font.Small")))
+							.ColorAndOpacity(TabColour(TEXT("Theatre.Colours.TextSecondary")))
+						]
+					]
+				]
+			];
+		}
+	}
+
+	Form->AddSlot().AutoHeight().Padding(FMargin(0.f, 6.f, 0.f, 0.f))
+	[
+		SNew(SHorizontalBox)
+		+ SHorizontalBox::Slot().FillWidth(1.f).VAlign(VAlign_Center)
+		[
+			SNew(STextBlock)
+			.Text(LOCTEXT("TakedownStandOnly", "Standing takedowns only in this beta."))
+			.AutoWrapText(true)
+			.Font(TabFont(TEXT("Theatre.Font.Small")))
+			.ColorAndOpacity(TabColour(TEXT("Theatre.Colours.TextMuted")))
+		]
+		+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)
+		[
+			MakePill(LOCTEXT("TakedownCancel", "Cancel"), LOCTEXT("TakedownCancelTip", "Close without changing anything"), [this]() { CloseTakedownForm(); })
+		]
+	];
+
+	return SNew(SBorder)
+		.BorderImage(&RowBrush)
+		.Padding(FMargin(6.f, 4.f))
+		[
+			Form
+		];
+}
+
+void STheatreBlockingActorTab::SubmitTakedown(const FString& MarkName, const FString& BeatName, const FString& Direction, const FString& VariantId, const FString& Label)
+{
+	if (Direction.IsEmpty() || VariantId.IsEmpty())
+	{
+		return;
+	}
+	const TSharedRef<FJsonObject> Kw = NewKw(MarkName);
+	// The intent lives on the victim's beat (doc 95 2.2): side, entry, and the catalogue id as `variant` (one spelling, one hash).
+	Kw->SetStringField(TEXT("pair_direction"), Direction);
+	Kw->SetStringField(TEXT("pair_entry"), TEXT("stand"));
+	Kw->SetStringField(TEXT("variant"), VariantId);
+	if (BeatName.IsEmpty())
+	{
+		Kw->SetStringField(TEXT("kind"), TEXT("paired"));
+		Kw->SetStringField(TEXT("pair_role"), TEXT("victim"));
+		Kw->SetStringField(TEXT("pair_kind"), TEXT("takedown"));
+		Submit(TEXT("animlib.add_route_beat"), Kw,
+			FText::Format(LOCTEXT("TakedownAddLabel", "{0}: takedown {1} ({2})"), FText::FromString(MarkName), FText::FromString(TheatreBlockingPair::DirectionPhrase(Direction)), FText::FromString(Label)));
+	}
+	else
+	{
+		Kw->SetStringField(TEXT("beat_name"), BeatName);
+		// Who attacks this takedown - read BEFORE the edit (an edit's returned view carries no followers).
+		TArray<FString> Attackers;
+		if (const FTheatreRouteBeatView* Existing = FindBeat(MarkName, BeatName))
+		{
+			for (const TheatreBlockingPair::FPartner& Attacker : TheatreBlockingPair::AuthoredOf(*Existing).FollowedBy)
+			{
+				Attackers.AddUnique(Attacker.TakePath);
+			}
+		}
+		Submit(TEXT("animlib.set_route_beat"), Kw,
+			FText::Format(LOCTEXT("TakedownSetLabel", "{0}: change takedown to {1} ({2})"), FText::FromString(MarkName), FText::FromString(TheatreBlockingPair::DirectionPhrase(Direction)), FText::FromString(Label)));
+		// A changed side / clip moves the spot the attacker must stand on: re-place every attacker tied to this takedown right after.
+		FTheatreBlockingMode* Mode = FTheatreBlockingMode::Get();
+		if (FTheatreBlockingTieService* Ties = Mode ? Mode->GetTieService() : nullptr)
+		{
+			for (const FString& Attacker : Attackers)
+			{
+				Ties->RequestContactReplace(Attacker, TEXT("takedown changed"));
+			}
+		}
+	}
+	RequestPairReload(); // a first takedown: the view had no paired beat, so Submit did not queue it
+	CloseTakedownForm();
+}
+
+void STheatreBlockingActorTab::OpenTieForm(const FString& MarkName, const FString& BeatName)
+{
+	CloseTakedownForm();
+	TieFormMark = MarkName;
+	TieFormBeat = BeatName;
+	// Fresh reads every time the picker opens: another character's takedown may have changed since.
+	TieViews.Reset();
+	TieErrors.Reset();
+	const FTheatreBlockingMode* Mode = FTheatreBlockingMode::Get();
+	const UTheatreRouteEditService* S = UTheatreRouteEditService::Get();
+	const UTheatreShots* Shot = TabCurrentShot();
+	const TSet<FString> Followers = FindPrimsFollowingThis();
+	if (Mode && S && Shot)
+	{
+		for (const FString& Prim : Mode->GetCast())
+		{
+			if (Prim == PrimPath || !Prim.Contains(TEXT("/chr/")) || Followers.Contains(Prim))
+			{
+				continue;
+			}
+			const FString TakePath = S->GetChosenTakeForPrim(Shot, Prim);
+			if (TakePath.IsEmpty() || TieReadsInFlight.Contains(TakePath))
+			{
+				continue;
+			}
+			// One querylib.get_route_take per character, through the open-transaction gate (the "Arrive with" picker's own recipe).
+			TieReadsInFlight.Add(TakePath);
+			TWeakPtr<STheatreBlockingActorTab> WeakThis = StaticCastSharedRef<STheatreBlockingActorTab>(AsShared());
+			TheatreGenAnim::Edit::RunOutsideTransaction([WeakThis, TakePath](bool /*bWasDeferred*/)
+			{
+				FTheatreRouteTakeView View;
+				FString Error;
+				const bool bOk = TheatreRouteTakeReader::ReadTakeView(TakePath, View, Error);
+				if (const TSharedPtr<STheatreBlockingActorTab> Self = WeakThis.Pin())
+				{
+					Self->TieReadsInFlight.Remove(TakePath);
+					if (bOk)
+					{
+						Self->TieViews.Add(TakePath, MoveTemp(View));
+					}
+					else
+					{
+						Self->TieErrors.Add(TakePath, Error);
+					}
+					Self->RequestRebuild();
+				}
+			});
+		}
+	}
+	RequestRebuild();
+}
+
+void STheatreBlockingActorTab::CloseTieForm()
+{
+	TieFormMark.Reset();
+	TieFormBeat.Reset();
+	RequestRebuild();
+}
+
+TSharedRef<SWidget> STheatreBlockingActorTab::MakeTieForm(const FTheatreRouteMarkView& Mark)
+{
+	const FString MarkName = Mark.Name;
+	const FString BeatName = TieFormBeat;
+	const FTheatreBlockingMode* Mode = FTheatreBlockingMode::Get();
+	const UTheatreRouteEditService* S = UTheatreRouteEditService::Get();
+	const UTheatreShots* Shot = TabCurrentShot();
+	const FString Self = FTheatreBlockingMode::GetPrimDisplayName(PrimPath);
+	const TSet<FString> Followers = FindPrimsFollowingThis();
+
+	TheatreBlockingPair::FAuthored Current;
+	if (const FTheatreRouteBeatView* B = BeatName.IsEmpty() ? nullptr : FindBeat(MarkName, BeatName))
+	{
+		Current = TheatreBlockingPair::AuthoredOf(*B);
+	}
+
+	TSharedRef<SVerticalBox> Form = SNew(SVerticalBox);
+	Form->AddSlot().AutoHeight()
+	[
+		SNew(STextBlock)
+		.Text(BeatName.IsEmpty()
+			? FText::Format(LOCTEXT("TieFormTitle", "{0} attacks whose takedown?"), FText::FromString(Self))
+			: FText::Format(LOCTEXT("TieFormRetie", "Tie {0} on {1} to..."), FText::FromString(BeatName), FText::FromString(MarkName)))
+		.AutoWrapText(true)
+		.Font(TabFont(TEXT("Theatre.Font.Label")))
+		.ColorAndOpacity(TabColour(TEXT("Theatre.Colours.TextPrimary")))
+	];
+
+	// The other cast characters' chosen takes, as read; a line for each that is still reading / could not be read / has no take.
+	TArray<TheatreBlockingPair::FTieSource> Sources;
+	TArray<FString> StatusLines;
+	bool bAnyReading = false;
+	if (Mode && S && Shot)
+	{
+		for (const FString& Prim : Mode->GetCast())
+		{
+			if (Prim == PrimPath || !Prim.Contains(TEXT("/chr/")))
+			{
+				continue;
+			}
+			TheatreBlockingPair::FTieSource Source;
+			Source.Prim = Prim;
+			Source.Character = FTheatreBlockingMode::GetPrimDisplayName(Prim);
+			Source.bFollowsThis = Followers.Contains(Prim);
+			if (Source.bFollowsThis)
+			{
+				Sources.Add(MoveTemp(Source)); // left out with its line by BuildTieCandidates
+				continue;
+			}
+			Source.TakePath = S->GetChosenTakeForPrim(Shot, Prim);
+			if (Source.TakePath.IsEmpty())
+			{
+				StatusLines.Add(FString::Printf(TEXT("%s has no Route take yet."), *Source.Character));
+				continue;
+			}
+			if (const FString* Error = TieErrors.Find(Source.TakePath))
+			{
+				StatusLines.Add(FString::Printf(TEXT("%s's takes could not be read: %s"), *Source.Character, **Error));
+				continue;
+			}
+			const FTheatreRouteTakeView* View = TieViews.Find(Source.TakePath);
+			if (!View)
+			{
+				bAnyReading = true;
+				StatusLines.Add(FString::Printf(TEXT("reading %s's takedowns..."), *Source.Character));
+				continue;
+			}
+			for (const FTheatreRouteMarkView& M : View->Marks)
+			{
+				for (const FTheatreRouteBeatView& B : M.Beats)
+				{
+					if (B.Kind == TEXT("paired"))
+					{
+						Source.Beats.Add(TheatreBlockingPair::FTieSource::FBeat{ M.Name, B.Name, B.PairJson });
+					}
+				}
+			}
+			Sources.Add(MoveTemp(Source));
+		}
+	}
+
+	TArray<FString> LeftOut;
+	const TArray<TheatreBlockingPair::FTieCandidate> Candidates = TheatreBlockingPair::BuildTieCandidates(Sources, S ? S->GetView().TakePath : FString(), Self,
+		Current.Leader.TakePath, Current.LeaderMark, Current.LeaderBeat, LeftOut);
+	TSharedRef<SVerticalBox> List = SNew(SVerticalBox);
+	for (const TheatreBlockingPair::FTieCandidate& C : Candidates)
+	{
+		List->AddSlot().AutoHeight().Padding(FMargin(0.f, 0.f, 0.f, 4.f))
+		[
+			MakePill(FText::FromString(C.Label),
+				C.bEnabled ? FText::Format(LOCTEXT("TieCandidateTip", "{0} attacks this takedown (one Ctrl+Z)"), FText::FromString(Self)) : FText::FromString(C.Why),
+				[this, MarkName, BeatName, C]() { SubmitTie(MarkName, BeatName, C.TakePath, C.Mark, C.Beat, C.Label); }, C.bEnabled, C.bCurrent)
+		];
+		if (!C.bEnabled && !C.Why.IsEmpty())
+		{
+			List->AddSlot().AutoHeight().Padding(FMargin(8.f, 0.f, 0.f, 4.f))
+			[
+				SNew(STextBlock)
+				.Text(FText::FromString(C.Why))
+				.AutoWrapText(true)
+				.Font(TabFont(TEXT("Theatre.Font.Small")))
+				.ColorAndOpacity(TabColour(TEXT("Theatre.Colours.TextMuted")))
+			];
+		}
+	}
+	if (Candidates.Num() == 0 && !bAnyReading)
+	{
+		List->AddSlot().AutoHeight()
+		[
+			SNew(STextBlock)
+			.Text(LOCTEXT("TieNone", "No other character has a takedown yet: on the victim's last mark, + Beat > Takedown..."))
+			.AutoWrapText(true)
+			.Font(TabFont(TEXT("Theatre.Font.Small")))
+			.ColorAndOpacity(TabColour(TEXT("Theatre.Colours.TextMuted")))
+		];
+	}
+	Form->AddSlot().AutoHeight().Padding(FMargin(0.f, 4.f, 0.f, 0.f))[ List ];
+	StatusLines.Append(LeftOut);
+	for (const FString& Line : StatusLines)
+	{
+		Form->AddSlot().AutoHeight()
+		[
+			SNew(STextBlock)
+			.Text(FText::FromString(Line))
+			.AutoWrapText(true)
+			.Font(TabFont(TEXT("Theatre.Font.Small")))
+			.ColorAndOpacity(TabColour(TEXT("Theatre.Colours.TextMuted")))
+		];
+	}
+
+	TSharedRef<SWrapBox> Actions = SNew(SWrapBox).UseAllottedSize(true).InnerSlotPadding(FVector2D(6.f, 4.f));
+	if (Current.IsTied())
+	{
+		Actions->AddSlot()
+		[
+			MakePill(LOCTEXT("TieClear", "Untie"), LOCTEXT("TieClearTip", "This attack follows nobody (one Ctrl+Z); the card reads broken until it is tied again"),
+				[this, MarkName, BeatName]()
+				{
+					// No leader triple = clear (set_route_beat_pair's own spelling).
+					const TSharedRef<FJsonObject> Kw = NewKw(MarkName);
+					Kw->SetStringField(TEXT("beat_name"), BeatName);
+					Submit(TEXT("animlib.set_route_beat_pair"), Kw, FText::Format(LOCTEXT("TieClearLabel", "{0}: untie {1}"), FText::FromString(MarkName), FText::FromString(BeatName)));
+					CloseTieForm();
+				}, true, false, false, true)
+		];
+	}
+	Actions->AddSlot()
+	[
+		MakePill(LOCTEXT("TieCancel", "Cancel"), LOCTEXT("TieCancelTip", "Close without changing anything"), [this]() { CloseTieForm(); })
+	];
+	Form->AddSlot().AutoHeight().Padding(FMargin(0.f, 6.f, 0.f, 0.f))[ Actions ];
+
+	return SNew(SBorder)
+		.BorderImage(&RowBrush)
+		.Padding(FMargin(6.f, 4.f))
+		[
+			Form
+		];
+}
+
+void STheatreBlockingActorTab::SubmitTie(const FString& MarkName, const FString& BeatName, const FString& LeaderTakePath, const FString& LeaderMark, const FString& LeaderBeat, const FString& Label)
+{
+	UTheatreRouteEditService* S = UTheatreRouteEditService::Get();
+	if (!S || LeaderTakePath.IsEmpty() || LeaderMark.IsEmpty() || LeaderBeat.IsEmpty())
+	{
+		return;
+	}
+	const FText UndoLabel = FText::Format(LOCTEXT("TieLabel", "{0}: attack {1}"), FText::FromString(MarkName), FText::FromString(Label));
+	if (!BeatName.IsEmpty())
+	{
+		const TSharedRef<FJsonObject> Kw = TabTieKwargs(LeaderTakePath, LeaderMark, LeaderBeat);
+		Kw->SetStringField(TEXT("mark_name"), MarkName);
+		Kw->SetStringField(TEXT("beat_name"), BeatName);
+		Submit(TEXT("animlib.set_route_beat_pair"), Kw, UndoLabel);
+	}
+	else
+	{
+		// No attacker beat yet: add it and tie it as ONE batch (one Ctrl+Z). The new beat's name is the take's next serial (b%03d,
+		// stagelib/_route_paths.serial_name - add_route_beat names it from nextSerial), so the second step can name it.
+		const int32 Serial = S->GetView().NextSerial;
+		if (Serial < 1)
+		{
+			S->ReportInputError(TEXT("This take's next beat name is not known yet; try again in a moment (Theatre.Route.ReloadView re-reads it)."));
+			return;
+		}
+		FTheatreRouteEditStep Add;
+		Add.Cmd = TEXT("animlib.add_route_beat");
+		Add.Kwargs = NewKw(MarkName);
+		Add.Kwargs->SetStringField(TEXT("kind"), TEXT("paired"));
+		Add.Kwargs->SetStringField(TEXT("pair_role"), TEXT("attacker"));
+		FTheatreRouteEditStep Tie;
+		Tie.Cmd = TEXT("animlib.set_route_beat_pair");
+		Tie.Kwargs = TabTieKwargs(LeaderTakePath, LeaderMark, LeaderBeat);
+		Tie.Kwargs->SetStringField(TEXT("mark_name"), MarkName);
+		Tie.Kwargs->SetStringField(TEXT("beat_name"), FString::Printf(TEXT("b%03d"), Serial));
+		S->SubmitSteps({ Add, Tie }, UndoLabel);
+	}
+	RequestPairReload();
+	CloseTieForm();
+	// Doc 95 "As built (tray layout + takedown setup)" (a): tying also places the contact mark. The spot is the solve preview's (C++, from the
+	// victim's pose and the clip pair's offset), which exists only once the tie is stored - so the Re-place runs right after this edit lands,
+	// automatically, as its own labelled undo step (MY call; see FTheatreBlockingTieService::ChangeAttackSide for why it cannot be the same
+	// step). One action for the director either way.
+	if (FTheatreBlockingMode* Mode = FTheatreBlockingMode::Get())
+	{
+		if (FTheatreBlockingTieService* Ties = Mode->GetTieService())
+		{
+			Ties->RequestContactReplace(S->GetView().TakePath, TEXT("after the tie"));
+		}
+	}
+}
+
+void STheatreBlockingActorTab::SubmitPlace(const FString& MarkName, const FString& BeatName, const TheatreBlockingPair::FPlaceDecision& Decision)
+{
+	UTheatreRouteEditService* S = UTheatreRouteEditService::Get();
+	if (!S || !Decision.bEnabled)
+	{
+		return;
+	}
+	const TSharedRef<FJsonObject> Place = TabTieKwargs(Decision.LeaderTakePath, Decision.LeaderMark, Decision.LeaderBeat);
+	Place->SetArrayField(TEXT("location"), TArray<TSharedPtr<FJsonValue>>{ JNum(Decision.Location.X), JNum(Decision.Location.Y), JNum(Decision.Location.Z) });
+	if (Decision.bReplace)
+	{
+		Place->SetStringField(TEXT("mark_name"), MarkName);
+		Submit(TEXT("animlib.place_route_pair_attacker"), Place, FText::Format(LOCTEXT("ReplaceLabel", "Re-place {0} for the takedown"), FText::FromString(MarkName)));
+	}
+	else
+	{
+		// Place adds a NEW contact mark with its own tied attacker beat; this beat leaves its old mark in the same batch, so the take never
+		// holds two attacks on one takedown (PAIR_TWICE). One Ctrl+Z restores both.
+		FTheatreRouteEditStep Remove;
+		Remove.Cmd = TEXT("animlib.remove_route_beat");
+		Remove.Kwargs = NewKw(MarkName);
+		Remove.Kwargs->SetStringField(TEXT("beat_name"), BeatName);
+		FTheatreRouteEditStep Add;
+		Add.Cmd = TEXT("animlib.place_route_pair_attacker");
+		Add.Kwargs = Place;
+		S->SubmitSteps({ Remove, Add }, LOCTEXT("PlaceLabel", "Place attacker for the takedown"));
+	}
+	RequestPairReload();
 }
 
 #undef LOCTEXT_NAMESPACE

@@ -84,7 +84,9 @@ public:
 	 * different answers for the same camera. No-ops if Shot is null or Prim isn't a camera prim
 	 * Shot is tracking.
 	 */
-	static void ActivateCameraForShot(UTheatreShots* Shot, const FString& Prim);
+	static void ActivateCameraForShot(UTheatreShots* Shot, const FString& Prim, bool bPilot = true);
+	// bPilot = false: everything above EXCEPT the viewport pilot (used on shot load, which must leave the
+	// main viewport a free perspective view -- the user presses P to look through the camera on demand).
 
 	/**
 	 * No-shot counterpart to ActivateCameraForShot: Shot Design mode still lets you pick a camera

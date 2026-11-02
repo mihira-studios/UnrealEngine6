@@ -42,16 +42,86 @@ namespace TheatreRouteButtons
 		FString Reason;
 		bool bBakeable = false;
 		ETheatreRouteBody Body = ETheatreRouteBody::Unknown;
+		/** UTheatreRouteTake::GetProblems (the take's own validity problems, "CODE: detail") and GetIslandSize: why a dirty take is not
+		 *  bakeable, in Classify's skip sentence. Empty / 0 = not known. */
+		TArray<FString> Problems;
+		int32 IslandSize = 0;
 	};
 
 	THEATRE_API FTakeFacts FactsOf(const UTheatreRouteTake& Take);
 
 	THEATRE_API bool IsDirty(ETheatreRouteTakeState State);
 
-	/** The doc 92 section 5 table. OutReason is set (a plain sentence) exactly when the answer is Skip. */
+	/** The doc 92 section 5 table. OutReason is set (a plain sentence) exactly when the answer is Skip. A dirty take that is not bakeable
+	 *  names its first problem (and how many more); only a take in an island of more than one says "its island" (NotBakeableReason). */
 	THEATRE_API EAction Classify(const FTakeFacts& Take, ETheatreRouteBatchMode Mode, FString& OutReason);
 
-	/** The order a batch runs the cast in: the selected tab's prim first (when it is in the cast), then the cast's own order; each prim
-	 *  once. SelectedTab empty (the Scene tab) = the cast order. */
-	THEATRE_API TArray<FString> OrderCast(const TArray<FString>& Cast, const FString& SelectedTab);
+	/** Why a DIRTY take is not bakeable, one clause: its first problem ("PAIR_NOT_LAST: paler_1's takedown ... (and 1 more)"); with none,
+	 *  "its island has a problem the tray shows" only for an island of more than one take, else "the tray shows why". */
+	THEATRE_API FString NotBakeableReason(const FTakeFacts& Take);
+
+	/**
+	 * The order a batch runs the cast in; each prim once, empty prims dropped.
+	 *  - DEPENDENCY first (doc 94 6.3 rule 1, "leaders first"): a prim never runs before a prim it waits for. LeadersOf maps a cast prim to
+	 *    the prims it waits for ("Arrive with" leaders - and any other dependency edge of querylib.get_shot_direction's dependency_edges,
+	 *    mapped from islands / takes to cast prims by the caller). A leader outside the cast is ignored (it is not in the batch; doc 94 6.3
+	 *    rule 5 is the batch's). A cycle (Python refuses those as DEPENDENCY_CYCLE, so the takes are not bakeable) never drops a prim: the
+	 *    loop is broken where it is met.
+	 *  - TIES keep today's rule, then the group (doc 94 15.9 R11): the selected tab's prim (when in the cast), then the selected group's
+	 *    members (Group, cast order), then the rest of the cast in cast order. A preferred prim that waits for others pulls its leaders in
+	 *    just before itself, ahead of unrelated prims.
+	 * Why a dependency MAP and not get_shot_direction's bake_order list: bake_order is a TOTAL order (Kahn with alphabetical ties over
+	 * island ids), so taken as the order it leaves no ties and the selected-first rule could never apply. The map keeps only what must be
+	 * ordered. No LeadersOf / Group = exactly the earlier rule (selected tab first, then the cast order).
+	 */
+	THEATRE_API TArray<FString> OrderCast(const TArray<FString>& Cast, const FString& SelectedTab,
+		const TMap<FString, TArray<FString>>& LeadersOf = TMap<FString, TArray<FString>>(), const TArray<FString>& Group = TArray<FString>());
+
+	/**
+	 * Doc 94 6.3 rule 2 (closure): the prims a batch must RE-CHECK after their leaders run - every prim of Ordered that is not Queued,
+	 * is Pullable, and waits (LeadersOf, transitively through prims already pulled) for a Queued prim. NOT dirty: the batch decides once
+	 * its leaders have run (Play: would-be hash vs its recording; Record: the real hash after the leader's commit). Returned in Ordered's
+	 * order (OrderCast's, so after their leaders). Pullable = the caller's FRESH takes (Classify said PlayRecording / Nothing); a skipped
+	 * take is never pulled - it is skipped anyway, with its own reason.
+	 */
+	THEATRE_API TArray<FString> FollowersToRecheck(const TArray<FString>& Ordered, const TSet<FString>& Queued, const TSet<FString>& Pullable,
+		const TMap<FString, TArray<FString>>& LeadersOf);
+
+	/** One take a follower's "Arrive with" marks name (get_route_take marks[i].sync.leader_take_path / leader_character). */
+	struct FLeaderRef
+	{
+		FString TakePath;
+		/** What the tray shows (the leader prim's name); the take path when empty. */
+		FString Name;
+	};
+
+	/**
+	 * Doc 94 6.3 rule 5: why a follower must NOT run in this batch - empty when it may. A leader that is an item of this batch and did not
+	 * end Simulated / Reused (Play) or Written (Record) - or that ended UpToDate (its recording still matches: that is what plays) -
+	 * blocks it: "waits for Manny1, which was not simulated" (Play; skipped, failed, cancelled, or not run yet), "... which was not
+	 * recorded" (Record), "... which was recorded but not activated" (Record, NotActivated). A leader that is NOT in the batch never
+	 * blocks here: what plays for it is its recording, and the bake refuses a missing / out-of-date one in its own words.
+	 */
+	THEATRE_API FString BlockedByLeader(const TArray<FLeaderRef>& Leaders, const TArray<FTheatreRouteBatchItem>& Items, ETheatreRouteBatchMode Mode);
+
+	/** Doc 95 C4b reuse fix: what a take-projection refresh does with one KEPT Play simulation. */
+	enum class EKeptOnProjection : uint8
+	{
+		Keep,
+		Drop,
+		/** Simulated against kept leaders (a sync / pair basis) and the projection shows neither known hash: ask theatre_py for the take's
+		 *  would-be hash against the SAME basis - unchanged = not edited (keep), changed = edited (drop). */
+		AskWouldBe,
+	};
+
+	/**
+	 * Doc 95 C4b reuse fix (the Play -> Record batch): a kept follower simulated against kept leaders is "not edited" while the projection
+	 * shows its would-be hash (KeptInputHash) or the hash it showed at the snapshot (KeptProjectedHash). But a Record batch passes the
+	 * projection through a THIRD value between a leader's record write and its activation: the leader's new record is written and not yet
+	 * playing, so the follower's token reads "nothing playing" (null). Dropping on that intermediate hash threw the kept attacker away and
+	 * re-simulated it. With a basis the follower's would-be hash against the same basis is the exact "was it edited" test, so a hash outside
+	 * the two known ones is decided by it (AskWouldBe); without a basis the old rule stands (Drop). WouldBeNow (when asked): the answer.
+	 */
+	THEATRE_API EKeptOnProjection KeptOnProjection(const FString& ProjectionHash, const FString& KeptInputHash, const FString& KeptProjectedHash,
+		bool bHasBasis, const TOptional<FString>& WouldBeNow = TOptional<FString>());
 }

@@ -52,8 +52,10 @@ void UTheatreTimeline::Deinitialize()
 	if (AUsdStageActor* Stage = ObservedStageActor.Get())
 	{
 		Stage->OnPrimChanged.Remove(PrimChangedHandle);
+		Stage->OnPreStageChanged.Remove(PreStageChangedHandle);
 	}
 	PrimChangedHandle.Reset();
+	PreStageChangedHandle.Reset();
 	ObservedStageActor = nullptr;
 
 	Super::Deinitialize();
@@ -716,6 +718,17 @@ void UTheatreTimeline::SaveScene()
 		{
 			if (Layer.IsDirty() && !Layer.IsAnonymous())
 			{
+				// In a shot the scene root is dirty ONLY because enter_shot swapped scene_clips for the shot's lay;
+				// saving it writes that Shot-mode form to disk and stacks this shot under every other shot entered
+				// later (the 2026-10-23 sc_02 bug). Nothing in Shot mode authors anything else into the root - the
+				// edit target is the shot's edits layer - so skipping it loses no legitimate edit.
+				TArray<FString> LayEntries;
+				if (UTheatreStatics::IsSceneRootInShotForm(Layer, &LayEntries))
+				{
+					UE_LOG(LogTemp, Warning, TEXT("[shot-guard] Save: not saving scene root %s - it holds the shot layout %s in memory (Shot mode), which must never reach disk."),
+						*Layer.GetIdentifier(), *FString::Join(LayEntries, TEXT(", ")));
+					continue;
+				}
 				bool bSaved = Layer.Save();
 				UE_LOG(LogTemp, Log, TEXT("Saved Layer: %s | Success: %d"), *Layer.GetIdentifier(), bSaved);
 			}
@@ -997,10 +1010,106 @@ void UTheatreTimeline::EnsureBoundToStage(AUsdStageActor* StageActor)
 	if (AUsdStageActor* Previous = ObservedStageActor.Get())
 	{
 		Previous->OnPrimChanged.Remove(PrimChangedHandle);
+		Previous->OnPreStageChanged.Remove(PreStageChangedHandle);
 	}
 
 	PrimChangedHandle = StageActor->OnPrimChanged.AddUObject(this, &UTheatreTimeline::OnUsdPrimChanged);
+	PreStageChangedHandle = StageActor->OnPreStageChanged.AddUObject(this, &UTheatreTimeline::OnObservedStagePreChanged);
 	ObservedStageActor = StageActor;
+}
+
+void UTheatreTimeline::OnObservedStagePreChanged()
+{
+	// OnPreStageChanged fires inside SetRootLayer / CloseUsdStage after UnloadUsdStage, while the pxr stage is
+	// still open - the last moment exit_shot can run against it. Theatre never isolates layers, the other
+	// broadcaster (USDStageActor.cpp IsolateLayer).
+	LeaveShotBeforeStageChange(TEXT("the USD stage is closing or changing"));
+}
+
+bool UTheatreTimeline::ExitCurrentShot(const FString& StagePath, FString* OutError)
+{
+	const UTheatreShots* Shot = CurrentShot;
+	if (!Shot)
+	{
+		if (OutError)
+		{
+			*OutError = TEXT("no shot is entered");
+		}
+		return false;
+	}
+
+	const float Fps = GetTargetFrameRate();
+	const float MasterStart = (float)Shot->StartFrame.Value;
+	const float ShotStart = (float)Shot->ShotStartFrame.Value;
+	const float ShotEnd = ShotStart + Shot->ShotDuration * Fps;
+	return UTheatreStatics::ExitShot(StagePath, Shot->ShotName.ToString(), MasterStart, ShotStart, ShotEnd, Shot->ActiveCamera, OutError);
+}
+
+bool UTheatreTimeline::LeaveShotBeforeStageChange(const TCHAR* Why)
+{
+	UTheatreShots* Shot = CurrentShot;
+	if (!Shot || bLeavingShotForStageChange || ShotLeftDuringExit.Get() == Shot)
+	{
+		return true;
+	}
+	TGuardValue<bool> ReentryGuard(bLeavingShotForStageChange, true);
+
+	AUsdStageActor* StageActor = ObservedStageActor.IsValid() ? ObservedStageActor.Get() : CurrentUsdStage;
+	if (!StageActor || !StageActor->GetUsdStage())
+	{
+		UE_LOG(LogTemp, Warning, TEXT("[shot-guard] %s while inside %s, but no open stage is left to exit it on."),
+			Why, *Shot->ShotName.ToString());
+		return false;
+	}
+	// Same path ExitToSceneView hands ExitShot (STheatreTimeline.cpp).
+	const FString StagePath = StageActor->RootLayer.FilePath;
+	const FString ShotName = Shot->ShotName.ToString();
+
+	// The stage is going away: drop the notices exit_shot's sublayer swap raises instead of rebuilding every
+	// generated component for a composition nobody will see. Python / pxr still see every change.
+	FScopedBlockNoticeListening BlockRebuild(StageActor);
+
+	bool bExited = false;
+	FString Error;
+	FText CannotLeaveReason;
+	if (!CanLeaveCurrentShot(&CannotLeaveReason))
+	{
+		Error = CannotLeaveReason.ToString();
+	}
+	else
+	{
+		bExited = ExitCurrentShot(StagePath, &Error);
+	}
+
+	if (bExited)
+	{
+		UE_LOG(LogTemp, Display, TEXT("[shot-guard] %s while inside %s: left the shot first (edits saved, clip updated, scene root back to its scene form)."),
+			Why, *ShotName);
+	}
+	else
+	{
+		UE_LOG(LogTemp, Error, TEXT("[shot-guard] %s while inside %s: could not leave the shot (%s). Its edits / clip may not be saved; removing its layout from the scene root in memory."),
+			Why, *ShotName, *Error);
+	}
+	// Either way, finish at the root's Set Design form ([master], what is on disk): exit_shot_design drops
+	// scene_clips and - the fallback - any shot lay exit_shot did not get to. Anything that saves the root on
+	// the way out (the USD stage editor's close prompt, when enabled) then writes nothing new.
+	UTheatreStatics::ExitShotDesign(StagePath);
+
+	if (IsEngineExitRequested())
+	{
+		ShotLeftDuringExit = Shot;
+	}
+	else
+	{
+		UnloadShot();
+	}
+	return bExited;
+}
+
+void UTheatreTimeline::LeaveShotForEditorShutdown()
+{
+	LeaveShotBeforeStageChange(TEXT("the editor is closing"));
 }
 
 void UTheatreTimeline::OnUsdPrimChanged(const FString& PrimPath, bool bResync)

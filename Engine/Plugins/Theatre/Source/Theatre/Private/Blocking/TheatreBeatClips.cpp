@@ -79,9 +79,19 @@ namespace TheatreBeatClips
 				}
 				continue;
 			}
+			// "pairs" (doc 95 section 4, the lead's takedown catalogue): parsed by theatre_py's _pair_catalogue today and by the C2 pairs
+			// parser later; here only its shape, so the beat / traversal lists never fail on it. Not in BeatClipListHash (beats only).
+			if (Pair.Key == TEXT("pairs"))
+			{
+				if (!Pair.Value.IsValid() || Pair.Value->Type != EJson::Object)
+				{
+					return Fail(TEXT("'pairs' must be an object {<pair kind>: [entries]}"));
+				}
+				continue;
+			}
 			if (Pair.Key != TEXT("schemaVersion") && Pair.Key != TEXT("notes") && Pair.Key != TEXT("beats"))
 			{
-				return Fail(FString::Printf(TEXT("unknown top-level key '%s' (schemaVersion, notes, beats, events only)"), *Pair.Key));
+				return Fail(FString::Printf(TEXT("unknown top-level key '%s' (schemaVersion, notes, beats, events, pairs only)"), *Pair.Key));
 			}
 		}
 		double Version = 0.0;

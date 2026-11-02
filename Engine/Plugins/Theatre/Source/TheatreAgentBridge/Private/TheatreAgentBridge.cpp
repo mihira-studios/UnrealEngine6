@@ -41,11 +41,32 @@ namespace
 	// without rebuilding TheatreJson::Val typed args.
 	// Calls theatre_dispatch_agent, not theatre_dispatch: every /exec caller is an agent, and
 	// the agent entry refuses writes to the scene camera cam_<scope> before dispatching.
-	FString RunDispatch(const FString& PayloadJson)
+	// The last non-empty line of a Python traceback: "ProposalError: blocking_proposal: no open Blocking proposal ...".
+	FString LastTracebackLine(const FString& Trace)
 	{
+		TArray<FString> Lines;
+		Trace.ParseIntoArrayLines(Lines, /*InCullEmpty=*/true);
+		for (int32 I = Lines.Num() - 1; I >= 0; --I)
+		{
+			const FString Line = Lines[I].TrimStartAndEnd();
+			if (!Line.IsEmpty())
+			{
+				return Line;
+			}
+		}
+		return FString();
+	}
+
+	// OutError (failure only): the Python exception, so the agent gets Theatre's reason instead of an empty ok=false.
+	// 2026-10-26 (main agent): the choreoGRAPH agent opens a proposal only after get_blocking_proposal says "no open Blocking
+	// proposal"; with the text dropped here it could not tell "none open yet" from a real failure and gave up.
+	FString RunDispatch(const FString& PayloadJson, FString& OutError)
+	{
+		OutError.Reset();
 		if (!IPythonScriptPlugin::Get())
 		{
 			UE_LOG(LogTheatreAgentBridge, Error, TEXT("PythonScriptPlugin not loaded; /exec rejected."));
+			OutError = TEXT("PythonScriptPlugin is not loaded in the editor");
 			return FString();
 		}
 
@@ -66,7 +87,10 @@ namespace
 		const bool bOk = IPythonScriptPlugin::Get()->ExecPythonCommandEx(Ex);
 		if (!bOk)
 		{
-			UE_LOG(LogTheatreAgentBridge, Error, TEXT("theatre_dispatch failed: %s"), *PayloadJson);
+			// On failure CommandResult holds the Python exception trace (PythonScriptTypes.h FPythonCommandEx::CommandResult).
+			const FString Last = LastTracebackLine(Ex.CommandResult);
+			OutError = Last.IsEmpty() ? FString(TEXT("theatre_dispatch failed (no Python error text was returned)")) : Last;
+			UE_LOG(LogTheatreAgentBridge, Error, TEXT("theatre_dispatch failed: %s | %s"), *PayloadJson, *OutError);
 			return FString();
 		}
 		return Ex.CommandResult;
@@ -576,7 +600,8 @@ void FTheatreAgentBridgeModule::StartHttpServer()
 						*Cmd, KwargsPretty.IsEmpty() ? *Body : *KwargsPretty);
 
 					const double DispatchStart = FPlatformTime::Seconds();
-					const FString Result = RunDispatch(Body);
+					FString DispatchError;
+					const FString Result = RunDispatch(Body, DispatchError);
 
 					UE_LOG(LogTheatreAgentBridge, Log, TEXT("[Theatre] %s -> %s"),
 						*Cmd, Result.IsEmpty() ? TEXT("<empty>") : *Result);
@@ -600,6 +625,10 @@ void FTheatreAgentBridgeModule::StartHttpServer()
 					{
 						Wrap->SetBoolField(TEXT("ok"), !Result.IsEmpty());
 						Wrap->SetStringField(TEXT("result"), Result);
+						if (!DispatchError.IsEmpty())
+						{
+							Wrap->SetStringField(TEXT("error"), DispatchError);
+						}
 					}
 
 					FString WrapStr;

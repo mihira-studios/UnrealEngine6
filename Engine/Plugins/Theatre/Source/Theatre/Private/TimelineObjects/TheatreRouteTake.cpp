@@ -215,8 +215,23 @@ namespace TheatreRoutePrivate
 				}
 				else if (const TSharedPtr<FJsonObject>* AsObject = nullptr; Value->TryGetObject(AsObject) && AsObject)
 				{
-					FString Text;
-					Out.Add((*AsObject)->TryGetStringField(TEXT("text"), Text) ? Text : FString(TEXT("<object>")));
+					// "text" when the object has one; else theatre_py's problem shape {code, detail, ...} as "CODE: detail" (doc 95: the
+					// Play / Record skip sentence names it - TheatreRouteButtons::NotBakeableReason).
+					FString Text, Code, Detail;
+					(*AsObject)->TryGetStringField(TEXT("code"), Code);
+					(*AsObject)->TryGetStringField(TEXT("detail"), Detail);
+					if ((*AsObject)->TryGetStringField(TEXT("text"), Text))
+					{
+						Out.Add(Text);
+					}
+					else if (!Code.IsEmpty() || !Detail.IsEmpty())
+					{
+						Out.Add(Code.IsEmpty() ? Detail : Detail.IsEmpty() ? Code : FString::Printf(TEXT("%s: %s"), *Code, *Detail));
+					}
+					else
+					{
+						Out.Add(FString(TEXT("<object>")));
+					}
 				}
 			}
 		}
@@ -250,6 +265,25 @@ void UTheatreRouteTake::ApplySummary(const TSharedPtr<FJsonObject>& Summary, dou
 	Reason = ReadStringOrEmpty(Summary, TEXT("reason"));
 	ReadStringArray(Summary, TEXT("stale_reasons"), StaleReasons);
 	ReadStringArray(Summary, TEXT("problems"), Problems);
+	// Doc 94 S6 / 6.3 rule 1: what this take waits for, as prims (get_shot_direction's per-take depends_on, DepEdge.as_dict).
+	DependsOnPrims.Reset();
+	{
+		const TArray<TSharedPtr<FJsonValue>>* Edges = nullptr;
+		if (Summary->TryGetArrayField(TEXT("depends_on"), Edges) && Edges)
+		{
+			const FString OwnPrim = ReadStringOrEmpty(Summary, TEXT("prim_path"));
+			for (const TSharedPtr<FJsonValue>& Edge : *Edges)
+			{
+				const TSharedPtr<FJsonObject>* EdgeObj = nullptr;
+				FString ToPrim;
+				if (Edge.IsValid() && Edge->TryGetObject(EdgeObj) && EdgeObj && (*EdgeObj)->TryGetStringField(TEXT("to_prim"), ToPrim)
+					&& !ToPrim.IsEmpty() && ToPrim != OwnPrim)
+				{
+					DependsOnPrims.AddUnique(ToPrim);
+				}
+			}
+		}
+	}
 	InputHash = ReadStringOrEmpty(Summary, TEXT("input_hash"));
 	IslandId = ReadStringOrEmpty(Summary, TEXT("island_id"));
 	double IslandSizeNumber = 0.0;
@@ -262,6 +296,15 @@ void UTheatreRouteTake::ApplySummary(const TSharedPtr<FJsonObject>& Summary, dou
 	// Absent (an older summary) = unreadable: the old meaning of INVALID, never a guess that a take is editable.
 	bReadable = false;
 	Summary->TryGetBoolField(TEXT("readable"), bReadable);
+	// The take-choice fallback (TheatreRouteChoice::Pick): the newest unrecorded take. Both absent (an older summary): every take reads
+	// unrecorded with no order, and Pick's fallback is the first readable take exactly as before.
+	bRecordedSummary = false;
+	Summary->TryGetBoolField(TEXT("recorded"), bRecordedSummary);
+	{
+		double OrderNumber = 0.0;
+		AuthoredOrder = Summary->TryGetNumberField(TEXT("authored_order"), OrderNumber) && OrderNumber >= 0.0
+			? static_cast<int32>(OrderNumber) : INDEX_NONE;
+	}
 
 	SetTakeName(FName(*ReadStringOrEmpty(Summary, TEXT("display_name"))));
 	SetParentPrimPath(ReadStringOrEmpty(Summary, TEXT("prim_path")));
@@ -609,7 +652,16 @@ namespace TheatreRoute
 						const TArray<FString> RecordedDecisions = TheatreGenAnim::RouteFingerprintTraversalDecisions(Take->GetBakeSolverFingerprint());
 						const FString CurrentWithTraversals = (bWithTraversalClips || RecordedDecisions.Num() > 0)
 							? TheatreGenAnim::ComputeRouteSolverFingerprintWithTraversals(bWithClipList, bWithTraversalClips, RecordedDecisions) : Current;
-						const TheatreGenAnim::FSolverDrift Drift = TheatreGenAnim::CompareSolverFingerprints(Take->GetBakeSolverFingerprint(), CurrentWithTraversals);
+						// Doc 94 6.2: a take that baked an "Arrive with" mark carries ";sync=" (a CODE key): compare against the current sync
+						// version, so bumping GRouteSyncCodeVersion reads exactly those takes "BAKE CODE CHANGED". Unsynced: unchanged.
+						// Doc 95 C4: a take that baked a paired beat carries ";pair=...;pairs=<md5>" (pair = CODE key, pairs = the catalogue,
+						// a settings key) - compared against the current code version and catalogue hash. Unpaired: unchanged.
+						// Doc 95 "As built (get-up)": a victim that baked its get-up carries ";getup=" (a CODE key), last. Stays down: unchanged.
+						const FString CurrentFull = TheatreGenAnim::WithRouteGetUpPart(TheatreGenAnim::WithRoutePairsPart(TheatreGenAnim::WithRouteSyncPart(CurrentWithTraversals,
+							TheatreGenAnim::RouteFingerprintHasSync(Take->GetBakeSolverFingerprint())),
+							TheatreGenAnim::RouteFingerprintHasPairs(Take->GetBakeSolverFingerprint())),
+							TheatreGenAnim::RouteFingerprintHasGetUp(Take->GetBakeSolverFingerprint()));
+						const TheatreGenAnim::FSolverDrift Drift = TheatreGenAnim::CompareSolverFingerprints(Take->GetBakeSolverFingerprint(), CurrentFull);
 						Take->ApplySolverDrift(Drift.bDrift, Drift.bBakeCodeChanged, Drift.Reason);
 						NumDrifted += Drift.bDrift ? 1 : 0;
 					}

@@ -4,6 +4,7 @@
 
 #include "CoreMinimal.h"
 #include "Blocking/TheatreRouteEdit.h"
+#include "TheatreBlockingPairText.h"
 #include "Misc/Attribute.h"
 #include "Styling/SlateBrush.h"
 #include "Styling/SlateTypes.h"
@@ -13,6 +14,7 @@
 class SBox;
 class SMenuAnchor;
 class SScrollBox;
+class SWrapBox;
 class FJsonObject;
 
 /**
@@ -87,6 +89,57 @@ private:
 	TSharedRef<SWidget> MakeBeatAdvanced(const FTheatreRouteMarkView& Mark, const FTheatreRouteBeatView& Beat);
 	TSharedRef<SWidget> MakeDraftForm(const FTheatreRouteMarkView& Mark);
 
+	// ---- "Arrive with" (doc 94 4.4, slice S5; character cards) ----
+	/** Into the card's compact row (tray round 2): the small pill ("Arrive with Manny1 at m004" / "Arrive with..."), the preview's short
+	 *  status ("late 0.4 s", the sentence + basis in its tooltip), and the leader-side note ("leads Manny2"). The pill opens the inline
+	 *  picker (MakeSyncForm). */
+	void AddSyncItems(const FTheatreRouteMarkView& Mark, const TSharedRef<SWrapBox>& Row);
+	/** The picker: another cast character (loop-making ones left out, each with a line saying why), that character's marks, the offset
+	 *  ("after" / "before", seconds), Set / Clear / Cancel. Set and Clear are ONE animlib.set_route_mark_sync each = one Ctrl+Z. */
+	TSharedRef<SWidget> MakeSyncForm(const FTheatreRouteMarkView& Mark);
+	void OpenSyncForm(const FTheatreRouteMarkView& Mark);
+	void CloseSyncForm();
+	/** Pick the character in the open picker; reads its take's marks (TheatreRouteTakeReader) when they are not read yet. */
+	void ChooseSyncLeader(const FString& LeaderPrim);
+	void SubmitSync(const FString& MarkName);
+	void ClearSync(const FString& MarkName);
+	/** Characters that already follow this one, directly or through others (the projection's dependencies): naming one would loop. */
+	TSet<FString> FindPrimsFollowingThis() const;
+
+	// ---- directed takedowns (doc 95 C3; the pure rules and words are TheatreBlockingPair) ----
+	/** Inside a `paired` beat's card: the victim's takedown or the attacker's tie in plain words (preview-driven lines bound, so a preview
+	 *  landing never rebuilds), the validity problems (red), "Not recordable yet", and the actions: Change takedown... (victim), Tie to
+	 *  takedown... and Place attacker / Re-place (attacker). */
+	TSharedRef<SWidget> MakePairBlock(const FTheatreRouteMarkView& Mark, const FTheatreRouteBeatView& Beat);
+	/** Doc 95 "As built (tray layout + takedown setup)": the amber "Re-place <attacker>" at the TOP of an attacker's contact-mark card while
+	 *  the mark is more than 2 cm off the takedown's spot (bound; collapsed otherwise). Null for a mark with no attack beat. */
+	TSharedPtr<SWidget> MakeContactBanner(const FTheatreRouteMarkView& Mark);
+	/** "Attack from: front / behind / left / right" on a tied attacker's beat (the nearest side marked "*"): FTheatreBlockingTieService::
+	 *  ChangeAttackSide = the VICTIM's beat rewritten (one Ctrl+Z), then the automatic Re-place. */
+	TSharedRef<SWidget> MakeAttackSideRow(const FTheatreRouteMarkView& Mark, const TheatreBlockingPair::FAuthored& A);
+	/** The "Takedown..." picker, inline under the card like the "Arrive with" picker: where the attacker comes from, then the catalogue's
+	 *  standing takedowns for that side (label + strike). One add_route_beat (new) or set_route_beat (change) = one Ctrl+Z. */
+	TSharedRef<SWidget> MakeTakedownForm(const FTheatreRouteMarkView& Mark);
+	/** BeatName empty = a new takedown beat on MarkName; else change that victim beat. Direction = the side to start on (may be empty). */
+	void OpenTakedownForm(const FString& MarkName, const FString& BeatName, const FString& Direction);
+	void CloseTakedownForm();
+	void SubmitTakedown(const FString& MarkName, const FString& BeatName, const FString& Direction, const FString& VariantId, const FString& Label);
+	/** The "Tie to takedown..." picker: the victim takedown beats of the OTHER cast characters' chosen takes (characters that already wait
+	 *  for this one are left out, each with a line: tying to one would loop). */
+	TSharedRef<SWidget> MakeTieForm(const FTheatreRouteMarkView& Mark);
+	/** BeatName empty = add an attacker beat on MarkName, then tie it (one batch = one Ctrl+Z); else re-tie that attacker beat. */
+	void OpenTieForm(const FString& MarkName, const FString& BeatName);
+	void CloseTieForm();
+	void SubmitTie(const FString& MarkName, const FString& BeatName, const FString& LeaderTakePath, const FString& LeaderMark, const FString& LeaderBeat, const FString& Label);
+	/** place_route_pair_attacker at the preview's derived spot: Re-place moves MarkName; Place adds a contact mark and removes BeatName
+	 *  from its old mark in the same batch (one Ctrl+Z). */
+	void SubmitPlace(const FString& MarkName, const FString& BeatName, const TheatreBlockingPair::FPlaceDecision& Decision);
+	/** An edit's returned view carries a pair's stored fields only (no catalogue entry, partner names or problems), and the service does
+	 *  not re-read after its own edits: ask for ONE get_route_take after any edit of a take that has (or now gets) a paired beat. */
+	static void RequestPairReload();
+	/** "b003 on m002" for the observed take's paired beat (the first), else empty. */
+	static FString FindExistingPairedBeat(const FTheatreRouteTakeView& V);
+
 	// ---- prop / camera takes (doc 93 K7): the same marks row, card selection and Add Marks, with their own pills ----
 	/** A prop / camera mark card: name, kind, exact arrive time, Delete; hold; orient + end (props); the aim (cameras). */
 	TSharedRef<SWidget> MakeKinematicCard(const FTheatreRouteTakeView& V, const FTheatreRouteMarkView& Mark, bool bSelected);
@@ -133,6 +186,8 @@ private:
 	void CommitBeatDuration(const FString& MarkName, const FString& BeatName, const FString& Text);
 	void ToggleBeatFlag(const FString& MarkName, const FString& BeatName, const TCHAR* Field, bool bNewValue);
 	void CommitBeatText(const FString& MarkName, const FString& BeatName, const TCHAR* Field, const FString& Text);
+	/** Doc 95 "As built (get-up)": the victim's "after:" pill - set_route_beat pair_after = "staysDown" | "getsUp" (one Ctrl+Z). */
+	void SetPairAfter(const FString& MarkName, const FString& BeatName, const FString& Value);
 	void CommitTurn(const FString& MarkName, const FTheatreRouteBeatView& Beat, int32 Mode, const FString& Text);
 	void CommitDraft(const FString& MarkName);
 
@@ -154,6 +209,32 @@ private:
 	FString DraftTarget;
 	FString DraftPlaceRef;
 	FString DraftSlot;
+
+	/** The "Arrive with" picker: open on SyncFormMark (empty = closed), the character / mark / offset chosen so far. Local UI state. */
+	FString SyncFormMark;
+	FString SyncFormLeaderPrim;
+	FString SyncFormLeaderMark;
+	FString SyncFormOffset;
+	bool bSyncFormBefore = false;
+	/** The picker's reads of other characters' takes (by take path), re-read each time the picker opens. */
+	TMap<FString, FTheatreRouteTakeView> SyncLeaderViews;
+	TMap<FString, FString> SyncLeaderErrors;
+	TSet<FString> SyncLeaderReadsInFlight;
+
+	/** The "Takedown..." picker: open on TakedownFormMark (empty = closed); TakedownFormBeat empty = a new beat; the side chosen so far.
+	 *  The catalogue is re-read from disk each time the picker opens (the lead edits it by hand). Local UI state. */
+	FString TakedownFormMark;
+	FString TakedownFormBeat;
+	FString TakedownFormDirection;
+	TheatreBlockingPair::FCatalogue TakedownCatalogue;
+
+	/** The "Tie to takedown..." picker: open on TieFormMark (empty = closed); TieFormBeat empty = add an attacker beat. Its reads of the
+	 *  other characters' chosen takes (by take path), re-read each time it opens. */
+	FString TieFormMark;
+	FString TieFormBeat;
+	TMap<FString, FTheatreRouteTakeView> TieViews;
+	TMap<FString, FString> TieErrors;
+	TSet<FString> TieReadsInFlight;
 
 	/** Turn beats: 0 = degrees, 1 = face direction, 2 = target. Local until a value is committed ("MARK/BEAT" -> mode). */
 	TMap<FString, int32> TurnModeUI;

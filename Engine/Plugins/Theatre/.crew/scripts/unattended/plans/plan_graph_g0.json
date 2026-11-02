@@ -1,0 +1,20 @@
+{
+  "timeout_s": 1800,
+  "quit": true,
+  "steps": [
+    {
+      "wait_log_ever": "mounted mode switch overlay",
+      "timeout_s": 900
+    },
+    {
+      "sleep_s": 3
+    },
+    {
+      "cmd": "Automation RunTests Theatre.Blocking.Graph+Theatre.Blocking.Ties"
+    },
+    {
+      "timeout_s": 600,
+      "wait_log": "Automation Test Queue Empty"
+    }
+  ]
+}
