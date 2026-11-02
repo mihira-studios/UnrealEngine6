@@ -717,36 +717,23 @@ void UTheatreTimeline::SaveScenePackage()
 
 void UTheatreTimeline::SaveScene()
 {
-	CurrentScene->MarkPackageDirty();
-	
-	TArray<UPackage*> PaksToSave;
-	PaksToSave.Add(CurrentScene->GetPackage());
-	UEditorLoadingAndSavingUtils::SavePackages(PaksToSave, false);
-	
-	if (CurrentShot && CurrentUsdStage)
+	SaveScenePackage();
+
+	// The same USD save as the viewport toolbar's Save and autosave, in every mode (this used to save only inside a
+	// shot, and without flushing the Camera Console's pending lens/settings edits first). SaveStage keeps the shot
+	// guard: save_root_layer refuses a scene root in its Shot-mode form, and the sequence-layer sweep skips the root.
+	AUsdStageActor* StageToSave = CurrentUsdStage;
+	if (!IsValid(StageToSave) && GEditor)
 	{
-		// CurrentUsdStage->GetUsdStage().GetEditTarget().Save();
-		TArray<UE::FSdfLayer> Layers = CurrentUsdStage->GetUsdStage().GetLayerStack();
-		
-		for (const UE::FSdfLayer& Layer : Layers)
+		for (TActorIterator<AUsdStageActor> It(GEditor->GetEditorWorldContext().World()); It; ++It)
 		{
-			if (Layer.IsDirty() && !Layer.IsAnonymous())
-			{
-				// In a shot the scene root is dirty ONLY because enter_shot swapped scene_clips for the shot's lay;
-				// saving it writes that Shot-mode form to disk and stacks this shot under every other shot entered
-				// later (the 2026-10-23 sc_02 bug). Nothing in Shot mode authors anything else into the root - the
-				// edit target is the shot's edits layer - so skipping it loses no legitimate edit.
-				TArray<FString> LayEntries;
-				if (UTheatreStatics::IsSceneRootInShotForm(Layer, &LayEntries))
-				{
-					UE_LOG(LogTemp, Warning, TEXT("[shot-guard] Save: not saving scene root %s - it holds the shot layout %s in memory (Shot mode), which must never reach disk."),
-						*Layer.GetIdentifier(), *FString::Join(LayEntries, TEXT(", ")));
-					continue;
-				}
-				bool bSaved = Layer.Save();
-				UE_LOG(LogTemp, Log, TEXT("Saved Layer: %s | Success: %d"), *Layer.GetIdentifier(), bSaved);
-			}
+			StageToSave = *It;
+			break;
 		}
+	}
+	if (IsValid(StageToSave))
+	{
+		UTheatreStatics::SaveStage(StageToSave);
 	}
 }
 

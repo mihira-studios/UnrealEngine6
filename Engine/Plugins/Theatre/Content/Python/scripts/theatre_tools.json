@@ -6450,13 +6450,27 @@
       "x-mutation-scope": "read"
     },
     {
-      "name": "get_composition_errors",
-      "description": "Return the stage's composition errors \u2014 unresolved sublayers, payloads or\nreferences that failed to load.\n\nRead-only. An empty list means the stage composed cleanly. Entries do not\nmean the stage is unusable; they describe what is missing from it, which is\nusually an unreachable asset root rather than a broken scene.\n\nArgs:\n    stage_path: Absolute path to the .usda/.usd root stage file.\n\nReturns:\n    List of {\"message\": str, \"node\": str}. \"node\" is USD's reported site for\n    the error and is \"\" when USD does not supply one.",
+      "name": "get_building_style",
+      "description": "Return one building style pack, as authored, plus its lint result.\n\nArgs:\n    style: The style id from list_building_styles, e.g. \"nyc_prewar_tower\".\n    proj_root, proj_name: The project, so its own packs can be read too (TP0, TR6).\n\nReturns:\n    The pack: {\"format\", \"style\", \"version\", \"title\", \"description\", \"provenance\",\n    \"walls\", \"storey\", \"facades\", \"zones\", \"roof\", ...}. Ranges read\n    {\"range\": [lo, hi]} and choices {\"choose\": [...]}; a plan's seed picks them.\n    Plus \"problems\": [str] (empty when the pack is usable), and \"scope\" (\"library\",\n    \"project\" or \"conflict\") when a project is given.\n\nRaises:\n    ValueError: no such style (the message lists the installed ones).",
       "parameters": {
         "type": "object",
         "properties": {
-          "stage_path": {
+          "style": {
             "type": "string"
+          },
+          "proj_root": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "proj_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
           }
         },
         "required": [
