@@ -237,6 +237,10 @@ int32 STimelineGenAnimSection::OnPaint(const FPaintArgs& Args, const FGeometry& 
 	FString BadgeText = bBaking
 		? FString::Printf(TEXT("BAKING %d%%"), FMath::RoundToInt(BakeFraction * 100.f))
 		: StateBadgeText(State);
+	if (!bBaking && Take && Take->IsSolverDriftFromBakeCode())
+	{
+		BadgeText = TEXT("BAKE CODE CHANGED"); // a SolverDrift caused by the bake code (TheatreGenAnim::CompareSolverFingerprints), not a setting
+	}
 	if (!bBaking && Take && Take->GetBarSection().bRangeIsPredicted && State == ETheatreGenAnimTakeState::NeverBaked)
 	{
 		BadgeText += TEXT(" · predicted");

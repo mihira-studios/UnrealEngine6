@@ -153,6 +153,19 @@ public:
 	void RecordAuthoredTake(const FString& TakePath);
 
 	/**
+	 * A take file this take authored was renamed on disk: point every record of OldPath at NewPath.
+	 *
+	 * Both AuthoredTakePaths (private, so Python cannot reach it) and TakeFilePath are rewritten; a stale
+	 * trail entry would otherwise survive the rename and make the next eviction ask for a path no layer
+	 * lists. Paths compare normalized (forward slashes, case-insensitive on Windows) - the stored spelling
+	 * is whatever the writer passed. Duplicates the rewrite creates are collapsed. Calls Modify() before the
+	 * first change; does NOT save (the caller owns the package).
+	 *
+	 * @return true if anything changed.
+	 */
+	bool RetargetAuthoredTakePath(const FString& OldPath, const FString& NewPath);
+
+	/**
 	 * True when every frame of every authored path in this take was recorded.
 	 *
 	 * Coverage, not just an end frame: a pass that was stopped early, resumed from the middle, or

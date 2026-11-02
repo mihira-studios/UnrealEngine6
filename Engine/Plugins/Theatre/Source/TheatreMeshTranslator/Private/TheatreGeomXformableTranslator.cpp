@@ -17,8 +17,10 @@
 #include "USDDrawModeComponent.h"   // EUsdDrawMode
 #include "USDMemory.h"
 #include "USDObjectUtils.h"
+#include "USDTypesConversion.h"
 
 #include "Engine/StaticMesh.h"
+#include "HAL/PlatformTime.h"
 #include "UObject/SoftObjectPath.h"
 
 #include "UsdWrappers/SdfPath.h"
@@ -26,63 +28,168 @@
 #include "UsdWrappers/UsdStage.h"
 
 #include "USDIncludesStart.h"
+#include "pxr/base/gf/matrix4d.h"
+#include "pxr/base/vt/value.h"
+#include "pxr/usd/sdf/propertySpec.h"
+#include "pxr/usd/usd/attribute.h"
 #include "pxr/usd/usd/prim.h"
+#include "pxr/usd/usd/primFlags.h"
 #include "pxr/usd/usd/primRange.h"
+#include "pxr/usd/usd/relationship.h"
 #include "pxr/usd/usdGeom/gprim.h"
+#include "pxr/usd/usdGeom/imageable.h"
 #include "pxr/usd/usdGeom/subset.h"
+#include "pxr/usd/usdGeom/tokens.h"
+#include "pxr/usd/usdGeom/xformable.h"
+#include "pxr/usd/usdGeom/xformOp.h"
+#include "pxr/usd/usdShade/material.h"
 #include "pxr/usd/usdShade/materialBindingAPI.h"
+#include "pxr/usd/usdShade/tokens.h"
 #include "USDIncludesEnd.h"
 
-namespace
+namespace TheatreGeomMeshTranslatorImpl
 {
 	/**
-	 * Source-geometry identity of an entire COLLAPSED SUBTREE.
+	 * Content identity of an entire COLLAPSED SUBTREE: one entry per descendant (root excluded), so the
+	 * key sees what the collapse bakes - not merely which source meshes it uses.
 	 *
-	 * The mesh-level resolver keys one mesh prim plus its aux; this keys every Gprim the collapse root
-	 * merges, because the produced asset is a function of all of them - an edit to any single child must
-	 * shift the key. Uses the SAME per-spec encoding (TheatreGeomMeshTranslatorImpl::AddPrimGeomIdentity)
-	 * so the two hooks cannot drift apart on what "source identity" means.
+	 * The previous key held only the strongest spec of each Gprim's geometry arrays. For a blockout draft
+	 * those all resolve to the shared kit layer, so two drafts with the same mix of kit parts collided
+	 * whatever their sizes and positions, and the second root drew the first root's mesh (the 2026-10-08
+	 * canal-block "open drawers"). Each entry now carries, mirroring what
+	 * UsdGeomMeshImpl::RecursivelyCollapseChildMeshes reads:
 	 *
-	 * Returns false if ANY contributing source is unresolvable (anonymous/transient layer). Fail-safe:
-	 * no key, no record, a real parse - never a stale hit.
+	 *   - traversal ordinal + path relative to the root + type name: which part sits where, and sibling
+	 *     order (slot order follows it). Relative, so the key stays prim-path independent and the same
+	 *     draft placed N times still shares one key.
+	 *   - the local transform, computed purpose, own `invisible` and resolved material - by VALUE.
+	 *   - every other authored attribute: non-array ones by VALUE (cube size, ...); arrays
+	 *     (points, topology, primvars, PointInstancer data) by strongest-spec identity + layer epoch, the
+	 *     cheap encoding that lets every placement of one asset share a key.
+	 *   - authored relationships by target paths.
+	 *
+	 * Why values and not specs for the light inputs: a spec identity carries its WHOLE LAYER's epoch. The
+	 * outliner's visibility toggle force-authors `visibility` on every descendant into the shot's `edits`
+	 * layer; spec-keying it would shift every such subtree's key on any later edit to `edits`, silently
+	 * returning shot switches to full re-parses. A value only changes when the subtree's content does.
+	 *
+	 * Walks with UsdTraverseInstanceProxies, as the engine's collapse does - instanced parts are baked,
+	 * so they must be keyed.
+	 *
+	 * Returns false if an array attribute's strongest spec lives on an anonymous/unstable layer, or if the
+	 * subtree holds no Gprim. Fail-safe: no key, no record, a real parse - never a stale hit.
 	 */
 	bool ResolveCollapsedSubtreeIdentity(
 		const pxr::UsdPrim& RootPrim,
 		const pxr::UsdTimeCode& TimeCode,
+		const pxr::TfToken& MaterialPurpose,
 		TArray<FString>& OutSources)
 	{
-		using namespace TheatreGeomMeshTranslatorImpl;
+		constexpr TCHAR FieldSep = TEXT('\x1e');	// AppendSpecIdentity already uses \x1f inside a field
 
+		const pxr::SdfPath RootPath = RootPrim.GetPath();
 		int32 NumGprims = 0;
-		for (const pxr::UsdPrim& Descendant : pxr::UsdPrimRange(RootPrim))
+		int32 Ordinal = 0;
+		TArray<FString> SpecIdentity;
+
+		for (const pxr::UsdPrim& Descendant : pxr::UsdPrimRange(RootPrim, pxr::UsdTraverseInstanceProxies()))
 		{
-			if (!Descendant.IsA<pxr::UsdGeomGprim>())
+			// The root's own transform and visibility are not baked (the engine passes bSkipTransform /
+			// bSkipVisibility for it); its material binding still reaches descendants via ComputeBoundMaterial.
+			if (Descendant == RootPrim)
 			{
 				continue;
 			}
-			++NumGprims;
 
-			// bRequireGeom=false: a Gprim with no resolvable geometry opinion contributes no baked
-			// geometry and is simply skipped, matching the mesh-level aux treatment.
-			if (!AddPrimGeomIdentity(Descendant, TimeCode, /*bRequireGeom*/ false, OutSources))
+			const bool bIsGprim = Descendant.IsA<pxr::UsdGeomGprim>();
+			NumGprims += bIsGprim ? 1 : 0;
+
+			TStringBuilder<512> Entry;
+			Entry << Ordinal++;
+			Entry.AppendChar(FieldSep) << UsdToUnreal::ConvertPath(Descendant.GetPath().MakeRelativePath(RootPath));
+			Entry.AppendChar(FieldSep) << UsdToUnreal::ConvertToken(Descendant.GetTypeName());
+
+			if (pxr::UsdGeomXformable Xformable{Descendant})
 			{
-				return false;
+				pxr::GfMatrix4d LocalTransform(1.0);
+				bool bResetsXformStack = false;
+				Xformable.GetLocalTransformation(&LocalTransform, &bResetsXformStack, TimeCode);
+				Entry.AppendChar(FieldSep).Appendf(TEXT("xf=%llx%s"),
+					static_cast<unsigned long long>(pxr::VtValue(LocalTransform).GetHash()),
+					bResetsXformStack ? TEXT("!") : TEXT(""));
 			}
 
-			// GeomSubset face membership is baked geometry structure, so it belongs in the key.
-			for (const pxr::UsdGeomSubset& Subset : pxr::UsdShadeMaterialBindingAPI(Descendant).GetMaterialBindSubsets())
+			if (pxr::UsdGeomImageable Imageable{Descendant})
 			{
-				if (!AddPrimGeomIdentity(Subset.GetPrim(), TimeCode, /*bRequireGeom*/ false, OutSources))
+				Entry.AppendChar(FieldSep) << TEXT("purpose=") << UsdToUnreal::ConvertToken(Imageable.ComputePurpose());
+
+				// Only the prim's OWN `invisible` drops it from the bake (RecursivelyCollapseChildMeshes), so
+				// key exactly that: an `inherited` left behind by an outliner hide/unhide is not a change.
+				pxr::TfToken Visibility;
+				if (Imageable.GetVisibilityAttr().Get(&Visibility, TimeCode) && Visibility == pxr::UsdGeomTokens->invisible)
 				{
-					return false;
+					Entry.AppendChar(FieldSep) << TEXT("invisible");
 				}
 			}
+
+			if (bIsGprim || Descendant.IsA<pxr::UsdGeomSubset>())
+			{
+				const pxr::UsdShadeMaterial Bound = pxr::UsdShadeMaterialBindingAPI(Descendant).ComputeBoundMaterial(MaterialPurpose);
+				Entry.AppendChar(FieldSep) << TEXT("mat=") << (Bound ? UsdToUnreal::ConvertPath(Bound.GetPath()) : FString());
+			}
+
+			for (const pxr::UsdAttribute& Attr : Descendant.GetAuthoredAttributes())
+			{
+				// Already folded into the local transform / visibility fields above.
+				if (Attr.GetName() == pxr::UsdGeomTokens->xformOpOrder || Attr.GetName() == pxr::UsdGeomTokens->visibility
+					|| pxr::UsdGeomXformOp::IsXformOp(Attr))
+				{
+					continue;
+				}
+
+				const FString AttrName = UsdToUnreal::ConvertToken(Attr.GetName());
+				if (Attr.GetTypeName().IsArray())
+				{
+					const pxr::SdfPropertySpecHandleVector Stack = Attr.GetPropertyStack(TimeCode);
+					if (Stack.empty())
+					{
+						continue;
+					}
+					SpecIdentity.Reset();
+					if (!AppendSpecIdentity(Stack.front()->GetLayer(), Stack.front()->GetPath(), SpecIdentity))
+					{
+						return false;
+					}
+					Entry.AppendChar(FieldSep) << AttrName << TEXT("@") << SpecIdentity[0];
+				}
+				else
+				{
+					pxr::VtValue Value;
+					if (Attr.Get(&Value, TimeCode))
+					{
+						Entry.AppendChar(FieldSep).Appendf(TEXT("%s=%llx"), *AttrName, static_cast<unsigned long long>(Value.GetHash()));
+					}
+				}
+			}
+
+			for (const pxr::UsdRelationship& Rel : Descendant.GetAuthoredRelationships())
+			{
+				pxr::SdfPathVector Targets;
+				Rel.GetTargets(&Targets);
+				Entry.AppendChar(FieldSep) << UsdToUnreal::ConvertToken(Rel.GetName()) << TEXT(">");
+				for (const pxr::SdfPath& Target : Targets)
+				{
+					Entry << UsdToUnreal::ConvertPath(Target) << TEXT(",");
+				}
+			}
+
+			OutSources.Emplace(Entry.ToView());
 		}
 
 		// A collapse root with no Gprims produces no mesh; nothing to memoize.
-		return NumGprims > 0 && OutSources.Num() > 0;
+		return NumGprims > 0;
 	}
-}	 // namespace
+}	 // namespace TheatreGeomMeshTranslatorImpl
 
 bool FTheatreGeomXformableTranslator::TryCreateAssetsFromMemo(uint64& OutMemoKey, bool& bOutMemoKeyValid)
 {
@@ -118,6 +225,7 @@ bool FTheatreGeomXformableTranslator::TryCreateAssetsFromMemo(uint64& OutMemoKey
 	}
 
 	FTheatreGeomMeshMemoKeyInputs Inputs;
+	double ResolveMs = 0.0;	// [THEATRE-DIAG]
 	{
 		FScopedUsdAllocs UsdAllocs;
 		pxr::UsdPrim UsdPrim{Prim};
@@ -127,9 +235,19 @@ bool FTheatreGeomXformableTranslator::TryCreateAssetsFromMemo(uint64& OutMemoKey
 			return false;	// bounds/cards instead of geometry - engine takes a different path
 		}
 
-		if (!ResolveCollapsedSubtreeIdentity(UsdPrim, pxr::UsdTimeCode(Context->Time), Inputs.SourceGeomIdentity))
+		// Same token the engine's collapse passes as Options.MaterialPurpose (USDGeomXformableTranslator.cpp:243).
+		pxr::TfToken MaterialPurposeToken = pxr::UsdShadeTokens->allPurpose;
+		if (!Context->MaterialPurpose.IsNone())
 		{
-			UE_LOG(LogTemp, Warning, TEXT("[THEATRE-DIAG] subtree memo DISENGAGED prim=%s reason=unresolvable-source (real parse)"), *PrimPath.GetString());	// [THEATRE-DIAG]
+			MaterialPurposeToken = UnrealToUsd::ConvertToken(*Context->MaterialPurpose.ToString()).Get();
+		}
+
+		const double ResolveStartSeconds = FPlatformTime::Seconds();	// [THEATRE-DIAG]
+		const bool bResolved = ResolveCollapsedSubtreeIdentity(UsdPrim, pxr::UsdTimeCode(Context->Time), MaterialPurposeToken, Inputs.SourceGeomIdentity);
+		ResolveMs = (FPlatformTime::Seconds() - ResolveStartSeconds) * 1000.0;	// [THEATRE-DIAG]
+		if (!bResolved)
+		{
+			UE_LOG(LogTemp, Warning, TEXT("[THEATRE-DIAG] subtree memo DISENGAGED prim=%s reason=unresolvable-source (real parse) resolveMs=%.3f"), *PrimPath.GetString(), ResolveMs);	// [THEATRE-DIAG]
 			return false;
 		}
 
@@ -142,9 +260,9 @@ bool FTheatreGeomXformableTranslator::TryCreateAssetsFromMemo(uint64& OutMemoKey
 	FTheatreGeomMeshMemoEntry Entry;
 	if (!FTheatreGeomMeshMemoStore::Get().TryGet(OutMemoKey, Entry))
 	{
-		UE_LOG(LogTemp, Warning, TEXT("[THEATRE-DIAG] subtree memo MISS prim=%s key=%llu storeNum=%d sources=%d"),	// [THEATRE-DIAG]
+		UE_LOG(LogTemp, Warning, TEXT("[THEATRE-DIAG] subtree memo MISS prim=%s key=%llu storeNum=%d sources=%d resolveMs=%.3f"),	// [THEATRE-DIAG]
 			*PrimPath.GetString(), static_cast<unsigned long long>(OutMemoKey),	// [THEATRE-DIAG]
-			FTheatreGeomMeshMemoStore::Get().Num(), Inputs.SourceGeomIdentity.Num());	// [THEATRE-DIAG]
+			FTheatreGeomMeshMemoStore::Get().Num(), Inputs.SourceGeomIdentity.Num(), ResolveMs);	// [THEATRE-DIAG]
 		return false;
 	}
 
@@ -201,7 +319,7 @@ bool FTheatreGeomXformableTranslator::TryCreateAssetsFromMemo(uint64& OutMemoKey
 		}
 	}
 
-	UE_LOG(LogTemp, Warning, TEXT("[THEATRE-DIAG] subtree memo HIT prim=%s recordedPrim=%s -> COLLAPSED (no re-parse)"), *NewPrimPath, *Entry.RecordedPrimPath);	// [THEATRE-DIAG]
+	UE_LOG(LogTemp, Warning, TEXT("[THEATRE-DIAG] subtree memo HIT prim=%s recordedPrim=%s resolveMs=%.3f -> COLLAPSED (no re-parse)"), *NewPrimPath, *Entry.RecordedPrimPath, ResolveMs);	// [THEATRE-DIAG]
 	return true;
 }
 

@@ -56,6 +56,7 @@
 
 #include "TheatreUsdStageSync.h"
 
+#include "TheatreSceneCamera.h"
 #include "TheatreStatics.h"
 #include "TheatreUsdStageVm.h"
 #include "TheatreVmReconciler.h"	// TheatreVmPaths, LogTheatreVm
@@ -164,6 +165,15 @@ namespace TheatreVmStructuralOpsImpl
 			if (!Snapshot || Snapshot->bIsPseudoRoot)
 			{
 				OutError = FString::Printf(TEXT("node %llu no longer resolves (or is the pseudo-root)"), Id);
+				return false;
+			}
+			// The scene camera (cam_<scope>) and its cameras scope are baked by Theatre alone: refuse the
+			// whole batch before anything dispatches (delete / duplicate both resolve through here).
+			if (TheatreSceneCamera::IsProtectedPrimPath(Snapshot->Path))
+			{
+				OutError = FString::Printf(
+					TEXT("refused: %s is the scene camera (cam_<scope>) or its cameras scope, which Theatre bakes itself and is never deleted or duplicated by hand. Nothing was changed."),
+					*Snapshot->Path);
 				return false;
 			}
 			// Case-SENSITIVE dedupe: TArray::AddUnique compares via FString::operator==,
@@ -285,6 +295,16 @@ void FTheatreUsdStageSync::RequestDefinePrimInternal(
 	}
 
 	const FString PrimPath = (Parent->bIsPseudoRoot ? FString() : Parent->Path) + TEXT("/") + Name;
+
+	// define_prim REDEFINES whatever is at PrimPath, so a new prim named cam_<scope> under cameras (or
+	// anything under the scene camera) would overwrite it. A sibling shot camera is a different path.
+	if (TheatreSceneCamera::IsProtectedPrimPath(PrimPath))
+	{
+		CompleteWithError(OnCompleted, FString::Printf(
+			TEXT("RequestDefinePrim: refused: %s is the scene camera (cam_<scope>) or its cameras scope, which Theatre bakes itself. Nothing was changed."),
+			*PrimPath));
+		return;
+	}
 
 	// define_prim(layer_path, prim_path, prim_type). TypeName passes through verbatim —
 	// empty means a typeless def (the atomic's own semantics); the C++ side invents no
@@ -429,9 +449,25 @@ void FTheatreUsdStageSync::RequestDuplicateInternal(const TArray<TheatreVm::FNod
 }
 
 void FTheatreUsdStageSync::RequestRenameInternal(
-	TheatreVm::FNodeId /*Id*/, const FString& /*NewName*/, FOnVmOpCompleted OnCompleted)
+	TheatreVm::FNodeId Id, const FString& /*NewName*/, FOnVmOpCompleted OnCompleted)
 {
 	check(IsInGameThread());
+
+	// Checked first so the refusal reads the same whether or not rename ever ships enabled.
+	if (const TheatreVm::FNodeSnapshot* Node = Tree.Nodes.Find(Id))
+	{
+		if (TheatreSceneCamera::IsProtectedPrimPath(Node->Path))
+		{
+			FVmOpResult Refused;
+			Refused.bOk = false;
+			Refused.Error = FString::Printf(
+				TEXT("RequestRename: refused: %s is the scene camera (cam_<scope>) or its cameras scope, which Theatre bakes itself. Nothing was changed."),
+				*Node->Path);
+			UE_LOG(LogTheatreVm, Warning, TEXT("%s"), *Refused.Error);
+			OnCompleted.ExecuteIfBound(Refused);
+			return;
+		}
+	}
 
 	// RISK-4: disabled, CanExecute-style — no ensure (this is an expected, inventoried
 	// condition, warned once at bind time in Initialize), just a clear fail-fast result.
@@ -459,6 +495,13 @@ void FTheatreUsdStageSync::RequestSetTransformInternal(
 	if (!Node || Node->bIsPseudoRoot)
 	{
 		CompleteWithError(OnCompleted, FString::Printf(TEXT("RequestSetTransform: node %llu no longer resolves (or is the pseudo-root)"), Id));
+		return;
+	}
+	if (TheatreSceneCamera::IsProtectedPrimPath(Node->Path))
+	{
+		CompleteWithError(OnCompleted, FString::Printf(
+			TEXT("RequestSetTransform: refused: %s is the scene camera (cam_<scope>) or its cameras scope, which Theatre bakes itself. Nothing was changed."),
+			*Node->Path));
 		return;
 	}
 	FString StageError;
@@ -514,6 +557,13 @@ void FTheatreUsdStageSync::RequestSetCameraIntrinsicsInternal(
 	if (!Node || Node->bIsPseudoRoot)
 	{
 		CompleteWithError(OnCompleted, FString::Printf(TEXT("RequestSetCameraIntrinsics: node %llu no longer resolves (or is the pseudo-root)"), Id));
+		return;
+	}
+	if (TheatreSceneCamera::IsProtectedPrimPath(Node->Path))
+	{
+		CompleteWithError(OnCompleted, FString::Printf(
+			TEXT("RequestSetCameraIntrinsics: refused: %s is the scene camera (cam_<scope>) or its cameras scope, which Theatre bakes itself. Nothing was changed."),
+			*Node->Path));
 		return;
 	}
 	if (Intrinsics.IsEmpty())

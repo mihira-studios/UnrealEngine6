@@ -44,6 +44,8 @@
 #include "TimelineObjects/TheatreScene.h"
 #include "TimelineObjects/TheatreShots.h"
 #include "EngineUtils.h"
+#include "Widgets/STheatreToast.h"
+#include "Framework/Application/SlateApplication.h"
 #include "TheatreRecomposeMetrics.h"	// measurement only — gated by Theatre.Recompose.LogTimings
 
 
@@ -607,6 +609,68 @@ void UTheatreStatics::CaptureCineIntrinsics(FTransformInfo& Info, const UCineCam
 	Info.SensorHeight           = Cine->Filmback.SensorHeight;
 	Info.SensorHorizontalOffset = Cine->Filmback.SensorHorizontalOffset;
 	Info.SensorVerticalOffset   = Cine->Filmback.SensorVerticalOffset;
+}
+
+void UTheatreStatics::CaptureTimedPose(FTheatreTimedPose& Pose, const USceneComponent* Camera, const UCineCameraComponent* Cine)
+{
+	const USceneComponent* Source = Cine ? Cine : Camera;
+	if (!Source)
+	{
+		return;
+	}
+	Pose.Location = Source->GetComponentLocation();
+	Pose.Rotation = Source->GetComponentQuat();
+	if (Cine)
+	{
+		Pose.FocusDistance = Cine->FocusSettings.ManualFocusDistance;
+		Pose.FocalLength = Cine->CurrentFocalLength;
+		Pose.Aperture = Cine->CurrentAperture;
+		Pose.SensorWidth = Cine->Filmback.SensorWidth;
+		Pose.SensorHeight = Cine->Filmback.SensorHeight;
+		Pose.SensorHorizontalOffset = Cine->Filmback.SensorHorizontalOffset;
+		Pose.SensorVerticalOffset = Cine->Filmback.SensorVerticalOffset;
+	}
+}
+
+void UTheatreStatics::ResampleTimedPoses(const TArray<FTheatreTimedPose>& Samples, TMap<FFrameNumber, FTransformInfo>& Out, int32 ShotStartFrame)
+{
+	Out.Reset();
+	if (Samples.Num() == 0)
+	{
+		return;
+	}
+	// CeilToInt (not Round): a first sample a hair after a frame must not claim the frame before it.
+	int32 FirstFrame = FMath::CeilToInt32(Samples[0].TimeCode - UE_KINDA_SMALL_NUMBER);
+	if (ShotStartFrame != INDEX_NONE && ShotStartFrame < FirstFrame && Samples[0].TimeCode - ShotStartFrame < 2.0)
+	{
+		FirstFrame = ShotStartFrame; // clamps to the first sample's pose (Alpha 0 below)
+	}
+	const int32 LastFrame = FMath::Max(FirstFrame, FMath::FloorToInt32(Samples.Last().TimeCode + UE_KINDA_SMALL_NUMBER));
+
+	int32 Index = 0;
+	for (int32 Frame = FirstFrame; Frame <= LastFrame; ++Frame)
+	{
+		while (Index + 1 < Samples.Num() && Samples[Index + 1].TimeCode <= Frame)
+		{
+			++Index;
+		}
+		const FTheatreTimedPose& A = Samples[Index];
+		const FTheatreTimedPose& B = Samples[FMath::Min(Index + 1, Samples.Num() - 1)];
+		const double Span = B.TimeCode - A.TimeCode;
+		const float Alpha = Span > UE_KINDA_SMALL_NUMBER ? (float)FMath::Clamp((Frame - A.TimeCode) / Span, 0.0, 1.0) : 0.f;
+
+		FTransformInfo Info;
+		Info.Location = FMath::Lerp(A.Location, B.Location, Alpha);
+		Info.Rotation = FQuat::Slerp(A.Rotation, B.Rotation, Alpha).GetNormalized().Rotator();
+		Info.FocusDistance = FMath::Lerp(A.FocusDistance, B.FocusDistance, Alpha);
+		Info.FocalLength = FMath::Lerp(A.FocalLength, B.FocalLength, Alpha);
+		Info.Aperture = FMath::Lerp(A.Aperture, B.Aperture, Alpha);
+		Info.SensorWidth = FMath::Lerp(A.SensorWidth, B.SensorWidth, Alpha);
+		Info.SensorHeight = FMath::Lerp(A.SensorHeight, B.SensorHeight, Alpha);
+		Info.SensorHorizontalOffset = FMath::Lerp(A.SensorHorizontalOffset, B.SensorHorizontalOffset, Alpha);
+		Info.SensorVerticalOffset = FMath::Lerp(A.SensorVerticalOffset, B.SensorVerticalOffset, Alpha);
+		Out.Add(FFrameNumber(Frame), Info);
+	}
 }
 
 TMap<FString, TMap<int32, float>> UTheatreStatics::BuildCameraIntrinsicTracks(
@@ -1286,6 +1350,69 @@ bool UTheatreStatics::ExitShot(const FString& StagePath, const FString& ShotName
 		*OutError = ResultOrError;
 	}
 	return bOk;
+}
+
+void UTheatreStatics::ShowUserNotice(const FString& Message, float DurationSeconds)
+{
+	UE_LOG(LogTemp, Warning, TEXT("[notice] %s"), *Message);
+	// A toast mounted into a shell that is tearing down has nothing to draw on; the log line is the record.
+	if (IsEngineExitRequested() || !FSlateApplication::IsInitialized())
+	{
+		return;
+	}
+	STheatreToast::Show(FText::FromString(Message), FMath::Max(DurationSeconds, 1.f));
+}
+
+FString UTheatreStatics::GetShotLayBaseName(const FString& LayerIdentifierOrPath)
+{
+	// '*_lay_v<digits>.usda', never '*_lay_v<digits>_edits.usda' (stagelib._shot_root_guard.LAY_SUBLAYER_PATTERN).
+	// Matched on the file name only, so a relative sublayer entry and an absolute identifier give the same answer.
+	const FString Name = FPaths::GetCleanFilename(LayerIdentifierOrPath);
+	if (!Name.EndsWith(TEXT(".usda")))
+	{
+		return FString();
+	}
+	const FString Stem = Name.LeftChop(5);
+	int32 Index = Stem.Len();
+	while (Index > 0 && FChar::IsDigit(Stem[Index - 1]))
+	{
+		--Index;
+	}
+	if (Index == Stem.Len() || !Stem.Left(Index).EndsWith(TEXT("_lay_v")))
+	{
+		return FString();
+	}
+	return Stem.Left(Index - 6);
+}
+
+bool UTheatreStatics::IsSceneRootInShotForm(const UE::FSdfLayer& Layer, TArray<FString>* OutLayEntries)
+{
+	if (!Layer)
+	{
+		return false;
+	}
+
+	// {seq}_scene.usda, {seq} = the containing directory's name (stagelib._shot_root_guard.is_scene_root).
+	const FString RealPath = Layer.GetRealPath().Replace(TEXT("\\"), TEXT("/"));
+	const FString SeqName = FPaths::GetCleanFilename(FPaths::GetPath(RealPath));
+	if (SeqName.IsEmpty() || !FPaths::GetCleanFilename(RealPath).Equals(SeqName + TEXT("_scene.usda"), ESearchCase::IgnoreCase))
+	{
+		return false;
+	}
+
+	bool bFound = false;
+	for (const FString& Entry : Layer.GetSubLayerPaths())
+	{
+		if (!GetShotLayBaseName(Entry).IsEmpty())
+		{
+			bFound = true;
+			if (OutLayEntries)
+			{
+				OutLayEntries->Add(Entry);
+			}
+		}
+	}
+	return bFound;
 }
 
 FString UTheatreStatics::UpdateMasterClips(const UTheatreScene* Scene)

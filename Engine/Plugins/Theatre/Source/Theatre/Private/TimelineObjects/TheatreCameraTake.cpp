@@ -16,6 +16,7 @@
 #include "USDStageModule.h"
 #include "Systems/TheatreTimeline.h"
 #include "TimelineObjects/TheatreShots.h"
+#include "TimelineObjects/TheatreVCamTake.h"
 #include "Widgets/SViewportStatusMessage.h"
 #include "Modules/ModuleManager.h"
 #include "TheatreStatics.h"
@@ -43,6 +44,7 @@ public:
 	 *  resync (see that function's own comment) while still letting SetTime() run during
 	 *  recording, instead of skipping it -- and freezing every other USD-driven actor -- entirely. */
 	AActor* GetCameraActor() const { return CameraActor; }
+	UTheatreCameraTake* GetTake() const { return Take.Get(); }
 
 	void FinishWorking(bool bWasAccepted);
 
@@ -50,15 +52,12 @@ protected:
 
 	/** One per-render-frame camera sample, stamped with the exact (fractional) timeline time code
 	 *  the stage was posed at when that frame was shown. */
-	struct FCameraSample
-	{
-		double TimeCode = 0.0;
-		FVector Location = FVector::ZeroVector;
-		FQuat Rotation = FQuat::Identity;
-		float FocusDistance = 0.f;
-	};
-	TArray<FCameraSample> Samples;
+	TArray<FTheatreTimedPose> Samples; // shared with the VCam worker (UTheatreStatics::ResampleTimedPoses)
+	/** Set once the shot's end frame has been sampled: the take finishes itself (SampleCamera). */
+	bool bEndQueued = false;
 	FDelegateHandle EndFrameHandle;
+	/** A first sample later than this many frames past the shot start is a stale time code (SampleCamera). */
+	static constexpr double FirstSampleWindowFrames = 2.0;
 
 	/** Resamples Samples onto whole timeline frames into RecordedData -- called once, in the destructor. */
 	void ResampleOntoFrames();
@@ -72,7 +71,8 @@ protected:
 	// destructor will use freed memory. Accepted as an extreme outlier for now; the fix is to
 	// hold them via TStrongObjectPtr. See project memory: theatre-camera-take-gc-pointer.
 	AActor* CameraActor = nullptr;
-	UTheatreCameraTake* Take = nullptr;
+	/** Weak: the take can be deleted mid-recording (OnRemovedFromShot also cancels the recording). */
+	TWeakObjectPtr<UTheatreCameraTake> Take;
 
 	/** Stable id of the section being recorded; re-resolved on demand (no cached FStructView). */
 	FGuid SectionId;
@@ -92,6 +92,8 @@ namespace CamTakeCountdown
 	FTSTicker::FDelegateHandle CountdownHandle;
 	float CountdownRemaining = -1.f;
 	int32 CountdownLastInt   = -1;
+	/** The take the running countdown will record into. */
+	TWeakObjectPtr<UTheatreCameraTake> Take;
 }
 
 namespace CamTakeRecording
@@ -146,16 +148,16 @@ FCameraCaptureWorker::FCameraCaptureWorker(UTheatreCameraTake* InTake, const FGu
 	// worker never goes live. (The old in-ctor CameraCaptureWorker.Reset() was a no-op here:
 	// the global isn't assigned this instance until MakeShared returns, so it couldn't cancel
 	// the worker being constructed.)
-	CameraActor = CamTakeRecording::ResolveCameraActor(Take);
+	CameraActor = CamTakeRecording::ResolveCameraActor(InTake);
 	if (!CameraActor)
 	{
 		return;
 	}
 
-	const int32 SectionIdx = Take->GetSectionIndexById(SectionId);
-	if (SectionIdx != INDEX_NONE && Take->GetParentShot())
+	const int32 SectionIdx = InTake->GetSectionIndexById(SectionId);
+	if (SectionIdx != INDEX_NONE && InTake->GetParentShot())
 	{
-		Take->GetSectionMutable(SectionIdx).Get<FTheatreCameraSection>().StartFrame = Take->GetParentShot()->ShotStartFrame;
+		InTake->GetSectionMutable(SectionIdx).Get<FTheatreCameraSection>().StartFrame = InTake->GetParentShot()->ShotStartFrame;
 	}
 
 	SViewportStatusMessage::CreateStatusMessageWidget(this, FText::FromString("Recording"));
@@ -165,7 +167,11 @@ FCameraCaptureWorker::FCameraCaptureWorker(UTheatreCameraTake* InTake, const FGu
 	// Normally already a no-op: AddSection rewound (camera-preserving) at arm time, before the
 	// countdown. Still needed if the operator moved the playhead during the countdown -- and
 	// camera-preserving here too, for the same reason.
-	UTheatreTimeline* TSS = GEditor->GetEditorSubsystem<UTheatreTimeline>();
+	UTheatreTimeline* TSS = GEditor ? GEditor->GetEditorSubsystem<UTheatreTimeline>() : nullptr;
+	if (!TSS)
+	{
+		return; // stays invalid; StartRecording rolls the section back
+	}
 	CamTakeRecording::RewindPreservingCamera(TSS, CameraActor);
 	TSS->Play();
 
@@ -194,12 +200,13 @@ FCameraCaptureWorker::~FCameraCaptureWorker()
 	if (TSS)
 		TSS->Stop();
 
-	if (!TSS || !Take || !Take->GetParentShot())
+	UTheatreCameraTake* const TakeObj = Take.Get();
+	if (!TSS || !TakeObj || !TakeObj->GetParentShot())
 		return;
 
 	// Re-resolve the section by its stable id every time — never cache a raw FStructView,
 	// since Add/RemoveSection can reallocate the Sections array and invalidate it.
-	const int32 SectionIdx = Take->GetSectionIndexById(SectionId);
+	const int32 SectionIdx = TakeObj->GetSectionIndexById(SectionId);
 	if (SectionIdx == INDEX_NONE)
 		return; // section was removed out from under us
 
@@ -213,12 +220,12 @@ FCameraCaptureWorker::~FCameraCaptureWorker()
 	// drop the half-created section rather than persisting an empty/partial take.
 	if (Keys.Num() == 0 || !WorkCompleted)
 	{
-		Take->RemoveSection(SectionIdx);
-		Take->GetParentShot()->SaveShot();
+		TakeObj->RemoveSection(SectionIdx);
+		TakeObj->GetParentShot()->SaveShot();
 		return;
 	}
 
-	FTheatreCameraSection& CameraSection = Take->GetSectionMutable(SectionIdx).Get<FTheatreCameraSection>();
+	FTheatreCameraSection& CameraSection = TakeObj->GetSectionMutable(SectionIdx).Get<FTheatreCameraSection>();
 	CameraSection.Transforms = RecordedData;
 
 	// Persist the recorded motion to USD as an activatable take (parity with UTheatreVCamTake).
@@ -234,21 +241,21 @@ FCameraCaptureWorker::~FCameraCaptureWorker()
 	}
 
 	FString TakePath;
-	if (AUsdStageActor* StageActor = Take->GetParentShot()->GetUsdStageActor())
+	if (AUsdStageActor* StageActor = TakeObj->GetParentShot()->GetUsdStageActor())
 	{
 		UE::FUsdStage Stage = StageActor->GetUsdStage();
 		if (Stage)
 		{
-			const FString LayoutLayerPath = Take->GetParentShot()->GetShotLayoutLayerPath();
+			const FString LayoutLayerPath = TakeObj->GetParentShot()->GetShotLayoutLayerPath();
 			TakePath = UTheatreStatics::SaveAnimationForPrim(
-				Stage.GetRootLayer().GetRealPath(), LayoutLayerPath, Take->GetParentPrimPath(),
+				Stage.GetRootLayer().GetRealPath(), LayoutLayerPath, TakeObj->GetParentPrimPath(),
 				LocationKeys, RotationKeys, FocusKeys, FString("controller"),
 				UTheatreStatics::BuildCameraIntrinsicTracks(RecordedData, Keys));
 		}
 	}
 
 	// Span, file path, activation, save, broadcast -- shared with adopted (agent-authored) takes.
-	Take->CommitSection(SectionId, Keys[0], Keys.Last(), TakePath);
+	TakeObj->CommitSection(SectionId, Keys[0], Keys.Last(), TakePath);
 }
 
 void FCameraCaptureWorker::FinishWorking(bool bWasAccepted)
@@ -292,68 +299,52 @@ void FCameraCaptureWorker::SampleCamera()
 	{
 		return;
 	}
+	// Only times inside the shot, and the FIRST sample must be at the shot's start. The stage time can
+	// still be stale on the first frame(s) after Play (e.g. the playhead was already on the start frame,
+	// so the rewind skipped re-evaluating, and LastEvaluatedTimeCode still holds another shot's time):
+	// accepting that as the first key used to collapse the take to one frame (stale time past the start
+	// -- every real sample after it was then rejected as "not advancing") or prepend hundreds of
+	// interpolated junk frames (stale time before the start).
+	const double ShotStart = TSS->GetStartFrame().Value;
+	const double ShotEnd = TSS->GetEndFrame().Value;
+	if (TimeCode < ShotStart - 0.5 || TimeCode > ShotEnd + 0.5)
+	{
+		return;
+	}
+	if (Samples.Num() == 0 && TimeCode > ShotStart + FirstSampleWindowFrames)
+	{
+		return; // stale -- wait for the playhead to report the real start
+	}
 
-	FCameraSample& Sample = Samples.AddDefaulted_GetRef();
+	FTheatreTimedPose& Sample = Samples.AddDefaulted_GetRef();
 	Sample.TimeCode = TimeCode;
 	const UCineCameraComponent* Cine = CameraActor->FindComponentByClass<UCineCameraComponent>();
+	// Location / rotation from the cine COMPONENT (so camera shake applied to the component is recorded), the operator's manual focus,
+	// AND the lens intrinsics -- focal length was never recorded here, so console zooms / Zolly were lost.
+	UTheatreStatics::CaptureTimedPose(Sample, CameraActor->GetRootComponent(), Cine);
 
-	// Per explicit user report ("camera shake movement is not recorded while recording"):
-	// FCameraLiveOperationContext::ApplyCameraShake SETS the CineCameraComponent's own RELATIVE
-	// transform, never the actor's -- GetActorLocation()/GetActorRotation() reads only the ROOT,
-	// so shake was silently dropped from every take ever recorded regardless of whether it was on.
-	// GetComponentLocation()/GetComponentQuat() compose the actor's root transform WITH the
-	// component's relative offset (parent * child) -- identical to the root's own transform
-	// whenever that offset is zero/identity (shake off, or no CineCameraComponent found).
-	Sample.Location = Cine ? Cine->GetComponentLocation() : CameraActor->GetActorLocation();
-	Sample.Rotation = Cine ? Cine->GetComponentQuat() : CameraActor->GetActorQuat();
-	if (Cine)
+	// The shot's last frame is in: finish the take by itself (accepted), as VCam does -- it used to sit
+	// "recording" on a paused timeline until stopped by hand. Deferred: never inside OnEndFrame.
+	if (!bEndQueued && TimeCode >= ShotEnd - UE_KINDA_SMALL_NUMBER)
 	{
-		// NOT CurrentFocusDistance -- that field is documented "Read-only. Control this value via
-		// FocusSettings" and is only ever computed inside UpdateCameraLens(), which only runs when
-		// something calls GetCameraView() on this component. The console's pilot mechanism never
-		// does (it only sets location/rotation/FOV directly -- the same gap that required the DOF
-		// PostProcessVolume workaround elsewhere in this plugin), so CurrentFocusDistance sits
-		// stale at 0 for the camera's ENTIRE time under console control, regardless of what the
-		// operator actually dials. Every take ever recorded through this path was baking
-		// FocusDistance=0 into every frame -- a persistent, time-sampled, strongly-composed
-		// focusDistance=0 USD opinion that then fights any later attempt to set a real value,
-		// exactly matching the "something keeps resetting focus distance to 0" reports. Record the
-		// value the operator is actually editing instead.
-		Sample.FocusDistance = Cine->FocusSettings.ManualFocusDistance;
+		bEndQueued = true;
+		FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([](float)
+		{
+			if (UTheatreCameraTake::bIsRecording())
+			{
+				UE_LOG(LogTemp, Log, TEXT("Controller take: shot reached its end - finishing the take."));
+				UTheatreCameraTake::StopRecording(true);
+				STheatreToast::Show(FText::FromString(TEXT("Shot ended - take saved.")));
+			}
+			return false;
+		}));
 	}
 }
 
 void FCameraCaptureWorker::ResampleOntoFrames()
 {
-	RecordedData.Reset();
-	if (Samples.Num() == 0)
-	{
-		return;
-	}
-
-	// Every whole frame the samples span. A frame just outside the span (e.g. the start frame when
-	// the first sample landed a hair after it) clamps to the nearest sample rather than extrapolating.
-	const int32 FirstFrame = FMath::RoundToInt32(Samples[0].TimeCode);
-	const int32 LastFrame = FMath::Max(FirstFrame, FMath::FloorToInt32(Samples.Last().TimeCode + UE_KINDA_SMALL_NUMBER));
-
-	int32 Index = 0;
-	for (int32 Frame = FirstFrame; Frame <= LastFrame; ++Frame)
-	{
-		while (Index + 1 < Samples.Num() && Samples[Index + 1].TimeCode <= Frame)
-		{
-			++Index;
-		}
-		const FCameraSample& A = Samples[Index];
-		const FCameraSample& B = Samples[FMath::Min(Index + 1, Samples.Num() - 1)];
-		const double Span = B.TimeCode - A.TimeCode;
-		const float Alpha = Span > UE_KINDA_SMALL_NUMBER ? (float)FMath::Clamp((Frame - A.TimeCode) / Span, 0.0, 1.0) : 0.f;
-
-		FTransformInfo Info;
-		Info.Location = FMath::Lerp(A.Location, B.Location, Alpha);
-		Info.Rotation = FQuat::Slerp(A.Rotation, B.Rotation, Alpha).GetNormalized().Rotator();
-		Info.FocusDistance = FMath::Lerp(A.FocusDistance, B.FocusDistance, Alpha);
-		RecordedData.Add(FFrameNumber(Frame), Info);
-	}
+	const UTheatreTimeline* TSS = GEditor ? GEditor->GetEditorSubsystem<UTheatreTimeline>() : nullptr;
+	UTheatreStatics::ResampleTimedPoses(Samples, RecordedData, TSS ? TSS->GetStartFrame().Value : INDEX_NONE);
 }
 
 UTheatreCameraTake::UTheatreCameraTake()
@@ -370,6 +361,13 @@ int32 UTheatreCameraTake::AddSection()
 {
 	if (!GetParentShot() || CamTakeCountdown::CountdownHandle.IsValid())
 		return -1;
+	// The take row's "+" while a recording runs used to replace the live capture worker -- its destructor
+	// then deleted the running take's section and stopped the timeline under the new one. Refuse instead.
+	if (bIsRecording() || UTheatreVCamTake::IsRecording() || UTheatreVCamTake::IsCountingDown())
+	{
+		STheatreToast::Show(FText::FromString(TEXT("A recording is in progress - stop it first.")));
+		return -1;
+	}
 
 	// Per explicit user request (start-of-take jump): rewind NOW, at arm time, rather than only when
 	// the countdown ends (FCameraCaptureWorker's ctor). The character jumps to its start pose here,
@@ -385,6 +383,7 @@ int32 UTheatreCameraTake::AddSection()
 	STheatreToast::Show(FText::FromString(TEXT("Recording in 5")), 6.5f, 16);
 
 	TWeakObjectPtr<UTheatreCameraTake> WeakThis(this);
+	CamTakeCountdown::Take = this;
 	CamTakeCountdown::CountdownHandle = FTSTicker::GetCoreTicker().AddTicker(
 		FTickerDelegate::CreateLambda([WeakThis](float DeltaTime) -> bool
 		{
@@ -425,7 +424,9 @@ int32 UTheatreCameraTake::StartRecording()
 	const FGuid SectionId = Section.GetMutablePtr()->SectionId;
 
 	SetCurrentSectionId(Index);
-	GetParentShot()->SaveShot();
+	// NOT saved here: the section only reaches disk when the recording commits (CommitSection). Saving
+	// the empty section up front left it on disk after a crash/exit mid-recording -- with the scene
+	// offset as its start frame -- and the take then counted as "already recorded".
 
 	// Start the capture worker. If it can't find a camera for the prim it stays invalid;
 	// roll the section back so a dead worker never goes live.
@@ -434,7 +435,6 @@ int32 UTheatreCameraTake::StartRecording()
 	{
 		RemoveSection(Index);
 		SetCurrentSectionId(INDEX_NONE);
-		GetParentShot()->SaveShot();
 		return -1;
 	}
 
@@ -461,6 +461,25 @@ bool UTheatreCameraTake::CommitSection(const FGuid& SectionId, FFrameNumber Star
 
 	if (!InTakeFilePath.IsEmpty())
 	{
+		// OVERWRITE (by request): the new recording replaces whatever this take held before. Only here,
+		// once the new USD file exists -- a cancelled or failed recording never reaches this point, so
+		// the old recording survives it. Deactivate the old file (otherwise it stays sublayered in the
+		// shot's lay layer for good and comes back when the take is switched or deleted -- only the
+		// newest file was ever removed) and drop the old sections (overlapping bars on the timeline).
+		const FString PreviousPath = GetTakeFilePath();
+		if (!PreviousPath.IsEmpty() && PreviousPath != InTakeFilePath)
+		{
+			UTheatreStatics::DeactivateTake(Shot->GetShotLayoutLayerPath(), PreviousPath);
+		}
+		for (int32 i = Sections.Num() - 1; i >= 0; --i)
+		{
+			if (Sections[i].Get().SectionId != SectionId)
+			{
+				Sections.RemoveAt(i);
+			}
+		}
+		SetCurrentSectionId(GetSectionIndexById(SectionId));
+
 		SetTakeFilePath(InTakeFilePath);
 
 		// BUG FIX: UTheatreShots::AddTakeForPrim activates a brand-new take the instant it's
@@ -615,6 +634,21 @@ void UTheatreCameraTake::RemoveAnimationPayload()
 
 	if (UTheatreShots* Shot = GetParentShot())
 		UTheatreStatics::DeactivateTake(Shot->GetShotLayoutLayerPath(), GetTakeFilePath());
+}
+
+void UTheatreCameraTake::OnRemovedFromShot()
+{
+	// Deleted while counting down or recording: cancel -- the countdown would otherwise record into a
+	// removed take, and the capture worker would commit into it. Discarded, nothing saved.
+	if (CamTakeCountdown::CountdownHandle.IsValid() && CamTakeCountdown::Take.Get() == this)
+	{
+		CancelCountdown();
+	}
+	if (CameraCaptureWorker.IsValid() && CameraCaptureWorker->GetTake() == this)
+	{
+		StopRecording(false);
+	}
+	Super::OnRemovedFromShot();
 }
 
 void UTheatreCameraTake::SetTakeActiveState(bool bNewActive)

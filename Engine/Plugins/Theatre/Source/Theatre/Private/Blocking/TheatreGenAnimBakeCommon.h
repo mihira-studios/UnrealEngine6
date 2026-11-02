@@ -37,6 +37,7 @@ class AUsdStageActor;
 class ATheatreCharacterProxy;
 class FProperty;
 class UPrimitiveComponent;
+class USkeletalMesh;
 class USkeletalMeshComponent;
 class UTheatreNavDriverComponent;
 class UWorld;
@@ -91,6 +92,24 @@ namespace TheatreGenAnimBakeCommon
 
 	/** One recorded proxy pose: mesh world transform + component-space + bone-space transforms (source ref-skeleton order). Non-const: USkeletalMeshComponent::GetBoneSpaceTransforms is. */
 	TheatreGenAnim::FSourceFrame CaptureSourceFrame(USkeletalMeshComponent& Skel);
+
+	/**
+	 * P3 (doc 77): the asset a spawned proxy of ProxyClass will CAPTURE from (== its GetVisibleMesh()'s asset), resolved
+	 * WITHOUT spawning, for the calibration source. Dual class: the 'VisibleManny' SCS template's asset (never the CDO's
+	 * components - a Blueprint CDO does not own SCS components). Single class: settings SimulationSkeletalMesh, else the
+	 * CDO SkelComp asset (the pre-P3 order, unchanged). Mesh is null when nothing resolves; the caller refuses.
+	 * The callers' RecordedMesh == Calibration.SourceMesh check is the backstop if the live instance disagrees.
+	 */
+	struct FCaptureSource
+	{
+		const USkeletalMesh* Mesh = nullptr;
+		bool bDualRig = false;
+		FString Origin;
+	};
+	FCaptureSource ResolveCaptureSource(UClass* ProxyClass);
+
+	/** "capture mesh: <component> <asset path> (dual|single)" for the live proxy. */
+	FString DescribeCaptureMesh(const ATheatreCharacterProxy& Actor);
 
 	/** Strict off-dt accounting. The simulation already advanced with an off delta, so a frame can be COUNTED, never discarded. */
 	struct FOffDtCounter

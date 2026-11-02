@@ -31,6 +31,8 @@
 //   5. FULL-GEOMETRY-RENDER      — the memo-HIT mesh's vertex/triangle count == a stock parse's count (>0).
 //   6. NON-THEATRE BYTE-IDENTICAL — a first (miss) drop's mesh == stock output.
 //   7. FAIL-SAFE MISS            — geometry on an ANONYMOUS (unstable) layer => every notice re-parses.
+//   8. COLLAPSED-SUBTREE KEY     — two blockout drafts built from the same kit part at different sizes
+//                                  each parse (no cross-hit); the same draft placed again HITS.
 
 #include "TheatreGeomMeshTranslator.h"
 
@@ -38,6 +40,7 @@
 
 #include "TheatreGeomMeshMemoStore.h"
 #include "TheatreGeomSourceEpochTracker.h"
+#include "TheatreGeomXformableTranslator.h"
 
 #include "USDGeomMeshTranslator.h"
 
@@ -193,9 +196,10 @@ namespace TheatreGeomMeshTranslatorFunctionalTestsImpl
 		return BuildAssetCache(Out);
 	}
 
-	// One notice: a FRESH info/link cache + context against the persistent AssetCache. bTheatre selects
-	// the override vs the stock base. Returns the UStaticMesh linked to InPrimPath.
-	UStaticMesh* RunOnce(FHarness& H, bool bTheatre, const TCHAR* InPrimPath)
+	// One notice: a FRESH info/link cache + context against the persistent AssetCache, translated by
+	// TTranslator. Returns the UStaticMesh linked to InPrimPath.
+	template <typename TTranslator>
+	UStaticMesh* RunTranslatorOnce(FHarness& H, const TCHAR* InPrimPath)
 	{
 		const float Time = 0.0f;
 		const EUsdPurpose Purposes = EUsdPurpose::Proxy | EUsdPurpose::Render | EUsdPurpose::Guide;
@@ -217,19 +221,20 @@ namespace TheatreGeomMeshTranslatorFunctionalTestsImpl
 		Ctx->UsdInfoCache->RebuildCacheForSubtrees({UE::FSdfPath::AbsoluteRootPath()}, *Ctx);
 
 		UE::FUsdPrim Prim = H.Stage.GetPrimAtPath(UE::FSdfPath(InPrimPath));
-		if (bTheatre)
 		{
-			FTheatreGeomMeshTranslator Translator(Ctx, UE::FUsdTyped(Prim));
-			Translator.CreateAssets();
-		}
-		else
-		{
-			FUsdGeomMeshTranslator Translator(Ctx, UE::FUsdTyped(Prim));
+			TTranslator Translator(Ctx, UE::FUsdTyped(Prim));
 			Translator.CreateAssets();
 		}
 		Ctx->CompleteTasks();
 
 		return Ctx->PrimLinkCache->GetSingleAssetForPrim<UStaticMesh>(UE::FSdfPath(InPrimPath));
+	}
+
+	// bTheatre selects the mesh-level override vs the stock base.
+	UStaticMesh* RunOnce(FHarness& H, bool bTheatre, const TCHAR* InPrimPath)
+	{
+		return bTheatre ? RunTranslatorOnce<FTheatreGeomMeshTranslator>(H, InPrimPath)
+						: RunTranslatorOnce<FUsdGeomMeshTranslator>(H, InPrimPath);
 	}
 
 	void GeometryCounts(const UStaticMesh* Mesh, uint32& OutVerts, uint32& OutTris)
@@ -652,6 +657,86 @@ bool FTheatreMeshXlatFailSafeTransientLayerTest::RunTest(const FString&)
 	TestEqual(TEXT("Every notice re-parses on an unstable source (no collapse, fail-safe)"),
 		FTheatreGeomMeshMemoStore::GetParseCounter(), NumNotices);
 	TestEqual(TEXT("Nothing recorded for an unresolvable source"), FTheatreGeomMeshMemoStore::Get().Num(), 0);
+
+	H.Teardown();
+	ResetState();
+	return true;
+}
+
+// --- 8. COLLAPSED-SUBTREE KEY (2026-10-08 canal-block regression) -------------------------------
+// Two component roots reference DIFFERENT drafts that use the same kit mesh at different scales; a third
+// root references the first draft again. The old source-only subtree key gave all three one key, so the
+// second root drew the first root's mesh. Now: A parses, B parses (different content), C HITS A's entry.
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FTheatreMeshXlatCollapsedSubtreeKeyTest,
+	"Theatre.MeshTranslator.Functional.CollapsedSubtreeKey",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter
+)
+bool FTheatreMeshXlatCollapsedSubtreeKeyTest::RunTest(const FString&)
+{
+	using namespace TheatreGeomMeshTranslatorFunctionalTestsImpl;
+	ResetState();
+
+	const FString Dir = FPaths::GetPath(UniqueUsdaPath(TEXT("subtree"))) / FGuid::NewGuid().ToString(EGuidFormats::Digits);
+	IFileManager::Get().MakeDirectory(*Dir, /*Tree*/ true);
+
+	const FString Header = TEXT("#usda 1.0\n(\n    metersPerUnit = 0.01\n    upAxis = \"Z\"\n)\n\n");
+	const auto DraftBody = [](const TCHAR* Scale)
+	{
+		return FString::Printf(
+			TEXT("def Xform \"draft\"\n{\n    def Mesh \"p1\" (prepend references = @kit.usda@</kit/cube>)\n    {\n")
+			TEXT("        double3 xformOp:scale = %s\n        uniform token[] xformOpOrder = [\"xformOp:scale\"]\n    }\n}\n"),
+			Scale);
+	};
+	const auto RootDef = [](const TCHAR* RootName, const TCHAR* DraftFile)
+	{
+		return FString::Printf(
+			TEXT("    def Xform \"%s\" (kind = \"component\"\n        prepend references = @%s@</draft>)\n    {\n    }\n"),
+			RootName, DraftFile);
+	};
+
+	bool bWrote = FFileHelper::SaveStringToFile(Header +
+		TEXT("def Xform \"kit\"\n{\n    def Mesh \"cube\"\n    {\n")
+		TEXT("        float3[] extent = [(0, 0, 0), (100, 100, 0)]\n        int[] faceVertexCounts = [4]\n")
+		TEXT("        int[] faceVertexIndices = [0, 1, 2, 3]\n")
+		TEXT("        point3f[] points = [(0, 0, 0), (100, 0, 0), (100, 100, 0), (0, 100, 0)]\n")
+		TEXT("        uniform token subdivisionScheme = \"none\"\n    }\n}\n"), *(Dir / TEXT("kit.usda")));
+	bWrote &= FFileHelper::SaveStringToFile(Header + DraftBody(TEXT("(1, 1, 1)")), *(Dir / TEXT("draftA.usda")));
+	bWrote &= FFileHelper::SaveStringToFile(Header + DraftBody(TEXT("(2, 1, 1)")), *(Dir / TEXT("draftB.usda")));
+
+	const FString RootPath = Dir / TEXT("root.usda");
+	bWrote &= FFileHelper::SaveStringToFile(Header + TEXT("def Xform \"world\"\n{\n")
+		+ RootDef(TEXT("rootA"), TEXT("draftA.usda"))
+		+ RootDef(TEXT("rootB"), TEXT("draftB.usda"))
+		+ RootDef(TEXT("rootC"), TEXT("draftA.usda"))
+		+ TEXT("}\n"), *RootPath);
+	if (!TestTrue(TEXT("Write fixtures"), bWrote))
+	{
+		return false;
+	}
+
+	FHarness H;
+	if (!BuildHarness(RootPath, H, *this))
+	{
+		H.Teardown();
+		return false;
+	}
+
+	UStaticMesh* MeshA = RunTranslatorOnce<FTheatreGeomXformableTranslator>(H, TEXT("/world/rootA"));
+	TestNotNull(TEXT("rootA collapsed to a mesh"), MeshA);
+	TestEqual(TEXT("rootA is one parse"), FTheatreGeomMeshMemoStore::GetParseCounter(), 1);
+
+	UStaticMesh* MeshB = RunTranslatorOnce<FTheatreGeomXformableTranslator>(H, TEXT("/world/rootB"));
+	TestNotNull(TEXT("rootB collapsed to a mesh"), MeshB);
+	AddInfo(FString::Printf(TEXT("Parse counter after rootB = %d (expected 2)"), FTheatreGeomMeshMemoStore::GetParseCounter()));
+	TestEqual(TEXT("A different draft of the same kit part re-parses (no wrong-mesh hit)"), FTheatreGeomMeshMemoStore::GetParseCounter(), 2);
+	TestTrue(TEXT("rootB does not draw rootA's mesh"), MeshB != MeshA);
+
+	UStaticMesh* MeshC = RunTranslatorOnce<FTheatreGeomXformableTranslator>(H, TEXT("/world/rootC"));
+	AddInfo(FString::Printf(TEXT("Parse counter after rootC = %d (expected 2)"), FTheatreGeomMeshMemoStore::GetParseCounter()));
+	TestEqual(TEXT("The same draft placed again HITS (no parse)"), FTheatreGeomMeshMemoStore::GetParseCounter(), 2);
+	TestEqual(TEXT("rootC shares rootA's mesh"), MeshC, MeshA);
 
 	H.Teardown();
 	ResetState();

@@ -1,6 +1,7 @@
 // Copyright Mihira Visual Labs Pvt Ltd.
 
 #include "TheatreAgentBridge.h"
+#include "TheatreAgentActivity.h"
 #include "TheatreAgentSettings.h"
 #include "TheatreRenderChild.h"
 
@@ -13,6 +14,9 @@
 #include "PythonScriptTypes.h"
 
 #include "Async/Async.h"
+#include "Containers/Ticker.h"
+#include "HAL/PlatformTime.h"
+#include "CoreGlobals.h"
 #include "Dom/JsonObject.h"
 #include "IPAddress.h"
 #include "Interfaces/IPluginManager.h"
@@ -35,18 +39,46 @@ namespace
 	// that UTheatreStatics::TheatreExecutePythonCmd_Internal uses, but accepts
 	// an already-built JSON payload so the bridge can forward agent calls
 	// without rebuilding TheatreJson::Val typed args.
-	FString RunDispatch(const FString& PayloadJson)
+	// Calls theatre_dispatch_agent, not theatre_dispatch: every /exec caller is an agent, and
+	// the agent entry refuses writes to the scene camera cam_<scope> before dispatching.
+	// The last non-empty line of a Python traceback: "ProposalError: blocking_proposal: no open Blocking proposal ...".
+	FString LastTracebackLine(const FString& Trace)
 	{
+		TArray<FString> Lines;
+		Trace.ParseIntoArrayLines(Lines, /*InCullEmpty=*/true);
+		for (int32 I = Lines.Num() - 1; I >= 0; --I)
+		{
+			const FString Line = Lines[I].TrimStartAndEnd();
+			if (!Line.IsEmpty())
+			{
+				return Line;
+			}
+		}
+		return FString();
+	}
+
+	// OutError (failure only): the Python exception, so the agent gets Theatre's reason instead of an empty ok=false.
+	// 2026-10-26 (main agent): the choreoGRAPH agent opens a proposal only after get_blocking_proposal says "no open Blocking
+	// proposal"; with the text dropped here it could not tell "none open yet" from a real failure and gave up.
+	FString RunDispatch(const FString& PayloadJson, FString& OutError)
+	{
+		OutError.Reset();
 		if (!IPythonScriptPlugin::Get())
 		{
 			UE_LOG(LogTheatreAgentBridge, Error, TEXT("PythonScriptPlugin not loaded; /exec rejected."));
+			OutError = TEXT("PythonScriptPlugin is not loaded in the editor");
 			return FString();
 		}
 
 		auto Utf8 = StringCast<UTF8CHAR>(*PayloadJson);
 		const TArray<uint8> Bytes(reinterpret_cast<const uint8*>(Utf8.Get()), Utf8.Length());
 		const FString B64 = FBase64::Encode(Bytes);
-		const FString PythonCmd = FString::Printf(TEXT("theatre_dispatch('%s')"), *B64);
+		// Self-importing, so the call never depends on which names Theatre.cpp's startup import put
+		// into the console namespace (it only binds `theatre_dispatch`; the bare name raised NameError
+		// on every /exec). EvaluateStatement takes ONE expression, so `from ...; f()` is a SyntaxError:
+		// __import__ with fromlist returns the submodule. sys.modules makes it free after the first call.
+		const FString PythonCmd = FString::Printf(
+			TEXT("__import__('scripts.theatre_dispatch', fromlist=['theatre_dispatch_agent']).theatre_dispatch_agent('%s')"), *B64);
 
 		FPythonCommandEx Ex;
 		Ex.Command = PythonCmd;
@@ -55,10 +87,170 @@ namespace
 		const bool bOk = IPythonScriptPlugin::Get()->ExecPythonCommandEx(Ex);
 		if (!bOk)
 		{
-			UE_LOG(LogTheatreAgentBridge, Error, TEXT("theatre_dispatch failed: %s"), *PayloadJson);
+			// On failure CommandResult holds the Python exception trace (PythonScriptTypes.h FPythonCommandEx::CommandResult).
+			const FString Last = LastTracebackLine(Ex.CommandResult);
+			OutError = Last.IsEmpty() ? FString(TEXT("theatre_dispatch failed (no Python error text was returned)")) : Last;
+			UE_LOG(LogTheatreAgentBridge, Error, TEXT("theatre_dispatch failed: %s | %s"), *PayloadJson, *OutError);
 			return FString();
 		}
 		return Ex.CommandResult;
+	}
+
+	// Mirrors theatre_dispatch.REFUSED_PREFIX. A refused call comes back as a normal return
+	// value (an exception cannot carry text through ExecPythonCommandEx), repr-quoted like
+	// every other result, so strip one layer of quotes before matching.
+	bool TryExtractRefusal(const FString& Result, FString& OutMessage)
+	{
+		static const FString Prefix = TEXT("THEATRE_REFUSED:");
+		FString Probe = Result;
+		if (Probe.Len() > 1 && (Probe[0] == TEXT('\'') || Probe[0] == TEXT('"')))
+		{
+			Probe.RightChopInline(1);
+			if (Probe.Len() > 0 && (Probe[Probe.Len() - 1] == TEXT('\'') || Probe[Probe.Len() - 1] == TEXT('"')))
+			{
+				Probe.LeftChopInline(1);
+			}
+		}
+		if (!Probe.StartsWith(Prefix))
+		{
+			return false;
+		}
+		OutMessage = Probe.RightChop(Prefix.Len()).TrimStartAndEnd();
+		return true;
+	}
+
+	// Agent <-> GenAnim bake lock, half 2 (TheatreAgentActivity.h). Game thread only: called inside the /exec
+	// AsyncTask hop, right before dispatch, so it is ordered against UTheatreGenAnimBaker::StartBake (also game
+	// thread) - a call either runs entirely before the bake starts or is refused. Checking on the HTTP thread
+	// instead would race: a bake could start between the check and the hop.
+	//
+	// Refuses EVERY call, queries included: the bake drives the editor on fake time and moves a proxy through
+	// the stage, so a read is as wrong as a write.
+	//
+	// Who this protects:
+	//  - The in-editor chat (STheatreAgentChat / STheatreViewportAgentChat): its turn already blocks a bake from
+	//    starting (half 1), so normally no turn is open during a bake; this catches a prompt sent DURING a bake.
+	//  - The external MCP path (theatre-http MCP server on 8090 -> this bridge on 7878, see CLAUDE.md "Agent
+	//    Stack"). It has no turn concept and never registers one, so half 1 cannot see it: a bake can start
+	//    between two MCP calls, and the next call lands here and is refused. Accepted by design - the
+	//    MCP client gets an ok=false answer it can relay, the stage is never touched mid-bake.
+	//
+	// Logged once per bake (calls can be frequent), every rejection at Verbose.
+	bool TryRefuseDuringBake(const FString& Cmd, FString& OutMessage)
+	{
+		check(IsInGameThread());
+		FString TakePath;
+		uint32 BakeSerial = 0;
+		if (!TheatreAgentActivity::IsGenAnimBakeRunning(&TakePath, &BakeSerial))
+		{
+			return false;
+		}
+
+		OutMessage = TEXT("Theatre is baking a character take; stage edits and queries are paused until it finishes.");
+
+		static uint32 LastLoggedBakeSerial = 0;
+		if (BakeSerial != LastLoggedBakeSerial)
+		{
+			LastLoggedBakeSerial = BakeSerial;
+			UE_LOG(LogTheatreAgentBridge, Warning,
+				TEXT("[Theatre] GenAnim bake of %s running: refusing every /exec call until it finishes (first: %s)."),
+				*TakePath, *Cmd);
+		}
+		UE_LOG(LogTheatreAgentBridge, Verbose, TEXT("[Theatre] %s refused: GenAnim bake running."), *Cmd);
+		return true;
+	}
+
+	// ---- Open-transaction gate (2026-10-12, lead "yes"; doc 80b section 8 item 1) ----------------------------------
+	// An agent write that lands while an editor transaction is open (a viewport drag, any ScopedTransaction) is recorded
+	// INTO that transaction: Ctrl+Z then replays the agent's USD write into the edits layer and the take reads SHADOWED
+	// (doc 55 F-1/F-2). GenAnim's own edits already wait for the same gate (TheatreGenAnimEdit.cpp IsGateOpen / RunOrDefer).
+	// /exec now does too: a call arriving with GUndo set or GIsTransacting waits in a FIFO, drained from the core ticker
+	// once the transaction closes; FIFO, so a later call never overtakes an earlier one still waiting. Reads wait as well
+	// (one rule, and a read during a drag would observe a half-applied edit). A call still waiting after
+	// GExecTransactionWaitSeconds is answered with a refusal, never dropped.
+	constexpr double GExecTransactionWaitSeconds = 60.0;
+
+	struct FDeferredExec
+	{
+		FString Cmd;
+		TFunction<void()> Run;
+		TFunction<void(const FString&)> Refuse;
+		double EnqueuedAt = 0.0;
+	};
+
+	TArray<FDeferredExec>& GetDeferredExecs()
+	{
+		static TArray<FDeferredExec> Queue;
+		return Queue;
+	}
+
+	FTSTicker::FDelegateHandle& GetDeferredExecTicker()
+	{
+		static FTSTicker::FDelegateHandle Handle;
+		return Handle;
+	}
+
+	bool IsTransactionGateOpen()
+	{
+		return GUndo == nullptr && !GIsTransacting;
+	}
+
+	bool DrainDeferredExecs(float /*DeltaTime*/)
+	{
+		TArray<FDeferredExec>& Queue = GetDeferredExecs();
+		while (Queue.Num() > 0 && IsTransactionGateOpen())
+		{
+			FDeferredExec Item = MoveTemp(Queue[0]);
+			Queue.RemoveAt(0);
+			Item.Run(); // may enqueue nothing (gate open) - runs inline
+		}
+		const double Now = FPlatformTime::Seconds();
+		while (Queue.Num() > 0 && Now - Queue[0].EnqueuedAt > GExecTransactionWaitSeconds)
+		{
+			FDeferredExec Item = MoveTemp(Queue[0]);
+			Queue.RemoveAt(0);
+			UE_LOG(LogTheatreAgentBridge, Warning, TEXT("[Theatre] %s refused: an editor transaction stayed open for %.0fs."), *Item.Cmd, GExecTransactionWaitSeconds);
+			Item.Refuse(FString::Printf(TEXT("the editor has had an edit in progress (an open transaction, e.g. a viewport drag) for %.0fs; retry when it is finished."), GExecTransactionWaitSeconds));
+		}
+		if (Queue.Num() == 0)
+		{
+			GetDeferredExecTicker().Reset();
+			return false;
+		}
+		return true;
+	}
+
+	/** Game thread. Runs Run() now if no transaction is open and nothing is queued ahead of it, else queues it. */
+	void RunOutsideTransaction(const FString& Cmd, TFunction<void()> Run, TFunction<void(const FString&)> Refuse)
+	{
+		check(IsInGameThread());
+		TArray<FDeferredExec>& Queue = GetDeferredExecs();
+		if (Queue.Num() == 0 && IsTransactionGateOpen())
+		{
+			Run();
+			return;
+		}
+		UE_LOG(LogTheatreAgentBridge, Log, TEXT("[Theatre] %s deferred: an editor transaction is open (%d call(s) already waiting)."), *Cmd, Queue.Num());
+		Queue.Add(FDeferredExec{ Cmd, MoveTemp(Run), MoveTemp(Refuse), FPlatformTime::Seconds() });
+		if (!GetDeferredExecTicker().IsValid())
+		{
+			GetDeferredExecTicker() = FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateStatic(&DrainDeferredExecs));
+		}
+	}
+
+	void ClearDeferredExecs()
+	{
+		if (GetDeferredExecTicker().IsValid())
+		{
+			FTSTicker::GetCoreTicker().RemoveTicker(GetDeferredExecTicker());
+			GetDeferredExecTicker().Reset();
+		}
+		TArray<FDeferredExec> Pending = MoveTemp(GetDeferredExecs());
+		GetDeferredExecs().Reset();
+		for (FDeferredExec& Item : Pending)
+		{
+			Item.Refuse(TEXT("the Theatre agent bridge is shutting down."));
+		}
 	}
 
 	TUniquePtr<FHttpServerResponse> MakeJsonResponse(EHttpServerResponseCodes Code, const FString& Body)
@@ -359,35 +551,92 @@ void FTheatreAgentBridgeModule::StartHttpServer()
 			// Hop to the game thread — Python + USD stage live there.
 			AsyncTask(ENamedThreads::GameThread, [Body, Cmd, Parsed, OnComplete]()
 			{
-				// Log the call surface so the editor Output Log shows every
-				// agent-driven dispatch with its arguments. We pretty-print
-				// `kwargs` (the rich form most tools use) and fall back to
-				// the raw payload otherwise.
-				FString KwargsPretty;
-				const TSharedPtr<FJsonObject>* KwargsObj = nullptr;
-				if (Parsed->TryGetObjectField(TEXT("kwargs"), KwargsObj) && KwargsObj && KwargsObj->IsValid())
+				// Refusal for a call that waited too long behind an open editor transaction (same envelope as the bake refusal).
+				auto Refuse = [OnComplete](const FString& Message)
 				{
-					TSharedRef<TJsonWriter<TCHAR, TPrettyJsonPrintPolicy<TCHAR>>> KW =
-						TJsonWriterFactory<TCHAR, TPrettyJsonPrintPolicy<TCHAR>>::Create(&KwargsPretty);
-					FJsonSerializer::Serialize(KwargsObj->ToSharedRef(), KW);
-				}
-				UE_LOG(LogTheatreAgentBridge, Log, TEXT("[Theatre] dispatch %s\n%s"),
-					*Cmd, KwargsPretty.IsEmpty() ? *Body : *KwargsPretty);
+					TSharedRef<FJsonObject> Refused = MakeShared<FJsonObject>();
+					Refused->SetBoolField(TEXT("ok"), false);
+					Refused->SetBoolField(TEXT("refused"), true);
+					Refused->SetStringField(TEXT("error"), Message);
+					Refused->SetStringField(TEXT("result"), FString());
+					FString RefusedStr;
+					TSharedRef<TJsonWriter<>> RefusedWriter = TJsonWriterFactory<>::Create(&RefusedStr);
+					FJsonSerializer::Serialize(Refused, RefusedWriter);
+					OnComplete(MakeJsonResponse(EHttpServerResponseCodes::Ok, RefusedStr));
+				};
+				// Open-transaction gate: runs now, or after the editor transaction (e.g. a viewport drag) closes - see RunOutsideTransaction.
+				RunOutsideTransaction(Cmd, [Body, Cmd, Parsed, OnComplete]()
+				{
+					// Bake lock first, before anything is logged as a dispatch. Same envelope as the scene-camera
+					// refusal below, so the agent host handles both alike.
+					FString BakeRefusal;
+					if (TryRefuseDuringBake(Cmd, BakeRefusal))
+					{
+						TSharedRef<FJsonObject> Refused = MakeShared<FJsonObject>();
+						Refused->SetBoolField(TEXT("ok"), false);
+						Refused->SetBoolField(TEXT("refused"), true);
+						Refused->SetStringField(TEXT("error"), BakeRefusal);
+						Refused->SetStringField(TEXT("result"), FString());
+						FString RefusedStr;
+						TSharedRef<TJsonWriter<>> RefusedWriter = TJsonWriterFactory<>::Create(&RefusedStr);
+						FJsonSerializer::Serialize(Refused, RefusedWriter);
+						OnComplete(MakeJsonResponse(EHttpServerResponseCodes::Ok, RefusedStr));
+						return;
+					}
 
-				const FString Result = RunDispatch(Body);
+					// Log the call surface so the editor Output Log shows every
+					// agent-driven dispatch with its arguments. We pretty-print
+					// `kwargs` (the rich form most tools use) and fall back to
+					// the raw payload otherwise.
+					FString KwargsPretty;
+					const TSharedPtr<FJsonObject>* KwargsObj = nullptr;
+					if (Parsed->TryGetObjectField(TEXT("kwargs"), KwargsObj) && KwargsObj && KwargsObj->IsValid())
+					{
+						TSharedRef<TJsonWriter<TCHAR, TPrettyJsonPrintPolicy<TCHAR>>> KW =
+							TJsonWriterFactory<TCHAR, TPrettyJsonPrintPolicy<TCHAR>>::Create(&KwargsPretty);
+						FJsonSerializer::Serialize(KwargsObj->ToSharedRef(), KW);
+					}
+					UE_LOG(LogTheatreAgentBridge, Log, TEXT("[Theatre] dispatch %s\n%s"),
+						*Cmd, KwargsPretty.IsEmpty() ? *Body : *KwargsPretty);
 
-				UE_LOG(LogTheatreAgentBridge, Log, TEXT("[Theatre] %s -> %s"),
-					*Cmd, Result.IsEmpty() ? TEXT("<empty>") : *Result);
+					const double DispatchStart = FPlatformTime::Seconds();
+					FString DispatchError;
+					const FString Result = RunDispatch(Body, DispatchError);
 
-				TSharedRef<FJsonObject> Wrap = MakeShared<FJsonObject>();
-				Wrap->SetBoolField(TEXT("ok"), !Result.IsEmpty());
-				Wrap->SetStringField(TEXT("result"), Result);
+					UE_LOG(LogTheatreAgentBridge, Log, TEXT("[Theatre] %s -> %s"),
+						*Cmd, Result.IsEmpty() ? TEXT("<empty>") : *Result);
+					// Blocking proposal cost (doc 80b item 8): wall time of every agent dispatch, so the cost of an agent's
+					// animlib.propose_* (a full op-list replay) can be read next to the editor's own hand-edit timings.
+					UE_LOG(LogTheatreAgentBridge, Verbose, TEXT("[Theatre] %s wall %.1f ms"), *Cmd, (FPlatformTime::Seconds() - DispatchStart) * 1000.0);
 
-				FString WrapStr;
-				TSharedRef<TJsonWriter<>> Writer = TJsonWriterFactory<>::Create(&WrapStr);
-				FJsonSerializer::Serialize(Wrap, Writer);
+					TSharedRef<FJsonObject> Wrap = MakeShared<FJsonObject>();
+					FString RefusalMessage;
+					if (TryExtractRefusal(Result, RefusalMessage))
+					{
+						// Scene-camera guard (theatre_dispatch_agent): a normal ok=false answer
+						// naming the path. The bridge itself is unharmed.
+						UE_LOG(LogTheatreAgentBridge, Warning, TEXT("[Theatre] %s refused: %s"), *Cmd, *RefusalMessage);
+						Wrap->SetBoolField(TEXT("ok"), false);
+						Wrap->SetBoolField(TEXT("refused"), true);
+						Wrap->SetStringField(TEXT("error"), RefusalMessage);
+						Wrap->SetStringField(TEXT("result"), FString());
+					}
+					else
+					{
+						Wrap->SetBoolField(TEXT("ok"), !Result.IsEmpty());
+						Wrap->SetStringField(TEXT("result"), Result);
+						if (!DispatchError.IsEmpty())
+						{
+							Wrap->SetStringField(TEXT("error"), DispatchError);
+						}
+					}
 
-				OnComplete(MakeJsonResponse(EHttpServerResponseCodes::Ok, WrapStr));
+					FString WrapStr;
+					TSharedRef<TJsonWriter<>> Writer = TJsonWriterFactory<>::Create(&WrapStr);
+					FJsonSerializer::Serialize(Wrap, Writer);
+
+					OnComplete(MakeJsonResponse(EHttpServerResponseCodes::Ok, WrapStr));
+				}, MoveTemp(Refuse));
 			});
 
 			return true;
@@ -418,6 +667,8 @@ void FTheatreAgentBridgeModule::StartHttpServer()
 
 void FTheatreAgentBridgeModule::StopHttpServer()
 {
+	// Answer (refuse) any /exec still waiting behind an open transaction and drop the drain ticker before the routes go.
+	ClearDeferredExecs();
 	if (Router.IsValid())
 	{
 		if (ExecRouteHandle.IsValid())

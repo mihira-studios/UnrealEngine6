@@ -23,6 +23,7 @@
 #include "TheatreStageSettings.h"
 #include "TheatreStatics.h"
 #include "TimelineObjects/TheatreGenAnimTake.h"
+#include "TimelineObjects/TheatreRouteTake.h"
 #include "USDStageModule.h"
 #include "UsdWrappers/UsdPrim.h"
 #include "UsdWrappers/SdfPath.h"
@@ -48,8 +49,12 @@ const TArray<TObjectPtr<UTheatreTakeBase>>* UTheatreShots::FindTakesForPrim(cons
 	if (!UsdStageActor) return nullptr;
 	
 	// BUG FIX: Handling CameraTakesMap as well.
-	const UE::FUsdPrim UsdPrim = UsdStageActor->GetUsdStage().GetPrimAtPath(UE::FSdfPath(*Prim));
-	if (UsdPrim.IsA(TEXT("Camera")))
+	// An invalid prim (empty path, closed stage, prim removed) makes pxr throw from IsA - the take menu crashed on a click
+	// that landed while the shot was closing (2026-10-26). No prim = no camera takes.
+	const UE::FUsdStage Stage = UsdStageActor->GetUsdStage();
+	if (!Stage || Prim.IsEmpty()) return ActorTakesMap.Find(Prim);
+	const UE::FUsdPrim UsdPrim = Stage.GetPrimAtPath(UE::FSdfPath(*Prim));
+	if (UsdPrim && UsdPrim.IsA(TEXT("Camera")))
 	{
 		return CameraTakesMap.Find(Prim);
 	}
@@ -61,16 +66,36 @@ const TArray<TObjectPtr<UTheatreTakeBase>>* UTheatreShots::FindTakesForCamera(co
 	return CameraTakesMap.Find(CameraPrim);
 }
 
+TArray<UTheatreRouteTake*> UTheatreShots::GetRouteTakesForPrim(const FString& Prim) const
+{
+	TArray<UTheatreRouteTake*> Out;
+	for (const TPair<FGuid, TObjectPtr<UTheatreRouteTake>>& Pair : RouteTakes)
+	{
+		if (Pair.Value && Pair.Value->GetRoutePrimPath() == Prim)
+		{
+			Out.Add(Pair.Value);
+		}
+	}
+	Out.Sort([](const UTheatreRouteTake& A, const UTheatreRouteTake& B)
+	{
+		const int32 ByName = A.GetDisplayName().Compare(B.GetDisplayName());
+		return ByName != 0 ? ByName < 0 : A.GetTakePath() < B.GetTakePath();
+	});
+	return Out;
+}
+
 void UTheatreShots::PostLoad()
 {
 	Super::PostLoad();
 	GenAnimTakes.Reset();
+	RouteTakes.Reset();
 }
 
 void UTheatreShots::PostDuplicate(bool bDuplicateForPIE)
 {
 	Super::PostDuplicate(bDuplicateForPIE);
 	GenAnimTakes.Reset();
+	RouteTakes.Reset();
 }
 
 void UTheatreShots::OnShotLoad()
@@ -92,11 +117,15 @@ void UTheatreShots::OnShotLoad()
 	// GenAnimTake entries (D16(14): USD wins). Must run AFTER SetUsdStageActor above -- it needs the
 	// stage actor to bind the notice.
 	TheatreGenAnim::OnShotLoaded(this);
+
+	// doc 75 C1: the Route take projection (querylib.get_shot_direction), same lifecycle as GenAnim's above.
+	TheatreRoute::OnShotLoaded(this);
 }
 
 void UTheatreShots::OnShotUnload()
 {
 	TheatreGenAnim::OnShotUnloaded(this);
+	TheatreRoute::OnShotUnloaded(this);
 }
 
 void UTheatreShots::FixUpDegenerateCameraFocusDistances()
@@ -611,14 +640,31 @@ FString UTheatreShots::GetShotLayoutLayerPath() const
 	if (!UsdStageActor)
 		return TEXT("");
 
-	for (const UE::FSdfLayer& Layer : UsdStageActor->GetUsdStage().GetLayerStack(false))
+	const UE::FUsdStage Stage = UsdStageActor->GetUsdStage();
+	if (!Stage)
+		return TEXT("");
+
+	// THIS shot's lay, matched by name - never "the first lay in the stack". A stack can briefly hold another
+	// shot's lay (a scene root saved in Shot-mode form, 2026-10-23); taking the first one wrote takes into it.
+	// Layout layers are {seq}_{shot}_lay_v###.usda (UTheatreStatics::GetShotLayBaseName, the _edits layer never
+	// matches). {seq} is the scene root's directory name (stagelib._shot_root_guard.is_scene_root); when the root
+	// is not a scene root (a shot root) fall back to "...<_shot>" so the shot's own lay is still found.
+	const FString Shot = ShotName.ToString();
+	const FString RootPath = Stage.GetRootLayer().GetRealPath().Replace(TEXT("\\"), TEXT("/"));
+	const FString ExactBase = FPaths::GetCleanFilename(FPaths::GetPath(RootPath)) + TEXT("_") + Shot;
+	const FString SuffixBase = TEXT("_") + Shot;
+
+	FString SuffixMatch;
+	for (const UE::FSdfLayer& Layer : Stage.GetLayerStack(false))
 	{
-		const FString Id = Layer.GetIdentifier();
-		// Layout layers follow the pattern: {seq}_{shot}_lay_v###.usda
-		// They do NOT end with _edits.usda
-		if (Id.Contains(TEXT("_lay_v")) && Id.EndsWith(TEXT(".usda")) && !Id.EndsWith(TEXT("_edits.usda")))
+		const FString Base = UTheatreStatics::GetShotLayBaseName(Layer.GetIdentifier());
+		if (Base.IsEmpty())
+			continue;
+		if (Base.Equals(ExactBase, ESearchCase::IgnoreCase))
 			return Layer.GetRealPath();
+		if (SuffixMatch.IsEmpty() && Base.EndsWith(SuffixBase, ESearchCase::IgnoreCase))
+			SuffixMatch = Layer.GetRealPath();
 	}
 
-	return TEXT("");
+	return SuffixMatch;
 }

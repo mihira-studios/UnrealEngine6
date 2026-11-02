@@ -34,6 +34,7 @@
 #include "Modules/ModuleManager.h"
 #include "Settings/LevelEditorViewportSettings.h"
 #include "TheatreStatics.h"
+#include "TheatreSceneCamera.h"
 #include "HAL/PlatformTime.h"
 #include "ScopedTransaction.h"
 #include "UObject/UObjectGlobals.h"
@@ -1024,6 +1025,54 @@ void FTheatreCameraConsoleModule::ApplyConsoleFramingToVCam(AActor* VCamActor, c
 				}
 				UTheatreVCamTake::AddTapFocusExclusion(FramingContent);
 
+				// Recording timer, top-centre (by request: the operator sees the countdown and the running REC
+				// time on the phone, like Theatre's own "Recording in N" / "● REC" message, which lives in
+				// Theatre's window and never reaches the phone). Display only -- taps pass through.
+				TSharedRef<SWidget> TimerContent = SNew(SDPIScaler)
+					.DPIScale(VCamLensControlsScale)
+					.Visibility(EVisibility::HitTestInvisible)
+					[
+						SNew(SBorder)
+						.Visibility_Lambda([]()
+						{
+							return UTheatreVCamTake::IsCountingDown() || UTheatreVCamTake::IsRecording() ? EVisibility::HitTestInvisible : EVisibility::Collapsed;
+						})
+						.BorderImage(FTheatreAppStyle::Get().GetBrush("Theatre.Overlay.Panel.Background"))
+						.Padding(FMargin(14.f, 6.f))
+						[
+							SNew(STextBlock)
+							.Font(FTheatreAppStyle::Get().GetFontStyle("Theatre.Font.Heading"))
+							.ColorAndOpacity_Lambda([]()
+							{
+								return UTheatreVCamTake::IsRecording()
+									? FSlateColor(FLinearColor(1.f, 0.22f, 0.2f))
+									: FSlateColor(FLinearColor::White);
+							})
+							.Text_Lambda([]()
+							{
+								const float Countdown = UTheatreVCamTake::GetCountdownRemaining();
+								if (Countdown >= 0.f)
+									return FText::FromString(FString::Printf(TEXT("Recording in %d"), FMath::Max(1, FMath::CeilToInt(Countdown))));
+								const double Elapsed = UTheatreVCamTake::GetRecordingElapsedSeconds();
+								if (Elapsed < 0.0)
+									return FText::GetEmpty();
+								const int32 Total = FMath::FloorToInt32(Elapsed);
+								// Blinking dot, like a camera's REC tally.
+								const TCHAR* Dot = FMath::Fmod(Elapsed, 1.0) < 0.5 ? TEXT("●") : TEXT("○");
+								return FText::FromString(FString::Printf(TEXT("%s REC  %02d:%02d"), Dot, Total / 60, Total % 60));
+							})
+						]
+					];
+				UNativeWidgetHost* TimerHost = Hud->WidgetTree->ConstructWidget<UNativeWidgetHost>(UNativeWidgetHost::StaticClass(), TEXT("TheatreRecTimer"));
+				TimerHost->SetContent(TimerContent);
+				TimerHost->SetVisibility(ESlateVisibility::HitTestInvisible);
+				if (UOverlaySlot* Slot = Root->AddChildToOverlay(TimerHost))
+				{
+					Slot->SetHorizontalAlignment(HAlign_Center);
+					Slot->SetVerticalAlignment(VAlign_Top);
+					Slot->SetPadding(FMargin(0.f, 24.f, 0.f, 0.f));
+				}
+
 				// Theatre's finder frame (sensor frame, delivery-aspect outline + fill, guides, safe
 				// areas) -- the console's own painter on the same state, so the phone frames exactly
 				// like the console. Under every HUD control: added straight to the overlay's Slate
@@ -1489,12 +1538,9 @@ void FTheatreCameraConsoleModule::StartOrStopRecording(AActor* CameraActor)
 	}
 
 	UTheatreCameraTake* CamTake = Cast<UTheatreCameraTake>(Shot->GetActiveTakeForPrim(CameraPrim));
-	if (CamTake && !CamTake->IsTakeEmpty())
-	{
-		// A take with recorded sections already exists -- do not overwrite it.
-		STheatreToast::Show(FText::FromString("A recorded take already exists for this camera."));
-		return;
-	}
+	// Recording on a take that already has a recording OVERWRITES it (by request): the new recording
+	// replaces the old one only once it is committed -- UTheatreCameraTake::CommitSection drops the
+	// old sections and deactivates the old USD file. Cancel / failure keeps the old recording.
 
 	if (!CamTake)
 	{
@@ -1679,6 +1725,13 @@ bool FTheatreCameraConsoleModule::RecoverFromPendingResync(float)
 
 void FTheatreCameraConsoleModule::OpenConsoleForCamera(const FString& PrimPath)
 {
+	// The scene camera cam_<scope> (and its cameras scope) is baked by Theatre alone: nothing may open the
+	// console on it, since the console pilots the actor and its gamepad context moves it.
+	if (TheatreSceneCamera::RefuseProtectedPrimPath(PrimPath, TEXT("open the Camera Console")))
+	{
+		return;
+	}
+
 	AActor* CameraActor = ResolveActorForPrimPath(PrimPath);
 	if (!CameraActor)
 	{

@@ -2,6 +2,7 @@
 
 #include "Animation/TheatreTrajectoryPredictor.h"
 
+#include "Actors/TheatreCharacterProxy.h"
 #include "Animation/TrajectoryTypes.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Components/TheatreNavDriverComponent.h"
@@ -36,8 +37,15 @@ namespace TheatreTrajectoryPredictorPrivate
 		OutZ = 0.0;
 		OutRigRotation = FQuat::Identity;
 
+		// P2 (doc 77): the SIM mesh, named explicitly. The dual-mesh proxy carries a second skeletal mesh (the visible
+		// retargeted Manny) at IDENTITY relative to the sim mesh, so its relative rotation is 0, not -90: if the
+		// first-found lookup ever returned it, every forecast would be a quarter-turn off with no error anywhere.
+		// FindComponentByClass walks OwnedComponents (a TSet) - insertion order in practice, not a contract.
+		// Non-proxy owners (ATheatreActor) keep the old first-found lookup; they carry a single mesh.
 		const AActor* Owner = InDriver.GetOwner();
-		const USkeletalMeshComponent* Mesh = Owner ? Owner->FindComponentByClass<USkeletalMeshComponent>() : nullptr;
+		const ATheatreCharacterProxy* Proxy = Cast<ATheatreCharacterProxy>(Owner);
+		const USkeletalMeshComponent* Mesh = Proxy ? Proxy->GetSimMesh()
+			: (Owner ? Owner->FindComponentByClass<USkeletalMeshComponent>() : nullptr);
 		if (!Mesh)
 		{
 			return;
@@ -115,6 +123,16 @@ namespace TheatreTrajectoryPredictorPrivate
 
 		return OutPoints.Num() >= 2;
 	}
+
+	/**
+	 * doc 90 §2.2 item 4: the arc a jump owner published on the proxy, if one owns the root right now. False on any other owner
+	 * (ATheatreActor) and whenever no jump is active - then every caller below behaves exactly as before.
+	 */
+	static bool GetActiveJumpForecast(const UTheatreNavDriverComponent& InDriver, FTheatreJumpArcForecast& OutForecast)
+	{
+		const ATheatreCharacterProxy* Proxy = Cast<ATheatreCharacterProxy>(InDriver.GetOwner());
+		return Proxy && Proxy->GetJumpArcForecast(OutForecast);
+	}
 }
 
 void UTheatreTrajectoryPredictor::Setup(UTheatreNavDriverComponent* InDriver)
@@ -170,12 +188,27 @@ void UTheatreTrajectoryPredictor::GetCurrentState(FVector& OutPosition, FQuat& O
 	OutPosition = NavDriver->GetLocation() + FVector(0.0, 0.0, MeshZ);
 	OutFacing = NavDriver->GetFacingQuat() * RigRotation;
 	OutVelocity = NavDriver->GetVelocityForNavMovement();
+
+	// doc 90: while a jump owns the root the driver's tick is off, so its measured velocity is the last WALK step's - stale, and flat.
+	// Report the arc's own instantaneous velocity (dP/dt at the current pose) instead. No jump: the line above, unchanged.
+	FTheatreJumpArcForecast Jump;
+	if (TheatreTrajectoryPredictorPrivate::GetActiveJumpForecast(*NavDriver, Jump))
+	{
+		OutVelocity = Jump.ForecastVelocityAt(Jump.ElapsedSeconds);
+	}
 }
 
 void UTheatreTrajectoryPredictor::GetVelocity(FVector& OutVelocity)
 {
 	const UTheatreNavDriverComponent* NavDriver = Driver.Get();
 	OutVelocity = NavDriver ? NavDriver->GetVelocityForNavMovement() : FVector::ZeroVector;
+
+	// doc 90: the arc's velocity while a jump owns the root (see GetCurrentState). No jump: unchanged.
+	FTheatreJumpArcForecast Jump;
+	if (NavDriver && TheatreTrajectoryPredictorPrivate::GetActiveJumpForecast(*NavDriver, Jump))
+	{
+		OutVelocity = Jump.ForecastVelocityAt(Jump.ElapsedSeconds);
+	}
 }
 
 void UTheatreTrajectoryPredictor::GetAngularVelocity(FVector& OutAngularVelocityDegrees)
@@ -215,6 +248,33 @@ void UTheatreTrajectoryPredictor::Predict(FTransformTrajectory& InOutTrajectory,
 		TheatreTrajectoryPredictorPrivate::GetMeshFrameOffset(*Driver, MeshZ, RigRotation);
 	}
 	const FVector MeshLift(0.0, 0.0, MeshZ);
+
+	// A JUMP OWNS THE ROOT: FORECAST THE ARC (doc 90 §2.2 item 4).
+	//
+	// Without this branch the forecast below reads the nav polyline - "walking flat along the old path" - for the whole flight, and
+	// motion matching's start / fall-loop choice is made against a trajectory the body is not on (the jump databases' schema carries a
+	// trajectory channel). The arc is closed form (TheatreJumpArc.h), so the future samples are exact, not integrated: P(elapsed + i*dt)
+	// up to the landing, then flat ground along the jump's direction at the exit speed (the walk-on), then standing. Facing is the
+	// body's own (a jump does not turn the root). Feet -> root -> mesh frame exactly like every other branch. Checked FIRST: a jump
+	// is never a standing action, and the owner clears the forecast at touchdown, so with no jump active this is one failed lookup.
+	{
+		FTheatreJumpArcForecast Jump;
+		if (Driver.IsValid() && TheatreTrajectoryPredictorPrivate::GetActiveJumpForecast(*Driver, Jump))
+		{
+			const FVector RootLift(0.0, 0.0, Driver->GetLocation().Z - Driver->GetFeetLocation().Z);
+			const FQuat Facing = Driver->GetFacingQuat();
+			const float BaseTime = InOutTrajectory.Samples[NumHistorySamples].TimeInSeconds;
+			for (int32 Index = 0; Index < NumPredictionSamples; ++Index)
+			{
+				const float Ahead = SecondsPerPredictionSample * static_cast<float>(Index + 1);
+				FTransformTrajectorySample& Sample = InOutTrajectory.Samples[NumHistorySamples + 1 + Index];
+				Sample.Position = Jump.ForecastFeetAt(Jump.ElapsedSeconds + static_cast<double>(Ahead)) + RootLift + MeshLift;
+				Sample.Facing = Facing * RigRotation;
+				Sample.TimeInSeconds = BaseTime + Ahead;
+			}
+			return;
+		}
+	}
 
 	// AN AUTHORED HOLD OR TURN: STAND HERE, AND TURN IF TURNING.
 	//

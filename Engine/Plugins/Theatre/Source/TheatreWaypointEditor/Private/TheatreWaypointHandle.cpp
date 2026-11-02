@@ -27,8 +27,9 @@ ATheatreWaypointHandle::ATheatreWaypointHandle()
 	// component shapes.
 	Marker = CreateDefaultSubobject<UStaticMeshComponent>("Marker");
 	Marker->SetupAttachment(RootComponent);
-	Marker->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
-	Marker->SetCollisionResponseToAllChannels(ECollisionResponse::ECR_Ignore);
+	// NoCollision: object-type traces ignore channel responses (see TheatreGenAnimMarkHandle). Selection
+	// uses hit proxies, not collision.
+	Marker->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 	Marker->SetCastShadow(false);
 	Marker->bHiddenInGame = true;
 	Marker->SetRelativeScale3D(FVector(HandleRadiusCm / EngineSphereRadiusCm));
