@@ -51,6 +51,8 @@ struct THEATRE_API FTheatreRouteBeatView
 	TOptional<double> DurationSeconds;
 	bool bElastic = false;
 	bool bUntilShotEnd = false;
+	/** Doc 103: a turn that starts turning while the character arrives (first beat of a mark after START). */
+	bool bOnArrival = false;
 	TOptional<double> TurnDegrees;
 	TOptional<FVector> FaceDirection;
 	FString Target;
@@ -252,6 +254,8 @@ struct THEATRE_API FTheatreRouteMarkView
 	FString EndBehavior;
 	TOptional<double> HoldSeconds;
 	FString PlaceRef;
+	/** Doc 103, START of a character take only: the PRE-SHOT START (shot seconds START is left at, < 0). Unset = leaves at frame 1. */
+	TOptional<double> StartSeconds;
 
 	// ---- prop / camera fields (doc 93 K7; empty / unset = unauthored) ----
 	/** none | easeIn | easeOut | easeInOut (the leg INTO this mark). */
@@ -271,6 +275,9 @@ struct THEATRE_API FTheatreRouteMarkView
 	TOptional<double> AimPitchDegrees;
 	/** Preview (querylib.preview_route_kinematic): the prop's / camera's forward at its arrival here. Unset until it ran. */
 	TOptional<FVector> PreviewForward;
+	/** Doc 100 G5, Follow ground: the preview's `ground.marks[].ground_z` - where the prop's origin sits on the terrain at this mark
+	 *  (UE cm). The mark's stored Z is ignored on a ground mark, so its ring is drawn here. Unset = not a ground take / no preview. */
+	TOptional<double> PreviewGroundZ;
 
 	int32 NumEvents = 0;
 	/** The leg INTO this mark's events, in order along the leg (NumEvents == Events.Num()). The tray authors at most ONE (the mark's
@@ -300,6 +307,64 @@ struct THEATRE_API FTheatreRouteMarkView
 	FTheatreRouteTraversalPreview Traversal;
 };
 
+/** Doc 99 H6: a PROP take's hold (rt.take_view `holds[]`, `_route_holds.hold_view`): who carries the prop, at which joint, and
+ *  the grip in the joint's UE bone basis (X forward, Y right, Z up). Never a matrix or a quaternion. */
+struct THEATRE_API FTheatreRouteHoldView
+{
+	FString Name;
+	/** The holder's prim path, and its leaf name. */
+	FString Holder;
+	FString HolderName;
+	/** The joint's leaf name (unauthored reads hand_r). */
+	FString Joint;
+	/** Where the prop's pivot sits from the joint, UE cm in the bone basis. Unset = the holder does not resolve (no unit). */
+	TOptional<FVector> GripLocation;
+	/** Where the prop's own UE +X / +Y / +Z point, seen from the bone. */
+	FVector GripForward = FVector::ForwardVector;
+	FVector GripRight = FVector::RightVector;
+	FVector GripUp = FVector::UpVector;
+	bool bGripIsIdentity = true;
+	/** HOLD_* problems, their plain sentences. */
+	TArray<FString> Problems;
+};
+
+/** Doc 101: a PROP take's convoy follow (rt.take_view `follows[]`, `_route_follows.follow_view`): the leader prop it drives behind for
+ *  the whole shot, how far behind (spacing OR delay) and the sideways offset. UE terms. */
+struct THEATRE_API FTheatreRoutePropFollowView
+{
+	FString Name;
+	/** The leader PROP's prim path, and its leaf name. */
+	FString Leader;
+	FString LeaderName;
+	/** "spacing" | "delay". */
+	FString Mode;
+	/** Set for Mode spacing: cm behind along the leader's path. */
+	TOptional<double> SpacingCm;
+	/** Set for Mode delay: seconds behind the leader on its path. */
+	TOptional<double> DelaySeconds;
+	/** + = right of the direction of travel, UE cm (0 = on the path). */
+	double LateralCm = 0.0;
+	/** FOLLOW_* problems against the stage (leader missing / not a prop / itself), their plain sentences. FOLLOW_WITH_MARKS is the
+	 *  take's InvalidReason instead. */
+	TArray<FString> Problems;
+};
+
+/** Doc 102: a CAMERA take's follow (get_route_take / set_route_camera_follow `follow`, `_route_camfollow.view`): the vehicle it rides
+ *  with and where, in the vehicle's UE frame. Never a matrix or a quaternion. */
+struct THEATRE_API FTheatreRouteCameraFollowView
+{
+	bool bSet = false;
+	/** The vehicle's prim path (the START mark's aim target). */
+	FString Vehicle;
+	/** Where the camera sits: X = forward, Y = right, Z = up, cm in the vehicle's frame. */
+	FVector Offset = FVector::ZeroVector;
+	/** The point it looks at, same frame (zero = the vehicle's pivot). */
+	FVector AimOffset = FVector::ZeroVector;
+	double LagSeconds = 0.0;
+	/** "yaw" (heading only, the default) | "full" (rides pitch and roll too). */
+	FString Frame;
+};
+
 struct THEATRE_API FTheatreRouteTakeView
 {
 	bool bValid = false;
@@ -311,6 +376,20 @@ struct THEATRE_API FTheatreRouteTakeView
 	/** The take breaks an ordering / posture rule (theatre_py `invalid_reason`; lead 2026-10-13 "validity, not edit blocks"): the
 	 *  edit that made it was accepted, the take is state INVALID and will not bake until fixed. Empty = no rule broken. */
 	FString InvalidReason;
+	/** Doc 99 H6: a prop take's hold (v1: at most one). Empty for every other take. */
+	TArray<FTheatreRouteHoldView> Holds;
+	/** Doc 101: a prop take's convoy follow (v1: at most one). Empty for every other take. */
+	TArray<FTheatreRoutePropFollowView> Follows;
+	/** Doc 102: a camera take's follow. Only get_route_take and the follow atomics report it (bCameraFollowReported); another atomic's
+	 *  returned view carries it over from the previous view (ApplyTakeView). */
+	FTheatreRouteCameraFollowView CameraFollow;
+	bool bCameraFollowReported = false;
+	/** 2026-11-04: a CAMERA take's ground clearance in force (rt.take_view `clearance_cm`, every route atomic returns it): cm kept above
+	 *  the env ground, 50 when unauthored, 0 = off. Unset on any other body. */
+	TOptional<double> CameraClearanceCm;
+	/** 2026-11-04: a PROP take's "bank into turns" (rt.take_view `bank`): Strength 0 = off (1 = physical), BankMaxDeg = the lean limit. */
+	double BankStrength = 0.0;
+	double BankMaxDeg = 45.0;
 	/** The take's serial counter (get_route_take "next_serial"): the next mark / beat / event is named from it (m%03d), so a batch can
 	 *  refer to a mark it adds. 0 = not reported. */
 	int32 NextSerial = 0;
@@ -327,6 +406,9 @@ struct THEATRE_API FTheatreRouteTakeView
 	FString PreviewMessage;
 	double PredictedTotalSeconds = 0.0;
 	TArray<FVector> Polyline;
+	/** 2026-11-04: a prop / camera preview's amber lines (querylib.preview_route_kinematic `clearance.summary` / `.skipped`,
+	 *  `bank.summary`), e.g. "Kept 50 cm above the ground over 1040-1092 (max lift 84 cm)". Empty = nothing to say. */
+	TArray<FString> KinematicNotes;
 
 	const FTheatreRouteMarkView* FindMark(const FString& MarkName) const
 	{
@@ -556,6 +638,49 @@ public:
 	void SubmitSteps(const TArray<FTheatreRouteEditStep>& Steps, const FText& Label);
 	/** Delete a mark and, in the same edit, re-pin the traversal of the mark after it (its previous mark changes). */
 	void SubmitRemoveMark(const FString& MarkName, const FText& Label);
+	/**
+	 * Doc 100 G5, the prop tab's "Follow ground" toggle (and its console twin Theatre.Route.FollowGround): ONE edit (one Ctrl+Z) of
+	 * set_route_mark per mark that is not already right - height_mode 'ground' on every mark (bOn), or cleared (back to the default,
+	 * free) on every ground mark. TheatreRoutePropTray::FollowGroundWrites decides which. Nothing is sent when nothing changes. False
+	 * (+ a refusal shown) when the selected take is not a prop take.
+	 */
+	bool SubmitFollowGround(bool bOn);
+
+	// ---- Follows (doc 101 prop convoy, doc 102 follow camera): the tray's Follows pills and their console twins
+	// (Theatre.Blocking.Follow.* / Theatre.Blocking.CamFollow.*) run these. Each is ONE edit, applied now, ONE Ctrl+Z; a refusal is shown
+	// the way any Python refusal is. TakePath empty = the tray's selected take. ----
+	/**
+	 * animlib.set_route_follow: TakePath's prop follows Leader (the leader prop's prim path). Give at most one of SpacingCm / DelaySeconds;
+	 * neither = keep the current gap, except a take that does not follow yet (the selected take's view says so) gets
+	 * TheatreRoutePropTray::GDefaultFollowSpacingCm. LateralCm unset = keep (0 clears).
+	 */
+	void SubmitPropFollow(const FString& TakePath, const FString& Leader, TOptional<double> SpacingCm, TOptional<double> DelaySeconds,
+		TOptional<double> LateralCm, const FText& Label);
+	/** animlib.remove_route_follow: the prop no longer follows. */
+	void SubmitRemovePropFollow(const FString& TakePath, const FText& Label);
+	/**
+	 * animlib.set_route_camera_follow: TakePath's camera follows Vehicle. The offset is never sent (Python keeps the stored one; a new
+	 * follow starts 800 cm behind, 250 cm up - set it with Capture offset). LagSeconds / bPitchRoll unset = the current values when
+	 * TakePath is the tray's take and it follows already, else the defaults (rigid, heading only). The aim offset is kept the same way
+	 * (else the vehicle's pivot).
+	 */
+	void SubmitCameraFollow(const FString& TakePath, const FString& Vehicle, TOptional<double> LagSeconds, TOptional<bool> bPitchRoll,
+		const FText& Label);
+	/** set_route_camera_follow clear=True: the camera stops following (its START keeps aiming at the vehicle). */
+	void SubmitClearCameraFollow(const FString& TakePath, const FText& Label);
+	/**
+	 * animlib.capture_route_camera_follow_offset at the time the viewport shows (the shot's stage actor): the offset becomes wherever
+	 * the camera stands now, relative to the vehicle's RECORDING at that frame. Vehicle empty = the one it follows already. False (+ a
+	 * message) when no stage is loaded.
+	 */
+	bool SubmitCaptureCameraFollowOffset(const FString& TakePath, const FString& Vehicle, const FText& Label);
+
+	// ---- 2026-11-04: the camera tab's "Ground clearance" pill and the prop tab's "Bank into turns" toggle (console twins
+	// Theatre.Blocking.CamClearance / Theatre.Blocking.Bank). ONE edit each, applied now, ONE Ctrl+Z. TakePath empty = the tray's take. ----
+	/** animlib.set_route_camera_clearance: keep the camera ClearanceCm above the ground (0 = off; 50 = the default). */
+	void SubmitCameraClearance(const FString& TakePath, double ClearanceCm, const FText& Label);
+	/** animlib.set_route_bank: the prop leans into its turns at Strength (0 = off, 1 = physical); the lean limit is kept. */
+	void SubmitPropBank(const FString& TakePath, double Strength, const FText& Label);
 
 	/** Re-read the selected take (one get_route_take) and schedule the path preview. */
 	void RequestReload();

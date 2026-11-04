@@ -1,0 +1,10 @@
+{
+  "timeout_s": 1800,
+  "quit": true,
+  "steps": [
+    {"wait_stage": true, "settle_s": 5, "timeout_s": 900},
+    {"cmd": "Automation RunTests Theatre.Route+Theatre.GenAnim+Theatre.ShotSim+Theatre.Fight+Theatre.Blocking"},
+    {"wait_log": "Automation Test Queue Empty", "timeout_s": 1500},
+    {"sleep_s": 3}
+  ]
+}

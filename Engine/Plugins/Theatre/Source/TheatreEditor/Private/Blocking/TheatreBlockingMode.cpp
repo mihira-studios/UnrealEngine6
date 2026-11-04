@@ -286,6 +286,22 @@ static FAutoConsoleCommand GTheatreBlockingTabCmd(
 		UE_LOG(LogTemp, Display, TEXT("[blocking] tab %s"), bCast ? TEXT("Cast") : *FTheatreBlockingMode::GetPrimDisplayName(Prim));
 	}));
 
+// Props are never seeded into the cast on Enter (characters only), so an unattended prop check adds its prop first, as the + picker does.
+static FAutoConsoleCommand GTheatreBlockingCastAddCmd(
+	TEXT("Theatre.Blocking.Cast.Add"),
+	TEXT("choreoGRAPH (must be open): add a prim to the cast, as the + picker does: Theatre.Blocking.Cast.Add <full prim path>. Then Theatre.Blocking.Tab <name>."),
+	FConsoleCommandWithArgsDelegate::CreateLambda([](const TArray<FString>& Args)
+	{
+		FTheatreBlockingMode* Mode = BlockingActiveModeForConsole();
+		if (!Mode || Args.Num() != 1)
+		{
+			UE_LOG(LogTemp, Warning, TEXT("[blocking] cast add: usage Theatre.Blocking.Cast.Add </world/scope/prp/name>"));
+			return;
+		}
+		const bool bAdded = Mode->AddToCast(Args[0]);
+		UE_LOG(LogTemp, Display, TEXT("[blocking] cast add %s: %s; cast now %d"), *Args[0], bAdded ? TEXT("added") : TEXT("not added (already there, or refused)"), Mode->GetCast().Num());
+	}));
+
 static FAutoConsoleCommand GTheatreBlockingTiesSelectCmd(
 	TEXT("Theatre.Blocking.Ties.Select"),
 	TEXT("choreoGRAPH (must be open): what clicking a Ties-list row does: Theatre.Blocking.Ties.Select <row> (1-based, as Theatre.Blocking.Ties.Dump numbers them)."),
@@ -756,18 +772,26 @@ void FTheatreBlockingMode::SeedCast()
 			Input.Persisted.AddUnique(Path);
 		}
 	}
-	// Characters only (props and cameras keep the old rules), any take state - an INVALID or never-recorded take is still "animated using
-	// this" (MY call); a take whose character is gone from the stage (ORPHANED) does not pull a missing prim in.
+	// Every prim with a Route take, any take state - an INVALID or never-recorded take is still "animated using this" (MY call); a take
+	// whose prim is gone from the stage (ORPHANED) does not pull a missing prim in. Lead 2026-11-04: props and cameras with choreoGRAPH
+	// marks load too (they used to need + Add / Theatre.Blocking.Cast.Add every time).
 	if (const UTheatreShots* Shot = GetCurrentShot())
 	{
 		for (const TPair<FGuid, TObjectPtr<UTheatreRouteTake>>& Pair : Shot->RouteTakes)
 		{
 			const UTheatreRouteTake* Take = Pair.Value;
 			const FString Prim = Take ? Take->GetRoutePrimPath() : FString();
-			if (!Prim.IsEmpty() && Take->GetBody() == ETheatreRouteBody::Character && TheatreBlockingTies::IsCharacterPrim(Prim)
-				&& OnStage(Prim) && !TheatreSceneCamera::IsProtectedPrimPath(Prim))
+			if (Prim.IsEmpty() || !OnStage(Prim) || TheatreSceneCamera::IsProtectedPrimPath(Prim))
+			{
+				continue;
+			}
+			if (Take->GetBody() == ETheatreRouteBody::Character && TheatreBlockingTies::IsCharacterPrim(Prim))
 			{
 				Input.WithTakes.AddUnique(Prim);
+			}
+			else if ((Take->GetBody() == ETheatreRouteBody::Prop || Take->GetBody() == ETheatreRouteBody::Camera) && !TheatreBlockingTies::IsCharacterPrim(Prim))
+			{
+				Input.KinematicWithTakes.AddUnique(Prim);
 			}
 		}
 	}
@@ -781,8 +805,8 @@ void FTheatreBlockingMode::SeedCast()
 	State.SelectedTab = Seed.bFocusFromSelection ? Seed.Focus : FString();
 
 	CastSeedReport.Reset();
-	CastSeedReport.Add(FString::Printf(TEXT("cast on Enter: %d (characters with a Route take %d, remembered %d, selected %d); focus %s%s; tab %s"),
-		Seed.Cast.Num(), Input.WithTakes.Num(), Input.Persisted.Num(), Input.Selection.Num(),
+	CastSeedReport.Add(FString::Printf(TEXT("cast on Enter: %d (characters with a Route take %d, props / cameras with a Route take %d, remembered %d, selected %d); focus %s%s; tab %s"),
+		Seed.Cast.Num(), Input.WithTakes.Num(), Input.KinematicWithTakes.Num(), Input.Persisted.Num(), Input.Selection.Num(),
 		Seed.Focus.IsEmpty() ? TEXT("none") : *GetPrimDisplayName(Seed.Focus), Seed.bFocusFromSelection ? TEXT(" (from the selection)") : TEXT(""),
 		State.SelectedTab.IsEmpty() ? TEXT("Cast") : *GetPrimDisplayName(State.SelectedTab)));
 	for (int32 I = 0; I < Seed.Cast.Num(); ++I)
@@ -937,6 +961,18 @@ TArray<FString> FTheatreBlockingMode::GetCastCandidates() const
 			if (!Path.IsEmpty() && !State.CastPrims.Contains(Path) && !TheatreSceneCamera::IsProtectedPrimPath(Path))
 			{
 				Out.AddUnique(Path);
+			}
+		}
+		// ShotPrims lists only character and camera slots; a prop with a Route take (e.g. one removed from the cast) is offered too.
+		// Props without one stay off the list (a desert set would flood it) - Pick in viewport reaches them.
+		AUsdStageActor* StageActor = FindStageActor();
+		for (const TPair<FGuid, TObjectPtr<UTheatreRouteTake>>& Pair : Shot->RouteTakes)
+		{
+			const FString Prim = Pair.Value ? Pair.Value->GetRoutePrimPath() : FString();
+			if (!Prim.IsEmpty() && !State.CastPrims.Contains(Prim) && !TheatreSceneCamera::IsProtectedPrimPath(Prim)
+				&& (!StageActor || StageActor->GetGeneratedComponent(Prim) != nullptr))
+			{
+				Out.AddUnique(Prim);
 			}
 		}
 	}

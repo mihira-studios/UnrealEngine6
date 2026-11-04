@@ -1,0 +1,22 @@
+[2026.11.03-16.26.42:517][624]LogPython: [e2e] PASS  P4 hero_1 is in the cast (a spot on the terrain)
+[2026.11.03-16.26.42:756][624]LogPython: [e2e] PASS  P4 vehicle take bakeable  | None
+[2026.11.03-16.26.42:876][624]LogPython: [e2e] PASS  P4 follow camera stored  | {"prim_path": "/world/sc_05/cameras/cam_p4follow", "shot": "sh001", "take_path": "/world/sc_05/takes/cam_p4follow_a48c6f5a/rt_2b51d7da", "existing_camera": false, "reused_take": false, "follow": {"vehicle": "/world/sc_05/prp/p4_box_1", "offset": {"forward": -800.0, "right": 0.0, "up": 250.0}, "aim_offset": {"forward": 0.0, "right": 0.0, "up": 0.0}, "lag_seconds": 0.0, "frame": "yaw"}, "recorded": 
+[2026.11.03-16.26.42:876][624]LogPython: [e2e] console: Theatre.Route.Take.Refresh
+[2026.11.03-16.26.43:350][624]LogPython: [e2e] P4 SETUP DONE box /world/sc_05/takes/p4_box_1_c6caa056/rt_83111725 cam /world/sc_05/takes/cam_p4follow_a48c6f5a/rt_2b51d7da travel 12.00 s (2 actors selected)
+[2026.11.03-16.27.16:701][421]LogTheatreGenAnimBake: === Route.Batch END RECORD | /world/sc_05/takes/p4_box_1_c6caa056/rt_83111725: written (prop take /world/sc_05/takes/p4_box_1_c6caa056/rt_83111725 recorded (complete) -> C:/projects/cor/publish/sequences/sc_05/sh001/takes/p4_box_1/route/route_v001/sc_05_sh001_p4_box_1_route_v001.usda) | /world/sc_05/takes/cam_p4follow_a48c6f5a/rt_2b51d7da: written (camera take /world/sc_05/takes/cam_p4follow_a48c6f5a/rt_2b51d7da recorded (complete) -> C:/proje
+[2026.11.03-16.27.27:016][ 22]LogPython: [e2e] PASS  P4 box_take FRESH after Record  | FRESH 
+[2026.11.03-16.27.27:104][ 22]LogPython: [e2e] PASS  P4 cam_take FRESH after Record  | FRESH 
+[2026.11.03-16.27.27:104][ 22]LogPython: [e2e] PASS  P4 camera depends on the vehicle
+[2026.11.03-16.27.27:104][ 22]LogPython: [e2e] PASS  P4 camera fingerprint carries camfollow
+[2026.11.03-16.27.27:104][ 22]LogPython: [e2e] console: FLUSHLOG
+[2026.11.03-16.27.27:117][ 22]LogPython: [e2e] PASS  P4 vehicle and camera Written by the bar, vehicle first  | box lines [6259] cam lines [6330]
+[2026.11.03-16.27.27:127][ 22]LogPython: [e2e] PASS  P4 camera take registered (timeline row)  | take None on /world/sc_05/cameras/cam_p4follow is active
+[2026.11.03-16.27.27:128][ 22]LogPython: [e2e] PASS  P4 exactly one camera take sublayered in the layout  | ['C:/projects/cor/publish/sequences/sc_05/sh001/takes/cam_p4follow/route/route_v001/sc_05_sh001_cam_p4follow_route_v001.usda']
+[2026.11.03-16.27.27:129][ 22]LogPython: [e2e] PASS  P4 box + camera components found
+[2026.11.03-16.27.27:301][ 33]LogPython: [e2e] P4 frame 1006 box <Struct 'Vector' (0x000002AC19836950) {x: -25906.342033, y: 3393.326445, z: 4867.749847}> cam <Struct 'Vector' (0x000002AE14EE5AA0) {x: -26675.455387, y: 3173.179568, z: 5117.749847}> want (-26675.46, 3173.18, 5117.75) pos err 0.000 cm aim err 0.0000 deg
+[2026.11.03-16.27.27:568][ 49]LogPython: [e2e] P4 frame 1181 box <Struct 'Vector' (0x000002AC19836950) {x: -12159.710510, y: 7328.086961, z: 2738.257647}> cam <Struct 'Vector' (0x000002AD98FFE3B0) {x: -12928.823874, y: 7107.940116, z: 2988.257647}> want (-12928.82, 7107.94, 2988.26) pos err 0.000 cm aim err 0.0000 deg
+[2026.11.03-16.27.27:834][ 65]LogPython: [e2e] P4 frame 1356 box <Struct 'Vector' (0x000002AC19836950) {x: -6690.522331, y: 8893.557430, z: 1546.867843}> cam <Struct 'Vector' (0x000002AD98FFE3B0) {x: -7459.635687, y: 8673.410557, z: 1796.867843}> want (-7459.64, 8673.41, 1796.87) pos err 0.000 cm aim err 0.0000 deg
+[2026.11.03-16.27.27:834][ 65]LogPython: [e2e] PASS  P4 camera on the vehicle-frame offset at (1006, 1181, 1356)  | worst 0.000 cm
+[2026.11.03-16.27.27:834][ 65]LogPython: [e2e] PASS  P4 camera aims at the vehicle  | worst 0.0000 deg
+[2026.11.03-16.27.27:834][ 65]LogPython: [e2e] P4 VERIFY DONE
+[2026.11.03-16.27.29:985][194]LogPython: [agent-driver] 21:57:29 AGENT DRIVER DONE ok

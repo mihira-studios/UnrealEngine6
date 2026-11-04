@@ -166,9 +166,41 @@ was active, then silently replaying the old animation once the take was removed.
   file saved). A new take recording **clears** the prim's offset from `edits` (in memory).
 - Drags are refused (with a notification) in Shot Design and when the animation is already baked into the
   edit target itself.
+- **One transform convention: translate / orient / scale** (lead 2026-11-04, "do all three"). A drag of a STATIC prim also goes
+  through the hook: the stock write-back runs (matrix + visibility), then `RewriteStockMatrixAsTrs` replaces the matrix on the edit
+  target with `[translate, orient, scale]` from the component's own FTransform, kept only if it rebuilds the stock matrix (else the
+  matrix stays, logged); gprims (Cube, ...) stay stock. `primlib.add_asset` declares a default identity `xformOp:orient` in MASTER
+  (`_declare_master_orient`): the scene view (master + clips) takes its op ORDER from master only, so an op master does not list is
+  dropped there (a prop take's rotation was). Existing data: `stagelib.upgrade_scene_format` (scene format 1 -> 2, next section),
+  which replaces the one-off `.crew/scripts/unattended/e2e/convert_matrix_to_trs.py` + `retrofit_master_orient.py` (skip anything a
+  take / clip animates: a shot whose order is a matrix leaves stale translate / orient in its clip, which master's order would revive).
 - Anything that indexes xform ops **by type** must skip the offset: it is a `TypeTransform` and will
   otherwise be mistaken for "the matrix op" (see `_xform_authoring`, `_camera_xform_classify`,
   `get_prim_transform`, `animate_prim_lookat`).
+
+## Scene format & backward compatibility
+
+Rule and design: `.crew/design/105-scene-format-and-backward-compatibility.md` (lead 2026-11-04: "from here on, we need to ensure
+proper backwards compatibility for all usds generated, esp for stuff like choreograph").
+
+- **Theatre READS every older format, WRITES only the current one.** Every change to what Theatre authors in USD bumps a version
+  (`utils/scene_format.SCENE_FORMAT_VERSION`, or the file type's own: route / direction / GenAnim schemaVersion, bake fingerprint
+  code keys - doc 105 section 5) and ships an upgrade step plus an old-format fixture test in the SAME change. Upgrades are
+  explicit, backed up, idempotent, never silent; agents never run them. Recordings are never rewritten: re-record to upgrade.
+- **Stamp:** master `customLayerData "theatre:sceneFormat"` (int; absent = 1). Current = 2 (one transform convention). New
+  sequences are stamped by `create_scene_stage`. C++ twin constant: `Theatre/Private/Usd/TheatreSceneFormat.h` `CurrentVersion`.
+- **Upgrade:** opening an older scene shows "made with an older Theatre. Upgrade it?" (`FTheatreOpenUsdStage` ->
+  `TheatreSceneFormat::OfferUpgradeIfOlder`); Upgrade runs `stagelib.upgrade_scene_format` at once (no dry run). Console:
+  `Theatre.Scene.Upgrade [stage path]`. Backups: `{seq}/.theatre_backup/<UTC time>/`. Self-verifying: every shot view + the scene
+  view sampled before / after, any moved prim put back. A layer with unsaved work (master after open: the light rig) is upgraded in
+  memory and in its file, its unsaved work never saved for the user. Animated prims are left as they are and listed: a persistent
+  warning names those with real animation (takes), "re-record their takes (choreoGRAPH Record)".
+- **Re-record upgrades them** (`primlib/_take_trs_upgrade.py`, inside `save_animation`): on a format-2 sequence a legacy-matrix prim
+  is converted (this shot + master) and recorded as `[offset, translate, orient, scale]` only when every other shot view and the
+  scene view prove unchanged; otherwise it records a MATRIX so the scene view (master's order) plays it. Master can serve ONE
+  representation per prim; a superset order double-transforms (measured, doc 105 section 4).
+- The four schema readers (route, direction, direction bakes, GenAnim) match their version EXACTLY today; the first bump of any of
+  them must make it read the old version. Format-1 route fixture: `theatre_py/tests/test_route_format1_golden.py`.
 
 ## choreoGRAPH (Blocking mode) — directing the cast
 
@@ -202,6 +234,15 @@ was active, then silently replaying the old animation once the take was removed.
   header still says "plan, not built"). Console twins (choreoGRAPH must be open): `Theatre.Blocking.Play`, `Theatre.Blocking.Record`.
 - **Single-take console bakes remain** for diagnostics, no longer the only way in: `Theatre.Route.Bake <take_path> [verify]`,
   `Theatre.Route.Bake.Cancel`, `Theatre.Route.Take.Activate <take_path>`, `Theatre.Route.Take.List`.
+- **Follows pills** (BUILT 2026-11-04, lead tested OK): a PROP tab's take row has **Follows** (doc 101 convoy: a cast
+  prop leads; gap = spacing cm OR delay s, new follow 1200 cm; `cm right` lateral) and a CAMERA tab's take row has **Follows**
+  (doc 102: a cast prop is the vehicle; a new follow starts 800 cm behind / 250 cm up) + **Capture offset** (the camera's composed
+  world at the viewport's frame vs the vehicle's RECORDING there -> `animlib.capture_route_camera_follow_offset`), `lag s`,
+  `Pitch / roll`, `Clear`. A held prop cannot follow (and vice versa); Add Marks is off on a follower. Service:
+  `UTheatreRouteEditService::Submit{PropFollow,RemovePropFollow,CameraFollow,ClearCameraFollow,CaptureCameraFollowOffset}`; console
+  twins (`TheatreBlockingFollowConsole.cpp`): `Theatre.Blocking.Follow.Set <follower> <leader> <spacing|delay> <value> [lateral_cm]`,
+  `.Follow.Clear <follower>`, `.CamFollow.Set <camera> <vehicle> [lag_seconds] [pitchroll 0|1]`, `.CamFollow.Capture <camera> [vehicle]`,
+  `.CamFollow.Clear <camera>`.
 
 - **Grouped solves / interactions / fights are DIRECTED** (lead 2026-10-14: "will have to directed. the director's word is
   gospel."): the director authors every beat (who strikes, who reacts, when); the solver only makes contact land on time and in
@@ -211,13 +252,23 @@ was active, then silently replaying the old animation once the take was removed.
   clips in this GASP copy (only the Combat template's single-character AM_ComboAttack / AM_ChargedAttack).
 
 - **Lead rulings 2026-10-23:** gait speeds stay **Neutral** until the director says Relaxed. **Prop / camera animation in
-  choreoGRAPH** (not built yet): choreoGRAPH is the EDITOR; the bake writes the EXISTING take types - a registered camera take
+  choreoGRAPH** (BUILT 2026-10-23, K1-K9; gen63 additions 2026-11-03/04: Follow Ground doc 100, props in hand doc 99, convoy doc 101,
+  follow camera doc 102, tray Follows pills): choreoGRAPH is the EDITOR; the bake writes the EXISTING take types - a registered camera take
   for cameras (as Niepce's moves, `UTheatreCameraTakeLibrary`), a prop animation take via `save_animation` for props - never a
   second animation source on the same prim. A camera's aim is set per mark by EITHER a look-at target (character / prim / point)
   OR an authored rotation. Strike clips: the lead catalogues which takedown holds which punch / kick (source of truth).
   Plan: `.crew/design/93-prop-camera-choreograph-plan.md` (decisions in its "Resolved 2026-10-23" block): authored rotation =
   new `aimMode = direction` + `aimDirection` (amends ratified ADR 70); v1 pan/tilt only (no roll until doc 72; aims within 10 deg
   of vertical refused); smooth Catmull-Rom through pass-through marks; recording a prop take clears its per-shot nudge and names it.
+- **Camera ground clearance** (2026-11-04, doc 102 "As built (clearance)", `theatre_py animlib/_route_clearance.py`): EVERY camera
+  kinematic take is kept >= `theatre:route:camera:clearanceCm` (take attr; unauthored = 50, 0 = off) above the env ground under it
+  by a smooth lift (running max then a triangular kernel: never below what is needed, bounded vertical accel), aim re-derived from
+  the lifted position (an authored rotation is kept). ON by default, so `;clear=` (C++ CODE key `clear`) and the env ground block
+  made every pre-existing camera take read out of date once. Tray pill + `Theatre.Blocking.CamClearance <camera> <cm|off>`.
+- **Bank into turns** (2026-11-04, doc 100 "As built (banking)", `animlib/_route_bank.py`): opt-in per prop take
+  (`theatre:route:bank` strength, `bankMaxDeg` default 45): lean = strength x atan(a_side / g), clamped then smoothed, rolled about
+  the forward axis through the footprint contact point, after heading + Follow Ground tilt; marks-driven and convoy followers.
+  `;bank=` (CODE key `bank`) only when on; off = byte-identical. Tray toggle + `Theatre.Blocking.Bank <prop> <strength|off>`.
 
 ### Route takes and the Route bake
 
@@ -371,8 +422,8 @@ Design: docs 89 (+ its "Lead rulings" block) and 89a; code `TheatreRouteCrossing
   next"): the leg into the take-off accelerates at sprint's start accel (Neutral 456.6) to the launch speed, capped at sprint (700),
   starting (v^2 - v_leg^2)/(2 * 456.6) before the take-off; the card's gait and the authored gait are not changed. If even sprint
   can't reach it within the run-up: amber, and the momentum arc at the reachable speed onto the planned landing. After the touchdown
-  the landing speed is RUN OFF (lead 2026-10-23: "Run it off") at sprint's stop decel (502.8) back to the leg's cruise (~3.4 m from
-  615 cm/s); a STOP / GOAL or take-off inside its reach is met on its ramp at that decel. Supersedes "distance / entry speed".
+  the landing speed is RUN OFF (lead 2026-10-23: "Run it off") at sprint's stop decel (1660 since 2026-11-04, doc 104; was 502.8) back to the leg's cruise (~1 m from
+  615 cm/s; was ~3.4 m); a STOP / GOAL or take-off inside its reach is met on its ramp at that decel. Supersedes "distance / entry speed".
 - **Auto carries after a PASS** (lead 2026-10-23: "don't slow down unless the director tells it explicitly ... if the transition is
   on auto, then let it run along and get to the final mark faster"; route-baker/11): in a Route take an AUTO leg with no authored travel time that starts
   at a PASS mark (`TheatreGenAnimSolver::AutoGaitCarriesThroughPass`, the one rule) takes the gait of the leg it arrives from (transitively; the card's gait, never a run-up's sprint); the card reads
@@ -411,7 +462,7 @@ Design: docs 89 (+ its "Lead rulings" block) and 89a; code `TheatreRouteCrossing
 - **GenAnim gate** (the regression reference, cor `sc_02` **sh001**, take `/world/sc_02/takes/scaler_1/genAnim_9d16accf`):
   `.crew/RUNSHEET-2026-10-12.md` block 1 with `Theatre.GenAnim.Bake.LegacyRange 1` before the Bake line, then
   `py "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/ru_gate_diff.py"`. The per-step root CSV must be byte-identical
-  to **md5 `a0384c7a`** (lead ACCEPTED 2026-10-13; replaces `5ec6733d`). Any work that must not change GenAnim proves it here.
+  to **md5 `5bc2920f`** (lead ACCEPTED 2026-11-04 after the doc 104 stop-decel change; replaces `a0384c7a`, which replaced `5ec6733d`). Any work that must not change GenAnim proves it here.
 - **Test shot** for everything else: cor **`sc_02` sh002** (fresh when chosen), set in ONE place,
   `.crew/scripts/test_target.py` (`STAGE`, `SHOT`); live scripts read it. Never bb3 sq01.
 

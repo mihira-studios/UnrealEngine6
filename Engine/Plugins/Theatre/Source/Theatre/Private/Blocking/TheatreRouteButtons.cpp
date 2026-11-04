@@ -176,6 +176,33 @@ namespace TheatreRouteButtons
 		return Out;
 	}
 
+	bool IsPullableForRecheck(EAction Action, ETheatreRouteBody Body)
+	{
+		return (Action == EAction::PlayRecording || Action == EAction::Nothing) && Body != ETheatreRouteBody::Unknown;
+	}
+
+	EKinematicRecheck KinematicRecheck(const TArray<FString>& LeaderPrims, const TArray<FTheatreRouteBatchItem>& Items,
+		const TMap<FString, FString>& PrimOfTake, ETheatreRouteBatchMode Mode)
+	{
+		const bool bPlay = Mode == ETheatreRouteBatchMode::Play;
+		for (const FTheatreRouteBatchItem& Item : Items)
+		{
+			const FString* Prim = PrimOfTake.Find(Item.TakePath);
+			if (!Prim || Prim->IsEmpty() || !LeaderPrims.Contains(*Prim))
+			{
+				continue;
+			}
+			const bool bNewMotion = bPlay
+				? (Item.State == ETheatreRouteBatchItemState::Simulated || Item.State == ETheatreRouteBatchItemState::Reused)
+				: Item.State == ETheatreRouteBatchItemState::Written;
+			if (bNewMotion)
+			{
+				return EKinematicRecheck::Run;
+			}
+		}
+		return EKinematicRecheck::UpToDate;
+	}
+
 	FString BlockedByLeader(const TArray<FLeaderRef>& Leaders, const TArray<FTheatreRouteBatchItem>& Items, ETheatreRouteBatchMode Mode)
 	{
 		const bool bPlay = Mode == ETheatreRouteBatchMode::Play;

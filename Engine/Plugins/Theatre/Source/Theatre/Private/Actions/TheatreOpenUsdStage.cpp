@@ -15,6 +15,7 @@
 #include "Misc/Paths.h"
 #include "Systems/TheatreTimeline.h"
 #include "TheatreStatics.h"
+#include "Usd/TheatreSceneFormat.h"
 #include "UsdWrappers/SdfLayer.h"
 #include "UsdWrappers/UsdStage.h"
 
@@ -119,6 +120,10 @@ bool FTheatreOpenUsdStage::Execute()
 			UTheatreStatics::ExitShotDesign(OpenedRootPath);
 		}
 	}
+
+	// A sequence written by an older Theatre (scene format < current, doc 105): offer the upgrade. Once per sequence
+	// per session; the notice's Upgrade button runs it (lead 2026-11-04: ask, no dry run).
+	TheatreSceneFormat::OfferUpgradeIfOlder(UsdStageActor);
 
 	return true;
 }

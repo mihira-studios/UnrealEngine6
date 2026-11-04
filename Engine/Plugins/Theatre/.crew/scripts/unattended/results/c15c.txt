@@ -1,0 +1,22 @@
+[2026.11.03-19.54.09:534][516]LogPython: [e2e] console: Theatre.Route.Take.Refresh
+[2026.11.03-19.54.33:847][516]LogPython: [e2e] C15 SETUP DONE 15 takes, 15 actors selected, travel 12.75 s
+[2026.11.03-19.55.03:978][254]LogPython: [e2e] C15 TIME r1_start
+[2026.11.03-19.55.06:777][256]LogPython: [agent-driver] 01:25:06 step 17/32: {"wait_log": "=== Route[.]Batch END|Record: nothing|nothing to record", "timeout_s": 2400}
+[2026.11.03-19.55.44:431][270]LogTheatreRouteTake: route refresh: the deferred batch refresh runs now
+[2026.11.03-19.56.27:623][270]LogTheatreGenAnimBake: === Route.Batch END RECORD | /world/sc_05/takes/c15_012405_v00_b0d97fbf/rt_a6cf1906: written (prop take /world/sc_05/takes/c15_012405_v00_b0d97fbf/rt_a6cf1906 recorded (complete) -> C:/projects/cor/publish/sequences/sc_05/sh001/takes/c15_012405_v00/route/route_v001/sc_05_sh001_c15_012405_v00_route_v001.usda) | /world/sc_05/takes/c15_012405_v01_0
+[2026.11.03-19.56.27:649][272]LogPython: [e2e] C15 TIME r1_end
+[2026.11.03-19.56.53:729][856]LogPython: [e2e] console: FLUSHLOG
+[2026.11.03-19.56.53:744][856]LogPython: [e2e] PASS  P3 C15 r1: all 15 FRESH  | 15 FRESH
+[2026.11.03-19.56.53:745][856]LogPython: [e2e] C15 RESULT r1 wall 83.7 s for 15 vehicles (5.58 s each); written lines so far 15
+[2026.11.03-19.56.53:745][856]LogPython: [e2e] C15 VERIFY r1 DONE
+[2026.11.03-19.56.55:323][863]LogPython: [e2e] console: Theatre.Route.Take.Refresh
+[2026.11.03-19.57.37:446][863]LogPython: [e2e] C15 EDIT DONE
+[2026.11.03-19.57.47:525][440]LogPython: [e2e] C15 TIME r2_start
+[2026.11.03-19.57.50:878][442]LogPython: [agent-driver] 01:27:50 step 27/32: {"wait_log": "=== Route[.]Batch END|Record: nothing|nothing to record", "timeout_s": 2400}
+[2026.11.03-19.58.40:207][456]LogTheatreRouteTake: route refresh: the deferred batch refresh runs now
+[2026.11.03-19.59.21:443][456]LogTheatreGenAnimBake: === Route.Batch END RECORD | /world/sc_05/takes/c15_012405_v00_b0d97fbf/rt_a6cf1906: written (prop take /world/sc_05/takes/c15_012405_v00_b0d97fbf/rt_a6cf1906 recorded (complete) -> C:/projects/cor/publish/sequences/sc_05/sh001/takes/c15_012405_v00/route/route_v002/sc_05_sh001_c15_012405_v00_route_v002.usda) | /world/sc_05/takes/c15_012405_v01_0
+[2026.11.03-19.59.21:468][458]LogPython: [e2e] C15 TIME r2_end
+[2026.11.03-19.59.49:314][ 47]LogPython: [e2e] console: FLUSHLOG
+[2026.11.03-19.59.49:335][ 47]LogPython: [e2e] PASS  P3 C15 r2: all 15 FRESH  | 15 FRESH
+[2026.11.03-19.59.49:335][ 47]LogPython: [e2e] C15 RESULT r2 wall 93.9 s for 15 vehicles (6.26 s each); written lines so far 30
+[2026.11.03-19.59.49:335][ 47]LogPython: [e2e] C15 VERIFY r2 DONE

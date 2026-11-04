@@ -6,14 +6,23 @@
 
 #include "Components/SceneComponent.h"
 #include "Framework/Notifications/NotificationManager.h"
+#include "HAL/FileManager.h"
+#include "Misc/Paths.h"
 #include "USDMemory.h"
+#include "USDPrimConversion.h"
 #include "USDStageActor.h"
+#include "USDStageOptions.h"
 #include "USDTypesConversion.h"
 #include "UsdWrappers/UsdPrim.h"
 #include "Widgets/Notifications/SNotificationList.h"
 
 #include "USDIncludesStart.h"
+#include "pxr/base/gf/matrix3d.h"
 #include "pxr/base/gf/matrix4d.h"
+#include "pxr/base/gf/quatd.h"
+#include "pxr/base/gf/quatf.h"
+#include "pxr/base/gf/vec3d.h"
+#include "pxr/base/gf/vec3f.h"
 #include "pxr/base/tf/token.h"
 #include "pxr/base/vt/array.h"
 #include "pxr/base/vt/value.h"
@@ -25,6 +34,9 @@
 #include "pxr/usd/usd/prim.h"
 #include "pxr/usd/usd/resolveInfo.h"
 #include "pxr/usd/usd/stage.h"
+#include "pxr/usd/usdGeom/camera.h"
+#include "pxr/usd/usdGeom/gprim.h"
+#include "pxr/usd/usdLux/lightAPI.h"
 #include "pxr/usd/usdGeom/xformable.h"
 #include "pxr/usd/usdGeom/xformOp.h"
 #include "USDIncludesEnd.h"
@@ -147,15 +159,181 @@ namespace TheatreTakeOffsetWriteBack
 			return true;
 		}
 
+		/**
+		 * Lead 2026-11-04 ("do all three"): a static prim's drag is authored as translate / orient / scale, like every other
+		 * Theatre writer (add_asset, add_camera, set_prim_transform, takes), never the stock single matrix op. The stock
+		 * write-back has just run (it also authors visibility); this rewrites the matrix it put on the edit target. The pose
+		 * comes from the component's own FTransform (scale known, not factored out of the matrix); the TRS is accepted only if
+		 * it recomposes to the stock matrix, else the matrix stays (today's behaviour) and a warning names the prim.
+		 * Ops are authored at the default time, on the edit target, in each attribute's existing type.
+		 */
+		/**
+		 * Whether the sequence's scene manifest (the value-clip manifest: everything a take / clip animates in some shot) lists
+		 * any attribute of Prim. Such a prim keeps the stock matrix: the scene view composes it from MASTER's op order over the
+		 * per-shot clip values, so re-listing its ops would drop a matrix animation, or revive stale translate / orient values a
+		 * shot left in its clip (seen on cor sc_02 block_211 and sc_01 cam_01_establish). Found by walking up from the edit layer
+		 * (master: one level; a shot's edits: five) - the same rule as convert_matrix_to_trs.py.
+		 */
+		bool IsInSceneManifest(const pxr::UsdPrim& Prim, const pxr::SdfLayerHandle& EditLayer)
+		{
+			if (!EditLayer)
+			{
+				return false;
+			}
+			FString Dir = FPaths::GetPath(UsdToUnreal::ConvertString(EditLayer->GetRealPath()));
+			for (int32 Level = 0; Level < 6 && !Dir.IsEmpty(); ++Level)
+			{
+				TArray<FString> Found;
+				IFileManager::Get().FindFiles(Found, *(Dir / TEXT("*_scene_manifest.usda")), /*Files*/ true, /*Directories*/ false);
+				if (Found.Num() > 0)
+				{
+					const pxr::SdfLayerRefPtr Manifest = pxr::SdfLayer::FindOrOpen(UnrealToUsd::ConvertString(*(Dir / Found[0])).Get());
+					const pxr::SdfPrimSpecHandle Spec = Manifest ? Manifest->GetPrimAtPath(Prim.GetPath()) : pxr::SdfPrimSpecHandle();
+					return Spec && Spec->GetProperties().size() > 0;
+				}
+				Dir = FPaths::GetPath(Dir);
+			}
+			return false;
+		}
+
+		void RewriteStockMatrixAsTrs(const pxr::UsdPrim& Prim, const FTransform& RelativeTransform)
+		{
+			const pxr::UsdStageRefPtr Stage = Prim.GetStage();
+			const FUsdStageInfo StageInfo(Stage);
+			const pxr::GfMatrix4d M = UnrealToUsd::ConvertTransform(StageInfo, RelativeTransform);
+			const FString PrimPath = UsdToUnreal::ConvertPath(Prim.GetPath());
+			if (IsInSceneManifest(Prim, Stage->GetEditTarget().GetLayer()))
+			{
+				UE_LOG(LogTheatreTakeOffset, Log, TEXT("Drag of %s kept as a matrix: a take / clip animates it in some shot (scene manifest)."), *PrimPath);
+				return;
+			}
+
+			// UE scale indexed in the stage basis (Y-up swaps y / z; Z-up keeps the axes - the handedness flip is a reflection the
+			// basis change cancels, so per-axis magnitudes and signs carry over).
+			const FVector S3 = RelativeTransform.GetScale3D();
+			const pxr::GfVec3d Scale = StageInfo.UpAxis == EUsdUpAxis::YAxis ? pxr::GfVec3d(S3.X, S3.Z, S3.Y) : pxr::GfVec3d(S3.X, S3.Y, S3.Z);
+			if (FMath::Abs(Scale[0]) < 1e-12 || FMath::Abs(Scale[1]) < 1e-12 || FMath::Abs(Scale[2]) < 1e-12)
+			{
+				UE_LOG(LogTheatreTakeOffset, Warning, TEXT("Drag of %s kept as a matrix: a zero scale axis has no rotation to write."), *PrimPath);
+				return;
+			}
+
+			// Row-vector convention: order [translate, orient, scale] composes local = S * R * T, so row i of M = s_i * R_i.
+			pxr::GfMatrix4d R4(1.0);
+			for (int32 Row = 0; Row < 3; ++Row)
+			{
+				for (int32 Col = 0; Col < 3; ++Col)
+				{
+					R4[Row][Col] = M[Row][Col] / Scale[Row];
+				}
+			}
+			const pxr::GfQuatd Qd = R4.ExtractRotationQuat().GetNormalized();
+			const pxr::GfQuatf Qf(static_cast<float>(Qd.GetReal()), pxr::GfVec3f(Qd.GetImaginary()));
+			const pxr::GfVec3d T = M.ExtractTranslation();
+
+			pxr::GfMatrix4d ScaleM(1.0), RotM(1.0);
+			ScaleM.SetScale(Scale);
+			RotM.SetRotate(pxr::GfQuatd(Qf.GetReal(), pxr::GfVec3d(Qf.GetImaginary())));
+			pxr::GfMatrix4d Rebuilt = ScaleM * RotM;
+			Rebuilt.SetTranslateOnly(T);
+			double Worst = 0.0;
+			for (int32 Row = 0; Row < 4; ++Row)
+			{
+				for (int32 Col = 0; Col < 4; ++Col)
+				{
+					Worst = FMath::Max(Worst, FMath::Abs(Rebuilt[Row][Col] - M[Row][Col]));
+				}
+			}
+			// The rotation is a quatf (as every take writes it): ~1e-7 per entry, times the axis scale.
+			const double MaxScale = FMath::Max3(FMath::Abs(Scale[0]), FMath::Abs(Scale[1]), FMath::Abs(Scale[2]));
+			if (Worst > 1e-5 * FMath::Max(1.0, MaxScale))
+			{
+				UE_LOG(LogTheatreTakeOffset, Warning, TEXT("Drag of %s kept as a matrix: translate / orient / scale rebuild it only to %.3g."), *PrimPath, Worst);
+				return;
+			}
+
+			const pxr::TfToken TranslateName("xformOp:translate");
+			const pxr::TfToken OrientName("xformOp:orient");
+			const pxr::TfToken ScaleName("xformOp:scale");
+			auto SetVec3 = [&Prim](const pxr::TfToken& Name, const pxr::GfVec3d& V, const pxr::SdfValueTypeName& DefaultType) -> bool
+			{
+				pxr::UsdAttribute Attr = Prim.GetAttribute(Name);
+				if (!Attr)
+				{
+					Attr = Prim.CreateAttribute(Name, DefaultType, /*custom*/ false);
+				}
+				if (Attr.GetTypeName() == pxr::SdfValueTypeNames->Float3)
+				{
+					return Attr.Set(pxr::GfVec3f(V));
+				}
+				return Attr.Set(V);
+			};
+			pxr::UsdAttribute OrientAttr = Prim.GetAttribute(OrientName);
+			if (!OrientAttr)
+			{
+				OrientAttr = Prim.CreateAttribute(OrientName, pxr::SdfValueTypeNames->Quatf, /*custom*/ false);
+			}
+			const bool bOrient = OrientAttr.GetTypeName() == pxr::SdfValueTypeNames->Quatd ? OrientAttr.Set(Qd) : OrientAttr.Set(Qf);
+			const bool bTranslate = SetVec3(TranslateName, T, pxr::SdfValueTypeNames->Double3);
+			const bool bScale = SetVec3(ScaleName, Scale, pxr::SdfValueTypeNames->Float3);
+			if (!bOrient || !bTranslate || !bScale)
+			{
+				UE_LOG(LogTheatreTakeOffset, Warning, TEXT("Drag of %s: translate / orient / scale could not be authored - kept as a matrix."), *PrimPath);
+				return;
+			}
+			const pxr::UsdGeomXformable Xformable{Prim};
+			pxr::VtTokenArray Order;
+			Order.push_back(TranslateName);
+			Order.push_back(OrientName);
+			Order.push_back(ScaleName);
+			Xformable.GetXformOpOrderAttr().Set(Order);
+
+			// The stock matrix on the edit target is out of the order now: remove its spec so it cannot come back to life.
+			const pxr::UsdEditTarget& Target = Stage->GetEditTarget();
+			const pxr::SdfLayerHandle Layer = Target.GetLayer();
+			const pxr::SdfPath SpecPath = Target.MapToSpecPath(Prim.GetPath());
+			if (Layer)
+			{
+				const pxr::SdfPrimSpecHandle PrimSpec = Layer->GetPrimAtPath(SpecPath);
+				const pxr::SdfAttributeSpecHandle MatrixSpec = Layer->GetAttributeAtPath(SpecPath.AppendProperty(pxr::TfToken("xformOp:transform")));
+				if (PrimSpec && MatrixSpec)
+				{
+					PrimSpec->RemoveProperty(MatrixSpec);
+				}
+			}
+		}
+
 		bool HandleTransformWriteBack(AUsdStageActor& StageActor, USceneComponent& Component, const UE::FUsdPrim& InPrim, const FTransform& RelativeTransform)
 		{
 			FScopedUsdAllocs UsdAllocs;
 
 			const pxr::UsdPrim Prim{InPrim};
 			const pxr::UsdGeomXformable Xformable{Prim};
-			if (!Xformable || !Xformable.TransformMightBeTimeVarying())
+			if (!Xformable)
 			{
-				return false;	 // static prim: the stock write-back is correct
+				return false;
+			}
+			if (!Xformable.TransformMightBeTimeVarying())
+			{
+				// A gprim (Cube, Sphere, ...) folds its size attributes into the stock matrix, and the stock path then resets them
+				// (AuthorIdentityTransformGprimAttributes runs only when this returns false): leave those to the stock path.
+				if (Prim.IsA<pxr::UsdGeomGprim>())
+				{
+					return false;
+				}
+				// Cameras and lights stay on the stock path too (main agent 2026-11-04): selecting / previewing a camera fires
+				// property-change events on its components, so this ran on CLICKS, not just drags - authoring ops into a shot layer
+				// that had no spec for the camera re-created its prim (USD "addition of prim .../cameras/camera1") and every camera
+				// actor was rebuilt, losing the preview CineCameras. Cameras are already translate / orient (add_camera); the
+				// consistency fix is for placed assets (prp / chr / fol / env slots).
+				if (Prim.IsA<pxr::UsdGeomCamera>() || Prim.HasAPI<pxr::UsdLuxLightAPI>())
+				{
+					return false;
+				}
+				pxr::UsdPrim MutablePrim = Prim;
+				UnrealToUsd::ConvertSceneComponent(Prim.GetStage(), &Component, MutablePrim);	 // stock: the matrix + visibility
+				RewriteStockMatrixAsTrs(Prim, RelativeTransform);
+				return true;
 			}
 
 			const pxr::UsdStageRefPtr Stage = Prim.GetStage();

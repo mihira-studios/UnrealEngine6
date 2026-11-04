@@ -15,6 +15,7 @@ class SBox;
 class SMenuAnchor;
 class SScrollBox;
 class SWrapBox;
+class SVerticalBox;
 class FJsonObject;
 
 /**
@@ -157,6 +158,37 @@ private:
 	/** Remove the mark's aim (it holds the earlier mark's). */
 	void ClearAim(const FString& MarkName);
 
+	// ---- the prop take's own row, above its marks (doc 100 G5 Follow ground; doc 99 H6 Held by) ----
+	/** A prop take: "Follow ground" (not on a held prop), "Held by ..." (cast characters / Not held), the joint, the grip line,
+	 *  Capture grip, Copy grip from, Discard nudge. The pure rules and words are TheatreRoutePropTray. */
+	TSharedRef<SWidget> MakePropTakeRow(const FTheatreRouteTakeView& V);
+	/** A character take whose character holds props (the shot projection's held_by, chosen prop takes only): "Holds: rifle_1 (right
+	 *  hand)". Always a widget: collapsed (and re-read per paint) while it holds nothing. */
+	TSharedPtr<SWidget> MakeHoldsLine();
+	/** ONE edit (one Ctrl+Z): set_route_mark height_mode 'ground' on every mark (bOn), or clear it on every ground mark. */
+	void SetFollowGround(bool bOn);
+	/** set_route_hold: Holder (a cast character's prim) at Joint (empty = keep the hold's joint, hand_r for a new hold). */
+	void SetHolder(const FString& Holder, const FString& Joint, const FText& Label);
+	void RemoveHold();
+	/** capture_route_hold_grip at the time the viewport shows (the stage actor's), one Ctrl+Z for the grip (the nudge is not undone). */
+	void CaptureGrip();
+	void DiscardNudge();
+	void CopyGripFrom(const FString& FromTakePath, const FText& Label);
+
+	// ---- Follows (doc 101 convoy on a prop take, doc 102 follow camera on a camera take) ----
+	/** The prop row's Follows pill (cast props / Not following), its gap (spacing cm OR delay s) and sideways offset, and its FOLLOW_*
+	 *  problems. Off on a held prop. Writes through UTheatreRouteEditService::SubmitPropFollow / SubmitRemovePropFollow. */
+	void AddPropFollowSlots(const FTheatreRouteTakeView& V, const TSharedRef<SWrapBox>& Row, const TSharedRef<SVerticalBox>& Problems);
+	/** A camera take's own row: Follows (cast props / Not following), Capture offset, lag, pitch / roll, Clear. Writes through
+	 *  UTheatreRouteEditService::SubmitCameraFollow / SubmitClearCameraFollow / SubmitCaptureCameraFollowOffset. */
+	TSharedRef<SWidget> MakeCameraTakeRow(const FTheatreRouteTakeView& V);
+	/** 2026-11-04: a camera row's "Ground clearance" pill + cm field (UTheatreRouteEditService::SubmitCameraClearance). */
+	void AddCameraClearanceSlots(const FTheatreRouteTakeView& V, const TSharedRef<SWrapBox>& Row);
+	/** 2026-11-04: a prop row's "Bank into turns" toggle + strength field (UTheatreRouteEditService::SubmitPropBank). */
+	void AddPropBankSlots(const FTheatreRouteTakeView& V, const TSharedRef<SWrapBox>& Row);
+	/** 2026-11-04: the preview's amber lines under a prop / camera row (FTheatreRouteTakeView::KinematicNotes), bound live. */
+	TSharedRef<SWidget> MakeKinematicNotes();
+
 	// ---- small widget factories ----
 	TSharedRef<SWidget> MakePill(const FText& Label, const FText& Tooltip, TFunction<void()> OnClicked, bool bEnabled = true, bool bOn = false, bool bLarge = false, bool bDestructive = false);
 	TSharedRef<SWidget> MakeMenuPill(const FText& Label, const FText& Tooltip, TArray<FMenuItem> Items, bool bEnabled = true, bool bLarge = false, bool bPrimary = false);
@@ -235,6 +267,13 @@ private:
 	TMap<FString, FTheatreRouteTakeView> TieViews;
 	TMap<FString, FString> TieErrors;
 	TSet<FString> TieReadsInFlight;
+
+	/** The "Held by" row's "other joint" text field is open (the joint menu's "Other joint..."). Local UI state. */
+	bool bHoldJointFieldOpen = false;
+
+	/** The Follows gap field shows this mode ("spacing" | "delay") until a value is committed; empty = the stored mode. Local UI state
+	 *  (switching the mode alone writes nothing: the new mode needs its own number). */
+	FString FollowGapModeUI;
 
 	/** Turn beats: 0 = degrees, 1 = face direction, 2 = target. Local until a value is committed ("MARK/BEAT" -> mode). */
 	TMap<FString, int32> TurnModeUI;

@@ -123,6 +123,13 @@ namespace TheatreGenAnim
 	/** True when a recorded Route fingerprint carries the get-up part (";getup="). */
 	THEATRE_API bool RouteFingerprintHasGetUp(const FString& Fingerprint);
 
+	/** Doc 103: Fingerprint + ";stride=<GRouteStrideCodeVersion>" when bStride (the take baked a pre-shot start or a turn on arrival),
+	 *  else Fingerprint unchanged. Appended LAST (after the get-up part). */
+	THEATRE_API FString WithRouteStridePart(const FString& Fingerprint, bool bStride);
+
+	/** True when a recorded Route fingerprint carries the doc 103 part (";stride="). */
+	THEATRE_API bool RouteFingerprintHasStride(const FString& Fingerprint);
+
 	/** CompareSolverFingerprints' answer. */
 	struct FSolverDrift
 	{

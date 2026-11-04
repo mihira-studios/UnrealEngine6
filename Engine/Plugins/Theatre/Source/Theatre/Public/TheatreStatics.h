@@ -552,6 +552,13 @@ public:
 	 * mode owner.
 	 */
 	static void SetShotDesignModeFlag(bool bInShotDesignMode);
+
+	/**
+	 * Camera bodies (the editor-only camera mesh) in every Theatre viewport. Lead 2026-11-04: visible in Set Design AND inside a
+	 * shot; hidden only in Shot Design's scene (clip) view, where no shot is loaded. Re-applied on a mode switch
+	 * (SetShotDesignModeFlag) and on every shot load / unload (UTheatreTimeline).
+	 */
+	static void RefreshCameraBodyVisibility();
 	
 	/* Flatten a shot's latest layout and upsert its entry in the scene clips file. */
 	static void AddShotClip(const FString& SceneRootPath, const FString& ShotName, float MasterStart, float ShotStart, float ShotEnd, const FString& ShotCam);

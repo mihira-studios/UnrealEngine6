@@ -119,7 +119,7 @@ namespace TheatreBlockingPair
 		bool IsVictim() const { return bPaired && Role == TEXT("victim"); }
 		bool IsAttacker() const { return bPaired && Role == TEXT("attacker"); }
 		bool IsTied() const { return IsAttacker() && !LeaderTakeId.IsEmpty() && !LeaderMark.IsEmpty() && !LeaderBeat.IsEmpty(); }
-		bool GetsUp() const { return After == TEXT("getsUp"); }
+		bool GetsUp() const { return After.Equals(TEXT("getsUp"), ESearchCase::CaseSensitive); }  // FString == ignores case
 	};
 
 	FAuthored ParseAuthored(const TSharedPtr<FJsonObject>& Pair);

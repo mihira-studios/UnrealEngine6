@@ -324,6 +324,22 @@ public:
 	bool HasHeldInput() const { return !HeldInputDirection.IsZero(); }
 
 	/**
+	 * Doc 103 (TURN ON ARRIVAL, Route bake only): face the travel heading PLUS this yaw offset (degrees, + = right) instead of the travel
+	 * heading itself - the body starts turning toward its arrival beat's facing while it is still walking in (a strafe). The caller (the
+	 * Route bake) grows it each step on the plan's clock (TheatreRouteInStride::ArrivalTurnOffsetDeg) and clears it at the arrival, where
+	 * the standing turn takes the rest from the live yaw. Exactly 0 (the default) = UpdateOrientation and the trajectory predictor are
+	 * untouched. Game thread only, between world ticks; read by the predictor on the animation worker (an independent scalar).
+	 */
+	void SetFacingOffsetFromTravelDeg(float InOffsetDeg) { FacingOffsetFromTravelDeg = InOffsetDeg; }
+	void ClearFacingOffsetFromTravel() { FacingOffsetFromTravelDeg = 0.0f; }
+	float GetFacingOffsetFromTravelDeg() const { return FacingOffsetFromTravelDeg; }
+
+	/** Doc 103: true while a turn on arrival is turning the body off its travel heading. The hook for an ABP that wants GASP's Strafe
+	 *  rotation mode during it (E_RotationMode is Blueprint-fed; not switched from C++). */
+	UFUNCTION(BlueprintPure, Category = "Theatre|Animation", meta = (BlueprintThreadSafe))
+	bool IsArrivalTurning() const { return FacingOffsetFromTravelDeg != 0.0f; }
+
+	/**
 	 * Route bake, route-baker/9 (relayed lead ruling 2026-10-14, "carry the speed"): start the next move AT this horizontal velocity
 	 * instead of from rest - the walk after a traversal clip's hand-back carries the clip's exit speed, exactly as the solver models
 	 * it. Sets the carried profile state (CurrentPlanarVelocity, the integrator's InitialVelocity next tick), the reported velocity
@@ -613,6 +629,10 @@ public:
 	 *  (CVar override if positive, else the midpoint of the adjacent measured loop speeds). */
 	static void GetGaitBandEdgesCmS(int32 InStyleIndex, double& OutRunFromCmS, double& OutSprintFromCmS);
 
+	/** Doc 104 trial: "walk 800.0, run 1200.0" for each Theatre.GaitTrial.StopDecel*CmS2 that is set (> 0), else empty. Every stop
+	 *  deceleration reader (GetGaitStopDecelCmS2, GetMeasuredGaitRow) honours them; a bake that writes refuses while this is non-empty. */
+	static FString GetStopDecelTrialSummary();
+
 	/** Theatre.Nav.Gait.Style, clamped to a valid row index. Any-thread. */
 	static int32 GetGaitStyleIndex();
 
@@ -688,6 +708,8 @@ private:
 	float PendingThrottle = 0.0f;
 	/** SetHeldInputDirection: unit, horizontal; zero = no held input (GetInputAcceleration as before). */
 	FVector HeldInputDirection = FVector::ZeroVector;
+	/** Doc 103: SetFacingOffsetFromTravelDeg. 0 = face the travel heading (every run but a turn on arrival). */
+	float FacingOffsetFromTravelDeg = 0.0f;
 
 	/** GFrameCounter of the last Request* call. Motion decays to zero when it goes stale. */
 	uint64 LastRequestFrame = 0;

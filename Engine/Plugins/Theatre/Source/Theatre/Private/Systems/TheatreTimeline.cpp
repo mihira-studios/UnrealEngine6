@@ -955,6 +955,7 @@ UTheatreShots* UTheatreTimeline::LoadShot(const FName& ShotName)
 			CurrentShot->FixUpDegenerateCameraFocusDistances();
 
 			OnShotLoaded.Broadcast(Shot);
+			UTheatreStatics::RefreshCameraBodyVisibility();	// bodies show inside a shot (lead 2026-11-04)
 			if (CurrentUsdStage)
 			{
 				UpdateShotActors();
@@ -1201,6 +1202,7 @@ bool UTheatreTimeline::UnloadShot()
 		// never called, so an exited shot kept refreshing from USD notices in scene view / set design.
 		UnloadedShot->OnShotUnload();
 		OnShotUnloaded.Broadcast(UnloadedShot);
+		UTheatreStatics::RefreshCameraBodyVisibility();	// back in the scene view: hidden in Shot Design
 	}
 	return true;
 }

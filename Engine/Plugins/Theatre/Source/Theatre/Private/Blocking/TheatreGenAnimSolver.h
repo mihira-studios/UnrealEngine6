@@ -535,6 +535,39 @@ namespace TheatreGenAnimSolver
 		TConstArrayView<float> InMaxWalkableRadiusCm,
 		const FSolveParams& InParams);
 
+	/**
+	 * Doc 103 (PRE-SHOT START): add InOffsetSec to every take-relative time of a solve - each mark's arrival / departure and each
+	 * traversal piece's take-off / crossing / landing / run-up start. Solve() always starts START's departure at 0; a Route take whose
+	 * START leaves before the shot (theatre:route:startSeconds < 0) is that solve shifted by the (negative) start, so every time stays
+	 * SHOT-relative. Exactly nothing changes at 0 (the only value every other caller has).
+	 */
+	void ShiftSolveTimes(FSolveResult& InOutResult, double InOffsetSec);
+
+	/**
+	 * Doc 103 review (2026-11-03, walk-around UAT: preview GOAL 0.853 s, bake 2.069 s): THE STOP RAMP REACHES BACK ACROSS PASS MARKS.
+	 * The bake's stop ramp caps the drive at sqrt(2 a_stop d) toward the next REST mark (a PASS is no action, so the cap is live from
+	 * the previous rest on - UTheatreGenAnimBaker APPROACH SHAPING). Solve() times each leg alone: a PASS leg ends at its cruise and the
+	 * leg into the rest mark starts from it, so when that last leg is too short to stop from the carry (carry > sqrt(2 a_stop L)) the
+	 * trapezoid falls into its decelerate-only branch and "arrives" CROSSING the rest mark at speed (the walk-around: 150 cm/s at the
+	 * GOAL after 119 cm from 200 cm/s at a 73.2 cm/s2 walk stop) - a time no bake can reach.
+	 *
+	 * This re-times exactly those chains as ONE walk from the previous rest (or START) over the legs' summed rounded length:
+	 * v(s) = min(sqrt(v0^2 + 2 a_up s), cruise, sqrt(2 a_stop (L - s))) - the bake's own ramp, in path length. A chain qualifies only
+	 * when every leg in it is blank-travel, same gait and cruise, with no traversal piece / approach / exit walk, every PASS in it has
+	 * no hold, and the leg into the rest mark carries in faster than its own stop ramp allows (the case above); every other leg and
+	 * every other solve is untouched. Marks and traversal pieces after a re-timed chain move by the chain's change. Returns the number
+	 * of chains re-timed (each gets a leg warning). Called ONLY on Route solves of a take with a pre-shot start or a turn on arrival
+	 * (TheatreRouteTraversal::SolveRouteTake, the Route bake's re-run) - the main agent's scope rule for doc 103; NOT YET for every
+	 * Route take (a lead call: it moves previews of plain takes whose plan is impossible today, and Arrive-with / pair timing reads them).
+	 */
+	int32 ApplyStopRampAcrossPass(FSolveResult& InOutResult, const FGaitTable& InGaits);
+
+	/** The walk ApplyStopRampAcrossPass models: from InV0CmS at s = 0 (dropped onto the ramp / cruise if faster), accelerate at
+	 *  InAccelUpCmS2 toward InCruiseCmS, never above sqrt(2 InStopDecelCmS2 (InTotalCm - s)). Returns the seconds to reach InSCm
+	 *  (clamped to [0, InTotalCm]; finite at InTotalCm) and the speed there via OutSpeedCmS. Exact, piecewise. */
+	double StopRampChainTimeSec(double InSCm, double InTotalCm, double InV0CmS, double InCruiseCmS, double InAccelUpCmS2,
+		double InStopDecelCmS2, double& OutSpeedCmS);
+
 	// ---- Free kinematic helpers. Exposed for unit testing independent of the whole Solve() pipeline.
 
 	/** Standard trapezoidal (or, when the leg is too short, triangular) speed profile: accelerate

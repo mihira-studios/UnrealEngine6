@@ -1,0 +1,112 @@
+{
+  "timeout_s": 4800,
+  "quit": true,
+  "steps": [
+    {
+      "settle_s": 45,
+      "timeout_s": 900,
+      "wait_stage": true
+    },
+    {
+      "wait_log_ever": "mounted mode switch overlay",
+      "timeout_s": 600
+    },
+    {
+      "sleep_s": 3
+    },
+    {
+      "cmd": "Theatre.Shell.ShotDesign"
+    },
+    {
+      "wait_log_ever": "docked bottom drawer via bus",
+      "timeout_s": 60
+    },
+    {
+      "sleep_s": 5
+    },
+    {
+      "cmd": "Theatre.Shot.Load sh001"
+    },
+    {
+      "settle_s": 30,
+      "wait_shot": "sh001",
+      "timeout_s": 900
+    },
+    {
+      "cmds": [
+        "Theatre.Stage.ApplyComplexAsSimple",
+        "Theatre.GenAnim.Settings.Reapply",
+        "Theatre.Nav.GroundProbeDiag 0",
+        "Theatre.Nav.DriverSpeedCmS -1",
+        "Theatre.Nav.DriverAccelCmS2 -1",
+        "Theatre.Nav.Group.MarkApproachDecelCmS2 -1",
+        "Theatre.Nav.AgentRadiusCm 34",
+        "Theatre.Nav.AgentHeightCm 180",
+        "Theatre.GenAnim.Bake.StopHeightDiagOffsetCm 0",
+        "Theatre.GenAnim.Bake.LegacyRange 0",
+        "Theatre.GenAnim.Bake.VerifyRootDeterminism 0",
+        "a.ParallelAnimUpdate 1",
+        "DDCVar.ThreadSafeAnimationUpdate.Enable 1",
+        "a.MotionWarping.Disable 0",
+        "a.animnode.offsetrootbone.enable 1",
+        "a.ParallelBlendPhysics 1"
+      ]
+    },
+    {
+      "py": "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/unattended/e2e/h45_setup.py"
+    },
+    {
+      "wait_log": "H45 SETUP DONE",
+      "timeout_s": 120
+    },
+    {
+      "sleep_s": 5
+    },
+    {
+      "cmd": "Theatre.Blocking.Enter"
+    },
+    {
+      "sleep_s": 25
+    },
+    {
+      "cmd": "Theatre.Blocking.Record"
+    },
+    {
+      "wait_log": "=== Route\\.Batch END|Record: nothing|nothing to record",
+      "timeout_s": 1800
+    },
+    {
+      "sleep_s": 10
+    },
+    {
+      "py": "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/unattended/e2e/h45_edit.py"
+    },
+    {
+      "wait_log": "H45 EDIT DONE",
+      "timeout_s": 120
+    },
+    {
+      "sleep_s": 10
+    },
+    {
+      "cmd": "Theatre.Blocking.Record"
+    },
+    {
+      "wait_log": "=== Route\\.Batch END|Record: nothing|nothing to record",
+      "timeout_s": 1800
+    },
+    {
+      "sleep_s": 10
+    },
+    {
+      "py": "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/unattended/e2e/h45_verify.py"
+    },
+    {
+      "wait_log": "H45 VERIFY DONE",
+      "timeout_s": 300
+    },
+    {
+      "sleep_s": 2
+    }
+  ]
+}

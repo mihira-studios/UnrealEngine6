@@ -4,6 +4,7 @@
 
 #include "Blocking/TheatreFightMath.h"
 #include "Blocking/TheatreFightPairs.h"
+#include "Blocking/TheatreRouteInStride.h"
 #include "Dom/JsonObject.h"
 #include "Dom/JsonValue.h"
 
@@ -385,6 +386,55 @@ namespace TheatreRouteTiming
 		return Mark.Beats.ContainsByPredicate([](const FBeatInput& B) { return BeatAbsorbsSlack(B); });
 	}
 
+	namespace
+	{
+		/** Doc 103 (turn on arrival): the lead share of a first-beat `turn` is turned while arriving, so the beat keeps only the rest and the
+		 *  solver is fed only the rest of its angle. Every case it cannot apply keeps the beat a standing turn and says why. */
+		void ApplyArrivalTurn(const FMarkInput& In, int32 BeatIndex, bool bFirstMark, const FOptions& Opt, FBeatPlan& BP, FMarkPlan& M)
+		{
+			BP.bOnArrival = true;
+			auto Note = [&BP](const FString& Why)
+			{
+				BP.Reason = BP.Reason.IsEmpty() ? Why : FString::Printf(TEXT("%s; %s"), *BP.Reason, *Why);
+			};
+			if (bFirstMark || BeatIndex != 0 || BP.Kind != TEXT("turn"))
+			{
+				Note(FString::Printf(TEXT("on arrival is ignored here (%s: only a turn that is the first beat of a mark after START)"),
+					TheatreRouteInStride::GCodeArrivalTurnPlace));
+				return;
+			}
+			if (BP.Timing != EBeatTiming::Timed || !BP.DurationSeconds.IsSet() || !(Opt.TurnRateDegS > 0.0))
+			{
+				Note(TEXT("turns on arrival once its angle is known (after the solve); planned as a standing turn until then"));
+				return;
+			}
+			if (FMath::IsNearlyZero(BP.TurnDeg))
+			{
+				return; // nothing to turn
+			}
+			if (!In.ArrivalLegSeconds.IsSet())
+			{
+				Note(TEXT("turns on arrival: how much overlaps the walk in needs the leg's time, known after the solve"));
+				return;
+			}
+			const double TurnSec = FMath::Abs(BP.TurnDeg) / Opt.TurnRateDegS;
+			const double Lead = TheatreRouteInStride::ArrivalTurnLeadSeconds(TurnSec, *In.ArrivalLegSeconds);
+			if (!(Lead > 0.0))
+			{
+				return;
+			}
+			const double LeadDeg = Lead >= TurnSec ? BP.TurnDeg : BP.TurnDeg * Lead / TurnSec;
+			const double Rest = FMath::Max(0.0, *BP.DurationSeconds - Lead);
+			BP.DurationSeconds = Rest;
+			BP.SolverSeconds = Rest;
+			BP.ArrivalLeadSeconds = Lead;
+			BP.ArrivalLeadTurnDeg = LeadDeg;
+			M.NetTurnDeg -= LeadDeg; // PlanBeat added the whole turn; the solver gets only what is turned standing
+			Note(FString::Printf(TEXT("turns %+.1f deg of %+.1f while arriving (the last %.3f s of the walk in), %.3f s standing after"),
+				LeadDeg, BP.TurnDeg, Lead, Rest));
+		}
+	}
+
 	FTakePlan PlanTake(const TArray<FMarkInput>& Marks, const FOptions& Options)
 	{
 		FTakePlan Plan;
@@ -479,6 +529,10 @@ namespace TheatreRouteTiming
 					Slack = SlackAuthoredSum > 0.0 ? In.ElasticSlackSeconds * Own / SlackAuthoredSum : In.ElasticSlackSeconds / SlackBeats;
 				}
 				FBeatPlan BP = PlanBeat(B, Options, Plan.bTakeHasMomentChip, M, Facing, Slack);
+				if (B.bOnArrival)
+				{
+					ApplyArrivalTurn(In, K, bFirst, Options, BP, M);
+				}
 				if (bCursorKnown)
 				{
 					BP.OffsetSeconds = Cursor;
@@ -604,6 +658,12 @@ namespace TheatreRouteTiming
 			if (I > 0)
 			{
 				Marks[I].ArrivalYawDeg = Headings[I];
+				// Doc 103: the leg's solved time, for a turn on arrival (read by nothing else; the polyline's leg times do not depend on
+				// hold magnitudes, doc 82 R11, so pass 1's number stands for the second solve too).
+				if (FirstPath.LegSeconds.IsValidIndex(I))
+				{
+					Marks[I].ArrivalLegSeconds = FirstPath.LegSeconds[I];
+				}
 			}
 			Out.ArrivalYawDeg[I] = Marks[I].ArrivalYawDeg;
 		}
@@ -800,7 +860,9 @@ namespace TheatreRouteTiming
 				{
 					return Refuse(I, TEXT("the facing this turn starts from is unknown (the mark's arrival heading was not given to the plan), so the turn cannot be aimed"));
 				}
-				const double Deg = B.TurnDeg;
+				// Doc 103 (turn on arrival): the lead share was turned while arriving - only the rest plays here, from where it left the
+				// body, onto the same facing (ArrivalLeadTurnDeg is 0 on every other beat, so Deg is the beat's turn as before).
+				const double Deg = B.TurnDeg - B.ArrivalLeadTurnDeg;
 				const double TurnSeconds = TurnRateDegS > 0.0 ? FMath::Abs(Deg) / TurnRateDegS : 0.0;
 				// ADR 69: the beat lasts max(duration, turn time); D16(5): the slack is stood BEFORE the turn.
 				const double Slack = FMath::Max(0.0, Budget - TurnSeconds);
@@ -1004,6 +1066,7 @@ namespace TheatreRouteTiming
 					}
 					Beat.bElastic = ReadBool(B, TEXT("elastic"));
 					Beat.bUntilShotEnd = ReadBool(B, TEXT("until_shot_end"));
+					Beat.bOnArrival = ReadBool(B, TEXT("on_arrival")); // doc 103: absent on every beat without it
 					if (ReadNumber(B, TEXT("turn_degrees"), D))
 					{
 						Beat.TurnDegrees = D;
@@ -1088,6 +1151,13 @@ namespace TheatreRouteTiming
 		if (Beat.bAfterGetUp)
 		{
 			O->SetBoolField(TEXT("after_get_up"), true); // additive, only on such a beat (every other beat's JSON is unchanged)
+		}
+		if (Beat.bOnArrival)
+		{
+			// Doc 103 (additive, only on a turn-on-arrival beat): how much of the turn happens while arriving.
+			O->SetBoolField(TEXT("on_arrival"), true);
+			O->SetNumberField(TEXT("arrival_lead_seconds"), Beat.ArrivalLeadSeconds);
+			O->SetNumberField(TEXT("arrival_lead_turn_deg"), Beat.ArrivalLeadTurnDeg);
 		}
 		return O;
 	}

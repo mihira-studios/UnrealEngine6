@@ -27,6 +27,7 @@
 #include "Actions/TheatreOpenUsdStage.h"
 #include "Engine/Blueprint.h"
 #include "Editor.h"
+#include "Systems/TheatreTimeline.h"
 #include "ScopedTransaction.h"
 #include "Misc/ITransaction.h"
 #include "Engine/World.h"
@@ -1269,11 +1270,18 @@ void UTheatreStatics::SetShotDesignModeFlag(bool bInShotDesignMode)
 {
 	bTheatreIsShotDesignModeMirror = bInShotDesignMode;
 
-	// Camera bodies show in Set Design only - never in Shot Design (scene view or inside a shot), where the viewport
-	// is mostly looking through one camera and the bodies of the cameras around it would sit in the shot.
+	RefreshCameraBodyVisibility();
+}
+
+void UTheatreStatics::RefreshCameraBodyVisibility()
+{
+	// Lead 2026-11-04 ("that's a regression"): camera bodies show in Set Design and inside a shot; only Shot Design's scene
+	// (clip) view - no shot loaded - hides them. (The 2026-11-02 rule hid them everywhere in Shot Design.)
+	const UTheatreTimeline* Timeline = GEditor ? GEditor->GetEditorSubsystem<UTheatreTimeline>() : nullptr;
+	const bool bInShot = Timeline && Timeline->GetCurrentShot() != nullptr;
 	if (ITheatreViewportService* ViewportService = GetTheatreViewportService())
 	{
-		ViewportService->SetCameraBodiesVisible(!bInShotDesignMode);
+		ViewportService->SetCameraBodiesVisible(!bTheatreIsShotDesignModeMirror || bInShot);
 	}
 }
 

@@ -2,6 +2,8 @@
 
 #include "TheatreLevelEnvironment.h"
 
+#include "ProfilingDebugging/CpuProfilerTrace.h"
+
 #include "Components/DirectionalLightComponent.h"
 #include "Components/ExponentialHeightFogComponent.h"
 #include "Components/SkyAtmosphereComponent.h"
@@ -426,7 +428,7 @@ namespace TheatreLevelEnvironment
 				}
 			});
 			// Per-shot sky values come from the clips, so they change with the frame.
-			Binding.TimeChanged = StageActor->OnTimeChanged.AddLambda([Weak]() { SyncSky(Weak.Get()); });
+			Binding.TimeChanged = StageActor->OnTimeChanged.AddLambda([Weak]() { SyncSkyIfChanged(Weak.Get()); });
 			// A full (re)load sends no prim notices; the sky light exists only once it has finished.
 			Binding.StageLoaded = StageActor->OnStageLoaded.AddLambda([Weak]() { SyncForStageActor(Weak.Get()); });
 			StageBindings.Add(Weak, Binding);
@@ -860,6 +862,7 @@ namespace TheatreLevelEnvironment
 
 	int32 SetSkyMesh(UWorld* World, const TheatreSky::FState& State, UTexture2D* HdriTexture)
 	{
+		TRACE_CPUPROFILER_EVENT_SCOPE(Theatre::SetSkyMesh);
 		if (!World)
 		{
 			return 0;
@@ -974,6 +977,7 @@ namespace TheatreLevelEnvironment
 
 	void SyncSky(AUsdStageActor* StageActor)
 	{
+		TRACE_CPUPROFILER_EVENT_SCOPE(Theatre::SyncSky);
 		if (!IsValid(StageActor))
 		{
 			return;
@@ -1071,6 +1075,53 @@ namespace TheatreLevelEnvironment
 		{
 			RequestCube(Key);
 		}
+	}
+
+	namespace
+	{
+		/** What the last time-driven SyncSky applied, per stage actor. */
+		struct FSkyStamp
+		{
+			FString DomePath;
+			TheatreSky::FState State;
+		};
+		TMap<TWeakObjectPtr<AUsdStageActor>, FSkyStamp> LastTimeSyncedSky;
+
+		bool SameSky(const TheatreSky::FState& A, const TheatreSky::FState& B)
+		{
+			return A.Mode == B.Mode && A.Gradient == B.Gradient && A.TimeOfDay == B.TimeOfDay && A.Tint == B.Tint
+				&& A.HdriFile == B.HdriFile && A.DomeFromUe.Equals(B.DomeFromUe, 0.0) && A.bVisible == B.bVisible;
+		}
+	}
+
+	void SyncSkyIfChanged(AUsdStageActor* StageActor)
+	{
+		TRACE_CPUPROFILER_EVENT_SCOPE(Theatre::SyncSkyIfChanged);
+		if (!IsValid(StageActor))
+		{
+			return;
+		}
+		const UE::FUsdStage& Stage = StageActor->GetUsdStage();
+		FSkyStamp Now;
+		Now.DomePath = TheatreSky::FindRigDome(Stage);
+		if (!Now.DomePath.IsEmpty())
+		{
+			TheatreSky::ReadState(Stage, Now.DomePath, StageActor->GetTime(), Now.State);
+		}
+		const TWeakObjectPtr<AUsdStageActor> Weak(StageActor);
+		if (const FSkyStamp* Last = LastTimeSyncedSky.Find(Weak); Last && Last->DomePath == Now.DomePath && SameSky(Last->State, Now.State))
+		{
+			return;
+		}
+		for (auto It = LastTimeSyncedSky.CreateIterator(); It; ++It)
+		{
+			if (!It.Key().IsValid())
+			{
+				It.RemoveCurrent();
+			}
+		}
+		LastTimeSyncedSky.Add(Weak, MoveTemp(Now));
+		SyncSky(StageActor);
 	}
 
 	// --- Time of day ----------------------------------------------------------------------------------------------------
