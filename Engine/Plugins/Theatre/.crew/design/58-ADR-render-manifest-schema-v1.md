@@ -10,6 +10,8 @@ choices are the architect's, except where a lead ruling is quoted inline (Q4 n+1
 2026-10-01 rulings below). ~~Status remains PROPOSED after the 2026-09-30 fold-in.~~ Later 2026-09-30: Q8' (lead: "ok, do
 this, but see if you can make this configurable; pretty sure this is not a one way gate") added `shots[].output`.
 
+**2026-10-14 — manifestVersion 2 (user request, needs the lead's sign-off):** adds `preset.imageFormat` (`exr` | `png`), chosen from a menu on the timeline Render button. `exr` is the v1 behaviour. `png` writes every layer of each frame as its own PNG sequence under `{outputDir}/png/{layer}/{seq}_{shot}_v###_{layer}.{frame}.png` (beauty sRGB 8-bit, depth 16-bit grey scaled over the shot with near/far in `png/depth/depth_range.json`, normal 8-bit, tag mattes 8-bit RGBA straight alpha in the palette colour); the EXRs are an intermediate and are deleted. The reader reads version 2 only (nothing re-reads a finished render's manifest).
+
 **2026-10-01 fold-in (before ratification, same day).** Fields and conventions added, all inside v1 because no
 production render with a v1 manifest exists yet (the spike's output under `Saved/SpikeOut*` is not a `v###` render):
 - `world.map` is now the **resolved render level** (Q6, RULED), and `world.gameMode` is the mandatory **no-pawn** game

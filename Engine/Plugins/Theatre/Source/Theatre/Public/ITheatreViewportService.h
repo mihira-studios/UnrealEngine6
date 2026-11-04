@@ -8,6 +8,8 @@
 #include "Features/IModularFeatures.h"
 #include "Templates/SharedPointer.h"
 
+struct FHitResult;
+
 class SWidget;
 class AActor;
 struct FSlateBrush;
@@ -388,6 +390,17 @@ public:
 	/** Whether the viewport is currently in Game View. */
 	virtual bool IsInGameView() const = 0;
 
+	/** Whether camera bodies (the editor-only camera mesh, EngineShowFlags.Cameras) are drawn, in every Theatre
+	 *  viewport (main, PIP). Set Design shows them, Shot Design never does (UTheatreStatics::SetShotDesignModeFlag).
+	 *  Applied per frame, so Game View on/off cannot bring them back. Default: visible. */
+	virtual void SetCameraBodiesVisible(bool bVisible) = 0;
+
+	/** The viewport helpers - light icons, camera bodies and camera frustums - on/off in every Theatre viewport (the
+	 *  toolbar's Helpers toggle). Selection outlines and gizmos stay. Applied per frame like camera bodies; camera
+	 *  bodies show only when both this and SetCameraBodiesVisible allow. Default: visible. */
+	virtual void SetHelpersVisible(bool bVisible) = 0;
+	virtual bool AreHelpersVisible() const = 0;
+
 	/**
 	 * Frame the viewport on the CURRENT EDITOR SELECTION - the same behaviour the F key gives, reusing
 	 * the viewport's own focus implementation (which unions each selected actor's whole attachment
@@ -429,6 +442,13 @@ public:
 	/** Change a registered panel's PanelSize (its height for a top/bottom bar) and re-lay the dock; panels pinned
 	 *  against it follow. No-op for an unknown Id or with no chip-dock. */
 	virtual void SetDockPanelSize(FName Id, float PanelSize) = 0;
+
+	/** STRICT surface pick (doc 75 §7a OQ5, ruled option A). Same screen-to-viewport deprojection as
+	 *  GetDropWorldLocation, but there is NO default-plane fallback: returns false when the cursor is not over the
+	 *  viewport OR the ray hits nothing, so callers can never place something in mid-air. On true, OutHit holds the
+	 *  hit actor, component, impact point and normal. Used by sit-socket placement (ADR 67 / R67-1), which needs the
+	 *  real surface and its normal. Default returns false so a service without a scene can't fake a hit. */
+	virtual bool PickSurface(const FVector2D& ScreenSpacePosition, FHitResult& OutHit) const { return false; }
 };
 
 /**

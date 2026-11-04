@@ -21,6 +21,12 @@
 #include "USDStageActor.h"
 #include "USDStageModule.h"
 #include "CameraConsoleCameraAccess.h"
+#include "CameraConsolePersistence.h"
+#include "UsdWrappers/SdfLayer.h"
+#include "UsdWrappers/SdfPath.h"
+#include "UsdWrappers/UsdAttribute.h"
+#include "UsdWrappers/UsdPrim.h"
+#include "UsdWrappers/UsdStage.h"
 #include "CineCameraComponent.h"
 #include "Containers/Ticker.h"
 #include "Editor.h"
@@ -28,6 +34,7 @@
 #include "Modules/ModuleManager.h"
 #include "Settings/LevelEditorViewportSettings.h"
 #include "TheatreStatics.h"
+#include "TheatreSceneCamera.h"
 #include "HAL/PlatformTime.h"
 #include "ScopedTransaction.h"
 #include "UObject/UObjectGlobals.h"
@@ -74,6 +81,442 @@ void FTheatreCameraConsoleModule::StartupModule()
 
 	// Give each new VCam the console's framing for its camera (delivery aspect + guides).
 	VCamSessionStartedHandle = UTheatreVCamTake::OnSessionStarted().AddRaw(this, &FTheatreCameraConsoleModule::ApplyConsoleFramingToVCam);
+
+	// Console changes are saved as they happen (lens, per-camera settings, operator preferences).
+	SavedOperatorSettingsJson = CameraConsolePersistence::LoadOperatorSettings();
+	// ...and edits still inside their idle window land before a shot / mode switch changes the edit layer.
+	PreStageRecomposeHandle = UTheatreStatics::OnPreStageRecompose.AddRaw(this, &FTheatreCameraConsoleModule::FlushPendingCameraWriteBacks);
+	PersistenceTickerHandle = FTSTicker::GetCoreTicker().AddTicker(
+		FTickerDelegate::CreateRaw(this, &FTheatreCameraConsoleModule::TickConsolePersistence), 0.1f);
+}
+
+namespace
+{
+	/** How long a console change must sit still before it is saved: a slider drag or stick zoom is one write,
+	 *  not one per tick (same window as the console's camera-move write-back). */
+	constexpr double ConsolePersistIdleSeconds = 0.35;
+	/** A failed write (stage mid-transition, handler error) keeps the edit and tries again after this long. */
+	constexpr double ConsolePersistRetrySeconds = 2.0;
+
+	/** What the persistence tick knows about one camera (keyed by prim path, like StateByPrimPath). */
+	struct FConsolePersistWatch
+	{
+		/** The actor the lens baseline was taken from; a regenerated actor re-baselines. */
+		TWeakObjectPtr<AActor> Actor;
+		/** Lens as USD holds it: last read after a USD-driven change, or last saved. */
+		CameraConsolePersistence::FLensValues Baseline;
+		CameraConsolePersistence::FLensValues Pending;
+		double LensChangedAt = 0.0;
+		bool bLensDirty = false;
+		bool bHasBaseline = false;
+		bool bFocusWasDriven = false;
+		float StageTime = 0.f;
+		/** Edit target the baseline was taken under. A pending edit is never written into a different layer. */
+		FString EditTarget;
+		/** The baseline was taken in scene view, where lens changes are preview only (IsSceneView). */
+		bool bPreviewOnly = false;
+		/** The "preview only" toast was shown for this camera during the current scene-view visit. */
+		bool bPreviewNoticeShown = false;
+
+		/** Stage (root layer) whose stored settings were read into the state; empty until that succeeds. Camera
+		 *  settings are never written before it, so defaults cannot overwrite settings not read yet. */
+		FString RestoredForStage;
+		FString SavedCameraJson;
+		FString PendingCameraJson;
+		double CameraJsonChangedAt = 0.0;
+	};
+	/** Shared refs: a reference into the map must survive the Python dispatches made while holding it. */
+	TMap<FString, TSharedRef<FConsolePersistWatch>> GPersistWatch;
+
+	TSharedRef<FConsolePersistWatch> WatchFor(const FString& PrimPath)
+	{
+		if (const TSharedRef<FConsolePersistWatch>* Found = GPersistWatch.Find(PrimPath))
+		{
+			return *Found;
+		}
+		return GPersistWatch.Add(PrimPath, MakeShared<FConsolePersistWatch>());
+	}
+
+	/** Prim paths the stage actor re-read from USD since the last persistence tick (OnUsdPrimChanged). A camera's
+	 *  lens changing because USD changed is not an edit to save - it moves the baseline instead. */
+	TArray<FString> GUsdChangedPrimPaths;
+
+	FString GPendingOperatorJson;
+	double GOperatorChangedAt = 0.0;
+
+	AUsdStageActor* FindEditorStageActor()
+	{
+		UWorld* World = (GEditor && !GEditor->PlayWorld) ? GEditor->GetEditorWorldContext().World() : nullptr;
+		if (!World)
+		{
+			return nullptr;
+		}
+		for (TActorIterator<AUsdStageActor> It(World); It; ++It)
+		{
+			return *It;
+		}
+		return nullptr;
+	}
+
+	/** A take is being recorded: the camera prim is not written until it is over (the take owns the lens). */
+	bool IsTakeRecording()
+	{
+		return UTheatreCameraTake::bIsRecording() || UTheatreVCamTake::IsRecording();
+	}
+
+	/** Theatre camera prims all live under /world; anything else is the actor-path fallback key (non-USD actor). */
+	bool IsUsdCameraKey(const FString& Key)
+	{
+		return Key.StartsWith(TEXT("/world/"));
+	}
+
+	/** cam_<scope>, the scene camera each shot's clip bakes its active camera onto (UTheatreTimeline::GetSceneCameraPrimPath). */
+	bool IsSceneCameraKey(const FString& Key)
+	{
+		const FString Scope = FPlatformMisc::GetEnvironmentVariable(TEXT("MVL_SCOPE"));
+		return !Scope.IsEmpty() && Key == FString::Printf(TEXT("/world/%s/cameras/cam_%s"), *Scope, *Scope);
+	}
+
+	/** Whether the stage actor re-reads this camera prim on a time change: it does for prims with a time-varying
+	 *  attribute (its own transform, lens, or clip-sourced values), and leaves every other prim's component alone. */
+	bool IsCameraPrimTimeVarying(AUsdStageActor& StageActor, const FString& PrimPath)
+	{
+		const UE::FUsdPrim Prim = StageActor.GetUsdStage().GetPrimAtPath(UE::FSdfPath(*PrimPath));
+		if (!Prim)
+		{
+			return true; // unknown: re-baseline, as before
+		}
+		for (const UE::FUsdAttribute& Attr : Prim.GetAttributes())
+		{
+			if (Attr.ValueMightBeTimeVarying())
+			{
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/**
+	 * Scene view: Shot Design with no shot open - the scene clips compose over master and master is the edit
+	 * target. A lens written there lands in master, where every shot with its own lens value (keyed into its clip)
+	 * overrides it, so the change would look like it reverts as soon as the playhead moves. Lens changes in scene
+	 * view are therefore preview only (user decision 2026-10-21); set lenses in Set Design or inside a shot.
+	 * Decided from the composition itself, not the timeline's current shot, so the flush at the start of a shot
+	 * switch (OnPreStageRecompose) still sees the mode the edit was made in.
+	 */
+	bool IsSceneView(AUsdStageActor& StageActor)
+	{
+		const UE::FUsdStage& Stage = StageActor.GetUsdStage();
+		if (!Stage || !Stage.GetEditTarget().GetIdentifier().EndsWith(TEXT("_master.usda")))
+		{
+			return false;
+		}
+		for (const FString& SubLayer : Stage.GetRootLayer().GetSubLayerPaths())
+		{
+			if (SubLayer.EndsWith(TEXT("_scene_clips.usda")))
+			{
+				return true;
+			}
+		}
+		return false;
+	}
+
+	FString StageRootPath(AUsdStageActor& StageActor)
+	{
+		const UE::FUsdStage& Stage = StageActor.GetUsdStage();
+		return Stage ? Stage.GetRootLayer().GetRealPath() : FString();
+	}
+
+	FString EditTargetPath(AUsdStageActor& StageActor)
+	{
+		const UE::FUsdStage& Stage = StageActor.GetUsdStage();
+		return Stage ? Stage.GetEditTarget().GetIdentifier() : FString();
+	}
+
+	/** Reads the camera's stored console settings (theatre:cameraConsole) from the current stage into State. False
+	 *  while that is not possible yet (prim not composed); the persistence tick retries. */
+	bool RestoreCameraSettings(AUsdStageActor& StageActor, const FString& PrimPath, FCameraConsoleState& State, FConsolePersistWatch& Watch)
+	{
+		using namespace CameraConsolePersistence;
+
+		const FString Root = StageRootPath(StageActor);
+		if (Root.IsEmpty() || !StageActor.GetUsdStage().GetPrimAtPath(UE::FSdfPath(*PrimPath)))
+		{
+			return false;
+		}
+
+		const FString Stored = ReadCameraSettings(StageActor, PrimPath);
+		UCineCameraComponent* Cine = GetCineCameraComponent(State);
+		if (!Stored.IsEmpty())
+		{
+			ApplyCameraSettingsJson(State, Stored);
+			// Letterbox is the camera's own bConstrainAspectRatio (the viewfinder reads it back into State on open).
+			if (Cine)
+			{
+				Cine->bConstrainAspectRatio = State.bLetterbox;
+			}
+			UE_LOG(LogTheatreCameraConsolePilot, Display, TEXT("[Persistence] Restored Camera Console settings of %s."), *PrimPath);
+		}
+		else if (Cine)
+		{
+			State.bLetterbox = Cine->bConstrainAspectRatio;
+		}
+
+		// What is stored now: only a later change is written.
+		Watch.RestoredForStage = Root;
+		Watch.SavedCameraJson = CameraSettingsToJson(State);
+		Watch.PendingCameraJson.Reset();
+		return true;
+	}
+}
+
+void FTheatreCameraConsoleModule::RestoreSavedSettings(const FString& PrimPath, FCameraConsoleState& State)
+{
+	CameraConsolePersistence::ApplyOperatorSettingsJson(State, SavedOperatorSettingsJson);
+	if (!IsUsdCameraKey(PrimPath))
+	{
+		return;
+	}
+
+	const TSharedRef<FConsolePersistWatch> Watch = WatchFor(PrimPath);
+	Watch->RestoredForStage.Reset();
+	Watch->bHasBaseline = false;
+	Watch->bLensDirty = false;
+	if (AUsdStageActor* StageActor = FindEditorStageActor())
+	{
+		RestoreCameraSettings(*StageActor, PrimPath, State, *Watch);
+	}
+}
+
+bool FTheatreCameraConsoleModule::TickConsolePersistence(float /*DeltaTime*/)
+{
+	PersistConsoleState(/*bIgnoreIdle*/ false);
+	return true;
+}
+
+void FTheatreCameraConsoleModule::FlushConsolePersistence()
+{
+	PersistConsoleState(/*bIgnoreIdle*/ true);
+}
+
+void FTheatreCameraConsoleModule::PersistConsoleState(bool bIgnoreIdle)
+{
+	using namespace CameraConsolePersistence;
+
+	TArray<FString> UsdChanged = MoveTemp(GUsdChangedPrimPaths);
+	GUsdChangedPrimPaths.Reset();
+	if (StateByPrimPath.IsEmpty())
+	{
+		return;
+	}
+	AUsdStageActor* StageActor = FindEditorStageActor();
+	if (!StageActor || !StageActor->GetUsdStage())
+	{
+		return;
+	}
+	// So OnUsdPrimChanged reports USD-driven camera changes even before the console was ever opened.
+	EnsureBoundToStage(StageActor);
+
+	const bool bRecording = IsTakeRecording();
+	const double Now = FPlatformTime::Seconds();
+	const float StageTime = StageActor->GetTime();
+	const FString StageRoot = StageRootPath(*StageActor);
+	const FString EditTarget = EditTargetPath(*StageActor);
+	const bool bLensPreviewOnly = IsSceneView(*StageActor);
+
+	// --- Operator preferences: one set for every camera. ---
+	bool bOperatorChanged = false;
+	for (const TPair<FString, TSharedRef<FCameraConsoleState>>& Pair : StateByPrimPath)
+	{
+		const FString Json = OperatorSettingsToJson(*Pair.Value);
+		if (Json != SavedOperatorSettingsJson)
+		{
+			bOperatorChanged = true;
+			if (Json != GPendingOperatorJson)
+			{
+				GPendingOperatorJson = Json;
+				GOperatorChangedAt = Now;
+			}
+			break;
+		}
+	}
+	if (!bOperatorChanged)
+	{
+		GPendingOperatorJson.Reset(); // changed and changed back inside the idle window: nothing to save
+	}
+	else if (bIgnoreIdle || Now - GOperatorChangedAt >= ConsolePersistIdleSeconds)
+	{
+		SaveOperatorSettings(GPendingOperatorJson);
+		SavedOperatorSettingsJson = GPendingOperatorJson;
+		for (const TPair<FString, TSharedRef<FCameraConsoleState>>& Pair : StateByPrimPath)
+		{
+			ApplyOperatorSettingsJson(*Pair.Value, SavedOperatorSettingsJson);
+		}
+		GPendingOperatorJson.Reset();
+		UE_LOG(LogTheatreCameraConsolePilot, Verbose, TEXT("[Persistence] Saved Camera Console operator preferences."));
+	}
+
+	// A copy: the writes below dispatch into Python, and nothing may add a state mid-iteration.
+	const TArray<TPair<FString, TSharedRef<FCameraConsoleState>>> States = StateByPrimPath.Array();
+	for (const TPair<FString, TSharedRef<FCameraConsoleState>>& Pair : States)
+	{
+		const FString& PrimPath = Pair.Key;
+		if (!IsUsdCameraKey(PrimPath))
+		{
+			continue;
+		}
+		FCameraConsoleState& State = *Pair.Value;
+		const TSharedRef<FConsolePersistWatch> WatchRef = WatchFor(PrimPath);
+		FConsolePersistWatch& Watch = *WatchRef;
+		AActor* Actor = State.CameraActor.Get();
+		UCineCameraComponent* Cine = GetCineCameraComponent(State);
+		if (!Actor || !Cine)
+		{
+			Watch.bHasBaseline = false;
+			Watch.bLensDirty = false;
+			continue;
+		}
+
+		// --- Per-camera console settings -> theatre:cameraConsole in master. Only once this stage's stored
+		// settings have been read, and not mid-take (the camera prim is left alone while a take records). ---
+		if (Watch.RestoredForStage == StageRoot || RestoreCameraSettings(*StageActor, PrimPath, State, Watch))
+		{
+			const FString CameraJson = CameraSettingsToJson(State);
+			if (CameraJson != Watch.SavedCameraJson)
+			{
+				if (CameraJson != Watch.PendingCameraJson)
+				{
+					Watch.PendingCameraJson = CameraJson;
+					Watch.CameraJsonChangedAt = Now;
+				}
+				if (!bRecording && (bIgnoreIdle || Now >= Watch.CameraJsonChangedAt + ConsolePersistIdleSeconds))
+				{
+					if (WriteCameraSettings(*StageActor, PrimPath, CameraJson))
+					{
+						Watch.SavedCameraJson = CameraJson;
+					}
+					else
+					{
+						Watch.CameraJsonChangedAt = Now + ConsolePersistRetrySeconds;
+					}
+				}
+			}
+		}
+
+		// The stage actor writes a camera prim back from its component whenever the camera is moved (console move
+		// write-back, gizmo drag) and takes 'fStop' from the post-process depth-of-field override, which the camera
+		// never updates from its aperture (GetCameraView overrides it on the view only). Kept equal to the live
+		// aperture, or that write-back would put back the aperture USD held when the camera was last read.
+		if (Cine->PostProcessSettings.bOverride_DepthOfFieldFstop
+			&& !FMath::IsNearlyEqual(Cine->PostProcessSettings.DepthOfFieldFstop, Cine->CurrentAperture))
+		{
+			Cine->PostProcessSettings.DepthOfFieldFstop = Cine->CurrentAperture;
+		}
+
+		// --- Lens -> the camera prim, in the stage's edit target. ---
+		// Never cam_<scope>: every shot's clip bakes its active camera onto it, so a value written to it shows nowhere.
+		if (IsSceneCameraKey(PrimPath))
+		{
+			Watch.bHasBaseline = false;
+			Watch.bLensDirty = false;
+			continue;
+		}
+		FLensValues Live = FLensValues::Capture(*Cine);
+		const bool bUsdChanged = UsdChanged.ContainsByPredicate([&PrimPath](const FString& Changed)
+		{
+			return Changed == TEXT("/") || PrimPath == Changed || PrimPath.StartsWith(Changed + TEXT("/"));
+		});
+		// A new stage time re-reads the camera from USD only when its prim is animated; otherwise the camera keeps
+		// whatever the console set, and re-baselining would swallow an edit made during playback or a scrub.
+		if (Watch.bHasBaseline && Watch.StageTime != StageTime && !IsCameraPrimTimeVarying(*StageActor, PrimPath))
+		{
+			Watch.StageTime = StageTime;
+		}
+		if (!Watch.bHasBaseline || Watch.Actor.Get() != Actor || Watch.StageTime != StageTime || bUsdChanged
+			|| bRecording || Watch.EditTarget != EditTarget || Watch.bPreviewOnly != bLensPreviewOnly)
+		{
+			// USD (a scrub, a take switch, a resync, a new edit target) or a recording now owns the lens. An edit
+			// still waiting out its idle window was made before that: keep it, but only into the layer it was made
+			// for. (Shot and mode switches flush first - OnPreStageRecompose - so that drop is a last resort.)
+			if (Watch.bHasBaseline && Watch.bLensDirty && Watch.Actor.Get() == Actor && !bRecording)
+			{
+				if (Watch.bPreviewOnly)
+				{
+					// Made in scene view: preview only, never written.
+				}
+				else if (Watch.EditTarget == EditTarget)
+				{
+					WriteLens(*StageActor, PrimPath, Watch.Pending.DiffAsIntrinsics(Watch.Baseline, /*bSkipFocus*/ false));
+				}
+				else
+				{
+					UE_LOG(LogTheatreCameraConsolePilot, Warning, TEXT("[Persistence] Lens edit of %s dropped: the edit layer changed before it was saved."), *PrimPath);
+				}
+			}
+			Watch.Baseline = Live;
+			Watch.bHasBaseline = true;
+			Watch.bLensDirty = false;
+			Watch.Actor = Actor;
+			Watch.StageTime = StageTime;
+			Watch.EditTarget = EditTarget;
+			if (Watch.bPreviewOnly != bLensPreviewOnly)
+			{
+				Watch.bPreviewNoticeShown = false; // a new scene-view visit tells the user again
+			}
+			Watch.bPreviewOnly = bLensPreviewOnly;
+			Watch.bFocusWasDriven = false;
+			continue;
+		}
+
+		// Focus that Focus Lock tracking (same gate as ApplyFocusLockDistance), the console's own self-heal, or the
+		// shot-load 250 m fix-up set is not an edit: a baseline focus of 0 is "unknown", and while tracking drives
+		// focus - and once more as it stops - the baseline just follows it.
+		const bool bFocusDriven = State.bFocusLocked && !State.bFocusTouchOverride && State.TrackingTargetActor.IsValid();
+		if (bFocusDriven || Watch.bFocusWasDriven || Watch.Baseline.FocusDistanceCm <= 0.f)
+		{
+			Watch.Baseline.FocusDistanceCm = Live.FocusDistanceCm;
+		}
+		Watch.bFocusWasDriven = bFocusDriven;
+
+		if (Live.NearlyEquals(Watch.Baseline))
+		{
+			Watch.bLensDirty = false;
+			continue;
+		}
+		if (!Watch.bLensDirty || !Live.NearlyEquals(Watch.Pending))
+		{
+			Watch.Pending = Live;
+			Watch.LensChangedAt = Now;
+			Watch.bLensDirty = true;
+		}
+		if (Watch.bPreviewOnly)
+		{
+			// Scene view: keep the change on the live camera as a preview, write nothing, and say so once.
+			if (bIgnoreIdle || Now >= Watch.LensChangedAt + ConsolePersistIdleSeconds)
+			{
+				if (!Watch.bPreviewNoticeShown)
+				{
+					Watch.bPreviewNoticeShown = true;
+					STheatreToast::Show(FText::FromString(TEXT("Scene view: lens changes are a preview and are not saved. Set the lens in Set Design (all shots) or inside a shot.")), 6.f);
+				}
+				UE_LOG(LogTheatreCameraConsolePilot, Display, TEXT("[Persistence] Lens of %s changed in scene view: preview only, not saved."), *PrimPath);
+				Watch.Baseline = Live;
+				Watch.bLensDirty = false;
+			}
+		}
+		else if (bIgnoreIdle || Now >= Watch.LensChangedAt + ConsolePersistIdleSeconds)
+		{
+			if (WriteLens(*StageActor, PrimPath, Live.DiffAsIntrinsics(Watch.Baseline, /*bSkipFocus*/ false)))
+			{
+				Watch.Baseline = Live;
+				Watch.bLensDirty = false;
+			}
+			else
+			{
+				Watch.LensChangedAt = Now + ConsolePersistRetrySeconds;
+			}
+		}
+	}
 }
 
 namespace
@@ -582,6 +1025,54 @@ void FTheatreCameraConsoleModule::ApplyConsoleFramingToVCam(AActor* VCamActor, c
 				}
 				UTheatreVCamTake::AddTapFocusExclusion(FramingContent);
 
+				// Recording timer, top-centre (by request: the operator sees the countdown and the running REC
+				// time on the phone, like Theatre's own "Recording in N" / "● REC" message, which lives in
+				// Theatre's window and never reaches the phone). Display only -- taps pass through.
+				TSharedRef<SWidget> TimerContent = SNew(SDPIScaler)
+					.DPIScale(VCamLensControlsScale)
+					.Visibility(EVisibility::HitTestInvisible)
+					[
+						SNew(SBorder)
+						.Visibility_Lambda([]()
+						{
+							return UTheatreVCamTake::IsCountingDown() || UTheatreVCamTake::IsRecording() ? EVisibility::HitTestInvisible : EVisibility::Collapsed;
+						})
+						.BorderImage(FTheatreAppStyle::Get().GetBrush("Theatre.Overlay.Panel.Background"))
+						.Padding(FMargin(14.f, 6.f))
+						[
+							SNew(STextBlock)
+							.Font(FTheatreAppStyle::Get().GetFontStyle("Theatre.Font.Heading"))
+							.ColorAndOpacity_Lambda([]()
+							{
+								return UTheatreVCamTake::IsRecording()
+									? FSlateColor(FLinearColor(1.f, 0.22f, 0.2f))
+									: FSlateColor(FLinearColor::White);
+							})
+							.Text_Lambda([]()
+							{
+								const float Countdown = UTheatreVCamTake::GetCountdownRemaining();
+								if (Countdown >= 0.f)
+									return FText::FromString(FString::Printf(TEXT("Recording in %d"), FMath::Max(1, FMath::CeilToInt(Countdown))));
+								const double Elapsed = UTheatreVCamTake::GetRecordingElapsedSeconds();
+								if (Elapsed < 0.0)
+									return FText::GetEmpty();
+								const int32 Total = FMath::FloorToInt32(Elapsed);
+								// Blinking dot, like a camera's REC tally.
+								const TCHAR* Dot = FMath::Fmod(Elapsed, 1.0) < 0.5 ? TEXT("●") : TEXT("○");
+								return FText::FromString(FString::Printf(TEXT("%s REC  %02d:%02d"), Dot, Total / 60, Total % 60));
+							})
+						]
+					];
+				UNativeWidgetHost* TimerHost = Hud->WidgetTree->ConstructWidget<UNativeWidgetHost>(UNativeWidgetHost::StaticClass(), TEXT("TheatreRecTimer"));
+				TimerHost->SetContent(TimerContent);
+				TimerHost->SetVisibility(ESlateVisibility::HitTestInvisible);
+				if (UOverlaySlot* Slot = Root->AddChildToOverlay(TimerHost))
+				{
+					Slot->SetHorizontalAlignment(HAlign_Center);
+					Slot->SetVerticalAlignment(VAlign_Top);
+					Slot->SetPadding(FMargin(0.f, 24.f, 0.f, 0.f));
+				}
+
 				// Theatre's finder frame (sensor frame, delivery-aspect outline + fill, guides, safe
 				// areas) -- the console's own painter on the same state, so the phone frames exactly
 				// like the console. Under every HUD control: added straight to the overlay's Slate
@@ -788,6 +1279,8 @@ void FTheatreCameraConsoleModule::ShutdownModule()
 
 	UTheatreStatics::OnPreSaveStage.Remove(PreSaveStageHandle);
 	PreSaveStageHandle.Reset();
+	UTheatreStatics::OnPreStageRecompose.Remove(PreStageRecomposeHandle);
+	PreStageRecomposeHandle.Reset();
 	UTheatreVCamTake::OnSessionStarted().Remove(VCamSessionStartedHandle);
 	VCamSessionStartedHandle.Reset();
 	if (GVCamSyncTicker.IsValid())
@@ -807,6 +1300,14 @@ void FTheatreCameraConsoleModule::ShutdownModule()
 		CameraWriteBackTickerHandle.Reset();
 	}
 	PendingCameraWriteBacks.Reset(); // no USD writes during module teardown
+	if (PersistenceTickerHandle.IsValid())
+	{
+		FTSTicker::GetCoreTicker().RemoveTicker(PersistenceTickerHandle);
+		PersistenceTickerHandle.Reset();
+	}
+	GPersistWatch.Empty();
+	GUsdChangedPrimPaths.Empty();
+	GPendingOperatorJson.Reset();
 
 	// Explicit removal: WatchForConsoleClose is bound with CreateRaw against `this`, so a ticker still
 	// registered past this point would call into a destroyed module on its next tick.
@@ -895,12 +1396,21 @@ TSharedRef<FCameraConsoleState> FTheatreCameraConsoleModule::GetOrCreateState(AA
 	{
 		// Re-point at whichever actor instance is CURRENT for this prim -- may be a freshly
 		// regenerated object if a stage resync happened since this state was last touched.
-		(*Existing)->CameraActor = CameraActor;
+		if ((*Existing)->CameraActor.Get() != CameraActor)
+		{
+			(*Existing)->CameraActor = CameraActor;
+			// A regenerated camera starts with the engine's letterbox default; keep the console's.
+			if (UCineCameraComponent* Cine = GetCineCameraComponent(**Existing))
+			{
+				Cine->bConstrainAspectRatio = (*Existing)->bLetterbox;
+			}
+		}
 		return *Existing;
 	}
 
 	TSharedRef<FCameraConsoleState> NewState = MakeShared<FCameraConsoleState>();
 	NewState->CameraActor = CameraActor;
+	RestoreSavedSettings(Key, *NewState);
 	StateByPrimPath.Add(Key, NewState);
 	return NewState;
 }
@@ -980,6 +1490,10 @@ void FTheatreCameraConsoleModule::StartOrStopRecording(AActor* CameraActor)
 	}
 	CameraActor = ConsolePanel->GetCameraActor();
 
+	// A lens or setting changed just before Record (still inside its idle window) is saved now: once the take
+	// records, the camera prim is left alone until it is over.
+	FlushConsolePersistence();
+
 	// A live VCam session is what Record controls, whichever camera the console happens to be open on --
 	// otherwise Record on a different camera would tear down the VCam the operator just connected
 	// their phone to, or start a Controller take beside it.
@@ -1024,12 +1538,9 @@ void FTheatreCameraConsoleModule::StartOrStopRecording(AActor* CameraActor)
 	}
 
 	UTheatreCameraTake* CamTake = Cast<UTheatreCameraTake>(Shot->GetActiveTakeForPrim(CameraPrim));
-	if (CamTake && !CamTake->IsTakeEmpty())
-	{
-		// A take with recorded sections already exists -- do not overwrite it.
-		STheatreToast::Show(FText::FromString("A recorded take already exists for this camera."));
-		return;
-	}
+	// Recording on a take that already has a recording OVERWRITES it (by request): the new recording
+	// replaces the old one only once it is committed -- UTheatreCameraTake::CommitSection drops the
+	// old sections and deactivates the old USD file. Cancel / failure keeps the old recording.
 
 	if (!CamTake)
 	{
@@ -1119,6 +1630,10 @@ void FTheatreCameraConsoleModule::EnsureBoundToStage(AUsdStageActor* StageActor)
 
 void FTheatreCameraConsoleModule::OnUsdPrimChanged(const FString& PrimPath, bool bResync)
 {
+	// The stage actor re-read this prim from USD: any camera lens under it now shows USD's value, which is not
+	// an edit for the persistence tick to save.
+	GUsdChangedPrimPaths.AddUnique(PrimPath);
+
 	// BUG FIX: activating/deactivating a take (the Take sheet's dropdown, or recording starting via
 	// UTheatreCameraTake::AddSection/stopping via StopRecording) dispatches into Python to (de)
 	// activate that take's USD sublayer, which can resync the stage and destroy/regenerate the
@@ -1210,6 +1725,13 @@ bool FTheatreCameraConsoleModule::RecoverFromPendingResync(float)
 
 void FTheatreCameraConsoleModule::OpenConsoleForCamera(const FString& PrimPath)
 {
+	// The scene camera cam_<scope> (and its cameras scope) is baked by Theatre alone: nothing may open the
+	// console on it, since the console pilots the actor and its gamepad context moves it.
+	if (TheatreSceneCamera::RefuseProtectedPrimPath(PrimPath, TEXT("open the Camera Console")))
+	{
+		return;
+	}
+
 	AActor* CameraActor = ResolveActorForPrimPath(PrimPath);
 	if (!CameraActor)
 	{
@@ -1594,6 +2116,9 @@ bool FTheatreCameraConsoleModule::TickCameraWriteBacks(float /*DeltaTime*/)
 
 void FTheatreCameraConsoleModule::FlushPendingCameraWriteBacks()
 {
+	// Lens and console settings still inside their idle window go first (pre-save, console close).
+	FlushConsolePersistence();
+
 	for (const TPair<TWeakObjectPtr<AActor>, double>& Pending : PendingCameraWriteBacks)
 	{
 		if (AActor* CameraActor = Pending.Key.Get())

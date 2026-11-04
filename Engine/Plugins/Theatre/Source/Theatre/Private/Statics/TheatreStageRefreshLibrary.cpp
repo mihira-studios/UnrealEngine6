@@ -3,11 +3,15 @@
 #include "Statics/TheatreStageRefreshLibrary.h"
 
 #include "TheatreStatics.h"
+#include "TheatreLevelEnvironment.h"
+#include "Physics/TheatreStageCollision.h"
 
 #include "Dom/JsonObject.h"
 #include "Editor.h"
 #include "EngineUtils.h"
 #include "HAL/IConsoleManager.h"
+#include "Misc/ConfigCacheIni.h"
+#include "UnrealUSDWrapper.h"
 #include "CoreGlobals.h"
 #include "Misc/ITransaction.h"
 #include "Templates/UnrealTemplate.h"
@@ -27,6 +31,21 @@ namespace TheatreStageRefresh
 		}
 		return FString::FromInt(static_cast<int32>(State));
 	}
+
+	static const TCHAR* ViewportConfigSection = TEXT("Theatre.Viewport");
+	static const TCHAR* ShowProxiesConfigKey = TEXT("bShowProxies");
+
+	static bool GetShowProxiesPreference()
+	{
+		bool bShow = false;
+		if (GConfig)
+		{
+			GConfig->GetBool(ViewportConfigSection, ShowProxiesConfigKey, bShow, GEditorPerProjectIni);
+		}
+		return bShow;
+	}
+
+	static AUsdStageActor* FindEditorStageActor();
 }
 
 bool UTheatreStageRefreshLibrary::RetranslateStageActor(AUsdStageActor* StageActor, FString& OutMessage)
@@ -110,10 +129,94 @@ bool UTheatreStageRefreshLibrary::RetranslateStageActor(AUsdStageActor* StageAct
 	// gizmo hooks (Theatre.cpp HandleUsdStageActorLoaded / HandleUsdPrimChanged) never see the new
 	// cameras. Kick the same refresh they would have run.
 	UTheatreStatics::RefreshCameraGizmos(StageActor);
+	// ...and the stage-asset collision pass (doc 78 §3 B), which those hooks also run. Synchronous: the retranslate is done.
+	TheatreStageCollision::ApplyComplexAsSimple(StageActor, TEXT("retranslate"));
 
 	OutMessage = FString::Printf(TEXT("Retranslated '%s' from the in-memory stage; time restored to %g."), *RootLayerId, SavedTime);
 	UE_LOG(LogTheatreStageRefresh, Log, TEXT("%s"), *OutMessage);
 	return true;
+}
+
+int32 UTheatreStageRefreshLibrary::GetPreferredPurposesToLoad()
+{
+	return static_cast<int32>(TheatreStageRefresh::GetShowProxiesPreference() ? EUsdPurpose::Proxy : EUsdPurpose::Render);
+}
+
+bool UTheatreStageRefreshLibrary::IsShowingProxies()
+{
+	// What the loaded scene actually shows; the saved choice when no scene is loaded.
+	if (const AUsdStageActor* StageActor = TheatreStageRefresh::FindEditorStageActor())
+	{
+		return (StageActor->PurposesToLoad & static_cast<int32>(EUsdPurpose::Proxy)) != 0;
+	}
+	return TheatreStageRefresh::GetShowProxiesPreference();
+}
+
+bool UTheatreStageRefreshLibrary::SetShowProxies(bool bShow, FString& OutMessage)
+{
+	OutMessage.Reset();
+	if (GEditor && GEditor->PlayWorld)
+	{
+		OutMessage = TEXT("Stop Play first: switching proxies reloads the scene.");
+		return false;
+	}
+
+	if (GConfig)
+	{
+		GConfig->SetBool(TheatreStageRefresh::ViewportConfigSection, TheatreStageRefresh::ShowProxiesConfigKey, bShow, GEditorPerProjectIni);
+		GConfig->Flush(/*bRemoveFromCache*/ false, GEditorPerProjectIni);
+	}
+
+	AUsdStageActor* StageActor = TheatreStageRefresh::FindEditorStageActor();
+	const int32 NewPurposes = GetPreferredPurposesToLoad();
+	if (!StageActor || StageActor->PurposesToLoad == NewPurposes)
+	{
+		OutMessage = TEXT("Saved; nothing to reload.");
+		return true;
+	}
+
+	if (StageActor->StageState != EUsdStageState::OpenedAndLoaded || !StageActor->GetBaseUsdStage())
+	{
+		// SetPurposesToLoad would load the stage, changing the user's chosen state. Set the property only; it takes
+		// effect at the next load.
+		StageActor->PurposesToLoad = NewPurposes;
+		OutMessage = TEXT("Saved; applies when the scene loads.");
+		return true;
+	}
+
+	// SetPurposesToLoad -> LoadUsdStage, which translates the live in-memory stage (it is still open) and resets Time.
+	// Same guards as RetranslateStageActor.
+	const float SavedTime = StageActor->GetTime();
+	{
+		TGuardValue<ITransaction*> SuppressUndo(GUndo, nullptr);
+		StageActor->SetPurposesToLoad(NewPurposes);
+	}
+	StageActor->SetTime(SavedTime);
+	UTheatreStatics::RefreshCameraGizmos(StageActor);
+
+	OutMessage = bShow ? TEXT("Showing proxies.") : TEXT("Hiding proxies.");
+	UE_LOG(LogTheatreStageRefresh, Display, TEXT("%s (PurposesToLoad=%d)"), *OutMessage, NewPurposes);
+	return true;
+}
+
+bool UTheatreStageRefreshLibrary::IsShowingSky()
+{
+	return TheatreLevelEnvironment::IsSkyBackgroundShown();
+}
+
+void UTheatreStageRefreshLibrary::SetShowSky(bool bShow)
+{
+	if (GConfig)
+	{
+		GConfig->SetBool(TheatreStageRefresh::ViewportConfigSection, TEXT("bShowSkyBackground"), bShow, GEditorPerProjectIni);
+		GConfig->Flush(/*bRemoveFromCache*/ false, GEditorPerProjectIni);
+	}
+	if (GEditor)
+	{
+		TheatreLevelEnvironment::ApplySkyBackgroundVisibility(GEditor->GetEditorWorldContext().World());
+		TheatreLevelEnvironment::ApplySkyBackgroundVisibility(GEditor->PlayWorld);
+	}
+	UE_LOG(LogTheatreStageRefresh, Display, TEXT("%s"), bShow ? TEXT("Showing the sky.") : TEXT("Hiding the sky (its light stays)."));
 }
 
 FString UTheatreStageRefreshLibrary::GetBaseStageRootLayerRealPath(AUsdStageActor* StageActor)

@@ -6,6 +6,7 @@
 #include "Dom/JsonValue.h"
 #include "Dom/JsonObject.h"
 #include "USDStageActor.h"
+#include "UsdWrappers/ForwardDeclarations.h"
 #include "Kismet/BlueprintFunctionLibrary.h"
 #include "TheatreStatics.generated.h"
 
@@ -14,6 +15,23 @@ class AUsdStageActor;
 class UCineCameraComponent;
 struct FTheatreAssetDefinition;
 struct FTransformInfo;
+
+/** One camera pose captured during a recording, stamped with the exact (fractional) stage time the
+ *  frame showed. Shared by the Controller and VCam capture workers (UTheatreStatics::ResampleTimedPoses). */
+struct FTheatreTimedPose
+{
+	double TimeCode = 0.0;
+	FVector Location = FVector::ZeroVector;
+	FQuat Rotation = FQuat::Identity;
+	/** Focus distance (the operator's ManualFocusDistance) and every captured lens intrinsic. */
+	float FocusDistance = 0.f;
+	float FocalLength = 0.f;
+	float Aperture = 0.f;
+	float SensorWidth = 0.f;
+	float SensorHeight = 0.f;
+	float SensorHorizontalOffset = 0.f;
+	float SensorVerticalOffset = 0.f;
+};
 
 
 namespace UE
@@ -334,20 +352,31 @@ public:
 	/** Function to add a camera to a stage */
 	static void AddCameraToStage(const AUsdStageActor* Stage, FVector Location, FRotator Rotation);
 
-	/** Function to add a light to a stage */
-	static void AddLightToStage(const AUsdStageActor* Stage, const FString& Type, FVector Location);
+	/** Add a light to the stage (add_light). bShotOnly (inside a shot only): the light is hidden in master and shown in the open shot, so it lights that
+	 *  shot alone - in the shot, in scene view and in renders (add_light's shot_only). */
+	static void AddLightToStage(const AUsdStageActor* Stage, const FString& Type, FVector Location, bool bShotOnly = false);
 
 
 	/** Function to delete selected assets on the stage */
 	static void DeleteSelected(const AUsdStageActor* Stage, TArray<UE::FUsdPrim> SelectedPrims);
 
-	/** Function to save the current stage */
+	/** Saves the stage: the edit target (save_root_layer), then every other unsaved layer of the sequence - never
+	 *  the scene root, the session layer, or anything outside the sequence folder. Flushes OnPreSaveStage first. */
 	static void SaveStage(const AUsdStageActor* Stage);
+
+	/** True if SaveStage has something to write: the edit target or another layer of the sequence's layer stack
+	 *  (master, a shot's lay/edits/takes) is unsaved. Cheap: looks at the layer stack only. */
+	static bool HasUnsavedStageChanges(const AUsdStageActor* Stage);
 
 	/** Broadcast at the start of every SaveStage, before anything is written: a module holding edits that have
 	 *  not reached USD yet (the Camera Console's debounced camera write-back) flushes them here so the save
 	 *  includes them. Game thread. */
 	static FSimpleMulticastDelegate OnPreSaveStage;
+
+	/** Broadcast at the start of EnterShot / ExitShot / EnterShotDesign / ExitShotDesign, before the layer stack or
+	 *  the edit target changes: pending edits (the Camera Console's debounced lens/settings saves) flush here so they
+	 *  land in the layer they were made for. Game thread. */
+	static FSimpleMulticastDelegate OnPreStageRecompose;
 
 	/** Function to create a new stage at the given path */
 	static void CreateSceneStage(const FString& StagePath, const FString& EnvironmentName = "", const TArray<FString>& Characters = TArray<FString>());
@@ -417,6 +446,18 @@ public:
 	   Emits every track; Python drops the ones that do not actually vary. */
 	static TMap<FString, TMap<int32, float>> BuildCameraIntrinsicTracks(
 		const TMap<FFrameNumber, FTransformInfo>& Recorded, const TArray<FFrameNumber>& Keys);
+
+	/* Fill Pose from the camera as it is right now: component location / rotation (so camera shake on the
+	   component is included), the operator's ManualFocusDistance (NOT the stale CurrentFocusDistance), and
+	   every lens intrinsic. Null Cine = transform from Camera only, lens fields zero. */
+	static void CaptureTimedPose(FTheatreTimedPose& Pose, const USceneComponent* Camera, const UCineCameraComponent* Cine);
+
+	/* Interpolate time-stamped samples (strictly increasing TimeCode) onto every whole frame they span:
+	   lerp for location / lens, slerp for rotation; a frame just outside the span clamps to the nearest
+	   sample. The one resampler both capture workers use, so a take records the same way either way.
+	   ShotStartFrame: when the first sample lands just after it (a render frame rarely falls exactly on
+	   the first frame), the take still starts ON the shot's first frame, holding the first pose. */
+	static void ResampleTimedPoses(const TArray<FTheatreTimedPose>& Samples, TMap<FFrameNumber, FTransformInfo>& Out, int32 ShotStartFrame = INDEX_NONE);
 
 	/* Remove a sublayer associated with a prim from the parent layer */
 	static void RemovePrimLayerFromParentLayer(const FString& ParentLayerPath, const FString& PrimPath);
@@ -549,7 +590,31 @@ public:
 	 * need it. Returns false if Python raised; OutError gets its error text. Nothing is written on failure.
 	 */
 	static bool RebuildSceneClips(const FString& SceneRootPath, const TArray<FString>& ShotOrder, bool bRegenerateManifest, FString* OutError = nullptr);
-	
+
+	/**
+	 * Show a plain-words notice to the user (STheatreToast) and log it. For Python handlers that change the
+	 * composition on the user's behalf and must say so (stagelib._shot_root_guard.notify_user:
+	 * unreal.TheatreStatics.show_user_notice). No toast once engine exit has been requested - only the log line.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "Theatre|Notify")
+	static void ShowUserNotice(const FString& Message, float DurationSeconds = 10.f);
+
+	/**
+	 * True if Layer is a sequence SCENE root ({seq}_scene.usda) that sublayers a shot's lay layer
+	 * ({seq}_{shot}_lay_vNNN.usda) - the in-memory Shot-mode form, which must never be written to disk.
+	 * A SHOT root ({seq}_{shot}.usda) sublayers its own lay by design and is never reported.
+	 * C++ twin of stagelib._shot_root_guard.is_scene_root + is_shot_lay_entry; OutLayEntries gets the entries.
+	 */
+	static bool IsSceneRootInShotForm(const UE::FSdfLayer& Layer, TArray<FString>* OutLayEntries = nullptr);
+
+	/**
+	 * For a layer identifier / path naming a shot's lay layer ('{seq}_{shot}_lay_v<digits>.usda', never its
+	 * '_edits' layer) returns its base name '{seq}_{shot}'; empty for anything else. The one C++ lay-name rule
+	 * (twin of stagelib._shot_root_guard.LAY_SUBLAYER_PATTERN): IsSceneRootInShotForm and
+	 * UTheatreShots::GetShotLayoutLayerPath both use it.
+	 */
+	static FString GetShotLayBaseName(const FString& LayerIdentifierOrPath);
+
 	/**
 	 * Recompute master frame offsets from each shot's ShotDuration
 	 * serialize the full shot list as JSON, and call the python

@@ -188,6 +188,28 @@ void UTheatreAnimTake::OnTakeFrameUpdated(FFrameNumber OldFrame, FFrameNumber Ne
 	GetParentShot()->GetUsdStageActor()->SetTime(NewFrame.Value);
 }
 
+bool UTheatreAnimTake::RetargetLastImportedTakeFilePath(const FString& OldPath, const FString& NewPath)
+{
+	if (OldPath.IsEmpty() || NewPath.IsEmpty() || LastImportedTakeFilePath.IsEmpty())
+	{
+		return false;
+	}
+
+	FString NormStored = FPaths::ConvertRelativePathToFull(LastImportedTakeFilePath);
+	FString NormOld = FPaths::ConvertRelativePathToFull(OldPath);
+	FPaths::NormalizeFilename(NormStored);
+	FPaths::NormalizeFilename(NormOld);
+	if (!NormStored.Equals(NormOld, ESearchCase::IgnoreCase))
+	{
+		return false;
+	}
+
+	Modify();
+	LastImportedTakeFilePath = NewPath;
+	MarkPackageDirty();
+	return true;
+}
+
 void UTheatreAnimTake::RemoveAnimationPayload()
 {
 	const FString LayoutLayerPath = GetParentShot()->GetShotLayoutLayerPath();

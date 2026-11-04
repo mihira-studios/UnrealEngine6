@@ -7,13 +7,17 @@
 #include "Child/TheatreRenderDataSource.h"
 #include "Child/TheatreRenderExrConvention.h"
 #include "Child/TheatreRenderGraph.h"
+#include "Child/TheatreRenderPngExport.h"
+#include "Child/TheatreRenderTags.h"
 #include "TheatreRender.h"
 
 #include "Async/ParallelFor.h"
+#include "Async/TaskGraphInterfaces.h"
 #include "Editor.h"
 #include "Editor/EditorEngine.h"
 #include "Engine/Engine.h"
 #include "Engine/World.h"
+#include "EngineUtils.h"
 #include "GameFramework/GameModeBase.h"
 #include "Graph/MovieGraphConfig.h"
 #include "Graph/MovieGraphDataTypes.h"
@@ -21,14 +25,17 @@
 #include "Graph/MovieGraphRenderDataIdentifier.h"
 #include "HAL/FileManager.h"
 #include "HAL/PlatformTime.h"
+#include "IImageWrapperModule.h"
 #include "Misc/App.h"
 #include "Misc/CoreDelegates.h"
+#include "Modules/ModuleManager.h"
 #include "Misc/Paths.h"
 #include "Misc/ScopeLock.h"
 #include "MoviePipelineQueue.h"
 #include "MovieRenderPipelineDataTypes.h"
 #include "PlayInEditorDataTypes.h"
 #include "Settings/LevelEditorPlaySettings.h"
+#include "USDStageActor.h"
 #include "Framework/Application/SlateApplication.h"
 #include "Widgets/SWindow.h"
 
@@ -319,28 +326,104 @@ namespace TheatreRender::Child
 		}
 		Kept.Sort();
 
+		// Colour tags (ADR 65), read from the stage this shot rendered (PIE is still up). They feed the per-colour matte layers and the
+		// theatre/tags header in the rewrite below, and {v###}/render.usda. A tag problem never fails the shot: the beauty and
+		// the mattes are still right, only the colour metadata would be missing.
+		FShotTags Tags;
+		{
+			AUsdStageActor* StageActor = nullptr;
+			if (UWorld* World = PIEWorld.Get())
+			{
+				for (TActorIterator<AUsdStageActor> It(World); It; ++It)
+				{
+					StageActor = *It;
+					break;
+				}
+			}
+			FString TagError;
+			if (!StageActor)
+			{
+				UE_LOG(LogTheatreRender, Warning, TEXT("Shot '%s': no USD stage actor in the PIE world; no colour tags."), *Job.Shot.Name);
+			}
+			else if (!CollectShotTags(*StageActor, Tags, TagError))
+			{
+				UE_LOG(LogTheatreRender, Warning, TEXT("Shot '%s': colour tags skipped: %s"), *Job.Shot.Name, *TagError);
+			}
+			else if (!WriteRenderUsda(FPaths::Combine(Job.OutputDir, TEXT("render.usda")), Job.Shot.Name, Tags, TagError))
+			{
+				UE_LOG(LogTheatreRender, Warning, TEXT("Shot '%s': %s"), *Job.Shot.Name, *TagError);
+			}
+		}
+
 		// EXR conventions ("5. yes and yes"), parallel across frames (about 37 ms/frame vs 540 single-threaded, 2026-10-01).
 		// Any failure fails the shot: a frame left in MRQ's raw layout would break comp scripts.
 		const double ConventionStart = FPlatformTime::Seconds();
 		std::atomic<int32> Converted{0};
 		FCriticalSection FailureLock;
+		FString TagColourSkipped;	// first reason a frame got no tagColour part; one warning per shot
+		FDepthRange ShotDepth;		// the depth_preview / depth PNG scaling: one range for the whole shot, so it does not flicker
+		// Each frame is fully decoded, rebuilt and re-encoded in memory: beauty (8) + depth (4) + normal (16) + three
+		// Cryptomatte parts (48, read then dropped) + depth_preview (6) + matte layers (8 each) bytes per pixel, held twice while writing. Bound the frames in flight
+		// to half the free physical memory so a 4K shot on a many-core node cannot exhaust it.
+		const int64 FrameBytes = FMath::Max<int64>(1, int64(Job.Shot.Output.Resolution.X) * int64(Job.Shot.Output.Resolution.Y) * 168);
+		const int64 Budget = int64(FPlatformMemory::GetStats().AvailablePhysical / 2);
+		const int32 MaxWorkers = FMath::Max(1, FTaskGraphInterface::Get().GetNumWorkerThreads() + 1);
+		const int32 InFlight = int32(FMath::Clamp<int64>(Budget / FrameBytes, 1, MaxWorkers));
+		// The shot's depth range first (depth part only), so every frame's depth_preview uses the same scale.
 		ParallelFor(Kept.Num(), [&](int32 Index)
 		{
 			if (!Kept[Index].EndsWith(TEXT(".exr")))
 			{
 				return;
 			}
+			FDepthRange FrameDepth;
 			FString Error;
-			if (RewriteExrToTheatreConvention(Kept[Index], Error))
+			const bool bScanned = ScanExrDepthRange(Kept[Index], FrameDepth, Error);
+			FScopeLock Lock(&FailureLock);
+			if (bScanned)
 			{
-				++Converted;
+				ShotDepth.Add(FrameDepth);
 			}
 			else
 			{
-				FScopeLock Lock(&FailureLock);
-				Failures.Add(Error);
+				UE_LOG(LogTheatreRender, Warning, TEXT("Shot '%s': depth scan: %s"), *Job.Shot.Name, *Error);
 			}
 		});
+		for (int32 Start = 0; Start < Kept.Num(); Start += InFlight)
+		{
+			ParallelFor(FMath::Min(InFlight, Kept.Num() - Start), [&](int32 Local)
+			{
+				const int32 Index = Start + Local;
+				if (!Kept[Index].EndsWith(TEXT(".exr")))
+				{
+					return;
+				}
+				FString Error;
+				FString Skipped;
+				if (RewriteExrToTheatreConvention(Kept[Index], &Tags, Error, &Skipped, &ShotDepth))
+				{
+					++Converted;
+				}
+				else
+				{
+					FScopeLock Lock(&FailureLock);
+					Failures.Add(Error);
+				}
+				if (!Skipped.IsEmpty())
+				{
+					FScopeLock Lock(&FailureLock);
+					if (TagColourSkipped.IsEmpty())
+					{
+						TagColourSkipped = FString::Printf(TEXT("%s: %s"), *FPaths::GetCleanFilename(Kept[Index]), *Skipped);
+					}
+				}
+			});
+		}
+		if (!TagColourSkipped.IsEmpty())
+		{
+			// Not a failure: beauty and the mattes are fine. But a shot missing its tag mattes must not pass silently.
+			UE_LOG(LogTheatreRender, Warning, TEXT("Shot '%s': no tag matte layers written (first: %s)."), *Job.Shot.Name, *TagColourSkipped);
+		}
 		Result.ConventionRewrites = Converted.load();
 		Result.FilesKept = Kept.Num();
 		if (Kept.Num() > 0)
@@ -350,6 +433,67 @@ namespace TheatreRender::Child
 		}
 		UE_LOG(LogTheatreRender, Display, TEXT("Shot '%s': %d file(s) kept, %d priming deleted, %d rewritten to the Theatre convention in %.2f s."),
 			*Job.Shot.Name, Kept.Num(), Result.PrimingFilesDeleted, Result.ConventionRewrites, FPlatformTime::Seconds() - ConventionStart);
+
+		// PNG (preset.imageFormat "png"): every layer of every frame becomes its own PNG under png/{layer}/, then the EXR,
+		// now only an intermediate, is deleted. Only after a clean rewrite: a frame that failed it stays as EXR for diagnosis.
+		if (Job.bExportPng && Failures.IsEmpty() && !Kept.IsEmpty())
+		{
+			const double PngStart = FPlatformTime::Seconds();
+			FModuleManager::LoadModuleChecked<IImageWrapperModule>(TEXT("ImageWrapper"));	// game thread; the workers only look it up
+
+			// Tag layer -> its colour as authored (sRGB), so the PNG matte is exactly the palette swatch.
+			TMap<FString, FColor> LayerColours;
+			for (const TPair<FString, FRenderTag>& Pair : Tags.Tagged)
+			{
+				LayerColours.Add(Pair.Value.Layer, FColor::FromHex(Pair.Value.Hex));
+			}
+
+			FString DepthError;
+			if (!WritePngDepthRange(Job.PngDir, ShotDepth, DepthError))
+			{
+				Failures.Add(DepthError);
+			}
+			std::atomic<int32> PngFiles{0};
+			TArray<FString> PngFirstLast;
+			PngFirstLast.SetNum(Kept.Num());
+			for (int32 Start = 0; Start < Kept.Num(); Start += InFlight)
+			{
+				ParallelFor(FMath::Min(InFlight, Kept.Num() - Start), [&](int32 Local)
+				{
+					const int32 Index = Start + Local;
+					if (!Kept[Index].EndsWith(TEXT(".exr")))
+					{
+						return;
+					}
+					TArray<FString> Files;
+					FString Error;
+					if (!ExportExrLayersToPng(Kept[Index], Job.PngDir, ShotDepth, LayerColours, Files, Error))
+					{
+						FScopeLock Lock(&FailureLock);
+						Failures.Add(Error);
+						return;
+					}
+					PngFiles += Files.Num();
+					const FString* Beauty = Files.FindByPredicate([](const FString& File) { return File.Contains(TEXT("/beauty/")); });
+					PngFirstLast[Index] = Beauty ? *Beauty : FString();
+					if (!IFileManager::Get().Delete(*Kept[Index], /*bRequireExists*/ false, /*bEvenReadOnly*/ true))
+					{
+						FScopeLock Lock(&FailureLock);
+						Failures.Add(FString::Printf(TEXT("could not delete the intermediate %s"), *Kept[Index]));
+					}
+				});
+			}
+			Result.PngFilesWritten = PngFiles.load();
+			if (Failures.IsEmpty())
+			{
+				IFileManager::Get().DeleteDirectory(*Job.ExrDir, /*bRequireExists*/ false, /*bTree*/ false);	// empty by now
+				Result.FirstFile = PngFirstLast[0];
+				Result.LastFile = PngFirstLast.Last();
+			}
+			UE_LOG(LogTheatreRender, Display, TEXT("Shot '%s': %d PNG file(s) written to '%s' in %.2f s (depth %s)."), *Job.Shot.Name,
+				Result.PngFilesWritten, *Job.PngDir, FPlatformTime::Seconds() - PngStart,
+				ShotDepth.IsEmpty() ? TEXT("empty") : *FString::Printf(TEXT("%.1f..%.1f cm"), ShotDepth.Near, ShotDepth.Far));
+		}
 
 		// One EXR per frame (multi-layer): anything else is a short or padded render.
 		const int32 Expected = Job.Shot.LocalRange.Num();

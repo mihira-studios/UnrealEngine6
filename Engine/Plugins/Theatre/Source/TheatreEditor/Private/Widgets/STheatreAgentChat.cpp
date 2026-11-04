@@ -248,6 +248,13 @@ FReply STheatreAgentChat::HandleStopClicked()
 		ActiveRequest->CancelRequest();
 		ActiveRequest.Reset();
 	}
+	// Stopping ends the turn: the host may still be finishing a tool call, but nothing here will wait for it, and the
+	// bridge refuses any call that lands after a bake starts.
+	if (ActiveTurn.IsValid())
+	{
+		ActiveTurn->End();
+		ActiveTurn.Reset();
+	}
 	bIsAgentBusy = false;
 	bHeartbeatSeen = false;
 	AppendMessage(FAgentChatMessage::ERole::System, TEXT("Request stopped."));
@@ -335,6 +342,11 @@ STheatreAgentChat::~STheatreAgentChat()
 		ActiveRequest->CancelRequest();
 		ActiveRequest.Reset();
 	}
+	if (ActiveTurn.IsValid())
+	{
+		ActiveTurn->End();
+		ActiveTurn.Reset();
+	}
 
 	if (HistoryChangedHandle.IsValid())
 	{
@@ -357,14 +369,15 @@ namespace
 		}
 	}
 
-	// Per-request stream state: how much of the cumulative response we've
-	// already consumed, and any partial trailing line waiting for its '\n'.
+	// Per-request stream state: the NDJSON read position (how much of the cumulative response we've
+	// already consumed, and any partial trailing line waiting for its '\n').
 	struct FStreamState
 	{
-		int32 ConsumedChars = 0;
-		FString PartialLine;
+		FNdjsonCursor Cursor;
 		// Set by a `heartbeat` line; the progress callback drains it into the panel.
 		bool bSawHeartbeat = false;
+		// This request's agent turn; a terminal line ends it (EndTurnIfTerminal).
+		TSharedPtr<FTheatreAgentTurn, ESPMode::ThreadSafe> Turn;
 	};
 
 	// Translate one parsed NDJSON event into a chat-history entry.
@@ -374,6 +387,8 @@ namespace
 		{
 			return;
 		}
+		EndTurnIfTerminal(Event, State.Turn);
+
 		FString Type;
 		Event->TryGetStringField(TEXT("type"), Type);
 
@@ -394,36 +409,15 @@ namespace
 		}
 		else if (Type == TEXT("tool_call"))
 		{
-			FString Agent, Name;
-			Event->TryGetStringField(TEXT("agent"), Agent);
-			Event->TryGetStringField(TEXT("name"), Name);
-			const TSharedPtr<FJsonObject>* InputObj = nullptr;
-			Event->TryGetObjectField(TEXT("input"), InputObj);
-			const FString Args = (InputObj && InputObj->IsValid()) ? FormatToolInput(*InputObj) : FString();
-			WriteToHistory(FAgentChatMessage::ERole::System,
-				FString::Printf(TEXT("[%s] %s(%s)"), *Agent, *Name, *Args));
+			WriteToHistory(FAgentChatMessage::ERole::System, FormatToolCallLine(Event));
 		}
 		else if (Type == TEXT("tool_result"))
 		{
-			FString Agent, Name, Result;
-			bool bIsError = false;
-			Event->TryGetStringField(TEXT("agent"), Agent);
-			Event->TryGetStringField(TEXT("name"), Name);
-			Event->TryGetStringField(TEXT("result"), Result);
-			Event->TryGetBoolField(TEXT("is_error"), bIsError);
-			const FString Truncated = Result.Len() > 240 ? Result.Left(240) + TEXT("...") : Result;
-			WriteToHistory(FAgentChatMessage::ERole::System,
-				FString::Printf(TEXT("[%s] %s %s %s"),
-					*Agent, *Name, bIsError ? TEXT("!!") : TEXT("=>"), *Truncated));
+			WriteToHistory(FAgentChatMessage::ERole::System, FormatToolResultLine(Event));
 		}
 		else if (Type == TEXT("delegate"))
 		{
-			FString Parent, Child, Task;
-			Event->TryGetStringField(TEXT("parent"), Parent);
-			Event->TryGetStringField(TEXT("child"), Child);
-			Event->TryGetStringField(TEXT("task"), Task);
-			WriteToHistory(FAgentChatMessage::ERole::System,
-				FString::Printf(TEXT("[%s -> %s] %s"), *Parent, *Child, *Task));
+			WriteToHistory(FAgentChatMessage::ERole::System, FormatDelegateLine(Event));
 		}
 		else if (Type == TEXT("ask_user"))
 		{
@@ -452,57 +446,14 @@ namespace
 	// JSON events, and dispatch them. Idempotent across repeated calls.
 	void DrainAvailable(const FHttpResponsePtr& Response, FStreamState& State)
 	{
-		if (!Response.IsValid())
-		{
-			return;
-		}
-		const FString Cumulative = Response->GetContentAsString();
-		if (Cumulative.Len() <= State.ConsumedChars)
-		{
-			return;
-		}
-		FString Combined = State.PartialLine + Cumulative.Mid(State.ConsumedChars);
-		State.ConsumedChars = Cumulative.Len();
-
-		int32 NewlineIdx;
-		while (Combined.FindChar(TEXT('\n'), NewlineIdx))
-		{
-			const FString Line = Combined.Left(NewlineIdx).TrimStartAndEnd();
-			Combined = Combined.Mid(NewlineIdx + 1);
-			if (Line.IsEmpty())
-			{
-				continue;
-			}
-			TSharedPtr<FJsonObject> Event;
-			TSharedRef<TJsonReader<>> Reader = TJsonReaderFactory<>::Create(Line);
-			if (FJsonSerializer::Deserialize(Reader, Event) && Event.IsValid())
-			{
-				HandleEvent(Event, State);
-			}
-		}
-		State.PartialLine = MoveTemp(Combined);
+		DrainNdjson(Response, State.Cursor, [&State](const TSharedPtr<FJsonObject>& Event) { HandleEvent(Event, State); });
 	}
 }
 
 void STheatreAgentChat::DispatchPrompt(const FString& Prompt)
 {
-	TSharedRef<IHttpRequest, ESPMode::ThreadSafe> Request = FHttpModule::Get().CreateRequest();
-	// Agent turns (Anthropic round-trips + nested USD ops) routinely run past
-	// HttpRequestTimeout (default 30s). Override BOTH timers per-request:
-	//  - SetTimeout caps total request duration (otherwise HttpRequestTimeout).
-	//  - SetActivityTimeout caps no-bytes-received gaps (otherwise
-	//    HttpReceiveTimeout, ~30s by default). Without this the connection
-	//    drops mid-stream the first time Anthropic takes more than 30s to
-	//    produce a chunk, even though the total budget is hours.
-	// They are separate settings: a long-but-alive run (host heartbeating) must
-	// not hit a total cap, while a silent host is still cut off by the idle one.
-	const UTheatreAgentSettings* Settings = GetDefault<UTheatreAgentSettings>();
-	Request->SetTimeout(Settings->GetEffectiveTotalTimeOut());	// 0 = no total timer
-	Request->SetActivityTimeout(Settings->GetEffectiveIdleTimeOut());
-	Request->SetURL(Settings->ChatBackendUrl);
-	Request->SetVerb(TEXT("POST"));
-	Request->SetHeader(TEXT("Content-Type"), TEXT("application/json"));
-	Request->SetHeader(TEXT("Accept"), TEXT("application/x-ndjson"));
+	// URL, verb, headers and both timers - total and idle, separate on purpose (see CreateChatRequest).
+	TSharedRef<IHttpRequest, ESPMode::ThreadSafe> Request = CreateChatRequest();
 
 	FString ConversationId;
 	if (UTheatreAgentChatHistory* History = GetChatHistory())
@@ -527,6 +478,16 @@ void STheatreAgentChat::DispatchPrompt(const FString& Prompt)
 	// Shared state across the progress and complete callbacks: tracks how
 	// many bytes we've already parsed and any partial trailing line.
 	TSharedPtr<FStreamState, ESPMode::ThreadSafe> State = MakeShared<FStreamState, ESPMode::ThreadSafe>();
+
+	// Opens the agent turn that blocks GenAnim bakes. Send is disabled while busy, so a previous turn should already
+	// be closed; close it anyway rather than let a stray handle hold the lock.
+	if (ActiveTurn.IsValid())
+	{
+		ActiveTurn->End();
+	}
+	const TSharedRef<FTheatreAgentTurn, ESPMode::ThreadSafe> Turn = FTheatreAgentTurn::Begin(DockedChatTurnSource());
+	ActiveTurn = Turn;
+	State->Turn = Turn;
 
 	TWeakPtr<STheatreAgentChat> WeakSelf = StaticCastSharedRef<STheatreAgentChat>(AsShared());
 	const uint32 Serial = ++RequestSerial;
@@ -557,8 +518,12 @@ void STheatreAgentChat::DispatchPrompt(const FString& Prompt)
 		});
 
 	Request->OnProcessRequestComplete().BindLambda(
-		[WeakSelf, State, Serial, Cancelled](FHttpRequestPtr, FHttpResponsePtr Response, bool bSuccess)
+		[WeakSelf, State, Serial, Cancelled, Turn](FHttpRequestPtr, FHttpResponsePtr Response, bool bSuccess)
 		{
+			// Every completion - success, HTTP error, connection failure, idle/total timeout, cancel - ends this
+			// request's turn, before any early-out below. Idempotent with the `final`/Stop/destructor ends.
+			Turn->End();
+
 			if (*Cancelled)
 			{
 				return;	// stopped, or the panel closed; nothing may reach history
@@ -572,22 +537,14 @@ void STheatreAgentChat::DispatchPrompt(const FString& Prompt)
 			// Final flush — any line that arrived in the very last chunk
 			// without a trailing newline still needs to be processed.
 			DrainAvailable(Response, *State);
-			const FString Tail = State->PartialLine.TrimStartAndEnd();
-			if (!Tail.IsEmpty())
-			{
-				TSharedPtr<FJsonObject> Event;
-				TSharedRef<TJsonReader<>> Reader = TJsonReaderFactory<>::Create(Tail);
-				if (FJsonSerializer::Deserialize(Reader, Event) && Event.IsValid())
-				{
-					HandleEvent(Event, *State);
-				}
-			}
+			FlushNdjsonTail(State->Cursor, [&State](const TSharedPtr<FJsonObject>& Event) { HandleEvent(Event, *State); });
 
 			if (Live.IsValid())
 			{
 				Live->bIsAgentBusy = false;
 				Live->bHeartbeatSeen = false;
 				Live->ActiveRequest.Reset();
+				Live->ActiveTurn.Reset();
 			}
 
 			if (!bSuccess || !Response.IsValid())

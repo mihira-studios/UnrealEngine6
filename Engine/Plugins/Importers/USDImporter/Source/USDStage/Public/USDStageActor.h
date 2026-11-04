@@ -193,6 +193,17 @@ public:
 	DECLARE_EVENT_OneParam(AUsdStageActor, FOnOpenStageEditorClicked, AUsdStageActor*);
 	USDSTAGE_API static FOnOpenStageEditorClicked OnOpenStageEditorClicked;
 
+	/**
+	 * THEATRE: consulted before this actor writes a component's transform back to its prim. That write-back
+	 * (UnrealToUsd::ConvertSceneComponent) runs on every watched property edit, not only transform edits, and
+	 * ForceMatrixXform inside it bakes every composed time sample of a non-matrix op stack into the edit target.
+	 * Return true to report the transform handled: the stock transform write-back is then skipped for this edit.
+	 * RelativeTransform is what the stock path would author (UE space, camera/light compensated).
+	 * Unbound => stock behavior, byte for byte.
+	 */
+	DECLARE_DELEGATE_RetVal_FourParams(bool, FTransformWriteBackOverride, AUsdStageActor& /*StageActor*/, USceneComponent& /*Component*/, const UE::FUsdPrim& /*Prim*/, const FTransform& /*RelativeTransform*/);
+	USDSTAGE_API static FTransformWriteBackOverride TransformWriteBackOverride;
+
 public:
 	UFUNCTION(BlueprintCallable, Category = "USD", meta = (CallInEditor = "true"))
 	USDSTAGE_API void SetRootLayer(const FString& RootFilePath);

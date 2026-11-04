@@ -24,8 +24,12 @@
 #include "TheatreStageSettings.h"
 #include "TheatreStatics.h"
 #include "TimelineObjects/TheatreGenAnimTake.h"
+#include "TimelineObjects/TheatreRouteTake.h"
 #include "USDStageModule.h"
 #include "UsdWrappers/UsdPrim.h"
+#include "UsdWrappers/SdfPath.h"
+#include "UsdWrappers/UsdAttribute.h"
+#include "UsdWrappers/UsdStage.h"
 
 
 
@@ -46,8 +50,12 @@ const TArray<TObjectPtr<UTheatreTakeBase>>* UTheatreShots::FindTakesForPrim(cons
 	if (!UsdStageActor) return nullptr;
 	
 	// BUG FIX: Handling CameraTakesMap as well.
-	const UE::FUsdPrim UsdPrim = UsdStageActor->GetUsdStage().GetPrimAtPath(UE::FSdfPath(*Prim));
-	if (UsdPrim.IsA(TEXT("Camera")))
+	// An invalid prim (empty path, closed stage, prim removed) makes pxr throw from IsA - the take menu crashed on a click
+	// that landed while the shot was closing (2026-10-26). No prim = no camera takes.
+	const UE::FUsdStage Stage = UsdStageActor->GetUsdStage();
+	if (!Stage || Prim.IsEmpty()) return ActorTakesMap.Find(Prim);
+	const UE::FUsdPrim UsdPrim = Stage.GetPrimAtPath(UE::FSdfPath(*Prim));
+	if (UsdPrim && UsdPrim.IsA(TEXT("Camera")))
 	{
 		return CameraTakesMap.Find(Prim);
 	}
@@ -59,16 +67,36 @@ const TArray<TObjectPtr<UTheatreTakeBase>>* UTheatreShots::FindTakesForCamera(co
 	return CameraTakesMap.Find(CameraPrim);
 }
 
+TArray<UTheatreRouteTake*> UTheatreShots::GetRouteTakesForPrim(const FString& Prim) const
+{
+	TArray<UTheatreRouteTake*> Out;
+	for (const TPair<FGuid, TObjectPtr<UTheatreRouteTake>>& Pair : RouteTakes)
+	{
+		if (Pair.Value && Pair.Value->GetRoutePrimPath() == Prim)
+		{
+			Out.Add(Pair.Value);
+		}
+	}
+	Out.Sort([](const UTheatreRouteTake& A, const UTheatreRouteTake& B)
+	{
+		const int32 ByName = A.GetDisplayName().Compare(B.GetDisplayName());
+		return ByName != 0 ? ByName < 0 : A.GetTakePath() < B.GetTakePath();
+	});
+	return Out;
+}
+
 void UTheatreShots::PostLoad()
 {
 	Super::PostLoad();
 	GenAnimTakes.Reset();
+	RouteTakes.Reset();
 }
 
 void UTheatreShots::PostDuplicate(bool bDuplicateForPIE)
 {
 	Super::PostDuplicate(bDuplicateForPIE);
 	GenAnimTakes.Reset();
+	RouteTakes.Reset();
 	// Runtime links to the source shot's loaded stage; the copy gets its own when it is loaded.
 	UsdStageActor = nullptr;
 	ShotActors.Reset();
@@ -145,11 +173,15 @@ void UTheatreShots::OnShotLoad()
 	// GenAnimTake entries (D16(14): USD wins). Must run AFTER SetUsdStageActor above -- it needs the
 	// stage actor to bind the notice.
 	TheatreGenAnim::OnShotLoaded(this);
+
+	// doc 75 C1: the Route take projection (querylib.get_shot_direction), same lifecycle as GenAnim's above.
+	TheatreRoute::OnShotLoaded(this);
 }
 
 void UTheatreShots::OnShotUnload()
 {
 	TheatreGenAnim::OnShotUnloaded(this);
+	TheatreRoute::OnShotUnloaded(this);
 }
 
 void UTheatreShots::FixUpDegenerateCameraFocusDistances()
@@ -204,6 +236,18 @@ void UTheatreShots::FixUpDegenerateCameraFocusDistances()
 		if (bHasRecordedTake)
 		{
 			continue;
+		}
+
+		// The Camera Console now saves focus to USD (CameraConsolePersistence.h): a composed focus above 0 is a real,
+		// saved value, not the 0 this sweep exists to repair. Leave it - flattening it to 250 m here would also be
+		// saved back over it by the console. (A deleted take's baked 0s still compose as 0 and are still repaired.)
+		if (const UE::FUsdStage& UsdStage = UsdStageActor->GetUsdStage())
+		{
+			const UE::FUsdPrim CameraPrim = UsdStage.GetPrimAtPath(UE::FSdfPath(*PrimPath));
+			if (CameraPrim && UsdUtils::GetAttributeValue<float>(CameraPrim, TEXT("focusDistance"), UsdStageActor->GetTime()) > 0.f)
+			{
+				continue;
+			}
 		}
 
 		USceneComponent* GenComp = UsdStageActor->GetGeneratedComponent(PrimPath);
@@ -380,7 +424,64 @@ void UTheatreShots::SetActiveCameraActor(const FString& CameraPrim)
 		return;
 	}
 
+	// ShotPrims can outlive the camera itself: a deleted camera leaves a bare `over` in the shot's edits, and the
+	// shot's exit would then have no camera to bake. Only a real Camera prim can become the active one.
+	if (UsdStageActor)
+	{
+		const UE::FUsdPrim UsdPrim = UsdStageActor->GetUsdStage().GetPrimAtPath(UE::FSdfPath(*CameraPrim));
+		if (!UsdPrim || !UsdPrim.IsA(TEXT("Camera")))
+		{
+			UE_LOG(LogTemp, Warning, TEXT("SetActiveCameraActor: %s is not a camera on the stage; active camera unchanged."), *CameraPrim);
+			return;
+		}
+	}
+
 	ActiveCamera = CameraPrim;
+}
+
+bool UTheatreShots::RepairCameras(const FString& CamerasScope, const TArray<FString>& RealCameras, const FString& PreferredCamera)
+{
+	auto IsMissingCamera = [&](const FString& Prim) { return Prim.StartsWith(CamerasScope) && !RealCameras.Contains(Prim); };
+
+	TArray<FString> NewPrims = ShotPrims;
+	const int32 DroppedPrims = NewPrims.RemoveAll(IsMissingCamera);
+	int32 AddedPrims = 0;
+	for (const FString& Camera : RealCameras)
+	{
+		if (!NewPrims.Contains(Camera))
+		{
+			NewPrims.Add(Camera);
+			++AddedPrims;
+		}
+	}
+
+	// Removed from the shot only: their take files stay on disk, and the shot's USD no longer layers them in.
+	TArray<TObjectPtr<UTheatreTakeBase>> NewCameraTakes = CameraTakes;
+	const int32 DroppedTakes = NewCameraTakes.RemoveAll([&](const TObjectPtr<UTheatreTakeBase>& Take)
+	{
+		return !Take || IsMissingCamera(Take->GetParentPrimPath());
+	});
+
+	FString NewActiveCamera = ActiveCamera;
+	if (!RealCameras.Contains(NewActiveCamera))
+	{
+		NewActiveCamera = RealCameras.Contains(PreferredCamera) ? PreferredCamera : (RealCameras.Num() > 0 ? RealCameras[0] : FString());
+	}
+
+	if (DroppedPrims == 0 && AddedPrims == 0 && DroppedTakes == 0 && NewActiveCamera == ActiveCamera)
+	{
+		return false;
+	}
+
+	Modify();
+	ShotPrims = MoveTemp(NewPrims);
+	CameraTakes = MoveTemp(NewCameraTakes);
+	UE_LOG(LogTemp, Display, TEXT("RepairCameras %s: dropped %d missing camera(s) and %d camera take(s), added %d camera(s), active camera %s -> %s"),
+		*ShotName.ToString(), DroppedPrims, DroppedTakes, AddedPrims, *ActiveCamera, *NewActiveCamera);
+	ActiveCamera = NewActiveCamera;
+	BuildTakesMap();
+	SaveShot();
+	return true;
 }
 
 const FString& UTheatreShots::GetActiveCamera() const
@@ -673,14 +774,31 @@ FString UTheatreShots::GetShotLayoutLayerPath() const
 	if (!UsdStageActor)
 		return TEXT("");
 
-	for (const UE::FSdfLayer& Layer : UsdStageActor->GetUsdStage().GetLayerStack(false))
+	const UE::FUsdStage Stage = UsdStageActor->GetUsdStage();
+	if (!Stage)
+		return TEXT("");
+
+	// THIS shot's lay, matched by name - never "the first lay in the stack". A stack can briefly hold another
+	// shot's lay (a scene root saved in Shot-mode form, 2026-10-23); taking the first one wrote takes into it.
+	// Layout layers are {seq}_{shot}_lay_v###.usda (UTheatreStatics::GetShotLayBaseName, the _edits layer never
+	// matches). {seq} is the scene root's directory name (stagelib._shot_root_guard.is_scene_root); when the root
+	// is not a scene root (a shot root) fall back to "...<_shot>" so the shot's own lay is still found.
+	const FString Shot = ShotName.ToString();
+	const FString RootPath = Stage.GetRootLayer().GetRealPath().Replace(TEXT("\\"), TEXT("/"));
+	const FString ExactBase = FPaths::GetCleanFilename(FPaths::GetPath(RootPath)) + TEXT("_") + Shot;
+	const FString SuffixBase = TEXT("_") + Shot;
+
+	FString SuffixMatch;
+	for (const UE::FSdfLayer& Layer : Stage.GetLayerStack(false))
 	{
-		const FString Id = Layer.GetIdentifier();
-		// Layout layers follow the pattern: {seq}_{shot}_lay_v###.usda
-		// They do NOT end with _edits.usda
-		if (Id.Contains(TEXT("_lay_v")) && Id.EndsWith(TEXT(".usda")) && !Id.EndsWith(TEXT("_edits.usda")))
+		const FString Base = UTheatreStatics::GetShotLayBaseName(Layer.GetIdentifier());
+		if (Base.IsEmpty())
+			continue;
+		if (Base.Equals(ExactBase, ESearchCase::IgnoreCase))
 			return Layer.GetRealPath();
+		if (SuffixMatch.IsEmpty() && Base.EndsWith(SuffixBase, ESearchCase::IgnoreCase))
+			SuffixMatch = Layer.GetRealPath();
 	}
 
-	return TEXT("");
+	return SuffixMatch;
 }

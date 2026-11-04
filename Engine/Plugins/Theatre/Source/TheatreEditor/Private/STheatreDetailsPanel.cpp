@@ -2,6 +2,7 @@
 #include "Details/TheatreDetailProperty.h"
 #include "Details/TheatreDetailsContext.h"
 #include "Editor.h"
+#include "HAL/IConsoleManager.h"
 #include "Misc/AxisDisplayInfo.h"
 #include "ScopedTransaction.h"
 #include "Widgets/Layout/SBox.h"
@@ -9,6 +10,7 @@
 #include "Widgets/Layout/SScrollBox.h"
 #include "Widgets/Images/SImage.h"
 #include "Widgets/Input/SButton.h"
+#include "Widgets/Input/SCheckBox.h"
 #include "Widgets/Colors/SColorBlock.h"
 #include "Widgets/Colors/SColorPicker.h"
 #include "Widgets/Input/SMenuAnchor.h"
@@ -16,6 +18,7 @@
 #include "Widgets/Layout/SWidgetSwitcher.h"
 #include "Widgets/Text/STextBlock.h"
 #include "Widgets/STheatreSubHeaderStrip.h"
+#include "Widgets/STheatreCalendar.h"
 #include "FTheatreAppStyle.h"
 
 void STheatreDetailsPanel::Construct(const FArguments& InArgs)
@@ -140,6 +143,14 @@ void STheatreDetailsPanel::Construct(const FArguments& InArgs)
     }
 
     RebuildRows();
+
+    // Rows whose presence follows a value (bDynamicApplies) come and go without a selection change. Cheap when the
+    // set is unchanged: GetRows re-filters only when such a row is registered, and RebuildRows returns early.
+    RegisterActiveTimer(0.2f, FWidgetActiveTimerDelegate::CreateLambda([this](double, float)
+    {
+        RebuildRows();
+        return EActiveTimerReturnType::Continue;
+    }));
 }
 
 STheatreDetailsPanel::~STheatreDetailsPanel()
@@ -424,6 +435,16 @@ void STheatreDetailsPanel::BeginEditTransaction(const FTheatreDetailProperty& Ro
     bIsDragging = true;
     GEditor->BeginTransaction(Row.TransactionName);
 
+    // Live rows: the stage handles each step now instead of when the transaction ends (restored in EndEditTransaction).
+    if (Row.bLiveWhileDragging)
+    {
+        if (IConsoleVariable* HandleNow = IConsoleManager::Get().FindConsoleVariable(TEXT("USD.HandleNoticesImmediately")))
+        {
+            SavedHandleNoticesImmediately = HandleNow->GetBool();
+            HandleNow->Set(true, ECVF_SetByCode);
+        }
+    }
+
     for (const FResolvedSubject& Subject : Context->GetSubjects())
     {
         if (UObject* UndoTarget = Row.GetUndoTarget ? Row.GetUndoTarget(Subject) : Subject.ValueSource.Get())
@@ -439,6 +460,14 @@ void STheatreDetailsPanel::EndEditTransaction()
     {
         GEditor->EndTransaction();
         bIsDragging = false;
+    }
+    if (SavedHandleNoticesImmediately.IsSet())
+    {
+        if (IConsoleVariable* HandleNow = IConsoleManager::Get().FindConsoleVariable(TEXT("USD.HandleNoticesImmediately")))
+        {
+            HandleNow->Set(SavedHandleNoticesImmediately.GetValue(), ECVF_SetByCode);
+        }
+        SavedHandleNoticesImmediately.Reset();
     }
 }
 
@@ -502,6 +531,20 @@ TSharedRef<SWidget> STheatreDetailsPanel::MakeScalarField(const FTheatreDetailPr
 
 FText STheatreDetailsPanel::GetChoiceLabel(const FTheatreDetailProperty* Row) const
 {
+    if (Context.IsValid() && Row && Row->GetChoiceText)
+    {
+        TOptional<FString> Shared;
+        bool bDisagree = false;
+        for (const FResolvedSubject& Subject : Context->GetSubjects())
+        {
+            const FString Text = Row->GetChoiceText(Subject).ToString();
+            bDisagree |= Shared.IsSet() && Shared.GetValue() != Text;
+            Shared = Text;
+        }
+        return bDisagree ? NSLOCTEXT("Theatre", "TheatreDetailMultipleValues", "Multiple Values")
+                         : FText::FromString(Shared.Get(FString()));
+    }
+
     if (!Context.IsValid() || !Row || !Row->GetChoiceIndex)
     {
         return FText::GetEmpty();
@@ -546,6 +589,115 @@ void STheatreDetailsPanel::CommitChoice(const FTheatreDetailProperty& Row, int32
             Row.PostWrite(Subject);
         }
     }
+}
+
+TOptional<FDateTime> STheatreDetailsPanel::GetSharedDate(const FTheatreDetailProperty* Row) const
+{
+    if (!Context.IsValid() || !Row || !Row->GetDate)
+    {
+        return TOptional<FDateTime>();
+    }
+    return Context->Aggregate<FDateTime>(
+        [Row](const FResolvedSubject& Subject, FDateTime& OutValue) { return Row->GetDate(Subject, OutValue); });
+}
+
+void STheatreDetailsPanel::CommitDate(const FTheatreDetailProperty& Row, const FDateTime& Date)
+{
+    if (!Context.IsValid() || !Row.SetDate || Context->GetSubjects().Num() == 0)
+    {
+        return;
+    }
+
+    FScopedTransaction Transaction(Row.TransactionName);
+
+    for (const FResolvedSubject& Subject : Context->GetSubjects())
+    {
+        if (UObject* UndoTarget = Row.GetUndoTarget ? Row.GetUndoTarget(Subject) : Subject.ValueSource.Get())
+        {
+            UndoTarget->Modify();
+        }
+
+        Row.SetDate(Subject, Date);
+
+        if (Row.PostWrite)
+        {
+            Row.PostWrite(Subject);
+        }
+    }
+}
+
+TSharedRef<SWidget> STheatreDetailsPanel::MakeDateField(const FTheatreDetailProperty& Row)
+{
+    const FTheatreDetailProperty* RowPtr = &Row;
+
+    // Same cell trick as MakeChoiceField: the button is built before SAssignNew fills the anchor.
+    TSharedRef<TSharedPtr<SMenuAnchor>> AnchorCell = MakeShared<TSharedPtr<SMenuAnchor>>();
+
+    return SAssignNew(*AnchorCell, SMenuAnchor)
+        .Placement(MenuPlacement_ComboBox)
+        .ShowMenuBackground(false)
+        .Method(EPopupMethod::UseCurrentWindow)
+        .OnGetMenuContent_Lambda([this, RowPtr, AnchorCell]() -> TSharedRef<SWidget>
+        {
+            // Opens on the shared date; on today when the subjects disagree.
+            return SNew(STheatreCalendar)
+                .Date(GetSharedDate(RowPtr).Get(FDateTime::Today()))
+                .OnDatePicked_Lambda([this, RowPtr, AnchorCell](const FDateTime& Date)
+                {
+                    CommitDate(*RowPtr, Date);
+                    if (AnchorCell->IsValid())
+                    {
+                        (*AnchorCell)->SetIsOpen(false);
+                    }
+                });
+        })
+        [
+            SNew(SButton)
+            .ButtonStyle(&ChoiceButtonStyle)
+            .ContentPadding(FMargin(8.f, 3.f))
+            .IsFocusable(false)
+            .IsEnabled(!Row.bReadOnly)
+            .OnClicked_Lambda([AnchorCell]()
+            {
+                if (AnchorCell->IsValid())
+                {
+                    (*AnchorCell)->SetIsOpen(!(*AnchorCell)->IsOpen());
+                }
+                return FReply::Handled();
+            })
+            [
+                SNew(SHorizontalBox)
+
+                + SHorizontalBox::Slot()
+                .FillWidth(1.f)
+                .VAlign(VAlign_Center)
+                [
+                    SNew(STextBlock)
+                    .Text_Lambda([this, RowPtr]()
+                    {
+                        const TOptional<FDateTime> Date = GetSharedDate(RowPtr);
+                        static const TCHAR* Months[] = {TEXT("Jan"), TEXT("Feb"), TEXT("Mar"), TEXT("Apr"), TEXT("May"), TEXT("Jun"),
+                            TEXT("Jul"), TEXT("Aug"), TEXT("Sep"), TEXT("Oct"), TEXT("Nov"), TEXT("Dec")};
+                        return Date.IsSet()
+                            ? FText::FromString(FString::Printf(TEXT("%d %s %d"), Date->GetDay(), Months[Date->GetMonth() - 1], Date->GetYear()))
+                            : NSLOCTEXT("Theatre", "TheatreDetailMultipleValues", "Multiple Values");
+                    })
+                    .Font(FTheatreAppStyle::Get().GetFontStyle("Theatre.Font.Body"))
+                    .ColorAndOpacity(FSlateColor(FTheatreAppStyle::Get().GetColor("Theatre.Colours.TextPrimary")))
+                ]
+
+                + SHorizontalBox::Slot()
+                .AutoWidth()
+                .VAlign(VAlign_Center)
+                .Padding(FMargin(6.f, 0.f, 0.f, 0.f))
+                [
+                    SNew(SImage)
+                    .Image(FTheatreAppStyle::Get().GetBrush("Theatre.Icons.ChevronDown"))
+                    .DesiredSizeOverride(FVector2D(10.f, 10.f))
+                    .ColorAndOpacity(FSlateColor(FTheatreAppStyle::Get().GetColor("Theatre.Colours.TextSecondary")))
+                ]
+            ]
+        ];
 }
 
 TSharedRef<SWidget> STheatreDetailsPanel::MakeChoiceField(const FTheatreDetailProperty& Row)
@@ -665,6 +817,37 @@ TSharedRef<SWidget> STheatreDetailsPanel::MakeValueWidget(const FTheatreDetailPr
     if (Row.Row == ETheatreDetailRow::Choice)
     {
         return MakeChoiceField(Row);
+    }
+
+    if (Row.Row == ETheatreDetailRow::Date)
+    {
+        return MakeDateField(Row);
+    }
+
+    if (Row.Row == ETheatreDetailRow::Toggle)
+    {
+        // Subjects that disagree show the undetermined state; clicking it turns them all on.
+        return SNew(SCheckBox)
+            .IsEnabled(!Row.bReadOnly)
+            .IsChecked_Lambda([this, RowPtr]()
+            {
+                if (!Context.IsValid() || !RowPtr->GetChoiceIndex)
+                {
+                    return ECheckBoxState::Undetermined;
+                }
+                const TOptional<int32> Index = Context->Aggregate<int32>(
+                    [RowPtr](const FResolvedSubject& Subject, int32& OutValue)
+                    {
+                        OutValue = RowPtr->GetChoiceIndex(Subject);
+                        return OutValue != INDEX_NONE;
+                    });
+                return !Index.IsSet() ? ECheckBoxState::Undetermined
+                    : Index.GetValue() != 0 ? ECheckBoxState::Checked : ECheckBoxState::Unchecked;
+            })
+            .OnCheckStateChanged_Lambda([this, RowPtr](ECheckBoxState State)
+            {
+                CommitChoice(*RowPtr, State == ECheckBoxState::Unchecked ? 0 : 1);
+            });
     }
 
     if (Row.Row == ETheatreDetailRow::Color)

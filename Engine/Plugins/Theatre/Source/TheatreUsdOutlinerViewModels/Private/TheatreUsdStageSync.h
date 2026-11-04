@@ -166,6 +166,8 @@ private:
 	/** Property-value pass-throughs (ADR-07 override for the camera console; see TheatreUsdStageVm.h). */
 	void RequestSetTransformInternal(TheatreVm::FNodeId Id, const FVector& Location, const FQuat& Rotation, FOnVmOpCompleted OnCompleted);
 	void RequestSetCameraIntrinsicsInternal(TheatreVm::FNodeId Id, const TMap<FString, float>& Intrinsics, FOnVmOpCompleted OnCompleted);
+	/** Colour tag (ADR 65); string args only, so it goes through RunStructuralDispatch (and its test seam). */
+	void RequestSetTagColorInternal(TheatreVm::FNodeId Id, const FString& Key, FOnVmOpCompleted OnCompleted);
 	/** Root layer real path of the attached stage — the src_stage/layer_path arg the primlib atomics take. */
 	FString ResolveStageRootLayerPath(FString& OutError) const;
 

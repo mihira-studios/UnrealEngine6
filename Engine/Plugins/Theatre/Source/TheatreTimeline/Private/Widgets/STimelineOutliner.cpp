@@ -4,12 +4,14 @@
 
 #include "Widgets/STimelineOutliner.h"
 
+#include "Blocking/TheatreGenAnimBaker.h"
 #include "Blocking/TheatreGenAnimEdit.h"
 #include "Camera/CameraActor.h"
 #include "FTheatreAppStyle.h"
 #include "ITheatreViewportService.h"
 #include "TheatreCameraConsoleModule.h"
 #include "TheatreStatics.h"
+#include "TheatreSceneCamera.h"
 #include "USDClassesModule.h"
 #include "USDStageActor.h"
 #include "USDStageModule.h"
@@ -17,6 +19,7 @@
 #include "TimelineObjects/TheatreAnimTake.h"
 #include "TimelineObjects/TheatreCameraTake.h"
 #include "TimelineObjects/TheatreGenAnimTake.h"
+#include "TimelineObjects/TheatreRouteTake.h"
 #include "TimelineObjects/TheatreVCamTake.h"
 #include "TimelineObjects/TheatreShots.h"
 #include "TimelineObjects/TheatreWaypointTake.h"
@@ -83,6 +86,11 @@ void STimelineOutliner::Construct(FArguments Args, const TSharedPtr<STimelineTra
 		Shot->OnPrimRemoved.AddRaw(this, &STimelineOutliner::OnPrimRemoved);
 		Shot->OnTakesMapUpdated.AddRaw(this, &STimelineOutliner::OnTakesMapUpdated);
 		Shot->OnGenAnimTakesChanged.AddRaw(this, &STimelineOutliner::OnGenAnimTakesChanged);
+		Shot->OnRouteTakesChanged.AddRaw(this, &STimelineOutliner::OnRouteTakesChanged);
+	}
+	if (UTheatreGenAnimBaker* Baker = GEditor ? GEditor->GetEditorSubsystem<UTheatreGenAnimBaker>() : nullptr)
+	{
+		RouteBatchFinishedHandle = Baker->OnRouteBatchFinished.AddSP(SharedThis(this), &STimelineOutliner::OnRouteBatchFinished);
 	}
 
 	BuildPrimList();
@@ -97,7 +105,19 @@ void STimelineOutliner::Construct(FArguments Args, const TSharedPtr<STimelineTra
 	// shot has no active camera set yet, same as EnforceActiveCameraVisibility already did.
 	if (Shot.IsValid() && !Shot->GetActiveCamera().IsEmpty())
 	{
-		ActivateCameraForShot(Shot.Get(), Shot->GetActiveCamera());
+		// Lead ruling 2026-10-23: entering a shot leaves the main viewport a free PERSPECTIVE view, not looking
+		// through the shot camera (the user gets the whole scene; P looks through the selected camera on
+		// demand). So activate (visibility + selection) WITHOUT piloting, and drop any pilot left over from the
+		// previous shot -- ClearPilotActor restores the user's pre-pilot perspective pose. Not while the Camera
+		// Console is open or a VCam session is armed: both own the pilot.
+		ActivateCameraForShot(Shot.Get(), Shot->GetActiveCamera(), /*bPilot*/ false);
+		if (ITheatreViewportService* ViewportService = GetTheatreViewportService())
+		{
+			if (!UTheatreVCamTake::IsSessionActive() && !FTheatreCameraConsoleModule::Get().IsConsoleOverlayOpen())
+			{
+				ViewportService->ClearPilotActor();
+			}
+		}
 	}
 	Prim_List = SNew(SListView<FName>)
 		.ListItemsSource(&Prims)
@@ -149,6 +169,14 @@ STimelineOutliner::~STimelineOutliner()
 		Shot->OnPrimRemoved.RemoveAll(this);
 		Shot->OnTakesMapUpdated.RemoveAll(this);
 		Shot->OnGenAnimTakesChanged.RemoveAll(this);
+		Shot->OnRouteTakesChanged.RemoveAll(this);
+	}
+	if (RouteBatchFinishedHandle.IsValid())
+	{
+		if (UTheatreGenAnimBaker* Baker = GEditor ? GEditor->GetEditorSubsystem<UTheatreGenAnimBaker>() : nullptr)
+		{
+			Baker->OnRouteBatchFinished.Remove(RouteBatchFinishedHandle);
+		}
 	}
 
 	if (Binding.IsValid())
@@ -410,8 +438,14 @@ FReply STimelineOutliner::MakeCameraActive(FString Prim) const
 	return FReply::Handled();
 }
 
-void STimelineOutliner::ActivateCameraForShot(UTheatreShots* CurrentShot, const FString& Prim)
+void STimelineOutliner::ActivateCameraForShot(UTheatreShots* CurrentShot, const FString& Prim, bool bPilot)
 {
+	// Pilots Prim and makes it the shot's active camera. Never the scene camera: scene mode alone looks through it.
+	if (TheatreSceneCamera::RefuseProtectedPrimPath(Prim, TEXT("make the scene camera active")))
+	{
+		return;
+	}
+
 	if (!CurrentShot)
 	{
 		return;
@@ -499,7 +533,10 @@ void STimelineOutliner::ActivateCameraForShot(UTheatreShots* CurrentShot, const 
 			// instead of at the one moment shot load happened to run.
 			CurrentShot->FixUpDegenerateCameraFocusDistances();
 
-			PilotUnlessVCamArmed(ViewportService, CameraActor);
+			if (bPilot)
+			{
+				PilotUnlessVCamArmed(ViewportService, CameraActor);
+			}
 			// No camera-preview PIP change here: PIPs are suppressed ONLY while the Camera Console is open, and
 			// the console owns that (BeginConsolePilot / RestoreConsolePilot) - lead ruling 2026-09-28.
 		}
@@ -508,6 +545,11 @@ void STimelineOutliner::ActivateCameraForShot(UTheatreShots* CurrentShot, const 
 
 void STimelineOutliner::PilotCameraByPrimPath(const FString& Prim)
 {
+	if (TheatreSceneCamera::RefuseProtectedPrimPath(Prim, TEXT("look through the scene camera")))
+	{
+		return;
+	}
+
 	if (const TSharedPtr<FTheatreUsdStageVm> VmStore = FTheatreUsdOutlinerViewModelsModule::Get().GetStageVm())
 	{
 		const TheatreVm::FNodeId NodeId = VmStore->ResolveByPath(Prim);
@@ -544,6 +586,13 @@ void STimelineOutliner::HandleStoreSelectionChanged(const TArray<TheatreVm::FNod
 	// change. A single selected node that resolves to a camera prim already tracked by this shot
 	// is treated exactly like clicking that camera's eye icon.
 	if (!UTheatreStatics::IsShotDesignMode() || Ids.Num() != 1 || !Store.IsValid())
+	{
+		return;
+	}
+
+	// Programmatic selections (ActivateCameraForShot's own select, incl. the shot-load one) must not pilot:
+	// shot load leaves the viewport free. Only a user / viewport pick looks through the camera.
+	if (Source == ESelectionSource::Programmatic)
 	{
 		return;
 	}
@@ -656,6 +705,11 @@ void STimelineOutliner::EnforceActiveCameraVisibility() const
 
 FReply STimelineOutliner::OnOpenCameraConsole(FString Prim) const
 {
+	if (TheatreSceneCamera::RefuseProtectedPrimPath(Prim, TEXT("open the Camera Console")))
+	{
+		return FReply::Handled();
+	}
+
 	// BUG FIX: recording from inside the console requires UTheatreTimeline::GetCurrentShot() to be
 	// non-null (FTheatreCameraConsoleModule::StartOrStopRecording checks it), but CurrentShot is only
 	// ever set by the normal "load a shot" flow (UTheatreTimeline::OnShotLoad) -- opening the console
@@ -750,6 +804,7 @@ TSharedRef<SWidget> STimelineOutliner::CreatePrimRowWidget(const FString& Prim)
 			.IconColor(FSlateColor(FTheatreAppStyle::Get().GetColor("Theatre.Colours.TextSecondary")))
 			.Icon(FTheatreAppStyle::Get().GetBrush("Theatre.Icons.Camera"))
 			.ToolTipText(LOCTEXT("OpenCameraConsole", "Open Camera Console"))
+			.Visibility(TheatreSceneCamera::IsProtectedPrimPath(Prim) ? EVisibility::Collapsed : EVisibility::Visible)
 			.OnClicked(this, &STimelineOutliner::OnOpenCameraConsole, Prim)
 		]
 		;
@@ -835,6 +890,21 @@ void STimelineOutliner::BuildPrimList()
 				continue;
 			}
 			const FString CharacterPath = Pair.Value->GetParentPrimPath();
+			if (!CharacterPath.IsEmpty() && !ShotPrimSet.Contains(CharacterPath) && !SeenExtra.Contains(CharacterPath))
+			{
+				SeenExtra.Add(CharacterPath);
+				ExtraGenAnimPaths.Add(CharacterPath);
+			}
+		}
+		// Route takes, parity with GenAnim: the characters of Shot->RouteTakes join the same extra set (no duplicate with ShotPrims
+		// or a GenAnim character). Character bodies only - the GenAnim rule; a prop / camera Route take is not a timeline row.
+		for (const TPair<FGuid, TObjectPtr<UTheatreRouteTake>>& Pair : Shot->RouteTakes)
+		{
+			if (!Pair.Value || Pair.Value->GetBody() != ETheatreRouteBody::Character)
+			{
+				continue;
+			}
+			const FString CharacterPath = Pair.Value->GetRoutePrimPath();
 			if (!CharacterPath.IsEmpty() && !ShotPrimSet.Contains(CharacterPath) && !SeenExtra.Contains(CharacterPath))
 			{
 				SeenExtra.Add(CharacterPath);
@@ -1113,6 +1183,15 @@ void STimelineOutliner::FillMergedTakesForPrim(FName PrimName)
 		{
 			Merged.Add(GenTake);
 		}
+
+		// Then that character's Route takes, in UTheatreShots::GetRouteTakesForPrim's order (display name, then take path).
+		for (UTheatreRouteTake* RouteTake : Shot->GetRouteTakesForPrim(PrimStr))
+		{
+			if (RouteTake && RouteTake->GetBody() == ETheatreRouteBody::Character)
+			{
+				Merged.Add(RouteTake);
+			}
+		}
 	}
 
 }
@@ -1144,6 +1223,56 @@ void STimelineOutliner::OnGenAnimTakesChanged()
 			break;
 		}
 	}
+}
+
+void STimelineOutliner::OnRouteTakesChanged()
+{
+	// Unlike GenAnim's handler, the row set is rebuilt too: the Route projection lands after the shot load (and on every Route
+	// edit), so a character that only has Route takes would otherwise get no row until some unrelated rebuild.
+	BuildPrimList();
+	if (Prim_List.IsValid())
+	{
+		Prim_List->RequestListRefresh();
+	}
+	RebuildMergedTakes();
+	for (auto& Pair : Take_Lists)
+	{
+		if (Pair.Value.IsValid())
+			Pair.Value->RebuildList();
+	}
+
+	// A Route-typed selection that no longer points into a live take's bar (the take is gone) must not stay selected.
+	UTheatreTimeline* TSS = GEditor ? GEditor->GetEditorSubsystem<UTheatreTimeline>() : nullptr;
+	if (!TSS || !Shot.IsValid())
+	{
+		return;
+	}
+	for (const FStructView& Selected : TSS->GetSelectedSections())
+	{
+		if (Selected.GetScriptStruct() != FTheatreRouteSection::StaticStruct())
+		{
+			continue;
+		}
+		bool bLive = false;
+		for (const TPair<FGuid, TObjectPtr<UTheatreRouteTake>>& Pair : Shot->RouteTakes)
+		{
+			if (Pair.Value && Selected.GetMemory() == reinterpret_cast<const uint8*>(&Pair.Value->GetBarSection()))
+			{
+				bLive = true;
+				break;
+			}
+		}
+		if (!bLive)
+		{
+			TSS->ClearSectionSelection();
+			break;
+		}
+	}
+}
+
+void STimelineOutliner::OnRouteBatchFinished(const FTheatreRouteBatchStatus& Finished)
+{
+	OnRouteTakesChanged();
 }
 
 #undef LOCTEXT_NAMESPACE

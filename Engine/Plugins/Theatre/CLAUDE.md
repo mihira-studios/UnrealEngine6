@@ -142,6 +142,296 @@ its takes (same invisibility, pre-existing).
 `save_animation` authors translate via `ue_loc_to_usd_d` (double end to end) — the old `Vec3f`
 intermediate rounded positions ~1 mm at 15 km, for every take caller.
 
+## Take-Animated Prims — the per-shot offset op
+
+**Takes outrank `edits`.** Every take is inserted at index 0 of `lay`'s sublayers, above `edits`
+(verified on `cor/sc_01/sh001`), so inside `lay` the `edits` layer is the WEAKEST opinion for anything a
+take authors. UE's stock write-back of a dragged prim (`ConvertSceneComponent` → `ForceMatrixXform`)
+baked every composed take sample into `edits` and rewrote `xformOpOrder` there — inert while the take
+was active, then silently replaying the old animation once the take was removed. Lead ruling
+2026-10-08: a nudge of a take-animated prim is a **per-shot offset**, never a re-bake.
+
+| Piece | Where |
+|---|---|
+| Contract (op name, order, valueless declaration, one-sample value) | `theatre_py/python/primlib/_xform_offset.py` |
+| Take writers prepend + declare it | `save_animation` via `plan_take_xform` (the single choke point for every take writer) |
+| Drag → offset, bake suppressed | `Source/Theatre/Private/Usd/TheatreTakeOffsetWriteBack.cpp`, bound to the engine hook `AUsdStageActor::TransformWriteBackOverride` (THEATRE edit in `USDStageActor.h/.cpp`; helper `UnrealToUsd::GetSceneComponentRelativeTransform` in `USDPrimConversion.h/.cpp`) |
+
+- `xformOp:transform:theatreOffset` is FIRST in the order, so it is outermost: `local = take * offset`.
+- The take declares it with **no value**; an order entry with no attribute behind it is skipped with a
+  warning on every evaluation. The declaration carries the manifest-override marker so Shot Design keeps it.
+- The value lives in `edits` as **one time sample**, never a default: a Varying default does not survive
+  value-clip templating, and a Default-time read does not see the sample (treat it as identity there).
+- A take recorded before the offset op is migrated on first drag (order prepended + declaration, take
+  file saved). A new take recording **clears** the prim's offset from `edits` (in memory).
+- Drags are refused (with a notification) in Shot Design and when the animation is already baked into the
+  edit target itself.
+- Anything that indexes xform ops **by type** must skip the offset: it is a `TypeTransform` and will
+  otherwise be mistaken for "the matrix op" (see `_xform_authoring`, `_camera_xform_classify`,
+  `get_prim_transform`, `animate_prim_lookat`).
+
+## choreoGRAPH (Blocking mode) — directing the cast
+
+"choreoGRAPH" is the user-facing name of what the code calls **Blocking mode** (`*/Blocking/` in `Theatre` and
+`TheatreEditor`); tool, CVar and console names still say `blocking` / `Route`. Enter with the viewport toolbar button or
+`Theatre.Blocking.Enter` (Shot Design with a shot open, Camera Console closed); leave with `Theatre.Blocking.Exit` / Esc.
+
+- **Tray** (`STheatreBlockingTray`): one tab per cast character = the manual Route editor (`STheatreBlockingActorTab`): a row
+  of **mark cards** (kind, predicted arrive, `+ Beat`, the traversal pill, beats stacked in the card), gait / travel-time pills
+  between cards. It writes ONLY through `UTheatreRouteEditService` (→ `animlib.apply_manual_route_edit`); an edit applies at
+  once and is one Ctrl+Z / Ctrl+Y step (lead: "yes, apply immediately").
+- **Traversal pill** on every non-START card: **"Pass by: walk / vault / hurdle"** (a pass-through mark on the obstacle) or
+  **"Arrive by: walk / climb / mantle"** (a mark on top). See "Traversals" below.
+- **Ghost proposals** (`TheatreBlockingProposal`): agent edits are an in-memory proposal drawn as ghost marks + path. Only the
+  user's **Accept** in the tray writes files (one undoable transaction); Reject drops it. The user may hand-edit ghosts first.
+- **Chat**: a tray-header button opens the choreoGRAPH agent's own small window (`STheatreBlockingChatLine`). Wired 2026-10-14
+  (unbuilt at the time of writing): `SendToAgent()` POSTs to **Jeeves** (`ChatBackendUrl`) with `context.surface = "choreograph"`
+  (stage_path, shot, cast, selected, take, proposal_id — the host's `ChatContext` field names) and its own conversation id per shot;
+  never to the choreoGRAPH agent directly. Request/NDJSON/clarification code is shared with the docked and viewport chats
+  (`TheatreAgentChatShared.h`, `Widgets/TheatreAgentClarification.h`). Sending is disabled while a bake / Play / Record runs.
+- **Bakes are on the timeline bar's buttons** (ruled 2026-10-14, lead: "no consoling things now"; wired in code by
+  `FTheatreBlockingBakeController` — `STheatreBlockingDock` Play, `FTheatreBlockingMode::OnRecordRequested` for Record — built and
+  verified 2026-10-25 by an unattended run on cor sc_02 sh003 via the console twins: Play leader-first, Record reused every Play
+  result, followers re-checked after their leader). **Play** with dirty takes (never recorded, or out of date by the one fingerprint rule) simulates
+  EVERY dirty take in the shot (selected character first), then plays the result; nothing is written. **Record** writes EVERY dirty
+  take, reusing Play's result when nothing changed since. The sim runs slower than real time, so Play = simulate (progress, Esc
+  cancels) then play — never a live sim. **Dirty** = never recorded, recording missing, edited since (STALE), or out of date —
+  INCLUDING out of date only by a bake code / solver settings change (lead: "Treat it as dirty"). "Every dirty take" = ONE take per
+  cast member, the one the tray shows (each record activates, so recording alternates would silently switch which plays). Leaders
+  go first when characters are synced (see "Several characters"). Plan: `.crew/design/92-play-record-route-bakes-plan.md` (its
+  header still says "plan, not built"). Console twins (choreoGRAPH must be open): `Theatre.Blocking.Play`, `Theatre.Blocking.Record`.
+- **Single-take console bakes remain** for diagnostics, no longer the only way in: `Theatre.Route.Bake <take_path> [verify]`,
+  `Theatre.Route.Bake.Cancel`, `Theatre.Route.Take.Activate <take_path>`, `Theatre.Route.Take.List`.
+
+- **Grouped solves / interactions / fights are DIRECTED** (lead 2026-10-14: "will have to directed. the director's word is
+  gospel."): the director authors every beat (who strikes, who reacts, when); the solver only makes contact land on time and in
+  place. Never emergent. Paired-clip content on hand (TheatreLocomotion `Characters/UEFN_Mannequin/Animations/Interactions/`):
+  Shoves (stand, F/B/L/R, attacker/victim + ragdoll), Tackle (run, F/B/L/R x L/R foot, ragdoll), Takedowns (stand/walk/run x F/B/L/R,
+  attacker `_A_` / victim `_V_`), Bench; Pose Search interaction assets `PSIA_*` + `CHT_CharacterInteractionPSDs`. No punch / kick
+  clips in this GASP copy (only the Combat template's single-character AM_ComboAttack / AM_ChargedAttack).
+
+- **Lead rulings 2026-10-23:** gait speeds stay **Neutral** until the director says Relaxed. **Prop / camera animation in
+  choreoGRAPH** (not built yet): choreoGRAPH is the EDITOR; the bake writes the EXISTING take types - a registered camera take
+  for cameras (as Niepce's moves, `UTheatreCameraTakeLibrary`), a prop animation take via `save_animation` for props - never a
+  second animation source on the same prim. A camera's aim is set per mark by EITHER a look-at target (character / prim / point)
+  OR an authored rotation. Strike clips: the lead catalogues which takedown holds which punch / kick (source of truth).
+  Plan: `.crew/design/93-prop-camera-choreograph-plan.md` (decisions in its "Resolved 2026-10-23" block): authored rotation =
+  new `aimMode = direction` + `aimDirection` (amends ratified ADR 70); v1 pan/tilt only (no roll until doc 72; aims within 10 deg
+  of vertical refused); smooth Catmull-Rom through pass-through marks; recording a prop take clears its per-shot nudge and names it.
+
+### Route takes and the Route bake
+
+- **One character baker, two take adapters** (lead: "accepted"; doc 81 LD-6): `UTheatreGenAnimBaker` runs both GenAnim
+  (`StartBake`) and Route (`StartRouteBake`) takes; the sim code is shared, only snapshot / reserve / record / activate differ.
+  Every bake lock (card edits, agent `/exec`, ActivateTake carve-out) is keyed on that one baker — never add a second baker.
+- **Stored pre-shot frames** (lead: "store keys pre 1001 ... symmetric"): a Route cache stores the sim range
+  `[shot start − 5 s, max(shot end + 5 s, settle)]`, capped at shot end + 15 s; a 0.5 s ABP warm-up before it is unrecorded.
+  Mark/beat times stay **seconds from the shot's first frame**. At the cap the take is cut off mid-route and still written (`outcome cutOff`; no test has hit the cap yet).
+- **Arrival rule** (`FSimRun::MarkArriveStep`): a STOP/GOAL arrives on the step its beat queue takes effect with the character
+  on the mark, and its first beat begins on that same step — one number for mark rows, beat rows and the log. The old rest
+  measurement is kept as a cross-check (normally exactly one step later); anything else is a take warning.
+- **Validity, not edit blocks** (lead: "yes, go with that"): ordering / posture rules (sit–stand pairs, a lone `standUp` = starts
+  seated, the fall rule) never refuse an edit. The take reads **INVALID** with a plain reason until fixed, and the bake refuses
+  it (`theatre_py animlib/_route_posture.py`). A traversal the crossing cannot use is not a take INVALID: it is reported with
+  its code + reason and the leg is solved walking.
+- **Out of date** (`TheatreGenAnim::CompareSolverFingerprints`, the ONE rule for both take types, `TheatreShotSimCommon.cpp`):
+  a recorded `bake:solverFingerprint` that differs reads `SOLVER_DRIFT` — a soft badge, the take **still plays**. A change in a
+  code key (`code` = `GCodeVersion`, `route` = `GRouteCodeVersion`, `engine`) shows **BAKE CODE CHANGED**; any other key shows
+  **SOLVER CHANGED**. Both version strings are **hand-bumped** in `TheatreShotSimCommon.h` whenever solve/bake semantics change.
+  A Route bake that played a clip also records `beat_clips.json=<md5 of the parsed clip list>` (kinds sorted, clips in file
+  order — notes/whitespace edits do not count), so editing the list reads those takes out of date; takes that played no clip
+  never carry the key and never flip (lead: "yes").
+- **Bakeable today** (`theatre_py animlib/_route_bakeable.py` mirrors the C++ refusals; surfaced as `bakeable` by
+  `querylib.list_direction_kinds`): beats `idle`, `turn` (not toward a `target`), `lookAround` (in-place overlay clip, chosen at
+  bake and recorded, `variant` overrides); leg events `vault`, `hurdle`, `mantle`, `jump` (the table says bakeable; see "Status"
+  under Traversals); and **"Arrive with"** on a mark (a take mark rule, not a kind: the follower is re-timed against its leader's
+  recording). Not yet: `sitOn`, `standUp`, `lookAt`, `fall`, **`paired`** (takedown beat, doc 95), moments, islands
+  (multi-character simulation, F1 parked). Change the table in the same change as the C++ refusal.
+
+### Several characters (side by side, rows, takedowns)
+
+Design: doc 94 (as built in its sections 14, 16, 17a-c), doc 95 (takedowns). This is **coordinated solo simulation**: each
+character is simulated alone, leaders first, followers re-timed to arrive with them. There is no contact, pushing or avoidance:
+crossing lines pass through each other (the clearance check, `TheatreRouteClearance`, default 68 cm, warns amber). Islands
+(moments, groups, fights) stay unbaked.
+
+- **"Arrive with" is the only stored tie.** Three optional attributes on the FOLLOWER's mark spec: `theatre:route:sync:leaderTakeId`
+  (the leader TAKE, not the character), `leaderMark` (its mark spec name), `offsetSeconds` (+ = follower later; 0 is never
+  written). Additive, no schema bump. Writers: `animlib.set_route_mark_sync` (`write-stage`, in `_MANUAL_CMDS`; no leader = clear)
+  and its proposal mirror `propose_set_route_mark_sync`. **Never a group / moment / island for side by side**: an island does not
+  bake (`SYNC_IN_ISLAND`). Validity, not edit blocks: `SYNC_BROKEN`, `SYNC_SAME_CHARACTER`, `SYNC_NOT_CHARACTER`, `SYNC_ON_START`,
+  `SYNC_IN_ISLAND`, `DEPENDENCY_CYCLE`; a problem makes the take not bakeable. Stars and chains both work.
+- **Re-time rules** (`TheatreRouteSync` pure rules, `TheatreRouteSyncPlanner`; preview and bake run the same function): tolerance
+  one frame per synced mark; only legs with NO authored travel time flex. Late: speed up inside the gaits (auto up to a natural
+  sprint, an explicit gait inside its own band), else amber "0.40 s late at m005 even at a sprint". Early: an **elastic beat** on the
+  window's anchor (START, the previous STOP or the previous synced mark) absorbs it, else slower never below a natural walk, else
+  amber "... early at m005 even at a walk - nowhere to wait". Lead on early followers: *"yep let them be amber"*: no automatic wait
+  (this supersedes doc 94 5.2 step 4c, whose text still lists an implicit wait). A PASS mark and a moving START cannot wait. The gait
+  a follower sped up to carries on after a synced PASS through the one carry rule (`AutoGaitCarriesThroughPass`).
+- **The leader's number**: its PLAYING, FRESH recording (basis `recorded`), else its own preview (basis `plan`); per-mark
+  `marks[].sync` in `preview_route_solve` carries `status` (`met | late | early | refused | not_playing | broken`) and the card
+  sentence. The bake reads recordings only and refuses a follower whose leader has none playing ("record Manny1 first").
+- **Cast view** (`STheatreBlockingCastView`; the tray's first chip, it replaced the Scene placeholder): one lane per cast CHARACTER
+  (props / cameras are not row members), columns = rows (`TheatreBlockingCast::ComputeColumns`, pure). Select two or more by lane
+  checkbox, Ctrl / Shift-click a name, or Shift-click in the viewport (`DecideViewportToggle`; unverified that Theatre.exe's
+  viewport Shift-click ADDS to the selection). The header ("Together: Manny1 (leader), ...", leader drop-down, Sync, Spacing,
+  **+ Row**) shows only for two or more; one lane opens that character's own tab. The UI says "Together" and "Arrive with", never
+  "group". Known gap: a cell's predicted arrive and late / early badge exist only where a solve preview exists.
+- **A row is derived, never stored** (`TheatreRouteRow` pure, `UTheatreRouteGroupService` writes): synced rows come from the sync
+  links among the selected characters; pass-through marks between synced rows match by order only when every selected character has
+  the same count there (else those marks move alone, with a one-time note); a partial selection moves only its own marks; never by
+  distance. **+ Row** puts one mark per character across the direction of travel, centred on the click, left to right as they stand,
+  spacing default 100 cm; any dot with no ground refuses the WHOLE row; one Ctrl+Z. **Row edits** are each one batch / one Ctrl+Z:
+  drag (rigid, each mark re-dropped to the ground, re-pins), delete row, re-lay, gait, travel (the LEADER's leg only: an authored
+  time on a follower never flexes, so it would switch its sync off), + Beat (idle only; elastic on followers optional), accept vault
+  (per member through the shared `ComputeSuggestedPassAccept`; misses listed), change leader (a star only; offsets re-expressed).
+- **"Move together while selected", no stored group** (lead's pick): with the same characters selected, dragging one row mark moves
+  the row; with one selected, its marks are its own. Rows, leader, sync choice and spacing are shell-state UI only
+  (`FTheatreBlockingShellState`: `SelectedGroup`, `GroupLeader`, `SyncPolicy`, `RowSpacingCm`).
+- **Sync choice every / stops** (lead: *"both 1 and 2; this is the director's choice"*; default every mark is the main agent's call):
+  re-applied by EVERY group edit, in Python, as the batch's last step: `animlib.apply_route_row_sync` (in `_MANUAL_CMDS`, no proposal
+  mirror, no `take_path` parameter: the group service must not inject one). "Stops" = literal kinds `STOP` and `GOAL` (`GOAL_PASS` is
+  not synced); an existing non-zero offset is kept only for the same leader mark; one refused mark rolls every follower back.
+  Edits made with ONE character selected never re-apply it.
+- **Play / Record, leaders first** (`TheatreRouteButtons::OrderCast` with `LeadersOf`; `GatherCast` in the bake controller; baker
+  `TickRouteBatch`): dependency order, ties keep selected tab, then the selected group, then cast order. **Closure**: a dirty leader
+  pulls its FRESH character followers (transitively) in for a re-check, not as dirty (`FollowersToRecheck`). **Re-check**: Play asks
+  `querylib.get_route_take(sync_basis=...)` with the leaders' KEPT in-memory arrivals, which gives the follower's would-be input
+  hash; equal to its recorded hash = it plays its recording (`UpToDate`), else it simulates against the in-memory leader.
+  **Record reuse**: the leader commits first; the follower's real hash then equals the kept would-be hash, so Play's result is
+  reused without a second sim. **Skipped leaders**: a leader that was skipped, failed or cancelled skips its followers ("waits for
+  Manny1, which was not simulated"); never simulated against a stale leader. `StartRouteBake` takes `SyncBasis` only with
+  `bSimulateOnly`; leader seconds travel as `%.17g` doubles (lossless).
+- **Out of date**: the follower's input hash carries `{"sync": [leaderTakeId, leaderMark, the leader's recorded arriveSeconds]}`, so
+  it goes stale only when THAT number moves (an edit after the leader's synced mark does not); `LEADER_CHANGED` is split out of
+  `INPUT_CHANGED`. The **fingerprint** gets `;sync=<GRouteSyncCodeVersion>` (`route-sync/1 2026-10-24`, hand-bumped in
+  `TheatreShotSimCommon.h`) ONLY on takes that baked at least one Arrive-with mark; `sync` is a CODE key, so bumping it reads those
+  takes BAKE CODE CHANGED and nothing else. Unsynced Route takes and GenAnim are untouched.
+- **Console**: `Theatre.Blocking.Group.Set <name|prim|all> ...` (first named leads), `.Clear`, `.Leader <name>`, `.Sync every|stops`,
+  `.Spacing <cm>`; `Theatre.Route.Row.Arm [0|1]`, `.BuildAt <x> <y> <z>`, `.Dump` (prints each row's index), `.Delete <row>`,
+  `.ReLay <row>`, `.Gait <row> <auto|walk|run|sprint>`, `.Travel <row> <seconds|clear>`, `.Beat <row> <kind> <dur> [elastic]`,
+  `.Vault <row>`, `.Move <row> <dx> <dy>`, `.Leader.Change <name>` (writes only; follow with `Theatre.Blocking.Group.Leader`);
+  `Theatre.Blocking.Play`, `Theatre.Blocking.Record`.
+- **Agent**: skill `theatre_py/skills/choreograph-multi-character`. A row is ONE `propose_ops` batch: each character's `add_route_mark`
+  (leader first), then each follower's `set_route_mark_sync` by `@markN` handle; a sync that names a mark created later refuses the
+  whole batch. The agent never bakes, records or accepts.
+- **Takedowns are a `paired` beat, not a moment** (doc 95, "As built (C1)"): the VICTIM leads (its beat holds kind / direction /
+  entry, is timed by its own beats and never re-timed); the ATTACKER's paired beat is tied to it with `animlib.set_route_beat_pair` /
+  `propose_set_route_beat_pair` (a `pairBeat` dependency; both stay solo takes). Last beat of the last mark, standing only, one
+  attacker per victim (`PAIR_*` validity codes). **Bakes** (doc 95 C4a/C4b/C5, verified 2026-10-25 by an unattended run on cor sc_02
+  sh003): the victim records first (a one-mark take whose START ends in its takedown is allowed); the attacker aims at the victim's
+  RECORDING, slows down then waits so both clips start on the SAME step, and a residual up to 10 cm is corrected at the clip start (warn
+  > 2 cm, refuse > 10 cm). A `victimEnds: "ragdoll"` victim goes limp at the clip's own TriggerRagdoll notify, recorded to the take's
+  end (two Records within 0.5 cm / 1 deg). Fingerprint `;pair=route-pair/N;pairs=<md5 of what plays>` on paired takes only.
+  **Catalogue**: `beat_clips.json` `"pairs".takedown`, the lead's 12 entries (stand / walk / run x front / back / left / right);
+  `contactSeconds` and `hits` are attacker-CLIP seconds (montages play at rate 1.2). Only `stand` bakes (`PAIR_ENTRY_NOT_STAND`).
+  **Attacker position**: the solve preview's per-beat `pair.derived_attacker` (C++, from the clip pair's own offset);
+  `place_route_pair_attacker` / Re-place (pass `mark_name`) puts the contact mark there; > 2 cm off reads `PAIR_MARK_STALE`.
+  **Get-up** (doc 95 "As built (get-up)", lead 2026-10-26: "go ahead, stays down as default."): the victim's `theatre:route:beat:pairAfter`
+  (`staysDown`, never written, | `getsUp`; `pair_after` on add / set_route_beat, tray "after:" pill, `Theatre.Blocking.Pair.After <victim>
+  <down|up>`) gets up after a ragdoll ending once the body is at rest (the SP2 spike's `ExitRagdollToGetUp`, time not directable) and holds
+  standing; only such takes carry `;getup=route-getup/N`, so stays-down takedowns never read out of date (`PAIR_AFTER_NOT_RAGDOLL` otherwise).
+  Playback note: a folded victim's pelvis can leave the mesh bounds (the read-back reports bounds-out) - not yet handled.
+  A victim set to get up (`pair_after="getsUp"`) may be followed on its mark by turn / idle / lookAround only, played from where it
+  stood up (a turn with `target` = its tied attacker faces that attacker's end spot, derived from the takedown, never the attacker's
+  take; anything else reads `PAIR_NOT_LAST` / `PAIR_AFTER_TARGET`) - doc 95 "As built (beats after a get-up)".
+  A `takedown` MOMENT does not bake.
+
+### Traversals (vault / hurdle / mantle / climb)
+
+Design: docs 89 (+ its "Lead rulings" block) and 89a; code `TheatreRouteCrossing` (rules, codes, storage — authoritative),
+`TheatreRouteDetect` (detector), `TheatreRouteTraversal` (the one path for tray, preview and bake).
+
+- **Walking around is the default; nothing is stored for it** (lead: "i prefer the detect and suggest method: keep the walk
+  around as the default thing"). The navmesh routes legs around props.
+- **Vault / hurdle = detect and suggest.** A vault-sized obstacle on a leg's straight line is SUGGESTED on the card ("vault
+  available ..."); the leg keeps walking around until the director accepts. Accepting adds a **mark on the obstacle** (Pass by)
+  — never automatic. That mark must carry no beats (`PASS_MARK_HAS_BEATS`) and needs a next mark beyond the far face.
+- **Climb is automatic** (lead: "climb is automatic here. since this is actually intentional"): a mark on top of an obstacle
+  (≥ 45 cm rise; below that it is a step) gets mantle (≤ 150 cm) or climb (> 150 cm) at preview AND bake time, nothing stored;
+  the card shows "Arrive by: climb (auto, ...)". There is no `climb` kind: `mantle` picks the clip by height (lead D4).
+  Leaving a top: there is no climb-down CLIP; a lower mark is an automatic DROP and another top across a gap with no walk-around an
+  automatic JUMP (see the jump bullets below). A mark the planner cannot reach either way still fails the solve.
+- **Stored = override.** A traversal in the route file is today's leg event on the leg INTO the obstacle mark, always pinned
+  (`cross_point` = the mark, `cross_direction` = square-on into the entered face). No route-schema change (lead: storage
+  option 1). A pin the marks no longer match reads `PIN_STALE`, never silently re-derived; an unpinned event is `NOT_PINNED`.
+- **Sizes are guidelines** (lead: "these sizes should be a guideline and not a rule"): vault/hurdle ~70–110 cm high, ≤ ~60 cm
+  deep, climb > 275 cm → amber warnings. INVALID is kept only for what the bake literally cannot do (e.g. > 45° oblique).
+- **Movement input through a mantle / climb that goes on** (lead, 2026-10-14: "absolutely"): when the top mark is a PASS (a next
+  mark, no beats — `TheatreRouteTraversal::ContinuesFromTop`), the bake holds a movement intent toward the next mark from the hand-off
+  (`UTheatreNavDriverComponent::SetHeldInputDirection`, cleared at the hand-back), so GASP's "With Movement Input" stopper ends the
+  clip at its window start, like a held stick. The planner reads the stop the same way (`FResolvedTraversal::bMovementInput`). A top
+  that is the GOAL or carries beats gets no input: the clip runs to its auto blend-out.
+- **Jump-across is automatic** (lead, 2026-10-14: "jump across should be automatic"), like jump-down and climb.
+- **Flight rule (REVISED 2026-10-14 after the lead saw a 375 cm walk hop):** "you need to boost the guy in the direction of travel +
+  jump apex. don't worry if the jump apex carries it a little over the target area." A natural apex (~40 cm) sets the flight; the
+  horizontal launch speed = max(approach speed, what the gap needs at that apex); the landing may carry past the target (planned
+  exactly; if that would be off the far top, fall back to an exact landing with a flatter arc). Drops stay step-offs. The extra speed
+  is BUILT ON THE RUN-UP (lead: "Build it on the run-up"; route-baker/10 replaces the interim take-off boost, "Boost now, run-up
+  next"): the leg into the take-off accelerates at sprint's start accel (Neutral 456.6) to the launch speed, capped at sprint (700),
+  starting (v^2 - v_leg^2)/(2 * 456.6) before the take-off; the card's gait and the authored gait are not changed. If even sprint
+  can't reach it within the run-up: amber, and the momentum arc at the reachable speed onto the planned landing. After the touchdown
+  the landing speed is RUN OFF (lead 2026-10-23: "Run it off") at sprint's stop decel (502.8) back to the leg's cruise (~3.4 m from
+  615 cm/s); a STOP / GOAL or take-off inside its reach is met on its ramp at that decel. Supersedes "distance / entry speed".
+- **Auto carries after a PASS** (lead 2026-10-23: "don't slow down unless the director tells it explicitly ... if the transition is
+  on auto, then let it run along and get to the final mark faster"; route-baker/11): in a Route take an AUTO leg with no authored travel time that starts
+  at a PASS mark (`TheatreGenAnimSolver::AutoGaitCarriesThroughPass`, the one rule) takes the gait of the leg it arrives from (transitively; the card's gait, never a run-up's sprint); the card reads
+  "auto (carries <gait>)". Auto after START / a STOP still chooses by distance; GenAnim unchanged. An EXPLICITLY slower leg inside a
+  run-off's reach keeps slowing at the run-off decel to that leg's cruise in the bake as in the preview (no one-step brake). A
+  run -> walk change at a PASS with no run-off is still an instant speed change in both (known leftover).
+- **Lead rulings 2026-10-14 (route-baker/9), answered to the main agent's questions:**
+  - "Carry the speed": the bake starts the walk after a traversal clip's hand-back at the clip's exit speed
+    (`FTraversalFacts::ExitSpeedCmS`, capped at the legs' cruise), never from rest (`WalkAfterHandBackStartCmS` →
+    `UTheatreNavDriverComponent::SeedPlanarVelocity`). Not seeded for jumps, or for a landing that is a STOP / GOAL arrival.
+    Root cause of the old drift: the bake stopped dead after every clip while the solver assumed the exit speed.
+  - "Tolerate ~15%": a running clip whose reachable take-off speed is >= 85% of its entry speed is kept; below that, the standing
+    clip (`GRunClipEntryToleranceFrac`). Evidence: the run mantle played at 448 of 500 cm/s and landed 2.01 cm from plan.
+  - "Ease it up now": a root handed back more than 2 cm under the ground is eased up over 0.1 s (`GBuriedHandBackEaseSeconds`,
+    `EaseUpOntoGround`), never popped; logged `HAND-BACK BURIED`.
+  - A clip with a BackLedge / BackFloor warp window (the hurdle) has its landing measured from the last such window
+    (`TheatreRouteCrossing::LandingAlongCm`) - the hurdle used to land 37.7 cm past its planned landing.
+  - The vault suggestion's Accept is ONE function, `TheatreRouteTraversal::ComputeSuggestedPassAccept`, shared by the tray and the
+    preview's `suggestion.accept` (the choreoGRAPH agent's way to accept a vault).
+- **One obstacle reader** (`TheatreRouteTraversal::ReadObstacleBox`) for tray, preview and bake; one crossing function.
+- **Status**: detector / planner / preview (slice X4) is written but awaits the lead's build. The vault/mantle bake (X5,
+  `TheatreGenAnimBaker`, `TheatreRouteMontage`, record rows for events) is **landing; verify after the lead's build** — until
+  then the Route bake refuses leg events and `_route_bakeable` lists them not bakeable (the table has since been flipped:
+  `vault` / `hurdle` / `mantle` / `jump` read `bakeable: True`; the lead's verification is still pending). `fall` (lead D2: last beat of the last
+  mark only) is ruled but not yet in `direction_kinds.json`. Jumps / drops (doc 91) bake since `route-baker/6`; the revised gap
+  flight rule is `route-baker/7` (`TheatreRouteJump::ResolveJumpLeg`: apex-set flight; a faster approach carries the landing past,
+  falling back to the flat momentum arc when that is off the far top; drops unchanged). `route-baker/10`: the run-up and the run-off
+  (flight runup / runupshort, fingerprint `runup=<cm>`) - unbuilt at the time of writing. Same batch: the navmesh's
+  "prefer the larger component within radius" swap for START / GOAL now only considers surfaces within walkableClimb of the
+  anchor's own top (`TheatreNavRecast.cpp`, `LargestComponentNearMark`) - a START on a causeway used to swap to the riverbed below.
+
+### Test conventions
+
+- **The lead builds and runs everything; agents never build.** Hand the lead **full pasteable command blocks, never deltas**
+  (a pasted console block runs in ONE frame); prefer `py "<script>"` lines over multi-line Python.
+- **GenAnim gate** (the regression reference, cor `sc_02` **sh001**, take `/world/sc_02/takes/scaler_1/genAnim_9d16accf`):
+  `.crew/RUNSHEET-2026-10-12.md` block 1 with `Theatre.GenAnim.Bake.LegacyRange 1` before the Bake line, then
+  `py "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/ru_gate_diff.py"`. The per-step root CSV must be byte-identical
+  to **md5 `a0384c7a`** (lead ACCEPTED 2026-10-13; replaces `5ec6733d`). Any work that must not change GenAnim proves it here.
+- **Test shot** for everything else: cor **`sc_02` sh002** (fresh when chosen), set in ONE place,
+  `.crew/scripts/test_target.py` (`STAGE`, `SHOT`); live scripts read it. Never bb3 sq01.
+
+### Agent surface for choreoGRAPH
+
+Planning runs in the agents repo (Jeeves delegates to the choreoGRAPH agent); Theatre ships tools, skills and the UI. Contract:
+`.crew/design/86-choreograph-agent-skills-handoff.md`. Domain skills live in `theatre_py/skills/choreograph-*`.
+
+- **`x-mutation-scope`**: a handler module's `THEATRE_MUTATION_SCOPE` (`read` | `proposal` | `write-stage` | `write-asset`) is
+  copied into `theatre_tools.json` by `gen_theatre_api.py`. The choreoGRAPH agent gets ONLY `read` + `proposal` tools — that
+  filter is the only thing keeping it off the direct `write-stage` route atomics, which `/exec` will run. Unscoped tools are
+  dropped by the filter: declare a scope rather than widen it.
+- **`THEATRE_AGENT_REFUSED = "<why>"`** on a handler module = user-only: `theatre_dispatch_agent` (every `/exec` / MCP call)
+  refuses it and the generator leaves it out of `theatre_tools.json` (accept / restore proposal, `propose_blocking_op`, bake
+  record writers). Agents never accept and never bake.
+- **`animlib.propose_ops(stage_path, shot, ops, expected_revision, require_integrity=True)`**: the whole batch applies as ONE
+  proposal revision or not at all. Stale `expected_revision` → `ProposalError` "STALE"; a refused op → `ProposalOpRefused`
+  naming `ops[i]`; with `require_integrity` (default True, lead: "yes") a batch whose resulting proposal fails the integrity
+  gate (cycle, deadlock, link problem, newly invalid take) is refused whole. Needs an open proposal (`open_blocking_proposal`).
+
 ## USD Stage Convention
 
 Stages created by Theatre follow this prim hierarchy:

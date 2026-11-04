@@ -4,13 +4,31 @@
 
 #include "Details/TheatreDetailsContext.h"
 
+#include "Components/DirectionalLightComponent.h"
 #include "Components/LightComponent.h"
 #include "Components/LightComponentBase.h"
 #include "Components/LocalLightComponent.h"
 #include "Components/PointLightComponent.h"
 #include "Components/RectLightComponent.h"
 #include "Components/SceneComponent.h"
+#include "Components/SkyLightComponent.h"
+#include "TheatreSky.h"
+#include "DesktopPlatformModule.h"
+#include "Framework/Application/SlateApplication.h"
+#include "IDesktopPlatform.h"
+#include "Misc/Paths.h"
+#include "Widgets/SWindow.h"
+#include "USDStageActor.h"
+#include "USDMemory.h"
+#include "UsdWrappers/UsdStage.h"
+
+#include "USDIncludesStart.h"
+#include "pxr/usd/usd/stage.h"
+#include "pxr/usd/usdLux/shadowAPI.h"
+#include "USDIncludesEnd.h"
 #include "Components/SpotLightComponent.h"
+#include "Containers/Ticker.h"
+#include "Editor.h"
 #include "Engine/Scene.h"
 #include "GameFramework/Actor.h"
 #include "UObject/Class.h"
@@ -545,6 +563,441 @@ namespace TheatreDetailRows
 		Component.MarkRenderStateDirty();
 	}
 
+	/** The stage actor that generated a subject's component. */
+	AUsdStageActor* SkyStageActor(const FResolvedSubject& Subject)
+	{
+		const UObject* Source = Subject.ValueSource.Get();
+		return Source ? TheatreSky::FindStageActor(Source->GetWorld()) : nullptr;
+	}
+
+	/**
+	 * A write that adds a property (or an API schema) to a prim is a resync, and AUsdStageActor rebuilds the prim's actor
+	 * when the transaction ends: the selected actor is destroyed and the new one is not selected, so the details panel
+	 * empties. Call after such a write: on the next tick, if the subject's actor was selected and has been rebuilt, the
+	 * new one is selected.
+	 */
+	void ReselectIfRebuilt(const FResolvedSubject& Subject, AUsdStageActor* StageActor)
+	{
+		const UActorComponent* Component = Cast<UActorComponent>(Subject.ValueSource.Get());
+		const AActor* Owner = Component ? Component->GetOwner() : nullptr;
+		if (!StageActor || !Owner || !Owner->IsSelected())
+		{
+			return;
+		}
+		FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda(
+			[WeakStageActor = TWeakObjectPtr<AUsdStageActor>(StageActor), WeakOwner = TWeakObjectPtr<const AActor>(Owner),
+				Path = Subject.Path](float)
+			{
+				if (WeakOwner.IsValid() || !WeakStageActor.IsValid() || !GEditor)
+				{
+					return false;	// not rebuilt: still selected
+				}
+				const USceneComponent* Generated = WeakStageActor->GetGeneratedComponent(Path);
+				if (AActor* Rebuilt = Generated ? Generated->GetOwner() : nullptr; Rebuilt && !Rebuilt->IsSelected())
+				{
+					GEditor->SelectActor(Rebuilt, /*bInSelected*/ true, /*bNotify*/ true);
+				}
+				return false;
+			}));
+	}
+
+	bool ReadSkyGradient(const FResolvedSubject& Subject, FTheatreSkyGradient& OutGradient)
+	{
+		const AUsdStageActor* StageActor = SkyStageActor(Subject);
+		return StageActor && TheatreSky::ReadGradient(StageActor->GetUsdStage(), Subject.Path, StageActor->GetTime(), OutGradient);
+	}
+
+	void WriteSkyGradient(const FResolvedSubject& Subject, TFunctionRef<void(FTheatreSkyGradient&)> Change)
+	{
+		const AUsdStageActor* StageActor = SkyStageActor(Subject);
+		FTheatreSkyGradient Gradient;
+		if (StageActor && TheatreSky::ReadGradient(StageActor->GetUsdStage(), Subject.Path, StageActor->GetTime(), Gradient))
+		{
+			Change(Gradient);
+			TheatreSky::WriteGradient(StageActor->GetUsdStage(), Subject.Path, Gradient);
+		}
+	}
+
+	/** Asks for an HDRI; empty if cancelled. Starts in the folder of the current one, else master's lights folder. */
+	FString PickHdri(const FString& Current)
+	{
+		IDesktopPlatform* Desktop = FDesktopPlatformModule::Get();
+		if (!Desktop)
+		{
+			return FString();
+		}
+		void* ParentWindow = nullptr;
+		if (const TSharedPtr<SWindow> Window = FSlateApplication::Get().GetActiveTopLevelWindow())
+		{
+			ParentWindow = Window->GetNativeWindow() ? Window->GetNativeWindow()->GetOSWindowHandle() : nullptr;
+		}
+		TArray<FString> Files;
+		const bool bPicked = Desktop->OpenFileDialog(ParentWindow, TEXT("Choose an HDRI (lat-long)"),
+			Current.IsEmpty() ? FString() : FPaths::GetPath(Current), FString(),
+			TEXT("HDR images (*.exr, *.hdr)|*.exr;*.hdr|All files (*.*)|*.*"), EFileDialogFlags::None, Files);
+		return bPicked && Files.Num() > 0 ? FPaths::ConvertRelativePathToFull(Files[0]) : FString();
+	}
+
+	bool ReadSkyState(const FResolvedSubject& Subject, TheatreSky::FState& OutState)
+	{
+		const AUsdStageActor* StageActor = SkyStageActor(Subject);
+		return StageActor && TheatreSky::ReadState(StageActor->GetUsdStage(), Subject.Path, StageActor->GetTime(), OutState);
+	}
+
+	TArray<FTheatreDetailProperty> MakeSkyRows()
+	{
+		static const FName SkyGroup(TEXT("SKY"));
+		TArray<FTheatreDetailProperty> Rows;
+
+		// Sky: what the sky shows and lights with. HDRI with no image yet asks for one first.
+		FTheatreDetailProperty Mode;
+		Mode.Id = TEXT("Sky.Mode");
+		Mode.Label = LOCTEXT("TheatreDetailSkyMode", "Sky");
+		Mode.Group = SkyGroup;
+		Mode.Row = ETheatreDetailRow::Choice;
+		Mode.TransactionName = LOCTEXT("TheatreDetailSetSkyMode", "Set Sky");
+		// In this order; ModeChoices maps an index to its mode. Gradient is hidden for now (not removed): a sky that is
+		// already a gradient still reads "Gradient", but it is not offered.
+		static const TheatreSky::EMode ModeChoices[] = {TheatreSky::EMode::Hdri, TheatreSky::EMode::TimeOfDay, TheatreSky::EMode::Gradient};
+		Mode.ChoiceOptions = {LOCTEXT("TheatreDetailSkyHdri", "HDRI"), LOCTEXT("TheatreDetailSkyTimeOfDay", "Time of Day"),
+			LOCTEXT("TheatreDetailSkyGradient", "Gradient")};
+		Mode.ReadoutChoiceIndex = 2;
+		Mode.GetChoiceIndex = [](const FResolvedSubject& Subject)
+		{
+			TheatreSky::FState State;
+			if (!ReadSkyState(Subject, State))
+			{
+				return int32(INDEX_NONE);
+			}
+			for (int32 Index = 0; Index < UE_ARRAY_COUNT(ModeChoices); ++Index)
+			{
+				if (ModeChoices[Index] == State.Mode)
+				{
+					return Index;
+				}
+			}
+			return int32(INDEX_NONE);
+		};
+		Mode.SetChoiceIndex = [](const FResolvedSubject& Subject, int32 Index)
+		{
+			AUsdStageActor* StageActor = SkyStageActor(Subject);
+			TheatreSky::FState State;
+			if (!StageActor || !TheatreSky::ReadState(StageActor->GetUsdStage(), Subject.Path, StageActor->GetTime(), State)
+				|| Index < 0 || Index >= UE_ARRAY_COUNT(ModeChoices))
+			{
+				return;
+			}
+			const TheatreSky::EMode NewMode = ModeChoices[Index];
+			if (NewMode == TheatreSky::EMode::Hdri && State.HdriFile.IsEmpty())
+			{
+				const FString File = PickHdri(FString());
+				if (File.IsEmpty())
+				{
+					return;	  // no image, no HDRI
+				}
+				TheatreSky::WriteHdri(StageActor->GetUsdStage(), Subject.Path, File);
+			}
+			if (NewMode == TheatreSky::EMode::TimeOfDay && !TheatreSky::HasTimeOfDay(StageActor->GetUsdStage(), Subject.Path))
+			{
+				// A first time of day: today, with the default place and hour, so the sun has something to follow.
+				TheatreSky::FTimeOfDay TimeOfDay;
+				const FDateTime Today = FDateTime::Now();
+				TimeOfDay.Year = Today.GetYear();
+				TimeOfDay.Month = Today.GetMonth();
+				TimeOfDay.Day = Today.GetDay();
+				TheatreSky::WriteTimeOfDay(StageActor->GetUsdStage(), Subject.Path, TimeOfDay);
+			}
+			TheatreSky::WriteMode(StageActor->GetUsdStage(), Subject.Path, NewMode);
+		};
+		Mode.PostWrite = [](const FResolvedSubject& Subject)
+		{
+			TheatreSky::ScheduleBake(SkyStageActor(Subject), Subject.Path);
+		};
+		Rows.Add(MoveTemp(Mode));
+
+		// Image: the HDRI (one for every shot - see TheatreSky.h). Choosing one also switches the sky to HDRI.
+		FTheatreDetailProperty Image;
+		Image.Id = TEXT("Sky.Image");
+		Image.Label = LOCTEXT("TheatreDetailSkyImage", "Image");
+		Image.Group = SkyGroup;
+		Image.Row = ETheatreDetailRow::Choice;
+		// Only when the sky is HDRI; choosing HDRI with no image already asks for one (the Sky row).
+		Image.bDynamicApplies = true;
+		Image.Applies = [](const FResolvedSubject& Subject)
+		{
+			TheatreSky::FState State;
+			return ReadSkyState(Subject, State) && State.Mode == TheatreSky::EMode::Hdri;
+		};
+		Image.TransactionName = LOCTEXT("TheatreDetailSetSkyImage", "Set Sky Image");
+		Image.ChoiceOptions = {LOCTEXT("TheatreDetailSkyChooseImage", "Choose image..."), LOCTEXT("TheatreDetailSkyClearImage", "Clear image")};
+		Image.GetChoiceText = [](const FResolvedSubject& Subject)
+		{
+			TheatreSky::FState State;
+			if (!ReadSkyState(Subject, State) || State.HdriFile.IsEmpty())
+			{
+				return LOCTEXT("TheatreDetailSkyNoImage", "None");
+			}
+			return FText::FromString(FPaths::GetCleanFilename(State.HdriFile));
+		};
+		Image.SetChoiceIndex = [](const FResolvedSubject& Subject, int32 Index)
+		{
+			AUsdStageActor* StageActor = SkyStageActor(Subject);
+			TheatreSky::FState State;
+			if (!StageActor || !TheatreSky::ReadState(StageActor->GetUsdStage(), Subject.Path, StageActor->GetTime(), State))
+			{
+				return;
+			}
+			if (Index == 0)
+			{
+				const FString File = PickHdri(State.HdriFile);
+				if (File.IsEmpty())
+				{
+					return;
+				}
+				TheatreSky::WriteHdri(StageActor->GetUsdStage(), Subject.Path, File);
+				TheatreSky::WriteMode(StageActor->GetUsdStage(), Subject.Path, TheatreSky::EMode::Hdri);
+			}
+			else
+			{
+				TheatreSky::WriteHdri(StageActor->GetUsdStage(), Subject.Path, FString());
+				TheatreSky::WriteMode(StageActor->GetUsdStage(), Subject.Path, TheatreSky::EMode::Gradient);
+			}
+		};
+		Image.PostWrite = [](const FResolvedSubject& Subject)
+		{
+			TheatreSky::ScheduleBake(SkyStageActor(Subject), Subject.Path);
+		};
+		Rows.Add(MoveTemp(Image));
+
+		// The gradient's colours and blend: only when the sky is Gradient (an HDRI sky shows its image instead).
+		auto IsGradient = [](const FResolvedSubject& Subject)
+		{
+			TheatreSky::FState State;
+			return ReadSkyState(Subject, State) && State.Mode == TheatreSky::EMode::Gradient;
+		};
+
+		auto ColorRow = [IsGradient](FName Id, FText Label, FText TransactionName, FLinearColor FTheatreSkyGradient::*Member)
+		{
+			FTheatreDetailProperty Row;
+			Row.Id = Id;
+			Row.Label = MoveTemp(Label);
+			Row.Group = SkyGroup;
+			Row.Row = ETheatreDetailRow::Color;
+			Row.bDynamicApplies = true;
+			Row.Applies = IsGradient;
+			Row.TransactionName = MoveTemp(TransactionName);
+			Row.ReadChannel = [Member](const FResolvedSubject& Subject, int32 Channel, float& OutValue)
+			{
+				FTheatreSkyGradient Gradient;
+				if (!ReadSkyGradient(Subject, Gradient))
+				{
+					return false;
+				}
+				OutValue = Channel == 3 ? 1.f : (Gradient.*Member).Component(Channel);
+				return true;
+			};
+			Row.WriteChannel = [Member](const FResolvedSubject& Subject, int32 Channel, float Value)
+			{
+				if (Channel < 3)
+				{
+					WriteSkyGradient(Subject, [Member, Channel, Value](FTheatreSkyGradient& Gradient)
+					{
+						(Gradient.*Member).Component(Channel) = FMath::Max(Value, 0.f);
+					});
+				}
+			};
+			Row.PostWrite = [](const FResolvedSubject& Subject)
+			{
+				TheatreSky::ScheduleBake(SkyStageActor(Subject), Subject.Path);
+			};
+			return Row;
+		};
+
+		Rows.Add(ColorRow(TEXT("Sky.Zenith"), LOCTEXT("TheatreDetailSkyZenith", "Zenith"),
+			LOCTEXT("TheatreDetailSetSkyZenith", "Set Sky Zenith"), &FTheatreSkyGradient::Zenith));
+		Rows.Add(ColorRow(TEXT("Sky.Horizon"), LOCTEXT("TheatreDetailSkyHorizon", "Horizon"),
+			LOCTEXT("TheatreDetailSetSkyHorizon", "Set Sky Horizon"), &FTheatreSkyGradient::Horizon));
+		Rows.Add(ColorRow(TEXT("Sky.Ground"), LOCTEXT("TheatreDetailSkyGround", "Ground"),
+			LOCTEXT("TheatreDetailSetSkyGround", "Set Sky Ground"), &FTheatreSkyGradient::Ground));
+
+		FTheatreDetailProperty Blend;
+		Blend.Id = TEXT("Sky.Blend");
+		Blend.Label = LOCTEXT("TheatreDetailSkyBlend", "Horizon Blend");
+		Blend.Group = SkyGroup;
+		Blend.Row = ETheatreDetailRow::Scalar;
+		Blend.bDynamicApplies = true;
+		Blend.Applies = IsGradient;
+		Blend.TransactionName = LOCTEXT("TheatreDetailSetSkyBlend", "Set Sky Horizon Blend");
+		Blend.Range.ClampMin = 0.05f;
+		Blend.Range.ClampMax = 8.f;
+		Blend.Range.UIMin = 0.1f;
+		Blend.Range.UIMax = 3.f;
+		Blend.ReadChannel = [](const FResolvedSubject& Subject, int32, float& OutValue)
+		{
+			FTheatreSkyGradient Gradient;
+			if (!ReadSkyGradient(Subject, Gradient))
+			{
+				return false;
+			}
+			OutValue = Gradient.Blend;
+			return true;
+		};
+		Blend.WriteChannel = [](const FResolvedSubject& Subject, int32, float Value)
+		{
+			WriteSkyGradient(Subject, [Value](FTheatreSkyGradient& Gradient) { Gradient.Blend = FMath::Clamp(Value, 0.05f, 8.f); });
+		};
+		Blend.PostWrite = [](const FResolvedSubject& Subject)
+		{
+			TheatreSky::ScheduleBake(SkyStageActor(Subject), Subject.Path);
+		};
+		Rows.Add(MoveTemp(Blend));
+
+		// The time of day: only when the sky is Time of Day. The sun follows by itself (TheatreLevelEnvironment::DriveSun).
+		auto IsTimeOfDay = [](const FResolvedSubject& Subject)
+		{
+			TheatreSky::FState State;
+			return ReadSkyState(Subject, State) && State.Mode == TheatreSky::EMode::TimeOfDay;
+		};
+		using FTimeOfDay = TheatreSky::FTimeOfDay;
+		auto TimeOfDayRow = [IsTimeOfDay](FName Id, FText Label, FText TransactionName, float Min, float Max,
+			TFunction<float(const FTimeOfDay&)> Get, TFunction<void(FTimeOfDay&, float)> Set)
+		{
+			FTheatreDetailProperty Row;
+			Row.Id = Id;
+			Row.Label = MoveTemp(Label);
+			Row.Group = SkyGroup;
+			Row.Row = ETheatreDetailRow::Scalar;
+			Row.bDynamicApplies = true;
+			Row.Applies = IsTimeOfDay;
+			Row.bLiveWhileDragging = true;	// the sun follows the slider, not just its release
+			Row.TransactionName = MoveTemp(TransactionName);
+			Row.Range.ClampMin = Min;
+			Row.Range.ClampMax = Max;
+			Row.Range.UIMin = Min;
+			Row.Range.UIMax = Max;
+			Row.ReadChannel = [Get](const FResolvedSubject& Subject, int32, float& OutValue)
+			{
+				const AUsdStageActor* StageActor = SkyStageActor(Subject);
+				FTimeOfDay TimeOfDay;
+				if (!StageActor || !TheatreSky::ReadTimeOfDay(StageActor->GetUsdStage(), Subject.Path, StageActor->GetTime(), TimeOfDay))
+				{
+					return false;
+				}
+				OutValue = Get(TimeOfDay);
+				return true;
+			};
+			Row.WriteChannel = [Set, Min, Max](const FResolvedSubject& Subject, int32, float Value)
+			{
+				AUsdStageActor* StageActor = SkyStageActor(Subject);
+				FTimeOfDay TimeOfDay;
+				if (StageActor && TheatreSky::ReadTimeOfDay(StageActor->GetUsdStage(), Subject.Path, StageActor->GetTime(), TimeOfDay))
+				{
+					Set(TimeOfDay, FMath::Clamp(Value, Min, Max));
+					TheatreSky::WriteTimeOfDay(StageActor->GetUsdStage(), Subject.Path, TimeOfDay);
+					ReselectIfRebuilt(Subject, StageActor);	// a scene made before an input existed gains it on this write
+				}
+			};
+			return Row;
+		};
+		Rows.Add(TimeOfDayRow(TEXT("Sky.Time"), LOCTEXT("TheatreDetailSkyTime", "Time (24h)"), LOCTEXT("TheatreDetailSetSkyTime", "Set Time of Day"),
+			0.f, 24.f, [](const FTimeOfDay& T) { return T.Hour; }, [](FTimeOfDay& T, float V) { T.Hour = V; }));
+		// Date: a calendar. At one of the places the clock follows its daylight saving for the new date.
+		{
+			FTheatreDetailProperty Date;
+			Date.Id = TEXT("Sky.Date");
+			Date.Label = LOCTEXT("TheatreDetailSkyDate", "Date");
+			Date.Group = SkyGroup;
+			Date.Row = ETheatreDetailRow::Date;
+			Date.bDynamicApplies = true;
+			Date.Applies = IsTimeOfDay;
+			Date.TransactionName = LOCTEXT("TheatreDetailSetSkyDate", "Set Date");
+			Date.GetDate = [](const FResolvedSubject& Subject, FDateTime& OutDate)
+			{
+				const AUsdStageActor* StageActor = SkyStageActor(Subject);
+				FTimeOfDay TimeOfDay;
+				if (!StageActor || !TheatreSky::ReadTimeOfDay(StageActor->GetUsdStage(), Subject.Path, StageActor->GetTime(), TimeOfDay)
+					|| !FDateTime::Validate(TimeOfDay.Year, TimeOfDay.Month, TimeOfDay.Day, 0, 0, 0, 0))
+				{
+					return false;
+				}
+				OutDate = FDateTime(TimeOfDay.Year, TimeOfDay.Month, TimeOfDay.Day);
+				return true;
+			};
+			Date.SetDate = [](const FResolvedSubject& Subject, const FDateTime& NewDate)
+			{
+				AUsdStageActor* StageActor = SkyStageActor(Subject);
+				FTimeOfDay TimeOfDay;
+				if (StageActor && TheatreSky::ReadTimeOfDay(StageActor->GetUsdStage(), Subject.Path, StageActor->GetTime(), TimeOfDay))
+				{
+					TimeOfDay.Year = NewDate.GetYear();
+					TimeOfDay.Month = NewDate.GetMonth();
+					TimeOfDay.Day = NewDate.GetDay();
+					if (const int32 Place = TheatreSky::FindPlace(TimeOfDay.Latitude, TimeOfDay.Longitude); Place != INDEX_NONE)
+					{
+						TimeOfDay.UtcOffset = TheatreSky::PlaceUtcOffset(TheatreSky::GetPlaces()[Place], TimeOfDay.Year, TimeOfDay.Month, TimeOfDay.Day);
+					}
+					TheatreSky::WriteTimeOfDay(StageActor->GetUsdStage(), Subject.Path, TimeOfDay);
+					ReselectIfRebuilt(Subject, StageActor);
+				}
+			};
+			Rows.Add(MoveTemp(Date));
+		}
+
+		// Place: sets the latitude, the longitude and the place's real clock (with its daylight saving), and puts Sun
+		// Turn back to 0. "Custom" (a readout) when the coordinates are not one of the places.
+		{
+			FTheatreDetailProperty Place;
+			Place.Id = TEXT("Sky.Place");
+			Place.Label = LOCTEXT("TheatreDetailSkyPlace", "Place");
+			Place.Group = SkyGroup;
+			Place.Row = ETheatreDetailRow::Choice;
+			Place.bDynamicApplies = true;
+			Place.Applies = IsTimeOfDay;
+			Place.TransactionName = LOCTEXT("TheatreDetailSetSkyPlace", "Set Place");
+			for (const TheatreSky::FPlace& Entry : TheatreSky::GetPlaces())
+			{
+				Place.ChoiceOptions.Add(FText::FromString(Entry.Name));
+			}
+			Place.ReadoutChoiceIndex = Place.ChoiceOptions.Num();
+			Place.ChoiceOptions.Add(LOCTEXT("TheatreDetailSkyPlaceCustom", "Custom"));
+			Place.GetChoiceIndex = [Custom = Place.ReadoutChoiceIndex](const FResolvedSubject& Subject)
+			{
+				const AUsdStageActor* StageActor = SkyStageActor(Subject);
+				FTimeOfDay TimeOfDay;
+				if (!StageActor || !TheatreSky::ReadTimeOfDay(StageActor->GetUsdStage(), Subject.Path, StageActor->GetTime(), TimeOfDay))
+				{
+					return int32(INDEX_NONE);
+				}
+				const int32 Found = TheatreSky::FindPlace(TimeOfDay.Latitude, TimeOfDay.Longitude);
+				return Found == INDEX_NONE ? Custom : Found;
+			};
+			Place.SetChoiceIndex = [](const FResolvedSubject& Subject, int32 Index)
+			{
+				AUsdStageActor* StageActor = SkyStageActor(Subject);
+				FTimeOfDay TimeOfDay;
+				if (!TheatreSky::GetPlaces().IsValidIndex(Index) || !StageActor
+					|| !TheatreSky::ReadTimeOfDay(StageActor->GetUsdStage(), Subject.Path, StageActor->GetTime(), TimeOfDay))
+				{
+					return;
+				}
+				const TheatreSky::FPlace& Entry = TheatreSky::GetPlaces()[Index];
+				TimeOfDay.Latitude = Entry.Latitude;
+				TimeOfDay.Longitude = Entry.Longitude;
+				TimeOfDay.UtcOffset = TheatreSky::PlaceUtcOffset(Entry, TimeOfDay.Year, TimeOfDay.Month, TimeOfDay.Day);
+				TimeOfDay.North = 0.f;
+				TheatreSky::WriteTimeOfDay(StageActor->GetUsdStage(), Subject.Path, TimeOfDay);
+				ReselectIfRebuilt(Subject, StageActor);
+			};
+			Rows.Add(MoveTemp(Place));
+		}
+		Rows.Add(TimeOfDayRow(TEXT("Sky.Clouds"), LOCTEXT("TheatreDetailSkyClouds", "Clouds"), LOCTEXT("TheatreDetailSetSkyClouds", "Set Clouds"),
+			0.f, 1.f, [](const FTimeOfDay& T) { return T.Clouds; }, [](FTimeOfDay& T, float V) { T.Clouds = V; }));
+
+		// Fog, haze, dust and the clear-sun intensity are fixed at Unreal's defaults (FTimeOfDay), so have no rows.
+		// Latitude, Longitude and Sun Turn are hidden: Place sets them (the agent's set_time_of_day still can).
+		return Rows;
+	}
+
 	void RegisterLightRows(FTheatreDetailRegistry& Registry)
 	{
 		static const FName LightGroup(TEXT("LIGHT"));
@@ -576,7 +1029,76 @@ namespace TheatreDetailRows
 			LightRows.Add(MoveTemp(Intensity));
 		}
 		LightRows.Add(MakeLightColorRow());
+
+		// Cast Shadows: USD's inputs:shadow:enable (UsdLuxShadowAPI; Houdini, Karma and Blender read it too), written
+		// straight to the stage's edit target like the sky rows - a per-shot override inside a shot. The engine's USD
+		// translator neither reads nor writes it, so the component follows through FTheatreLuxLightTranslator.
+		{
+			FTheatreDetailProperty CastShadows;
+			CastShadows.Id = TEXT("Light.CastShadows");
+			CastShadows.Label = LOCTEXT("TheatreDetailCastShadows", "Cast Shadows");
+			CastShadows.Group = LightGroup;
+			CastShadows.Row = ETheatreDetailRow::Toggle;
+			CastShadows.TransactionName = LOCTEXT("TheatreDetailSetCastShadows", "Set Cast Shadows");
+			// A sky light's shadows are not the light's to toggle (the translator leaves them alone too).
+			CastShadows.Applies = [](const FResolvedSubject& Subject)
+			{
+				return !Cast<USkyLightComponent>(Subject.ValueSource.Get());
+			};
+			CastShadows.GetChoiceIndex = [](const FResolvedSubject& Subject)
+			{
+				const AUsdStageActor* StageActor = SkyStageActor(Subject);
+				if (!StageActor)
+				{
+					return int32(INDEX_NONE);
+				}
+				FScopedUsdAllocs UsdAllocs;
+				pxr::UsdStageRefPtr Stage{StageActor->GetUsdStage()};
+				const pxr::UsdPrim Prim = Stage ? Stage->GetPrimAtPath(pxr::SdfPath(TCHAR_TO_UTF8(*Subject.Path))) : pxr::UsdPrim();
+				if (!Prim)
+				{
+					return int32(INDEX_NONE);
+				}
+				bool bEnable = true;	// USD's default: unauthored casts shadows
+				if (const pxr::UsdAttribute Attr = pxr::UsdLuxShadowAPI(Prim).GetShadowEnableAttr())
+				{
+					Attr.Get(&bEnable, pxr::UsdTimeCode(StageActor->GetTime()));
+				}
+				return int32(bEnable ? 1 : 0);
+			};
+			CastShadows.SetChoiceIndex = [](const FResolvedSubject& Subject, int32 Index)
+			{
+				AUsdStageActor* StageActor = SkyStageActor(Subject);
+				if (!StageActor)
+				{
+					return;
+				}
+				{
+					FScopedUsdAllocs UsdAllocs;
+					pxr::UsdStageRefPtr Stage{StageActor->GetUsdStage()};
+					const pxr::UsdPrim Prim = Stage ? Stage->GetPrimAtPath(pxr::SdfPath(TCHAR_TO_UTF8(*Subject.Path))) : pxr::UsdPrim();
+					if (!Prim)
+					{
+						return;
+					}
+					// Applying the schema (and the attribute's first spec) is a resync, so only when it is missing.
+					pxr::UsdLuxShadowAPI Shadow = Prim.HasAPI<pxr::UsdLuxShadowAPI>() ? pxr::UsdLuxShadowAPI(Prim) : pxr::UsdLuxShadowAPI::Apply(Prim);
+					Shadow.CreateShadowEnableAttr().Set(Index != 0);
+				}
+
+				ReselectIfRebuilt(Subject, StageActor);
+			};
+			LightRows.Add(MoveTemp(CastShadows));
+		}
 		Registry.Register(ULightComponentBase::StaticClass(), MoveTemp(LightRows));
+
+		// ── SKY: the dome's gradient (TheatreSky) ────────────────────────────────────────────
+		//
+		// Stored as light inputs on the dome prim, not on the component: written straight to the stage's edit target
+		// (master in Set Design, the shot's edits inside a shot - a per-shot sky), read back at the stage's time. The
+		// sky mesh and the sky light follow through the stage's change notices (TheatreLevelEnvironment::SyncSky). A
+		// committed edit re-bakes master's gradient image for other apps (TheatreSky::ScheduleBake).
+		Registry.Register(USkyLightComponent::StaticClass(), MakeSkyRows());
 
 		// ── SHAPE: what makes this light this kind of light ──────────────────────────────────
 		//
@@ -808,6 +1330,24 @@ namespace TheatreDetailRows
 		Registry.Register(URectLightComponent::StaticClass(), MoveTemp(RectLightRows));
 	}
 
+	/** The rig's sun while the sky drives it (Time of Day, HDRI): its rotation is the sky's, not the user's. */
+	bool IsSkyDrivenSun(const FResolvedSubject& Subject)
+	{
+		if (!Cast<UDirectionalLightComponent>(Subject.ValueSource.Get()))
+		{
+			return false;
+		}
+		const AUsdStageActor* StageActor = SkyStageActor(Subject);
+		if (!StageActor || Subject.Path != TheatreSky::FindRigSun(StageActor->GetUsdStage()))
+		{
+			return false;
+		}
+		TheatreSky::FState State;
+		const FString DomePath = TheatreSky::FindRigDome(StageActor->GetUsdStage());
+		return TheatreSky::ReadState(StageActor->GetUsdStage(), DomePath, StageActor->GetTime(), State)
+			&& (State.Mode == TheatreSky::EMode::TimeOfDay || State.Mode == TheatreSky::EMode::Hdri);
+	}
+
 	void RegisterBuiltins(FTheatreDetailRegistry& Registry)
 	{
 		TArray<FTheatreDetailProperty> SceneComponentRows;
@@ -819,6 +1359,9 @@ namespace TheatreDetailRows
 			TEXT("Transform.Rotation"), LOCTEXT("TheatreDetailRotation", "Rotation"),
 			ETheatreDetailRow::Rotator, ETransformChannel::Rotation,
 			LOCTEXT("TheatreDetailSetRotation", "Set Rotation")));
+		// The sky turns the sun (Sun Turn, the dome's rotation); a hand turn would only snap back.
+		SceneComponentRows.Last().bDynamicApplies = true;
+		SceneComponentRows.Last().Applies = [](const FResolvedSubject& Subject) { return !IsSkyDrivenSun(Subject); };
 		SceneComponentRows.Add(MakeTransformRow(
 			TEXT("Transform.Scale"), LOCTEXT("TheatreDetailScale", "Scale"),
 			ETheatreDetailRow::Vector3, ETransformChannel::Scale,

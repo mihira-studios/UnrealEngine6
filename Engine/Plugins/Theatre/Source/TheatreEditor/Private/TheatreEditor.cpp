@@ -2,6 +2,10 @@
 
 #include "TheatreEditor.h"
 #include "TheatreRenderChild.h"
+#include "TheatreSceneViewLightLock.h"
+#include "TheatreDefaultLightRig.h"
+#include "TheatreTagOutline.h"
+#include "TheatreMatteView.h"
 
 #include "LevelEditor.h"
 #include "Interfaces/IMainFrameModule.h"
@@ -26,6 +30,8 @@
 #include "Core/TheatreTabFactory.h"
 #include "Widgets/STheatreAutoSaveToast.h"
 #include "Widgets/STheatreToast.h"
+#include "TheatreSceneCameraSelectionGuard.h"
+#include "TheatreSceneCamera.h"
 #include "SlateWidgetRegistry.h"
 #include "Containers/Ticker.h"
 
@@ -272,7 +278,24 @@ void FTheatreEditorModule::StartupModule()
 		return;
 	}
 
+	// Session-wide: keep the scene camera (cam_<scope>) and its `cameras` scope out of the editor selection.
+	TheatreSceneCameraSelectionGuard::Install();
+
 	PanelState = MakeShareable(new FTheatrePanelState());
+
+	// Selection outline in each slot's colour tag, and the Matte View toggle (ADR 65).
+	FTheatreTagOutline::Startup();
+	FTheatreSceneViewLightLock::Startup();
+	FTheatreMatteView::Startup();
+	// Blocking mode shell (C4). Constructed here (not on first use) so FTheatreBlockingMode::Get() / IsActive() are
+	// valid for every visibility lambda below; it stays inert until Enter().
+	{
+		FTheatreBlockingMode::FHost BlockingHost;
+		BlockingHost.IsTimelinePanelRegistered = [this]() { return bTimelinePanelRegistered; };
+		BlockingHost.IsShotDesignMode = [this]() { return bIsShotDesignMode; };
+		BlockingHost.IsSceneViewActive = [this]() { return IsInShotDesignSceneView(); };
+		BlockingMode = MakeUnique<FTheatreBlockingMode>(MoveTemp(BlockingHost));
+	}
 
 	// Publish the chip factory so the launcher's chip dock can build chips from the studio
 	// STheatreIconButton without static-linking this plugin (mirror of the viewport-service bus).
@@ -663,14 +686,13 @@ bool FTheatreEditorModule::TickAutoSave(float /*DeltaTime*/)
 
 	// Dirty state FIRST, before any of the scheduling gates below: it also drives the toolbar Save
 	// button's badge, which has to keep telling the truth even with autosave switched off. Tested on the
-	// stage's EDIT TARGET because that is the layer SaveStage writes (save_root_layer resolves it
-	// Python-side) - asking about any other one would make the badge lie about what a save would do.
+	// same set of layers SaveStage writes (the edit target, plus master and the rest of the sequence's layer
+	// stack - e.g. Camera Console settings land in master while a shot's edits layer is the edit target), so the
+	// badge never lies about what a save would do.
 	AUsdStageActor* StageActor = ResolveStageActorForAutoSave();
 	if (StageActor)
 	{
-		const UE::FUsdStage& Stage = StageActor->GetUsdStage();
-		const UE::FSdfLayer EditTarget = Stage ? Stage.GetEditTarget() : UE::FSdfLayer();
-		bStageDirty = EditTarget && EditTarget.IsDirty();
+		bStageDirty = UTheatreStatics::HasUnsavedStageChanges(StageActor);
 	}
 	else
 	{
@@ -932,6 +954,14 @@ bool FTheatreEditorModule::TryMountOutlinerOverlay(float /*DeltaTime*/)
 		FName("TheatreDeselectAll"), FName("Escape"), /*bCtrl*/ false, /*bShift*/ false, /*bAlt*/ false,
 		FSimpleDelegate::CreateLambda([]()
 		{
+			// Blocking mode owns Esc while it is up (doc 66 section 9A.2 precedence: cancel a gesture, then end pick
+			// mode, then close a popup, only then leave the mode). Esc is deliberately NOT a deselect there.
+			if (FTheatreBlockingMode::IsActive())
+			{
+				FTheatreBlockingMode::Get()->HandleEscape();
+				return;
+			}
+
 			if (!GEditor)
 			{
 				return;
@@ -977,9 +1007,12 @@ bool FTheatreEditorModule::TryMountOutlinerOverlay(float /*DeltaTime*/)
 			// so it comes back on its own the instant the console closes; no snapshot/restore needed
 			// (unlike the dock-panel coordination in TickConsoleVisibilityCoordination), since this
 			// is a visibility toggle with no independent open/closed state of its own.
+			//
+			// Also collapsed while Blocking mode is up (74 Q14: Blocking does not interact with the Set Design / Shot
+			// Design toggle, so the toggle is out of reach rather than a way to pull the shot out from under the mode).
 			.Visibility_Lambda([]()
 			{
-				return FTheatreCameraConsoleModule::Get().IsConsoleOverlayOpen()
+				return (FTheatreCameraConsoleModule::Get().IsConsoleOverlayOpen() || FTheatreBlockingMode::IsActive())
 					? EVisibility::Collapsed
 					: EVisibility::SelfHitTestInvisible;
 			})
@@ -1036,6 +1069,19 @@ bool FTheatreEditorModule::TryMountOutlinerOverlay(float /*DeltaTime*/)
 				// Read from the autosave scheduler's flag rather than polled from USD here, so the dot and
 				// the countdown always agree about whether there is anything to save.
 				.IsStageDirty_Lambda([this]() { return bStageDirty; })
+				// Blocking mode entry (C4). The mode owns the entry rules; the toolbar only asks.
+				.OnEnterBlocking(FSimpleDelegate::CreateLambda([]()
+				{
+					if (FTheatreBlockingMode* Mode = FTheatreBlockingMode::Get())
+					{
+						Mode->Enter();
+					}
+				}))
+				.CanEnterBlocking_Lambda([]()
+				{
+					const FTheatreBlockingMode* Mode = FTheatreBlockingMode::Get();
+					return Mode && Mode->CanEnter();
+				})
 			];
 		ViewportService->AddViewportOverlay(ViewportToolbarOverlayWidget.ToSharedRef());
 		UE_LOG(LogTemp, Display, TEXT("[toolbar] mounted viewport toolbar overlay (top-centre) into shell"));
@@ -1068,6 +1114,15 @@ bool FTheatreEditorModule::TickConsoleVisibilityCoordination(float /*DeltaTime*/
 
 	const bool bConsoleOpenNow = FTheatreCameraConsoleModule::Get().IsConsoleOverlayOpen();
 
+	// Shell-mode coordinator (doc 66 section 9A.2). Camera keeps its polled path below, unchanged; Blocking owns its own
+	// Enter()/Exit() and only needs the poll for two things: yielding to Camera (mutually exclusive, so the two panel
+	// snapshots never nest) and ending itself when its shot goes away. Runs FIRST so a Blocking exit has already put the
+	// panels back before the Camera snapshot below (or UpdateSceneViewChrome) reads them.
+	if (BlockingMode.IsValid())
+	{
+		BlockingMode->CoordinatorTick(bConsoleOpenNow);
+	}
+
 	// While the console is open it owns game view and the Outliner (it snapshots both on open and restores them on
 	// close); a scene-view edge that happens under it is applied on the first tick after it closes.
 	if (!bConsoleOpenNow && !bConsoleHideActive)
@@ -1078,21 +1133,14 @@ bool FTheatreEditorModule::TickConsoleVisibilityCoordination(float /*DeltaTime*/
 	if (bConsoleOpenNow && !bConsoleHideActive)
 	{
 		// false -> true transition: snapshot, then force both panels closed.
-		bOutlinerWasOpenBeforeConsole = ViewportService->IsDockPanelOpen(FName("TheatreOutliner"));
-		const FName BottomDockId = bTimelinePanelRegistered ? FName("TheatreTimeline") : FName("TheatreAssetLibrary");
-		bBottomDockWasOpenBeforeConsole = ViewportService->IsDockPanelOpen(BottomDockId);
-
-		ViewportService->SetDockPanelOpen(FName("TheatreOutliner"), false);
-		ViewportService->SetDockPanelOpen(BottomDockId, false);
+		ConsolePanelSnapshot.CaptureAndHide(*ViewportService, bTimelinePanelRegistered);
 
 		bConsoleHideActive = true;
 	}
 	else if (!bConsoleOpenNow && bConsoleHideActive)
 	{
 		// true -> false transition: restore each panel to its snapshotted value, not unconditionally.
-		ViewportService->SetDockPanelOpen(FName("TheatreOutliner"), bOutlinerWasOpenBeforeConsole);
-		const FName BottomDockId = bTimelinePanelRegistered ? FName("TheatreTimeline") : FName("TheatreAssetLibrary");
-		ViewportService->SetDockPanelOpen(BottomDockId, bBottomDockWasOpenBeforeConsole);
+		ConsolePanelSnapshot.Restore(*ViewportService, bTimelinePanelRegistered, /*bSkipBottomDockIfSwitched*/ false);
 
 		bConsoleHideActive = false;
 	}
@@ -1134,6 +1182,7 @@ void FTheatreEditorModule::UpdateSceneViewChrome(ITheatreViewportService* Viewpo
 		ViewportService->SetDockPanelOpen(FName("TheatreOutliner"), bOutlinerWasOpenBeforeSceneView);
 	}
 	bSceneViewChromeActive = bWant;
+	FTheatreSceneViewLightLock::OnSceneViewChanged(bWant);
 }
 
 void FTheatreEditorModule::InstallTheatreFeedbackContext()
@@ -1300,9 +1349,12 @@ void FTheatreEditorModule::MountMediaPanelOverlay()
 		// attribute -- no snapshot/restore needed here, unlike the dock-panel coordination in
 		// TickConsoleVisibilityCoordination, since this is a visibility toggle, not an open/close
 		// state that could be independently changed while collapsed.
+		//
+		// Also collapsed while Blocking mode is up: the Blocking dock owns the bottom edge and a self-sizing dock
+		// reports no extent, so this stack would otherwise float over the tray.
 		.Visibility_Lambda([]()
 		{
-			return FTheatreCameraConsoleModule::Get().IsConsoleOverlayOpen()
+			return (FTheatreCameraConsoleModule::Get().IsConsoleOverlayOpen() || FTheatreBlockingMode::IsActive())
 				? EVisibility::Collapsed
 				: EVisibility::SelfHitTestInvisible;
 		})
@@ -1448,26 +1500,34 @@ void FTheatreEditorModule::MountAgentChatOverlay()
 	}
 
 	AgentChatOverlayWidget = SNew(SBox)
-		// Set Design only: the agent dresses the set, so it has nothing to offer once the work is
-		// per-shot. Collapsed rather than unmounted because the overlay is mounted once for the
-		// session and the mode can flip repeatedly.
+		// Shown in Set Design and inside an entered shot; hidden in Shot Design's scene view (no shot
+		// entered, the value clips playing back), where there is nothing for the agent to author into
+		// (lead, 2026-10-10). Collapsed rather than unmounted because the overlay is mounted once for
+		// the session and the mode can flip repeatedly - a half-typed prompt survives the round trip.
 		//
 		// SelfHitTestInvisible while shown: this box FILLS the viewport, so without it the empty area
 		// around the pill would swallow clicks meant for viewport navigation. The pill keeps normal
 		// hit-testing.
 		.Visibility_Lambda([this]()
 		{
-			if (bIsShotDesignMode)
+			if (IsInShotDesignSceneView())
 			{
 				return EVisibility::Collapsed;
 			}
-			// Set Design only (this branch is only reached when NOT in Shot Design): also collapse
-			// while the Camera Console's full-viewport overlay is open, same reasoning and same
-			// pure-derived-attribute idiom as ModeSwitchOverlayWidget/ViewportToolbarOverlayWidget's
-			// console-open gate. In Shot Design this button is already collapsed regardless of
-			// console state (branch above), so this naturally only ever changes anything in Set
-			// Design, exactly as intended.
-			return FTheatreCameraConsoleModule::Get().IsConsoleOverlayOpen()
+			// Hidden while a GenAnim bake runs (lead, 2026-10-10): the bake owns the shot's stage, and an agent
+			// edit mid-bake would land under a running simulation. Same gate that refuses leaving the shot.
+			if (const UTheatreTimeline* TSS = GEditor ? GEditor->GetEditorSubsystem<UTheatreTimeline>() : nullptr)
+			{
+				if (!TSS->CanLeaveCurrentShot())
+				{
+					return EVisibility::Collapsed;
+				}
+			}
+			// Also collapse while the Camera Console's full-viewport overlay is open, same reasoning
+			// and same pure-derived-attribute idiom as ModeSwitchOverlayWidget/ViewportToolbarOverlayWidget's
+			// console-open gate. Blocking mode too: the pill clears the bottom edge by the dock's reported extent, which is
+			// 0 for the self-sizing Blocking dock, so it would sit on top of the tray.
+			return (FTheatreCameraConsoleModule::Get().IsConsoleOverlayOpen() || FTheatreBlockingMode::IsActive())
 				? EVisibility::Collapsed
 				: EVisibility::SelfHitTestInvisible;
 		})
@@ -1487,8 +1547,8 @@ void FTheatreEditorModule::MountAgentChatOverlay()
 			// pass, so the pill tracks panel toggling with no explicit invalidation.
 			//
 			// Nothing is reserved when the edge is empty. The Asset Library moved to the left edge, so
-			// in Set Design - the only mode this pill is shown in - the bottom edge is now bare, and a
-			// drawer-tab-sized allowance would just float the pill above nothing.
+			// Set Design the bottom edge is now bare, and a drawer-tab-sized allowance would just float the
+			// pill above nothing. Inside a shot the Timeline strip docks there, and this offset clears it.
 			const float Gap = GetChromeGap();
 			float BottomOffset = 0.f;
 			if (ITheatreViewportService* VS = GetTheatreViewportService())
@@ -1763,6 +1823,11 @@ void FTheatreEditorModule::OnMainFrameLoaded(TSharedPtr<SWindow> InRootWindow, b
 
 void FTheatreEditorModule::ShutdownModule()
 {
+	FTheatreMatteView::Shutdown();
+	FTheatreSceneViewLightLock::Shutdown();
+	FTheatreTagOutline::Shutdown();
+	TheatreSceneCameraSelectionGuard::Uninstall();
+
 	// The autosave ticker is the only one that never retires itself, so it has to come off here or it
 	// keeps calling into a raw `this`.
 	if (AutoSaveTickerHandle.IsValid())
@@ -1778,6 +1843,9 @@ void FTheatreEditorModule::ShutdownModule()
 		FTSTicker::GetCoreTicker().RemoveTicker(ConsoleVisibilityTickerHandle);
 		ConsoleVisibilityTickerHandle.Reset();
 	}
+
+	// Leave Blocking mode (restoring panels / selection) while the bus is still up, then drop it.
+	BlockingMode.Reset();
 
 	// Drop the "Cmd" console executor if WE registered it (see StartupModule). Unregister before the
 	// TUniquePtr releases it, or the modular-feature registry keeps a dangling pointer.
@@ -1993,6 +2061,41 @@ TSharedRef<SWidget> FTheatreEditorModule::BuildTheatreTimeline(const TSharedPtr<
 	return SNullWidget::NullWidget;
 }
 
+// Unattended runs (main agent, 2026-10-25: the lead let it build + run spikes itself): the Set / Shot Design pill and the timeline's
+// shot double-click, from the console. Both go through the SAME code the clicks run (the pill's OnSwitched, UTheatreTimeline::LoadShot).
+static TWeakPtr<STheatreToggleSwitch> GTheatreModeSwitch;
+
+static FAutoConsoleCommand GTheatreShellShotDesignCmd(
+	TEXT("Theatre.Shell.ShotDesign"),
+	TEXT("Switch the shell to Shot Design (1, default) or Set Design (0) - exactly as clicking the Set / Shot Design pill."),
+	FConsoleCommandWithArgsDelegate::CreateLambda([](const TArray<FString>& Args)
+	{
+		const bool bShot = Args.Num() == 0 || Args[0] != TEXT("0");
+		if (TSharedPtr<STheatreToggleSwitch> Switch = GTheatreModeSwitch.Pin())
+		{
+			Switch->SetRightActive(bShot, /*bBroadcast=*/true);
+		}
+		else
+		{
+			UE_LOG(LogTemp, Warning, TEXT("Theatre.Shell.ShotDesign: the mode switch is not built yet (shell not ready)."));
+		}
+	}));
+
+static FAutoConsoleCommand GTheatreShotLoadCmd(
+	TEXT("Theatre.Shot.Load"),
+	TEXT("Open a shot in Shot Design: Theatre.Shot.Load <shot name, e.g. sh003> - exactly as double-clicking it on the timeline."),
+	FConsoleCommandWithArgsDelegate::CreateLambda([](const TArray<FString>& Args)
+	{
+		UTheatreTimeline* TSS = GEditor ? GEditor->GetEditorSubsystem<UTheatreTimeline>() : nullptr;
+		if (!TSS || Args.Num() != 1)
+		{
+			UE_LOG(LogTemp, Warning, TEXT("Theatre.Shot.Load: usage Theatre.Shot.Load <shot> (Shot Design must be on)."));
+			return;
+		}
+		UTheatreShots* Shot = TSS->LoadShot(FName(*Args[0]));
+		UE_LOG(LogTemp, Display, TEXT("Theatre.Shot.Load %s: %s"), *Args[0], Shot ? TEXT("loaded") : TEXT("FAILED (see above)"));
+	}));
+
 TSharedRef<SWidget> FTheatreEditorModule::BuildModeSwitch()
 {
 	// Segmented "Set Design | Shot Design" pill switch (mockup: new_theatre_chrome*.png).
@@ -2148,6 +2251,13 @@ TSharedRef<SWidget> FTheatreEditorModule::BuildModeSwitch()
 				UE_LOG(LogTemp, Warning, TEXT("Shot Design: no stage actor found."));
 			}
 
+			// cam_<scope> has no clips to follow in Set Design: put the viewport on the camera last chosen in a shot,
+			// else the first camera.
+			if (UTheatreTimeline* TSS = GEditor->GetEditorSubsystem<UTheatreTimeline>())
+			{
+				TSS->PilotLastShotCamera();
+			}
+
 			// Mirror EnterSceneMode above: release the viewport lock and unregister
 			// the per-frame delegate now that Shot Design (and scene_clips
 			// composition) is going away entirely, not just leaving it dangling.
@@ -2166,6 +2276,7 @@ TSharedRef<SWidget> FTheatreEditorModule::BuildModeSwitch()
 		}
 	});
 	*WeakSwitchHolder = ModeSwitch;
+	GTheatreModeSwitch = ModeSwitch;
 	return ModeSwitch;
 }
 
@@ -2314,7 +2425,7 @@ TSharedPtr<SWidget> FTheatreEditorModule::BuildTheatreToolbar(const TSharedPtr<I
 				[
 					SAssignNew(LightMenuAnchor, SMenuAnchor)
 					.Placement(MenuPlacement_BelowAnchor)
-					.OnGetMenuContent_Lambda([this] -> TSharedRef<SWidget>
+					.OnGetMenuContent_Lambda([this]() -> TSharedRef<SWidget>
 					{
 						struct FLightOption {FString Type; FText Label; const FSlateBrush* Icon; };
 						const TArray<FLightOption> Options =
@@ -2322,7 +2433,6 @@ TSharedPtr<SWidget> FTheatreEditorModule::BuildTheatreToolbar(const TSharedPtr<I
 							{"Sphere", FText::FromString("Sphere Light"), FTheatreAppStyle::Get().GetBrush("Theatre.Icons.PointLight")},	
 							{"Rect", FText::FromString("Rect Light"), FAppStyle::GetBrush("ClassIcon.SpotLightComponent")},	
 							{"Disk", FText::FromString("Disk Light"), FAppStyle::GetBrush("ClassIcon.Light")},	
-							{"Dome", FText::FromString("Dome Light"), FTheatreAppStyle::Get().GetBrush("Theatre.Icons.PointLight")},	
 							{"Distance", FText::FromString("Distance Light"), FAppStyle::GetBrush("ClassIcon.DirectionalLightComponent")},	
 						};
 						
@@ -2929,6 +3039,8 @@ FString FTheatreEditorModule::OpenFile() const
 		DupPosArgs.Add(FPythonArg::From(SeqSceneFile));
 		DupPosArgs.Add(FPythonArg::From(SeqMasterFile));
 		UTheatreStatics::TheatreExecutePythonCmd(TEXT("set_edit_target"), DupPosArgs, TMap<FString, FPythonArg>());
+		// The level's default sun and sky light become the scene's USD light rig (once per scene).
+		TheatreDefaultLightRig::AddToEditorScene();
 		return TEXT("");
 	}
 
@@ -2937,6 +3049,8 @@ FString FTheatreEditorModule::OpenFile() const
 	DupPosArgs.Add(FPythonArg::From(SeqSceneFile));
 	DupPosArgs.Add(FPythonArg::From(SeqMasterFile));
 	UTheatreStatics::TheatreExecutePythonCmd(TEXT("set_edit_target"), DupPosArgs, TMap<FString, FPythonArg>());
+	// The level's default sun and sky light become the scene's USD light rig (once per scene).
+	TheatreDefaultLightRig::AddToEditorScene();
 	
 	return TEXT("");
 }
@@ -2969,6 +3083,12 @@ void FTheatreEditorModule::OnDelete()
 			for (UE::FUsdPrim Prim : SelPrims)
 			{
 				const FString PrimPath = Prim.GetPrimPath().GetString();
+				// Backstop for the selection filter: this legacy bridge calls delete_asset directly, past the
+				// store's Request* ops, so it checks itself. Scene camera / cameras scope is never deleted by hand.
+				if (TheatreSceneCamera::RefuseProtectedPrimPath(PrimPath, TEXT("delete the scene camera")))
+				{
+					continue;
+				}
 				TArray<FPythonArg> DelPosArgs;
 				DelPosArgs.Add(FPythonArg::From(StagePath));
 				DelPosArgs.Add(FPythonArg::From(PrimPath));

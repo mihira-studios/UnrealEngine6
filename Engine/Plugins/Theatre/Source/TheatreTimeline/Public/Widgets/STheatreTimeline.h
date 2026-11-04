@@ -9,6 +9,7 @@
 class UTheatreShots;
 class STimelineOutliner;
 class SMenuAnchor;
+enum class ETheatreRenderImageFormat : uint8;
 
 
 /*
@@ -61,6 +62,8 @@ protected:
 	 * render the shot's previous flatten. Save stays on the viewport toolbar and autosave.
 	 */
 	FReply OnRenderButtonClicked();
+	/** Renders every shot of the scene in InFormat (the Render button's EXR / PNG menu). */
+	void StartRender(ETheatreRenderImageFormat InFormat);
 	/** True when a render can start now; otherwise false with the reason the tooltip shows. */
 	bool CanRenderNow(FText& OutReason) const;
 	FText GetRenderButtonToolTip() const;

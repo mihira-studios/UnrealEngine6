@@ -467,6 +467,54 @@ namespace
 	}
 }
 
+namespace
+{
+	/** See FTheatreViewportClient::SetCameraBodiesVisible. Set Design (the startup mode) shows them. */
+	bool GTheatreCameraBodiesVisible = true;
+	/** See FTheatreViewportClient::SetHelpersVisible. */
+	bool GTheatreHelpersVisible = true;
+}
+
+void FTheatreViewportClient::SetCameraBodiesVisible(bool bVisible)
+{
+	GTheatreCameraBodiesVisible = bVisible;
+}
+
+void FTheatreViewportClient::SetHelpersVisible(bool bVisible)
+{
+	GTheatreHelpersVisible = bVisible;
+}
+
+bool FTheatreViewportClient::AreHelpersVisible()
+{
+	return GTheatreHelpersVisible;
+}
+
+void FTheatreViewportClient::Draw(FViewport* InViewport, FCanvas* Canvas)
+{
+	// Forced at draw time, not stored into EngineShowFlags: FEditorViewportClient::SetGameView swaps whole show-flag
+	// sets in and out (EngineShowFlags <-> LastEngineShowFlags), so a value set once is lost on the next Game View
+	// toggle - e.g. the Camera Console turning Game View off on exit while the view is still through a camera. Draw
+	// also renders the hit proxies, so a hidden body cannot be clicked either.
+	// Helpers off also hides the light icons (billboard sprites, which include the lights' direction arrows) and the
+	// camera frustums. Each flag is restored only if it was on, so the stored set is untouched.
+	const bool bHideCameras = EngineShowFlags.Cameras && (!GTheatreCameraBodiesVisible || !GTheatreHelpersVisible);
+	const bool bHideSprites = EngineShowFlags.BillboardSprites && !GTheatreHelpersVisible;
+	const bool bHideFrustums = EngineShowFlags.CameraFrustums && !GTheatreHelpersVisible;
+	if (!bHideCameras && !bHideSprites && !bHideFrustums)
+	{
+		FEditorViewportClient::Draw(InViewport, Canvas);
+		return;
+	}
+	if (bHideCameras) { EngineShowFlags.SetCameras(false); }
+	if (bHideSprites) { EngineShowFlags.SetBillboardSprites(false); }
+	if (bHideFrustums) { EngineShowFlags.SetCameraFrustums(false); }
+	FEditorViewportClient::Draw(InViewport, Canvas);
+	if (bHideCameras) { EngineShowFlags.SetCameras(true); }
+	if (bHideSprites) { EngineShowFlags.SetBillboardSprites(true); }
+	if (bHideFrustums) { EngineShowFlags.SetCameraFrustums(true); }
+}
+
 void FTheatreViewportClient::SetPilotActor(AActor* InActor)
 {
 	// A null target means "stop piloting", not "pilot nothing": route to the clean teardown so the
@@ -1023,6 +1071,16 @@ void FTheatreViewportClient::EndGizmoManipulationAndWriteBack()
 		bDragChangedScale = false;
 		DraggedComponents.Reset();
 	}
+}
+
+FLinearColor FTheatreViewportClient::GetBackgroundColor() const
+{
+	// As FLevelEditorViewportClient::GetBackgroundColor.
+	if (GEditor)
+	{
+		return IsPerspective() ? GEditor->C_WireBackground : GEditor->C_OrthoBackground;
+	}
+	return FLinearColor::Black;
 }
 
 UWorld* FTheatreViewportClient::GetWorld() const

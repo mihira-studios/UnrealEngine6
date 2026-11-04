@@ -37,12 +37,15 @@
 // the definition is needed here.
 #include "TimelineObjects/TheatreSection.h"
 #include "Selection.h"
+#include "ITheatreViewportService.h"
 #include "LevelEditorViewport.h"
 #include "Settings/LevelEditorViewportSettings.h"
 #include "TheatreStageSettings.h"
 #include "TimelineObjects/TheatreScene.h"
 #include "TimelineObjects/TheatreShots.h"
 #include "EngineUtils.h"
+#include "Widgets/STheatreToast.h"
+#include "Framework/Application/SlateApplication.h"
 #include "TheatreRecomposeMetrics.h"	// measurement only — gated by Theatre.Recompose.LogTimings
 
 
@@ -320,7 +323,7 @@ void UTheatreStatics::AddCameraToStage(const AUsdStageActor* Stage, FVector Loca
 	TheatreExecutePythonCmd(TEXT("add_camera"), Args, TMap<FString, FPythonArg>());
 }
 
-void UTheatreStatics::AddLightToStage(const AUsdStageActor* Stage, const FString& Type, FVector Location)
+void UTheatreStatics::AddLightToStage(const AUsdStageActor* Stage, const FString& Type, FVector Location, bool bShotOnly)
 {
 	// Return if the stage isn't valid
 	if (!Stage)
@@ -343,8 +346,14 @@ void UTheatreStatics::AddLightToStage(const AUsdStageActor* Stage, const FString
 	Args.Add(FPythonArg::From(Type));
 	Args.Add(FPythonArg::From(Location));
 
+	TMap<FString, FPythonArg> KeyArgs;
+	if (bShotOnly)
+	{
+		KeyArgs.Add(TEXT("shot_only"), FPythonArg::From(true));
+	}
+
 	// Execute the python command
-	TheatreExecutePythonCmd(TEXT("add_light"), Args, TMap<FString, FPythonArg>());
+	TheatreExecutePythonCmd(TEXT("add_light"), Args, KeyArgs);
 }
 
 void UTheatreStatics::DeleteSelected(const AUsdStageActor* Stage, TArray<UE::FUsdPrim> SelectedPrims)
@@ -386,6 +395,68 @@ void UTheatreStatics::DeleteSelected(const AUsdStageActor* Stage, TArray<UE::FUs
 }
 
 FSimpleMulticastDelegate UTheatreStatics::OnPreSaveStage;
+FSimpleMulticastDelegate UTheatreStatics::OnPreStageRecompose;
+
+namespace
+{
+	/**
+	 * The unsaved layers of the sequence the stage is open on, which Save writes besides the edit target: every
+	 * dirty, non-anonymous layer under the scene root's folder (master, a shot's lay and edits, takes, scene clips,
+	 * manifest). Never the scene root - its sublayer list is runtime wiring (scene_clips or a shot's lay is inserted
+	 * on entering a mode) and must never reach disk - nor the session layer, nor anything outside the sequence folder
+	 * (published assets). bAllUsedLayers adds clip and payload layers to the search; false looks at the layer stack
+	 * only, which is cheap enough to ask every tick.
+	 */
+	TArray<UE::FSdfLayer> CollectUnsavedSequenceLayers(const UE::FUsdStage& UsdStage, bool bAllUsedLayers)
+	{
+		TArray<UE::FSdfLayer> Out;
+		if (!UsdStage)
+		{
+			return Out;
+		}
+		const FString RootPath = FPaths::ConvertRelativePathToFull(UsdStage.GetRootLayer().GetRealPath());
+		if (RootPath.IsEmpty())
+		{
+			return Out;
+		}
+		FString SequenceDir = FPaths::GetPath(RootPath);
+		FPaths::NormalizeDirectoryName(SequenceDir);
+		SequenceDir += TEXT("/");
+		const UE::FSdfLayer SessionLayer = UsdStage.GetSessionLayer();
+
+		const TArray<UE::FSdfLayer> Layers = bAllUsedLayers ? UsdStage.GetUsedLayers() : UsdStage.GetLayerStack(/*bIncludeSessionLayers*/ false);
+		for (const UE::FSdfLayer& Layer : Layers)
+		{
+			if (!Layer || Layer.IsAnonymous() || !Layer.IsDirty() || Layer == SessionLayer)
+			{
+				continue;
+			}
+			FString LayerPath = FPaths::ConvertRelativePathToFull(Layer.GetRealPath());
+			FPaths::NormalizeFilename(LayerPath);
+			if (LayerPath.IsEmpty() || FPaths::IsSamePath(LayerPath, RootPath) || !LayerPath.StartsWith(SequenceDir, ESearchCase::IgnoreCase))
+			{
+				continue;
+			}
+			Out.Add(Layer);
+		}
+		return Out;
+	}
+}
+
+bool UTheatreStatics::HasUnsavedStageChanges(const AUsdStageActor* Stage)
+{
+	if (!Stage)
+	{
+		return false;
+	}
+	const UE::FUsdStage& UsdStage = Stage->GetUsdStage();
+	if (!UsdStage)
+	{
+		return false;
+	}
+	const UE::FSdfLayer EditTarget = UsdStage.GetEditTarget();
+	return (EditTarget && EditTarget.IsDirty()) || !CollectUnsavedSequenceLayers(UsdStage, /*bAllUsedLayers*/ false).IsEmpty();
+}
 
 void UTheatreStatics::SaveStage(const AUsdStageActor* Stage)
 {
@@ -410,6 +481,13 @@ void UTheatreStatics::SaveStage(const AUsdStageActor* Stage)
 	TArray<FPythonArg> DupPosArgs;
 	DupPosArgs.Add(FPythonArg::From(StagePath));
 	TheatreExecutePythonCmd(TEXT("save_root_layer"), DupPosArgs, TMap<FString, FPythonArg>());
+
+	// Then every other unsaved layer of the sequence, so Save leaves nothing of it in memory.
+	for (const UE::FSdfLayer& Layer : CollectUnsavedSequenceLayers(Stage->GetUsdStage(), /*bAllUsedLayers*/ true))
+	{
+		const bool bSaved = Layer.Save();
+		UE_LOG(LogTemp, Log, TEXT("SaveStage: saved %s (%s)"), *FPaths::GetCleanFilename(Layer.GetRealPath()), bSaved ? TEXT("ok") : TEXT("FAILED"));
+	}
 }
 
 
@@ -542,6 +620,68 @@ void UTheatreStatics::CaptureCineIntrinsics(FTransformInfo& Info, const UCineCam
 	Info.SensorHeight           = Cine->Filmback.SensorHeight;
 	Info.SensorHorizontalOffset = Cine->Filmback.SensorHorizontalOffset;
 	Info.SensorVerticalOffset   = Cine->Filmback.SensorVerticalOffset;
+}
+
+void UTheatreStatics::CaptureTimedPose(FTheatreTimedPose& Pose, const USceneComponent* Camera, const UCineCameraComponent* Cine)
+{
+	const USceneComponent* Source = Cine ? Cine : Camera;
+	if (!Source)
+	{
+		return;
+	}
+	Pose.Location = Source->GetComponentLocation();
+	Pose.Rotation = Source->GetComponentQuat();
+	if (Cine)
+	{
+		Pose.FocusDistance = Cine->FocusSettings.ManualFocusDistance;
+		Pose.FocalLength = Cine->CurrentFocalLength;
+		Pose.Aperture = Cine->CurrentAperture;
+		Pose.SensorWidth = Cine->Filmback.SensorWidth;
+		Pose.SensorHeight = Cine->Filmback.SensorHeight;
+		Pose.SensorHorizontalOffset = Cine->Filmback.SensorHorizontalOffset;
+		Pose.SensorVerticalOffset = Cine->Filmback.SensorVerticalOffset;
+	}
+}
+
+void UTheatreStatics::ResampleTimedPoses(const TArray<FTheatreTimedPose>& Samples, TMap<FFrameNumber, FTransformInfo>& Out, int32 ShotStartFrame)
+{
+	Out.Reset();
+	if (Samples.Num() == 0)
+	{
+		return;
+	}
+	// CeilToInt (not Round): a first sample a hair after a frame must not claim the frame before it.
+	int32 FirstFrame = FMath::CeilToInt32(Samples[0].TimeCode - UE_KINDA_SMALL_NUMBER);
+	if (ShotStartFrame != INDEX_NONE && ShotStartFrame < FirstFrame && Samples[0].TimeCode - ShotStartFrame < 2.0)
+	{
+		FirstFrame = ShotStartFrame; // clamps to the first sample's pose (Alpha 0 below)
+	}
+	const int32 LastFrame = FMath::Max(FirstFrame, FMath::FloorToInt32(Samples.Last().TimeCode + UE_KINDA_SMALL_NUMBER));
+
+	int32 Index = 0;
+	for (int32 Frame = FirstFrame; Frame <= LastFrame; ++Frame)
+	{
+		while (Index + 1 < Samples.Num() && Samples[Index + 1].TimeCode <= Frame)
+		{
+			++Index;
+		}
+		const FTheatreTimedPose& A = Samples[Index];
+		const FTheatreTimedPose& B = Samples[FMath::Min(Index + 1, Samples.Num() - 1)];
+		const double Span = B.TimeCode - A.TimeCode;
+		const float Alpha = Span > UE_KINDA_SMALL_NUMBER ? (float)FMath::Clamp((Frame - A.TimeCode) / Span, 0.0, 1.0) : 0.f;
+
+		FTransformInfo Info;
+		Info.Location = FMath::Lerp(A.Location, B.Location, Alpha);
+		Info.Rotation = FQuat::Slerp(A.Rotation, B.Rotation, Alpha).GetNormalized().Rotator();
+		Info.FocusDistance = FMath::Lerp(A.FocusDistance, B.FocusDistance, Alpha);
+		Info.FocalLength = FMath::Lerp(A.FocalLength, B.FocalLength, Alpha);
+		Info.Aperture = FMath::Lerp(A.Aperture, B.Aperture, Alpha);
+		Info.SensorWidth = FMath::Lerp(A.SensorWidth, B.SensorWidth, Alpha);
+		Info.SensorHeight = FMath::Lerp(A.SensorHeight, B.SensorHeight, Alpha);
+		Info.SensorHorizontalOffset = FMath::Lerp(A.SensorHorizontalOffset, B.SensorHorizontalOffset, Alpha);
+		Info.SensorVerticalOffset = FMath::Lerp(A.SensorVerticalOffset, B.SensorVerticalOffset, Alpha);
+		Out.Add(FFrameNumber(Frame), Info);
+	}
 }
 
 TMap<FString, TMap<int32, float>> UTheatreStatics::BuildCameraIntrinsicTracks(
@@ -1050,6 +1190,8 @@ void UTheatreStatics::RefreshStage(AUsdStageActor* Stage)
 
 void UTheatreStatics::EnterShotDesign(const FString& StagePath)
 {
+	OnPreStageRecompose.Broadcast();
+
 	TArray<FPythonArg> Args;
 	Args.Add(FPythonArg::From(StagePath));
 	
@@ -1093,6 +1235,8 @@ void UTheatreStatics::EnterShotDesign(const FString& StagePath)
 
 void UTheatreStatics::ExitShotDesign(const FString& StagePath)
 {
+	OnPreStageRecompose.Broadcast();
+
 	TArray<FPythonArg> Args;
 	Args.Add(FPythonArg::From(StagePath));
 	
@@ -1129,6 +1273,13 @@ bool UTheatreStatics::IsShotDesignMode()
 void UTheatreStatics::SetShotDesignModeFlag(bool bInShotDesignMode)
 {
 	bTheatreIsShotDesignModeMirror = bInShotDesignMode;
+
+	// Camera bodies show in Set Design only - never in Shot Design (scene view or inside a shot), where the viewport
+	// is mostly looking through one camera and the bodies of the cameras around it would sit in the shot.
+	if (ITheatreViewportService* ViewportService = GetTheatreViewportService())
+	{
+		ViewportService->SetCameraBodiesVisible(!bInShotDesignMode);
+	}
 }
 
 void UTheatreStatics::AddShotClip(const FString& SceneRootPath, const FString& ShotName, float MasterStart, float ShotStart, float ShotEnd, const FString& ShotCam, const TArray<FString>& ShotOrder)
@@ -1171,6 +1322,8 @@ bool UTheatreStatics::UpdateShotClip(const FString& SceneRootPath, const FString
 
 void UTheatreStatics::EnterShot(const FString& StagePath, const FString& ShotName)
 {
+	OnPreStageRecompose.Broadcast();
+
 	TArray<FPythonArg> Args;
 	Args.Add(FPythonArg::From(StagePath));
 	Args.Add(FPythonArg::From(ShotName));
@@ -1194,6 +1347,8 @@ void UTheatreStatics::EnterShot(const FString& StagePath, const FString& ShotNam
 
 bool UTheatreStatics::ExitShot(const FString& StagePath, const FString& ShotName, float MasterStart, float ShotStart, float ShotEnd, const FString& ShotCam, const TArray<FString>& ShotOrder, FString* OutError)
 {
+	OnPreStageRecompose.Broadcast();
+
 	// Guard only: dispatching a layer-stack mutation is meaningless with no stage actor loaded.
 	AUsdStageActor* Stage = nullptr;
 	for (TActorIterator<AUsdStageActor> It(GEditor->GetEditorWorldContext().World()); It; ++It)
@@ -1252,6 +1407,69 @@ bool UTheatreStatics::RebuildSceneClips(const FString& SceneRootPath, const TArr
 		*OutError = ResultOrError;
 	}
 	return bOk;
+}
+
+void UTheatreStatics::ShowUserNotice(const FString& Message, float DurationSeconds)
+{
+	UE_LOG(LogTemp, Warning, TEXT("[notice] %s"), *Message);
+	// A toast mounted into a shell that is tearing down has nothing to draw on; the log line is the record.
+	if (IsEngineExitRequested() || !FSlateApplication::IsInitialized())
+	{
+		return;
+	}
+	STheatreToast::Show(FText::FromString(Message), FMath::Max(DurationSeconds, 1.f));
+}
+
+FString UTheatreStatics::GetShotLayBaseName(const FString& LayerIdentifierOrPath)
+{
+	// '*_lay_v<digits>.usda', never '*_lay_v<digits>_edits.usda' (stagelib._shot_root_guard.LAY_SUBLAYER_PATTERN).
+	// Matched on the file name only, so a relative sublayer entry and an absolute identifier give the same answer.
+	const FString Name = FPaths::GetCleanFilename(LayerIdentifierOrPath);
+	if (!Name.EndsWith(TEXT(".usda")))
+	{
+		return FString();
+	}
+	const FString Stem = Name.LeftChop(5);
+	int32 Index = Stem.Len();
+	while (Index > 0 && FChar::IsDigit(Stem[Index - 1]))
+	{
+		--Index;
+	}
+	if (Index == Stem.Len() || !Stem.Left(Index).EndsWith(TEXT("_lay_v")))
+	{
+		return FString();
+	}
+	return Stem.Left(Index - 6);
+}
+
+bool UTheatreStatics::IsSceneRootInShotForm(const UE::FSdfLayer& Layer, TArray<FString>* OutLayEntries)
+{
+	if (!Layer)
+	{
+		return false;
+	}
+
+	// {seq}_scene.usda, {seq} = the containing directory's name (stagelib._shot_root_guard.is_scene_root).
+	const FString RealPath = Layer.GetRealPath().Replace(TEXT("\\"), TEXT("/"));
+	const FString SeqName = FPaths::GetCleanFilename(FPaths::GetPath(RealPath));
+	if (SeqName.IsEmpty() || !FPaths::GetCleanFilename(RealPath).Equals(SeqName + TEXT("_scene.usda"), ESearchCase::IgnoreCase))
+	{
+		return false;
+	}
+
+	bool bFound = false;
+	for (const FString& Entry : Layer.GetSubLayerPaths())
+	{
+		if (!GetShotLayBaseName(Entry).IsEmpty())
+		{
+			bFound = true;
+			if (OutLayEntries)
+			{
+				OutLayEntries->Add(Entry);
+			}
+		}
+	}
+	return bFound;
 }
 
 FString UTheatreStatics::UpdateMasterClips(const UTheatreScene* Scene)

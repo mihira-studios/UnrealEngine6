@@ -189,7 +189,11 @@ FTransform URootMotionModifier_PrecomputedWarp::ProcessRootMotion(const FTransfo
 		
 		// extract root motion trajectory todo: this should be cached and reused
 		
-		int NumFrames = 1 + (RoundedEndTime - ActualStartTime) / SamplingFrameTime;
+		// THEATRE EDIT (2026-10-09): round, don't truncate. RoundedEndTime is built above as ActualStartTime + an INTEGER
+		// count of SamplingFrameTime, so this quotient is that integer up to float error - and implicit int truncation
+		// turned e.g. 29.999998 into 29, dropping the warp's last frame and leaving the clip's remaining motion
+		// uncorrected (seen as a 2.9 deg miss in Theatre's montage spike, PW-FRAME line, start pos 2.0972).
+		int NumFrames = 1 + FMath::RoundToInt((RoundedEndTime - ActualStartTime) / SamplingFrameTime);
 
 		if (NumFrames <= 0)
 		{

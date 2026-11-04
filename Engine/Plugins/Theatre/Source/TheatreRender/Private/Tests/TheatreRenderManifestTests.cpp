@@ -49,6 +49,7 @@ namespace TheatreRenderManifestTests
 		M.Preset.ToneCurve = TEXT("disabled");
 		M.Preset.BeautyLayerName = TEXT("beauty");
 		M.Preset.DepthChannels = TEXT("Z");
+		M.Preset.ImageFormat = TEXT("exr");
 
 		FTheatreRenderManifestShot& S = M.Shots.AddDefaulted_GetRef();
 		S.Name = TEXT("sh004");
@@ -162,7 +163,7 @@ bool FTheatreRenderManifestStrictTest::RunTest(const FString& Parameters)
 		[](const TSharedPtr<FJsonObject>& Root) { Shot0(Root)->GetObjectField(TEXT("output"))->SetBoolField(TEXT("crop"), true); },
 		TEXT("$.shots[0].output.crop: unknown field"));
 	ExpectMutationRefused(*this, TEXT("wrong version"),
-		[](const TSharedPtr<FJsonObject>& Root) { Root->SetNumberField(TEXT("manifestVersion"), 2); }, TEXT("version 2 is not supported"));
+		[](const TSharedPtr<FJsonObject>& Root) { Root->SetNumberField(TEXT("manifestVersion"), 1); }, TEXT("version 1 is not supported"));
 	ExpectMutationRefused(*this, TEXT("missing version"),
 		[](const TSharedPtr<FJsonObject>& Root) { Root->RemoveField(TEXT("manifestVersion")); }, TEXT("$.manifestVersion: missing"));
 	ExpectMutationRefused(*this, TEXT("missing nested field"),
@@ -210,6 +211,7 @@ bool FTheatreRenderManifestSemanticsTest::RunTest(const FString& Parameters)
 	ExpectInvalid(*this, TEXT("tone curve on"), [](FTheatreRenderManifest& M) { M.Preset.ToneCurve = TEXT("enabled"); }, TEXT("scene-linear"));
 	ExpectInvalid(*this, TEXT("FinalImage layer name"), [](FTheatreRenderManifest& M) { M.Preset.BeautyLayerName = TEXT("FinalImage"); }, TEXT("$.preset.beautyLayerName"));
 	ExpectInvalid(*this, TEXT("RGBA depth"), [](FTheatreRenderManifest& M) { M.Preset.DepthChannels = TEXT("RGBA"); }, TEXT("$.preset.depthChannels"));
+	ExpectInvalid(*this, TEXT("unknown image format"), [](FTheatreRenderManifest& M) { M.Preset.ImageFormat = TEXT("PNG"); }, TEXT("$.preset.imageFormat"));
 
 	// stageActor tokens.
 	ExpectInvalid(*this, TEXT("purposes without default"), [](FTheatreRenderManifest& M) { M.StageActor.Purposes = { TEXT("proxy") }; }, TEXT("must contain 'default'"));

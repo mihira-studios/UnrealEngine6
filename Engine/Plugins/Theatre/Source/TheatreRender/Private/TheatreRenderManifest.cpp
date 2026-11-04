@@ -242,6 +242,7 @@ namespace
 			R.String(TEXT("toneCurve"), M.Preset.ToneCurve);
 			R.String(TEXT("beautyLayerName"), M.Preset.BeautyLayerName);
 			R.String(TEXT("depthChannels"), M.Preset.DepthChannels);
+			R.String(TEXT("imageFormat"), M.Preset.ImageFormat);
 		});
 		Root.ObjectArray(TEXT("shots"), [&M](FObjectReader& R)
 		{
@@ -619,6 +620,7 @@ bool TheatreRender::ValidateManifest(const FTheatreRenderManifest& M, TArray<FSt
 	RequireExact(OutErrors, TEXT("$.preset.toneCurve"), M.Preset.ToneCurve, TEXT("disabled"), TEXT("v1 beauty is scene-linear"));
 	RequireExact(OutErrors, TEXT("$.preset.beautyLayerName"), M.Preset.BeautyLayerName, TEXT("beauty"), TEXT("fixed by theatre.shot.v1"));
 	RequireExact(OutErrors, TEXT("$.preset.depthChannels"), M.Preset.DepthChannels, TEXT("Z"), TEXT("fixed by theatre.shot.v1"));
+	RequireToken(OutErrors, TEXT("$.preset.imageFormat"), M.Preset.ImageFormat, { TEXT("exr"), TEXT("png") });
 
 	// shots
 	if (M.Shots.IsEmpty())
@@ -729,6 +731,7 @@ FString TheatreRender::WriteManifest(const FTheatreRenderManifest& M)
 	W->WriteValue(TEXT("toneCurve"), M.Preset.ToneCurve);
 	W->WriteValue(TEXT("beautyLayerName"), M.Preset.BeautyLayerName);
 	W->WriteValue(TEXT("depthChannels"), M.Preset.DepthChannels);
+	W->WriteValue(TEXT("imageFormat"), M.Preset.ImageFormat);
 	W->WriteObjectEnd();
 
 	W->WriteArrayStart(TEXT("shots"));

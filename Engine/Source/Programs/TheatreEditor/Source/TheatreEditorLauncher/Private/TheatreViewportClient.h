@@ -73,6 +73,24 @@ public:
 	//~ Begin FEditorViewportClient interface
 	virtual UWorld* GetWorld() const override;
 	virtual void Tick(float DeltaSeconds) override;
+
+	/**
+	 * What shows where nothing is drawn (no sky mesh: "Hide sky", or a hidden sky dome): the level viewport's colour -
+	 * black in perspective, as in Unreal's level editor and in renders. The base class gives a client without a preview
+	 * scene a fixed grey (55, 55, 55), which read as a sky that would not hide.
+	 */
+	virtual FLinearColor GetBackgroundColor() const override;
+
+	/** Draws with EngineShowFlags.Cameras forced off while camera bodies are hidden (see SetCameraBodiesVisible). */
+	virtual void Draw(FViewport* InViewport, FCanvas* Canvas) override;
+
+	/** Camera bodies on/off for every Theatre viewport client (main and PIP): shown in Set Design, never in Shot
+	 *  Design. Process-wide, so a client created later (a rebuilt viewport, the PIP) follows the current mode. */
+	static void SetCameraBodiesVisible(bool bVisible);
+	/** Light icons, camera bodies and camera frustums on/off for every Theatre viewport client (the toolbar's Helpers
+	 *  toggle); forced at draw time like camera bodies. */
+	static void SetHelpersVisible(bool bVisible);
+	static bool AreHelpersVisible();
 	/**
 	 * Click-to-select. FEditorViewportClient::ProcessClick only forwards the click to the
 	 * active editor mode (which selects nothing under the default mode); actor selection on

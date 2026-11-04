@@ -86,6 +86,7 @@ FReply SCameraScrubStrip::OnMouseButtonDown(const FGeometry& MyGeometry, const F
 	if (MouseEvent.GetEffectingButton() == EKeys::LeftMouseButton)
 	{
 		bDragging = true;
+		DragValue = Value.Get(0.f);
 		// Without PreventThrottling, Slate's OWN mouse-down handling (SlateApplication.cpp) enters
 		// its global "responsive mode" for the duration of the button press, which gates the
 		// editor viewport's realtime rendering off (see EditorViewportClient.cpp's
@@ -116,7 +117,8 @@ FReply SCameraScrubStrip::OnMouseMove(const FGeometry& MyGeometry, const FPointe
 		const float Range = MaxValue.Get(1.f) - MinValue.Get(0.f);
 		// 640px of drag for the full [Min,Max] span (was 320) -- less sensitive, more controllable.
 		const float DeltaValue = MouseEvent.GetCursorDelta().X * (Range / 640.f);
-		CommitValue(Value.Get(0.f) + DeltaValue);
+		DragValue = FMath::Clamp(DragValue + DeltaValue, MinValue.Get(0.f), MaxValue.Get(1.f));
+		CommitValue(DragValue);
 		return FReply::Handled();
 	}
 	return FReply::Unhandled();

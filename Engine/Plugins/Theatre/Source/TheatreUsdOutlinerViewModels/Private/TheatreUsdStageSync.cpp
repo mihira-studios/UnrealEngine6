@@ -2,6 +2,9 @@
 
 #include "TheatreUsdStageSync.h"
 
+#include "TheatreTagPalette.h"
+#include "TheatreSceneCamera.h"
+
 #include "TheatreUsdStageVm.h"
 #include "TheatreVmBinding.h"
 #include "TheatreVmPrimSource.h"
@@ -66,6 +69,9 @@ static uint64 TheatreRecomposeNextNoticeSeq()
 
 namespace TheatreVmSyncImpl
 {
+	/** The colour-tag attribute (ADR 65); its notices map to ENodeField::TagColor. */
+	static const TCHAR* const TagColorAttrName = FTheatreTagPalette::GetAttributeName();
+
 	/**
 	 * Strip embedded variant selections: "/root/child{set=sel}/leaf" → "/root/child/leaf".
 	 * Rename old-paths can arrive with selections embedded (USDTransactor.cpp:350-353
@@ -612,7 +618,13 @@ void FTheatreUsdStageSync::CollectObjectsChanged(
 			FString PropertyName;
 			SplitPropertyPath(Path, PrimPath, PropertyName);
 
-			if (!PropertyName.IsEmpty())
+			if (PropertyName.Equals(TagColorAttrName, ESearchCase::CaseSensitive))
+			{
+				// Creating or removing the colour-tag attribute (ADR 65) is a property-path
+				// resync; it is a field change on the owning slot, never a structural reconcile.
+				Delta.InfoChanges.FindOrAdd(PrimPath) |= TheatreVm::ENodeField::TagColor;
+			}
+			else if (!PropertyName.IsEmpty())
 			{
 				// ADR-07 downgrade: a resync at a PROPERTY path is Epic's visibility
 				// info→resync upgrade (USDListener.cpp:524-537) — map to the owning prim
@@ -646,6 +658,10 @@ void FTheatreUsdStageSync::CollectObjectsChanged(
 		if (PropertyName.Equals(TEXT("visibility"), ESearchCase::CaseSensitive))
 		{
 			Delta.InfoChanges.FindOrAdd(PrimPath) |= TheatreVm::ENodeField::ComputedVisible;
+		}
+		else if (PropertyName.Equals(TagColorAttrName, ESearchCase::CaseSensitive))
+		{
+			Delta.InfoChanges.FindOrAdd(PrimPath) |= TheatreVm::ENodeField::TagColor;
 		}
 	}
 
@@ -1078,10 +1094,19 @@ void FTheatreUsdStageSync::SetSelectionInternal(TConstArrayView<TheatreVm::FNode
 	NewSelection.Reserve(InSelection.Num());
 	for (const TheatreVm::FNodeId Id : InSelection)
 	{
-		if (Tree.Nodes.Contains(Id))
+		const TheatreVm::FNodeSnapshot* Node = Tree.Nodes.Find(Id);
+		if (!Node)
 		{
-			NewSelection.AddUnique(Id);
+			continue;
 		}
+		// The scene camera (cam_<scope>) and its `cameras` scope are never selectable. Dropped here, on the
+		// one channel the outliner, timeline and details panel all share. Canonical predicate lives in the
+		// Theatre module (this module already depends on it).
+		if (TheatreSceneCamera::IsProtectedPrimPath(Node->Path))
+		{
+			continue;
+		}
+		NewSelection.AddUnique(Id);
 	}
 
 	if (NewSelection == Selection)

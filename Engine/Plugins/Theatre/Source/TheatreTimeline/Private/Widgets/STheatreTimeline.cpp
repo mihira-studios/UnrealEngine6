@@ -25,6 +25,8 @@
 #include "Widgets/STimelineOutliner.h"
 #include "Widgets/STimelineSceneOutliner.h"
 #include "Widgets/STimelineTrackArea.h"
+#include "Framework/Application/SlateApplication.h"
+#include "Framework/MultiBox/MultiBoxBuilder.h"
 #include "Widgets/Input/SMenuAnchor.h"
 #include "Widgets/Layout/SBorder.h"
 #include "Widgets/Layout/SBox.h"
@@ -139,15 +141,9 @@ bool STheatreTimeline::ExitToSceneView()
 	{
 		if (!SceneStagePath.IsEmpty())
 		{
-			const float MasterStart = (float)CurrentShot->StartFrame.Value;
-			const float ShotStart   = (float)CurrentShot->ShotStartFrame.Value;
-			const float ShotEnd     = ShotStart + CurrentShot->GetFrameCount() - 1;
-
+			// The ExitShot arguments are worked out in ONE place, shared with the stage-change / shutdown path.
 			FString ExitError;
-			if (!UTheatreStatics::ExitShot(SceneStagePath,
-										   CurrentShot->ShotName.ToString(),
-										   MasterStart, ShotStart, ShotEnd, CurrentShot->ActiveCamera,
-										   TSS->GetScene() ? TSS->GetScene()->GetShotNames() : TArray<FString>(), &ExitError))
+			if (!TSS->ExitCurrentShot(SceneStagePath, &ExitError))
 			{
 				// Stay in the shot. exit_shot is not atomic (it can die after dropping the lay sublayer or moving the
 				// edit target), so re-enter to put the shot composition back; enter_shot is idempotent. Unloading
@@ -174,11 +170,24 @@ bool STheatreTimeline::ExitToSceneView()
 		}
 	}
 
+	UTheatreShots* ExitedShot = TSS->GetCurrentShot();
 	TSS->UnloadShot();
 
 	if (!SceneStagePath.IsEmpty())
 	{
 		TSS->EnterSceneMode(SceneStagePath);
+
+		// Land on the shot just left, not frame 0: cam_<scope> then shows that shot's camera, the one last looked
+		// through. EnterSceneMode has just recomputed every shot's StartFrame.
+		if (ExitedShot)
+		{
+			TSS->SetCurrentTime(ExitedShot->StartFrame);
+		}
+		// No cam_<scope> to follow (EnterSceneMode left the viewport unpossessed): look through the camera itself.
+		if (!TSS->IsSceneCameraPossessed())
+		{
+			TSS->PilotLastShotCamera();
+		}
 	}
 
 	bIsInShotMode = false;
@@ -361,7 +370,7 @@ FText STheatreTimeline::GetRenderButtonToolTip() const
 {
 	FText Reason;
 	return CanRenderNow(Reason)
-		? FText::FromString(TEXT("Render all shots of this scene (one render per shot, over its clip window)."))
+		? FText::FromString(TEXT("Render all shots of this scene (one render per shot, over its clip window), as EXR or PNG."))
 		: Reason;
 }
 
@@ -371,6 +380,29 @@ FReply STheatreTimeline::OnRenderButtonClicked()
 	if (!CanRenderNow(Reason))
 	{
 		return FReply::Handled();
+	}
+
+	// Pick the output format, then render (2026-10-14).
+	FMenuBuilder Menu(/*bShouldCloseWindowAfterMenuSelection*/ true, nullptr);
+	Menu.BeginSection(NAME_None, FText::FromString(TEXT("Render all shots as")));
+	Menu.AddMenuEntry(FText::FromString(TEXT("EXR")),
+		FText::FromString(TEXT("One multi-layer EXR per frame: beauty, depth, normal and one matte layer per tag colour.")),
+		FSlateIcon(), FUIAction(FExecuteAction::CreateSP(this, &STheatreTimeline::StartRender, ETheatreRenderImageFormat::Exr)));
+	Menu.AddMenuEntry(FText::FromString(TEXT("PNG")),
+		FText::FromString(TEXT("Every layer as its own PNG sequence in png/<layer>/: beauty (sRGB), depth (16-bit), normal and one RGBA matte per tag colour.")),
+		FSlateIcon(), FUIAction(FExecuteAction::CreateSP(this, &STheatreTimeline::StartRender, ETheatreRenderImageFormat::Png)));
+	Menu.EndSection();
+	FSlateApplication::Get().PushMenu(AsShared(), FWidgetPath(), Menu.MakeWidget(), FSlateApplication::Get().GetCursorPos(),
+		FPopupTransitionEffect(FPopupTransitionEffect::ContextMenu));
+	return FReply::Handled();
+}
+
+void STheatreTimeline::StartRender(ETheatreRenderImageFormat InFormat)
+{
+	FText Reason;
+	if (!CanRenderNow(Reason))	// re-checked: things may have changed while the menu was open
+	{
+		return;
 	}
 
 	// CanRenderNow guarantees the subsystem, a scene with shots, and a launcher. All shots for now; the shot-pick
@@ -384,8 +416,7 @@ FReply STheatreTimeline::OnRenderButtonClicked()
 			ShotNames.Add(Shot->ShotName);
 		}
 	}
-	ITheatreRenderLauncher::Get()->RequestRender(*Scene, ShotNames);
-	return FReply::Handled();
+	ITheatreRenderLauncher::Get()->RequestRender(*Scene, ShotNames, InFormat);
 }
 
 FReply STheatreTimeline::OnRefreshButtonClicked()

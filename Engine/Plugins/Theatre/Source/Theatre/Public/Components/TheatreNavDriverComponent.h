@@ -69,6 +69,7 @@
 
 #include "Blocking/TheatreNavAction.h"
 #include "Components/ActorComponent.h"
+#include "GameFramework/Actor.h"
 #include "AI/Navigation/NavigationTypes.h"
 #include "GameFramework/NavMovementInterface.h"
 #include "UObject/WeakInterfacePtr.h"
@@ -310,6 +311,34 @@ public:
 	 */
 	UFUNCTION(BlueprintPure, Category = "Theatre|Animation", meta = (BlueprintThreadSafe))
 	FVector GetInputAcceleration() const;
+
+	/**
+	 * Hold a movement intent while something else owns the root (lead ruling 2026-10-14: a mantle / climb whose route goes on from
+	 * the top). While set, GetInputAcceleration reports Direction (horizontal, normalised here) * the effective acceleration,
+	 * whatever the request state - GASP's stopper notify ("With Movement Input") reads that through Get_PropertiesForAnimation's
+	 * Input Acceleration pin and ends the clip at its window start, as a held stick does in GASP. A zero direction clears it.
+	 * Game thread only; written between world ticks, like PendingMoveDirection.
+	 */
+	void SetHeldInputDirection(const FVector& Direction);
+	void ClearHeldInputDirection() { HeldInputDirection = FVector::ZeroVector; }
+	bool HasHeldInput() const { return !HeldInputDirection.IsZero(); }
+
+	/**
+	 * Route bake, route-baker/9 (relayed lead ruling 2026-10-14, "carry the speed"): start the next move AT this horizontal velocity
+	 * instead of from rest - the walk after a traversal clip's hand-back carries the clip's exit speed, exactly as the solver models
+	 * it. Sets the carried profile state (CurrentPlanarVelocity, the integrator's InitialVelocity next tick), the reported velocity
+	 * and the cached ground speed. Z ignored. Game thread only; call between world ticks, after the move is requested.
+	 */
+	void SeedPlanarVelocity(const FVector& Velocity);
+
+	/**
+	 * Route bake, route-baker/9 (relayed lead ruling 2026-10-14, "ease it up now"): for the next Ticks ground resolves, an UPWARD
+	 * ground correction is limited to DepthCm / Ticks per tick (downward is already rate-limited), so a root a clip handed back under
+	 * the stage ground is eased up onto it instead of popping in one step. Deterministic: counted in driver ticks, not wall time.
+	 * Ticks <= 0 or DepthCm <= 0 clears it.
+	 */
+	void EaseUpOntoGround(double DepthCm, int32 Ticks);
+	int32 GetGroundRiseTicksLeft() const { return GroundRiseTicksLeft; }
 
 	/**
 	 * The rotation the driver wants to be FACING, world space. Yaw only; pitch and roll are always
@@ -657,6 +686,8 @@ private:
 
 	/** [0,1] throttle from RequestPathMove's input length. 1 for RequestDirectMove. */
 	float PendingThrottle = 0.0f;
+	/** SetHeldInputDirection: unit, horizontal; zero = no held input (GetInputAcceleration as before). */
+	FVector HeldInputDirection = FVector::ZeroVector;
 
 	/** GFrameCounter of the last Request* call. Motion decays to zero when it goes stale. */
 	uint64 LastRequestFrame = 0;
@@ -676,6 +707,12 @@ private:
 
 	/** Cached horizontal speed, so the animation read is a load and not a square root per call. */
 	float GroundSpeedCmS = 0.0f;
+
+	/** EaseUpOntoGround: the per-tick upward correction limit (cm) and how many ground resolves it still applies to. */
+	double GroundRiseLimitCmPerTick = 0.0;
+	int32 GroundRiseTicksLeft = 0;
+	/** EaseUpOntoGround (review fix 2026-10-14): the buried depth still to ease (cm). Upward correction beyond it is applied at once. */
+	double GroundRiseEasedLeftCm = 0.0;
 
 	/** Facing the driver is steering toward. Written by UpdateOrientation and by the standing turn,
 	 *  which are the only two things in this component with an opinion about facing.
@@ -758,6 +795,10 @@ private:
 
 	int32 GroundHitCount = 0;
 	int32 GroundMissCount = 0;
+
+	/** Spike S0-D (Theatre.Nav.GroundProbeDiag): the last component the ground probe hit, so the diagnostic logs on
+	 *  change instead of every frame. Diagnostic state only; nothing reads it for movement. */
+	TWeakObjectPtr<class UPrimitiveComponent> LastDiagGroundComponent;
 
 	int32 DirectMoveCallCount = 0;
 	int32 PathMoveCallCount = 0;

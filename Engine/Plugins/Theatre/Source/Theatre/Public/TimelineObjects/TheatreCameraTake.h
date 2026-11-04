@@ -46,6 +46,8 @@ public:
 
 	void RemoveAnimationPayload() override;
 	virtual void SetTakeActiveState(bool bNewActive) override;
+	/** Cancels this take's countdown / recording if it is deleted mid-way. */
+	virtual void OnRemovedFromShot() override;
 	// ~End UTheatreTakeBase
 	
 	static bool bIsRecording();

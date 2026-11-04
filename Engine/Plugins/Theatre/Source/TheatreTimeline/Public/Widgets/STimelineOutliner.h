@@ -12,6 +12,8 @@
 class UTheatreShots;
 class UTheatreTakeBase;
 class UTheatreGenAnimTake;
+class UTheatreRouteTake;
+struct FTheatreRouteBatchStatus;
 class STimelineTrackArea;
 class SScrollBox;
 class FTheatreUsdStageVm;
@@ -82,7 +84,9 @@ public:
 	 * different answers for the same camera. No-ops if Shot is null or Prim isn't a camera prim
 	 * Shot is tracking.
 	 */
-	static void ActivateCameraForShot(UTheatreShots* Shot, const FString& Prim);
+	static void ActivateCameraForShot(UTheatreShots* Shot, const FString& Prim, bool bPilot = true);
+	// bPilot = false: everything above EXCEPT the viewport pilot (used on shot load, which must leave the
+	// main viewport a free perspective view -- the user presses P to look through the camera on demand).
 
 	/**
 	 * No-shot counterpart to ActivateCameraForShot: Shot Design mode still lets you pick a camera
@@ -125,6 +129,14 @@ protected:
 	 *  whose take no longer resolves (the take was deleted, or the shot's GenAnimTakes holder was
 	 *  rebuilt from scratch and reallocated a different UObject for the same slot). */
 	void OnGenAnimTakesChanged();
+
+	/** Route takes, parity with GenAnim (doc 55 5.1): Shot->OnRouteTakesChanged handler - rebuilds the row set (a Route take's
+	 *  character joins it), MergedTakes and every Take_Lists entry, and clears the timeline selection if it holds a Route section
+	 *  view that no longer points into a live take. */
+	void OnRouteTakesChanged();
+
+	/** UTheatreGenAnimBaker::OnRouteBatchFinished: the same refresh (a batch's records / previews change what the bars show). */
+	void OnRouteBatchFinished(const FTheatreRouteBatchStatus& Finished);
 
 	/** doc 55 5.3: SOutlinerTakeRow's OnTakeDeleted callback, bound via CreateSP (weak against this
 	 *  widget's own lifetime) rather than a raw-`this` lambda -- a GenAnim delete's OnDone can now fire
@@ -204,6 +216,8 @@ protected:
 	TSharedPtr<FTheatreVmBinding> Binding;
 	FDelegateHandle StoreBatchHandle;
 	FDelegateHandle StoreSelectionHandle;
+	/** UTheatreGenAnimBaker::OnRouteBatchFinished (the baker is an editor subsystem: removed by handle in the destructor). */
+	FDelegateHandle RouteBatchFinishedHandle;
 	TMap<FName, TheatreVm::FNodeId> ResolvedPrimIds;
 
 };

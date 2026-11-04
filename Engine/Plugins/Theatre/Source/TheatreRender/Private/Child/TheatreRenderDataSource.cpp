@@ -26,6 +26,7 @@
 #include "MovieSceneSequencePlayer.h"
 #include "RenderingThread.h"
 #include "ShaderCompiler.h"
+#include "UObject/UObjectIterator.h"
 #include "USDStageActor.h"
 #include "UsdWrappers/UsdStage.h"
 

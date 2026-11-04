@@ -112,4 +112,11 @@ public:
 	
 	/* Deactivate the current take's animation layer for this particular prim */
 	void DeactivateAnimationLayer();
+
+	/**
+	 * A take file was renamed on disk: if LastImportedTakeFilePath (the sublayer a camera-typed take evicts
+	 * on deactivate) is OldPath - normalized, case-insensitive - point it at NewPath. Calls Modify(); does
+	 * not save. Returns true if it changed. (TakeFilePath itself is the base class's, set by the caller.)
+	 */
+	bool RetargetLastImportedTakeFilePath(const FString& OldPath, const FString& NewPath);
 };

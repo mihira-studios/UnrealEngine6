@@ -316,6 +316,26 @@ namespace
 	// UnrealUSDWrapper::EraseStageFromCache drains the pxr stage cache; USDStageActor.cpp:2483,
 	// 3115, 318 - provided no other actor still references the stage, which holds once every
 	// stage actor is closed here).
+	// ---------------------------------------------------------------------------
+	// Run the Theatre plugin's "leave the entered shot" (exit_shot: save edits, re-flatten + upsert the clip,
+	// scene root back to [scene_clips, master]) before the stages close. Same ZERO-PLUGIN-LINK reflection idiom as
+	// TeardownUsdStagesBeforeExit below: UTheatreTimeline::LeaveShotForEditorShutdown is a no-param UFUNCTION on
+	// an editor subsystem. A no-op when no shot is entered. If the class or function is missing (plugin not
+	// loaded / not rebuilt) the plugin's OnPreStageChanged backstop still runs it during the close, just after
+	// the USD stage editor's prompt.
+	void LeaveTheatreShotBeforeExit()
+	{
+		UClass* TimelineClass = FindObject<UClass>(nullptr, TEXT("/Script/Theatre.TheatreTimeline"));
+		UObject* Timeline = (GEditor && TimelineClass) ? GEditor->GetEditorSubsystemBase(TimelineClass) : nullptr;
+		UFunction* LeaveFn = Timeline ? Timeline->FindFunction(TEXT("LeaveShotForEditorShutdown")) : nullptr;
+		if (!LeaveFn)
+		{
+			UE_LOG(LogTheatre, Display, TEXT("[shutdown] Theatre timeline / LeaveShotForEditorShutdown not found; nothing to leave."));
+			return;
+		}
+		Timeline->ProcessEvent(LeaveFn, nullptr);
+	}
+
 	void TeardownUsdStagesBeforeExit()
 	{
 		UWorld* EditorWorld = GEditor ? GEditor->GetEditorWorldContext().World() : nullptr;
@@ -348,11 +368,32 @@ namespace
 		}
 
 		const FName SetRootLayerName(TEXT("SetRootLayer"));
+		int32 SpawnedDestroyed = 0;
 		for (AActor* StageActor : StageActors)
 		{
 			if (!StageActor)
 			{
 				continue;
+			}
+
+			// Destroy the actors the stage spawned for its prims NOW, through the normal path. The close below does not:
+			// AUsdStageActor::UnloadUsdStage returns at once when engine exit is requested - which it always is here (the
+			// tick loop ended on it) - so the prim twins survive the close and AUsdStageActor::BeginDestroy destroys their
+			// actors from INSIDE the purge (UUsdPrimTwin::Clear -> DestroyActor). A light whose component the same purge
+			// already began destroying then releases its shadow-map resource a second time:
+			// "Assertion failed: Resource->ResourceState == ERenderResourceState::Default" (2026-11-02, every quit with a
+			// shot loaded once the default light rig put lights in every stage). Deepest first; a destroyed actor is then
+			// skipped by UUsdPrimTwin::Clear (IsActorBeingDestroyed).
+			TArray<AActor*> Spawned;
+			StageActor->GetAttachedActors(Spawned, /*bResetArray*/ true, /*bRecursivelyIncludeAttachedActors*/ true);
+			for (int32 Index = Spawned.Num() - 1; Index >= 0; --Index)
+			{
+				AActor* Child = Spawned[Index];
+				if (IsValid(Child) && !Child->IsActorBeingDestroyed() && !Child->IsA(StageClass))
+				{
+					EditorWorld->DestroyActor(Child, /*bNetForce*/ false, /*bShouldModifyLevel*/ false);
+					++SpawnedDestroyed;
+				}
 			}
 
 			// Close the stage first: SetRootLayer("") -> CloseUsdStage releases the pxr stage and
@@ -400,8 +441,8 @@ namespace
 		}
 
 		UE_LOG(LogTheatre, Display,
-			TEXT("[shutdown] Closed %d USD stage actor(s); after full purge: %d stage actor(s), %d USD scene component(s) remain (expect 0/0)."),
-			StageActors.Num(), RemainingStageActors, RemainingUsdComponents);
+			TEXT("[shutdown] Closed %d USD stage actor(s) (%d spawned prim actor(s) destroyed first); after full purge: %d stage actor(s), %d USD scene component(s) remain (expect 0/0)."),
+			StageActors.Num(), SpawnedDestroyed, RemainingStageActors, RemainingUsdComponents);
 	}
 
 }
@@ -688,6 +729,11 @@ int32 RunTheatreEditor(const TCHAR* CommandLine)
 		}
 		++TickCount;
 	}
+
+	// Leave Shot mode properly BEFORE anything closes a stage: closing one fires OnPreStageChanged, where the
+	// USD stage editor's save-dirty-layers prompt is bound ahead of Theatre, and a scene root saved while a shot
+	// is entered carries that shot's lay into every later shot (2026-10-23, sc_02). UI still alive here.
+	LeaveTheatreShotBeforeExit();
 
 	FTheatreMainWindow::Get().Shutdown();
 

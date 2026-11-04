@@ -50,11 +50,15 @@ public:
 	virtual void FrameActor(AActor* InActor) override;
 	virtual void SetGameView(bool bEnable) override;
 	virtual bool IsInGameView() const override;
+	virtual void SetCameraBodiesVisible(bool bVisible) override;
+	virtual void SetHelpersVisible(bool bVisible) override;
+	virtual bool AreHelpersVisible() const override;
 	virtual void FocusViewportOnSelection() override;
 	virtual void RegisterGlobalShortcut(FName Id, FName KeyName, bool bCtrl, bool bShift, bool bAlt,
 		FSimpleDelegate OnPressed) override;
 	virtual bool GetDropWorldLocation(const FVector2D& ScreenSpacePosition, FVector& OutWorldLocation) const override;
 	virtual void SetDockPanelSize(FName Id, float PanelSize) override;
+	virtual bool PickSurface(const FVector2D& ScreenSpacePosition, FHitResult& OutHit) const override;
 	//~ End ITheatreViewportService interface
 
 private:

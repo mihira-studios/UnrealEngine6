@@ -14,6 +14,7 @@
 #include "Styling/CoreStyle.h"
 #include "TheatreAgentChatHistory.h"
 #include "TheatreAgentSettings.h"
+#include "UnrealClient.h"
 #include "Framework/Application/SlateApplication.h"
 #include "Widgets/Input/SButton.h"
 #include "Widgets/Input/SEditableText.h"
@@ -35,6 +36,7 @@
 #include "FTheatreAppStyle.h"
 #include "SlateOptMacros.h"
 #include "TheatreAgentChatShared.h"
+#include "Widgets/TheatreAgentChatLook.h"
 
 using namespace TheatreAgentChatShared;
 
@@ -43,38 +45,28 @@ using namespace TheatreAgentChatShared;
 /**
  * Thin readers over FTheatreAppStyle. Every colour and font in this widget resolves through here, so
  * the token names live in one place instead of being restated at the ~30 text and brush sites below.
+ * They live in TheatreAgentChatLook.h now, shared with the choreoGRAPH tray's chat line so the two
+ * cannot drift apart; this alias keeps every call site below unchanged.
  */
-namespace AgentChatStyle
-{
-	static FLinearColor Col(const FName& Token) { return FTheatreAppStyle::Get().GetColor(Token); }
-	static FSlateFontInfo Font(const FName& Token) { return FTheatreAppStyle::Get().GetFontStyle(Token); }
+namespace AgentChatStyle = TheatreAgentChatLook;
 
-	/** The floating-overlay card tone, shared with the toast and Media Panel. */
-	static FLinearColor Surface() { return Col("Theatre.Colours.ToastBackground"); }
-	static FLinearColor Accent()  { return Col("Theatre.Colours.Accent"); }
-
-	/** Text tones, named by role rather than by token so the call sites read as intent. */
-	static FSlateColor TextPrimary()   { return FSlateColor(Col("Theatre.Colours.TextPrimary")); }
-	static FSlateColor TextSecondary() { return FSlateColor(Col("Theatre.Colours.TextSecondary")); }
-	static FSlateColor TextMuted()     { return FSlateColor(Col("Theatre.Colours.TextMuted")); }
-}
-
-/** Leading chat-icon badge: a circular plate (radius = half its box) with the icon centred in it. */
-static constexpr float IconBadgeSize   = 36.f;
-static constexpr float IconBadgeRadius = IconBadgeSize * 0.5f;
-static constexpr float IconBadgeGlyph  = 18.f;
+/** Leading chat-icon badge: a circular plate (radius = half its box) with the icon centred in it.
+ *  Values from TheatreAgentChatLook.h (shared with the choreoGRAPH chat line). */
+static constexpr float IconBadgeSize   = TheatreAgentChatLook::IconBadgeSize;
+static constexpr float IconBadgeRadius = TheatreAgentChatLook::IconBadgeRadius;
+static constexpr float IconBadgeGlyph  = TheatreAgentChatLook::IconBadgeGlyph;
 
 /**
  * Transcript bubble metrics. The text wraps at a fixed width rather than a fraction of the panel:
  * the panel is a fixed-width card, and a hard wrap point is what keeps a right-aligned user bubble
- * from jittering as its content changes.
+ * from jittering as its content changes. Values from TheatreAgentChatLook.h.
  */
-static constexpr float BubbleIconSize     = 22.f;
-static constexpr float BubbleIconRadius   = BubbleIconSize * 0.5f;
-static constexpr float BubbleIconGlyph    = 13.f;
-static constexpr float BubbleIconGap      = 8.f;
-static constexpr float BubbleMaxTextWidth = 420.f;
-static const FMargin   BubblePadding(10.f, 8.f);
+static constexpr float BubbleIconSize     = TheatreAgentChatLook::BubbleIconSize;
+static constexpr float BubbleIconRadius   = TheatreAgentChatLook::BubbleIconRadius;
+static constexpr float BubbleIconGlyph    = TheatreAgentChatLook::BubbleIconGlyph;
+static constexpr float BubbleIconGap      = TheatreAgentChatLook::BubbleIconGap;
+static constexpr float BubbleMaxTextWidth = TheatreAgentChatLook::BubbleMaxTextWidth;
+static const FMargin   BubblePadding      = TheatreAgentChatLook::BubblePadding;
 
 /** The peek line and Show-chat bar: stadium strips centred above the pill. */
 static constexpr float ChatBarHeight    = 32.f;
@@ -120,13 +112,7 @@ static constexpr float FeedbackTickBox    = 14.f;
 /** Keeps the form from being shaped by a one-word conclusion; the bubble hugs its content otherwise. */
 static constexpr float FeedbackFormWidth  = 360.f;
 
-/**
- * What "let the agent decide" looks like on the wire.
- *
- * Answers still go back as a prose prompt (see DispatchPrompt), so this has to be a phrase rather than a
- * flag. Named once so the structured reply channel that eventually replaces it has one thing to change.
- */
-static const TCHAR* AgentChoiceWireValue = TEXT("(no preference - let the agent decide)");
+// What "let the agent decide" looks like on the wire: TheatreAgentClarification::AgentChoiceWireValue.
 
 /**
  * One column per option: the cards always sit in a single horizontal row, as the reference has them.
@@ -140,11 +126,12 @@ static int32 CardColumnsFor(int32 OptionCount)
 	return FMath::Max(1, OptionCount);
 }
 
-/** Pill metrics. The finished height is derived, so the stadium radius can never drift from it. */
-static constexpr float PillContentHeight = 40.f;
-static constexpr float PillPaddingH      = 8.f;
-static constexpr float PillPaddingV      = 6.f;
-static constexpr float PillHeight        = PillContentHeight + PillPaddingV * 2.f;
+/** Pill metrics. The finished height is derived, so the stadium radius can never drift from it.
+ *  Values from TheatreAgentChatLook.h (shared with the choreoGRAPH chat line). */
+static constexpr float PillContentHeight = TheatreAgentChatLook::PillContentHeight;
+static constexpr float PillPaddingH      = TheatreAgentChatLook::PillPaddingH;
+static constexpr float PillPaddingV      = TheatreAgentChatLook::PillPaddingV;
+static constexpr float PillHeight        = TheatreAgentChatLook::PillHeight;
 
 /** Open/close timing. Growing is the longer half - it is the part the eye actually follows. */
 static constexpr float PillGrowSeconds   = 0.24f;
@@ -193,36 +180,15 @@ namespace
 		}
 		else if (Type == TEXT("tool_call"))
 		{
-			FString Agent, Name;
-			Event->TryGetStringField(TEXT("agent"), Agent);
-			Event->TryGetStringField(TEXT("name"), Name);
-			const TSharedPtr<FJsonObject>* InputObj = nullptr;
-			Event->TryGetObjectField(TEXT("input"), InputObj);
-			const FString Args = (InputObj && InputObj->IsValid()) ? FormatToolInput(*InputObj) : FString();
-			WriteToHistory(ETheatreAgentChatRole::System,
-				FString::Printf(TEXT("[%s] %s(%s)"), *Agent, *Name, *Args));
+			WriteToHistory(ETheatreAgentChatRole::System, FormatToolCallLine(Event));
 		}
 		else if (Type == TEXT("tool_result"))
 		{
-			FString Agent, Name, Result;
-			bool bIsError = false;
-			Event->TryGetStringField(TEXT("agent"), Agent);
-			Event->TryGetStringField(TEXT("name"), Name);
-			Event->TryGetStringField(TEXT("result"), Result);
-			Event->TryGetBoolField(TEXT("is_error"), bIsError);
-			const FString Truncated = Result.Len() > 240 ? Result.Left(240) + TEXT("...") : Result;
-			WriteToHistory(ETheatreAgentChatRole::System,
-				FString::Printf(TEXT("[%s] %s %s %s"),
-					*Agent, *Name, bIsError ? TEXT("!!") : TEXT("=>"), *Truncated));
+			WriteToHistory(ETheatreAgentChatRole::System, FormatToolResultLine(Event));
 		}
 		else if (Type == TEXT("delegate"))
 		{
-			FString Parent, Child, Task;
-			Event->TryGetStringField(TEXT("parent"), Parent);
-			Event->TryGetStringField(TEXT("child"), Child);
-			Event->TryGetStringField(TEXT("task"), Task);
-			WriteToHistory(ETheatreAgentChatRole::System,
-				FString::Printf(TEXT("[%s -> %s] %s"), *Parent, *Child, *Task));
+			WriteToHistory(ETheatreAgentChatRole::System, FormatDelegateLine(Event));
 		}
 		else if (Type == TEXT("approval_request"))
 		{
@@ -276,115 +242,16 @@ namespace
 		}
 	}
 
-	/**
-	 * Read one option, in either shape the host may send it.
-	 *
-	 * A bare string is the shape the host sends TODAY, and stays valid: it becomes the label and the
-	 * value, with no description and no flag - which renders exactly as it always has. The
-	 * object shape carries the rest. Unknown fields are ignored rather than rejected, so a host that
-	 * runs ahead of this parse cannot break the panel.
-	 */
-	FClarificationOption ParseOption(const TSharedPtr<FJsonValue>& OptVal)
-	{
-		FClarificationOption Option;
-
-		FString AsString;
-		if (OptVal->TryGetString(AsString))
-		{
-			Option.Label = AsString;
-			Option.Value = AsString;
-			return Option;
-		}
-
-		const TSharedPtr<FJsonObject>* OptObj = nullptr;
-		if (!OptVal->TryGetObject(OptObj) || !OptObj->IsValid())
-		{
-			return Option;
-		}
-
-		(*OptObj)->TryGetStringField(TEXT("label"), Option.Label);
-		(*OptObj)->TryGetStringField(TEXT("value"), Option.Value);
-		(*OptObj)->TryGetStringField(TEXT("description"), Option.Description);
-		(*OptObj)->TryGetBoolField(TEXT("recommended"), Option.bRecommended);
-
-		// Either identifier alone is enough: an option with only a value is shown by it, and one with
-		// only a label answers with it. Both being empty is the host's error, and the option is dropped
-		// by the caller rather than rendered as a blank card.
-		if (Option.Label.IsEmpty())  { Option.Label = Option.Value; }
-		if (Option.Value.IsEmpty())  { Option.Value = Option.Label; }
-
-		return Option;
-	}
-
-	/**
-	 * Mark the first option as recommended when the host flagged none.
-	 *
-	 * This is the pre-existing behaviour, kept: the panel has always presented the first option as the
-	 * agent's suggestion, and a host that sends no flags should not silently lose the badge. The moment
-	 * ANY option in the question carries the flag, the host is deciding and this stands down entirely -
-	 * including the case where the host deliberately recommends nothing but flags another question.
-	 */
-	void ApplyRecommendedFallback(FClarificationQuestion& Question)
-	{
-		if (Question.Options.IsEmpty())
-		{
-			return;
-		}
-		const bool bHostFlagged = Question.Options.ContainsByPredicate(
-			[](const FClarificationOption& O) { return O.bRecommended; });
-		if (!bHostFlagged)
-		{
-			Question.Options[0].bRecommended = true;
-		}
-	}
-
-	/** The whole `clarification` payload → the questions the panel walks the user through. */
-	void ParseClarification(const TSharedPtr<FJsonObject>& ClarObj, TArray<FClarificationQuestion>& OutQuestions)
-	{
-		OutQuestions.Reset();
-
-		const TArray<TSharedPtr<FJsonValue>>* QArr = nullptr;
-		if (!ClarObj.IsValid() || !ClarObj->TryGetArrayField(TEXT("questions"), QArr))
-		{
-			return;
-		}
-
-		for (const TSharedPtr<FJsonValue>& QVal : *QArr)
-		{
-			const TSharedPtr<FJsonObject>* QObj = nullptr;
-			if (!QVal->TryGetObject(QObj) || !QObj->IsValid()) { continue; }
-
-			FClarificationQuestion Q;
-			(*QObj)->TryGetStringField(TEXT("key"), Q.Key);
-			(*QObj)->TryGetStringField(TEXT("question"), Q.QuestionText);
-			(*QObj)->TryGetBoolField(TEXT("optional"), Q.bOptional);
-			(*QObj)->TryGetBoolField(TEXT("allow_agent_choice"), Q.bAllowAgentChoice);
-
-			const TArray<TSharedPtr<FJsonValue>>* OptArr = nullptr;
-			if ((*QObj)->TryGetArrayField(TEXT("options"), OptArr))
-			{
-				for (const TSharedPtr<FJsonValue>& OptVal : *OptArr)
-				{
-					FClarificationOption Option = ParseOption(OptVal);
-					if (!Option.Label.IsEmpty())
-					{
-						Q.Options.Add(MoveTemp(Option));
-					}
-				}
-			}
-
-			ApplyRecommendedFallback(Q);
-			OutQuestions.Add(MoveTemp(Q));
-		}
-	}
+	// ParseOption / ApplyRecommendedFallback / ParseClarification: TheatreAgentClarification.h.
 
 	struct FVPStreamState
 	{
-		int32 ConsumedChars = 0;
-		FString PartialLine;
+		FNdjsonCursor Cursor;
 		TSharedPtr<FJsonObject> PendingClarification;
 		// Set by a `heartbeat` line; the progress callback drains it into the panel.
 		bool bSawHeartbeat = false;
+		// This request's agent turn; a terminal line ends it (EndTurnIfTerminal).
+		TSharedPtr<FTheatreAgentTurn, ESPMode::ThreadSafe> Turn;
 	};
 
 	// Removes JSON objects/arrays from text, keeping surrounding prose.
@@ -485,54 +352,30 @@ namespace
 
 	void VPDrainAvailable(const FHttpResponsePtr& Response, FVPStreamState& State)
 	{
-		if (!Response.IsValid())
+		DrainNdjson(Response, State.Cursor, [&State](const TSharedPtr<FJsonObject>& Event)
 		{
-			return;
-		}
-		const FString Cumulative = Response->GetContentAsString();
-		if (Cumulative.Len() <= State.ConsumedChars)
-		{
-			return;
-		}
-		FString Combined = State.PartialLine + Cumulative.Mid(State.ConsumedChars);
-		State.ConsumedChars = Cumulative.Len();
+			VPHandleEvent(Event);
+			EndTurnIfTerminal(Event, State.Turn);
 
-		int32 NewlineIdx;
-		while (Combined.FindChar(TEXT('\n'), NewlineIdx))
-		{
-			const FString Line = Combined.Left(NewlineIdx).TrimStartAndEnd();
-			Combined = Combined.Mid(NewlineIdx + 1);
-			if (Line.IsEmpty())
+			FString EventType, EventStatus;
+			Event->TryGetStringField(TEXT("type"), EventType);
+			if (EventType == TEXT("heartbeat"))
 			{
-				continue;
+				State.bSawHeartbeat = true;
 			}
-			TSharedPtr<FJsonObject> Event;
-			TSharedRef<TJsonReader<>> Reader = TJsonReaderFactory<>::Create(Line);
-			if (FJsonSerializer::Deserialize(Reader, Event) && Event.IsValid())
+			if (EventType == TEXT("final"))
 			{
-				VPHandleEvent(Event);
-
-				FString EventType, EventStatus;
-				Event->TryGetStringField(TEXT("type"), EventType);
-				if (EventType == TEXT("heartbeat"))
+				Event->TryGetStringField(TEXT("status"), EventStatus);
+				if (EventStatus == TEXT("clarification_needed"))
 				{
-					State.bSawHeartbeat = true;
-				}
-				if (EventType == TEXT("final"))
-				{
-					Event->TryGetStringField(TEXT("status"), EventStatus);
-					if (EventStatus == TEXT("clarification_needed"))
+					const TSharedPtr<FJsonObject>* ClarObj;
+					if (Event->TryGetObjectField(TEXT("clarification"), ClarObj))
 					{
-						const TSharedPtr<FJsonObject>* ClarObj;
-						if (Event->TryGetObjectField(TEXT("clarification"), ClarObj))
-						{
-							State.PendingClarification = *ClarObj;
-						}
+						State.PendingClarification = *ClarObj;
 					}
 				}
 			}
-		}
-		State.PartialLine = MoveTemp(Combined);
+		});
 	}
 }
 
@@ -547,7 +390,7 @@ void STheatreViewportAgentChat::Construct(const FArguments& InArgs)
 	ChatBgBrush.TintColor = FSlateColor(AgentChatStyle::Surface());
 
 	// Input field background — the recessed tone, one step darker than the pill it sits in.
-	InputBgBrush = FTheatreAppStyle::MakeRoundedBrush(AgentChatStyle::Col("Theatre.Colours.InputDefault"), 16.f);
+	InputBgBrush = TheatreAgentChatLook::MakeInputBrush();
 
 	// Dismiss progress bar — filled portion. Accent, because on the dark surface the countdown has to
 	// read as the pill's one live element; the old dark fill is invisible against it.
@@ -555,15 +398,12 @@ void STheatreViewportAgentChat::Construct(const FArguments& InArgs)
 
 	// Transcript bubbles — one step lighter than the panel behind them, so a run of messages reads as
 	// separate cards rather than as one block of text. Both roles share the fill; only the icon differs.
-	BubbleBrush = FTheatreAppStyle::MakeRoundedBrush(
-		AgentChatStyle::Col("Theatre.Colours.ButtonDefault"), FTheatreAppStyle::ToastBackgroundRadius);
+	BubbleBrush = TheatreAgentChatLook::MakeBubbleBrush();
 
 	// Icon plates. The agent's carries the accent (it is the same tinted-glass treatment as the pill's
 	// badge, just smaller); the user's stays neutral, so the accent always means "the agent".
-	AgentIconPlateBrush = FTheatreAppStyle::MakeRoundedBrush(
-		FTheatreAppStyle::Blend(AgentChatStyle::Surface(), AgentChatStyle::Accent(), 0.28f), BubbleIconRadius);
-	UserIconPlateBrush = FTheatreAppStyle::MakeRoundedBrush(
-		AgentChatStyle::Col("Theatre.Colours.InputDefault"), BubbleIconRadius);
+	AgentIconPlateBrush = TheatreAgentChatLook::MakeAgentIconPlateBrush();
+	UserIconPlateBrush = TheatreAgentChatLook::MakeUserIconPlateBrush();
 
 	// Peek line and Show-chat bar — stadium strips, so they read as siblings of the pill below them
 	// rather than as part of the transcript card above.
@@ -673,16 +513,13 @@ void STheatreViewportAgentChat::Construct(const FArguments& InArgs)
 	// The pill's action button. A plain SButton with a bound label rather than STheatreIconButton,
 	// because that template takes its Label as a fixed argument and MEASURES it at construction to
 	// auto-size - a label that changes between Send / Next / Skip / Submit cannot go through it.
-	ActionButtonStyle = FTheatreAppStyle::MakeRoundedButtonStyle(
-		AgentChatStyle::Col("Theatre.Colours.ButtonDefault"), 20.f);
-	ActionButtonStyle.SetNormalPadding(FMargin(18.f, 8.f)).SetPressedPadding(FMargin(18.f, 8.f));
+	ActionButtonStyle = TheatreAgentChatLook::MakeActionButtonStyle();
 
 
 	// Circular plate behind the leading chat icon: the accent mixed down into the surface, so the badge
 	// reads as tinted glass on the pill rather than a saturated dot. Blend (not a runtime alpha) keeps
 	// it opaque, so it does not pick up whatever the viewport shows through the translucent pill.
-	const FLinearColor IconBadgeFill =
-		FTheatreAppStyle::Blend(AgentChatStyle::Surface(), AgentChatStyle::Accent(), 0.28f);
+	const FLinearColor IconBadgeFill = TheatreAgentChatLook::IconBadgeFill();
 	IconBadgeBrush = FTheatreAppStyle::MakeRoundedBrush(IconBadgeFill, IconBadgeRadius);
 
 	// The badge is the collapse/expand control in BOTH states, so it is a button rather than a plate.
@@ -1128,14 +965,14 @@ void STheatreViewportAgentChat::Construct(const FArguments& InArgs)
 							+SHorizontalBox::Slot()
 							.FillWidth(1.f)
 							.VAlign(VAlign_Center)
-							.Padding(8.f, 0.f, 8.f, 0.f)
+							.Padding(TheatreAgentChatLook::InputSlotPadding)
 							[
 								SNew(SBorder)
 								.BorderImage(&InputBgBrush)
-								.Padding(FMargin(12.f, 6.f))
+								.Padding(TheatreAgentChatLook::InputPadding)
 								[
 									SNew(SBox)
-									.MinDesiredWidth(280.f)
+									.MinDesiredWidth(TheatreAgentChatLook::InputMinWidth)
 									[
 										SAssignNew(InputBox, SEditableText)
 										// Locked while a clarification is open; the hint carries the
@@ -1180,7 +1017,7 @@ void STheatreViewportAgentChat::Construct(const FArguments& InArgs)
 					.VAlign(VAlign_Center)
 					[
 						SNew(SBox)
-						.MinDesiredWidth(88.f)
+						.MinDesiredWidth(TheatreAgentChatLook::ActionButtonMinWidth)
 						.Visibility(this, &STheatreViewportAgentChat::GetPillExpandedVisibility)
 						[
 							SNew(SButton)
@@ -1234,6 +1071,11 @@ STheatreViewportAgentChat::~STheatreViewportAgentChat()
 		ActiveRequest->CancelRequest();
 		ActiveRequest.Reset();
 	}
+	if (ActiveTurn.IsValid())
+	{
+		ActiveTurn->End();
+		ActiveTurn.Reset();
+	}
 
 	if (UTheatreAgentChatHistory* History = GetChatHistory())
 	{
@@ -1257,16 +1099,8 @@ TSharedRef<SWidget> STheatreViewportAgentChat::MakeMessageRow(const FTheatreAgen
 	// into Text, so nothing needs parsing back out of it.
 	if (Role == ETheatreAgentChatRole::System)
 	{
-		return SNew(SBox)
-			// Indented to the bubbles' text column, so the activity reads as belonging under them.
-			.Padding(FMargin(BubbleIconSize + BubbleIconGap, 2.f, 0.f, 2.f))
-			[
-				SNew(STextBlock)
-				.Text(FText::FromString(Text))
-				.Font(AgentChatStyle::Font("Theatre.Font.BodyItalic"))
-				.ColorAndOpacity(AgentChatStyle::TextMuted())
-				.WrapTextAt(BubbleMaxTextWidth)
-			];
+		// Indented to the bubbles' text column, so the activity reads as belonging under them.
+		return TheatreAgentChatLook::MakeActivityLine(Text);
 	}
 
 	const bool bIsUser = (Role == ETheatreAgentChatRole::User);
@@ -1280,11 +1114,7 @@ TSharedRef<SWidget> STheatreViewportAgentChat::MakeMessageRow(const FTheatreAgen
 		+ SVerticalBox::Slot()
 		.AutoHeight()
 		[
-			SNew(STextBlock)
-			.Text(FText::FromString(Text))
-			.Font(AgentChatStyle::Font("Theatre.Font.Body"))
-			.ColorAndOpacity(AgentChatStyle::TextPrimary())
-			.WrapTextAt(BubbleMaxTextWidth)
+			TheatreAgentChatLook::MakeBubbleText(Text)
 		];
 
 	if (bConcluding)
@@ -1308,59 +1138,10 @@ TSharedRef<SWidget> STheatreViewportAgentChat::MakeMessageRow(const FTheatreAgen
 		}
 	}
 
-	const TSharedRef<SWidget> Bubble =
-		SNew(SBorder)
-		.BorderImage(&BubbleBrush)
-		.Padding(BubblePadding)
-		[
-			SNew(SHorizontalBox)
-
-			+ SHorizontalBox::Slot()
-			.AutoWidth()
-			.VAlign(VAlign_Top)
-			.Padding(FMargin(0.f, 0.f, BubbleIconGap, 0.f))
-			[
-				SNew(SBox)
-				.WidthOverride(BubbleIconSize)
-				.HeightOverride(BubbleIconSize)
-				[
-					SNew(SBorder)
-					.BorderImage(bIsUser ? &UserIconPlateBrush : &AgentIconPlateBrush)
-					.HAlign(HAlign_Center)
-					.VAlign(VAlign_Center)
-					[
-						SNew(SImage)
-						.Image(FTheatreAppStyle::Get().GetBrush(
-							bIsUser ? "Theatre.Icons.Person" : "Theatre.Icons.Sparkles"))
-						.DesiredSizeOverride(FVector2D(BubbleIconGlyph, BubbleIconGlyph))
-						.ColorAndOpacity(bIsUser
-							? AgentChatStyle::TextSecondary()
-							: FSlateColor(AgentChatStyle::Accent()))
-					]
-				]
-			]
-
-			+ SHorizontalBox::Slot()
-			.AutoWidth()
-			.VAlign(VAlign_Center)
-			[
-				Content
-			]
-		];
-
-	// A bubble hugs its content, so the row is what places it: the FillWidth spacer goes on whichever
-	// side should collapse - leading for the user (pushing the bubble right), trailing for the agent.
-	const TSharedRef<SHorizontalBox> Row = SNew(SHorizontalBox);
-	if (bIsUser)
-	{
-		Row->AddSlot().FillWidth(1.f);
-	}
-	Row->AddSlot().AutoWidth()[ Bubble ];
-	if (!bIsUser)
-	{
-		Row->AddSlot().FillWidth(1.f);
-	}
-	return Row;
+	// The bubble and its placement (user right, agent left) come from TheatreAgentChatLook, shared with
+	// the choreoGRAPH chat line's history window.
+	return TheatreAgentChatLook::MakeBubbleRow(
+		bIsUser, &BubbleBrush, bIsUser ? &UserIconPlateBrush : &AgentIconPlateBrush, Content);
 }
 
 // ── Conclusion & feedback ────────────────────────────────────────────────────
@@ -2480,8 +2261,8 @@ FMargin STheatreViewportAgentChat::GetBadgeSlotPadding() const
 	const float SettleAlpha  = PillSettleCurve.GetLerp();
 
 	return FMargin(
-		FMath::Lerp(CentredLeft, 2.f, SettleAlpha), 0.f,
-		FMath::Lerp(0.f, 4.f, SettleAlpha), 0.f);
+		FMath::Lerp(CentredLeft, TheatreAgentChatLook::BadgeSettledPadding.Left, SettleAlpha), 0.f,
+		FMath::Lerp(0.f, TheatreAgentChatLook::BadgeSettledPadding.Right, SettleAlpha), 0.f);
 }
 
 FText STheatreViewportAgentChat::GetPillToggleTooltip() const
@@ -2727,7 +2508,7 @@ bool STheatreViewportAgentChat::RebuildTranscript()
 		}
 
 		MessageScroller->AddSlot()
-		.Padding(FMargin(0.f, 3.f))
+		.Padding(TheatreAgentChatLook::TranscriptRowPadding)
 		[
 			MakeMessageRow(Entry, Index)
 		];
@@ -2874,9 +2655,7 @@ FReply STheatreViewportAgentChat::SubmitClarificationAnswers()
 
 			if (Answer)
 			{
-				if (!AnswerText.IsEmpty()) { AnswerText += TEXT("\n"); }
-				AnswerText += Q.Key + TEXT(": ")
-					+ (Answer->bAgentChoice ? FString(AgentChoiceWireValue) : Answer->Value);
+				TheatreAgentClarification::AppendAnswerLine(AnswerText, Q.Key, *Answer);
 			}
 		}
 	}
@@ -2954,6 +2733,12 @@ void STheatreViewportAgentChat::CancelAgentRequest()
 	{
 		ActiveRequest->CancelRequest();
 		ActiveRequest.Reset();
+	}
+	// Stopping ends the turn (see STheatreAgentChat::HandleStopClicked).
+	if (ActiveTurn.IsValid())
+	{
+		ActiveTurn->End();
+		ActiveTurn.Reset();
 	}
 	bIsAgentBusy = false;
 	bHeartbeatSeen = false;
@@ -3078,17 +2863,9 @@ FText STheatreViewportAgentChat::GetInputHintText() const
 
 void STheatreViewportAgentChat::DispatchPrompt(const FString& Prompt, const TSharedPtr<FJsonObject>& Structured)
 {
-	TSharedRef<IHttpRequest, ESPMode::ThreadSafe> Request = FHttpModule::Get().CreateRequest();
-
-	// Separate settings: a long-but-alive run (host heartbeating) must not hit a total cap, while a silent
-	// host is still cut off by the idle one.
-	const UTheatreAgentSettings* Settings = GetDefault<UTheatreAgentSettings>();
-	Request->SetTimeout(Settings->GetEffectiveTotalTimeOut());	// 0 = no total timer
-	Request->SetActivityTimeout(Settings->GetEffectiveIdleTimeOut());
-	Request->SetURL(Settings->ChatBackendUrl);
-	Request->SetVerb(TEXT("POST"));
-	Request->SetHeader(TEXT("Content-Type"), TEXT("application/json"));
-	Request->SetHeader(TEXT("Accept"), TEXT("application/x-ndjson"));
+	// URL, verb, headers and both timers. Separate timers: a long-but-alive run (host heartbeating) must not hit a
+	// total cap, while a silent host is still cut off by the idle one (CreateChatRequest).
+	TSharedRef<IHttpRequest, ESPMode::ThreadSafe> Request = CreateChatRequest();
 
 	FString ConversationId;
 	if (UTheatreAgentChatHistory* History = GetChatHistory())
@@ -3124,6 +2901,18 @@ void STheatreViewportAgentChat::DispatchPrompt(const FString& Prompt, const TSha
 
 	TSharedPtr<FVPStreamState, ESPMode::ThreadSafe> State = MakeShared<FVPStreamState, ESPMode::ThreadSafe>();
 
+	// Opens the agent turn that blocks GenAnim bakes. Send and clarification submit only dispatch when not busy; an
+	// approval reply (HandleApprovalClicked) does not check, and replaces ActiveRequest without cancelling it. Either
+	// way the previous handle is closed here so the widget only ever owns one, and that request's own completion
+	// still ends its turn (idempotent) - the NEW turn is what holds the lock from now on.
+	if (ActiveTurn.IsValid())
+	{
+		ActiveTurn->End();
+	}
+	const TSharedRef<FTheatreAgentTurn, ESPMode::ThreadSafe> Turn = FTheatreAgentTurn::Begin(ViewportChatTurnSource());
+	ActiveTurn = Turn;
+	State->Turn = Turn;
+
 	TWeakPtr<STheatreViewportAgentChat> WeakSelf = StaticCastSharedRef<STheatreViewportAgentChat>(AsShared());
 	const uint32 Serial = ++RequestSerial;
 	bHeartbeatSeen = false;
@@ -3153,8 +2942,12 @@ void STheatreViewportAgentChat::DispatchPrompt(const FString& Prompt, const TSha
 		});
 
 	Request->OnProcessRequestComplete().BindLambda(
-		[WeakSelf, State, Serial, Cancelled](FHttpRequestPtr, FHttpResponsePtr Response, bool bSuccess)
+		[WeakSelf, State, Serial, Cancelled, Turn](FHttpRequestPtr, FHttpResponsePtr Response, bool bSuccess)
 		{
+			// Every completion - success, HTTP error, connection failure, idle/total timeout, cancel - ends this
+			// request's turn, before any early-out below. Idempotent with the `final`/Stop/destructor ends.
+			Turn->End();
+
 			if (*Cancelled)
 			{
 				return;	// stopped, or the panel closed; nothing may reach history
@@ -3167,44 +2960,39 @@ void STheatreViewportAgentChat::DispatchPrompt(const FString& Prompt, const TSha
 				}
 			}
 			VPDrainAvailable(Response, *State);
-			const FString Tail = State->PartialLine.TrimStartAndEnd();
-			if (!Tail.IsEmpty())
+			FlushNdjsonTail(State->Cursor, [&State](const TSharedPtr<FJsonObject>& Event)
 			{
-				TSharedPtr<FJsonObject> Event;
-				TSharedRef<TJsonReader<>> Reader = TJsonReaderFactory<>::Create(Tail);
-				if (FJsonSerializer::Deserialize(Reader, Event) && Event.IsValid())
-				{
-					VPHandleEvent(Event);
+				VPHandleEvent(Event);
 
-					FString EventType, EventStatus;
-					Event->TryGetStringField(TEXT("type"), EventType);
-					if (EventType == TEXT("final"))
+				FString EventType, EventStatus;
+				Event->TryGetStringField(TEXT("type"), EventType);
+				if (EventType == TEXT("final"))
+				{
+					Event->TryGetStringField(TEXT("status"), EventStatus);
+					if (EventStatus == TEXT("clarification_needed"))
 					{
-						Event->TryGetStringField(TEXT("status"), EventStatus);
-						if (EventStatus == TEXT("clarification_needed"))
+						const TSharedPtr<FJsonObject>* ClarObj;
+						if (Event->TryGetObjectField(TEXT("clarification"), ClarObj))
 						{
-							const TSharedPtr<FJsonObject>* ClarObj;
-							if (Event->TryGetObjectField(TEXT("clarification"), ClarObj))
-							{
-								State->PendingClarification = *ClarObj;
-							}
+							State->PendingClarification = *ClarObj;
 						}
 					}
 				}
-			}
+			});
 
 			if (TSharedPtr<STheatreViewportAgentChat> Live = WeakSelf.Pin())
 			{
 				Live->bIsAgentBusy = false;
 				Live->bHeartbeatSeen = false;
 				Live->ActiveRequest.Reset();
+				Live->ActiveTurn.Reset();
 
 				if (State->PendingClarification.IsValid())
 				{
 					Live->ClarificationAnswers.Empty();
 					Live->CurrentQuestionIndex = 0;
 					Live->bReturnToReview = false;
-					ParseClarification(State->PendingClarification, Live->PendingClarification);
+					TheatreAgentClarification::ParseClarification(State->PendingClarification, Live->PendingClarification);
 				}
 
 				Live->SyncDisplay();

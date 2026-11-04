@@ -74,4 +74,7 @@ private:
 	FOnScrubValueChanged OnValueChanged;
 
 	bool bDragging = false;
+	/** The drag's unrounded value: a mouse move is often worth less than one rounding step, so stepping from the
+	 *  rounded Value each move would round straight back and a slow drag would never move. */
+	float DragValue = 0.f;
 };

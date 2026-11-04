@@ -51,6 +51,11 @@ public:
 	 *  toggle values. Called from SCameraConsoleViewfinder::SetCamera. */
 	void SetState(TSharedRef<FCameraConsoleState> InState);
 
+	/** Keeps the toggles showing State every frame: State also changes after SetState -- the camera's stored console
+	 *  settings are read in a moment later by the persistence tick, and the phone HUD has the same toggles -- and a
+	 *  toggle left showing ON over an OFF value makes the first click do nothing visible. */
+	virtual void Tick(const FGeometry& AllottedGeometry, const double InCurrentTime, const float InDeltaTime) override;
+
 	/** Live on-screen width of the left (Format & overlays) / right (Lens, motion & shot) pill --
 	 *  read via CachedGeometry, since both pills' widths change with collapse state and content
 	 *  (chip text length). Lets SCameraConsoleViewfinder size the floating sheet host / lens scrub
@@ -67,6 +72,7 @@ public:
 	float GetRightPillHeight() const { return RightPillWidget.IsValid() ? RightPillWidget->GetCachedGeometry().GetLocalSize().Y : 0.f; }
 
 private:
+	void SyncTogglesFromState();
 	TSharedRef<SWidget> MakeLeftPill();
 	TSharedRef<SWidget> MakeRightPill();
 	FText GetBodySensorChipText() const;
