@@ -1,0 +1,43 @@
+[2026.11.03-16.22.59:793][579]LogPython: [e2e] PASS  P3 hero_1 is in the cast (a spot on the terrain)
+[2026.11.03-16.23.00:144][579]LogPython: [e2e] PASS  P3 leader take bakeable  | None
+[2026.11.03-16.23.00:202][579]LogPython: [e2e] PASS  P3 p3_follow_1 follows p3_lead_1  | [{"name": "f002", "leader": "/world/sc_05/prp/p3_lead_1", "leader_name": "p3_lead_1", "mode": "spacing", "spacing_cm": 1200.0, "delay_seconds": null, "lateral_cm": 0.0, "problems": []}]
+[2026.11.03-16.23.00:251][579]LogPython: [e2e] PASS  P3 p3_follow_2 follows p3_follow_1  | [{"name": "f002", "leader": "/world/sc_05/prp/p3_follow_1", "leader_name": "p3_follow_1", "mode": "spacing", "spacing_cm": 1200.0, "delay_seconds": null, "lateral_cm": 0.0, "problems": []}]
+[2026.11.03-16.23.00:251][579]LogPython: [e2e] console: Theatre.Route.Take.Refresh
+[2026.11.03-16.23.00:410][579]LogPython: [e2e] P3 SETUP DONE {"lead_take": "/world/sc_05/takes/p3_lead_1_2959d7ff/rt_fcce9022", "f1_take": "/world/sc_05/takes/p3_follow_1_9a54e854/rt_d28165b1", "f2_take": "/world/sc_05/takes/p3_follow_2_f2ef2ef7/rt_bc5d1935", "travel": 12.75} travel 12.75 s (3 actors selected)
+[2026.11.03-16.23.34:352][380]LogTheatreGenAnimBake: === Route.Batch END RECORD | /world/sc_05/takes/p3_lead_1_2959d7ff/rt_fcce9022: written (prop take /world/sc_05/takes/p3_lead_1_2959d7ff/rt_fcce9022 recorded (complete) -> C:/projects/cor/publish/sequences/sc_05/sh001/takes/p3_lead_1/route/route_v001/sc_05_sh001_p3_lead_1_route_v001.usda) | /world/sc_05/takes/p3_follow_1_9a54e854/rt_d28165b1: written (prop take /world/sc_05/takes/p3_follow_1_9a54e854/rt_d28165b1 recorded (complete) -> C:/proje
+[2026.11.03-16.23.44:681][984]LogPython: [e2e] PASS  P3 lead_take FRESH after Record  | FRESH 
+[2026.11.03-16.23.44:749][984]LogPython: [e2e] PASS  P3 f1_take FRESH after Record  | FRESH 
+[2026.11.03-16.23.44:822][984]LogPython: [e2e] PASS  P3 f2_take FRESH after Record  | FRESH 
+[2026.11.03-16.23.44:822][984]LogPython: [e2e] PASS  P3 f1_take depends on p3_lead_1 (follows)
+[2026.11.03-16.23.44:822][984]LogPython: [e2e] PASS  P3 f1_take fingerprint carries ;convoy= and ;ground=  | code=route-kinematic/1 2026-10-23;ground=route-ground/1 2026-11-03;face=route-face/1 2026-11-03;convoy=route-convoy/1 2026-11-03
+[2026.11.03-16.23.44:822][984]LogPython: [e2e] PASS  P3 f2_take depends on p3_follow_1 (follows)
+[2026.11.03-16.23.44:822][984]LogPython: [e2e] PASS  P3 f2_take fingerprint carries ;convoy= and ;ground=  | code=route-kinematic/1 2026-10-23;ground=route-ground/1 2026-11-03;face=route-face/1 2026-11-03;convoy=route-convoy/1 2026-11-03
+[2026.11.03-16.23.44:822][984]LogPython: [e2e] console: FLUSHLOG
+[2026.11.03-16.23.44:838][984]LogPython: [e2e] PASS  P3 leader, follower 1, follower 2 Written by the bar in that order  | {"lead_take": [6256], "f1_take": [6289], "f2_take": [6324]}
+[2026.11.03-16.23.45:141][984]LogPython: [e2e] P3 frame 1145 p3_follow_1 is 1199.987 cm behind p3_lead_1 along its path (0.187 cm off the path)
+[2026.11.03-16.23.45:142][984]LogPython: [e2e] P3 frame 1145 p3_follow_1 origin z 3028.822, mean corner terrain 3028.822 (dz -0.000 cm)
+[2026.11.03-16.23.45:142][984]LogPython: [e2e] P3 frame 1145 p3_follow_2 is 1199.992 cm behind p3_follow_1 along its path (0.078 cm off the path)
+[2026.11.03-16.23.45:142][984]LogPython: [e2e] P3 frame 1145 p3_follow_2 origin z 3197.009, mean corner terrain 3197.009 (dz 0.000 cm)
+[2026.11.03-16.23.45:143][984]LogPython: [e2e] P3 frame 1217 p3_follow_1 is 1199.996 cm behind p3_lead_1 along its path (0.069 cm off the path)
+[2026.11.03-16.23.45:143][984]LogPython: [e2e] P3 frame 1217 p3_follow_1 origin z 1853.248, mean corner terrain 1853.248 (dz -0.000 cm)
+[2026.11.03-16.23.45:143][984]LogPython: [e2e] P3 frame 1217 p3_follow_2 is 1199.998 cm behind p3_follow_1 along its path (0.231 cm off the path)
+[2026.11.03-16.23.45:143][984]LogPython: [e2e] P3 frame 1217 p3_follow_2 origin z 2176.889, mean corner terrain 2176.889 (dz -0.000 cm)
+[2026.11.03-16.23.45:143][984]LogPython: [e2e] P3 frame 1289 p3_follow_1 is 1199.997 cm behind p3_lead_1 along its path (0.010 cm off the path)
+[2026.11.03-16.23.45:143][984]LogPython: [e2e] P3 frame 1289 p3_follow_1 origin z 1237.787, mean corner terrain 1237.787 (dz -0.000 cm)
+[2026.11.03-16.23.45:144][984]LogPython: [e2e] P3 frame 1289 p3_follow_2 is 1199.998 cm behind p3_follow_1 along its path (0.016 cm off the path)
+[2026.11.03-16.23.45:144][984]LogPython: [e2e] P3 frame 1289 p3_follow_2 origin z 1433.516, mean corner terrain 1433.516 (dz -0.000 cm)
+[2026.11.03-16.23.45:144][984]LogPython: [e2e] PASS  P3 followers 1200 cm behind along the path at (1145, 1217, 1289)  | worst 0.013 cm
+[2026.11.03-16.23.45:144][984]LogPython: [e2e] PASS  P3 followers on the terrain at (1145, 1217, 1289)  | worst 0.000 cm
+[2026.11.03-16.23.45:145][984]LogPython: [e2e] PASS  P3 box components found
+[2026.11.03-16.23.45:400][  0]LogPython: [e2e] P3 frame 1145 p3_lead_1 rendered <Struct 'Vector' (0x00000246AA73FDF0) {x: -19362.802142, y: 12476.774631, z: 2922.860373}> composed (-19362.802142489752, 12476.774630698756, 2922.8603729935535) (0.000 cm)
+[2026.11.03-16.23.45:401][  0]LogPython: [e2e] P3 frame 1145 p3_follow_1 rendered <Struct 'Vector' (0x00000246AA73F350) {x: -20448.131234, y: 11976.931472, z: 3028.821663}> composed (-20448.131233783814, 11976.931471583748, 3028.821662961701) (0.000 cm)
+[2026.11.03-16.23.45:401][  0]LogPython: [e2e] P3 frame 1145 p3_follow_2 rendered <Struct 'Vector' (0x00000246AA73FDF0) {x: -21488.344677, y: 11403.387891, z: 3197.009120}> composed (-21488.344676594385, 11403.387891476506, 3197.009120109709) (0.000 cm)
+[2026.11.03-16.23.45:667][ 16]LogPython: [e2e] P3 frame 1217 p3_lead_1 rendered <Struct 'Vector' (0x00000244F9793490) {x: -11520.621800, y: 13286.329029, z: 1605.728157}> composed (-11520.62179950117, 13286.329028722574, 1605.7281568076946) (0.000 cm)
+[2026.11.03-16.23.45:667][ 16]LogPython: [e2e] P3 frame 1217 p3_follow_1 rendered <Struct 'Vector' (0x00000244F9791730) {x: -12692.930542, y: 13332.263015, z: 1853.247517}> composed (-12692.930541616732, 13332.263014874343, 1853.247516686606) (0.000 cm)
+[2026.11.03-16.23.45:667][ 16]LogPython: [e2e] P3 frame 1217 p3_follow_2 rendered <Struct 'Vector' (0x00000244F9793490) {x: -13846.930334, y: 13356.605513, z: 2176.889450}> composed (-13846.930334382745, 13356.605513231083, 2176.889449805969) (0.000 cm)
+[2026.11.03-16.23.45:933][ 32]LogPython: [e2e] P3 frame 1289 p3_lead_1 rendered <Struct 'Vector' (0x00000244BE3DEBD0) {x: -8073.277771, y: 13215.964210, z: 1076.850706}> composed (-8073.277771011848, 13215.964210257303, 1076.850705585378) (0.000 cm)
+[2026.11.03-16.23.45:933][ 32]LogPython: [e2e] P3 frame 1289 p3_follow_1 rendered <Struct 'Vector' (0x00000244BE3DF030) {x: -9262.294481, y: 13209.766650, z: 1237.786686}> composed (-9262.294481479188, 13209.766650022126, 1237.7866860398212) (0.000 cm)
+[2026.11.03-16.23.45:933][ 32]LogPython: [e2e] P3 frame 1289 p3_follow_2 rendered <Struct 'Vector' (0x00000244BE3DEBD0) {x: -10445.721380, y: 13242.091244, z: 1433.515725}> composed (-10445.721379570754, 13242.091244491838, 1433.5157252918893) (0.000 cm)
+[2026.11.03-16.23.45:933][ 32]LogPython: [e2e] PASS  P3 rendered boxes == composed USD at (1145, 1217, 1289)  | worst 0.000 cm
+[2026.11.03-16.23.45:933][ 32]LogPython: [e2e] P3 VERIFY DONE
+[2026.11.03-16.23.48:116][163]LogPython: [agent-driver] 21:53:48 AGENT DRIVER DONE ok

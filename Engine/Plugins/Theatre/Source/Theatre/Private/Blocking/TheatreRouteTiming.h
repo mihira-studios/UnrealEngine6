@@ -111,6 +111,8 @@ namespace TheatreRouteTiming
 		FString Target;
 		/** Victim only: the prim paths of the attackers tied to it (get_route_take's pair.followed_by[].prim_path; empty elsewhere). */
 		TArray<FString> PairFollowerPrims;
+		/** Doc 103: the beat's onArrival (a `turn` that is the first beat of a mark after START turns while the character arrives). */
+		bool bOnArrival = false;
 	};
 
 	struct FMarkInput
@@ -131,6 +133,10 @@ namespace TheatreRouteTiming
 		 *  as one Hold step at the end of the queue (BuildPlaySteps). 0 = none: every caller but the paired-attacker re-plan, and the plan
 		 *  is then exactly what it always was. Never parsed from JSON. */
 		double DepartureHoldSeconds = 0.0;
+		/** Doc 103 (turn on arrival): the solved travel time of the leg INTO this mark, seconds. Set by PlanAndSolve from the solve
+		 *  (FSolvedPath::LegSeconds); unset = unknown, and an onArrival turn is then planned as a standing turn (pass 1). Read only by an
+		 *  onArrival beat: every other plan is exactly what it was. */
+		TOptional<double> ArrivalLegSeconds;
 	};
 
 	/** An elastic idle that is not untilShotEnd: the only beat a synced arrival's slack lands in (doc 94 section 5.2 step 4a). */
@@ -236,6 +242,13 @@ namespace TheatreRouteTiming
 		/** Doc 95 "As built (beats after a get-up)": this beat plays after the victim's get-up (FMarkPlan::AfterGetUpFrom). Its offset is
 		 *  unset (the get-up's end is a bake fact) and it adds nothing to the solver (SolverSeconds 0). */
 		bool bAfterGetUp = false;
+
+		/** Doc 103 (turn on arrival): the beat asked to turn while arriving. When it applies, ArrivalLeadSeconds of the turn (and
+		 *  ArrivalLeadTurnDeg of its TurnDeg) happen BEFORE the arrival; DurationSeconds / SolverSeconds keep only the rest, and
+		 *  BuildPlaySteps plays TurnDeg - ArrivalLeadTurnDeg standing onto the same FacingYawAfterDeg. Both 0 = a standing turn. */
+		bool bOnArrival = false;
+		double ArrivalLeadSeconds = 0.0;
+		double ArrivalLeadTurnDeg = 0.0;
 	};
 
 	struct FMarkPlan
@@ -300,6 +313,9 @@ namespace TheatreRouteTiming
 	{
 		TArray<FVector> Points;
 		TArray<int32> MarkPointIndex;
+		/** Doc 103: per mark, the solved travel seconds of the leg INTO it ([0] unused). Optional: empty = unknown (a turn on arrival
+		 *  then stays a standing turn). Filled by TheatreRouteTraversal::SolveRouteTake's solve. */
+		TArray<double> LegSeconds;
 	};
 
 	/** Runs ONE solve fed with Plan.Marks[i].SolverHoldSeconds / NetTurnDeg and returns its path. False = the solve failed (the

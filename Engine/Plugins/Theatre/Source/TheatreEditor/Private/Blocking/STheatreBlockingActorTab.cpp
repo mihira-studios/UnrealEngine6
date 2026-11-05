@@ -5,6 +5,7 @@
 #include "Blocking/TheatreBlockingMode.h"
 #include "Blocking/TheatreGenAnimEdit.h"
 #include "Blocking/TheatreRouteClearanceService.h"
+#include "Blocking/TheatreRoutePropTray.h"
 #include "Blocking/TheatreRouteTakeReader.h"
 #include "TheatreBlockingCastLayout.h"
 #include "TimelineObjects/TheatreRouteTake.h"
@@ -162,6 +163,43 @@ namespace
 		}
 		Out = FCString::Atod(*T);
 		return true;
+	}
+
+	/** Who V's take follows (doc 101: a prop's leader; doc 102: a camera's vehicle), its display name; empty = it does not follow. */
+	FString TabFollowedName(const FTheatreRouteTakeView& V)
+	{
+		if (!V.bValid)
+		{
+			return FString();
+		}
+		if (V.Body == TEXT("prop") && V.Follows.Num() > 0)
+		{
+			const FTheatreRoutePropFollowView& F = V.Follows[0];
+			return F.LeaderName.IsEmpty() ? FTheatreBlockingMode::GetPrimDisplayName(F.Leader) : F.LeaderName;
+		}
+		if (V.Body == TEXT("camera") && V.CameraFollow.bSet)
+		{
+			return V.CameraFollow.Vehicle.IsEmpty() ? FString(TEXT("its vehicle")) : FTheatreBlockingMode::GetPrimDisplayName(V.CameraFollow.Vehicle);
+		}
+		return FString();
+	}
+
+	/** The cast's props a take can follow (doc 101 leader / doc 102 vehicle): not OwnPrim, no characters, no cameras. Python refuses
+	 *  anything that is not a prop. */
+	TArray<FString> TabFollowCandidates(const FString& OwnPrim)
+	{
+		TArray<FString> Out;
+		if (const FTheatreBlockingMode* Mode = FTheatreBlockingMode::Get())
+		{
+			for (const FString& Prim : Mode->GetCast())
+			{
+				if (Prim != OwnPrim && !Prim.Contains(TEXT("/chr/")) && !Prim.Contains(TEXT("/cameras/")))
+				{
+					Out.Add(Prim);
+				}
+			}
+		}
+		return Out;
 	}
 
 	/** "x y", "x,y" or "x,y,0": a HORIZONTAL UE direction (z is dropped to 0; Python normalises and never projects). */
@@ -588,6 +626,20 @@ void STheatreBlockingActorTab::Rebuild()
 	}
 	else
 	{
+		// Doc 100 G5 / doc 99 H6: a prop take's own row (Follow ground, Held by) above its marks; a character's "Holds:" line.
+		if (V.Body == TEXT("prop"))
+		{
+			Body->AddSlot().AutoHeight().Padding(FMargin(0.f, 6.f, 0.f, 0.f))[ MakePropTakeRow(V) ];
+		}
+		else if (V.Body == TEXT("character"))
+		{
+			Body->AddSlot().AutoHeight().Padding(FMargin(0.f, 4.f, 0.f, 0.f))[ MakeHoldsLine().ToSharedRef() ];
+		}
+		else if (V.Body == TEXT("camera"))
+		{
+			// Doc 102: the camera take's own row (Follows a vehicle, Capture offset, lag, pitch / roll).
+			Body->AddSlot().AutoHeight().Padding(FMargin(0.f, 6.f, 0.f, 0.f))[ MakeCameraTakeRow(V) ];
+		}
 		Body->AddSlot().FillHeight(1.f).Padding(FMargin(0.f, 6.f, 0.f, 0.f))[ MakeMarksRow(V) ];
 	}
 
@@ -869,10 +921,15 @@ TSharedRef<SWidget> STheatreBlockingActorTab::MakeToolbar(const FTheatreRouteTak
 		// with the service's state on every rebuild, and the service marks the view dirty whenever placement arms or disarms, so the
 		// toggle follows an Esc / a pick / a take change without a per-frame sync.
 		const bool bPlacing = Service && Service->IsMarkPlacementArmed();
+		// Doc 101 / 102: a follower's take has only its START mark (its path is the leader's / the vehicle's).
+		const FString FollowBlocks = TheatreRoutePropTray::FollowBlocksMarksReason(V.Body, TabFollowedName(V));
 		Bar->AddSlot().AutoWidth().VAlign(VAlign_Center)
 		[
 			SNew(SBox)
-			.ToolTipText(LOCTEXT("AddMarksTip", "Add marks: while on, each click in the viewport adds the next mark where you click (on the ground, or on top of an obstacle). Each mark is one Ctrl+Z. Esc or this button again stops."))
+			.IsEnabled(FollowBlocks.IsEmpty())
+			.ToolTipText(FollowBlocks.IsEmpty()
+				? LOCTEXT("AddMarksTip", "Add marks: while on, each click in the viewport adds the next mark where you click (on the ground, or on top of an obstacle). Each mark is one Ctrl+Z. Esc or this button again stops.")
+				: FText::FromString(FollowBlocks))
 			[
 				SNew(STheatreIconToggleButton)
 				.Width(0.f)
@@ -1190,6 +1247,46 @@ TSharedRef<SWidget> STheatreBlockingActorTab::MakeMarkCard(const FTheatreRouteTa
 		[
 			MakeMenuPill(FText::Format(LOCTEXT("EndLabel", "End: {0}"), Mark.EndBehavior == TEXT("walkOn") ? LOCTEXT("EndWalkOnShort", "walk on") : LOCTEXT("EndStopShort", "stop")),
 				LOCTEXT("EndTip", "What happens at the last mark"), MoveTemp(EndItems), true, false)
+		];
+	}
+	if (bIsStart && (V.Body.IsEmpty() || V.Body == TEXT("character")))
+	{
+		// Doc 103: PRE-SHOT START - "Leaves: at frame 1 | 0.25 / 0.5 / 0.75 / 1.0 s before". One set_route_mark (clear for "at frame 1"),
+		// one Ctrl+Z. MAIN-AGENT default: a menu of quarter seconds; other values through animlib.set_route_mark(start_seconds=).
+		TArray<FMenuItem> LeaveItems;
+		const double Current = Mark.StartSeconds.Get(0.0);
+		for (const double Before : { 0.0, 0.25, 0.5, 0.75, 1.0 })
+		{
+			FMenuItem Item;
+			Item.Label = Before == 0.0 ? LOCTEXT("LeavesAtStart", "At the shot's first frame (default)")
+				: FText::Format(LOCTEXT("LeavesBefore", "{0} s before the shot"), FText::FromString(FormatNumber(Before)));
+			Item.Tooltip = LOCTEXT("LeavesItemTip", "Leave START this long before the shot so the character is already in stride at the first frame");
+			Item.bChecked = FMath::IsNearlyEqual(-Current, Before, 1e-6);
+			Item.Action = [this, MarkName, Before]()
+			{
+				const TSharedRef<FJsonObject> Kw = NewKw(MarkName);
+				if (Before == 0.0)
+				{
+					TArray<TSharedPtr<FJsonValue>> Clear;
+					Clear.Add(MakeShared<FJsonValueString>(TEXT("start_seconds")));
+					Kw->SetArrayField(TEXT("clear"), Clear);
+				}
+				else
+				{
+					Kw->SetNumberField(TEXT("start_seconds"), -Before);
+				}
+				Submit(TEXT("animlib.set_route_mark"), Kw, Before == 0.0
+					? FText::Format(LOCTEXT("LeavesClearLabel", "{0} leaves at the shot's first frame"), FText::FromString(MarkName))
+					: FText::Format(LOCTEXT("LeavesSetLabel", "{0} leaves {1} s before the shot"), FText::FromString(MarkName), FText::FromString(FormatNumber(Before))));
+			};
+			LeaveItems.Add(MoveTemp(Item));
+		}
+		Buttons->AddSlot().VAlign(VAlign_Center)
+		[
+			MakeMenuPill(Current < 0.0 ? FText::Format(LOCTEXT("LeavesPill", "Leaves: {0} s before"), FText::FromString(FormatNumber(-Current)))
+				: LOCTEXT("LeavesPillDefault", "Leaves: at frame 1"),
+				LOCTEXT("LeavesTip", "Pre-shot start: when the character leaves START. Before the shot = already walking at the first frame (no start-up in the shot)."),
+				MoveTemp(LeaveItems), true, false)
 		];
 	}
 	// Doc 94 S5: "Arrive with" (every non-START mark) + its short status + the leader-side note, in the same compact row.
@@ -2435,6 +2532,16 @@ TSharedRef<SWidget> STheatreBlockingActorTab::MakeBeatKeyValue(const FTheatreRou
 		[
 			MakeTextField(Value, Hint, Mode == 2 ? 150.f : 80.f, [this, MarkName, BeatCopy, Mode](const FString& T) { CommitTurn(MarkName, BeatCopy, Mode, T); })
 		];
+		// Doc 103: "on arrival" - offered on the first beat of a mark after START (or wherever it is already set, so it can be cleared).
+		if ((Mark.Index > 0 && Mark.Beats.Num() > 0 && Mark.Beats[0].Name == BeatName) || Beat.bOnArrival)
+		{
+			Fields->AddSlot()
+			[
+				MakePill(LOCTEXT("BeatOnArrival", "on arrival"),
+					LOCTEXT("BeatOnArrivalTip", "Turn on arrival: start turning toward this facing while still walking in (over the last part of the walk, up to the whole turn), instead of stopping and then turning in place. Only the first beat of a mark after START."),
+					[this, MarkName, BeatName, bOn = Beat.bOnArrival]() { ToggleBeatFlag(MarkName, BeatName, TEXT("on_arrival"), !bOn); }, true, Beat.bOnArrival)
+			];
+		}
 		// Doc 95 "As built (beats after a get-up)": a turn after a victim's get-up may face only the attacker tied to that takedown (PAIR_AFTER_TARGET
 		// otherwise) - offered as one pill per tied attacker; one set_route_beat (target = its prim), one Ctrl+Z.
 		const FTheatreRouteBeatView* Takedown = nullptr;
@@ -4792,6 +4899,796 @@ void STheatreBlockingActorTab::SubmitPlace(const FString& MarkName, const FStrin
 		S->SubmitSteps({ Remove, Add }, LOCTEXT("PlaceLabel", "Place attacker for the takedown"));
 	}
 	RequestPairReload();
+}
+
+// =========================================================================================================
+// The prop take's own row (doc 100 G5 Follow ground; doc 99 H6 Held by / Capture grip / Copy grip from / Discard nudge)
+// =========================================================================================================
+
+namespace
+{
+	/** The prop take chosen for each cast prop that is held (the shot projection's held_by), as copy sources. */
+	TArray<TheatreRoutePropTray::FCopySource> TabHeldPropSources(const FString& OwnPrim)
+	{
+		TArray<TheatreRoutePropTray::FCopySource> Out;
+		const FTheatreBlockingMode* Mode = FTheatreBlockingMode::Get();
+		const UTheatreRouteEditService* S = UTheatreRouteEditService::Get();
+		UTheatreShots* Shot = TabCurrentShot();
+		if (!Mode || !S || !Shot)
+		{
+			return Out;
+		}
+		for (const FString& Prim : Mode->GetCast())
+		{
+			if (Prim == OwnPrim || Prim.Contains(TEXT("/chr/")))
+			{
+				continue;
+			}
+			const FString Chosen = S->GetChosenTakeForPrim(Shot, Prim);
+			for (const UTheatreRouteTake* T : Shot->GetRouteTakesForPrim(Prim))
+			{
+				if (T && T->GetTakePath() == Chosen && T->GetBody() == ETheatreRouteBody::Prop && T->GetHeldBy().Num() > 0)
+				{
+					TheatreRoutePropTray::FCopySource Source;
+					Source.TakePath = T->GetTakePath();
+					Source.PropName = FTheatreBlockingMode::GetPrimDisplayName(Prim);
+					Source.HolderName = FTheatreBlockingMode::GetPrimDisplayName(T->GetHeldBy()[0].Holder);
+					Source.Joint = T->GetHeldBy()[0].Joint;
+					Out.Add(MoveTemp(Source));
+				}
+			}
+		}
+		return Out;
+	}
+
+	/** "Holds: rifle_1 (right hand)" for Holder: the CHOSEN take of every prop whose hold names it. Read per paint (the projection
+	 *  only; no Python). */
+	FString TabHoldsLine(const FString& Holder)
+	{
+		const UTheatreRouteEditService* S = UTheatreRouteEditService::Get();
+		UTheatreShots* Shot = TabCurrentShot();
+		if (!S || !Shot || Holder.IsEmpty())
+		{
+			return FString();
+		}
+		TArray<TPair<FString, FString>> Held;
+		TSet<FString> SeenPrims;
+		for (const TPair<FGuid, TObjectPtr<UTheatreRouteTake>>& Pair : Shot->RouteTakes)
+		{
+			const UTheatreRouteTake* T = Pair.Value;
+			if (!T || T->GetBody() != ETheatreRouteBody::Prop)
+			{
+				continue;
+			}
+			const FString Prop = T->GetRoutePrimPath();
+			if (SeenPrims.Contains(Prop) || T->GetTakePath() != S->GetChosenTakeForPrim(Shot, Prop))
+			{
+				continue; // only the take the prop's tab and Play use - an unused alternative does not hold anything
+			}
+			for (const FTheatreRouteTakeHeldBy& H : T->GetHeldBy())
+			{
+				if (H.Holder == Holder)
+				{
+					SeenPrims.Add(Prop);
+					Held.Emplace(FTheatreBlockingMode::GetPrimDisplayName(Prop), H.Joint);
+					break;
+				}
+			}
+		}
+		Held.Sort([](const TPair<FString, FString>& A, const TPair<FString, FString>& B) { return A.Key < B.Key; });
+		return TheatreRoutePropTray::HoldsLine(Held);
+	}
+}
+
+TSharedPtr<SWidget> STheatreBlockingActorTab::MakeHoldsLine()
+{
+	const FString Holder = PrimPath;
+	return SNew(STextBlock)
+		.Visibility_Lambda([Holder]() { return TabHoldsLine(Holder).IsEmpty() ? EVisibility::Collapsed : EVisibility::Visible; })
+		.Text_Lambda([Holder]() { return FText::FromString(TabHoldsLine(Holder)); })
+		.ToolTipText(LOCTEXT("HoldsTip", "Props this character carries. The hold lives on each prop's own tab (Held by), and the prop follows this character's recording: record the character first, then the prop."))
+		.AutoWrapText(true)
+		.Font(TabFont(TEXT("Theatre.Font.Small")))
+		.ColorAndOpacity(TabColour(TEXT("Theatre.Colours.TextSecondary")));
+}
+
+TSharedRef<SWidget> STheatreBlockingActorTab::MakePropTakeRow(const FTheatreRouteTakeView& V)
+{
+	const FTheatreRouteHoldView* Hold = V.Holds.Num() > 0 ? &V.Holds[0] : nullptr;
+	// Doc 101: a convoy follower is driven by its leader, so it is never also held (and a held prop never follows): one driver.
+	const FTheatreRoutePropFollowView* Follow = V.Follows.Num() > 0 ? &V.Follows[0] : nullptr;
+	TSharedRef<SWrapBox> Row = SNew(SWrapBox).UseAllottedSize(true).InnerSlotPadding(FVector2D(8.f, 4.f));
+	TSharedRef<SVerticalBox> FollowProblems = SNew(SVerticalBox);
+
+	// ---- Follow ground (doc 100 G5): not on a held prop - the hand moves it, and a held take has only its START mark ----
+	if (!Hold)
+	{
+		TArray<FString> Modes;
+		for (const FTheatreRouteMarkView& M : V.Marks)
+		{
+			Modes.Add(M.HeightMode);
+		}
+		const TheatreRoutePropTray::EFollowGround State = TheatreRoutePropTray::FollowGroundState(Modes);
+		const bool bOn = State == TheatreRoutePropTray::EFollowGround::On;
+		const FText Tip = State == TheatreRoutePropTray::EFollowGround::Mixed
+			? LOCTEXT("FollowGroundMixedTip", "Some marks follow the ground and some do not, so the take will not record. Click to make every mark follow the ground (one Ctrl+Z).")
+			: bOn
+				? LOCTEXT("FollowGroundOnTip", "The prop rests on the environment's ground at every frame - height, pitch and roll from the terrain under it; the marks' own heights are ignored. Click to turn it off for every mark (one Ctrl+Z).")
+				: LOCTEXT("FollowGroundOffTip", "Off: the prop moves straight between its marks at their own heights. Click to make it rest on the environment's ground (height, pitch and roll from the terrain) - every mark, one Ctrl+Z. New marks follow it too.");
+		Row->AddSlot()
+		[
+			MakePill(FText::FromString(TheatreRoutePropTray::FollowGroundLabel(State)), Tip,
+				[this, bOn]() { SetFollowGround(!bOn); }, V.Marks.Num() > 0, bOn, true)
+		];
+		// ---- Bank into turns (2026-11-04, opt-in): beside Follow ground; not on a held prop either ----
+		AddPropBankSlots(V, Row);
+	}
+
+	// ---- Held by (doc 99 H6): a cast character, or Not held ----
+	TArray<FMenuItem> HolderItems;
+	{
+		FMenuItem None;
+		None.Label = LOCTEXT("NotHeld", "Not held");
+		None.Tooltip = LOCTEXT("NotHeldTip", "The prop moves by its own marks. Removing a hold removes its grip too (Ctrl+Z brings both back).");
+		None.bChecked = Hold == nullptr;
+		None.Action = [this]() { RemoveHold(); };
+		HolderItems.Add(MoveTemp(None));
+	}
+	if (const FTheatreBlockingMode* Mode = FTheatreBlockingMode::Get())
+	{
+		for (const FString& Prim : Mode->GetCast())
+		{
+			if (Prim == PrimPath || !Prim.Contains(TEXT("/chr/")))
+			{
+				continue;
+			}
+			const FString Name = FTheatreBlockingMode::GetPrimDisplayName(Prim);
+			FMenuItem Item;
+			Item.Label = FText::FromString(Name);
+			Item.Tooltip = FText::Format(LOCTEXT("HolderItemTip", "{0} carries the prop for the whole shot (keeps the joint and grip already set). Record {0} first, then the prop."), FText::FromString(Name));
+			Item.bChecked = Hold && Hold->Holder == Prim;
+			Item.Action = [this, Prim, Name]()
+			{
+				SetHolder(Prim, FString(), FText::Format(LOCTEXT("SetHolderLabel", "{0} holds {1}"), FText::FromString(Name),
+					FText::FromString(FTheatreBlockingMode::GetPrimDisplayName(PrimPath))));
+			};
+			HolderItems.Add(MoveTemp(Item));
+		}
+	}
+	const FString HolderName = Hold ? (Hold->HolderName.IsEmpty() ? FTheatreBlockingMode::GetPrimDisplayName(Hold->Holder) : Hold->HolderName) : FString();
+	Row->AddSlot()
+	[
+		MakeMenuPill(FText::FromString(TheatreRoutePropTray::HeldByLabel(HolderName, Hold ? Hold->Joint : FString())),
+			Follow
+				? FText::FromString(TheatreRoutePropTray::FollowerCannotBeHeldReason(Follow->LeaderName.IsEmpty() ? FTheatreBlockingMode::GetPrimDisplayName(Follow->Leader) : Follow->LeaderName))
+				: LOCTEXT("HeldByTip", "Who carries this prop: a character in the cast holds it at a joint for the whole shot (the prop follows that character's recording)."),
+			MoveTemp(HolderItems), Follow == nullptr, true, false)
+	];
+
+	// ---- Follows (doc 101): a cast prop leads this one, a convoy ----
+	AddPropFollowSlots(V, Row, FollowProblems);
+
+	if (Hold)
+	{
+		const FString Holder = Hold->Holder;
+		// ---- the joint ----
+		TArray<FMenuItem> JointItems;
+		for (const TCHAR* Joint : { TEXT("hand_r"), TEXT("hand_l"), TEXT("spine_05") }) // _route_holds.JOINT_PRESETS
+		{
+			FMenuItem Item;
+			const FString Words = TheatreRoutePropTray::JointWords(Joint);
+			Item.Label = FText::FromString(Words.Left(1).ToUpper() + Words.Mid(1));
+			Item.bChecked = Hold->Joint == Joint;
+			Item.Action = [this, Holder, JointName = FString(Joint), Words]()
+			{
+				bHoldJointFieldOpen = false;
+				SetHolder(Holder, JointName, FText::Format(LOCTEXT("SetJointLabel", "Hold {0} in the {1}"),
+					FText::FromString(FTheatreBlockingMode::GetPrimDisplayName(PrimPath)), FText::FromString(Words)));
+			};
+			JointItems.Add(MoveTemp(Item));
+		}
+		{
+			FMenuItem Other;
+			Other.Label = LOCTEXT("OtherJoint", "Other joint...");
+			Other.Tooltip = LOCTEXT("OtherJointTip", "Type a joint name the character's skeleton has exactly once (not an ik_ joint).");
+			Other.bChecked = Hold->Joint != TEXT("hand_r") && Hold->Joint != TEXT("hand_l") && Hold->Joint != TEXT("spine_05");
+			Other.Action = [this]() { bHoldJointFieldOpen = true; RequestRebuild(); };
+			JointItems.Add(MoveTemp(Other));
+		}
+		Row->AddSlot()
+		[
+			MakeMenuPill(FText::Format(LOCTEXT("JointPill", "at: {0}"), FText::FromString(TheatreRoutePropTray::JointWords(Hold->Joint))),
+				LOCTEXT("JointPillTip", "Where on the character the prop is held"), MoveTemp(JointItems))
+		];
+		if (bHoldJointFieldOpen)
+		{
+			Row->AddSlot()
+			[
+				MakeLabeled(LOCTEXT("OtherJointLabel", "joint"),
+					MakeTextField(FString(), LOCTEXT("OtherJointHint", "e.g. weapon_r"), 110.f, [this, Holder](const FString& Text)
+					{
+						bHoldJointFieldOpen = false;
+						SetHolder(Holder, Text, FText::Format(LOCTEXT("SetOtherJointLabel", "Hold {0} at {1}"),
+							FText::FromString(FTheatreBlockingMode::GetPrimDisplayName(PrimPath)), FText::FromString(Text)));
+					}))
+			];
+		}
+		// ---- the grip, then its actions ----
+		Row->AddSlot()
+		[
+			SNew(SBox)
+			.VAlign(VAlign_Center)
+			[
+				SNew(STextBlock)
+				.Text(FText::FromString(TheatreRoutePropTray::GripLine(Hold->GripLocation, Hold->GripForward, Hold->GripUp, Hold->bGripIsIdentity)))
+				.ToolTipText(LOCTEXT("GripTip", "Where the prop sits from the joint, in the joint's own axes (forward, right, up). Set it by dragging the prop into place in the viewport, then Capture grip."))
+				.Font(TabFont(TEXT("Theatre.Font.Small")))
+				.ColorAndOpacity(TabColour(TEXT("Theatre.Colours.TextSecondary")))
+			]
+		];
+		Row->AddSlot()
+		[
+			MakePill(LOCTEXT("CaptureGrip", "Capture grip"),
+				LOCTEXT("CaptureGripTip", "Keep the prop where it is now, at this frame, relative to the hand: drag / rotate it into place in the viewport first. The drag is used up (the prop then needs recording again). Ctrl+Z restores the old grip but not the drag."),
+				[this]() { CaptureGrip(); }, true, false, true)
+		];
+		const TArray<TheatreRoutePropTray::FCopySource> Sources = TheatreRoutePropTray::CopySources(TabHeldPropSources(PrimPath), V.TakePath);
+		if (Sources.Num() > 0)
+		{
+			TArray<FMenuItem> CopyItems;
+			for (const TheatreRoutePropTray::FCopySource& Source : Sources)
+			{
+				FMenuItem Item;
+				const FString Label = TheatreRoutePropTray::CopySourceLabel(Source);
+				Item.Label = FText::FromString(Label);
+				Item.Tooltip = LOCTEXT("CopyGripItemTip", "Use that prop's grip AND joint here (it stays with its own character). Meant for the same asset: a rifle's grip on a pistol shows the rifle's offset.");
+				Item.Action = [this, TakePath = Source.TakePath, Label]() { CopyGripFrom(TakePath, FText::FromString(Label)); };
+				CopyItems.Add(MoveTemp(Item));
+			}
+			Row->AddSlot()
+			[
+				MakeMenuPill(LOCTEXT("CopyGripFrom", "Copy grip from"), LOCTEXT("CopyGripFromTip", "Copy the grip of another held prop in the cast (one Ctrl+Z)"), MoveTemp(CopyItems))
+			];
+		}
+		Row->AddSlot()
+		[
+			MakePill(LOCTEXT("DiscardNudge", "Discard nudge"),
+				LOCTEXT("DiscardNudgeTip", "Throw away a viewport drag of this prop in this shot, so it sits where its grip puts it (Record skips a held prop that still has one). Ctrl+Z does not bring it back."),
+				[this]() { DiscardNudge(); }, true, false, true)
+		];
+	}
+
+	TSharedRef<SVerticalBox> Box = SNew(SVerticalBox) + SVerticalBox::Slot().AutoHeight()[ Row ];
+	Box->AddSlot().AutoHeight()[ FollowProblems ];
+	Box->AddSlot().AutoHeight()[ MakeKinematicNotes() ];
+	if (Hold)
+	{
+		for (const FString& Problem : Hold->Problems)
+		{
+			Box->AddSlot().AutoHeight().Padding(FMargin(0.f, 3.f, 0.f, 0.f))
+			[
+				SNew(STextBlock)
+				.Text(FText::FromString(Problem))
+				.AutoWrapText(true)
+				.Font(TabFont(TEXT("Theatre.Font.Small")))
+				.ColorAndOpacity(TabColour(TEXT("Theatre.Colours.Destructive")))
+			];
+		}
+	}
+	return Box;
+}
+
+void STheatreBlockingActorTab::SetFollowGround(bool bOn)
+{
+	if (UTheatreRouteEditService* S = UTheatreRouteEditService::Get())
+	{
+		S->SubmitFollowGround(bOn); // the console twin (Theatre.Route.FollowGround) runs the same function
+	}
+}
+
+void STheatreBlockingActorTab::SetHolder(const FString& Holder, const FString& Joint, const FText& Label)
+{
+	const TSharedRef<FJsonObject> Kw = MakeShared<FJsonObject>();
+	Kw->SetStringField(TEXT("holder"), Holder);
+	const FString J = Joint.TrimStartAndEnd();
+	if (!J.IsEmpty())
+	{
+		Kw->SetStringField(TEXT("joint"), J);
+	}
+	Submit(TEXT("animlib.set_route_hold"), Kw, Label);
+}
+
+void STheatreBlockingActorTab::RemoveHold()
+{
+	const UTheatreRouteEditService* S = UTheatreRouteEditService::Get();
+	if (!S || S->GetView().Holds.Num() == 0)
+	{
+		return; // not held: nothing to remove
+	}
+	Submit(TEXT("animlib.remove_route_hold"), MakeShared<FJsonObject>(),
+		FText::Format(LOCTEXT("RemoveHoldLabel", "{0} is not held"), FText::FromString(FTheatreBlockingMode::GetPrimDisplayName(PrimPath))));
+}
+
+void STheatreBlockingActorTab::CaptureGrip()
+{
+	UTheatreRouteEditService* S = UTheatreRouteEditService::Get();
+	const UTheatreShots* Shot = TabCurrentShot();
+	const AUsdStageActor* StageActor = Shot ? Shot->GetUsdStageActor().Get() : nullptr;
+	if (!S)
+	{
+		return;
+	}
+	if (!StageActor)
+	{
+		S->ReportInputError(TEXT("Not captured: the shot's stage is not loaded in the viewport."));
+		return;
+	}
+	// The time the viewport shows = the time a drag's nudge was solved at (TheatreTakeOffsetWriteBack reads the same stage actor time).
+	const TSharedRef<FJsonObject> Kw = MakeShared<FJsonObject>();
+	Kw->SetNumberField(TEXT("frame"), StageActor->GetTime());
+	Submit(TEXT("animlib.capture_route_hold_grip"), Kw,
+		FText::Format(LOCTEXT("CaptureGripLabel", "Capture grip of {0}"), FText::FromString(FTheatreBlockingMode::GetPrimDisplayName(PrimPath))));
+}
+
+void STheatreBlockingActorTab::DiscardNudge()
+{
+	Submit(TEXT("animlib.discard_route_hold_nudge"), MakeShared<FJsonObject>(),
+		FText::Format(LOCTEXT("DiscardNudgeLabel", "Discard the nudge of {0}"), FText::FromString(FTheatreBlockingMode::GetPrimDisplayName(PrimPath))));
+}
+
+void STheatreBlockingActorTab::CopyGripFrom(const FString& FromTakePath, const FText& Label)
+{
+	const TSharedRef<FJsonObject> Kw = MakeShared<FJsonObject>();
+	Kw->SetStringField(TEXT("from_take_path"), FromTakePath);
+	Submit(TEXT("animlib.copy_route_hold_grip"), Kw, FText::Format(LOCTEXT("CopyGripLabel", "Copy grip from {0}"), Label));
+}
+
+// =========================================================================================================
+// Follows (doc 101 convoy on a prop take, doc 102 follow camera on a camera take). Every write is ONE service edit = one Ctrl+Z; the
+// console twins (Theatre.Blocking.Follow.* / CamFollow.*, TheatreBlockingFollowConsole.cpp) call the same service functions.
+// =========================================================================================================
+
+namespace
+{
+	/** A red line under a take row (the hold problems' look). */
+	TSharedRef<SWidget> TabFollowProblemLine(const FString& Problem)
+	{
+		return SNew(STextBlock)
+			.Text(FText::FromString(Problem))
+			.AutoWrapText(true)
+			.Font(TabFont(TEXT("Theatre.Font.Small")))
+			.ColorAndOpacity(TabColour(TEXT("Theatre.Colours.Destructive")));
+	}
+}
+
+void STheatreBlockingActorTab::AddPropFollowSlots(const FTheatreRouteTakeView& V, const TSharedRef<SWrapBox>& Row, const TSharedRef<SVerticalBox>& Problems)
+{
+	const FTheatreRouteHoldView* Hold = V.Holds.Num() > 0 ? &V.Holds[0] : nullptr;
+	const FTheatreRoutePropFollowView* Follow = V.Follows.Num() > 0 ? &V.Follows[0] : nullptr;
+	const FString OwnName = FTheatreBlockingMode::GetPrimDisplayName(PrimPath);
+
+	// ---- the leader: a cast prop, or Not following ----
+	TArray<FMenuItem> LeaderItems;
+	{
+		FMenuItem None;
+		None.Label = LOCTEXT("FollowNone", "Not following");
+		None.Tooltip = LOCTEXT("FollowNoneTip", "The prop moves by its own marks again (it needs a START and at least one more mark to record). Ctrl+Z brings the follow back.");
+		None.bChecked = Follow == nullptr;
+		None.Action = [OwnName]()
+		{
+			UTheatreRouteEditService* S = UTheatreRouteEditService::Get();
+			if (S && S->GetView().Follows.Num() > 0)
+			{
+				S->SubmitRemovePropFollow(FString(), FText::Format(LOCTEXT("RemoveFollowLabel", "{0} stops following"), FText::FromString(OwnName)));
+			}
+		};
+		LeaderItems.Add(MoveTemp(None));
+	}
+	for (const FString& Prim : TabFollowCandidates(PrimPath))
+	{
+		const FString Name = FTheatreBlockingMode::GetPrimDisplayName(Prim);
+		FMenuItem Item;
+		Item.Label = FText::FromString(Name);
+		Item.Tooltip = FText::Format(LOCTEXT("FollowItemTip", "{0} drives along {1}'s recorded path for the whole shot (a new follow starts {2} cm behind; a gap and side offset already set are kept). Record {1} first, then {0}."),
+			FText::FromString(OwnName), FText::FromString(Name), FText::FromString(TheatreRoutePropTray::CompactNum(TheatreRoutePropTray::GDefaultFollowSpacingCm)));
+		Item.bChecked = Follow && Follow->Leader == Prim;
+		Item.Action = [Prim, Name, OwnName]()
+		{
+			if (UTheatreRouteEditService* S = UTheatreRouteEditService::Get())
+			{
+				S->SubmitPropFollow(FString(), Prim, TOptional<double>(), TOptional<double>(), TOptional<double>(),
+					FText::Format(LOCTEXT("SetFollowLabel", "{0} follows {1}"), FText::FromString(OwnName), FText::FromString(Name)));
+			}
+		};
+		LeaderItems.Add(MoveTemp(Item));
+	}
+	const FString LeaderName = TabFollowedName(V);
+	const FString HolderName = Hold ? (Hold->HolderName.IsEmpty() ? FTheatreBlockingMode::GetPrimDisplayName(Hold->Holder) : Hold->HolderName) : FString();
+	const FString PillText = Follow
+		? TheatreRoutePropTray::PropFollowLabel(LeaderName, Follow->Mode, Follow->SpacingCm, Follow->DelaySeconds, Follow->LateralCm)
+		: TheatreRoutePropTray::PropFollowLabel(FString(), FString(), TOptional<double>(), TOptional<double>(), 0.0);
+	Row->AddSlot()
+	[
+		MakeMenuPill(FText::FromString(PillText),
+			Hold
+				? FText::FromString(TheatreRoutePropTray::HeldCannotFollowReason(HolderName))
+				: LOCTEXT("FollowsTip", "Convoy: this prop drives along another cast prop's RECORDED path for the whole shot, a distance or a time behind it, optionally to one side. Its take keeps only its START mark."),
+			MoveTemp(LeaderItems), Hold == nullptr, true, false)
+	];
+	if (!Follow)
+	{
+		return;
+	}
+
+	// ---- the gap: spacing (cm along the leader's path) OR delay (s); switching the mode writes nothing until a number is entered ----
+	const FString StoredMode = Follow->Mode == TEXT("delay") ? FString(TEXT("delay")) : FString(TEXT("spacing"));
+	const bool bDelay = (FollowGapModeUI.IsEmpty() ? StoredMode : FollowGapModeUI) == TEXT("delay");
+	TArray<FMenuItem> ModeItems;
+	for (const bool bItemDelay : { false, true })
+	{
+		FMenuItem Item;
+		Item.Label = bItemDelay ? LOCTEXT("FollowGapDelay", "Delay (seconds behind)") : LOCTEXT("FollowGapSpacing", "Spacing (cm behind)");
+		Item.Tooltip = bItemDelay
+			? LOCTEXT("FollowGapDelayTip", "Where the leader was that long ago: the follower closes up on the leader when it stops. Type the seconds, then Enter.")
+			: LOCTEXT("FollowGapSpacingTip", "A distance along the leader's path: the column stops with the leader. Type the cm, then Enter.");
+		Item.bChecked = bItemDelay == bDelay;
+		Item.Action = [this, bItemDelay, StoredMode]()
+		{
+			const FString Mode = bItemDelay ? FString(TEXT("delay")) : FString(TEXT("spacing"));
+			FollowGapModeUI = Mode == StoredMode ? FString() : Mode;
+			RequestRebuild();
+		};
+		ModeItems.Add(MoveTemp(Item));
+	}
+	Row->AddSlot()
+	[
+		MakeMenuPill(bDelay ? LOCTEXT("FollowGapDelayPill", "gap: delay") : LOCTEXT("FollowGapSpacingPill", "gap: spacing"),
+			LOCTEXT("FollowGapPillTip", "How far behind the leader: a distance along its path (spacing), or a time (delay)"), MoveTemp(ModeItems))
+	];
+	TOptional<double> StoredValue;
+	if (bDelay == (StoredMode == TEXT("delay")))
+	{
+		StoredValue = bDelay ? Follow->DelaySeconds : Follow->SpacingCm;
+	}
+	const FString Leader = Follow->Leader;
+	Row->AddSlot()
+	[
+		MakeLabeled(bDelay ? LOCTEXT("FollowGapSecondsLabel", "s behind") : LOCTEXT("FollowGapCmLabel", "cm behind"),
+			MakeTextField(StoredValue.IsSet() ? TheatreRoutePropTray::CompactNum(StoredValue.GetValue()) : FString(),
+				bDelay ? LOCTEXT("FollowGapSecondsHint", "e.g. 0.5") : LOCTEXT("FollowGapCmHint", "e.g. 1200"), 64.f,
+				[this, bDelay, Leader, OwnName](const FString& Text)
+				{
+					UTheatreRouteEditService* S = UTheatreRouteEditService::Get();
+					double Value = 0.0;
+					if (!S || Text.IsEmpty())
+					{
+						RequestRebuild(); // emptied: show the stored value again
+						return;
+					}
+					if (!ParseNumber(Text, Value))
+					{
+						S->ReportInputError(FString::Printf(TEXT("Follows: '%s' is not a number."), *Text));
+						return;
+					}
+					FollowGapModeUI.Reset();
+					S->SubmitPropFollow(FString(), Leader, bDelay ? TOptional<double>() : TOptional<double>(Value), bDelay ? TOptional<double>(Value) : TOptional<double>(),
+						TOptional<double>(),
+						FText::Format(bDelay ? LOCTEXT("FollowDelayLabel", "{0} follows {1} s behind") : LOCTEXT("FollowSpacingLabel", "{0} follows {1} cm behind"),
+							FText::FromString(OwnName), FText::FromString(TheatreRoutePropTray::CompactNum(Value))));
+				}))
+	];
+
+	// ---- sideways: + right of the direction of travel, - left ----
+	Row->AddSlot()
+	[
+		SNew(SBox)
+		.ToolTipText(LOCTEXT("FollowLateralTip", "Sideways from the leader's path, cm: + to the right of the direction of travel, - to the left (two columns side by side: +300 and -300). 0 = on the path."))
+		[
+			MakeLabeled(LOCTEXT("FollowLateralLabel", "cm right"),
+				MakeTextField(TheatreRoutePropTray::CompactNum(Follow->LateralCm), LOCTEXT("FollowLateralHint", "0"), 56.f,
+					[this, Leader, OwnName](const FString& Text)
+					{
+						UTheatreRouteEditService* S = UTheatreRouteEditService::Get();
+						double Value = 0.0;
+						if (!S || Text.IsEmpty())
+						{
+							RequestRebuild();
+							return;
+						}
+						if (!ParseNumber(Text, Value))
+						{
+							S->ReportInputError(FString::Printf(TEXT("Follows: '%s' is not a number."), *Text));
+							return;
+						}
+						S->SubmitPropFollow(FString(), Leader, TOptional<double>(), TOptional<double>(), TOptional<double>(Value),
+							FText::Format(LOCTEXT("FollowLateralEditLabel", "{0} follows {1} cm to the side"), FText::FromString(OwnName),
+								FText::FromString(TheatreRoutePropTray::CompactNum(Value))));
+					}))
+		]
+	];
+
+	for (const FString& Problem : Follow->Problems)
+	{
+		Problems->AddSlot().AutoHeight().Padding(FMargin(0.f, 3.f, 0.f, 0.f))[ TabFollowProblemLine(Problem) ];
+	}
+}
+
+TSharedRef<SWidget> STheatreBlockingActorTab::MakeCameraTakeRow(const FTheatreRouteTakeView& V)
+{
+	const FTheatreRouteCameraFollowView& CF = V.CameraFollow;
+	const FString OwnName = FTheatreBlockingMode::GetPrimDisplayName(PrimPath);
+	const FString Vehicle = CF.Vehicle;
+	// set_route_camera_follow refuses a take with marks after START (a follow camera is where the vehicle puts it all shot).
+	const bool bHasMoreMarks = V.Marks.Num() > 1;
+	TSharedRef<SWrapBox> Row = SNew(SWrapBox).UseAllottedSize(true).InnerSlotPadding(FVector2D(8.f, 4.f));
+
+	// ---- the vehicle: a cast prop, or Not following ----
+	TArray<FMenuItem> VehicleItems;
+	{
+		FMenuItem None;
+		None.Label = LOCTEXT("CamFollowNone", "Not following");
+		None.Tooltip = LOCTEXT("CamFollowNoneTip", "The camera moves by its own marks again (its START keeps aiming at the vehicle). Ctrl+Z brings the follow back.");
+		None.bChecked = !CF.bSet;
+		None.Action = [OwnName]()
+		{
+			UTheatreRouteEditService* S = UTheatreRouteEditService::Get();
+			if (S && S->GetView().CameraFollow.bSet)
+			{
+				S->SubmitClearCameraFollow(FString(), FText::Format(LOCTEXT("CamFollowClearLabel", "{0} stops following"), FText::FromString(OwnName)));
+			}
+		};
+		VehicleItems.Add(MoveTemp(None));
+	}
+	for (const FString& Prim : TabFollowCandidates(PrimPath))
+	{
+		const FString Name = FTheatreBlockingMode::GetPrimDisplayName(Prim);
+		FMenuItem Item;
+		Item.Label = FText::FromString(Name);
+		Item.bEnabled = !bHasMoreMarks;
+		Item.Tooltip = bHasMoreMarks
+			? LOCTEXT("CamFollowHasMarksTip", "A follow camera is wherever its vehicle puts it for the whole shot: remove this take's marks after START first.")
+			: FText::Format(LOCTEXT("CamFollowItemTip", "The camera rides with {0}'s recording and looks at it (a new follow starts 800 cm behind, 250 cm up: place the camera in the viewport and Capture offset to change that). Record {0} first, then the camera."),
+				FText::FromString(Name));
+		Item.bChecked = CF.bSet && Vehicle == Prim;
+		Item.Action = [Prim, Name, OwnName]()
+		{
+			if (UTheatreRouteEditService* S = UTheatreRouteEditService::Get())
+			{
+				S->SubmitCameraFollow(FString(), Prim, TOptional<double>(), TOptional<bool>(),
+					FText::Format(LOCTEXT("CamFollowSetLabel", "{0} follows {1}"), FText::FromString(OwnName), FText::FromString(Name)));
+			}
+		};
+		VehicleItems.Add(MoveTemp(Item));
+	}
+	Row->AddSlot()
+	[
+		MakeMenuPill(FText::FromString(TheatreRoutePropTray::CameraFollowLabel(CF.bSet ? TabFollowedName(V) : FString(), CF.Offset)),
+			LOCTEXT("CamFollowTip", "Follow camera: the camera rides with a cast prop (a vehicle) for the whole shot, at an offset in the vehicle's own frame (forward / right / up), looking at it. It reads the vehicle's RECORDING."),
+			MoveTemp(VehicleItems), true, true, false)
+	];
+	// ---- Ground clearance (2026-11-04): every camera take, following or not ----
+	AddCameraClearanceSlots(V, Row);
+	TSharedRef<SVerticalBox> Box = SNew(SVerticalBox) + SVerticalBox::Slot().AutoHeight()[ Row ];
+	Box->AddSlot().AutoHeight()[ MakeKinematicNotes() ];
+	if (!CF.bSet)
+	{
+		return Box;
+	}
+
+	Row->AddSlot()
+	[
+		MakePill(LOCTEXT("CamFollowCapture", "Capture offset"),
+			LOCTEXT("CamFollowCaptureTip", "Keep the camera where it is now, at this frame, relative to the vehicle: scrub to a frame, place the camera in the viewport, then click. The vehicle is read from its recording (record it first). Then Record the camera. One Ctrl+Z."),
+			[OwnName]()
+			{
+				if (UTheatreRouteEditService* S = UTheatreRouteEditService::Get())
+				{
+					S->SubmitCaptureCameraFollowOffset(FString(), FString(),
+						FText::Format(LOCTEXT("CamFollowCaptureLabel", "Capture follow offset of {0}"), FText::FromString(OwnName)));
+				}
+			}, true, false, true)
+	];
+	const bool bHasVehicle = !Vehicle.IsEmpty();
+	Row->AddSlot()
+	[
+		SNew(SBox)
+		.IsEnabled(bHasVehicle)
+		.ToolTipText(LOCTEXT("CamFollowLagTip", "Seconds the camera trails its spot (0 = rigid). A smooth, critically damped lag: at a steady speed it trails by speed x lag, and never overshoots a stop. 0 to 10."))
+		[
+			MakeLabeled(LOCTEXT("CamFollowLagLabel", "lag s"),
+				MakeTextField(TheatreRoutePropTray::CompactNum(CF.LagSeconds), LOCTEXT("CamFollowLagHint", "0"), 48.f,
+					[this, Vehicle, OwnName](const FString& Text)
+					{
+						UTheatreRouteEditService* S = UTheatreRouteEditService::Get();
+						double Value = 0.0;
+						if (!S || Text.IsEmpty())
+						{
+							RequestRebuild();
+							return;
+						}
+						if (!ParseNumber(Text, Value))
+						{
+							S->ReportInputError(FString::Printf(TEXT("Follow lag: '%s' is not a number of seconds."), *Text));
+							return;
+						}
+						S->SubmitCameraFollow(FString(), Vehicle, TOptional<double>(Value), TOptional<bool>(),
+							FText::Format(LOCTEXT("CamFollowLagEditLabel", "{0} follow lag {1} s"), FText::FromString(OwnName), FText::FromString(TheatreRoutePropTray::CompactNum(Value))));
+					}))
+		]
+	];
+	const bool bFull = CF.Frame == TEXT("full");
+	Row->AddSlot()
+	[
+		MakePill(bFull ? LOCTEXT("CamFollowPitchRollOn", "Pitch / roll: on") : LOCTEXT("CamFollowPitchRollOff", "Pitch / roll: off"),
+			bFull
+				? LOCTEXT("CamFollowPitchRollOnTip", "The offset rides the vehicle's pitch and roll too (the camera itself never rolls). Click for heading only.")
+				: LOCTEXT("CamFollowPitchRollOffTip", "Heading only: the offset turns with the vehicle's heading, so terrain pitch / roll does not shake the camera. Click to ride pitch and roll too."),
+			[Vehicle, OwnName, bFull]()
+			{
+				if (UTheatreRouteEditService* S = UTheatreRouteEditService::Get())
+				{
+					S->SubmitCameraFollow(FString(), Vehicle, TOptional<double>(), TOptional<bool>(!bFull),
+						FText::Format(bFull ? LOCTEXT("CamFollowYawLabel", "{0} follows the heading only") : LOCTEXT("CamFollowFullLabel", "{0} follows pitch and roll"),
+							FText::FromString(OwnName)));
+				}
+			}, bHasVehicle, bFull)
+	];
+	Row->AddSlot()
+	[
+		MakePill(LOCTEXT("CamFollowClear", "Clear"),
+			LOCTEXT("CamFollowClearTip", "The camera stops following (its START keeps aiming at the vehicle). One Ctrl+Z."),
+			[OwnName]()
+			{
+				if (UTheatreRouteEditService* S = UTheatreRouteEditService::Get())
+				{
+					S->SubmitClearCameraFollow(FString(), FText::Format(LOCTEXT("CamFollowClearLabel2", "{0} stops following"), FText::FromString(OwnName)));
+				}
+			}, true, false, false, true)
+	];
+	return Box;
+}
+
+// =========================================================================================================
+// 2026-11-04: Ground clearance (camera, on by default) and Bank into turns (prop, opt-in). Every write is ONE service edit = one Ctrl+Z;
+// the console twins (Theatre.Blocking.CamClearance / Theatre.Blocking.Bank, TheatreBlockingFollowConsole.cpp) call the same functions.
+// =========================================================================================================
+
+namespace
+{
+	/** theatre_py _route_clearance.DEFAULT_CLEARANCE_CM: what "on" means when the pill turns it back on. */
+	constexpr double GTabDefaultClearanceCm = 50.0;
+}
+
+void STheatreBlockingActorTab::AddCameraClearanceSlots(const FTheatreRouteTakeView& V, const TSharedRef<SWrapBox>& Row)
+{
+	if (!V.CameraClearanceCm.IsSet())
+	{
+		return; // an older theatre_py: nothing reported, nothing guessed
+	}
+	const double Cm = V.CameraClearanceCm.GetValue();
+	const bool bOn = Cm > 0.0;
+	const FString OwnName = FTheatreBlockingMode::GetPrimDisplayName(PrimPath);
+	Row->AddSlot()
+	[
+		MakePill(bOn ? FText::Format(LOCTEXT("ClearancePillOn", "Ground clearance: {0} cm"), FText::FromString(TheatreRoutePropTray::CompactNum(Cm)))
+				: LOCTEXT("ClearancePillOff", "Ground clearance: off"),
+			bOn
+				? LOCTEXT("ClearanceOnTip", "The camera is kept at least this high above the environment's ground under it, every frame: where its path would dip lower it rises smoothly a little before and settles after, still aiming at its target (an authored rotation is kept). Click to turn it off for a deliberately low camera (one Ctrl+Z).")
+				: LOCTEXT("ClearanceOffTip", "Off: the camera goes exactly where its marks / follow put it, even under the ground. Click to keep it 50 cm above the ground (one Ctrl+Z)."),
+			[bOn, OwnName]()
+			{
+				if (UTheatreRouteEditService* S = UTheatreRouteEditService::Get())
+				{
+					S->SubmitCameraClearance(FString(), bOn ? 0.0 : GTabDefaultClearanceCm,
+						FText::Format(bOn ? LOCTEXT("ClearanceOffLabel", "{0} may go under the ground") : LOCTEXT("ClearanceOnLabel", "{0} stays above the ground"),
+							FText::FromString(OwnName)));
+				}
+			}, true, bOn)
+	];
+	if (!bOn)
+	{
+		return;
+	}
+	Row->AddSlot()
+	[
+		SNew(SBox)
+		.ToolTipText(LOCTEXT("ClearanceCmTip", "How many cm above the ground the camera is kept (50 by default; 0 turns it off)."))
+		[
+			MakeLabeled(LOCTEXT("ClearanceCmLabel", "cm above ground"),
+				MakeTextField(TheatreRoutePropTray::CompactNum(Cm), LOCTEXT("ClearanceCmHint", "50"), 48.f,
+					[this, OwnName](const FString& Text)
+					{
+						UTheatreRouteEditService* S = UTheatreRouteEditService::Get();
+						double Value = 0.0;
+						if (!S || Text.IsEmpty())
+						{
+							RequestRebuild(); // emptied: show the stored value again
+							return;
+						}
+						if (!ParseNumber(Text, Value) || Value < 0.0)
+						{
+							S->ReportInputError(FString::Printf(TEXT("Ground clearance: '%s' is not a number of cm (0 or more)."), *Text));
+							return;
+						}
+						S->SubmitCameraClearance(FString(), Value,
+							FText::Format(LOCTEXT("ClearanceCmEditLabel", "{0} stays {1} cm above the ground"), FText::FromString(OwnName),
+								FText::FromString(TheatreRoutePropTray::CompactNum(Value))));
+					}))
+		]
+	];
+}
+
+void STheatreBlockingActorTab::AddPropBankSlots(const FTheatreRouteTakeView& V, const TSharedRef<SWrapBox>& Row)
+{
+	const bool bOn = V.BankStrength > 0.0;
+	const FString OwnName = FTheatreBlockingMode::GetPrimDisplayName(PrimPath);
+	Row->AddSlot()
+	[
+		MakePill(bOn ? LOCTEXT("BankPillOn", "Bank into turns: on") : LOCTEXT("BankPillOff", "Bank into turns: off"),
+			bOn
+				? FText::Format(LOCTEXT("BankOnTip", "The prop leans into its turns like a motorbike (strength 1 = the physical lean for its speed and the turn's tightness, at most {0} deg), rolling about the line its wheels touch the ground on, after Follow ground's tilt. Click to turn it off (one Ctrl+Z)."),
+					FText::FromString(TheatreRoutePropTray::CompactNum(V.BankMaxDeg)))
+				: LOCTEXT("BankOffTip", "Off: the prop stays upright through its turns (right for cars). Click to make it lean into them like a bike, at the physical lean (one Ctrl+Z)."),
+			[bOn, OwnName]()
+			{
+				if (UTheatreRouteEditService* S = UTheatreRouteEditService::Get())
+				{
+					S->SubmitPropBank(FString(), bOn ? 0.0 : 1.0,
+						FText::Format(bOn ? LOCTEXT("BankOffLabel", "{0} stays upright in turns") : LOCTEXT("BankOnLabel", "{0} banks into turns"),
+							FText::FromString(OwnName)));
+				}
+			}, true, bOn, true)
+	];
+	if (!bOn)
+	{
+		return;
+	}
+	Row->AddSlot()
+	[
+		SNew(SBox)
+		.ToolTipText(LOCTEXT("BankStrengthTip", "How hard it leans: 1 = physical, 0.5 = half, 1.5 = a dramatic lean (0 to 5; 0 turns it off)."))
+		[
+			MakeLabeled(LOCTEXT("BankStrengthLabel", "strength"),
+				MakeTextField(TheatreRoutePropTray::CompactNum(V.BankStrength), LOCTEXT("BankStrengthHint", "1"), 40.f,
+					[this, OwnName](const FString& Text)
+					{
+						UTheatreRouteEditService* S = UTheatreRouteEditService::Get();
+						double Value = 0.0;
+						if (!S || Text.IsEmpty())
+						{
+							RequestRebuild();
+							return;
+						}
+						if (!ParseNumber(Text, Value) || Value < 0.0)
+						{
+							S->ReportInputError(FString::Printf(TEXT("Bank into turns: '%s' is not a strength (0 or more)."), *Text));
+							return;
+						}
+						S->SubmitPropBank(FString(), Value,
+							FText::Format(LOCTEXT("BankStrengthEditLabel", "{0} banks at strength {1}"), FText::FromString(OwnName),
+								FText::FromString(TheatreRoutePropTray::CompactNum(Value))));
+					}))
+		]
+	];
+}
+
+TSharedRef<SWidget> STheatreBlockingActorTab::MakeKinematicNotes()
+{
+	// Bound, not built: the preview lands after the tab was built (like the PreviewMessage line).
+	return SNew(STextBlock)
+		.Visibility_Lambda([]()
+		{
+			const UTheatreRouteEditService* S = UTheatreRouteEditService::Get();
+			return (S && S->GetView().KinematicNotes.Num() > 0) ? EVisibility::Visible : EVisibility::Collapsed;
+		})
+		.Text_Lambda([]()
+		{
+			const UTheatreRouteEditService* S = UTheatreRouteEditService::Get();
+			return S ? FText::FromString(FString::Join(S->GetView().KinematicNotes, TEXT("\n"))) : FText::GetEmpty();
+		})
+		.AutoWrapText(true)
+		.Font(TabFont(TEXT("Theatre.Font.Small")))
+		.ColorAndOpacity(TabColour(TEXT("Theatre.Colours.Warning")));
 }
 
 #undef LOCTEXT_NAMESPACE

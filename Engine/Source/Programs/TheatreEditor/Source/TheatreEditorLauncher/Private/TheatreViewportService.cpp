@@ -189,6 +189,33 @@ void FTheatreViewportService::SetGizmoMode(int32 InMode)
 	}
 }
 
+// Same compile-time proof for the gizmo space (ECoordSystem, UnrealWidgetFwd.h).
+static_assert((int32)ETheatreGizmoCoordSpace::World == (int32)COORD_World, "ETheatreGizmoCoordSpace::World drifted from COORD_World");
+static_assert((int32)ETheatreGizmoCoordSpace::Local == (int32)COORD_Local, "ETheatreGizmoCoordSpace::Local drifted from COORD_Local");
+
+int32 FTheatreViewportService::GetGizmoCoordSpace() const
+{
+	if (TSharedPtr<STheatreViewport> Pinned = Viewport.Pin())
+	{
+		if (TSharedPtr<FTheatreViewportClient> Client = Pinned->GetTheatreViewportClient())
+		{
+			return (int32)Client->GetChosenCoordSpace();
+		}
+	}
+	return (int32)ETheatreGizmoCoordSpace::World;
+}
+
+void FTheatreViewportService::SetGizmoCoordSpace(int32 InSpace)
+{
+	if (TSharedPtr<STheatreViewport> Pinned = Viewport.Pin())
+	{
+		if (TSharedPtr<FTheatreViewportClient> Client = Pinned->GetTheatreViewportClient())
+		{
+			Client->SetWidgetCoordSystemSpace(InSpace == (int32)ETheatreGizmoCoordSpace::Local ? COORD_Local : COORD_World);
+		}
+	}
+}
+
 bool FTheatreViewportService::GetViewTransform(FVector& OutLocation, FRotator& OutRotation) const
 {
 	if (TSharedPtr<STheatreViewport> Pinned = Viewport.Pin())

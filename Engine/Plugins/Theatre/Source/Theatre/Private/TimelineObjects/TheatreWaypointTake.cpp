@@ -1209,6 +1209,7 @@ FWaypointCaptureWorker::FWaypointCaptureWorker(UTheatreWaypointTake* InTake)
 
 	TimeChangedHandle = Timeline->OnTheatreTimeChanged.AddRaw(this, &FWaypointCaptureWorker::TimelineTick);
 	PlaybackStateHandle = Timeline->OnTheatrePlaybackStateChanged.AddRaw(this, &FWaypointCaptureWorker::PlaybackStateChanged);
+	Timeline->AddFrameExactHold();	// samples every OnTheatreTimeChanged: playback must not drop frames while recording
 	SViewportStatusMessage::CreateStatusMessageWidget(this, FText::FromString("Recording waypoint motion"));
 	bValid = true;
 
@@ -1221,6 +1222,10 @@ FWaypointCaptureWorker::~FWaypointCaptureWorker()
 	{
 		Timeline->OnTheatreTimeChanged.Remove(TimeChangedHandle);
 		Timeline->OnTheatrePlaybackStateChanged.Remove(PlaybackStateHandle);
+		if (bValid)
+		{
+			Timeline->RemoveFrameExactHold();
+		}
 	}
 
 	SViewportStatusMessage::RemoveStatusMessageWidget(this);

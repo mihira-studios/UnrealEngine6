@@ -421,6 +421,209 @@ namespace
 		return Pretty;
 	}
 
+	// ---------------------------------------------------------------------------------------------------------
+	// take-level settings, in plain words, from the op list
+	//
+	// The Python diff (`changes`) compares marks / beats / events only: a follow, bank, camera follow, ground clearance or
+	// camera aim set on a take shows no line there (a camera follow is not even in the take view). The op list carries
+	// exactly what the user would accept, so these lines are read from it. Per (setting, take[, mark]) only the LAST op
+	// is shown: each of these setters replaces what an earlier one set.
+	// ---------------------------------------------------------------------------------------------------------
+
+	FString CmAbs(double V)
+	{
+		return FString::Printf(TEXT("%.0f cm"), FMath::Abs(V));
+	}
+
+	/** {"forward", "right", "up"} cm in a vehicle's frame -> "800 cm behind, 250 cm up". */
+	FString VehicleFramePhrase(const TSharedPtr<FJsonObject>& O)
+	{
+		double F = 0.0, R = 0.0, U = 0.0;
+		if (O.IsValid())
+		{
+			O->TryGetNumberField(TEXT("forward"), F);
+			O->TryGetNumberField(TEXT("right"), R);
+			O->TryGetNumberField(TEXT("up"), U);
+		}
+		TArray<FString> Parts;
+		if (FMath::Abs(F) >= 0.5) { Parts.Add(CmAbs(F) + (F < 0.0 ? TEXT(" behind") : TEXT(" ahead"))); }
+		if (FMath::Abs(R) >= 0.5) { Parts.Add(CmAbs(R) + (R < 0.0 ? TEXT(" left") : TEXT(" right"))); }
+		if (FMath::Abs(U) >= 0.5) { Parts.Add(CmAbs(U) + (U < 0.0 ? TEXT(" down") : TEXT(" up"))); }
+		return Parts.IsEmpty() ? FString(TEXT("on its pivot")) : FString::Join(Parts, TEXT(", "));
+	}
+
+	/** A prim path -> its name; 'place:<id>' / handles stay as they are. */
+	FString TargetLabel(const FString& Target)
+	{
+		return Target.StartsWith(TEXT("/")) ? LastSegment(Target) : Target;
+	}
+
+	/** 'animlib.set_route_follow' -> 'set_route_follow'. */
+	FString ShortCmd(const FString& Cmd)
+	{
+		FString Lib, Name;
+		return Cmd.Split(TEXT("."), &Lib, &Name, ESearchCase::CaseSensitive, ESearchDir::FromEnd) ? Name : Cmd;
+	}
+
+	/** One plain line for a take-level setting op, and its "last one wins" key. False = not such an op. */
+	bool FormatSettingOp(const FTheatreProposalView& View, const FString& Cmd, const TSharedPtr<FJsonObject>& Kw, FString& OutKey, FString& OutLine)
+	{
+		const FString Name = ShortCmd(Cmd);
+		const FString TakePath = BpStr(Kw, TEXT("take_path"));
+		const FString Who = TakePath.IsEmpty() ? FString(TEXT("?")) : TakeLabel(View, TakePath);
+		double Num = 0.0;
+		bool bFlag = false;
+
+		if (Name == TEXT("set_route_follow") || Name == TEXT("remove_route_follow"))
+		{
+			OutKey = TEXT("follow|") + TakePath;
+			if (Name == TEXT("remove_route_follow"))
+			{
+				OutLine = FString::Printf(TEXT("%s stops following and goes back to its own marks"), *Who);
+				return true;
+			}
+			FString How;
+			if (Kw->TryGetNumberField(TEXT("spacing_cm"), Num))
+			{
+				How = FString::Printf(TEXT("%s behind along its path"), *CmAbs(Num));
+			}
+			else if (Kw->TryGetNumberField(TEXT("delay_seconds"), Num))
+			{
+				How = FString::Printf(TEXT("%.1f s behind along its path"), Num);
+			}
+			else
+			{
+				How = TEXT("spacing unchanged");
+			}
+			if (Kw->TryGetNumberField(TEXT("lateral_cm"), Num))
+			{
+				How += FMath::Abs(Num) >= 0.5 ? FString::Printf(TEXT(", %s to the %s"), *CmAbs(Num), Num < 0.0 ? TEXT("left") : TEXT("right"))
+					: FString(TEXT(", no side offset"));
+			}
+			OutLine = FString::Printf(TEXT("%s follows %s: %s"), *Who, *TargetLabel(BpStr(Kw, TEXT("leader"))), *How);
+			return true;
+		}
+
+		if (Name == TEXT("set_route_bank"))
+		{
+			OutKey = TEXT("bank|") + TakePath;
+			Kw->TryGetNumberField(TEXT("strength"), Num);
+			if (Num <= 0.0)
+			{
+				OutLine = FString::Printf(TEXT("%s no longer leans into turns"), *Who);
+				return true;
+			}
+			double MaxDeg = 0.0;
+			OutLine = FString::Printf(TEXT("%s leans into turns (strength %.2g%s)"), *Who, Num,
+				Kw->TryGetNumberField(TEXT("max_deg"), MaxDeg) ? *FString::Printf(TEXT(", at most %.0f deg"), MaxDeg) : TEXT(""));
+			return true;
+		}
+
+		if (Name == TEXT("set_route_camera_follow") || Name == TEXT("clear_route_camera_follow"))
+		{
+			OutKey = TEXT("camfollow|") + TakePath;
+			if (Name == TEXT("clear_route_camera_follow") || (Kw->TryGetBoolField(TEXT("clear"), bFlag) && bFlag))
+			{
+				OutLine = FString::Printf(TEXT("%s stops following its vehicle (its START keeps aiming at it)"), *Who);
+				return true;
+			}
+			const TSharedPtr<FJsonObject> Offset = BpAsObject(Kw->TryGetField(TEXT("offset")));
+			FString Line = FString::Printf(TEXT("%s follows %s from %s"), *Who, *TargetLabel(BpStr(Kw, TEXT("vehicle"))),
+				Offset.IsValid() ? *VehicleFramePhrase(Offset) : TEXT("its current offset (a new follow starts 800 cm behind, 250 cm up)"));
+			if (const TSharedPtr<FJsonObject> Aim = BpAsObject(Kw->TryGetField(TEXT("aim_offset"))))
+			{
+				Line += TEXT(", looking at a point ") + VehicleFramePhrase(Aim) + TEXT(" from its pivot");
+			}
+			if (Kw->TryGetNumberField(TEXT("lag_seconds"), Num))
+			{
+				Line += Num > 0.0 ? FString::Printf(TEXT(", trailing by %.2g s"), Num) : FString(TEXT(", rigid"));
+			}
+			if (Kw->TryGetBoolField(TEXT("follow_pitch_roll"), bFlag))
+			{
+				Line += bFlag ? TEXT(", tilting with its pitch and roll") : TEXT(", turning with its heading only");
+			}
+			OutLine = Line;
+			return true;
+		}
+
+		if (Name == TEXT("set_route_camera_clearance"))
+		{
+			OutKey = TEXT("clearance|") + TakePath;
+			Kw->TryGetNumberField(TEXT("clearance_cm"), Num);
+			OutLine = Num <= 0.0
+				? FString::Printf(TEXT("%s: ground clearance off (the camera may go low)"), *Who)
+				: FString::Printf(TEXT("%s is kept at least %s above the ground"), *Who, *CmAbs(Num));
+			return true;
+		}
+
+		if (Name == TEXT("set_route_camera_aim"))
+		{
+			const FString Mark = BpStr(Kw, TEXT("mark_name"));
+			OutKey = TEXT("aim|") + TakePath + TEXT("|") + Mark;
+			if (Kw->TryGetBoolField(TEXT("clear"), bFlag) && bFlag)
+			{
+				OutLine = FString::Printf(TEXT("%s at %s: aim removed (it holds the aim of an earlier mark)"), *Who, *Mark);
+				return true;
+			}
+			const FString Mode = BpStr(Kw, TEXT("mode"));
+			FString What;
+			FVector V;
+			if (Mode == TEXT("target"))
+			{
+				const FString Joint = BpStr(Kw, TEXT("joint"));
+				What = TEXT("looks at ") + TargetLabel(BpStr(Kw, TEXT("target"))) + (Joint.IsEmpty() ? FString() : FString::Printf(TEXT(" (%s)"), *Joint));
+			}
+			else if (Mode == TEXT("point") && BpReadVec(Kw->TryGetField(TEXT("point")), V))
+			{
+				What = FString::Printf(TEXT("looks at the point (%.0f, %.0f, %.0f)"), V.X, V.Y, V.Z);
+			}
+			else if (Mode == TEXT("direction") && BpReadVec(Kw->TryGetField(TEXT("direction")), V) && !V.IsNearlyZero())
+			{
+				// UE basis, the agent-surface convention: yaw 0 looks +X, pitch + looks up.
+				const double Yaw = FMath::RadiansToDegrees(FMath::Atan2(V.Y, V.X));
+				const double Pitch = FMath::RadiansToDegrees(FMath::Atan2(V.Z, FMath::Sqrt(V.X * V.X + V.Y * V.Y)));
+				What = FString::Printf(TEXT("turns to yaw %.0f deg, pitch %.0f deg"), Yaw, Pitch);
+			}
+			else
+			{
+				What = TEXT("aim set (") + Mode + TEXT(")");
+			}
+			OutLine = FString::Printf(TEXT("%s at %s %s"), *Who, *Mark, *What);
+			return true;
+		}
+		return false;
+	}
+
+	void AppendSettingChanges(const TSharedPtr<FJsonObject>& Root, FTheatreProposalView& Out)
+	{
+		const TArray<TSharedPtr<FJsonValue>>* Ops = nullptr;
+		if (!Root->TryGetArrayField(TEXT("ops"), Ops) || !Ops)
+		{
+			return;
+		}
+		TArray<TTuple<FString, FString, FString>> Rows; // key, kind, line
+		for (const TSharedPtr<FJsonValue>& OV : *Ops)
+		{
+			const TSharedPtr<FJsonObject> Op = BpAsObject(OV);
+			const TSharedPtr<FJsonObject> Kw = Op.IsValid() ? BpAsObject(Op->TryGetField(TEXT("kwargs"))) : nullptr;
+			if (!Kw.IsValid())
+			{
+				continue;
+			}
+			const FString Cmd = BpStr(Op, TEXT("cmd"));
+			FString Key, Line;
+			if (FormatSettingOp(Out, Cmd, Kw, Key, Line))
+			{
+				Rows.RemoveAll([&Key](const TTuple<FString, FString, FString>& R) { return R.Get<0>() == Key; });
+				Rows.Emplace(Key, ShortCmd(Cmd), Line);
+			}
+		}
+		for (const TTuple<FString, FString, FString>& R : Rows)
+		{
+			Out.Changes.Add({ R.Get<1>(), R.Get<2>() });
+		}
+	}
+
 	void ParseView(const TSharedPtr<FJsonObject>& Root, FTheatreProposalView& Out)
 	{
 		Out = FTheatreProposalView();
@@ -497,6 +700,12 @@ namespace
 				}
 			}
 		}
+		// After `takes` (TakeLabel reads them) and only when the replay produced takes: a BROKEN proposal's ops would name
+		// handles nothing resolves, and its blocker line already says what is wrong.
+		if (Out.bReplayed)
+		{
+			AppendSettingChanges(Root, Out);
+		}
 	}
 
 	void ParsePreviews(const TSharedPtr<FJsonObject>& Root, TArray<FTheatreProposalPathPreview>& Out)
@@ -517,9 +726,83 @@ namespace
 			FTheatreProposalPathPreview Row;
 			Row.TakeRef = BpStr(P, TEXT("take_ref"));
 			Row.PrimPath = BpStr(P, TEXT("prim_path"));
+			Row.Body = BpStr(P, TEXT("body"));
 			Row.Skipped = BpStr(P, TEXT("skipped"));
 			BpReadStrings(P, TEXT("mark_refs"), Row.MarkRefs);
-			if (const TSharedPtr<FJsonObject> R = BpAsObject(P->TryGetField(TEXT("result"))))
+			if (const TSharedPtr<FJsonObject> K = BpAsObject(P->TryGetField(TEXT("kinematic"))))
+			{
+				// A prop / camera take (incl. a convoy follower and a follow camera): querylib.preview_route_kinematic's
+				// shape, evaluated on the PROPOSED state. `polyline` is the path it would record (a follower's / a lifted
+				// camera's is the per-frame one), so it is the ghost path as it is.
+				Row.bKinematic = true;
+				if (Row.Body.IsEmpty())
+				{
+					Row.Body = BpStr(K, TEXT("body"));
+				}
+				K->TryGetBoolField(TEXT("bakeable"), Row.bOk);
+				if (!Row.bOk)
+				{
+					Row.Message = BpStr(K, TEXT("reason"));
+				}
+				const TArray<TSharedPtr<FJsonValue>>* Poly = nullptr;
+				if (K->TryGetArrayField(TEXT("polyline"), Poly) && Poly)
+				{
+					for (const TSharedPtr<FJsonValue>& V : *Poly)
+					{
+						FVector Pt;
+						if (BpReadVec(V, Pt))
+						{
+							Row.Polyline.Add(Pt);
+						}
+					}
+				}
+				// Arrivals per mark, in mark order. The schedule names marks by their (transient) replay name; the row's
+				// mark_refs map index -> the proposal's ref when it has one per mark.
+				const TArray<TSharedPtr<FJsonValue>>* Schedule = nullptr;
+				const bool bRefsMatch = K->TryGetArrayField(TEXT("schedule"), Schedule) && Schedule && Schedule->Num() == Row.MarkRefs.Num();
+				TArray<FString> ScheduleRefs;
+				if (Schedule)
+				{
+					for (int32 I = 0; I < Schedule->Num(); ++I)
+					{
+						const TSharedPtr<FJsonObject> S = BpAsObject((*Schedule)[I]);
+						double Arrive = 0.0;
+						if (S.IsValid())
+						{
+							S->TryGetNumberField(TEXT("arrive_seconds"), Arrive);
+						}
+						ScheduleRefs.Add(bRefsMatch ? Row.MarkRefs[I] : BpStr(S, TEXT("mark")));
+						Row.ArriveSeconds.Add(Arrive);
+						Row.ArriveUnsynchronised.Add(false);
+					}
+				}
+				Row.MarkRefs = MoveTemp(ScheduleRefs);
+				// The take's length as the evaluation ran it: last returned frame (from the shot's first frame) / fps.
+				double Fps = 0.0;
+				K->TryGetNumberField(TEXT("fps"), Fps);
+				const TArray<TSharedPtr<FJsonValue>>* Frames = nullptr;
+				if (Fps > 0.0 && K->TryGetArrayField(TEXT("frames"), Frames) && Frames && Frames->Num() > 0)
+				{
+					Row.TotalSeconds = Frames->Last()->AsNumber() / Fps;
+				}
+				static const TCHAR* const SummaryBlocks[] = { TEXT("clearance"), TEXT("bank") };
+				for (const TCHAR* Block : SummaryBlocks)
+				{
+					const FString Summary = BpStr(BpAsObject(K->TryGetField(Block)), TEXT("summary"));
+					if (!Summary.IsEmpty())
+					{
+						Row.Notes.Add(Summary);
+					}
+				}
+				BpReadStrings(K, TEXT("warnings"), Row.Notes);
+				// Optional: a follower / follow camera evaluated against its leader's PROPOSED path (no recording yet), the
+				// same "plan" basis the Arrive-with preview uses. Say so: Record replays the leader's RECORDING.
+				if (BpStr(K, TEXT("basis")) == TEXT("plan"))
+				{
+					Row.Notes.Add(TEXT("path predicted from its leader's proposed marks; it records only after the leader is recorded"));
+				}
+			}
+			else if (const TSharedPtr<FJsonObject> R = BpAsObject(P->TryGetField(TEXT("result"))))
 			{
 				R->TryGetBoolField(TEXT("ok"), Row.bOk);
 				if (!Row.bOk)
@@ -987,9 +1270,12 @@ void UTheatreBlockingProposalService::SyncGhosts()
 	TArray<FWant> Want;
 	for (const FTheatreProposalTake& Take : View.Takes)
 	{
-		if (Take.Body != TEXT("character"))
+		// A draggable ghost of the prim's mesh for characters and props (a vehicle). None for cameras: a camera component has
+		// nothing renderable (BuildFromComponentTree would fail and log per mark), and a ghost at the camera's CURRENT rotation
+		// would misstate the mark's aim. Camera marks are drawn as discs + path by DrawPaths, like every other body.
+		if (Take.Body != TEXT("character") && Take.Body != TEXT("prop"))
 		{
-			continue; // R4: characters only
+			continue;
 		}
 		for (const FTheatreProposalMark& Mark : Take.Marks)
 		{
@@ -1132,8 +1418,9 @@ void UTheatreBlockingProposalService::DrawPaths()
 			}
 			else
 			{
-				// No solved path (yet, or a prop/camera take, or the solve failed): straight chords between the marks, in GenAnim's
-				// templated (grey, dashed) look.
+				// No predicted path (not yet, the solve failed, or a prop / camera take that cannot record - a convoy follower whose
+				// leader has no recording has a START only, so nothing is drawn here and the tray says why): straight chords
+				// between the marks, in GenAnim's templated (grey, dashed) look.
 				TArray<FVector> Chords;
 				for (const FTheatreProposalMark& Mark : Take.Marks)
 				{

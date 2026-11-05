@@ -164,11 +164,10 @@ namespace TheatreBlockingChat
 	 *   stage_path   the live stage actor's root layer (TheatreGenAnim::GetDispatchContext) - the same value the host's
 	 *                get_current_usd_stage reads, so its equality check holds.
 	 *   shot         the shot id every Blocking Python call takes.
-	 *   cast         the tray's cast, characters only (the tray's "/chr/" test, as TheatreBlockingBakeController uses):
-	 *                the host's field is "character prim paths the tray shows"; props / cameras would only come back as
-	 *                dropped-entry warnings.
-	 *   selected     the selected tab's prim when it is a character; empty for the Scene tab.
-	 *   take         the Route take the tray shows for that character (UTheatreRouteEditService::GetChosenTakeForPrim);
+	 *   cast         the tray's whole cast: characters, props and cameras (2026-11-05, lead: the agent sets up vehicles and
+	 *                cameras too). The host classifies each through Theatre's list_blocking_cast(bodies=...).
+	 *   selected     the selected tab's prim, any body; empty for the Scene tab.
+	 *   take         the Route take the tray shows for that prim (UTheatreRouteEditService::GetChosenTakeForPrim);
 	 *                omitted when none.
 	 *   proposal_id  the open proposal the tray shows (UTheatreBlockingProposalService); omitted when none.
 	 *
@@ -195,18 +194,13 @@ namespace TheatreBlockingChat
 		FString Selected;
 		if (const FTheatreBlockingMode* Mode = FTheatreBlockingMode::Get())
 		{
+			// 2026-11-05: characters, props AND cameras (the host classifies each with list_blocking_cast(bodies=...)
+			// and drops the scene camera / anything outside the shot with a warning).
 			for (const FString& Prim : Mode->GetCast())
 			{
-				if (Prim.Contains(TEXT("/chr/")))
-				{
-					Cast.Add(MakeShared<FJsonValueString>(Prim));
-				}
+				Cast.Add(MakeShared<FJsonValueString>(Prim));
 			}
-			const FString& Tab = Mode->GetState().SelectedTab;
-			if (Tab.Contains(TEXT("/chr/")))
-			{
-				Selected = Tab;
-			}
+			Selected = Mode->GetState().SelectedTab;	// empty for the Scene tab
 		}
 		TArray<TSharedPtr<FJsonValue>> SelectedArr;
 		if (!Selected.IsEmpty())

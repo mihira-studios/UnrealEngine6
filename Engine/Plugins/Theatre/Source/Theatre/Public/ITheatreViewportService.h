@@ -47,6 +47,18 @@ enum class ETheatreGizmoMode : int32
 };
 
 /**
+ * Space the transform gizmo's axes are drawn and dragged in, mirroring the two values of ECoordSystem
+ * (UnrealWidgetFwd.h, EditorFramework) that Theatre offers. Mirrored for the same reason as
+ * ETheatreGizmoMode, and static_asserted the same way in the launcher's TheatreViewportService.cpp.
+ * Parent / Explicit space are deliberately not offered.
+ */
+enum class ETheatreGizmoCoordSpace : int32
+{
+	World = 0,
+	Local = 1,
+};
+
+/**
  * Describes a dockable panel the plugin wants the launcher's chip-dock to host, plus the toggle
  * chip that opens/closes it. The panel CONTENT (a Slate widget) is passed separately because it
  * must be built inside the plugin DLL (e.g. the asset library is created through the plugin's
@@ -354,6 +366,16 @@ public:
 
 	/** Set the gizmo mode. No-op if no viewport is present. */
 	virtual void SetGizmoMode(int32 InMode) = 0;
+
+	/**
+	 * The gizmo space the user CHOSE, as an ETheatreGizmoCoordSpace value (World if no viewport is present).
+	 * This is the choice, not the effective space: Scale always works along the object's own axes, as in
+	 * Unreal's level editor, whatever is chosen here. Shared by every Theatre viewport, kept for the session.
+	 */
+	virtual int32 GetGizmoCoordSpace() const = 0;
+
+	/** Set the gizmo space (World / Local); anything else is treated as World. Same as Ctrl+`. No-op if no viewport. */
+	virtual void SetGizmoCoordSpace(int32 InSpace) = 0;
 
 	/**
 	 * The viewport camera's current location + rotation (UE world space). False if no viewport is

@@ -1,0 +1,314 @@
+[2026.11.03-18.18.53:800][  1]LogPython: [agent-driver] 23:48:53 step 3/4: {"wait_log": "Automation Test Queue Empty", "timeout_s": 1500}
+[2026.11.03-18.19.58:597][675]LogAutomationController: Display: Test Completed. Result={Success} Name={ColumnLayout} Path={Theatre.Blocking.Cast.ColumnLayout}
+[2026.11.03-18.19.58:620][677]LogAutomationController: Display: Test Completed. Result={Success} Name={Bands} Path={Theatre.Blocking.Graph.Layout.Bands}
+[2026.11.03-18.19.58:655][679]LogAutomationController: Display: Test Completed. Result={Success} Name={Collapse} Path={Theatre.Blocking.Graph.Layout.Collapse}
+[2026.11.03-18.19.58:688][681]LogAutomationController: Display: Test Completed. Result={Success} Name={KeepsRouteOrder} Path={Theatre.Blocking.Graph.Layout.KeepsRouteOrder}
+[2026.11.03-18.19.58:721][683]LogAutomationController: Display: Test Completed. Result={Success} Name={TimeIsX} Path={Theatre.Blocking.Graph.Layout.TimeIsX}
+[2026.11.03-18.19.58:755][685]LogAutomationController: Display: Test Completed. Result={Success} Name={LaneOrderAndRuler} Path={Theatre.Blocking.Graph.LaneOrderAndRuler}
+[2026.11.03-18.19.58:798][688]LogAutomationController: Display: Test Completed. Result={Success} Name={SelectionRules} Path={Theatre.Blocking.Group.SelectionRules}
+[2026.11.03-18.19.58:837][690]LogAutomationController: Display: Test Completed. Result={Success} Name={ViewportToggleRules} Path={Theatre.Blocking.Group.ViewportToggleRules}
+[2026.11.03-18.19.58:870][692]LogAutomationController: Display: Test Completed. Result={Success} Name={CategoryParse} Path={Theatre.Blocking.NavAreas.CategoryParse}
+[2026.11.03-18.19.58:904][694]LogAutomationController: Display: Test Completed. Result={Success} Name={Override} Path={Theatre.Blocking.NavAreas.Override}
+[2026.11.03-18.19.58:936][696]LogAutomationController: Display: Test Completed. Result={Success} Name={Policy} Path={Theatre.Blocking.NavAreas.Policy}
+[2026.11.03-18.19.58:983][699]LogAutomationController: Display: Test Completed. Result={Success} Name={BasisFlipsWinding} Path={Theatre.Blocking.NavCoords.BasisFlipsWinding}
+[2026.11.03-18.19.59:022][701]LogAutomationController: Display: Test Completed. Result={Success} Name={BoxConversion} Path={Theatre.Blocking.NavCoords.BoxConversion}
+[2026.11.03-18.19.59:053][703]LogAutomationController: Display: Test Completed. Result={Success} Name={FlatBuffer} Path={Theatre.Blocking.NavCoords.FlatBuffer}
+[2026.11.03-18.19.59:087][705]LogAutomationController: Display: Test Completed. Result={Success} Name={NotSelfInverse} Path={Theatre.Blocking.NavCoords.NotSelfInverse}
+[2026.11.03-18.19.59:122][707]LogAutomationController: Display: Test Completed. Result={Success} Name={RoundTrip} Path={Theatre.Blocking.NavCoords.RoundTrip}
+[2026.11.03-18.19.59:155][709]LogAutomationController: Display: Test Completed. Result={Success} Name={WindingHelpers} Path={Theatre.Blocking.NavCoords.WindingHelpers}
+[2026.11.03-18.19.59:188][711]LogAutomationController: Display: Test Completed. Result={Success} Name={BoxAppend} Path={Theatre.Blocking.NavGeometry.BoxAppend}
+[2026.11.03-18.19.59:220][713]LogAutomationController: Display: Test Completed. Result={Success} Name={CulledDelta} Path={Theatre.Blocking.NavGeometry.CulledDelta}
+[2026.11.03-18.19.59:254][715]LogAutomationController: Display: Test Completed. Result={Success} Name={EmptySpanReason} Path={Theatre.Blocking.NavGeometry.EmptySpanReason}
+[2026.11.03-18.19.59:287][717]LogAutomationController: Display: Test Completed. Result={Success} Name={GapReport} Path={Theatre.Blocking.NavGeometry.GapReport}
+[2026.11.03-18.19.59:320][719]LogAutomationController: Display: Test Completed. Result={Success} Name={HopFeasibility} Path={Theatre.Blocking.NavGeometry.HopFeasibility}
+[2026.11.03-18.19.59:367][722]LogAutomationController: Display: Test Completed. Result={Success} Name={SearchBox} Path={Theatre.Blocking.NavGeometry.SearchBox}
+[2026.11.03-18.19.59:403][724]LogAutomationController: Display: Test Completed. Result={Success} Name={TriMeshAppend} Path={Theatre.Blocking.NavGeometry.TriMeshAppend}
+[2026.11.03-18.19.59:438][726]LogAutomationController: Display: Test Completed. Result={Success} Name={TriMeshCulling} Path={Theatre.Blocking.NavGeometry.TriMeshCulling}
+[2026.11.03-18.19.59:645][728]LogAutomationController: Display: Test Completed. Result={Success} Name={NoCustomNavLinkId} Path={Theatre.Blocking.NavLinks.NoCustomNavLinkId}
+[2026.11.03-18.19.59:678][730]LogAutomationController: Display: Test Completed. Result={Success} Name={CoincidentSurfaces} Path={Theatre.Blocking.NavSpanMerge.CoincidentSurfaces}
+[2026.11.03-18.19.59:715][732]LogAutomationController: Display: Test Completed. Result={Success} Name={AgentParams} Path={Theatre.Blocking.NavTypes.AgentParams}
+[2026.11.03-18.19.59:758][735]LogAutomationController: Display: Test Completed. Result={Success} Name={CastOnEnter} Path={Theatre.Blocking.Ties.CastOnEnter}
+[2026.11.03-18.19.59:797][737]LogAutomationController: Display: Test Completed. Result={Success} Name={Colours} Path={Theatre.Blocking.Ties.Colours}
+[2026.11.03-18.19.59:830][739]LogAutomationController: Display: Test Completed. Result={Success} Name={Components} Path={Theatre.Blocking.Ties.Components}
+[2026.11.03-18.19.59:864][741]LogAutomationController: Display: Test Completed. Result={Success} Name={Wording} Path={Theatre.Blocking.Ties.Wording}
+[2026.11.03-18.19.59:896][743]LogAutomationController: Display: Test Completed. Result={Success} Name={Layout} Path={Theatre.Blocking.Tray.Layout}
+[2026.11.03-18.19.59:931][745]LogAutomationController: Display: Test Completed. Result={Success} Name={Math} Path={Theatre.Fight.AfterGetUp.Math}
+[2026.11.03-18.19.59:974][748]LogAutomationController: Display: Test Completed. Result={Success} Name={RampEndsExact} Path={Theatre.Fight.Align.RampEndsExact}
+[2026.11.03-18.19.59:997][749]LogAutomationController: Display: Test Completed. Result={Success} Name={RefusesOverLimit} Path={Theatre.Fight.Align.RefusesOverLimit}
+[2026.11.03-18.20.00:030][751]LogAutomationController: Display: Test Completed. Result={Success} Name={DepartureFromPlan} Path={Theatre.Fight.Approach.DepartureFromPlan}
+[2026.11.03-18.20.00:073][754]LogAutomationController: Display: Test Completed. Result={Success} Name={ElasticIdleFirst} Path={Theatre.Fight.Approach.ElasticIdleFirst}
+[2026.11.03-18.20.00:113][756]LogAutomationController: Display: Test Completed. Result={Success} Name={FloorRow} Path={Theatre.Fight.Approach.FloorRow}
+[2026.11.03-18.20.00:146][758]LogAutomationController: Display: Test Completed. Result={Success} Name={LastResortStandsAtContact} Path={Theatre.Fight.Approach.LastResortStandsAtContact}
+[2026.11.03-18.20.00:179][760]LogAutomationController: Display: Test Completed. Result={Success} Name={Late} Path={Theatre.Fight.Approach.Late}
+[2026.11.03-18.20.00:212][762]LogAutomationController: Display: Test Completed. Result={Success} Name={LeavesLaterWhenItCannotSlow} Path={Theatre.Fight.Approach.LeavesLaterWhenItCannotSlow}
+[2026.11.03-18.20.00:246][764]LogAutomationController: Display: Test Completed. Result={Success} Name={NoReplan} Path={Theatre.Fight.Approach.NoReplan}
+[2026.11.03-18.20.00:280][766]LogAutomationController: Display: Test Completed. Result={Success} Name={SlowsFirst} Path={Theatre.Fight.Approach.SlowsFirst}
+[2026.11.03-18.20.00:324][769]LogAutomationController: Display: Test Completed. Result={Success} Name={StandIsAmberOnlyOverTheOnTimeLimit} Path={Theatre.Fight.Approach.StandIsAmberOnlyOverTheOnTimeLimit}
+[2026.11.03-18.20.00:365][771]LogAutomationController: Display: Test Completed. Result={Success} Name={ThenLeavesLater} Path={Theatre.Fight.Approach.ThenLeavesLater}
+[2026.11.03-18.20.00:396][773]LogAutomationController: Display: Test Completed. Result={Success} Name={Choose} Path={Theatre.Fight.Basis.Choose}
+[2026.11.03-18.20.00:429][775]LogAutomationController: Display: Test Completed. Result={Success} Name={Sh004} Path={Theatre.Fight.Basis.Sh004}
+[2026.11.03-18.20.00:462][777]LogAutomationController: Display: Test Completed. Result={Success} Name={StandPoint} Path={Theatre.Fight.Basis.StandPoint}
+[2026.11.03-18.20.00:496][779]LogAutomationController: Display: Test Completed. Result={Success} Name={HashCoversWhatPlaysOnly} Path={Theatre.Fight.Catalogue.HashCoversWhatPlaysOnly}
+[2026.11.03-18.20.00:530][781]LogAutomationController: Display: Test Completed. Result={Success} Name={MalformedMirrorsPython} Path={Theatre.Fight.Catalogue.MalformedMirrorsPython}
+[2026.11.03-18.20.00:574][784]LogAutomationController: Display: Test Completed. Result={Success} Name={ParsesAndKeepsOrder} Path={Theatre.Fight.Catalogue.ParsesAndKeepsOrder}
+[2026.11.03-18.20.00:624][787]LogAutomationController: Display: Test Completed. Result={Success} Name={SelectMirrorsPython} Path={Theatre.Fight.Catalogue.SelectMirrorsPython}
+[2026.11.03-18.20.00:663][789]LogAutomationController: Display: Test Completed. Result={Success} Name={FindStop} Path={Theatre.Fight.Departure.FindStop}
+[2026.11.03-18.20.00:696][791]LogAutomationController: Display: Test Completed. Result={Success} Name={RunTimeHold} Path={Theatre.Fight.Departure.RunTimeHold}
+[2026.11.03-18.20.00:740][794]LogAutomationController: Display: Test Completed. Result={Success} Name={Classify} Path={Theatre.Fight.Direction.Classify}
+[2026.11.03-18.20.00:779][796]LogAutomationController: Display: Test Completed. Result={Success} Name={ApproachMath} Path={Theatre.Fight.Facing.ApproachMath}
+[2026.11.03-18.20.00:812][798]LogAutomationController: Display: Test Completed. Result={Success} Name={MakeContactApproach} Path={Theatre.Fight.Facing.MakeContactApproach}
+[2026.11.03-18.20.00:846][800]LogAutomationController: Display: Test Completed. Result={Success} Name={OnTimeStand} Path={Theatre.Fight.Facing.OnTimeStand}
+[2026.11.03-18.20.00:878][802]LogAutomationController: Display: Test Completed. Result={Success} Name={Stitch} Path={Theatre.Fight.Facing.Stitch}
+[2026.11.03-18.20.00:912][804]LogAutomationController: Display: Test Completed. Result={Success} Name={PairsPartOnPairedTakesOnly} Path={Theatre.Fight.Fingerprint.PairsPartOnPairedTakesOnly}
+[2026.11.03-18.20.00:946][806]LogAutomationController: Display: Test Completed. Result={Success} Name={Decide} Path={Theatre.Fight.GetUp.Decide}
+[2026.11.03-18.20.00:979][808]LogAutomationController: Display: Test Completed. Result={Success} Name={Fingerprint} Path={Theatre.Fight.GetUp.Fingerprint}
+[2026.11.03-18.20.01:012][810]LogAutomationController: Display: Test Completed. Result={Success} Name={IdenticalRolesCoincide} Path={Theatre.Fight.Offset.IdenticalRolesCoincide}
+[2026.11.03-18.20.01:058][813]LogAutomationController: Display: Test Completed. Result={Success} Name={MeshFrameToActorFrame} Path={Theatre.Fight.Offset.MeshFrameToActorFrame}
+[2026.11.03-18.20.01:107][816]LogAutomationController: Display: Test Completed. Result={Success} Name={ModelsAgreeOnlyWithoutATrackStart} Path={Theatre.Fight.Offset.ModelsAgreeOnlyWithoutATrackStart}
+[2026.11.03-18.20.01:158][819]LogAutomationController: Display: Test Completed. Result={Success} Name={ScaledRootRefused} Path={Theatre.Fight.Offset.ScaledRootRefused}
+[2026.11.03-18.20.01:207][822]LogAutomationController: Display: Test Completed. Result={Success} Name={TiltReportedNotDropped} Path={Theatre.Fight.Offset.TiltReportedNotDropped}
+[2026.11.03-18.20.01:245][824]LogAutomationController: Display: Test Completed. Result={Success} Name={LeadCatalogueParses} Path={Theatre.Fight.Pairs.LeadCatalogueParses}
+[2026.11.03-18.20.07:479][826]LogAutomationController: Display: Test Completed. Result={Success} Name={OffsetMatchesProbe} Path={Theatre.Fight.Pairs.OffsetMatchesProbe}
+[2026.11.03-18.20.07:534][829]LogAutomationController: Display: Test Completed. Result={Success} Name={ClipStartRecord} Path={Theatre.Fight.Pin.ClipStartRecord}
+[2026.11.03-18.20.07:680][831]LogAutomationController: Display: Test Completed. Result={Success} Name={HoldAndLate} Path={Theatre.Fight.Pin.HoldAndLate}
+[2026.11.03-18.20.07:750][833]LogAutomationController: Display: Test Completed. Result={Success} Name={StepRoundTrip} Path={Theatre.Fight.Pin.StepRoundTrip}
+[2026.11.03-18.20.07:788][835]LogAutomationController: Display: Test Completed. Result={Success} Name={BehindTheVictim} Path={Theatre.Fight.Pose.BehindTheVictim}
+[2026.11.03-18.20.07:822][837]LogAutomationController: Display: Test Completed. Result={Success} Name={DifferenceWraps} Path={Theatre.Fight.Pose.DifferenceWraps}
+[2026.11.03-18.20.07:858][839]LogAutomationController: Display: Test Completed. Result={Success} Name={RoundTrip} Path={Theatre.Fight.Pose.RoundTrip}
+[2026.11.03-18.20.07:897][841]LogAutomationController: Display: Test Completed. Result={Success} Name={ArrivalControl} Path={Theatre.Fight.Trim.ArrivalControl}
+[2026.11.03-18.20.07:929][843]LogAutomationController: Display: Test Completed. Result={Success} Name={ExtendedSteps} Path={Theatre.GenAnim.ShotSimRange.ExtendedSteps}
+[2026.11.03-18.20.07:962][845]LogAutomationController: Display: Test Completed. Result={Success} Name={LegacyIsThePreB3Numbers} Path={Theatre.GenAnim.ShotSimRange.LegacyIsThePreB3Numbers}
+[2026.11.03-18.20.07:998][847]LogAutomationController: Display: Test Completed. Result={Success} Name={SettleWalkOnAndCap} Path={Theatre.GenAnim.ShotSimRange.SettleWalkOnAndCap}
+[2026.11.03-18.20.08:029][849]LogAutomationController: Display: Test Completed. Result={Success} Name={ValidateRefusesNonsense} Path={Theatre.GenAnim.ShotSimRange.ValidateRefusesNonsense}
+[2026.11.03-18.20.08:061][851]LogAutomationController: Display: Test Completed. Result={Success} Name={AuthoredTravelSolvesCruise} Path={Theatre.GenAnim.Solver.AuthoredTravelSolvesCruise}
+[2026.11.03-18.20.08:095][853]LogAutomationController: Display: Test Completed. Result={Success} Name={AutoGaitStaging} Path={Theatre.GenAnim.Solver.AutoGaitStaging}
+[2026.11.03-18.20.08:128][855]LogAutomationController: Display: Test Completed. Result={Success} Name={BlankTravelWalksAtNominal} Path={Theatre.GenAnim.Solver.BlankTravelWalksAtNominal}
+[2026.11.03-18.20.08:162][857]LogAutomationController: Display: Test Completed. Result={Success} Name={CornerRadiusFixedPointConverges} Path={Theatre.GenAnim.Solver.CornerRadiusFixedPointConverges}
+[2026.11.03-18.20.08:195][859]LogAutomationController: Display: Test Completed. Result={Success} Name={DrivenLegGaitIndexParallelToSpeed} Path={Theatre.GenAnim.Solver.DrivenLegGaitIndexParallelToSpeed}
+[2026.11.03-18.20.08:228][861]LogAutomationController: Display: Test Completed. Result={Success} Name={GaitGapPicksNearestBandAndHitsTime} Path={Theatre.GenAnim.Solver.GaitGapPicksNearestBandAndHitsTime}
+[2026.11.03-18.20.08:263][863]LogAutomationController: Display: Test Completed. Result={Success} Name={InfeasibleWarnsAndSolvesAnyway} Path={Theatre.GenAnim.Solver.InfeasibleWarnsAndSolvesAnyway}
+[2026.11.03-18.20.08:295][865]LogAutomationController: Display: Test Completed. Result={Success} Name={MovingStartLeg1} Path={Theatre.GenAnim.Solver.MovingStartLeg1}
+[2026.11.03-18.20.08:328][867]LogAutomationController: Display: Test Completed. Result={Success} Name={NearestBandTieKeepsLowerGait} Path={Theatre.GenAnim.Solver.NearestBandTieKeepsLowerGait}
+[2026.11.03-18.20.08:372][870]LogAutomationController: Display: Test Completed. Result={Success} Name={SelfConsistentLegNeverFlagged} Path={Theatre.GenAnim.Solver.SelfConsistentLegNeverFlagged}
+[2026.11.03-18.20.08:413][872]LogAutomationController: Display: Test Completed. Result={Success} Name={StartFacing} Path={Theatre.GenAnim.Solver.StartFacing}
+[2026.11.03-18.20.08:446][874]LogAutomationController: Display: Test Completed. Result={Success} Name={StopStaysSharpPassRounds} Path={Theatre.GenAnim.Solver.StopStaysSharpPassRounds}
+[2026.11.03-18.20.08:478][876]LogAutomationController: Display: Test Completed. Result={Success} Name={TraversalPieceAuthoredTravelHitsTime} Path={Theatre.GenAnim.Solver.TraversalPieceAuthoredTravelHitsTime}
+[2026.11.03-18.20.08:512][878]LogAutomationController: Display: Test Completed. Result={Success} Name={TraversalPieceBlankTravel} Path={Theatre.GenAnim.Solver.TraversalPieceBlankTravel}
+[2026.11.03-18.20.08:555][881]LogAutomationController: Display: Test Completed. Result={Success} Name={TraversalPieceExitIntoStopFollowsStopRamp} Path={Theatre.GenAnim.Solver.TraversalPieceExitIntoStopFollowsStopRamp}
+[2026.11.03-18.20.08:596][883]LogAutomationController: Display: Test Completed. Result={Success} Name={TraversalPieceImpossibleTimeWarnsAndSolvesAnyway} Path={Theatre.GenAnim.Solver.TraversalPieceImpossibleTimeWarnsAndSolvesAnyway}
+[2026.11.03-18.20.08:630][885]LogAutomationController: Display: Test Completed. Result={Success} Name={TraversalPieceLeavesOtherLegsUnchanged} Path={Theatre.GenAnim.Solver.TraversalPieceLeavesOtherLegsUnchanged}
+[2026.11.03-18.20.08:661][887]LogAutomationController: Display: Test Completed. Result={Success} Name={TraversalPieceRefusesMalformed} Path={Theatre.GenAnim.Solver.TraversalPieceRefusesMalformed}
+[2026.11.03-18.20.08:696][889]LogAutomationController: Display: Test Completed. Result={Success} Name={TraversalPieceSlowdownFollowsTakeOffCap} Path={Theatre.GenAnim.Solver.TraversalPieceSlowdownFollowsTakeOffCap}
+[2026.11.03-18.20.08:728][891]LogAutomationController: Display: Test Completed. Result={Success} Name={TraversalPieceStraddlesPassMark} Path={Theatre.GenAnim.Solver.TraversalPieceStraddlesPassMark}
+[2026.11.03-18.20.08:761][893]LogAutomationController: Display: Test Completed. Result={Success} Name={TraversalPieceTakeOffAndLandingStaySharp} Path={Theatre.GenAnim.Solver.TraversalPieceTakeOffAndLandingStaySharp}
+[2026.11.03-18.20.08:795][895]LogAutomationController: Display: Test Completed. Result={Success} Name={TurnInsideHoldExtendsAndWarns} Path={Theatre.GenAnim.Solver.TurnInsideHoldExtendsAndWarns}
+[2026.11.03-18.20.08:829][897]LogAutomationController: Display: Test Completed. Result={Success} Name={AfterAPassInheritsTheArrivingGait} Path={Theatre.Route.AutoGait.AfterAPassInheritsTheArrivingGait}
+[2026.11.03-18.20.08:861][899]LogAutomationController: Display: Test Completed. Result={Success} Name={AfterStartOrStopKeepsItsOwnChoice} Path={Theatre.Route.AutoGait.AfterStartOrStopKeepsItsOwnChoice}
+[2026.11.03-18.20.08:896][901]LogAutomationController: Display: Test Completed. Result={Success} Name={OneRule} Path={Theatre.Route.AutoGait.OneRule}
+[2026.11.03-18.20.08:929][903]LogAutomationController: Display: Test Completed. Result={Success} Name={PlannerPlansTheCarriedGait} Path={Theatre.Route.AutoGait.PlannerPlansTheCarriedGait}
+[2026.11.03-18.20.08:972][906]LogAutomationController: Display: Test Completed. Result={Success} Name={RuleOffIsTheGenAnimSolve} Path={Theatre.Route.AutoGait.RuleOffIsTheGenAnimSolve}
+[2026.11.03-18.20.09:012][908]LogAutomationController: Display: Test Completed. Result={Success} Name={CharactersOnlyPullUnchanged} Path={Theatre.Route.Buttons.CharactersOnlyPullUnchanged}
+[2026.11.03-18.20.09:045][910]LogAutomationController: Display: Test Completed. Result={Success} Name={ChoiceFollowsActivationWithoutPreview} Path={Theatre.Route.Buttons.ChoiceFollowsActivationWithoutPreview}
+[2026.11.03-18.20.09:079][912]LogAutomationController: Display: Test Completed. Result={Success} Name={ChoiceNewestUnrecorded} Path={Theatre.Route.Buttons.ChoiceNewestUnrecorded}
+[2026.11.03-18.20.09:119][914]LogAutomationController: Display: Test Completed. Result={Success} Name={ChoiceStableAcrossPreview} Path={Theatre.Route.Buttons.ChoiceStableAcrossPreview}
+[2026.11.03-18.20.09:150][916]LogAutomationController: Display: Test Completed. Result={Success} Name={Classify} Path={Theatre.Route.Buttons.Classify}
+[2026.11.03-18.20.09:185][918]LogAutomationController: Display: Test Completed. Result={Success} Name={HolderPullsHeldProp} Path={Theatre.Route.Buttons.HolderPullsHeldProp}
+[2026.11.03-18.20.09:223][920]LogAutomationController: Display: Test Completed. Result={Success} Name={KeptLeaderNumber} Path={Theatre.Route.Buttons.KeptLeaderNumber}
+[2026.11.03-18.20.09:254][922]LogAutomationController: Display: Test Completed. Result={Success} Name={KeptOnProjection} Path={Theatre.Route.Buttons.KeptOnProjection}
+[2026.11.03-18.20.09:290][924]LogAutomationController: Display: Test Completed. Result={Success} Name={KinematicRecheck} Path={Theatre.Route.Buttons.KinematicRecheck}
+[2026.11.03-18.20.09:320][926]LogAutomationController: Display: Test Completed. Result={Success} Name={LeaderPropPullsConvoy} Path={Theatre.Route.Buttons.LeaderPropPullsConvoy}
+[2026.11.03-18.20.09:357][928]LogAutomationController: Display: Test Completed. Result={Success} Name={LeaderPullsFollowerForCheck} Path={Theatre.Route.Buttons.LeaderPullsFollowerForCheck}
+[2026.11.03-18.20.09:390][930]LogAutomationController: Display: Test Completed. Result={Success} Name={LosslessLeaderSeconds} Path={Theatre.Route.Buttons.LosslessLeaderSeconds}
+[2026.11.03-18.20.09:421][932]LogAutomationController: Display: Test Completed. Result={Success} Name={Order} Path={Theatre.Route.Buttons.Order}
+[2026.11.03-18.20.09:455][934]LogAutomationController: Display: Test Completed. Result={Success} Name={OrderLeadersFirst} Path={Theatre.Route.Buttons.OrderLeadersFirst}
+[2026.11.03-18.20.09:489][936]LogAutomationController: Display: Test Completed. Result={Success} Name={ReuseKeyAfterLeaderCommit} Path={Theatre.Route.Buttons.ReuseKeyAfterLeaderCommit}
+[2026.11.03-18.20.09:521][938]LogAutomationController: Display: Test Completed. Result={Success} Name={SkippedLeaderSkipsFollower} Path={Theatre.Route.Buttons.SkippedLeaderSkipsFollower}
+[2026.11.03-18.20.09:565][941]LogAutomationController: Display: Test Completed. Result={Success} Name={Episodes} Path={Theatre.Route.Clearance.Episodes}
+[2026.11.03-18.20.09:606][943]LogAutomationController: Display: Test Completed. Result={Success} Name={MarkSpanAndWords} Path={Theatre.Route.Clearance.MarkSpanAndWords}
+[2026.11.03-18.20.09:637][945]LogAutomationController: Display: Test Completed. Result={Success} Name={SameCharacterNeverPaired} Path={Theatre.Route.Clearance.SameCharacterNeverPaired}
+[2026.11.03-18.20.09:672][947]LogAutomationController: Display: Test Completed. Result={Success} Name={ShotRangeOnly} Path={Theatre.Route.Clearance.ShotRangeOnly}
+[2026.11.03-18.20.09:704][949]LogAutomationController: Display: Test Completed. Result={Success} Name={ThresholdSetting} Path={Theatre.Route.Clearance.ThresholdSetting}
+[2026.11.03-18.20.09:739][951]LogAutomationController: Display: Test Completed. Result={Success} Name={ShippedListPlays} Path={Theatre.Route.Clips.Content.ShippedListPlays}
+[2026.11.03-18.20.09:773][953]LogAutomationController: Display: Test Completed. Result={Success} Name={Parse} Path={Theatre.Route.Clips.List.Parse}
+[2026.11.03-18.20.09:816][956]LogAutomationController: Display: Test Completed. Result={Success} Name={VariantOverridesDefault} Path={Theatre.Route.Clips.Select.VariantOverridesDefault}
+[2026.11.03-18.20.09:858][958]LogAutomationController: Display: Test Completed. Result={Success} Name={BackWindowAnchor} Path={Theatre.Route.Clips.Traversal.Geometry.BackWindowAnchor}
+[2026.11.03-18.20.09:890][960]LogAutomationController: Display: Test Completed. Result={Success} Name={FromClipPoints} Path={Theatre.Route.Clips.Traversal.Geometry.FromClipPoints}
+[2026.11.03-18.20.09:921][962]LogAutomationController: Display: Test Completed. Result={Success} Name={Parse} Path={Theatre.Route.Clips.Traversal.List.Parse}
+[2026.11.03-18.20.09:955][964]LogAutomationController: Display: Test Completed. Result={Success} Name={GaitBandVariant} Path={Theatre.Route.Clips.Traversal.Select.GaitBandVariant}
+[2026.11.03-18.20.09:999][967]LogAutomationController: Display: Test Completed. Result={Success} Name={HurdleClipFacts} Path={Theatre.Route.Clips.Traversal.HurdleClipFacts}
+[2026.11.03-18.20.10:040][969]LogAutomationController: Display: Test Completed. Result={Success} Name={SpikeClipFacts} Path={Theatre.Route.Clips.Traversal.SpikeClipFacts}
+[2026.11.03-18.20.10:073][971]LogAutomationController: Display: Test Completed. Result={Success} Name={Queried} Path={Theatre.Route.Crossing.Ground.Queried}
+[2026.11.03-18.20.10:115][974]LogAutomationController: Display: Test Completed. Result={Success} Name={MarkRules} Path={Theatre.Route.Crossing.Invalid.MarkRules}
+[2026.11.03-18.20.10:156][976]LogAutomationController: Display: Test Completed. Result={Success} Name={FromTheLastWarpWindow} Path={Theatre.Route.Crossing.Landing.FromTheLastWarpWindow}
+[2026.11.03-18.20.10:189][978]LogAutomationController: Display: Test Completed. Result={Success} Name={AutomaticClassAgainstTheTakeOffHeight} Path={Theatre.Route.Crossing.Mantle.AutomaticClassAgainstTheTakeOffHeight}
+[2026.11.03-18.20.10:232][981]LogAutomationController: Display: Test Completed. Result={Success} Name={ClimbByHeight} Path={Theatre.Route.Crossing.Mantle.ClimbByHeight}
+[2026.11.03-18.20.10:271][983]LogAutomationController: Display: Test Completed. Result={Success} Name={LandingIsArrivalRule} Path={Theatre.Route.Crossing.Mantle.LandingIsArrivalRule}
+[2026.11.03-18.20.10:307][985]LogAutomationController: Display: Test Completed. Result={Success} Name={LandsOnTheTop} Path={Theatre.Route.Crossing.Mantle.LandsOnTheTop}
+[2026.11.03-18.20.10:340][987]LogAutomationController: Display: Test Completed. Result={Success} Name={StoredClimbFromABoxTop} Path={Theatre.Route.Crossing.Mantle.StoredClimbFromABoxTop}
+[2026.11.03-18.20.10:372][989]LogAutomationController: Display: Test Completed. Result={Success} Name={ObliqueApproachSquaresToTheFace} Path={Theatre.Route.Crossing.Vault.ObliqueApproachSquaresToTheFace}
+[2026.11.03-18.20.10:410][991]LogAutomationController: Display: Test Completed. Result={Success} Name={PlacementRules} Path={Theatre.Route.Crossing.Vault.PlacementRules}
+[2026.11.03-18.20.10:440][993]LogAutomationController: Display: Test Completed. Result={Success} Name={RotatedBoxSameAnswer} Path={Theatre.Route.Crossing.Vault.RotatedBoxSameAnswer}
+[2026.11.03-18.20.10:473][995]LogAutomationController: Display: Test Completed. Result={Success} Name={SizeIsAGuideline} Path={Theatre.Route.Crossing.Vault.SizeIsAGuideline}
+[2026.11.03-18.20.10:506][997]LogAutomationController: Display: Test Completed. Result={Success} Name={SquareOn} Path={Theatre.Route.Crossing.Vault.SquareOn}
+[2026.11.03-18.20.10:539][999]LogAutomationController: Display: Test Completed. Result={Success} Name={Deterministic} Path={Theatre.Route.Crossing.Deterministic}
+[2026.11.03-18.20.10:581][  2]LogAutomationController: Display: Test Completed. Result={Success} Name={StoredPin} Path={Theatre.Route.Crossing.StoredPin}
+[2026.11.03-18.20.10:624][  4]LogAutomationController: Display: Test Completed. Result={Success} Name={HysteresisAtTheSplit} Path={Theatre.Route.Detect.Climb.HysteresisAtTheSplit}
+[2026.11.03-18.20.10:656][  6]LogAutomationController: Display: Test Completed. Result={Success} Name={MarkOn100cmBoxIsMantle} Path={Theatre.Route.Detect.Climb.MarkOn100cmBoxIsMantle}
+[2026.11.03-18.20.10:700][  9]LogAutomationController: Display: Test Completed. Result={Success} Name={MarkOn200cmBoxIsClimb} Path={Theatre.Route.Detect.Climb.MarkOn200cmBoxIsClimb}
+[2026.11.03-18.20.10:739][ 11]LogAutomationController: Display: Test Completed. Result={Success} Name={ThirtyCmIsAStep} Path={Theatre.Route.Detect.Climb.ThirtyCmIsAStep}
+[2026.11.03-18.20.10:772][ 13]LogAutomationController: Display: Test Completed. Result={Success} Name={BoxAcrossAStraightLeg} Path={Theatre.Route.Detect.Vault.BoxAcrossAStraightLeg}
+[2026.11.03-18.20.10:806][ 15]LogAutomationController: Display: Test Completed. Result={Success} Name={ClimbFromTop} Path={Theatre.Route.Detect.ClimbFromTop}
+[2026.11.03-18.20.10:841][ 17]LogAutomationController: Display: Test Completed. Result={Success} Name={LegProfile} Path={Theatre.Route.Detect.LegProfile}
+[2026.11.03-18.20.10:872][ 19]LogAutomationController: Display: Test Completed. Result={Success} Name={LegStartsOnTop} Path={Theatre.Route.Detect.LegStartsOnTop}
+[2026.11.03-18.20.10:916][ 22]LogAutomationController: Display: Test Completed. Result={Success} Name={WalkOnTop} Path={Theatre.Route.Detect.WalkOnTop}
+[2026.11.03-18.20.10:955][ 24]LogAutomationController: Display: Test Completed. Result={Success} Name={FollowGround} Path={Theatre.Route.Edit.FollowGround}
+[2026.11.03-18.20.10:989][ 26]LogAutomationController: Display: Test Completed. Result={Success} Name={HoldText} Path={Theatre.Route.Edit.HoldText}
+[2026.11.03-18.20.11:023][ 28]LogAutomationController: Display: Test Completed. Result={Success} Name={PairAfterPill} Path={Theatre.Route.Edit.PairAfterPill}
+[2026.11.03-18.20.11:056][ 30]LogAutomationController: Display: Test Completed. Result={Success} Name={PairCardText} Path={Theatre.Route.Edit.PairCardText}
+[2026.11.03-18.20.11:100][ 33]LogAutomationController: Display: Test Completed. Result={Success} Name={SyncPillText} Path={Theatre.Route.Edit.SyncPillText}
+[2026.11.03-18.20.11:141][ 35]LogAutomationController: Display: Test Completed. Result={Success} Name={ArrivalOffset} Path={Theatre.Route.InStride.ArrivalOffset}
+[2026.11.03-18.20.11:172][ 37]LogAutomationController: Display: Test Completed. Result={Success} Name={Fingerprint} Path={Theatre.Route.InStride.Fingerprint}
+[2026.11.03-18.20.11:206][ 39]LogAutomationController: Display: Test Completed. Result={Success} Name={Infeasible} Path={Theatre.Route.InStride.Infeasible}
+[2026.11.03-18.20.11:249][ 42]LogAutomationController: Display: Test Completed. Result={Success} Name={PastMark} Path={Theatre.Route.InStride.PastMark}
+[2026.11.03-18.20.11:288][ 44]LogAutomationController: Display: Test Completed. Result={Success} Name={PlanTurn} Path={Theatre.Route.InStride.PlanTurn}
+[2026.11.03-18.20.11:325][ 46]LogAutomationController: Display: Test Completed. Result={Success} Name={PlaySteps} Path={Theatre.Route.InStride.PlaySteps}
+[2026.11.03-18.20.11:356][ 48]LogAutomationController: Display: Test Completed. Result={Success} Name={Shift} Path={Theatre.Route.InStride.Shift}
+[2026.11.03-18.20.11:390][ 50]LogAutomationController: Display: Test Completed. Result={Success} Name={StartSnap} Path={Theatre.Route.InStride.StartSnap}
+[2026.11.03-18.20.11:422][ 52]LogAutomationController: Display: Test Completed. Result={Success} Name={StopRampAcrossPass} Path={Theatre.Route.InStride.StopRampAcrossPass}
+[2026.11.03-18.20.11:457][ 54]LogAutomationController: Display: Test Completed. Result={Success} Name={RunOffEndRule} Path={Theatre.Route.Jump.Bake.RunOffEndRule}
+[2026.11.03-18.20.11:489][ 56]LogAutomationController: Display: Test Completed. Result={Success} Name={DropToTheFloor} Path={Theatre.Route.Jump.Detect.DropToTheFloor}
+[2026.11.03-18.20.11:523][ 58]LogAutomationController: Display: Test Completed. Result={Success} Name={LevelGap} Path={Theatre.Route.Jump.Detect.LevelGap}
+[2026.11.03-18.20.11:555][ 60]LogAutomationController: Display: Test Completed. Result={Success} Name={NotAJump} Path={Theatre.Route.Jump.Detect.NotAJump}
+[2026.11.03-18.20.11:591][ 62]LogAutomationController: Display: Test Completed. Result={Success} Name={NotOffered} Path={Theatre.Route.Jump.Detect.NotOffered}
+[2026.11.03-18.20.11:622][ 64]LogAutomationController: Display: Test Completed. Result={Success} Name={TwoDipsFirstOnly} Path={Theatre.Route.Jump.Detect.TwoDipsFirstOnly}
+[2026.11.03-18.20.11:656][ 66]LogAutomationController: Display: Test Completed. Result={Success} Name={RowShape} Path={Theatre.Route.Jump.Record.RowShape}
+[2026.11.03-18.20.11:699][ 69]LogAutomationController: Display: Test Completed. Result={Success} Name={ApexFlightTime} Path={Theatre.Route.Jump.Resolve.ApexFlightTime}
+[2026.11.03-18.20.11:738][ 71]LogAutomationController: Display: Test Completed. Result={Success} Name={ArcBlockerRule} Path={Theatre.Route.Jump.Resolve.ArcBlockerRule}
+[2026.11.03-18.20.11:772][ 73]LogAutomationController: Display: Test Completed. Result={Success} Name={CarryOffTheTopFallsBackToFlat} Path={Theatre.Route.Jump.Resolve.CarryOffTheTopFallsBackToFlat}
+[2026.11.03-18.20.11:807][ 75]LogAutomationController: Display: Test Completed. Result={Success} Name={DropVersusGap} Path={Theatre.Route.Jump.Resolve.DropVersusGap}
+[2026.11.03-18.20.11:840][ 77]LogAutomationController: Display: Test Completed. Result={Success} Name={LeadGap301AtWalk} Path={Theatre.Route.Jump.Resolve.LeadGap301AtWalk}
+[2026.11.03-18.20.11:872][ 79]LogAutomationController: Display: Test Completed. Result={Success} Name={LevelGapWalkAndRun} Path={Theatre.Route.Jump.Resolve.LevelGapWalkAndRun}
+[2026.11.03-18.20.11:908][ 81]LogAutomationController: Display: Test Completed. Result={Success} Name={Refusals} Path={Theatre.Route.Jump.Resolve.Refusals}
+[2026.11.03-18.20.11:939][ 83]LogAutomationController: Display: Test Completed. Result={Success} Name={ReplanKeepsNAndTheLanding} Path={Theatre.Route.Jump.Resolve.ReplanKeepsNAndTheLanding}
+[2026.11.03-18.20.11:973][ 85]LogAutomationController: Display: Test Completed. Result={Success} Name={RunUpFromAStandstill} Path={Theatre.Route.Jump.Resolve.RunUpFromAStandstill}
+[2026.11.03-18.20.12:006][ 87]LogAutomationController: Display: Test Completed. Result={Success} Name={RunUpTooShortIsAmberAndHonest} Path={Theatre.Route.Jump.Resolve.RunUpTooShortIsAmberAndHonest}
+[2026.11.03-18.20.12:041][ 89]LogAutomationController: Display: Test Completed. Result={Success} Name={TakeOffNeverBehindTheStart} Path={Theatre.Route.Jump.Resolve.TakeOffNeverBehindTheStart}
+[2026.11.03-18.20.12:083][ 92]LogAutomationController: Display: Test Completed. Result={Success} Name={Deterministic} Path={Theatre.Route.Jump.Rules.Deterministic}
+[2026.11.03-18.20.12:123][ 94]LogAutomationController: Display: Test Completed. Result={Success} Name={Drop} Path={Theatre.Route.Jump.Rules.Drop}
+[2026.11.03-18.20.12:156][ 96]LogAutomationController: Display: Test Completed. Result={Success} Name={Forecast} Path={Theatre.Route.Jump.Rules.Forecast}
+[2026.11.03-18.20.12:188][ 98]LogAutomationController: Display: Test Completed. Result={Success} Name={GapLandsExactly} Path={Theatre.Route.Jump.Rules.GapLandsExactly}
+[2026.11.03-18.20.12:223][100]LogAutomationController: Display: Test Completed. Result={Success} Name={LaunchRule} Path={Theatre.Route.Jump.Rules.LaunchRule}
+[2026.11.03-18.20.12:256][102]LogAutomationController: Display: Test Completed. Result={Success} Name={Refusals} Path={Theatre.Route.Jump.Rules.Refusals}
+[2026.11.03-18.20.12:290][104]LogAutomationController: Display: Test Completed. Result={Success} Name={SeamVelocity} Path={Theatre.Route.Jump.Rules.SeamVelocity}
+[2026.11.03-18.20.12:322][106]LogAutomationController: Display: Test Completed. Result={Success} Name={IgnoredJumpSaysWhy} Path={Theatre.Route.Jump.Stitch.IgnoredJumpSaysWhy}
+[2026.11.03-18.20.12:356][108]LogAutomationController: Display: Test Completed. Result={Success} Name={JumpOffAMantleTop} Path={Theatre.Route.Jump.Stitch.JumpOffAMantleTop}
+[2026.11.03-18.20.12:390][110]LogAutomationController: Display: Test Completed. Result={Success} Name={LandingAtOrPastTheMarkIsArrival} Path={Theatre.Route.Jump.Stitch.LandingAtOrPastTheMarkIsArrival}
+[2026.11.03-18.20.12:423][112]LogAutomationController: Display: Test Completed. Result={Success} Name={RunOffAfterTheTouchdown} Path={Theatre.Route.Jump.Stitch.RunOffAfterTheTouchdown}
+[2026.11.03-18.20.12:454][114]LogAutomationController: Display: Test Completed. Result={Success} Name={RunUpFieldsIgnoredWhenUnset} Path={Theatre.Route.Jump.Stitch.RunUpFieldsIgnoredWhenUnset}
+[2026.11.03-18.20.12:489][116]LogAutomationController: Display: Test Completed. Result={Success} Name={RunUpSectionIsTimedAndDriven} Path={Theatre.Route.Jump.Stitch.RunUpSectionIsTimedAndDriven}
+[2026.11.03-18.20.12:522][118]LogAutomationController: Display: Test Completed. Result={Success} Name={StraightWalkOnASmallTop} Path={Theatre.Route.Jump.Stitch.StraightWalkOnASmallTop}
+[2026.11.03-18.20.12:556][120]LogAutomationController: Display: Test Completed. Result={Success} Name={TakeOffAtTheLegStart} Path={Theatre.Route.Jump.Stitch.TakeOffAtTheLegStart}
+[2026.11.03-18.20.12:589][122]LogAutomationController: Display: Test Completed. Result={Success} Name={BatchOrder} Path={Theatre.Route.Kinematic.BatchOrder}
+[2026.11.03-18.20.12:623][124]LogAutomationController: Display: Test Completed. Result={Success} Name={FingerprintCodeKeys} Path={Theatre.Route.Kinematic.FingerprintCodeKeys}
+[2026.11.03-18.20.12:656][126]LogAutomationController: Display: Test Completed. Result={Success} Name={Guards} Path={Theatre.Route.Kinematic.Guards}
+[2026.11.03-18.20.12:689][128]LogAutomationController: Display: Test Completed. Result={Success} Name={Describe} Path={Theatre.Route.LandingNote.Describe}
+[2026.11.03-18.20.12:722][130]LogAutomationController: Display: Test Completed. Result={Success} Name={MantleEarlyStop} Path={Theatre.Route.Montage.Content.MantleEarlyStop}
+[2026.11.03-18.20.12:757][132]LogAutomationController: Display: Test Completed. Result={Success} Name={StandMantleConditionalStopper} Path={Theatre.Route.Montage.Content.StandMantleConditionalStopper}
+[2026.11.03-18.20.12:790][134]LogAutomationController: Display: Test Completed. Result={Success} Name={StandMantleHeldInput} Path={Theatre.Route.Montage.Content.StandMantleHeldInput}
+[2026.11.03-18.20.12:824][136]LogAutomationController: Display: Test Completed. Result={Success} Name={VaultTargets} Path={Theatre.Route.Montage.Content.VaultTargets}
+[2026.11.03-18.20.12:856][138]LogAutomationController: Display: Test Completed. Result={Success} Name={HandOff} Path={Theatre.Route.Montage.Rules.HandOff}
+[2026.11.03-18.20.12:891][140]LogAutomationController: Display: Test Completed. Result={Success} Name={Ragdoll} Path={Theatre.Route.Montage.Rules.Ragdoll}
+[2026.11.03-18.20.12:923][142]LogAutomationController: Display: Test Completed. Result={Success} Name={TakeOff} Path={Theatre.Route.Montage.Rules.TakeOff}
+[2026.11.03-18.20.12:957][144]LogAutomationController: Display: Test Completed. Result={Success} Name={DiscardFilter} Path={Theatre.Route.Preview.DiscardFilter}
+[2026.11.03-18.20.12:992][146]LogAutomationController: Display: Test Completed. Result={Success} Name={KeptReuseKey} Path={Theatre.Route.Preview.KeptReuseKey}
+[2026.11.03-18.20.13:024][148]LogAutomationController: Display: Test Completed. Result={Success} Name={ResyncCoversLeaf} Path={Theatre.Route.Preview.ResyncCoversLeaf}
+[2026.11.03-18.20.13:058][150]LogAutomationController: Display: Test Completed. Result={Success} Name={ScratchPath} Path={Theatre.Route.Preview.ScratchPath}
+[2026.11.03-18.20.13:090][152]LogAutomationController: Display: Test Completed. Result={Success} Name={ClimbHint} Path={Theatre.Route.Row.BuildSteps.ClimbHint}
+[2026.11.03-18.20.13:125][154]LogAutomationController: Display: Test Completed. Result={Success} Name={ExplicitTakePaths} Path={Theatre.Route.Row.BuildSteps.ExplicitTakePaths}
+[2026.11.03-18.20.13:159][156]LogAutomationController: Display: Test Completed. Result={Success} Name={MemberFromView} Path={Theatre.Route.Row.BuildSteps.MemberFromView}
+[2026.11.03-18.20.13:191][158]LogAutomationController: Display: Test Completed. Result={Success} Name={NamesFromSerials} Path={Theatre.Route.Row.BuildSteps.NamesFromSerials}
+[2026.11.03-18.20.13:233][161]LogAutomationController: Display: Test Completed. Result={Success} Name={Order} Path={Theatre.Route.Row.BuildSteps.Order}
+[2026.11.03-18.20.13:274][163]LogAutomationController: Display: Test Completed. Result={Success} Name={StopsReappliesPreviousGoal} Path={Theatre.Route.Row.BuildSteps.StopsReappliesPreviousGoal}
+[2026.11.03-18.20.13:316][166]LogAutomationController: Display: Test Completed. Result={Success} Name={WholeRowRefusal} Path={Theatre.Route.Row.BuildSteps.WholeRowRefusal}
+[2026.11.03-18.20.13:366][169]LogAutomationController: Display: Test Completed. Result={Success} Name={Beat} Path={Theatre.Route.Row.EditSteps.Beat}
+[2026.11.03-18.20.13:415][172]LogAutomationController: Display: Test Completed. Result={Success} Name={ChangeLeader} Path={Theatre.Route.Row.EditSteps.ChangeLeader}
+[2026.11.03-18.20.13:465][175]LogAutomationController: Display: Test Completed. Result={Success} Name={Delete} Path={Theatre.Route.Row.EditSteps.Delete}
+[2026.11.03-18.20.13:507][177]LogAutomationController: Display: Test Completed. Result={Success} Name={Gait} Path={Theatre.Route.Row.EditSteps.Gait}
+[2026.11.03-18.20.13:541][179]LogAutomationController: Display: Test Completed. Result={Success} Name={ReLay} Path={Theatre.Route.Row.EditSteps.ReLay}
+[2026.11.03-18.20.13:574][181]LogAutomationController: Display: Test Completed. Result={Success} Name={Travel} Path={Theatre.Route.Row.EditSteps.Travel}
+[2026.11.03-18.20.13:616][184]LogAutomationController: Display: Test Completed. Result={Success} Name={DegenerateDirection} Path={Theatre.Route.Row.DegenerateDirection}
+[2026.11.03-18.20.13:657][186]LogAutomationController: Display: Test Completed. Result={Success} Name={DragSteps} Path={Theatre.Route.Row.DragSteps}
+[2026.11.03-18.20.13:691][188]LogAutomationController: Display: Test Completed. Result={Success} Name={MembershipOrdinalMismatch} Path={Theatre.Route.Row.MembershipOrdinalMismatch}
+[2026.11.03-18.20.13:733][191]LogAutomationController: Display: Test Completed. Result={Success} Name={MembershipSynced} Path={Theatre.Route.Row.MembershipSynced}
+[2026.11.03-18.20.13:774][193]LogAutomationController: Display: Test Completed. Result={Success} Name={OrderAsTheyStand} Path={Theatre.Route.Row.OrderAsTheyStand}
+[2026.11.03-18.20.13:808][195]LogAutomationController: Display: Test Completed. Result={Success} Name={PreviewKeys} Path={Theatre.Route.Row.PreviewKeys}
+[2026.11.03-18.20.13:841][197]LogAutomationController: Display: Test Completed. Result={Success} Name={ReLeaderOffsets} Path={Theatre.Route.Row.ReLeaderOffsets}
+[2026.11.03-18.20.13:883][200]LogAutomationController: Display: Test Completed. Result={Success} Name={ReLeaderRefusesChain} Path={Theatre.Route.Row.ReLeaderRefusesChain}
+[2026.11.03-18.20.13:927][202]LogAutomationController: Display: Test Completed. Result={Success} Name={RightIsUePlusY} Path={Theatre.Route.Row.RightIsUePlusY}
+[2026.11.03-18.20.13:957][204]LogAutomationController: Display: Test Completed. Result={Success} Name={Slots} Path={Theatre.Route.Row.Slots}
+[2026.11.03-18.20.13:991][206]LogAutomationController: Display: Test Completed. Result={Success} Name={VaultAcceptPartial} Path={Theatre.Route.Row.VaultAcceptPartial}
+[2026.11.03-18.20.14:024][208]LogAutomationController: Display: Test Completed. Result={Success} Name={BakeResumesAtThePass} Path={Theatre.Route.RunOffAcrossPass.BakeResumesAtThePass}
+[2026.11.03-18.20.14:057][210]LogAutomationController: Display: Test Completed. Result={Success} Name={SolverEndsAtTheSlowerLegsCruise} Path={Theatre.Route.RunOffAcrossPass.SolverEndsAtTheSlowerLegsCruise}
+[2026.11.03-18.20.14:095][212]LogAutomationController: Display: Test Completed. Result={Success} Name={LeaderNumber} Path={Theatre.Route.Sync.Bake.LeaderNumber}
+[2026.11.03-18.20.14:123][214]LogAutomationController: Display: Test Completed. Result={Success} Name={LeadersFirst} Path={Theatre.Route.Sync.Bake.LeadersFirst}
+[2026.11.03-18.20.14:157][216]LogAutomationController: Display: Test Completed. Result={Success} Name={MeasuredVsTarget} Path={Theatre.Route.Sync.Bake.MeasuredVsTarget}
+[2026.11.03-18.20.14:193][218]LogAutomationController: Display: Test Completed. Result={Success} Name={Verdict} Path={Theatre.Route.Sync.Bake.Verdict}
+[2026.11.03-18.20.14:224][220]LogAutomationController: Display: Test Completed. Result={Success} Name={AuthoredTravelNeverFlexed} Path={Theatre.Route.Sync.AuthoredTravelNeverFlexed}
+[2026.11.03-18.20.14:259][222]LogAutomationController: Display: Test Completed. Result={Success} Name={ClipTimeFixedAndEntryIsAFloor} Path={Theatre.Route.Sync.ClipTimeFixedAndEntryIsAFloor}
+[2026.11.03-18.20.14:290][224]LogAutomationController: Display: Test Completed. Result={Success} Name={EarlyElasticFirst} Path={Theatre.Route.Sync.EarlyElasticFirst}
+[2026.11.03-18.20.14:324][226]LogAutomationController: Display: Test Completed. Result={Success} Name={EarlyNoWaitAdded} Path={Theatre.Route.Sync.EarlyNoWaitAdded}
+[2026.11.03-18.20.14:358][228]LogAutomationController: Display: Test Completed. Result={Success} Name={EarlySlowsNeverBelowWalk} Path={Theatre.Route.Sync.EarlySlowsNeverBelowWalk}
+[2026.11.03-18.20.14:391][230]LogAutomationController: Display: Test Completed. Result={Success} Name={ExplicitGaitStaysInBand} Path={Theatre.Route.Sync.ExplicitGaitStaysInBand}
+[2026.11.03-18.20.14:425][232]LogAutomationController: Display: Test Completed. Result={Success} Name={FingerprintKeyOnlyWhenSynced} Path={Theatre.Route.Sync.FingerprintKeyOnlyWhenSynced}
+[2026.11.03-18.20.14:459][234]LogAutomationController: Display: Test Completed. Result={Success} Name={LateEvenAtSprint} Path={Theatre.Route.Sync.LateEvenAtSprint}
+[2026.11.03-18.20.14:500][237]LogAutomationController: Display: Test Completed. Result={Success} Name={LateSpeedsUp} Path={Theatre.Route.Sync.LateSpeedsUp}
+[2026.11.03-18.20.14:541][239]LogAutomationController: Display: Test Completed. Result={Success} Name={MetWithinFrameIsUntouched} Path={Theatre.Route.Sync.MetWithinFrameIsUntouched}
+[2026.11.03-18.20.14:575][241]LogAutomationController: Display: Test Completed. Result={Success} Name={PreviewJson} Path={Theatre.Route.Sync.PreviewJson}
+[2026.11.03-18.20.14:609][243]LogAutomationController: Display: Test Completed. Result={Success} Name={RefusedRequests} Path={Theatre.Route.Sync.RefusedRequests}
+[2026.11.03-18.20.14:650][246]LogAutomationController: Display: Test Completed. Result={Success} Name={SpedUpGaitCarriesOn} Path={Theatre.Route.Sync.SpedUpGaitCarriesOn}
+[2026.11.03-18.20.14:693][248]LogAutomationController: Display: Test Completed. Result={Success} Name={TwoSyncsInMarkOrder} Path={Theatre.Route.Sync.TwoSyncsInMarkOrder}
+[2026.11.03-18.20.14:731][250]LogAutomationController: Display: Test Completed. Result={Success} Name={VerifyOnce} Path={Theatre.Route.Sync.VerifyOnce}
+[2026.11.03-18.20.14:773][253]LogAutomationController: Display: Test Completed. Result={Success} Name={Window} Path={Theatre.Route.Sync.Window}
+[2026.11.03-18.20.14:814][255]LogAutomationController: Display: Test Completed. Result={Success} Name={Words} Path={Theatre.Route.Sync.Words}
+[2026.11.03-18.20.14:958][257]LogAutomationController: Display: Test Completed. Result={Success} Name={Plan} Path={Theatre.Route.Timing.AfterGetUp.Plan}
+[2026.11.03-18.20.14:991][259]LogAutomationController: Display: Test Completed. Result={Success} Name={Shape} Path={Theatre.Route.Timing.AfterGetUp.Shape}
+[2026.11.03-18.20.15:033][262]LogAutomationController: Display: Test Completed. Result={Success} Name={Steps} Path={Theatre.Route.Timing.AfterGetUp.Steps}
+[2026.11.03-18.20.15:074][264]LogAutomationController: Display: Test Completed. Result={Success} Name={HoldIs2p75} Path={Theatre.Route.Timing.Ba1Vector.HoldIs2p75}
+[2026.11.03-18.20.15:108][266]LogAutomationController: Display: Test Completed. Result={Success} Name={SolverDepartureMinusArrivalIsHold} Path={Theatre.Route.Timing.Ba1Vector.SolverDepartureMinusArrivalIsHold}
+[2026.11.03-18.20.15:149][269]LogAutomationController: Display: Test Completed. Result={Success} Name={AnimationDrivenBeats} Path={Theatre.Route.Timing.Flag.AnimationDrivenBeats}
+[2026.11.03-18.20.15:192][271]LogAutomationController: Display: Test Completed. Result={Success} Name={ElasticAndUntilShotEnd} Path={Theatre.Route.Timing.Flag.ElasticAndUntilShotEnd}
+[2026.11.03-18.20.15:225][273]LogAutomationController: Display: Test Completed. Result={Success} Name={LookAtAndMomentAreNotTimed} Path={Theatre.Route.Timing.Flag.LookAtAndMomentAreNotTimed}
+[2026.11.03-18.20.15:258][275]LogAutomationController: Display: Test Completed. Result={Success} Name={NoTurnRateAndMarkKinds} Path={Theatre.Route.Timing.Flag.NoTurnRateAndMarkKinds}
+[2026.11.03-18.20.15:299][278]LogAutomationController: Display: Test Completed. Result={Success} Name={OffsetAndDurationFields} Path={Theatre.Route.Timing.Json.OffsetAndDurationFields}
+[2026.11.03-18.20.15:342][280]LogAutomationController: Display: Test Completed. Result={Success} Name={Attacker} Path={Theatre.Route.Timing.PairedSteps.Attacker}
+[2026.11.03-18.20.15:376][282]LogAutomationController: Display: Test Completed. Result={Success} Name={Victim} Path={Theatre.Route.Timing.PairedSteps.Victim}
+[2026.11.03-18.20.15:408][284]LogAutomationController: Display: Test Completed. Result={Success} Name={FaceDirection} Path={Theatre.Route.Timing.Playback.FaceDirection}
+[2026.11.03-18.20.15:440][286]LogAutomationController: Display: Test Completed. Result={Success} Name={LargeTurnsAreSplit} Path={Theatre.Route.Timing.Playback.LargeTurnsAreSplit}
+[2026.11.03-18.20.15:476][288]LogAutomationController: Display: Test Completed. Result={Success} Name={LookAroundMontage} Path={Theatre.Route.Timing.Playback.LookAroundMontage}
+[2026.11.03-18.20.15:516][291]LogAutomationController: Display: Test Completed. Result={Success} Name={Refusals} Path={Theatre.Route.Timing.Playback.Refusals}
+[2026.11.03-18.20.15:557][293]LogAutomationController: Display: Test Completed. Result={Success} Name={TurnIdleTurnPlaysInOrder} Path={Theatre.Route.Timing.Playback.TurnIdleTurnPlaysInOrder}
+[2026.11.03-18.20.15:592][295]LogAutomationController: Display: Test Completed. Result={Success} Name={TurnSlackIsHeldFirst} Path={Theatre.Route.Timing.Playback.TurnSlackIsHeldFirst}
+[2026.11.03-18.20.15:625][297]LogAutomationController: Display: Test Completed. Result={Success} Name={ArrivalHeadingRule} Path={Theatre.Route.Timing.TwoPass.ArrivalHeadingRule}
+[2026.11.03-18.20.15:660][299]LogAutomationController: Display: Test Completed. Result={Success} Name={FaceDirectionTimedOnSecondSolve} Path={Theatre.Route.Timing.TwoPass.FaceDirectionTimedOnSecondSolve}
+[2026.11.03-18.20.15:699][302]LogAutomationController: Display: Test Completed. Result={Success} Name={FailureAndMovedHeading} Path={Theatre.Route.Timing.TwoPass.FailureAndMovedHeading}
+[2026.11.03-18.20.15:741][304]LogAutomationController: Display: Test Completed. Result={Success} Name={RelativeOnlySolvesOnce} Path={Theatre.Route.Timing.TwoPass.RelativeOnlySolvesOnce}
+[2026.11.03-18.20.15:782][307]LogAutomationController: Display: Test Completed. Result={Success} Name={AbsoluteTurn} Path={Theatre.Route.Timing.AbsoluteTurn}
+[2026.11.03-18.20.15:823][309]LogAutomationController: Display: Test Completed. Result={Success} Name={DepartureHold} Path={Theatre.Route.Timing.DepartureHold}
+[2026.11.03-18.20.15:862][311]LogAutomationController: Display: Test Completed. Result={Success} Name={OrderMatters} Path={Theatre.Route.Timing.OrderMatters}
+[2026.11.03-18.20.15:893][313]LogAutomationController: Display: Test Completed. Result={Success} Name={PairAfterParsed} Path={Theatre.Route.Timing.PairAfterParsed}
+[2026.11.03-18.20.15:925][315]LogAutomationController: Display: Test Completed. Result={Success} Name={PairIntentNested} Path={Theatre.Route.Timing.PairIntentNested}
+[2026.11.03-18.20.15:959][317]LogAutomationController: Display: Test Completed. Result={Success} Name={TurnDurationIsMaxPerBeat} Path={Theatre.Route.Timing.TurnDurationIsMaxPerBeat}
+[2026.11.03-18.20.15:993][319]LogAutomationController: Display: Test Completed. Result={Success} Name={TurnsAreSequentialNotSummed} Path={Theatre.Route.Timing.TurnsAreSequentialNotSummed}
+[2026.11.03-18.20.16:026][321]LogAutomationController: Display: Test Completed. Result={Success} Name={Guards} Path={Theatre.Route.Traversal.ApproachClip.Guards}
+[2026.11.03-18.20.16:059][323]LogAutomationController: Display: Test Completed. Result={Success} Name={ShortApproachTakesStandClipLongKeepsWalk} Path={Theatre.Route.Traversal.ApproachClip.ShortApproachTakesStandClipLongKeepsWalk}
+[2026.11.03-18.20.16:093][325]LogAutomationController: Display: Test Completed. Result={Success} Name={ExtraAnchors} Path={Theatre.Route.Traversal.Plan.ExtraAnchors}
+[2026.11.03-18.20.16:127][327]LogAutomationController: Display: Test Completed. Result={Success} Name={FailureAttribution} Path={Theatre.Route.Traversal.Stitch.FailureAttribution}
+[2026.11.03-18.20.16:159][329]LogAutomationController: Display: Test Completed. Result={Success} Name={MantleEndsOnTop} Path={Theatre.Route.Traversal.Stitch.MantleEndsOnTop}
+[2026.11.03-18.20.16:196][331]LogAutomationController: Display: Test Completed. Result={Success} Name={MantleLandingPastMarkIsArrival} Path={Theatre.Route.Traversal.Stitch.MantleLandingPastMarkIsArrival}
+[2026.11.03-18.20.16:235][334]LogAutomationController: Display: Test Completed. Result={Success} Name={NoTraversalIsThePlainStitch} Path={Theatre.Route.Traversal.Stitch.NoTraversalIsThePlainStitch}
+[2026.11.03-18.20.16:276][336]LogAutomationController: Display: Test Completed. Result={Success} Name={StraightLegOverBox} Path={Theatre.Route.Traversal.Stitch.StraightLegOverBox}
+[2026.11.03-18.20.16:310][338]LogAutomationController: Display: Test Completed. Result={Success} Name={SuggestedPassAccept} Path={Theatre.Route.Traversal.SuggestedPassAccept}
+[2026.11.03-18.20.16:342][340]LogAutomationController: Display: Test Completed. Result={Success} Name={WalkAfterHandBackCarriesExitSpeed} Path={Theatre.Route.Traversal.WalkAfterHandBackCarriesExitSpeed}
+[2026.11.03-18.20.16:385][343]LogAutomationController: Display: Test Completed. Result={Success} Name={WalkAfterHandBackIntoStopCapsAtStopRamp} Path={Theatre.Route.Traversal.WalkAfterHandBackIntoStopCapsAtStopRamp}
+[2026.11.03-18.20.16:426][345]LogAutomationController: Display: Test Completed. Result={Success} Name={SyncIsCodeKey} Path={Theatre.ShotSim.CompareFingerprints.SyncIsCodeKey}
+[2026.11.03-18.20.16:427][345]LogAutomationCommandLine: Display: ...Automation Test Queue Empty 312 tests performed.

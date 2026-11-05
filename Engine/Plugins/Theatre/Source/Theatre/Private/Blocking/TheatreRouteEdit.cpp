@@ -12,6 +12,7 @@
 #include "Blocking/TheatreRouteClearanceService.h"
 #include "Blocking/TheatreRouteCrossing.h"
 #include "Blocking/TheatreRouteLandingNote.h"
+#include "Blocking/TheatreRoutePropTray.h"
 #include "Blocking/TheatreRouteTiming.h"
 #include "Blocking/TheatreRouteTraversal.h"
 #include "TheatreGround.h"
@@ -376,6 +377,7 @@ namespace
 		Out.DurationSeconds = RteNum(B, TEXT("duration_seconds"));
 		B->TryGetBoolField(TEXT("elastic"), Out.bElastic);
 		B->TryGetBoolField(TEXT("until_shot_end"), Out.bUntilShotEnd);
+		B->TryGetBoolField(TEXT("on_arrival"), Out.bOnArrival); // doc 103
 		Out.TurnDegrees = RteNum(B, TEXT("turn_degrees"));
 		FVector Face;
 		if (RteReadVec(B->TryGetField(TEXT("face_direction")), Face))
@@ -411,6 +413,7 @@ namespace
 		Out.bHasLocation = RteReadVec(M->TryGetField(TEXT("location")), Out.Location);
 		Out.Gait = RteStr(M, TEXT("gait"));
 		Out.TravelSeconds = RteNum(M, TEXT("travel_seconds"));
+		Out.StartSeconds = RteNum(M, TEXT("start_seconds")); // doc 103: START only
 		Out.LegPath = RteStr(M, TEXT("leg_path"));
 		Out.EndBehavior = RteStr(M, TEXT("end_behavior"));
 		Out.HoldSeconds = RteNum(M, TEXT("hold_seconds"));
@@ -550,6 +553,44 @@ namespace
 		}
 	}
 
+	FString RteLeafName(const FString& PrimPath)
+	{
+		FString Leaf;
+		return PrimPath.Split(TEXT("/"), nullptr, &Leaf, ESearchCase::CaseSensitive, ESearchDir::FromEnd) ? Leaf : PrimPath;
+	}
+
+	/** Who the view's take follows (a prop's leader, a camera's vehicle); empty = it does not follow. */
+	FString RteFollowedName(const FTheatreRouteTakeView& V)
+	{
+		if (!V.bValid)
+		{
+			return FString();
+		}
+		if (V.Body == TEXT("prop") && V.Follows.Num() > 0)
+		{
+			return V.Follows[0].LeaderName.IsEmpty() ? RteLeafName(V.Follows[0].Leader) : V.Follows[0].LeaderName;
+		}
+		if (V.Body == TEXT("camera") && V.CameraFollow.bSet)
+		{
+			return V.CameraFollow.Vehicle.IsEmpty() ? FString(TEXT("its vehicle")) : RteLeafName(V.CameraFollow.Vehicle);
+		}
+		return FString();
+	}
+
+	/** Doc 102: an atomic other than the follow ones returns no `follow`. Its fields change only through the follow atomics (which
+	 *  report it), so carry them; the vehicle IS the START's aim target, so it is read from the new view (empty when the START no longer
+	 *  aims at a prim). The next get_route_take replaces it. */
+	void RteCarryCameraFollow(const FTheatreRouteTakeView& Old, FTheatreRouteTakeView& New)
+	{
+		if (New.bCameraFollowReported || !Old.bValid || Old.TakePath != New.TakePath || !Old.CameraFollow.bSet)
+		{
+			return;
+		}
+		New.CameraFollow = Old.CameraFollow;
+		const FTheatreRouteMarkView* Start = New.Marks.Num() > 0 ? &New.Marks[0] : nullptr;
+		New.CameraFollow.Vehicle = (Start && Start->AimMode == TEXT("target") && Start->AimTarget.StartsWith(TEXT("/"))) ? Start->AimTarget : FString();
+	}
+
 	/** get_route_take / every route atomic's return value (rt.take_view). */
 	bool RteParseTakeView(const TSharedPtr<FJsonObject>& Root, FTheatreRouteTakeView& Out)
 	{
@@ -565,6 +606,121 @@ namespace
 	Out.InvalidReason = RteStr(Root, TEXT("invalid_reason")); // JSON null reads as empty
 		Out.NextSerial = static_cast<int32>(RteNum(Root, TEXT("next_serial")).Get(0.0));
 		Out.bSyncResolved = Root->HasField(TEXT("followed_by")); // doc 94: only get_route_take resolves the links
+		// Doc 99 H6: a prop take's hold (rt.take_view `holds`, every route atomic returns it - no carry-over needed).
+		const TArray<TSharedPtr<FJsonValue>>* Holds = nullptr;
+		if (Root->TryGetArrayField(TEXT("holds"), Holds) && Holds)
+		{
+			for (const TSharedPtr<FJsonValue>& HV : *Holds)
+			{
+				const TSharedPtr<FJsonObject> H = RteAsObject(HV);
+				if (!H.IsValid())
+				{
+					continue;
+				}
+				FTheatreRouteHoldView Hold;
+				Hold.Name = RteStr(H, TEXT("name"));
+				Hold.Holder = RteStr(H, TEXT("holder"));
+				Hold.HolderName = RteStr(H, TEXT("holder_name"));
+				Hold.Joint = RteStr(H, TEXT("joint"));
+				H->TryGetBoolField(TEXT("grip_is_identity"), Hold.bGripIsIdentity);
+				const TSharedPtr<FJsonObject>* GripField = nullptr;
+				if (H->TryGetObjectField(TEXT("grip"), GripField) && GripField && GripField->IsValid())
+				{
+					FVector V;
+					if (RteReadVec((*GripField)->TryGetField(TEXT("location")), V))
+					{
+						Hold.GripLocation = V;
+					}
+					RteReadVec((*GripField)->TryGetField(TEXT("forward")), Hold.GripForward);
+					RteReadVec((*GripField)->TryGetField(TEXT("right")), Hold.GripRight);
+					RteReadVec((*GripField)->TryGetField(TEXT("up")), Hold.GripUp);
+				}
+				const TArray<TSharedPtr<FJsonValue>>* Problems = nullptr;
+				if (H->TryGetArrayField(TEXT("problems"), Problems) && Problems)
+				{
+					for (const TSharedPtr<FJsonValue>& PV : *Problems)
+					{
+						const TSharedPtr<FJsonObject> P = RteAsObject(PV);
+						const FString Detail = P.IsValid() ? RteStr(P, TEXT("detail")) : FString();
+						if (!Detail.IsEmpty())
+						{
+							Hold.Problems.Add(Detail);
+						}
+					}
+				}
+				Out.Holds.Add(MoveTemp(Hold));
+			}
+		}
+		// Doc 101: a prop take's convoy follow (rt.take_view `follows`, every route atomic returns it - no carry-over needed).
+		const TArray<TSharedPtr<FJsonValue>>* Follows = nullptr;
+		if (Root->TryGetArrayField(TEXT("follows"), Follows) && Follows)
+		{
+			for (const TSharedPtr<FJsonValue>& FV : *Follows)
+			{
+				const TSharedPtr<FJsonObject> F = RteAsObject(FV);
+				if (!F.IsValid())
+				{
+					continue;
+				}
+				FTheatreRoutePropFollowView Follow;
+				Follow.Name = RteStr(F, TEXT("name"));
+				Follow.Leader = RteStr(F, TEXT("leader"));
+				Follow.LeaderName = RteStr(F, TEXT("leader_name"));
+				Follow.Mode = RteStr(F, TEXT("mode"));
+				Follow.SpacingCm = RteNum(F, TEXT("spacing_cm"));       // JSON null reads as unset
+				Follow.DelaySeconds = RteNum(F, TEXT("delay_seconds"));
+				Follow.LateralCm = RteNum(F, TEXT("lateral_cm")).Get(0.0);
+				const TArray<TSharedPtr<FJsonValue>>* Problems = nullptr;
+				if (F->TryGetArrayField(TEXT("problems"), Problems) && Problems)
+				{
+					for (const TSharedPtr<FJsonValue>& PV : *Problems)
+					{
+						const TSharedPtr<FJsonObject> P = RteAsObject(PV);
+						const FString Detail = P.IsValid() ? RteStr(P, TEXT("detail")) : FString();
+						if (!Detail.IsEmpty())
+						{
+							Follow.Problems.Add(Detail);
+						}
+					}
+				}
+				Out.Follows.Add(MoveTemp(Follow));
+			}
+		}
+		// Doc 102: a camera take's follow - get_route_take and the follow atomics carry `follow` (null = none); other atomics do not
+		// (ApplyTakeView carries it over then).
+		Out.bCameraFollowReported = Root->HasField(TEXT("follow"));
+		const TSharedPtr<FJsonObject>* CamFollowField = nullptr;
+		if (Root->TryGetObjectField(TEXT("follow"), CamFollowField) && CamFollowField && CamFollowField->IsValid())
+		{
+			const TSharedPtr<FJsonObject>& CF = *CamFollowField;
+			const auto ReadFru = [](const TSharedPtr<FJsonObject>& Obj, FVector& OutVec)
+			{
+				// {"forward", "right", "up"} cm -> X / Y / Z (the vehicle frame's own axes, never world)
+				OutVec = FVector(RteNum(Obj, TEXT("forward")).Get(0.0), RteNum(Obj, TEXT("right")).Get(0.0), RteNum(Obj, TEXT("up")).Get(0.0));
+			};
+			Out.CameraFollow.bSet = true;
+			Out.CameraFollow.Vehicle = RteStr(CF, TEXT("vehicle"));
+			const TSharedPtr<FJsonObject>* OffsetField = nullptr;
+			if (CF->TryGetObjectField(TEXT("offset"), OffsetField) && OffsetField && OffsetField->IsValid())
+			{
+				ReadFru(*OffsetField, Out.CameraFollow.Offset);
+			}
+			const TSharedPtr<FJsonObject>* AimField = nullptr;
+			if (CF->TryGetObjectField(TEXT("aim_offset"), AimField) && AimField && AimField->IsValid())
+			{
+				ReadFru(*AimField, Out.CameraFollow.AimOffset);
+			}
+			Out.CameraFollow.LagSeconds = RteNum(CF, TEXT("lag_seconds")).Get(0.0);
+			Out.CameraFollow.Frame = RteStr(CF, TEXT("frame"));
+		}
+		// 2026-11-04: rt.take_view carries a camera's `clearance_cm` and a prop's `bank` on every route atomic's return (no carry-over).
+		Out.CameraClearanceCm = RteNum(Root, TEXT("clearance_cm")); // absent / null = unset (not a camera take)
+		const TSharedPtr<FJsonObject>* BankField = nullptr;
+		if (Root->TryGetObjectField(TEXT("bank"), BankField) && BankField && BankField->IsValid())
+		{
+			Out.BankStrength = RteNum(*BankField, TEXT("strength")).Get(0.0);
+			Out.BankMaxDeg = RteNum(*BankField, TEXT("max_deg")).Get(45.0);
+		}
 		const TArray<TSharedPtr<FJsonValue>>* Marks = nullptr;
 		if (Out.TakePath.IsEmpty() || !Root->TryGetArrayField(TEXT("marks"), Marks) || !Marks)
 		{
@@ -757,6 +913,7 @@ namespace
 		New.PreviewMessage = Old.PreviewMessage;
 		New.PredictedTotalSeconds = Old.PredictedTotalSeconds;
 		New.Polyline = Old.Polyline;
+		New.KinematicNotes = Old.KinematicNotes;
 		New.bPreviewStale = true;
 		for (FTheatreRouteMarkView& Mark : New.Marks)
 		{
@@ -775,6 +932,12 @@ namespace
 			Mark.bLegInfeasible = OldMark->bLegInfeasible;
 			Mark.Traversal = OldMark->Traversal;
 			Mark.Traversal.bSuggested = false; // an edit may have just accepted it: never offered again from a stale preview
+			// Doc 100 G5: the terrain under a ground mark is only known where it was probed - carried while the mark has not moved
+			// sideways (a height-only change never moves a ground mark's ring), else dropped until the re-preview lands.
+			if (OldMark->bHasLocation && Mark.bHasLocation && FVector::Dist2D(OldMark->Location, Mark.Location) <= 0.01)
+			{
+				Mark.PreviewGroundZ = OldMark->PreviewGroundZ;
+			}
 			if (Mark.Sync.bSet && OldMark->Sync.bSet && OldMark->Sync.bHasPreview)
 			{
 				RteCopySyncPreview(OldMark->Sync, Mark.Sync); // doc 94: the status line stays (stale) until the re-solve
@@ -803,6 +966,7 @@ namespace
 		V.bPreviewStale = false;
 		V.PredictedTotalSeconds = 0.0;
 		V.Polyline.Reset();
+		V.KinematicNotes.Reset();
 		for (FTheatreRouteMarkView& Mark : V.Marks)
 		{
 			Mark.ArriveSeconds.Reset();
@@ -814,6 +978,7 @@ namespace
 			Mark.LegSource.Reset();
 			Mark.bLegInfeasible = false;
 			Mark.Traversal = FTheatreRouteTraversalPreview();
+			Mark.PreviewGroundZ.Reset();
 			RteClearSyncPreview(Mark.Sync);
 			for (FTheatreRouteBeatView& Beat : Mark.Beats)
 			{
@@ -1101,6 +1266,35 @@ namespace
 		TEXT("Usage: Theatre.Route.ManualEdit <animlib.cmd> <{'mark_name':'m002','hold_seconds':2}> ; take_path defaults to the selected take."),
 		FConsoleCommandWithArgsDelegate::CreateStatic(&RteManualEditCommand));
 
+	// Doc 100 G5: the prop tab's Follow ground toggle and a placement click, from the console (unattended checks).
+	FAutoConsoleCommand GRouteFollowGroundCmd(
+		TEXT("Theatre.Route.FollowGround"),
+		TEXT("The choreoGRAPH prop tab's Follow ground toggle on the tray's selected take: Theatre.Route.FollowGround <1|0> (one undo step)."),
+		FConsoleCommandWithArgsDelegate::CreateLambda([](const TArray<FString>& Args)
+		{
+			UTheatreRouteEditService* Service = UTheatreRouteEditService::Get();
+			if (!Service || Args.Num() != 1 || (Args[0] != TEXT("0") && Args[0] != TEXT("1")))
+			{
+				UE_LOG(LogTheatreRouteEdit, Warning, TEXT("usage: Theatre.Route.FollowGround <1|0> (choreoGRAPH open, a prop tab selected)"));
+				return;
+			}
+			Service->SubmitFollowGround(Args[0] == TEXT("1"));
+		}));
+
+	FAutoConsoleCommand GRoutePlaceMarkCmd(
+		TEXT("Theatre.Route.PlaceMark"),
+		TEXT("One Add Marks click at a world point (UE cm), on the tray's selected take: Theatre.Route.PlaceMark <x> <y> <z>. The mark drops to the stage ground under it, as a click does."),
+		FConsoleCommandWithArgsDelegate::CreateLambda([](const TArray<FString>& Args)
+		{
+			UTheatreRouteEditService* Service = UTheatreRouteEditService::Get();
+			if (!Service || Args.Num() != 3 || !Args[0].IsNumeric() || !Args[1].IsNumeric() || !Args[2].IsNumeric())
+			{
+				UE_LOG(LogTheatreRouteEdit, Warning, TEXT("usage: Theatre.Route.PlaceMark <x> <y> <z> (UE cm; choreoGRAPH open, a tab selected)"));
+				return;
+			}
+			Service->PlaceMarkAt(FVector(FCString::Atod(*Args[0]), FCString::Atod(*Args[1]), FCString::Atod(*Args[2])));
+		}));
+
 	FAutoConsoleCommand GRouteReloadViewCmd(
 		TEXT("Theatre.Route.ReloadView"),
 		TEXT("Re-read the choreoGRAPH tray's selected Route take from USD (one get_route_take) and re-run its preview."),
@@ -1214,6 +1408,14 @@ void UTheatreRouteEditService::SetMarkPlacementArmed(bool bArmed)
 		bArmed = false; // nothing to place into (the tray only offers the button on a readable character take)
 		bViewDirty = true; // the toggle that asked flipped itself on: the rebuild shows it off again
 	}
+	else if (bArmed && !RteFollowedName(View).IsEmpty())
+	{
+		// Doc 101 / 102: a follower is wherever its leader / vehicle puts it for the whole shot (FOLLOW_WITH_MARKS); the tray greys the
+		// toggle with the same sentence.
+		bArmed = false;
+		bViewDirty = true;
+		ReportInputError(TheatreRoutePropTray::FollowBlocksMarksReason(View.Body, RteFollowedName(View)));
+	}
 	if (bArmed == bMarkPlacementArmed)
 	{
 		return;
@@ -1246,6 +1448,11 @@ void UTheatreRouteEditService::PlaceMarkAt(const FVector& WorldHitUE)
 	if (!View.bValid || (View.Body != TEXT("character") && !IsKinematicView()))
 	{
 		ReportInputError(TEXT("Not placed: no Route take is selected."));
+		return;
+	}
+	if (!RteFollowedName(View).IsEmpty())
+	{
+		ReportInputError(FString::Printf(TEXT("Not placed: %s"), *TheatreRoutePropTray::FollowBlocksMarksReason(View.Body, RteFollowedName(View))));
 		return;
 	}
 	UWorld* World = GEditor ? GEditor->GetEditorWorldContext().World() : nullptr;
@@ -1285,8 +1492,208 @@ void UTheatreRouteEditService::PlaceMarkAt(const FVector& WorldHitUE)
 	const TSharedRef<FJsonObject> Kwargs = MakeShared<FJsonObject>();
 	Kwargs->SetArrayField(TEXT("location"), TArray<TSharedPtr<FJsonValue>>{
 		MakeShared<FJsonValueNumber>(At.X), MakeShared<FJsonValueNumber>(At.Y), MakeShared<FJsonValueNumber>(At.Z) });
+
+	// Doc 100 G5: on a prop take that follows the ground, the new mark follows it too - in the SAME edit (one Ctrl+Z), named from
+	// the take's serial counter (add_route_mark names it m%03d of next_serial). Without it every click would make the take mixed
+	// ("the leg from a ground mark to a free mark is not baked") until the toggle was pressed again.
+	TArray<FString> HeightModes;
+	for (const FTheatreRouteMarkView& M : View.Marks)
+	{
+		HeightModes.Add(M.HeightMode);
+	}
+	if (TheatreRoutePropTray::NewMarkFollowsGround(View.Body, HeightModes) && View.NextSerial >= 1)
+	{
+		if (IsBusy())
+		{
+			// The new mark's name comes from View.NextSerial, which the edit still in flight is about to move: placing now could
+			// set the height of the wrong mark and leave the new one free (a mixed take). Refused, never guessed.
+			ReportInputError(TEXT("Not placed: the previous edit is still being applied. Click again."));
+			RtePostNotification(LOCTEXT("PlaceBusy", "Not placed: the previous edit is still being applied. Click again."), true, 4.f);
+			return;
+		}
+		const TSharedRef<FJsonObject> FollowKw = MakeShared<FJsonObject>();
+		FollowKw->SetStringField(TEXT("mark_name"), FString::Printf(TEXT("m%03d"), View.NextSerial));
+		FollowKw->SetStringField(TEXT("height_mode"), TEXT("ground"));
+		TArray<FTheatreRouteEditStep> Steps;
+		FTheatreRouteEditStep& AddStep = Steps.AddDefaulted_GetRef();
+		AddStep.Cmd = TEXT("animlib.add_route_mark");
+		AddStep.Kwargs = Kwargs;
+		FTheatreRouteEditStep& Follow = Steps.AddDefaulted_GetRef();
+		Follow.Cmd = TEXT("animlib.set_route_mark");
+		Follow.Kwargs = FollowKw;
+		SubmitSteps(Steps, LOCTEXT("PlaceGroundMarkLabel", "Place mark (follows the ground)"));
+		return;
+	}
 	// SubmitEdit refuses (message + toast) while a bake / Play / Record batch holds the edit lock, and gives this ONE undo step.
 	SubmitEdit(TEXT("animlib.add_route_mark"), Kwargs, LOCTEXT("PlaceMarkLabel", "Place mark"));
+}
+
+bool UTheatreRouteEditService::SubmitFollowGround(bool bOn)
+{
+	if (!View.bValid || View.Body != TEXT("prop"))
+	{
+		ReportInputError(TEXT("Follow ground: the selected take is not a prop take."));
+		return false;
+	}
+	TArray<TPair<FString, FString>> Marks;
+	for (const FTheatreRouteMarkView& M : View.Marks)
+	{
+		Marks.Emplace(M.Name, M.HeightMode);
+	}
+	TArray<FTheatreRouteEditStep> Steps;
+	for (const TheatreRoutePropTray::FHeightWrite& W : TheatreRoutePropTray::FollowGroundWrites(Marks, bOn))
+	{
+		const TSharedRef<FJsonObject> Kw = MakeShared<FJsonObject>();
+		Kw->SetStringField(TEXT("mark_name"), W.MarkName);
+		if (W.bGround)
+		{
+			Kw->SetStringField(TEXT("height_mode"), TEXT("ground"));
+		}
+		else
+		{
+			// Back to the unauthored default (free): never write 'free' - one spelling per meaning, one input hash.
+			Kw->SetArrayField(TEXT("clear"), TArray<TSharedPtr<FJsonValue>>{ MakeShared<FJsonValueString>(TEXT("height_mode")) });
+		}
+		FTheatreRouteEditStep& Step = Steps.AddDefaulted_GetRef();
+		Step.Cmd = TEXT("animlib.set_route_mark");
+		Step.Kwargs = Kw;
+	}
+	UE_LOG(LogTheatreRouteEdit, Log, TEXT("route edit: Follow ground %s on %s: %d mark(s) to write"), bOn ? TEXT("ON") : TEXT("OFF"), *SelectedTakePath, Steps.Num());
+	if (Steps.Num() > 0)
+	{
+		SubmitSteps(Steps, bOn ? LOCTEXT("FollowGroundOnLabel", "Follow ground") : LOCTEXT("FollowGroundOffLabel", "Stop following the ground"));
+	}
+	return true;
+}
+
+// =========================================================================================================
+// Follows (doc 101 prop convoy, doc 102 follow camera): the tray's Follows pills and the console twins
+// =========================================================================================================
+
+namespace
+{
+	TSharedRef<FJsonObject> RteTakeKwargs(const FString& TakePath)
+	{
+		const TSharedRef<FJsonObject> Kw = MakeShared<FJsonObject>();
+		if (!TakePath.IsEmpty())
+		{
+			Kw->SetStringField(TEXT("take_path"), TakePath); // else SubmitSteps fills the selected take
+		}
+		return Kw;
+	}
+}
+
+void UTheatreRouteEditService::SubmitPropFollow(const FString& TakePath, const FString& Leader, TOptional<double> SpacingCm, TOptional<double> DelaySeconds,
+	TOptional<double> LateralCm, const FText& Label)
+{
+	if (SpacingCm.IsSet() && DelaySeconds.IsSet())
+	{
+		ReportInputError(TEXT("Follows: give a spacing OR a delay, not both."));
+		return;
+	}
+	const TSharedRef<FJsonObject> Kw = RteTakeKwargs(TakePath);
+	Kw->SetStringField(TEXT("leader"), Leader);
+	const bool bSelected = TakePath.IsEmpty() || TakePath == SelectedTakePath;
+	if (!SpacingCm.IsSet() && !DelaySeconds.IsSet() && bSelected && View.bValid && View.Follows.Num() == 0)
+	{
+		SpacingCm = TheatreRoutePropTray::GDefaultFollowSpacingCm; // a NEW follow needs a gap; set_route_follow keeps the current one otherwise
+	}
+	if (SpacingCm.IsSet())
+	{
+		Kw->SetNumberField(TEXT("spacing_cm"), SpacingCm.GetValue());
+	}
+	if (DelaySeconds.IsSet())
+	{
+		Kw->SetNumberField(TEXT("delay_seconds"), DelaySeconds.GetValue());
+	}
+	if (LateralCm.IsSet())
+	{
+		Kw->SetNumberField(TEXT("lateral_cm"), LateralCm.GetValue());
+	}
+	SubmitEdit(TEXT("animlib.set_route_follow"), Kw, Label);
+}
+
+void UTheatreRouteEditService::SubmitRemovePropFollow(const FString& TakePath, const FText& Label)
+{
+	SubmitEdit(TEXT("animlib.remove_route_follow"), RteTakeKwargs(TakePath), Label);
+}
+
+void UTheatreRouteEditService::SubmitCameraFollow(const FString& TakePath, const FString& Vehicle, TOptional<double> LagSeconds, TOptional<bool> bPitchRoll,
+	const FText& Label)
+{
+	const TSharedRef<FJsonObject> Kw = RteTakeKwargs(TakePath);
+	Kw->SetStringField(TEXT("vehicle"), Vehicle);
+	// No offset: set_route_camera_follow keeps the stored one (a new follow starts at its DEFAULT_OFFSET). The other fields REPLACE on
+	// every set, so the ones not being changed are sent as they are - known only for the tray's own take.
+	const bool bSelected = TakePath.IsEmpty() || TakePath == SelectedTakePath;
+	const FTheatreRouteCameraFollowView* Current = (bSelected && View.bValid && View.CameraFollow.bSet) ? &View.CameraFollow : nullptr;
+	if (!LagSeconds.IsSet() && Current)
+	{
+		LagSeconds = Current->LagSeconds;
+	}
+	if (!bPitchRoll.IsSet() && Current)
+	{
+		bPitchRoll = Current->Frame == TEXT("full");
+	}
+	if (LagSeconds.IsSet())
+	{
+		Kw->SetNumberField(TEXT("lag_seconds"), LagSeconds.GetValue());
+	}
+	if (bPitchRoll.IsSet())
+	{
+		Kw->SetBoolField(TEXT("follow_pitch_roll"), bPitchRoll.GetValue());
+	}
+	if (Current && !Current->AimOffset.IsZero())
+	{
+		const TSharedRef<FJsonObject> Aim = MakeShared<FJsonObject>();
+		Aim->SetNumberField(TEXT("forward"), Current->AimOffset.X);
+		Aim->SetNumberField(TEXT("right"), Current->AimOffset.Y);
+		Aim->SetNumberField(TEXT("up"), Current->AimOffset.Z);
+		Kw->SetObjectField(TEXT("aim_offset"), Aim);
+	}
+	SubmitEdit(TEXT("animlib.set_route_camera_follow"), Kw, Label);
+}
+
+void UTheatreRouteEditService::SubmitClearCameraFollow(const FString& TakePath, const FText& Label)
+{
+	const TSharedRef<FJsonObject> Kw = RteTakeKwargs(TakePath);
+	Kw->SetBoolField(TEXT("clear"), true);
+	SubmitEdit(TEXT("animlib.set_route_camera_follow"), Kw, Label);
+}
+
+bool UTheatreRouteEditService::SubmitCaptureCameraFollowOffset(const FString& TakePath, const FString& Vehicle, const FText& Label)
+{
+	UTheatreShots* Shot = nullptr;
+	FString StagePath, ShotId;
+	const AUsdStageActor* StageActor = ResolveContext(Shot, StagePath, ShotId) && Shot ? Shot->GetUsdStageActor().Get() : nullptr;
+	if (!StageActor)
+	{
+		ReportInputError(TEXT("Not captured: the shot's stage is not loaded in the viewport."));
+		return false;
+	}
+	const TSharedRef<FJsonObject> Kw = RteTakeKwargs(TakePath);
+	// The time the viewport shows (Capture grip's rule): the camera is read where it is drawn, the vehicle from its recording there.
+	Kw->SetNumberField(TEXT("frame"), StageActor->GetTime());
+	if (!Vehicle.IsEmpty())
+	{
+		Kw->SetStringField(TEXT("vehicle"), Vehicle);
+	}
+	SubmitEdit(TEXT("animlib.capture_route_camera_follow_offset"), Kw, Label);
+	return true;
+}
+
+void UTheatreRouteEditService::SubmitCameraClearance(const FString& TakePath, double ClearanceCm, const FText& Label)
+{
+	const TSharedRef<FJsonObject> Kw = RteTakeKwargs(TakePath);
+	Kw->SetNumberField(TEXT("clearance_cm"), ClearanceCm); // set_route_camera_clearance refuses < 0, > 5000, not finite
+	SubmitEdit(TEXT("animlib.set_route_camera_clearance"), Kw, Label);
+}
+
+void UTheatreRouteEditService::SubmitPropBank(const FString& TakePath, double Strength, const FText& Label)
+{
+	const TSharedRef<FJsonObject> Kw = RteTakeKwargs(TakePath);
+	Kw->SetNumberField(TEXT("strength"), Strength); // no max_deg: set_route_bank keeps the authored limit (45 when none)
+	SubmitEdit(TEXT("animlib.set_route_bank"), Kw, Label);
 }
 
 TOptional<FVector> UTheatreRouteEditService::DropToStageGround(UWorld* World, const FVector& WorldPointUE, TOptional<double> ProbeUpCm)
@@ -1826,6 +2233,7 @@ bool UTheatreRouteEditService::ApplyTakeView(const TSharedPtr<FJsonObject>& Root
 	if (View.bValid)
 	{
 		RteCarrySyncAuthored(View, NewView);
+		RteCarryCameraFollow(View, NewView);
 		RteCarryPreview(View, NewView);
 	}
 
@@ -2529,6 +2937,47 @@ void UTheatreRouteEditService::MergeKinematicPreview(const TSharedPtr<FJsonObjec
 			{
 				View.Polyline.Add(Pt);
 			}
+		}
+	}
+	// Doc 100 G5: a Follow ground take's preview says where each mark sits on the terrain (`ground.marks[].ground_z`, the prop's
+	// origin, UE cm); a free take reports `ground: null`. Read defensively: absent / null = not known, never guessed.
+	const TSharedPtr<FJsonObject>* GroundField = nullptr;
+	if (Root->TryGetObjectField(TEXT("ground"), GroundField) && GroundField && GroundField->IsValid())
+	{
+		const TArray<TSharedPtr<FJsonValue>>* GroundMarks = nullptr;
+		if ((*GroundField)->TryGetArrayField(TEXT("marks"), GroundMarks) && GroundMarks)
+		{
+			for (const TSharedPtr<FJsonValue>& GV : *GroundMarks)
+			{
+				const TSharedPtr<FJsonObject> G = RteAsObject(GV);
+				const FString Name = G.IsValid() ? RteStr(G, TEXT("mark")) : FString();
+				if (FTheatreRouteMarkView* Mark = View.Marks.FindByPredicate([&Name](const FTheatreRouteMarkView& X) { return X.Name == Name; }))
+				{
+					Mark->PreviewGroundZ = RteNum(G, TEXT("ground_z"));
+				}
+			}
+		}
+	}
+	// 2026-11-04: what ground clearance (camera) and bank into turns (prop) did - the card's amber lines. The sentences are Python's;
+	// only the first letter is raised. Absent / null = nothing to say (a take without the feature, an older theatre_py).
+	{
+		const auto AddNote = [this](const FString& Prefix, const FString& Text)
+		{
+			if (!Text.IsEmpty())
+			{
+				View.KinematicNotes.Add(Prefix.IsEmpty() ? Text.Left(1).ToUpper() + Text.Mid(1) : Prefix + Text);
+			}
+		};
+		const TSharedPtr<FJsonObject>* ClearanceField = nullptr;
+		if (Root->TryGetObjectField(TEXT("clearance"), ClearanceField) && ClearanceField && ClearanceField->IsValid())
+		{
+			AddNote(FString(), RteStr(*ClearanceField, TEXT("summary")));
+			AddNote(TEXT("Ground clearance not checked: "), RteStr(*ClearanceField, TEXT("skipped")));
+		}
+		const TSharedPtr<FJsonObject>* BankField = nullptr;
+		if (Root->TryGetObjectField(TEXT("bank"), BankField) && BankField && BankField->IsValid())
+		{
+			AddNote(TEXT("Bank: "), RteStr(*BankField, TEXT("summary")));
 		}
 	}
 	// frames / forward run over every frame of the shot from its first (frame_step 1): a mark's forward is the sample nearest its
@@ -3509,7 +3958,15 @@ void UTheatreRouteEditService::DrawLines()
 				: Mark.Kind == TEXT("PASS") ? TheatreMarkStyle::MarkPassColour
 				: (Mark.Kind == TEXT("STOP") || Mark.Kind == TEXT("GOAL") || Mark.Kind == TEXT("GOAL_PASS")) ? TheatreMarkStyle::MarkStopGoalColour
 				: TheatreMarkStyle::MarkUnknownColour;
-			TheatreMarkStyle::EmitMarkDisc(Mark.Location, KindColour, Mark.Name == SelectedMark, TheatreMarkStyle::MarkDiscRadiusCm, Emit);
+			// Doc 100 G5: a Follow ground prop mark's ring sits on the terrain the preview found under it (its stored Z is ignored by
+			// the bake), joined to the stored point - where its handle is - by a thin dashed drop line.
+			const bool bGroundRing = View.Body == TEXT("prop") && Mark.PreviewGroundZ.IsSet();
+			const FVector RingAt = TheatreMarkStyle::GroundRingLocation(Mark.Location, bGroundRing ? Mark.PreviewGroundZ : TOptional<double>());
+			if (bGroundRing)
+			{
+				TheatreMarkStyle::EmitGroundDropLine(Mark.Location, RingAt, KindColour, Emit);
+			}
+			TheatreMarkStyle::EmitMarkDisc(RingAt, KindColour, Mark.Name == SelectedMark, TheatreMarkStyle::MarkDiscRadiusCm, Emit);
 			// Doc 93 K7: a camera mark shows where it looks on arrival (the kinematic preview's forward), in the mark's own colour.
 			if (View.Body == TEXT("camera") && Mark.PreviewForward.IsSet())
 			{

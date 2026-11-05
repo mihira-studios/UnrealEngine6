@@ -167,6 +167,8 @@ protected:
 	/* The Tracked Delta Time*/
 	float TrackedDeltaTime = 0.f;
 
+	int32 FrameExactHolds = 0;
+
 	/* See GetLastEvaluatedTimeCode() */
 	double LastEvaluatedTimeCode = 0.0;
 	
@@ -263,7 +265,15 @@ public:
 
 	/* Flag indicating if a section is currently recording */
 	bool bIsRecording = false;
-	
+
+	/** A capture that samples on OnTheatreTimeChanged (waypoint recording) holds this for its lifetime: playback then steps
+	 *  through every frame instead of dropping frames when it falls behind. (Camera / VCam captures sample per render frame.) */
+	void AddFrameExactHold() { ++FrameExactHolds; }
+	void RemoveFrameExactHold() { FrameExactHolds = FMath::Max(0, FrameExactHolds - 1); }
+
+	/** True while something needs every timeline frame (a recording); otherwise Tick drops frames to stay real-time. */
+	bool NeedsEveryFrame() const;
+
 private:
 	/* Store for all the shots this scene contains */
 	TArray<TObjectPtr<UTheatreShots>> Shots;

@@ -1,0 +1,14 @@
+[2026.11.03-18.32.21:402][532]LogPython: [e2e] WA A at [-598.9, 467.8, 15.0] facing [-0.217, 0.976]; B start [-583.7, 399.4, 15.0] side [-681.9, 449.3, 15.0] front [-620.6, 565.4, 15.0]
+[2026.11.03-18.32.21:491][532]LogPython: [e2e] WS preview ok=True failed_stage= message= start=-0.5 total=2.0937395631230387 refusals=None
+[2026.11.03-18.32.21:491][532]LogPython: [e2e] WS   mark m001 arrive=-0.5 leave=-0.5
+[2026.11.03-18.32.21:491][532]LogPython: [e2e] WS   mark m002 arrive=0.2892015525056906 leave=0.2892015525056906
+[2026.11.03-18.32.21:491][532]LogPython: [e2e] WS   mark m003 arrive=2.0937395631230387 leave=2.0937395631230387
+[2026.11.03-18.32.21:491][532]LogPython: [e2e] WS     beat b001 turn dur=0 lead=1.1636288618908552 leadDeg=-139.63546342690262 reason=turns -139.6 deg of -139.6 while arriving (the last 1.164 s of the walk in), 0.000 s standing after
+[2026.11.03-18.32.22:307][532]LogPython: [e2e] WS take /world/sc_02/takes/trailer_1_f81dfc7c/rt_2a3e63d0 state NEVER_BAKED reason None bakeable True
+[2026.11.03-18.32.23:141][532]LogPython: [e2e] WS BAKE STARTED /world/sc_02/takes/trailer_1_f81dfc7c/rt_2a3e63d0
+[2026.11.03-18.32.53:405][652]LogTheatreGenAnimBake: === Route.Bake END OK /world/sc_02/takes/trailer_1_f81dfc7c/rt_2a3e63d0 | outcome complete | 361 frames 881..1241 (shot 1001..1121; pre-shot frames stored) | artifact C:/projects/cor/publish/sequences/sc_02/sh003/takes/trailer_1_f81dfc7c/route_2a3e63d0/route_2a3e63d0_v001/sc_02_sh003_trailer_1_f81dfc7c_route_2a3e63d0_v001.usdc | record FRESH (island bake f3247e53-b7ef-4fda-a8ef-3a19d6710ef8) | ACTIVE | determinism not run | verify not requeste
+[2026.11.03-18.33.05:586][937]LogPython: [e2e] WS UAT (INFO) at shot+1.375s (frame 1034.0): 19.71 cm from the GOAL, facing error 0.0 deg - the shot length the lead asked for
+[2026.11.03-18.33.05:586][937]LogPython: [e2e] WS clearance AMBER: closest to A in the shot 54.9 cm (frame 1001; rule 68 cm, shot frames only); over the whole bake 54.1 cm (frame 999); the straight START -> side chord passes 54.0 cm from A (mark geometry)
+[2026.11.03-18.33.05:586][937]LogPython: [e2e] WS at the planned GOAL leave 2.094s + 1 frame (frame 1053.0): B [-620.6, 565.3, 15.0], 0.08 cm from the GOAL, facing error 0.0 deg; moving 5.98 cm/frame at the shot's first frame; outcome complete
+[2026.11.03-18.33.05:586][937]LogPython: [e2e] WS VERDICT PASS goal 0.08<=10 cm, face 0.0<=10 deg at the planned leave 2.094s (clearance 54.9 cm: AMBER)
+[2026.11.03-18.33.08:611][119]LogPython: [agent-driver] 00:03:08 AGENT DRIVER DONE ok

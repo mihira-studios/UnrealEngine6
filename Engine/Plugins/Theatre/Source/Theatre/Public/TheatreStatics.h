@@ -547,11 +547,24 @@ public:
 	static bool IsShotDesignMode();
 
 	/**
+	 * Shot Design's scene view: Shot Design with no shot loaded (the value clips playing back). View-only (lead
+	 * 2026-11-05): nothing can be selected there and nothing is saved from it (SaveStage / SaveScene refuse).
+	 */
+	static bool IsShotDesignSceneView();
+
+	/**
 	 * Setter for the mirror above. Called ONLY from FTheatreEditorModule::BuildModeSwitch's
 	 * OnSwitched -- calling it from anywhere else would desynchronise the mirror from the real
 	 * mode owner.
 	 */
 	static void SetShotDesignModeFlag(bool bInShotDesignMode);
+
+	/**
+	 * Camera bodies (the editor-only camera mesh) in every Theatre viewport. Lead 2026-11-04: visible in Set Design AND inside a
+	 * shot; hidden only in Shot Design's scene (clip) view, where no shot is loaded. Re-applied on a mode switch
+	 * (SetShotDesignModeFlag) and on every shot load / unload (UTheatreTimeline).
+	 */
+	static void RefreshCameraBodyVisibility();
 	
 	/* Flatten a shot's latest layout and upsert its entry in the scene clips file. */
 	static void AddShotClip(const FString& SceneRootPath, const FString& ShotName, float MasterStart, float ShotStart, float ShotEnd, const FString& ShotCam);
