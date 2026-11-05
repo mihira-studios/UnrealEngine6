@@ -43,7 +43,11 @@ namespace
 		}
 		if (!P.bOk)
 		{
-			return FString::Printf(TEXT("%s: path solve failed - %s"), *Who, *P.Message);
+			// A prop / camera take that cannot record yet (e.g. a follower whose leader has no recording) has no path to
+			// show: that is a finding about the proposal, not a failed solve.
+			return P.bKinematic
+				? FString::Printf(TEXT("%s: no path to show - %s"), *Who, *P.Message)
+				: FString::Printf(TEXT("%s: path solve failed - %s"), *Who, *P.Message);
 		}
 		FString Times;
 		for (int32 I = 0; I < P.ArriveSeconds.Num(); ++I)
@@ -55,7 +59,10 @@ namespace
 			Times += FString::Printf(TEXT("%s %.1fs%s"), P.MarkRefs.IsValidIndex(I) ? *P.MarkRefs[I] : TEXT("?"), P.ArriveSeconds[I],
 				P.ArriveUnsynchronised.IsValidIndex(I) && P.ArriveUnsynchronised[I] ? TEXT(" (unsynchronised)") : TEXT(""));
 		}
-		return FString::Printf(TEXT("%s: predicted path %.1fs - arrive %s"), *Who, P.TotalSeconds, *Times);
+		// A follower / follow camera has no marks of its own to arrive at: its path is the line in the viewport.
+		return Times.IsEmpty()
+			? FString::Printf(TEXT("%s: predicted path %.1fs"), *Who, P.TotalSeconds)
+			: FString::Printf(TEXT("%s: predicted path %.1fs - arrive %s"), *Who, P.TotalSeconds, *Times);
 	}
 }
 
@@ -151,6 +158,17 @@ void STheatreBlockingProposalPanel::Rebuild()
 			.Font(Style.GetFontStyle("Theatre.Font.Small"))
 			.ColorAndOpacity(ProposalColour(TEXT("Theatre.Colours.TextMuted")))
 		];
+		for (const FString& Note : P.Notes)
+		{
+			Notes->AddSlot().AutoHeight().Padding(FMargin(12.f, 1.f, 0.f, 1.f))
+			[
+				SNew(STextBlock)
+				.Text(FText::FromString(FString::Printf(TEXT("%s: %s"), *LastSegmentOf(P.PrimPath), *Note)))
+				.AutoWrapText(true)
+				.Font(Style.GetFontStyle("Theatre.Font.Small"))
+				.ColorAndOpacity(FSlateColor(WarningColour))
+			];
+		}
 	}
 	if (!View.Broken.IsEmpty())
 	{

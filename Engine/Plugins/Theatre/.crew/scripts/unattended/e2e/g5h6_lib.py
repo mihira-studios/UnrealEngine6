@@ -1,5 +1,6 @@
 # Doc 100 G5 + doc 99 H6 unattended UI check on cor sc_05 sh001 (the desert, hero_1, rifle_1 held by hero_1 from plan_h45):
-#   setup   - a 4.5 x 1.9 x 1.5 m box prop vehicle_1 (pivot at its bottom centre) near hero_1, with a Route take (START only);
+#   setup   - a 4.5 (long, along the rig forward) x 1.9 x 1.5 m box prop vehicle_1 (the kit cube via primlib.add_asset into master,
+#             pivot at its bottom centre) near hero_1, with a Route take (START only);
 #   drive   - with the vehicle's tray tab open: the Follow ground toggle (Theatre.Route.FollowGround 1, the tab's own service call),
 #             two Add Marks clicks ~100 m apart (Theatre.Route.PlaceMark: the placement path that makes a new mark follow the
 #             ground), travel times through the tray's write path (Theatre.Route.ManualEdit);
@@ -7,9 +8,13 @@
 #             the terrain at 3 frames: the mean of its 4 bottom corners' (terrain Z - corner Z) within 2 cm, terrain from the
 #             evaluator's own ground reader (animlib._route_ground.GroundSampler).
 # Never raises SystemExit; every verdict is an "[e2e]" line (PASS / FAIL).
-import base64, json, math, os, sys, time
+import base64, importlib, json, math, os, sys, time
 
 import unreal
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import e2e_place  # noqa: E402
+importlib.reload(e2e_place)
 
 PY_API = os.environ.get("THEATRE_PY_API", r"C:\dev\python")
 if PY_API not in sys.path:
@@ -73,11 +78,6 @@ def _route_points(start):
 
 
 def setup():
-    from pxr import Gf, Sdf
-
-    from theatre_py.python.utils.usd_conversion_utils import ue_loc_to_usd_d
-    from theatre_py.python.utils.usd_utils import get_stage
-
     cast = call("querylib.list_blocking_cast", stage_path=S, shot=SH)
     hero = next((c for c in cast["characters"] if c["prim_path"] == HERO), None)
     if not verdict("hero_1 is in the cast", hero is not None, str([c["name"] for c in cast["characters"]])):
@@ -89,22 +89,10 @@ def setup():
     except Exception as exc:  # noqa: BLE001
         verdict("ground under the vehicle's start", False, repr(exc))
         return
-    edits = Sdf.Layer.FindOrOpen(EDITS)
-    stage = get_stage(S)
-    if not edits.GetPrimAtPath(VEH):
-        xf = Sdf.CreatePrimInLayer(edits, VEH)
-        xf.specifier, xf.typeName = Sdf.SpecifierDef, "Xform"
-        t = Sdf.AttributeSpec(xf, "xformOp:translate", Sdf.ValueTypeNames.Double3)
-        t.default = Gf.Vec3d(*ue_loc_to_usd_d([sx, sy, sz], stage))
-        Sdf.AttributeSpec(xf, "xformOpOrder", Sdf.ValueTypeNames.TokenArray).default = ["xformOp:translate"]
-        geo = Sdf.PrimSpec(xf, "geo", Sdf.SpecifierDef, "Cube")
-        Sdf.AttributeSpec(geo, "size", Sdf.ValueTypeNames.Double).default = 1.0
-        # Y-up metres: 4.5 m long (X), 1.5 m tall (Y), 1.9 m wide (Z); lifted half its height so the pivot is the bottom centre
-        Sdf.AttributeSpec(geo, "xformOp:translate", Sdf.ValueTypeNames.Double3).default = Gf.Vec3d(0.0, HEIGHT_CM / 200.0, 0.0)
-        Sdf.AttributeSpec(geo, "xformOp:scale", Sdf.ValueTypeNames.Double3).default = Gf.Vec3d(
-            LENGTH_CM / 100.0, HEIGHT_CM / 100.0, WIDTH_CM / 100.0)
-        Sdf.AttributeSpec(geo, "xformOpOrder", Sdf.ValueTypeNames.TokenArray).default = ["xformOp:translate", "xformOp:scale"]
-        edits.Save()
+    # The production placement path (add_asset -> master; the kit cube sized by its UE-basis scale): size_cm = (right, FORWARD, up), the
+    # length along the rig forward (UE local +Y = USD +Z), pivot at the bottom centre.
+    if not e2e_place.place_box_or_report(verdict, S, VEH, (WIDTH_CM, LENGTH_CM, HEIGHT_CM), location=[sx, sy, sz]):
+        return
     takes = [t for t in call("querylib.list_route_takes", stage_path=S, shot=SH)["takes"] if t["prim_path"] == VEH]
     tp = takes[0]["take_path"] if takes else call("animlib.create_route_take", stage_path=S, shot=SH, prim_path=VEH,
                                                   save=True)["take_path"]
@@ -262,8 +250,9 @@ class _Verify:
                 return
             xf = self.comp.get_world_transform()
             deltas = []
-            for cx, cy in ((LENGTH_CM / 2, WIDTH_CM / 2), (LENGTH_CM / 2, -WIDTH_CM / 2), (-LENGTH_CM / 2, WIDTH_CM / 2),
-                           (-LENGTH_CM / 2, -WIDTH_CM / 2)):
+            # footprint corners in the component's UE local frame: x = right (WIDTH), y = rig forward (LENGTH)
+            for cx, cy in ((WIDTH_CM / 2, LENGTH_CM / 2), (WIDTH_CM / 2, -LENGTH_CM / 2), (-WIDTH_CM / 2, LENGTH_CM / 2),
+                           (-WIDTH_CM / 2, -LENGTH_CM / 2)):
                 c = xf.transform_location(unreal.Vector(cx, cy, 0.0))
                 deltas.append(self.sampler.height(c.x, c.y, "a vehicle corner") - c.z)
             o = self.comp.get_world_location()

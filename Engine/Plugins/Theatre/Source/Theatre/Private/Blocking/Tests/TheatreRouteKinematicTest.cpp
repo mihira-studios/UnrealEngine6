@@ -96,7 +96,7 @@ bool FTheatreRouteKinematicFingerprintCodeKeysTest::RunTest(const FString& /*Par
 	TestFalse(TEXT("free prop / camera take: same string, no drift"), TheatreGenAnim::CompareSolverFingerprints(Free, Free).bDrift);
 
 	static const TCHAR* const FeatureKeys[] = { TEXT("ground"), TEXT("hold"), TEXT("face"), TEXT("camfollow"), TEXT("convoy"),
-		TEXT("clear"), TEXT("bank") }; // 2026-11-04: camera ground clearance (on by default), prop bank into turns (opt-in)
+		TEXT("clear"), TEXT("bank"), TEXT("tuck") }; // 2026-11-04: camera ground clearance (on by default), prop bank into turns (opt-in); 2026-11-05: convoy hairpin tuck
 	for (const TCHAR* Key : FeatureKeys)
 	{
 		const FString Was = FString::Printf(TEXT("%s;%s=route-%s/1 2026-11-03"), *Free, Key, Key);

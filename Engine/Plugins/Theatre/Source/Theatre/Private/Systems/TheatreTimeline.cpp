@@ -80,12 +80,30 @@ void UTheatreTimeline::Tick(float DeltaTime)
 	const float FixedStep = (1.f / TargetFrameRate) / FMath::Max(PlayRate, KINDA_SMALL_NUMBER);
 	TrackedDeltaTime += DeltaTime;
 
+	// Drop frames instead of catching up (lead 2026-11-04: "cap the catch-up loop, drop frames instead"). Every step below
+	// re-evaluates the stage, and only the LAST one is ever rendered (the fractional ApplyFrame after the loop overrides it), so
+	// stepping through every missed frame bought nothing on screen and spiralled once one step cost more than a frame (~41 ms
+	// at 24 fps: the next Tick owed even more steps). Jump to the frame before the one due, then the loop takes one real step.
+	// NOT while a capture samples on OnTheatreTimeChanged (waypoint recording holds FrameExactHolds): it needs every frame. Camera
+	// and VCam recordings sample once per render frame at OnEndFrame, so they never needed the catch-up.
+	// The step after a jump broadcasts (JumpFrom, CurrentFrame): listeners see the whole span that was played.
+	FFrameNumber JumpFrom = CurrentFrame;
+	const int32 StepsDue = FMath::FloorToInt32(TrackedDeltaTime / FixedStep);
+	if (StepsDue > 1 && !NeedsEveryFrame())
+	{
+		const int32 Skip = FMath::Min(StepsDue - 1, FMath::Max(0, EndFrame.Value - 1 - CurrentFrame.Value));
+		CurrentFrame.Value += Skip;
+		TrackedDeltaTime = FMath::Max(TrackedDeltaTime - Skip * FixedStep, FixedStep);	// float rounding must not eat the real step
+		UE_LOG(LogTemp, Verbose, TEXT("[TheatreTimeline] dropped %d frame(s)"), Skip);
+	}
+
 	// Fixed step advancement
 	while (TrackedDeltaTime >= FixedStep)
 	{
 		TrackedDeltaTime -= FixedStep;
-		FFrameNumber PreviousFrame = CurrentFrame;
+		const FFrameNumber PreviousFrame = JumpFrom;
 		++CurrentFrame;
+		JumpFrom = CurrentFrame;
 
 		// Per explicit user report ("the character animation is appearing a bit behind [the
 		// camera] ... very subtle ... however on preview it appears smooth"): the stage MUST land
@@ -136,6 +154,14 @@ void UTheatreTimeline::Tick(float DeltaTime)
 		const float FractionalFrame = CurrentFrame.Value + (TrackedDeltaTime / FixedStep);
 		ApplyFrame(FractionalFrame);
 	}
+}
+
+bool UTheatreTimeline::NeedsEveryFrame() const
+{
+	// Only captures that sample on OnTheatreTimeChanged hold this (waypoint). Camera / VCam captures sample per render frame at
+	// OnEndFrame against GetLastEvaluatedTimeCode (FVCamCaptureWorker::TimelineTick is a no-op), so they must NOT block dropping:
+	// that would bring the catch-up spiral back exactly while an operator records.
+	return FrameExactHolds > 0;
 }
 
 void UTheatreTimeline::ApplyFrame(float StageTimeCode)
@@ -717,6 +743,14 @@ void UTheatreTimeline::SaveScenePackage()
 
 void UTheatreTimeline::SaveScene()
 {
+	// Scene view is view-only (lead 2026-11-05): no save at all, scene asset included. Scene-view timeline edits
+	// (new shot, shot length) save the scene asset themselves through SaveScenePackage, and their USD in Python.
+	if (UTheatreStatics::IsShotDesignSceneView())
+	{
+		UE_LOG(LogTemp, Display, TEXT("[save] SaveScene skipped: scene view is view-only."));
+		return;
+	}
+
 	SaveScenePackage();
 
 	// The same USD save as the viewport toolbar's Save and autosave, in every mode (this used to save only inside a

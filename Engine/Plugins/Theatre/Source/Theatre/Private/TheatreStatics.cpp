@@ -461,6 +461,14 @@ bool UTheatreStatics::HasUnsavedStageChanges(const AUsdStageActor* Stage)
 
 void UTheatreStatics::SaveStage(const AUsdStageActor* Stage)
 {
+	// Scene view is view-only (lead 2026-11-05): its edit target is master, and anything dirty there was never meant
+	// to be written from this view. Every USD save (toolbar Save, autosave, timeline Save, SaveScene) comes through here.
+	if (IsShotDesignSceneView())
+	{
+		UE_LOG(LogTemp, Display, TEXT("[save] scene view is view-only - nothing saved (enter a shot or use Set Design)."));
+		return;
+	}
+
 	// Pending, not-yet-authored edits (e.g. a console camera move released under 0.35s ago) land first.
 	OnPreSaveStage.Broadcast();
 
@@ -1264,6 +1272,16 @@ namespace
 bool UTheatreStatics::IsShotDesignMode()
 {
 	return bTheatreIsShotDesignModeMirror;
+}
+
+bool UTheatreStatics::IsShotDesignSceneView()
+{
+	if (!bTheatreIsShotDesignModeMirror || !GEditor)
+	{
+		return false;
+	}
+	const UTheatreTimeline* Timeline = GEditor->GetEditorSubsystem<UTheatreTimeline>();
+	return Timeline && Timeline->GetCurrentShot() == nullptr;
 }
 
 void UTheatreStatics::SetShotDesignModeFlag(bool bInShotDesignMode)

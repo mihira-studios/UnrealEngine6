@@ -15,6 +15,10 @@
  * gizmo off them) and the Outliner eye refuses them, with a one-time notice per scene-view visit.
  *
  * Agent tools (set_prim_attrs and the like) write USD directly and are not covered.
+ *
+ * WIDENED 2026-11-05 (lead: users were moving props in scene view): the WHOLE selection is dropped in scene view, not
+ * just lights - the same write-back to master applies to every prim. The class keeps its name for the outliner's
+ * light-eye check (IsLightRigPathOrAncestor).
  */
 class FTheatreSceneViewLightLock
 {
@@ -32,11 +36,11 @@ public:
 	/** Shows the notice, once per scene-view visit. */
 	static void NotifyBlocked();
 
-	/** Scene-view edge (FTheatreEditorModule::UpdateSceneViewChrome): drops lights from the selection on entry and
+	/** Scene-view edge (FTheatreEditorModule::UpdateSceneViewChrome): drops the selection on entry and
 	 *  re-arms the notice on exit. */
 	static void OnSceneViewChanged(bool bInSceneView);
 
 private:
 	static void OnSelectionChanged(UObject* Object);
-	static void StripLightsFromSelection(bool bNotify);
+	static void StripSelection(bool bNotify);
 };

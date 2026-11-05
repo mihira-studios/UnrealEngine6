@@ -222,3 +222,4 @@ distance comes out too long and the deceleration too low.
   CHANGED (the fingerprint's `gait.*` line) until re-recorded; the jump run-off now uses sprint 1660 (was 502.8): ~1 m instead of ~3.4 m.
 - Lead also noted all three trial values "slide like crazy" in trailer_1's short arc: that slide is the turn-on-arrival rotating the
   body over a straight walk-stop clip, not the decel - candidate fix is the ABP strafing while `IsArrivalTurning()` (not done).
+- **Removed 2026-11-04 evening** (lead: strip the trial cvars): the three CVars and the Record refusals are gone; the table is the only source.

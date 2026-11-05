@@ -3,7 +3,9 @@
 #include "Usd/TheatreSceneFormat.h"
 
 #include "Blocking/TheatreGenAnimDispatch.h"
+#include "TheatreRenderChild.h"
 
+#include "Containers/Ticker.h"
 #include "CoreGlobals.h"
 #include "Dom/JsonObject.h"
 #include "Dom/JsonValue.h"
@@ -169,6 +171,100 @@ namespace TheatreSceneFormat
 			TEXT("Upgrade the open scene's sequence (or the sequence holding <stage path>) to the current Theatre scene format. ")
 			TEXT("WRITES every layer it changes, after copying each to {seq}/.theatre_backup/<UTC time>/. Usage: Theatre.Scene.Upgrade [stage path]"),
 			FConsoleCommandWithArgsDelegate::CreateStatic(&UpgradeCommand));
+
+		// --- the open hook (Startup) -------------------------------------------------------------------------------
+
+		FDelegateHandle GActorLoadedHandle;
+		TMap<TWeakObjectPtr<AUsdStageActor>, FDelegateHandle> GStageChangedHandles;
+		TSet<TWeakObjectPtr<AUsdStageActor>> GPendingOffers;
+		FTSTicker::FDelegateHandle GOfferTicker;
+
+		bool IsEditorWorldActor(const AUsdStageActor* StageActor)
+		{
+			const UWorld* World = IsValid(StageActor) ? StageActor->GetWorld() : nullptr;
+			return World && World->WorldType == EWorldType::Editor;
+		}
+
+		/** Offer on the next tick: OnStageChanged fires mid-SetRootLayer (close, open, load each broadcast) and before
+		 *  FTheatreOpenUsdStage's in-memory sublayer guards run; one deferred offer per actor sees the settled stack. */
+		void ScheduleOffer(AUsdStageActor* StageActor)
+		{
+			if (!IsEditorWorldActor(StageActor) || TheatreRenderChild::IsRenderChild())
+			{
+				return;
+			}
+			GPendingOffers.Add(StageActor);
+			if (GOfferTicker.IsValid())
+			{
+				return;
+			}
+			GOfferTicker = FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([](float)
+			{
+				GOfferTicker.Reset();
+				const TSet<TWeakObjectPtr<AUsdStageActor>> Pending = MoveTemp(GPendingOffers);
+				GPendingOffers.Reset();
+				for (const TWeakObjectPtr<AUsdStageActor>& Weak : Pending)
+				{
+					if (AUsdStageActor* Actor = Weak.Get(); IsEditorWorldActor(Actor))
+					{
+						OfferUpgradeIfOlder(Actor);
+					}
+				}
+				return false;
+			}));
+		}
+
+		void BindStageActor(AUsdStageActor* StageActor)
+		{
+			if (!IsEditorWorldActor(StageActor) || TheatreRenderChild::IsRenderChild())
+			{
+				return;
+			}
+			for (auto It = GStageChangedHandles.CreateIterator(); It; ++It)
+			{
+				if (!It.Key().IsValid())
+				{
+					It.RemoveCurrent();
+				}
+			}
+			const TWeakObjectPtr<AUsdStageActor> Weak(StageActor);
+			if (const FDelegateHandle* Existing = GStageChangedHandles.Find(Weak))
+			{
+				StageActor->OnStageChanged.Remove(*Existing);
+			}
+			GStageChangedHandles.Add(Weak, StageActor->OnStageChanged.AddLambda([Weak]() { ScheduleOffer(Weak.Get()); }));
+			ScheduleOffer(StageActor);	  // a stage already open when bound (module start-up, re-bind)
+		}
+	}
+
+	int32 FindSequenceMasterIndex(TConstArrayView<FString> LayerRealPaths)
+	{
+		for (int32 Index = 0; Index < LayerRealPaths.Num(); ++Index)
+		{
+			FString Path = LayerRealPaths[Index];
+			FPaths::NormalizeFilename(Path);
+			while (Path.EndsWith(TEXT("/")))
+			{
+				Path.LeftChopInline(1);
+			}
+			if (Path.IsEmpty())
+			{
+				continue;	 // anonymous / in-memory layer: no real path
+			}
+			const FString MasterDir = FPaths::GetPath(Path);
+			const FString SequenceDir = FPaths::GetPath(MasterDir);
+			const FString SequenceName = FPaths::GetCleanFilename(SequenceDir);
+			if (SequenceName.IsEmpty() || !FPaths::GetCleanFilename(MasterDir).Equals(TEXT("master"), ESearchCase::IgnoreCase))
+			{
+				continue;
+			}
+			// Case-insensitive like the Windows file system theatre_py's is_file() check runs on.
+			if (FPaths::GetCleanFilename(Path).Equals(SequenceName + TEXT("_master.usda"), ESearchCase::IgnoreCase))
+			{
+				return Index;
+			}
+		}
+		return INDEX_NONE;
 	}
 
 	int32 ReadSceneFormat(const AUsdStageActor& StageActor, FString* OutMasterPath)
@@ -181,42 +277,84 @@ namespace TheatreSceneFormat
 			return INDEX_NONE;
 		}
 		const pxr::UsdStageRefPtr PxrStage{Stage};
-		for (const pxr::SdfLayerHandle& Layer : PxrStage->GetLayerStack(/*includeSessionLayers*/ false))
+		const pxr::SdfLayerHandleVector Layers = PxrStage->GetLayerStack(/*includeSessionLayers*/ false);
+		TArray<FString> RealPaths;
+		RealPaths.Reserve(static_cast<int32>(Layers.size()));
+		for (const pxr::SdfLayerHandle& Layer : Layers)
 		{
-			if (!Layer || !pxr::TfStringEndsWith(Layer->GetIdentifier(), "_master.usda"))
-			{
-				continue;
-			}
-			if (OutMasterPath)
-			{
-				*OutMasterPath = UTF8_TO_TCHAR(Layer->GetRealPath().c_str());
-			}
-			const pxr::VtDictionary Data = Layer->GetCustomLayerData();
-			const auto It = Data.find(StampKey);
-			if (It == Data.end())
-			{
-				return LegacyVersion;
-			}
-			const pxr::VtValue& Value = It->second;
-			if (Value.IsHolding<int>())
-			{
-				return Value.UncheckedGet<int>();
-			}
-			if (Value.IsHolding<int64_t>())
-			{
-				return static_cast<int32>(Value.UncheckedGet<int64_t>());
-			}
-			UE_LOG(LogTheatreSceneFormat, Warning, TEXT("%s: %s is not an int (%s); not offering an upgrade"),
-				UTF8_TO_TCHAR(Layer->GetIdentifier().c_str()), UTF8_TO_TCHAR(StampKey), UTF8_TO_TCHAR(Value.GetTypeName().c_str()));
+			RealPaths.Add(Layer ? FString(UTF8_TO_TCHAR(Layer->GetRealPath().c_str())) : FString());
+		}
+		const int32 MasterIndex = FindSequenceMasterIndex(RealPaths);
+		if (MasterIndex == INDEX_NONE)
+		{
 			return INDEX_NONE;
 		}
+		const pxr::SdfLayerHandle& Layer = Layers[MasterIndex];
+		if (OutMasterPath)
+		{
+			*OutMasterPath = RealPaths[MasterIndex];
+		}
+		const pxr::VtDictionary Data = Layer->GetCustomLayerData();
+		const auto It = Data.find(StampKey);
+		if (It == Data.end())
+		{
+			return LegacyVersion;
+		}
+		const pxr::VtValue& Value = It->second;
+		if (Value.IsHolding<int>())
+		{
+			return Value.UncheckedGet<int>();
+		}
+		if (Value.IsHolding<int64_t>())
+		{
+			return static_cast<int32>(Value.UncheckedGet<int64_t>());
+		}
+		UE_LOG(LogTheatreSceneFormat, Warning, TEXT("%s: %s is not an int (%s); not offering an upgrade"),
+			UTF8_TO_TCHAR(Layer->GetIdentifier().c_str()), UTF8_TO_TCHAR(StampKey), UTF8_TO_TCHAR(Value.GetTypeName().c_str()));
 #endif	  // USE_USD_SDK
 		return INDEX_NONE;
 	}
 
+	void Startup()
+	{
+		GActorLoadedHandle = AUsdStageActor::OnActorLoaded.AddStatic(&BindStageActor);
+		// Stage actors that registered before this module loaded (PostEngineInit): bind them too.
+		if (UWorld* World = GEditor ? GEditor->GetEditorWorldContext().World() : nullptr)
+		{
+			for (TActorIterator<AUsdStageActor> It(World); It; ++It)
+			{
+				BindStageActor(*It);
+			}
+		}
+	}
+
+	void Shutdown()
+	{
+		AUsdStageActor::OnActorLoaded.Remove(GActorLoadedHandle);
+		GActorLoadedHandle.Reset();
+		// Late in engine exit the UObject array may already be gone: never resolve the weak pointers then (the actors die with it).
+		if (UObjectInitialized() && !IsEngineExitRequested())
+		{
+			for (const TPair<TWeakObjectPtr<AUsdStageActor>, FDelegateHandle>& Pair : GStageChangedHandles)
+			{
+				if (AUsdStageActor* StageActor = Pair.Key.Get())
+				{
+					StageActor->OnStageChanged.Remove(Pair.Value);
+				}
+			}
+		}
+		GStageChangedHandles.Reset();
+		if (GOfferTicker.IsValid())
+		{
+			FTSTicker::GetCoreTicker().RemoveTicker(GOfferTicker);
+			GOfferTicker.Reset();
+		}
+		GPendingOffers.Reset();
+	}
+
 	void OfferUpgradeIfOlder(AUsdStageActor* StageActor)
 	{
-		if (!StageActor || IsEngineExitRequested() || !FSlateApplication::IsInitialized())
+		if (!StageActor || IsEngineExitRequested() || !FSlateApplication::IsInitialized() || TheatreRenderChild::IsRenderChild())
 		{
 			return;
 		}

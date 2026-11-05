@@ -2,9 +2,13 @@
 # bar's Record, and a SECOND Record after editing hero_1 pulls the FRESH prop in behind it (H5) and re-records it.
 # Entry scripts: h45_setup.py (props + takes + hold, select actors), h45_edit.py (move hero_1's last mark), h45_verify.py (states,
 # batch log lines, and the rendered prop vs the rendered hand at 3 frames). Never raises SystemExit; every verdict is an "[e2e]" line.
-import base64, glob, json, math, os, sys
+import base64, glob, importlib, json, math, os, sys
 
 import unreal
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import e2e_place  # noqa: E402
+importlib.reload(e2e_place)
 
 PY_API = os.environ.get("THEATRE_PY_API", r"C:\dev\python")
 if PY_API not in sys.path:
@@ -58,23 +62,15 @@ def _ground_z(x, y, z_hint):
 
 
 def setup():
-    from pxr import Gf, Sdf
-
     cast = call("querylib.list_blocking_cast", stage_path=S, shot=SH)
     hero = next((c for c in cast["characters"] if c["prim_path"] == HERO), None)
     if not verdict("hero_1 is in the cast", hero is not None, str([c["name"] for c in cast["characters"]])):
         return
     loc, fwd = hero["location"], hero["facing"]["forward"]
-    # The prop: a 80 x 6 x 6 cm box under prp/, authored in the shot's edits (Y-up metres), near the hand.
-    edits = Sdf.Layer.FindOrOpen(EDITS)
-    if not edits.GetPrimAtPath(PROP):
-        xf = Sdf.CreatePrimInLayer(edits, PROP)
-        xf.specifier, xf.typeName = Sdf.SpecifierDef, "Xform"
-        geo = Sdf.PrimSpec(xf, "geo", Sdf.SpecifierDef, "Cube")
-        Sdf.AttributeSpec(geo, "size", Sdf.ValueTypeNames.Double).default = 1.0
-        Sdf.AttributeSpec(geo, "xformOp:scale", Sdf.ValueTypeNames.Double3).default = Gf.Vec3d(0.8, 0.06, 0.06)
-        Sdf.AttributeSpec(geo, "xformOpOrder", Sdf.ValueTypeNames.TokenArray).default = ["xformOp:scale"]
-        edits.Save()
+    # The prop: an 80 cm long (along its rig forward) x 6 x 6 cm box under prp/ - the kit cube through primlib.add_asset (into master),
+    # sized (right 6, forward 80, up 6), placed at hero_1's feet (the hold, not this spot, puts it on the hand).
+    if not e2e_place.place_box_or_report(verdict, S, PROP, (6.0, 80.0, 6.0), location=list(loc)):
+        return
     # hero_1: the take the tray shows (created when none), reset to START + one mark 600 cm ahead on the ground.
     tp = hero.get("default_take") or call("animlib.create_route_take", stage_path=S, shot=SH, prim_path=HERO, save=True)["take_path"]
     v = call("querylib.get_route_take", stage_path=S, shot=SH, take_path=tp)

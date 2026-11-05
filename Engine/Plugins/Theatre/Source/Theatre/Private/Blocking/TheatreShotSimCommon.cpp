@@ -429,7 +429,7 @@ namespace TheatreGenAnim
 		static const TCHAR* const CodeKeys[] = { TEXT("code"), TEXT("route"), TEXT("engine"), TEXT("sync"), TEXT("pair"), TEXT("getup"),
 			TEXT("ground"), TEXT("hold"), TEXT("face"), TEXT("camfollow"), TEXT("convoy"), // convoy: doc 101 follower props only
 			TEXT("stride"), // stride: doc 103 pre-shot start / turn on arrival takes only
-			TEXT("clear"), TEXT("bank") };
+			TEXT("clear"), TEXT("bank"), TEXT("tuck") }; // tuck: doc 101 hairpin tuck, every follower with a lateral offset (2026-11-05)
 		auto IsCodeKey = [](const FString& Key)
 		{
 			for (const TCHAR* Code : CodeKeys)

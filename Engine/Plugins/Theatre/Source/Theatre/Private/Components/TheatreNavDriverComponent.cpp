@@ -44,7 +44,7 @@ namespace TheatreGaitProfile
 
 	static constexpr FRow GRows[2][3] =
 	{
-		// Neutral stop decels: LEAD RULING 2026-11-04 (doc 104), chosen by eye with Theatre.GaitTrial.*: "Walk 800; run + sprint 1660".
+		// Neutral stop decels: LEAD RULING 2026-11-04 (doc 104), chosen by eye with trial CVars (since removed): "Walk 800; run + sprint 1660".
 		// The 2026-09-24 values (73.2 / 297.5 / 502.8) timed the stop from the clip's first frame, cruise included - a walk needed
 		// 2.7 s / 2.7 m to stop. Re-measured braking-only (Saved/TheatreGaitProfile_remeasured_2026-11-03.json): ~1660 / ~1890 / ~1930.
 		// Start accels unchanged. Relaxed (row 1) NOT re-measured or changed (unused while gaits stay Neutral).
@@ -374,27 +374,6 @@ float UTheatreNavDriverComponent::GetPathFollowingBrakingDistance(float MaxSpeed
 	return (MaxSpeed * MaxSpeed) / (2.0f * Decel);
 }
 
-// Doc 104 trial (lead 2026-11-04: "agree with your rec" = check a stop deceleration by eye before applying a re-measure). One CVar per
-// gait, both styles, -1 = the measured table. Deliberately NOT under Theatre.Nav.* / Theatre.GenAnim.*: the solver fingerprint enumerates
-// those, and a new name there would read every take SOLVER CHANGED. The value still reaches the fingerprint through GetMeasuredGaitRow's
-// `gait.*` line, so only a trial value changes it. Play only: a bake that WRITES refuses while one is set (GetStopDecelTrialSummary).
-static TAutoConsoleVariable<float> CVarGaitTrialStopDecelWalk(TEXT("Theatre.GaitTrial.StopDecelWalkCmS2"), -1.0f,
-	TEXT("TRIAL (doc 104): walk stop deceleration in cm/s^2 for the planner, preview and Play; -1 = the table (800 Neutral). Record is refused while set."));
-static TAutoConsoleVariable<float> CVarGaitTrialStopDecelRun(TEXT("Theatre.GaitTrial.StopDecelRunCmS2"), -1.0f,
-	TEXT("TRIAL (doc 104): run stop deceleration in cm/s^2; -1 = the table (1660 Neutral). Record is refused while set."));
-static TAutoConsoleVariable<float> CVarGaitTrialStopDecelSprint(TEXT("Theatre.GaitTrial.StopDecelSprintCmS2"), -1.0f,
-	TEXT("TRIAL (doc 104): sprint stop deceleration in cm/s^2; -1 = the table (1660 Neutral). Record is refused while set."));
-
-static float GaitTrialStopDecel(int32 Gait)
-{
-	switch (Gait)
-	{
-	case 0: return CVarGaitTrialStopDecelWalk.GetValueOnAnyThread();
-	case 1: return CVarGaitTrialStopDecelRun.GetValueOnAnyThread();
-	default: return CVarGaitTrialStopDecelSprint.GetValueOnAnyThread();
-	}
-}
-
 namespace TheatreGaitProfile
 {
 	static int32 StyleIndex()
@@ -404,25 +383,8 @@ namespace TheatreGaitProfile
 
 	static float StopDecel(int32 Style, int32 Gait)
 	{
-		const int32 G = FMath::Clamp(Gait, 0, 2);
-		const float Trial = GaitTrialStopDecel(G);
-		return Trial > 0.0f ? Trial : GRows[FMath::Clamp(Style, 0, 1)][G].StopDecelCmS2;
+		return GRows[FMath::Clamp(Style, 0, 1)][FMath::Clamp(Gait, 0, 2)].StopDecelCmS2;
 	}
-}
-
-FString UTheatreNavDriverComponent::GetStopDecelTrialSummary()
-{
-	static const TCHAR* const Names[3] = { TEXT("walk"), TEXT("run"), TEXT("sprint") };
-	TArray<FString> Set;
-	for (int32 G = 0; G < 3; ++G)
-	{
-		const float Trial = GaitTrialStopDecel(G);
-		if (Trial > 0.0f)
-		{
-			Set.Add(FString::Printf(TEXT("%s %.1f"), Names[G], Trial));
-		}
-	}
-	return FString::Join(Set, TEXT(", "));
 }
 
 void UTheatreNavDriverComponent::SetForcedGaitIndex(int32 InGaitIndex)

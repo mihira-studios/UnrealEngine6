@@ -3,9 +3,13 @@
 # Entry scripts: p4_setup.py (box + its ground take, the follow camera via animlib.build_follow_camera record=False, select actors),
 # p4_verify.py (states, batch order, registration, RENDERED camera vs the vehicle frame offset at 3 frames, aim angle).
 # Never raises SystemExit; every verdict is an "[e2e]" line.
-import base64, glob, json, math, os, sys
+import base64, glob, importlib, json, math, os, sys
 
 import unreal
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import e2e_place  # noqa: E402
+importlib.reload(e2e_place)
 
 PY_API = os.environ.get("THEATRE_PY_API", r"C:\dev\python")
 if PY_API not in sys.path:
@@ -17,7 +21,8 @@ SH = "sh001"
 SHOT_ROOT = "C:/projects/cor/publish/sequences/sc_05/sh001/sc_05_sh001.usda"
 HERO = "/world/sc_05/chr/hero_1"                 # only used to find a spot on the terrain and a heading
 _R = os.environ.get("P4_RUN", "1")
-BOX = "/world/sc_05/prp/p4_box_%s" % _R
+# add_asset names a prop <name_base><N> from the first free N, so a re-run id is part of the base: run 1 = p4_box_1 (as before), run 2 = p4_box2_1
+BOX = "/world/sc_05/prp/" + ("p4_box_1" if _R == "1" else "p4_box%s_1" % _R)
 CAM_NAME = "cam_p4follow%s" % ("" if _R == "1" else _R)
 CAM = "/world/sc_05/cameras/" + CAM_NAME
 EDITS = "C:/projects/cor/publish/sequences/sc_05/sh001/lay/layout/v001/sc_05_sh001_lay_v001_edits.usda"
@@ -64,8 +69,6 @@ def _shot_frames():
 
 
 def setup():
-    from pxr import Gf, Sdf
-
     cast = call("querylib.list_blocking_cast", stage_path=S, shot=SH)
     hero = next((c for c in cast["characters"] if c["prim_path"] == HERO), None)
     if not verdict("hero_1 is in the cast (a spot on the terrain)", hero is not None):
@@ -73,18 +76,10 @@ def setup():
     loc, fwd = hero["location"], hero["facing"]["forward"]
     h = math.hypot(fwd[0], fwd[1]) or 1.0
     fx, fy = fwd[0] / h, fwd[1] / h
-    # The vehicle: a 400 x 200 x 150 cm box (UE: 4 m long along its rig forward = local +Y), authored in the shot's edits (Y-up m).
-    edits = Sdf.Layer.FindOrOpen(EDITS)
-    if not edits.GetPrimAtPath(BOX):
-        xf = Sdf.CreatePrimInLayer(edits, BOX)
-        xf.specifier, xf.typeName = Sdf.SpecifierDef, "Xform"
-        geo = Sdf.PrimSpec(xf, "geo", Sdf.SpecifierDef, "Cube")
-        Sdf.AttributeSpec(geo, "size", Sdf.ValueTypeNames.Double).default = 1.0
-        # Y-up stage: a UE (x, y, z) extent is USD (x, z, y), so UE 2 m (x, right) x 4 m (y, rig forward) x 1.5 m (z) = USD (2, 1.5, 4)
-        Sdf.AttributeSpec(geo, "xformOp:translate", Sdf.ValueTypeNames.Double3).default = Gf.Vec3d(0.0, 0.75, 0.0)
-        Sdf.AttributeSpec(geo, "xformOp:scale", Sdf.ValueTypeNames.Double3).default = Gf.Vec3d(2.0, 1.5, 4.0)
-        Sdf.AttributeSpec(geo, "xformOpOrder", Sdf.ValueTypeNames.TokenArray).default = ["xformOp:translate", "xformOp:scale"]
-        edits.Save()
+    # The vehicle: a 400 x 200 x 150 cm box (UE: 4 m long along its rig forward = local +Y) - the kit cube through primlib.add_asset
+    # (into master), size (right 200, forward 400, up 150).
+    if not e2e_place.place_box_or_report(verdict, S, BOX, (200.0, 400.0, 150.0)):
+        return
     start, end, fps = _shot_frames()
     travel = max(2.0, 0.8 * (end - start) / fps)
     sx, sy = loc[0] + 1500.0 * fy, loc[1] - 1500.0 * fx           # 15 m to the side of hero_1, so the box never drives through it

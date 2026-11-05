@@ -1919,11 +1919,6 @@ bool UTheatreGenAnimBaker::StartBake(const FString& TakePrimPath, const FTheatre
 			return false;
 		}
 	}
-	if (const FString Trial = UTheatreNavDriverComponent::GetStopDecelTrialSummary(); !Trial.IsEmpty())
-	{
-		OutError = FString::Printf(TEXT("a trial stop deceleration is set (%s) - Play only; set Theatre.GaitTrial.StopDecel*CmS2 back to -1 to record."), *Trial);
-		return false;
-	}
 
 	TSharedPtr<FTheatreGenAnimBakeRun> R = MakeShared<FTheatreGenAnimBakeRun>();
 	R->TakePath = TakePrimPath;
@@ -2838,11 +2833,6 @@ bool UTheatreGenAnimBaker::StartRouteBake(const FString& TakePath, const FTheatr
 			OutError = FString::Printf(TEXT("%s = %.1f overrides the solver's per-leg speed / measured ramps - set it to -1 for a bake."), Override, Value);
 			return false;
 		}
-	}
-	if (const FString Trial = UTheatreNavDriverComponent::GetStopDecelTrialSummary(); !Trial.IsEmpty() && !Options.bSimulateOnly)
-	{
-		OutError = FString::Printf(TEXT("a trial stop deceleration is set (%s) - Play only; set Theatre.GaitTrial.StopDecel*CmS2 back to -1 to record."), *Trial);
-		return false;
 	}
 	// Doc 92: simulating a take again (Play) or baking it (Record, console) drops its kept preview NOW, before the stage is read below -
 	// removing the session payload resyncs the character, and the ground-trace ignore list (GatherCharacterComponents) must see the
@@ -8862,12 +8852,6 @@ bool UTheatreGenAnimBaker::CommitKept(const FString& TakePath, FTheatreRouteComm
 	if (GUndo != nullptr || GIsTransacting)
 	{
 		Out.Error = TEXT("a transaction is open - try again.");
-		return false;
-	}
-	// Doc 104 trial: a Play made with a trial stop deceleration matches its own fingerprint while the trial is still set - never written.
-	if (const FString Trial = UTheatreNavDriverComponent::GetStopDecelTrialSummary(); !Trial.IsEmpty())
-	{
-		Out.Error = FString::Printf(TEXT("a trial stop deceleration is set (%s) - Play only; set Theatre.GaitTrial.StopDecel*CmS2 back to -1 to record."), *Trial);
 		return false;
 	}
 	{

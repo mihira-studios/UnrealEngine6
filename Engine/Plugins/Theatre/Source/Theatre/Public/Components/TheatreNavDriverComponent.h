@@ -629,10 +629,6 @@ public:
 	 *  (CVar override if positive, else the midpoint of the adjacent measured loop speeds). */
 	static void GetGaitBandEdgesCmS(int32 InStyleIndex, double& OutRunFromCmS, double& OutSprintFromCmS);
 
-	/** Doc 104 trial: "walk 800.0, run 1200.0" for each Theatre.GaitTrial.StopDecel*CmS2 that is set (> 0), else empty. Every stop
-	 *  deceleration reader (GetGaitStopDecelCmS2, GetMeasuredGaitRow) honours them; a bake that writes refuses while this is non-empty. */
-	static FString GetStopDecelTrialSummary();
-
 	/** Theatre.Nav.Gait.Style, clamped to a valid row index. Any-thread. */
 	static int32 GetGaitStyleIndex();
 

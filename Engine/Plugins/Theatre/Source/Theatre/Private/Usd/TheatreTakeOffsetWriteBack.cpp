@@ -1,6 +1,7 @@
 // Copyright Mihira Visual Labs Pvt Ltd.
 
 #include "Usd/TheatreTakeOffsetWriteBack.h"
+#include "Usd/TheatreSceneFormat.h"	// FindSequenceMasterIndex: a manifest-listed drag keeps a matrix only when master serves one
 
 #if USE_USD_SDK
 
@@ -37,6 +38,7 @@
 #include "pxr/usd/usdGeom/camera.h"
 #include "pxr/usd/usdGeom/gprim.h"
 #include "pxr/usd/usdLux/lightAPI.h"
+#include "pxr/usd/usdGeom/tokens.h"
 #include "pxr/usd/usdGeom/xformable.h"
 #include "pxr/usd/usdGeom/xformOp.h"
 #include "USDIncludesEnd.h"
@@ -196,13 +198,58 @@ namespace TheatreTakeOffsetWriteBack
 			return false;
 		}
 
+		/**
+		 * 2026-11-05: whether MASTER's own xformOpOrder for Prim names a matrix op (the per-shot offset excepted) - the same
+		 * rule as theatre_py utils/xform_trs.lists_matrix on master (primlib/_take_trs_upgrade `master_was_matrix`). The
+		 * scene view takes its op ORDER from master only, so only a master that serves a matrix needs the drag to stay a
+		 * matrix; a master already serving translate / orient / scale is served correctly by a translate / orient / scale
+		 * drag (no order changes, nothing dropped, nothing revived). Keeping a matrix there was harmful: master's T/O/S hid
+		 * the drag from the scene view, and every Record then had to upgrade it (sc_05 sh002, three Records to read fresh).
+		 * No master in the layer stack (not a Theatre sequence): true, i.e. the old manifest-only behaviour.
+		 */
+		bool MasterListsMatrix(const pxr::UsdPrim& Prim)
+		{
+			const pxr::SdfLayerHandleVector Layers = Prim.GetStage()->GetLayerStack(/*includeSessionLayers*/ false);
+			TArray<FString> RealPaths;
+			RealPaths.Reserve(static_cast<int32>(Layers.size()));
+			for (const pxr::SdfLayerHandle& Layer : Layers)
+			{
+				RealPaths.Add(Layer ? FString(UTF8_TO_TCHAR(Layer->GetRealPath().c_str())) : FString());
+			}
+			const int32 MasterIndex = TheatreSceneFormat::FindSequenceMasterIndex(RealPaths);
+			if (MasterIndex == INDEX_NONE)
+			{
+				return true;
+			}
+			const pxr::SdfPrimSpecHandle Spec = Layers[MasterIndex]->GetPrimAtPath(Prim.GetPath());
+			const pxr::SdfAttributeSpecHandle Order = Spec ? Spec->GetAttributeAtPath(Prim.GetPath().AppendProperty(pxr::UsdGeomTokens->xformOpOrder)) : pxr::SdfAttributeSpecHandle();
+			if (!Order || !Order->HasDefaultValue())
+			{
+				return false;
+			}
+			const pxr::VtValue Value = Order->GetDefaultValue();
+			if (!Value.IsHolding<pxr::VtArray<pxr::TfToken>>())
+			{
+				return false;
+			}
+			static const std::string MatrixOp = "xformOp:transform";
+			for (const pxr::TfToken& Op : Value.UncheckedGet<pxr::VtArray<pxr::TfToken>>())
+			{
+				if (Op != OffsetOpName() && Op.GetString().rfind(MatrixOp, 0) == 0)
+				{
+					return true;
+				}
+			}
+			return false;
+		}
+
 		void RewriteStockMatrixAsTrs(const pxr::UsdPrim& Prim, const FTransform& RelativeTransform)
 		{
 			const pxr::UsdStageRefPtr Stage = Prim.GetStage();
 			const FUsdStageInfo StageInfo(Stage);
 			const pxr::GfMatrix4d M = UnrealToUsd::ConvertTransform(StageInfo, RelativeTransform);
 			const FString PrimPath = UsdToUnreal::ConvertPath(Prim.GetPath());
-			if (IsInSceneManifest(Prim, Stage->GetEditTarget().GetLayer()))
+			if (IsInSceneManifest(Prim, Stage->GetEditTarget().GetLayer()) && MasterListsMatrix(Prim))
 			{
 				UE_LOG(LogTheatreTakeOffset, Log, TEXT("Drag of %s kept as a matrix: a take / clip animates it in some shot (scene manifest)."), *PrimPath);
 				return;

@@ -547,6 +547,12 @@ public:
 	static bool IsShotDesignMode();
 
 	/**
+	 * Shot Design's scene view: Shot Design with no shot loaded (the value clips playing back). View-only (lead
+	 * 2026-11-05): nothing can be selected there and nothing is saved from it (SaveStage / SaveScene refuse).
+	 */
+	static bool IsShotDesignSceneView();
+
+	/**
 	 * Setter for the mirror above. Called ONLY from FTheatreEditorModule::BuildModeSwitch's
 	 * OnSwitched -- calling it from anywhere else would desynchronise the mirror from the real
 	 * mode owner.

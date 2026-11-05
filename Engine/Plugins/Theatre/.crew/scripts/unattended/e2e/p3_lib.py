@@ -4,9 +4,13 @@
 # ALONG the leader's composed path (within 5 cm) at 3 frames; each follower on the terrain (its origin vs the mean terrain height
 # under its four footprint corners, within 2 cm) at the same frames; rendered == composed (within 0.5 cm).
 # Entry scripts: p3_setup.py, p3_verify.py. Never raises SystemExit; every verdict is an "[e2e]" line.
-import base64, glob, json, math, os, sys
+import base64, glob, importlib, json, math, os, sys
 
 import unreal
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import e2e_place  # noqa: E402
+importlib.reload(e2e_place)
 
 PY_API = os.environ.get("THEATRE_PY_API", r"C:\dev\python")
 if PY_API not in sys.path:
@@ -77,24 +81,13 @@ def _shot_frames():
     return int(lyr.startTimeCode), int(lyr.endTimeCode), float(lyr.timeCodesPerSecond or 24.0)
 
 
-def _box(edits, path):
-    from pxr import Gf, Sdf
-
-    if edits.GetPrimAtPath(path):
-        return
-    xf = Sdf.CreatePrimInLayer(edits, path)
-    xf.specifier, xf.typeName = Sdf.SpecifierDef, "Xform"
-    geo = Sdf.PrimSpec(xf, "geo", Sdf.SpecifierDef, "Cube")
-    Sdf.AttributeSpec(geo, "size", Sdf.ValueTypeNames.Double).default = 1.0
-    # Y-up metres: UE 2 m (right) x 4 m (rig forward, local +Y) x 1.5 m (up) = USD (2, 1.5, 4); floor on the pivot
-    Sdf.AttributeSpec(geo, "xformOp:translate", Sdf.ValueTypeNames.Double3).default = Gf.Vec3d(0.0, 0.75, 0.0)
-    Sdf.AttributeSpec(geo, "xformOp:scale", Sdf.ValueTypeNames.Double3).default = Gf.Vec3d(2.0, 1.5, 4.0)
-    Sdf.AttributeSpec(geo, "xformOpOrder", Sdf.ValueTypeNames.TokenArray).default = ["xformOp:translate", "xformOp:scale"]
+def _box(path):
+    """The convoy box: UE 2 m (right) x 4 m (rig forward, local +Y) x 1.5 m (up), floor on the pivot - the kit cube placed through
+    primlib.add_asset (into master). Returns the prim path, or None after a FAIL verdict."""
+    return e2e_place.place_box_or_report(verdict, S, path, (WIDTH_CM, LENGTH_CM, 150.0))
 
 
 def setup():
-    from pxr import Sdf
-
     cast = call("querylib.list_blocking_cast", stage_path=S, shot=SH)
     hero = next((c for c in cast["characters"] if c["prim_path"] == HERO), None)
     if not verdict("hero_1 is in the cast (a spot on the terrain)", hero is not None):
@@ -102,10 +95,9 @@ def setup():
     loc, fwd = hero["location"], hero["facing"]["forward"]
     h = math.hypot(fwd[0], fwd[1]) or 1.0
     fx, fy = fwd[0] / h, fwd[1] / h
-    edits = Sdf.Layer.FindOrOpen(EDITS)
-    for p in (LEAD, F1, F2):
-        _box(edits, p)
-    edits.Save()
+    for p in (LEAD, F1, F2):                         # in order: add_asset numbers p3_follow_1 then p3_follow_2
+        if not _box(p):
+            return
     start, end, fps = _shot_frames()
     travel = max(2.0, 0.85 * (end - start) / fps)
     # 30 m to the other side of hero_1 from P4's box, a gentle S over ~200 m (a bend to test the spacing ALONG the path)

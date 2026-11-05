@@ -169,7 +169,8 @@ was active, then silently replaying the old animation once the take was removed.
 - **One transform convention: translate / orient / scale** (lead 2026-11-04, "do all three"). A drag of a STATIC prim also goes
   through the hook: the stock write-back runs (matrix + visibility), then `RewriteStockMatrixAsTrs` replaces the matrix on the edit
   target with `[translate, orient, scale]` from the component's own FTransform, kept only if it rebuilds the stock matrix (else the
-  matrix stays, logged); gprims (Cube, ...) stay stock. `primlib.add_asset` declares a default identity `xformOp:orient` in MASTER
+  matrix stays, logged); gprims (Cube, ...) stay stock. A prim the scene manifest lists (animated in some shot) keeps the matrix
+  ONLY when master's own order lists one (2026-11-05; else every Record had to upgrade it and the take read STALE after recording). `primlib.add_asset` declares a default identity `xformOp:orient` in MASTER
   (`_declare_master_orient`): the scene view (master + clips) takes its op ORDER from master only, so an op master does not list is
   dropped there (a prop take's rotation was). Existing data: `stagelib.upgrade_scene_format` (scene format 1 -> 2, next section),
   which replaces the one-off `.crew/scripts/unattended/e2e/convert_matrix_to_trs.py` + `retrofit_master_orient.py` (skip anything a
@@ -189,8 +190,11 @@ proper backwards compatibility for all usds generated, esp for stuff like choreo
   explicit, backed up, idempotent, never silent; agents never run them. Recordings are never rewritten: re-record to upgrade.
 - **Stamp:** master `customLayerData "theatre:sceneFormat"` (int; absent = 1). Current = 2 (one transform convention). New
   sequences are stamped by `create_scene_stage`. C++ twin constant: `Theatre/Private/Usd/TheatreSceneFormat.h` `CurrentVersion`.
-- **Upgrade:** opening an older scene shows "made with an older Theatre. Upgrade it?" (`FTheatreOpenUsdStage` ->
-  `TheatreSceneFormat::OfferUpgradeIfOlder`); Upgrade runs `stagelib.upgrade_scene_format` at once (no dry run). Console:
+- **Upgrade:** opening an older sequence by ANY path (scene root, shot root, level load, USD Stage editor:
+  `TheatreSceneFormat::Startup` hooks every editor stage actor's `OnStageChanged`) shows "made with an older Theatre. Upgrade
+  it?", once per sequence per session (a "Not now" is not re-asked on shot enter); master is resolved from the opened layer
+  stack by the pure `FindSequenceMasterIndex` (`D/master/{D}_master.usda`, Python's `find_sequence_dir` rule; automation test
+  `Theatre.SceneFormat.MasterResolution`). Upgrade runs `stagelib.upgrade_scene_format` at once (no dry run). Console:
   `Theatre.Scene.Upgrade [stage path]`. Backups: `{seq}/.theatre_backup/<UTC time>/`. Self-verifying: every shot view + the scene
   view sampled before / after, any moved prim put back. A layer with unsaved work (master after open: the light rig) is upgraded in
   memory and in its file, its unsaved work never saved for the user. Animated prims are left as they are and listed: a persistent

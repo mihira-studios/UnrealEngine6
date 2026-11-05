@@ -11,13 +11,15 @@ importlib.reload(p3)
 
 N = 15
 STATE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "c15_state.json")
-# a fresh set of prims per editor session (a re-run must not hide behind the previous run's FRESH takes); later phases read
-# the run id back from the state file
-RUN = os.environ.get("C15_RUN") or time.strftime("%H%M%S")
+# FIXED prim names (code review 2026-11-04): the boxes now live in MASTER via add_asset, so a per-run name would add 15 prims to
+# every sc_05 shot per run. A re-run reuses the prims; every run creates NEW takes (create_route_take below), so nothing hides
+# behind the previous run's FRESH takes. C15_RUN still overrides; later phases read the run id back from the state file.
+RUN = os.environ.get("C15_RUN") or "fixed"
 
 
 def _prims(run):
-    return ["/world/sc_05/prp/c15_%s_v%02d" % (run, i) for i in range(N)]
+    # add_asset suffixes the first free number: each box is its own name_base, so it comes out ..._v00_1
+    return ["/world/sc_05/prp/c15_%s_v%02d_1" % (run, i) for i in range(N)]
 
 
 def say(msg):
@@ -25,18 +27,15 @@ def say(msg):
 
 
 def setup():
-    from pxr import Sdf
-
     cast = p3.call("querylib.list_blocking_cast", stage_path=p3.S, shot=p3.SH)
     hero = next(c for c in cast["characters"] if c["prim_path"] == p3.HERO)
     loc, fwd = hero["location"], hero["facing"]["forward"]
     h = math.hypot(fwd[0], fwd[1]) or 1.0
     fx, fy = fwd[0] / h, fwd[1] / h
-    edits = Sdf.Layer.FindOrOpen(p3.EDITS)
     PRIMS = _prims(RUN)
-    for p in PRIMS:
-        p3._box(edits, p)
-    edits.Save()
+    for p in PRIMS:                                   # the convoy box, through primlib.add_asset into master (p3._box)
+        if not p3._box(p):
+            return
     start, end, fps = p3._shot_frames()
     travel = max(2.0, 0.85 * (end - start) / fps)
     sx, sy = loc[0] + 6000.0 * fy, loc[1] - 6000.0 * fx            # 60 m to the other side of hero_1 from the P3 column
