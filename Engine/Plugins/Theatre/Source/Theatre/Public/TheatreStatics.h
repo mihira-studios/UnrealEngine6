@@ -556,18 +556,12 @@ public:
 	static void SetShotDesignModeFlag(bool bInShotDesignMode);
 	
 	/**
-	 * Flatten a shot's latest layout and refresh the scene clips file. ShotOrder is every shot of the sequence in
-	 * playback order: the clips playlist is rebuilt from it (MasterStart is then unused by Python).
+	 * Runs add_shot_clip, reporting the result: rewrites the shot root's time codes, re-flattens its clip and re-bakes
+	 * ShotCam over ShotStart..ShotEnd. With bUpdatePlaylist it then upserts this shot's playlist entry and regenerates the
+	 * manifest; without, they are left for a later RebuildSceneClips. Returns false if add_shot_clip raised; OutError
+	 * gets Python's error text. Not atomic - it can fail part way.
 	 */
-	static void AddShotClip(const FString& SceneRootPath, const FString& ShotName, float MasterStart, float ShotStart, float ShotEnd, const FString& ShotCam, const TArray<FString>& ShotOrder);
-
-	/**
-	 * AddShotClip for a shot that already exists, reporting the result: rewrites the shot root's time codes, re-flattens
-	 * its clip and re-bakes ShotCam over ShotStart..ShotEnd. With bUpdatePlaylist it then rebuilds the playlist and
-	 * manifest from ShotOrder; without, they are left for a later RebuildSceneClips. Returns false if add_shot_clip
-	 * raised; OutError gets Python's error text. Not atomic - it can fail part way.
-	 */
-	static bool UpdateShotClip(const FString& SceneRootPath, const FString& ShotName, float ShotStart, float ShotEnd, const FString& ShotCam, const TArray<FString>& ShotOrder, bool bUpdatePlaylist, FString* OutError = nullptr);
+	static bool UpdateShotClip(const FString& SceneRootPath, const FString& ShotName, float ShotStart, float ShotEnd, const FString& ShotCam, bool bUpdatePlaylist, FString* OutError = nullptr);
 
 	/** Walk the stage under PathPrefix and return matching prim paths. Pass a non-empty TypeName to restrict to a specific USD type (e.g. "Camera"). */
 	static TArray<FString> ListPrimsOnStage(const FString& StagePath, const FString& PathPrefix = TEXT(""), const FString& TypeName = TEXT(""));

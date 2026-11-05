@@ -1282,21 +1282,7 @@ void UTheatreStatics::SetShotDesignModeFlag(bool bInShotDesignMode)
 	}
 }
 
-void UTheatreStatics::AddShotClip(const FString& SceneRootPath, const FString& ShotName, float MasterStart, float ShotStart, float ShotEnd, const FString& ShotCam, const TArray<FString>& ShotOrder)
-{
-	TArray<FPythonArg> Args;
-	Args.Add(FPythonArg::From(SceneRootPath));
-	Args.Add(FPythonArg::From(ShotName));
-	Args.Add(FPythonArg::From(MasterStart));
-	Args.Add(FPythonArg::From(ShotStart));
-	Args.Add(FPythonArg::From(ShotEnd));
-	Args.Add(FPythonArg::From(ShotCam));
-	TMap<FString, FPythonArg> KeyArgs;
-	KeyArgs.Add(TEXT("shot_order"), FPythonArg::From(ShotOrder));
-	TheatreExecutePythonCmd(TEXT("add_shot_clip"), Args, KeyArgs);
-}
-
-bool UTheatreStatics::UpdateShotClip(const FString& SceneRootPath, const FString& ShotName, float ShotStart, float ShotEnd, const FString& ShotCam, const TArray<FString>& ShotOrder, bool bUpdatePlaylist, FString* OutError)
+bool UTheatreStatics::UpdateShotClip(const FString& SceneRootPath, const FString& ShotName, float ShotStart, float ShotEnd, const FString& ShotCam, bool bUpdatePlaylist, FString* OutError)
 {
 	TSharedRef<FJsonObject> Kwargs = MakeShared<FJsonObject>();
 	Kwargs->SetStringField(TEXT("scene_root_path"), SceneRootPath);
@@ -1305,7 +1291,6 @@ bool UTheatreStatics::UpdateShotClip(const FString& SceneRootPath, const FString
 	Kwargs->SetNumberField(TEXT("shot_start"), ShotStart);
 	Kwargs->SetNumberField(TEXT("shot_end"), ShotEnd);
 	Kwargs->SetStringField(TEXT("shot_cam"), ShotCam);
-	Kwargs->SetField(TEXT("shot_order"), TheatreJson::Val(ShotOrder));
 	Kwargs->SetBoolField(TEXT("update_playlist"), bUpdatePlaylist);
 
 	// NO TRANSACTION — same layer reasoning as EnterShotDesign; see the comment there.

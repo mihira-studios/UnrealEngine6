@@ -896,7 +896,7 @@ UTheatreShots* UTheatreTimeline::CreateNewShotAsset(const UTheatreShots* Draft, 
 	const float ShotStart = static_cast<float>(Draft->ShotStartFrame.Value);
 	FString PythonError;
 	if (!UTheatreStatics::UpdateShotClip(SceneRootPath, ShotName, ShotStart, ShotStart + Draft->GetFrameCount() - 1,
-		Draft->ActiveCamera, TArray<FString>(), /*bUpdatePlaylist*/ false, &PythonError))
+		Draft->ActiveCamera, /*bUpdatePlaylist*/ false, &PythonError))
 	{
 		DeleteCreatedFiles();
 		OutError = FText::Format(NSLOCTEXT("TheatreTimeline", "NewShotFilesFailed", "{0}: its files could not be created ({1})."),
@@ -1945,12 +1945,12 @@ bool UTheatreTimeline::ApplySceneDraft(FText* OutError)
 		const float ShotStart = static_cast<float>(Shot->ShotStartFrame.Value);
 		FString Error;
 		if (!UTheatreStatics::UpdateShotClip(SceneRootPath, ShotName, ShotStart, ShotStart + Shot->GetFrameCount() - 1,
-			Shot->ActiveCamera, TArray<FString>(), /*bUpdatePlaylist*/ false, &Error))
+			Shot->ActiveCamera, /*bUpdatePlaylist*/ false, &Error))
 		{
 			// add_shot_clip can stop part way (time codes written, clip not), so put this shot's files back.
 			FString RestoreError;
 			if (!UTheatreStatics::UpdateShotClip(SceneRootPath, ShotName, ShotStart, ShotStart + *SavedCount - 1,
-				Shot->ActiveCamera, TArray<FString>(), /*bUpdatePlaylist*/ false, &RestoreError))
+				Shot->ActiveCamera, /*bUpdatePlaylist*/ false, &RestoreError))
 			{
 				UE_LOG(LogTemp, Error, TEXT("ApplySceneDraft %s: restoring the saved length failed too: %s"), *ShotName, *RestoreError);
 			}
