@@ -746,11 +746,6 @@ void UTheatreTimeline::WriteSceneAsset()
 
 void UTheatreTimeline::SaveScenePackage()
 {
-	// A pending scene draft lives in the scene's shot list; ApplySceneDraft writes it (WriteSceneAsset) with its files and playlist.
-	if (bSceneDraftActive)
-	{
-		return;
-	}
 	CurrentScene->MarkPackageDirty();
 	
 	TArray<UPackage*> PaksToSave;
@@ -760,6 +755,10 @@ void UTheatreTimeline::SaveScenePackage()
 
 void UTheatreTimeline::SaveScene()
 {
+	if (UTheatreStatics::IsShotDesignMode() && !CurrentShot)
+	{
+		return;
+	}
 	SaveScenePackage();
 
 	// The same USD save as the viewport toolbar's Save and autosave, in every mode (this used to save only inside a
