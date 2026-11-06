@@ -168,6 +168,34 @@ struct FTheatreWaypoint
 	/* The path's direction through this waypoint when bCustomDirection is set: along its +X. Roll is ignored. */
 	UPROPERTY(EditAnywhere, Category="Section|Waypoints")
 	FRotator Direction = FRotator::ZeroRotator;
+
+	/* Set by a shot split: the waypoint where the path was cut, first or last of its part. */
+	UPROPERTY()
+	bool bBridgePoint = false;
+
+	/* Set by a shot split: the derivative (UE cm per unit span parameter) the span ending here arrives with, in
+	 * place of the automatic one. It keeps the shape the waypoints cut away gave the path. A custom direction turns
+	 * it and keeps its length. */
+	UPROPERTY()
+	bool bHasStoredInTangent = false;
+
+	UPROPERTY()
+	FVector StoredInTangent = FVector::ZeroVector;
+
+	/* As StoredInTangent, for the span leaving this waypoint. */
+	UPROPERTY()
+	bool bHasStoredOutTangent = false;
+
+	UPROPERTY()
+	FVector StoredOutTangent = FVector::ZeroVector;
+
+	void ClearStoredTangents()
+	{
+		bHasStoredInTangent = false;
+		bHasStoredOutTangent = false;
+		StoredInTangent = FVector::ZeroVector;
+		StoredOutTangent = FVector::ZeroVector;
+	}
 };
 
 

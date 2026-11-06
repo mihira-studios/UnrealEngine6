@@ -388,6 +388,18 @@ void STheatreChipDock::SetPanelExpanded(FName Id, bool bExpanded)
 	}
 }
 
+void STheatreChipDock::SetPanelSize(FName Id, float PanelSize)
+{
+	if (FPanelRecord* Panel = FindPanel(Id))
+	{
+		if (Panel->Desc.PanelSize != PanelSize)
+		{
+			Panel->Desc.PanelSize = PanelSize;
+			RebuildLayout();
+		}
+	}
+}
+
 bool STheatreChipDock::IsPanelExpanded(FName Id) const
 {
 	const FPanelRecord* Panel = Panels.FindByPredicate([Id](const FPanelRecord& R) { return R.Desc.Id == Id; });

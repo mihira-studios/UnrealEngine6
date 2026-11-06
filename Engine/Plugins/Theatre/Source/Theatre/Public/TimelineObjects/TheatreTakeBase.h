@@ -212,5 +212,27 @@ public:
 	/** Path to the take's own .usda wrapper file (in takes/{prim}/ alongside the layout layer). */
 	FString GetTakeFilePath() const { return TakeFilePath; }
 	void SetTakeFilePath(const FString& NewTakeFilePath) { TakeFilePath = NewTakeFilePath; }
-	
+
+	/** Pass every file path this take stores through Remap and keep the result (used when a shot is duplicated). */
+	virtual void RetargetFilePaths(TFunctionRef<FString(const FString&)> Remap)
+	{
+		TakeUsdPath = Remap(TakeUsdPath);
+		TakeFilePath = Remap(TakeFilePath);
+	}
+
+	/** Move every frame this take stores by Delta (used when a split shot's second half is created): each section's
+	 *  start and end, and the frame keys of a transform section's cached Transforms. */
+	virtual void ShiftFrames(int32 Delta);
+
+	/** This take's shot was split CutOffset frames after its start. In the first part (bSecondPart false) nothing
+	 *  changes by default; in the second part every stored frame moves CutOffset earlier (ShiftFrames). ShotFolder is
+	 *  this part's shot folder: files inside it were renumbered, files outside it were left as they are. */
+	virtual void OnShotSplit(int32 CutOffset, bool bSecondPart, const FString& ShotFolder)
+	{
+		if (bSecondPart)
+		{
+			ShiftFrames(-CutOffset);
+		}
+	}
+
 };

@@ -523,7 +523,7 @@ void UTheatreStatics::OpenStage(const FString& StagePath)
 	OpenStageAction.Execute();
 }
 
-FString UTheatreStatics::AddAnimationToLayer(const FString& LayerPath, const FString& PrimPath, const FString& SourceFilePath, float ShotStartFrame)
+FString UTheatreStatics::AddAnimationToLayer(const FString& LayerPath, const FString& PrimPath, const FString& SourceFilePath, float ShotStartFrame, float TimeOffset)
 {
 	TArray<FPythonArg> Args;
 	Args.Add(FPythonArg::From(LayerPath));
@@ -531,6 +531,11 @@ FString UTheatreStatics::AddAnimationToLayer(const FString& LayerPath, const FSt
 	Args.Add(FPythonArg::From(SourceFilePath));
 
 	FString Cmd;
+	TMap<FString, FPythonArg> KeyArgs;
+	if (TimeOffset != 0.f)
+	{
+		KeyArgs.Add(TEXT("time_offset"), FPythonArg::From(TimeOffset));
+	}
 	if (IsCameraPrim(PrimPath))
 	{
 		Args.Add(FPythonArg::From(ShotStartFrame));
@@ -554,7 +559,7 @@ FString UTheatreStatics::AddAnimationToLayer(const FString& LayerPath, const FSt
 	// fix. For the non-camera branch this normalizes load_skel_anim_to_layer's
 	// stringified bool ("True"/"False"), which no caller reads; the normalization
 	// is a no-op on that string.
-	FString RetVal = TheatreExecutePythonCmd(Cmd, Args, TMap<FString, FPythonArg>());
+	FString RetVal = TheatreExecutePythonCmd(Cmd, Args, KeyArgs);
 	RetVal.TrimStartAndEndInline();
 	if ((RetVal.StartsWith(TEXT("'")) && RetVal.EndsWith(TEXT("'"))) ||
 		(RetVal.StartsWith(TEXT("\"")) && RetVal.EndsWith(TEXT("\""))))
@@ -1303,16 +1308,27 @@ void UTheatreStatics::RefreshCameraBodyVisibility()
 	}
 }
 
-void UTheatreStatics::AddShotClip(const FString& SceneRootPath, const FString& ShotName, float MasterStart, float ShotStart, float ShotEnd, const FString& ShotCam)
+bool UTheatreStatics::UpdateShotClip(const FString& SceneRootPath, const FString& ShotName, float ShotStart, float ShotEnd, const FString& ShotCam, bool bUpdatePlaylist, FString* OutError)
 {
-	TArray<FPythonArg> Args;
-	Args.Add(FPythonArg::From(SceneRootPath));
-	Args.Add(FPythonArg::From(ShotName));
-	Args.Add(FPythonArg::From(MasterStart));
-	Args.Add(FPythonArg::From(ShotStart));
-	Args.Add(FPythonArg::From(ShotEnd));
-	Args.Add(FPythonArg::From(ShotCam));
-	TheatreExecutePythonCmd(TEXT("add_shot_clip"), Args, TMap<FString, FPythonArg>());
+	TSharedRef<FJsonObject> Kwargs = MakeShared<FJsonObject>();
+	Kwargs->SetStringField(TEXT("scene_root_path"), SceneRootPath);
+	Kwargs->SetStringField(TEXT("shot_name"), ShotName);
+	Kwargs->SetNumberField(TEXT("master_start"), 0.0);
+	Kwargs->SetNumberField(TEXT("shot_start"), ShotStart);
+	Kwargs->SetNumberField(TEXT("shot_end"), ShotEnd);
+	Kwargs->SetStringField(TEXT("shot_cam"), ShotCam);
+	Kwargs->SetBoolField(TEXT("update_playlist"), bUpdatePlaylist);
+
+	// NO TRANSACTION — same layer reasoning as EnterShotDesign; see the comment there.
+	TGuardValue<ITransaction*> SuppressTransaction{GUndo, nullptr};
+
+	FString ResultOrError;
+	const bool bOk = TheatreExecutePythonCmdJson(TEXT("add_shot_clip"), Kwargs, ResultOrError);
+	if (!bOk && OutError)
+	{
+		*OutError = ResultOrError;
+	}
+	return bOk;
 }
 
 void UTheatreStatics::EnterShot(const FString& StagePath, const FString& ShotName)
@@ -1340,7 +1356,7 @@ void UTheatreStatics::EnterShot(const FString& StagePath, const FString& ShotNam
 	TheatreExecutePythonCmd(TEXT("enter_shot"), Args, TMap<FString, FPythonArg>());
 }
 
-bool UTheatreStatics::ExitShot(const FString& StagePath, const FString& ShotName, float MasterStart, float ShotStart, float ShotEnd, const FString& ShotCam, FString* OutError)
+bool UTheatreStatics::ExitShot(const FString& StagePath, const FString& ShotName, float MasterStart, float ShotStart, float ShotEnd, const FString& ShotCam, const TArray<FString>& ShotOrder, FString* OutError)
 {
 	OnPreStageRecompose.Broadcast();
 
@@ -1370,6 +1386,7 @@ bool UTheatreStatics::ExitShot(const FString& StagePath, const FString& ShotName
 	Kwargs->SetNumberField(TEXT("shot_start"), ShotStart);
 	Kwargs->SetNumberField(TEXT("shot_end"), ShotEnd);
 	Kwargs->SetStringField(TEXT("shot_cam"), ShotCam);
+	Kwargs->SetField(TEXT("shot_order"), TheatreJson::Val(ShotOrder));
 
 	// NO TRANSACTION — same layer-stack reasoning as EnterShotDesign; see the comment there.
 	FTheatreScopedRecomposeTimer RecomposeTimer(TEXT("ExitShot"), ShotName);
@@ -1377,6 +1394,25 @@ bool UTheatreStatics::ExitShot(const FString& StagePath, const FString& ShotName
 
 	FString ResultOrError;
 	const bool bOk = TheatreExecutePythonCmdJson(TEXT("exit_shot"), Kwargs, ResultOrError);
+	if (!bOk && OutError)
+	{
+		*OutError = ResultOrError;
+	}
+	return bOk;
+}
+
+bool UTheatreStatics::RebuildSceneClips(const FString& SceneRootPath, const TArray<FString>& ShotOrder, bool bRegenerateManifest, FString* OutError)
+{
+	TSharedRef<FJsonObject> Kwargs = MakeShared<FJsonObject>();
+	Kwargs->SetStringField(TEXT("scene_root_path"), SceneRootPath);
+	Kwargs->SetField(TEXT("shot_order"), TheatreJson::Val(ShotOrder));
+	Kwargs->SetBoolField(TEXT("regenerate_manifest"), bRegenerateManifest);
+
+	// NO TRANSACTION — same layer reasoning as EnterShotDesign; see the comment there.
+	TGuardValue<ITransaction*> SuppressTransaction{GUndo, nullptr};
+
+	FString ResultOrError;
+	const bool bOk = TheatreExecutePythonCmdJson(TEXT("rebuild_scene_clips"), Kwargs, ResultOrError);
 	if (!bOk && OutError)
 	{
 		*OutError = ResultOrError;

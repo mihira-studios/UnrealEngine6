@@ -4,6 +4,8 @@
 #include "Widgets/SNewShotDialog.h"
 #include "Systems/TheatreTimeline.h"
 #include "Editor.h"
+#include "Framework/Notifications/NotificationManager.h"
+#include "Widgets/Notifications/SNotificationList.h"
 
 #include "Widgets/STheatreIconButton.h"
 #include "Widgets/STheatreNumericBox.h"
@@ -81,15 +83,20 @@ void SNewShotDialog::Construct(const FArguments& InArgs)
 				]
 				+SVerticalBox::Slot().AutoHeight().Padding(0.f,0.f,0.f,18.f)
 				[
-					SNew(STextBlock)
-					.Text(FText::FromString(TEXT("A shot with this name already exists")))
-					.Font(FTheatreAppStyle::Get().GetFontStyle("Theatre.Font.Small"))
-					.ColorAndOpacity(FSlateColor(FStyleColors::Error.GetSpecifiedColor()))
-					.Visibility_Lambda([this]()
-						{
-							return (!ShotName.IsEmpty() && ExistingShotNames.Contains(FName(ShotName)))
-								? EVisibility::Visible : EVisibility::Hidden;
-						})
+					// A fixed width: in an auto-sized window a wrapping text block otherwise asks for its whole sentence on one line.
+					SNew(SBox)
+					.WidthOverride(404.f)
+					[
+						SNew(STextBlock)
+						.Text_Lambda([this]() { return GetNameProblem(); })
+						.AutoWrapText(true)
+						.Font(FTheatreAppStyle::Get().GetFontStyle("Theatre.Font.Small"))
+						.ColorAndOpacity(FSlateColor(FTheatreAppStyle::Get().GetColor("Theatre.Colours.Destructive")))
+						.Visibility_Lambda([this]()
+							{
+								return GetNameProblem().IsEmpty() ? EVisibility::Hidden : EVisibility::Visible;
+							})
+					]
 				]
 				+SVerticalBox::Slot().AutoHeight().Padding(0.f,0.f,0.f,18.f)
 				[ SNew(SSeparator).Thickness(1.f) ]
@@ -165,15 +172,23 @@ void SNewShotDialog::Construct(const FArguments& InArgs)
 						.DefaultBtnColor(FTheatreAppStyle::Get().GetColor("Theatre.Colours.Accent"))
 						.IsEnabled_Lambda([this]()
 						{
-							return !ShotName.IsEmpty()
-								&& !ExistingShotNames.Contains(FName(ShotName));
+							return !ShotName.IsEmpty() && GetNameProblem().IsEmpty();
 						})
 						.OnClicked_Lambda([this]()
 						{
 							bAccepted = true;
-							if (UTheatreTimeline* Timeline = GEditor->GetEditorSubsystem<UTheatreTimeline>())
+							FText Error;
+							UTheatreTimeline* Timeline = GEditor->GetEditorSubsystem<UTheatreTimeline>();
+							if (Timeline && !Timeline->DraftAddShot(FName(ShotName), Duration, &Error))
 							{
-								Timeline->CreateShot(FName(ShotName), Duration);
+								FNotificationInfo Info(FText::Format(NSLOCTEXT("TheatreTimeline", "AddShotFailed", "Couldn't add shot {0}: {1}"),
+									FText::FromString(ShotName), Error));
+								Info.ExpireDuration = 8.f;
+								Info.bUseSuccessFailIcons = true;
+								if (TSharedPtr<SNotificationItem> Item = FSlateNotificationManager::Get().AddNotification(Info))
+								{
+									Item->SetCompletionState(SNotificationItem::CS_Fail);
+								}
 							}
 							RequestClose();
 							return FReply::Handled();
@@ -183,6 +198,29 @@ void SNewShotDialog::Construct(const FArguments& InArgs)
 			]
 		]
 	];
+}
+
+FText SNewShotDialog::GetNameProblem() const
+{
+	if (ShotName.IsEmpty())
+	{
+		return FText::GetEmpty();
+	}
+	if (CheckedName.IsSet() && CheckedName.GetValue() == ShotName)
+	{
+		return CheckedProblem;
+	}
+	// A valid shot name, free of every shot, shot folder and shot asset, as DraftAddShot requires.
+	const UTheatreTimeline* Timeline = GEditor->GetEditorSubsystem<UTheatreTimeline>();
+	CheckedName = ShotName;
+	CheckedProblem = UTheatreTimeline::GetShotNameFormatProblem(ShotName);
+	if (CheckedProblem.IsEmpty())
+	{
+		CheckedProblem = Timeline
+			? Timeline->GetShotNameTakenReason(ShotName)
+			: (ExistingShotNames.Contains(FName(ShotName)) ? FText::FromString(TEXT("A shot with this name already exists")) : FText::GetEmpty());
+	}
+	return CheckedProblem;
 }
 
 void SNewShotDialog::FocusFirstField()

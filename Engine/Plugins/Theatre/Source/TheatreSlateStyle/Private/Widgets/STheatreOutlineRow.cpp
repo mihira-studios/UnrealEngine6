@@ -34,14 +34,33 @@ void STheatreOutlineRow::Construct(const FArguments& InArgs)
 		];
 	}
 
+	TSharedRef<SVerticalBox> LabelBlock = SNew(SVerticalBox)
+		+ SVerticalBox::Slot()
+		.AutoHeight()
+		[
+			SNew(STextBlock)
+			.Text(InArgs._Label)
+			.Font(FTheatreAppStyle::Get().GetFontStyle("Theatre.Font.Body"))
+			.ColorAndOpacity(FSlateColor(FTheatreAppStyle::Get().GetColor("Theatre.Colours.TextPrimary")))
+		];
+	if (InArgs._Subline.IsSet())
+	{
+		LabelBlock->AddSlot()
+		.AutoHeight()
+		.Padding(0.f, 1.f, 0.f, 0.f)
+		[
+			SNew(STextBlock)
+			.Text(InArgs._Subline)
+			.Font(FTheatreAppStyle::Get().GetFontStyle("Theatre.Font.Small"))
+			.ColorAndOpacity(FSlateColor(FTheatreAppStyle::Get().GetColor("Theatre.Colours.TextSecondary")))
+		];
+	}
+
 	Content->AddSlot()
 	.FillWidth(1.f)
 	.VAlign(VAlign_Center)
 	[
-		SNew(STextBlock)
-		.Text(InArgs._Label)
-		.Font(FTheatreAppStyle::Get().GetFontStyle("Theatre.Font.Body"))
-		.ColorAndOpacity(FSlateColor(FTheatreAppStyle::Get().GetColor("Theatre.Colours.TextPrimary")))
+		LabelBlock
 	];
 
 	Content->AddSlot()
@@ -54,7 +73,7 @@ void STheatreOutlineRow::Construct(const FArguments& InArgs)
 	ChildSlot
 	[
 		SNew(SBox)
-		.MinDesiredHeight(FTheatreAppStyle::Get().GetFloat("Theatre.Outliner.ListItemHeight"))
+		.MinDesiredHeight(InArgs._MinHeight.Get(FTheatreAppStyle::Get().GetFloat("Theatre.Outliner.ListItemHeight")))
 		[
 			Content
 		]

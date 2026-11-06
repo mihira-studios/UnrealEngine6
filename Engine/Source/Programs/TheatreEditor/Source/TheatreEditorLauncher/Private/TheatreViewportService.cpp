@@ -78,6 +78,14 @@ void FTheatreViewportService::SetDockPanelOpen(FName Id, bool bOpen)
 	}
 }
 
+void FTheatreViewportService::SetDockPanelSize(FName Id, float PanelSize)
+{
+	if (TSharedPtr<STheatreChipDock> Pinned = ChipDock.Pin())
+	{
+		Pinned->SetPanelSize(Id, PanelSize);
+	}
+}
+
 bool FTheatreViewportService::IsDockPanelOpen(FName Id) const
 {
 	if (TSharedPtr<STheatreChipDock> Pinned = ChipDock.Pin())

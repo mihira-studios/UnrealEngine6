@@ -83,6 +83,7 @@
 #include "ITheatreViewportService.h"
 #include "ITheatreChipFactory.h"
 #include "TheatreChipFactory.h"
+#include "TheatreSceneDraftCloseGuard.h"
 #include "TheatreCameraConsoleModule.h"
 #include "Features/IModularFeatures.h"
 #include "Widgets/Layout/SBox.h"
@@ -206,6 +207,19 @@ namespace
 	// (STheatreChipDock EdgeReserve reads this PanelSize when the Timeline is registered).
 	constexpr float TheatreTimelineStripHeight = 340.f;
 
+	// The Timeline drawer's height for the view it shows. The shot view keeps TheatreTimelineStripHeight for its take
+	// rows; the scene view has a single row of shots, so it fits that row: card padding (8 + 8), header with its
+	// divider (41), the slim TIMECODE ruler band (about 24), the row's padding (5 above, 11 below) and the row itself.
+	static float GetTimelineStripHeight()
+	{
+		const UTheatreTimeline* TSS = GEditor ? GEditor->GetEditorSubsystem<UTheatreTimeline>() : nullptr;
+		if (TSS && TSS->GetCurrentShot())
+		{
+			return TheatreTimelineStripHeight;
+		}
+		return 16.f + 41.f + 24.f + 16.f + FTheatreAppStyle::Get().GetFloat("Theatre.Timeline.SceneShotRowHeight");
+	}
+
 	// Single source of truth for the Timeline chip-dock panel descriptor. Mirrors the Asset Library
 	// bottom strip - the two are mutually exclusive (opposite modes), so both being full-span bottom
 	// panels is fine. Shared by SetTimelinePanelVisible so re-registration is identical each time.
@@ -224,7 +238,7 @@ namespace
 		Desc.bDisplaceViewport = false;
 		Desc.bFullSpan = true;
 		Desc.bWrapInStrip = true;
-		Desc.PanelSize = TheatreTimelineStripHeight;  // bar HEIGHT (taller than the Asset Library)
+		Desc.PanelSize = GetTimelineStripHeight();  // bar HEIGHT: per view, see GetTimelineStripHeight
 		// The band the Media Panel occupies above the Timeline's top edge: one chrome gap separating
 		// the two, plus the panel's own height. The chip dock adds a further chrome gap above this when
 		// pinning perpendicular floats, so the Outliner column ends exactly one gap above the Media
@@ -288,6 +302,9 @@ void FTheatreEditorModule::StartupModule()
 	// Registered before the panels so the very first chip-dock rebuild already finds it.
 	ChipFactory = MakeShared<FTheatreChipFactory>();
 	IModularFeatures::Get().RegisterModularFeature(ITheatreChipFactory::GetFeatureName(), ChipFactory.Get());
+
+	SceneDraftCloseGuard = MakeShared<FTheatreSceneDraftCloseGuard>();
+	IModularFeatures::Get().RegisterModularFeature(ITheatreAppCloseGuard::GetFeatureName(), SceneDraftCloseGuard.Get());
 
 	// --- Engine console command executor ("Cmd") --------------------------------------------------
 	// Without this, the Log window's console offers ONLY Python and Python (REPL), so every engine
@@ -820,6 +837,20 @@ bool FTheatreEditorModule::TryMountOutlinerOverlay(float /*DeltaTime*/)
 	// Design (SetTimelinePanelVisible). STheatreTimeline subscribes to the UTheatreTimeline subsystem in
 	// its Construct and refreshes reactively, so the retained instance stays current across enter/exit.
 	TimelinePanelWidget = BuildTheatreTimeline(nullptr);
+
+	// Opening or leaving a shot switches the Timeline between its shot and scene views; refit the drawer to it.
+	if (UTheatreTimeline* TSS = GEditor ? GEditor->GetEditorSubsystem<UTheatreTimeline>() : nullptr)
+	{
+		auto FitTimelineToView = [](UTheatreShots*)
+		{
+			if (ITheatreViewportService* VS = GetTheatreViewportService())
+			{
+				VS->SetDockPanelSize(FName("TheatreTimeline"), GetTimelineStripHeight());
+			}
+		};
+		TimelineShotLoadedHandle = TSS->OnShotLoaded.AddLambda(FitTimelineToView);
+		TimelineShotUnloadedHandle = TSS->OnShotUnloaded.AddLambda(FitTimelineToView);
+	}
 
 	// --- Media Panel: standalone bottom-left overlay, NOT a child of the Timeline ------------------
 	// Mounted once here and kept for the whole session, so collapsing the Timeline drawer cannot
@@ -1949,6 +1980,18 @@ void FTheatreEditorModule::ShutdownModule()
 	{
 		IModularFeatures::Get().UnregisterModularFeature(ITheatreChipFactory::GetFeatureName(), ChipFactory.Get());
 		ChipFactory.Reset();
+	}
+
+	if (UTheatreTimeline* TSS = GEditor ? GEditor->GetEditorSubsystem<UTheatreTimeline>() : nullptr)
+	{
+		TSS->OnShotLoaded.Remove(TimelineShotLoadedHandle);
+		TSS->OnShotUnloaded.Remove(TimelineShotUnloadedHandle);
+	}
+
+	if (SceneDraftCloseGuard.IsValid())
+	{
+		IModularFeatures::Get().UnregisterModularFeature(ITheatreAppCloseGuard::GetFeatureName(), SceneDraftCloseGuard.Get());
+		SceneDraftCloseGuard.Reset();
 	}
 
 	FTheatreTabFactory::UnregisterAll();

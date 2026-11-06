@@ -25,8 +25,9 @@ class UTheatreWaypointPathComponent : public UPrimitiveComponent
 public:
 	UTheatreWaypointPathComponent();
 
-	/** Replace the drawn path. Polyline is the dense curve; Knots are the waypoints themselves. */
-	void SetPath(const TArray<FVector>& InPolyline, const TArray<FVector>& InKnots);
+	/** Replace the drawn path. Polyline is the dense curve; Knots are the waypoints themselves. BridgeKnots marks,
+	 *  per knot, a Bridge Point (drawn in BridgeKnotColour); empty marks none. */
+	void SetPath(const TArray<FVector>& InPolyline, const TArray<FVector>& InKnots, const TArray<bool>& InBridgeKnots = TArray<bool>());
 
 	/** Clear everything currently drawn, tangent included. */
 	void ClearPath();
@@ -44,12 +45,14 @@ public:
 
 	const TArray<FVector>& GetPolyline() const { return Polyline; }
 	const TArray<FVector>& GetKnots() const { return Knots; }
+	const TArray<bool>& GetBridgeKnots() const { return BridgeKnots; }
 
 	/** Half-extent of the cross drawn at each waypoint, in UE cm. */
 	float GetKnotMarkerSize() const { return KnotMarkerSize; }
 
 	FLinearColor GetLineColour() const { return LineColour; }
 	FLinearColor GetKnotColour() const { return KnotColour; }
+	FLinearColor GetBridgeKnotColour() const { return BridgeKnotColour; }
 	FLinearColor GetTangentColour() const { return TangentColour; }
 	FLinearColor GetTangentOutlineColour() const { return TangentOutlineColour; }
 
@@ -67,6 +70,7 @@ private:
 
 	TArray<FVector> Polyline;
 	TArray<FVector> Knots;
+	TArray<bool> BridgeKnots;
 
 	/** Union of every drawn point, used for CalcBounds. Invalid while the path is empty. */
 	FBox PointBounds = FBox(ForceInit);
@@ -78,6 +82,8 @@ private:
 	float KnotMarkerSize = 12.f;
 	FLinearColor LineColour = FLinearColor(0.16f, 0.65f, 0.80f, 1.f);
 	FLinearColor KnotColour = FLinearColor(1.f, 0.78f, 0.25f, 1.f);
+	/** A Bridge Point's cross: white, apart from the amber of every other waypoint. */
+	FLinearColor BridgeKnotColour = FLinearColor::White;
 	/** Magenta core over a near-black outline: the outline carries it on light backgrounds, the core
 	 *  on dark ones, and the hue is far from both the path cyan and the knot amber. */
 	FLinearColor TangentColour = FLinearColor(1.f, 0.05f, 0.75f, 1.f);

@@ -22,6 +22,10 @@ public:
 		/** Left unset -> defaults to Theatre.Colours.TextSecondary in Construct. */
 		SLATE_ATTRIBUTE(FSlateColor, IconColor)
 		SLATE_ATTRIBUTE(FText, Label)
+		/** Optional muted second line under the label (e.g. a count or length); unset shows the label alone. */
+		SLATE_ATTRIBUTE(FText, Subline)
+		/** Minimum row height; unset uses Theatre.Outliner.ListItemHeight. */
+		SLATE_ARGUMENT(TOptional<float>, MinHeight)
 		SLATE_NAMED_SLOT(FArguments, Trailing)
 	SLATE_END_ARGS()
 

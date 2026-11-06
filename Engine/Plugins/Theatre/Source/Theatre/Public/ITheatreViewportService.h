@@ -459,6 +459,12 @@ public:
 	 *  viewport or the scene view can't be built. */
 	virtual bool GetDropWorldLocation(const FVector2D& ScreenSpacePosition, FVector& OutWorldLocation) const = 0;
 
+	// --- Dock panel size -----------------------------------------------------------
+
+	/** Change a registered panel's PanelSize (its height for a top/bottom bar) and re-lay the dock; panels pinned
+	 *  against it follow. No-op for an unknown Id or with no chip-dock. */
+	virtual void SetDockPanelSize(FName Id, float PanelSize) = 0;
+
 	/** STRICT surface pick (doc 75 §7a OQ5, ruled option A). Same screen-to-viewport deprojection as
 	 *  GetDropWorldLocation, but there is NO default-plane fallback: returns false when the cursor is not over the
 	 *  viewport OR the ray hits nothing, so callers can never place something in mid-air. On true, OutHit holds the

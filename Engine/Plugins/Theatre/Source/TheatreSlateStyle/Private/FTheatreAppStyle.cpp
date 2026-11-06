@@ -754,7 +754,56 @@ void FTheatreAppStyle::Initialize()
 
 	// Halo stacked under the playhead's core line. Cool white so the bloom reads as light coming
 	// off the line rather than as a coloured outline; per-pass opacity lives in STimeSlider.
-	StyleSet->Set("Theatre.Colours.PlayheadGlow", FLinearColor(0.85f, 0.90f, 1.f, 1.f));
+	const FLinearColor PlayheadGlow(0.85f, 0.90f, 1.f, 1.f);
+	StyleSet->Set("Theatre.Colours.PlayheadGlow", PlayheadGlow);
+
+	// The same halo traced around a section bar (a shot about to be resized): rings centred on the bar's edge, widest
+	// and faintest first, with the playhead's band widths and opacities. A ring is a transparent-fill rounded box whose
+	// outline is the band, so its colour lives in the brush; the bar's corner radius plus half the band keeps each ring
+	// concentric with the bar. Drawn by STakeRow, which reads each ring's width back from its brush.
+	{
+		struct FSectionHaloPass
+		{
+			float Width;
+			float Opacity;
+		};
+		const FSectionHaloPass SectionHaloPasses[] = {
+			{ 13.0f, 0.08f },
+			{ 10.0f, 0.12f },
+			{  7.0f, 0.18f },
+			{  4.5f, 0.26f },
+			{  2.5f, 0.38f },
+		};
+		for (int32 PassIndex = 0; PassIndex < UE_ARRAY_COUNT(SectionHaloPasses); ++PassIndex)
+		{
+			const FSectionHaloPass& Pass = SectionHaloPasses[PassIndex];
+			StyleSet->Set(
+				*FString::Printf(TEXT("Theatre.Timeline.Section.Halo%d"), PassIndex),
+				new FSlateRoundedBoxBrush(FLinearColor::Transparent, 5.f + Pass.Width * 0.5f, PlayheadGlow.CopyWithNewOpacity(Pass.Opacity), Pass.Width)
+			);
+		}
+		StyleSet->Set("Theatre.Timeline.Section.HaloPasses", (float)UE_ARRAY_COUNT(SectionHaloPasses));
+	}
+
+	// Outline of a section bar's extent before the drag that is changing it, so the change reads against the original.
+	StyleSet->Set(
+		"Theatre.Timeline.Section.Ghost",
+		new FSlateRoundedBoxBrush(FLinearColor::Transparent, 5.f, FLinearColor(1.f, 1.f, 1.f, 0.35f), 1.f)
+	);
+
+	// Shade over the frames of a bar that can't be shown yet (a lengthened shot past its saved frames, a new shot).
+	// Rounded on the right only, where it meets the bar's own end; the fill is the tint below (MakeBox replaces it).
+	StyleSet->Set(
+		"Theatre.Timeline.Section.Pending",
+		new FSlateRoundedBoxBrush(FLinearColor::Transparent, FVector4(0.f, 5.f, 5.f, 0.f))
+	);
+	StyleSet->Set("Theatre.Colours.SectionPending", FLinearColor(0.f, 0.f, 0.f, 0.45f));
+
+	// Small pill on a shot bar naming an unapplied scene edit (New, Copy, Resized, Moved).
+	StyleSet->Set(
+		"Theatre.Timeline.Section.Badge",
+		new FSlateRoundedBoxBrush(FLinearColor::White, 4.f)
+	);
 
 	// Gap left above and below a section bar inside its lane, so consecutive bars read as separate
 	// pills. Deliberately small: take lanes are only as tall as an outliner row, so the bar needs
@@ -763,6 +812,17 @@ void FTheatreAppStyle::Initialize()
 
 	// Horizontal padding inside a section bar, before its icon and after its label.
 	StyleSet->Set("Theatre.Timeline.SectionHorizontalPadding", 8.f);
+
+	// Film perforations along the top and bottom edge of a shot bar in the scene view: one hole every Pitch px on a
+	// pitch anchored to the timeline, so the holes of neighbouring shots continue as one strip. A hole is the brush
+	// tinted ReelHole (a direct tint replaces a rounded box's fill), a see-through dark over the bar's fill.
+	StyleSet->Set("Theatre.Timeline.Reel.Hole", new FSlateRoundedBoxBrush(FLinearColor::White, 1.f));
+	StyleSet->Set("Theatre.Colours.ReelHole", FLinearColor(0.f, 0.f, 0.f, 0.5f));
+	StyleSet->Set("Theatre.Timeline.Reel.HoleWidth", 4.f);
+	StyleSet->Set("Theatre.Timeline.Reel.HoleHeight", 3.f);
+	StyleSet->Set("Theatre.Timeline.Reel.Pitch", 10.f);
+	// Distance from the bar's top (and bottom) edge to its row of holes.
+	StyleSet->Set("Theatre.Timeline.Reel.EdgeInset", 3.f);
 
 	// ── Font tokens ──────────────────────────────────────────────────
 
@@ -809,6 +869,8 @@ void FTheatreAppStyle::Initialize()
 
 	// Height of items in the stage/layer tree views
 	StyleSet->Set("Theatre.Outliner.ListItemHeight", 20.f);
+	// The scene view's single row of shots: 2.5x an outliner row, so the shot blocks read as the subject of the view.
+	StyleSet->Set("Theatre.Timeline.SceneShotRowHeight", 50.f);
 
 	/**
 	 * Button without a background, border or foreground color that doesn't move when pressed.

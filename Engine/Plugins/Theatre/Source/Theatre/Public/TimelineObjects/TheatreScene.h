@@ -46,6 +46,15 @@ public:
 	
 	const TArray<TObjectPtr<UTheatreShots>>& GetShots() const { return Shots; }
 	
+	/** Shot names in playback order (Shots order), skipping null entries. */
+	TArray<FString> GetShotNames() const;
+
+	/**
+	 * Replace Shots in memory without Modify(): no undo record and the package is not marked dirty, so nothing saves it
+	 * behind the scene draft that owns the change (UTheatreTimeline). Applying the draft saves it.
+	 */
+	void ReplaceShots(const TArray<TObjectPtr<UTheatreShots>>& NewShots);
+	
 	const FName& GetSceneName() const { return Name; }
 	
 	void SetSceneName(const FName& NewSceneName) { Name = NewSceneName; }

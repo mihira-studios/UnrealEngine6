@@ -16,6 +16,21 @@ public:
 	virtual FFrameNumber GetEndFrame() const = 0;
 	virtual FFrameNumber GetSectionLength() const;
 	virtual void SetStartFrame(FFrameNumber StartFrame) const = 0;
+
+	/**
+	 * Right-click without a pan over this widget. The track area owns the right mouse button (it pans the view), so it
+	 * routes the click here rather than the widget seeing it. Return true if a menu was opened.
+	 */
+	virtual bool OpenContextMenu(const FVector2D& ScreenPosition) { return false; }
+
+	/** True while the row should trace this widget's outline with a glowing halo (e.g. it is about to be resized). */
+	virtual bool ShowsHalo() const { return false; }
+
+	/** Frame range the row outlines faintly behind a drag that is changing this widget's extent; unset otherwise. */
+	virtual TOptional<TRange<FFrameNumber>> GetGhostRange() const { return {}; }
+
+	/** Frame range the row shades because it can't be shown yet; unset when there is none. */
+	virtual TOptional<TRange<FFrameNumber>> GetPendingRange() const { return {}; }
 	
 	virtual FReply OnPreviewMouseButtonDown( const FGeometry& MyGeometry, const FPointerEvent& MouseEvent ) override;
 	virtual FReply OnMouseButtonUp( const FGeometry& MyGeometry, const FPointerEvent& MouseEvent ) override;
