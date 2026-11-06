@@ -1,0 +1,3 @@
+[2026.11.03-19.44.52:344][538]LogPython: [e2e] PASS  P4 hero_1 is in the cast (a spot on the terrain)
+[2026.11.03-19.44.53:104][538]LogPython: [e2e] PASS  P4 vehicle take bakeable  | None
+[2026.11.03-19.44.53:139][538]LogPython: [agent-driver] 01:14:53 AGENT DRIVER DONE FAILED driver error: ValueError('build_camera_move: /world/sc_05/cameras/cam_p4follow exists and is not a camera')

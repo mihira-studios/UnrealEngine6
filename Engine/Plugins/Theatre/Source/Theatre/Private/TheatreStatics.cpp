@@ -27,6 +27,7 @@
 #include "Actions/TheatreOpenUsdStage.h"
 #include "Engine/Blueprint.h"
 #include "Editor.h"
+#include "Systems/TheatreTimeline.h"
 #include "ScopedTransaction.h"
 #include "Misc/ITransaction.h"
 #include "Engine/World.h"
@@ -460,6 +461,14 @@ bool UTheatreStatics::HasUnsavedStageChanges(const AUsdStageActor* Stage)
 
 void UTheatreStatics::SaveStage(const AUsdStageActor* Stage)
 {
+	// Scene view is view-only (lead 2026-11-05): its edit target is master, and anything dirty there was never meant
+	// to be written from this view. Every USD save (toolbar Save, autosave, timeline Save, SaveScene) comes through here.
+	if (IsShotDesignSceneView())
+	{
+		UE_LOG(LogTemp, Display, TEXT("[save] scene view is view-only - nothing saved (enter a shot or use Set Design)."));
+		return;
+	}
+
 	// Pending, not-yet-authored edits (e.g. a console camera move released under 0.35s ago) land first.
 	OnPreSaveStage.Broadcast();
 
@@ -1270,15 +1279,32 @@ bool UTheatreStatics::IsShotDesignMode()
 	return bTheatreIsShotDesignModeMirror;
 }
 
+bool UTheatreStatics::IsShotDesignSceneView()
+{
+	if (!bTheatreIsShotDesignModeMirror || !GEditor)
+	{
+		return false;
+	}
+	const UTheatreTimeline* Timeline = GEditor->GetEditorSubsystem<UTheatreTimeline>();
+	return Timeline && Timeline->GetCurrentShot() == nullptr;
+}
+
 void UTheatreStatics::SetShotDesignModeFlag(bool bInShotDesignMode)
 {
 	bTheatreIsShotDesignModeMirror = bInShotDesignMode;
 
-	// Camera bodies show in Set Design only - never in Shot Design (scene view or inside a shot), where the viewport
-	// is mostly looking through one camera and the bodies of the cameras around it would sit in the shot.
+	RefreshCameraBodyVisibility();
+}
+
+void UTheatreStatics::RefreshCameraBodyVisibility()
+{
+	// Lead 2026-11-04 ("that's a regression"): camera bodies show in Set Design and inside a shot; only Shot Design's scene
+	// (clip) view - no shot loaded - hides them. (The 2026-11-02 rule hid them everywhere in Shot Design.)
+	const UTheatreTimeline* Timeline = GEditor ? GEditor->GetEditorSubsystem<UTheatreTimeline>() : nullptr;
+	const bool bInShot = Timeline && Timeline->GetCurrentShot() != nullptr;
 	if (ITheatreViewportService* ViewportService = GetTheatreViewportService())
 	{
-		ViewportService->SetCameraBodiesVisible(!bInShotDesignMode);
+		ViewportService->SetCameraBodiesVisible(!bTheatreIsShotDesignModeMirror || bInShot);
 	}
 }
 

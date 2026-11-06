@@ -147,6 +147,17 @@ FReply STheatreViewport::OnKeyDown(const FGeometry& MyGeometry, const FKeyEvent&
 	return SEditorViewport::OnKeyDown(MyGeometry, InKeyEvent);
 }
 
+void STheatreViewport::OnCycleCoordinateSystem()
+{
+	if (ViewportClient.IsValid())
+	{
+		ViewportClient->SetWidgetCoordSystemSpace(
+			ViewportClient->GetChosenCoordSpace() == COORD_Local ? COORD_World : COORD_Local);
+		UE_LOG(LogTheatreViewportWidget, Display, TEXT("[gizmo] coordinate space -> %s"),
+			ViewportClient->GetChosenCoordSpace() == COORD_Local ? TEXT("Local") : TEXT("World"));
+	}
+}
+
 void STheatreViewport::SetKeyClaimSource(const TSharedPtr<STheatreChipDock>& InChipDock)
 {
 	KeyClaimSource = InChipDock;

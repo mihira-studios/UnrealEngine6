@@ -700,7 +700,8 @@ bool FTheatreEditorModule::TickAutoSave(float /*DeltaTime*/)
 	}
 
 	const UTheatreStageSettings& StageSettings = UTheatreStageSettings::Get();
-	if (!StageSettings.bAutoSaveEnabled || !StageActor)
+	// Scene view saves nothing (lead 2026-11-05; SaveStage refuses there too), so no countdown either.
+	if (!StageSettings.bAutoSaveEnabled || !StageActor || IsInShotDesignSceneView())
 	{
 		// Hold the clock at "just saved" so re-enabling the setting (or opening a stage) grants a full
 		// interval rather than firing immediately, and drop any countdown already on screen.
@@ -1046,9 +1047,10 @@ bool FTheatreEditorModule::TryMountOutlinerOverlay(float /*DeltaTime*/)
 		ViewportToolbarOverlayWidget = SNew(SBox)
 			// Collapsed while the Camera Console's full-viewport overlay is open -- same reasoning
 			// and same pure-derived-attribute idiom as ModeSwitchOverlayWidget's Visibility above.
-			.Visibility_Lambda([]()
+			// Also collapsed in Shot Design's scene view (lead 2026-11-05): view-only, no gizmo / save / modes there.
+			.Visibility_Lambda([this]()
 			{
-				return FTheatreCameraConsoleModule::Get().IsConsoleOverlayOpen()
+				return FTheatreCameraConsoleModule::Get().IsConsoleOverlayOpen() || IsInShotDesignSceneView()
 					? EVisibility::Collapsed
 					: EVisibility::SelfHitTestInvisible;
 			})

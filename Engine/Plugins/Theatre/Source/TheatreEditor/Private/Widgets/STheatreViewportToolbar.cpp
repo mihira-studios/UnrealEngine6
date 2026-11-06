@@ -28,6 +28,7 @@
 #include "USDStageActor.h"
 
 #include "SlateOptMacros.h"
+#include "Styling/AppStyle.h"
 
 #define LOCTEXT_NAMESPACE "TheatreViewportToolbar"
 
@@ -205,6 +206,7 @@ void STheatreViewportToolbar::Construct(const FArguments& InArgs)
 	Add(MakeGizmoButton(TEXT("Theatre.Icons.Move"), LOCTEXT("MoveTooltip", "Move (W)"), (int32)ETheatreGizmoMode::Translate), ViewportToolbarStyles::ToolbarButtonGap);
 	Add(MakeGizmoButton(TEXT("Theatre.Icons.Rotate"), LOCTEXT("RotateTooltip", "Rotate (E)"), (int32)ETheatreGizmoMode::Rotate), ViewportToolbarStyles::ToolbarButtonGap);
 	Add(MakeGizmoButton(TEXT("Theatre.Icons.Scale"), LOCTEXT("ScaleTooltip", "Scale (R)"), (int32)ETheatreGizmoMode::Scale), ViewportToolbarStyles::ToolbarButtonGap);
+	Add(MakeCoordSpaceButton(), ViewportToolbarStyles::ToolbarButtonGap);
 
 	Add(MakeSeparator(), ViewportToolbarStyles::ToolbarSeparatorGap);
 
@@ -382,6 +384,50 @@ TSharedRef<SWidget> STheatreViewportToolbar::MakeGizmoButton(const FName& IconNa
 	});
 
 	return MakeToggleButton(IconName, Tooltip, SetMode, IsActive);
+}
+
+TSharedRef<SWidget> STheatreViewportToolbar::MakeCoordSpaceButton()
+{
+	// Bus re-queried per click and per paint, as MakeGizmoButton. Outside Theatre.exe (no bus) it reads World.
+	auto IsLocal = []()
+	{
+		const ITheatreViewportService* VS = GetTheatreViewportService();
+		return VS && VS->GetGizmoCoordSpace() == (int32)ETheatreGizmoCoordSpace::Local;
+	};
+
+	// Unreal's own World / Local icons (StarshipStyle.cpp), from FAppStyle rather than FTheatreAppStyle,
+	// so the button reads the same as the level editor's transform toolbar.
+	TSharedRef<SWidget> Button = SNew(STheatreIconButton)
+		.bFlat(true)
+		.CornerRadius(ViewportToolbarStyles::ToolbarButtonRadius)
+		.Width(ViewportToolbarStyles::ToolbarButtonSize)
+		.Height(ViewportToolbarStyles::ToolbarButtonSize)
+		.Icon_Lambda([IsLocal]()
+		{
+			return FAppStyle::Get().GetBrush(IsLocal()
+				? TEXT("EditorViewport.RelativeCoordinateSystem_Local")
+				: TEXT("EditorViewport.RelativeCoordinateSystem_World"));
+		})
+		.IconSize(ViewportToolbarStyles::ToolbarIconSize)
+		.IconColor(FSlateColor(FTheatreAppStyle::Get().GetColor("Theatre.Colours.TextPrimary")))
+		// Non-focusable for the same reason as MakeButton: focus here would kill the viewport's Ctrl+` itself.
+		.IsFocusable(false)
+		.OnClicked_Lambda([IsLocal]()
+		{
+			if (ITheatreViewportService* VS = GetTheatreViewportService())
+			{
+				VS->SetGizmoCoordSpace((int32)(IsLocal() ? ETheatreGizmoCoordSpace::World : ETheatreGizmoCoordSpace::Local));
+			}
+			return FReply::Handled();
+		});
+
+	Button->SetToolTipText(TAttribute<FText>::CreateLambda([IsLocal]()
+	{
+		return IsLocal()
+			? LOCTEXT("CoordSpaceLocalTooltip", "Gizmo: Local space - axes follow the object (Ctrl+` for World). Scale is always local.")
+			: LOCTEXT("CoordSpaceWorldTooltip", "Gizmo: World space (Ctrl+` for Local). Scale is always local.");
+	}));
+	return Button;
 }
 
 TSharedRef<SWidget> STheatreViewportToolbar::MakeToggleButton(const FName& IconName, const FText& Tooltip, FSimpleDelegate SetMode, TAttribute<bool> IsActive)

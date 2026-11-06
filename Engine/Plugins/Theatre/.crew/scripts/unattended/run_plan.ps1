@@ -1,7 +1,7 @@
-param([Parameter(Mandatory=$true)][string]$Plan)
+param([Parameter(Mandatory=$true)][string]$Plan, [string]$Scope = 'sc_02')
 # Unattended Theatre editor run driven by agent_driver.py (main agent; lead authorised 2026-10-25).
 $sp = 'C:\dev\UnrealEngine\Engine\Plugins\Theatre\.crew\scripts\unattended'
-$env:MVL_CONTAINER = 'master'; $env:MVL_PROJECT = 'cor'; $env:MVL_SCOPE = 'sc_02'; $env:MVL_STEP = 'lay'; $env:MVL_task = 'layout'
+$env:MVL_CONTAINER = 'master'; $env:MVL_PROJECT = 'cor'; $env:MVL_SCOPE = $Scope; $env:MVL_STEP = 'lay'; $env:MVL_task = 'layout'
 $env:MVL_TYPE = 'sequences'; $env:PROJECTS_ROOT_DIR = 'T:'
 $env:THEATRE_BLOCKOUT_KIT_DIR = 'C:\dev\UnrealEngine\Engine\Plugins\Theatre\Content\BlockoutKit'; $env:THEATRE_PY_API = 'C:\dev\python'
 $env:UE_PYTHONPATH = "$sp\driver_boot"; $env:AGENT_DRIVER_PLAN = (Resolve-Path -LiteralPath $Plan -ErrorAction Stop).Path  # absolute: the editor resolves a relative path from its own cwd (2026-11-02: "no plan")

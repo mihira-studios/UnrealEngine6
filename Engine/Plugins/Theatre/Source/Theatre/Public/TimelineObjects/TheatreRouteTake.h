@@ -72,6 +72,16 @@ enum class ETheatreRouteBody : uint8
 	Unknown
 };
 
+/** Doc 99 H6: one hold of a PROP take, as the shot summary reports it (`held_by`: {hold, holder, joint}). Plain data. */
+struct THEATRE_API FTheatreRouteTakeHeldBy
+{
+	FString Hold;
+	/** The character's prim path. */
+	FString Holder;
+	/** The joint's leaf name (unauthored reads hand_r). */
+	FString Joint;
+};
+
 /**
  * The take's ONE timeline section: the baked frame range. Present only when the take has a recorded bake with a
  * frame range; an unbaked Route take has NO section (empty clip lane). Member of its take (address-stable for the
@@ -163,6 +173,9 @@ public:
 	 *  leaders, look-at / aim targets on another island), unique, in edge order, never its own prim. The Play / Record batch orders
 	 *  leaders first from it (TheatreRouteButtons::OrderCast). */
 	const TArray<FString>& GetDependsOnPrims() const { return DependsOnPrims; }
+	/** Doc 99 H6: who holds this prop take's prim (a prop take's `held_by`; empty for every other take). The character tab's
+	 *  "Holds:" line and the prop tab's "Copy grip from" read it, so neither needs a Python call per paint. */
+	const TArray<FTheatreRouteTakeHeldBy>& GetHeldBy() const { return HeldBy; }
 	FString GetIslandId() const { return IslandId; }
 	int32 GetIslandSize() const { return IslandSize; }
 	/** is_active as derived by Python (the composed artifact resolves to bake:artifact). Not IsTakeActive(). */
@@ -215,6 +228,7 @@ private:
 	TArray<FString> StaleReasons;
 	TArray<FString> Problems;
 	TArray<FString> DependsOnPrims;
+	TArray<FTheatreRouteTakeHeldBy> HeldBy;
 	FString InputHash;
 	FString IslandId;
 	int32 IslandSize = 0;
@@ -257,6 +271,18 @@ namespace TheatreRoute
 
 	/** Shot-exit hookup (UTheatreShots::OnShotUnload): unsubscribes, cancels a pending refresh, clears the holder. */
 	THEATRE_API void OnShotUnloaded(UTheatreShots* Shot);
+
+	/**
+	 * A Record batch's prop / camera takes owe the shot ONE refresh instead of one per take (c15 profile 2026-11-04: each
+	 * refresh is one get_route_take per baked take, so per-take refreshes made a batch quadratic - 15 vehicles spent ~117 of
+	 * 183 s refreshing). DeferRefresh marks the shot (false = not a loaded shot: refresh now instead); notice-driven
+	 * refreshes of a marked shot are skipped. FlushDeferredRefreshes runs the owed refresh of every marked shot - the batch
+	 * calls it before a character take and at its end (every end: done, cancelled, failed). DiscardDeferredRefreshes drops
+	 * the marks without querying (editor shutdown only). A shot load / unload clears its mark. Game thread.
+	 */
+	THEATRE_API bool DeferRefresh(UTheatreShots* Shot);
+	THEATRE_API void FlushDeferredRefreshes();
+	THEATRE_API void DiscardDeferredRefreshes();
 
 	THEATRE_API UTheatreRouteTake* FindTakeByPath(const UTheatreShots* Shot, const FString& TakePath);
 

@@ -1,0 +1,16 @@
+[2026.11.03-19.29.05:422][549]LogPython: [e2e] console: Theatre.Route.Take.Refresh
+[2026.11.03-19.29.20:662][549]LogPython: [e2e] C15 SETUP DONE 15 takes, 15 actors selected, travel 12.75 s
+[2026.11.03-19.29.50:783][263]LogPython: [e2e] C15 TIME r1_start
+[2026.11.03-19.29.50:932][272]LogPython: [e2e] C15 TIME r1_end
+[2026.11.03-19.30.10:030][874]LogPython: [e2e] console: FLUSHLOG
+[2026.11.03-19.30.10:045][874]LogPython: [e2e] FAIL  P3 C15 r1: all 15 FRESH  | 0 FRESH
+[2026.11.03-19.30.10:045][874]LogPython: [e2e] C15 RESULT r1 wall 0.1 s for 15 vehicles (0.01 s each); written lines so far 0
+[2026.11.03-19.30.10:045][874]LogPython: [e2e] C15 VERIFY r1 DONE
+[2026.11.03-19.30.11:075][881]LogPython: [e2e] console: Theatre.Route.Take.Refresh
+[2026.11.03-19.30.26:657][881]LogPython: [e2e] C15 EDIT DONE
+[2026.11.03-19.30.36:718][464]LogPython: [e2e] C15 TIME r2_start
+[2026.11.03-19.30.36:887][474]LogPython: [e2e] C15 TIME r2_end
+[2026.11.03-19.30.57:424][ 75]LogPython: [e2e] console: FLUSHLOG
+[2026.11.03-19.30.57:447][ 75]LogPython: [e2e] FAIL  P3 C15 r2: all 15 FRESH  | 0 FRESH
+[2026.11.03-19.30.57:447][ 75]LogPython: [e2e] C15 RESULT r2 wall 0.2 s for 15 vehicles (0.01 s each); written lines so far 0
+[2026.11.03-19.30.57:447][ 75]LogPython: [e2e] C15 VERIFY r2 DONE

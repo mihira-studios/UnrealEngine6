@@ -282,12 +282,18 @@ namespace TheatreRouteKinematic
 		FString PyError;
 		bool bOk = false;
 		ForgetPreview(TakePath); // Python clears the USD side before it writes the take
+		// In a batch the refresh is owed, not run: the baker flushes it once (before a character take, and at the batch's end).
+		// Marked BEFORE the write, so the notices the write raises do not schedule a refresh of their own.
+		const bool bDeferred = bFromBatch && TheatreRoute::DeferRefresh(Shot);
 		{
 			FScopedQuietPreviewWatch Quiet;
 			bOk = TheatreGenAnim::CallPython(TEXT("animlib.record_route_kinematic_take"), Kwargs, Result, PyError);
 		}
 		// Refresh either way: a refusal writes nothing, but a failure after the take file was written must still show.
-		TheatreRoute::RefreshProjection(Shot);
+		if (!bDeferred)
+		{
+			TheatreRoute::RefreshProjection(Shot);
+		}
 		if (!bOk)
 		{
 			Out.Error = PyError;

@@ -336,6 +336,26 @@ bool FTheatreBlockingTiesCastOnEnterTest::RunTest(const FString& /*Parameters*/)
 		TestTrue(TEXT("prop only via selection"), S.Cast == TArray<FString>({ TB, Prop }));
 		TestEqual(TEXT("prop selection: focus falls back to the first with a take"), S.Focus, TB);
 	}
+	// Lead 2026-11-04: props and cameras with takes load too - after the characters with takes, remembered order then by name, before
+	// the remembered rest; never the focus; a character path in the kinematic list is ignored.
+	{
+		const FString Prop2 = TEXT("/world/sc_02/prp/aaa_jeep");
+		FCastSeedInput In;
+		In.Persisted = { Prop, TE };
+		In.WithTakes = { TB };
+		In.KinematicWithTakes = { Cam, Prop2, Prop, TA };
+		const FCastSeed S = SeedCast(In);
+		TestTrue(TEXT("kinematic order"), S.Cast == TArray<FString>({ TB, Prop, Prop2, Cam, TE }));
+		TestEqual(TEXT("kinematic why"), S.Why[1], FString(TEXT("take, remembered")));
+		TestEqual(TEXT("kinematic never focuses"), S.Focus, TB);
+	}
+	{
+		FCastSeedInput In;
+		In.KinematicWithTakes = { Cam };
+		const FCastSeed S = SeedCast(In);
+		TestTrue(TEXT("camera alone loads"), S.Cast == TArray<FString>({ Cam }));
+		TestTrue(TEXT("camera alone: no focus"), S.Focus.IsEmpty());
+	}
 	// Nothing at all.
 	{
 		const FCastSeed S = SeedCast(FCastSeedInput());

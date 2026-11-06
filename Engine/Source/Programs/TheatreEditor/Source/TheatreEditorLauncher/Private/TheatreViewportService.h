@@ -43,6 +43,8 @@ public:
 		int32 ChipOrder, float ChipWidth, float ChipHeight, FSimpleDelegate OnClicked) override;
 	virtual int32 GetGizmoMode() const override;
 	virtual void SetGizmoMode(int32 InMode) override;
+	virtual int32 GetGizmoCoordSpace() const override;
+	virtual void SetGizmoCoordSpace(int32 InSpace) override;
 	virtual bool GetViewTransform(FVector& OutLocation, FRotator& OutRotation) const override;
 	virtual void SetPilotActor(AActor* InActor) override;
 	virtual void ClearPilotActor() override;

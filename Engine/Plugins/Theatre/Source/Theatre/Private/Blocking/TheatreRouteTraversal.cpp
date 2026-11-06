@@ -1230,9 +1230,27 @@ namespace TheatreRouteTraversal
 		return Out;
 	}
 
+	bool UsesStopRampAcrossPass(double InStartTimeSec, const TArray<TheatreRouteTiming::FMarkInput>& InTimingMarks)
+	{
+		if (InStartTimeSec < 0.0)
+		{
+			return true;
+		}
+		for (int32 I = 1; I < InTimingMarks.Num(); ++I)
+		{
+			const TArray<TheatreRouteTiming::FBeatInput>& Beats = InTimingMarks[I].Beats;
+			if (Beats.Num() > 0 && Beats[0].bOnArrival && Beats[0].Kind == TEXT("turn"))
+			{
+				return true;
+			}
+		}
+		return false;
+	}
+
 	void SolveRouteTake(const FRouteSolveRequest& Req, FRouteSolveResult& Out)
 	{
 		Out = FRouteSolveResult();
+		Out.bStopRampAcrossPass = UsesStopRampAcrossPass(Req.StartTimeSec, Req.TimingMarks);
 		auto Fail = [&Out](const FString& Stage, const FString& Message)
 		{
 			Out.bOk = false;
@@ -1463,7 +1481,24 @@ namespace TheatreRouteTraversal
 						Out.Solve.Solved.Marks.Num(), Out.Solve.MarkWaypointIndex.Num(), NumMarks);
 					return false;
 				}
-				return Req.MapSolvedPath ? Req.MapSolvedPath(Out.Solve, OutPath, ShapeError) : DefaultMapSolvedPath(Out.Solve, OutPath, ShapeError);
+				// Doc 103 review: the stop ramp reaches back across PASS marks, as the bake drives it (only takes using a doc 103 feature).
+				if (Out.bStopRampAcrossPass)
+				{
+					TheatreGenAnimSolver::ApplyStopRampAcrossPass(Out.Solve.Solved, Out.Solve.Params.Gaits);
+				}
+				// Doc 103 (pre-shot start): START leaves at Req.StartTimeSec, so the whole schedule moves with it (a no-op at 0).
+				TheatreGenAnimSolver::ShiftSolveTimes(Out.Solve.Solved, Req.StartTimeSec);
+				if (!(Req.MapSolvedPath ? Req.MapSolvedPath(Out.Solve, OutPath, ShapeError) : DefaultMapSolvedPath(Out.Solve, OutPath, ShapeError)))
+				{
+					return false;
+				}
+				// Doc 103 (turn on arrival): each leg's solved time, for the timing plan's second pass (read only by an onArrival turn).
+				OutPath.LegSeconds.Init(0.0, NumMarks);
+				for (int32 I = 1; I < NumMarks && Out.Solve.Solved.Legs.IsValidIndex(I); ++I)
+				{
+					OutPath.LegSeconds[I] = Out.Solve.Solved.Legs[I].TravelSecondsSolved;
+				}
+				return true;
 			};
 			Out.TwoPass = TheatreRouteTiming::FTwoPassResult();
 			if (!TheatreRouteTiming::PlanAndSolve(Req.TimingMarks, Req.TimingOptions, SolveOnce, Out.TwoPass))

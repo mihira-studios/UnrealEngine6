@@ -69,6 +69,12 @@ private:
 	 */
 	TSharedRef<SWidget> MakeGizmoButton(const FName& IconName, const FText& Tooltip, int32 GizmoMode);
 
+	/**
+	 * World / Local gizmo space: one flat button whose icon shows the CHOSEN space (Unreal's own globe /
+	 * local-axes icons) and toggles it, exactly as Ctrl+` does. Polled through the bus, so it follows the key.
+	 */
+	TSharedRef<SWidget> MakeCoordSpaceButton();
+
 	/** The same two-variant accent button, for any on/off state (gizmo modes, Matte View). */
 	TSharedRef<SWidget> MakeToggleButton(const FName& IconName, const FText& Tooltip, FSimpleDelegate OnClicked, TAttribute<bool> IsActive);
 

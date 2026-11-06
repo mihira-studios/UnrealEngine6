@@ -510,6 +510,13 @@ bool UTheatreTrajectoryPredictor::IntegrateAlongPath(int32 NumPredictionSamples,
 		if (!SimVelocity.IsNearlyZero())
 		{
 			SimFacing = SimVelocity.GetSafeNormal().ToOrientationQuat();
+			// Doc 103 (turn on arrival): the driver faces travel + its offset; predicted held at the current offset over the horizon
+			// (the bake grows it ~120 deg/s - the samples lag that, never lead it). Exactly 0 on every other run: untouched.
+			const float FacingOffsetDeg = NavDriver->GetFacingOffsetFromTravelDeg();
+			if (FacingOffsetDeg != 0.0f)
+			{
+				SimFacing = FQuat(FVector::UpVector, FMath::DegreesToRadians(static_cast<double>(FacingOffsetDeg))) * SimFacing;
+			}
 		}
 
 		ElapsedSeconds += SubStepSeconds;

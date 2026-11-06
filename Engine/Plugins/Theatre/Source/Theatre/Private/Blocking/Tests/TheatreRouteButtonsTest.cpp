@@ -4,6 +4,7 @@
 
 #include "Blocking/TheatreRouteButtons.h"
 #include "Blocking/TheatreRouteEdit.h"
+#include "Blocking/TheatreRouteKinematic.h"
 #include "Blocking/TheatreRoutePreviewLayer.h"
 #include "Blocking/TheatreRouteSyncPreview.h"
 #include "Dom/JsonObject.h"
@@ -557,6 +558,278 @@ bool FTheatreRouteButtonsLosslessSecondsTest::RunTest(const FString& /*Parameter
 			&& Back->TryGetNumberField(TEXT("leader_arrive_seconds"), Read);
 		TestTrue(FString::Printf(TEXT("%s round-trips bit for bit"), *Text), bRead && FMemory::Memcmp(&Read, &V, sizeof(double)) == 0);
 	}
+	return true;
+}
+
+// ---- Doc 99 H5 (D7): a holder in the batch pulls its held props in; a re-recorded character the cameras aimed at it ----------------
+
+namespace
+{
+	/** One cast member as FTheatreBlockingBakeController::GatherCast sees it. */
+	struct FRouteButtonsMember
+	{
+		FString Prim;
+		ETheatreRouteBody Body = ETheatreRouteBody::Character;
+		ETheatreRouteTakeState State = ETheatreRouteTakeState::Fresh;
+		TArray<FString> DependsOn;
+	};
+
+	struct FRouteButtonsBatch
+	{
+		TArray<FString> Queue;       // prims, in the order the baker's batch runs them (after OrderForBatch)
+		TArray<FString> Rechecks;    // prims pulled in only to be re-checked
+	};
+
+	/** GatherCast + StartRouteBatch's ordering, with the Pullable rule passed in (so the old rule can be compared with the new one). */
+	FRouteButtonsBatch RouteButtonsGather(const TArray<FRouteButtonsMember>& Cast, ETheatreRouteBatchMode Mode,
+		TFunctionRef<bool(TheatreRouteButtons::EAction, ETheatreRouteBody)> Pullable)
+	{
+		using namespace TheatreRouteButtons;
+		TArray<FString> CastPrims;
+		TMap<FString, TArray<FString>> LeadersOf;
+		TMap<FString, const FRouteButtonsMember*> ByPrim;
+		for (const FRouteButtonsMember& M : Cast)
+		{
+			CastPrims.Add(M.Prim);
+			ByPrim.Add(M.Prim, &M);
+			if (M.DependsOn.Num() > 0)
+			{
+				LeadersOf.Add(M.Prim, M.DependsOn);
+			}
+		}
+		const TArray<FString> Ordered = OrderCast(CastPrims, FString(), LeadersOf);
+		TSet<FString> Queued, Fresh;
+		for (const FString& Prim : Ordered)
+		{
+			const FRouteButtonsMember& M = *ByPrim[Prim];
+			FTakeFacts Facts;
+			Facts.State = M.State;
+			Facts.StateString = TEXT("x");
+			Facts.bBakeable = true;
+			Facts.Body = M.Body;
+			FString Reason;
+			const EAction Action = Classify(Facts, Mode, Reason);
+			if (Action == EAction::Simulate || Action == EAction::Write)
+			{
+				Queued.Add(Prim);
+			}
+			else if (Pullable(Action, M.Body))
+			{
+				Fresh.Add(Prim);
+			}
+		}
+		FRouteButtonsBatch Out;
+		Out.Rechecks = FollowersToRecheck(Ordered, Queued, Fresh, LeadersOf);
+		TArray<FString> Queue;
+		TMap<FString, int32> Rank;
+		for (const FString& Prim : Ordered)
+		{
+			if (Queued.Contains(Prim) || Out.Rechecks.Contains(Prim))
+			{
+				Queue.Add(Prim);
+				const ETheatreRouteBody Body = ByPrim[Prim]->Body;
+				Rank.Add(Prim, Body == ETheatreRouteBody::Prop ? 1 : Body == ETheatreRouteBody::Camera ? 2 : 0);
+			}
+		}
+		Out.Queue = TheatreRouteKinematic::OrderForBatch(Queue, Rank);
+		return Out;
+	}
+
+	/** The Pullable rule before doc 99 H5: FRESH character takes only. */
+	bool RouteButtonsPullableBeforeH5(TheatreRouteButtons::EAction Action, ETheatreRouteBody Body)
+	{
+		return (Action == TheatreRouteButtons::EAction::PlayRecording || Action == TheatreRouteButtons::EAction::Nothing)
+			&& Body == ETheatreRouteBody::Character;
+	}
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FTheatreRouteButtonsHolderPullsHeldPropTest, "Theatre.Route.Buttons.HolderPullsHeldProp",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FTheatreRouteButtonsHolderPullsHeldPropTest::RunTest(const FString& /*Parameters*/)
+{
+	// Doc 99 H5 / D7: edit hero_1, press Play (or Record) - the FRESH rifle it holds and the FRESH camera aimed at it come into the batch,
+	// AFTER hero_1, as re-checks; an unrelated FRESH prop does not.
+	using namespace TheatreRouteButtons;
+	using B = ETheatreRouteBody;
+	using T = ETheatreRouteTakeState;
+	const FString Hero = TEXT("/world/sc_05/chr/hero_1");
+	const FString Other = TEXT("/world/sc_05/chr/hero_2");
+	const FString Rifle = TEXT("/world/sc_05/prp/rifle_1");
+	const FString Crate = TEXT("/world/sc_05/prp/crate_1");
+	const FString Cam = TEXT("/world/sc_05/cameras/cam_a");
+	const FString Scope = TEXT("/world/sc_05/cameras/cam_scope");
+	TestTrue(TEXT("FRESH character pullable"), IsPullableForRecheck(EAction::PlayRecording, B::Character));
+	TestTrue(TEXT("FRESH prop pullable (Record's Nothing)"), IsPullableForRecheck(EAction::Nothing, B::Prop));
+	TestTrue(TEXT("FRESH camera pullable"), IsPullableForRecheck(EAction::PlayRecording, B::Camera));
+	TestFalse(TEXT("unknown body never pullable"), IsPullableForRecheck(EAction::PlayRecording, B::Unknown));
+	TestFalse(TEXT("a skipped take never pullable"), IsPullableForRecheck(EAction::Skip, B::Prop));
+	TestFalse(TEXT("a dirty take is queued, not pulled"), IsPullableForRecheck(EAction::Simulate, B::Prop));
+
+	// The camera lists FIRST in the cast and the rifle before its holder: dependency order and the body ranks still put them after hero_1.
+	const TArray<FRouteButtonsMember> Cast = {
+		{ Cam, B::Camera, T::Fresh, { Hero } },
+		{ Rifle, B::Prop, T::Fresh, { Hero } },
+		{ Crate, B::Prop, T::Fresh, {} },
+		{ Hero, B::Character, T::Stale, {} },
+		{ Other, B::Character, T::Fresh, {} },
+		{ Scope, B::Camera, T::Fresh, { Rifle } }, // a camera aimed at the held rifle: pulled through it (transitively)
+	};
+	for (const ETheatreRouteBatchMode Mode : { ETheatreRouteBatchMode::Play, ETheatreRouteBatchMode::Record })
+	{
+		const FRouteButtonsBatch Got = RouteButtonsGather(Cast, Mode, &IsPullableForRecheck);
+		TestTrue(TEXT("queue: hero_1, then the rifle, then the cameras"), Got.Queue == TArray<FString>({ Hero, Rifle, Cam, Scope }));
+		TestTrue(TEXT("rifle and both cameras are re-checks; hero_1 is dirty"), Got.Rechecks.Num() == 3 && Got.Rechecks.Contains(Rifle)
+			&& Got.Rechecks.Contains(Cam) && Got.Rechecks.Contains(Scope) && !Got.Rechecks.Contains(Hero));
+		TestFalse(TEXT("an unrelated FRESH prop stays out"), Got.Queue.Contains(Crate));
+		// Before H5 the rifle was left out: it played its old recording beside the new hero_1 (the gap doc 99 section 7 names).
+		const FRouteButtonsBatch Old = RouteButtonsGather(Cast, Mode, &RouteButtonsPullableBeforeH5);
+		TestTrue(TEXT("before H5: hero_1 alone"), Old.Queue == TArray<FString>({ Hero }));
+	}
+	{
+		// Nothing dirty: nothing pulled. Only the rifle dirty (its grip edited): its FRESH holder is never pulled (holders never wait for props).
+		TArray<FRouteButtonsMember> Clean = Cast;
+		Clean[3].State = T::Fresh;
+		TestEqual(TEXT("all FRESH: empty batch"), RouteButtonsGather(Clean, ETheatreRouteBatchMode::Play, &IsPullableForRecheck).Queue.Num(), 0);
+		Clean[1].State = T::Stale;
+		const FRouteButtonsBatch RifleOnly = RouteButtonsGather(Clean, ETheatreRouteBatchMode::Record, &IsPullableForRecheck);
+		TestTrue(TEXT("rifle dirty: rifle, then the camera aimed at it (re-check); hero_1 not pulled"),
+			RifleOnly.Queue == TArray<FString>({ Rifle, Scope }) && RifleOnly.Rechecks == TArray<FString>({ Scope }));
+	}
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FTheatreRouteButtonsCharactersOnlyUnchangedTest, "Theatre.Route.Buttons.CharactersOnlyPullUnchanged",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FTheatreRouteButtonsCharactersOnlyUnchangedTest::RunTest(const FString& /*Parameters*/)
+{
+	// Doc 99 H5 hard requirement: a characters-only cast (and an Unknown body) queues, pulls and orders EXACTLY as before.
+	using namespace TheatreRouteButtons;
+	using B = ETheatreRouteBody;
+	using T = ETheatreRouteTakeState;
+	for (const EAction Action : { EAction::PlayRecording, EAction::Simulate, EAction::Write, EAction::Nothing, EAction::Skip })
+	{
+		for (const B Body : { B::Character, B::Unknown })
+		{
+			TestEqual(FString::Printf(TEXT("pullable(%d, %d) unchanged"), (int32)Action, (int32)Body), IsPullableForRecheck(Action, Body),
+				RouteButtonsPullableBeforeH5(Action, Body));
+		}
+	}
+	const FString A = TEXT("/world/s/chr/a"), Bc = TEXT("/world/s/chr/b"), C = TEXT("/world/s/chr/c"), D = TEXT("/world/s/chr/d"), E = TEXT("/world/s/chr/e");
+	const TArray<TArray<FRouteButtonsMember>> Casts = {
+		{ { A, B::Character, T::Stale, {} }, { Bc, B::Character, T::Fresh, { A } }, { C, B::Character, T::Fresh, { Bc } }, { D, B::Character, T::NeverBaked, {} } },
+		{ { C, B::Character, T::Fresh, { A } }, { A, B::Character, T::SolverDrift, {} }, { D, B::Character, T::Invalid, { A } }, { E, B::Character, T::Fresh, { D } } },
+		{ { A, B::Character, T::Fresh, {} }, { Bc, B::Character, T::Fresh, { A } }, { C, B::Unknown, T::Fresh, { Bc } } },
+		{ { E, B::Character, T::MissingArtifact, { D } }, { D, B::Character, T::Stale, { E } }, { A, B::Unknown, T::Stale, { E } }, { Bc, B::Character, T::Fresh, { A, D } } },
+	};
+	for (int32 I = 0; I < Casts.Num(); ++I)
+	{
+		for (const ETheatreRouteBatchMode Mode : { ETheatreRouteBatchMode::Play, ETheatreRouteBatchMode::Record })
+		{
+			const FRouteButtonsBatch New = RouteButtonsGather(Casts[I], Mode, &IsPullableForRecheck);
+			const FRouteButtonsBatch Old = RouteButtonsGather(Casts[I], Mode, &RouteButtonsPullableBeforeH5);
+			TestTrue(FString::Printf(TEXT("cast %d mode %d: same queue, same order"), I, (int32)Mode), New.Queue == Old.Queue);
+			TestTrue(FString::Printf(TEXT("cast %d mode %d: same re-checks"), I, (int32)Mode), New.Rechecks == Old.Rechecks);
+		}
+	}
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FTheatreRouteButtonsKinematicRecheckTest, "Theatre.Route.Buttons.KinematicRecheck",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FTheatreRouteButtonsKinematicRecheckTest::RunTest(const FString& /*Parameters*/)
+{
+	// Doc 99 H5: a pulled prop / camera runs only when a leader of THIS batch has new motion (Play: Simulated / Reused; Record: Written).
+	using namespace TheatreRouteButtons;
+	using S = ETheatreRouteBatchItemState;
+	const ETheatreRouteBatchMode Play = ETheatreRouteBatchMode::Play;
+	const ETheatreRouteBatchMode Record = ETheatreRouteBatchMode::Record;
+	const TCHAR* HeroTake = TEXT("/world/sc_05/takes/hero_1/rt_00000001");
+	const TCHAR* OtherTake = TEXT("/world/sc_05/takes/hero_2/rt_00000002");
+	const TCHAR* RifleTake = TEXT("/world/sc_05/takes/rifle_1/rt_00000003");
+	TMap<FString, FString> PrimOf;
+	PrimOf.Add(HeroTake, TEXT("/world/sc_05/chr/hero_1"));
+	PrimOf.Add(OtherTake, TEXT("/world/sc_05/chr/hero_2"));
+	PrimOf.Add(RifleTake, TEXT("/world/sc_05/prp/rifle_1"));
+	const TArray<FString> HeldBy = { TEXT("/world/sc_05/chr/hero_1") };
+	auto Batch = [&](S Hero, S Other) { return TArray<FTheatreRouteBatchItem>({ RouteButtonsItem(HeroTake, Hero), RouteButtonsItem(OtherTake, Other),
+		RouteButtonsItem(RifleTake, S::Running) }); };
+
+	for (const S State : { S::Simulated, S::Reused })
+	{
+		TestTrue(FString::Printf(TEXT("Play, holder %s -> preview"), LexToString(State)), KinematicRecheck(HeldBy, Batch(State, S::Queued), PrimOf, Play) == EKinematicRecheck::Run);
+		TestTrue(FString::Printf(TEXT("Record, holder %s (never in a Record) -> up to date"), LexToString(State)),
+			KinematicRecheck(HeldBy, Batch(State, S::Queued), PrimOf, Record) == EKinematicRecheck::UpToDate);
+	}
+	TestTrue(TEXT("Record, holder Written -> record"), KinematicRecheck(HeldBy, Batch(S::Written, S::Queued), PrimOf, Record) == EKinematicRecheck::Run);
+	TestTrue(TEXT("Play, holder Written (never in a Play) -> up to date"), KinematicRecheck(HeldBy, Batch(S::Written, S::Queued), PrimOf, Play) == EKinematicRecheck::UpToDate);
+	for (const S State : { S::UpToDate, S::Skipped, S::Failed, S::Cancelled, S::NotActivated, S::Queued })
+	{
+		for (const ETheatreRouteBatchMode Mode : { Play, Record })
+		{
+			TestTrue(FString::Printf(TEXT("holder %s, mode %d -> its recording stands"), LexToString(State), (int32)Mode),
+				KinematicRecheck(HeldBy, Batch(State, S::Written), PrimOf, Mode) == EKinematicRecheck::UpToDate);
+		}
+	}
+	TestTrue(TEXT("another character's new motion is not this prop's"), KinematicRecheck(HeldBy, Batch(S::UpToDate, S::Simulated), PrimOf, Play) == EKinematicRecheck::UpToDate);
+	TestTrue(TEXT("an item missing from PrimOfTake is not a leader"), KinematicRecheck(HeldBy, Batch(S::Written, S::Queued), TMap<FString, FString>(), Record) == EKinematicRecheck::UpToDate);
+	TestTrue(TEXT("no leaders -> up to date"), KinematicRecheck(TArray<FString>(), Batch(S::Written, S::Written), PrimOf, Record) == EKinematicRecheck::UpToDate);
+	// A camera aimed at the held rifle: the rifle (a kinematic leader) recorded in this batch -> the camera records too.
+	const TArray<FString> AimsAtRifle = { TEXT("/world/sc_05/prp/rifle_1") };
+	TArray<FTheatreRouteBatchItem> RifleWritten = Batch(S::UpToDate, S::Queued);
+	RifleWritten[2].State = S::Written;
+	TestTrue(TEXT("camera behind a recorded rifle -> record"), KinematicRecheck(AimsAtRifle, RifleWritten, PrimOf, Record) == EKinematicRecheck::Run);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FTheatreRouteButtonsLeaderPropPullsConvoyTest, "Theatre.Route.Buttons.LeaderPropPullsConvoy",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FTheatreRouteButtonsLeaderPropPullsConvoyTest::RunTest(const FString& /*Parameters*/)
+{
+	// Doc 101 (convoy, no new batch code): a re-recorded leader PROP pulls its FRESH follower props in behind it, transitively along a
+	// chain (truck_3 follows truck_2 follows truck_1), through H5's generic depends_on pull; each runs only after its leader has new motion.
+	using namespace TheatreRouteButtons;
+	using B = ETheatreRouteBody;
+	using T = ETheatreRouteTakeState;
+	using S = ETheatreRouteBatchItemState;
+	const FString T1 = TEXT("/world/sc_05/prp/truck_1");
+	const FString T2 = TEXT("/world/sc_05/prp/truck_2");
+	const FString T3 = TEXT("/world/sc_05/prp/truck_3");
+	const FString Jeep = TEXT("/world/sc_05/prp/jeep_1");
+	// Followers listed BEFORE their leaders: dependency order still puts the leader first.
+	const TArray<FRouteButtonsMember> Cast = {
+		{ T3, B::Prop, T::Fresh, { T2 } },
+		{ T2, B::Prop, T::Fresh, { T1 } },
+		{ Jeep, B::Prop, T::Fresh, {} },
+		{ T1, B::Prop, T::Stale, {} },
+	};
+	for (const ETheatreRouteBatchMode Mode : { ETheatreRouteBatchMode::Play, ETheatreRouteBatchMode::Record })
+	{
+		const FRouteButtonsBatch Got = RouteButtonsGather(Cast, Mode, &IsPullableForRecheck);
+		TestTrue(TEXT("queue: truck_1, truck_2, truck_3"), Got.Queue == TArray<FString>({ T1, T2, T3 }));
+		TestTrue(TEXT("both followers are re-checks"), Got.Rechecks.Num() == 2 && Got.Rechecks.Contains(T2) && Got.Rechecks.Contains(T3));
+		TestFalse(TEXT("an unrelated FRESH prop stays out"), Got.Queue.Contains(Jeep));
+	}
+
+	const TCHAR* Take1 = TEXT("/world/sc_05/takes/truck_1/rt_00000001");
+	const TCHAR* Take2 = TEXT("/world/sc_05/takes/truck_2/rt_00000002");
+	const TCHAR* Take3 = TEXT("/world/sc_05/takes/truck_3/rt_00000003");
+	TMap<FString, FString> PrimOf;
+	PrimOf.Add(Take1, T1);
+	PrimOf.Add(Take2, T2);
+	PrimOf.Add(Take3, T3);
+	auto Batch = [&](S One, S Two) { return TArray<FTheatreRouteBatchItem>({ RouteButtonsItem(Take1, One), RouteButtonsItem(Take2, Two),
+		RouteButtonsItem(Take3, S::Running) }); };
+	const ETheatreRouteBatchMode Record = ETheatreRouteBatchMode::Record;
+	const ETheatreRouteBatchMode Play = ETheatreRouteBatchMode::Play;
+	TestTrue(TEXT("Record: truck_1 Written -> truck_2 records"), KinematicRecheck({ T1 }, Batch(S::Written, S::Running), PrimOf, Record) == EKinematicRecheck::Run);
+	TestTrue(TEXT("Record: truck_2 Written -> truck_3 records"), KinematicRecheck({ T2 }, Batch(S::Written, S::Written), PrimOf, Record) == EKinematicRecheck::Run);
+	TestTrue(TEXT("Record: truck_2 UpToDate -> truck_3 stands"), KinematicRecheck({ T2 }, Batch(S::Written, S::UpToDate), PrimOf, Record) == EKinematicRecheck::UpToDate);
+	TestTrue(TEXT("Play: truck_1 previewed (Simulated) -> truck_2 previews"), KinematicRecheck({ T1 }, Batch(S::Simulated, S::Running), PrimOf, Play) == EKinematicRecheck::Run);
+	TestTrue(TEXT("Play: truck_1 skipped -> truck_2's recording plays"), KinematicRecheck({ T1 }, Batch(S::Skipped, S::Running), PrimOf, Play) == EKinematicRecheck::UpToDate);
 	return true;
 }
 

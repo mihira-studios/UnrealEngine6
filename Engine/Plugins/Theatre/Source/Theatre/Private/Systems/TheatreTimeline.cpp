@@ -84,12 +84,30 @@ void UTheatreTimeline::Tick(float DeltaTime)
 	const float FixedStep = (1.f / TargetFrameRate) / FMath::Max(PlayRate, KINDA_SMALL_NUMBER);
 	TrackedDeltaTime += DeltaTime;
 
+	// Drop frames instead of catching up (lead 2026-11-04: "cap the catch-up loop, drop frames instead"). Every step below
+	// re-evaluates the stage, and only the LAST one is ever rendered (the fractional ApplyFrame after the loop overrides it), so
+	// stepping through every missed frame bought nothing on screen and spiralled once one step cost more than a frame (~41 ms
+	// at 24 fps: the next Tick owed even more steps). Jump to the frame before the one due, then the loop takes one real step.
+	// NOT while a capture samples on OnTheatreTimeChanged (waypoint recording holds FrameExactHolds): it needs every frame. Camera
+	// and VCam recordings sample once per render frame at OnEndFrame, so they never needed the catch-up.
+	// The step after a jump broadcasts (JumpFrom, CurrentFrame): listeners see the whole span that was played.
+	FFrameNumber JumpFrom = CurrentFrame;
+	const int32 StepsDue = FMath::FloorToInt32(TrackedDeltaTime / FixedStep);
+	if (StepsDue > 1 && !NeedsEveryFrame())
+	{
+		const int32 Skip = FMath::Min(StepsDue - 1, FMath::Max(0, EndFrame.Value - 1 - CurrentFrame.Value));
+		CurrentFrame.Value += Skip;
+		TrackedDeltaTime = FMath::Max(TrackedDeltaTime - Skip * FixedStep, FixedStep);	// float rounding must not eat the real step
+		UE_LOG(LogTemp, Verbose, TEXT("[TheatreTimeline] dropped %d frame(s)"), Skip);
+	}
+
 	// Fixed step advancement
 	while (TrackedDeltaTime >= FixedStep)
 	{
 		TrackedDeltaTime -= FixedStep;
-		FFrameNumber PreviousFrame = CurrentFrame;
+		const FFrameNumber PreviousFrame = JumpFrom;
 		++CurrentFrame;
+		JumpFrom = CurrentFrame;
 
 		// Per explicit user report ("the character animation is appearing a bit behind [the
 		// camera] ... very subtle ... however on preview it appears smooth"): the stage MUST land
@@ -140,6 +158,14 @@ void UTheatreTimeline::Tick(float DeltaTime)
 		const float FractionalFrame = CurrentFrame.Value + (TrackedDeltaTime / FixedStep);
 		ApplyFrame(FractionalFrame);
 	}
+}
+
+bool UTheatreTimeline::NeedsEveryFrame() const
+{
+	// Only captures that sample on OnTheatreTimeChanged hold this (waypoint). Camera / VCam captures sample per render frame at
+	// OnEndFrame against GetLastEvaluatedTimeCode (FVCamCaptureWorker::TimelineTick is a no-op), so they must NOT block dropping:
+	// that would bring the catch-up spiral back exactly while an operator records.
+	return FrameExactHolds > 0;
 }
 
 void UTheatreTimeline::ApplyFrame(float StageTimeCode)
@@ -757,8 +783,10 @@ void UTheatreTimeline::SaveScene()
 {
 	if (UTheatreStatics::IsShotDesignMode() && !CurrentShot)
 	{
+		UE_LOG(LogTemp, Display, TEXT("[save] SaveScene skipped: scene view is view-only."));
 		return;
 	}
+
 	SaveScenePackage();
 
 	// The same USD save as the viewport toolbar's Save and autosave, in every mode (this used to save only inside a
@@ -1017,6 +1045,74 @@ void UTheatreTimeline::BeginSceneDraft()
 		{
 			DraftSavedFrameCounts.Add(Shot, Shot->GetFrameCount());
 			DraftSavedStarts.Add(Shot, Shot->StartFrame);
+			if (CurrentShot && CurrentShot != Shot)
+			{
+				FText Reason;
+				if (!CanLeaveCurrentShot(&Reason))
+				{
+					UE_LOG(LogTemp, Warning, TEXT("LoadShot %s refused: %s"), *ShotName.ToString(), *Reason.ToString());
+					return nullptr;
+				}
+				// Leaving the previous shot: its shot-scoped runtime must not outlive it.
+				CurrentShot->OnShotUnload();
+			}
+			CurrentShot = Shot;
+
+			// Resolve the loaded stage actor first — we need its root path
+			// for the EnterShot dispatch below.
+			for (TActorIterator<AUsdStageActor> It(GEditor->GetEditorWorldContext().World()); It; ++It)
+			{
+				CurrentUsdStage = *It;
+				break;
+			}
+
+			if (CurrentUsdStage)
+			{
+				const FString StagePath = CurrentUsdStage->RootLayer.FilePath;
+				if (!StagePath.IsEmpty())
+				{
+					UTheatreStatics::EnterShot(StagePath, ShotName.ToString());
+				}
+			}
+			else
+			{
+				UE_LOG(LogTemp, Error, TEXT("LoadShot: no UsdStageActor in level"));
+			}
+
+			// OnShotLoad runs the shot's per-load setup (UsdStageActor wiring,
+			// EndFrame computation, takes map). Its legacy load-the-USD path
+			// has been removed; composition is handled by EnterShot above.
+			CurrentShot->OnShotLoad();
+
+			// Auto-populate any chr/camera prims that exist on stage but aren't
+			// in this shot yet. Safe to run on every load — new prims added since
+			// the shot was created get picked up, existing ones are left untouched.
+			SyncMissingPrimsToShot();
+
+			// Keep listening for resyncs on this stage so newly created cameras/
+			// characters get synced into the shot live, not just on next shot-open.
+			EnsureBoundToStage(CurrentUsdStage);
+
+			// Per explicit user request: default every camera's Focus Method/Distance to something
+			// editable (Manual, 250m) unless USD already has a prior save -- called here, not from
+			// OnShotLoad, since by this point SyncMissingPrimsToShot has already run and this shot's
+			// camera actors are guaranteed to exist (same point STimelineOutliner's own OnShotLoaded-
+			// broadcast camera-pilot logic already relies on being safe). Runs before the broadcast so
+			// any listener that pilots/reads a camera off this event sees the corrected value already.
+			CurrentShot->FixUpDegenerateCameraFocusDistances();
+
+			OnShotLoaded.Broadcast(Shot);
+			UTheatreStatics::RefreshCameraBodyVisibility();	// bodies show inside a shot (lead 2026-11-04)
+			if (CurrentUsdStage)
+			{
+				UpdateShotActors();
+			}
+			CurrentFrame = Shot->ShotStartFrame;
+			StartFrame   = Shot->ShotStartFrame;
+			EndFrame     = Shot->GetEndFrame();
+
+			SetViewRange(FFrameNumberRange(StartFrame - 50, EndFrame + 50));
+			return Shot;
 		}
 	}
 	bSceneDraftActive = true;
@@ -2535,6 +2631,7 @@ bool UTheatreTimeline::UnloadShot()
 		// never called, so an exited shot kept refreshing from USD notices in scene view / set design.
 		UnloadedShot->OnShotUnload();
 		OnShotUnloaded.Broadcast(UnloadedShot);
+		UTheatreStatics::RefreshCameraBodyVisibility();	// back in the scene view: hidden in Shot Design
 	}
 	return true;
 }

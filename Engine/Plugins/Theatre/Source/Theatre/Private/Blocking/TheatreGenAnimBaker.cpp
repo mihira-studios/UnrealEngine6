@@ -78,6 +78,7 @@
 #include "Blocking/TheatreGenAnimSolveWorld.h"
 #include "Blocking/TheatreGenAnimSolver.h"
 #include "Blocking/TheatreRouteButtons.h"
+#include "Blocking/TheatreRouteInStride.h"
 #include "Blocking/TheatreRouteMontage.h"
 #include "Blocking/TheatreRoutePreviewLayer.h"
 #include "Blocking/TheatreRouteTiming.h"
@@ -884,6 +885,26 @@ struct FTheatreGenAnimBakeRun
 	bool bWalkOn = false;
 	FString Fingerprint;
 
+	// ---- Doc 103 (Route only; a GenAnim run and every Route take without either feature keep the defaults, and nothing reads them).
+	/** PRE-SHOT START: the shot second START is left at (<= 0, snapped to Dt) and the record step the move is issued on (<= 0). A
+	 *  negative step is inside the stored pre-roll: SimPreRollStep runs SimStep from it on. */
+	double PreShotStartSec = 0.0;
+	int32 DepartStep = 0;
+	/** TURN ON ARRIVAL: one per mark whose first beat turns while arriving (its plan's lead > 0). */
+	struct FArrivalTurn
+	{
+		int32 MarkIndex = INDEX_NONE;
+		/** Shot seconds: the planned arrival minus the lead (the offset starts growing here). */
+		double WindowStartSec = 0.0;
+		double LeadSec = 0.0;
+		/** The beat's whole turn (signed degrees) and its standing time at the rate (|turn| / rate). */
+		double TotalTurnDeg = 0.0;
+		double TurnSec = 0.0;
+	};
+	TArray<FArrivalTurn> ArrivalTurns;
+	/** Doc 103 review: run 0's solves were re-timed by TheatreGenAnimSolver::ApplyStopRampAcrossPass (FRouteSolveResult); the re-run too. */
+	bool bStopRampAcrossPass = false;
+
 	// ---- state machine
 	EBakePhase Phase = EBakePhase::Simulating;
 	// (B2 S6: RunIndex removed - the session passes the run it steps to every hook; OnPathFinished carries it as payload.)
@@ -948,6 +969,8 @@ struct FTheatreRoutePreviewKept
 	bool bFingerprintWithPairs = false;
 	/** Doc 95 "As built (get-up)": the fingerprint carries ";getup=<GRouteGetUpCodeVersion>" (TheatreGenAnim::WithRouteGetUpPart). */
 	bool bFingerprintWithGetUp = false;
+	/** Doc 103: the fingerprint carries ";stride=<GRouteStrideCodeVersion>" (TheatreGenAnim::WithRouteStridePart). */
+	bool bFingerprintWithStride = false;
 	int32 ShotStartFrame = 0;
 	int32 ShotEndFrame = 0;
 	int32 CacheStartFrame = 0;
@@ -1170,6 +1193,7 @@ void UTheatreGenAnimBaker::Deinitialize()
 			Batch.Items[Batch.Current].State = ETheatreRouteBatchItemState::NotActivated;
 			Batch.Items[Batch.Current].Detail = TEXT("the editor shut down after the take's write began - it was written; its playback was not confirmed");
 		}
+		TheatreRoute::DiscardDeferredRefreshes(); // no Python queries while the editor goes away; the next load re-reads USD
 		EndRouteBatch();
 	}
 	if (Run.IsValid())
@@ -1415,6 +1439,15 @@ namespace TheatreGenAnimBakerPrivate
 				TheatreGenAnimSolveWorld::SolveOnWorldNavmesh(&World, R.SolverMarks, R.StartActorYawDeg, R.TurnRateDegS,
 					R.Kind == ETakeKind::Route ? R.RouteSearchBox : TheatreGenAnimSolveWorld::ComputeSearchBox(R.SolverMarks), S.Solve,
 					/*bRouteAutoGaitCarry=*/R.Kind == ETakeKind::Route);
+			}
+			// Doc 103 (pre-shot start): run 0's solve was shifted by SolveRouteTake; the re-solve is shifted the same (a no-op at 0).
+			if (R.Kind == ETakeKind::Route && !R.bStandingTake && S.Solve.bOk)
+			{
+				if (R.bStopRampAcrossPass)
+				{
+					TheatreGenAnimSolver::ApplyStopRampAcrossPass(S.Solve.Solved, S.Solve.Params.Gaits); // as run 0's SolveRouteTake did
+				}
+				TheatreGenAnimSolver::ShiftSolveTimes(S.Solve.Solved, R.PreShotStartSec);
 			}
 			FString IndexError;
 			if (!S.Solve.bOk || (!R.bStandingTake && !IndexDrivenMarks(S, IndexError)))
@@ -3187,6 +3220,36 @@ bool UTheatreGenAnimBaker::StartRouteBake(const FString& TakePath, const FTheatr
 	// Doc 91 step 5b: a jump's flight is a whole number of THIS bake's fixed steps (1 / (fps x GSubsteps)), so the arc the bake flies
 	// is the one the plan timed.
 	SolveRequest.StepSeconds = 1.0 / (R->Fps * GSubsteps);
+	// Doc 103 (PRE-SHOT START): START's startSeconds, snapped to this bake's step. Absent on every other take: 0, nothing below changes.
+	{
+		const TSharedPtr<FJsonObject> StartMark = MarkValues.Num() > 0 && MarkValues[0].IsValid() ? MarkValues[0]->AsObject() : nullptr;
+		double Authored = 0.0;
+		const TSharedPtr<FJsonValue> StartValue = StartMark.IsValid() ? StartMark->TryGetField(TEXT("start_seconds")) : nullptr;
+		const bool bAuthored = StartValue.IsValid() && !StartValue->IsNull() && StartValue->TryGetNumber(Authored) && Authored < 0.0;
+		R->PreShotStartSec = bAuthored ? TheatreRouteInStride::SnapStartSeconds(Authored, SolveRequest.StepSeconds) : 0.0;
+		R->DepartStep = TheatreRouteInStride::DepartStep(R->PreShotStartSec, SolveRequest.StepSeconds);
+		if (R->DepartStep < 0)
+		{
+			const FString StartName = JsonString(StartMark, TEXT("name"));
+			const bool bPaired = Aim.bSet || TimingMarks.ContainsByPredicate([](const TheatreRouteTiming::FMarkInput& M)
+			{
+				return M.Beats.ContainsByPredicate([](const TheatreRouteTiming::FBeatInput& B) { return B.Kind == TEXT("paired"); });
+			});
+			const TCHAR* Code = TimingMarks[0].Beats.Num() > 0 ? TheatreRouteInStride::GCodeStartBeats
+				: MarkSyncs.Num() > 0 ? TheatreRouteInStride::GCodeWithSync : bPaired ? TheatreRouteInStride::GCodeWithPair : nullptr;
+			if (Code)
+			{
+				OutError = FString::Printf(TEXT("%s: START %s leaves %.2f s before the shot, which a take %s cannot do yet - clear the pre-shot start or %s. Nothing simulated."),
+					Code, *StartName, -R->PreShotStartSec,
+					Code == TheatreRouteInStride::GCodeStartBeats ? TEXT("whose START has beats") : Code == TheatreRouteInStride::GCodeWithSync ? TEXT("with an \"Arrive with\" mark") : TEXT("with a takedown"),
+					Code == TheatreRouteInStride::GCodeStartBeats ? TEXT("move START's beats") : Code == TheatreRouteInStride::GCodeWithSync ? TEXT("the Arrive with") : TEXT("the takedown"));
+				return false;
+			}
+			SolveRequest.StartTimeSec = R->PreShotStartSec;
+			UE_LOG(LogTheatreGenAnimBake, Log, TEXT("  PRE-SHOT START (doc 103): START %s leaves at t=%.4fs (authored %.4fs) = record step %d, inside the stored pre-roll"),
+				*StartName, R->PreShotStartSec, Authored, R->DepartStep);
+		}
+	}
 	// Doc 95 "As built (arrive facing + proposal victim)" (lead 2026-10-25 on the attacker's 0.85 s turn in place before its punch: "we should
 	// theoretically be able to blend to the correct pose faster than stand about a bit and then punch"): the attacker walks into its contact
 	// mark through an implicit approach point behind it on the yaw the victim's RECORDING derives (written into the beat by
@@ -3266,6 +3329,7 @@ bool UTheatreGenAnimBaker::StartRouteBake(const FString& TakePath, const FTheatr
 	else
 	{
 		TheatreRouteTraversal::SolveRouteTake(SolveRequest, Route);
+		R->bStopRampAcrossPass = Route.bStopRampAcrossPass;
 	}
 	for (const TheatreRouteTraversal::FTakeTraversal& Item : Route.Traversals.Items)
 	{
@@ -3511,6 +3575,39 @@ bool UTheatreGenAnimBaker::StartRouteBake(const FString& TakePath, const FTheatr
 		return false;
 	}
 	const TheatreGenAnimSolver::FSolveResult& Solved = A.Solve.Solved;
+
+	// ---- Doc 103: PRE-SHOT START - nothing measured or played may come before the shot's first frame (PRESHOT_PAST_MARK); TURN ON
+	// ARRIVAL - the per-mark offset schedule the sim grows on the plan's clock. Both empty / skipped on every other take.
+	if (R->DepartStep < 0)
+	{
+		TArray<FString> Names;
+		for (const TheatreRouteTiming::FMarkPlan& P : R->RoutePlan.Marks)
+		{
+			Names.Add(P.Name);
+		}
+		const FString PastMark = TheatreRouteInStride::CheckPreShotSolve(Solved, Names);
+		if (!PastMark.IsEmpty())
+		{
+			OutError = PastMark + TEXT(" Nothing simulated.");
+			return false;
+		}
+	}
+	for (int32 I = 1; I < R->RoutePlan.Marks.Num() && I < Solved.Marks.Num(); ++I)
+	{
+		const TheatreRouteTiming::FMarkPlan& P = R->RoutePlan.Marks[I];
+		if (P.Beats.Num() > 0 && P.Beats[0].bOnArrival && P.Beats[0].ArrivalLeadSeconds > 0.0 && R->TurnRateDegS > 0.0)
+		{
+			FTheatreGenAnimBakeRun::FArrivalTurn T;
+			T.MarkIndex = I;
+			T.LeadSec = P.Beats[0].ArrivalLeadSeconds;
+			T.TotalTurnDeg = P.Beats[0].TurnDeg;
+			T.TurnSec = FMath::Abs(T.TotalTurnDeg) / R->TurnRateDegS;
+			T.WindowStartSec = Solved.Marks[I].ArrivalTimeSec - T.LeadSec;
+			R->ArrivalTurns.Add(T);
+			UE_LOG(LogTheatreGenAnimBake, Log, TEXT("  TURN ON ARRIVAL (doc 103) mark %s beat %s: %+.1f deg (%.3f s at %.0f deg/s), %+.1f deg of it over the last %.3f s of the walk in (from t=%.3fs, arrival t=%.3fs)"),
+				*P.Name, *P.Beats[0].Name, T.TotalTurnDeg, T.TurnSec, R->TurnRateDegS, P.Beats[0].ArrivalLeadTurnDeg, T.LeadSec, T.WindowStartSec, Solved.Marks[I].ArrivalTimeSec);
+		}
+	}
 
 	// ---- 3. REFUSALS from the plan, then the per-mark beat queues: every mark's beats -> the play steps, in authored order.
 	R->MarkQueues.SetNum(MarkValues.Num());
@@ -3780,9 +3877,12 @@ bool UTheatreGenAnimBaker::StartRouteBake(const FString& TakePath, const FTheatr
 		// every other take keeps its exact string. Order = the take projection's (TheatreRouteTake.cpp): sync part, then pairs part.
 		// Doc 95 "As built (get-up)": a victim set to get up also carries ";getup=<GRouteGetUpCodeVersion>" (a CODE key), LAST; a stays-down
 		// victim, its attacker and every other take keep their exact string (no route-pair bump: the stays-down bake is unchanged).
-		R->Fingerprint = TheatreGenAnim::WithRouteGetUpPart(TheatreGenAnim::WithRoutePairsPart(TheatreGenAnim::WithRouteSyncPart(TheatreGenAnim::ComputeRouteSolverFingerprintWithTraversals(/*bWithBeatClipList=*/R->OverlayMontages.Num() > 0,
+		// Doc 103: a take with a pre-shot start or a turn on arrival also carries ";stride=" (a CODE key), LAST; every other take keeps its
+		// exact string.
+		R->Fingerprint = TheatreGenAnim::WithRouteStridePart(TheatreGenAnim::WithRouteGetUpPart(TheatreGenAnim::WithRoutePairsPart(TheatreGenAnim::WithRouteSyncPart(TheatreGenAnim::ComputeRouteSolverFingerprintWithTraversals(/*bWithBeatClipList=*/R->OverlayMontages.Num() > 0,
 			/*bWithTraversalClips=*/R->Traversals.Num() > 0, Decisions), /*bSynced=*/R->RouteSyncs.Num() > 0), /*bPaired=*/R->PairPlays.Num() > 0),
-			/*bGetsUp=*/R->PairPlays.ContainsByPredicate([](const FTheatreGenAnimBakeRun::FRoutePairPlay& P) { return P.bGetsUp; }));
+			/*bGetsUp=*/R->PairPlays.ContainsByPredicate([](const FTheatreGenAnimBakeRun::FRoutePairPlay& P) { return P.bGetsUp; })),
+			/*bStride=*/R->DepartStep < 0 || R->ArrivalTurns.Num() > 0);
 	}
 	{
 		FString IgnoreWarning;
@@ -5841,29 +5941,44 @@ bool UTheatreGenAnimBaker::SimPreRollStep(int32 RunIndex, int32 PreRollStep, FSt
 	}
 	// Route, run 0: one pose sample per stage frame of the STORED pre-roll (lead: "store keys pre 1001 ... symmetric"). The ticks
 	// before -StoredPreRollSteps are the unrecorded ABP warm-up (GRouteAbpSettleSeconds).
-	if (!S.bCaptureFrames || PreRollStep < -R.StoredPreRollSteps || PreRollStep % GSubsteps != 0)
+	if (S.bCaptureFrames && PreRollStep >= -R.StoredPreRollSteps && PreRollStep % GSubsteps == 0)
 	{
-		return true;
+		FProxyTickParts Parts;
+		if (!ResolveProxyTickParts(SimTrack(R, RunIndex), Parts))
+		{
+			OutAbortReason = GProxyWentAway;
+			return false;
+		}
+		// Pre-roll sample n <-> record step -StoredPreRollSteps + GSubsteps * n, EXACTLY (the session's alignment rule, mirrored for the
+		// steps it does not record): a skipped or doubled sample would shift every pre-shot frame with nothing else noticing.
+		const int32 Want = (PreRollStep + R.StoredPreRollSteps) / GSubsteps;
+		if (S.PreRollFrames.Num() != Want)
+		{
+			OutAbortReason = FString::Printf(TEXT("pre-roll step alignment broken: pre-roll step %d would be stored sample %d but %d exist."), PreRollStep, Want, S.PreRollFrames.Num());
+			return false;
+		}
+		S.PreRollFrames.Add(CaptureSourceFrame(*Parts.Capture));
+		if (Want == 0)
+		{
+			UE_LOG(LogTheatreGenAnimBake, Log, TEXT("  stored pre-roll: first sample at record step %d = t %.3fs = frame %d (%.3fs of ABP warm-up before it, unrecorded); feet %s, yaw %.3fdeg"),
+				PreRollStep, PreRollStep * R.Dt, R.CacheStartFrame, (R.PreRollSteps + PreRollStep) * R.Dt, *Parts.Driver->GetFeetLocation().ToString(), Parts.Actor->GetActorRotation().Yaw);
+		}
 	}
-	FProxyTickParts Parts;
-	if (!ResolveProxyTickParts(SimTrack(R, RunIndex), Parts))
+	// Doc 103 (PRE-SHOT START): from the departure step on, the pre-roll runs the take's own step body (the move request at the departure
+	// step, the leg's cruise, the approach shaping) - the session's order is the same as for a recorded step: pose sample, then the body.
+	// Never on a take without a pre-shot start (DepartStep 0): the pre-roll there is exactly what it was.
+	if (R.DepartStep < 0 && PreRollStep >= R.DepartStep)
 	{
-		OutAbortReason = GProxyWentAway;
-		return false;
-	}
-	// Pre-roll sample n <-> record step -StoredPreRollSteps + GSubsteps * n, EXACTLY (the session's alignment rule, mirrored for the
-	// steps it does not record): a skipped or doubled sample would shift every pre-shot frame with nothing else noticing.
-	const int32 Want = (PreRollStep + R.StoredPreRollSteps) / GSubsteps;
-	if (S.PreRollFrames.Num() != Want)
-	{
-		OutAbortReason = FString::Printf(TEXT("pre-roll step alignment broken: pre-roll step %d would be stored sample %d but %d exist."), PreRollStep, Want, S.PreRollFrames.Num());
-		return false;
-	}
-	S.PreRollFrames.Add(CaptureSourceFrame(*Parts.Capture));
-	if (Want == 0)
-	{
-		UE_LOG(LogTheatreGenAnimBake, Log, TEXT("  stored pre-roll: first sample at record step %d = t %.3fs = frame %d (%.3fs of ABP warm-up before it, unrecorded); feet %s, yaw %.3fdeg"),
-			PreRollStep, PreRollStep * R.Dt, R.CacheStartFrame, (R.PreRollSteps + PreRollStep) * R.Dt, *Parts.Driver->GetFeetLocation().ToString(), Parts.Actor->GetActorRotation().Yaw);
+		bool bDone = false;
+		if (!SimStep(RunIndex, PreRollStep, static_cast<float>(R.Dt), bDone, OutAbortReason))
+		{
+			return false;
+		}
+		if (bDone)
+		{
+			OutAbortReason = FString::Printf(TEXT("pre-shot start: the take ended at pre-roll step %d, before the shot's first frame."), PreRollStep);
+			return false;
+		}
 	}
 	return true;
 }
@@ -5887,7 +6002,9 @@ bool UTheatreGenAnimBaker::SimStep(int32 RunIndex, int32 Step, float /*DeltaSeco
 	const TArray<FVector>& Planned = Plan.DrivenPoints;
 
 	// ---- t = 0: the take starts. Log the ABP at t = 0 (the pre-roll length is UNVERIFIED), then move.
-	if (Step == 0)
+	// Doc 103: a Route take with a PRE-SHOT START starts at its (negative) departure step, inside the stored pre-roll (SimPreRollStep);
+	// R.DepartStep is 0 on every other run, so this is the t = 0 block it always was.
+	if (Step == R.DepartStep)
 	{
 		// (The P2 step-0 retarget probe moved up to the P3 capture gate, ahead of the step-0 capture.)
 		S.AnimClass = GetNameSafe(Skel->GetAnimClass());
@@ -5952,7 +6069,7 @@ bool UTheatreGenAnimBaker::SimStep(int32 RunIndex, int32 Step, float /*DeltaSeco
 		S.LastLeg = LegForPathedIndex(S.Solve.MarkWaypointIndex, Plan.DrivenSourceIndex[1]);
 		Driver->MaxSpeedCmS = Plan.DrivenLegSpeedCmS[1];
 		Driver->SetForcedGaitIndex(Plan.DrivenLegGaitIndex[1]);
-		S.MarkFireStep[0] = 0;
+		S.MarkFireStep[0] = Step; // doc 103: the departure step (0 unless a pre-shot start)
 		const FTheatreNavAction& StartAction = Plan.DrivenActions[0];
 		if (!StartAction.IsNoOp())
 		{
@@ -5964,11 +6081,11 @@ bool UTheatreGenAnimBaker::SimStep(int32 RunIndex, int32 Step, float /*DeltaSeco
 		// check now - BeginPairDepartureHold, false at once on every run without an attacker pair.)
 		if (S.ActiveActionMark != 0 && !BeginPairDepartureHold(R, S, Driver, 0, Step))
 		{
-			S.MarkLeaveStep[0] = 0;
+			S.MarkLeaveStep[0] = Step; // doc 103: the departure step (0 unless a pre-shot start)
 		}
 		if (S.bCaptureFrames)
 		{
-			UE_LOG(LogTheatreGenAnimBake, Log, TEXT("    t=0.000s leg %d: %s at %.0f cm/s"), S.LastLeg, GaitName(Plan.DrivenLegGaitIndex[1]), Plan.DrivenLegSpeedCmS[1]);
+			UE_LOG(LogTheatreGenAnimBake, Log, TEXT("    t=%.3fs leg %d: %s at %.0f cm/s"), Step * R.Dt, S.LastLeg, GaitName(Plan.DrivenLegGaitIndex[1]), Plan.DrivenLegSpeedCmS[1]);
 		}
 		} // (not a standing take)
 	}
@@ -6098,7 +6215,8 @@ bool UTheatreGenAnimBaker::SimStep(int32 RunIndex, int32 Step, float /*DeltaSeco
 	// point being walked toward; arc samples map to their corner, so the switch lands after the arc.
 	// (Slice X5: skipped while a traversal clip owns the root; after its hand-back the follower walks the re-requested rest of the path,
 	// whose index i is driven point i + PathIndexOffset. Both are 0 / unset on every run without a traversal.)
-	if (Step > 0 && PathFollow->GetStatus() == EPathFollowingStatus::Moving && S.ActiveTraversal == INDEX_NONE)
+	// (Doc 103: from the step after the departure - R.DepartStep is 0 on every run without a pre-shot start, so this is "Step > 0" there.)
+	if (Step > R.DepartStep && PathFollow->GetStatus() == EPathFollowingStatus::Moving && S.ActiveTraversal == INDEX_NONE)
 	{
 		const int32 Next = static_cast<int32>(PathFollow->GetNextPathIndex()) + S.PathIndexOffset;
 		if (Plan.DrivenLegSpeedCmS.IsValidIndex(Next))
@@ -6243,6 +6361,40 @@ bool UTheatreGenAnimBaker::SimStep(int32 RunIndex, int32 Step, float /*DeltaSeco
 		{
 			ApplyPairArrivalTrim(R, S, Driver, Actor, Plan, TrimNext, LegForPathedIndex(S.Solve.MarkWaypointIndex, Plan.DrivenSourceIndex[TrimNext]), Step);
 		}
+	}
+
+	// ---- Doc 103: TURN ON ARRIVAL (Route runs with an onArrival turn only; R.ArrivalTurns is empty on every other run). The next mark not
+	// yet arrived at that turns on arrival: from its window start (planned arrival - lead) the body faces travel + an offset growing on the
+	// plan's clock, sampled one tick ahead like the stop ramp (it is integrated during the next tick). Cleared once that mark has arrived:
+	// its standing turn then turns the rest from the live yaw onto the same facing (TheatreRouteTiming::BuildPlaySteps).
+	if (R.ArrivalTurns.Num() > 0)
+	{
+		double OffsetDeg = 0.0;
+		const FTheatreGenAnimBakeRun::FArrivalTurn* Active = nullptr;
+		for (const FTheatreGenAnimBakeRun::FArrivalTurn& T : R.ArrivalTurns)
+		{
+			if (S.MarkFireStep.IsValidIndex(T.MarkIndex) && S.MarkFireStep[T.MarkIndex] == INDEX_NONE)
+			{
+				Active = &T;
+				break;
+			}
+		}
+		if (Active && !S.bPathFinished && !Driver->IsPerformingStandingAction() && S.ActiveTraversal == INDEX_NONE)
+		{
+			OffsetDeg = TheatreRouteInStride::ArrivalTurnOffsetDeg(Active->TotalTurnDeg, Active->TurnSec, Active->LeadSec, (Step + 1) * R.Dt - Active->WindowStartSec);
+		}
+		if (S.bCaptureFrames && OffsetDeg != 0.0 && Driver->GetFacingOffsetFromTravelDeg() == 0.0f)
+		{
+			UE_LOG(LogTheatreGenAnimBake, Log, TEXT("    t=%.3fs TURN ON ARRIVAL %s: the body starts turning off its travel heading (%+.1f deg by the arrival, planned t=%.3fs)"),
+				Step * R.Dt, *R.Marks[Active->MarkIndex].Name, Active->TotalTurnDeg * FMath::Min(Active->LeadSec, Active->TurnSec) / Active->TurnSec,
+				Active->WindowStartSec + Active->LeadSec);
+		}
+		else if (S.bCaptureFrames && OffsetDeg == 0.0 && Driver->GetFacingOffsetFromTravelDeg() != 0.0f)
+		{
+			UE_LOG(LogTheatreGenAnimBake, Log, TEXT("    t=%.3fs TURN ON ARRIVAL: offset %+.1f deg released (arrived) | yaw %.3fdeg"),
+				Step * R.Dt, Driver->GetFacingOffsetFromTravelDeg(), Actor->GetActorRotation().Yaw);
+		}
+		Driver->SetFacingOffsetFromTravelDeg(static_cast<float>(OffsetDeg));
 	}
 
 	// ---- APPROACH SHAPING + VIA-MARK ACTIONS (TheatreNavGroup PumpAuthoredActions, mirrored).
@@ -6530,7 +6682,8 @@ bool UTheatreGenAnimBaker::SimTraversalStep(int32 RunIndex, int32 Step, FString&
 
 	// ---- Step 0: each traversal's warp targets with THIS proxy's engine warp-point offsets (the anim instance's required bones decide
 	// whether a Bone window warps its bone or the root - TheatreRouteMontage::ComputeRootTargets refuses the latter).
-	if (Step == 0)
+	// (Doc 103: on the take's first step - its departure step under a pre-shot start, 0 otherwise.)
+	if (Step == R.DepartStep)
 	{
 		for (int32 T = 0; T < R.Traversals.Num(); ++T)
 		{
@@ -7087,6 +7240,12 @@ namespace TheatreGenAnimBakerPrivate
 				M.ArriveStep = 0;
 				M.LeaveStep = S.MarkLeaveStep[0] != INDEX_NONE ? S.MarkLeaveStep[0] : 0;
 				M.RestDistCm = FVector::Dist2D(T.Root[0], R.Marks[0].Location);
+				if (M.LeaveStep < 0)
+				{
+					// Doc 103 (pre-shot start): START was left before the first recorded step - it stood there through the pre-roll.
+					M.ArriveStep = M.LeaveStep;
+					M.RestDistCm = 0.0;
+				}
 				continue;
 			}
 			const int32 Fire = S.MarkFireStep[I];
@@ -7688,6 +7847,12 @@ namespace TheatreGenAnimBakerPrivate
 				M.ArriveStep = 0;
 				M.LeaveStep = OutLeft[I] ? S.MarkLeaveStep[0] : 0;
 				M.RestDistCm = FVector::Dist2D(T.Root[0], R.Marks[0].Location);
+				if (M.LeaveStep < 0)
+				{
+					// Doc 103 (pre-shot start): START was left before the first recorded step - it stood there through the pre-roll.
+					M.ArriveStep = M.LeaveStep;
+					M.RestDistCm = 0.0;
+				}
 				continue;
 			}
 			const int32 Fire = S.MarkFireStep[I];
@@ -8446,6 +8611,7 @@ bool UTheatreGenAnimBaker::FinalizeRoute(const TSharedPtr<FTheatreGenAnimBakeRun
 		K.bFingerprintWithSync = R.RouteSyncs.Num() > 0;
 		K.bFingerprintWithPairs = R.PairPlays.Num() > 0; // doc 95 C4a
 		K.bFingerprintWithGetUp = R.PairPlays.ContainsByPredicate([](const FTheatreGenAnimBakeRun::FRoutePairPlay& P) { return P.bGetsUp; }); // doc 95 get-up
+		K.bFingerprintWithStride = R.DepartStep < 0 || R.ArrivalTurns.Num() > 0; // doc 103
 		for (const FTheatreGenAnimBakeRun::FRouteSyncBake& S : R.RouteSyncs)
 		{
 			// Doc 94 s12 point 3: the leader arrival this follower was baked against, from the SAME snapshot as the input hash.
@@ -8878,8 +9044,8 @@ bool UTheatreGenAnimBaker::FinishRoutePreview(const TSharedPtr<FTheatreGenAnimBa
 		// in-memory sublayer inserted at index 0 of the root layer (never saved) instead of the session layer. Until then a NO-GO
 		// preview is still kept, but the viewport may not show it.
 	}
-	if (TheatreGenAnim::WithRouteGetUpPart(TheatreGenAnim::WithRoutePairsPart(TheatreGenAnim::WithRouteSyncPart(TheatreGenAnim::ComputeRouteSolverFingerprintWithTraversals(Kept->bFingerprintWithBeatClipList,
-		Kept->bFingerprintWithTraversalClips, Kept->FingerprintTraversalDecisions), Kept->bFingerprintWithSync), Kept->bFingerprintWithPairs), Kept->bFingerprintWithGetUp) != Kept->Fingerprint)
+	if (TheatreGenAnim::WithRouteStridePart(TheatreGenAnim::WithRouteGetUpPart(TheatreGenAnim::WithRoutePairsPart(TheatreGenAnim::WithRouteSyncPart(TheatreGenAnim::ComputeRouteSolverFingerprintWithTraversals(Kept->bFingerprintWithBeatClipList,
+		Kept->bFingerprintWithTraversalClips, Kept->FingerprintTraversalDecisions), Kept->bFingerprintWithSync), Kept->bFingerprintWithPairs), Kept->bFingerprintWithGetUp), Kept->bFingerprintWithStride) != Kept->Fingerprint)
 	{
 		// Reuse would then never match: say so, rather than re-simulate on every Play with no visible reason.
 		UE_LOG(LogTheatreGenAnimBake, Warning, TEXT("  preview: the fingerprint does not recompute from its own inputs - this preview will never be reused."));
@@ -9019,8 +9185,8 @@ bool UTheatreGenAnimBaker::IsRoutePreviewReusableWithBasis(const FString& TakePa
 		}
 	}
 	// (3) the current Route fingerprint with the kept traversal decisions.
-	Now.Fingerprint = TheatreGenAnim::WithRouteGetUpPart(TheatreGenAnim::WithRoutePairsPart(TheatreGenAnim::WithRouteSyncPart(TheatreGenAnim::ComputeRouteSolverFingerprintWithTraversals(K.bFingerprintWithBeatClipList,
-		K.bFingerprintWithTraversalClips, K.FingerprintTraversalDecisions), K.bFingerprintWithSync), K.bFingerprintWithPairs), K.bFingerprintWithGetUp);
+	Now.Fingerprint = TheatreGenAnim::WithRouteStridePart(TheatreGenAnim::WithRouteGetUpPart(TheatreGenAnim::WithRoutePairsPart(TheatreGenAnim::WithRouteSyncPart(TheatreGenAnim::ComputeRouteSolverFingerprintWithTraversals(K.bFingerprintWithBeatClipList,
+		K.bFingerprintWithTraversalClips, K.FingerprintTraversalDecisions), K.bFingerprintWithSync), K.bFingerprintWithPairs), K.bFingerprintWithGetUp), K.bFingerprintWithStride);
 	// (5) W_c, and what the session layer plays now.
 	if (AUsdStageActor* StageActor = K.StageActor.Get())
 	{
@@ -9497,6 +9663,33 @@ bool UTheatreGenAnimBaker::TickRouteBatch(float /*DeltaTime*/)
 		if (Projected && (Projected->GetBody() == ETheatreRouteBody::Prop || Projected->GetBody() == ETheatreRouteBody::Camera))
 		{
 			const FString BodyName = Projected->GetBodyString(); // read now: Record refreshes the projection (Projected may go)
+			if (Item.bRecheck)
+			{
+				// Doc 99 H5 (D7): a FRESH prop / camera pulled in behind its leader(s) (a held prop behind its holder, a camera behind the
+				// character it aims at) runs only when a leader of THIS batch produced new motion; otherwise its recording stands.
+				TMap<FString, FString> PrimOfTake;
+				for (const FTheatreRouteBatchItem& Other : Batch.Items)
+				{
+					if (const UTheatreRouteTake* OtherTake = TheatreRoute::FindTakeByPath(KinShot, Other.TakePath))
+					{
+						PrimOfTake.Add(Other.TakePath, OtherTake->GetRoutePrimPath());
+					}
+				}
+				const FString PropName = FPaths::GetCleanFilename(Projected->GetRoutePrimPath());
+				if (TheatreRouteButtons::KinematicRecheck(Projected->GetDependsOnPrims(), Batch.Items, PrimOfTake, Batch.Mode)
+					== TheatreRouteButtons::EKinematicRecheck::UpToDate)
+				{
+					Item.State = ETheatreRouteBatchItemState::UpToDate;
+					Item.Detail = Batch.Mode == ETheatreRouteBatchMode::Play
+						? TEXT("re-checked after its leader: no leader has new motion - its recording plays")
+						: TEXT("re-checked after its leader: no leader was recorded - nothing to record");
+					UE_LOG(LogTheatreGenAnimBake, Log, TEXT("Route.Batch: re-checked %s (%s, kinematic) after its leader(s): up to date - %s"),
+						*PropName, *BodyName, *Item.Detail);
+					return true;
+				}
+				UE_LOG(LogTheatreGenAnimBake, Log, TEXT("Route.Batch: re-checked %s (%s, kinematic) after its leader(s): a leader has new motion - it runs"),
+					*PropName, *BodyName);
+			}
 			TheatreRouteKinematic::FOutcome Outcome;
 			bool bDone = false;
 			if (Batch.Mode == ETheatreRouteBatchMode::Play)
@@ -9527,6 +9720,8 @@ bool UTheatreGenAnimBaker::TickRouteBatch(float /*DeltaTime*/)
 			return true;
 		}
 	}
+	// A character take reads the projection exactly as before: the refresh the kinematic Records above owe runs first.
+	TheatreRoute::FlushDeferredRefreshes();
 
 	// ---- Doc 94 6.3 rules 2-5: a character take that waits for others (an "Arrive with" leader, a look-at target) is decided against
 	// what its leaders did in THIS batch. Every other take skips this block (no extra query), so an unsynced batch runs as before.
@@ -9723,6 +9918,8 @@ void UTheatreGenAnimBaker::EndRouteBatch()
 	BatchFinishedHandle.Reset();
 	Batch.bOpen = false;
 	Batch.Current = INDEX_NONE;
+	// Every end (done, cancelled, failed) pays the refresh the batch's prop / camera Records deferred, before anyone hears of it.
+	TheatreRoute::FlushDeferredRefreshes();
 	UE_LOG(LogTheatreGenAnimBake, Log, TEXT("=== Route.Batch END %s%s | %s ==="), Batch.Mode == ETheatreRouteBatchMode::Play ? TEXT("PLAY") : TEXT("RECORD"),
 		Batch.bCancelled ? TEXT(" (cancelled)") : TEXT(""),
 		*FString::JoinBy(Batch.Items, TEXT(" | "), [](const FTheatreRouteBatchItem& I)

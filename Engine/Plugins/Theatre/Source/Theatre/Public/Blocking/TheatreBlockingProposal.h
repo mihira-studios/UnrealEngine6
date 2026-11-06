@@ -57,22 +57,33 @@ struct THEATRE_API FTheatreProposalTake
 
 struct THEATRE_API FTheatreProposalChange
 {
-	/** The Python `change` kind, e.g. mark_added, mark_changed, take_created. */
+	/** The Python `change` kind, e.g. mark_added, mark_changed, take_created; or, for a take-level setting the Python diff
+	 *  does not list (follow, bank, camera follow, clearance, camera aim), the op's atomic name, e.g. set_route_follow. */
 	FString Kind;
 	/** One human line for the tray. */
 	FString Text;
 };
 
-/** BA1 solve prediction for one proposed CHARACTER take (preview_blocking_proposal previews[]). */
+/**
+ * Path prediction for one proposed take (preview_blocking_proposal previews[]): the BA1 solve for a CHARACTER take
+ * (`result`), or the kinematic evaluation for a PROP / CAMERA take (`kinematic`, querylib.preview_route_kinematic's
+ * shape evaluated on the PROPOSED state - the only path a convoy follower or a follow camera has).
+ */
 struct THEATRE_API FTheatreProposalPathPreview
 {
 	FString TakeRef;
 	FString PrimPath;
-	/** Non-empty = this take was not previewed (a prop/camera take, < 2 marks, an unresolvable place...). */
+	/** character | prop | camera (empty when the row did not say). */
+	FString Body;
+	/** True = a kinematic row (prop / camera): Polyline is the per-frame path, Message the reason it cannot record. */
+	bool bKinematic = false;
+	/** Non-empty = this take was not previewed (< 2 marks, an unresolvable place...). */
 	FString Skipped;
 	bool bOk = false;
-	/** failed_stage + message of a solve that failed (a finding about the marks, not an error). */
+	/** failed_stage + message of a solve that failed, or a kinematic take's not-bakeable reason (a finding, not an error). */
 	FString Message;
+	/** Kinematic rows: the amber sentences (ground clearance lift, bank, warnings), shown as they are. */
+	TArray<FString> Notes;
 	TArray<FVector> Polyline;
 	/** Solver mark i -> the proposal's mark ref (so a predicted time maps back to its ghost). */
 	TArray<FString> MarkRefs;

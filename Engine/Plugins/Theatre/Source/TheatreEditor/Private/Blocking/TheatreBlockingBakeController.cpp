@@ -203,7 +203,8 @@ void FTheatreBlockingBakeController::GatherCast(bool bRecord, TArray<FString>& O
 		}
 		TakeOf.Add(Prim, Take);
 		FString Reason;
-		switch (TheatreRouteButtons::Classify(TheatreRouteButtons::FactsOf(*Take), BatchMode, Reason))
+		const TheatreRouteButtons::EAction Action = TheatreRouteButtons::Classify(TheatreRouteButtons::FactsOf(*Take), BatchMode, Reason);
+		switch (Action)
 		{
 		case TheatreRouteButtons::EAction::Simulate:
 		case TheatreRouteButtons::EAction::Write:
@@ -215,9 +216,10 @@ void FTheatreBlockingBakeController::GatherCast(bool bRecord, TArray<FString>& O
 			break;
 		case TheatreRouteButtons::EAction::PlayRecording:
 		case TheatreRouteButtons::EAction::Nothing:
-			// MY call: only CHARACTER takes are pulled in for a re-check. A prop / camera take has no re-check step in the baker (its
-			// kinematic branch always plays / records), so pulling a FRESH one would re-record it unasked; it keeps doc 93's rule.
-			if (Take->GetBody() == ETheatreRouteBody::Character)
+			// Doc 99 H5 (D7): FRESH prop / camera takes are pullable too - a holder pulls its held props in, a re-recorded character the
+			// cameras aimed at it. The baker's kinematic branch re-checks them (TheatreRouteButtons::KinematicRecheck: they run only when
+			// a leader of the batch produced new motion), so a FRESH prop is never re-recorded unasked. Characters: unchanged.
+			if (TheatreRouteButtons::IsPullableForRecheck(Action, Take->GetBody()))
 			{
 				Fresh.Add(Prim);
 			}
@@ -338,6 +340,7 @@ void FTheatreBlockingBakeController::HandleRecordClicked()
 	GatherCast(/*bRecord*/ true, Queue, Rechecks, PendingSkips);
 	if (Queue.Num() == 0 || !Baker)
 	{
+		UE_LOG(LogTemp, Display, TEXT("[blocking] Record: nothing to record (%d skipped%s)"), PendingSkips.Num(), Baker ? TEXT("") : TEXT(", no baker")); // unattended runs wait on this line
 		STheatreToast::Show(PendingSkips.Num() > 0
 			? FText::Format(LOCTEXT("RecordNothingSkipped", "Nothing recorded. Skipped: {0}."), FText::FromString(JoinSkips(PendingSkips)))
 			: LOCTEXT("RecordNothing", "Nothing to record: every cast take is up to date."), 8.0f);

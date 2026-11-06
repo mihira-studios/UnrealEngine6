@@ -88,6 +88,11 @@ namespace TheatreShotSim
 	 *  Bump this whenever the get-up's semantics change. */
 	inline constexpr const TCHAR* GRouteGetUpCodeVersion = TEXT("route-getup/1 2026-10-26");
 
+	/** Doc 103: the HAND-BUMPED code version of the pre-shot start (departure inside the stored pre-roll) and the turn on arrival (the
+	 *  facing offset grown on the plan's clock). Printed as ";stride=<this>" ONLY into the fingerprints of takes that baked either
+	 *  (TheatreGenAnim::WithRouteStridePart), appended LAST; "stride" is a CODE key. Every other take never carries it. */
+	inline constexpr const TCHAR* GRouteStrideCodeVersion = TEXT("route-stride/2 2026-11-03"); // /2: the plan's stop ramp across PASS marks (ApplyStopRampAcrossPass) moves the turn-on-arrival window
+
 	/**
 	 * Route bakes: the ABP warm-up held BEFORE the stored 5 s pre-roll. The cache stores [shot start - 5 s, ...] (lead ruling,
 	 * "store keys pre 1001 ... symmetric"), but the proxy's first sample after its spawn is the ABP's settle from the spawn pose -

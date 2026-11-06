@@ -2,7 +2,6 @@
 
 #include "TheatreSceneViewLightLock.h"
 
-#include "Components/LightComponentBase.h"
 #include "Containers/Ticker.h"
 #include "Editor.h"
 #include "Engine/Selection.h"
@@ -18,21 +17,6 @@ namespace TheatreSceneViewLightLockImpl
 	FTSTicker::FDelegateHandle PendingStrip;
 	bool bStripping = false;
 	bool bNoticeShown = false;
-
-	bool IsLightActor(const AActor* Actor)
-	{
-		return Actor && Actor->FindComponentByClass<ULightComponentBase>() != nullptr;
-	}
-
-	bool IsLightComponent(const UObject* Object)
-	{
-		if (Cast<ULightComponentBase>(Object))
-		{
-			return true;
-		}
-		const UActorComponent* Component = Cast<UActorComponent>(Object);
-		return Component && IsLightActor(Component->GetOwner());
-	}
 }
 
 void FTheatreSceneViewLightLock::Startup()
@@ -86,7 +70,7 @@ void FTheatreSceneViewLightLock::NotifyBlocked()
 		return;
 	}
 	bNoticeShown = true;
-	STheatreToast::Show(FText::FromString(TEXT("Scene view: lights can't be edited here. Edit them in Set Design (all shots) or inside a shot.")), 6.f);
+	STheatreToast::Show(FText::FromString(TEXT("Scene view is view-only: nothing can be selected or moved here. Enter a shot, or use Set Design.")), 6.f);
 }
 
 void FTheatreSceneViewLightLock::OnSceneViewChanged(bool bInSceneView)
@@ -95,7 +79,7 @@ void FTheatreSceneViewLightLock::OnSceneViewChanged(bool bInSceneView)
 	{
 		// A light selected inside the shot stays selected across the exit; drop it without the notice (nothing was
 		// attempted yet).
-		StripLightsFromSelection(/*bNotify*/ false);
+		StripSelection(/*bNotify*/ false);
 	}
 	else
 	{
@@ -117,13 +101,13 @@ void FTheatreSceneViewLightLock::OnSelectionChanged(UObject* /*Object*/)
 		TheatreSceneViewLightLockImpl::PendingStrip.Reset();
 		if (IsSceneView())
 		{
-			StripLightsFromSelection(/*bNotify*/ true);
+			StripSelection(/*bNotify*/ true);
 		}
 		return false;
 	}));
 }
 
-void FTheatreSceneViewLightLock::StripLightsFromSelection(bool bNotify)
+void FTheatreSceneViewLightLock::StripSelection(bool bNotify)
 {
 	using namespace TheatreSceneViewLightLockImpl;
 	if (!GEditor || bStripping)
@@ -131,26 +115,22 @@ void FTheatreSceneViewLightLock::StripLightsFromSelection(bool bNotify)
 		return;
 	}
 
+	// Scene view is view-only (lead 2026-11-05: users were moving props there, and the write-back lands in master):
+	// EVERYTHING is dropped from the selection, which keeps the gizmo and Details off it. (Was lights only.)
 	TArray<UObject*> Components;
 	TArray<UObject*> Actors;
 	if (USelection* Selected = GEditor->GetSelectedComponents())
 	{
 		for (FSelectionIterator It(*Selected); It; ++It)
 		{
-			if (IsLightComponent(*It))
-			{
-				Components.Add(*It);
-			}
+			Components.Add(*It);
 		}
 	}
 	if (USelection* Selected = GEditor->GetSelectedActors())
 	{
 		for (FSelectionIterator It(*Selected); It; ++It)
 		{
-			if (IsLightActor(Cast<AActor>(*It)))
-			{
-				Actors.Add(*It);
-			}
+			Actors.Add(*It);
 		}
 	}
 	if (Components.Num() == 0 && Actors.Num() == 0)

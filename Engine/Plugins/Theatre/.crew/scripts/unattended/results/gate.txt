@@ -1,0 +1,2 @@
+[2026.11.03-16.15.01:708][819]LogPython:   reference a0384c7a | newest gate CSV bake-20261103-214411.csv a0384c7a
+[2026.11.03-16.15.01:718][819]LogPython:   PASS  gate CSV byte-identical to a0384c7a  | md5 a0384c7a

@@ -2068,4 +2068,185 @@ namespace TheatreGenAnimSolver
 		Result.bOk = true;
 		return Result;
 	}
+
+	void ShiftSolveTimes(FSolveResult& InOutResult, double InOffsetSec)
+	{
+		// Doc 103: an exact no-op at 0 (every caller without a pre-shot start), so no time is ever touched for them.
+		if (InOffsetSec == 0.0 || !FMath::IsFinite(InOffsetSec))
+		{
+			return;
+		}
+		for (FMarkResult& M : InOutResult.Marks)
+		{
+			M.ArrivalTimeSec += InOffsetSec;
+			M.DepartureTimeSec += InOffsetSec;
+		}
+		for (FTraversalPieceResult& P : InOutResult.TraversalPieces)
+		{
+			P.TakeOffTimeSec += InOffsetSec;
+			P.CrossingTimeSec += InOffsetSec;
+			P.LandingTimeSec += InOffsetSec;
+			if (P.RunUpStartTimeSec != 0.0 || P.RunUpStartDrivenIndex != INDEX_NONE)
+			{
+				P.RunUpStartTimeSec += InOffsetSec;
+			}
+		}
+	}
+
+	double StopRampChainTimeSec(double InSCm, double InTotalCm, double InV0CmS, double InCruiseCmS, double InAccelUpCmS2,
+		double InStopDecelCmS2, double& OutSpeedCmS)
+	{
+		const double Au = FMath::Max(1.0, InAccelUpCmS2);
+		const double Ad = FMath::Max(1.0, InStopDecelCmS2);
+		const double L = FMath::Max(0.0, InTotalCm);
+		const double C = FMath::Max(KINDA_SMALL_NUMBER, InCruiseCmS);
+		const double S = FMath::Clamp(InSCm, 0.0, L);
+		auto Ramp = [&](double X) { return FMath::Sqrt(2.0 * Ad * FMath::Max(0.0, L - X)); };
+		// A faster start drops onto the lower of cruise / ramp at once (the bake's integrator brakes at 4000 cm/s2: ~instant).
+		const double V0 = FMath::Clamp(InV0CmS, 0.0, FMath::Min(C, Ramp(0.0)));
+		auto Accel = [&](double X) { return FMath::Sqrt(V0 * V0 + 2.0 * Au * X); };
+
+		// Breakpoints: the climb meets the cruise at SA, the ramp drops below the cruise at SR, the climb meets the ramp at SX.
+		const double SA = (C * C - V0 * V0) / (2.0 * Au);
+		const double SR = L - (C * C) / (2.0 * Ad);
+		const double SX = FMath::Max(0.0, (2.0 * Ad * L - V0 * V0) / (2.0 * (Au + Ad)));
+		const bool bCruises = SA < SR; // reaches the cruise before the ramp binds
+		const double EndAccel = bCruises ? FMath::Max(0.0, SA) : SX;
+		const double EndCruise = bCruises ? SR : SX;
+
+		double T = 0.0;
+		// Accelerate [0, EndAccel].
+		const double A1 = FMath::Min(S, EndAccel);
+		T += (Accel(A1) - V0) / Au;
+		if (S <= EndAccel)
+		{
+			OutSpeedCmS = Accel(S);
+			return T;
+		}
+		// Cruise [EndAccel, EndCruise].
+		const double C1 = FMath::Min(S, EndCruise);
+		T += (C1 - EndAccel) / C;
+		if (S <= EndCruise)
+		{
+			OutSpeedCmS = C;
+			return T;
+		}
+		// Ramp [EndCruise, S].
+		T += (Ramp(EndCruise) - Ramp(S)) / Ad;
+		OutSpeedCmS = Ramp(S);
+		return T;
+	}
+
+	int32 ApplyStopRampAcrossPass(FSolveResult& InOutResult, const FGaitTable& InGaits)
+	{
+		const int32 NumMarks = InOutResult.Marks.Num();
+		if (NumMarks < 3 || InOutResult.Legs.Num() != NumMarks)
+		{
+			return 0;
+		}
+		auto IsRest = [](EMarkKind K) { return K == EMarkKind::Stop || K == EMarkKind::Goal; };
+		auto PlainLeg = [](const FLegResult& L)
+		{
+			return !L.bAuthoredTravel && !L.bHasTraversalPiece && !L.bHasRunOff && !L.bStartsInsideClip && !L.bEndsInsideClip
+				&& L.ApproachLengthCm == 0.0 && L.ExitLengthCm == 0.0 && L.PieceLengthCm == 0.0;
+		};
+
+		int32 Chains = 0;
+		int32 From = 0; // the chain's first mark: START or the previous rest mark
+		for (int32 J = 1; J < NumMarks; ++J)
+		{
+			if (!IsRest(InOutResult.Marks[J].Kind))
+			{
+				continue;
+			}
+			const int32 A = From;
+			From = J;
+			if (J - A < 2)
+			{
+				continue; // no PASS between: Solve()'s own leg is the whole walk
+			}
+			const FLegResult& Last = InOutResult.Legs[J];
+			const int32 Gait = Last.GaitIndex;
+			if (Gait < 0 || Gait > 2)
+			{
+				continue;
+			}
+			const double Au = InGaits.Rows[Gait].StartAccelCmS2;
+			const double Ad = InGaits.Rows[Gait].StopDecelCmS2;
+			bool bEligible = true;
+			double TotalCm = 0.0;
+			for (int32 K = A + 1; K <= J && bEligible; ++K)
+			{
+				const FLegResult& L = InOutResult.Legs[K];
+				bEligible = PlainLeg(L) && L.GaitIndex == Gait && FMath::IsNearlyEqual(L.CruiseCmS, Last.CruiseCmS, 0.01);
+				if (K < J)
+				{
+					const FMarkResult& P = InOutResult.Marks[K];
+					bEligible = bEligible && P.Kind == EMarkKind::Pass && FMath::IsNearlyEqual(P.DepartureTimeSec, P.ArrivalTimeSec, 1e-9);
+				}
+				TotalCm += L.RoundedLengthCm;
+			}
+			// The trigger: the leg into the rest mark carries in faster than its own stop ramp allows - Solve()'s decelerate-only branch.
+			if (!bEligible || !(Last.StartSpeedCmS > StopRampSpeedCapCmS(Last.RoundedLengthCm, Ad) + 0.5))
+			{
+				continue;
+			}
+
+			const double V0 = InOutResult.Legs[A + 1].StartSpeedCmS;
+			const double C = Last.CruiseCmS;
+			const double Depart = InOutResult.Marks[A].DepartureTimeSec;
+			double OldTotal = 0.0;
+			double NewTotal = 0.0;
+			double PrevT = 0.0;
+			double PrevV = 0.0;
+			StopRampChainTimeSec(0.0, TotalCm, V0, C, Au, Ad, PrevV);
+			double AlongCm = 0.0;
+			for (int32 K = A + 1; K <= J; ++K)
+			{
+				FLegResult& L = InOutResult.Legs[K];
+				AlongCm += L.RoundedLengthCm;
+				double V = 0.0;
+				const double T = StopRampChainTimeSec(K == J ? TotalCm : AlongCm, TotalCm, V0, C, Au, Ad, V);
+				OldTotal += L.TravelSecondsSolved;
+				L.TravelSecondsSolved = T - PrevT;
+				L.StartSpeedCmS = PrevV;
+				L.EndSpeedCmS = K == J ? 0.0 : V;
+				NewTotal = T;
+				if (K < J)
+				{
+					InOutResult.Marks[K].ArrivalTimeSec = Depart + T;
+					InOutResult.Marks[K].DepartureTimeSec = Depart + T;
+				}
+				PrevT = T;
+				PrevV = V;
+			}
+			const double Delta = NewTotal - OldTotal;
+			const FString Note = FString::Printf(
+				TEXT("legs %d-%d: the stop at mark %d is braked across the PASS mark(s) before it (a %s stop from %.0f cm/s needs %.0f cm, the last leg is %.0f cm) - re-timed as one walk of %.0f cm, %+.3f s"),
+				A + 1, J, J, *InGaits.Rows[Gait].Name, C, C * C / (2.0 * FMath::Max(1.0, Ad)), Last.RoundedLengthCm, TotalCm, Delta);
+			InOutResult.Legs[J].Warnings.Add(Note);
+			InOutResult.Warnings.Add(Note);
+			// Everything from the rest mark on moves by the chain's change.
+			for (int32 M = J; M < NumMarks; ++M)
+			{
+				InOutResult.Marks[M].ArrivalTimeSec += Delta;
+				InOutResult.Marks[M].DepartureTimeSec += Delta;
+			}
+			for (FTraversalPieceResult& P : InOutResult.TraversalPieces)
+			{
+				if (P.ToMarkIndex > J)
+				{
+					P.TakeOffTimeSec += Delta;
+					P.CrossingTimeSec += Delta;
+					P.LandingTimeSec += Delta;
+					if (P.RunUpStartTimeSec != 0.0 || P.RunUpStartDrivenIndex != INDEX_NONE)
+					{
+						P.RunUpStartTimeSec += Delta;
+					}
+				}
+			}
+			++Chains;
+		}
+		return Chains;
+	}
 }
